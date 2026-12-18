@@ -12,6 +12,7 @@ import {
   Bookmark,
   Check,
   ChevronDown,
+  Download,
   Eye,
   Folder,
   Frame,
@@ -32,6 +33,7 @@ import {
   Tv,
   Type,
   Undo2,
+  Upload,
   X,
   ZoomIn,
   ZoomOut,
@@ -101,6 +103,12 @@ import {
 import { PresetsPopover } from "./studio/PresetsPopover";
 import { PosterEditorCanvas } from "./studio/PosterEditorCanvas";
 import { PosterInspector } from "./studio/PosterInspector";
+import {
+  DesignImportDrawer,
+  downloadStudioDesign,
+  importStudioDraft,
+  type DesignImportFormat,
+} from "./studio/DesignTransfer";
 import { PosterSubjectPicker } from "./studio/PosterSubjectPicker";
 import type { AddElementOptions, LiveLayerTransform, PluginBadgeSetItem } from "./studio/types";
 
@@ -410,13 +418,20 @@ export function ArtworkSettings() {
 
   // Drawers (records & rare actions)
   const [pinDrawerOpen, setPinDrawerOpen] = useState(false);
+  const [importFormat, setImportFormat] = useState<DesignImportFormat | null>(null);
   const [pinning, setPinning] = useState<TitleCard | null>(null);
   const [folderDrawerOpen, setFolderDrawerOpen] = useState(false);
   const [ruleDrawerOpen, setRuleDrawerOpen] = useState(false);
   const [editingRule, setEditingRule] = useState<StyleRule | null>(null);
 
   const history = useStudioHistory<Overlays>(draft ?? EMPTY_OVERLAYS, (next) => setDraft(next), {
-    enabled: Boolean(draft) && !saving && !pinDrawerOpen && !folderDrawerOpen && !ruleDrawerOpen,
+    enabled:
+      Boolean(draft) &&
+      !saving &&
+      !pinDrawerOpen &&
+      !folderDrawerOpen &&
+      !ruleDrawerOpen &&
+      !importFormat,
   });
 
   // Use the same catalogue and image pipeline as the Collection Studio.
@@ -1045,6 +1060,27 @@ export function ArtworkSettings() {
       icon: Eye,
       disabled: saving,
       onSelect: toggleOverlays,
+    },
+    { key: "sep-transfer", separator: true as const },
+    {
+      key: "import-kometa",
+      label: t("Import from Kometa…"),
+      icon: Upload,
+      disabled: saving,
+      onSelect: () => setImportFormat("kometa"),
+    },
+    {
+      key: "import-ether",
+      label: t("Import Ether preset…"),
+      icon: Upload,
+      disabled: saving,
+      onSelect: () => setImportFormat("ether"),
+    },
+    {
+      key: "export-ether",
+      label: t("Export current design"),
+      icon: Download,
+      onSelect: () => downloadStudioDesign(draft, draftLookName || t("Poster design")),
     },
     { key: "sep-actions", separator: true as const },
     {
@@ -1710,6 +1746,18 @@ export function ArtworkSettings() {
           </>
         }
       />
+
+      {importFormat ? (
+        <DesignImportDrawer
+          format={importFormat}
+          onClose={() => setImportFormat(null)}
+          onApply={(result) => {
+            commitDraft(importStudioDraft(draft, importFormat, result));
+            setSelectedId(null);
+            setImportFormat(null);
+          }}
+        />
+      ) : null}
 
       <StyleRuleDrawer
         open={ruleDrawerOpen}

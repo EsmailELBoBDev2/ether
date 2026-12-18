@@ -20,6 +20,7 @@ import (
 // PosterElements carries structured, truthful facts for studio layout placement
 // without requiring fragile string parsing of flattened labels.
 type PosterElements struct {
+	Frame              *frameMark `json:"frame,omitempty"`
 	networkImage       image.Image
 	networkDigest      [32]byte
 	statusFallback     string
@@ -31,6 +32,7 @@ type PosterElements struct {
 	ratingRunsForPaint ratingLine
 	certificationBadge string
 	certificationImage image.Image
+	bottomAgeRun       ratingRun
 	DetailParts        []string `json:"detailParts,omitempty"` // Year and runtime only; ContentRating is stored separately to prevent duplication.
 	PluginLabels       []string `json:"pluginLabels,omitempty"`
 	NumericScore       float64  `json:"numericScore,omitempty"`
@@ -41,6 +43,9 @@ type PosterElements struct {
 func (e PosterElements) hasVisualContent(cfg Settings, hasLogo bool) bool {
 	visible := func(id string) bool {
 		return cfg.Canvas == nil || !cfg.Canvas.isHidden(id)
+	}
+	if e.Frame != nil || (visible("ratings") && cfg.RatingLayout == RatingLayoutInfoStrip && cfg.ShowAgeRating() && e.ContentRating != "") {
+		return true
 	}
 	if hasLogo && visible("logo") && cfg.ArtworkMode == ArtworkModeTextless {
 		return true
@@ -98,10 +103,10 @@ func bottomDetailLine(elements PosterElements, cfg Settings, ageAlreadyShown boo
 	if len(parts) == 0 {
 		return nil
 	}
-	if elements.certificationImage == nil || ageAlreadyShown || !cfg.ShowAgeRating() || strings.TrimSpace(elements.ContentRating) == "" {
+	if elements.bottomAgeRun.icon == nil || ageAlreadyShown || !cfg.ShowAgeRating() || strings.TrimSpace(elements.ContentRating) == "" {
 		return ratingLine{{text: strings.Join(parts, " · ")}}
 	}
-	line := ratingLine{{icon: elements.certificationImage}}
+	line := ratingLine{elements.bottomAgeRun}
 	if len(parts) > 1 {
 		line = append(ratingLine{{text: strings.Join(parts[:len(parts)-1], " · ") + " · "}}, line...)
 	}
@@ -400,6 +405,9 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 		}
 		if cfg.ShowAgeRating() && !standaloneAgeActive && (qStyle == QualityStyleAgeOnly || qStyle == QualityStyleQualityAge) && age == "" {
 			age = "PG-13"
+			if cfg.isNumericAgeRating() {
+				age = "13+"
+			}
 			plan.qualitySample = true
 		}
 	}
@@ -407,27 +415,37 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 		return plan, nil
 	}
 
+	qualityMargin, qualityY, bookmarkY := margin, margin, 0
+	framePlacement := cfg.Canvas.objectPlacement("status-frame")
+	if elements.Frame != nil && cfg.StatusFrame.active() && !framePlacement.Hidden && (framePlacement.Opacity == nil || *framePlacement.Opacity > 0) {
+		frame := cfg.StatusFrame.layout(image.Rect(0, 0, w, h), sc, scale)
+		qualityMargin = max(margin, frame.inset+gutter)
+		qualityY = max(qualityMargin, frame.radius)
+		if cfg.StatusFrame.Banner == "top" && !frame.band.Empty() {
+			qualityY = max(qualityY, frame.band.Max.Y+gutter)
+		}
+		bookmarkY = qualityY
+	}
+
 	// Bottom strips do not occupy the top edge, so top-right marks have full width.
 	topRibbonRect := plan.ribbonRect
-	if plan.ribbonShape == RibbonShapeBottom {
+	if plan.ribbonShape == RibbonShapeBottom || (bookmarkY > 0 && qualityY >= topRibbonRect.Max.Y+gutter) {
 		topRibbonRect = image.Rectangle{}
 	}
 
-	availFullW := w - 2*margin
+	qualityRight := w - qualityMargin
+	availFullW := qualityRight - qualityMargin
 	availBesideW := availFullW
 	if !topRibbonRect.Empty() {
-		availBesideW = (w - margin) - (topRibbonRect.Max.X + gutter)
+		availBesideW = min(availFullW, qualityRight-topRibbonRect.Max.X-gutter)
 	}
 
-	// Bookmark hangs flush from y=0 at top-right; check clearance beside ribbon
-	// and measure each line against bookmark width before dropping optional tokens.
+	// Bookmark hangs from the top edge or below a release frame. Measure each
+	// line against the available width before dropping optional tokens.
 	if qStyle == QualityStyleBookmark {
 		minBW := max(56, sc(76))
 		padX := max(8, sc(11))
-		maxBW := max(minBW, sc(126))
-		if !topRibbonRect.Empty() {
-			maxBW = min(maxBW, (w-margin)-(topRibbonRect.Max.X+gutter))
-		}
+		maxBW := min(max(minBW, sc(126)), availBesideW)
 		cands := qualityDropCandidates(tokens, "")
 		if maxBW >= minBW {
 			for _, cand := range cands {
@@ -478,7 +496,7 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 					continue
 				}
 				bh := bookmarkHeight(len(cand.tokens), scale)
-				bmRect := image.Rect(w-margin-bw, 0, w-margin, bh)
+				bmRect := image.Rect(qualityRight-bw, bookmarkY, qualityRight, bookmarkY+bh)
 				if topRibbonRect.Empty() || !bmRect.Overlaps(topRibbonRect.Inset(-gutter)) {
 					plan.qualityStyle = QualityStyleBookmark
 					plan.qualityTokens = cand.tokens
@@ -540,7 +558,7 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 			defer face.Close()
 			padX = max(10, sc(14*fontScale))
 			height = max(25, sc(33*fontScale))
-			width = max(height, font.MeasureString(face, ageLabel).Ceil()+2*padX)
+			width = max(height, (ratingLine{numericAgeRun(ageLabel, cfg.AgeRatingFormat)}).width(face)+2*padX)
 			if certificate != nil {
 				width = certificationWidth(certificate, height)
 			}
@@ -559,10 +577,10 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 				innerGap := max(7, sc(10*fontScale))
 				height = max(23, sc(31*fontScale))
 				leftW := padX + font.MeasureString(face, leftText).Ceil() + innerGap
-				rightW := innerGap + font.MeasureString(face, ageLabel).Ceil() + padX
+				rightW := innerGap + (ratingLine{numericAgeRun(ageLabel, cfg.AgeRatingFormat)}).width(face) + padX
 				if certificate != nil {
 					rightW = certificationWidth(certificate, height-6) + 8
-				} else if cfg.AgeStyleSelected || cfg.AgeRatingFormat == AgeRatingBadge {
+				} else if cfg.studioAgeStyle() != "" {
 					rightW = max(height, rightW) + 4
 				}
 				width = leftW + 1 + rightW
@@ -578,7 +596,7 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 				defer face.Close()
 				padX = max(10, sc(13*fontScale))
 				height = max(24, sc(31*fontScale))
-				width = max(height, font.MeasureString(face, ageLabel).Ceil()+2*padX)
+				width = max(height, (ratingLine{numericAgeRun(ageLabel, cfg.AgeRatingFormat)}).width(face)+2*padX)
 				if certificate != nil {
 					width = certificationWidth(certificate, height)
 				}
@@ -636,7 +654,7 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 				return plan, err
 			}
 			if fits {
-				qRect := image.Rect(w-margin-pw, margin, w-margin, margin+ph)
+				qRect := image.Rect(qualityRight-pw, qualityY, qualityRight, qualityY+ph)
 				if topRibbonRect.Empty() || !qRect.Overlaps(topRibbonRect) {
 					commit(cands[0], qRect, fs, text, chips, padX, splitX)
 					return plan, nil
@@ -648,7 +666,7 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 	// Pass B: If top ribbon is a centered notch, banner, or top strip, move the
 	// quality mark cleanly below the ribbon band so full facts stay intact with zero overlap.
 	if !topRibbonRect.Empty() && (plan.ribbonShape == RibbonShapeNotch || plan.ribbonShape == RibbonShapeBanner || plan.ribbonShape == RibbonShapeTop) {
-		yBelow := topRibbonRect.Max.Y + gutter
+		yBelow := max(qualityY, topRibbonRect.Max.Y+gutter)
 		for _, cand := range cands {
 			for _, fScale := range []float64{1.0, 0.88} {
 				pw, ph, padX, splitX, fs, text, chips, fits, err := tryMeasure(qStyle, cand, fScale, availFullW)
@@ -656,7 +674,7 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 					return plan, err
 				}
 				if fits {
-					commit(cand, image.Rect(w-margin-pw, yBelow, w-margin, yBelow+ph), fs, text, chips, padX, splitX)
+					commit(cand, image.Rect(qualityRight-pw, yBelow, qualityRight, yBelow+ph), fs, text, chips, padX, splitX)
 					return plan, nil
 				}
 			}
@@ -673,7 +691,7 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 					return plan, err
 				}
 				if fits {
-					qRect := image.Rect(w-margin-pw, margin, w-margin, margin+ph)
+					qRect := image.Rect(qualityRight-pw, qualityY, qualityRight, qualityY+ph)
 					if topRibbonRect.Empty() || !qRect.Overlaps(topRibbonRect) {
 						commit(cand, qRect, fs, text, chips, padX, splitX)
 						return plan, nil
@@ -684,9 +702,9 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 	}
 
 	// Final guaranteed non-overlapping fallback below the ribbon band.
-	yBelow := margin
+	yBelow := qualityY
 	if !topRibbonRect.Empty() {
-		yBelow = topRibbonRect.Max.Y + gutter
+		yBelow = max(yBelow, topRibbonRect.Max.Y+gutter)
 	}
 	for _, cand := range cands {
 		pw, ph, padX, splitX, fs, text, chips, fits, err := tryMeasure(qStyle, cand, 0.85, availFullW)
@@ -695,7 +713,7 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 		}
 		if fits || cand.age == "" {
 			pw = min(pw, availFullW)
-			commit(cand, image.Rect(w-margin-pw, yBelow, w-margin, yBelow+ph), fs, text, chips, padX, splitX)
+			commit(cand, image.Rect(qualityRight-pw, yBelow, qualityRight, yBelow+ph), fs, text, chips, padX, splitX)
 			return plan, nil
 		}
 	}
@@ -825,8 +843,7 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 	scoreColor := scoreTierColor(elements.NumericScore, cfg.RatingPalette, posterAccent, customAccent)
 
 	hasAgeObj := cfg.Canvas != nil && cfg.Canvas.hasAgeObject()
-	hasAgeMarks := cfg.Quality && (cfg.QualityStyle == QualityStyleAgeOnly || cfg.QualityStyle == QualityStyleQualityAge)
-	if preview != nil && (hasAgeObj || hasAgeMarks) {
+	if preview != nil {
 		if err := s.paintAgeStylePreviews(ctx, preview, tint); err != nil {
 			return err
 		}
@@ -845,6 +862,9 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 	standaloneAgeSample := false
 	if isPreview && cfg.ShowAgeRating() && hasAgeObj && standaloneAgeText == "" {
 		standaloneAgeText = "PG-13"
+		if cfg.isNumericAgeRating() {
+			standaloneAgeText = "13+"
+		}
 		standaloneAgeSample = true
 	}
 	standaloneAgeActive := cfg.ShowAgeRating() && hasAgeObj && standaloneAgeText != ""
@@ -941,7 +961,20 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 	}
 
 	// 6. Bottom ratings & details zone (content rating omitted if already shown in top/standalone age)
-	if (cfg.Ratings || cfg.Details) && cfg.RatingLayout != RatingLayoutOff {
+	if (cfg.Ratings || cfg.Details || (cfg.RatingLayout == RatingLayoutInfoStrip && cfg.ShowAgeRating())) && cfg.RatingLayout != RatingLayoutOff {
+		if !showsAge && cfg.ShowAgeRating() && elements.ContentRating != "" {
+			elements.bottomAgeRun = numericAgeRun(elements.ContentRating, cfg.AgeRatingFormat)
+			switch {
+			case elements.certificationImage != nil:
+				elements.bottomAgeRun = ratingRun{icon: elements.certificationImage}
+			case cfg.studioAgeStyle() != "" && !cfg.isNumericAgeRating():
+				badge, err := s.rasterAgeMark(elements.ContentRating, cfg.studioAgeStyle(), tint)
+				if err != nil {
+					return err
+				}
+				elements.bottomAgeRun = ratingRun{icon: badge}
+			}
+		}
 		addBuiltin("ratings", "ratings", false, func(target *image.RGBA) error {
 			if bottomStrip {
 				target = target.SubImage(image.Rect(0, 0, w, topPlan.ribbonRect.Min.Y)).(*image.RGBA)
@@ -965,6 +998,8 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 				}
 			}
 			switch cfg.RatingLayout {
+			case RatingLayoutInfoStrip:
+				return s.paintInfoStrip(target, elements, cfg, showsAge, sc, scale)
 			case RatingLayoutFrostedBar:
 				return s.paintFrostedBar(target, elements, cfg, tint, scoreColor, showsAge, scale)
 			case RatingLayoutScoreBar:
@@ -1009,6 +1044,11 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 		}
 	}
 
+	if elements.Frame != nil {
+		addBuiltin("status-frame", "status-frame", false, func(target *image.RGBA) error {
+			return s.paintStatusFrame(target, cfg.StatusFrame, elements.Frame, sc, scale)
+		})
+	}
 	return paintStudioLayers(ctx, dst, cfg.Canvas, layers)
 }
 
@@ -1604,7 +1644,7 @@ func (s *Service) paintQualityAgeSplitPill(dst *image.RGBA, plan topZonePlan, cf
 		drawCenteredText(dst, face, fitStudioLabel(face, plan.qualityText, leftRect.Dx()-8), leftRect, ink)
 		if plan.qualityCertificate != nil {
 			paintCertification(dst, plan.qualityCertificate, rightRect.Inset(3))
-		} else if cfg.AgeStyleSelected || cfg.AgeRatingFormat == AgeRatingBadge {
+		} else if cfg.studioAgeStyle() != "" {
 			return s.paintAgeBadgeAt(dst, rightRect.Inset(2), plan.qualityAge, plan.qualityFont, cfg.studioAgeStyle(), tint, scale)
 		} else {
 			drawCenteredText(dst, face, fitStudioLabel(face, strings.ToUpper(strings.TrimSpace(plan.qualityAge)), rightRect.Dx()-6), rightRect, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
@@ -1631,7 +1671,7 @@ func (s *Service) paintStandaloneAge(dst *image.RGBA, ageText string, certificat
 	if err != nil {
 		return err
 	}
-	tw := font.MeasureString(face, label).Ceil()
+	tw := (ratingLine{numericAgeRun(label, cfg.AgeRatingFormat)}).width(face)
 	face.Close()
 
 	padX := max(10, sc(14))
@@ -1669,43 +1709,52 @@ func (s *Service) paintStandaloneAge(dst *image.RGBA, ageText string, certificat
 
 // Render the card samples with the same shapes, font and artwork as the poster.
 func (s *Service) paintAgeStylePreviews(ctx context.Context, preview *canvasPreview, tint color.NRGBA) error {
-	label := preview.ageText
-	if label == "" {
-		label = "PG-13"
-	}
+	text, official, number := preview.ageText, preview.officialAgeText, preview.numericAgeText
 	key := preview.ageBadgeKey
-	if preview.officialAgeText == "" && preview.ageText == "" {
+	if text == "" && official == "" && number == "" {
+		text, official, number = "PG-13", "PG-13", "13+"
 		key = certificationBadgeKey("US", "PG-13")
 	}
 	certificate := loadCertificationBadge(ctx, key)
-	face, err := s.renderFace(13.5)
-	if err != nil {
-		return err
-	}
-	defer face.Close()
-	preview.AgeStylePreviews = make(map[string]string, 4)
-	for _, style := range []string{"official", AgeStyleShield, AgeStylePill, AgeStyleMinimal} {
+	preview.AgeStylePreviews = make(map[string]string, 6)
+	for _, card := range []struct{ key, style, label string }{
+		{"official", AgeStyleShield, official},
+		{AgeStyleShield, AgeStyleShield, text},
+		{AgeStylePill, AgeStylePill, text},
+		{AgeStyleMinimal, AgeStyleMinimal, text},
+		{AgeRatingNumber, AgeRatingNumber, number},
+		{AgeRatingCheck, AgeRatingCheck, number},
+	} {
 		sample := image.NewRGBA(image.Rect(0, 0, 112, 37))
-		if style == "official" && certificate != nil {
+		if card.key == "official" && certificate != nil {
 			paintCertification(sample, certificate, sample.Bounds().Inset(2))
 		} else {
-			text := label
-			if style == "official" && preview.officialAgeText != "" {
-				text = preview.officialAgeText
-			}
-			width := min(108, max(33, font.MeasureString(face, strings.ToUpper(text)).Ceil()+28))
-			rect := image.Rect((112-width)/2, 2, (112+width)/2, 35)
-			if err := s.paintAgeBadgeAt(sample, rect, text, 13.5, style, tint, 1); err != nil {
+			mark, err := s.rasterAgeMark(card.label, card.style, tint)
+			if err != nil {
 				return err
 			}
+			x := (sample.Bounds().Dx() - mark.Bounds().Dx()) / 2
+			draw.Draw(sample, mark.Bounds().Add(image.Pt(x, 0)), mark, image.Point{}, draw.Over)
 		}
 		var data bytes.Buffer
 		if err := png.Encode(&data, sample); err != nil {
 			return err
 		}
-		preview.AgeStylePreviews[style] = canvasDataURL("image/png", data.Bytes())
+		preview.AgeStylePreviews[card.key] = canvasDataURL("image/png", data.Bytes())
 	}
 	return nil
+}
+
+func (s *Service) rasterAgeMark(label, style string, tint color.NRGBA) (*image.RGBA, error) {
+	const size = 13.5
+	face, err := s.renderFace(size)
+	if err != nil {
+		return nil, err
+	}
+	width := min(112, max(37, (ratingLine{numericAgeRun(strings.ToUpper(label), style)}).width(face)+32))
+	face.Close()
+	mark := image.NewRGBA(image.Rect(0, 0, width, 37))
+	return mark, s.paintAgeBadgeAt(mark, mark.Bounds().Inset(2), label, size, style, tint, 1)
 }
 
 func (s *Service) paintAgeBadgeAt(dst *image.RGBA, rect image.Rectangle, label string, fontSize float64, style string, tint color.NRGBA, scale float64) error {
@@ -1723,6 +1772,9 @@ func (s *Service) paintAgeBadgeAt(dst *image.RGBA, rect image.Rectangle, label s
 	white := color.NRGBA{R: 255, G: 255, B: 255, A: 255}
 
 	switch style {
+	case AgeRatingNumber, AgeRatingCheck:
+		line := ratingLine{numericAgeRun(fitted, style)}
+		line.paint(dst, face, rect.Min.X+max(0, (rect.Dx()-line.width(face))/2), rect, white, true)
 	case AgeStylePill:
 		radius := rect.Dy() / 2
 		drawSoftDropShadow(dst, rect, radius, max(2, int(math.Round(2*scale))), 120)
@@ -1895,11 +1947,7 @@ func (s *Service) paintMinimalistRating(dst *image.RGBA, elements PosterElements
 		if len(parts) > 0 {
 			parts = append(parts, ratingRun{text: "  ·  "})
 		}
-		if elements.certificationImage != nil {
-			parts = append(parts, ratingRun{icon: elements.certificationImage})
-		} else {
-			parts = append(parts, ratingRun{text: strings.TrimSpace(elements.ContentRating)})
-		}
+		parts = append(parts, elements.bottomAgeRun)
 	}
 	if len(parts) == 0 {
 		return nil

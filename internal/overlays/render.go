@@ -111,22 +111,15 @@ func (s *Service) renderFace(size float64) (font.Face, error) {
 	if s.fontErr != nil {
 		return nil, s.fontErr
 	}
-	return opentype.NewFace(s.parsedFont, &opentype.FaceOptions{Size: size, DPI: 72, Hinting: font.HintingFull})
+	face, err := opentype.NewFace(s.parsedFont, &opentype.FaceOptions{Size: size, DPI: 72, Hinting: font.HintingFull})
+	if err != nil {
+		return nil, err
+	}
+	return posterFace{Face: face, size: size}, nil
 }
 
 func rounded(dst *image.RGBA, rect image.Rectangle, radius int, c color.NRGBA) {
-	// An alpha mask preserves both the source image and the straight-alpha fill.
-	mask := image.NewAlpha(rect)
-	for y := rect.Min.Y; y < rect.Max.Y; y++ {
-		for x := rect.Min.X; x < rect.Max.X; x++ {
-			cx := max(rect.Min.X+radius, min(x, rect.Max.X-radius-1))
-			cy := max(rect.Min.Y+radius, min(y, rect.Max.Y-radius-1))
-			dist := math.Hypot(float64(x-cx), float64(y-cy))
-			coverage := math.Max(0, math.Min(1, float64(radius)+0.5-dist))
-			mask.SetAlpha(x, y, color.Alpha{A: uint8(255 * coverage)})
-		}
-	}
-	draw.DrawMask(dst, rect, image.NewUniform(c), image.Point{}, mask, rect.Min, draw.Over)
+	paintRoundedRaster(dst, rect, radius, 0, c)
 }
 
 func (s *Service) paintBadges(dst *image.RGBA, labels []string, cfg Settings) error {

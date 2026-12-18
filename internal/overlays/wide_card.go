@@ -10,7 +10,6 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
-	"image/jpeg"
 	"math"
 	"strings"
 
@@ -38,7 +37,7 @@ func (s *Service) WideCard(ctx context.Context, backdrop, logo []byte, title str
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		backdropImg, _, err := image.Decode(bytes.NewReader(backdrop))
+		backdropImg, err := s.generated.decodeSource(ctx, backdrop)
 		if err != nil {
 			return nil, err
 		}
@@ -60,14 +59,10 @@ func (s *Service) WideCard(ctx context.Context, backdrop, logo []byte, title str
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		var out bytes.Buffer
-		if err := jpeg.Encode(&out, dst, &jpeg.Options{Quality: 88}); err != nil {
-			return nil, err
-		}
-		return out.Bytes(), nil
+		return encodePosterJPEG(dst)
 	}
 	if kitimages.NoStore(ctx) {
-		data, err := render(ctx)
+		data, err := s.generated.render(ctx, render)
 		return data, "image/jpeg", err
 	}
 	hash := sha256.New()
@@ -76,7 +71,8 @@ func (s *Service) WideCard(ctx context.Context, backdrop, logo []byte, title str
 	_, _ = fmt.Fprintf(hash, "|l:%d:", len(logo))
 	_, _ = hash.Write(logo)
 	_, _ = fmt.Fprintf(hash, "|widecard-v1:%d:%s:jpeg88", width, cleanTitle)
-	data, err := s.generated.get(ctx, hex.EncodeToString(hash.Sum(nil)), render)
+	key := hex.EncodeToString(hash.Sum(nil))
+	data, err := s.generated.getVariant(ctx, versionedPosterKey(key, wideDiskVersion), key, render)
 	return data, "image/jpeg", err
 }
 

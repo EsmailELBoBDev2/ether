@@ -221,6 +221,16 @@ export function CacheOverview({
               </div>
             </div>
           </div>
+          {s?.posters && (
+            <p className="text-sm text-fg-muted">
+              {tn(
+                s.posters.count,
+                "Posters: {size} · {count} poster",
+                "Posters: {size} · {count} posters",
+                { size: formatBytes(s.posters.bytes) },
+              )}
+            </p>
+          )}
           <MemoryCacheSettings
             memory={s?.memory}
             savedBytes={memoryBytes}

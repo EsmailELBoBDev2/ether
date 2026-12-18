@@ -410,6 +410,7 @@ type canvasPreview struct {
 	ageBadgeKey      string
 	ageText          string
 	officialAgeText  string
+	numericAgeText   string
 	AgeStylePreviews map[string]string `json:"ageStylePreviews,omitempty"`
 	landscape        bool
 	Base             string        `json:"base"` // data:image/jpeg;base64,...
@@ -951,26 +952,9 @@ func roundedRectCoverage(r image.Rectangle, rad, x, y int) float64 {
 }
 
 func drawRoundedFrame(dst *image.RGBA, rect image.Rectangle, radius, thickness int, c color.NRGBA) {
-	if rect.Empty() || thickness <= 0 {
-		return
+	if thickness > 0 {
+		paintRoundedRaster(dst, rect, radius, thickness, c)
 	}
-	inner := rect.Inset(thickness)
-	innerRadius := max(0, radius-thickness)
-	mask := image.NewAlpha(rect)
-	for y := rect.Min.Y; y < rect.Max.Y; y++ {
-		for x := rect.Min.X; x < rect.Max.X; x++ {
-			outerCov := roundedRectCoverage(rect, radius, x, y)
-			if outerCov <= 0 {
-				continue
-			}
-			innerCov := roundedRectCoverage(inner, innerRadius, x, y)
-			cov := math.Max(0, outerCov-innerCov)
-			if cov > 0 {
-				mask.SetAlpha(x, y, color.Alpha{A: uint8(math.Round(255 * cov))})
-			}
-		}
-	}
-	draw.DrawMask(dst, rect, image.NewUniform(c), image.Point{}, mask, rect.Min, draw.Over)
 }
 
 // drawSoftDropShadow paints a subtle drop shadow exclusively outside rect so

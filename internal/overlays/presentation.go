@@ -9,6 +9,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	ratingkit "github.com/braedonsaunders/ether/internal/frontend/kit/ratings"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"github.com/braedonsaunders/ether/internal/ratings"
 )
 
@@ -26,6 +27,7 @@ type Presentation struct {
 	Layers              []LayerReport `json:"layers"`
 	EpisodeBadgesOff    bool          `json:"episodeBadgesOff,omitempty"`
 	ratingStart         int
+	releaseLabel        string
 	legacyCertification *legacyCertificationMark
 	Elements            PosterElements `json:"elements,omitempty"`
 }
@@ -99,7 +101,7 @@ func episodeBadgesOff(t *core.Title, cfg Settings) bool {
 }
 
 func (s *Service) presentation(ctx context.Context, u *core.User, t *core.Title, cfg Settings, lang string) Presentation {
-	if episodeBadgesOff(t, cfg) {
+	if episodeBadgesOff(t, cfg) && ctx.Value(canvasPreviewKey{}) == nil {
 		return posterPlan(t, cfg, time.Time{}, Facts{}, nil, nil, nil, lang)
 	}
 	evalCfg := cfg
@@ -127,24 +129,29 @@ func (s *Service) presentation(ctx context.Context, u *core.User, t *core.Title,
 	}
 	regions, _ := contentrating.ViewerRegions(ctx)
 	preview, _ := ctx.Value(canvasPreviewKey{}).(*canvasPreview)
-	if (evalCfg.AgeRatingFormat == AgeRatingBadge || evalCfg.AgeStyleSelected || preview != nil) && len(regions) == 0 {
+	if len(regions) == 0 && (evalCfg.usesRegionalAgeRating() || preview != nil || (evalCfg.AgeStyle != "" && t.ContentRating == "")) {
 		var serverRegion string
 		if s.o.CatalogRegion != nil {
 			serverRegion = s.o.CatalogRegion()
 		}
 		regions = contentrating.PreferredRegions(lang, serverRegion)
 	}
-	plan := posterPlan(t, evalCfg, s.o.Now(), f, scores, sets, pluginLabels, lang, regions...)
-	if preview != nil {
-		label, country := contentrating.Display(t.ContentRating, t.ContentRatings, regions...)
-		preview.ageBadgeKey = certificationBadgeKey(country, label)
-		preview.ageText = strings.TrimSpace(t.ContentRating)
-		preview.officialAgeText = strings.TrimSpace(label)
-		if preview.ageText == "" {
-			preview.ageText = preview.officialAgeText
+	now := s.o.Now()
+	result := posterPlan(t, evalCfg, now, f, scores, sets, pluginLabels, lang, regions...)
+	if evalCfg.Enabled && !result.EpisodeBadgesOff && evalCfg.StatusFrame.active() {
+		ctx = s.withFrameEvidence(ctx, []core.Title{*t})
+		evidence, _ := ctx.Value(frameEvidenceKey{}).(map[core.RatingKey]frameEvidence)
+		result.Elements.Frame = evalCfg.StatusFrame.mark(t, now, evidence[t.Key], lang)
+		if mark := result.Elements.Frame; mark != nil && !mark.releaseDate.IsZero() {
+			result.releaseLabel = rowtext.ReleaseDateLabel(mark.releaseDate, now, lang)
 		}
 	}
-	return plan
+	if preview != nil {
+		preview.ageText, _ = posterAge(t, Settings{AgeStyle: AgeStyleShield}, lang, regions)
+		preview.officialAgeText, preview.ageBadgeKey = posterAge(t, Settings{AgeRatingFormat: AgeRatingBadge, RatingLayout: RatingLayoutPills}, lang, regions)
+		preview.numericAgeText, _ = posterAge(t, Settings{AgeRatingFormat: AgeRatingNumber}, lang, regions)
+	}
+	return result
 }
 
 func firstEnabledPluginLabel(cfg Settings, pluginSets []PluginBadgeSet, pluginLabels map[string][]string) string {
@@ -190,22 +197,36 @@ func ribbonQualityLabel(tokens []string) string {
 
 }
 
+func posterAge(t *core.Title, cfg Settings, lang string, regions []string) (age, badge string) {
+	age = strings.TrimSpace(t.ContentRating)
+	if !cfg.usesRegionalAgeRating() && (cfg.AgeStyle == "" || age != "") {
+		return age, ""
+	}
+	if len(regions) == 0 {
+		regions = contentrating.PreferredRegions(lang, "")
+	}
+	label, country := contentrating.Display(t.ContentRating, t.ContentRatings, regions...)
+	switch cfg.AgeRatingFormat {
+	case AgeRatingBadge:
+		badge = certificationBadgeKey(country, label)
+		if badge != "" || (cfg.UsesStudioCompositor() && age == "") {
+			age = label
+		}
+	case AgeRatingNumber, AgeRatingCheck:
+		age = numericAge(label, country)
+	default:
+		age = label
+	}
+	return age, badge
+}
+
 func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ratings.Badge, pluginSets []PluginBadgeSet, pluginLabels map[string][]string, lang string, regions ...string) Presentation {
 	out := Presentation{Labels: []string{}, Layers: []LayerReport{}, EpisodeBadgesOff: episodeBadgesOff(t, cfg)}
 	enabled := cfg.Enabled && !out.EpisodeBadgesOff
 	studio := cfg.UsesStudioCompositor()
-	age, badge := t.ContentRating, ""
-	if enabled && cfg.ShowAgeRating() && (cfg.AgeRatingFormat == AgeRatingBadge || (cfg.AgeStyleSelected && age == "")) {
-		if len(regions) == 0 {
-			regions = contentrating.PreferredRegions(lang, "")
-		}
-		label, country := contentrating.Display(t.ContentRating, t.ContentRatings, regions...)
-		if cfg.AgeRatingFormat == AgeRatingBadge {
-			badge = certificationBadgeKey(country, label)
-		}
-		if badge != "" || (studio && (age == "" || (cfg.AgeStyleSelected && label != ""))) {
-			age = label
-		}
+	age, badge := strings.TrimSpace(t.ContentRating), ""
+	if enabled && cfg.ShowAgeRating() {
+		age, badge = posterAge(t, cfg, lang, regions)
 	}
 	add := func(key string, on bool, labels []string, ready, missing string) {
 		l := LayerReport{Key: key, State: "off", Labels: []string{}, Reason: "Layer switched off"}
@@ -522,10 +543,17 @@ func formatStudioRatings(selected []ratings.Badge, cfg Settings) ([]string, stri
 			parts = append(parts, formatStudioRatingBadge(b, true))
 		}
 		combined := fmt.Sprintf("%.1f", sum/float64(len(selected)))
+		if cfg.RatingLayout == RatingLayoutInfoStrip {
+			combined = fmt.Sprintf("%.0f%%", 10*sum/float64(len(selected)))
+		}
 		return []string{combined}, fmt.Sprintf("Combined %s from %s", combined, strings.Join(parts, ", "))
 	}
 	scores := make([]string, 0, len(selected))
 	for _, b := range selected {
+		if cfg.RatingLayout == RatingLayoutInfoStrip && b.Scale > 0 {
+			scores = append(scores, fmt.Sprintf("%s %.0f%%", ratingMark(b), b.Value/b.Scale*100))
+			continue
+		}
 		scores = append(scores, formatStudioRatingBadge(b, cfg.HideDenominator))
 	}
 	return scores, "Source-labelled catalogue or cached provider scores"

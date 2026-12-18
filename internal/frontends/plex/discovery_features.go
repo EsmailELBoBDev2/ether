@@ -190,6 +190,10 @@ func (s *Server) decorateDiscoveryMetadata(ctx context.Context, pr *Request, t, 
 			}
 		}
 	}
+	if selected.ReleaseLabel != "" {
+		m.Tagline = selected.ReleaseLabel
+	}
+
 	if selected.PosterVersion != "" {
 		m.Thumb = discoveryArtworkURL(t.Key, "poster", selected.PosterVersion, pr.Language)
 		if t.Type != frontend.TypeEpisode {
@@ -409,6 +413,19 @@ func (s *Server) watchlistArtworkAllowed(ctx context.Context, pr *Request, t *fr
 	return (s.admittedTitle(t) || s.futurePlaybackTitle(t)) && s.watchlistAllowedTitle(ctx, pr, t)
 }
 
+// The collection handler has already authorized the placeholder.
+func (s *Server) renderPlaceholderStudio(r *http.Request, t *frontend.Title, width int) ([]byte, string, error) {
+	d := s.discovery()
+	pr := FromContext(r.Context())
+	if d == nil || d.Overlays == nil || !d.SelectArtwork(r.Context(), pr.User, t, pr.Language).ReleaseFrame {
+		return nil, "", frontend.ErrNotFound
+	}
+	if width == 0 {
+		width = unsizedImageWidth(r, "poster", 500)
+	}
+	return d.RenderArtworkSized(portraitPhotoCanvas(r), pr.User, t, "poster", pr.Language, kitimages.PosterWidthBucket(width))
+}
+
 // serveDiscoveryPoster also serves Plex's photo transcode wrapper. Keep the
 // authenticated outer request: credentials inside an artwork URL grant nothing.
 func (s *Server) serveDiscoveryPoster(w http.ResponseWriter, r *http.Request, k frontend.RatingKey, kind, lang string) {
@@ -438,7 +455,7 @@ func (s *Server) serveDiscoveryPoster(w http.ResponseWriter, r *http.Request, k 
 		if width > 0 || height > 0 {
 			// The photo transform owns the final fit. Give it the catalogue
 			// source instead of a JPEG already scaled to the render bucket.
-			ctx = kitimages.WithRasterFit(ctx)
+			ctx = kitimages.WithRasterFit(portraitPhotoCanvas(r))
 		}
 		r = r.WithContext(context.WithValue(ctx, posterPhotoKey{}, discoveryPosterPhoto))
 	}

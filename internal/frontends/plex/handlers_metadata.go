@@ -2336,6 +2336,14 @@ func (s *Server) writeOrderedCollectionPage(w http.ResponseWriter, r *http.Reque
 	}
 
 	now := s.now()
+	if c.Upcoming {
+		ctx = s.host.WithReleaseSummaryPage(ctx, page.Items, now)
+		if d := s.discovery(); d != nil && d.Overlays != nil {
+			if prepared, err := d.Overlays.WithTitlePage(ctx, pr.User, page.Items); err == nil {
+				ctx = prepared
+			}
+		}
+	}
 	var released []frontend.Title
 	for i := range page.Items {
 		if !c.Upcoming || !page.Items[i].IsFutureRelease(now) {
@@ -2545,12 +2553,24 @@ func (s *Server) watchlistPlaceholderMetadata(ctx context.Context, pr *Request, 
 func (s *Server) placeholderMetadata(ctx context.Context, pr *Request, t *frontend.Title, collection frontend.RatingKey) model.Metadata {
 	md := s.metadata(ctx, pr, t, renderOpts{})
 	md.Key = "/library/metadata/" + t.Key.String() + "?collection=" + collection.String()
-	// Future placeholders use base TMDB artwork through the collection-scoped
-	// image handler; overlays and custom poster providers require released titles.
+	studioPoster := ""
+	if selected := s.discovery(); selected != nil {
+		if token := strings.TrimPrefix(md.Thumb, "/library/metadata/"+t.Key.String()+"/thumb/"); token != md.Thumb {
+			if version, kind, _, ok := decodeDiscoveryArtworkToken(token); ok && kind == "poster" {
+				// The selection already used the page's cached rating and release facts.
+				if selectedArt := selected.SelectArtwork(ctx, pr.User, t, pr.Language); selectedArt.ReleaseFrame {
+					studioPoster = version
+				}
+			}
+		}
+	}
 	md.Thumb = s.thumbURL(t)
 	md.Art = s.artURL(t)
 	if md.Thumb != "" {
 		md.Thumb += "?collection=" + collection.String()
+		if studioPoster != "" {
+			md.Thumb += "&studio=" + studioPoster
+		}
 	}
 	if md.Art != "" {
 		md.Art += "?collection=" + collection.String()

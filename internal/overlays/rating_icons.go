@@ -4,15 +4,14 @@ import (
 	"bytes"
 	"context"
 	"embed"
+	"fmt"
 	"image"
 	"image/color"
-	"image/draw"
 	"image/png"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/ratings"
-	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/font"
 )
 
@@ -48,7 +47,11 @@ func posterRatingIcons(scores []ratings.Badge, sets []PluginBadgeSet, cfg Settin
 			if icons == nil {
 				icons = make([]ratingIcon, len(scores))
 			}
-			icons[i] = ratingIcon{Score: formatStudioRatingValue(score, cfg.HideDenominator), SVG: svg, Plugin: plugin}
+			value := formatStudioRatingValue(score, cfg.HideDenominator)
+			if cfg.RatingLayout == RatingLayoutInfoStrip && score.Scale > 0 {
+				value = fmt.Sprintf("%.0f%%", score.Value/score.Scale*100)
+			}
+			icons[i] = ratingIcon{Score: value, SVG: svg, Plugin: plugin}
 		}
 	}
 	return icons
@@ -194,7 +197,7 @@ func (line ratingLine) paint(dst *image.RGBA, face font.Face, x int, band image.
 			if shadow && run.iconBacking {
 				rounded(dst, rect.Inset(-1), 3, color.NRGBA{A: 190})
 			}
-			xdraw.CatmullRom.Scale(dst, rect, run.icon, run.icon.Bounds(), draw.Over, nil)
+			paintPosterIcon(dst, rect, run.icon)
 			x += w + gap
 		}
 		if shadow {

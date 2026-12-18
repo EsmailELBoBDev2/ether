@@ -29,9 +29,10 @@ import { t } from "../../../i18n";
 import { useLocale } from "../../../i18n/react";
 import { searchSelectLabels } from "../../../i18n/appkit-labels";
 import {
+  DEFAULT_STATUS_FRAME,
   inferOverlaysEnabled,
   normalizeOverlays,
-  type AgeStyle,
+  type AgeStyleCard,
   type ArtworkExplanation,
   type ArtworkMode,
   type CanvasShapeKind,
@@ -42,6 +43,7 @@ import {
   type Overlays,
   type QualityStyle,
   type RatingLayout,
+  type StatusFrame,
   type RatingPalette,
   type RibbonFinish,
   type RibbonShape,
@@ -149,6 +151,7 @@ function SegmentedToggle<T extends string>({
 
 function VisualCardGrid<T extends string>({
   label,
+  groupLabel,
   value,
   columns = 2,
   allowReselect = false,
@@ -158,9 +161,10 @@ function VisualCardGrid<T extends string>({
 }: {
   label: string;
   value: T;
+  groupLabel?: string;
   columns?: 2 | 3;
   allowReselect?: boolean;
-  options: ReadonlyArray<{ value: T; label: string; preview: ReactNode }>;
+  options: ReadonlyArray<{ value: T; label: string; title?: string; preview: ReactNode }>;
   disabled?: boolean;
   onChange: (value: T) => void;
 }) {
@@ -169,7 +173,7 @@ function VisualCardGrid<T extends string>({
       <span className="block text-[11px] font-medium text-fg-muted">{label}</span>
       <div
         role="radiogroup"
-        aria-label={label}
+        aria-label={groupLabel ?? label}
         className={cn("grid gap-1.5", columns === 3 ? "grid-cols-3" : "grid-cols-2")}
       >
         {options.map((opt) => {
@@ -180,6 +184,7 @@ function VisualCardGrid<T extends string>({
               type="button"
               role="radio"
               aria-checked={active}
+              title={opt.title}
               disabled={disabled}
               onClick={() => {
                 if (allowReselect || opt.value !== value) onChange(opt.value);
@@ -350,6 +355,16 @@ function RatingLayoutPreview({ layout }: { layout: Exclude<RatingLayout, "" | "o
             fill="currentColor"
             fillOpacity="0.45"
           />
+        </>
+      ) : layout === "info_strip" ? (
+        <>
+          <rect x="1" y="18" width="42" height="11" rx="3" fill="#080a10" fillOpacity="0.8" />
+          {[7, 21, 35].map((x, index) => (
+            <g key={x}>
+              <circle cx={x} cy="24" r="1.7" fill={["#6de8ad", "#e76153", "#ffd76c"][index]} />
+              <rect x={x + 2.6} y="23.2" width="5" height="1.6" rx="0.8" fill="#fff" />
+            </g>
+          ))}
         </>
       ) : layout === "score_bar" ? (
         <>
@@ -643,21 +658,35 @@ export function PosterInspector({
     onChange(next);
   };
 
+  const statusFrame = settings.statusFrame ?? { ...DEFAULT_STATUS_FRAME, enabled: false };
+  const editFrame = (patch: Partial<StatusFrame>) =>
+    commitPatch({ statusFrame: { ...statusFrame, ...patch } });
   const hasAgeMarks =
     settings.quality &&
     (settings.qualityStyle === "age_only" || settings.qualityStyle === "quality_age");
   const standaloneAge = settings.canvas?.objects?.age;
   const hasVisibleStandaloneAge = Boolean(standaloneAge && !standaloneAge.hidden);
   const ageStyleControl = (
-    <VisualCardGrid<"official" | Exclude<AgeStyle, "">>
-      label={selectedLayer?.kind === "marks" ? t("Age rating") : t("Style")}
+    <VisualCardGrid<AgeStyleCard>
+      label={t("Style")}
+      groupLabel={t("Show the age rating as")}
+      columns={3}
       disabled={disabled}
-      allowReselect={!settings.ageStyleSelected}
-      value={settings.ageRatingFormat === "badge" ? "official" : settings.ageStyle || "shield"}
+      allowReselect={
+        !settings.ageRatingFormat || (settings.ageRatingFormat === "text" && !settings.ageStyle)
+      }
+      value={
+        settings.ageRatingFormat === "badge"
+          ? "official"
+          : settings.ageRatingFormat === "number" || settings.ageRatingFormat === "check"
+            ? settings.ageRatingFormat
+            : settings.ageStyle || "shield"
+      }
       options={[
         {
           value: "official",
           label: t("Official mark"),
+          title: t("Badge"),
           preview: <AgeStylePreview src={ageStylePreviews?.official} />,
         },
         {
@@ -675,14 +704,26 @@ export function PosterInspector({
           label: t("Minimal"),
           preview: <AgeStylePreview src={ageStylePreviews?.minimal} />,
         },
+        {
+          value: "number",
+          label: t("Number"),
+          title: t("Age number"),
+          preview: <AgeStylePreview src={ageStylePreviews?.number} />,
+        },
+        {
+          value: "check",
+          label: t("Number ✓"),
+          title: t("Age with check mark"),
+          preview: <AgeStylePreview src={ageStylePreviews?.check} />,
+        },
       ]}
-      onChange={(style) =>
-        commitPatch({
-          ageRatingFormat: style === "official" ? "badge" : "text",
-          ageStyle: style === "official" ? "" : style,
-          ageStyleSelected: true,
-        })
-      }
+      onChange={(style) => {
+        if (style === "official" || style === "number" || style === "check") {
+          commitPatch({ ageRatingFormat: style === "official" ? "badge" : style, ageStyle: "" });
+        } else {
+          commitPatch({ ageRatingFormat: "text", ageStyle: style });
+        }
+      }}
     />
   );
   const ageShieldFallback =
@@ -1164,6 +1205,11 @@ export function PosterInspector({
                     value: "minimalist",
                     label: t("Minimalist"),
                     preview: <RatingLayoutPreview layout="minimalist" />,
+                  },
+                  {
+                    value: "info_strip",
+                    label: t("Soft info strip"),
+                    preview: <RatingLayoutPreview layout="info_strip" />,
                   },
                   {
                     value: "clean",
@@ -1736,20 +1782,7 @@ export function PosterInspector({
             disabled={disabled}
             onChange={(ageRating) => commitPatch({ ageRating })}
           />
-          {!hasVisibleStandaloneAge && !hasAgeMarks ? (
-            <SegmentedToggle<"badge" | "text">
-              label={t("Show the age rating as")}
-              disabled={disabled}
-              value={settings.ageRatingFormat ?? "text"}
-              options={[
-                { value: "badge", label: t("Badge") },
-                { value: "text", label: t("Text") },
-              ]}
-              onChange={(ageRatingFormat) =>
-                commitPatch({ ageRatingFormat, ageStyleSelected: undefined })
-              }
-            />
-          ) : null}
+          {!hasVisibleStandaloneAge && !hasAgeMarks ? ageStyleControl : null}
           <SwitchRow
             id="overview-episode-badges"
             label={t("Badges on episodes")}
@@ -1772,6 +1805,73 @@ export function PosterInspector({
             onChange={(localize) => commitPatch({ localize })}
           />
         </div>
+      </InspectorSection>
+
+      <InspectorSection title={t("Release frame")} open={statusFrame.enabled}>
+        <SwitchRow
+          id="release-frame"
+          label={t("Show release frame")}
+          checked={statusFrame.enabled}
+          disabled={disabled}
+          onChange={(enabled) => editFrame({ enabled })}
+        />
+        {statusFrame.enabled ? (
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-2">
+              <ScrubNumber
+                label={t("Border thickness")}
+                min={2}
+                max={24}
+                value={statusFrame.thickness}
+                disabled={disabled}
+                onChange={(thickness) => editFrame({ thickness: Math.round(thickness) })}
+              />
+              <ScrubNumber
+                label={t("Corner roundness")}
+                min={0}
+                max={48}
+                value={statusFrame.radius}
+                disabled={disabled}
+                onChange={(radius) => editFrame({ radius: Math.round(radius) })}
+              />
+            </div>
+            <SwitchRow
+              id="release-frame-shadow"
+              label={t("Inner shadow")}
+              checked={statusFrame.shadow}
+              disabled={disabled}
+              onChange={(shadow) => editFrame({ shadow })}
+            />
+            <SegmentedToggle<StatusFrame["banner"]>
+              label={t("Banner edge")}
+              disabled={disabled}
+              value={statusFrame.banner}
+              onChange={(banner) => editFrame({ banner })}
+              options={[
+                { value: "top", label: t("Top") },
+                { value: "bottom", label: t("Bottom") },
+              ]}
+            />
+            <fieldset disabled={disabled} className="grid grid-cols-2 gap-2">
+              {(
+                [
+                  ["coming", t("Coming soon"), "#C62542"],
+                  ["expected", t("Expected release"), "#C62542"],
+                  ["waiting", t("Not available yet"), "#7738A3"],
+                  ["new", t("Newly added"), "#116C57"],
+                ] as const
+              ).map(([key, label, fallback]) => (
+                <ColorPicker
+                  key={key}
+                  label={label}
+                  value={statusFrame[key] || fallback}
+                  swatches={[fallback, "#C62542", "#7738A3", "#116C57", "#235C97", "#A44816"]}
+                  onChange={(color) => editFrame({ [key]: color })}
+                />
+              ))}
+            </fieldset>
+          </div>
+        ) : null}
       </InspectorSection>
 
       <InspectorSection title={t("Rating sources")} open={false}>

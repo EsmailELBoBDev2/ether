@@ -375,8 +375,9 @@ export function PosterEditorCanvas({
           height: baseLayer.naturalHeight * scale,
         },
         opacity: placement?.opacity ?? 1,
-        locked: Boolean(placement?.locked),
-        name: baseLayer.name ?? baseLayer.id,
+        locked: baseLayer.id === "status-frame" || Boolean(placement?.locked),
+        name:
+          baseLayer.id === "status-frame" ? t("Release frame") : (baseLayer.name ?? baseLayer.id),
       });
     }
 

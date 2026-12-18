@@ -68,6 +68,16 @@ type homeBuild struct {
 	pluginPartial bool
 }
 
+func (b homeBuild) isCutShort(ctx context.Context) bool {
+	return b.pluginPartial && b.err == nil && b.outcome != homeFailed &&
+		b.mc != nil && len(b.mc.Hub) > 0 && !homeRowsPartial(ctx)
+}
+
+func markHomePartial(w http.ResponseWriter) {
+	w.Header().Set("X-Ether-Home-Partial", "1")
+	w.Header().Set("Cache-Control", "no-store")
+}
+
 type homeBuildFunc func(ctx context.Context, r *http.Request) homeBuild
 
 type homeEntry struct {
@@ -98,6 +108,7 @@ type homeEntry struct {
 	failedAt    time.Time
 	pending     bool // refresh template without a reusable response
 	queued      bool
+	cutShort    bool // non-empty screen from an incomplete plugin scan
 	staleServed bool // the previous revision has had its last response
 	flight      *homeFlight
 
@@ -252,10 +263,13 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 				e.tmpl, e.pr = detachedTemplate(r, pr)
 				e.smallHost = smallHost
 			}
-			stale := e.soft != soft || age >= homeRefreshAfter || (e.outcome == homeProvisional || e.pluginPartial) && age >= homeProvisionalRefresh
+			stale := e.cutShort || e.soft != soft || age >= homeRefreshAfter || (e.outcome == homeProvisional || e.pluginPartial) && age >= homeProvisionalRefresh
 			body, gz, offset, total := e.body, e.gz, e.offset, e.total
 			impressions, warm, section := e.impressions, e.warm, e.section
 			c.mu.Unlock()
+			if e.cutShort {
+				markHomePartial(w)
+			}
 			if head {
 				s.writeBody(w, r, http.StatusOK, body, gz, offset, total)
 				return
@@ -299,15 +313,14 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	}
 	publishHomePartial(r, e.body)
 	if b.skipCache || b.outcome == homeFailed {
-		w.Header().Set("X-Ether-Home-Partial", "1")
-		w.Header().Set("Cache-Control", "no-store")
+		markHomePartial(w)
 	}
 	s.collectHomeEntryFacts(r, b, e)
 	// Publish before the response can reach another device and before browse
 	// prewarming or impression recording schedules follow-up work.
-	if !b.skipCache && cacheable {
+	if cacheable && (!b.skipCache || e.cutShort) {
 		s.storeHome(ctx, e)
-		if e.pluginPartial {
+		if e.cutShort || e.pluginPartial {
 			s.queueHomeRefresh(key, e)
 		}
 	}
@@ -327,6 +340,7 @@ func (s *Server) prepareHomeEntry(r *http.Request, b homeBuild, e homeEntry) (*h
 	e.builtAt = time.Now()
 	e.usedAt = e.builtAt
 	e.outcome, e.pluginItems, e.section = b.outcome, b.pluginItems, b.section
+	e.cutShort = b.isCutShort(r.Context())
 	e.pluginPartial = b.pluginPartial && !frontend.FullHomeBuild(r.Context())
 	if e.outcome == homeComplete && len(b.mc.Hub) == 0 {
 		e.outcome = homeEmpty
@@ -436,8 +450,7 @@ func (s *Server) writeHomeBuild(w http.ResponseWriter, r *http.Request, b homeBu
 		return
 	}
 	if b.skipCache || b.outcome == homeFailed {
-		w.Header().Set("X-Ether-Home-Partial", "1")
-		w.Header().Set("Cache-Control", "no-store")
+		markHomePartial(w)
 	}
 	pr := FromContext(r.Context())
 	s.write(w, r, b.mc)
@@ -645,7 +658,7 @@ func detachedTemplate(r *http.Request, pr *Request) (*http.Request, Request) {
 }
 
 func (s *Server) storeHome(ctx context.Context, e *homeEntry) {
-	if e.outcome == homeFailed || (isSectionHome(e.route) && e.outcome == homeProvisional) || !responseexpiry.Valid(e.until, s.now()) || !e.checks.Valid(ctx) {
+	if e.outcome == homeFailed || (isSectionHome(e.route) && e.outcome == homeProvisional && !e.cutShort) || !responseexpiry.Valid(e.until, s.now()) || !e.checks.Valid(ctx) {
 		return
 	}
 	e.size = int64(len(e.body)+len(e.gz)) + 2048
@@ -677,7 +690,8 @@ func (s *Server) storeHome(ctx context.Context, e *homeEntry) {
 		if old.generation > e.generation || old.hard.recommendations > e.hard.recommendations {
 			return
 		}
-		if e.outcome == homeProvisional && old.outcome < homeProvisional && old.hard.matches(e.hard, old.pluginItems) &&
+		if (e.outcome == homeProvisional || e.cutShort) && !old.pending && !old.cutShort && old.outcome < homeProvisional &&
+			old.hard.matches(e.hard, old.pluginItems) && !old.staleServed &&
 			responseexpiry.Valid(old.until, s.now()) {
 			if len(old.checks) == 0 {
 				return
@@ -820,7 +834,7 @@ func (s *Server) refreshHome(key string) {
 		// This entry cannot be served under the new visibility rules.
 		return
 	}
-	if !e.pending && !e.pluginPartial && isSectionHome(route) && recorded.matches(hard, e.pluginItems) && recordedSoft == soft && time.Since(e.builtAt) < homeRefreshAfter {
+	if !e.pending && !e.cutShort && !e.pluginPartial && isSectionHome(route) && recorded.matches(hard, e.pluginItems) && recordedSoft == soft && time.Since(e.builtAt) < homeRefreshAfter {
 		return
 	}
 	buildCtx, expiry, cacheable := s.getHost().TrackBrowseExpiry(withSectionHubGateRevision(ctx, rev))
@@ -829,7 +843,7 @@ func (s *Server) refreshHome(key string) {
 	}
 	r := tmpl.WithContext(buildCtx)
 	b := s.buildHomeScreen(r, build)
-	if b.err != nil || b.skipCache || b.outcome == homeFailed || pr.versionErr != nil || ctx.Err() != nil {
+	if b.err != nil || b.skipCache && !b.isCutShort(buildCtx) || b.outcome == homeFailed || pr.versionErr != nil || ctx.Err() != nil {
 		return
 	}
 	entry, err := s.prepareHomeEntry(r, b, homeEntry{key: key, route: route, hard: hard, soft: soft,

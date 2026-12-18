@@ -93,6 +93,8 @@ type ServiceDeps struct {
 	// CachedGetMany reads current cached rows in bounded batches without refresh.
 	CachedGetMany func(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error)
 	// LocalMovieTitles reads stored movies admitted by a Local folders library.
+	// LocalMovieLibraryList lets playback supply a fresh or retained declaration set.
+	LocalMovieLibraryList       func(context.Context) ([]core.Library, error)
 	LocalMovieTitles            func(context.Context, *core.User, core.Filter, []core.RatingKey) (map[core.RatingKey]core.Title, error)
 	LocalMovieSearchMemberships func(context.Context, string, []string, int) (map[string]map[core.RatingKey]float64, error)
 	// ArtworkGet and ArtworkGetMany are CachedGet and CachedGetMany for

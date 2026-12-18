@@ -236,6 +236,9 @@ func (a *App) cachedViewerTitles(ctx context.Context, viewer *core.User, keys []
 			other = append(other, key)
 		}
 	}
+	if len(other) == 0 {
+		return local, nil
+	}
 	titles, err := a.catalog.CachedGetMany(ctx, other)
 	if err != nil {
 		return nil, err

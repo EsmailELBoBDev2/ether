@@ -13,7 +13,16 @@ func (s *Service) localMovieLibraries(ctx context.Context, v *core.User) ([]core
 	if s.d.LocalMovieTitles == nil {
 		return nil, nil
 	}
-	libs, err := s.readFilterLibraries(ctx, v)
+	var libs []core.Library
+	var err error
+	if s.d.LocalMovieLibraryList != nil {
+		libs, err = s.d.LocalMovieLibraryList(ctx)
+		if err == nil {
+			libs = s.filterPublishedLibraries(ctx, v, libs)
+		}
+	} else {
+		libs, err = s.readFilterLibraries(ctx, v)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -68,13 +77,38 @@ func (s *Service) localMovieTitles(ctx context.Context, v *core.User, keys []cor
 	if err != nil {
 		return nil, err
 	}
+	resolved := movies
+	var aliases map[core.RatingKey]core.RatingKey
+	if len(libs) != 0 && s.d.ResolveTitleAliases != nil {
+		aliases, err = s.d.ResolveTitleAliases(ctx, movies)
+		if err != nil {
+			return nil, err
+		}
+		if len(aliases) > 0 {
+			resolved = slices.Clone(movies)
+			for i, key := range movies {
+				if canonical := aliases[key]; canonical != 0 {
+					resolved[i] = canonical
+				}
+			}
+		}
+	}
 	out := make(map[core.RatingKey]core.Title)
 	for _, lib := range libs {
-		titles, err := s.readLocalMovies(ctx, v, lib, movies)
+		titles, err := s.readLocalMovies(ctx, v, lib, resolved)
 		if err != nil {
 			return nil, err
 		}
 		maps.Copy(out, titles)
+	}
+	if len(aliases) > 0 {
+		requested := make(map[core.RatingKey]core.Title, len(out))
+		for i, key := range movies {
+			if title, ok := out[resolved[i]]; ok {
+				requested[key] = title
+			}
+		}
+		return requested, nil
 	}
 	return out, nil
 }

@@ -50,6 +50,15 @@ func (s *Server) localMetadataTitle(ctx context.Context, pr *Request, key fronte
 	return nil, err
 }
 
+// catalogueOrLocalTitle keeps the regular catalogue fallback for callers
+// that do not use Plex's projected metadata or episode ordering.
+func (s *Server) catalogueOrLocalTitle(ctx context.Context, pr *Request, key frontend.RatingKey) (*frontend.Title, error) {
+	if title, err := s.localMetadataTitle(ctx, pr, key); title != nil || err != nil {
+		return title, err
+	}
+	return s.catalog().Get(ctx, key)
+}
+
 func (s *Server) ownedChildren(ctx context.Context, pr *Request, k frontend.RatingKey, recursive bool) ([]frontend.Title, bool, error) {
 	if pr == nil || pr.User == nil || s.isExpKindKey(k) || s.exp() == nil {
 		return nil, false, nil

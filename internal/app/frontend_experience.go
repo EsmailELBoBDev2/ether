@@ -178,10 +178,11 @@ func (a *App) configuredLibraries() []experience.Library {
 
 func (a *App) experienceLibraryDeps(protocol core.Protocol) experience.ServiceDeps {
 	deps := experience.ServiceDeps{
-		Protocol:         protocol,
-		LocalMovieTitles: a.admittedLocalMovies,
-		StepAside:        a.newStepAsideFor(protocol),
-		BuiltinNative:    func(mt core.MediaType) string { return builtinNative(mt, protocol) },
+		Protocol:            protocol,
+		LocalMovieTitles:    a.admittedLocalMovies,
+		ResolveTitleAliases: a.catalog.ResolveTitleAliases,
+		StepAside:           a.newStepAsideFor(protocol),
+		BuiltinNative:       func(mt core.MediaType) string { return builtinNative(mt, protocol) },
 		LibraryPresentation: func(p core.Presentations, mt core.MediaType) (core.MediaType, string, bool) {
 			if protocol == designerProtocol {
 				return mt, string(mt), !p.AdapterOnly

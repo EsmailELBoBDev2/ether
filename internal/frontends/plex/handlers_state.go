@@ -119,7 +119,7 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 				writeHTTPError(w, http.StatusNotFound)
 				return
 			}
-			title, err := s.metadataTitle(ctx, pr, e.ParentKey)
+			title, err := s.catalogueOrLocalTitle(ctx, pr, e.ParentKey)
 			if err != nil || !s.visibleOrWatchlistTitle(ctx, pr, title) {
 				writeHTTPError(w, http.StatusNotFound)
 				return

@@ -316,8 +316,11 @@ func (v Visibility) Listed(ctx context.Context, titles []core.Title) []core.Titl
 // Available filters discovery evidence, retaining a viewer's open sources.
 // Callers must separately enforce title policy.
 func (v Visibility) Available(ctx context.Context, viewer *core.User, titles []core.Title) []core.Title {
-	available := v.available(ctx, viewer, titles)
-	if v.LocalMovies == nil || len(available) == len(titles) {
+	if v.LocalMovies == nil {
+		return v.available(ctx, viewer, titles)
+	}
+	available := v.available(ctx, viewer, slices.Clone(titles))
+	if len(available) == len(titles) {
 		return available
 	}
 	kept := make(map[core.RatingKey]bool, len(available))

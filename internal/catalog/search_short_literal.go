@@ -1,6 +1,8 @@
 package catalog
 
 import (
+	"context"
+	"database/sql"
 	"database/sql/driver"
 	"encoding/hex"
 	"strings"
@@ -54,6 +56,39 @@ INSERT INTO catalog_short_bootstrap SELECT 1, -9223372036854775808 WHERE EXISTS 
 	store.RegisterDialect("catalog_short_literal", 1, store.Postgres, literalPrefixGramsFunction("CREATE")+`
 CREATE INDEX catalog_title_short_search ON catalog_titles USING gin(ether_literal_prefix_grams(title), ether_literal_prefix_grams(original_title));
 CREATE INDEX catalog_alt_short_search ON catalog_alt_titles USING gin(ether_literal_prefix_grams(title));`)
+	store.Register("catalog_short_literal", 4, "")
+	store.RegisterSQLiteApply("catalog_short_literal", 4, func(ctx context.Context, tx *sql.Tx) error {
+		// A deletion removes the FTS row in the writing transaction. The
+		// pending table only needs to track live rows awaiting replacement.
+		if _, err := tx.ExecContext(ctx, `
+DROP TRIGGER catalog_title_short_delete;
+CREATE TRIGGER catalog_title_short_delete AFTER DELETE ON catalog_titles BEGIN
+ DELETE FROM catalog_title_short_fts WHERE rowid=old.key;
+ DELETE FROM catalog_title_short_pending WHERE id=old.key;
+END;
+DROP TRIGGER catalog_alt_short_delete;
+CREATE TRIGGER catalog_alt_short_delete AFTER DELETE ON catalog_alt_titles BEGIN
+ DELETE FROM catalog_alt_short_fts WHERE rowid=old.rowid;
+ DELETE FROM catalog_alt_short_pending WHERE id=old.rowid;
+END;`); err != nil {
+			return err
+		}
+		return migrateShortLiteralIndex(ctx, tx)
+	})
+	store.RegisterRestore("catalog_short_literal", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		return func(ctx context.Context, tx *sql.Tx) error {
+			if store.RestoreDialect(ctx) == store.Postgres {
+				return nil
+			}
+			// The destination does not import FTS data. Seed the scan even
+			// when the restore suspended the invalidation triggers.
+			if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_short_bootstrap(kind,next_id)
+ VALUES (0,-9223372036854775808),(1,-9223372036854775808) ON CONFLICT(kind) DO UPDATE SET next_id=excluded.next_id`); err != nil {
+				return err
+			}
+			return migrateShortLiteralIndex(ctx, tx)
+		}, nil
+	})
 }
 
 // PostgreSQL 17 runs index builds, REINDEX, VACUUM and ANALYZE with

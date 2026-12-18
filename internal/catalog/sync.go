@@ -256,9 +256,6 @@ func (c *Catalog) startFeatureWorkers(ctx context.Context, workers *sync.WaitGro
 	workers.Go(func() { c.correctMovieYears(ctx) })
 	workers.Go(func() { c.fillLoop(ctx) })
 	workers.Go(func() { c.runTierMigration(ctx) })
-	if store.DialectOf(c.db) == store.SQLite {
-		workers.Go(func() { c.catchUpShortLiteralLoop(ctx) })
-	}
 	workers.Go(func() {
 		if err := c.ensureUnicodeFoldIndexes(ctx); err != nil && ctx.Err() == nil {
 			c.log.Warn("catalog: unicode fold indexes", "err", err)

@@ -485,11 +485,20 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 		if err == nil && !strict {
 			return &st.t, nil
 		}
-		if !strict && core.ColdDetail(ctx, key) && ctx.Err() == nil &&
+		if !strict && ctx.Err() == nil &&
 			(errors.Is(ferr, errHydrating) || errors.Is(ferr, context.DeadlineExceeded)) {
 			// The show can commit before its refresh finishes writing the
 			// rest of the payload. Read it with the live request context.
-			return c.showAfterColdWait(ctx, key)
+			if core.ColdDetail(ctx, key) {
+				return c.showAfterColdWait(ctx, key)
+			}
+			stored, readErr := c.loadByKey(ctx, key)
+			if readErr == nil {
+				return &stored.t, nil
+			}
+			if !errors.Is(readErr, core.ErrNotFound) {
+				return nil, readErr
+			}
 		}
 		return nil, ferr
 	}
@@ -625,6 +634,16 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 	if err := c.refreshSeason(ctx, showID, show, season, wait, seasonRefreshOptions{missingOnly: missingOnly}); err != nil {
 		if lerr == nil && !strict {
 			return &stored.t, nil
+		}
+		if !strict && ctx.Err() == nil && (errors.Is(err, errHydrating) || errors.Is(err, context.DeadlineExceeded)) {
+			// A season can be published while this reader waits for its fill.
+			st, readErr := c.loadByKey(ctx, key)
+			if readErr == nil {
+				return &st.t, nil
+			}
+			if !errors.Is(readErr, core.ErrNotFound) {
+				return nil, readErr
+			}
 		}
 		return nil, err
 	}

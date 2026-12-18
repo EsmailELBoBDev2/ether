@@ -827,6 +827,11 @@ func (s *Service) invalidateGuide() (warm bool) {
 // RefreshGuide invalidates snapshots and waits for a warm or actively
 // demanded guide to rebuild. Viewer reads never call this method.
 func (s *Service) RefreshGuide(ctx context.Context) error {
+	ctx, done, err := s.admitWork(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
 	if !s.enabled(ctx) {
 		return ctx.Err()
 	}

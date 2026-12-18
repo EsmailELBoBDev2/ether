@@ -238,6 +238,11 @@ func (s *Service) vodLoop() {
 // RefreshVOD streams large lists into a transaction. Unchanged revisions keep
 // cached details; a failed refresh never removes the previous index.
 func (s *Service) RefreshVOD(ctx context.Context, id string) (err error) {
+	ctx, done, err := s.admitWork(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
 	if !s.vodRefreshMu.TryLock() {
 		return ErrProviderBusy
 	}
@@ -521,6 +526,11 @@ func (s *Service) searchVOD(ctx context.Context, req core.SearchRequest, arrived
 
 // SearchVODLocal streams batches from this worker after admission by the app.
 func (s *Service) SearchVODLocal(ctx context.Context, req core.SearchRequest, arrived func([]core.Release)) ([]core.Release, error) {
+	ctx, done, err := s.admitWork(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	kind := "movie"
 	if req.Type == core.TypeEpisode {
 		kind = "series"

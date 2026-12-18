@@ -11,6 +11,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/agent/tools"
 	"github.com/braedonsaunders/ether/internal/cluster"
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/extend"
 	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
@@ -106,7 +107,25 @@ func (a *App) liveTVWorkAllowed() bool {
 	if !a.clustered() {
 		return true
 	}
-	return a.liveTVWorker.Load() && !a.dbAvail.Down()
+	wanted, _ := a.liveTVWanted()
+	return wanted && a.liveTVWorker.Load() && !a.dbAvail.Down()
+}
+
+// admitLiveTVWork binds provider operations and local owner requests to
+// placement, including work started outside the private HTTP handler.
+func (a *App) admitLiveTVWork(ctx context.Context) (context.Context, func(), error) {
+	if !a.clustered() {
+		return ctx, func() {}, nil
+	}
+	requests := a.liveTVRequests.Load()
+	if requests == nil || !a.liveTVWorkAllowed() {
+		return nil, nil, core.ErrNotAvailable
+	}
+	ctx, done, ok := requests.Enter(ctx)
+	if !ok {
+		return nil, nil, core.ErrNotAvailable
+	}
+	return ctx, done, nil
 }
 
 func (a *App) liveTVWanted() (wanted, dedicated bool) {

@@ -78,6 +78,35 @@ func findLiveTVWorker(nodes []cluster.Node, id string, existing bool) (cluster.N
 	return cluster.Node{}, false
 }
 
+type liveTVRefreshResult struct {
+	ID       string
+	Channels int
+}
+
+func (a *App) refreshLiveTVGuide(ctx context.Context) error {
+	if a.liveTVRemote() {
+		_, err := callLiveTVWorker[any](ctx, a, "refresh-guide", liveTVWorkRequest{})
+		return err
+	}
+	return a.livetv.RefreshGuide(ctx)
+}
+
+func (a *App) refreshLiveTVSource(ctx context.Context, id string) (liveTVRefreshResult, error) {
+	if a.liveTVRemote() {
+		return callLiveTVWorker[liveTVRefreshResult](ctx, a, "refresh-source", liveTVWorkRequest{ID: id})
+	}
+	src, err := a.livetv.RefreshSource(ctx, id)
+	return liveTVRefreshResult{ID: src.ID, Channels: src.ChannelCount}, err
+}
+
+func (a *App) refreshLiveTVVOD(ctx context.Context, id string) error {
+	if a.liveTVRemote() {
+		_, err := callLiveTVWorker[any](ctx, a, "refresh-vod", liveTVWorkRequest{ID: id})
+		return err
+	}
+	return a.livetv.RefreshVOD(ctx, id)
+}
+
 func (a *App) liveTVTransport(ctx context.Context, existing bool) (*url.URL, *outbound.Transport, error) {
 	guard := a.deployment.getGuard()
 	if guard == nil {
@@ -130,6 +159,7 @@ var liveTVWorkErrors = map[string]error{
 	"dvr-busy":              frontend.ErrLiveRecordingBusy,
 	"dvr-elsewhere":         frontend.ErrLiveRecordingElsewhere,
 	"dvr-invalid":           frontend.ErrLiveRecordingInvalid,
+	"provider-busy":         livetv.ErrProviderBusy,
 }
 
 type liveTVWorkFailure struct {
@@ -214,7 +244,9 @@ func callLiveTVWorker[T any](ctx context.Context, a *App, method string, input l
 	case "allowed-channel":
 		// The cold guide wait alone can take up to five seconds.
 		timeout = 15 * time.Second
-	case "tune", "tune-direct", "catch-up", "seek", "dvr-create", "dvr-series", "dvr-once", "guide", "prune", "plugin-import":
+	case "refresh-source", "refresh-vod":
+		timeout = 30 * time.Minute
+	case "tune", "tune-direct", "catch-up", "seek", "dvr-create", "dvr-series", "dvr-once", "guide", "prune", "plugin-import", "refresh-guide":
 		timeout = 90 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -354,6 +386,13 @@ func (a *App) liveTVControl(ctx context.Context, method string, in liveTVWorkReq
 			return nil, err
 		}
 		return nil, a.ensurePluginLiveSource(ctx, rec)
+	case "refresh-guide":
+		return nil, a.livetv.RefreshGuide(ctx)
+	case "refresh-source":
+		src, err := a.livetv.RefreshSource(ctx, in.ID)
+		return liveTVRefreshResult{ID: src.ID, Channels: src.ChannelCount}, err
+	case "refresh-vod":
+		return nil, a.livetv.RefreshVOD(ctx, in.ID)
 	case "prune":
 		return a.livetv.Prune(ctx)
 	case "guide":
@@ -557,7 +596,13 @@ func (a *App) relayLiveTV(w http.ResponseWriter, r *http.Request, path, rawPath 
 func proxyLiveTVOwner(a *App, section string, local http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !a.liveTVRemote() {
-			local.ServeHTTP(w, r)
+			ctx, done, err := a.admitLiveTVWork(r.Context())
+			if err != nil {
+				http.Error(w, "Live TV is unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			defer done()
+			local.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
 		access, ok := admin.RequestAccess(r.Context())

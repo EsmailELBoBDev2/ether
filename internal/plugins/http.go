@@ -283,7 +283,7 @@ func (m *Manager) CatalogueIconURL(ctx context.Context, r Record, kindKey string
 }
 
 func (m *Manager) handleIcon(w http.ResponseWriter, r *http.Request) {
-	rec, err := m.store.record(r.Context(), r.PathValue("id"))
+	rec, err := m.store.cachedRecord(r.Context(), r.PathValue("id"))
 	if err != nil || rec.Manifest.Ether == nil {
 		http.NotFound(w, r)
 		return
@@ -484,7 +484,7 @@ func (m *Manager) handleList(w http.ResponseWriter, r *http.Request) {
 
 func (m *Manager) handleGet(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	rec, err := m.store.record(r.Context(), id)
+	rec, err := m.store.cachedRecord(r.Context(), id)
 	if err != nil {
 		m.fail(w, err)
 		return
@@ -692,7 +692,7 @@ func (m *Manager) handleInstall(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Manager) handleGetAutoUpdate(w http.ResponseWriter, r *http.Request) {
-	rec, err := m.store.record(r.Context(), r.PathValue("id"))
+	rec, err := m.store.cachedRecord(r.Context(), r.PathValue("id"))
 	if err != nil {
 		m.fail(w, err)
 		return
@@ -882,7 +882,7 @@ func (m *Manager) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		m.fail(w, err)
 		return
 	}
-	if rec, e := m.store.record(r.Context(), r.PathValue("id")); e == nil {
+	if rec, e := m.store.cachedRecord(r.Context(), r.PathValue("id")); e == nil {
 		settings, schema = publicPluginSettings(rec.Manifest, settings, schema)
 	}
 	if len(schema) == 0 {
@@ -1055,7 +1055,7 @@ func (m *Manager) handleUndo(w http.ResponseWriter, r *http.Request) {
 
 func (m *Manager) handleLogs(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, err := m.store.record(r.Context(), id); err != nil {
+	if _, err := m.store.cachedRecord(r.Context(), id); err != nil {
 		m.fail(w, err)
 		return
 	}
@@ -1072,7 +1072,7 @@ func (m *Manager) handleLogs(w http.ResponseWriter, r *http.Request) {
 
 func (m *Manager) handleCalls(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, err := m.store.record(r.Context(), id); err != nil {
+	if _, err := m.store.cachedRecord(r.Context(), id); err != nil {
 		m.fail(w, err)
 		return
 	}
@@ -1244,7 +1244,7 @@ func (m *Manager) handleRemove(w http.ResponseWriter, r *http.Request) {
 // render the {spec,data} the plugin returns.
 func (m *Manager) handleView(w http.ResponseWriter, r *http.Request) {
 	id, page := r.PathValue("id"), r.PathValue("page")
-	rec, err := m.store.record(r.Context(), id)
+	rec, err := m.store.cachedRecord(r.Context(), id)
 	if err != nil {
 		m.fail(w, err)
 		return

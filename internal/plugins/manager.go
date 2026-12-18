@@ -345,13 +345,16 @@ func New(deps Deps) (*Manager, error) {
 		aiSearchCache:     map[string]map[string]aiSearchCacheEntry{},
 		aiSearchInflight:  map[string]*aiSearchFlight{},
 	}
-	// Bound staleness if a shared database write comes from an older node or
-	// its notification is lost. A healthy cluster invalidates immediately.
-	if deps.Bus != nil || store.DialectOf(deps.DB) == store.Postgres {
+	// PostgreSQL commits notify readers of registry and settings changes,
+	// including writes from older nodes. The bus also invalidates on reconnect.
+	// Other shared buses keep the expiry fallback for missed notifications.
+	if deps.Bus != nil && store.DialectOf(deps.DB) != store.Postgres {
 		m.store.settingsCacheTTL = 5 * time.Second
-		m.store.hostAccessCacheTTL = m.store.settingsCacheTTL
 	}
-	m.store.installed = clusterbus.NewSnapshot[installedRows](nil, "", m.store.hostAccessCacheTTL)
+	if deps.Bus != nil || store.DialectOf(deps.DB) == store.Postgres {
+		m.store.hostAccessCacheTTL = 5 * time.Second
+	}
+	m.store.installed = clusterbus.NewSnapshot[installedRows](nil, "", m.store.settingsCacheTTL)
 	if deps.Bus != nil {
 		m.store.publishHostAccessChange = func(ctx context.Context) {
 			if err := publishHostAccessChange(ctx, deps.Bus, m.busOrigin); err != nil {
@@ -446,7 +449,10 @@ func (m *Manager) isLeader() bool {
 	return m.deps.IsLeader()
 }
 
-const pluginSettingsInvalidation = "invalidate:plugin-settings"
+const (
+	pluginSettingsInvalidation      = "invalidate:plugin-settings"
+	pluginSettingsStoreInvalidation = "invalidate:plugin-settings-store"
+)
 
 // List returns every installed plugin.
 func (m *Manager) List(ctx context.Context) ([]Record, error) {

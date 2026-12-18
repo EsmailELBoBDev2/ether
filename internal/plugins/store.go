@@ -25,6 +25,8 @@ import (
 )
 
 func init() {
+	store.Register("plugins", 19, "")
+	store.RegisterDialect("plugins", 19, store.Postgres, store.PostgresCacheInvalidationSQL("plugins_settings", pluginSettingsStoreInvalidation))
 	store.Register("plugins", 18, `ALTER TABLE plugins_installed ADD COLUMN source_scope TEXT NOT NULL DEFAULT '';`)
 	store.Register("plugins", 17, "")
 	store.RegisterDialect("plugins", 17, store.Postgres, store.PostgresCacheInvalidationSQL("plugins_installed", pluginHostAccessInvalidation))
@@ -657,6 +659,7 @@ func (s *storage) rollbackPackage(ctx context.Context, current, target Record, r
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	s.invalidateSettings()
 	s.hostAccessChanged(ctx)
 	return nil
 }
@@ -756,6 +759,9 @@ func (s *storage) saveGrants(ctx context.Context, r Record, g *Grants, previous 
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
+	}
+	if install != nil {
+		s.invalidateSettings()
 	}
 	s.hostAccessChanged(ctx)
 	return dropped, nil

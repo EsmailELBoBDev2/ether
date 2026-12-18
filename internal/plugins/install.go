@@ -1714,7 +1714,7 @@ func (m *Manager) stremioProbe(ctx context.Context, id string) error {
 }
 
 func (m *Manager) stremioOnly(ctx context.Context, id string) bool {
-	rec, err := m.store.record(ctx, id)
+	rec, err := m.store.cachedRecord(ctx, id)
 	return err == nil && rec.Manifest.IsStremioOnly()
 }
 
@@ -1761,7 +1761,7 @@ func (m *Manager) Options(ctx context.Context, id, field string, query ...map[st
 // A failing call feeds the failure policy through Call already; a plugin
 // reporting attention or error is recorded without counting as a crash.
 func (m *Manager) CheckHealth(ctx context.Context, id string) (Health, error) {
-	if rec, err := m.store.record(ctx, id); err == nil && m.requireRuntimeAllowed(rec.Manifest) != nil {
+	if rec, err := m.store.cachedRecord(ctx, id); err == nil && m.requireRuntimeAllowed(rec.Manifest) != nil {
 		return m.HealthOf(ctx, id)
 	}
 	if m.settingsQuarantined(id) {
@@ -1773,7 +1773,7 @@ func (m *Manager) CheckHealth(ctx context.Context, id string) (Health, error) {
 		}
 		return m.store.health(ctx, id)
 	}
-	if rec, err := m.store.record(ctx, id); err == nil && m.sidecarWaiting(rec) {
+	if rec, err := m.store.cachedRecord(ctx, id); err == nil && m.sidecarWaiting(rec) {
 		h, herr := m.store.health(ctx, id)
 		if herr != nil {
 			return Health{}, herr

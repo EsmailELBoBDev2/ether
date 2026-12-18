@@ -284,7 +284,6 @@ type Engine struct {
 	modelRetries  map[int64]time.Time
 	debounce      map[int64]*time.Timer
 	debounceForce map[int64]bool
-	version       uint64
 	// pages are the saved Recommendations pages (pages.go); saveMu
 	// serializes page writes.
 	pages         map[core.PageKey]core.RowPage

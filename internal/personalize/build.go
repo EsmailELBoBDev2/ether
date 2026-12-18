@@ -186,10 +186,14 @@ func (e *Engine) buildAndPublish(ctx context.Context, userID int64, requestedAt 
 	if err != nil {
 		return nil, err
 	}
-	var watchRevision uint64
+	var watchRevision, watchMembership uint64
+	var playUpdatedAt, lastPlayID int64
 	if userID > 0 {
 		err := store.WorkDB(bctx, e.opts.DB).QueryRowContext(bctx, `
-SELECT COALESCE((SELECT committed FROM state_watch_listing WHERE user_id = ?), 0)`, userID).Scan(&watchRevision)
+SELECT COALESCE((SELECT committed FROM state_watch_listing WHERE user_id = ?), 0),
+COALESCE((SELECT membership FROM state_watch_listing WHERE user_id = ?), 0),
+COALESCE(MAX(updated_at), 0), COALESCE(MAX(id), 0)
+FROM personalize_plays WHERE user_id = ?`, userID, userID, userID).Scan(&watchRevision, &watchMembership, &playUpdatedAt, &lastPlayID)
 		if err != nil {
 			return nil, err
 		}
@@ -226,7 +230,8 @@ SELECT COALESCE((SELECT committed FROM state_watch_listing WHERE user_id = ?), 0
 			return nil, core.ErrNotFound
 		}
 	}
-	if previous != nil && previous.libraryRevision == input && previous.watchRevision == watchRevision && !e.modelStale(previous, e.now()) && !previous.publishedInputAt.Before(requestedAt) &&
+	if previous != nil && previous.libraryRevision == input && previous.watchRevision == watchRevision &&
+		previous.playUpdatedAt == playUpdatedAt && previous.lastPlayID == lastPlayID && !e.modelStale(previous, e.now()) && !previous.publishedInputAt.Before(requestedAt) &&
 		(e.opts.CatalogRulesRevision == nil || previous.catalogRulesRevision == e.opts.CatalogRulesRevision(&u)) {
 		if userID == genericID || e.opts.NotInterestedSnapshot == nil {
 			return previous, nil
@@ -267,6 +272,7 @@ SELECT COALESCE((SELECT committed FROM state_watch_listing WHERE user_id = ?), 0
 		m.rows = mergeDegradedModelRows(m.rows, previous.rows)
 	}
 	m.publishedInputAt, m.libraryRevision, m.watchRevision = buildStart, input, watchRevision
+	m.watchMembership, m.playUpdatedAt, m.lastPlayID = watchMembership, playUpdatedAt, lastPlayID
 	m.tasteComplete = true
 	m.version, err = e.publishRecommendationModel(bctx, userID, m)
 	if err != nil {
@@ -311,9 +317,8 @@ func (e *Engine) modelStale(m *userModel, now time.Time) bool {
 	return now.Sub(m.builtAt) > ttl
 }
 
-// RecommendationRevision identifies the installed candidate model without
-// requesting a build or consulting the catalog. A cold viewer follows the
-// generic model until their own model is published.
+// RecommendationRevision identifies the shared Home publication, including
+// recommendation candidates, placed rows, statistics and library windows.
 func (e *Engine) RecommendationRevision(viewerID int64) uint64 {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -1351,14 +1356,9 @@ func (e *Engine) cachedOwnerCollection(user *core.User, hc core.HubContext, pl *
 	return core.CollectionRow{}, false
 }
 
-// ownerRows returns the collection and plugin list rows the page places,
-// for the viewer, from a cache. The fetched rows do not depend on the hour,
-// daypart or weekend (row schedules apply per request), so the
-// cache is keyed by viewer, page, the placed set and local day only: a new
-// hour or daypart reuses the stored rows. A new day serves the previous
-// day's rows while it refreshes in the background, and a page that has
-// never been fetched waits at most OwnerRowsWait (SourceTimeout for
-// previews) for its first fetch.
+// ownerRows serves the last published placed rows for this viewer and page.
+// A new context can use the previous publication while it refreshes in the
+// background. The explicit Designer preview can briefly wait for output.
 func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubContext, section core.MediaType, pl *pagePlan, wait bool, model *userModel) ([]*candRow, int64) {
 	ctx = core.WithCatalogViewer(ctx, user)
 	placed := pl.placedCollections(user.ID, nil)
@@ -1440,7 +1440,7 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 	if err == nil && stamp.Revision > ent.published {
 		e.installPublishedOwner(ent, output, stamp, goodPrefix, placed, requests)
 	}
-	fresh := !ent.at.IsZero() && now.Before(ent.nextRetry)
+	fresh := now.Before(ent.nextRetry)
 	if !e.closed && !cachedOnly && !fresh && !ent.loading {
 		ent.loading = true
 		ent.done = make(chan struct{})
@@ -1459,9 +1459,13 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 		}
 	}
 	e.mu.Unlock()
-	if !have && done != nil && wait {
-		delay := e.opts.SourceTimeout
-		if _, preview := previewKey(ctx); preview {
+	_, preview := previewKey(ctx)
+	if !have && done != nil && (wait || preview) {
+		delay := e.opts.OwnerRowsWait
+		if wait {
+			delay = e.opts.SourceTimeout
+		}
+		if preview {
 			delay = min(delay, 100*time.Millisecond)
 		}
 		t := time.NewTimer(delay)

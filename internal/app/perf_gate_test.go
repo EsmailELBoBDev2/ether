@@ -219,6 +219,14 @@ func gateSequence(cs []perfharness.Client, quick bool) []perfharness.Client {
 			}
 			steps = append(steps, st)
 		}
+		if cs[i].Name == "plex-appletv" {
+			index := slices.IndexFunc(steps, func(step perfharness.Step) bool { return step.Name == "/hubs cold Home" })
+			if index > 0 {
+				cold := steps[index]
+				copy(steps[1:index+1], steps[:index])
+				steps[0] = cold
+			}
+		}
 		cs[i].Steps = steps
 	}
 	return cs

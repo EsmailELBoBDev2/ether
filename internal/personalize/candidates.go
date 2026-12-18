@@ -103,6 +103,9 @@ type userModel struct {
 	librarySource        libraryCandidateSource
 	libraryRevision      uint64
 	watchRevision        uint64
+	watchMembership      uint64
+	playUpdatedAt        int64
+	lastPlayID           int64
 	catalogRulesRevision int64
 	user                 core.User
 	generic              bool

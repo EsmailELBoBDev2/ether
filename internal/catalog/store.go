@@ -174,8 +174,16 @@ func (c *Catalog) PreloadStored(ctx context.Context, keys []core.RatingKey) {
 func (c *Catalog) readStoredBatch(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]storedTitle, error) {
 	gen, minute := c.writeGen.Load(), c.minuteBucket()
 	out := make(map[core.RatingKey]storedTitle, len(keys))
+	var snapshot *searchTitleSnapshots
+	if pageTitleSnapshotsEnabled(ctx) && len(keys) > 0 {
+		snapshot = c.titleSnapshots(ctx, gen, minute)
+		// Concurrent painters of one response can ask for overlapping sets.
+		// Assemble each pending batch after the previous batch has published.
+		snapshot.batchMu.Lock()
+		defer snapshot.batchMu.Unlock()
+	}
 	seen := make(map[core.RatingKey]bool, len(keys))
-	var missing []any
+	var missing []core.RatingKey
 	for _, key := range keys {
 		if seen[key] {
 			continue
@@ -183,15 +191,15 @@ func (c *Catalog) readStoredBatch(ctx context.Context, keys []core.RatingKey) (m
 		seen[key] = true
 		if st, ok := c.storedSnapshot(ctx, key, gen, minute); ok {
 			out[key] = st
-		} else {
-			missing = append(missing, int64(key))
+		} else if snapshot == nil || !snapshot.absent[key] {
+			missing = append(missing, key)
 		}
 	}
 	if len(missing) == 0 {
 		return out, nil
 	}
-	ph, args := c.jsonHydrationKeys(missing)
-	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), `SELECT `+titleCols+`,detail_at FROM catalog_titles WHERE key IN (`+ph+`)`, args...)
+	query := keyedTitleRows(c.db, qualifiedTitleCols("t")+",t.detail_at", "", "")
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), query, ratingKeyJSON(missing))
 	if err != nil {
 		return nil, err
 	}
@@ -223,6 +231,13 @@ func (c *Catalog) readStoredBatch(ctx context.Context, keys []core.RatingKey) (m
 		out[item.Key] = stored[i]
 	}
 	c.rememberStoredSnapshot(ctx, gen, minute, stored)
+	if snapshot != nil {
+		for _, key := range missing {
+			if _, found := out[key]; !found {
+				snapshot.absent[key] = true
+			}
+		}
+	}
 	return out, nil
 }
 

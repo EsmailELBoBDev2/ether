@@ -171,7 +171,7 @@ func applyAiredCounts(ctx context.Context, db *sql.DB, now time.Time, items []*c
 // A cache miss gets its own indexed read and never waits for another build.
 func (c *Catalog) loadAiredCounts(ctx context.Context, now time.Time, keys []core.RatingKey, generation uint64) (airedResult, error) {
 	reader := c.metadataReader(ctx)
-	if c.airedCache == nil {
+	if c.airedCache == nil || pageTitleSnapshotsEnabled(ctx) {
 		return queryAiredCounts(ctx, c.db, reader, now, keys, c.indexedBy)
 	}
 	second := now.Unix()

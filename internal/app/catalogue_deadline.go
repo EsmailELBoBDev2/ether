@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontends/plex"
@@ -175,6 +176,9 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 		} else if sqliteReadGate != nil {
 			ctx = sqliteReadGate.ReaderContext(sqliteReadGate.Context(ctx))
 		}
+		if catalogueRowSnapshotRoute(surface, r.URL.Path) {
+			ctx = catalog.WithPageTitleSnapshots(ctx)
+		}
 		if hubOverview && smallHome != nil {
 			ctx = frontend.WithSmallHostHomeRead(ctx)
 		}
@@ -288,6 +292,21 @@ func jellyfinReadLeaseRoute(path string) bool {
 
 func mediaBrowserLatestPath(path string) bool {
 	return path == "items/latest" || strings.HasPrefix(path, "users/") && strings.HasSuffix(path, "/items/latest")
+}
+
+// Keep row assembly, admission and artwork on the same title set.
+func catalogueRowSnapshotRoute(surface, path string) bool {
+	switch surface {
+	case "silo":
+		path = strings.TrimPrefix(path, "/silo")
+		return strings.HasPrefix(path, "/api/v2/home/sections") ||
+			strings.HasPrefix(path, "/api/v2/library/") && strings.Contains(path, "/sections")
+	case "vela":
+		path = strings.TrimPrefix(path, "/vela/v0")
+		return path == "/bootstrap" || path == "/rows" || strings.HasPrefix(path, "/rows/") ||
+			strings.HasPrefix(path, "/libraries/") && strings.HasSuffix(path, "/rows")
+	}
+	return false
 }
 
 // Catalogue home reads can use the capacity reserved from long listings.

@@ -118,8 +118,22 @@ func (c *Catalog) flushDetailsBudget(batch []detailWrite, budget time.Duration) 
 	// Not cancelled with any one caller: a cancelled request must not fail
 	// the others' writes. The first writer's values (its query stats) see
 	// the batch's work. Bounded like a background refresh.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(batch[0].ctx), time.Minute)
-	defer cancel()
+	ctx := context.WithoutCancel(batch[0].ctx)
+	// A batch with a show publication must let the primary commit finish.
+	// Catalogue shutdown still releases its workers and their store access.
+	for _, w := range batch {
+		if w.item.t.Type == core.TypeShow && w.ctx.Value(hydrationPublicationKey{}) != nil {
+			var cancel context.CancelFunc
+			ctx, cancel = c.publicationContext(ctx)
+			defer cancel()
+			break
+		}
+	}
+	if ctx.Done() == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+	}
 	var flush func([]detailWrite)
 	flush = func(ws []detailWrite) {
 		items := make([]upsertItem, len(ws))
@@ -149,6 +163,11 @@ func (c *Catalog) flushDetailsBudget(batch []detailWrite, budget time.Duration) 
 				w.done <- err
 			}
 			return
+		}
+		for _, w := range ws {
+			if w.item.t.Type == core.TypeShow {
+				signalHydrationPublication(w.ctx)
+			}
 		}
 		// The recommendations follow as summaries, in transactions sized
 		// like any summary write, so a title's hold does not carry a few

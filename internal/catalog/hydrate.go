@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -31,9 +32,11 @@ const (
 var errHydrating = fmt.Errorf("%w: metadata refresh in progress", core.ErrNotFound)
 
 type hydration struct {
-	done chan struct{}
-	val  any
-	err  error
+	done        chan struct{}
+	published   chan struct{}
+	publishOnce sync.Once
+	val         any
+	err         error
 }
 
 // hydrate runs fetch for refreshKey detached from ctx's cancellation (it keeps
@@ -72,6 +75,37 @@ func (c *Catalog) hydrateValue(ctx context.Context, refreshKey string, wait time
 		return nil, errHydrating
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	}
+}
+
+// waitForPublication joins the flight without spending a browse allowance.
+func (c *Catalog) waitForPublication(ctx context.Context, refreshKey string, fetch func(context.Context) error) error {
+	h := c.startHydration(ctx, refreshKey, true, nil, func(bg context.Context) (any, error) {
+		return nil, fetch(bg)
+	})
+	if h == nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return errHydrating
+	}
+	select {
+	case <-h.published:
+		return nil
+	case <-h.done:
+		return h.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+type hydrationPublicationKey struct{}
+
+// signalHydrationPublication releases explicit readers as soon as the
+// requested snapshot commits, even if optional writes remain in flight.
+func signalHydrationPublication(ctx context.Context) {
+	if h, ok := ctx.Value(hydrationPublicationKey{}).(*hydration); ok {
+		h.publishOnce.Do(func() { close(h.published) })
 	}
 }
 
@@ -114,7 +148,7 @@ func (c *Catalog) startHydration(ctx context.Context, refreshKey string, block b
 	if c.hydrating == nil {
 		c.hydrating = make(map[string]*hydration)
 	}
-	h := &hydration{done: make(chan struct{})}
+	h := &hydration{done: make(chan struct{}), published: make(chan struct{})}
 	c.hydrating[refreshKey] = h
 	c.hydrateMu.Unlock()
 	bg := context.WithoutCancel(ctx)
@@ -126,12 +160,20 @@ func (c *Catalog) startHydration(ctx context.Context, refreshKey string, block b
 		// explicit cold page waits briefly for its first stored snapshot.
 		bg = store.WithoutCatalogueRead(store.DetachQueryStats(bg))
 	}
-	bg, cancel := context.WithTimeout(bg, hydrateBudget)
+	var cancel context.CancelFunc
+	if strings.HasPrefix(refreshKey, "show:") || strings.HasPrefix(refreshKey, "season:") {
+		// A required reader can join any TV flight, even one admitted by
+		// a browse. Keep its publication alive until completion or shutdown.
+		bg, cancel = c.publicationContext(ctx)
+		bg = context.WithValue(bg, hydrationPublicationKey{}, h)
+	} else {
+		bg, cancel = context.WithTimeout(bg, hydrateBudget)
+	}
 	go func() {
 		defer c.background.Done()
 		defer cancel()
 		h.val, h.err = fetch(bg)
-		if h.err != nil && !errors.Is(bg.Err(), context.DeadlineExceeded) {
+		if h.err != nil && bg.Err() == nil {
 			c.noteRefreshMiss(refreshKey)
 		}
 		c.hydrateMu.Lock()
@@ -165,9 +207,8 @@ func (c *Catalog) refreshing(refreshKey string) bool {
 	return c.hydrating[refreshKey] != nil
 }
 
-// waitColdSeasonLoad lets several page opens share one season queue. The
-// caller stops waiting at its deadline, while the queue gets up to one
-// hydration budget beyond it to finish the seasons that were requested.
+// waitColdSeasonLoad shares an explicitly requested episode fill. A viewer
+// can leave while the admitted queue finishes for the next viewer.
 func (c *Catalog) waitColdSeasonLoad(ctx context.Context, showID int64, load func(context.Context) error) error {
 	c.hydrateMu.Lock()
 	job := c.coldSeasonLoads[showID]
@@ -185,16 +226,8 @@ func (c *Catalog) waitColdSeasonLoad(ctx context.Context, showID int64, load fun
 		}
 		job = &hydration{done: make(chan struct{})}
 		c.coldSeasonLoads[showID] = job
-		budget := hydrateBudget
-		if deadline, ok := ctx.Deadline(); ok {
-			budget += min(hydrateBudget, max(0, time.Until(deadline)))
-		}
-		// The request's provider allowance bounds the caller's wait. The
-		// admitted job has its own deadline and must finish queued seasons
-		// even after parallel fetches have spent the caller's allowance.
-		bg := store.WithoutCatalogueRead(store.DetachQueryStats(reqmemo.With(context.WithoutCancel(ctx))))
-		bg = context.WithValue(bg, waitBudgetKey{}, struct{}{})
-		worker, cancel := context.WithTimeout(bg, budget)
+		worker, cancel := c.publicationContext(ctx)
+		worker = context.WithValue(worker, waitBudgetKey{}, struct{}{})
 		go func() {
 			defer c.background.Done()
 			defer cancel()
@@ -206,13 +239,6 @@ func (c *Catalog) waitColdSeasonLoad(ctx context.Context, showID int64, load fun
 		}()
 	}
 	c.hydrateMu.Unlock()
-	if budget, ok := ctx.Value(waitBudgetKey{}).(*waitBudget); ok {
-		wait, cancel := context.WithTimeout(ctx, time.Duration(budget.remaining.Load()))
-		defer cancel()
-		start := time.Now()
-		defer func() { budget.remaining.Add(-int64(time.Since(start))) }()
-		ctx = wait
-	}
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
@@ -293,8 +319,7 @@ func (c *Catalog) loadSeasonsLater(ctx context.Context, showID int64, seasons []
 	done := make(chan struct{})
 	c.seasonLoading[showID] = done
 	c.hydrateMu.Unlock()
-	bg := store.WithoutCatalogueRead(store.DetachQueryStats(reqmemo.With(context.WithoutCancel(ctx))))
-	bg, cancel := context.WithTimeout(bg, hydrateBudget)
+	bg, cancel := c.publicationContext(ctx)
 	go func() {
 		defer c.background.Done()
 		defer cancel()

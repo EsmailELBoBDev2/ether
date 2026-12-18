@@ -336,20 +336,22 @@ type Catalog struct {
 	listCache    map[string]listEntry
 	similarCache map[core.RatingKey]listEntry
 
-	syncing      atomic.Bool
-	backgroundMu sync.Mutex
-	background   lifecycle.Activity
-	closed       bool // backgroundMu
-	retier       retierWorker
-	syncBatch    atomic.Int64 // adaptive sync write batch (sync.go nextSyncBatch)
-	syncContend  atomic.Int32 // consecutive sync attempts ended by write contention (sync.go)
-	detailWrites detailWrites // batched detail writes (detail_writer.go)
-	holds        writeHolds   // background batch sizes by measured hold (write_hold.go)
-	ftsFold      bool         // bulk writes fold new rows into the title FTS (fts_fold.go)
-	personFold   bool         // and new credits into person names (fts_fold.go)
-	xtreamBatch  bool         // PostgreSQL trigger supports publishing reserved IDs in bulk
-	progress     SyncProgress
-	progressMu   sync.RWMutex
+	syncing              atomic.Bool
+	backgroundMu         sync.Mutex
+	background           lifecycle.Activity
+	closed               bool // backgroundMu
+	publicationLifecycle context.Context
+	stopPublications     context.CancelFunc
+	retier               retierWorker
+	syncBatch            atomic.Int64 // adaptive sync write batch (sync.go nextSyncBatch)
+	syncContend          atomic.Int32 // consecutive sync attempts ended by write contention (sync.go)
+	detailWrites         detailWrites // batched detail writes (detail_writer.go)
+	holds                writeHolds   // background batch sizes by measured hold (write_hold.go)
+	ftsFold              bool         // bulk writes fold new rows into the title FTS (fts_fold.go)
+	personFold           bool         // and new credits into person names (fts_fold.go)
+	xtreamBatch          bool         // PostgreSQL trigger supports publishing reserved IDs in bulk
+	progress             SyncProgress
+	progressMu           sync.RWMutex
 
 	yearMu         sync.RWMutex
 	yearRunning    atomic.Bool

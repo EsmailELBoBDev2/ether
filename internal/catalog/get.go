@@ -463,49 +463,50 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 		return nil, core.ErrNotFound
 	}
 	var fetched *core.Title
-	fetch := func(ctx context.Context) error {
-		if core.ColdDetail(ctx, key) {
-			ctx = store.WithoutCatalogueRead(reqmemo.With(ctx))
+	cold := !strict && core.ColdDetail(ctx, key) && (err != nil || !st.detail)
+	fetch := func(work context.Context) error {
+		providerCtx := work
+		if cold {
+			var detailed bool
+			err := c.db.QueryRowContext(work, `SELECT detail FROM catalog_titles WHERE key=?`, key).Scan(&detailed)
+			if err == nil && detailed {
+				return nil
+			}
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			providerCtx = store.CarryQueryStats(work, ctx)
 		}
-		d, err := c.tmdb().TVDetails(ctx, id)
+		d, err := c.tmdb().TVDetails(providerCtx, id)
 		if err != nil {
 			c.emitMetadataError(key, core.TypeShow, err)
 			return err
 		}
-		t := c.tvDetailsToTitle(ctx, d)
+		t := c.tvDetailsToTitle(work, d)
 		fetched = &t
 		var crowd *detailExtra
 		if d.Recommendations != nil {
-			crowd = c.crowdExtra(ctx, key, tvCrowdTitles(c, ctx, d.Recommendations))
+			crowd = c.crowdExtra(work, key, tvCrowdTitles(c, work, d.Recommendations))
 		}
-		if core.ColdDetail(ctx, key) {
-			ctx = store.DetachQueryStats(ctx)
+		return c.storeShowDetails(work, t, d, crowd)
+	}
+	var fillErr error
+	if cold {
+		fillErr = c.waitForPublication(ctx, showRefreshKey(id), fetch)
+	} else {
+		wait := c.listReadWait(err == nil && st.detail, fromList)
+		if strict {
+			wait = hydrateWait
 		}
-		return c.storeShowDetails(ctx, t, d, crowd)
+		fillErr = c.hydrate(ctx, showRefreshKey(id), wait, fetch)
 	}
-	wait := c.listReadWait(err == nil && st.detail, fromList)
-	if strict {
-		wait = hydrateWait
-	}
-	// A cold open with no stored parent has no season page to fall back to.
-	// Wait for the shared publication using the caller's context. The
-	// worker retains its own limit and can publish after the caller leaves.
-	if !strict && core.ColdDetail(ctx, key) && errors.Is(err, core.ErrNotFound) {
-		wait = hydrateBudget
-	}
-	if ferr := c.hydrate(ctx, showRefreshKey(id), wait, fetch); ferr != nil {
-		if err == nil && !strict {
+	if fillErr != nil {
+		if err == nil && !strict && ctx.Err() == nil {
 			return &st.t, nil
 		}
-		if !strict && core.ColdDetail(ctx, key) && ctx.Err() == nil &&
-			(errors.Is(ferr, errHydrating) || errors.Is(ferr, context.DeadlineExceeded)) {
-			// The show can commit before its refresh finishes writing the
-			// rest of the payload. Read it with the live request context.
-			return c.showAfterColdWait(ctx, key)
-		}
-		return nil, ferr
+		return nil, fillErr
 	}
-	if fetched != nil && warmOnly(ctx) {
+	if warmOnly(ctx) && fetched != nil {
 		return fetched, nil
 	}
 	st2, err := c.loadByKey(ctx, key)
@@ -656,14 +657,8 @@ type seasonRefreshOptions struct {
 // refreshSeason shares the same provider fetch and mirror write across title
 // reads, show-wide loads, and callers already waiting on this season.
 func (c *Catalog) refreshSeason(ctx context.Context, showID int64, show *core.Title, season int, wait time.Duration, opts seasonRefreshOptions) error {
-	deadline, bounded := ctx.Deadline()
 	useFresh := !scheduleRefresh(ctx) && !opts.coldFill && activeSeason(show, season)
-	return c.hydrate(ctx, seasonRefreshKey(showID, season), wait, func(ctx context.Context) error {
-		if opts.coldFill && bounded {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithDeadline(ctx, deadline)
-			defer cancel()
-		}
+	fetchSeason := func(ctx context.Context) error {
 		if opts.missingOnly {
 			ready, err := c.seasonPageReady(ctx, core.SeasonKey(showID, season))
 			if ready || err != nil {
@@ -695,9 +690,16 @@ func (c *Catalog) refreshSeason(ctx context.Context, showID int64, show *core.Ti
 		if writeErr != nil {
 			return writeErr
 		}
+		signalHydrationPublication(ctx)
 		c.cacheReleaseCrosswalk(ctx, show, tmdbAired)
 		return nil
-	})
+	}
+	refresh := seasonRefreshKey(showID, season)
+	deferred, _ := ctx.Value(deferAiredCountsKey{}).(bool)
+	if wait > 0 && (opts.coldFill || deferred || core.ColdDetail(ctx, core.SeasonKey(showID, season))) {
+		return c.waitForPublication(ctx, refresh, fetchSeason)
+	}
+	return c.hydrate(ctx, refresh, wait, fetchSeason)
 }
 
 // storeSeasonDetails mirrors episode metadata from the season payload.
@@ -777,15 +779,21 @@ func (c *Catalog) getEpisode(ctx context.Context, key core.RatingKey) (*core.Tit
 	}
 	// A stored episode proves its season is mirrored, so the season check
 	// needs no episode count.
-	if _, err := c.fetchSeasonOpts(ctx, key.TMDB(), key.Season(), false, lerr == nil); err != nil {
+	var fillErr error
+	if errors.Is(lerr, core.ErrNotFound) && core.ColdDetail(ctx, key) {
+		fillErr = c.ensureSeasonPage(ctx, key.Parent())
+	} else {
+		_, fillErr = c.fetchSeasonOpts(ctx, key.TMDB(), key.Season(), false, lerr == nil)
+	}
+	if fillErr != nil {
 		if st, lerr := c.loadByKey(ctx, key); lerr == nil {
 			return &st.t, nil
 		}
-		return nil, err
+		return nil, fillErr
 	}
 	st, err := c.loadByKey(ctx, key)
 	if err != nil {
-		return nil, core.ErrNotFound
+		return nil, err
 	}
 	return c.loadEpisodeExternalIDs(ctx, key, st), nil
 }
@@ -1276,11 +1284,6 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 	showKey := core.ShowKey(showID)
 	complete := core.CompleteEpisodeList(ctx, showKey)
 	opened := complete || core.ColdDetail(ctx, showKey)
-	if complete {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, coldDetailWait)
-		defer cancel()
-	}
 	if noReadWait(ctx) && !complete {
 		// One bounded, deduplicated job owns cold season discovery. A detail
 		// response must not re-read show/count metadata once per season, or

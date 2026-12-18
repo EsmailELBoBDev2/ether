@@ -97,7 +97,11 @@ func (s *Service) filterDiscoverySnapshotAtRevision(ctx context.Context, items [
 		for j, i := range misses {
 			pending[j] = items[i]
 		}
-		for _, t := range s.filterDiscovery(ctx, pending, input) {
+		readCtx := ctx
+		if memo := core.SearchMemoFrom(ctx); memo != nil && core.PublishedAvailability(ctx) {
+			readCtx = context.WithValue(ctx, publishedEvidenceMemoKey{}, memo)
+		}
+		for _, t := range s.filterDiscovery(readCtx, pending, input) {
 			allowed[t.Key] = true
 		}
 		s.visibilityMu.Lock()

@@ -42,10 +42,6 @@ func (s *Service) GatedEpisodes(ctx context.Context, items []core.Title) []core.
 
 // A first-day series is a navigation container, not release evidence itself.
 // Use the same episode gate as its children, without fetching their metadata.
-type publishedEvidenceReader interface {
-	PublishedDiscoveryEvidence(context.Context, []core.RatingKey, []core.RatingKey, core.Filter) (map[core.RatingKey]bool, error)
-}
-
 func (s *Service) filterDiscovery(ctx context.Context, items []core.Title, input discoverySnapshot) []core.Title {
 	noTVFeed := input.usesReleaseDate(core.TypeEpisode)
 	var shows, releases []core.Title
@@ -75,7 +71,7 @@ func (s *Service) filterDiscovery(ctx context.Context, items []core.Title, input
 		published = map[core.RatingKey]bool{}
 		if len(keys)+len(releaseKeys) > 0 {
 			if f, err := s.PagingFilter(ctx, core.Filter{Type: core.TypeShow}); err == nil {
-				if evidence, err := reader.PublishedDiscoveryEvidence(ctx, keys, releaseKeys, f); err == nil {
+				if evidence, err := s.readPublishedEvidence(ctx, reader, keys, releaseKeys, f); err == nil {
 					published = evidence
 				}
 			}

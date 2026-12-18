@@ -29,13 +29,8 @@ func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, war
 		return err
 	}
 	defer tx.Rollback()
-	// Keep the short detail budget for show metadata. A season page must
-	// publish all its episodes atomically, within the shared fill deadline.
-	if warmSnapshots {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, detailWriteBudget)
-		defer cancel()
-	}
+	// The shared worker owns the deadline for this atomic publication.
+	// A caller can stop waiting without rolling back the minimum page.
 	now := c.now().Unix()
 	postgres := store.DialectOf(c.db) == store.Postgres
 	keys := make([]core.RatingKey, len(items))

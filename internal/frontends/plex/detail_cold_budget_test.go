@@ -195,6 +195,11 @@ func TestColdDetailFamilyBudget(t *testing.T) {
 				if p.foreground.Load() != 1 {
 					t.Fatalf("cold show foreground=%d", p.foreground.Load())
 				}
+				// Join the admitted show publication before opening more pages.
+				// The provider still holds background seasons throughout.
+				if _, err := c.Get(core.WithColdDetail(t.Context(), show.Key), show.Key); err != nil {
+					t.Fatal(err)
+				}
 				// Concurrent views reuse the same admitted show job/flight.
 				var opened sync.WaitGroup
 				for range 4 {

@@ -730,18 +730,50 @@ func (i *instance) fillSeriesTitles(r *http.Request, viewer *frontend.Viewer, ti
 			}
 		}
 		if len(keys) > 0 {
-			parents, _ := seriesDisplayTitles(r.Context(), batch, viewer, keys)
-			// Keep the stored lookup as a fallback for catalogue shows that
-			// the batch reader could not supply.
-			for _, key := range keys {
-				if !key.IsPluginKey() {
-					delete(names, key)
+			parents, err := seriesDisplayTitles(r.Context(), batch, viewer, keys)
+			published := frontend.PublishedAvailability(r.Context()) && err == nil
+			if !published {
+				// Older title readers can omit catalogue rows that the point
+				// lookup knows about.
+				for _, key := range keys {
+					if !key.IsPluginKey() {
+						delete(names, key)
+					}
 				}
 			}
 			for _, parent := range parents {
 				if parent.Title != "" && (parent.Type == "" || parent.Type == "show") {
 					names[parent.Key] = parent.Title
 					i.rememberSeriesStudio(r, parent.Key, parent.Studios)
+				}
+			}
+			if published {
+				// The stored point lookup waived discovery-only rules. Give
+				// those parents the same second chance in one batch.
+				var missing []frontend.RatingKey
+				for _, key := range keys {
+					if names[key] == "" && !key.IsPluginKey() {
+						missing = append(missing, key)
+					}
+				}
+				if len(missing) > 0 {
+					ctx := frontend.WithDirectLookup(r.Context())
+					fallback, err := seriesDisplayTitles(ctx, batch, viewer, missing)
+					if err == nil {
+						for _, key := range missing {
+							i.rememberSeriesStudio(r, key, nil)
+						}
+						for _, parent := range fallback {
+							if parent.Type == "" || parent.Type == "show" {
+								names[parent.Key] = parent.Title
+								i.rememberSeriesStudio(r, parent.Key, parent.Studios)
+							}
+						}
+					} else {
+						for _, key := range missing {
+							delete(names, key)
+						}
+					}
 				}
 			}
 		}

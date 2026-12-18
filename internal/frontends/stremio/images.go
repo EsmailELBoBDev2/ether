@@ -68,6 +68,7 @@ func (i *instance) artwork(r *http.Request, credential string, viewer *frontend.
 		return result
 	}
 	fallback := func(window []frontend.Title) {
+		i.host.PreloadGeneratedPosterPolicy(r.Context(), viewer, window)
 		for _, title := range window {
 			if poster := i.directPoster(r, viewer, device, title); poster != "" {
 				result[title.Key] = poster

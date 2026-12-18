@@ -1,11 +1,8 @@
 package resolver
 
 import (
-	"math"
 	"regexp"
-	"slices"
 
-	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
@@ -78,20 +75,6 @@ func bitrateFloorMbps(info core.ReleaseInfo, animation bool) float64 {
 	return floor
 }
 
-// starvedPenalty drops a release below its floor under a well-encoded
-// release one resolution down, HDR, codec and audio bonuses included: a
-// starved "4K" keeps no advantage from its label.
-func starvedPenalty(height int) float64 {
-	switch {
-	case height >= 2160:
-		return 60
-	case height >= 1080:
-		return 30
-	default:
-		return 10
-	}
-}
-
 // averageMbps is a release's average bitrate over the title's runtime.
 func averageMbps(size int64, t *core.Title) (float64, bool) {
 	if size <= 0 || t == nil || t.Runtime <= 0 {
@@ -100,50 +83,10 @@ func averageMbps(size int64, t *core.Title) (float64, bool) {
 	return float64(size) * 8 / t.Runtime.Seconds() / 1e6, true
 }
 
-// bitrateScore rates how well a release's bitrate serves its resolution:
-// a penalty below the floor, and up to 8 points for twice to four times
-// the floor, so a fuller encode beats a starved one of the same name.
-func bitrateScore(rel core.Release, t *core.Title) float64 {
+// belowBitrateFloor grades the release independently of profile preferences.
+func belowBitrateFloor(rel core.Release, t *core.Title) bool {
 	mbps, ok := averageMbps(rel.Size, t)
-	if !ok {
-		return 0
-	}
-	floor := bitrateFloorMbps(rel.Info, isAnimation(t))
-	if floor <= 0 {
-		return 0
-	}
-	if mbps < floor {
-		return -starvedPenalty(rel.Info.Height)
-	}
-	return min(8, 4*math.Log2(mbps/floor))
-}
-
-// profileKeepsBitrateTier reports an explicit preference for this release's
-// quality. Ether's default groups list every source at a height.
-func profileKeepsBitrateTier(info core.ReleaseInfo, profile core.QualityProfile, matches []FormatMatch) bool {
-	for _, match := range matches {
-		if match.Score > 0 && match.qualityPreference {
-			return true
-		}
-	}
-	for _, quality := range profile.AllowedQualities {
-		if qualityGateMatch(quality, info) {
-			return true
-		}
-	}
-	position := core.QualityPosition(profile.QualityOrder, info, info.Height)
-	if position == 0 {
-		return false
-	}
-	group := profile.QualityOrder[len(profile.QualityOrder)-position]
-	tier := info.ResolutionTier()
-	defaultGroup := config.ResolutionGroups(tier, tier)
-	if len(defaultGroup) != 1 || len(group.Qualities) != len(defaultGroup[0].Qualities) {
-		return true
-	}
-	return slices.ContainsFunc(defaultGroup[0].Qualities, func(quality string) bool {
-		return !slices.Contains(group.Qualities, quality)
-	})
+	return ok && mbps < bitrateFloorMbps(rel.Info, isAnimation(t))
 }
 
 func isAnimation(t *core.Title) bool {

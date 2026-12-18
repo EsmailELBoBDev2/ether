@@ -14,7 +14,6 @@ const maxFormatMemo = 20000
 type formatMemoMatch struct {
 	index             int
 	revisionCandidate bool
-	qualityPreference bool
 }
 
 // formatMemo caches immutable match slices per release. Safe for concurrent

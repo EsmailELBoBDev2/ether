@@ -870,6 +870,14 @@ func (s *Server) refreshDetailGUID(ctx context.Context, t *frontend.Title, md *m
 }
 
 func (s *Server) projectDetailBlocks(ctx, optionalCtx context.Context, pr *Request, t *frontend.Title, md *model.Metadata, memo showEpisodes, children, onDeck, related, extras bool, extraTypes string) {
+	// Admit missing TMDB lists before children and On Deck can spend this
+	// batch's optional read budget.
+	if related {
+		hubs := s.renderDetailRelated(ctx, optionalCtx, pr, t.Key, t, 12)
+		if s.recommender() != nil || len(hubs) > 0 {
+			md.Related = &model.Related{Hub: hubs}
+		}
+	}
 	if memo == nil {
 		memo = showEpisodes{}
 	}
@@ -908,12 +916,6 @@ func (s *Server) projectDetailBlocks(ctx, optionalCtx context.Context, pr *Reque
 				}
 				md.OnDeck = &model.OnDeck{Metadata: items[0]}
 			}
-		}
-	}
-	if related {
-		hubs := s.renderDetailRelated(ctx, optionalCtx, pr, t.Key, t, 12)
-		if s.recommender() != nil || len(hubs) > 0 {
-			md.Related = &model.Related{Hub: hubs}
 		}
 	}
 	if extras {

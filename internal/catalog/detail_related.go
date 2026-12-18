@@ -80,19 +80,18 @@ func (c *Catalog) DetailCollection(ctx context.Context, viewer *core.User, id in
 		return "", nil, err
 	}
 	var keys []core.RatingKey
+	var decodeErr error
 	if encoded.Valid {
-		if err := json.Unmarshal([]byte(encoded.String), &keys); err != nil {
-			return "", nil, err
-		}
+		decodeErr = json.Unmarshal([]byte(encoded.String), &keys)
 	}
 	refreshKey := fmt.Sprintf("collection-refresh:%d", id)
-	if c.TMDBConfigured() && (!at.Valid || c.now().Sub(time.Unix(at.Int64, 0)) >= collectionRefreshAfter) && !c.refreshMissed(refreshKey) {
+	if c.TMDBConfigured() && (!at.Valid || decodeErr != nil || c.now().Sub(time.Unix(at.Int64, 0)) >= collectionRefreshAfter) && !c.refreshMissed(refreshKey) {
 		_ = c.hydrate(ctx, refreshKey, 0, func(bg context.Context) error {
 			_, _, err := c.fetchCollection(core.WithoutCatalogViewer(bg), id, true)
 			return err
 		})
 	}
-	if at.Valid {
+	if at.Valid && decodeErr == nil {
 		items, err := c.readDetailListTitles(ctx, keys)
 		return name, c.visibleDetailCollection(ctx, viewer, items), err
 	}
@@ -149,9 +148,15 @@ func (c *Catalog) DetailMatches(ctx context.Context, viewer *core.User, key core
 	} else if legacy.Valid {
 		recKeys = decodeCrowdKeys(legacy.String)
 	}
-	if c.TMDBConfigured() && !c.refreshMissed("similar:"+key.String()) &&
-		(simErr == nil && stale(similarAt) || recErr == nil && stale(recAt)) {
+	if key.TMDB() > 0 && c.TMDBConfigured() && !c.refreshMissed("similar:"+key.String()) &&
+		(simErr != nil || recErr != nil || stale(similarAt) || stale(recAt)) {
 		_, _ = c.refreshSimilar(ctx, key, 0)
+	}
+	if simErr != nil {
+		similarKeys = nil
+	}
+	if recErr != nil {
+		recKeys = nil
 	}
 	items, err := c.readDetailListTitles(ctx, append(append([]core.RatingKey(nil), similarKeys...), recKeys...))
 	if err != nil {

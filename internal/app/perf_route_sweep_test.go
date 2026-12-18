@@ -204,8 +204,8 @@ func seedRouteSweep(ctx context.Context, db *sql.DB, scale perfharness.Scale) er
 	// Give both catalogues a full, eligible source for the movie genre
 	// shelf, independent of how many titles the recommendation engine ranks.
 	if _, err := tx.ExecContext(ctx, `UPDATE catalog_titles
-		SET rating=9.5, vote_count=25000, popularity=1000000, released_ts=?, primary_released_ts=?
-		WHERE key BETWEEN ? AND ?`, at-365*86400, at-365*86400, firstMovie, lastMovie); err != nil {
+		SET rating=9.5, vote_count=25000, popularity=1000000, release_known=1, released_ts=?, primary_released_ts=?, added_at=?
+		WHERE key BETWEEN ? AND ?`, at-365*86400, at-365*86400, at, firstMovie, lastMovie); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_genres (key,genre)
@@ -223,20 +223,10 @@ func seedRouteSweep(ctx context.Context, db *sql.DB, scale perfharness.Scale) er
 		at-300*86400, firstMovie, lastMovie); err != nil {
 		return err
 	}
-	// The first movies are seeded as upcoming. Use an eligible release so
-	// the filtered Items row exercises both the lookup and item rendering.
-	studio, err := tx.ExecContext(ctx, `INSERT INTO catalog_studios (key,studio)
-		SELECT key,'Sweep Studio' FROM catalog_titles
-		WHERE type='movie' AND adult=0 AND browsable=1 AND released_ts>0 AND released_ts<=?
-		  AND rating>=7.5 AND content_rating='PG-13' AND runtime_sec>=60
-		ORDER BY key LIMIT 1`, at)
-	if err != nil {
+	// Use the same known, released movies for the studio route at both sizes.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_studios (key,studio)
+		SELECT key,? FROM catalog_titles WHERE key BETWEEN ? AND ?`, perfharness.SweepStudio, firstMovie, lastMovie); err != nil {
 		return err
-	}
-	if n, err := studio.RowsAffected(); err != nil {
-		return err
-	} else if n != 1 {
-		return fmt.Errorf("route sweep studio fixture needs one qualifying movie, got %d", n)
 	}
 	// Both libraries have the same recent playback used by Home and
 	// Insights. Grow the older history so Insights still has to seek into

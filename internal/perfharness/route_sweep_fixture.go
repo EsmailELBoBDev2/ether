@@ -20,6 +20,9 @@ func sweepDiscoverString(variable, field string) func(map[string]string, []byte)
 	}
 }
 
+// SweepStudio is assigned to the sweep's released movie fixture.
+const SweepStudio = "Sweep Studio"
+
 func sweepFixtureSteps(client Client) []Step {
 	switch client.Surface {
 	case "console":
@@ -59,6 +62,7 @@ func sweepFixtureSteps(client Client) []Step {
 		}
 	case "plex":
 		return []Step{
+			{Name: "sweep movie studio", Path: "/library/sections/{movieSection}/studio?type=1", Discover: discoverSweepPlexStudio},
 			{Name: "sweep named movie collection",
 				Path: "/library/sections/{movieSection}/collection?title=Fixture+collection+001&X-Plex-Container-Size=1",
 				Discover: func(vars map[string]string, body []byte) {
@@ -83,6 +87,24 @@ func sweepFixtureSteps(client Client) []Step {
 		}
 	}
 	return nil
+}
+
+func discoverSweepPlexStudio(vars map[string]string, body []byte) {
+	var response struct {
+		MediaContainer struct {
+			Directory []struct{ Title, Key string }
+		}
+	}
+	if json.Unmarshal(body, &response) != nil {
+		return
+	}
+	for _, studio := range response.MediaContainer.Directory {
+		if studio.Title == SweepStudio && studio.Key != "" {
+			// Percent-encoded spaces work in both the facet path and query.
+			vars["studio"] = url.PathEscape(studio.Key)
+			return
+		}
+	}
 }
 
 func sweepVelaScratchSignIn() Step {
@@ -141,11 +163,9 @@ func sweepClientFixtureSteps(request sweepRequest, vars map[string]string) []Ste
 		switch {
 		case request.key.Method == http.MethodDelete && strings.Contains(path, "{plexHistory}"):
 			delete(vars, "plexHistory")
-			movie := core.MovieKey(SweepAnchorMovie + 1)
-			return []Step{
-				{Name: "sweep record a disposable Plex play", Path: "/:/scrobble?key=" + movie.String() + "&identifier=com.plexapp.plugins.library"},
-				sweepPlexHistoryDiscovery(movie),
-			}
+			// The snapshot includes an owner history entry for this movie.
+			// Every DELETE gets its own restored copy of the entry.
+			return []Step{sweepPlexHistoryDiscovery(core.MovieKey(SweepAnchorMovie))}
 		case strings.Contains(path, "{matrixPlexPlaylist"):
 			delete(vars, "matrixPlexPlaylist")
 			delete(vars, "matrixPlexPlaylistArt")

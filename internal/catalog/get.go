@@ -1227,6 +1227,10 @@ func (c *Catalog) Children(ctx context.Context, key core.RatingKey) ([]core.Titl
 			if err := c.ensureSeasonPage(ctx, key); err != nil {
 				return nil, err
 			}
+		} else if !noReadWait(ctx) {
+			if _, err := c.readSeason(ctx, key.TMDB(), key.Season()); err != nil {
+				return nil, err
+			}
 		}
 		out, err := c.episodesOfSeason(ctx, key.TMDB(), key.Season())
 		if out == nil && err == nil {

@@ -442,11 +442,15 @@ func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey, serveS
 		}
 		return c.writeSeasonPage(bg, key)
 	}
-	if serveStored {
+	hasStored := func() (bool, error) {
 		var available bool
-		err = c.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_titles`+c.indexedBy("catalog_titles_show")+`
+		err := c.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_titles`+c.indexedBy("catalog_titles_show")+`
 			WHERE show_key=? AND season=? AND type IN ('season','episode') AND key<5000000000000000)`,
 			key.Parent(), key.Season()).Scan(&available)
+		return available, err
+	}
+	if serveStored {
+		available, err := hasStored()
 		if err != nil {
 			return err
 		}
@@ -474,6 +478,11 @@ func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey, serveS
 	ready, readErr := c.seasonPageReady(ctx, key)
 	if ready || readErr != nil {
 		return readErr
+	}
+	if serveStored {
+		if available, readErr := hasStored(); available || readErr != nil {
+			return readErr
+		}
 	}
 	if err == nil {
 		return core.ErrNotAvailable

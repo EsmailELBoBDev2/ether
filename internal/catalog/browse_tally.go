@@ -230,7 +230,7 @@ func (c *Catalog) foldLibraryTallies(ctx context.Context) (int64, error) {
 			if pending == 0 {
 				break
 			}
-			limit := c.holds.tally.size(tallyHold)
+			limit := tallyWriteRows
 			n, err := c.foldTallyChunk(ctx, tally, limit)
 			if err != nil {
 				return moved, err
@@ -250,13 +250,7 @@ func (c *Catalog) foldTallyChunk(ctx context.Context, tally libraryTally, limit 
 	if err != nil {
 		return 0, err
 	}
-	admitted := time.Now()
-	defer func() {
-		_ = tx.Rollback()
-		if err == nil {
-			c.holds.tally.observe(tallyHold, max(int(n), 1), time.Since(admitted))
-		}
-	}()
+	defer tx.Rollback()
 	table, delta, dims := tally.name, tally.name+"_delta", tally.dims
 	if d == store.Postgres {
 		// One statement deletes the deltas it adds, so a delta committed

@@ -25,6 +25,9 @@ var dropUpgradeIndexDDL = regexp.MustCompile(`(?i)^DROP INDEX IF EXISTS ([a-z_][
 // These migrations contain only optional query indexes. PostgreSQL never
 // pins them by name, and subsequent schema migrations work without them.
 func deferredPostgresIndexes(m migration) []upgradeIndex {
+	if m.pgTrigram != nil {
+		return []upgradeIndex{*m.pgTrigram}
+	}
 	switch m.component {
 	case "catalog":
 		if m.version != 109 {
@@ -147,6 +150,16 @@ func finishDeferredPostgresIndexes(ctx context.Context, conn *sql.Conn, gate Mig
 			if valid {
 				continue
 			}
+		}
+		if m.pgTrigram != nil {
+			opclass, err := PostgresTrigramClass(ctx, conn)
+			if err != nil {
+				return err
+			}
+			if opclass == "" {
+				continue
+			}
+			index.definition = strings.ReplaceAll(index.definition, "%1$s", opclass)
 		}
 		if err := BuildPostgresIndex(ctx, conn, upgradeIndexName(index.name), index.definition); err != nil {
 			return err

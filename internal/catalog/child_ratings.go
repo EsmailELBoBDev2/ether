@@ -5,11 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"strconv"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-const unratedChild = "type IN ('season','episode') AND content_rating='' AND enforcement_rating=''"
+const unratedChild = "type IN ('season','episode') AND content_rating='' AND enforcement_rating='' AND content_rating_source<>'manual'"
+const noChildRatingOverride = "NOT EXISTS (SELECT 1 FROM catalog_title_overrides o WHERE o.key=catalog_titles.key AND o.field='contentRating')"
 const inheritRank = "(SELECT p.content_rating_rank FROM catalog_titles p WHERE p.key=catalog_titles.show_key AND p.type='show')"
 
 // The providers copy the series certificate into their converted children.
@@ -36,8 +38,15 @@ func init() {
 	store.Register(component, 1, sqliteChildRatingTriggers())
 	store.RegisterDialect(component, 1, store.Postgres, postgresChildRatingTriggers())
 	store.Register(component, 2, "")
-	store.RegisterSQLiteApply(component, 2, migrateChildRatingsTx)
+	store.RegisterSQLiteChunks(component, 2, migrateChildRatingChunk)
 	store.RegisterPostgresChunks(component, 2, migrateChildRatingChunk)
+	store.Register(component, 3, sqliteChildRatingTriggers())
+	store.RegisterDialect(component, 3, store.Postgres, postgresChildRatingTriggers())
+	// Backfill again for builds that recorded v2 before owner clears
+	// and orphaned children were handled by the projection.
+	store.Register(component, 4, "")
+	store.RegisterSQLiteChunks(component, 4, migrateChildRatingChunk)
+	store.RegisterPostgresChunks(component, 4, migrateChildRatingChunk)
 	store.RegisterRestore(component, func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return migrateChildRatingsTx, nil
 	})
@@ -55,44 +64,63 @@ func migrateChildRatingsTx(ctx context.Context, tx *sql.Tx) error {
 
 func sqliteChildRatingTriggers() string {
 	child := `UPDATE catalog_titles SET content_rating_rank=COALESCE(` + inheritRank + `,0)
- WHERE key=NEW.key AND content_rating_rank IS NOT COALESCE(` + inheritRank + `,0);`
+ WHERE key=NEW.key AND ` + noChildRatingOverride + ` AND content_rating_rank IS NOT COALESCE(` + inheritRank + `,0);`
 	parent := `UPDATE catalog_titles SET content_rating_rank=NEW.content_rating_rank
- WHERE show_key=NEW.key AND ` + unratedChild + ` AND content_rating_rank IS NOT NEW.content_rating_rank;`
-	const childWhen = "NEW.type IN ('season','episode') AND NEW.content_rating='' AND NEW.enforcement_rating=''"
+ WHERE show_key=NEW.key AND ` + unratedChild + ` AND ` + noChildRatingOverride + ` AND content_rating_rank IS NOT NEW.content_rating_rank;`
+	const childWhen = "NEW.type IN ('season','episode') AND NEW.content_rating='' AND NEW.enforcement_rating='' AND NEW.content_rating_source<>'manual'"
 	return `
+DROP TRIGGER IF EXISTS catalog_child_rating_insert;
+DROP TRIGGER IF EXISTS catalog_child_rating_update;
+DROP TRIGGER IF EXISTS catalog_parent_rating_insert;
+DROP TRIGGER IF EXISTS catalog_parent_rating_update;
+DROP TRIGGER IF EXISTS catalog_parent_rating_delete;
 CREATE TRIGGER catalog_child_rating_insert AFTER INSERT ON catalog_titles
  WHEN ` + childWhen + ` BEGIN ` + child + ` END;
-CREATE TRIGGER catalog_child_rating_update AFTER UPDATE OF type,show_key,content_rating,enforcement_rating,content_rating_rank ON catalog_titles
+CREATE TRIGGER catalog_child_rating_update AFTER UPDATE OF type,show_key,content_rating,enforcement_rating,content_rating_source,content_rating_rank ON catalog_titles
  WHEN ` + childWhen + ` BEGIN ` + child + ` END;
 CREATE TRIGGER catalog_parent_rating_insert AFTER INSERT ON catalog_titles
  WHEN NEW.type='show' AND NEW.content_rating_rank<>0 BEGIN ` + parent + ` END;
 CREATE TRIGGER catalog_parent_rating_update AFTER UPDATE OF ` + parentRatingCols + ` ON catalog_titles
- WHEN NEW.type='show' AND (` + parentRatingChanged + `) BEGIN ` + inheritedParentRatingUpdate + parent + ` END;`
+ WHEN NEW.type='show' AND (` + parentRatingChanged + `) BEGIN ` + inheritedParentRatingUpdate + parent + ` END;
+CREATE TRIGGER catalog_parent_rating_delete AFTER DELETE ON catalog_titles WHEN OLD.type='show' BEGIN
+ UPDATE catalog_titles SET content_rating_rank=0 WHERE show_key=OLD.key AND ` + unratedChild + `
+ AND ` + noChildRatingOverride + ` AND content_rating_rank<>0;
+END;`
 }
 
 func postgresChildRatingTriggers() string {
 	return `
-CREATE FUNCTION catalog_set_child_rating_rank() RETURNS trigger LANGUAGE plpgsql AS $$
+DROP TRIGGER IF EXISTS catalog_child_rating_write ON catalog_titles;
+DROP TRIGGER IF EXISTS catalog_parent_rating_write ON catalog_titles;
+DROP TRIGGER IF EXISTS catalog_parent_rating_delete ON catalog_titles;
+CREATE OR REPLACE FUNCTION catalog_set_child_rating_rank() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+ IF EXISTS (SELECT 1 FROM catalog_title_overrides o WHERE o.key=NEW.key AND o.field='contentRating') THEN RETURN NEW; END IF;
  NEW.content_rating_rank := COALESCE((SELECT p.content_rating_rank FROM catalog_titles p WHERE p.key=NEW.show_key AND p.type='show'),0);
  RETURN NEW;
 END $$;
-CREATE TRIGGER catalog_child_rating_write BEFORE INSERT OR UPDATE OF type,show_key,content_rating,enforcement_rating,content_rating_rank ON catalog_titles
- FOR EACH ROW WHEN (NEW.type IN ('season','episode') AND NEW.content_rating='' AND NEW.enforcement_rating='')
+CREATE TRIGGER catalog_child_rating_write BEFORE INSERT OR UPDATE OF type,show_key,content_rating,enforcement_rating,content_rating_source,content_rating_rank ON catalog_titles
+ FOR EACH ROW WHEN (NEW.type IN ('season','episode') AND NEW.content_rating='' AND NEW.enforcement_rating='' AND NEW.content_rating_source<>'manual')
  EXECUTE FUNCTION catalog_set_child_rating_rank();
-CREATE FUNCTION catalog_refresh_child_rating_rank() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION catalog_refresh_child_rating_rank() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
- IF TG_OP='UPDATE' THEN
+ IF TG_OP='DELETE' THEN
+  UPDATE catalog_titles SET content_rating_rank=0 WHERE show_key=OLD.key AND ` + unratedChild + `
+  AND ` + noChildRatingOverride + ` AND content_rating_rank<>0;
+  RETURN NULL;
+ ELSIF TG_OP='UPDATE' THEN
   IF NOT (` + parentRatingChanged + `) THEN RETURN NULL; END IF;
   ` + inheritedParentRatingUpdate + `
  ELSIF NEW.content_rating_rank=0 THEN RETURN NULL;
  END IF;
  UPDATE catalog_titles SET content_rating_rank=NEW.content_rating_rank
- WHERE show_key=NEW.key AND ` + unratedChild + ` AND content_rating_rank IS DISTINCT FROM NEW.content_rating_rank;
+ WHERE show_key=NEW.key AND ` + unratedChild + ` AND ` + noChildRatingOverride + ` AND content_rating_rank IS DISTINCT FROM NEW.content_rating_rank;
  RETURN NULL;
 END $$;
 CREATE TRIGGER catalog_parent_rating_write AFTER INSERT OR UPDATE OF ` + parentRatingCols + ` ON catalog_titles
- FOR EACH ROW WHEN (NEW.type='show') EXECUTE FUNCTION catalog_refresh_child_rating_rank();`
+ FOR EACH ROW WHEN (NEW.type='show') EXECUTE FUNCTION catalog_refresh_child_rating_rank();
+CREATE TRIGGER catalog_parent_rating_delete AFTER DELETE ON catalog_titles
+ FOR EACH ROW WHEN (OLD.type='show') EXECUTE FUNCTION catalog_refresh_child_rating_rank();`
 }
 
 // Both dialects use bounded keysets. SQLite commits the registered migration
@@ -141,16 +169,24 @@ func migrateChildRatingChunk(ctx context.Context, tx *sql.Tx, cursor string) (st
 		}
 		return cursor, err == nil, err
 	}
+	var values []string
+	var args []any
 	for _, row := range page {
 		if (row.kind == "season" || row.kind == "episode") && row.display == "" && row.enforcement == "" {
-			_, err = tx.ExecContext(ctx, `UPDATE catalog_titles SET content_rating_rank=COALESCE(`+inheritRank+`,0)
- WHERE key=? AND `+unratedChild+` AND content_rating_rank IS DISTINCT FROM COALESCE(`+inheritRank+`,0)`, row.key)
+			values = append(values, "(CAST(? AS BIGINT),CAST(? AS TEXT),CAST(? AS TEXT),CAST(? AS INTEGER),1)")
+			args = append(args, row.key, row.display, row.enforcement, 0)
 		} else if rank := titleRatingRank(row.display, row.enforcement); rankVersion != ratingLevels && rank != row.rank {
-			_, err = tx.ExecContext(ctx, `UPDATE catalog_titles SET content_rating_rank=?
- WHERE key=? AND content_rating=? AND enforcement_rating=? AND content_rating_rank<>?`,
-				rank, row.key, row.display, row.enforcement, rank)
+			values = append(values, "(CAST(? AS BIGINT),CAST(? AS TEXT),CAST(? AS TEXT),CAST(? AS INTEGER),0)")
+			args = append(args, row.key, row.display, row.enforcement, rank)
 		}
-		if err != nil {
+	}
+	if len(values) > 0 {
+		const target = "CASE WHEN page.inherit=1 THEN COALESCE(" + inheritRank + ",0) ELSE page.rank END"
+		if _, err := tx.ExecContext(ctx, `WITH page(key,display,enforcement,rank,inherit) AS (VALUES `+strings.Join(values, ",")+`)
+ UPDATE catalog_titles SET content_rating_rank=`+target+`
+ FROM page WHERE catalog_titles.key=page.key AND content_rating=page.display AND enforcement_rating=page.enforcement
+ AND (page.inherit=0 OR (`+unratedChild+` AND `+noChildRatingOverride+`))
+ AND content_rating_rank IS DISTINCT FROM `+target, args...); err != nil {
 			return cursor, false, err
 		}
 	}

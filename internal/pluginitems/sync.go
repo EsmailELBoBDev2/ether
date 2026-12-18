@@ -1716,9 +1716,6 @@ func (s *Service) Close() {
 	if s.playlistIndexDone != nil {
 		<-s.playlistIndexDone
 	}
-	if s.searchUpgradeDone != nil {
-		<-s.searchUpgradeDone
-	}
 	s.workersMu.Lock()
 	var toWait []*syncWorker
 	var drains []chan struct{}

@@ -93,16 +93,19 @@ func homeRating(value, source, region string) bool {
 // ratingPrecedence is the ON CONFLICT expression for one rating column. It
 // takes one parameter: 1 when the incoming rating is a home rating.
 func ratingPrecedence(col string) string {
-	incoming := "excluded." + col
+	home := "excluded." + col
+	incoming := home
 	if col == "content_rating_rank" {
-		// A summary can update the display rating while retaining the stored
-		// enforcement rating. Keep its stricter rank until a detail write can
-		// replace both ratings together.
+		home = `CASE WHEN excluded.type IN ('season','episode') AND excluded.content_rating='' AND excluded.enforcement_rating=''
+ AND excluded.content_rating_source<>'manual' AND ` + noChildRatingOverride + `
+ THEN COALESCE((SELECT p.content_rating_rank FROM catalog_titles p WHERE p.key=excluded.show_key AND p.type='show'),0)
+ ELSE excluded.content_rating_rank END`
+		// A summary can leave the stored enforcement label and its stricter rank.
 		incoming = `CASE WHEN excluded.detail=0 AND excluded.enforcement_rating=''
  AND catalog_titles.enforcement_rating<>'' AND catalog_titles.content_rating_rank>excluded.content_rating_rank
- THEN catalog_titles.content_rating_rank ELSE excluded.content_rating_rank END`
+ THEN catalog_titles.content_rating_rank ELSE ` + home + ` END`
 	}
-	return `CASE WHEN ?=1 THEN excluded.` + col + `
+	return `CASE WHEN ?=1 THEN ` + home + `
  WHEN catalog_titles.content_rating_source IN ('omdb','mdblist') AND catalog_titles.content_rating_rank>0 THEN catalog_titles.` + col + `
  WHEN excluded.detail=1 OR excluded.content_rating<>'' THEN ` + incoming + `
  ELSE catalog_titles.` + col + ` END`

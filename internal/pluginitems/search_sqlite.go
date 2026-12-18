@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -54,34 +55,55 @@ func sqliteIndexFTS(ctx context.Context, tx *sql.Tx, seq int64, ref core.ItemRef
 	}})
 }
 
-// Collection inserts using json_each open a statement savepoint, making
-// FTS5 flush pending terms. Finish the chunk's search documents first so
-// those inserts flush once per chunk instead of once per item. Both passes
-// stay in the same transaction and each item occurs once in the chunk.
+// Batch both the FTS documents and their collection postings. Keep the
+// posting statements after the documents so their savepoints cannot flush
+// FTS segments between inserts.
 func sqliteIndexDocuments(ctx context.Context, tx *sql.Tx, docs []reindexFTSWrite) error {
-	for i := range docs {
-		d := &docs[i]
-		if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_item_fts WHERE rowid = ?`, d.seq); err != nil {
-			return err
+	if len(docs) == 0 {
+		return nil
+	}
+	docs = slices.Clone(docs)
+	slices.SortFunc(docs, func(a, b reindexFTSWrite) int {
+		switch {
+		case a.seq < b.seq:
+			return -1
+		case a.seq > b.seq:
+			return 1
+		default:
+			return 0
 		}
-		d.title = strings.TrimSpace(d.title)
-		d.fields = strings.TrimSpace(d.fields)
-		d.people = strings.TrimSpace(d.people)
-		if d.title != "" || d.fields != "" || d.people != "" {
-			if err := sqliteInsertFTS(ctx, tx, d.seq, core.ItemRef(d.itemRef), d.libraryID, d.title, d.fields, d.people); err != nil {
-				return err
-			}
+	})
+	seqs, refs := make([]any, 0, len(docs)), make([]any, 0, len(docs))
+	var values []string
+	var args []any
+	for _, d := range docs {
+		seqs = append(seqs, d.seq)
+		refs = append(refs, d.itemRef)
+		title, fields, people := strings.TrimSpace(d.title), strings.TrimSpace(d.fields), strings.TrimSpace(d.people)
+		if title != "" || fields != "" || people != "" {
+			values = append(values, "(?,?,?,?,?,?)")
+			args = append(args, d.seq, d.itemRef, int64(d.libraryID), title, fields, people)
 		}
 	}
-	for _, d := range docs {
-		ref := core.ItemRef(d.itemRef)
-		if d.title != "" || d.fields != "" || d.people != "" {
-			if err := refreshSQLiteCollectionPostings(ctx, tx, ref, d.title+" "+d.fields+" "+d.people, true); err != nil {
-				return err
-			}
-		} else if err := refreshSQLiteCollectionTerms(ctx, tx, ref); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_item_fts WHERE rowid IN (`+store.Placeholders(len(seqs))+`)`, seqs...); err != nil {
+		return err
+	}
+	if len(values) > 0 {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_item_fts(rowid,item_ref,library_id,title,fields,people)
+ VALUES `+strings.Join(values, ","), args...); err != nil {
 			return err
 		}
+	}
+	scope := "source_ref IN (" + store.Placeholders(len(refs)) + ")"
+	if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_collection_terms INDEXED BY plugin_collection_terms_source WHERE `+scope, refs...); err != nil {
+		if strings.Contains(err.Error(), "no such table: plugin_collection_terms") {
+			return nil
+		}
+		return fmt.Errorf("remove collection postings: %w", err)
+	}
+	postings := sqliteCollectionTermsInsert("r." + scope + " AND r.live=1")
+	if _, err := tx.ExecContext(ctx, postings, refs...); err != nil {
+		return fmt.Errorf("write collection postings: %w", err)
 	}
 	return nil
 }

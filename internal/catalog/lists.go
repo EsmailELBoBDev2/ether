@@ -38,20 +38,16 @@ func (c *Catalog) upsertSummaryBatch(ctx context.Context, titles []core.Title, b
 	titles = append([]core.Title(nil), titles...)
 	sort.SliceStable(titles, func(i, j int) bool { return titles[i].Key < titles[j].Key })
 	postgres := store.DialectOf(c.db) == store.Postgres
-	write := func(start, end int) (time.Duration, error) {
+	write := func(start, end int) error {
 		now := c.now().Unix()
 		items := make([]upsertItem, end-start)
 		for i, t := range titles[start:end] {
 			items[i] = upsertItem{t: t, o: upsertOpts{browsable: c.meetsThreshold(t), preserveDetailed: preserveDetailed, postgres: postgres}}
 		}
-		var budget time.Duration
-		if !postgres && len(items) > 1 {
-			budget = catalogWriteChunkBudget
-		}
 		var aliases []sourceAliasWrite
 		var aliasLocks sourceAliasLocks
 		packedKeys := packedWriteKeys(titles[start:end])
-		held, err := c.runWriteChunk(ctx, budget, func(ctx context.Context, tx *sql.Tx) error {
+		err := c.runWriteChunk(ctx, func(ctx context.Context, tx *sql.Tx) error {
 			if postgres {
 				if err := lockUpsertShows(ctx, tx, items, aliasLocks); err != nil {
 					return err
@@ -70,11 +66,10 @@ func (c *Catalog) upsertSummaryBatch(ctx context.Context, titles []core.Title, b
 			c.writeGen.Add(1)
 			c.publishSourceAliases(ctx, aliases, titles[start:end])
 		}
-		return held, err
+		return err
 	}
 	if postgres {
-		_, err := write(0, len(titles))
-		return err
+		return write(0, len(titles))
 	}
 	return c.writeSummaryChunks(ctx, len(titles), write)
 }

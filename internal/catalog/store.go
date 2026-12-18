@@ -1227,8 +1227,7 @@ func (c *Catalog) UpsertCollectionTitlesAt(ctx context.Context, titles []core.Ti
 	for i, t := range titles {
 		items[i] = upsertItem{t: t, o: upsertOpts{browsable: t.IsReleased(now), preserveDetailed: true}}
 	}
-	_, err := c.upsertTxAt(ctx, items, 0, now, true)
-	return err
+	return c.upsertTxAt(ctx, items, now, true)
 }
 
 // UpsertTitle stores a title (exported for tests/seeders and other components that
@@ -1264,27 +1263,21 @@ func (c *Catalog) upsertMany(ctx context.Context, titles []core.Title, o upsertO
 	for i, t := range titles {
 		items[i] = upsertItem{t: t, o: o}
 	}
-	return c.upsertSummaryChunks(ctx, items, 0)
+	return c.upsertSummaryChunks(ctx, items)
 }
 
 // upsertSummaryChunks stores independently retryable chunks. The final
 // callbacks commit with the last chunk, after all their titles are visible.
-func (c *Catalog) upsertSummaryChunks(ctx context.Context, items []upsertItem, budget time.Duration, after ...func(context.Context, *sql.Tx) error) error {
+func (c *Catalog) upsertSummaryChunks(ctx context.Context, items []upsertItem, after ...func(context.Context, *sql.Tx) error) error {
 	if len(items) == 0 {
-		_, err := c.upsertTx(ctx, nil, budget, after...)
-		return err
+		return c.upsertItems(ctx, nil, after...)
 	}
-	sqlite := store.DialectOf(c.db) == store.SQLite
-	return c.writeSummaryChunks(ctx, len(items), func(start, end int) (time.Duration, error) {
+	return c.writeSummaryChunks(ctx, len(items), func(start, end int) error {
 		var then []func(context.Context, *sql.Tx) error
 		if end == len(items) {
 			then = after
 		}
-		b := budget
-		if sqlite && end-start > 1 && (b == 0 || b > catalogWriteChunkBudget) {
-			b = catalogWriteChunkBudget
-		}
-		return c.upsertTx(ctx, items[start:end], b, then...)
+		return c.upsertItems(ctx, items[start:end], then...)
 	})
 }
 
@@ -1298,25 +1291,12 @@ type upsertItem struct {
 // upsertItems stores items in one transaction, each with its own options,
 // then runs after (more writes of the same transaction).
 func (c *Catalog) upsertItems(ctx context.Context, items []upsertItem, after ...func(context.Context, *sql.Tx) error) error {
-	return c.upsertItemsBudget(ctx, items, 0, after...)
+	return c.upsertTxAt(ctx, items, c.now(), false, after...)
 }
 
-// upsertItemsBudget starts the execution budget only after writer admission.
-// Waiting behind another transaction must not consume our execution allowance.
-func (c *Catalog) upsertItemsBudget(ctx context.Context, items []upsertItem, budget time.Duration, after ...func(context.Context, *sql.Tx) error) error {
-	_, err := c.upsertTx(ctx, items, budget, after...)
-	return err
-}
-
-// upsertTx is upsertItemsBudget, reporting how long the transaction held
-// the writer (from admission to commit or rollback).
-func (c *Catalog) upsertTx(ctx context.Context, items []upsertItem, budget time.Duration, after ...func(context.Context, *sql.Tx) error) (time.Duration, error) {
-	return c.upsertTxAt(ctx, items, budget, c.now(), false, after...)
-}
-
-func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget time.Duration, at time.Time, collection bool, after ...func(context.Context, *sql.Tx) error) (time.Duration, error) {
+func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, at time.Time, collection bool, after ...func(context.Context, *sql.Tx) error) error {
 	if len(items) == 0 && len(after) == 0 {
-		return 0, nil
+		return nil
 	}
 	region := c.config().Region
 	cuts := c.ratingCuts()
@@ -1378,10 +1358,10 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 		var err error
 		xtreamItems, err = c.reserveXtreamItems(ctx, titles)
 		if err != nil {
-			return 0, err
+			return err
 		}
 	}
-	held, err := c.runWriteChunkWithOptions(ctx, budget, txOpts, func(ctx context.Context, tx *sql.Tx) error {
+	err := c.runWriteChunkWithOptions(ctx, txOpts, func(ctx context.Context, tx *sql.Tx) error {
 		if postgres {
 			if err := lockUpsertShows(ctx, tx, items, aliasLocks); err != nil {
 				return err
@@ -1571,7 +1551,7 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 		return nil
 	})
 	if err != nil {
-		return held, err
+		return err
 	}
 	for i, it := range items {
 		if it.committed != nil {
@@ -1593,7 +1573,7 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 		}
 		c.notifyStatus(true)
 	}
-	return held, nil
+	return nil
 }
 
 // materialTitleChangeSQL is true when an upsert changes a user-visible column on

@@ -343,10 +343,8 @@ type Catalog struct {
 	publicationLifecycle context.Context
 	stopPublications     context.CancelFunc
 	retier               retierWorker
-	syncBatch            atomic.Int64 // adaptive sync write batch (sync.go nextSyncBatch)
 	syncContend          atomic.Int32 // consecutive sync attempts ended by write contention (sync.go)
 	detailWrites         detailWrites // batched detail writes (detail_writer.go)
-	holds                writeHolds   // background batch sizes by measured hold (write_hold.go)
 	ftsFold              bool         // bulk writes fold new rows into the title FTS (fts_fold.go)
 	personFold           bool         // and new credits into person names (fts_fold.go)
 	xtreamBatch          bool         // PostgreSQL trigger supports publishing reserved IDs in bulk

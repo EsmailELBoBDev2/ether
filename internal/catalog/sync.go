@@ -690,11 +690,7 @@ const syncWriteBatch = 250
 // catalogue on a spinning disk a title's index pages are mostly not cached
 // and each costs a seek, so the batch shrinks until one transaction takes
 // about this long, and grows back when the disk keeps up.
-const syncWriteHold = backgroundWriteHold
-
-func nextSyncBatch(limit, stored int, took time.Duration) int {
-	return nextBatch(limit, stored, took, syncWriteBatch)
-}
+const syncWriteHold = 150 * time.Millisecond
 
 // nextBatch sizes the next write batch so one transaction holds the write
 // lock about syncWriteHold, between 1 and most. It shrinks at once (a long

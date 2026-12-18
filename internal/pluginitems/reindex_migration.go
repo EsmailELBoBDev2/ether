@@ -17,8 +17,8 @@ func init() {
 	const component = pluginProjectionRepair
 	store.RegisterAfter(component, "pluginitems")
 	store.Register(component, 1, "")
-	store.RegisterSQLiteApply(component, 1, func(ctx context.Context, tx *sql.Tx) error {
-		return repairPluginProjectionsTx(ctx, tx, false)
+	store.RegisterSQLiteChunks(component, 1, func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+		return repairPluginProjectionChunk(ctx, tx, false, cursor)
 	})
 	store.RegisterPostgresChunks(component, 1, func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
 		return repairPluginProjectionChunk(ctx, tx, true, cursor)
@@ -137,15 +137,6 @@ func repairPluginProjectionChunk(ctx context.Context, tx *sql.Tx, isPG bool, cur
 	}
 	pos.Item = next
 	if done {
-		drift, err := hasParentTallyDrift(ctx, tx, k.libraryID, decl)
-		if err != nil {
-			return cursor, false, err
-		}
-		if drift {
-			if err := rebuildKindParentTallyForKindTx(ctx, tx, k.pluginID, k.kindKey, k.libraryID, decl); err != nil {
-				return cursor, false, err
-			}
-		}
 		if version < currentFTSVersion {
 			if _, err := tx.ExecContext(ctx, `UPDATE plugin_kinds SET fts_version=? WHERE plugin_id=? AND kind_key=?`,
 				currentFTSVersion, k.pluginID, k.kindKey); err != nil {
@@ -184,29 +175,4 @@ func repairOrphanProjectionChunk(ctx context.Context, tx *sql.Tx, isPG bool, cur
 		return cursor, false, err
 	}
 	return batch[len(batch)-1].itemRef, false, nil
-}
-
-func hasParentTallyDrift(ctx context.Context, q queryer, lib core.LibraryID, decl plugins.MediaKindMeta) (bool, error) {
-	if lib <= 0 {
-		return false, nil
-	}
-	// A members/playlist level may have no parent even if it is not the
-	// first level. Only items at a level with a parent enter the tally.
-	var childLevels []any
-	for _, level := range decl.Levels {
-		if decl.LevelParent(level.Key) != "" {
-			childLevels = append(childLevels, level.Key)
-		}
-	}
-	if len(childLevels) == 0 {
-		return false, nil
-	}
-	var children, tallied int64
-	if err := q.QueryRowContext(ctx, `SELECT COALESCE(SUM(n),0) FROM plugin_item_tally
-		WHERE library_id=? AND level IN (`+store.Placeholders(len(childLevels))+`)`,
-		append([]any{int64(lib)}, childLevels...)...).Scan(&children); err != nil {
-		return false, err
-	}
-	err := q.QueryRowContext(ctx, `SELECT COALESCE(SUM(child_count),0) FROM plugin_item_parent_tally WHERE library_id=?`, int64(lib)).Scan(&tallied)
-	return children != tallied, err
 }

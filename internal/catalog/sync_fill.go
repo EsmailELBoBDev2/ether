@@ -391,26 +391,13 @@ type syncWriter struct {
 
 func newSyncWriter(c *Catalog) *syncWriter { return &syncWriter{c: c, report: true} }
 
-func (w *syncWriter) limit() int {
-	// The fetch buffer does not hold SQLite's writer. For the export
-	// backlog, let the transaction sizer control holds independently of
-	// WAL waits and time spent writing earlier chunks in the same flush.
-	if w.exportFill && store.DialectOf(w.c.db) == store.SQLite {
-		return syncWriteBatch
-	}
-	if n := int(w.c.syncBatch.Load()); n > 0 {
-		return n
-	}
-	return syncWriteBatch
-}
-
 func (w *syncWriter) add(ctx context.Context, t core.Title, browsable bool) error {
 	if browsable {
 		w.show = append(w.show, t)
 	} else {
 		w.hide = append(w.hide, t)
 	}
-	if len(w.show)+len(w.hide) >= w.limit() {
+	if len(w.show)+len(w.hide) >= syncWriteBatch {
 		return w.flush(ctx)
 	}
 	return nil
@@ -437,7 +424,6 @@ func (w *syncWriter) flush(ctx context.Context) error {
 				return err
 			}
 		}
-		started := time.Now()
 		var counts [refreshUnchanged + 1]int
 		var addedTitles []core.Title
 		added := 0
@@ -463,11 +449,8 @@ func (w *syncWriter) flush(ctx context.Context) error {
 		for _, t := range w.hide {
 			items = append(items, upsertItem{t: t, committed: committed})
 		}
-		err := w.c.upsertSummaryChunks(ctx, items, 0)
+		err := w.c.upsertSummaryChunks(ctx, items)
 		w.show, w.hide = w.show[:0], w.hide[:0]
-		if !sqliteFill {
-			w.c.syncBatch.Store(int64(nextSyncBatch(w.limit(), n, time.Since(started))))
-		}
 		if w.report {
 			w.c.setProgress(func(p *SyncProgress) {
 				p.TitlesAdded += added

@@ -265,7 +265,7 @@ func (c *Catalog) RepairSourceAliases(ctx context.Context) error {
 		if store.DialectOf(c.db) == store.Postgres {
 			opts = &sql.TxOptions{Isolation: sql.LevelRepeatableRead}
 		}
-		_, err := c.runWriteChunkWithOptions(ctx, 0, opts, func(ctx context.Context, tx *sql.Tx) error {
+		err := c.runWriteChunkWithOptions(ctx, opts, func(ctx context.Context, tx *sql.Tx) error {
 			if err := store.LockKey(ctx, store.DialectOf(c.db), tx, "catalog-alias-repair"); err != nil {
 				return err
 			}

@@ -24,7 +24,7 @@ func splitPostgresChunkMigrations(all []migration) (schema, chunked []migration)
 	defer regMu.Unlock()
 	afterCommit := make(map[string]bool)
 	for _, m := range all {
-		if m.pgChunk != nil {
+		if m.pgChunk != nil || m.pgTrigram != nil {
 			afterCommit[m.component] = true
 		}
 		for dependency := range dependencies[m.component] {

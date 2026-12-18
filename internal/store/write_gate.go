@@ -34,7 +34,6 @@ type writeGate struct {
 	// The slot stays reserved during handoff. Waiters of the same
 	// priority run in arrival order.
 	foreground, background list.List
-	yield                  func()
 	// bg is the admission slots for background chunk writers (see
 	// BackgroundWrite). Nil on a gate built without them: no limit.
 	bg chan struct{}
@@ -286,26 +285,19 @@ func WithSQLiteWriterTurn(ctx context.Context) context.Context {
 
 type sqliteBackgroundWriterKey struct{}
 
-type sqliteBackgroundWriter struct{ yield func() }
-
-// WithSQLiteBackgroundWriter gives a transaction lower writer priority.
-// The optional yield callback must only signal cancellation. It runs when
-// a foreground writer queues behind this transaction.
-func WithSQLiteBackgroundWriter(ctx context.Context, yield func()) context.Context {
-	return context.WithValue(ctx, sqliteBackgroundWriterKey{}, sqliteBackgroundWriter{yield: yield})
+// WithSQLiteBackgroundWriter queues a transaction behind foreground
+// writers. Admission never interrupts the transaction holding the slot.
+func WithSQLiteBackgroundWriter(ctx context.Context) context.Context {
+	return context.WithValue(ctx, sqliteBackgroundWriterKey{}, true)
 }
 
-type writerWaiter struct {
-	ready chan struct{}
-	yield func()
-}
+type writerWaiter struct{ ready chan struct{} }
 
 // takeSlotLocked reserves a free gate. release hands the existing slot
 // directly to a waiter before unlocking, so a new arrival cannot barge.
-func (g *writeGate) takeSlotLocked(yield func()) bool {
+func (g *writeGate) takeSlotLocked() bool {
 	select {
 	case g.slot <- struct{}{}:
-		g.yield = yield
 		return true
 	default:
 		return false
@@ -314,7 +306,7 @@ func (g *writeGate) takeSlotLocked(yield func()) bool {
 
 func (g *writeGate) tryAcquire() bool {
 	g.mu.Lock()
-	taken := g.takeSlotLocked(nil)
+	taken := g.takeSlotLocked()
 	g.mu.Unlock()
 	if taken {
 		g.held()
@@ -327,9 +319,9 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 		return writerWaitError(err)
 	}
 	start := time.Now()
-	background, lowPriority := ctx.Value(sqliteBackgroundWriterKey{}).(sqliteBackgroundWriter)
+	lowPriority := ctx.Value(sqliteBackgroundWriterKey{}) != nil
 	g.mu.Lock()
-	if g.takeSlotLocked(background.yield) {
+	if g.takeSlotLocked() {
 		g.mu.Unlock()
 		g.held()
 		return nil
@@ -342,13 +334,10 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 	if lowPriority {
 		queue = &g.background
 	}
-	waiter := writerWaiter{ready: make(chan struct{}), yield: background.yield}
+	waiter := writerWaiter{ready: make(chan struct{})}
 	entry := queue.PushBack(waiter)
 	prior, priorStart := g.holder, g.started
 	wait := g.queueWaitLocked()
-	if !lowPriority && g.yield != nil {
-		g.yield()
-	}
 	g.mu.Unlock()
 	defer func() {
 		if err == nil {
@@ -418,12 +407,10 @@ func (g *writeGate) handoffLocked() {
 	for _, queue := range []*list.List{&g.foreground, &g.background} {
 		if first := queue.Front(); first != nil {
 			waiter := queue.Remove(first).(writerWaiter)
-			g.yield = waiter.yield
 			close(waiter.ready)
 			return
 		}
 	}
-	g.yield = nil
 	<-g.slot
 }
 

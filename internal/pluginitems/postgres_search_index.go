@@ -1,11 +1,8 @@
 package pluginitems
 
 import (
-	"context"
-	"database/sql"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/braedonsaunders/ether/internal/store"
@@ -37,6 +34,10 @@ LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
  FROM (SELECT to_tsvector('simple',normalize($1,NFC)) AS native) v
 $$;`+numericFacetPostgresScopedItemUpdate()+
 		store.PostgresEmptyTrigramIndexDDL("plugin_item_fields", postgresPeopleIndex, postgresPeopleIndexDefinition))
+	const component = "plugin_people_search_index"
+	store.RegisterAfter(component, pluginProjectionRepair)
+	store.Register(component, 1, "")
+	store.RegisterPostgresConcurrentTrigramIndex(component, 1, postgresPeopleIndex, "plugin_item_fields "+postgresPeopleIndexDefinition)
 }
 
 const postgresSearchDocument = `setweight(plugin_search_vector(?,CAST(? AS tsvector)),'A') ||
@@ -74,46 +75,4 @@ func postgresUnicodeLexemes(value string) string {
 		out.WriteString(strconv.Itoa(min(i+1, 16383)))
 	}
 	return out.String()
-}
-
-func (s *Service) runPostgresSearchUpgrade() {
-	defer close(s.searchUpgradeDone)
-	ctx := s.bgCtx
-	for ctx.Err() == nil {
-		ready, err := s.upgradePostgresSearch(ctx)
-		if ready {
-			return
-		}
-		if err != nil && ctx.Err() == nil {
-			s.log.Warn("plugin search upgrade", "err", err)
-		}
-		timer := time.NewTimer(30 * time.Second)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-		}
-	}
-}
-
-func (s *Service) upgradePostgresSearch(ctx context.Context) (bool, error) {
-	valid, err := store.PostgresIndexValid(ctx, s.db, postgresPeopleIndex)
-	if err != nil {
-		return false, err
-	}
-	if !valid {
-		ready, err := store.TryPostgresIndexBuild(ctx, s.db, func(conn *sql.Conn) error {
-			opclass, err := store.PostgresTrigramClass(ctx, conn)
-			if err != nil || opclass == "" {
-				return err
-			}
-			return store.BuildPostgresIndex(ctx, conn, postgresPeopleIndex,
-				`plugin_item_fields `+strings.ReplaceAll(postgresPeopleIndexDefinition, "%1$s", opclass))
-		})
-		if err != nil || !ready {
-			return false, err
-		}
-	}
-	return true, nil
 }

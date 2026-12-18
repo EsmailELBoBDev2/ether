@@ -3,13 +3,11 @@ package catalog
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"encoding/hex"
 	"strings"
 	"unicode"
 
 	"github.com/braedonsaunders/ether/internal/store"
-	"modernc.org/sqlite"
 )
 
 // Encode whole bytes so even one ASCII letter has a trigram. A match starts
@@ -31,10 +29,6 @@ func literalSearchKey(value string) string {
 }
 
 func init() {
-	sqlite.MustRegisterDeterministicScalarFunction("ether_literal_search_key", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-		value, _ := args[0].(string)
-		return literalSearchKey(value), nil
-	})
 	// SQLite-only catch-up state: a restore's replayed triggers queue the
 	// restored rows again, and PostgreSQL has no such tables.
 	for _, table := range []string{"catalog_title_short_pending", "catalog_alt_short_pending", "catalog_short_bootstrap"} {
@@ -105,7 +99,6 @@ LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
 $$$fn$, current_schema()); END $qualify$;`
 }
 
-// Keep the encoder available to query expressions for the exact fallback.
 // SQLite schema objects only use built-ins so stock sqlite3 can write both tables.
 const sqliteShortLiteralTriggers = `
 CREATE TABLE IF NOT EXISTS catalog_short_bootstrap (kind INTEGER PRIMARY KEY, next_id INTEGER NOT NULL);
@@ -153,16 +146,8 @@ func sqliteShortLiteralMatch(alias, term string) (string, []any) {
 	key := literalSearchKey(term)
 	return alias + `key IN (
 		SELECT rowid FROM catalog_title_short_fts WHERE catalog_title_short_fts MATCH ?
-		UNION SELECT a.key FROM catalog_alt_short_fts f JOIN catalog_alt_titles a ON a.rowid=f.rowid WHERE catalog_alt_short_fts MATCH ?
-		UNION SELECT t.key FROM catalog_title_short_pending p CROSS JOIN catalog_titles t
-			WHERE t.key=p.id AND (instr(ether_literal_search_key(t.title),?)>0 OR instr(ether_literal_search_key(t.original_title),?)>0)
-		UNION SELECT a.key FROM catalog_alt_short_pending p CROSS JOIN catalog_alt_titles a
-			WHERE a.rowid=p.id AND instr(ether_literal_search_key(a.title),?)>0
-		UNION SELECT key FROM catalog_titles WHERE key >= (SELECT next_id FROM catalog_short_bootstrap WHERE kind=0)
-			AND (instr(ether_literal_search_key(title),?)>0 OR instr(ether_literal_search_key(original_title),?)>0)
-		UNION SELECT key FROM catalog_alt_titles WHERE rowid >= (SELECT next_id FROM catalog_short_bootstrap WHERE kind=1)
-			AND instr(ether_literal_search_key(title),?)>0)`,
-		[]any{key, key, key, key, key, key, key, key}
+		UNION SELECT a.key FROM catalog_alt_short_fts f JOIN catalog_alt_titles a ON a.rowid=f.rowid
+			WHERE catalog_alt_short_fts MATCH ?)`, []any{key, key}
 }
 
 // An unanchored pg_trgm LIKE pattern needs three consecutive word

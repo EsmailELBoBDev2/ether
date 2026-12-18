@@ -370,7 +370,7 @@ func (s *Service) upsertKindLocked(ctx context.Context, pluginID string, library
 			int64(libraryID), string(declJSON), declHash, schemaVer, ftsVer, pluginID, decl.Key); err != nil {
 			return KindRecord{}, err
 		}
-		if needParentTallyRebuild && !rebuilt && !scheduleReindex && hasTableTx(ctx, tx, store.DialectOf(s.db), "plugin_item_parent_tally") {
+		if needParentTallyRebuild && !rebuilt && hasTableTx(ctx, tx, store.DialectOf(s.db), "plugin_item_parent_tally") {
 			if err := rebuildKindParentTallyForKindTx(ctx, tx, pluginID, decl.Key, libraryID, decl); err != nil {
 				return KindRecord{}, err
 			}
@@ -1225,58 +1225,6 @@ WHERE NOT EXISTS (
 	return err
 }
 
-// ensureParentTallies verifies at startup that every multi-level plugin kind's
-// plugin_item_parent_tally child_count total matches its non-root item count
-// in plugin_item_tally (O(1) tally check per kind). Any drift (e.g. from a
-// pre-fix chunked reindex, backup restore, or level-hierarchy upgrade) is
-// rebuilt immediately so list projections never omit media.childCounts for
-// containers with stored children.
-func (s *Service) ensureParentTallies(ctx context.Context) {
-	if s == nil || s.db == nil {
-		return
-	}
-	dialect := store.DialectOf(s.db)
-	if !s.hasTable(ctx, dialect, "plugin_item_parent_tally") || !s.hasTable(ctx, dialect, "plugin_item_tally") {
-		return
-	}
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT plugin_id, kind_key, library_id, decl FROM plugin_kinds WHERE library_id > 0 ORDER BY plugin_id, kind_key`)
-	if err != nil {
-		return
-	}
-	var all []pendingKindRow
-	for rows.Next() {
-		var r pendingKindRow
-		var libID int64
-		if err := rows.Scan(&r.pluginID, &r.kindKey, &libID, &r.declJSON); err != nil {
-			rows.Close()
-			return
-		}
-		r.libraryID = core.LibraryID(libID)
-		all = append(all, r)
-	}
-	rows.Close()
-	for _, k := range all {
-		var decl plugins.MediaKindMeta
-		if err := json.Unmarshal([]byte(k.declJSON), &decl); err != nil || len(decl.Levels) < 2 {
-			continue
-		}
-		drift, err := hasParentTallyDrift(ctx, s.db, k.libraryID, decl)
-		if err != nil || !drift {
-			continue
-		}
-		// Real drift (orphaned children, a restore, an older binary) is
-		// repaired row by row in short transactions; only differing rows
-		// are written.
-		mu := s.kindLock(k.pluginID, k.kindKey)
-		mu.Lock()
-		if err := s.repairKindParentTallyLocked(ctx, k.pluginID, k.kindKey, k.libraryID, decl); err != nil {
-			s.log.Warn("parent tally repair failed", "plugin", k.pluginID, "kind", k.kindKey, "err", err)
-		}
-		mu.Unlock()
-	}
-}
-
 // startKindReindex schedules a chunked background reindex for (pluginID, kindKey)
 // so index-shape upgrades return immediately from plugin install without holding
 // the SQLite write lock across the library.
@@ -1332,10 +1280,6 @@ func (s *Service) startKindReindex(pluginID, kindKey string, libraryID core.Libr
 	}()
 }
 
-// reindexChunkYield spaces multi-chunk reindex write batches so interactive
-// writers queued on the SQLite write gate run between chunks.
-const reindexChunkYield = 5 * time.Millisecond
-
 // reindexKindChunked rebuilds plugin_item_fields, FTS, and field tallies for one
 // kind in bounded upsertChunkSize transactions so the database write gate is
 // released between chunks and field tallies stay consistent incrementally
@@ -1347,8 +1291,8 @@ func (s *Service) reindexKindChunked(ctx context.Context, isPG bool, pluginID, k
 	}
 	var schemaVersion int64
 	err = s.db.QueryRowContext(ctx, `SELECT schema_version FROM plugin_kinds
-		WHERE plugin_id = ? AND kind_key = ? AND library_id = ? AND decl = ?`,
-		pluginID, kindKey, int64(fallbackLibID), string(declJSON)).Scan(&schemaVersion)
+		WHERE plugin_id = ? AND kind_key = ? AND library_id = ? AND decl = ? AND fts_version < ?`,
+		pluginID, kindKey, int64(fallbackLibID), string(declJSON), currentFTSVersion).Scan(&schemaVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -1372,19 +1316,14 @@ func (s *Service) reindexKindChunked(ctx context.Context, isPG bool, pluginID, k
 
 	cursor := ""
 	processed := 0
-	size := upsertChunkSize
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		mu := s.kindLock(pluginID, kindKey)
 		mu.Lock()
-		n, nextCursor, done, wrote, err := s.reindexKindChunkSizedLocked(ctx, isPG, hasFieldTally, pluginID, kindKey, fallbackLibID, decl, cursor, size, active)
+		n, nextCursor, done, _, err := s.reindexKindOneChunkLocked(ctx, isPG, hasFieldTally, pluginID, kindKey, fallbackLibID, decl, cursor, active)
 		mu.Unlock()
-		if errors.Is(err, errWriteChunkBudget) && size > 1 {
-			size /= 2
-			continue
-		}
 		if errors.Is(err, errReindexSuperseded) {
 			return nil
 		}
@@ -1402,17 +1341,8 @@ func (s *Service) reindexKindChunked(ctx context.Context, isPG bool, pluginID, k
 		if done {
 			break
 		}
-		if wrote {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(reindexChunkYield):
-			}
-			// Bound WAL growth across long reindexes by passively checkpointing
-			// and waiting out any pinning long read between chunks (#685).
-			if err := store.WaitWALBudget(ctx, s.db); err != nil {
-				return err
-			}
+		if err := store.WaitWALBudget(ctx, s.db); err != nil {
+			return err
 		}
 	}
 
@@ -1424,14 +1354,6 @@ func (s *Service) reindexKindChunked(ctx context.Context, isPG bool, pluginID, k
 			return nil
 		}
 		return err
-	}
-	if s.hasTable(ctx, dialect, "plugin_item_parent_tally") {
-		if err := s.repairKindParentTallyLocked(ctx, pluginID, kindKey, fallbackLibID, decl, active); err != nil {
-			if errors.Is(err, errReindexSuperseded) {
-				return nil
-			}
-			return err
-		}
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1495,25 +1417,32 @@ type reindexFTSWrite struct {
 	people    string
 }
 
-func writeReindexFTS(ctx context.Context, tx *sql.Tx, isPG bool, ftsWrites []reindexFTSWrite) error {
-	if isPG {
-		for _, fw := range ftsWrites {
-			args := append(postgresSearchDocumentArgs(fw.title, fw.fields, fw.people), fw.itemRef, fw.itemRef)
-			if _, err := tx.ExecContext(ctx, `
-WITH doc AS MATERIALIZED (SELECT `+postgresSearchDocument+` AS vector), changed AS (
-	UPDATE plugin_items i
-	SET search_tsv=doc.vector, title_fold=ether_search_lower(normalize(i.title,NFC))
-	FROM doc WHERE i.item_ref=? AND i.search_tsv IS DISTINCT FROM doc.vector
-)
-UPDATE plugin_items i
-SET title_fold=ether_search_lower(normalize(i.title,NFC))
-FROM doc WHERE i.item_ref=? AND i.title_fold IS NULL AND i.search_tsv IS NOT DISTINCT FROM doc.vector`, args...); err != nil {
-				return err
-			}
-		}
+func writeReindexFTS(ctx context.Context, tx *sql.Tx, isPG bool, docs []reindexFTSWrite) error {
+	if len(docs) == 0 {
 		return nil
 	}
-	return sqliteIndexDocuments(ctx, tx, ftsWrites)
+	if !isPG {
+		return sqliteIndexDocuments(ctx, tx, docs)
+	}
+	values := make([]string, 0, len(docs))
+	args := make([]any, 0, len(docs)*7)
+	for _, doc := range docs {
+		values = append(values, "(CAST(? AS TEXT),"+postgresSearchDocument+")")
+		args = append(args, doc.itemRef)
+		args = append(args, postgresSearchDocumentArgs(doc.title, doc.fields, doc.people)...)
+	}
+	// Changing only title_fold must not fire the search_tsv update triggers.
+	_, err := tx.ExecContext(ctx, `
+WITH docs(item_ref,vector) AS MATERIALIZED (VALUES `+strings.Join(values, ",")+`), changed AS (
+	UPDATE plugin_items i
+	SET search_tsv=d.vector, title_fold=ether_search_lower(normalize(i.title,NFC))
+	FROM docs d WHERE i.item_ref=d.item_ref AND i.search_tsv IS DISTINCT FROM d.vector
+	RETURNING i.item_ref
+)
+UPDATE plugin_items i SET title_fold=ether_search_lower(normalize(i.title,NFC))
+FROM docs d WHERE i.item_ref=d.item_ref AND i.title_fold IS NULL
+	AND NOT EXISTS (SELECT 1 FROM changed c WHERE c.item_ref=i.item_ref)`, args...)
+	return err
 }
 
 var errReindexSuperseded = errors.New("kind reindex superseded")
@@ -1527,12 +1456,12 @@ func (v kindReindexVersion) check(ctx context.Context, db interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, lock bool, pluginID, kindKey string, libraryID core.LibraryID) error {
 	query := `SELECT 1 FROM plugin_kinds WHERE plugin_id = ? AND kind_key = ?
-		AND library_id = ? AND schema_version = ? AND decl = ?`
+		AND library_id = ? AND schema_version = ? AND decl = ? AND fts_version < ?`
 	if lock {
 		query += " FOR UPDATE"
 	}
 	var one int
-	err := db.QueryRowContext(ctx, query, pluginID, kindKey, int64(libraryID), v.schemaVersion, v.declJSON).Scan(&one)
+	err := db.QueryRowContext(ctx, query, pluginID, kindKey, int64(libraryID), v.schemaVersion, v.declJSON, currentFTSVersion).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errReindexSuperseded
 	}
@@ -1540,26 +1469,27 @@ func (v kindReindexVersion) check(ctx context.Context, db interface {
 }
 
 func (s *Service) reindexKindOneChunkLocked(ctx context.Context, isPG, hasFieldTally bool, pluginID, kindKey string, fallbackLibID core.LibraryID, decl plugins.MediaKindMeta, cursor string, versions ...kindReindexVersion) (int, string, bool, bool, error) {
-	return s.reindexKindChunkSizedLocked(ctx, isPG, hasFieldTally, pluginID, kindKey, fallbackLibID, decl, cursor, upsertChunkSize, versions...)
-}
-
-func (s *Service) reindexKindChunkSizedLocked(ctx context.Context, isPG, hasFieldTally bool, pluginID, kindKey string, fallbackLibID core.LibraryID, decl plugins.MediaKindMeta, cursor string, size int, versions ...kindReindexVersion) (int, string, bool, bool, error) {
-	n, next, done, write, err := planKindReindexChunk(ctx, s.db, isPG, hasFieldTally, pluginID, kindKey, fallbackLibID, decl, cursor, size, "", nil)
+	n, next, done, write, err := planKindReindexChunk(ctx, s.db, isPG, hasFieldTally, pluginID, kindKey, fallbackLibID, decl, cursor, upsertChunkSize, "", nil)
 	if err != nil || write == nil {
 		return n, next, done, false, err
 	}
 	if !isPG {
-		ctx = store.WithSQLiteBackgroundWriter(ctx, nil)
+		ctx = store.WithSQLiteBackgroundWriter(ctx)
 	}
-	_, err = s.runWriteChunk(ctx, n > 1, func(ctx context.Context, tx *sql.Tx) error {
-		if len(versions) > 0 {
-			if err := versions[0].check(ctx, tx, isPG, pluginID, kindKey, fallbackLibID); err != nil {
-				return err
-			}
-		}
-		return write(ctx, tx)
-	})
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
+		return 0, cursor, false, false, err
+	}
+	defer tx.Rollback()
+	if len(versions) > 0 {
+		if err := versions[0].check(ctx, tx, isPG, pluginID, kindKey, fallbackLibID); err != nil {
+			return 0, cursor, false, false, err
+		}
+	}
+	if err := write(ctx, tx); err != nil {
+		return 0, cursor, false, false, err
+	}
+	if err := s.commitCatalogueWrite(ctx, tx); err != nil {
 		return 0, cursor, false, false, err
 	}
 	s.invalidateKindCache(pluginID, kindKey, fallbackLibID)
@@ -1754,47 +1684,8 @@ LIMIT ?`, append(append([]any{pluginID, kindKey, cursor}, candidateArgs...), siz
 			return err
 		}
 
-		for _, del := range fieldDeletes {
-			var err error
-			if isPG {
-				_, err = tx.ExecContext(ctx,
-					`DELETE FROM plugin_item_fields WHERE item_ref = ? AND field = ? AND md5(v_text) = ? AND v_text = ? AND v_int = ?`,
-					del.itemRef, del.pk.field, pgTextMD5(del.pk.text), del.pk.text, del.pk.intV)
-			} else {
-				_, err = tx.ExecContext(ctx,
-					`DELETE FROM plugin_item_fields WHERE item_ref = ? AND field = ? AND v_text = ? AND v_int = ?`,
-					del.itemRef, del.pk.field, del.pk.text, del.pk.intV)
-			}
-			if err != nil {
-				return err
-			}
-		}
-		fieldConflictCols := `item_ref, field, v_text, v_int`
-		if isPG {
-			fieldConflictCols = `item_ref, field, md5(v_text), v_int`
-		}
-		for _, ins := range fieldInserts {
-			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO plugin_item_fields(item_ref, field, v_text, v_int, v_real, v_fold) VALUES(?, ?, ?, ?, ?, ?)
-			 ON CONFLICT(`+fieldConflictCols+`) DO UPDATE SET v_real = excluded.v_real, v_fold = excluded.v_fold`,
-				ins.itemRef, ins.pk.field, ins.pk.text, ins.pk.intV, ins.extra.realV, ins.extra.fold); err != nil {
-				return err
-			}
-		}
-		for _, upd := range fieldUpdates {
-			var err error
-			if isPG {
-				_, err = tx.ExecContext(ctx,
-					`UPDATE plugin_item_fields SET v_real = ?, v_fold = ? WHERE item_ref = ? AND field = ? AND md5(v_text) = ? AND v_text = ? AND v_int = ?`,
-					upd.extra.realV, upd.extra.fold, upd.itemRef, upd.pk.field, pgTextMD5(upd.pk.text), upd.pk.text, upd.pk.intV)
-			} else {
-				_, err = tx.ExecContext(ctx,
-					`UPDATE plugin_item_fields SET v_real = ?, v_fold = ? WHERE item_ref = ? AND field = ? AND v_text = ? AND v_int = ?`,
-					upd.extra.realV, upd.extra.fold, upd.itemRef, upd.pk.field, upd.pk.text, upd.pk.intV)
-			}
-			if err != nil {
-				return err
-			}
+		if err := applyReindexFields(ctx, tx, isPG, fieldDeletes, fieldInserts, fieldUpdates); err != nil {
+			return err
 		}
 		if err := writeReindexFTS(ctx, tx, isPG, ftsWrites); err != nil {
 			return err

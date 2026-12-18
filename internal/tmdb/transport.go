@@ -180,7 +180,10 @@ func playbackLookup(ctx context.Context) bool {
 }
 
 func (c *Client) saveDiskResponse(ctx context.Context, digest [32]byte, entry cacheEntry) {
-	if c.disk == nil {
+	// Catalogue jobs consume these responses into the mirror. Letting bulk
+	// walks fill the disk cache also evicts the entries viewers reuse.
+	bulk, _ := ctx.Value(backgroundKey{}).(bool)
+	if c.disk == nil || bulk {
 		return
 	}
 	if playbackLookup(ctx) {

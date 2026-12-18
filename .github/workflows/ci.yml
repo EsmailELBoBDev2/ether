@@ -199,7 +199,13 @@ jobs:
           - os: ubuntu-latest
             shard: plex
           - os: ubuntu-latest
-            shard: catalog
+            shard: catalog-a-h
+          - os: ubuntu-latest
+            shard: catalog-i-r
+          - os: ubuntu-latest
+            shard: catalog-s-z
+          - os: ubuntu-latest
+            shard: catalog-plex-history
           - os: ubuntu-latest
             shard: catalog-large
           - os: ubuntu-latest
@@ -495,8 +501,18 @@ jobs:
             plex)
               run_ci_check go test -race -timeout 20m ./internal/frontends/plex/...
               ;;
-            catalog)
-              run_ci_check go test -race -timeout 20m ./internal/catalog -skip 'Large|^TestSearchQualityGate$'
+            catalog-a-h)
+              run_ci_check go test -race -timeout 20m ./internal/catalog -run '^Test[A-H]' -skip 'Large'
+              ;;
+            catalog-i-r)
+              run_ci_check go test -race -timeout 20m ./internal/catalog -run '^Test[I-R]' -skip 'Large|^TestPlexOnDeckWindowMatchesWholeHistory$'
+              ;;
+            catalog-s-z)
+              # The complement also picks up any examples and fuzz seeds.
+              run_ci_check go test -race -timeout 20m ./internal/catalog -skip '^Test[A-R]|Large|^TestSearch(QualityGate|GateWriteSnapshot)$'
+              ;;
+            catalog-plex-history)
+              run_ci_check go test -race -timeout 20m ./internal/catalog -run '^TestPlexOnDeckWindowMatchesWholeHistory$'
               ;;
             catalog-large)
               # Prepare a fresh SQLite image from this checkout's migrations

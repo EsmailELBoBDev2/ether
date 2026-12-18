@@ -740,12 +740,14 @@ func (s *Service) pagedPeople(ctx context.Context, viewer *core.Viewer, q fronte
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		end := len(candidates)
+		// Candidates already have the response's name order. Prove the
+		// unfilled part of the page and continue only if policy rejected
+		// some of those people. Keep the full candidate pool for backfill.
+		n := q.Limit - len(result)
 		if len(terms) == 0 {
-			// The most-credited directory can stop after filling its page.
-			n := min(peoplePage, max(8, 2*(q.Limit-len(result))))
-			end = min(start+n, end)
+			n = min(peoplePage, max(8, 2*n))
 		}
+		end := min(start+n, len(candidates))
 		page := candidates[start:end]
 		start = end
 		ids := make([]int64, len(page))

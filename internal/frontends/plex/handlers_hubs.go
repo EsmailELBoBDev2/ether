@@ -2021,7 +2021,7 @@ func (s *Server) recentHubPage(ctx context.Context, pr *Request, id string, sect
 		}
 		br, _ := s.recentlyWatchedBrowse(ctx, &request, sec, kind)
 		page.Items, page.Total, _, err = s.browse(ctx, &request, br)
-	case sec.Mixed:
+	case sec.Mixed && sec.PluginID == "":
 		reader, ok := s.exp().(frontend.MixedRecentlyAddedPager)
 		if !ok {
 			return hubSpec{}, false, frontend.ErrNotAvailable

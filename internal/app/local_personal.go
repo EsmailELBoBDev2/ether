@@ -394,6 +394,9 @@ func (l localPersonalAdapter) PersonalRecentlyAddedRank(ctx context.Context, vie
 	where, args := "p.library_id=?", []any{lib.ID}
 	if s := l.app.safety; s != nil {
 		policy := s.ForUser(active)
+		if s.OwnerTags() == nil && len(policy.AllowedTags)+len(policy.ExcludedTags) > 0 {
+			return core.TitleBrowseRank{}, nil
+		}
 		share := s.BrowseShareFilter(active, core.TypeMovie)
 		if share.MaxContentRating != "" || share.MinContentRating != "" ||
 			len(share.ContentRatings) > 0 && !slices.ContainsFunc(share.ContentRatings, unratedPersonalShare) ||

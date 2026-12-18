@@ -84,9 +84,9 @@ func (s *Service) exactPluginSearchPage(ctx context.Context, v *core.User, lib c
 	if pending.Pending() && pending.WaitLive(ctx, 250*time.Millisecond) && ctx.Err() == nil {
 		if next, nextConfident, err := s.readPluginSearchWindow(ctx, v, lib, query, whole); err == nil && ctx.Err() == nil {
 			page, confident = next, nextConfident
+			key.revision = s.pluginCursorScope(ctx, "plugin-search")
 		}
 	}
-	key.revision = s.pluginCursorScope(ctx, "plugin-search")
 	serialized, _ := json.Marshal(page.Page.Items)
 	window := pluginSearchPageEntry{
 		items: page.Page.Items, confident: confident, expires: now.Add(2 * time.Minute), bytes: int64(len(serialized)),

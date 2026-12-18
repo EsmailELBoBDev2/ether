@@ -159,10 +159,11 @@ func (a *App) startLiveTVPlacement(ctx context.Context) func() {
 				drained = requests.Stop()
 			}
 			a.onair.SetEnabled(false)
-			a.livetv.ReconcileEnabled()
 			if drained != nil {
 				<-drained
 			}
+			// Stop sessions after their admitted creators have exited.
+			a.livetv.ReconcileEnabled()
 			unlock()
 			unlock = nil
 		}

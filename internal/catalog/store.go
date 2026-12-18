@@ -584,7 +584,7 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 			keyedParts[len(parts)] = []any{batchJSON}
 			from := pgKeySource + " CROSS JOIN LATERAL (SELECT " + packed +
 				" AS value FROM " + table + " WHERE key=keys.key GROUP BY key) fact"
-			part("keys.key", "'"+tag+"'", "fact.value", "''", "''", "''", "''", "''", "''", "''", from)
+			part("keys.key", tag, "fact.value", "''", "''", "''", "''", "''", "''", "''", from)
 			return
 		}
 		part("key", tag, packed, "''", "''", "''", "''", "''", "''", "''", table+" WHERE key IN ("+ph+") GROUP BY key")

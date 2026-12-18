@@ -143,16 +143,17 @@ func TestNoteClientStartupRetryServerUploadBudgetAndDeliveryDecision(t *testing.
 	for _, tc := range []struct {
 		name  string
 		bytes int64
+		media bool
 		age   time.Duration
 		retry bool
 	}{
 		{name: "narrower request before first byte", retry: true},
-		{name: "narrower request after video delivery", bytes: 30 << 20, retry: true},
+		{name: "narrower request after video delivery", bytes: 1024, media: true, retry: true},
 		{name: "narrower request outside startup window", bytes: 1024, age: startupRetryWindow + time.Second, retry: true},
 		{name: "stop without narrower retry", bytes: 1024},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ps := &core.PlaySession{ID: "play", Key: item, BytesServed: tc.bytes, Info: info,
+			ps := &core.PlaySession{ID: "play", Key: item, BytesServed: tc.bytes, StartupMediaServed: tc.media, Info: info,
 				Experience: &core.PlayExperience{Requested: true, RequestedAt: time.Now().Add(time.Hour)}}
 			b := newBroker(ps, "jellyfin", core.DecideOptions{DirectPlay: true, DirectStream: true},
 				core.Decision{Kind: core.DecisionDirectPlay}, core.ClientCaps{})

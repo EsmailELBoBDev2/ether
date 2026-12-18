@@ -622,8 +622,17 @@ func (s *nativeSource) matroska(tracksOnly bool) (*core.MediaInfo, error) {
 			}
 		}
 		// With no known tail boundary, use just the observed first Cluster.
-		if mediaEnd == 0 && clusterEnd < segEnd {
-			mediaEnd = clusterEnd
+		if mediaEnd == 0 {
+			if clusterEnd < segEnd {
+				mediaEnd = clusterEnd
+			} else if clusterStart > clusterOffset && clusterStart <= int64(len(s.head)) {
+				// A Cluster can end exactly at EOF. Use its cached header to
+				// distinguish a known size from an unknown-size Cluster.
+				size, width, ok := mkvVint(s.head[clusterOffset+4:clusterStart], false)
+				if ok && size != uint64(1)<<uint(7*width)-1 {
+					mediaEnd = clusterEnd
+				}
+			}
 		}
 		m.StartupMedia = core.MediaByteSpan{Start: clusterOffset, End: mediaEnd}
 	}

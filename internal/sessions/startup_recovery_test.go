@@ -113,7 +113,7 @@ func TestPlexFireTVLoaderTransitionDoesNotRecordStartupFailure(t *testing.T) {
 	if got := b.startupVideoFailuresForVersion(ctx, key, prefix, ""); len(got) != 0 {
 		t.Fatalf("retry admission saved a failure before stop: %v", got)
 	}
-	ps.BytesServed = 30 << 20
+	ps.StartupMediaServed = true
 	b.saveStartupRetryFailure(ctx, binding)
 	if got := b.startupVideoFailuresForVersion(ctx, key, prefix, ""); len(got) != 0 {
 		t.Fatalf("stop saved a startup failure after video delivery: %v", got)
@@ -186,6 +186,7 @@ func TestVelaExplicitStartupFailures(t *testing.T) {
 		want  bool
 	}{
 		{name: "decoder report", want: true},
+		{name: "decoder report after a large header", bytes: 5 << 20, want: true},
 		{name: "retry after delivery", retry: true, bytes: 1024, want: true},
 		{name: "retry before delivery", retry: true},
 	} {

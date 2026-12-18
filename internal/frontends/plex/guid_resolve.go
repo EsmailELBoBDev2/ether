@@ -61,19 +61,10 @@ func (s *Server) resolveGUID(ctx context.Context, guid string) (frontend.RatingK
 	var key frontend.RatingKey
 	coldShow := strings.HasPrefix(guid, "plex://show/")
 	waitForGUID := func() error {
-		wait, cancel := context.WithTimeout(ctx, 3*time.Minute)
-		defer cancel()
 		select {
 		case <-result.done:
-		case <-wait.Done():
-			if !coldShow || ctx.Err() != nil {
-				return wait.Err()
-			}
-			select {
-			case <-result.done:
-			default:
-				return frontend.ErrDetailPending
-			}
+		case <-ctx.Done():
+			return ctx.Err()
 		}
 		key = result.key
 		return result.err

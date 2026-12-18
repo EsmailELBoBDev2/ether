@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -78,6 +79,16 @@ func (s *Service) prepareSources(ctx context.Context, cands []candidate, title *
 		}
 	}
 	if len(releases) == 0 {
+		return cands
+	}
+	// Ranked Auto validation can resolve an unknown descriptor alongside
+	// the Usenet lead. A separate hold would spend the lead's startup time
+	// on the same lookup, with no ready torrent to route yet.
+	if coldPlay(ctx) && s.resolverCfg().HealthRace != 1 &&
+		mode != PreferDebrid && protocolOf(lead.rel) == core.ProtocolUsenet &&
+		!s.usenetBackingOff() && !slices.ContainsFunc(releases, func(rel core.Release) bool {
+		return !needsTorrentDescriptor(rel)
+	}) {
 		return cands
 	}
 	scope := &candidateChecks{}

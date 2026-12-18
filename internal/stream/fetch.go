@@ -887,16 +887,9 @@ func (e *Engine) loadFlight(ctx context.Context, fl *flight, pf *postedFile, i i
 		}
 	}
 	if head := fo.opening; head != nil && head.id == id && fo.progress == nil {
-		select {
-		case <-head.done:
-			if len(head.data) > 0 && pf.validateArticleIdentity(i, head.data, head.part) == nil {
-				if seg, err := e.normalize(pf, i, head.data, head.part); err == nil {
-					e.noteBodyOutcome(id, nil, ctx)
-					return seg, false, nil
-				}
-			}
-		default:
-			// Keep the regular provider path available if the hint is slow.
+		if seg := e.completedOpeningSegment(pf, i, head); seg != nil {
+			e.noteBodyOutcome(id, nil, ctx)
+			return seg, false, nil
 		}
 	}
 	var lastErr error

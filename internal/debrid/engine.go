@@ -439,7 +439,10 @@ func (e *Engine) Open(ctx context.Context, releaseID string, payload []byte) (co
 		}, nil
 	}
 	if openTailPrefetchAllowed(ctx) {
-		e.startTailPrefetch(f)
+		s.tailPrefetchDeferred = deferMP4Tail(ctx, p.Name())
+		if !s.tailPrefetchDeferred {
+			e.startTailPrefetch(f)
+		}
 	}
 	return s, nil
 }
@@ -556,7 +559,7 @@ func (e *Engine) CheckFileArticles(ctx context.Context, releaseID string, nzbDat
 func (e *Engine) OpenForProbe(ctx context.Context, releaseID string, data []byte) (core.MediaSource, error) {
 	if IsPayload(data) {
 		src, err := e.Open(ctx, releaseID, data)
-		if remote, ok := src.(*httpSource); ok && !core.IsUnattendedMedia(ctx) &&
+		if remote, ok := src.(*httpSource); ok && !deferMP4Tail(ctx, remote.Name()) && !core.IsUnattendedMedia(ctx) &&
 			!core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx) && !core.IsSubtitleRead(ctx) {
 			e.startTailPrefetch(remote.f)
 		}
@@ -639,7 +642,9 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, payload []b
 			defer func() { verdict(ok && resultErr == nil, time.Since(start)) }()
 		}
 	}
-	e.startTailPrefetch(f)
+	if core.PlanReady(ctx) == nil || !core.ExplicitPlay(ctx) || !IsMP4Name(p.Name()) {
+		e.startTailPrefetch(f)
+	}
 	// With the head already cached, a 1-byte range request still proves the
 	// link serves this file (Content-Range carries its size), so a check
 	// never passes on cached bytes alone.
@@ -667,6 +672,26 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, payload []b
 		return false, err
 	}
 	return true, nil
+}
+
+type deferredMP4TailKey struct{}
+
+// WithDeferredMP4Tail leaves tail prefetch to the generation after probing.
+func WithDeferredMP4Tail(ctx context.Context) context.Context {
+	return context.WithValue(ctx, deferredMP4TailKey{}, true)
+}
+
+func deferMP4Tail(ctx context.Context, name string) bool {
+	deferTail, _ := ctx.Value(deferredMP4TailKey{}).(bool)
+	return deferTail && IsMP4Name(name)
+}
+
+func IsMP4Name(name string) bool {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".mp4", ".m4v", ".mov":
+		return true
+	}
+	return false
 }
 
 func openTailPrefetchAllowed(ctx context.Context) bool {
@@ -3964,9 +3989,10 @@ func (e *Engine) send(ctx context.Context, hc *http.Client, u string, start, end
 // core.MediaSource plus the context-aware read variants the playback layer
 // type-asserts (ReadAtContext, ReadAtPrefetchContext, ReadMetadataAtContext).
 type httpSource struct {
-	f            *remoteFile
-	speedAccount *entry
-	speedSample  sync.Once
+	tailPrefetchDeferred bool
+	f                    *remoteFile
+	speedAccount         *entry
+	speedSample          sync.Once
 
 	mu       sync.Mutex
 	last     int64           // last block a live read touched
@@ -4037,6 +4063,14 @@ func (s *httpSource) Size() int64 { return s.f.size }
 func (s *httpSource) PlaybackFilename() string {
 	p, _ := s.f.payload()
 	return p.Path
+}
+
+// StartDeferredTailPrefetch is called once the selected generation has its
+// container facts. Foreground metadata therefore reaches the host cap first.
+func (s *httpSource) StartDeferredTailPrefetch() {
+	if s.tailPrefetchDeferred {
+		s.f.e.startTailPrefetch(s.f)
+	}
 }
 
 func (s *httpSource) Name() string      { p, _ := s.f.payload(); return p.Name() }

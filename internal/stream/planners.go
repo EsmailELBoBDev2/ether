@@ -1803,8 +1803,16 @@ func (b *builder) checkCachedRAR(ctx context.Context, c candidate) error {
 		return nil
 	}
 	for _, pf := range c.files {
-		seg, ok := b.e.hot.get(segKey{b.rel.digest, pf.segBase})
-		if !ok || seg == nil || seg.begin != 0 {
+		seg, _ := b.e.hot.get(segKey{b.rel.digest, pf.segBase})
+		if seg == nil {
+			// A cold Play may already have the first article from the
+			// descriptor download. Inspect it before planning more volumes.
+			id := pf.msgID(0)
+			if head := openingArticleFor(ctx, id); head != nil {
+				seg = b.e.completedOpeningSegment(pf, 0, head)
+			}
+		}
+		if seg == nil || seg.begin != 0 {
 			continue
 		}
 		v, err := b.readCachedRARVolume(ctx, pf, seg.data)

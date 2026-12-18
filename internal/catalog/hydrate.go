@@ -92,6 +92,13 @@ func (c *Catalog) waitForPublication(ctx context.Context, refreshKey string, fet
 	case <-h.published:
 		return nil
 	case <-h.done:
+		// A fast failure in follow-up work can make both signals ready.
+		// Once the snapshot is committed, that failure belongs to the worker.
+		select {
+		case <-h.published:
+			return nil
+		default:
+		}
 		return h.err
 	case <-ctx.Done():
 		return ctx.Err()

@@ -847,7 +847,7 @@ func (c *KindCatalog) BrowseBatch(ctx context.Context, lib core.Library, queries
 		}
 		if shelf {
 			shelfQuery := frontend.ItemQuery{Filter: core.Filter{SaferPlexRating: q.Filter.SaferPlexRating || core.PlexSaferRating(ctx)}}
-			rank := pluginTitleRankPolicy(rec, lib, shelfQuery, shelfPolicy)
+			rank := pluginTitleRankPolicy(rec, lib, shelfQuery, shelfPolicy, core.CatalogViewerID(ctx))
 			bq.MaxContentRating = shelfPolicy.RatingCap
 			bq.ShelfPolicy = &rank
 			bq.ViewerHistoryOnly = q.PluginViewerHistoryOnly
@@ -1102,7 +1102,7 @@ func (c *KindCatalog) browseQuery(ctx context.Context, lib core.Library, q front
 	}
 	if shelfPolicy, shelf := experience.PluginShelfPolicy(ctx); shelf {
 		shelfQuery := frontend.ItemQuery{Filter: core.Filter{SaferPlexRating: q.Filter.SaferPlexRating || core.PlexSaferRating(ctx)}}
-		rank := pluginTitleRankPolicy(rec, lib, shelfQuery, shelfPolicy)
+		rank := pluginTitleRankPolicy(rec, lib, shelfQuery, shelfPolicy, core.CatalogViewerID(ctx))
 		bq.MaxContentRating = shelfPolicy.RatingCap
 		bq.ShelfPolicy = &rank
 		bq.ViewerHistoryOnly = q.PluginViewerHistoryOnly

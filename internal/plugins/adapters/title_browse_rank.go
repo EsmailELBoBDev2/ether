@@ -21,12 +21,11 @@ func (c *KindCatalog) RootTitleBrowseRank(ctx context.Context, lib core.Library,
 		return core.TitleBrowseRank{}, err
 	}
 	q.Filter.SaferPlexRating = q.Filter.SaferPlexRating || core.PlexSaferRating(ctx)
-	rank := pluginTitleRankPolicy(rec, lib, q, policy)
-	rank.ViewerID = core.CatalogViewerID(ctx)
+	rank := pluginTitleRankPolicy(rec, lib, q, policy, core.CatalogViewerID(ctx))
 	return c.items.TitleBrowseRank(ctx, bq, q.Sort, rank.DurationFields(), q.Resumable, rank)
 }
 
-func pluginTitleRankPolicy(rec pluginitems.KindRecord, lib core.Library, q frontend.ItemQuery, policy libraryfilter.PluginTitlePolicy) pluginitems.TitleRankPolicy {
+func pluginTitleRankPolicy(rec pluginitems.KindRecord, lib core.Library, q frontend.ItemQuery, policy libraryfilter.PluginTitlePolicy, viewerID int64) pluginitems.TitleRankPolicy {
 	levelTypes := make(map[core.MediaType][]string)
 	musicLevels := make(map[core.MediaRole][]string)
 	levels := rec.Decl.Levels
@@ -42,7 +41,7 @@ func pluginTitleRankPolicy(rec pluginitems.KindRecord, lib core.Library, q front
 			}
 		}
 	}
-	return pluginitems.TitleRankPolicy{Viewer: policy, Decl: rec.Decl, LevelTypes: levelTypes, MusicLevels: musicLevels, SaferPlexRating: q.Filter.SaferPlexRating}
+	return pluginitems.TitleRankPolicy{Viewer: policy, ViewerID: viewerID, Decl: rec.Decl, LevelTypes: levelTypes, MusicLevels: musicLevels, SaferPlexRating: q.Filter.SaferPlexRating}
 }
 
 // PublishViewerShelfAdmission refreshes the stored projection for a policy
@@ -60,7 +59,7 @@ func (c *KindCatalog) PublishViewerShelfAdmission(ctx context.Context, lib core.
 	if err != nil {
 		return err
 	}
-	rank := pluginTitleRankPolicy(rec, lib, frontend.ItemQuery{}, policy)
+	rank := pluginTitleRankPolicy(rec, lib, frontend.ItemQuery{}, policy, viewer)
 	rank.LibraryPolicy = libraryPolicy
 	if lib.Source == core.LibraryCollection {
 		rank.CollectionID = lib.CollectionID
@@ -79,7 +78,7 @@ func (c *KindCatalog) CollectionCardRank(ctx context.Context, lib core.Library, 
 	if err != nil {
 		return "", nil, err
 	}
-	return c.items.CollectionCardRank(pluginTitleRankPolicy(rec, lib, frontend.ItemQuery{}, policy))
+	return c.items.CollectionCardRank(pluginTitleRankPolicy(rec, lib, frontend.ItemQuery{}, policy, core.CatalogViewerID(ctx)))
 }
 
 func (c *KindCatalog) CollectionCardLibraryPolicy(ctx context.Context, lib core.Library) (string, []any, error) {

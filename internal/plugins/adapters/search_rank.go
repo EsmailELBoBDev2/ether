@@ -63,7 +63,7 @@ func (c *KindCatalog) StoredPluginSearchRanks(ctx context.Context, lib core.Libr
 		}
 		plan.TabPolicy = tab.ForSearch()
 	}
-	rankPolicy := pluginSearchTitleRankPolicy(rec, lib, q, viewer)
+	rankPolicy := pluginSearchTitleRankPolicy(ctx, rec, lib, q, viewer)
 	rank, ok, err := c.items.StoredSearchRanks(ctx, plan, rankPolicy, q.Resumable, global)
 	if err != nil || !ok {
 		return rank, nil, ok, err
@@ -127,7 +127,7 @@ func (c *KindCatalog) storedCollectionSearchRanks(ctx context.Context, lib core.
 		}
 	}
 	browse.Policy, browse.ScopePolicy, browse.TabPolicy = browse.Policy.ForSearch(), browse.ScopePolicy.ForSearch(), browse.TabPolicy.ForSearch()
-	rankPolicy := pluginSearchTitleRankPolicy(rec, lib, q, viewer)
+	rankPolicy := pluginSearchTitleRankPolicy(ctx, rec, lib, q, viewer)
 	rank, err := c.items.StoredCollectionSearchRanks(ctx, query, browse, rankPolicy, q.Resumable)
 	projection := lib
 	projection.ID = rec.LibraryID
@@ -158,8 +158,9 @@ func (c *KindCatalog) StoredSearchCollectionTitles(ctx context.Context, lib core
 	return out, nil
 }
 
-func pluginSearchTitleRankPolicy(rec pluginitems.KindRecord, lib core.Library, q frontend.ItemQuery, viewer libraryfilter.PluginTitlePolicy) pluginitems.TitleRankPolicy {
-	policy := pluginTitleRankPolicy(rec, lib, q, viewer)
+func pluginSearchTitleRankPolicy(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, q frontend.ItemQuery, viewer libraryfilter.PluginTitlePolicy) pluginitems.TitleRankPolicy {
+	q.Filter.SaferPlexRating = q.Filter.SaferPlexRating || core.PlexSaferRating(ctx)
+	policy := pluginTitleRankPolicy(rec, lib, q, viewer, core.CatalogViewerID(ctx))
 	policy.SearchSeason, policy.SearchRegular = q.Season, q.RegularEpisodesOnly
 	policy.SearchFilter, _ = core.SplitPluginTitleFilter(q.Filter)
 	policy.SearchCollection = lib.CollectionID
@@ -222,6 +223,7 @@ func storedPluginSearchFilter(f core.Filter) bool {
 	_, rest := core.SplitPluginTitleFilter(f)
 	rest.Type, rest.Person, rest.Query, rest.Group = "", 0, "", nil
 	rest.ExcludeKeys, rest.Facets, rest.TabRules, rest.TabFallback = nil, nil, nil, ""
+	rest.SaferPlexRating = false
 	return reflect.DeepEqual(rest, core.Filter{})
 }
 

@@ -26,17 +26,19 @@ func completedYearSchema(pg bool) string {
 		return "CASE WHEN " + key + "/1000000000000000=1 THEN " + key + " ELSE " + store.CatalogShowKeySQL(key, show) + " END"
 	}
 	project := func(where string) string {
-		return `SELECT id,user_id,` + year + `,rating_key,COALESCE(` + title("rating_key", "a.show_key") + `,0)
+		return `SELECT id,user_id,` + year + `,viewed_at,rating_key,COALESCE(` + title("rating_key", "a.show_key") + `,0)
  FROM state_history LEFT JOIN catalog_allocated_child a ON a.key=rating_key
  WHERE completed=1` + where
 	}
 	var sql strings.Builder
 	sql.WriteString(`
 CREATE TABLE state_completed_year_event (
- event_id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL, year INTEGER NOT NULL,
+ event_id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL, year INTEGER NOT NULL, viewed_at BIGINT NOT NULL,
  rating_key BIGINT NOT NULL, title_key BIGINT NOT NULL
 );
 CREATE INDEX state_completed_year_event_key ON state_completed_year_event(rating_key);
+CREATE INDEX state_completed_year_event_window ON state_completed_year_event(user_id,viewed_at,title_key);
+CREATE INDEX state_completed_year_event_title ON state_completed_year_event(user_id,title_key,viewed_at);
 CREATE TABLE state_completed_year_title (
  user_id BIGINT NOT NULL, year INTEGER NOT NULL, title_key BIGINT NOT NULL, plays BIGINT NOT NULL,
  PRIMARY KEY(user_id,year,title_key)
@@ -134,3 +136,26 @@ CREATE TRIGGER state_completed_year_ancestry AFTER INSERT OR DELETE OR UPDATE OF
 	trigger("unallocate", "DELETE", "catalog_allocated_child", "1=1", reparent("old", "NULL"))
 	return sql.String()
 }
+
+// Adjust the UTC tally for a local calendar year using only the titles in
+// the two boundary ranges. A repeat play elsewhere in either window means
+// that a title in a boundary range might contribute no change.
+const completedLocalYearQuery = `
+WITH boundary(title_key) AS (
+ SELECT title_key FROM state_completed_year_event WHERE user_id=? AND viewed_at>=? AND viewed_at<? AND title_key<>0
+ UNION
+ SELECT title_key FROM state_completed_year_event WHERE user_id=? AND viewed_at>=? AND viewed_at<? AND title_key<>0
+), changes AS (
+ SELECT b.title_key,
+  CASE WHEN EXISTS(SELECT 1 FROM state_completed_year_event e
+   WHERE e.user_id=? AND e.title_key=b.title_key AND e.viewed_at>=? AND e.viewed_at<? LIMIT 1 OFFSET 0) THEN 1 ELSE 0 END
+  - CASE WHEN EXISTS(SELECT 1 FROM state_completed_year_event e
+   WHERE e.user_id=? AND e.title_key=b.title_key AND e.viewed_at>=? AND e.viewed_at<? LIMIT 1 OFFSET 0) THEN 1 ELSE 0 END AS delta
+ FROM boundary b
+)
+SELECT
+ COALESCE((SELECT movies FROM state_completed_year_count WHERE user_id=? AND year=?),0)
+ + COALESCE(SUM(CASE WHEN title_key/1000000000000000=1 THEN delta ELSE 0 END),0),
+ COALESCE((SELECT shows FROM state_completed_year_count WHERE user_id=? AND year=?),0)
+ + COALESCE(SUM(CASE WHEN title_key/1000000000000000=2 THEN delta ELSE 0 END),0)
+FROM changes`

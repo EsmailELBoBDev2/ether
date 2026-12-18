@@ -76,18 +76,33 @@ func (s *Server) renderPostPlayRelated(ctx context.Context, pr *Request, key fro
 		requests = append(requests, request)
 	}
 	ctx, batch := s.prepareHubPages(ctx, pr, pages)
-	var out []model.Hub
+	type projectedRow struct {
+		hub       model.Hub
+		usesSlots bool
+	}
+	projected := make([]projectedRow, 0, len(pages))
 	for i, page := range pages {
 		if ctx.Err() != nil {
 			break
 		}
 		request := requests[i]
+		startRefs, startFinish := len(batch.slots.refs), len(batch.slots.finish)
 		hub := page.paint(withRequest(ctx, request))
 		if ctx.Err() == nil && request.versionErr == nil {
-			out = append(out, hub)
+			projected = append(projected, projectedRow{hub, len(batch.slots.refs) > startRefs})
+		} else {
+			batch.slots.refs = batch.slots.refs[:startRefs]
+			batch.slots.finish = batch.slots.finish[:startFinish]
 		}
 	}
-	s.finishSlotPage(ctx, pr, batch.slots)
+	ctx, slotRequest := withOptionalDetailRequest(ctx, pr)
+	s.finishSlotPage(ctx, slotRequest, batch.slots)
+	out := make([]model.Hub, 0, len(projected))
+	for _, row := range projected {
+		if !row.usesSlots || slotRequest.versionErr == nil {
+			out = append(out, row.hub)
+		}
+	}
 	return out
 }
 

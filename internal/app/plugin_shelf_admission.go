@@ -6,6 +6,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
+	"github.com/braedonsaunders/ether/internal/plugins/adapters"
 )
 
 // A policy write is the upgrade path too. Until this generation exists the
@@ -65,8 +66,12 @@ func (a *App) publishPluginShelfAdmissionOnSync(ctx context.Context, id core.Lib
 	if err != nil || lib.Source != core.LibraryPlugin {
 		return
 	}
-	adapter := a.pluginsRT.kindCatalog
-	if !adapter.IsPluginLibraryActive(ctx, lib) {
+	a.publishPluginShelfAdmissionForLibrary(ctx, a.pluginsRT.kindCatalog, lib)
+}
+
+// The kind registration writer also publishes for push-only plugins.
+func (a *App) publishPluginShelfAdmissionForLibrary(ctx context.Context, adapter *adapters.KindCatalog, lib core.Library) {
+	if a.catalog == nil || a.users == nil || a.safety == nil || !adapter.IsPluginLibraryActive(ctx, lib) {
 		return
 	}
 	viewers, err := a.users.Users(ctx)
@@ -75,9 +80,9 @@ func (a *App) publishPluginShelfAdmissionOnSync(ctx context.Context, id core.Lib
 	}
 	for _, entry := range viewers {
 		viewer, err := a.users.PolicyUser(ctx, entry.ID)
-		if err == nil && viewer != nil && viewer.AllowsLibrary(id) {
+		if err == nil && viewer != nil && viewer.AllowsLibrary(lib.ID) {
 			if err := adapter.PublishViewerShelfAdmission(ctx, lib, viewer.ID, a.pluginShelfViewerPolicy(viewer)); err != nil {
-				a.log.Warn("publish synced plugin shelf policy", "library", id, "viewer", viewer.ID, "err", err)
+				a.log.Warn("publish plugin shelf policy", "library", lib.ID, "viewer", viewer.ID, "err", err)
 			}
 		}
 	}

@@ -529,6 +529,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	blobs := a.mediaFiles
 
 	kindCatalog := adapters.AttachKindCatalog(runCtx, adapters.KindCatalogDeps{
+		OnKindPublished:   a.publishPluginShelfAdmissionForLibrary,
 		Background:        &a.background,
 		ScheduleNow:       schedules.localNow,
 		CachedAudioProbe:  a.playback.CachedItemProbe,

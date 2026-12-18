@@ -220,6 +220,7 @@ type browseQueryPlan struct {
 	driver           *browseDriver
 	collectionDriver *browseDriver
 	shelfRelease     *shelfReleaseScope
+	shelfFacet       []shelfFacetSeek
 	shelfRatingBand  bool
 	shelfAdmission   shelfAdmissionRead
 	shelfDigital     *shelfDigitalRelease
@@ -239,9 +240,6 @@ type browseQueryPlan struct {
 func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageArgs []any, orderBy string, limitPlusOne int, offsets ...int) (string, []any) {
 	if p.shelfAdmission.hash != "" && len(p.shelfAdmission.levels) != 0 && len(offsets) == 0 &&
 		slices.Contains(shelfRatingSorts, strings.TrimPrefix(strings.Fields(orderBy)[0], "i.")) {
-		if p.shelfRelease != nil {
-			return p.shelfReleasePage(isPG, cols, pageWhere, pageArgs, orderBy, limitPlusOne, 0)
-		}
 		return p.shelfAdmissionPage(isPG, cols, pageWhere, pageArgs, orderBy, limitPlusOne)
 	}
 	if p.shelfRatingBand && len(offsets) == 0 && strings.Contains(orderBy, ",") &&
@@ -522,6 +520,7 @@ func (s *Service) buildBrowsePlan(
 	tally browseTallyInfo,
 ) (browseQueryPlan, error) {
 	var shelfRelease *shelfReleaseScope
+	var shelfFacet []shelfFacetSeek
 	var shelfDigital *shelfDigitalRelease
 	shelfRatingBand := q.ShelfPolicy != nil && q.CollectionID == 0 && level != "" && len(q.Levels) == 0 &&
 		parentRef == "" && contentrating.EnforceLevelOf(q.MaxContentRating) > 0
@@ -598,6 +597,18 @@ func (s *Service) buildBrowsePlan(
 				driverIdx, tallyEmpty = pickBrowseDriver(clauses, tally)
 				if tallyEmpty {
 					return browseQueryPlan{empty: true}, nil
+				}
+			}
+			if q.ShelfPolicy != nil {
+				if driverIdx >= 0 {
+					shelfFacet = shelfFacetSeeks(clauses[driverIdx])
+				}
+				if len(shelfFacet) == 0 {
+					for _, clause := range clauses {
+						if seeks := shelfFacetSeeks(clause); len(seeks) != 0 && (len(shelfFacet) == 0 || len(seeks) < len(shelfFacet)) {
+							shelfFacet = seeks
+						}
+					}
 				}
 			}
 			if driverIdx >= 0 {
@@ -879,6 +890,7 @@ func (s *Service) buildBrowsePlan(
 		driver:           driver,
 		collectionDriver: collectionDriver,
 		shelfRelease:     shelfRelease,
+		shelfFacet:       shelfFacet,
 		shelfRatingBand:  shelfRatingBand,
 		shelfAdmission:   admission,
 		shelfDigital:     shelfDigital,

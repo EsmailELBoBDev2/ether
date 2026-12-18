@@ -145,6 +145,14 @@ func (s *Service) advanceShelfAdmissionClock(ctx context.Context) error {
 			OR (CAST(? AS INTEGER)=1 AND released>?) THEN 1 ELSE 0 END
 			WHERE library_id=? AND policy_hash=? AND movie=1 AND `+bounds,
 			cutoff, store.BoolInt(w.upcoming), at.Unix(), lib, hash, low, high)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE plugin_shelf_admission_facet SET visible=CASE WHEN released<?
+			OR (CAST(? AS INTEGER)=1 AND released>?) THEN 1 ELSE 0 END
+			WHERE library_id=? AND policy_hash=? AND item_ref IN (
+				SELECT item_ref FROM plugin_shelf_admission WHERE library_id=? AND policy_hash=? AND movie=1 AND `+bounds+`)`,
+			cutoff, store.BoolInt(w.upcoming), at.Unix(), lib, hash, lib, hash, low, high)
 		return err
 	}
 	if err := shift(w.cutoff, cutoff, true); err != nil {

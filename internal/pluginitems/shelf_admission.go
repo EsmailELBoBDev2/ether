@@ -78,14 +78,16 @@ CREATE TABLE plugin_shelf_admission (
 );
 CREATE TABLE plugin_shelf_admission_facet (
 	library_id BIGINT NOT NULL, policy_hash TEXT NOT NULL, item_ref ` + ref + ` NOT NULL,
-	level ` + ref + ` NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL, released BIGINT NOT NULL
+	level ` + ref + ` NOT NULL, field TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL,
+	released BIGINT NOT NULL, added_at BIGINT NOT NULL, rating DOUBLE PRECISION NOT NULL,
+	sort_title ` + ref + ` NOT NULL, year BIGINT NOT NULL, idx BIGINT NOT NULL, track_order ` + ref + ` NOT NULL,
+	movie INTEGER NOT NULL, visible INTEGER NOT NULL
 );
 CREATE INDEX plugin_shelf_admission_date ON plugin_shelf_admission(library_id,policy_hash,movie,released,item_ref);
 CREATE INDEX plugin_shelf_admission_item ON plugin_shelf_admission(library_id,item_ref);
 CREATE INDEX plugin_shelf_admission_facet_item ON plugin_shelf_admission_facet(library_id,item_ref);
 CREATE INDEX plugin_shelf_admission_facet_ref ON plugin_shelf_admission_facet(library_id,policy_hash,item_ref);
-CREATE INDEX plugin_shelf_admission_facet_desc ON plugin_shelf_admission_facet(library_id,policy_hash,level,field,` + value + `,released DESC,item_ref);
-CREATE INDEX plugin_shelf_admission_facet_asc ON plugin_shelf_admission_facet(library_id,policy_hash,level,field,` + value + `,released,item_ref);
+CREATE INDEX plugin_shelf_admission_facet_date ON plugin_shelf_admission_facet(library_id,policy_hash,level,field,kind,` + value + `,movie,released,item_ref);
 
 `
 	for _, field := range shelfRatingSorts {
@@ -96,6 +98,8 @@ CREATE INDEX plugin_shelf_admission_facet_asc ON plugin_shelf_admission_facet(li
 			}
 			ddl += "CREATE INDEX " + shelfAdmissionIndex(field, dir) + " ON plugin_shelf_admission(library_id,policy_hash,level,visible," +
 				field + " " + dir + ",item_ref " + tie + ");\n"
+			ddl += "CREATE INDEX " + shelfAdmissionFacetIndex(field, dir) + " ON plugin_shelf_admission_facet(library_id,policy_hash,level,field,kind," +
+				value + ",visible," + field + " " + dir + ",item_ref " + tie + ");\n"
 		}
 	}
 	old := "INSERT INTO plugin_shelf_admission_dirty VALUES(OLD.library_id,OLD.item_ref) ON CONFLICT DO NOTHING;"
@@ -110,7 +114,11 @@ CREATE INDEX plugin_shelf_admission_facet_asc ON plugin_shelf_admission_facet(li
 		collectionDerivedTrigger(d, "plugin_items", "UPDATE OF "+relevant, "shelf_admission_change", triggerColumnsChanged(d == store.Postgres, relevant), old+new) +
 		collectionDerivedTrigger(d, "plugin_item_fields", "INSERT", "shelf_admission_add", "", fieldMark("NEW")) +
 		collectionDerivedTrigger(d, "plugin_item_fields", "DELETE", "shelf_admission_remove", "", fieldMark("OLD")) +
-		collectionDerivedTrigger(d, "plugin_item_fields", "UPDATE OF item_ref,field,v_text", "shelf_admission_change", triggerColumnsChanged(d == store.Postgres, "item_ref,field,v_text"), fieldMark("OLD")+fieldMark("NEW"))
+		collectionDerivedTrigger(d, "plugin_item_fields", "UPDATE OF item_ref,field,v_text,v_int,v_real", "shelf_admission_change", triggerColumnsChanged(d == store.Postgres, "item_ref,field,v_text,v_int,v_real"), fieldMark("OLD")+fieldMark("NEW"))
+}
+
+func shelfAdmissionFacetIndex(field, dir string) string {
+	return "plugin_shelf_admission_facet_" + field + "_" + strings.ToLower(dir)
 }
 
 func shelfAdmissionIndex(field, dir string) string {
@@ -291,10 +299,16 @@ func pruneShelfAdmissionRows(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-const shelfAdmissionFacetSelect = `INSERT INTO plugin_shelf_admission_facet(library_id,policy_hash,item_ref,level,field,value,released)
-	SELECT DISTINCT a.library_id,a.policy_hash,a.item_ref,a.level,f.field,f.v_text,a.released
+const shelfAdmissionFacetInsert = `INSERT INTO plugin_shelf_admission_facet
+	(library_id,policy_hash,item_ref,level,field,kind,value,released,added_at,rating,sort_title,year,idx,track_order,movie,visible)
+	SELECT DISTINCT a.library_id,a.policy_hash,a.item_ref,a.level,f.field,k.kind,
+	CASE k.kind WHEN 'text' THEN f.v_text WHEN 'real' THEN CAST(f.v_real AS TEXT) ELSE CAST(f.v_int AS TEXT) END,
+	a.released,a.added_at,a.rating,a.sort_title,a.year,a.idx,a.track_order,a.movie,a.visible
 	FROM plugin_shelf_admission a JOIN plugin_item_fields f ON f.item_ref=a.item_ref
-	WHERE `
+	CROSS JOIN (SELECT 'text' AS kind UNION ALL SELECT 'int' UNION ALL SELECT 'real') k
+	WHERE ((k.kind='text' AND f.v_text<>'')
+		OR (k.kind='int' AND (f.v_int<>0 OR f.v_text='')) OR (k.kind='real' AND f.v_text=''))
+	AND `
 
 func writeShelfAdmission(ctx context.Context, tx *sql.Tx, lib core.LibraryID, p shelfAdmissionProgram, dirty bool) error {
 	w := p.watermark
@@ -317,7 +331,7 @@ func writeShelfAdmission(ctx context.Context, tx *sql.Tx, lib core.LibraryID, p 
 	if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 		return err
 	}
-	facets := shelfAdmissionFacetSelect + "a.library_id=? AND a.policy_hash=? AND f.v_text<>''"
+	facets := shelfAdmissionFacetInsert + "a.library_id=? AND a.policy_hash=?"
 	facetArgs := []any{lib, p.hash}
 	if dirty {
 		facets += " AND a.item_ref IN (SELECT d.item_ref FROM plugin_shelf_admission_dirty d WHERE d.library_id=?)"
@@ -498,31 +512,59 @@ func (p browseQueryPlan) shelfAdmissionPage(pg bool, cols, where string, args []
 	var arms []string
 	var params []any
 	read := p.shelfAdmission
+	seeks := p.shelfFacet
+	if len(seeks) == 0 {
+		seeks = []shelfFacetSeek{{}}
+	}
 	for _, level := range read.levels {
-		appendArm := func(index, extra string, bounds ...any) {
-			source := "plugin_shelf_admission a"
-			if !pg {
-				source += " INDEXED BY " + index
+		for _, seek := range seeks {
+			facet := seek.kind != ""
+			appendArm := func(index, extra string, bounds ...any) {
+				table := "plugin_shelf_admission"
+				var prefix string
+				var prefixArgs []any
+				if facet {
+					table += "_facet"
+					value := "?"
+					if seek.cast != "" {
+						value = "CAST(CAST(? AS " + seek.cast + ") AS TEXT)"
+					}
+					prefix = "a.field=? AND a.kind=? AND a.value=" + value + " AND "
+					prefixArgs = append(prefixArgs, seek.field, seek.kind, seek.value)
+					if pg {
+						prefix = "md5(a.value)=md5(CAST(" + value + " AS TEXT)) AND " + prefix
+						prefixArgs = append([]any{seek.value}, prefixArgs...)
+					}
+				}
+				source := table + " a"
+				if !pg {
+					source += " INDEXED BY " + index
+				}
+				query := "SELECT " + cols + " FROM " + source + lookup +
+					" WHERE a.library_id=? AND a.policy_hash=? AND a.level=? AND " + prefix + extra +
+					" AND (" + where + ") ORDER BY " + orderBy + " LIMIT ?"
+				arms = append(arms, "SELECT * FROM ("+query+") band")
+				params = append(params, p.libraryID, read.hash, level)
+				params = append(params, prefixArgs...)
+				params = append(params, bounds...)
+				params = append(params, args...)
+				params = append(params, limit)
 			}
-			query := "SELECT " + cols + " FROM " + source + lookup +
-				" WHERE a.library_id=? AND a.policy_hash=? AND a.level=? AND " + extra +
-				" AND (" + where + ") ORDER BY " + orderBy + " LIMIT ?"
-			arms = append(arms, "SELECT * FROM ("+query+") band")
-			params = append(params, p.libraryID, read.hash, level)
-			params = append(params, bounds...)
-			params = append(params, args...)
-			params = append(params, limit)
-		}
-		appendArm(shelfAdmissionIndex(field, dir), "a.visible=1")
-		// The current policy predicate still checks the clock. Until the
-		// timer publishes the new watermark, seek only newly eligible dates.
-		if read.current.movieSQL != "" && read.current.cutoff > read.cutoff {
-			appendArm("plugin_shelf_admission_date", "a.movie=1 AND a.visible=0 AND a.released>=? AND a.released<?",
-				read.cutoff, read.current.cutoff)
-		}
-		if read.current.movieSQL != "" && read.current.upcoming && read.current.now < read.now {
-			appendArm("plugin_shelf_admission_date", "a.movie=1 AND a.visible=0 AND a.released>? AND a.released<=?",
-				read.current.now, read.now)
+			orderIndex, dateIndex := shelfAdmissionIndex(field, dir), "plugin_shelf_admission_date"
+			if facet {
+				orderIndex, dateIndex = shelfAdmissionFacetIndex(field, dir), "plugin_shelf_admission_facet_date"
+			}
+			appendArm(orderIndex, "a.visible=1")
+			// The current policy predicate still checks the clock. Until the
+			// timer publishes the new watermark, seek only newly eligible dates.
+			if read.current.movieSQL != "" && read.current.cutoff > read.cutoff {
+				appendArm(dateIndex, "a.movie=1 AND a.visible=0 AND a.released>=? AND a.released<?",
+					read.cutoff, read.current.cutoff)
+			}
+			if read.current.movieSQL != "" && read.current.upcoming && read.current.now < read.now {
+				appendArm(dateIndex, "a.movie=1 AND a.visible=0 AND a.released>? AND a.released<=?",
+					read.current.now, read.now)
+			}
 		}
 	}
 	if len(arms) == 1 {

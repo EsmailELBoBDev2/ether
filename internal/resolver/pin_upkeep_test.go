@@ -10,8 +10,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -271,4 +275,312 @@ func TestClaimPinUpkeepAfterUpgradeCountsTheLastPass(t *testing.T) {
 	if got, err := svc.ClaimPinUpkeep(ctx, at.Add(24*time.Hour+100*time.Millisecond), 24*time.Hour); err != nil || !got {
 		t.Fatalf("claim a day after the last pass: %v %v, want claimed", got, err)
 	}
+}
+
+// The upkeep schedule is woken when the set of torrents it checks changes:
+// a preferred torrent pin or unpin here, or a change of a pin's checked
+// torrent on another node. Status notes from playback, unpinning nothing,
+// reloads that change nothing, strict and Usenet pins, and a torrent already
+// checked for another title do not wake it.
+func TestPinsChangedWakesOnlyForCheckedTorrents(t *testing.T) {
+	ctx := context.Background()
+	var wakes atomic.Int32
+	svc := upkeepCfgService(t, true, Options{PinsChanged: func() { wakes.Add(1) }})
+	cfg := testCfg()
+	cfg.Availability.PinUpkeep = true
+	other := New(&fakeIndexer{releases: movieReleases()}, fakeHealth{}, svc.db, cfg, Options{})
+	t.Cleanup(func() { _ = other.Close() })
+	a, b := torrentRel("a", upkeepA), torrentRel("b", upkeepB)
+	for _, step := range []struct {
+		name string
+		do   func() error
+		want int32
+	}{
+		{"pin", func() error { _, err := svc.PinWithFallback(ctx, core.MovieKey(1), "", a, "", true); return err }, 1},
+		{"status note", func() error {
+			svc.notePinStatus(ctx, core.MovieKey(1), a.ID, PinHealthy, "", "", true)
+			return nil
+		}, 0},
+		{"reload without change", func() error { svc.reloadPin(ctx, core.MovieKey(1)); return nil }, 0},
+		{"full reload without change", func() error { svc.loadPins(ctx); return nil }, 0},
+		{"repinned on another node", func() error {
+			if _, err := other.PinWithFallback(ctx, core.MovieKey(1), "", b, "", true); err != nil {
+				return err
+			}
+			svc.reloadPin(ctx, core.MovieKey(1))
+			return nil
+		}, 1},
+		{"made strict on another node", func() error {
+			if _, err := other.PinWithFallback(ctx, core.MovieKey(1), "", b, "", false); err != nil {
+				return err
+			}
+			svc.loadPins(ctx)
+			return nil
+		}, 1},
+		{"preferred again on another node", func() error {
+			if _, err := other.PinWithFallback(ctx, core.MovieKey(1), "", b, "", true); err != nil {
+				return err
+			}
+			svc.loadPins(ctx)
+			return nil
+		}, 1},
+		{"unpin", func() error { _, err := svc.Unpin(ctx, core.MovieKey(1)); return err }, 1},
+		{"unpin nothing", func() error { _, err := svc.Unpin(ctx, core.MovieKey(1)); return err }, 0},
+		{"strict pin", func() error { _, err := svc.PinWithFallback(ctx, core.MovieKey(2), "", a, "", false); return err }, 0},
+		{"usenet pin", func() error {
+			_, err := svc.PinWithFallback(ctx, core.MovieKey(3), "", rel("u", "The.Signal.1999.1080p.WEB-DL-u", 8000), "", true)
+			return err
+		}, 0},
+		{"unpin strict", func() error { _, err := svc.Unpin(ctx, core.MovieKey(2)); return err }, 0},
+		{"same torrent on another title", func() error {
+			if _, err := svc.PinWithFallback(ctx, core.MovieKey(4), "", a, "", true); err != nil {
+				return err
+			}
+			wakes.Store(0)
+			_, err := svc.PinWithFallback(ctx, core.MovieKey(5), "", a, "", true)
+			return err
+		}, 0},
+	} {
+		wakes.Store(0)
+		if err := step.do(); err != nil {
+			t.Fatal(step.name, err)
+		}
+		if got := wakes.Load(); got != step.want {
+			t.Errorf("%s: %d wakes, want %d", step.name, got, step.want)
+		}
+	}
+}
+
+// The schedule reads the shared record of the last started pass, and two
+// nodes due at once start one pass between them.
+func TestPinUpkeepAttemptSharedAcrossNodes(t *testing.T) {
+	ctx := context.Background()
+	svc := upkeepCfgService(t, true, Options{})
+	cfg := testCfg()
+	cfg.Availability.PinUpkeep = true
+	other := New(&fakeIndexer{releases: movieReleases()}, fakeHealth{}, svc.db, cfg, Options{})
+	t.Cleanup(func() { _ = other.Close() })
+	if at, err := svc.PinUpkeepAttempted(ctx); err != nil || !at.IsZero() {
+		t.Fatalf("no pass yet: %v %v", at, err)
+	}
+	at := time.Unix(1_800_000_000, 500_000_000)
+	var claimed atomic.Int32
+	var wg sync.WaitGroup
+	for _, node := range []*Service{svc, other, svc, other} {
+		wg.Go(func() {
+			if ok, err := node.ClaimPinUpkeep(ctx, at, 24*time.Hour); err != nil {
+				t.Error(err)
+			} else if ok {
+				claimed.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if claimed.Load() != 1 {
+		t.Fatalf("%d passes claimed, want 1", claimed.Load())
+	}
+	for _, node := range []*Service{svc, other} {
+		if got, err := node.PinUpkeepAttempted(ctx); err != nil || !got.Equal(at) {
+			t.Fatalf("attempt read %v %v, want %v", got, err, at)
+		}
+	}
+}
+
+// A pin changed on another node is not missed when this node's reload of
+// it fails: the reload is tried again a bounded number of times.
+// A pin reload, or a full reload, that fails leaves the cached pins in
+// place. They are read again on the service's own context, at most five
+// times, and Close stops it.
+func TestPinReloadFailureRecovers(t *testing.T) {
+	ctx := context.Background()
+	key := core.MovieKey(1)
+	type fixture struct {
+		svc   *Service
+		wakes *atomic.Int32
+		hide  func(bool)
+		reads func() []time.Duration // recovery reads, from the start
+	}
+	setup := func(t *testing.T) fixture {
+		f := fixture{wakes: new(atomic.Int32)}
+		f.svc = upkeepCfgService(t, true, Options{PinsChanged: func() { f.wakes.Add(1) }})
+		var mu sync.Mutex
+		var at []time.Duration
+		start := time.Now()
+		f.svc.onPinRecovery = func() {
+			mu.Lock()
+			at = append(at, time.Since(start))
+			mu.Unlock()
+		}
+		f.reads = func() []time.Duration {
+			mu.Lock()
+			defer mu.Unlock()
+			return slices.Clone(at)
+		}
+		cfg := testCfg()
+		cfg.Availability.PinUpkeep = true
+		other := New(&fakeIndexer{releases: movieReleases()}, fakeHealth{}, f.svc.db, cfg, Options{})
+		t.Cleanup(func() { _ = other.Close() })
+		if _, err := other.PinWithFallback(ctx, key, "", torrentRel("a", upkeepA), "", true); err != nil {
+			t.Fatal(err)
+		}
+		// Hiding the table fails the read the way a lost database would.
+		f.hide = func(on bool) {
+			from, to := "resolver_pins", "resolver_pins_hidden"
+			if !on {
+				from, to = to, from
+			}
+			if _, err := f.svc.db.ExecContext(ctx, `ALTER TABLE `+from+` RENAME TO `+to); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return f
+	}
+	for _, full := range []bool{false, true} {
+		name := "recovers"
+		if full {
+			name = "full reload recovers"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := setup(t)
+				f.hide(true)
+				if full {
+					f.svc.loadPins(ctx)
+				} else {
+					f.svc.reloadPin(ctx, key)
+				}
+				time.Sleep(2 * time.Second)
+				synctest.Wait()
+				if f.wakes.Load() != 0 {
+					t.Fatal("woke on a failed reload")
+				}
+				f.hide(false)
+				time.Sleep(time.Hour)
+				synctest.Wait()
+				if got := f.reads(); !slices.Equal(got, []time.Duration{time.Second, 3 * time.Second}) {
+					t.Fatalf("recovery reads at %v, want 1s (failed) and 3s", got)
+				}
+				if _, ok := f.svc.PinFor(key); !ok || f.wakes.Load() != 1 {
+					t.Fatalf("pin reloaded %v, %d wakes, want reloaded with 1", ok, f.wakes.Load())
+				}
+			})
+		})
+	}
+	t.Run("gives up", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := setup(t)
+			f.hide(true)
+			f.svc.reloadPin(ctx, key)
+			time.Sleep(time.Hour)
+			synctest.Wait()
+			want := []time.Duration{time.Second, 3 * time.Second, 7 * time.Second, 15 * time.Second, 31 * time.Second}
+			if got := f.reads(); !slices.Equal(got, want) {
+				t.Fatalf("recovery reads at %v, want %v", got, want)
+			}
+			f.hide(false)
+			time.Sleep(time.Hour)
+			synctest.Wait()
+			if _, ok := f.svc.PinFor(key); ok || f.wakes.Load() != 0 || len(f.reads()) != len(want) {
+				t.Fatal("reload retried past its bound")
+			}
+		})
+	})
+	t.Run("stops on close", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := setup(t)
+			f.hide(true)
+			f.svc.reloadPin(ctx, key)
+			f.hide(false)
+			_ = f.svc.Close()
+			time.Sleep(time.Minute)
+			synctest.Wait()
+			if _, ok := f.svc.PinFor(key); ok || f.wakes.Load() != 0 || len(f.reads()) != 0 {
+				t.Fatal("reload retried after Close")
+			}
+		})
+	})
+}
+
+// Unpinning the last preferred torrent wakes upkeep once the pin is gone
+// from the database, also when an earlier attempt failed, and also with no
+// database at all.
+func TestUnpinWakesWhenThePinIsGone(t *testing.T) {
+	ctx := context.Background()
+	key := core.MovieKey(1)
+	t.Run("after a failed attempt", func(t *testing.T) {
+		var wakes atomic.Int32
+		svc := upkeepCfgService(t, true, Options{PinsChanged: func() { wakes.Add(1) }})
+		if _, err := svc.PinWithFallback(ctx, key, "", torrentRel("a", upkeepA), "", true); err != nil {
+			t.Fatal(err)
+		}
+		wakes.Store(0)
+		if _, err := svc.db.ExecContext(ctx, `ALTER TABLE resolver_pins RENAME TO resolver_pins_hidden`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.Unpin(ctx, key); err == nil {
+			t.Fatal("unpin with the table gone succeeded")
+		}
+		if _, ok := svc.PinFor(key); !ok || wakes.Load() != 0 {
+			t.Fatalf("after a failed unpin: pin kept %v, %d wakes; want kept, 0", ok, wakes.Load())
+		}
+		if _, err := svc.db.ExecContext(ctx, `ALTER TABLE resolver_pins_hidden RENAME TO resolver_pins`); err != nil {
+			t.Fatal(err)
+		}
+		if removed, err := svc.Unpin(ctx, key); err != nil || !removed {
+			t.Fatalf("unpin: %v %v", removed, err)
+		}
+		if _, ok := svc.PinFor(key); ok || wakes.Load() != 1 {
+			t.Fatalf("after the unpin: pin kept %v, %d wakes; want gone, 1", ok, wakes.Load())
+		}
+	})
+	t.Run("no database", func(t *testing.T) {
+		var wakes atomic.Int32
+		cfg := testCfg()
+		cfg.Availability.PinUpkeep = true
+		svc := New(&fakeIndexer{releases: movieReleases()}, fakeHealth{}, nil, cfg, Options{PinsChanged: func() { wakes.Add(1) }})
+		t.Cleanup(func() { _ = svc.Close() })
+		if _, err := svc.PinWithFallback(ctx, key, "", torrentRel("a", upkeepA), "", true); err != nil {
+			t.Fatal(err)
+		}
+		wakes.Store(0)
+		if removed, err := svc.Unpin(ctx, key); err != nil || !removed || wakes.Load() != 1 {
+			t.Fatalf("unpin: %v %v, %d wakes; want 1", removed, err, wakes.Load())
+		}
+	})
+}
+
+// Hints that keep arriving while the database is down share one recovery:
+// one read after each of 1, 2, 4, 8 and 16 seconds, whatever the number of
+// hints and titles, then nothing.
+func TestPinRecoveryIsOneBoundedSequence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		svc := upkeepCfgService(t, true, Options{})
+		var mu sync.Mutex
+		var at []time.Duration
+		start := time.Now()
+		svc.onPinRecovery = func() {
+			mu.Lock()
+			at = append(at, time.Since(start))
+			mu.Unlock()
+		}
+		if _, err := svc.db.ExecContext(ctx, `ALTER TABLE resolver_pins RENAME TO resolver_pins_hidden`); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 20 {
+			svc.reloadPin(ctx, core.MovieKey(1+int64(i%3))) // repeated hints, three titles
+			if i == 10 {
+				svc.loadPins(ctx)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		mu.Lock()
+		defer mu.Unlock()
+		want := []time.Duration{time.Second, 3 * time.Second, 7 * time.Second, 15 * time.Second, 31 * time.Second}
+		if !slices.Equal(at, want) {
+			t.Fatalf("recovery reads at %v, want %v", at, want)
+		}
+	})
 }

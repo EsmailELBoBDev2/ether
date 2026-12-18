@@ -23,13 +23,15 @@ const (
 // shutdownProgress is owned by Serve. Cleanup stays sequential: if a join
 // expires, the process must exit instead of closing resources still in use.
 type shutdownProgress struct {
-	mu       sync.Mutex
-	log      *slog.Logger
-	tracker  *startup.Tracker
-	deadline *time.Timer
-	steps    []*shutdownStep
-	finished bool
-	expired  bool
+	mu         sync.Mutex
+	log        *slog.Logger
+	tracker    *startup.Tracker
+	deadline   *time.Timer
+	steps      []*shutdownStep
+	restarting func() bool
+	terminate  func(bool)
+	finished   bool
+	expired    bool
 }
 
 type shutdownStep struct {
@@ -50,6 +52,11 @@ func (s *shutdownProgress) beginLocked() {
 
 func (s *shutdownProgress) finish() {
 	s.mu.Lock()
+	if s.expired {
+		s.mu.Unlock()
+		// The watchdog owns process termination once it commits to expiry.
+		select {}
+	}
 	defer s.mu.Unlock()
 	s.finished = true
 	if s.deadline != nil {
@@ -79,13 +86,39 @@ func (s *shutdownProgress) expire(step *shutdownStep) {
 	}
 	s.mu.Unlock()
 
-	// Bound even diagnostic output if a logger or its destination stalls.
-	time.AfterFunc(2*time.Second, func() { os.Exit(service.ExitCodeRestart) })
-	var summary bytes.Buffer
-	_ = pprof.Lookup("goroutine").WriteTo(&summary, 1)
-	s.log.Error("shutdown deadline exceeded; exiting for restart",
-		"blocked_components", blocked, "goroutines", summary.String())
-	os.Exit(service.ExitCodeRestart)
+	// Bound diagnostic output without skipping the selected restart path if
+	// a logger or its destination stalls.
+	restart := s.restarting()
+	logged := make(chan struct{})
+	go func() {
+		defer close(logged)
+		var summary bytes.Buffer
+		_ = pprof.Lookup("goroutine").WriteTo(&summary, 1)
+		s.log.Error("shutdown deadline exceeded", "restart", restart,
+			"blocked_components", blocked, "goroutines", summary.String())
+	}()
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-logged:
+	case <-timer.C:
+	}
+	s.terminate(restart)
+}
+
+func terminateShutdown(restart, supervisedRestart bool, restartProcess func() error, cleanServiceStop func() bool, exit func(int)) {
+	if !restart {
+		if !cleanServiceStop() {
+			exit(0)
+		}
+		return
+	}
+	if !supervisedRestart && restartProcess() == nil {
+		// Windows console restart spawned a replacement.
+		exit(0)
+		return
+	}
+	exit(service.ExitCodeRestart)
 }
 
 func (a *App) stopStep(name string, work startup.StopWork, fn func()) {

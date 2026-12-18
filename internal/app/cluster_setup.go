@@ -143,7 +143,17 @@ func serveWithConstructor(ctx context.Context, opts Options, construct func(cont
 				finish = watch
 			}
 		}
-		a.shutdown = &shutdownProgress{tracker: front.tracker, log: a.log}
+		cleanServiceStop := service.UseShutdownWatchdog(ctx)
+		a.shutdown = &shutdownProgress{
+			tracker: front.tracker,
+			log:     a.log,
+			restarting: func() bool {
+				return errors.Is(a.runResult(), service.ErrRestartRequested)
+			},
+			terminate: func(restart bool) {
+				terminateShutdown(restart, service.WindowsService(), service.RestartProcess, cleanServiceStop, os.Exit)
+			},
+		}
 		err = a.Run(ctx)
 		// A cluster transition deliberately replaces this App within the same
 		// process. Close its watcher cleanly before starting the replacement.

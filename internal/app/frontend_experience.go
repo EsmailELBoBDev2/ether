@@ -271,7 +271,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	source := experience.CandidateRowSource{Kind: a.personalize.SemanticRowKind, Load: func(ctx context.Context, req frontend.RowRequest) ([]experience.RankedCandidate, error) {
 		rows, err := a.productionExperienceRows(ctx, req, liveLibraries(), rowVis, stepAside)
 		if protocol == "vela" && req.Placement == frontend.PlacementDetail {
-			orderVelaDetailRows(rows)
+			rows = orderVelaDetailRows(rows, req.Item)
 		}
 		return rows, err
 	}, Additional: func(ctx context.Context, req frontend.RowRequest) ([]frontend.Row, error) {

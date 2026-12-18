@@ -296,6 +296,10 @@ type AddonSubtitle struct {
 	Language  string `json:"language"`
 	Reference string `json:"reference"`
 	Forced    bool   `json:"forced,omitempty"`
+	// Label is the track name to show; empty lets clients name the language.
+	Label string `json:"label,omitempty"`
+	// Codec is the file's format ("srt" or "webvtt"); empty is SubRip.
+	Codec string `json:"codec,omitempty"`
 }
 
 // DeliveryOrigin is the fallback delivery label when the source reports none.

@@ -3622,7 +3622,8 @@ WHERE plugin_resolutions.negative != 1 OR plugin_resolutions.expires_at <= ?`,
 // fresh answer is authoritative, so a winner it no longer offers is cleared
 // (otherwise a stale pick, e.g. a last-resort copy, is renewed on every
 // resolve). The source's resolve-time stereo policy must still match, even
-// when the non-empty ids or the caller's optional release-id matcher agree.
+// when the non-empty ids or the caller's optional release-id matcher agree. A
+// kept winner takes the fresh answer's subtitle files.
 func (s *Service) SavePartCandidates(ctx context.Context, ref core.ItemRef, partIdx *int, sources []core.PlayableSource, same func(saved, cand core.PlayableSource) bool, ids ...CandidateParts) error {
 	return s.savePartCandidates(ctx, ref, partIdx, sources, same, false, ids)
 }
@@ -3723,6 +3724,10 @@ func (s *Service) savePartCandidates(ctx context.Context, ref core.ItemRef, part
 	}
 	key := resolutionStorageKey(ref, partIdx)
 	var dropGeneration sql.NullString
+	// The saved winner's generation and its copy with the fresh subtitle
+	// list; replaced only if playback has not saved a newer winner since.
+	var renewGeneration sql.NullString
+	renewed := ""
 	if !seed {
 		var pattern, source, generation string
 		var negative int
@@ -3735,8 +3740,16 @@ SELECT pattern, source, negative, winner_generation FROM plugin_resolutions WHER
 		// Scan has released the read before invoking the caller's matcher.
 		if err == nil && negative == 0 && pattern != "" && source != "" && source != "{}" {
 			var saved core.PlayableSource
-			if json.Unmarshal([]byte(source), &saved) == nil && !candidatesHoldSource(saved, sources, same) {
-				dropGeneration = sql.NullString{String: generation, Valid: true}
+			if json.Unmarshal([]byte(source), &saved) == nil {
+				if cand, held := candidateHoldingSource(saved, sources, same); !held {
+					dropGeneration = sql.NullString{String: generation, Valid: true}
+				} else if cand != nil && !slices.Equal(saved.Subtitles, cand.Subtitles) {
+					saved.Subtitles = cand.Subtitles
+					if b, err := json.Marshal(saved); err == nil {
+						renewGeneration = sql.NullString{String: generation, Valid: true}
+						renewed = string(b)
+					}
+				}
 			}
 		}
 	}
@@ -3761,11 +3774,12 @@ INSERT INTO plugin_resolutions(item_ref, pattern, source, candidates, negative, 
 VALUES(?, '', '{}', ?, 0, ?)
 ON CONFLICT(item_ref) DO UPDATE SET
 	pattern    = CASE WHEN plugin_resolutions.negative != 0 OR plugin_resolutions.winner_generation = ? THEN '' ELSE plugin_resolutions.pattern END,
-	source     = CASE WHEN plugin_resolutions.negative != 0 OR plugin_resolutions.winner_generation = ? THEN '{}' ELSE plugin_resolutions.source END,
+	source     = CASE WHEN plugin_resolutions.negative != 0 OR plugin_resolutions.winner_generation = ? THEN '{}'
+		WHEN plugin_resolutions.winner_generation = ? THEN ? ELSE plugin_resolutions.source END,
 	candidates = excluded.candidates,
 	negative   = 0,
 	expires_at = excluded.expires_at`,
-			key, string(raw), exp, dropGeneration, dropGeneration)
+			key, string(raw), exp, dropGeneration, dropGeneration, renewGeneration, renewed)
 		if err != nil {
 			return err
 		}
@@ -3778,25 +3792,25 @@ ON CONFLICT(item_ref) DO UPDATE SET
 	return tx.Commit()
 }
 
-// candidatesHoldSource reports whether the saved winner is still offered by
-// cands. A saved source with no id and no matcher cannot be compared, so it is
-// kept.
-func candidatesHoldSource(saved core.PlayableSource, cands []core.PlayableSource, same func(saved, cand core.PlayableSource) bool) bool {
+// candidateHoldingSource reports whether the saved winner is still offered by
+// cands, and by which one. A saved source with no id and no matcher cannot be
+// compared, so it is kept without a match.
+func candidateHoldingSource(saved core.PlayableSource, cands []core.PlayableSource, same func(saved, cand core.PlayableSource) bool) (*core.PlayableSource, bool) {
 	if saved.ID == "" && same == nil {
-		return true
+		return nil, true
 	}
-	for _, c := range cands {
+	for i, c := range cands {
 		if saved.ResolveAllowStereo != c.ResolveAllowStereo {
 			continue
 		}
 		if saved.ID != "" && c.ID == saved.ID {
-			return true
+			return &cands[i], true
 		}
 		if same != nil && same(saved, c) {
-			return true
+			return &cands[i], true
 		}
 	}
-	return false
+	return nil, false
 }
 
 // GetPartCandidates looks up a non-expired cached /resolve candidate list for

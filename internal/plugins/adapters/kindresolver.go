@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -34,6 +35,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/hostbackoff"
 	"github.com/braedonsaunders/ether/internal/kindstream"
+	"github.com/braedonsaunders/ether/internal/langtag"
 	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/newznab"
@@ -46,6 +48,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/safefetch"
+	"github.com/braedonsaunders/ether/internal/subtitles"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -133,6 +136,9 @@ type KindResolverDeps struct {
 	ProbeStream    func(ctx context.Context, inputURL string) (*core.MediaInfo, error)
 	FFmpegPath     func() string
 	Logger         *slog.Logger
+	// SubtitleSealer seals the subtitle files a source lists for the
+	// subtitle service. Nil leaves them out.
+	SubtitleSealer config.FieldSealer
 	// Optional release-open budget overrides (0 uses sensible production defaults).
 	NZBFetchTimeout      time.Duration
 	EngineOpenTimeout    time.Duration
@@ -206,6 +212,7 @@ type KindResolver struct {
 	probeCache           MediaProbeCache
 	probeStream          func(ctx context.Context, inputURL string) (*core.MediaInfo, error)
 	ffmpegPath           func() string
+	subtitleSealer       config.FieldSealer
 	backoff              *kindstream.HostBackoff
 	videoRetry           *hostbackoff.Tracker
 	log                  *slog.Logger
@@ -294,12 +301,21 @@ func (r *KindResolver) sourceURLAuthorizer(pluginID string) func(context.Context
 	if r.mgr == nil {
 		return nil
 	}
+	authorize := pluginURLAuthorizer(r.mgr)
 	return func(ctx context.Context, u *url.URL) (context.Context, error) {
+		return authorize(ctx, pluginID, u)
+	}
+}
+
+// pluginURLAuthorizer checks a URL a plugin supplied against its network
+// grants and returns the context to fetch it with.
+func pluginURLAuthorizer(mgr *plugins.Manager) func(context.Context, string, *url.URL) (context.Context, error) {
+	return func(ctx context.Context, pluginID string, u *url.URL) (context.Context, error) {
 		// The destination grant covers the host and port. Leave any URL
 		// credentials on the outgoing request for the upstream source.
 		target := *u
 		target.User = nil
-		ctx, _, err := r.mgr.AuthorizeLiveStreamURL(ctx, pluginID, &target)
+		ctx, _, err := mgr.AuthorizeLiveStreamURL(ctx, pluginID, &target)
 		return ctx, err
 	}
 }
@@ -357,6 +373,7 @@ func NewKindResolver(deps KindResolverDeps) *KindResolver {
 		probeCache:           deps.ProbeCache,
 		probeStream:          deps.ProbeStream,
 		ffmpegPath:           deps.FFmpegPath,
+		subtitleSealer:       deps.SubtitleSealer,
 		backoff:              kindstream.NewHostBackoff(),
 		videoRetry:           hostbackoff.New(4096, kindVideoRetryDelay, kindVideoRetryDelay, 0),
 		log:                  log.With("component", "kindresolver"),
@@ -554,7 +571,60 @@ func (r *KindResolver) kindPlaybackRelease(ctx context.Context, pluginID string,
 	if rel.Protocol == core.ProtocolHTTP {
 		rel.PlaybackPluginName = r.playbackPluginName(ctx, pluginID)
 	}
+	rel.AddonSubtitles = r.sourceSubtitles(ctx, pluginID, source)
 	return rel
+}
+
+// maxSourceSubtitles bounds the subtitle files listed for one source.
+const maxSourceSubtitles = 16
+
+// sourceSubtitles seals a source's subtitle files for the subtitle service,
+// which fetches them only when a player asks for the track. A file must pass
+// the plugin's network grants, as the source's own media URL does; the seal
+// names the plugin, so the fetch checks its grants again (AttachSubtitles).
+func (r *KindResolver) sourceSubtitles(ctx context.Context, pluginID string, src core.PlayableSource) []core.AddonSubtitle {
+	if r.subtitleSealer == nil || len(src.Subtitles) == 0 {
+		return nil
+	}
+	authorize := r.sourceURLAuthorizer(pluginID)
+	if authorize == nil {
+		return nil
+	}
+	var out []core.AddonSubtitle
+	seen := map[string]bool{}
+	for _, sub := range src.Subtitles {
+		if len(out) == maxSourceSubtitles {
+			break
+		}
+		u, err := url.Parse(strings.TrimSpace(sub.URL))
+		if err != nil || u.User != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || len(sub.URL) > 4096 || seen[u.String()] {
+			continue
+		}
+		if _, err := authorize(ctx, u); err != nil {
+			r.log.Info("kindresolver: subtitle file outside the plugin's network grants left out",
+				"plugin", pluginID, "host", u.Host)
+			continue
+		}
+		lang := langtag.Normalize(sub.Language)
+		ref, err := r.subtitleSealer.SealField(subtitles.PluginSubtitlePayload(pluginID, lang, u.String()), core.AddonSubtitleSealContext)
+		if err != nil {
+			continue
+		}
+		seen[u.String()] = true
+		out = append(out, core.AddonSubtitle{
+			Language: lang, Reference: ref, Forced: sub.Forced,
+			Label: strings.TrimSpace(sub.Label), Codec: subtitleFileCodec(u.Path),
+		})
+	}
+	return out
+}
+
+// subtitleFileCodec names a subtitle file's format from its extension.
+func subtitleFileCodec(p string) string {
+	if strings.EqualFold(path.Ext(p), ".vtt") {
+		return "webvtt"
+	}
+	return "srt"
 }
 
 func (r *KindResolver) playbackPluginName(ctx context.Context, id string) string {
@@ -3494,7 +3564,16 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 						cachedSrc.MIME = bs.MIME()
 					}
 					if !expired && !fromParent && order.Equal(r.playbackOrder(ctx, rec.PluginID)) {
-						_ = r.items.SavePartResolution(ctx, item.Ref, partIdx, cachedSrc)
+						sized := cachedSrc
+						if refreshVideo {
+							// The refresh beside this open may have stored a
+							// newer subtitle list on the saved winner.
+							if row, ok, _, err := r.savedWinnerForOpen(ctx, item, partIdx); err == nil && ok &&
+								playableSourceRelease(row, item.Title).ID == playableSourceRelease(cachedSrc, item.Title).ID {
+								sized.Subtitles = row.Subtitles
+							}
+						}
+						_ = r.items.SavePartResolution(ctx, item.Ref, partIdx, sized)
 					}
 				}
 				return bs, cachedSrc, nil

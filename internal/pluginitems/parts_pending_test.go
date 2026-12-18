@@ -262,6 +262,39 @@ func TestSavePartCandidatesClearsWinnerWhenStereoPolicyChanges(t *testing.T) {
 	}
 }
 
+// A winner saved before the plugin listed subtitle files (or by a build that
+// did not keep them) takes the fresh answer's list when it is still offered.
+func TestSavePartCandidatesRenewsWinnerSubtitles(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(1_700_000_000, 0)
+	s, _ := openTestService(t, Options{Now: func() time.Time { return now }})
+	if _, err := s.UpsertKind(ctx, "community.books", 10, sampleBookDecl(), false); err != nil {
+		t.Fatalf("UpsertKind: %v", err)
+	}
+	ref := core.NewItemRef("community.books", "book", "book-1")
+	saved := core.PlayableSource{ID: "a", Pattern: "range", URL: "https://ex/a.mkv", Size: 42}
+	if err := s.SavePartResolution(ctx, ref, nil, saved); err != nil {
+		t.Fatal(err)
+	}
+	fresh := saved
+	fresh.Size = 0
+	fresh.Subtitles = []core.SourceSubtitle{{URL: "https://ex/a.en.srt", Language: "en", Label: "English"}}
+	if err := s.SavePartCandidates(ctx, ref, nil, []core.PlayableSource{fresh}, nil); err != nil {
+		t.Fatal(err)
+	}
+	w, ok, err := s.GetPartResolution(ctx, ref, nil)
+	if err != nil || !ok || w.ID != "a" || w.Size != 42 || len(w.Subtitles) != 1 || w.Subtitles[0] != fresh.Subtitles[0] {
+		t.Fatalf("winner = (%+v, %v, %v), want a with its size and the fresh subtitles", w, ok, err)
+	}
+	// A fresh answer without subtitle files clears them.
+	if err := s.SavePartCandidates(ctx, ref, nil, []core.PlayableSource{saved}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if w, ok, err := s.GetPartResolution(ctx, ref, nil); err != nil || !ok || w.ID != "a" || w.Subtitles != nil {
+		t.Fatalf("winner = (%+v, %v, %v), want a without subtitles", w, ok, err)
+	}
+}
+
 func TestSavePartCandidatesKeepsWinnerSavedAfterTheRead(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	s, _ := openTestService(t, Options{Now: func() time.Time { return now }})

@@ -23,12 +23,15 @@ type subtitleBridge struct {
 	svc *subtitles.Service
 }
 
+// AttachSubtitles registers subtitle plugins with svc and lets svc fetch the
+// subtitle files kind sources list, each checked against its plugin's grants.
 func AttachSubtitles(mgr *plugins.Manager, svc *subtitles.Service) {
 	if mgr == nil || svc == nil {
 		return
 	}
 	b := &subtitleBridge{mgr, svc}
 	mgr.OnSync(b.sync)
+	svc.SetPluginURLAuthorizer(pluginURLAuthorizer(mgr))
 }
 func (b *subtitleBridge) sync(_ context.Context, r plugins.Record) {
 	b.svc.UnregisterPluginProvider(r.ID)

@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -60,6 +61,10 @@ type SearchQuery struct {
 }
 
 func (s *Service) appendSearchProjection(ctx context.Context, q SearchQuery, where *strings.Builder, args *[]any) error {
+	if q.MaxContentRating != "" {
+		where.WriteString(" AND i.rating_level>0 AND i.rating_level<=?")
+		*args = append(*args, int(contentrating.EnforceLevelOf(q.MaxContentRating)))
+	}
 	if q.TitleFilter != nil {
 		rec, err := s.GetKindByLibrary(ctx, q.LibraryID)
 		if err != nil {

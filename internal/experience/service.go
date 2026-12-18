@@ -3055,7 +3055,7 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 		}
 		if scope.IsPluginBacked() {
 			sub := s.sanitizePluginLibraryQuery(ctx, scope, q)
-			return s.readPluginSearchWindow(ctx, v, scope, query, sub)
+			return s.searchPluginLibraryPage(ctx, v, scope, query, sub)
 		}
 		filter := s.libraryBrowseFilter(ctx, v, scope, core.Filter{})
 		if scope.Source == core.LibraryCollection && scope.CollectionID <= 0 {

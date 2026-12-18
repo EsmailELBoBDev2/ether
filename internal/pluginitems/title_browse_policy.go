@@ -3,6 +3,7 @@ package pluginitems
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -68,7 +69,7 @@ func (s *Service) ProjectedListingVisibility(ctx context.Context, rank TitleRank
 	passive := rank
 	passive.Viewer = libraryfilter.PluginTitlePolicy{}
 	levels, bind := passive.predicate(dialect, key, popularity, duration)
-	if predicate != "0=1" && predicate == levels && slices.EqualFunc(args, bind, func(a, b any) bool { return a == b }) {
+	if predicate != "0=1" && predicate == levels && reflect.DeepEqual(args, bind) {
 		// The store already selects these levels. Keep the trigger tallies
 		// available when the viewer adds no further admission predicate.
 		return "", nil

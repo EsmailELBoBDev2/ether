@@ -623,16 +623,26 @@ func (s *Server) kindChildrenForParent(ctx context.Context, pr *Request, parent 
 		_, page, err := s.spokenAuthorAlbums(ctx, pr, parent.Key, frontend.ItemQuery{Limit: maxExpand})
 		return page.Items, err
 	}
-	q := frontend.ItemQuery{SplitAudioChapters: s.isSpokenAlbum(ctx, parent)}
-	if parent.Type == frontend.TypeShow && parent.PrimaryChildLevel != "" {
-		q.Level = parent.PrimaryChildLevel
-	}
+	q := s.kindChildrenQuery(ctx, parent)
 	page, err := s.exp().Children(ctx, pr.User, plexDevice(pr), parent.Key, q)
 	if err != nil {
 		return nil, err
 	}
 	base, _ := s.kindSectionBaseForTitle(ctx, parent)
 	return filterKindChildren(parent, base, page.Items), nil
+}
+
+func (s *Server) kindChildrenQuery(ctx context.Context, parent *frontend.Title) frontend.ItemQuery {
+	q := frontend.ItemQuery{SplitAudioChapters: s.isSpokenAlbum(ctx, parent), Filter: frontend.Filter{SaferPlexRating: s.plexMetaOn()}}
+	if parent.Type == frontend.TypeShow && parent.PrimaryChildLevel != "" {
+		q.Level = parent.PrimaryChildLevel
+	}
+	if parent.Type == frontend.TypeShow {
+		if base, _ := s.kindSectionBaseForTitle(ctx, parent); base == plexBaseArtist {
+			q.ExcludedTypes = []frontend.MediaType{frontend.MediaType(plexTypeClip)}
+		}
+	}
+	return q
 }
 
 // filterKindChildren restricts a branching container's child list to its
@@ -772,6 +782,10 @@ func kindTypeForBase(base, projected string, t *frontend.Title) string {
 // implies. It bypasses the catalogue/episode machinery handleChildren runs for
 // TMDB titles, which does not know plugin keys.
 func (s *Server) writeKindChildren(w http.ResponseWriter, r *http.Request, pr *Request, parent *frontend.Title, kids []frontend.Title) {
+	s.writeKindChildPage(w, r, pr, parent, kids, nil)
+}
+
+func (s *Server) writeKindChildPage(w http.ResponseWriter, r *http.Request, pr *Request, parent *frontend.Title, kids []frontend.Title, total *int) {
 	ctx := r.Context()
 	mc := s.titleContainer(ctx, parent)
 	if parent.LibraryID != 0 {
@@ -786,14 +800,22 @@ func (s *Server) writeKindChildren(w http.ResponseWriter, r *http.Request, pr *R
 	mc.Thumb = s.stampedThumbURLCtx(ctx, parent, imageStamp(parent))
 	mc.Art = s.artURL(parent)
 	base, _ := s.kindSectionBaseForTitle(ctx, parent)
-	kids = filterKindChildren(parent, base, kids)
+	if total == nil {
+		kids = filterKindChildren(parent, base, kids)
+	}
 	mc.ViewGroup = kindViewGroupForBase(base, parent.Type)
 	if s.isSpokenAlbum(ctx, parent) {
 		mc.ViewGroup = plexBaseTrack
 	}
 	mc.ViewMode = viewModeList
-	lo, hi := pr.window(len(kids))
-	page := kids[lo:hi]
+	count, lo, page := len(kids), 0, kids
+	if total == nil {
+		var hi int
+		lo, hi = pr.window(count)
+		page = kids[lo:hi]
+	} else {
+		count, lo = *total, min(pr.Start, *total)
+	}
 	rendered := s.renderTitles(ctx, pr, page, renderOpts{media: true, inSection: true, storedOnly: true})
 	childrenByKey := make(map[string]*frontend.Title, len(page))
 	for i := range page {
@@ -810,7 +832,7 @@ func (s *Server) writeKindChildren(w http.ResponseWriter, r *http.Request, pr *R
 	mc.Metadata = rendered
 	mc.Size = len(mc.Metadata)
 	if pr.HasPage {
-		mc.SetPage(lo, len(kids))
+		mc.SetPage(lo, count)
 	}
 	s.write(w, r, mc)
 }

@@ -1718,7 +1718,7 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 			}
 		}
 		page, _, err := s.searchJoiningLive(ctx, func(ctx context.Context) (frontend.SearchPage, bool, error) {
-			return s.readPluginSearchWindow(ctx, v, lib, query, q)
+			return s.searchPluginLibraryPage(ctx, v, lib, query, q)
 		})
 		return page.Page, err
 	}
@@ -1995,6 +1995,9 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 		viewerCtx = context.WithValue(viewerCtx, pluginPlaylistPageKey{}, true)
 		if core.ExactListingTotal(ctx) {
 			viewerCtx = s.pluginProjectedBrowseContext(viewerCtx, v, piv.Library, query)
+			if len(grants) > 0 && !PluginProjectedPredicate(viewerCtx, piv.Library.ID).Complete && !s.pluginPolicyPassive(v) {
+				return core.Page{}, core.ErrLibraryPageUnavailable
+			}
 			page, handled, err := reader.GrantedPlaylistChildren(viewerCtx, parent, grants, query, "", limit)
 			if handled || err != nil {
 				return core.Page{Items: page.Items, Total: page.Total, TotalExact: page.TotalExact}, err
@@ -2090,6 +2093,9 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 			q.PluginTitleFilter, q.Filter = core.SplitPluginTitleFilter(q.Filter)
 		}
 		ctx = s.pluginProjectedBrowseContext(ctx, v, piv.Library, q)
+		if !PluginProjectedPredicate(ctx, piv.Library.ID).Complete && !s.pluginPolicyPassive(v) {
+			return core.Page{}, core.ErrLibraryPageUnavailable
+		}
 		page, err := queryReader.ChildrenQuery(ctx, parent, q, "", limit)
 		return core.Page{Items: page.Items, Total: page.Total, TotalExact: page.TotalExact}, err
 	}
@@ -2248,7 +2254,7 @@ func (s *Service) searchJoiningLive(ctx context.Context, run func(context.Contex
 	return retry, retryConfident, retryErr
 }
 
-func (s *Service) readPluginSearchWindow(ctx context.Context, v *core.User, lib core.Library, query string, q frontend.ItemQuery) (frontend.SearchPage, bool, error) {
+func (s *Service) searchPluginLibraryPage(ctx context.Context, v *core.User, lib core.Library, query string, q frontend.ItemQuery) (frontend.SearchPage, bool, error) {
 	if s.pluginTitlesHidden(v) {
 		return searchWindowPage(query, nil, q, false, true), false, nil
 	}

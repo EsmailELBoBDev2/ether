@@ -1027,6 +1027,9 @@ func (c *KindCatalog) SearchCollectionPage(ctx context.Context, lib core.Library
 			return experience.PluginBrowsePage{TotalExact: true}, nil
 		}
 		browse.Level = ""
+		if q.Sort == "" {
+			browse.Sort = ""
+		}
 	}
 	page, err := c.items.Search(ctx, pluginitems.SearchQuery{
 		LibraryID: browse.LibraryID, CollectionID: browse.CollectionID, Policy: browse.Policy.ForSearch(), ScopePolicy: browse.ScopePolicy.ForSearch(),
@@ -2037,7 +2040,7 @@ func (c *KindCatalog) ChildrenQuery(ctx context.Context, parent core.RatingKey, 
 		if err != nil {
 			return experience.PluginBrowsePage{}, err
 		}
-		if cursor == "" && page.Total == 0 && !filtering {
+		if cursor == "" && !filtering && (exact && page.Total == 0 || !exact && len(page.Items) == 0) {
 			return c.readChildParts(ctx, rec, lib, parentItem, q, cursor, limit)
 		}
 		return c.projectChildPage(ctx, rec, lib, page), nil

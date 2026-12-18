@@ -391,6 +391,8 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		}
 	}
 	snapshotPending := generation == "" && (pinned || generated) && (!h.More || h.PublishedItems != nil)
+	// Shared rows publish only after the screen's availability batch has
+	// admitted their full membership, including cards beyond the preview.
 	batchSnapshot := snapshotPending && h.Key == 0 && !isWatchlist && !detailCollection && !local && !hc.pageItems
 	buildSnapshotItems := func() []frontend.Title {
 		previewItems := h.Items

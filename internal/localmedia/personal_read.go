@@ -37,7 +37,8 @@ func (s *Service) BrowsePersonal(ctx context.Context, libraryID core.LibraryID, 
 		return page, nil
 	}
 	limit, offset := normalizePersonalPageBounds(q.Limit, q.Offset)
-	if q.Visibility[0] != "" || q.Visibility[1] != "" {
+	if q.Visibility[0] != "" && (q.Folders && q.Visibility[0] != "1=1" || q.Videos && q.Visibility[1] != "1=1" ||
+		q.Query != "" || len(q.TitleFilters) > 0 || q.Resumable || q.Watched != nil && q.Favorite != nil) {
 		return s.browseFilteredPersonal(ctx, libraryID, q, limit, offset)
 	}
 	if q.Secondary > 0 {

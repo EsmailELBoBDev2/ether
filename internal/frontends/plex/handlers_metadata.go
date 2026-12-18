@@ -1310,6 +1310,18 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	}
 	s.rememberTitle(parent) // seasons render the show's studio/year/logo
 	if s.isExpKindKey(k) {
+		if _, _, spokenAuthor := k.PluginArtist(); pr.HasPage && k.IsPluginKey() && !spokenAuthor {
+			offset, size := pr.pageOf(0)
+			query := s.kindChildrenQuery(ctx, parent)
+			query.Offset, query.Limit = offset, max(size, 1)
+			page, err := s.exp().Children(frontend.WithExactListingTotal(ctx), pr.User, plexDevice(pr), k, query)
+			if err != nil {
+				s.writeErr(w, r, err)
+				return
+			}
+			s.writeKindChildPage(w, r, pr, parent, page.Items[:min(len(page.Items), size)], &page.Total)
+			return
+		}
 		kids, err := s.kindChildrenForParent(ctx, pr, parent)
 		if err != nil && !errors.Is(err, frontend.ErrNotFound) {
 			s.writeErr(w, r, err)
@@ -1648,6 +1660,41 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 	}
 	mc.ViewMode = viewModeList
 	mc.Mixed = model.Ptr(true)
+	if pr.HasPage && k.IsPluginKey() && (parent.Type == frontend.TypeShow || parent.Type == frontend.TypeSeason) {
+		q := r.URL.Query()
+		indexed := true
+		for key := range q {
+			if key != "type" && key != "unwatched" && !childQueryParamIgnored(key) {
+				indexed = false
+				break
+			}
+		}
+		if indexed {
+			offset, size := pr.pageOf(0)
+			query := frontend.ItemQuery{Recursive: parent.Type == frontend.TypeShow, Offset: offset, Limit: max(size, 1),
+				Filter: frontend.Filter{SaferPlexRating: s.plexMetaOn()}}
+			if q.Has("unwatched") {
+				switch q.Get("unwatched") {
+				case "1":
+					query.Watched = model.Ptr(false)
+				case "0":
+				default:
+					writeHTTPError(w, http.StatusBadRequest)
+					return
+				}
+			}
+			page, err := s.exp().Children(frontend.WithExactListingTotal(ctx), pr.User, plexDevice(pr), k, query)
+			if err != nil {
+				s.writeErr(w, r, err)
+				return
+			}
+			mc.Metadata = s.renderTitles(ctx, pr, page.Items[:min(len(page.Items), size)], renderOpts{media: true, inSection: true, storedOnly: true})
+			mc.Size = len(mc.Metadata)
+			mc.SetPage(min(offset, page.Total), page.Total)
+			s.write(w, r, mc)
+			return
+		}
+	}
 	if page, handled, err := s.publishedLeafPage(ctx, r, pr, parent, watchlistParent); handled {
 		if err != nil {
 			s.writeErr(w, r, err)

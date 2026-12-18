@@ -1026,6 +1026,23 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 	}
 
 	if kind == "field" {
+		if q.Offset > 0 {
+			skip := s.skipIndexedField
+			if q.CollectionID > 0 {
+				skip = s.skipCollectionField
+			}
+			next, skipped, _, err := skip(ctx, q, plan, fieldSort, parsedCursor, desc, q.Offset)
+			if err != nil {
+				return BrowsePage{}, err
+			}
+			if next == "" {
+				return BrowsePage{Total: skipped, TotalExact: true}, nil
+			}
+			parsedCursor, err = decodeBrowseCursor(next)
+			if err != nil {
+				return BrowsePage{}, err
+			}
+		}
 		return s.browseIndexedField(ctx, q, plan, tally, fieldSort, parsedCursor, hasFacets, parentRef, level, desc, limit)
 	}
 
@@ -1819,7 +1836,7 @@ func (s *Service) resolveBrowseTotal(
 	}
 
 	isPG := store.DialectOf(s.db) == store.Postgres
-	if core.BoundedItemTotals(ctx) {
+	if core.BoundedItemTotals(ctx) && !core.ExactListingTotal(ctx) {
 		query, args := plan.countQuery(isPG, true)
 		var total int
 		err := store.ScanRead(ctx, s.catalogueReader(ctx), query, args, &total)
@@ -1834,6 +1851,9 @@ func (s *Service) resolveBrowseTotal(
 	// Filtered collection counts depend on the collection membership epoch
 	// in addition to the source catalogue revision.
 	cacheable := (q.CollectionID == 0 || q.TitleFilter == nil && !core.ExactListingTotal(ctx)) && q.MemberRefs == nil && q.Watched == nil && !strings.Contains(plan.baseWhere, "state_watch")
+	if core.ExactListingTotal(ctx) && q.ProjectedVisibility != "" {
+		cacheable = false
+	}
 	var (
 		ckey   string
 		gen    uint64

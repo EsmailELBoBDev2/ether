@@ -86,7 +86,7 @@ func (v *surfaceViewerAdmin) GetViewer(ctx context.Context, id int64) (*frontend
 	if u.Origin == "dlna_guest" {
 		return nil, core.ErrNotFound
 	}
-	hasPassword, err := v.local.HasPassword(ctx, id)
+	hasPassword, err := v.local.ManagedViewerHasPassword(ctx, id)
 	if err != nil {
 		return nil, err
 	}

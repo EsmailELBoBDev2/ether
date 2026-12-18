@@ -463,7 +463,7 @@ func TestReadCatalogAdvancesPastOverlappingPages(t *testing.T) {
 		return []byte(body), nil
 	})}
 	result, err := addon.ReadCatalog(t.Context(), Catalog{Type: TypeMovie, ID: "overlap", Extra: []Extra{{Name: "skip"}}}, nil, 10, false)
-	if err != nil || result.Stop != CatalogEnd || len(result.Rows) != 3 || result.NextOffset != 5 {
+	if err != nil || result.Stop != CatalogEnd || len(result.Rows) != 3 || result.NextOffset != 4 || len(routes) != 0 {
 		t.Fatalf("read = %+v, err = %v", result, err)
 	}
 }

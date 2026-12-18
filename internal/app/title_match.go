@@ -284,7 +284,7 @@ func (a *App) moveTitleBindings(ctx context.Context, old, next *core.Title, rang
 // rekeyTitleBindings is shared by explicit rematches and catalogue alias
 // reconciliation. The caller owns the transaction and post-commit callback.
 func (a *App) rekeyTitleBindings(ctx context.Context, tx *sql.Tx, old, next *core.Title, ranges []core.TitleKeyRange, explicit bool) (func(), error) {
-	changedCollections, err := collections.RekeyTitle(ctx, tx, old.Key, next.Key, ranges)
+	changedCollections, err := collections.RekeyTitle(ctx, tx, store.DialectOf(a.db), old.Key, next.Key, ranges)
 	if err != nil {
 		return nil, err
 	}

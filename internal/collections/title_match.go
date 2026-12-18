@@ -20,10 +20,18 @@ CREATE INDEX IF NOT EXISTS collections_members_title_match ON collections_member
 
 // RekeyTitle moves explicit title sources and materialized members. The returned
 // collection IDs can be invalidated after the caller commits.
-func RekeyTitle(ctx context.Context, tx *sql.Tx, from, to core.RatingKey, ranges []core.TitleKeyRange) ([]int64, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id,spec_json FROM collections_specs WHERE id IN
+func RekeyTitle(ctx context.Context, tx *sql.Tx, dialect store.Dialect, from, to core.RatingKey, ranges []core.TitleKeyRange) ([]int64, error) {
+	if err := lockCollectionSpecWrites(ctx, tx, dialect); err != nil {
+		return nil, err
+	}
+	query := `SELECT id,spec_json FROM collections_specs WHERE id IN
 		(SELECT spec_id FROM collections_members WHERE key=?
-		UNION SELECT spec_id FROM collections_title_refs WHERE title_key=?)`, int64(from), from.String())
+		UNION SELECT spec_id FROM collections_title_refs WHERE title_key=?) ORDER BY id`
+	// Lock the whole set before the first UPDATE takes the release projection lock.
+	if dialect == store.Postgres {
+		query += " FOR UPDATE"
+	}
+	rows, err := tx.QueryContext(ctx, query, int64(from), from.String())
 	if err != nil {
 		return nil, err
 	}

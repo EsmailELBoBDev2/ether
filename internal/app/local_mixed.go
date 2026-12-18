@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -247,4 +248,35 @@ func (a *App) cachedViewerTitles(ctx context.Context, viewer *core.User, keys []
 		local[key] = title
 	}
 	return local, nil
+}
+
+// plexCatalogue keeps the base catalogue's optional interfaces when the
+// availability wrapper is absent.
+type plexCatalogue struct {
+	*catalog.Catalog
+	app *App
+}
+
+func (c *plexCatalogue) Get(ctx context.Context, key core.RatingKey) (*core.Title, error) {
+	return c.app.plexCatalogueTitle(ctx, key)
+}
+
+// plexCatalogueTitle is the direct title lookup behind Plex's catalogue port.
+// Check file membership under the authenticated viewer before trying the
+// general catalogue, which may refresh provider metadata.
+func (a *App) plexCatalogueTitle(ctx context.Context, key core.RatingKey) (*core.Title, error) {
+	if key.Kind() == core.KindMovie {
+		viewer, err := a.cachedTitleViewer(ctx)
+		if err != nil {
+			return nil, err
+		}
+		titles, err := a.viewerLocalMovies(core.WithLiveApp(ctx, "plex"), viewer, []core.RatingKey{key})
+		if err != nil {
+			return nil, err
+		}
+		if title, ok := titles[key]; ok {
+			return &title, nil
+		}
+	}
+	return a.catalog.Get(ctx, key)
 }

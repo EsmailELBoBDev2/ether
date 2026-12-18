@@ -12,14 +12,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 
-func (s *Server) metadataTitle(ctx context.Context, pr *Request, k frontend.RatingKey) (*frontend.Title, error) {
-	if title, err := s.localMetadataTitle(ctx, pr, k); title != nil || err != nil {
-		return title, err
-	}
-	return s.metadataTitleAfterLocalRead(ctx, pr, k)
-}
-
-func (s *Server) metadataTitleAfterLocalRead(ctx context.Context, pr *Request, key frontend.RatingKey) (*frontend.Title, error) {
+func (s *Server) metadataTitle(ctx context.Context, pr *Request, key frontend.RatingKey) (*frontend.Title, error) {
 	if t, ok := shelfMember(ctx, key); ok {
 		return &t, nil
 	}
@@ -29,10 +22,12 @@ func (s *Server) metadataTitleAfterLocalRead(ctx context.Context, pr *Request, k
 	if s.isExpKindKey(key) {
 		return s.kindItem(ctx, pr, key)
 	}
-	if s.episodeOrder() != nil {
+	// Only virtual seasons need an alternate lookup. Movies must use the same
+	// catalogue port as downloads, subtitles and playback.
+	if key.Kind() != frontend.KindMovie && s.episodeOrder() != nil {
 		return s.episodeOrder().Get(ctx, pr.User, key)
 	}
-	return s.catalog().Get(ctx, key)
+	return s.catalogueOrLocalTitle(ctx, pr, key)
 }
 
 func (s *Server) localMetadataTitle(ctx context.Context, pr *Request, key frontend.RatingKey) (*frontend.Title, error) {
@@ -50,13 +45,10 @@ func (s *Server) localMetadataTitle(ctx context.Context, pr *Request, key fronte
 	return nil, err
 }
 
-// catalogueOrLocalTitle keeps the regular catalogue fallback for callers
-// that do not use Plex's projected metadata or episode ordering.
+// catalogueOrLocalTitle binds the request viewer for callers using a context
+// before authentication has attached it to the catalogue port.
 func (s *Server) catalogueOrLocalTitle(ctx context.Context, pr *Request, key frontend.RatingKey) (*frontend.Title, error) {
-	if title, err := s.localMetadataTitle(ctx, pr, key); title != nil || err != nil {
-		return title, err
-	}
-	return s.catalog().Get(ctx, key)
+	return s.catalog().Get(frontend.WithCatalogViewer(ctx, pr.User), key)
 }
 
 func (s *Server) ownedChildren(ctx context.Context, pr *Request, k frontend.RatingKey, recursive bool) ([]frontend.Title, bool, error) {

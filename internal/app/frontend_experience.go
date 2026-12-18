@@ -818,8 +818,13 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		deps.GatedEpisodes = availableCatalog.GatedEpisodes
 		deps.FilterAvailable = filter
 		deps.JudgedOnFacts = a.availability.JudgedOnFacts
-	} else if stepAside != nil {
-		deps.FilterAvailable = filter
+	} else {
+		if protocol == "plex" {
+			cat = &plexCatalogue{Catalog: a.catalog, app: a}
+		}
+		if stepAside != nil {
+			deps.FilterAvailable = filter
+		}
 	}
 	deps.Catalog = cat
 	var discoveryPersonal *personalize.Discovery

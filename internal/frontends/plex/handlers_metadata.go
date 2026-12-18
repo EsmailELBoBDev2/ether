@@ -345,7 +345,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 				}
 				ctx = withShelfMembers(ctx, []frontend.Title{local})
 			} else {
-				t, err = s.metadataTitleAfterLocalRead(ctx, pr, k)
+				t, err = s.metadataTitle(ctx, pr, k)
 			}
 			// A plugin item is authorized by the Experience lookup itself; the
 			// built-in visibility policy maps a projected type onto a built-in
@@ -702,7 +702,7 @@ func (s *Server) handleMetadataBatch(ctx context.Context, w http.ResponseWriter,
 			} else if title, ok := stored[k]; ok && k.Kind() != frontend.KindSeason {
 				t = &title
 			} else {
-				t, err = s.metadataTitleAfterLocalRead(ctx, pr, k)
+				t, err = s.metadataTitle(ctx, pr, k)
 			}
 			if ctx.Err() != nil {
 				return nil, false

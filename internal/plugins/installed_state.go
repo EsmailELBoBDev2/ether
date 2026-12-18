@@ -281,6 +281,9 @@ func (m *Manager) SubscribeInvalidations() func() {
 			m.closeHostedPlaybackTCPScopes()
 		}
 	})
+	unsubscribeSettingsStore := m.deps.Bus.Subscribe(pluginSettingsStoreInvalidation, func([]byte) {
+		m.store.invalidateSettings()
+	})
 	unsubscribeResync := m.deps.Bus.Subscribe(clusterbus.TopicResync, func([]byte) { refresh(nil) })
 	unsubscribePlugins := m.deps.Bus.Subscribe(pluginRecordsInvalidation, func(payload []byte) {
 		origin, owners, targeted := strings.Cut(string(payload), "\n")
@@ -300,6 +303,7 @@ func (m *Manager) SubscribeInvalidations() func() {
 		unsubscribeHostAccess()
 		unsubscribePlugins()
 		unsubscribeSettings()
+		unsubscribeSettingsStore()
 		unsubscribeResync()
 		retryWG.Wait()
 	}
@@ -387,7 +391,7 @@ func (m *Manager) runtimeAtRecord(ctx context.Context, r Record, key string) (Ru
 		return rt, epoch, nil
 	}
 	if len(r.ManifestRaw) != 0 {
-		current, err := m.store.record(ctx, r.ID)
+		current, err := m.store.cachedRecord(ctx, r.ID)
 		if err != nil {
 			return nil, 0, err
 		}

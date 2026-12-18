@@ -19,6 +19,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/blobcache"
 	"github.com/braedonsaunders/ether/internal/catalog"
+	"github.com/braedonsaunders/ether/internal/cluster"
 	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/contentrating"
@@ -121,6 +122,10 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	})
 	var titleDetails *titleDetailCache
 	var mgr *plugins.Manager
+	var pluginBus clusterbus.Bus
+	if a.cluster != nil && a.cluster.Mode() != cluster.ModeSolo {
+		pluginBus = clusterbus.FromCluster(a.cluster)
+	}
 	mgr, err = plugins.New(plugins.Deps{
 		Background: &a.background,
 		OnRecordsChanged: func() {
@@ -196,7 +201,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 		Registry:     a.extendRT.registry, Tools: a.extendRT.tools, Notifications: a.notifications,
 		Logger:   a.log.With("component", "plugins"),
 		IsLeader: func() bool { return a.cluster == nil || a.cluster.IsLeader() },
-		Bus:      clusterbus.FromCluster(a.cluster),
+		Bus:      pluginBus,
 		Backends: plugins.Backends{
 			IdentifyListing:   a.identifyPluginListing,
 			CollectionsUpsert: a.pluginCollectionUpsert,

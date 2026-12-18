@@ -1401,11 +1401,11 @@ const savedSecret = "Saved"
 
 // SettingsSchema returns the resolved settings schema for a plugin.
 func (m *Manager) SettingsSchema(ctx context.Context, id string) (json.RawMessage, error) {
-	rec, err := m.store.record(ctx, id)
+	rec, err := m.store.cachedRecord(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	row, err := m.ownerSettings(ctx, rec)
+	row, err := m.requestOwnerSettings(ctx, rec)
 	if err != nil {
 		return nil, err
 	}
@@ -1426,11 +1426,11 @@ func firstString(m map[string]any, keys ...string) (string, bool) {
 
 // GetSettings returns settings with secrets replaced by "Saved".
 func (m *Manager) GetSettings(ctx context.Context, id string) (map[string]any, json.RawMessage, error) {
-	rec, err := m.store.record(ctx, id)
+	rec, err := m.store.cachedRecord(ctx, id)
 	if err != nil {
 		return nil, nil, err
 	}
-	row, err := m.ownerSettings(ctx, rec)
+	row, err := m.requestOwnerSettings(ctx, rec)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1449,11 +1449,11 @@ func (m *Manager) mergedSettings(ctx context.Context, id string) (map[string]any
 	if m.settingsQuarantined(id) {
 		return nil, ErrDisabled
 	}
-	rec, err := m.store.record(ctx, id)
+	rec, err := m.store.cachedRecord(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	row, err := m.store.settings(ctx, id)
+	row, err := m.store.requestSettings(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -1714,7 +1714,7 @@ func (m *Manager) stremioProbe(ctx context.Context, id string) error {
 }
 
 func (m *Manager) stremioOnly(ctx context.Context, id string) bool {
-	rec, err := m.store.record(ctx, id)
+	rec, err := m.store.cachedRecord(ctx, id)
 	return err == nil && rec.Manifest.IsStremioOnly()
 }
 
@@ -1761,7 +1761,7 @@ func (m *Manager) Options(ctx context.Context, id, field string, query ...map[st
 // A failing call feeds the failure policy through Call already; a plugin
 // reporting attention or error is recorded without counting as a crash.
 func (m *Manager) CheckHealth(ctx context.Context, id string) (Health, error) {
-	if rec, err := m.store.record(ctx, id); err == nil && m.requireRuntimeAllowed(rec.Manifest) != nil {
+	if rec, err := m.store.cachedRecord(ctx, id); err == nil && m.requireRuntimeAllowed(rec.Manifest) != nil {
 		return m.HealthOf(ctx, id)
 	}
 	if m.settingsQuarantined(id) {
@@ -1773,7 +1773,7 @@ func (m *Manager) CheckHealth(ctx context.Context, id string) (Health, error) {
 		}
 		return m.store.health(ctx, id)
 	}
-	if rec, err := m.store.record(ctx, id); err == nil && m.sidecarWaiting(rec) {
+	if rec, err := m.store.cachedRecord(ctx, id); err == nil && m.sidecarWaiting(rec) {
 		h, herr := m.store.health(ctx, id)
 		if herr != nil {
 			return Health{}, herr

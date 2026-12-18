@@ -345,13 +345,16 @@ func New(deps Deps) (*Manager, error) {
 		aiSearchCache:     map[string]map[string]aiSearchCacheEntry{},
 		aiSearchInflight:  map[string]*aiSearchFlight{},
 	}
-	// Bound staleness if a shared database write comes from an older node or
-	// its notification is lost. A healthy cluster invalidates immediately.
-	if deps.Bus != nil || store.DialectOf(deps.DB) == store.Postgres {
+	// PostgreSQL commits notify readers of registry and settings changes,
+	// including writes from older nodes. The bus also invalidates on reconnect.
+	// Other shared buses keep the expiry fallback for missed notifications.
+	if deps.Bus != nil && store.DialectOf(deps.DB) != store.Postgres {
 		m.store.settingsCacheTTL = 5 * time.Second
-		m.store.hostAccessCacheTTL = m.store.settingsCacheTTL
 	}
-	m.store.installed = clusterbus.NewSnapshot[[]rawPluginRow](nil, "", m.store.hostAccessCacheTTL)
+	if deps.Bus != nil || store.DialectOf(deps.DB) == store.Postgres {
+		m.store.hostAccessCacheTTL = 5 * time.Second
+	}
+	m.store.installed = clusterbus.NewSnapshot[installedRows](nil, "", m.store.settingsCacheTTL)
 	if deps.Bus != nil {
 		m.store.publishHostAccessChange = func(ctx context.Context) {
 			if err := publishHostAccessChange(ctx, deps.Bus, m.busOrigin); err != nil {
@@ -446,7 +449,10 @@ func (m *Manager) isLeader() bool {
 	return m.deps.IsLeader()
 }
 
-const pluginSettingsInvalidation = "invalidate:plugin-settings"
+const (
+	pluginSettingsInvalidation      = "invalidate:plugin-settings"
+	pluginSettingsStoreInvalidation = "invalidate:plugin-settings-store"
+)
 
 // List returns every installed plugin.
 func (m *Manager) List(ctx context.Context) ([]Record, error) {
@@ -504,7 +510,7 @@ func (m *Manager) IndexerActivityName(ctx context.Context, id string) (string, e
 
 // HealthOf returns one plugin's health record.
 func (m *Manager) HealthOf(ctx context.Context, id string) (Health, error) {
-	r, err := m.store.record(ctx, id)
+	r, err := m.store.cachedRecord(ctx, id)
 	if err != nil {
 		return Health{}, err
 	}
@@ -517,7 +523,7 @@ func (m *Manager) HealthOf(ctx context.Context, id string) (Health, error) {
 
 // GrantsOf returns one plugin's grants.
 func (m *Manager) GrantsOf(ctx context.Context, id string) (Grants, error) {
-	if _, err := m.store.record(ctx, id); err != nil {
+	if _, err := m.store.cachedRecord(ctx, id); err != nil {
 		return Grants{}, err
 	}
 	return m.store.grants(ctx, id)
@@ -592,31 +598,21 @@ func (m *Manager) EnglishTextByPlugin(ctx context.Context, ids []string) (map[st
 	if len(ids) == 0 {
 		return out, nil
 	}
-	raw, err := json.Marshal(ids)
+	docs, err := m.store.settingsSnapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
-	wanted := "SELECT value FROM json_each(?)"
-	if store.DialectOf(m.store.db) == store.Postgres {
-		wanted = "SELECT jsonb_array_elements_text(CAST(? AS jsonb))"
-	}
-	rows, err := m.store.db.QueryContext(ctx, "SELECT plugin,strings FROM plugins_settings WHERE plugin IN ("+wanted+")", string(raw))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id string
-		var raw []byte
-		if err := rows.Scan(&id, &raw); err != nil {
-			return nil, err
+	for _, id := range ids {
+		doc, ok := docs[id]
+		if !ok {
+			continue
 		}
 		var text map[string]map[string]string
-		if json.Unmarshal(raw, &text) == nil {
+		if json.Unmarshal([]byte(doc.strings), &text) == nil {
 			out[id] = text["en"]
 		}
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // --- runtime plumbing ---
@@ -758,7 +754,7 @@ func (m *Manager) CallStream(ctx context.Context, pluginID string, req Request) 
 	if req.Path == "/ether/subtitles/download" || strings.HasPrefix(req.Path, signInPrefix) {
 		return Response{Status: http.StatusForbidden}, nil, ErrPermissionDenied
 	}
-	r, err := m.store.record(ctx, pluginID)
+	r, err := m.store.cachedRecord(ctx, pluginID)
 	if err != nil {
 		return Response{}, nil, err
 	}
@@ -993,7 +989,7 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 	m.mu.Lock()
 	recordEpoch := m.runtimeEpoch[pluginID]
 	m.mu.Unlock()
-	r, err := m.store.record(ctx, pluginID)
+	r, err := m.store.cachedRecord(ctx, pluginID)
 	if err != nil {
 		return Response{}, err
 	}

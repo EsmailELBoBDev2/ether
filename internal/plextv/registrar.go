@@ -70,6 +70,7 @@ type Status struct {
 
 	ClusterStatus string               `json:"clusterStatus,omitempty"`
 	NodeWAN       *WANCheck            `json:"nodeWan,omitempty"`
+	HealthWAN     *WANCheck            `json:"healthWan,omitempty"`
 	RemoteAccess  bool                 `json:"remoteAccess"`
 	Reachability  *remote.Reachability `json:"reachability,omitempty"`
 	UPnP          remote.MappingStatus `json:"upnp"`
@@ -122,7 +123,7 @@ type RegistrarOptions struct {
 	UnknownTokenSyncMinSpacing time.Duration // minimum spacing between unknown-token friend re-reads (15s)
 	MappingInterval            time.Duration // UPnP/NAT-PMP renew check (5m)
 	CertInterval               time.Duration // certificate expiry check (1w, observed when not near expiry)
-	ReachabilityInterval       time.Duration // remote self-test (1h, observed)
+	ReachabilityInterval       time.Duration // remote self-test (4m)
 	OwnerInterval              time.Duration // owner account / Plex Pass re-check (6h)
 
 	// PeerURIs, when set (clustered servers), returns the other live
@@ -216,6 +217,10 @@ type Registrar struct {
 
 	// reachTargets is the URI set the last self-check probed.
 	reachTargets []string
+	// Health keeps the last decisive result per route when a probe times out.
+	healthChecks      map[string]WANCheck
+	healthIdentity    string
+	healthRoutesSince time.Time
 }
 
 // rejectedRetry spaces out friend syncs while plex.tv rejects the token.
@@ -263,7 +268,7 @@ func NewRegistrar(o RegistrarOptions) (*Registrar, error) {
 	def(&o.UnknownTokenSyncMinSpacing, 15*time.Second)
 	def(&o.MappingInterval, 5*time.Minute)
 	def(&o.CertInterval, 7*24*time.Hour)
-	def(&o.ReachabilityInterval, time.Hour)
+	def(&o.ReachabilityInterval, 4*time.Minute)
 	def(&o.OwnerInterval, 6*time.Hour)
 	if o.Version == "" {
 		o.Version = DefaultServerVersion
@@ -1622,9 +1627,11 @@ func (r *Registrar) CheckReachability(ctx context.Context) remote.Reachability {
 	defer r.reachMu.Unlock()
 	cfg := r.o.Config.Read()
 	uris := r.reachURIs(cfg)
+	started := r.o.Now()
 	res := r.o.Reach.Check(ctx, uris, cfg.Server.MachineIdentifier)
 	r.mu.Lock()
 	if ctx.Err() == nil {
+		r.recordHealthChecks(cfg.Server.MachineIdentifier, uris, started, res.Results)
 		r.st.Reachability = &res
 		r.reachTargets = uris
 	}

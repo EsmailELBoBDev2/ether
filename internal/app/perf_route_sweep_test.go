@@ -52,6 +52,12 @@ func TestRouteScalingSweep(t *testing.T) {
 	if shard.total > 1 && path == "" {
 		t.Fatal("ETHER_ROUTE_SWEEP_REPORT is required for a sharded sweep")
 	}
+	if (os.Getenv(routeSweepSQLiteFixturesEnv) == "") != (os.Getenv(routeSweepSQLiteFixtureDigestEnv) == "") {
+		t.Fatalf("%s and %s must be set together for a SQLite artifact replay", routeSweepSQLiteFixturesEnv, routeSweepSQLiteFixtureDigestEnv)
+	}
+	if os.Getenv(routeSweepSQLiteFixturesEnv) != "" && (os.Getenv(PerfGatePGEnv) != "" || os.Getenv(routeSweepPGFixtureDigestEnv) != "") {
+		t.Fatal("SQLite route sweep artifacts require the SQLite backend")
+	}
 	small, large := routeSweepScales(mode)
 	var partial *os.File
 	if path != "" {

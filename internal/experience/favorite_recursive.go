@@ -14,11 +14,11 @@ import (
 // its seasons and episodes to find the handful the viewer starred, which reads
 // every season of the library inside one request (#421). The set is the same: a
 // favorite show, season or episode in this library that the viewer may see and
-// that matches the query. showKey, when nonzero, restricts the listing to one
-// series (ParentId): favorite episodes of that show are answered the same way,
+// that matches the query. Parent, when provided, is the series already loaded
+// for a ParentId listing, which only returns that show's favorite episodes
 // without expanding the series. ok is false when this path does not apply and
 // the caller must list the library.
-func (s *Service) favoriteRecursivePage(ctx context.Context, v *core.User, library *Library, showKey core.RatingKey, q frontend.ItemQuery) (core.Page, bool, error) {
+func (s *Service) favoriteRecursivePage(ctx context.Context, v *core.User, library *Library, parent *core.Title, q frontend.ItemQuery) (core.Page, bool, error) {
 	if library == nil || library.Type != core.TypeShow || !q.Recursive || q.Favorite == nil || !*q.Favorite ||
 		q.AdjacentTo != 0 || q.StartAt != 0 || q.Filter.IncludeKeys != nil || s.d.FavoriteTitleKeys == nil || s.d.CachedGetMany == nil {
 		return core.Page{}, false, nil
@@ -26,6 +26,18 @@ func (s *Service) favoriteRecursivePage(ctx context.Context, v *core.User, libra
 	keys, all, err := s.d.FavoriteTitleKeys(ctx, v, maxIndexedExclusions)
 	if err != nil || !all {
 		return core.Page{}, false, err
+	}
+	var showKey core.RatingKey
+	readParents := s.d.ParentTitles
+	if parent != nil {
+		showKey = parent.Key
+		// The single-series candidates all belong to the show already loaded
+		// by Children. Reuse it for inherited policy and library admission.
+		readParents = func(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+			return map[core.RatingKey]core.Title{showKey: *parent}, nil
+		}
+	} else if readParents == nil {
+		readParents = s.d.CachedGetMany
 	}
 	want := func(typ core.MediaType) bool { return len(q.Types) == 0 || containsMediaType(q.Types, typ) }
 	var tree []core.RatingKey
@@ -105,13 +117,15 @@ func (s *Service) favoriteRecursivePage(ctx context.Context, v *core.User, libra
 		if library.Virtual {
 			vis := withoutSectionCheck(s.d.Visibility)
 			var parentKeys []core.RatingKey
+			seenParents := map[core.RatingKey]bool{}
 			for _, title := range candidates {
-				if title.ShowKey != 0 {
+				if title.ShowKey != 0 && !seenParents[title.ShowKey] {
+					seenParents[title.ShowKey] = true
 					parentKeys = append(parentKeys, title.ShowKey)
 				}
 			}
 			if len(parentKeys) > 0 {
-				parents, err := s.d.CachedGetMany(ctx, parentKeys)
+				parents, err := readParents(ctx, parentKeys)
 				if err != nil {
 					return core.Page{}, false, err
 				}
@@ -124,7 +138,7 @@ func (s *Service) favoriteRecursivePage(ctx context.Context, v *core.User, libra
 			}
 			candidates = vis.VisibleTitles(ctx, v, candidates)
 		} else {
-			candidates, err = s.allowTitles(s.preparePageVisibility(ctx, v, candidates), v, candidates)
+			candidates, err = s.allowTitlesWithParents(s.preparePageVisibility(ctx, v, candidates), v, candidates, readParents)
 			if err != nil {
 				return core.Page{}, false, err
 			}

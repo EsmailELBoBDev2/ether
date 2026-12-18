@@ -656,6 +656,8 @@ func (e *Engine) SetExtraHomeRows(fn func(context.Context, *core.User, core.HubC
 
 func hubKind(id string) string {
 	switch {
+	case pluginFacetHub(id):
+		return KindPluginFacet
 	case strings.Contains(id, "continue"), strings.Contains(id, "inprogress"):
 		return KindContinue
 	case strings.Contains(id, "recentlyadded"):
@@ -857,7 +859,7 @@ func unwatchedRowCounts(ctx context.Context, user *core.User, hc core.HubContext
 }
 
 // pluginDefaultPlan is a plugin library page the owner never saved: its
-// declared shelves (and Continue) in declared order.
+// downloaded shelves in the order their library produced them.
 func (e *Engine) pluginDefaultPlan(pl *pagePlan, rows []core.HomeRow) *pagePlan {
 	if pl == nil || pl.saved {
 		return pl
@@ -868,20 +870,38 @@ func (e *Engine) pluginDefaultPlan(pl *pagePlan, rows []core.HomeRow) *pagePlan 
 	}
 	page := core.RowPage{Key: pl.key, ListOrder: true, Rows: []core.Row{}}
 	for _, r := range rows {
-		src, param := sourceOf(r.HubID, r.Kind)
-		switch src {
-		case SourceShelf:
-			page.Rows = append(page.Rows, core.Row{ID: stableRowID(pl.key, src+param), Source: core.RowSource{Kind: SourceShelf, Params: map[string]string{"shelf": param}},
-				Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: len(page.Rows) + 1, Audience: core.Audience{Mode: core.AudienceEveryone}}})
-		case KindContinue:
-			page.Rows = append(page.Rows, core.Row{ID: stableRowID(pl.key, src), Source: core.RowSource{Kind: KindContinue},
-				Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: len(page.Rows) + 1, Audience: core.Audience{Mode: core.AudienceEveryone}}})
+		if !strings.HasPrefix(r.HubID, "plugin:") {
+			continue
 		}
+		source, param := sourceOf(r.HubID, r.Kind)
+		row := core.Row{
+			ID:     stableRowID(pl.key, r.HubID),
+			Source: core.RowSource{Kind: source},
+			Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: len(page.Rows) + 1,
+				Audience: core.Audience{Mode: core.AudienceEveryone}},
+		}
+		if source == SourceShelf {
+			row.ID = stableRowID(pl.key, source+param)
+			row.Source.Params = map[string]string{"shelf": param}
+		} else if source == KindContinue {
+			row.ID = stableRowID(pl.key, source)
+		} else {
+			// Automatic facet buckets each have their own producer ID.
+			// Bind those IDs directly so the fallback catalogue template
+			// cannot discard them as unknown row sources.
+			row.Source.Kind, row.PickedHub = r.Kind, r.HubID
+			if pluginFacetHub(r.HubID) {
+				row.Source.Kind = KindPluginFacet
+			}
+		}
+		page.Rows = append(page.Rows, row)
 	}
 	if len(page.Rows) == 0 {
 		return pl
 	}
-	return compilePage(page, false, pl.viewer, pl.libraries)
+	compiled := compilePage(page, false, pl.viewer, pl.libraries)
+	compiled.byHub = pl.byHub
+	return compiled
 }
 
 // stableRowID derives a row id for a default page's row, so previews and

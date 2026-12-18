@@ -985,6 +985,9 @@ func (c *librariesConsole) handler() http.Handler {
 		if lib.ArrBacked() {
 			c.app.catalog.QueueLibraryMembershipRefresh(lib.Sources[0])
 		}
+		if lib.IsPluginBacked() {
+			c.app.publishPluginShelfAdmissionOnSync(context.WithoutCancel(r.Context()), lib.ID)
+		}
 		libJSON(w, http.StatusCreated, c.decorate(r.Context(), lib))
 	})
 	mux.HandleFunc("POST /{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -1221,6 +1224,10 @@ func (c *librariesConsole) handler() http.Handler {
 		if err != nil {
 			libError(w, libErrStatus(err), "Library not found")
 			return
+		}
+		if fresh.IsPluginBacked() && (body.CollectionID != nil || body.Rules != nil || body.VisibilityDefault != nil ||
+			body.Sources != nil || body.Present != nil || body.PresentApps != nil || body.Hidden != nil) {
+			c.app.publishPluginShelfAdmissionOnSync(context.WithoutCancel(ctx), fresh.ID)
 		}
 		libJSON(w, http.StatusOK, c.decorate(ctx, fresh))
 	})
@@ -2566,6 +2573,7 @@ func (c *librariesConsole) setupHandler() http.Handler {
 				libError(w, http.StatusBadRequest, "Could not initialize plugin library kind")
 				return
 			}
+			c.app.publishPluginShelfAdmissionOnSync(context.WithoutCancel(ctx), lib.ID)
 		}
 		if c.app.pluginsRT.kindCatalog != nil {
 			c.app.pluginsRT.kindCatalog.RefreshPlugin(ctx, rec)

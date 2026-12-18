@@ -372,7 +372,8 @@ func (pl *pagePlan) matchBase(row core.HomeRow) *rule {
 		}
 		return nil
 	}
-	if r := pl.picked[core.RowPlacementHub(row.HubID)]; r != nil && r.Source == row.Kind {
+	if r := pl.picked[core.RowPlacementHub(row.HubID)]; r != nil &&
+		(r.Source == row.Kind || r.Source == KindPluginFacet && pluginFacetHub(row.HubID)) {
 		return r
 	}
 	src, param := sourceOf(row.HubID, row.Kind)

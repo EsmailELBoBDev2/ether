@@ -1019,6 +1019,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 					}
 					if src, ok := plan.served[mh.HubIdentifier]; ok {
 						secServed[id] = src
+						layoutTitles[id] = src.Items
 					}
 					layoutIDs[id] = mh.HubIdentifier
 					mh.HubIdentifier = id

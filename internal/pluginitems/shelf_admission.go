@@ -326,18 +326,30 @@ func maintainShelfAdmissions(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
+type shelfAdmissionMemoKey struct{}
+
 func (s *Service) shelfAdmissionForBrowse(ctx context.Context, q BrowseQuery, rank TitleRankPolicy) (string, error) {
 	if q.CollectionID > 0 || q.Level == "" || len(q.Levels) != 0 || !shelfAdmissionReusable(rank) {
 		return "", nil
 	}
 	p := shelfAdmissionPredicate(store.DialectOf(s.db), rank)
-	var available bool
-	err := s.catalogueReader(ctx).QueryRowContext(ctx, `SELECT EXISTS(
-		SELECT 1 FROM plugin_shelf_admission_policy WHERE library_id=? AND policy_hash=?
-	) AND NOT EXISTS(SELECT 1 FROM plugin_shelf_admission_dirty WHERE library_id=?)`,
-		q.LibraryID, p.hash, q.LibraryID).Scan(&available)
-	if err != nil || !available {
-		return "", err
+	memo, _ := ctx.Value(shelfAdmissionMemoKey{}).(map[string]bool)
+	key := fmt.Sprintf("%d/%s", q.LibraryID, p.hash)
+	available, checked := memo[key]
+	if !checked {
+		err := s.catalogueReader(ctx).QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM plugin_shelf_admission_policy WHERE library_id=? AND policy_hash=?
+		) AND NOT EXISTS(SELECT 1 FROM plugin_shelf_admission_dirty WHERE library_id=?)`,
+			q.LibraryID, p.hash, q.LibraryID).Scan(&available)
+		if err != nil {
+			return "", err
+		}
+		if memo != nil {
+			memo[key] = available
+		}
+	}
+	if !available {
+		return "", nil
 	}
 	return p.hash, nil
 }

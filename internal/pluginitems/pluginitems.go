@@ -31,6 +31,7 @@ var pluginItemsRestoreGen atomic.Uint64
 func init() {
 	store.Register("pluginitems", 26, `ALTER TABLE plugin_sync_state ADD COLUMN failure_json TEXT NOT NULL DEFAULT '';`)
 	store.Register("pluginitems", 27, `SELECT 1;`)
+	store.Register("pluginitems", 75, `ALTER TABLE plugin_resolutions ADD COLUMN winner_generation TEXT NOT NULL DEFAULT '';`)
 	store.Register("pluginitems", 31, `
 CREATE TABLE IF NOT EXISTS plugin_catalogue_revision (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -168,6 +169,15 @@ DROP INDEX IF EXISTS plugin_item_fields_lookup_int;
 CREATE INDEX plugin_item_fields_lookup_int ON plugin_item_fields(field, v_int, item_ref) WHERE v_text = '' OR v_int <> 0;
 `)
 
+	const consoleFacetCountIndex = `
+CREATE INDEX IF NOT EXISTS plugin_item_field_tally_console_count
+	ON plugin_item_field_tally(library_id, level, field, cnt DESC, v_text) WHERE cnt > 0;
+`
+	// Repair installations where migration 7 already ran. PostgreSQL bounds
+	// index keys for long plugin facet values using the existing count index.
+	store.Register("pluginitems", 76, consoleFacetCountIndex)
+	store.RegisterDialect("pluginitems", 76, store.Postgres, "SELECT 1;")
+
 	fieldTallyMigration := func(from string) string {
 		return `
 CREATE TABLE plugin_item_field_tally (
@@ -192,7 +202,7 @@ CREATE INDEX plugin_item_field_tally_count
 	ON plugin_item_field_tally(library_id, level, field, cnt DESC, v_text);
 `
 	}
-	store.Register("pluginitems", 7, fieldTallyMigration("plugin_item_fields f JOIN plugin_items i ON i.item_ref=f.item_ref"))
+	store.Register("pluginitems", 7, fieldTallyMigration("plugin_item_fields f JOIN plugin_items i ON i.item_ref=f.item_ref")+consoleFacetCountIndex)
 	store.RegisterDialect("pluginitems", 7, store.Postgres, pgItemBackfillStats+store.TranslateDDL(fieldTallyMigration(pgBackfillItemFieldSource)))
 
 	store.Register("pluginitems", 5, `

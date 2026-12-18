@@ -375,3 +375,33 @@ func TestStateNames(t *testing.T) {
 		}
 	}
 }
+
+// Version 2 adds a job's coverage: known Keep refusal kinds, sorted, each
+// once. Rows from before it read as covering everything.
+func TestJobCoverage(t *testing.T) {
+	s, db, _ := newTestStore(t)
+	ctx := t.Context()
+	var n int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE component='keep' AND version=2`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("keep migration 2 recorded %d times: %v", n, err)
+	}
+	k := must(s.Add(ctx, Keep{TitleKey: core.MovieKey(1)}, owner))
+	j := must(s.AddJob(ctx, Job{KeepID: k.ID, Kind: JobAdd}))
+	if j.Coverage != "" {
+		t.Fatalf("new job coverage %q", j.Coverage)
+	}
+	j.Coverage = core.KeepCoverageSignedOut + "," + core.KeepCoverageTunnel
+	j = must(s.UpdateJob(ctx, j))
+	if got := must(s.Job(ctx, j.ID)); got.Coverage != "signed-out,tunnel" {
+		t.Fatalf("stored coverage %q", got.Coverage)
+	}
+	for _, bad := range []string{"tunnel,signed-out", "tunnel,tunnel", "tracker.example", "signed-out,", " tunnel"} {
+		j.Coverage = bad
+		if _, err := s.UpdateJob(ctx, j); err == nil {
+			t.Errorf("accepted coverage %q", bad)
+		}
+		if _, err := s.AddJob(ctx, Job{KeepID: k.ID, TitleKey: k.TitleKey, Kind: JobAdd, Coverage: bad}); err == nil {
+			t.Errorf("added job with coverage %q", bad)
+		}
+	}
+}

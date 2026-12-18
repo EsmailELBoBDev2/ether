@@ -455,93 +455,138 @@ func (s *Service) loadStoredViews(ctx context.Context, v *core.User) ([]frontend
 	}
 	out := make([]frontend.View, 0, len(libs))
 	for _, lib := range libs {
-		if v != nil && !v.AllowsLibrary(lib.ID) {
-			continue
+		view, err := s.storedLibraryView(ctx, v, lib)
+		if err != nil {
+			return nil, err
 		}
-		mt, native, ok := s.publishedLibrary(ctx, lib)
-		if !ok {
-			continue
+		if view.ID != "" {
+			out = append(out, view)
 		}
-		if v != nil && v.MaxContentRating != "" {
-			present, err := s.libraryHasRatedItems(ctx, v, lib, mt)
-			if err != nil {
-				return nil, err
-			}
-			if !present {
-				continue
-			}
-		}
-		revision := ""
-		if !lib.UpdatedAt.IsZero() {
-			revision = lib.UpdatedAt.UTC().Format("2006-01-02T15:04:05.999999999Z07:00")
-		}
-		view := frontend.View{
-			Revision:           revision,
-			ID:                 strconv.FormatInt(int64(lib.ID), 10),
-			LibraryID:          lib.ID,
-			GeneratedCatalogue: libraries.IsGeneratedCatalogue(lib),
-			Name:               lib.Name,
-			Type:               mt,
-			Virtual:            true,
-			KindKey:            lib.KindKey,
-			PluginID:           lib.PluginID,
-			Native:             native,
-			Subset:             libraryIsRuleSubset(lib),
-			TabsCustomized:     lib.TabsCustomized,
-		}
-		if lib.IsPluginBacked() {
-			if pres, hasPres := s.d.PluginLibraries.(PluginPresentationLibraries); hasPres {
-				if p, ok := pres.Presentation(ctx, lib); ok {
-					view.Media = p.Media
-					view.Card = lib.EffectiveCardShape(p.Card)
-					view.DateDisplay = p.DateDisplay
-					view.Experience = core.EffectiveLibraryExperience(p.Experience, p.Media)
-					view.Tabs = p.Tabs
-					view.Sorts = p.Sorts
-					view.SortLabels = p.SortLabels
-					view.Facets = p.Facets
-					if len(p.HiddenFacets) > 0 {
-						view.Facets = slices.DeleteFunc(slices.Clone(p.Facets), func(f frontend.ViewFacet) bool {
-							return p.HiddenFacets[f.ID]
-						})
-					}
-					view.ListLevels = p.ListLevels
-					view.KindLevels = p.KindLevels
-				}
-			}
-			if view.Card == "" && lib.CardShape != "" {
-				view.Card = lib.EffectiveCardShape("")
-			}
-			if lib.TabsCustomized && len(view.Tabs) == 0 && len(lib.Tabs) > 0 {
-				view.Tabs = libraryTabsToViewTabs(lib.Tabs, view.Sorts, false)
-			}
-		} else {
-			view.Card = lib.EffectiveCardShape("")
-			srcTabs := lib.Tabs
-			if !lib.TabsCustomized {
-				if lib.FolderOnly() {
-					srcTabs = core.DefaultLocalFoldersTabs()
-				} else {
-					srcTabs = core.DefaultCatalogueTabs()
-				}
-			}
-			view.Tabs = libraryTabsToViewTabs(srcTabs, defaultCatalogueSortIDs, true)
-			if lib.HasFolderSources() {
-				view.ListLevels = []string{"folder"}
-				view.KindLevels = []core.KindLevelView{
-					{Key: "folder", Label: "Folders", Media: core.MediaClassVideo, Role: string(core.MediaRoleCollection)},
-					{Key: "video", Label: "Videos", Parent: "folder", Media: core.MediaClassVideo, Role: string(core.MediaRoleItem)},
-				}
-			}
-		}
-		for _, tab := range lib.Tabs {
-			if tab.Hidden && tab.Kind == core.TabLibrary {
-				view.HiddenBrowseTabs = append(view.HiddenBrowseTabs, libraryTabToView(tab))
-			}
-		}
-		out = append(out, view)
 	}
 	return out, nil
+}
+
+// View loads just the requested library, using the same publication, rating
+// and presentation rules as the full library list.
+func (s *Service) View(ctx context.Context, viewer *core.Viewer, id string) (frontend.View, error) {
+	if s.d.PluginLibraries == nil {
+		views, err := s.Views(ctx, viewer)
+		if err != nil {
+			return frontend.View{}, err
+		}
+		for _, view := range views {
+			if view.ID == id {
+				return view, nil
+			}
+		}
+		return frontend.View{}, core.ErrNotFound
+	}
+	ctx = core.WithCatalogViewer(ctx, viewer)
+	v, err := s.viewer(ctx, viewer)
+	if err != nil {
+		return frontend.View{}, err
+	}
+	key, err := strconv.ParseInt(id, 10, 64)
+	if err != nil || key <= 0 || strconv.FormatInt(key, 10) != id || !v.AllowsLibrary(core.LibraryID(key)) {
+		return frontend.View{}, core.ErrNotFound
+	}
+	lib, err := s.d.PluginLibraries.Library(ctx, core.LibraryID(key))
+	if err != nil {
+		return frontend.View{}, err
+	}
+	view, err := s.storedLibraryView(ctx, v, lib)
+	if err == nil && view.ID == "" {
+		err = core.ErrNotFound
+	}
+	return view, err
+}
+
+func (s *Service) storedLibraryView(ctx context.Context, v *core.User, lib core.Library) (frontend.View, error) {
+	if v != nil && !v.AllowsLibrary(lib.ID) {
+		return frontend.View{}, nil
+	}
+	mt, native, ok := s.publishedLibrary(ctx, lib)
+	if !ok {
+		return frontend.View{}, nil
+	}
+	if v != nil && v.MaxContentRating != "" {
+		present, err := s.libraryHasRatedItems(ctx, v, lib, mt)
+		if err != nil {
+			return frontend.View{}, err
+		}
+		if !present {
+			return frontend.View{}, nil
+		}
+	}
+	revision := ""
+	if !lib.UpdatedAt.IsZero() {
+		revision = lib.UpdatedAt.UTC().Format("2006-01-02T15:04:05.999999999Z07:00")
+	}
+	view := frontend.View{
+		Revision:           revision,
+		ID:                 strconv.FormatInt(int64(lib.ID), 10),
+		LibraryID:          lib.ID,
+		GeneratedCatalogue: libraries.IsGeneratedCatalogue(lib),
+		Name:               lib.Name,
+		Type:               mt,
+		Virtual:            true,
+		KindKey:            lib.KindKey,
+		PluginID:           lib.PluginID,
+		Native:             native,
+		Subset:             libraryIsRuleSubset(lib),
+		TabsCustomized:     lib.TabsCustomized,
+	}
+	if lib.IsPluginBacked() {
+		if pres, hasPres := s.d.PluginLibraries.(PluginPresentationLibraries); hasPres {
+			if p, ok := pres.Presentation(ctx, lib); ok {
+				view.Media = p.Media
+				view.Card = lib.EffectiveCardShape(p.Card)
+				view.DateDisplay = p.DateDisplay
+				view.Experience = core.EffectiveLibraryExperience(p.Experience, p.Media)
+				view.Tabs = p.Tabs
+				view.Sorts = p.Sorts
+				view.SortLabels = p.SortLabels
+				view.Facets = p.Facets
+				if len(p.HiddenFacets) > 0 {
+					view.Facets = slices.DeleteFunc(slices.Clone(p.Facets), func(f frontend.ViewFacet) bool {
+						return p.HiddenFacets[f.ID]
+					})
+				}
+				view.ListLevels = p.ListLevels
+				view.KindLevels = p.KindLevels
+			}
+		}
+		if view.Card == "" && lib.CardShape != "" {
+			view.Card = lib.EffectiveCardShape("")
+		}
+		if lib.TabsCustomized && len(view.Tabs) == 0 && len(lib.Tabs) > 0 {
+			view.Tabs = libraryTabsToViewTabs(lib.Tabs, view.Sorts, false)
+		}
+	} else {
+		view.Card = lib.EffectiveCardShape("")
+		srcTabs := lib.Tabs
+		if !lib.TabsCustomized {
+			if lib.FolderOnly() {
+				srcTabs = core.DefaultLocalFoldersTabs()
+			} else {
+				srcTabs = core.DefaultCatalogueTabs()
+			}
+		}
+		view.Tabs = libraryTabsToViewTabs(srcTabs, defaultCatalogueSortIDs, true)
+		if lib.HasFolderSources() {
+			view.ListLevels = []string{"folder"}
+			view.KindLevels = []core.KindLevelView{
+				{Key: "folder", Label: "Folders", Media: core.MediaClassVideo, Role: string(core.MediaRoleCollection)},
+				{Key: "video", Label: "Videos", Parent: "folder", Media: core.MediaClassVideo, Role: string(core.MediaRoleItem)},
+			}
+		}
+	}
+	for _, tab := range lib.Tabs {
+		if tab.Hidden && tab.Kind == core.TabLibrary {
+			view.HiddenBrowseTabs = append(view.HiddenBrowseTabs, libraryTabToView(tab))
+		}
+	}
+	return view, nil
 }
 
 func (s *Service) libraryHasRatedItems(ctx context.Context, v *core.User, lib core.Library, mt core.MediaType) (bool, error) {
@@ -1674,7 +1719,7 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 					curOffset = at
 				}
 			}
-			if q.SeekOnly && curOffset != offset {
+			if q.SeekOnly && !q.MediaBrowserTypes && curOffset != offset {
 				return core.Page{}, core.ErrLibraryPageUnavailable
 			}
 			// Advance keyset cursor up to offset without retaining skipped pages.
@@ -1695,6 +1740,9 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 					cursor = next
 					checkpoint(curOffset, cursor)
 				}
+			}
+			if q.SeekOnly && curOffset != offset {
+				return core.Page{}, core.ErrLibraryPageUnavailable
 			}
 			for curOffset < offset {
 				step := min(offset-curOffset, 500)
@@ -1781,6 +1829,12 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 	budgetExpired := func() bool {
 		return scanCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil
 	}
+	// A detached Home build can fetch the shelf's existing candidate
+	// window as a set before applying the host's non-SQL predicates.
+	windowReader, _ := s.d.PluginLibraries.(interface {
+		BrowseShelfWindow(context.Context, core.Library, frontend.ItemQuery) (PluginBrowsePage, error)
+	})
+	bulkShelf := frontend.FullHomeBuild(ctx) && shelfScanContext != nil && q.NoTotal && q.PluginScanLimit > 0 && windowReader != nil
 	for scanned := 0; ; {
 		if budgetExpired() {
 			scanTruncated = true
@@ -1790,7 +1844,13 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 		if q.PluginScanLimit > 0 {
 			step = min(step, q.PluginScanLimit-scanned)
 		}
-		page, err := s.d.PluginLibraries.Browse(scanCtx, lib, scanQ, cursor, step)
+		var page PluginBrowsePage
+		var err error
+		if bulkShelf && scanned == 0 {
+			page, err = windowReader.BrowseShelfWindow(scanCtx, lib, scanQ)
+		} else {
+			page, err = s.d.PluginLibraries.Browse(scanCtx, lib, scanQ, cursor, step)
+		}
 		var batch []core.Title
 		if err == nil {
 			batch, err = s.filterPluginTitles(scanCtx, v, page.Items, q)
@@ -2120,6 +2180,8 @@ const liveSearchClientWait = time.Second
 // most liveSearchClientWait after it started, ending early on a newer
 // keystroke or cancellation) and read the search once more.
 func (s *Service) searchJoiningLive(ctx context.Context, run func(context.Context) (frontend.SearchPage, bool, error)) (frontend.SearchPage, bool, error) {
+	ctx, cancel := frontend.SearchBudget(ctx)
+	defer cancel()
 	switch s.d.Protocol {
 	case "jellyfin", "emby", "plex":
 	default:
@@ -2137,7 +2199,11 @@ func (s *Service) searchJoiningLive(ctx context.Context, run func(context.Contex
 	if !pending.WaitLive(ctx, liveSearchClientWait) || ctx.Err() != nil {
 		return page, confident, err
 	}
-	return run(ctx)
+	retry, retryConfident, retryErr := run(ctx)
+	if ctx.Err() != nil {
+		return page, confident, err
+	}
+	return retry, retryConfident, retryErr
 }
 
 func (s *Service) searchPluginLibraryPage(ctx context.Context, v *core.User, lib core.Library, query string, q frontend.ItemQuery) (frontend.SearchPage, bool, error) {
@@ -2147,23 +2213,38 @@ func (s *Service) searchPluginLibraryPage(ctx context.Context, v *core.User, lib
 	ctx, pending := core.WithSearchPending(ctx)
 	subQ := q
 	subQ.Filter.Query = ""
-	subQ.Offset, subQ.Limit = 0, pluginSearchWindow
+	subQ.Offset, subQ.Limit, subQ.CountOnly = 0, pluginSearchWindow, false
 	subQ.StartAt, subQ.AdjacentTo = 0, 0
-	hits, err := s.d.PluginLibraries.Search(ctx, lib, query, subQ, pluginSearchWindow)
-	if err != nil {
-		return frontend.SearchPage{}, false, err
+	type titleRead struct {
+		items []core.Title
+		err   error
 	}
-	filtered, err := s.filterPluginTitles(ctx, v, hits, subQ)
-	if err != nil {
+	titles := frontend.StartSearchRead(ctx, func(ctx context.Context) titleRead {
+		hits, err := s.d.PluginLibraries.Search(ctx, lib, query, subQ, pluginSearchWindow)
+		if err == nil {
+			hits, err = s.filterPluginTitles(ctx, v, hits, subQ)
+		}
+		return titleRead{hits, err}
+	})
+	var people <-chan titleRead
+	if ppl, ok := s.d.PluginLibraries.(PluginPeopleLibraries); ok && lib.Source != core.LibraryCollection && len(subQ.Filter.Facets) == 0 && len(subQ.Filter.TabRules) == 0 && subQ.Filter.TabFallback == "" {
+		people = frontend.StartSearchRead(ctx, func(ctx context.Context) titleRead {
+			_, items, err := s.searchPluginPeopleInLibraries(ctx, v, []core.Library{lib}, ppl, query, subQ, 20)
+			return titleRead{items, err}
+		})
+	}
+	result := frontend.ReadSearchResult(ctx, titles)
+	filtered, err := result.items, result.err
+	if err != nil && ctx.Err() == nil {
 		return frontend.SearchPage{}, false, err
 	}
 	var peopleTitles []core.Title
-	if ppl, ok := s.d.PluginLibraries.(PluginPeopleLibraries); ok && lib.Source != core.LibraryCollection && len(subQ.Filter.Facets) == 0 && len(subQ.Filter.TabRules) == 0 && subQ.Filter.TabFallback == "" {
-		var pErr error
-		_, peopleTitles, pErr = s.searchPluginPeopleInLibraries(ctx, v, []core.Library{lib}, ppl, query, subQ, 20)
-		if errors.Is(pErr, context.Canceled) {
-			return frontend.SearchPage{}, false, pErr
+	if people != nil {
+		result := frontend.ReadSearchResult(ctx, people)
+		if errors.Is(result.err, context.Canceled) && ctx.Err() == nil {
+			return frontend.SearchPage{}, false, result.err
 		}
+		peopleTitles = result.items
 	}
 	filtered = mergeRankedSearchTitles(filtered, peopleTitles)
 	confident := namesTitle(query, filtered) || (len(filtered) > 0 && filtered[0].SearchScore >= pluginNamedScore)
@@ -2223,15 +2304,9 @@ func (s *Service) filterPluginTitles(ctx context.Context, v *core.User, items []
 		if q.Watched != nil && (watched[t.Key].ViewCount > 0) != *q.Watched {
 			continue
 		}
-		ok, err := s.matchesUserQuery(ctx, v, t, sub)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			out = append(out, t)
-		}
+		out = append(out, t)
 	}
-	return out, nil
+	return s.filterTitleCandidates(ctx, v, out, sub)
 }
 
 func slicePluginTitles(items []core.Title, q frontend.ItemQuery) (core.Page, error) {
@@ -2335,10 +2410,6 @@ func (s *Service) filterLibraryFacets(ctx context.Context, viewer *core.Viewer, 
 	return vals, true, nil
 }
 
-// pluginSearchConcurrency bounds the plugin libraries one search reads at
-// once.
-const pluginSearchConcurrency = 8
-
 func (s *Service) PluginInGlobalSearch(ctx context.Context, pluginID string) bool {
 	policy, ok := s.d.PluginLibraries.(interface {
 		PluginInGlobalSearch(context.Context, string) bool
@@ -2408,7 +2479,7 @@ func (s *Service) pluginSearchItems(ctx context.Context, v *core.User, query str
 	}
 	subQ := q
 	subQ.Filter.Query = ""
-	subQ.Offset, subQ.Limit = 0, window
+	subQ.Offset, subQ.Limit, subQ.CountOnly = 0, window, false
 	subQ.StartAt, subQ.AdjacentTo = 0, 0
 	var targets []core.Library
 	for _, lib := range libs {
@@ -2420,40 +2491,38 @@ func (s *Service) pluginSearchItems(ctx context.Context, v *core.User, query str
 		}
 		targets = append(targets, lib)
 	}
-	hits := make([][]core.Title, len(targets)+1)
-	errs := make([]error, len(targets)+1)
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, pluginSearchConcurrency)
-	for i, lib := range targets {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
+	type libraryRead struct {
+		items []core.Title
+		err   error
+	}
+	reads := make([]<-chan libraryRead, 0, len(targets)+1)
+	for _, lib := range targets {
+		reads = append(reads, frontend.StartSearchRead(ctx, func(ctx context.Context) libraryRead {
 			found, err := s.d.PluginLibraries.Search(ctx, lib, query, subQ, window)
 			if err != nil {
 				if errors.Is(err, context.Canceled) {
-					errs[i] = err
+					return libraryRead{err: err}
 				}
-				return
+				return libraryRead{}
 			}
-			hits[i], errs[i] = s.filterPluginTitles(ctx, v, found, subQ)
-		}()
+			found, err = s.filterPluginTitles(ctx, v, found, subQ)
+			return libraryRead{found, err}
+		}))
 	}
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		_, peopleTitles, err := s.searchPluginPeopleForUser(ctx, v, query, subQ, 20)
-		if err != nil && errors.Is(err, context.Canceled) {
-			errs[len(targets)] = err
+	reads = append(reads, frontend.StartSearchRead(ctx, func(ctx context.Context) libraryRead {
+		_, found, err := s.searchPluginPeopleForUser(ctx, v, query, subQ, 20)
+		if !errors.Is(err, context.Canceled) {
+			err = nil
 		}
-		hits[len(targets)] = peopleTitles
-	}()
-	wg.Wait()
-	for _, err := range errs {
-		if err != nil {
-			return nil, 0, err
+		return libraryRead{found, err}
+	}))
+	hits := make([][]core.Title, 0, len(reads))
+	for _, read := range reads {
+		result := frontend.ReadSearchResult(ctx, read)
+		if result.err != nil && ctx.Err() == nil {
+			return nil, 0, result.err
 		}
+		hits = append(hits, result.items)
 	}
 	items = mergeRankedSearchTitles(hits...)
 	if len(items) > 0 {
@@ -3107,6 +3176,9 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 	}()
 	browseShelf := func(q frontend.ItemQuery) (core.Page, error) {
 		page, err := s.readPluginLibraryItems(ctx, v, lib, q, func() context.Context {
+			if frontend.FullHomeBuild(ctx) {
+				return ctx
+			}
 			if scanCtx == nil {
 				scanCtx, cancelScan = context.WithTimeout(ctx, browseBudget)
 			}
@@ -3154,7 +3226,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 		for i := range batchSlot {
 			batchSlot[i] = -1
 		}
-		if batcher, ok := s.d.PluginLibraries.(PluginBatchBrowseLibraries); ok && len(queries) > 1 {
+		if batcher, ok := s.d.PluginLibraries.(PluginBatchBrowseLibraries); ok && len(queries) > 0 {
 			var batchQs []frontend.ItemQuery
 			for idx, cq := range queries {
 				if cq.q.Sort.IsLastViewed() {
@@ -3165,7 +3237,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 					batchQs = append(batchQs, sqlQ)
 				}
 			}
-			if len(batchQs) > 1 {
+			if len(batchQs) > 1 || len(batchQs) == 1 && lib.Source == core.LibraryPlugin {
 				pages, err := batcher.BrowseBatch(ctx, lib, batchQs)
 				if err != nil {
 					return nil, fmt.Errorf("browse plugin shelf batch: %w", err)
@@ -3298,35 +3370,49 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 			}
 			pool := dailyFacetPool(buckets, lib.ID, facet.ID, day, pluginFacetPoolSize)
 			pool = pool[:min(len(pool), pluginFacetProbes)]
-			added := 0
-			for len(pool) > 0 && added < pluginFacetShelves && len(rows) < maxCandidates {
-				// Probe only as many buckets as could still become shelves.
-				n := min(len(pool), pluginFacetShelves-added, maxCandidates-len(rows))
-				queries := make([]candidateQuery, 0, n)
-				for _, b := range pool[:n] {
-					title := b.Label
-					if isOriginFacetKey(facet.ID) {
-						title = "From " + b.Label
-					}
-					queries = append(queries, candidateQuery{
-						id: rowPrefix + "facet:" + facet.ID + ":" + b.ID, title: title, purpose: frontend.RowRecommendation, kind: "facet",
-						q: frontend.ItemQuery{
-							Sort: core.SortReleased, Desc: true, Limit: rowLimit, PluginScanLimit: rowScanLimit, NoTotal: true, SuppressExpand: true,
-							Filter: core.Filter{Facets: map[string][]string{facet.ID: {b.ID}}},
-						},
-					})
+			queries := make([]candidateQuery, 0, len(pool))
+			for _, b := range pool {
+				title := b.Label
+				if isOriginFacetKey(facet.ID) {
+					title = "From " + b.Label
 				}
-				pool = pool[n:]
-				pages, err := browseShelves(queries)
+				queries = append(queries, candidateQuery{
+					id: rowPrefix + "facet:" + facet.ID + ":" + b.ID, title: title, purpose: frontend.RowRecommendation, kind: "facet",
+					q: frontend.ItemQuery{
+						Sort: core.SortReleased, Desc: true, Limit: rowLimit, PluginScanLimit: rowScanLimit, NoTotal: true, SuppressExpand: true,
+						Filter: core.Filter{Facets: map[string][]string{facet.ID: {b.ID}}},
+					},
+				})
+			}
+			// Indexed readers can fetch the candidate pool together. The
+			// number of nonempty buckets then affects only which rows we
+			// display. Projected readers retain their incremental scan.
+			_, canBatch := s.d.PluginLibraries.(PluginBatchBrowseLibraries)
+			batchPool := false
+			if canBatch && lib.Source != core.LibraryCollection && len(queries) > 1 {
+				_, batchPool = s.pluginBrowseQuery(ctx, v, lib, queries[0].q)
+			}
+			added := 0
+			for len(queries) > 0 && added < pluginFacetShelves && len(rows) < maxCandidates {
+				n := min(len(queries), pluginFacetShelves-added, maxCandidates-len(rows))
+				if batchPool {
+					n = len(queries)
+				}
+				batch := queries[:n]
+				pages, err := browseShelves(batch)
 				if err != nil {
 					return frontend.PluginShelfRows{}, false, isDefaultTab, err
 				}
-				for i, cq := range queries {
+				for i, cq := range batch {
+					if added == pluginFacetShelves || len(rows) == maxCandidates {
+						break
+					}
 					if len(pages[i].Items) > 0 {
 						appendRow(cq.id, cq.title, cq.purpose, cq.layout, cq.kind, pages[i])
 						added++
 					}
 				}
+				queries = queries[n:]
 			}
 		}
 	}

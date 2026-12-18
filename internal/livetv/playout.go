@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -87,6 +88,8 @@ type session struct {
 	consumed             bool
 	mediaStarted         bool
 	activeReads          atomic.Int32
+	pendingDeliveries    atomic.Int32
+	lastDeliveryStart    atomic.Int64
 	startupCancel        context.CancelFunc // immutable after publication; cancels I/O before locking
 	view                 core.PlaySession   // immutable monitoring snapshot, including pending tunes
 	reserved             bool
@@ -1143,8 +1146,27 @@ func (s *Service) getSession(ctx context.Context, id string, u *core.User) (*ses
 	return ss, nil
 }
 
-// Media consumption renews the lease and records playback evidence. Playlist
-// polls do neither: a repeatedly requested manifest must not hold a tune.
+// beginDelivery holds the viewer lease while an authorized manifest or segment
+// request waits for the producer. The reaper uses the same registry lock.
+func (s *Service) beginDelivery(r *http.Request, id string, u *core.User) (*session, func(), error) {
+	ss, err := s.getSession(r.Context(), id, u)
+	if err != nil {
+		return nil, nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sessions[id] != ss {
+		return nil, nil, core.ErrNotFound
+	}
+	if r.Method == http.MethodHead {
+		return ss, func() {}, nil
+	}
+	ss.lastDeliveryStart.Store(s.clockNow().UnixNano())
+	ss.pendingDeliveries.Add(1)
+	return ss, func() { ss.pendingDeliveries.Add(-1) }, nil
+}
+
+// Media consumption renews the lease and records playback evidence.
 func (s *Service) touchMedia(ss *session) {
 	ss.mu.Lock()
 	first := !ss.consumed
@@ -1163,6 +1185,32 @@ func (s *Service) touchMedia(ss *session) {
 		s.recordSourceHealth(ss.info.Channel.ID, src, nil, true)
 	}
 }
+
+// Caller holds ss.mu. Delivery renews only the viewer lease.
+func (s *Service) renewViewerLeaseLocked(ss *session) {
+	if !ss.closed {
+		ss.lastControl = s.clockNow()
+	}
+}
+
+func (s *Service) renewManifestLease(r *http.Request, ss *session) {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	if r.Method != http.MethodHead && r.Context().Err() == nil {
+		s.renewViewerLeaseLocked(ss)
+	}
+}
+
+// writeManifest writes the already-rendered successful response to the
+// original writer and renews the lease after its full body is accepted.
+func (s *Service) writeManifest(w http.ResponseWriter, r *http.Request, ss *session, body string) {
+	if r.Method != http.MethodHead {
+		if n, err := io.WriteString(w, body); err == nil && n == len(body) && n > 0 {
+			s.renewManifestLease(r, ss)
+		}
+	}
+}
+
 func (s *Service) Session(ctx context.Context, id string, u *core.User) (SessionInfo, error) {
 	ss, err := s.getSession(ctx, id, u)
 	if err != nil {
@@ -1342,18 +1390,23 @@ func writeStreamError(w http.ResponseWriter, err error) {
 // ServePlaylist writes the shared broadcast view or the owner's unchanged
 // IPTV passthrough/relay view when continuous output is disabled.
 func (s *Service) ServePlaylist(w http.ResponseWriter, r *http.Request, id string, u *core.User) {
-	ss, err := s.getSession(r.Context(), id, u)
+	ss, done, err := s.beginDelivery(r, id, u)
 	if err != nil {
 		writeStreamError(w, err)
 		return
 	}
+	defer done()
 	ss.mu.Lock()
 	ss.consumed = true
 	shared := ss.broadcast != nil
 	archive := ss.catchUp
 	ss.mu.Unlock()
 	if archive != nil {
-		s.serveCatchUp(w, r, ss, archive, nil)
+		observed := &manifestDelivery{ResponseWriter: w}
+		s.serveCatchUp(observed, r, ss, archive, nil)
+		if observed.delivered() {
+			s.renewManifestLease(r, ss)
+		}
 		return
 	}
 	if shared {
@@ -1623,7 +1676,11 @@ func (s *Service) serveOwnedPlaylist(w http.ResponseWriter, r *http.Request, ss 
 		return
 	}
 	prefix := "/livetv/sessions/" + ss.info.ID + "/0/"
-	if serveLiveCaptionMaster(w, r, ss, lease.tl, prefix) {
+	master := &manifestDelivery{ResponseWriter: w}
+	if serveLiveCaptionMaster(master, r, ss, lease.tl, prefix) {
+		if master.delivered() {
+			s.renewManifestLease(r, ss)
+		}
 		return
 	}
 	body, window := lease.tl.renderSnapshot(func(seq int64, ext string) string {
@@ -1637,7 +1694,9 @@ func (s *Service) serveOwnedPlaylist(w http.ResponseWriter, r *http.Request, ss 
 	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodHead {
-		w.Write(body)
+		if n, err := w.Write(body); err == nil && n == len(body) && n > 0 {
+			s.renewManifestLease(r, ss)
+		}
 	}
 }
 
@@ -1702,11 +1761,12 @@ func (s *Service) passthroughToRelay(ctx context.Context, ss *session) (*ownedLe
 // ServeRelaySegment serves segment n of the session's owned timeline (or of
 // its shared broadcast).
 func (s *Service) ServeRelaySegment(w http.ResponseWriter, r *http.Request, id string, n int, u *core.User) {
-	ss, err := s.getSession(r.Context(), id, u)
+	ss, done, err := s.beginDelivery(r, id, u)
 	if err != nil {
 		writeStreamError(w, err)
 		return
 	}
+	defer done()
 	ss.mu.Lock()
 	shared := ss.broadcast != nil
 	fmp4 := broadcastUsesFMP4(ss.caps)
@@ -1737,7 +1797,7 @@ func (s *Service) ServeRelaySegment(w http.ResponseWriter, r *http.Request, id s
 		writeStreamError(w, core.ErrNotFound)
 		return
 	}
-	seg, err := lease.tl.segment(r.Context(), int64(n))
+	seg, paced, err := lease.tl.segment(r.Context(), int64(n))
 	if err != nil {
 		writeStreamError(w, err)
 		return
@@ -1749,6 +1809,7 @@ func (s *Service) ServeRelaySegment(w http.ResponseWriter, r *http.Request, id s
 	if seg.ext == "m4s" {
 		ctype = "video/mp4"
 	}
+	core.SetMediaPaced(w, paced)
 	w.Header().Set("Content-Type", ctype)
 	w.Header().Set("Content-Length", strconv.Itoa(len(seg.data)))
 	w.Header().Set("Cache-Control", "private, max-age=60")
@@ -1786,8 +1847,15 @@ func (s *Service) sessionLivenessLocked(ss *session, now time.Time) core.Session
 		in.MediaBytes = max(int64(1), ss.bytesServed)
 	}
 	liveness := core.EvaluateSessionLiveness(in, now)
-	// Player observations renew the lease independently of media reads.
-	if !ss.closed && !ss.lastControl.IsZero() && now.Sub(ss.lastControl) <= in.IdleTimeout {
+	deliveryPending := false
+	if ss.pendingDeliveries.Load() > 0 {
+		manager, _ := s.transcoder().(*transcode.Manager)
+		deliveryPending = now.Sub(time.Unix(0, ss.lastDeliveryStart.Load())) <= manager.SegmentDeliveryTimeout()
+	}
+	// Player observations and completed deliveries renew the viewer lease
+	// independently of playback accounting.
+	if !ss.closed && (deliveryPending ||
+		!ss.lastControl.IsZero() && now.Sub(ss.lastControl) <= in.IdleTimeout) {
 		liveness.Expired = false
 	}
 	return liveness

@@ -82,6 +82,12 @@ func (s *Service) saveCheckpoint(ctx context.Context, f core.ReleaseFeed, c feed
 		return err
 	}
 	defer tx.Rollback()
+	if err := s.guardLegacyFeedWrite(ctx, tx, f); err != nil {
+		if errors.Is(err, errFeedGenerationMigrated) {
+			return nil
+		}
+		return err
+	}
 	if !c.stored {
 		if _, err = tx.ExecContext(ctx, `DELETE FROM availability_feed_matches WHERE source_id=? AND generation<>?`, f.ID, f.Generation); err != nil {
 			return err
@@ -193,7 +199,7 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 		}
 		if atHead && len(releases) < size && !f.SinglePage {
 			// Recent may have loaded page limits after the descriptor was read.
-			for _, source := range s.d.Feeds.FeedSources() {
+			for _, source := range s.feedSources() {
 				if source.ID == f.ID {
 					size = min(size, pageSize(source))
 					break

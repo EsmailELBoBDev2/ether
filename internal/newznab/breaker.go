@@ -301,6 +301,8 @@ func (c *Client) adaptiveFloor() time.Duration {
 	return adaptiveFloor
 }
 
+var errKeepNotDispatched = errors.New("search skipped before dispatch")
+
 // guardSearch runs one search request through the pacer, the breaker and
 // the per-host concurrency limiter. The request takes its pacer turn before
 // the breaker admits it, so a paced wait never holds a breaker slot (which
@@ -316,7 +318,15 @@ func (c *Client) guardSearch(ctx context.Context, hostURL string, adaptive bool,
 		return nil, err
 	}
 	pKey := c.paceKey(hostURL)
-	if err := c.waitForPacer(ctx, pKey); err != nil {
+	var releaseHost func()
+	var err error
+	if keepFlight(ctx) && hostURL != "" {
+		ctx, releaseHost, err = c.keepAdmission(ctx, hostURL, "hit")
+		if err != nil {
+			return nil, err
+		}
+		defer releaseHost()
+	} else if err := c.paceBeforeHost(ctx, pKey); err != nil {
 		return nil, err
 	}
 	br := c.searchBreaker(ctx)
@@ -331,7 +341,10 @@ func (c *Client) guardSearch(ctx context.Context, hostURL string, adaptive bool,
 		}
 	}()
 	hostStarted := time.Now()
-	hctx, releaseHost, err := c.acquireHostPaced(ctx, hostURL, pKey, true)
+	hctx := ctx
+	if releaseHost == nil {
+		hctx, releaseHost, err = c.acquireHostPaced(ctx, hostURL, pKey, true)
+	}
 	noteLocalWait(ctx, time.Since(hostStarted))
 	if err != nil {
 		settled = true
@@ -352,6 +365,10 @@ func (c *Client) guardSearch(ctx context.Context, hostURL string, adaptive bool,
 	res, err := do(rctx)
 	elapsed := time.Since(started)
 	releaseHost()
+	if errors.Is(err, errKeepNotDispatched) {
+		// The deferred neutral settlement also releases a half-open ticket.
+		return res, nil
+	}
 	var releaseRefusal *GrabRefusal
 	if err != nil && (errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, core.ErrIndexerHostBusy) || errors.As(err, &releaseRefusal) || callerLeft(ctx)) {
 		// The caller went away, or a budget or rate-limit pause (which

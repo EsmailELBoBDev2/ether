@@ -221,7 +221,7 @@ func (h *host) badgeCheck(ctx context.Context, setKey string, needSet bool) (Rec
 	man := r.Manifest
 	man.Ether = man.EffectiveEther()
 	if g.revoked(string(CapPosterBadges)) || man.Ether == nil || !man.HasCapability(CapPosterBadges) {
-		h.noteDenied(string(CapPosterBadges))
+		h.noteDenied(ctx, string(CapPosterBadges))
 		return Record{}, PosterBadgeSetMeta{}, fmt.Errorf("%w: %s", ErrPermissionDenied, CapPosterBadges)
 	}
 	if !needSet {

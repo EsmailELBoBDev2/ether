@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
+	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/schedule"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -40,16 +42,30 @@ type Validator interface {
 	FeedCandidate(context.Context, *core.Title, core.Release) (core.Release, string, error)
 	VerifyFeedCandidate(context.Context, *core.Title, core.Release) error
 }
+type FeedUpgradeState uint8
+
+const (
+	FeedUpgradeComplete FeedUpgradeState = iota
+	FeedUpgradePolicyPending
+	FeedUpgradeWaitingForPeers
+	FeedUpgradeWaitingForFirstResultPeers
+)
+
+func (s FeedUpgradeState) WaitingForPeers() bool {
+	return s == FeedUpgradeWaitingForPeers || s == FeedUpgradeWaitingForFirstResultPeers
+}
+
 type Deps struct {
-	DB              *sql.DB
-	Config          func() config.Config
-	Feeds           Feeds
-	Catalog         Catalog
-	Validator       Validator
-	Seal            func(string) (string, error)
-	Open            func(string) (string, error)
-	CacheCheck      func(context.Context, []string) (map[string]bool, bool)
-	CacheCheckFiles func(context.Context, []string) (map[string]bool, map[string][][]debrid.File, bool)
+	FeedUpgradeState func() FeedUpgradeState
+	DB               *sql.DB
+	Config           func() config.Config
+	Feeds            Feeds
+	Catalog          Catalog
+	Validator        Validator
+	Seal             func(string) (string, error)
+	Open             func(string) (string, error)
+	CacheCheck       func(context.Context, []string) (map[string]bool, bool)
+	CacheCheckFiles  func(context.Context, []string) (map[string]bool, map[string][][]debrid.File, bool)
 	// CachedRelease reports a provider-confirmed cached file without a request.
 	CachedRelease func(core.Release) bool
 	PackFiles     func(context.Context, core.Release) (func(*core.ReleaseTarget) bool, bool)
@@ -78,6 +94,8 @@ type Service struct {
 	visibilityMu         sync.Mutex
 	visibilityRevision   uint64
 	visibilityCache      map[visibilityKey]visibilityEntry
+	discoveryPending     map[core.RatingKey]core.Title // guarded by visibilityMu
+	discoveryPublishing  bool                          // guarded by visibilityMu
 	bgCtx                context.Context
 	bgStop               context.CancelFunc
 	bg                   sync.WaitGroup
@@ -99,6 +117,7 @@ type Service struct {
 	revealChecked        map[core.RatingKey]time.Time
 	revealRuns           []time.Time
 	gateRev              atomic.Uint64
+	gateSeedWork         lifecycle.Activity
 	gateSeeds            map[string]gateSeedState // guarded by visibilityMu
 	lastVerifyPolicy     string
 	carryReview          gateCarryReview // guarded by runMu
@@ -116,6 +135,7 @@ type discoverySnap struct {
 	avail           config.Availability
 	usenet, torrent bool
 	ready           bool
+	legacyPolicy    bool
 }
 
 func New(d Deps) (*Service, error) {
@@ -219,27 +239,31 @@ func (s *Service) decode(raw string) (core.Release, error) {
 }
 
 func (s *Service) policy() string {
-	stamp, _ := s.discoverySnap()
-	return stamp
+	mode := s.feedUpgradeState()
+	settings, cfg, usenet, torrent := s.discoverySnapFull(mode)
+	if mode != FeedUpgradeComplete {
+		return settings
+	}
+	return computeGatePolicy(settings, usenet, torrent, s.feedsForUpgradeState(mode), cfg.IndexerIDs)
 }
 
-func (s *Service) policyForConfig(c config.Config) string {
+func (s *Service) policyForConfig(c config.Config, mode FeedUpgradeState) string {
 	if s.d.ConfigGeneration == nil {
-		return policyOf(c)
+		return settingsPolicyForUpgrade(c, mode)
 	}
 	gen := s.d.ConfigGeneration()
 	s.snapMu.RLock()
-	if s.snap.ready && s.snap.gen == gen {
+	if s.snap.ready && s.snap.gen == gen && s.snap.legacyPolicy == (mode != FeedUpgradeComplete) {
 		stamp := s.snap.policy
 		s.snapMu.RUnlock()
 		return stamp
 	}
 	s.snapMu.RUnlock()
-	stamp := policyOf(c)
+	stamp := settingsPolicyForUpgrade(c, mode)
 	if s.d.ConfigGeneration() == gen {
 		s.snapMu.Lock()
-		if !(s.snap.ready && s.snap.gen == gen) {
-			s.snap = discoverySnap{gen: gen, policy: stamp, avail: c.Availability, usenet: settingsUsable(c, ""), torrent: settingsUsable(c, core.ProtocolTorrent), ready: true}
+		if !(s.snap.ready && s.snap.gen == gen && s.snap.legacyPolicy == (mode != FeedUpgradeComplete)) {
+			s.snap = discoverySnap{gen: gen, policy: stamp, avail: c.Availability, usenet: settingsUsable(c, ""), torrent: settingsUsable(c, core.ProtocolTorrent), ready: true, legacyPolicy: mode != FeedUpgradeComplete}
 		} else {
 			stamp = s.snap.policy
 		}
@@ -250,14 +274,14 @@ func (s *Service) policyForConfig(c config.Config) string {
 
 // discoverySnap reads the config once per generation. A browse of many rows
 // used to clone it on every visibility check.
-func (s *Service) discoverySnapFull() (string, config.Availability, bool, bool) {
+func (s *Service) discoverySnapFull(mode FeedUpgradeState) (string, config.Availability, bool, bool) {
 	if s.d.ConfigGeneration == nil {
 		c := s.cfg()
-		return policyOf(c), c.Availability, settingsUsable(c, ""), settingsUsable(c, core.ProtocolTorrent)
+		return settingsPolicyForUpgrade(c, mode), c.Availability, settingsUsable(c, ""), settingsUsable(c, core.ProtocolTorrent)
 	}
 	gen := s.d.ConfigGeneration()
 	s.snapMu.RLock()
-	if s.snap.ready && s.snap.gen == gen {
+	if s.snap.ready && s.snap.gen == gen && s.snap.legacyPolicy == (mode != FeedUpgradeComplete) {
 		stamp, avail, u, t := s.snap.policy, s.snap.avail, s.snap.usenet, s.snap.torrent
 		s.snapMu.RUnlock()
 		return stamp, avail, u, t
@@ -266,12 +290,12 @@ func (s *Service) discoverySnapFull() (string, config.Availability, bool, bool) 
 	c := s.cfg()
 	u, t := settingsUsable(c, ""), settingsUsable(c, core.ProtocolTorrent)
 	if s.d.ConfigGeneration() != gen {
-		return policyOf(c), c.Availability, u, t
+		return settingsPolicyForUpgrade(c, mode), c.Availability, u, t
 	}
-	stamp := policyOf(c)
+	stamp := settingsPolicyForUpgrade(c, mode)
 	s.snapMu.Lock()
-	if !(s.snap.ready && s.snap.gen == gen) {
-		s.snap = discoverySnap{gen: gen, policy: stamp, avail: c.Availability, usenet: u, torrent: t, ready: true}
+	if !(s.snap.ready && s.snap.gen == gen && s.snap.legacyPolicy == (mode != FeedUpgradeComplete)) {
+		s.snap = discoverySnap{gen: gen, policy: stamp, avail: c.Availability, usenet: u, torrent: t, ready: true, legacyPolicy: mode != FeedUpgradeComplete}
 	} else {
 		stamp = s.snap.policy
 		c.Availability = s.snap.avail
@@ -282,26 +306,86 @@ func (s *Service) discoverySnapFull() (string, config.Availability, bool, bool) 
 }
 
 func (s *Service) discoverySnap() (string, config.Availability) {
-	stamp, avail, _, _ := s.discoverySnapFull()
+	stamp, avail, _, _ := s.discoverySnapFull(s.feedUpgradeState())
 	return stamp, avail
 }
 
-func policyOf(c config.Config) string {
+func settingsPolicyForUpgrade(c config.Config, mode FeedUpgradeState) string {
+	if mode != FeedUpgradeComplete {
+		return legacySettingsPolicy(c)
+	}
 	return settingsPolicy(c)
 }
 
+func legacySettingsPolicy(c config.Config) string {
+	return hashSettings("source-suitability-v2", c.Quality, c.Resolver, c.Usenet.WithoutStreamParallelism(), c.Debrid, c.Indexers)
+}
+
 func settingsPolicy(c config.Config) string {
-	// The node-local streaming parallelism is not suitability policy (and
-	// differs between cluster nodes); without it the stamp is unchanged.
-	b, _ := json.Marshal([]any{"source-suitability-v2", c.Quality, c.Resolver, c.Usenet.WithoutStreamParallelism(), c.Debrid, c.Indexers})
+	q := c.Quality
+	q.Profiles = slices.Clone(q.Profiles)
+	for i := range q.Profiles {
+		q.Profiles[i].Import = nil
+	}
+	q.Rules = slices.Clone(q.Rules)
+	for i := range q.Rules {
+		q.Rules[i].From = nil
+		q.Rules[i].Name = ""
+		q.Rules[i].Devices = slices.Clone(q.Rules[i].Devices)
+		for j := range q.Rules[i].Devices {
+			q.Rules[i].Devices[j].Label = ""
+		}
+	}
+	r, u, d := c.Resolver, c.Usenet, c.Debrid
+	formats := slices.Clone(r.CustomFormats)
+	for i := range formats {
+		// A manually defined format can use its name as its ID.
+		formats[i].ID = cmp.Or(formats[i].ID, formats[i].Name)
+		formats[i].Name, formats[i].ManagedBy = "", ""
+	}
+	health := u.ReleaseHealth
+	health.Report, health.PlayEvents = nil, nil
+	var usenet []config.UsenetProvider
+	for _, p := range u.Providers {
+		if p.Enabled && p.Host != "" {
+			p.Name, p.Username, p.Password = "", "", ""
+			p.MinIdle, p.Connections, p.Priority, p.Port = 0, 0, 0, 0
+			p.TLS = false
+			usenet = append(usenet, p)
+		}
+	}
+	var debrid []config.DebridProvider
+	if c.Availability.Debrid {
+		for _, p := range d.Providers {
+			if p.Enabled && p.APIKey != "" {
+				p.Name, p.APIKey = "", ""
+				p.ThroughputMbps, p.Priority = 0, 0
+				debrid = append(debrid, p)
+			}
+		}
+	}
+	inputs := []any{"source-suitability-v3", q.Profiles, q.Rules, q.Default, q.DefaultAway, q.DefaultLimits, q.DefaultAwayLimits,
+		c.Catalog.Language, r.HardSubtitles, r.BlockedGroups, r.BlockedTerms, formats, r.HealthSamples,
+		health, u.Repair, usenet, debrid, d.CachedOnly, d.RealDebridSkipAddNames}
+	// Empty and in-order select the same routing. Preserve their existing
+	// stamp while distinguishing the shared balanced routing policy.
+	if u.Balanced() {
+		inputs = append(inputs, config.UsenetLoadBalanced)
+	}
+	return hashSettings(inputs...)
+}
+
+func hashSettings(inputs ...any) string {
+	b, _ := json.Marshal(inputs)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
+
 func (s *Service) budgets() config.Availability {
 	_, raw := s.discoverySnap()
 	var caps []config.IndexerCap
 	if s.d.Feeds != nil {
-		for _, f := range s.d.Feeds.FeedSources() {
+		for _, f := range s.feedSources() {
 			if !selected(raw.IndexerIDs, f.ID) {
 				continue
 			}
@@ -476,7 +560,7 @@ func (s *Service) cycle(ctx context.Context, seedDiscovery bool) error {
 	}
 	if cfg.Monitor {
 		live := s.budgets()
-		feeds := s.d.Feeds.FeedSources()
+		feeds := s.feedSources()
 		type due struct {
 			f         core.ReleaseFeed
 			at        int64
@@ -722,7 +806,7 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 		}
 		f, ok := sources[q.source]
 		if !ok {
-			if err := s.dropDueObservation(parent, q, now); err != nil {
+			if err := s.dropDueObservation(parent, q, policy, now); err != nil {
 				return false, err
 			}
 			retryWithoutGate = true
@@ -882,8 +966,7 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 					paused = true
 					continue
 				}
-				_, e := s.db.ExecContext(parent, `UPDATE availability_releases SET next_check=?,policy=? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=?`,
-					now+3600, policy, q.id, q.key, q.source, q.generation, q.revision)
+				e := s.deferObservation(parent, q, policy, now+3600)
 				if e != nil {
 					return false, e
 				}
@@ -917,7 +1000,7 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 		}
 		t, e := s.verifyTitle(parent, q.key, s.now())
 		if e != nil || t == nil || t.Adult || (!t.IsReleased(s.now()) && t.Type != core.TypeEpisode) || (!c.Verify && !s.needsPlayableGate(*t, s.now(), c)) {
-			_, _ = s.db.ExecContext(parent, `UPDATE availability_releases SET next_check=?,policy=? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=?`, now+3600, policy, q.id, q.key, q.source, q.generation, q.revision)
+			_ = s.deferObservation(parent, q, policy, now+3600)
 			continue
 		}
 		if protocol == core.ProtocolHTTP {
@@ -1033,14 +1116,13 @@ func (s *Service) BeginObservation(ctx context.Context, t *core.Title, r core.Re
 	if r.Info.Title == "" && r.Name != "" {
 		r.Info = releaseparse.Parse(r.Name)
 	}
-	sources := snapshotSources(s.d.Feeds.FeedSources())
-	f := sources.origin(r)
-	attributable := f.ID != "" || sources.canUseProbeOrigin(r)
+	input := s.discoverySnapshot()
+	f := input.sources.origin(r)
+	attributable := f.ID != "" || input.sources.canUseProbeOrigin(r)
 	if f.ID == "" && attributable {
 		f = core.ReleaseFeed{ID: "probe", Name: cmp.Or(r.Indexer, "playback"), Generation: "probe", Protocol: r.Protocol, Supported: true}
 	}
-	policy := s.policy()
-	gp := s.currentGatePolicy()
+	policy, gp := input.policy, input.gatePolicy
 	guard, args, captureErr := s.captureObservation(ctx, f, t.Key, r.ID)
 	var revision int64
 	var descriptorSaved bool
@@ -1060,14 +1142,18 @@ func (s *Service) BeginObservation(ctx context.Context, t *core.Title, r core.Re
 				return err
 			}
 			if r.ID == "" {
-				return s.openGate(ctx, gp, t.Key, cmp.Or(r.Indexer, "playback"), s.now().Unix())
+				err := s.openGate(ctx, gp, t.Key, cmp.Or(r.Indexer, "playback"), s.now().Unix())
+				if errors.Is(err, store.ErrAvailabilityPolicyChanged) {
+					return nil
+				}
+				return err
 			}
 			// Keep the descriptor identity from before the health check. Once
 			// the descriptor lands, retry its downstream writes on that revision.
 			digest := observationDigest(r)[:65] + releasePolicyDigest(checked)
 			revision, err = s.writeObservation(ctx, f, *t, checked, policy, digest, guard, args...)
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil // A newer descriptor superseded the checked one.
+			if errors.Is(err, sql.ErrNoRows) || errors.Is(err, errFeedGenerationMigrated) || errors.Is(err, store.ErrAvailabilityPolicyChanged) {
+				return nil // A newer descriptor or migrated generation superseded the checked one.
 			}
 			if err != nil {
 				return err
@@ -1076,6 +1162,9 @@ func (s *Service) BeginObservation(ctx context.Context, t *core.Title, r core.Re
 		}
 		defer s.clearVisibility()
 		_, err := s.saveVerifiedRelease(ctx, f, *t, checked, revision, policy, playbackEvidenceReason, -1, gp, releaseCheckScopes(s.cfg()).forProtocol(cmp.Or(checked.Protocol, f.Protocol)))
+		if errors.Is(err, store.ErrAvailabilityPolicyChanged) {
+			return nil
+		}
 		return err
 	}
 }
@@ -1083,13 +1172,35 @@ func (s *Service) BeginObservation(ctx context.Context, t *core.Title, r core.Re
 // Candidates serves remembered descriptors locally; playback still applies its
 // exact viewer/device policy and validates the selected source.
 func (s *Service) Candidates(ctx context.Context, t *core.Title) []core.Release {
-	args := []any{t.Key}
+	return s.candidates(ctx, t.Key, "", 24)
+}
+
+// Candidate finds a persisted copy for a replayed explicit release selection.
+func (s *Service) Candidate(ctx context.Context, key core.RatingKey, id string) (core.Release, bool) {
+	if id != "" {
+		for _, release := range s.candidates(ctx, key, id, 24) {
+			if release.ID == id {
+				return release, true
+			}
+		}
+	}
+	return core.Release{}, false
+}
+
+func (s *Service) candidates(ctx context.Context, key core.RatingKey, id string, limit int) []core.Release {
+	args := []any{key}
+	filter := "rating_key=?"
+	if id != "" {
+		filter += " AND id=?"
+		args = append(args, id)
+	}
 	allowed := []string{"(source_id='probe' AND generation='probe')"}
-	for _, feed := range s.d.Feeds.FeedSources() {
+	for _, feed := range s.feedSources() {
 		allowed = append(allowed, "(source_id=? AND generation=?)")
 		args = append(args, feed.ID, feed.Generation)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT payload FROM availability_releases WHERE rating_key=? AND (`+strings.Join(allowed, " OR ")+`) ORDER BY verified_at DESC,last_seen DESC LIMIT 24`, args...)
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT payload FROM availability_releases WHERE `+filter+` AND (`+strings.Join(allowed, " OR ")+`) ORDER BY verified_at DESC,last_seen DESC LIMIT ?`, args...)
 	if err != nil {
 		return nil
 	}

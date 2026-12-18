@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -93,10 +94,12 @@ func TestKeepRankingEntryPoints(t *testing.T) {
 	}
 }
 
-// With plugin ranking configured but no ranking session, every Keep entry
-// point records an evidence gap on the context it judges with, including a
-// reusable evaluation prepared under another context. The same release
-// without plugin ranking leaves no gap, and Play records none.
+// Without a plugin host, a profile that ranks with plugins makes every Keep
+// entry point, direct ranking and the feed paths, rank without them as Play
+// does and record plugin-ranking-unavailable, so the title settles with the
+// kind instead of waiting on a gap that never closes. This holds for a
+// reusable evaluation prepared under another context too. A profile without
+// plugin ranking records nothing, and Play records nothing.
 func TestKeepPluginRankingGap(t *testing.T) {
 	for _, plugin := range []bool{true, false} {
 		for _, entry := range []string{"FeedCandidate", "FeedEvaluation", "SearchEvidenceCandidate", "VerifyFeedCandidate", "rankCandidates", "Play"} {
@@ -134,8 +137,18 @@ func TestKeepPluginRankingGap(t *testing.T) {
 					ctx, cov = core.WithSearchCoverage(core.WithExplicitPlay(t.Context()))
 					_, _, _ = s.FeedCandidate(ctx, title, r)
 				}
-				if want := plugin && entry != "Play"; cov.MissingEvidence() != want {
-					t.Fatalf("evidence gap %v, want %v", cov.MissingEvidence(), want)
+				var want []string
+				if plugin && entry != "Play" {
+					want = []string{core.KeepCoveragePluginRankingUnavailable}
+				}
+				// A recorded kind leaves the pass complete for Keep (policy only);
+				// without one nothing is missing at all.
+				complete := cov.KeepPolicyOnly()
+				if len(want) == 0 {
+					complete = !cov.Incomplete()
+				}
+				if got := cov.KeepCoverage(); cov.MissingEvidence() || !complete || !slices.Equal(got, want) {
+					t.Fatalf("gap %v incomplete %v kinds %v, want %v", cov.MissingEvidence(), cov.Incomplete(), got, want)
 				}
 			})
 		}

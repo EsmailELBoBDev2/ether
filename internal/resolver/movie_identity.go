@@ -24,10 +24,13 @@ func (s *Service) MovieReleaseTitleConflicts(ctx context.Context, t *core.Title,
 
 // movieTitleCheck shares the local lookup budget and verdicts across a ranking
 // pass and its retry. Catalogue errors leave the other identity checks in charge.
+// Keep has no latency budget: it asks the local catalogue every time, and an
+// answer it cannot get withholds the ranking until a later pass.
 func (s *Service) movieTitleCheck(ctx context.Context, t *core.Title, req core.SearchRequest) func(core.Release) bool {
 	if s.movieTitleConflict == nil || t.Key.Kind() != core.KindMovie || req.Type != core.TypeMovie {
 		return nil
 	}
+	keep := core.KeepWork(ctx)
 	type namedYear struct {
 		name string
 		year int
@@ -50,14 +53,21 @@ func (s *Service) movieTitleCheck(ctx context.Context, t *core.Title, req core.S
 		if conflict, ok := checked[key]; ok {
 			return conflict
 		}
-		if remaining <= 0 || ctx.Err() != nil {
+		if !keep && remaining <= 0 || ctx.Err() != nil {
+			core.NoteKeepEvidenceGap(ctx)
 			return false
 		}
 		start := time.Now()
-		lookupCtx, cancel := context.WithTimeout(ctx, remaining)
+		lookupCtx, cancel := ctx, context.CancelFunc(func() {})
+		if !keep {
+			lookupCtx, cancel = context.WithTimeout(ctx, remaining)
+		}
 		conflict, err := s.movieTitleConflict(lookupCtx, t.Key, info.Title, info.Year)
 		cancel()
 		remaining -= time.Since(start)
+		if err != nil {
+			core.NoteKeepEvidenceGap(ctx)
+		}
 		if checked == nil {
 			checked = make(map[namedYear]bool)
 		}

@@ -216,13 +216,11 @@ func (c *Catalog) rankTitleUnion(ctx context.Context, plan titleUnionPlan, q cor
 				source = "SELECT * FROM (" + source + ") seek_source WHERE " + seek.where
 				args = append(args, seek.args...)
 			}
-			if q.Sort != core.SortAdded && (len(plan.sources) > 1 || len(seeks) > 1) {
+			if len(plan.sources) > 1 || len(seeks) > 1 {
 				// The per-source indexes bound the inputs to the final merge.
 				source = "SELECT * FROM (" + source + order + " LIMIT ?) source_page"
 				args = append(args, prefix)
 			}
-			// DateCreated branches already follow their date indexes.
-			// Leaving them flat lets the database merge directly to OFFSET.
 			parts = append(parts, source)
 		}
 	}

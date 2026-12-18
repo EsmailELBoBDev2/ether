@@ -37,6 +37,7 @@ CREATE TABLE newznab_account_cooldowns (
 type rateLimitState struct {
 	mu        sync.Mutex
 	account   cooldownAccount
+	keepUntil time.Time
 	until     time.Time // confirmed quota refusal
 	hintUntil time.Time // advisory header on a successful HTTP response
 	recovered time.Time
@@ -109,6 +110,7 @@ func (c *Client) selectCooldownAccount() cooldownAccount {
 	account := c.cooldownAccount()
 	if c.rate.account != account {
 		c.rate.account = account
+		c.rate.keepUntil = time.Time{}
 		c.rate.until, c.rate.hintUntil, c.rate.recovered = time.Time{}, time.Time{}, time.Time{}
 	}
 	return account
@@ -138,7 +140,11 @@ func (c *Client) rateLimitUntil(ctx context.Context) (time.Time, error) {
 			c.rate.until = later(c.rate.until, stored)
 		}
 	}
-	return later(c.rate.until, c.rate.hintUntil), nil
+	until := later(c.rate.until, c.rate.hintUntil)
+	if keepFlight(ctx) {
+		until = later(until, c.rate.keepUntil)
+	}
+	return until, nil
 }
 
 func (c *Client) recordRateLimit(ctx context.Context, retryAfter string, cause error) error {
@@ -160,6 +166,16 @@ func (c *Client) recordRateLimit(ctx context.Context, retryAfter string, cause e
 		} else if prowlarr && errors.As(cause, &ae) && (ae.HTTPStatus == http.StatusTooManyRequests || ae.Code == http.StatusTooManyRequests) {
 			until = now.Add(24 * time.Hour)
 		}
+	}
+	if keepFlight(ctx) && c.Config().IsAddon() {
+		account := c.requestCooldownAccount(ctx)
+		c.rate.mu.Lock()
+		if c.selectCooldownAccount() == account {
+			until = later(until, c.rate.keepUntil)
+			c.rate.keepUntil = until
+		}
+		c.rate.mu.Unlock()
+		return &core.SourceCooldownError{Account: c.Name(), Until: until, Cause: errors.Join(core.ErrBudgetExhausted, cause)}
 	}
 	if key := c.requestPaceKey(ctx); key != "" {
 		c.hosts.pacer(key).noteThrottle()

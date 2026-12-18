@@ -149,13 +149,14 @@ type Server struct {
 	pluginShelvesClosed bool
 	pluginShelfLastGood pluginShelfSnapshots
 
-	activityMu      sync.Mutex
-	activities      map[string]recordedActivity
-	hubCandidates   flight.Group[hubCandidateKey, []hubSpec]
-	emittedHubMu    sync.Mutex
-	emittedHubs     map[string]emittedHub
-	emittedHubBytes int
-	hubPresentation map[string]presentedHub
+	activityMu            sync.Mutex
+	activities            map[string]recordedActivity
+	hubCandidates         flight.Group[hubCandidateKey, []hubSpec]
+	emittedHubMu          sync.Mutex
+	emittedHubs           map[string]emittedHub
+	emittedHubBytes       int
+	hubPresentation       map[string]presentedHub
+	relatedRenderWarnings sync.Map
 
 	historyMu         sync.Mutex
 	historyBoundaries map[historyBoundaryKey]historyBoundary
@@ -259,6 +260,7 @@ type Server struct {
 	// janitor drops those whose client never reports again.
 	termMu       sync.Mutex
 	terms        map[string]termination
+	pauses       map[string]pauseMark
 	decisionArms frontend.DecisionArms
 
 	// Stalled-start watches and Dolby Vision base-layer fallbacks.
@@ -267,6 +269,7 @@ type Server struct {
 	liveDiscovery liveDiscoveryCache
 	liveGuideDay  liveGuideDayCache
 
+	restartHLS              restartHLSWork
 	ctx                     context.Context
 	cancel                  context.CancelFunc
 	wg                      sync.WaitGroup
@@ -335,6 +338,7 @@ func NewServer(d Deps) *Server {
 	s.usePlaybackBroker(host.Sessions)
 	initHost := host
 	s.hostPtr.Store(&initHost)
+	s.restartHLS.started = s.now()
 	initSvc := s.svc()
 	s.svcPtr.Store(&initSvc)
 	s.shelfWriter = &shelfPersistence{pending: map[string]shelfWrite{}, active: map[string]bool{}, wake: make(chan struct{}, 1)}
@@ -920,7 +924,16 @@ func (s *Server) Close() error {
 		s.pluginShelvesClosed = true
 		s.pluginShelfReadsMu.Unlock()
 		s.companion.stop()
+		home := s.homeCache()
+		if home != nil {
+			home.mu.Lock()
+			home.closing = true
+			home.mu.Unlock()
+		}
 		s.pauseDownloads(true)
+		if home != nil {
+			home.work.Wait()
+		}
 		s.liveDiscovery.mu.Lock()
 		s.liveDiscovery.closed = true
 		if s.liveDiscovery.idleTimer != nil {
@@ -931,6 +944,7 @@ func (s *Server) Close() error {
 		s.liveGuideDay.close()
 
 		s.notifier.close()
+		s.restartHLS.close()
 		s.wg.Wait()
 		s.drainShelves()
 		s.clearOwnDecisionArms()
@@ -1288,6 +1302,7 @@ func (s *Server) canSeeSectionCtx(ctx context.Context, u *frontend.User, id int)
 
 func (s *Server) expireTranscodes(now time.Time, ttl time.Duration) {
 	for _, id := range s.transcodes.expire(now, ttl) {
+		s.deleteRestartHLS(id)
 		s.revokeReadCapability(id)
 	}
 }

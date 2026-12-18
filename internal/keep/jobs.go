@@ -9,6 +9,8 @@ import (
 	"math"
 	"slices"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 // Attempt records a candidate verdict in encounter order. A resumed
@@ -25,6 +27,7 @@ const (
 	ReasonAwaitingAdd       = "awaiting-add"
 	ReasonAccountUnreadable = "account-unreadable"
 	ReasonPicked            = "picked"
+	ReasonUnverified        = "health-unverified"
 )
 
 // ReasonWaitingForSlot accompanies JobWaiting on a local capacity refusal.
@@ -41,13 +44,13 @@ func (j Job) active() bool {
 	return j.Status == JobQueued || j.Status == JobRunning || j.Status == JobParked
 }
 
-const jobColumns = `id,keep_id,title_key,keep_revision,binding_revision,batch,kind,status,outcome,reason,adds,tried,attempts,retry_at,owner_node,lease_until,resume_release,wait_until,waiting_since,revision,created_at,updated_at`
+const jobColumns = `id,keep_id,title_key,keep_revision,binding_revision,batch,kind,status,outcome,reason,adds,tried,attempts,retry_at,owner_node,lease_until,resume_release,wait_until,waiting_since,coverage,revision,created_at,updated_at`
 
 func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 	var j Job
 	var until, since, created, updated, retry, lease int64
 	var attempts string
-	err := row.Scan(&j.ID, &j.KeepID, &j.TitleKey, &j.KeepRevision, &j.BindingRevision, &j.Batch, &j.Kind, &j.Status, &j.Outcome, &j.Reason, &j.Adds, &j.Tried, &attempts, &retry, &j.OwnerNode, &lease, &j.ResumeRelease, &until, &since, &j.Revision, &created, &updated)
+	err := row.Scan(&j.ID, &j.KeepID, &j.TitleKey, &j.KeepRevision, &j.BindingRevision, &j.Batch, &j.Kind, &j.Status, &j.Outcome, &j.Reason, &j.Adds, &j.Tried, &attempts, &retry, &j.OwnerNode, &lease, &j.ResumeRelease, &until, &since, &j.Coverage, &j.Revision, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Job{}, ErrNotFound
 	}
@@ -101,9 +104,9 @@ func (s *Store) AddJob(ctx context.Context, j Job) (Job, error) {
 		if err != nil {
 			return err
 		}
-		out, err = scanJob(tx.QueryRowContext(ctx, `INSERT INTO keep_jobs(keep_id,title_key,keep_revision,binding_revision,batch,kind,status,outcome,reason,adds,tried,attempts,retry_at,owner_node,lease_until,resume_release,wait_until,waiting_since,revision,created_at,updated_at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?) RETURNING `+jobColumns,
-			j.KeepID, j.TitleKey, k.Revision, revision, j.Batch, j.Kind, j.Status, j.Outcome, j.Reason, j.Adds, j.Tried, string(data), ms(j.RetryAt), j.OwnerNode, ms(j.LeaseUntil), j.ResumeRelease, ms(j.WaitUntil), ms(j.WaitingSince), now, now))
+		out, err = scanJob(tx.QueryRowContext(ctx, `INSERT INTO keep_jobs(keep_id,title_key,keep_revision,binding_revision,batch,kind,status,outcome,reason,adds,tried,attempts,retry_at,owner_node,lease_until,resume_release,wait_until,waiting_since,coverage,revision,created_at,updated_at)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?) RETURNING `+jobColumns,
+			j.KeepID, j.TitleKey, k.Revision, revision, j.Batch, j.Kind, j.Status, j.Outcome, j.Reason, j.Adds, j.Tried, string(data), ms(j.RetryAt), j.OwnerNode, ms(j.LeaseUntil), j.ResumeRelease, ms(j.WaitUntil), ms(j.WaitingSince), j.Coverage, now, now))
 		return err
 	})
 	return out, err
@@ -149,7 +152,10 @@ func validateJob(j Job, now time.Time, recordedAdds int) error {
 			return fmt.Errorf("keep: invalid attempt")
 		}
 	}
-	known := j.Reason == ReasonAwaitingAdd || j.Reason == ReasonAccountUnreadable || j.Reason == ReasonPicked
+	if !core.ValidKeepCoverage(j.Coverage) {
+		return fmt.Errorf("keep: invalid job coverage")
+	}
+	known := j.Reason == ReasonUnverified || j.Reason == ReasonAwaitingAdd || j.Reason == ReasonAccountUnreadable || j.Reason == ReasonPicked
 	slotWait := j.Reason == ReasonWaitingForSlot && j.Outcome == JobWaiting
 	if !slices.Contains([]JobKind{JobAdd, JobRetry, JobPutBack}, j.Kind) || !slices.Contains(jobOutcomes, j.Outcome) || j.Reason != "" && !known && !slotWait && !slices.Contains(needNames[1:], j.Reason) {
 		return fmt.Errorf("keep: invalid job kind, outcome or reason")
@@ -197,9 +203,9 @@ func (s *Store) UpdateJob(ctx context.Context, j Job) (Job, error) {
 		j.OwnerNode = ""
 		j.LeaseUntil = time.Time{}
 	}
-	out, err := scanJob(s.db.QueryRowContext(ctx, `UPDATE keep_jobs SET status=?,outcome=?,reason=?,adds=?,tried=?,attempts=?,retry_at=?,owner_node=?,lease_until=?,resume_release=?,wait_until=?,waiting_since=?,revision=revision+1,updated_at=?
+	out, err := scanJob(s.db.QueryRowContext(ctx, `UPDATE keep_jobs SET status=?,outcome=?,reason=?,adds=?,tried=?,attempts=?,retry_at=?,owner_node=?,lease_until=?,resume_release=?,wait_until=?,waiting_since=?,coverage=?,revision=revision+1,updated_at=?
 WHERE id=? AND revision=? AND adds<=? AND tried<=? AND status IN ('queued','running','waiting') AND (status<>'running' OR (owner_node=? AND lease_until>?)) RETURNING `+jobColumns,
-		j.Status, j.Outcome, j.Reason, j.Adds, j.Tried, string(data), ms(j.RetryAt), j.OwnerNode, ms(j.LeaseUntil), j.ResumeRelease, ms(j.WaitUntil), ms(j.WaitingSince), now, j.ID, j.Revision, j.Adds, j.Tried, owner, now))
+		j.Status, j.Outcome, j.Reason, j.Adds, j.Tried, string(data), ms(j.RetryAt), j.OwnerNode, ms(j.LeaseUntil), j.ResumeRelease, ms(j.WaitUntil), ms(j.WaitingSince), j.Coverage, now, j.ID, j.Revision, j.Adds, j.Tried, owner, now))
 	if errors.Is(err, ErrNotFound) {
 		return Job{}, ErrStale
 	}

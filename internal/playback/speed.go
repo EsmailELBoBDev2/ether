@@ -241,7 +241,7 @@ func mediaBps(info core.MediaInfo, size int64) float64 {
 	return 0
 }
 
-// RecentSourceRouteKbps reports raw measured input capacity for ABR admission.
+// RecentSourceRouteKbps reports raw measured input capacity for runtime rendition warming.
 func (m *Manager) RecentSourceRouteKbps(ps *core.PlaySession) int {
 	if remoteSourceBitrate(ps) == 0 {
 		return 0
@@ -511,6 +511,7 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	}
 	s.mu.Lock()
 	decision, downs, misses, viewerState := s.decision, s.downFailovers, s.downMisses, s.viewerState
+	startupEpoch, tracksStartup := s.startupDeliveryEpoch, s.tracksStartupDeliveryLocked(g)
 	realPlay := !s.caps.Download && (viewerState == "playing" || !s.exp.pictureAt.IsZero() ||
 		s.caps.NoPlaybackTelemetry && s.mediaDeliveredLocked())
 	s.mu.Unlock()
@@ -559,7 +560,7 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	}
 	blocked := evidence.blocked
 	if (tracksSeeks || (!hasHLS && decision == core.DecisionDirectPlay)) &&
-		m.checkStartupStarvation(s, g, recovery, blocked, now) {
+		m.checkStartupStarvation(s, g, recovery, blocked, now, startupEpoch) {
 		return
 	}
 	m.noteTimelineStall(s, now)
@@ -768,6 +769,9 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	}
 	checks.slowChecks = 0
 	s.speedMu.Unlock()
+	if tracksStartup {
+		s.noteStartupDeliveryInterruption(g, startupEpoch)
+	}
 	if learnsPlaybackSpeed && realPlay {
 		g.observePlaybackSpeed(observer, s.ident.key, now, true)
 	}

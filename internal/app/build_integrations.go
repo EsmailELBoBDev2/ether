@@ -63,6 +63,7 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 	a.optionalStartup(ctx, "push", "Push notifications", a.notifications.InitializePush(ctx))
 	a.buildDiscovery()
 	a.episodeorder = episodeorder.New(a.db, a.tmdb, a.catalog)
+	a.closers = append(a.closers, a.episodeorder.StartGroupWrites(a.log))
 	a.catalog.SetMetadataEpisodeGroupMapping(a.episodeorder.MetadataGroupMapping)
 	a.buildUploadBudget()
 	step()
@@ -73,13 +74,15 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 
 	step()
 	step = a.startupStep("availability and previews")
-	a.optionalStartup(ctx, "availability", "Availability checks", a.buildAvailability())
 	a.buildExtras()
 	a.optionalStartup(ctx, "prerolls", "Pre-rolls", a.buildPrerolls())
 	step()
 	step = a.startupStep("plugins and extensibility")
-	a.buildExtensibility(ctx, cfg)
+	err = a.buildExtensibility(ctx, cfg)
 	step()
+	if err != nil {
+		return err
+	}
 	step = a.startupStep("row options and DVR library")
 	a.optionalStartup(ctx, "row-options", "Home screen row settings", a.personalize.MigrateEtherRowOptions(ctx))
 	a.optionalStartup(ctx, "plugin-rows", "Add-on rows", a.collections.PruneEtherRowPlugins(ctx))

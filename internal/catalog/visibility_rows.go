@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -15,8 +17,61 @@ import (
 // readVisibilityRows returns one row per requested title with just the
 // required policy facts. This keeps repeated title keys and fact tags out of
 // the driver result and permits an indexed lookup for each selected facet.
+type requestVisibilityRows struct {
+	mu    sync.Mutex
+	byKey map[core.RatingKey]core.Title
+}
+
 func (c *Catalog) readVisibilityRows(ctx context.Context, args []any, facts core.TitleFacts) ([]core.Title, error) {
-	return c.readVisibilityRowFacts(ctx, args, facts, facts != 0, false)
+	cache := core.SearchMemoFrom(ctx)
+	if len(args) == 0 || cache == nil {
+		return c.readVisibilityRowFacts(ctx, args, facts, facts != 0, false)
+	}
+	// Share raw projections, including misses, without sharing policy
+	// decisions. Different fact sets and catalogue snapshots stay separate.
+	keys := make([]core.RatingKey, len(args))
+	for n, arg := range args {
+		key, ok := arg.(int64)
+		if !ok {
+			return c.readVisibilityRowFacts(ctx, args, facts, facts != 0, false)
+		}
+		keys[n] = core.RatingKey(key)
+	}
+	id := fmt.Sprintf("catalog:visibility-rows:%p:%p:%d:%d", c, c.metadataReader(ctx), c.writeGen.Load(), facts)
+	memo := cache.LoadOrStore(id, &requestVisibilityRows{byKey: make(map[core.RatingKey]core.Title)}).(*requestVisibilityRows)
+	memo.mu.Lock()
+	defer memo.mu.Unlock()
+	var missing []any
+	seen := make(map[core.RatingKey]bool, len(keys))
+	for _, key := range keys {
+		if _, found := memo.byKey[key]; !found && !seen[key] {
+			missing = append(missing, int64(key))
+		}
+		seen[key] = true
+	}
+	if len(missing) > 0 {
+		rows, err := c.readVisibilityRowFacts(ctx, missing, facts, facts != 0, false)
+		if err != nil {
+			return nil, err
+		}
+		for _, value := range missing {
+			memo.byKey[core.RatingKey(value.(int64))] = core.Title{}
+		}
+		for _, row := range rows {
+			memo.byKey[row.Key] = row
+		}
+	}
+	out := make([]core.Title, 0, len(seen))
+	for _, key := range keys {
+		if !seen[key] {
+			continue
+		}
+		delete(seen, key)
+		if row := memo.byKey[key]; row.Key != 0 {
+			out = append(out, cloneTitle(row))
+		}
+	}
+	return out, nil
 }
 
 func (c *Catalog) readVisibilityRowFacts(ctx context.Context, args []any, facts core.TitleFacts, episodeAir, parentPolicy bool) ([]core.Title, error) {
@@ -55,8 +110,8 @@ func (c *Catalog) readVisibilityRowFacts(ctx context.Context, args []any, facts 
 			"COALESCE(show.enforcement_rating,'')", "COALESCE(show.certifications,'')",
 			textFactList(c.db, "catalog_keywords", "keyword", "show.key"))
 	}
-	rows, err := c.db.QueryContext(ctx, "SELECT "+strings.Join(columns, ",")+" FROM catalog_titles t"+joins+
-		" WHERE t.key IN ("+placeholders(len(args))+")", args...)
+	_, args = c.jsonHydrationKeys(args)
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), keyedTitleRows(c.db, strings.Join(columns, ","), joins, ""), args...)
 	if err != nil {
 		return nil, err
 	}

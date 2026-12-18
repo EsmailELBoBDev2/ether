@@ -218,6 +218,9 @@ type ReleaseFeed struct {
 	Protocol   string      `json:"protocol"`
 	Supported  bool        `json:"supported"`
 	Reason     string      `json:"reason,omitempty"`
+	// LegacyGeneration is populated only when reading upgrade inputs.
+	LegacyGeneration      string `json:"-"`
+	FirstResultGeneration string `json:"-"`
 	// DailyLimit is the indexer's own cap. Zero means unspecified or unlimited.
 	DailyLimit          int  `json:"dailyLimit,omitempty"`
 	UnlimitedDailyLimit bool `json:"unlimitedDailyLimit,omitempty"`

@@ -116,7 +116,8 @@ type Release struct {
 	// RememberedVersion marks a playback pick made by a saved viewer choice.
 	RememberedVersion bool `json:"-"`
 	// RuntimeRejection is set on the resolver’s title-scoped rejection record.
-	RuntimeRejection string `json:"runtimeRejection,omitempty"`
+	RuntimeRejection         string        `json:"runtimeRejection,omitempty"`
+	RuntimeRejectionDuration time.Duration `json:"runtimeRejectionDuration,omitempty"`
 	// LocalEpisode is the requested coordinate on a native local release,
 	// which can cover several episodes under one file ID.
 	LocalEpisode EpisodeNumber `json:"-"`
@@ -135,6 +136,7 @@ type Release struct {
 	Fallbacks        []Release   `json:"-"`                    // alternate indexer copies merged during multi-indexer search
 	ID               string      `json:"id"`                   // stable: sha1(indexer + guid)
 	GUID             string      `json:"guid"`                 // indexer guid
+	GUIDAttr         string      `json:"guidAttr,omitempty"`   // plain refetch id vetted by the indexer client: the newznab guid attribute, else a bare <guid> (often a details link); never a link or a configured secret; read by search history only
 	Indexer          string      `json:"indexer"`              // indexer name
 	Name             string      `json:"name"`                 // release name
 	NZBURL           string      `json:"nzbUrl"`
@@ -641,8 +643,8 @@ type Resolution struct {
 	Release         Release   `json:"release"`
 	NZB             []byte    `json:"-"`
 	Alternates      []Release `json:"alternates"` // next candidates, best first
-	// VideoCopyAlternates identifies the alternatives that can copy video
-	// under the current Auto policy. Nil means ordinary fallback ordering.
+	// VideoCopyAlternates records video-copy eligibility for the selected
+	// release and its alternates. Nil means ordinary fallback ordering.
 	VideoCopyAlternates map[string]bool `json:"-"`
 	// VerifiedAlternates carries the payloads of checked alternates. Treat it as read-only.
 	VerifiedAlternates map[string][]byte `json:"-"`
@@ -660,6 +662,8 @@ type Resolution struct {
 	// Usenet payload before the full health verdict when selection is settled
 	// or its ranked health check was inconclusive.
 	DeferredPlaybackHealth bool `json:"-"`
+	// UnverifiedPlaybackFallback identifies a lead used after ranked health checks timed out.
+	UnverifiedPlaybackFallback bool `json:"-"`
 	// CacheTier is the cache tier the decision gave the chosen copy: 2 =
 	// complete in the segment cache, 1 = the last-played copy, partly cached,
 	// 0 = neither.
@@ -962,6 +966,13 @@ func normalizedReleaseIdentity(name string) string {
 		}
 	}
 	return b.String()
+}
+
+// PlayingCopy is the source evidence from a local playback session.
+type PlayingCopy struct {
+	Resolution Resolution
+	Media      MediaInfo
+	LastPlayed time.Time
 }
 
 // ReleaseCacheState describes the indexed local segments for one release.

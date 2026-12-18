@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -48,6 +49,34 @@ func WithDetailEnrichmentBudget(ctx context.Context, budget time.Duration) (cont
 func DetailEnrichment(ctx context.Context) bool {
 	optional, _ := ctx.Value(detailEnrichmentKey{}).(bool)
 	return optional
+}
+
+type detailRowSnapshotKey struct{}
+
+// WithDetailRowSnapshot reads published shelves on the request's deadline.
+// The caller can omit its embedded rows if a source only had a partial snapshot.
+func WithDetailRowSnapshot(ctx context.Context) (context.Context, func() bool) {
+	incomplete := new(atomic.Bool)
+	ctx = context.WithValue(WithColdDetail(WithLocalResponse(ctx), 0), detailRowSnapshotKey{}, incomplete)
+	return ctx, incomplete.Load
+}
+
+func DetailRowSnapshot(ctx context.Context) bool {
+	return ctx.Value(detailRowSnapshotKey{}) != nil
+}
+
+func ReportIncompleteDetailRows(ctx context.Context) {
+	if incomplete, ok := ctx.Value(detailRowSnapshotKey{}).(*atomic.Bool); ok {
+		incomplete.Store(true)
+	}
+}
+
+// WithDetailRowRead preserves the optional deadline for other protocols.
+func WithDetailRowRead(ctx context.Context) (context.Context, context.CancelFunc) {
+	if DetailRowSnapshot(ctx) {
+		return context.WithCancel(ctx)
+	}
+	return WithDetailEnrichment(ctx)
 }
 
 // WithColdDetail permits one bounded provider payload for this exact page's
@@ -135,16 +164,28 @@ func CompleteEpisodeList(ctx context.Context, show RatingKey) bool {
 }
 
 type homeWorkPendingKey struct{}
+type fullHomeRowsKey struct{}
 
 // WithHomeWorkPending observes deferred work that can change a home page.
 func WithHomeWorkPending(ctx context.Context, pending func()) context.Context {
 	return context.WithValue(ctx, homeWorkPendingKey{}, pending)
 }
 
-// HomePrefersReadyRows reports whether the caller can return a partial page.
+// WithFullHomeWorkPending tracks incomplete rows while allowing callers to
+// wait for candidate data that a short foreground read would skip.
+func WithFullHomeWorkPending(ctx context.Context, pending func()) context.Context {
+	return WithHomeWorkPending(context.WithValue(ctx, fullHomeRowsKey{}, true), pending)
+}
+
+func HomeNeedsFullRows(ctx context.Context) bool {
+	full, _ := ctx.Value(fullHomeRowsKey{}).(bool)
+	return full
+}
+
+// HomePrefersReadyRows reports whether the caller should skip slow inputs.
 func HomePrefersReadyRows(ctx context.Context) bool {
 	_, ok := ctx.Value(homeWorkPendingKey{}).(func())
-	return ok
+	return ok && !HomeNeedsFullRows(ctx)
 }
 
 func ReportHomeWorkPending(ctx context.Context) {

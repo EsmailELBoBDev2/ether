@@ -410,7 +410,7 @@ func (m *Manager) pluginFlowActionHandler(r Record, act FlowActionMeta, resolve 
 				return flows.ActionResult{}, err
 			}
 			if g.revoked(string(CapFlowActions)) || man.Ether == nil || !man.HasCapability(CapFlowActions) {
-				(&host{m: m, plugin: pluginID}).noteDenied(string(CapFlowActions))
+				(&host{m: m, plugin: pluginID}).noteDenied(ctx, string(CapFlowActions))
 				return flows.ActionResult{}, fmt.Errorf("%w: %s", ErrPermissionDenied, CapFlowActions)
 			}
 
@@ -600,14 +600,14 @@ func (h *host) PublishEvent(ctx context.Context, key string, payload json.RawMes
 	man := r.Manifest
 	man.Ether = man.EffectiveEther()
 	if g.revoked(string(CapEvents)) || man.Ether == nil || !man.HasCapability(CapEvents) {
-		h.noteDenied(string(CapEvents))
+		h.noteDenied(ctx, string(CapEvents))
 		return fmt.Errorf("%w: %s", ErrPermissionDenied, CapEvents)
 	}
 
 	_, schema, err := ValidatePublishEventCall(man, key, payload)
 	if err != nil {
 		if errors.Is(err, ErrPermissionDenied) {
-			h.noteDenied(string(CapEvents))
+			h.noteDenied(ctx, string(CapEvents))
 		}
 		return err
 	}

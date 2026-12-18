@@ -66,14 +66,43 @@ func noteBootstrapDeadline(r *http.Request, expiry time.Time) {
 
 func noteBootstrapRow(r *http.Request, req frontend.RowViewPageRequest) {
 	if lease, ok := r.Context().Value(bootstrapDeadlineKey{}).(*bootstrapDeadline); ok {
+		for n := len(lease.rows) - 1; n >= 0; n-- {
+			previous := &lease.rows[n]
+			if previous.ID != req.ID {
+				continue
+			}
+			previousEnd, end := previous.Offset+previous.Limit, req.Offset+req.Limit
+			start := min(previous.Offset, req.Offset)
+			limit := max(previousEnd, end) - start
+			if req.Offset <= previousEnd && previous.Offset <= end && limit <= 100 {
+				previous.Offset, previous.Limit = start, limit
+				return
+			}
+			break
+		}
 		lease.rows = append(lease.rows, req)
 	}
 }
 
 func (i *instance) validateBootstrapRows(ctx context.Context, rows []frontend.RowViewPageRequest, expires time.Time) error {
-	if len(rows) > 0 {
-		if source, ok := i.host.Experience.(frontend.RowViewValidator); ok {
-			if err := source.ValidateRowViews(ctx, rows); err != nil {
+	if source, ok := i.host.Experience.(frontend.RowViewValidator); ok {
+		// Each validation batch can carry one page per visit. Group any
+		// backfill pages that could not fit the first request separately.
+		var batches [][]frontend.RowViewPageRequest
+		next := map[string]int{}
+		for _, req := range rows {
+			n := next[req.ID]
+			for n < len(batches) && len(batches[n]) >= 100 {
+				n++
+			}
+			if n == len(batches) {
+				batches = append(batches, nil)
+			}
+			batches[n] = append(batches[n], req)
+			next[req.ID] = n + 1
+		}
+		for _, batch := range batches {
+			if err := source.ValidateRowViews(ctx, batch); err != nil {
 				if errors.Is(err, frontend.ErrNotFound) {
 					return frontend.ErrRowViewStale
 				}
@@ -143,7 +172,7 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 		// Credentials scope the image grants and cursor scope includes the complete
 		// viewer policy. Do not reuse wire responses between refresh families/devices,
 		// certificate-region preferences, or viewer spoiler-free preferences.
-		scope := hashJSON([]any{v, dev, token, avatar, spoilerFree, downloads, live, plexHomeSwitchAllowed, r.URL.RequestURI(), i.appearanceDocument().etag, i.livePreviewMode(), i.trailerPlaybackMode(), i.liveEventsAvailable(), i.extrasAvailable(), i.extraPlaybackAvailable(), i.previewAvailable(), i.themeAvailable(), i.capabilitiesRevision(), i.signInMethods(), i.preferredRatingRegions(r), screensGeneration, i.resumeRevision(), screenClient(r), frontend.ScreenPreviewFrom(r.Context())})
+		scope := hashJSON([]any{v, v.DefaultVelaSkinID, dev, token, avatar, spoilerFree, downloads, live, plexHomeSwitchAllowed, r.URL.RequestURI(), i.appearanceDocument().etag, i.livePreviewMode(), i.trailerPlaybackMode(), i.liveEventsAvailable(), i.extrasAvailable(), i.extraPlaybackAvailable(), i.previewAvailable(), i.themeAvailable(), i.capabilitiesRevision(), i.signInMethods(), i.preferredRatingRegions(r), screensGeneration, i.resumeRevision(), screenClient(r), frontend.ScreenPreviewFrom(r.Context())})
 		var before frontend.HomeRevision
 		cacheable := false
 		if hasRevision {
@@ -308,7 +337,7 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 				currentViewer, currentToken, authErr := i.viewer(request.WithContext(ctx))
 				current, available, err := source.HomeRevision(ctx, v)
 				sf, sfErr := i.viewerSpoilerFree(ctx, v)
-				if authErr == nil && currentToken == token && hashJSON(currentViewer) == hashJSON(v) &&
+				if authErr == nil && currentToken == token && hashJSON(currentViewer) == hashJSON(v) && currentViewer.DefaultVelaSkinID == v.DefaultVelaSkinID &&
 					err == nil && sfErr == nil && available && current.Policy == fallback.revision.Policy &&
 					sf == spoilerFree && i.plexHomeSwitchAllowed(v) == plexHomeSwitchAllowed &&
 					screensGeneration == i.screensGeneration() && sameBootstrapAccess(fallback.freshness, i.bootstrapFreshness()) {

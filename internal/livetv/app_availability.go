@@ -31,6 +31,11 @@ type appAvailabilityRevision struct {
 	lineup, policy int64
 }
 
+type appAvailabilityInputs struct {
+	revision  appAvailabilityRevision
+	available bool
+}
+
 type appAvailabilityEntry struct {
 	revision     appAvailabilityRevision
 	check        *appAvailabilityCheck
@@ -133,15 +138,25 @@ func (s *Service) WaitForAppAvailability(ctx context.Context, u *core.User) erro
 }
 
 func (s *Service) readAppAvailability(ctx context.Context, u *core.User, key appAudience) (appAvailability, *appAvailabilityCheck, error) {
-	// The cheap existence probe detects the first channel committed by a peer.
-	if !s.hasChannels.Load() && !s.enabled(ctx) {
-		return appAvailability{}, nil, ctx.Err()
+	inputs, err := reqmemo.Do(ctx, fmt.Sprintf("livetv-app-revision:%p", s), func() (appAvailabilityInputs, error) {
+		var in appAvailabilityInputs
+		// The cheap existence probe detects the first channel committed by a peer.
+		in.available = s.hasChannels.Load() || s.enabled(ctx)
+		if !in.available {
+			return in, ctx.Err()
+		}
+		err := s.o.DB.QueryRowContext(ctx, `SELECT c.generation, v.generation
+			FROM livetv_channel_epoch c CROSS JOIN viewer_policy_epoch v WHERE c.id=1 AND v.id=1`).
+			Scan(&in.revision.lineup, &in.revision.policy)
+		return in, err
+	})
+	if !inputs.available {
+		return appAvailability{}, nil, err
 	}
-	var revision appAvailabilityRevision
-	if err := s.o.DB.QueryRowContext(ctx, `SELECT c.generation, v.generation
-		FROM livetv_channel_epoch c CROSS JOIN viewer_policy_epoch v WHERE c.id=1 AND v.id=1`).Scan(&revision.lineup, &revision.policy); err != nil {
+	if err != nil {
 		return appAvailability{visible: true}, nil, err
 	}
+	revision := inputs.revision
 	cache := &s.appAvailability
 	cache.mu.Lock()
 	defer cache.mu.Unlock()

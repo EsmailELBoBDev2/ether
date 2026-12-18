@@ -950,25 +950,17 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 
 	var total int
 	var err error
-	var projectedTotal bool
 	if q.NoTotal {
 		total = offset + limit
 	} else {
-		if boundedTotal && published {
-			total, projectedTotal, err = c.countStoredEpisodesBySeries(ctx, q.Filter)
-		}
-		if err == nil && !projectedTotal {
-			total, err = c.CountStoredEpisodes(ctx, q.Filter)
-		}
+		total, err = c.CountStoredEpisodes(ctx, q.Filter)
 		if err != nil {
 			return core.Page{}, err
 		}
-		if (projectedTotal || !boundedTotal || total <= itemTotalCap) && (total == 0 || offset >= total) {
+		if (!boundedTotal || total <= itemTotalCap) && (total == 0 || offset >= total) {
 			return core.Page{Items: []core.Title{}, Total: total, TotalExact: published}, nil
 		}
 	}
-	// The stored total is exact even above the generic match-count ceiling.
-	boundedTotal = boundedTotal && !projectedTotal
 
 	if boundedTotal && total > itemTotalCap {
 		pageLimit := limit
@@ -1071,7 +1063,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	// A popularity page can seek the stored order directly, including the
 	// common all-zero case. Avoid a separate probe of the entire population.
 	smallScoped := q.Filter.EpisodeShowKey != 0 || storedShowScoped(q.Filter) &&
-		((!q.NoTotal && !boundedTotal && total <= 5000 && !projectedTotal) || hasCollectionMembers(q.Filter) || ownedLibrarySource(q.Filter))
+		((!q.NoTotal && !boundedTotal && total <= 5000) || hasCollectionMembers(q.Filter) || ownedLibrarySource(q.Filter))
 	var items []core.Title
 	if len(seekSpecs) != 0 && afterKey != 0 && !keyOrder && !resumable && !played {
 		items, err = c.seekEpisodePage(ctx, q, seekSpecs, afterKey, limit)

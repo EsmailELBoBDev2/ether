@@ -55,6 +55,13 @@ func (s *Service) releaseAudioLanguages(rel core.Release, original string) []str
 	return estimateAudioLanguages(rel.Info, original, rel.SourceLanguage)
 }
 
+// untaggedLanguageCandidate ignores the catalogue's original language.
+// A source language or a known audio track is evidence about the release itself.
+func untaggedLanguageCandidate(rel core.Release, probed []string) bool {
+	return len(rel.Info.Languages) == 0 && len(probed) == 0 &&
+		len(estimateAudioLanguages(rel.Info, "", rel.SourceLanguage)) == 0
+}
+
 // menuAudioCandidates is acceptableVariantAudio plus the releases a
 // per-language version needs: a copy in one of langs stays in the menu
 // pool even when ranking marked its audio unaccepted, so the language

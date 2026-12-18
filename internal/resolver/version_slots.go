@@ -1279,6 +1279,7 @@ func (s *Service) slotPlanVariants(req core.ResolveRequest, profile core.Quality
 
 type slotMatcher struct {
 	primary    func(candidate) bool
+	untagged   func(candidate) bool
 	sameHeight func(candidate) bool
 	stepDown   func(candidate) bool
 	targetH    int
@@ -1297,13 +1298,15 @@ func (s *Service) newSlotMatcher(slot versionSlot, selected int, picks []core.Re
 			stepDown:   func(candidate) bool { return false },
 		}
 	case "language":
-		// Failover stays in the chosen language: every height carrying
-		// it is primary, in ranked order, and nothing steps outside it.
+		// Try matches at any admitted height before falling back to untagged releases.
 		targetH := slotPick.Info.ResolutionTier()
 		return slotMatcher{
 			targetH: targetH,
 			primary: func(c candidate) bool {
 				return languageCovered(s.releaseAudioLanguages(c.rel, original), slot.Language)
+			},
+			untagged: func(c candidate) bool {
+				return untaggedLanguageCandidate(c.rel, s.probedAudioLanguagesFor(c.rel))
 			},
 			sameHeight: func(candidate) bool { return false },
 			stepDown:   func(candidate) bool { return false },
@@ -1418,7 +1421,7 @@ func partitionSlotCandidates(m slotMatcher, selected int, picks []core.Release, 
 	var earlierPrimary []candidate
 	for _, c := range pool {
 		switch {
-		case c.rel.ID == slotPickID || m.primary(c):
+		case (m.untagged == nil && c.rel.ID == slotPickID) || m.primary(c):
 			if slotPickID != "" && c.rel.ID == slotPickID {
 				picked = append(picked, c)
 			} else if earlier[c.rel.ID] {
@@ -1436,6 +1439,13 @@ func partitionSlotCandidates(m slotMatcher, selected int, picks []core.Release, 
 	slotPrimary = append(slotPrimary, picked...)
 	slotPrimary = append(slotPrimary, unpickedPrimary...)
 	slotPrimary = append(slotPrimary, earlierPrimary...)
+	if len(slotPrimary) == 0 && m.untagged != nil {
+		for _, c := range pool {
+			if m.untagged(c) {
+				slotPrimary = append(slotPrimary, c)
+			}
+		}
+	}
 	return slotPrimary, sameHeight, stepDown
 }
 
@@ -1690,14 +1700,44 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 			return rel
 		}
 		offer.Release = withLanguageEstimate(offer.Release)
+		if p.slot.Kind == "language" {
+			offer.AudioLanguage = p.slot.Language
+		}
 		equivalent := releasepolicy.NewVersionFallback(offer, want)
 		matchesSlot := matcher.primary
 		matcher.primary = func(c candidate) bool {
+			if p.slot.Kind == "language" {
+				probe, _ := s.probedMediaIn(probeCtx, c.rel)
+				if c.rel.ID == shown.ID && !offer.Info.Estimated && len(offer.Info.Streams) > 0 {
+					probe = offer.Info
+				}
+				langs := releasepolicy.ProbedAudioLanguages(probe.Streams)
+				if len(langs) == 0 {
+					langs = estimateAudioLanguages(c.rel.Info, original, c.rel.SourceLanguage)
+				}
+				return languageCovered(langs, p.slot.Language) && equivalent.Allows(withLanguageEstimate(c.rel), probe)
+			}
 			if (p.slot.Kind == "resolution" || (p.slot.Kind == "tier" && p.slot.Source != "")) && !matchesSlot(c) {
 				return false
 			}
 			probe, _ := s.probedMediaIn(probeCtx, c.rel)
 			return equivalent.Allows(withLanguageEstimate(c.rel), probe)
+		}
+		if p.slot.Kind == "language" {
+			matcher.untagged = func(c candidate) bool {
+				probe, _ := s.probedMediaIn(probeCtx, c.rel)
+				if c.rel.ID == shown.ID && !offer.Info.Estimated && len(offer.Info.Streams) > 0 {
+					probe = offer.Info
+				}
+				if !untaggedLanguageCandidate(c.rel, releasepolicy.ProbedAudioLanguages(probe.Streams)) {
+					return false
+				}
+				// Use the slot language for the comparison only, preserving
+				// the concrete offer's video and edition constraints.
+				rel := c.rel
+				rel.Info.Languages = []string{p.slot.Language}
+				return equivalent.Allows(rel, probe)
+			}
 		}
 	}
 	if shown.ID != "" || p.req.PreferredOnly {

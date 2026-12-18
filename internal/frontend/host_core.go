@@ -413,9 +413,29 @@ func ExplicitPlay(ctx context.Context) bool {
 	return core.ExplicitPlay(ctx)
 }
 
+// WithClientRead marks a client read that should serve stored metadata during refresh.
+func WithClientRead(ctx context.Context) context.Context {
+	return core.WithClientRead(ctx)
+}
+
 // WithColdDetail identifies the single title page allowed a minimum cold fill.
 func WithColdDetail(ctx context.Context, key RatingKey) context.Context {
 	return core.WithColdDetail(ctx, key)
+}
+
+// WithColdPublicationWait caps the time a direct open can wait for publication.
+func WithColdPublicationWait(ctx context.Context, wait time.Duration) context.Context {
+	return core.WithColdPublicationWait(ctx, wait)
+}
+
+// WithPublicationWaitScope lets a request yield admission while publication runs.
+func WithPublicationWaitScope(ctx context.Context, scope func(func() error) error) context.Context {
+	return core.WithPublicationWaitScope(ctx, scope)
+}
+
+// DuringPublicationWait runs wait through the request's publication wait scope.
+func DuringPublicationWait(ctx context.Context, wait func() error) error {
+	return core.DuringPublicationWait(ctx, wait)
 }
 
 // ColdDetail reports whether key is the exact page allowed a cold fill.

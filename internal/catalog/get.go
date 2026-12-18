@@ -287,7 +287,7 @@ func (c *Catalog) get(ctx context.Context, key core.RatingKey) (*core.Title, err
 	case core.KindMovie:
 		return c.getMovie(ctx, key.TMDB())
 	case core.KindShow:
-		return c.getShow(ctx, key.TMDB())
+		return c.readShow(ctx, key.TMDB(), true)
 	case core.KindSeason:
 		return c.getSeason(ctx, key)
 	case core.KindEpisode:
@@ -462,6 +462,10 @@ func (c *Catalog) showFresh(st *storedTitle) bool {
 }
 
 func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
+	return c.readShow(ctx, id, false)
+}
+
+func (c *Catalog) readShow(ctx context.Context, id int64, detailRead bool) (*core.Title, error) {
 	key := core.ShowKey(id)
 	st, err := c.loadByKey(ctx, key)
 	if err == nil && c.showFresh(st) {
@@ -539,8 +543,14 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 		}
 		return c.showAfterColdWait(ctx, key, fillErr)
 	}
+	if !strict && st != nil && st.detail && core.ClientRead(ctx) {
+		_ = c.hydrate(ctx, showRefreshKey(id), 0, fetch)
+		return &st.t, nil
+	}
 	wait := c.listReadWait(held || (st != nil && st.detail), fromList)
-	if strict {
+	// A direct read of stale details can wait within the usual budget.
+	// Internal show lookups and list-only summaries keep their fast path.
+	if strict || (detailRead && st != nil && st.detail && !core.LocalResponse(ctx)) {
 		wait = hydrateWait
 	}
 	fillErr := c.hydrate(ctx, showRefreshKey(id), wait, fetch)
@@ -1527,6 +1537,11 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 }
 
 func (c *Catalog) loadSeasonSet(ctx context.Context, showID int64, seasons []core.Title, joinDiscovery bool) (bool, bool, error) {
+	// A season derived from stored episodes has no provider row to refresh.
+	// With TMDB disabled, the stored episodes are the catalogue's answer.
+	if !c.TMDBConfigured() {
+		return true, false, ctx.Err()
+	}
 	showKey := core.ShowKey(showID)
 	complete := core.CompleteEpisodeList(ctx, showKey)
 	opened := complete || core.ColdDetail(ctx, showKey)
@@ -1638,6 +1653,10 @@ func (c *Catalog) loadSeasonSet(ctx context.Context, showID int64, seasons []cor
 		case s.Season != latest && m.pending == 0 && r.episodes <= m.episodes:
 			continue
 		}
+		if m.episodes > 0 && !r.detailed {
+			// A stored fallback can render this season while its full mirror is pending.
+			cacheable = false
+		}
 		if (cold || complete) && r.detailed && m.episodes >= r.episodes {
 			refresh = append(refresh, s.Season)
 			continue
@@ -1681,7 +1700,7 @@ func (c *Catalog) loadSeasonSet(ctx context.Context, showID int64, seasons []cor
 					return
 				}
 				if !cold && !complete {
-					_, errs[i] = c.fetchSeason(worker, showID, season)
+					_, errs[i] = c.readSeason(worker, showID, season)
 					return
 				}
 				if !c.TMDBConfigured() {

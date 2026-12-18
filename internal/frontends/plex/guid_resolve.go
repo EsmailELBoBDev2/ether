@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
@@ -71,7 +70,7 @@ func (s *Server) resolveGUID(ctx context.Context, guid string) (frontend.RatingK
 	}
 	var err error
 	if coldShow {
-		err = core.DuringPublicationWait(ctx, waitForGUID)
+		err = frontend.DuringPublicationWait(ctx, waitForGUID)
 	} else {
 		err = waitForGUID()
 	}
@@ -83,7 +82,7 @@ func (s *Server) lookupGUID(parent context.Context, guidSrc frontend.LibraryGUID
 	if strings.HasPrefix(guid, "plex://show/") {
 		budget = 3 * time.Minute
 		// Leave time for the publication to finish after a pending reply.
-		parent = core.WithColdPublicationWait(parent, 90*time.Second)
+		parent = frontend.WithColdPublicationWait(parent, 90*time.Second)
 	}
 	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()

@@ -13,7 +13,19 @@ import (
 var ErrDetailPending = errors.New("catalogue detail pending")
 
 type localResponseKey struct{}
+type clientReadKey struct{}
 type detailEnrichmentKey struct{}
+
+// WithClientRead marks a client request that can serve stored metadata while
+// stale details refresh, even when the request has a cold publication budget.
+func WithClientRead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, clientReadKey{}, true)
+}
+
+func ClientRead(ctx context.Context) bool {
+	read, _ := ctx.Value(clientReadKey{}).(bool)
+	return read
+}
 
 // WithLocalResponse requests an immediate answer from local snapshots and
 // caches. Optional enrichment may refresh behind the response.

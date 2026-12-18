@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/homepublish"
 	"github.com/braedonsaunders/ether/internal/recommend"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/schedule"
@@ -51,6 +52,9 @@ func (e *Engine) queueModel(userID int64, fresh, dirty bool) *flight {
 	}
 	if f, ok := e.flights[userID]; ok {
 		f.fresh = f.fresh || fresh
+		if dirty {
+			f.requestedAt = time.Now()
+		}
 		if dirty && f.started {
 			// The running build may predate what triggered this request
 			// (a watch-state change): build again when it finishes.
@@ -64,6 +68,9 @@ func (e *Engine) queueModel(userID int64, fresh, dirty bool) *flight {
 		return completedModelFlight
 	}
 	f := &flight{done: make(chan struct{}), fresh: fresh}
+	if dirty {
+		f.requestedAt = time.Now()
+	}
 	e.work.Add()
 	e.flights[userID] = f
 	e.mu.Unlock()
@@ -117,11 +124,13 @@ func (e *Engine) worker(ctx context.Context) {
 		case id := <-e.queue:
 			for {
 				e.mu.Lock()
+				var requestedAt time.Time
 				if f := e.flights[id]; f != nil {
 					f.started, f.again = true, false
+					requestedAt = f.requestedAt
 				}
 				e.mu.Unlock()
-				m, err := e.buildAndStore(ctx, id)
+				m, err := e.buildAndPublish(ctx, id, requestedAt)
 				// Decide and retire the flight under one lock: a request
 				// that lands between the check and the retirement would
 				// otherwise set again on a flight about to close, and its
@@ -129,7 +138,7 @@ func (e *Engine) worker(ctx context.Context) {
 				e.mu.Lock()
 				f := e.flights[id]
 				again := f != nil && f.again && ctx.Err() == nil && err == nil
-				if err != nil || m.degraded {
+				if err != nil || m != nil && m.degraded {
 					if e.modelRetries == nil {
 						e.modelRetries = make(map[int64]time.Time)
 					}
@@ -153,12 +162,28 @@ func (e *Engine) worker(ctx context.Context) {
 	}
 }
 
-// buildAndStore builds a model and installs it unless a newer one landed
-// meanwhile.
+// buildAndPublish serializes builds of one viewer across nodes. A waiting
+// node checks the artifact again under the lock before it reads build inputs.
 func (e *Engine) buildAndStore(ctx context.Context, userID int64) (*userModel, error) {
+	return e.buildAndPublish(ctx, userID, time.Now())
+}
+
+func (e *Engine) buildAndPublish(ctx context.Context, userID int64, requestedAt time.Time) (*userModel, error) {
 	start := time.Now()
 	bctx, cancel := context.WithTimeout(store.WithBackgroundDB(ctx), e.opts.BuildTimeout)
 	defer cancel()
+	unlock, err := store.SessionLock(bctx, e.opts.DB, "home-model:"+modelOutputScope(userID))
+	if err != nil {
+		return nil, err
+	}
+	if unlock != nil {
+		defer unlock()
+	}
+	previous, err := e.loadPublishedModel(bctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	buildStart := time.Now()
 	e.mu.Lock()
 	u, ok := e.users[userID]
 	e.mu.Unlock()
@@ -167,6 +192,34 @@ func (e *Engine) buildAndStore(ctx context.Context, userID int64) (*userModel, e
 	}
 	if userID == genericID {
 		u = core.User{ID: genericID}
+	} else if !ok && e.opts.Users != nil {
+		// A write can arrive before this node has served the viewer.
+		users, err := e.opts.Users.Users(bctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, viewer := range users {
+			if viewer.ID == userID {
+				u, ok = viewer, true
+				break
+			}
+		}
+		if !ok {
+			return nil, core.ErrNotFound
+		}
+	}
+	if previous != nil && !e.modelStale(previous, e.now()) && !previous.publishedInputAt.Before(requestedAt) &&
+		(e.opts.CatalogRulesRevision == nil || previous.catalogRulesRevision == e.opts.CatalogRulesRevision(&u)) {
+		if userID == genericID || e.opts.NotInterestedSnapshot == nil {
+			return previous, nil
+		}
+		_, signature, err := e.exclusions(bctx, &u)
+		if err != nil {
+			return nil, err
+		}
+		if previous.preferenceSignature == signature {
+			return previous, nil
+		}
 	}
 	m, err := e.buildModel(bctx, u, userID == genericID)
 	if err != nil {
@@ -190,16 +243,27 @@ func (e *Engine) buildAndStore(ctx context.Context, userID int64) (*userModel, e
 			return nil, fmt.Errorf("personalize: preference changed during model build")
 		}
 	}
+	if previous != nil && m.degraded &&
+		previous.catalogRulesRevision == m.catalogRulesRevision &&
+		previous.preferenceSignature == m.preferenceSignature {
+		m.rows = mergeDegradedModelRows(m.rows, previous.rows)
+	}
+	m.publishedInputAt = buildStart
+	encoded, err := encodeOutput(encodeOutputModel(m))
+	if err != nil {
+		return nil, err
+	}
+	m.version, err = homepublish.Publish(bctx, e.opts.DB, modelOutputKind, modelOutputScope(userID), buildStart, encoded)
+	if err != nil {
+		return nil, err
+	}
 	e.mu.Lock()
-	if old := e.models[userID]; old == nil || !old.builtAt.After(m.builtAt) {
-		if old != nil && m.degraded &&
-			old.catalogRulesRevision == m.catalogRulesRevision &&
-			old.preferenceSignature == m.preferenceSignature {
-			m.rows = mergeDegradedModelRows(m.rows, old.rows)
-		}
-		e.version++
-		m.version = e.version
+	if old := e.models[userID]; old == nil || old.version < m.version {
 		e.models[userID] = m
+		delete(e.pageModels, userID)
+		if userID == genericID {
+			clear(e.pageModels)
+		}
 	}
 	e.mu.Unlock()
 	e.log.Debug("personalize: model built", "user", userID, "rows", len(m.rows), "took", m.took,
@@ -208,7 +272,7 @@ func (e *Engine) buildAndStore(ctx context.Context, userID int64) (*userModel, e
 	// the model first so startup reads can already use its rows while the
 	// statistics load.
 	if bctx.Err() == nil {
-		e.statsFor(bctx)
+		e.refreshPublishedStats(bctx)
 	}
 	if e.opts.OnBuilt != nil && userID != genericID {
 		e.mu.Lock()
@@ -236,6 +300,15 @@ func (e *Engine) modelStale(m *userModel, now time.Time) bool {
 // requesting a build or consulting the catalog. A cold viewer follows the
 // generic model until their own model is published.
 func (e *Engine) RecommendationRevision(viewerID int64) uint64 {
+	return e.RecommendationRevisionContext(context.Background(), viewerID)
+}
+
+func (e *Engine) RecommendationRevisionContext(ctx context.Context, viewerID int64) uint64 {
+	if e.opts.DB != nil {
+		if revision, err := homepublish.Revision(ctx, e.opts.DB); err == nil {
+			return revision
+		}
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var version uint64
@@ -267,9 +340,11 @@ type pageFallbackObserverKey struct{}
 
 func (e *Engine) modelForPage(ctx context.Context, user *core.User, hc core.HubContext, exclusions string) (*userModel, *userModel) {
 	if user.ID <= 0 {
+		e.readPublishedModel(ctx, genericID)
 		generic := e.readyGenericModel()
 		return generic, generic
 	}
+	e.loadPageModels(ctx, user.ID)
 	model, shared := e.pageModelFor(user, hc.Now, exclusions)
 	if pending, ok := ctx.Value(pageFallbackObserverKey{}).(*atomic.Bool); ok && pending != nil && (model == nil || model.generic) {
 		pending.Store(true)
@@ -367,6 +442,7 @@ func (e *Engine) PreparePageListing(ctx context.Context, viewer *core.User, at t
 	if err != nil {
 		return "", err
 	}
+	e.loadPageModels(ctx, viewer.ID)
 	model, shared := e.pageModelFor(viewer, at, exclusions)
 	_, intent := e.intentFor(viewer.ID, at)
 	revision := e.pageListingRevision(at, model, shared)
@@ -420,6 +496,7 @@ func (e *Engine) ModelReady(userID int64) bool {
 // waits for the viewer's own build instead.
 func (e *Engine) modelFor(ctx context.Context, user *core.User, wait bool) *userModel {
 	ctx = core.WithCatalogViewer(ctx, user)
+	e.loadPageModels(ctx, userID(user))
 	if user == nil || user.ID <= 0 {
 		// Unidentified callers and the Home Designer's "Typical viewer"
 		// preview (user.ID == 0) have no personal history: serve the
@@ -606,11 +683,9 @@ func (e *Engine) scheduler(ctx context.Context) {
 		}
 	}
 	deadline := schedule.New(e.now(), e.opts.RefreshEvery)
-	refreshStats()
 
 	lastPurge := time.Time{}
 	tick := func() {
-		e.refreshActive(ctx)
 		if !e.opts.ScheduleMaintenanceExternally && e.now().Round(0).Sub(lastPurge.Round(0)) > 24*time.Hour {
 			lastPurge = e.now()
 			if n, err := e.store.purge(ctx, e.now(), e.opts.Retention); err != nil {
@@ -644,51 +719,6 @@ func (e *Engine) scheduler(ctx context.Context) {
 			}
 			timer.Reset(min(deadline.Remaining(e.now()), schedule.MaxWait))
 		}
-	}
-}
-
-// refreshActive queues builds for viewers active in the last 30 days whose
-// model is missing or stale, and for the generic model.
-func (e *Engine) refreshActive(ctx context.Context) {
-	now := e.now()
-	seen, err := e.store.lastSeen(ctx)
-	if err != nil {
-		e.log.Debug("personalize: last seen failed", "err", err)
-		return
-	}
-	var users []core.User
-	if e.opts.Users != nil {
-		if us, err := e.opts.Users.Users(ctx); err == nil {
-			users = us
-		}
-	}
-	e.mu.Lock()
-	for _, u := range users {
-		e.users[u.ID] = u
-	}
-	type cand struct {
-		id   int64
-		seen time.Time
-	}
-	var due []cand
-	for id := range e.users {
-		last := seen[id]
-		if m := e.models[id]; m != nil && !e.modelStale(m, now) {
-			continue
-		}
-		if last.IsZero() || now.Sub(last) > 30*24*time.Hour {
-			continue
-		}
-		due = append(due, cand{id, last})
-	}
-	g := e.models[genericID]
-	e.mu.Unlock()
-	if g == nil || e.modelStale(g, now) {
-		e.ensureModel(genericID)
-	}
-	sort.Slice(due, func(i, j int) bool { return due[i].seen.After(due[j].seen) })
-	for _, c := range due {
-		e.ensureModel(c.id)
 	}
 }
 
@@ -971,51 +1001,14 @@ func (e *Engine) gatherTaste(ctx context.Context, user core.User) (tasteInput, m
 // ---- server-wide row statistics ---------------------------------------------------
 
 type statsSnapshot struct {
-	at     time.Time
-	global map[string]arm           // by prior kind
-	users  map[int64]map[string]arm // by user, kind
+	revision uint64
+	at       time.Time
+	global   map[string]arm           // by prior kind
+	users    map[int64]map[string]arm // by user, kind
 }
 
 // statsWindow is how far back row engagement counts for the bandit.
 const statsWindow = 90 * 24 * time.Hour
-
-// statsFor returns cached row statistics, refreshing them every few
-// minutes. They are small aggregate queries over local tables.
-func (e *Engine) statsFor(ctx context.Context) *statsSnapshot {
-	empty := func() *statsSnapshot {
-		return &statsSnapshot{at: e.now(), global: map[string]arm{}, users: map[int64]map[string]arm{}}
-	}
-	readyOnly := core.HomePrefersReadyRows(ctx)
-	if readyOnly {
-		if !e.statsMu.TryLock() {
-			core.ReportHomeWorkPending(ctx)
-			return empty()
-		}
-	} else {
-		e.statsMu.Lock()
-	}
-	defer e.statsMu.Unlock()
-	if e.stats != nil && e.now().Sub(e.stats.at) < 10*time.Minute {
-		return e.stats
-	}
-	if readyOnly {
-		core.ReportHomeWorkPending(ctx)
-		if e.stats != nil {
-			return e.stats
-		}
-		return empty()
-	}
-	s, err := e.computeStats(ctx)
-	if err != nil {
-		e.log.Debug("personalize: row stats failed", "err", err)
-		if e.stats != nil {
-			return e.stats
-		}
-		return empty()
-	}
-	e.stats = s
-	return s
-}
 
 func (e *Engine) invalidateStats() {
 	e.statsMu.Lock()

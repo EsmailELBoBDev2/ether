@@ -316,8 +316,10 @@ type Engine struct {
 	active      map[playKey]*activePlay
 	closedPlays map[playKey]closedPlay
 
-	statsMu sync.Mutex
-	stats   *statsSnapshot
+	statsMu        sync.Mutex
+	statsRefreshAt time.Time
+	statsLoading   bool
+	stats          *statsSnapshot
 
 	invalMu sync.Mutex
 	inval   *clusterbus.Invalidator // nil on a standalone server
@@ -350,7 +352,8 @@ type flight struct {
 	started, again bool
 	// fresh marks a cold viewer whose owner just saved a taste correction.
 	// Their first Home must see the rebuilt model instead of the generic one.
-	fresh bool
+	fresh       bool
+	requestedAt time.Time
 }
 
 var (
@@ -410,9 +413,6 @@ func New(opts Options) (*Engine, error) {
 	if opts.Events != nil {
 		e.unsub = opts.Events.Subscribe(e.onEvent)
 	}
-	// Seed the shared fallback independently of the periodic refresh. Workers
-	// still wait for Ready before reading the host's dependencies.
-	e.ensureModel(genericID)
 	if opts.RefreshEvery > 0 {
 		e.wg.Add(1)
 		go e.scheduler(e.ctx)
@@ -817,7 +817,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	m, chartVersion := withSharedChart(m, shared)
 	m, libraryCandidates, libraryViewer := e.libraryCandidates(ctx, &u, section, hc, m)
 	if m == nil {
-		return p
+		m = &userModel{user: u, generic: true, taste: &Taste{}}
 	}
 	stats := e.statsFor(ctx)
 	var inprog []core.WatchStatus

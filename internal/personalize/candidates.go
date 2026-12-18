@@ -109,10 +109,11 @@ type userModel struct {
 	fatigue              map[core.RatingKey]float64 // item key -> 0..1
 	// crowd and buzz are the build's crowd graph and trend momentum by
 	// taste key (crowd.go, buzz.go): ranker features and Top 10 freshness.
-	crowd   map[core.RatingKey]crowdFeat
-	buzz    map[core.RatingKey]float64
-	builtAt time.Time
-	took    time.Duration
+	crowd            map[core.RatingKey]crowdFeat
+	buzz             map[core.RatingKey]float64
+	publishedInputAt time.Time
+	builtAt          time.Time
+	took             time.Duration
 	// version identifies the build (memo keys).
 	version             uint64
 	preferenceRevision  uint64

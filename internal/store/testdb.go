@@ -17,6 +17,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/dburl"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 	"golang.org/x/sync/semaphore"
 )
 
@@ -119,8 +120,13 @@ END $$;`
 	}
 	conf.RuntimeParams["search_path"] = schema
 	conf.RuntimeParams["application_name"] = "ether-test"
-	drop := func() error { return dropTestSchema(context.Background(), cfg, schema) }
-	db := sql.OpenDB(newPGConnector(conf, drop))
+	commits := &postgresCatalogueCommitObserver{}
+	var db *sql.DB
+	drop := func() error {
+		postgresCatalogueCommitObservers.Delete(db)
+		return dropTestSchema(context.Background(), cfg, schema)
+	}
+	db = sql.OpenDB(newPGConnector(conf, drop, stdlib.OptionBeforeConnect(commits.configure)))
 	// Keep the footprint small: tests that never Close their DB must not
 	// exhaust the server's connections, so idle ones are reaped quickly.
 	db.SetMaxOpenConns(4)
@@ -134,6 +140,7 @@ END $$;`
 	if err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
+	postgresCatalogueCommitObservers.Store(db, commits)
 	return db, nil
 }
 

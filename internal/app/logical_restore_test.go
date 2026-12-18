@@ -96,6 +96,12 @@ func TestLogicalRestoreMatchesRowByRowWrites(t *testing.T) {
 			if err := store.ImportLogical(ctx, dst, bytes.NewReader(dump)); err != nil {
 				t.Fatal(err)
 			}
+			if !sqlite {
+				var pending int
+				if err := dst.QueryRowContext(ctx, "SELECT COUNT(*) FROM catalog_commit_pending").Scan(&pending); err != nil || pending != 1 {
+					t.Fatalf("restore queued %d catalogue commits, want 1: %v", pending, err)
+				}
+			}
 			got := tableContents(t, dst)
 			for table, rows := range want {
 				// The source's new people wait in the facet identifier

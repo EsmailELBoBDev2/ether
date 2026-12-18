@@ -2,7 +2,7 @@ import { Button, Input, Textarea } from "@braedonsaunders/appkit-ui";
 import { useEffect, useId, useRef, useState } from "react";
 import { Drawer } from "../../../components/Drawer";
 import { t } from "../../../i18n";
-import { apiFetch } from "../../../lib/api";
+import { ApiError, apiFetch, errorMessage } from "../../../lib/api";
 import {
   applyPresetById,
   applyStyleOverride,
@@ -102,21 +102,22 @@ export function DesignImportDrawer({
         setError(t("This file is too large."));
         return;
       }
-      const body = file ? await file.text() : yaml;
+      const text = file ? await file.text() : yaml;
       if (controller.signal.aborted) return;
       const parsed = await apiFetch<ImportResult>(`/discovery/overlays/import/${format}`, {
         method: "POST",
-        headers: { "Content-Type": "text/plain; charset=utf-8" },
-        body,
+        body: JSON.stringify({ text }),
         signal: controller.signal,
       });
       if (!controller.signal.aborted) setResult(parsed);
-    } catch {
+    } catch (err) {
       if (!controller.signal.aborted) {
         setError(
-          kometa
-            ? t("Could not read the Kometa overlays. Check the YAML and try again.")
-            : t("This file is not a supported Ether preset."),
+          err instanceof ApiError
+            ? err.code === "studio_import"
+              ? t(err.message)
+              : errorMessage(err)
+            : t("Ether could not read the file."),
         );
       }
     } finally {

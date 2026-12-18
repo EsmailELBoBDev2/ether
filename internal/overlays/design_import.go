@@ -11,11 +11,15 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/braedonsaunders/ether/internal/extend"
 	"github.com/go-chi/chi/v5"
 	"go.yaml.in/yaml/v3"
 )
 
-const designSchemaVersion = 1
+const (
+	designSchemaVersion = 1
+	maxDesignBytes      = 256 << 10
+)
 
 type designImport struct {
 	Design        StyleOverride `json:"design"`
@@ -24,6 +28,8 @@ type designImport struct {
 	Skipped       []string      `json:"skipped,omitempty"`
 	Adjusted      []string      `json:"adjusted,omitempty"`
 }
+
+func designImportError(message extend.Text) error { return errors.New(message.Source) }
 
 func readEtherDesign(r io.Reader) (designImport, error) {
 	var file struct {
@@ -36,12 +42,12 @@ func readEtherDesign(r io.Reader) (designImport, error) {
 	dec := json.NewDecoder(r)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&file); err != nil {
-		return designImport{}, err
+		return designImport{}, designImportError(extend.T("This file is not a supported Ether preset."))
 	}
 	if dec.Decode(new(json.RawMessage)) != io.EOF || file.SchemaVersion != designSchemaVersion ||
 		strings.TrimSpace(file.Name) == "" || utf8.RuneCountInString(file.Name) > 80 || file.Design == nil ||
 		file.Elements == nil || len(file.Elements) > maxCanvasElements || len(file.RatingSources) > 32 {
-		return designImport{}, errors.New("invalid poster preset")
+		return designImport{}, designImportError(extend.T("This file is not a supported Ether preset."))
 	}
 	ov := *file.Design
 	if ov.Canvas == nil {
@@ -76,7 +82,7 @@ func readEtherDesign(r io.Reader) (designImport, error) {
 	}
 	cfg := ApplyOverride(Settings{RatingSources: file.RatingSources}, ov)
 	if err := validateSettings(cfg); err != nil {
-		return designImport{}, err
+		return designImport{}, designImportError(extend.T("The preset contains settings Ether cannot use."))
 	}
 	return designImport{Design: normalizeStyleOverride(ov), RatingSources: file.RatingSources}, nil
 }
@@ -103,14 +109,14 @@ func readKometaDesign(r io.Reader) (designImport, error) {
 	var doc yaml.Node
 	dec := yaml.NewDecoder(r)
 	if err := dec.Decode(&doc); err != nil {
-		return designImport{}, err
+		return designImport{}, designImportError(extend.T("Ether could not read the YAML."))
 	}
 	if dec.Decode(new(yaml.Node)) != io.EOF || len(doc.Content) != 1 {
-		return designImport{}, errors.New("expected one YAML document")
+		return designImport{}, designImportError(extend.T("Use one YAML document at a time."))
 	}
 	root := yamlFields(doc.Content[0])
 	if len(root) == 0 {
-		return designImport{}, errors.New("expected a YAML map")
+		return designImport{}, designImportError(extend.T("The Kometa file must contain named settings."))
 	}
 	var out designImport
 	out.Design.Canvas = &CanvasDesign{Objects: map[string]ObjectPlacement{}}
@@ -244,7 +250,7 @@ func readKometaDesign(r io.Reader) (designImport, error) {
 		}
 	}
 	if len(out.Imported)+len(out.Skipped) == 0 {
-		return designImport{}, errors.New("no overlays found")
+		return designImport{}, designImportError(extend.T("The Kometa file has no overlays."))
 	}
 	out.Adjusted = slices.Compact(out.Adjusted)
 	return out, nil
@@ -328,16 +334,48 @@ func kometaPlacement(vars map[string]*yaml.Node) ObjectPlacement {
 
 func importStudioDesign(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	body := http.MaxBytesReader(w, r.Body, 256<<10)
+	w.Header().Set("Content-Type", "application/json")
+	fail := func(status int, reason string) {
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]string{"code": "studio_import", "error": reason})
+	}
+	// A byte in the design can take up to six bytes when escaped in JSON.
+	body := http.MaxBytesReader(w, r.Body, 6*maxDesignBytes+1024)
+	dec := json.NewDecoder(body)
+	dec.DisallowUnknownFields()
+	var input struct {
+		Text *string `json:"text"`
+	}
+	err := dec.Decode(&input)
+	if err == nil {
+		if tail := dec.Decode(new(json.RawMessage)); tail != io.EOF {
+			err = tail
+			if err == nil {
+				err = errors.New("extra JSON value")
+			}
+		}
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) || (input.Text != nil && len(*input.Text) > maxDesignBytes) {
+		fail(http.StatusRequestEntityTooLarge, extend.T("This file is too large.").Source)
+		return
+	}
+	if err != nil || input.Text == nil {
+		fail(http.StatusBadRequest, extend.T("Ether could not read the import request.").Source)
+		return
+	}
+	if strings.TrimSpace(*input.Text) == "" {
+		fail(http.StatusBadRequest, extend.T("There is nothing to import.").Source)
+		return
+	}
 	read := readEtherDesign
 	if chi.URLParam(r, "format") == "kometa" {
 		read = readKometaDesign
 	}
-	v, err := read(body)
+	v, err := read(strings.NewReader(*input.Text))
 	if err != nil {
-		w.WriteHeader(http.StatusBadRequest)
+		fail(http.StatusBadRequest, err.Error())
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(v)
 }

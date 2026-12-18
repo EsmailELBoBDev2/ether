@@ -993,6 +993,8 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 			page = append(page, *row.t)
 		}
 	}
+	// Keep the resume and scoped track reads pinned through slot rendering.
+	ctx = reqmemo.WithPageSnapshot(ctx)
 	state := s.stateFor(ctx, pr, page)
 	ctx = s.withCachedPlexMeta(ctx, page)
 	ctx = s.host.WithReleaseSummaryPage(ctx, page, now)

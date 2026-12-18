@@ -208,6 +208,9 @@ func TestPlexWebSectionHubsFollowRecommendationRevision(t *testing.T) {
 	if got := recommender.builds.Load(); got != 1 {
 		t.Fatalf("superseded background refresh built %d screens", got)
 	}
+	if once := read(exact); !slices.Equal(once, old) {
+		t.Fatalf("first request after the recommendation change = %v, want %v", once, old)
+	}
 	refreshed := read(exact)
 	if len(refreshed) != 14 || refreshed[0] != "movie.trending" || !slices.Contains(refreshed, "movie.top10") {
 		t.Fatalf("same URL kept the old rows: %v", refreshed)

@@ -29,6 +29,9 @@ func ServeChecked(w http.ResponseWriter, r *http.Request, name, identity string,
 	reader := &checkedReader{src: src, ctx: ctx, download: core.DownloadRange(ctx)}
 	out := &checkedResponse{ResponseWriter: w, reader: reader, hasBody: r.Method != http.MethodHead && size > 0}
 	if policy, _ := core.RangeResponseFrom(ctx); policy.Serve != nil {
+		if out.Header().Get(core.EncoderPacedHeader) == "" {
+			core.SetMediaPaced(out, false)
+		}
 		if identity != "" && w.Header().Get("ETag") == "" {
 			w.Header().Set("ETag", StrongETag(identity, size, modTime))
 		}

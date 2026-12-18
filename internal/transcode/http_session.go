@@ -547,6 +547,7 @@ func (s *httpSession) serveAudioSpool(w http.ResponseWriter, r *http.Request) bo
 
 	needFull := rangeNeedsFullSpool(r.Header.Get("Range")) || r.Method == http.MethodHead
 	sp.mu.Lock()
+	completeAtRequest := sp.done
 	if needFull {
 		for !sp.done && r.Context().Err() == nil {
 			sp.cond.Wait()
@@ -569,6 +570,7 @@ func (s *httpSession) serveAudioSpool(w http.ResponseWriter, r *http.Request) bo
 		http.Error(w, "transcode failed", http.StatusBadGateway)
 		return true
 	}
+	core.SetMediaPaced(w, !completeAtRequest)
 	if done {
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Cache-Control", "no-store")
@@ -621,6 +623,7 @@ func (s *httpSession) serveAudioSpool(w http.ResponseWriter, r *http.Request) bo
 }
 
 func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	core.SetMediaPaced(w, false)
 	if s.serveAudioSpool(w, r) || s.serveProgressiveMux(w, r) {
 		return
 	}
@@ -886,6 +889,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var copyErr error
 		clientWriteFailed := false
 		if n > 0 {
+			core.SetMediaPaced(w, true)
 			writeHTTPHeaders(w, httpContentType(spec.Info, spec.Decision))
 			_, hardware := spec.videoEncoder()
 			status := spec.deliveredEncoderStatus(hardware)

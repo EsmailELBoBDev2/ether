@@ -1773,7 +1773,7 @@ func (s *Service) ServeRelaySegment(w http.ResponseWriter, r *http.Request, id s
 		writeStreamError(w, core.ErrNotFound)
 		return
 	}
-	seg, err := lease.tl.segment(r.Context(), int64(n))
+	seg, paced, err := lease.tl.segment(r.Context(), int64(n))
 	if err != nil {
 		writeStreamError(w, err)
 		return
@@ -1785,6 +1785,7 @@ func (s *Service) ServeRelaySegment(w http.ResponseWriter, r *http.Request, id s
 	if seg.ext == "m4s" {
 		ctype = "video/mp4"
 	}
+	core.SetMediaPaced(w, paced)
 	w.Header().Set("Content-Type", ctype)
 	w.Header().Set("Content-Length", strconv.Itoa(len(seg.data)))
 	w.Header().Set("Cache-Control", "private, max-age=60")

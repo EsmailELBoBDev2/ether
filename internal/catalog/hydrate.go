@@ -412,7 +412,9 @@ func (c *Catalog) loadSeasonsLater(ctx context.Context, showID int64, seasons []
 		if c.seasonLoaded == nil || len(c.seasonLoaded) >= 256 {
 			c.seasonLoaded = map[int64]time.Time{}
 		}
-		c.seasonLoaded[showID] = c.now()
+		if worker.Err() == nil {
+			c.seasonLoaded[showID] = c.now()
+		}
 		delete(c.seasonLoading, showID)
 		close(done)
 		c.hydrateMu.Unlock()

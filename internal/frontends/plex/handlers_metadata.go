@@ -1329,9 +1329,10 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("unwatched") != "1" {
 				kids = nil
 			} else if episodeReadErr == nil {
-				states := s.stateFor(ctx, pr, showEpisodes)
+				eligible := s.visibleTitles(ctx, pr.User, showEpisodes)
+				states := s.stateFor(ctx, pr, eligible)
 				hasUnplayed := map[int]bool{}
-				for _, ep := range showEpisodes {
+				for _, ep := range eligible {
 					if !s.isQueueSpecial(ctx, pr, &ep) && states[ep.Key].ViewCount == 0 {
 						hasUnplayed[ep.Season] = true
 					}

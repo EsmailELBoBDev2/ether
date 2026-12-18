@@ -55,6 +55,8 @@ func (s *Server) resolveGUID(ctx context.Context, guid string) (frontend.RatingK
 	} else {
 		s.guidResolveMu.Unlock()
 	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
 	select {
 	case <-result.done:
 		return result.key, result.err

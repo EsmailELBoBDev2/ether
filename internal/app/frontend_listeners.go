@@ -594,7 +594,8 @@ func (m *frontendListeners) observe(id frontend.Protocol, mountPrefix string, ne
 	observed := m.perf.wrap(string(id), catalogueDeadline(string(id), next, m.catalogueAdmission, m.sqliteBulkAdmission, m.sqliteBulkRender, m.sqliteReadGate, m.catalogueBulkReserve))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
-			r = r.WithContext(context.WithValue(r.Context(), frontendQueryContextKey{}, true))
+			ctx := context.WithValue(r.Context(), frontendQueryContextKey{}, true)
+			r = r.WithContext(catalog.WithDetachedOrderPublication(ctx))
 		}
 		scoped, progressive := playbackDiscoveryRoute(id, r)
 		if id == "plex" && (scoped || strings.HasPrefix(r.URL.Path, "/library/metadata/") ||

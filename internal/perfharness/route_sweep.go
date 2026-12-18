@@ -252,9 +252,10 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 				queue := request.key.Surface == "plex" && (request.key.Pattern == "/playQueues/{pq}" || strings.HasPrefix(request.step.Path, "/playQueues/{"))
 				row := request.key.Surface == "vela" && (request.key.Pattern == "/vela/v0/rows/{id}" || strings.HasPrefix(request.step.Path, "/rows/{"))
 				quick := strings.HasPrefix(request.step.Path, "/QuickConnect/Connect?") && strings.Contains(request.step.Path, "{sweepQuickSecret}")
+				prerequisites := sweepMediaBrowserPrerequisites(request, s.vars)
 				_, missing, pathOK := expand(request.step.Path, s.vars)
 				var coldErr error
-				needsCold := request.skip == "" && (pathOK || queue || row || quick)
+				needsCold := request.skip == "" && (pathOK || queue || row || quick || len(prerequisites) != 0)
 				if needsCold {
 					coldErr = worker.Cold(staticSweepRank(request.key) == 0)
 				}
@@ -280,15 +281,21 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 						}
 					}
 					if handle.Path != "" {
+						prerequisites = append(prerequisites, handle)
+					}
+					for _, handle := range prerequisites {
 						res := r.doAt(ctx, "sweep-setup", request.client, s, handle, worker.Port)
 						trace, _, err := worker.Trace(res.Tag)
 						switch {
-						case !res.outcome().success() || res.Status >= 400:
+						case res.Skipped != "" || !res.outcome().success() || res.Status < 200 || res.Status >= 300:
 							coldErr = fmt.Errorf("%s failed (HTTP %d)", handle.Name, res.Status)
 						case err != nil:
 							coldErr = fmt.Errorf("%s: %w", handle.Name, err)
 						case trace.Tag == "":
 							coldErr = fmt.Errorf("%s has no database trace", handle.Name)
+						}
+						if coldErr != nil {
+							break
 						}
 					}
 					_, missing, pathOK = expand(request.step.Path, s.vars)

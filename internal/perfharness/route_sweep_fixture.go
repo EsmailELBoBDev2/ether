@@ -76,6 +76,52 @@ func sweepFixtureSteps(client Client) []Step {
 	return nil
 }
 
+// MediaBrowser mutations are measured independently, on a freshly started
+// worker. Recreate the prerequisites there and leave their work out of the
+// measured request's trace.
+func sweepMediaBrowserPrerequisites(request sweepRequest, vars map[string]string) []Step {
+	if request.key.Surface != "jellyfin" && request.key.Surface != "emby" {
+		return nil
+	}
+	path, _, _ := strings.Cut(request.step.Path, "?")
+	switch path {
+	case "/QuickConnect/Connect", "/QuickConnect/Authorize", "/Users/AuthenticateWithQuickConnect", "/Sessions/Logout":
+		steps := matrixMBQuickConnectSteps()
+		switch path {
+		case "/QuickConnect/Connect", "/QuickConnect/Authorize":
+			if !strings.Contains(request.step.Path, "{quickConnect") {
+				return nil // Other poll shapes use their own fixture.
+			}
+			return steps[:1]
+		case "/Users/AuthenticateWithQuickConnect":
+			return steps[:3]
+		default:
+			delete(vars, "mbQuickConnectToken")
+			return steps[:4]
+		}
+	}
+	action, sync := strings.CutPrefix(path, "/SyncPlay/")
+	if !sync || request.key.Method != http.MethodPost {
+		return nil
+	}
+	steps := matrixJellyfinPartySetup()
+	switch action {
+	case "New", "Ping":
+		return nil
+	case "Join":
+		delete(vars, "mbParty")
+		return steps
+	case "Leave", "SetNewQueue", "SetIgnoreWait", "SetRepeatMode", "SetShuffleMode":
+		return steps[:1]
+	}
+	position := "0"
+	if action == "PreviousItem" {
+		position = "1"
+	}
+	return append(steps[:1], Step{Name: "sweep SyncPlay queue", Method: http.MethodPost,
+		Path: "/SyncPlay/SetNewQueue", Body: `{"PlayingQueue":["{movieId}","{episodeId}"],"PlayingItemPosition":` + position + `}`})
+}
+
 func sweepQuickConnect() Step {
 	return Step{Name: "sweep Quick Connect", Method: http.MethodPost, Path: "/QuickConnect/Initiate",
 		Discover: sweepDiscoverString("sweepQuickSecret", "Secret")}

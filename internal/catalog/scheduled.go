@@ -90,7 +90,7 @@ func (c *Catalog) ScheduledSeasonBatch(ctx context.Context, showKey core.RatingK
 	if err != nil {
 		return nil, false, nil
 	}
-	order := show.EpisodeOrder
+	var order core.EpisodeOrder
 	if c.canProjectAlternateOrders() {
 		effective, err := c.effectiveEpisodeOrder(ctx, show)
 		if err != nil {

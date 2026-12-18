@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -161,6 +162,19 @@ func TestSourceOffersBatchValidatesWithoutAllocatingRows(t *testing.T) {
 	}
 	if err = db.QueryRow(`SELECT COUNT(*) FROM capability_headers WHERE namespace=?`, sourceOfferNamespace).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("persisted header %d %v", count, err)
+	}
+
+	// Numeric-only clients keep the original wire format and can resolve
+	// the offer through the same playback entry point.
+	legacy, err := service.Issue(frontend.WithLegacySourceOffers(ctx), scope, targets[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := strconv.ParseInt(legacy.ID, 10, 32); err != nil || n <= 0 || strconv.FormatInt(n, 10) != legacy.ID {
+		t.Fatalf("invalid legacy file ID %q", legacy.ID)
+	}
+	if got, err := service.Resolve(ctx, scope, legacy.ID); err != nil || got.Target != targets[0] {
+		t.Fatalf("legacy offer resolution: %+v %v", got, err)
 	}
 }
 

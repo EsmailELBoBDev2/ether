@@ -70,12 +70,13 @@ type hubSpec struct {
 
 // Cache the published generation while its shared shelf record is staged.
 type emittedHub struct {
-	spec    hubSpec
-	related frontend.RatingKey
-	section int
-	expires time.Time
-	bytes   int
-	serial  uint64
+	spec      hubSpec
+	related   frontend.RatingKey
+	section   int
+	expires   time.Time
+	bytes     int
+	serial    uint64
+	persisted bool
 }
 
 type presentedHub struct {
@@ -144,7 +145,7 @@ func (s *Server) emittedHubKey(ctx context.Context, pr *Request, id string, sect
 	return fmt.Sprintf("%s|%d|%s", scope, section, id)
 }
 
-func (s *Server) storeEmittedHub(ctx context.Context, key string, hs hubSpec, hc hubCtx) bool {
+func (s *Server) storeEmittedHub(ctx context.Context, key string, hs hubSpec, hc hubCtx, persisted bool) bool {
 	hs.Items = slices.Clone(hs.Items)
 	data, _ := json.Marshal(hs.Items)
 	if len(data) > 4<<20 {
@@ -189,7 +190,7 @@ func (s *Server) storeEmittedHub(ctx context.Context, key string, hs hubSpec, hc
 		}
 	}
 	s.emittedHubSerial++
-	s.emittedHubs[key] = emittedHub{spec: hs, related: hc.related, section: hc.section, expires: expires, bytes: len(data), serial: s.emittedHubSerial}
+	s.emittedHubs[key] = emittedHub{spec: hs, related: hc.related, section: hc.section, expires: expires, bytes: len(data), serial: s.emittedHubSerial, persisted: persisted}
 	s.emittedHubBytes += len(data)
 	return true
 }
@@ -380,7 +381,7 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 	// Hub management lists row definitions. Its response carries no media
 	// page, so it does not need to pin a shelf generation.
 	manage, _ := ctx.Value(manageSectionHubsKey{}).(bool)
-	pinned := hs.listingTotal == nil && !hs.publishedMembership && !manage && (hc.section != 0 || h.Key != 0) && hs.state == nil && hs.key == "" && !related && !hs.uncacheablePluginShelf
+	pinned := h.Key != 0 && hs.listingTotal == nil && !hs.publishedMembership && !manage && hs.state == nil && hs.key == "" && !related && !hs.uncacheablePluginShelf
 	isWatchlist := frontend.IsWatchlistHub(h.ID)
 	var page []frontend.Title
 	opts := renderOpts{media: true, state: hs.state, inSection: related, guids: related, detailEpisodes: !hs.plain, vis: &vis, section: renderSec, searchIdentity: hc.searchIdentity, membershipChecked: hs.membershipChecked}
@@ -418,18 +419,18 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		if section, _ := strconv.Atoi(link.Query().Get("contentDirectoryID")); section > 0 {
 			publicationContext.section = section
 		}
-		members, publishedRevision = s.publishHubMembership(ctx, pr, spec, publicationContext, members)
-		if publishedRevision == "" {
-			return items
-		}
 		preview := hc.visible
 		if preview <= 0 {
 			preview = len(items)
 		}
-		h.More = len(members) > preview
-		canonicalTotal = model.Ptr(len(members))
+		cut := s.publishHubMembership(ctx, pr, spec, publicationContext, members, preview)
+		publishedRevision = cut.generation
+		h.More = cut.ready && cut.total > len(cut.items)
+		if cut.ready {
+			canonicalTotal = model.Ptr(cut.total)
+		}
 		opts.membershipChecked = true
-		return members[:min(preview, len(members))]
+		return cut.items
 	}
 	if pinned {
 		var selected []frontend.Title
@@ -467,9 +468,6 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 			selected = publishGenerated(build())
 		} else {
 			selected = s.openableTitlesWith(withShelfMembers(withStoredPolicy(ctx), selected), vis, pr.User, selected, true)
-			if h.Key == 0 {
-				selected = publishGenerated(selected)
-			}
 			h.More = canonicalTotal != nil && hc.visible > 0 && *canonicalTotal > hc.visible
 			if canonicalTotal == nil && len(selected) > hc.visible {
 				canonicalTotal = model.Ptr(len(selected))
@@ -2028,17 +2026,15 @@ func (s *Server) publishColdHub(ctx context.Context, pr *Request, id string, sec
 		}
 		items = s.hubPageTitles(ctx, pr, items, &opts)
 	}
-	if hs.uncacheablePluginShelf {
-		// An existing complete plugin fallback can serve this request while
-		// a refresh runs. Leave the shared publication at its last good cut.
-		hs.Items, hs.membershipChecked = items, true
-		return s.pageLocalPublishedHub(ctx, pr, emittedHub{spec: hs, section: hc.section, related: hc.related}, hc.related, sections, paging)
+	if !hs.uncacheablePluginShelf {
+		// A direct request can serve its own selection while the writer
+		// publishes the first generation. It hands out no revision link.
+		cut := s.publishHubMembership(ctx, pr, hs, hc, items, 0)
+		items = cut.items
 	}
-	_, revision := s.publishHubMembership(ctx, pr, hs, hc, items)
-	if revision == "" {
-		return hubSpec{}, false, frontend.ErrNotAvailable
-	}
-	return s.readPublishedHub(ctx, pr, id, revision, metadataID, sections, paging)
+	hs.Items, hs.membershipChecked = items, true
+	hs.publishedParent = hc.related
+	return s.pageLocalPublishedHub(ctx, pr, emittedHub{spec: hs, section: hc.section, related: hc.related}, hc.related, sections, paging)
 }
 
 // sectionFromHubID parses the trailing section id of "movie.inprogress.1".

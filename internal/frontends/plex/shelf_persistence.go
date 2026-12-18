@@ -28,6 +28,12 @@ type shelfWrite struct {
 	hubParent               frontend.RatingKey
 	hubPublishedAt          int64
 }
+
+type publishedShelfScope struct {
+	scope, id string
+	section   int
+	parent    frontend.RatingKey
+}
 type shelfBatchKey struct{}
 type shelfBatch struct{ records map[string]shelfWrite }
 type shelfPersistence struct {
@@ -177,7 +183,8 @@ func (s *Server) drainShelves() {
 	}
 }
 
-// Expiry maintenance runs independently of screen delivery.
+// Collection and other ordinary shelf cuts still expire independently of
+// screen delivery. Generated hubs are trimmed by the publication writer.
 func (s *Server) sweepShelves() {
 	db := s.runtimeDB()
 	if db == nil {
@@ -187,9 +194,9 @@ func (s *Server) sweepShelves() {
 	defer cancel()
 	cutoff := s.now().Unix()
 	var expired bool
-	err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM plex_shelf_generations WHERE expires_at<?)`, cutoff).Scan(&expired)
+	err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM plex_shelf_generations WHERE expires_at<? AND hub_id='')`, cutoff).Scan(&expired)
 	if err == nil && expired {
-		_, err = db.ExecContext(ctx, `DELETE FROM plex_shelf_generations WHERE expires_at<?`, cutoff)
+		_, err = db.ExecContext(ctx, `DELETE FROM plex_shelf_generations WHERE expires_at<? AND hub_id=''`, cutoff)
 	}
 	if err != nil {
 		if s.ctx.Err() == nil {
@@ -212,12 +219,22 @@ func (s *Server) sweepShelves() {
 	s.shelfMu.Unlock()
 }
 
-func (s *Server) noteShelfPersistence(generation string, expires int64) {
+func (s *Server) noteShelfPersistence(record shelfWrite, expires int64) {
+	if record.hubID != "" {
+		key := record.scope + "|" + record.hubID + "|" + record.generation
+		s.emittedHubMu.Lock()
+		if entry, ok := s.emittedHubs[key]; ok {
+			entry.persisted = true
+			s.emittedHubs[key] = entry
+		}
+		s.emittedHubMu.Unlock()
+		return
+	}
 	s.shelfMu.Lock()
-	if g, ok := s.shelfGenerations[generation]; ok {
+	if g, ok := s.shelfGenerations[record.generation]; ok {
 		g.persisted = true
 		g.expires = expires
-		s.shelfGenerations[generation] = g
+		s.shelfGenerations[record.generation] = g
 	}
 	s.shelfMu.Unlock()
 }
@@ -249,12 +266,14 @@ func (s *Server) persistShelfBatch(ctx context.Context, batch map[string]shelfWr
 		return err
 	}
 	work := make([]shelfWrite, 0, len(batch))
+	hasGenerated := false
 	for key, record := range batch {
 		if expires, ok := existing[key]; ok {
-			s.noteShelfPersistence(key, expires)
+			s.noteShelfPersistence(record, expires)
 			continue
 		}
 		work = append(work, record)
+		hasGenerated = hasGenerated || record.hubID != ""
 	}
 	if len(work) == 0 {
 		return nil
@@ -264,6 +283,14 @@ func (s *Server) persistShelfBatch(ctx context.Context, batch map[string]shelfWr
 		return err
 	}
 	defer tx.Rollback()
+	// Serialize PostgreSQL publishers so a prune sees the generations
+	// committed by another node. SQLite already serializes write transactions.
+	if hasGenerated && frontend.PostgresDatabase(s.runtimeDB()) {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(CAST(? AS TEXT), 0))`, "ether:plex-generated-shelves"); err != nil {
+			return err
+		}
+	}
+	generated := map[publishedShelfScope]struct{}{}
 	var changed uint64
 	for _, record := range work {
 		data, err := json.Marshal(record.keys)
@@ -295,8 +322,36 @@ func (s *Server) persistShelfBatch(ctx context.Context, batch map[string]shelfWr
 				return err
 			}
 		}
+		if n > 0 && record.hubID != "" {
+			generated[publishedShelfScope{record.scope, record.hubID, record.hubSection, record.hubParent}] = struct{}{}
+		}
 		existing[record.generation] = record.expires
 		changed += uint64(n)
+	}
+	for hub := range generated {
+		rows, err := tx.QueryContext(ctx, `DELETE FROM plex_shelf_generations
+ WHERE scope=? AND hub_id=? AND hub_id<>'' AND hub_section=? AND hub_parent=?
+ AND generation NOT IN (
+  SELECT generation FROM plex_shelf_generations
+  WHERE scope=? AND hub_id=? AND hub_id<>'' AND hub_section=? AND hub_parent=?
+  ORDER BY hub_published_at DESC,generation DESC LIMIT 2
+ ) RETURNING generation`, hub.scope, hub.id, hub.section, hub.parent, hub.scope, hub.id, hub.section, hub.parent)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var generation string
+			if err := rows.Scan(&generation); err != nil {
+				rows.Close()
+				return err
+			}
+			delete(existing, generation)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err
@@ -304,7 +359,9 @@ func (s *Server) persistShelfBatch(ctx context.Context, batch map[string]shelfWr
 	s.shelfWriter.commits.Add(1)
 	s.shelfWriter.rows.Add(changed)
 	for _, record := range work {
-		s.noteShelfPersistence(record.generation, existing[record.generation])
+		if expires, ok := existing[record.generation]; ok {
+			s.noteShelfPersistence(record, expires)
+		}
 	}
 	return nil
 }

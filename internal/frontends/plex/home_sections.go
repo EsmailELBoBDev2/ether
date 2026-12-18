@@ -273,8 +273,24 @@ func (s *Server) readPluginSectionHubs(ctx context.Context, pr *Request, sec Sec
 		if len(items) == 0 {
 			continue
 		}
-		members := items
-		items = items[:min(len(items), visibleCount)]
+		hubType := sec.Type
+		if hubType == plexBaseArtist && !slices.ContainsFunc(rawItems, func(title frontend.Title) bool {
+			return kindTypeForBase(plexBaseArtist, string(title.Type), &title) != plexTypeClip
+		}) {
+			hubType = plexTypeClip
+		}
+		fh := frontend.Hub{ID: row.ID, Title: row.Title, TitleMessage: row.TitleMessage, Type: hubType, Items: items, Promoted: true}
+		hc := hubCtx{section: sec.ID}
+		key := hubItemsKey(fh, hc)
+		cut := publishedHubCut{items: items[:min(len(items), visibleCount)], total: len(items), ready: !row.ScanTruncated}
+		if !uncacheable {
+			spec := hubSpec{Hub: fh, renderSec: &secCopy, membershipChecked: true}
+			cut = s.publishHubMembership(ctx, pr, spec, hc, items, visibleCount)
+			if cut.generation != "" {
+				key = shelfPresentationValue(key, publishedHubRevisionParam, cut.generation)
+			}
+		}
+		items, fh.Items = cut.items, cut.items
 		plan.layout = append(plan.layout, frontend.NeutralHomeRow{Present: row.Layout.Present})
 		plan.pages = append(plan.pages, hubRender{homeID: row.ID, titles: items, paint: func(ctx context.Context) model.Hub {
 			byKey := make(map[string]*frontend.Title, len(items))
@@ -290,22 +306,6 @@ func (s *Server) readPluginSectionHubs(ctx context.Context, pr *Request, sec Sec
 				md[i].Type = kindTypeForBase(string(sec.Type), md[i].Type, byKey[md[i].RatingKey])
 				keys = append(keys, md[i].RatingKey)
 			}
-			hubType := sec.Type
-			if hubType == plexBaseArtist && !slices.ContainsFunc(rawItems, func(title frontend.Title) bool {
-				return kindTypeForBase(plexBaseArtist, string(title.Type), &title) != plexTypeClip
-			}) {
-				hubType = plexTypeClip
-			}
-			fh := frontend.Hub{ID: row.ID, Title: row.Title, TitleMessage: row.TitleMessage, Type: hubType, Items: members, Promoted: true}
-			hc := hubCtx{section: sec.ID}
-			key := hubItemsKey(fh, hc)
-			if !uncacheable {
-				spec := hubSpec{Hub: fh, renderSec: &secCopy, membershipChecked: true}
-				if _, revision := s.publishHubMembership(ctx, pr, spec, hc, members); revision != "" {
-					key = shelfPresentationValue(key, publishedHubRevisionParam, revision)
-				}
-			}
-			total := len(members)
 			mh := model.Hub{
 				HubKey:        "/library/metadata/" + strings.Join(keys, ","),
 				Key:           key,
@@ -314,14 +314,13 @@ func (s *Server) readPluginSectionHubs(ctx context.Context, pr *Request, sec Sec
 				HubIdentifier: row.ID,
 				Context:       "hub." + string(sec.Type) + "." + pluginRowContext(row.ID),
 				Size:          len(md),
-				TotalSize:     model.Ptr(total),
-				More:          row.ScanTruncated || total > len(md),
+				More:          row.ScanTruncated || cut.ready && cut.total > len(md),
 				Style:         "shelf",
 				Promoted:      model.Ptr(true),
 				Metadata:      md,
 			}
-			if row.ScanTruncated {
-				mh.TotalSize = nil
+			if cut.ready {
+				mh.TotalSize = model.Ptr(cut.total)
 			}
 			if mh.More {
 				mh.HubKey = pageableHubKey(mh.HubKey, mh.Key)
@@ -347,11 +346,12 @@ func pluginRowContext(id string) string {
 func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly bool) homeBuild {
 	batch := &shelfBatch{}
 	ctx := withStoredPolicy(context.WithValue(r.Context(), shelfBatchKey{}, batch))
-	defer func() {
-		if ctx.Err() == nil {
-			s.enqueueShelves(batch.records)
+	flush := func() {
+		if ctx.Err() == nil && s.enqueueShelves(batch.records) {
+			batch.records = nil
 		}
-	}()
+	}
+	defer flush()
 	pr := FromContext(ctx)
 	visibleCount := countParam(r, 12)
 	mc := hubContainer()
@@ -366,6 +366,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 		frontend.SetHomeBuildStage(ctx, sec.Title)
 		plan := s.preparePluginSectionHubs(hubCtx, pr, sec, visibleCount)
 		hubs := plan.rows(s.paintHomePages(ctx, pr, plan.pages, func(rows []model.Hub) {
+			flush()
 			partial := *mc
 			partial.Hub = stableHomeHubs(pr, plan.rows(rows))
 			publishHomeRows(ctx, homeBuild{mc: &partial, served: plan.served, section: sec.ID, skipCache: plan.uncacheable, pluginPartial: plan.uncacheable})
@@ -568,6 +569,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 		return homeBuild{mc: &mc, served: served, section: sec.ID, outcome: outcome, skipCache: incomplete}
 	}
 	painted := s.paintHomePages(ctx, pr, pages, func(rows []model.Hub) {
+		flush()
 		publishHomeRows(ctx, assemble(rows))
 	})
 	return assemble(painted)

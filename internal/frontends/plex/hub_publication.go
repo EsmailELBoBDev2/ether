@@ -7,10 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
@@ -26,17 +29,16 @@ type publishedHubPresentation struct {
 	NoPromoted bool
 }
 
-// Publish immutable ordinals through the same queue as other shelf
-// generations. The local cache also covers requests before the queue commits.
-func (s *Server) publishHubMembership(ctx context.Context, pr *Request, hs hubSpec, hc hubCtx, items []frontend.Title) ([]frontend.Title, string) {
-	scope, ok := s.shelfAuthorizationScope(ctx, pr)
-	if !ok || ctx.Err() != nil {
-		return items, ""
-	}
-	rev, _, err := s.homeRevision(ctx, pr.User)
-	if err != nil {
-		return items, ""
-	}
+type publishedHubCut struct {
+	items      []frontend.Title
+	total      int
+	generation string
+	ready      bool
+}
+
+// Stage an immutable generation while continuing to display and link the
+// newest committed cut. An unchanged membership needs no writer work.
+func (s *Server) publishHubMembership(ctx context.Context, pr *Request, hs hubSpec, hc hubCtx, items []frontend.Title, preview int) publishedHubCut {
 	keys := make([]frontend.RatingKey, 0, len(items))
 	seen := make(map[frontend.RatingKey]bool, len(items))
 	members := make([]frontend.Title, 0, len(items))
@@ -47,48 +49,90 @@ func (s *Server) publishHubMembership(ctx context.Context, pr *Request, hs hubSp
 			members = append(members, item)
 		}
 	}
-	hs.Items, hs.Backfill, hs.PublishedItems, hs.More = nil, nil, nil, false
-	presentation := publishedHubPresentation{Hub: hs.Hub, Key: hs.key, Plain: hs.plain, Included: hs.included, NoPromoted: hs.noPromoted}
+	if preview <= 0 {
+		preview = math.MaxInt
+	}
+	cut := publishedHubCut{items: members[:min(preview, len(members))], total: len(members)}
+	scope, ok := s.shelfAuthorizationScope(ctx, pr)
+	if !ok || ctx.Err() != nil {
+		return cut
+	}
+	wire, err := json.Marshal(keys)
+	if err != nil {
+		return cut
+	}
+	// The authorization scope carries the policy epoch. Order-sensitive keys
+	// capture all other inputs that affect membership.
+	identity := fmt.Appendf(wire, "|%s|%s|%d|%d", scope, hs.ID, hc.section, hc.related)
+	generation := fmt.Sprintf("%x", sha256.Sum256(identity))
+	cacheKey := scope + "|" + hs.ID + "|" + generation
+	hs.Items, hs.Backfill, hs.PublishedItems, hs.More = members, nil, nil, false
+	hs.publishedParent = hc.related
+	hs.membershipChecked, hs.publishedMembership = true, true
+	db := s.runtimeDB()
+	if db == nil {
+		cut.ready = s.storeEmittedHub(ctx, cacheKey, hs, hc, false)
+		return cut
+	}
+
+	var stored, storedKeys string
+	err = db.QueryRowContext(ctx, `
+SELECT generation,keys_json FROM plex_shelf_generations
+ WHERE scope=? AND hub_id=? AND hub_id<>'' AND hub_section=? AND hub_parent=?
+ ORDER BY CASE WHEN generation=? THEN 0 ELSE 1 END, hub_published_at DESC, generation DESC LIMIT 1`,
+		scope, hs.ID, hc.section, hc.related, generation).Scan(&stored, &storedKeys)
+	if err == nil && stored == generation {
+		s.storeEmittedHub(ctx, cacheKey, hs, hc, true)
+		cut.generation, cut.ready = generation, true
+		return cut
+	}
+	// Expire a response that used the previous cut as soon as the writer
+	// confirms this generation. The deadline also covers a dropped batch.
+	responseexpiry.Note(ctx, s.now().Add(time.Second))
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return cut
+	}
+	s.storeEmittedHub(ctx, cacheKey, hs, hc, false)
+	responseexpiry.From(ctx).Depend(responseexpiry.Checks{func(context.Context) bool {
+		s.emittedHubMu.Lock()
+		defer s.emittedHubMu.Unlock()
+		return !s.emittedHubs[cacheKey].persisted
+	}})
+	row := hs.Hub
+	row.Items = nil
+	presentation := publishedHubPresentation{Hub: row, Key: hs.key, Plain: hs.plain, Included: hs.included, NoPromoted: hs.noPromoted}
 	if hs.renderSec != nil {
 		presentation.Section = hs.renderSec.ID
 	}
 	data, err := json.Marshal(presentation)
 	if err != nil {
-		return items, ""
+		return cut
 	}
-	wire, err := json.Marshal(keys)
-	if err != nil {
-		return items, ""
-	}
-	identity := fmt.Appendf(wire, "|%s|%s|%d|%d|%+v|%s", scope, hs.ID, hc.section, hc.related, rev, data)
-	generation := fmt.Sprintf("%x", sha256.Sum256(identity))
 	now := s.now()
-	hs.Items = members
-	hs.publishedParent = hc.related
-	hs.membershipChecked, hs.publishedMembership = true, true
-	cached := s.storeEmittedHub(ctx, scope+"|"+hs.ID+"|"+generation, hs, hc)
-	if s.runtimeDB() != nil {
-		s.stageShelf(ctx, shelfWrite{
-			generation: generation, scope: scope, path: shelfPath(hubItemsKey(hs.Hub, hc)),
-			keys: keys, expires: now.Add(shelfRetention).Unix(), hubID: hs.ID, hubSection: hc.section,
-			hubParent: hc.related, hubPresentation: string(data), hubPublishedAt: now.UnixNano(),
-		})
-	} else if !cached {
-		return items, ""
+	s.stageShelf(ctx, shelfWrite{
+		generation: generation, scope: scope, path: shelfPath(hubItemsKey(hs.Hub, hc)),
+		keys: keys, expires: now.Add(shelfRetention).Unix(), hubID: hs.ID, hubSection: hc.section,
+		hubParent: hc.related, hubPresentation: string(data), hubPublishedAt: now.UnixNano(),
+	})
+	if stored != "" {
+		var previous []frontend.RatingKey
+		if json.Unmarshal([]byte(storedKeys), &previous) == nil {
+			if selected, ok := s.publishedHubTitles(ctx, pr, previous[:min(preview, len(previous))]); ok {
+				return publishedHubCut{items: selected, total: len(previous), generation: stored, ready: true}
+			}
+		}
 	}
-	return members, strconv.FormatInt(now.UnixMilli(), 10) + "." + generation
+	return cut
 }
 
-func hubRevisionGeneration(revision string) (string, time.Time) {
-	stamp, generation, found := strings.Cut(revision, ".")
-	if !found {
-		return revision, time.Time{}
+// Older links include the time the publisher offered the generation. They
+// still resolve by content hash after the rollout.
+func hubRevisionGeneration(revision string) string {
+	_, generation, found := strings.Cut(revision, ".")
+	if found {
+		return generation
 	}
-	millis, err := strconv.ParseInt(stamp, 10, 64)
-	if err != nil {
-		return revision, time.Time{}
-	}
-	return generation, time.UnixMilli(millis)
+	return revision
 }
 
 func (s *Server) localPublishedHub(scope, id, generation string, parent frontend.RatingKey, sections []int) emittedHub {
@@ -130,21 +174,19 @@ func (s *Server) readPublishedHub(ctx context.Context, pr *Request, id, revision
 	if !valid {
 		return hubSpec{}, false, frontend.ErrNotAvailable
 	}
-	generation, _ := hubRevisionGeneration(revision)
+	generation := hubRevisionGeneration(revision)
 	parent, _ := frontend.ParseRatingKey(metadataID)
 	db := s.runtimeDB()
-	if generation != "" || db == nil {
+	if db == nil {
 		entry := s.localPublishedHub(scope, id, generation, parent, sections)
 		if entry.spec.publishedMembership && s.now().Before(entry.expires) {
 			return s.pageLocalPublishedHub(ctx, pr, entry, parent, sections, paging)
 		}
-	}
-	if db == nil {
 		return hubSpec{}, false, nil
 	}
 	query := `SELECT generation, hub_section, hub_parent, hub_presentation, member_count
- FROM plex_shelf_generations WHERE scope=? AND hub_id=? AND hub_id<>'' AND expires_at>=?`
-	args := []any{scope, id, s.now().Unix()}
+ FROM plex_shelf_generations WHERE scope=? AND hub_id=? AND hub_id<>''`
+	args := []any{scope, id}
 	if generation != "" {
 		query += " AND generation=?"
 		args = append(args, generation)
@@ -171,16 +213,14 @@ func (s *Server) readPublishedHub(ctx context.Context, pr *Request, id, revision
 	var data string
 	err := db.QueryRowContext(ctx, query, args...).Scan(&generation, &section, &related, &data, &total)
 	if errors.Is(err, sql.ErrNoRows) {
-		if revision == "" {
-			entry := s.localPublishedHub(scope, id, "", parent, sections)
-			if entry.spec.publishedMembership {
-				return s.pageLocalPublishedHub(ctx, pr, entry, parent, sections, paging)
-			}
-		}
 		return hubSpec{}, false, nil
 	}
 	if err != nil {
 		return hubSpec{}, false, err
+	}
+	entry := s.localPublishedHub(scope, id, generation, parent, sections)
+	if entry.persisted && s.now().Before(entry.expires) {
+		return s.pageLocalPublishedHub(ctx, pr, entry, parent, sections, paging)
 	}
 	var presentation publishedHubPresentation
 	if err := json.Unmarshal([]byte(data), &presentation); err != nil {
@@ -211,6 +251,11 @@ func (s *Server) readPublishedHub(ctx context.Context, pr *Request, id, revision
 		hs.listingTotal = &total
 	}
 	keys, err := s.shelfPageKeys(ctx, generation, shelfGeneration{}, start, end)
+	if errors.Is(err, frontend.ErrNotAvailable) {
+		// A superseded generation can be pruned between the header and the
+		// ordinal read. Let the caller resolve the current publication.
+		return hubSpec{}, false, nil
+	}
 	if err != nil {
 		return hubSpec{}, false, err
 	}
@@ -273,24 +318,6 @@ func (s *Server) resolvePublishedHub(ctx context.Context, pr *Request, id, revis
 		return hs, ok, err
 	}
 	if revision != "" {
-		// A peer can receive a new link while the publisher's coalesced
-		// write is still pending. Retry that revision instead of switching
-		// the page to a different generation during the publication window.
-		_, at := hubRevisionGeneration(revision)
-		age := s.now().Sub(at)
-		if s.runtimeDB() != nil && !at.IsZero() && age > -2*shelfWriteTimeout && age < 2*shelfWriteTimeout {
-			timer := time.NewTimer(2 * shelfCoalesce)
-			defer timer.Stop()
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				return hubSpec{}, false, ctx.Err()
-			}
-			if hs, ok, err := s.readPublishedHub(ctx, pr, id, revision, metadataID, sections, paging); ok || err != nil {
-				return hs, ok, err
-			}
-			return hubSpec{}, false, frontend.ErrNotAvailable
-		}
 		if hs, ok, err := s.readPublishedHub(ctx, pr, id, "", metadataID, sections, paging); ok || err != nil {
 			return hs, ok, err
 		}

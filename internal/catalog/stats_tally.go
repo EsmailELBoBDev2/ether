@@ -217,6 +217,34 @@ func rebuildStatsTally(ctx context.Context, db execer) error {
 // statsSumSQL sums the tally and its pending deltas per dimension.
 const statsSumSQL = `SELECT kind,browsable,home,year_pending,CAST(SUM(n) AS BIGINT) AS n FROM (SELECT kind,browsable,home,year_pending,n FROM catalog_stats_tally UNION ALL SELECT kind,browsable,home,year_pending,d FROM catalog_stats_tally_delta) s GROUP BY kind,browsable,home,year_pending`
 
+// BrowsableSourceCounts reads the stored counts used by the catalogue source
+// picker without reading sync state or inspecting upcoming release dates.
+func (c *Catalog) BrowsableSourceCounts(ctx context.Context) (movies, shows int, err error) {
+	query := `SELECT CAST(COALESCE(SUM(CASE WHEN kind='movie' THEN n ELSE 0 END),0) AS BIGINT),
+		CAST(COALESCE(SUM(CASE WHEN kind='show' THEN n ELSE 0 END),0) AS BIGINT)
+		FROM catalog_stats_tally WHERE browsable=1 AND kind IN ('movie','show')`
+	if store.DialectOf(c.db) == store.Postgres {
+		query = `SELECT CAST(COALESCE(SUM(CASE WHEN kind='movie' THEN n ELSE 0 END),0) AS BIGINT),
+			CAST(COALESCE(SUM(CASE WHEN kind='show' THEN n ELSE 0 END),0) AS BIGINT)
+			FROM (
+				SELECT kind,n FROM catalog_stats_tally WHERE browsable=1 AND kind IN ('movie','show')
+				UNION ALL
+				SELECT kind,d FROM catalog_stats_tally_delta WHERE browsable=1 AND kind IN ('movie','show')
+			) AS counts`
+	}
+	err = c.db.QueryRowContext(ctx, query).Scan(&movies, &shows)
+	if err == nil {
+		return movies, shows, nil
+	}
+	c.cacheMu.RLock()
+	fallback := c.statsCache
+	c.cacheMu.RUnlock()
+	if fallback.ready {
+		return fallback.stats.BrowsableMovies, fallback.stats.BrowsableShows, nil
+	}
+	return 0, 0, err
+}
+
 type dashboardTallies struct {
 	stats       Stats
 	generation  tallySnapshotGeneration

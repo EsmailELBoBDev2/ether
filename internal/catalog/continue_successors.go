@@ -13,19 +13,23 @@ import (
 // per candidate. Only candidates whose availability depends on full metadata
 // need it before selection. The caller hydrates selected partial rows.
 func (c *Catalog) ContinueSuccessorRows(ctx context.Context, episodes []core.RatingKey, skipWatchedFor *int64, needsDetails func(core.Title) bool, partial map[core.RatingKey]bool) (map[core.RatingKey]*core.Title, error) {
-	return c.nextStoredEpisodes(ctx, episodes, skipWatchedFor, func(ctx context.Context, keys []any) ([]core.Title, error) {
-		items, err := c.readVisibilityRowFacts(ctx, keys, core.VisibilityFacts, true, true)
+	return c.nextStoredEpisodes(ctx, episodes, skipWatchedFor, func(ctx context.Context, keys []core.RatingKey) ([]core.Title, error) {
+		args := make([]any, len(keys))
+		for i, key := range keys {
+			args[i] = int64(key)
+		}
+		items, err := c.readVisibilityRowFacts(ctx, args, core.VisibilityFacts, true, true)
 		if err != nil {
 			return nil, err
 		}
 		if err := c.ProjectEpisodeTitles(ctx, items); err != nil {
 			return nil, err
 		}
-		var full []any
+		var full []core.RatingKey
 		out := items[:0]
 		for _, item := range items {
 			if needsDetails != nil && needsDetails(item) {
-				full = append(full, int64(item.Key))
+				full = append(full, item.Key)
 				continue
 			}
 			partial[item.Key] = true
@@ -42,10 +46,10 @@ func (c *Catalog) ContinueSuccessorRows(ctx context.Context, episodes []core.Rat
 // CompleteContinueSuccessors fills in the metadata of the selected candidates
 // in their existing order. A title removed since selection is omitted.
 func (c *Catalog) CompleteContinueSuccessors(ctx context.Context, items []core.Title, partial map[core.RatingKey]bool) ([]core.Title, error) {
-	var keys []any
+	var keys []core.RatingKey
 	for _, item := range items {
 		if partial[item.Key] {
-			keys = append(keys, int64(item.Key))
+			keys = append(keys, item.Key)
 		}
 	}
 	if len(keys) == 0 {
@@ -75,9 +79,24 @@ func (c *Catalog) CompleteContinueSuccessors(ctx context.Context, items []core.T
 	return out, nil
 }
 
-func (c *Catalog) storedSuccessorDetails(ctx context.Context, keys []any) ([]core.Title, error) {
-	in, args := c.jsonHydrationKeys(keys)
-	return c.queryPagedTitles(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE key IN (`+in+`)`, args...)
+func (c *Catalog) storedSuccessorDetails(ctx context.Context, keys []core.RatingKey) ([]core.Title, error) {
+	// The stored-order walk already selected these exact keys. Read only
+	// misses from the current catalogue snapshot before applying the
+	// viewer's episode order, as with other stored title reads.
+	stored, err := c.readStoredBatch(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]core.Title, 0, len(stored))
+	for _, key := range uniqueRatingKeys(keys) {
+		if row, ok := stored[key]; ok {
+			items = append(items, row.t)
+		}
+	}
+	if err := c.ProjectEpisodeTitles(ctx, items); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 // storedSuccessorWindows reads the eight candidates the stored successor

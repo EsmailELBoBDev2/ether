@@ -496,6 +496,9 @@ func (p playRequest) sameSettings(other playRequest) bool {
 // admitted decision already requires segmented delivery. All other controls still
 // have to match, including the right to direct-stream and the chosen tracks.
 func (p playRequest) sameHLSStartSettings(expected playRequest, entry *transcodeEntry, pr *Request, rebound bool) bool {
+	if plexAndroidTVClient(pr) && !p.sameHLSAudioSettings(expected) {
+		return false
+	}
 	if entry != nil && appleTVDV81Remux(entry.info, entry.decision, entry.caps) {
 		if !frontend.CanCopyDV81InFMP4HLS(entry.info.Video(), p.caps) ||
 			!slices.Equal(p.caps.HLSContainers, expected.caps.HLSContainers) {
@@ -518,6 +521,18 @@ func (p playRequest) sameHLSStartSettings(expected playRequest, entry *transcode
 		return p.sameReboundSettings(expected)
 	}
 	return p.sameSettings(expected)
+}
+
+// Omitted loader profiles have already been inherited. An explicit update
+// must replace the audio contract even when the transcode session ID matches.
+func (p playRequest) sameHLSAudioSettings(other playRequest) bool {
+	return p.client.profileName == other.client.profileName &&
+		p.client.profileExtra == other.client.profileExtra &&
+		p.client.clientCapabilities == other.client.clientCapabilities &&
+		slices.Equal(p.caps.AudioCodecs, other.caps.AudioCodecs) &&
+		slices.Equal(p.caps.TranscodeAudioCodecs, other.caps.TranscodeAudioCodecs) &&
+		slices.Equal(p.caps.AudioLimits, other.caps.AudioLimits) &&
+		p.caps.SegmentedSurroundOff == other.caps.SegmentedSurroundOff
 }
 
 // sameReboundSettings applies the stricter match needed when a start uses a
@@ -2990,6 +3005,9 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 				diff = p.settingsDiff(expected)
 			}
 		}
+		if ok && entry != nil && !reboundPrior && plexAndroidTVClient(startPR) && !p.sameHLSAudioSettings(expected) {
+			diff = append(diff, "audio profile")
+		}
 		s.log.Info("start re-preparing", "key", p.key, "session", p.sessionID, "hasEntry", ok, "hasSession", ps != nil, "reboundPrior", reboundPrior, "diff", diff,
 			"directPlay", p.opts.DirectPlay, "priorDirectPlay", expected.opts.DirectPlay,
 			"directStream", p.opts.DirectStream, "priorDirectStream", expected.opts.DirectStream,
@@ -3141,6 +3159,13 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dec = liveSessionDecision(hs, dec)
+	if plexAndroidTVClient(startPR) && dec.AudioCodec != "" && !dec.AudioCopy {
+		s.log.Info("Plex HLS audio converted", "session", p.sessionID, "codec", dec.AudioCodec,
+			"channels", dec.AudioChannels, "declaredTargets", streamingAudioTarget(startPR.ProfileExtra, p.protocol),
+			"requestedTargets", entry.requested.caps.TranscodeAudioCodecs, "outputTargets", entry.caps.TranscodeAudioCodecs,
+			"decoderCodecs", entry.caps.AudioCodecs, "audioLimits", entry.caps.AudioLimits,
+			"surroundStallHint", entry.caps.SegmentedSurroundOff, "reason", dec.Reason)
+	}
 	s.bindTranscodeStarted(entry, dec, p.offset)
 	s.saveRestartHLS(ctx, entry, hs, hlsRequest)
 	s.notePlexEncoder(p.sessionID, frontend.StreamHLS, dec, p.offset)

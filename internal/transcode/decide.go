@@ -695,7 +695,9 @@ func segmentedAudioPlan(a *core.StreamInfo, caps core.ClientCaps, opts core.Deci
 			return core.IsSurroundAudioCodec(codec) && !caps.OwnerPlayback.SupportsAudio(codec)
 		}
 		if refusedSurround(plan.codec) || (!plan.copy && plan.codec == "aac" && refusedSurround(a.Codec)) {
-			return encodeAudioPlan("aac", a, caps, min(a.Channels, 2))
+			fallback := encodeAudioPlan("aac", a, caps, min(a.Channels, 2))
+			fallback.note += " (surround playback stalled on this device)"
+			return fallback
 		}
 	}
 	if opts.Protocol == core.ProtocolDASH && a != nil && !dashAudioOK(plan.codec) {

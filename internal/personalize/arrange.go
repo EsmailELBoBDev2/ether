@@ -656,6 +656,8 @@ func (e *Engine) SetExtraHomeRows(fn func(context.Context, *core.User, core.HubC
 
 func hubKind(id string) string {
 	switch {
+	case pluginFacetHub(id):
+		return KindPluginFacet
 	case strings.Contains(id, "continue"), strings.Contains(id, "inprogress"):
 		return KindContinue
 	case strings.Contains(id, "recentlyadded"):
@@ -857,7 +859,7 @@ func unwatchedRowCounts(ctx context.Context, user *core.User, hc core.HubContext
 }
 
 // pluginDefaultPlan is a plugin library page the owner never saved: its
-// declared shelves (and Continue) in declared order.
+// downloaded shelves in the order their library produced them.
 func (e *Engine) pluginDefaultPlan(pl *pagePlan, rows []core.HomeRow) *pagePlan {
 	if pl == nil || pl.saved {
 		return pl
@@ -888,6 +890,9 @@ func (e *Engine) pluginDefaultPlan(pl *pagePlan, rows []core.HomeRow) *pagePlan 
 			// Bind those IDs directly so the fallback catalogue template
 			// cannot discard them as unknown row sources.
 			row.Source.Kind, row.PickedHub = r.Kind, r.HubID
+			if pluginFacetHub(r.HubID) {
+				row.Source.Kind = KindPluginFacet
+			}
 		}
 		page.Rows = append(page.Rows, row)
 	}

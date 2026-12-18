@@ -33,6 +33,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/perfharness"
+	"github.com/braedonsaunders/ether/internal/personalize"
 	"github.com/braedonsaunders/ether/internal/safety"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -713,6 +714,9 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 				}
 			}
 		}
+		if err := placePerfPluginHomeFacets(ctx, a, lib); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if perfAppStarted != nil {
 		perfAppStarted(a)
@@ -941,6 +945,33 @@ WHERE v.viewer_id=? AND v.view_id=v.library_id`, user.ID).Scan(&admitted); err !
 	}
 	t.Logf("%s: replayed in %s", name, time.Since(start).Round(time.Millisecond))
 	return rows
+}
+
+// The promoted endpoint serves the Home page, whose default catalogue
+// suggestions do not place a plugin library's facet shelves. Place the
+// fixture's eligible facet producers through the same page save as Designer.
+func placePerfPluginHomeFacets(ctx context.Context, a *App, lib core.Library) error {
+	page, _ := a.personalize.Page(ctx, core.PageHome)
+	var rows []core.Row
+	for _, field := range []string{"genre", "length"} {
+		buckets, err := a.pluginsRT.kindCatalog.ShelfFacetBuckets(ctx, lib, field, 400)
+		if err != nil {
+			return err
+		}
+		if len(buckets) == 0 {
+			return fmt.Errorf("fixture plugin Home facet %q has no buckets", field)
+		}
+		for _, bucket := range buckets {
+			rows = append(rows, core.Row{
+				Name: bucket.Label, Source: core.RowSource{Kind: personalize.KindPluginFacet},
+				PickedHub: fmt.Sprintf("plugin:%d:facet:%s:%s", lib.ID, field, bucket.ID),
+				Placement: core.RowPlacement{Mode: core.PlacementAuto, Audience: core.Audience{Mode: core.AudienceEveryone}},
+			})
+		}
+	}
+	page.Rows = append(rows, page.Rows...)
+	_, err := a.personalize.SavePage(ctx, page)
+	return err
 }
 
 func seedPerfPluginShelfCollection(ctx context.Context, a *App, source core.Library, owner int64, size int) (core.Library, error) {

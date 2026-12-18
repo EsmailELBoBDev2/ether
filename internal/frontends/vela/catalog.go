@@ -281,6 +281,10 @@ func (i *instance) titleArtworkForShows(r *http.Request, v *frontend.Viewer, tok
 	if signer, ok := i.host.ImageGrants.(frontend.ImagePageSigner); ok {
 		images, err := signer.SignPage(r.Context(), frontend.ImagePageRequest{WideCard: wideCard, Credential: token, Device: requestDevice(r), Titles: page, Kinds: kinds})
 		if err != nil {
+			if bootstrapArtworkUnavailable(r, err) {
+				markBootstrapPartial(r.Context())
+				return art, nil
+			}
 			return nil, err
 		}
 		for _, item := range images {
@@ -833,10 +837,13 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 			// The row-view service accepts at most 100 requests per batch.
 			for chunk := range slices.Chunk(reqs, 100) {
 				resolved, err := batch.ResolveRowViews(r.Context(), chunk)
+				if errors.Is(err, frontend.ErrNotFound) {
+					// Resolve each listed row to locate the missing visit.
+					// A refreshed listing can keep its independently valid rows.
+					pages = nil
+					break
+				}
 				if err != nil {
-					if errors.Is(err, frontend.ErrNotFound) {
-						return nil, false, frontend.ErrRowViewStale
-					}
 					return nil, false, err
 				}
 				if len(resolved) != len(chunk) {
@@ -1021,7 +1028,7 @@ func (i *instance) rowsToWire(r *http.Request, v *frontend.Viewer, token string,
 		}
 		wire, e := i.rowWire(r, v, token, row, offset, excludedHeroes, hasViews)
 		if e != nil {
-			if !errors.Is(e, frontend.ErrNotFound) || r.PathValue("id") != "" || r.Context().Err() != nil {
+			if !canDropRenderedRow(r, e) {
 				return nil, e
 			}
 			logDroppedHomeRow(r, cmp.Or(row.Key, row.ID), "render", e)
@@ -1042,7 +1049,7 @@ func (i *instance) rowsToWire(r *http.Request, v *frontend.Viewer, token string,
 	kept := out[:0]
 	for n, wire := range out {
 		if err := errorsByShelf[n]; err != nil {
-			if !errors.Is(err, frontend.ErrNotFound) || r.PathValue("id") != "" || r.Context().Err() != nil {
+			if !canDropRenderedRow(r, err) {
 				return nil, err
 			}
 			row := wireSources[n]
@@ -1052,6 +1059,18 @@ func (i *instance) rowsToWire(r *http.Request, v *frontend.Viewer, token string,
 		kept = append(kept, wire)
 	}
 	return kept, nil
+}
+
+var errCollectionRowArtworkUnavailable = errors.New("collection row artwork unavailable")
+
+func canDropRenderedRow(r *http.Request, err error) bool {
+	return r.PathValue("id") == "" && r.Context().Err() == nil &&
+		(errors.Is(err, frontend.ErrNotFound) || errors.Is(err, errCollectionRowArtworkUnavailable))
+}
+
+func bootstrapArtworkUnavailable(r *http.Request, err error) bool {
+	_, bootstrap := r.Context().Value(bootstrapDeadlineKey{}).(*bootstrapDeadline)
+	return bootstrap && errors.Is(err, frontend.ErrNotAvailable) && !errors.Is(err, frontend.ErrPreparing)
 }
 
 type rowCardsKey struct{}
@@ -1126,6 +1145,11 @@ func (i *instance) prepareRowCards(r *http.Request, v *frontend.Viewer, token st
 		}
 		batchCollections := func(cols []frontend.Collection) (map[frontend.RatingKey]object, error) {
 			cards, err := i.collectionsWire(r.WithContext(frontend.WithCollectionCardArtwork(r.Context())), v, token, cols)
+			if bootstrapArtworkUnavailable(r, err) {
+				// Let each row request its own authorized collection cards.
+				// One unavailable collection cannot identify the rest of the batch.
+				return nil, nil
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -1207,6 +1231,9 @@ func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, ro
 		}
 		if len(colByID) == 0 {
 			convertedCols, err := i.collectionsWire(r.WithContext(frontend.WithCollectionCardArtwork(r.Context())), v, token, cols)
+			if bootstrapArtworkUnavailable(r, err) {
+				return nil, errCollectionRowArtworkUnavailable
+			}
 			if err != nil {
 				return nil, err
 			}

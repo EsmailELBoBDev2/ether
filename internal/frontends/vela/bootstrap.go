@@ -51,10 +51,14 @@ type bootstrapDeadline struct {
 	partial bool
 }
 
-func logDroppedHomeRow(r *http.Request, rowID, stage string, err error) {
-	if lease, ok := r.Context().Value(bootstrapDeadlineKey{}).(*bootstrapDeadline); ok {
+func markBootstrapPartial(ctx context.Context) {
+	if lease, ok := ctx.Value(bootstrapDeadlineKey{}).(*bootstrapDeadline); ok {
 		lease.partial = true
 	}
+}
+
+func logDroppedHomeRow(r *http.Request, rowID, stage string, err error) {
+	markBootstrapPartial(r.Context())
 	// Source errors can contain provider URLs and credentials.
 	slog.WarnContext(r.Context(), "Vela row omitted", "row", rowID, "stage", stage, "error_class", fmt.Sprintf("%T", err))
 }
@@ -132,6 +136,12 @@ func (i *instance) viewerSpoilerFree(ctx context.Context, v *frontend.Viewer) (b
 	return sf, err
 }
 
+// Keep each read phase internally consistent while allowing the final phase
+// to see publications that happened after assembly started.
+func bootstrapReadContext(ctx context.Context) context.Context {
+	return frontend.WithFreshRequestMemo(reqmemo.WithPageSnapshot(reqmemo.With(ctx)))
+}
+
 func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 	if local, ok := i.host.Experience.(interface {
 		NoProviderWait(context.Context) context.Context
@@ -145,7 +155,7 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 	for attempt := 0; attempt < bootstrapAttempts && request.Context().Err() == nil; attempt++ {
 		// A rejected visit's authorization and catalogue reads must not
 		// survive into the replacement visit.
-		ctx := frontend.WithFreshRequestMemo(reqmemo.With(request.Context()))
+		ctx := bootstrapReadContext(request.Context())
 		r := request.WithContext(ctx)
 		v, token, err := i.viewer(r)
 		if err != nil {
@@ -285,7 +295,7 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 		refreshRows := retryBootstrap(buildErr)
 		// Validate with fresh request reads, independent from assembly and
 		// previous attempts. Share those reads across the revision and rows.
-		finalCtx := reqmemo.With(request.Context())
+		finalCtx := bootstrapReadContext(request.Context())
 		if buildErr == nil && cacheable {
 			after, available, revisionErr := source.HomeRevision(finalCtx, v)
 			afterSpoilerFree, sfErr := i.viewerSpoilerFree(finalCtx, v)
@@ -338,7 +348,7 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 		if retryBootstrap(buildErr) {
 			if attempt+1 == bootstrapAttempts && fallback != nil && i.bootstrapEntryLive(fallback) && fallback.checks.Valid(finalCtx) &&
 				i.validateBootstrapRows(finalCtx, fallback.rows, fallback.expires) == nil {
-				ctx := frontend.WithFreshRequestMemo(reqmemo.With(request.Context()))
+				ctx := bootstrapReadContext(request.Context())
 				currentViewer, currentToken, authErr := i.viewer(request.WithContext(ctx))
 				current, available, err := source.HomeRevision(ctx, v)
 				sf, sfErr := i.viewerSpoilerFree(ctx, v)

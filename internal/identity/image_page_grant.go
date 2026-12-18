@@ -123,8 +123,17 @@ func validateImageClaims(c imageClaims) bool {
 	if c.Kind == "" || len(c.Kind) > 128 || c.Path == "" || len(c.Path) > 1024 {
 		return false
 	}
-	if len(c.Tag) > 256 || len(c.Subject) > 256 || len(c.Language) > 128 {
+	if len(c.Subject) > 256 || len(c.Language) > 128 {
 		return false
+	}
+	if len(c.Tag) > 256 {
+		// Allow the ranked version prefix without shrinking the previous
+		// budget for the rank, shape and underlying artwork tag.
+		path := strings.TrimPrefix(c.Path, calendarImageGrantPrefix)
+		base, rank, _, err := frontend.UnrankArtwork(frontend.Image{Kind: c.Kind, Path: path, Tag: c.Tag})
+		if err != nil || rank == 0 || len(base.Tag)+len(path)-len(base.Path) > 256 {
+			return false
+		}
 	}
 	if c.ProfileSource != "" || c.ProfileDevice != "" {
 		if !strings.HasPrefix(c.Path, frontend.ViewerAvatarPrefix) ||

@@ -68,12 +68,13 @@ func (s *Service) filterDiscoverySnapshotAtRevision(ctx context.Context, items [
 		if _, ok := s.d.Catalog.(publishedEvidenceReader); ok {
 			search := core.SearchMemoFrom(ctx)
 			evidence.memo = search
-			if evidence.memo == nil {
+			page := reqmemo.PageSnapshot(ctx)
+			if page || evidence.memo == nil {
 				if discovery, ok := discoveryMemoFrom(ctx); ok {
 					evidence.memo = &discovery.evidence
 				}
 			}
-			if evidence.memo != nil && (search != nil || reqmemo.PageSnapshot(ctx)) {
+			if evidence.memo != nil && (search != nil || page) {
 				// Search and bounded row responses share raw evidence across
 				// projections. An observation can invalidate it independently
 				// of a published gate revision.

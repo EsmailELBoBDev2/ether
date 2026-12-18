@@ -2163,7 +2163,7 @@ func (c *Catalog) rememberExportTitles(ctx context.Context, gen uint64, minute i
 	if viewer == 0 {
 		return
 	}
-	if snapshot := c.searchSnapshots(ctx); snapshot != nil {
+	if snapshot := c.titleSnapshots(ctx, gen, minute); snapshot != nil {
 		snapshot.mu.Lock()
 		if snapshot.exports == nil {
 			snapshot.exports = make(map[exportCacheKey]core.Title)
@@ -2175,7 +2175,7 @@ func (c *Catalog) rememberExportTitles(ctx context.Context, gen uint64, minute i
 		}
 		snapshot.mu.Unlock()
 	}
-	if c.writeGen.Load() != gen {
+	if pageTitleSnapshotsEnabled(ctx) || c.writeGen.Load() != gen {
 		return
 	}
 	c.cacheMu.Lock()
@@ -2196,13 +2196,16 @@ func (c *Catalog) exportTitle(ctx context.Context, key core.RatingKey, gen uint6
 	if viewer == 0 {
 		return core.Title{}, false
 	}
-	if snapshot := c.searchSnapshots(ctx); snapshot != nil {
+	if snapshot := c.titleSnapshots(ctx, gen, minute); snapshot != nil {
 		snapshot.mu.Lock()
 		title, ok := snapshot.exports[exportCacheKey{viewer, key}]
 		snapshot.mu.Unlock()
 		if ok {
 			return cloneTitle(title), true
 		}
+	}
+	if pageTitleSnapshotsEnabled(ctx) {
+		return core.Title{}, false
 	}
 	c.cacheMu.RLock()
 	ent, ok := c.exportCache[exportCacheKey{viewer, key}]

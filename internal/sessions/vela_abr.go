@@ -65,6 +65,9 @@ func (b *Broker) VelaDirectOpeningFits(ctx context.Context, access frontend.Sess
 		hint = &frontend.VelaABRHint{NetworkClass: "unmetered"}
 	}
 	policy := b.velaOpeningPolicy(s, ps, hint)
+	if s.caps.Remote && policy.SeedHeight > 0 && ps.Info.ResolutionTier() >= 2160 {
+		return false
+	}
 	// Match the LAN copy policy. With no client hint, use a measured route
 	// if available and otherwise keep the client's ordinary transport choice.
 	if hint.EstimateSource == "" || !s.caps.Remote && hint.NetworkClass != "metered" {

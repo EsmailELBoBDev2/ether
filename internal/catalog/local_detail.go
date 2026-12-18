@@ -167,11 +167,8 @@ func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core
 			if !item.SeasonSummaryOnly {
 				continue
 			}
-			if running {
+			if running || loadErr != nil {
 				core.ReportDetailPending(ctx, show.Key, "episodes")
-				break
-			}
-			if loadErr != nil {
 				return items, ctx.Err()
 			}
 			// The job completed between the first read and admission.

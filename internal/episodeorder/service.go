@@ -683,7 +683,8 @@ func (s *Service) layoutWithPref(ctx context.Context, u *core.User, k core.Ratin
 	generation := s.generation
 	s.mu.Unlock()
 	local := core.LocalResponse(ctx)
-	if ctx.Value(homeOrderReadKey{}) == nil && ok && !cached.value.partial && time.Now().Before(cached.expires) && (!cached.local || local || !core.ColdDetail(ctx, show)) {
+	if ctx.Value(homeOrderReadKey{}) == nil && ok && cached.value != nil && !cached.value.partial &&
+		time.Now().Before(cached.expires) && (!cached.local || local || !core.ColdDetail(ctx, show)) {
 		st, err := s.overlayShow(ctx, show)
 		if err != nil && store.CatalogueRead(ctx) &&
 			(errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {

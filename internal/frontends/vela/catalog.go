@@ -2012,7 +2012,12 @@ func (i *instance) watch(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	exp := i.host.Experience
-	detail, e := exp.Item(ctx, frontend.ItemRequest{Viewer: v, Device: requestDevice(r), Key: k})
+	// Only offline progress and clearing an existing like need the prior
+	// watch state. The response always reads the state after the mutation.
+	detail, e := exp.Item(ctx, frontend.ItemRequest{
+		Viewer: v, Device: requestDevice(r), Key: k,
+		IntroOnly: !b.Offline && !markNotInterested,
+	})
 	if e != nil {
 		fail(w, e, r)
 		return

@@ -67,6 +67,12 @@ func init() {
  `)
 }
 
+func init() {
+	const component = "state_playlist_listing"
+	store.RegisterAfter(component, "state")
+	store.Register(component, 1, `CREATE INDEX state_playlists_owner_order ON state_playlists(user_id, updated_at DESC, id DESC);`)
+}
+
 func playlistID(key core.RatingKey) (int64, error) {
 	if key.Kind() != core.KindPlaylist {
 		return 0, fmt.Errorf("%v: not a playlist key", key)
@@ -102,44 +108,48 @@ func (s *State) loadPlaylistFrom(ctx context.Context, db playlistQuerier, userID
 }
 
 func (s *State) loadPlaylistEntries(ctx context.Context, db playlistQuerier, p *core.Playlist) error {
-	array := s.playlistArrayAggregate()
-	var keysJSON, itemsJSON, datesJSON []byte
-	err := db.QueryRowContext(ctx, `SELECT `+array+`(rating_key ORDER BY position),`+
-		array+`(item_id ORDER BY position),`+array+`(added_at ORDER BY position)
-		FROM state_playlist_items WHERE playlist_id=?`, p.Key.TMDB()).Scan(&keysJSON, &itemsJSON, &datesJSON)
+	var encoded []byte
+	err := db.QueryRowContext(ctx, "SELECT "+s.playlistEntriesSQL("?"), p.Key.TMDB()).Scan(&encoded)
 	if err != nil {
 		return err
 	}
-
-	p.Items = []core.RatingKey{}
-	if keysJSON == nil {
-		return nil
-	}
-	if err := json.Unmarshal(keysJSON, &p.Items); err != nil {
-		return err
-	}
-	if len(p.Items) == 0 {
-		return nil
-	}
-	if err := json.Unmarshal(itemsJSON, &p.ItemIDs); err != nil {
-		return err
-	}
-	p.ItemAddedAt, err = decodePlaylistDates(datesJSON)
-	return err
+	return decodePlaylistEntries(p, encoded)
 }
 
-func decodePlaylistDates(encoded []byte) ([]time.Time, error) {
-	var dates []int64
-	if err := json.Unmarshal(encoded, &dates); err != nil {
-		return nil, err
+// SQLite can read entries in position order from the unique membership index.
+// Feed that ordered stream into the aggregate to avoid a temporary sort.
+func (s *State) playlistEntriesSQL(id string) string {
+	read := "SELECT rating_key,item_id,added_at FROM state_playlist_items WHERE playlist_id=" + id
+	if store.DialectOf(s.db) == store.Postgres {
+		return "(SELECT json_agg(json_build_array(rating_key,item_id,added_at) ORDER BY position) FROM state_playlist_items WHERE playlist_id=" + id + ")"
 	}
-	out := make([]time.Time, len(dates))
-	for i, added := range dates {
-		if added > 0 {
-			out[i] = time.Unix(0, added).UTC()
+	return "(SELECT json_group_array(json_array(rating_key,item_id,added_at)) FROM (" + read + " ORDER BY position) AS entries)"
+}
+
+func decodePlaylistEntries(p *core.Playlist, encoded []byte) error {
+	p.Items = []core.RatingKey{}
+	p.ItemIDs = nil
+	p.ItemAddedAt = nil
+	if encoded == nil {
+		return nil
+	}
+	var entries [][3]int64
+	if err := json.Unmarshal(encoded, &entries); err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	p.Items = make([]core.RatingKey, len(entries))
+	p.ItemIDs = make([]int64, len(entries))
+	p.ItemAddedAt = make([]time.Time, len(entries))
+	for i, entry := range entries {
+		p.Items[i], p.ItemIDs[i] = core.RatingKey(entry[0]), entry[1]
+		if entry[2] > 0 {
+			p.ItemAddedAt[i] = time.Unix(0, entry[2]).UTC()
 		}
 	}
-	return out, nil
+	return nil
 }
 
 // List returns the user's playlists (with items), most recently updated first.
@@ -158,56 +168,35 @@ func (s *State) LoadPlaylistMembers(ctx context.Context, userID int64, headers [
 	}
 	out := append([]core.Playlist(nil), headers...)
 	byID := make(map[int64]int, len(out))
-	args := make([]any, 0, len(out))
+	ids := make([]int64, 0, len(out))
 	for i := range out {
 		out[i].Items = []core.RatingKey{}
 		out[i].ItemIDs = nil
 		out[i].ItemAddedAt = nil
 		id := out[i].Key.TMDB()
+		if _, exists := byID[id]; !exists {
+			ids = append(ids, id)
+		}
 		byID[id] = i
-		args = append(args, id)
 	}
-	// The caller needs one ordered membership vector per playlist. Return
-	// those vectors without repeating playlist IDs and crossing the driver
-	// for every member of every playlist.
-	array := s.playlistArrayAggregate()
-	for chunk := range store.Chunks(args, 400) {
-		rows, err := s.db.QueryContext(ctx, `SELECT playlist_id,`+array+`(rating_key ORDER BY position),`+
-			array+`(item_id ORDER BY position),`+array+`(added_at ORDER BY position) FROM state_playlist_items WHERE playlist_id IN (SELECT id FROM state_playlists WHERE user_id=? AND id IN (`+
-			store.Placeholders(len(chunk))+`)) GROUP BY playlist_id`, append([]any{userID}, chunk...)...)
-		if err != nil {
+	keys, arg := store.IntegerKeyRows(store.DialectOf(s.db), ids)
+	rows, err := s.db.QueryContext(ctx, "SELECT p.id,"+s.playlistEntriesSQL("p.id")+
+		" FROM state_playlists p WHERE p.id IN ("+keys+") AND p.user_id=?", arg, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var encoded []byte
+		if err := rows.Scan(&id, &encoded); err != nil {
 			return nil, err
 		}
-		for rows.Next() {
-			var id int64
-			var keysJSON, itemsJSON, datesJSON []byte
-			if err := rows.Scan(&id, &keysJSON, &itemsJSON, &datesJSON); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			playlist := &out[byID[id]]
-			if err := json.Unmarshal(keysJSON, &playlist.Items); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			if err := json.Unmarshal(itemsJSON, &playlist.ItemIDs); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			dates, err := decodePlaylistDates(datesJSON)
-			if err != nil {
-				rows.Close()
-				return nil, err
-			}
-			playlist.ItemAddedAt = dates
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
+		if err := decodePlaylistEntries(&out[byID[id]], encoded); err != nil {
 			return nil, err
 		}
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 // ListHeaders returns the user's playlists without their items, in List's

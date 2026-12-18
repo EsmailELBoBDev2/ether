@@ -975,13 +975,9 @@ func (c *Catalog) PlaylistTitleRows(ctx context.Context, keys []core.RatingKey, 
 	}
 	// Fold the policy facts into each membership row. Full display facts
 	// are still loaded only for the page Plex sends.
-	var items []core.Title
-	for part := range store.Chunks(args, 400) {
-		rows, err := c.readVisibilityRowFacts(ctx, part, facts, episodeAir, true)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, rows...)
+	items, err := c.readVisibilityRowFacts(ctx, args, facts, episodeAir, true)
+	if err != nil {
+		return nil, err
 	}
 	var seasons []core.Title
 	for _, item := range items {

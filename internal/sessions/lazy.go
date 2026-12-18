@@ -610,7 +610,7 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			viewerID, reference, raw, expires = ticket.Viewer, ticket.Reference, string(ticket.Request), ticket.Expires
 			err = s.db.QueryRowContext(ctx, `SELECT expires FROM sessions_lazy_streams WHERE hash=? AND protocol=? AND viewer_id=? AND grant_reference=?`, hash, string(s.protocol), viewerID, reference).Scan(&expires)
 			if errors.Is(err, sql.ErrNoRows) {
-				expires, redeem, err = ticket.Expires, true, nil
+				expires, redeem, err = ticket.Expires, !s.statelessLinks, nil
 			}
 		} else {
 			err = openErr
@@ -671,7 +671,7 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		req.Caps.Remote = s.remote(r)
 	}
 	confirm := s.broker.confirmCurrent
-	if (stateless || ticketed) && r.Method == http.MethodHead {
+	if (s.statelessLinks || ticketed) && r.Method == http.MethodHead {
 		confirm = func(ctx context.Context, u *core.Viewer, caps core.ClientCaps) (*core.Viewer, error) {
 			return s.broker.confirmPreview(ctx, u, caps, false)
 		}
@@ -991,8 +991,8 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		renewBinding = s.renewBindingIfDue
 	}
 	renew := func(ctx context.Context) error {
-		if stateless {
-			return nil // The signed link has a fixed lifetime and no row to renew.
+		if s.statelessLinks {
+			return nil // New links have no row. Legacy links use their recorded expiry.
 		}
 		return renewBinding(ctx, hash, binding, reference, viewerID, id)
 	}
@@ -1030,11 +1030,11 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveFileHead(w, r.WithContext(streamCtx), path)
 		return
 	}
-	sourceHeader := capability.Header{HeaderScope: capability.HeaderScope{Namespace: "lazy-stream", ViewerID: viewerID, Surface: string(s.protocol)}, Digest: hash, ExpiresMillis: expires}
-	targetHeader := capability.Header{HeaderScope: capability.HeaderScope{Namespace: brokerTransferNamespace, ViewerID: viewerID, Surface: string(s.protocol), DeviceID: req.Device.ID}, Digest: lazyHash(hash + "\x00" + id + "\x00" + rand.Text()), ExpiresMillis: s.broker.deps.Now().Add(2 * time.Hour).UnixMilli()}
 	endFlight := func() {}
 	var flightErr error
-	if !stateless {
+	if !s.statelessLinks {
+		sourceHeader := capability.Header{HeaderScope: capability.HeaderScope{Namespace: "lazy-stream", ViewerID: viewerID, Surface: string(s.protocol)}, Digest: hash, ExpiresMillis: expires}
+		targetHeader := capability.Header{HeaderScope: capability.HeaderScope{Namespace: brokerTransferNamespace, ViewerID: viewerID, Surface: string(s.protocol), DeviceID: req.Device.ID}, Digest: lazyHash(hash + "\x00" + id + "\x00" + rand.Text()), ExpiresMillis: s.broker.deps.Now().Add(2 * time.Hour).UnixMilli()}
 		endFlight, flightErr = s.broker.beginLazyFlight(ctx, id, s.db, sourceHeader, targetHeader)
 	}
 	if flightErr != nil {

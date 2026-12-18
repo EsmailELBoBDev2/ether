@@ -15,6 +15,7 @@ const (
 	discoveryHistoryTTL   = 24 * time.Hour
 	maxDiscoveryHistories = 1024
 	preferredDebridGrace  = 3 * time.Second
+	coldSlateGrace        = time.Second
 )
 
 // Comparable searches share evidence across titles without mixing movies,

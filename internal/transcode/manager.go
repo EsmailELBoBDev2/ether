@@ -1239,7 +1239,8 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	}
 	// Playback already reads SeekHead/Cues through its metadata range reader.
 	// Join that exact input's bounded index task before committing an MKV
-	// copy timeline, even when the admission snapshot preceded its result.
+	// copy timeline when the admission snapshot has no Cues. The input returns
+	// already-landed Cues immediately, and indexed starts need no packet scan.
 	var keyframeIndexWait time.Duration
 	waitedForMKVIndex := false
 	if input, ok := req.InputLease.(core.IndexedEncoderInput); ok && d.Container == ContainerMatroska &&

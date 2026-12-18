@@ -83,6 +83,23 @@ func (s *Service) immediateCachedHedge(lead, backup candidate, margin float64) b
 		protocolOf(lead.rel) == core.ProtocolTorrent && !s.knownCached(lead.rel) && s.knownCached(backup.rel)
 }
 
+const debridHealthyGrace = time.Second
+
+// A source preference gets a short wait once a usable copy has passed
+// health. Preserve explicit tiers, local priority and add-on ordering.
+func debridHasHealthyUsenetBackup(lead, backup candidate, margin float64) bool {
+	return protocolOf(lead.rel) == core.ProtocolTorrent && protocolOf(backup.rel) == core.ProtocolUsenet &&
+		!lead.rel.OpensOnDemand() && !backup.rel.OpensOnDemand() &&
+		lead.keys.addonOrder == 0 && backup.keys.addonOrder == 0 &&
+		!lead.localFirst && !backup.localFirst &&
+		!backup.fallback && !backup.belowScore && !backup.identityWeak && !backup.identityConflict &&
+		!backup.audioUnverified && backup.langOK && !backup.starved && backup.bandwidth >= 0 &&
+		sameTier(lead, backup) && backup.autoVideo <= lead.autoVideo && backup.rel.Score >= lead.rel.Score-margin &&
+		(!lead.preferredStereo || backup.preferredStereo) &&
+		core.SameReleaseCut(lead.rel.Info, backup.rel.Info) &&
+		releasepolicy.Equivalent(lead.policy, backup.policy) && pluginKeysEqual(lead, backup)
+}
+
 // sameStartupRankBand covers the quality and policy keys that a faster
 // health check cannot bypass. Provider speed and source protocol still break ties.
 func sameStartupRankBand(a, b candidate) bool {

@@ -502,9 +502,6 @@ func formatRatings(selected []ratings.Badge, cfg Settings) ([]string, string) {
 			parts = append(parts, fmt.Sprintf("%s %.1f/%.0f", strings.ToUpper(b.Source), b.Value, b.Scale))
 		}
 		combined := fmt.Sprintf("%.1f", sum/float64(len(selected)))
-		if cfg.RatingLayout == RatingLayoutInfoStrip {
-			combined = fmt.Sprintf("%.0f%%", 10*sum/float64(len(selected)))
-		}
 		return []string{combined}, fmt.Sprintf("Combined %s from %s", combined, strings.Join(parts, ", "))
 	}
 	scores := make([]string, 0, len(selected))

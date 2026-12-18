@@ -981,13 +981,14 @@ func (c *Catalog) loadSeriesIdentities(ctx context.Context, showArgs []any, need
 		return c.querySeriesIdentities(ctx, showArgs, needsSeasonCounts, shows)
 	}
 	_, generation := c.snapshotTimeAndGeneration(ctx)
-	memo, err := reqmemo.Do(ctx, fmt.Sprintf("catalog:series-identity:%p:%d", c, generation), func() (*seriesIdentityMemo, error) {
+	memo, err := reqmemo.Snapshot(ctx, fmt.Sprintf("catalog:series-identity:%p:%d", c, generation), func() (*seriesIdentityMemo, error) {
 		return &seriesIdentityMemo{shows: make(map[core.RatingKey]*seriesIdentity)}, nil
 	})
 	if err != nil {
 		return err
 	}
 	memo.mu.Lock()
+	defer memo.mu.Unlock()
 	missing := showArgs[:0]
 	for _, arg := range showArgs {
 		key := core.RatingKey(arg.(int64))
@@ -997,21 +998,18 @@ func (c *Catalog) loadSeriesIdentities(ctx context.Context, showArgs []any, need
 			missing = append(missing, arg)
 		}
 	}
-	memo.mu.Unlock()
 	if len(missing) == 0 {
 		return nil
 	}
 	if err := c.querySeriesIdentities(ctx, missing, needsSeasonCounts, shows); err != nil {
 		return err
 	}
-	memo.mu.Lock()
 	for _, arg := range missing {
 		key := core.RatingKey(arg.(int64))
 		if previous := memo.shows[key]; previous == nil || !previous.counted {
 			memo.shows[key] = shows[key]
 		}
 	}
-	memo.mu.Unlock()
 	return nil
 }
 

@@ -74,7 +74,7 @@ func (s *Service) filterDiscoverySnapshotAtRevision(ctx context.Context, items [
 				// Pin raw gate evidence for the requested keys. Selecting the
 				// keys from the process's visibility cache would vary with
 				// earlier requests and with the title projection each used.
-				ctx = context.WithValue(ctx, publishedEvidenceMemoKey{}, publishedEvidenceScope{memo: memo})
+				ctx = context.WithValue(ctx, publishedEvidenceMemoKey{}, publishedEvidenceScope{memo: memo, revision: gateRevision})
 				return s.filterDiscovery(ctx, items, input)
 			}
 		}

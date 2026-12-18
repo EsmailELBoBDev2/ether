@@ -609,10 +609,14 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 	if !sweep {
 		ports = freePorts(t, 3)
 	}
+	restoredSweep := sweep && os.Getenv(routeSweepPGFixtureDigestEnv) != ""
+	if restoredSweep {
+		installRouteSweepPGFixtureKey(t, dir, name)
+	}
 	configurePerfScale(t, dir, sweep, ports)
 	var viewers []perfharness.Viewer
 	var caps map[string]int
-	if sweep && os.Getenv(routeSweepPGFixtureDigestEnv) != "" {
+	if restoredSweep {
 		viewers = openRouteSweepPGFixture(t, ctx, dir, name)
 	} else {
 		viewers, caps = seedPerfScale(t, ctx, dir, name, scale, sweep)

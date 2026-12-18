@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"net/url"
 	"os"
@@ -30,6 +31,16 @@ func routeSweepPGFixtureURL(t *testing.T, name string) string {
 	return u.String()
 }
 
+// The dump includes sealed cluster settings. Use the same synthetic key on
+// the builder and each shard so no credential key needs to travel with it.
+func installRouteSweepPGFixtureKey(t *testing.T, dir, name string) {
+	t.Helper()
+	key := sha256.Sum256([]byte("ether disposable route sweep fixture: " + name))
+	if err := config.InstallCredentialKey(dir, key[:]); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestBuildRouteSweepPostgresFixtures prepares both scales for the CI dump
 // step. Credentials and replay-specific state are minted on the shard.
 func TestBuildRouteSweepPostgresFixtures(t *testing.T) {
@@ -43,6 +54,7 @@ func TestBuildRouteSweepPostgresFixtures(t *testing.T) {
 			ctx := t.Context()
 			dir := t.TempDir()
 			start := time.Now()
+			installRouteSweepPGFixtureKey(t, dir, name)
 			configurePerfScale(t, dir, true, nil)
 			seedRouteSweepSQLiteFixture(t, ctx, dir, scale)
 			t.Logf("%s: generated %d catalogue rows in %s", name, scale.Rows(), time.Since(start).Round(time.Millisecond))

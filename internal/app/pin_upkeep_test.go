@@ -329,12 +329,24 @@ func TestPinUpkeepCancelsTheReadWhenPlaybackStarts(t *testing.T) {
 		}
 	}
 	f.rd.mu.Unlock()
-	err := f.pass().pass(context.Background())
+	u := f.pass()
+	// The cause the read's context ended with, taken as the read returns:
+	// only the pass's watcher sets one. The provider's own request timeout
+	// ends the request without cancelling this context.
+	var cause error
+	read := u.held
+	u.held = func(ctx context.Context, hashes []string) (map[string]string, error) {
+		held, err := read(ctx, hashes)
+		cause = context.Cause(ctx)
+		return held, err
+	}
+	err := u.pass(context.Background())
 	if !<-cancelled {
 		t.Fatal("the page request ran on after playback started")
 	}
-	// Stopped by the pass's own watcher, not by the provider's request
-	// timeout.
+	if !errors.Is(cause, errPinUpkeepStopped) {
+		t.Fatalf("the read ended with cause %v, want the watcher's stop for playback", cause)
+	}
 	if !errors.Is(err, errPinUpkeepStopped) || len(f.saves()) != 0 {
 		t.Fatalf("err=%v saves=%v, want a pass stopped for playback that saves nothing", err, f.saves())
 	}

@@ -336,9 +336,10 @@ func (u pinUpkeep) pass(ctx context.Context) error {
 	}
 	// The read in flight is cancelled once still fails, polled every
 	// u.watch: playback admitted, the switch or another setting changed, or
-	// leadership lost. The pass is then discarded even if its read finished
-	// and playback ended before the save.
-	readCtx, cancel := context.WithCancel(ctx)
+	// leadership lost. It is cancelled with that reason as its cause. The
+	// pass is then discarded even if its read finished and playback ended
+	// before the save.
+	readCtx, cancel := context.WithCancelCause(ctx)
 	watched := make(chan struct{})
 	go func() {
 		defer close(watched)
@@ -351,14 +352,14 @@ func (u pinUpkeep) pass(ctx context.Context) error {
 			case <-t.C:
 				if err := still(readCtx); err != nil {
 					stopped.Store(&err)
-					cancel()
+					cancel(err)
 					return
 				}
 			}
 		}
 	}()
 	stopWatch := func() {
-		cancel()
+		cancel(nil)
 		<-watched
 	}
 	defer stopWatch()

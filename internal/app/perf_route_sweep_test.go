@@ -2,8 +2,12 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -30,6 +34,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/perfharness"
 	"github.com/braedonsaunders/ether/internal/personalize"
 	"github.com/braedonsaunders/ether/internal/plugins"
+	"github.com/braedonsaunders/ether/internal/plugins/catalogue"
 	"github.com/braedonsaunders/ether/internal/plugins/studio"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -72,6 +77,13 @@ func TestRouteScalingSweep(t *testing.T) {
 	}
 	workerCount := routeSweepWorkerCount(t, shard)
 	var reportMu sync.Mutex
+	// A SQLite reset may copy the entire catalogue. Keep concurrent resets
+	// from competing with the new app's deadline-bound playback store open.
+	// Serving and measuring requests still run concurrently.
+	var sqliteSetup chan struct{}
+	if os.Getenv(PerfGatePGEnv) == "" {
+		sqliteSetup = make(chan struct{}, 1)
+	}
 	replay := func(t *testing.T, name string, scale perfharness.Scale) perfharness.SweepResults {
 		var results perfharness.SweepResults
 		progress := func(key perfharness.SweepKey, sample perfharness.SweepSample) {
@@ -90,7 +102,7 @@ func TestRouteScalingSweep(t *testing.T) {
 			}
 		}
 		runPerfScale(t, "route_"+name, scale, false, func(ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, _ string) {
-			results = replayScalingRoutes(t, ctx, initial, opts, viewers, scale, workerCount, shard, progress)
+			results = replayScalingRoutes(t, ctx, initial, opts, viewers, scale, workerCount, shard, sqliteSetup, progress)
 		})
 		return results
 	}
@@ -201,11 +213,11 @@ func seedRouteSweep(ctx context.Context, db *sql.DB, scale perfharness.Scale) er
 	at := perfGateNow().Unix()
 	firstMovie := core.MovieKey(perfharness.SweepAnchorMovie)
 	lastMovie := core.MovieKey(perfharness.SweepAnchorMovie + 95)
-	// Give both catalogues a full, eligible source for the movie genre
-	// shelf, independent of how many titles the recommendation engine ranks.
+	// Stock the genre shelf and both Recently Added continuation pages
+	// with the same released movies in each catalogue.
 	if _, err := tx.ExecContext(ctx, `UPDATE catalog_titles
 		SET rating=9.5, vote_count=25000, popularity=1000000, released_ts=?, primary_released_ts=?
-		WHERE key BETWEEN ? AND ?`, at-365*86400, at-365*86400, firstMovie, lastMovie); err != nil {
+		WHERE key BETWEEN ? AND ?`, at-86400, at-86400, firstMovie, lastMovie); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_genres (key,genre)
@@ -223,20 +235,10 @@ func seedRouteSweep(ctx context.Context, db *sql.DB, scale perfharness.Scale) er
 		at-300*86400, firstMovie, lastMovie); err != nil {
 		return err
 	}
-	// The first movies are seeded as upcoming. Use an eligible release so
-	// the filtered Items row exercises both the lookup and item rendering.
-	studio, err := tx.ExecContext(ctx, `INSERT INTO catalog_studios (key,studio)
-		SELECT key,'Sweep Studio' FROM catalog_titles
-		WHERE type='movie' AND adult=0 AND browsable=1 AND released_ts>0 AND released_ts<=?
-		  AND rating>=7.5 AND content_rating='PG-13' AND runtime_sec>=60
-		ORDER BY key LIMIT 1`, at)
-	if err != nil {
+	// Use the same known, released movies for the studio route at both sizes.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_studios (key,studio)
+		SELECT key,? FROM catalog_titles WHERE key BETWEEN ? AND ?`, perfharness.SweepStudio, firstMovie, lastMovie); err != nil {
 		return err
-	}
-	if n, err := studio.RowsAffected(); err != nil {
-		return err
-	} else if n != 1 {
-		return fmt.Errorf("route sweep studio fixture needs one qualifying movie, got %d", n)
 	}
 	// Both libraries have the same recent playback used by Home and
 	// Insights. Grow the older history so Insights still has to seek into
@@ -292,7 +294,7 @@ func checkRouteSweepFixture(ctx context.Context, db *sql.DB, scale perfharness.S
 // stuck worker; queue depth and slow fixture disks are not pass criteria.
 const routeSweepHangTimeout = perfSweepSettleTimeout
 
-func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, scale perfharness.Scale, workerCount int, shard routeSweepShard, progress func(perfharness.SweepKey, perfharness.SweepSample)) perfharness.SweepResults {
+func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, scale perfharness.Scale, workerCount int, shard routeSweepShard, sqliteSetup chan struct{}, progress func(perfharness.SweepKey, perfharness.SweepSample)) perfharness.SweepResults {
 	t.Helper()
 	if len(viewers) < 2 {
 		t.Fatal("route sweep requires an owner and a separate viewer")
@@ -391,7 +393,7 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 		if err != nil {
 			return nil, err
 		}
-		if err := restorePlan(); err != nil {
+		if err := withRouteSweepSetup(ctx, sqliteSetup, restorePlan); err != nil {
 			return nil, err
 		}
 		// Plan inspection and table counts must not warm the serving clones.
@@ -430,7 +432,7 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 			if err != nil {
 				return nil, err
 			}
-			worker, closeWorker := newRouteSweepWorker(ctx, workerOpts, restore, plans, checkReplicaRoutes)
+			worker, closeWorker := newRouteSweepWorker(ctx, workerOpts, restore, plans, checkReplicaRoutes, sqliteSetup)
 			workers = append(workers, worker)
 			closeWorkers = append(closeWorkers, closeWorker)
 		}
@@ -446,7 +448,19 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 	return results
 }
 
-func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error, plans *routeSweepPlans, checkRoutes func(*App) error) (perfharness.SweepWorker, func()) {
+func withRouteSweepSetup(ctx context.Context, slot chan struct{}, setup func() error) error {
+	if slot != nil {
+		select {
+		case slot <- struct{}{}:
+			defer func() { <-slot }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return setup()
+}
+
+func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error, plans *routeSweepPlans, checkRoutes func(*App) error, sqliteSetup chan struct{}) (perfharness.SweepWorker, func()) {
 	var serving sync.RWMutex
 	var active, current *App
 	var stopApp context.CancelFunc
@@ -480,15 +494,22 @@ func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error
 				return nil
 			}
 			staticClean = false
-			closeApp()
-			if err := restore(); err != nil {
-				return err
-			}
 			appCtx, stop := context.WithCancel(ctx)
-			a, err := New(appCtx, opts)
-			if err != nil {
+			var a *App
+			if err := withRouteSweepSetup(ctx, sqliteSetup, func() error {
+				closeApp()
+				if err := restore(); err != nil {
+					return fmt.Errorf("restoring cold fixture: %w", err)
+				}
+				var err error
+				a, err = New(appCtx, opts)
+				if err != nil {
+					return fmt.Errorf("starting cold fixture: %w", err)
+				}
+				return nil
+			}); err != nil {
 				stop()
-				return fmt.Errorf("starting cold fixture: %w", err)
+				return err
 			}
 			current, stopApp = a, stop
 			a.catalog.FreezeCacheMinute()
@@ -688,6 +709,46 @@ func drainRouteSweepDatabase(ctx context.Context, admin *sql.DB, name string) er
 	}
 }
 
+// Seed the persisted signed index so the listing survives cold clones and
+// never depends on a live marketplace.
+func seedRouteSweepMarketplace(ctx context.Context, a *App, pluginID string) error {
+	const indexURL = "https://route-sweep.example.invalid/index.json"
+	seed := sha256.Sum256([]byte("ether route sweep marketplace fixture"))
+	private := ed25519.NewKeyFromSeed(seed[:])
+	public := base64.StdEncoding.EncodeToString(private.Public().(ed25519.PublicKey))
+	public, err := config.MarketplacePublicKey(public)
+	if err != nil {
+		return err
+	}
+	index, err := json.Marshal(catalogue.Index{
+		Schema: 1, Name: "Fixture marketplace",
+		Entries: []catalogue.Entry{{
+			ID: pluginID, Name: "Fixture directory", Kind: "integration",
+			Summary: "Finds local fixture accounts",
+			Versions: []catalogue.Version{{
+				Version: "1.0.0", URL: "https://route-sweep.example.invalid/directory.zip",
+				SHA256: strings.Repeat("0", 64),
+			}},
+		}},
+	})
+	if err != nil {
+		return err
+	}
+	signature := catalogue.SignDetached(index, private)
+	if _, err := catalogue.ParseAndVerify(index, []byte(signature), private.Public().(ed25519.PublicKey)); err != nil {
+		return err
+	}
+	id := sha256.Sum256([]byte(indexURL + "\x00" + public))
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO plugins_marketplace_indexes (id, raw_json, signature, fetched_at)
+		VALUES (?, ?, ?, ?)`, fmt.Sprintf("%x", id), string(index), signature, perfGateNow().Unix()); err != nil {
+		return err
+	}
+	return a.cfg.Update(func(c *config.Config) error {
+		c.Plugins.Marketplaces = []config.Marketplace{{IndexURL: indexURL, PublicKey: public}}
+		return nil
+	})
+}
+
 func seedRouteSweepMCP(ctx context.Context, a *App, viewers []perfharness.Viewer, fixtureURL string) (map[string]json.RawMessage, error) {
 	var contactID int64
 	for _, viewer := range viewers {
@@ -701,6 +762,9 @@ func seedRouteSweepMCP(ctx context.Context, a *App, viewers []perfharness.Viewer
 	}
 
 	const directoryID = "community.example.matrixdirectory"
+	if err := seedRouteSweepMarketplace(ctx, a, directoryID); err != nil {
+		return nil, fmt.Errorf("seeding sweep marketplace: %w", err)
+	}
 	const directoryManifest = `{
 		"id":"community.example.matrixdirectory","name":"Fixture directory","version":"1.0.0",
 		"ether":{"protocol":1,"kind":"integration","summary":"Finds local fixture accounts",
@@ -763,20 +827,21 @@ func seedRouteSweepMCP(ctx context.Context, a *App, viewers []perfharness.Viewer
 	const sportsID = "community.example.matrixsports"
 	viewSpec := json.RawMessage(`{"specVersion":1,"layout":"list","header":[{"kind":"page-header","title":"Fixture overview"}],"body":[{"kind":"stat-tile","iconKey":"check","accent":"teal","label":"Matched","value":"1"}]}`)
 	args := map[string]map[string]any{
-		"viewspec_validate":     {"spec": viewSpec},
-		"viewspec_render":       {"spec": viewSpec, "data": map[string]any{"count": 1}},
-		"viewer_contact_get":    {"viewerId": contactID},
-		"viewer_directory_find": {"pluginId": directoryID, "username": "fixture-viewer"},
-		"plugin_scaffold":       {"id": ranker.Manifest.ID, "name": ranker.Manifest.Name},
-		"plugin_check":          {"manifest": ranker.Manifest, "files": ranker.Files},
-		"plugin_replay":         {"kind": "ranking", "devInstance": map[string]any{"manifest": ranker.Manifest, "files": ranker.Files}},
-		"resolve_trace":         {"historyId": historyID},
-		"collection_preview":    {"collectionKey": fmt.Sprint(core.SmartKey(collectionID)), "limit": 10},
-		"livetv_look_draft":     {"look": json.RawMessage(`{"name":"Fixture style","scenes":[]}`)},
-		"audit_log_list":        {"limit": 10},
-		"arr_options":           {"connection": "route-sweep"},
-		"plugin_health":         {"pluginId": sportsID},
-		"plugin_shadow_report":  {"plugin": sportsID, "limit": 10},
+		"viewspec_validate":          {"spec": viewSpec},
+		"viewspec_render":            {"spec": viewSpec, "data": map[string]any{"count": 1}},
+		"viewer_contact_get":         {"viewerId": contactID},
+		"viewer_directory_find":      {"pluginId": directoryID, "username": "fixture-viewer"},
+		"marketplace_plugin_details": {"pluginId": directoryID},
+		"plugin_scaffold":            {"id": ranker.Manifest.ID, "name": ranker.Manifest.Name},
+		"plugin_check":               {"manifest": ranker.Manifest, "files": ranker.Files},
+		"plugin_replay":              {"kind": "ranking", "devInstance": map[string]any{"manifest": ranker.Manifest, "files": ranker.Files}},
+		"resolve_trace":              {"historyId": historyID},
+		"collection_preview":         {"collectionKey": fmt.Sprint(core.SmartKey(collectionID)), "limit": 10},
+		"livetv_look_draft":          {"look": json.RawMessage(`{"name":"Fixture style","scenes":[]}`)},
+		"audit_log_list":             {"limit": 10},
+		"arr_options":                {"connection": "route-sweep"},
+		"plugin_health":              {"pluginId": sportsID},
+		"plugin_shadow_report":       {"plugin": sportsID, "limit": 10},
 	}
 	out := make(map[string]json.RawMessage, len(args))
 	for tool, input := range args {
@@ -802,7 +867,7 @@ func seedRouteSweepApp(ctx context.Context, a *App, viewer perfharness.Viewer, f
 		}
 	}
 	for _, seed := range []func(context.Context, *App) error{
-		seedPerfMatrixBranding, seedPerfMatrixCollectionRow, installPerfMatrixSports,
+		seedPerfMatrixBranding, installPerfMatrixSports,
 		seedPerfMatrixConsoleAPIKey,
 	} {
 		if err := seed(ctx, a); err != nil {
@@ -836,10 +901,29 @@ func seedRouteSweepApp(ctx context.Context, a *App, viewer perfharness.Viewer, f
 func pinRouteSweepShelves(ctx context.Context, a *App) error {
 	// Anchor the top of Home on the same stocked sources at both sizes.
 	// Keep the rest of the template available to the ordinary row planner.
+	var collectionID int64
+	if err := a.db.QueryRowContext(ctx, `SELECT id FROM collections_specs WHERE build_hash='matrix-build-1'`).Scan(&collectionID); err != nil {
+		return err
+	}
+	collection := core.SmartKey(collectionID).String()
 	home, _ := a.personalize.Page(ctx, core.PageHome)
+	home.Rows = append(home.Rows,
+		core.Row{
+			ID:        perfharness.VelaCollectionPageRow,
+			Source:    core.RowSource{Kind: personalize.SourceCollectionCards, Params: map[string]string{"collections": collection}},
+			Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 2},
+			CollectionPage: &core.CollectionPageLayout{Rows: []core.CollectionPageRow{
+				{Source: core.RowSource{Kind: "collection-popular"}},
+			}},
+		},
+		core.Row{
+			ID:        perfharness.SweepVelaTitleRow,
+			Source:    core.RowSource{Kind: personalize.SourceCollection, Params: map[string]string{"collection": fmt.Sprint(collectionID)}},
+			Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 5},
+		},
+	)
 	if err := pinRouteSweepPage(ctx, a, home, map[string]int{
-		personalize.KindContinue: 1, personalize.SourceCollectionCards: 2,
-		personalize.KindRecentlyAdded: 3, personalize.KindPopular: 4,
+		personalize.KindContinue: 1, personalize.KindRecentlyAdded: 3, personalize.KindPopular: 4,
 	}); err != nil {
 		return err
 	}
@@ -874,6 +958,19 @@ func pinRouteSweepPage(ctx context.Context, a *App, page core.RowPage, positions
 		if !pinned[kind] {
 			page.Rows = append(page.Rows, core.Row{Source: core.RowSource{Kind: kind}, Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: positions[kind]}})
 		}
+	}
+	if page.ListOrder {
+		// SavePage clears absolute positions for list-ordered pages. Put
+		// the fixture rows first in the persisted order before that happens.
+		position := func(row core.Row) int {
+			if row.Placement.Mode == core.PlacementPinned && row.Placement.Position > 0 {
+				return row.Placement.Position
+			}
+			return len(page.Rows) + 1
+		}
+		slices.SortStableFunc(page.Rows, func(left, right core.Row) int {
+			return cmp.Compare(position(left), position(right))
+		})
 	}
 	_, err := a.personalize.SavePage(ctx, page)
 	return err

@@ -141,32 +141,29 @@ func deliveredStartupVideo(ps *core.PlaySession, d core.Decision) (string, int) 
 	return codec, height
 }
 
-const startupSuccessProgress = 3 * time.Second
-
 func (b *Broker) noteStartupVideoSuccess(ctx context.Context, s *brokerSession) {
 	if s.live || s.discAuthored || s.queued || s.outgoing || s.caps.NoPlaybackTelemetry ||
 		!startupRecoverySurface(s.public.Protocol) {
 		return
 	}
 	ps, ok := b.deps.Playback.Session(s.playID)
-	if !ok || ps == nil || ps.OutputWatched < startupSuccessProgress ||
-		ps.Experience == nil || !ps.Experience.Pictured || ps.Experience.PicturedAt.IsZero() {
+	if !ok || ps == nil || ps.OutputConfirmedAt.IsZero() {
 		return
 	}
 	codec, height := deliveredStartupVideo(ps, s.decision)
 	if codec == "" || height <= 0 {
 		return
 	}
-	pictured := ps.Experience.PicturedAt
+	confirmedAt := ps.OutputConfirmedAt
 	b.mu.Lock()
 	current := b.sessions[s.public.ID]
-	if current == nil || current.playID != s.playID || current.playbackID != s.playbackID || !pictured.After(current.startupSuccessAt) {
+	if current == nil || current.playID != s.playID || current.playbackID != s.playbackID || !confirmedAt.After(current.startupSuccessAt) {
 		b.mu.Unlock()
 		return
 	}
-	current.startupSuccessAt = pictured
+	current.startupSuccessAt = confirmedAt
 	b.mu.Unlock()
-	b.clearStartupVideoFailure(ctx, s, startupFailurePrefix(ps)+codec, height, pictured)
+	b.clearStartupVideoFailure(ctx, s, startupFailurePrefix(ps)+codec, height, confirmedAt)
 }
 
 func (b *Broker) applyStartupRecovery(ctx context.Context, req *frontend.PlanRequest, ps *core.PlaySession, info core.MediaInfo, decision core.Decision, retry *startupRetryFailure) bool {

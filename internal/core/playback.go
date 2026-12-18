@@ -515,7 +515,9 @@ type PlaySession struct {
 	PlayedTo time.Duration `json:"playedTo,omitempty"`
 	// OutputWatched is confirmed playhead advance on the current delivery.
 	OutputWatched time.Duration `json:"-"`
-	Failovers     int           // mid-stream release swaps so far
+	// OutputConfirmedAt is when this delivery first reached StartupSuccessProgress.
+	OutputConfirmedAt time.Time `json:"-"`
+	Failovers         int       // mid-stream release swaps so far
 	// StartupDeliveryInterrupted records source trouble during the attempt.
 	StartupDeliveryInterrupted bool `json:"-"`
 	// Origin names where the current release streams from: "Usenet" or the
@@ -546,6 +548,9 @@ type PlaySession struct {
 	// re-derives it (additive).
 	SegmentStart time.Duration `json:"segmentStart,omitempty"`
 }
+
+// StartupSuccessProgress is the confirmed playhead advance needed for a startup success.
+const StartupSuccessProgress = 3 * time.Second
 
 // SoftwareEncodeReason describes why delivered video was encoded on the CPU.
 type SoftwareEncodeReason string

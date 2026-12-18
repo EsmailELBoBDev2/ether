@@ -18,7 +18,7 @@ const (
 func (s *session) resetStartupDeliveryLocked() {
 	s.startupDeliveryEpoch++
 	s.startupDeliveryInterrupted = false
-	s.outputViewing = viewingClock{}
+	s.outputViewing = outputViewingClock{}
 }
 
 func (s *session) startupDeliveryActiveLocked() bool {
@@ -29,7 +29,7 @@ func (s *session) startupDeliveryActiveLocked() bool {
 // A provisional playing report can mark the picture before the player
 // has advanced. Use actual viewing progress to bound source evidence.
 func (s *session) tracksStartupDeliveryLocked(g *generation) bool {
-	return s.startupDeliveryActiveLocked() && s.cur == g && s.outputViewing.watched < 3*time.Second
+	return s.startupDeliveryActiveLocked() && s.cur == g && s.outputViewing.watched < core.StartupSuccessProgress
 }
 
 func (s *session) noteStartupDeliveryInterruption(g *generation, epoch uint64) {

@@ -3029,9 +3029,10 @@ func (m *Manager) SetDecision(id string, d core.Decision) {
 			m.reg.poke()
 		}
 		s.decision, s.explicit = d.Kind, true
-		if prev := s.deliveryDecision; prev != nil && (prev.Kind != d.Kind || prev.VideoCopy != d.VideoCopy ||
-			prev.VideoCodec != d.VideoCodec || prev.MaxHeight != d.MaxHeight) {
-			s.outputViewing = viewingClock{}
+		if prev := s.deliveryDecision; prev == nil || prev.Kind != d.Kind || prev.VideoCopy != d.VideoCopy ||
+			prev.VideoCodec != d.VideoCodec || prev.MaxHeight != d.MaxHeight || prev.BitrateKbps != d.BitrateKbps ||
+			prev.Container != d.Container {
+			s.outputViewing = outputViewingClock{}
 		}
 		s.deliveryDecision = &d
 		s.decisionReason = d.Reason

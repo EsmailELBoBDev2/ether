@@ -362,10 +362,10 @@ func (b *Broker) rememberStartupVideoFailure(ctx context.Context, s *brokerSessi
 	}
 }
 
-func (b *Broker) clearStartupVideoFailure(ctx context.Context, s *brokerSession, codec string, height int, pictured time.Time) {
+func (b *Broker) clearStartupVideoFailure(ctx context.Context, s *brokerSession, codec string, height int, confirmedAt time.Time) {
 	cleared := b.updateStartupVideoFailures(ctx, s, false, func(failed map[string]startupVideoFailure) bool {
 		f := failed[codec]
-		if !f.current(b.deps.Now()) || height < f.Height || pictured.UnixMilli() <= f.At {
+		if !f.current(b.deps.Now()) || height < f.Height || confirmedAt.UnixMilli() <= f.At {
 			return false
 		}
 		delete(failed, codec)

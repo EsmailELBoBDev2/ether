@@ -1735,6 +1735,9 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 	if rawDir != "" {
 		sections = s.allowedSectionIDs(r.Context(), pr.User, sections)
 	}
+	if len(sections) == 1 && strings.HasPrefix(rowHubID(id), "movie.toprated.genre.") {
+		ctx = frontend.WithoutHomeAvailabilityRevision(ctx)
+	}
 	var ranked bool
 	var total int
 	if (rawDir == "" || len(sections) > 0) && id != "" {

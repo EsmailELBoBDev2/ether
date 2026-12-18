@@ -976,7 +976,10 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 					now = clock()
 				}
 				ranking := a.personalize.PageListingRevision(u.ID, now)
-				rows := a.homeRowsRevision(ctx, u, protocol)
+				var rows string
+				if !frontend.OmitHomeAvailabilityRevision(ctx) {
+					rows = a.homeRowsRevision(ctx, u, protocol)
+				}
 				revision.Listing += "." + rows
 				if protocol == "vela" {
 					revision.Ranking = ranking

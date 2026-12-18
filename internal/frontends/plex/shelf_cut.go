@@ -83,7 +83,7 @@ func (s *Server) shelfScope(ctx context.Context, pr *Request) (string, string, b
 		hash, revision string
 		ok             bool
 	}
-	got, _ := reqmemo.Do(ctx, fmt.Sprintf("plex:shelf-scope:%p:%p", s, pr), func() (scope, error) {
+	got, _ := reqmemo.Do(ctx, fmt.Sprintf("plex:shelf-scope:%p:%p:%t", s, pr, frontend.OmitHomeAvailabilityRevision(ctx)), func() (scope, error) {
 		hash, revision, ok := s.readShelfScope(ctx, pr)
 		if !ok {
 			return scope{}, frontend.ErrNotAvailable

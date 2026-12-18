@@ -1203,14 +1203,19 @@ func TestBodyPipelineRefillsBeforeReadingTail(t *testing.T) {
 	}
 	defer c.Close()
 	var delivered, sent int
-	c.bodyPipelineStarted(t.Context(), []string{"first@test", "second@test"}, nil, nil, nil, 2, func(outstanding int) (string, func()) {
+	c.bodyPipelineStarted(t.Context(), []string{"first@test", "second@test"}, nil, nil, nil, 2, func(outstanding int) (string, func(error)) {
 		if sent > 0 {
 			return "", nil
 		}
 		if delivered != 1 || outstanding != 1 {
 			t.Errorf("refill after %d replies with %d outstanding", delivered, outstanding)
 		}
-		return "third@test", func() { sent++ }
+		return "third@test", func(err error) {
+			if err != nil {
+				t.Errorf("send refill: %v", err)
+			}
+			sent++
+		}
 	}, nil, func(i int, _ *yenc.Part, err error) {
 		if i != delivered || !errors.Is(err, ErrNoSuchArticle) {
 			t.Errorf("reply %d after %d deliveries = %v", i, delivered, err)
@@ -1220,4 +1225,67 @@ func TestBodyPipelineRefillsBeforeReadingTail(t *testing.T) {
 	if delivered != 3 || sent != 1 {
 		t.Fatalf("delivered %d replies, sent %d refills", delivered, sent)
 	}
+}
+
+// The initial flight retains its readahead key after a live-promoted replay.
+func TestBodyRefillUsesWorkerPriority(t *testing.T) {
+	reply := pipelineReply(t, "payload")
+	wire := make(chan []string, 1)
+	p, c := refillTestPool(t, pipelineDial(t, 2, []string{reply, reply}, wire))
+	initial := refillTestFlight(t, p, "promoted@test", core.PriorityReadahead)
+	readahead := refillTestFlight(t, p, "read@test", core.PriorityReadahead)
+	live := refillTestFlight(t, p, "live@test", core.PriorityLive)
+	p.bodyQueue[core.PriorityReadahead] = []*bodyFlight{readahead}
+	p.bodyQueue[core.PriorityLive] = []*bodyFlight{live}
+	p.runBodyBatchContext(t.Context(), c, []*bodyFlight{initial}, core.PriorityLive, 2)
+	if initial.err != nil || live.err != nil || live.part == nil {
+		t.Fatalf("promoted reply = %v, live reply = %v, %v", initial.err, live.part, live.err)
+	}
+	if got := <-wire; fmt.Sprint(got) != "[BODY <promoted@test> BODY <live@test>]" {
+		t.Fatalf("commands = %v", got)
+	}
+	if q := p.bodyQueue[core.PriorityReadahead]; len(q) != 1 || q[0] != readahead {
+		t.Fatal("the live worker consumed the readahead queue")
+	}
+	p.bodyQueue[core.PriorityReadahead] = nil
+	p.completeBody(readahead, nil, context.Canceled)
+}
+
+func TestInvalidRefillLeavesPendingBodyIntact(t *testing.T) {
+	reply := pipelineReply(t, "payload")
+	p, c := refillTestPool(t, pipelineDial(t, 1, []string{reply}, nil))
+	initial := refillTestFlight(t, p, "good@test", core.PriorityLive)
+	bad := refillTestFlight(t, p, "bad id@test", core.PriorityLive)
+	p.bodyQueue[core.PriorityLive] = []*bodyFlight{bad}
+	p.runBodyBatchContext(t.Context(), c, []*bodyFlight{initial}, core.PriorityLive, 2)
+	if initial.err != nil || initial.part == nil || string(initial.part.Data) != "payload" || c.Broken() {
+		t.Fatalf("pending BODY was affected: part = %v, error = %v, broken = %v", initial.part, initial.err, c.Broken())
+	}
+	if !errors.Is(bad.err, ErrInvalidMessageID) {
+		t.Fatalf("invalid refill = %v", bad.err)
+	}
+}
+
+func refillTestPool(t *testing.T, dial func(context.Context, string, string) (net.Conn, error)) (*pool, *Conn) {
+	t.Helper()
+	o := Options{MinIdle: -1, KeepAlive: -1, DialContext: dial}
+	o.withDefaults()
+	p := newPool("test", config.UsenetProvider{Host: "test", Connections: 1}, &o, o.Logger, -1, nil)
+	t.Cleanup(p.close)
+	c, err := p.get(t.Context(), core.PriorityLive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p, c
+}
+
+func refillTestFlight(t *testing.T, p *pool, id string, prio core.Priority) *bodyFlight {
+	t.Helper()
+	if !p.bodyAdmission.TryAcquire(prio) {
+		t.Fatal("could not reserve BODY admission")
+	}
+	ctx, cancel := context.WithCancelCause(t.Context())
+	f := &bodyFlight{key: bodyKey{id: id, prio: prio}, ctx: ctx, cancel: cancel, done: make(chan struct{}), waiters: 1}
+	p.bodyFlights[f.key] = f
+	return f
 }

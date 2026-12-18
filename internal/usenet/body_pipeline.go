@@ -589,10 +589,18 @@ func (p *pool) bodyWorker(prio core.Priority) {
 
 // takeBodyTail uses an existing slot and leaves queued work for free sockets
 // and higher priorities. Prefetch, solo work and recovery probes use depth one.
-func (p *pool) takeBodyTail(key bodyKey, until time.Time, depth, outstanding int) *bodyFlight {
+func (p *pool) takeBodyTail(prio core.Priority, key bodyKey, until time.Time, depth, outstanding int) *bodyFlight {
+	if p.ctx.Err() != nil || p.brk.allow() != nil {
+		return nil
+	}
 	p.bodyMu.Lock()
 	defer p.bodyMu.Unlock()
-	prio := key.prio
+	p.mu.Lock()
+	canRefill := !p.closed && p.live-p.limit.dialing <= p.effectiveLocked()
+	p.mu.Unlock()
+	if !canRefill {
+		return nil
+	}
 	ss, admission := p.sem.stats(), p.bodyAdmission.stats()
 	if prio == core.PriorityReadahead && (ss.Size < 2 || outstanding >= 2 && !time.Now().Before(until)) {
 		return nil
@@ -729,17 +737,24 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 	key := batch[0].key
 	until := burstUntil(batch[0].ctx)
 	pipelined := len(batch) > 1
-	next := func(outstanding int) (string, func()) {
-		f := p.takeBodyTail(key, until, depth, outstanding)
+	next := func(outstanding int) (string, func(error)) {
+		f := p.takeBodyTail(prio, key, until, depth, outstanding)
 		if f == nil {
 			return "", nil
 		}
-		batch = append(batch, f)
-		watch(f)
-		if spans != nil {
-			spans = append(spans, beginBodySpan(f.ctx, p, prio, false))
-		}
-		return f.key.id, func() {
+		return f.key.id, func(err error) {
+			if errors.Is(err, ErrInvalidMessageID) {
+				p.completeBody(f, nil, err)
+				return
+			}
+			batch = append(batch, f)
+			watch(f)
+			if spans != nil {
+				spans = append(spans, beginBodySpan(f.ctx, p, prio, false))
+			}
+			if err != nil {
+				return // the pipeline will report this tail as unanswered
+			}
 			p.bodyMu.Lock()
 			f.started, f.behind, f.startedAt = true, f.raised, time.Now()
 			p.bodyMu.Unlock()
@@ -772,8 +787,8 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 			defer func() {
 				batch[0] = nil
 				batch = batch[1:]
-				if stops[0]() {
-					alive.Add(-1)
+				if stops[0]() && alive.Add(-1) == 0 {
+					cancel()
 				}
 				stops[0] = nil
 				stops = stops[1:]

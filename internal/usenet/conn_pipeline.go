@@ -16,7 +16,7 @@ import (
 // response. It has not consumed its own article retry budget.
 var errPipelineUnanswered = errors.New("nntp: pipeline reply not reached")
 
-func (c *Conn) bodyPipelineStarted(ctx context.Context, ids []string, opt *yenc.DecodeOptions, progress func(yenc.Header, []byte), started func(), depth int, next func(int) (string, func()), abandoned func() bool, deliver func(int, *yenc.Part, error)) {
+func (c *Conn) bodyPipelineStarted(ctx context.Context, ids []string, opt *yenc.DecodeOptions, progress func(yenc.Header, []byte), started func(), depth int, next func(int) (string, func(error)), abandoned func() bool, deliver func(int, *yenc.Part, error)) {
 	type command struct {
 		id, normalized string
 		sent           time.Time
@@ -74,18 +74,20 @@ func (c *Conn) bodyPipelineStarted(ctx context.Context, ids []string, opt *yenc.
 		c.bodyStarted = false
 		c.firstBody, c.firstBodyMeasured = 0, false
 		if next != nil && len(pending) < depth && ctx.Err() == nil {
-			if id, sent := next(len(pending)); sent != nil {
-				normalized, writeErr := normalizeMessageID(id)
-				pending = append(pending, command{id: id, normalized: normalized, sent: time.Now()})
-				if writeErr == nil {
-					writeErr = c.sendBodyTail(ctx, normalized)
+			if id, result := next(len(pending)); result != nil {
+				normalized, normalizeErr := normalizeMessageID(id)
+				if normalizeErr != nil {
+					result(normalizeErr)
+				} else {
+					pending = append(pending, command{id: id, normalized: normalized, sent: time.Now()})
+					writeErr := c.sendBodyTail(ctx, normalized)
+					result(writeErr)
+					if writeErr != nil {
+						c.broken = true
+						fail(i, writeErr)
+						return
+					}
 				}
-				if writeErr != nil {
-					c.broken = true
-					fail(i, writeErr)
-					return
-				}
-				sent()
 			}
 		}
 		reply := pending[0]

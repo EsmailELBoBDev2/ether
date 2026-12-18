@@ -436,7 +436,8 @@ type App struct {
 	stopPrewarm        context.CancelFunc
 	prewarmDone        chan struct{}
 	// tracker reports this start's progress on the startup status page.
-	tracker *startup.Tracker
+	tracker  *startup.Tracker
+	shutdown *shutdownProgress
 	// restored is the report of a restore applied (or rolled back) at this
 	// start; boundNow is set when this start bound the front door.
 	restored *backup.Report
@@ -1153,8 +1154,10 @@ func (a *App) Run(ctx context.Context) error {
 			a.runBadReleaseCleanups(workerCtx)
 		}()
 		defer func() {
-			stopWorker()
-			<-workerDone
+			a.stopStep("bad release cleanups", startup.StopWork{Kind: "jobs"}, func() {
+				stopWorker()
+				<-workerDone
+			})
 		}()
 	}
 	ctx = store.WithWorkProgress(ctx, a.upgradeProgress)
@@ -1175,20 +1178,21 @@ func (a *App) Run(ctx context.Context) error {
 
 	// Leave the cluster last, after background work has stopped.
 	clusterStarted := a.startupStep("cluster and private listener")
-	defer a.cluster.Close()
+	defer a.stopCluster()
 	if err := a.startCluster(ctx); err != nil {
 		if errors.Is(err, context.Canceled) {
 			return a.runResult()
 		}
 		return err
 	}
-	defer a.startLiveTVPlacement(ctx)()
+	stopPlacement := a.startLiveTVPlacement(ctx)
+	defer a.stopStep("live TV placement", startup.StopWork{Kind: "live_tv"}, stopPlacement)
 	a.claimFromEnvironment(ctx)
 	stopPrivate, err := a.startPrivateRuntime(ctx)
 	if err != nil {
 		return err
 	}
-	defer stopPrivate()
+	defer a.stopStep("private services", startup.StopWork{Kind: "services"}, stopPrivate)
 	clusterStarted()
 	// Seal credentials before consumers begin serving requests.
 	credentialsDone := a.startupStep("stored credentials")
@@ -1206,7 +1210,7 @@ func (a *App) Run(ctx context.Context) error {
 	endHold()
 	credentialsDone()
 	var background backgroundGroup
-	defer background.Wait()
+	defer a.stopStep("background jobs", startup.StopWork{Kind: "jobs"}, background.Wait)
 	defer cancel()
 
 	listenersOpened := a.startupStep("bind public and client listeners")
@@ -1224,7 +1228,7 @@ func (a *App) Run(ctx context.Context) error {
 	a.front.Store(front)
 	addr := front.ln.Addr()
 	a.frontends.start(ctx, addr)
-	defer a.frontends.stop()
+	defer a.stopStep("frontend discovery", startup.StopWork{Kind: "clients"}, a.frontends.stop)
 	cfg = a.cfg.Read() // the port may have moved off a busy default
 	if a.certs != nil {
 		front.setTLS(a.certs.TLSConfig)
@@ -1236,11 +1240,11 @@ func (a *App) Run(ctx context.Context) error {
 	var consoleLiveMu sync.Mutex
 	var consoleLiveStopped bool
 	var published service.LocalEndpoints
-	defer func() {
+	defer a.stopStep("console listener settings", startup.StopWork{Kind: "clients"}, func() {
 		consoleLiveMu.Lock()
 		consoleLiveStopped = true
 		consoleLiveMu.Unlock()
-	}()
+	})
 	refreshConsole := func() {
 		consoleLiveMu.Lock()
 		defer consoleLiveMu.Unlock()
@@ -1475,28 +1479,27 @@ func (a *App) Run(ctx context.Context) error {
 	case runErr = <-a.privateErrors():
 	case runErr = <-a.clusterFatal: // nil channel (never ready) when standalone
 	}
-	if runErr == nil {
-		a.problemsService().StopRequested()
-	}
-	a.frontends.plex.StopCompanion()
+	a.stopStep("shutdown notifications and companion", startup.StopWork{Kind: "services"}, func() {
+		if runErr == nil {
+			a.problemsService().StopRequested()
+		}
+		a.frontends.plex.StopCompanion()
+	})
 	if a.deployment != nil {
-		a.drainPrivate()
+		a.stopStep("private playback and lease drain", startup.StopWork{Kind: "plays"}, a.drainPrivate)
 	}
-	if runErr == nil {
-		a.emitServerStopping("shutdown")
-		a.notifyLifecycle("server.stopping", "Ether is stopping", "The server is shutting down or restarting.")
-	} else if !errors.Is(runErr, errClusterSetup) {
-		a.emitServerCrashed(runErr.Error(), "runtime")
-	}
-	// Hand leadership over first: another node takes over singleton work
-	// and plex.tv publication while this one finishes shutting down.
-	a.stepDownForShutdown()
-	// New requests now get 503 and the stopping status while those in
-	// flight finish (at most 10s, as before).
-	shutdown, done := context.WithTimeout(context.Background(), 10*time.Second)
-	defer done()
-	front.closeGates(shutdown)
-	a.registrar.Stop()
+	a.stopStep("lifecycle events and leadership handoff", startup.StopWork{Kind: "cluster"}, func() {
+		if runErr == nil {
+			a.emitServerStopping("shutdown")
+			a.notifyLifecycle("server.stopping", "Ether is stopping", "The server is shutting down or restarting.")
+		} else if !errors.Is(runErr, errClusterSetup) {
+			a.emitServerCrashed(runErr.Error(), "runtime")
+		}
+		a.stepDownForShutdown()
+	})
+	a.drainHTTP(front, 10*time.Second)
+	a.stopStep("Plex registrar", startup.StopWork{Kind: "clients"}, a.registrar.Stop)
+
 	if runErr != nil {
 		return runErr
 	}
@@ -1626,38 +1629,47 @@ func (a *App) housekeeping(ctx context.Context) {
 // Close releases every component in reverse order of construction.
 func (a *App) Close() {
 	a.closeOnce.Do(func() {
-		backgroundIdle := a.background.Stop()
-		workersIdle := a.workers.Stop()
-		a.closeLocalRunner()
-		if backgroundIdle != nil {
-			<-backgroundIdle
-		}
-		if workersIdle != nil {
-			<-workersIdle
-		}
-		localMediaMu.Lock()
-		if a.localMedia != nil {
-			a.localMedia.Close()
-		}
-		localMediaMu.Unlock()
-		if a.streamRT != nil {
-			a.streamRT.closeDashboard()
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if err := a.closeFrontendFamilies(ctx); err != nil {
-			a.log.Warn("frontend client family writes still pending at shutdown", "err", err)
-		}
-		cancel()
-		if a.stopPrewarm != nil {
-			a.stopPrewarm()
-		}
-		if a.prewarmDone != nil {
-			<-a.prewarmDone
-		}
+		a.stopStep("app background and request workers", startup.StopWork{Kind: "jobs"}, func() {
+			backgroundIdle := a.background.Stop()
+			workersIdle := a.workers.Stop()
+			a.closeLocalRunner()
+			if backgroundIdle != nil {
+				<-backgroundIdle
+			}
+			if workersIdle != nil {
+				<-workersIdle
+			}
+		})
+		a.stopStep("local media", startup.StopWork{Kind: "plays"}, func() {
+			localMediaMu.Lock()
+			defer localMediaMu.Unlock()
+			if a.localMedia != nil {
+				a.localMedia.Close()
+			}
+		})
+		a.stopStep("console updates and client writes", startup.StopWork{Kind: "clients"}, func() {
+			if a.streamRT != nil {
+				a.streamRT.closeDashboard()
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := a.closeFrontendFamilies(ctx); err != nil {
+				a.log.Warn("frontend client family writes still pending at shutdown", "err", err)
+			}
+		})
+		a.stopStep("search prewarm", startup.StopWork{Kind: "jobs"}, func() {
+			if a.stopPrewarm != nil {
+				a.stopPrewarm()
+			}
+			if a.prewarmDone != nil {
+				<-a.prewarmDone
+			}
+		})
+
 		// The frontend runtime closes its mounts and joins their workers
 		// before the earlier database closer runs.
 		for i := len(a.closers) - 1; i >= 0; i-- {
-			a.closers[i]()
+			a.stopCloser(a.closers[i])
 		}
 	})
 }

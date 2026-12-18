@@ -393,10 +393,18 @@ func (f *frontDoor) closeGates(ctx context.Context) {
 	f.consoleApp = nil
 	cg := f.consoleGate
 	f.consoleMu.Unlock()
+	mainIdle := f.gate.BeginClose()
 	if cg != nil {
-		cg.Close(ctx)
+		select {
+		case <-cg.BeginClose():
+		case <-ctx.Done():
+			return
+		}
 	}
-	f.gate.Close(ctx)
+	select {
+	case <-mainIdle:
+	case <-ctx.Done():
+	}
 }
 
 // setTLS serves TLS with the ready server's certificates.

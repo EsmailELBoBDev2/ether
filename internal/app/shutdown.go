@@ -1,0 +1,123 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"log/slog"
+	"os"
+	"reflect"
+	"runtime"
+	"runtime/pprof"
+	"sync"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/service"
+	"github.com/braedonsaunders/ether/internal/startup"
+)
+
+const (
+	shutdownDeadline  = 60 * time.Second
+	shutdownStepLimit = 30 * time.Second
+)
+
+// shutdownProgress is owned by Serve. Cleanup stays sequential: if a join
+// expires, the process must exit instead of closing resources still in use.
+type shutdownProgress struct {
+	mu       sync.Mutex
+	log      *slog.Logger
+	tracker  *startup.Tracker
+	deadline *time.Timer
+	steps    []*shutdownStep
+	finished bool
+	expired  bool
+}
+
+type shutdownStep struct {
+	name string
+	work startup.StopWork
+}
+
+func (s *shutdownProgress) finish() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.finished = true
+	if s.deadline != nil {
+		s.deadline.Stop()
+	}
+}
+
+func (s *shutdownProgress) expire(step *shutdownStep) {
+	s.mu.Lock()
+	if s.finished || s.expired {
+		s.mu.Unlock()
+		return
+	}
+	var blocked []string
+	active := step == nil
+	for _, pending := range s.steps {
+		active = active || pending == step
+		blocked = append(blocked, pending.name)
+	}
+	if !active {
+		s.mu.Unlock()
+		return
+	}
+	s.expired = true
+	s.mu.Unlock()
+
+	// Bound even diagnostic output if a logger or its destination stalls.
+	time.AfterFunc(2*time.Second, func() { os.Exit(service.ExitCodeRestart) })
+	var summary bytes.Buffer
+	_ = pprof.Lookup("goroutine").WriteTo(&summary, 1)
+	s.log.Error("shutdown deadline exceeded; exiting for restart",
+		"blocked_components", blocked, "goroutines", summary.String())
+	os.Exit(service.ExitCodeRestart)
+}
+
+func (a *App) stopStep(name string, work startup.StopWork, fn func()) {
+	s := a.shutdown
+	if s == nil {
+		fn()
+		return
+	}
+	step := &shutdownStep{name: name, work: work}
+	s.mu.Lock()
+	if s.deadline == nil {
+		s.tracker.Set(startup.PhaseStopping)
+		s.deadline = time.AfterFunc(shutdownDeadline, func() { s.expire(nil) })
+	}
+	s.steps = append(s.steps, step)
+	s.tracker.SetStopWork(work)
+	s.mu.Unlock()
+
+	timer := time.AfterFunc(shutdownStepLimit, func() { s.expire(step) })
+	defer func() {
+		timer.Stop()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.steps = s.steps[:len(s.steps)-1]
+		if n := len(s.steps); n != 0 {
+			s.tracker.SetStopWork(s.steps[n-1].work)
+		}
+	}()
+	fn()
+}
+
+func (a *App) drainHTTP(front *frontDoor, timeout time.Duration) {
+	a.stopStep("HTTP request drain", startup.StopWork{Kind: "requests"}, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		front.closeGates(ctx)
+	})
+}
+
+func (a *App) stopCloser(close func()) {
+	fn := runtime.FuncForPC(reflect.ValueOf(close).Pointer())
+	a.stopStep(fn.Name(), startup.StopWork{Kind: "services"}, close)
+}
+
+func (a *App) stopCluster() {
+	a.stopStep("cluster leases and membership", startup.StopWork{Kind: "cluster"}, func() {
+		_ = a.cluster.Close()
+	})
+}

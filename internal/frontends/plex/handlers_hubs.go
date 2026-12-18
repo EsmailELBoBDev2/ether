@@ -2132,9 +2132,13 @@ func (s *Server) publishColdHub(ctx context.Context, pr *Request, id string, sec
 	}
 	opts := renderOpts{membershipChecked: hs.membershipChecked, vis: &vis}
 	if !opts.membershipChecked {
-		if hc.related != 0 && frontend.IsDetailCollectionRow(id) {
-			ctx = frontend.WithDetailCollectionPolicy(withShelfMembers(ctx, items))
+		detailCollection := hc.related != 0 && frontend.IsDetailCollectionRow(id)
+		if detailCollection || frontend.IsWatchlistHub(id) {
+			ctx = withShelfMembers(ctx, items)
 			opts.availabilityInSQL = true
+		}
+		if detailCollection {
+			ctx = frontend.WithDetailCollectionPolicy(ctx)
 		}
 		items = s.hubPageTitles(ctx, pr, items, &opts)
 	}

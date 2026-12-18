@@ -15,12 +15,12 @@ adapters.streamSearchSession.wakeCh outside Other plugin features do not run in 
 animemap.Service.loading lane Independent Keep refresh and retry interval, complete maps only.
 app.App.remoteCheck outside Update checks are unrelated to search.
 cardigann.keyedMutex.locks outside Keep refuses login and reauthentication before the session lock.
-catalog.Catalog.hydrateSlots outside Keep must not start catalogue background work.
+catalog.Catalog.hydrationChanged outside Keep does not wait for catalogue hydration slots.
 catalog.Catalog.plannerStatsWake outside Keep must not start catalogue background work.
-catalog.Catalog.seasonLoading outside No season hydration in title matching.
 catalog.Catalog.sortTitleDemand outside Release-name lookups do not request sort-title repair.
 catalog.fillState.wake outside Keep must not start catalogue background work.
 catalog.hydration.done outside Only cached title metadata is needed.
+catalog.hydration.published outside Keep does not wait for catalogue metadata publication.
 catalog.posterResolver.workers outside Keep does not fetch artwork.
 catalog.searchIndexState.building outside Local namesake SQL does not rebuild the search index.
 catalog.tailState.loaded outside Indexed year checks bypass long-tail search loading.

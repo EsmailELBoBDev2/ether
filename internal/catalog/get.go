@@ -132,7 +132,7 @@ func (c *Catalog) Get(ctx context.Context, key core.RatingKey) (*core.Title, err
 	if err == nil {
 		err = c.projectSingle(ctx, t)
 	}
-	if err == nil && !c.visibleTitle(t) && (t == nil || (!c.hasPinnedChild(ctx, t) && !c.ArrLibraryDownloaded(ctx, t.Key))) {
+	if err == nil && !c.getVisible(ctx, t) {
 		return nil, core.ErrNotFound
 	}
 	// A season none of whose episodes has aired is not listed (seasonsOfShow)
@@ -141,6 +141,10 @@ func (c *Catalog) Get(ctx context.Context, key core.RatingKey) (*core.Title, err
 		c.kickMovieYears([]core.Title{*t})
 	}
 	return t, err
+}
+
+func (c *Catalog) getVisible(ctx context.Context, t *core.Title) bool {
+	return t != nil && (c.visibleTitle(t) || c.hasPinnedChild(ctx, t) || c.ArrLibraryDownloaded(ctx, t.Key))
 }
 
 // upcomingMovie permits metadata browsing only; playback still enforces release availability.
@@ -467,7 +471,8 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 
 func (c *Catalog) readShow(ctx context.Context, id int64, detailRead bool) (*core.Title, error) {
 	key := core.ShowKey(id)
-	st, err := c.loadByKey(ctx, key)
+	// A list snapshot may carry title facts without detail or freshness metadata.
+	st, err := c.loadStoredTitle(ctx, key, true)
 	if err == nil && c.showFresh(st) {
 		return &st.t, nil
 	}
@@ -577,6 +582,11 @@ func (c *Catalog) readShow(ctx context.Context, id int64, detailRead bool) (*cor
 	}
 	if warmOnly(ctx) && fetched != nil {
 		return fetched, nil
+	}
+	if !strict && detailRead && st != nil && st.detail {
+		// Keep the stored snapshot selected for this read. Later reads see
+		// the refreshed details once the worker has published them.
+		return &st.t, nil
 	}
 	st2, err := c.loadByKey(ctx, key)
 	if err != nil {

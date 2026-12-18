@@ -735,7 +735,7 @@ func (c *Catalog) cachedGetMany(ctx context.Context, keys []core.RatingKey, reus
 }
 
 // ResolveShowParents batches fresh mirrored shows and falls back to Get for
-// stale, missing, or non-show keys. Individual Get failures are omitted, as
+// keys that need detail or source resolution. Individual Get failures are omitted, as
 // inherited visibility treats them as inaccessible.
 func (c *Catalog) ResolveShowParents(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
 	if scope, ok := core.LibraryVisibilityScope(ctx); ok && localLibrarySource(scope) != "" {
@@ -755,8 +755,29 @@ func (c *Catalog) ResolveShowParents(ctx context.Context, keys []core.RatingKey)
 			}
 		}
 	}
+	tmdbReady := c.TMDBConfigured()
+	mirrorOnly := !tmdbReady && len(c.metadataSources.Configured()) == 0
+	defaultSource := c.metadataSourceDefault.Load() != nil
 	localShow := func(key core.RatingKey, st *storedTitle) bool {
-		return key.Kind() == core.KindShow && st != nil && (c.fresh(st) || !c.TMDBConfigured() || (noReadWait(ctx) && !core.ColdDetail(ctx, key)))
+		if key.Kind() != core.KindShow || key.Allocated() || st == nil {
+			return false
+		}
+		if mirrorOnly {
+			return true
+		}
+		if !tmdbReady || defaultSource {
+			return false
+		}
+		if noReadWait(ctx) {
+			return !core.ColdDetail(ctx, key)
+		}
+		return c.showFresh(st)
+	}
+	refreshLocalShow := func(key core.RatingKey) {
+		if tmdbReady && noReadWait(ctx) {
+			c.loadSeasonsLater(ctx, key.TMDB(), nil)
+			c.reportDetailPending(ctx, key)
+		}
 	}
 	var local []core.Title
 	missing := make([]core.RatingKey, 0, len(keys))
@@ -768,13 +789,8 @@ func (c *Catalog) ResolveShowParents(ctx context.Context, keys []core.RatingKey)
 		seen[key] = true
 		if st, ok := c.storedSnapshot(ctx, key, gen, minute); ok && st.metaKnown {
 			if localShow(key, &st) {
-				if !c.fresh(&st) && c.TMDBConfigured() && !key.Allocated() && st.t.IDs.TMDB > 0 {
-					c.loadSeasonsLater(ctx, st.t.IDs.TMDB, nil)
-					c.reportDetailPending(ctx, key)
-				}
-				if c.visibleTitle(&st.t) {
-					local = append(local, st.t)
-				}
+				refreshLocalShow(key)
+				local = append(local, st.t)
 				continue
 			}
 		}
@@ -811,15 +827,15 @@ func (c *Catalog) ResolveShowParents(ctx context.Context, keys []core.RatingKey)
 		}
 		var warm []core.Title
 		var warmMeta []*storedTitle
+		var unresolved []core.RatingKey
 		for _, key := range part {
 			st := stored[key]
 			if localShow(key, st) {
-				if !c.fresh(st) && c.TMDBConfigured() && !key.Allocated() && st.t.IDs.TMDB > 0 {
-					c.loadSeasonsLater(ctx, st.t.IDs.TMDB, nil)
-					c.reportDetailPending(ctx, key)
-				}
+				refreshLocalShow(key)
 				warm = append(warm, st.t)
 				warmMeta = append(warmMeta, st)
+			} else {
+				unresolved = append(unresolved, key)
 			}
 		}
 		if err := c.hydrateSlice(ctx, warm); err != nil {
@@ -831,29 +847,20 @@ func (c *Catalog) ResolveShowParents(ctx context.Context, keys []core.RatingKey)
 			st := *warmMeta[i]
 			st.t = warm[i]
 			remember = append(remember, st)
-			if c.visibleTitle(&warm[i]) {
-				local = append(local, warm[i])
-			}
+			local = append(local, warm[i])
 		}
 		if deferred, _ := ctx.Value(deferAiredCountsKey{}).(bool); !deferred {
 			c.rememberStoredSnapshot(ctx, gen, minute, remember)
 		}
-		for _, key := range part {
-			st := stored[key]
-			if localShow(key, st) {
-				continue
-			}
-			title, e := c.Get(ctx, key)
-			if e == nil && title != nil && title.Key == key {
-				out[key] = *title
-			}
-		}
+		fallback(unresolved)
 	}
 	if err := c.ProjectEpisodeTitles(ctx, local); err != nil {
 		return nil, err
 	}
 	for _, title := range local {
-		out[title.Key] = title
+		if c.getVisible(ctx, &title) {
+			out[title.Key] = title
+		}
 	}
 	return out, nil
 }

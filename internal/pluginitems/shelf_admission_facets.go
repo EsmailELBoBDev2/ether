@@ -9,8 +9,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -21,7 +23,13 @@ type shelfFacetSeek struct {
 }
 
 func shelfFacetSeeks(c browseFacetClause) []shelfFacetSeek {
-	if c.negate || c.isRange {
+	if c.negate {
+		return nil
+	}
+	if numeric := shelfNumberBucketSeeks(c); len(numeric) > 0 {
+		return numeric
+	}
+	if c.isRange {
 		return nil
 	}
 	var out []shelfFacetSeek
@@ -59,6 +67,66 @@ func shelfFacetSeeks(c browseFacetClause) []shelfFacetSeek {
 		}
 	}
 	return out
+}
+
+// Use the same typed bucket IDs as the numeric tally. User-entered
+// ranges that aren't bucket IDs continue through the full facet predicate.
+func shelfNumberBucketSeeks(c browseFacetClause) []shelfFacetSeek {
+	var kind, field string
+	switch {
+	case c.kind == clauseEnvelope && (c.key == "released" || c.key == "decade" && c.ftype == ""):
+		kind = c.key
+	case c.kind == clauseDateDecade:
+		kind, field = "date-decade", c.key
+	case c.kind == clauseInt && (c.ftype == "date" || c.ftype == "duration"):
+		kind, field = c.ftype, c.key
+	default:
+		return nil
+	}
+	out := make([]shelfFacetSeek, 0, len(c.vals))
+	for _, value := range c.vals {
+		var bucket int64
+		var ok bool
+		switch kind {
+		case "duration":
+			for i, b := range libraryfilter.DurationBucketDefs {
+				if b.ID == value {
+					bucket, ok = int64(i), true
+					break
+				}
+			}
+		case "decade":
+			start, _, valid := libraryfilter.ParseDecadeBucket(value)
+			bucket, ok = int64(start), valid
+		case "date-decade":
+			start, _, valid := libraryfilter.ParseDateDecadeBucket(value)
+			bucket, ok = int64(time.Unix(start, 0).UTC().Year()), valid
+		default:
+			start, _, valid := libraryfilter.ParseDateYearBucket(value)
+			bucket, ok = int64(time.Unix(start, 0).UTC().Year()), valid
+		}
+		if !ok {
+			return nil
+		}
+		out = append(out, shelfFacetSeek{kind: kind, field: field, value: strconv.FormatInt(bucket, 10)})
+	}
+	return out
+}
+
+func writeShelfNumberBuckets(ctx context.Context, tx *sql.Tx, library core.LibraryID, p shelfAdmissionProgram, dirty bool) error {
+	query := `INSERT INTO plugin_shelf_admission_facet
+	(library_id,policy_hash,item_ref,level,field,kind,value,released,added_at,rating,sort_title,year,idx,track_order,movie,visible)
+	SELECT a.library_id,a.policy_hash,a.item_ref,a.level,m.field,m.kind,CAST(m.bucket AS TEXT),
+	a.released,a.added_at,a.rating,a.sort_title,a.year,a.idx,a.track_order,a.movie,a.visible
+	FROM plugin_shelf_admission a JOIN plugin_facet_number_member m ON m.item_ref=a.item_ref
+	WHERE a.library_id=? AND a.policy_hash=? AND m.kind IN ('date','duration','released','decade','date-decade')`
+	args := []any{library, p.hash}
+	if dirty {
+		query += " AND a.item_ref IN (SELECT item_ref FROM plugin_shelf_admission_dirty WHERE library_id=?)"
+		args = append(args, library)
+	}
+	_, err := tx.ExecContext(ctx, query, args...)
+	return err
 }
 
 // Declared shelf filters are finite and known when a policy is published.

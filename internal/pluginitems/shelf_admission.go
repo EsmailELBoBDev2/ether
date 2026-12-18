@@ -358,6 +358,9 @@ func writeShelfAdmission(ctx context.Context, tx *sql.Tx, lib core.LibraryID, p 
 	if _, err := tx.ExecContext(ctx, facets, facetArgs...); err != nil {
 		return err
 	}
+	if err := writeShelfNumberBuckets(ctx, tx, lib, p, dirty); err != nil {
+		return err
+	}
 	if err := writeDeclaredShelfScopes(ctx, tx, lib, p, dirty); err != nil {
 		return err
 	}

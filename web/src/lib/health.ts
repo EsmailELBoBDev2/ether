@@ -604,6 +604,26 @@ export function catalogHealth(v: unknown, now = new Date()): HealthItem {
   };
 }
 
+function describeRemoteCheck(
+  check: Record<string, unknown> | undefined,
+): Pick<HealthItem, "level" | "summary" | "statusLabel"> | undefined {
+  if (check?.state === "reachable") {
+    if (check.reason === "self_check") {
+      const label = t("Responding");
+      return { level: "ok", summary: label, statusLabel: label };
+    }
+    return { level: "ok", summary: t("Reachable away from home."), statusLabel: t("Reachable") };
+  }
+  if (check?.state === "unreachable") {
+    const label = t("Not reachable away from home.");
+    return { level: "warn", summary: label, statusLabel: label };
+  }
+  if (str(check?.address)) {
+    const label = t("Not confirmed");
+    return { level: "off", summary: label, statusLabel: label };
+  }
+}
+
 export function remoteHealth(v: unknown): HealthItem {
   const base = {
     id: "remote" as const,
@@ -687,10 +707,13 @@ export function remoteHealth(v: unknown): HealthItem {
     };
   if (presenceKnown && presence.connected === false)
     return { ...base, level: "warn", summary: t("plex.tv connection lost"), details };
+  const healthCheck = isPlainObject(v.healthWan) ? v.healthWan : undefined;
+  const health = describeRemoteCheck(healthCheck);
   if (clustered) {
-    const node = isPlainObject(v.nodeWan) ? v.nodeWan : {};
+    const node = healthCheck ?? (isPlainObject(v.nodeWan) ? v.nodeWan : {});
     const checked = parseTime(node.checkedAt);
     if (checked) details.push(t("Last checked {when}", { when: formatDateTime(checked) }));
+    if (health) return { ...base, ...health, details };
     if (node.state === "unreachable")
       return { ...base, level: "warn", summary: t("Not reachable away from home."), details };
     if (!presenceKnown) return { ...base, level: "unknown", summary: t("Not reported"), details };
@@ -728,7 +751,16 @@ export function remoteHealth(v: unknown): HealthItem {
       : v.plexReachable === false
         ? t("plex.tv's last connectivity check reported the server unreachable.")
         : "";
-  if (v.remoteClientReachable === true) {
+  if (health) {
+    if (lastCheck) details.push(lastCheck);
+    return {
+      ...base,
+      ...health,
+      details,
+      note: health.level === "off" && customPublished.length > 0 ? publicationNote : undefined,
+    };
+  }
+  if (!healthCheck && v.remoteClientReachable === true) {
     if (lastCheck) details.push(lastCheck);
     return {
       ...base,
@@ -747,7 +779,7 @@ export function remoteHealth(v: unknown): HealthItem {
       level: "off",
       summary: t("Custom connection published"),
       details,
-      statusLabel: t("Published"),
+      statusLabel: healthCheck ? t("Not confirmed") : t("Published"),
       note: publicationNote,
     };
   }
@@ -757,7 +789,7 @@ export function remoteHealth(v: unknown): HealthItem {
     const clientSeen = parseTime(v.remoteClientLastSeen);
     const plexChecked = parseTime(v.plexReachableCheckedAt);
     const superseded = clientSeen && (!plexChecked || clientSeen > plexChecked);
-    if (v.plexReachable === false && !superseded) {
+    if (!healthCheck && v.plexReachable === false && !superseded) {
       return {
         ...base,
         level: "warn",

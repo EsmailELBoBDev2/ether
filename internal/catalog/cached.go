@@ -1016,8 +1016,12 @@ func (c *Catalog) PlaylistTitleRows(ctx context.Context, keys []core.RatingKey, 
 	if err := c.ProjectEpisodeTitles(ctx, items); err != nil {
 		return nil, err
 	}
+	visibility, err := c.unscopedListReleaseFacts(ctx, items)
+	if err != nil {
+		return nil, err
+	}
 	for _, item := range items {
-		if c.visibleTitle(&item) {
+		if c.visibleTitleAt(visibility, &item) {
 			out[item.Key] = item
 		}
 	}

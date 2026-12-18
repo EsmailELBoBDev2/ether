@@ -3,6 +3,8 @@ package catalog
 import (
 	"context"
 
+	"github.com/braedonsaunders/ether/internal/config"
+
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -60,6 +62,32 @@ func (c *Catalog) readObservedHomeReleases(ctx context.Context, keys []core.Rati
 		return ctx, err
 	}
 	return context.WithValue(ctx, observedHomeReleaseKey{c}, observed), nil
+}
+
+// unscopedListReleaseFacts batches the digital release fallback while
+// keeping the list visibility policy independent of the caller's scope.
+func (c *Catalog) unscopedListReleaseFacts(ctx context.Context, items []core.Title) (context.Context, error) {
+	scope := context.Background()
+	cfg := c.config()
+	if cfg.ReleaseMode != config.ModeDigital {
+		return scope, nil
+	}
+	now := c.now()
+	var keys []core.RatingKey
+	for i := range items {
+		t := &items[i]
+		if t.Type == core.TypeMovie && !t.Adult && t.IsReleased(now) && !homeReleaseVisible(t, now, cfg.HomeReleaseOffsetDays) {
+			keys = append(keys, t.Key)
+		}
+	}
+	withFacts, err := c.readObservedHomeReleases(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
+	if observed, ok := withFacts.Value(observedHomeReleaseKey{c}).(map[core.RatingKey]bool); ok {
+		scope = context.WithValue(scope, observedHomeReleaseKey{c}, observed)
+	}
+	return scope, nil
 }
 
 func (c *Catalog) observedHomeRelease(ctx context.Context, key core.RatingKey) bool {

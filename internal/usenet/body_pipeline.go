@@ -667,15 +667,15 @@ func (p *pool) runBodyBatch(c *Conn, batch []*bodyFlight, prio core.Priority) {
 func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bodyFlight, prio core.Priority, depth int) {
 	reused := c.uses > 0 || !c.idleSince.IsZero()
 	c.uses += len(batch)
-	ctx, cancel := context.WithCancel(parent)
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(parent)
+	defer cancel(nil)
 	var alive atomic.Int32
 	stops := make([]func() bool, 0, len(batch))
 	watch := func(f *bodyFlight) {
 		alive.Add(1)
 		stops = append(stops, context.AfterFunc(f.ctx, func() {
 			if alive.Add(-1) == 0 {
-				cancel()
+				cancel(context.Cause(f.ctx))
 			}
 		}))
 	}
@@ -685,7 +685,7 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 		watch(f)
 	}
 	if alive.Add(-1) == 0 {
-		cancel()
+		cancel(nil)
 	}
 	defer func() {
 		for _, stop := range stops {
@@ -793,7 +793,9 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 		if p.onBatchStarted != nil {
 			p.onBatchStarted()
 		}
-	}, depth, next, func() bool { return batch[0].abandoned.Load() }, p.canDrainBody, func(i int, part *yenc.Part, err error) {
+	}, depth, next, func() bool { return batch[0].abandoned.Load() }, func() bool {
+		return !errors.Is(context.Cause(batch[0].ctx), errPrimaryHedged) && p.canDrainBody()
+	}, func(i int, part *yenc.Part, err error) {
 		f := batch[0]
 		last := len(batch) == 1
 		if !last {
@@ -801,7 +803,7 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 				batch[0] = nil
 				batch = batch[1:]
 				if stops[0]() && alive.Add(-1) == 0 {
-					cancel()
+					cancel(context.Cause(batch[0].ctx))
 				}
 				stops[0] = nil
 				stops = stops[1:]

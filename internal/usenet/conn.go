@@ -363,10 +363,10 @@ func (c *Conn) auth(ctx context.Context, user, pass string) error {
 // broken on I/O failure and reports ctx.Err() in place of the I/O error the
 // interruption caused.
 func (c *Conn) begin(ctx context.Context, timeout time.Duration) (func(error) error, error) {
-	return c.beginInterrupt(ctx, timeout, nil)
+	return c.beginInterrupt(ctx, timeout, false, nil)
 }
 
-func (c *Conn) beginInterrupt(ctx context.Context, timeout time.Duration, drain func() bool) (func(error) error, error) {
+func (c *Conn) beginInterrupt(ctx context.Context, timeout time.Duration, bufferedReply bool, drain func() bool) (func(error) error, error) {
 	if c.broken {
 		return nil, ErrConnBroken
 	}
@@ -380,23 +380,36 @@ func (c *Conn) beginInterrupt(ctx context.Context, timeout time.Duration, drain 
 	}
 	if err := c.nc.SetDeadline(dl); err != nil {
 		c.broken = true
-		return nil, err
+		// A peer may close after sending the final pipelined reply.
+		// A read can still consume bytes already buffered on our side.
+		if !bufferedReply || c.r.Buffered() == 0 || !(errors.Is(err, io.ErrClosedPipe) || errors.Is(err, net.ErrClosed)) {
+			return nil, err
+		}
 	}
 	finished := make(chan struct{})
-	draining := false
-	stop := context.AfterFunc(ctx, func() {
-		defer close(finished)
-		draining = drain != nil && drain()
-		if draining {
-			_ = c.nc.SetDeadline(minDeadline(dl, time.Now().Add(DefaultIdleReadTimeout)))
-		} else {
-			_ = c.nc.SetDeadline(aLongTimeAgo)
+	if drain != nil {
+		c.bodyInput.resume = func() error {
+			if ctx.Err() != nil {
+				<-finished
+			}
+			now := time.Now()
+			if c.bodyInput.drainUntil.IsZero() {
+				c.bodyInput.drainUntil = minDeadline(dl, now.Add(bodyDrainProgressWindow))
+			}
+			return c.nc.SetDeadline(c.bodyInput.drainUntil)
 		}
+	}
+	stop := context.AfterFunc(ctx, func() {
+		// Cancellation always interrupts a read already blocked on the
+		// wire. Only the reader can rearm it after observing fresh data.
+		_ = c.nc.SetDeadline(aLongTimeAgo)
+		close(finished)
 	})
 	return func(err error) error {
+		c.bodyInput.resume = nil
 		if !stop() {
 			<-finished
-			if !draining || err != nil {
+			if err != nil || drain == nil || !drain() {
 				c.broken = true
 				return ctx.Err()
 			}
@@ -734,12 +747,11 @@ func (c *Conn) body(ctx context.Context, messageID string, abandoned, canDrain f
 		return nil, errors.New("nntp: BODY while a body is being read")
 	}
 	c.bodyStarted = false
-	var accepted atomic.Bool
 	var drain func() bool
 	if abandoned != nil {
-		drain = func() bool { return accepted.Load() && (canDrain == nil || canDrain()) }
+		drain = func() bool { return c.bodyStarted && (canDrain == nil || canDrain()) }
 	}
-	end, err := c.beginInterrupt(ctx, c.commandTimeout, drain)
+	end, err := c.beginInterrupt(ctx, c.commandTimeout, false, drain)
 	if err != nil {
 		return nil, err
 	}
@@ -757,9 +769,7 @@ func (c *Conn) body(ctx context.Context, messageID string, abandoned, canDrain f
 		return nil, &ProtocolError{Cmd: "BODY", Code: code, Msg: msg}
 	}
 	c.bodyStarted = true
-	accepted.Store(true)
-	c.bodyInput.abandoned, c.bodyInput.canDrain = abandoned, canDrain
-	c.bodyInput.remaining = cancelledBodyDrainBytes
+	c.bodyInput.start(c.r.Buffered(), abandoned, canDrain)
 	c.inBody = true
 	return &BodyReader{c: c, end: end}, nil
 }
@@ -849,6 +859,7 @@ func (b *BodyReader) readBodyLine(wire bool) ([]byte, error) {
 		b.finish(err)
 		return nil, b.ioErr
 	}
+	b.c.bodyInput.observeLine(line)
 	if line[0] == '.' {
 		if len(line) == 3 && line[1] == '\r' || len(line) == 2 {
 			b.finish(nil)

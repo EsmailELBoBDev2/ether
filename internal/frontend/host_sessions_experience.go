@@ -1632,6 +1632,12 @@ func OutputDecision(dec core.Decision, reconsider func() core.Decision) core.Dec
 
 var OutputStopped = core.OutputStopped
 
+// ResumeHLSStart attempts to reuse the output's published seek opening.
+func ResumeHLSStart(output HLSSession) bool {
+	resumable, ok := output.(HLSStartResumer)
+	return ok && resumable.ResumeHLSStart()
+}
+
 type hlsHeaderRecoveryWaiter interface {
 	WaitHLSHeaderRecovery(context.Context) (bool, error)
 }

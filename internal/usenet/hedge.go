@@ -3,6 +3,7 @@ package usenet
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -208,7 +209,10 @@ func (r *hedgeRace) wasted(n int64) {
 
 var errHedgeDialSkipped = errors.New("usenet: no spare handshake slot for hedge")
 
-var errBodyRaceSettled = errors.New("usenet: another attempt delivered the article")
+var (
+	errBodyRaceSettled = errors.New("usenet: another attempt delivered the article")
+	errPrimaryHedged   = fmt.Errorf("usenet: hedge overtook primary: %w", errBodyRaceSettled)
+)
 
 type hedgeResult struct {
 	part *yenc.Part
@@ -315,7 +319,7 @@ func (f *Fetcher) bodyLive(ctx context.Context, id string, groups []string, prog
 			primary, primaryErr, timerC = nil, r.err, nil
 		case r := <-hedged:
 			if r.err == nil {
-				pcancelCause(errBodyRaceSettled)
+				pcancelCause(errPrimaryHedged)
 				ok = true
 				return r.part, nil
 			}

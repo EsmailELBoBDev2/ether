@@ -7,6 +7,7 @@ import (
 
 	artworkservice "github.com/braedonsaunders/ether/internal/artwork/service"
 	"github.com/braedonsaunders/ether/internal/availability"
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -72,6 +73,7 @@ func snapshotRowCandidates(ctx context.Context, rows *experience.RowsService, re
 
 func rowSnapshotContext(ctx context.Context, situation core.HomeSituation) context.Context {
 	ctx = frontend.WithPublishedAvailability(ctx)
+	ctx = catalog.WithPageTitleSnapshots(ctx)
 	return availability.WithDiscoveryMemo(livetv.WithChannelMemo(context.WithValue(ctx, experienceSituationKey{}, situation)))
 }
 

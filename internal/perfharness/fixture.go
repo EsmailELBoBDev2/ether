@@ -173,7 +173,7 @@ func generate(ctx context.Context, db *sql.DB, s Scale, now time.Time, live, pos
 		if err := reindex(); err != nil {
 			return fmt.Errorf("indexes: %w", err)
 		}
-		if err := rebuildDerived(ctx, db, now, g.embyFacetRefs); err != nil {
+		if err := rebuildDerived(ctx, db, now, g.embyFacetRefs, postgresStaging); err != nil {
 			return fmt.Errorf("rebuild: %w", err)
 		}
 		if err := restore(); err != nil {
@@ -198,7 +198,7 @@ func generate(ctx context.Context, db *sql.DB, s Scale, now time.Time, live, pos
 // rebuildDerived rebuilds, from the stored rows, every table and column the
 // suspended triggers keep; TestGenerateMatchesLiveTriggers proves the
 // result is what the triggers write.
-func rebuildDerived(ctx context.Context, db *sql.DB, now time.Time, embyFacetRefs []string) error {
+func rebuildDerived(ctx context.Context, db *sql.DB, now time.Time, embyFacetRefs []string, postgresStaging bool) error {
 	// The live trigger uses SQLite's clock. Apply the fixture's requested
 	// cutoff when it gives a different date.
 	if _, err := db.ExecContext(ctx, `UPDATE catalog_titles AS t SET show_added_ts=x.ts
@@ -212,6 +212,7 @@ func rebuildDerived(ctx context.Context, db *sql.DB, now time.Time, embyFacetRef
 	if _, err := db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
 		return err
 	}
+	personSearchTerms := `UPDATE catalog_person_names SET search_terms=` + namematch.SQLiteIndexExpression("name")
 	for _, q := range []string{
 		// Per-series episode counts.
 		`DELETE FROM catalog_show_episodes`,
@@ -223,7 +224,7 @@ func rebuildDerived(ctx context.Context, db *sql.DB, now time.Time, embyFacetRef
 		// Credited people and their search index.
 		`DELETE FROM catalog_person_names`,
 		`INSERT INTO catalog_person_names(person_tmdb,name,credits) SELECT person_tmdb, MAX(name), COUNT(*) FROM catalog_credits WHERE person_tmdb>0 GROUP BY person_tmdb`,
-		`UPDATE catalog_person_names SET search_terms=` + namematch.SQLiteIndexExpression("name"),
+		personSearchTerms,
 		`INSERT INTO catalog_person_names_fts(catalog_person_names_fts) VALUES('rebuild')`,
 		`INSERT INTO catalog_alt_titles_fts(catalog_alt_titles_fts) VALUES('rebuild')`,
 		// The studio vocabulary and its search index.
@@ -245,6 +246,11 @@ func rebuildDerived(ctx context.Context, db *sql.DB, now time.Time, embyFacetRef
 		// Every catalogue write advances the viewer-policy generation.
 		`UPDATE viewer_policy_epoch SET generation=generation+1 WHERE id=1`,
 	} {
+		// PostgreSQL generates search terms from the copied names. Keep
+		// the staging FTS rebuilds so later fixture writes can update them.
+		if postgresStaging && q == personSearchTerms {
+			continue
+		}
 		if _, err := db.ExecContext(ctx, q); err != nil {
 			return fmt.Errorf("%.60s: %w", q, err)
 		}
@@ -265,6 +271,9 @@ func rebuildDerived(ctx context.Context, db *sql.DB, now time.Time, embyFacetRef
 		return fmt.Errorf("rebuild Emby facet IDs: %w", err)
 	}
 	// The library totals, the dashboard tally and the per-series ratings.
+	if postgresStaging {
+		return catalog.RebuildPostgresStagingCounts(ctx, db)
+	}
 	return catalog.RebuildLibraryCounts(ctx, db)
 }
 
@@ -659,6 +668,11 @@ func (g *generator) titles(s Scale) error {
 		id := int64(i)
 		key := core.ShowKey(id)
 		title := g.name(i)
+		if s.HasSharedCatalogue() && i%8 == 1 {
+			// The gate searches for Star. Stock successful series search
+			// pages at both sizes while the term's match set still grows.
+			title = fixtureWords[0] + " " + title
+		}
 		rel := g.released()
 		sh := g.shape(core.TypeShow)
 		sortTitle, added := window(title, rel.Unix(), i, commonShows)

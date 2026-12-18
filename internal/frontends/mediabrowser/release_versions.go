@@ -2,6 +2,7 @@ package mediabrowser
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strconv"
@@ -466,8 +467,20 @@ func menuReleases(variants []frontend.ReleaseVariant) []string {
 // version list in one batch.
 func (i *instance) issueMenuHandles(r *http.Request, scope frontend.VersionScope, key frontend.RatingKey, batch frontend.VersionHandleBatch, releases []string) (map[string]string, error) {
 	ctx := i.identityContext(r)
-	if preview, ok := i.host.VersionHandles.(frontend.VersionHandlePreview); ok && frontend.QuietIdentity(ctx) {
-		return preview.PreviewVersionHandles(ctx, scope, key, releases)
+	if frontend.QuietIdentity(ctx) {
+		// The published menu can lose a selector during a refresh. Keep
+		// eligible siblings from the same policy check instead of falling
+		// back to a new playback preview for each selector.
+		if available, ok := i.host.VersionHandles.(frontend.AvailableVersionHandles); ok {
+			handles, err := available.IssueAvailableVersions(ctx, scope, key, releases)
+			if errors.Is(err, frontend.ErrNotFound) {
+				return map[string]string{}, nil
+			}
+			return handles, err
+		}
+		if preview, ok := i.host.VersionHandles.(frontend.VersionHandlePreview); ok {
+			return preview.PreviewVersionHandles(ctx, scope, key, releases)
+		}
 	}
 	return batch.IssueBatch(ctx, scope, key, releases)
 }

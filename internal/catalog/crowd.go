@@ -292,25 +292,21 @@ func (c *Catalog) titlesByKeysProjected(ctx context.Context, keys []core.RatingK
 	byKey := make(map[core.RatingKey]core.Title, len(keys))
 	var missing []core.RatingKey
 	seenMissing := map[core.RatingKey]bool{}
-	c.cacheMu.RLock()
 	for _, k := range keys {
 		if _, ok := byKey[k]; ok {
 			continue
 		}
-		if cacheStoredTitle(k.Kind()) {
-			if ent, ok := c.titleCache[k]; ok && ent.gen == gen && ent.minute == minBucket {
-				if allow(&ent.st.t) {
-					byKey[k] = cloneTitle(ent.st.t)
-				}
-				continue
+		if title, ok := c.snapshotTitle(ctx, k, gen, minBucket); ok {
+			if allow(&title) {
+				byKey[k] = title
 			}
+			continue
 		}
 		if !seenMissing[k] {
 			seenMissing[k] = true
 			missing = append(missing, k)
 		}
 	}
-	c.cacheMu.RUnlock()
 
 	if len(missing) > 0 {
 		where, args := c.keyMembership("key", false, missing)

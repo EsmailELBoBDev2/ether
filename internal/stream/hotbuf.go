@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"sync"
 
+	"github.com/braedonsaunders/ether/internal/hoststat"
 	"github.com/braedonsaunders/ether/internal/ramcache"
 )
 
@@ -94,7 +95,9 @@ func (h *hotBuffer) put(k segKey, s *segData, aliases ...map[string]struct{}) {
 	} else {
 		h.extended.Remove(k.memoryKey())
 	}
-	if h.limit <= 0 || int64(len(s.data)) > h.limit {
+	limit := h.budget()
+	if limit <= 0 || int64(cap(s.data)) > limit {
+		h.trimLocked(limit)
 		// The old slot is superseded even when its replacement cannot fit.
 		if el := h.items[k]; el != nil {
 			h.remove(el)
@@ -113,18 +116,30 @@ func (h *hotBuffer) put(k segKey, s *segData, aliases ...map[string]struct{}) {
 		h.items[k] = h.ll.PushFront(&hotEntry{key: k, seg: s})
 		h.retain(s)
 	}
-	for h.used > h.limit {
-		el := h.ll.Back()
-		if el == nil {
-			break
-		}
-		h.remove(el)
+	h.trimLocked(limit)
+}
+
+// budget also caps the near read-ahead window, so readers do not fill a
+// window larger than the buffer can hold.
+func (h *hotBuffer) budget() int64 {
+	return max(0, min(h.limit, hoststat.OptionalMemoryLimit()/8))
+}
+
+func (h *hotBuffer) trim() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.trimLocked(h.budget())
+}
+
+func (h *hotBuffer) trimLocked(limit int64) {
+	for h.used > limit {
+		h.remove(h.ll.Back())
 	}
 }
 
 func (h *hotBuffer) retain(s *segData) {
 	if h.refs[s] == 0 {
-		h.used += int64(len(s.data))
+		h.used += int64(cap(s.data))
 	}
 	h.refs[s]++
 }
@@ -132,7 +147,7 @@ func (h *hotBuffer) retain(s *segData) {
 func (h *hotBuffer) release(s *segData) {
 	if h.refs[s]--; h.refs[s] <= 0 {
 		delete(h.refs, s)
-		h.used -= int64(len(s.data))
+		h.used -= int64(cap(s.data))
 	}
 }
 

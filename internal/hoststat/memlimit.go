@@ -26,11 +26,6 @@ const (
 	// This is a planning allowance. FFmpeg usage varies with the workload.
 	containerMinReserve  = 2 << 30
 	containerSwapReserve = 512 << 20
-	// ramFloor keeps a tiny machine from GC-thrashing: the soft limit
-	// only paces collection, so a floor above half of a very small
-	// RAM avoids pathological collection when the live heap alone
-	// approaches it. The physical bound still applies.
-	ramFloor = 1 << 30
 	// ramReserve is left for the OS and everything else on the box.
 	ramReserve = 1 << 30
 	// unlimitedSentinel: cgroup v1 reports an unlimited limit as a
@@ -60,19 +55,9 @@ func memoryLimit(goMemLimitEnv string, cgroupLimit, physicalRAM uint64, cgroupSo
 		return containerMemoryLimit(cgroupLimit, swap), cgroupSource
 	}
 	if physicalRAM > 0 {
-		// Half of RAM, but never so much that the OS is starved, and
-		// never below the floor. On a big box (128 GiB) this is far
-		// above Ether's steady heap, so behaviour there is unchanged;
-		// on an 8 GiB box it caps the heap target at 4 GiB instead of
-		// letting it drift to the machine's edge.
-		limit := physicalRAM / 2
-		if physicalRAM > ramReserve && physicalRAM-ramReserve < limit {
-			limit = physicalRAM - ramReserve
-		}
-		if limit < ramFloor {
-			limit = ramFloor
-		}
-		return int64(min(limit, physicalRAM)), LimitSourceRAM
+		// Reserve half the RAM for FFmpeg, file cache, the OS, and other
+		// processes. A floor could leave no headroom on a very small host.
+		return int64(physicalRAM / 2), LimitSourceRAM
 	}
 	return 0, LimitSourceNone
 }

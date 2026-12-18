@@ -354,7 +354,24 @@ func New(fetcher core.ArticleFetcher, cache core.SegmentCache, opts Options, log
 	e.UpdateArticlePrefix(opts.ArticlePrefix)
 	e.playMaxSpans = playMaxSpans
 	e.UpdateParallelism(opts.ReadAheadParallel, opts.ReadParallel, opts.PrefetchParallel)
+	e.wg.Add(1)
+	go e.trimHotBuffer()
 	return e
+}
+
+// Trim even when playback pauses and there are no new cache insertions.
+func (e *Engine) trimHotBuffer() {
+	defer e.wg.Done()
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-e.ctx.Done():
+			return
+		case <-ticker.C:
+			e.hot.trim()
+		}
+	}
 }
 
 // UpdateParallelism changes, live, how many article fetches each source
@@ -396,6 +413,7 @@ func (e *Engine) Close() error {
 	e.mu.Unlock()
 	e.cancel()
 	e.wg.Wait()
+	e.hot.evict(nil, nil)
 	return nil
 }
 

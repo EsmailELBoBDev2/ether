@@ -124,8 +124,9 @@ type Engine struct {
 	block                    int64
 	stall                    time.Duration // bodyStallTimeout; tests shorten it
 
-	historyMu sync.Mutex
-	history   *lru.Cache[historyKey, []byte] // pass-through only
+	memoryFiles atomic.Int64 // remote files with at least one open reference
+	historyMu   sync.Mutex
+	history     *lru.Cache[historyKey, []byte] // pass-through only
 
 	// limit caps connections per media host across both owned transports;
 	// backoff spaces requests to a host whose connections keep failing.
@@ -316,7 +317,7 @@ func NewEngine(svc *Service, opts EngineOptions) *Engine {
 	if _, configurable := e.cache.(passThroughCache); configurable || e.cache == nil {
 		e.history = lru.New(lru.Options[historyKey, []byte]{
 			MaxCost: historyBytesTotal,
-			Cost:    func(_ historyKey, data []byte) int64 { return int64(len(data)) },
+			Cost:    func(_ historyKey, data []byte) int64 { return int64(cap(data)) },
 		})
 	}
 	if e.block <= 0 {
@@ -326,6 +327,8 @@ func NewEngine(svc *Service, opts EngineOptions) *Engine {
 		svc.setMediaPauseHooks(e)
 	}
 	e.ctx, e.cancel = context.WithCancel(context.Background())
+	e.wg.Add(1)
+	go e.watchMemory()
 	return e
 }
 
@@ -419,7 +422,8 @@ func (e *Engine) Open(ctx context.Context, releaseID string, payload []byte) (co
 	if !p.IsDirect() && !p.IsPluginProvider() {
 		s.speedAccount = e.svc.entryByID(p.Provider)
 	}
-	s.raCtx, s.raCancel = newSeekEpoch(f.ctx)
+	s.ctx, s.cancel = context.WithCancel(f.ctx)
+	s.raCtx, s.raCancel = newSeekEpoch(s.ctx)
 	if p.isCompressedZip() {
 		return &zipDeflateSource{
 			httpSource: s,
@@ -783,6 +787,12 @@ func (e *Engine) acquireFile(ctx context.Context, releaseID string, payload []by
 		f.closed = false // still inside e.mu: the revive is atomic to every f.mu observer, not merely ordered after it
 		f.mu.Unlock()
 	}
+	if f.refs == 0 {
+		e.memoryFiles.Add(1)
+		f.bmu.Lock()
+		f.memoryIdle = false
+		f.bmu.Unlock()
+	}
 	f.refs++
 	e.openFiles[releaseID]++
 	first := f.refs == 1
@@ -815,6 +825,7 @@ func (e *Engine) releaseFile(f *remoteFile) {
 	replaced := idle && e.files[f.id] != f
 	var discard bool
 	if idle {
+		e.memoryFiles.Add(-1)
 		f.clearHistory()
 		// The transition completes inside e.mu: acquireFile revives files
 		// under the same lock, so a concurrent reopen can neither slip a
@@ -835,7 +846,12 @@ func (e *Engine) releaseFile(f *remoteFile) {
 		f.mu.Unlock()
 		// The shared RAM cache and disk cache still hold reusable blocks.
 		// Idle files must not pin an additional copy outside that budget.
-		f.dropMemory()
+		f.bmu.Lock()
+		f.memoryIdle = true
+		f.mem.Clear()
+		f.edges = nil
+		f.edgeBytes = 0
+		f.bmu.Unlock()
 		e.trimLocked()
 	}
 	e.mu.Unlock()
@@ -981,6 +997,8 @@ type remoteFile struct {
 	bmu            sync.Mutex
 	flights        map[int64]*blockFlight
 	mem            *lru.Cache[int64, []byte]
+	memoryIdle     bool // prevents late fetch completion from refilling a closed file
+	edgeBytes      int64
 	edges          map[int64][]byte // bounded head/tail, retained independently of streaming LRU
 	stored         map[int64]bool
 	tput           float64           // bytes/s EWMA
@@ -1007,7 +1025,7 @@ func (e *Engine) newFile(id string, p Payload) *remoteFile {
 	_, conns, _ := e.tuning()
 	size := p.streamSize()
 	f := &remoteFile{e: e, id: id, tag: p.fileTag(), size: size, pl: p,
-		flights: map[int64]*blockFlight{}, mem: lru.New(lru.Options[int64, []byte]{MaxEntries: memBlocksPerFile}), stored: map[int64]bool{}, failedGen: -1, expiredGen: -1,
+		flights: map[int64]*blockFlight{}, mem: lru.New(lru.Options[int64, []byte]{MaxEntries: memBlocksPerFile, Cost: blockMemoryCost}), stored: map[int64]bool{}, failedGen: -1, expiredGen: -1,
 		conns: make(chan struct{}, conns), raSlots: make(chan struct{}, max(1, conns-1)),
 		sustainSlot: make(chan struct{}, 1), yieldSig: make(chan struct{}), rerouteSem: make(chan struct{}, 1)}
 	f.nblocks = (size + e.block - 1) / e.block
@@ -1620,21 +1638,27 @@ func (f *remoteFile) sideReadTarget(first, lastBlock, playhead int64) bool {
 func (f *remoteFile) memPutLocked(idx int64, data []byte) {
 	// Cache only completed blocks. Failed/cancelled flights never publish here.
 	// The remoteFile key and tag bind these bytes to one release and file.
+	if f.memoryIdle {
+		return
+	}
 	f.e.memoryCache.Put(f.memoryKey(idx), data, int64(cap(data)))
 	if f.pinnedBlock(idx) {
 		if f.edges == nil {
 			f.edges = make(map[int64][]byte)
 		}
+		f.edgeBytes += int64(cap(data) - cap(f.edges[idx]))
 		f.edges[idx] = data
-		return
+	} else {
+		f.mem.Add(idx, data)
 	}
-	f.mem.Add(idx, data)
+	f.trimMemoryLocked(f.e.fileMemoryBudget())
 }
 
 func (f *remoteFile) dropMemory() {
 	f.bmu.Lock()
 	f.mem.Clear()
 	f.edges = nil
+	f.edgeBytes = 0
 	f.bmu.Unlock()
 }
 
@@ -1654,12 +1678,7 @@ func (f *remoteFile) presentLocked(idx int64) bool {
 // presentOnDiskLocked reports a block the segment cache still holds.
 func (f *remoteFile) presentOnDiskLocked(idx int64) bool {
 	if h, ok := f.e.cache.(core.SegmentPresence); ok {
-		if h.Has(f.id, int(idx)) {
-			f.stored[idx] = true
-			return true
-		}
-		delete(f.stored, idx)
-		return false
+		return h.Has(f.id, int(idx))
 	}
 	return f.stored[idx]
 }
@@ -1725,7 +1744,7 @@ func (f *remoteFile) diskPut(idx int64, data []byte) {
 		copy(buf[8:], data)
 		err = f.e.cache.Put(f.id, int(idx), buf)
 	}
-	if err == nil {
+	if _, hasPresence := f.e.cache.(core.SegmentPresence); err == nil && !hasPresence {
 		f.bmu.Lock()
 		f.stored[idx] = true
 		f.bmu.Unlock()
@@ -3943,6 +3962,8 @@ type httpSource struct {
 	last     int64           // last block a live read touched
 	priority func() bool     // source-open role, including a promotable warm-up
 	addFrom  context.Context // source-open request: add permission for readers without a request context
+	ctx      context.Context
+	cancel   context.CancelFunc
 	raCtx    context.Context
 	raCancel context.CancelFunc
 	closed   bool
@@ -4080,8 +4101,16 @@ func (s *httpSource) Close() error {
 	if s.playing {
 		s.f.playback.Add(-1)
 	}
+	var runs *seekRuns
+	if s.raCtx != nil {
+		runs, _ = s.raCtx.Value(seekRunsKey{}).(*seekRuns)
+	}
 	s.raCancel()
+	if s.cancel != nil {
+		s.cancel()
+	}
 	s.mu.Unlock()
+	runs.wait()
 	s.f.e.releaseFile(s.f)
 	return nil
 }
@@ -4143,6 +4172,16 @@ func (s *httpSource) ReadMetadataAtContext(ctx context.Context, p []byte, off in
 }
 
 func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMode, live bool) (int, error) {
+	if s.ctx != nil {
+		readCtx, cancel := context.WithCancel(ctx)
+		stop := context.AfterFunc(s.ctx, cancel)
+		defer stop()
+		defer cancel()
+		if s.ctx.Err() != nil {
+			return 0, errors.New("debrid: read on closed source")
+		}
+		ctx = readCtx
+	}
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -4249,7 +4288,11 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 			s.sustain.playhead = off
 			s.sustain.sequentialBytes = 0
 			s.raCancel()
-			s.raCtx, s.raCancel = newSeekEpoch(f.ctx)
+			epochParent := s.ctx
+			if epochParent == nil {
+				epochParent = f.ctx
+			}
+			s.raCtx, s.raCancel = newSeekEpoch(epochParent)
 			f.beginUrgentSeek()
 			defer func() {
 				if !seekEnded {

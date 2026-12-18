@@ -561,7 +561,7 @@ func (s *source) windowBudget(n int64) (partSize, windowCap int64) {
 // already in flight.
 func (s *source) readAheadShare(now time.Time) (cutoff time.Time, limit int64) {
 	cutoff = now.Add(-activeStreamWindow)
-	limit = s.e.opts.HotBufferBytes / 2
+	limit = s.e.hot.budget() / 2
 	// There is no peer share to scan on the common single-cursor path.
 	if s.e.active.Load() == 1 {
 		s.mu.Lock()

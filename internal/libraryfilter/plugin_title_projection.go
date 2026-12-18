@@ -30,6 +30,7 @@ type PluginTitlePolicy struct {
 // called value. An absent field has the same zero value as a projected Title.
 type PluginTitleProjection struct {
 	Key     string
+	Viewer  int64
 	Numbers map[string]string
 	Lists   map[string]string
 }
@@ -98,6 +99,13 @@ func (c condition) projectedSQL(typ core.MediaType, p PluginTitleProjection, d s
 		}
 		return match, args
 	}
+	if c.field == "viewer" && c.predicate != nil && c.predicate.Group != nil {
+		match, args := compilePluginViewerGroup(c.predicate.Group, p.Viewer)
+		if c.op == "isNot" {
+			match = "NOT (" + match + ")"
+		}
+		return match, args
+	}
 	if c.predicate != nil || c.libraryID != 0 {
 		if c.predicateSQL == "" {
 			return "0=1", nil
@@ -161,7 +169,7 @@ func (f *Filter) PluginShelfStatic() *Filter {
 	var dynamic func([]condition) bool
 	dynamic = func(conditions []condition) bool {
 		for _, c := range conditions {
-			if c.field == "viewer" || c.predicate != nil && c.predicate.Group != nil || dynamic(c.children) {
+			if c.field == "viewer" || dynamic(c.children) {
 				return true
 			}
 		}

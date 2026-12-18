@@ -21,6 +21,7 @@ func (c *KindCatalog) RootTitleBrowseRank(ctx context.Context, lib core.Library,
 		return core.TitleBrowseRank{}, err
 	}
 	rank := pluginTitleRankPolicy(rec, lib, q, policy)
+	rank.ViewerID = core.CatalogViewerID(ctx)
 	return c.items.TitleBrowseRank(ctx, bq, q.Sort, rank.DurationFields(), q.Resumable, rank)
 }
 

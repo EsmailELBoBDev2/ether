@@ -771,6 +771,7 @@ func (s *Service) buildBrowsePlan(
 		duration := positiveRankField(isPG, q.ShelfPolicy.DurationFields(), true)
 		popularity := positiveRankField(isPG, []string{"popularity", "fans", "listeners"}, false)
 		rank := *q.ShelfPolicy
+		rank.ViewerID = viewerID
 		rank.ProbeGenreByItem = true
 		if q.NoTotal && kind != "last_viewed" && slices.Contains(shelfRatingSorts, col) {
 			var err error

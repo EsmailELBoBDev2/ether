@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"maps"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -96,11 +97,23 @@ func (a *App) beginPeopleRead(ctx context.Context, viewer *core.User) (experienc
 	started := time.Now()
 	now := started.UTC()
 	version, clustered := lease.SharedVersion()
-	parentCtx := ctx
-	if page {
-		// Parent row facts can be shared inside this fenced proof. Use a new
-		// memo so earlier page stages and retries cannot seed the proof.
-		parentCtx = core.WithFreshSearchMemo(ctx)
+	var portraitParents map[core.RatingKey]core.Title
+	readPortraits := func(ctx context.Context, refs []experience.PersonCreditRef, recheck bool) (map[core.RatingKey]core.Title, error) {
+		subjects := make(map[core.RatingKey][]int64)
+		for _, ref := range refs {
+			subjects[ref.Item] = append(subjects[ref.Item], ref.TMDB)
+		}
+		if page {
+			// Each proof pass reads fresh child and parent policy together.
+			// Some catalogue visibility inputs are outside the epoch fence.
+			titles, parents, err := a.catalog.PagePortraitTitles(ctx, subjects, cfg.Catalog, now, facts, needsAvailabilityFacts, recheck)
+			portraitParents = parents
+			return titles, err
+		}
+		if recheck {
+			return a.catalog.RecheckPortraitTitles(ctx, subjects, cfg.Catalog, now, facts, needsAvailabilityFacts)
+		}
+		return a.catalog.CachedPortraitTitles(ctx, subjects, cfg.Catalog, now, facts, needsAvailabilityFacts)
 	}
 	access := experience.PeopleRead{
 		Viewer:     owned,
@@ -113,24 +126,32 @@ func (a *App) beginPeopleRead(ctx context.Context, viewer *core.User) (experienc
 			return a.catalog.CachedVisibleTitles(ctx, keys, cfg.Catalog, now, facts, needsAvailabilityFacts)
 		},
 		ParentTitles: func(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
-			if page {
-				ctx = parentCtx
+			if len(portraitParents) == 0 {
+				return a.catalog.CachedPeopleParents(ctx, keys, cfg.Catalog, now, facts, needsAvailabilityFacts)
 			}
-			return a.catalog.CachedPeopleParents(ctx, keys, cfg.Catalog, now, facts, needsAvailabilityFacts)
+			out := make(map[core.RatingKey]core.Title, len(keys))
+			var missing []core.RatingKey
+			for _, key := range keys {
+				if title, covered := portraitParents[key]; !covered {
+					missing = append(missing, key)
+				} else if title.Key != 0 {
+					out[key] = title
+				}
+			}
+			if len(missing) != 0 {
+				rows, err := a.catalog.CachedPeopleParents(ctx, missing, cfg.Catalog, now, facts, needsAvailabilityFacts)
+				if err != nil {
+					return nil, err
+				}
+				maps.Copy(out, rows)
+			}
+			return out, nil
 		},
 		PortraitTitles: func(ctx context.Context, refs []experience.PersonCreditRef) (map[core.RatingKey]core.Title, error) {
-			subjects := make(map[core.RatingKey][]int64)
-			for _, ref := range refs {
-				subjects[ref.Item] = append(subjects[ref.Item], ref.TMDB)
-			}
-			return a.catalog.CachedPortraitTitles(ctx, subjects, cfg.Catalog, now, facts, needsAvailabilityFacts)
+			return readPortraits(ctx, refs, false)
 		},
 		RecheckPortraitTitles: func(ctx context.Context, refs []experience.PersonCreditRef) (map[core.RatingKey]core.Title, error) {
-			subjects := make(map[core.RatingKey][]int64)
-			for _, ref := range refs {
-				subjects[ref.Item] = append(subjects[ref.Item], ref.TMDB)
-			}
-			return a.catalog.RecheckPortraitTitles(ctx, subjects, cfg.Catalog, now, facts, needsAvailabilityFacts)
+			return readPortraits(ctx, refs, true)
 		},
 		Close: lease.Close,
 		Finish: func(ctx context.Context) error {

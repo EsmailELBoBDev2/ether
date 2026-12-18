@@ -8,8 +8,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/frontend"
-	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -36,31 +34,41 @@ func (c *Catalog) hydratePeopleAvailability(ctx context.Context, items []core.Ti
 
 // CachedPortraitTitles reads fresh visibility facts and the requested credits,
 // never the minute cache. Movie/show portraits need no episode counts, trailers,
-// alternate names or other people's credits. Child titles keep the full reader
-// because their visibility can inherit parent facts. The caller owns the policy
-// lease and must repeat this read and fence changes before publishing results.
+// alternate names or other people's credits. The caller owns the policy lease
+// and must repeat this read and fence changes before publishing results.
 func (c *Catalog) CachedPortraitTitles(ctx context.Context, subjects map[core.RatingKey][]int64, cfg config.Catalog, now time.Time, facts core.TitleFacts, needsAvailabilityFacts func(core.Title) bool) (map[core.RatingKey]core.Title, error) {
-	return c.cachedPortraitTitles(ctx, subjects, cfg, now, facts, needsAvailabilityFacts, false)
+	return c.cachedPortraitTitles(ctx, subjects, cfg, now, facts, needsAvailabilityFacts, false, nil)
 }
 
 // RecheckPortraitTitles repeats current visibility and named-credit membership.
 // Only the initial read needs portrait/IMDb metadata; this result never escapes
 // the final membership proof.
 func (c *Catalog) RecheckPortraitTitles(ctx context.Context, subjects map[core.RatingKey][]int64, cfg config.Catalog, now time.Time, facts core.TitleFacts, needsAvailabilityFacts func(core.Title) bool) (map[core.RatingKey]core.Title, error) {
-	return c.cachedPortraitTitles(ctx, subjects, cfg, now, facts, needsAvailabilityFacts, true)
+	return c.cachedPortraitTitles(ctx, subjects, cfg, now, facts, needsAvailabilityFacts, true, nil)
 }
 
-func (c *Catalog) cachedPortraitTitles(ctx context.Context, subjects map[core.RatingKey][]int64, cfg config.Catalog, now time.Time, facts core.TitleFacts, needsAvailabilityFacts func(core.Title) bool, membershipOnly bool) (map[core.RatingKey]core.Title, error) {
+// PagePortraitTitles reads fresh child policy and its distinct parents in the
+// same statement. Parents contains zero values for absent or denied rows, so
+// the caller only needs a separate read for keys outside this batch.
+func (c *Catalog) PagePortraitTitles(ctx context.Context, subjects map[core.RatingKey][]int64, cfg config.Catalog, now time.Time, facts core.TitleFacts, needsAvailabilityFacts func(core.Title) bool, membershipOnly bool) (titles, parents map[core.RatingKey]core.Title, err error) {
+	parents = make(map[core.RatingKey]core.Title)
+	titles, err = c.cachedPortraitTitles(ctx, subjects, cfg, now, facts, needsAvailabilityFacts, membershipOnly, parents)
+	return titles, parents, err
+}
+
+func (c *Catalog) cachedPortraitTitles(ctx context.Context, subjects map[core.RatingKey][]int64, cfg config.Catalog, now time.Time, facts core.TitleFacts, needsAvailabilityFacts func(core.Title) bool, membershipOnly bool, parents map[core.RatingKey]core.Title) (map[core.RatingKey]core.Title, error) {
 	filter := c.visibilityFilter()
 	facts |= c.policyFacts(filter) | core.FactHomeRelease
-	page := reqmemo.PageSnapshot(ctx) && frontend.QuietIdentity(ctx)
+	parentFacts := facts
+	includeParents := false
 	var keys, children []core.RatingKey
 	fullTitles := make(map[core.RatingKey]bool)
 	for key := range subjects {
 		switch {
 		case key.Kind() == core.KindMovie || key.Kind() == core.KindShow:
 			keys = append(keys, key)
-		case page && key.Kind() == core.KindEpisode && !key.Allocated():
+		case parents != nil && key.Kind() == core.KindEpisode && !key.Allocated():
+			includeParents = true
 			keys = append(keys, key)
 			facts |= core.FactKeywords
 		default:
@@ -83,9 +91,45 @@ func (c *Catalog) cachedPortraitTitles(ctx context.Context, subjects map[core.Ra
 		}
 		// A viewer's safety policy can need facts even when the catalogue
 		// filter is passive.
-		items, err := c.readVisibilityRowFacts(ctx, args, facts, facts != 0, page)
+		items, err := c.readVisibilityRowsWithParents(ctx, args, facts, facts != 0, includeParents, includeParents)
 		if err != nil {
 			return nil, err
+		}
+		var parentRows []core.Title
+		if includeParents {
+			childKeys := make(map[core.RatingKey]bool, len(part))
+			for _, key := range part {
+				childKeys[key] = true
+			}
+			// The same show can be a requested title and an episode's
+			// parent. Only remove rows that were added for parent policy.
+			var requestedParents map[core.RatingKey]bool
+			for _, title := range items {
+				if childKeys[title.Key] && title.ShowKey != 0 {
+					if requestedParents == nil {
+						requestedParents = make(map[core.RatingKey]bool)
+					}
+					requestedParents[title.ShowKey] = true
+					parents[title.ShowKey] = core.Title{}
+				}
+			}
+			items = slices.DeleteFunc(items, func(title core.Title) bool {
+				if requestedParents[title.Key] {
+					parent := title
+					if parentFacts&core.FactKeywords == 0 {
+						parent.Keywords = nil
+					}
+					parentRows = append(parentRows, parent)
+				}
+				return !childKeys[title.Key]
+			})
+			admitted, err := c.peopleVisibilityFromRows(ctx, parentRows, cfg, now, parentFacts, needsAvailabilityFacts, true)
+			if err != nil {
+				return nil, err
+			}
+			for key, title := range admitted {
+				parents[key] = title
+			}
 		}
 		var full []core.RatingKey
 		items = slices.DeleteFunc(items, func(title core.Title) bool {

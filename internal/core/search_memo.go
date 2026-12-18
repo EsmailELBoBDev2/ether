@@ -21,11 +21,6 @@ func WithSearchMemo(ctx context.Context) context.Context {
 	if ctx == nil || ctx.Value(searchMemoKey{}) != nil {
 		return ctx
 	}
-	return WithFreshSearchMemo(ctx)
-}
-
-// WithFreshSearchMemo starts a new read snapshot without inheriting cached facts.
-func WithFreshSearchMemo(ctx context.Context) context.Context {
 	return context.WithValue(ctx, searchMemoKey{}, &SearchMemo{})
 }
 

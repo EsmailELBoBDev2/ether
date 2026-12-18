@@ -237,7 +237,7 @@ func queryAiredCounts(ctx context.Context, db, reader *sql.DB, now time.Time, sh
 	// has been stored. Compare against all mirrored episodes, including unaired
 	// ones, so a provider summary cannot override that season's aired count.
 	mirrorComplete := "CASE WHEN s.detail=0 AND s.child_count>0 THEN CASE WHEN (SELECT COUNT(*)" +
-		seasonEpisodeRows("s", episodeHint) + ")>=s.child_count THEN 1 ELSE 0 END ELSE 0 END"
+		seasonEpisodeRows("s", episodeHint) + " AND air_ep.key<5000000000000000)>=s.child_count THEN 1 ELSE 0 END ELSE 0 END"
 	seasonSQL := "SELECT s.show_key,s.season," + dates.premiere + " AS premiere," + dates.added + " AS added," + dates.eligible + " AS eligible" +
 		"," + mirrorComplete + " AS mirror_complete" +
 		" FROM catalog_titles s" + seasonHint + " WHERE s.type='season' AND " + showFilter
@@ -251,9 +251,11 @@ func queryAiredCounts(ctx context.Context, db, reader *sql.DB, now time.Time, sh
 				WHERE upcoming.show_key=s.show_key AND upcoming.season=s.season
 				AND upcoming.type='episode' AND upcoming.adult=0 AND upcoming.release_known=1 AND upcoming.released_ts>?) END`
 		seasonSQL = "SELECT s.show_key,s.season," + dates.premiere + " AS premiere," + dates.added + " AS added," + eligible + " AS eligible" +
-			",CASE WHEN s.child_count>0 AND counts.total>=s.child_count THEN 1 ELSE 0 END AS mirror_complete" +
+			// The aggregate also serves allocated seasons. Use its total as
+			// a precheck, then count only canonical keys for mirror completion.
+			",CASE WHEN counts.total>=s.child_count THEN " + mirrorComplete + " ELSE 0 END AS mirror_complete" +
 			" FROM " + pgKeySource + ` CROSS JOIN LATERAL (
-				SELECT show_key,season,release_known,released_ts,child_count FROM catalog_titles
+				SELECT show_key,season,release_known,released_ts,child_count,detail FROM catalog_titles
 				WHERE type='season' AND show_key=keys.key OFFSET 0
 			) s LEFT JOIN LATERAL (
 				SELECT total,known FROM catalog_season_episode_counts

@@ -434,6 +434,16 @@ func (c *Catalog) loadSeasonsLater(ctx context.Context, showID int64, seasons []
 		if len(seasons) == 0 {
 			_, job.err = c.ensureShow(worker, showID)
 			if job.err == nil {
+				// A mirror fallback can return while the show refresh is
+				// publishing its summaries. Wait here in the discovery worker.
+				c.hydrateMu.Lock()
+				flight := c.hydrating[showRefreshKey(showID)]
+				c.hydrateMu.Unlock()
+				if flight != nil {
+					_ = waitForHydration(worker, flight)
+				}
+			}
+			if job.err == nil {
 				// Discovery must include undated summaries: their first aired
 				// episode can establish the premiere that makes them listable.
 				seasons, job.err = c.scanTitleKeys(worker, `SELECT `+titleCols+c.indexedSeasonSummaries()+` AND released_ts<=? ORDER BY season`, int64(core.ShowKey(showID)), c.now().Unix())

@@ -642,7 +642,7 @@ func (c *Catalog) cachedProjectedTitles(ctx context.Context, keys []core.RatingK
 		return nil, err
 	}
 	for _, item := range items {
-		if visible(&item) {
+		if (item.Type != core.TypeEpisode && item.Type != core.TypeSeason) || visible(&item) {
 			out[item.Key] = item
 		} else {
 			delete(out, item.Key)
@@ -744,7 +744,7 @@ func (c *Catalog) cachedGetMany(ctx context.Context, keys []core.RatingKey, reus
 				if err != nil {
 					return nil, err
 				}
-				if visible(show) {
+				if !show.Adult && (visible(show) || c.hasPinnedChild(ctx, show) || c.ArrLibraryDownloaded(ctx, show.Key)) {
 					out[key] = *show
 				}
 			}

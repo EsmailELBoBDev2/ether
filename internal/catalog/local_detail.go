@@ -164,7 +164,7 @@ func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core
 
 	// A legacy writer could commit a show without its season summaries.
 	// Repair that gap using the same publication flight as a cold open.
-	if len(items) == 0 && show.ChildCount > 0 {
+	if len(items) == 0 {
 		hasSummaries := func(readCtx context.Context) (bool, error) {
 			var stored bool
 			err := c.db.QueryRowContext(readCtx, `SELECT EXISTS(SELECT 1`+c.indexedSeasonSummaries()+`)`, show.Key).Scan(&stored)
@@ -183,7 +183,11 @@ func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core
 				if !c.refreshMissed(refresh) {
 					_ = c.hydrate(ctx, refresh, 0, repair)
 				}
+				core.ReportDetailPending(ctx, show.Key, "seasons", "episodes")
 				return items, ctx.Err()
+			}
+			if show.ChildCount == 0 {
+				return items, nil
 			}
 			err = c.refreshMissError(refresh)
 			if err == nil {
@@ -232,22 +236,22 @@ func (c *Catalog) showSeasonsFromMirror(ctx context.Context, show *core.Title, i
 	if err != nil || show.Key.Allocated() || show.ManualType != "" {
 		return items, false, err
 	}
-	regular := 0
-	for _, item := range items {
-		if item.Season > 0 {
-			regular++
+	derived, err := c.seasonsFromStoredEpisodes(ctx, *show, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	seen := make(map[int]bool, len(items)+len(derived))
+	merged := items[:0]
+	for _, group := range [][]core.Title{items, derived} {
+		for _, item := range group {
+			if !seen[item.Season] {
+				seen[item.Season] = true
+				merged = append(merged, item)
+			}
 		}
 	}
-	if len(items) > 0 && regular >= show.ChildCount {
-		return items, false, nil
-	}
-	derived, err := c.seasonsFromStoredEpisodes(ctx, *show, nil)
-	if err != nil || len(derived) == 0 {
-		return items, false, err
-	}
-	items = append(items, derived...)
-	sort.Slice(items, func(i, j int) bool { return items[i].Season < items[j].Season })
-	return items, true, nil
+	sort.Slice(merged, func(i, j int) bool { return merged[i].Season < merged[j].Season })
+	return merged, len(derived) > 0, nil
 }
 
 // Legacy mirrors can have episodes without a season row. Build the missing
@@ -256,7 +260,9 @@ func (c *Catalog) showSeasonsFromMirror(ctx context.Context, show *core.Title, i
 func (c *Catalog) seasonsFromStoredEpisodes(ctx context.Context, show core.Title, season *int) ([]core.Title, error) {
 	now := c.now()
 	query := `SELECT ep.season, COUNT(*), COALESCE(MIN(NULLIF(ep.season_title,'')),''),
-		MIN(CASE WHEN ep.release_known=1 AND ep.released_ts<=? THEN ep.released_ts END)
+		MIN(CASE WHEN ep.release_known=1 THEN ep.released_ts END),
+		MAX(CASE WHEN ep.release_known=1 AND ep.released_ts<=? THEN ep.released_ts END),
+		MAX(NULLIF(ep.added_at,0))
 		FROM catalog_titles AS ep` + c.indexedBy("catalog_titles_show") + `
 		WHERE ep.show_key=? AND ep.type='episode' AND ep.key<5000000000000000 AND ep.adult=0
 		AND ep.season>=0 AND ep.season<1000 AND ` + c.orPlaybackPin("ep", "(ep.release_known=1 AND ep.released_ts<=?)") + `
@@ -275,14 +281,19 @@ func (c *Catalog) seasonsFromStoredEpisodes(ctx context.Context, show core.Title
 	var items []core.Title
 	for rows.Next() {
 		var summary tmdb.SeasonSummary
-		var released sql.NullInt64
-		if err := rows.Scan(&summary.SeasonNumber, &summary.EpisodeCount, &summary.Name, &released); err != nil {
+		var released, latestAired, storedAdded sql.NullInt64
+		if err := rows.Scan(&summary.SeasonNumber, &summary.EpisodeCount, &summary.Name, &released, &latestAired, &storedAdded); err != nil {
 			return nil, err
 		}
 		title := seasonToTitle(show, summary)
 		if released.Valid {
 			title.Released = time.Unix(released.Int64, 0).UTC()
 			title.Year = title.Released.Year()
+		}
+		if latestAired.Valid {
+			title.AddedAt = time.Unix(latestAired.Int64, 0).UTC()
+		} else if storedAdded.Valid {
+			title.AddedAt = time.Unix(storedAdded.Int64, 0).UTC()
 		}
 		title.LeafCount = title.ChildCount
 		items = append(items, title)
@@ -366,14 +377,22 @@ func (c *Catalog) showFromStoredChildren(ctx context.Context, key core.RatingKey
 
 func (c *Catalog) seasonTitleFromMirror(ctx context.Context, key core.RatingKey) (*core.Title, error) {
 	title, err := c.StoredTitle(ctx, key)
-	if !errors.Is(err, core.ErrNotFound) {
+	if title != nil && title.ShowTitle != "" {
+		return title, nil
+	}
+	if err != nil && !errors.Is(err, core.ErrNotFound) {
 		return title, err
 	}
 	show := core.Title{Key: key.Parent()}
-	if parent, err := c.StoredTitle(ctx, show.Key); err == nil {
+	parent, err := c.StoredTitle(ctx, show.Key)
+	if err == nil {
 		show = *parent
 	} else if !errors.Is(err, core.ErrNotFound) {
 		return nil, err
+	}
+	if title != nil {
+		title.ShowTitle = show.Title
+		return title, nil
 	}
 	season := key.Season()
 	items, err := c.seasonsFromStoredEpisodes(ctx, show, &season)

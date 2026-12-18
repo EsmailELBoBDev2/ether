@@ -677,7 +677,14 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 	stored, lerr := c.loadStoredTitle(ctx, key, true)
 	mirrored := knownMirrored
 	if lerr == nil && !mirrored {
-		mirrored, _ = c.seasonMirrored(ctx, showID, season, max(1, stored.t.ChildCount))
+		if serveStored {
+			mirrored, err = c.seasonPageReady(ctx, key)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			mirrored, _ = c.seasonMirrored(ctx, showID, season, max(1, stored.t.ChildCount))
+		}
 	}
 	strict := scheduleRefresh(ctx)
 	opened := !strict && (core.ColdDetail(ctx, key) || core.ColdDetail(ctx, key.Parent()))
@@ -1066,21 +1073,21 @@ func (c *Catalog) SeasonEpisodePage(ctx context.Context, show core.RatingKey, se
 		}
 		return c.seasonEpisodeQuery(ctx, show.TMDB(), season, offset, limit)
 	}
+	if offset > 0 {
+		return c.seasonEpisodeQuery(ctx, show.TMDB(), season, offset, limit)
+	}
+	_, fillErr := c.readSeason(ctx, show.TMDB(), season)
+	if err := ctx.Err(); err != nil {
+		return core.Page{}, err
+	}
 	page, err := c.seasonEpisodeQuery(ctx, show.TMDB(), season, offset, limit)
-	if err != nil || offset > 0 {
+	if err != nil || page.Total > 0 || fillErr == nil {
 		return page, err
 	}
-	_, ferr := c.readSeason(ctx, show.TMDB(), season)
-	if ferr != nil && page.Total > 0 && ctx.Err() == nil {
-		return page, nil
+	if errors.Is(fillErr, core.ErrNotFound) {
+		return core.Page{Items: []core.Title{}}, nil
 	}
-	if ferr != nil {
-		if errors.Is(ferr, core.ErrNotFound) {
-			return core.Page{Items: []core.Title{}}, nil
-		}
-		return core.Page{}, ferr
-	}
-	return c.seasonEpisodeQuery(ctx, show.TMDB(), season, offset, limit)
+	return core.Page{}, fillErr
 }
 
 func (c *Catalog) seasonEpisodeQuery(ctx context.Context, showID int64, season, offset, limit int) (core.Page, error) {

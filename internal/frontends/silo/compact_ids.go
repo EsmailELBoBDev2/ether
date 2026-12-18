@@ -24,6 +24,9 @@ func derivedWireID(kind, ref string) int64 {
 }
 
 func (i *instance) wireID(ctx context.Context, kind, ref string) (string, error) {
+	if kind == "library" && ref == nowAvailableLibraryID {
+		return ref, nil
+	}
 	if n, err := ids.ParseDecimal(ref); err == nil && n > 0 && n < compactSplit {
 		return ref, nil
 	}

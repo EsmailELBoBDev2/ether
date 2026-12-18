@@ -309,11 +309,7 @@ func (i *instance) views(w http.ResponseWriter, r *http.Request) {
 		if view.Type == "show" {
 			kind = "series"
 		}
-		wire := nowAvailableLibraryID
-		var err error
-		if view.ID != nowAvailableLibraryID {
-			wire, err = i.wireID(r.Context(), "library", view.ID)
-		}
+		wire, err := i.wireID(r.Context(), "library", view.ID)
 		if err != nil {
 			http.Error(w, "Unavailable", 503)
 			return

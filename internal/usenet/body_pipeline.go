@@ -53,6 +53,7 @@ type bodyFlight struct {
 	connected  bool
 	connecting chan struct{}
 	hasSlot    atomic.Bool
+	abandoned  atomic.Bool
 }
 
 type progressiveBodyContext struct {
@@ -243,6 +244,7 @@ func (p *pool) joinBodyLocked(key bodyKey, speculative bool) *bodyFlight {
 	f := p.findBodyLocked(key, speculative)
 	if f != nil {
 		f.waiters++
+		f.abandoned.Store(false)
 		f.shared = true
 		if key.prio == core.PriorityLive && f.key.prio != core.PriorityLive {
 			f.liveWaiters++
@@ -329,8 +331,11 @@ func (p *pool) waitBody(ctx context.Context, key bodyKey, f *bodyFlight) (*yenc.
 			}
 			// A BODY already sent for an article delivered by another fetch is
 			// read and discarded rather than cut, which would break the socket.
-			if f.waiters == 0 && !(f.started && errors.Is(context.Cause(ctx), core.ErrArticleSuperseded)) {
-				f.cancel(context.Cause(ctx))
+			if f.waiters == 0 {
+				f.abandoned.Store(true)
+				if !(f.started && errors.Is(context.Cause(ctx), core.ErrArticleSuperseded)) {
+					f.cancel(context.Cause(ctx))
+				}
 			}
 			p.bodyMu.Unlock()
 			if ctx.Err() == nil {
@@ -403,7 +408,8 @@ func (p *pool) leaveTail(ctx context.Context, key bodyKey, f *bodyFlight) bool {
 	}
 	f.waiters--
 	f.liveWaiters--
-	// The tail is on the wire: left without waiters, it is read and dropped.
+	// The tail is on the wire: left without waiters, drain it within budget.
+	f.abandoned.Store(f.waiters == 0)
 	return true
 }
 
@@ -759,7 +765,7 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 		if p.onBatchStarted != nil {
 			p.onBatchStarted()
 		}
-	}, depth, next, func(i int, part *yenc.Part, err error) {
+	}, depth, next, func() bool { return batch[0].abandoned.Load() }, func(i int, part *yenc.Part, err error) {
 		f := batch[0]
 		last := len(batch) == 1
 		if !last {

@@ -708,6 +708,10 @@ func (c *Conn) RemoteIP() netip.Addr { return c.remoteIP }
 // reader must be closed (which drains any unread remainder) before the
 // connection is used again.
 func (c *Conn) Body(ctx context.Context, messageID string) (*BodyReader, error) {
+	return c.body(ctx, messageID, nil)
+}
+
+func (c *Conn) body(ctx context.Context, messageID string, abandoned func() bool) (*BodyReader, error) {
 	id, err := normalizeMessageID(messageID)
 	if err != nil {
 		return nil, err
@@ -716,7 +720,12 @@ func (c *Conn) Body(ctx context.Context, messageID string) (*BodyReader, error) 
 		return nil, errors.New("nntp: BODY while a body is being read")
 	}
 	c.bodyStarted = false
-	end, err := c.begin(ctx, c.commandTimeout)
+	var accepted atomic.Bool
+	var drain func() bool
+	if abandoned != nil {
+		drain = accepted.Load
+	}
+	end, err := c.beginInterrupt(ctx, c.commandTimeout, drain)
 	if err != nil {
 		return nil, err
 	}
@@ -734,6 +743,8 @@ func (c *Conn) Body(ctx context.Context, messageID string) (*BodyReader, error) 
 		return nil, &ProtocolError{Cmd: "BODY", Code: code, Msg: msg}
 	}
 	c.bodyStarted = true
+	accepted.Store(true)
+	c.bodyInput.abandoned, c.bodyInput.remaining = abandoned, cancelledBodyDrainBytes
 	c.inBody = true
 	return &BodyReader{c: c, end: end}, nil
 }
@@ -742,11 +753,15 @@ func (c *Conn) Body(ctx context.Context, messageID string) (*BodyReader, error) 
 // connection buffer. Decoding problems wrap ErrCorrupt; the connection stays
 // usable after them because the body is drained to its terminator.
 func (c *Conn) BodyDecode(ctx context.Context, messageID string, opt *yenc.DecodeOptions) (*yenc.Part, error) {
+	return c.bodyDecode(ctx, messageID, opt, func() bool { return ctx.Err() != nil })
+}
+
+func (c *Conn) bodyDecode(ctx context.Context, messageID string, opt *yenc.DecodeOptions, abandoned func() bool) (*yenc.Part, error) {
 	if p := core.SourceProgressFrom(ctx); p != nil && p.Received != nil {
 		c.wireConn.onRead = p.Received
 		defer func() { c.wireConn.onRead = nil }()
 	}
-	br, err := c.Body(ctx, messageID)
+	br, err := c.body(ctx, messageID, abandoned)
 	if err != nil {
 		return nil, err
 	}
@@ -758,6 +773,9 @@ func (c *Conn) BodyDecode(ctx context.Context, messageID string, opt *yenc.Decod
 	}
 	if cerr != nil {
 		return nil, cerr
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if derr != nil {
 		return part, fmt.Errorf("%w: %s: %w", ErrCorrupt, messageID, derr)
@@ -837,6 +855,7 @@ func (b *BodyReader) finish(err error) {
 	}
 	b.done = true
 	b.c.inBody = false
+	b.c.bodyInput.abandoned = nil
 	if e := b.end(err); e != nil {
 		b.ioErr = fmt.Errorf("nntp: BODY: %w", e)
 	}

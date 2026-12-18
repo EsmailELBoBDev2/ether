@@ -1144,11 +1144,18 @@ func TestCancelledBodyDrainBudget(t *testing.T) {
 					cancel(tc.cause)
 				}
 			}
-			c.bodyPipeline(ctx, []string{"article@test"}, nil, func(_ int, _ *yenc.Part, err error) {
-				if tc.reusable && err != nil || !tc.reusable && !errors.Is(err, context.Canceled) {
-					t.Fatalf("BODY error = %v", err)
+			if tc.cause == errBodyRaceSettled {
+				// The independent hedge uses BodyDecode, outside the flight pipeline.
+				if _, err := c.BodyDecode(ctx, "article@test", nil); !errors.Is(err, context.Canceled) {
+					t.Fatalf("hedge BODY error = %v", err)
 				}
-			})
+			} else {
+				c.bodyPipeline(ctx, []string{"article@test"}, nil, func(_ int, _ *yenc.Part, err error) {
+					if tc.reusable && err != nil || !tc.reusable && !errors.Is(err, context.Canceled) {
+						t.Fatalf("BODY error = %v", err)
+					}
+				})
+			}
 			if c.Broken() == tc.reusable {
 				t.Fatalf("broken = %v, reusable expected = %v", c.Broken(), tc.reusable)
 			}
@@ -1204,7 +1211,7 @@ func TestBodyPipelineRefillsBeforeReadingTail(t *testing.T) {
 			t.Errorf("refill after %d replies with %d outstanding", delivered, outstanding)
 		}
 		return "third@test", func() { sent++ }
-	}, func(i int, _ *yenc.Part, err error) {
+	}, nil, func(i int, _ *yenc.Part, err error) {
 		if i != delivered || !errors.Is(err, ErrNoSuchArticle) {
 			t.Errorf("reply %d after %d deliveries = %v", i, delivered, err)
 		}

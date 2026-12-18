@@ -16,7 +16,7 @@ import (
 // response. It has not consumed its own article retry budget.
 var errPipelineUnanswered = errors.New("nntp: pipeline reply not reached")
 
-func (c *Conn) bodyPipelineStarted(ctx context.Context, ids []string, opt *yenc.DecodeOptions, progress func(yenc.Header, []byte), started func(), depth int, next func(int) (string, func()), deliver func(int, *yenc.Part, error)) {
+func (c *Conn) bodyPipelineStarted(ctx context.Context, ids []string, opt *yenc.DecodeOptions, progress func(yenc.Header, []byte), started func(), depth int, next func(int) (string, func()), abandoned func() bool, deliver func(int, *yenc.Part, error)) {
 	type command struct {
 		id, normalized string
 		sent           time.Time
@@ -120,7 +120,10 @@ func (c *Conn) bodyPipelineStarted(ctx context.Context, ids []string, opt *yenc.
 		}
 		c.bodyStarted = true
 		accepted.Store(true)
-		c.bodyInput.ctx, c.bodyInput.remaining = ctx, cancelledBodyDrainBytes
+		c.bodyInput.abandoned = func() bool {
+			return ctx.Err() != nil || abandoned != nil && abandoned()
+		}
+		c.bodyInput.remaining = cancelledBodyDrainBytes
 		c.inBody = true
 		br := &BodyReader{c: c, end: end}
 		if i == 0 && len(ids) == 1 {
@@ -132,7 +135,6 @@ func (c *Conn) bodyPipelineStarted(ctx context.Context, ids []string, opt *yenc.
 					err = io.ErrUnexpectedEOF
 				}
 				br.finish(err)
-				c.bodyInput.ctx = nil
 				fail(i, br.ioErr)
 				return
 			}
@@ -146,7 +148,6 @@ func (c *Conn) bodyPipelineStarted(ctx context.Context, ids []string, opt *yenc.
 			part, derr = decodeProgressiveBody(br, opt, msg, reply.normalized, progress)
 		}
 		cerr := br.Close()
-		c.bodyInput.ctx = nil
 		if br.ioErr != nil {
 			fail(i, br.ioErr)
 			return
@@ -217,19 +218,19 @@ var errBodyDrainLimit = errors.New("nntp: cancelled BODY exceeds drain limit")
 // trusted. The command still owns its socket until the terminator or failure.
 type bodyDrainReader struct {
 	io.Reader
-	ctx       context.Context
+	abandoned func() bool
 	remaining int
 }
 
 func (r *bodyDrainReader) Read(p []byte) (int, error) {
-	if r.ctx != nil && r.ctx.Err() != nil {
+	if r.abandoned != nil && r.abandoned() {
 		if r.remaining == 0 {
 			return 0, errBodyDrainLimit
 		}
 		p = p[:min(len(p), r.remaining)]
 	}
 	n, err := r.Reader.Read(p)
-	if r.ctx != nil && r.ctx.Err() != nil {
+	if r.abandoned != nil && r.abandoned() {
 		r.remaining = max(0, r.remaining-n)
 	}
 	return n, err

@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -326,39 +327,59 @@ func (c *Catalog) searchGateConds(ctx context.Context, alias string) (string, []
 	return c.gateWithPlaybackPins(alias, "("+strings.Join(parts, " AND ")+")", f, nowTS, args)
 }
 
-// PublishedDiscoveryShows checks availability for the provided series keys
-// with the same evidence predicate as catalogue paging.
-func (c *Catalog) PublishedDiscoveryShows(ctx context.Context, keys []core.RatingKey, f core.Filter) (map[core.RatingKey]bool, error) {
-	visible := make(map[core.RatingKey]bool, len(keys))
-	nowTS := c.now().Unix()
-	gate, gateArgs := c.showGateSQL("t", f, nowTS)
-	if f.GateShowAired {
-		gate, gateArgs = c.gateWithPlaybackPins("t", gate, f, nowTS, gateArgs)
-	}
-	if len(keys) == 0 {
-		return visible, nil
-	}
-	member, args := c.keyMembership("t.key", false, keys)
-	if gate != "" {
-		member += " AND (" + gate + ")"
+// PublishedDiscoveryEvidence checks show and release evidence for one batch.
+func (c *Catalog) PublishedDiscoveryEvidence(ctx context.Context, shows, releases []core.RatingKey, f core.Filter) (map[core.RatingKey]bool, error) {
+	var queries []string
+	var args []any
+	if len(shows) > 0 {
+		member, keys := c.keyMembership("t.key", false, shows)
+		gate, gateArgs := c.showGateSQL("t", f, c.now().Unix())
+		if f.GateShowAired {
+			gate, gateArgs = c.gateWithPlaybackPins("t", gate, f, c.now().Unix(), gateArgs)
+		}
+		if gate != "" {
+			member += " AND (" + gate + ")"
+		}
+		queries = append(queries, "SELECT t.key FROM catalog_titles t WHERE "+member)
+		args = append(args, keys...)
 		args = append(args, gateArgs...)
 	}
-	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), "SELECT t.key FROM catalog_titles t WHERE "+member, args...)
+	if len(releases) > 0 && f.GatePolicy != "" {
+		keys, err := json.Marshal(releases)
+		if err != nil {
+			return nil, err
+		}
+		source := "SELECT CAST(value AS BIGINT) AS key FROM json_each(?)"
+		if store.DialectOf(c.db) == store.Postgres {
+			source = "SELECT CAST(value AS BIGINT) AS key FROM json_array_elements_text(CAST(? AS JSON))"
+		}
+		gate, gateArgs := gateEvidenceSQL("requested.key", f)
+		// Start from the requested keys so admissions for unmirrored releases
+		// (including provisional observations) still count.
+		queries = append(queries, "SELECT requested.key FROM ("+source+") requested WHERE "+gate)
+		args = append(args, string(keys))
+		args = append(args, gateArgs...)
+	}
+	visible := make(map[core.RatingKey]bool)
+	if len(queries) == 0 {
+		return visible, nil
+	}
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), strings.Join(queries, " UNION ALL "), args...)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var key core.RatingKey
 		if err := rows.Scan(&key); err != nil {
-			rows.Close()
 			return nil, err
 		}
 		visible[key] = true
 	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return nil, err
-	}
-	return visible, nil
+	return visible, rows.Err()
+}
+
+// PublishedDiscoveryShows checks series keys with the catalogue paging predicate.
+func (c *Catalog) PublishedDiscoveryShows(ctx context.Context, keys []core.RatingKey, f core.Filter) (map[core.RatingKey]bool, error) {
+	return c.PublishedDiscoveryEvidence(ctx, keys, nil, f)
 }

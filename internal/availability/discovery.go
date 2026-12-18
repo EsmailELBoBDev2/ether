@@ -86,7 +86,7 @@ func (s *Service) EpisodesSettledBefore(ctx context.Context) time.Time {
 // dates when configured) for in-window movies and episodes, matching any
 // newly arrived retained feed items on ungated titles without rescanning
 // already-opened titles.
-func (s *Service) filterReleaseDiscovery(ctx context.Context, items []core.Title, input discoverySnapshot) []core.Title {
+func (s *Service) filterReleaseDiscovery(ctx context.Context, items []core.Title, input discoverySnapshot, publishedEvidence map[core.RatingKey]bool) []core.Title {
 	titles := map[core.RatingKey]*core.Title{}
 	var keys []core.RatingKey
 	for i := range items {
@@ -122,13 +122,15 @@ func (s *Service) filterReleaseDiscovery(ctx context.Context, items []core.Title
 	if len(playableKeys) > 0 {
 		published := core.PublishedAvailability(ctx)
 		var open, rejected map[core.RatingKey]bool
-		if published {
+		if publishedEvidence != nil {
+			open = publishedEvidence
+		} else if published {
 			open = s.visibleGateKeys(ctx, input.gatePolicy, playableKeys)
 		} else {
 			open, rejected = s.discoveryGateKeys(ctx, input, playableKeys, titles)
 		}
-		for k := range open {
-			acceptable[k] = true
+		for _, k := range playableKeys {
+			acceptable[k] = open[k]
 		}
 		if input.availability.DigitalDateEvidence {
 			var moviePlayable []core.RatingKey
@@ -148,7 +150,7 @@ func (s *Service) filterReleaseDiscovery(ctx context.Context, items []core.Title
 			}
 		}
 		if published {
-			if seeding {
+			if seeding && publishedEvidence == nil {
 				s.provisionalGateKeys(ctx, ungated, input, acceptable)
 			}
 		} else if len(ungated) > 0 {

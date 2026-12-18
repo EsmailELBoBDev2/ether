@@ -57,7 +57,7 @@ func init() {
 			_, err := tx.ExecContext(ctx, "DELETE FROM plugin_shelf_admission_dirty")
 			return err
 		}, nil
-	}, "plugin_shelf_admission", "plugin_shelf_admission_facet", shelfCollectionAdmissionTable, "plugin_shelf_admission_policy", "plugin_shelf_admission_recording_viewer", "plugin_shelf_admission_viewer", "plugin_shelf_admission_dirty")
+	}, "plugin_shelf_admission", "plugin_shelf_admission_facet", shelfCollectionAdmissionTable, "plugin_shelf_admission_policy", "plugin_shelf_admission_recording_viewer", "plugin_shelf_admission_viewer", "plugin_shelf_admission_dirty", shelfFacetCountTable)
 }
 
 func shelfAdmissionDDL(d store.Dialect) string {
@@ -440,7 +440,7 @@ func pruneShelfAdmissionRows(ctx context.Context, tx *sql.Tx, library core.Libra
 	}
 	rows.Close()
 	for _, policy := range stale {
-		for _, table := range []string{"plugin_shelf_admission", "plugin_shelf_admission_facet", shelfCollectionAdmissionTable} {
+		for _, table := range []string{"plugin_shelf_admission", "plugin_shelf_admission_facet", shelfCollectionAdmissionTable, shelfFacetCountTable} {
 			if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE library_id=? AND policy_hash=?", policy.library, policy.hash); err != nil {
 				return err
 			}
@@ -465,7 +465,7 @@ func writeShelfAdmission(ctx context.Context, tx *sql.Tx, d store.Dialect, lib c
 		if err := writeShelfCollectionAdmission(ctx, tx, d, lib, p, dirty); err != nil {
 			return err
 		}
-		return writeShelfFacetProjections(ctx, tx, lib, p, dirty)
+		return writeShelfFacetProjections(ctx, tx, d, lib, p, dirty)
 	}
 	w := p.watermark
 	projection := shelfAdmissionProjection + ",0,1"
@@ -490,7 +490,7 @@ func writeShelfAdmission(ctx context.Context, tx *sql.Tx, d store.Dialect, lib c
 	if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 		return err
 	}
-	return writeShelfFacetProjections(ctx, tx, lib, p, dirty)
+	return writeShelfFacetProjections(ctx, tx, d, lib, p, dirty)
 }
 
 func shelfFacetSource(p shelfAdmissionProgram) string {
@@ -500,7 +500,7 @@ func shelfFacetSource(p shelfAdmissionProgram) string {
 	return "(SELECT a.*, 0 AS collection_id,a.item_ref AS source_ref FROM plugin_shelf_admission a)"
 }
 
-func writeShelfFacetProjections(ctx context.Context, tx *sql.Tx, lib core.LibraryID, p shelfAdmissionProgram, dirty bool) error {
+func writeShelfFacetProjections(ctx context.Context, tx *sql.Tx, d store.Dialect, lib core.LibraryID, p shelfAdmissionProgram, dirty bool) error {
 	facets := fmt.Sprintf(shelfAdmissionFacetInsert, shelfFacetSource(p)) + "a.library_id=? AND a.policy_hash=?"
 	facetArgs := []any{lib, p.hash}
 	if dirty {
@@ -519,7 +519,10 @@ func writeShelfFacetProjections(ctx context.Context, tx *sql.Tx, lib core.Librar
 	if err := writeDeclaredShelfScopes(ctx, tx, lib, p, dirty); err != nil {
 		return err
 	}
-	return writeShelfCustomSorts(ctx, tx, lib, p, dirty)
+	if err := writeShelfCustomSorts(ctx, tx, lib, p, dirty); err != nil {
+		return err
+	}
+	return addShelfFacetCounts(ctx, tx, d, lib, p, dirty)
 }
 
 func decodeShelfAdmissionArgs(p *shelfAdmissionProgram) error {
@@ -616,6 +619,9 @@ func maintainShelfAdmissions(ctx context.Context, tx *sql.Tx, d store.Dialect, l
 		return err
 	}
 	rows.Close()
+	if err := subtractShelfFacetCounts(ctx, tx, d, set, bind); err != nil {
+		return err
+	}
 	for _, table := range []string{"plugin_shelf_admission", "plugin_shelf_admission_facet", shelfCollectionAdmissionTable} {
 		ref := "item_ref"
 		if table == shelfCollectionAdmissionTable || table == "plugin_shelf_admission_facet" {
@@ -769,13 +775,7 @@ func (p browseQueryPlan) shelfAdmissionPage(pg bool, cols, where string, args []
 	if read.scope != "" {
 		seeks = []shelfFacetSeek{{kind: "declared", value: read.scope}}
 	}
-	for _, seek := range seeks {
-		if kind, ranged := strings.CutPrefix(seek.kind, "range-"); ranged && !slices.Contains(read.rangeKinds, kind+"\x00"+seek.field) {
-			seeks = nil
-			break
-		}
-	}
-	if len(seeks) == 0 {
+	if !shelfSeeksSupported(seeks, read.rangeKinds) {
 		seeks = []shelfFacetSeek{{}}
 	}
 	for _, level := range read.levels {

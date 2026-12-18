@@ -521,6 +521,7 @@ func (s *Service) buildBrowsePlan(
 ) (browseQueryPlan, error) {
 	var shelfRelease *shelfReleaseScope
 	var shelfFacet []shelfFacetSeek
+	var shelfFacetOptions [][]shelfFacetSeek
 	var shelfDigital *shelfDigitalRelease
 	shelfRatingBand := q.ShelfPolicy != nil && q.CollectionID == 0 && level != "" && len(q.Levels) == 0 &&
 		parentRef == "" && contentrating.EnforceLevelOf(q.MaxContentRating) > 0
@@ -601,13 +602,11 @@ func (s *Service) buildBrowsePlan(
 			}
 			if q.ShelfPolicy != nil {
 				if driverIdx >= 0 {
-					shelfFacet = shelfFacetSeeks(clauses[driverIdx])
+					shelfFacetOptions = append(shelfFacetOptions, shelfFacetSeeks(clauses[driverIdx]))
 				}
-				if len(shelfFacet) == 0 {
-					for _, clause := range clauses {
-						if seeks := shelfFacetSeeks(clause); len(seeks) != 0 && (len(shelfFacet) == 0 || len(seeks) < len(shelfFacet)) {
-							shelfFacet = seeks
-						}
+				for idx, clause := range clauses {
+					if idx != driverIdx {
+						shelfFacetOptions = append(shelfFacetOptions, shelfFacetSeeks(clause))
 					}
 				}
 			}
@@ -798,6 +797,13 @@ func (s *Service) buildBrowsePlan(
 			}
 		}
 		if admission.hash != "" && len(admission.levels) != 0 {
+			if admission.scope == "" && kind != "field" {
+				var err error
+				shelfFacet, err = s.pickShelfPosting(ctx, q, admission, shelfFacetOptions)
+				if err != nil {
+					return browseQueryPlan{}, err
+				}
+			}
 			// The ordered membership already proves the stable policy.
 			// Keep date and hidden-copy checks live.
 			viewer := rank.Viewer

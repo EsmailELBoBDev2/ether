@@ -193,7 +193,7 @@ func (s *Server) rememberHub(ctx context.Context, pr *Request, hs hubSpec, hc hu
 		}
 	}
 	s.emittedHubs[key] = emittedHub{hs, hc.related, expires, len(data)}
-	s.emittedHubBytes += len(data) - previous.bytes
+	s.emittedHubBytes += len(data)
 }
 
 func hubItemsKey(h frontend.Hub, hc hubCtx) string {

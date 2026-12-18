@@ -1778,9 +1778,11 @@ func (s *Service) CheckMembersBatch(ctx context.Context, user *core.User, keys [
 		}
 	}
 	type pendingSmart struct {
-		key      core.RatingKey
-		wantList []core.RatingKey
-		upcoming bool
+		key         core.RatingKey
+		wantList    []core.RatingKey
+		prefix      []core.RatingKey
+		deduplicate bool
+		upcoming    bool
 	}
 	var pending []pendingSmart
 	var regularWant, upcomingWant []core.RatingKey
@@ -1847,19 +1849,17 @@ func (s *Service) CheckMembersBatch(ctx context.Context, user *core.User, keys [
 			continue
 		}
 		upcoming := row.spec.ReleaseMode == "upcoming" || row.spec.ReleaseMode == "mixed"
+		proof := pendingSmart{key: key, wantList: wantList, upcoming: upcoming}
+		check := wantList
 		if len(served) > scanLimit {
-			valid, err := s.validMemberKeys(ctx, served, upcoming)
-			if err != nil {
-				return nil, nil, err
-			}
-			for _, k := range valid[:min(len(valid), scanLimit)] {
-				delete(wantSet, k)
-			}
-			matched[key] = len(wantSet) == 0
-			continue
+			// Membership in the served prefix depends on all valid predecessors.
+			// Share their validity read with the other rows in the same release mode.
+			proof.prefix = served
+			check = served
+			proof.deduplicate = slices.ContainsFunc(served, core.RatingKey.IsPluginKey)
 		}
-		pending = append(pending, pendingSmart{key: key, wantList: wantList, upcoming: upcoming})
-		for _, k := range wantList {
+		pending = append(pending, proof)
+		for _, k := range check {
 			if upcoming {
 				if !seenUpcoming[k] {
 					seenUpcoming[k] = true
@@ -1895,6 +1895,21 @@ func (s *Service) CheckMembersBatch(ctx context.Context, user *core.User, keys [
 		set := validRegular
 		if p.upcoming {
 			set = validUpcoming
+		}
+		if p.prefix != nil {
+			prefix := make(map[core.RatingKey]bool)
+			count := 0
+			for _, k := range p.prefix {
+				if !set[k] || p.deduplicate && prefix[k] {
+					continue
+				}
+				prefix[k] = true
+				count++
+				if count == scanLimit {
+					break
+				}
+			}
+			set = prefix
 		}
 		ok := true
 		for _, k := range p.wantList {

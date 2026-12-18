@@ -756,6 +756,9 @@ func (c *Catalog) tierSwap(ctx context.Context, p *TierMigration) error {
 	if err := rebuildFacetTally(ctx, tx); err != nil {
 		return err
 	}
+	if err := rebuildCollectionReleaseAfterTierSwap(ctx, tx); err != nil {
+		return err
+	}
 	tallyTook := time.Since(tallyBegan)
 	// The rank still describes the pre-swap catalogue. Persist invalidation
 	// atomically with the rename so a restart cannot serve it as ready.

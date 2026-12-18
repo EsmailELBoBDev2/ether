@@ -507,11 +507,12 @@ func clientName(caps core.ClientCaps) string {
 // issueContext groups the already-computed limits and flags collectIssues
 // reads, so the helper stays pure without a long parameter list.
 type issueContext struct {
-	caps          core.ClientCaps
-	heightCap     int
-	bitrateReason string
-	burn          bool
-	audioFilters  []string
+	caps            core.ClientCaps
+	heightCap       int
+	sourceVideoKbps int
+	bitrateReason   string
+	burn            bool
+	audioFilters    []string
 }
 
 // collectIssues lists, in order, what blocks keeping the video, the audio
@@ -559,6 +560,9 @@ func collectIssues(v, a, sub *core.StreamInfo, ctx issueContext, original bool) 
 			videoIssues = append(videoIssues, reason)
 		} else if h := caps.VideoMaxHeights[v.Codec]; h > 0 && v.Height > h {
 			videoIssues = append(videoIssues, fmt.Sprintf("%dp exceeds the client's %dp %s decoder", v.Height, h, v.Codec))
+		}
+		if b := caps.VideoMaxBitrates[v.Codec]; b > 0 && ctx.sourceVideoKbps > b && !(original && caps.OwnerPlayback.Bitrate) {
+			videoIssues = append(videoIssues, fmt.Sprintf("%d kbps exceeds the client's %d kbps %s decoder", ctx.sourceVideoKbps, b, v.Codec))
 		}
 		if r := rangeOK(v, caps, original); r != "" {
 			videoIssues = append(videoIssues, r)
@@ -925,7 +929,7 @@ func decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	}
 	// What blocks keeping the video and audio as they are.
 	videoIssues, audioIssues, otherIssues := collectIssues(v, a, sub, issueContext{
-		caps: caps, heightCap: heightCap, bitrateReason: bitrateReason, burn: burn, audioFilters: d.AudioFilters,
+		caps: caps, heightCap: heightCap, sourceVideoKbps: sourceVideo, bitrateReason: bitrateReason, burn: burn, audioFilters: d.AudioFilters,
 	}, opts.DirectPlay)
 	widthIssue := ""
 	if v != nil && opts.MaxWidth > 0 && max(v.Width, displayWidth) > opts.MaxWidth {
@@ -990,7 +994,7 @@ func decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 			videoCaps.DVProfiles = []int{8}
 		}
 		videoIssues, _, _ = collectIssues(video, a, sub, issueContext{
-			caps: videoCaps, heightCap: heightCap, burn: burn, audioFilters: d.AudioFilters,
+			caps: videoCaps, heightCap: heightCap, sourceVideoKbps: sourceVideo, burn: burn, audioFilters: d.AudioFilters,
 		}, false)
 		if widthIssue != "" {
 			videoIssues = append(videoIssues, widthIssue)
@@ -1300,6 +1304,9 @@ func decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	if bitrateCap > 0 {
 		videoBudget = max(minRungVideoKbps, bitrateCap-audioKbps)
 	}
+	if codecBitrateCap := caps.VideoMaxBitrates[codec]; codecBitrateCap > 0 {
+		videoBudget = minPositive(videoBudget, codecBitrateCap)
+	}
 	height := srcH
 	if heightCap > 0 && heightCap < height {
 		height = heightCap
@@ -1316,7 +1323,8 @@ func decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	// When the source exceeds the cap, the output budget already reduces its
 	// total bitrate. A low track bitrate (e.g. stale Matroska statistics)
 	// must not shrink the target after the budget has selected a height.
-	if height == srcH && (bitrateCap == 0 || sourceKbps <= bitrateCap) {
+	if height == srcH && (bitrateCap == 0 || sourceKbps <= bitrateCap) &&
+		(caps.VideoMaxBitrates[codec] == 0 || sourceVideo <= caps.VideoMaxBitrates[codec]) {
 		if src := sourceVideo; src > 0 {
 			if v != nil && v.Codec != codec {
 				src = src * 3 / 2

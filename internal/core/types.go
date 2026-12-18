@@ -950,6 +950,9 @@ type ClientCaps struct {
 	// videoDecoders=h264{resolution:1080} declaration. MaxHeight stays the
 	// ceiling of the tallest codec the client decodes (additive).
 	VideoMaxHeights map[string]int `json:"videoMaxHeights,omitempty"`
+	// VideoMaxBitrates bounds one decoder or transcode target codec when
+	// a profile declares per-codec video.bitrate limits (additive).
+	VideoMaxBitrates map[string]int `json:"videoMaxBitrates,omitempty"`
 
 	// SegmentedSurroundOff keeps Dolby/DTS/TrueHD audio out of
 	// segmented output because a start stalled on it for this client.

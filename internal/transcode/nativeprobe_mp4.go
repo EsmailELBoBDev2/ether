@@ -29,6 +29,7 @@ func isISOBMFF(head []byte) bool {
 
 func (s *nativeSource) mp4() (*core.MediaInfo, error) {
 	var moov []byte
+	var moovStart, moovEnd, mediaEnd int64
 	mediaBeforeMoov := false
 	for off, n := int64(0), 0; off < s.size && n < 64; n++ {
 		kind, size, header, err := s.mp4BoxHeader(off, s.size)
@@ -37,8 +38,10 @@ func (s *nativeSource) mp4() (*core.MediaInfo, error) {
 		}
 		if kind == "mdat" {
 			mediaBeforeMoov = true
+			mediaEnd = off + size
 		}
 		if kind == "moov" {
+			moovStart, moovEnd = off, off+size
 			if size > nativeMoovLimit {
 				return nil, incomplete("moov too large")
 			}
@@ -61,6 +64,14 @@ func (s *nativeSource) mp4() (*core.MediaInfo, error) {
 	if err == nil {
 		optimized := !mediaBeforeMoov
 		info.OptimizedForStreaming = &optimized
+		if start := info.StartupMedia.Start; start > 0 {
+			switch {
+			case start < moovStart && start < mediaEnd:
+				info.StartupMedia.End = mediaEnd
+			case start >= moovEnd:
+				info.StartupMedia.End = s.size
+			}
+		}
 	}
 	return info, err
 }
@@ -116,7 +127,22 @@ func (s *nativeSource) mp4ProbeBoxes(kind string, off, end int64, depth int) ([]
 				return nil, err
 			}
 			data = append(data, raw...)
-		case "mvex", "co64", "chap", "ctts":
+		case "stco", "co64":
+			// The first chunk offset needs only the full-box fields and one entry.
+			// Use the cached head when the sparse walk did not read the table.
+			prefixEnd := off + header + 12
+			if child == "co64" {
+				prefixEnd += 4
+			}
+			if prefixEnd <= off+size && prefixEnd <= int64(len(s.head)) {
+				data = binary.BigEndian.AppendUint32(data, uint32(8+prefixEnd-off-header))
+				data = append(data, child...)
+				data = append(data, s.head[off+header:prefixEnd]...)
+			} else if child == "co64" {
+				data = binary.BigEndian.AppendUint32(data, 8)
+				data = append(data, child...)
+			}
+		case "mvex", "chap", "ctts":
 			data = binary.BigEndian.AppendUint32(data, 8)
 			data = append(data, child...)
 		}
@@ -183,6 +209,9 @@ func mp4Info(b []byte, size int64) (*core.MediaInfo, error) {
 		}
 		if si.Type == "video" {
 			hasVideo = true
+			if off := mp4FirstChunk(b, k); off > 0 && (m.StartupMedia.Start == 0 || off < m.StartupMedia.Start) {
+				m.StartupMedia.Start = off
+			}
 		}
 		m.Streams = append(m.Streams, si)
 	}
@@ -200,6 +229,26 @@ func mp4Info(b []byte, size int64) (*core.MediaInfo, error) {
 	}
 	m.ChaptersProbed = true
 	return m, nil
+}
+
+func mp4FirstChunk(b []byte, trak mp4Box) int64 {
+	for _, kind := range []string{"stco", "co64"} {
+		box, ok := path(b, trak, "mdia", "minf", "stbl", kind)
+		if !ok {
+			continue
+		}
+		p := box.payload(b)
+		if len(p) < 12 || binary.BigEndian.Uint32(p[4:8]) == 0 {
+			continue
+		}
+		if kind == "stco" {
+			return int64(binary.BigEndian.Uint32(p[8:12]))
+		}
+		if len(p) >= 16 {
+			return int64(binary.BigEndian.Uint64(p[8:16]))
+		}
+	}
+	return 0
 }
 
 // mp4TrackStartsAtZero reports whether a non-fragmented MP4 track provably

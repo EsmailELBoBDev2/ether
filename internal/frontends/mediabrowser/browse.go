@@ -952,6 +952,11 @@ func (i *instance) browseRoutes() error {
 	if err := add("GET", "/Library/VirtualFolders", i.virtualFolders); err != nil {
 		return err
 	}
+	if i.protocol == "jellyfin" {
+		if err := add("GET", "/Library/PhysicalPaths", i.physicalLibraryPaths); err != nil {
+			return err
+		}
+	}
 	if err := i.clientCompatibilityRoutes(); err != nil {
 		return err
 	}

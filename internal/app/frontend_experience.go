@@ -1345,13 +1345,18 @@ func (s *surfaceExperience) LibraryCollage(ctx context.Context, viewer *frontend
 		if !checksFiles || cache.HasLibraryCollage(img.Path) {
 			return img, nil
 		}
+		if frontend.StoredArtwork(ctx) {
+			return frontend.Image{}, core.ErrNotAvailable
+		}
 		s.collageMu.Lock()
 		if slot := s.collage[slotKey]; !slot.busy && slot.img.Path == img.Path {
 			delete(s.collage, slotKey)
 		}
 		s.collageMu.Unlock()
 	}
-	s.startCollage(slotKey, viewID, gen, typ, *viewer, device, builder)
+	if !frontend.StoredArtwork(ctx) {
+		s.startCollage(slotKey, viewID, gen, typ, *viewer, device, builder)
+	}
 	return frontend.Image{}, core.ErrNotFound
 }
 

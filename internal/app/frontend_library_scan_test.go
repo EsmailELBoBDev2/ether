@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/collections"
@@ -98,9 +99,12 @@ func TestMediaBrowserLibraryPathsFromStoredRoots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.arrReportedRoots.Store(&arrReportedRoots{snapshots: map[string]arrReportedRootSnapshot{
-		source: {url: row.URL, kind: row.Kind, paths: []string{`D:\TV`, `D:\New TV`, "relative"}},
-	}})
+	if err := a.storeArrReportedRoots(ctx, row, []string{`D:\TV`, `D:\New TV`, "relative"}, time.Unix(2, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.storeArrReportedRoots(ctx, row, []string{`D:\More TV`}, time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
 	locations, err = a.Locations(ctx)
 	wantArr = []string{dir, `D:\TV`, `D:\New TV`}
 	slices.Sort(wantArr)
@@ -132,6 +136,46 @@ func TestMediaBrowserLibraryPathsFromStoredRoots(t *testing.T) {
 		if err != nil || !slices.Equal(got, []int{1}) {
 			t.Fatalf("target %q resolved to %v, %v", path, got, err)
 		}
+	}
+}
+
+func TestMediaBrowserStoredArrRootsFollowConnectionURL(t *testing.T) {
+	a := arrRootsTestApp(t)
+	ctx := context.Background()
+	row := config.ArrIntegration{
+		ID: "moved", Kind: "sonarr", Name: "Sonarr", URL: "http://old.test", APIKey: "fixture",
+		ArrSyncSettings: config.ArrSyncSettings{RootFolder: "/configured"},
+	}
+	save := func() {
+		t.Helper()
+		if err := a.cfg.Update(func(c *config.Config) error {
+			c.ArrIntegrations = []config.ArrIntegration{row}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save()
+	source := core.ArrCatalogueSourcePrefix + row.ID
+	if err := a.storeArrLocalRoots(ctx, row, ArrRootDiscovery{
+		ConnectionID: row.ID,
+		Mappings:     []ArrPathMapping{{ArrRoot: "/remote", EtherRoot: t.TempDir()}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.storeArrReportedRoots(ctx, row, []string{"/remote", "/reported"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	roots, err := a.storedArrLibraryRoots(ctx, a.activeArrSources())
+	if err != nil || !slices.Contains(roots[source], "/remote") || !slices.Contains(roots[source], "/reported") ||
+		len(a.arrPathMappings(ctx, row)) != 1 {
+		t.Fatalf("old connection roots are missing: %v, %v", roots, err)
+	}
+	row.URL = "http://new.test"
+	save()
+	roots, err = a.storedArrLibraryRoots(ctx, a.activeArrSources())
+	if err != nil || !slices.Equal(roots[source], []string{"/configured", "", "", ""}) || len(a.arrPathMappings(ctx, row)) != 0 {
+		t.Fatalf("roots after changing connection URL: %v, %v", roots, err)
 	}
 }
 

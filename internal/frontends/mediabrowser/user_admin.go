@@ -616,13 +616,15 @@ func (i *instance) mediaFolders(w http.ResponseWriter, r *http.Request) {
 		mediaBrowserProblem(w, r, http.StatusServiceUnavailable, "Libraries are unavailable.")
 		return
 	}
-	views, err := i.host.Experience.Views(r.Context(), viewer)
+	ctx := frontend.WithStoredArtwork(frontend.WithPublishedAvailability(i.host.Experience.NoProviderWait(r.Context())))
+	r = r.WithContext(ctx)
+	views, err := i.host.Experience.Views(ctx, viewer)
 	if err != nil {
 		mediaBrowserProblem(w, r, http.StatusServiceUnavailable, "Libraries are unavailable.")
 		return
 	}
-	// Jellyfin exposes library roots through VirtualFolders. MediaFolders
-	// returns BaseItemDto; Emby also exposes the roots on this response.
+	// Emby includes roots in MediaFolders. Jellyfin exposes them through
+	// VirtualFolders and PhysicalPaths.
 	var locations map[frontend.LibraryID][]string
 	if i.protocol == "emby" {
 		locations = i.libraryLocations(r)

@@ -707,6 +707,20 @@ func sweepRegistrationMatches(key MatrixRouteKey, registration string) bool {
 		key.Method == http.MethodHead && method == http.MethodGet && (key.Surface == "console" || key.Surface == "vela"))
 }
 
+// Plex clients send these viewer actions as GET requests. Match the exact
+// route and method so browse routes and HEAD retain the zero-write rule.
+func sweepPlexGETAction(key SweepKey) bool {
+	if key.Surface != "plex" || key.Method != http.MethodGet {
+		return false
+	}
+	path, _, _ := strings.Cut(key.Pattern, "?")
+	switch path {
+	case "/:/timeline", "/:/rate", "/:/scrobble", "/:/unscrobble":
+		return true
+	}
+	return false
+}
+
 // CompareRouteSweep reports every registration and ranks failing requests by
 // writes, read growth, scan growth, then large-library DB time.
 func CompareRouteSweep(w io.Writer, small, large SweepResults) int {
@@ -744,7 +758,7 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) int {
 		if l.Issue != "" {
 			issues = append(issues, "large: "+l.Issue)
 		}
-		if (key.Method == http.MethodGet || key.Method == http.MethodHead || key.Surface == "mcp") && max(writes(s), writes(l)) > 0 {
+		if (key.Method == http.MethodGet || key.Method == http.MethodHead || key.Surface == "mcp") && !sweepPlexGETAction(key) && max(writes(s), writes(l)) > 0 {
 			issues = append(issues, "write on read")
 		}
 		if sok && lok && s.Skip == "" && l.Skip == "" && s.Issue == "" && l.Issue == "" {

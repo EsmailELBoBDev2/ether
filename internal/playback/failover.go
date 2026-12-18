@@ -2503,7 +2503,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		if singleEpisode && !slotMismatch && !runtimeAllowed {
 			// The show's observed episode lengths can corroborate a longer
 			// cut, but cannot excuse a sample or other severe shortfall.
-			if !durationsAgree(effTitle.Runtime, mi.Duration) && mi.Duration >= effTitle.Runtime/2 &&
+			if !durationsAgree(effTitle.Runtime, mi.Duration) && !shortEpisodeRuntime(effTitle, mi.Duration) &&
 				mi.Duration >= 5*time.Minute && m.siblingEpisodeRuntime(effTitle, mi.Duration) {
 				mismatch = false
 				if !tentative && !implicitPair && effTitle.Runtime != mi.Duration.Round(time.Second) {
@@ -2562,10 +2562,10 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		}
 		if !mismatch {
 			if rt != nil && !tentative && !runtimeAllowed {
-				rt.observeMatch(res.Release, mi.Duration)
+				rt.observeMatch()
 			}
 		} else if rt != nil {
-			decision, consensusDur, disagree := rt.observeMismatch(runtimeRelease, mi.Duration, runtimeConsensusEligible(effTitle, res.Release, src.Name(), mi.Duration))
+			decision, consensusDur, disagree := rt.observeMismatch(runtimeRelease, mi.Duration, runtimeConsensusEligible(effTitle, res.Release, src.Name(), mi.Duration), shortEpisodeRuntime(effTitle, mi.Duration))
 			switch decision {
 			case runtimeAcceptLive:
 				m.recordConsensusRuntime(ctx, s.title, consensusDur)

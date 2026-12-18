@@ -22,12 +22,19 @@ type mediaHomeCache struct {
 }
 
 type mediaHomeEntry struct {
-	hard, soft frontend.PageFreshness
-	at         time.Time
-	flight     *mediaHomeFlight
-	page       *mediaHomePage
-	partial    *mediaHomePage
-	failedAt   time.Time
+	hard     mediaHomeStamp
+	soft     frontend.PageFreshness
+	at       time.Time
+	flight   *mediaHomeFlight
+	page     *mediaHomePage
+	partial  *mediaHomePage
+	failedAt time.Time
+}
+
+type mediaHomeStamp struct {
+	freshness frontend.PageFreshness
+	listing   string
+	model     uint64
 }
 
 type mediaHomeFlight struct {
@@ -50,6 +57,17 @@ func mediaHomeStamps(f frontend.PageFreshness) (frontend.PageFreshness, frontend
 	return f, soft
 }
 
+func homeListing(ctx context.Context, experience frontend.Experience, viewer *frontend.Viewer) (string, bool, error) {
+	source, ok := experience.(interface {
+		HomeRevision(context.Context, *frontend.Viewer) (frontend.HomeRevision, bool, error)
+	})
+	if !ok {
+		return "", false, nil
+	}
+	revision, supported, err := source.HomeRevision(ctx, viewer)
+	return fmt.Sprintf("%s|%d|%d", revision.MembershipStamp(), revision.Policy, revision.Recommendations), supported, err
+}
+
 // The route already ran authentication and checked the current viewer before
 // admitting a detached job. Include client shape and origin in its key.
 func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFunc {
@@ -66,12 +84,19 @@ func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFun
 			address = ip.String()
 		}
 		origin, _ := resolveRequestOrigin(r, i.host.Origin)
-		var model uint64
-		if revision := i.host.RecommendationRevision; revision != nil {
-			model = revision(v.ID)
+		key := fmt.Sprintf("%s|%v|%s|%v|%s", browseCacheKey(frontend.PageFreshness{}, r), origin, address, device(r), viewer)
+		listing, supported, err := homeListing(r.Context(), i.host.Experience, v)
+		if err != nil {
+			i.writePendingMediaHome(w, r, nil, latest)
+			return
 		}
-		key := fmt.Sprintf("%s|%v|%s|%v|%s|%d", browseCacheKey(frontend.PageFreshness{}, r), origin, address, device(r), viewer, model)
-		hard, soft := mediaHomeStamps(i.host.PageFreshness())
+		freshness, soft := mediaHomeStamps(i.host.PageFreshness())
+		hard := mediaHomeStamp{freshness: freshness, listing: listing}
+		if supported {
+			hard.freshness.Watch = 0
+		} else if revision := i.host.RecommendationRevision; revision != nil {
+			hard.model = revision(v.ID)
+		}
 		c := &i.homeBuilds
 		c.mu.Lock()
 		if c.entries == nil {
@@ -89,7 +114,7 @@ func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFun
 				}
 				if oldest == "" {
 					c.mu.Unlock()
-					w.WriteHeader(http.StatusServiceUnavailable)
+					i.writePendingMediaHome(w, r, nil, latest)
 					return
 				}
 				delete(c.entries, oldest)
@@ -111,7 +136,7 @@ func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFun
 		c.mu.Lock()
 		if e.hard != hard || c.entries[key] != e {
 			c.mu.Unlock()
-			w.WriteHeader(http.StatusServiceUnavailable)
+			i.writePendingMediaHome(w, r, nil, latest)
 			return
 		}
 		if e.page == page && !valid {
@@ -146,7 +171,7 @@ func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFun
 			}
 			if e.hard != hard {
 				c.mu.Unlock()
-				w.WriteHeader(http.StatusServiceUnavailable)
+				i.writePendingMediaHome(w, r, nil, latest)
 				return
 			}
 			c.mu.Unlock()
@@ -179,20 +204,24 @@ func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFun
 					return
 				}
 			}
-			if len(body) == 0 {
-				if latest {
-					body = []byte("[]")
-				} else {
-					body, _ = json.Marshal(i.queryResult([]any{}, 0, 0))
-				}
-			}
-			w.Header().Set("Cache-Control", "no-store")
-			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			if r.Method != http.MethodHead {
-				_, _ = w.Write(body)
-			}
+			i.writePendingMediaHome(w, r, body, latest)
 			return
 		}
+	}
+}
+
+func (i *instance) writePendingMediaHome(w http.ResponseWriter, r *http.Request, body []byte, latest bool) {
+	if len(body) == 0 {
+		if latest {
+			body = []byte("[]")
+		} else {
+			body, _ = json.Marshal(i.queryResult([]any{}, 0, 0))
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(body)
 	}
 }
 

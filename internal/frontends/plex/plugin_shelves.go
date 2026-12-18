@@ -94,19 +94,14 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 	}
 	// Screen variants differ in paging and metadata. They can share the same
 	// complete plugin rows under the screen's viewer and publication stamp.
-	stable := !s.liveSessionOnClient(pr)
 	// A library visit must still reach the owner-open hook while the home
 	// screen is assembling the same section's rows.
 	ownerOpen := frontend.IsPluginLibraryOpen(ctx) && pr.User != nil && pr.User.IsOwner
-	if len(candidates) == 0 && s.getHost().PageFreshness != nil && stable && !ownerOpen && valid() {
+	if len(candidates) == 0 && s.getHost().PageFreshness != nil && !ownerOpen && valid() {
 		return useSnapshot(), false, nil
 	}
-	fullHome := frontend.FullHomeBuild(ctx)
-	canFallback := !fullHome && slices.ContainsFunc(snapshot.rows, func(row frontend.Row) bool { return matchHubID(row.ID, candidates) }) && valid()
+	canFallback := slices.ContainsFunc(snapshot.rows, func(row frontend.Row) bool { return matchHubID(row.ID, candidates) }) && valid()
 	readKey := key
-	if fullHome {
-		readKey += "/home-build"
-	}
 	if ownerOpen {
 		readKey += "/open"
 	}
@@ -120,7 +115,7 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 		read.until, read.checks = expiry.Until(), expiry.Checks()
 		if known {
 			switch {
-			case err == nil && !result.ScanTruncated && stable && !s.liveSessionOnClient(pr):
+			case err == nil && !result.ScanTruncated:
 				retained := retainPluginShelfRows(result.Rows)
 				if retained != nil {
 					s.pluginShelfLastGood.store(key, pluginShelfSnapshot{
@@ -129,7 +124,7 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 				} else {
 					s.pluginShelfLastGood.store(key, pluginShelfSnapshot{})
 				}
-			case !fullHome && err != nil && pluginShelfErrorStatus(err) != http.StatusServiceUnavailable:
+			case err != nil && pluginShelfErrorStatus(err) != http.StatusServiceUnavailable:
 				s.pluginShelfLastGood.store(key, pluginShelfSnapshot{})
 			}
 		}
@@ -199,13 +194,7 @@ func (s *Server) startPluginShelfRead(ctx context.Context, key string, load func
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		var work context.Context
-		var cancel context.CancelFunc
-		if frontend.FullHomeBuild(ctx) {
-			work, cancel = context.WithCancel(ctx)
-		} else {
-			work, cancel = context.WithTimeout(frontend.DetachQueryStats(context.WithoutCancel(ctx)), pluginShelfReadTimeout)
-		}
+		work, cancel := context.WithTimeout(frontend.DetachQueryStats(context.WithoutCancel(ctx)), pluginShelfReadTimeout)
 		defer cancel()
 		if s.ctx != nil {
 			stop := context.AfterFunc(s.ctx, cancel)

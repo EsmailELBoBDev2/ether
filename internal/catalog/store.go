@@ -174,8 +174,16 @@ func (c *Catalog) PreloadStored(ctx context.Context, keys []core.RatingKey) {
 func (c *Catalog) readStoredBatch(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]storedTitle, error) {
 	gen, minute := c.writeGen.Load(), c.minuteBucket()
 	out := make(map[core.RatingKey]storedTitle, len(keys))
+	var snapshot *searchTitleSnapshots
+	if pageTitleSnapshotsEnabled(ctx) && len(keys) > 0 {
+		snapshot = c.titleSnapshots(ctx, gen, minute)
+		// Concurrent painters of one response can ask for overlapping sets.
+		// Assemble each pending batch after the previous batch has published.
+		snapshot.batchMu.Lock()
+		defer snapshot.batchMu.Unlock()
+	}
 	seen := make(map[core.RatingKey]bool, len(keys))
-	var missing []any
+	var missing []core.RatingKey
 	for _, key := range keys {
 		if seen[key] {
 			continue
@@ -183,15 +191,15 @@ func (c *Catalog) readStoredBatch(ctx context.Context, keys []core.RatingKey) (m
 		seen[key] = true
 		if st, ok := c.storedSnapshot(ctx, key, gen, minute); ok {
 			out[key] = st
-		} else {
-			missing = append(missing, int64(key))
+		} else if snapshot == nil || !snapshot.absent[key] {
+			missing = append(missing, key)
 		}
 	}
 	if len(missing) == 0 {
 		return out, nil
 	}
-	ph, args := c.jsonHydrationKeys(missing)
-	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), `SELECT `+titleCols+`,detail_at FROM catalog_titles WHERE key IN (`+ph+`)`, args...)
+	query := keyedTitleRows(c.db, qualifiedTitleCols("t")+",t.detail_at", "", "")
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), query, ratingKeyJSON(missing))
 	if err != nil {
 		return nil, err
 	}
@@ -223,6 +231,13 @@ func (c *Catalog) readStoredBatch(ctx context.Context, keys []core.RatingKey) (m
 		out[item.Key] = stored[i]
 	}
 	c.rememberStoredSnapshot(ctx, gen, minute, stored)
+	if snapshot != nil {
+		for _, key := range missing {
+			if _, found := out[key]; !found {
+				snapshot.absent[key] = true
+			}
+		}
+	}
 	return out, nil
 }
 
@@ -452,7 +467,7 @@ type seriesIdentity struct {
 	keywords                                []string
 	altTitles                               []string
 	seasonCounts                            map[int]int
-	counted                                 bool
+	seasonCountThrough                      int
 }
 
 type creditFact struct {
@@ -854,7 +869,7 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 
 func (c *Catalog) hydrateShows(ctx context.Context, items []core.Title) error {
 	shows := map[core.RatingKey]*seriesIdentity{}
-	needsSeasonCounts := map[core.RatingKey]bool{}
+	seasonCountThrough := map[core.RatingKey]int{}
 	var showArgs []any
 	for i := range items {
 		if k := items[i].ShowKey; k != 0 && shows[k] == nil {
@@ -862,7 +877,8 @@ func (c *Catalog) hydrateShows(ctx context.Context, items []core.Title) error {
 			showArgs = append(showArgs, int64(k))
 		}
 		if items[i].Type == core.TypeEpisode && items[i].Season > 1 && items[i].Episode > 0 {
-			needsSeasonCounts[items[i].ShowKey] = true
+			key := items[i].ShowKey
+			seasonCountThrough[key] = max(seasonCountThrough[key], items[i].Season)
 		}
 		if items[i].Type == core.TypeEpisode && items[i].Season == 1 && items[i].Episode > 0 {
 			items[i].AbsoluteEpisode = items[i].Episode
@@ -871,7 +887,7 @@ func (c *Catalog) hydrateShows(ctx context.Context, items []core.Title) error {
 	if len(shows) == 0 {
 		return nil
 	}
-	if err := c.loadSeriesIdentities(ctx, showArgs, needsSeasonCounts, shows); err != nil {
+	if err := c.loadSeriesIdentities(ctx, showArgs, seasonCountThrough, shows); err != nil {
 		return err
 	}
 	for i := range items {
@@ -961,46 +977,44 @@ type seriesIdentityMemo struct {
 	shows map[core.RatingKey]*seriesIdentity
 }
 
-func (c *Catalog) loadSeriesIdentities(ctx context.Context, showArgs []any, needsSeasonCounts map[core.RatingKey]bool, shows map[core.RatingKey]*seriesIdentity) error {
+func (c *Catalog) loadSeriesIdentities(ctx context.Context, showArgs []any, seasonCountThrough map[core.RatingKey]int, shows map[core.RatingKey]*seriesIdentity) error {
 	if !reqmemo.Active(ctx) {
-		return c.querySeriesIdentities(ctx, showArgs, needsSeasonCounts, shows)
+		return c.querySeriesIdentities(ctx, showArgs, seasonCountThrough, shows)
 	}
 	_, generation := c.snapshotTimeAndGeneration(ctx)
-	memo, err := reqmemo.Do(ctx, fmt.Sprintf("catalog:series-identity:%p:%d", c, generation), func() (*seriesIdentityMemo, error) {
+	memo, err := reqmemo.Snapshot(ctx, fmt.Sprintf("catalog:series-identity:%p:%d", c, generation), func() (*seriesIdentityMemo, error) {
 		return &seriesIdentityMemo{shows: make(map[core.RatingKey]*seriesIdentity)}, nil
 	})
 	if err != nil {
 		return err
 	}
 	memo.mu.Lock()
+	defer memo.mu.Unlock()
 	missing := showArgs[:0]
 	for _, arg := range showArgs {
 		key := core.RatingKey(arg.(int64))
-		if previous := memo.shows[key]; previous != nil && (!needsSeasonCounts[key] || previous.counted) {
+		if previous := memo.shows[key]; previous != nil && previous.seasonCountThrough >= seasonCountThrough[key] {
 			shows[key] = previous
 		} else {
 			missing = append(missing, arg)
 		}
 	}
-	memo.mu.Unlock()
 	if len(missing) == 0 {
 		return nil
 	}
-	if err := c.querySeriesIdentities(ctx, missing, needsSeasonCounts, shows); err != nil {
+	if err := c.querySeriesIdentities(ctx, missing, seasonCountThrough, shows); err != nil {
 		return err
 	}
-	memo.mu.Lock()
 	for _, arg := range missing {
 		key := core.RatingKey(arg.(int64))
-		if previous := memo.shows[key]; previous == nil || !previous.counted {
+		if previous := memo.shows[key]; previous == nil || previous.seasonCountThrough < shows[key].seasonCountThrough {
 			memo.shows[key] = shows[key]
 		}
 	}
-	memo.mu.Unlock()
 	return nil
 }
 
-func (c *Catalog) querySeriesIdentities(ctx context.Context, showArgs []any, needsSeasonCounts map[core.RatingKey]bool, shows map[core.RatingKey]*seriesIdentity) error {
+func (c *Catalog) querySeriesIdentities(ctx context.Context, showArgs []any, seasonCountThrough map[core.RatingKey]int, shows map[core.RatingKey]*seriesIdentity) error {
 	array, tuple := "json_group_array", "json_array"
 	if store.DialectOf(c.db) == store.Postgres {
 		array, tuple = "json_agg", "json_build_array"
@@ -1008,23 +1022,24 @@ func (c *Catalog) querySeriesIdentities(ctx context.Context, showArgs []any, nee
 	snapshot := func(values, source string) string {
 		return "COALESCE(CAST((SELECT " + array + "(" + values + ") FROM " + source + ") AS TEXT),'[]')"
 	}
-	dialect := store.DialectOf(c.db)
-	showKeys := make([]int64, len(showArgs))
-	for i, arg := range showArgs {
-		showKeys[i] = arg.(int64)
+	wanted := make([][2]int64, 0, len(showArgs))
+	for _, arg := range showArgs {
+		key := core.RatingKey(arg.(int64))
+		wanted = append(wanted, [2]int64{int64(key), int64(seasonCountThrough[key])})
 	}
-	showSource, showBound := store.IntegerKeyRows(dialect, showKeys)
-	// Only later episodes need sibling counts to get the absolute number.
-	var countKeys []int64
-	for _, key := range showKeys {
-		if needsSeasonCounts[core.RatingKey(key)] {
-			countKeys = append(countKeys, key)
-		}
+	encoded, err := json.Marshal(wanted)
+	if err != nil {
+		return err
 	}
-	countSource, countBound := store.IntegerKeyRows(dialect, countKeys)
+	showSource := `SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?)`
+	if store.DialectOf(c.db) == store.Postgres {
+		showSource = `SELECT CAST(value->>0 AS BIGINT),CAST(value->>1 AS BIGINT) FROM json_array_elements(CAST(? AS JSON))`
+	}
 	seasonRows := "catalog_titles s" + c.indexedBy("catalog_titles_show_seasons")
-	seasonCounts := "CASE WHEN wanted.key IN (" + countSource + ") THEN " +
-		snapshot(tuple+"(s.key,s.season,s.child_count)", seasonRows+" WHERE s.type='season' AND s.season>0 AND s.show_key=wanted.key AND (wanted.key>=5000000000000000 OR s.key<5000000000000000)") +
+	// Absolute numbering only needs the current season and its predecessors.
+	// Read that indexed prefix once for each distinct series on the page.
+	seasonCounts := "CASE WHEN wanted.through_season>0 THEN " +
+		snapshot(tuple+"(s.key,s.season,s.child_count)", seasonRows+" WHERE s.type='season' AND s.season>0 AND s.season<=wanted.through_season AND s.show_key=wanted.key AND (wanted.key>=5000000000000000 OR s.key<5000000000000000)") +
 		" ELSE '[]' END"
 	// Recover a show's total episodes from its canonical season rows when
 	// leaf_count is 0 (e.g. wiped by an earlier non-TMDB provider refresh),
@@ -1034,13 +1049,13 @@ func (c *Catalog) querySeriesIdentities(ctx context.Context, showArgs []any, nee
 	leafTotal := "CASE WHEN COALESCE(t.leaf_count,0)>0 THEN t.leaf_count " +
 		"WHEN NOT EXISTS (SELECT 1 FROM " + seasonRows + " WHERE " + canonicalSeason + " AND s.child_count<=0) " +
 		"THEN COALESCE((SELECT SUM(s.child_count) FROM " + seasonRows + " WHERE " + canonicalSeason + "),0) ELSE 0 END"
-	q := `WITH wanted(key) AS (` + showSource + `)
+	q := `WITH wanted(key,through_season) AS (` + showSource + `)
 SELECT wanted.key,COALESCE(t.imdb,''),COALESCE(t.tvdb,0),COALESCE(t.year,0),COALESCE(t.original_title,''),
 	COALESCE(t.title,''),COALESCE(t.content_rating,''),COALESCE(t.english_title,''),COALESCE(t.enforcement_rating,''),COALESCE(t.certifications,''),` + leafTotal + `,
 	` + snapshot("keyword", "catalog_keywords WHERE key=wanted.key") + ", " +
 		snapshot("title", "catalog_alt_titles WHERE key=wanted.key") + ", " + seasonCounts +
 		" FROM wanted LEFT JOIN catalog_titles t ON t.key=wanted.key"
-	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), q, showBound, countBound)
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), q, string(encoded))
 	if err != nil {
 		return err
 	}
@@ -1061,8 +1076,8 @@ SELECT wanted.key,COALESCE(t.imdb,''),COALESCE(t.tvdb,0),COALESCE(t.year,0),COAL
 		if err = json.Unmarshal(alternatives, &row.altTitles); err != nil {
 			return err
 		}
-		row.counted = needsSeasonCounts[key]
-		if row.counted {
+		row.seasonCountThrough = seasonCountThrough[key]
+		if row.seasonCountThrough > 0 {
 			var pairs [][3]int64
 			if err = json.Unmarshal(seasons, &pairs); err != nil {
 				return err
@@ -1274,9 +1289,10 @@ func (c *Catalog) upsertSummaryChunks(ctx context.Context, items []upsertItem, b
 
 // upsertItem is one title and its write options.
 type upsertItem struct {
-	t         core.Title
-	o         upsertOpts
-	committed func(core.Title, refreshOutcome, bool)
+	t              core.Title
+	o              upsertOpts
+	committed      func(core.Title, refreshOutcome, bool)
+	writesChildren bool // a transaction callback also writes this show's children
 }
 
 // upsertItems stores items in one transaction, each with its own options,
@@ -1336,6 +1352,7 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 	var added []bool
 	var changed []bool
 	var aliases []sourceAliasWrite
+	var aliasLocks sourceAliasLocks
 	packedKeys := packedWriteKeys(titles)
 	var txOpts *sql.TxOptions
 	const networkBatchMin = 4
@@ -1364,6 +1381,11 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 		}
 	}
 	held, err := c.runWriteChunkWithOptions(ctx, budget, txOpts, func(ctx context.Context, tx *sql.Tx) error {
+		if postgres {
+			if err := lockUpsertShows(ctx, tx, items, aliasLocks); err != nil {
+				return err
+			}
+		}
 		fresh = fresh[:0]
 		clear(visible)
 		clear(outcomes)
@@ -1507,7 +1529,7 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 				return err
 			}
 		}
-		aliases, err = c.reconcilePackedWrites(ctx, tx, packedKeys)
+		aliases, err = c.reconcilePackedWrites(ctx, tx, packedKeys, &aliasLocks)
 		if err != nil {
 			return err
 		}
@@ -2183,7 +2205,7 @@ func (c *Catalog) rememberExportTitles(ctx context.Context, gen uint64, minute i
 	if viewer == 0 {
 		return
 	}
-	if snapshot := c.searchSnapshots(ctx); snapshot != nil {
+	if snapshot := c.titleSnapshots(ctx, gen, minute); snapshot != nil {
 		snapshot.mu.Lock()
 		if snapshot.exports == nil {
 			snapshot.exports = make(map[exportCacheKey]core.Title)
@@ -2195,7 +2217,7 @@ func (c *Catalog) rememberExportTitles(ctx context.Context, gen uint64, minute i
 		}
 		snapshot.mu.Unlock()
 	}
-	if c.writeGen.Load() != gen {
+	if pageTitleSnapshotsEnabled(ctx) || c.writeGen.Load() != gen {
 		return
 	}
 	c.cacheMu.Lock()
@@ -2216,13 +2238,16 @@ func (c *Catalog) exportTitle(ctx context.Context, key core.RatingKey, gen uint6
 	if viewer == 0 {
 		return core.Title{}, false
 	}
-	if snapshot := c.searchSnapshots(ctx); snapshot != nil {
+	if snapshot := c.titleSnapshots(ctx, gen, minute); snapshot != nil {
 		snapshot.mu.Lock()
 		title, ok := snapshot.exports[exportCacheKey{viewer, key}]
 		snapshot.mu.Unlock()
 		if ok {
 			return cloneTitle(title), true
 		}
+	}
+	if pageTitleSnapshotsEnabled(ctx) {
+		return core.Title{}, false
 	}
 	c.cacheMu.RLock()
 	ent, ok := c.exportCache[exportCacheKey{viewer, key}]
@@ -2553,6 +2578,16 @@ func (c *Catalog) applySortTitleBatch(ctx context.Context, updates []sortTitleUp
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false
+	}
+	defer tx.Rollback()
+	if store.DialectOf(c.db) == store.Postgres {
+		keys := make([]core.RatingKey, 0, len(updates))
+		for _, update := range updates {
+			keys = append(keys, core.RatingKey(update.key))
+		}
+		if err := lockTitleBatchShows(ctx, tx, keys); err != nil {
+			return false
+		}
 	}
 	stmt, err := tx.PrepareContext(ctx, `UPDATE catalog_titles SET sort_title=? WHERE key=? AND title=? AND sort_title=?`)
 	if err != nil {

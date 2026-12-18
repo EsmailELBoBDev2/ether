@@ -32,6 +32,12 @@ func splitMediaGeneration(name string) (generation, file string, ok bool) {
 	return generation, file, file != ""
 }
 
+// HLSMediaGenerationFromName returns the generation of a scoped media name.
+func HLSMediaGenerationFromName(name string) string {
+	generation, _, _ := splitMediaGeneration(name)
+	return generation
+}
+
 // HLSRenditionPlaylistName binds a variant URL to this presentation.
 func (s *Session) HLSRenditionPlaylistName() string {
 	return s.scopeMediaName("index.m3u8")
@@ -73,6 +79,11 @@ func (s *Session) checkMediaGeneration(w http.ResponseWriter, r *http.Request, p
 			w.Header().Add("Link", "<"+playlist+">; rel=alternate; type=application/vnd.apple.mpegurl")
 		}
 		w.Header().Set("Cache-Control", "no-store")
+		if ok && s.fixedVelaQuality() {
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
+			return false
+		}
 		w.Header().Set("X-Ether-Playback-Error", "media_generation_expired")
 		http.Error(w, "media generation expired", http.StatusGone)
 		return false

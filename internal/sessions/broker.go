@@ -257,7 +257,7 @@ type brokerSession struct {
 	multiviewTile         int
 	baseMaxHeight         int
 	fixedQualityRung      string
-	retiredFixedMedia     [8]string
+	retiredFixedMedia     map[string]struct{} // guarded by Broker.mu
 	clientCap             clientCapPolicy
 	knownVideoHeight      int
 	sequence              uint64

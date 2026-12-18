@@ -489,7 +489,7 @@ func (s *Session) primeOpening(selected chan struct{}) {
 }
 
 func (s *Session) selectOpeningPrimeLocked() bool {
-	if s.closed || s.liveInput || s.cur != nil || s.runSeq != 0 || (!s.adaptiveHLS && s.sdrFallback != "") {
+	if s.closed || s.fixedVelaQuality() || s.liveInput || s.cur != nil || s.runSeq != 0 || (!s.adaptiveHLS && s.sdrFallback != "") {
 		return false
 	}
 	if !s.adaptiveHLS && len(s.rungs) > 1 && !s.decision.EncodesVideo(s.info) {
@@ -1658,7 +1658,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		r.proc = proc
 		r.trackEncodeSpeed(Command{Args: args, hardwareDevice: spec.Accel.Device, hardwareLoad: spec.hardwareLoad(), hardwareReservation: spec.hardwareReservation})
 		warm.run = r
-		runLog.Debug("warming adjacent rendition", "track", r.track, "segment", r.startSeg, "target_kbps", spec.Rate.TargetKbps)
+		runLog.Debug("warming adjacent rendition", "track", r.track, "segment", r.startSeg)
 		s.watchers.Add(1)
 		go s.watch(r, stderr)
 		s.broadcastLocked()

@@ -231,6 +231,9 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			return "", core.ErrNotAvailable
 		}
 		if b.deps.Transcoder != nil {
+			if s.fixedQualityRung != "" {
+				b.rememberFixedMediaGeneration(id)
+			}
 			if err := b.stopBeforeStream(ctx, id, req); err != nil {
 				return "", err
 			}
@@ -806,7 +809,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	protocol := string(s.public.Protocol)
 	request.TextSubtitleStreams = textSubtitleStreams(protocol, s.caps, ps.Info)
 	remote := b.deps.DistributedHLS
-	distributed := remote != nil && fixedRung == "" && !request.QualityRungs && len(request.TextSubtitleStreams) == 0 && remote.Supports(request)
+	distributed := remote != nil && !request.QualityRungs && len(request.TextSubtitleStreams) == 0 && remote.Supports(request)
 	var revision string
 	if distributed {
 		revision = sourceRevision(ps)
@@ -1375,22 +1378,30 @@ func (s *brokerSession) acceptsHLSMedia() bool {
 func (b *Broker) rememberFixedMediaGeneration(id string) {
 	hs, _ := b.transcodeSession(id)
 	output, ok := hs.(interface{ HLSMediaGeneration() string })
-	if !ok || output.HLSMediaGeneration() == "" {
+	if !ok {
+		return
+	}
+	generation := output.HLSMediaGeneration()
+	if generation == "" {
 		return
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if live := b.sessions[id]; live != nil && live.retiredFixedMedia[0] != output.HLSMediaGeneration() {
-		copy(live.retiredFixedMedia[1:], live.retiredFixedMedia[:])
-		live.retiredFixedMedia[0] = output.HLSMediaGeneration()
+	if live := b.sessions[id]; live != nil {
+		if live.retiredFixedMedia == nil {
+			live.retiredFixedMedia = make(map[string]struct{})
+		}
+		live.retiredFixedMedia[generation] = struct{}{}
 	}
 }
 
-func (s *brokerSession) retiredFixedGeneration(name string) bool {
-	for _, generation := range s.retiredFixedMedia {
-		if generation != "" && strings.HasPrefix(name, "g-"+generation+"-") {
-			return true
-		}
+func (b *Broker) retiredFixedGeneration(id, name string) bool {
+	generation := transcode.HLSMediaGenerationFromName(name)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if live := b.sessions[id]; live != nil {
+		_, retired := live.retiredFixedMedia[generation]
+		return retired
 	}
 	return false
 }
@@ -1940,7 +1951,7 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 		return
 	}
 	if !ok || hs == nil {
-		if scopedHLS || replacing {
+		if scopedHLS || replacing || scopedPlaylist && b.retiredFixedGeneration(s.public.ID, name) {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Retry-After", "1")
 			http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
@@ -1981,12 +1992,12 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 					master += "?rendition=" + url.QueryEscape(s.fixedQualityRung)
 				}
 				if current, ok := hs.(interface{ HLSMediaGeneration() string }); ok &&
-					!strings.HasPrefix(name, "g-"+current.HLSMediaGeneration()+"-") &&
-					(s.fixedQualityRung != "" || s.retiredFixedGeneration(name)) {
+					transcode.HLSMediaGenerationFromName(name) != current.HLSMediaGeneration() &&
+					b.retiredFixedGeneration(s.public.ID, name) {
 					w.Header().Add("Link", "<"+master+">; rel=alternate; type=application/vnd.apple.mpegurl")
 					w.Header().Set("Cache-Control", "no-store")
 					w.Header().Set("Retry-After", "1")
-					http.Error(w, "media generation replaced", http.StatusServiceUnavailable)
+					http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 					return
 				}
 				if !scoped.CheckHLSMediaGeneration(w, r, master) {

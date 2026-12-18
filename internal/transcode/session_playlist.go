@@ -76,6 +76,10 @@ func (s *Session) servePlaylist(w http.ResponseWriter, r *http.Request, growing 
 		s.ServeManifest(w, r)
 		return nil
 	}
+	if !s.allowsFixedVelaTrack(0) {
+		s.writeMediaStartError(w, "playlist", 0, InitSegment, errStartInterrupted)
+		return errStartInterrupted
+	}
 	started := time.Now()
 	s.TouchPlaylist()
 	if err := s.awaitLiveTarget(r.Context(), 0); err != nil {

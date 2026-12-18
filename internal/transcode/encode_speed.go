@@ -227,9 +227,6 @@ func (s *Session) observeEncodeSpeedLocked(r *run) {
 }
 
 func (s *Session) encodeQualityPinnedLocked(track int) bool {
-	if s.fixedVelaTrack.Load() == int32(track+1) {
-		return true
-	}
 	// A VOD HLS request selects a published rendition. Capacity and speed
 	// can change its encoder, but only admission can change its quality.
 	return s.fixedHLSEncodeQualityLocked() || s.qualityPinned || !s.adaptiveHLS && track != 0

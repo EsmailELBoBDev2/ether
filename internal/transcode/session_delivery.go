@@ -158,7 +158,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 	if s.adaptiveHLS && padLimit == segmentPadMax {
 		padLimit = max(padLimit, wait)
 	}
-	if unit := segmentPadding(s.container); unit != nil && !s.archiveInput && !s.measuredMKV && !s.isDASH() && r.Method == http.MethodGet && r.Header.Get("Range") == "" {
+	if unit := segmentPadding(s.container); unit != nil && !s.fixedVelaQuality() && !s.archiveInput && !s.measuredMKV && !s.isDASH() && r.Method == http.MethodGet && r.Header.Get("Range") == "" {
 		pw = &paddedSegmentWriter{ResponseWriter: w, unit: unit}
 		w = pw
 		defer pw.finish()
@@ -596,6 +596,9 @@ func (s *Session) writeMediaWaitError(w http.ResponseWriter, resource string, tr
 	}
 	if status == http.StatusServiceUnavailable {
 		w.Header().Set("Retry-After", "1")
+		if s.fixedVelaQuality() {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 	}
 	http.Error(w, http.StatusText(status), status)
 }

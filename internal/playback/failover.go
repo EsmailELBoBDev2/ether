@@ -1278,7 +1278,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			return nil, ctx.Err()
 		}
 		if pinned && !errors.Is(err, core.ErrLocalRootOffline) {
-			if !m.notePinnedFailure(ctx, s, res.Release, err) {
+			if !alternativeCheckInterrupted(err) && !m.notePinnedFailure(ctx, s, res.Release, err) {
 				m.notePreferredOpenFailure(ctx, s, res.PreferenceUsed, res.Release.ID, err)
 			}
 			err = pinnedOpenError(res.Release, err)
@@ -1327,7 +1327,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			return nil, fmt.Errorf("%w: %w", core.ErrNotAvailable, s.pickedVersionUnavailable(err, false))
 		}
 		allUncached = allUncached && errors.Is(err, core.ErrNotCached)
-		if core.SourceRetryAt(err).IsZero() {
+		if !alternativeCheckInterrupted(err) && core.SourceRetryAt(err).IsZero() {
 			m.log.Warn("release failed to open", "session", s.id, "release", res.Release.Name, "err", err)
 		}
 		var mismatch *runtimeMismatchError
@@ -2199,6 +2199,9 @@ func confirmPlaybackOpening(ctx context.Context, src core.MediaSource) error {
 	}
 	var first [1]byte
 	n, err := reader.ReadAtContext(core.WithPlaybackProbe(ctx), first[:], 0)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if err == nil && n != len(first) {
 		return io.ErrUnexpectedEOF
 	}
@@ -2386,6 +2389,8 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		failure := g.sourceFailure()
 		if probeErr != nil {
 			failure = probeErr
+		} else if alternativeCheckInterrupted(perr) {
+			failure = perr
 		}
 		if failure == nil {
 			failure = errSourceBroken

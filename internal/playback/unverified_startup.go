@@ -78,19 +78,15 @@ func (m *Manager) unverifiedLeadContext(ctx context.Context, s *session, res *co
 			if first && len(payload) > 0 {
 				if warm := earlyWarmsFrom(ctx).lookup(alt.ID); warm != nil && warm.payloadHash == sha256.Sum256(payload) {
 					select {
-					case <-warm.done:
-						if warm.ok {
-							cancel()
-						}
+					case <-warm.opened:
+						cancel()
 					default:
 						done := make(chan struct{})
 						go func() {
 							defer close(done)
 							select {
-							case <-warm.done:
-								if warm.ok {
-									cancel()
-								}
+							case <-warm.opened:
+								cancel()
 							case <-bounded.Done():
 							}
 						}()

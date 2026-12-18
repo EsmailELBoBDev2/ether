@@ -901,7 +901,7 @@ func (p *searchPreparation) handoffPlayableSlate(ctx context.Context, round *sou
 		case skippedUnknown != nil && (!coldLead || !sameStartupRankBand(*skippedUnknown, c)):
 			p.slateDecline = "next candidate ineligible or in a different rank band"
 		case cacheUnconfirmed:
-			if coldLead && first == "" && !p.svc.recentlyUncachedTorrent(c.rel) {
+			if coldLead && first == "" && !p.svc.recentlyUncachedTorrent(c.rel) && !p.svc.knownUncached(c.rel.InfoHash) {
 				// Keep the unknown torrent in the slate. It can still win
 				// validation, and only an eligible peer may start it early.
 				if skippedUnknown == nil {
@@ -981,7 +981,7 @@ func (p *searchPreparation) logSlateDecline(exit string) {
 			switch {
 			case p.svc.knownCached(lead.rel):
 				cache = "cached"
-			case p.svc.recentlyUncachedTorrent(lead.rel):
+			case p.svc.recentlyUncachedTorrent(lead.rel) || p.svc.knownUncached(lead.rel.InfoHash):
 				cache = "uncached"
 			default:
 				cache = "unknown"

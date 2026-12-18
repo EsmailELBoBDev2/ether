@@ -246,6 +246,13 @@ func (s *Service) knownCached(rel core.Release) bool {
 	return sig != nil && sig.KnownCached(rel.InfoHash)
 }
 
+func (s *Service) knownUncached(hash string) bool {
+	s.route.mu.Lock()
+	signals, ok := s.route.signals.(interface{ KnownUncached(string) bool })
+	s.route.mu.Unlock()
+	return ok && signals.KnownUncached(hash)
+}
+
 func (s *Service) candidateKnownCached(c candidate) bool {
 	return c.knownCachedHint || s.knownCached(c.rel)
 }

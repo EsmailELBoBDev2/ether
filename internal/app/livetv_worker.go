@@ -225,7 +225,7 @@ func (f *liveTVWorkFailure) err() error {
 }
 
 func callLiveTVWorker[T any](ctx context.Context, a *App, method string, input liveTVWorkRequest) (out T, err error) {
-	existing := method != "tune" && method != "tune-direct" && method != "catch-up" && method != "allowed-channel"
+	existing := method != "tune" && method != "tune-direct" && method != "tune-preview" && method != "catch-up" && method != "allowed-channel"
 	unavailable := func() error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -247,7 +247,7 @@ func callLiveTVWorker[T any](ctx context.Context, a *App, method string, input l
 		timeout = 15 * time.Second
 	case "refresh-source", "refresh-vod":
 		timeout = 30 * time.Minute
-	case "tune", "tune-direct", "catch-up", "seek", "dvr-create", "dvr-series", "dvr-once", "guide", "prune", "plugin-import", "refresh-guide":
+	case "tune", "tune-direct", "tune-preview", "catch-up", "seek", "dvr-create", "dvr-series", "dvr-once", "guide", "prune", "plugin-import", "refresh-guide":
 		timeout = 90 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -432,6 +432,9 @@ func (a *App) liveTVControl(ctx context.Context, method string, in liveTVWorkReq
 	case "tune":
 		in.Caps.DeferLivePlaylist = in.DeferPlaylist
 		return h.TuneWithSession(ctx, u, in.ID, in.Caps, in.Session)
+	case "tune-preview":
+		info, err := a.tuneLibraryLivePreview(ctx, u, in.Direct, in.Caps, in.Session)
+		return frontend.LiveTVSessionInfo{ID: info.ID}, err
 	case "tune-direct":
 		id, info, err := l.TuneDirect(ctx, u, in.Direct, in.Caps, in.Session)
 		return frontend.LiveTVSessionInfo{ID: id, MediaInfo: info}, err
@@ -534,6 +537,10 @@ func (a *App) receiveLiveTVMedia(w http.ResponseWriter, r *http.Request, action 
 		err = a.livetv.ServeHTTP(w, r, in.ID, u)
 	case "dash-part":
 		a.livetv.ServeDASHPart(w, r, in.ID, u, in.Rep, in.Number, in.Init)
+	case "preview-playlist":
+		a.livetv.ServePreviewPlaylist(w, r, in.ID, u)
+	case "preview-resource":
+		a.livetv.ServePreviewResource(w, r, in.ID, in.Tail, u)
 	case "playlist":
 		a.livetv.ServePlaylist(w, r, in.ID, u)
 	case "segment":

@@ -1530,9 +1530,9 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 		}
 	}
 	e.mu.Unlock()
-	_, preview := previewKey(ctx)
+	preview, isPreview := previewKey(ctx)
 	_, indexed := e.opts.Collections.(publishedLayoutRows)
-	if !core.PublishedCollectionReads(ctx) && !have && done != nil && (wait || preview && !indexed) {
+	if !core.PublishedCollectionReads(ctx) && !have && done != nil && (wait || isPreview && preview == pl.key && !indexed) {
 		select {
 		case <-done:
 		case <-ctx.Done():

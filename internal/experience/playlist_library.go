@@ -269,7 +269,7 @@ const MaxPlaylistSummary = 1000
 // description and returns it with visible item keys.
 func (s *Service) EditViewerPlaylist(ctx context.Context, viewer *core.Viewer, key core.RatingKey, name, summary *string) (*core.Playlist, error) {
 	ctx = core.WithCatalogViewer(ctx, viewer)
-	v, playlist, err := s.mutablePlaylist(ctx, viewer, key)
+	v, playlist, err := s.mutablePlaylist(ctx, viewer, key, true)
 	if err != nil {
 		return nil, err
 	}
@@ -333,7 +333,7 @@ func (s *Service) AddViewerPlaylistEntries(ctx context.Context, viewer *core.Vie
 
 func (s *Service) appendPlaylistItems(ctx context.Context, viewer *core.Viewer, key core.RatingKey, items []core.RatingKey, maxItems int) (*core.Playlist, *core.User, error) {
 	ctx = core.WithCatalogViewer(ctx, viewer)
-	v, playlist, err := s.mutablePlaylist(ctx, viewer, key)
+	v, playlist, err := s.mutablePlaylist(ctx, viewer, key, maxItems > 0)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -346,7 +346,7 @@ func (s *Service) appendPlaylistItems(ctx context.Context, viewer *core.Viewer, 
 	}
 	if len(expanded) > 0 {
 		playlist, err = s.mutatePlaylist(ctx, v.ID, playlist.Key, core.PlaylistMutation{
-			Operation: "add", Items: expanded, MaxItems: maxItems,
+			Operation: "add", Items: expanded, MaxItems: maxItems, SkipSnapshot: maxItems == 0,
 		})
 	}
 	return playlist, v, err
@@ -365,7 +365,7 @@ func (s *Service) RemovePlaylistItem(ctx context.Context, viewer *core.Viewer, k
 // mutation. No catalog access is needed while holding the playlist write lock.
 func (s *Service) EditPlaylistEntries(ctx context.Context, viewer *core.Viewer, key core.RatingKey, resolve func([]frontend.PlaylistEntry) (core.PlaylistMutation, error)) error {
 	ctx = core.WithCatalogViewer(ctx, viewer)
-	v, playlist, err := s.mutablePlaylist(ctx, viewer, key)
+	v, playlist, err := s.mutablePlaylist(ctx, viewer, key, true)
 	if err != nil {
 		return err
 	}
@@ -377,6 +377,7 @@ func (s *Service) EditPlaylistEntries(ctx context.Context, viewer *core.Viewer, 
 	if err != nil || edit.Operation == "" {
 		return err
 	}
+	edit.SkipSnapshot = true
 	_, err = s.mutatePlaylist(ctx, v.ID, key, edit)
 	return err
 }
@@ -451,7 +452,7 @@ func (s *Service) MoveViewerPlaylistEntry(ctx context.Context, viewer *core.View
 
 func (s *Service) DeletePlaylist(ctx context.Context, viewer *core.Viewer, key core.RatingKey) error {
 	ctx = core.WithCatalogViewer(ctx, viewer)
-	v, playlist, err := s.mutablePlaylist(ctx, viewer, key)
+	v, playlist, err := s.mutablePlaylist(ctx, viewer, key, true)
 	if err != nil {
 		return err
 	}
@@ -562,13 +563,13 @@ func playlistDescendant(title core.Title, target *core.Title) bool {
 	return !title.Key.Allocated() && core.SeasonKey(title.Key.TMDB(), title.Key.Season()) == target.Key
 }
 
-func (s *Service) mutablePlaylist(ctx context.Context, viewer *core.Viewer, key core.RatingKey) (*core.User, *core.Playlist, error) {
+func (s *Service) mutablePlaylist(ctx context.Context, viewer *core.Viewer, key core.RatingKey, withMembers bool) (*core.User, *core.Playlist, error) {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	v, err := s.viewer(ctx, viewer)
 	if err != nil {
 		return nil, nil, err
 	}
-	playlist, err := s.ownedPlaylist(ctx, v, key)
+	playlist, err := s.readOwnedPlaylist(ctx, v, key, withMembers)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -579,10 +580,18 @@ func (s *Service) mutablePlaylist(ctx context.Context, viewer *core.Viewer, key 
 }
 
 func (s *Service) ownedPlaylist(ctx context.Context, v *core.User, key core.RatingKey) (*core.Playlist, error) {
+	return s.readOwnedPlaylist(ctx, v, key, true)
+}
+
+func (s *Service) readOwnedPlaylist(ctx context.Context, v *core.User, key core.RatingKey, withMembers bool) (*core.Playlist, error) {
 	if s.d.Playlists == nil || key.Kind() != core.KindPlaylist {
 		return nil, core.ErrNotFound
 	}
-	playlist, err := s.d.Playlists.Get(ctx, v.ID, key)
+	load := s.d.Playlists.Get
+	if reader, ok := s.d.Playlists.(frontend.PlaylistHeaderReader); ok && !withMembers {
+		load = reader.GetHeader
+	}
+	playlist, err := load(ctx, v.ID, key)
 	if err != nil {
 		return nil, err
 	}

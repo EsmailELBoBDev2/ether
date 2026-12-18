@@ -95,33 +95,37 @@ func (s *State) loadPlaylistFrom(ctx context.Context, db playlistQuerier, userID
 		return nil, err
 	}
 
+	if err := s.loadPlaylistEntries(ctx, db, p); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func (s *State) loadPlaylistEntries(ctx context.Context, db playlistQuerier, p *core.Playlist) error {
 	array := s.playlistArrayAggregate()
 	var keysJSON, itemsJSON, datesJSON []byte
-	err = db.QueryRowContext(ctx, `SELECT `+array+`(rating_key ORDER BY position),`+
+	err := db.QueryRowContext(ctx, `SELECT `+array+`(rating_key ORDER BY position),`+
 		array+`(item_id ORDER BY position),`+array+`(added_at ORDER BY position)
-		FROM state_playlist_items WHERE playlist_id=?`, id).Scan(&keysJSON, &itemsJSON, &datesJSON)
+		FROM state_playlist_items WHERE playlist_id=?`, p.Key.TMDB()).Scan(&keysJSON, &itemsJSON, &datesJSON)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	p.Items = []core.RatingKey{}
 	if keysJSON == nil {
-		return p, nil
+		return nil
 	}
 	if err := json.Unmarshal(keysJSON, &p.Items); err != nil {
-		return nil, err
+		return err
 	}
 	if len(p.Items) == 0 {
-		return p, nil
+		return nil
 	}
 	if err := json.Unmarshal(itemsJSON, &p.ItemIDs); err != nil {
-		return nil, err
+		return err
 	}
 	p.ItemAddedAt, err = decodePlaylistDates(datesJSON)
-	if err != nil {
-		return nil, err
-	}
-	return p, nil
+	return err
 }
 
 func decodePlaylistDates(encoded []byte) ([]time.Time, error) {
@@ -431,13 +435,16 @@ func appendPlaylistEntries(ctx context.Context, tx *sql.Tx, id int64, items []co
 		return nil
 	}
 	var position int64
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(position),?) FROM state_playlist_items WHERE playlist_id=?`, -playlistPositionGap, id).Scan(&position); err != nil {
+	// Keep dense playlists dense on append so paging and shuffle can still
+	// seek directly by position. Move allocates gaps when it needs them.
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE((
+		SELECT position FROM state_playlist_items WHERE playlist_id=? ORDER BY position DESC LIMIT 1),-1)`, id).Scan(&position); err != nil {
 		return err
 	}
 	for chunk := range store.Chunks(items, 200) {
 		args := make([]any, 0, 4*len(chunk))
 		for _, key := range chunk {
-			position += playlistPositionGap
+			position++
 			args = append(args, id, position, int64(key), now)
 		}
 		values := strings.Repeat("(?,?,?,?),", len(chunk))
@@ -668,7 +675,7 @@ func (v playlistsView) ShuffleQueueWindow(ctx context.Context, userID int64, key
 	query := `SELECT position, rating_key FROM state_playlist_items WHERE playlist_id=? AND position IN (`
 	base := first
 	if !dense {
-		// Older playlists can have sparse positions. Rank only this playlist.
+		// With sparse positions, derive ordinals within this playlist.
 		query = `SELECT ordinal, rating_key FROM (
 			SELECT ROW_NUMBER() OVER (ORDER BY position)-1 AS ordinal, rating_key
 			FROM state_playlist_items WHERE playlist_id=?) AS members WHERE ordinal IN (`
@@ -934,8 +941,9 @@ func (v playlistsView) MutatePlaylist(ctx context.Context, userID int64, key cor
 	if err != nil {
 		return nil, 0, err
 	}
-	pl, err = v.s.loadPlaylistFrom(ctx, tx, userID, id)
-	if err != nil {
+	if m.SkipSnapshot {
+		pl = nil
+	} else if err := v.s.loadPlaylistEntries(ctx, tx, pl); err != nil {
 		return nil, 0, err
 	}
 	if err = tx.Commit(); err != nil {

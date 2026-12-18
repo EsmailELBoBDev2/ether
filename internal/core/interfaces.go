@@ -760,6 +760,7 @@ type PlaylistMutation struct {
 	VisibleFront []int64 // move before the first of these still-visible entries
 	KeepOrder    bool    // validate the target and anchor for an already-satisfied move
 	MaxItems     int     // optional append capacity
+	SkipSnapshot bool    // caller only needs the change count or error
 }
 type PlaylistMutator interface {
 	MutatePlaylist(context.Context, int64, RatingKey, PlaylistMutation) (*Playlist, int, error)

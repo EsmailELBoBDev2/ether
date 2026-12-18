@@ -543,7 +543,7 @@ func (c *Catalog) readShow(ctx context.Context, id int64, detailRead bool) (*cor
 		}
 		return c.showAfterColdWait(ctx, key, fillErr)
 	}
-	if !strict && st != nil && core.ClientRead(ctx) {
+	if !strict && st != nil && st.detail && core.ClientRead(ctx) {
 		_ = c.hydrate(ctx, showRefreshKey(id), 0, fetch)
 		return &st.t, nil
 	}

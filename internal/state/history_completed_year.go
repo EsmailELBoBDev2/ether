@@ -10,6 +10,21 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+var completedYearTables = []string{"state_completed_year_event", "state_completed_year_title", "state_completed_year_count"}
+var completedYearHistoryTables = append([]string{"state_history"}, completedYearTables...)
+
+func purgeViewerCompletedYears(ctx context.Context, tx *sql.Tx, id int64) error {
+	// Deleting or moving the history already removes the projected plays.
+	// The rollup also leaves empty year rows, so clear the source viewer's
+	// projection in dependency order.
+	for _, table := range completedYearTables {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE user_id=?", id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func init() {
 	const component = "state_completed_year"
 	store.RegisterAfter(component, "state")
@@ -17,13 +32,12 @@ func init() {
 	store.Register(component, 1, completedYearSchema(false))
 	store.RegisterDialect(component, 1, store.Postgres,
 		"LOCK TABLE state_history,catalog_allocated_child IN SHARE ROW EXCLUSIVE MODE;"+completedYearSchema(true))
-	tables := []string{"state_completed_year_event", "state_completed_year_title", "state_completed_year_count"}
-	for _, table := range tables {
+	for _, table := range completedYearTables {
 		store.RegisterLocalTable(table)
 	}
 	store.RegisterRestore(component, func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
-			for _, table := range tables {
+			for _, table := range completedYearTables {
 				if _, err := tx.ExecContext(ctx, "DELETE FROM "+table); err != nil {
 					return err
 				}
@@ -32,7 +46,7 @@ func init() {
 			_, err := tx.ExecContext(ctx, "INSERT INTO state_completed_year_event "+project(""))
 			return err
 		}, nil
-	}, tables...)
+	}, completedYearTables...)
 }
 
 func completedYearTitle(key, show string) string {

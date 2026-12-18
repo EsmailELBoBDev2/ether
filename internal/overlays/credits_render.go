@@ -9,6 +9,7 @@ import (
 	"image/draw"
 	"image/png"
 	"math"
+	"slices"
 
 	"github.com/braedonsaunders/ether/internal/artwork"
 	"golang.org/x/image/font"
@@ -134,11 +135,18 @@ func (top topZonePlan) creditsRect(bounds, safe image.Rectangle, size image.Poin
 		return image.Rectangle{}
 	}
 	var occupied []image.Rectangle
-	if !cfg.Canvas.isHidden("ribbon") && !top.ribbonRect.Empty() {
-		occupied = append(occupied, top.ribbonRect)
-	}
-	if !cfg.Canvas.isHidden("marks") && !top.qualityRect.Empty() {
-		occupied = append(occupied, top.qualityRect)
+	for _, slot := range [...]struct {
+		id   string
+		rect image.Rectangle
+	}{
+		{"ribbon", top.ribbonRect},
+		{"marks", top.qualityRect},
+		{"age", top.standaloneAgeRect},
+	} {
+		p := cfg.Canvas.objectPlacement(slot.id)
+		if !slot.rect.Empty() && !p.Hidden && (p.Opacity == nil || *p.Opacity > 0) {
+			occupied = append(occupied, slot.rect)
+		}
 	}
 	ys := []int{area.Min.Y}
 	for _, r := range occupied {
@@ -146,6 +154,7 @@ func (top topZonePlan) creditsRect(bounds, safe image.Rectangle, size image.Poin
 			ys = append(ys, y)
 		}
 	}
+	slices.Sort(ys)
 	for _, y := range ys {
 		for _, x := range []int{area.Max.X - size.X, area.Min.X} {
 			r := image.Rect(x, y, x+size.X, y+size.Y)

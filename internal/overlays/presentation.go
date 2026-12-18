@@ -508,8 +508,9 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 				local := creditsFromTitle(t)
 				evidence = &local
 			}
-			out.Elements.CreditsScene = creditsScene(*evidence, cfg.CreditsLocal)
-			out.Elements.CreditsLabel = creditsLabel(out.Elements.CreditsScene, lang)
+			scene := creditsScene(*evidence, cfg.CreditsLocal)
+			out.Elements.CreditsLabel = creditsLabel(scene, lang)
+			out.Elements.CreditsFallback = creditsLabel(scene, "en")
 		}
 		if cfg.Status && cfg.RibbonTrigger == RibbonTriggerStatus {
 			out.Elements.statusFallback, out.Elements.StatusColor = showRibbonStatus(t, "en")

@@ -72,6 +72,7 @@ type Conn struct {
 	nc              net.Conn
 	paced           *idleReadConn
 	r               *bufio.Reader
+	bodyInput       bodyDrainReader
 	w               *bufio.Writer
 	commandTimeout  time.Duration
 	statIdleTimeout time.Duration
@@ -260,7 +261,6 @@ func Dial(ctx context.Context, o DialOptions) (*Conn, error) {
 	c := &Conn{
 		nc:              nc,
 		paced:           paced,
-		r:               bufio.NewReaderSize(nc, readBufferSize),
 		w:               bufio.NewWriterSize(nc, 4096),
 		commandTimeout:  o.CommandTimeout,
 		statIdleTimeout: statIdle,
@@ -274,6 +274,8 @@ func Dial(ctx context.Context, o DialOptions) (*Conn, error) {
 		wire:     wire,
 		wireConn: wireConn,
 	}
+	c.bodyInput.Reader = nc
+	c.r = bufio.NewReaderSize(&c.bodyInput, readBufferSize)
 	if err := c.handshake(dctx, o.Username, o.Password); err != nil {
 		c.Close()
 		return nil, err
@@ -347,6 +349,10 @@ func (c *Conn) auth(ctx context.Context, user, pass string) error {
 // broken on I/O failure and reports ctx.Err() in place of the I/O error the
 // interruption caused.
 func (c *Conn) begin(ctx context.Context, timeout time.Duration) (func(error) error, error) {
+	return c.beginInterrupt(ctx, timeout, nil)
+}
+
+func (c *Conn) beginInterrupt(ctx context.Context, timeout time.Duration, drain func() bool) (func(error) error, error) {
 	if c.broken {
 		return nil, ErrConnBroken
 	}
@@ -362,15 +368,27 @@ func (c *Conn) begin(ctx context.Context, timeout time.Duration) (func(error) er
 		c.broken = true
 		return nil, err
 	}
-	stop := context.AfterFunc(ctx, func() { _ = c.nc.SetDeadline(aLongTimeAgo) })
+	finished := make(chan struct{})
+	draining := false
+	stop := context.AfterFunc(ctx, func() {
+		defer close(finished)
+		draining = drain != nil && drain()
+		if draining {
+			_ = c.nc.SetDeadline(minDeadline(dl, time.Now().Add(DefaultIdleReadTimeout)))
+		} else {
+			_ = c.nc.SetDeadline(aLongTimeAgo)
+		}
+	})
 	return func(err error) error {
 		if !stop() {
-			// The watcher fired: I/O may have been cut mid-response.
-			c.broken = true
-			return ctx.Err()
+			<-finished
+			if !draining || err != nil {
+				c.broken = true
+				return ctx.Err()
+			}
 		}
 		if err != nil {
-			if isNetworkError(err) || errors.Is(err, bufio.ErrBufferFull) {
+			if isNetworkError(err) || errors.Is(err, bufio.ErrBufferFull) || errors.Is(err, errBodyDrainLimit) {
 				c.broken = true
 				if ctx.Err() != nil {
 					return ctx.Err()

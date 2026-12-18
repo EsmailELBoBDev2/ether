@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/yenc"
@@ -68,7 +69,10 @@ func (c *Conn) bodyPipelineStarted(ctx context.Context, ids []string, opt *yenc.
 		started()
 	}
 	for i := range ids {
-		end, err = c.begin(ctx, c.commandTimeout)
+		var accepted atomic.Bool
+		end, err = c.beginInterrupt(ctx, c.commandTimeout, func() bool {
+			return accepted.Load() && context.Cause(ctx) != errPrefetchYield
+		})
 		if err != nil {
 			c.broken = true
 			fail(i, err)
@@ -96,6 +100,8 @@ func (c *Conn) bodyPipelineStarted(ctx context.Context, ids []string, opt *yenc.
 			continue
 		}
 		c.bodyStarted = true
+		accepted.Store(true)
+		c.bodyInput.ctx, c.bodyInput.remaining = ctx, cancelledBodyDrainBytes
 		c.inBody = true
 		br := &BodyReader{c: c, end: end}
 		if len(ids) == 1 {
@@ -107,6 +113,7 @@ func (c *Conn) bodyPipelineStarted(ctx context.Context, ids []string, opt *yenc.
 					err = io.ErrUnexpectedEOF
 				}
 				br.finish(err)
+				c.bodyInput.ctx = nil
 				fail(i, br.ioErr)
 				return
 			}
@@ -120,6 +127,7 @@ func (c *Conn) bodyPipelineStarted(ctx context.Context, ids []string, opt *yenc.
 			part, derr = decodeProgressiveBody(br, opt, msg, normalized[i], progress)
 		}
 		cerr := br.Close()
+		c.bodyInput.ctx = nil
 		if br.ioErr != nil {
 			fail(i, br.ioErr)
 			return
@@ -159,4 +167,38 @@ func decodeProgressiveBody(br *BodyReader, opt *yenc.DecodeOptions, msg, id stri
 		return nil, errors.New("reported article prefix has no checked CRC")
 	}
 	return part, nil
+}
+
+const cancelledBodyDrainBytes = 1 << 20
+
+var errBodyDrainLimit = errors.New("nntp: cancelled BODY exceeds drain limit")
+
+// bodyDrainReader limits actual BODY bytes still to be read after cancellation.
+// Bytes already in bufio are free to consume, and no announced article size is
+// trusted. The command still owns its socket until the terminator or failure.
+type bodyDrainReader struct {
+	io.Reader
+	ctx       context.Context
+	remaining int
+}
+
+func (r *bodyDrainReader) Read(p []byte) (int, error) {
+	if r.ctx != nil && r.ctx.Err() != nil {
+		if r.remaining == 0 {
+			return 0, errBodyDrainLimit
+		}
+		p = p[:min(len(p), r.remaining)]
+	}
+	n, err := r.Reader.Read(p)
+	if r.ctx != nil && r.ctx.Err() != nil {
+		r.remaining = max(0, r.remaining-n)
+	}
+	return n, err
+}
+
+func minDeadline(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }

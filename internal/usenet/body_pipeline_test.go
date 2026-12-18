@@ -1116,3 +1116,47 @@ func TestBodyWorkerLeavesQueuedFlightsForPendingSiblings(t *testing.T) {
 		})
 	}
 }
+
+func TestCancelledBodyDrainBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		cause    error
+		size     int
+		reusable bool
+	}{
+		{"seek", context.Canceled, 64 << 10, true},
+		{"hedge", errBodyRaceSettled, 64 << 10, true},
+		{"large remainder", context.Canceled, 2 << 20, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status, body, _ := strings.Cut(pipelineReply(t, strings.Repeat("a", tc.size)), "\r\n")
+			c, err := Dial(context.Background(), DialOptions{
+				Host: "test", DialContext: pipelineDial(t, 1, []string{status + "\r\n", body}, nil),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(nil)
+			c.wireConn.onRead = func(int) {
+				if c.inBody {
+					cancel(tc.cause)
+				}
+			}
+			c.bodyPipeline(ctx, []string{"article@test"}, nil, func(_ int, _ *yenc.Part, err error) {
+				if tc.reusable && err != nil || !tc.reusable && !errors.Is(err, context.Canceled) {
+					t.Fatalf("BODY error = %v", err)
+				}
+			})
+			if c.Broken() == tc.reusable {
+				t.Fatalf("broken = %v, reusable expected = %v", c.Broken(), tc.reusable)
+			}
+			if tc.reusable {
+				if ok, err := c.Stat(context.Background(), "after@test"); !ok || err != nil {
+					t.Fatalf("STAT after drain = %v, %v", ok, err)
+				}
+			}
+		})
+	}
+}

@@ -84,29 +84,30 @@ func (s *Service) sourceProblems() []*record {
 }
 
 func filterSourceProblems(records []*record, q Query, facets bool) []*record {
+	matches := sourceProblemMatcher(q, facets)
+	return slices.DeleteFunc(slices.Clone(records), func(r *record) bool { return !matches(r) })
+}
+
+func sourceProblemMatcher(q Query, facets bool) func(*record) bool {
 	typ, area, severity := strings.TrimSpace(q.Type), strings.TrimSpace(q.Area), strings.TrimSpace(q.Severity)
-	if typ != "" && typ != TypePluginHealth {
-		return nil
-	}
-	if !facets && (area != "" && area != "plugins" || severity != "" && severity != Warning) {
-		return nil
-	}
-	if _, ok := ParseRef(q.Q); ok {
-		return nil
-	}
+	_, hasRef := ParseRef(q.Q)
 	query := strings.ToLower(strings.TrimSpace(q.Q))
-	return slices.DeleteFunc(slices.Clone(records), func(r *record) bool {
-		status := q.Status
-		if status == "" {
-			status = StatusOpen
+	status := q.Status
+	if status == "" {
+		status = StatusOpen
+	}
+	return func(r *record) bool {
+		if hasRef || (typ != "" && typ != r.Type) ||
+			(!facets && ((area != "" && area != "plugins") || (severity != "" && severity != r.Severity))) {
+			return false
 		}
 		// The Problems history tab also includes muted items.
-		if status == StatusResolved {
-			status = StatusMuted
+		if r.Status != status && !(status == StatusResolved && r.Status == StatusMuted) {
+			return false
 		}
-		return r.Status != status || query != "" && !strings.Contains(strings.ToLower(problemHeadline(r).english), query) &&
-			!strings.Contains(strings.ToLower(r.Subject.Name), query) && !strings.Contains(r.Type, query)
-	})
+		return query == "" || strings.Contains(strings.ToLower(problemHeadline(r).english), query) ||
+			strings.Contains(strings.ToLower(r.Subject.Name), query) || strings.Contains(r.Type, query)
+	}
 }
 
 func (s *Service) setSourceMute(id string, mute bool) error {

@@ -833,25 +833,6 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 	if fn == nil {
 		return errors.New("usenet: StatStream without a result function")
 	}
-	if core.PlaybackUsenetCheckSlot(ctx) != nil {
-		var firstErr error
-		for _, id := range messageIDs {
-			present, err := f.Stat(ctx, id)
-			if err != nil {
-				if errors.Is(err, core.ErrBudgetExhausted) || ctx.Err() != nil {
-					return err
-				}
-				if firstErr == nil {
-					firstErr = err
-				}
-				continue
-			}
-			if !fn(id, present) {
-				return nil
-			}
-		}
-		return firstErr
-	}
 	pend := make(map[string]*statPending, len(messageIDs))
 	var order []string // normalized ids, first-seen order
 	for _, id := range messageIDs {
@@ -863,6 +844,25 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 			pend[normalized] = &statPending{caller: id}
 			order = append(order, normalized)
 		}
+	}
+	if core.PlaybackUsenetCheckSlot(ctx) != nil {
+		var firstErr error
+		for _, id := range order {
+			present, err := f.Stat(ctx, id)
+			if err != nil {
+				if errors.Is(err, core.ErrBudgetExhausted) || ctx.Err() != nil {
+					return err
+				}
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			if !fn(pend[id].caller, present) {
+				return nil
+			}
+		}
+		return firstErr
 	}
 	prio := commandPriority(ctx)
 	slotPrio := statSlotPriority(prio)
@@ -1983,8 +1983,9 @@ func (f *Fetcher) CheckBody(ctx context.Context, messageID string, groups []stri
 // takedown. It reads only the =ybegin/=ypart header lines (bounded, so a
 // malicious unterminated line cannot consume memory), checks them against
 // want where want is known (zero fields are unchecked), and then either
-// drains a small remainder so the connection stays reusable or closes the
-// connection so unread bytes cannot poison reuse. It returns an error
+// drains the remainder to keep the connection reusable during playback.
+// Other header checks drain small remainders and close connections with
+// larger unread articles. It returns an error
 // wrapping core.ErrArticleMissing when every provider answered 430/451,
 // and ErrCorrupt when a provider served something that is not the
 // expected yEnc part.

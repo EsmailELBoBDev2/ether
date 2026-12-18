@@ -398,7 +398,7 @@ func (c *Catalog) PersonCreditKeys(ctx context.Context, person int64, types []co
 	if person <= 0 || limit <= 0 || len(types) == 0 {
 		return nil, nil
 	}
-	q, args := personCreditKeysSQL(person, types, limit)
+	q, args := c.personCreditKeysSQL(person, types, limit)
 	rows, err := c.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err

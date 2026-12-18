@@ -97,6 +97,7 @@ func (c *Catalog) PrepareVisibilityEvidence(ctx context.Context, viewer *core.Us
 		return rows.Err()
 	}()
 	if err != nil {
+		core.ReportIncompleteDetailRows(ctx)
 		for _, key := range keys {
 			facts[key] = titleVisibilityEvidence{detailChecked: strict, ownedChecked: owned, releaseChecked: digital}
 		}

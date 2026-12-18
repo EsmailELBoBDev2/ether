@@ -102,6 +102,9 @@ func (c *Catalog) DetailCollection(ctx context.Context, viewer *core.User, id in
 	if name == "" && len(items) > 0 {
 		name = items[0].CollectionName
 	}
+	if len(items) == 0 && c.TMDBConfigured() {
+		core.ReportIncompleteDetailRows(ctx)
+	}
 	return name, c.visibleDetailCollection(ctx, viewer, items), nil
 }
 
@@ -115,6 +118,27 @@ func (c *Catalog) visibleDetailCollection(ctx context.Context, viewer *core.User
 		}
 	}
 	return out
+}
+
+// DetailNextEpisode serves the published successor. A cold successor can
+// still be filled by the existing episode-order lookup behind the response.
+func (c *Catalog) DetailNextEpisode(ctx context.Context, key core.RatingKey) (*core.Title, error) {
+	next, err := c.NextStoredEpisode(ctx, key)
+	if !errors.Is(err, core.ErrNotFound) {
+		if err != nil {
+			core.ReportIncompleteDetailRows(ctx)
+		}
+		return next, err
+	}
+	refreshKey := "detail-next:" + key.String()
+	if !c.refreshMissed(refreshKey) {
+		_ = c.hydrate(ctx, refreshKey, 0, func(bg context.Context) error {
+			bg = WithReadWaitBudget(core.WithoutLocalResponse(bg), hydrateBudget)
+			_, err := c.NextEpisode(bg, key)
+			return err
+		})
+	}
+	return nil, err
 }
 
 // DetailMatches reads both published sources and the legacy recommendation
@@ -148,9 +172,14 @@ func (c *Catalog) DetailMatches(ctx context.Context, viewer *core.User, key core
 	} else if legacy.Valid {
 		recKeys = decodeCrowdKeys(legacy.String)
 	}
-	if key.TMDB() > 0 && c.TMDBConfigured() && !c.refreshMissed("similar:"+key.String()) &&
-		(simErr != nil || recErr != nil || stale(similarAt) || stale(recAt)) {
-		_, _ = c.refreshSimilar(ctx, key, 0)
+	if key.TMDB() > 0 && c.TMDBConfigured() {
+		if !similarJSON.Valid || !recJSON.Valid && !legacy.Valid {
+			core.ReportIncompleteDetailRows(ctx)
+		}
+		if !c.refreshMissed("similar:"+key.String()) &&
+			(simErr != nil || recErr != nil || stale(similarAt) || stale(recAt)) {
+			_, _ = c.refreshSimilar(ctx, key, 0)
+		}
 	}
 	if simErr != nil {
 		similarKeys = nil

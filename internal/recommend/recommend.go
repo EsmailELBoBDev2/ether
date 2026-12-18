@@ -200,6 +200,9 @@ func makeHub(id, title, hubContext string, typ core.MediaType, items []core.Titl
 // Leave part of the shared enrichment allowance for the remaining shelves
 // and their visibility checks.
 func relatedShelfContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if core.DetailRowSnapshot(ctx) {
+		return context.WithCancel(ctx)
+	}
 	if deadline, ok := ctx.Deadline(); ok {
 		return context.WithTimeout(ctx, time.Until(deadline)/2)
 	}
@@ -207,6 +210,9 @@ func relatedShelfContext(ctx context.Context) (context.Context, context.CancelFu
 }
 
 func (r *Recommender) warnRelated(ctx context.Context, source string, err error) {
+	if err != nil {
+		core.ReportIncompleteDetailRows(ctx)
+	}
 	if err == nil || ctx.Err() != nil || errors.Is(err, context.Canceled) {
 		return
 	}

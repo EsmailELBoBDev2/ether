@@ -2,6 +2,7 @@ package personalize
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -38,7 +39,7 @@ const (
 
 // PostPlay implements core.PostPlayer.
 func (e *Engine) PostPlay(ctx context.Context, user *core.User, justWatched core.RatingKey, hc core.HubContext, limit int) ([]core.PostPlayPick, error) {
-	ctx, cancel := core.WithDetailEnrichment(ctx)
+	ctx, cancel := core.WithDetailRowRead(ctx)
 	defer cancel()
 	picks, err := e.BuildPostPlay(ctx, user, justWatched, hc, limit)
 	if ctx.Err() != nil {
@@ -95,9 +96,9 @@ func (e *Engine) BuildPostPlay(ctx context.Context, user *core.User, justWatched
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	// A cold client's quality-based fallback should give way to a personal
-	// queue on the next read. Prefetch can still pin the queue it warmed.
-	if !personal && core.LocalResponse(ctx) {
+	// Detail snapshots can read a published queue without replacing it.
+	// A cold client's fallback should give way to a personal queue.
+	if core.DetailRowSnapshot(ctx) || !personal && core.LocalResponse(ctx) {
 		return picks, nil
 	}
 	hs.mu.Lock()
@@ -148,9 +149,29 @@ func (e *Engine) rankPostPlay(ctx context.Context, user *core.User, justWatched,
 			c.fromSimilar = c.fromSimilar || similar
 		}
 	}
-	if items, err := e.catalog.Similar(ctx, tk, 40); err == nil {
-		add(items, true)
-	} else {
+	loadSimilar := func() ([]core.Title, error) {
+		if stored, ok := e.catalog.(interface {
+			DetailMatches(context.Context, *core.User, core.RatingKey) ([]core.Title, []core.Title, error)
+		}); ok && core.DetailRowSnapshot(ctx) {
+			similar, recommendations, err := stored.DetailMatches(ctx, user, tk)
+			items := make([]core.Title, 0, 40)
+			seen := make(map[core.RatingKey]bool, 40)
+			for _, source := range [][]core.Title{recommendations, similar} {
+				for _, item := range source {
+					if !seen[item.Key] && len(items) < 40 {
+						seen[item.Key] = true
+						items = append(items, item)
+					}
+				}
+			}
+			return items, err
+		}
+		return e.catalog.Similar(ctx, tk, 40)
+	}
+	items, err := loadSimilar()
+	add(items, true)
+	if err != nil {
+		core.ReportIncompleteDetailRows(ctx)
 		e.log.Debug("postplay: similar failed", "key", tk, "err", err)
 	}
 	// Franchise: the next unwatched entry of the same TMDB collection.
@@ -168,6 +189,8 @@ func (e *Engine) rankPostPlay(ctx context.Context, user *core.User, justWatched,
 					franchiseNext = t.Key
 				}
 			}
+		} else if !errors.Is(err, core.ErrNotFound) {
+			core.ReportIncompleteDetailRows(ctx)
 		}
 	}
 	// Because-you-watched and friends: the model's own fresh candidate
@@ -201,6 +224,8 @@ func (e *Engine) rankPostPlay(ctx context.Context, user *core.User, justWatched,
 		}
 		if got, err := e.state.GetMany(ctx, user.ID, keys); err == nil {
 			statuses = got
+		} else {
+			core.ReportIncompleteDetailRows(ctx)
 		}
 	}
 	allowed := e.allowedFor(user)

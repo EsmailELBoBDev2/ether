@@ -723,6 +723,10 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 	}
 	views, hasViews := i.host.Experience.(frontend.RowViews)
 	useRowViews := hasViews && !(placement == frontend.PlacementDetail && (item.IsPluginKey() || item.IsLocalPersonalKey()))
+	if placement == frontend.PlacementDetail && !item.IsPluginKey() && !item.IsLocalPersonalKey() {
+		ctx, _ := frontend.WithDetailRowSnapshot(r.Context())
+		r = r.WithContext(ctx)
+	}
 	// A detail listing can acquire new shelves after its background fill.
 	// Keep existing row leases usable for pagination, but rebuild new visits.
 	viewRequest := frontend.RowViewRequest{Viewer: v, Device: requestDevice(r), Protocol: "vela", Placement: placement, ViewID: libraryID, Tab: tab, Item: item, Refresh: refresh || placement == frontend.PlacementDetail && item != 0 && r.PathValue("id") == ""}
@@ -1617,10 +1621,10 @@ func (i *instance) detailRelatedRows(r *http.Request, v *frontend.Viewer, token 
 	if !ok {
 		return nil
 	}
-	ctx := i.host.Experience.NoProviderWait(r.Context())
+	ctx, incomplete := frontend.WithDetailRowSnapshot(i.host.Experience.NoProviderWait(r.Context()))
 	const detailLimit = 50
 	rows, err := snapshots.SnapshotRows(ctx, frontend.RowRequest{Viewer: v, Device: requestDevice(r), Placement: frontend.PlacementDetail, Item: key, Limit: detailLimit})
-	if err != nil || len(rows) == 0 {
+	if err != nil || ctx.Err() != nil || incomplete() || len(rows) == 0 {
 		return nil
 	}
 	assignRowKeys(rows)
@@ -1628,7 +1632,7 @@ func (i *instance) detailRelatedRows(r *http.Request, v *frontend.Viewer, token 
 	rowRequest := r.Clone(ctx)
 	rowRequest.SetPathValue("id", "")
 	wires, err := i.rowsToWire(rowRequest, v, token, rows, nil, nil, false, detailLimit)
-	if err != nil {
+	if err != nil || len(wires) != len(rows) {
 		return nil
 	}
 	return slices.DeleteFunc(wires, func(row object) bool {

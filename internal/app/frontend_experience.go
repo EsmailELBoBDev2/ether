@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/catalog"
@@ -970,7 +971,9 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			if err != nil {
 				return frontend.HomeRevision{}, err
 			}
-			revision.Recommendations = a.recommendationRevision(u.ID)
+			if a.personalize != nil {
+				revision.Recommendations = a.personalize.RecommendationRevisionContext(ctx, u.ID)
+			}
 			if protocol == "plex" || protocol == "vela" {
 				now := time.Now()
 				if clock := a.fixtureClock(); clock != nil {
@@ -1954,7 +1957,12 @@ func (s *surfaceExperience) readRows(ctx context.Context, req frontend.RowReques
 		return rows, nil
 	}
 	s.rowMu.Unlock()
-	rows, err := s.loadRows(ctx, req, issue)
+	var pending atomic.Bool
+	observed := frontend.WithFullHomeWorkPending(ctx, func() {
+		pending.Store(true)
+		frontend.ReportHomeWorkPending(ctx)
+	})
+	rows, err := s.loadRows(observed, req, issue)
 	if err != nil {
 		return nil, err
 	}
@@ -1963,7 +1971,7 @@ func (s *surfaceExperience) readRows(ctx context.Context, req frontend.RowReques
 	}
 	// A model can finish while a cold snapshot uses the previous model.
 	// Serve this policy-checked response and let the next read use the new model.
-	if s.rowRecommendationRevision(req) == gen.recommendations {
+	if !pending.Load() && s.rowRecommendationRevision(req) == gen.recommendations {
 		s.storeRows(key, viewerID, gen, rows)
 	}
 	return rows, nil
@@ -2017,8 +2025,9 @@ func (s *surfaceExperience) refreshRows(parent context.Context, key string, gen 
 	if s.rowRecommendationRevision(req) != gen.recommendations {
 		return
 	}
-	rows, err := s.loadRows(ctx, req, issue)
-	if err != nil || s.checkRowCacheRevision(ctx, req, gen) != nil {
+	var pending atomic.Bool
+	rows, err := s.loadRows(frontend.WithFullHomeWorkPending(ctx, func() { pending.Store(true) }), req, issue)
+	if err != nil || pending.Load() || s.checkRowCacheRevision(ctx, req, gen) != nil {
 		return
 	}
 	var viewerID int64

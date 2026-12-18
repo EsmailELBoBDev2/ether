@@ -1287,8 +1287,15 @@ func (e *Engine) HubItemsFor(ctx context.Context, u *core.User, hc core.HubConte
 		hc.SectionID = e.firstSectionID(ctx, section)
 	}
 	pl := e.planFor(ctx, user.ID, e.sectionFor(section, hc))
-	selected, shared := e.modelForPage(ctx, &user, hc, exclusionSig)
+	var selected, shared *userModel
+	needsModel := pl.needsRecommendationModel(user.ID, hc)
+	if needsModel {
+		selected, shared = e.modelForPage(ctx, &user, hc, exclusionSig)
+	}
 	owner, _ := e.ownerRows(ctx, &user, hc, section, pl, false, selected)
+	if selected == nil {
+		selected = &userModel{user: user, generic: true, taste: &Taste{}}
+	}
 	models := []*userModel{selected}
 	if shared != nil && shared != selected {
 		models = append(models, shared)
@@ -1306,7 +1313,9 @@ func (e *Engine) HubItemsFor(ctx context.Context, u *core.User, hc core.HubConte
 			continue
 		}
 		mod, _ = withSharedChart(mod, shared)
-		mod, _, _ = e.libraryCandidates(ctx, &user, section, hc, mod)
+		if needsModel {
+			mod, _, _ = e.libraryCandidates(ctx, &user, section, hc, mod)
+		}
 		a := &assembly{visit: int64(day), plan: pl, model: mod, user: user, hc: hc, section: section, limit: limit,
 			owner:   append(append([]*candRow{}, owner...), e.pageRows(ctx, pl, mod, owner, &user, section, scopedLibrary)...),
 			allowed: allowed, excluded: excluded, day: day, intent: intent, tune: &tune,

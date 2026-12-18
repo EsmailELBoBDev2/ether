@@ -220,6 +220,14 @@ func gateSequence(cs []perfharness.Client, quick bool) []perfharness.Client {
 			}
 			steps = append(steps, st)
 		}
+		if cs[i].Name == "plex-appletv" {
+			index := slices.IndexFunc(steps, func(step perfharness.Step) bool { return step.Name == "/hubs cold Home" })
+			if index > 0 {
+				cold := steps[index]
+				copy(steps[1:index+1], steps[:index])
+				steps[0] = cold
+			}
+		}
 		cs[i].Steps = steps
 	}
 	return cs
@@ -682,9 +690,6 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 			t.Fatal(err)
 		}
 	}
-	if perfAppStarted != nil {
-		perfAppStarted(a)
-	}
 	// Cache keys without the wall-clock minute, so a replay that crosses a
 	// minute hits and misses as one that does not: the comparison is of
 	// work, not of when the replay ran.
@@ -700,21 +705,22 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 	if err := a.catalog.ReplacePopularityIndexes(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// The owner's Home is measured with their personalization model built
-	// (taste, bandit rows, crowd rows), as a production server serves it,
-	// not the cold-start screen a just-started server answers with.
-	if users, err := a.users.Users(ctx); err != nil {
+	// Publish candidate output before opening any client listener. The
+	// restarted gate App must serve it without a startup model build.
+	if err := a.personalize.Rebuild(ctx, &core.User{ID: -1}); err != nil {
 		t.Fatal(err)
-	} else {
-		for i := range users {
-			if users[i].ID == viewers[0].ID {
-				if err := a.personalize.Rebuild(ctx, &users[i]); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
+	}
+	owner, err := a.users.ActiveUser(ctx, viewers[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.personalize.Rebuild(ctx, owner); err != nil {
+		t.Fatal(err)
 	}
 	if sweep {
+		if perfAppStarted != nil {
+			perfAppStarted(a)
+		}
 		routeReplay[0](ctx, a, options, viewers, trace)
 		return nil
 	}
@@ -725,6 +731,21 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 		t.Fatal(err)
 	}
 	t.Logf("%s: hidden churn republish wrote %d rows, writer held %s", name, hiddenChurn.RowsMax, hiddenChurn.DBTime)
+	a.Close()
+	a, err = New(ctx, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	a.catalog.FreezeCacheMinute()
+	if scale.PluginItems > 0 {
+		if err := perfharness.PublishPluginShelfFixture(ctx, a.pluginsRT.kindCatalog, dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if perfAppStarted != nil {
+		perfAppStarted(a)
+	}
 	server := httptest.NewServer(a.Handler())
 	defer server.Close()
 	a.frontends.start(ctx, server.Listener.Addr())

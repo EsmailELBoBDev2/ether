@@ -363,6 +363,9 @@ func (a *App) onPluginItemsSyncEvent(ev pluginitems.SyncEvent) {
 			Trigger:     trigger,
 		}, events.WithSource("pluginitems"))
 	case "completed":
+		if a.personalize != nil && ev.Added+ev.Updated+ev.Removed > 0 {
+			a.personalize.LibraryChanged()
+		}
 		a.publishEvent(events.EventLibrarySyncCompleted, events.LibrarySyncCompletedPayload{
 			LibraryID:   libID,
 			LibraryName: libName,

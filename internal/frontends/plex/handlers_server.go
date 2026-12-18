@@ -477,6 +477,15 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) modelAccount(ctx context.Context, u frontend.User) model.Account {
+	if tp := s.svc().trackPrefs; tp != nil {
+		if rules, err := tp.GetRules(ctx, u.ID); err == nil {
+			return modelAccountWithRules(u, &rules)
+		}
+	}
+	return modelAccountWithRules(u, nil)
+}
+
+func modelAccountWithRules(u frontend.User, rules *frontend.PlaybackPreferenceRules) model.Account {
 	id := plexAccountID(u)
 	a := model.Account{
 		ID:              id,
@@ -491,22 +500,13 @@ func (s *Server) modelAccount(ctx context.Context, u frontend.User) model.Accoun
 	if len(u.SubtitleLanguages) > 0 {
 		a.DefaultSubtitleLang = u.SubtitleLanguages[0]
 	}
-	if tp := s.svc().trackPrefs; tp != nil {
-		if rules, err := tp.GetRules(ctx, u.ID); err == nil {
-			// Project the effective (layered) preferences: account,
-			// household (user 0) and viewer rules all count, so a viewer
-			// who inherits Always-on/English reads the same here as one
-			// who saved it themselves (#617). With nothing configured at
-			// any layer GetRules returns the defaults (mode off, no
-			// languages), which leaves this document unchanged.
-			// Plex account subtitleMode: 0 manual, 1 with foreign audio, 2 always.
-			a.SubtitleMode = plexSubtitleMode(rules.SubtitleMode)
-			if len(rules.SubtitleLanguages) > 0 {
-				a.DefaultSubtitleLang = rules.SubtitleLanguages[0]
-			}
-			if len(rules.AudioLanguages) > 0 {
-				a.DefaultAudioLanguage = rules.AudioLanguages[0]
-			}
+	if rules != nil {
+		a.SubtitleMode = plexSubtitleMode(rules.SubtitleMode)
+		if len(rules.SubtitleLanguages) > 0 {
+			a.DefaultSubtitleLang = rules.SubtitleLanguages[0]
+		}
+		if len(rules.AudioLanguages) > 0 {
+			a.DefaultAudioLanguage = rules.AudioLanguages[0]
 		}
 	}
 	return a
@@ -522,8 +522,26 @@ func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	mc := &model.MediaContainer{Identifier: "com.plexapp.system.accounts"}
+	batch, canBatch := s.svc().trackPrefs.(interface {
+		GetRulesMany(context.Context, []int64) (map[int64]frontend.PlaybackPreferenceRules, error)
+	})
+	var accountRules map[int64]frontend.PlaybackPreferenceRules
+	if canBatch {
+		ids := make([]int64, 0, len(users))
+		for _, u := range users {
+			ids = append(ids, u.ID)
+		}
+		accountRules, _ = batch.GetRulesMany(r.Context(), ids)
+	}
 	for _, u := range users {
-		account := s.modelAccount(r.Context(), u)
+		var account model.Account
+		if !canBatch {
+			account = s.modelAccount(r.Context(), u)
+		} else if rules, ok := accountRules[u.ID]; ok {
+			account = modelAccountWithRules(u, &rules)
+		} else {
+			account = modelAccountWithRules(u, nil)
+		}
 		account.Thumb = s.accountAvatarURL(r, &u)
 		mc.Account = append(mc.Account, account)
 	}

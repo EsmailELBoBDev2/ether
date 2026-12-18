@@ -4569,9 +4569,8 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		}
 		lowBitrate := bitrateScore(sizedForEpisode(rel), t) < 0
 		upscaled := upscales.isUpscale(rel, isAnime)
-		starved := lowBitrate || upscaled
 		yearGuessed := seriesYearGuessed(rel, t, sreq)
-		facts := formatFacts{starved: starved, lowBitrate: lowBitrate, viewerLanguage: langMatch, originalLanguage: titleOriginalLanguage(t), viewerSubs: hasSubs, yearDiffers: yearGuessed, pastRetention: s.pastRetention(rel, now)}
+		facts := formatFacts{upscaled: upscaled, lowBitrate: lowBitrate, viewerLanguage: langMatch, originalLanguage: titleOriginalLanguage(t), viewerSubs: hasSubs, yearDiffers: yearGuessed, pastRetention: s.pastRetention(rel, now)}
 		sc, err := s.scoreRelease(rel, profile, req.Client, t, policyResult, facts)
 		if errors.Is(err, errFormatTimeout) {
 			// One (possibly hostile) release name must not fail the whole
@@ -4677,7 +4676,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 				switch {
 				case upscaled:
 					note("presumed upscale: ranked one resolution lower")
-				case lowBitrate:
+				case sc.bitrateDemoted:
 					note("too little bitrate for its resolution: ranked one resolution lower")
 				}
 			}
@@ -4720,6 +4719,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 				}
 			}
 		}
+		starved := upscaled || sc.bitrateDemoted
 		keys := keysFor(rel, starved, rc)
 		if addonOrdered && keys.addonOrder <= 0 {
 			keys.addonOrder = addonPos
@@ -4995,10 +4995,11 @@ const maxPluginPoints = 100000
 
 // releaseScore is one release's custom format score and its parts.
 type releaseScore struct {
-	total   int // every matching format: ranks the release
-	counted int // the owner's and imported formats: held to the minimum score
-	matches []FormatMatch
-	compat  string
+	total          int // every matching format: ranks the release
+	counted        int // the owner's and imported formats: held to the minimum score
+	matches        []FormatMatch
+	compat         string
+	bitrateDemoted bool
 }
 
 // scoreRelease scores a release for a profile and client: the owner's and
@@ -5022,6 +5023,7 @@ func scoreReleaseWith(scorer *FormatScorer, rel core.Release, profile core.Quali
 	if err != nil {
 		return releaseScore{}, err
 	}
+	facts.bitrateDemoted = facts.lowBitrate && !profileKeepsBitrateTier(formatRel.Info, profile, matches)
 	total := counted
 	revisionScored := false
 	for _, m := range matches {
@@ -5067,7 +5069,7 @@ func scoreReleaseWith(scorer *FormatScorer, rel core.Release, profile core.Quali
 		total += score
 		matches = append(matches, FormatMatch{ID: id, Name: r.Name, Score: score})
 	}
-	return releaseScore{total: total, counted: counted, matches: matches, compat: compatibilityNote(formatRel, caps, t)}, nil
+	return releaseScore{total: total, counted: counted, matches: matches, compat: compatibilityNote(formatRel, caps, t), bitrateDemoted: facts.bitrateDemoted}, nil
 }
 
 // rejectReason returns "" to accept, or the reason to drop a release.

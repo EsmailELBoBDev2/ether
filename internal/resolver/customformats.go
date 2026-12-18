@@ -24,6 +24,8 @@ type FormatMatch struct {
 	// revision marks a scored match that depends on this release's revision
 	// tag. The ranking then skips Ether's built-in revision bonus.
 	revision bool
+	// qualityPreference marks a match on a stated resolution or size cap.
+	qualityPreference bool
 }
 
 type compiledSpec struct {
@@ -354,10 +356,11 @@ func (s *FormatScorer) applyScores(matched []formatMemoMatch, scores map[string]
 		score := scores[f.def.ID]
 		total += score
 		matches[i] = FormatMatch{
-			ID:       f.def.ID,
-			Name:     f.def.Name,
-			Score:    score,
-			revision: score != 0 && m.revisionCandidate,
+			ID:                f.def.ID,
+			Name:              f.def.Name,
+			Score:             score,
+			revision:          score != 0 && m.revisionCandidate,
+			qualityPreference: m.qualityPreference,
 		}
 	}
 	return total, matches
@@ -382,6 +385,7 @@ func (s *FormatScorer) matchFormats(r core.Release, original string) ([]formatMe
 			anyOK      bool
 		}
 		groups := map[string]*group{}
+		m := formatMemoMatch{index: fi}
 		for _, spec := range f.specs {
 			g := groups[spec.implementation]
 			if g == nil {
@@ -391,6 +395,10 @@ func (s *FormatScorer) matchFormats(r core.Release, original string) ([]formatMe
 			match, err := specMatch(spec, *in, original)
 			if err != nil {
 				return nil, false, fmt.Errorf("custom format %q: %w", f.def.Name, errFormatTimeout)
+			}
+			if match && !spec.negate && (spec.implementation == "ResolutionSpecification" ||
+				(spec.implementation == "SizeSpecification" && spec.maxGiB > 0)) {
+				m.qualityPreference = true
 			}
 			if spec.negate {
 				match = !match
@@ -409,7 +417,6 @@ func (s *FormatScorer) matchFormats(r core.Release, original string) ([]formatMe
 		if !ok {
 			continue
 		}
-		m := formatMemoMatch{index: fi}
 		if (in.Info.Proper || in.Info.Repack) && groups["ReleaseTitleSpecification"] != nil {
 			plain, cached := withoutRevision[f.def.App]
 			if !cached {

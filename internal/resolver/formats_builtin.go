@@ -59,7 +59,8 @@ func BuiltinFormatName(id string) string { return builtinFormatNames[id] }
 // formatFacts is what the built-in formats read besides the release, the
 // profile and the client.
 type formatFacts struct {
-	starved          bool                // below its bitrate floor or a presumed upscale: no HDR credit
+	upscaled         bool                // presumed upscale
+	bitrateDemoted   bool                // below its bitrate floor without a matching quality preference
 	lowBitrate       bool                // below its bitrate floor
 	viewerLanguage   viewerLanguageMatch // matches the viewer's ordered audio languages
 	originalLanguage string              // title's original language, when known
@@ -77,7 +78,7 @@ func builtinFormatMatches(rel core.Release, profile core.QualityProfile, caps co
 	if slices.Contains(core.FormatSources, info.Source) {
 		add(core.SourceFormat(info.Source))
 	}
-	if !f.starved {
+	if !f.upscaled && !f.bitrateDemoted {
 		if info.DolbyVision && profile.AllowDolbyVision {
 			add(core.FormatDolbyVision)
 		}

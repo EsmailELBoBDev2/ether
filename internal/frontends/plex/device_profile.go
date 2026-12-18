@@ -982,10 +982,43 @@ func applyDeviceTargetLimits(rule devicePlaybackRule, target *deviceMediaRule, i
 				p.opts.MaxBitrateKbps = n
 			}
 		}
-		if height > 0 && (p.caps.MaxHeight == 0 || height < p.caps.MaxHeight) {
-			p.caps.MaxHeight = height
-			p.caps.ExplicitMaxHeight = true
-			p.caps.MaxHeightSource = fmt.Sprintf("device profile target limit (%s=%s)", l.field, l.value)
+		limitTargetHeight(&p.caps, l.codec, target.video, height, false, fmt.Sprintf("device profile target limit (%s=%s)", l.field, l.value))
+	}
+}
+
+// limitTargetHeight applies a target's height bound to the codecs it names. A
+// bound on H.264 says nothing about HEVC sent to the same target, so it caps
+// the whole picture only when it covers every codec the target carries.
+// decoderOnly keeps even that bound on its named codecs.
+func limitTargetHeight(caps *frontend.ClientCaps, codecs, targetVideo string, height int, decoderOnly bool, source string) {
+	if height <= 0 {
+		return
+	}
+	// splitList drops the wildcard, so it is checked on the raw lists.
+	named := splitList(codecs)
+	everyCodec := strings.Contains(codecs, "*")
+	if !everyCodec && !decoderOnly && !strings.Contains(targetVideo, "*") {
+		everyCodec = !slices.ContainsFunc(splitList(targetVideo), func(codec string) bool {
+			return !slices.Contains(named, codec)
+		})
+	}
+	if everyCodec {
+		if caps.MaxHeight == 0 || height < caps.MaxHeight {
+			caps.MaxHeight = height
+			caps.ExplicitMaxHeight = true
+			caps.MaxHeightSource = source
+		}
+		return
+	}
+	for _, codec := range named {
+		if !profileContains(targetVideo, codec) {
+			continue
+		}
+		if caps.VideoMaxHeights == nil {
+			caps.VideoMaxHeights = map[string]int{}
+		}
+		if old := caps.VideoMaxHeights[codec]; old == 0 || height < old {
+			caps.VideoMaxHeights[codec] = height
 		}
 	}
 }
@@ -1067,26 +1100,10 @@ func applyExtraTranscodeTargetLimits(extra, protocol string, target *deviceMedia
 				p.opts.MaxBitrateKbps = n
 			}
 		}
-		if height > 0 && sn != "*" &&
-			(plexAndroidTVProduct(p.caps.Product) || strings.EqualFold(p.caps.Product, "Plex for Apple TV")) &&
-			(a["name"] == "video.height" || a["name"] == "video.width") {
-			for _, codec := range splitList(sn) {
-				if profileContains(targetVideo, codec) {
-					if p.caps.VideoMaxHeights == nil {
-						p.caps.VideoMaxHeights = map[string]int{}
-					}
-					if old := p.caps.VideoMaxHeights[codec]; old == 0 || height < old {
-						p.caps.VideoMaxHeights[codec] = height
-					}
-				}
-			}
-			continue
-		}
-		if height > 0 && (p.caps.MaxHeight == 0 || height < p.caps.MaxHeight) {
-			p.caps.MaxHeight = height
-			p.caps.ExplicitMaxHeight = true
-			p.caps.MaxHeightSource = formatLimitationSource(a["scope"], a["scopeName"], a["name"], limitationValue(a))
-		}
+		// Android TV and Apple TV name a decoder here even when it is the target's only codec.
+		decoderOnly := (plexAndroidTVProduct(p.caps.Product) || strings.EqualFold(p.caps.Product, "Plex for Apple TV")) &&
+			(a["name"] == "video.height" || a["name"] == "video.width")
+		limitTargetHeight(&p.caps, sn, targetVideo, height, decoderOnly, formatLimitationSource(a["scope"], a["scopeName"], a["name"], limitationValue(a)))
 	}
 }
 

@@ -194,6 +194,11 @@ type Options struct {
 
 // App is a running Ether server.
 type App struct {
+	streamScopes         streamScopes // provider scope per open vault stream
+	scopeMu              sync.Mutex   // orders provider scope updates
+	rechecker            *vault.Rechecker
+	scopeSynced          bool
+	syncedScope          string
 	catalogueAdmission   *semaphore.Weighted
 	catalogueBulkReserve *semaphore.Weighted
 	sqliteReadGate       *store.CatalogueReadGate
@@ -1045,6 +1050,7 @@ func (a *App) applyConfig(c config.Config) {
 	a.llmHealth.SetConfig(c.LLM)
 	a.llm.UpdateConfig(c.LLM)
 	a.fetcher.UpdateConfig(c.Usenet)
+	a.syncProviderScope()
 	a.sites.ApplyConfig(c)
 	// Plugin sources join the search manager and the resolver in the one
 	// search order, so fan-out and ranking ties follow the same priorities.

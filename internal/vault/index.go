@@ -262,6 +262,13 @@ ALTER TABLE vault_releases ADD COLUMN outcome_scope TEXT NOT NULL DEFAULT '';
 	// Rejected retention reads rejected rows only, oldest first; its
 	// statements repeat this predicate (rejectedRowsWhere).
 	store.Register("vault", 23, `CREATE INDEX vault_rejected_order ON vault_releases(added, key, dead, len) WHERE `+rejectedRowsWhere+`;`)
+	// The deployment's one recheck walk: who holds it, until when, and when
+	// its last check began (database clock, milliseconds).
+	store.Register("vault", 24, `
+CREATE TABLE vault_recheck_lease (id INTEGER PRIMARY KEY, node_id TEXT NOT NULL DEFAULT '', expires_at BIGINT NOT NULL DEFAULT 0, last_check BIGINT NOT NULL DEFAULT 0);
+INSERT INTO vault_recheck_lease(id) VALUES (1);
+`)
+	store.RegisterLocalTable("vault_recheck_lease")
 }
 
 const (
@@ -766,7 +773,10 @@ func (v *library) SpeedSampleKeys(ctx context.Context) ([]Key, error) {
 }
 
 func (v *library) Entry(ctx context.Context, k Key) (Entry, error) {
-	return scan(v.DB.QueryRowContext(ctx, "SELECT "+columns+" FROM vault_releases WHERE key=? AND dead=0", k))
+	var scope string
+	x, e := scanEntry(v.DB.QueryRowContext(ctx, "SELECT "+columns+",outcome_scope FROM vault_releases WHERE key=? AND dead=0", k), &scope)
+	x.Scope = scope
+	return x, e
 }
 func (v *library) entries(ctx context.Context, where string, args ...any) ([]Entry, error) {
 	return v.queryEntries(ctx, "SELECT "+columns+" FROM vault_releases WHERE dead=0 AND "+where, args...)
@@ -1563,23 +1573,28 @@ func (v *library) ByAliases(ctx context.Context, aliases []Alias) (Known, bool, 
 		match[i] = "(a.indexer_id=? AND a.release_id=?)"
 		args = append(args, a.Indexer, a.ID)
 	}
-	rows, e := v.DB.QueryContext(ctx, `SELECT r.key,r.dead,r.outcome_reason,a.indexer_id,a.release_id FROM vault_aliases a JOIN vault_releases r ON a.key=r.key
+	// A Dead a check proved on the current providers ranks below a good
+	// record, evicted or not, and above a rejection.
+	cur := v.providerScope()
+	sticky := `(r.health=` + strconv.Itoa(int(HealthDead)) + ` AND r.outcome_scope<>'' AND r.outcome_scope=?)`
+	rows, e := v.DB.QueryContext(ctx, `SELECT r.key,r.dead,r.outcome_reason,CASE WHEN `+sticky+` THEN 1 ELSE 0 END,a.indexer_id,a.release_id FROM vault_aliases a JOIN vault_releases r ON a.key=r.key
 		WHERE (`+strings.Join(match, " OR ")+`) AND (r.dead=0 OR r.kind IN ('usenet','`+kindRejected+`'))
-		ORDER BY CASE r.dead WHEN 0 THEN 0 WHEN 2 THEN 1 WHEN 3 THEN 2 WHEN 4 THEN 3 ELSE 4 END, r.key`, args...)
+		ORDER BY CASE WHEN r.dead=0 AND `+sticky+` THEN 2 WHEN r.dead=0 THEN 0 WHEN r.dead=2 THEN 1 WHEN r.dead=3 THEN 3 WHEN r.dead=4 THEN 4 ELSE 5 END, r.key`,
+		append(append([]any{cur}, args...), cur)...)
 	if e != nil {
 		return Known{}, false, e
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var key Key
-		var dead int
+		var dead, sticky int
 		var reason string
 		var a Alias
-		if e = rows.Scan(&key, &dead, &reason, &a.Indexer, &a.ID); e != nil {
+		if e = rows.Scan(&key, &dead, &reason, &sticky, &a.Indexer, &a.ID); e != nil {
 			return Known{}, false, e
 		}
 		if k.Key == "" {
-			k.Key, k.State, k.Reason = key, OutcomeState(dead), reason
+			k.Key, k.State, k.Reason, k.DeadHere = key, OutcomeState(dead), reason, sticky == 1
 		}
 		if key == k.Key {
 			k.Matched = append(k.Matched, a)
@@ -1830,12 +1845,19 @@ func (v *library) update(ctx context.Context, k Key, set string, a ...any) error
 	}
 	return e
 }
+
+// MarkHealth stores health that is not a scoped article check (playback
+// outcomes, failover, debrid checks). It leaves a Dead seen on the current
+// providers alone, proved by a check or seen mid-play; only a genuine
+// healthy read (MarkHealthyRead) or a later check replaces one.
 func (v *library) MarkHealth(ctx context.Context, k Key, h Health) error {
-	if err := v.update(ctx, k, "health=?,health_at=?", h, v.Now().Unix()); err != nil {
-		return err
-	}
-	v.healthChanged(ctx, k, h)
-	return nil
+	_, err := v.markHealthStored(ctx, k, h)
+	return err
+}
+
+// markHealthStored is MarkHealth, reporting whether the row was written.
+func (v *library) markHealthStored(ctx context.Context, k Key, h Health) (bool, error) {
+	return v.markUnscoped(ctx, k, h, stickyDead, v.stickyArgs()...)
 }
 
 func (v *library) MarkHealthIfUnchanged(ctx context.Context, observed Entry, h Health) (bool, error) {

@@ -34,6 +34,8 @@ type library struct {
 	keepTables      bool
 	partsCatalogue  bool
 	cap             atomic.Pointer[quotaCap] // nil = no limit
+	scope           atomic.Pointer[string]   // the Usenet provider set's scope (HealthScope)
+	leaseNow        func() int64             // tests: the recheck lease's clock (ms); nil = the database's
 	quotaWarned     atomic.Bool
 	mu              sync.Mutex // writer name and transaction ordering on standalone SQLite
 	writer          string

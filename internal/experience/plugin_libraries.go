@@ -2971,7 +2971,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 		rowLimit      = 20
 		// Bound both the candidate count per row and the time across browses.
 		rowScanLimit = 5_000
-		browseBudget = 2 * time.Second
+		browseBudget = 6 * time.Second
 	)
 	s.queueOwnerLibraryOpen(ctx, v, lib)
 	tabID = strings.TrimSpace(tabID)

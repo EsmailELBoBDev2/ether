@@ -93,7 +93,15 @@ func TestPluginShelfReadFailureIsRetryable(t *testing.T) {
 		t.Fatalf("combined Home: status=%d headers=%v body=%s", rr.Code, rr.Header(), rr.Body.String())
 	}
 	readErr = nil
-	if rr := serve(combined); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "Opening Cut") {
+	// The cut-short screen was stored, so the next visit may show it once
+	// more; it is rebuilt behind that response and must then recover.
+	var rr *httptest.ResponseRecorder
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if rr = serve(combined); rr.Code == http.StatusOK && strings.Contains(rr.Body.String(), "Opening Cut") {
+			break
+		}
+	}
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "Opening Cut") {
 		t.Fatalf("combined Home after recovery: status=%d body=%s", rr.Code, rr.Body.String())
 	}
 }
@@ -222,8 +230,17 @@ func TestIncompletePluginShelfServesRowsWithoutPublishingCaches(t *testing.T) {
 		t.Fatalf("empty timeout with no complete snapshot: status=%d headers=%v", rr.Code, rr.Header())
 	}
 	partial, readErr = false, nil
+	// A stored cut-short screen may be shown once more while it is rebuilt
+	// behind the response; the rebuilt full screen must replace it.
 	for _, path := range paths {
-		if rr := section(path); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "Opening Cut") {
+		var rr *httptest.ResponseRecorder
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			rr = section(path)
+			if rr.Code == http.StatusOK && strings.Contains(rr.Body.String(), "Opening Cut") || time.Now().After(deadline) {
+				break
+			}
+		}
+		if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "Opening Cut") {
 			t.Fatalf("recovered %s: status=%d body=%s", path, rr.Code, rr.Body.String())
 		}
 	}

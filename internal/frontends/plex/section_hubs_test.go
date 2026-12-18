@@ -205,10 +205,15 @@ func TestPlexWebSectionHubsFollowRecommendationRevision(t *testing.T) {
 
 	revision.Store(2)
 	f.srv.refreshHome(oldKey)
-	if got := recommender.builds.Load(); got != 1 {
-		t.Fatalf("superseded background refresh built %d screens", got)
+	// The viewer's permissions are unchanged, so the older screen is rebuilt
+	// behind the response when the recommendation revision moves.
+	if got := recommender.builds.Load(); got != 2 {
+		t.Fatalf("background refresh after a revision change built %d screens, want 2", got)
 	}
 	refreshed := read(exact)
+	if got := recommender.builds.Load(); got != 2 {
+		t.Fatalf("the refreshed screen was not served from the cache: %d builds", got)
+	}
 	if len(refreshed) != 14 || refreshed[0] != "movie.trending" || !slices.Contains(refreshed, "movie.top10") {
 		t.Fatalf("same URL kept the old rows: %v", refreshed)
 	}

@@ -64,10 +64,11 @@ func (c *buildCountingRecommender) HomeHubs(ctx context.Context, u *core.User, n
 
 // TestHomeCacheRevisionContract pins what may be served from a viewer's
 // cached Home: devices with the same effective profile share a cached screen;
-// a viewer revision change (watch state, playlists, exclusions) is rebuilt
-// on the request; the shared policy epoch only refreshes behind the response
-// for an unrestricted viewer, but is rebuilt on the request for a restricted
-// one.
+// a viewer revision change (watch state, playlists, exclusions) shows the
+// older screen once more and rebuilds behind the response while the viewer's
+// permissions are unchanged; the shared policy epoch likewise only refreshes
+// behind the response for an unrestricted viewer, but is rebuilt on the
+// request for a restricted one.
 func TestHomeCacheRevisionContract(t *testing.T) {
 	var mu sync.Mutex
 	revs := map[int64]experience.HomeRevision{}
@@ -112,8 +113,19 @@ func TestHomeCacheRevisionContract(t *testing.T) {
 		t.Fatal("an unrestricted viewer waited for a rebuild on a shared policy change")
 	}
 	setRev(ownerUser.ID, func(r *experience.HomeRevision) { r.Viewer = "watched-more" })
-	if hard := home(ownerToken, "living-room"); hard == first {
-		t.Fatal("a viewer revision change was served from the cache")
+	// The permission inputs are unchanged, so the older screen is shown once
+	// more and rebuilt behind the response.
+	if once := home(ownerToken, "living-room"); once != first {
+		t.Fatal("a viewer revision change made the viewer wait for a rebuild")
+	}
+	var rebuilt string
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if rebuilt = home(ownerToken, "living-room"); rebuilt != first {
+			break
+		}
+	}
+	if rebuilt == first {
+		t.Fatal("a viewer revision change was never rebuilt behind the response")
 	}
 
 	kid := home("kid-token", "kid-tv")

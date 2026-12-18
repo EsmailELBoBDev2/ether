@@ -10,6 +10,13 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 
+// A cold Home on a large catalogue needs several seconds. A slow first
+// answer is better than an empty screen that the client then keeps.
+const (
+	homeScreenBudget  = 10 * time.Second
+	homeRowReadBudget = 3 * time.Second
+)
+
 type homeRowBudgetKey struct{}
 
 type homeRowBudget struct {
@@ -18,15 +25,21 @@ type homeRowBudget struct {
 }
 
 func withHomeRowBudget(ctx context.Context) context.Context {
+	// A cold Home build gets its own clock: an earlier, shorter deadline on
+	// the request would cut it to an empty screen.
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < homeScreenBudget {
+		detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), homeScreenBudget+2*time.Second)
+		context.AfterFunc(detached, cancel)
+		ctx = detached
+	}
 	// Leave time for layout and encoding once the row reads stop.
-	until := time.Now().Add(1400 * time.Millisecond)
+	until := time.Now().Add(homeScreenBudget)
 	if deadline, ok := ctx.Deadline(); ok && deadline.Add(-300*time.Millisecond).Before(until) {
 		until = deadline.Add(-300 * time.Millisecond)
 	}
-	budget := &homeRowBudget{until: until}
-	return frontend.WithHomeWorkPending(context.WithValue(ctx, homeRowBudgetKey{}, budget), func() {
-		budget.partial.Store(true)
-	})
+	// No WithHomeWorkPending here: it switches the row builders to "ready
+	// rows only", and a cold Home then answers with no rows at all.
+	return context.WithValue(ctx, homeRowBudgetKey{}, &homeRowBudget{until: until})
 }
 
 func homeRowsPartial(ctx context.Context) bool {
@@ -41,7 +54,7 @@ func readHomeRow[T any](ctx context.Context, read func(context.Context) T) T {
 	if budget == nil {
 		return read(ctx)
 	}
-	deadline := time.Now().Add(optionalPlexReadBudget)
+	deadline := time.Now().Add(homeRowReadBudget)
 	if budget.until.Before(deadline) {
 		deadline = budget.until
 	}

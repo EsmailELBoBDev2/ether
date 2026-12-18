@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	clientcaps "github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
@@ -104,6 +105,7 @@ type homeEntry struct {
 	pr          Request
 	pending     bool // refresh template without a reusable response
 	queued      bool
+	cutShort    bool // stored although a plugin row scan was cut short
 	flight      *homeFlight
 }
 
@@ -167,6 +169,11 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 		c.mu.Lock()
 		valid = valid && c.entries[key] == e && responseexpiry.Valid(e.until, s.now())
 	}
+	shownOnceMore := false
+	if !valid && e != nil && !e.pending && e.outcome != homeFailed && e.hard.safety == hard.safety && len(e.checks) == 0 &&
+		responseexpiry.Valid(e.until, s.now()) && now.Sub(e.builtAt) < homeMaxStale {
+		valid, shownOnceMore = true, true
+	}
 	if valid {
 		age := now.Sub(e.builtAt)
 		refreshing := e.flight != nil && e.flight.hard == hard
@@ -177,7 +184,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 				e.tmpl, e.pr = detachedTemplate(r, pr)
 				e.smallHost = smallHost
 			}
-			stale := e.soft != soft || age >= homeRefreshAfter || e.outcome == homeProvisional && age >= homeProvisionalRefresh
+			stale := shownOnceMore || e.cutShort || e.soft != soft || age >= homeRefreshAfter || e.outcome == homeProvisional && age >= homeProvisionalRefresh
 			body, gz, offset, total := e.body, e.gz, e.offset, e.total
 			impressions, warm, section := e.impressions, e.warm, e.section
 			c.mu.Unlock()
@@ -229,8 +236,16 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	s.collectHomeEntryFacts(r, b, e)
 	// Publish before the response can reach another device and before browse
 	// prewarming or impression recording schedules follow-up work.
-	if !b.skipCache && cacheable {
+	// A screen whose plugin row scan was cut short is still worth showing on
+	// the next visit: store it and rebuild it behind the response, instead of
+	// making every visit wait for a full build.
+	cutShort := b.skipCache && !homeRowsPartial(ctx) && b.outcome != homeFailed && len(b.mc.Hub) > 0
+	if cacheable && (!b.skipCache || cutShort) {
+		e.cutShort = cutShort
 		s.storeHome(ctx, e)
+		if cutShort {
+			s.queueHomeRefresh(key, e)
+		}
 	}
 	s.writeBody(w, r, http.StatusOK, e.body, e.gz, e.offset, e.total)
 	s.recordCompactImpressions(pr, s.hubContext(pr, e.section), e.impressions)
@@ -354,7 +369,10 @@ func (s *Server) homeKey(route string, r *http.Request, pr *Request) string {
 	q := url.Values{}
 	for k, vs := range r.URL.Query() {
 		switch strings.ToLower(k) {
-		case "x-plex-token", "x-plex-client-identifier", "x-plex-session-identifier", "x-plex-device-name":
+		case "x-plex-token", "x-plex-client-identifier", "x-plex-session-identifier", "x-plex-device-name",
+			// Plex Web sends its window size here, so every resize or second
+			// window would otherwise miss the stored screen.
+			"x-plex-device-screen-resolution", "x-plex-device-pixel-ratio":
 			continue
 		}
 		// selectHomeHubs treats identifiers as a set. Preserve value order
@@ -367,6 +385,8 @@ func (s *Server) homeKey(route string, r *http.Request, pr *Request) string {
 	}
 	caps := s.clientCaps(pr)
 	caps.ClientID, caps.DeviceName = "", ""
+	// The screen size only steers playback; Home rows do not depend on it.
+	caps.Screen = clientcaps.ParseScreenResolution("", "")
 	capsJSON, _ := json.Marshal(caps)
 	h := sha256.New()
 	for _, part := range []string{route, strconv.FormatInt(pr.User.ID, 10), q.Encode(), strconv.Itoa(int(pr.Format)),
@@ -401,6 +421,10 @@ func (s *Server) sectionRecommendationRevision(route string, viewerID int64) uin
 }
 
 type homeStamp struct {
+	// safety holds the inputs that decide what a viewer may see. While it is
+	// unchanged, an older screen may be shown once more and rebuilt behind
+	// the response, instead of making the viewer wait for a cold build.
+	safety           string
 	authorization    string
 	recommendations  uint64
 	sectionCatalogue uint64
@@ -455,7 +479,11 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 	}
 	hc := s.hubContext(pr, 0)
 	soft += "|" + hc.Daypart + "|" + strconv.FormatBool(hc.Weekend) + "|" + hc.Now.Format("2006-01-02T15")
-	stamp := homeStamp{authorization: hard, kindSync: kindSync}
+	safety := hard
+	if !restricted {
+		safety = strconv.FormatUint(config, 36) + "|" + strconv.FormatUint(libs, 36) + "|" + strconv.FormatBool(pr.User.Delegated) + "|" + string(userJSON)
+	}
+	stamp := homeStamp{safety: safety, authorization: hard, kindSync: kindSync}
 	if section {
 		stamp.recommendations = s.sectionRecommendationRevision(route, pr.User.ID)
 		if !rev.ScopedSectionHubs {
@@ -613,7 +641,7 @@ func (s *Server) refreshHome(key string) {
 	build, tmpl, prc := e.build, e.tmpl, e.pr
 	c.generation++
 	generation := c.generation
-	route, recorded, recordedSoft, smallHost := e.route, e.hard, e.soft, e.smallHost
+	route, recorded, recordedSoft, smallHost, cutShort := e.route, e.hard, e.soft, e.smallHost, e.cutShort
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
@@ -641,11 +669,11 @@ func (s *Server) refreshHome(key string) {
 		return
 	}
 	hard, soft := s.homeStamps(ctx, pr, rev, route)
-	if isSectionHome(route) && !recorded.matches(hard, e.pluginItems) {
+	if isSectionHome(route) && recorded.safety != hard.safety {
 		// This entry cannot be served under the new visibility rules.
 		return
 	}
-	if !e.pending && isSectionHome(route) && recordedSoft == soft && time.Since(e.builtAt) < homeRefreshAfter {
+	if !e.pending && !cutShort && isSectionHome(route) && recorded.matches(hard, e.pluginItems) && recordedSoft == soft && time.Since(e.builtAt) < homeRefreshAfter {
 		return
 	}
 	buildCtx, expiry, cacheable := s.getHost().TrackBrowseExpiry(withSectionHubGateRevision(ctx, rev))

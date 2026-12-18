@@ -66,7 +66,9 @@ func homeResponseHandler(surface string, next http.Handler, smallHost, hub bool)
 	responseBudget, refreshBudget := 3*time.Second, 30*time.Second
 	workers := smallHostHomeWorkers
 	if hub {
-		responseBudget, refreshBudget = 1900*time.Millisecond, 1900*time.Millisecond
+		// A cold Plex Home on a large catalogue needs several seconds. At
+		// 1.9 s every cold visit was answered with an empty screen.
+		responseBudget, refreshBudget = 12*time.Second, 30*time.Second
 		if !smallHost {
 			workers = plexHubWorkers
 		}

@@ -16,7 +16,7 @@ import (
 const (
 	libraryPoolEntries     = 24
 	libraryPoolPageSize    = 240
-	libraryPoolBuildBudget = time.Second
+	libraryPoolBuildBudget = 5 * time.Second
 	libraryPoolRetryDelay  = time.Minute
 )
 

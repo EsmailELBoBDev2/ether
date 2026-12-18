@@ -1401,7 +1401,7 @@ const savedSecret = "Saved"
 
 // SettingsSchema returns the resolved settings schema for a plugin.
 func (m *Manager) SettingsSchema(ctx context.Context, id string) (json.RawMessage, error) {
-	rec, err := m.store.record(ctx, id)
+	rec, err := m.store.cachedRecord(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -1426,7 +1426,7 @@ func firstString(m map[string]any, keys ...string) (string, bool) {
 
 // GetSettings returns settings with secrets replaced by "Saved".
 func (m *Manager) GetSettings(ctx context.Context, id string) (map[string]any, json.RawMessage, error) {
-	rec, err := m.store.record(ctx, id)
+	rec, err := m.store.cachedRecord(ctx, id)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1449,7 +1449,7 @@ func (m *Manager) mergedSettings(ctx context.Context, id string) (map[string]any
 	if m.settingsQuarantined(id) {
 		return nil, ErrDisabled
 	}
-	rec, err := m.store.record(ctx, id)
+	rec, err := m.store.cachedRecord(ctx, id)
 	if err != nil {
 		return nil, err
 	}

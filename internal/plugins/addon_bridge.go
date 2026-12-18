@@ -31,7 +31,7 @@ func (m *Manager) AddonFetch(ctx context.Context, id, route string) (Response, e
 	m.mu.Lock()
 	recordEpoch := m.runtimeEpoch[id]
 	m.mu.Unlock()
-	rec, err := m.store.record(ctx, id)
+	rec, err := m.store.cachedRecord(ctx, id)
 	if err != nil {
 		return Response{}, err
 	}

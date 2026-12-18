@@ -387,7 +387,7 @@ func (m *Manager) runtimeAtRecord(ctx context.Context, r Record, key string) (Ru
 		return rt, epoch, nil
 	}
 	if len(r.ManifestRaw) != 0 {
-		current, err := m.store.record(ctx, r.ID)
+		current, err := m.store.cachedRecord(ctx, r.ID)
 		if err != nil {
 			return nil, 0, err
 		}

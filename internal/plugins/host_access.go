@@ -102,7 +102,7 @@ func (s *storage) hostAccess(ctx context.Context, id string) (Record, Grants, er
 	if err != nil {
 		return Record{}, Grants{}, err
 	}
-	r, err := s.finalizeRecord(ctx, row)
+	r, err := s.finalizeRecord(row)
 	if err != nil {
 		return Record{}, Grants{}, err
 	}

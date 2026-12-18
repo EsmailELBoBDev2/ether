@@ -297,7 +297,7 @@ type CallRecord struct {
 }
 
 type storage struct {
-	installed             *clusterbus.Snapshot[[]rawPluginRow]
+	installed             *clusterbus.Snapshot[installedRows]
 	db                    *sql.DB
 	sealer                config.FieldSealer
 	now                   func() time.Time
@@ -333,23 +333,12 @@ func scanRawPluginRow(s interface{ Scan(...any) error }, extra ...any) (rawPlugi
 	return row, err
 }
 
-func (s *storage) finalizeRecord(ctx context.Context, row rawPluginRow) (Record, error) {
+func (s *storage) finalizeRecord(row rawPluginRow) (Record, error) {
 	r := row.r
 	if r.SourceURL != "" {
-		plain, legacy, err := config.OpenWith(s.sealer, r.SourceURL, "plugins_installed", "source_url", r.ID)
+		plain, _, err := config.OpenWith(s.sealer, r.SourceURL, "plugins_installed", "source_url", r.ID)
 		if err != nil {
 			return Record{}, err
-		}
-		if legacy && s.sealer != nil {
-			sealed, err := config.SealWith(s.sealer, plain, "plugins_installed", "source_url", r.ID)
-			if err != nil {
-				return Record{}, err
-			}
-			if sealed != r.SourceURL {
-				if err = s.writeHostAccess(ctx, `UPDATE plugins_installed SET source_url=? WHERE id=? AND source_url=?`, sealed, r.ID, r.SourceURL); err != nil {
-					return Record{}, err
-				}
-			}
 		}
 		r.SourceURL = plain
 	}
@@ -376,18 +365,28 @@ func (s *storage) finalizeRecord(ctx context.Context, row rawPluginRow) (Record,
 	return r, nil
 }
 
-func (s *storage) cachedRecord(ctx context.Context, id string) (Record, error) {
-	if rows, ok := s.installed.Current(); ok {
-		for _, row := range rows {
-			if row.r.ID == id {
-				return s.finalizeRecord(ctx, row)
-			}
-		}
-		return Record{}, ErrNotFound
-	}
-	return s.record(ctx, id)
+type installedRows struct {
+	ordered []rawPluginRow
+	byID    map[string]int
 }
 
+func (s *storage) installedSnapshot(ctx context.Context) (installedRows, error) {
+	return s.installed.Read(ctx, func() (installedRows, error) { return s.loadInstalled(ctx) })
+}
+
+func (s *storage) cachedRecord(ctx context.Context, id string) (Record, error) {
+	rows, err := s.installedSnapshot(ctx)
+	if err != nil {
+		return Record{}, err
+	}
+	index, ok := rows.byID[id]
+	if !ok {
+		return Record{}, ErrNotFound
+	}
+	return s.finalizeRecord(rows.ordered[index])
+}
+
+// record reads the committed row for mutations that build on stored state.
 func (s *storage) record(ctx context.Context, id string) (Record, error) {
 	row, err := scanRawPluginRow(s.db.QueryRowContext(ctx, `SELECT `+pluginRecordCols+` FROM plugins_installed WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -396,7 +395,7 @@ func (s *storage) record(ctx context.Context, id string) (Record, error) {
 	if err != nil {
 		return Record{}, err
 	}
-	return s.finalizeRecord(ctx, row)
+	return s.finalizeRecord(row)
 }
 
 // PinLegacyMarketplace preserves the signed source for installations that
@@ -455,13 +454,13 @@ func (m *Manager) MarketplaceRecords(ctx context.Context) (map[string]Record, er
 }
 
 func (s *storage) list(ctx context.Context) ([]Record, error) {
-	raws, err := s.installed.Read(ctx, func() ([]rawPluginRow, error) { return s.listRaw(ctx) })
+	rows, err := s.installedSnapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Record, 0, len(raws))
-	for _, row := range raws {
-		r, err := s.finalizeRecord(ctx, row)
+	out := make([]Record, 0, len(rows.ordered))
+	for _, row := range rows.ordered {
+		r, err := s.finalizeRecord(row)
 		if err != nil {
 			return nil, err
 		}
@@ -470,28 +469,60 @@ func (s *storage) list(ctx context.Context) ([]Record, error) {
 	return out, nil
 }
 
-func (s *storage) listRaw(ctx context.Context) ([]rawPluginRow, error) {
+func (s *storage) loadInstalled(ctx context.Context) (installedRows, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+pluginRecordCols+` FROM plugins_installed ORDER BY name,id`)
 	if err != nil {
-		return nil, err
+		return installedRows{}, err
 	}
-	var raws []rawPluginRow
+	defer rows.Close()
+	snapshot := installedRows{byID: make(map[string]int)}
 	for rows.Next() {
 		row, err := scanRawPluginRow(rows)
 		if err != nil {
-			rows.Close()
-			return nil, err
+			return installedRows{}, err
 		}
-		raws = append(raws, row)
+		snapshot.byID[row.r.ID] = len(snapshot.ordered)
+		snapshot.ordered = append(snapshot.ordered, row)
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
+		return installedRows{}, err
 	}
-	if err := rows.Close(); err != nil {
-		return nil, err
+	return snapshot, nil
+}
+
+// Seal legacy links before serving requests. The comparison preserves a
+// concurrent install or source edit on another node.
+func (s *storage) migrateSourceURLs(ctx context.Context) error {
+	if s.sealer == nil {
+		return nil
 	}
-	return raws, nil
+	rows, err := s.installedSnapshot(ctx)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows.ordered {
+		r := row.r
+		if r.SourceURL == "" {
+			continue
+		}
+		plain, legacy, err := config.OpenWith(s.sealer, r.SourceURL, "plugins_installed", "source_url", r.ID)
+		if err != nil {
+			return err
+		}
+		if !legacy {
+			continue
+		}
+		sealed, err := config.SealWith(s.sealer, plain, "plugins_installed", "source_url", r.ID)
+		if err != nil {
+			return err
+		}
+		if sealed != r.SourceURL {
+			if err := s.writeHostAccess(ctx, `UPDATE plugins_installed SET source_url=? WHERE id=? AND source_url=?`, sealed, r.ID, r.SourceURL); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 type sqlExecutor interface {

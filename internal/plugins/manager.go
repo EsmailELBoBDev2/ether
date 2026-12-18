@@ -347,11 +347,11 @@ func New(deps Deps) (*Manager, error) {
 	}
 	// Bound staleness if a shared database write comes from an older node or
 	// its notification is lost. A healthy cluster invalidates immediately.
-	if deps.Bus != nil || store.DialectOf(deps.DB) == store.Postgres {
+	if store.DialectOf(deps.DB) == store.Postgres {
 		m.store.settingsCacheTTL = 5 * time.Second
 		m.store.hostAccessCacheTTL = m.store.settingsCacheTTL
 	}
-	m.store.installed = clusterbus.NewSnapshot[[]rawPluginRow](nil, "", m.store.hostAccessCacheTTL)
+	m.store.installed = clusterbus.NewSnapshot[installedRows](nil, "", m.store.hostAccessCacheTTL)
 	if deps.Bus != nil {
 		m.store.publishHostAccessChange = func(ctx context.Context) {
 			if err := publishHostAccessChange(ctx, deps.Bus, m.busOrigin); err != nil {
@@ -504,7 +504,7 @@ func (m *Manager) IndexerActivityName(ctx context.Context, id string) (string, e
 
 // HealthOf returns one plugin's health record.
 func (m *Manager) HealthOf(ctx context.Context, id string) (Health, error) {
-	r, err := m.store.record(ctx, id)
+	r, err := m.store.cachedRecord(ctx, id)
 	if err != nil {
 		return Health{}, err
 	}
@@ -517,7 +517,7 @@ func (m *Manager) HealthOf(ctx context.Context, id string) (Health, error) {
 
 // GrantsOf returns one plugin's grants.
 func (m *Manager) GrantsOf(ctx context.Context, id string) (Grants, error) {
-	if _, err := m.store.record(ctx, id); err != nil {
+	if _, err := m.store.cachedRecord(ctx, id); err != nil {
 		return Grants{}, err
 	}
 	return m.store.grants(ctx, id)
@@ -758,7 +758,7 @@ func (m *Manager) CallStream(ctx context.Context, pluginID string, req Request) 
 	if req.Path == "/ether/subtitles/download" || strings.HasPrefix(req.Path, signInPrefix) {
 		return Response{Status: http.StatusForbidden}, nil, ErrPermissionDenied
 	}
-	r, err := m.store.record(ctx, pluginID)
+	r, err := m.store.cachedRecord(ctx, pluginID)
 	if err != nil {
 		return Response{}, nil, err
 	}
@@ -993,7 +993,7 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 	m.mu.Lock()
 	recordEpoch := m.runtimeEpoch[pluginID]
 	m.mu.Unlock()
-	r, err := m.store.record(ctx, pluginID)
+	r, err := m.store.cachedRecord(ctx, pluginID)
 	if err != nil {
 		return Response{}, err
 	}

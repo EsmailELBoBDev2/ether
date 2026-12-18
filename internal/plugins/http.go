@@ -1005,7 +1005,7 @@ func (m *Manager) handleShadowReport(w http.ResponseWriter, r *http.Request) {
 // Journal returns a plugin's journal (liveOnly: applied and not undone;
 // shadowOnly is handled by the caller through Journal).
 func (m *Manager) Journal(ctx context.Context, id string, limit int, shadowOnly bool) ([]JournalEntry, error) {
-	if _, err := m.store.record(ctx, id); err != nil {
+	if _, err := m.store.cachedRecord(ctx, id); err != nil {
 		return nil, err
 	}
 	entries, err := m.store.journalList(ctx, id, limit, false)

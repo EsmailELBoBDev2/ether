@@ -53,6 +53,10 @@ func (m *Manager) effectiveRecord(r Record) Record {
 // can use them. Applications that wire adapters before Start call it first.
 func (m *Manager) PrepareSettings(ctx context.Context) error {
 	m.settingsPrepareOnce.Do(func() {
+		if err := m.store.migrateSourceURLs(ctx); err != nil {
+			m.settingsPrepareErr = err
+			return
+		}
 		recs, err := m.store.list(ctx)
 		if err != nil {
 			m.settingsPrepareErr = err

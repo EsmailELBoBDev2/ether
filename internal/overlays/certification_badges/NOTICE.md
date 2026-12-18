@@ -1,0 +1,90 @@
+# Certification marks
+
+Trademarks belong to their owners. Ether uses these marks to identify catalogue age ratings.
+
+The table records the Commons file-description revision, the file upload revision (UTC), and the
+SHA-1 returned by the Commons imageinfo API for the original SVG. The embedded bytes match that
+digest except where the table records removal of an external DTD. The drawings are unchanged.
+
+| Asset | Commons file and page revision | File upload revision | Original SHA-1 | Licence and attribution |
+| --- | --- | --- | --- | --- |
+| `au-g.svg` | [Australian Classification General (G).svg](https://commons.wikimedia.org/wiki/File:Australian_Classification_General_(G).svg) · [rev 1069458765](https://commons.wikimedia.org/wiki/Special:PermanentLink/1069458765) | 2024-08-19T22:10:14Z | `d927b9be2b9f6af4d97fe7cce42c0cae3add57c6` | Public domain |
+| `au-ma15+.svg` | [Australian Classification Mature 15+ (MA 15+).svg](https://commons.wikimedia.org/wiki/File:Australian_Classification_Mature_15%2B_(MA_15%2B).svg) · [rev 1069458833](https://commons.wikimedia.org/wiki/Special:PermanentLink/1069458833) | 2021-03-31T08:22:58Z | `6d9652b53e24a1622d2fbe70f0e90e737206762c` | Public domain |
+| `au-r18+.svg` | [Australian Classification Restricted 18+ (R 18+).svg](https://commons.wikimedia.org/wiki/File:Australian_Classification_Restricted_18%2B_(R_18%2B).svg) · [rev 1054691294](https://commons.wikimedia.org/wiki/Special:PermanentLink/1054691294) | 2008-10-09T03:34:34Z | `dc610345ddeda1671da6e6ffd2a7a0b3b1518a11` | Public domain |
+| `br-10.svg` | [DJCTQ - 10.svg](https://commons.wikimedia.org/wiki/File:DJCTQ_-_10.svg) · [rev 1160138967](https://commons.wikimedia.org/wiki/Special:PermanentLink/1160138967) | 2024-03-26T00:18:31Z | `e3499034d50b026c81a6e09d6fe890d7c476db6d` | Public domain |
+| `br-12.svg` | [DJCTQ - 12.svg](https://commons.wikimedia.org/wiki/File:DJCTQ_-_12.svg) · [rev 1160138978](https://commons.wikimedia.org/wiki/Special:PermanentLink/1160138978) | 2024-07-06T01:46:15Z | `d9187e8995bbe7f146f80bc3416c11c88e4635c2` | Public domain |
+| `br-14.svg` | [DJCTQ - 14.svg](https://commons.wikimedia.org/wiki/File:DJCTQ_-_14.svg) · [rev 1224427527](https://commons.wikimedia.org/wiki/Special:PermanentLink/1224427527) | 2024-03-26T01:00:04Z | `75162f6ecdec8a1807099e4ed978db95ee9e87e7` | Public domain |
+| `br-16.svg` | [DJCTQ - 16.svg](https://commons.wikimedia.org/wiki/File:DJCTQ_-_16.svg) · [rev 1160138987](https://commons.wikimedia.org/wiki/Special:PermanentLink/1160138987) | 2024-03-26T00:42:10Z | `fa3076b349966f9518f896135c8fa285e13259a7` | Public domain |
+| `br-18.svg` | [DJCTQ - 18.svg](https://commons.wikimedia.org/wiki/File:DJCTQ_-_18.svg) · [rev 1160139000](https://commons.wikimedia.org/wiki/Special:PermanentLink/1160139000) | 2010-04-22T01:24:55Z | `699cf88dffde42e646ac468f5d5b9f61357c27f5` | Public domain |
+| `br-l.svg` | [DJCTQ - L.svg](https://commons.wikimedia.org/wiki/File:DJCTQ_-_L.svg) · [rev 1160139018](https://commons.wikimedia.org/wiki/Special:PermanentLink/1160139018) | 2024-07-09T08:43:06Z | `385423fa62e00906c1664dee5d31c2c40142f430` | Public domain |
+| `gb-12.svg` | [BBFC 12 2019.svg](https://commons.wikimedia.org/wiki/File:BBFC_12_2019.svg) · [rev 1230644754](https://commons.wikimedia.org/wiki/Special:PermanentLink/1230644754) | 2024-11-03T17:54:36Z | `feea0bb821689c641001fa12afbb397984e6e1ac` | Public domain |
+| `gb-12a.svg` | [BBFC 12A 2019.svg](https://commons.wikimedia.org/wiki/File:BBFC_12A_2019.svg) · [rev 1230645019](https://commons.wikimedia.org/wiki/Special:PermanentLink/1230645019) | 2024-11-03T17:56:02Z | `a7c877b8a0934c50d14535f55a568d3d80c174a1` | Public domain |
+| `gb-15.svg` | [BBFC 15 2019.svg](https://commons.wikimedia.org/wiki/File:BBFC_15_2019.svg) · [rev 1230645478](https://commons.wikimedia.org/wiki/Special:PermanentLink/1230645478) | 2024-11-03T17:58:32Z | `f5109a1248f67ca6877933e574b1a2acf7ddc9ea` | Public domain |
+| `gb-18.svg` | [BBFC 18 2019.svg](https://commons.wikimedia.org/wiki/File:BBFC_18_2019.svg) · [rev 1230646100](https://commons.wikimedia.org/wiki/Special:PermanentLink/1230646100) | 2024-11-03T18:06:54Z | `cef8f5cd30a3ad2d39eee31319d492029b6603f3` | Public domain |
+| `gb-pg.svg` | [BBFC PG 2019.svg](https://commons.wikimedia.org/wiki/File:BBFC_PG_2019.svg) · [rev 1230649315](https://commons.wikimedia.org/wiki/Special:PermanentLink/1230649315) | 2024-11-02T13:32:29Z | `eb96e613648098e71dffc4daad6359f94d337522` | Public domain |
+| `gb-r18.svg` | [BBFC R18 2019.svg](https://commons.wikimedia.org/wiki/File:BBFC_R18_2019.svg) · [rev 1230649927](https://commons.wikimedia.org/wiki/Special:PermanentLink/1230649927) | 2024-11-03T18:22:45Z | `3e2ce176fd277f0fccdfc30df68782afdff41930` | Public domain |
+| `gb-u.svg` | [BBFC U 2019.svg](https://commons.wikimedia.org/wiki/File:BBFC_U_2019.svg) · [rev 1230651618](https://commons.wikimedia.org/wiki/Special:PermanentLink/1230651618) | 2024-11-05T02:28:56Z | `f7c070cf0148cef08b55f301dbb4852a79cafcdd` | Public domain |
+| `jp-g.svg` | [Eirin Rated G.svg](https://commons.wikimedia.org/wiki/File:Eirin_Rated_G.svg) · [rev 1225619553](https://commons.wikimedia.org/wiki/Special:PermanentLink/1225619553) | 2025-05-23T18:19:07Z | `7b65342d0763d749a9e214167a44a45667604a82` | Public domain |
+| `jp-pg12.svg` | [Eirin Rated PG12.svg](https://commons.wikimedia.org/wiki/File:Eirin_Rated_PG12.svg) · [rev 1115701609](https://commons.wikimedia.org/wiki/Special:PermanentLink/1115701609) | 2025-05-23T18:20:12Z | `4c5b0592d7322c7db7fad000a8cdf629bc088ad9` | Public domain |
+| `jp-r15+.svg` | [Eirin Rated R15+.svg](https://commons.wikimedia.org/wiki/File:Eirin_Rated_R15%2B.svg) · [rev 1225619565](https://commons.wikimedia.org/wiki/Special:PermanentLink/1225619565) | 2025-05-23T18:21:22Z | `072a3db33c35b95cc9487ac10df751f41475e775` | Public domain |
+| `jp-r18+.svg` | [Eirin Rated R18+.svg](https://commons.wikimedia.org/wiki/File:Eirin_Rated_R18%2B.svg) · [rev 1098771010](https://commons.wikimedia.org/wiki/Special:PermanentLink/1098771010) | 2025-05-23T18:22:12Z | `46865dbf6866aab53b2db9e1e2f0231f71983cb1` | Public domain |
+| `nl-14.svg` | [Kijkwijzer 14.svg](https://commons.wikimedia.org/wiki/File:Kijkwijzer_14.svg) · [rev 830406736](https://commons.wikimedia.org/wiki/Special:PermanentLink/830406736) | 2021-04-15T06:12:06Z | `ff0a1bb6580028b7c645a558480b7ee52542decf` | Public domain |
+| `nl-18.svg` | [Kijkwijzer 18.svg](https://commons.wikimedia.org/wiki/File:Kijkwijzer_18.svg) · [rev 1193620172](https://commons.wikimedia.org/wiki/Special:PermanentLink/1193620172) | 2021-04-15T06:19:30Z | `985650c7f38af723341e4f47d73b71f932bd4568` | Public domain |
+| `nz-g.svg` | [OFLC General (G).svg](https://commons.wikimedia.org/wiki/File:OFLC_General_(G).svg) · [rev 830593757](https://commons.wikimedia.org/wiki/Special:PermanentLink/830593757) | 2020-12-02T03:56:22Z | `272178833679938cacdc6c9eb8ebadfc73f1cba4` | Public domain |
+| `nz-m.svg` | [OFLC Mature (M).svg](https://commons.wikimedia.org/wiki/File:OFLC_Mature_(M).svg) · [rev 1212247886](https://commons.wikimedia.org/wiki/Special:PermanentLink/1212247886) | 2020-12-02T03:59:29Z | `f63730f569357852bd243e354d3a3c2b2577082c` | Public domain |
+| `nz-pg.svg` | [OFLC Parental Guidance (PG).svg](https://commons.wikimedia.org/wiki/File:OFLC_Parental_Guidance_(PG).svg) · [rev 830593727](https://commons.wikimedia.org/wiki/Special:PermanentLink/830593727) | 2020-12-02T03:58:10Z | `d97f4912e341d9496661c8fcd3e46a49f9b6ef23` | Public domain |
+| `nz-r13.svg` | [OFLC Restricted 13 (R13).svg](https://commons.wikimedia.org/wiki/File:OFLC_Restricted_13_(R13).svg) · [rev 1163224253](https://commons.wikimedia.org/wiki/Special:PermanentLink/1163224253) | 2020-12-02T04:01:12Z | `2d45da2b51e3b6f9819de4627860a4f5ae8d5c43` | Public domain |
+| `nz-r15.svg` | [OFLC Restricted 15 (R15).svg](https://commons.wikimedia.org/wiki/File:OFLC_Restricted_15_(R15).svg) · [rev 830593498](https://commons.wikimedia.org/wiki/Special:PermanentLink/830593498) | 2020-12-02T04:01:28Z | `404ffdd50a00507233f98e98a9bfe8e480485b22` | Public domain |
+| `nz-r16.svg` | [OFLC Restricted 16 (R16).svg](https://commons.wikimedia.org/wiki/File:OFLC_Restricted_16_(R16).svg) · [rev 830593292](https://commons.wikimedia.org/wiki/Special:PermanentLink/830593292) | 2020-12-02T04:02:16Z | `0b7c1d14f750c81302ca01bec05aebc1f2c48666` | Public domain |
+| `nz-r18.svg` | [OFLC Restricted 18 (R18).svg](https://commons.wikimedia.org/wiki/File:OFLC_Restricted_18_(R18).svg) · [rev 830593249](https://commons.wikimedia.org/wiki/Special:PermanentLink/830593249) | 2020-12-02T04:03:11Z | `8afef4351e2ea6779c7feb1d2b745b3fbffe4e11` | Public domain |
+| `nz-rp13.svg` | [OFLC RP13 logo (2022).svg](https://commons.wikimedia.org/wiki/File:OFLC_RP13_logo_(2022).svg) · [rev 861354795](https://commons.wikimedia.org/wiki/Special:PermanentLink/861354795) | 2024-03-10T20:22:24Z | `66eacac4d693c0c445465d7569b6d3b8c0fe1460` | Public domain |
+| `nz-rp16.svg` | [OFLC RP16 logo (2022).svg](https://commons.wikimedia.org/wiki/File:OFLC_RP16_logo_(2022).svg) · [rev 1010773526](https://commons.wikimedia.org/wiki/Special:PermanentLink/1010773526) | 2024-03-10T20:17:17Z | `2b0c65710e0b2fb83e866c114c92aa261c949db0` | Public domain |
+| `nz-rp18.svg` | [OFLC RP18 logo (2022).svg](https://commons.wikimedia.org/wiki/File:OFLC_RP18_logo_(2022).svg) · [rev 1218896096](https://commons.wikimedia.org/wiki/Special:PermanentLink/1218896096) | 2024-03-10T20:20:31Z | `48990c308ad8709b9983058f5f8bff5158714ec7` | Public domain |
+| `us-g.svg` | [MPA G RATING.svg](https://commons.wikimedia.org/wiki/File:MPA_G_RATING.svg) · [rev 1313775845](https://commons.wikimedia.org/wiki/Special:PermanentLink/1313775845) | 2026-12-10T04:08:22Z | `6eddcc67c85fc702573991f5bcd6568ad2c3b541` | Public domain |
+| `us-nc-17.svg` | [MPA NC-17 RATING.svg](https://commons.wikimedia.org/wiki/File:MPA_NC-17_RATING.svg) · [rev 1313776453](https://commons.wikimedia.org/wiki/Special:PermanentLink/1313776453) | 2026-12-10T04:09:51Z | `82bb28196711f16cca286e65459b22976025a71b` | Public domain |
+| `us-pg.svg` | [RATED PG.svg](https://commons.wikimedia.org/wiki/File:RATED_PG.svg) · [rev 1158860190](https://commons.wikimedia.org/wiki/Special:PermanentLink/1158860190) | 2022-10-29T08:56:20Z | `3c286d5e8b591ee342079c1a49ce64dd7ed10418` | Public domain; external DTD removed |
+| `us-pg-13.svg` | [MPA PG-13 RATING.svg](https://commons.wikimedia.org/wiki/File:MPA_PG-13_RATING.svg) · [rev 1313775660](https://commons.wikimedia.org/wiki/Special:PermanentLink/1313775660) | 2026-12-10T04:07:56Z | `ecee10ed0cca219dd9b179e3da0ac07d2ffef3d6` | Public domain |
+| `us-r.svg` | [MPA R RATING.svg](https://commons.wikimedia.org/wiki/File:MPA_R_RATING.svg) · [rev 1313776278](https://commons.wikimedia.org/wiki/Special:PermanentLink/1313776278) | 2026-12-10T04:09:28Z | `553e548e596014fe3427b6e14a8f5eacf3cae31b` | Public domain |
+
+## Ratings using text
+
+| Rating key | Reason |
+| --- | --- |
+| `au-m` | Commons download unavailable |
+| `au-pg` | Commons download unavailable |
+| `ca-14a` | Commons download unavailable |
+| `ca-18a` | Commons download unavailable |
+| `ca-g` | Commons download unavailable |
+| `ca-pg` | Commons download unavailable |
+| `ca-r` | Commons download unavailable |
+| `de-0` | Commons download unavailable |
+| `de-12` | Commons download unavailable |
+| `de-16` | Commons download unavailable |
+| `de-18` | Commons download unavailable |
+| `de-6` | Commons download unavailable |
+| `fr-10` | Commons download unavailable |
+| `fr-12` | Commons download unavailable |
+| `fr-16` | Commons download unavailable |
+| `fr-18` | Commons download unavailable |
+| `ie-12` | Commons download unavailable |
+| `ie-12a` | Commons download unavailable |
+| `ie-15` | Commons download unavailable |
+| `ie-15a` | Commons download unavailable |
+| `ie-16` | Commons download unavailable |
+| `ie-18` | Commons download unavailable |
+| `ie-g` | Commons download unavailable |
+| `ie-pg` | Commons download unavailable |
+| `nl-12` | Commons download unavailable |
+| `nl-16` | Commons download unavailable |
+| `nl-6` | Commons download unavailable |
+| `nl-9` | Commons download unavailable |
+| `nl-al` | Commons download unavailable |
+| `nz-r` | Commons download unavailable |
+| `us-nr` | No matching free SVG found |
+| `us-tv-14` | Commons download unavailable |
+| `us-tv-g` | Commons download unavailable |
+| `us-tv-ma` | Commons download unavailable |
+| `us-tv-pg` | Commons download unavailable |
+| `us-tv-y` | Commons download unavailable |
+| `us-tv-y7` | Commons download unavailable |
+| `us-tv-y7-fv` | Commons download unavailable |

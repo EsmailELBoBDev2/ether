@@ -465,6 +465,11 @@ func (s *Session) serveRepresentation(w http.ResponseWriter, r *http.Request, m 
 			facts.Closed = true
 		}
 		facts.Trailers = len(response.Trailer) != 0
+		segment := m.Op == "media" || ((m.Op == "segment" || m.Op == "rung-segment") && m.Segment >= 0)
+		if segment && r.Method == http.MethodGet && r.Context().Err() == nil &&
+			facts.completeStartupSegment(response.Header) {
+			core.NoteStartupSegmentDelivered(r.Context())
+		}
 	}()
 	s.touch()
 	// Preserve representation headers and retry guidance from the worker.

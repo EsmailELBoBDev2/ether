@@ -315,7 +315,7 @@ func (m *Manager) NotePlayerFailure(id string) {
 		return
 	}
 	s.mu.Lock()
-	started := !s.exp.pictureAt.IsZero() || core.StartupMediaDelivered(s.mediaBytes.Load(), s.redirect.confirmed)
+	started := !s.exp.pictureAt.IsZero() || s.startupMediaDeliveredLocked()
 	existing := s.exp.failure
 	if !started && existing == "" {
 		s.exp.noteRequest(s.startedAt)
@@ -340,7 +340,7 @@ func (m *Manager) NoteStalledStart(id string) {
 		return
 	}
 	s.mu.Lock()
-	if s.closed || s.caps.NoPlaybackTelemetry || s.viewing.watched > 0 || core.StartupMediaDelivered(s.mediaBytes.Load(), s.redirect.confirmed) {
+	if s.closed || s.caps.NoPlaybackTelemetry || s.viewing.watched > 0 || s.startupMediaDeliveredLocked() {
 		s.mu.Unlock()
 		return
 	}
@@ -360,7 +360,7 @@ func (m *Manager) noteFailedStart(id, message, reason string, refusal bool) {
 		clean := OwnerError(errors.New(reason))
 		s.mu.Lock()
 		if s.closed || s.caps.NoPlaybackTelemetry || !s.exp.pictureAt.IsZero() ||
-			(!refusal && core.StartupMediaDelivered(s.mediaBytes.Load(), s.redirect.confirmed)) {
+			(!refusal && s.startupMediaDeliveredLocked()) {
 			s.mu.Unlock()
 			return
 		}

@@ -399,7 +399,9 @@ type PlaybackArchive struct {
 }
 
 type PlaySession struct {
-	LiveGenres string `json:"-"` // Normalized guide genres when the channel was tuned.
+	// StartupMediaServed reports source media or a complete encoded media segment.
+	StartupMediaServed bool   `json:"-"`
+	LiveGenres         string `json:"-"` // Normalized guide genres when the channel was tuned.
 	// InputFailure is the last source or encoder failure that interrupted this play.
 	InputFailure string `json:"-"`
 	// DeliveredOutput describes the most recent output that served media.
@@ -597,6 +599,11 @@ func (s PlaySession) RedirectConfirmed() bool {
 // MediaDelivered reports whether this session delivered media to the player.
 func (s PlaySession) MediaDelivered() bool {
 	return MediaDelivered(s.BytesServed, s.RedirectConfirmed())
+}
+
+// StartupMediaDelivered reports delivery that can rule out a startup failure.
+func (s PlaySession) StartupMediaDelivered() bool {
+	return s.StartupMediaServed || s.RedirectConfirmed()
 }
 
 // ConfirmMediaRedirect uses the bound source to confirm an advancing report.

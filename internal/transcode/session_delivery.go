@@ -1661,8 +1661,12 @@ func (s *Session) completeSegmentDelivery(r *http.Request, padded *paddedSegment
 	copyObserver := core.HLSCopyDeliveryObserver(r.Context())
 	var timing *firstSegmentTiming
 	var velaKbps int
+	startupDelivered := false
 	defer func() {
 		s.mu.Unlock()
+		if startupDelivered {
+			core.NoteStartupSegmentDelivered(r.Context())
+		}
 		if velaKbps > 0 && s.velaOpening.ObserveDelivery != nil {
 			s.velaOpening.ObserveDelivery(velaKbps)
 		}
@@ -1695,6 +1699,7 @@ func (s *Session) completeSegmentDelivery(r *http.Request, padded *paddedSegment
 		}
 		timing = evidence.timing
 	}
+	startupDelivered = full && n != InitSegment
 	// Bind History to media from this run. An init request, an older cached
 	// segment or an outstanding response from a retired run cannot announce
 	// that the new encoder has delivered output.

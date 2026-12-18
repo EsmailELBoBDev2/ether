@@ -57,7 +57,7 @@ func (b *Broker) startupFailureSession(s *brokerSession) *core.PlaySession {
 	}
 	ps, ok := b.deps.Playback.Session(s.playID)
 	if !ok || ps == nil || (ps.Experience != nil && ps.Experience.Pictured) ||
-		core.StartupMediaDelivered(ps.BytesServed, ps.RedirectConfirmed()) {
+		ps.StartupMediaDelivered() {
 		return nil
 	}
 	return ps

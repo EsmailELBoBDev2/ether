@@ -439,8 +439,28 @@ func (m *Manager) streamClientRange(ctx context.Context, w io.Writer, s *session
 	if m.opts.TracePlayback || (openingRange > 0 && openingRange <= 8) {
 		rangeStarted = time.Now()
 	}
+	g.mu.Lock()
+	media := g.info.StartupMedia
+	if g.info.Estimated {
+		media = core.MediaByteSpan{}
+	}
+	if media.End <= media.Start && g.info.KeyframesSource != "" && len(g.info.Keyframes) > 0 {
+		// A cached index can establish media positions when the original probe
+		// did not have container bounds. Never extend it into the unknown tail.
+		first, last := g.info.Keyframes[0], g.info.Keyframes[len(g.info.Keyframes)-1]
+		media = core.MediaByteSpan{Start: first.Offset, End: last.Offset + int64(max(1, last.SampleSize))}
+	}
+	g.mu.Unlock()
+	writeOffset := start
+	checkStartupMedia := !core.IsPlaybackProbe(ctx)
 	count := func(n int) {
 		now := m.now()
+		nextOffset := writeOffset + int64(n)
+		if n > 0 && checkStartupMedia && media.Overlaps(writeOffset, nextOffset) {
+			s.noteStartupMedia(g, now)
+			checkStartupMedia = false
+		}
+		writeOffset = nextOffset
 		s.bytes.Add(int64(n))
 		if n > 0 {
 			if !rangeStarted.IsZero() {

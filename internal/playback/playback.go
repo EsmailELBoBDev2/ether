@@ -2310,6 +2310,17 @@ func (m *Manager) TrackEncodedDelivery(id string) (record func(int), finish func
 		}
 }
 
+// TrackStartupSegment binds successful segment completion to the source
+// active when the response began.
+func (m *Manager) TrackStartupSegment(id string) func() {
+	s := m.lookup(id)
+	if s == nil {
+		return func() {}
+	}
+	g := s.current()
+	return func() { s.noteStartupMedia(g, m.now()) }
+}
+
 // Record output at the shared media response boundary. A new decision or a
 // newly spawned encoder alone does not prove that its output reached a viewer.
 func (m *Manager) recordEncodedOutput(s *session, at time.Time) {
@@ -2878,7 +2889,7 @@ func (m *Manager) detachSessionLocked(s *session) *generation {
 func (m *Manager) finishSessionStop(s *session, g *generation) {
 	id := s.id
 	s.mu.Lock()
-	delivered := core.StartupMediaDelivered(s.mediaBytes.Load(), s.redirect.confirmed)
+	delivered := s.startupMediaDeliveredLocked()
 	neverDelivered := !delivered && (s.viewerState != "playing" || s.caps.InferBuffering)
 	if !s.exp.requestedAt.IsZero() && s.exp.failure == "" && s.exp.pictureAt.IsZero() &&
 		(!s.exp.pausedOpen || s.inputFailureReason != "") &&

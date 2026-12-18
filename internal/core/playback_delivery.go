@@ -1,6 +1,9 @@
 package core
 
-import "net/http"
+import (
+	"context"
+	"net/http"
+)
 
 // StartupRecoveryReason prefixes the decision when Ether applies startup limits.
 const StartupRecoveryReason = "Used compatibility settings after a playback startup problem"
@@ -12,9 +15,16 @@ func PlaybackMediaDelivered(method string, media bool, status int, written int64
 		(status == http.StatusOK || status == http.StatusPartialContent)
 }
 
-// StartupMediaDelivered reports enough delivery to discount a startup failure
-// inferred from a stop or retry. Small reads may only be container headers or
-// an initialization segment.
-func StartupMediaDelivered(bytes int64, redirectConfirmed bool) bool {
-	return bytes >= 64<<10 || redirectConfirmed
+type startupSegmentKey struct{}
+
+// WithStartupSegment records completion of the next video segment response.
+func WithStartupSegment(ctx context.Context, complete func()) context.Context {
+	return context.WithValue(ctx, startupSegmentKey{}, complete)
+}
+
+// NoteStartupSegmentDelivered runs after the full segment reaches the client writer.
+func NoteStartupSegmentDelivered(ctx context.Context) {
+	if complete, ok := ctx.Value(startupSegmentKey{}).(func()); ok {
+		complete()
+	}
 }

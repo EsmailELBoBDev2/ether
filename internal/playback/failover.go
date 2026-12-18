@@ -3759,6 +3759,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		info.Size = size
 		info.Estimated = true
 		info.FormatStartTime = nil
+		info.StartupMedia = core.MediaByteSpan{}
 		info.Keyframes = nil
 		info.KeyframesSource = ""
 		return info

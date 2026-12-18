@@ -294,7 +294,7 @@ func (s *Service) HomeRowsRevision(ctx context.Context, windows []HomeWindow) st
 }
 
 // verifiedKeysSnapshot is read once per request: Home prioritizes every
-// row with it, and each read groups the recent verified releases.
+// row with it using the recent verified releases.
 func (s *Service) verifiedKeysSnapshot(ctx context.Context, now time.Time, policy string) []core.RatingKey {
 	keys, _ := reqmemo.Do(ctx, fmt.Sprintf("availability:verified:%p:%s", s, policy), func() ([]core.RatingKey, error) {
 		return s.loadVerifiedKeys(ctx, now, policy), nil
@@ -303,7 +303,21 @@ func (s *Service) verifiedKeysSnapshot(ctx context.Context, now time.Time, polic
 }
 
 func (s *Service) loadVerifiedKeys(ctx context.Context, now time.Time, policy string) []core.RatingKey {
-	rows, err := s.db.QueryContext(ctx, `SELECT rating_key,MAX(first_verified) AS first_at FROM availability_releases WHERE verified_at>=? AND policy=? AND state='verified' GROUP BY rating_key ORDER BY first_at DESC, rating_key LIMIT 1000`, now.Add(-6*time.Hour).Unix(), policy)
+	cutoff := now.Add(-6 * time.Hour).Unix()
+	feed := "availability_releases a"
+	if store.DialectOf(s.db) == store.SQLite {
+		feed += " INDEXED BY availability_releases_home_order"
+	}
+	// Match MAX(first_verified) for each title, with a deterministic
+	// release tie-break. Bound the ordered seek by the oldest qualifying
+	// verification, including older releases that were checked again.
+	rows, err := s.db.QueryContext(ctx, `SELECT a.rating_key FROM `+feed+`
+		WHERE a.policy=? AND a.state='verified' AND a.verified_at>=?
+		AND a.first_verified>=(SELECT MIN(first_verified) FROM availability_releases WHERE policy=? AND state='verified' AND verified_at>=?)
+		AND NOT EXISTS (SELECT 1 FROM availability_releases b
+			WHERE b.policy=a.policy AND b.rating_key=a.rating_key AND b.state='verified' AND b.verified_at>=?
+			AND (b.first_verified,b.id,b.source_id)>(a.first_verified,a.id,a.source_id) LIMIT 1 OFFSET 0)
+		ORDER BY a.first_verified DESC,a.rating_key LIMIT 1000`, policy, cutoff, policy, cutoff, cutoff)
 	if err != nil {
 		return nil
 	}
@@ -311,8 +325,7 @@ func (s *Service) loadVerifiedKeys(ctx context.Context, now time.Time, policy st
 	var out []core.RatingKey
 	for rows.Next() {
 		var k core.RatingKey
-		var at int64
-		if rows.Scan(&k, &at) == nil {
+		if rows.Scan(&k) == nil {
 			out = append(out, k)
 		}
 	}

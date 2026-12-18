@@ -724,8 +724,15 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 	views, hasViews := i.host.Experience.(frontend.RowViews)
 	useRowViews := hasViews && !(placement == frontend.PlacementDetail && (item.IsPluginKey() || item.IsLocalPersonalKey()))
 	if placement == frontend.PlacementDetail && !item.IsPluginKey() && !item.IsLocalPersonalKey() {
-		ctx, _ := frontend.WithDetailRowSnapshot(r.Context())
+		ctx, incomplete := frontend.WithDetailRowSnapshot(r.Context())
 		r = r.WithContext(ctx)
+		if r.PathValue("id") == "" {
+			defer func() {
+				if incomplete() {
+					frontend.ReportDetailPending(ctx, item, "related")
+				}
+			}()
+		}
 	}
 	// A detail listing can acquire new shelves after its background fill.
 	// Keep existing row leases usable for pagination, but rebuild new visits.
@@ -1454,6 +1461,13 @@ func (i *instance) rows(w http.ResponseWriter, r *http.Request) {
 	if r.PathValue("id") == "" && !noCursor(w, r) {
 		return
 	}
+	var pending *frontend.DetailPending
+	if r.PathValue("id") == "" && r.URL.Query().Get("placement") == string(frontend.PlacementDetail) {
+		if item, err := ids.ParseRatingKeyGUID(r.URL.Query().Get("titleId")); err == nil {
+			ctx, status := frontend.WithDetailPending(r.Context(), item)
+			r, pending = r.WithContext(ctx), status
+		}
+	}
 	rows, more, e := i.home(r, v, t)
 	if e != nil {
 		fail(w, e, r)
@@ -1471,11 +1485,16 @@ func (i *instance) rows(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	continuation := "exhausted"
-	if more {
+	if more || pending != nil && len(pending.Fields()) > 0 {
 		continuation = "unknown"
 	}
 	varyLanguage(w)
-	cache(w, r, object{"items": rows, "continuation": continuation})
+	out := object{"items": rows, "continuation": continuation}
+	if pending != nil {
+		cacheDetail(w, r, out, pending)
+		return
+	}
+	cache(w, r, out)
 }
 
 var youtubeVideoID = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
@@ -1624,8 +1643,13 @@ func (i *instance) detailRelatedRows(r *http.Request, v *frontend.Viewer, token 
 	ctx, incomplete := frontend.WithDetailRowSnapshot(i.host.Experience.NoProviderWait(r.Context()))
 	const detailLimit = 50
 	rows, err := snapshots.SnapshotRows(ctx, frontend.RowRequest{Viewer: v, Device: requestDevice(r), Placement: frontend.PlacementDetail, Item: key, Limit: detailLimit})
-	// Omitting related lets Vela request the detail rows separately while
-	// their sources are filling or recovering.
+	// Sources admit their own background fills during this snapshot read.
+	// The client can poll for the complete set when a source is pending.
+	defer func() {
+		if incomplete() {
+			frontend.ReportDetailPending(ctx, key, "related")
+		}
+	}()
 	if err != nil || ctx.Err() != nil || incomplete() || len(rows) == 0 {
 		return nil
 	}

@@ -84,14 +84,20 @@ func (c *Catalog) DetailCollection(ctx context.Context, viewer *core.User, id in
 	if encoded.Valid {
 		decodeErr = json.Unmarshal([]byte(encoded.String), &keys)
 	}
+	missing := !at.Valid || !encoded.Valid || decodeErr != nil
 	refreshKey := fmt.Sprintf("collection-refresh:%d", id)
-	if c.TMDBConfigured() && (!at.Valid || decodeErr != nil || c.now().Sub(time.Unix(at.Int64, 0)) >= collectionRefreshAfter) && !c.refreshMissed(refreshKey) {
-		_ = c.hydrate(ctx, refreshKey, 0, func(bg context.Context) error {
-			_, _, err := c.fetchCollection(core.WithoutCatalogViewer(bg), id, true)
-			return err
-		})
+	if c.TMDBConfigured() {
+		if missing {
+			core.ReportIncompleteDetailRows(ctx)
+		}
+		if (missing || c.now().Sub(time.Unix(at.Int64, 0)) >= collectionRefreshAfter) && !c.refreshMissed(refreshKey) {
+			_ = c.hydrate(ctx, refreshKey, 0, func(bg context.Context) error {
+				_, _, err := c.fetchCollection(core.WithoutCatalogViewer(bg), id, true)
+				return err
+			})
+		}
 	}
-	if at.Valid && decodeErr == nil {
+	if !missing {
 		items, err := c.readDetailListTitles(ctx, keys)
 		return name, c.visibleDetailCollection(ctx, viewer, items), err
 	}
@@ -101,9 +107,6 @@ func (c *Catalog) DetailCollection(ctx context.Context, viewer *core.User, id in
 	}
 	if name == "" && len(items) > 0 {
 		name = items[0].CollectionName
-	}
-	if len(items) == 0 && c.TMDBConfigured() {
-		core.ReportIncompleteDetailRows(ctx)
 	}
 	return name, c.visibleDetailCollection(ctx, viewer, items), nil
 }

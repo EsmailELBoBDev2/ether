@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/availability"
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -178,6 +179,7 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 		}
 		if catalogueRowSnapshotRoute(surface, r.URL.Path) {
 			ctx = catalog.WithPageTitleSnapshots(ctx)
+			ctx = availability.WithDiscoveryMemo(frontend.WithPublishedAvailability(ctx))
 		}
 		if hubOverview && smallHome != nil {
 			ctx = frontend.WithSmallHostHomeRead(ctx)

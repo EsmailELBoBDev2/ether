@@ -10,6 +10,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 )
 
 type visibilityEntry struct {
@@ -62,19 +63,22 @@ func (s *Service) filterDiscoverySnapshot(ctx context.Context, items []core.Titl
 }
 
 func (s *Service) filterDiscoverySnapshotAtRevision(ctx context.Context, items []core.Title, input discoverySnapshot, gateRevision string) []core.Title {
+	evidence := publishedEvidenceScope{gateRevision: gateRevision}
 	if s.hasGateTable && core.PublishedAvailability(ctx) {
 		if _, ok := s.d.Catalog.(publishedEvidenceReader); ok {
-			memo := core.SearchMemoFrom(ctx)
-			if memo == nil {
+			search := core.SearchMemoFrom(ctx)
+			evidence.memo = search
+			if evidence.memo == nil {
 				if discovery, ok := discoveryMemoFrom(ctx); ok {
-					memo = &discovery.evidence
+					evidence.memo = &discovery.evidence
 				}
 			}
-			if memo != nil {
-				// Pin raw gate evidence for the requested keys. Selecting the
-				// keys from the process's visibility cache would vary with
-				// earlier requests and with the title projection each used.
-				ctx = context.WithValue(ctx, publishedEvidenceMemoKey{}, publishedEvidenceScope{memo: memo, revision: gateRevision})
+			if evidence.memo != nil && (search != nil || reqmemo.PageSnapshot(ctx)) {
+				// Search and bounded row responses share raw evidence across
+				// projections. An observation can invalidate it independently
+				// of a published gate revision.
+				evidence.visibilityGeneration = s.VisibilityGeneration()
+				ctx = context.WithValue(ctx, publishedEvidenceMemoKey{}, evidence)
 				return s.filterDiscovery(ctx, items, input)
 			}
 		}
@@ -114,6 +118,11 @@ func (s *Service) filterDiscoverySnapshotAtRevision(ctx context.Context, items [
 	}
 	s.visibilityMu.Unlock()
 	if len(misses) > 0 {
+		if evidence.memo != nil {
+			// A cached decision and its evidence must use the same generation.
+			evidence.visibilityGeneration = revision
+			ctx = context.WithValue(ctx, publishedEvidenceMemoKey{}, evidence)
+		}
 		pending := make([]core.Title, len(misses))
 		for j, i := range misses {
 			pending[j] = items[i]

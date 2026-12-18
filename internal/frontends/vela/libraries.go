@@ -670,15 +670,24 @@ func (i *instance) libraryItems(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "request", "unsupported_library_query")
 		return
 	}
-	// Even collection libraries must be published before Vela will browse them.
-	id := r.PathValue("id")
-	view, err := i.loadRowLibrary(r, v, id)
-	if errors.Is(err, frontend.ErrNotFound) {
-		problem(w, 404, "not-found", "not_found")
-		return
-	}
+	views, err := i.host.Experience.Views(r.Context(), v)
 	if err != nil {
 		fail(w, err, r)
+		return
+	}
+	id := r.PathValue("id")
+	var view frontend.View
+	found := false
+	for _, candidate := range views {
+		if candidate.ID == id {
+			view = candidate
+			found = true
+			break
+		}
+	}
+	// Even collection libraries must be published before Vela will browse them.
+	if !found {
+		problem(w, 404, "not-found", "not_found")
 		return
 	}
 	library := i.offeredLibraryWire(view)
@@ -972,17 +981,26 @@ func (i *instance) libraryFacets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tabKey := strings.TrimSpace(values.Get("tab"))
-	id := r.PathValue("id")
-	view, err := i.loadRowLibrary(r, v, id)
-	if errors.Is(err, frontend.ErrNotFound) {
-		problem(w, 404, "not-found", "not_found")
-		return
-	}
+	views, err := i.host.Experience.Views(r.Context(), v)
 	if err != nil {
 		fail(w, err, r)
 		return
 	}
+	id := r.PathValue("id")
 	field := r.PathValue("field")
+	var view frontend.View
+	found := false
+	for _, candidate := range views {
+		if candidate.ID == id {
+			view = candidate
+			found = true
+			break
+		}
+	}
+	if !found {
+		problem(w, 404, "not-found", "not_found")
+		return
+	}
 	if tabKey != "" {
 		matchedTab := false
 		for _, t := range view.Tabs {
@@ -1433,14 +1451,23 @@ func (i *instance) libraryCollections(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "request", "unsupported_library_query")
 		return
 	}
-	id := r.PathValue("id")
-	view, err := i.loadRowLibrary(r, v, id)
-	if errors.Is(err, frontend.ErrNotFound) {
-		problem(w, 404, "not-found", "not_found")
-		return
-	}
+	views, err := i.host.Experience.Views(r.Context(), v)
 	if err != nil {
 		fail(w, err, r)
+		return
+	}
+	id := r.PathValue("id")
+	var view frontend.View
+	found := false
+	for _, candidate := range views {
+		if candidate.ID == id {
+			view = candidate
+			found = true
+			break
+		}
+	}
+	if !found {
+		problem(w, 404, "not-found", "not_found")
 		return
 	}
 

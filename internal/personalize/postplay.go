@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
@@ -129,11 +130,6 @@ func (e *Engine) BuildPostPlay(ctx context.Context, user *core.User, justWatched
 
 func (e *Engine) rankPostPlay(ctx context.Context, user *core.User, justWatched, tk core.RatingKey, hc core.HubContext, limit int, excluded excludedTitles, m *userModel) ([]core.PostPlayPick, error) {
 	ctx = core.WithCatalogViewer(core.WithLocalResponse(ctx), user)
-	src, err := recommend.RelatedTitle(ctx, e.catalog, tk)
-	if err != nil {
-		core.ReportIncompleteDetailRows(ctx)
-		return nil, fmt.Errorf("postplay: just-watched title: %w", err)
-	}
 	var ts *Taste
 	if m != nil {
 		ts = m.taste
@@ -164,32 +160,43 @@ func (e *Engine) rankPostPlay(ctx context.Context, user *core.User, justWatched,
 			}
 		}
 	}
-	loadSimilar := func() ([]core.Title, []core.Title, error) {
+	// Leave time for optional watch state and final ranking after the
+	// independent stored-list reads have joined.
+	listCtx := ctx
+	cancelLists := func() {}
+	if deadline, ok := ctx.Deadline(); ok {
+		listCtx, cancelLists = context.WithDeadline(ctx, deadline.Add(-min(150*time.Millisecond, time.Until(deadline)/4)))
+	}
+	var src *core.Title
+	var collection, matches, recommendations []core.Title
+	var sourceErr, collectionErr, matchesErr error
+	var reads sync.WaitGroup
+	reads.Go(func() {
 		if stored, ok := e.catalog.(interface {
 			DetailMatches(context.Context, *core.User, core.RatingKey) ([]core.Title, []core.Title, error)
 		}); ok {
-			return stored.DetailMatches(ctx, user, tk)
+			matches, recommendations, matchesErr = stored.DetailMatches(listCtx, user, tk)
+		} else {
+			matches, matchesErr = e.catalog.Similar(listCtx, tk, 40)
 		}
-		items, err := e.catalog.Similar(ctx, tk, 40)
-		return items, nil, err
-	}
-	matches, recommendations, err := loadSimilar()
-	if err == nil || core.DetailRowSnapshot(ctx) {
-		add(matches[:min(len(matches), 40)], similar)
-		add(recommendations[:min(len(recommendations), 40)], recommended)
-	}
-	if err != nil {
-		core.ReportIncompleteDetailRows(ctx)
-		e.log.Debug("postplay: related lists failed", "key", tk, "err", err)
-	}
-	var collection []core.Title
-	if src.CollectionID != 0 {
+	})
+	reads.Go(func() {
+		if stored, ok := e.catalog.(interface {
+			PostPlayTitle(context.Context, core.RatingKey) (*core.Title, error)
+		}); ok {
+			src, sourceErr = stored.PostPlayTitle(listCtx, tk)
+		} else {
+			src, sourceErr = recommend.RelatedTitle(listCtx, e.catalog, tk)
+		}
+		if sourceErr != nil || src == nil || src.CollectionID == 0 {
+			return
+		}
 		if stored, ok := e.catalog.(interface {
 			ReleasedDetailCollection(context.Context, *core.User, int64) ([]core.Title, error)
 		}); ok {
-			collection, err = stored.ReleasedDetailCollection(ctx, user, src.CollectionID)
-			// The membership may omit the watched title. Use its release date
-			// to anchor the next entry among the published parts.
+			collection, collectionErr = stored.ReleasedDetailCollection(listCtx, user, src.CollectionID)
+			// Published membership can omit the watched title. Its release
+			// date still anchors the next entry among the published parts.
 			if len(collection) > 0 {
 				collection = slices.Clone(collection)
 				if !slices.ContainsFunc(collection, func(item core.Title) bool { return item.Key == tk }) {
@@ -200,16 +207,23 @@ func (e *Engine) rankPostPlay(ctx context.Context, user *core.User, justWatched,
 				})
 			}
 		} else {
-			_, collection, err = e.catalog.Collection(ctx, src.CollectionID)
+			_, collection, collectionErr = e.catalog.Collection(listCtx, src.CollectionID)
 		}
-		if err == nil {
-			add(collection, franchise)
-		} else {
-			collection = nil
-			if !errors.Is(err, core.ErrNotFound) {
-				core.ReportIncompleteDetailRows(ctx)
-			}
-		}
+	})
+	reads.Wait()
+	cancelLists()
+	if matchesErr != nil || sourceErr != nil || collectionErr != nil && !errors.Is(collectionErr, core.ErrNotFound) {
+		core.ReportIncompleteDetailRows(ctx)
+	}
+	if sourceErr != nil && len(matches) == 0 && len(recommendations) == 0 {
+		return nil, fmt.Errorf("postplay: just-watched title: %w", sourceErr)
+	}
+	add(matches[:min(len(matches), 40)], similar)
+	add(recommendations[:min(len(recommendations), 40)], recommended)
+	if collectionErr == nil {
+		add(collection, franchise)
+	} else {
+		collection = nil
 	}
 	// Because-you-watched and friends: the model's own fresh candidate
 	// rows are a ready-made, already-filtered pool.
@@ -234,13 +248,27 @@ func (e *Engine) rankPostPlay(ctx context.Context, user *core.User, justWatched,
 		for k := range pool {
 			keys = append(keys, k)
 		}
-		if got, err := e.state.GetMany(ctx, user.ID, keys); err == nil {
+		budget := 100 * time.Millisecond
+		if deadline, ok := ctx.Deadline(); ok {
+			budget = min(budget, time.Until(deadline)/2)
+		}
+		stateCtx, cancel := context.WithTimeout(ctx, budget)
+		got, err := e.state.GetMany(stateCtx, user.ID, keys)
+		cancel()
+		if err == nil {
 			statuses = got
 		} else {
 			core.ReportIncompleteDetailRows(ctx)
 		}
 	}
 	allowed := e.allowedFor(user)
+	eligible := func(t *core.Title) bool {
+		return (t.Type == core.TypeMovie || t.Type == core.TypeShow) &&
+			!t.Released.After(now) &&
+			contentrating.Allowed(t.ContentRating, user.MaxContentRating) &&
+			(allowed == nil || allowed(t.Type)) &&
+			(e.opts.Allowed == nil || e.opts.Allowed(user, t))
+	}
 	budget := ts.stopBudgetMinutes(hc, now)
 
 	// The next unwatched entry of the franchise leads its other members.
@@ -251,7 +279,7 @@ func (e *Engine) rankPostPlay(ctx context.Context, user *core.User, justWatched,
 			seenSelf = true
 			continue
 		}
-		if !seenSelf || t.Key == justWatched || t.Released.After(now) || excluded.contains(&t) {
+		if !seenSelf || t.Key == justWatched || !eligible(&t) || excluded.contains(&t) {
 			continue
 		}
 		if watched, rewatch := postplaySeen(ts, statuses[t.Key], &t, now); watched && !rewatch {
@@ -268,19 +296,7 @@ func (e *Engine) rankPostPlay(ctx context.Context, user *core.User, justWatched,
 	ranked := make([]rankedPick, 0, len(pool))
 	for _, c := range pool {
 		t := &c.t
-		if t.Type != core.TypeMovie && t.Type != core.TypeShow {
-			continue
-		}
-		if !t.Released.IsZero() && t.Released.After(now) {
-			continue
-		}
-		if !contentrating.Allowed(t.ContentRating, user.MaxContentRating) {
-			continue
-		}
-		if allowed != nil && !allowed(t.Type) {
-			continue
-		}
-		if e.opts.Allowed != nil && !e.opts.Allowed(user, t) {
+		if !eligible(t) {
 			continue
 		}
 		next := franchiseNext != 0 && t.Key == franchiseNext
@@ -289,11 +305,14 @@ func (e *Engine) rankPostPlay(ctx context.Context, user *core.User, justWatched,
 		}
 		// Release era can refine a match. It takes shared features or a
 		// direct catalog link to establish one.
-		sim := titleOverlap(src, t)
-		if sim > 0 {
-			sim = similarityWithYear(src, t, sim)
+		var sim float64
+		sameKind := src != nil && t.Type == src.Type
+		if src != nil {
+			sim = titleOverlap(src, t)
+			if sim > 0 {
+				sim = similarityWithYear(src, t, sim)
+			}
 		}
-		sameKind := t.Type == src.Type
 		priority := c.source
 		switch {
 		case next:

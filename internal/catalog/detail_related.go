@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -43,12 +44,55 @@ func (c *Catalog) saveDetailList(ctx context.Context, source string, id int64, n
 	return err
 }
 
+// PostPlayTitle reads the watched title's published ranking inputs. Missing
+// credit enrichment must not hide the collection ID or other stored facts.
+func (c *Catalog) PostPlayTitle(ctx context.Context, key core.RatingKey) (*core.Title, error) {
+	key, err := c.ResolveTitleAlias(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	items, err := c.readDetailTitles(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE key=?`, int64(key))
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return nil, core.ErrNotFound
+	}
+	t := &items[0]
+	if !c.visibleTitleAt(ctx, t) && !c.hasPinnedChild(ctx, t) && !c.ArrLibraryDownloaded(ctx, t.Key) {
+		return nil, core.ErrNotFound
+	}
+	return t, nil
+}
+
+func (c *Catalog) readDetailTitles(ctx context.Context, query string, args ...any) ([]core.Title, error) {
+	items, err := c.queryTitleRowsUnfiltered(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	items = slices.DeleteFunc(items, func(t core.Title) bool { return t.Adult })
+	if err := c.hydrateTitleFacts(ctx, items, factsVisibility); err != nil {
+		return nil, err
+	}
+	// Keep the policy facts intact if an optional fact read runs out of time.
+	budget := 100 * time.Millisecond
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)/4)
+	}
+	factsCtx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	if err := c.hydrateFacts(factsCtx, items, core.TitleFacts(factsFull&^factsVisibility)); err != nil {
+		core.ReportIncompleteDetailRows(ctx)
+	}
+	return items, nil
+}
+
 func (c *Catalog) readDetailListTitles(ctx context.Context, keys []core.RatingKey) ([]core.Title, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
 	where, args := c.keyMembership("key", false, keys)
-	items, err := c.queryTitlesUnfiltered(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE `+where, args...)
+	items, err := c.readDetailTitles(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +167,7 @@ func (c *Catalog) readDetailCollection(ctx context.Context, id int64) (string, [
 		items, err := c.readDetailListTitles(ctx, keys)
 		return name, items, err
 	}
-	items, err := c.queryTitlesUnfiltered(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE collection_id=? AND type='movie'`, id)
+	items, err := c.readDetailTitles(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE collection_id=? AND type='movie'`, id)
 	if err != nil {
 		return name, nil, err
 	}

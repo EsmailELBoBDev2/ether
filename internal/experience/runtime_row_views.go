@@ -71,28 +71,8 @@ func (d RuntimeRowViews) readRowViewRevision(ctx context.Context, user *core.Use
 	if d.PendingWatch != nil {
 		pending = d.PendingWatch(user.ID)
 	}
-	revision, err := ReadViewerRevision(ctx, d.DB, user.ID, pending)
+	revision, err := readViewerRevision(ctx, d.DB, user.ID, pending, nil, &layout)
 	if err != nil {
-		return "", err
-	}
-	// Saved Recommendations pages (one row per page, a handful at most).
-	rows, err := d.DB.QueryContext(ctx, `SELECT page, revision FROM personalize_pages ORDER BY page`)
-	if err != nil {
-		return "", err
-	}
-	for rows.Next() {
-		var page string
-		var revision int64
-		if err := rows.Scan(&page, &revision); err != nil {
-			rows.Close()
-			return "", err
-		}
-		layout += page + ":" + strconv.FormatInt(revision, 10) + ","
-	}
-	if err := rows.Close(); err != nil {
-		return "", err
-	}
-	if err := rows.Err(); err != nil {
 		return "", err
 	}
 	b, err := json.Marshal([]any{user.ID, user.IsOwner, user.MaxContentRating, user.AllowedLibraries, layout, revision.Membership})
@@ -422,6 +402,7 @@ func NewRuntimeRowViews(d RuntimeRowViews) (*RowViewService, error) {
 		},
 	}
 	options.ResolveEntries = func(ctx context.Context, u *core.User, device core.Device, p core.Protocol, refs []core.NeutralEntryRef) ([]frontend.RowEntry, error) {
+		ctx = core.WithPublishedAvailability(ctx)
 		if p != protocol {
 			return nil, core.ErrNotFound
 		}

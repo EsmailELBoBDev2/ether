@@ -30,7 +30,9 @@ func (a *App) newRowViews(protocol core.Protocol, rows *experience.RowsService, 
 		d.Collections = a.collections
 	}
 	if a.availability != nil {
-		d.CurrentAvailable = a.availability.FilterDiscoveryCurrent
+		d.CurrentAvailable = func(ctx context.Context, items []core.Title) []core.Title {
+			return a.availability.FilterDiscoveryCurrent(frontend.WithPublishedAvailability(ctx), items)
+		}
 	}
 	if a.episodeorder != nil {
 		d.CachedVirtualSeason = a.episodeorder.CachedVirtualSeason
@@ -90,7 +92,9 @@ func (a *App) availabilityHomeRowsRevision(ctx context.Context, viewer *core.Use
 	if a.availability == nil {
 		return ""
 	}
-	return a.availability.HomeRowsRevision(ctx, a.homeAvailabilityWindows(ctx, viewer))
+	return a.availability.HomeRowsRevision(ctx, func() []availability.HomeWindow {
+		return a.homeAvailabilityWindows(ctx, viewer)
+	})
 }
 
 type rowViewCollectionSource = experience.RowViewCollectionSource

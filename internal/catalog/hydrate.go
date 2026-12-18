@@ -270,6 +270,18 @@ func (c *Catalog) refreshing(refreshKey string) bool {
 	return c.hydrating[refreshKey] != nil
 }
 
+// A failed show refresh or discovery can leave a usable but incomplete
+// season mirror. Its readers can serve that mirror during the cooldown.
+func (c *Catalog) showPublicationFailed(showID int64) bool {
+	if c.refreshMissed(showRefreshKey(showID)) {
+		return true
+	}
+	c.hydrateMu.Lock()
+	defer c.hydrateMu.Unlock()
+	failure := c.seasonLoaded[showID]
+	return failure.err != nil && c.now().Sub(failure.at) < refreshMissTTL
+}
+
 // waitColdSeasonLoad shares an explicitly requested episode fill. A viewer
 // can leave while the admitted queue finishes for the next viewer.
 func (c *Catalog) waitColdSeasonLoad(ctx context.Context, showID int64, joinDiscovery bool, load func(context.Context) error) (joinedDiscovery bool, err error) {

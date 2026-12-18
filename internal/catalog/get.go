@@ -713,14 +713,17 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 		}
 		return nil, lerr
 	}
-	if miss := c.refreshMissError(seasonRefreshKey(showID, season)); miss != nil {
+	miss := c.refreshMissError(seasonRefreshKey(showID, season))
+	if miss != nil || (serveStored && !strict && c.showPublicationFailed(showID)) {
 		if lerr == nil && stored.detail && mirrored && !strict {
 			return &stored.t, nil
 		}
 		if fallback, err := storedEpisodes(); fallback != nil || err != nil {
 			return fallback, err
 		}
-		return nil, coldPublicationError(miss)
+		if miss != nil {
+			return nil, coldPublicationError(miss)
+		}
 	}
 	// A forced refresh is synchronous; a mirrored season is served while it
 	// refreshes; a season with no episodes stored waits briefly.

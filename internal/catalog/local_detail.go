@@ -491,13 +491,16 @@ func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey, serveS
 		}
 		return c.writeSeasonPage(bg, key)
 	}
-	if miss := c.refreshMissError(refresh); miss != nil {
+	miss := c.refreshMissError(refresh)
+	if miss != nil || (serveStored && c.showPublicationFailed(key.TMDB())) {
 		if serveStored {
 			if available, readErr := c.seasonMirrored(ctx, key.TMDB(), key.Season(), 1); available || readErr != nil {
 				return readErr
 			}
 		}
-		return coldPublicationError(miss)
+		if miss != nil {
+			return coldPublicationError(miss)
+		}
 	}
 	// An explicit season page needs the completed local episode mirror.
 	err = c.waitForPublication(ctx, refresh, fetch)

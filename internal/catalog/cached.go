@@ -1,8 +1,10 @@
 package catalog
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -281,7 +283,10 @@ func (c *Catalog) StandaloneEpisodes(ctx context.Context, minRating float64, lim
 
 // RecentMovies reads the release-date index, without refreshing any title.
 func (c *Catalog) RecentMovies(ctx context.Context, since time.Time) ([]core.Title, error) {
-	return c.queryTitles(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE type='movie' AND browsable=1 AND released_ts>? AND released_ts<=? ORDER BY key`, since.Unix(), c.now().Unix())
+	items, err := c.queryTitles(ctx, `SELECT `+titleCols+` FROM catalog_titles
+		WHERE type='movie' AND browsable=1 AND released_ts>? AND released_ts<=?`, since.Unix(), c.now().Unix())
+	sortEvidenceMovies(items)
+	return items, err
 }
 
 // RecentShows only reads the local premiere-date index.
@@ -952,7 +957,17 @@ func (c *Catalog) CachedSeasons(ctx context.Context, shows []core.RatingKey) (ma
 
 // DigitalEvidenceMovies reads the new-movie window for the owner release list.
 func (c *Catalog) DigitalEvidenceMovies(ctx context.Context, since time.Time) ([]core.Title, error) {
-	return c.queryTitlesUnfiltered(ctx, `SELECT `+prefixedCols("t")+` FROM catalog_titles t WHERE t.type='movie' AND t.browsable=1 AND t.adult=0 AND t.release_known=1 AND t.released_ts>=? AND NOT EXISTS (SELECT 1 FROM catalog_home_release h WHERE h.key=t.key AND h.checked=1 AND h.earliest_ts<>0 AND h.earliest_ts<=?) ORDER BY t.key`, homeReleaseCutoff(c.now()), since.Unix())
+	items, err := c.queryTitlesUnfiltered(ctx, `SELECT `+prefixedCols("t")+` FROM catalog_titles t
+		WHERE t.type='movie' AND t.browsable=1 AND t.adult=0 AND t.release_known=1 AND t.released_ts>=?
+		AND NOT EXISTS (SELECT 1 FROM catalog_home_release h WHERE h.key=t.key
+			AND h.checked=1 AND h.earliest_ts<>0 AND h.earliest_ts<=?)`, homeReleaseCutoff(c.now()), since.Unix())
+	sortEvidenceMovies(items)
+	return items, err
+}
+
+// Preserve the release list's key order after seeking its date window.
+func sortEvidenceMovies(items []core.Title) {
+	slices.SortFunc(items, func(a, b core.Title) int { return cmp.Compare(a.Key, b.Key) })
 }
 
 // PlaylistTitleRows reads membership, policy and duration facts from the local

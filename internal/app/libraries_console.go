@@ -1651,29 +1651,30 @@ func (c *librariesConsole) collectionContainsPluginItem(ctx context.Context, lib
 	return err == nil && members[key]
 }
 
-func (c *librariesConsole) itemRef(w http.ResponseWriter, r *http.Request, lib core.Library) (core.ItemRef, *pluginitems.Service, bool) {
+func (c *librariesConsole) itemRef(w http.ResponseWriter, r *http.Request, lib core.Library) (core.ItemRef, *pluginitems.Service, core.KindItem, core.LibraryID, bool) {
 	if !lib.IsPluginBacked() {
 		libError(w, http.StatusNotFound, "Only plugin libraries have plugin items")
-		return "", nil, false
+		return "", nil, core.KindItem{}, 0, false
 	}
 	ref, err := core.ParseItemRef(r.PathValue("ref"))
 	if err != nil {
 		libError(w, http.StatusBadRequest, "Invalid item reference")
-		return "", nil, false
+		return "", nil, core.KindItem{}, 0, false
 	}
 	items, _, err := c.services()
 	if err != nil || items == nil {
 		libError(w, http.StatusServiceUnavailable, "Plugin items are unavailable")
-		return "", nil, false
+		return "", nil, core.KindItem{}, 0, false
 	}
-	if item, libID, err := items.GetByRef(r.Context(), ref); err != nil {
+	item, libID, err := items.GetByRef(r.Context(), ref)
+	if err != nil {
 		libError(w, http.StatusNotFound, "Item not found")
-		return "", nil, false
+		return "", nil, core.KindItem{}, 0, false
 	} else if libID != lib.ID && !c.collectionContainsPluginItem(r.Context(), lib, item.Key) {
 		libError(w, http.StatusNotFound, "Item not found")
-		return "", nil, false
+		return "", nil, core.KindItem{}, 0, false
 	}
-	return ref, items, true
+	return ref, items, item, libID, true
 }
 
 func (c *librariesConsole) handleItem(w http.ResponseWriter, r *http.Request) {
@@ -1681,13 +1682,18 @@ func (c *librariesConsole) handleItem(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ref, items, ok := c.itemRef(w, r, lib)
+	ref, items, item, origin, ok := c.itemRef(w, r, lib)
 	if !ok {
 		return
 	}
 	ctx := r.Context()
-	item, _, _ := items.GetByRef(ctx, ref)
-	children, _ := items.Children(ctx, ref, r.URL.Query().Get("cursor"), 48)
+	children, _ := items.Browse(ctx, pluginitems.BrowseQuery{
+		LibraryID: origin,
+		ParentRef: ref,
+		Sort:      "index",
+		Cursor:    r.URL.Query().Get("cursor"),
+		Limit:     48,
+	})
 	matches, _ := items.ListMatches(ctx, ref)
 	if matches == nil {
 		matches = []pluginitems.MatchRecord{}
@@ -1764,7 +1770,7 @@ func (c *librariesConsole) handleMatchGet(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	ref, items, ok := c.itemRef(w, r, lib)
+	ref, items, _, _, ok := c.itemRef(w, r, lib)
 	if !ok {
 		return
 	}
@@ -1784,7 +1790,7 @@ func (c *librariesConsole) handleMatchPin(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	ref, items, ok := c.itemRef(w, r, lib)
+	ref, items, _, _, ok := c.itemRef(w, r, lib)
 	if !ok {
 		return
 	}
@@ -1811,7 +1817,7 @@ func (c *librariesConsole) handleMatchClear(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	ref, items, ok := c.itemRef(w, r, lib)
+	ref, items, _, _, ok := c.itemRef(w, r, lib)
 	if !ok {
 		return
 	}
@@ -1829,7 +1835,7 @@ func (c *librariesConsole) handleMatchRun(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	ref, items, ok := c.itemRef(w, r, lib)
+	ref, items, _, _, ok := c.itemRef(w, r, lib)
 	if !ok {
 		return
 	}

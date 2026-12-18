@@ -92,6 +92,20 @@ type playlistQuerier interface {
 func (s *State) loadPlaylist(ctx context.Context, userID, id int64) (*core.Playlist, error) {
 	return s.loadPlaylistFrom(ctx, s.db, userID, id)
 }
+
+// playlistEntriesSQL uses the playlist-position index for SQLite's aggregate
+// input order. An ORDER BY inside json_group_array opens a separate sorter.
+func (s *State) playlistEntriesSQL(predicate string) string {
+	if store.DialectOf(s.db) == store.Postgres {
+		return `SELECT json_agg(json_build_array(rating_key,item_id,added_at) ORDER BY position)
+			FROM state_playlist_items WHERE ` + predicate
+	}
+	return `SELECT json_group_array(json_array(rating_key,item_id,added_at)) FROM (
+		SELECT rating_key,item_id,added_at FROM state_playlist_items
+		WHERE ` + predicate + ` ORDER BY position
+	) AS entries`
+}
+
 func (s *State) loadPlaylistFrom(ctx context.Context, db playlistQuerier, userID, id int64) (*core.Playlist, error) {
 	p, err := loadPlaylistHeader(ctx, db, userID, id)
 	if err != nil {
@@ -105,43 +119,31 @@ func (s *State) loadPlaylistFrom(ctx context.Context, db playlistQuerier, userID
 }
 
 func (s *State) loadPlaylistEntries(ctx context.Context, db playlistQuerier, p *core.Playlist) error {
-	var encoded []byte
-	err := db.QueryRowContext(ctx, "SELECT "+s.playlistEntriesSQL("?"), p.Key.TMDB()).Scan(&encoded)
-	if err != nil {
+	var payload []byte
+	if err := db.QueryRowContext(ctx, s.playlistEntriesSQL("playlist_id=?"), p.Key.TMDB()).Scan(&payload); err != nil {
 		return err
 	}
-	return decodePlaylistEntries(p, encoded)
+	return decodePlaylistEntries(p, payload)
 }
 
-// SQLite can read entries in position order from the unique membership index.
-// Feed that ordered stream into the aggregate to avoid a temporary sort.
-func (s *State) playlistEntriesSQL(id string) string {
-	read := "SELECT rating_key,item_id,added_at FROM state_playlist_items WHERE playlist_id=" + id
-	if store.DialectOf(s.db) == store.Postgres {
-		return "(SELECT json_agg(json_build_array(rating_key,item_id,added_at) ORDER BY position) FROM state_playlist_items WHERE playlist_id=" + id + ")"
+func decodePlaylistEntries(p *core.Playlist, payload []byte) error {
+	var entries [][3]int64
+	if payload != nil {
+		if err := json.Unmarshal(payload, &entries); err != nil {
+			return err
+		}
 	}
-	return "(SELECT json_group_array(json_array(rating_key,item_id,added_at)) FROM (" + read + " ORDER BY position) AS entries)"
-}
-
-func decodePlaylistEntries(p *core.Playlist, encoded []byte) error {
-	p.Items = []core.RatingKey{}
+	p.Items = make([]core.RatingKey, len(entries))
 	p.ItemIDs = nil
 	p.ItemAddedAt = nil
-	if encoded == nil {
-		return nil
-	}
-	var entries [][3]int64
-	if err := json.Unmarshal(encoded, &entries); err != nil {
-		return err
-	}
 	if len(entries) == 0 {
 		return nil
 	}
-	p.Items = make([]core.RatingKey, len(entries))
 	p.ItemIDs = make([]int64, len(entries))
 	p.ItemAddedAt = make([]time.Time, len(entries))
 	for i, entry := range entries {
-		p.Items[i], p.ItemIDs[i] = core.RatingKey(entry[0]), entry[1]
+		p.Items[i] = core.RatingKey(entry[0])
+		p.ItemIDs[i] = entry[1]
 		if entry[2] > 0 {
 			p.ItemAddedAt[i] = time.Unix(0, entry[2]).UTC()
 		}
@@ -160,6 +162,10 @@ func (s *State) List(ctx context.Context, userID int64) ([]core.Playlist, error)
 
 // LoadPlaylistMembers fills a selected set of playlist headers in their order.
 func (s *State) LoadPlaylistMembers(ctx context.Context, userID int64, headers []core.Playlist) ([]core.Playlist, error) {
+	return s.loadPlaylistMembers(ctx, userID, headers, 0)
+}
+
+func (s *State) loadPlaylistMembers(ctx context.Context, userID int64, headers []core.Playlist, title core.RatingKey) ([]core.Playlist, error) {
 	if len(headers) == 0 {
 		return headers, nil
 	}
@@ -177,8 +183,14 @@ func (s *State) LoadPlaylistMembers(ctx context.Context, userID int64, headers [
 		byID[id] = i
 	}
 	keys, arg := store.IntegerKeyRows(store.DialectOf(s.db), ids)
-	rows, err := s.db.QueryContext(ctx, "WITH requested(id) AS ("+keys+") SELECT p.id,"+s.playlistEntriesSQL("p.id")+
-		" FROM requested CROSS JOIN state_playlists p WHERE p.id=requested.id AND p.user_id=?", arg, userID)
+	member := "playlist_id=p.id"
+	args := []any{arg}
+	if title != 0 {
+		member += " AND rating_key=?"
+		args = append(args, title)
+	}
+	rows, err := s.db.QueryContext(ctx, "WITH requested(id) AS ("+keys+") SELECT p.id,("+s.playlistEntriesSQL(member)+
+		") FROM requested CROSS JOIN state_playlists p WHERE p.id=requested.id AND p.user_id=?", append(args, userID)...)
 	if err != nil {
 		return nil, err
 	}
@@ -605,6 +617,17 @@ func (v playlistsView) ListHeaders(ctx context.Context, userID int64) ([]core.Pl
 func (v playlistsView) LoadPlaylistMembers(ctx context.Context, userID int64, headers []core.Playlist) ([]core.Playlist, error) {
 	return v.s.LoadPlaylistMembers(ctx, userID, headers)
 }
+
+// ListTitleMembership reads every owned header and only entries matching the
+// exact title. The occurrence index preserves duplicate entry IDs and order.
+func (v playlistsView) ListTitleMembership(ctx context.Context, userID int64, title core.RatingKey) ([]core.Playlist, error) {
+	headers, err := v.s.ListHeaders(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	return v.s.loadPlaylistMembers(ctx, userID, headers, title)
+}
+
 func (v playlistsView) GetHeader(ctx context.Context, userID int64, key core.RatingKey) (*core.Playlist, error) {
 	return v.s.GetPlaylistHeader(ctx, userID, key)
 }

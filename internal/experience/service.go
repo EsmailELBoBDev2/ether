@@ -1537,7 +1537,7 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 		if err != nil {
 			return frontend.ItemDetail{}, err
 		}
-		if req.IntroOnly {
+		if req.IntroOnly || req.ExtrasOnly {
 			return frontend.ItemDetail{Title: piv.Title}, nil
 		}
 		canPlay, canRead := pluginPlayRead(piv)
@@ -1676,6 +1676,9 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 			}
 		}
 		d.Extras = extras
+	}
+	if req.ExtrasOnly {
+		return d, nil
 	}
 	d.UserData, err = s.d.State.Get(ctx, v.ID, title.Key)
 	if err != nil {

@@ -287,28 +287,28 @@ func (c *Catalog) calendarDateMatches(ctx context.Context, kind core.MediaType, 
 			matches[title.Key] = scheduledTitle{title: title}
 		}
 	} else {
-		for batch := range store.Chunks(selected, 150) {
-			shows := make([]core.RatingKey, 0, len(batch))
-			for _, title := range batch {
-				shows = append(shows, title.ShowKey)
-			}
-			shows = uniqueRatingKeys(shows)
-			if len(shows) == 0 {
-				continue
-			}
+		shows := make([]core.RatingKey, 0, len(selected))
+		keys := make([]core.RatingKey, 0, len(selected))
+		for _, title := range selected {
+			shows = append(shows, title.ShowKey)
+			keys = append(keys, title.Key)
+		}
+		shows = uniqueRatingKeys(shows)
+		if len(shows) > 0 {
 			scope, args, err := c.calendarEpisodeScope(ctx, shows)
 			if err != nil {
 				return nil, err
 			}
-			keyFilter := `.key IN (` + placeholders(len(batch)) + `)`
-			for _, title := range batch {
-				args = append(args, title.Key)
-			}
-			query := scheduledEpisodesSQL + ` AND e` + keyFilter + ` AND e.air_ts>=? AND e.air_ts<?`
+			col := "e.key"
 			if kind == core.TypeSeason {
-				query = c.scheduledPremieresSQL(` AND air`+keyFilter) + ` AND air.air_ts>=? AND air.air_ts<?`
+				col = "air.key"
 			}
-			rows, err := c.effectiveScheduleRows(ctx, scope+query, append(args, from.Unix(), until.Unix())...)
+			member, keyArgs := c.keyMembership(col, false, keys)
+			query := scheduledEpisodesSQL + ` AND ` + member + ` AND e.air_ts>=? AND e.air_ts<?`
+			if kind == core.TypeSeason {
+				query = c.scheduledPremieresSQL(` AND `+member) + ` AND air.air_ts>=? AND air.air_ts<?`
+			}
+			rows, err := c.effectiveScheduleRows(ctx, scope+query, append(append(args, keyArgs...), from.Unix(), until.Unix())...)
 			if err != nil {
 				return nil, err
 			}
@@ -336,6 +336,8 @@ func (c *Catalog) calendarDateMatches(ctx context.Context, kind core.MediaType, 
 func init() {
 	store.RegisterAfter("catalog_calendar_home", "catalog")
 	store.RegisterAfter("catalog_calendar_dates", "catalog")
+	store.Register("catalog_calendar_dates", 3, `CREATE INDEX catalog_calendar_season_date
+		ON catalog_titles(released_ts,key) WHERE type='season' AND release_known=1 AND adult=0 AND season>0;`)
 	store.Register("catalog_calendar_dates", 2, `CREATE INDEX catalog_calendar_provider_air
 		ON catalog_episode_provider_air(air_ts,key) WHERE air_ts<>0;`)
 	store.Register("catalog_calendar_dates", 1, `CREATE INDEX catalog_calendar_order_episode_date
@@ -351,45 +353,41 @@ func init() {
 }
 
 func (c *Catalog) calendarHomeReleases(ctx context.Context, entries []ScheduleEntry) error {
-	for start := 0; start < len(entries); start += scheduleBatch {
-		batch := entries[start:min(start+scheduleBatch, len(entries))]
-		byKey := make(map[core.RatingKey]int, len(batch))
-		args := make([]any, 0, len(batch))
-		for n := range batch {
-			title := batch[n].Title
-			if title.Type != core.TypeMovie || title.HomeReleased.IsZero() {
-				continue
-			}
-			key := title.Key
-			byKey[key] = n
-			args = append(args, int64(key))
-		}
-		if len(args) == 0 {
+	positions := make(map[core.RatingKey][]int)
+	var keys []core.RatingKey
+	for n, entry := range entries {
+		title := entry.Title
+		if title.Type != core.TypeMovie || title.HomeReleased.IsZero() {
 			continue
 		}
-		rows, err := c.db.QueryContext(ctx, `SELECT h.key, MIN(d.kind)
-			FROM catalog_home_release h JOIN catalog_home_release_dates d
-			ON d.key=h.key AND d.released_ts=h.earliest_ts
-			WHERE d.kind IN (4,5,6) AND h.key IN (`+placeholders(len(args))+`) GROUP BY h.key`, args...)
-		if err != nil {
+		if len(positions[title.Key]) == 0 {
+			keys = append(keys, title.Key)
+		}
+		positions[title.Key] = append(positions[title.Key], n)
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	member, args := c.keyMembership("h.key", false, keys)
+	rows, err := c.db.QueryContext(ctx, `SELECT h.key, COALESCE((
+		SELECT MIN(d.kind) FROM catalog_home_release_dates d
+		WHERE d.key=h.key AND d.released_ts=h.earliest_ts AND d.kind IN (4,5,6)
+	),0) FROM catalog_home_release h WHERE `+member, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key core.RatingKey
+		var kind int
+		if err := rows.Scan(&key, &kind); err != nil {
 			return err
 		}
-		for rows.Next() {
-			var key core.RatingKey
-			var kind int
-			if err := rows.Scan(&key, &kind); err != nil {
-				rows.Close()
-				return err
-			}
-			batch[byKey[key]].ReleaseKind = releaseKinds[kind]
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return err
+		for _, n := range positions[key] {
+			entries[n].ReleaseKind = releaseKinds[kind]
 		}
 	}
-	return nil
+	return rows.Err()
 }
 
 // CalendarCollectionMovies reads the date window via the catalogue index

@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -111,6 +112,28 @@ func (c *Catalog) UndatedSearchHit(ctx context.Context, key core.RatingKey) bool
 	}
 	t, dateUnknown, ok := c.heldTitle(key)
 	return ok && dateUnknown && !t.Adult
+}
+
+// StoredPosterTitle reads the catalogue fields consumed by the owner's poster
+// and poster-variant readers. It also accepts held title summaries.
+func (c *Catalog) StoredPosterTitle(ctx context.Context, key core.RatingKey) (*core.Title, error) {
+	key, err := c.ResolveTitleAlias(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	t := core.Title{Key: key}
+	err = store.ScanRead(ctx, c.metadataReader(ctx), `SELECT type,tmdb_id,poster,language
+		FROM catalog_titles WHERE key=?`, []any{int64(key)}, &t.Type, &t.IDs.TMDB, &t.PosterPath, &t.Language)
+	if errors.Is(err, sql.ErrNoRows) {
+		if summary, ok := c.summaryTitle(key); ok {
+			return &summary, nil
+		}
+		return nil, core.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
 }
 
 // ArtworkTitle is CachedGet that also admits a title held only in memory.

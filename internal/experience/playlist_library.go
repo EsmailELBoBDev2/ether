@@ -481,14 +481,23 @@ func (s *Service) TitlePlaylists(ctx context.Context, viewer *core.Viewer, title
 	if err != nil {
 		return nil, err
 	}
-	lists, err := s.d.Playlists.List(ctx, v.ID)
+	list := s.d.Playlists.List
+	container := target.Type == core.TypeShow || target.Type == core.TypeSeason
+	if direct, ok := s.d.Playlists.(interface {
+		ListTitleMembership(context.Context, int64, core.RatingKey) ([]core.Playlist, error)
+	}); ok && !container {
+		list = func(ctx context.Context, userID int64) ([]core.Playlist, error) {
+			return direct.ListTitleMembership(ctx, userID, titleKey)
+		}
+	}
+	lists, err := list(ctx, v.ID)
 	if err != nil {
 		return nil, err
 	}
 	// Match only entries in the viewer's playlists. A series' total number of
 	// descendants has no bearing on the membership lookup.
 	members := map[core.RatingKey]bool{titleKey: true}
-	if target.Type == core.TypeShow || target.Type == core.TypeSeason {
+	if container {
 		plugin := titleKey.IsPluginKey()
 		var candidates []core.RatingKey
 		seen := make(map[core.RatingKey]bool)

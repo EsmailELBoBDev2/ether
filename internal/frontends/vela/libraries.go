@@ -894,18 +894,16 @@ func (i *instance) libraryJump(w http.ResponseWriter, r *http.Request) {
 		cache(w, r, empty)
 		return
 	}
-	views, err := i.host.Experience.Views(r.Context(), v)
+	id := r.PathValue("id")
+	view, err := i.loadRowLibrary(r, v, id)
+	if errors.Is(err, frontend.ErrNotFound) {
+		problem(w, 404, "not-found", "not_found")
+		return
+	}
 	if err != nil {
 		fail(w, err, r)
 		return
 	}
-	id := r.PathValue("id")
-	idx := slices.IndexFunc(views, func(view frontend.View) bool { return view.ID == id })
-	if idx < 0 {
-		problem(w, 404, "not-found", "not_found")
-		return
-	}
-	view := views[idx]
 	q, _, _, errCode := libraryQuery(r, view, i.offeredLibraryWire(view))
 	if errCode == 404 {
 		problem(w, 404, "not-found", "not_found")

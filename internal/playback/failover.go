@@ -2049,6 +2049,9 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		openCtx, cancel = core.WithLocalStartupTimeout(ctx, core.LocalFileProbeTimeout(ctx), nil)
 		defer cancel()
 	}
+	if debrid.IsPayload(res.NZB) && m.deps.NativeProbe != nil {
+		openCtx = debrid.WithDeferredMP4Tail(openCtx)
+	}
 	src, finish, err := m.openSource(openCtx, s.sources, res)
 	if err == nil {
 		noteStartupAdvance(ctx)
@@ -2745,6 +2748,9 @@ func (m *Manager) startGenerationFills(ctx context.Context, g *generation) {
 			g.deferredHealth.Do(func() { checker.CheckDeferredPlaybackHealth(g.res) })
 		}
 	}
+	if src, ok := g.src.(interface{ StartDeferredTailPrefetch() }); ok {
+		src.StartDeferredTailPrefetch()
+	}
 	if needIndex {
 		// Play never waits for the container index: publish now and fill
 		// TimeMap.Points / MediaInfo.Keyframes in the background.
@@ -2824,7 +2830,17 @@ func (m *Manager) probeMedia(ctx context.Context, g *generation, src core.MediaS
 	if m.deps.NativeProbe != nil {
 		noteStartupPhase(ctx, "native_probe")
 		started := time.Now()
-		info, err := m.deps.NativeProbe(core.WithReadOrigin(ctx, "playback.probe", "container facts"), src)
+		probeCtx := core.WithReadOrigin(ctx, "playback.probe", "container facts")
+		var info *core.MediaInfo
+		var err error
+		if g.res != nil && debrid.IsPayload(g.res.NZB) && debrid.IsMP4Name(src.Name()) {
+			info = earlyWarmsFrom(ctx).remoteMP4Probe(probeCtx, g.res, src)
+			if info == nil {
+				info, err = m.probeRemoteMP4(probeCtx, src)
+			}
+		} else {
+			info, err = m.deps.NativeProbe(probeCtx, src)
+		}
 		if err == nil && info != nil {
 			if m.opts.VerifyNativeProbe && g.res != nil {
 				m.startProbeVerify(g.sess.sources, g.res, *info)

@@ -752,7 +752,15 @@ func (i *instance) libraryItems(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(frontend.WithLibraryJumpRead(r.Context()))
 	}
 	r = r.WithContext(frontend.WithLibraryCardPage(frontend.WithClientCatalogueCount(r.Context())))
-	page, err := i.host.Experience.LibraryItems(frontend.WithPluginLibraryOpen(r.Context()), v, requestDevice(r), id, q)
+	// Read the continuation alongside ordinary catalogue pages. A small
+	// library can have an exact cheap total while a large one does not.
+	// Both should use the same indexed read for the page boundary.
+	readQuery := q
+	inPageLookahead := seekable && c.Offset+q.Limit <= offsetLimit
+	if inPageLookahead {
+		readQuery.Limit++
+	}
+	page, err := i.host.Experience.LibraryItems(frontend.WithPluginLibraryOpen(r.Context()), v, requestDevice(r), id, readQuery)
 	if c.After != 0 && errors.Is(err, frontend.ErrSeekUnavailable) {
 		fail(w, frontend.ErrLiveGuideStale, r)
 		return
@@ -766,7 +774,8 @@ func (i *instance) libraryItems(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, r)
 		return
 	}
-	if len(page.Items) > q.Limit {
+	hasExtra := len(page.Items) > q.Limit
+	if hasExtra {
 		page.Items = page.Items[:q.Limit]
 	}
 	markLandscapeTitles(page.Items, view)
@@ -800,9 +809,9 @@ func (i *instance) libraryItems(w http.ResponseWriter, r *http.Request) {
 	}
 	if more {
 		exact := page.TotalExact && page.Total >= 0
-		hasMore := exact && nextOffset < page.Total
+		hasMore := hasExtra || (exact && nextOffset < page.Total)
 		deepSeek := !personal && nextOffset > offsetLimit
-		if !exact || (hasMore && deepSeek) {
+		if (!exact && !inPageLookahead) || (hasMore && deepSeek) {
 			// A total can prove there are more items without proving that
 			// the indexed reader can continue from this boundary.
 			nextQuery := q

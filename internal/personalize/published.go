@@ -87,9 +87,6 @@ func (e *Engine) loadPublishedModel(ctx context.Context, id int64) (*userModel, 
 	if current := e.models[id]; current == nil || current.version < model.version {
 		e.models[id] = model
 		delete(e.pageModels, id)
-		if id == genericID {
-			clear(e.pageModels)
-		}
 	} else {
 		model = current
 	}

@@ -1106,32 +1106,45 @@ func (i *instance) prepareRowCards(r *http.Request, v *frontend.Viewer, token st
 		}
 	}
 	converted, err := i.titles(r, v, token, pageTitles)
-	if err == nil {
-		cards := make(map[frontend.RatingKey]object, len(converted))
-		for n, title := range pageTitles {
-			cards[title.Key] = converted[n]
-		}
-		r = r.WithContext(context.WithValue(r.Context(), homeTitlesKey{}, cards))
+	if err != nil {
+		return r, err
 	}
+	cards := make(map[frontend.RatingKey]object, len(converted))
+	for n, title := range pageTitles {
+		cards[title.Key] = converted[n]
+	}
+	r = r.WithContext(context.WithValue(r.Context(), homeTitlesKey{}, cards))
 	var art rowCards
 	if _, canBatch := i.host.ImageGrants.(frontend.ImagePageSigner); canBatch {
-		art.wide, _ = i.titleArtworkBatch(withWideCardArtwork(r, true), v, token, wideTitles)
-		art.playlists, _ = i.playlistArtwork(r.WithContext(frontend.WithoutArtworkMetadata(r.Context())), v, token, playlists)
-		batchCollections := func(cols []frontend.Collection) map[frontend.RatingKey]object {
+		art.wide, err = i.titleArtworkBatch(withWideCardArtwork(r, true), v, token, wideTitles)
+		if err != nil {
+			return r, err
+		}
+		art.playlists, err = i.playlistArtwork(r.WithContext(frontend.WithoutArtworkMetadata(r.Context())), v, token, playlists)
+		if err != nil {
+			return r, err
+		}
+		batchCollections := func(cols []frontend.Collection) (map[frontend.RatingKey]object, error) {
 			cards, err := i.collectionsWire(r.WithContext(frontend.WithCollectionCardArtwork(r.Context())), v, token, cols)
 			if err != nil {
-				return nil
+				return nil, err
 			}
 			out := make(map[frontend.RatingKey]object, len(cols))
 			for n, col := range cols {
 				out[col.Key] = cards[n]
 			}
-			return out
+			return out, nil
 		}
-		art.collections = batchCollections(collections)
-		art.withLogo = batchCollections(withLogo)
+		art.collections, err = batchCollections(collections)
+		if err != nil {
+			return r, err
+		}
+		art.withLogo, err = batchCollections(withLogo)
+		if err != nil {
+			return r, err
+		}
 	}
-	return r.WithContext(context.WithValue(r.Context(), rowCardsKey{}, art)), err
+	return r.WithContext(context.WithValue(r.Context(), rowCardsKey{}, art)), nil
 }
 
 // rowWire retains source entry receipts while converting one authorized page.

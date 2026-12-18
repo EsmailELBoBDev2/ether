@@ -245,20 +245,23 @@ func (w *mediaHomeWriter) Write(p []byte) (int, error) {
 
 func (i *instance) buildMediaHome(parent context.Context, r *http.Request, next http.HandlerFunc, e *mediaHomeEntry, f *mediaHomeFlight) {
 	c := &i.homeBuilds
-	published := false
+	hardFailure := false
 	var pending atomic.Bool
 	defer func() {
-		if err := recover(); err != nil && i.host.Log != nil {
-			i.host.Log.Error("Home build failed", "route", r.URL.Path, "error", err)
+		if err := recover(); err != nil {
+			hardFailure = true
+			if i.host.Log != nil {
+				i.host.Log.Error("Home build failed", "route", r.URL.Path, "error", err)
+			}
 		}
 		superseded := parent.Err() != nil
 		f.cancel()
 		c.mu.Lock()
 		e.flight = nil
-		if pending.Load() {
-			e.failedAt = time.Time{}
-		} else if !published && !superseded {
+		if hardFailure && !pending.Load() && !superseded {
 			e.failedAt = time.Now()
+		} else {
+			e.failedAt = time.Time{}
 		}
 		close(f.updated)
 		c.mu.Unlock()
@@ -288,6 +291,7 @@ func (i *instance) buildMediaHome(parent context.Context, r *http.Request, next 
 	w := &mediaHomeWriter{header: make(http.Header)}
 	next(w, r.WithContext(ctx))
 	until, err := expiry.Resolve(ctx)
+	hardFailure = w.code >= 500 || err != nil || ctx.Err() == context.DeadlineExceeded
 	checks := expiry.DeliveryChecks()
 	if expiry.Partial() {
 		pending.Store(true)
@@ -307,7 +311,6 @@ func (i *instance) buildMediaHome(parent context.Context, r *http.Request, next 
 		return
 	}
 	e.page = &mediaHomePage{header: w.header, code: w.code, body: w.body.Bytes(), until: until, checks: checks, deliver: deliver}
-	published = true
 	e.partial = nil
 	e.at = time.Now()
 }

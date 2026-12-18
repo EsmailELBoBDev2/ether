@@ -14,4 +14,5 @@ const (
 	// rendering changes, including the landscape composite.
 	RendererVersion = "1"
 	Version         = Portrait + "-" + RendererVersion
+	QueryParam      = "rs"
 )

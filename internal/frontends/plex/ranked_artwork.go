@@ -17,7 +17,7 @@ import (
 // Carry the row's rank presentation when Plex refreshes a hub by its item links.
 const rankedShelfParam = "etherRanked"
 
-const rankedStyleParam = "rs"
+const rankedStyleParam = rankedstyle.QueryParam
 
 func shelfRanked(query url.Values, sourceRanked bool) bool {
 	switch query.Get(rankedShelfParam) {

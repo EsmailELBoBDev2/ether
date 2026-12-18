@@ -12,7 +12,7 @@ import (
 const RankedRowSize = 10
 
 const rankedArtworkPrefix = "ranked-v1:"
-const rankedTagVersionPrefix = "rs="
+const rankedTagVersionPrefix = rankedstyle.QueryParam + "="
 
 // IsRankedArtworkPath reports whether an artwork descriptor wraps a ranked poster.
 func IsRankedArtworkPath(path string) bool {

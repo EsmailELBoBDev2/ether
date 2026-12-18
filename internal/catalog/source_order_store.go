@@ -452,7 +452,9 @@ func (c *Catalog) ensureOrderSeason(ctx context.Context, show *core.Title, order
 	if source == nil || !source.Configured() {
 		return nil
 	}
+	ownedShow := cloneTitle(*show)
 	load := func(ctx context.Context) error {
+		show := &ownedShow
 		_, err := c.orderFlights.Do(ctx, orderFetchKey{show.Key, order, season.Season}, func(ctx context.Context) (struct{}, error) {
 			if err := c.db.QueryRowContext(ctx, `SELECT season_key,provider_id,fetched_at FROM catalog_order_seasons
  WHERE show_key=? AND provider=? AND order_kind=? AND season=?`, show.Key, order.Source, order.Kind, season.Season).

@@ -877,7 +877,7 @@ func (s *Server) refreshDetailGUID(ctx context.Context, t *frontend.Title, md *m
 
 func (s *Server) projectDetailBlocks(ctx, optionalCtx context.Context, pr *Request, t *frontend.Title, md *model.Metadata, memo showEpisodes, children, onDeck, related, extras bool, extraTypes string) {
 	if extras {
-		ex := s.projectDetailExtras(optionalCtx, pr, t, extraTypes)
+		ex := s.projectDetailExtras(optionalCtx, pr, t, extraTypes, false)
 		md.Extras = ex
 		if len(ex.Metadata) > 0 {
 			md.PrimaryExtraKey = "/library/metadata/" + ex.Metadata[0].RatingKey
@@ -926,7 +926,7 @@ func (s *Server) projectDetailBlocks(ctx, optionalCtx context.Context, pr *Reque
 			renderCtx, renderRequest := withOptionalDetailRequest(ctx, pr)
 			if items := s.renderTitles(renderCtx, renderRequest, []frontend.Title{*ep}, renderOpts{media: true, state: st}); len(items) > 0 {
 				if extras {
-					items[0].Extras = s.projectDetailExtras(optionalCtx, pr, ep, extraTypes)
+					items[0].Extras = s.projectDetailExtras(optionalCtx, pr, ep, extraTypes, true)
 				}
 				md.OnDeck = &model.OnDeck{Metadata: items[0]}
 			}
@@ -934,7 +934,7 @@ func (s *Server) projectDetailBlocks(ctx, optionalCtx context.Context, pr *Reque
 	}
 }
 
-func (s *Server) projectDetailExtras(ctx context.Context, pr *Request, title *frontend.Title, extraTypes string) *model.Extras {
+func (s *Server) projectDetailExtras(ctx context.Context, pr *Request, title *frontend.Title, extraTypes string, cold bool) *model.Extras {
 	result := &model.Extras{}
 	if ctx.Err() != nil {
 		return result
@@ -942,7 +942,10 @@ func (s *Server) projectDetailExtras(ctx context.Context, pr *Request, title *fr
 	// Preserve cached clips and let the extras service fill cache misses.
 	ctx, pr, cancel := optionalDetailRequest(s.exp().NoProviderWait(ctx), pr)
 	defer cancel()
-	clips := s.extrasFor(frontend.WithColdDetail(ctx, title.Key), pr, title, extraTypes)
+	if cold {
+		ctx = frontend.WithColdDetail(ctx, title.Key)
+	}
+	clips := s.extrasFor(ctx, pr, title, extraTypes)
 	var section Section
 	if len(clips) > 0 {
 		section, _ = s.sectionForTitle(ctx, title)

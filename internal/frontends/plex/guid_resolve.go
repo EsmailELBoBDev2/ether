@@ -2,6 +2,7 @@ package plex
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -55,13 +56,20 @@ func (s *Server) resolveGUID(ctx context.Context, guid string) (frontend.RatingK
 	} else {
 		s.guidResolveMu.Unlock()
 	}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	wait, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
+	coldShow := strings.HasPrefix(guid, "plex://show/")
 	select {
 	case <-result.done:
+		if coldShow && errors.Is(result.err, context.DeadlineExceeded) && ctx.Err() == nil {
+			return 0, frontend.ErrDetailPending
+		}
 		return result.key, result.err
-	case <-ctx.Done():
-		return 0, ctx.Err()
+	case <-wait.Done():
+		if coldShow && ctx.Err() == nil {
+			return 0, frontend.ErrDetailPending
+		}
+		return 0, wait.Err()
 	}
 }
 

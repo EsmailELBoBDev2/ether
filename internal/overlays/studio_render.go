@@ -20,6 +20,8 @@ import (
 // PosterElements carries structured, truthful facts for studio layout placement
 // without requiring fragile string parsing of flattened labels.
 type PosterElements struct {
+	CreditsScene       string     `json:"creditsScene,omitempty"`
+	CreditsLabel       string     `json:"creditsLabel,omitempty"`
 	Frame              *frameMark `json:"frame,omitempty"`
 	networkImage       image.Image
 	networkDigest      [32]byte
@@ -51,6 +53,9 @@ func (e PosterElements) hasVisualContent(cfg Settings, hasLogo bool) bool {
 		return true
 	}
 	if visible("vignette") && (cfg.Vignette == VignetteDark || cfg.Vignette == VignetteTinted) {
+		return true
+	}
+	if e.CreditsScene != "" && cfg.showsCreditsLayer() {
 		return true
 	}
 	if e.networkImage != nil && cfg.hasNetworkLayer() && visible("network") {
@@ -930,6 +935,21 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 			paintClearlogo(target, logoBytes, cfg.LogoSize, logoBottomReserve, scale)
 			return nil
 		})
+	}
+
+	if cfg.hasCreditsLayer() && (isPreview || cfg.showsCreditsLayer()) {
+		label := elements.CreditsLabel
+		sample := label == "" && isPreview
+		if sample {
+			label = creditsLabel("post", preview.creditsLang)
+		}
+		if label != "" {
+			safe := creditsSafeArea(dst.Bounds(), cfg, elements, sc, scale)
+			addBuiltin("credits", "credits", sample, func(target *image.RGBA) error {
+				return s.paintCreditsBadge(ctx, target, label, cfg, topPlan, safe, tint, customAccent, sc, scale)
+			})
+			layers[len(layers)-1].safeArea = safe
+		}
 	}
 
 	// 3. Ribbon layer (from unified collision-free plan)

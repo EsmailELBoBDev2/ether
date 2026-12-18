@@ -46,6 +46,7 @@ func init() {
 }
 
 type Settings struct {
+	CreditsLocal      bool          `json:"creditsLocal,omitempty"`
 	StatusFrame       *StatusFrame  `json:"statusFrame,omitempty"`
 	Enabled           bool          `json:"enabled"`
 	EpisodeBadges     *bool         `json:"episodeBadges"`
@@ -134,6 +135,7 @@ func (s *Service) PosterGeneration() uint64 {
 }
 
 type Options struct {
+	CreditsPage func(context.Context, []core.RatingKey) (map[core.RatingKey]core.CreditsEvidence, error)
 	// CacheDir contains disposable generated variants only. Empty disables disk caching.
 	CacheDir string
 	// Zero selects automatic sizing; negative disables a tier.
@@ -222,7 +224,7 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 	raw := *row
 	e = json.Unmarshal([]byte(raw), &v)
 	if e == nil {
-		s.generated.observeStyle(raw)
+		s.generated.observeStyle(creditsVisualStyle(v, raw))
 	}
 	return normalizeSettings(v), e
 }
@@ -250,7 +252,7 @@ func (s *Service) SaveSettings(ctx context.Context, v Settings) error {
 	}
 	_, e = s.db.ExecContext(ctx, `INSERT INTO overlays_settings(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value`, string(raw))
 	if e == nil {
-		s.generated.observeStyle(string(raw))
+		s.generated.observeStyle(creditsVisualStyle(v, string(raw)))
 		if s.settingsCache != nil {
 			s.settingsCache.Changed()
 		}
@@ -340,6 +342,7 @@ func (s *Service) WithTitlePage(ctx context.Context, viewer *core.User, titles [
 	if err != nil || !cfg.Enabled || len(titles) == 0 {
 		return ctx, nil
 	}
+	ctx = s.withCreditsPage(ctx, cfg, titles)
 	ctx = s.withFrameEvidence(ctx, titles)
 	ctx = s.withPluginBadgesForTitles(ctx, cfg, titles)
 	needRatings := cfg.Ratings || (cfg.Status && cfg.RibbonTrigger == RibbonTriggerTopRated)

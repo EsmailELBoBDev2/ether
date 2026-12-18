@@ -115,6 +115,7 @@ func ScopeFromContext(ctx context.Context) Scope {
 // StyleOverride holds optional field-level overrides applied by a Preset or
 // StyleRule on top of the server's base Settings.
 type StyleOverride struct {
+	CreditsLocal    *bool         `json:"creditsLocal,omitempty"`
 	StatusFrame     *StatusFrame  `json:"statusFrame,omitempty"`
 	Enabled         *bool         `json:"enabled,omitempty"`
 	Status          *bool         `json:"status,omitempty"`
@@ -402,6 +403,9 @@ func presetByID(id string) (Preset, bool) {
 func ApplyOverride(base Settings, ov StyleOverride) Settings {
 	out := base
 	out.Canvas = cloneCanvas(base.Canvas)
+	if ov.CreditsLocal != nil {
+		out.CreditsLocal = *ov.CreditsLocal
+	}
 	if ov.StatusFrame != nil {
 		frame := *ov.StatusFrame
 		out.StatusFrame = &frame

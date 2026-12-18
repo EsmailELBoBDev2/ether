@@ -326,6 +326,7 @@ func (a *App) onPlaybackMarkerEvent(ev playback.Event) {
 		return
 	}
 	a.markers.Warm(ev.Session.Key, ev.Session.Info)
+	a.recordPlaybackCredits(ev.Session)
 }
 
 func (a *App) onPlaybackSubtitleEvent(ev playback.Event) {

@@ -70,6 +70,8 @@ func (el CanvasElement) placement() ObjectPlacement {
 // CanvasDesign stores per-layer placement, custom elements, and explicit
 // bottom-to-top stacking order so the server compositor renders WYSIWYG.
 type CanvasDesign struct {
+	CreditsIcon     string                     `json:"creditsIcon,omitempty"`
+	CreditsBackdrop string                     `json:"creditsBackdrop,omitempty"`
 	NetworkColor    string                     `json:"networkColor,omitempty"`
 	NetworkBackdrop string                     `json:"networkBackdrop,omitempty"`
 	Objects         map[string]ObjectPlacement `json:"objects,omitempty"`  // built-in IDs: vignette, logo, network, ribbon, marks, age, ratings, text, shape
@@ -81,12 +83,12 @@ type CanvasDesign struct {
 
 const (
 	maxCanvasElements    = 12
-	builtinCanvasObjects = 9
+	builtinCanvasObjects = 10
 )
 
 func canvasObjectID(id string) bool {
 	switch id {
-	case "vignette", "logo", "network", "ribbon", "marks", "ratings", "age", "text", "shape":
+	case "vignette", "logo", "network", "credits", "ribbon", "marks", "ratings", "age", "text", "shape":
 		return true
 	default:
 		return false
@@ -145,6 +147,7 @@ func cloneCanvas(d *CanvasDesign) *CanvasDesign {
 		return nil
 	}
 	out := &CanvasDesign{
+		CreditsIcon: d.CreditsIcon, CreditsBackdrop: d.CreditsBackdrop,
 		NetworkColor: d.NetworkColor, NetworkBackdrop: d.NetworkBackdrop,
 		Text:  d.Text,
 		Shape: d.Shape,
@@ -182,6 +185,8 @@ func normalizeCanvas(d *CanvasDesign) *CanvasDesign {
 		return nil
 	}
 	out := cloneCanvas(d)
+	out.CreditsIcon = strings.ToLower(strings.TrimSpace(out.CreditsIcon))
+	out.CreditsBackdrop = strings.ToLower(strings.TrimSpace(out.CreditsBackdrop))
 	out.NetworkColor = strings.ToLower(strings.TrimSpace(out.NetworkColor))
 	out.NetworkBackdrop = strings.ToLower(strings.TrimSpace(out.NetworkBackdrop))
 	out.Text = sanitizeLabel(out.Text)
@@ -229,6 +234,16 @@ func validateCanvas(d *CanvasDesign) error {
 	case "", "none", "frosted", "filled":
 	default:
 		return errors.New("Choose an available network logo backing")
+	}
+	switch d.CreditsIcon {
+	case "", "film", "star", "text":
+	default:
+		return errors.New("Choose a credits scene icon")
+	}
+	switch d.CreditsBackdrop {
+	case "", "filled", "none", "frosted":
+	default:
+		return errors.New("Choose a credits scene backing")
 	}
 	if !validCanvasShape(d.Shape) {
 		return errors.New("unknown poster shape")
@@ -377,6 +392,7 @@ func (v Settings) hasDesign() bool {
 	visible := func(id string) bool { return !v.Canvas.isHidden(id) }
 	return v.Localize || v.Personalize || v.Landscape ||
 		(v.hasNetworkLayer() && visible("network")) ||
+		v.showsCreditsLayer() ||
 		(visible("logo") && v.ArtworkMode == ArtworkModeTextless) ||
 		(visible("vignette") && (v.Vignette == VignetteDark || v.Vignette == VignetteTinted)) ||
 		(visible("ribbon") && v.Status && v.RibbonShape != RibbonShapeOff) ||
@@ -407,6 +423,7 @@ type CanvasLayer struct {
 }
 
 type canvasPreview struct {
+	creditsLang      string
 	ageBadgeKey      string
 	ageText          string
 	officialAgeText  string
@@ -426,6 +443,7 @@ func canvasDataURL(mime string, data []byte) string {
 }
 
 type studioLayer struct {
+	safeArea          image.Rectangle
 	id                string
 	kind              string
 	name              string
@@ -527,6 +545,11 @@ func paintStudioLayers(ctx context.Context, dst *image.RGBA, design *CanvasDesig
 		placedY := natY
 		if p.Y != nil {
 			placedY = *p.Y
+		}
+		if safe := layer.safeArea; !safe.Empty() {
+			layerScale = min(layerScale, float64(safe.Dx())/float64(bounds.Dx()), float64(safe.Dy())/float64(bounds.Dy()))
+			placedX = max(float64(safe.Min.X)/float64(w), min(placedX, float64(safe.Max.X)/float64(w)-natW*layerScale))
+			placedY = max(float64(safe.Min.Y)/float64(h), min(placedY, float64(safe.Max.Y)/float64(h)-natH*layerScale))
 		}
 		placedW := natW * layerScale
 		placedH := natH * layerScale

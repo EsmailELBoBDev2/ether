@@ -287,3 +287,27 @@ func (s *Service) CachedCreditsStart(ctx context.Context, key core.RatingKey, in
 	}
 	return start, start < info.Duration
 }
+
+// WarmPlayedCredits runs bounded detection for a movie that entered playback.
+func (s *Service) WarmPlayedCredits(key core.RatingKey, info core.MediaInfo, enabled func(context.Context) bool, streams func(context.Context) []core.StreamInfo, record func(context.Context, string)) {
+	if info.Estimated || info.Duration <= 0 || info.UnmappedEpisodeTimeline {
+		return
+	}
+	s.warm(key, info.Duration, "played-credits", func(ctx context.Context) {
+		if !enabled(ctx) {
+			return
+		}
+		if scene := ChapterCreditsScene(info); scene != "" {
+			record(ctx, scene)
+			return
+		}
+		start, ok := s.CachedCreditsStart(ctx, key, info)
+		if !ok || s.o.Dialogue == nil {
+			return
+		}
+		info.Streams = streams(ctx)
+		if cues, ok := s.o.Dialogue(ctx, key, info); ok && len(StingersFromDialogue(cues, start, info.Duration)) > 0 {
+			record(ctx, "unknown")
+		}
+	})
+}

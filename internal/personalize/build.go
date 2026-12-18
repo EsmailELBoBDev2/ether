@@ -1488,7 +1488,7 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 		}
 	}
 	e.mu.Unlock()
-	if !have && done != nil && wait {
+	if !core.PublishedCollectionReads(ctx) && !have && done != nil && wait {
 		t := time.NewTimer(e.opts.SourceTimeout)
 		select {
 		case <-done:

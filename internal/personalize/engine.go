@@ -826,10 +826,10 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 			e.log.Debug("personalize: in progress failed", "err", err)
 		}
 	}
-	// Continuation depends on the current watch state, even while the taste
-	// model is reused. Include its ordered identities in the assembly memo.
+	// The published recommendation model includes Up Next. The catalog
+	// assembly used without a publication store still derives its own row.
 	var nextUp strings.Builder
-	if !inLibrary && u.ID > 0 && e.state != nil {
+	if e.opts.DB == nil && !inLibrary && u.ID > 0 && e.state != nil {
 		model := *m
 		model.rows = make([]*candRow, 0, len(m.rows)+1)
 		for _, row := range m.rows {

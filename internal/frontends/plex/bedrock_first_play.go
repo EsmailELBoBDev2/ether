@@ -30,9 +30,13 @@ const (
 )
 
 const (
-	queuePlayProbeWait          = 8 * time.Second
-	androidTVQueuePlayProbeWait = time.Second
+	queuePlayProbeWait       = 8 * time.Second
+	fireTVQueuePlayProbeWait = time.Second
 )
+
+func usesSharedSubtitleProbe(pr *Request) bool {
+	return plexMobileOrTVBedrockClient(pr) && !plexFireTV(pr)
+}
 
 func plexFireTV(pr *Request) bool {
 	return pr != nil && (frontend.IsFireTV(pr.Product, pr.Device) || frontend.IsFireTV("", pr.Model))
@@ -123,11 +127,12 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 		caps = preferFireTVSource(caps)
 	}
 	wait := queuePlayProbeWait
-	if plexMobileOrTVBedrockClient(pr) {
+	sharedTracks := usesSharedSubtitleProbe(pr)
+	if !sharedTracks && plexMobileOrTVBedrockClient(pr) {
 		wait = playIntentProbeWait
 	}
-	if !exact && (plexFireTV(pr) || strings.EqualFold(pr.Product, "Plex for Android (TV)")) {
-		wait = androidTVQueuePlayProbeWait
+	if !exact && plexFireTV(pr) {
+		wait = fireTVQueuePlayProbeWait
 	}
 	deadline := s.queueProbeWaits.deadline(queueProbeKey{pr.User.ID, pr.ClientID, itemID}, time.Now(), wait)
 	probeCtx, cancel := context.WithDeadline(ctx, deadline)
@@ -140,6 +145,9 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 		switch prober := s.playback().(type) {
 		case plexPlayHeaderProber:
 			autoProbe = func(c context.Context) error {
+				if sharedTracks {
+					c = frontend.WithQueuePlayProbe(c)
+				}
 				return prober.ProbePlexPlayHeaders(c, pr.User, t.Key, caps, release, true)
 			}
 		case frontend.PlayMetadataProber:
@@ -219,11 +227,12 @@ func (s *Server) playIntentFirstPlay(ctx, reqCtx context.Context, pr *Request, t
 	if reqCtx == nil {
 		reqCtx = ctx
 	}
-	if s.joinActivePrepare(reqCtx, pr, t) {
+	sharedTracks := usesSharedSubtitleProbe(pr)
+	if !sharedTracks && s.joinActivePrepare(reqCtx, pr, t) {
 		return true
 	}
 	if plezyClient(pr) || s.queues == nil {
-		return false
+		return sharedTracks && s.joinActivePrepare(reqCtx, pr, t)
 	}
 	detailPage := metadataOptionOn(q.Get("includeRelated")) || metadataOptionOn(q.Get("includeExtras"))
 	maxAge := playIntentActiveQueueWindow
@@ -233,6 +242,17 @@ func (s *Server) playIntentFirstPlay(ctx, reqCtx context.Context, pr *Request, t
 	role, previous, itemID := s.queues.ActiveQueueRole(pr.User.ID, pr.ClientID, t.Key, maxAge)
 	switch role {
 	case 1:
+		if sharedTracks {
+			if prober, ok := s.playback().(plexPlayHeaderProber); ok {
+				// The queue owns source selection, including any explicit version.
+				// Join its preparation or the decision within the same window.
+				deadline := s.queueProbeWaits.deadline(queueProbeKey{pr.User.ID, pr.ClientID, itemID}, time.Now(), queuePlayProbeWait)
+				probeCtx, cancel := context.WithDeadline(reqCtx, deadline)
+				defer cancel()
+				_ = prober.ProbePlexPlayHeaders(frontend.WithQueuePlayProbe(probeCtx), pr.User, t.Key, s.clientCapsForKey(pr, t.Key), "", false)
+				return true
+			}
+		}
 		// Queue creation (or ownership) admits the selected source. Metadata
 		// can join it above, or render the currently available facts while
 		// the queue request is still reaching the playback manager.
@@ -245,14 +265,14 @@ func (s *Server) playIntentFirstPlay(ctx, reqCtx context.Context, pr *Request, t
 		reqCtx = frontend.WithExplicitPlay(reqCtx)
 	case 2:
 		if detailPage || t.Key.Kind() != frontend.KindEpisode || previous.Kind() != frontend.KindEpisode {
-			return false
+			return sharedTracks && s.joinActivePrepare(reqCtx, pr, t)
 		}
 		if _, _, exact := s.mediaInfoWithSource(ctx, pr, t); exact {
 			return true
 		}
 		reqCtx = frontend.WithNextEpisodePreparation(reqCtx, previous)
 	default:
-		return false
+		return sharedTracks && s.joinActivePrepare(reqCtx, pr, t)
 	}
 	return s.probePlayIntent(reqCtx, pr, t, itemID, nil)
 }

@@ -3226,7 +3226,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 		for i := range batchSlot {
 			batchSlot[i] = -1
 		}
-		if batcher, ok := s.d.PluginLibraries.(PluginBatchBrowseLibraries); ok && len(queries) > 1 {
+		if batcher, ok := s.d.PluginLibraries.(PluginBatchBrowseLibraries); ok && len(queries) > 0 {
 			var batchQs []frontend.ItemQuery
 			for idx, cq := range queries {
 				if cq.q.Sort.IsLastViewed() {
@@ -3237,7 +3237,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 					batchQs = append(batchQs, sqlQ)
 				}
 			}
-			if len(batchQs) > 1 {
+			if len(batchQs) > 0 {
 				pages, err := batcher.BrowseBatch(ctx, lib, batchQs)
 				if err != nil {
 					return nil, fmt.Errorf("browse plugin shelf batch: %w", err)

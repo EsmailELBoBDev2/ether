@@ -94,11 +94,10 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 	}
 	// Screen variants differ in paging and metadata. They can share the same
 	// complete plugin rows under the screen's viewer and publication stamp.
-	stable := !s.liveSessionOnClient(pr)
 	// A library visit must still reach the owner-open hook while the home
 	// screen is assembling the same section's rows.
 	ownerOpen := frontend.IsPluginLibraryOpen(ctx) && pr.User != nil && pr.User.IsOwner
-	if len(candidates) == 0 && s.getHost().PageFreshness != nil && stable && !ownerOpen && valid() {
+	if len(candidates) == 0 && s.getHost().PageFreshness != nil && !ownerOpen && valid() {
 		return useSnapshot(), false, nil
 	}
 	canFallback := slices.ContainsFunc(snapshot.rows, func(row frontend.Row) bool { return matchHubID(row.ID, candidates) }) && valid()
@@ -116,7 +115,7 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 		read.until, read.checks = expiry.Until(), expiry.Checks()
 		if known {
 			switch {
-			case err == nil && !result.ScanTruncated && stable && !s.liveSessionOnClient(pr):
+			case err == nil && !result.ScanTruncated:
 				retained := retainPluginShelfRows(result.Rows)
 				if retained != nil {
 					s.pluginShelfLastGood.store(key, pluginShelfSnapshot{

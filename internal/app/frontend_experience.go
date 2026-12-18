@@ -936,7 +936,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	if a.db != nil {
 		db := a.db
 		deps.HomeRevision = func(ctx context.Context, u *core.User) (frontend.HomeRevision, error) {
-			pending := a.state.PendingWatchRevision(u.ID)
+			pending := a.state.PendingWatchMembershipRevision(u.ID)
 			var revision frontend.HomeRevision
 			var err error
 			if scope := frontend.SectionHubScopeFrom(ctx); protocol == "plex" && (scope.Library > 0 || a.availability != nil) {
@@ -987,11 +987,12 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 				ranking := a.personalize.PageListingRevision(u.ID, now)
 				rows := a.homeRowsRevision(ctx, u, protocol)
 				revision.Listing += "." + rows
-				if protocol == "vela" {
-					revision.Ranking = ranking
-				} else {
+				revision.Ranking = ranking
+				if protocol == "plex" {
 					revision.AvailabilityRows = rows
-					revision.Viewer += "." + ranking + "." + rows
+				} else {
+					// Vela serves its Home snapshot until the row membership changes.
+					revision.Viewer = revision.Listing
 				}
 			}
 			return revision, err
@@ -1038,7 +1039,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		gen, err := viewerpolicy.Read(ctx, a.db)
 		return rowPolicyVersion(gen), err
 	}, rowRevision: func(ctx context.Context, id int64) (int64, experience.WatchRevision, experience.WatchlistRevision, error) {
-		policy, watch, list, err := experience.ReadCachedRowRevision(ctx, a.db, id, a.state.PendingWatchRevision(id))
+		policy, watch, list, err := experience.ReadCachedRowRevision(ctx, a.db, id, a.state.PendingWatchMembershipRevision(id))
 		return rowPolicyVersion(policy), watch, list, err
 	}, layoutGen: func() uint64 {
 		if a.personalize == nil {

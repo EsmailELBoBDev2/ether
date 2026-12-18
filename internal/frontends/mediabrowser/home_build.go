@@ -22,12 +22,18 @@ type mediaHomeCache struct {
 }
 
 type mediaHomeEntry struct {
-	hard, soft frontend.PageFreshness
-	at         time.Time
-	flight     *mediaHomeFlight
-	page       *mediaHomePage
-	partial    *mediaHomePage
-	failedAt   time.Time
+	hard     mediaHomeStamp
+	soft     frontend.PageFreshness
+	at       time.Time
+	flight   *mediaHomeFlight
+	page     *mediaHomePage
+	partial  *mediaHomePage
+	failedAt time.Time
+}
+
+type mediaHomeStamp struct {
+	freshness frontend.PageFreshness
+	listing   string
 }
 
 type mediaHomeFlight struct {
@@ -45,9 +51,20 @@ type mediaHomePage struct {
 }
 
 func mediaHomeStamps(f frontend.PageFreshness) (frontend.PageFreshness, frontend.PageFreshness) {
-	soft := frontend.PageFreshness{Images: f.Images, Screens: f.Screens}
-	f.Images, f.Screens = 0, 0
+	soft := frontend.PageFreshness{Catalog: f.Catalog, Images: f.Images, Screens: f.Screens}
+	f.Catalog, f.Images, f.Screens = 0, 0, 0
 	return f, soft
+}
+
+func (i *instance) homeListing(ctx context.Context, viewer *frontend.Viewer) (string, bool, error) {
+	source, ok := i.host.Experience.(interface {
+		HomeRevision(context.Context, *frontend.Viewer) (frontend.HomeRevision, bool, error)
+	})
+	if !ok {
+		return "", false, nil
+	}
+	revision, supported, err := source.HomeRevision(ctx, viewer)
+	return fmt.Sprintf("%s|%d|%d", revision.MembershipStamp(), revision.Policy, revision.Recommendations), supported, err
 }
 
 // The route already ran authentication and checked the current viewer before
@@ -71,7 +88,16 @@ func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFun
 			model = revision(v.ID)
 		}
 		key := fmt.Sprintf("%s|%v|%s|%v|%s|%d", browseCacheKey(frontend.PageFreshness{}, r), origin, address, device(r), viewer, model)
-		hard, soft := mediaHomeStamps(i.host.PageFreshness())
+		listing, supported, err := i.homeListing(r.Context(), v)
+		if err != nil {
+			i.writePendingMediaHome(w, r, nil, latest)
+			return
+		}
+		freshness, soft := mediaHomeStamps(i.host.PageFreshness())
+		if supported {
+			freshness.Watch = 0
+		}
+		hard := mediaHomeStamp{freshness: freshness, listing: listing}
 		c := &i.homeBuilds
 		c.mu.Lock()
 		if c.entries == nil {
@@ -89,7 +115,7 @@ func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFun
 				}
 				if oldest == "" {
 					c.mu.Unlock()
-					w.WriteHeader(http.StatusServiceUnavailable)
+					i.writePendingMediaHome(w, r, nil, latest)
 					return
 				}
 				delete(c.entries, oldest)
@@ -111,7 +137,7 @@ func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFun
 		c.mu.Lock()
 		if e.hard != hard || c.entries[key] != e {
 			c.mu.Unlock()
-			w.WriteHeader(http.StatusServiceUnavailable)
+			i.writePendingMediaHome(w, r, nil, latest)
 			return
 		}
 		if e.page == page && !valid {
@@ -146,7 +172,7 @@ func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFun
 			}
 			if e.hard != hard {
 				c.mu.Unlock()
-				w.WriteHeader(http.StatusServiceUnavailable)
+				i.writePendingMediaHome(w, r, nil, latest)
 				return
 			}
 			c.mu.Unlock()
@@ -179,20 +205,24 @@ func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFun
 					return
 				}
 			}
-			if len(body) == 0 {
-				if latest {
-					body = []byte("[]")
-				} else {
-					body, _ = json.Marshal(i.queryResult([]any{}, 0, 0))
-				}
-			}
-			w.Header().Set("Cache-Control", "no-store")
-			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			if r.Method != http.MethodHead {
-				_, _ = w.Write(body)
-			}
+			i.writePendingMediaHome(w, r, body, latest)
 			return
 		}
+	}
+}
+
+func (i *instance) writePendingMediaHome(w http.ResponseWriter, r *http.Request, body []byte, latest bool) {
+	if len(body) == 0 {
+		if latest {
+			body = []byte("[]")
+		} else {
+			body, _ = json.Marshal(i.queryResult([]any{}, 0, 0))
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(body)
 	}
 }
 

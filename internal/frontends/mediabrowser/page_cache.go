@@ -91,16 +91,33 @@ func newBrowseCache() *browseCache {
 // wrap serves cacheable browse pages from memory. warm, when set, restarts
 // the play warm-up the handler began for a cached detail page: apps such as
 // Jellyfin Web fetch that page again right before Play.
-func (c *browseCache) wrap(next http.Handler, host frontend.Host, warm func(*http.Request, detailWarm)) http.Handler {
+func (c *browseCache) wrap(next http.Handler, i *instance, warm func(*http.Request, detailWarm)) http.Handler {
+	host := i.host
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !cacheableBrowse(r) || host.PageFreshness == nil {
 			next.ServeHTTP(w, r)
 			return
 		}
 		fresh := host.PageFreshness()
+		var listing string
+		if path := r.URL.Path; strings.HasSuffix(path, "/Latest") || strings.HasSuffix(path, "/Resume") || strings.HasSuffix(path, "/NextUp") {
+			viewer, _, err := i.viewer(r)
+			if err != nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+			revision, supported, err := i.homeListing(r.Context(), viewer)
+			if err != nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if supported {
+				listing, fresh.Watch = revision, 0
+			}
+		}
 		availability := fresh.Availability
 		fresh.Availability = 0
-		key := browseCacheKey(fresh, r)
+		key := browseCacheKey(fresh, r) + "|" + listing
 		if body, ok := c.get(key, host.BrowseClock()); ok &&
 			(body.availability == availability || body.availabilityScoped) && body.checks.Valid(r.Context()) {
 			if body.warm.item != 0 && warm != nil {

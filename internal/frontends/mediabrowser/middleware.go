@@ -185,7 +185,7 @@ func (i *instance) authenticatedRoute(rt route.Route, next http.Handler) http.Ha
 		// The Home worker owns body publication for bounded requests.
 		if i.pages != nil {
 			home := next
-			cached := i.pages.wrap(original, i.host, i.warmCachedDetail)
+			cached := i.pages.wrap(original, i, i.warmCachedDetail)
 			next = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if frontend.HasHomeResponseBudget(r.Context()) {
 					home.ServeHTTP(w, r)
@@ -197,7 +197,7 @@ func (i *instance) authenticatedRoute(rt route.Route, next http.Handler) http.Ha
 	default:
 		if !sensitive && i.pages != nil && i.host.PageFreshness != nil {
 			original := next
-			cached := i.pages.wrap(next, i.host, i.warmCachedDetail)
+			cached := i.pages.wrap(next, i, i.warmCachedDetail)
 			next = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if i.protocol == "jellyfin" {
 					if _, ok := i.host.SkipMarkers.(frontend.RemoteMarkerWarmer); ok {

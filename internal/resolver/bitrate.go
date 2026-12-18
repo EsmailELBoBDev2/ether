@@ -62,7 +62,7 @@ func bitrateFloorMbps(info core.ReleaseInfo, animation bool) float64 {
 	default:
 		return 0
 	}
-	if info.Height < 2160 {
+	if info.Height < 2160 && info.Source != core.SourceRemux {
 		switch info.VideoCodec {
 		case "hevc", "av1", "vp9":
 			floor *= 0.55

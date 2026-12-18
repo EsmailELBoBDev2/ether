@@ -203,7 +203,7 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 		if cfg.AgeRatingFormat == AgeRatingBadge {
 			badge = certificationBadgeKey(country, label)
 		}
-		if badge != "" || (studio && age == "") {
+		if badge != "" || (studio && (age == "" || (cfg.AgeStyleSelected && label != ""))) {
 			age = label
 		}
 	}

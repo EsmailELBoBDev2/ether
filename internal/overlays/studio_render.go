@@ -1682,16 +1682,22 @@ func (s *Service) paintAgeStylePreviews(ctx context.Context, preview *canvasPrev
 	if err != nil {
 		return err
 	}
-	width := min(108, max(33, font.MeasureString(face, strings.ToUpper(label)).Ceil()+28))
-	face.Close()
-	rect := image.Rect((112-width)/2, 2, (112+width)/2, 35)
+	defer face.Close()
 	preview.AgeStylePreviews = make(map[string]string, 4)
 	for _, style := range []string{"official", AgeStyleShield, AgeStylePill, AgeStyleMinimal} {
 		sample := image.NewRGBA(image.Rect(0, 0, 112, 37))
 		if style == "official" && certificate != nil {
 			paintCertification(sample, certificate, sample.Bounds().Inset(2))
-		} else if err := s.paintAgeBadgeAt(sample, rect, label, 13.5, style, tint, 1); err != nil {
-			return err
+		} else {
+			text := label
+			if style == "official" && preview.officialAgeText != "" {
+				text = preview.officialAgeText
+			}
+			width := min(108, max(33, font.MeasureString(face, strings.ToUpper(text)).Ceil()+28))
+			rect := image.Rect((112-width)/2, 2, (112+width)/2, 35)
+			if err := s.paintAgeBadgeAt(sample, rect, text, 13.5, style, tint, 1); err != nil {
+				return err
+			}
 		}
 		var data bytes.Buffer
 		if err := png.Encode(&data, sample); err != nil {

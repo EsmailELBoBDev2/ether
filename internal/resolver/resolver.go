@@ -128,6 +128,15 @@ type Options struct {
 	PersistSearch        func(context.Context, *core.Title, []core.Release) error
 	Invalidated          func(context.Context, string)
 	PinVisibilityChanged func()
+	// PinsChanged is called when the set of torrents preferred pin upkeep
+	// checks (UpkeepHash of each pin) gains or loses a hash, after the
+	// change is stored: a preferred torrent pin added, replaced or removed
+	// on this node, or seen in a reload of another node's change. Strict
+	// pins, Usenet pins, a torrent already checked for another title and
+	// status notes do not call it. A reload that fails calls it once a
+	// later read sees the change; a change whose cluster notification is
+	// lost is seen only at such a read. It must not block.
+	PinsChanged func()
 	// SeriesNamesake reports a same-name show with a different premiere year.
 	SeriesNamesake func(ctx context.Context, show core.RatingKey, title string, year int) (bool, error)
 	// SeriesYearConflict reports whether the catalogue holds a different
@@ -444,14 +453,24 @@ type Service struct {
 	persistSearch        func(context.Context, *core.Title, []core.Release) error
 	invalidated          func(context.Context, string)
 	pinVisibilityChanged func()
-	usenetServing        func() bool
-	beginNZBOpening      func(context.Context, string) (context.Context, func())
-	indexer              core.Indexer
-	health               core.HealthChecker
-	releaseHealth        *releasehealth.Service
-	db                   *sql.DB
-	log                  *slog.Logger
-	now                  func() time.Time
+	pinsChanged          func()
+	// pinRecovery holds the pin reads that failed and wait for the one
+	// recovery in flight (recoverPins).
+	pinRecovery pinRecovery
+	// onPinRecovery, when set by a test, runs before each recovery round
+	// with what it reads: these titles, or every pin.
+	onPinRecovery func(titles []core.RatingKey, all bool)
+	// afterPinRead, when set by a test, runs between a pin reload's read
+	// and its update of the cache.
+	afterPinRead    func()
+	usenetServing   func() bool
+	beginNZBOpening func(context.Context, string) (context.Context, func())
+	indexer         core.Indexer
+	health          core.HealthChecker
+	releaseHealth   *releasehealth.Service
+	db              *sql.DB
+	log             *slog.Logger
+	now             func() time.Time
 
 	cfgMu                sync.RWMutex
 	rcfg                 config.Resolver
@@ -606,6 +625,7 @@ func New(indexer core.Indexer, health core.HealthChecker, db *sql.DB, cfg config
 		usenetVerdicts:       NewUsenetVerdictCache(),
 		events:               opts.Events,
 		pinVisibilityChanged: opts.PinVisibilityChanged,
+		pinsChanged:          opts.PinsChanged,
 	}
 	s.SetProbedMedia(opts.ProbedMedia)
 	s.bgCtx, s.bgCancel = context.WithCancel(context.Background())

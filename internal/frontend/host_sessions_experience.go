@@ -1887,52 +1887,69 @@ func (a HomeAssembly[P]) Rows(hubs []core.Hub, includeContinue, promotedOnly, in
 	return out, served
 }
 
-// AssemblePostPlay retains next-up, personal picks and related row ordering.
-// Rendering runs at each original boundary, before fetching the next source.
-func AssemblePostPlay[P any](ctx context.Context, selection PostPlaySelection, viewer *core.User, key core.RatingKey, count int,
-	next func() (core.RatingKey, P, bool), picks func(context.Context, PostPlayRow) (P, bool), render func(context.Context, core.Hub) (P, bool)) ([]P, error) {
+// AssemblePostPlay shares a lookup window across next-up, picks, and
+// related rows. Projection gets a fresh window so a cold read can still
+// produce a response. Both phases preserve the established row order.
+func AssemblePostPlay[P any](ctx context.Context, selection PostPlaySelection, viewer *core.User, key core.RatingKey, count int, lookupBudget, renderBudget time.Duration,
+	next func(context.Context) (core.RatingKey, P, bool), picks func(context.Context, PostPlayRow) (P, bool), render func(context.Context, core.Hub) (P, bool)) ([]P, error) {
+	lookupCtx, cancelLookup := core.WithDetailEnrichmentBudget(ctx, lookupBudget)
+	defer cancelLookup()
+	var reads sync.WaitGroup
+	var prepareRelated func(map[core.RatingKey]bool) ([]core.Hub, error)
+	if selection != nil {
+		reads.Go(func() {
+			prepareRelated = selection.PrepareRelatedRows(lookupCtx, viewer, count)
+		})
+	}
+
 	var out []P
 	seen := map[core.RatingKey]bool{key: true}
-	if key, row, ok := next(); ok {
-		out = append(out, row)
-		seen[key] = true
+	nextCtx, cancelNext := context.WithTimeout(lookupCtx, renderBudget)
+	nextKey, nextRow, ok := next(nextCtx)
+	if ok && nextCtx.Err() == nil {
+		out = append(out, nextRow)
+		seen[nextKey] = true
 	}
-	// Lookup and projection are separate bounded phases under the request.
-	// A slow lookup can leave useful rows with almost no time to render.
-	lookupCtx, cancelLookup := core.WithDetailEnrichment(ctx)
+	cancelNext()
+	if selection == nil {
+		return out, nil
+	}
 	row := selection.Row(lookupCtx, viewer, count, seen)
+	reads.Wait()
+	related, err := prepareRelated(seen)
 	cancelLookup()
-	if len(row.Items) > 0 && ctx.Err() == nil {
-		renderCtx, cancelRender := core.WithDetailEnrichment(ctx)
+	if ctx.Err() != nil {
+		return out, err
+	}
+
+	renderCtx, cancelRender := core.WithDetailEnrichmentBudget(ctx, renderBudget)
+	defer cancelRender()
+	var relatedRows []P
+	var paints sync.WaitGroup
+	if len(related) > 0 {
+		paints.Go(func() {
+			for _, row := range related {
+				if renderCtx.Err() != nil {
+					break
+				}
+				deadline, _ := renderCtx.Deadline()
+				rowCtx, cancelRow := context.WithTimeout(renderCtx, time.Until(deadline)/2)
+				projected, ok := render(rowCtx, row)
+				if ok && rowCtx.Err() == nil {
+					relatedRows = append(relatedRows, projected)
+				}
+				cancelRow()
+			}
+		})
+	}
+	if len(row.Items) > 0 {
 		projected, ok := picks(renderCtx, row)
 		if ok && renderCtx.Err() == nil {
 			out = append(out, projected)
 		}
-		cancelRender()
 	}
-	if ctx.Err() != nil {
-		return out, nil
-	}
-	lookupCtx, cancelLookup = core.WithDetailEnrichment(ctx)
-	related, err := selection.RelatedRows(lookupCtx, viewer, count, seen)
-	cancelLookup()
-	if err != nil {
-		return out, err
-	}
-	if len(related) == 0 || ctx.Err() != nil {
-		return out, nil
-	}
-	renderCtx, cancelRender := core.WithDetailEnrichment(ctx)
-	defer cancelRender()
-	for _, row := range related {
-		if renderCtx.Err() != nil {
-			break
-		}
-		if projected, ok := render(renderCtx, row); ok && renderCtx.Err() == nil {
-			out = append(out, projected)
-		}
-	}
-	return out, nil
+	paints.Wait()
+	return append(out, relatedRows...), err
 }
 
 // ---------------------------------------------------------------------------
@@ -2129,6 +2146,7 @@ const PlaylistExpandLimit = 500
 
 // PostPlaySelection loads post-play picks and related rows.
 type PostPlaySelection interface {
+	PrepareRelatedRows(context.Context, *core.User, int) func(map[core.RatingKey]bool) ([]core.Hub, error)
 	Row(ctx context.Context, viewer *core.User, count int, seen map[core.RatingKey]bool) PostPlayRow
 	RelatedRows(ctx context.Context, viewer *core.User, count int, seen map[core.RatingKey]bool) ([]core.Hub, error)
 }

@@ -154,6 +154,8 @@ func optionalDetailRequest(ctx context.Context, pr *Request) (context.Context, *
 func withOptionalDetailRequest(ctx context.Context, pr *Request) (context.Context, *Request) {
 	copy := *pr
 	copy.versionErr = nil
+	copy.metadataRenderUntil = time.Time{}
+	copy.detailWaitUntil = time.Time{}
 	copy.episodeBrowsePartial = false
 	copy.enrichmentOptional = true
 	return withRequest(ctx, &copy), &copy

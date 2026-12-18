@@ -71,9 +71,9 @@ func ReportIncompleteDetailRows(ctx context.Context) {
 	}
 }
 
-// WithDetailRowRead preserves the optional deadline for other protocols.
+// WithDetailRowRead keeps the caller’s snapshot or enrichment deadline.
 func WithDetailRowRead(ctx context.Context) (context.Context, context.CancelFunc) {
-	if DetailRowSnapshot(ctx) {
+	if DetailRowSnapshot(ctx) || DetailEnrichment(ctx) {
 		return context.WithCancel(ctx)
 	}
 	return WithDetailEnrichment(ctx)

@@ -261,6 +261,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	var mc *model.MediaContainer
 	var detailProbeTitle *frontend.Title
+	var relatedResult <-chan *model.Related
 	pending := false
 	for _, k := range keys {
 		var md model.Metadata
@@ -446,8 +447,21 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 			if metadataOptionOn(q.Get("checkFiles")) || metadataOptionOn(q.Get("asyncCheckFiles")) || metadataOptionOn(q.Get("checkFileAvailability")) {
 				pr.versionFlowKey = t.Key
 			}
+			includeRelated := metadataOptionOn(q.Get("includeRelated"))
+			if includeRelated {
+				// Start from a separate request copy before rendering can change pr.
+				// Lookup and render each have their own cap inside this shared window.
+				relatedCtx, cancel := frontend.WithDetailEnrichmentBudget(reqmemo.With(ctx), 330*time.Millisecond)
+				relatedCtx, relatedRequest := withOptionalDetailRequest(relatedCtx, pr)
+				result := make(chan *model.Related, 1)
+				relatedResult = result
+				go func() {
+					defer cancel()
+					result <- s.detailRelatedBlock(relatedCtx, relatedCtx, relatedRequest, t)
+				}()
+			}
 			pr.metadataRenderUntil = time.Now().Add(optionalPlexReadBudget)
-			md = s.detail(ctx, pr, t, metadataOptionOn(q.Get("includeChildren")), metadataOptionOn(q.Get("includeOnDeck")), metadataOptionOn(q.Get("includeRelated")), metadataOptionOn(q.Get("includeExtras")), q.Get("extraTypes"))
+			md = s.detail(ctx, pr, t, metadataOptionOn(q.Get("includeChildren")), metadataOptionOn(q.Get("includeOnDeck")), includeRelated, metadataOptionOn(q.Get("includeExtras")), q.Get("extraTypes"))
 			s.projectMetadataLocks(ctx, pr, t.Key, &md)
 			if warmDetail && !pr.detailTracksKnown {
 				s.scheduleSingleDetailWarm(ctx, pr, t)
@@ -466,7 +480,6 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 			if q.Get("includePreferences") == "1" {
 				md.Preferences = s.itemTrackPreferences(ctx, pr, t)
 			}
-			applyRelatedCountCap(&md, q)
 			if mc == nil {
 				mc = s.titleContainer(ctx, t)
 			}
@@ -482,6 +495,13 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	// Handle explicit checkFiles flags after the Media and Part IDs are issued.
 	// The file-check projection decides when only cached verdicts apply.
 	s.projectFileAvailability(r.WithContext(reqCtx), mc)
+	if relatedResult != nil {
+		related := <-relatedResult
+		if md := &mc.Metadata[0]; md.RatingKey != "" {
+			md.Related = related
+			applyRelatedCountCap(md, q)
+		}
+	}
 	mc.Size = len(mc.Metadata)
 	wide := q.Get(wideShelfParam) == "1"
 	if q.Get(rankedShelfParam) == "1" && !plainRankedArtwork(pr) && rankedMetadataOffset(pr, mc.Metadata, 0, wide) {
@@ -793,13 +813,7 @@ func (s *Server) detail(ctx context.Context, pr *Request, t *frontend.Title, chi
 
 	// Per-viewer decision header (#31); detail pages only, never lists.
 	s.decorateDetail(ctx, pr, t, &md)
-	optionalCtx := ctx
-	if !pr.metadataRenderUntil.IsZero() {
-		var cancel context.CancelFunc
-		optionalCtx, cancel = context.WithDeadline(ctx, pr.metadataRenderUntil)
-		defer cancel()
-	}
-	s.projectDetailBlocks(ctx, optionalCtx, pr, t, &md, memo, children, onDeck, related, extras, extraTypes)
+	s.projectDetailBlocks(ctx, ctx, pr, t, &md, memo, children, onDeck, false, extras, extraTypes)
 	if extras || related {
 		s.refreshDetailGUID(ctx, t, &md, extras)
 	}
@@ -889,21 +903,30 @@ func (s *Server) refreshDetailGUID(ctx context.Context, t *frontend.Title, md *m
 	}
 }
 
+func (s *Server) detailRelatedBlock(ctx, lookupCtx context.Context, pr *Request, t *frontend.Title) *model.Related {
+	hubs := s.renderDetailRelated(ctx, lookupCtx, pr, t.Key, t, 12)
+	if s.recommender() != nil || len(hubs) > 0 {
+		return &model.Related{Hub: hubs}
+	}
+	return nil
+}
+
 func (s *Server) projectDetailBlocks(ctx, optionalCtx context.Context, pr *Request, t *frontend.Title, md *model.Metadata, memo showEpisodes, children, onDeck, related, extras bool, extraTypes string) {
+	extrasCtx := optionalCtx
+	if extras && !pr.metadataRenderUntil.IsZero() {
+		var cancel context.CancelFunc
+		extrasCtx, cancel = context.WithDeadline(optionalCtx, pr.metadataRenderUntil)
+		defer cancel()
+	}
 	if extras {
-		ex := s.projectDetailExtras(optionalCtx, pr, t, extraTypes, false)
+		ex := s.projectDetailExtras(extrasCtx, pr, t, extraTypes, false)
 		md.Extras = ex
 		if len(ex.Metadata) > 0 {
 			md.PrimaryExtraKey = "/library/metadata/" + ex.Metadata[0].RatingKey
 		}
 	}
-	// Admit missing TMDB lists before children and On Deck can spend this
-	// batch's optional read budget.
 	if related {
-		hubs := s.renderDetailRelated(ctx, optionalCtx, pr, t.Key, t, 12)
-		if s.recommender() != nil || len(hubs) > 0 {
-			md.Related = &model.Related{Hub: hubs}
-		}
+		md.Related = s.detailRelatedBlock(ctx, optionalCtx, pr, t)
 	}
 	if memo == nil {
 		memo = showEpisodes{}
@@ -940,7 +963,7 @@ func (s *Server) projectDetailBlocks(ctx, optionalCtx context.Context, pr *Reque
 			renderCtx, renderRequest := withOptionalDetailRequest(ctx, pr)
 			if items := s.renderTitles(renderCtx, renderRequest, []frontend.Title{*ep}, renderOpts{media: true, state: st}); len(items) > 0 {
 				if extras {
-					items[0].Extras = s.projectDetailExtras(optionalCtx, pr, ep, extraTypes, frontend.ColdDetail(optionalCtx, t.Key))
+					items[0].Extras = s.projectDetailExtras(extrasCtx, pr, ep, extraTypes, frontend.ColdDetail(optionalCtx, t.Key))
 				}
 				md.OnDeck = &model.OnDeck{Metadata: items[0]}
 			}

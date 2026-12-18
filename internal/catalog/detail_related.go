@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -43,12 +44,64 @@ func (c *Catalog) saveDetailList(ctx context.Context, source string, id int64, n
 	return err
 }
 
+// PostPlayTitle reads the watched title's published ranking inputs. Missing
+// credit enrichment must not hide the collection ID or other stored facts.
+func (c *Catalog) PostPlayTitle(ctx context.Context, key core.RatingKey) (*core.Title, error) {
+	key, err := c.ResolveTitleAlias(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	items, err := c.readPostPlayTitles(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE key=?`, int64(key))
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return nil, core.ErrNotFound
+	}
+	t := &items[0]
+	if !c.visibleTitleAt(ctx, t) && !c.hasPinnedChild(ctx, t) && !c.ArrLibraryDownloaded(ctx, t.Key) {
+		return nil, core.ErrNotFound
+	}
+	return t, nil
+}
+
+type postPlayListsKey struct{}
+
+func (c *Catalog) readDetailTitles(ctx context.Context, query string, args ...any) ([]core.Title, error) {
+	if ctx.Value(postPlayListsKey{}) != true {
+		return c.queryTitlesUnfiltered(ctx, query, args...)
+	}
+	return c.readPostPlayTitles(ctx, query, args...)
+}
+
+func (c *Catalog) readPostPlayTitles(ctx context.Context, query string, args ...any) ([]core.Title, error) {
+	items, err := c.queryTitleRowsUnfiltered(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	items = slices.DeleteFunc(items, func(t core.Title) bool { return t.Adult })
+	if err := c.hydrateTitleFacts(ctx, items, factsVisibility); err != nil {
+		return nil, err
+	}
+	// Keep the policy facts intact if an optional fact read runs out of time.
+	budget := 100 * time.Millisecond
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)/4)
+	}
+	factsCtx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	if err := c.hydrateStoredFacts(factsCtx, items, factsFull&^factsVisibility); err != nil {
+		core.ReportIncompleteDetailRows(ctx)
+	}
+	return items, nil
+}
+
 func (c *Catalog) readDetailListTitles(ctx context.Context, keys []core.RatingKey) ([]core.Title, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
 	where, args := c.keyMembership("key", false, keys)
-	items, err := c.queryTitlesUnfiltered(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE `+where, args...)
+	items, err := c.readDetailTitles(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -62,12 +115,34 @@ func (c *Catalog) readDetailListTitles(ctx context.Context, keys []core.RatingKe
 			out = append(out, item)
 		}
 	}
+	if len(out) < len(keys) {
+		core.ReportIncompleteDetailRows(ctx)
+	}
 	return out, nil
 }
 
 // DetailCollection reads the last TMDB membership. Older mirrors can serve
 // their known members while the existing collection fill obtains the parts.
 func (c *Catalog) DetailCollection(ctx context.Context, viewer *core.User, id int64) (string, []core.Title, error) {
+	name, items, err := c.readDetailCollection(ctx, id)
+	if err != nil {
+		return name, nil, err
+	}
+	return name, c.visibleDetailCollection(ctx, viewer, items), nil
+}
+
+// ReleasedDetailCollection reads stored franchise members under discovery policy.
+func (c *Catalog) ReleasedDetailCollection(ctx context.Context, viewer *core.User, id int64) ([]core.Title, error) {
+	ctx = core.WithCatalogViewer(ctx, viewer)
+	_, items, err := c.readDetailCollection(context.WithValue(ctx, postPlayListsKey{}, true), id)
+	if err != nil {
+		return nil, err
+	}
+	ctx = c.PrepareVisibilityEvidence(ctx, viewer, items)
+	return c.releasedTitles(ctx, items), ctx.Err()
+}
+
+func (c *Catalog) readDetailCollection(ctx context.Context, id int64) (string, []core.Title, error) {
 	var at sql.NullInt64
 	var name string
 	var encoded sql.NullString
@@ -99,16 +174,16 @@ func (c *Catalog) DetailCollection(ctx context.Context, viewer *core.User, id in
 	}
 	if !missing {
 		items, err := c.readDetailListTitles(ctx, keys)
-		return name, c.visibleDetailCollection(ctx, viewer, items), err
+		return name, items, err
 	}
-	items, err := c.queryTitlesUnfiltered(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE collection_id=? AND type='movie'`, id)
+	items, err := c.readDetailTitles(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE collection_id=? AND type='movie'`, id)
 	if err != nil {
 		return name, nil, err
 	}
 	if name == "" && len(items) > 0 {
 		name = items[0].CollectionName
 	}
-	return name, c.visibleDetailCollection(ctx, viewer, items), nil
+	return name, items, nil
 }
 
 func (c *Catalog) visibleDetailCollection(ctx context.Context, viewer *core.User, items []core.Title) []core.Title {
@@ -142,6 +217,11 @@ func (c *Catalog) DetailNextEpisode(ctx context.Context, key core.RatingKey) (*c
 		})
 	}
 	return nil, err
+}
+
+// PostPlayMatches retains available candidates if optional credits cannot be read.
+func (c *Catalog) PostPlayMatches(ctx context.Context, viewer *core.User, key core.RatingKey) ([]core.Title, []core.Title, error) {
+	return c.DetailMatches(context.WithValue(ctx, postPlayListsKey{}, true), viewer, key)
 }
 
 // DetailMatches reads both published sources and the legacy recommendation
@@ -208,7 +288,7 @@ func (c *Catalog) DetailMatches(ctx context.Context, viewer *core.User, key core
 		}
 		return out
 	}
-	return selectItems(similarKeys), selectItems(recKeys), errors.Join(simErr, recErr)
+	return selectItems(similarKeys), selectItems(recKeys), errors.Join(simErr, recErr, ctx.Err())
 }
 
 // DetailPersonWorks reads the popularity window for each requested credit

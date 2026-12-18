@@ -1480,7 +1480,9 @@ func (c *Catalog) nextStoredEpisodes(ctx context.Context, episodes []core.Rating
 		}
 		order = append(order, &window{from: episode})
 	}
-	const showsPerStatement = 50
+	// Each successor window is one UNION arm. Use the compound-select
+	// boundary so the activity window does not cross several SQL batches.
+	const showsPerStatement = 500
 	for start := 0; start < len(order); start += showsPerStatement {
 		part := order[start:min(start+showsPerStatement, len(order))]
 		var byKey map[core.RatingKey]core.Title
@@ -1589,10 +1591,8 @@ func (c *Catalog) nextStoredEpisodes(ctx context.Context, episodes []core.Rating
 			}
 		}
 		got := map[core.RatingKey]core.Title{}
-		const batch = 200
-		for chunk := range store.Chunks(keys, batch) {
-			part := chunk
-			rows, err := load(ctx, part)
+		if len(keys) > 0 {
+			rows, err := load(ctx, keys)
 			if err != nil {
 				return nil, err
 			}

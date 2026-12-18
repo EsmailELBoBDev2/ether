@@ -73,5 +73,6 @@ func (c *Catalog) CompleteContinueSuccessors(ctx context.Context, items []core.T
 }
 
 func (c *Catalog) storedSuccessorDetails(ctx context.Context, keys []any) ([]core.Title, error) {
-	return c.queryPagedTitles(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE key IN (`+placeholders(len(keys))+`)`, keys...)
+	in, args := c.hydrationKeys(keys)
+	return c.queryPagedTitles(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE key IN (`+in+`)`, args...)
 }

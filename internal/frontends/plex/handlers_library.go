@@ -556,7 +556,7 @@ type browseRequest struct {
 	lastViewedAfter  int64
 	lastViewedBefore int64
 	limit            int  // "limit" param; 0 = none
-	windowOnly       bool // caller uses a lookahead item instead of an exact total
+	windowOnly       bool // caller renders a shelf preview and ignores the total
 	// none: the viewer's plex.tv share and the request's own filter admit
 	// no rating in common, so the listing is empty.
 	none bool
@@ -1460,9 +1460,6 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 		q.Offset, q.Limit = offset, size
 		if br.windowOnly {
 			q.NoTotal = true
-		} else if frontend.ClientCatalogueCount(ctx) {
-			q.NoTotal, q.CheapTotal = true, true
-			q.Limit++ // Keep advertising another page while a lookahead row exists.
 		} else if size == 0 {
 			q.Limit = 1 // learn the total without rendering items
 		}
@@ -1477,39 +1474,23 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 			items = items[:min(len(items), size)]
 		}
 		total := page.Total
-		if !br.windowOnly && frontend.ClientCatalogueCount(ctx) && !page.TotalExact && len(items) > 0 && len(page.Items) <= size && offset+len(items) >= total {
-			// The catalogue can clamp a large requested window, including
-			// its lookahead. Check the following row before ending the list.
-			next := q
-			next.Offset, next.Limit, next.CheapTotal = offset+len(items), 1, false
-			lookahead, err := s.catalog().Browse(ctx, next)
-			if err != nil {
-				return nil, 0, offset, err
-			}
-			total = max(total, next.Offset+len(lookahead.Items))
-		}
 		if br.limit > 0 && total > br.limit {
 			total = br.limit
 		}
 		return items, total, offset, nil
 	}
-	// Custom policies without SQL predicates are evaluated in bounded chunks.
-	const chunk, maxScan = 200, 5000
+	// Custom policies without SQL predicates must evaluate each match.
+	const chunk = 200
 	var out []frontend.Title
-	matched, scanned, total, hidden := 0, 0, 0, 0
-	for scanned < maxScan {
+	matched, scanned := 0, 0
+	for {
 		q := br.q
 		q.Offset, q.Limit = scanned, chunk
-		if br.windowOnly {
-			q.NoTotal = true
-		} else if frontend.ClientCatalogueCount(ctx) {
-			q.NoTotal, q.CheapTotal = true, true
-		}
+		q.NoTotal = true
 		page, err := s.catalog().Browse(ctx, q)
 		if err != nil {
 			return nil, 0, offset, err
 		}
-		total = page.Total
 		if len(page.Items) == 0 {
 			break
 		}
@@ -1517,7 +1498,6 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 		vis := s.visibilityCtx(ctx)
 		for _, t := range page.Items {
 			if !s.visibleTitleWith(pageCtx, vis, pr.User, &t) {
-				hidden++
 				continue
 			}
 			if matched >= offset && len(out) < size {
@@ -1533,16 +1513,9 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 			break
 		}
 	}
-	if br.windowOnly {
-		return out, matched, offset, nil
-	}
-	// Hidden titles from every scanned chunk, not just the last, leave the total.
-	total -= hidden
-	if total < matched {
-		total = matched
-	}
-	if br.limit > 0 && total > br.limit {
-		total = br.limit
+	total := matched
+	if br.limit > 0 {
+		total = min(total, br.limit)
 	}
 	return out, total, offset, nil
 }
@@ -1815,13 +1788,6 @@ func (s *Server) sectionList(w http.ResponseWriter, r *http.Request, sec Section
 		// Use the previous page's stored boundary for sequential container
 		// starts. The catalogue also keys it by viewer and browse predicates.
 		ctx = frontend.WithBrowseScope(ctx, "plex:"+sec.IDString()+":"+sub+":"+pr.ClientID)
-	}
-	if sub == "all" && (t == frontend.TypeSeason || t == frontend.TypeEpisode) {
-		// Stored child listings can return an exact total below the count
-		// cap and use a lookahead when the bounded count saturates.
-		ctx = frontend.WithBoundedItemTotals(ctx)
-	} else if sub == "all" || sub == "unwatched" {
-		ctx = frontend.WithClientCatalogueCount(ctx)
 	}
 	items, total, offset, err := s.browse(ctx, pr, br)
 	if err != nil {

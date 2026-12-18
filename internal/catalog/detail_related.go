@@ -188,14 +188,17 @@ func (c *Catalog) DetailPersonWorks(ctx context.Context, people []int64, maxRati
 	for _, person := range people {
 		f := c.viewerPaging(ctx, core.Filter{Person: person, MaxContentRating: maxRating})
 		c.ensureBrowseCredits(ctx, f)
+		f.Person = 0 // The credited keys drive the query below.
 		where, filterArgs, err := c.browseWhere(f)
 		if err != nil {
 			return nil, err
 		}
 		queries = append(queries, `SELECT CAST(? AS BIGINT) AS person, page.key, page.popularity
-			FROM (SELECT t.key,t.popularity FROM catalog_titles t`+c.browseIndexHint(f)+`
-			WHERE `+where+` ORDER BY t.popularity DESC,t.key LIMIT ?) page`)
-		args = append(args, person)
+			FROM (SELECT t.key,t.popularity FROM
+				(SELECT DISTINCT key FROM catalog_credits WHERE person_tmdb=?) credited
+				CROSS JOIN catalog_titles t
+			WHERE t.key=credited.key AND `+where+` ORDER BY t.popularity DESC,t.key LIMIT ?) page`)
+		args = append(args, person, person)
 		args = append(args, filterArgs...)
 		args = append(args, min(limit, 500)) // same maximum as Browse
 	}

@@ -546,13 +546,14 @@ func (c *Catalog) PersonByTMDB(ctx context.Context, person int64) (core.Person, 
 	// that title credits. Crew portraits have no such route.
 	var name, thumb string
 	var key int64
-	if kinds[0] != "crew" {
-		_ = c.db.QueryRowContext(ctx, `SELECT thumb, key FROM catalog_credits WHERE person_tmdb=? AND kind=? AND thumb<>'' LIMIT 1`, person, kinds[0]).Scan(&thumb, &key)
-	}
-	err = c.db.QueryRowContext(ctx, `SELECT name FROM catalog_credits WHERE person_tmdb=? AND name<>'' LIMIT 1`, person).Scan(&name)
-	if err != nil {
-		err = c.db.QueryRowContext(ctx, `SELECT name FROM catalog_credits WHERE person_tmdb=? LIMIT 1`, person).Scan(&name)
-	}
+	// Keep the fallback inside the same read even when a fixture or an
+	// imported credit has a blank name or no portrait for the primary role.
+	err = c.db.QueryRowContext(ctx, `SELECT
+		COALESCE((SELECT name FROM catalog_credits WHERE person_tmdb=? AND name<>'' LIMIT 1),
+			(SELECT name FROM catalog_credits WHERE person_tmdb=? LIMIT 1), ''),
+		COALESCE((SELECT thumb FROM catalog_credits WHERE person_tmdb=? AND kind=? AND kind<>'crew' AND thumb<>'' LIMIT 1), ''),
+		COALESCE((SELECT key FROM catalog_credits WHERE person_tmdb=? AND kind=? AND kind<>'crew' AND thumb<>'' LIMIT 1), 0)`,
+		person, person, person, kinds[0], person, kinds[0]).Scan(&name, &thumb, &key)
 	if err != nil {
 		return core.Person{}, nil, 0, err
 	}

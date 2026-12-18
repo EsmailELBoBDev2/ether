@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -260,7 +261,7 @@ func (s *Service) Handler() http.Handler {
 	return mux
 }
 func (s *Service) verifiedKeys(ctx context.Context) []core.RatingKey {
-	return s.verifiedKeysSnapshot(ctx, s.now(), s.policy())
+	return s.loadVerifiedKeys(ctx, s.now(), s.policy(), nil, false)
 }
 
 // HomeRowsRevision tracks the evidence that feeds Newly Available shelves
@@ -303,12 +304,12 @@ func (s *Service) HomeRowsRevision(ctx context.Context, windows func() []HomeWin
 // row with it using the recent verified releases.
 func (s *Service) verifiedKeysSnapshot(ctx context.Context, now time.Time, policy string) []core.RatingKey {
 	keys, _ := reqmemo.Do(ctx, fmt.Sprintf("availability:verified:%p:%s", s, policy), func() ([]core.RatingKey, error) {
-		return s.loadVerifiedKeys(ctx, now, policy, nil), nil
+		return s.loadVerifiedKeys(ctx, now, policy, nil, true), nil
 	})
 	return slices.Clone(keys)
 }
 
-func (s *Service) loadVerifiedKeys(ctx context.Context, now time.Time, policy string, page []core.RatingKey) []core.RatingKey {
+func (s *Service) loadVerifiedKeys(ctx context.Context, now time.Time, policy string, page []core.RatingKey, home bool) []core.RatingKey {
 	cutoff := now.Add(-6 * time.Hour).Unix()
 	feed := "availability_releases a"
 	if store.DialectOf(s.db) == store.SQLite {
@@ -317,19 +318,26 @@ func (s *Service) loadVerifiedKeys(ctx context.Context, now time.Time, policy st
 	// Match MAX(first_verified) for each title, with a deterministic
 	// release tie-break. Bound the ordered seek by the oldest qualifying
 	// verification, including older releases that were checked again.
-	query := `SELECT a.rating_key FROM ` + feed + `
-		WHERE a.policy=? AND a.state='verified' AND a.verified_at>=?
-		AND a.first_verified>=(SELECT MIN(first_verified) FROM availability_releases WHERE policy=? AND state='verified' AND verified_at>=?)
+	policyKeys := func(stamp string) string {
+		return `SELECT a.rating_key,a.first_verified FROM ` + feed + `
+		WHERE a.policy=` + stamp + ` AND a.state='verified' AND a.verified_at>=?
+		AND a.first_verified>=(SELECT MIN(first_verified) FROM availability_releases WHERE policy=` + stamp + ` AND state='verified' AND verified_at>=?)
 		AND NOT EXISTS (SELECT 1 FROM availability_releases b
 			WHERE b.policy=a.policy AND b.rating_key=a.rating_key AND b.state='verified' AND b.verified_at>=?
 			AND (b.first_verified,b.id,b.source_id)>(a.first_verified,a.id,a.source_id) LIMIT 1 OFFSET 0)
 		ORDER BY a.first_verified DESC,a.rating_key LIMIT 1000`
+	}
+	query := policyKeys("?")
 	args := []any{policy, cutoff, policy, cutoff, cutoff}
+	if home {
+		query = homeEvidenceKeysSQL(policy, policyKeys)
+		args = append(args, args...)
+	}
 	if page != nil {
 		// Keep the existing verification order and selection. Only the
 		// preferred titles on this shelf can affect its item order.
 		source, bound := store.IntegerKeyRows(store.DialectOf(s.db), page)
-		query = "SELECT rating_key FROM (" + query + ") preferred WHERE rating_key IN (" + source + ")"
+		query = "SELECT * FROM (" + query + ") preferred WHERE rating_key IN (" + source + ")"
 		args = append(args, bound)
 	}
 	rows, err := s.db.QueryContext(ctx, query, args...)
@@ -340,7 +348,8 @@ func (s *Service) loadVerifiedKeys(ctx context.Context, now time.Time, policy st
 	var out []core.RatingKey
 	for rows.Next() {
 		var k core.RatingKey
-		if rows.Scan(&k) == nil {
+		var verified int64
+		if rows.Scan(&k, &verified) == nil {
 			out = append(out, k)
 		}
 	}
@@ -361,7 +370,7 @@ func (s *Service) Prioritize(ctx context.Context, items []core.Title) []core.Tit
 		for i, item := range items {
 			page[i] = item.Key
 		}
-		keys = s.loadVerifiedKeys(ctx, input.now, input.policy, page)
+		keys = s.loadVerifiedKeys(ctx, input.now, input.policy, page, true)
 	} else {
 		keys = s.verifiedKeysSnapshot(ctx, input.now, input.policy)
 	}
@@ -397,6 +406,24 @@ func (w HomeWindow) cutoff(now time.Time) time.Time {
 	return now.Add(-time.Duration(days) * 24 * time.Hour)
 }
 
+// A follower can still use the previous policy after its peer commits the
+// relabel. Read only the exact policy pair recorded at cutover, with a
+// bounded index scan for each stamp before deduplicating titles.
+func homeEvidenceKeysSQL(policy string, policyKeys func(string) string) string {
+	paired := "(SELECT previous_policy FROM availability_home_policy_aliases WHERE current_policy=?)"
+	if !strings.HasPrefix(policy, store.AvailabilityPolicyPrefix) {
+		paired = "(SELECT current_policy FROM availability_home_policy_aliases WHERE previous_policy=? ORDER BY current_policy LIMIT 1)"
+	}
+	return `WITH active_keys AS (` + policyKeys("?") + `),
+ paired_keys AS (` + policyKeys(paired) + `)
+ SELECT rating_key,MAX(first_verified) AS first_verified FROM (
+  SELECT rating_key,first_verified FROM active_keys
+  UNION ALL
+  SELECT rating_key,first_verified FROM paired_keys
+ ) home_keys
+ GROUP BY rating_key ORDER BY first_verified DESC,rating_key LIMIT 1000`
+}
+
 func (s *Service) homeKeys(ctx context.Context, input discoverySnapshot, window HomeWindow) []core.RatingKey {
 	keys, _ := reqmemo.Do(ctx, fmt.Sprintf("availability:home:%p:%s:%s:%s", s, input.policy, window.Media, window.Window), func() ([]core.RatingKey, error) {
 		lo, hi := core.MovieKey(0), core.ShowKey(0)
@@ -425,16 +452,7 @@ func (s *Service) homeKeys(ctx context.Context, input discoverySnapshot, window 
   LIMIT 1 OFFSET 0)
  ORDER BY a.first_verified DESC,a.rating_key LIMIT 1000`
 		}
-		// Bound both indexed reads before merging their title sets. If a
-		// title appears under both stamps, keep its newest verification.
-		query := `WITH current_keys AS (` + policyKeys("?") + `),
- previous_keys AS (` + policyKeys("(SELECT previous_policy FROM availability_home_policy_aliases WHERE current_policy=?)") + `)
- SELECT rating_key FROM (
-  SELECT rating_key,first_verified FROM current_keys
-  UNION ALL
-  SELECT rating_key,first_verified FROM previous_keys
- ) home_keys
- GROUP BY rating_key ORDER BY MAX(first_verified) DESC,rating_key LIMIT 1000`
+		query := homeEvidenceKeysSQL(input.policy, policyKeys)
 		args := []any{input.policy, window.cutoff(input.now).Unix(), now, lo, hi, extraLo, extraHi, now}
 		rows, err := store.QueryRead(ctx, db, query, append(args, args...)...)
 		if err != nil {
@@ -444,7 +462,8 @@ func (s *Service) homeKeys(ctx context.Context, input discoverySnapshot, window 
 		var keys []core.RatingKey
 		for rows.Next() {
 			var key core.RatingKey
-			if err := rows.Scan(&key); err != nil {
+			var verified int64
+			if err := rows.Scan(&key, &verified); err != nil {
 				return nil, err
 			}
 			keys = append(keys, key)

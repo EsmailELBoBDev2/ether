@@ -318,7 +318,7 @@ func (i *instance) upcomingEpisodes(w http.ResponseWriter, r *http.Request) {
 const upcomingEpisodesMax = 100
 
 func (i *instance) additionalParts(w http.ResponseWriter, r *http.Request) {
-	if _, ok := i.authorizedItem(w, r); !ok {
+	if _, ok := i.authorizedItemRequest(w, r, true); !ok {
 		return
 	}
 	// Ether sources are complete editions, with no stacked additional files.

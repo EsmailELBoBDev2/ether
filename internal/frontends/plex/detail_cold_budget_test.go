@@ -3,6 +3,7 @@ package plex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -33,10 +34,14 @@ type coldDetailProvider struct {
 	seasons          map[int]int
 	seasonCount      int
 	staleCounts      bool
+	showErr          error
 }
 
 func (p *coldDetailProvider) TVDetails(ctx context.Context, id int64) (*tmdb.TVDetails, error) {
 	p.shows.Add(1)
+	if p.showErr != nil {
+		return nil, p.showErr
+	}
 	d := &tmdb.TVDetails{TVShow: tmdb.TVShow{ID: id, Name: "Cold Show", FirstAirDate: "2000-01-01"}, NumberOfSeasons: p.seasonCount, NumberOfEpisodes: p.seasonCount * 40, Status: "Ended"}
 	for n := 1; n <= p.seasonCount; n++ {
 		count := 40
@@ -355,5 +360,50 @@ func TestColdShowChildrenKeepsStartedFills(t *testing.T) {
 	wantLeaves(t, "All episodes", result.MediaContainer.Directory[0], seasonCount*40, 0)
 	if got := p.started.Load(); got != seasonCount {
 		t.Fatalf("retry started %d more season fills", got-seasonCount)
+	}
+}
+
+func TestColdShowSummaryWithoutPublicationIsPending(t *testing.T) {
+	db := store.OpenTest(t)
+	p := &coldDetailProvider{showErr: errors.New("provider unavailable")}
+	c, err := catalog.New(db, p, config.Catalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	show := core.ShowKey(7331)
+	if err := c.UpsertTitle(t.Context(), core.Title{
+		Key: show, Type: core.TypeShow, IDs: core.IDs{TMDB: 7331}, Title: "Listed show",
+		Released: fixedNow.Add(-24 * time.Hour),
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	f := newFixture(func(d *testServerDeps) {
+		d.Catalog = c
+		d.State = state.New(db, state.Options{})
+		d.DB = db
+		d.DisableEnrichment = true
+		d.Recommender = nil
+	})
+	defer f.srv.Close()
+	for _, suffix := range []string{"/children", "", "/allLeaves"} {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/library/metadata/"+show.String()+suffix, nil)
+		r.Header.Set("X-Plex-Token", ownerToken)
+		r.Header.Set("Accept", "application/json")
+		w := httptest.NewRecorder()
+		f.srv.ServeHTTP(w, r)
+		var result struct {
+			MediaContainer struct {
+				Nocache   bool
+				Directory []json.RawMessage
+			}
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatalf("%s: status=%d body=%s: %v", suffix, w.Code, w.Body, err)
+		}
+		if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" ||
+			!result.MediaContainer.Nocache || len(result.MediaContainer.Directory) != 0 {
+			t.Fatalf("%s: expected pending container, got %d %v %s", suffix, w.Code, w.Header(), w.Body)
+		}
 	}
 }

@@ -27,11 +27,22 @@ func FeedGenerationUpgrades(indexers []config.Indexer) []FeedGenerationUpgrade {
 		// its own flag without changing the last synced source settings.
 		cfg.Enabled = true
 		cfg.ProwlarrTagStopped = false
-		upgrades = append(upgrades, FeedGenerationUpgrade{
+		u := FeedGenerationUpgrade{
 			SourceID: indexerIDFor(cfg),
 			Previous: legacyFeedGeneration(cfg),
 			Current:  feedGeneration(cfg),
-		})
+		}
+		upgrades = append(upgrades, u)
+		if cfg.ProwlarrImport != nil && !cfg.ProwlarrImport.Enabled {
+			// A sync can turn the source off in both the saved row and
+			// the import baseline. Try the earlier enabled spelling as
+			// well, keeping its endpoint and categories exact.
+			imported := *cfg.ProwlarrImport
+			imported.Enabled = true
+			cfg.ProwlarrImport = &imported
+			u.Previous = legacyFeedGeneration(cfg)
+			upgrades = append(upgrades, u)
+		}
 	}
 	return upgrades
 }

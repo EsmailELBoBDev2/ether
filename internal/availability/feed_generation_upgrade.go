@@ -33,12 +33,44 @@ func MigrateFeedGenerations(ctx context.Context, db *sql.DB, upgrades []newznab.
 	return errors.Join(failures...)
 }
 
+var feedUpgradeLock = store.LockHash("availability:feed-generation-upgrade")
+var errFeedGenerationMigrated = errors.New("availability feed generation changed during the upgrade")
+
+func legacyFeedWrite(f core.ReleaseFeed) bool {
+	return f.LegacyGeneration != "" && f.Generation == f.LegacyGeneration
+}
+
+// A retiring worker can finish a fetch after the new generation is published.
+// Coordinate those old writes with the rekey even when the worker is on
+// another node. Current-format writes never need this lock.
+func (s *Service) guardLegacyFeedWrite(ctx context.Context, tx *sql.Tx, f core.ReleaseFeed) error {
+	if !legacyFeedWrite(f) {
+		return nil
+	}
+	if store.DialectOf(s.db) == store.Postgres {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(CAST(? AS BIGINT))`, feedUpgradeLock); err != nil {
+			return err
+		}
+	}
+	var migrated bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM availability_feed_generation_sources WHERE source_id=?)`, f.ID).Scan(&migrated)
+	if err == nil && migrated {
+		return errFeedGenerationMigrated
+	}
+	return err
+}
+
 func migrateFeedGeneration(ctx context.Context, db *sql.DB, u newznab.FeedGenerationUpgrade) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if store.DialectOf(db) == store.Postgres {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(CAST(? AS BIGINT))`, feedUpgradeLock); err != nil {
+			return err
+		}
+	}
 
 	res, err := tx.ExecContext(ctx, `INSERT INTO availability_feed_generation_sources(source_id,previous,current_generation) VALUES(?,?,?)
 ON CONFLICT(source_id,previous,current_generation) DO NOTHING`, u.SourceID, u.Previous, u.Current)

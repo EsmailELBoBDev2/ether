@@ -753,7 +753,14 @@ func (s *Service) matchRetainedAndOpenGate(ctx context.Context, titles map[core.
 	if len(toInsert) > 0 {
 		dedup := make([]observed, 0, len(toInsert))
 		pos := make(map[string]int, len(toInsert))
+		guarded := make(map[string]bool)
 		for _, o := range toInsert {
+			if legacyFeedWrite(o.feed) && !guarded[o.feed.ID] {
+				if err := s.guardLegacyFeedWrite(ctx, tx, o.feed); err != nil {
+					return
+				}
+				guarded[o.feed.ID] = true
+			}
 			okKey := observationKey(o.r.ID, o.t.Key, o.feed.ID)
 			if idx, exists := pos[okKey]; exists {
 				dedup[idx] = o

@@ -82,6 +82,12 @@ func (s *Service) saveCheckpoint(ctx context.Context, f core.ReleaseFeed, c feed
 		return err
 	}
 	defer tx.Rollback()
+	if err := s.guardLegacyFeedWrite(ctx, tx, f); err != nil {
+		if errors.Is(err, errFeedGenerationMigrated) {
+			return nil
+		}
+		return err
+	}
 	if !c.stored {
 		if _, err = tx.ExecContext(ctx, `DELETE FROM availability_feed_matches WHERE source_id=? AND generation<>?`, f.ID, f.Generation); err != nil {
 			return err

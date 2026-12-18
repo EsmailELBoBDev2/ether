@@ -325,11 +325,30 @@ func settingsPolicy(c config.Config) string {
 	q.Rules = slices.Clone(q.Rules)
 	for i := range q.Rules {
 		q.Rules[i].From = nil
+		q.Rules[i].Name = ""
 	}
 	r, u, d := c.Resolver, c.Usenet, c.Debrid
+	health := u.ReleaseHealth
+	health.Report, health.PlayEvents = nil, nil
+	var usenet []config.UsenetProvider
+	for _, p := range u.Providers {
+		if p.Enabled && p.Host != "" {
+			p.Name, p.MinIdle = "", 0
+			usenet = append(usenet, p)
+		}
+	}
+	var debrid []config.DebridProvider
+	if c.Availability.Debrid {
+		for _, p := range d.Providers {
+			if p.Enabled && p.APIKey != "" {
+				p.Name, p.ThroughputMbps = "", 0
+				debrid = append(debrid, p)
+			}
+		}
+	}
 	return hashSettings("source-suitability-v3", q.Profiles, q.Rules, q.Default, q.DefaultAway, q.DefaultLimits, q.DefaultAwayLimits,
 		c.Catalog.Language, r.HardSubtitles, r.BlockedGroups, r.BlockedTerms, r.CustomFormats,
-		u.ReleaseHealth, u.Repair, u.LoadMode, u.Providers, d.Providers, d.CachedOnly, d.RealDebridSkipAddNames)
+		health, u.Repair, u.LoadMode, usenet, debrid, d.CachedOnly, d.RealDebridSkipAddNames)
 }
 
 func hashSettings(inputs ...any) string {
@@ -1107,8 +1126,8 @@ func (s *Service) BeginObservation(ctx context.Context, t *core.Title, r core.Re
 			// the descriptor lands, retry its downstream writes on that revision.
 			digest := observationDigest(r)[:65] + releasePolicyDigest(checked)
 			revision, err = s.writeObservation(ctx, f, *t, checked, policy, digest, guard, args...)
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil // A newer descriptor superseded the checked one.
+			if errors.Is(err, sql.ErrNoRows) || errors.Is(err, errFeedGenerationMigrated) {
+				return nil // A newer descriptor or migrated generation superseded the checked one.
 			}
 			if err != nil {
 				return err

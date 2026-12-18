@@ -322,6 +322,9 @@ func observationDigest(r core.Release) string {
 // remember records an observed release candidate without opening its gate.
 func (s *Service) remember(ctx context.Context, f core.ReleaseFeed, t core.Title, r core.Release, policy string) error {
 	_, err := s.rememberRevision(ctx, f, t, r, policy)
+	if errors.Is(err, errFeedGenerationMigrated) {
+		return nil
+	}
 	return err
 }
 
@@ -344,7 +347,23 @@ func (s *Service) writeObservation(ctx context.Context, f core.ReleaseFeed, t co
 		digest = observationDigest(r)
 	}
 	args := append([]any{r.ID, t.Key, f.ID, f.Generation, raw, t.Title, r.Name, cmp.Or(r.Protocol, f.Protocol), now, now, t.Popularity, policy, digest, releaseCheckIdentity(r, f.Protocol)}, guardArgs...)
-	err = s.db.QueryRowContext(ctx, observationUpsert(1, guard)+` RETURNING revision`, args...).Scan(&revision)
+	query := observationUpsert(1, guard) + ` RETURNING revision`
+	if legacyFeedWrite(f) {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return 0, err
+		}
+		defer tx.Rollback()
+		if err := s.guardLegacyFeedWrite(ctx, tx, f); err != nil {
+			return 0, err
+		}
+		if err := tx.QueryRowContext(ctx, query, args...).Scan(&revision); err != nil {
+			return 0, err
+		}
+		err = tx.Commit()
+	} else {
+		err = s.db.QueryRowContext(ctx, query, args...).Scan(&revision)
+	}
 	if err == nil {
 		s.publishConsoleEvidence(ctx, t.Key, r, f.ID, policy, -1)
 	}

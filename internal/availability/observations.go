@@ -3,6 +3,8 @@ package availability
 import (
 	"cmp"
 	"context"
+	"database/sql"
+	"errors"
 	"slices"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -216,6 +218,32 @@ func (s *Service) seedCached(ctx context.Context) error {
 // local; it never fetches every episode of a show.
 func (s *Service) retainFeed(ctx context.Context, f core.ReleaseFeed, rs []core.Release) error {
 	defer s.clearVisibility()
+	if len(rs) == 0 {
+		return nil
+	}
+	if !legacyFeedWrite(f) {
+		return s.retainFeedRows(ctx, s.db, f, rs)
+	}
+	tx, finish, err := store.BeginJoinedTx(ctx, s.db)
+	if err != nil {
+		return err
+	}
+	defer finish()
+	if err := s.guardLegacyFeedWrite(ctx, tx, f); err != nil {
+		if errors.Is(err, errFeedGenerationMigrated) {
+			return nil
+		}
+		return err
+	}
+	if err := s.retainFeedRows(ctx, tx, f, rs); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Service) retainFeedRows(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, f core.ReleaseFeed, rs []core.Release) error {
 	for _, r := range rs {
 		if r.ID == "" {
 			continue
@@ -231,7 +259,7 @@ func (s *Service) retainFeed(ctx context.Context, f core.ReleaseFeed, rs []core.
 		if err != nil {
 			return err
 		}
-		_, err = s.db.ExecContext(ctx, `INSERT INTO availability_feed_items(id,source_id,generation,match_title,payload,seen_at,policy_digest) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id,source_id) DO UPDATE SET generation=excluded.generation,match_title=excluded.match_title,payload=CASE WHEN availability_feed_items.policy_digest=excluded.policy_digest THEN availability_feed_items.payload ELSE excluded.payload END,seen_at=excluded.seen_at,policy_digest=excluded.policy_digest`, r.ID, f.ID, f.Generation, name, raw, s.now().Unix(), releasePolicyDigest(r))
+		_, err = db.ExecContext(ctx, `INSERT INTO availability_feed_items(id,source_id,generation,match_title,payload,seen_at,policy_digest) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id,source_id) DO UPDATE SET generation=excluded.generation,match_title=excluded.match_title,payload=CASE WHEN availability_feed_items.policy_digest=excluded.policy_digest THEN availability_feed_items.payload ELSE excluded.payload END,seen_at=excluded.seen_at,policy_digest=excluded.policy_digest`, r.ID, f.ID, f.Generation, name, raw, s.now().Unix(), releasePolicyDigest(r))
 		if err != nil {
 			return err
 		}

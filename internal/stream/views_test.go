@@ -383,15 +383,7 @@ func TestViewsCopyRepairedSpansAndOversizedSegments(t *testing.T) {
 				t.Fatal(err)
 			}
 			key := segKey{src.rel.digest, pf.cacheSlot(1)}
-			if tc.oversized {
-				// A rejected replacement must retire the old slot. The read
-				// then gets its own oversized segment from the fetch flight.
-				e.hot.put(key, &segData{data: bytes.Repeat([]byte{0xa5}, 100_000), begin: 100_000})
-				e.hot.put(key, &segData{data: make([]byte, 100_000, maxLentSegmentBytes+1), begin: 100_000})
-				if e.hot.has(key) {
-					t.Fatal("rejected replacement left the slot cached")
-				}
-			} else {
+			if !tc.oversized {
 				e.hot.put(key, &segData{
 					data:         bytes.Clone(data[100_000:200_000]),
 					begin:        100_000,

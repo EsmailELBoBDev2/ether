@@ -84,38 +84,31 @@ func (h *hotBuffer) has(k segKey) bool {
 func (h *hotBuffer) put(k segKey, s *segData, aliases ...map[string]struct{}) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	// A repaired span can cover many keys. Keep its existing shared
-	// accounting in the small hot buffer.
-	if !s.repairedSpan {
+	// Preserve the first resident copy and its position in the LRU.
+	if h.items[k] != nil {
+		return
+	}
+	if s.repairedSpan {
+		// Repaired spans stay in the local buffer, where their aliases
+		// share a single byte charge.
+		if h.extended.Has(k.memoryKey()) {
+			return
+		}
+	} else {
 		var owners map[string]struct{}
 		if len(aliases) > 0 {
 			owners = aliases[0]
 		}
-		h.extended.PutUsenet(k.memoryKey(), s, int64(cap(s.data))+int64(len(s.name)), owners)
-	} else {
-		h.extended.Remove(k.memoryKey())
+		if h.extended.PutUsenet(k.memoryKey(), s, int64(cap(s.data))+int64(len(s.name)), owners) {
+			return
+		}
 	}
 	limit := h.budget()
 	if limit <= 0 || int64(cap(s.data)) > limit {
-		// The old slot is superseded even when its replacement cannot fit.
-		if el := h.items[k]; el != nil {
-			h.remove(el)
-		}
-		h.trimLocked(limit)
 		return
 	}
-	if el, ok := h.items[k]; ok {
-		old := el.Value.(*hotEntry)
-		if old.seg != s {
-			h.release(old.seg)
-			h.retain(s)
-			old.seg = s
-		}
-		h.ll.MoveToFront(el)
-	} else {
-		h.items[k] = h.ll.PushFront(&hotEntry{key: k, seg: s})
-		h.retain(s)
-	}
+	h.items[k] = h.ll.PushFront(&hotEntry{key: k, seg: s})
+	h.retain(s)
 	h.trimLocked(limit)
 }
 

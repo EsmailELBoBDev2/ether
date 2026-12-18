@@ -590,12 +590,17 @@ func (r *appResolverService) Block(ctx context.Context, req resolver.BlockReques
 	return entry, err
 }
 
+// PinnableRelease is LookupRelease without the history fallback.
+func (r *appResolverService) PinnableRelease(id string) (core.Release, bool) {
+	return r.a.resolver.LookupRelease(id)
+}
+
 func (r *appResolverService) PinRelease(ctx context.Context, titleKey core.RatingKey, releaseID, note string) error {
 	// Pin only a complete release from recent search results. LookupRelease's
 	// history fallback returns a display stub without protocol or transport
 	// fields; pinning it makes playback treat the release as Usenet and fail
 	// with no failover. Flow pins (appFlowReleases.PinRelease) already do this.
-	rel, ok := r.a.resolver.LookupRelease(releaseID)
+	rel, ok := r.PinnableRelease(releaseID)
 	if !ok {
 		return resolver.ErrUnknownRelease
 	}

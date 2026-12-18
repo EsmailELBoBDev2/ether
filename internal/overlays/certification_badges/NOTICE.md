@@ -30,8 +30,13 @@ digest except where the table records removal of an external DTD. The drawings a
 | `jp-pg12.svg` | [Eirin Rated PG12.svg](https://commons.wikimedia.org/wiki/File:Eirin_Rated_PG12.svg) · [rev 1115701609](https://commons.wikimedia.org/wiki/Special:PermanentLink/1115701609) | 2025-05-23T18:20:12Z | `4c5b0592d7322c7db7fad000a8cdf629bc088ad9` | Public domain |
 | `jp-r15+.svg` | [Eirin Rated R15+.svg](https://commons.wikimedia.org/wiki/File:Eirin_Rated_R15%2B.svg) · [rev 1225619565](https://commons.wikimedia.org/wiki/Special:PermanentLink/1225619565) | 2025-05-23T18:21:22Z | `072a3db33c35b95cc9487ac10df751f41475e775` | Public domain |
 | `jp-r18+.svg` | [Eirin Rated R18+.svg](https://commons.wikimedia.org/wiki/File:Eirin_Rated_R18%2B.svg) · [rev 1098771010](https://commons.wikimedia.org/wiki/Special:PermanentLink/1098771010) | 2025-05-23T18:22:12Z | `46865dbf6866aab53b2db9e1e2f0231f71983cb1` | Public domain |
+| `nl-12.svg` | [Kijkwijzer 12.svg](https://commons.wikimedia.org/wiki/File:Kijkwijzer_12.svg) · [rev 876406582](https://commons.wikimedia.org/wiki/Special:PermanentLink/876406582) | 2010-05-23T00:27:55Z | `cb54c22dc25f9a7007452dab7517a1d152b2e44e` | Public domain |
 | `nl-14.svg` | [Kijkwijzer 14.svg](https://commons.wikimedia.org/wiki/File:Kijkwijzer_14.svg) · [rev 830406736](https://commons.wikimedia.org/wiki/Special:PermanentLink/830406736) | 2021-04-15T06:12:06Z | `ff0a1bb6580028b7c645a558480b7ee52542decf` | Public domain |
+| `nl-16.svg` | [Kijkwijzer 16.svg](https://commons.wikimedia.org/wiki/File:Kijkwijzer_16.svg) · [rev 1045622383](https://commons.wikimedia.org/wiki/Special:PermanentLink/1045622383) | 2010-05-23T00:33:07Z | `45f727e0739e88511f293a776d362981dd128040` | Public domain |
 | `nl-18.svg` | [Kijkwijzer 18.svg](https://commons.wikimedia.org/wiki/File:Kijkwijzer_18.svg) · [rev 1193620172](https://commons.wikimedia.org/wiki/Special:PermanentLink/1193620172) | 2021-04-15T06:19:30Z | `985650c7f38af723341e4f47d73b71f932bd4568` | Public domain |
+| `nl-6.svg` | [Kijkwijzer 6.svg](https://commons.wikimedia.org/wiki/File:Kijkwijzer_6.svg) · [rev 1043514605](https://commons.wikimedia.org/wiki/Special:PermanentLink/1043514605) | 2010-05-23T00:23:21Z | `ade4dd1fafcdfca5c22e10d467ee5c2cffd8f409` | Public domain |
+| `nl-9.svg` | [Kijkwijzer 9.svg](https://commons.wikimedia.org/wiki/File:Kijkwijzer_9.svg) · [rev 1227849307](https://commons.wikimedia.org/wiki/Special:PermanentLink/1227849307) | 2010-05-23T00:45:38Z | `6de4af0bd999adeb6321b66a9d8ce183178c9d23` | Public domain |
+| `nl-al.svg` | [Kijkwijzer AL.svg](https://commons.wikimedia.org/wiki/File:Kijkwijzer_AL.svg) · [rev 1003839933](https://commons.wikimedia.org/wiki/Special:PermanentLink/1003839933) | 2010-05-23T00:16:27Z | `373c7c916434886e114e3d8d4f833d57941d9654` | Public domain |
 | `nz-g.svg` | [OFLC General (G).svg](https://commons.wikimedia.org/wiki/File:OFLC_General_(G).svg) · [rev 830593757](https://commons.wikimedia.org/wiki/Special:PermanentLink/830593757) | 2020-12-02T03:56:22Z | `272178833679938cacdc6c9eb8ebadfc73f1cba4` | Public domain |
 | `nz-m.svg` | [OFLC Mature (M).svg](https://commons.wikimedia.org/wiki/File:OFLC_Mature_(M).svg) · [rev 1212247886](https://commons.wikimedia.org/wiki/Special:PermanentLink/1212247886) | 2020-12-02T03:59:29Z | `f63730f569357852bd243e354d3a3c2b2577082c` | Public domain |
 | `nz-pg.svg` | [OFLC Parental Guidance (PG).svg](https://commons.wikimedia.org/wiki/File:OFLC_Parental_Guidance_(PG).svg) · [rev 830593727](https://commons.wikimedia.org/wiki/Special:PermanentLink/830593727) | 2020-12-02T03:58:10Z | `d97f4912e341d9496661c8fcd3e46a49f9b6ef23` | Public domain |
@@ -74,11 +79,6 @@ digest except where the table records removal of an external DTD. The drawings a
 | `ie-18` | Commons download unavailable |
 | `ie-g` | Commons download unavailable |
 | `ie-pg` | Commons download unavailable |
-| `nl-12` | Commons download unavailable |
-| `nl-16` | Commons download unavailable |
-| `nl-6` | Commons download unavailable |
-| `nl-9` | Commons download unavailable |
-| `nl-al` | Commons download unavailable |
 | `nz-r` | Commons download unavailable |
 | `us-nr` | No matching free SVG found |
 | `us-tv-14` | Commons download unavailable |

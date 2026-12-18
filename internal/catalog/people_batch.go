@@ -47,9 +47,13 @@ func (c *Catalog) PersonCreditTitles(ctx context.Context, persons []int64, types
 	if err := c.hydrateFacts(ctx, items, facts|c.viewerPolicyFacts(ctx)|c.policyFacts(c.visibilityFor(ctx))); err != nil {
 		return nil, nil, err
 	}
+	visibility, err := c.unscopedListReleaseFacts(ctx, items)
+	if err != nil {
+		return nil, nil, err
+	}
 	rows := make(map[core.RatingKey]core.Title, len(items))
 	for i := range items {
-		if items[i].Type != core.TypeSeason && c.cachedListVisible(&items[i]) {
+		if items[i].Type != core.TypeSeason && c.visibleTitleAt(visibility, &items[i]) {
 			rows[items[i].Key] = items[i]
 		}
 	}

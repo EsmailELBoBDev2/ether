@@ -28,8 +28,16 @@ func (c *Catalog) YearFacets(ctx context.Context, f core.Filter, facet string) (
 	if f.Type == core.TypeMovie || f.Type == core.TypeShow {
 		hint = c.indexedBy(plexClientCoverName("year", true))
 	}
-	rows, err := c.db.QueryContext(ctx, "SELECT DISTINCT t.year FROM catalog_titles t"+hint+
-		" WHERE ("+where+") AND t.year>0 ORDER BY t.year DESC", args...)
+	// Seek the next qualifying year past the previous year. The year index
+	// can skip all remaining titles from a year once one passes the filter.
+	// Year/decade directories only need the existence of a matching title.
+	source := "SELECT t.year FROM catalog_titles t" + hint + " WHERE (" + where + ") AND t.year>0"
+	const first = " ORDER BY t.year DESC LIMIT 1"
+	query := "WITH RECURSIVE years(year) AS (SELECT (" + source + first + ")" +
+		" UNION ALL SELECT (" + source + " AND t.year<years.year" + first + ") FROM years WHERE years.year IS NOT NULL)" +
+		" SELECT year FROM years WHERE year IS NOT NULL ORDER BY year DESC"
+	bindings := append(append([]any(nil), args...), args...)
+	rows, err := c.db.QueryContext(ctx, query, bindings...)
 	if err != nil {
 		return nil, err
 	}

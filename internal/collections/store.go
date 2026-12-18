@@ -257,14 +257,25 @@ func (s *Service) loadNameCandidates(ctx context.Context, foldedName string) ([]
 		pattern.WriteRune(r)
 	}
 	pattern.WriteByte('%')
-	name := "CASE WHEN json_valid(spec_json) THEN COALESCE(json_extract(spec_json, '$.name'),'') ELSE '' END"
+	name := collectionSearchName("spec_json")
 	unicodeName := "(" + name + ") GLOB '*[^ -~]*'"
 	if store.DialectOf(s.db) == store.Postgres {
 		name = "COALESCE(spec_json::jsonb->>'name','') COLLATE \"C\""
 		unicodeName = "(" + name + ") ~ '[^ -~]'"
 	}
 	rows, err := reqmemo.Do(ctx, fmt.Sprintf("collections-name-candidates:%p:%s", s, foldedName), func() ([]*specRow, error) {
-		return s.readSpecRows(ctx, " WHERE ("+unicodeName+" OR LOWER("+name+") LIKE ?)", pattern.String())
+		predicate := " WHERE (" + unicodeName + " OR LOWER(" + name + ") LIKE ?)"
+		if store.DialectOf(s.db) == store.SQLite {
+			predicate = " WHERE (" + collectionSearchNonASCII("spec_json") + " OR LOWER(" + name + ") LIKE ?)"
+			// The first folded letter/digit starts either the whole folded
+			// name or one of its words. An ASCII FTS token starts there too.
+			// Keep all other names eligible for the existing Go scorer.
+			predicate += ` AND id IN (
+				SELECT rowid FROM collections_search_ascii WHERE collections_search_ascii MATCH ?
+				UNION ALL SELECT id FROM collections_specs WHERE ` + collectionSearchNonASCII("spec_json") + ")"
+			return s.readSpecRows(ctx, predicate, pattern.String(), `"`+foldedName[:1]+`"*`)
+		}
+		return s.readSpecRows(ctx, predicate, pattern.String())
 	})
 	return append([]*specRow(nil), rows...), err
 }

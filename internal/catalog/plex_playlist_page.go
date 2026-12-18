@@ -22,8 +22,9 @@ func (c *Catalog) StaticMoviePlaylistPage(ctx context.Context, userID int64, key
  LEFT JOIN catalog_titles t ON t.key=i.rating_key
  WHERE i.playlist_id=? AND pl.user_id=? AND pl.smart_uri=''`
 	const nativeMovie = `t.key IS NOT NULL AND i.rating_key>=1000000000000000 AND i.rating_key<2000000000000000 AND t.runtime_sec>0`
-	const membership = ` FROM state_playlist_items i JOIN state_playlists pl ON pl.id=i.playlist_id
- WHERE i.playlist_id=? AND pl.user_id=? AND pl.smart_uri=''`
+	const membership = ` FROM state_playlist_items i
+ WHERE i.playlist_id=? AND EXISTS (SELECT 1 FROM state_playlists pl
+ WHERE pl.id=i.playlist_id AND pl.user_id=? AND pl.smart_uri='')`
 	summary := "SELECT COUNT(*) AS total,COUNT(CASE WHEN " + nativeMovie + " AND (" + where +
 		") THEN 1 END) AS admitted,COALESCE(SUM(t.runtime_sec),0) AS runtime" + from
 	query := `WITH summary AS (` + summary + `), page AS (

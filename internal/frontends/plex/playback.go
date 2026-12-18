@@ -1422,6 +1422,19 @@ func preparedMusicTitle(ctx context.Context, key frontend.RatingKey) *frontend.T
 	return nil
 }
 
+// A native movie looked up during the source wait can be carried into
+// admission. Re-read it if the source wait published catalogue changes.
+type decisionTitleKey struct{}
+
+type decisionTitleSnapshot struct {
+	title      frontend.Title
+	generation uint64
+}
+
+type playbackCatalogueGeneration interface {
+	WriteGeneration() uint64
+}
+
 // prepare resolves the title for this client and makes the decision.
 func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resultTitle *frontend.Title, resultSession *frontend.PlaySession, resultDecision frontend.Decision, resultErr error) {
 	var failureTitle *frontend.Title
@@ -1452,6 +1465,11 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 		return nil, nil, frontend.Decision{}, errors.New("playback not configured")
 	}
 	t := preparedMusicTitle(ctx, p.key)
+	if snapshot, ok := ctx.Value(decisionTitleKey{}).(decisionTitleSnapshot); ok && snapshot.title.Key == p.key {
+		if catalog, ok := s.catalog().(playbackCatalogueGeneration); ok && catalog.WriteGeneration() == snapshot.generation {
+			t = &snapshot.title
+		}
+	}
 	var err error
 	if t == nil {
 		t, err = s.metadataTitle(ctx, pr, p.key)
@@ -2033,6 +2051,11 @@ func (s *Server) awaitSource(ctx context.Context, r *http.Request, pr *Request, 
 	if !s.isExpKindKey(p.key) && (!canWait || p.partReleaseID != "" || (p.requestedPart == 0 && p.mediaIndex > 0) || s.catalog() == nil) {
 		return ctx, nil, nil
 	}
+	catalog, tracksGeneration := s.catalog().(playbackCatalogueGeneration)
+	var generation uint64
+	if tracksGeneration {
+		generation = catalog.WriteGeneration()
+	}
 	t, err := s.metadataTitle(ctx, pr, p.key)
 	if err != nil || t == nil || s.futurePlaybackTitle(t) || !s.pluginAwarePlayable(ctx, pr.User, t) {
 		return ctx, nil, nil
@@ -2106,6 +2129,9 @@ func (s *Server) awaitSource(ctx context.Context, r *http.Request, pr *Request, 
 	}
 	if source != nil {
 		s.log.Debug("Plex source ready", "key", p.key, "session", p.sessionID, "endpoint", endpoint, "source", source.ID, "duration", time.Since(start))
+	}
+	if tracksGeneration && t.Type == frontend.TypeMovie && t.Key == p.key {
+		ctx = context.WithValue(ctx, decisionTitleKey{}, decisionTitleSnapshot{title: *t, generation: generation})
 	}
 	return ctx, nil, nil
 }

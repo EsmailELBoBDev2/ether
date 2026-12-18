@@ -2962,8 +2962,13 @@ func (c *KindCatalog) projectItems(ctx context.Context, rec pluginitems.KindReco
 			listRefs = append(listRefs, it.Ref)
 		}
 	}
-	memberCounts, _ := c.items.CountMembersMany(ctx, listRefs)
-	partCounts, _ := c.items.CountPartsMany(ctx, refs)
+	var memberCounts, partCounts map[core.ItemRef]int
+	if experience.PluginShelfCandidates(ctx) {
+		memberCounts, partCounts, _ = c.items.ShelfItemCounts(ctx, refs)
+	} else {
+		memberCounts, _ = c.items.CountMembersMany(ctx, listRefs)
+		partCounts, _ = c.items.CountPartsMany(ctx, refs)
+	}
 	var parentCounts map[core.ItemRef]pluginitems.ParentCounts
 	if len(rec.Decl.Levels) >= 2 {
 		containerRefs := make([]core.ItemRef, 0, len(items))

@@ -29,7 +29,8 @@ func (c *librariesConsole) arrIntegrationsHandler() http.Handler {
 	mux.HandleFunc("POST /title/state", c.arrTitleFacts)
 	mux.HandleFunc("PUT /kind/{kind}", c.setArrKindEnabled)
 	mux.HandleFunc("PUT /{connection}", c.saveArrIntegration)
-	mux.HandleFunc("DELETE /{connection}", c.saveArrIntegration)
+	mux.HandleFunc("POST /{connection}/remove", c.deleteArrIntegration)
+	mux.HandleFunc("DELETE /{connection}", c.deleteArrIntegration)
 	return mux
 }
 
@@ -148,20 +149,27 @@ type arrEditError struct{ message string }
 func (e arrEditError) Error() string { return e.message }
 
 func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Request) {
+	c.changeArrIntegration(w, r, false)
+}
+
+func (c *librariesConsole) deleteArrIntegration(w http.ResponseWriter, r *http.Request) {
+	c.changeArrIntegration(w, r, true)
+}
+
+func (c *librariesConsole) changeArrIntegration(w http.ResponseWriter, r *http.Request, deleting bool) {
 	var draft config.ArrIntegration
-	if r.Method != http.MethodDelete && !decodeLibBody(w, r, &draft) {
+	if !deleting && !decodeLibBody(w, r, &draft) {
 		return
 	}
 	a := c.app
 	id := r.PathValue("connection")
-	creating := r.Method == http.MethodPost
+	creating := !deleting && r.Method == http.MethodPost
 	if creating {
 		id = uuid.NewString()
 	}
 	a.arrMu.Lock()
-	defer a.arrMu.Unlock()
-	var saved config.ArrIntegration
-	var urlChanged bool
+	var saved, deleted config.ArrIntegration
+	var registrations arrDeleteRegistrations
 	edit := func(cfg *config.Config) error {
 		if slices.Contains(cfg.SourceFileLocks().ArrIntegrations, id) {
 			return arrEditError{"This connection is managed by the server configuration"}
@@ -170,7 +178,7 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 		if !creating && i < 0 {
 			return arrEditError{"This connection no longer exists"}
 		}
-		if r.Method == http.MethodDelete {
+		if deleting {
 			cfg.ArrIntegrations = slices.Delete(cfg.ArrIntegrations, i, i+1)
 			return nil
 		}
@@ -183,7 +191,6 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 	}
 	ctx := r.Context()
 	dialect := store.DialectOf(a.db)
-	deleting := r.Method == http.MethodDelete
 	err := a.updateArrSettings(ctx, edit, func(tx *sql.Tx) error {
 		if err := lockArrLibrarySources(ctx, tx); err != nil {
 			return err
@@ -211,27 +218,22 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 				return nil
 			}
 		}
-		old := current[i]
-		urlChanged = !deleting && old.URL != saved.URL
-		removeWebhook := old.Mode == "full" && (deleting || saved.Mode != "full" ||
-			urlChanged || (arrCallback(old) != "" && arrCallback(saved) == ""))
-		if removeWebhook || deleting {
-			cleanup := arrCleanup{Old: old, Webhook: removeWebhook, Downloads: deleting}
-			if !deleting {
-				cleanup.Next = saved
-			}
-			if err := a.enqueueArrCleanup(ctx, tx, cleanup); err != nil {
-				return err
-			}
-		}
 		if !deleting {
-			if urlChanged {
+			if current[i].URL != saved.URL {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM arr_webhooks WHERE connection_id=? AND arr_url<>?`, id, saved.URL); err != nil {
+					return err
+				}
 				_, err := tx.ExecContext(ctx, `DELETE FROM arr_node_roots WHERE connection_id=? AND arr_url=''`, id)
 				return err
 			}
 			return nil
 		}
-		replacement := replacementArrSource(arrServerAt(old.Kind, old.URL), slices.Delete(slices.Clone(current), i, i+1))
+		deleted = current[i]
+		registrations = arrDeleteRegistrations{}
+		if err := registrations.take(ctx, tx, id); err != nil {
+			return err
+		}
+		replacement := replacementArrSource(arrServerAt(deleted.Kind, deleted.URL), slices.Delete(slices.Clone(current), i, i+1))
 		if err := rewriteArrLibrarySources(ctx, tx, dialect, func(source string) (string, error) {
 			if source == core.ArrCatalogueSourcePrefix+id {
 				return replacement, nil
@@ -246,13 +248,7 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 		_, err := tx.ExecContext(ctx, `DELETE FROM arr_node_roots WHERE connection_id=?`, id)
 		return err
 	})
-	if err == nil {
-		// Best effort on this request. The catalogue worker retries pending
-		// cleanup even if the owner disconnects or Ether restarts.
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
-		a.finishArrCleanup(cleanupCtx, id)
-		cancel()
-	}
+	a.arrMu.Unlock()
 
 	var invalid arrEditError
 	switch {
@@ -260,7 +256,7 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 		libError(w, http.StatusBadRequest, invalid.Error())
 	case err != nil:
 		libError(w, http.StatusInternalServerError, "Could not save the connection")
-	case r.Method == http.MethodDelete:
+	case deleting:
 		if a.libraries != nil {
 			a.libraries.SourcesChanged()
 		}
@@ -269,17 +265,11 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 		}
 		a.publishLibrarySections()
 		a.wakeCatalogueSync()
-		w.WriteHeader(http.StatusNoContent)
+		libJSON(w, http.StatusOK, a.cleanDeletedArr(ctx, deleted, registrations))
 	default:
 		if a.arrDownloads != nil {
-			setupCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 100*time.Second)
-			defer cancel()
-			if _, err := a.db.ExecContext(setupCtx, `UPDATE arr_download_connections SET registration_at=0 WHERE connection_id=?`, id); err != nil {
+			if _, err := a.db.ExecContext(ctx, `UPDATE arr_download_connections SET registration_at=0 WHERE connection_id=?`, id); err != nil && a.log != nil {
 				a.log.Warn("could not schedule Arr download setup", "err", err)
-			} else if effective, ok := a.downloadConnection(id); ok {
-				if err := a.syncArrDownloadClient(setupCtx, effective, arrUsesUsenet(a.cfg.Read()), false); err != nil {
-					a.log.Warn("could not set up Arr download clients", "connection", id, "err", err)
-				}
 			}
 		}
 		a.wakeCatalogueSync()
@@ -294,7 +284,7 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 }
 
 // Reapply the owner's edit against the winning version. The transaction
-// callback records state and cleanup jobs only; no external action is retried.
+// callback only writes local state. Remote cleanup runs after it commits.
 func (a *App) updateArrSettings(ctx context.Context, edit func(*config.Config) error, mutate func(*sql.Tx) error) error {
 	const attempts = 8
 	for attempt := 1; ; attempt++ {

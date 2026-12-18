@@ -60,10 +60,6 @@ func (a *App) registerArrWebhook(ctx context.Context, row config.ArrIntegration)
 	if row.Mode != "full" || callback == "" || row.Disabled || a.db == nil {
 		return
 	}
-	var pending bool
-	if err := a.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM library_arr_cleanup WHERE connection_id=?)`, row.ID).Scan(&pending); err != nil || pending {
-		return
-	}
 	var random [32]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		return

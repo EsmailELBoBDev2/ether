@@ -137,20 +137,15 @@ func recordArrServer(ctx context.Context, tx *sql.Tx, row config.ArrIntegration)
 // so the migration never needs a version from a node's cached settings.
 type arrMigrationDirectory struct{}
 
-const arrCleanupSchema = `CREATE TABLE library_arr_cleanup (
-	id TEXT PRIMARY KEY, connection_id TEXT NOT NULL,
-	queued_at BIGINT NOT NULL, payload TEXT NOT NULL
-);`
-
 func init() {
 	const component = "arr_library_sources"
 	store.RegisterAfter(component, "libraries", "clusterconfig")
-	store.Register(component, 1, arrCleanupSchema)
+	store.Register(component, 1, "SELECT 1;")
 	store.RegisterSQLiteApply(component, 1, func(ctx context.Context, tx *sql.Tx) error {
-		return migrateArrLibrarySources(ctx, tx, store.SQLite)
+		return repairArrLibrarySources(ctx, tx, store.SQLite)
 	})
 	store.RegisterPostgresApply(component, 1, func(ctx context.Context, tx *sql.Tx) error {
-		return migrateArrLibrarySources(ctx, tx, store.Postgres)
+		return repairArrLibrarySources(ctx, tx, store.Postgres)
 	})
 	store.RegisterRestore(component, func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		if !store.BackupRestore(ctx) || store.RestoreSourceVersion(ctx, component) >= 1 {
@@ -161,13 +156,6 @@ func init() {
 			return repairArrLibrarySources(ctx, tx, store.RestoreDialect(ctx))
 		}, nil
 	})
-}
-
-func migrateArrLibrarySources(ctx context.Context, tx *sql.Tx, dialect store.Dialect) error {
-	if _, err := tx.ExecContext(ctx, arrCleanupSchema); err != nil {
-		return err
-	}
-	return repairArrLibrarySources(ctx, tx, dialect)
 }
 
 func repairArrLibrarySources(ctx context.Context, tx *sql.Tx, dialect store.Dialect) error {

@@ -110,8 +110,19 @@ func (e PosterElements) ratingRuns(ctx context.Context) ratingLine {
 }
 
 type legacyRatingMarks struct {
-	Start int
-	Icons []ratingIcon
+	Start         int
+	Icons         []ratingIcon
+	Certification *legacyCertificationMark `json:",omitempty"`
+}
+
+type legacyCertificationMark struct {
+	Index   int
+	Key     string
+	Details string
+}
+
+func (p Presentation) legacyMarks() legacyRatingMarks {
+	return legacyRatingMarks{Start: p.ratingStart, Icons: p.Elements.ratingIcons, Certification: p.legacyCertification}
 }
 
 func primaryRatingLine(e PosterElements, cfg Settings) ratingLine {

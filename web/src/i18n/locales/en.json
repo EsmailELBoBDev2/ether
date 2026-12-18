@@ -3603,6 +3603,7 @@
   "m_079a8b839d2246": "Filename preview checks rules only. Search a title to include full profile ranking.",
   "m_079c261170c515": "per cooldown",
   "m_079d39a66746c2": "Comedies pulling the biggest audience right now.",
+  "m_079ecc067ffb5f": "Show the age rating as",
   "m_079ed9d3884b16": "Bungee",
   "m_079fcbd0a55079": {
     "one": "Save & sync {count} collection",
@@ -11688,6 +11689,7 @@
     "one": "{count} open file",
     "other": "{count} open files"
   },
+  "m_1895a8d5e67492": "Badge",
   "m_1896095e6f5bf2": "It is health-checked afresh the next time it is a candidate.",
   "m_18969be245c683": "Unpin {title}?",
   "m_1897e9736cf4c7": "Rebuild and install",

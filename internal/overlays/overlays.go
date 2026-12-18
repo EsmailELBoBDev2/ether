@@ -71,6 +71,7 @@ type Settings struct {
 	RibbonText        string        `json:"ribbonText,omitempty"`
 	RibbonColor       string        `json:"ribbonColor,omitempty"`
 	QualityStyle      string        `json:"qualityStyle,omitempty"`
+	AgeRatingFormat   string        `json:"ageRatingFormat,omitempty"`
 	AgeStyle          string        `json:"ageStyle,omitempty"`
 	Landscape         bool          `json:"landscape,omitempty"`
 	AgeRating         *bool         `json:"ageRating,omitempty"`
@@ -143,6 +144,7 @@ type Options struct {
 	PosterSources      func(context.Context) PosterSources
 	OwnerPosterVersion func(*core.Title) string
 	CatalogueRatings   func() bool
+	CatalogRegion      func() string
 	Ratings            *ratings.Service
 	Taste              func(context.Context, *core.User) []string
 	Now                func() time.Time
@@ -203,6 +205,7 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 	}
 	if row == nil {
 		v.RatingSourceFormat = RatingSourceIcon
+		v.AgeRatingFormat = AgeRatingBadge
 		return normalizeSettings(v), nil
 	}
 	raw := *row
@@ -744,7 +747,13 @@ func (s *Service) Version(ctx context.Context, u *core.User, t *core.Title, lang
 	if t.Type == core.TypeEpisode {
 		p = t.StillPath
 	}
-	plan := s.presentation(ctx, u, t, cfg, lang)
+	// Artwork grants identify the title before the image request negotiates
+	// its viewer region. Keep the descriptor stable across those requests.
+	versionCtx := ctx
+	if cfg.AgeRatingFormat == AgeRatingBadge {
+		versionCtx = contentrating.WithViewerRegions(ctx, nil)
+	}
+	plan := s.presentation(versionCtx, u, t, cfg, lang)
 	labels := plan.Labels
 	// Viewer identity and unrelated catalogue updates do not change pixels.
 	parts := []any{s.posterVersion(), p, b, t.LogoPath, labels, pixelStyle(cfg, len(labels) > 0), "compositor-v6"}
@@ -757,7 +766,10 @@ func (s *Service) Version(ctx context.Context, u *core.User, t *core.Title, lang
 			parts = append(parts, plan.Elements.ratingIcons)
 		}
 	} else if len(plan.Elements.ratingIcons) > 0 {
-		parts = append(parts, legacyRatingMarks{plan.ratingStart, plan.Elements.ratingIcons})
+		parts = append(parts, plan.legacyMarks())
+	}
+	if cfg.AgeRatingFormat == AgeRatingBadge && cfg.ShowAgeRating() {
+		parts = append(parts, cfg.AgeRatingFormat, plan.Elements.certificationBadge, t.ContentRatings)
 	}
 	if gen := s.PosterGeneration(); gen > 0 {
 		parts = append(parts, gen)
@@ -881,7 +893,7 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 	if len(plan.Labels) == 0 {
 		return data, ct, nil
 	}
-	return s.compositeSized(ctx, data, plan.Labels, cfg, width, legacyRatingMarks{plan.ratingStart, plan.Elements.ratingIcons})
+	return s.compositeSized(ctx, data, plan.Labels, cfg, width, plan.legacyMarks())
 }
 
 func (s *Service) compositeContext(ctx context.Context, data []byte, labels []string, settings Settings) ([]byte, string, error) {
@@ -904,7 +916,7 @@ func (s *Service) compositeSized(ctx context.Context, data []byte, labels []stri
 	hash := sha256.New()
 	_, _ = hash.Write(data)
 	parts := []any{labels, pixelStyle(settings, len(labels) > 0), "compositor-v6", width}
-	if len(marks.Icons) > 0 {
+	if len(marks.Icons) > 0 || marks.Certification != nil {
 		parts = append(parts, marks)
 	}
 	_ = json.NewEncoder(hash).Encode(parts)
@@ -936,6 +948,9 @@ func (s *Service) compositeStudioSized(ctx context.Context, data []byte, element
 	parts := []any{elements, labels, len(logoBytes) > 0, pixelStyle(settings, len(labels) > 0), studioPixelStyle(settings), "compositor-studio-v6", width}
 	if elements.networkImage != nil {
 		parts = append(parts, elements.networkDigest)
+	}
+	if elements.certificationBadge != "" {
+		parts = append(parts, elements.certificationBadge)
 	}
 	if len(elements.ratingIcons) > 0 {
 		parts = append(parts, elements.ratingIcons)
@@ -1138,7 +1153,7 @@ func (s *Service) LandscapeCard(ctx context.Context, u *core.User, t *core.Title
 	if len(plan.Labels) == 0 {
 		return data, ct, nil
 	}
-	return s.compositeSized(ctx, data, plan.Labels, cfg, width, legacyRatingMarks{plan.ratingStart, plan.Elements.ratingIcons})
+	return s.compositeSized(ctx, data, plan.Labels, cfg, width, plan.legacyMarks())
 }
 
 func (s *Service) Backdrop(ctx context.Context, u *core.User, t *core.Title, lang string) ([]byte, string, error) {

@@ -3600,6 +3600,7 @@
   "m_079a8b839d2246": "Tiedostonimien esikatselu tarkistaa vain säännöt. Hae nimikettä ottaaksesi mukaan koko profiilin järjestyksen.",
   "m_079c261170c515": "jäähdytysjaksoa kohti",
   "m_079d39a66746c2": "Komediat houkuttelevat suurimman yleisön tällä hetkellä.",
+  "m_079ecc067ffb5f": "Näytä ikäraja muodossa",
   "m_079ed9d3884b16": "Bungee",
   "m_079fcbd0a55079": {
     "one": "Tallenna ja synkronoi {count} kokoelma",
@@ -11678,6 +11679,7 @@
     "one": "{count} avoin tiedosto",
     "other": "{count} avointa tiedostoa"
   },
+  "m_1895a8d5e67492": "Merkki",
   "m_1896095e6f5bf2": "Sen kunto tarkistetaan uudelleen, kun se on seuraavan kerran ehdokkaana.",
   "m_18969be245c683": "Poistetaanko kiinnitys: {title}?",
   "m_1897e9736cf4c7": "Rakenna uudelleen ja asenna",

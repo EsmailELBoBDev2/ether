@@ -106,6 +106,7 @@ export type StyleOverride = {
   episodeBadges?: boolean;
   landscape?: boolean;
   ageRating?: boolean;
+  ageRatingFormat?: Overlays["ageRatingFormat"];
   style?: Overlays["style"];
   position?: Overlays["position"];
   size?: Overlays["size"];
@@ -198,6 +199,7 @@ export type Overlays = {
   ageStyle: AgeStyle;
   landscape: boolean;
   ageRating: boolean;
+  ageRatingFormat?: "badge" | "text";
   canvas?: CanvasDesign;
   rules: StyleRule[];
   customPresets?: StudioPreset[];
@@ -351,6 +353,7 @@ export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
       artworkMode: "original",
       vignette: "none",
       ratingSourceFormat: "icon",
+      ageRatingFormat: "badge",
       ratingLayout: "off",
       ribbonShape: "off",
       qualityStyle: "off",
@@ -394,6 +397,7 @@ export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
       vignette: "tinted",
       ratingStyle: "combined",
       ratingSourceFormat: "icon",
+      ageRatingFormat: "badge",
       ratingLayout: "frosted_bar",
       ratingPalette: "tiered",
       ribbonShape: "notch",
@@ -418,6 +422,7 @@ export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
       artworkMode: "original",
       vignette: "dark",
       ratingSourceFormat: "icon",
+      ageRatingFormat: "badge",
       ratingLayout: "pills",
       ratingPalette: "accent",
       ribbonShape: "pill",
@@ -441,6 +446,7 @@ export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
       vignette: "dark",
       ratingStyle: "combined",
       ratingSourceFormat: "icon",
+      ageRatingFormat: "badge",
       ratingLayout: "score_bar",
       ratingPalette: "tiered",
       ribbonShape: "notch",
@@ -464,6 +470,7 @@ export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
       vignette: "tinted",
       ratingStyle: "combined",
       ratingSourceFormat: "icon",
+      ageRatingFormat: "badge",
       ratingLayout: "minimalist",
       ratingPalette: "tiered",
       ribbonShape: "sash",
@@ -486,6 +493,7 @@ export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
       vignette: "none",
       ratingStyle: "combined",
       ratingSourceFormat: "icon",
+      ageRatingFormat: "badge",
       ratingLayout: "minimalist",
       ratingPalette: "tiered",
       ribbonShape: "notch",
@@ -509,6 +517,7 @@ export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
       vignette: "dark",
       ratingStyle: "combined",
       ratingSourceFormat: "icon",
+      ageRatingFormat: "badge",
       ratingLayout: "clean",
       ratingPalette: "tiered",
       ribbonShape: "sash",
@@ -534,6 +543,7 @@ export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
       artworkMode: "original",
       vignette: "dark",
       ratingSourceFormat: "icon",
+      ageRatingFormat: "badge",
       ratingLayout: "pills",
       ratingPalette: "accent",
       ribbonShape: "pill",
@@ -589,6 +599,7 @@ export function snapshotAsStyleOverride(settings: Overlays): StyleOverride {
     episodeBadges: settings.episodeBadges,
     landscape: settings.landscape,
     ageRating: settings.ageRating,
+    ageRatingFormat: settings.ageRatingFormat ?? "text",
     style: settings.style,
     position: settings.position,
     size: settings.size,
@@ -655,7 +666,8 @@ export function detectPresetId(
     const matches = Object.entries(p.override).every(([k, v]) => {
       if (
         v === undefined ||
-        (k === "ratingSourceFormat" && STUDIO_PRESETS.some((preset) => preset.id === p.id))
+        ((k === "ratingSourceFormat" || k === "ageRatingFormat") &&
+          STUDIO_PRESETS.some((preset) => preset.id === p.id))
       )
         return true;
       if (k === "canvas") {
@@ -705,6 +717,9 @@ export function resolveRuleSettings(
     resolved = applyPresetById(resolved, best.preset, presets);
     if (!preset?.override.ratingSourceFormat || STUDIO_PRESETS.some((p) => p.id === preset.id)) {
       resolved.ratingSourceFormat = base.ratingSourceFormat;
+    }
+    if (!preset?.override.ageRatingFormat || STUDIO_PRESETS.some((p) => p.id === preset.id)) {
+      resolved.ageRatingFormat = base.ageRatingFormat;
     }
   }
   return applyStyleOverride(resolved, best.override);

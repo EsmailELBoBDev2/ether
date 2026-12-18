@@ -3600,6 +3600,7 @@
   "m_079a8b839d2246": "Förhandsgranskning av filnamn kontrollerar bara regler. Sök efter en titel för att ta med hela profilens rangordning.",
   "m_079c261170c515": "per nedkylning",
   "m_079d39a66746c2": "Komedier som drar den största publiken just nu.",
+  "m_079ecc067ffb5f": "Visa åldersgränsen som",
   "m_079ed9d3884b16": "Bungee",
   "m_079fcbd0a55079": {
     "one": "Spara och synka {count} samling",
@@ -11678,6 +11679,7 @@
     "one": "{count} öppen fil",
     "other": "{count} öppna filer"
   },
+  "m_1895a8d5e67492": "Märke",
   "m_1896095e6f5bf2": "Den hälsokontrolleras på nytt nästa gång den är en kandidat.",
   "m_18969be245c683": "Lossa {title}?",
   "m_1897e9736cf4c7": "Bygg om och installera",

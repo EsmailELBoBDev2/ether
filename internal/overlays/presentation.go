@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	ratingkit "github.com/braedonsaunders/ether/internal/frontend/kit/ratings"
 	"github.com/braedonsaunders/ether/internal/ratings"
@@ -21,11 +22,12 @@ type LayerReport struct {
 	Overflow []string `json:"overflow,omitempty"`
 }
 type Presentation struct {
-	Labels           []string      `json:"labels"`
-	Layers           []LayerReport `json:"layers"`
-	EpisodeBadgesOff bool          `json:"episodeBadgesOff,omitempty"`
-	ratingStart      int
-	Elements         PosterElements `json:"elements,omitempty"`
+	Labels              []string      `json:"labels"`
+	Layers              []LayerReport `json:"layers"`
+	EpisodeBadgesOff    bool          `json:"episodeBadgesOff,omitempty"`
+	ratingStart         int
+	legacyCertification *legacyCertificationMark
+	Elements            PosterElements `json:"elements,omitempty"`
 }
 
 func (s *Service) Inspect(ctx context.Context, u *core.User, t *core.Title) (Presentation, error) {
@@ -123,7 +125,15 @@ func (s *Service) presentation(ctx context.Context, u *core.User, t *core.Title,
 	if evalCfg.Enabled && wantRatings {
 		scores = s.posterRatings(ctx, t, evalCfg.RatingSources, sets, pluginLabels)
 	}
-	return posterPlan(t, evalCfg, s.o.Now(), f, scores, sets, pluginLabels, lang)
+	regions, _ := contentrating.ViewerRegions(ctx)
+	if evalCfg.AgeRatingFormat == AgeRatingBadge && len(regions) == 0 {
+		var serverRegion string
+		if s.o.CatalogRegion != nil {
+			serverRegion = s.o.CatalogRegion()
+		}
+		regions = contentrating.PreferredRegions(lang, serverRegion)
+	}
+	return posterPlan(t, evalCfg, s.o.Now(), f, scores, sets, pluginLabels, lang, regions...)
 }
 
 func firstEnabledPluginLabel(cfg Settings, pluginSets []PluginBadgeSet, pluginLabels map[string][]string) string {
@@ -169,10 +179,21 @@ func ribbonQualityLabel(tokens []string) string {
 
 }
 
-func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ratings.Badge, pluginSets []PluginBadgeSet, pluginLabels map[string][]string, lang string) Presentation {
+func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ratings.Badge, pluginSets []PluginBadgeSet, pluginLabels map[string][]string, lang string, regions ...string) Presentation {
 	out := Presentation{Labels: []string{}, Layers: []LayerReport{}, EpisodeBadgesOff: episodeBadgesOff(t, cfg)}
 	enabled := cfg.Enabled && !out.EpisodeBadgesOff
 	studio := cfg.UsesStudioCompositor()
+	age, badge := t.ContentRating, ""
+	if enabled && cfg.ShowAgeRating() && cfg.AgeRatingFormat == AgeRatingBadge {
+		if len(regions) == 0 {
+			regions = contentrating.PreferredRegions(lang, "")
+		}
+		label, country := contentrating.Display(t.ContentRating, t.ContentRatings, regions...)
+		badge = certificationBadgeKey(country, label)
+		if badge != "" {
+			age = label
+		}
+	}
 	add := func(key string, on bool, labels []string, ready, missing string) {
 		l := LayerReport{Key: key, State: "off", Labels: []string{}, Reason: "Layer switched off"}
 		switch {
@@ -339,8 +360,8 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 				quality = append(quality, "PLAYED "+strings.Join(observedQuality, " · "))
 			}
 		}
-		if cfg.ShowAgeRating() && strings.TrimSpace(t.ContentRating) != "" {
-			age := strings.TrimSpace(t.ContentRating)
+		if cfg.ShowAgeRating() && strings.TrimSpace(age) != "" {
+			age := strings.TrimSpace(age)
 			switch cfg.QualityStyle {
 			case QualityStyleAgeOnly:
 				quality = []string{age}
@@ -383,14 +404,20 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 			parts = append(parts, rt)
 			detailBase = append(detailBase, rt)
 		}
-		if t.ContentRating != "" {
-			parts = append(parts, t.ContentRating)
+		if age != "" {
+			parts = append(parts, age)
 		}
 		if len(parts) > 0 {
 			details = append(details, strings.Join(parts, " · "))
 		}
 	}
+	detailIndex := len(out.Labels)
 	add("details", cfg.Details, details, "Year, runtime and content rating from the catalogue", "No catalogue details available")
+	if !studio && badge != "" && len(out.Labels) > detailIndex {
+		out.legacyCertification = &legacyCertificationMark{
+			Index: detailIndex, Key: badge, Details: strings.Join(detailBase, " · "),
+		}
+	}
 	var allPluginLabels []string
 	for _, ps := range pluginSets {
 		if ps.RatingMark != "" {
@@ -421,14 +448,15 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 	}
 	if enabled {
 		out.Elements = PosterElements{
-			StatusLabels:  studioStatus,
-			QualityTokens: qualityTokens,
-			RatingLabels:  studioRatings,
-			DetailParts:   detailBase,
-			PluginLabels:  allPluginLabels,
-			NumericScore:  numericScore,
-			ContentRating: t.ContentRating,
-			Year:          t.Year,
+			StatusLabels:       studioStatus,
+			QualityTokens:      qualityTokens,
+			RatingLabels:       studioRatings,
+			DetailParts:        detailBase,
+			PluginLabels:       allPluginLabels,
+			NumericScore:       numericScore,
+			ContentRating:      age,
+			certificationBadge: badge,
+			Year:               t.Year,
 		}
 		if cfg.Status && cfg.RibbonTrigger == RibbonTriggerStatus {
 			out.Elements.statusFallback, out.Elements.StatusColor = showRibbonStatus(t, "en")

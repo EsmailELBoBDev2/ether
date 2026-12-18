@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
@@ -75,7 +76,9 @@ func (i *instance) image(w http.ResponseWriter, r *http.Request) {
 		}
 		query.Set(name, strconv.Itoa(min(n, 4000)))
 	}
-	cloned := r.Clone(r.Context())
+	ctx := contentrating.WithViewerRegions(r.Context(), i.preferredRatingRegions(r))
+	w.Header().Add("Vary", "Accept-Language")
+	cloned := r.Clone(ctx)
 	u := *r.URL
 	u.RawQuery = query.Encode()
 	cloned.URL = &u

@@ -1405,7 +1405,7 @@ func (m *Manager) SettingsSchema(ctx context.Context, id string) (json.RawMessag
 	if err != nil {
 		return nil, err
 	}
-	row, err := m.ownerSettings(ctx, rec)
+	row, err := m.requestOwnerSettings(ctx, rec)
 	if err != nil {
 		return nil, err
 	}
@@ -1430,7 +1430,7 @@ func (m *Manager) GetSettings(ctx context.Context, id string) (map[string]any, j
 	if err != nil {
 		return nil, nil, err
 	}
-	row, err := m.ownerSettings(ctx, rec)
+	row, err := m.requestOwnerSettings(ctx, rec)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1453,7 +1453,7 @@ func (m *Manager) mergedSettings(ctx context.Context, id string) (map[string]any
 	if err != nil {
 		return nil, err
 	}
-	row, err := m.store.settings(ctx, id)
+	row, err := m.store.requestSettings(ctx, id)
 	if err != nil {
 		return nil, err
 	}

@@ -522,7 +522,7 @@ func (m *Manager) handleGet(w http.ResponseWriter, r *http.Request) {
 				d.Privacy.DeclaredHosts = append(d.Privacy.DeclaredHosts, host)
 			}
 		}
-		row, _ := m.store.settings(r.Context(), id)
+		row, _ := m.store.requestSettings(r.Context(), id)
 		d.PendingOperatorHosts = PendingOperatorHosts(rec.Manifest, g, row.Settings, row.Schema, m.BlockedOperatorHosts(id), false)
 	}
 	d.Privacy.ObservedHosts = h.Observed

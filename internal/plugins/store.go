@@ -298,11 +298,13 @@ type CallRecord struct {
 
 type storage struct {
 	installed             *clusterbus.Snapshot[installedRows]
+	installedLoadMu       sync.Mutex
 	db                    *sql.DB
 	sealer                config.FieldSealer
 	now                   func() time.Time
 	settingsRevision      atomic.Uint64
-	settingsCache         sync.Map // plugin ID -> cachedSettings
+	settingsCache         atomic.Pointer[cachedSettings]
+	settingsLoadMu        sync.Mutex
 	settingsCacheTTL      time.Duration
 	publishSettingsChange func(context.Context)
 
@@ -371,6 +373,14 @@ type installedRows struct {
 }
 
 func (s *storage) installedSnapshot(ctx context.Context) (installedRows, error) {
+	if err := ctx.Err(); err != nil {
+		return installedRows{}, err
+	}
+	if rows, ok := s.installed.Current(); ok {
+		return rows, nil
+	}
+	s.installedLoadMu.Lock()
+	defer s.installedLoadMu.Unlock()
 	return s.installed.Read(ctx, func() (installedRows, error) { return s.loadInstalled(ctx) })
 }
 
@@ -773,14 +783,14 @@ func readSettingsRow(ctx context.Context, db rowQueryer, plugin string) (setting
 }
 
 type cachedSettings struct {
-	doc      settingsDocument
+	docs     map[string]settingsDocument
 	revision uint64
 	expires  time.Time
 }
 
 func (s *storage) invalidateSettings() {
 	s.settingsRevision.Add(1)
-	s.settingsCache.Clear()
+	s.settingsCache.Store(nil)
 }
 
 func (s *storage) settingsChanged(ctx context.Context) {
@@ -791,32 +801,74 @@ func (s *storage) settingsChanged(ctx context.Context) {
 	}
 }
 
-// Cache only the encoded document. Runtime callers get independent maps.
-func (s *storage) requestSettings(ctx context.Context, plugin string) (settingsRow, error) {
+// Keep source documents private. Decoding on access gives callers independent
+// maps and leaves credentials sealed until the authorized delivery path opens them.
+func (s *storage) settingsSnapshot(ctx context.Context) (map[string]settingsDocument, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if cached := s.currentSettings(); cached != nil {
+		return cached.docs, nil
+	}
+	s.settingsLoadMu.Lock()
+	defer s.settingsLoadMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if cached := s.currentSettings(); cached != nil {
+		return cached.docs, nil
+	}
 	revision := s.settingsRevision.Load()
-	var now time.Time
-	if s.settingsCacheTTL > 0 {
-		now = s.now()
+	rows, err := s.db.QueryContext(ctx, `SELECT plugin,settings,secrets,strings,schema_doc FROM plugins_settings`)
+	if err != nil {
+		return nil, err
 	}
-	if value, ok := s.settingsCache.Load(plugin); ok {
-		cached := value.(cachedSettings)
-		if cached.revision == revision && (cached.expires.IsZero() || now.Before(cached.expires)) {
-			return cached.doc.decode()
+	defer rows.Close()
+	docs := make(map[string]settingsDocument)
+	for rows.Next() {
+		var id string
+		var doc settingsDocument
+		if err := rows.Scan(&id, &doc.settings, &doc.secrets, &doc.strings, &doc.schema); err != nil {
+			return nil, err
 		}
+		docs[id] = doc
 	}
-	doc, err := s.readSettings(ctx, plugin)
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if s.settingsRevision.Load() == revision {
+		cached := &cachedSettings{docs: docs, revision: revision}
+		if s.settingsCacheTTL > 0 {
+			cached.expires = s.now().Add(s.settingsCacheTTL)
+		}
+		s.settingsCache.Store(cached)
+	}
+	return docs, nil
+}
+
+func (s *storage) currentSettings() *cachedSettings {
+	cached := s.settingsCache.Load()
+	if cached != nil && cached.revision == s.settingsRevision.Load() &&
+		(cached.expires.IsZero() || s.now().Before(cached.expires)) {
+		return cached
+	}
+	return nil
+}
+
+func (s *storage) requestSettings(ctx context.Context, plugin string) (settingsRow, error) {
+	docs, err := s.settingsSnapshot(ctx)
 	if err != nil {
 		return settingsRow{}, err
 	}
-	row, err := doc.decode()
-	if err == nil && s.settingsRevision.Load() == revision {
-		cached := cachedSettings{doc: doc, revision: revision}
-		if !now.IsZero() {
-			cached.expires = now.Add(s.settingsCacheTTL)
-		}
-		s.settingsCache.Store(plugin, cached)
+	doc, ok := docs[plugin]
+	if !ok {
+		doc = emptySettingsDocument()
 	}
-	return row, err
+	return doc.decode()
+}
+
+func emptySettingsDocument() settingsDocument {
+	return settingsDocument{settings: "{}", secrets: "{}", strings: "{}"}
 }
 
 func (s *storage) readSettings(ctx context.Context, plugin string) (settingsDocument, error) {
@@ -828,7 +880,7 @@ func readSettingsDocument(ctx context.Context, db rowQueryer, plugin string) (se
 	err := db.QueryRowContext(ctx, `SELECT settings,secrets,strings,schema_doc FROM plugins_settings WHERE plugin=?`, plugin).
 		Scan(&doc.settings, &doc.secrets, &doc.strings, &doc.schema)
 	if errors.Is(err, sql.ErrNoRows) {
-		return settingsDocument{settings: "{}", secrets: "{}", strings: "{}"}, nil
+		return emptySettingsDocument(), nil
 	}
 	return doc, err
 }

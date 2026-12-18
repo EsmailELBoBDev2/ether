@@ -324,7 +324,7 @@ func (m *Manager) PrepareLibraryCatalogues(ctx context.Context, lib core.Library
 	if err != nil || !rec.Enabled {
 		return false, false
 	}
-	row, err := m.store.settings(ctx, rec.ID)
+	row, err := m.store.requestSettings(ctx, rec.ID)
 	if err != nil {
 		return false, false
 	}
@@ -365,7 +365,7 @@ func (m *Manager) ContentIntegrationStatuses(ctx context.Context, rec Record, lo
 	if len(integrations) == 0 {
 		return nil, nil
 	}
-	row, err := m.ownerSettings(ctx, rec)
+	row, err := m.requestOwnerSettings(ctx, rec)
 	if err != nil {
 		return nil, err
 	}

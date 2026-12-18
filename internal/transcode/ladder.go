@@ -1009,6 +1009,11 @@ func (s *Session) ServeRungPlaylist(w http.ResponseWriter, r *http.Request, rung
 	}
 	s.mu.Lock()
 	t := s.rungTrack(rungID)
+	if t >= 0 && s.closed && s.fixedVelaQuality {
+		s.mu.Unlock()
+		s.writeMediaStartError(w, "playlist", t, InitSegment, errStartInterrupted)
+		return
+	}
 	if t < 0 || s.closed || !s.rungWithinAdaptiveCapLocked(t) {
 		s.mu.Unlock()
 		http.NotFound(w, r)
@@ -1032,6 +1037,11 @@ func (s *Session) ServeRungPlaylist(w http.ResponseWriter, r *http.Request, rung
 		}
 	}
 
+	if s.closed && s.fixedVelaQuality {
+		s.mu.Unlock()
+		s.writeMediaStartError(w, "playlist", t, InitSegment, errStartInterrupted)
+		return
+	}
 	if s.closed || s.failedRungs[t] {
 		s.mu.Unlock()
 		http.NotFound(w, r)

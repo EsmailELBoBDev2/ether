@@ -908,6 +908,9 @@ func (s *Service) NextUp(ctx context.Context, viewer *core.Viewer, dev core.Devi
 // MixedRecentlyAddedPage uses the combined catalogue and personal ranks to
 // count and select from the same admitted library.
 func (s *Service) MixedRecentlyAddedPage(ctx context.Context, viewer *core.Viewer, device core.Device, viewID string, offset, limit int) (core.Page, error) {
+	if s.d.PluginLibraries == nil {
+		return core.Page{}, core.ErrNotAvailable
+	}
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	v, err := s.viewer(ctx, viewer)
 	if err != nil {

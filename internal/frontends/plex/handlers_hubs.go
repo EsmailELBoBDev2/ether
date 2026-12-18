@@ -2,6 +2,7 @@ package plex
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -64,6 +65,7 @@ type hubSpec struct {
 	renderSec              *Section
 	membershipChecked      bool
 	listingTotal           *int // query already applied the container window
+	publishedMembership    bool
 }
 
 // Retain the bounded candidate row that was actually advertised. Clients can
@@ -150,15 +152,70 @@ func (s *Server) rememberHub(ctx context.Context, pr *Request, hs hubSpec, hc hu
 	if key == "" {
 		return
 	}
-	hs.Items = append([]frontend.Title(nil), hs.Items[:min(len(hs.Items), 200)]...)
+	hs.Items = hs.Items[:min(len(hs.Items), 200)]
+	s.storeEmittedHub(ctx, key, hs, hc)
+}
+
+const publishedHubRevisionParam = "etherRowRevision"
+
+// publishHubMembership pins the admitted row to the revision that built
+// Home. Paging requests use these keys even if the candidate pool changes.
+func (s *Server) publishHubMembership(ctx context.Context, pr *Request, hs hubSpec, hc hubCtx, items []frontend.Title) string {
+	scope, ok := s.shelfAuthorizationScope(ctx, pr)
+	if !ok {
+		return ""
+	}
+	rev, supported, err := s.homeRevision(ctx, pr.User)
+	if err != nil || !supported {
+		return ""
+	}
+	keys := make([]frontend.RatingKey, 0, len(items))
+	seen := make(map[frontend.RatingKey]bool, len(items))
+	var members []frontend.Title
+	for _, item := range items {
+		if item.Key != 0 && !seen[item.Key] {
+			seen[item.Key] = true
+			keys = append(keys, item.Key)
+			members = append(members, item)
+		}
+	}
+	wire, err := json.Marshal(keys)
+	if err != nil {
+		return ""
+	}
+	revision := fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(wire, "|%s|%s|%d|%+v", scope, hs.ID, hc.section, rev)))
+	hs.Items, hs.Backfill, hs.More = members, nil, false
+	hs.membershipChecked, hs.publishedMembership = true, true
+	if !s.storeEmittedHub(ctx, scope+"|"+hs.ID+"|"+revision, hs, hc) {
+		return ""
+	}
+	return revision
+}
+
+func (s *Server) publishedHubMembership(ctx context.Context, pr *Request, id, revision string, sections []int) (hubSpec, bool) {
+	scope, valid := s.shelfAuthorizationScope(ctx, pr)
+	if !valid {
+		return hubSpec{}, false
+	}
+	s.emittedHubMu.Lock()
+	entry, ok := s.emittedHubs[scope+"|"+id+"|"+revision]
+	s.emittedHubMu.Unlock()
+	if !ok || !s.now().Before(entry.expires) || !s.hubInSections(ctx, entry.spec.Hub, sections) {
+		return hubSpec{}, false
+	}
+	return entry.spec, true
+}
+
+func (s *Server) storeEmittedHub(ctx context.Context, key string, hs hubSpec, hc hubCtx) bool {
+	hs.Items = slices.Clone(hs.Items)
 	data, _ := json.Marshal(hs.Items)
 	if len(data) > 4<<20 {
-		return
+		return false
 	}
 	s.emittedHubMu.Lock()
 	defer s.emittedHubMu.Unlock()
 	if ctx.Err() != nil {
-		return
+		return false
 	}
 	if s.emittedHubs == nil {
 		s.emittedHubs = map[string]emittedHub{}
@@ -195,6 +252,7 @@ func (s *Server) rememberHub(ctx context.Context, pr *Request, hs hubSpec, hc hu
 	}
 	s.emittedHubs[key] = emittedHub{hs, hc.related, expires, len(data)}
 	s.emittedHubBytes += len(data)
+	return true
 }
 
 func hubItemsKey(h frontend.Hub, hc hubCtx) string {
@@ -288,7 +346,7 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 	if len(h.Collections) > 0 {
 		return hubRender{paint: func(ctx context.Context) model.Hub { return s.renderCollectionCardHub(ctx, pr, h) }}
 	}
-	if !hs.uncacheablePluginShelf && hs.listingTotal == nil {
+	if !hs.uncacheablePluginShelf && hs.listingTotal == nil && !hs.publishedMembership {
 		s.rememberHub(ctx, pr, hs, hc)
 	}
 	renderSec := hc.renderSec
@@ -386,11 +444,11 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 	// Hub management lists row definitions. Its response carries no media
 	// page, so it does not need to pin a shelf generation.
 	manage, _ := ctx.Value(manageSectionHubsKey{}).(bool)
-	pinned := hs.listingTotal == nil && !manage && (hc.section != 0 || h.Key != 0) && hs.state == nil && hs.key == "" && !related && !hs.uncacheablePluginShelf
+	pinned := hs.listingTotal == nil && !hs.publishedMembership && !manage && (hc.section != 0 || h.Key != 0) && hs.state == nil && hs.key == "" && !related && !hs.uncacheablePluginShelf
 	isWatchlist := frontend.IsWatchlistHub(h.ID)
 	var page []frontend.Title
 	opts := renderOpts{media: true, state: hs.state, inSection: related, guids: related, detailEpisodes: !hs.plain, vis: &vis, section: renderSec, searchIdentity: hc.searchIdentity, membershipChecked: hs.membershipChecked}
-	generation := ""
+	generation, publishedRevision := "", ""
 	var canonicalTotal *int
 	if pinned {
 		var selected []frontend.Title
@@ -427,6 +485,18 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		}
 		if generation == "" {
 			selected = build()
+			if !hc.pageItems && h.More && h.Key == 0 {
+				publishOpts := opts
+				members := s.hubPageTitles(ctx, pr, selected, &publishOpts)
+				hs.renderSec = renderSec
+				publishedRevision = s.publishHubMembership(ctx, pr, hs, hc, members)
+				if publishedRevision != "" {
+					selected = members
+					h.More = len(members) > hc.visible
+					canonicalTotal = model.Ptr(len(members))
+					opts.membershipChecked = true
+				}
+			}
 		} else {
 			selected = s.openableTitlesWith(withShelfMembers(withStoredPolicy(ctx), selected), vis, pr.User, selected, true)
 			h.More = canonicalTotal != nil && hc.visible > 0 && *canonicalTotal > hc.visible
@@ -559,6 +629,13 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		key := hs.key
 		if key == "" {
 			key = hubItemsKey(h, hc)
+			if publishedRevision != "" {
+				separator := "?"
+				if strings.Contains(key, "?") {
+					separator = "&"
+				}
+				key += separator + publishedHubRevisionParam + "=" + publishedRevision
+			}
 		}
 		mh := model.Hub{
 			Key:            s.shelfURL(key, generation),
@@ -1077,7 +1154,7 @@ func (s *Server) readRecentlyAddedHub(ctx context.Context, pr *Request, sec Sect
 		}
 	} else if (local || isPluginKindSection(sec)) && s.exp() != nil {
 		page, lerr := s.exp().LibraryItems(ctx, pr.User, plexDevice(pr), sec.IDString(), frontend.ItemQuery{
-			Filter:  frontend.Filter{KnownAddedDate: true, SaferPlexRating: local && s.plexMetaOn()},
+			Filter:  frontend.Filter{KnownAddedDate: !local, LocalFileAdded: local, SaferPlexRating: local && s.plexMetaOn()},
 			Sort:    frontend.SortAdded,
 			Desc:    true,
 			Limit:   count + 1,
@@ -1813,6 +1890,11 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 		var err error
 		native := rowHubID(id)
 		switch {
+		case q.Get(publishedHubRevisionParam) != "":
+			hs, ok = s.publishedHubMembership(lookupCtx, lookupRequest, id, q.Get(publishedHubRevisionParam), sections)
+			if !ok {
+				err = frontend.ErrNotFound
+			}
 		case strings.HasPrefix(native, "movie.recentlyviewed."), strings.HasPrefix(native, "tv.recentlyviewed."):
 			hs, ok, err = s.recentHubPage(lookupCtx, lookupRequest, id, sections, count, true)
 		case strings.HasPrefix(native, "movie.recentlyadded."), strings.HasPrefix(native, "tv.recentlyadded."):

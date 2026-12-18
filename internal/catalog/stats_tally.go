@@ -283,7 +283,7 @@ func (c *Catalog) tallyStats(ctx context.Context, s *Stats) (int, error) {
 		return 0, err
 	}
 	c.cacheMu.Lock()
-	if cacheable && c.tallyGeneration() == generation.local {
+	if cacheable && c.writeGen.Load() == generation.local {
 		c.dashboardTallies = dashboardTallies{stats, generation, now, next, pending, true}
 	}
 	c.cacheMu.Unlock()

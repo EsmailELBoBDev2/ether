@@ -3,7 +3,6 @@ package catalog
 import (
 	"context"
 
-	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -33,9 +32,12 @@ CREATE TRIGGER ether_catalog_release_boundary AFTER UPDATE OF released_ts, last_
 	store.RegisterAfter(browseComponent, "catalog")
 	store.Register(browseComponent, 1, "")
 	store.RegisterDialect(browseComponent, 1, store.Postgres, `
+DROP TRIGGER ether_catalog_release_boundary ON catalog_titles;
 CREATE TRIGGER ether_catalog_browse_title_change AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON catalog_titles
 	FOR EACH STATEMENT EXECUTE FUNCTION ether_catalog_tallies_changed();
 CREATE TRIGGER ether_catalog_browse_genre_change AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON catalog_genres
+	FOR EACH STATEMENT EXECUTE FUNCTION ether_catalog_tallies_changed();
+CREATE TRIGGER ether_catalog_browse_owner_tag_change AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON catalog_owner_tags
 	FOR EACH STATEMENT EXECUTE FUNCTION ether_catalog_tallies_changed();
 `)
 
@@ -65,40 +67,18 @@ type tallySnapshot struct {
 	kinds      map[string]int
 }
 
-// FollowTallyChanges invalidates generation-keyed counts and pages on a
-// database commit or when the cluster reconnects after missed commits.
-func (c *Catalog) FollowTallyChanges(bus clusterbus.Bus) func() {
-	if bus == nil {
-		return func() {}
-	}
-	invalidate := func([]byte) { c.tallyGen.Add(1) }
-	changed := bus.Subscribe("catalog-tallies", invalidate)
-	resync := bus.Subscribe(clusterbus.TopicResync, invalidate)
-	c.tallyFollowing.Store(true)
-	return func() {
-		c.tallyFollowing.Store(false)
-		changed()
-		resync()
-		c.tallyGen.Add(1)
-	}
-}
-
-func (c *Catalog) tallyGeneration() uint64 {
-	return c.ContentGeneration() + c.tallyGen.Load()
-}
-
 type tallySnapshotGeneration struct {
 	local, sqlite uint64
 }
 
 func (c *Catalog) readTallySnapshotGeneration(ctx context.Context) (tallySnapshotGeneration, bool, error) {
-	gen := tallySnapshotGeneration{local: c.tallyGeneration()}
+	gen := tallySnapshotGeneration{local: c.writeGen.Load()}
 	if err := ctx.Err(); err != nil {
 		return gen, false, err
 	}
 	if store.DialectOf(c.db) == store.Postgres {
 		// Without a listener, SQL writes may never reach the local generation.
-		return gen, c.tallyFollowing.Load(), nil
+		return gen, c.writeGen.following(), nil
 	}
 	err := c.db.QueryRowContext(ctx, store.SQLiteOnly+`SELECT revision FROM catalog_stats_revision WHERE id=1`).Scan(&gen.sqlite)
 	return gen, err == nil, err
@@ -133,7 +113,7 @@ func (c *Catalog) tallyKinds(ctx context.Context) (map[string]int, error) {
 		return nil, err
 	}
 	c.cacheMu.Lock()
-	if cacheable && c.tallyGeneration() == gen.local {
+	if cacheable && c.writeGen.Load() == gen.local {
 		c.tallySnapshot = tallySnapshot{gen, kinds}
 	}
 	c.cacheMu.Unlock()

@@ -131,7 +131,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	if offset < 0 {
 		offset = 0
 	}
-	gen := c.tallyGeneration()
+	gen := c.writeGen.Load()
 	minBucket := c.minuteBucket()
 	cfg, nowTS := c.config(), c.now().Unix()
 	c.trackBrowseGate(ctx, q.Filter, nowTS)
@@ -299,7 +299,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 
 	if totalExact && (total == 0 || offset >= total) {
 		page := core.Page{Items: []core.Title{}, Total: total, TotalExact: true}
-		if pageCacheable && !q.SortLastViewed && c.tallyGeneration() == gen {
+		if pageCacheable && !q.SortLastViewed && c.writeGen.Load() == gen {
 			c.cacheMu.Lock()
 			c.browseCache.Add(bkey, cachedBrowse{page: page, gen: gen, minute: minBucket})
 			c.cacheMu.Unlock()
@@ -617,7 +617,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		key, partial = rkey, slices.Clone(rank.partial)
 		cand.MarkPartial(partial)
 	}
-	if pageCacheable && !q.SortLastViewed && c.tallyGeneration() == gen {
+	if pageCacheable && !q.SortLastViewed && c.writeGen.Load() == gen {
 		cachedItems := make([]core.Title, len(items))
 		for i := range items {
 			cachedItems[i] = cloneTitle(items[i])
@@ -1805,7 +1805,7 @@ func (c *Catalog) countBrowseCheap(ctx context.Context, f core.Filter, ckey, whe
 	if f.IncludeKeys != nil && len(f.IncludeKeys) == 0 {
 		return 0, true, nil
 	}
-	gen := c.tallyGeneration()
+	gen := c.writeGen.Load()
 	minBucket := c.minuteBucket()
 	total, ok, err := c.tallyTotal(ctx, f, where, args)
 	if err != nil {
@@ -1895,7 +1895,7 @@ type browseCountRead struct {
 }
 
 func (c *Catalog) countBrowse(ctx context.Context, f core.Filter, ckey, where string, args []any) (int, error) {
-	read := browseCountRead{ckey, c.tallyGeneration(), c.minuteBucket()}
+	read := browseCountRead{ckey, c.writeGen.Load(), c.minuteBucket()}
 	count := func(ctx context.Context) (int, error) {
 		c.cacheMu.RLock()
 		entry, ok := c.countCache[ckey]

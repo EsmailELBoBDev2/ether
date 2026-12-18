@@ -102,7 +102,7 @@ func (c *Catalog) seekPage(ctx context.Context, q core.BrowseQuery, where string
 
 // Keep both page boundaries because some callers request one lookahead row.
 func (c *Catalog) rememberClientBrowseEnd(prefix string, offset int, items []core.Title, gen uint64, minute int64) {
-	if prefix == "" || len(items) == 0 || c.tallyGeneration() != gen {
+	if prefix == "" || len(items) == 0 || c.writeGen.Load() != gen {
 		return
 	}
 	c.cacheMu.Lock()

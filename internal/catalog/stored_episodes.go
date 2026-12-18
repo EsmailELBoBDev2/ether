@@ -16,16 +16,15 @@ import (
 
 // pageCursorTTL bounds how long a key-order page end is remembered for the
 // next sequential page. A client walking a whole section (Tracearr) pages
-// for far longer than one cache minute, and background catalogue writes
-// bump the generation throughout; a cursor that dies with either stamp
-// sends every later page back to an OFFSET scan over all prior rows.
+// for far longer than one cache minute. The TTL allows that walk to
+// continue across minute boundaries as long as the catalogue is current.
 const pageCursorTTL = 10 * time.Minute
 
 func pageCursorLive(cur cachedBrowse, gen uint64, minute int64) bool {
-	if len(cur.page.Items) != 1 {
+	if len(cur.page.Items) != 1 || cur.gen != gen {
 		return false
 	}
-	if cur.gen == gen && cur.minute == minute {
+	if cur.minute == minute {
 		return true
 	}
 	return !cur.at.IsZero() && time.Since(cur.at) < pageCursorTTL
@@ -634,7 +633,7 @@ func (c *Catalog) CountStoredEpisodes(ctx context.Context, show core.Filter) (in
 		}
 		ckey += evidence
 	}
-	gen, minute := c.tallyGeneration(), c.minuteBucket()
+	gen, minute := c.writeGen.Load(), c.minuteBucket()
 	c.cacheMu.RLock()
 	ent, ok := c.countCache[ckey]
 	c.cacheMu.RUnlock()
@@ -715,7 +714,7 @@ func (c *Catalog) cachedBoundedEpisodeCount(ctx context.Context, show core.Filte
 		return c.boundedEpisodeCount(ctx, show)
 	}
 	key := "bounded-episodes:" + c.browseCountKey(show) + responseexpiry.Partition(ctx)
-	gen, minute := c.tallyGeneration(), c.minuteBucket()
+	gen, minute := c.writeGen.Load(), c.minuteBucket()
 	c.cacheMu.RLock()
 	count, ok := c.countCache[key]
 	c.cacheMu.RUnlock()
@@ -848,8 +847,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	}
 	limit = min(limit, maxLimit)
 	offset := max(q.Offset, 0)
-	walkGen := c.tallyGen.Load()
-	gen, minBucket := c.ContentGeneration()+walkGen, c.minuteBucket()
+	gen, minBucket := c.writeGen.Load(), c.minuteBucket()
 	uncacheable := c.storedBrowseUncacheable(q.Filter) || len(q.SortTerms) != 0
 	ckey := "ep:" + browseFilterKey(c.policyKeyFilter(q.Filter)) + c.consoleGateKey(q.Filter) + responseexpiry.Partition(ctx)
 	if directBrowseEvidence(q.Filter) || otherBrowseEvidence(q.Filter) {
@@ -917,7 +915,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	if scopedWalk {
 		walkKey = storedEpisodeWalkKey(scope, q.Filter, offset)
 		if offset > 0 {
-			afterKey = c.episodeWalkAfter(walkKey, walkGen)
+			afterKey = c.episodeWalkAfter(walkKey, gen)
 			// A continuation can differ from an absolute offset after a
 			// catalogue or availability change. Cache by its boundary too.
 			bkey += "|walk-after:" + afterKey.String()
@@ -937,7 +935,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 			items[i] = cloneTitle(ent.page.Items[i])
 		}
 		if scopedWalk {
-			c.rememberEpisodeWalk(walkKey, walkGen, items[:min(pageLimit, len(items))])
+			c.rememberEpisodeWalk(walkKey, gen, items[:min(pageLimit, len(items))])
 		}
 		return core.Page{Items: items, Total: ent.page.Total, TotalExact: ent.page.TotalExact}, nil
 	}
@@ -1215,7 +1213,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	}
 	if !uncacheable && !q.SortLastViewed && !(boundedTotal && total > itemTotalCap) {
 		c.cacheMu.Lock()
-		if c.tallyGeneration() == gen {
+		if c.writeGen.Load() == gen {
 			cachedItems := make([]core.Title, len(items))
 			for i := range items {
 				cachedItems[i] = cloneTitle(items[i])
@@ -1233,7 +1231,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		c.cacheMu.Unlock()
 	}
 	if scopedWalk {
-		c.rememberEpisodeWalk(walkKey, walkGen, items[:min(pageLimit, len(items))])
+		c.rememberEpisodeWalk(walkKey, gen, items[:min(pageLimit, len(items))])
 	}
 	return core.Page{Items: items, Total: total, TotalExact: !q.NoTotal && published}, nil
 }
@@ -1497,7 +1495,7 @@ func (c *Catalog) CountStoredSeasons(ctx context.Context, show core.Filter) (int
 		}
 		ckey += evidence
 	}
-	gen, minute := c.tallyGeneration(), c.minuteBucket()
+	gen, minute := c.writeGen.Load(), c.minuteBucket()
 	c.cacheMu.RLock()
 	ent, ok := c.countCache[ckey]
 	c.cacheMu.RUnlock()
@@ -1589,7 +1587,7 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 	}
 	limit = min(limit, maxLimit)
 	offset := max(q.Offset, 0)
-	gen, minBucket := c.tallyGeneration(), c.minuteBucket()
+	gen, minBucket := c.writeGen.Load(), c.minuteBucket()
 	cacheable := q.Filter.Group == nil && !c.storedBrowseUncacheable(q.Filter) && len(q.SortTerms) == 0
 	ckey := "sn:" + browseFilterKey(c.policyKeyFilter(q.Filter)) + c.consoleGateKey(q.Filter) + responseexpiry.Partition(ctx)
 	if directBrowseEvidence(q.Filter) || otherBrowseEvidence(q.Filter) {
@@ -1775,7 +1773,7 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 	}
 	if cacheable && !q.SortLastViewed && !(boundedTotal && total > itemTotalCap) {
 		c.cacheMu.Lock()
-		if c.tallyGeneration() == gen {
+		if c.writeGen.Load() == gen {
 			cachedItems := make([]core.Title, len(items))
 			for i := range items {
 				cachedItems[i] = cloneTitle(items[i])

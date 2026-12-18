@@ -53,7 +53,7 @@ func (c *Catalog) rememberEpisodeWalk(key episodeWalkKey, gen uint64, items []co
 	}
 	key.offset += len(items)
 	c.cacheMu.Lock()
-	if c.tallyGen.Load() == gen {
+	if c.writeGen.Load() == gen {
 		c.episodeWalks.Add(key, episodeWalkCursor{after: items[len(items)-1].Key, gen: gen, expires: time.Now().Add(pageCursorTTL)})
 	}
 	c.cacheMu.Unlock()

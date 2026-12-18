@@ -179,7 +179,7 @@ type Postgres struct {
 	clampSuppressed uint64
 	lastPrune       time.Time
 	holdUntil       time.Time
-	busUp           bool
+	busUp           atomic.Bool
 	clock           clockGuard
 	lastBeatOK      time.Time
 	beatReceipt     time.Time // process-local monotonic time of the last successful write
@@ -364,9 +364,7 @@ func (p *Postgres) Channel() string {
 
 // BusConnected reports whether the LISTEN connection is up.
 func (p *Postgres) BusConnected() bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.busUp
+	return p.busUp.Load()
 }
 
 // Health is the runtime's own state for diagnostics.
@@ -385,7 +383,7 @@ func (p *Postgres) Health() Health {
 	clock := p.ClockStatus()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return Health{Channel: p.Channel(), BusConnected: p.busUp, LastHeartbeat: p.lastBeatOK, ClockSkew: clock.ClockSkew, Clock: clock}
+	return Health{Channel: p.Channel(), BusConnected: p.BusConnected(), LastHeartbeat: p.lastBeatOK, ClockSkew: clock.ClockSkew, Clock: clock}
 }
 
 // HeartbeatAge observes this process's successful heartbeat writes without a
@@ -1319,15 +1317,9 @@ func (p *Postgres) StepDown(ctx context.Context) {
 
 // ---- event bus ---------------------------------------------------------------
 
-func (p *Postgres) setBusUp(up bool) {
-	p.mu.Lock()
-	p.busUp = up
-	p.mu.Unlock()
-}
-
 func (p *Postgres) listenLoop(ctx context.Context) {
 	defer p.wg.Done()
-	defer p.setBusUp(false)
+	defer p.busUp.Store(false)
 	backoff := p.o.MinBackoff
 	first := true
 	sleep := func() bool {
@@ -1362,8 +1354,6 @@ func (p *Postgres) listenLoop(ctx context.Context) {
 			}
 			continue
 		}
-		p.setBusUp(true)
-		p.busFail.OK()
 		// Resync after every LISTEN, the first one included: components
 		// fill their caches before the node joins (and Start may give up
 		// waiting for the bus or be retried), so events other nodes sent
@@ -1375,12 +1365,14 @@ func (p *Postgres) listenLoop(ctx context.Context) {
 			p.log.Debug("cluster: event bus reconnected; resynchronising caches")
 		}
 		p.bus.deliver(TopicResync, nil)
+		p.busUp.Store(true)
+		p.busFail.OK()
 		p.busOnce.Do(func() { close(p.busReady) })
 		first = false
 		backoff = p.o.MinBackoff
 		err = p.receive(ctx, conn)
+		p.busUp.Store(false)
 		conn.Close(context.Background())
-		p.setBusUp(false)
 		if ctx.Err() != nil {
 			return
 		}

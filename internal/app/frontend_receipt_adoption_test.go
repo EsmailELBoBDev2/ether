@@ -8,13 +8,14 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/plextv"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// This exercises the production constructor and real SQLite transaction. A
-// successful baseline must mint a handle before the failure cases can pass.
+// Older issuers still publish the receipt and its mirror in SQLite. Exercise
+// that path without a seal key, including the deferred sweep it schedules.
 func TestProductionReceiptMirrorFailureRollsBack(t *testing.T) {
 	for _, mode := range []string{"bind", "later-bind", "cleanup"} {
 		t.Run(mode, func(t *testing.T) {
@@ -27,43 +28,22 @@ func TestProductionReceiptMirrorFailureRollsBack(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			title := core.Title{Key: core.MovieKey(42), Type: core.TypeMovie, IDs: core.IDs{TMDB: 42}, Title: "Visible", Released: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)}
-			if err = a.catalog.UpsertTitle(ctx, title, true); err != nil {
-				t.Fatal(err)
-			}
-			if _, err = a.db.ExecContext(ctx, `UPDATE catalog_titles SET detail=1,detail_at=? WHERE key=?`, time.Now().Unix(), int64(title.Key)); err != nil {
-				t.Fatal(err)
-			}
-			if err = a.state.Progress(ctx, viewer.ID, title.Key, 10*time.Minute, 90*time.Minute, "paused"); err != nil {
-				t.Fatal(err)
-			}
-
-			exp, err := a.newSurfaceExperience("jellyfin", nil)
+			legacy, err := experience.NewReceipts(experience.ReceiptOptions{
+				DB: a.db, Active: a.users.PolicyUser, TTL: 30 * time.Minute, MaxPerDevice: 10,
+				Allowed: func(context.Context, *core.User, core.Device, core.Protocol, experience.ReceiptSubject) bool {
+					return true
+				},
+				AllowedAction: func(context.Context, *core.User, core.Device, core.Protocol, experience.ReceiptSubject, frontend.RowInteractionKind) bool {
+					return true
+				},
+				Record: func(context.Context, *core.User, core.Device, core.Protocol, experience.ReceiptSubject, frontend.RowInteractionKind) error {
+					return nil
+				},
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			req := frontend.RowRequest{Viewer: viewer, Device: core.Device{ID: "tv"}, Placement: frontend.PlacementHome}
-			baseline := req
-			baseline.Device.ID = "baseline"
-			rows, err := exp.Rows(ctx, baseline)
-			if err != nil {
-				t.Fatalf("baseline rows: %v", err)
-			}
-			hasHandle := false
-			for _, row := range rows {
-				if row.Handle != "" {
-					hasHandle = true
-				}
-			}
-			if !hasHandle {
-				t.Fatal("baseline did not reach receipt issue")
-			}
-			if _, err = a.db.ExecContext(ctx, `DELETE FROM capability_headers WHERE namespace='experience.receipt'`); err != nil {
-				t.Fatal(err)
-			}
-			if _, err = a.db.ExecContext(ctx, `DELETE FROM experience_receipts`); err != nil {
-				t.Fatal(err)
-			}
+			subjects := []experience.ReceiptSubject{{Kind: "row", ID: "first"}, {Kind: "row", ID: "second"}}
 			other := strings.Repeat("b", 64)
 			if _, err = a.db.ExecContext(ctx, `INSERT INTO capability_headers(namespace,digest,shard,viewer_id,surface,device_id,expires) VALUES(?,?,?,?,?,?,?)`, "experience.receipt", other, viewer.ID%64, viewer.ID, "jellyfin", "other", 1000); err != nil {
 				t.Fatal(err)
@@ -92,7 +72,7 @@ func TestProductionReceiptMirrorFailureRollsBack(t *testing.T) {
 			if _, err = a.db.ExecContext(ctx, trigger); err != nil {
 				t.Fatal(err)
 			}
-			rows, err = exp.Rows(ctx, req)
+			tokens, err := legacy.IssueBatch(ctx, viewer, core.Device{ID: "tv"}, "jellyfin", subjects)
 			expected := 1
 			var sweep []store.BookkeepingKey
 			if mode == "cleanup" {
@@ -100,30 +80,20 @@ func TestProductionReceiptMirrorFailureRollsBack(t *testing.T) {
 				if err != nil {
 					t.Fatalf("publish before cleanup: %v", err)
 				}
-				expected = 2
-				for _, row := range rows {
-					if row.Handle != "" {
-						expected++
-					}
-					for _, entry := range row.Entries {
-						if entry.Handle != "" {
-							expected++
-						}
-					}
+				if len(tokens) != len(subjects) || tokens[0] == "" || tokens[1] == "" {
+					t.Fatalf("cleanup fault prevented new authority from being published: %v", tokens)
 				}
-				if expected == 2 {
-					t.Fatal("cleanup fault prevented new authority from being published")
-				}
+				expected = 2 + len(subjects)
 				sweep = []store.BookkeepingKey{{Kind: "experience receipt cleanup", ID: fmt.Sprintf("experience:receipts:%d:tv", viewer.ID)}}
 				if err := store.FlushBookkeeping(ctx, a.db, sweep); err == nil || !strings.Contains(err.Error(), "receipt drop fault") {
 					t.Fatalf("deferred sweep did not reach the injected fault: %v", err)
 				}
 			} else {
 				if err == nil || !strings.Contains(err.Error(), "receipt "+strings.ReplaceAll(mode, "-", " ")+" fault") {
-					t.Fatalf("%s fault returned rows %+v and error %v", mode, rows, err)
+					t.Fatalf("%s fault returned tokens %v and error %v", mode, tokens, err)
 				}
-				if rows != nil {
-					t.Fatalf("fault returned non-nil rows: %+v", rows)
+				if tokens != nil {
+					t.Fatalf("fault returned non-nil tokens: %v", tokens)
 				}
 			}
 			var receipts, headers int
@@ -169,5 +139,82 @@ func TestProductionReceiptMirrorFailureRollsBack(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestProductionReceiptTokenClaimFailureRollsBack(t *testing.T) {
+	a := setupTestAppWith(t, true, Options{fixtureDisableAvailability: true})
+	ctx := context.Background()
+	if err := a.users.SetOwner(ctx, plextv.Account{ID: 321, Username: "owner"}, "token"); err != nil {
+		t.Fatal(err)
+	}
+	viewer, err := a.users.Owner(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	title := core.Title{Key: core.MovieKey(42), Type: core.TypeMovie, IDs: core.IDs{TMDB: 42}, Title: "Visible", Released: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)}
+	if err = a.catalog.UpsertTitle(ctx, title, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.db.ExecContext(ctx, `UPDATE catalog_titles SET detail=1,detail_at=? WHERE key=?`, time.Now().Unix(), int64(title.Key)); err != nil {
+		t.Fatal(err)
+	}
+	if err = a.state.Progress(ctx, viewer.ID, title.Key, 10*time.Minute, 90*time.Minute, "paused"); err != nil {
+		t.Fatal(err)
+	}
+
+	exp, err := a.newSurfaceExperience("jellyfin", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := frontend.RowRequest{Viewer: viewer, Device: core.Device{ID: "tv"}, Placement: frontend.PlacementHome}
+	// Abort after SQLite inserts the claim so this exercises statement rollback.
+	if _, err = a.db.ExecContext(ctx, `CREATE TRIGGER receipt_claim_fail AFTER INSERT ON experience_receipt_token_claims BEGIN SELECT RAISE(ABORT,'receipt claim fault'); END`); err != nil {
+		t.Fatal(err)
+	}
+	assertState := func(wantClaims int) {
+		t.Helper()
+		var receipts, headers, actions, claims int
+		if err := a.db.QueryRowContext(ctx, `SELECT
+			(SELECT COUNT(*) FROM experience_receipts),
+			(SELECT COUNT(*) FROM capability_headers WHERE namespace='experience.receipt'),
+			(SELECT COUNT(*) FROM experience_receipt_actions),
+			(SELECT COUNT(*) FROM experience_receipt_token_claims)`).Scan(&receipts, &headers, &actions, &claims); err != nil {
+			t.Fatal(err)
+		}
+		if receipts != 0 || headers != 0 || actions != 0 || claims != wantClaims {
+			t.Fatalf("receipts=%d headers=%d actions=%d claims=%d, want 0/0/0/%d", receipts, headers, actions, claims, wantClaims)
+		}
+	}
+	rows, err := exp.Rows(ctx, req)
+	if err != nil {
+		t.Fatalf("issue sealed rows: %v", err)
+	}
+	var handle string
+	for _, row := range rows {
+		if row.Handle != "" {
+			handle = row.Handle
+			break
+		}
+	}
+	if !strings.HasPrefix(handle, "vr1.") {
+		t.Fatal("row issuance did not return a sealed receipt")
+	}
+	assertState(0)
+
+	interaction := frontend.RowInteraction{Viewer: viewer, Device: req.Device, Protocol: "jellyfin", Handle: handle, Kind: frontend.RowPlay}
+	reporter := exp.(frontend.RowInteractionReporter)
+	if err := reporter.ReportRowInteraction(ctx, interaction); err == nil || !strings.Contains(err.Error(), "receipt claim fault") {
+		t.Fatalf("redemption did not reach the injected fault: %v", err)
+	}
+	assertState(0)
+	if _, err := a.db.ExecContext(ctx, `DROP TRIGGER receipt_claim_fail`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := reporter.ReportRowInteraction(ctx, interaction); err != nil {
+			t.Fatalf("retry redemption: %v", err)
+		}
+		assertState(1)
 	}
 }

@@ -1645,6 +1645,8 @@ func (a *App) Close() {
 		if a.prewarmDone != nil {
 			<-a.prewarmDone
 		}
+		// The frontend runtime closes its mounts and joins their workers
+		// before the earlier database closer runs.
 		for i := len(a.closers) - 1; i >= 0; i-- {
 			a.closers[i]()
 		}

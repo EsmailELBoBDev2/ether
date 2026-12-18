@@ -81,7 +81,7 @@ func (p *pool) body(ctx context.Context, id string, groups []string, prio core.P
 	prio = clampPriority(prio)
 	key := p.bodyKeyFor(id, groups, prio)
 	key.decodeLimit = articleDecodeLimit(ctx)
-	part, wire, err = p.bodyOnce(ctx, key, true, progress)
+	part, wire, err = p.bodyOnce(ctx, key, !core.IndependentUsenetLive(ctx), progress)
 	if prio == core.PriorityLive && err == errLeaveSpeculative {
 		var retryWire int64
 		part, retryWire, err = p.bodyOnce(ctx, key, false, progress)

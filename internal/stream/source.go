@@ -299,7 +299,7 @@ func (s *source) BufferedAhead() int64 {
 // ReadAtPrefetchContext reads without speculative read-ahead and yields to
 // live playback by assigning missing articles interruptible background priority.
 func (s *source) ReadAtPrefetchContext(ctx context.Context, p []byte, off int64) (int, error) {
-	if core.IsSubtitleWindowRead(ctx) {
+	if core.IsEncoderWarm(ctx) || core.IsSubtitleWindowRead(ctx) {
 		// These bytes are needed by a waiting viewer. Allow the exact range
 		// to use idle connections while retaining the live lane's reserve.
 		return s.readAtPriority(ctx, p, off, core.PriorityReadahead)
@@ -352,7 +352,7 @@ func (s *source) readAtOpts(parent context.Context, p []byte, off int64, ahead b
 	if rem := size - off; int64(len(want)) > rem {
 		want = want[:rem]
 	}
-	ahead = ahead && !core.IsPlaybackProbe(parent) && core.UsenetReadAheadAllowed(parent) && !s.isTailProbe(off, int64(len(want)), size)
+	ahead = ahead && !core.EncoderWarmPending(parent) && !core.IsPlaybackProbe(parent) && core.UsenetReadAheadAllowed(parent) && !s.isTailProbe(off, int64(len(want)), size)
 	var cur *cursor
 	var afterJump bool
 	if ahead {

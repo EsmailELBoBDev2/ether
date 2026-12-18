@@ -670,8 +670,11 @@ func (s *sharedCache) put(id string, seg int, head, b []byte, lease string) erro
 		return tx.QueryRowContext(ctx, `SELECT used FROM segcache_pool WHERE id=1`).Scan(&used)
 	})
 	if err != nil {
+		// The file already exists. Keep its physical charge until expiry
+		// unless the transaction already transferred it to the index.
+		lease = ""
 		return err
-	} // Never unlink on an ambiguous commit; GC resolves it.
+	}
 	lease = "" // transferred to segcache_pool in the transaction above
 	s.c.mu.Lock()
 	if _, live := s.liveSegments[id]; live {

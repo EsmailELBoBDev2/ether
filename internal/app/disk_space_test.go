@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -45,7 +46,13 @@ func TestDiskProblemsSeparateReclaimableCacheAndDataPressure(t *testing.T) {
 
 	h := a.ensureSystemEvents()
 	free := int64(150)
-	h.diskFunc = func(string) (int64, int64, error) { return 4000, free, nil }
+	var offline bool
+	h.diskFunc = func(string) (int64, int64, error) {
+		if offline {
+			return 0, 0, errors.New("volume unavailable")
+		}
+		return 4000, free, nil
+	}
 	check := func(low, protected bool) {
 		t.Helper()
 		a.checkDiskSpace()
@@ -58,10 +65,13 @@ func TestDiskProblemsSeparateReclaimableCacheAndDataPressure(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(true, true)
+	cache.SetBudget(90)
+	free = 300
+	check(false, false) // Protected bytes alone may exceed the budget.
 	free = 50
 	check(true, false)
 	free = 210 // Above the 200-byte floor, within the recovery margin.
 	check(true, false)
-	free = 300
-	check(false, false)
+	offline = true
+	check(false, false) // Volume reachability has its own Problem.
 }

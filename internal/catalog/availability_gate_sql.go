@@ -326,23 +326,39 @@ func (c *Catalog) searchGateConds(ctx context.Context, alias string) (string, []
 	return c.gateWithPlaybackPins(alias, "("+strings.Join(parts, " AND ")+")", f, nowTS, args)
 }
 
+func (c *Catalog) publishedShowPredicate(keys []core.RatingKey, f core.Filter) (string, []any) {
+	member, args := c.keyMembership("t.key", false, keys)
+	now := c.now().Unix()
+	gate, gateArgs := c.showGateSQL("t", f, now)
+	if f.GateShowAired {
+		gate, gateArgs = c.gateWithPlaybackPins("t", gate, f, now, gateArgs)
+	}
+	if gate != "" {
+		member += " AND (" + gate + ")"
+		args = append(args, gateArgs...)
+	}
+	return member, args
+}
+
 // PublishedDiscoveryEvidence checks show and release evidence for one batch.
 func (c *Catalog) PublishedDiscoveryEvidence(ctx context.Context, shows, releases []core.RatingKey, f core.Filter) (map[core.RatingKey]core.PublishedDiscoveryEvidence, error) {
+	if len(releases) == 0 {
+		visible, err := c.PublishedDiscoveryShows(ctx, shows, f)
+		if err != nil {
+			return nil, err
+		}
+		evidence := make(map[core.RatingKey]core.PublishedDiscoveryEvidence, len(visible))
+		for key := range visible {
+			evidence[key] = core.PublishedDiscoveryEvidence{Admitted: true}
+		}
+		return evidence, nil
+	}
 	var queries []string
 	var args []any
 	if len(shows) > 0 {
-		member, keys := c.keyMembership("t.key", false, shows)
-		now := c.now().Unix()
-		gate, gateArgs := c.showGateSQL("t", f, now)
-		if f.GateShowAired {
-			gate, gateArgs = c.gateWithPlaybackPins("t", gate, f, now, gateArgs)
-		}
-		if gate != "" {
-			member += " AND (" + gate + ")"
-		}
+		member, keys := c.publishedShowPredicate(shows, f)
 		queries = append(queries, "SELECT t.key,TRUE,FALSE,CAST(0 AS BIGINT),FALSE FROM catalog_titles t WHERE "+member)
 		args = append(args, keys...)
-		args = append(args, gateArgs...)
 	}
 	if len(releases) > 0 && f.GatePolicy != "" {
 		source := "SELECT CAST(value AS BIGINT) AS key FROM json_each(?)"
@@ -394,13 +410,25 @@ func (c *Catalog) PublishedDiscoveryEvidence(ctx context.Context, shows, release
 
 // PublishedDiscoveryShows checks series keys with the catalogue paging predicate.
 func (c *Catalog) PublishedDiscoveryShows(ctx context.Context, keys []core.RatingKey, f core.Filter) (map[core.RatingKey]bool, error) {
-	evidence, err := c.PublishedDiscoveryEvidence(ctx, keys, nil, f)
+	visible := make(map[core.RatingKey]bool, len(keys))
+	if len(keys) == 0 {
+		return visible, nil
+	}
+	member, args := c.publishedShowPredicate(keys, f)
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), "SELECT t.key FROM catalog_titles t WHERE "+member, args...)
 	if err != nil {
 		return nil, err
 	}
-	visible := make(map[core.RatingKey]bool, len(evidence))
-	for key := range evidence {
+	defer rows.Close()
+	for rows.Next() {
+		var key core.RatingKey
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
 		visible[key] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return visible, nil
 }

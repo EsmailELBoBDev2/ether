@@ -699,10 +699,13 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 	if err != nil {
 		return time.Time{}, nil, err
 	}
+	changed := changedPluginShelfMembers(prior, keys, unshared)
 	if expected != resolved {
-		// A renamed collection can change the share label of unchanged picks.
-		if err := store.MaintainPluginShelves(ctx, tx, store.DialectOf(s.db), changedPluginShelfMembers(prior, nil, nil)...); err != nil {
-			return time.Time{}, nil, err
+		// Spec edits can change the share label of unchanged picks.
+		for _, key := range keys {
+			if key.IsPluginItemKey() {
+				changed = append(changed, key)
+			}
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM collections_members WHERE spec_id=? AND (pos<0 OR pos>=?)`, id, len(keys)); err != nil {
@@ -778,7 +781,7 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 		hash, at.Unix(), at.Unix(), itemCount, string(wj), hash, id).Scan(&changedAt); err != nil {
 		return time.Time{}, nil, err
 	}
-	if err := store.MaintainPluginShelves(ctx, tx, store.DialectOf(s.db), changedPluginShelfMembers(prior, keys, unshared)...); err != nil {
+	if err := store.MaintainPluginShelves(ctx, tx, store.DialectOf(s.db), changed...); err != nil {
 		return time.Time{}, nil, err
 	}
 	if err := tx.Commit(); err != nil {

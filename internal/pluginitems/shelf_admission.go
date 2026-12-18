@@ -173,10 +173,7 @@ func (s *Service) PublishShelfAdmission(ctx context.Context, viewer int64, lib c
 	}
 	defer tx.Rollback()
 	d := store.DialectOf(s.db)
-	if err := maintainShelfAdmissions(ctx, tx, d); err != nil {
-		return err
-	}
-	if err := lockShelfLibrary(ctx, tx, d, lib); err != nil {
+	if err := maintainShelfAdmissions(ctx, tx, d, lib); err != nil {
 		return err
 	}
 	if err := ensureShelfAdmissionProgram(ctx, tx, lib, program); err != nil {
@@ -241,8 +238,8 @@ func (s *Service) removeShelfAdmissions(ctx context.Context, viewer int64, lib c
 	return tx.Commit()
 }
 
-// A durable account purge removes both viewer references in its own
-// transaction. Dependency triggers check that their policy still exists.
+// A durable account purge removes both viewer references and prunes
+// unreferenced policies in the account deletion transaction.
 func purgeShelfAdmissionViewer(ctx context.Context, tx *sql.Tx, viewerID int64) error {
 	for _, table := range []string{"plugin_shelf_admission_viewer", "plugin_shelf_admission_recording_viewer"} {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE viewer_id=?", viewerID); err != nil {
@@ -352,40 +349,42 @@ func decodeShelfAdmissionArgs(p *shelfAdmissionProgram) error {
 	return nil
 }
 
-func maintainShelfAdmissions(ctx context.Context, tx *sql.Tx, d store.Dialect) error {
-	var dirty bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM plugin_shelf_admission_dirty)").Scan(&dirty); err != nil || !dirty {
-		return err
-	}
+func maintainShelfAdmissions(ctx context.Context, tx *sql.Tx, d store.Dialect, lockLibraries ...core.LibraryID) error {
 	rows, err := tx.QueryContext(ctx, "SELECT DISTINCT library_id FROM plugin_shelf_admission_dirty ORDER BY library_id")
 	if err != nil {
 		return err
 	}
-	var libraries []core.LibraryID
+	dirtyLibraries := make([]int64, 0, 1)
 	for rows.Next() {
 		var id core.LibraryID
 		if err := rows.Scan(&id); err != nil {
 			rows.Close()
 			return err
 		}
-		libraries = append(libraries, id)
+		dirtyLibraries = append(dirtyLibraries, int64(id))
+		lockLibraries = append(lockLibraries, id)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
 		return err
 	}
 	rows.Close()
-	for _, library := range libraries {
+	slices.Sort(lockLibraries)
+	for _, library := range slices.Compact(lockLibraries) {
 		if err := lockShelfLibrary(ctx, tx, d, library); err != nil {
 			return err
 		}
 	}
+	if len(dirtyLibraries) == 0 {
+		return nil
+	}
+	set, bind := numberSet(d == store.Postgres, dirtyLibraries)
 	type program struct {
 		lib core.LibraryID
 		shelfAdmissionProgram
 	}
 	rows, err = tx.QueryContext(ctx, `SELECT library_id,policy_hash,predicate,arguments,movie_sql,cutoff_ts,now_ts,window_seconds,allow_upcoming FROM plugin_shelf_admission_policy
-		WHERE library_id IN (SELECT library_id FROM plugin_shelf_admission_dirty)`)
+		WHERE library_id IN (`+set+`)`, bind)
 	if err != nil {
 		return err
 	}
@@ -409,7 +408,7 @@ func maintainShelfAdmissions(ctx context.Context, tx *sql.Tx, d store.Dialect) e
 	rows.Close()
 	for _, table := range []string{"plugin_shelf_admission", "plugin_shelf_admission_facet"} {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+`
-			WHERE (library_id,item_ref) IN (SELECT library_id,item_ref FROM plugin_shelf_admission_dirty)`); err != nil {
+			WHERE (library_id,item_ref) IN (SELECT library_id,item_ref FROM plugin_shelf_admission_dirty WHERE library_id IN (`+set+`))`, bind); err != nil {
 			return err
 		}
 	}
@@ -421,7 +420,7 @@ func maintainShelfAdmissions(ctx context.Context, tx *sql.Tx, d store.Dialect) e
 			return err
 		}
 	}
-	_, err = tx.ExecContext(ctx, "DELETE FROM plugin_shelf_admission_dirty")
+	_, err = tx.ExecContext(ctx, "DELETE FROM plugin_shelf_admission_dirty WHERE library_id IN ("+set+")", bind)
 	return err
 }
 

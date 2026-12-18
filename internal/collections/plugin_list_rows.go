@@ -8,6 +8,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/extend"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // Plugin list rows: a plugin list source or Stremio add-on catalogue placed
@@ -216,13 +217,22 @@ func (s *Service) purgeSpecs(ctx context.Context, where string, args ...any) err
 		return err
 	}
 	defer tx.Rollback()
+	var changed []core.RatingKey
 	for _, id := range ids {
+		prior, err := readPluginShelfMembers(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		changed = append(changed, changedPluginShelfMembers(prior, nil, nil)...)
 		if err := s.clearStoredMembersTx(ctx, tx, id); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM collections_specs WHERE id=?`, id); err != nil {
 			return err
 		}
+	}
+	if err := store.MaintainPluginShelves(ctx, tx, store.DialectOf(s.db), changed...); err != nil {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err

@@ -123,7 +123,7 @@ type RegistrarOptions struct {
 	UnknownTokenSyncMinSpacing time.Duration // minimum spacing between unknown-token friend re-reads (15s)
 	MappingInterval            time.Duration // UPnP/NAT-PMP renew check (5m)
 	CertInterval               time.Duration // certificate expiry check (1w, observed when not near expiry)
-	ReachabilityInterval       time.Duration // remote self-test (4m)
+	ReachabilityInterval       time.Duration // remote self-test (1h, observed)
 	OwnerInterval              time.Duration // owner account / Plex Pass re-check (6h)
 
 	// PeerURIs, when set (clustered servers), returns the other live
@@ -268,7 +268,7 @@ func NewRegistrar(o RegistrarOptions) (*Registrar, error) {
 	def(&o.UnknownTokenSyncMinSpacing, 15*time.Second)
 	def(&o.MappingInterval, 5*time.Minute)
 	def(&o.CertInterval, 7*24*time.Hour)
-	def(&o.ReachabilityInterval, 4*time.Minute)
+	def(&o.ReachabilityInterval, time.Hour)
 	def(&o.OwnerInterval, 6*time.Hour)
 	if o.Version == "" {
 		o.Version = DefaultServerVersion

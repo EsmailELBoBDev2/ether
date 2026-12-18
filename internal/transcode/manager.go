@@ -1237,31 +1237,26 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	} else if err := m.claimEncoderID(ctx, id, life); err != nil {
 		return nil, err
 	}
-	// Android Matroska can start on measured keyframe cuts and extend that
-	// playlist when Cues arrive. Use an index already in hand, or let the
-	// encoder read the opening without waiting for Cues or a packet scan.
-	measureAndroidOpening := d.AndroidMatroskaHLS && proto == core.ProtocolHLS && d.Container == ContainerMatroska &&
-		d.VideoCopy && !req.LiveInput && !req.ArchiveInput && req.Resume == nil && req.RecoveryStart == nil &&
-		req.StartOffset <= 0 && req.FirstSegmentAt == 0 && req.Ramp.Version == 0 &&
-		req.SegmentDuration <= 0 && !req.Continuous && !req.AdaptiveHLS && !req.QualityRungs
+	// Playback already reads SeekHead/Cues through its metadata range reader.
+	// Join that exact input's bounded index task before committing an MKV
+	// copy timeline when the admission snapshot has no Cues. The input returns
+	// already-landed Cues immediately, and indexed starts need no packet scan.
 	var keyframeIndexWait time.Duration
 	waitedForMKVIndex := false
 	if input, ok := req.InputLease.(core.IndexedEncoderInput); ok && d.Container == ContainerMatroska &&
 		d.VideoCopy && !req.LiveInput && !req.ArchiveInput && req.Resume == nil && len(req.Info.Keyframes) == 0 {
-		if measureAndroidOpening {
-			req.Info.Keyframes = landedInputKeyframes(ctx, input, req.InputURL)
-		} else {
-			waitedForMKVIndex = true
-			wait := inputKeyframeWait
-			if d.AndroidMatroskaHLS && proto == core.ProtocolHLS && req.Info.Duration > 0 && req.StartOffset <= 0 && req.FirstSegmentAt == 0 {
-				wait = androidMatroskaIndexWait
-			}
-			indexCtx, cancel := context.WithTimeout(ctx, wait)
-			waitStarted := time.Now()
-			req.Info.Keyframes = input.AwaitInputKeyframes(indexCtx, req.InputURL)
-			keyframeIndexWait = time.Since(waitStarted)
-			cancel()
+		waitedForMKVIndex = true
+		wait := inputKeyframeWait
+		if d.AndroidMatroskaHLS && proto == core.ProtocolHLS && req.Info.Duration > 0 && req.StartOffset <= 0 && req.FirstSegmentAt == 0 {
+			// A longer join here can replace a measured EVENT opening with
+			// the full indexed playlist before the first media request.
+			wait = androidMatroskaIndexWait
 		}
+		indexCtx, cancel := context.WithTimeout(ctx, wait)
+		waitStarted := time.Now()
+		req.Info.Keyframes = input.AwaitInputKeyframes(indexCtx, req.InputURL)
+		keyframeIndexWait = time.Since(waitStarted)
+		cancel()
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -1951,7 +1946,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		(d.Container == ContainerMPEGTS && adapt.FastStart) ||
 		(!copyOrigin && offset <= 20*time.Second)
 	if proto == core.ProtocolHLS && req.Resume == nil && req.Ramp.Version == 0 && !ValidCopyTimeline(req) && !req.LiveInput && !req.ArchiveInput &&
-		d.VideoCopy && len(req.Info.Keyframes) == 0 && plan != nil && needCopySample && !measureAndroidOpening {
+		d.VideoCopy && len(req.Info.Keyframes) == 0 && plan != nil && needCopySample {
 		sample := copySample
 		// A Matroska source's container index can land after the playback
 		// snapshot this request carries. Join that existing index task: a

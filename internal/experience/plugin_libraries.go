@@ -3237,7 +3237,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 					batchQs = append(batchQs, sqlQ)
 				}
 			}
-			if len(batchQs) > 0 {
+			if len(batchQs) > 1 || len(batchQs) == 1 && lib.Source == core.LibraryPlugin {
 				pages, err := batcher.BrowseBatch(ctx, lib, batchQs)
 				if err != nil {
 					return nil, fmt.Errorf("browse plugin shelf batch: %w", err)

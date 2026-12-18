@@ -100,6 +100,9 @@ CREATE UNIQUE INDEX state_history_imported ON state_history(user_id, rating_key,
 	store.Register("state_watch_undated", 1, `CREATE INDEX state_watch_undated ON state_watch(user_id, rating_key) WHERE last_viewed_at<=0;`)
 	store.RegisterAfter("state_plex_deck", "state")
 	store.Register("state_plex_deck", 1, `CREATE INDEX plex_deck_watch_entity ON state_watch(user_id,(`+store.LegacyWatchEntitySQL("rating_key")+`));`)
+	store.Register("state_plex_deck", 2, `CREATE INDEX plex_deck_watch_entity_time
+		ON state_watch(user_id,(`+store.LegacyWatchEntitySQL("rating_key")+`),last_viewed_at)
+		WHERE view_offset_ns>0 OR view_count>0;`)
 	store.Register("state", 6, `ALTER TABLE state_playlists ADD COLUMN smart_uri TEXT NOT NULL DEFAULT '';`)
 
 }

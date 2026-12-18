@@ -152,21 +152,22 @@ func (c *Catalog) OnDeckPageSince(ctx context.Context, uid int64, offset, limit 
 		// a candidate entity if it or a sibling has an undated/recent view, or
 		// if the entity has a recent premiere. Probe those indexes directly
 		// instead of materializing and sorting the older entity set.
+		sibling := `SELECT 1 FROM state_watch sibling` + c.indexedBy("plex_deck_watch_entity_time") + `
+   WHERE sibling.user_id=? AND (` + store.LegacyWatchEntitySQL("sibling.rating_key") + `)=(` + entityOf + `)
+    AND (sibling.view_offset_ns>0 OR sibling.view_count>0)
+    AND sibling.rating_key>=4000000000000000 AND sibling.rating_key<5000000000000000`
 		active = `WITH active AS (
  SELECT w.*,` + entityOf + ` AS entity FROM state_watch w
  WHERE w.user_id=? AND ` + watchable + ` AND (
   w.last_viewed_at<=0 OR w.last_viewed_at>=?
   OR EXISTS(SELECT 1 FROM catalog_titles` + c.indexedBy("plex_deck_premieres_by_entity") + `
    WHERE (` + deckPremiereEntity + `)= (` + entityOf + `) AND released_ts>=? AND ` + deckPremierePredicate + ` LIMIT 1 OFFSET 0)
-  OR (w.rating_key>=4000000000000000 AND EXISTS(
-   SELECT 1 FROM state_watch sibling` + c.indexedBy("plex_deck_watch_entity") + `
-   WHERE sibling.user_id=? AND (` + store.LegacyWatchEntitySQL("sibling.rating_key") + `)= (` + entityOf + `)
-    AND (sibling.last_viewed_at<=0 OR sibling.last_viewed_at>=?)
-    AND sibling.rating_key>=4000000000000000 AND sibling.rating_key<5000000000000000
-    AND (sibling.view_offset_ns>0 OR sibling.view_count>0) LIMIT 1 OFFSET 0))
+  OR (w.rating_key>=4000000000000000 AND (
+   EXISTS(` + sibling + ` AND sibling.last_viewed_at<=0 LIMIT 1 OFFSET 0)
+   OR EXISTS(` + sibling + ` AND sibling.last_viewed_at>=? LIMIT 1 OFFSET 0)))
  ) AND ` + visible + `
 )`
-		args = append([]any{uid, since.UnixNano(), since.Unix(), uid, since.UnixNano()}, visibleArgs...)
+		args = append([]any{uid, since.UnixNano(), since.Unix(), uid, uid, since.UnixNano()}, visibleArgs...)
 	}
 	resumable := "view_offset_ns>0 AND NOT " + continueFinishedSQL("active")
 	rest := `, ranked AS (

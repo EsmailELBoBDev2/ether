@@ -142,11 +142,7 @@ func (i *instance) Handler() http.Handler {
 	}, func(path string) string { return path }, i.router)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
-			ctx := r.Context()
-			path := strings.TrimPrefix(r.URL.Path, "/silo")
-			if strings.HasPrefix(path, "/api/v2/home/") || strings.HasPrefix(path, "/api/v2/library/") && strings.Contains(path, "/sections") {
-				ctx = frontend.WithQuietIdentity(ctx)
-			}
+			ctx := frontend.WithQuietIdentity(r.Context())
 			if !reqmemo.Active(ctx) {
 				ctx = reqmemo.With(ctx)
 			}

@@ -514,10 +514,7 @@ func plexProtocolWriteBudget(rec TraceRecord) int64 {
 // These writes publish capabilities carried by read responses. Other writes,
 // including cleanup and cache fill, still consume the zero-write budget.
 func allowedReadWrites(route string, rec TraceRecord) int64 {
-	const (
-		lastSeen   = "UPDATE auth_users SET last_seen_at=? WHERE id=? AND last_seen_at<?"
-		epochFence = "UPDATE viewer_policy_epoch SET generation=generation WHERE id=1"
-	)
+	const lastSeen = "UPDATE auth_users SET last_seen_at=? WHERE id=? AND last_seen_at<?"
 	switch route {
 	case "GET /vela/v0/bootstrap", "HEAD /vela/v0/bootstrap",
 		"GET /vela/v0/rows", "HEAD /vela/v0/rows",
@@ -526,9 +523,7 @@ func allowedReadWrites(route string, rec TraceRecord) int64 {
 		"GET /vela/v0/titles/{id}/versions", "HEAD /vela/v0/titles/{id}/versions":
 		return 0
 	}
-	var writes, seenWrites, headerInserts, offerInserts int64
-	siloOffers := route == "GET /silo/api/v2/catalog/items/{id}" || route == "GET /silo/api/v2/catalog/items/{id}/versions" ||
-		route == "GET /silo/api/v2/watch/{id}"
+	var writes, seenWrites int64
 	for _, statement := range rec.Statements {
 		sql := strings.Join(strings.Fields(statement.SQL), " ")
 		switch {
@@ -541,21 +536,9 @@ func allowedReadWrites(route string, rec TraceRecord) int64 {
 			writes += min(1, statement.Count)
 		case rec.Surface == "plex" && rec.Method == http.MethodGet && plexWatchMutation(rec.Path, sql):
 			writes += statement.Count
-		case siloOffers && strings.HasPrefix(sql, "INSERT INTO capability_headers(namespace,digest,shard,viewer_id,surface,device_id,expires) "):
-			headerInserts += statement.Count
-		case siloOffers && strings.HasPrefix(sql, "INSERT INTO sessions_version_ids(handle,surface,item_id,release_id,seen_at) VALUES "):
-			writes += min(1, statement.Count)
-		case siloOffers && strings.HasPrefix(sql, "INSERT INTO sessions_source_offers(namespace,digest,item_id,kind,reference,revision) "):
-			offerInserts += min(128, statement.Count)
-		case siloOffers && strings.HasPrefix(sql, "INSERT INTO silo_source_offer_ids(id,offer_id) "):
-			writes += min(128, statement.Count)
-		case siloOffers && strings.HasPrefix(sql, "UPDATE capability_headers SET expires=? WHERE namespace=? AND digest=?"):
-			writes += min(128, statement.Count)
-		case siloOffers && sql == epochFence:
-			writes += min(2, statement.Count)
 		}
 	}
-	return writes + seenWrites + offerInserts + min(headerInserts, offerInserts)
+	return writes + seenWrites
 }
 
 func plexWatchMutation(path, query string) bool {

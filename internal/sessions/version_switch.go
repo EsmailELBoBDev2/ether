@@ -90,7 +90,7 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 		return frontend.PlayPlan{}, core.ErrNotFound
 	}
 
-	h := &versionHandles{db: b.deps.DB, broker: b, protocol: s.public.Protocol}
+	h := b.versionHandles(s.public.Protocol)
 	scope := frontend.VersionScope{Viewer: viewer, Device: s.public.Device, Protocol: s.public.Protocol, Caps: caps}
 	item, targetSelector, err := h.resolveItemVersion(ctx, scope, s.public.Item, versionHandle, false)
 	if errors.Is(err, core.ErrNotFound) {

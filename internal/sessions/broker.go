@@ -373,12 +373,13 @@ type Broker struct {
 	lazyWriteMu          sync.Mutex
 	subtitleIntentMu     sync.Mutex
 	lazyWrites           *store.Outbox[string, lazyWrite]
-	versionWrites        *store.Outbox[string, versionWrite]
+
+	versionKey           []byte
 	deliveryWrites       *store.Outbox[string, func(context.Context) error]
 	sourceOfferMu        sync.Mutex
+	sourceOfferWrites    *store.Outbox[string, sourceOfferWrite]
 	detailSourceMu       sync.Mutex
 	detailSourceWrites   *store.Outbox[string, detailSourceWrite]
-	sourceOfferWrites    *store.Outbox[string, sourceOfferWrite]
 	lazyFlightWrites     *store.Outbox[string, lazyFlightWrite]
 	localLazyFlights     map[string]capability.Header
 	localLazyFlightsDone chan struct{}
@@ -497,17 +498,6 @@ func NewBroker(d BrokerDeps) (*Broker, error) {
 			})
 		}
 	}
-	// Version IDs are derived deterministically. Queue their reverse lookup
-	// records on every database so read handlers never take a write lock;
-	// the shared bookkeeping writer takes them when it is running.
-	if d.DB != nil && !store.HasBookkeeping(d.DB) {
-		b.versionWrites = store.NewOutbox(store.OutboxOptions[string, versionWrite]{
-			SQLiteDB: d.DB,
-			Name:     "playback version IDs", Cap: 4096, Timeout: time.Second,
-			MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond, Apply: b.saveVersionID,
-		})
-	}
-
 	return b, nil
 }
 func (b *Broker) isKindKey(key core.RatingKey) bool {
@@ -828,7 +818,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		return frontend.PlayPlan{}, core.ErrNotAvailable
 	}
 	confirm := b.confirm
-	if req.Intent.Estimate {
+	if req.Intent.Estimate || (!play && frontend.QuietIdentity(ctx)) {
 		confirm = func(ctx context.Context, u *core.Viewer, caps core.ClientCaps) (*core.Viewer, error) {
 			return b.confirmPreview(ctx, u, caps, true)
 		}
@@ -1013,16 +1003,14 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		}
 	}
 	if req.Intent.ExactVersion && req.ResolvedRelease != "" {
-		if req.Version == "" || b.deps.DB == nil || req.ResolvedRelease == "" || len(req.ResolvedRelease) > 512 {
+		if req.Version == "" || b.deps.DB == nil || len(req.ResolvedRelease) > 512 {
 			return frontend.PlayPlan{}, core.ErrNotAvailable
 		}
-		h := &versionHandles{db: b.deps.DB, broker: b, protocol: req.Protocol}
-		item, release, err := h.resolveItemVersion(ctx, frontend.VersionScope{Viewer: v, Device: req.Device, Protocol: req.Protocol, Caps: req.Caps}, req.Item, req.Version, true)
-		if err != nil {
+		h := b.versionHandles(req.Protocol)
+		scope := frontend.VersionScope{Viewer: v, Device: req.Device, Protocol: req.Protocol, Caps: req.Caps}
+		release := req.ResolvedRelease
+		if err := h.verifyResolvedVersion(ctx, scope, req.Item, req.Version, release); err != nil {
 			return frontend.PlayPlan{}, err
-		}
-		if item != req.Item || release != req.ResolvedRelease {
-			return frontend.PlayPlan{}, core.ErrNotFound
 		}
 		versionHandle, req.Version = normalizeVersionHandle(req.Version), release
 		if !core.IsExplicitVersionSlotSelector(release) {
@@ -1032,12 +1020,12 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		if req.Version == "" || b.deps.DB == nil {
 			return frontend.PlayPlan{}, core.ErrNotAvailable
 		}
-		h := &versionHandles{db: b.deps.DB, broker: b, protocol: req.Protocol}
+		h := b.versionHandles(req.Protocol)
 		scope := frontend.VersionScope{Viewer: v, Device: req.Device, Protocol: req.Protocol, Caps: req.Caps}
 		item, release, err := h.resolveItemVersion(ctx, scope, req.Item, req.Version, allowListedLookup || discStart && b.deps.DiscVariants != nil)
 		if err == nil && item == req.Item && discStart && b.deps.DiscVariants != nil {
 			if core.IsAutoVersionSelector(release) || core.IsExplicitVersionSlotSelector(release) {
-				item, release, err = h.resolveRecord(ctx, scope, req.Version)
+				item, release, err = h.resolveItemVersion(ctx, scope, req.Item, req.Version, false)
 			} else {
 				discAttempt.release = release
 				// Disc discovery is authoritative for concrete disc handles. The
@@ -1847,7 +1835,7 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	if deliverySession == "" {
 		deliverySession = id
 	}
-	s := &brokerSession{versionAdmission: p.versionAdmission, startOver: p.request.Intent.StartOver, autoSubtitleIdentity: new(int), manualSubtitle: p.request.Intent.SubtitleSet || (p.request.Intent.Hints != nil && p.request.Intent.Hints.ManualSubtitle), public: copySession(session), grant: grant, playID: ps.ID, clientID: p.request.Caps.ClientID, playbackID: playbackID, caps: p.request.Caps, opts: p.request.Intent.Options, decision: p.decision, allowTranscoding: p.request.Intent.AllowTranscoding, versionHandle: p.versionHandle, detailSource: normalizeVersionHandle(p.request.DetailSource), exactRelease: p.exactRelease, autoRelease: p.autoRelease, sourcePinned: p.pinned, sourceETag: p.etag, clientCap: p.clientCap, deliverySession: deliverySession}
+	s := &brokerSession{versionAdmission: p.versionAdmission, startOver: p.request.Intent.StartOver, autoSubtitleIdentity: new(int), manualSubtitle: p.request.Intent.SubtitleSet || (p.request.Intent.Hints != nil && p.request.Intent.Hints.ManualSubtitle), public: copySession(session), grant: grant, playID: ps.ID, clientID: p.request.Caps.ClientID, playbackID: playbackID, caps: p.request.Caps, opts: p.request.Intent.Options, decision: p.decision, allowTranscoding: p.request.Intent.AllowTranscoding, versionHandle: p.versionHandle, detailSource: normalizeDetailSource(p.request.DetailSource), exactRelease: p.exactRelease, autoRelease: p.autoRelease, sourcePinned: p.pinned, sourceETag: p.etag, clientCap: p.clientCap, deliverySession: deliverySession}
 	s.discAuthored = p.discAuthored
 	if p.request.Intent.PlaybackInfoPlay {
 		s.playbackInfoAt = session.StartedAt
@@ -3197,7 +3185,7 @@ func (b *Broker) Close(ctx context.Context) {
 		b.waitLocalLazyFlights(drainCtx)
 		var drains sync.WaitGroup
 		for _, closeQueue := range []func(context.Context) error{
-			queueClose(b.deliveryWrites), queueClose(b.sessionBarriers), queueClose(b.lazyWrites), queueClose(b.versionWrites), queueClose(b.sourceOfferWrites), queueClose(b.lazyFlightWrites), queueClose(b.xtreamWrites), queueClose(b.detailSourceWrites),
+			queueClose(b.deliveryWrites), queueClose(b.sessionBarriers), queueClose(b.lazyWrites), queueClose(b.sourceOfferWrites), queueClose(b.lazyFlightWrites), queueClose(b.xtreamWrites), queueClose(b.detailSourceWrites),
 		} {
 			if closeQueue != nil {
 				drains.Go(func() {

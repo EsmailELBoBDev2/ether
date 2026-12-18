@@ -2751,10 +2751,8 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			return nil, err
 		}
 		if !errors.Is(err, errOnDemandForeground) && !errors.Is(err, core.ErrPreparing) {
-			if _, final := core.ValidationPass(ctx); final || !errors.Is(err, errHealthBudget) {
-				if res := s.lastResort(ctx, inconclusive, t.Key, preferred.candidates, &trace); res != nil {
-					return res, nil
-				}
+			if res := s.lastResort(ctx, inconclusive, t.Key, preferred.candidates, &trace); res != nil {
+				return res, nil
 			}
 		}
 		if len(preferred.candidates) == 0 {
@@ -3028,7 +3026,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		if ctx.Err() == nil && !errors.Is(primaryErr, errOnDemandForeground) && onlyUncachedOrDead(primary, &trace) {
 			primaryUncached = true
 		} else {
-			if _, final := core.ValidationPass(ctx); !errors.Is(primaryErr, errOnDemandForeground) && (final || !errors.Is(primaryErr, errHealthBudget)) {
+			if !errors.Is(primaryErr, errOnDemandForeground) {
 				if res := s.lastResort(ctx, inconclusive, t.Key, concat(lead, primary, downgrades), &trace); res != nil {
 					return res, nil
 				}
@@ -3109,7 +3107,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			cands = append(cands, rescueCands...)
 		}
 	}
-	if len(downgrades) > 0 && ctx.Err() == nil {
+	if len(downgrades) > 0 && ctx.Err() == nil && (!deferTimeout || !pastPlayDeadlineWithUnverified(ctx)) {
 		sort.SliceStable(downgrades, func(i, j int) bool {
 			return compareCandidates(downgrades[i], downgrades[j])
 		})

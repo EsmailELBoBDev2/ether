@@ -188,7 +188,7 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 				return
 			}
 			mc.Title2 = "Recently Added"
-			mc.Metadata = s.renderKindSectionItems(ctx, pr, sec, sec.Type, sub, q, page.Items, true)
+			mc.Metadata = s.renderKindSectionItems(ctx, pr, sec, sec.Type, sub, q, page.Items, false)
 			mc.Size = len(mc.Metadata)
 			mc.SetPage(offset, page.Total)
 			s.write(w, r, mc)

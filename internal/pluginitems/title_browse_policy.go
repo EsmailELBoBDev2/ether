@@ -9,6 +9,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
+	"github.com/braedonsaunders/ether/internal/plexmeta"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/sharefilter"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -20,6 +21,7 @@ type TitleRankPolicy struct {
 	LevelTypes        map[core.MediaType][]string
 	ProbeGenreByItem  bool
 	IndexedGenreFacts bool
+	SaferPlexRating   bool
 }
 
 // DurationFields returns the plugin fields used by title runtime projection.
@@ -72,8 +74,14 @@ func (p TitleRankPolicy) predicate(d store.Dialect, key, popularity, duration st
 	var common, groups []string
 	var args []any
 	if viewer.RatingCap != "" {
+		maxRank := int(contentrating.EnforceLevelOf(viewer.RatingCap))
 		common = append(common, "i.rating_level>0 AND i.rating_level<=?")
-		args = append(args, int(contentrating.EnforceLevelOf(viewer.RatingCap)))
+		args = append(args, maxRank)
+		if p.SaferPlexRating {
+			overlay, bind := (plexmeta.RatingSQL{}).HideExceeding(key, maxRank)
+			common = append(common, overlay)
+			args = append(args, bind...)
+		}
 	}
 	if viewer.RecordingViewer > 0 {
 		common = append(common, shelfRecordingPredicate(key))

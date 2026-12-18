@@ -427,7 +427,7 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		return edited.Items
 	}
 	build := func() []frontend.Title {
-		if hs.membershipChecked {
+		if hs.membershipChecked || hs.listingTotal != nil {
 			return h.Items
 		}
 		if kindSec {
@@ -481,6 +481,7 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 	isWatchlist := frontend.IsWatchlistHub(h.ID)
 	var page []frontend.Title
 	opts := renderOpts{media: true, state: hs.state, inSection: related, guids: related, detailEpisodes: !hs.plain, vis: &vis, section: renderSec, searchIdentity: hc.searchIdentity, membershipChecked: hs.membershipChecked}
+	opts.availabilityInSQL = hs.listingTotal != nil
 	generation, publishedRevision := "", ""
 	var canonicalTotal *int
 	publishGenerated := func(items []frontend.Title) []frontend.Title {
@@ -2069,6 +2070,7 @@ func (s *Server) recentHubPage(ctx context.Context, pr *Request, id string, sect
 		query, _, size := s.browseItemQuery(&request, br)
 		_, local := localLibraryScope(ctx)
 		query.Filter.LocalFileAdded = local
+		query.Filter.SaferPlexRating = s.plexMetaOn()
 		page, err = s.exp().LibraryItems(ctx, pr.User, plexDevice(pr), sec.IDString(), query)
 		if size == 0 {
 			page.Items = nil
@@ -2082,7 +2084,7 @@ func (s *Server) recentHubPage(ctx context.Context, pr *Request, id string, sect
 		return hubSpec{}, false, err
 	}
 	return hubSpec{Hub: frontend.Hub{ID: id, Type: kind, Items: page.Items},
-		renderSec: &sec, membershipChecked: true, listingTotal: &page.Total}, true, nil
+		renderSec: &sec, listingTotal: &page.Total}, true, nil
 }
 
 const hubPublishedWindow = 200

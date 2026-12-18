@@ -222,7 +222,7 @@ func (s *Service) latestFromLibrary(ctx context.Context, v *core.User, lib core.
 	}
 	baseFilter := s.libraryBrowseFilter(ctx, v, lib, core.Filter{
 		KnownAddedDate:  true,
-		SaferPlexRating: lib.FolderOnly() && core.PlexSaferRating(ctx),
+		SaferPlexRating: core.PlexSaferRating(ctx),
 	})
 	if lib.ArrBacked() || lib.FolderOnly() {
 		ctx = core.WithLibraryVisibilityScope(ctx, baseFilter)
@@ -928,7 +928,7 @@ func (s *Service) MixedRecentlyAddedPage(ctx context.Context, viewer *core.Viewe
 	}
 	var filters []core.Filter
 	for _, typ := range []core.MediaType{core.TypeMovie, core.TypeShow} {
-		f := s.libraryBrowseFilter(ctx, v, lib, core.Filter{Type: typ, KnownAddedDate: true, SaferPlexRating: lib.FolderOnly() && core.PlexSaferRating(ctx)})
+		f := s.libraryBrowseFilter(ctx, v, lib, core.Filter{Type: typ, KnownAddedDate: true, SaferPlexRating: core.PlexSaferRating(ctx)})
 		ex := s.d.PageExclusions(ctx, v, typ)
 		if ex.Err != nil {
 			return core.Page{}, ex.Err

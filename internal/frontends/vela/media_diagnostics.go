@@ -154,7 +154,7 @@ func (s *playSession) retainDiagnostics() {
 
 // publishMediaReplacement keeps the selected quality and the last reported
 // playhead in the plan a native player reloads after original_lost.
-func (s *playSession) publishMediaReplacement(generation string, origin time.Duration, fixedRung string) {
+func (s *playSession) publishMediaReplacement(generation, mediaPath string, origin time.Duration, fixedRung string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if generation == "" || generation == s.mediaReplacement || s.commandActive || !s.ended.IsZero() {
@@ -174,10 +174,11 @@ func (s *playSession) publishMediaReplacement(generation string, origin time.Dur
 			}
 		}
 	}
-	if fixedRung != "" {
-		if mediaURL, ok := path["url"].(string); ok && mediaURL != "" {
-			path["url"] = fixedQualityURL(mediaURL, fixedRung)
+	if strings.HasSuffix(mediaPath, "/master.m3u8") {
+		if fixedRung != "" {
+			mediaPath = fixedQualityURL(mediaPath, fixedRung)
 		}
+		path["url"], path["readiness"] = mediaPath, "ready"
 	}
 	path["timelineOriginSeconds"] = origin.Seconds()
 	s.mediaReplacement = generation

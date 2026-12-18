@@ -477,7 +477,7 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 		b.ChannelID == "" && !audioOnly && plan.HLS && (b.Client.HLS || b.Client.MSE) &&
 		!plan.VideoTranscodingOff && (b.AllowTranscode == nil || *b.AllowTranscode) {
 		video := plan.Media.Video()
-		webSDR4K := video != nil && b.ABR != nil && b.SDRViewport == nil &&
+		webSDR4K := video != nil && b.ABR != nil && b.SDRViewport == nil && !clientCaps.EffectiveAlwaysEncodeVideo() &&
 			strings.EqualFold(b.Client.Device.Platform, "web") && strings.EqualFold(plan.Media.Container, "mp4") &&
 			video.Codec == "h264" && !video.DolbyVision && video.ColorTransfer != "smpte2084" && video.ColorTransfer != "arib-std-b67" &&
 			frontend.ResolutionTier(video.Width, video.Height) == 2160

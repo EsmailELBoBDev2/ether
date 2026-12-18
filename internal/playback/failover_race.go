@@ -243,7 +243,6 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 		}
 		if transientDatabaseOpen(r.err) {
 			databaseErr = r.err
-
 		} else {
 			failed = append(failed, r.alt.ID)
 			lastErr = r.err

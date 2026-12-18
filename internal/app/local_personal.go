@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -11,6 +12,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/localmedia"
+	"github.com/braedonsaunders/ether/internal/sharefilter"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 type localPersonalAdapter struct {
@@ -367,6 +370,104 @@ func (l localPersonalAdapter) PlayableChildKeys(ctx context.Context, viewer *cor
 		}
 	}
 	return keys, nil
+}
+
+// PersonalRecentlyAddedRank uses the same personal video membership and
+// modification times as Recent, with viewer restrictions before paging.
+func (l localPersonalAdapter) PersonalRecentlyAddedRank(ctx context.Context, viewer *core.User, lib core.Library) (core.TitleBrowseRank, error) {
+	if l.app.localMediaService() == nil {
+		return core.TitleBrowseRank{}, nil
+	}
+	active, _, err := l.app.authorizePersonalLibrary(l.withApp(ctx), viewer, lib.ID, false, false)
+	if err != nil {
+		if errors.Is(err, core.ErrForbidden) || errors.Is(err, core.ErrNotFound) {
+			return core.TitleBrowseRank{}, nil
+		}
+		return core.TitleBrowseRank{}, err
+	}
+	// Personal video projections have no certification, genres, keywords,
+	// or catalogue collection name. Their key can still carry owner tags.
+	if active.MaxContentRating != "" {
+		return core.TitleBrowseRank{}, nil
+	}
+	key := fmt.Sprintf("(%d+p.file_id)", int64(core.LocalKey(1))-1)
+	where, args := "p.library_id=?", []any{lib.ID}
+	if s := l.app.safety; s != nil {
+		policy := s.ForUser(active)
+		share := s.BrowseShareFilter(active, core.TypeMovie)
+		if share.MaxContentRating != "" || share.MinContentRating != "" ||
+			len(share.ContentRatings) > 0 && !slices.ContainsFunc(share.ContentRatings, unratedPersonalShare) ||
+			slices.ContainsFunc(share.ExcludeContentRatings, unratedPersonalShare) {
+			return core.TitleBrowseRank{}, nil
+		}
+		for _, tags := range []struct {
+			values []string
+			deny   bool
+		}{{policy.AllowedTags, false}, {policy.ExcludedTags, true}} {
+			if len(tags.values) == 0 {
+				continue
+			}
+			predicate, bind := sharefilter.OwnerTagMatchSQL([]string{key}, tags.values)
+			if tags.deny {
+				predicate = "NOT (" + predicate + ")"
+			}
+			where += " AND (" + predicate + ")"
+			args = append(args, bind...)
+		}
+		for _, labels := range []struct {
+			values []string
+			deny   bool
+		}{{share.IncludeCollectionNames, false}, {share.ExcludeCollectionNames, true}} {
+			if len(labels.values) == 0 {
+				continue
+			}
+			ownerKey := ""
+			_, useCollections := s.LabelSources()
+			if useCollections {
+				ownerKey = key
+			}
+			predicate, bind := sharefilter.CollectionLabelPredicateSQL(store.DialectOf(l.app.db), "''", ownerKey, labels.values, labels.deny, key)
+			where += " AND (" + predicate + ")"
+			args = append(args, bind...)
+		}
+	}
+	from := " FROM local_personal p JOIN local_files f ON f.id=p.file_id WHERE " + where
+	return core.TitleBrowseRank{
+		SQL:  "SELECT " + key + " AS rating_key, NULLIF(p.mtime,0)/1000000000 AS sort_value, lower(p.title) AS sort_title" + from,
+		Args: args, CountSQL: "SELECT COUNT(*)" + from, CountArgs: args,
+	}, nil
+}
+
+func (l localPersonalAdapter) PersonalRecentTitles(ctx context.Context, viewer *core.User, lib core.Library, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+	svc := l.app.localMediaService()
+	if svc == nil {
+		return nil, core.ErrNotAvailable
+	}
+	ctx = l.withApp(ctx)
+	active, _, err := l.app.authorizePersonalLibrary(ctx, viewer, lib.ID, false, false)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]int64, 0, len(keys))
+	for _, key := range keys {
+		if id, ok := key.LocalFileID(); ok {
+			ids = append(ids, id)
+		}
+	}
+	items, err := svc.PersonalRecentByIDs(core.WithCatalogViewer(ctx, active), lib.ID, ids)
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[core.RatingKey]core.Title, len(items))
+	for _, item := range items {
+		title := personalItemTitle(item)
+		result[title.Key] = title
+	}
+	return result, nil
+}
+
+func unratedPersonalShare(value string) bool {
+	return strings.EqualFold(value, "nr") || strings.EqualFold(value, "none")
 }
 
 func (l localPersonalAdapter) Recent(ctx context.Context, viewer *core.User, lib core.Library, limit int) ([]frontend.LatestItem, error) {

@@ -175,33 +175,22 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 		if !mixedExplicitType {
 			mc.Mixed = model.Ptr(true)
 		}
-		if activity, ok := s.exp().(frontend.LibraryActivity); sub == "recentlyAdded" && !mixedExplicitType && ok {
+		if sub == "recentlyAdded" && !mixedExplicitType {
+			activity, ok := s.exp().(frontend.MixedRecentlyAddedPager)
+			if !ok {
+				s.writeErr(w, r, frontend.ErrNotAvailable)
+				return
+			}
 			offset, size := pr.pageOf(0)
-			fetchLimit := max(offset+max(size, 1)+1, 50)
-			latest, err := activity.LatestAdded(ctx, pr.User, plexDevice(pr), sec.IDString(), fetchLimit)
+			page, err := activity.MixedRecentlyAddedPage(ctx, pr.User, plexDevice(pr), sec.IDString(), offset, size)
 			if err != nil {
 				s.writeErr(w, r, err)
 				return
 			}
-			allItems := make([]frontend.Title, 0, len(latest))
-			for _, li := range latest {
-				allItems = append(allItems, li.Title)
-			}
-			if local {
-				allItems = s.openableTitlesWith(ctx, s.sectionVisibility(ctx, sec), pr.User, allItems, true)
-			}
-			total := len(allItems)
-			start := min(max(offset, 0), total)
-			end := total
-			if size == 0 {
-				end = start
-			} else if size > 0 {
-				end = min(start+size, total)
-			}
 			mc.Title2 = "Recently Added"
-			mc.Metadata = s.renderKindSectionItems(ctx, pr, sec, sec.Type, sub, q, allItems[start:end], local)
+			mc.Metadata = s.renderKindSectionItems(ctx, pr, sec, sec.Type, sub, q, page.Items, true)
 			mc.Size = len(mc.Metadata)
-			mc.SetPage(offset, total)
+			mc.SetPage(offset, page.Total)
 			s.write(w, r, mc)
 			return
 		}

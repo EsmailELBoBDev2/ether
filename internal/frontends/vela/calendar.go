@@ -18,7 +18,7 @@ func offersCalendar(settings map[string]any) bool {
 
 func (i *instance) calendar(w http.ResponseWriter, r *http.Request) {
 	w, r = timeResponse(w, r, "viewer", "query", "candidates", "interest", "hydrate", "visibility", "events", "cards", "encode")
-	ctx := frontend.WithQuietIdentity(r.Context())
+	ctx := frontend.WithLocalResponse(frontend.WithQuietIdentity(r.Context()))
 	r = r.WithContext(ctx)
 	viewerDone := frontend.MeasureSearch(ctx, "viewer")
 	v, token, err := i.viewer(r)

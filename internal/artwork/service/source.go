@@ -557,7 +557,7 @@ func (a Source) entries(ctx context.Context, req frontend.ArtworkRequest) ([]fro
 	complete := true
 	if title != nil {
 		if s.Palettes != nil && ultraBlurType(title.Type) && title.BackdropPath != "" && frontend.ArtworkKindWanted(ctx, frontend.ImageBackdrop) && (!primaryOnly || !haveKind[frontend.ImageBackdrop]) {
-			if colors := s.Palettes.Lookup(title.Key, title.BackdropPath); colors != nil {
+			if colors := s.Palettes.listPalette(ctx, title.Key, title.BackdropPath); colors != nil {
 				stamp := colors.TopLeft + colors.TopRight + colors.BottomLeft + colors.BottomRight
 				add(frontend.ImageBackdrop, "ultrablur\x00"+title.BackdropPath+"\x00"+stamp, frontendArtworkEntry{ultra: colors})
 			}
@@ -991,6 +991,11 @@ func (a Source) ListPage(ctx context.Context, viewer *core.Viewer, device core.D
 		ctx = a.PrepareSchedulePolicy(ctx, viewer, catalogTitles)
 	}
 
+	ctx = a.WithOwnerArtworkPage(ctx, catalogTitles)
+	if frontend.CalendarArtwork(ctx) && a.Palettes != nil && frontend.ArtworkKindWanted(ctx, frontend.ImageBackdrop) {
+		ctx = a.Palettes.withStoredPalettePage(ctx, catalogTitles)
+	}
+
 	if len(catalogTitles) > 0 && a.Discovery != nil && a.Discovery.Overlays != nil {
 		next, err := a.Discovery.Overlays.WithTitlePage(ctx, pageViewer, catalogTitles)
 		if err != nil {
@@ -1023,7 +1028,6 @@ func (a Source) ListPage(ctx context.Context, viewer *core.Viewer, device core.D
 		}
 		ctx = context.WithValue(ctx, artworkParentPageKey{}, parents)
 	}
-	ctx = a.WithOwnerArtworkPage(ctx, catalogTitles)
 	type listedTitle struct {
 		idx     int
 		req     frontend.ArtworkRequest

@@ -48,12 +48,12 @@ func (c *Catalog) CalendarWindowSelected(ctx context.Context, from, until time.T
 	scans := []calendarDateScan{
 		{calendarTitleWindow("episode", ""), core.TypeEpisode, false},
 		{`SELECT ` + prefixedCols("t") + `,p.air_ts FROM catalog_episode_provider_air p
-		  CROSS JOIN catalog_titles t WHERE t.key=p.key AND p.air_ts<>0
+		  ` + c.calendarTitleJoin("p.key") + ` WHERE p.air_ts<>0
 		  AND p.air_ts<? AND (p.air_ts,p.key)>(?,?) AND t.type='episode' AND t.adult=0
 		  ORDER BY p.air_ts,p.key`, core.TypeEpisode, false},
 		{calendarTitleWindow("season", " AND t.season>0"), core.TypeSeason, false},
 		{`SELECT ` + prefixedCols("t") + `,h.earliest_ts FROM catalog_home_release h
-		  CROSS JOIN catalog_titles t WHERE t.key=h.key AND h.checked=1 AND h.earliest_ts>0
+		  ` + c.calendarTitleJoin("h.key") + ` WHERE h.checked=1 AND h.earliest_ts>0
 		  AND h.earliest_ts<? AND (h.earliest_ts,h.key)>(?,?) AND t.type='movie' AND t.adult=0
 		  ORDER BY h.earliest_ts,h.key`, core.TypeMovie, false},
 	}
@@ -168,17 +168,21 @@ func calendarTitleWindow(kind, filter string) string {
 		` ORDER BY t.released_ts,t.key`
 }
 
-func (c *Catalog) calendarProviderWindow(table, key string) string {
-	lookup := ` CROSS JOIN catalog_titles t WHERE t.key=p.` + key
+// Keep the date range on the outside of a title primary-key lookup.
+func (c *Catalog) calendarTitleJoin(key string) string {
 	if store.DialectOf(c.db) == store.Postgres {
-		lookup = ` CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=p.` + key + ` LIMIT 1) t`
+		return " CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=" + key + " LIMIT 1) t"
 	}
+	return " CROSS JOIN catalog_titles t ON t.key=" + key
+}
+
+func (c *Catalog) calendarProviderWindow(table, key string) string {
 	return `SELECT ` + prefixedCols("t") + `,p.air_date FROM (
 		SELECT DISTINCT p.air_date,p.` + key + ` FROM ` + table + ` p
 		WHERE p.season>0 AND p.air_date<>'' AND p.air_date<? AND (p.air_date,p.` + key + `)>(?,?)
 		AND EXISTS (SELECT 1 FROM catalog_titles t WHERE t.key=p.` + key + ` AND t.adult=0 LIMIT 1 OFFSET 0)
 		ORDER BY p.air_date,p.` + key + `
-	) p` + lookup + `
+	) p` + c.calendarTitleJoin("p."+key) + `
 	ORDER BY p.air_date,p.` + key
 }
 

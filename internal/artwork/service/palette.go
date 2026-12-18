@@ -134,6 +134,64 @@ func (c *PaletteCache) LookupPluginArtwork(key core.RatingKey, path, pluginID st
 	return nil
 }
 
+type storedPalettePageKey struct{}
+
+type paletteSource struct {
+	key  core.RatingKey
+	path string
+}
+
+func (c *PaletteCache) listPalette(ctx context.Context, key core.RatingKey, path string) *Palette {
+	if !frontend.CalendarArtwork(ctx) {
+		return c.Lookup(key, path)
+	}
+	if palettes, ok := ctx.Value(storedPalettePageKey{}).(map[paletteSource]*Palette); ok {
+		return palettes[paletteSource{key, path}]
+	}
+	if colors, ok := c.loadOne(ctx, key, path); ok {
+		return &colors
+	}
+	return nil
+}
+
+// withStoredPalettePage supplies existing colors without queuing image work.
+func (c *PaletteCache) withStoredPalettePage(ctx context.Context, titles []core.Title) context.Context {
+	out := make(map[paletteSource]*Palette)
+	var missing []core.RatingKey
+	c.mu.Lock()
+	for _, title := range titles {
+		if !ultraBlurType(title.Type) || title.BackdropPath == "" {
+			continue
+		}
+		entries, _ := c.items.Peek(title.Key)
+		if i := palettePathIndex(entries, title.BackdropPath); i >= 0 && entries[i].colors != nil {
+			out[paletteSource{title.Key, title.BackdropPath}] = entries[i].colors
+		} else {
+			missing = append(missing, title.Key)
+		}
+	}
+	c.mu.Unlock()
+	if len(missing) > 0 && c.db != nil {
+		keys, arg := store.IntegerKeyRows(store.DialectOf(c.db), missing)
+		qctx, cancel := context.WithTimeout(ctx, ultraBlurDBQueryTime)
+		defer cancel()
+		rows, err := c.db.QueryContext(qctx, `SELECT key,backdrop,top_left,top_right,bottom_right,bottom_left
+			FROM plex_ultrablur WHERE key IN (`+keys+`)`, arg)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var item paletteSource
+				var colors Palette
+				if rows.Scan(&item.key, &item.path, &colors.TopLeft, &colors.TopRight, &colors.BottomRight, &colors.BottomLeft) != nil {
+					break
+				}
+				out[item] = &colors
+			}
+		}
+	}
+	return context.WithValue(ctx, storedPalettePageKey{}, out)
+}
+
 func (c *PaletteCache) schedule(key core.RatingKey, path, pluginID string) {
 	c.submit(paletteTitleKey(key)+":"+path, func(ctx context.Context) {
 		if !key.IsPluginKey() {

@@ -1034,11 +1034,16 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 	gateStart, gateArgStart := len(conds), len(args)
 	owned := arrSource != "" || localSource != ""
 	child := f.Type == core.TypeEpisode || f.Type == core.TypeSeason
+	childFilter := f
+	if child && probeMembership && childFilter.IncludeKeys == nil {
+		// The outer query already supplies the candidate keys.
+		childFilter.IncludeKeys = []core.RatingKey{}
+	}
 	if arrSource != "" {
 		downloaded := c.keySubqueryCondition("t.key", c.arrBrowseKeys(f))
 		switch {
 		case child:
-			downloaded = c.arrStoredChildCondition("t", f, f.Type)
+			downloaded = c.arrStoredChildCondition("t", childFilter, f.Type)
 		case probeMembership:
 			downloaded = "EXISTS (SELECT 1 FROM arr_downloaded_titles d WHERE d.source_id=? AND d.kind=t.type AND d.key=t.key)"
 		}
@@ -1047,7 +1052,7 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 	} else if localSource != "" {
 		conds = append(conds, "t.adult=0")
 		if child {
-			matched, values, ok := c.localStoredChildCondition("t", f, f.Type)
+			matched, values, ok := c.localStoredChildCondition("t", childFilter, f.Type)
 			if !ok {
 				matched = "1=0"
 			}

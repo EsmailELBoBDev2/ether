@@ -22,11 +22,12 @@ import (
 var dashURL = regexp.MustCompile(`(initialization|media)="([^"]+)"`)
 
 func (s *Service) ServeDASH(w http.ResponseWriter, r *http.Request, id string, u *core.User) error {
-	ss, err := s.getSession(r.Context(), id, u)
+	ss, done, err := s.beginDelivery(r, id, u)
 	if err != nil {
 		writeStreamError(w, err)
 		return nil
 	}
+	defer done()
 	ss.mu.Lock()
 	ss.consumed = true
 	shared := ss.broadcast != nil
@@ -331,11 +332,12 @@ func (s *Service) ensureDASH(ctx context.Context, ss *session, id string) (core.
 }
 
 func (s *Service) ServeDASHPart(w http.ResponseWriter, r *http.Request, id string, u *core.User, rep, n int, init bool) {
-	ss, err := s.getSession(r.Context(), id, u)
+	ss, done, err := s.beginDelivery(r, id, u)
 	if err != nil {
 		writeStreamError(w, err)
 		return
 	}
+	defer done()
 	ss.mu.Lock()
 	shared := ss.broadcast != nil
 	ds := ss.dash

@@ -938,7 +938,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			pending := a.state.PendingWatchRevision(u.ID)
 			var revision frontend.HomeRevision
 			var err error
-			if scope := frontend.SectionHubScopeFrom(ctx); protocol == "plex" && scope.Library > 0 {
+			if scope := frontend.SectionHubScopeFrom(ctx); protocol == "plex" && (scope.Library > 0 || a.availability != nil) {
 				var policy string
 				var fallback uint64
 				if a.availability != nil {
@@ -950,7 +950,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 				var sources []string
 				var collectionID int64
 				usesRules := false
-				if a.libraries != nil {
+				if scope.Library > 0 && a.libraries != nil {
 					lib, libErr := a.libraries.Get(ctx, scope.Library)
 					if libErr != nil && !errors.Is(libErr, core.ErrNotFound) {
 						return frontend.HomeRevision{}, libErr

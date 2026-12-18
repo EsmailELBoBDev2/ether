@@ -3,6 +3,7 @@ package usenet
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -208,8 +209,10 @@ func (r *hedgeRace) wasted(n int64) {
 
 var errHedgeDialSkipped = errors.New("usenet: no spare handshake slot for hedge")
 
-var errBodyRaceSettled = errors.New("usenet: another attempt delivered the article")
-var errPrimaryHedged = fmt.Errorf("usenet: hedge overtook primary: %w", errBodyRaceSettled)
+var (
+	errBodyRaceSettled = errors.New("usenet: another attempt delivered the article")
+	errPrimaryHedged   = fmt.Errorf("usenet: hedge overtook primary: %w", errBodyRaceSettled)
+)
 
 type hedgeResult struct {
 	part *yenc.Part

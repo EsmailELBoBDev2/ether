@@ -836,7 +836,7 @@ func (c *KindCatalog) BrowseBatch(ctx context.Context, lib core.Library, queries
 			Limit:            limit,
 		}
 		if shelf {
-			rank := pluginTitleRankPolicy(rec, lib, q, shelfPolicy)
+			rank := pluginTitleRankPolicy(ctx, rec, lib, q, shelfPolicy)
 			bq.MaxContentRating = shelfPolicy.RatingCap
 			bq.ShelfPolicy = &rank
 			bq.ViewerHistoryOnly = q.PluginViewerHistoryOnly
@@ -1079,7 +1079,7 @@ func (c *KindCatalog) browseQuery(ctx context.Context, lib core.Library, q front
 		Limit:            limit,
 	}
 	if shelfPolicy, shelf := experience.PluginShelfPolicy(ctx); shelf {
-		rank := pluginTitleRankPolicy(rec, lib, q, shelfPolicy)
+		rank := pluginTitleRankPolicy(ctx, rec, lib, q, shelfPolicy)
 		bq.MaxContentRating = shelfPolicy.RatingCap
 		bq.ShelfPolicy = &rank
 		bq.ViewerHistoryOnly = q.PluginViewerHistoryOnly

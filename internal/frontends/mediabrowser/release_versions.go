@@ -782,6 +782,7 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 	admittedBatch := false
 	if source, ok := i.host.VersionHandles.(frontend.AvailableVersionHandles); ok && scopeErr == nil {
 		var selectors []string
+		seen := make(map[string]bool, len(d.Versions))
 		for n, version := range d.Versions {
 			chosen := keepMenu && !frontend.IsAutoVersionSelector(version.ID) && (version.ID == releaseID || version.ReleaseID == releaseID)
 			if chosen || !fullMenu && version.ID != releaseID && version.ReleaseID != releaseID ||
@@ -789,13 +790,15 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 				continue
 			}
 			selector := detailVersionSelector(version)
-			if projectedHandles[selector] == "" {
+			if projectedHandles[selector] == "" && !seen[selector] {
+				seen[selector] = true
 				selectors = append(selectors, selector)
 			}
 		}
 		if len(selectors) > 0 {
-			admittedBatch = true
-			admittedHandles, _ = source.IssueAvailableVersions(i.identityContext(r), scope, key, selectors)
+			var err error
+			admittedHandles, err = source.IssueAvailableVersions(i.identityContext(r), scope, key, selectors)
+			admittedBatch = err == nil
 		}
 	}
 	needDefault := scopeErr != nil || len(d.Versions) == 0

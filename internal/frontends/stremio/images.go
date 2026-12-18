@@ -202,9 +202,11 @@ func (i *instance) catalogArtwork(r *http.Request, credential string, device fro
 			u.Path += image.Secret
 			switch image.Image.Kind {
 			case frontend.ImagePoster:
-				posters[item.Item] = u.String()
+				if posters[item.Item] == "" {
+					posters[item.Item] = u.String()
+				}
 			case frontend.ImageBackdrop:
-				if useBackdrop[item.Item] {
+				if useBackdrop[item.Item] && backdrops[item.Item] == "" {
 					backdrops[item.Item] = u.String()
 				}
 			}

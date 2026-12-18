@@ -28,6 +28,8 @@ type TitleRankPolicy struct {
 	LevelTypes        map[core.MediaType][]string
 	MusicLevels       map[core.MediaRole][]string
 	SearchFlatAudio   bool
+	SearchFilter      *core.Filter
+	SearchCollection  int64
 	SearchSeason      *int
 	SearchRegular     bool
 	FirstChildLevels  []string
@@ -113,6 +115,12 @@ func (p TitleRankPolicy) predicate(d store.Dialect, key, popularity, duration st
 	var args []any
 	if p.SearchFlatAudio {
 		common = append(common, "i.playable<>0 AND i.unavailable=''")
+	}
+	if p.SearchFilter != nil {
+		if where, bind := pluginTitleRequestPredicate(d, BrowseQuery{TitleFilter: p.SearchFilter, CollectionID: p.SearchCollection}, p.Decl); where != "" {
+			common = append(common, where)
+			args = append(args, bind...)
+		}
 	}
 	if viewer.RatingCap != "" {
 		maxRank := int(contentrating.EnforceLevelOf(viewer.RatingCap))

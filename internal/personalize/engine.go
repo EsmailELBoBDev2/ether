@@ -816,9 +816,6 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	}
 	m, chartVersion := withSharedChart(m, shared)
 	m, libraryCandidates, libraryViewer := e.libraryCandidates(ctx, &u, section, hc, m)
-	if core.HomeWaitsForModel(ctx) && (m == nil || m.degraded && len(m.rows) == 0) {
-		core.ReportHomeWorkPending(ctx)
-	}
 	if m == nil {
 		return p
 	}

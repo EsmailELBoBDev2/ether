@@ -680,6 +680,9 @@ type ItemQuery struct {
 	// CandidateScanLimit bounds the rows read by the fallback for a flat
 	// catalogue page when policy cannot be applied by the indexed path.
 	CandidateScanLimit int
+	// PluginViewerHistoryOnly drives a recent shelf from this viewer's
+	// recorded activity, including undated progress and ancestor rollups.
+	PluginViewerHistoryOnly bool
 	// PluginScanLimit bounds the candidate window when viewer policy requires
 	// filtering a plugin library outside SQL.
 	PluginScanLimit int

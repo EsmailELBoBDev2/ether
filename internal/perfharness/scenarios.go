@@ -152,10 +152,23 @@ func addColdHomeSteps(client *Client) {
 				cold.Accept = func(body []byte) bool {
 					var response struct {
 						MediaContainer struct {
-							Hubs []json.RawMessage `json:"Hub"`
+							Hubs []struct {
+								ID string `json:"hubIdentifier"`
+							} `json:"Hub"`
 						}
 					}
-					return json.Unmarshal(body, &response) == nil && len(response.MediaContainer.Hubs) > 0
+					if json.Unmarshal(body, &response) != nil {
+						return false
+					}
+					if step.Name == "plugin Home" || step.Name == "plugin Recommended" {
+						for _, hub := range response.MediaContainer.Hubs {
+							if strings.HasPrefix(hub.ID, "plugin:") {
+								return true
+							}
+						}
+						return false
+					}
+					return len(response.MediaContainer.Hubs) > 0
 				}
 			}
 			steps = append(steps, cold)

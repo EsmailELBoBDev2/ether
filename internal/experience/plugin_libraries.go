@@ -3278,6 +3278,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 			// viewer watch history (rolled up to sh.Level) so unplayed items
 			// never fill the shelf and it hides cleanly when empty.
 			if sortOrder.IsLastViewed() {
+				q.PluginViewerHistoryOnly = !rulesHaveViewerCondition(q.Filter.TabRules)
 				q.Filter.TabRules, q.Filter.TabFallback = requireViewerHistoryPolicy(q.Filter.TabRules, q.Filter.TabFallback)
 			}
 			title := extend.ResolvePluginRowTitle(sh.Key, sh.Label, nil)

@@ -838,6 +838,7 @@ func (c *KindCatalog) BrowseBatch(ctx context.Context, lib core.Library, queries
 		if shelf {
 			rank := pluginTitleRankPolicy(rec, lib, q, shelfPolicy)
 			bq.ShelfPolicy = &rank
+			bq.ViewerHistoryOnly = q.PluginViewerHistoryOnly
 			bq.OrderedLibrary = true
 		}
 		if len(q.Filter.TabRules) > 0 || q.Filter.TabFallback != "" {
@@ -1078,6 +1079,7 @@ func (c *KindCatalog) browseQuery(ctx context.Context, lib core.Library, q front
 	if shelfPolicy, shelf := experience.PluginShelfPolicy(ctx); shelf {
 		rank := pluginTitleRankPolicy(rec, lib, q, shelfPolicy)
 		bq.ShelfPolicy = &rank
+		bq.ViewerHistoryOnly = q.PluginViewerHistoryOnly
 		bq.OrderedLibrary = lib.Source == core.LibraryPlugin
 	}
 	rule := experience.PluginProjectedPredicate(ctx, lib.ID)

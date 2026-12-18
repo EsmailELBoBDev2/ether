@@ -37,6 +37,7 @@ type BrowseQuery struct {
 	ProjectedReleaseUpcoming time.Time
 	TitleFilter              *core.Filter
 	ShelfPolicy              *TitleRankPolicy
+	ViewerHistoryOnly        bool
 	Policy                   *libraryfilter.Filter
 	TabPolicy                *libraryfilter.Filter
 	ViewerID                 int64

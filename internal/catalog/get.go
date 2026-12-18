@@ -132,7 +132,7 @@ func (c *Catalog) Get(ctx context.Context, key core.RatingKey) (*core.Title, err
 	if err == nil {
 		err = c.projectSingle(ctx, t)
 	}
-	if err == nil && !c.visibleTitle(t) && (t == nil || (!c.hasPinnedChild(ctx, t) && !c.ArrLibraryDownloaded(ctx, t.Key))) {
+	if err == nil && !c.getVisible(ctx, t) {
 		return nil, core.ErrNotFound
 	}
 	// A season none of whose episodes has aired is not listed (seasonsOfShow)
@@ -141,6 +141,10 @@ func (c *Catalog) Get(ctx context.Context, key core.RatingKey) (*core.Title, err
 		c.kickMovieYears([]core.Title{*t})
 	}
 	return t, err
+}
+
+func (c *Catalog) getVisible(ctx context.Context, t *core.Title) bool {
+	return t != nil && (c.visibleTitle(t) || c.hasPinnedChild(ctx, t) || c.ArrLibraryDownloaded(ctx, t.Key))
 }
 
 // upcomingMovie permits metadata browsing only; playback still enforces release availability.

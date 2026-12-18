@@ -239,8 +239,7 @@ func (a *App) runDeferredPostgresIndexes(ctx context.Context) {
 
 // startupMigrationsGate defers migrations with incompatible data changes
 // even when optional deferral is disabled. Old identity writers bypass the
-// Prism epoch, and old availability writers would overwrite migrated feed
-// generations with whole-config hashes. The Prism runbook also revokes old
+// Prism epoch. The Prism runbook also revokes old
 // writer credentials to prevent an older binary restarting after migration.
 func startupMigrationsGate(selfID string, deferAll bool, liveAfter time.Duration, now func() time.Time) store.MigrationGate {
 	older := olderNodesGate(selfID, liveAfter, now)
@@ -251,7 +250,7 @@ func startupMigrationsGate(selfID string, deferAll bool, liveAfter time.Duration
 		var incompatible []string
 		for _, migration := range pending {
 			switch migration {
-			case "auth/5", "availability/13":
+			case "auth/5":
 				incompatible = append(incompatible, migration)
 			}
 		}

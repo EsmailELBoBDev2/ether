@@ -10,6 +10,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/langtag"
+	"github.com/braedonsaunders/ether/internal/stremio"
 )
 
 // FeedGenerationUpgrade matches the previous and current result identities
@@ -51,12 +52,13 @@ func feedGeneration(cfg config.Indexer) string {
 	switch {
 	case cfg.IsTorrent():
 		protocol = "torrent"
-	case protocol == "":
+	case protocol == "" && !cfg.IsBuiltin():
 		protocol = "usenet"
 	}
 	identity := struct {
 		Endpoint, Kind, Protocol, Language string
 		Anime                              bool
+		OwnLibrary                         bool `json:",omitempty"`
 		Movies, TV                         []int
 		Definition, Plugin                 string
 		Settings                           map[string]string `json:",omitempty"`
@@ -65,9 +67,8 @@ func feedGeneration(cfg config.Indexer) string {
 		Language: langtag.CanonicalBCP47(cfg.Language), Anime: namedAnimeSource(cfg),
 	}
 	if hasRecentFeed(cfg) {
-		movies, tv := recentMovieAndTVCategories(cfg)
-		identity.Movies = sortedFeedCategories(movies)
-		identity.TV = sortedFeedCategories(tv)
+		identity.Movies = sortedFeedCategories(cfg.MovieCategories)
+		identity.TV = sortedFeedCategories(cfg.TVCategories)
 	}
 	switch kind {
 	case config.IndexerKindCardigann:
@@ -75,6 +76,7 @@ func feedGeneration(cfg config.Indexer) string {
 		identity.Definition, identity.Settings = cfg.Definition, cfg.Settings
 	case config.IndexerKindAddon:
 		identity.Plugin = cfg.Plugin
+		identity.OwnLibrary = cfg.OwnLibrary
 	}
 	raw, _ := json.Marshal(identity)
 	sum := sha256.Sum256(raw)
@@ -82,6 +84,9 @@ func feedGeneration(cfg config.Indexer) string {
 }
 
 func sortedFeedCategories(categories []int) []int {
+	if len(categories) == 0 {
+		return nil
+	}
 	out := slices.Clone(categories)
 	slices.Sort(out)
 	return slices.Compact(out)
@@ -89,6 +94,13 @@ func sortedFeedCategories(categories []int) []int {
 
 func feedEndpoint(cfg config.Indexer) string {
 	raw := strings.TrimSpace(cfg.URL)
+	if cfg.IsStremio() {
+		if base, err := stremio.BaseURL(raw); err == nil {
+			base.ForceQuery = false
+			base.RawFragment = ""
+			raw = base.String()
+		}
+	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
 		return strings.TrimRight(raw, "/")

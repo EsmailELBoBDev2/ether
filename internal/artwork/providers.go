@@ -100,7 +100,7 @@ func (im *Images) readPosterAccount(ctx context.Context, p config.Posters, t *co
 		if raw, ok := providerURL(p, t); ok {
 			original, err := im.providerOriginal(ctx, raw, p.Generation)
 			if err == nil {
-				if IsPosterRenderSource(ctx) {
+				if kitimages.HasPosterRenderSource(ctx) {
 					if original.NoStore {
 						kitimages.MarkNoStore(ctx)
 					}

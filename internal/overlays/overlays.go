@@ -837,7 +837,7 @@ func (s *Service) posterInput(ctx context.Context, t *core.Title, path string, w
 	// image paths while keeping projected plugin artwork on its own reader.
 	if images, ok := s.o.Images.(interface {
 		GetCatalogPoster(context.Context, *core.Title, string, string, int) ([]byte, string, error)
-	}); ok && artwork.IsPosterRenderSource(ctx) && !t.Key.IsPluginKey() {
+	}); ok && kitimages.HasPosterRenderSource(ctx) && !t.Key.IsPluginKey() {
 		return images.GetCatalogPoster(ctx, t, path, "", width)
 	}
 	return s.metadataImage(ctx, t, path, width)
@@ -897,7 +897,7 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 
 	sourceCtx, sourceWidth := ctx, width
 	if t.Type != core.TypeEpisode && evalCfg.Enabled {
-		sourceCtx = artwork.WithPosterRenderSource(ctx)
+		sourceCtx = kitimages.WithPosterRenderSource(ctx)
 		sourceWidth = kitimages.PortraitCanvasWidth(ctx, width)
 	}
 

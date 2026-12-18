@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rankedstyle"
@@ -157,7 +156,7 @@ func (s *Server) serveRankedArtwork(w http.ResponseWriter, r *http.Request, key 
 	source := frontend.ArtworkTransform{}
 	sourceCtx := r.Context()
 	if !wide && width > 0 {
-		sourceCtx = artwork.WithPosterRenderSource(sourceCtx)
+		sourceCtx = kitimages.WithPosterRenderSource(sourceCtx)
 		source = frontend.ArtworkTransform{Width: kitimages.PortraitCanvasWidth(sourceCtx, width)}
 	} else if width > 500 {
 		source = frontend.ArtworkTransform{Width: kitimages.PosterWidthBucket(width), Fit: true}
@@ -255,7 +254,7 @@ func (s *Server) serveRankedPlaceholder(w http.ResponseWriter, r *http.Request, 
 	if len(data) == 0 && title.PosterPath != "" && s.svc().images != nil {
 		sourceCtx, sourceWidth := r.Context(), kitimages.PosterWidthBucket(width)
 		if !wide {
-			sourceCtx = artwork.WithPosterRenderSource(sourceCtx)
+			sourceCtx = kitimages.WithPosterRenderSource(sourceCtx)
 			sourceWidth = kitimages.PortraitCanvasWidth(sourceCtx, sourceWidth)
 		}
 		image, err := s.svc().images.Get(sourceCtx, s.svc().imageURL(title.PosterPath, tmdbSize(sourceWidth)), s.now())

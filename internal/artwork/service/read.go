@@ -48,7 +48,7 @@ func (a Source) Read(ctx context.Context, req frontend.ArtworkRequest, img front
 		source := frontend.ArtworkTransform{}
 		sourceCtx := ctx
 		if !wide && sourceWidth > 0 {
-			sourceCtx = artwork.WithPosterRenderSource(ctx)
+			sourceCtx = kitimages.WithPosterRenderSource(ctx)
 			source = frontend.ArtworkTransform{Width: sourceWidth}
 		} else if sourceWidth > 500 {
 			source.Width = kitimages.PosterWidthBucket(sourceWidth)
@@ -203,7 +203,7 @@ func (a Source) Read(ctx context.Context, req frontend.ArtworkRequest, img front
 			(req.Item.IsHomeNetwork() || img.Subject == frontend.CollectionCardArtworkSubject) {
 			transform.Format = "png"
 		}
-		if artwork.IsPosterRenderSource(ctx) && (img.Kind == frontend.ImagePoster || img.Kind == frontend.ImageThumb) {
+		if kitimages.HasPosterRenderSource(ctx) && (img.Kind == frontend.ImagePoster || img.Kind == frontend.ImageThumb) {
 			return data, ct, nil
 		}
 		return a.transform(ctx, img.Path, data, ct, transform)

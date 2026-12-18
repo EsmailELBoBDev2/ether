@@ -36,6 +36,19 @@ func HasRasterFit(ctx context.Context) bool {
 	return ctx.Value(rasterFitKey{}) == true
 }
 
+type posterRenderSourceKey struct{}
+
+// WithPosterRenderSource requests a size-specific source for a compositor
+// that owns the final resize. The normal artwork cache retains the CDN bytes.
+func WithPosterRenderSource(ctx context.Context) context.Context {
+	return context.WithValue(WithRasterFit(ctx), posterRenderSourceKey{}, true)
+}
+
+// HasPosterRenderSource reports whether the caller owns the final resize.
+func HasPosterRenderSource(ctx context.Context) bool {
+	return ctx.Value(posterRenderSourceKey{}) == true
+}
+
 type portraitCanvasWidthKey struct{}
 
 // WithPortraitCanvasWidth lets a generated poster paint directly at a known

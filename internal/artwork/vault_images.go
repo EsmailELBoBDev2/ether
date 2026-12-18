@@ -23,7 +23,6 @@ const tmdbMasterPrefix = "tmdb-master/"
 type artworkRoleKey struct{}
 type keptArtworkKey struct{}
 type cachedArtworkKey struct{}
-type posterRenderSourceKey struct{}
 
 // CachedArtworkOnly allows metadata work to use artwork a client has loaded.
 func CachedArtworkOnly(ctx context.Context) context.Context {
@@ -44,17 +43,6 @@ func (im *Images) cachedArtworkOnly(ctx context.Context) bool {
 // the rendition requested by the client.
 func WithArtworkRole(ctx context.Context, role string) context.Context {
 	return context.WithValue(ctx, artworkRoleKey{}, role)
-}
-
-// WithPosterRenderSource requests a size-specific source for a compositor
-// that owns the final resize. The normal artwork cache retains the CDN bytes.
-func WithPosterRenderSource(ctx context.Context) context.Context {
-	return context.WithValue(kitimages.WithRasterFit(ctx), posterRenderSourceKey{}, true)
-}
-
-// IsPosterRenderSource reports whether the caller owns the final resize.
-func IsPosterRenderSource(ctx context.Context) bool {
-	return ctx.Value(posterRenderSourceKey{}) == true
 }
 
 func WithKeptArtwork(ctx context.Context) context.Context {
@@ -92,7 +80,7 @@ func (im *Images) master(ctx context.Context, path, size string) ([]byte, string
 	// rendition. Only the size-specific cache keys guarantee provenance.
 	masterWidth, _ := strconv.Atoi(masterSize[1:])
 	sourceSize := masterSize
-	stockPoster := IsPosterRenderSource(ctx) && strings.HasPrefix(size, "w")
+	stockPoster := kitimages.HasPosterRenderSource(ctx) && strings.HasPrefix(size, "w")
 	switch {
 	case stockPoster:
 		sourceSize = size

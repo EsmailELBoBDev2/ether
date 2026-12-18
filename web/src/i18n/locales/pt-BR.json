@@ -3667,6 +3667,7 @@
   "m_079a8b839d2246": "A prévia por nome de arquivo verifica apenas as regras. Busque um título para incluir a classificação completa do perfil.",
   "m_079c261170c515": "por intervalo",
   "m_079d39a66746c2": "Comédias atraindo o maior público no momento.",
+  "m_079ecc067ffb5f": "Mostrar a classificação indicativa como",
   "m_079ed9d3884b16": "Bungee",
   "m_079fcbd0a55079": {
     "many": "Salvar e sincronizar {count} coleções",
@@ -11916,6 +11917,7 @@
     "one": "{count} arquivo aberto",
     "other": "{count} arquivos abertos"
   },
+  "m_1895a8d5e67492": "Selo",
   "m_1896095e6f5bf2": "Ele passa por uma nova verificação de integridade na próxima vez que for candidato.",
   "m_18969be245c683": "Desafixar {title}?",
   "m_1897e9736cf4c7": "Reconstruir e instalar",

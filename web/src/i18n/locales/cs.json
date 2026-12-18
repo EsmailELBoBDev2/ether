@@ -3734,6 +3734,7 @@
   "m_079a8b839d2246": "Náhled názvů souborů kontroluje pouze pravidla. Vyhledejte titul pro započtení celého řazení profilu.",
   "m_079c261170c515": "za období klidu",
   "m_079d39a66746c2": "Komedie, které právě teď přitahují největší publikum.",
+  "m_079ecc067ffb5f": "Zobrazit věkové hodnocení jako",
   "m_079ed9d3884b16": "Bungee",
   "m_079fcbd0a55079": {
     "few": "Uložit a synchronizovat {count} kolekce",
@@ -12156,6 +12157,7 @@
     "one": "{count} otevřený soubor",
     "other": "{count} otevřených souborů"
   },
+  "m_1895a8d5e67492": "Odznak",
   "m_1896095e6f5bf2": "Při příštím zařazení mezi kandidáty se jeho stav znovu zkontroluje.",
   "m_18969be245c683": "Odepnout {title}?",
   "m_1897e9736cf4c7": "Znovu sestavit a nainstalovat",

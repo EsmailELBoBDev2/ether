@@ -3600,6 +3600,7 @@
   "m_079a8b839d2246": "Bestandsnaamvoorbeeld controleert alleen regels. Zoek een titel om de volledige profielrangschikking mee te nemen.",
   "m_079c261170c515": "per afkoelperiode",
   "m_079d39a66746c2": "Komedies trekken momenteel het grootste publiek.",
+  "m_079ecc067ffb5f": "Leeftijdsclassificatie weergeven als",
   "m_079ed9d3884b16": "Bungee",
   "m_079fcbd0a55079": {
     "one": "{count} collectie opslaan & synchroniseren",
@@ -11678,6 +11679,7 @@
     "one": "{count} geopend bestand",
     "other": "{count} geopende bestanden"
   },
+  "m_1895a8d5e67492": "Pictogram",
   "m_1896095e6f5bf2": "Hij wordt opnieuw op gezondheid gecontroleerd zodra hij weer een kandidaat is.",
   "m_18969be245c683": "Pin van {title} verwijderen?",
   "m_1897e9736cf4c7": "Opnieuw opbouwen en installeren",

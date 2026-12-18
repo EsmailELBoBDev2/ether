@@ -681,6 +681,19 @@ export function PosterInspector({
     onChange(next);
   };
 
+  const ageRatingFormatControl = (
+    <SegmentedToggle<"badge" | "text">
+      label={t("Show the age rating as")}
+      disabled={disabled}
+      value={settings.ageRatingFormat ?? "text"}
+      options={[
+        { value: "badge", label: t("Badge") },
+        { value: "text", label: t("Text") },
+      ]}
+      onChange={(ageRatingFormat) => commitPatch({ ageRatingFormat })}
+    />
+  );
+
   if (selectedId && selectedLayer) {
     const isCustom = !isBuiltinLayerId(selectedId);
     const customEl = selectedLayer.custom;
@@ -1132,6 +1145,7 @@ export function PosterInspector({
                 disabled={disabled}
                 onChange={(ageRating) => commitPatch({ ageRating })}
               />
+              {ageRatingFormatControl}
             </>
           ) : null}
 
@@ -1738,6 +1752,7 @@ export function PosterInspector({
             disabled={disabled}
             onChange={(ageRating) => commitPatch({ ageRating })}
           />
+          {ageRatingFormatControl}
           <SwitchRow
             id="overview-episode-badges"
             label={t("Badges on episodes")}

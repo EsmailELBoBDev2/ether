@@ -3600,6 +3600,7 @@
   "m_079a8b839d2246": "Forhåndsvisning af filnavne tjekker kun regler. Søg efter en titel for at medtage hele profilens rangering.",
   "m_079c261170c515": "pr. nedkøling",
   "m_079d39a66746c2": "Komedier trækker det største publikum lige nu.",
+  "m_079ecc067ffb5f": "Vis aldersmærkningen som",
   "m_079ed9d3884b16": "Bungee",
   "m_079fcbd0a55079": {
     "one": "Gem og synkroniser {count} samling",
@@ -11678,6 +11679,7 @@
     "one": "{count} åben fil",
     "other": "{count} åbne filer"
   },
+  "m_1895a8d5e67492": "Mærke",
   "m_1896095e6f5bf2": "Den tilstandstjekkes på ny, næste gang den er en kandidat.",
   "m_18969be245c683": "Frigør {title}?",
   "m_1897e9736cf4c7": "Genopbyg og installér",

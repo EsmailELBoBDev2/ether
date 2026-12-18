@@ -3667,6 +3667,7 @@
   "m_079a8b839d2246": "L’anteprima dei nomi file controlla solo le regole. Cerca un titolo per includere l’intera classifica del profilo.",
   "m_079c261170c515": "per intervallo",
   "m_079d39a66746c2": "Le commedie attirano il pubblico più numeroso in questo momento.",
+  "m_079ecc067ffb5f": "Mostra la classificazione per età come",
   "m_079ed9d3884b16": "Bungee",
   "m_079fcbd0a55079": {
     "many": "Salva e sincronizza {count} collezioni",
@@ -11916,6 +11917,7 @@
     "one": "{count} file aperto",
     "other": "{count} file aperti"
   },
+  "m_1895a8d5e67492": "Simbolo",
   "m_1896095e6f5bf2": "Verrà controllata di nuovo la prossima volta che sarà una candidata.",
   "m_18969be245c683": "Rimuovere il blocco su {title}?",
   "m_1897e9736cf4c7": "Ricostruisci e installa",

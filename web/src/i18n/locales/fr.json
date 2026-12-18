@@ -3667,6 +3667,7 @@
   "m_079a8b839d2246": "L’aperçu par nom de fichier vérifie uniquement les règles. Cherchez un titre pour inclure tout le classement du profil.",
   "m_079c261170c515": "par période d'attente",
   "m_079d39a66746c2": "Les comédies attirent actuellement le plus grand public.",
+  "m_079ecc067ffb5f": "Afficher la classification par âge sous forme de",
   "m_079ed9d3884b16": "Bungee",
   "m_079fcbd0a55079": {
     "many": "Enregistrer et synchroniser {count} collections",
@@ -11916,6 +11917,7 @@
     "one": "{count} fichier ouvert",
     "other": "{count} fichiers ouverts"
   },
+  "m_1895a8d5e67492": "Pictogramme",
   "m_1896095e6f5bf2": "Son état est revérifié la prochaine fois qu’elle est candidate.",
   "m_18969be245c683": "Désépingler {title} ?",
   "m_1897e9736cf4c7": "Reconstruire et installer",

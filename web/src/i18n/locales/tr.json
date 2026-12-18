@@ -3600,6 +3600,7 @@
   "m_079a8b839d2246": "Dosya adı önizlemesi yalnızca kuralları denetler. Tam profil sıralamasını dahil etmek için bir yapım arayın.",
   "m_079c261170c515": "bekleme süresi başına",
   "m_079d39a66746c2": "Komediler şu anda en büyük izleyici kitlesini çekiyor.",
+  "m_079ecc067ffb5f": "Yaş derecelendirmesini şu biçimde göster",
   "m_079ed9d3884b16": "Bungee",
   "m_079fcbd0a55079": {
     "one": "{count} koleksiyonu kaydet ve eşitle",
@@ -11666,6 +11667,7 @@
     "one": "{count} açık dosya",
     "other": "{count} açık dosya"
   },
+  "m_1895a8d5e67492": "Rozet",
   "m_1896095e6f5bf2": "Bir sonraki aday olduğunda sağlığı yeniden denetlenir.",
   "m_18969be245c683": "{title} sabitlemesi kaldırılsın mı?",
   "m_1897e9736cf4c7": "Yeniden oluştur ve yükle",

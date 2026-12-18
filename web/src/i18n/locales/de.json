@@ -3600,6 +3600,7 @@
   "m_079a8b839d2246": "Die Dateinamenvorschau prüft nur Regeln. Suche nach einem Titel, um die gesamte Profilrangfolge einzubeziehen.",
   "m_079c261170c515": "pro Abklingzeit",
   "m_079d39a66746c2": "Komödien ziehen derzeit das größte Publikum an.",
+  "m_079ecc067ffb5f": "Altersfreigabe anzeigen als",
   "m_079ed9d3884b16": "Bungee",
   "m_079fcbd0a55079": {
     "one": "{count} Sammlung speichern & synchronisieren",
@@ -11678,6 +11679,7 @@
     "one": "{count} geöffnete Datei",
     "other": "{count} geöffnete Dateien"
   },
+  "m_1895a8d5e67492": "Symbol",
   "m_1896095e6f5bf2": "Es wird erneut auf Funktionsfähigkeit geprüft, sobald es wieder in Frage kommt.",
   "m_18969be245c683": "{title} lösen?",
   "m_1897e9736cf4c7": "Neu aufbauen und installieren",

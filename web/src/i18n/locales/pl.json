@@ -3734,6 +3734,7 @@
   "m_079a8b839d2246": "Podgląd nazw plików sprawdza tylko reguły. Wyszukaj tytuł, aby uwzględnić pełny ranking profilu.",
   "m_079c261170c515": "na okres odczekania",
   "m_079d39a66746c2": "Komedie przyciągają obecnie największą widownię.",
+  "m_079ecc067ffb5f": "Pokaż kategorię wiekową jako",
   "m_079ed9d3884b16": "Bungee",
   "m_079fcbd0a55079": {
     "few": "Zapisz i zsynchronizuj {count} kolekcje",
@@ -12156,6 +12157,7 @@
     "one": "{count} otwarty plik",
     "other": "{count} otwartego pliku"
   },
+  "m_1895a8d5e67492": "Oznaczenie",
   "m_1896095e6f5bf2": "Zostanie ponownie sprawdzone pod kątem sprawności, gdy następnym razem będzie kandydatem.",
   "m_18969be245c683": "Odpiąć „{title}”?",
   "m_1897e9736cf4c7": "Odbuduj i zainstaluj",

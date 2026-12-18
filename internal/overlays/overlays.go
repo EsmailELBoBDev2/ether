@@ -747,7 +747,13 @@ func (s *Service) Version(ctx context.Context, u *core.User, t *core.Title, lang
 	if t.Type == core.TypeEpisode {
 		p = t.StillPath
 	}
-	plan := s.presentation(ctx, u, t, cfg, lang)
+	// Artwork grants identify the title before the image request negotiates
+	// its viewer region. Keep the descriptor stable across those requests.
+	versionCtx := ctx
+	if cfg.AgeRatingFormat == AgeRatingBadge {
+		versionCtx = contentrating.WithViewerRegions(ctx, nil)
+	}
+	plan := s.presentation(versionCtx, u, t, cfg, lang)
 	labels := plan.Labels
 	// Viewer identity and unrelated catalogue updates do not change pixels.
 	parts := []any{s.posterVersion(), p, b, t.LogoPath, labels, pixelStyle(cfg, len(labels) > 0), "compositor-v6"}
@@ -756,8 +762,8 @@ func (s *Service) Version(ctx context.Context, u *core.User, t *core.Title, lang
 		if cfg.wantsNetworkArtwork(t, false) {
 			parts = append(parts, t.PosterBrand)
 		}
-		if plan.Elements.certificationBadge != "" {
-			parts = append(parts, plan.Elements.certificationBadge)
+		if cfg.AgeRatingFormat == AgeRatingBadge && cfg.ShowAgeRating() {
+			parts = append(parts, cfg.AgeRatingFormat, plan.Elements.certificationBadge, t.ContentRatings)
 		}
 		if len(plan.Elements.ratingIcons) > 0 {
 			parts = append(parts, plan.Elements.ratingIcons)

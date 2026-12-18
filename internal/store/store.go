@@ -780,7 +780,11 @@ func analyseNewIndexes(ctx context.Context, tx *sql.Tx) error {
 
 // AppliedMigrations returns the recorded (component -> highest version).
 func AppliedMigrations(ctx context.Context, db *sql.DB) (map[string]int, error) {
-	rows, err := db.QueryContext(ctx, `SELECT component, MAX(version) FROM schema_migrations GROUP BY component`)
+	return appliedMigrations(ctx, db)
+}
+
+func appliedMigrations(ctx context.Context, q queryer) (map[string]int, error) {
+	rows, err := q.QueryContext(ctx, `SELECT component, MAX(version) FROM schema_migrations GROUP BY component`)
 	if err != nil {
 		return nil, err
 	}

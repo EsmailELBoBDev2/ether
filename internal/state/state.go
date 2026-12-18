@@ -27,6 +27,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/lru"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -831,11 +832,17 @@ func addHistoryTx(ctx context.Context, tx *sql.Tx, userID int64, key core.Rating
 // Get returns the status for one key. A never-touched key returns a zero
 // status (with Key set) and no error.
 func (s *State) Get(ctx context.Context, userID int64, key core.RatingKey) (core.WatchStatus, error) {
-	m, err := s.GetMany(ctx, userID, []core.RatingKey{key})
-	if err != nil {
-		return core.WatchStatus{Key: key}, err
+	load := func() (core.WatchStatus, error) {
+		m, err := s.GetMany(ctx, userID, []core.RatingKey{key})
+		if err != nil {
+			return core.WatchStatus{Key: key}, err
+		}
+		return m[key], nil
 	}
-	return m[key], nil
+	if !reqmemo.PageSnapshot(ctx) {
+		return load()
+	}
+	return reqmemo.Snapshot(ctx, fmt.Sprintf("state:get:%p:%d:%d", s, userID, key), load)
 }
 
 // GetMany returns a status for every requested key (zero when untouched).

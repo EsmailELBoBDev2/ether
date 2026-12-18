@@ -5,9 +5,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
 
@@ -36,13 +39,33 @@ func (s *Service) PreviewPlayback(ctx context.Context, u *core.User, remote bool
 		return nil, core.PlaybackPolicyUnavailable
 	}
 	started := time.Now()
-	fresh, policy, _, err := readFreshPlayback(ctx, s.db, u)
+	type previewPolicy struct {
+		user   *core.User
+		policy Policy
+	}
+	load := func() (previewPolicy, error) {
+		fresh, policy, _, err := readFreshPlayback(ctx, s.db, u)
+		return previewPolicy{fresh, policy}, err
+	}
+	var snapshot previewPolicy
+	var err error
+	if reqmemo.PageSnapshot(ctx) {
+		snapshot, err = reqmemo.Snapshot(ctx, fmt.Sprintf("safety:preview:%p:%d", s, u.ID), load)
+	} else {
+		snapshot, err = load()
+	}
 	if errors.Is(err, core.ErrUnauthorized) {
 		return nil, err
 	}
 	if err != nil {
 		return confirmFallback(ctx, s.Restricted(u))
 	}
+	merged := *u
+	merged.IsOwner = snapshot.user.IsOwner
+	merged.StreamLimit = snapshot.user.StreamLimit
+	merged.MaxContentRating = snapshot.user.MaxContentRating
+	merged.AllowedLibraries = slices.Clone(snapshot.user.AllowedLibraries)
+	fresh, policy := &merged, snapshot.policy
 	if !CanPlayWithPolicy(fresh, policy, remote, started) || !CanPlayWithPolicy(fresh, policy, remote, time.Now()) || !CanPlayWithPolicy(fresh, policy, remote, now) {
 		return nil, core.PlaybackRemoteDisabled
 	}

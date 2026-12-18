@@ -76,6 +76,13 @@ func TestRouteScalingSweep(t *testing.T) {
 	}
 	workerCount := routeSweepWorkerCount(t, shard)
 	var reportMu sync.Mutex
+	// A SQLite reset may copy the entire catalogue. Keep concurrent resets
+	// from competing with the new app's deadline-bound playback store open.
+	// Serving and measuring requests still run concurrently.
+	var sqliteSetup chan struct{}
+	if os.Getenv(PerfGatePGEnv) == "" {
+		sqliteSetup = make(chan struct{}, 1)
+	}
 	replay := func(t *testing.T, name string, scale perfharness.Scale) perfharness.SweepResults {
 		var results perfharness.SweepResults
 		progress := func(key perfharness.SweepKey, sample perfharness.SweepSample) {
@@ -94,7 +101,7 @@ func TestRouteScalingSweep(t *testing.T) {
 			}
 		}
 		runPerfScale(t, "route_"+name, scale, false, func(ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, _ string) {
-			results = replayScalingRoutes(t, ctx, initial, opts, viewers, scale, workerCount, shard, progress)
+			results = replayScalingRoutes(t, ctx, initial, opts, viewers, scale, workerCount, shard, sqliteSetup, progress)
 		})
 		return results
 	}
@@ -286,7 +293,7 @@ func checkRouteSweepFixture(ctx context.Context, db *sql.DB, scale perfharness.S
 // stuck worker; queue depth and slow fixture disks are not pass criteria.
 const routeSweepHangTimeout = perfSweepSettleTimeout
 
-func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, scale perfharness.Scale, workerCount int, shard routeSweepShard, progress func(perfharness.SweepKey, perfharness.SweepSample)) perfharness.SweepResults {
+func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, scale perfharness.Scale, workerCount int, shard routeSweepShard, sqliteSetup chan struct{}, progress func(perfharness.SweepKey, perfharness.SweepSample)) perfharness.SweepResults {
 	t.Helper()
 	if len(viewers) < 2 {
 		t.Fatal("route sweep requires an owner and a separate viewer")
@@ -385,7 +392,7 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 		if err != nil {
 			return nil, err
 		}
-		if err := restorePlan(); err != nil {
+		if err := withRouteSweepSetup(ctx, sqliteSetup, restorePlan); err != nil {
 			return nil, err
 		}
 		// Plan inspection and table counts must not warm the serving clones.
@@ -424,7 +431,7 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 			if err != nil {
 				return nil, err
 			}
-			worker, closeWorker := newRouteSweepWorker(ctx, workerOpts, restore, plans, checkReplicaRoutes)
+			worker, closeWorker := newRouteSweepWorker(ctx, workerOpts, restore, plans, checkReplicaRoutes, sqliteSetup)
 			workers = append(workers, worker)
 			closeWorkers = append(closeWorkers, closeWorker)
 		}
@@ -440,7 +447,19 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 	return results
 }
 
-func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error, plans *routeSweepPlans, checkRoutes func(*App) error) (perfharness.SweepWorker, func()) {
+func withRouteSweepSetup(ctx context.Context, slot chan struct{}, setup func() error) error {
+	if slot != nil {
+		select {
+		case slot <- struct{}{}:
+			defer func() { <-slot }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return setup()
+}
+
+func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error, plans *routeSweepPlans, checkRoutes func(*App) error, sqliteSetup chan struct{}) (perfharness.SweepWorker, func()) {
 	var serving sync.RWMutex
 	var active, current *App
 	var stopApp context.CancelFunc
@@ -474,15 +493,22 @@ func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error
 				return nil
 			}
 			staticClean = false
-			closeApp()
-			if err := restore(); err != nil {
-				return err
-			}
 			appCtx, stop := context.WithCancel(ctx)
-			a, err := New(appCtx, opts)
-			if err != nil {
+			var a *App
+			if err := withRouteSweepSetup(ctx, sqliteSetup, func() error {
+				closeApp()
+				if err := restore(); err != nil {
+					return fmt.Errorf("restoring cold fixture: %w", err)
+				}
+				var err error
+				a, err = New(appCtx, opts)
+				if err != nil {
+					return fmt.Errorf("starting cold fixture: %w", err)
+				}
+				return nil
+			}); err != nil {
 				stop()
-				return fmt.Errorf("starting cold fixture: %w", err)
+				return err
 			}
 			current, stopApp = a, stop
 			a.catalog.FreezeCacheMinute()

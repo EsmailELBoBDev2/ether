@@ -113,7 +113,12 @@ func (e *Engine) loadPublishedPool(ctx context.Context, key libraryPoolKey, know
 
 // Read only the published window for this library and media kind. Local
 // catalogue generations detect changes since the node observed a publication.
-func (e *Engine) scopedLibraryPool(ctx context.Context, id core.LibraryID, media core.MediaType, refreshBuiltin bool) (*libraryPool, bool) {
+func (e *Engine) scopedLibraryPool(ctx context.Context, id core.LibraryID, media core.MediaType, refreshBuiltin bool) (pool *libraryPool, scoped bool) {
+	defer func() {
+		if scoped && pool == nil {
+			reportRecommendationPending(ctx)
+		}
+	}()
 	if id <= 0 || media == "" || e.opts.BrowsePageLibrary == nil || e.opts.LibraryMembers == nil {
 		return nil, false
 	}
@@ -143,7 +148,7 @@ func (e *Engine) scopedLibraryPool(ctx context.Context, id core.LibraryID, media
 	}
 	known, _ := p.cache.Get(key)
 	p.mu.Unlock()
-	pool, err := e.loadPublishedPool(ctx, key, known, rev)
+	pool, err = e.loadPublishedPool(ctx, key, known, rev)
 	now := e.now()
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -364,10 +369,7 @@ func (e *Engine) libraryCandidates(ctx context.Context, user *core.User, section
 		refreshBuiltin = model == nil || model.degraded || model.librarySource != source ||
 			(scope.SharedGate && scope.GateRevision != "")
 	}
-	pool, scoped := e.scopedLibraryPool(ctx, id, section, refreshBuiltin)
-	if scoped && pool == nil {
-		reportRecommendationPending(ctx)
-	}
+	pool, _ := e.scopedLibraryPool(ctx, id, section, refreshBuiltin)
 	if pool == nil || len(pool.rows) == 0 {
 		return model, 0, ""
 	}

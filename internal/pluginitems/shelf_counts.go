@@ -113,7 +113,21 @@ func shelfCountTriggers(d store.Dialect) string {
 		memberRemove = prefix + "SELECT 'member',OLD.item_ref,-1 WHERE " + liveOld + update +
 			clear + "'member' AND item_ref=OLD.item_ref AND total=0;"
 	}
-	activate := prefix + "SELECT 'member',item_ref,COUNT(*) FROM plugin_item_members WHERE " + memberRef + "=NEW.item_ref GROUP BY item_ref ORDER BY item_ref" + update
+	activateWhere := memberRef + "=NEW.item_ref"
+	activate := ""
+	if d == store.Postgres {
+		// A parent can reappear behind the cursor. Initialize its own
+		// counts from any surviving children before applying list deltas.
+		activate = prefix + `
+			SELECT 'member',NEW.item_ref,COUNT(*) FROM plugin_item_members m
+				JOIN plugin_items i ON i.item_ref=m.member_ref WHERE m.item_ref=NEW.item_ref
+			UNION ALL
+			SELECT 'part',NEW.item_ref,COUNT(*) FROM plugin_item_parts p WHERE p.item_ref=NEW.item_ref
+			ON CONFLICT(kind,item_ref) DO UPDATE SET total=excluded.total;
+			DELETE FROM plugin_shelf_item_count WHERE item_ref=NEW.item_ref AND kind IN ('member','part') AND total=0;`
+		activateWhere += " AND item_ref<>NEW.item_ref"
+	}
+	activate += prefix + "SELECT 'member',item_ref,COUNT(*) FROM plugin_item_members WHERE " + activateWhere + " GROUP BY item_ref ORDER BY item_ref" + update
 	deactivate := prefix + "SELECT 'member',item_ref,-COUNT(*) FROM plugin_item_members WHERE " + memberRef + "=OLD.item_ref GROUP BY item_ref ORDER BY item_ref" + update +
 		clear + "'member' AND total=0 AND item_ref IN (SELECT item_ref FROM plugin_item_members WHERE " + memberRef + "=OLD.item_ref);"
 

@@ -194,42 +194,58 @@ func (c *Catalog) flushDetailsBudget(batch []detailWrite, budget time.Duration) 
 }
 
 // upsertSeasonRows publishes provider season payloads in short transactions.
-// The season header and episode payload already commit separately; each chunk
-// is independently readable, and a later refresh can finish an interrupted fill.
 // In particular guest-star credits must not hold the sole writer for an entire
 // long anime season: chunks are sized by measured hold (write_hold.go), and a
 // timed-out chunk rolls back before smaller retries. A single row is not
 // budgeted, so a heavy episode is stored rather than retried forever.
 func (c *Catalog) upsertSeasonRows(ctx context.Context, titles []core.Title, o upsertOpts) error {
-	var write func([]core.Title) error
-	write = func(titles []core.Title) error {
-		items := make([]upsertItem, len(titles))
-		for i, t := range titles {
-			items[i] = upsertItem{t: t, o: o}
+	return c.upsertSeasonChunks(ctx, titles, o, nil, nil)
+}
+
+// Keep the publication header with the final chunk, even when a retry splits
+// that chunk. An empty season publishes its header on its own.
+func (c *Catalog) upsertSeasonChunks(ctx context.Context, titles []core.Title, o upsertOpts, publish *upsertItem, after func(context.Context, *sql.Tx) error) error {
+	var write func([]core.Title, bool) error
+	write = func(titles []core.Title, last bool) error {
+		items := make([]upsertItem, 0, len(titles)+1)
+		for _, t := range titles {
+			items = append(items, upsertItem{t: t, o: o})
+		}
+		if last && publish != nil {
+			items = append(items, *publish)
 		}
 		budget := c.detailChunkBudget()
-		if len(titles) == 1 {
+		if len(titles) <= 1 {
 			budget = 0
 		}
 		held, err := c.upsertTx(ctx, items, budget, func(ctx context.Context, tx *sql.Tx) error {
-			return writeProviderEpisodeAir(ctx, tx, items)
+			if err := writeProviderEpisodeAir(ctx, tx, items); err != nil {
+				return err
+			}
+			if last && after != nil {
+				return after(ctx, tx)
+			}
+			return nil
 		})
 		c.holds.seasonRows.observe(seasonRowHold, len(titles), held)
 		if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil || len(titles) <= 1 {
 			return err
 		}
 		n := len(titles) / 2
-		if err := write(titles[:n]); err != nil {
+		if err := write(titles[:n], false); err != nil {
 			return err
 		}
-		return write(titles[n:])
+		return write(titles[n:], last)
+	}
+	if len(titles) == 0 && publish != nil {
+		return write(nil, true)
 	}
 	for start := 0; start < len(titles); {
-		n := min(c.holds.seasonRows.size(seasonRowHold), len(titles)-start)
-		if err := write(titles[start : start+n]); err != nil {
+		end := min(start+c.holds.seasonRows.size(seasonRowHold), len(titles))
+		if err := write(titles[start:end], end == len(titles)); err != nil {
 			return err
 		}
-		start += n
+		start = end
 	}
 	return nil
 }

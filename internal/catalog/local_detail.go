@@ -428,42 +428,30 @@ func (c *Catalog) reportDetailPending(ctx context.Context, key core.RatingKey) {
 // counts are applied. A detailed season may have gained episodes since its
 // last full fetch. A detailed season with zero episodes is a valid empty page.
 func (c *Catalog) seasonPageReady(ctx context.Context, key core.RatingKey) (bool, error) {
-	ready, _, _, err := c.seasonPagePublication(ctx, key)
-	return ready, err
-}
-
-func (c *Catalog) seasonPagePublication(ctx context.Context, key core.RatingKey) (ready, detailed, hasHeader bool, err error) {
 	var count int
+	var detailed bool
 	var manualType string
-	err = c.db.QueryRowContext(ctx, `SELECT detail, child_count, manual_type FROM catalog_titles WHERE key=?`, int64(key)).Scan(&detailed, &count, &manualType)
+	err := c.db.QueryRowContext(ctx, `SELECT detail, child_count, manual_type FROM catalog_titles WHERE key=?`, int64(key)).Scan(&detailed, &count, &manualType)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, false, false, nil
+		return false, nil
 	}
 	if err != nil {
-		return false, false, false, err
+		return false, err
 	}
 	if manualType == "season" {
-		return true, true, true, nil
+		return true, nil
 	}
 	if !detailed || count == 0 {
-		return detailed, detailed, true, nil
+		return detailed, nil
 	}
-	ready, err = c.seasonMirrored(ctx, key.TMDB(), key.Season(), count)
-	return ready, detailed, true, err
+	return c.seasonMirrored(ctx, key.TMDB(), key.Season(), count)
 }
 
-// Continue a stored read without starting a provider request. Legacy episode
-// rows with no season header remain readable. A known incomplete season can
-// contain committed chunks from its first fill.
-func (c *Catalog) checkStoredSeasonPage(ctx context.Context, key core.RatingKey) error {
-	if !c.TMDBConfigured() {
-		return nil
-	}
-	_, detailed, hasHeader, err := c.seasonPagePublication(ctx, key)
-	if err == nil && hasHeader && !detailed {
-		return core.ErrDetailPending
-	}
-	return err
+// A chunk may be stored before the season has been published.
+func (c *Catalog) seasonPublished(ctx context.Context, key core.RatingKey) (bool, error) {
+	var published bool
+	err := c.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM catalog_titles WHERE key=? AND detail=1)`, key).Scan(&published)
+	return published, err
 }
 
 func (c *Catalog) ensureSeasonPage(ctx context.Context, key core.RatingKey) error {
@@ -471,16 +459,16 @@ func (c *Catalog) ensureSeasonPage(ctx context.Context, key core.RatingKey) erro
 	// A parent metadata lookup and its children share one wait.
 	type result struct{ err error }
 	page, _ := reqmemo.Do(ctx, fmt.Sprintf("catalog:ensure-season-page:%p:%d", c, key), func() (result, error) {
-		return result{err: c.fillSeasonPage(ctx, key)}, nil
+		return result{err: c.fillSeasonPage(ctx, key, true)}, nil
 	})
 	return page.err
 }
 
-func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey) error {
+func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey, serveStored bool) error {
 	if !c.TMDBConfigured() {
 		return nil
 	}
-	ready, detailed, _, err := c.seasonPagePublication(ctx, key)
+	ready, err := c.seasonPageReady(ctx, key)
 	if err != nil {
 		return err
 	}
@@ -496,43 +484,19 @@ func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey) error 
 		}
 		return c.writeSeasonPage(bg, key)
 	}
-	if miss := c.refreshMissError(refresh); miss != nil {
-		if detailed {
-			return nil
+	miss := c.refreshMissError(refresh)
+	if miss != nil || (serveStored && c.showPublicationFailed(key.TMDB())) {
+		if serveStored {
+			if available, readErr := c.seasonPublished(ctx, key); available || readErr != nil {
+				return readErr
+			}
 		}
-		return coldPublicationError(miss)
-	}
-	if detailed {
-		// A season previously published by the provider stays readable as
-		// its advertised count grows. Legacy detail rows without evidence
-		// of a provider fill still use the explicit repair path below.
-		var providerPublished bool
-		err := c.db.QueryRowContext(ctx, `SELECT EXISTS (
-			SELECT 1 FROM catalog_episode_provider_air WHERE key=?
-			UNION ALL
-			SELECT 1 FROM catalog_titles e JOIN catalog_episode_provider_air p ON p.key=e.key
-			WHERE e.show_key=? AND e.season=? AND e.type='episode' AND e.key<5000000000000000
-		)`, key, key.Parent(), key.Season()).Scan(&providerPublished)
-		if err != nil {
-			return err
+		if miss != nil {
+			return coldPublicationError(miss)
 		}
-		if providerPublished || core.LocalResponse(ctx) {
-			_ = c.hydrate(ctx, refresh, 0, fetch)
-			return nil
-		}
-	}
-	if core.LocalResponse(ctx) {
-		_ = c.hydrate(ctx, refresh, 0, fetch)
-		return core.ErrDetailPending
 	}
 	// An explicit season page needs the completed local episode mirror.
-	wait := min(hydrateWait, core.ColdPublicationWait(ctx))
-	if budget, ok := ctx.Value(waitBudgetKey{}).(*waitBudget); ok {
-		if remaining := time.Duration(budget.remaining.Load()); remaining > 0 {
-			wait = min(wait, remaining)
-		}
-	}
-	err = c.waitForPublication(core.WithColdPublicationWait(ctx, wait), refresh, fetch)
+	err = c.waitForPublication(ctx, refresh, fetch)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -545,6 +509,11 @@ func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey) error 
 	ready, readErr := c.seasonPageReady(ctx, key)
 	if ready || readErr != nil {
 		return readErr
+	}
+	if serveStored {
+		if available, readErr := c.seasonPublished(ctx, key); available || readErr != nil {
+			return readErr
+		}
 	}
 	if err == nil {
 		return core.ErrNotAvailable

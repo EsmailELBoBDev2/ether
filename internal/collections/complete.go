@@ -47,7 +47,7 @@ func (s *Service) completeOwnedHeaders(ctx context.Context, rows []*specRow, use
 			eligible = append(eligible, row)
 		}
 	}
-	headers, err := s.collectionHeaders(ctx, eligible, user, typ, core.RequestedCollectionListOptions(ctx).CountOnly)
+	headers, err := s.completeCollectionHeaders(ctx, eligible, user, typ, core.RequestedCollectionListOptions(ctx).CountOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +100,7 @@ func (s *Service) visitOwned(ctx context.Context, user *core.User, typ core.Medi
 				}
 			}
 		} else {
-			cols, err = s.collectionHeaders(ctx, batchRows, user, typ, true)
+			cols, err = s.collectionHeaders(ctx, batchRows, user, typ)
 		}
 		batchRows = batchRows[:0]
 		if err != nil {
@@ -139,7 +139,11 @@ func (s *Service) visitOwned(ctx context.Context, user *core.User, typ core.Medi
 	return s.IncludesFranchises(typ), nil
 }
 
-func (s *Service) collectionHeaders(ctx context.Context, rows []*specRow, user *core.User, typ core.MediaType, allowHeads bool) ([]core.Collection, error) {
+func (s *Service) collectionHeaders(ctx context.Context, rows []*specRow, user *core.User, typ core.MediaType) ([]core.Collection, error) {
+	return s.completeCollectionHeaders(ctx, rows, user, typ, true)
+}
+
+func (s *Service) completeCollectionHeaders(ctx context.Context, rows []*specRow, user *core.User, typ core.MediaType, allowHeads bool) ([]core.Collection, error) {
 	var coldIDs []int64
 	var remaining []*specRow
 	var remainingIndexes []int

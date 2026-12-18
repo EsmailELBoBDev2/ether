@@ -514,6 +514,8 @@ type PlaySession struct {
 	Watched   time.Duration `json:"watched,omitempty"`
 	PlayedTo  time.Duration `json:"playedTo,omitempty"`
 	Failovers int           // mid-stream release swaps so far
+	// StartupDeliveryInterrupted records source trouble during the attempt.
+	StartupDeliveryInterrupted bool `json:"-"`
 	// Origin names where the current release streams from: "Usenet" or the
 	// debrid service, such as "Real-Debrid" (additive).
 	Origin        string `json:"origin,omitempty"`

@@ -15,6 +15,16 @@ const (
 	startupRecoveryLimit = 25 * time.Second
 )
 
+// A provisional playing report can mark the picture before the player
+// has advanced. Use actual viewing progress to bound source evidence.
+func (s *session) noteStartupDeliveryInterruption(g *generation) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.closed && (g == nil || s.cur == g) && s.viewing.watched < 3*time.Second {
+		s.startupDeliveryInterrupted = true
+	}
+}
+
 var errStartupSourceUnavailable = errors.New("playback could not start: no playable source")
 var errChosenSourceTooSlow = errors.New("the source is too slow to play the version you chose")
 
@@ -36,6 +46,7 @@ func (m *Manager) checkStartupStarvation(s *session, g *generation, b core.Recov
 	}
 	if s.startupDeadline.IsZero() && blocked >= startupStallEvidence {
 		s.startupDeadline = now.Add(startupStallDeadline - blocked)
+		s.startupDeliveryInterrupted = true
 	}
 	armed := !s.startupDeadline.IsZero()
 	if !armed || now.Before(s.startupDeadline) || s.startupRecovering {

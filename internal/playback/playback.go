@@ -1374,6 +1374,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 						s.setViewerStateLocked("", now)
 						s.failovers, s.downFailovers, s.stallContinues = 0, 0, 0
 						s.inputFailureReason = ""
+						s.startupDeliveryInterrupted = false
 						s.deliveredOutput, s.deliveredOutputAt = nil, time.Time{}
 						if s.cur != nil {
 							s.cur.loopbackFailure.Store(nil)
@@ -1901,6 +1902,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	s.timelineEnabled = !core.IsBackgroundAnalysis(ctx)
 	ctx = core.WithLocalStartupWaitObserver(ctx, func(waited time.Duration) {
 		if waited >= startupStallEvidence {
+			s.noteStartupDeliveryInterruption(nil)
 			m.recordTimeline(s, TimelineEvent{
 				Kind: "local_disk_wait", Level: "info",
 				Message: fmt.Sprintf("Waited %d s for the disk", waited.Round(time.Second)/time.Second),

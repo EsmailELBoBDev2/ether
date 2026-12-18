@@ -196,6 +196,7 @@ func (m *Manager) finishStartupAttempt(attempt context.Context, progress *startu
 }
 
 func (m *Manager) noteSlowStartupSource(s *session, res *core.Resolution, timeout startupTimeout) {
+	s.noteStartupDeliveryInterruption(nil)
 	var releaseID, label string
 	if res != nil {
 		releaseID, label = res.Release.ID, timelineReleaseName(res.Release)

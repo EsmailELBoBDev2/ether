@@ -768,6 +768,7 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	}
 	checks.slowChecks = 0
 	s.speedMu.Unlock()
+	s.noteStartupDeliveryInterruption(g)
 	if learnsPlaybackSpeed && realPlay {
 		g.observePlaybackSpeed(observer, s.ident.key, now, true)
 	}

@@ -1361,6 +1361,9 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 				first = false
 				// ffmpeg waits on this byte at every start and seek.
 				if wait := time.Since(began); wait > 250*time.Millisecond && !background {
+					if !core.IsPlaybackProbe(bodyCtx) {
+						s.noteStartupDeliveryInterruption(g)
+					}
 					m.log.Info("slow source start", "session", s.id, "release", g.releaseID(), "offset", start, "wait", wait)
 				}
 			}

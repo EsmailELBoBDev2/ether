@@ -234,7 +234,7 @@ func (b *Broker) startupVideoFailuresForVersion(ctx context.Context, key deviceK
 	return failed
 }
 
-func (b *Broker) rememberStartupVideoFailure(ctx context.Context, s *brokerSession, prefix, codec string, height int) {
+func (b *Broker) rememberStartupVideoFailure(ctx context.Context, s *brokerSession, prefix, codec string, height int, reasons ...string) {
 	if len(codec) > 32 {
 		return
 	}

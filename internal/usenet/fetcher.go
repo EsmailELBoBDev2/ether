@@ -680,7 +680,7 @@ func (p *pool) meteredBody(ctx context.Context, id string, groups []string, prio
 	if telemetry.Enabled() {
 		waitStart = time.Now()
 	}
-	err := p.withConn(ctx, prio, func(ctx context.Context, c *Conn) (err error) {
+	err := p.withConn(ctx, prio, false, func(ctx context.Context, c *Conn) (err error) {
 		var poolWait time.Duration
 		if !waitStart.IsZero() {
 			poolWait = time.Since(waitStart)
@@ -738,6 +738,9 @@ func (p *pool) readMeteredBody(ctx context.Context, c *Conn, read func() error) 
 		}
 		return min(want, int(left)), nil
 	}
+	if !p.sem.startBackgroundCommand(c.prefetchYield, false) {
+		return errPlaybackCheckDeferred
+	}
 	err = read()
 	if spendErr != nil {
 		_ = c.Close()
@@ -765,6 +768,9 @@ func (p *pool) readCheckBody(ctx context.Context, c *Conn, read func() error) er
 			settle(0)
 		}
 	}()
+	if !p.sem.startBackgroundCommand(c.prefetchYield, false) {
+		return errPlaybackCheckDeferred
+	}
 	return read()
 }
 

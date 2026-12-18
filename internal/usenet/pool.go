@@ -1121,7 +1121,7 @@ var errPlaybackCheckDeferred = fmt.Errorf("Usenet check yielded to playback: %w"
 // already dropped is retried once on a fresh dial and does not consume the
 // fetcher's retry budget: withConn calls failed, which leaves the breaker
 // unchanged for that case.
-func (p *pool) withConn(ctx context.Context, prio core.Priority, fn func(context.Context, *Conn) error) error {
+func (p *pool) withConn(ctx context.Context, prio core.Priority, statBatch bool, fn func(context.Context, *Conn) error) error {
 	slot := core.PlaybackUsenetCheckSlot(ctx)
 	if prio == core.PriorityPrefetch && core.IsBackgroundCheck(ctx) {
 		if slot != nil {
@@ -1149,7 +1149,7 @@ func (p *pool) withConn(ctx context.Context, prio core.Priority, fn func(context
 			}
 			return getErr
 		}
-		if slot != nil && p.sem.stats().Size == 1 {
+		if (slot != nil && p.sem.stats().Size == 1) || !p.sem.startBackgroundCommand(c.prefetchYield, statBatch) {
 			p.put(c, prio)
 			return errPlaybackCheckDeferred
 		}
@@ -1189,7 +1189,7 @@ func (p *pool) stat(ctx context.Context, id string) (bool, error) {
 	prio := commandPriority(ctx)
 	var ok bool
 	var rtt time.Duration
-	err := p.withConn(ctx, prio, func(ctx context.Context, c *Conn) error {
+	err := p.withConn(ctx, prio, false, func(ctx context.Context, c *Conn) error {
 		var e error
 		ok, e = c.Stat(ctx, id)
 		if e == nil {
@@ -1278,20 +1278,19 @@ func isStatPipelineStallOrDrop(err error) bool {
 func (p *pool) statSequential(ctx context.Context, prio core.Priority, ids []string, result map[string]bool) (time.Duration, error) {
 	var rtt time.Duration
 	for len(ids) > 0 {
-		err := p.withConn(ctx, prio, func(ctx context.Context, c *Conn) error {
+		err := p.withConn(ctx, prio, true, func(ctx context.Context, c *Conn) error {
 			started := time.Now()
 			defer func() {
 				p.statBatches.Add(1)
 				p.statBatchTime.Add(int64(time.Since(started)))
 			}()
-			// Prefetch can hold one connection for the whole chunk when
-			// the pool has a separate slot for live BODY reads.
-			for i := 0; len(ids) > 0; i++ {
-				// Keep live validation responsive and yield to BODY on
-				// one-slot pools, including after a capacity reduction.
-				if i >= statSequentialBatchSize && (prio != core.PriorityPrefetch || p.sem.stats().Size == 1) {
-					return nil
-				}
+			// Choose the size once per acquisition. With no separate live
+			// slot, a queued BODY waits at most one eight-command batch.
+			n := len(ids)
+			if prio != core.PriorityPrefetch || p.sem.stats().Size == 1 {
+				n = min(n, statSequentialBatchSize)
+			}
+			for range n {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
@@ -1364,7 +1363,7 @@ func (p *pool) statMany(ctx context.Context, ids []string) (map[string]bool, err
 		var stalled, probeStalled, clean bool
 		var stallKind string
 		var received int
-		err := p.withConn(ctx, slotPrio, func(ctx context.Context, c *Conn) error {
+		err := p.withConn(ctx, slotPrio, true, func(ctx context.Context, c *Conn) error {
 			started := time.Now()
 			if c.recoveryProbe != 0 {
 				// Try one STAT before pipelining on an unproven connection.

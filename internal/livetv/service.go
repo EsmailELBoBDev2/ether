@@ -321,6 +321,16 @@ func (s *Service) WorkAllowed() bool {
 	return s.o.WorkAllowed == nil || s.o.WorkAllowed()
 }
 
+func (s *Service) admitWork(ctx context.Context) (context.Context, func(), error) {
+	if s.o.AdmitWork != nil {
+		return s.o.AdmitWork(ctx)
+	}
+	if !s.WorkAllowed() {
+		return nil, nil, core.ErrNotAvailable
+	}
+	return ctx, func() {}, nil
+}
+
 func (s *Service) ReconcileEnabled() {
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
@@ -2842,6 +2852,11 @@ func (s *Service) readURL(ctx context.Context, raw string, max int64) (string, e
 // Owner changes to mapping, enabled state, channel numbering, favourites and
 // restrictions survive refresh.
 func (s *Service) ImportSource(ctx context.Context, src Source) (Source, error) {
+	ctx, done, err := s.admitWork(ctx)
+	if err != nil {
+		return src, err
+	}
+	defer done()
 	ctx, cancel := context.WithTimeout(ctx, refreshBudget)
 	defer cancel()
 	if src.ID == "" {
@@ -3627,6 +3642,11 @@ func (s *Service) SavePendingSource(ctx context.Context, src Source) (Source, er
 // ImportUpload streams a raw playlist or guide body (gzip is decompressed
 // while reading) into an existing source.
 func (s *Service) ImportUpload(ctx context.Context, id, part string, body io.Reader) (Source, error) {
+	ctx, done, err := s.admitWork(ctx)
+	if err != nil {
+		return Source{}, err
+	}
+	defer done()
 	src, err := s.storedSourceByID(ctx, id)
 	if err != nil {
 		return src, err

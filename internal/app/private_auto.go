@@ -1566,6 +1566,9 @@ func (a *App) runAutoSpecialist(ctx context.Context) error {
 	}
 	stopPlacement := a.startLiveTVPlacement(ctx)
 	defer a.stopStep("live TV placement", startup.StopWork{Kind: "live_tv"}, stopPlacement)
+	if a.stats != nil {
+		background.start(func() { a.stats.Run(ctx) })
+	}
 	background.start(func() { lane.Run(ctx, a.log.With("component", "lane")) })
 	background.start(func() { a.runNodeControl(ctx) })
 	if a.fetcher != nil {

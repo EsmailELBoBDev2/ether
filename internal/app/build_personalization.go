@@ -343,7 +343,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 			if a.playback != nil && len(a.playback.Sessions()) > 0 {
 				return true
 			}
-			return a.livetv != nil && len(a.livetv.ViewingSessions()) > 0
+			return len(a.placedViewingSessions()) > 0
 		},
 		// Netflix-style hooks (#31/#32) follow the owner's live switches.
 		IntentEnabled: func() bool { return a.cfg.Read().Personalize.SessionIntent },

@@ -442,7 +442,7 @@ func (a *App) problemActions() map[string]problems.Action {
 			return nil
 		}
 		a.background.Start(func(ctx context.Context) {
-			if _, err := a.livetv.RefreshSource(ctx, sourceID); err != nil {
+			if _, err := a.refreshLiveTVSource(ctx, sourceID); err != nil {
 				a.log.Warn("problems: guide refresh from Problems failed", "err", err)
 			}
 		})

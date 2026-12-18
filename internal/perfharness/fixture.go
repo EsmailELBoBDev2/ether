@@ -608,6 +608,15 @@ func (g *generator) titles(s Scale) error {
 			sh.Cast, sh.Directors, sh.Writers, sh.Crew, sh.CrowdRecs = 8, 1, 2, 2, 12
 			title = "Aaa Sweep Feature"
 		}
+		// Both gate scales need a full second Recently Added page, including
+		// for the PG viewer. These movies reached digital just before the
+		// fixture clock, in the same order in both libraries.
+		stockRecent := s.HasSharedCatalogue() && i >= SweepAnchorMovie && i < SweepAnchorMovie+96
+		homeReleased := rel.AddDate(0, 0, 42)
+		if stockRecent {
+			homeReleased = g.now.Add(-time.Duration(i-SweepAnchorMovie+1) * time.Minute)
+			rel = homeReleased.AddDate(0, 0, -42)
+		}
 		sortTitle, added := window(title, rel.Unix(), i, commonMovies)
 		if sweep && i == SweepAnchorMovie {
 			sortTitle = "000 sweep feature"
@@ -634,8 +643,13 @@ func (g *generator) titles(s Scale) error {
 			franchise = first + g.rng.IntN(pool)
 			collection = g.franchiseName(franchise)
 		}
-		if err := g.insert("catalog_titles", titleCols, int64(key), "movie", i, fmt.Sprintf("tt%07d", i), 0, 0, 0, "", "", 0, 0, title, title, sortTitle, tagline, "A synthetic film.", rel.Year(), rel.Unix(), rel.Unix(), 0, 5400+g.rng.IntN(3600), "Released", "en",
-			[]string{"G", "PG", "PG-13", "R"}[g.rng.IntN(4)], "tmdb:US:3", sh.Rating, sh.Votes, sh.Popularity, "/p.jpg", "/b.jpg", logo, franchise, collection, 0, 0, 1, added, fresh, 1, fresh, "primary"); err != nil {
+		runtime := 5400 + g.rng.IntN(3600)
+		rating := []string{"G", "PG", "PG-13", "R"}[g.rng.IntN(4)]
+		if stockRecent {
+			rating = "PG"
+		}
+		if err := g.insert("catalog_titles", titleCols, int64(key), "movie", i, fmt.Sprintf("tt%07d", i), 0, 0, 0, "", "", 0, 0, title, title, sortTitle, tagline, "A synthetic film.", rel.Year(), rel.Unix(), rel.Unix(), 0, runtime, "Released", "en",
+			rating, "tmdb:US:3", sh.Rating, sh.Votes, sh.Popularity, "/p.jpg", "/b.jpg", logo, franchise, collection, 0, 0, 1, added, fresh, 1, fresh, "primary"); err != nil {
 			return err
 		}
 		g.movies = append(g.movies, key)
@@ -652,7 +666,7 @@ func (g *generator) titles(s Scale) error {
 		}
 		// The movie's home release was checked: it reached home media six
 		// weeks after the cinema.
-		if err := g.insert("catalog_home_release", "key,checked,earliest_ts,fallback_admitted,attempted_at", int64(key), 1, rel.Unix()+42*24*3600, 0, fresh); err != nil {
+		if err := g.insert("catalog_home_release", "key,checked,earliest_ts,fallback_admitted,attempted_at", int64(key), 1, homeReleased.Unix(), 0, fresh); err != nil {
 			return err
 		}
 	}

@@ -560,7 +560,7 @@ func seedPerfScale(t *testing.T, ctx context.Context, dir, name string, scale pe
 		if sweep {
 			fixtureName = fmt.Sprintf("route-sweep-v10-%s-%+v.db", perfGateNow().Format(time.DateOnly), scale)
 		} else if scale.HasSharedCatalogue() {
-			fixtureName = fmt.Sprintf("gate-paired-v4-%s-%+v.db", perfGateNow().Format(time.DateOnly), scale)
+			fixtureName = fmt.Sprintf("gate-paired-v5-%s-%+v.db", perfGateNow().Format(time.DateOnly), scale)
 		}
 		cached = filepath.Join(fixtures, fixtureName)
 		if _, err := os.Stat(cached); err == nil {
@@ -740,6 +740,23 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 	cs := gateSequence(perfharness.Only(perfharness.Clients(), clients), quick)
 	if scale.HasSharedCatalogue() {
 		for _, client := range cs {
+			if client.Surface == "plex" {
+				for n, step := range client.Steps {
+					switch step.Name {
+					case "/hubs/sections/movies":
+						client.Steps[n].Discover = perfharness.DiscoverStockedPlexHub
+					case "hub more p2":
+						client.Steps[n].Accept = func(body []byte) bool {
+							var page struct {
+								MediaContainer struct {
+									Metadata []json.RawMessage
+								}
+							}
+							return json.Unmarshal(body, &page) == nil && len(page.MediaContainer.Metadata) == 24
+						}
+					}
+				}
+			}
 			if client.Name == "infuse-jellyfin" {
 				for n, step := range client.Steps {
 					if step.Name == "movies p1 PersonIds" {

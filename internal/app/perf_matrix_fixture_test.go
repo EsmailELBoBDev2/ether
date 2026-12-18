@@ -135,6 +135,8 @@ func seedPerfMatrixCatalogue(ctx context.Context, db *sql.DB, live, exercisePlug
 	return tx.Commit()
 }
 
+const routeSweepAnchorCollectionMembers = 100
+
 func seedPerfMatrixCollections(ctx context.Context, tx *sql.Tx, now time.Time, sweep ...perfharness.Scale) error {
 	count, movies, shows, first := 240, 5000, 5000, 101
 	if len(sweep) != 0 {
@@ -168,7 +170,7 @@ func seedPerfMatrixCollections(ctx context.Context, tx *sql.Tx, now time.Time, s
 		members := 48
 		if len(sweep) != 0 && i == 1 {
 			// The named collection is used for both pages in the sweep.
-			members = 100
+			members = routeSweepAnchorCollectionMembers
 		}
 		keys := make([]core.RatingKey, members)
 		for j := range keys {

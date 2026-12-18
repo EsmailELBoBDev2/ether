@@ -106,7 +106,16 @@ func (s *Service) readItemsBatch(ctx context.Context, column, set, arg string, a
 	if s == nil || s.db == nil {
 		return nil
 	}
-	rows, err := s.catalogueReader(ctx).QueryContext(ctx, `SELECT `+itemCols+` FROM plugin_items WHERE `+column+` IN (`+set+`)`, arg)
+	query := `SELECT ` + itemCols + ` FROM plugin_items WHERE ` + column + ` IN (` + set + `)`
+	if store.DialectOf(s.db) == store.Postgres {
+		// Both seq and item_ref are unique. Keep the lookup keyed to the
+		// requested page even when the planner estimates a large key set.
+		query = `SELECT item.* FROM (` + set + `) wanted(key)
+CROSS JOIN LATERAL (
+	SELECT ` + itemCols + ` FROM plugin_items WHERE ` + column + ` = wanted.key LIMIT 1
+) item`
+	}
+	rows, err := s.catalogueReader(ctx).QueryContext(ctx, query, arg)
 	if err != nil {
 		return err
 	}

@@ -13,10 +13,9 @@ import (
 func init() {
 	const order = "plugin_shelf_projection_order"
 	store.RegisterAfter(order, "pluginitems")
-	store.Register(order, 1, shelfReleaseOrderDDL(false))
-	store.RegisterDialect(order, 1, store.Postgres, shelfReleaseOrderDDL(true))
+	store.Register(order, 1, "")
 	store.Register(order, 3, "")
-	store.RegisterDialect(order, 3, store.Postgres, `CREATE INDEX plugin_shelf_text_release_ref ON plugin_shelf_text_release(item_ref,field,(md5(value)),value_id);`)
+	store.RegisterDialect(order, 3, store.Postgres, `CREATE INDEX IF NOT EXISTS plugin_shelf_text_release_ref ON plugin_shelf_text_release(item_ref,field,(md5(value)),value_id);`)
 	const backfill = "plugin_shelf_projection_backfill"
 	store.RegisterAfter(backfill, order)
 	store.Register(backfill, 1, "")
@@ -25,6 +24,10 @@ func init() {
 			DELETE FROM plugin_shelf_text_release;`+shelfReleaseInsert(""))
 		return err
 	})
+	const seek = "plugin_shelf_projection_seek"
+	store.RegisterAfter(seek, backfill)
+	store.Register(seek, 1, shelfReleaseOrderDDL(false))
+	store.RegisterDialect(seek, 1, store.Postgres, shelfReleaseOrderDDL(true))
 	store.Register("pluginitems", 78, shelfReleaseSchema(store.SQLite))
 	store.RegisterDialect("pluginitems", 78, store.Postgres, shelfReleaseSchema(store.Postgres))
 	store.RegisterLocalTable("plugin_shelf_text_release")
@@ -41,10 +44,10 @@ func shelfReleaseOrderDDL(pg bool) string {
 	if pg {
 		value = "(md5(value))"
 	}
-	return "CREATE INDEX plugin_shelf_text_release_desc ON plugin_shelf_text_release(library_id,level,field," + value + ",released DESC,item_ref);" +
-		"CREATE INDEX plugin_shelf_text_release_asc ON plugin_shelf_text_release(library_id,level,field," + value + ",released,item_ref);" +
-		"CREATE INDEX plugin_shelf_text_release_rating_desc ON plugin_shelf_text_release(library_id,level,field," + value + ",rating_level,released DESC,item_ref);" +
-		"CREATE INDEX plugin_shelf_text_release_rating_asc ON plugin_shelf_text_release(library_id,level,field," + value + ",rating_level,released,item_ref);"
+	return "CREATE INDEX IF NOT EXISTS plugin_shelf_text_release_desc ON plugin_shelf_text_release(library_id,level,field," + value + ",released DESC,item_ref);" +
+		"CREATE INDEX IF NOT EXISTS plugin_shelf_text_release_asc ON plugin_shelf_text_release(library_id,level,field," + value + ",released,item_ref);" +
+		"CREATE INDEX IF NOT EXISTS plugin_shelf_text_release_rating_desc ON plugin_shelf_text_release(library_id,level,field," + value + ",rating_level,released DESC,item_ref);" +
+		"CREATE INDEX IF NOT EXISTS plugin_shelf_text_release_rating_asc ON plugin_shelf_text_release(library_id,level,field," + value + ",rating_level,released,item_ref);"
 }
 
 func shelfReleaseInsert(predicate string) string {
@@ -61,7 +64,7 @@ func shelfReleaseSchema(d store.Dialect) string {
 	}
 	ddl := `CREATE TABLE plugin_shelf_text_release (
 		item_ref ` + refType + ` NOT NULL,
-		library_id BIGINT NOT NULL, level TEXT NOT NULL, field TEXT NOT NULL,
+		library_id BIGINT NOT NULL, level ` + refType + ` NOT NULL, field TEXT NOT NULL,
 		value TEXT NOT NULL, value_id BIGINT NOT NULL, released BIGINT NOT NULL, rating_level INTEGER NOT NULL
 	);
 `
@@ -166,7 +169,9 @@ func (s *Service) shelfProjectionReady(ctx context.Context, version int) (bool, 
 	return reqmemo.Do(ctx, fmt.Sprintf("plugin-shelf-projection-ready:%p:%d", s, version), func() (bool, error) {
 		var ready bool
 		err := s.catalogueReader(ctx).QueryRowContext(ctx, `SELECT EXISTS(
-			SELECT 1 FROM schema_migrations WHERE component='plugin_shelf_projection_backfill' AND version=?)`, version).Scan(&ready)
+			SELECT 1 FROM schema_migrations WHERE component='plugin_shelf_projection_backfill' AND version=?)
+			AND (CAST(? AS INTEGER)<>1 OR EXISTS(
+				SELECT 1 FROM schema_migrations WHERE component='plugin_shelf_projection_seek' AND version=1))`, version, version).Scan(&ready)
 		return ready, err
 	})
 }

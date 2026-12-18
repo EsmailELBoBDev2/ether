@@ -612,6 +612,7 @@ DROP FUNCTION plugin_search_vector(text, tsvector);
 		`ALTER TABLE plugin_resolutions DROP COLUMN winner_generation`,
 		`DELETE FROM schema_migrations WHERE component = 'plugin_shelf_projection_order'`,
 		`DELETE FROM schema_migrations WHERE component = 'plugin_shelf_projection_backfill'`,
+		`DELETE FROM schema_migrations WHERE component = 'plugin_shelf_projection_seek'`,
 		fmt.Sprintf(`DELETE FROM schema_migrations WHERE component = 'pluginitems' AND version >= 17 AND version NOT IN (%d, %d, %d)`, numericFacetMigrationVersion, numericFacetBatchMigrationVersion, numericFacetGuardMigrationVersion),
 	} {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {

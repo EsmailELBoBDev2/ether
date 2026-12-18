@@ -26,7 +26,7 @@ var dropUpgradeIndexDDL = regexp.MustCompile(`(?i)^DROP INDEX IF EXISTS ([a-z_][
 // pins them by name, and subsequent schema migrations work without them.
 func deferredPostgresIndexes(m migration) []upgradeIndex {
 	switch m.component {
-	case "catalog_client_sort", "catalog_scoped_search", "catalog_latest_movie", "catalog_discovery_episode_seek", "state_completed_home_window":
+	case "catalog_client_sort", "catalog_scoped_search", "catalog_latest_movie", "catalog_discovery_episode_seek", "state_completed_home_window", "plugin_shelf_projection_seek":
 		if m.version != 1 {
 			return nil
 		}

@@ -66,7 +66,11 @@ func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFun
 			address = ip.String()
 		}
 		origin, _ := resolveRequestOrigin(r, i.host.Origin)
-		key := fmt.Sprintf("%s|%v|%s|%v|%s", browseCacheKey(frontend.PageFreshness{}, r), origin, address, device(r), viewer)
+		var model uint64
+		if revision := i.host.RecommendationRevision; revision != nil {
+			model = revision(v.ID)
+		}
+		key := fmt.Sprintf("%s|%v|%s|%v|%s|%d", browseCacheKey(frontend.PageFreshness{}, r), origin, address, device(r), viewer, model)
 		hard, soft := mediaHomeStamps(i.host.PageFreshness())
 		c := &i.homeBuilds
 		c.mu.Lock()

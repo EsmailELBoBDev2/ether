@@ -2,6 +2,7 @@ package plex
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/episodeorder"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
@@ -25,17 +28,30 @@ func (orderedSource) EpisodeGroups(context.Context, int64) ([]tmdb.EpisodeGroupS
 func (orderedSource) EpisodeGroup(context.Context, string) (*tmdb.EpisodeGroup, error) {
 	return &tmdb.EpisodeGroup{Groups: []tmdb.EpisodeSubgroup{{Name: "Disc 1", Order: 0, Episodes: []tmdb.OrderedEpisode{{Episode: tmdb.Episode{SeasonNumber: 1, EpisodeNumber: 2}, Order: 0}, {Episode: tmdb.Episode{SeasonNumber: 1, EpisodeNumber: 1}, Order: 1}}}}}, nil
 }
-func TestAlternateOrderPlexTreeAndCanonicalPlayback(t *testing.T) {
-	f := newFixture()
-	defer f.srv.Close()
-	db, e := store.OpenMemory(context.Background())
-	if e != nil {
-		t.Fatal(e)
+func newEpisodeOrderCatalogue(t *testing.T, extra ...core.Title) (*sql.DB, *catalog.Catalog) {
+	t.Helper()
+	db := store.OpenTest(t)
+	cat, err := catalog.New(db, nil, config.Catalog{}, nil, catalog.WithNow(func() time.Time { return fixedNow }))
+	if err != nil {
+		t.Fatal(err)
 	}
-	defer db.Close()
-	s := episodeorder.New(db, orderedSource{}, f.catalog)
-	f.srv.setEpisodeOrder(s)
-	if e = s.Save(context.Background(), 0, breakingBad.Key, episodeorder.Preference{GroupID: "dvd", Specials: "last"}); e != nil {
+	t.Cleanup(cat.Close)
+	show, season := breakingBad, bbS1
+	show.Released, season.Released = bbE1.Released, bbE1.Released
+	for _, title := range append([]core.Title{show, season, bbE1, bbE2}, extra...) {
+		if err := cat.UpsertDetailedTitle(t.Context(), title); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return db, cat
+}
+
+func TestAlternateOrderPlexTreeAndCanonicalPlayback(t *testing.T) {
+	db, cat := newEpisodeOrderCatalogue(t)
+	s := episodeorder.New(db, orderedSource{}, cat)
+	f := newFixture(func(d *testServerDeps) { d.DB, d.Catalog, d.EpisodeOrder = db, cat, s })
+	defer f.srv.Close()
+	if e := s.Save(context.Background(), 0, breakingBad.Key, episodeorder.Preference{GroupID: "dvd", Specials: "last"}); e != nil {
 		t.Fatal(e)
 	}
 	virtual := core.SeasonKey(breakingBad.Key.TMDB(), 9000)
@@ -69,7 +85,7 @@ func TestAlternateOrderPlexTreeAndCanonicalPlayback(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `ratingKey="`+virtual.String()+`"`) {
 		t.Fatal("parent", rec.Code, rec.Body.String())
 	}
-	canonical, _ := f.catalog.Get(context.Background(), bbE2.Key)
+	canonical, _ := cat.Get(context.Background(), bbE2.Key)
 	if canonical.Season != 1 || canonical.Episode != 2 {
 		t.Fatal("canonical changed", canonical)
 	}
@@ -85,7 +101,7 @@ func TestAlternateOrderPlexTreeAndCanonicalPlayback(t *testing.T) {
 // blockingCatalog stands in for a catalogue whose season loads go to TMDB:
 // Children and Grandchildren of the blocked shows wait until released.
 type blockingCatalog struct {
-	core.Catalog
+	*catalog.Catalog
 	block   map[core.RatingKey]bool
 	release chan struct{}
 	loads   atomic.Int32
@@ -119,19 +135,15 @@ func (twoDiscSource) EpisodeGroup(context.Context, string) (*tmdb.EpisodeGroup, 
 }
 
 // recommendedRow serves a TV Recommended row of two shows and an episode
-// with an episode-order service over cat, and returns the rendered row.
-func recommendedRow(t *testing.T, f *fixture, cat core.Catalog, token string, setup func(*episodeorder.Service)) []model.Metadata {
+// with catalogue rows and saved orders in the same database.
+func recommendedRow(t *testing.T, cat *blockingCatalog, db *sql.DB, token string, setup func(*episodeorder.Service)) []model.Metadata {
 	t.Helper()
-	db, e := store.OpenMemory(context.Background())
-	if e != nil {
-		t.Fatal(e)
-	}
-	t.Cleanup(func() { db.Close() })
 	s := episodeorder.New(db, twoDiscSource{}, cat)
 	if setup != nil {
 		setup(s)
 	}
-	f.srv.setEpisodeOrder(s)
+	f := newFixture(func(d *testServerDeps) { d.DB, d.Catalog, d.EpisodeOrder = db, cat, s })
+	t.Cleanup(func() { f.srv.Close() })
 	f.srv.setRecommender(&fakeRecommender{section: map[core.MediaType][]core.Hub{core.TypeShow: {{
 		ID: "tv.recommended", Title: "Recommended", Type: core.TypeShow, Context: "hub.tv.recommended",
 		Items: []core.Title{breakingBad, unorderedShow, bbE1},
@@ -173,12 +185,10 @@ func tileOf(t *testing.T, row []model.Metadata, k core.RatingKey) model.Metadata
 }
 
 func TestListRenderDoesNotLoadSeasonsOfUnorderedShows(t *testing.T) {
-	f := newFixture()
-	defer f.srv.Close()
-	f.catalog.titles[unorderedShow.Key] = unorderedShow
-	cat := &blockingCatalog{Catalog: f.catalog, block: map[core.RatingKey]bool{breakingBad.Key: true, unorderedShow.Key: true}, release: make(chan struct{})}
+	db, catalog := newEpisodeOrderCatalogue(t, unorderedShow)
+	cat := &blockingCatalog{Catalog: catalog, block: map[core.RatingKey]bool{breakingBad.Key: true, unorderedShow.Key: true}, release: make(chan struct{})}
 	defer close(cat.release)
-	row := recommendedRow(t, f, cat, ownerToken, nil)
+	row := recommendedRow(t, cat, db, ownerToken, nil)
 	if n := cat.loads.Load(); n != 0 {
 		t.Fatalf("list loaded seasons %d times", n)
 	}
@@ -193,11 +203,9 @@ func TestListRenderDoesNotLoadSeasonsOfUnorderedShows(t *testing.T) {
 }
 
 func TestListRenderAppliesConfiguredEpisodeGroups(t *testing.T) {
-	f := newFixture()
-	defer f.srv.Close()
-	f.catalog.titles[unorderedShow.Key] = unorderedShow
-	// Only the show without an order would block: the grouped show loads.
-	cat := &blockingCatalog{Catalog: f.catalog, block: map[core.RatingKey]bool{unorderedShow.Key: true}, release: make(chan struct{})}
+	db, catalog := newEpisodeOrderCatalogue(t, unorderedShow)
+	// Only the show without an order would block a direct season load.
+	cat := &blockingCatalog{Catalog: catalog, block: map[core.RatingKey]bool{unorderedShow.Key: true}, release: make(chan struct{})}
 	defer close(cat.release)
 	save := func(s *episodeorder.Service) {
 		ctx := context.Background()
@@ -209,7 +217,7 @@ func TestListRenderAppliesConfiguredEpisodeGroups(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	row := recommendedRow(t, f, cat, ownerToken, save)
+	row := recommendedRow(t, cat, db, ownerToken, save)
 	grouped := tileOf(t, row, breakingBad.Key)
 	if grouped.ChildCount == nil {
 		t.Fatal("grouped show is missing childCount")
@@ -228,12 +236,10 @@ func TestListRenderAppliesConfiguredEpisodeGroups(t *testing.T) {
 		t.Fatalf("unordered show loaded seasons %d times", n)
 	}
 
-	f = newFixture()
-	defer f.srv.Close()
-	f.catalog.titles[unorderedShow.Key] = unorderedShow
-	cat = &blockingCatalog{Catalog: f.catalog, block: map[core.RatingKey]bool{breakingBad.Key: true, unorderedShow.Key: true}, release: make(chan struct{})}
+	db, catalog = newEpisodeOrderCatalogue(t, unorderedShow)
+	cat = &blockingCatalog{Catalog: catalog, block: map[core.RatingKey]bool{breakingBad.Key: true, unorderedShow.Key: true}, release: make(chan struct{})}
 	defer close(cat.release)
-	row = recommendedRow(t, f, cat, friendToken, save)
+	row = recommendedRow(t, cat, db, friendToken, save)
 	if m := tileOf(t, row, breakingBad.Key); m.ChildCount == nil || *m.ChildCount != 1 {
 		t.Fatalf("friend's canonical childCount = %v", m.ChildCount)
 	}

@@ -336,7 +336,7 @@ func (c *Catalog) publishedShowRows(keys []core.RatingKey, f core.Filter, column
 	if f.GateShowAired {
 		gate, gateArgs = c.gateWithPlaybackPins("t", gate, f, now, gateArgs)
 	}
-	return keyedTitleRows(c.db, columns, "", gate), append([]any{ratingKeyJSON(keys)}, gateArgs...)
+	return keyedTitleRows(c.db, columns, "", gate) + " /* published discovery shows */", append([]any{ratingKeyJSON(keys)}, gateArgs...)
 }
 
 // PublishedDiscoveryEvidence checks show and release evidence for one batch.

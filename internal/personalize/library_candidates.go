@@ -345,6 +345,119 @@ func (e *Engine) buildLibraryPool(ctx context.Context, key libraryPoolKey, refre
 	return pool
 }
 
+func (e *Engine) canReadLibraryTopRated(section core.MediaType, hc core.HubContext) bool {
+	return !hc.HomeScoped && hc.SectionID > 0 && e.opts.BrowsePageLibrary != nil &&
+		(section == "" || section == core.TypeMovie || section == core.TypeShow)
+}
+
+// Read just the bounded catalogue windows used by Top Rated. The existing
+// generator still applies its vote floor and weighted rating to these titles.
+func (e *Engine) readLibraryTopRated(ctx context.Context, user *core.User, section core.MediaType, hc core.HubContext, pl *pagePlan) (*candRow, string) {
+	if !e.canReadLibraryTopRated(section, hc) {
+		return nil, ""
+	}
+	identity := core.HomeRow{HubID: sectionPrefix(section) + ".toprated", Kind: KindTopRated}
+	matchedRule := pl.match(identity)
+	if (matchedRule == nil || !matchedRule.active(user.ID, hc)) && !pl.canFillSuggestion(identity, user.ID, hc) &&
+		!slices.ContainsFunc(pl.derived, func(r *rule) bool { return r.Source == KindTopRated && r.active(user.ID, hc) }) {
+		return nil, ""
+	}
+	ctx = core.WithSearchLocalOnly(core.WithLocalResponse(ctx))
+	id := core.LibraryID(hc.SectionID)
+	var row *candRow
+	if section != "" {
+		row = e.readLibraryTopRatedType(ctx, user, id, section, hc.Now)
+	} else {
+		movies := e.readLibraryTopRatedType(ctx, user, id, core.TypeMovie, hc.Now)
+		shows := e.readLibraryTopRatedType(ctx, user, id, core.TypeShow, hc.Now)
+		if movies != nil && shows != nil {
+			combined := *movies
+			items := append(slices.Clone(movies.items), shows.items...)
+			sortItems(items)
+			combined.items = capItems(items, 40)
+			row = withTyped(&combined, items)
+		} else {
+			row = movies
+			if row == nil {
+				row = shows
+			}
+		}
+	}
+	if row == nil {
+		return nil, ""
+	}
+	var keys []core.RatingKey
+	for _, media := range []core.MediaType{core.TypeMovie, core.TypeShow} {
+		for _, item := range row.typed[media] {
+			keys = append(keys, item.t.Key)
+		}
+	}
+	return row, fmt.Sprint("|rated:", e.libraryCandidateSource(), keys)
+}
+
+func (e *Engine) readLibraryTopRatedType(ctx context.Context, user *core.User, id core.LibraryID, section core.MediaType, now time.Time) *candRow {
+	rated, err := e.opts.BrowsePageLibrary(ctx, id, core.BrowseQuery{
+		Filter: core.Filter{Type: section, MinRating: 7, MaxContentRating: user.MaxContentRating},
+		Sort:   core.SortRating, Desc: true, Limit: libraryPoolPageSize, NoTotal: true,
+	})
+	if err != nil {
+		return nil
+	}
+	var keys []core.RatingKey
+	var titles []core.Title
+	for _, title := range rated.Items {
+		if e.opts.Allowed == nil || e.opts.Allowed(user, &title) {
+			titles = append(titles, title)
+			keys = append(keys, title.Key)
+		}
+	}
+	windows := &libraryWindows{rated: titles}
+	if len(titles) > 0 {
+		popular, err := e.opts.BrowsePageLibrary(ctx, id, core.BrowseQuery{
+			Filter: core.Filter{Type: section}, Sort: core.SortPopularity, Desc: true, Limit: 200, NoTotal: true,
+		})
+		if err != nil {
+			return nil
+		}
+		windows.popular = popular.Items
+	}
+	var statuses map[core.RatingKey]core.WatchStatus
+	if e.state != nil && user.ID > 0 && len(keys) > 0 {
+		statuses, err = e.state.GetMany(ctx, user.ID, keys)
+		if err != nil {
+			return nil
+		}
+	}
+	b := builder{
+		e: e, ctx: ctx, user: *user, now: now, generic: true, library: id, media: section,
+		statuses: statuses, fits: make(map[core.RatingKey]fitMemo),
+		libraryWindows: windows,
+	}
+	return b.genTopRated()[0]
+}
+
+func withLibraryTopRated(model *userModel, row *candRow, section core.MediaType) *userModel {
+	if row == nil {
+		return model
+	}
+	out := *model
+	out.rows = slices.Clone(model.rows)
+	if i := slices.IndexFunc(out.rows, func(c *candRow) bool { return c.id == row.id }); i >= 0 {
+		original := out.rows[i]
+		out.rows[i] = mergeLibraryRow(original, row, section)
+		if section == "" {
+			out.rows[i].typed = make(map[core.MediaType][]candItem, 2)
+			for _, media := range []core.MediaType{core.TypeMovie, core.TypeShow} {
+				items := mergeLibraryRow(original, row, media).items
+				out.rows[i].typed[media] = slices.DeleteFunc(items, func(item candItem) bool { return item.t.Type != media })
+			}
+		}
+	} else {
+		out.rows = append(out.rows, row)
+	}
+	return &out
+}
+
 func (e *Engine) libraryCandidates(ctx context.Context, user *core.User, section core.MediaType, hc core.HubContext, model *userModel) (*userModel, uint64, string) {
 	if hc.HomeScoped {
 		return model, 0, ""

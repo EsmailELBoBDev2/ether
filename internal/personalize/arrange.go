@@ -1308,7 +1308,7 @@ func (e *Engine) HubItemsFor(ctx context.Context, u *core.User, hc core.HubConte
 	}
 	pl := e.planFor(ctx, user.ID, e.sectionFor(section, hc))
 	var selected, shared *userModel
-	needsModel := pl.needsRecommendationModel(user.ID, hc)
+	needsModel := pl.needsRecommendationModel(user.ID, hc, e.canReadLibraryTopRated(section, hc))
 	if needsModel {
 		selected, shared = e.modelForPage(ctx, &user, hc, exclusionSig)
 	}
@@ -1328,6 +1328,10 @@ func (e *Engine) HubItemsFor(ctx context.Context, u *core.User, hc core.HubConte
 	if hc.HomeScoped {
 		scopedLibrary = core.LibraryID(hc.SectionID)
 	}
+	var rated *candRow
+	if rule := pl.match(core.HomeRow{HubID: id, Kind: hubKind(id)}); hubStem(id) == "toprated" || rule != nil && rule.Source == KindTopRated {
+		rated, _ = e.readLibraryTopRated(ctx, &user, section, hc, pl)
+	}
 	for _, mod := range models {
 		if mod == nil {
 			continue
@@ -1336,6 +1340,7 @@ func (e *Engine) HubItemsFor(ctx context.Context, u *core.User, hc core.HubConte
 		if needsModel {
 			mod, _, _ = e.libraryCandidates(ctx, &user, section, hc, mod)
 		}
+		mod = withLibraryTopRated(mod, rated, section)
 		a := &assembly{visit: int64(day), plan: pl, model: mod, user: user, hc: hc, section: section, limit: limit,
 			owner:   append(append([]*candRow{}, owner...), e.pageRows(ctx, pl, mod, owner, &user, section, scopedLibrary)...),
 			allowed: allowed, excluded: excluded, day: day, intent: intent, tune: &tune,

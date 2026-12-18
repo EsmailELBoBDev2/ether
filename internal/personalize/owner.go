@@ -666,15 +666,11 @@ func prepareCandidateItems(ctx context.Context, user *core.User, items []candIte
 }
 
 func (e *Engine) recentlyAddedForSection(ctx context.Context, user *core.User, t core.MediaType, sectionID, limit int, skip map[core.RatingKey]bool, allow func(context.Context, *core.User, *core.Title) bool) []candItem {
-	ctx = core.WithCatalogViewer(ctx, user)
+	ctx = core.WithSearchLocalOnly(core.WithLocalResponse(core.WithCatalogViewer(ctx, user)))
 	prefix := limit + len(skip)
 	fetchLimit := prefix
 	if sectionID > 0 && e.opts.LibraryMembers != nil {
-		fetchLimit = max(prefix*4, 50)
-	}
-	pool, scoped := e.scopedLibraryPool(ctx, core.LibraryID(sectionID), t, false)
-	if scoped && pool == nil {
-		return nil
+		fetchLimit = max(prefix*4, libraryPoolPageSize)
 	}
 	var personal []core.Title
 	if sectionID > 0 && e.opts.PersonalRecent != nil {
@@ -684,49 +680,29 @@ func (e *Engine) recentlyAddedForSection(ctx context.Context, user *core.User, t
 			personal = nil
 		}
 	}
-	if !scoped && allow == nil && len(personal) == 0 && prefix > 0 && e.opts.BrowsePageLibrary != nil {
+	if allow == nil && len(personal) == 0 && prefix > 0 && e.opts.BrowsePageLibrary != nil {
 		// The catalogue already applies the library and rating predicates.
 		// Only the known Home overlaps can consume positions in this window.
 		fetchLimit = prefix
 	}
 	q := core.BrowseQuery{Filter: core.Filter{Type: t, KnownAddedDate: true, MaxContentRating: user.MaxContentRating}, Sort: core.SortAdded, Desc: true, Limit: fetchLimit, NoTotal: true}
-	var titles []core.Title
-	if scoped {
-		titles = pool.recent
+	var page core.Page
+	var err error
+	if sectionID > 0 && e.opts.BrowsePageLibrary != nil {
+		page, err = e.opts.BrowsePageLibrary(ctx, core.LibraryID(sectionID), q)
 	} else {
-		var page core.Page
-		var err error
-		if sectionID > 0 && e.opts.BrowsePageLibrary != nil {
-			// Mixed libraries have no per-media pool. Page their stored
-			// membership directly so older local titles still reach this row.
-			page, err = e.opts.BrowsePageLibrary(ctx, core.LibraryID(sectionID), q)
-		} else {
-			page, err = e.catalog.Browse(ctx, q)
-		}
-		if err != nil {
-			return nil
-		}
-		titles = page.Items
+		page, err = e.catalog.Browse(ctx, q)
 	}
-	out := make([]candItem, 0, len(titles))
-	for _, it := range titles {
-		if !scoped || titleAllowedByRating(&it, user.MaxContentRating) && (e.opts.Allowed == nil || e.opts.Allowed(user, &it)) {
+	if err != nil {
+		return nil
+	}
+	out := make([]candItem, 0, len(page.Items))
+	for _, it := range page.Items {
+		if titleAllowedByRating(&it, user.MaxContentRating) && (e.opts.Allowed == nil || e.opts.Allowed(user, &it)) {
 			out = append(out, candItem{t: it})
 		}
 	}
-	if scoped {
-		keys := make([]core.RatingKey, 0, len(out))
-		for _, item := range out {
-			keys = append(keys, item.t.Key)
-		}
-		members, _, stillScoped, err := e.opts.LibraryMembers(ctx, core.LibraryID(sectionID), keys)
-		if err != nil || !stillScoped {
-			return nil
-		}
-		out = slices.DeleteFunc(out, func(item candItem) bool { return !members[item.t.Key] })
-	} else {
-		out = e.filterLibraryCandItems(ctx, sectionID, out)
-	}
+	out = e.filterLibraryCandItems(ctx, sectionID, out)
 	if len(personal) > 0 {
 		for _, it := range personal {
 			out = append(out, candItem{t: it})

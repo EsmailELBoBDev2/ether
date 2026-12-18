@@ -177,9 +177,10 @@ func TestProductionReceiptTokenClaimFailureRollsBack(t *testing.T) {
 		var receipts, headers, actions, claims int
 		if err := a.db.QueryRowContext(ctx, `SELECT
 			(SELECT COUNT(*) FROM experience_receipts),
-			(SELECT COUNT(*) FROM capability_headers WHERE namespace='experience.receipt'),
-			(SELECT COUNT(*) FROM experience_receipt_actions),
-			(SELECT COUNT(*) FROM experience_receipt_token_claims)`).Scan(&receipts, &headers, &actions, &claims); err != nil {
+			(SELECT COUNT(*) FROM capability_headers WHERE namespace=?),
+			(SELECT COUNT(*) FROM capability_claims WHERE namespace=?),
+			(SELECT COUNT(*) FROM experience_receipt_token_claims)`,
+			experience.ReceiptCapabilityNamespace, experience.ReceiptCapabilityNamespace).Scan(&receipts, &headers, &actions, &claims); err != nil {
 			t.Fatal(err)
 		}
 		if receipts != 0 || headers != 0 || actions != 0 || claims != wantClaims {

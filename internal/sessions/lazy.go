@@ -291,12 +291,12 @@ func lazyStreamPath(token string, req frontend.PlanRequest, output *frontend.Str
 		return "/sessions/lineup/" + token + "/"
 	}
 	if req.Channel != "" {
-		return "/sessions/lazy/" + token + "/live/index.m3u8"
+		return frontend.LazyStreamPathPrefix + token + "/live/index.m3u8"
 	}
 	if output != nil {
-		return "/sessions/lazy/" + token + "/hls/master.m3u8"
+		return frontend.LazyStreamPathPrefix + token + "/hls/master.m3u8"
 	}
-	return "/sessions/lazy/" + token + "/file"
+	return frontend.LazyStreamPathPrefix + token + "/file"
 }
 
 // persistLazy reserves capability capacity on issuance or first redemption.
@@ -555,7 +555,7 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	rest, ok := strings.CutPrefix(r.URL.Path, "/sessions/lazy/")
+	rest, ok := strings.CutPrefix(r.URL.Path, frontend.LazyStreamPathPrefix)
 	lineup := false
 	if !ok {
 		rest, ok = strings.CutPrefix(r.URL.Path, "/sessions/lineup/")

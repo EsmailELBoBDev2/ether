@@ -777,11 +777,7 @@ func (s *Service) buildBrowsePlan(
 		rank.ProbeGenreByItem = true
 		viewerLed := false
 		if q.NoTotal && q.CollectionID == 0 && q.MemberRefs == nil && kind != "last_viewed" && kind != "field" {
-			policies := []*libraryfilter.Filter{q.TabPolicy, q.Policy}
-			if !rank.Viewer.AllowOwnerIncludes && len(rank.LevelTypes[core.TypeSeason]) == 0 && len(rank.LevelTypes[core.TypeEpisode]) == 0 {
-				policies = append(policies, rank.Viewer.Rules)
-			}
-			for _, policy := range policies {
+			for _, policy := range []*libraryfilter.Filter{q.TabPolicy, q.Policy} {
 				sql, args := policy.PluginShelfViewerRefs(viewerID)
 				if sql == "" {
 					continue

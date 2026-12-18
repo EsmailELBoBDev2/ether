@@ -627,14 +627,17 @@ func maintainShelfAdmissions(ctx context.Context, tx *sql.Tx, d store.Dialect, l
 type shelfAdmissionMemoKey struct{}
 
 type shelfAdmissionRead struct {
-	hash       string
-	scope      string
-	bands      []int
-	rangeKinds []string
-	levels     []string
-	cutoff     int64
-	now        int64
-	current    shelfWatermark
+	hash         string
+	scope        string
+	bands        []int
+	rangeKinds   []string
+	levels       []string
+	cutoff       int64
+	now          int64
+	current      shelfWatermark
+	viewerRefs   string
+	viewerArgs   []any
+	viewerLevels []string
 }
 
 func (s *Service) shelfAdmissionForBrowse(ctx context.Context, q BrowseQuery, rank TitleRankPolicy) (shelfAdmissionRead, error) {
@@ -692,6 +695,12 @@ func (s *Service) shelfAdmissionForBrowse(ctx context.Context, q BrowseQuery, ra
 		}
 		slices.Sort(read.levels)
 	}
+	if read.hash != "" && q.CollectionID == 0 && !rank.Viewer.AllowOwnerIncludes {
+		read.viewerRefs, read.viewerArgs = rank.Viewer.Rules.PluginShelfViewerRefs(rank.ViewerID)
+		if read.viewerRefs != "" {
+			read.viewerLevels = append(slices.Clone(rank.LevelTypes[core.TypeMovie]), rank.LevelTypes[core.TypeShow]...)
+		}
+	}
 	return read, nil
 }
 
@@ -746,6 +755,7 @@ func (p browseQueryPlan) shelfAdmissionPage(pg bool, cols, where string, args []
 		seeks = []shelfFacetSeek{{}}
 	}
 	for _, level := range read.levels {
+		viewerLed := read.viewerRefs != "" && slices.Contains(read.viewerLevels, level)
 		for _, seek := range seeks {
 			facet := seek.kind != ""
 			appendArm := func(index, extra string, bounds ...any) {
@@ -776,13 +786,37 @@ func (p browseQueryPlan) shelfAdmissionPage(pg bool, cols, where string, args []
 					}
 				}
 				source := table + " a"
-				if !pg {
+				var sourceArgs []any
+				switch {
+				case viewerLed:
+					// Positive viewer rules on movies and shows can only match a
+					// viewer activity key. Other levels use the ordinary seek.
+					// Keeping the candidate set on the outside bounds this arm by
+					// that viewer's activity even on mixed-level libraries.
+					viewerSource := "(SELECT DISTINCT item_ref FROM (" + read.viewerRefs + ") refs) v"
+					ref := "item_ref"
+					lookupIndex := "sqlite_autoindex_plugin_shelf_admission_1"
+					if facet {
+						ref, lookupIndex = "source_ref", "plugin_shelf_admission_facet_item"
+					}
+					if pg {
+						source = viewerSource + " CROSS JOIN LATERAL (SELECT * FROM " + table +
+							" WHERE library_id=? AND policy_hash=? AND " + ref + "=v.item_ref OFFSET 0) a"
+						sourceArgs = append(sourceArgs, read.viewerArgs...)
+						sourceArgs = append(sourceArgs, p.libraryID, read.hash)
+					} else {
+						source = viewerSource + " CROSS JOIN " + source + " INDEXED BY " + lookupIndex +
+							" ON a." + ref + "=v.item_ref"
+						sourceArgs = read.viewerArgs
+					}
+				case !pg:
 					source += " INDEXED BY " + index
 				}
 				query := "SELECT " + cols + " FROM " + source + lookup +
 					" WHERE a.library_id=? AND a.policy_hash=? AND a.level=? AND " + prefix + extra +
 					" AND (" + where + ") ORDER BY " + orderBy + " LIMIT ?"
 				arms = append(arms, "SELECT * FROM ("+query+") band")
+				params = append(params, sourceArgs...)
 				params = append(params, p.libraryID, read.hash, level)
 				params = append(params, prefixArgs...)
 				params = append(params, bounds...)

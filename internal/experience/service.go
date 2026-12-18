@@ -1842,7 +1842,7 @@ func (s *Service) BatchTitles(ctx context.Context, viewer *core.Viewer, keys []c
 					unresolved = append(unresolved, key)
 				}
 			}
-			local, err := s.LocalMovieTitles(ctx, v, unresolved)
+			local, err := s.localMovieTitles(ctx, v, unresolved)
 			if err != nil {
 				return nil, err
 			}
@@ -2319,7 +2319,7 @@ func (s *Service) PageArtworkTitles(ctx context.Context, viewer *core.Viewer, ke
 					unresolved = append(unresolved, key)
 				}
 			}
-			local, err := s.LocalMovieTitles(ctx, v, unresolved)
+			local, err := s.localMovieTitles(ctx, v, unresolved)
 			if err != nil {
 				return nil, err
 			}
@@ -3567,7 +3567,7 @@ func (s *Service) userDataAllowedKeys(ctx context.Context, v *core.User, keys []
 					unresolved = append(unresolved, key)
 				}
 			}
-			local, err := s.LocalMovieTitles(ctx, v, unresolved)
+			local, err := s.localMovieTitles(ctx, v, unresolved)
 			if err != nil {
 				return nil, err
 			}

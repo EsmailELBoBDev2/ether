@@ -30,12 +30,26 @@ func (s *Service) localMovieLibraries(ctx context.Context, v *core.User) ([]core
 
 // BindLocalMovieTitles exposes the same read-only admission used by detail and search.
 func BindLocalMovieTitles(d ServiceDeps) func(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]core.Title, error) {
-	return (&Service{d: d}).LocalMovieTitles
+	return (&Service{d: d}).localMovieTitles
 }
 
-// LocalMovieTitles authorizes only the supplied keys against published local
+// ReadLocalMovieTitles resolves local movie metadata for an authenticated surface.
+func (s *Service) ReadLocalMovieTitles(ctx context.Context, viewer *core.Viewer, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+	if viewer == nil || s.d.LocalMovieTitles == nil || !slices.ContainsFunc(keys, func(key core.RatingKey) bool {
+		return key.Kind() == core.KindMovie
+	}) {
+		return nil, nil
+	}
+	v, err := s.viewer(ctx, viewer)
+	if err != nil {
+		return nil, err
+	}
+	return s.localMovieTitles(ctx, v, keys)
+}
+
+// localMovieTitles authorizes only the supplied keys against published local
 // libraries. A catalogue row by itself does not prove local file membership.
-func (s *Service) LocalMovieTitles(ctx context.Context, v *core.User, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+func (s *Service) localMovieTitles(ctx context.Context, v *core.User, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
 	if s.d.LocalMovieTitles == nil {
 		return nil, nil
 	}
@@ -86,7 +100,7 @@ func (s *Service) readLocalMovies(ctx context.Context, v *core.User, lib core.Li
 }
 
 func (s *Service) localMovieTitle(ctx context.Context, v *core.User, key core.RatingKey) (*core.Title, error) {
-	rows, err := s.LocalMovieTitles(ctx, v, []core.RatingKey{key})
+	rows, err := s.localMovieTitles(ctx, v, []core.RatingKey{key})
 	if title, ok := rows[key]; ok {
 		return &title, nil
 	}

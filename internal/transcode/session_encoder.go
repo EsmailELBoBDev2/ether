@@ -489,7 +489,7 @@ func (s *Session) primeOpening(selected chan struct{}) {
 }
 
 func (s *Session) selectOpeningPrimeLocked() bool {
-	if s.closed || s.liveInput || s.cur != nil || s.runSeq != 0 || (!s.adaptiveHLS && s.sdrFallback != "") {
+	if s.closed || s.fixedVelaQuality() || s.liveInput || s.cur != nil || s.runSeq != 0 || (!s.adaptiveHLS && s.sdrFallback != "") {
 		return false
 	}
 	if !s.adaptiveHLS && len(s.rungs) > 1 && !s.decision.EncodesVideo(s.info) {
@@ -552,7 +552,7 @@ func (s *Session) warmAdaptiveOpeningLocked(track, delivered int) {
 	go func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.closed || s.adaptiveOpeningWarm || s.runSeq != seq || s.pendingStart || s.wantTrack != track ||
+		if s.closed || s.fixedVelaQuality() || s.adaptiveOpeningWarm || s.runSeq != seq || s.pendingStart || s.wantTrack != track ||
 			s.lastReq >= start || s.pausedAt.Load() != 0 {
 			return
 		}
@@ -645,6 +645,9 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	runRequested := time.Now()
 	cause := "rendition warm"
 	if warm == nil {
+		if fixed := s.fixedVelaTrack.Load(); fixed > 0 {
+			s.wantTrack = int(fixed) - 1
+		}
 		s.cancelAdjacentWarmLocked()
 		s.liveRecovering = false
 		cause = s.traceCause

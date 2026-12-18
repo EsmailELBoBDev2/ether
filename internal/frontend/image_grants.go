@@ -150,6 +150,18 @@ type ImageGrantCatalogPage interface {
 	IssueCatalogPage(context.Context, ImageBatchRequest) ([]ImageBatchItem, error)
 }
 
+// DirectMetadataArtworkURL resolves a provider artwork path to a public URL.
+func DirectMetadataArtworkURL(path, tmdbBase string) string {
+	if ValidArtworkPath(path) {
+		return tmdbBase + path
+	}
+	u, err := url.Parse(path)
+	if err == nil && u.Scheme == "https" && u.Host == "artworks.thetvdb.com" && u.User == nil && u.Path != "" {
+		return u.String()
+	}
+	return ""
+}
+
 // CatalogArtwork shares authorization and title hydration for the poster
 // and preview treatments on this page. Only preview cards use backdrops.
 func (h *Host) CatalogArtwork(ctx context.Context, base *url.URL, credential string, device Device, titles, previews []Title) (map[RatingKey]string, map[RatingKey]string, bool) {

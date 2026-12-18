@@ -113,17 +113,23 @@ CREATE INDEX plugin_shelf_admission_facet_date ON plugin_shelf_admission_facet(l
 	}
 	old := "INSERT INTO plugin_shelf_admission_dirty(library_id,item_ref) VALUES(OLD.library_id,OLD.item_ref) ON CONFLICT DO NOTHING;"
 	new := "INSERT INTO plugin_shelf_admission_dirty(library_id,item_ref) VALUES(NEW.library_id,NEW.item_ref) ON CONFLICT DO NOTHING;"
-	const relevant = "library_id,level,fields,year,released,rating,sort_title,added_at,idx,track_order,rating_level,browse_display_level,browse_rating_kind,seq,item_ref"
 	fieldMark := func(row string) string {
 		return "INSERT INTO plugin_shelf_admission_dirty(library_id,item_ref) SELECT library_id,item_ref FROM plugin_items WHERE item_ref=" + row + ".item_ref ON CONFLICT DO NOTHING;"
 	}
 	return ddl + shelfCollectionAdmissionDDL(ref) +
 		collectionDerivedTrigger(d, "plugin_items", "INSERT", "shelf_admission_add", "", new) +
 		collectionDerivedTrigger(d, "plugin_items", "DELETE", "shelf_admission_remove", "", old) +
-		collectionDerivedTrigger(d, "plugin_items", "UPDATE OF "+relevant, "shelf_admission_change", triggerColumnsChanged(d == store.Postgres, relevant), old+new) +
+		shelfAdmissionItemUpdateTrigger(d) +
 		collectionDerivedTrigger(d, "plugin_item_fields", "INSERT", "shelf_admission_add", "", fieldMark("NEW")) +
 		collectionDerivedTrigger(d, "plugin_item_fields", "DELETE", "shelf_admission_remove", "", fieldMark("OLD")) +
 		collectionDerivedTrigger(d, "plugin_item_fields", "UPDATE OF item_ref,field,v_text,v_int,v_real", "shelf_admission_change", triggerColumnsChanged(d == store.Postgres, "item_ref,field,v_text,v_int,v_real"), fieldMark("OLD")+fieldMark("NEW"))
+}
+
+func shelfAdmissionItemUpdateTrigger(d store.Dialect) string {
+	const relevant = "library_id,level,fields,year,released,rating,sort_title,added_at,idx,track_order,rating_level,browse_display_level,browse_rating_kind,seq,item_ref"
+	const marks = `INSERT INTO plugin_shelf_admission_dirty(library_id,item_ref)
+		VALUES (OLD.library_id,OLD.item_ref),(NEW.library_id,NEW.item_ref) ON CONFLICT DO NOTHING;`
+	return collectionDerivedTrigger(d, "plugin_items", "UPDATE OF "+relevant, "shelf_admission_change", triggerColumnsChanged(d == store.Postgres, relevant), marks)
 }
 
 func shelfAdmissionFacetIndex(field, dir string) string {

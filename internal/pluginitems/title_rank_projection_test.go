@@ -31,8 +31,17 @@ func TestTitleRankProjectionUpgradesExistingPluginItems(t *testing.T) {
 		t.Fatalf("seed item: count=%d err=%v", n, err)
 	}
 
-	// Recreate the pre-projection schema while preserving the installed
-	// numeric-facet versions and the plugin catalogue itself.
+	// The pre-projection schema had neither these columns nor the later
+	// admission trigger that references them. Leave the other later
+	// structures installed to retain the numeric-facet upgrade coverage.
+	d := store.DialectOf(db)
+	dropTrigger := "DROP TRIGGER IF EXISTS plugin_items_shelf_admission_change"
+	if d == store.Postgres {
+		dropTrigger += " ON plugin_items"
+	}
+	if _, err := db.ExecContext(ctx, dropTrigger); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.ExecContext(ctx, `
 DROP INDEX plugin_items_viewer_rating;
 ALTER TABLE plugin_items DROP COLUMN browse_display_level;
@@ -50,6 +59,9 @@ ALTER TABLE plugin_items DROP COLUMN browse_disc;
 		t.Fatalf("numeric-facet migration missing from fixture: installed=%d err=%v", installed, err)
 	}
 	if err := store.Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, shelfAdmissionItemUpdateTrigger(d)); err != nil {
 		t.Fatal(err)
 	}
 	// Re-running the backfill on a populated schema is safe.

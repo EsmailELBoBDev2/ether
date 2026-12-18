@@ -2836,6 +2836,9 @@ func (m *Manager) probeMedia(ctx context.Context, g *generation, src core.MediaS
 		if g.res != nil && debrid.IsPayload(g.res.NZB) && debrid.IsMP4Name(src.Name()) {
 			info = earlyWarmsFrom(ctx).remoteMP4Probe(probeCtx, g.res, src)
 			if info == nil {
+				if err = probeCtx.Err(); err != nil {
+					return nil, "native", err
+				}
 				info, err = m.probeRemoteMP4(probeCtx, src)
 			}
 		} else {

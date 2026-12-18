@@ -206,8 +206,14 @@ func (w *earlyWarms) run(ctx context.Context, ew *earlyWarm, releaseID string, n
 			ew.probeDur = time.Since(probeStarted)
 			ew.ok = err == nil && ew.remoteMP4 != nil
 			close(ew.done)
-			if ew.ok && len(ew.remoteMP4.Keyframes) == 0 {
-				w.warmIndex(ctx, ew, src, ew.remoteMP4)
+			if ew.ok {
+				if len(ew.remoteMP4.Keyframes) > 0 {
+					ew.size, ew.name = ew.remoteSize, ew.remoteName
+					ew.points = indexPointsOf(ew.remoteMP4.Keyframes)
+					ew.pointsSource = ew.remoteMP4.KeyframesSource
+				} else {
+					w.warmIndex(ctx, ew, src, ew.remoteMP4)
+				}
 			}
 		} else {
 			if err == nil && src != nil {

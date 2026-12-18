@@ -177,6 +177,13 @@ func (s *playSession) publishMediaReplacement(generation, mediaPath string, orig
 	if strings.HasSuffix(mediaPath, "/master.m3u8") {
 		if fixedRung != "" {
 			mediaPath = fixedQualityURL(mediaPath, fixedRung)
+		} else {
+			current, _ := path["url"].(string)
+			_, query, _ := strings.Cut(current, "?")
+			params, _ := url.ParseQuery(query)
+			if maxBitrate := params.Get("maxBitrate"); maxBitrate != "" {
+				mediaPath += "?maxBitrate=" + url.QueryEscape(maxBitrate)
+			}
 		}
 		path["url"], path["readiness"] = mediaPath, "ready"
 	}

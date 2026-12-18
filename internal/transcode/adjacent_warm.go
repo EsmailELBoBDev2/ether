@@ -255,6 +255,9 @@ func (s *Session) adjacentWarmTimeLocked(demand bool, replacing *adjacentRungWar
 
 // A fixed presentation prepares another rung on the spare encoder slot.
 func (s *Session) prepareFixedFallbackLocked(ctx context.Context, track, segment int) error {
+	if s.closed {
+		return core.ErrNotAvailable
+	}
 	if s.segmentPublishedLocked(track, segment) {
 		return nil
 	}

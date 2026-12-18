@@ -1284,8 +1284,12 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			return
 		}
 		superseded = superseded || (waitingRun != 0 && waitingRun != s.runSeq)
+		warmSegment := s.deliveredSeg + 1
+		if warm := s.adjacentWarm; s.fixedVelaQuality() && warm != nil && warm.track == t {
+			warmSegment = max(warmSegment, warm.segment)
+		}
 		if (!s.adaptiveHLS || s.fixedVelaQuality()) && !superseded && seq >= s.movedBy && r.Method == http.MethodGet && r.Context().Err() == nil &&
-			(!s.isDASH() || r.Header.Get("Range") == "") && s.claimAdjacentWarmLocked(t, s.deliveredSeg+1) {
+			(!s.isDASH() || r.Header.Get("Range") == "") && s.claimAdjacentWarmLocked(t, warmSegment) {
 			changed := s.changed
 			s.mu.Unlock()
 			select {

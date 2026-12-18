@@ -645,6 +645,9 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	runRequested := time.Now()
 	cause := "rendition warm"
 	if warm == nil {
+		if fixed := s.fixedVelaTrack.Load(); fixed > 0 {
+			s.wantTrack = int(fixed) - 1
+		}
 		s.cancelAdjacentWarmLocked()
 		s.liveRecovering = false
 		cause = s.traceCause

@@ -42,6 +42,7 @@ func init() {
 }
 
 type Settings struct {
+	StatusFrame       *StatusFrame  `json:"statusFrame,omitempty"`
 	Enabled           bool          `json:"enabled"`
 	EpisodeBadges     *bool         `json:"episodeBadges"`
 	Status            bool          `json:"status"`
@@ -140,6 +141,7 @@ type Options struct {
 	Allowed            func(*core.User, *core.Title) bool
 	Facts              func(context.Context, *core.User, *core.Title) Facts
 	FactsFor           func(context.Context, *core.User, *core.Title, bool, bool) Facts
+	ReleaseEvidence    func(context.Context, []core.Title) (map[core.RatingKey]bool, map[core.RatingKey]bool)
 	PreparePage        func(context.Context, *core.User, []core.Title, bool, bool) context.Context
 	PosterSources      func(context.Context) PosterSources
 	OwnerPosterVersion func(*core.Title) string
@@ -323,6 +325,7 @@ func (s *Service) WithTitlePage(ctx context.Context, viewer *core.User, titles [
 	if err != nil || !cfg.Enabled || len(titles) == 0 {
 		return ctx, nil
 	}
+	ctx = s.withFrameEvidence(ctx, titles)
 	ctx = s.withPluginBadgesForTitles(ctx, cfg, titles)
 	needRatings := cfg.Ratings || (cfg.Status && cfg.RibbonTrigger == RibbonTriggerTopRated)
 	if needRatings && s.o.Ratings != nil {
@@ -736,13 +739,19 @@ func (s *Service) Labels(ctx context.Context, u *core.User, t *core.Title) []str
 	return report.Labels
 }
 func (s *Service) Version(ctx context.Context, u *core.User, t *core.Title, lang string) string {
+	version, _ := s.VersionWithReleaseLabel(ctx, u, t, lang)
+	return version
+}
+
+// VersionWithReleaseLabel shares the evaluated frame with row metadata.
+func (s *Service) VersionWithReleaseLabel(ctx context.Context, u *core.User, t *core.Title, lang string) (string, string) {
 	cfg, _ := s.resolvedSettings(ctx)
 	ctx = context.WithValue(ctx, previewSettingsKey{}, cfg)
 	p, b := s.Paths(ctx, u, t, lang)
 	if t.Type == core.TypeEpisode && !cfg.BadgesOnEpisodes() {
 		raw, _ := json.Marshal([]string{t.StillPath, b, t.LogoPath})
 		hash := sha256.Sum256(raw)
-		return hex.EncodeToString(hash[:8])
+		return hex.EncodeToString(hash[:8]), ""
 	}
 	if t.Type == core.TypeEpisode {
 		p = t.StillPath
@@ -759,6 +768,12 @@ func (s *Service) Version(ctx context.Context, u *core.User, t *core.Title, lang
 	parts := []any{s.posterVersion(), p, b, t.LogoPath, labels, pixelStyle(cfg, len(labels) > 0), "compositor-v6"}
 	if cfg.UsesStudioCompositor() {
 		parts = append(parts, studioPixelStyle(cfg), plan.Elements, "studio-v6")
+		if cfg.StatusFrame.active() {
+			parts = append(parts, cfg.StatusFrame, "status-frame-v2")
+		}
+		if cfg.AgeRatingFormat == AgeRatingCheck || cfg.AgeRatingFormat == AgeRatingNumber {
+			parts = append(parts, cfg.AgeRatingFormat)
+		}
 		if cfg.wantsNetworkArtwork(t, false) {
 			parts = append(parts, t.PosterBrand)
 		}
@@ -781,7 +796,7 @@ func (s *Service) Version(ctx context.Context, u *core.User, t *core.Title, lang
 	}
 	raw, _ := json.Marshal(parts)
 	hash := sha256.Sum256(raw)
-	return hex.EncodeToString(hash[:8])
+	return hex.EncodeToString(hash[:8]), plan.releaseLabel
 }
 
 func (s *Service) metadataImage(ctx context.Context, t *core.Title, path string, width int) ([]byte, string, error) {
@@ -954,6 +969,12 @@ func (s *Service) compositeStudioSized(ctx context.Context, data []byte, element
 	}
 	if len(elements.ratingIcons) > 0 {
 		parts = append(parts, elements.ratingIcons)
+	}
+	if settings.StatusFrame.active() {
+		parts = append(parts, settings.StatusFrame, "status-frame-v2")
+	}
+	if settings.AgeRatingFormat == AgeRatingCheck || settings.AgeRatingFormat == AgeRatingNumber {
+		parts = append(parts, settings.AgeRatingFormat)
 	}
 	_ = json.NewEncoder(hash).Encode(parts)
 	key := hex.EncodeToString(hash.Sum(nil))

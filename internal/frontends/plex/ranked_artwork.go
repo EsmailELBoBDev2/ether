@@ -241,13 +241,16 @@ func (s *Server) serveRankedPlaceholder(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 	var data []byte
-	if title.PosterPath != "" && s.svc().images != nil {
+	if original.Query().Get("studio") != "" {
+		data, _, _ = s.renderPlaceholderStudio(r, title, width)
+	}
+	if len(data) == 0 && title.PosterPath != "" && s.svc().images != nil {
 		image, err := s.svc().images.Get(r.Context(), s.svc().imageURL(title.PosterPath, tmdbSize(kitimages.PosterWidthBucket(width))), s.now())
 		if err != nil {
 			return false
 		}
 		data = image.Data
-	} else {
+	} else if len(data) == 0 {
 		generated, _, ok, err := frontend.RenderTitlePoster(r.Context(), s.svc().generatedPosters, title, kitimages.PosterWidthBucket(width))
 		if err != nil || !ok {
 			return false

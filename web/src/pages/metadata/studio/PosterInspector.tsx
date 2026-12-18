@@ -29,6 +29,7 @@ import { t } from "../../../i18n";
 import { useLocale } from "../../../i18n/react";
 import { searchSelectLabels } from "../../../i18n/appkit-labels";
 import {
+  DEFAULT_STATUS_FRAME,
   inferOverlaysEnabled,
   normalizeOverlays,
   type AgeStyle,
@@ -42,6 +43,7 @@ import {
   type Overlays,
   type QualityStyle,
   type RatingLayout,
+  type StatusFrame,
   type RatingPalette,
   type RibbonFinish,
   type RibbonShape,
@@ -390,6 +392,16 @@ function RatingLayoutPreview({ layout }: { layout: Exclude<RatingLayout, "" | "o
             fillOpacity="0.45"
           />
         </>
+      ) : layout === "info_strip" ? (
+        <>
+          <rect x="1" y="18" width="42" height="11" rx="3" fill="#080a10" fillOpacity="0.8" />
+          {[7, 21, 35].map((x, index) => (
+            <g key={x}>
+              <circle cx={x} cy="24" r="1.7" fill={["#6de8ad", "#e76153", "#ffd76c"][index]} />
+              <rect x={x + 2.6} y="23.2" width="5" height="1.6" rx="0.8" fill="#fff" />
+            </g>
+          ))}
+        </>
       ) : layout === "score_bar" ? (
         <>
           <rect
@@ -681,14 +693,19 @@ export function PosterInspector({
     onChange(next);
   };
 
+  const statusFrame = settings.statusFrame ?? { ...DEFAULT_STATUS_FRAME, enabled: false };
+  const editFrame = (patch: Partial<StatusFrame>) =>
+    commitPatch({ statusFrame: { ...statusFrame, ...patch } });
   const ageRatingFormatControl = (
-    <SegmentedToggle<"badge" | "text">
+    <SegmentedToggle<NonNullable<Overlays["ageRatingFormat"]>>
       label={t("Show the age rating as")}
       disabled={disabled}
       value={settings.ageRatingFormat ?? "text"}
       options={[
         { value: "badge", label: t("Badge") },
         { value: "text", label: t("Text") },
+        { value: "number", label: t("Age number") },
+        { value: "check", label: t("Age with check mark") },
       ]}
       onChange={(ageRatingFormat) => commitPatch({ ageRatingFormat })}
     />
@@ -1180,6 +1197,11 @@ export function PosterInspector({
                     value: "minimalist",
                     label: t("Minimalist"),
                     preview: <RatingLayoutPreview layout="minimalist" />,
+                  },
+                  {
+                    value: "info_strip",
+                    label: t("Soft info strip"),
+                    preview: <RatingLayoutPreview layout="info_strip" />,
                   },
                   {
                     value: "clean",
@@ -1775,6 +1797,73 @@ export function PosterInspector({
             onChange={(localize) => commitPatch({ localize })}
           />
         </div>
+      </InspectorSection>
+
+      <InspectorSection title={t("Release frame")} open={statusFrame.enabled}>
+        <SwitchRow
+          id="release-frame"
+          label={t("Show release frame")}
+          checked={statusFrame.enabled}
+          disabled={disabled}
+          onChange={(enabled) => editFrame({ enabled })}
+        />
+        {statusFrame.enabled ? (
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-2">
+              <ScrubNumber
+                label={t("Border thickness")}
+                min={2}
+                max={24}
+                value={statusFrame.thickness}
+                disabled={disabled}
+                onChange={(thickness) => editFrame({ thickness: Math.round(thickness) })}
+              />
+              <ScrubNumber
+                label={t("Corner roundness")}
+                min={0}
+                max={48}
+                value={statusFrame.radius}
+                disabled={disabled}
+                onChange={(radius) => editFrame({ radius: Math.round(radius) })}
+              />
+            </div>
+            <SwitchRow
+              id="release-frame-shadow"
+              label={t("Inner shadow")}
+              checked={statusFrame.shadow}
+              disabled={disabled}
+              onChange={(shadow) => editFrame({ shadow })}
+            />
+            <SegmentedToggle<StatusFrame["banner"]>
+              label={t("Banner edge")}
+              disabled={disabled}
+              value={statusFrame.banner}
+              onChange={(banner) => editFrame({ banner })}
+              options={[
+                { value: "top", label: t("Top") },
+                { value: "bottom", label: t("Bottom") },
+              ]}
+            />
+            <fieldset disabled={disabled} className="grid grid-cols-2 gap-2">
+              {(
+                [
+                  ["coming", t("Coming soon"), "#C62542"],
+                  ["expected", t("Expected release"), "#C62542"],
+                  ["waiting", t("Not available yet"), "#7738A3"],
+                  ["new", t("Newly added"), "#116C57"],
+                ] as const
+              ).map(([key, label, fallback]) => (
+                <ColorPicker
+                  key={key}
+                  label={label}
+                  value={statusFrame[key] || fallback}
+                  swatches={[fallback, "#C62542", "#7738A3", "#116C57", "#235C97", "#A44816"]}
+                  onChange={(color) => editFrame({ [key]: color })}
+                />
+              ))}
+            </fieldset>
+          </div>
+        ) : null}
       </InspectorSection>
 
       <InspectorSection title={t("Rating sources")} open={false}>

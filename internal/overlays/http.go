@@ -18,6 +18,7 @@ import (
 // as Plex; the caller supplies real catalog titles, never arbitrary image URLs.
 func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*core.User, error)) http.Handler {
 	r := chi.NewRouter()
+	r.Post("/import/{format:ether|kometa}", importStudioDesign)
 	get := func(pattern string, handler http.HandlerFunc) {
 		r.Get(pattern, handler)
 		r.Head(pattern, handler)
@@ -188,7 +189,12 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 			http.Error(w, "Invalid title", 400)
 			return
 		}
-		t, e := cat.Get(r.Context(), k)
+		var t *core.Title
+		if stored, ok := cat.(core.StoredTitleLookup); ok {
+			t, e = stored.StoredTitle(r.Context(), k)
+		} else {
+			t, e = cat.Get(r.Context(), k)
+		}
 		if e != nil || t == nil || t.Adult {
 			http.Error(w, "Title unavailable", 404)
 			return

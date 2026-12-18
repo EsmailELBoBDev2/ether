@@ -190,6 +190,10 @@ func (s *Server) decorateDiscoveryMetadata(ctx context.Context, pr *Request, t, 
 			}
 		}
 	}
+	if selected.ReleaseLabel != "" {
+		m.Tagline = selected.ReleaseLabel
+	}
+
 	if selected.PosterVersion != "" {
 		m.Thumb = discoveryArtworkURL(t.Key, "poster", selected.PosterVersion, pr.Language)
 		if t.Type != frontend.TypeEpisode {
@@ -407,6 +411,19 @@ func (s *Server) watchlistFutureTitle(ctx context.Context, pr *Request, key fron
 
 func (s *Server) watchlistArtworkAllowed(ctx context.Context, pr *Request, t *frontend.Title) bool {
 	return (s.admittedTitle(t) || s.futurePlaybackTitle(t)) && s.watchlistAllowedTitle(ctx, pr, t)
+}
+
+// The collection handler has already authorized the placeholder.
+func (s *Server) renderPlaceholderStudio(r *http.Request, t *frontend.Title, width int) ([]byte, string, error) {
+	d := s.discovery()
+	pr := FromContext(r.Context())
+	if d == nil || d.Overlays == nil || !d.SelectArtwork(r.Context(), pr.User, t, pr.Language).ReleaseFrame {
+		return nil, "", frontend.ErrNotFound
+	}
+	if width == 0 {
+		width = unsizedImageWidth(r, "poster", 500)
+	}
+	return d.RenderArtworkSized(r.Context(), pr.User, t, "poster", pr.Language, kitimages.PosterWidthBucket(width))
 }
 
 // serveDiscoveryPoster also serves Plex's photo transcode wrapper. Keep the

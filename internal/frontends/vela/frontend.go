@@ -664,7 +664,7 @@ func failWithPolicy(w http.ResponseWriter, policy any, viewer *frontend.Viewer, 
 		problem(w, 409, "source", "not_available")
 	case errors.Is(err, frontend.ErrImageGrantSigning):
 		logFailure(err, requests...)
-		problem(w, http.StatusInternalServerError, "server", "service_unavailable")
+		problem(w, http.StatusInternalServerError, "transient", "service_unavailable")
 	case errors.Is(err, frontend.ErrNotFound):
 		problem(w, 404, "not-found", "not_found")
 	case errors.Is(err, frontend.ErrForbidden):

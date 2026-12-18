@@ -72,6 +72,7 @@ func homeListing(ctx context.Context, experience frontend.Experience, viewer *fr
 // admitting a detached job. Include client shape and origin in its key.
 func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(frontend.WithHomeSourceReporter(r.Context(), i.host.ReportHomeSourceFailure))
 		v, _, err := i.viewer(r)
 		if err != nil || !frontend.HasHomeResponseBudget(r.Context()) || i.host.PageFreshness == nil {
 			next(w, r)

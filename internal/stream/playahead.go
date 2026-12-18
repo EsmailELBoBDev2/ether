@@ -471,5 +471,9 @@ func (s *source) playTarget() (c *cursor, from, to int64, ok bool) {
 		from = max(from, c.next+min(c.window, share))
 	}
 	to = min(c.next+depth, s.plan.size)
+	if end := s.plan.beforeRARGap(c.next, to); end < to {
+		to = end
+		from = min(from, to)
+	}
 	return c, from, to, true
 }

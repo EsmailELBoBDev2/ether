@@ -2750,8 +2750,10 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		if req.PreferredOnly {
 			return nil, err
 		}
-		if res := s.lastResort(ctx, inconclusive, t.Key, preferred.candidates, &trace); res != nil {
-			return res, nil
+		if !errors.Is(err, errOnDemandForeground) && !errors.Is(err, core.ErrPreparing) {
+			if res := s.lastResort(ctx, inconclusive, t.Key, preferred.candidates, &trace); res != nil {
+				return res, nil
+			}
 		}
 		if len(preferred.candidates) == 0 {
 			return nil, failed(err)
@@ -3017,12 +3019,17 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		budgetErr = errors.Join(budgetErr, primaryErr)
 		primaryErr = nil
 	}
-	if primaryErr != nil {
+	// If a primary check timed out, let the remaining eligible tiers
+	// validate within the existing Play budget before settling the timeout.
+	deferTimeout := preferCheckedTimeoutFallback(ctx, &trace) && hasUnverified(ctx) && !errors.Is(primaryErr, errOnDemandForeground) && !errors.Is(primaryErr, errHealthBudget)
+	if primaryErr != nil && !deferTimeout {
 		if ctx.Err() == nil && !errors.Is(primaryErr, errOnDemandForeground) && onlyUncachedOrDead(primary, &trace) {
 			primaryUncached = true
 		} else {
-			if res := s.lastResort(ctx, inconclusive, t.Key, concat(lead, primary, downgrades), &trace); res != nil {
-				return res, nil
+			if !errors.Is(primaryErr, errOnDemandForeground) {
+				if res := s.lastResort(ctx, inconclusive, t.Key, concat(lead, primary, downgrades), &trace); res != nil {
+					return res, nil
+				}
 			}
 			tried := concat(lead, primary)
 			if i, payload, uerr, ok := s.uncachedOutcome(ctx, tried, results, &trace); ok {
@@ -3041,7 +3048,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	if !rescueHandled && searchErr == nil && ctx.Err() == nil && core.SpeculativeIndexerWork(ctx) {
 		rescueSkipped = true
 		core.NoteSearchIncomplete(ctx)
-	} else if !rescueHandled && searchErr == nil && ctx.Err() == nil {
+	} else if !rescueHandled && searchErr == nil && ctx.Err() == nil && !pastPlayDeadlineWithUnverified(ctx) {
 		var answer rescueAnswer
 		if rescueReady == nil {
 			answer = discoverRescue(ctx, false)
@@ -3100,7 +3107,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			cands = append(cands, rescueCands...)
 		}
 	}
-	if len(downgrades) > 0 && ctx.Err() == nil {
+	if len(downgrades) > 0 && ctx.Err() == nil && (!deferTimeout || !pastPlayDeadlineWithUnverified(ctx)) {
 		sort.SliceStable(downgrades, func(i, j int) bool {
 			return compareCandidates(downgrades[i], downgrades[j])
 		})
@@ -3126,6 +3133,17 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			trace.Downgrade = downgradeNote(reference, res.Release, len(primary) > 0)
 		}
 		return res, nil
+	}
+	if deferTimeout && primaryErr != nil {
+		tried := concat(lead, primary, rescuePrimary, downgrades)
+		if i, payload, err, ok := s.uncachedOutcome(ctx, tried, results, &trace); ok {
+			if i >= 0 {
+				return s.acceptResolution(ctx, t.Key, tried, i, payload, &trace), nil
+			}
+			return nil, err
+		}
+		trace.Err = primaryErr.Error()
+		return nil, primaryErr
 	}
 	if res, err := tryIDOnly(); res != nil || err != nil {
 		return res, err

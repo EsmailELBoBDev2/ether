@@ -65,13 +65,14 @@ type source struct {
 	healthyOnce             sync.Once
 	liveStart, missingStart uint64
 
-	recovery  repairObserver
-	bulk      *bulkReader
-	e         *Engine
-	rel       *release
-	plan      *plan
-	releaseID string
-	fo        fetchOpts
+	recovery             repairObserver
+	bulk                 *bulkReader
+	e                    *Engine
+	rel                  *release
+	plan                 *plan
+	releaseID            string
+	fo                   fetchOpts
+	reportResolvedLayout func()
 
 	// prefixFailed is set once early bytes of this source failed their
 	// confirmation: its reads then take the ordinary path only.
@@ -388,6 +389,9 @@ func (s *source) readAtOpts(parent context.Context, p []byte, off int64, ahead b
 		}
 		return n, err
 	}
+	if s.reportResolvedLayout != nil && !s.plan.hasRARGap() {
+		s.reportResolvedLayout()
+	}
 	if cb := s.e.opts.OnHealthy; cb != nil && prio == core.PriorityLive && n > 0 && s.rel.liveArticles.Load() > s.liveStart && !core.IsBackgroundCheck(parent) {
 		s.healthyOnce.Do(func() {
 			e := s.e
@@ -475,7 +479,10 @@ func readPlan(ctx context.Context, e *Engine, rel *release, p *plan, buf []byte,
 			// headers are checked; they are usually right. The read below
 			// joins the same flights, so these waiters are canceled and
 			// joined before returning, and never enter repair themselves.
-			stop := speculate(ctx, e, rel, p, pcs, prio, fo)
+			stop := func() {}
+			if !p.uniformRAR {
+				stop = speculate(ctx, e, rel, p, pcs, prio, fo)
+			}
 			err := p.ensure(ctx, v, unverified)
 			next := p.layout()
 			if err != nil || next == nil || next.version != lay.version {
@@ -486,6 +493,9 @@ func readPlan(ctx context.Context, e *Engine, rel *release, p *plan, buf []byte,
 				continue
 			}
 			defer stop()
+		}
+		if p.layout() != lay {
+			continue
 		}
 		var n int
 		for _, pc := range pcs {
@@ -963,7 +973,11 @@ func (s *source) scheduleCursor(from, to int64, c *cursor) int64 {
 		if _, limit, valid := s.cursorWindow(c); !valid || from+pc.bufOff >= limit {
 			return from + pc.bufOff
 		}
-		if !s.plan.isVerified(pc.vol) {
+		verified := s.plan.isVerified(pc.vol)
+		if s.plan.layout() != lay || (!verified && s.plan.hasRARGap()) {
+			return from + pc.bufOff
+		}
+		if !verified {
 			// A failed verification must not become a self-sustaining retry
 			// loop. Non-backoff failures wait for a new foreground demand
 			// read; provider backoff pauses read-ahead without poisoning the
@@ -1117,9 +1131,11 @@ func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, rele
 	if offset >= p.size || length <= 0 {
 		return nil
 	}
-	if length > p.size-offset {
-		length = p.size - offset
+	end := p.beforeRARGap(offset, offset+min(length, p.size-offset))
+	if end <= offset {
+		return nil
 	}
+	length = end - offset
 	fo := fetchOpts{cacheID: releaseID, noHot: e.cache != nil && releaseID != "", meter: o.meter, drain: o.drain}
 	if err := p.ensure(ctx, verifier{e: e, prio: core.PriorityPrefetch, fo: fo}, volsOf(p.fetchPieces(offset, length))); err != nil {
 		return err

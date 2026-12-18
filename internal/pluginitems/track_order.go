@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -115,11 +116,18 @@ func backfillTrackOrder(ctx context.Context, tx *sql.Tx) error {
 		if err != nil {
 			return err
 		}
-		for _, item := range items {
-			if _, err := tx.ExecContext(ctx, "UPDATE plugin_items SET track_order=? WHERE item_ref=?", storedTrackOrder(item), string(item.Ref)); err != nil {
+		if len(items) > 0 {
+			args := make([]any, 0, 2*len(items))
+			for _, item := range items {
+				args = append(args, string(item.Ref), storedTrackOrder(item))
+			}
+			values := strings.TrimSuffix(strings.Repeat("(CAST(? AS TEXT),CAST(? AS TEXT)),", len(items)), ",")
+			if _, err := tx.ExecContext(ctx, `WITH orders(ref, sort_key) AS (VALUES `+values+`)
+				UPDATE plugin_items AS i SET track_order=orders.sort_key
+				FROM orders WHERE i.item_ref=orders.ref`, args...); err != nil {
 				return err
 			}
-			cursor = string(item.Ref)
+			cursor = string(items[len(items)-1].Ref)
 		}
 		if len(items) < batchSize {
 			break

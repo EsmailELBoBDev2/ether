@@ -70,7 +70,7 @@ func (s *Service) backfillConsoleEvidence(ctx context.Context) {
 		key                         core.RatingKey
 	}
 	generations := map[string]string{}
-	for _, feed := range s.d.Feeds.FeedSources() {
+	for _, feed := range s.feedSources() {
 		generations[feed.ID] = feed.Generation
 	}
 	lastID, lastSource := "", ""

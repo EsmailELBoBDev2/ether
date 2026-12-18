@@ -146,25 +146,43 @@ func hashGatePolicy(version, policy string, usenet, torrent bool, feeds []core.R
 	return hex.EncodeToString(h.Sum(sum[:0]))
 }
 
-func (s *Service) policyFeeds() []core.ReleaseFeed {
-	if s.d.LegacyPolicy {
-		if feeds, ok := s.d.Feeds.(interface{ FeedSourcesForUpgrade() []core.ReleaseFeed }); ok {
-			return feeds.FeedSourcesForUpgrade()
+func (s *Service) feedUpgradeState() FeedUpgradeState {
+	if s.d.FeedUpgradeState == nil {
+		return FeedUpgradeComplete
+	}
+	return s.d.FeedUpgradeState()
+}
+
+func (s *Service) feedSources() []core.ReleaseFeed {
+	return s.feedsForUpgradeState(s.feedUpgradeState())
+}
+
+func (s *Service) feedsForUpgradeState(mode FeedUpgradeState) []core.ReleaseFeed {
+	if mode != FeedUpgradeComplete {
+		if source, ok := s.d.Feeds.(interface{ FeedSourcesForUpgrade() []core.ReleaseFeed }); ok {
+			feeds := source.FeedSourcesForUpgrade()
+			if mode == FeedUpgradeWaitingForPeers {
+				for i := range feeds {
+					feeds[i].Generation = feeds[i].LegacyGeneration
+				}
+			}
+			return feeds
 		}
 	}
 	return s.d.Feeds.FeedSources()
 }
 
-func (s *Service) gatePolicy(settings string, usenet, torrent bool, feeds []core.ReleaseFeed, ids []string) string {
-	if s.d.LegacyPolicy {
+func gatePolicyForUpgrade(settings string, usenet, torrent bool, feeds []core.ReleaseFeed, ids []string, mode FeedUpgradeState) string {
+	if mode != FeedUpgradeComplete {
 		return legacyGatePolicy(settings, usenet, torrent, feeds, ids)
 	}
 	return computeGatePolicy(settings, usenet, torrent, feeds, ids)
 }
 
 func (s *Service) currentGatePolicy() string {
-	policy, cfg, usenet, torrent := s.discoverySnapFull()
-	return s.gatePolicy(policy, usenet, torrent, s.policyFeeds(), cfg.IndexerIDs)
+	mode := s.feedUpgradeState()
+	policy, cfg, usenet, torrent := s.discoverySnapFull(mode)
+	return gatePolicyForUpgrade(policy, usenet, torrent, s.feedsForUpgradeState(mode), cfg.IndexerIDs, mode)
 }
 
 type gateOpening struct {

@@ -193,7 +193,7 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 		}
 		if atHead && len(releases) < size && !f.SinglePage {
 			// Recent may have loaded page limits after the descriptor was read.
-			for _, source := range s.d.Feeds.FeedSources() {
+			for _, source := range s.feedSources() {
 				if source.ID == f.ID {
 					size = min(size, pageSize(source))
 					break

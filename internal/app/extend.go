@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/agent/tools"
@@ -12,9 +13,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/extend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
-	"github.com/braedonsaunders/ether/internal/newznab"
-	"github.com/braedonsaunders/ether/internal/plugins"
-	"github.com/braedonsaunders/ether/internal/plugins/adapters"
 	"github.com/braedonsaunders/ether/internal/plugins/studio"
 )
 
@@ -49,36 +47,21 @@ func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) error {
 			}
 		})
 	}
-	var legacyPolicy bool
+	var upgradeState atomic.Uint32
 	if !a.opts.fixtureDisableAvailability {
 		// Installed add-ons join the runtime indexer list after the plugin
 		// manager starts. Include them before publishing availability.
 		a.reapplyAddonIndexers()
-		saved := a.cfg.Read()
-		records, inventoryErr := plugins.LoadSourceUpgradeRecords(ctx, a.db, a.cfg)
-		if inventoryErr != nil {
-			a.log.Warn("Some add-on sources could not be read for the availability upgrade; they will retry on restart", "error", inventoryErr)
-		}
-		indexers := make([]config.Indexer, 0, len(saved.Indexers))
-		for _, row := range saved.Indexers {
-			indexers = append(indexers, saved.IndexerWithProwlarrKey(row))
-		}
-		indexers = adapters.OrderSourceRows(indexers, adapters.PluginSourceRows(records, saved.PluginIndexers, true))
-		if err := availability.MigrateFeedGenerations(ctx, a.db, newznab.FeedGenerationUpgrades(indexers)); err != nil {
-			step()
-			return fmt.Errorf("availability feed generation upgrade: %w", err)
-		}
-		// A failed plugin host may have omitted active feeds from the old
-		// policy's input. Leave the policy marker pending until a clean boot.
-		complete := inventoryErr == nil && (a.pluginsRT != nil || len(records) == 0)
-		migrated, err := availability.MigrateFeedPolicy(ctx, a.db, saved, a.indexers.FeedSourcesForUpgrade(), complete)
+		state, err := a.upgradeAvailabilityFeeds(ctx)
 		if err != nil {
 			step()
-			return fmt.Errorf("availability policy upgrade: %w", err)
+			return fmt.Errorf("availability upgrade: %w", err)
 		}
-		legacyPolicy = !migrated
+		upgradeState.Store(uint32(state))
 	}
-	a.optionalStartup(ctx, "availability", "Availability checks", a.buildAvailability(legacyPolicy))
+	a.optionalStartup(ctx, "availability", "Availability checks", a.buildAvailability(func() availability.FeedUpgradeState {
+		return availability.FeedUpgradeState(upgradeState.Load())
+	}))
 	step()
 	step = a.startupStep("assistant transcript upgrade")
 	_, err = a.migrateAssistantTranscripts(ctx)
@@ -95,6 +78,30 @@ func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) error {
 		stopMigration()
 		migration.Wait()
 	})
+	if availability.FeedUpgradeState(upgradeState.Load()) == availability.FeedUpgradeWaitingForPeers {
+		migration.start(func() {
+			ticker := time.NewTicker(time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-migrationCtx.Done():
+					return
+				case <-ticker.C:
+					state, err := a.upgradeAvailabilityFeeds(migrationCtx)
+					if err != nil {
+						if migrationCtx.Err() == nil {
+							a.log.Warn("Could not finish the availability upgrade", "error", err)
+						}
+						return
+					}
+					if state != availability.FeedUpgradeWaitingForPeers {
+						upgradeState.Store(uint32(state))
+						return
+					}
+				}
+			}
+		})
+	}
 	migration.start(func() {
 		if err := a.favorites.BackfillRoles(migrationCtx); err != nil && migrationCtx.Err() == nil {
 			a.log.Warn("Could not fill favorite roles", "error", err)

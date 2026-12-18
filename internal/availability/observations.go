@@ -184,7 +184,7 @@ func (s *Service) seedCached(ctx context.Context) error {
 	for i := range rs {
 		rs[i].Info = releaseparse.Parse(rs[i].Name)
 	}
-	feeds := snapshotSources(s.d.Feeds.FeedSources())
+	feeds := snapshotSources(s.feedSources())
 	bySource := map[string][]core.Release{}
 	for _, r := range rs {
 		if f := feeds.origin(r); f.ID != "" {

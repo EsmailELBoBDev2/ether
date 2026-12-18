@@ -68,29 +68,30 @@ ON CONFLICT(source_id,generation,release_id,rating_key) DO NOTHING`, u.Current, 
 	return tx.Commit()
 }
 
+const feedPolicyUpgradeVersion = 2
+
+func FeedPolicyMigrated(ctx context.Context, db *sql.DB) (bool, error) {
+	var done bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM availability_feed_generation_upgrades WHERE version=?)`, feedPolicyUpgradeVersion).Scan(&done)
+	return done, err
+}
+
 // MigrateFeedPolicy atomically publishes the policy relabel for the cluster.
-// A complete source inventory is required to reconstruct the current legacy
-// gate key. Source generation progress is committed independently.
-func MigrateFeedPolicy(ctx context.Context, db *sql.DB, cfg config.Config, feeds []core.ReleaseFeed, complete bool) (bool, error) {
-	const policyVersion = 2
-	if !complete {
-		var done bool
-		err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM availability_feed_generation_upgrades WHERE version=?)`, policyVersion).Scan(&done)
-		return done, err
-	}
+// The caller must supply the complete source inventory for the legacy gate.
+func MigrateFeedPolicy(ctx context.Context, db *sql.DB, cfg config.Config, feeds []core.ReleaseFeed) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer tx.Rollback()
 
-	res, err := tx.ExecContext(ctx, `INSERT INTO availability_feed_generation_upgrades(version) VALUES(?) ON CONFLICT(version) DO NOTHING`, policyVersion)
+	res, err := tx.ExecContext(ctx, `INSERT INTO availability_feed_generation_upgrades(version) VALUES(?) ON CONFLICT(version) DO NOTHING`, feedPolicyUpgradeVersion)
 	if err != nil {
-		return false, err
+		return err
 	}
 	claimed, err := res.RowsAffected()
 	if err != nil || claimed == 0 {
-		return err == nil, err
+		return err
 	}
 
 	usenet, torrent := settingsUsable(cfg, ""), settingsUsable(cfg, core.ProtocolTorrent)
@@ -113,16 +114,13 @@ ON CONFLICT(policy) DO NOTHING`,
 		`UPDATE availability_title_checks SET gate_policy=? WHERE gate_policy=?`,
 	} {
 		if _, err := tx.ExecContext(ctx, query, current, previousGate); err != nil {
-			return false, fmt.Errorf("relabel gate policy: %w", err)
+			return fmt.Errorf("relabel gate policy: %w", err)
 		}
 	}
 	for _, table := range []string{"availability_releases", "catalog_release_evidence", "catalog_release_audio_langs"} {
 		if _, err := tx.ExecContext(ctx, `UPDATE `+table+` SET policy=? WHERE policy=?`, current, previousPolicy); err != nil {
-			return false, fmt.Errorf("relabel %s policy: %w", table, err)
+			return fmt.Errorf("relabel %s policy: %w", table, err)
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return false, err
-	}
-	return true, nil
+	return tx.Commit()
 }

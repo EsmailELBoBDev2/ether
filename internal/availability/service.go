@@ -42,19 +42,25 @@ type Validator interface {
 	FeedCandidate(context.Context, *core.Title, core.Release) (core.Release, string, error)
 	VerifyFeedCandidate(context.Context, *core.Title, core.Release) error
 }
+type FeedUpgradeState uint8
+
+const (
+	FeedUpgradeComplete FeedUpgradeState = iota
+	FeedUpgradePolicyPending
+	FeedUpgradeWaitingForPeers
+)
+
 type Deps struct {
-	// LegacyPolicy keeps existing policy keys when startup cannot finish
-	// reading the source inventory required by the upgrade.
-	LegacyPolicy    bool
-	DB              *sql.DB
-	Config          func() config.Config
-	Feeds           Feeds
-	Catalog         Catalog
-	Validator       Validator
-	Seal            func(string) (string, error)
-	Open            func(string) (string, error)
-	CacheCheck      func(context.Context, []string) (map[string]bool, bool)
-	CacheCheckFiles func(context.Context, []string) (map[string]bool, map[string][][]debrid.File, bool)
+	FeedUpgradeState func() FeedUpgradeState
+	DB               *sql.DB
+	Config           func() config.Config
+	Feeds            Feeds
+	Catalog          Catalog
+	Validator        Validator
+	Seal             func(string) (string, error)
+	Open             func(string) (string, error)
+	CacheCheck       func(context.Context, []string) (map[string]bool, bool)
+	CacheCheckFiles  func(context.Context, []string) (map[string]bool, map[string][][]debrid.File, bool)
 	// CachedRelease reports a provider-confirmed cached file without a request.
 	CachedRelease func(core.Release) bool
 	PackFiles     func(context.Context, core.Release) (func(*core.ReleaseTarget) bool, bool)
@@ -124,6 +130,7 @@ type discoverySnap struct {
 	avail           config.Availability
 	usenet, torrent bool
 	ready           bool
+	legacyPolicy    bool
 }
 
 func New(d Deps) (*Service, error) {
@@ -227,30 +234,31 @@ func (s *Service) decode(raw string) (core.Release, error) {
 }
 
 func (s *Service) policy() string {
-	if s.d.LegacyPolicy {
-		stamp, _ := s.discoverySnap()
-		return stamp
+	mode := s.feedUpgradeState()
+	settings, cfg, usenet, torrent := s.discoverySnapFull(mode)
+	if mode != FeedUpgradeComplete {
+		return settings
 	}
-	return s.currentGatePolicy()
+	return computeGatePolicy(settings, usenet, torrent, s.feedsForUpgradeState(mode), cfg.IndexerIDs)
 }
 
-func (s *Service) policyForConfig(c config.Config) string {
+func (s *Service) policyForConfig(c config.Config, mode FeedUpgradeState) string {
 	if s.d.ConfigGeneration == nil {
-		return s.settingsPolicy(c)
+		return settingsPolicyForUpgrade(c, mode)
 	}
 	gen := s.d.ConfigGeneration()
 	s.snapMu.RLock()
-	if s.snap.ready && s.snap.gen == gen {
+	if s.snap.ready && s.snap.gen == gen && s.snap.legacyPolicy == (mode != FeedUpgradeComplete) {
 		stamp := s.snap.policy
 		s.snapMu.RUnlock()
 		return stamp
 	}
 	s.snapMu.RUnlock()
-	stamp := s.settingsPolicy(c)
+	stamp := settingsPolicyForUpgrade(c, mode)
 	if s.d.ConfigGeneration() == gen {
 		s.snapMu.Lock()
-		if !(s.snap.ready && s.snap.gen == gen) {
-			s.snap = discoverySnap{gen: gen, policy: stamp, avail: c.Availability, usenet: settingsUsable(c, ""), torrent: settingsUsable(c, core.ProtocolTorrent), ready: true}
+		if !(s.snap.ready && s.snap.gen == gen && s.snap.legacyPolicy == (mode != FeedUpgradeComplete)) {
+			s.snap = discoverySnap{gen: gen, policy: stamp, avail: c.Availability, usenet: settingsUsable(c, ""), torrent: settingsUsable(c, core.ProtocolTorrent), ready: true, legacyPolicy: mode != FeedUpgradeComplete}
 		} else {
 			stamp = s.snap.policy
 		}
@@ -261,14 +269,14 @@ func (s *Service) policyForConfig(c config.Config) string {
 
 // discoverySnap reads the config once per generation. A browse of many rows
 // used to clone it on every visibility check.
-func (s *Service) discoverySnapFull() (string, config.Availability, bool, bool) {
+func (s *Service) discoverySnapFull(mode FeedUpgradeState) (string, config.Availability, bool, bool) {
 	if s.d.ConfigGeneration == nil {
 		c := s.cfg()
-		return s.settingsPolicy(c), c.Availability, settingsUsable(c, ""), settingsUsable(c, core.ProtocolTorrent)
+		return settingsPolicyForUpgrade(c, mode), c.Availability, settingsUsable(c, ""), settingsUsable(c, core.ProtocolTorrent)
 	}
 	gen := s.d.ConfigGeneration()
 	s.snapMu.RLock()
-	if s.snap.ready && s.snap.gen == gen {
+	if s.snap.ready && s.snap.gen == gen && s.snap.legacyPolicy == (mode != FeedUpgradeComplete) {
 		stamp, avail, u, t := s.snap.policy, s.snap.avail, s.snap.usenet, s.snap.torrent
 		s.snapMu.RUnlock()
 		return stamp, avail, u, t
@@ -277,12 +285,12 @@ func (s *Service) discoverySnapFull() (string, config.Availability, bool, bool) 
 	c := s.cfg()
 	u, t := settingsUsable(c, ""), settingsUsable(c, core.ProtocolTorrent)
 	if s.d.ConfigGeneration() != gen {
-		return s.settingsPolicy(c), c.Availability, u, t
+		return settingsPolicyForUpgrade(c, mode), c.Availability, u, t
 	}
-	stamp := s.settingsPolicy(c)
+	stamp := settingsPolicyForUpgrade(c, mode)
 	s.snapMu.Lock()
-	if !(s.snap.ready && s.snap.gen == gen) {
-		s.snap = discoverySnap{gen: gen, policy: stamp, avail: c.Availability, usenet: u, torrent: t, ready: true}
+	if !(s.snap.ready && s.snap.gen == gen && s.snap.legacyPolicy == (mode != FeedUpgradeComplete)) {
+		s.snap = discoverySnap{gen: gen, policy: stamp, avail: c.Availability, usenet: u, torrent: t, ready: true, legacyPolicy: mode != FeedUpgradeComplete}
 	} else {
 		stamp = s.snap.policy
 		c.Availability = s.snap.avail
@@ -293,12 +301,12 @@ func (s *Service) discoverySnapFull() (string, config.Availability, bool, bool) 
 }
 
 func (s *Service) discoverySnap() (string, config.Availability) {
-	stamp, avail, _, _ := s.discoverySnapFull()
+	stamp, avail, _, _ := s.discoverySnapFull(s.feedUpgradeState())
 	return stamp, avail
 }
 
-func (s *Service) settingsPolicy(c config.Config) string {
-	if s.d.LegacyPolicy {
+func settingsPolicyForUpgrade(c config.Config, mode FeedUpgradeState) string {
+	if mode != FeedUpgradeComplete {
 		return legacySettingsPolicy(c)
 	}
 	return settingsPolicy(c)
@@ -334,7 +342,7 @@ func (s *Service) budgets() config.Availability {
 	_, raw := s.discoverySnap()
 	var caps []config.IndexerCap
 	if s.d.Feeds != nil {
-		for _, f := range s.d.Feeds.FeedSources() {
+		for _, f := range s.feedSources() {
 			if !selected(raw.IndexerIDs, f.ID) {
 				continue
 			}
@@ -509,7 +517,7 @@ func (s *Service) cycle(ctx context.Context, seedDiscovery bool) error {
 	}
 	if cfg.Monitor {
 		live := s.budgets()
-		feeds := s.d.Feeds.FeedSources()
+		feeds := s.feedSources()
 		type due struct {
 			f         core.ReleaseFeed
 			at        int64
@@ -1066,7 +1074,7 @@ func (s *Service) BeginObservation(ctx context.Context, t *core.Title, r core.Re
 	if r.Info.Title == "" && r.Name != "" {
 		r.Info = releaseparse.Parse(r.Name)
 	}
-	sources := snapshotSources(s.d.Feeds.FeedSources())
+	sources := snapshotSources(s.feedSources())
 	f := sources.origin(r)
 	attributable := f.ID != "" || sources.canUseProbeOrigin(r)
 	if f.ID == "" && attributable {
@@ -1139,7 +1147,7 @@ func (s *Service) candidates(ctx context.Context, key core.RatingKey, id string,
 		args = append(args, id)
 	}
 	allowed := []string{"(source_id='probe' AND generation='probe')"}
-	for _, feed := range s.d.Feeds.FeedSources() {
+	for _, feed := range s.feedSources() {
 		allowed = append(allowed, "(source_id=? AND generation=?)")
 		args = append(args, feed.ID, feed.Generation)
 	}

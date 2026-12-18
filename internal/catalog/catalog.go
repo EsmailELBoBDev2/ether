@@ -327,6 +327,7 @@ type Catalog struct {
 	hydrateMu          sync.Mutex
 	hydrating          map[string]*hydration
 	hydrationChanged   chan struct{}                // hydrateMu; wakes viewers queued for admission
+	seasonRepairAfter  map[int64]time.Time          // hydrateMu; cooldown for season-summary repair
 	seasonLoaded       map[int64]refreshFailure     // hydrateMu; short discovery cooldown
 	seasonLoading      map[int64]*hydration         // hydrateMu; orchestration never holds a provider slot
 	orderedSeasonLoads map[orderFetchKey]*hydration // hydrateMu; alternate-order discovery

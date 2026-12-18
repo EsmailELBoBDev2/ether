@@ -149,14 +149,10 @@ func (c *Catalog) localDetail(ctx context.Context, key core.RatingKey) (*core.Ti
 // coldShowSeasons includes premiered summaries while their episode mirrors
 // are pending. Both row types come from the same indexed season read.
 func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core.Title, error) {
-	refresh := showRefreshKey(show.Key.TMDB())
-	repair := func(bg context.Context) error {
-		return c.fetchShowDetails(bg, show.Key.TMDB())
-	}
 	read := func() ([]core.Title, error) {
 		items, derived, err := c.showSeasonsFromMirror(ctx, show, true)
-		if err == nil && (derived || len(items) == 0 && show.ChildCount > 0) && !c.refreshMissed(refresh) {
-			_ = c.hydrate(ctx, refresh, 0, repair)
+		if err == nil && (derived || len(items) == 0 && show.ChildCount > 0) {
+			c.repairShowSeasonsLater(ctx, show.Key, derived)
 		}
 		return items, err
 	}
@@ -183,6 +179,52 @@ func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core
 		}
 	}
 	return items, nil
+}
+
+func (c *Catalog) repairShowSeasonsLater(ctx context.Context, key core.RatingKey, derived bool) {
+	id := key.TMDB()
+	refresh := showRefreshKey(id)
+	c.hydrateMu.Lock()
+	coolingDown := c.now().Before(c.seasonRepairAfter[id])
+	c.hydrateMu.Unlock()
+	if coolingDown || c.refreshMissed(refresh) {
+		return
+	}
+	_ = c.hydrate(ctx, refresh, 0, func(bg context.Context) error {
+		if !derived {
+			// A fresh provider snapshot can legitimately have no listable
+			// seasons. Check inside the flight in case another read just
+			// published that snapshot.
+			stored, err := c.loadByKey(bg, key)
+			if err != nil || c.showFresh(stored) {
+				return err
+			}
+		}
+		c.hydrateMu.Lock()
+		now := c.now()
+		if now.Before(c.seasonRepairAfter[id]) || c.refreshMissed(refresh) {
+			c.hydrateMu.Unlock()
+			return nil
+		}
+		c.hydrateMu.Unlock()
+		defer func() {
+			// Publish the cooldown before releasing the shared show flight,
+			// including when the provider fails or returns zero seasons.
+			c.hydrateMu.Lock()
+			defer c.hydrateMu.Unlock()
+			now := c.now()
+			for showID, until := range c.seasonRepairAfter {
+				if !now.Before(until) {
+					delete(c.seasonRepairAfter, showID)
+				}
+			}
+			if c.seasonRepairAfter == nil {
+				c.seasonRepairAfter = make(map[int64]time.Time)
+			}
+			c.seasonRepairAfter[id] = now.Add(refreshMissTTL)
+		}()
+		return c.fetchShowDetails(bg, id)
+	})
 }
 
 func (c *Catalog) showSeasonsFromMirror(ctx context.Context, show *core.Title, includeSummaries bool) ([]core.Title, bool, error) {

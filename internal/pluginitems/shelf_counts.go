@@ -3,6 +3,7 @@ package pluginitems
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -19,14 +20,12 @@ INSERT INTO plugin_shelf_item_count(kind,item_ref,total)
 func init() {
 	store.Register("plugin_shelf_projection_order", 2, "CREATE INDEX plugin_item_members_reverse ON plugin_item_members(member_ref,item_ref);")
 	store.RegisterDialect("plugin_shelf_projection_order", 2, store.Postgres, `CREATE INDEX plugin_item_members_reverse ON plugin_item_members(member_ref COLLATE "C",item_ref);`)
-	store.Register("plugin_shelf_projection_backfill", 2, "")
-	store.RegisterDeferredPostgresApply("plugin_shelf_projection_backfill", 2, func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `LOCK TABLE plugin_items, plugin_item_members, plugin_item_parts IN SHARE MODE;
-			DELETE FROM plugin_shelf_item_count;`+shelfCountBackfill)
-		return err
-	})
+	store.Register(shelfProjectionBackfill, 2, "")
+	store.RegisterPostgresChunks(shelfProjectionBackfill, 2, backfillShelfItemCountChunk)
 	store.Register("pluginitems", 79, shelfCountSchema(store.SQLite))
 	store.RegisterDialect("pluginitems", 79, store.Postgres, shelfCountSchema(store.Postgres))
+	store.Register("pluginitems", 85, "")
+	store.RegisterDialect("pluginitems", 85, store.Postgres, shelfCountTriggers(store.Postgres))
 	store.RegisterLocalTable("plugin_shelf_item_count")
 	store.RegisterRestore("pluginitems_shelf_item_count", func(ctx context.Context, tx *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
@@ -34,6 +33,42 @@ func init() {
 			return err
 		}, nil
 	}, "plugin_shelf_item_count")
+}
+
+func backfillShelfItemCountChunk(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+	refs, err := shelfProjectionItemPage(ctx, tx, cursor, false)
+	if err != nil || len(refs) == 0 {
+		return cursor, len(refs) == 0, err
+	}
+	encoded, err := json.Marshal(refs)
+	if err != nil {
+		return cursor, false, err
+	}
+	const wanted = "SELECT value COLLATE \"C\" AS item_ref FROM jsonb_array_elements_text(CAST(? AS JSONB))"
+	// Take the same tally row locks as the delta triggers before reading
+	// the source. The next statement sees everything committed before the
+	// locks, while a pending delta applies after the exact count is set.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_shelf_item_count(kind,item_ref,total)
+		SELECT kind,item_ref,0 FROM (`+wanted+`) wanted
+		CROSS JOIN (VALUES ('member'),('part')) kinds(kind) ORDER BY item_ref,kind
+		ON CONFLICT(kind,item_ref) DO UPDATE SET total=plugin_shelf_item_count.total`, string(encoded)); err != nil {
+		return cursor, false, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_shelf_item_count(kind,item_ref,total)
+		SELECT c.kind,w.item_ref,c.total FROM (`+wanted+`) w
+		CROSS JOIN LATERAL (
+			SELECT 'part' AS kind,COUNT(*) AS total FROM plugin_item_parts p WHERE p.item_ref=w.item_ref
+			UNION ALL
+			SELECT 'member',COUNT(*) FROM plugin_item_members m JOIN plugin_items i ON i.item_ref=m.member_ref WHERE m.item_ref=w.item_ref
+		) c ORDER BY w.item_ref,c.kind
+		ON CONFLICT(kind,item_ref) DO UPDATE SET total=excluded.total`, string(encoded)); err != nil {
+		return cursor, false, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_shelf_item_count WHERE item_ref IN (`+wanted+`) AND kind IN ('member','part') AND total=0`,
+		string(encoded)); err != nil {
+		return cursor, false, err
+	}
+	return refs[len(refs)-1], false, nil
 }
 
 func shelfCountSchema(d store.Dialect) string {
@@ -50,6 +85,10 @@ CREATE TABLE plugin_shelf_item_count (
 	if d == store.SQLite {
 		ddl += shelfCountBackfill
 	}
+	return ddl + shelfCountTriggers(d)
+}
+
+func shelfCountTriggers(d store.Dialect) string {
 	memberRef := "member_ref"
 	if d == store.Postgres {
 		memberRef += ` COLLATE "C"`
@@ -66,10 +105,19 @@ CREATE TABLE plugin_shelf_item_count (
 	memberAdd := prefix + "SELECT 'member',NEW.item_ref,1 WHERE " + liveNew + update
 	memberRemove := "UPDATE plugin_shelf_item_count SET total=total-1 WHERE kind='member' AND item_ref=OLD.item_ref AND " + liveOld + ";" +
 		clear + "'member' AND item_ref=OLD.item_ref AND total=0;"
-	activate := prefix + "SELECT 'member',item_ref,COUNT(*) FROM plugin_item_members WHERE " + memberRef + "=NEW.item_ref GROUP BY item_ref" + update
-	deactivate := prefix + "SELECT 'member',item_ref,-COUNT(*) FROM plugin_item_members WHERE " + memberRef + "=OLD.item_ref GROUP BY item_ref" + update +
+	if d == store.Postgres {
+		// Serialize a deletion even before its baseline has been counted.
+		// The chunk replaces the interim delta with the exact source count.
+		partRemove = prefix + "VALUES('part',OLD.item_ref,-1)" + update +
+			clear + "'part' AND item_ref=OLD.item_ref AND total=0;"
+		memberRemove = prefix + "SELECT 'member',OLD.item_ref,-1 WHERE " + liveOld + update +
+			clear + "'member' AND item_ref=OLD.item_ref AND total=0;"
+	}
+	activate := prefix + "SELECT 'member',item_ref,COUNT(*) FROM plugin_item_members WHERE " + memberRef + "=NEW.item_ref GROUP BY item_ref ORDER BY item_ref" + update
+	deactivate := prefix + "SELECT 'member',item_ref,-COUNT(*) FROM plugin_item_members WHERE " + memberRef + "=OLD.item_ref GROUP BY item_ref ORDER BY item_ref" + update +
 		clear + "'member' AND total=0 AND item_ref IN (SELECT item_ref FROM plugin_item_members WHERE " + memberRef + "=OLD.item_ref);"
 
+	var ddl string
 	for _, trigger := range []struct{ table, event, name, when, body string }{
 		{"plugin_item_parts", "INSERT", "shelf_count_add", "", partAdd},
 		{"plugin_item_parts", "DELETE", "shelf_count_delete", "", partRemove},

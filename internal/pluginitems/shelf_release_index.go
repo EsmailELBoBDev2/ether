@@ -3,6 +3,7 @@ package pluginitems
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -16,16 +17,11 @@ func init() {
 	store.Register(order, 1, "")
 	store.Register(order, 3, "")
 	store.RegisterDialect(order, 3, store.Postgres, `CREATE INDEX IF NOT EXISTS plugin_shelf_text_release_ref ON plugin_shelf_text_release(item_ref,field,(md5(value)),value_id);`)
-	const backfill = "plugin_shelf_projection_backfill"
-	store.RegisterAfter(backfill, order)
-	store.Register(backfill, 1, "")
-	store.RegisterDeferredPostgresApply(backfill, 1, func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `LOCK TABLE plugin_items, plugin_item_fields IN SHARE MODE;
-			DELETE FROM plugin_shelf_text_release;`+shelfReleaseInsert(""))
-		return err
-	})
+	store.RegisterAfter(shelfProjectionBackfill, order)
+	store.Register(shelfProjectionBackfill, 1, "")
+	store.RegisterPostgresChunks(shelfProjectionBackfill, 1, backfillShelfReleaseChunk)
 	const seek = "plugin_shelf_projection_seek"
-	store.RegisterAfter(seek, backfill)
+	store.RegisterAfter(seek, shelfProjectionBackfill)
 	store.Register(seek, 1, shelfReleaseOrderDDL(false))
 	store.RegisterDialect(seek, 1, store.Postgres, shelfReleaseOrderDDL(true))
 	store.Register("pluginitems", 78, shelfReleaseSchema(store.SQLite))
@@ -37,6 +33,45 @@ func init() {
 			return err
 		}, nil
 	}, "plugin_shelf_text_release")
+}
+
+func backfillShelfReleaseChunk(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+	refs, err := shelfProjectionItemPage(ctx, tx, cursor, true)
+	if err != nil || len(refs) == 0 {
+		return cursor, len(refs) == 0, err
+	}
+	encoded, err := json.Marshal(refs)
+	if err != nil {
+		return cursor, false, err
+	}
+	const wanted = "SELECT value COLLATE \"C\" FROM jsonb_array_elements_text(CAST(? AS JSONB))"
+	// Lock existing fields as well as their parent metadata. Use a new
+	// snapshot after acquiring the locks, so committed trigger writes are
+	// visible. Newly inserted fields already carry their own projection.
+	rows, err := tx.QueryContext(ctx, `SELECT 1 FROM (`+wanted+`) wanted(item_ref)
+		CROSS JOIN LATERAL (SELECT 1 FROM plugin_item_fields f
+			WHERE f.item_ref=wanted.item_ref AND f.v_text<>'' FOR SHARE OF f) fields`, string(encoded))
+	if err != nil {
+		return cursor, false, err
+	}
+	for rows.Next() {
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return cursor, false, err
+	}
+	query := `INSERT INTO plugin_shelf_text_release(item_ref,library_id,level,field,value,value_id,released,rating_level)
+		SELECT i.item_ref,i.library_id,i.level,f.field,f.v_text,f.v_int,i.released,i.rating_level
+		FROM (` + wanted + `) w(item_ref)
+		CROSS JOIN LATERAL (SELECT * FROM plugin_items WHERE item_ref=w.item_ref LIMIT 1) i
+		CROSS JOIN LATERAL (SELECT field,v_text,v_int FROM plugin_item_fields WHERE item_ref=w.item_ref AND v_text<>'' OFFSET 0) f
+		WHERE NOT EXISTS (SELECT 1 FROM plugin_shelf_text_release r WHERE r.item_ref=w.item_ref AND r.field=f.field
+			AND md5(r.value)=md5(f.v_text) AND r.value=f.v_text AND r.value_id=f.v_int OFFSET 0)`
+	if _, err := tx.ExecContext(ctx, query, string(encoded)); err != nil {
+		return cursor, false, err
+	}
+	return refs[len(refs)-1], false, nil
 }
 
 func shelfReleaseOrderDDL(pg bool) string {

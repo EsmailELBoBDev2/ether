@@ -49,7 +49,7 @@ func deferredPostgresIndexes(m migration) []upgradeIndex {
 	default:
 		return nil
 	}
-	if m.pgApply != nil {
+	if m.pgApply != nil || m.pgChunk != nil {
 		return nil
 	}
 	var indexes []upgradeIndex
@@ -85,7 +85,7 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 	db := BackgroundDB(primary)
 	for _, m := range pendingFor(ctx) {
 		indexes := deferredPostgresIndexes(m)
-		if len(indexes) == 0 && !m.pgDeferred {
+		if len(indexes) == 0 && m.pgChunk == nil {
 			continue
 		}
 		for ctx.Err() == nil {
@@ -145,13 +145,26 @@ func finishDeferredPostgresIndexes(ctx context.Context, conn *sql.Conn, gate Mig
 		}
 		built = append(built, index)
 	}
+	if m.pgChunk != nil {
+		if err := runPostgresMigrationChunks(ctx, conn, m); err != nil {
+			return err
+		}
+	}
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if m.pgDeferred {
-		if err := m.pgApply(ctx, tx); err != nil {
+	if m.pgChunk != nil {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM schema_migration_progress WHERE component=? AND version=?", m.component, m.version); err != nil {
+			return err
+		}
+	} else if len(indexes) == 0 {
+		if m.pgApply != nil {
+			if err := m.pgApply(ctx, tx); err != nil {
+				return err
+			}
+		} else if _, err := tx.ExecContext(ctx, m.sqlFor(Postgres)); err != nil {
 			return err
 		}
 	}

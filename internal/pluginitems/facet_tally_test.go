@@ -556,6 +556,8 @@ DROP FUNCTION plugin_search_vector(text, tsvector);
 		{"plugin_facet_number_count", "shelf_prefix_add"},
 		{"plugin_facet_number_count", "shelf_prefix_change"},
 		{"plugin_facet_number_count", "shelf_prefix_remove"},
+		{"plugin_facet_number_count", "shelf_prefix_sync"},
+		{"plugin_facet_number_count", "shelf_prefix_mark"},
 	} {
 		name := trigger.table + "_" + trigger.suffix
 		ddl := "DROP TRIGGER IF EXISTS " + name
@@ -564,6 +566,11 @@ DROP FUNCTION plugin_search_vector(text, tsvector);
 		}
 		if _, err := db.ExecContext(ctx, ddl); err != nil {
 			t.Fatalf("rollback shelf trigger %s: %v", name, err)
+		}
+	}
+	if store.DialectOf(db) == store.Postgres {
+		if _, err := db.ExecContext(ctx, "ALTER TABLE plugin_facet_number_count DROP COLUMN shelf_prefix_counted"); err != nil {
+			t.Fatal(err)
 		}
 	}
 	for _, stmt := range []string{

@@ -46,7 +46,7 @@ type migration struct {
 	overrides   map[Dialect]string
 	sqliteApply func(context.Context, *sql.Tx) error
 	pgApply     func(context.Context, *sql.Tx) error
-	pgDeferred  bool
+	pgChunk     func(context.Context, *sql.Tx, string) (string, bool, error)
 }
 
 var (
@@ -151,7 +151,7 @@ func RegisterPostgresApply(component string, version int, apply func(context.Con
 	defer regMu.Unlock()
 	for i := range migrations {
 		if migrations[i].component == component && migrations[i].version == version {
-			if migrations[i].pgApply != nil {
+			if migrations[i].pgApply != nil || migrations[i].pgChunk != nil {
 				panic("store: RegisterPostgresApply " + component + "/" + strconv.Itoa(version) + " already bound")
 			}
 			migrations[i].pgApply = apply
@@ -161,19 +161,25 @@ func RegisterPostgresApply(component string, version int, apply func(context.Con
 	panic("store: RegisterPostgresApply " + component + "/" + strconv.Itoa(version) + " is not registered")
 }
 
-// RegisterDeferredPostgresApply defers a projection backfill until after
-// readiness on existing databases. Fresh and offline migrations still
-// apply it synchronously. Callers must serve exact reads until its receipt.
-func RegisterDeferredPostgresApply(component string, version int, apply func(context.Context, *sql.Tx) error) {
-	RegisterPostgresApply(component, version, apply)
+// RegisterPostgresChunks binds a resumable backfill. Each call advances from
+// the persisted cursor in its own transaction. The receipt is published only
+// when the callback reports completion.
+func RegisterPostgresChunks(component string, version int, chunk func(context.Context, *sql.Tx, string) (string, bool, error)) {
+	if chunk == nil {
+		panic("store: RegisterPostgresChunks requires a function")
+	}
 	regMu.Lock()
 	defer regMu.Unlock()
 	for i := range migrations {
 		if migrations[i].component == component && migrations[i].version == version {
-			migrations[i].pgDeferred = true
+			if migrations[i].pgChunk != nil || migrations[i].pgApply != nil {
+				panic("store: RegisterPostgresChunks already bound")
+			}
+			migrations[i].pgChunk = chunk
 			return
 		}
 	}
+	panic("store: RegisterPostgresChunks migration is not registered")
 }
 
 // RegisterApply binds one Go data migration to both dialects. The function

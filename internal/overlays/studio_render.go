@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	"image/png"
 	"math"
 	"strings"
 
@@ -31,6 +32,7 @@ type PosterElements struct {
 	ratingRunsForPaint ratingLine
 	certificationBadge string
 	certificationImage image.Image
+	bottomAgeRun       ratingRun
 	DetailParts        []string `json:"detailParts,omitempty"` // Year and runtime only; ContentRating is stored separately to prevent duplication.
 	PluginLabels       []string `json:"pluginLabels,omitempty"`
 	NumericScore       float64  `json:"numericScore,omitempty"`
@@ -101,10 +103,10 @@ func bottomDetailLine(elements PosterElements, cfg Settings, ageAlreadyShown boo
 	if len(parts) == 0 {
 		return nil
 	}
-	if elements.certificationImage == nil || ageAlreadyShown || !cfg.ShowAgeRating() || strings.TrimSpace(elements.ContentRating) == "" {
+	if elements.bottomAgeRun.icon == nil || ageAlreadyShown || !cfg.ShowAgeRating() || strings.TrimSpace(elements.ContentRating) == "" {
 		return ratingLine{{text: strings.Join(parts, " · ")}}
 	}
-	line := ratingLine{{icon: elements.certificationImage}}
+	line := ratingLine{elements.bottomAgeRun}
 	if len(parts) > 1 {
 		line = append(ratingLine{{text: strings.Join(parts[:len(parts)-1], " · ") + " · "}}, line...)
 	}
@@ -403,6 +405,9 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 		}
 		if cfg.ShowAgeRating() && !standaloneAgeActive && (qStyle == QualityStyleAgeOnly || qStyle == QualityStyleQualityAge) && age == "" {
 			age = "PG-13"
+			if cfg.isNumericAgeRating() {
+				age = "13+"
+			}
 			plan.qualitySample = true
 		}
 	}
@@ -553,7 +558,7 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 			defer face.Close()
 			padX = max(10, sc(14*fontScale))
 			height = max(25, sc(33*fontScale))
-			width = max(height, font.MeasureString(face, ageLabel).Ceil()+2*padX)
+			width = max(height, (ratingLine{numericAgeRun(ageLabel, cfg.AgeRatingFormat)}).width(face)+2*padX)
 			if certificate != nil {
 				width = certificationWidth(certificate, height)
 			}
@@ -572,9 +577,11 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 				innerGap := max(7, sc(10*fontScale))
 				height = max(23, sc(31*fontScale))
 				leftW := padX + font.MeasureString(face, leftText).Ceil() + innerGap
-				rightW := innerGap + font.MeasureString(face, ageLabel).Ceil() + padX
+				rightW := innerGap + (ratingLine{numericAgeRun(ageLabel, cfg.AgeRatingFormat)}).width(face) + padX
 				if certificate != nil {
 					rightW = certificationWidth(certificate, height-6) + 8
+				} else if cfg.studioAgeStyle() != "" {
+					rightW = max(height, rightW) + 4
 				}
 				width = leftW + 1 + rightW
 				return width, height, padX, leftW, fs, leftText, nil, width <= maxW, nil
@@ -589,7 +596,7 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 				defer face.Close()
 				padX = max(10, sc(13*fontScale))
 				height = max(24, sc(31*fontScale))
-				width = max(height, font.MeasureString(face, ageLabel).Ceil()+2*padX)
+				width = max(height, (ratingLine{numericAgeRun(ageLabel, cfg.AgeRatingFormat)}).width(face)+2*padX)
 				if certificate != nil {
 					width = certificationWidth(certificate, height)
 				}
@@ -835,21 +842,29 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 	customAccent := parseHexAccent(cfg.Accent)
 	scoreColor := scoreTierColor(elements.NumericScore, cfg.RatingPalette, posterAccent, customAccent)
 
+	hasAgeObj := cfg.Canvas != nil && cfg.Canvas.hasAgeObject()
+	if preview != nil {
+		if err := s.paintAgeStylePreviews(ctx, preview, tint); err != nil {
+			return err
+		}
+	}
 	if cfg.ShowAgeRating() && cfg.AgeRatingFormat == AgeRatingBadge {
 		key := elements.certificationBadge
-		if isPreview && strings.TrimSpace(elements.ContentRating) == "" {
+		if isPreview && strings.TrimSpace(elements.ContentRating) == "" && preview.officialAgeText == "" {
 			key = certificationBadgeKey("US", "PG-13")
 		}
 		elements.certificationImage = loadCertificationBadge(ctx, key)
 	}
 
 	// Standalone age certification layer (when configured in Canvas.Objects["age"]).
-	hasAgeObj := cfg.Canvas != nil && cfg.Canvas.hasAgeObject()
 	ageObjVisible := cfg.Canvas != nil && cfg.Canvas.hasVisibleAgeObject()
 	standaloneAgeText := strings.TrimSpace(elements.ContentRating)
 	standaloneAgeSample := false
 	if isPreview && cfg.ShowAgeRating() && hasAgeObj && standaloneAgeText == "" {
 		standaloneAgeText = "PG-13"
+		if cfg.isNumericAgeRating() {
+			standaloneAgeText = "13+"
+		}
 		standaloneAgeSample = true
 	}
 	standaloneAgeActive := cfg.ShowAgeRating() && hasAgeObj && standaloneAgeText != ""
@@ -927,11 +942,14 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 		})
 	}
 
+	shieldFallback := cfg.AgeRatingFormat == AgeRatingBadge && elements.certificationImage == nil
+
 	// 4. Quality & age marks layer
 	if !topPlan.qualityRect.Empty() {
 		addBuiltin("marks", "marks", topPlan.qualitySample, func(target *image.RGBA) error {
-			return s.paintPlannedQuality(target, topPlan, cfg, tint, scoreColor, posterAccent, customAccent, scale)
+			return s.paintPlannedQuality(target, topPlan, cfg, tint, scoreColor, customAccent, scale)
 		})
+		layers[len(layers)-1].ageShieldFallback = shieldFallback && topPlan.showsAge
 	}
 
 	// 5. Standalone age certification layer
@@ -939,10 +957,24 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 		addBuiltin("age", "age", standaloneAgeSample, func(target *image.RGBA) error {
 			return s.paintStandaloneAge(target, standaloneAgeText, elements.certificationImage, topPlan, bottomReserve, cfg, tint, customAccent, scale)
 		})
+		layers[len(layers)-1].ageShieldFallback = shieldFallback
 	}
 
 	// 6. Bottom ratings & details zone (content rating omitted if already shown in top/standalone age)
 	if (cfg.Ratings || cfg.Details || (cfg.RatingLayout == RatingLayoutInfoStrip && cfg.ShowAgeRating())) && cfg.RatingLayout != RatingLayoutOff {
+		if !showsAge && cfg.ShowAgeRating() && elements.ContentRating != "" {
+			elements.bottomAgeRun = numericAgeRun(elements.ContentRating, cfg.AgeRatingFormat)
+			switch {
+			case elements.certificationImage != nil:
+				elements.bottomAgeRun = ratingRun{icon: elements.certificationImage}
+			case cfg.studioAgeStyle() != "" && !cfg.isNumericAgeRating():
+				badge, err := s.rasterAgeMark(elements.ContentRating, cfg.studioAgeStyle(), tint)
+				if err != nil {
+					return err
+				}
+				elements.bottomAgeRun = ratingRun{icon: badge}
+			}
+		}
 		addBuiltin("ratings", "ratings", false, func(target *image.RGBA) error {
 			if bottomStrip {
 				target = target.SubImage(image.Rect(0, 0, w, topPlan.ribbonRect.Min.Y)).(*image.RGBA)
@@ -1465,7 +1497,7 @@ func qualityChipColors(tok string, tint color.NRGBA) (fill, border, ink color.NR
 	}
 }
 
-func (s *Service) paintPlannedQuality(dst *image.RGBA, plan topZonePlan, cfg Settings, tint, scoreColor, posterAccent, customAccent color.NRGBA, scale float64) error {
+func (s *Service) paintPlannedQuality(dst *image.RGBA, plan topZonePlan, cfg Settings, tint, scoreColor, customAccent color.NRGBA, scale float64) error {
 	bg := color.NRGBA{R: tint.R, G: tint.G, B: tint.B, A: 220}
 	border := color.NRGBA{R: 255, G: 255, B: 255, A: 92}
 	ink := color.NRGBA{R: 250, G: 251, B: 253, A: 255}
@@ -1542,17 +1574,17 @@ func (s *Service) paintPlannedQuality(dst *image.RGBA, plan topZonePlan, cfg Set
 			paintCertification(dst, plan.qualityCertificate, plan.qualityRect)
 			return nil
 		}
-		return s.paintAgeBadgeAt(dst, plan.qualityRect, plan.qualityText, plan.qualityFont, cfg.AgeStyle, tint, scale)
+		return s.paintAgeBadgeAt(dst, plan.qualityRect, plan.qualityText, plan.qualityFont, cfg.studioAgeStyle(), tint, scale)
 	case QualityStyleQualityAge:
 		if plan.qualitySplitX > 0 && plan.qualityAge != "" {
-			return s.paintQualityAgeSplitPill(dst, plan, bg, border, ink, posterAccent, scale)
+			return s.paintQualityAgeSplitPill(dst, plan, cfg, bg, border, ink, tint, scale)
 		}
 		if len(plan.qualityTokens) == 0 && plan.qualityAge != "" {
 			if plan.qualityCertificate != nil {
 				paintCertification(dst, plan.qualityCertificate, plan.qualityRect)
 				return nil
 			}
-			return s.paintAgeBadgeAt(dst, plan.qualityRect, plan.qualityAge, plan.qualityFont, cfg.AgeStyle, tint, scale)
+			return s.paintAgeBadgeAt(dst, plan.qualityRect, plan.qualityAge, plan.qualityFont, cfg.studioAgeStyle(), tint, scale)
 		}
 		fallthrough
 	default:
@@ -1572,7 +1604,7 @@ func (s *Service) paintPlannedQuality(dst *image.RGBA, plan topZonePlan, cfg Set
 	return nil
 }
 
-func (s *Service) paintQualityAgeSplitPill(dst *image.RGBA, plan topZonePlan, bg, border, ink, _ color.NRGBA, scale float64) error {
+func (s *Service) paintQualityAgeSplitPill(dst *image.RGBA, plan topZonePlan, cfg Settings, bg, border, ink, tint color.NRGBA, scale float64) error {
 	face, err := s.renderFace(plan.qualityFont)
 	if err != nil {
 		return err
@@ -1612,6 +1644,8 @@ func (s *Service) paintQualityAgeSplitPill(dst *image.RGBA, plan topZonePlan, bg
 		drawCenteredText(dst, face, fitStudioLabel(face, plan.qualityText, leftRect.Dx()-8), leftRect, ink)
 		if plan.qualityCertificate != nil {
 			paintCertification(dst, plan.qualityCertificate, rightRect.Inset(3))
+		} else if cfg.studioAgeStyle() != "" {
+			return s.paintAgeBadgeAt(dst, rightRect.Inset(2), plan.qualityAge, plan.qualityFont, cfg.studioAgeStyle(), tint, scale)
 		} else {
 			drawCenteredText(dst, face, fitStudioLabel(face, strings.ToUpper(strings.TrimSpace(plan.qualityAge)), rightRect.Dx()-6), rightRect, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
 		}
@@ -1637,7 +1671,7 @@ func (s *Service) paintStandaloneAge(dst *image.RGBA, ageText string, certificat
 	if err != nil {
 		return err
 	}
-	tw := font.MeasureString(face, label).Ceil()
+	tw := (ratingLine{numericAgeRun(label, cfg.AgeRatingFormat)}).width(face)
 	face.Close()
 
 	padX := max(10, sc(14))
@@ -1670,7 +1704,57 @@ func (s *Service) paintStandaloneAge(dst *image.RGBA, ageText string, certificat
 		paintCertification(dst, certificate, candidate)
 		return nil
 	}
-	return s.paintAgeBadgeAt(dst, candidate, label, fs, cfg.AgeStyle, tint, scale)
+	return s.paintAgeBadgeAt(dst, candidate, label, fs, cfg.studioAgeStyle(), tint, scale)
+}
+
+// Render the card samples with the same shapes, font and artwork as the poster.
+func (s *Service) paintAgeStylePreviews(ctx context.Context, preview *canvasPreview, tint color.NRGBA) error {
+	text, official, number := preview.ageText, preview.officialAgeText, preview.numericAgeText
+	key := preview.ageBadgeKey
+	if text == "" && official == "" && number == "" {
+		text, official, number = "PG-13", "PG-13", "13+"
+		key = certificationBadgeKey("US", "PG-13")
+	}
+	certificate := loadCertificationBadge(ctx, key)
+	preview.AgeStylePreviews = make(map[string]string, 6)
+	for _, card := range []struct{ key, style, label string }{
+		{"official", AgeStyleShield, official},
+		{AgeStyleShield, AgeStyleShield, text},
+		{AgeStylePill, AgeStylePill, text},
+		{AgeStyleMinimal, AgeStyleMinimal, text},
+		{AgeRatingNumber, AgeRatingNumber, number},
+		{AgeRatingCheck, AgeRatingCheck, number},
+	} {
+		sample := image.NewRGBA(image.Rect(0, 0, 112, 37))
+		if card.key == "official" && certificate != nil {
+			paintCertification(sample, certificate, sample.Bounds().Inset(2))
+		} else {
+			mark, err := s.rasterAgeMark(card.label, card.style, tint)
+			if err != nil {
+				return err
+			}
+			x := (sample.Bounds().Dx() - mark.Bounds().Dx()) / 2
+			draw.Draw(sample, mark.Bounds().Add(image.Pt(x, 0)), mark, image.Point{}, draw.Over)
+		}
+		var data bytes.Buffer
+		if err := png.Encode(&data, sample); err != nil {
+			return err
+		}
+		preview.AgeStylePreviews[card.key] = canvasDataURL("image/png", data.Bytes())
+	}
+	return nil
+}
+
+func (s *Service) rasterAgeMark(label, style string, tint color.NRGBA) (*image.RGBA, error) {
+	const size = 13.5
+	face, err := s.renderFace(size)
+	if err != nil {
+		return nil, err
+	}
+	width := min(112, max(37, (ratingLine{numericAgeRun(strings.ToUpper(label), style)}).width(face)+32))
+	face.Close()
+	mark := image.NewRGBA(image.Rect(0, 0, width, 37))
+	return mark, s.paintAgeBadgeAt(mark, mark.Bounds().Inset(2), label, size, style, tint, 1)
 }
 
 func (s *Service) paintAgeBadgeAt(dst *image.RGBA, rect image.Rectangle, label string, fontSize float64, style string, tint color.NRGBA, scale float64) error {
@@ -1688,6 +1772,9 @@ func (s *Service) paintAgeBadgeAt(dst *image.RGBA, rect image.Rectangle, label s
 	white := color.NRGBA{R: 255, G: 255, B: 255, A: 255}
 
 	switch style {
+	case AgeRatingNumber, AgeRatingCheck:
+		line := ratingLine{numericAgeRun(fitted, style)}
+		line.paint(dst, face, rect.Min.X+max(0, (rect.Dx()-line.width(face))/2), rect, white, true)
 	case AgeStylePill:
 		radius := rect.Dy() / 2
 		drawSoftDropShadow(dst, rect, radius, max(2, int(math.Round(2*scale))), 120)
@@ -1860,11 +1947,7 @@ func (s *Service) paintMinimalistRating(dst *image.RGBA, elements PosterElements
 		if len(parts) > 0 {
 			parts = append(parts, ratingRun{text: "  ·  "})
 		}
-		if elements.certificationImage != nil {
-			parts = append(parts, ratingRun{icon: elements.certificationImage})
-		} else {
-			parts = append(parts, ratingRun{text: strings.TrimSpace(elements.ContentRating)})
-		}
+		parts = append(parts, elements.bottomAgeRun)
 	}
 	if len(parts) == 0 {
 		return nil

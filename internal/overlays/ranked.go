@@ -11,12 +11,10 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
-	"image/jpeg"
 	"strconv"
 
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rankedstyle"
-	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/math/fixed"
@@ -56,6 +54,9 @@ func (s *Service) ranked(ctx context.Context, source []byte, rank int, layout st
 			width = min(width, 2666)
 		}
 	}
+	if !wide {
+		width = kitimages.PortraitCanvasWidth(ctx, width)
+	}
 	render := func(ctx context.Context) ([]byte, error) {
 		cfg, _, err := image.DecodeConfig(bytes.NewReader(source))
 		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > 20_000_000 {
@@ -64,7 +65,7 @@ func (s *Service) ranked(ctx context.Context, source []byte, rank int, layout st
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		img, _, err := image.Decode(bytes.NewReader(source))
+		img, err := s.generated.decodeSource(ctx, source)
 		if err != nil {
 			return nil, err
 		}
@@ -72,18 +73,17 @@ func (s *Service) ranked(ctx context.Context, source []byte, rank int, layout st
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		var out bytes.Buffer
-		err = jpeg.Encode(&out, dst, &jpeg.Options{Quality: 88})
-		return out.Bytes(), err
+		return encodePosterJPEG(dst)
 	}
 	if kitimages.NoStore(ctx) {
-		data, err := render(ctx)
+		data, err := s.generated.render(ctx, render)
 		return data, "image/jpeg", err
 	}
 	hash := sha256.New()
 	_, _ = hash.Write(source)
 	_, _ = fmt.Fprintf(hash, "ranked:%s:%s:anton:%d:%d:jpeg88", rankedstyle.RendererVersion, layout, rank, width)
-	data, err := s.generated.get(ctx, hex.EncodeToString(hash.Sum(nil)), render)
+	key := hex.EncodeToString(hash.Sum(nil))
+	data, err := s.generated.getVariant(ctx, versionedPosterKey(key, rankedDiskVersion), key, render)
 	return data, "image/jpeg", err
 }
 
@@ -131,7 +131,7 @@ func rankedComposite(poster image.Image, rank int, layout string, w int) *image.
 		alpha := uint8(85 * float64(x-(rect.Min.X-shadow)) / float64(shadow))
 		draw.Draw(dst, image.Rect(x, rect.Min.Y, rect.Min.X, rect.Max.Y), image.NewUniform(color.NRGBA{A: alpha}), image.Point{}, draw.Over)
 	}
-	xdraw.CatmullRom.Scale(dst, rect, poster, poster.Bounds(), draw.Over, nil)
+	scalePoster(dst, rect, poster, poster.Bounds(), draw.Over)
 	return dst
 }
 
@@ -147,7 +147,7 @@ func scaleRankedCover(dst *image.RGBA, source image.Image) {
 		bounds.Min.Y += (bounds.Dy() - cropH) / 2
 		bounds.Max.Y = bounds.Min.Y + cropH
 	}
-	xdraw.CatmullRom.Scale(dst, dst.Bounds(), source, bounds, draw.Src, nil)
+	scalePoster(dst, dst.Bounds(), source, bounds, draw.Src)
 }
 
 // Heavy, right-aligned display numerals with an outer stroke and shaded fill.

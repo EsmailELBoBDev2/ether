@@ -250,5 +250,10 @@ func (a *App) buildCacheSnapshot(ctx context.Context, includeFiles bool) ([]byte
 			files = append(files, map[string]any{"libraryKey": f.LibraryKey, "library": library, "ref": f.Ref, "name": name, "size": f.Size, "lastOpen": f.LastOpen, "inUse": f.InUse, "retained": f.Retained})
 		}
 	}
-	return json.Marshal(map[string]any{"files": files, "policy": admin.RedactCache(a.runningCacheConfig()), "shared": a.cache.Shared(), "clustered": a.clustered(), "storageError": a.cache.StorageError(), "restartRequired": a.cacheRestartRequired(), "used": used, "budget": budget, "memory": a.memoryCache.Stats(), "directory": a.cache.Directory(), "protectedBytes": pinnedBytes, "releases": releases, "metrics": a.cache.Metrics(), "prefetch": a.prefetch.Stats(), "preload": preload})
+	var posterBytes int64
+	var posterCount int
+	if a.overlays != nil {
+		posterBytes, posterCount = a.overlays.DiskUsage()
+	}
+	return json.Marshal(map[string]any{"files": files, "policy": admin.RedactCache(a.runningCacheConfig()), "shared": a.cache.Shared(), "clustered": a.clustered(), "storageError": a.cache.StorageError(), "restartRequired": a.cacheRestartRequired(), "used": used, "budget": budget, "memory": a.memoryCache.Stats(), "posters": map[string]any{"bytes": posterBytes, "count": posterCount}, "directory": a.cache.Directory(), "protectedBytes": pinnedBytes, "releases": releases, "metrics": a.cache.Metrics(), "prefetch": a.prefetch.Stats(), "preload": preload})
 }

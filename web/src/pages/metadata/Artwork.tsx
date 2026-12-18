@@ -76,6 +76,7 @@ import {
   normalizeOverlays,
   resolveRuleSettings,
   snapshotAsStyleOverride,
+  type AgeStylePreviews,
   type ArtworkExplanation,
   type BuiltinLayerId,
   type CanvasElementKind,
@@ -171,7 +172,15 @@ function layerSubtitle(
     case "marks":
       return settings.qualityStyle.replace(/_/g, " ");
     case "age":
-      return settings.ageStyle;
+      if (settings.ageRatingFormat === "badge") return t("Official mark");
+      switch (settings.ageStyle) {
+        case "pill":
+          return t("Pill");
+        case "minimal":
+          return t("Minimal");
+        default:
+          return t("Shield");
+      }
     case "ratings":
       return settings.ratingLayout.replace(/_/g, " ");
     case "text":
@@ -398,6 +407,10 @@ export function ArtworkSettings() {
   const [leftTab, setLeftTab] = useState<LeftRailTab>("add");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [measuredLayers, setMeasuredLayers] = useState<CanvasLayer[]>([]);
+  const [ageStylePreviews, setAgeStylePreviews] = useState<{
+    key: string;
+    previews?: AgeStylePreviews;
+  }>();
   const [liveTransform, setLiveTransform] = useState<LiveLayerTransform | null>(null);
   const [zoom, setZoom] = useState(1);
   const [safeGuides, setSafeGuides] = useState(false);
@@ -1554,6 +1567,7 @@ export function ArtworkSettings() {
                   {title ? (
                     mode === "single" ? (
                       <PosterEditorCanvas
+                        key={title.key}
                         title={title}
                         settings={draft}
                         effectiveSettings={effectiveDraft}
@@ -1572,7 +1586,10 @@ export function ArtworkSettings() {
                         onZoomChange={setZoom}
                         safeGuides={safeGuides}
                         disabled={saving}
-                        onLayersMeasured={setMeasuredLayers}
+                        onLayersMeasured={(layers, previews) => {
+                          setMeasuredLayers(layers);
+                          setAgeStylePreviews({ key: title.key, previews });
+                        }}
                       />
                     ) : (
                       <div className="metadata-studio-stage-wrap app-scroll flex min-h-0 flex-1 flex-col overflow-y-auto">
@@ -1698,6 +1715,9 @@ export function ArtworkSettings() {
                   settings={draft}
                   selectedId={effectiveSelectedId}
                   measuredLayers={measuredLayers}
+                  ageStylePreviews={
+                    ageStylePreviews?.key === title?.key ? ageStylePreviews?.previews : undefined
+                  }
                   liveTransform={liveTransform}
                   explanation={explanationData}
                   explanationLoading={explanation.loading}

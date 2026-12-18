@@ -6,6 +6,7 @@ import (
 	"image/draw"
 	"math"
 	"strconv"
+	"sync"
 
 	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/font/sfnt"
@@ -13,8 +14,47 @@ import (
 	"golang.org/x/image/vector"
 )
 
+type swellRasterKey struct {
+	width, rank int
+}
+
+type swellLayers struct {
+	body, stroke *image.Alpha
+	numeral      *image.Alpha16
+}
+
+var swellRasters = newPosterRasterCache[swellRasterKey](1<<20, func(layers swellLayers) int64 {
+	size := len(layers.body.Pix) + len(layers.stroke.Pix)
+	if layers.numeral != nil {
+		size += len(layers.numeral.Pix)
+	}
+	return int64(size)
+})
+
 func paintRankedSwell(dst *image.RGBA, rank int) {
-	scale := float64(dst.Bounds().Dx()) / 500
+	width := dst.Bounds().Dx()
+	scale := float64(width) / 500
+	layers := swellRasters.get(swellRasterKey{width, rank}, func() swellLayers {
+		return rasterizeSwell(width, rank)
+	})
+	area := layers.body.Rect
+	blur := swellGaussian(dst, area, scale)
+	for x := 0; x < area.Dx(); x++ {
+		alpha := 0.74 - 0.20*min((float64(x)+0.5)/(86*scale), 1)
+		tint := image.NewUniform(color.NRGBA{R: 13, G: 17, B: 23, A: uint8(math.Round(alpha * 255))})
+		draw.Draw(blur, image.Rect(x, area.Min.Y, x+1, area.Max.Y), tint, image.Point{}, draw.Over)
+	}
+	if layers.numeral != nil {
+		ink := image.NewUniform(color.NRGBA{R: 255, G: 250, B: 242, A: 245})
+		draw.DrawMask(blur, area, ink, image.Point{}, layers.numeral, area.Min, draw.Over)
+	}
+	draw.DrawMask(dst, area, blur, area.Min, layers.body, area.Min, draw.Over)
+	ink := image.NewUniform(color.NRGBA{R: 255, G: 255, B: 255, A: 92})
+	draw.DrawMask(dst, area, ink, image.Point{}, layers.stroke, area.Min, draw.Over)
+}
+
+func rasterizeSwell(posterWidth, rank int) swellLayers {
+	scale := float64(posterWidth) / 500
 	width, correction := 86.0, 0.0
 	switch rank {
 	case 1:
@@ -47,23 +87,20 @@ func paintRankedSwell(dst *image.RGBA, rank int) {
 	mask := image.NewAlpha(area)
 	raster.Draw(mask, area, image.Opaque, image.Point{})
 
-	blur := swellGaussian(dst, area, scale)
-	for x := 0; x < area.Dx(); x++ {
-		alpha := 0.74 - 0.20*min((float64(x)+0.5)/(86*scale), 1)
-		tint := image.NewUniform(color.NRGBA{R: 13, G: 17, B: 23, A: uint8(math.Round(alpha * 255))})
-		draw.Draw(blur, image.Rect(x, area.Min.Y, x+1, area.Max.Y), tint, image.Point{}, draw.Over)
-	}
+	// Preserve the vector renderer's full coverage precision when the
+	// translucent numeral is applied to the artwork-dependent blur.
 	raster.Reset(area.Dx(), area.Dy())
+	var numeral *image.Alpha16
 	if traceSwellNumeral(raster, rank, scale, (width/2-3-correction)*scale, 375*scale-float64(area.Min.Y)) {
-		raster.Draw(blur, area, image.NewUniform(color.NRGBA{R: 255, G: 250, B: 242, A: 245}), image.Point{})
+		numeral = image.NewAlpha16(area)
+		raster.Draw(numeral, area, image.Opaque, image.Point{})
 	}
-	draw.DrawMask(dst, area, blur, area.Min, mask, area.Min, draw.Over)
 
 	raster.Reset(area.Dx(), area.Dy())
 	strokeSwellCurve(raster, points, innerStroke, outerStroke)
 	stroke := image.NewAlpha(area)
 	raster.Draw(stroke, area, image.Opaque, image.Point{})
-	draw.DrawMask(dst, area, image.NewUniform(color.NRGBA{R: 255, G: 255, B: 255, A: 92}), image.Point{}, stroke, area.Min, draw.Over)
+	return swellLayers{body: mask, stroke: stroke, numeral: numeral}
 }
 
 type swellPoint struct{ x, y float64 }
@@ -146,6 +183,13 @@ func traceSwellNumeral(raster *vector.Rasterizer, rank int, scale, cx, cy float6
 	return true
 }
 
+type swellBlurScratch struct {
+	horizontal [][3]float32
+	padded     []byte
+}
+
+var swellBlurPool = sync.Pool{New: func() any { return new(swellBlurScratch) }}
+
 // The existing box blur approximates a Gaussian. Swell uses the specified
 // Gaussian kernel and keeps the intermediate pass unrounded. Only the visible
 // region and its sampling margin are processed, and source edges are clamped.
@@ -167,17 +211,32 @@ func swellGaussian(src *image.RGBA, area image.Rectangle, scale float64) *image.
 	width, height := area.Dx(), area.Dy()
 	rows := height + 2*radius
 	// Transpose the horizontal pass so the vertical kernel reads contiguous samples.
-	horizontal := make([][3]float32, width*rows)
+	scratch := swellBlurPool.Get().(*swellBlurScratch)
+	if width*rows*12 <= 512<<10 {
+		defer swellBlurPool.Put(scratch)
+	}
+	scratch.horizontal = resizeScratch(scratch.horizontal, width*rows)
+	scratch.padded = resizeScratch(scratch.padded, (width+2*radius)*4)
+	horizontal := scratch.horizontal
 	for y := range rows {
 		sy := min(max(area.Min.Y+y-radius, 0), src.Bounds().Dy()-1)
 		row := src.Pix[sy*src.Stride : sy*src.Stride+src.Bounds().Dx()*4]
+		first, last := area.Min.X-radius, area.Max.X+radius
+		lo, hi := max(0, first), min(src.Bounds().Dx(), last)
+		for x := first; x < lo; x++ {
+			copy(scratch.padded[(x-first)*4:], row[:4])
+		}
+		copy(scratch.padded[(lo-first)*4:], row[lo*4:hi*4])
+		for x := hi; x < last; x++ {
+			copy(scratch.padded[(x-first)*4:], row[len(row)-4:])
+		}
 		for x := range width {
 			var r, g, b float32
+			pixels := scratch.padded[x*4:][:4*len(weights)]
 			for k, weight := range weights {
-				sx := min(max(area.Min.X+x+k-radius, 0), src.Bounds().Dx()-1) * 4
-				r += float32(row[sx]) * weight
-				g += float32(row[sx+1]) * weight
-				b += float32(row[sx+2]) * weight
+				r += float32(pixels[4*k]) * weight
+				g += float32(pixels[4*k+1]) * weight
+				b += float32(pixels[4*k+2]) * weight
 			}
 			horizontal[x*rows+y] = [3]float32{r, g, b}
 		}

@@ -390,29 +390,35 @@ type canvasPreviewKey struct{}
 
 // CanvasLayer describes one measured raster overlay layer returned by /canvas/{key}.
 type CanvasLayer struct {
-	ID            string  `json:"id"`
-	Kind          string  `json:"kind"` // vignette, logo, network, ribbon, marks, age, ratings, text, shape
-	Name          string  `json:"name,omitempty"`
-	Src           string  `json:"src"` // data:image/png;base64,...
-	X             float64 `json:"x"`
-	Y             float64 `json:"y"`
-	Width         float64 `json:"width"`
-	Height        float64 `json:"height"`
-	NaturalX      float64 `json:"naturalX"`
-	NaturalY      float64 `json:"naturalY"`
-	NaturalWidth  float64 `json:"naturalWidth"`
-	NaturalHeight float64 `json:"naturalHeight"`
-	Sample        bool    `json:"sample,omitempty"` // true when studio preview used representative sample text/tokens because this title lacks live facts
+	ID                string  `json:"id"`
+	Kind              string  `json:"kind"` // vignette, logo, network, ribbon, marks, age, ratings, text, shape
+	Name              string  `json:"name,omitempty"`
+	Src               string  `json:"src"` // data:image/png;base64,...
+	X                 float64 `json:"x"`
+	Y                 float64 `json:"y"`
+	Width             float64 `json:"width"`
+	Height            float64 `json:"height"`
+	NaturalX          float64 `json:"naturalX"`
+	NaturalY          float64 `json:"naturalY"`
+	NaturalWidth      float64 `json:"naturalWidth"`
+	NaturalHeight     float64 `json:"naturalHeight"`
+	AgeShieldFallback bool    `json:"ageShieldFallback,omitempty"`
+	Sample            bool    `json:"sample,omitempty"` // true when studio preview used representative sample text/tokens because this title lacks live facts
 }
 
 type canvasPreview struct {
-	landscape    bool
-	Base         string        `json:"base"` // data:image/jpeg;base64,...
-	Width        int           `json:"width"`
-	Height       int           `json:"height"`
-	Tint         string        `json:"tint,omitempty"`         // #rrggbb sampled dark tint
-	PosterAccent string        `json:"posterAccent,omitempty"` // #rrggbb sampled highlight
-	Layers       []CanvasLayer `json:"layers"`
+	ageBadgeKey      string
+	ageText          string
+	officialAgeText  string
+	numericAgeText   string
+	AgeStylePreviews map[string]string `json:"ageStylePreviews,omitempty"`
+	landscape        bool
+	Base             string        `json:"base"` // data:image/jpeg;base64,...
+	Width            int           `json:"width"`
+	Height           int           `json:"height"`
+	Tint             string        `json:"tint,omitempty"`         // #rrggbb sampled dark tint
+	PosterAccent     string        `json:"posterAccent,omitempty"` // #rrggbb sampled highlight
+	Layers           []CanvasLayer `json:"layers"`
 }
 
 func canvasDataURL(mime string, data []byte) string {
@@ -420,12 +426,13 @@ func canvasDataURL(mime string, data []byte) string {
 }
 
 type studioLayer struct {
-	id        string
-	kind      string
-	name      string
-	sample    bool
-	placement ObjectPlacement
-	paint     func(*image.RGBA) error
+	id                string
+	kind              string
+	name              string
+	sample            bool
+	ageShieldFallback bool
+	placement         ObjectPlacement
+	paint             func(*image.RGBA) error
 }
 
 // paintStudioLayers renders the poster overlays either into the canvas preview
@@ -531,19 +538,20 @@ func paintStudioLayers(ctx context.Context, dst *image.RGBA, design *CanvasDesig
 				return err
 			}
 			preview.Layers = append(preview.Layers, CanvasLayer{
-				ID:            layer.id,
-				Kind:          layer.kind,
-				Name:          layer.name,
-				Src:           canvasDataURL("image/png", data.Bytes()),
-				X:             placedX,
-				Y:             placedY,
-				Width:         placedW,
-				Height:        placedH,
-				NaturalX:      natX,
-				NaturalY:      natY,
-				NaturalWidth:  natW,
-				NaturalHeight: natH,
-				Sample:        layer.sample,
+				ID:                layer.id,
+				Kind:              layer.kind,
+				Name:              layer.name,
+				Src:               canvasDataURL("image/png", data.Bytes()),
+				X:                 placedX,
+				Y:                 placedY,
+				Width:             placedW,
+				Height:            placedH,
+				NaturalX:          natX,
+				NaturalY:          natY,
+				NaturalWidth:      natW,
+				NaturalHeight:     natH,
+				Sample:            layer.sample,
+				AgeShieldFallback: layer.ageShieldFallback,
 			})
 			continue
 		}
@@ -944,26 +952,9 @@ func roundedRectCoverage(r image.Rectangle, rad, x, y int) float64 {
 }
 
 func drawRoundedFrame(dst *image.RGBA, rect image.Rectangle, radius, thickness int, c color.NRGBA) {
-	if rect.Empty() || thickness <= 0 {
-		return
+	if thickness > 0 {
+		paintRoundedRaster(dst, rect, radius, thickness, c)
 	}
-	inner := rect.Inset(thickness)
-	innerRadius := max(0, radius-thickness)
-	mask := image.NewAlpha(rect)
-	for y := rect.Min.Y; y < rect.Max.Y; y++ {
-		for x := rect.Min.X; x < rect.Max.X; x++ {
-			outerCov := roundedRectCoverage(rect, radius, x, y)
-			if outerCov <= 0 {
-				continue
-			}
-			innerCov := roundedRectCoverage(inner, innerRadius, x, y)
-			cov := math.Max(0, outerCov-innerCov)
-			if cov > 0 {
-				mask.SetAlpha(x, y, color.Alpha{A: uint8(math.Round(255 * cov))})
-			}
-		}
-	}
-	draw.DrawMask(dst, rect, image.NewUniform(c), image.Point{}, mask, rect.Min, draw.Over)
 }
 
 // drawSoftDropShadow paints a subtle drop shadow exclusively outside rect so

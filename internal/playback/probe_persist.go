@@ -615,7 +615,7 @@ func (m *Manager) WithCachedVariantInfo(ctx context.Context, user *core.User, ti
 				out[i].Info = info
 			}
 			if out[i].Info.Estimated {
-				m.enrichVariantEstimate(&out[i], title, probeRel)
+				m.enrichVariantEstimate(ctx, user, &out[i], title, probeRel)
 			}
 			if out[i].Release.Size <= 0 {
 				out[i].Release.Size = core.VersionPayloadSize(out[i].Release.Size, out[i].Info)
@@ -645,7 +645,7 @@ func (m *Manager) WithCachedVariantInfo(ctx context.Context, user *core.User, ti
 
 // enrichVariantEstimate uses one selected-file snapshot for debrid facts and
 // for checking whether external facts belong to that same file.
-func (m *Manager) enrichVariantEstimate(v *core.ReleaseVariant, title *core.Title, rel core.Release) {
+func (m *Manager) enrichVariantEstimate(ctx context.Context, user *core.User, v *core.ReleaseVariant, title *core.Title, rel core.Release) {
 	var filePath string
 	size := v.Info.FileSize
 	if m.deps.DebridFileMeta != nil {
@@ -661,10 +661,25 @@ func (m *Manager) enrichVariantEstimate(v *core.ReleaseVariant, title *core.Titl
 		return
 	}
 	enrichEstimatedFromDebridMeta(v, title, filePath, size)
-	if m.deps.ExternalMediaInfo == nil {
-		return
+	var info core.MediaInfo
+	var ok bool
+	if m.deps.ExternalMediaInfo != nil {
+		info, ok = m.deps.ExternalMediaInfo(title, rel, filePath)
 	}
-	info, ok := m.deps.ExternalMediaInfo(title, rel, filePath)
+	if !ok && m.deps.RemuxDBMediaInfo != nil && core.IsTitleTrackDetail(ctx, title.Key) &&
+		(rel.Protocol == "" || rel.Protocol == core.ProtocolTorrent) {
+		selected := file
+		if len(rel.TorrentFiles) > 0 {
+			chosen, found := debrid.CachedReleaseFile(rel)
+			if !found || !file.MatchesPath(core.NormalizeReleaseFilePath(chosen.Path), false) || !file.MatchesSize(chosen.Size) {
+				return
+			}
+			selected, consistent = rel.ResolveSelectedFile(chosen.Path, chosen.Size)
+		}
+		if consistent {
+			info, ok = m.deps.RemuxDBMediaInfo(ctx, user, title, selected)
+		}
+	}
 	if !ok || !file.MatchesSize(info.Size) || !file.MatchesSize(info.FileSize) {
 		return
 	}

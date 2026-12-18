@@ -13,16 +13,16 @@ func Match(versions []Version, infoHash string, fileIdx *int, filePath string) (
 		InfoHash:  strings.ToLower(strings.TrimSpace(infoHash)),
 		FileIndex: fileIdx,
 		Path:      core.NormalizeReleaseFilePath(filePath),
-	})
+	}, false)
 }
 
-func matchSelectedFile(versions []Version, file core.SelectedReleaseFile) (Version, bool) {
+func matchSelectedFile(versions []Version, file core.SelectedReleaseFile, requireSize bool) (Version, bool) {
 	if file.InfoHash == "" {
 		return Version{}, false
 	}
 	found := -1
 	for i, v := range versions {
-		if !holds(v, file) {
+		if (requireSize && v.Size != file.Size) || !holds(v, file) {
 			continue
 		}
 		if found >= 0 {
@@ -44,7 +44,8 @@ func holds(v Version, file core.SelectedReleaseFile) bool {
 		if file.FileIndex != nil && (s.TorrentFileIdx == nil || *s.TorrentFileIdx != *file.FileIndex) {
 			continue
 		}
-		if file.MatchesPath(core.NormalizeReleaseFilePath(s.Filename), file.FileIndex != nil) {
+		candidate := core.NormalizeReleaseFilePath(s.Filename)
+		if file.MatchesPath(candidate, file.FileIndex != nil) {
 			return true
 		}
 	}

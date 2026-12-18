@@ -305,3 +305,11 @@ func WithMovieResumeCutoff(ctx context.Context, since time.Time) context.Context
 func WithCollectionRowPresentedMovies(ctx context.Context, keys map[RatingKey]bool) context.Context {
 	return core.WithCollectionRowPresentedMovies(ctx, keys)
 }
+
+func WithTitleTrackDetail(ctx context.Context, key RatingKey) context.Context {
+	return core.WithTitleTrackDetail(ctx, key)
+}
+
+func IsTitleTrackDetail(ctx context.Context, key RatingKey) bool {
+	return core.IsTitleTrackDetail(ctx, key)
+}

@@ -116,11 +116,10 @@ func normBaseURL(raw string) string {
 	return u
 }
 
-// Lookup returns the facts RemuxDB holds for the file rel stands for, from
-// memory only. A cold or stale title is fetched in the background; filePath
-// is the selected file when Ether already knows it.
-func (s *Service) Lookup(title *core.Title, rel core.Release, filePath string) (core.MediaInfo, bool) {
-	if s == nil || (rel.Protocol != "" && rel.Protocol != core.ProtocolTorrent) || rel.InfoHash == "" {
+// Lookup returns cached facts for a verified file selection. Cold titles
+// are fetched by the workers.
+func (s *Service) Lookup(title *core.Title, file core.SelectedReleaseFile) (core.MediaInfo, bool) {
+	if s == nil || file.InfoHash == "" || file.Size <= 0 || (file.Path == "" && file.FileIndex == nil) {
 		return core.MediaInfo{}, false
 	}
 	cfg := s.opts.Config()
@@ -144,11 +143,7 @@ func (s *Service) Lookup(title *core.Title, rel core.Release, filePath string) (
 	if !ok {
 		return core.MediaInfo{}, false
 	}
-	file, consistent := rel.ResolveSelectedFile(filePath, 0)
-	if !consistent {
-		return core.MediaInfo{}, false
-	}
-	v, ok := matchSelectedFile(e.versions, file)
+	v, ok := matchSelectedFile(e.versions, file, true)
 	if !ok || !hasMediaFacts(v) {
 		return core.MediaInfo{}, false
 	}

@@ -4585,11 +4585,10 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			(prefLang != "" || anyProbedAudio && titleOriginalLanguage(t) != "") {
 			audioKnownWrong = !langMatch.Matched && len(langRel.Info.Languages) > 0
 		}
-		lowBitrate := bitrateScore(sizedForEpisode(rel), t) < 0
+		lowBitrate := belowBitrateFloor(sizedForEpisode(rel), t)
 		upscaled := upscales.isUpscale(rel, isAnime)
-		starved := lowBitrate || upscaled
 		yearGuessed := seriesYearGuessed(rel, t, sreq)
-		facts := formatFacts{starved: starved, lowBitrate: lowBitrate, viewerLanguage: langMatch, originalLanguage: titleOriginalLanguage(t), viewerSubs: hasSubs, yearDiffers: yearGuessed, pastRetention: s.pastRetention(rel, now)}
+		facts := formatFacts{upscaled: upscaled, lowBitrate: lowBitrate, viewerLanguage: langMatch, originalLanguage: titleOriginalLanguage(t), viewerSubs: hasSubs, yearDiffers: yearGuessed, pastRetention: s.pastRetention(rel, now)}
 		sc, err := s.scoreRelease(rel, profile, req.Client, t, policyResult, facts)
 		if errors.Is(err, errFormatTimeout) {
 			// One (possibly hostile) release name must not fail the whole
@@ -4738,6 +4737,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 				}
 			}
 		}
+		starved := upscaled || lowBitrate
 		keys := keysFor(rel, starved, rc)
 		if addonOrdered && keys.addonOrder <= 0 {
 			keys.addonOrder = addonPos
@@ -5062,6 +5062,9 @@ func scoreReleaseWith(scorer *FormatScorer, rel core.Release, profile core.Quali
 			continue
 		}
 		score, scored := profile.CustomFormatScores[id]
+		if facts.lowBitrate && id == core.FormatHDR10 && score > 0 {
+			continue
+		}
 		if id == core.FormatViewerLanguage && facts.viewerLanguage.ProfilePreferred != "" && (!scored || score == 0) {
 			score, scored = defaultPreferredLanguageScore, true
 		}

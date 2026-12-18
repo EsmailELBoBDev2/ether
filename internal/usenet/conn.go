@@ -62,24 +62,26 @@ type DialOptions struct {
 	OnStatus func(string)
 	// OnCommand receives a protocol command before it is sent. AUTHINFO
 	// credentials are redacted so trace logging cannot expose them.
-	OnCommand    func(string)
-	traceEnabled func() bool
+	OnCommand          func(string)
+	traceEnabled       func() bool
+	bodyResponseWindow func() time.Duration
 }
 
 // Conn is one NNTP client connection. It is not safe for concurrent use;
 // the pool hands each connection to one request at a time.
 type Conn struct {
-	nc              net.Conn
-	paced           *idleReadConn
-	r               *bufio.Reader
-	bodyInput       bodyDrainReader
-	w               *bufio.Writer
-	commandTimeout  time.Duration
-	statIdleTimeout time.Duration
-	onPhase         func(string, time.Duration)
-	onStatus        func(string)
-	onCommand       func(string)
-	traceEnabled    func() bool
+	nc                 net.Conn
+	paced              *idleReadConn
+	r                  *bufio.Reader
+	bodyInput          bodyDrainReader
+	bodyResponseWindow func() time.Duration
+	w                  *bufio.Writer
+	commandTimeout     time.Duration
+	statIdleTimeout    time.Duration
+	onPhase            func(string, time.Duration)
+	onStatus           func(string)
+	onCommand          func(string)
+	traceEnabled       func() bool
 
 	recoveryProbe uint64 // pool-owned half-open breaker lease: the probe ID, 0 when none
 	prefetchYield *context.CancelCauseFunc
@@ -274,6 +276,12 @@ func Dial(ctx context.Context, o DialOptions) (*Conn, error) {
 		wire:     wire,
 		wireConn: wireConn,
 	}
+	if o.IdleReadTimeout == 0 {
+		c.bodyResponseWindow = o.bodyResponseWindow
+		if c.bodyResponseWindow == nil {
+			c.bodyResponseWindow = func() time.Duration { return DefaultIdleReadTimeout }
+		}
+	}
 	c.bodyInput.Reader = nc
 	c.r = bufio.NewReaderSize(&c.bodyInput, readBufferSize)
 	if err := c.handshake(dctx, o.Username, o.Password); err != nil {
@@ -452,9 +460,24 @@ func (c *Conn) roundTrip(line string) (int, string, error) {
 	if err := c.w.Flush(); err != nil {
 		return 0, "", err
 	}
-	code, msg, err := c.readStatus()
+	readStatus := c.readStatus
+	if strings.HasPrefix(line, "BODY ") {
+		readStatus = c.readBodyStatus
+	}
+	code, msg, err := readStatus()
 	c.lastRTT = time.Since(start)
 	return code, msg, err
+}
+
+// readBodyStatus gives the status phase an absolute response window. The
+// next read goes back to the usual renewable body inactivity deadline.
+func (c *Conn) readBodyStatus() (int, string, error) {
+	if c.bodyResponseWindow == nil {
+		return c.readStatus()
+	}
+	c.paced.setResponseDeadline(time.Now().Add(c.bodyResponseWindow()))
+	defer c.paced.setResponseDeadline(time.Time{})
+	return c.readStatus()
 }
 
 // readStatus reads a "NNN text" reply line.

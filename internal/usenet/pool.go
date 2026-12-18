@@ -248,6 +248,13 @@ type dialAttempt struct {
 	tcp, tls, greeting, auth time.Duration
 }
 
+func (p *pool) bodyResponseWindow() time.Duration {
+	p.latMu.Lock()
+	defer p.latMu.Unlock()
+	// Clamp before multiplying so even a very large sample cannot overflow.
+	return 4 * min(max(time.Duration(p.firstByte.v), DefaultIdleReadTimeout/4), 10*time.Second/4)
+}
+
 func (p *pool) dialOptions(attempt *dialAttempt) DialOptions {
 	dial := p.o.DialContext
 	if dial != nil {
@@ -258,17 +265,18 @@ func (p *pool) dialOptions(attempt *dialAttempt) DialOptions {
 		}
 	}
 	opts := DialOptions{
-		Host:            p.cfg.Host,
-		Port:            p.cfg.Port,
-		TLS:             p.cfg.TLS,
-		Username:        p.cfg.Username,
-		Password:        p.cfg.Password,
-		TLSConfig:       p.o.TLSConfig,
-		Timeout:         p.o.DialTimeout,
-		CommandTimeout:  p.o.CommandTimeout,
-		IdleReadTimeout: p.o.IdleReadTimeout,
-		DialContext:     dial,
-		BytesRead:       &p.bytes,
+		Host:               p.cfg.Host,
+		Port:               p.cfg.Port,
+		TLS:                p.cfg.TLS,
+		Username:           p.cfg.Username,
+		Password:           p.cfg.Password,
+		TLSConfig:          p.o.TLSConfig,
+		Timeout:            p.o.DialTimeout,
+		CommandTimeout:     p.o.CommandTimeout,
+		IdleReadTimeout:    p.o.IdleReadTimeout,
+		DialContext:        dial,
+		bodyResponseWindow: p.bodyResponseWindow,
+		BytesRead:          &p.bytes,
 		OnPhase: func(phase string, d time.Duration) {
 			switch phase {
 			case "tcp":
@@ -1713,6 +1721,11 @@ func (p *pool) commandFailed(c *Conn, err error, reused bool, ctx context.Contex
 	if cause := ctxErr(ctx); cause != nil {
 		return cause
 	}
+	if errors.Is(err, errBodyResponseTimeout) {
+		p.errs.Add(1)
+		p.brk.releaseProbe(probe)
+		return err
+	}
 	if !errors.Is(err, ErrInvalidMessageID) && !errors.Is(err, core.ErrBudgetExhausted) && !errors.Is(err, ErrArticleDecodeLimit) {
 		p.errs.Add(1)
 		p.brk.connFailureProbe(probe, err)
@@ -1729,6 +1742,8 @@ func (p *pool) failed(err error, reused bool, ctx context.Context) error {
 	switch {
 	case ctxErr(ctx) != nil:
 		return ctxErr(ctx)
+	case errors.Is(err, errBodyResponseTimeout):
+		p.errs.Add(1)
 	case errors.Is(err, ErrNoSuchArticle):
 		// A 430 is a completed command: the connect path works. It must
 		// not clear a cooldown earned by failed BODY commands.

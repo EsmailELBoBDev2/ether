@@ -129,3 +129,24 @@ func TestIdleDeadlineRenewsWithProgress(t *testing.T) {
 		}
 	})
 }
+
+func TestSlowBodyStatusDoesNotTripBreaker(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var active atomic.Int32
+		opts := Options{MinIdle: -1, KeepAlive: -1, DialContext: stallTestDial(&active, func(string) string {
+			return ""
+		})}
+		opts.withDefaults()
+		p := newPool("test", stallTestProvider("test", false), &opts, opts.Logger, -1, nil)
+		defer p.close()
+		for i := 0; i < readTimeoutTripCount; i++ {
+			_, _, err := p.body(t.Context(), "slow@test", nil, core.PriorityLive, nil)
+			if !errors.Is(err, errBodyResponseTimeout) || !isTimeoutError(err) {
+				t.Fatalf("BODY error = %v", err)
+			}
+		}
+		if state := stateOf(p); state != StateOK {
+			t.Fatalf("breaker state = %s", state)
+		}
+	})
+}

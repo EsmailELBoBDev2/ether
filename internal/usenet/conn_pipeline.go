@@ -80,7 +80,7 @@ func (c *Conn) bodyPipelineStarted(ctx context.Context, ids []string, opt *yenc.
 		}
 		c.bodyStarted = false
 		c.firstBody, c.firstBodyMeasured = 0, false
-		code, msg, err := c.readStatus()
+		code, msg, err := c.readBodyStatus()
 		c.lastRTT = time.Since(start)
 		if err != nil {
 			c.broken = true

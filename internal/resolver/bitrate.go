@@ -31,8 +31,8 @@ func effectiveMaxSizeMBPerMin(profileMax float64, info core.ReleaseInfo) float64
 // bitrateFloorMbps is the average bitrate below which a release of this
 // resolution and source is a starved re-encode rather than what its name
 // claims: a "2160p" BluRay rip at 5 Mbps looks worse than a good 1080p.
-// Untouched web streams are allowed less, and more efficient codecs need
-// fewer bits at the same resolution. A zero floor disables the check.
+// UHD floors already account for efficient encodes. The HD floors start
+// from H.264 rates. A zero floor disables the check.
 func bitrateFloorMbps(info core.ReleaseInfo, animation bool) float64 {
 	var floor float64
 	switch {
@@ -65,9 +65,11 @@ func bitrateFloorMbps(info core.ReleaseInfo, animation bool) float64 {
 	default:
 		return 0
 	}
-	switch info.VideoCodec {
-	case "hevc", "av1", "vp9":
-		floor *= 0.55
+	if info.Height < 2160 {
+		switch info.VideoCodec {
+		case "hevc", "av1", "vp9":
+			floor *= 0.55
+		}
 	}
 	if animation {
 		// Flat colour compresses far better than live action.

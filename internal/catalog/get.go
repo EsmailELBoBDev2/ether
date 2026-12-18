@@ -1493,12 +1493,12 @@ func (c *Catalog) ShowEpisodeListReady(ctx context.Context, key core.RatingKey) 
 	if !c.TMDBConfigured() || key.Allocated() {
 		return true, nil
 	}
-	ready, _, _, err := c.showEpisodeListState(ctx, key)
+	ready, _, _, _, err := c.showEpisodeListState(ctx, key)
 	return ready, err
 }
 
 func (c *Catalog) canonicalShowEpisodeList(ctx context.Context, key core.RatingKey) ([]core.Title, error) {
-	ready, hasEpisodes, discoverSpecials, err := c.showEpisodeListState(ctx, key)
+	ready, hasEpisodes, _, discoverSpecials, err := c.showEpisodeListState(ctx, key)
 	if err != nil {
 		return nil, err
 	}
@@ -1514,7 +1514,7 @@ func (c *Catalog) canonicalShowEpisodeList(ctx context.Context, key core.RatingK
 			return c.pendingCanonicalEpisodes(ctx, key)
 		}
 		// Discovery can finish between the state query and admission.
-		ready, hasEpisodes, _, err := c.showEpisodeListState(ctx, key)
+		ready, hasEpisodes, _, _, err := c.showEpisodeListState(ctx, key)
 		if err != nil {
 			return nil, err
 		}
@@ -1545,7 +1545,7 @@ func (c *Catalog) canonicalShowEpisodeList(ctx context.Context, key core.RatingK
 	if errors.Is(fillErr, context.Canceled) {
 		return nil, fillErr
 	}
-	ready, hasEpisodes, _, err = c.showEpisodeListState(ctx, key)
+	ready, hasEpisodes, summaryOnly, _, err := c.showEpisodeListState(ctx, key)
 	if err != nil {
 		return nil, err
 	}
@@ -1555,8 +1555,10 @@ func (c *Catalog) canonicalShowEpisodeList(ctx context.Context, key core.RatingK
 	if errors.Is(fillErr, core.ErrDetailPending) {
 		return c.pendingCanonicalEpisodes(ctx, key)
 	}
-	if hasEpisodes && core.ReportPendingEpisodeList(ctx, key) {
-		// A failed fill leaves the stored episode subset incomplete.
+	// A listed show can still be waiting for its first season summaries.
+	// Legacy clients can display its page with an empty, pending episode list.
+	awaitingSeasonSummaries := summaryOnly && len(seasons) == 0
+	if (hasEpisodes || awaitingSeasonSummaries) && core.ReportPendingEpisodeList(ctx, key) {
 		return c.storedShowEpisodes(ctx, key)
 	}
 	if fillErr != nil {
@@ -1576,7 +1578,7 @@ func (c *Catalog) reportIncompleteShowEpisodes(ctx context.Context, key core.Rat
 	if key.Allocated() {
 		return nil
 	}
-	ready, _, _, err := c.showEpisodeListState(ctx, key)
+	ready, _, _, _, err := c.showEpisodeListState(ctx, key)
 	if err == nil && !ready {
 		core.ReportPendingEpisodeList(ctx, key)
 	}

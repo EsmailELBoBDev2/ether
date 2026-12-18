@@ -18,6 +18,13 @@ func publishHomeRows(ctx context.Context, b homeBuild) {
 	}
 }
 
+func (s *Server) homeFirstPaintBudget() time.Duration {
+	if s.d.HomeFirstPaintBudget > 0 {
+		return s.d.HomeFirstPaintBudget
+	}
+	return frontend.HomeFirstPaintBudget
+}
+
 func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route, key string, hard homeStamp, soft string, rev frontend.HomeRevision, build homeBuildFunc, live bool) {
 	ctx := r.Context()
 	pr := FromContext(ctx)
@@ -25,7 +32,7 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 	cutoff, stop := frontend.HomeResponseCutoff(ctx)
 	defer stop()
 	// Continue waiting for the first rows past the ordinary partial cutoff.
-	deadline := time.Now().Add(frontend.HomeFirstPaintBudget)
+	deadline := time.Now().Add(s.homeFirstPaintBudget())
 	done := ctx.Done()
 	if requestDeadline, ok := ctx.Deadline(); done != nil && ok && requestDeadline.Before(deadline) {
 		deadline = requestDeadline

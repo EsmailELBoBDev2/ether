@@ -138,6 +138,9 @@ func (elapsedHomeBudget) Deadline() (time.Time, bool) { return time.Unix(1, 0), 
 
 func TestManagedHomePublishesAfterResponseBudget(t *testing.T) {
 	f := newFixture(func(d *testServerDeps) {
+		// A request that joins the running build waits this long for it
+		// to finish before answering with the rows published so far.
+		d.HomeFirstPaintBudget = 500 * time.Millisecond
 		d.HomeCache = &testHomeCache{Revision: func(_ context.Context, _ *core.User) (experience.HomeRevision, error) {
 			return experience.HomeRevision{}, nil
 		}}

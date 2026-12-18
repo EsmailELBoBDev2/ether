@@ -96,6 +96,9 @@ type Deps struct {
 	// TracePlayback logs HLS/transcode requests when ETHER_TRACE_PLAYBACK=1.
 	// It does not change responses.
 	TracePlayback bool
+	// HomeFirstPaintBudget bounds how long a cold Home request waits for
+	// rows. Zero uses frontend.HomeFirstPaintBudget.
+	HomeFirstPaintBudget time.Duration
 }
 
 type runtimeState struct {

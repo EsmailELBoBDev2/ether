@@ -840,6 +840,9 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 			}
 			cfg = a.cfg.Read()
 		}
+		if err := a.migrateArrLibrarySources(ctx); err != nil {
+			return fmt.Errorf("libraries: repair missing Arr sources: %w", err)
+		}
 		if err := a.migrateAppOverrides(); err != nil {
 			return fmt.Errorf("migrate app overrides: %w", err)
 		}

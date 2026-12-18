@@ -34,6 +34,9 @@ CREATE TABLE libraries_catalogue_state (source_id TEXT PRIMARY KEY, refreshed BI
 	store.RegisterDialect("libraries", 18, store.Postgres, mig18)
 }
 
+// SourcesChanged publishes changes committed by a coordinated settings update.
+func (s *Service) SourcesChanged() { s.changed() }
+
 // SetSources records validated registry references. Validation against enabled
 // declarations belongs to the application registry, outside the library store.
 func (s *Service) SetSources(ctx context.Context, id core.LibraryID, sources []string) error {

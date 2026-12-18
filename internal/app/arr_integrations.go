@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
+	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/google/uuid"
 )
 
@@ -198,7 +200,7 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 		}
 		break
 	}
-	err := a.cfg.Update(func(cfg *config.Config) error {
+	edit := func(cfg *config.Config) error {
 		if slices.Contains(cfg.SourceFileLocks().ArrIntegrations, id) {
 			return arrEditError{"This connection is managed by the server configuration"}
 		}
@@ -224,7 +226,30 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 			cfg.ArrIntegrations[i] = saved
 		}
 		return nil
-	})
+	}
+	var err error
+	if r.Method == http.MethodDelete {
+		_, err = a.cfg.UpdateInTransaction(r.Context(), a.db, edit, func(tx *sql.Tx) error {
+			if err := lockArrLibrarySources(r.Context(), tx); err != nil {
+				return err
+			}
+			current := a.cfg.Read().ArrIntegrations
+			i := slices.IndexFunc(current, func(row config.ArrIntegration) bool { return row.ID == id })
+			if i < 0 {
+				return nil // The settings edit reports the missing connection.
+			}
+			old := current[i]
+			replacement := replacementArrSource(arrServerAt(old.Kind, old.URL), slices.Delete(slices.Clone(current), i, i+1))
+			return rewriteArrLibrarySources(r.Context(), tx, store.DialectOf(a.db), func(source string) (string, error) {
+				if source == core.ArrCatalogueSourcePrefix+id {
+					return replacement, nil
+				}
+				return source, nil
+			})
+		})
+	} else {
+		err = a.cfg.Update(edit)
+	}
 	if err != nil && unregistered.ID != "" {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 20*time.Second)
 		a.registerArrWebhook(ctx, unregistered)
@@ -237,6 +262,13 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 	case err != nil:
 		libError(w, http.StatusInternalServerError, "Could not save the connection")
 	case r.Method == http.MethodDelete:
+		if a.libraries != nil {
+			a.libraries.SourcesChanged()
+		}
+		if a.catalog != nil {
+			a.catalog.CatalogueSourcesChanged()
+		}
+		a.publishLibrarySections()
 		if _, derr := a.db.ExecContext(r.Context(), `DELETE FROM arr_reported_roots WHERE connection_id=?`, id); derr != nil && a.log != nil {
 			a.log.Warn("could not clear reported Arr root folders", "connection", id, "err", derr)
 		}

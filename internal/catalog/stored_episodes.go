@@ -1713,6 +1713,21 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 		}
 		sqlQ := `SELECT ` + prefixedCols("s") + ` FROM ` + c.storedSeasonParentJoin(q.Filter) + ` WHERE s.key>? AND s.key<? AND ` + where + ` ORDER BY s.key ASC LIMIT ? OFFSET ?`
 		items, err = c.queryPagedTitles(ctx, sqlQ, append(append([]any{seasonKeyStart, seasonKeyEnd}, args...), limit, offset)...)
+	case q.Sort == core.SortTitle && len(q.SecondarySorts) == 0 &&
+		q.Filter.IncludeKeys == nil && !storedShowScoped(q.Filter) && !ownedLibrarySource(q.Filter):
+		// Walk seasons in wire order and probe the series for each candidate.
+		// The series join otherwise sorts the eligible catalogue before LIMIT.
+		where, args, werr := c.storedSeasonsWhere(q.Filter, true)
+		if werr != nil {
+			return core.Page{}, werr
+		}
+		index := "catalog_season_title_page_asc"
+		if q.Desc {
+			index = "catalog_season_title_page_desc"
+		}
+		order := storedChildOrder("s", q) + browseKeyOrder("s", q)
+		query := "SELECT " + prefixedCols("s") + " FROM catalog_titles s" + c.indexedBy(index) + " WHERE " + where + " ORDER BY " + order + " LIMIT ? OFFSET ?"
+		items, err = c.queryPagedTitles(ctx, query, append(args, limit, offset)...)
 	case len(q.SecondarySorts) == 0 && q.Filter.IncludeKeys == nil &&
 		(q.Sort == core.SortContentRating && !storedShowScoped(q.Filter) ||
 			q.Sort == core.SortUpdated && q.Desc && !storedShowScoped(q.Filter) && !ownedLibrarySource(q.Filter) ||

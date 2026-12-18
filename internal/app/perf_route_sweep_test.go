@@ -633,6 +633,20 @@ func routeSweepSnapshot(t *testing.T, ctx context.Context, dir, database string)
 	if err != nil {
 		return nil, err
 	}
+	var version int
+	if err := admin.QueryRowContext(ctx, "SHOW server_version_num").Scan(&version); err != nil {
+		admin.Close()
+		return nil, fmt.Errorf("reading sweep PostgreSQL version: %w", err)
+	}
+	strategy := ""
+	if version >= 150000 {
+		// A cold route needs a full copy of the sealed fixture. WAL_LOG
+		// logs every copied block and repeatedly forces WAL-driven checkpoints
+		// when two workers clone the large fixture. FILE_COPY logs directory
+		// copies and preserves the same data, indexes and planner statistics.
+		// PostgreSQL 14 already uses file copying and has no STRATEGY clause.
+		strategy = " STRATEGY FILE_COPY"
+	}
 	// The seed database is already closed. Seal it and use it directly as
 	// the template for both planning and serving replicas.
 	if err := drainRouteSweepDatabase(ctx, admin, name); err != nil {
@@ -658,7 +672,7 @@ func routeSweepSnapshot(t *testing.T, ctx context.Context, dir, database string)
 			if err := dropRouteSweepDatabase(reset, admin, clone); err != nil {
 				return err
 			}
-			if _, err := admin.ExecContext(reset, "CREATE DATABASE "+sweepQuoteIdentifier(clone)+" TEMPLATE "+sweepQuoteIdentifier(name)); err != nil {
+			if _, err := admin.ExecContext(reset, "CREATE DATABASE "+sweepQuoteIdentifier(clone)+" TEMPLATE "+sweepQuoteIdentifier(name)+strategy); err != nil {
 				return fmt.Errorf("cloning sweep database: %w", err)
 			}
 			return nil

@@ -508,13 +508,17 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 		parts = append(parts, `SELECT `+key+`, `+tag+`, `+a+`, `+b+`, `+c+`, `+d+`, `+e+`, `+f+`, `+g+`, `+extra+`, `+cinema+` FROM `+from)
 	}
 	var batchKeys []core.RatingKey
-	if pg && set&(factTrailers|factAirAdded|factSet(core.FactHomeRelease)) != 0 {
+	if pg {
 		batchKeys = make([]core.RatingKey, len(keys))
 		for i, key := range keys {
 			batchKeys[i] = core.RatingKey(key.(int64))
 		}
 	}
-	keyedParts := make(map[int][]any, 3)
+	batchJSON := ""
+	if pg {
+		batchJSON = ratingKeyJSON(batchKeys)
+	}
+	keyedParts := make(map[int][]any)
 	// An array of keys supplies a single index condition, without turning
 	// the JSON values into a join that can scan an entire fact table.
 	keyedWhere := func(col string, keyList []core.RatingKey) string {
@@ -554,7 +558,7 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 				SELECT key, type, show_key, season, release_known, released_ts
 				FROM catalog_titles WHERE key=keys.key OFFSET 0
 			) t WHERE t.type IN ('show','season')`
-			bind = []any{ratingKeyJSON(batchKeys)}
+			bind = []any{batchJSON}
 		} else {
 			from += ` AND t.type IN ('show','season')`
 		}
@@ -574,6 +578,15 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 	}
 	group := func(tag, col, table string) {
 		packed := "CAST(" + array + "(" + col + ") AS TEXT)"
+		if pg {
+			// Keep the aggregation inside each indexed key lookup. An IN
+			// semi-join can scan and hash the entire fact table.
+			keyedParts[len(parts)] = []any{batchJSON}
+			from := pgKeySource + " CROSS JOIN LATERAL (SELECT " + packed +
+				" AS value FROM " + table + " WHERE key=keys.key GROUP BY key) fact"
+			part("keys.key", "'"+tag+"'", "fact.value", "''", "''", "''", "''", "''", "''", "''", from)
+			return
+		}
 		part("key", tag, packed, "''", "''", "''", "''", "''", "''", "''", table+" WHERE key IN ("+ph+") GROUP BY key")
 	}
 	if set&factSet(core.FactGenres) != 0 {
@@ -602,7 +615,7 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 					SELECT released_ts, year, primary_released_ts
 					FROM catalog_titles WHERE key=h.key OFFSET 0
 				) t`
-			keyedParts[len(parts)] = []any{ratingKeyJSON(batchKeys)}
+			keyedParts[len(parts)] = []any{batchJSON}
 		}
 		part("h.key", "'home'", "CAST(h.checked AS TEXT)", "CAST(h.earliest_ts AS TEXT)", "CAST(h.fallback_admitted AS TEXT)", "CAST(t.released_ts AS TEXT)", "CAST(t.year AS TEXT)", "CAST(COALESCE((SELECT MIN(released_ts) FROM catalog_home_release_dates WHERE key=h.key AND kind BETWEEN 1 AND 4),0) AS TEXT)", "CAST("+homeVideo+" AS TEXT)", "CAST(t.primary_released_ts AS TEXT)", from, "CAST(h.theatrical AS TEXT)")
 	}
@@ -612,17 +625,35 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 	if set&factAltTitles != 0 {
 		group("'alternatives'", "title", "catalog_alt_titles")
 	}
+	creditColumns := "key, person_tmdb, name, role, kind, ord, thumb, provider_id"
+	creditFilter := ""
 	creditFrom := `catalog_credits c LEFT JOIN catalog_people p ON p.person_tmdb=c.person_tmdb WHERE c.key IN (` + ph + `)`
 	if set&factListCredits != 0 && set&factCredits == 0 {
 		// A list item names no other crew (plex convert: Director, Writer, Role).
-		creditFrom += ` AND (c.kind IN ('director','writer') OR (c.kind='cast' AND c.ord<` + strconv.Itoa(listCast) + `))`
+		creditFilter = `(c.kind IN ('director','writer') OR (c.kind='cast' AND c.ord<` + strconv.Itoa(listCast) + `))`
+		creditFrom += " AND " + creditFilter
 	}
 	if set&(factCredits|factListCredits|factRankCredits) != 0 {
 		if set&(factCredits|factListCredits) == 0 {
 			// Keep every credit tied at the cut. The same credit ordering
 			// below is used for full titles and ranking candidates.
-			creditFrom = `(SELECT key, person_tmdb, name, role, kind, ord, thumb, provider_id, RANK() OVER (PARTITION BY key, kind ORDER BY ord) AS rk FROM catalog_credits WHERE key IN (` + ph + `)) c LEFT JOIN catalog_people p ON p.person_tmdb=c.person_tmdb` +
-				` WHERE c.kind='director' OR (c.kind='writer' AND c.rk<=` + strconv.Itoa(core.RankWriters) + `) OR (c.kind='crew' AND c.rk<=` + strconv.Itoa(core.RankCrew) + `) OR (c.kind NOT IN ('director','writer','crew') AND c.rk<=` + strconv.Itoa(core.RankCast) + `)`
+			creditColumns += ", RANK() OVER (PARTITION BY key, kind ORDER BY ord) AS rk"
+			creditFilter = `c.kind='director' OR (c.kind='writer' AND c.rk<=` + strconv.Itoa(core.RankWriters) + `) OR (c.kind='crew' AND c.rk<=` + strconv.Itoa(core.RankCrew) + `) OR (c.kind NOT IN ('director','writer','crew') AND c.rk<=` + strconv.Itoa(core.RankCast) + `)`
+			creditFrom = "(SELECT " + creditColumns + " FROM catalog_credits WHERE key IN (" + ph +
+				")) c LEFT JOIN catalog_people p ON p.person_tmdb=c.person_tmdb WHERE " + creditFilter
+		}
+		if pg {
+			// Probe credits by title and people by ID, keeping both lookups
+			// correlated so planning stays bounded by the requested keys.
+			keyedParts[len(parts)] = []any{batchJSON}
+			creditFrom = pgKeySource + " CROSS JOIN LATERAL (SELECT " + creditColumns + `
+				FROM catalog_credits WHERE key=keys.key OFFSET 0) c
+				LEFT JOIN LATERAL (
+					SELECT imdb FROM catalog_people WHERE person_tmdb=c.person_tmdb OFFSET 0
+				) p ON TRUE`
+			if creditFilter != "" {
+				creditFrom += " WHERE " + creditFilter
+			}
 		}
 		// A title's credits arrive together with one key and tag. Keep the
 		// tuple values and their existing ordering rules on both databases.

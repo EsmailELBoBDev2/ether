@@ -3000,6 +3000,9 @@ func (m *Manager) SetDecision(id string, d core.Decision) {
 		}
 		if s.directRestartReason != "" && s.cur != nil && d.Kind == core.DecisionTranscode && d.EncodesVideo(s.cur.infoSnapshot()) {
 			d.Reason = s.directRestartReason
+			if d.StartupAVC {
+				d.Reason = core.StartupRecoveryReason + ". " + d.Reason
+			}
 		}
 		changed := s.decision != d.Kind || s.decisionReason != d.Reason
 		hasVideo := s.cur == nil || !s.cur.videoAbsent()

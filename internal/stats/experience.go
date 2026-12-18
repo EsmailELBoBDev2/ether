@@ -90,6 +90,9 @@ func classifyReason(reason string) (kind, detail string) {
 }
 
 func classifySessionReason(p *core.PlaySession) (kind, detail string) {
+	if p.DeliveryDecision != nil && p.DeliveryDecision.StartupAVC {
+		return "startup_recovery", ""
+	}
 	if p.DecisionVideoCopy && !p.DecisionAudioCopy {
 		return classifyConversionReason(p.DecisionReason, true)
 	}

@@ -106,10 +106,17 @@ func TestPlexFireTVLoaderTransitionDoesNotRecordStartupFailure(t *testing.T) {
 	}
 
 	binding.decision.Kind = core.DecisionDirectPlay
-	b.noteClientStartupRetry(start, ps, binding.public.ID)
+	retry := b.noteClientStartupRetry(start, ps, binding.public.ID)
+	if retry == nil || retry.codec != "h264" {
+		t.Fatalf("retry after serving a file header lost its failure evidence: %+v", retry)
+	}
+	if got := b.startupVideoFailuresForVersion(ctx, key, prefix, ""); len(got) != 0 {
+		t.Fatalf("retry admission saved a failure before stop: %v", got)
+	}
+	ps.BytesServed = 30 << 20
 	b.saveStartupRetryFailure(ctx, binding)
-	if got := b.startupVideoFailuresForVersion(ctx, key, prefix, ""); got["h264"] != 1080 {
-		t.Fatalf("retry after serving a direct file lost its failure evidence: %v", got)
+	if got := b.startupVideoFailuresForVersion(ctx, key, prefix, ""); len(got) != 0 {
+		t.Fatalf("stop saved a startup failure after video delivery: %v", got)
 	}
 }
 

@@ -460,6 +460,7 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 	oldHold := live.trickplay
 	stopOld := false
 	if !sameSource {
+		live.startupRetryFailure = nil
 		b.transferPlanSourceLocked(ps.ID)
 		stopOld = b.releaseSessionSourceLocked(oldPlayID)
 		live.trickplay = nil

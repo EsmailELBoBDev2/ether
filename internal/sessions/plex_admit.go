@@ -163,6 +163,7 @@ func (b *Broker) planPlexAdmission(ctx context.Context, req frontend.PlanRequest
 	if err != nil {
 		return frontend.PlayPlan{}, err
 	}
+	admission := versionAdmission{caps: caps, opts: opts}
 	recovery := req
 	recovery.Caps, recovery.Intent.Options = caps, opts
 	// A retry that converts audio and still copies the picture supplies no
@@ -203,7 +204,7 @@ func (b *Broker) planPlexAdmission(ctx context.Context, req frontend.PlanRequest
 		return frontend.PlayPlan{}, core.ErrNotAvailable
 	}
 	uploadReservation.Update(plannedUploadDemand(media, dec), "", planLifetime)
-	b.plans[id] = brokerPlan{uploadReservation: uploadReservation, versionAdmission: versionAdmission{caps: caps, opts: opts}, request: req, source: ps, decision: dec, created: b.deps.Now(), etag: etag, external: true}
+	b.plans[id] = brokerPlan{uploadReservation: uploadReservation, versionAdmission: admission, request: req, source: ps, decision: dec, created: b.deps.Now(), etag: etag, external: true}
 	stored = true
 	b.mu.Unlock()
 	return frontend.PlayPlan{ID: id, Media: publicMedia(media), Decision: dec, VideoTranscodingOff: videoOff, ETag: etag}, nil
@@ -266,6 +267,9 @@ func (b *Broker) reusePlexSession(ctx context.Context, v *core.Viewer, req front
 	restarted := stopID != ps.ID || playerChanged || current.decision.Kind != p.decision.Kind
 	if playerChanged {
 		b.releaseIndependentPlayer(current)
+	}
+	if stopID != ps.ID || playerChanged || current.sourceETag != p.etag {
+		current.startupRetryFailure = nil
 	}
 	if restarted {
 		current.confirmedPlayback = false

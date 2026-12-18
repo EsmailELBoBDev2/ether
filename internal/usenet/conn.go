@@ -76,7 +76,7 @@ type Conn struct {
 	r                  *bufio.Reader
 	bodyInput          bodyDrainReader
 	bodyResponseWindow func() time.Duration
-	lastBodyStatus     time.Time
+	lastBodyReply      time.Time
 	w                  *bufio.Writer
 	commandTimeout     time.Duration
 	statIdleTimeout    time.Duration
@@ -485,11 +485,13 @@ func (c *Conn) readBodyStatus() (int, string, error) {
 	c.paced.setResponseDeadline(start.Add(window))
 	defer c.paced.setResponseDeadline(time.Time{})
 	code, msg, err := c.readStatus()
-	if err == nil && (code == 222 || code == 430 || code == 423 || code == 451) {
-		c.lastBodyStatus = time.Now()
+	// A miss is a complete reply. A 222 proves completion only once
+	// BodyReader reaches the multiline terminator.
+	if err == nil && (code == 430 || code == 423 || code == 451) {
+		c.lastBodyReply = time.Now()
 	}
-	if errors.Is(err, errBodyResponseTimeout) && !c.lastBodyStatus.IsZero() &&
-		start.Sub(c.lastBodyStatus) <= window {
+	if errors.Is(err, errBodyResponseTimeout) && !c.lastBodyReply.IsZero() &&
+		start.Sub(c.lastBodyReply) <= window {
 		err = fmt.Errorf("nntp: slow response after a recent BODY reply: %w", err)
 	}
 	return code, msg, err
@@ -873,6 +875,10 @@ func (b *BodyReader) finish(err error) {
 	b.c.bodyInput.abandoned, b.c.bodyInput.canDrain = nil, nil
 	if e := b.end(err); e != nil {
 		b.ioErr = fmt.Errorf("nntp: BODY: %w", e)
+	} else if err == nil && !b.c.broken {
+		// A nil finish on a closed socket can also mean a header probe
+		// deliberately left the remainder unread.
+		b.c.lastBodyReply = time.Now()
 	}
 }
 

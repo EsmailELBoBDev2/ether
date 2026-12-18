@@ -1333,12 +1333,18 @@ func TestAbandonedBodyWithBufferedTerminatorKeepsSocket(t *testing.T) {
 	abandoned := false
 	c.wireConn.onRead = func(int) {
 		if c.inBody {
+			if !c.lastBodyReply.IsZero() {
+				t.Error("the 222 status recorded completion before the BODY terminator")
+			}
 			abandoned = true
 		}
 	}
 	part, err := c.bodyDecode(t.Context(), "article@test", nil, func() bool { return abandoned }, func() bool { return false })
 	if !abandoned || err != nil || part == nil || string(part.Data) != "payload" || c.Broken() {
 		t.Fatalf("abandoned = %v, BODY = %v, %v, broken = %v", abandoned, part, err, c.Broken())
+	}
+	if c.lastBodyReply.IsZero() {
+		t.Fatal("the BODY terminator did not record reply completion")
 	}
 	if present, err := c.Stat(t.Context(), "next@test"); err != nil || !present {
 		t.Fatalf("STAT on the same socket = %v, %v", present, err)

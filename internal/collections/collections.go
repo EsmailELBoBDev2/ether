@@ -116,14 +116,15 @@ type Service struct {
 	buildBudget            time.Duration
 	maxPluginBuildsPerTick int
 
-	mu            sync.Mutex
-	airGate       chan struct{} // context-aware admission to serialized air-date refreshes
-	remoteGate    chan struct{} // bounds concurrent background remote-list builds
-	members       map[int64]*memberSet
-	failed        map[buildKey]time.Time
-	pluginRetries map[int64]pluginRefreshRetry
-	flights       flight.Group[buildKey, *buildFlightResult]
-	personal      map[string]personalEntry
+	mu              sync.Mutex
+	airGate         chan struct{} // context-aware admission to serialized air-date refreshes
+	remoteGate      chan struct{} // bounds concurrent background remote-list builds
+	members         map[int64]*memberSet
+	failed          map[buildKey]time.Time
+	pluginRetries   map[int64]pluginRefreshRetry
+	providerRefresh map[string]time.Time
+	flights         flight.Group[buildKey, *buildFlightResult]
+	personal        map[string]personalEntry
 
 	invalMu       sync.Mutex
 	inval         *clusterbus.Invalidator // nil on a standalone server

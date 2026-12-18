@@ -21,6 +21,9 @@ import (
 func orderVelaDetailRows(rows []experience.RankedCandidate) {
 	rank := func(id string) int {
 		switch id {
+		case "tv.upnext":
+			// The next episode leads an episode page, as DetailRows emits it.
+			return -1
 		case "movie.collection", "tv.collection":
 			return 0
 		case "movie.similar", "tv.similar":

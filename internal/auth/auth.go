@@ -1169,7 +1169,7 @@ func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead b
 	acct, err := s.o.Validator.Account(ctx, token)
 	if err != nil {
 		if errors.Is(err, core.ErrUnauthorized) {
-			s.Invalidate(token)
+			s.discardPositivePlexValidation(h)
 			return validation{}, core.ErrUnauthorized
 		}
 		u, acc, staleErr := s.stale(h, err)
@@ -1249,7 +1249,7 @@ func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead b
 		}
 		if err != nil {
 			if errors.Is(err, core.ErrUnauthorized) {
-				s.Invalidate(token)
+				s.discardPositivePlexValidation(h)
 				return validation{}, core.ErrUnauthorized
 			}
 			u, acc, staleErr := s.stale(h, err)
@@ -1440,6 +1440,14 @@ func (s *Service) evictLocked() {
 		delete(s.pos, h)
 		s.retireCacheLocked(h)
 	}
+}
+
+// Do not accept a stale success after plex.tv refused this credential.
+func (s *Service) discardPositivePlexValidation(hash string) {
+	s.mu.Lock()
+	delete(s.pos, hash)
+	s.retireCacheLocked(hash)
+	s.mu.Unlock()
 }
 
 // Invalidate forgets cached validations of token.

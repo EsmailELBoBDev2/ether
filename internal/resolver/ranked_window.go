@@ -813,7 +813,7 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 		v := outcome.Result
 		if v.index != outcome.Lead {
 			ct := &tr.Candidates[cands[v.index].trace]
-			ct.Route = strings.TrimPrefix(strings.TrimSpace(ct.Route+"; healthy backup after preferred source exceeded grace"), "; ")
+			ct.Route = strings.TrimPrefix(strings.TrimSpace(ct.Route+"; healthy equivalent backup after preferred source exceeded grace"), "; ")
 			tr.Candidates[cands[outcome.Lead].trace].Attempted = true
 		}
 		if v.healthChecked && !v.healthCached && v.stagedHealth == nil {

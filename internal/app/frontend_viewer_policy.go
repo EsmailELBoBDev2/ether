@@ -284,6 +284,13 @@ func (s surfaceViewerPolicy) AllowDownloads(u *core.User) bool {
 	return s.app.safety.AllowDownloads(u)
 }
 
+func (s surfaceViewerPolicy) BrowseExcludedKeys(ctx context.Context, u *core.User) ([]core.RatingKey, error) {
+	if s.app == nil || s.app.state == nil || u == nil {
+		return nil, nil
+	}
+	return s.app.state.HiddenRecordingCopies(ctx, u.ID)
+}
+
 func (s surfaceViewerPolicy) BrowseBlocks(u *core.User) ([]string, []string) {
 	if s.app == nil || s.app.safety == nil {
 		return nil, nil

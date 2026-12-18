@@ -265,10 +265,10 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 		}
 		if pr.User != nil && t == frontend.TypeEpisode {
 			policy := frontend.Filter{MaxContentRating: pr.User.MaxContentRating, SaferPlexRating: s.needPlexRatingFilter(pr.User)}
-			if blocks, ok := s.policy().(frontend.BrowseBlocksPolicy); ok {
+			if blocks := s.listingPolicy(); blocks != nil {
 				policy.ExcludeGenres, policy.ExcludeKeywords = blocks.BrowseBlocks(pr.User)
 			}
-			if share, ok := s.policy().(frontend.BrowseShareFilterPolicy); ok {
+			if share := s.listingPolicy(); share != nil {
 				policy, _ = s.exp().MergeShareFilter(policy, share.BrowseShareFilter(pr.User, frontend.TypeEpisode))
 			}
 			br.q.Filter.ChildVisibility = &policy

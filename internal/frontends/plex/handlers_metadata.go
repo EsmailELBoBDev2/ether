@@ -1752,10 +1752,10 @@ func (s *Server) publishedLeafPage(ctx context.Context, r *http.Request, pr *Req
 		}
 	}
 	filter := frontend.Filter{Type: frontend.TypeEpisode, MaxContentRating: pr.User.MaxContentRating, SaferPlexRating: s.needPlexRatingFilter(pr.User)}
-	if blocks, ok := s.policy().(frontend.BrowseBlocksPolicy); ok {
+	if blocks := s.listingPolicy(); blocks != nil {
 		filter.ExcludeGenres, filter.ExcludeKeywords = blocks.BrowseBlocks(pr.User)
 	}
-	if share, ok := s.policy().(frontend.BrowseShareFilterPolicy); ok {
+	if share := s.listingPolicy(); share != nil {
 		var none bool
 		filter, none = s.exp().MergeShareFilter(filter, share.BrowseShareFilter(pr.User, frontend.TypeEpisode))
 		if none {

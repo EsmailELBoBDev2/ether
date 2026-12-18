@@ -871,9 +871,7 @@ func playlistHasItemFilters(q url.Values) bool {
 
 func (s *Server) smartPlaylistSQLAvailable(pr *Request) bool {
 	c, ok := s.catalog().(frontend.SQLPlaylistBrowseCatalog)
-	_, hasBrowseBlocks := s.policy().(frontend.BrowseBlocksPolicy)
-	needsPostPolicy := s.policy() != nil && !hasBrowseBlocks && s.viewerRestricted(pr.User)
-	return ok && c.BrowsePlaylistInSQL() && !needsPostPolicy
+	return ok && c.BrowsePlaylistInSQL() && (s.policy() == nil || s.listingPolicy() != nil)
 }
 
 func (s *Server) smartPlaylistPage(ctx context.Context, pr *Request, source browseRequest, q url.Values, raw string, query playlistQuery) (frontend.Page, int, error) {

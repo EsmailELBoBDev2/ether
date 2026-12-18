@@ -348,7 +348,7 @@ func (s *Service) writeObservation(ctx context.Context, f core.ReleaseFeed, t co
 	}
 	args := append([]any{r.ID, t.Key, f.ID, f.Generation, raw, t.Title, r.Name, cmp.Or(r.Protocol, f.Protocol), now, now, t.Popularity, policy, digest, releaseCheckIdentity(r, f.Protocol)}, guardArgs...)
 	query := observationUpsert(1, guard) + ` RETURNING revision`
-	if legacyFeedWrite(f) || store.DialectOf(s.db) == store.Postgres {
+	if legacyFeedWrite(f) || store.NeedsAvailabilityPolicyFence(s.db, policy) {
 		tx, finish, err := s.beginPolicyWrite(ctx, policy)
 		if err != nil {
 			return 0, err
@@ -360,7 +360,9 @@ func (s *Service) writeObservation(ctx context.Context, f core.ReleaseFeed, t co
 		if err := tx.QueryRowContext(ctx, query, args...).Scan(&revision); err != nil {
 			return 0, err
 		}
-		err = tx.Commit()
+		if err := tx.Commit(); err != nil {
+			return 0, err
+		}
 	} else {
 		err = s.db.QueryRowContext(ctx, query, args...).Scan(&revision)
 	}

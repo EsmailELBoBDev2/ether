@@ -15,11 +15,19 @@ const (
 var AvailabilityFeedUpgradeLock = LockHash("availability:feed-generation-upgrade")
 var ErrAvailabilityPolicyChanged = errors.New("availability policy changed during the upgrade")
 
-// GuardAvailabilityPolicyWrite checks the version used to compute the write,
+// NeedsAvailabilityPolicyFence reports whether a write needs to check for
+// cutover in a transaction. Live gate-v4 stamps are issued only after the
+// relabel commits and the node enters FeedUpgradeComplete. The relabel reads
+// legacy policies and claims a one-way marker before writing any rows.
+func NeedsAvailabilityPolicyFence(db *sql.DB, policy string) bool {
+	return DialectOf(db) == Postgres && !strings.HasPrefix(policy, AvailabilityPolicyPrefix)
+}
+
+// GuardAvailabilityPolicyWrite rejects legacy writes captured before cutover,
 // including work captured before this node noticed a peer's migration. The
 // relabel takes the exclusive lock through commit.
 func GuardAvailabilityPolicyWrite(ctx context.Context, db *sql.DB, tx *sql.Tx, policy string) error {
-	if DialectOf(db) != Postgres {
+	if !NeedsAvailabilityPolicyFence(db, policy) {
 		return nil
 	}
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(CAST(? AS BIGINT))`, AvailabilityFeedUpgradeLock); err != nil {
@@ -29,7 +37,7 @@ func GuardAvailabilityPolicyWrite(ctx context.Context, db *sql.DB, tx *sql.Tx, p
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM availability_feed_generation_upgrades WHERE version=?)`, AvailabilityPolicyVersion).Scan(&migrated); err != nil {
 		return err
 	}
-	if migrated != strings.HasPrefix(policy, AvailabilityPolicyPrefix) {
+	if migrated {
 		return ErrAvailabilityPolicyChanged
 	}
 	return nil

@@ -181,7 +181,7 @@ func (s *Service) beginPolicyWrite(ctx context.Context, policy string) (*sql.Tx,
 }
 
 func (s *Service) execPolicyWrite(ctx context.Context, policy, query string, args ...any) (sql.Result, error) {
-	if store.DialectOf(s.db) != store.Postgres {
+	if !store.NeedsAvailabilityPolicyFence(s.db, policy) {
 		return s.db.ExecContext(ctx, query, args...)
 	}
 	tx, finish, err := s.beginPolicyWrite(ctx, policy)

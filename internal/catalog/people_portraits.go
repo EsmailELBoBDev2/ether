@@ -2,8 +2,8 @@ package catalog
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -104,17 +104,30 @@ func (c *Catalog) cachedPortraitTitles(ctx context.Context, subjects map[core.Ra
 			}
 		}
 	}
-	for part := range store.Chunks(pairs, 100) {
-		var queries []string
-		var args []any
-		for _, pair := range part {
-			queries = append(queries, `SELECT cr.key, cr.person_tmdb, cr.kind, cr.name, cr.role, cr.thumb, cr.provider_id, COALESCE(p.imdb,'') AS imdb, cr.ord FROM catalog_credits cr LEFT JOIN catalog_people p ON p.person_tmdb=cr.person_tmdb WHERE cr.key=? AND cr.person_tmdb=?`)
-			if membershipOnly {
-				queries[len(queries)-1] = `SELECT cr.key, cr.person_tmdb, 'cast' AS kind, MAX(cr.name) AS name, '' AS role, '' AS thumb, '' AS provider_id, '' AS imdb, 0 AS ord FROM catalog_credits cr WHERE cr.key=? AND cr.person_tmdb=? AND cr.name<>'' GROUP BY cr.key,cr.person_tmdb`
-			}
-			args = append(args, int64(pair.key), pair.person)
+	if len(pairs) > 0 {
+		values := make([][2]int64, len(pairs))
+		for i, pair := range pairs {
+			values[i] = [2]int64{int64(pair.key), pair.person}
 		}
-		rows, err := c.db.QueryContext(ctx, `SELECT * FROM (`+strings.Join(queries, ` UNION ALL `)+`) AS credits ORDER BY key,kind,ord`, args...)
+		payload, err := json.Marshal(values)
+		if err != nil {
+			return nil, err
+		}
+		wanted := `SELECT json_extract(value,'$[0]'), json_extract(value,'$[1]') FROM json_each(?)`
+		if store.DialectOf(c.db) == store.Postgres {
+			wanted = `SELECT CAST(value->>0 AS BIGINT), CAST(value->>1 AS BIGINT) FROM json_array_elements(CAST(? AS JSON))`
+		}
+		query := `SELECT cr.key, cr.person_tmdb, cr.kind, cr.name, cr.role, cr.thumb,
+			cr.provider_id, COALESCE(p.imdb,''), cr.ord
+			FROM wanted w CROSS JOIN catalog_credits cr LEFT JOIN catalog_people p ON p.person_tmdb=cr.person_tmdb
+			WHERE cr.key=w.key AND cr.person_tmdb=w.person ORDER BY cr.key,cr.kind,cr.ord`
+		if membershipOnly {
+			query = `SELECT cr.key, cr.person_tmdb, 'cast', MAX(cr.name), '', '', '', '', 0
+				FROM wanted w CROSS JOIN catalog_credits cr
+				WHERE cr.key=w.key AND cr.person_tmdb=w.person AND cr.name<>''
+				GROUP BY cr.key,cr.person_tmdb`
+		}
+		rows, err := c.db.QueryContext(ctx, `WITH wanted(key,person) AS (`+wanted+`) `+query, string(payload))
 		if err != nil {
 			return nil, err
 		}

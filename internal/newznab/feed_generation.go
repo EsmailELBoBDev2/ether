@@ -1,0 +1,117 @@
+package newznab
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/url"
+	"slices"
+	"strings"
+
+	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/langtag"
+)
+
+// FeedGenerationUpgrade matches the previous and current result identities
+// for a configured source, including disabled sources.
+type FeedGenerationUpgrade struct {
+	SourceID string
+	Previous string
+	Current  string
+}
+
+func (m *Manager) FeedGenerationUpgrades() []FeedGenerationUpgrade {
+	clients := m.Clients()
+	upgrades := make([]FeedGenerationUpgrade, 0, len(clients))
+	for _, c := range clients {
+		cfg := c.Config()
+		upgrades = append(upgrades, FeedGenerationUpgrade{
+			SourceID: indexerIDFor(cfg),
+			Previous: legacyFeedGeneration(cfg),
+			Current:  feedGeneration(cfg),
+		})
+	}
+	return upgrades
+}
+
+// legacyFeedGeneration reproduces the exact input used in stored feed evidence
+// and gate policies before result fingerprints were introduced.
+func legacyFeedGeneration(cfg config.Indexer) string {
+	raw, _ := json.Marshal(cfg)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func feedGeneration(cfg config.Indexer) string {
+	kind := cfg.Kind
+	if kind == "" {
+		kind = config.IndexerKindNewznab
+	}
+	protocol := cfg.Protocol
+	switch {
+	case cfg.IsTorrent():
+		protocol = "torrent"
+	case protocol == "":
+		protocol = "usenet"
+	}
+	identity := struct {
+		Endpoint, Kind, Protocol, Language string
+		Anime                              bool
+		Movies, TV                         []int
+		Definition, Plugin                 string
+		Settings                           map[string]string `json:",omitempty"`
+	}{
+		Endpoint: feedEndpoint(cfg), Kind: kind, Protocol: protocol,
+		Language: langtag.CanonicalBCP47(cfg.Language), Anime: namedAnimeSource(cfg),
+	}
+	if hasRecentFeed(cfg) {
+		movies, tv := recentMovieAndTVCategories(cfg)
+		identity.Movies = sortedFeedCategories(movies)
+		identity.TV = sortedFeedCategories(tv)
+	}
+	switch kind {
+	case config.IndexerKindCardigann:
+		// Definitions can use settings for query filters, sorting and parsing.
+		identity.Definition, identity.Settings = cfg.Definition, cfg.Settings
+	case config.IndexerKindAddon:
+		identity.Plugin = cfg.Plugin
+	}
+	raw, _ := json.Marshal(identity)
+	sum := sha256.Sum256(raw)
+	return "results-v1:" + hex.EncodeToString(sum[:])
+}
+
+func sortedFeedCategories(categories []int) []int {
+	out := slices.Clone(categories)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func feedEndpoint(cfg config.Indexer) string {
+	raw := strings.TrimSpace(cfg.URL)
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return strings.TrimRight(raw, "/")
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	u.Host = strings.ToLower(u.Host)
+	path := strings.TrimRight(u.EscapedPath(), "/")
+	if cfg.IsZilean() {
+		path = zileanTorznabBase(path)
+	}
+	u.RawPath = path
+	u.Path, _ = url.PathUnescape(path)
+	if !cfg.UsesBackend() {
+		u.User = nil
+		q := u.Query()
+		for k := range q {
+			if strings.EqualFold(k, "apikey") {
+				delete(q, k)
+			}
+		}
+		u.RawQuery = q.Encode()
+		u.ForceQuery = false
+		u.Fragment, u.RawFragment = "", ""
+	}
+	return u.String()
+}

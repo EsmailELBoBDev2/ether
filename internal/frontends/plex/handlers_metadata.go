@@ -437,7 +437,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 			if includeRelated {
 				// Start from a separate request copy before rendering can change pr.
 				// Lookup and render each have their own cap inside this shared window.
-				relatedCtx, cancel := frontend.WithDetailEnrichmentBudget(ctx, 330*time.Millisecond)
+				relatedCtx, cancel := frontend.WithDetailEnrichmentBudget(reqmemo.With(ctx), 330*time.Millisecond)
 				relatedCtx, relatedRequest := withOptionalDetailRequest(relatedCtx, pr)
 				result := make(chan *model.Related, 1)
 				relatedResult = result

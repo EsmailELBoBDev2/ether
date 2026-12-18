@@ -2187,7 +2187,7 @@ func (s *Server) renderDetailRelated(ctx, lookupParent context.Context, pr *Requ
 			out = append(out, hub)
 		}
 	}
-	if ctx.Err() != nil {
+	if errors.Is(ctx.Err(), context.Canceled) {
 		return nil
 	}
 	return out
@@ -2294,6 +2294,12 @@ func (s *Server) pluginEpisodeUpNext(ctx context.Context, pr *Request, key front
 		Context: "hub.tv.upnext", Items: items}, state: s.stateFor(ctx, pr, items)}, true
 }
 
+// Plex fetches post-play in the background at playback start. Allow
+// the local catalogue time to read its published lists on a cold cache.
+const postPlayLookupBudget = 1500 * time.Millisecond
+
+type postPlayProjectionKey struct{}
+
 // handlePostplay is /hubs/metadata/{key}/postplay. An episode with a
 // next episode keeps Up Next first; everything else leads with the
 // viewer's personalized hook queue (#30, the same #1 pick prefetch
@@ -2301,7 +2307,7 @@ func (s *Server) pluginEpisodeUpNext(ctx context.Context, pr *Request, key front
 // old behaviour: Up Next, then related.
 func (s *Server) handlePostplay(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(s.exp().NoProviderWait(r.Context()))
-	ctx := r.Context()
+	ctx := context.WithValue(r.Context(), postPlayProjectionKey{}, true)
 	pr := FromContext(ctx)
 	k, err := frontend.ParseRatingKey(chi.URLParam(r, "key"))
 	if err != nil || !s.relatedSourceVisible(ctx, pr, k) {
@@ -2311,21 +2317,23 @@ func (s *Server) handlePostplay(w http.ResponseWriter, r *http.Request) {
 	count := countParam(r, 12)
 	mc := hubContainer()
 	mc.SetSyncProjection(false)
-	mc.Hub, err = frontend.AssemblePostPlay(ctx, s.postPlaySelection(ctx, pr, k, !s.viewerRestricted(pr.User)), pr.User, k, count, optionalPlexReadBudget,
-		func() (frontend.RatingKey, model.Hub, bool) {
+	mc.Hub, err = frontend.AssemblePostPlay(ctx, s.postPlaySelection(ctx, pr, k, !s.viewerRestricted(pr.User)), pr.User, k, count, postPlayLookupBudget, optionalPlexReadBudget,
+		func(ctx context.Context) (frontend.RatingKey, model.Hub, bool) {
+			ctx, pr := withOptionalDetailRequest(ctx, pr)
 			hub, ok := s.upNextHub(ctx, pr, k)
 			if !ok {
 				return 0, model.Hub{}, false
 			}
-			return hub.Items[0].Key, s.renderHub(ctx, pr, hub, hubCtx{related: k}), true
+			projected := s.renderHub(ctx, pr, hub, hubCtx{related: k})
+			return hub.Items[0].Key, projected, projected.Size > 0 && pr.versionErr == nil
 		}, func(ctx context.Context, row frontend.PostPlayRow) (model.Hub, bool) {
 			ctx, pr := withOptionalDetailRequest(ctx, pr)
 			hub, ok := s.postPlayHub(ctx, pr, k, row)
-			return hub, ok && pr.versionErr == nil
+			return hub, ok && hub.Size > 0 && pr.versionErr == nil
 		}, func(ctx context.Context, hub frontend.Hub) (model.Hub, bool) {
 			ctx, pr := withOptionalDetailRequest(ctx, pr)
 			projected := s.renderHub(ctx, pr, hubSpec{Hub: hub}, hubCtx{related: k})
-			return projected, pr.versionErr == nil
+			return projected, projected.Size > 0 && pr.versionErr == nil
 		})
 	if err != nil {
 		s.log.Debug("postplay related hubs", "key", k, "err", err)

@@ -1440,7 +1440,13 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 	}
 	membership, args := c.keyMembership("season", false, numbers)
 	args = append([]any{int64(key)}, args...)
-	out, err := c.queryTitles(ctx, `SELECT `+titleCols+` FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE type='episode' AND key<5000000000000000 AND show_key=? AND `+membership+` ORDER BY season ASC, episode ASC`, args...)
+	where := ` WHERE type='episode' AND key<5000000000000000 AND show_key=? AND ` + membership
+	if noReadWait(ctx) && c.TMDBConfigured() {
+		// An opportunistic list can serve completed seasons while discovery
+		// runs. Check the header in the same snapshot as the episode rows.
+		where += publishedSeasonEpisodeSQL
+	}
+	out, err := c.queryTitles(ctx, `SELECT `+titleCols+` FROM catalog_titles`+c.indexedBy("catalog_titles_show")+where+` ORDER BY season ASC, episode ASC`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1527,11 +1533,16 @@ func showEpisodesPending(ctx context.Context, key core.RatingKey) error {
 	return core.ErrDetailPending
 }
 
+const publishedSeasonEpisodeSQL = ` AND NOT EXISTS (
+	SELECT 1 FROM catalog_titles s WHERE s.type='season' AND s.show_key=catalog_titles.show_key
+	AND s.season=catalog_titles.season AND s.detail=0 AND s.manual_type=''
+)`
+
 // Read all canonical episodes, including Specials and episodes whose older
 // mirror has no season row. queryTitles applies the regular release gates.
 func (c *Catalog) storedShowEpisodes(ctx context.Context, key core.RatingKey) ([]core.Title, error) {
 	items, err := c.queryTitles(ctx, `SELECT `+titleCols+` FROM catalog_titles`+c.indexedBy("catalog_titles_show")+
-		` WHERE type='episode' AND key<5000000000000000 AND show_key=? ORDER BY season ASC, episode ASC`, key)
+		` WHERE type='episode' AND key<5000000000000000 AND show_key=?`+publishedSeasonEpisodeSQL+` ORDER BY season ASC, episode ASC`, key)
 	if items == nil && err == nil {
 		items = []core.Title{}
 	}

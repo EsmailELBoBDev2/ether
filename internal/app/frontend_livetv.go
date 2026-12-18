@@ -117,7 +117,7 @@ func (s surfaceLiveTV) ReadChannelSelection(ctx context.Context, v *core.Viewer,
 func (s surfaceLiveTV) ChannelSelectionRevision(ctx context.Context) (frontend.LiveChannelRevision, error) {
 	var rev frontend.LiveChannelRevision
 	err := s.app.db.QueryRowContext(ctx, `SELECT v.generation, c.generation
-		FROM viewer_policy_epoch v CROSS JOIN livetv_channel_epoch c WHERE v.id=1 AND c.id=1`).Scan(&rev.Policy, &rev.Lineup)
+		FROM viewer_policy_generation v CROSS JOIN livetv_channel_epoch c WHERE v.id=1 AND c.id=1`).Scan(&rev.Policy, &rev.Lineup)
 	rev.Hidden = !s.appsOffered()
 	return rev, err
 }

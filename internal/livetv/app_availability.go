@@ -164,7 +164,7 @@ func (s *Service) readAppAvailability(ctx context.Context, u *core.User, key app
 			return in, ctx.Err()
 		}
 		err := s.o.DB.QueryRowContext(ctx, `SELECT c.generation, v.generation
-			FROM livetv_channel_epoch c CROSS JOIN viewer_policy_epoch v WHERE c.id=1 AND v.id=1`).
+			FROM livetv_channel_epoch c CROSS JOIN viewer_policy_generation v WHERE c.id=1 AND v.id=1`).
 			Scan(&in.revision.lineup, &in.revision.policy)
 		return in, err
 	})

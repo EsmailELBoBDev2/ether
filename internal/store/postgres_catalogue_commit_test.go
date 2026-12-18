@@ -9,7 +9,8 @@ func TestPostgresCatalogueCommitObserverWaitsForCommit(t *testing.T) {
 	}
 	ctx := t.Context()
 	wakes := 0
-	stop := FollowPostgresCatalogueCommits(db, func() { wakes++ })
+	policyWakes := 0
+	stop := FollowPostgresMarkerCommits(db, func() { wakes++ }, func() { policyWakes++ })
 	defer stop()
 
 	const notice = `DO $$ BEGIN
@@ -53,5 +54,18 @@ END $$`
 	}
 	if wakes != 2 {
 		t.Fatalf("autocommit brought the wake count to %d, want 2", wakes)
+	}
+
+	if policyWakes != 0 {
+		t.Fatalf("catalogue notices woke the policy fold %d times", policyWakes)
+	}
+	const policyNotice = `DO $$ BEGIN
+	RAISE NOTICE USING ERRCODE = 'ET042', MESSAGE = 'Ether viewer policy commit pending';
+END $$`
+	if _, err := db.ExecContext(ctx, policyNotice); err != nil {
+		t.Fatal(err)
+	}
+	if wakes != 2 || policyWakes != 1 {
+		t.Fatalf("policy notice brought catalogue/policy wakes to %d/%d, want 2/1", wakes, policyWakes)
 	}
 }

@@ -190,7 +190,7 @@ func readFreshPlayback(ctx context.Context, db *sql.DB, u *core.User) (*core.Use
 	var epoch int64
 	var rating, allowed, plexSecs, raw string
 	err := db.QueryRowContext(ctx, `SELECT active, is_owner, stream_limit, restricted, max_content_rating, allowed_libraries, plex_sections, COALESCE((SELECT policy FROM safety_policies WHERE user_id=auth_users.id), ''), e.generation
-		FROM auth_users CROSS JOIN viewer_policy_epoch e WHERE auth_users.id=? AND e.id=1`, u.ID).Scan(&active, &owner, &streams, &restricted, &rating, &allowed, &plexSecs, &raw, &epoch)
+		FROM auth_users CROSS JOIN viewer_policy_generation e WHERE auth_users.id=? AND e.id=1`, u.ID).Scan(&active, &owner, &streams, &restricted, &rating, &allowed, &plexSecs, &raw, &epoch)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, Policy{}, 0, core.PlaybackViewerMissing
 	}

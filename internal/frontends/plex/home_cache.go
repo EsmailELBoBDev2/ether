@@ -562,7 +562,11 @@ func (s *Server) homeResponseStamps(ctx context.Context, pr *Request, rev fronte
 	}
 	hc := s.hubContext(pr, 0)
 	soft += "|" + hc.Daypart + "|" + strconv.FormatBool(hc.Weekend) + "|" + hc.Now.Format("2006-01-02T15")
-	stamp := homeStamp{authorization: hard, kindSync: kindSync, volatileKindSync: volatile, recommendations: s.homeRecommendationRevision(pr.User.ID)}
+	recommendations := rev.Recommendations
+	if recommendations == 0 {
+		recommendations = s.homeRecommendationRevision(pr.User.ID)
+	}
+	stamp := homeStamp{authorization: hard, kindSync: kindSync, volatileKindSync: volatile, recommendations: recommendations}
 	if section && !rev.ScopedSectionHubs {
 		stamp.sectionCatalogue = catalog
 	}

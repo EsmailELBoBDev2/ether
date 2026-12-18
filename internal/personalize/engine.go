@@ -46,6 +46,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/clusterbus"
@@ -272,18 +273,18 @@ type Engine struct {
 	rec     *recorder
 	loc     *time.Location
 
-	mu           sync.Mutex
-	closed       bool
-	coldDeadline time.Time // non-zero after the first cold-model wait starts
-	models       map[int64]*userModel
-	pageModels   map[int64]pageModel
-	users        map[int64]core.User
-	lastCtx      map[int64]core.HubContext
-	flights      map[int64]*flight
-	work         lifecycle.Activity
-	modelRetries map[int64]time.Time
-	debounce     map[int64]*time.Timer
-	version      uint64
+	mu            sync.Mutex
+	closed        bool
+	coldDeadline  time.Time // non-zero after the first cold-model wait starts
+	models        map[int64]*userModel
+	pageModels    map[int64]pageModel
+	users         map[int64]core.User
+	lastCtx       map[int64]core.HubContext
+	flights       map[int64]*flight
+	work          lifecycle.Activity
+	modelRetries  map[int64]time.Time
+	debounce      map[int64]*time.Timer
+	debounceForce map[int64]bool
 	// pages are the saved Recommendations pages (pages.go); saveMu
 	// serializes page writes.
 	pages         map[core.PageKey]core.RowPage
@@ -316,20 +317,21 @@ type Engine struct {
 	active      map[playKey]*activePlay
 	closedPlays map[playKey]closedPlay
 
-	statsMu sync.Mutex
-	stats   *statsSnapshot
+	statsMu          sync.Mutex
+	statsBuildMu     sync.Mutex
+	statsInvalidated time.Time
+	statsRefreshAt   time.Time
+	statsLoading     bool
 
 	invalMu sync.Mutex
 	inval   *clusterbus.Invalidator // nil on a standalone server
 
-	actMu         sync.Mutex
-	actAt         time.Time
-	actRes        *activityResult
-	viewerStatsMu sync.RWMutex
-	viewerStats   map[int64]core.ViewerStats
-	// The first cold owner read can wake the scheduler for one retry.
-	viewerStatsWake     chan struct{}
-	viewerStatsWakeOnce sync.Once
+	actMu  sync.Mutex
+	actAt  time.Time
+	actRes *activityResult
+	// Buffered so the first statistics read can wake its background refresh.
+	viewerStatsWake   chan struct{}
+	viewerStatsRepair atomic.Bool
 
 	rk *rankerState // learned ranker (ranker.go); nil when disabled
 
@@ -350,7 +352,8 @@ type flight struct {
 	started, again bool
 	// fresh marks a cold viewer whose owner just saved a taste correction.
 	// Their first Home must see the rebuilt model instead of the generic one.
-	fresh bool
+	fresh       bool
+	requestedAt time.Time
 }
 
 var (
@@ -376,12 +379,12 @@ func New(opts Options) (*Engine, error) {
 		opts: opts, log: opts.Logger, catalog: opts.Catalog, state: opts.State, llm: opts.LLM, trakt: opts.Trakt,
 		store: st, loc: opts.Location, rowKinds: NewRowKindRegistry(),
 		models: map[int64]*userModel{}, users: map[int64]core.User{}, lastCtx: map[int64]core.HubContext{},
-		flights: map[int64]*flight{}, debounce: map[int64]*time.Timer{}, owner: map[string]*ownerEntry{}, ownerGood: map[string]ownerGoodEntry{},
+		flights: map[int64]*flight{}, debounce: map[int64]*time.Timer{}, debounceForce: map[int64]bool{}, owner: map[string]*ownerEntry{}, ownerGood: map[string]ownerGoodEntry{},
 		hubKinds: map[string]string{}, active: map[playKey]*activePlay{}, closedPlays: map[playKey]closedPlay{}, memo: map[memoKey]*memoEntry{},
 		queue: make(chan int64, 1024), events: make(chan state.Event, 4096), deliveries: make(chan deliveredPlay, 256), evSync: make(chan chan struct{}),
 	}
 	if opts.RefreshEvery > 0 {
-		e.viewerStatsWake = make(chan struct{})
+		e.viewerStatsWake = make(chan struct{}, 1)
 	}
 	e.rec = newRecorder(st, e.log, opts.ImpressionBuffer, opts.FlushEvery)
 	var err error
@@ -410,9 +413,6 @@ func New(opts Options) (*Engine, error) {
 	if opts.Events != nil {
 		e.unsub = opts.Events.Subscribe(e.onEvent)
 	}
-	// Seed the shared fallback independently of the periodic refresh. Workers
-	// still wait for Ready before reading the host's dependencies.
-	e.ensureModel(genericID)
 	if opts.RefreshEvery > 0 {
 		e.wg.Add(1)
 		go e.scheduler(e.ctx)
@@ -526,7 +526,7 @@ func (e *Engine) SectionHubs(ctx context.Context, user *core.User, t core.MediaT
 func (e *Engine) Related(ctx context.Context, user *core.User, key core.RatingKey, limit int) ([]core.Hub, error) {
 	ctx, cancel := core.WithDetailRowRead(core.WithCatalogViewer(ctx, user))
 	defer cancel()
-	m := e.readyViewerModel(user)
+	m := e.readyViewerModel(ctx, user)
 	excluded, signature, err := e.exclusions(ctx, user)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -799,9 +799,6 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	p := core.HomePreview{GeneratedAt: e.now(), Context: hc, Rows: []core.HomeRow{}}
 	excluded, exclusionSig, exclusionErr := e.exclusions(ctx, &u)
 	if exclusionErr != nil {
-		if core.HomeWaitsForModel(ctx) {
-			core.ReportHomeWorkPending(ctx)
-		}
 		e.log.Warn("personalize: recommendation exclusions unavailable", "user", u.ID, "err", exclusionErr)
 		return p
 	}
@@ -817,9 +814,9 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	m, chartVersion := withSharedChart(m, shared)
 	m, libraryCandidates, libraryViewer := e.libraryCandidates(ctx, &u, section, hc, m)
 	if m == nil {
-		return p
+		m = &userModel{user: u, generic: true, taste: &Taste{}}
 	}
-	stats := e.statsFor(ctx)
+	stats := e.statsFor(ctx, u.ID)
 	var inprog []core.WatchStatus
 	if !inLibrary && !m.generic && e.state != nil {
 		var err error
@@ -883,7 +880,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		lead = e.homeLeadFor(ctx, &u, hc, libraryCardWindow, wait, allow)
 	}
 	key := memoKey{user: u.ID, page: pl.key, section: section, homeScoped: hc.HomeScoped, bucket: hc.Bucket(), day: day, hour: hc.Now.Hour(), limit: limit, model: m.version, chart: chartVersion,
-		libraryCandidates: libraryCandidates, layout: layoutVer, stats: stats.at.UnixNano(), owner: ownerVer, cw: progressSig(inprog), nextUp: nextUp.String(),
+		libraryCandidates: libraryCandidates, layout: layoutVer, stats: int64(stats.revision), owner: ownerVer, cw: progressSig(inprog), nextUp: nextUp.String(),
 		limits: u.MaxContentRating + "|" + fmt.Sprint(u.AllowedLibraries, u.IsOwner) + libraryViewer, intent: intentVer, tuning: tune.key(), exclusions: exclusionSig}
 	// A section is one library: same-type libraries never share an assembly.
 	if inLibrary && hc.SectionID > 0 {
@@ -970,9 +967,6 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 			}
 			members, revision, scoped, err := e.opts.LibraryMembers(ctx, key.library, poolKeys)
 			if err != nil {
-				if core.HomeWaitsForModel(ctx) {
-					core.ReportHomeWorkPending(ctx)
-				}
 				e.log.Warn("personalize: library membership unavailable", "library", key.library, "err", err)
 				return p
 			}
@@ -1299,8 +1293,8 @@ func (e *Engine) ownerVersion() uint64 {
 
 // ScoreTitles implements core.PersonalScorer: taste fit blended with
 // quality, roughly -0.7..1 (higher = better fit for this viewer).
-func (e *Engine) ScoreTitles(_ context.Context, user *core.User, titles []core.Title) (map[core.RatingKey]float64, error) {
-	m := e.readyViewerModel(user)
+func (e *Engine) ScoreTitles(ctx context.Context, user *core.User, titles []core.Title) (map[core.RatingKey]float64, error) {
+	m := e.readyViewerModel(ctx, user)
 	if m == nil || m.taste == nil {
 		return nil, nil
 	}

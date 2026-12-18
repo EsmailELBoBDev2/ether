@@ -975,7 +975,9 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			if err != nil {
 				return frontend.HomeRevision{}, err
 			}
-			revision.Recommendations = a.recommendationRevision(u.ID)
+			if a.personalize != nil {
+				revision.Recommendations = a.personalize.RecommendationRevisionContext(ctx, u.ID)
+			}
 			if protocol == "plex" || protocol == "vela" {
 				now := time.Now()
 				if clock := a.fixtureClock(); clock != nil {

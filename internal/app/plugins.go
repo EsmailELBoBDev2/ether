@@ -115,7 +115,12 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 			return func() { timer.Stop() }
 		},
 	}
-	a.libraries.SetChangeHook(schedules.check)
+	a.libraries.SetChangeHook(func() {
+		schedules.check()
+		if a.personalize != nil {
+			a.personalize.LibraryChanged()
+		}
+	})
 	a.closers = append(a.closers, func() {
 		a.libraries.SetChangeHook(nil)
 		schedules.close()

@@ -1749,7 +1749,7 @@ func (s *Service) resolveBrowseTotal(
 	if tally.totalExact {
 		return tally.total, true, nil
 	}
-	if q.CollectionID > 0 && q.TitleFilter == nil {
+	if q.CollectionID > 0 && q.TitleFilter == nil && !core.ExactListingTotal(ctx) {
 		col, _, _, _ := parseBrowseSort(q)
 		if col != "rating_key" {
 			return itemCount, false, nil
@@ -1774,7 +1774,7 @@ func (s *Service) resolveBrowseTotal(
 
 	// Filtered collection counts depend on the collection membership epoch
 	// in addition to the source catalogue revision.
-	cacheable := (q.CollectionID == 0 || q.TitleFilter == nil) && q.MemberRefs == nil && q.Watched == nil && !strings.Contains(plan.baseWhere, "state_watch")
+	cacheable := (q.CollectionID == 0 || q.TitleFilter == nil && !core.ExactListingTotal(ctx)) && q.MemberRefs == nil && q.Watched == nil && !strings.Contains(plan.baseWhere, "state_watch")
 	var (
 		ckey   string
 		gen    uint64

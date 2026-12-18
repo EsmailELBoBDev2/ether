@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -274,7 +275,7 @@ func (s *Service) searchCollection(ctx context.Context, q SearchQuery, tokens []
 	view := BrowseQuery{LibraryID: q.LibraryID, CollectionID: q.CollectionID, AnyLevel: true, Level: q.Level, Levels: q.Levels, ViewerID: q.ViewerID,
 		Policy: q.Policy, ScopePolicy: q.ScopePolicy, TabPolicy: q.TabPolicy, Hidden: q.Hidden, PersonID: q.PersonID,
 		Facets: q.Facets, AllFacets: q.AllFacets, ExcludeFacets: q.ExcludeFacets, AnyGroups: q.AnyGroups, Empty: q.Empty, ExcludeQuery: q.ExcludeQuery,
-		MaxContentRating: q.MaxContentRating, Watched: q.Watched, ExcludeKeys: q.ExcludeKeys, Sort: q.Sort, Desc: q.Desc, Cursor: q.Cursor, NoTotal: true}
+		MaxContentRating: q.MaxContentRating, Watched: q.Watched, ExcludeKeys: q.ExcludeKeys, Sort: q.Sort, Desc: q.Desc, Cursor: q.Cursor, NoTotal: q.NoTotal}
 	col, kind, desc, defaultDesc := parseBrowseSort(view)
 	plan, err := s.buildBrowsePlan(ctx, view, "", q.Level, col, kind, desc, defaultDesc, limit, browseTallyInfo{})
 	if err != nil || plan.empty {
@@ -339,6 +340,7 @@ func (s *Service) searchCollection(ctx context.Context, q SearchQuery, tokens []
 			WHERE t.collection_id=p.collection_id AND t.library_id=p.library_id AND t.term=? AND t.item_ref=p.item_ref)`)
 		args = append(args, term)
 	}
+	countWhere, countArgs := cond.String(), slices.Clone(args)
 	direction, op := "ASC", ">"
 	if desc {
 		direction, op = "DESC", "<"
@@ -368,7 +370,8 @@ func (s *Service) searchCollection(ctx context.Context, q SearchQuery, tokens []
 		from = `plugin_collection_terms p CROSS JOIN LATERAL (
 			SELECT * FROM plugin_collection_items WHERE collection_id=p.collection_id AND item_ref=p.item_ref LIMIT 1) r`
 	}
-	rows, err := s.queryItems(ctx, `SELECT `+collectionProjectedCols(prefixedItemCols("i."))+` FROM `+collectionEntryJoin(isPG, from)+
+	from = collectionEntryJoin(isPG, from)
+	rows, err := s.queryItems(ctx, `SELECT `+collectionProjectedCols(prefixedItemCols("i."))+` FROM `+from+
 		` WHERE `+cond.String()+" ORDER BY "+orderColumn+" "+direction+",p.item_ref "+direction+" LIMIT ? OFFSET ?", append(args, limit+1, max(0, q.Offset)), true)
 	if err != nil {
 		return BrowsePage{}, err
@@ -378,6 +381,13 @@ func (s *Service) searchCollection(ctx context.Context, q SearchQuery, tokens []
 		page.Items = rows[:limit]
 		last := page.Items[len(page.Items)-1]
 		page.NextCursor = encodeBrowseCursor(newBrowseCursor(col, desc, memberCursorRef(last), browseSortValue{Str: last.SortTitle, Int: browseIntSortValue(col, last), Float: last.Rating}))
+	}
+	if !q.NoTotal {
+		err := store.ScanRead(ctx, s.catalogueReader(ctx), "SELECT COUNT(*) FROM "+from+" WHERE "+countWhere, countArgs, &page.Total)
+		if err != nil {
+			return BrowsePage{}, err
+		}
+		page.TotalExact = true
 	}
 	return page, nil
 }

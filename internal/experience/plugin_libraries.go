@@ -1623,6 +1623,7 @@ func (s *Service) readPluginLibraryItems(ctx context.Context, v *core.User, lib 
 
 func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.User, lib core.Library, q frontend.ItemQuery) (core.Page, error) {
 	boundedTotals := core.BoundedItemTotals(ctx)
+	exactTotal := core.ExactListingTotal(ctx)
 	if lib.IsPluginBacked() && s.pluginTitlesHidden(v) {
 		return core.Page{Items: []core.Title{}, TotalExact: true}, nil
 	}
@@ -1651,9 +1652,16 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 			}); ok {
 				queryShape := q
 				queryShape.Filter.Query = ""
-				if sqlQ, ok := s.pluginBrowseQuery(ctx, v, lib, queryShape); ok {
+				searchCtx := s.pluginProjectedBrowseContext(ctx, v, lib, queryShape)
+				if sqlQ, ok := s.pluginBrowseQuery(searchCtx, v, lib, queryShape); ok {
+					if exactTotal && q.Limit > 0 {
+						page, err := reader.SearchCollectionPage(searchCtx, lib, query, sqlQ, "", q.Limit)
+						return core.Page{Items: page.Items, Total: page.Total, TotalExact: page.TotalExact}, err
+					}
 					queryShape = sqlQ
 				}
+				// The remaining policies require projected title facts.
+				queryShape.Offset, queryShape.NoTotal = 0, true
 				want := q.Limit
 				if want <= 0 {
 					want = 200
@@ -1662,7 +1670,11 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 				var admitted int
 				var cursor string
 				for {
-					page, err := reader.SearchCollectionPage(ctx, lib, query, queryShape, cursor, min(200, max(1, max(q.Offset, 0)-admitted+want-len(out))))
+					step := 200
+					if len(out) < want {
+						step = min(step, max(1, max(q.Offset, 0)-admitted+want-len(out)))
+					}
+					page, err := reader.SearchCollectionPage(ctx, lib, query, queryShape, cursor, step)
 					if err != nil {
 						return core.Page{}, err
 					}
@@ -1676,7 +1688,7 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 						}
 						admitted++
 					}
-					if page.NextCursor == "" || len(out) == want {
+					if page.NextCursor == "" || (!exactTotal && len(out) == want) {
 						return core.Page{Items: out, Total: admitted, TotalExact: page.NextCursor == ""}, nil
 					}
 					cursor = page.NextCursor
@@ -1852,7 +1864,7 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 			scanTruncated = len(permitted) < limit
 			break
 		}
-		if !needAll && len(permitted) >= limit && (q.NoTotal || countCached || lib.Source == core.LibraryCollection || boundedTotals && totalMatched > offset+limit) {
+		if !needAll && len(permitted) >= limit && (q.NoTotal || countCached || (!exactTotal && lib.Source == core.LibraryCollection) || boundedTotals && totalMatched > offset+limit) {
 			break
 		}
 		cursor = page.NextCursor
@@ -1994,14 +2006,14 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 						return core.Page{Items: out, Total: matched, TotalExact: true}, nil
 					}
 					checkpoint(matched, page.NextCursor)
-					if !needAll && len(out) == limit {
+					if !needAll && len(out) == limit && !core.ExactListingTotal(ctx) {
 						return core.Page{Items: out, Total: matched + 1}, nil
 					}
 					if q.ChildScanLimit > 0 && scanned >= q.ChildScanLimit {
 						return core.Page{Items: out, Total: matched, ScanTruncated: true}, nil
 					}
 					step := batchSize
-					if !needAll {
+					if !needAll && len(out) < limit {
 						step = min(step, max(1, offset-matched+limit-len(out)))
 					}
 					if q.ChildScanLimit > 0 {

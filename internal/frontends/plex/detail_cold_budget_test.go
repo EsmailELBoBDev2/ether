@@ -24,6 +24,7 @@ type coldDetailProvider struct {
 	catalog.TMDB
 	release     chan struct{}
 	started     *atomic.Int64
+	firstFill   chan struct{}
 	foreground  atomic.Int64
 	shows       atomic.Int64
 	mu          sync.Mutex
@@ -52,8 +53,8 @@ func (p *coldDetailProvider) SeasonDetails(ctx context.Context, id int64, n int)
 	if foreground {
 		p.foreground.Add(1)
 	}
-	if p.started != nil {
-		p.started.Add(1)
+	if p.started != nil && p.started.Add(1) == 1 {
+		close(p.firstFill)
 	}
 	if !foreground || p.started != nil {
 		select {
@@ -135,6 +136,9 @@ func TestColdDetailFamilyBudget(t *testing.T) {
 						t.Fatalf("%s: status=%d %s", route, w.Code, w.Body)
 					}
 					if seasonList {
+						if stats.Writes() != 0 {
+							t.Fatalf("season list made %d writes", stats.Writes())
+						}
 						var result struct{ MediaContainer pageContainer }
 						if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 							t.Fatal(err)
@@ -262,6 +266,7 @@ func TestColdShowChildrenTimeoutKeepsStartedFills(t *testing.T) {
 	p := &coldDetailProvider{
 		release:     make(chan struct{}),
 		started:     &atomic.Int64{},
+		firstFill:   make(chan struct{}),
 		seasons:     map[int]int{},
 		seasonCount: seasonCount,
 	}
@@ -271,9 +276,8 @@ func TestColdShowChildrenTimeoutKeepsStartedFills(t *testing.T) {
 		t.Fatal(err)
 	}
 	show := core.ShowKey(7331)
-	// Keep show discovery out of the short deadline. Only the missing
-	// season payloads should hold the request.
-	if _, err := c.Get(t.Context(), show); err != nil {
+	// Publish the show and summaries before holding the season payloads.
+	if _, err := c.Get(core.WithColdDetail(t.Context(), show), show); err != nil {
 		t.Fatal(err)
 	}
 	f := newFixture(func(d *testServerDeps) {
@@ -298,12 +302,27 @@ func TestColdShowChildrenTimeoutKeepsStartedFills(t *testing.T) {
 		return w
 	}
 
-	const budget = 2 * time.Second
-	ctx, cancel := context.WithTimeout(t.Context(), budget)
-	defer cancel()
-	ctx = catalog.WithReadWaitBudget(ctx, time.Second)
-	start := time.Now()
-	first := call(ctx)
+	// Admit a fill before starting the request with a short provider wait.
+	// Both requests share the job, whose provider calls are held until the
+	// bounded request has returned its stored season summaries.
+	opener := make(chan *httptest.ResponseRecorder, 1)
+	go func() { opener <- call(t.Context()) }()
+	var openingResponse *httptest.ResponseRecorder
+	drained := false
+	defer func() {
+		release()
+		if !drained {
+			<-opener
+		}
+	}()
+	select {
+	case <-p.firstFill:
+	case openingResponse = <-opener:
+		drained = true
+		t.Fatalf("opener returned %d before starting a fill: %s", openingResponse.Code, openingResponse.Body)
+	}
+	first := call(catalog.WithReadWaitBudget(t.Context(), time.Millisecond))
+
 	if first.Code != http.StatusOK || first.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("slow season fill responded %d, want 200 no-store: %s", first.Code, first.Body)
 	}
@@ -314,15 +333,16 @@ func TestColdShowChildrenTimeoutKeepsStartedFills(t *testing.T) {
 	if got := len(result.MediaContainer.Metadata); got != seasonCount {
 		t.Fatalf("first response listed %d seasons, want all %d stored summaries", got, seasonCount)
 	}
-	// Allow scheduler jitter around the caller's deadline.
-	if elapsed := time.Since(start); elapsed > budget+time.Second {
-		t.Fatalf("pending response after %s, caller deadline was %s", elapsed, budget)
-	}
 	if got := p.started.Load(); got == 0 || got >= seasonCount {
 		t.Fatalf("started %d of %d fills before the deadline, want some still queued", got, seasonCount)
 	}
 
 	release()
+	openingResponse = <-opener
+	drained = true
+	if openingResponse.Code != http.StatusOK {
+		t.Fatalf("opener responded %d: %s", openingResponse.Code, openingResponse.Body)
+	}
 	c.WaitRefreshes()
 	if got := p.started.Load(); got != seasonCount {
 		t.Fatalf("background filled %d of %d seasons before retry", got, seasonCount)

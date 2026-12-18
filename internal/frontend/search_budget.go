@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 )
 
 // SearchReadBudget leaves time in the one-second search target to render the response.
@@ -20,7 +21,11 @@ func SearchBudget(ctx context.Context) (context.Context, context.CancelFunc) {
 // The buffered result lets a cancelled request leave independently.
 func StartSearchRead[T any](ctx context.Context, run func(context.Context) T) <-chan T {
 	out := make(chan T, 1)
-	go func() { out <- run(ctx) }()
+	finish := perftrace.BeginBackgroundWork(ctx)
+	go func() {
+		defer finish()
+		out <- run(ctx)
+	}()
 	return out
 }
 

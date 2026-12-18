@@ -541,7 +541,7 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 		// modified). Bump the cache version when the fixture contents change.
 		fixtureName := fmt.Sprintf("gate-v2-%s-%d.db", perfGateNow().Format(time.DateOnly), scale.Rows())
 		if sweep {
-			fixtureName = fmt.Sprintf("route-sweep-v2-%s-%+v.db", perfGateNow().Format(time.DateOnly), scale)
+			fixtureName = fmt.Sprintf("route-sweep-v5-%s-%+v.db", perfGateNow().Format(time.DateOnly), scale)
 		}
 		cached = filepath.Join(fixtures, fixtureName)
 		if _, err := os.Stat(cached); err == nil {

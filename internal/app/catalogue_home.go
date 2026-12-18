@@ -56,6 +56,8 @@ func plexHubOverview(surface string, r *http.Request) bool {
 	return ok && section != "" && !strings.Contains(section, "/")
 }
 
+type homeRegistrationKey struct{}
+
 // The timeout bounds the HTTP response. Home builders in each protocol own
 // their full refresh lifetime. Other small-host Plex reads keep their
 // existing allowance to finish filling their caches.
@@ -94,13 +96,31 @@ func homeResponseHandler(surface string, next http.Handler, smallHost, hub bool)
 			ctx = frontend.WithSmallHostHomeRead(ctx)
 		}
 		// The response observer can finish while the refresh still renders.
-		ctx = perftrace.WithRequest(ctx, nil)
+		var details perftrace.Request
+		registration, _ := ctx.Value(homeRegistrationKey{}).(*atomic.Pointer[string])
+		if registration != nil {
+			ctx = perftrace.WithRequest(ctx, &details)
+		} else {
+			ctx = perftrace.WithRequest(ctx, nil)
+		}
 		next.ServeHTTP(w, r.WithContext(ctx))
+		if registration != nil {
+			selected := details.Registration
+			registration.Store(&selected)
+		}
 	}), firstPaintBudget, "")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var partial atomic.Pointer[[]byte]
 		ctx := frontend.WithHomePartial(r.Context(), func(body []byte) { partial.Store(&body) })
+		outer := perftrace.FromContext(ctx)
+		var registration atomic.Pointer[string]
+		if outer != nil {
+			ctx = context.WithValue(ctx, homeRegistrationKey{}, &registration)
+		}
 		timed.ServeHTTP(&homeFallbackWriter{ResponseWriter: w, request: r, surface: surface, partial: &partial}, r.WithContext(ctx))
+		if registration := registration.Load(); registration != nil {
+			outer.Registration = *registration
+		}
 	})
 }
 

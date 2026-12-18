@@ -23,6 +23,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/diagnostics"
+	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -206,9 +207,11 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		if guard {
 			stats.TrackLongestStatement()
 		}
+		var sweepWork lifecycle.Activity
 		if tag := r.Header.Get(PerfTagHeader); tag != "" {
 			ctx = context.WithValue(ctx, perfRequestTag{}, tag)
 			if sweepCollect && isMeasuredSweepTag(tag) {
+				ctx = perftrace.WithBackgroundWork(ctx, &sweepWork)
 				stats.TrackAllStatements()
 				stats.TrackOpenStatements()
 			} else if fileTrace && settleTrace != nil {
@@ -292,7 +295,19 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		contentType := w.Header().Get("Content-Type")
 		finish := func() {
 			tag := r.Header.Get(PerfTagHeader)
-			unsettled := sweepSettle != nil && isMeasuredSweepTag(tag) && !sweepSettle(context.WithoutCancel(ctx))
+			unsettled := false
+			if sweepSettle != nil && (isMeasuredSweepTag(tag) || strings.HasPrefix(tag, "sweep-setup|")) {
+				wait, cancel := context.WithTimeout(context.WithoutCancel(ctx), perfSweepSettleTimeout)
+				defer cancel()
+				if idle := sweepWork.Idle(); idle != nil {
+					select {
+					case <-idle:
+					case <-wait.Done():
+						unsettled = true
+					}
+				}
+				unsettled = unsettled || !sweepSettle(wait)
+			}
 			if tracing && settleTrace != nil && r.Header.Get(PerfTagHeader) != "" {
 				settleTrace(context.WithoutCancel(ctx))
 			}
@@ -335,6 +350,8 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		}
 	})
 }
+
+const perfSweepSettleTimeout = 5 * time.Minute
 
 func clientDBGuardSurface(surface, path string) bool {
 	switch surface {

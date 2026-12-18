@@ -5,6 +5,9 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 )
 
 func sweepDiscoverString(variable, field string) func(map[string]string, []byte) {
@@ -56,17 +59,12 @@ func sweepFixtureSteps(client Client) []Step {
 		}
 	case "plex":
 		return []Step{
-			{Name: "sweep Plex history", Path: "/status/sessions/history/all?X-Plex-Container-Size=1", Discover: func(vars map[string]string, body []byte) {
-				var path string
-				if json.Unmarshal(plexMetadata0(body)["historyKey"], &path) == nil {
-					if id, ok := strings.CutPrefix(path, "/status/sessions/history/"); ok {
-						setOnce(vars, "sweepHistory", id)
-					}
-				}
-			}},
+			sweepPlexHistoryDiscovery(core.MovieKey(SweepAnchorMovie)),
+			sweepPlexHubDiscovery(),
 		}
 	case "vela":
 		return []Step{
+			{Name: "sweep Vela cast", Path: "/titles/" + ids.RatingKeyGUID(core.MovieKey(SweepAnchorMovie)), Discover: discoverMatrixVelaMovie},
 			{Name: "sweep playlists", Path: "/playlists?limit=24", Discover: discoverMatrixVelaID("velaPlaylist")},
 			{Name: "sweep playlist entry", Path: "/playlists/{velaPlaylist}?limit=24", Discover: discoverMatrixVelaEntry},
 			{Name: "sweep collection handle", Path: "/libraries/{movieLibrary}/collections?limit=1", Discover: discoverMatrixVelaCollection},
@@ -80,8 +78,124 @@ func sweepVelaScratchSignIn() Step {
 	step := *vela().SignIn
 	step.Name = "sweep scratch sign-in"
 	step.Body = strings.ReplaceAll(step.Body, "etherperf-vela-{username}", "etherperf-vela-{username}-scratch")
-	step.Discover = sweepDiscoverString("velaScratchAccess", "accessToken")
+	step.Discover = discoverMatrixVelaScratchGrant
 	return step
+}
+
+func sweepPlexHistoryDiscovery(movie core.RatingKey) Step {
+	return Step{Name: "sweep Plex history", Path: "/status/sessions/history/all?type=1&metadataItemID=" + movie.String() + "&X-Plex-Container-Size=1",
+		OwnerOnly: true, Discover: func(vars map[string]string, body []byte) {
+			delete(vars, "plexHistory")
+			discoverMatrixPlexField("Metadata", "historyKey", "plexHistory")(vars, body)
+		}}
+}
+
+func sweepPlexHubDiscovery() Step {
+	return Step{Name: "sweep movie hub handles", Path: "/hubs/sections/{movieSection}?count=12&includeMeta=1&excludeFields=summary&includeLibraryPlaylists=1",
+		Discover: func(vars map[string]string, body []byte) {
+			var response struct {
+				MediaContainer struct {
+					Hub []struct {
+						Key  string `json:"key"`
+						ID   string `json:"hubIdentifier"`
+						More bool   `json:"more"`
+					}
+				}
+			}
+			if json.Unmarshal(body, &response) != nil {
+				return
+			}
+			for _, hub := range response.MediaContainer.Hub {
+				if strings.HasPrefix(hub.ID, "movie.toprated.genre.") {
+					setOnce(vars, "movieGenreHub", url.PathEscape(hub.ID))
+				}
+				if hub.ID == "movie.recentlyadded."+vars["movieSection"] && hub.More && strings.HasPrefix(hub.Key, "/") {
+					sep := "?"
+					if strings.Contains(hub.Key, "?") {
+						sep = "&"
+					}
+					setOnce(vars, "hubMore", hub.Key+sep+"X-Plex-Container-Start=0&X-Plex-Container-Size=24")
+					setOnce(vars, "hubMoreP2", hub.Key+sep+"X-Plex-Container-Start=24&X-Plex-Container-Size=24")
+				}
+			}
+		}}
+}
+
+// Use the same producers as the client matrix, but run them immediately
+// before each dependent sample on its restored worker.
+func sweepClientFixtureSteps(request sweepRequest, vars map[string]string) []Step {
+	path := request.step.Path
+	switch request.key.Surface {
+	case "plex":
+		switch {
+		case request.key.Method == http.MethodDelete && strings.Contains(path, "{plexHistory}"):
+			delete(vars, "plexHistory")
+			movie := core.MovieKey(SweepAnchorMovie + 1)
+			return []Step{
+				{Name: "sweep record a disposable Plex play", Path: "/:/scrobble?key=" + movie.String() + "&identifier=com.plexapp.plugins.library"},
+				sweepPlexHistoryDiscovery(movie),
+			}
+		case strings.Contains(path, "{matrixPlexPlaylist"):
+			delete(vars, "matrixPlexPlaylist")
+			delete(vars, "matrixPlexPlaylistArt")
+			delete(vars, "matrixPlexPlaylistItem")
+			steps := sweepNamedFixtureSteps(request.client, "scratch playlist create")
+			if strings.Contains(path, "{matrixPlexPlaylistItem}") {
+				steps = append(steps, sweepNamedFixtureSteps(request.client, "scratch playlist item IDs")...)
+			}
+			return steps
+		case strings.Contains(path, "{hubMore"), strings.Contains(path, "{movieGenreHub}"):
+			delete(vars, "hubMore")
+			delete(vars, "hubMoreP2")
+			delete(vars, "movieGenreHub")
+			discover := sweepPlexHubDiscovery()
+			firstPaint := discover
+			firstPaint.Name = "sweep prime movie hubs"
+			firstPaint.Discover = nil
+			return []Step{firstPaint, discover}
+		}
+	case "vela":
+		if request.key.Method != http.MethodPost {
+			break
+		}
+		switch path {
+		case "/auth/device/approve":
+			return sweepNamedFixtureSteps(request.client, "begin device login")
+		case "/auth/device/poll":
+			return sweepNamedFixtureSteps(request.client, "begin device login", "approve device login")
+		case "/auth/quick-connect/approve":
+			return sweepNamedFixtureSteps(request.client, "begin Quick Connect")
+		case "/auth/quick-connect/poll":
+			return sweepNamedFixtureSteps(request.client, "begin Quick Connect", "approve Quick Connect")
+		case "/auth/refresh", "/auth/revoke":
+			delete(vars, "velaScratchAccess")
+			delete(vars, "velaScratchRefresh")
+			return []Step{sweepVelaScratchSignIn()}
+		}
+	case "jellyfin", "emby":
+		for _, method := range []string{http.MethodPost, http.MethodDelete} {
+			variable := "matrixMB" + method
+			if strings.Contains(path, "{"+variable+"}") {
+				delete(vars, variable)
+				return sweepNamedFixtureSteps(request.client, "fixture create viewer "+method)
+			}
+		}
+		return sweepMediaBrowserPrerequisites(request, vars)
+	}
+	return nil
+}
+
+func sweepNamedFixtureSteps(client Client, names ...string) []Step {
+	steps := make([]Step, 0, len(names))
+	for _, name := range names {
+		for _, step := range client.Steps {
+			if step.Name == name {
+				steps = append(steps, step)
+				break
+			}
+		}
+	}
+	return steps
 }
 
 // MediaBrowser mutations are measured independently, on a freshly started
@@ -94,6 +208,8 @@ func sweepMediaBrowserPrerequisites(request sweepRequest, vars map[string]string
 	path, _, _ := strings.Cut(request.step.Path, "?")
 	switch path {
 	case "/QuickConnect/Connect", "/QuickConnect/Authorize", "/Users/AuthenticateWithQuickConnect", "/Sessions/Logout":
+		delete(vars, "quickConnectCode")
+		delete(vars, "quickConnectSecret")
 		steps := matrixMBQuickConnectSteps()
 		switch path {
 		case "/QuickConnect/Connect", "/QuickConnect/Authorize":
@@ -170,6 +286,12 @@ func sweepSpecialPath(key MatrixRouteKey) string {
 		return "/viewers/{sweepContactViewer}/contact-info"
 	case "/playQueues/{pq}":
 		return "/playQueues/{playQueueID}"
+	case "/status/sessions/history/{history}":
+		return "/status/sessions/history/{plexHistory}"
+	case "/vela/v0/people/{id}":
+		return "/people/{velaPerson}"
+	case "/vela/v0/people/{id}/titles":
+		return "/people/{velaPerson}/titles?libraryId={movieLibrary}&limit=24"
 	case "/ether/api/outbound/connection":
 		return "/outbound/connection?route=metadata&host=example.invalid"
 	case "/vela/v0/calendar":

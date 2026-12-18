@@ -5,10 +5,27 @@ import (
 	"context"
 	"net/http"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/lifecycle"
 )
 
 type requestKey struct{}
 type intentionalWaitKey struct{}
+type backgroundWorkKey struct{}
+
+func WithBackgroundWork(ctx context.Context, work *lifecycle.Activity) context.Context {
+	return context.WithValue(ctx, backgroundWorkKey{}, work)
+}
+
+// BeginBackgroundWork lets a measurement join work that can outlive the
+// response while still using the request's database accounting.
+func BeginBackgroundWork(ctx context.Context) func() {
+	if work, ok := ctx.Value(backgroundWorkKey{}).(*lifecycle.Activity); ok {
+		work.Add()
+		return work.Done
+	}
+	return func() {}
+}
 
 // Request contains details set by the handler before it returns.
 type Request struct {

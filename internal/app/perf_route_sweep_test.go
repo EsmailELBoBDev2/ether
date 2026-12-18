@@ -25,8 +25,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/agent/tools"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/perfharness"
+	"github.com/braedonsaunders/ether/internal/personalize"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/plugins/studio"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -58,11 +60,17 @@ func TestRouteScalingSweep(t *testing.T) {
 		target = perfharness.SmallScale
 	}
 	small := target.Divide(10)
+	// The captured clients page as deep as 24,000 movies and 6,000
+	// episodes. Keep those windows populated even in the quick fixture.
+	small.Movies = max(small.Movies, 25_000)
+	episodesPerShow := small.SeasonsPerShow * small.EpisodesPerSeason
+	openedShows := (6_100 + episodesPerShow - 1) / episodesPerShow
+	small.Shows = max(small.Shows, openedShows)
 	small.Viewers, small.SweepFactor = 2, 1
 	small.HistoryPerViewer /= 10
 	small.InProgressPerViewer /= 10
 	if target.EpisodeShows > 0 {
-		small.EpisodeShows = target.EpisodeShows / 10
+		small.EpisodeShows = max(target.EpisodeShows/10, openedShows)
 	}
 	large := small
 	large.Movies *= 10
@@ -173,6 +181,30 @@ func seedRouteSweep(ctx context.Context, db *sql.DB, scale perfharness.Scale) er
 		return err
 	}
 	at := perfGateNow().Unix()
+	firstMovie := core.MovieKey(perfharness.SweepAnchorMovie)
+	lastMovie := core.MovieKey(perfharness.SweepAnchorMovie + 95)
+	// Give both catalogues a full, eligible source for the movie genre
+	// shelf, independent of how many titles the recommendation engine ranks.
+	if _, err := tx.ExecContext(ctx, `UPDATE catalog_titles
+		SET rating=9.5, vote_count=25000, popularity=1000000, released_ts=?, primary_released_ts=?
+		WHERE key BETWEEN ? AND ?`, at-365*86400, at-365*86400, firstMovie, lastMovie); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_genres (key,genre)
+		SELECT key,'Drama' FROM catalog_titles WHERE key BETWEEN ? AND ?
+		ON CONFLICT DO NOTHING`, firstMovie, lastMovie); err != nil {
+		return err
+	}
+	// Pick a cast member with a complete movie page at both sizes.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_credits(key,person_tmdb,name,role,kind,ord,thumb)
+		SELECT key,2000000000,'Sweep Cast Member','Lead','cast',-1,'/p.jpg'
+		FROM catalog_titles WHERE key BETWEEN ? AND ?`, firstMovie, lastMovie); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE catalog_home_release SET earliest_ts=? WHERE key BETWEEN ? AND ?`,
+		at-300*86400, firstMovie, lastMovie); err != nil {
+		return err
+	}
 	// The first movies are seeded as upcoming. Use an eligible release so
 	// the filtered Items row exercises both the lookup and item rendering.
 	studio, err := tx.ExecContext(ctx, `INSERT INTO catalog_studios (key,studio)
@@ -214,6 +246,8 @@ func checkRouteSweepFixture(ctx context.Context, db *sql.DB, scale perfharness.S
 		{"collection members", "SELECT COUNT(*) FROM collections_members", 240 * 48 * scale.SweepFactor},
 		{"add-on collections", "SELECT COUNT(*) FROM collections_specs WHERE browse_group LIKE 'addon:%'", 80 * scale.SweepFactor},
 		{"playlists", "SELECT COUNT(*) FROM state_playlists", 9 * scale.SweepFactor},
+		{"owner playlists", "SELECT COUNT(*) FROM state_playlists p JOIN auth_users u ON u.id=p.user_id WHERE u.is_owner=1", 3},
+		{"anchor person credits", "SELECT COUNT(*) FROM catalog_credits WHERE person_tmdb=2000000000 AND kind='cast'", 96},
 		{"plugin items", "SELECT COUNT(*) FROM plugin_items", scale.PluginItems},
 		{"viewers", "SELECT COUNT(*) FROM auth_users", 1 + scale.Viewers},
 		{"watch history", "SELECT COUNT(*) FROM state_history", 3 * scale.HistoryPerViewer * scale.SweepFactor},
@@ -231,7 +265,7 @@ func checkRouteSweepFixture(ctx context.Context, db *sql.DB, scale perfharness.S
 
 // The sweep advances on completion signals. This deadline only diagnoses a
 // stuck worker; queue depth and slow fixture disks are not pass criteria.
-const routeSweepHangTimeout = 5 * time.Minute
+const routeSweepHangTimeout = perfSweepSettleTimeout
 
 func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, scale perfharness.Scale, workerCount int, shard routeSweepShard, progress func(perfharness.SweepKey, perfharness.SweepSample)) perfharness.SweepResults {
 	t.Helper()
@@ -441,7 +475,7 @@ func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error
 			a.perf.mu.Lock()
 			a.perf.asyncTrace = true
 			a.perf.sweepCollect = true
-			a.perf.sweepSettle = func(context.Context) bool { return a.quiesce(appCtx, routeSweepHangTimeout) }
+			a.perf.sweepSettle = func(wait context.Context) bool { return a.waitForIdle(wait) == nil }
 			a.perf.sweepTrace = func(rec PerfTraceRecord) {
 				recent[rec.Tag] = rec
 			}
@@ -456,6 +490,13 @@ func newRouteSweepWorker(ctx context.Context, opts Options, restore func() error
 			serving.Unlock()
 			staticClean = reuseStatic
 			return nil
+		},
+		IssueWebCode: func(ctx context.Context, viewerID int64) (string, error) {
+			grants, err := identity.NewGrants(current.db, current.users, time.Hour, nil, current.cfg)
+			if err != nil {
+				return "", err
+			}
+			return grants.IssueWebCode(ctx, viewerID)
 		},
 		Trace: func(tag string) (perfharness.TraceRecord, perfharness.SweepWork, error) {
 			current.perf.waitTraces()
@@ -749,6 +790,12 @@ func seedRouteSweepApp(ctx context.Context, a *App, viewer perfharness.Viewer, f
 	if err := installPerfMatrixMediaBrowserMusic(ctx, a, viewer, factor); err != nil {
 		return err
 	}
+	if err := pinRouteSweepShelves(ctx, a); err != nil {
+		return err
+	}
+	if err := a.state.Scrobble(ctx, viewer.ID, core.MovieKey(perfharness.SweepAnchorMovie)); err != nil {
+		return fmt.Errorf("recording sweep history: %w", err)
+	}
 	if err := a.livetv.SaveOwnerGroups(ctx, []livetv.OwnerGroup{{
 		ID: "matrix-sports", Name: "Matrix sports",
 		Groups: []livetv.OwnerGroupSource{{SourceID: "matrix-guide", Name: "Sports"}},
@@ -756,6 +803,48 @@ func seedRouteSweepApp(ctx context.Context, a *App, viewer perfharness.Viewer, f
 		return err
 	}
 	return a.registrar.RefreshOwner(ctx)
+}
+
+func pinRouteSweepShelves(ctx context.Context, a *App) error {
+	// Anchor the top of Home on the same stocked sources at both sizes.
+	// Keep the rest of the template available to the ordinary row planner.
+	home, _ := a.personalize.Page(ctx, core.PageHome)
+	if err := pinRouteSweepPage(ctx, a, home, map[string]int{
+		personalize.KindContinue: 1, personalize.SourceCollectionCards: 2,
+		personalize.KindRecentlyAdded: 3, personalize.KindPopular: 4,
+	}); err != nil {
+		return err
+	}
+
+	tab := a.libraryRowsTab(ctx, core.LibraryMovies)
+	if tab == "" {
+		return fmt.Errorf("movie library has no recommendations tab")
+	}
+	movies, err := a.personalize.TemplatePage(ctx, core.LibraryPage(core.LibraryMovies, tab))
+	if err != nil {
+		return err
+	}
+	return pinRouteSweepPage(ctx, a, movies, map[string]int{
+		personalize.KindTopGenre: 2, personalize.KindRecentlyAdded: 3,
+	})
+}
+
+func pinRouteSweepPage(ctx context.Context, a *App, page core.RowPage, positions map[string]int) error {
+	pinned := 0
+	for i := range page.Rows {
+		position, ok := positions[page.Rows[i].Source.Kind]
+		if !ok {
+			continue
+		}
+		page.Rows[i].Placement.Mode = core.PlacementPinned
+		page.Rows[i].Placement.Position = position
+		pinned++
+	}
+	if pinned != len(positions) {
+		return fmt.Errorf("page %s is missing a sweep shelf", page.Key)
+	}
+	_, err := a.personalize.SavePage(ctx, page)
+	return err
 }
 
 func routeSweepSkips() map[perfharness.MatrixRouteKey]string {

@@ -83,11 +83,32 @@ func isLiveChannelFileID(fileID string) bool {
 	return err == nil && n > compactSplit && n <= 1<<31-1
 }
 
-func (i *instance) liveChannelFileID(ctx context.Context, channelGUID string) (string, error) {
+func (i *instance) liveChannelFileID(ctx context.Context, channelGUID, channelID string) (string, error) {
 	if _, err := ids.ParseGUID(ids.Channel, channelGUID); err != nil {
 		return "", err
 	}
-	return i.wireID(ctx, "live-channel", channelGUID)
+	if wire, err := i.legacyWireID(ctx, "live-channel", channelGUID); wire != "" || err != nil {
+		return wire, err
+	}
+	// Channel publication already assigns a unique numeric identity for the
+	// Xtream lineup. Reuse that existing identity in Silo's live file range.
+	published, err := i.host.IDs.LookupCompactBatch(ctx, "xtream", "channel", []string{channelID})
+	if err != nil {
+		return "", err
+	}
+	id := int64(published[channelID])
+	if id <= 0 || id > (1<<31)-1-derivedStart {
+		return "", ids.ErrInvalid
+	}
+	wire := derivedStart + id
+	legacy, err := i.host.IDs.Resolve(ctx, "silo", "live-channel", int32(wire-compactSplit))
+	if err == nil && legacy != channelGUID {
+		return "", ids.ErrInvalid
+	}
+	if err != nil && !errors.Is(err, frontend.ErrNotFound) {
+		return "", err
+	}
+	return ids.Decimal(wire), nil
 }
 
 func (i *instance) rememberLiveCard(channelGUID string, meta liveChannelCardMeta) {
@@ -738,7 +759,7 @@ func (i *instance) liveChannelDetail(w http.ResponseWriter, r *http.Request, v *
 		http.Error(w, "Unavailable", 503)
 		return
 	}
-	fileID, err := i.liveChannelFileID(r.Context(), channelGUID)
+	fileID, err := i.liveChannelFileID(r.Context(), channelGUID, ch.ID)
 	if err != nil {
 		notFound(w)
 		return

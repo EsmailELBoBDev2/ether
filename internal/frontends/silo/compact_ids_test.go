@@ -22,14 +22,20 @@ func (a compactTestIDs) Compact(_ context.Context, _, kind, _ string) (int32, er
 	return 1, nil
 }
 
-func (a compactTestIDs) LookupBatch(_ context.Context, _, kind string, refs []string) (map[string]int32, error) {
+func (a compactTestIDs) LookupBatch(_ context.Context, surface, kind string, refs []string) (map[string]int32, error) {
+	if surface == "xtream" && kind == "channel" && len(refs) == 1 && refs[0] == "news" {
+		return map[string]int32{"news": 17}, nil
+	}
 	if kind == "library" && len(refs) == 1 && refs[0] == a.legacyLibrary {
 		return map[string]int32{a.legacyLibrary: 1}, nil
 	}
 	return nil, nil
 }
 
-func (a compactTestIDs) Resolve(_ context.Context, _, kind string, n int32) (string, error) {
+func (a compactTestIDs) Resolve(_ context.Context, surface, kind string, n int32) (string, error) {
+	if surface == "xtream" && kind == "channel" && n == 17 {
+		return "news", nil
+	}
 	if n == 1 && kind == "library" && a.legacyLibrary != "" {
 		return a.legacyLibrary, nil
 	}
@@ -37,12 +43,6 @@ func (a compactTestIDs) Resolve(_ context.Context, _, kind string, n int32) (str
 		return "9223372036854775807", nil
 	}
 	return "", frontend.ErrNotFound
-}
-
-type compactTestLiveTV struct{ frontendtest.LiveTV }
-
-func (compactTestLiveTV) AllChannels(context.Context) ([]frontend.LiveTVChannel, error) {
-	return []frontend.LiveTVChannel{{ID: "news"}}, nil
 }
 
 func TestSiloCompactIdentifierInvariants(t *testing.T) {
@@ -54,7 +54,6 @@ func TestSiloCompactIdentifierInvariants(t *testing.T) {
 		Experience: frontendtest.Experience{PublishedViewsFunc: func(context.Context) ([]frontend.View, error) {
 			return []frontend.View{{ID: library}, {ID: legacy}}, nil
 		}},
-		LiveTV: compactTestLiveTV{},
 	}
 	i := &instance{host: host}
 	other := &instance{host: host}
@@ -81,11 +80,11 @@ func TestSiloCompactIdentifierInvariants(t *testing.T) {
 		t.Fatalf("large viewer ID %q is empty or node-dependent", wire)
 	}
 	guid, _ := ids.StringGUID(ids.Channel, "news")
-	wire, err := i.liveChannelFileID(ctx, guid)
+	wire, err := i.liveChannelFileID(ctx, guid, "news")
 	if err != nil || !isLiveChannelFileID(wire) {
 		t.Fatalf("live ID %q %v", wire, err)
 	}
-	_, resolved := other.resolveLiveChannelFileID(ctx, nil, wire)
+	resolved := other.resolveLiveChannelFileID(ctx, wire)
 	if resolved != guid {
 		t.Fatalf("live ID resolved to %q", resolved)
 	}

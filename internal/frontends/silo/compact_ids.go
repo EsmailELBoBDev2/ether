@@ -43,15 +43,8 @@ func (i *instance) wireID(ctx context.Context, kind, ref string) (string, error)
 		return ids.Decimal(compactSplit + int64(n)), nil
 	}
 	return reqmemo.Do(ctx, "silo:wire-id:"+kind+":"+ref, func() (string, error) {
-		legacy, err := i.host.IDs.LookupCompactBatch(ctx, "silo", kind, []string{ref})
-		if err != nil && !errors.Is(err, ids.ErrInvalid) {
-			return "", err
-		}
-		if n := legacy[ref]; n > 0 && int64(n) < compactSplit {
-			wire := ids.Decimal(compactSplit + int64(n))
-			if kind != "library" || !isCatchUpLibrary(wire) {
-				return wire, nil
-			}
+		if wire, err := i.legacyWireID(ctx, kind, ref); wire != "" || err != nil {
+			return wire, err
 		}
 		n := derivedWireID(kind, ref)
 		existing, err := i.host.IDs.Resolve(ctx, "silo", kind, int32(n-compactSplit))
@@ -63,6 +56,22 @@ func (i *instance) wireID(ctx context.Context, kind, ref string) (string, error)
 		}
 		return ids.Decimal(n), nil
 	})
+}
+
+func (i *instance) legacyWireID(ctx context.Context, kind, ref string) (string, error) {
+	legacy, err := i.host.IDs.LookupCompactBatch(ctx, "silo", kind, []string{ref})
+	if err != nil && !errors.Is(err, ids.ErrInvalid) {
+		return "", err
+	}
+	n := legacy[ref]
+	if n <= 0 || int64(n) >= compactSplit {
+		return "", nil
+	}
+	wire := ids.Decimal(compactSplit + int64(n))
+	if kind == "library" && isCatchUpLibrary(wire) {
+		return "", nil
+	}
+	return wire, nil
 }
 
 func (i *instance) nativeID(ctx context.Context, kind, wire string) (string, error) {

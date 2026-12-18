@@ -565,11 +565,8 @@ func (i *instance) resolveLiveFile(r *http.Request, v *frontend.Viewer, fileID s
 	if _, err := ids.ParseGUID(ids.Channel, fileID); err == nil {
 		channelGUID = fileID
 	} else if isLiveChannelFileID(fileID) {
-		if chID, guid := i.resolveLiveChannelFileID(r.Context(), v, fileID); chID != "" {
-			return chID, true, nil
-		} else if guid != "" {
-			channelGUID = guid
-		} else {
+		channelGUID = i.resolveLiveChannelFileID(r.Context(), fileID)
+		if channelGUID == "" {
 			return "", false, frontend.ErrNotFound
 		}
 	} else {
@@ -588,45 +585,28 @@ func (i *instance) resolveLiveFile(r *http.Request, v *frontend.Viewer, fileID s
 	return ch.ID, true, nil
 }
 
-func (i *instance) resolveLiveChannelFileID(ctx context.Context, _ *frontend.Viewer, fileID string) (string, string) {
+func (i *instance) resolveLiveChannelFileID(ctx context.Context, fileID string) string {
 	if !isLiveChannelFileID(fileID) {
-		return "", ""
+		return ""
 	}
 	n, _ := ids.ParseDecimal(fileID)
 	guid, err := i.host.IDs.Resolve(ctx, "silo", "live-channel", int32(n-compactSplit))
 	if err == nil {
 		if _, err := ids.ParseGUID(ids.Channel, guid); err == nil {
-			return "", guid
+			return guid
 		}
-		return "", ""
+		return ""
 	}
-	if n < derivedStart || i.host.LiveTV == nil || (!errors.Is(err, frontend.ErrNotFound) && !errors.Is(err, ids.ErrInvalid)) {
-		return "", ""
+	if n <= derivedStart || !errors.Is(err, frontend.ErrNotFound) {
+		return ""
 	}
-	channels, err := i.host.LiveTV.AllChannels(ctx)
+	channelID, err := i.host.IDs.Resolve(ctx, "xtream", "channel", int32(n-derivedStart))
 	if err != nil {
-		return "", ""
+		return ""
 	}
-	guid = ""
-	for _, channel := range channels {
-		candidate, err := ids.StringGUID(ids.Channel, channel.ID)
-		if err != nil || derivedWireID("live-channel", candidate) != n {
-			continue
-		}
-		wire, err := i.liveChannelFileID(ctx, candidate)
-		if err != nil {
-			return "", ""
-		}
-		if wire != fileID {
-			continue
-		}
-		if guid != "" && guid != candidate {
-			return "", ""
-		}
-		guid = candidate
-	}
+	guid, _ = ids.StringGUID(ids.Channel, channelID)
 	// The caller still checks the selected channel against this viewer.
-	return "", guid
+	return guid
 }
 
 func siloMediaURL(sessionID string, format frontend.StreamFormat) string {

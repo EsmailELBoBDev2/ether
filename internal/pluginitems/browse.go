@@ -217,6 +217,7 @@ type browseDriver struct {
 type browseQueryPlan struct {
 	driver           *browseDriver
 	collectionDriver *browseDriver
+	shelfRelease     *shelfReleaseScope
 	collectionID     int64
 	ratingCap        int
 	scoreFloor       int
@@ -231,6 +232,9 @@ type browseQueryPlan struct {
 }
 
 func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageArgs []any, orderBy string, limitPlusOne int, offsets ...int) (string, []any) {
+	if p.shelfRelease != nil && len(offsets) == 0 {
+		return p.shelfReleasePage(isPG, cols, pageWhere, pageArgs, orderBy, limitPlusOne)
+	}
 	if p.collectionID > 0 {
 		if strings.HasPrefix(orderBy, "i.updated_at ") || strings.HasPrefix(orderBy, "i.rating_key ") {
 			where, args := collectionPredicate(p.collectionID, p.libraryID)
@@ -501,7 +505,8 @@ func (s *Service) buildBrowsePlan(
 	limit int,
 	tally browseTallyInfo,
 ) (browseQueryPlan, error) {
-	driveFacetFromSort := shouldDriveFacetFromSortIndex(tally, col, kind, desc, defaultDesc, level, q.Levels, q.AnyLevel, limit)
+	var shelfRelease *shelfReleaseScope
+	driveFacetFromSort := q.ShelfPolicy == nil && shouldDriveFacetFromSortIndex(tally, col, kind, desc, defaultDesc, level, q.Levels, q.AnyLevel, limit)
 
 	var (
 		filterWhere       strings.Builder
@@ -549,7 +554,14 @@ func (s *Service) buildBrowsePlan(
 			collectionClauses = clauses
 
 			driverIdx := -1
-			if parentRef == "" {
+			if q.ShelfPolicy != nil && q.CollectionID == 0 && col == "released" && level != "" &&
+				len(q.Levels) == 0 && parentRef == "" && len(clauses) == 1 {
+				clause := clauses[0]
+				if clause.kind == clauseText && !clause.negate && len(clause.vals) == 1 && isTalliedTextType(types[clause.key]) {
+					shelfRelease = &shelfReleaseScope{level: level, field: clause.key, value: clause.vals[0]}
+				}
+			}
+			if parentRef == "" && shelfRelease == nil {
 				var tallyEmpty bool
 				driverIdx, tallyEmpty = pickBrowseDriver(clauses, tally)
 				if tallyEmpty {
@@ -805,6 +817,7 @@ func (s *Service) buildBrowsePlan(
 		projectedCount:   (q.ProjectedVisibility != "" || !q.ProjectedReleaseOldest.IsZero()) && (!driveFromFields || q.seek),
 		driver:           driver,
 		collectionDriver: collectionDriver,
+		shelfRelease:     shelfRelease,
 		baseWhere:        bw.String(),
 		baseArgs:         baseArgs,
 		viewerID:         viewerID,
@@ -1385,7 +1398,7 @@ func (s *Service) browseTallyProbe(ctx context.Context, q BrowseQuery, parentRef
 	if hasActiveExcludeQuery(q.ExcludeQuery) {
 		return browseTallyInfo{}, nil
 	}
-	noExtraFilters := q.ProjectedVisibility == "" && q.ProjectedReleaseOldest.IsZero() && q.Policy.Passive() && q.TabPolicy.Passive() && !q.Hidden && q.PersonID <= 0 && q.Watched == nil && q.MaxContentRating == "" && len(q.ExcludeKeys) == 0
+	noExtraFilters := q.ShelfPolicy == nil && q.ProjectedVisibility == "" && q.ProjectedReleaseOldest.IsZero() && q.Policy.Passive() && q.TabPolicy.Passive() && !q.Hidden && q.PersonID <= 0 && q.Watched == nil && q.MaxContentRating == "" && len(q.ExcludeKeys) == 0
 	if parentRef != "" {
 		if !noExtraFilters || hasActiveFacets(q.Facets) || hasActiveFacets(q.AllFacets) || hasActiveFacets(q.ExcludeFacets) || hasActiveAnyGroups(q.AnyGroups) {
 			return browseTallyInfo{}, nil

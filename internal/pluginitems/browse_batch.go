@@ -121,7 +121,7 @@ func (s *Service) BrowseBatch(ctx context.Context, queries []BrowseQuery) ([]Bro
 			seenRef := make(map[core.ItemRef]struct{}, len(active)*8)
 			isPG := store.DialectOf(s.db) == store.Postgres
 
-			readBatch := func(active []int, releaseRange int) error {
+			readBatch := func() error {
 				const maxUnionArms = 40
 				for start := 0; start < len(active); start += maxUnionArms {
 					chunk := active[start:min(start+maxUnionArms, len(active))]
@@ -138,8 +138,7 @@ func (s *Service) BrowseBatch(ctx context.Context, queries []BrowseQuery) ([]Bro
 							tie = dir
 						}
 						if e.col == "released" {
-							remaining := e.limit + 1 - len(refsByEntry[ei])
-							query, args := e.releaseBatchArm(isPG, ei, releaseRange, remaining)
+							query, args := e.releaseBatchArm(isPG, ei, e.limit+1)
 							arms[armIdx] = query
 							armArgs = append(armArgs, args...)
 							continue
@@ -190,23 +189,8 @@ ORDER BY shelf_idx ASC, pos ASC`
 
 				return nil
 			}
-			if err := readBatch(active, 0); err != nil {
+			if err := readBatch(); err != nil {
 				return nil, err
-			}
-			if isPG {
-				// Each pass is a disjoint release-date range in display order.
-				// Read later ranges only for shelves with unfilled pages.
-				released := slices.DeleteFunc(slices.Clone(active), func(i int) bool {
-					return eligible[i].col != "released"
-				})
-				for rangeIndex := 1; rangeIndex < core.ReleaseDateRangeCount; rangeIndex++ {
-					released = slices.DeleteFunc(released, func(i int) bool {
-						return len(refsByEntry[i]) >= eligible[i].limit+1
-					})
-					if err := readBatch(released, rangeIndex); err != nil {
-						return nil, err
-					}
-				}
 			}
 
 			itemsByRef, err := s.fetchItemsByRefsWithArt(ctx, uniqueRefs)
@@ -274,12 +258,11 @@ ORDER BY shelf_idx ASC, pos ASC`
 }
 
 // Release dates are read in three index ranges so undated items sort last.
-func (e *browseBatchEntry) releaseBatchArm(isPG bool, shelfIdx, rangeIndex, limit int) (string, []any) {
+func (e *browseBatchEntry) releaseBatchArm(isPG bool, shelfIdx, limit int) (string, []any) {
 	order := browseOrderBy(e.col, e.desc)
 	plan := e.plan
 	ranges := releaseBrowseRanges(plan, browseCursor{}, e.desc)
 	if isPG {
-		ranges = ranges[rangeIndex : rangeIndex+1]
 		// Keep the release predicate and limit on the ordered item scan.
 		// Match-first would materialize all matching refs before the limit.
 		plan.matchSort = ""

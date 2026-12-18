@@ -58,18 +58,19 @@ func (s *Service) filterDiscoverySnapshot(ctx context.Context, items []core.Titl
 }
 
 func (s *Service) filterDiscoverySnapshotAtRevision(ctx context.Context, items []core.Title, input discoverySnapshot, gateRevision string) []core.Title {
+	var evidence *core.SearchMemo
 	if s.hasGateTable && core.PublishedAvailability(ctx) {
 		if _, ok := s.d.Catalog.(publishedEvidenceReader); ok {
 			if memo := core.SearchMemoFrom(ctx); memo != nil {
 				// A search pins its evidence across projections even when
 				// the process-level admission cache has a hit.
-				ctx = context.WithValue(ctx, publishedEvidenceMemoKey{}, memo)
+				ctx = context.WithValue(ctx, publishedEvidenceMemoKey{}, publishedEvidenceScope{memo: memo})
 				return s.filterDiscovery(ctx, items, input)
 			}
 			if discovery, ok := discoveryMemoFrom(ctx); ok {
 				// Home can keep cached decisions for identical projections,
 				// and share raw evidence for the projections that miss.
-				ctx = context.WithValue(ctx, publishedEvidenceMemoKey{}, &discovery.evidence)
+				evidence = &discovery.evidence
 			}
 		}
 	}
@@ -108,6 +109,10 @@ func (s *Service) filterDiscoverySnapshotAtRevision(ctx context.Context, items [
 	}
 	s.visibilityMu.Unlock()
 	if len(misses) > 0 {
+		if evidence != nil {
+			// The evidence and the cache write must use the same revision.
+			ctx = context.WithValue(ctx, publishedEvidenceMemoKey{}, publishedEvidenceScope{memo: evidence, revision: revision})
+		}
 		pending := make([]core.Title, len(misses))
 		for j, i := range misses {
 			pending[j] = items[i]

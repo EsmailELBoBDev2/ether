@@ -1473,8 +1473,9 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, pending := frontend.WithDetailPending(frontend.WithColdDetail(r.Context(), k), k)
 	r = r.WithContext(ctx)
+	extrasOnly := strings.HasSuffix(r.URL.Path, "/extras")
 	clientTrailers := i.trailerPlaybackMode() == trailerPlaybackClient
-	d, e := i.host.Experience.Item(i.host.Experience.NoProviderWait(r.Context()), frontend.ItemRequest{Viewer: v, Device: requestDevice(r), Key: k, IncludeClientYouTube: clientTrailers})
+	d, e := i.host.Experience.Item(i.host.Experience.NoProviderWait(r.Context()), frontend.ItemRequest{Viewer: v, Device: requestDevice(r), Key: k, IncludeClientYouTube: clientTrailers, ExtrasOnly: extrasOnly})
 	if e != nil {
 		fail(w, e, r)
 		return
@@ -1506,7 +1507,7 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 		}
 		extras = append(extras, extra)
 	}
-	if strings.HasSuffix(r.URL.Path, "/extras") {
+	if extrasOnly {
 		cacheDetail(w, r, object{"items": extras}, pending)
 		return
 	}

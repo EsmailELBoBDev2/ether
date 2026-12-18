@@ -513,6 +513,30 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	}, Enrich: func(ctx context.Context, u *core.User, req frontend.ItemRequest, title *core.Title) (frontend.ItemDetail, error) {
 		device := req.Device
 		result := frontend.ItemDetail{Title: *title}
+		loadExtras := func() {
+			if a.extras == nil {
+				return
+			}
+			extraCtx, cancel := core.WithDetailEnrichment(ctx)
+			var opts []extras.ListOption
+			if req.IncludeClientYouTube {
+				opts = append(opts, extras.IncludeClientYouTube)
+			}
+			clips, err := a.extras.List(extraCtx, title, device.Language, opts...)
+			cancel()
+			if err != nil {
+				a.log.Debug("extras list", "key", title.Key, "err", err)
+			}
+			for _, clip := range clips {
+				extra := frontendExtra(clip)
+				extra.ActivePicture = a.extras.KnownTrailerPicture(clip)
+				result.Extras = append(result.Extras, extra)
+			}
+		}
+		if req.ExtrasOnly {
+			loadExtras()
+			return result, nil
+		}
 		if title.PosterPath != "" {
 			result.Images = append(result.Images, frontend.Image{Kind: "poster", Path: title.PosterPath})
 		}
@@ -653,23 +677,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 				result.Markers = result.Versions[0].Markers
 			}
 		}
-		if a.extras != nil {
-			extraCtx, cancel := core.WithDetailEnrichment(ctx)
-			var opts []extras.ListOption
-			if req.IncludeClientYouTube {
-				opts = append(opts, extras.IncludeClientYouTube)
-			}
-			clips, err := a.extras.List(extraCtx, title, device.Language, opts...)
-			cancel()
-			if err != nil {
-				a.log.Debug("extras list", "key", title.Key, "err", err)
-			}
-			for _, clip := range clips {
-				extra := frontendExtra(clip)
-				extra.ActivePicture = a.extras.KnownTrailerPicture(clip)
-				result.Extras = append(result.Extras, extra)
-			}
-		}
+		loadExtras()
 		return result, nil
 	}, Favorites: func(ctx context.Context, u *core.User, k core.RatingKey, on bool) (bool, error) {
 		return a.favorites.Set(ctx, u, favorites.Subject{Kind: favorites.KindTitle, ID: k.String()}, on)
@@ -1674,7 +1682,7 @@ func (s *surfaceExperience) RelatedArtwork(ctx context.Context, viewer *core.Vie
 
 func (s *surfaceExperience) Item(ctx context.Context, req frontend.ItemRequest) (frontend.ItemDetail, error) {
 	detail, err := s.Service.Item(ctx, req)
-	if err != nil || req.IntroOnly {
+	if err != nil || req.IntroOnly || req.ExtrasOnly {
 		return detail, err
 	}
 	if req.Key.Allocated() && detail.Title.Key != 0 && detail.Title.Key != req.Key {

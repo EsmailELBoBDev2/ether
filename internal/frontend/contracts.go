@@ -483,6 +483,8 @@ type ItemRequest struct {
 	IncludeClientYouTube bool
 	// IntroOnly requests the authorized feature without detail enrichment.
 	IntroOnly bool
+	// ExtrasOnly requests the authorized title and its extras without playback or artwork enrichment.
+	ExtrasOnly bool
 }
 
 // DateFilter is the date predicate accepted by the shared catalogue boundary.

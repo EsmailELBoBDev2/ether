@@ -890,20 +890,32 @@ func (r *frontendRuntime) close() {
 	if r.cancel != nil {
 		r.cancel()
 	}
+	// Keep the joins ahead of database close even if a frontend ignores
+	// cancellation. The executable shutdown watchdog bounds each stage.
+	stop := func(_ string, _ string, fn func()) func() { return fn }
+	if r.app != nil {
+		stop = r.app.shutdownCloser
+	}
 	if r.control != nil && r.control.listeners != nil {
-		_ = r.control.listeners.close(context.Background())
+		stop("frontend listeners and mount workers", "clients", func() {
+			_ = r.control.listeners.close(context.Background())
+		})()
 	}
 	if r.stateUnsub != nil {
 		r.stateUnsub()
 	}
 	if r.broker != nil {
-		r.broker.Close(context.Background())
+		stop("playback broker and sessions", "plays", func() {
+			r.broker.Close(context.Background())
+		})()
 	}
 	if r.artworkWait != nil {
-		r.artworkWait()
+		stop("frontend artwork workers", "clients", r.artworkWait)()
 	}
 	if r.registry != nil {
-		_ = r.registry.Shutdown(context.Background())
+		stop("frontend protocol workers", "clients", func() {
+			_ = r.registry.Shutdown(context.Background())
+		})()
 	}
 	if r.authReader != nil {
 		_ = r.authReader.Close()

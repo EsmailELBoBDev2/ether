@@ -2116,7 +2116,7 @@ func (s *Server) sectionCollections(w http.ResponseWriter, r *http.Request, sec 
 
 // handleCollections is /library/collections (all sections).
 func (s *Server) handleCollections(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	ctx := frontend.WithPublishedCollectionReads(frontend.WithPublishedAvailability(s.exp().NoProviderWait(r.Context())))
 	pr := FromContext(ctx)
 	mc := libraryContainer()
 	limit := defaultUnpagedLimit

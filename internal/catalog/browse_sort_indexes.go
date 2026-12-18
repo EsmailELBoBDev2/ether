@@ -36,6 +36,7 @@ CREATE INDEX catalog_titles_plex_key_roots ON catalog_titles(key)
     WHERE adult=0 AND CAST(key AS NUMERIC)>0 AND type IN ('movie','show');
 `)
 	store.Register(component, 5, `
+CREATE INDEX catalog_season_show_key_page ON catalog_titles(show_key,key) WHERE type='season' AND adult=0;
 CREATE INDEX catalog_season_title_page_asc ON catalog_titles(sort_title ASC,key ASC) WHERE type='season' AND adult=0;
 CREATE INDEX catalog_season_title_page_desc ON catalog_titles(sort_title DESC,key ASC) WHERE type='season' AND adult=0;
 `)

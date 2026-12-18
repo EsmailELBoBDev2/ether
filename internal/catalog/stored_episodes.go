@@ -1408,24 +1408,30 @@ func (c *Catalog) StoredSeasonsByKey(ctx context.Context, show core.Filter, afte
 		return nil, err
 	}
 	show = c.viewerPaging(ctx, show)
-	where, args, err := c.storedSeasonsWhere(show, false)
+	return c.storedSeasonKeyWindow(ctx, show, after, 0, limit)
+}
+
+func (c *Catalog) storedSeasonKeyWindow(ctx context.Context, filter core.Filter, after core.RatingKey, offset, limit int) ([]core.Title, error) {
+	where, args, err := c.storedSeasonsWhere(filter, true)
 	if err != nil {
 		return nil, err
 	}
-	lo := max(int64(after), seasonKeyStart)
-	scoped := storedShowScoped(show)
-	q := `SELECT ` + prefixedCols("s") + ` FROM ` + c.storedSeasonParentJoin(show) + ` WHERE s.key>? AND s.key<? AND ` + where + ` ORDER BY s.key ASC LIMIT ?`
-	if scoped {
-		q = `SELECT ` + prefixedCols("s") + ` FROM catalog_titles t CROSS JOIN catalog_titles s WHERE t.key>=? AND t.key<? AND s.show_key=t.key AND s.key>? AND s.key<? AND (t.key>? OR s.key>?) AND ` + where + ` ORDER BY t.key ASC, s.key ASC LIMIT ?`
+	index, order := "catalog_titles_season_key", "s.key"
+	bind := []any{max(int64(after), seasonKeyStart), seasonKeyEnd}
+	window := "s.key>? AND s.key<?"
+	if storedShowScoped(filter) {
+		showLo, err := c.storedChildCursorShow(ctx, after)
+		if err != nil {
+			return nil, err
+		}
+		index, order = "catalog_season_show_key_page", "s.show_key,s.key"
+		window = "s.show_key>=? AND s.show_key<? AND (s.show_key,s.key)>(?,?)"
+		bind = []any{showLo, showKeyEnd, showLo, max(int64(after), seasonKeyStart)}
 	}
-	if !scoped {
-		return c.queryPagedTitles(ctx, q, append(append([]any{lo, seasonKeyEnd}, args...), limit)...)
-	}
-	showLo, err := c.storedChildCursorShow(ctx, after)
-	if err != nil {
-		return nil, err
-	}
-	return c.queryPagedTitles(ctx, q, append(append([]any{showLo, showKeyEnd, seasonKeyStart, seasonKeyEnd, showLo, lo}, args...), limit)...)
+	query := "SELECT " + prefixedCols("s") + " FROM catalog_titles s" + c.indexedBy(index) +
+		" WHERE " + window + " AND " + where + " ORDER BY " + order + " LIMIT ? OFFSET ?"
+	return c.queryPagedTitles(ctx, query, append(append(bind, args...), limit, offset)...)
+
 }
 
 // CountStoredSeasons counts the stored, listable seasons in the library for
@@ -1689,30 +1695,12 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 		a := append(append([]any{}, wArgs...), args...)
 		a = append(a, limit, offset)
 		items, err = c.queryPagedTitles(ctx, sqlQ, a...)
-	case keyOrder && (offset == 0 || afterKey > 0):
-		items, err = c.StoredSeasonsByKey(ctx, q.Filter, afterKey, limit)
-	case keyOrder && total <= 500:
-		all, aerr := c.StoredSeasonsByKey(ctx, q.Filter, 0, offset+limit)
-		if aerr != nil {
-			return core.Page{}, aerr
-		}
-		if offset < len(all) {
-			items = all[offset:min(offset+limit, len(all))]
-		}
-	case keyOrder && storedShowScoped(q.Filter):
-		where, args, werr := c.storedSeasonsWhere(q.Filter, false)
-		if werr != nil {
-			return core.Page{}, werr
-		}
-		sqlQ := `SELECT ` + prefixedCols("s") + ` FROM catalog_titles t CROSS JOIN catalog_titles s WHERE t.key>? AND t.key<? AND s.show_key=t.key AND s.key>? AND s.key<? AND ` + where + ` ORDER BY t.key ASC, s.key ASC LIMIT ? OFFSET ?`
-		items, err = c.queryPagedTitles(ctx, sqlQ, append(append([]any{showKeyStart, showKeyEnd, seasonKeyStart, seasonKeyEnd}, args...), limit, offset)...)
 	case keyOrder:
-		where, args, werr := c.storedSeasonsWhere(q.Filter, false)
-		if werr != nil {
-			return core.Page{}, werr
+		start := offset
+		if afterKey != 0 {
+			start = 0
 		}
-		sqlQ := `SELECT ` + prefixedCols("s") + ` FROM ` + c.storedSeasonParentJoin(q.Filter) + ` WHERE s.key>? AND s.key<? AND ` + where + ` ORDER BY s.key ASC LIMIT ? OFFSET ?`
-		items, err = c.queryPagedTitles(ctx, sqlQ, append(append([]any{seasonKeyStart, seasonKeyEnd}, args...), limit, offset)...)
+		items, err = c.storedSeasonKeyWindow(ctx, q.Filter, afterKey, start, limit)
 	case q.Sort == core.SortTitle && len(q.SecondarySorts) == 0 &&
 		q.Filter.IncludeKeys == nil && !storedShowScoped(q.Filter) && !ownedLibrarySource(q.Filter):
 		// Walk seasons in wire order and probe the series for each candidate.

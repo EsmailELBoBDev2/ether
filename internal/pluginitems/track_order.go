@@ -10,9 +10,9 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// trackOrderKey packs parent, normalized disc and track position into one
+// TrackOrderKey packs parent, normalized disc and track position into one
 // index key. References cannot contain '!', which sorts before ID characters.
-func trackOrderKey(item core.KindItem, parent string) string {
+func TrackOrderKey(item core.KindItem, parent string) string {
 	position, _ := extractIndexAndDisplay(item)
 	return fmt.Sprintf("%s!%019d%019d", parent, max(1, extractDiscNumber(item)), max(0, position))
 }
@@ -147,5 +147,5 @@ func storedTrackOrder(item core.KindItem) string {
 		pluginID, kind, _, _ := item.Ref.Parse()
 		parent = string(core.NewItemRef(pluginID, kind, item.ParentID))
 	}
-	return trackOrderKey(item, parent)
+	return TrackOrderKey(item, parent)
 }

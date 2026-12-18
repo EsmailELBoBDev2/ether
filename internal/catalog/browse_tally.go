@@ -139,6 +139,16 @@ func rebuildBrowseTally(ctx context.Context, db execer) error {
 // for a bulk load that set the catalogue's triggers aside (the performance
 // fixture).
 func RebuildLibraryCounts(ctx context.Context, db *sql.DB) error {
+	return rebuildLibraryCounts(ctx, db, true)
+}
+
+// RebuildPostgresStagingCounts omits the SQLite-only credit ranking index
+// from a staging database whose rows are copied into PostgreSQL.
+func RebuildPostgresStagingCounts(ctx context.Context, db *sql.DB) error {
+	return rebuildLibraryCounts(ctx, db, false)
+}
+
+func rebuildLibraryCounts(ctx context.Context, db *sql.DB, includePersonRank bool) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -174,7 +184,7 @@ func RebuildLibraryCounts(ctx context.Context, db *sql.DB) error {
 	if err := rebuildFranchiseTally(ctx, tx, sqlite); err != nil {
 		return err
 	}
-	if sqlite {
+	if sqlite && includePersonRank {
 		if err := rebuildPersonTitleRank(ctx, tx); err != nil {
 			return err
 		}

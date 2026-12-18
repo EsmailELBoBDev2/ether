@@ -121,9 +121,10 @@ VALUES(?, ?, ?, ?, ?, 1)`,
 		}
 	}()
 	const columns = `item_ref, seq, plugin_id, kind_key, library_id, external_id,
-		level, title, sort_title, year, rating, playable, added_at, updated_at, seen_at`
+		level, title, sort_title, year, rating, playable, added_at, updated_at, seen_at, track_order`
 
 	titles := []string{"Field Clip", "Harbour Clip", "Signal Clip", "Winter Clip", "Glass Clip", "Echo Clip", "Stone Clip", "Iron Clip", "Paper Clip", "Ocean Clip"}
+	trackOrder := pluginitems.TrackOrderKey(core.KindItem{}, "")
 	for i := 0; i < n; i++ {
 		seq := int64(i + 1)
 		extID := fmt.Sprintf("clip-%07d", i)
@@ -133,7 +134,7 @@ VALUES(?, ?, ?, ?, ?, 1)`,
 		year := 1970 + (i % 55)
 		rating := float64((i % 100)) / 10
 		if err := g.insert("plugin_items", columns, ref, seq, pluginFixturePluginID, pluginFixtureKindKey, pluginFixtureLibraryID, extID,
-			"clip", title, sortTitle, year, rating, 1, now, now, now); err != nil {
+			"clip", title, sortTitle, year, rating, 1, now, now, now, trackOrder); err != nil {
 			return fmt.Errorf("seed plugin item %d: %w", i, err)
 		}
 	}

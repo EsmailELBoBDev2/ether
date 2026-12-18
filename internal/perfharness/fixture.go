@@ -173,7 +173,7 @@ func generate(ctx context.Context, db *sql.DB, s Scale, now time.Time, live, pos
 		if err := reindex(); err != nil {
 			return fmt.Errorf("indexes: %w", err)
 		}
-		if err := rebuildDerived(ctx, db, now, g.embyFacetRefs); err != nil {
+		if err := rebuildDerived(ctx, db, now, g.embyFacetRefs, postgresStaging); err != nil {
 			return fmt.Errorf("rebuild: %w", err)
 		}
 		if err := restore(); err != nil {
@@ -198,7 +198,7 @@ func generate(ctx context.Context, db *sql.DB, s Scale, now time.Time, live, pos
 // rebuildDerived rebuilds, from the stored rows, every table and column the
 // suspended triggers keep; TestGenerateMatchesLiveTriggers proves the
 // result is what the triggers write.
-func rebuildDerived(ctx context.Context, db *sql.DB, now time.Time, embyFacetRefs []string) error {
+func rebuildDerived(ctx context.Context, db *sql.DB, now time.Time, embyFacetRefs []string, postgresStaging bool) error {
 	// The live trigger uses SQLite's clock. Apply the fixture's requested
 	// cutoff when it gives a different date.
 	if _, err := db.ExecContext(ctx, `UPDATE catalog_titles AS t SET show_added_ts=x.ts
@@ -265,6 +265,9 @@ func rebuildDerived(ctx context.Context, db *sql.DB, now time.Time, embyFacetRef
 		return fmt.Errorf("rebuild Emby facet IDs: %w", err)
 	}
 	// The library totals, the dashboard tally and the per-series ratings.
+	if postgresStaging {
+		return catalog.RebuildPostgresStagingCounts(ctx, db)
+	}
 	return catalog.RebuildLibraryCounts(ctx, db)
 }
 

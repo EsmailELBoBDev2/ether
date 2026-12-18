@@ -1514,6 +1514,7 @@ export interface LoadGPU {
 
 /** GET /system/load: this server's load now and over the last few minutes. */
 export interface SystemLoad {
+  memoryTargetBytes?: number;
   cores: number;
   memTotal: number;
   swapUsed: number;

@@ -565,7 +565,7 @@ func (s *source) windowBudget(n int64) (partSize, windowCap int64) {
 // already in flight.
 func (s *source) readAheadShare(now time.Time) (cutoff time.Time, limit int64) {
 	cutoff = now.Add(-activeStreamWindow)
-	limit = s.e.opts.HotBufferBytes / 2
+	limit = s.e.hot.budget() / 2
 	// There is no peer share to scan on the common single-cursor path.
 	if s.e.active.Load() == 1 {
 		s.mu.Lock()
@@ -1206,7 +1206,9 @@ func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, rele
 			// reader started may not be on disk yet; prefetch exists to put
 			// it there, so finish that before reporting success.
 			global := j.pf.cacheSlot(j.i)
-			if rctx.Err() == nil && fo.noHot && hc != nil && !hc.Has(releaseID, global) {
+			if rctx.Err() == nil && fo.noHot && hc != nil && !hc.Has(releaseID, global) &&
+				e.beginCacheWrite(rel, releaseID) {
+				defer e.endCacheWrite(rel, releaseID)
 				if perr := e.putSegment(releaseID, global, seg); perr != nil {
 					if debuggate.Enabled(rctx, e.log) {
 						e.log.Debug("prefetch cache put failed", "release_ref", logredact.Fingerprint(releaseID), "segment", global, "outcome", logredact.ErrorKind(perr))

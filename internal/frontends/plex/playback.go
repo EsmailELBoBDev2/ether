@@ -3067,6 +3067,9 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 			writeMasterPlaylist(w, r, body)
 			return
 		}
+		s.log.Info("Plex HLS replacing encoder", "session", p.sessionID, "offset", p.offset,
+			"previousOffset", entry.offset, "settingsMatch", settingsMatch,
+			"restartRequested", entry.requested.restartEncoder, "outputStopped", frontend.OutputStopped(existing))
 		if err := s.retirePlexHLSForRestart(ctx, p.sessionID, existing); err != nil {
 			if !playbackAdmissionInterrupted(w, r, ctx) {
 				s.writeStartErr(w, r, pr, err)

@@ -21,6 +21,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/hoststat"
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/llm"
 	"github.com/braedonsaunders/ether/internal/markers"
@@ -758,7 +759,9 @@ func (a *App) systemLoadStatus(context.Context) any {
 	if a.load == nil {
 		return nil
 	}
-	return a.load.Snapshot()
+	snapshot := a.load.Snapshot()
+	snapshot.MemoryTargetBytes = hoststat.MemoryTargetBytes()
+	return snapshot
 }
 
 func (a *App) retestHardware() {

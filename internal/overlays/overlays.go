@@ -42,6 +42,7 @@ func init() {
 }
 
 type Settings struct {
+	StatusFrame       *StatusFrame  `json:"statusFrame,omitempty"`
 	Enabled           bool          `json:"enabled"`
 	EpisodeBadges     *bool         `json:"episodeBadges"`
 	Status            bool          `json:"status"`
@@ -140,6 +141,7 @@ type Options struct {
 	Allowed            func(*core.User, *core.Title) bool
 	Facts              func(context.Context, *core.User, *core.Title) Facts
 	FactsFor           func(context.Context, *core.User, *core.Title, bool, bool) Facts
+	ReleaseEvidence    func(context.Context, []core.Title) (map[core.RatingKey]bool, map[core.RatingKey]bool)
 	PreparePage        func(context.Context, *core.User, []core.Title, bool, bool) context.Context
 	PosterSources      func(context.Context) PosterSources
 	OwnerPosterVersion func(*core.Title) string
@@ -323,6 +325,7 @@ func (s *Service) WithTitlePage(ctx context.Context, viewer *core.User, titles [
 	if err != nil || !cfg.Enabled || len(titles) == 0 {
 		return ctx, nil
 	}
+	ctx = s.withFrameEvidence(ctx, titles)
 	ctx = s.withPluginBadgesForTitles(ctx, cfg, titles)
 	needRatings := cfg.Ratings || (cfg.Status && cfg.RibbonTrigger == RibbonTriggerTopRated)
 	if needRatings && s.o.Ratings != nil {
@@ -759,6 +762,12 @@ func (s *Service) Version(ctx context.Context, u *core.User, t *core.Title, lang
 	parts := []any{s.posterVersion(), p, b, t.LogoPath, labels, pixelStyle(cfg, len(labels) > 0), "compositor-v6"}
 	if cfg.UsesStudioCompositor() {
 		parts = append(parts, studioPixelStyle(cfg), plan.Elements, "studio-v6")
+		if cfg.StatusFrame.active() {
+			parts = append(parts, cfg.StatusFrame)
+		}
+		if cfg.AgeRatingFormat == AgeRatingCheck || cfg.AgeRatingFormat == AgeRatingNumber {
+			parts = append(parts, cfg.AgeRatingFormat)
+		}
 		if cfg.wantsNetworkArtwork(t, false) {
 			parts = append(parts, t.PosterBrand)
 		}
@@ -954,6 +963,12 @@ func (s *Service) compositeStudioSized(ctx context.Context, data []byte, element
 	}
 	if len(elements.ratingIcons) > 0 {
 		parts = append(parts, elements.ratingIcons)
+	}
+	if settings.StatusFrame.active() {
+		parts = append(parts, settings.StatusFrame)
+	}
+	if settings.AgeRatingFormat == AgeRatingCheck || settings.AgeRatingFormat == AgeRatingNumber {
+		parts = append(parts, settings.AgeRatingFormat)
 	}
 	_ = json.NewEncoder(hash).Encode(parts)
 	key := hex.EncodeToString(hash.Sum(nil))

@@ -19,6 +19,7 @@ import (
 // PosterElements carries structured, truthful facts for studio layout placement
 // without requiring fragile string parsing of flattened labels.
 type PosterElements struct {
+	Frame              *frameMark `json:"frame,omitempty"`
 	networkImage       image.Image
 	networkDigest      [32]byte
 	statusFallback     string
@@ -40,6 +41,9 @@ type PosterElements struct {
 func (e PosterElements) hasVisualContent(cfg Settings, hasLogo bool) bool {
 	visible := func(id string) bool {
 		return cfg.Canvas == nil || !cfg.Canvas.isHidden(id)
+	}
+	if e.Frame != nil || (visible("ratings") && cfg.RatingLayout == RatingLayoutInfoStrip && cfg.ShowAgeRating() && e.ContentRating != "") {
+		return true
 	}
 	if hasLogo && visible("logo") && cfg.ArtworkMode == ArtworkModeTextless {
 		return true
@@ -928,7 +932,7 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 	}
 
 	// 6. Bottom ratings & details zone (content rating omitted if already shown in top/standalone age)
-	if (cfg.Ratings || cfg.Details) && cfg.RatingLayout != RatingLayoutOff {
+	if (cfg.Ratings || cfg.Details || (cfg.RatingLayout == RatingLayoutInfoStrip && cfg.ShowAgeRating())) && cfg.RatingLayout != RatingLayoutOff {
 		addBuiltin("ratings", "ratings", false, func(target *image.RGBA) error {
 			if bottomStrip {
 				target = target.SubImage(image.Rect(0, 0, w, topPlan.ribbonRect.Min.Y)).(*image.RGBA)
@@ -952,6 +956,11 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 				}
 			}
 			switch cfg.RatingLayout {
+			case RatingLayoutInfoStrip:
+				if elements.Frame != nil && cfg.StatusFrame.Banner == "bottom" {
+					target = target.SubImage(image.Rect(0, 0, w, min(target.Bounds().Max.Y, h-sc(39)))).(*image.RGBA)
+				}
+				return s.paintInfoStrip(target, elements, cfg, showsAge, sc, scale)
 			case RatingLayoutFrostedBar:
 				return s.paintFrostedBar(target, elements, cfg, tint, scoreColor, showsAge, scale)
 			case RatingLayoutScoreBar:
@@ -996,6 +1005,11 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 		}
 	}
 
+	if elements.Frame != nil {
+		addBuiltin("status-frame", "status-frame", false, func(target *image.RGBA) error {
+			return s.paintStatusFrame(target, cfg.StatusFrame, elements.Frame, sc, scale)
+		})
+	}
 	return paintStudioLayers(ctx, dst, cfg.Canvas, layers)
 }
 

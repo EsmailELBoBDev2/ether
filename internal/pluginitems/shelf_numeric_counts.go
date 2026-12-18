@@ -26,9 +26,10 @@ func init() {
 	const version = 82
 	store.Register("pluginitems", version, shelfNumberCountSchema(store.SQLite)+shelfNumberCountBackfill)
 	store.RegisterDialect("pluginitems", version, store.Postgres, shelfNumberCountSchema(store.Postgres))
+	const chunkedVersion = 86
+	store.RegisterAfterVersion(shelfProjectionBackfill, 3, "pluginitems", chunkedVersion)
 	store.Register(shelfProjectionBackfill, 3, "")
 	store.RegisterPostgresChunks(shelfProjectionBackfill, 3, backfillShelfNumberCountChunk)
-	const chunkedVersion = 86
 	store.Register("pluginitems", chunkedVersion, "")
 	store.RegisterDialect("pluginitems", chunkedVersion, store.Postgres, shelfNumberChunkSchema())
 	store.RegisterLocalTable(shelfNumberCountsTable)

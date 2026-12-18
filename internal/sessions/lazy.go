@@ -203,7 +203,13 @@ func (s *lazyStreams) issueOutput(ctx context.Context, credential string, req fr
 		if s.broker.deps.MediaLookup == nil {
 			return "", core.ErrUnauthorized
 		}
-		if viewer, err = s.broker.confirmPreview(ctx, viewer, req.Caps, true); err != nil {
+		confirm := s.broker.confirm
+		if s.statelessLinks {
+			confirm = func(ctx context.Context, v *core.Viewer, caps core.ClientCaps) (*core.Viewer, error) {
+				return s.broker.confirmPreview(ctx, v, caps, true)
+			}
+		}
+		if viewer, err = confirm(ctx, viewer, req.Caps); err != nil {
 			return "", core.ErrUnauthorized
 		}
 		lookup := s.broker.deps.MediaLookup

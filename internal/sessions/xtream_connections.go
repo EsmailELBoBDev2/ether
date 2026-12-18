@@ -120,13 +120,16 @@ func xtreamBinding(r *http.Request, target string) (string, string, error) {
 	return lazyHash(peer), lazyHash(peer + "/" + target), nil
 }
 
+// DefersAppConnectionAdmission lets the playback redirect defer admission
+// until its stateless link is followed. Direct archive delivery still admits
+// at the authenticated route.
+func (s *lazyStreams) DefersAppConnectionAdmission() bool {
+	return s.protocol == "xtream" && s.statelessLinks
+}
+
 // PrepareAppConnection preserves multi-view below the cap. At the cap a new
 // primary request switches the oldest stream on this same login and peer.
 func (s *lazyStreams) PrepareAppConnection(r *http.Request, credential string, req frontend.PlanRequest) error {
-	if s.statelessLinks || r.Method == http.MethodHead {
-		// Stateless links admit only when the player follows them.
-		return nil
-	}
 	ref, v, err := s.xtreamConnectionGrant(r.Context(), credential, req)
 	if err != nil {
 		return err

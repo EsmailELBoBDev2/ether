@@ -823,6 +823,9 @@ func (s *Service) upsertItemsWithUndoLocked(ctx context.Context, pluginID, kindK
 	if notifyStats && totalItems > 0 {
 		s.noteLibraryItems(kind.LibraryID, totalItems, false)
 	}
+	if markOK && !pin && kind.Decl.Sync.Mode == plugins.KindSyncPush && s.onPushWrite != nil {
+		s.onPushWrite(ctx, kind.LibraryID)
+	}
 	return stats, undo, nil
 }
 
@@ -2960,6 +2963,9 @@ func (s *Service) deleteItemsLocked(ctx context.Context, pluginID, kindKey strin
 		return err
 	}
 	s.forgetPinnedRefs(refs)
+	if bumpGen && kind.Decl.Sync.Mode == plugins.KindSyncPush && s.onPushWrite != nil {
+		s.onPushWrite(ctx, kind.LibraryID)
+	}
 	return nil
 }
 

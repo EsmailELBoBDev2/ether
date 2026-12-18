@@ -511,6 +511,8 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 
 	itemsSvc, err := pluginitems.New(ctx, a.db, pluginitems.Options{
 		DisableWriteChunkBudget: a.opts.fixtureDisablePluginWriteChunkBudget,
+		OnPushCatalogueWrite:    a.publishPluginShelfAdmissionOnFirstPush,
+		Now:                     a.fixtureClock(),
 
 		Caller:            mgr,
 		Health:            mgr,

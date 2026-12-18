@@ -1455,12 +1455,12 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 	}
 	_, hasBrowseBlocks := s.policy().(frontend.BrowseBlocksPolicy)
 	needsPostPolicy := s.policy() != nil && !hasBrowseBlocks && s.viewerRestricted(pr.User)
+	if !br.windowOnly {
+		ctx = frontend.WithExactListingTotal(ctx)
+	}
 	if !needsPostPolicy {
 		q := br.q
 		q.Offset, q.Limit = offset, size
-		if !br.windowOnly {
-			ctx = frontend.WithExactListingTotal(ctx)
-		}
 		if br.windowOnly {
 			q.NoTotal = true
 		} else if size == 0 {
@@ -1497,12 +1497,9 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 		if len(page.Items) == 0 {
 			break
 		}
-		pageCtx := s.withRatingBatch(ctx, pr.User, page.Items)
-		vis := s.visibilityCtx(ctx)
-		for _, t := range page.Items {
-			if !s.visibleTitleWith(pageCtx, vis, pr.User, &t) {
-				continue
-			}
+		sqlAvailability, _ := s.catalog().(frontend.SQLAvailabilityCatalog)
+		pinned := sqlAvailability != nil && sqlAvailability.BrowseAvailabilityInSQL()
+		for _, t := range s.openableTitles(withStoredPolicy(ctx), pr.User, page.Items, pinned) {
 			if matched >= offset && len(out) < size {
 				out = append(out, t)
 			}

@@ -79,6 +79,8 @@ CREATE TABLE plugin_shelf_admission_facet (
 	library_id BIGINT NOT NULL, policy_hash TEXT NOT NULL, item_ref ` + ref + ` NOT NULL,
 	level TEXT NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL, released BIGINT NOT NULL
 );
+CREATE INDEX plugin_shelf_admission_item ON plugin_shelf_admission(library_id,item_ref);
+CREATE INDEX plugin_shelf_admission_facet_item ON plugin_shelf_admission_facet(library_id,item_ref);
 CREATE INDEX plugin_shelf_admission_facet_ref ON plugin_shelf_admission_facet(library_id,policy_hash,item_ref);
 CREATE INDEX plugin_shelf_admission_facet_desc ON plugin_shelf_admission_facet(library_id,policy_hash,level,field,` + value + `,released DESC,item_ref);
 CREATE INDEX plugin_shelf_admission_facet_asc ON plugin_shelf_admission_facet(library_id,policy_hash,level,field,` + value + `,released,item_ref);
@@ -240,15 +242,36 @@ func pruneShelfAdmissions(ctx context.Context, tx *sql.Tx, d store.Dialect) erro
 }
 
 func pruneShelfAdmissionRows(ctx context.Context, tx *sql.Tx) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_shelf_admission_policy AS p
+	rows, err := tx.QueryContext(ctx, `DELETE FROM plugin_shelf_admission_policy AS p
 		WHERE NOT EXISTS(SELECT 1 FROM plugin_shelf_admission_viewer v WHERE v.library_id=p.library_id AND v.policy_hash=p.policy_hash)
-		AND NOT EXISTS(SELECT 1 FROM plugin_shelf_admission_recording_viewer v WHERE v.library_id=p.library_id AND v.policy_hash=p.policy_hash)`); err != nil {
+		AND NOT EXISTS(SELECT 1 FROM plugin_shelf_admission_recording_viewer v WHERE v.library_id=p.library_id AND v.policy_hash=p.policy_hash)
+		RETURNING library_id,policy_hash`)
+	if err != nil {
 		return err
 	}
-	for _, table := range []string{"plugin_shelf_admission", "plugin_shelf_admission_facet"} {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+` AS a
-			WHERE NOT EXISTS(SELECT 1 FROM plugin_shelf_admission_policy p WHERE p.library_id=a.library_id AND p.policy_hash=a.policy_hash)`); err != nil {
+	type stalePolicy struct {
+		library core.LibraryID
+		hash    string
+	}
+	var stale []stalePolicy
+	for rows.Next() {
+		var p stalePolicy
+		if err := rows.Scan(&p.library, &p.hash); err != nil {
+			rows.Close()
 			return err
+		}
+		stale = append(stale, p)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, policy := range stale {
+		for _, table := range []string{"plugin_shelf_admission", "plugin_shelf_admission_facet"} {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE library_id=? AND policy_hash=?", policy.library, policy.hash); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -263,16 +286,22 @@ func writeShelfAdmission(ctx context.Context, tx *sql.Tx, lib core.LibraryID, p 
 	query := "INSERT INTO plugin_shelf_admission(library_id,policy_hash," + shelfAdmissionColumns + ") " +
 		"SELECT i.library_id,CAST(? AS TEXT)," + shelfAdmissionProjection + " FROM plugin_items i WHERE i.library_id=? AND (" + p.where + ")"
 	if dirty {
-		query += " AND i.item_ref IN (SELECT d.item_ref FROM plugin_shelf_admission_dirty d WHERE d.library_id=i.library_id)"
+		query += " AND i.item_ref IN (SELECT d.item_ref FROM plugin_shelf_admission_dirty d WHERE d.library_id=?)"
 	}
-	if _, err := tx.ExecContext(ctx, query, append([]any{p.hash, lib}, p.args...)...); err != nil {
+	args := append([]any{p.hash, lib}, p.args...)
+	if dirty {
+		args = append(args, lib)
+	}
+	if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 		return err
 	}
 	facets := shelfAdmissionFacetSelect + "a.library_id=? AND a.policy_hash=? AND f.v_text<>''"
+	facetArgs := []any{lib, p.hash}
 	if dirty {
-		facets += " AND a.item_ref IN (SELECT d.item_ref FROM plugin_shelf_admission_dirty d WHERE d.library_id=a.library_id)"
+		facets += " AND a.item_ref IN (SELECT d.item_ref FROM plugin_shelf_admission_dirty d WHERE d.library_id=?)"
+		facetArgs = append(facetArgs, lib)
 	}
-	_, err := tx.ExecContext(ctx, facets, lib, p.hash)
+	_, err := tx.ExecContext(ctx, facets, facetArgs...)
 	return err
 }
 
@@ -334,8 +363,8 @@ func maintainShelfAdmissions(ctx context.Context, tx *sql.Tx) error {
 	}
 	rows.Close()
 	for _, table := range []string{"plugin_shelf_admission", "plugin_shelf_admission_facet"} {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+` AS a
-			WHERE EXISTS(SELECT 1 FROM plugin_shelf_admission_dirty d WHERE d.library_id=a.library_id AND d.item_ref=a.item_ref)`); err != nil {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+`
+			WHERE (library_id,item_ref) IN (SELECT library_id,item_ref FROM plugin_shelf_admission_dirty)`); err != nil {
 			return err
 		}
 	}

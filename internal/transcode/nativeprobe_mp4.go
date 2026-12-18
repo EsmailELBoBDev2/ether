@@ -156,6 +156,7 @@ func mp4Info(b []byte, size int64) (*core.MediaInfo, error) {
 		return nil, incomplete("bad moov children")
 	}
 	hasVideo := false
+	var video, audio []mp4Box
 	allStartZero := true
 	index := 0
 	for _, k := range kids {
@@ -183,6 +184,9 @@ func mp4Info(b []byte, size int64) (*core.MediaInfo, error) {
 		}
 		if si.Type == "video" {
 			hasVideo = true
+			video = append(video, k)
+		} else if si.Type == "audio" {
+			audio = append(audio, k)
 		}
 		m.Streams = append(m.Streams, si)
 	}
@@ -198,6 +202,7 @@ func mp4Info(b []byte, size int64) (*core.MediaInfo, error) {
 		zero := time.Duration(0)
 		m.FormatStartTime = &zero
 	}
+	m.PoorlyInterleaved = mp4PoorlyInterleaved(b, video[0], audio, scale, size, m.Duration)
 	m.ChaptersProbed = true
 	return m, nil
 }

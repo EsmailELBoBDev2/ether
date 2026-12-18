@@ -1376,6 +1376,7 @@ const ProbeFactsVersion = 14
 type MediaInfo struct {
 	PreferredAudioLanguage string         `json:"-"` // playback profile preference, not a container fact
 	Has64bitOffsets        *bool          `json:"has64bitOffsets,omitempty"`
+	PoorlyInterleaved      bool           `json:"poorlyInterleaved,omitempty"` // MP4 audio and video chunks are far apart
 	OptimizedForStreaming  *bool          `json:"optimizedForStreaming,omitempty"`
 	Chapters               []Chapter      `json:"chapters,omitempty"`
 	ChaptersProbed         bool           `json:"chaptersProbed,omitempty"`

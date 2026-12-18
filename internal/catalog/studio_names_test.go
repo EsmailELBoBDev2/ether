@@ -204,10 +204,6 @@ func TestPostgresRareStudiosBrowsePlan(t *testing.T) {
 	if err != nil || len(names) != 3 {
 		t.Fatalf("resolved studios = %v, err = %v", names, err)
 	}
-	conds, args, err := c.browseConditions(f, false, browseAllTiers, c.config(), c.now().Unix(), false, false, names)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, sort := range []core.SortOrder{core.SortTitle, core.SortContentRating} {
 		q := core.BrowseQuery{Filter: f, Sort: sort, Limit: 20}
 		page, err := c.Browse(ctx, q)
@@ -220,9 +216,11 @@ func TestPostgresRareStudiosBrowsePlan(t *testing.T) {
 			t.Fatalf("%v: unexpected studio matches %v", sort, keys)
 		}
 
-		query := `EXPLAIN (COSTS OFF) SELECT ` + prefixedCols("t") + ` FROM catalog_titles t WHERE ` +
-			strings.Join(conds, " AND ") + ` ORDER BY ` + browseOrder(q) + browseKeyOrder("t", q) + ` LIMIT ? OFFSET ?`
-		rows, err := db.QueryContext(ctx, query, append(slices.Clone(args), q.Limit, 0)...)
+		query, args, err := c.rareStudioPageSQL(q, c.config(), c.now().Unix(), names)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := db.QueryContext(ctx, "EXPLAIN (COSTS OFF) "+query, append(args, q.Limit, 0)...)
 		if err != nil {
 			t.Fatal(err)
 		}

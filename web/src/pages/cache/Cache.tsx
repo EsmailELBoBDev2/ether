@@ -224,6 +224,7 @@ export type CacheSnapshot = {
   used: number;
   budget: number;
   memory?: { requestedBytes: number; limitBytes: number; usedBytes: number };
+  posters?: { bytes: number; count: number };
   directory: string;
   protectedBytes: number;
   releases: Release[];

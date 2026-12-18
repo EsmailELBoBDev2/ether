@@ -822,7 +822,7 @@ func (s *Server) handlePhotoTranscode(w http.ResponseWriter, r *http.Request) {
 			// The inner URL carries the variant (collection scope, Top 10 rank
 			// and shape). Clients such as Plex for Apple TV fetch every poster
 			// through this transcoder, so the variant must survive the hop.
-			if inner.Has("collection") || inner.Has("ranked") || inner.Has("collectionCard") || inner.Has(wideCardImageParam) {
+			if inner.Has("collection") || inner.Has("ranked") || inner.Has("collectionCard") || inner.Has("studio") || inner.Has(wideCardImageParam) {
 				r = r.Clone(r.Context())
 				q := r.URL.Query()
 				for _, name := range []string{"collection", "ranked", "rankshape", rankedStyleParam, "rv", "collectionCard", "studio", wideCardImageParam} {

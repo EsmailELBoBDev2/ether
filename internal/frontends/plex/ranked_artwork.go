@@ -115,6 +115,9 @@ func (s *Server) serveRankedArtwork(w http.ResponseWriter, r *http.Request, key 
 		writeHTTPError(w, 404)
 		return true
 	}
+	if !wide {
+		r = r.WithContext(portraitPhotoCanvas(r))
+	}
 	width := min(4000, photoCanvasWidth(r, wide))
 	if width == 0 && !wide {
 		width = unsizedImageWidth(r, "poster", 500)
@@ -151,14 +154,18 @@ func (s *Server) serveRankedArtwork(w http.ResponseWriter, r *http.Request, key 
 		}
 	}
 	source := frontend.ArtworkTransform{}
-	if width > 500 {
+	sourceCtx := r.Context()
+	if !wide && width > 0 {
+		sourceCtx = kitimages.WithPosterRenderSource(sourceCtx)
+		source = frontend.ArtworkTransform{Width: kitimages.PortraitCanvasWidth(sourceCtx, width)}
+	} else if width > 500 {
 		source = frontend.ArtworkTransform{Width: kitimages.PosterWidthBucket(width), Fit: true}
 	}
 	for _, img := range images {
 		if img.Kind != frontend.ImagePoster {
 			continue
 		}
-		data, _, err := art.Read(r.Context(), req, img, source)
+		data, _, err := art.Read(sourceCtx, req, img, source)
 		if err != nil {
 			continue
 		}
@@ -245,7 +252,12 @@ func (s *Server) serveRankedPlaceholder(w http.ResponseWriter, r *http.Request, 
 		data, _, _ = s.renderPlaceholderStudio(r, title, width)
 	}
 	if len(data) == 0 && title.PosterPath != "" && s.svc().images != nil {
-		image, err := s.svc().images.Get(r.Context(), s.svc().imageURL(title.PosterPath, tmdbSize(kitimages.PosterWidthBucket(width))), s.now())
+		sourceCtx, sourceWidth := r.Context(), kitimages.PosterWidthBucket(width)
+		if !wide {
+			sourceCtx = kitimages.WithPosterRenderSource(sourceCtx)
+			sourceWidth = kitimages.PortraitCanvasWidth(sourceCtx, sourceWidth)
+		}
+		image, err := s.svc().images.Get(sourceCtx, s.svc().imageURL(title.PosterPath, tmdbSize(sourceWidth)), s.now())
 		if err != nil {
 			return false
 		}

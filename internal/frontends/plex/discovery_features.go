@@ -423,7 +423,7 @@ func (s *Server) renderPlaceholderStudio(r *http.Request, t *frontend.Title, wid
 	if width == 0 {
 		width = unsizedImageWidth(r, "poster", 500)
 	}
-	return d.RenderArtworkSized(r.Context(), pr.User, t, "poster", pr.Language, kitimages.PosterWidthBucket(width))
+	return d.RenderArtworkSized(portraitPhotoCanvas(r), pr.User, t, "poster", pr.Language, kitimages.PosterWidthBucket(width))
 }
 
 // serveDiscoveryPoster also serves Plex's photo transcode wrapper. Keep the
@@ -455,7 +455,7 @@ func (s *Server) serveDiscoveryPoster(w http.ResponseWriter, r *http.Request, k 
 		if width > 0 || height > 0 {
 			// The photo transform owns the final fit. Give it the catalogue
 			// source instead of a JPEG already scaled to the render bucket.
-			ctx = kitimages.WithRasterFit(ctx)
+			ctx = kitimages.WithRasterFit(portraitPhotoCanvas(r))
 		}
 		r = r.WithContext(context.WithValue(ctx, posterPhotoKey{}, discoveryPosterPhoto))
 	}

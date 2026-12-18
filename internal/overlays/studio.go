@@ -486,11 +486,8 @@ func ApplyOverride(base Settings, ov StyleOverride) Settings {
 	if ov.QualityStyle != "" {
 		out.QualityStyle = ov.QualityStyle
 	}
-	if ov.AgeRatingFormat != "" {
-		out.AgeRatingFormat = ov.AgeRatingFormat
-	}
-	if ov.AgeStyle != "" {
-		out.AgeStyle = ov.AgeStyle
+	if ov.AgeRatingFormat != "" || ov.AgeStyle != "" {
+		out.AgeRatingFormat, out.AgeStyle = ov.AgeRatingFormat, ov.AgeStyle
 	}
 	if ov.Canvas != nil {
 		out.Canvas = cloneCanvas(ov.Canvas)
@@ -564,6 +561,7 @@ func ResolveSettings(base Settings, library, client string) Settings {
 			if best.Preset != "release_frame" {
 				applied.RatingSourceFormat = resolved.RatingSourceFormat
 				applied.AgeRatingFormat = resolved.AgeRatingFormat
+				applied.AgeStyle = resolved.AgeStyle
 			}
 			resolved = applied
 		} else {
@@ -584,10 +582,51 @@ func ResolveSettings(base Settings, library, client string) Settings {
 func (v Settings) UsesStudioCompositor() bool {
 	if v.StatusFrame.active() || v.ArtworkMode != "" || v.Vignette != "" || v.RatingLayout != "" || v.RibbonShape != "" ||
 		v.networkRibbon() || v.RibbonTrigger != "" || v.RibbonText != "" || v.RibbonColor != "" ||
-		v.QualityStyle != "" || v.AgeStyle != "" || v.Canvas != nil {
+		v.QualityStyle != "" || v.AgeStyle != "" || v.isNumericAgeRating() || v.Canvas != nil {
 		return true
 	}
 	return false
+}
+
+func (v Settings) usesRegionalAgeRating() bool {
+	switch v.AgeRatingFormat {
+	case AgeRatingBadge, AgeRatingNumber, AgeRatingCheck:
+		return true
+	}
+	return false
+}
+
+func (v Settings) isNumericAgeRating() bool {
+	return v.AgeRatingFormat == AgeRatingNumber || v.AgeRatingFormat == AgeRatingCheck
+}
+
+func normalizeAgeAppearance(format, style string) (string, string) {
+	format = strings.ToLower(strings.TrimSpace(format))
+	style = strings.ToLower(strings.TrimSpace(style))
+	switch format {
+	case AgeRatingBadge, AgeRatingNumber, AgeRatingCheck:
+		style = ""
+	case AgeRatingText:
+		if style == "" {
+			style = AgeStyleShield
+		}
+	case "":
+		if style != "" {
+			format = AgeRatingText
+		}
+	}
+	return format, style
+}
+
+// studioAgeStyle is the typographic style used when no artwork is painted.
+func (v Settings) studioAgeStyle() string {
+	switch v.AgeRatingFormat {
+	case AgeRatingBadge:
+		return AgeStyleShield
+	case AgeRatingNumber, AgeRatingCheck:
+		return v.AgeRatingFormat
+	}
+	return v.AgeStyle
 }
 
 // ShowAgeRating reports whether content ratings (PG-13, TV-MA, etc.) are
@@ -668,8 +707,7 @@ func normalizeStudioSettings(v Settings) Settings {
 	v.RibbonText = sanitizeLabel(v.RibbonText)
 	v.RibbonColor = strings.ToLower(strings.TrimSpace(v.RibbonColor))
 	v.QualityStyle = strings.ToLower(strings.TrimSpace(v.QualityStyle))
-	v.AgeRatingFormat = strings.ToLower(strings.TrimSpace(v.AgeRatingFormat))
-	v.AgeStyle = strings.ToLower(strings.TrimSpace(v.AgeStyle))
+	v.AgeRatingFormat, v.AgeStyle = normalizeAgeAppearance(v.AgeRatingFormat, v.AgeStyle)
 	v.Canvas = normalizeCanvas(v.Canvas)
 	if len(v.Rules) > 0 {
 		clean := make([]StyleRule, len(v.Rules))
@@ -724,8 +762,7 @@ func normalizeStyleOverride(ov StyleOverride) StyleOverride {
 	ov.RibbonText = sanitizeLabel(ov.RibbonText)
 	ov.RibbonColor = strings.ToLower(strings.TrimSpace(ov.RibbonColor))
 	ov.QualityStyle = strings.ToLower(strings.TrimSpace(ov.QualityStyle))
-	ov.AgeRatingFormat = strings.ToLower(strings.TrimSpace(ov.AgeRatingFormat))
-	ov.AgeStyle = strings.ToLower(strings.TrimSpace(ov.AgeStyle))
+	ov.AgeRatingFormat, ov.AgeStyle = normalizeAgeAppearance(ov.AgeRatingFormat, ov.AgeStyle)
 	ov.Canvas = normalizeCanvas(ov.Canvas)
 	return ov
 }

@@ -44,6 +44,9 @@ ALTER TABLE availability_feeds ADD COLUMN catchup_front_offset INTEGER NOT NULL 
 ALTER TABLE availability_releases ADD COLUMN check_at BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE availability_releases ADD COLUMN check_result TEXT NOT NULL DEFAULT '';
 ALTER TABLE availability_releases ADD COLUMN check_scope TEXT NOT NULL DEFAULT '';`)
+	store.Register("availability", 14, `CREATE INDEX availability_title_attempt
+ ON availability_releases(rating_key,last_attempt_at,check_at,first_seen,attempts)
+ WHERE last_attempt_at>0 OR attempts>0 OR check_at>0;`)
 	store.Register("availability", 13, `ALTER TABLE availability_releases ADD COLUMN last_attempt_at BIGINT NOT NULL DEFAULT 0;`)
 	store.Register("availability", 12, `ALTER TABLE availability_releases ADD COLUMN check_identity TEXT NOT NULL DEFAULT '';`)
 	store.Register("availability", 8, `ALTER TABLE availability_budget ADD COLUMN last_spent BIGINT NOT NULL DEFAULT 0;`)

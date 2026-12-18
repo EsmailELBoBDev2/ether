@@ -679,13 +679,15 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 	args = append(args, verifyScanLimit, verifyScanLimit)
 	// Rank and cap recovery separately so retired or outdated rows cannot
 	// hide a current candidate for the same title or fill its scan batch.
+	// Rotate equally ranked titles and load payloads only for the capped batches.
 	rows, err := s.db.QueryContext(parent, `WITH due AS (
- SELECT release.*, `+current+` AS current_generation, (reason=?) AS invalidated, (next_check<=?) AS due_now
+ SELECT id,rating_key,source_id,generation,policy,attempts,revision,check_at,check_result,check_scope,
+        protocol,priority,first_seen,last_seen,verified_at,`+current+` AS current_generation, (reason=?) AS invalidated, (next_check<=?) AS due_now
  FROM availability_releases AS release WHERE `+where+`
  ), classified AS (
  SELECT due.*, (due_now AND (NOT current_generation OR invalidated)) AS recovery FROM due
  ), candidates AS (
- SELECT id,rating_key,source_id,generation,payload,policy,attempts,revision,check_at,check_result,check_scope,invalidated,recovery,priority,first_seen,
+ SELECT id,rating_key,source_id,generation,policy,attempts,revision,check_at,check_result,check_scope,invalidated,recovery,priority,first_seen,
  ROW_NUMBER() OVER (PARTITION BY recovery,rating_key ORDER BY
  CASE WHEN recovery THEN 0 WHEN check_result='verified' AND check_at>? THEN 1 WHEN verified_at=0 THEN 2 ELSE 3 END,last_seen DESC,id) AS position
  FROM classified AS release WHERE recovery OR (`+normal+gateExclude+`)
@@ -697,13 +699,15 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
  AND (last_attempt_at>0 OR attempts>0 OR check_at>0)),0) AS last_title_attempt
  FROM candidates AS candidate WHERE position=1
  ), current_batch AS (
- SELECT * FROM ranked WHERE NOT recovery ORDER BY last_title_attempt,queue_priority DESC,first_seen DESC,rating_key LIMIT ?
+ SELECT * FROM ranked WHERE NOT recovery ORDER BY queue_priority DESC,last_title_attempt,first_seen DESC,rating_key LIMIT ?
  ), recovery_batch AS (
- SELECT * FROM ranked WHERE recovery ORDER BY last_title_attempt,queue_priority DESC,first_seen DESC,rating_key LIMIT ?
+ SELECT * FROM ranked WHERE recovery ORDER BY queue_priority DESC,last_title_attempt,first_seen DESC,rating_key LIMIT ?
  )
- SELECT id,rating_key,source_id,generation,payload,policy,attempts,revision,check_at,check_result,check_scope,invalidated,recovery
+ SELECT work.id,work.rating_key,work.source_id,work.generation,release.payload,work.policy,work.attempts,
+        work.revision,work.check_at,work.check_result,work.check_scope,work.invalidated,work.recovery
  FROM (SELECT * FROM current_batch UNION ALL SELECT * FROM recovery_batch) AS work
- ORDER BY recovery,last_title_attempt,queue_priority DESC,first_seen DESC,rating_key`, args...)
+ JOIN availability_releases AS release ON release.id=work.id AND release.rating_key=work.rating_key AND release.source_id=work.source_id
+ ORDER BY work.recovery,work.queue_priority DESC,work.last_title_attempt,work.first_seen DESC,work.rating_key`, args...)
 	if err != nil {
 		return false, err
 	}
@@ -982,6 +986,7 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 		}
 		r, reason, e := s.d.Validator.FeedCandidate(parent, t, r)
 		var state string
+		attempts := 1
 		verified := int64(0)
 		checkAt, checkResult, checkScope := q.checkAt, q.checkResult, q.checkScope
 		retry := s.now().Add(6 * time.Hour).Unix()
@@ -1014,8 +1019,12 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 				defer stop()
 				keepCheck := false
 				defer func() {
-					if metered && !keepCheck {
-						s.refundDay(parent, checkDay, "checks", 1)
+					if metered {
+						if keepCheck {
+							op.add("check", "", 1)
+						} else {
+							s.refundDay(parent, checkDay, "checks", 1)
+						}
 					}
 				}()
 				if err := parent.Err(); err != nil {
@@ -1025,9 +1034,6 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 				keepCheck = parent.Err() == nil && !errors.Is(err, core.ErrBudgetExhausted)
 				return err
 			}()
-			if metered && !errors.Is(e, core.ErrBudgetExhausted) {
-				op.add("check", "", 1)
-			}
 			s.finishSpending(parent, op, []spendingAnswer{{target: spendingTarget{title: *t, releaseName: r.Name}, result: spendingResult(e)}})
 			if parent.Err() != nil {
 				return false, parent.Err()
@@ -1039,6 +1045,7 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 				checkAt, checkResult, checkScope = verified, "verified", input.checkScopes.forProtocol(protocol)
 				reason = "Source health checked for this title and quality policy"
 			case errors.Is(e, core.ErrBudgetExhausted):
+				attempts = 0
 				state, reason = "unknown", safeReason(e)
 				retry = s.now().Add(time.Hour).Unix()
 				retryWithoutGate = true
@@ -1057,7 +1064,7 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 				retryWithoutGate = true
 			}
 		}
-		applied, err := s.completeObservation(parent, q, state, reason, r.ID, policy, verified, retry, 1, savedSourceCheck{checkAt, checkResult, checkScope})
+		applied, err := s.completeObservation(parent, q, state, reason, r.ID, policy, verified, retry, attempts, savedSourceCheck{checkAt, checkResult, checkScope})
 		if err != nil {
 			return false, err
 		}

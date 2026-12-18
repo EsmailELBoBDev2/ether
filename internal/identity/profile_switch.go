@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -8,12 +9,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 const profileSurface = "vela"
@@ -46,6 +50,7 @@ WHERE (u.id=s.active_id OR ((p.viewer_id IS NOT NULL OR NOT ` + profileRequiresP
 
 type profileCandidate struct {
 	profile                              frontend.Profile
+	sortName                             string
 	pin                                  sql.NullString
 	pinRevision                          sql.NullInt64
 	active, anchor, generation, deadline int64
@@ -62,6 +67,7 @@ func scanProfileCandidate(row profileScanner) (profileCandidate, error) {
 		err = core.ErrNotFound
 	}
 	c.profile = frontend.Profile{ID: u.ID, Name: frontend.ViewerDisplayName(&u), PINRequired: c.pin.Valid}
+	c.sortName = cmp.Or(u.ProfileName, u.Username, u.Title)
 	return c, err
 }
 
@@ -77,13 +83,25 @@ func (g *Grants) Profiles(ctx context.Context, credential string, device core.De
 		return frontend.Profile{}, nil, err
 	}
 	now := g.now().UnixMilli()
-	rows, err := g.db.QueryContext(ctx, profileCandidates+` ORDER BY LOWER(COALESCE(NULLIF(u.profile_name,''),NULLIF(u.username,''),u.title)),u.id`, prior, device.ID, now, now, now)
+	// Drive the list from the active profile, its anchor, and their shared
+	// groups. Unrelated accounts cannot contribute a candidate.
+	query := profileCandidates + ` AND u.id IN (
+		SELECT active_id FROM s UNION ALL SELECT anchor_id FROM s UNION ALL
+		SELECT c.viewer_id FROM s JOIN vela_profile_group_members a ON a.viewer_id=s.anchor_id
+		JOIN vela_profile_group_members b ON b.group_id=a.group_id AND b.viewer_id=s.active_id
+		JOIN vela_profile_group_members c ON c.group_id=a.group_id
+	)`
+	sqlite := store.DialectOf(g.db) == store.SQLite
+	if !sqlite {
+		query += ` ORDER BY LOWER(COALESCE(NULLIF(u.profile_name,''),NULLIF(u.username,''),u.title)),u.id`
+	}
+	rows, err := g.db.QueryContext(ctx, query, prior, device.ID, now, now, now)
 	if err != nil {
 		return frontend.Profile{}, nil, err
 	}
 	defer rows.Close()
 	active := frontend.Profile{}
-	alternatives := []frontend.Profile{}
+	candidates := []profileCandidate{}
 	for rows.Next() {
 		c, err := scanProfileCandidate(rows)
 		if err != nil {
@@ -92,11 +110,29 @@ func (g *Grants) Profiles(ctx context.Context, credential string, device core.De
 		if c.profile.ID == c.active {
 			active = c.profile
 		} else {
-			alternatives = append(alternatives, c.profile)
+			candidates = append(candidates, c)
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return frontend.Profile{}, nil, err
+	}
+	if sqlite {
+		// SQLite LOWER folds ASCII only. Keep the previous wire order.
+		for i := range candidates {
+			candidates[i].sortName = strings.Map(func(r rune) rune {
+				if r >= 'A' && r <= 'Z' {
+					return r + ('a' - 'A')
+				}
+				return r
+			}, candidates[i].sortName)
+		}
+		slices.SortFunc(candidates, func(a, b profileCandidate) int {
+			return cmp.Or(cmp.Compare(a.sortName, b.sortName), cmp.Compare(a.profile.ID, b.profile.ID))
+		})
+	}
+	alternatives := make([]frontend.Profile, 0, len(candidates))
+	for _, c := range candidates {
+		alternatives = append(alternatives, c.profile)
 	}
 	if active.ID == 0 {
 		// Older grants can still show their signed-in profile. Alternatives

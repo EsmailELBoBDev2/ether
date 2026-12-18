@@ -45,7 +45,7 @@ func (s *Service) prepareSources(ctx context.Context, cands []candidate, title *
 	if cands[0].verified && (mode != PreferDebrid || protocolOf(cands[0].rel) == core.ProtocolTorrent) && !(s.usenetBackingOff() && protocolOf(cands[0].rel) == core.ProtocolUsenet) {
 		return cands
 	}
-	if s.knownCached(cands[0].rel) || s.readyPeer(cands) >= 0 {
+	if s.preferredIPTV(cands[0].rel) || s.knownCached(cands[0].rel) || s.readyPeer(cands) >= 0 {
 		// Go straight to validation without waiting for more torrent
 		// descriptors. For UHD, a stale cache answer can otherwise put a
 		// large backup NZB entirely behind provider trials.

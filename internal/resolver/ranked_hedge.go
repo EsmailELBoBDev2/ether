@@ -78,8 +78,20 @@ func (s *Service) healthHedgeDelay(rel core.Release) time.Duration {
 	return defaultHealthHedgeDelay
 }
 
+// sameIPTVQuality keeps IPTV routing within the leading quality and playback band.
+func sameIPTVQuality(a, b candidate) bool {
+	return sameQuality(a, b) && sameStartupRankBand(a, b) &&
+		a.rangeFit == b.rangeFit && a.hybridDV == b.hybridDV &&
+		a.audioEvidence == b.audioEvidence && a.trackPreference == b.trackPreference &&
+		a.playbackSlowness == b.playbackSlowness
+}
+
+func (s *Service) preferredIPTV(rel core.Release) bool {
+	return rel.IsIPTVVOD() && preferredSource(s.resolverCfg().SourcePreference) == PreferIPTV
+}
+
 func (s *Service) immediateCachedHedge(lead, backup candidate, margin float64) bool {
-	return equivalentHedge(lead, backup, margin) && lead.keys.addonOrder == 0 &&
+	return !s.preferredIPTV(lead.rel) && equivalentHedge(lead, backup, margin) && lead.keys.addonOrder == 0 &&
 		protocolOf(lead.rel) == core.ProtocolTorrent && !s.knownCached(lead.rel) && s.knownCached(backup.rel)
 }
 

@@ -815,7 +815,7 @@ func (p *searchPreparation) foregroundLeadEligible(c candidate, audio *core.Audi
 		audio.Exhausted() || c.audioEvidence < core.AudioUnknown || audio.PrefersVerifiedAudio() && c.audioEvidence < core.AudioNamed {
 		return false
 	}
-	return protocolOf(c.rel) != core.ProtocolTorrent || p.svc.knownCached(c.rel)
+	return p.svc.preferredIPTV(c.rel) || protocolOf(c.rel) != core.ProtocolTorrent || p.svc.knownCached(c.rel)
 }
 
 // handoffPlayableSlate lets foreground validation start when discovery

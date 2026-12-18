@@ -607,6 +607,9 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 			return equivalentHedge(cands[lead], cands[other], margin)
 		},
 		ImmediateOvertake: func(lead, other int) bool {
+			if s.preferredIPTV(cands[lead].rel) {
+				return false
+			}
 			if cold {
 				return equivalentHedge(cands[lead], cands[other], margin) && earlyEquivalent(cands[lead], cands[other])
 			}

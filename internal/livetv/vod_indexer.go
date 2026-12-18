@@ -10,7 +10,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-const vodIndexerName = "Xtream"
+const vodIndexerName = core.XtreamVODIndexerID
 
 func includesIndexer(ctx context.Context, opts core.IndexerSearchOptions, id, name string) bool {
 	contains := func(filters []string) bool {

@@ -101,7 +101,7 @@ func (s *Server) discoveryHubsFor(ctx context.Context, pr *Request, limit int, s
 			var specs []hubSpec
 			var hubs []frontend.Hub
 			selector := s.exp().NewDiscoverySelection(frontend.DiscoverySelectionOptions{Visibility: vis, Unrestricted: func(u *frontend.User) bool { return !s.viewerRestricted(u) }})
-			rows := selector.Load(ctx, pr.User, limit, func(ctx context.Context, fetch int) []frontend.DiscoveryCandidate {
+			rows := selector.Load(ctx, pr.User, max(limit, hubPublishedWindow), func(ctx context.Context, fetch int) []frontend.DiscoveryCandidate {
 				var err error
 				hubs, err = load(ctx, pr.User, fetch)
 				if err != nil && frontend.FullHomeBuild(ctx) {
@@ -115,7 +115,9 @@ func (s *Server) discoveryHubsFor(ctx context.Context, pr *Request, limit int, s
 			})
 			for _, row := range rows {
 				h := hubs[row.Index]
-				h.Items = row.Items
+				h.Items = row.Items[:min(limit, len(row.Items))]
+				h.PublishedItems = row.Items
+				h.More = len(row.Items) > len(h.Items)
 				specs = append(specs, hubSpec{Hub: h})
 			}
 			return specs

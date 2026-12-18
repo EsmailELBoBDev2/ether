@@ -66,6 +66,7 @@ type hubSpec struct {
 	membershipChecked      bool
 	listingTotal           *int // query already applied the container window
 	publishedMembership    bool
+	publishedParent        frontend.RatingKey
 }
 
 // Retain the bounded candidate row that was actually advertised. Clients can
@@ -74,8 +75,10 @@ type hubSpec struct {
 type emittedHub struct {
 	spec    hubSpec
 	related frontend.RatingKey
+	section int
 	expires time.Time
 	bytes   int
+	serial  uint64
 }
 
 type presentedHub struct {
@@ -153,6 +156,7 @@ func (s *Server) rememberHub(ctx context.Context, pr *Request, hs hubSpec, hc hu
 		return
 	}
 	hs.Items = hs.Items[:min(len(hs.Items), 200)]
+	hs.PublishedItems = nil
 	s.storeEmittedHub(ctx, key, hs, hc)
 }
 
@@ -165,8 +169,8 @@ func (s *Server) publishHubMembership(ctx context.Context, pr *Request, hs hubSp
 	if !ok {
 		return items, ""
 	}
-	rev, supported, err := s.homeRevision(ctx, pr.User)
-	if err != nil || !supported {
+	rev, _, err := s.homeRevision(ctx, pr.User)
+	if err != nil {
 		return items, ""
 	}
 	keys := make([]frontend.RatingKey, 0, len(items))
@@ -183,8 +187,9 @@ func (s *Server) publishHubMembership(ctx context.Context, pr *Request, hs hubSp
 	if err != nil {
 		return items, ""
 	}
-	revision := fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(wire, "|%s|%s|%d|%+v", scope, hs.ID, hc.section, rev)))
+	revision := fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(wire, "|%s|%s|%d|%d|%+v", scope, hs.ID, hc.section, hc.related, rev)))
 	hs.Items, hs.Backfill, hs.PublishedItems, hs.More = members, nil, nil, false
+	hs.publishedParent = hc.related
 	hs.membershipChecked, hs.publishedMembership = true, true
 	if !s.storeEmittedHub(ctx, scope+"|"+hs.ID+"|"+revision, hs, hc) {
 		return items, ""
@@ -192,15 +197,42 @@ func (s *Server) publishHubMembership(ctx context.Context, pr *Request, hs hubSp
 	return members, revision
 }
 
-func (s *Server) publishedHubMembership(ctx context.Context, pr *Request, id, revision string, sections []int) (hubSpec, bool) {
+func (s *Server) publishedHubMembership(ctx context.Context, pr *Request, id, revision, metadataID string, sections []int) (hubSpec, bool) {
 	scope, valid := s.shelfAuthorizationScope(ctx, pr)
 	if !valid {
 		return hubSpec{}, false
 	}
+	now := s.now()
+	requestedParent, _ := frontend.ParseRatingKey(metadataID)
+	lookupSection := 0
+	if len(sections) == 1 {
+		lookupSection = sections[0]
+	}
 	s.emittedHubMu.Lock()
-	entry, ok := s.emittedHubs[scope+"|"+id+"|"+revision]
+	var entry emittedHub
+	if revision != "" {
+		entry = s.emittedHubs[scope+"|"+id+"|"+revision]
+	} else {
+		for key, current := range s.emittedHubs {
+			if !current.spec.publishedMembership || !strings.HasPrefix(key, scope+"|") ||
+				current.spec.ID != id || !now.Before(current.expires) ||
+				(current.section != 0 && len(sections) > 0 && !containsInt(sections, current.section)) ||
+				current.related != requestedParent {
+				continue
+			}
+			sameSection := current.section == lookupSection
+			entrySameSection := entry.section == lookupSection
+			if entry.serial == 0 || sameSection && !entrySameSection || sameSection == entrySameSection && current.serial > entry.serial {
+				entry = current
+			}
+		}
+	}
 	s.emittedHubMu.Unlock()
-	if !ok || !s.now().Before(entry.expires) || !s.hubInSections(ctx, entry.spec.Hub, sections) {
+	if !entry.spec.publishedMembership || !now.Before(entry.expires) ||
+		(entry.section != 0 && (len(sections) > 0 && !containsInt(sections, entry.section) || !s.canSeeSectionCtx(ctx, pr.User, entry.section))) ||
+		(requestedParent != 0 && entry.related != requestedParent) ||
+		(entry.related != 0 && !s.relatedSourceVisible(ctx, pr, entry.related)) ||
+		(entry.section == 0 && !s.hubInSections(ctx, entry.spec.Hub, sections)) {
 		return hubSpec{}, false
 	}
 	return entry.spec, true
@@ -250,7 +282,8 @@ func (s *Server) storeEmittedHub(ctx context.Context, key string, hs hubSpec, hc
 			expires = until
 		}
 	}
-	s.emittedHubs[key] = emittedHub{hs, hc.related, expires, len(data)}
+	s.emittedHubSerial++
+	s.emittedHubs[key] = emittedHub{spec: hs, related: hc.related, section: hc.section, expires: expires, bytes: len(data), serial: s.emittedHubSerial}
 	s.emittedHubBytes += len(data)
 	return true
 }
@@ -456,10 +489,9 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 			listing = hubItemsKey(h, hc)
 		}
 		link, err := url.Parse(listing)
-		if manage || hc.pageItems || related || hc.searchIdentity || hs.uncacheablePluginShelf ||
+		if manage || hc.pageItems || hc.searchIdentity || hs.publishedMembership || hs.uncacheablePluginShelf ||
 			h.Key != 0 || err != nil || !strings.HasPrefix(link.Path, "/hubs/items/") ||
-			len(items) == 0 || (h.More && h.PublishedItems == nil) ||
-			(h.PublishedItems == nil && (hc.visible <= 0 || len(items) <= hc.visible)) {
+			len(items) == 0 || (h.More && h.PublishedItems == nil) {
 			return items
 		}
 
@@ -471,7 +503,12 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 			h.Items = previewItems
 		}
 		publishOpts := opts
-		members := s.hubPageTitles(ctx, pr, sourceItems, &publishOpts)
+		memberCtx := ctx
+		if detailCollection || isWatchlist {
+			memberCtx = withShelfMembers(ctx, sourceItems)
+			publishOpts.availabilityInSQL = true
+		}
+		members := s.hubPageTitles(memberCtx, pr, sourceItems, &publishOpts)
 		spec, publicationContext := hs, hc
 		spec.ID, spec.renderSec = strings.TrimPrefix(link.Path, "/hubs/items/"), renderSec
 		if section, _ := strconv.Atoi(link.Query().Get("contentDirectoryID")); section > 0 {
@@ -505,9 +542,8 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 				}
 			}
 		}
-		// A count-limited source must be reopened at continuation time. Saving
-		// its first window as a generation would make it look like the whole row.
-		if generation == "" && !h.More {
+		// A source with a distinct full membership uses its published row.
+		if generation == "" && !h.More && h.PublishedItems == nil {
 			selected, generation = s.shelfSnapshot(ctx, pr, h, hc, func(ctx context.Context) ([]frontend.Title, []model.Metadata) {
 				// Snapshot membership before decorating the visible page.
 				sourceItems := build()
@@ -527,6 +563,9 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 			selected = publishGenerated(build())
 		} else {
 			selected = s.openableTitlesWith(withShelfMembers(withStoredPolicy(ctx), selected), vis, pr.User, selected, true)
+			if h.Key == 0 {
+				selected = publishGenerated(selected)
+			}
 			h.More = canonicalTotal != nil && hc.visible > 0 && *canonicalTotal > hc.visible
 			if canonicalTotal == nil && len(selected) > hc.visible {
 				canonicalTotal = model.Ptr(len(selected))
@@ -1914,17 +1953,12 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 		var err error
 		native := rowHubID(id)
 		switch {
-		case q.Get(publishedHubRevisionParam) != "":
-			hs, ok = s.publishedHubMembership(lookupCtx, lookupRequest, id, q.Get(publishedHubRevisionParam), sections)
-			if !ok {
-				err = frontend.ErrNotFound
-			}
 		case strings.HasPrefix(native, "movie.recentlyviewed."), strings.HasPrefix(native, "tv.recentlyviewed."):
 			hs, ok, err = s.recentHubPage(lookupCtx, lookupRequest, id, sections, count, true)
 		case strings.HasPrefix(native, "movie.recentlyadded."), strings.HasPrefix(native, "tv.recentlyadded."):
 			hs, ok, err = s.recentHubPage(lookupCtx, lookupRequest, id, sections, count, false)
 		default:
-			hs, ok, err = s.findHub(lookupCtx, lookupRequest, id, sections, q.Get("metadataID"), count)
+			hs, ok, err = s.resolvePublishedHub(lookupCtx, lookupRequest, id, q.Get(publishedHubRevisionParam), q.Get("metadataID"), sections)
 		}
 		cancelLookup()
 		if err != nil {
@@ -1944,6 +1978,8 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 			}
 			if k, err := frontend.ParseRatingKey(q.Get("metadataID")); err == nil {
 				hc.related = k
+			} else {
+				hc.related = hs.publishedParent
 			}
 			hc, vis := s.hubVisibility(ctx, hs, hc)
 			prepared := s.prepareHub(ctx, pr, hs, hc, vis)
@@ -2047,6 +2083,60 @@ func (s *Server) recentHubPage(ctx context.Context, pr *Request, id string, sect
 	}
 	return hubSpec{Hub: frontend.Hub{ID: id, Type: kind, Items: page.Items},
 		renderSec: &sec, membershipChecked: true, listingTotal: &page.Total}, true, nil
+}
+
+const hubPublishedWindow = 200
+
+func (s *Server) resolvePublishedHub(ctx context.Context, pr *Request, id, revision, metadataID string, sections []int) (hubSpec, bool, error) {
+	if hs, ok := s.publishedHubMembership(ctx, pr, id, revision, metadataID, sections); ok {
+		return hs, true, nil
+	}
+	if revision != "" {
+		if hs, ok := s.publishedHubMembership(ctx, pr, id, "", metadataID, sections); ok {
+			return hs, true, nil
+		}
+	}
+	// A direct identifier can arrive before its screen has opened. Publish
+	// the row first so later pages use the same admitted membership.
+	return s.publishColdHub(ctx, pr, id, sections, metadataID)
+}
+
+func (s *Server) publishColdHub(ctx context.Context, pr *Request, id string, sections []int, metadataID string) (hubSpec, bool, error) {
+	hs, ok, err := s.findHub(ctx, pr, id, sections, metadataID, hubPublishedWindow)
+	if err != nil || !ok {
+		return hubSpec{}, false, err
+	}
+	if hs.uncacheablePluginShelf {
+		return hubSpec{}, false, frontend.ErrNotAvailable
+	}
+	hc := hubCtx{}
+	if len(sections) == 1 {
+		hc.section = sections[0]
+	}
+	hc.related, _ = frontend.ParseRatingKey(metadataID)
+	hc, vis := s.hubVisibility(ctx, hs, hc)
+	if hc.renderSec != nil {
+		ctx = s.withSectionVisibilityScope(ctx, *hc.renderSec, pr.User)
+	}
+	hs.ID, hs.renderSec = id, hc.renderSec
+	items := hs.Items
+	if hs.PublishedItems != nil {
+		items = hs.PublishedItems
+	}
+	opts := renderOpts{membershipChecked: hs.membershipChecked, vis: &vis}
+	if !opts.membershipChecked {
+		if hc.related != 0 && frontend.IsDetailCollectionRow(id) {
+			ctx = frontend.WithDetailCollectionPolicy(withShelfMembers(ctx, items))
+			opts.availabilityInSQL = true
+		}
+		items = s.hubPageTitles(ctx, pr, items, &opts)
+	}
+	_, revision := s.publishHubMembership(ctx, pr, hs, hc, items)
+	if revision == "" {
+		return hubSpec{}, false, frontend.ErrNotAvailable
+	}
+	hs, ok = s.publishedHubMembership(ctx, pr, id, revision, metadataID, sections)
+	return hs, ok, nil
 }
 
 // sectionFromHubID parses the trailing section id of "movie.inprogress.1".
@@ -2227,8 +2317,7 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 			}
 		}
 	}
-	// A Home row scoped to a library is absent from the library's own page.
-	// Rebuild its scoped producer when the emitted snapshot has expired or needs a wider window.
+	// A direct identifier for a scoped Home row needs that row's Home producer.
 	homeScoped := false
 	if _, designID, _ := strings.Cut(native, "."); section != 0 && (native != id || frontend.ValidRowID(designID)) {
 		homeScoped = true
@@ -2290,7 +2379,7 @@ func (s *Server) findPluginHub(ctx context.Context, pr *Request, sec Section, id
 	if !ok || count <= 0 {
 		return hubSpec{}, false, nil
 	}
-	result, stale, err := s.readPluginShelfRows(ctx, pr, sec, reader, candidates)
+	result, _, err := s.readPluginShelfRows(ctx, pr, sec, reader, candidates)
 	if err != nil {
 		s.log.Warn("plugin section rows", "section", sec.ID, "err", err)
 		return hubSpec{}, false, err
@@ -2309,7 +2398,7 @@ func (s *Server) findPluginHub(ctx context.Context, pr *Request, sec Section, id
 			visible := items[:min(count, len(items))]
 			if len(s.openableTitlesWith(ctx, vis, pr.User, visible, shelfContainsAll(ctx, visible))) > 0 {
 				h := frontend.Hub{ID: id, Title: row.Title, TitleMessage: row.TitleMessage, Type: sec.Type, Items: items, Promoted: true}
-				return hubSpec{Hub: h, uncacheablePluginShelf: stale || result.ScanTruncated, renderSec: &sec}, true, nil
+				return hubSpec{Hub: h, uncacheablePluginShelf: row.ScanTruncated, renderSec: &sec}, true, nil
 			}
 		}
 	}

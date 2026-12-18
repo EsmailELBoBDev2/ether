@@ -269,18 +269,19 @@ func (s *Server) readPluginSectionHubs(ctx context.Context, pr *Request, sec Sec
 		if len(rawItems) == 0 {
 			continue
 		}
-		items := rawItems
-		hasExtra := len(items) > visibleCount
-		if hasExtra {
-			items = items[:visibleCount]
+		items := s.openableTitlesWith(withStoredPolicy(ctx), vis, pr.User, rawItems, shelfContainsAll(ctx, rawItems))
+		if len(items) == 0 {
+			continue
 		}
+		members := items
+		items = items[:min(len(items), visibleCount)]
 		plan.layout = append(plan.layout, frontend.NeutralHomeRow{Present: row.Layout.Present})
 		plan.pages = append(plan.pages, hubRender{homeID: row.ID, titles: items, paint: func(ctx context.Context) model.Hub {
 			byKey := make(map[string]*frontend.Title, len(items))
 			for i := range items {
 				byKey[items[i].Key.String()] = &items[i]
 			}
-			md := s.renderTitles(ctx, pr, items, renderOpts{media: true, storedOnly: true, vis: &vis, section: &secCopy})
+			md := s.renderTitles(ctx, pr, items, renderOpts{media: true, storedOnly: true, vis: &vis, section: &secCopy, membershipChecked: true})
 			if len(md) == 0 {
 				return model.Hub{}
 			}
@@ -295,24 +296,27 @@ func (s *Server) readPluginSectionHubs(ctx context.Context, pr *Request, sec Sec
 			}) {
 				hubType = plexTypeClip
 			}
-			fh := frontend.Hub{ID: row.ID, Title: row.Title, TitleMessage: row.TitleMessage, Type: hubType, Items: rawItems, Promoted: true}
-			if !uncacheable {
-				s.rememberHub(ctx, pr, hubSpec{Hub: fh}, hubCtx{section: sec.ID})
+			fh := frontend.Hub{ID: row.ID, Title: row.Title, TitleMessage: row.TitleMessage, Type: hubType, Items: members, Promoted: true}
+			hc := hubCtx{section: sec.ID}
+			key := hubItemsKey(fh, hc)
+			if !row.ScanTruncated {
+				spec := hubSpec{Hub: fh, renderSec: &secCopy, membershipChecked: true}
+				s.rememberHub(ctx, pr, spec, hc)
+				if _, revision := s.publishHubMembership(ctx, pr, spec, hc, members); revision != "" {
+					key = shelfPresentationValue(key, publishedHubRevisionParam, revision)
+				}
 			}
-			total := len(rawItems)
-			if hasExtra && total <= len(md) {
-				total = len(md) + 1
-			}
+			total := len(members)
 			mh := model.Hub{
 				HubKey:        "/library/metadata/" + strings.Join(keys, ","),
-				Key:           hubItemsKey(fh, hubCtx{section: sec.ID}),
+				Key:           key,
 				Title:         row.TitleMessage.Render(pr.RowLocale, row.Title),
 				Type:          string(hubType),
 				HubIdentifier: row.ID,
 				Context:       "hub." + string(sec.Type) + "." + pluginRowContext(row.ID),
 				Size:          len(md),
 				TotalSize:     model.Ptr(total),
-				More:          row.ScanTruncated || hasExtra || total > len(md),
+				More:          row.ScanTruncated || total > len(md),
 				Style:         "shelf",
 				Promoted:      model.Ptr(true),
 				Metadata:      md,
@@ -1096,12 +1100,19 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 					continue
 				}
 				discoveryViews = append(discoveryViews, view)
-				discoveryTitles = append(discoveryTitles, view.Items...)
+				if view.PublishedItems != nil {
+					discoveryTitles = append(discoveryTitles, view.PublishedItems...)
+				} else {
+					discoveryTitles = append(discoveryTitles, view.Items...)
+				}
 			}
 			keep := s.sectionMemberFilter(ctx, sec, discoveryTitles)
 			for _, view := range discoveryViews {
 				if keep != nil {
 					view.Items = slices.DeleteFunc(slices.Clone(view.Items), func(title frontend.Title) bool {
+						return !keep(title)
+					})
+					view.PublishedItems = slices.DeleteFunc(slices.Clone(view.PublishedItems), func(title frontend.Title) bool {
 						return !keep(title)
 					})
 				}

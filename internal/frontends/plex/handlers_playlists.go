@@ -316,7 +316,14 @@ func (s *Server) expandURIWith(ctx context.Context, pr *Request, uri string, exp
 				return nil, err
 			}
 		}
-		h, ok, err := s.findHub(ctx, pr, id, parseSectionList(q.Get("contentDirectoryID")), q.Get("metadataID"), maxExpand)
+		sections := parseSectionList(q.Get("contentDirectoryID"))
+		var h hubSpec
+		var ok bool
+		if revision := q.Get(publishedHubRevisionParam); revision != "" {
+			h, ok, err = s.resolvePublishedHub(ctx, pr, id, revision, q.Get("metadataID"), sections)
+		} else if h, ok = s.publishedHubMembership(ctx, pr, id, "", q.Get("metadataID"), sections); !ok {
+			h, ok, err = s.findHub(ctx, pr, id, sections, q.Get("metadataID"), maxExpand)
+		}
 		if err != nil {
 			return nil, err
 		}

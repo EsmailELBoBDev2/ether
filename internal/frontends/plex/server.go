@@ -159,6 +159,7 @@ type Server struct {
 	emittedHubMu          sync.Mutex
 	emittedHubs           map[string]emittedHub
 	emittedHubBytes       int
+	emittedHubSerial      uint64
 	hubPresentation       map[string]presentedHub
 	relatedRenderWarnings sync.Map
 

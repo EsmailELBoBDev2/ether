@@ -1768,7 +1768,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		if cause == "" {
 			cause = "unspecified"
 		}
-		runLog.Info("ffmpeg run", "event", "start", "reason", cause, "qualityReason", qualityReason, "rendition", s.rungs[r.track].id, "videoKbps", videoBitrate(s.info, spec.Decision), "measuredSpeed", spec.qualityRejectedSpeed, "segment", seg, "playhead", s.lastReq, "oldest", s.oldestFetchLocked())
+		runLog.Info("ffmpeg run", "event", "start", "reason", cause, "qualityReason", qualityReason, "measuredSpeed", spec.qualityRejectedSpeed, "segment", seg, "playhead", s.lastReq, "oldest", s.oldestFetchLocked())
 	}
 	startLog.Debug("ffmpeg args", "args", spec.redactedEncoderArgs(args))
 	s.noteEncoder(true, spec, args)

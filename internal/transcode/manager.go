@@ -2232,6 +2232,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	}
 	s.mu.Lock()
 	s.qualityPinned = req.QualityPinned
+	s.fixedVelaQuality = req.FixedVelaQuality
 	s.copyRecovery, s.recoveryLadder = req.CopyRecovery, req.CopyRecovery != nil
 	s.autoEncodeQuality = autoQuality
 	s.allowUnmeasuredH264Opening = allowUnmeasuredH264Opening

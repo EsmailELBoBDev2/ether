@@ -229,7 +229,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			s.mu.Unlock()
 			if failed {
 				writeStartError(errInputExhausted)
-			} else if advertised || waitingRun != 0 || superseded {
+			} else if !s.fixedVelaQuality && (advertised || waitingRun != 0 || superseded) {
 				writeStartError(errStartSuperseded)
 			} else {
 				http.Error(w, "session closed", http.StatusGone)
@@ -350,7 +350,11 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		waitTail := availability == segmentFinalizing
 		if stale && !waitTail && !s.replacementCoversSegmentLocked(t, dependency) {
 			s.mu.Unlock()
-			writeStartError(errStartSuperseded)
+			if s.fixedVelaQuality {
+				http.Error(w, "segment no longer available", http.StatusGone)
+			} else {
+				writeStartError(errStartSuperseded)
+			}
 			return
 		}
 
@@ -979,7 +983,7 @@ func (s *Session) mayMoveEncoderLocked(t, n int, tracked bool) bool {
 	if !tracked {
 		return true
 	}
-	if !s.segmentPublishedLocked(t, n) && s.needsRestartLocked(n) && !s.encoderHeadLocked(n) {
+	if !s.fixedVelaQuality && !s.segmentPublishedLocked(t, n) && s.needsRestartLocked(n) && !s.encoderHeadLocked(n) {
 		return true
 	}
 	return n == s.oldestFetchLocked()
@@ -1032,7 +1036,7 @@ func (s *Session) pendingRunCoversLocked(track, n int) bool {
 	}
 	// An HLS map can start a rendition at the last confirmed segment.
 	// A concurrent request just ahead can use that same launch.
-	return n == s.pendingSegment || len(s.rungs) > 1 &&
+	return n == s.pendingSegment || (s.fixedVelaQuality || len(s.rungs) > 1) &&
 		n > s.pendingSegment && n-s.pendingSegment <= s.restartLimit()
 }
 
@@ -1234,7 +1238,7 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			s.mu.Unlock()
 			if failed {
 				s.writeMediaStartError(w, "init", t, InitSegment, errInputExhausted)
-			} else if waitingRun != 0 || superseded {
+			} else if !s.fixedVelaQuality && (waitingRun != 0 || superseded) {
 				s.writeMediaStartError(w, "init", t, InitSegment, errStartSuperseded)
 			} else {
 				http.Error(w, "session closed", http.StatusGone)

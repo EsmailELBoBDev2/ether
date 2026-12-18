@@ -80,7 +80,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		return "", core.ErrNotAvailable
 	}
 	if req.FixedQualityRung != "" && (a.Protocol != "vela" || req.Format != frontend.StreamHLS ||
-		req.PrepareOnly || req.AdaptiveHLS || req.RestoreVideoCopy) {
+		req.PrepareOnly || !req.Continuous || req.AdaptiveHLS || req.RestoreVideoCopy) {
 		return "", core.ErrNotAvailable
 	}
 	if req.PrepareOnly && (a.Protocol != "vela" || req.Format != frontend.StreamHLS) {
@@ -676,6 +676,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			request.Decision = request.QualityVariants[index].Decision
 			request.QualityVariants = slices.Delete(request.QualityVariants, index, index+1)
 			request.QualityPinned = true
+			request.FixedVelaQuality = true
 		}
 	}
 	if adaptive && ps.Info.Video() != nil {

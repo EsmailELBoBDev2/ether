@@ -239,6 +239,7 @@ type sessionInput struct {
 	liveDurations        map[int]map[int]time.Duration // live: each published segment's real length (session_playlist.go)
 
 	qualityPinned              bool
+	fixedVelaQuality           bool
 	autoEncodeQuality          bool
 	allowUnmeasuredH264Opening bool
 	tryUnmeasuredSoftware      bool

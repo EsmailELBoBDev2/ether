@@ -206,7 +206,7 @@ ORDER BY shelf_idx ASC, pos ASC`
 				released := slices.DeleteFunc(slices.Clone(active), func(i int) bool {
 					return eligible[i].col != "released"
 				})
-				for rangeIndex := 1; rangeIndex < len(core.ReleaseDateRanges(false)); rangeIndex++ {
+				for rangeIndex := 1; rangeIndex < core.ReleaseDateRangeCount; rangeIndex++ {
 					released = slices.DeleteFunc(released, func(i int) bool {
 						return len(refsByEntry[i]) >= eligible[i].limit+1
 					})

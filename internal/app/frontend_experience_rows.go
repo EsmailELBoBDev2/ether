@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -14,6 +15,30 @@ import (
 	"github.com/braedonsaunders/ether/internal/personalize"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 )
+
+// Order the output after selection so row priority does not change which
+// titles the existing cross-row deduplication keeps.
+func orderVelaDetailRows(rows []experience.RankedCandidate) {
+	rank := func(id string) int {
+		switch id {
+		case "movie.collection", "tv.collection":
+			return 0
+		case "movie.similar", "tv.similar":
+			return 1
+		case "movie.recommendations", "tv.recommendations":
+			return 2
+		case "movie.morelikethis", "tv.morelikethis":
+			return 3
+		case "movie.postplay", "tv.postplay":
+			return 5
+		default:
+			return 4
+		}
+	}
+	slices.SortStableFunc(rows, func(a, b experience.RankedCandidate) int {
+		return rank(a.ID) - rank(b.ID)
+	})
+}
 
 // appCandidateRanker translates the neutral situation into the existing
 // personalization engine's request context without reassembling ranked rows.

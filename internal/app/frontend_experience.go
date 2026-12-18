@@ -269,7 +269,11 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	vis = experience.BindLibraryTitleScope(vis, libraryDeps)
 	rowVis := vis
 	source := experience.CandidateRowSource{Kind: a.personalize.SemanticRowKind, Load: func(ctx context.Context, req frontend.RowRequest) ([]experience.RankedCandidate, error) {
-		return a.productionExperienceRows(ctx, req, liveLibraries(), rowVis, stepAside)
+		rows, err := a.productionExperienceRows(ctx, req, liveLibraries(), rowVis, stepAside)
+		if protocol == "vela" && req.Placement == frontend.PlacementDetail {
+			orderVelaDetailRows(rows)
+		}
+		return rows, err
 	}, Additional: func(ctx context.Context, req frontend.RowRequest) ([]frontend.Row, error) {
 		rows, err := a.experienceAdditionalRows(core.WithLiveApp(ctx, string(protocol)), req, a.playlists, rowVis)
 		if err != nil || req.Placement != frontend.PlacementHome || req.Purpose != "" && req.Purpose != frontend.RowCollection {

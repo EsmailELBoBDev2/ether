@@ -257,7 +257,8 @@ type brokerSession struct {
 	multiviewTile         int
 	baseMaxHeight         int
 	fixedQualityRung      string
-	retiredFixedMedia     map[string]struct{} // guarded by Broker.mu
+	retiredVelaMedia      map[string]*transcode.HLSMediaPresentation // guarded by Broker.mu
+	velaMediaRetries      map[string]uint8                           // guarded by Broker.mu
 	clientCap             clientCapPolicy
 	knownVideoHeight      int
 	sequence              uint64

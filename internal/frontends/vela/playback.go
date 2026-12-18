@@ -90,6 +90,7 @@ type playSession struct {
 	versionsDeferred  bool
 	versionSources    []versionHealthRow
 	qualityRungs      map[string]string
+	mediaReplacement  string
 	scope             string
 	media             frontend.MediaInfo
 	canBurn           bool

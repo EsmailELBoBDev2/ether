@@ -231,8 +231,8 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			return "", core.ErrNotAvailable
 		}
 		if b.deps.Transcoder != nil {
-			if s.fixedQualityRung != "" {
-				b.rememberFixedMediaGeneration(id)
+			if s.public.Protocol == "vela" && !s.live {
+				b.rememberVelaMediaGeneration(id)
 			}
 			if err := b.stopBeforeStream(ctx, id, req); err != nil {
 				return "", err
@@ -819,8 +819,10 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		// keyframe-aligned segments on one continuous copy run.
 		request.IndexedCopyOpening = 3
 	}
-	if !req.PrepareOnly {
+	if !req.PrepareOnly || s.public.Protocol == "vela" && proto == core.ProtocolHLS {
 		request.ReplaySource = sourceRevision(ps)
+	}
+	if !req.PrepareOnly {
 		if _, local := ps.Source.(core.LocalFileSource); local {
 			request.OpeningSourceBufferedUntil = ps.Info.Duration
 		} else if ps.Decision == core.DecisionDirectPlay {
@@ -854,8 +856,8 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	// arrive during this gap, even though the public media grant stays valid.
 	if req.Format == frontend.StreamHLS && s.acceptsHLSMedia() {
 		defer b.markStreamReplacing(id)()
-		if s.fixedQualityRung != "" {
-			b.rememberFixedMediaGeneration(id)
+		if s.public.Protocol == "vela" && !s.live {
+			b.rememberVelaMediaGeneration(id)
 		}
 	}
 	var outgoing *transcode.Session
@@ -1396,35 +1398,59 @@ func (s *brokerSession) acceptsHLSMedia() bool {
 	return s.format == frontend.StreamHLS || (s.public.Protocol == "vela" && s.format == frontend.StreamDirect)
 }
 
-func (b *Broker) rememberFixedMediaGeneration(id string) {
+func (b *Broker) rememberVelaMediaGeneration(id string) {
 	hs, _ := b.transcodeSession(id)
-	output, ok := hs.(interface{ HLSMediaGeneration() string })
-	if !ok {
+	output, ok := hs.(*transcode.Session)
+	if !ok || output.HLSMediaGeneration() == "" {
 		return
 	}
-	generation := output.HLSMediaGeneration()
-	if generation == "" {
-		return
-	}
+	presentation := output.HLSMediaPresentation()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if live := b.sessions[id]; live != nil {
-		if live.retiredFixedMedia == nil {
-			live.retiredFixedMedia = make(map[string]struct{})
+		if live.retiredVelaMedia == nil {
+			live.retiredVelaMedia = make(map[string]*transcode.HLSMediaPresentation)
 		}
-		live.retiredFixedMedia[generation] = struct{}{}
+		live.retiredVelaMedia[output.HLSMediaGeneration()] = presentation
 	}
 }
 
-func (b *Broker) retiredFixedGeneration(id, name string) bool {
+func (b *Broker) retiredVelaGeneration(id, name string) (*transcode.HLSMediaPresentation, bool) {
 	generation := transcode.HLSMediaGenerationFromName(name)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if live := b.sessions[id]; live != nil {
-		_, retired := live.retiredFixedMedia[generation]
-		return retired
+		old, retired := live.retiredVelaMedia[generation]
+		return old, retired
 	}
-	return false
+	return nil, false
+}
+
+func (b *Broker) retryRetiredVelaMedia(w http.ResponseWriter, r *http.Request, s *brokerSession, generation string) {
+	const retriesPerResource, maxRetryResources = 3, 4096
+	b.mu.Lock()
+	retries := uint8(retriesPerResource)
+	if live := b.sessions[s.public.ID]; live != nil {
+		if live.velaMediaRetries == nil {
+			live.velaMediaRetries = make(map[string]uint8)
+		}
+		if count, ok := live.velaMediaRetries[r.URL.Path]; ok || len(live.velaMediaRetries) < maxRetryResources {
+			retries = count
+			if retries < retriesPerResource {
+				live.velaMediaRetries[r.URL.Path]++
+			}
+		}
+	}
+	b.mu.Unlock()
+	w.Header().Set("Cache-Control", "no-store")
+	if retries < retriesPerResource {
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
+		return
+	}
+	frontend.PublishVelaMediaReplacement(r.Context(), generation, s.streamPosition, s.fixedQualityRung)
+	w.Header().Set("X-Ether-Playback-Error", "original_lost")
+	http.Error(w, http.StatusText(http.StatusConflict), http.StatusConflict)
 }
 
 func (b *Broker) markStreamReplacing(id string) func() {
@@ -1972,7 +1998,13 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 		return
 	}
 	if !ok || hs == nil {
-		if scopedHLS || replacing || scopedPlaylist && b.retiredFixedGeneration(s.public.ID, name) {
+		if scopedHLS || scopedPlaylist {
+			if _, retired := b.retiredVelaGeneration(s.public.ID, name); retired {
+				b.retryRetiredVelaMedia(w, r, s, "")
+				return
+			}
+		}
+		if scopedHLS || replacing {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Retry-After", "1")
 			http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
@@ -2013,13 +2045,27 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 					master += "?rendition=" + url.QueryEscape(s.fixedQualityRung)
 				}
 				if current, ok := hs.(interface{ HLSMediaGeneration() string }); ok &&
-					transcode.HLSMediaGenerationFromName(name) != current.HLSMediaGeneration() &&
-					b.retiredFixedGeneration(s.public.ID, name) {
-					w.Header().Add("Link", "<"+master+">; rel=alternate; type=application/vnd.apple.mpegurl")
-					w.Header().Set("Cache-Control", "no-store")
-					w.Header().Set("Retry-After", "1")
-					http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
-					return
+					transcode.HLSMediaGenerationFromName(name) != current.HLSMediaGeneration() && s.public.Protocol == "vela" && !s.live {
+					old, retired := b.retiredVelaGeneration(s.public.ID, name)
+					if retired || s.fixedQualityRung != "" {
+						var alias *http.Request
+						if local, ok := hs.(*transcode.Session); ok && old != nil {
+							rung := "base"
+							if len(tail) == 2 {
+								rung = tail[0]
+								if rung == "segment" {
+									rung = "base"
+								}
+							}
+							alias = local.AliasHLSMedia(r, old, rung)
+						}
+						if alias == nil {
+							w.Header().Add("Link", "<"+master+">; rel=alternate; type=application/vnd.apple.mpegurl")
+							b.retryRetiredVelaMedia(w, r, s, current.HLSMediaGeneration())
+							return
+						}
+						r = alias
+					}
 				}
 				if !scoped.CheckHLSMediaGeneration(w, r, master) {
 					return
@@ -2293,7 +2339,7 @@ func masterRungs(hs core.HLSSession, vela, adaptiveHLS bool, query url.Values) (
 		}
 	}
 	if vela {
-		if rawCap := query.Get("maxBitrate"); rawCap != "" {
+		if rawCap := query.Get("maxBitrate"); rawCap != "" && fixed == "" {
 			cap, err := strconv.Atoi(rawCap)
 			if err != nil || cap <= 0 || !adaptiveHLS || len(rungs) == 0 {
 				return nil, fixed, core.ErrNotFound

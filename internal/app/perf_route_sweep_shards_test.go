@@ -76,6 +76,13 @@ type routeSweepShardReport struct {
 	Small, Large  []routeSweepShardRow
 }
 
+func routeSweepFixtureDigest() string {
+	if digest := os.Getenv(routeSweepSQLiteFixtureDigestEnv); digest != "" {
+		return digest
+	}
+	return os.Getenv(routeSweepPGFixtureDigestEnv)
+}
+
 func writeRouteSweepShard(t *testing.T, path string, shard routeSweepShard, small, large perfharness.SweepResults) {
 	t.Helper()
 	entries := func(results perfharness.SweepResults) []routeSweepShardRow {
@@ -105,7 +112,7 @@ func writeRouteSweepShard(t *testing.T, path string, shard routeSweepShard, smal
 	}
 	report := routeSweepShardReport{
 		Index: shard.index, Total: shard.total,
-		FixtureDigest: os.Getenv(routeSweepPGFixtureDigestEnv),
+		FixtureDigest: routeSweepFixtureDigest(),
 		Small:         entries(small), Large: entries(large),
 	}
 	data, err := json.Marshal(report)
@@ -123,7 +130,7 @@ func mergeRouteSweepShards(t *testing.T, dir string, total int) (perfharness.Swe
 	if path == "" {
 		t.Fatal("ETHER_ROUTE_SWEEP_REPORT is required when merging route sweep shards")
 	}
-	expectedDigest := os.Getenv(routeSweepPGFixtureDigestEnv)
+	expectedDigest := routeSweepFixtureDigest()
 	small, large := perfharness.SweepResults{}, perfharness.SweepResults{}
 	for index := range total {
 		file := filepath.Join(dir, fmt.Sprintf("shard-%d", index), filepath.Base(path)+".json")

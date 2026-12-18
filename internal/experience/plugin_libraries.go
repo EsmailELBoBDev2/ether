@@ -3026,6 +3026,14 @@ func resolvePluginContinueScope(p PluginPresentation, activeShelves []PluginShel
 	}
 }
 
+type pluginShelfCandidatesKey struct{}
+
+// PluginShelfCandidates marks title reads whose artwork will be loaded together
+// after the shelf selection.
+func PluginShelfCandidates(ctx context.Context) bool {
+	return ctx.Value(pluginShelfCandidatesKey{}) != nil
+}
+
 func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.User, dev core.Device, viewID, tabID string) (frontend.PluginShelfRows, bool, bool, error) {
 	lib, pres, p, err := s.pluginLibraryByViewID(ctx, v, viewID)
 	if err != nil {
@@ -3070,6 +3078,13 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 
 	if v != nil && core.CatalogViewerID(ctx) == 0 {
 		ctx = core.WithCatalogViewer(ctx, v)
+	}
+	readCtx := ctx
+	artwork, deferArt := s.d.PluginLibraries.(interface {
+		HydrateShelfArtwork(context.Context, []frontend.Row) error
+	})
+	if deferArt {
+		readCtx = context.WithValue(ctx, pluginShelfCandidatesKey{}, true)
 	}
 	var rows []frontend.Row
 	var scanTruncated bool
@@ -3126,7 +3141,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 				}
 			}
 			if len(keys) > 0 {
-				pivs, err := s.d.PluginLibraries.ItemsMany(ctx, keys)
+				pivs, err := s.d.PluginLibraries.ItemsMany(readCtx, keys)
 				if err != nil {
 					return frontend.PluginShelfRows{}, declaredShelves, isDefaultTab, fmt.Errorf("read plugin shelf resume items: %w", err)
 				}
@@ -3168,9 +3183,9 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 
 	// The SQL adapter compiles a library-wide predicate for flat titles.
 	// Keep it scoped to candidate reads and reuse it across every shelf.
-	shelfCtx := ctx
+	shelfCtx := readCtx
 	if lib.Source == core.LibraryPlugin {
-		shelfCtx = s.compilePluginProjectedBrowseContext(ctx, v, lib, frontend.ItemQuery{})
+		shelfCtx = s.compilePluginProjectedBrowseContext(readCtx, v, lib, frontend.ItemQuery{})
 	}
 	browseShelf := func(q frontend.ItemQuery) (core.Page, error) {
 		page, err := s.readPluginLibraryItems(shelfCtx, v, lib, q, func() context.Context { return shelfCtx })
@@ -3183,6 +3198,11 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 		}
 		if rows == nil {
 			rows = []frontend.Row{}
+		}
+		if deferArt {
+			if err := artwork.HydrateShelfArtwork(ctx, rows); err != nil {
+				return frontend.PluginShelfRows{}, declaredShelves, isDefaultTab, fmt.Errorf("read plugin shelf artwork: %w", err)
+			}
 		}
 		return frontend.PluginShelfRows{Rows: rows, ScanTruncated: scanTruncated}, declaredShelves, isDefaultTab, nil
 	}

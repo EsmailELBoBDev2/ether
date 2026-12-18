@@ -169,8 +169,15 @@ func (s *Service) queryItems(ctx context.Context, query string, args []any, hydr
 	return items, nil
 }
 
+type deferredArtworkKey struct{}
+
+// WithDeferredArtwork skips stored artwork reads while choosing shelf candidates.
+func WithDeferredArtwork(ctx context.Context) context.Context {
+	return context.WithValue(ctx, deferredArtworkKey{}, true)
+}
+
 func (s *Service) hydrateArtSlice(ctx context.Context, items []core.KindItem) error {
-	if len(items) == 0 {
+	if len(items) == 0 || ctx.Value(deferredArtworkKey{}) != nil {
 		return nil
 	}
 	byRef := make(map[core.ItemRef][]int, len(items))

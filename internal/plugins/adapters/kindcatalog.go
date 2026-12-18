@@ -717,7 +717,7 @@ type pivRequestCache struct {
 }
 
 func (c *KindCatalog) pivMemo(ctx context.Context) *pivRequestCache {
-	if c == nil || c.items == nil || !reqmemo.Active(ctx) {
+	if c == nil || c.items == nil || !reqmemo.Active(ctx) || experience.PluginShelfCandidates(ctx) {
 		return nil
 	}
 	key := fmt.Sprintf("kindcatalog:piv:%p:%d:%d", c, core.CatalogViewerID(ctx), c.items.WriteGen())
@@ -767,6 +767,9 @@ func (c *KindCatalog) rememberBrowseViews(ctx context.Context, rec pluginitems.K
 // shelf queries for one library together in pluginitems.Service.BrowseBatch and
 // projecting every unique item once.
 func (c *KindCatalog) BrowseBatch(ctx context.Context, lib core.Library, queries []frontend.ItemQuery) ([]experience.PluginBrowsePage, error) {
+	if experience.PluginShelfCandidates(ctx) {
+		ctx = pluginitems.WithDeferredArtwork(ctx)
+	}
 	if c == nil || c.items == nil {
 		return nil, core.ErrNotFound
 	}
@@ -925,6 +928,9 @@ func (c *KindCatalog) BrowseShelfWindow(ctx context.Context, lib core.Library, q
 }
 
 func (c *KindCatalog) browse(ctx context.Context, lib core.Library, q frontend.ItemQuery, cursor string, limit int, shelfWindow bool) (experience.PluginBrowsePage, error) {
+	if experience.PluginShelfCandidates(ctx) {
+		ctx = pluginitems.WithDeferredArtwork(ctx)
+	}
 	if c == nil || c.items == nil {
 		return experience.PluginBrowsePage{}, core.ErrNotFound
 	}
@@ -1318,6 +1324,9 @@ func (c *KindCatalog) syntheticPartItemView(ctx context.Context, parentKey core.
 // ItemsMany implements experience.PluginLibraries using batched item, artwork,
 // and visibility queries per library rather than one query per key.
 func (c *KindCatalog) ItemsMany(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]experience.PluginItemView, error) {
+	if experience.PluginShelfCandidates(ctx) {
+		ctx = pluginitems.WithDeferredArtwork(ctx)
+	}
 	out := make(map[core.RatingKey]experience.PluginItemView, len(keys))
 	if c == nil || c.items == nil || c.libs == nil || len(keys) == 0 {
 		return out, nil
@@ -1492,7 +1501,9 @@ func (c *KindCatalog) ItemsMany(ctx context.Context, keys []core.RatingKey) (map
 				pivCache.items[it.Key] = view
 			}
 			if storedParts := storedPartsByParent[it.Ref]; len(storedParts) > 0 {
-				c.items.PinItemAsync(it.Ref)
+				if !experience.PluginShelfCandidates(ctx) {
+					c.items.PinItemAsync(it.Ref)
+				}
 				for _, part := range storedParts {
 					partView := view
 					partView.Title = projectPartTitle(rec, lib, view.Title, part)

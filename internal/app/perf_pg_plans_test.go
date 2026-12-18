@@ -466,8 +466,11 @@ func plansCheckCatalog598(t *testing.T, stmts map[string]*planTracedStmt, plans 
 	}
 }
 
+// episodeReleaseCountRanges counts the release-range subtractions in an
+// episode count statement. Its known term is either the per-show histogram
+// or the maintained library total, so key on the subtractions themselves.
 func episodeReleaseCountRanges(q string) int {
-	if !strings.HasPrefix(q, "SELECT (SELECT COALESCE(SUM(") || !strings.Contains(q, "FROM catalog_show_episode") {
+	if !strings.HasPrefix(q, "SELECT (") {
 		return 0
 	}
 	return len(plansEpisodeCountRange.FindAllStringIndex(q, -1))

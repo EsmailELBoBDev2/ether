@@ -637,6 +637,17 @@ func (s *Session) PreferAdaptiveOpening(previous core.HLSRung, budgetKbps int) s
 			}
 		}
 	}
+	// Restarting Auto can step down from the active rendition, but a
+	// delivery estimate cannot skip viable intermediate renditions.
+	if s.velaRungSwitch && previous.Bandwidth > opening.Bandwidth && budgetKbps > 0 {
+		for _, candidate := range rungs {
+			if candidate.Bandwidth < previous.Bandwidth && candidate.Bandwidth > opening.Bandwidth &&
+				candidate.Codec == previous.Codec && candidate.DynamicRange == previous.DynamicRange {
+				opening = candidate
+				break
+			}
+		}
+	}
 	s.preferredOpeningRendition = opening.ID
 	if s.runSeq == 0 && s.primedOpeningRendition == "" {
 		// The demand-driven opening remains eligible for the existing

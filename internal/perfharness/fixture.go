@@ -212,6 +212,7 @@ func rebuildDerived(ctx context.Context, db *sql.DB, now time.Time, embyFacetRef
 	if _, err := db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
 		return err
 	}
+	personSearchTerms := `UPDATE catalog_person_names SET search_terms=` + namematch.SQLiteIndexExpression("name")
 	for _, q := range []string{
 		// Per-series episode counts.
 		`DELETE FROM catalog_show_episodes`,
@@ -223,7 +224,7 @@ func rebuildDerived(ctx context.Context, db *sql.DB, now time.Time, embyFacetRef
 		// Credited people and their search index.
 		`DELETE FROM catalog_person_names`,
 		`INSERT INTO catalog_person_names(person_tmdb,name,credits) SELECT person_tmdb, MAX(name), COUNT(*) FROM catalog_credits WHERE person_tmdb>0 GROUP BY person_tmdb`,
-		`UPDATE catalog_person_names SET search_terms=` + namematch.SQLiteIndexExpression("name"),
+		personSearchTerms,
 		`INSERT INTO catalog_person_names_fts(catalog_person_names_fts) VALUES('rebuild')`,
 		`INSERT INTO catalog_alt_titles_fts(catalog_alt_titles_fts) VALUES('rebuild')`,
 		// The studio vocabulary and its search index.
@@ -245,6 +246,11 @@ func rebuildDerived(ctx context.Context, db *sql.DB, now time.Time, embyFacetRef
 		// Every catalogue write advances the viewer-policy generation.
 		`UPDATE viewer_policy_epoch SET generation=generation+1 WHERE id=1`,
 	} {
+		// PostgreSQL generates search terms from the copied names. Keep
+		// the staging FTS rebuilds so later fixture writes can update them.
+		if postgresStaging && q == personSearchTerms {
+			continue
+		}
 		if _, err := db.ExecContext(ctx, q); err != nil {
 			return fmt.Errorf("%.60s: %w", q, err)
 		}

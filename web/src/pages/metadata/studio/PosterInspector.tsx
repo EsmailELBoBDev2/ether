@@ -646,10 +646,11 @@ export function PosterInspector({
   const hasAgeMarks =
     settings.quality &&
     (settings.qualityStyle === "age_only" || settings.qualityStyle === "quality_age");
-  const hasVisibleStandaloneAge = layers.some((layer) => layer.kind === "age" && !layer.hidden);
+  const standaloneAge = settings.canvas?.objects?.age;
+  const hasVisibleStandaloneAge = Boolean(standaloneAge && !standaloneAge.hidden);
   const ageStyleControl = (
     <VisualCardGrid<"official" | Exclude<AgeStyle, "">>
-      label={t("Style")}
+      label={selectedLayer?.kind === "marks" ? t("Age rating") : t("Style")}
       disabled={disabled}
       allowReselect={!settings.ageStyleSelected}
       value={settings.ageRatingFormat === "badge" ? "official" : settings.ageStyle || "shield"}
@@ -687,6 +688,7 @@ export function PosterInspector({
   const ageShieldFallback =
     settings.ageRating &&
     settings.ageRatingFormat === "badge" &&
+    !selectedLayer?.hidden &&
     measuredSelected?.ageShieldFallback ? (
       <p className="rounded-md border border-border/70 bg-bg-subtle/70 px-2.5 py-1.5 text-[11px] text-fg">
         {t("There’s no official mark for this rating, so the poster uses a shield.")}

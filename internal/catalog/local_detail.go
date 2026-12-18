@@ -56,6 +56,7 @@ func (c *Catalog) localDetail(ctx context.Context, key core.RatingKey) (*core.Ti
 	if !c.refreshMissed(refresh) {
 		waitctx, cancel := context.WithTimeout(WithReadWaitBudget(ctx, coldDetailWait), coldDetailWait)
 		_, fillErr = c.hydrateValue(waitctx, refresh, coldDetailWait, func(bg context.Context) (any, error) {
+			bg = store.WithoutCatalogueRead(store.DetachQueryStats(reqmemo.With(bg)))
 			// A queued viewer may win admission just after another flight
 			// committed. Recheck the row itself before spending an API call.
 			var detailed int
@@ -69,7 +70,7 @@ func (c *Catalog) localDetail(ctx context.Context, key core.RatingKey) (*core.Ti
 			if key.Kind() == core.KindEpisode {
 				return nil, c.writeSeasonPage(bg, waitctx, key)
 			}
-			d, e := c.tmdb().TVDetails(bg, key.TMDB())
+			d, e := c.tmdb().TVDetails(store.CarryQueryStats(bg, waitctx), key.TMDB())
 			if e != nil {
 				return nil, e
 			}
@@ -210,6 +211,7 @@ func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core
 			deadline, _ := wait.Deadline()
 			left := time.Until(deadline)
 			waitErr = c.hydrate(WithReadWaitBudget(ctx, left), refresh, left, func(bg context.Context) error {
+				bg = store.WithoutCatalogueRead(store.DetachQueryStats(reqmemo.With(bg)))
 				if stored, err := hasSummaries(bg); stored || err != nil {
 					return err
 				}

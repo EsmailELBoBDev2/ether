@@ -32,6 +32,7 @@ const (
 	RatingLayoutMinimalist = "minimalist"
 	RatingLayoutClean      = "clean"
 	RatingLayoutOff        = "off"
+	RatingLayoutInfoStrip  = "info_strip"
 
 	RatingPaletteTiered = "tiered"
 	RatingPalettePoster = "poster"
@@ -69,8 +70,10 @@ const (
 	QualityStyleAgeOnly    = "age_only"
 	QualityStyleOff        = "off"
 
-	AgeRatingBadge = "badge"
-	AgeRatingText  = "text"
+	AgeRatingBadge  = "badge"
+	AgeRatingText   = "text"
+	AgeRatingNumber = "number"
+	AgeRatingCheck  = "check"
 
 	AgeStyleShield  = "shield"
 	AgeStylePill    = "pill"
@@ -112,6 +115,7 @@ func ScopeFromContext(ctx context.Context) Scope {
 // StyleOverride holds optional field-level overrides applied by a Preset or
 // StyleRule on top of the server's base Settings.
 type StyleOverride struct {
+	StatusFrame     *StatusFrame  `json:"statusFrame,omitempty"`
 	Enabled         *bool         `json:"enabled,omitempty"`
 	Status          *bool         `json:"status,omitempty"`
 	Quality         *bool         `json:"quality,omitempty"`
@@ -171,6 +175,20 @@ func boolPtr(v bool) *bool { return &v }
 // Presets returns the built-in curated Poster Studio presets.
 func Presets() []Preset {
 	presets := []Preset{
+		{
+			ID: "release_frame", Name: "Release frame",
+			Description: "A frame for release updates and a soft strip for scores and age",
+			Override: StyleOverride{
+				Enabled: boolPtr(true), Status: boolPtr(false), Quality: boolPtr(true),
+				Ratings: boolPtr(true), Details: boolPtr(false), AgeRating: boolPtr(true),
+				ArtworkMode: ArtworkModeOriginal, Vignette: VignetteNone,
+				RibbonShape: RibbonShapeOff, QualityStyle: QualityStyleEdgePill,
+				RatingStyle: "sources", RatingLayout: RatingLayoutInfoStrip,
+				RatingSourceFormat: RatingSourceIcon, AgeRatingFormat: AgeRatingCheck,
+				StatusFrame: &StatusFrame{Enabled: true, Thickness: 8, Radius: 22, Shadow: true, Banner: "top"},
+				Canvas:      &CanvasDesign{},
+			},
+		},
 		{
 			ID:          "network_sash",
 			Name:        "Network and show status",
@@ -360,7 +378,12 @@ func Presets() []Preset {
 	}
 	for i := range presets {
 		presets[i].Override.RatingSourceFormat = RatingSourceIcon
-		presets[i].Override.AgeRatingFormat = AgeRatingBadge
+		if presets[i].Override.AgeRatingFormat == "" {
+			presets[i].Override.AgeRatingFormat = AgeRatingBadge
+		}
+		if presets[i].Override.StatusFrame == nil {
+			presets[i].Override.StatusFrame = &StatusFrame{}
+		}
 	}
 	return presets
 }
@@ -379,6 +402,10 @@ func presetByID(id string) (Preset, bool) {
 func ApplyOverride(base Settings, ov StyleOverride) Settings {
 	out := base
 	out.Canvas = cloneCanvas(base.Canvas)
+	if ov.StatusFrame != nil {
+		frame := *ov.StatusFrame
+		out.StatusFrame = &frame
+	}
 	if ov.Enabled != nil {
 		out.Enabled = *ov.Enabled
 	}
@@ -534,8 +561,10 @@ func ResolveSettings(base Settings, library, client string) Settings {
 	if best.Preset != "" {
 		if applied, ok := ApplyPreset(resolved, best.Preset); ok {
 			// Rules inherit the saved design style unless they explicitly override it.
-			applied.RatingSourceFormat = resolved.RatingSourceFormat
-			applied.AgeRatingFormat = resolved.AgeRatingFormat
+			if best.Preset != "release_frame" {
+				applied.RatingSourceFormat = resolved.RatingSourceFormat
+				applied.AgeRatingFormat = resolved.AgeRatingFormat
+			}
 			resolved = applied
 		} else {
 			for _, cp := range base.CustomPresets {
@@ -553,7 +582,7 @@ func ResolveSettings(base Settings, library, client string) Settings {
 // UsesStudioCompositor reports whether settings enable any clean-room Poster
 // Studio visual feature beyond Ether's legacy unset-studio pill renderer.
 func (v Settings) UsesStudioCompositor() bool {
-	if v.ArtworkMode != "" || v.Vignette != "" || v.RatingLayout != "" || v.RibbonShape != "" ||
+	if v.StatusFrame.active() || v.ArtworkMode != "" || v.Vignette != "" || v.RatingLayout != "" || v.RibbonShape != "" ||
 		v.networkRibbon() || v.RibbonTrigger != "" || v.RibbonText != "" || v.RibbonColor != "" ||
 		v.QualityStyle != "" || v.AgeStyle != "" || v.Canvas != nil {
 		return true
@@ -726,7 +755,7 @@ func validateStudioSettings(v Settings) error {
 		return errors.New("Show the rating source as an icon or text")
 	}
 	switch v.RatingLayout {
-	case "", RatingLayoutPills, RatingLayoutFrostedBar, RatingLayoutScoreBar, RatingLayoutMinimalist, RatingLayoutClean, RatingLayoutOff:
+	case "", RatingLayoutInfoStrip, RatingLayoutPills, RatingLayoutFrostedBar, RatingLayoutScoreBar, RatingLayoutMinimalist, RatingLayoutClean, RatingLayoutOff:
 	default:
 		return errors.New("ratingLayout must be pills, frosted_bar, score_bar, minimalist, clean, or off")
 	}
@@ -767,7 +796,7 @@ func validateStudioSettings(v Settings) error {
 		return errors.New("qualityStyle must be pills, bookmark, edge_pill, quality_age, icon_row, age_only, or off")
 	}
 	switch v.AgeRatingFormat {
-	case "", AgeRatingBadge, AgeRatingText:
+	case "", AgeRatingBadge, AgeRatingText, AgeRatingNumber, AgeRatingCheck:
 	default:
 		return errors.New("invalid ageRatingFormat")
 	}
@@ -775,6 +804,9 @@ func validateStudioSettings(v Settings) error {
 	case "", AgeStyleShield, AgeStylePill, AgeStyleMinimal:
 	default:
 		return errors.New("ageStyle must be shield, pill, or minimal")
+	}
+	if err := v.StatusFrame.validate(); err != nil {
+		return err
 	}
 	if len(v.CustomPresets) > 32 {
 		return errors.New("maximum 32 custom presets")

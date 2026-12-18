@@ -114,7 +114,12 @@ function isBuiltinActive(settings: Overlays, id: BuiltinLayerId): boolean {
     case "age":
       return Boolean(settings.canvas?.objects?.age) && settings.ageRating;
     case "ratings":
-      return (settings.ratings || settings.details) && settings.ratingLayout !== "off";
+      return (
+        (settings.ratings ||
+          settings.details ||
+          (settings.ratingLayout === "info_strip" && settings.ageRating)) &&
+        settings.ratingLayout !== "off"
+      );
   }
 }
 
@@ -656,6 +661,7 @@ export function clearAllOverlays(settings: Overlays): Overlays {
   return normalizeOverlays({
     ...settings,
     enabled: false,
+    statusFrame: undefined,
     status: false,
     quality: false,
     ratings: false,

@@ -9,6 +9,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	ratingkit "github.com/braedonsaunders/ether/internal/frontend/kit/ratings"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"github.com/braedonsaunders/ether/internal/ratings"
 )
 
@@ -26,6 +27,7 @@ type Presentation struct {
 	Layers              []LayerReport `json:"layers"`
 	EpisodeBadgesOff    bool          `json:"episodeBadgesOff,omitempty"`
 	ratingStart         int
+	releaseLabel        string
 	legacyCertification *legacyCertificationMark
 	Elements            PosterElements `json:"elements,omitempty"`
 }
@@ -126,14 +128,24 @@ func (s *Service) presentation(ctx context.Context, u *core.User, t *core.Title,
 		scores = s.posterRatings(ctx, t, evalCfg.RatingSources, sets, pluginLabels)
 	}
 	regions, _ := contentrating.ViewerRegions(ctx)
-	if evalCfg.AgeRatingFormat == AgeRatingBadge && len(regions) == 0 {
+	if (evalCfg.AgeRatingFormat == AgeRatingBadge || evalCfg.AgeRatingFormat == AgeRatingNumber || evalCfg.AgeRatingFormat == AgeRatingCheck) && len(regions) == 0 {
 		var serverRegion string
 		if s.o.CatalogRegion != nil {
 			serverRegion = s.o.CatalogRegion()
 		}
 		regions = contentrating.PreferredRegions(lang, serverRegion)
 	}
-	return posterPlan(t, evalCfg, s.o.Now(), f, scores, sets, pluginLabels, lang, regions...)
+	now := s.o.Now()
+	result := posterPlan(t, evalCfg, now, f, scores, sets, pluginLabels, lang, regions...)
+	if evalCfg.Enabled && evalCfg.StatusFrame.active() {
+		ctx = s.withFrameEvidence(ctx, []core.Title{*t})
+		evidence, _ := ctx.Value(frameEvidenceKey{}).(map[core.RatingKey]frameEvidence)
+		result.Elements.Frame = evalCfg.StatusFrame.mark(t, now, evidence[t.Key], lang)
+		if mark := result.Elements.Frame; mark != nil && !mark.releaseDate.IsZero() {
+			result.releaseLabel = rowtext.ReleaseDateLabel(mark.releaseDate, now, lang)
+		}
+	}
+	return result
 }
 
 func firstEnabledPluginLabel(cfg Settings, pluginSets []PluginBadgeSet, pluginLabels map[string][]string) string {
@@ -192,6 +204,16 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 		badge = certificationBadgeKey(country, label)
 		if badge != "" {
 			age = label
+		}
+	}
+	if enabled && cfg.ShowAgeRating() && (cfg.AgeRatingFormat == AgeRatingNumber || cfg.AgeRatingFormat == AgeRatingCheck) {
+		if len(regions) == 0 {
+			regions = contentrating.PreferredRegions(lang, "")
+		}
+		label, country := contentrating.Display(t.ContentRating, t.ContentRatings, regions...)
+		age = numericAge(label, country)
+		if cfg.AgeRatingFormat == AgeRatingCheck && cfg.RatingLayout != RatingLayoutInfoStrip && strings.HasSuffix(age, "+") {
+			age = "✓ " + age
 		}
 	}
 	add := func(key string, on bool, labels []string, ready, missing string) {
@@ -509,10 +531,17 @@ func formatStudioRatings(selected []ratings.Badge, cfg Settings) ([]string, stri
 			parts = append(parts, formatStudioRatingBadge(b, true))
 		}
 		combined := fmt.Sprintf("%.1f", sum/float64(len(selected)))
+		if cfg.RatingLayout == RatingLayoutInfoStrip {
+			combined = fmt.Sprintf("%.0f%%", 10*sum/float64(len(selected)))
+		}
 		return []string{combined}, fmt.Sprintf("Combined %s from %s", combined, strings.Join(parts, ", "))
 	}
 	scores := make([]string, 0, len(selected))
 	for _, b := range selected {
+		if cfg.RatingLayout == RatingLayoutInfoStrip && b.Scale > 0 {
+			scores = append(scores, fmt.Sprintf("%s %.0f%%", ratingMark(b), b.Value/b.Scale*100))
+			continue
+		}
 		scores = append(scores, formatStudioRatingBadge(b, cfg.HideDenominator))
 	}
 	return scores, "Source-labelled catalogue or cached provider scores"

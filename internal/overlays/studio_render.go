@@ -19,6 +19,7 @@ import (
 // PosterElements carries structured, truthful facts for studio layout placement
 // without requiring fragile string parsing of flattened labels.
 type PosterElements struct {
+	Frame              *frameMark `json:"frame,omitempty"`
 	networkImage       image.Image
 	networkDigest      [32]byte
 	statusFallback     string
@@ -40,6 +41,9 @@ type PosterElements struct {
 func (e PosterElements) hasVisualContent(cfg Settings, hasLogo bool) bool {
 	visible := func(id string) bool {
 		return cfg.Canvas == nil || !cfg.Canvas.isHidden(id)
+	}
+	if e.Frame != nil || (visible("ratings") && cfg.RatingLayout == RatingLayoutInfoStrip && cfg.ShowAgeRating() && e.ContentRating != "") {
+		return true
 	}
 	if hasLogo && visible("logo") && cfg.ArtworkMode == ArtworkModeTextless {
 		return true
@@ -406,27 +410,37 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 		return plan, nil
 	}
 
+	qualityMargin, qualityY, bookmarkY := margin, margin, 0
+	framePlacement := cfg.Canvas.objectPlacement("status-frame")
+	if elements.Frame != nil && cfg.StatusFrame.active() && !framePlacement.Hidden && (framePlacement.Opacity == nil || *framePlacement.Opacity > 0) {
+		frame := cfg.StatusFrame.layout(image.Rect(0, 0, w, h), sc, scale)
+		qualityMargin = max(margin, frame.inset+gutter)
+		qualityY = max(qualityMargin, frame.radius)
+		if cfg.StatusFrame.Banner == "top" && !frame.band.Empty() {
+			qualityY = max(qualityY, frame.band.Max.Y+gutter)
+		}
+		bookmarkY = qualityY
+	}
+
 	// Bottom strips do not occupy the top edge, so top-right marks have full width.
 	topRibbonRect := plan.ribbonRect
-	if plan.ribbonShape == RibbonShapeBottom {
+	if plan.ribbonShape == RibbonShapeBottom || (bookmarkY > 0 && qualityY >= topRibbonRect.Max.Y+gutter) {
 		topRibbonRect = image.Rectangle{}
 	}
 
-	availFullW := w - 2*margin
+	qualityRight := w - qualityMargin
+	availFullW := qualityRight - qualityMargin
 	availBesideW := availFullW
 	if !topRibbonRect.Empty() {
-		availBesideW = (w - margin) - (topRibbonRect.Max.X + gutter)
+		availBesideW = min(availFullW, qualityRight-topRibbonRect.Max.X-gutter)
 	}
 
-	// Bookmark hangs flush from y=0 at top-right; check clearance beside ribbon
-	// and measure each line against bookmark width before dropping optional tokens.
+	// Bookmark hangs from the top edge or below a release frame. Measure each
+	// line against the available width before dropping optional tokens.
 	if qStyle == QualityStyleBookmark {
 		minBW := max(56, sc(76))
 		padX := max(8, sc(11))
-		maxBW := max(minBW, sc(126))
-		if !topRibbonRect.Empty() {
-			maxBW = min(maxBW, (w-margin)-(topRibbonRect.Max.X+gutter))
-		}
+		maxBW := min(max(minBW, sc(126)), availBesideW)
 		cands := qualityDropCandidates(tokens, "")
 		if maxBW >= minBW {
 			for _, cand := range cands {
@@ -477,7 +491,7 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 					continue
 				}
 				bh := bookmarkHeight(len(cand.tokens), scale)
-				bmRect := image.Rect(w-margin-bw, 0, w-margin, bh)
+				bmRect := image.Rect(qualityRight-bw, bookmarkY, qualityRight, bookmarkY+bh)
 				if topRibbonRect.Empty() || !bmRect.Overlaps(topRibbonRect.Inset(-gutter)) {
 					plan.qualityStyle = QualityStyleBookmark
 					plan.qualityTokens = cand.tokens
@@ -633,7 +647,7 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 				return plan, err
 			}
 			if fits {
-				qRect := image.Rect(w-margin-pw, margin, w-margin, margin+ph)
+				qRect := image.Rect(qualityRight-pw, qualityY, qualityRight, qualityY+ph)
 				if topRibbonRect.Empty() || !qRect.Overlaps(topRibbonRect) {
 					commit(cands[0], qRect, fs, text, chips, padX, splitX)
 					return plan, nil
@@ -645,7 +659,7 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 	// Pass B: If top ribbon is a centered notch, banner, or top strip, move the
 	// quality mark cleanly below the ribbon band so full facts stay intact with zero overlap.
 	if !topRibbonRect.Empty() && (plan.ribbonShape == RibbonShapeNotch || plan.ribbonShape == RibbonShapeBanner || plan.ribbonShape == RibbonShapeTop) {
-		yBelow := topRibbonRect.Max.Y + gutter
+		yBelow := max(qualityY, topRibbonRect.Max.Y+gutter)
 		for _, cand := range cands {
 			for _, fScale := range []float64{1.0, 0.88} {
 				pw, ph, padX, splitX, fs, text, chips, fits, err := tryMeasure(qStyle, cand, fScale, availFullW)
@@ -653,7 +667,7 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 					return plan, err
 				}
 				if fits {
-					commit(cand, image.Rect(w-margin-pw, yBelow, w-margin, yBelow+ph), fs, text, chips, padX, splitX)
+					commit(cand, image.Rect(qualityRight-pw, yBelow, qualityRight, yBelow+ph), fs, text, chips, padX, splitX)
 					return plan, nil
 				}
 			}
@@ -670,7 +684,7 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 					return plan, err
 				}
 				if fits {
-					qRect := image.Rect(w-margin-pw, margin, w-margin, margin+ph)
+					qRect := image.Rect(qualityRight-pw, qualityY, qualityRight, qualityY+ph)
 					if topRibbonRect.Empty() || !qRect.Overlaps(topRibbonRect) {
 						commit(cand, qRect, fs, text, chips, padX, splitX)
 						return plan, nil
@@ -681,9 +695,9 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 	}
 
 	// Final guaranteed non-overlapping fallback below the ribbon band.
-	yBelow := margin
+	yBelow := qualityY
 	if !topRibbonRect.Empty() {
-		yBelow = topRibbonRect.Max.Y + gutter
+		yBelow = max(yBelow, topRibbonRect.Max.Y+gutter)
 	}
 	for _, cand := range cands {
 		pw, ph, padX, splitX, fs, text, chips, fits, err := tryMeasure(qStyle, cand, 0.85, availFullW)
@@ -692,7 +706,7 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 		}
 		if fits || cand.age == "" {
 			pw = min(pw, availFullW)
-			commit(cand, image.Rect(w-margin-pw, yBelow, w-margin, yBelow+ph), fs, text, chips, padX, splitX)
+			commit(cand, image.Rect(qualityRight-pw, yBelow, qualityRight, yBelow+ph), fs, text, chips, padX, splitX)
 			return plan, nil
 		}
 	}
@@ -928,7 +942,7 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 	}
 
 	// 6. Bottom ratings & details zone (content rating omitted if already shown in top/standalone age)
-	if (cfg.Ratings || cfg.Details) && cfg.RatingLayout != RatingLayoutOff {
+	if (cfg.Ratings || cfg.Details || (cfg.RatingLayout == RatingLayoutInfoStrip && cfg.ShowAgeRating())) && cfg.RatingLayout != RatingLayoutOff {
 		addBuiltin("ratings", "ratings", false, func(target *image.RGBA) error {
 			if bottomStrip {
 				target = target.SubImage(image.Rect(0, 0, w, topPlan.ribbonRect.Min.Y)).(*image.RGBA)
@@ -952,6 +966,8 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 				}
 			}
 			switch cfg.RatingLayout {
+			case RatingLayoutInfoStrip:
+				return s.paintInfoStrip(target, elements, cfg, showsAge, sc, scale)
 			case RatingLayoutFrostedBar:
 				return s.paintFrostedBar(target, elements, cfg, tint, scoreColor, showsAge, scale)
 			case RatingLayoutScoreBar:
@@ -996,6 +1012,11 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 		}
 	}
 
+	if elements.Frame != nil {
+		addBuiltin("status-frame", "status-frame", false, func(target *image.RGBA) error {
+			return s.paintStatusFrame(target, cfg.StatusFrame, elements.Frame, sc, scale)
+		})
+	}
 	return paintStudioLayers(ctx, dst, cfg.Canvas, layers)
 }
 

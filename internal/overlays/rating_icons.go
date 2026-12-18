@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"embed"
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
@@ -48,7 +49,11 @@ func posterRatingIcons(scores []ratings.Badge, sets []PluginBadgeSet, cfg Settin
 			if icons == nil {
 				icons = make([]ratingIcon, len(scores))
 			}
-			icons[i] = ratingIcon{Score: formatStudioRatingValue(score, cfg.HideDenominator), SVG: svg, Plugin: plugin}
+			value := formatStudioRatingValue(score, cfg.HideDenominator)
+			if cfg.RatingLayout == RatingLayoutInfoStrip && score.Scale > 0 {
+				value = fmt.Sprintf("%.0f%%", score.Value/score.Scale*100)
+			}
+			icons[i] = ratingIcon{Score: value, SVG: svg, Plugin: plugin}
 		}
 	}
 	return icons

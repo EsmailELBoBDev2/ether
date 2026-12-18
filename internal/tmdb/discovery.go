@@ -184,7 +184,7 @@ func (c *Client) seedArtworkVariants(ctx context.Context, mediaPath, includeLang
 	}
 	c.mu.Unlock()
 	if shouldStore {
-		c.saveDiskResponse(ctx, cacheDigest(sanitized), entry)
+		c.saveDiskResponse(ctx, cacheDigest(sanitized), entry, true)
 	}
 }
 

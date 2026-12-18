@@ -2,17 +2,13 @@ package tmdb
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"fmt"
-	"io"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -44,6 +40,7 @@ func TestInvalidResponseIsNotCached(t *testing.T) {
 	if err := c.getJSON(ctx, "/restart", nil, &out); err == nil {
 		t.Fatal("invalid response decoded before restart")
 	}
+	c.Close()
 	available.Store(true)
 	restarted := testClient(t, srv, "key", WithCacheDir(dir))
 	if err := restarted.getJSON(ctx, "/restart", nil, &out); err != nil {
@@ -70,6 +67,8 @@ func TestDiskCachePersistsAcrossClientRestarts(t *testing.T) {
 	if d1.Title != "Fjord Harbor" || hits.Load() != 1 {
 		t.Fatalf("c1 got title=%q hits=%d", d1.Title, hits.Load())
 	}
+
+	c1.Close()
 
 	// A fresh client (simulating pod restart, even with a rotated api_key)
 	// must serve the fresh entry from disk without contacting TMDB.
@@ -110,6 +109,7 @@ func TestDiskCacheRevalidatesETagAcrossClientRestarts(t *testing.T) {
 		t.Fatalf("c1 title = %q", d1.Title)
 	}
 
+	c1.Close()
 	time.Sleep(30 * time.Millisecond)
 
 	// Fresh client sees expired disk entry with ETag, sends If-None-Match,
@@ -122,6 +122,8 @@ func TestDiskCacheRevalidatesETagAcrossClientRestarts(t *testing.T) {
 	if d2.Title != "Fjord Harbor" || notModified.Load() != 1 || requests.Load() != 2 {
 		t.Fatalf("c2 title=%q 304s=%d reqs=%d", d2.Title, notModified.Load(), requests.Load())
 	}
+
+	c2.Close()
 
 	// Third client after restart must now hit the refreshed disk entry without
 	// another network request.
@@ -153,48 +155,8 @@ func TestDiskCacheNeverWritesAPIKeyToDisk(t *testing.T) {
 		t.Fatalf("MovieDetails: %v", err)
 	}
 
-	var fileCount int
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if strings.Contains(path, secretKey) {
-			t.Fatalf("path %q leaked api_key", path)
-		}
-		if d.IsDir() {
-			return nil
-		}
-		if strings.HasPrefix(d.Name(), ".") {
-			t.Fatalf("leftover temp file %q", path)
-		}
-		fileCount++
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if bytes.Contains(raw, []byte(secretKey)) {
-			t.Fatalf("raw file %q leaked api_key", path)
-		}
-		z, err := gzip.NewReader(bytes.NewReader(raw))
-		if err != nil {
-			return err
-		}
-		defer z.Close()
-		plain, err := io.ReadAll(z)
-		if err != nil {
-			return err
-		}
-		if bytes.Contains(plain, []byte(secretKey)) || bytes.Contains(plain, []byte("api_key")) {
-			t.Fatalf("decompressed file %q leaked api_key: %s", path, plain)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("WalkDir: %v", err)
-	}
-	if fileCount != 1 {
-		t.Fatalf("fileCount = %d, want 1", fileCount)
-	}
+	c.Close()
+	assertCacheOmits(t, dir, srv.URL, secretKey)
 }
 
 func TestDiskCacheNeverWritesBearerTokenToDisk(t *testing.T) {
@@ -214,40 +176,30 @@ func TestDiskCacheNeverWritesBearerTokenToDisk(t *testing.T) {
 	if _, err := c.MovieDetails(context.Background(), 550); err != nil {
 		t.Fatalf("MovieDetails: %v", err)
 	}
-	if err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if bytes.Contains(raw, []byte(secretToken)) {
-			t.Fatalf("raw file %q leaked bearer token", path)
-		}
-		z, err := gzip.NewReader(bytes.NewReader(raw))
-		if err != nil {
-			return err
-		}
-		plain, readErr := io.ReadAll(z)
-		closeErr := z.Close()
-		if readErr != nil {
-			return readErr
-		}
-		if closeErr != nil {
-			return closeErr
-		}
-		if bytes.Contains(plain, []byte(secretToken)) || bytes.Contains(plain, []byte("Authorization")) {
-			t.Fatalf("decompressed file %q leaked bearer token: %s", path, plain)
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("WalkDir: %v", err)
+	c.Close()
+	assertCacheOmits(t, dir, srv.URL, secretToken)
+}
+
+func assertCacheOmits(t *testing.T, dir, base, secret string) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, diskCacheFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte(secret)) {
+		t.Fatal("cache database leaked credentials")
+	}
+	d := newDiskCache(dir, 0, 0)
+	defer d.close()
+	digest := cacheDigest(base + "/movie/550?append_to_response=credits%2Crelease_dates&language=en-US")
+	entry, ok := d.get(digest)
+	if !ok || len(entry.body) == 0 || bytes.Contains(entry.body, []byte(secret)) {
+		t.Fatal("expected cached response without credentials")
 	}
 }
 
 func TestDiskCacheReadOnlyDirectoryFallsBackToNetwork(t *testing.T) {
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("POSIX directory permissions")
 	}
 	var hits atomic.Int32
@@ -267,6 +219,7 @@ func TestDiskCacheReadOnlyDirectoryFallsBackToNetwork(t *testing.T) {
 	if err != nil || got.Title != "Fjord Harbor" || hits.Load() != 1 {
 		t.Fatalf("read-only cache: title=%q hits=%d err=%v", got.Title, hits.Load(), err)
 	}
+	c.Close()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -282,22 +235,24 @@ func TestDiskCacheBoundsEntriesAndSize(t *testing.T) {
 	}
 	dir := t.TempDir()
 	d := newDiskCache(dir, 4, 256)
+	defer d.close()
 
 	now := time.Now()
+	batch := make(map[int]diskWrite)
 	for i := 0; i < 20; i++ {
 		dig := cacheDigest(fmt.Sprintf("https://api.example/3/movie/%d", i))
-		d.put(dig, cacheEntry{body: []byte(`{"id":1}`), expires: now.Add(time.Hour)})
+		batch[d.slot(dig)] = diskWrite{digest: dig, entry: cacheEntry{body: []byte(`{"id":1}`), expires: now.Add(time.Hour)}}
 	}
-
-	var files int
-	_ = filepath.WalkDir(dir, func(_ string, de fs.DirEntry, err error) error {
-		if err == nil && !de.IsDir() {
-			files++
-		}
-		return nil
-	})
-	if files > 4 {
-		t.Fatalf("files = %d, want <= 4", files)
+	db, err := d.open(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.commitBatch(db, batch, nil); err != nil {
+		t.Fatal(err)
+	}
+	var rows int
+	if err := d.db.QueryRow("SELECT count(*) FROM bodies").Scan(&rows); err != nil || rows != 4 {
+		t.Fatalf("body rows = %d, want 4: %v", rows, err)
 	}
 
 	// Oversized incompressible entry must not be written.
@@ -306,7 +261,13 @@ func TestDiskCacheBoundsEntriesAndSize(t *testing.T) {
 		huge[i] = byte(i*31 + i/7)
 	}
 	hugeDig := cacheDigest("https://api.example/3/movie/huge")
-	d.put(hugeDig, cacheEntry{body: huge, expires: now.Add(time.Hour)})
+
+	if err := d.commitBatch(db, map[int]diskWrite{d.slot(hugeDig): {
+		digest: hugeDig,
+		entry:  cacheEntry{body: huge, expires: now.Add(time.Hour)},
+	}}, nil); err != nil {
+		t.Fatal(err)
+	}
 	if _, ok := d.get(hugeDig); ok {
 		t.Fatal("oversized entry should not be cached on disk")
 	}
@@ -329,11 +290,13 @@ func TestDiskCacheIgnoresCorruptAndAncientEntries(t *testing.T) {
 	d := newDiskCache(dir, defaultDiskCacheSlots, defaultDiskCacheMaxEntry)
 	sanitized := srv.URL + "/movie/550?append_to_response=credits%2Crelease_dates&language=en-US"
 	dig := cacheDigest(sanitized)
-	d.put(dig, cacheEntry{
+
+	d.queuePut(dig, cacheEntry{
 		body:    []byte(`{"id":550,"title":"Old"}`),
 		etag:    `"ancient"`,
 		expires: time.Now().Add(-staleRetention - time.Hour),
-	})
+	}, false)
+	d.close()
 
 	c1 := testClient(t, srv, "k", WithCacheDir(dir), WithCacheTTL(time.Hour))
 	got, err := c1.MovieDetails(ctx, 550)
@@ -344,13 +307,20 @@ func TestDiskCacheIgnoresCorruptAndAncientEntries(t *testing.T) {
 		t.Fatalf("ancient entry should not be revalidated: title=%q inm=%v", got.Title, sawIfNoneMatch.Load())
 	}
 
-	// Corrupt the disk file and verify a fresh client recovers cleanly.
-	if err := os.WriteFile(d.path(dig), []byte("not-gzip"), 0o600); err != nil {
+	// Corrupt the database and verify a fresh client falls back and rebuilds.
+	c1.Close()
+	if err := os.WriteFile(filepath.Join(dir, diskCacheFilename), []byte("not-sqlite"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c2 := testClient(t, srv, "k", WithCacheDir(dir), WithCacheTTL(time.Hour))
 	got2, err := c2.MovieDetails(ctx, 550)
 	if err != nil || got2.Title != "Fjord Harbor" {
 		t.Fatalf("MovieDetails after corrupt file: %+v %v", got2, err)
+	}
+	c2.Close()
+	restarted := testClient(t, srv, "k", WithCacheDir(dir), WithCacheTTL(time.Hour))
+	srv.Close()
+	if _, err := restarted.MovieDetails(ctx, 550); err != nil {
+		t.Fatalf("database was not rebuilt after corruption: %v", err)
 	}
 }

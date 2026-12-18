@@ -688,6 +688,7 @@ func (s *Service) visitPublishedCollections(ctx context.Context, v *core.User, t
 		return false, core.ErrNotAvailable
 	}
 	var counter ownedCountBatch
+	var scope *core.Filter
 	if stored != nil && filterHasLibraryScope(s.libraryBrowseFilter(ctx, v, *stored, core.Filter{})) {
 		var err error
 		counter, err = s.ownedMemberBatchCounter(ctx, v, stored, typ)
@@ -696,6 +697,33 @@ func (s *Service) visitPublishedCollections(ctx context.Context, v *core.User, t
 		}
 		if counter == nil {
 			return false, core.ErrNotAvailable
+		}
+	}
+	if pager, ok := s.d.Collections.(interface {
+		PublishedCollectionPage(context.Context, *core.User, core.MediaType, *core.Filter, core.RatingKey, int, int,
+			func([]core.Collection) (map[int64]int, error)) ([]core.Collection, bool, error)
+	}); ok && q.NoTotal && !q.ExistsOnly && q.MatchTitle == nil && strings.TrimSpace(q.Query) == "" {
+		if !s.d.Visibility.CollectionAllowed(v, &core.Collection{Type: typ}) {
+			return false, nil
+		}
+		if counter != nil && s.d.CollectionMemberCounts != nil {
+			filter, fits, err := s.ownedMemberFilter(ctx, v, stored, typ)
+			if err != nil {
+				return false, err
+			}
+			if fits {
+				scope = &filter
+			}
+		}
+		if counter == nil || scope != nil {
+			// The caller applies the offset to the combined owned/franchise
+			// stream. Retain its owned prefix so the crossover stays exact.
+			limit := max(q.Offset, 0) + normalizeListLimit(q.Limit)
+			cards, franchises, err := pager.PublishedCollectionPage(ctx, v, typ, scope, q.After, 0, limit, counter)
+			if !errors.Is(err, core.ErrNotAvailable) {
+				*out = append(*out, cards...)
+				return franchises && len(cards) < limit, err
+			}
 		}
 	}
 	limit := normalizeListLimit(q.Limit)
@@ -1168,7 +1196,7 @@ func (s *Service) pageFranchises(ctx context.Context, v *core.User, stored *core
 	// availability gate/hidden sets, which FranchiseVisibleCounts enforces on
 	// every page just as browse_tally treats them as tally-backed shapes).
 	// Reads O(page_size) rows from catalog_franchises and an O(1) total.
-	if matchTitle == nil && limit > 0 && after == 0 && !existsOnly && !indexedTotal && s.franchiseFilterUnrestricted(v, base, extraLibs, query) {
+	if matchTitle == nil && limit > 0 && after == 0 && !existsOnly && !canIndex && s.franchiseFilterUnrestricted(v, base, extraLibs, query) {
 		var frTotal int
 		if !noTotal || offset > 0 {
 			frTotal, err = s.d.Franchises.FranchiseTotal(ctx)

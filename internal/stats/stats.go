@@ -1574,16 +1574,17 @@ func (s *Service) Summary(ctx context.Context, since, until time.Time, user int6
 	if err != nil {
 		return out, err
 	}
-	predicate, args := reportPredicate(since, until, user, "")
-	where := ` FROM stats_plays WHERE ` + predicate
+	period, args := reportViewers.period(since, until, user, 3600)
 	var bitrateBytes, bitrateTime int64
-	err = s.db.QueryRowContext(ctx, `SELECT CAST(COALESCE(SUM(CASE WHEN watched_ms>0 THEN bytes ELSE 0 END),0) AS BIGINT),CAST(COALESCE(SUM(CASE WHEN watched_ms>0 THEN watched_ms ELSE 0 END),0) AS BIGINT)`+where, args...).Scan(&bitrateBytes, &bitrateTime)
+	err = s.db.QueryRowContext(ctx, `SELECT CAST(COALESCE(SUM(bitrate_bytes),0) AS BIGINT),CAST(COALESCE(SUM(bitrate_time),0) AS BIGINT)`+` FROM `+period, args...).Scan(&bitrateBytes, &bitrateTime)
 	if err != nil {
 		return out, err
 	}
 	if bitrateTime > 0 {
 		out.AvgBitrateKbps = float64(bitrateBytes) * 8 / float64(bitrateTime)
 	}
+	period, args = reportBreakdown.period(since, until, user, 60)
+	where := ` FROM ` + period
 	shift := tzShift(tzMinutes...)
 	// Day and hour buckets group on integer arithmetic (portable across
 	// SQLite and PostgreSQL) and are labelled here, in UTC.
@@ -1594,14 +1595,14 @@ func (s *Service) Summary(ctx context.Context, since, until time.Time, user int6
 		dst   *[]Bucket
 		order string
 		label func(int64) string // set when expr is numeric
-	}{{fmt.Sprintf(`(started+%d)/86400`, shift), &out.Daily, "1", day}, {fmt.Sprintf(`((started+%d)/3600)%%24`, shift), &out.Hourly, "1", hour}, {deliveryKind, &out.Decisions, "2 DESC, 1", nil}, {`CASE WHEN origin='' THEN 'Other' ELSE origin END`, &out.Origins, "2 DESC, 1", nil}, {`CASE WHEN uhd<>0 AND hdr<>0 THEN '4K HDR' WHEN uhd<>0 THEN '4K' WHEN hdr<>0 THEN 'HDR' ELSE 'HD/SD' END`, &out.Qualities, "2 DESC, 1", nil}, {`CASE WHEN remote<>0 THEN 'away' ELSE 'home' END`, &out.Places, "2 DESC, 1", nil}, {`CASE WHEN channel_id<>'' OR origin='Catch-up' THEN 'live' WHEN rating_key/1000000000000000=1 THEN 'movie' WHEN rating_key/1000000000000000=4 THEN 'episode' ELSE 'unknown' END`, &out.Kinds, "2 DESC, 1", nil}, {`platform`, &out.Platforms, "2 DESC, 1", nil}}
+	}{{fmt.Sprintf(`(started+%d)/86400`, shift), &out.Daily, "1", day}, {fmt.Sprintf(`((started+%d)/3600)%%24`, shift), &out.Hourly, "1", hour}, {`delivery`, &out.Decisions, "2 DESC, 1", nil}, {`CASE WHEN origin='' THEN 'Other' ELSE origin END`, &out.Origins, "2 DESC, 1", nil}, {`CASE WHEN uhd<>0 AND hdr<>0 THEN '4K HDR' WHEN uhd<>0 THEN '4K' WHEN hdr<>0 THEN 'HDR' ELSE 'HD/SD' END`, &out.Qualities, "2 DESC, 1", nil}, {`CASE WHEN remote<>0 THEN 'away' ELSE 'home' END`, &out.Places, "2 DESC, 1", nil}, {`CASE WHEN live<>0 OR origin='Catch-up' THEN 'live' WHEN kind=1 THEN 'movie' WHEN kind=4 THEN 'episode' ELSE 'unknown' END`, &out.Kinds, "2 DESC, 1", nil}, {`platform`, &out.Platforms, "2 DESC, 1", nil}}
 	for _, g := range groups {
 		*g.dst = []Bucket{}
 		limit := " LIMIT 366"
 		if g.dst == &out.Daily {
 			limit = ""
 		}
-		rows, err := s.db.QueryContext(ctx, `SELECT `+g.expr+`,COUNT(*),CAST(COALESCE(SUM(watched_ms),0) AS BIGINT),CAST(COALESCE(SUM(bytes),0) AS BIGINT)`+where+` GROUP BY 1 ORDER BY `+g.order+limit, args...)
+		rows, err := s.db.QueryContext(ctx, `SELECT `+g.expr+`,CAST(SUM(plays) AS BIGINT),CAST(COALESCE(SUM(watched_ms),0) AS BIGINT),CAST(COALESCE(SUM(bytes),0) AS BIGINT)`+where+` GROUP BY 1 ORDER BY `+g.order+limit, args...)
 		if err != nil {
 			return out, err
 		}
@@ -1631,7 +1632,7 @@ func (s *Service) Summary(ctx context.Context, since, until time.Time, user int6
 		}
 	}
 	out.Platforms = mergePlatformBuckets(out.Platforms)
-	out.Users, err = s.viewerBuckets(ctx, where, args)
+	out.Users, err = s.viewerBuckets(ctx, since, until, user)
 	if err != nil {
 		return out, err
 	}
@@ -1686,9 +1687,9 @@ type DailyKind struct {
 func (s *Service) dailyKinds(ctx context.Context, out *Summary, where string, args []any, shift int, day func(int64) string) error {
 	out.DailyKinds = []DailyKind{}
 	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`SELECT (started+%d)/86400,`+
-		`CAST(COALESCE(SUM(CASE WHEN channel_id='' AND rating_key/1000000000000000=1 THEN watched_ms ELSE 0 END),0) AS BIGINT),`+
-		`CAST(COALESCE(SUM(CASE WHEN channel_id='' AND rating_key/1000000000000000=4 THEN watched_ms ELSE 0 END),0) AS BIGINT),`+
-		`CAST(COALESCE(SUM(CASE WHEN channel_id<>'' OR origin='Catch-up' THEN watched_ms ELSE 0 END),0) AS BIGINT)`, shift)+
+		`CAST(COALESCE(SUM(CASE WHEN live=0 AND kind=1 THEN watched_ms ELSE 0 END),0) AS BIGINT),`+
+		`CAST(COALESCE(SUM(CASE WHEN live=0 AND kind=4 THEN watched_ms ELSE 0 END),0) AS BIGINT),`+
+		`CAST(COALESCE(SUM(CASE WHEN live<>0 OR origin='Catch-up' THEN watched_ms ELSE 0 END),0) AS BIGINT)`, shift)+
 		where+` GROUP BY 1 ORDER BY 1`, args...)
 	if err != nil {
 		return err

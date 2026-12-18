@@ -51,6 +51,17 @@ func init() {
 		return nil, err
 	}, "livetv_search_channel_keys", "livetv_search_programme_keys", "livetv_search_channels", "livetv_search_channels_compact", "livetv_search_programmes")
 
+	// An empty guide already has a complete index. Activate its import
+	// triggers before the first lineup arrives so sports reads never start
+	// a size-dependent backfill for newly imported guides.
+	const emptyGuideSearch = "livetv_empty_guide_search"
+	store.RegisterAfter(emptyGuideSearch, "livetv")
+	store.Register(emptyGuideSearch, 1, `
+UPDATE livetv_search_state SET active=1,ready=1 WHERE id=1
+ AND NOT EXISTS (SELECT 1 FROM livetv_channels)
+ AND NOT EXISTS (SELECT 1 FROM livetv_programmes);`)
+	store.RegisterDialect(emptyGuideSearch, 1, store.Postgres, "")
+
 	// Index changes happen in the import transaction, without a worker or polling.
 	store.Register("livetv", 21, `
  CREATE TABLE livetv_search_state(id INTEGER PRIMARY KEY, active INTEGER NOT NULL, ready INTEGER NOT NULL); INSERT INTO livetv_search_state VALUES(1,0,0);
@@ -785,15 +796,28 @@ func (s *Service) isSearchReady() bool {
 // waits briefly for small lineups to finish indexing without blocking on
 // tens-of-thousands-of-channel backfills.
 func (s *Service) prepareWatchSearchIndex(ctx context.Context) (bool, error) {
+	if s.isSearchReady() {
+		return true, nil
+	}
+	// The sports matcher only reads the channel and guide index. Personal
+	// and virtual search initialization can proceed independently when
+	// those search surfaces are used.
+	var ready int
+	if err := s.o.DB.QueryRowContext(ctx, `SELECT ready FROM livetv_search_state WHERE id=1`).Scan(&ready); err != nil {
+		return false, err
+	}
+	if ready == 1 {
+		return true, nil
+	}
 	if err := s.demandSearchIndex(ctx); err != nil {
 		return false, err
 	}
 	s.searchMu.Lock()
-	ready := s.searchReady
+	active := s.searchReady
 	done := s.searchDone
 	s.searchMu.Unlock()
-	if ready || done == nil {
-		return ready, nil
+	if active || done == nil {
+		return active, nil
 	}
 	timer := time.NewTimer(100 * time.Millisecond)
 	defer timer.Stop()

@@ -59,6 +59,26 @@ func statsYearSQL(a string) string {
 	return `CASE WHEN ` + a + `type='movie' AND ` + a + `year_source='' THEN 1 ELSE 0 END`
 }
 
+// SQLite already serializes writers, so fold every committed delta in its
+// originating transaction. PostgreSQL keeps its append-only write path to
+// avoid having unrelated catalogue writers contend on a handful of rows.
+func init() {
+	store.RegisterAfter("catalog_stats_sqlite_fold", "catalog")
+	store.Register("catalog_stats_sqlite_fold", 1, `
+INSERT INTO catalog_stats_tally(kind,browsable,home,year_pending,n)
+ SELECT kind,browsable,home,year_pending,SUM(d) FROM catalog_stats_tally_delta
+ GROUP BY kind,browsable,home,year_pending
+ ON CONFLICT(kind,browsable,home,year_pending) DO UPDATE SET n=catalog_stats_tally.n+excluded.n;
+DELETE FROM catalog_stats_tally_delta;
+CREATE TRIGGER catalog_stats_tally_sqlite_fold AFTER INSERT ON catalog_stats_tally_delta BEGIN
+ INSERT INTO catalog_stats_tally(kind,browsable,home,year_pending,n)
+ VALUES(NEW.kind,NEW.browsable,NEW.home,NEW.year_pending,NEW.d)
+ ON CONFLICT(kind,browsable,home,year_pending) DO UPDATE SET n=catalog_stats_tally.n+excluded.n;
+ DELETE FROM catalog_stats_tally_delta WHERE id=NEW.id;
+END;`)
+	store.RegisterDialect("catalog_stats_sqlite_fold", 1, store.Postgres, "")
+}
+
 func statsBackfill(d store.Dialect) string {
 	from, home := "catalog_titles t", statsHomeSQL("t.")
 	if d == store.Postgres {
@@ -196,6 +216,34 @@ func rebuildStatsTally(ctx context.Context, db execer) error {
 
 // statsSumSQL sums the tally and its pending deltas per dimension.
 const statsSumSQL = `SELECT kind,browsable,home,year_pending,CAST(SUM(n) AS BIGINT) AS n FROM (SELECT kind,browsable,home,year_pending,n FROM catalog_stats_tally UNION ALL SELECT kind,browsable,home,year_pending,d FROM catalog_stats_tally_delta) s GROUP BY kind,browsable,home,year_pending`
+
+// BrowsableSourceCounts reads the stored counts used by the catalogue source
+// picker without reading sync state or inspecting upcoming release dates.
+func (c *Catalog) BrowsableSourceCounts(ctx context.Context) (movies, shows int, err error) {
+	query := `SELECT CAST(COALESCE(SUM(CASE WHEN kind='movie' THEN n ELSE 0 END),0) AS BIGINT),
+		CAST(COALESCE(SUM(CASE WHEN kind='show' THEN n ELSE 0 END),0) AS BIGINT)
+		FROM catalog_stats_tally WHERE browsable=1 AND kind IN ('movie','show')`
+	if store.DialectOf(c.db) == store.Postgres {
+		query = `SELECT CAST(COALESCE(SUM(CASE WHEN kind='movie' THEN n ELSE 0 END),0) AS BIGINT),
+			CAST(COALESCE(SUM(CASE WHEN kind='show' THEN n ELSE 0 END),0) AS BIGINT)
+			FROM (
+				SELECT kind,n FROM catalog_stats_tally WHERE browsable=1 AND kind IN ('movie','show')
+				UNION ALL
+				SELECT kind,d FROM catalog_stats_tally_delta WHERE browsable=1 AND kind IN ('movie','show')
+			) AS counts`
+	}
+	err = c.db.QueryRowContext(ctx, query).Scan(&movies, &shows)
+	if err == nil {
+		return movies, shows, nil
+	}
+	c.cacheMu.RLock()
+	fallback := c.statsCache
+	c.cacheMu.RUnlock()
+	if fallback.ready {
+		return fallback.stats.BrowsableMovies, fallback.stats.BrowsableShows, nil
+	}
+	return 0, 0, err
+}
 
 type dashboardTallies struct {
 	stats       Stats

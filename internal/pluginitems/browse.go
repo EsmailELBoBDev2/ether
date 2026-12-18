@@ -1761,6 +1761,15 @@ func (s *Service) libraryHasAtMostItems(ctx context.Context, itemWhere string, i
 	return n <= maxItems, nil
 }
 
+func init() {
+	store.RegisterAfter("pluginitems_console_facet_order", "pluginitems")
+	store.Register("pluginitems_console_facet_order", 1, `
+CREATE INDEX plugin_item_field_tally_console_count
+ ON plugin_item_field_tally(library_id,level,field,cnt DESC,v_text) WHERE cnt>0;`)
+	// PostgreSQL bounds index keys for long plugin facet values.
+	store.RegisterDialect("pluginitems_console_facet_order", 1, store.Postgres, "")
+}
+
 // FacetPage is one field's filter values in display order. Truncated means
 // the field has more distinct values than the limit returned.
 type FacetPage struct {
@@ -1807,9 +1816,13 @@ func (s *Service) Facets(ctx context.Context, libraryID core.LibraryID, level, f
 			numericTallyScope + " ORDER BY cnt DESC, bucket ASC LIMIT ?"
 		args = []any{int64(libraryID), level, kind, "", fetch}
 	} else {
+		table := "plugin_item_field_tally"
+		if store.DialectOf(s.db) == store.SQLite {
+			table += " INDEXED BY plugin_item_field_tally_console_count"
+		}
 		query = `
 			SELECT v_text, cnt
-			FROM plugin_item_field_tally
+			FROM ` + table + `
 			WHERE library_id = ? AND level = ? AND field = ? AND cnt > 0
 			ORDER BY cnt DESC, v_text ASC
 			LIMIT ?`

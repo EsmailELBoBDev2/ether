@@ -9,10 +9,10 @@ import (
 )
 
 // RegisterCollectionReleaseProjection installs the release projection when
-// the collections component is available. A plain collection enters the directory when its first non-adult member
-// releases. Store that instant and cumulative counts for each owner and media
-// type. Reads seek the last count at or before the catalogue clock, so even
-// future releases need no timer or request-time write.
+// the collections component is available. A plain collection enters the
+// directory when its first non-adult member releases. The projection stores
+// that instant and cumulative counts for each owner and media type. Reads
+// seek the last count at or before the catalogue clock.
 func RegisterCollectionReleaseProjection() {
 	const component = "collections_release_counts"
 	store.RegisterAfter(component, "collections_member_lookup", "catalog")

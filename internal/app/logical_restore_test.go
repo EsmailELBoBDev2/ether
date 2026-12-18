@@ -133,15 +133,16 @@ func TestLogicalRestoreMatchesRowByRowWrites(t *testing.T) {
 					t.Errorf("catalogue stats revision after restore = %q, want 1|43", revision)
 				}
 				// Full-text indexes are not in dumps; the restore rebuilds them.
-				var title, alt, person, studio, franchise, virt int
+				var title, alt, person, studio, franchise, virt, collection int
 				if err := dst.QueryRowContext(ctx, `SELECT
 					(SELECT COUNT(*) FROM catalog_titles_fts WHERE title LIKE '%Second%'),
 					(SELECT COUNT(*) FROM catalog_alt_titles_fts f JOIN catalog_alt_titles a ON a.rowid=f.rowid WHERE catalog_alt_titles_fts MATCH '"Alpha"' AND a.key=10),
 					(SELECT COUNT(*) FROM catalog_person_names_fts WHERE catalog_person_names_fts MATCH 'Ada'),
 					(SELECT COUNT(*) FROM catalog_studio_names_fts f JOIN catalog_studio_names s ON s.rowid=f.rowid WHERE catalog_studio_names_fts MATCH '"Aurora"' AND s.studio='Aurora Studios'),
 					(SELECT COUNT(*) FROM catalog_franchises_fts f JOIN catalog_franchises fr ON fr.collection_id=f.rowid WHERE catalog_franchises_fts MATCH '"Galactic"' AND fr.collection_id=500),
-					(SELECT COUNT(*) FROM livetv_search_virtual_fts f JOIN livetv_search_virtual v ON v.docid=f.rowid WHERE livetv_search_virtual_fts MATCH 'Documentary' AND v.docid=17)`).Scan(&title, &alt, &person, &studio, &franchise, &virt); err != nil || title != 1 || alt != 1 || person != 1 || studio != 1 || franchise != 1 || virt != 1 {
-					t.Errorf("search indexes after restore: title=%d alt=%d person=%d studio=%d franchise=%d virt=%d, %v", title, alt, person, studio, franchise, virt, err)
+					(SELECT COUNT(*) FROM livetv_search_virtual_fts f JOIN livetv_search_virtual v ON v.docid=f.rowid WHERE livetv_search_virtual_fts MATCH 'Documentary' AND v.docid=17),
+					(SELECT COUNT(*) FROM collections_search_ascii WHERE collections_search_ascii MATCH 'Galactic' AND rowid=700)`).Scan(&title, &alt, &person, &studio, &franchise, &virt, &collection); err != nil || title != 1 || alt != 1 || person != 1 || studio != 1 || franchise != 1 || virt != 1 || collection != 1 {
+					t.Errorf("search indexes after restore: title=%d alt=%d person=%d studio=%d franchise=%d virt=%d collection=%d, %v", title, alt, person, studio, franchise, virt, collection, err)
 				}
 				for _, fts := range []string{"catalog_titles_fts", "catalog_alt_titles_fts", "catalog_person_names_fts", "catalog_studio_names_fts", "catalog_franchises_fts"} {
 					if _, err := dst.ExecContext(ctx, `INSERT INTO `+fts+`(`+fts+`) VALUES('integrity-check')`); err != nil {
@@ -188,7 +189,7 @@ var foldedTallies = map[string]string{
 // tableContents renders every non-empty table as sorted "a|b|c" lines.
 func tableContents(t *testing.T, db *sql.DB) map[string]string {
 	t.Helper()
-	query := `SELECT name FROM sqlite_master WHERE type='table' AND sql NOT LIKE 'CREATE VIRTUAL%' AND name NOT LIKE 'sqlite\_%' ESCAPE '\' AND name NOT LIKE '%\_fts\_%' ESCAPE '\'`
+	query := `SELECT name FROM pragma_table_list WHERE schema='main' AND type='table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\'`
 	if store.DialectOf(db) == store.Postgres {
 		query = `SELECT table_name FROM information_schema.tables WHERE table_schema=current_schema() AND table_type='BASE TABLE'`
 	}

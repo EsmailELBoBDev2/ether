@@ -1836,7 +1836,7 @@ func (s *Service) BatchTitles(ctx context.Context, viewer *core.Viewer, keys []c
 					unresolved = append(unresolved, key)
 				}
 			}
-			local, err := s.localMovieTitles(ctx, v, unresolved)
+			local, err := s.LocalMovieTitles(ctx, v, unresolved)
 			if err != nil {
 				return nil, err
 			}
@@ -2313,7 +2313,7 @@ func (s *Service) PageArtworkTitles(ctx context.Context, viewer *core.Viewer, ke
 					unresolved = append(unresolved, key)
 				}
 			}
-			local, err := s.localMovieTitles(ctx, v, unresolved)
+			local, err := s.LocalMovieTitles(ctx, v, unresolved)
 			if err != nil {
 				return nil, err
 			}
@@ -3554,6 +3554,19 @@ func (s *Service) userDataAllowedKeys(ctx context.Context, v *core.User, keys []
 			}
 			for _, title := range permitted {
 				tmdbAllowed[title.Key] = true
+			}
+			var unresolved []core.RatingKey
+			for _, key := range tmdbKeys {
+				if key.Kind() == core.KindMovie && !tmdbAllowed[key] {
+					unresolved = append(unresolved, key)
+				}
+			}
+			local, err := s.LocalMovieTitles(ctx, v, unresolved)
+			if err != nil {
+				return nil, err
+			}
+			for key := range local {
+				tmdbAllowed[key] = true
 			}
 		} else {
 			for _, key := range tmdbKeys {

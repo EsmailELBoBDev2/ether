@@ -178,9 +178,19 @@ func (a *App) configuredLibraries() []experience.Library {
 
 func (a *App) experienceLibraryDeps(protocol core.Protocol) experience.ServiceDeps {
 	deps := experience.ServiceDeps{
-		Protocol:      protocol,
-		BuiltinNative: func(mt core.MediaType) string { return builtinNative(mt, protocol) },
+		Protocol:         protocol,
+		LocalMovieTitles: a.admittedLocalMovies,
+		StepAside:        a.newStepAsideFor(protocol),
+		BuiltinNative:    func(mt core.MediaType) string { return builtinNative(mt, protocol) },
 		LibraryPresentation: func(p core.Presentations, mt core.MediaType) (core.MediaType, string, bool) {
+			if protocol == "" {
+				for surface := range libraryPresentations {
+					if mt, native, ok := presentLibraryForProtocol(p, surface, mt); ok {
+						return mt, native, true
+					}
+				}
+				return "", "", false
+			}
 			if protocol == designerProtocol {
 				return mt, string(mt), !p.AdapterOnly
 			}
@@ -802,8 +812,8 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		deps.Collections = personal.ReviewCollections(a.collections)
 	}
 	deps.Recommender = a.personalize
+	deps.LocalMovieTitles = libraryDeps.LocalMovieTitles
 	if protocol == "vela" {
-		deps.LocalMovieTitles = a.admittedLocalMovies
 		deps.LocalMovieSearchMemberships = a.catalog.LocalMovieSearchMemberships
 	}
 

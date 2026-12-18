@@ -28,9 +28,9 @@ func (s *Service) localMovieLibraries(ctx context.Context, v *core.User) ([]core
 	return local, nil
 }
 
-// localMovieTitles authorizes only the supplied keys against published local
+// LocalMovieTitles authorizes only the supplied keys against published local
 // libraries. A catalogue row by itself does not prove local file membership.
-func (s *Service) localMovieTitles(ctx context.Context, v *core.User, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+func (s *Service) LocalMovieTitles(ctx context.Context, v *core.User, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
 	if s.d.LocalMovieTitles == nil {
 		return nil, nil
 	}
@@ -81,7 +81,7 @@ func (s *Service) readLocalMovies(ctx context.Context, v *core.User, lib core.Li
 }
 
 func (s *Service) localMovieTitle(ctx context.Context, v *core.User, key core.RatingKey) (*core.Title, error) {
-	rows, err := s.localMovieTitles(ctx, v, []core.RatingKey{key})
+	rows, err := s.LocalMovieTitles(ctx, v, []core.RatingKey{key})
 	if title, ok := rows[key]; ok {
 		return &title, nil
 	}

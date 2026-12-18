@@ -349,6 +349,46 @@ func (s *Service) retainDiscVariants(ctx context.Context, req core.ResolveReques
 	return versions
 }
 
+// CachedDiscVariants projects published disc offers and the viewer's observed
+// copy on calendar cards. The exact version goes through normal admission
+// when opened. Rendering the calendar does not rebuild each title's menu.
+func (s *Service) CachedDiscVariants(ctx context.Context, observed map[core.RatingKey]core.ReleaseVariant) map[core.RatingKey][]core.ReleaseVariant {
+	out := make(map[core.RatingKey][]core.ReleaseVariant, len(observed))
+	var ids []string
+	s.con.mu.Lock()
+	for key, copy := range observed {
+		var offers []core.Release
+		if s.con.discOffers != nil {
+			offers, _ = s.con.discOffers.Get(key)
+		}
+		for _, release := range offers {
+			format := releaseparse.DiscBackupFormat(release.Name)
+			if release.ID == copy.Release.ID {
+				format = copy.DiscFormat
+			}
+			if format != "" {
+				ids = append(ids, release.ID)
+				out[key] = append(out[key], core.ReleaseVariant{Release: release, DiscFormat: format})
+			}
+		}
+		if !slices.ContainsFunc(out[key], func(v core.ReleaseVariant) bool { return v.Release.ID == copy.Release.ID }) {
+			ids = append(ids, copy.Release.ID)
+			out[key] = append(out[key], copy)
+		}
+	}
+	s.con.mu.Unlock()
+	verified := s.verifiedAmong(ctx, ids)
+	for key, offers := range out {
+		for i := range offers {
+			v := &offers[i]
+			v.Availability, v.AvailabilityNote = s.classifyVariantAvailabilityWithVerification(key, v.Release, false, true, func() bool {
+				return verified[v.Release.ID]
+			})
+		}
+	}
+	return out
+}
+
 func (s *Service) listedDiscRelease(item core.RatingKey, id string) (core.Release, bool) {
 	s.con.mu.Lock()
 	defer s.con.mu.Unlock()

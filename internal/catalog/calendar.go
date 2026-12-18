@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -83,40 +84,42 @@ func (c *Catalog) seasonSizes(ctx context.Context, entries []ScheduleEntry) (map
 		return nil, err
 	}
 	out := make(map[core.RatingKey]int, len(episodes))
-	// Six parameters per season, under SQLite's parameter limit.
-	for batch := range store.Chunks(episodes, 100) {
-		values := make([]string, len(batch))
-		args := make([]any, 0, 6*len(batch))
-		for i, t := range batch {
-			choice := chosen[t.ShowKey]
-			layout := flagInt(choice.order.Source != "" && providerLayout(&choice.title, choice.order))
-			values[i] = "(CAST(? AS BIGINT),CAST(? AS BIGINT),CAST(? AS BIGINT),CAST(? AS TEXT),CAST(? AS TEXT),CAST(? AS BIGINT))"
-			args = append(args, t.ShowKey, t.ParentKey, t.ParentKey.Season(), choice.order.Source, choice.order.Kind, layout)
-		}
-		rows, err := c.db.QueryContext(ctx, c.seasonSizesQuery(strings.Join(values, ",")), args...)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var key core.RatingKey
-			var size int
-			if err := rows.Scan(&key, &size); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			out[key] = size
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return nil, err
-		}
+	if len(episodes) == 0 {
+		return out, nil
 	}
-	return out, nil
+	seasons := make([][6]any, 0, len(episodes))
+	for _, t := range episodes {
+		choice := chosen[t.ShowKey]
+		seasons = append(seasons, [6]any{t.ShowKey, t.ParentKey, t.ParentKey.Season(), choice.order.Source, choice.order.Kind, usesEpisodeLayout(choice)})
+	}
+	raw, err := json.Marshal(seasons)
+	if err != nil {
+		return nil, err
+	}
+	source := `SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]'),
+		json_extract(value,'$[3]'),json_extract(value,'$[4]'),json_extract(value,'$[5]') FROM json_each(?)`
+	if store.DialectOf(c.db) == store.Postgres {
+		source = `SELECT CAST(value->>0 AS BIGINT),CAST(value->>1 AS BIGINT),CAST(value->>2 AS BIGINT),
+			value->>3,value->>4,CAST(value->>5 AS BIGINT) FROM json_array_elements(CAST(? AS JSON))`
+	}
+	rows, err := c.db.QueryContext(ctx, c.seasonSizesQuery(source), string(raw))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key core.RatingKey
+		var size int
+		if err := rows.Scan(&key, &size); err != nil {
+			return nil, err
+		}
+		out[key] = size
+	}
+	return out, rows.Err()
 }
 
-func (c *Catalog) seasonSizesQuery(values string) string {
-	return `WITH target_seasons(show_key,season_key,season,provider,order_kind,uses_layout) AS (VALUES ` + values + `)
+func (c *Catalog) seasonSizesQuery(source string) string {
+	return `WITH target_seasons(show_key,season_key,season,provider,order_kind,uses_layout) AS (` + source + `)
 	SELECT x.season_key, COALESCE(CASE WHEN x.uses_layout=0 THEN (
 		SELECT e.episode FROM catalog_titles e` + c.indexedBy("catalog_titles_show") + `
 		WHERE e.show_key=x.show_key AND e.season=x.season AND e.season>0
@@ -282,6 +285,10 @@ func (c *Catalog) hydrateScheduleEntries(ctx context.Context, items []core.Title
 		return nil, err
 	}
 
+	visibility, err := c.unscopedListReleaseFacts(ctx, items)
+	if err != nil {
+		return nil, err
+	}
 	shows, err := c.scheduleShowParents(ctx, items)
 	if err != nil {
 		return nil, err
@@ -315,7 +322,7 @@ func (c *Catalog) hydrateScheduleEntries(ctx context.Context, items []core.Title
 		if t.Adult {
 			continue
 		}
-		e := ScheduleEntry{Title: t, Playable: c.visibleTitle(&t)}
+		e := ScheduleEntry{Title: t, Playable: c.visibleTitleAt(visibility, &t)}
 		if schedule != nil {
 			e.PreciseAirTime = schedule[i].precise != 0
 		}

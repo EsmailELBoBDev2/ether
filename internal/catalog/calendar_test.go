@@ -294,6 +294,25 @@ func TestCalendarQueryPlansUseRangeIndexes(t *testing.T) {
 	if !movieSeek {
 		t.Fatalf("PopularScheduledMovies did not use released_ts range index: %s", popPlan)
 	}
+
+	request, stats := store.WithQueryStats(ctx)
+	keys := []core.RatingKey{core.MovieKey(1), core.EpisodeKey(900, 1, 1)}
+	if _, err := c.ArrLibraryDownloadedMany(request, keys); err != nil {
+		t.Fatal(err)
+	}
+	statements := stats.Statements()
+	if len(statements) != 1 {
+		t.Fatalf("visibility used %d statements, want 1", len(statements))
+	}
+	_, keyArg := store.IntegerKeyRows(store.DialectOf(db), keys)
+	visibilityPlan := check("calendar source visibility", statements[0].SQL, keyArg)
+	if isPostgres {
+		if strings.Contains(visibilityPlan, "Seq Scan on catalog_titles t") || !strings.Contains(visibilityPlan, "Index Cond: (key =") {
+			t.Fatalf("Calendar visibility did not seek title keys:\n%s", visibilityPlan)
+		}
+	} else if !strings.Contains(visibilityPlan, "SEARCH t USING INTEGER PRIMARY KEY (rowid=?)") {
+		t.Fatalf("Calendar visibility did not seek title keys:\n%s", visibilityPlan)
+	}
 }
 
 func sqliteCalendarReleaseRange(plan, bounds string) bool {

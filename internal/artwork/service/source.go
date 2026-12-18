@@ -46,21 +46,22 @@ type Source struct {
 	LiveTV               interface {
 		PermittedChannels(context.Context, *core.User, []string) (map[string]livetv.Channel, error)
 	}
-	Discovery        *frontend.DiscoveryFeatures
-	Images           frontend.ArtworkImageCache
-	ImageURL         core.ImageURLFunc
-	Palettes         *PaletteCache
-	Now              func() time.Time
-	DefaultLanguage  func() string
-	Variants         func(*core.Title, string) (*frontend.ArtworkImages, bool)
-	CachedVariants   func(*core.Title, string) (*frontend.ArtworkImages, bool)
-	Metadata         func(context.Context, frontend.ArtworkRequest, frontend.Image) frontend.Image
-	meta             *MetadataQueue
-	VirtualSeason    func(context.Context, *core.User, core.RatingKey) (*core.Title, error)
-	PluginItem       func(context.Context, *core.User, core.Device, core.RatingKey) (*core.Title, []frontend.Image, error)
-	PersonalItem     func(context.Context, *core.User, core.Device, core.RatingKey) (*core.Title, error)
-	PersonalPoster   func(context.Context, *core.User, int64) ([]byte, string, error)
-	LibraryLiveThumb func(context.Context, *core.Viewer, string, string) (string, error)
+	Discovery             *frontend.DiscoveryFeatures
+	Images                frontend.ArtworkImageCache
+	ImageURL              core.ImageURLFunc
+	Palettes              *PaletteCache
+	Now                   func() time.Time
+	DefaultLanguage       func() string
+	Variants              func(*core.Title, string) (*frontend.ArtworkImages, bool)
+	CachedVariants        func(*core.Title, string) (*frontend.ArtworkImages, bool)
+	PrepareSchedulePolicy func(context.Context, *core.User, []core.Title) context.Context
+	Metadata              func(context.Context, frontend.ArtworkRequest, frontend.Image) frontend.Image
+	meta                  *MetadataQueue
+	VirtualSeason         func(context.Context, *core.User, core.RatingKey) (*core.Title, error)
+	PluginItem            func(context.Context, *core.User, core.Device, core.RatingKey) (*core.Title, []frontend.Image, error)
+	PersonalItem          func(context.Context, *core.User, core.Device, core.RatingKey) (*core.Title, error)
+	PersonalPoster        func(context.Context, *core.User, int64) ([]byte, string, error)
+	LibraryLiveThumb      func(context.Context, *core.Viewer, string, string) (string, error)
 	// PluginImage authorizes a plugin-named image (frontend.PluginImagePrefix)
 	// for viewer and returns the upstream URL to fetch.
 	PluginImage       func(context.Context, *core.Viewer, string, string) (string, error)
@@ -422,8 +423,16 @@ func (a Source) entries(ctx context.Context, req frontend.ArtworkRequest) ([]fro
 		entries = append(entries, entry)
 	}
 	var selected frontend.DiscoveryArtworkSelection
-	if title != nil && virtualSeason == nil && s.Discovery != nil && experience.TitleAllowed(s.Visibility.Policy, req.Viewer, title) {
-		selected = s.Discovery.SelectArtwork(ctx, req.Viewer, title, req.Device.Language)
+	if title != nil && virtualSeason == nil && s.Discovery != nil {
+		allowed := false
+		if frontend.CalendarArtwork(ctx) {
+			allowed = frontend.ScheduledTitleAllowed(ctx, s.Visibility.Policy, req.Viewer, title)
+		} else {
+			allowed = experience.TitleAllowed(s.Visibility.Policy, req.Viewer, title)
+		}
+		if allowed {
+			selected = s.Discovery.SelectArtwork(ctx, req.Viewer, title, req.Device.Language)
+		}
 	}
 	for _, item := range []struct{ kind, element string }{{frontend.ImagePoster, "poster"}, {frontend.ImageThumb, "thumb"}, {frontend.ImageBackdrop, "art"}, {frontend.ImageLogo, "logo"}, {frontend.ImageBanner, "banner"}} {
 		if !frontend.ArtworkKindWanted(ctx, item.kind) {
@@ -548,7 +557,7 @@ func (a Source) entries(ctx context.Context, req frontend.ArtworkRequest) ([]fro
 	complete := true
 	if title != nil {
 		if s.Palettes != nil && ultraBlurType(title.Type) && title.BackdropPath != "" && frontend.ArtworkKindWanted(ctx, frontend.ImageBackdrop) && (!primaryOnly || !haveKind[frontend.ImageBackdrop]) {
-			if colors := s.Palettes.Lookup(title.Key, title.BackdropPath); colors != nil {
+			if colors := s.Palettes.listPalette(ctx, title.Key, title.BackdropPath); colors != nil {
 				stamp := colors.TopLeft + colors.TopRight + colors.BottomLeft + colors.BottomRight
 				add(frontend.ImageBackdrop, "ultrablur\x00"+title.BackdropPath+"\x00"+stamp, frontendArtworkEntry{ultra: colors})
 			}
@@ -978,6 +987,15 @@ func (a Source) ListPage(ctx context.Context, viewer *core.Viewer, device core.D
 			catalogTitles = append(catalogTitles, titles[i])
 		}
 	}
+	if frontend.CalendarArtwork(ctx) && a.PrepareSchedulePolicy != nil {
+		ctx = a.PrepareSchedulePolicy(ctx, viewer, catalogTitles)
+	}
+
+	ctx = a.WithOwnerArtworkPage(ctx, catalogTitles)
+	if frontend.CalendarArtwork(ctx) && a.Palettes != nil && frontend.ArtworkKindWanted(ctx, frontend.ImageBackdrop) {
+		ctx = a.Palettes.withStoredPalettePage(ctx, catalogTitles)
+	}
+
 	if len(catalogTitles) > 0 && a.Discovery != nil && a.Discovery.Overlays != nil {
 		next, err := a.Discovery.Overlays.WithTitlePage(ctx, pageViewer, catalogTitles)
 		if err != nil {
@@ -1010,7 +1028,6 @@ func (a Source) ListPage(ctx context.Context, viewer *core.Viewer, device core.D
 		}
 		ctx = context.WithValue(ctx, artworkParentPageKey{}, parents)
 	}
-	ctx = a.WithOwnerArtworkPage(ctx, catalogTitles)
 	type listedTitle struct {
 		idx     int
 		req     frontend.ArtworkRequest

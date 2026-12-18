@@ -142,23 +142,24 @@ type Options struct {
 	// BackgroundDisk indexes and writes on a worker owned by Service.Close.
 	BackgroundDisk bool
 	// RenderConcurrency bounds cold work (default half the usable CPUs, 2–16).
-	RenderConcurrency  int
-	PlaybackBusy       func() bool
-	Images             ImageSource
-	Allowed            func(*core.User, *core.Title) bool
-	Facts              func(context.Context, *core.User, *core.Title) Facts
-	FactsFor           func(context.Context, *core.User, *core.Title, bool, bool) Facts
-	ReleaseEvidence    func(context.Context, []core.Title) (map[core.RatingKey]bool, map[core.RatingKey]bool)
-	PreparePage        func(context.Context, *core.User, []core.Title, bool, bool) context.Context
-	PosterSources      func(context.Context) PosterSources
-	OwnerPosterVersion func(*core.Title) string
-	CatalogueRatings   func() bool
-	CatalogRegion      func() string
-	Ratings            *ratings.Service
-	Taste              func(context.Context, *core.User) []string
-	Now                func() time.Time
-	Variants           func(context.Context, *core.Title, string) (Artwork, error)
-	PluginBadges       func(context.Context) []PluginBadgeSet
+	RenderConcurrency         int
+	PlaybackBusy              func() bool
+	Images                    ImageSource
+	Allowed                   func(*core.User, *core.Title) bool
+	Facts                     func(context.Context, *core.User, *core.Title) Facts
+	FactsFor                  func(context.Context, *core.User, *core.Title, bool, bool) Facts
+	ReleaseEvidence           func(context.Context, []core.Title) (map[core.RatingKey]bool, map[core.RatingKey]bool)
+	PreparePage               func(context.Context, *core.User, []core.Title, bool, bool) context.Context
+	PosterSources             func(context.Context) PosterSources
+	OwnerPosterVersion        func(*core.Title) string
+	OwnerPosterVersionContext func(context.Context, *core.Title) string
+	CatalogueRatings          func() bool
+	CatalogRegion             func() string
+	Ratings                   *ratings.Service
+	Taste                     func(context.Context, *core.User) []string
+	Now                       func() time.Time
+	Variants                  func(context.Context, *core.Title, string) (Artwork, error)
+	PluginBadges              func(context.Context) []PluginBadgeSet
 }
 type Service struct {
 	settingsCache *clusterbus.Snapshot[*string]
@@ -673,6 +674,16 @@ func (s *Service) resolveArtwork(ctx context.Context, u *core.User, t *core.Titl
 	return res
 }
 
+func (s *Service) ownerPosterVersion(ctx context.Context, title *core.Title) string {
+	if s.o.OwnerPosterVersionContext != nil {
+		return s.o.OwnerPosterVersionContext(ctx, title)
+	}
+	if s.o.OwnerPosterVersion != nil {
+		return s.o.OwnerPosterVersion(title)
+	}
+	return ""
+}
+
 // usesExternalPosterOverride reports whether poster fetching will prefer an
 // owner-uploaded poster or configured third-party poster source over TMDB, in
 // which case the returned artwork is not guaranteed to be textless.
@@ -680,7 +691,7 @@ func (s *Service) usesExternalPosterOverride(ctx context.Context, t *core.Title)
 	if t == nil || (t.Type != core.TypeMovie && t.Type != core.TypeShow) {
 		return false
 	}
-	if s.o.OwnerPosterVersion != nil && s.o.OwnerPosterVersion(t) != "" {
+	if s.ownerPosterVersion(ctx, t) != "" {
 		return true
 	}
 	if !s.CustomPostersEnabled() {
@@ -803,10 +814,8 @@ func (s *Service) VersionWithReleaseLabel(ctx context.Context, u *core.User, t *
 	if gen := s.PosterGeneration(); gen > 0 {
 		parts = append(parts, gen)
 	}
-	if s.o.OwnerPosterVersion != nil {
-		if stamp := s.o.OwnerPosterVersion(t); stamp != "" {
-			parts = append(parts, stamp)
-		}
+	if stamp := s.ownerPosterVersion(ctx, t); stamp != "" {
+		parts = append(parts, stamp)
 	}
 	raw, _ := json.Marshal(parts)
 	hash := sha256.Sum256(raw)

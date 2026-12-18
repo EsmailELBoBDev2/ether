@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
 func (s *Service) hasPlaybackPin(key core.RatingKey) bool {
@@ -58,8 +59,9 @@ func (s *Service) filterDiscovery(ctx context.Context, items []core.Title, input
 			releases = append(releases, t)
 		}
 	}
+	publishedRead := core.PublishedAvailability(ctx) || frontend.CalendarArtwork(ctx)
 	var published map[core.RatingKey]core.PublishedDiscoveryEvidence
-	if reader, ok := s.d.Catalog.(publishedEvidenceReader); ok && s.hasGateTable && core.PublishedAvailability(ctx) {
+	if reader, ok := s.d.Catalog.(publishedEvidenceReader); ok && s.hasGateTable && publishedRead {
 		var releaseKeys []core.RatingKey
 		for _, t := range releases {
 			if input.needsEvidence(t) && !input.upcomingMovie(t) {
@@ -83,7 +85,7 @@ func (s *Service) filterDiscovery(ctx context.Context, items []core.Title, input
 		}
 	} else if c, ok := s.d.Catalog.(interface {
 		PublishedDiscoveryShows(context.Context, []core.RatingKey, core.Filter) (map[core.RatingKey]bool, error)
-	}); len(shows) > 0 && ok && (noTVFeed || s.hasGateTable && core.PublishedAvailability(ctx)) {
+	}); len(shows) > 0 && ok && (noTVFeed || s.hasGateTable && publishedRead) {
 		filter, err := s.pagingFilterFor(ctx, core.Filter{Type: core.TypeShow}, input)
 		if err == nil {
 			visible, _ := c.PublishedDiscoveryShows(ctx, keys, filter)

@@ -384,7 +384,7 @@ func (m *Manager) ObservedMediaInfo(ctx context.Context, userID int64, key core.
 
 // ObservedMediaInfoMany batches ObservedMediaInfo across a page of titles so
 // quality overlay badges scan active sessions once and query playback_probe +
-// playback_resume in bounded chunks instead of once per tile.
+// playback_resume once per page.
 func (m *Manager) ObservedMediaInfoMany(ctx context.Context, userID int64, keys []core.RatingKey) (map[core.RatingKey]*ObservedMedia, error) {
 	out := make(map[core.RatingKey]*ObservedMedia, len(keys))
 	if userID <= 0 || len(keys) == 0 {
@@ -497,39 +497,27 @@ func (s *resumeStore) observedMediaMany(ctx context.Context, userID int64, keys 
 	}
 	lo := now.Add(-30 * 24 * time.Hour).UnixMilli()
 	hi := now.UnixMilli()
-	const batch = 500
-	for chunk := range store.Chunks(keys, batch) {
-		args := make([]any, 0, 3+len(chunk))
-		args = append(args, userID, lo, hi)
-		for _, k := range chunk {
-			args = append(args, int64(k))
-		}
-		rows, err := s.db.QueryContext(ctx, `SELECT p.rating_key,p.info_json,p.size,p.updated_at FROM playback_probe p
+	source, arg := store.IntegerKeyRows(store.DialectOf(s.db), keys)
+	rows, err := s.db.QueryContext(ctx, `SELECT p.rating_key,p.info_json,p.size,p.updated_at FROM playback_probe p
  JOIN playback_resume r ON r.user_id=p.user_id AND r.rating_key=p.rating_key
  AND r.release_id=p.release_id AND r.nzb_hash=p.nzb_hash AND r.size=p.size
- WHERE p.user_id=? AND p.nzb_hash<>'' AND p.updated_at BETWEEN ? AND ? AND p.rating_key IN (`+store.Placeholders(len(chunk))+`)`, args...)
-		if err != nil {
+ WHERE p.user_id=? AND p.nzb_hash<>'' AND p.updated_at BETWEEN ? AND ? AND p.rating_key IN (`+source+`)`, userID, lo, hi, arg)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var rk, size, updated int64
+		var raw string
+		if err := rows.Scan(&rk, &raw, &size, &updated); err != nil {
 			return nil, err
 		}
-		for rows.Next() {
-			var rk, size, updated int64
-			var raw string
-			if err := rows.Scan(&rk, &raw, &size, &updated); err != nil {
-				rows.Close()
-				return nil, err
+		if obs := decodeObservedMediaRow(raw, size, updated); obs != nil {
+			k := core.RatingKey(rk)
+			if prev := out[k]; prev == nil || obs.At.After(prev.At) {
+				out[k] = obs
 			}
-			if obs := decodeObservedMediaRow(raw, size, updated); obs != nil {
-				k := core.RatingKey(rk)
-				if prev := out[k]; prev == nil || obs.At.After(prev.At) {
-					out[k] = obs
-				}
-			}
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return nil, err
 		}
 	}
-	return out, nil
+	return out, rows.Err()
 }

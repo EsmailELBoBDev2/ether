@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,15 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontends/silo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
+
+func setupSiloVersionHandles(t *testing.T, db *sql.DB, broker *Broker) frontend.VersionHandles {
+	t.Helper()
+	handles, err := NewVersionHandles(db, broker, "silo", testVersionKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return handles
+}
 
 type offerAdmissionIdentity struct {
 	frontendtest.Identity
@@ -123,10 +133,7 @@ func TestSourceOfferHTTPAdmissionExpiryAndRevocationBoundaries(t *testing.T) {
 					defer broker.Close(ctx)
 					scope := frontend.VersionScope{Viewer: &core.Viewer{ID: 1}, Device: core.Device{ID: "tv"}, Protocol: "silo"}
 					item := core.MovieKey(1)
-					versionAPI, err := NewVersionHandles(db, broker, "silo", testVersionKey)
-					if err != nil {
-						t.Fatal(err)
-					}
+					versionAPI := setupSiloVersionHandles(t, db, broker)
 					target := frontend.SourceOfferTarget{Item: item}
 					if kind == "detail" {
 						detail, err := broker.DetailPlan(ctx, frontend.PlanRequest{Viewer: scope.Viewer, Device: scope.Device, Protocol: "silo", Item: item, Intent: frontend.PlayIntent{Options: core.DecideOptions{DirectPlay: true, AudioStream: -1, SubtitleStream: -1}}})

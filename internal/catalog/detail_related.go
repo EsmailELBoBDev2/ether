@@ -207,29 +207,38 @@ func (c *Catalog) DetailPersonWorks(ctx context.Context, people []int64, maxRati
 		args = append(args, filterArgs...)
 		args = append(args, min(limit, 500)) // same maximum as Browse
 	}
-	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), strings.Join(queries, " UNION ALL ")+
-		" ORDER BY person,popularity DESC,key", args...)
+	gen, minute := c.writeGen.Load(), c.minuteBucket()
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx),
+		"WITH works AS MATERIALIZED ("+strings.Join(queries, " UNION ALL ")+") SELECT "+prefixedCols("t")+
+			",w.person FROM works w CROSS JOIN catalog_titles t ON t.key=w.key ORDER BY w.person,w.popularity DESC,w.key", args...)
 	if err != nil {
 		return nil, err
 	}
-	var keys []core.RatingKey
+	var titles []core.Title
+	seen := make(map[core.RatingKey]bool)
 	for rows.Next() {
 		var person int64
-		var key core.RatingKey
-		if err := rows.Scan(&person, &key); err != nil {
+		st, err := scanTitle(rows, &person)
+		if err != nil {
 			rows.Close()
 			return nil, err
 		}
-		keysByPerson[person] = append(keysByPerson[person], key)
-		keys = append(keys, key)
+		keysByPerson[person] = append(keysByPerson[person], st.t.Key)
+		if !seen[st.t.Key] {
+			seen[st.t.Key] = true
+			titles = append(titles, st.t)
+		}
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
 		return nil, err
 	}
-	titles, err := c.titlesInKeyOrder(ctx, uniqueRatingKeys(keys))
+	titles, err = c.hydrateTitleRows(ctx, titles, gen, minute, true, false)
 	if err != nil {
+		return nil, err
+	}
+	if err := c.ProjectEpisodeTitles(ctx, titles); err != nil {
 		return nil, err
 	}
 	byKey := make(map[core.RatingKey]core.Title, len(titles))

@@ -83,7 +83,9 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 	dev.Language = rowtext.ContinueShelfLocale(dev.Language)
 	deviceClass := frontend.NewHubContext(s.now(), dev.Product, dev.Platform, dev.DeviceName).Device
 	hard, soft := s.homeStamps(ctx, pr, rev, "")
-	key := fmt.Sprintf("%d/%q/%q/%q/%d/%q", sec.ID, deviceClass, dev.Language, hard.authorization, hard.kindSync, soft)
+	// The library layout can curate Recently Added using the viewer's
+	// recommendation model. Its revision can move independently of watch state.
+	key := fmt.Sprintf("%d/%q/%q/%q/%d/%d/%q", sec.ID, deviceClass, dev.Language, hard.authorization, hard.kindSync, hard.recommendations, soft)
 	var snapshot pluginShelfSnapshot
 	if known {
 		s.pluginShelfLastGood.mu.Lock()
@@ -109,6 +111,11 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 	}
 	canFallback := slices.ContainsFunc(snapshot.rows, func(row frontend.Row) bool { return matchHubID(row.ID, candidates) }) && valid()
 	readKey := key
+	if !known {
+		// Without a source revision we can only establish a shared scope
+		// within this request. A device ID says nothing about source freshness.
+		readKey += fmt.Sprintf("/request:%p", pr)
+	}
 	if ownerOpen {
 		readKey += "/open"
 	}

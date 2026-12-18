@@ -1396,33 +1396,12 @@ func (e *Engine) fillPublishedOwnerRows(ctx context.Context, user *core.User, hc
 		return rows, false
 	}
 	reader, indexed := e.opts.Collections.(publishedLayoutRows)
-	legacy, legacyRead := e.opts.Collections.(interface {
-		HomeRowsFor(context.Context, *core.User, core.HubContext) ([]core.CollectionRow, error)
-	})
-	if !indexed && !legacyRead {
+	if !indexed {
 		return rows, false
 	}
 	existing := make(map[string]core.CollectionRow, len(rows))
 	for _, row := range rows {
 		existing[row.CollectionID] = row
-	}
-	if !indexed {
-		published, err := legacy.HomeRowsFor(core.WithPublishedCollectionReads(ctx), user, hc)
-		if err != nil {
-			return rows, false
-		}
-		for _, row := range published {
-			if _, have := existing[row.CollectionID]; !have {
-				existing[row.CollectionID] = row
-			}
-		}
-		ordered := make([]core.CollectionRow, 0, len(placed))
-		for _, id := range placed {
-			if row, have := existing[id]; have {
-				ordered = append(ordered, row)
-			}
-		}
-		return ordered, len(ordered) > len(rows)
 	}
 	var result []core.CollectionRow
 	loaded := false

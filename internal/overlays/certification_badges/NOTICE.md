@@ -9,7 +9,9 @@ digest except where the table records removal of an external DTD. The drawings a
 | Asset | Commons file and page revision | File upload revision | Original SHA-1 | Licence and attribution |
 | --- | --- | --- | --- | --- |
 | `au-g.svg` | [Australian Classification General (G).svg](https://commons.wikimedia.org/wiki/File:Australian_Classification_General_(G).svg) · [rev 1069458765](https://commons.wikimedia.org/wiki/Special:PermanentLink/1069458765) | 2024-08-19T22:10:14Z | `d927b9be2b9f6af4d97fe7cce42c0cae3add57c6` | Public domain |
+| `au-m.svg` | [Australian Classification Mature (M).svg](https://commons.wikimedia.org/wiki/File:Australian_Classification_Mature_(M).svg) · [rev 1069458801](https://commons.wikimedia.org/wiki/Special:PermanentLink/1069458801) | 2021-03-31T10:32:32Z | `f6a1f63e3d2c735974efa1f70ab9a000fcc9dff2` | Public domain |
 | `au-ma15+.svg` | [Australian Classification Mature 15+ (MA 15+).svg](https://commons.wikimedia.org/wiki/File:Australian_Classification_Mature_15%2B_(MA_15%2B).svg) · [rev 1069458833](https://commons.wikimedia.org/wiki/Special:PermanentLink/1069458833) | 2021-03-31T08:22:58Z | `6d9652b53e24a1622d2fbe70f0e90e737206762c` | Public domain |
+| `au-pg.svg` | [Australian Classification Parental Guidance (PG).svg](https://commons.wikimedia.org/wiki/File:Australian_Classification_Parental_Guidance_(PG).svg) · [rev 1268258987](https://commons.wikimedia.org/wiki/Special:PermanentLink/1268258987) | 2008-10-09T03:28:51Z | `48262a2ac61f4b13b1474495c32b4dd59d23f544` | Public domain |
 | `au-r18+.svg` | [Australian Classification Restricted 18+ (R 18+).svg](https://commons.wikimedia.org/wiki/File:Australian_Classification_Restricted_18%2B_(R_18%2B).svg) · [rev 1054691294](https://commons.wikimedia.org/wiki/Special:PermanentLink/1054691294) | 2008-10-09T03:34:34Z | `dc610345ddeda1671da6e6ffd2a7a0b3b1518a11` | Public domain |
 | `br-10.svg` | [DJCTQ - 10.svg](https://commons.wikimedia.org/wiki/File:DJCTQ_-_10.svg) · [rev 1160138967](https://commons.wikimedia.org/wiki/Special:PermanentLink/1160138967) | 2024-03-26T00:18:31Z | `e3499034d50b026c81a6e09d6fe890d7c476db6d` | Public domain |
 | `br-12.svg` | [DJCTQ - 12.svg](https://commons.wikimedia.org/wiki/File:DJCTQ_-_12.svg) · [rev 1160138978](https://commons.wikimedia.org/wiki/Special:PermanentLink/1160138978) | 2024-07-06T01:46:15Z | `d9187e8995bbe7f146f80bc3416c11c88e4635c2` | Public domain |
@@ -50,8 +52,6 @@ digest except where the table records removal of an external DTD. The drawings a
 
 | Rating key | Reason |
 | --- | --- |
-| `au-m` | Commons download unavailable |
-| `au-pg` | Commons download unavailable |
 | `ca-14a` | Commons download unavailable |
 | `ca-18a` | Commons download unavailable |
 | `ca-g` | Commons download unavailable |

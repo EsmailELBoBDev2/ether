@@ -36,9 +36,6 @@ func (s *Session) FailPlaybackStart() {
 
 func (s *Session) writeMediaStartError(w http.ResponseWriter, resource string, track, segment int, err error) {
 	status, message, retry := mediaStartErrorResponse(err)
-	if s.fixedVelaQuality && (errors.Is(err, errStartInterrupted) || errors.Is(err, errStartSuperseded)) {
-		status, message, retry = http.StatusGone, http.StatusText(http.StatusGone), ""
-	}
 	if s.log != nil {
 		var capacity *EncoderCapacityError
 		if errors.As(err, &capacity) {

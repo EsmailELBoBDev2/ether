@@ -229,7 +229,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			s.mu.Unlock()
 			if failed {
 				writeStartError(errInputExhausted)
-			} else if !s.fixedVelaQuality && (advertised || waitingRun != 0 || superseded) {
+			} else if advertised || waitingRun != 0 || superseded {
 				writeStartError(errStartSuperseded)
 			} else {
 				http.Error(w, "session closed", http.StatusGone)
@@ -1234,7 +1234,7 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			s.mu.Unlock()
 			if failed {
 				s.writeMediaStartError(w, "init", t, InitSegment, errInputExhausted)
-			} else if !s.fixedVelaQuality && (waitingRun != 0 || superseded) {
+			} else if waitingRun != 0 || superseded {
 				s.writeMediaStartError(w, "init", t, InitSegment, errStartSuperseded)
 			} else {
 				http.Error(w, "session closed", http.StatusGone)

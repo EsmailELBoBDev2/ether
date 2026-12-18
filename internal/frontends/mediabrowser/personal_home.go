@@ -180,7 +180,7 @@ func (i *instance) personalShelvesWithWait(r *http.Request, v *frontend.Viewer, 
 	i.personal.mu.Unlock()
 	fresh := ok && time.Since(slot.at) < personalIdentityTTL && slot.gen == gen
 	if !fresh {
-		done := i.warmPersonalIdentities(key, gen, cfg, v, dev)
+		done := i.fillPersonalShelves(key, gen, cfg, v, dev)
 		if wait > 0 && len(slot.shelves) == 0 && len(saved) == 0 {
 			ctx, cancel := context.WithTimeout(r.Context(), wait)
 			defer cancel()
@@ -203,7 +203,7 @@ func (i *instance) personalShelvesWithWait(r *http.Request, v *frontend.Viewer, 
 	return nil
 }
 
-func (i *instance) warmPersonalIdentities(key string, gen int64, cfg personalHomeConfig, v *frontend.Viewer, dev frontend.Device) <-chan struct{} {
+func (i *instance) fillPersonalShelves(key string, gen int64, cfg personalHomeConfig, v *frontend.Viewer, dev frontend.Device) <-chan struct{} {
 	viewer := *v
 	i.personal.mu.Lock()
 	if i.personal.inflight == nil {
@@ -217,9 +217,9 @@ func (i *instance) warmPersonalIdentities(key string, gen int64, cfg personalHom
 	i.personal.inflight[key] = done
 	i.personal.mu.Unlock()
 	if !i.startBackground(func(parent context.Context) {
-		var finish sync.Once
+		var releaseWaiters sync.Once
 		finished := func() {
-			finish.Do(func() {
+			releaseWaiters.Do(func() {
 				i.personal.mu.Lock()
 				delete(i.personal.inflight, key)
 				close(done)
@@ -227,7 +227,7 @@ func (i *instance) warmPersonalIdentities(key string, gen int64, cfg personalHom
 			})
 		}
 		defer finished()
-		ctx, finish, admitted := frontend.StartHomeBuild(parent, func(stage string) {
+		ctx, finishBuild, admitted := frontend.StartHomeBuild(parent, func(stage string) {
 			if i.host.Log != nil {
 				i.host.Log.Warn("Personal shelves took too long to load", "protocol", i.protocol, "stage", stage)
 			}
@@ -235,9 +235,15 @@ func (i *instance) warmPersonalIdentities(key string, gen int64, cfg personalHom
 		if !admitted {
 			return
 		}
-		defer finish()
-		loaded := i.loadPersonalShelves(ctx, &viewer, dev)
-		if loaded == nil || ctx.Err() != nil || i.policyGeneration(ctx) != gen {
+		loaded := func() []personalShelf {
+			defer finishBuild()
+			shelves := i.loadPersonalShelves(ctx, &viewer, dev)
+			if ctx.Err() != nil || i.policyGeneration(ctx) != gen {
+				return nil
+			}
+			return shelves
+		}()
+		if loaded == nil {
 			return
 		}
 		save := i.rememberLoaded(key, gen, cfg, &viewer, loaded)
@@ -762,7 +768,7 @@ func (i *instance) loadedPersonalShelves(ctx context.Context, v *frontend.Viewer
 	if ok && slot.gen == gen && time.Since(slot.at) < personalIdentityTTL {
 		return cloneLoaded(slot.shelves)
 	}
-	done := i.warmPersonalIdentities(key, gen, cfg, v, dev)
+	done := i.fillPersonalShelves(key, gen, cfg, v, dev)
 	if ok && slot.gen == gen {
 		return cloneLoaded(slot.shelves)
 	}
@@ -773,11 +779,12 @@ func (i *instance) loadedPersonalShelves(ctx context.Context, v *frontend.Viewer
 		i.personal.mu.Lock()
 		slot = i.personal.loaded[key]
 		i.personal.mu.Unlock()
-		if slot.gen == gen && i.policyGeneration(ctx) == gen {
+		if !slot.at.IsZero() && slot.gen == gen && i.policyGeneration(ctx) == gen {
 			return cloneLoaded(slot.shelves)
 		}
 	case <-wait.Done():
 	}
+	frontend.ReportHomeWorkPending(ctx)
 	return nil
 }
 

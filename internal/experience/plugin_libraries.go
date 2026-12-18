@@ -1553,9 +1553,8 @@ func (s *Service) pluginLibraryItems(ctx context.Context, v *core.User, lib core
 	if (q.Favorite != nil && *q.Favorite) || (lib.IsPluginBacked() && s.pluginTitlesHidden(v)) {
 		return core.Page{Items: []core.Title{}, TotalExact: true}, nil
 	}
-	// A studio or performer opened for the first time fills its catalogue
-	// before the page is read (MaybeExpand waits, bounded, on the first page),
-	// so the viewer sees every title the first time.
+	// Opening a studio or performer starts its fill. MediaBrowser serves the
+	// stored window while the plugin continues publishing titles.
 	expanding := false
 	if !q.SeekOnly && !q.SuppressExpand && strings.TrimSpace(q.Filter.Query) == "" {
 		if exp, ok := s.d.PluginLibraries.(PluginSliceExpander); ok {

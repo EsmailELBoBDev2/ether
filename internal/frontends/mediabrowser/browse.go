@@ -1268,6 +1268,9 @@ func (i *instance) pageWithVersion(w http.ResponseWriter, r *http.Request, v *fr
 }
 
 func (i *instance) pageWithCount(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, page frontend.Page, offset int, anchor frontend.RatingKey, version string, count *bool) {
+	if page.Expanding {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	if !beginItemPage(w, r) {
 		return
 	}
@@ -1880,6 +1883,9 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if countOnly {
+		if page.Expanding {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		i.replyItems(w, r, i.queryResult([]any{}, page.Total, offset))
 		return
 	}

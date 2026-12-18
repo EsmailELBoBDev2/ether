@@ -172,7 +172,7 @@ func pendingQueue(err error) (*queuedPending, bool) {
 func (e *pendingError) Error() string   { return e.err.Error() }
 func (e *pendingError) Unwrap() []error { return []error{e.err, ErrPending} }
 
-// pending marks err (core.ErrNotCached) as a download left on the account.
+// pending marks an acquisition error as a download left on the account.
 func pending(torrentID string, err error) error {
 	if torrentID == "" {
 		return err
@@ -258,6 +258,26 @@ func (r AcquireRequest) cleanupAdded(ctx context.Context, reason claimReason, ad
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	return r.removeTrial(ctx, att, reason, id, r.mayRemove, remove)
+}
+
+// finishCancelledTrial settles an acknowledged, unfinished add when its caller
+// stops waiting. Preserve the cancellation and name the pending item only if
+// cleanup leaves it on the account. Use the provider's regular cleanup so
+// the removal gate has the same ownership checks and detached context.
+func (r AcquireRequest) finishCancelledTrial(ctx context.Context, err error, id string, unfinishedAdd bool, cleanup func(claimReason) bool) error {
+	if !unfinishedAdd || !acquireCancelled(ctx, err) {
+		return err
+	}
+	if !r.CachedOnly {
+		r.claims.attemptFor(id).noteTrial(reasonUncachedTrial)
+	} else if cleanup(reasonUncachedTrial) {
+		return err
+	}
+	return pending(id, err)
+}
+
+func acquireCancelled(ctx context.Context, err error) bool {
+	return err != nil && ctx.Err() != nil && (errors.Is(err, ctx.Err()) || errors.Is(err, context.Cause(ctx)))
 }
 
 // recordPositionalCache leaves unanswered hashes unknown.

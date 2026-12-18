@@ -240,6 +240,15 @@ func (p *accountPacer) writeAnswer(ctx context.Context, key answerKey, a learned
 		a.fileFill = answerFileFillPrefix + rand.Text()
 		stored = a.fileFill
 	}
+	timeout := 2 * time.Second
+	cancelledPending := a.verdict == answerPending && ctx.Err() != nil
+	if cancelledPending {
+		// The provider acknowledged the item before cancellation. Keep the
+		// account and hash ownership checks live while recording its ID.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), timeout)
+		defer cancel()
+	}
 	if !clusterGuard(ctx).current(ctx) {
 		return
 	}
@@ -261,15 +270,17 @@ func (p *accountPacer) writeAnswer(ctx context.Context, key answerKey, a learned
 	if p.answers == nil || p.answers.db == nil {
 		return
 	}
-	timeout := 2 * time.Second
 	if a.verdict == answerCached && store.DialectOf(p.answers.db) == store.SQLite {
 		timeout = 250 * time.Millisecond
 	}
-	if owner == nil || owner.cancelKeep == nil {
-		ctx = context.WithoutCancel(ctx)
+	if !cancelledPending {
+		if owner == nil || owner.cancelKeep == nil {
+			ctx = context.WithoutCancel(ctx)
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	if p.persistAnswer(ctx, p.answers.db, key, a, stored) == nil && a.fileFill != "" {
 		p.answers.queueFiles(answerFileWrite{
 			account: p.identity, key: key, expected: a.fileFill, files: string(files),

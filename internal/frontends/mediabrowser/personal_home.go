@@ -1046,10 +1046,32 @@ func (i *instance) notePersonalDelivery(r *http.Request, v *frontend.Viewer, she
 		i.queuePersonalCredit(v, dev, shelf.placement, shelf.viewID, shelf.row, titles)
 		return
 	}
-	i.reportPersonalImpression(r.Context(), v, dev, shelf.row.Handle)
+	i.queuePersonalImpressions(v, dev, []string{shelf.row.Handle})
 	for _, title := range titles {
 		i.credits.remember(v.ID, dev.ID, ids.RatingKeyGUID(title.Key), shelf.row.Handle)
 	}
+}
+
+// MediaBrowser clients do not report delivery themselves. Claim impressions
+// off the browse request so the shared receipt write never blocks the read.
+func (i *instance) queuePersonalImpressions(v *frontend.Viewer, dev frontend.Device, handles []string) {
+	if v == nil || len(handles) == 0 {
+		return
+	}
+	if _, ok := i.host.Experience.(frontend.RowInteractionReporter); !ok {
+		return
+	}
+	viewer := *v
+	i.startBackground(func(ctx context.Context) {
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		for _, handle := range handles {
+			if ctx.Err() != nil {
+				return
+			}
+			i.reportPersonalImpression(ctx, &viewer, dev, handle)
+		}
+	})
 }
 
 func (i *instance) reportPersonalImpression(ctx context.Context, v *frontend.Viewer, dev frontend.Device, handle string) {

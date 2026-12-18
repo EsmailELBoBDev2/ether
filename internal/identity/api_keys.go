@@ -273,8 +273,6 @@ func (k *APIKeys) Resolve(ctx context.Context, surface, credential string) (*cor
 	return &v, info, nil
 }
 
-// Revoke immediately revokes an API key identified either by its plaintext key
-// or by its non-secret list handle. Returns the revoked key ID (or 0 if none).
 const apiKeyActivityKind = "API key activity"
 
 const apiKeyActivitySQL = `UPDATE identity_api_keys SET last_used=? WHERE id=? AND revoked_at=0 AND last_used<?`
@@ -291,6 +289,8 @@ func (k *APIKeys) enqueueActivity(id, at int64) bool {
 	return k.touches.Load().Enqueue(id, at)
 }
 
+// Revoke immediately revokes an API key identified either by its plaintext key
+// or by its non-secret list handle. Returns the revoked key ID (or 0 if none).
 func (k *APIKeys) Revoke(ctx context.Context, surface, keyOrHandle string) (int64, error) {
 	if k == nil {
 		return 0, errors.New("identity: api keys unavailable")

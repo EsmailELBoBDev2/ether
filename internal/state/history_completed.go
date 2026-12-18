@@ -2,6 +2,8 @@ package state
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"strconv"
 	"strings"
 	"time"
@@ -88,6 +90,17 @@ func (s *State) CompletedCounts(ctx context.Context, userID int64, from, to time
 	if userID <= 0 || !to.After(from) {
 		return 0, 0, nil
 	}
+	err = s.db.QueryRowContext(ctx, `SELECT COALESCE(m.total,0), COALESCE(s.total,0)
+		FROM state_review_calendar c
+		LEFT JOIN state_review_counts m ON m.user_id=? AND m.start_at=c.start_at AND m.kind=1
+		LEFT JOIN state_review_counts s ON s.user_id=? AND s.start_at=c.start_at AND s.kind=2
+		WHERE c.start_at=? AND c.end_at=?`, userID, userID, from.UnixNano(), to.UnixNano()).Scan(&movies, &shows)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return movies, shows, err
+	}
+	// The interface also accepts arbitrary windows, including a calendar
+	// window from a timezone different from the one in the database.
+
 	err = s.db.QueryRowContext(ctx, completedCountsQuery, userID, from.UnixNano(), to.UnixNano()).Scan(&movies, &shows)
 	return movies, shows, err
 }

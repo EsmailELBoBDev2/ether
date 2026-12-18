@@ -62,7 +62,7 @@ func (s *Session) noteVelaReadLocked(req pullRequest, end time.Time, t, n int, d
 		if consecutive {
 			s.velaLastRead.slow += previous.slow
 		}
-		if s.velaLastRead.slow == 3 {
+		if s.velaLastRead.slow >= 3 {
 			s.prepareVelaBoundaryLocked(t, n+1, kbps, lead, true)
 		}
 	} else if consecutive && previous.lead >= 0 && lead > previous.lead && lead >= 2*time.Second && !s.playbackBuffering {

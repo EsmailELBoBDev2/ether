@@ -987,8 +987,8 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		}
 	}
 	httpExt := ""
-	if !dec.VideoCopy && request.Decision.ClientOpeningCopyKbps > 0 {
-		dec.ClientOpeningCopyKbps = request.Decision.ClientOpeningCopyKbps
+	if !dec.VideoCopy {
+		dec.ClientOpeningCopyKbps = max(dec.ClientOpeningCopyKbps, request.Decision.ClientOpeningCopyKbps, unpinnedDecision.ClientOpeningCopyKbps)
 	}
 	if req.Format == frontend.StreamHTTP {
 		httpExt = httpStreamExt(dec.Container, dec.AudioCodec)

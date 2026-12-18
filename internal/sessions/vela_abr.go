@@ -88,11 +88,12 @@ func (b *Broker) velaOpeningSet(ps *core.PlaySession, s *brokerSession, request 
 	policy.MaxWidth, policy.MaxHeight = hint.Viewport.Width, hint.Viewport.Height
 	if dec.VideoCopy {
 		peak := transcode.VerifiedCopyPeakKbps(ps.Info, request.SegmentDuration)
-		if !s.caps.Remote && policy.RouteKbps == 0 && policy.SustainableKbps == 0 {
+		if !s.caps.Remote && policy.SustainableKbps == 0 {
 			// When the switching clock is unverified, keep the original
 			// on a standalone copy timeline with separate fixed choices.
 			copyPeak := transcode.HLSCopyPeakKbps(ps.Info, request.SegmentDuration)
-			if peak <= 0 && (hardCap == 0 || copyPeak > 0 && copyPeak <= hardCap) {
+			if peak <= 0 && (policy.RouteKbps == 0 || copyPeak > 0 && policy.Fits(copyPeak)) &&
+				(hardCap == 0 || copyPeak > 0 && copyPeak <= hardCap) {
 				request.VelaOpening = nil
 				return dec, nil, nil, "local_video_copy"
 			}

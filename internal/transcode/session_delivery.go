@@ -350,11 +350,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		waitTail := availability == segmentFinalizing
 		if stale && !waitTail && !s.replacementCoversSegmentLocked(t, dependency) {
 			s.mu.Unlock()
-			if s.fixedVelaQuality {
-				http.Error(w, "segment no longer available", http.StatusGone)
-			} else {
-				writeStartError(errStartSuperseded)
-			}
+			writeStartError(errStartSuperseded)
 			return
 		}
 

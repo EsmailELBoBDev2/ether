@@ -821,9 +821,9 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		// also has no rows, let this build join their first publication.
 		m, shared = e.waitForPageModel(ctx, &u, hc, exclusionSig)
 		m, chartVersion = withSharedChart(m, shared)
-		if m == nil {
-			core.ReportHomeWorkPending(ctx)
-		}
+	}
+	if core.HomeWaitsForModel(ctx) && (m == nil || m.degraded && len(m.rows) == 0) {
+		core.ReportHomeWorkPending(ctx)
 	}
 	if m == nil {
 		return p
@@ -979,6 +979,9 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 			}
 			members, revision, scoped, err := e.opts.LibraryMembers(ctx, key.library, poolKeys)
 			if err != nil {
+				if core.HomeWaitsForModel(ctx) {
+					core.ReportHomeWorkPending(ctx)
+				}
 				e.log.Warn("personalize: library membership unavailable", "library", key.library, "err", err)
 				return p
 			}

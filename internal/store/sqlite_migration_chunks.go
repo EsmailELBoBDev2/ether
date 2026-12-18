@@ -8,7 +8,6 @@ import (
 )
 
 func migrateSQLiteChunks(ctx context.Context, db *sql.DB, m migration) error {
-	ctx = WithSQLiteBackgroundWriter(ctx)
 	if _, err := db.ExecContext(ctx, createMigrationProgress); err != nil {
 		return err
 	}

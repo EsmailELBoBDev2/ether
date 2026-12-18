@@ -113,10 +113,9 @@ func (g *writeGate) endMaintenance() {
 	g.mu.Unlock()
 }
 
-// writerBusyTimeout bounds SQLite's writer wait and PostgreSQL background
-// writer statements, including locks taken by those statements.
-const writerBusyTimeout = 10 * time.Second
-const writeGateWait = writerBusyTimeout
+// writeGateWait matches busy_timeout: a writer that waits longer fails the
+// way SQLite would have.
+const writeGateWait = 10 * time.Second
 
 var errWriteGateTimeout = errors.New("database is locked (waited 10s for this process's other writer)")
 

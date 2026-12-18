@@ -252,13 +252,13 @@ func (c *Catalog) startHydration(ctx context.Context, refreshKey string, block b
 	} else {
 		bg, cancel = context.WithTimeout(bg, hydrateBudget)
 	}
+	if !block || noReadWait(ctx) {
+		bg = store.WithBackgroundDB(bg)
+	}
 	go func() {
 		defer c.background.Done()
 		defer cancel()
 		h.val, h.err = fetch(bg)
-		if canonicalTV && bg.Err() == nil && store.PostgresWriterTimedOut(h.err) {
-			h.err = errors.Join(core.ErrDetailPending, h.err)
-		}
 		if h.err != nil && bg.Err() == nil && !h.isPublished() && !errors.Is(h.err, core.ErrDetailPending) {
 			c.noteRefreshMiss(refreshKey, h.err)
 		}

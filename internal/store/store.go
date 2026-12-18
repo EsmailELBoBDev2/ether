@@ -466,7 +466,7 @@ func openSQLiteWithOptions(ctx context.Context, path string, opts Options) (*sql
 		}
 		dsn := sqliteFileURI(path) + "?mode=rw&cache=private&_txlock=immediate"
 		return openSQLitePool(dsn, sqliteIdleConns, false,
-			fmt.Sprintf("busy_timeout(%d)", writerBusyTimeout.Milliseconds()),
+			"busy_timeout(10000)",
 			fmt.Sprintf("cache_size(%d)", -cacheKiB),
 			"foreign_keys(1)",
 			fmt.Sprintf("journal_size_limit(%d)", journalSizeLimit),
@@ -729,6 +729,7 @@ func ApplyDeferredIndex(ctx context.Context, db *sql.DB, component string) error
 }
 
 func migrateSQLiteSteps(ctx context.Context, db *sql.DB, log *slog.Logger, progress func(Progress), steps []migration) error {
+	ctx = WithSQLiteBackgroundWriter(ctx)
 	if log == nil {
 		log = storeLog()
 	}

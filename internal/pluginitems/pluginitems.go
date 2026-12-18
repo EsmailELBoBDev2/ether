@@ -628,7 +628,7 @@ func New(ctx context.Context, db *sql.DB, o Options) (*Service, error) {
 	if o.MaxPluginItems <= 0 {
 		o.MaxPluginItems = DefaultMaxPluginItems
 	}
-	bgCtx, bgCancel := context.WithCancel(context.Background())
+	bgCtx, bgCancel := context.WithCancel(store.WithBackgroundDB(context.Background()))
 	s := &Service{
 		db:                db,
 		log:               o.Logger.With("component", "pluginitems"),

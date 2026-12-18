@@ -145,16 +145,11 @@ func (s *RowViewService) openVelaRow(id string, req frontend.RowViewRequest) (ve
 	return token, true
 }
 
-// A row token is portable between nodes. After an eviction, rebuild its
-// placement once and accept only the exact content named by the token.
-func (s *RowViewService) loadVelaRow(ctx context.Context, id string, first frontend.RowViewPageRequest) (storedVisit, error) {
-	rows, err := s.loadVelaRows(ctx, []string{id}, first)
-	return rows[id], err
-}
-
-// loadVelaRows rebuilds a lost visit once per placement. The token's digest
-// still has to match the rebuilt row before its original time and expiry
-// can be restored, including on a node that never served the first page.
+// A row token is portable between nodes. loadVelaRows rebuilds a lost visit
+// once per placement and accepts only the exact content named by the token:
+// the token's digest still has to match the rebuilt row before its original
+// time and expiry can be restored, including on a node that never served the
+// first page.
 func (s *RowViewService) loadVelaRows(ctx context.Context, ids []string, first frontend.RowViewPageRequest) (map[string]storedVisit, error) {
 	out := make(map[string]storedVisit, len(ids))
 	base := frontend.RowViewRequest{Viewer: first.Viewer, Device: first.Device, Protocol: first.Protocol}

@@ -50,7 +50,8 @@ type VelaOpeningPolicy struct {
 
 func (p VelaOpeningPolicy) Fits(peakKbps int) bool {
 	return (p.SustainableKbps <= 0 || peakKbps <= p.SustainableKbps) &&
-		(p.RouteKbps <= 0 || int64(peakKbps)*6 <= int64(p.RouteKbps)*5)
+		(p.RouteKbps <= 0 || int64(peakKbps)*6 <= int64(p.RouteKbps)*5) &&
+		(p.SourceRouteKbps <= 0 || int64(peakKbps)*6 <= int64(p.SourceRouteKbps)*5)
 }
 
 type HLSRequest struct {

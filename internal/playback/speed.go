@@ -241,7 +241,29 @@ func mediaBps(info core.MediaInfo, size int64) float64 {
 	return 0
 }
 
+// VelaOpeningSourceLocal reports whether the opened source can be read locally.
+func (m *Manager) VelaOpeningSourceLocal(ctx context.Context, ps *core.PlaySession) bool {
+	if ps == nil {
+		return false
+	}
+	if _, local := ps.Source.(core.LocalFileSource); local {
+		return true
+	}
+	if ps.Resolution == nil {
+		return false
+	}
+	if cache, ok := m.deps.Cache.(interface {
+		ReleaseCacheStates(context.Context, []string) map[string]core.ReleaseCacheState
+	}); ok {
+		id := ps.SourceReleaseID()
+		state := cache.ReleaseCacheStates(ctx, []string{id})[id]
+		return core.CacheComplete(state.Bytes, state.Size)
+	}
+	return ps.Resolution.CacheTier == 2
+}
+
 // RecentSourceRouteKbps reports raw measured input capacity for ABR admission.
+// The caller checks local cache coverage before using this measurement.
 func (m *Manager) RecentSourceRouteKbps(ps *core.PlaySession) int {
 	if remoteSourceBitrate(ps) == 0 {
 		return 0
@@ -257,7 +279,7 @@ func (m *Manager) RecentSourceRouteKbps(ps *core.PlaySession) int {
 func (m *Manager) SourceRateBudget(ps *core.PlaySession) (sourceKbps, outputKbps int) {
 	need := remoteSourceBitrate(ps)
 	measured, ok := m.deps.Resolver.(interface{ RecentPlaybackSourceRate(core.Release) float64 })
-	if need == 0 || !ok {
+	if need == 0 || !ok || m.VelaOpeningSourceLocal(context.Background(), ps) {
 		return 0, 0
 	}
 	rate := measured.RecentPlaybackSourceRate(ps.Resolution.Release)
@@ -272,7 +294,7 @@ func (m *Manager) SourceRateBudget(ps *core.PlaySession) (sourceKbps, outputKbps
 // rate has been measured. Encoding still reads the original source.
 func (m *Manager) ColdCopyRateBudget(ps *core.PlaySession) (sourceKbps, outputKbps int) {
 	need := remoteSourceBitrate(ps)
-	if need == 0 {
+	if need == 0 || m.VelaOpeningSourceLocal(context.Background(), ps) {
 		return 0, 0
 	}
 	if measured, ok := m.deps.Resolver.(interface{ RecentPlaybackSourceRate(core.Release) float64 }); ok &&

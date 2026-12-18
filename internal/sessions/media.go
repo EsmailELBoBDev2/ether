@@ -743,7 +743,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		var limits []core.QualityLimitation
 		var unavailable string
 		if budgetedOpening {
-			base, variants, limits, unavailable = b.velaOpeningSet(ps, s, &request, dec, req.VelaABR, request.AdaptiveMaxKbps)
+			base, variants, limits, unavailable = b.velaOpeningSet(ctx, ps, s, &request, dec, req.VelaABR, request.AdaptiveMaxKbps)
 			if unavailable == "bitrate_limit" {
 				return "", &frontend.NoCompatiblePathError{RejectedPaths: []frontend.RejectedPlaybackPath{{Path: "hls", Reasons: []string{"bitrate_limit"}}}}
 			}

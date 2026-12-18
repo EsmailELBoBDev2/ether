@@ -21,7 +21,7 @@ type velaDeliveryLimit struct {
 
 const velaDeliveryLifetime = 90 * time.Second
 
-func (b *Broker) velaOpeningPolicy(s *brokerSession, ps *core.PlaySession, hint *frontend.VelaABRHint) *core.VelaOpeningPolicy {
+func (b *Broker) velaOpeningPolicy(s *brokerSession, ps *core.PlaySession, hint *frontend.VelaABRHint, localSource bool) *core.VelaOpeningPolicy {
 	key := velaDeliveryKey{s.public.ViewerID, s.clientID, s.caps.ClientIP, hint.NetworkClass}
 	policy := &core.VelaOpeningPolicy{EpisodeOffset: ps.SegmentStart}
 	now := b.deps.Now()
@@ -36,18 +36,27 @@ func (b *Broker) velaOpeningPolicy(s *brokerSession, ps *core.PlaySession, hint 
 	}
 	policy.SustainableKbps = hint.SustainableBitrateKbps
 	clientHistory := hint.EstimateSource == "history" && hint.SustainableBitrateKbps > 0
-	policy.Uncertain = !clientHistory || policy.RouteKbps <= 0
-	if !clientHistory && policy.RouteKbps <= 0 {
+	policy.Uncertain = !clientHistory && policy.RouteKbps <= 0
+	if policy.Uncertain {
 		policy.SeedHeight = 1080
 		if hint.NetworkClass == "metered" {
 			policy.SeedHeight = 720
 		}
 	}
-	if meter, ok := b.deps.Playback.(interface{ RecentSourceRouteKbps(*core.PlaySession) int }); ok {
+	if meter, ok := b.deps.Playback.(interface{ RecentSourceRouteKbps(*core.PlaySession) int }); ok && !localSource {
 		policy.SourceRouteKbps = meter.RecentSourceRouteKbps(ps)
-		policy.RouteKbps = stricterLimit(policy.RouteKbps, policy.SourceRouteKbps)
 	}
 	return policy
+}
+
+func (b *Broker) velaOpeningSourceLocal(ctx context.Context, ps *core.PlaySession) bool {
+	if source, ok := b.deps.Playback.(interface {
+		VelaOpeningSourceLocal(context.Context, *core.PlaySession) bool
+	}); ok {
+		return source.VelaOpeningSourceLocal(ctx, ps)
+	}
+	_, local := ps.Source.(core.LocalFileSource)
+	return local || ps.Resolution != nil && ps.Resolution.CacheTier == 2
 }
 
 // VelaDirectOpeningFits checks the progressive file against the same delivery
@@ -68,14 +77,14 @@ func (b *Broker) VelaDirectOpeningFits(ctx context.Context, access frontend.Sess
 	if hint == nil {
 		hint = &frontend.VelaABRHint{NetworkClass: "unmetered"}
 	}
-	policy := b.velaOpeningPolicy(s, ps, hint)
+	policy := b.velaOpeningPolicy(s, ps, hint, b.velaOpeningSourceLocal(ctx, ps))
 	if s.caps.Remote && policy.SeedHeight > 0 && core.ResolutionTier(video.Width, video.Height) == 2160 {
 		return false
 	}
 	// Match the LAN copy policy. With no client hint, use a measured route
 	// if available and otherwise keep the client's ordinary transport choice.
 	if hint.EstimateSource == "" || !s.caps.Remote && hint.NetworkClass != "metered" {
-		if policy.RouteKbps == 0 && policy.SustainableKbps == 0 {
+		if policy.RouteKbps == 0 && policy.SourceRouteKbps == 0 && policy.SustainableKbps == 0 {
 			return true
 		}
 		policy.Uncertain = false
@@ -109,8 +118,8 @@ func (b *Broker) noteVelaDelivery(key velaDeliveryKey, kbps int) {
 	b.velaDelivery[key] = velaDeliveryLimit{kbps, now}
 }
 
-func (b *Broker) velaOpeningSet(ps *core.PlaySession, s *brokerSession, request *core.HLSRequest, dec core.Decision, hint *frontend.VelaABRHint, hardCap int) (core.Decision, []core.QualityVariant, []core.QualityLimitation, string) {
-	policy := b.velaOpeningPolicy(s, ps, hint)
+func (b *Broker) velaOpeningSet(ctx context.Context, ps *core.PlaySession, s *brokerSession, request *core.HLSRequest, dec core.Decision, hint *frontend.VelaABRHint, hardCap int) (core.Decision, []core.QualityVariant, []core.QualityLimitation, string) {
+	policy := b.velaOpeningPolicy(s, ps, hint, b.velaOpeningSourceLocal(ctx, ps))
 	request.VelaOpening = policy
 
 	// A viewport influences the opening encode selection. The ladder still
@@ -122,7 +131,7 @@ func (b *Broker) velaOpeningSet(ps *core.PlaySession, s *brokerSession, request 
 			// When the switching clock is unverified, keep the original
 			// on a standalone copy timeline with separate fixed choices.
 			copyPeak := transcode.HLSCopyPeakKbps(ps.Info, request.SegmentDuration)
-			if peak <= 0 && (policy.RouteKbps == 0 && policy.SustainableKbps == 0 || copyPeak > 0 && policy.Fits(copyPeak)) &&
+			if peak <= 0 && (policy.RouteKbps == 0 && policy.SourceRouteKbps == 0 && policy.SustainableKbps == 0 || copyPeak > 0 && policy.Fits(copyPeak)) &&
 				(hardCap == 0 || copyPeak > 0 && copyPeak <= hardCap) {
 				request.VelaOpening = nil
 				return dec, nil, nil, "local_video_copy"

@@ -27,11 +27,10 @@ import (
 //   - year_pending is 1 for a movie whose year is still to correct
 //     (year_source='').
 //
-// Like catalog_browse_tally, writers append signed deltas to
-// catalog_stats_tally_delta from triggers in the writing transaction, never
-// updating the shared rows in place, and the catalogue's background loop
-// folds them in. A read sums the few tally rows and the pending deltas in
-// one statement, so it is exact whatever has been folded.
+// Writers emit signed deltas in the writing transaction. SQLite folds
+// them immediately; PostgreSQL appends them for the background fold to
+// avoid contention on the shared tally rows. A read sums the tally and
+// any pending deltas in one statement.
 //
 // Only the home-release split reads the clock (a movie counts once it is
 // released by now). The tally holds every known release; the read takes
@@ -63,20 +62,31 @@ func statsYearSQL(a string) string {
 // originating transaction. PostgreSQL keeps its append-only write path to
 // avoid having unrelated catalogue writers contend on a handful of rows.
 func init() {
-	store.RegisterAfter("catalog_stats_sqlite_fold", "catalog")
-	store.Register("catalog_stats_sqlite_fold", 1, `
-INSERT INTO catalog_stats_tally(kind,browsable,home,year_pending,n)
- SELECT kind,browsable,home,year_pending,SUM(d) FROM catalog_stats_tally_delta
- GROUP BY kind,browsable,home,year_pending
- ON CONFLICT(kind,browsable,home,year_pending) DO UPDATE SET n=catalog_stats_tally.n+excluded.n;
-DELETE FROM catalog_stats_tally_delta;
+	const component = "catalog_stats_sqlite_fold"
+	store.RegisterAfter(component, "catalog")
+	const fold = `
 CREATE TRIGGER catalog_stats_tally_sqlite_fold AFTER INSERT ON catalog_stats_tally_delta BEGIN
  INSERT INTO catalog_stats_tally(kind,browsable,home,year_pending,n)
  VALUES(NEW.kind,NEW.browsable,NEW.home,NEW.year_pending,NEW.d)
  ON CONFLICT(kind,browsable,home,year_pending) DO UPDATE SET n=catalog_stats_tally.n+excluded.n;
+ DELETE FROM catalog_stats_tally
+ WHERE kind=NEW.kind AND browsable=NEW.browsable AND home=NEW.home AND year_pending=NEW.year_pending AND n=0;
  DELETE FROM catalog_stats_tally_delta WHERE id=NEW.id;
-END;`)
-	store.RegisterDialect("catalog_stats_sqlite_fold", 1, store.Postgres, "")
+END;`
+	store.Register(component, 1, `
+INSERT INTO catalog_stats_tally(kind,browsable,home,year_pending,n)
+ SELECT kind,browsable,home,year_pending,SUM(d) FROM catalog_stats_tally_delta
+ GROUP BY kind,browsable,home,year_pending
+ ON CONFLICT(kind,browsable,home,year_pending) DO UPDATE SET n=catalog_stats_tally.n+excluded.n;
+DELETE FROM catalog_stats_tally_delta;`+fold)
+	store.RegisterDialect(component, 1, store.Postgres, "")
+	// Existing SQLite databases can have empty buckets but no pending
+	// deltas, so the background fold would never visit those buckets.
+	store.Register(component, 2, `
+DELETE FROM catalog_stats_tally WHERE n=0;
+DROP TRIGGER catalog_stats_tally_sqlite_fold;
+`+fold)
+	store.RegisterDialect(component, 2, store.Postgres, "")
 }
 
 func statsBackfill(d store.Dialect) string {

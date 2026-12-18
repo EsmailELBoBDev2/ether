@@ -1463,156 +1463,85 @@ func (c *Catalog) nextStoredEpisodes(ctx context.Context, episodes []core.Rating
 	if load == nil {
 		load = c.storedSuccessorDetails
 	}
-	type window struct {
-		from      core.RatingKey
-		query     string
-		args      []any
-		candidate core.RatingKey
-	}
-	now := c.now()
-	// Keep the original eight-successor window. Return one eligible key per
-	// show and hydrate those keys together. Only a rejected candidate needs
-	// another indexed read of its window.
-	var order []*window
-	for _, episode := range episodes {
-		if episode.Kind() != core.KindEpisode {
-			continue
-		}
-		order = append(order, &window{from: episode})
-	}
-	// Each successor window is one UNION arm. Use the compound-select
-	// boundary so the activity window does not cross several SQL batches.
-	const showsPerStatement = 500
-	for start := 0; start < len(order); start += showsPerStatement {
-		part := order[start:min(start+showsPerStatement, len(order))]
-		var byKey map[core.RatingKey]core.Title
-		var choices map[core.RatingKey]showOrder
-		if c.canProjectAlternateOrders() {
-			keys := make([]core.RatingKey, len(part))
-			for i, w := range part {
-				keys[i] = w.from
-			}
-			filter, bind := c.keyMembership("key", false, keys)
-			anchors, err := c.scanTitleKeys(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE `+filter, bind...)
-			if err != nil {
-				return nil, err
-			}
-			showKeys := make([]core.RatingKey, 0, len(anchors))
-			byKey = make(map[core.RatingKey]core.Title, len(anchors))
-			for _, t := range anchors {
-				showKeys = append(showKeys, t.ShowKey)
-				byKey[t.Key] = t
-			}
-			choices, err = c.readShowOrders(ctx, showKeys)
-			if err != nil {
-				return nil, err
-			}
-		}
-
-		for _, w := range part {
-			anchor := byKey[w.from]
-			choice, known := choices[anchor.ShowKey]
-			if known && providerLayout(&choice.title, choice.order) {
-				cond := ` WHERE e.show_key=? AND e.provider=? AND e.order_kind=? AND e.season>0 AND ((e.provider<>'manual' AND d.key IS NULL AND e.air_date<>'' AND e.air_date<=?) OR ((e.provider='manual' OR d.key IS NOT NULL) AND t.release_known=1 AND t.released_ts<=?)) AND t.adult=0
- AND (a.episode_key IS NOT NULL AND (e.season>a.season OR (e.season=a.season AND e.episode>a.episode))
- OR (a.episode_key IS NULL AND (?=0 OR e.air_date>?)))`
-				bind := []any{w.from, anchor.ShowKey, choice.order.Source, choice.order.Kind, now.UTC().Format(time.DateOnly), now.Unix(), anchor.Season, anchor.Released.UTC().Format(time.DateOnly)}
-				if uid != nil {
-					cond += ` AND NOT EXISTS(SELECT 1 FROM state_watch w WHERE w.user_id=? AND w.rating_key=t.key AND ` + continueFinishedSQL("w") + `)`
-					bind = append(bind, *uid)
-				}
-				w.query = `FROM catalog_order_episodes e JOIN catalog_titles t ON t.key=e.episode_key
- LEFT JOIN catalog_title_overrides d ON d.key=e.episode_key AND d.field='releaseDate'
- LEFT JOIN catalog_order_episodes a ON a.show_key=e.show_key AND a.provider=e.provider AND a.order_kind=e.order_kind AND a.episode_key=?` +
-					cond + ` ORDER BY e.season,e.episode LIMIT 1 OFFSET ?`
-				w.args = bind
-				continue
-			}
-			show := anchor.ShowKey
-			season, episode := anchor.Season, anchor.Episode
-			if show == 0 && !w.from.Allocated() {
-				show, season, episode = core.ShowKey(w.from.TMDB()), w.from.Season(), w.from.Episode()
-			}
-			if show == 0 {
-				continue
-			}
-			cond := `season>0 AND key<5000000000000000 AND (season,episode)>(?,?)`
-			wargs := []any{show, season, episode}
-			if season <= 0 {
-				cond, wargs = `season>0 AND key<5000000000000000`, []any{show}
-			}
-			if uid != nil {
-				cond += ` AND NOT EXISTS(SELECT 1 FROM state_watch watched WHERE watched.user_id=? AND watched.rating_key=catalog_titles.key AND ` + continueFinishedSQL("watched") + ` LIMIT 1 OFFSET 0)`
-				wargs = append(wargs, *uid)
-			}
-			w.query = `FROM (SELECT key,season,episode,adult,released_ts,release_known FROM catalog_titles` +
-				c.indexedBy("catalog_titles_show") + ` WHERE type='episode' AND show_key=? AND ` + cond +
-				` ORDER BY season,episode LIMIT 8) AS t
- WHERE t.adult=0 AND t.release_known=1 AND t.released_ts<=? ORDER BY t.season,t.episode LIMIT 1 OFFSET ?`
-			w.args = append(wargs, now.Unix())
+	var keys []core.RatingKey
+	for _, key := range episodes {
+		if key.Kind() == core.KindEpisode {
+			keys = append(keys, key)
 		}
 	}
-	open := order[:0]
-	for _, w := range order {
-		if w.query != "" {
-			open = append(open, w)
+	if len(keys) == 0 {
+		return out, nil
+	}
+	var anchors map[core.RatingKey]core.Title
+	var choices map[core.RatingKey]showOrder
+	if c.canProjectAlternateOrders() {
+		filter, bind := c.keyMembership("key", false, keys)
+		rows, err := c.scanTitleKeys(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE `+filter, bind...)
+		if err != nil {
+			return nil, err
+		}
+		shows := make([]core.RatingKey, 0, len(rows))
+		anchors = make(map[core.RatingKey]core.Title, len(rows))
+		for _, t := range rows {
+			shows = append(shows, t.ShowKey)
+			anchors[t.Key] = t
+		}
+		choices, err = c.readShowOrders(ctx, shows)
+		if err != nil {
+			return nil, err
 		}
 	}
-	for offset := 0; len(open) > 0 && offset < 8; offset++ {
-		keys := make([]any, 0, len(open))
-		for start := 0; start < len(open); start += showsPerStatement {
-			part := open[start:min(start+showsPerStatement, len(open))]
-			branches := make([]string, 0, len(part))
-			var args []any
-			for i, w := range part {
-				w.candidate = 0
-				branches = append(branches, `SELECT * FROM (SELECT t.key,`+strconv.Itoa(i)+` AS w `+w.query+`) AS candidate`)
-				args = append(args, w.args...)
-				args = append(args, offset)
-			}
-			rows, err := c.db.QueryContext(ctx, strings.Join(branches, ` UNION ALL `), args...)
-			if err != nil {
-				return nil, err
-			}
-			for rows.Next() {
-				var key core.RatingKey
-				var i int
-				if err := rows.Scan(&key, &i); err != nil {
-					rows.Close()
-					return nil, err
-				}
-				part[i].candidate = key
-				keys = append(keys, int64(key))
-			}
-			err = rows.Err()
-			rows.Close()
-			if err != nil {
-				return nil, err
+	var windows [][]any
+	for _, key := range keys {
+		anchor := anchors[key]
+		choice, known := choices[anchor.ShowKey]
+		provider, kind, airDate := "", "", ""
+		show, season, episode := anchor.ShowKey, anchor.Season, anchor.Episode
+		if known && providerLayout(&choice.title, choice.order) {
+			provider, kind = string(choice.order.Source), string(choice.order.Kind)
+			airDate = anchor.Released.UTC().Format(time.DateOnly)
+		} else if show == 0 && !key.Allocated() {
+			show, season, episode = core.ShowKey(key.TMDB()), key.Season(), key.Episode()
+		}
+		if show != 0 {
+			windows = append(windows, []any{key, show, season, episode, provider, kind, airDate})
+		}
+	}
+	if len(windows) == 0 {
+		return out, nil
+	}
+	candidates, err := c.storedSuccessorWindows(ctx, windows, uid)
+	if err != nil {
+		return nil, err
+	}
+	var wanted []any
+	seen := map[core.RatingKey]bool{}
+	for _, window := range candidates {
+		for _, key := range window {
+			if !seen[key] {
+				seen[key] = true
+				wanted = append(wanted, int64(key))
 			}
 		}
-		got := map[core.RatingKey]core.Title{}
-		if len(keys) > 0 {
-			rows, err := load(ctx, keys)
-			if err != nil {
-				return nil, err
-			}
-			for _, t := range rows {
-				got[t.Key] = t
+	}
+	if len(wanted) == 0 {
+		return out, nil
+	}
+	rows, err := load(ctx, wanted)
+	if err != nil {
+		return nil, err
+	}
+	got := make(map[core.RatingKey]core.Title, len(rows))
+	for _, t := range rows {
+		got[t.Key] = t
+	}
+	for from, window := range candidates {
+		for _, key := range window {
+			if t, ok := got[key]; ok && c.visibleTitle(&t) {
+				out[from] = &t
+				break
 			}
 		}
-		retry := open[:0]
-		for _, w := range open {
-			if w.candidate == 0 {
-				continue
-			}
-			if t, ok := got[w.candidate]; ok && c.visibleTitle(&t) {
-				t := t
-				out[w.from] = &t
-				continue
-			}
-			retry = append(retry, w)
-		}
-		open = retry
 	}
 	return out, nil
 }

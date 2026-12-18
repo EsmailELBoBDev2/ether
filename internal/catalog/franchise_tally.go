@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -455,37 +456,26 @@ func (c *Catalog) FranchiseVisibleCounts(ctx context.Context, f core.Filter, col
 	if err != nil {
 		return nil, err
 	}
+	encoded, _ := json.Marshal(collectionIDs)
+	query := `WITH requested(id) AS (` + jsonIntegerRows(c.db) + `)
+		SELECT r.id,(SELECT COUNT(*) FROM catalog_titles t` + c.indexedBy("catalog_franchise_member_order") + `
+			WHERE t.collection_id>0 AND t.collection_id=r.id AND ` + where + `) FROM requested r`
+	rows, err := c.db.QueryContext(ctx, query, append([]any{string(encoded)}, baseArgs...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
 	out := make(map[int]int, len(collectionIDs))
-	for part := range store.Chunks(collectionIDs, 400) {
-		args := make([]any, 0, len(part)+len(baseArgs))
-		for _, id := range part {
-			args = append(args, id)
-		}
-		args = append(args, baseArgs...)
-		rows, err := c.db.QueryContext(ctx, `SELECT t.collection_id, COUNT(*)
-			FROM catalog_titles AS t
-			WHERE t.collection_id IN (`+placeholders(len(part))+`) AND `+where+`
-			GROUP BY t.collection_id`, args...)
-		if err != nil {
+	for rows.Next() {
+		var id, n int
+		if err := rows.Scan(&id, &n); err != nil {
 			return nil, err
 		}
-		for rows.Next() {
-			var id, n int
-			if err := rows.Scan(&id, &n); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			if n > 0 {
-				out[id] = n
-			}
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return nil, err
+		if n > 0 {
+			out[id] = n
 		}
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 // FranchiseVisibleKeys returns the visible movie keys per collection_id for
@@ -499,35 +489,24 @@ func (c *Catalog) FranchiseVisibleKeys(ctx context.Context, f core.Filter, colle
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[int][]core.RatingKey, len(collectionIDs))
-	for part := range store.Chunks(collectionIDs, 400) {
-		args := make([]any, 0, len(part)+len(baseArgs))
-		for _, id := range part {
-			args = append(args, id)
-		}
-		args = append(args, baseArgs...)
-		rows, err := c.db.QueryContext(ctx, `SELECT t.collection_id, t.key
-			FROM catalog_titles AS t
-			WHERE t.collection_id IN (`+placeholders(len(part))+`) AND `+where, args...)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var id int
-			var key core.RatingKey
-			if err := rows.Scan(&id, &key); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			out[id] = append(out[id], key)
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return nil, err
-		}
+	encoded, _ := json.Marshal(collectionIDs)
+	query := `SELECT t.collection_id,t.key FROM catalog_titles t` + c.indexedBy("catalog_franchise_member_order") + `
+		WHERE t.collection_id>0 AND t.collection_id IN (` + jsonIntegerRows(c.db) + `) AND ` + where
+	rows, err := c.db.QueryContext(ctx, query, append([]any{string(encoded)}, baseArgs...)...)
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	defer rows.Close()
+	out := make(map[int][]core.RatingKey, len(collectionIDs))
+	for rows.Next() {
+		var id int
+		var key core.RatingKey
+		if err := rows.Scan(&id, &key); err != nil {
+			return nil, err
+		}
+		out[id] = append(out[id], key)
+	}
+	return out, rows.Err()
 }
 
 // smallFilterFranchiseCap bounds the direct grouped franchise query for
@@ -660,45 +639,32 @@ func (c *Catalog) FranchiseFallbackArt(ctx context.Context, f core.Filter, colle
 	if err != nil {
 		return nil, err
 	}
+	encoded, _ := json.Marshal(collectionIDs)
+	art := func(column string) string {
+		return `COALESCE((SELECT t.` + column + ` FROM catalog_titles t` + c.indexedBy("catalog_franchise_member_order") + `
+			WHERE t.collection_id>0 AND t.collection_id=r.id AND t.` + column + `<>'' AND ` + where + `
+			ORDER BY t.released_ts,t.key LIMIT 1),'')`
+	}
+	query := `WITH requested(id) AS (` + jsonIntegerRows(c.db) + `) SELECT r.id,` + art("poster") + "," + art("backdrop") + ` FROM requested r`
+	args := append([]any{string(encoded)}, baseArgs...)
+	args = append(args, baseArgs...)
+	rows, err := c.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
 	out := make(map[int][2]string, len(collectionIDs))
-	for part := range store.Chunks(collectionIDs, 400) {
-		args := make([]any, 0, len(part)+len(baseArgs))
-		for _, id := range part {
-			args = append(args, id)
-		}
-		args = append(args, baseArgs...)
-		rows, err := c.db.QueryContext(ctx, `SELECT t.collection_id, t.poster, t.backdrop
-			FROM catalog_titles AS t
-			WHERE t.collection_id IN (`+placeholders(len(part))+`)
-			  AND (t.poster<>'' OR t.backdrop<>'')
-			  AND `+where+`
-			ORDER BY t.collection_id ASC, t.released_ts ASC, t.key ASC`, args...)
-		if err != nil {
+	for rows.Next() {
+		var id int
+		var art [2]string
+		if err := rows.Scan(&id, &art[0], &art[1]); err != nil {
 			return nil, err
 		}
-		for rows.Next() {
-			var id int
-			var poster, backdrop string
-			if err := rows.Scan(&id, &poster, &backdrop); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			cur := out[id]
-			if cur[0] == "" && poster != "" {
-				cur[0] = poster
-			}
-			if cur[1] == "" && backdrop != "" {
-				cur[1] = backdrop
-			}
-			out[id] = cur
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return nil, err
+		if art[0] != "" || art[1] != "" {
+			out[id] = art
 		}
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 // libraryFacetFranchises answers broad franchise facet-collection tabs from

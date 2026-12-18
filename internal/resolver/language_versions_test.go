@@ -208,3 +208,45 @@ func TestLanguageVersionsMenu(t *testing.T) {
 		seen[v.Release.ID] = true
 	}
 }
+
+func TestLanguageSlotFallsBackToUntaggedRelease(t *testing.T) {
+	cfg := testCfg()
+	cfg.Resolver.LanguageVersions = true
+	svc := New(&fakeIndexer{}, fakeHealth{}, nil, cfg, Options{})
+	defer svc.Close()
+
+	title := matrixTitle()
+	title.Language = "ro"
+	req := core.ResolveRequest{Title: title, Client: webCaps()}
+	slot := versionSlot{Kind: "language", Language: "english"}
+	dub := langRel("dub", "multi", "french")
+	untagged := langRel("untagged")
+	probedFrench := langRel("probed-french")
+	svc.SetProbedMedia(func(r core.Release) (core.MediaInfo, bool) {
+		return core.MediaInfo{Streams: []core.StreamInfo{{Type: "audio", Language: "fra"}}}, r.ID == probedFrench.ID
+	})
+	ranked := []candidate{{rel: dub, langOK: true}, {rel: probedFrench}, {rel: untagged}, {rel: langRel("second-untagged")}}
+	pool := svc.menuAudioCandidates(ranked, []string{slot.Language}, title)
+	slots, picks := svc.menuSlotPicks(core.QualityProfile{}, req, core.MaxVariants, []string{slot.Language}, pool, dub, nil)
+	i := slices.Index(slots, slot)
+	if i < 0 || picks[i].ID != slot.id() {
+		t.Fatalf("menu should keep the English slot as a search target, got slots %v and picks %v", slots, picks)
+	}
+
+	// A previously listed file is still subject to today's audio evidence.
+	stalePicks := []core.Release{dub}
+	matcher := svc.newSlotMatcher(slot, 0, stalePicks, core.Release{}, title.Language)
+	got, _, _ := partitionSlotCandidates(matcher, 0, stalePicks, pool)
+	if len(got) != 2 || got[0].rel.ID != untagged.ID || got[1].rel.ID != "second-untagged" {
+		t.Fatalf("expected only the untagged copies in ranked order, got %+v", got)
+	}
+	got, _, _ = partitionSlotCandidates(matcher, 0, stalePicks, ranked[:2])
+	if len(got) != 0 {
+		t.Fatalf("French copies must not fill the English slot, got %+v", got)
+	}
+	english := langRel("english", "english")
+	got, _, _ = partitionSlotCandidates(matcher, 0, stalePicks, append(pool, candidate{rel: english}))
+	if len(got) != 1 || got[0].rel.ID != english.ID {
+		t.Fatalf("a match should take precedence over untagged copies, got %+v", got)
+	}
+}

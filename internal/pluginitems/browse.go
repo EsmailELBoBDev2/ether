@@ -774,7 +774,28 @@ func (s *Service) buildBrowsePlan(
 		rank.ViewerID = viewerID
 		rank.LibraryPolicy = q.Policy
 		rank.ProbeGenreByItem = true
-		if q.NoTotal && kind != "last_viewed" && slices.Contains(shelfRatingSorts, col) {
+		viewerLed := false
+		if q.NoTotal && q.CollectionID == 0 && q.MemberRefs == nil && kind != "last_viewed" && kind != "field" {
+			policies := []*libraryfilter.Filter{q.TabPolicy, q.Policy}
+			if !rank.Viewer.AllowOwnerIncludes && len(rank.LevelTypes[core.TypeSeason]) == 0 && len(rank.LevelTypes[core.TypeEpisode]) == 0 {
+				policies = append(policies, rank.Viewer.Rules)
+			}
+			for _, policy := range policies {
+				sql, args := policy.PluginShelfViewerRefs(viewerID)
+				if sql == "" {
+					continue
+				}
+				if driver != nil {
+					bw.WriteString(driver.existsSQL)
+					baseArgs = append(baseArgs, driver.existsArgs...)
+				}
+				driver = &browseDriver{cteSQL: "SELECT DISTINCT item_ref FROM (" + sql + ") viewer_candidates", cteArgs: args}
+				shelfRelease, shelfRatingBand = nil, false
+				viewerLed = true
+				break
+			}
+		}
+		if !viewerLed && q.NoTotal && kind != "last_viewed" && slices.Contains(shelfRatingSorts, col) {
 			var err error
 			admission, err = s.shelfAdmissionForBrowse(ctx, q, rank)
 			if err != nil {

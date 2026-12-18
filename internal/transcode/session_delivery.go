@@ -475,13 +475,6 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			s.wantTrack = previousTrack
 			restart = false
 		}
-		if !stale && tracked && s.followsHLSRequestsLocked() &&
-			(!s.encoderHeadLocked(n) || s.blockedSeekLocked(n)) {
-			// A GET waiting for its fragment establishes demand even when
-			// the client cancels before publication. An older open response
-			// cannot take the playhead back.
-			s.confirmPlayheadLocked(n, seq, true)
-		}
 		if restart {
 			// The cap covers the empty position and what follows it, never
 			// a segment before it: a seek back there still has media.
@@ -537,6 +530,13 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 				}
 			}
 		} else {
+			if !stale && tracked && s.followsHLSRequestsLocked() &&
+				(!s.encoderHeadLocked(n) || s.blockedSeekLocked(n)) {
+				// A GET waiting for its fragment establishes demand even when
+				// the client cancels before publication. An older open response
+				// cannot take the playhead back.
+				s.confirmPlayheadLocked(n, seq, true)
+			}
 			s.wantTrack = previousTrack
 			s.throttleLocked()
 		}

@@ -20,8 +20,10 @@ func (s *Session) ResumeHLSStart() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r := s.cur
+	// SwapInput can change the encoder's source before playback publishes it.
 	if !s.followsHLSRequestsLocked() || s.closed || s.PlaybackStopped() || s.startupFailed || s.inputFailed ||
-		s.inputRecoveryPending || r == nil || r.finished || r.stopped || !s.segmentPublishedLocked(r.track, r.startSeg) {
+		s.inputRecoveryPending || s.replacementInput || r == nil || r.finished || r.stopped ||
+		!s.segmentPublishedLocked(r.track, r.startSeg) {
 		return false
 	}
 	playhead := s.encoderPlayheadLocked()

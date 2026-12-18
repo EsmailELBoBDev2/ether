@@ -739,13 +739,19 @@ func (s *Service) Labels(ctx context.Context, u *core.User, t *core.Title) []str
 	return report.Labels
 }
 func (s *Service) Version(ctx context.Context, u *core.User, t *core.Title, lang string) string {
+	version, _ := s.VersionWithReleaseLabel(ctx, u, t, lang)
+	return version
+}
+
+// VersionWithReleaseLabel shares the evaluated frame with row metadata.
+func (s *Service) VersionWithReleaseLabel(ctx context.Context, u *core.User, t *core.Title, lang string) (string, string) {
 	cfg, _ := s.resolvedSettings(ctx)
 	ctx = context.WithValue(ctx, previewSettingsKey{}, cfg)
 	p, b := s.Paths(ctx, u, t, lang)
 	if t.Type == core.TypeEpisode && !cfg.BadgesOnEpisodes() {
 		raw, _ := json.Marshal([]string{t.StillPath, b, t.LogoPath})
 		hash := sha256.Sum256(raw)
-		return hex.EncodeToString(hash[:8])
+		return hex.EncodeToString(hash[:8]), ""
 	}
 	if t.Type == core.TypeEpisode {
 		p = t.StillPath
@@ -790,7 +796,7 @@ func (s *Service) Version(ctx context.Context, u *core.User, t *core.Title, lang
 	}
 	raw, _ := json.Marshal(parts)
 	hash := sha256.Sum256(raw)
-	return hex.EncodeToString(hash[:8])
+	return hex.EncodeToString(hash[:8]), plan.releaseLabel
 }
 
 func (s *Service) metadataImage(ctx context.Context, t *core.Title, path string, width int) ([]byte, string, error) {

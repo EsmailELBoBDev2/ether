@@ -9,6 +9,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	ratingkit "github.com/braedonsaunders/ether/internal/frontend/kit/ratings"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"github.com/braedonsaunders/ether/internal/ratings"
 )
 
@@ -26,6 +27,7 @@ type Presentation struct {
 	Layers              []LayerReport `json:"layers"`
 	EpisodeBadgesOff    bool          `json:"episodeBadgesOff,omitempty"`
 	ratingStart         int
+	releaseLabel        string
 	legacyCertification *legacyCertificationMark
 	Elements            PosterElements `json:"elements,omitempty"`
 }
@@ -137,8 +139,11 @@ func (s *Service) presentation(ctx context.Context, u *core.User, t *core.Title,
 	result := posterPlan(t, evalCfg, now, f, scores, sets, pluginLabels, lang, regions...)
 	if evalCfg.Enabled && evalCfg.StatusFrame.active() {
 		ctx = s.withFrameEvidence(ctx, []core.Title{*t})
-		evidence, _ := ctx.Value(frameEvidenceKey{}).(frameEvidence)
-		result.Elements.Frame = evalCfg.StatusFrame.mark(t, now, evidence, lang)
+		evidence, _ := ctx.Value(frameEvidenceKey{}).(map[core.RatingKey]frameEvidence)
+		result.Elements.Frame = evalCfg.StatusFrame.mark(t, now, evidence[t.Key], lang)
+		if mark := result.Elements.Frame; mark != nil && !mark.releaseDate.IsZero() {
+			result.releaseLabel = rowtext.ReleaseDateLabel(mark.releaseDate, now, lang)
+		}
 	}
 	return result
 }
@@ -207,6 +212,9 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 		}
 		label, country := contentrating.Display(t.ContentRating, t.ContentRatings, regions...)
 		age = numericAge(label, country)
+		if cfg.AgeRatingFormat == AgeRatingCheck && cfg.RatingLayout != RatingLayoutInfoStrip && strings.HasSuffix(age, "+") {
+			age = "✓ " + age
+		}
 	}
 	add := func(key string, on bool, labels []string, ready, missing string) {
 		l := LayerReport{Key: key, State: "off", Labels: []string{}, Reason: "Layer switched off"}
@@ -534,7 +542,7 @@ func formatStudioRatings(selected []ratings.Badge, cfg Settings) ([]string, stri
 	scores := make([]string, 0, len(selected))
 	for _, b := range selected {
 		if cfg.RatingLayout == RatingLayoutInfoStrip && b.Scale > 0 {
-			scores = append(scores, fmt.Sprintf("%s %.0f%%", studioRatingSourceName(b.Source), b.Value/b.Scale*100))
+			scores = append(scores, fmt.Sprintf("%s %.0f%%", ratingMark(b), b.Value/b.Scale*100))
 			continue
 		}
 		scores = append(scores, formatStudioRatingBadge(b, cfg.HideDenominator))

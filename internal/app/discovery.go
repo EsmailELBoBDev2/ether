@@ -267,8 +267,9 @@ func (a *App) posterReleaseEvidence(ctx context.Context, titles []core.Title) (m
 	awaiting, _ := a.availability.AwaitingDigitalReleases(ctx, titles)
 	var keys []core.RatingKey
 	playable := make(map[core.RatingKey]bool)
+	now := time.Now()
 	for _, t := range titles {
-		if t.Key.IsPluginKey() || (!awaiting[t.Key] && !t.IsFutureRelease(time.Now())) {
+		if t.Key.IsPluginKey() || (!awaiting[t.Key] && !t.IsFutureRelease(now)) {
 			continue
 		}
 		if t.AttachedSource || a.catalog.HasPlaybackPin(t.Key) {

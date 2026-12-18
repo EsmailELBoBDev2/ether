@@ -55,26 +55,44 @@ func (f *StatusFrame) validate() error {
 type frameEvidenceKey struct{}
 
 type frameEvidence struct {
-	awaiting map[core.RatingKey]bool
-	playable map[core.RatingKey]bool
+	awaiting bool
+	playable bool
 }
 
 func (s *Service) withFrameEvidence(ctx context.Context, titles []core.Title) context.Context {
-	if s.o.ReleaseEvidence == nil || ctx.Value(frameEvidenceKey{}) != nil {
+	if s.o.ReleaseEvidence == nil {
+		return ctx
+	}
+	previous, _ := ctx.Value(frameEvidenceKey{}).(map[core.RatingKey]frameEvidence)
+	var missing []core.Title
+	for _, title := range titles {
+		if _, prepared := previous[title.Key]; !prepared && !title.Key.IsPluginKey() && (title.Type == core.TypeMovie || title.Type == core.TypeShow) {
+			missing = append(missing, title)
+		}
+	}
+	if len(missing) == 0 {
 		return ctx
 	}
 	cfg, _ := s.resolvedSettings(ctx)
-	if cfg.StatusFrame.active() {
-		awaiting, playable := s.o.ReleaseEvidence(ctx, titles)
-		return context.WithValue(ctx, frameEvidenceKey{}, frameEvidence{awaiting, playable})
+	if !cfg.StatusFrame.active() {
+		return ctx
 	}
-	return ctx
+	awaiting, playable := s.o.ReleaseEvidence(ctx, missing)
+	next := make(map[core.RatingKey]frameEvidence, len(previous)+len(missing))
+	for key, evidence := range previous {
+		next[key] = evidence
+	}
+	for _, title := range missing {
+		next[title.Key] = frameEvidence{awaiting[title.Key], playable[title.Key]}
+	}
+	return context.WithValue(ctx, frameEvidenceKey{}, next)
 }
 
 type frameMark struct {
-	Label    string
-	Fallback string
-	Color    string
+	releaseDate time.Time
+	Label       string
+	Fallback    string
+	Color       string
 }
 
 func (f *StatusFrame) mark(t *core.Title, now time.Time, state frameEvidence, lang string) *frameMark {
@@ -86,23 +104,26 @@ func (f *StatusFrame) mark(t *core.Title, now time.Time, state frameEvidence, la
 		if configured == "" {
 			configured = standard
 		}
-		return &frameMark{rowtext.Phrase(source, locale), source, configured}
+		return &frameMark{Label: rowtext.Phrase(source, locale), Fallback: source, Color: configured}
 	}
 	expected := func(date time.Time) *frameMark {
 		result := mark("Expected {date}", f.Expected, "#C62542")
+		result.releaseDate = date
 		result.Fallback = "Expected " + rowtext.RelativeReleaseDate(date, now, "en")
 		result.Label = rowtext.Template("Expected {date}", "date", rowtext.RelativeReleaseDate(date, now, locale)).
 			Render(locale, result.Fallback)
 		return result
 	}
-	if !state.playable[t.Key] {
+	if !state.playable {
 		if t.IsFutureRelease(now) {
 			if !t.Released.After(now.AddDate(0, 0, 7)) {
 				return expected(t.Released)
 			}
-			return mark("Coming soon", f.Coming, "#C62542")
+			result := mark("Coming soon", f.Coming, "#C62542")
+			result.releaseDate = t.Released
+			return result
 		}
-		if state.awaiting[t.Key] {
+		if state.awaiting {
 			if t.HomeReleased.After(now) {
 				return expected(t.HomeReleased)
 			}
@@ -136,7 +157,12 @@ func numericAge(label, country string) string {
 		}
 	}
 	if age < 0 {
-		age = contentrating.Parse(contentrating.Qualify(country, label)).Level.Age()
+		level := contentrating.Parse(contentrating.Qualify(country, label)).Level
+		// A parental-guidance certificate without a stated age is still
+		// guidance. Keep its official text rather than inventing a minimum.
+		if level != contentrating.Parental {
+			age = level.Age()
+		}
 	}
 	if age < 0 {
 		return label

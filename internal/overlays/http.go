@@ -189,7 +189,12 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 			http.Error(w, "Invalid title", 400)
 			return
 		}
-		t, e := cat.Get(r.Context(), k)
+		var t *core.Title
+		if stored, ok := cat.(core.StoredTitleLookup); ok {
+			t, e = stored.StoredTitle(r.Context(), k)
+		} else {
+			t, e = cat.Get(r.Context(), k)
+		}
 		if e != nil || t == nil || t.Adult {
 			http.Error(w, "Title unavailable", 404)
 			return

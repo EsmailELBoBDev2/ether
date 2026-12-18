@@ -29,7 +29,7 @@ func (d *Features) SelectArtwork(ctx context.Context, viewer *core.User, t *core
 	versionLoaded := false
 	overlayVersion := func() string {
 		if !versionLoaded {
-			version = d.Overlays.Version(ctx, viewer, out.Title, lang)
+			version, out.ReleaseLabel = d.Overlays.VersionWithReleaseLabel(ctx, viewer, out.Title, lang)
 			versionLoaded = true
 		}
 		return version

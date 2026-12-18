@@ -132,9 +132,10 @@ func readKometaDesign(r io.Reader) (designImport, error) {
 			layer = "ratings"
 			out.Design.Ratings, out.Design.RatingStyle = boolPtr(true), "sources"
 			out.Design.RatingLayout, out.Design.RatingSourceFormat = RatingLayoutInfoStrip, RatingSourceIcon
-			source := kometaRatingSource(kind, vars)
-			if source != "" && !slices.Contains(out.RatingSources, source) {
-				out.RatingSources = append(out.RatingSources, source)
+			for _, source := range kometaRatingSources(kind, vars) {
+				if !slices.Contains(out.RatingSources, source) {
+					out.RatingSources = append(out.RatingSources, source)
+				}
 			}
 		case "network", "streaming", "network_logo":
 			layer = "network"
@@ -173,7 +174,7 @@ func readKometaDesign(r io.Reader) (designImport, error) {
 			out.Design.Canvas.Objects[layer] = kometaPlacement(vars)
 		}
 		used[layer] = true
-		if yamlText(vars["font"]) != "" || yamlText(vars["font_color"]) != "" ||
+		if kind == "audio_codec" || yamlText(vars["font"]) != "" || yamlText(vars["font_color"]) != "" ||
 			yamlText(vars["file"]) != "" || yamlText(vars["url"]) != "" ||
 			vars["filters"] != nil || vars["plex_search"] != nil {
 			out.Adjusted = append(out.Adjusted, name)
@@ -182,8 +183,17 @@ func readKometaDesign(r io.Reader) (designImport, error) {
 	}
 
 	templates := yamlFields(root["templates"])
-	files := root["overlay_files"]
-	if files != nil && files.Kind == yaml.SequenceNode {
+	fileLists := []*yaml.Node{root["overlay_files"]}
+	libraries := root["libraries"]
+	if libraries != nil && libraries.Kind == yaml.MappingNode {
+		for i := 1; i < len(libraries.Content); i += 2 {
+			fileLists = append(fileLists, yamlFields(libraries.Content[i])["overlay_files"])
+		}
+	}
+	for _, files := range fileLists {
+		if files == nil || files.Kind != yaml.SequenceNode {
+			continue
+		}
 		for _, entry := range files.Content {
 			fields := yamlFields(entry)
 			name := yamlText(fields["default"])
@@ -262,10 +272,17 @@ func yamlText(node *yaml.Node) string {
 	return string(runes[:min(160, len(runes))])
 }
 
-func kometaRatingSource(kind string, vars map[string]*yaml.Node) string {
-	if source := yamlText(vars["rating"]); source != "" {
-		kind = strings.ToLower(source)
+func kometaRatingSources(kind string, vars map[string]*yaml.Node) []string {
+	var sources []string
+	for _, value := range []string{kind, yamlText(vars["rating"]), yamlText(vars["rating1_image"]), yamlText(vars["rating2_image"]), yamlText(vars["rating3_image"])} {
+		if source := kometaRatingSource(strings.ToLower(value)); source != "" && !slices.Contains(sources, source) {
+			sources = append(sources, source)
+		}
 	}
+	return sources
+}
+
+func kometaRatingSource(kind string) string {
 	switch kind {
 	case "imdb", "tmdb", "metacritic":
 		return kind

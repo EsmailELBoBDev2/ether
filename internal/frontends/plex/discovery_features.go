@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"net/http"
 	"strings"
 
@@ -191,16 +190,10 @@ func (s *Server) decorateDiscoveryMetadata(ctx context.Context, pr *Request, t, 
 			}
 		}
 	}
-	if selected.ReleaseFrame {
-		now := s.now()
-		date := s.host.FutureRelease(ctx, *t, now)
-		if date.IsZero() && t.HomeReleaseChecked && t.HomeReleased.After(now) {
-			date = t.HomeReleased
-		}
-		if !date.IsZero() {
-			m.Tagline = rowtext.ReleaseDateLabel(date, now, pr.Language)
-		}
+	if selected.ReleaseLabel != "" {
+		m.Tagline = selected.ReleaseLabel
 	}
+
 	if selected.PosterVersion != "" {
 		m.Thumb = discoveryArtworkURL(t.Key, "poster", selected.PosterVersion, pr.Language)
 		if t.Type != frontend.TypeEpisode {

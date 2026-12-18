@@ -14,7 +14,7 @@ func (s *Service) paintInfoStrip(dst *image.RGBA, e PosterElements, cfg Settings
 		switch {
 		case e.certificationImage != nil:
 			run.icon, run.text = e.certificationImage, ""
-		case cfg.AgeRatingFormat == AgeRatingCheck:
+		case cfg.AgeRatingFormat == AgeRatingCheck && strings.HasSuffix(e.ContentRating, "+"):
 			run.icon = ageCheckIcon()
 		}
 		items = append(items, ratingLine{run})
@@ -39,7 +39,11 @@ func (s *Service) paintInfoStrip(dst *image.RGBA, e PosterElements, cfg Settings
 	if e.Frame != nil {
 		margin = max(margin, sc(float64(cfg.StatusFrame.Thickness+8)))
 	}
-	band := image.Rect(bounds.Min.X+margin, bounds.Max.Y-margin-sc(31), bounds.Max.X-margin, bounds.Max.Y-margin)
+	bottom := bounds.Max.Y - margin
+	if e.Frame != nil && cfg.StatusFrame.Banner == "bottom" {
+		bottom = min(bottom, bounds.Max.Y-sc(42))
+	}
+	band := image.Rect(bounds.Min.X+margin, bottom-sc(31), bounds.Max.X-margin, bottom)
 	if band.Empty() {
 		return nil
 	}

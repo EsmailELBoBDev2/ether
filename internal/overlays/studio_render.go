@@ -957,9 +957,6 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 			}
 			switch cfg.RatingLayout {
 			case RatingLayoutInfoStrip:
-				if elements.Frame != nil && cfg.StatusFrame.Banner == "bottom" {
-					target = target.SubImage(image.Rect(0, 0, w, min(target.Bounds().Max.Y, h-sc(39)))).(*image.RGBA)
-				}
 				return s.paintInfoStrip(target, elements, cfg, showsAge, sc, scale)
 			case RatingLayoutFrostedBar:
 				return s.paintFrostedBar(target, elements, cfg, tint, scoreColor, showsAge, scale)

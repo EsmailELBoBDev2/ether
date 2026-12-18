@@ -392,6 +392,16 @@ function RatingLayoutPreview({ layout }: { layout: Exclude<RatingLayout, "" | "o
             fillOpacity="0.45"
           />
         </>
+      ) : layout === "info_strip" ? (
+        <>
+          <rect x="1" y="18" width="42" height="11" rx="3" fill="#080a10" fillOpacity="0.8" />
+          {[7, 21, 35].map((x, index) => (
+            <g key={x}>
+              <circle cx={x} cy="24" r="1.7" fill={["#6de8ad", "#e76153", "#ffd76c"][index]} />
+              <rect x={x + 2.6} y="23.2" width="5" height="1.6" rx="0.8" fill="#fff" />
+            </g>
+          ))}
+        </>
       ) : layout === "score_bar" ? (
         <>
           <rect

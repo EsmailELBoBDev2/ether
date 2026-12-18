@@ -18,14 +18,17 @@ import (
 
 const shelfAdmissionColumns = "item_ref,level,released,added_at,rating,sort_title,year,idx,track_order,movie,visible,label_band"
 const shelfAdmissionProjection = "i.item_ref,i.level,i.released,i.added_at,i.rating,i.sort_title,i.year,i.idx,i.track_order"
+const shelfAdmissionItemUpdateVersion = 84
 
 func init() {
 	for _, d := range []store.Dialect{store.SQLite, store.Postgres} {
 		ddl := shelfAdmissionDDL(d)
 		if d == store.SQLite {
 			store.Register("pluginitems", 81, ddl)
+			store.Register("pluginitems", shelfAdmissionItemUpdateVersion, shelfAdmissionItemUpdateTrigger(d))
 		} else {
 			store.RegisterDialect("pluginitems", 81, d, ddl)
+			store.RegisterDialect("pluginitems", shelfAdmissionItemUpdateVersion, d, shelfAdmissionItemUpdateTrigger(d))
 		}
 	}
 	// The admission index is derived. A restored catalogue is served by
@@ -128,7 +131,6 @@ CREATE INDEX plugin_shelf_admission_facet_date ON plugin_shelf_admission_facet(l
 	return ddl + shelfCollectionAdmissionDDL(ref) +
 		collectionDerivedTrigger(d, "plugin_items", "INSERT", "shelf_admission_add", "", new) +
 		collectionDerivedTrigger(d, "plugin_items", "DELETE", "shelf_admission_remove", "", old) +
-		shelfAdmissionItemUpdateTrigger(d) +
 		collectionDerivedTrigger(d, "plugin_item_fields", "INSERT", "shelf_admission_add", "", fieldMark("NEW")) +
 		collectionDerivedTrigger(d, "plugin_item_fields", "DELETE", "shelf_admission_remove", "", fieldMark("OLD")) +
 		collectionDerivedTrigger(d, "plugin_item_fields", "UPDATE OF item_ref,field,v_text,v_int,v_real", "shelf_admission_change", triggerColumnsChanged(d == store.Postgres, "item_ref,field,v_text,v_int,v_real"), fieldMark("OLD")+fieldMark("NEW"))

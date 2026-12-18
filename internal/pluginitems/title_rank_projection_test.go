@@ -51,7 +51,8 @@ ALTER TABLE plugin_items DROP COLUMN browse_disc;
 `); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, "DELETE FROM schema_migrations WHERE component='pluginitems' AND version=?", titleRankProjectionVersion); err != nil {
+	if _, err := db.ExecContext(ctx, "DELETE FROM schema_migrations WHERE component='pluginitems' AND version IN (?,?)",
+		titleRankProjectionVersion, shelfAdmissionItemUpdateVersion); err != nil {
 		t.Fatal(err)
 	}
 	var installed int
@@ -59,9 +60,6 @@ ALTER TABLE plugin_items DROP COLUMN browse_disc;
 		t.Fatalf("numeric-facet migration missing from fixture: installed=%d err=%v", installed, err)
 	}
 	if err := store.Migrate(ctx, db); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ExecContext(ctx, shelfAdmissionItemUpdateTrigger(d)); err != nil {
 		t.Fatal(err)
 	}
 	// Re-running the backfill on a populated schema is safe.

@@ -360,6 +360,11 @@ type probeCache struct {
 	fileScope string
 	// Set on a Play snapshot when the warm opening prefetch is still pending.
 	confirmOpening bool
+	// A read-only warm probe can pass its independently corroborated episode
+	// runtime to Play. The original runtime prevents reusing the decision
+	// after a metadata or owner edit.
+	consensusRuntime  time.Duration
+	consensusExpected time.Duration
 }
 
 // Prewarm implements core.Prewarmer: it resolves, opens, probes (including
@@ -1340,6 +1345,13 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		if err != nil || title == nil || (title.IsFutureRelease(m.now()) && !m.HasPlaybackPin(key)) || title.Type == core.TypeShow || title.Type == core.TypeSeason {
 			return
 		}
+		// Detail and track preparation may originate from a page read.
+		// The probes can still select a source for tracks without saving
+		// runtime verdicts. A background verify sweep can persist them.
+		if core.LocalResponse(requestCtx) || (reason == core.PrewarmDetail && report == nil && !opts.DuringPlayback) {
+			ctx = context.WithValue(ctx, runtimeVerdictsReadOnlyKey{}, true)
+		}
+		ctx = withEpisodeRuntimeReprobe(ctx, m.titleWithEffectiveRuntime(title))
 		if reason == core.PrewarmDetail && !opts.DuringPlayback {
 			defer func() {
 				if ctx.Err() == nil && (tap || e.extrasOwner.Err() == nil && time.Now().Before(e.extrasUntil)) {
@@ -1625,7 +1637,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 					lastErr = pinnedOpenError(res.Release, err)
 					break
 				}
-				if fromResume && reason == core.PrewarmNextEpisode && permanentSourceFailure(err) && !e.isAborted() {
+				if fromResume && reason == core.PrewarmNextEpisode && !errors.Is(err, errRuntimeMismatchDeferred) && permanentSourceFailure(err) && !e.isAborted() {
 					_ = m.ReplaceWarmSource(ctx, &u, key, caps, res.Release, opts.StartOffset, title.Runtime, err)
 					return
 				}
@@ -1735,9 +1747,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		}
 		if chosenGen == nil && !cachedMetadata && !detailOnly && ctx.Err() == nil {
 			if g, fRes, med, disagree, ok := rt.takeFallback(); ok {
-				m.recordConsensusRuntime(m.ctx, title, med)
+				m.recordConsensusRuntime(ctx, title, med, true)
 				for _, r := range disagree {
-					if err := m.rejectRuntimeRelease(m.ctx, session, r); err != nil {
+					if err := m.rejectRuntimeRelease(ctx, session, r); err != nil {
 						m.log.Debug("persist runtime rejection failed", "key", title.Key, "release", r.ID, "err", err)
 					}
 				}
@@ -1747,7 +1759,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			}
 		}
 		if ctx.Err() == nil {
-			rt.commitPendingRejections(m.ctx, m, session)
+			rt.commitPendingRejections(ctx, m, session)
 		}
 		if chosenGen == nil {
 			result.Err = lastErr
@@ -1790,6 +1802,17 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		if len(facts.points) == 0 {
 			facts.points = generation.timeMapSnapshot().Points
 			facts.pointsSource = ""
+		}
+		if runtimeVerdictsReadOnly(ctx) && title.Type == core.TypeEpisode {
+			agreed := rt.agreedRuntime()
+			if shortEpisodeRuntime(title, agreed) && durationsAgree(agreed, infoSnap.Duration) {
+				facts.consensusRuntime = agreed
+				facts.consensusExpected = title.Runtime
+				if len(res.NZB) > 0 {
+					facts.nzbHash = nzbHash(res.NZB)
+				}
+				facts.fileScope = encodeFileScope(res.Release.SelectedFileScope())
+			}
 		}
 		if facts.info.Estimated || facts.info.StreamListIncomplete {
 			facts = nil

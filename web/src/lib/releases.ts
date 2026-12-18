@@ -183,6 +183,7 @@ export type PinBatchItem =
   { key: string; releaseId: string } | { key: string; infoHash: string; name?: string };
 
 export interface ConsoleSearch {
+  runtimeConsensus?: { releaseMinutes: number; catalogueMinutes: number };
   titleKey: string;
   titleName: string;
   profile: string;

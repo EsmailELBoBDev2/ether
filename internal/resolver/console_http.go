@@ -285,6 +285,15 @@ func (h *consoleAPI) search(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
+	if catalog, ok := h.deps.Catalog.(interface {
+		ReleaseConsensusRuntime(context.Context, core.RatingKey) (time.Duration, time.Duration, error)
+	}); ok {
+		effective, original, err := catalog.ReleaseConsensusRuntime(ctx, t.Key)
+		actualMin, originalMin := int(effective.Round(time.Minute)/time.Minute), int(original.Round(time.Minute)/time.Minute)
+		if err == nil && actualMin > 0 && originalMin > 0 && actualMin != originalMin {
+			res.RuntimeConsensus = &ConsoleRuntimeConsensus{ReleaseMinutes: actualMin, CatalogueMinutes: originalMin}
+		}
+	}
 	redactSearchResults(res.Releases, res.Pin)
 	consoleJSON(w, http.StatusOK, res)
 }

@@ -385,7 +385,7 @@ type Manager struct {
 	stalePrefers        map[stalePreferKey]stalePreference         // picked releases that fell back (stalePreferTTL)
 	audioFallbacks      map[audioFallbackKey]time.Time             // releases accepted as audio fallback after exhausting candidates (audioFallbackTTL)
 	namesake            *lru.Cache[core.RatingKey, namesakeAnswer] // cached namesake lookups (namesake.go)
-	probedRuntimes      map[core.RatingKey]time.Duration           // consensus probed runtimes overriding stale metadata (namesake.go)
+	probedRuntimes      map[core.RatingKey]probedRuntime           // probed runtimes overriding stale metadata (namesake.go)
 	episodeRuntimes     map[core.RatingKey]episodeRuntimeObservation
 
 	pinReconcileMu sync.Mutex // serializes reconciliation through resume and payload cleanup

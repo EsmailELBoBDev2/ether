@@ -557,7 +557,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 			v.err = core.ErrNotMediaFile
 			return v
 		}
-		if !pinned && title != nil && s.rejectedFor(key, rel) {
+		if !pinned && title != nil && s.TitleReleaseRejected(ctx, key, rel) {
 			v.err = core.ErrReleaseRejected
 			return v
 		}

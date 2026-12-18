@@ -338,6 +338,9 @@ func (c *Catalog) getMovie(ctx context.Context, id int64) (*core.Title, error) {
 			}
 			return &st.t, nil // serve stored details while the refresh runs or after it failed
 		}
+		if errors.Is(ferr, errHydrating) {
+			return nil, core.ErrNotFound
+		}
 		return nil, ferr
 	}
 	if fetched != nil && warmOnly(ctx) {
@@ -473,7 +476,7 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 		if err == nil && !strict {
 			return &st.t, nil
 		}
-		return nil, core.ErrNotFound
+		return nil, coldPublicationError(miss)
 	}
 	var fetched *core.Title
 	fetch := func(work context.Context) error {
@@ -531,7 +534,7 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 		if err == nil && !strict && ctx.Err() == nil {
 			return &st.t, nil
 		}
-		return nil, fillErr
+		return nil, coldPublicationError(fillErr)
 	}
 	if warmOnly(ctx) && fetched != nil {
 		return fetched, nil
@@ -619,7 +622,11 @@ func (c *Catalog) fetchSeason(ctx context.Context, showID int64, season int) (*c
 // knownMirrored says the caller already holds one of its episodes.
 func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int, force, knownMirrored bool) (*core.Title, error) {
 	key := core.SeasonKey(showID, season)
-	show, err := c.ensureShow(ctx, showID)
+	showCtx := ctx
+	if core.ColdDetail(ctx, key) {
+		showCtx = core.WithColdDetail(ctx, key.Parent())
+	}
+	show, err := c.ensureShow(showCtx, showID)
 	if err != nil {
 		return nil, err
 	}
@@ -1120,7 +1127,11 @@ func (c *Catalog) Children(ctx context.Context, key core.RatingKey) ([]core.Titl
 			}
 			return out, nil
 		case core.KindSeason:
-			seasons, err := c.ensureOrderManifest(ctx, show, order)
+			manifestCtx := ctx
+			if core.ColdDetail(ctx, key) {
+				manifestCtx = core.WithColdDetail(ctx, show.Key)
+			}
+			seasons, err := c.ensureOrderManifest(manifestCtx, show, order)
 			if err != nil {
 				if canFallbackCanonical && ctx.Err() == nil {
 					break
@@ -1335,18 +1346,16 @@ const seasonLoads = 6
 // long-running show does not refetch every past season once its details go
 // stale. Fetches run concurrently.
 func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.Title) (bool, error) {
-	for {
-		cacheable, joinedDiscovery, err := c.loadSeasonSet(ctx, showID, seasons)
-		if !joinedDiscovery || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, core.ErrDetailPending) {
-			return cacheable, err
-		}
-		// Discovery may have covered a different set (for example an
-		// announced future season). Recheck only the requested set now that
-		// the shared job has published its rows and recorded any misses.
+	cacheable, joinedDiscovery, err := c.loadSeasonSet(ctx, showID, seasons, true)
+	if err != nil || !joinedDiscovery {
+		return cacheable, err
 	}
+	// Discovery may have covered a smaller set. Recheck once after success.
+	cacheable, _, err = c.loadSeasonSet(ctx, showID, seasons, false)
+	return cacheable, err
 }
 
-func (c *Catalog) loadSeasonSet(ctx context.Context, showID int64, seasons []core.Title) (bool, bool, error) {
+func (c *Catalog) loadSeasonSet(ctx context.Context, showID int64, seasons []core.Title, joinDiscovery bool) (bool, bool, error) {
 	showKey := core.ShowKey(showID)
 	complete := core.CompleteEpisodeList(ctx, showKey)
 	opened := complete || core.ColdDetail(ctx, showKey)
@@ -1430,17 +1439,20 @@ func (c *Catalog) loadSeasonSet(ctx context.Context, showID int64, seasons []cor
 	for _, s := range seasons {
 		latest = max(latest, s.Season)
 	}
-	cold := core.ColdDetail(ctx, showKey) && ctx.Value(deferAiredCountsKey{}) != true
+	discovery := ctx.Value(deferAiredCountsKey{}) == true
+	cold := core.ColdDetail(ctx, showKey) && !discovery
 	var load, refresh []int
 	for _, s := range seasons {
 		m, ok := have[s.Season]
 		r := records[s.Season]
 		switch {
+		case discovery && r.released > now:
+			continue
 		case opened && r.detailed && activeSeason(show, s.Season) && c.activeSeasonDue(r.detailAt, m.lastAired, m.lastScheduled):
 		case complete && r.detailed && m.episodes >= r.episodes:
 			continue
 		case m.episodes < r.episodes:
-		case r.detailed && ctx.Value(deferAiredCountsKey{}) == true:
+		case r.detailed && discovery:
 			continue
 		case !ok || !r.detailed:
 		case r.fresh:
@@ -1521,8 +1533,8 @@ func (c *Catalog) loadSeasonSet(ctx context.Context, showID int64, seasons []cor
 		}
 		return errors.Join(errs...)
 	}
-	if cold || complete {
-		joinedDiscovery, err := c.waitColdSeasonLoad(ctx, showID, run)
+	if (cold || complete) && !discovery {
+		joinedDiscovery, err := c.waitColdSeasonLoad(ctx, showID, joinDiscovery, run)
 		return cacheable, joinedDiscovery, err
 	}
 	return cacheable, false, run(ctx)

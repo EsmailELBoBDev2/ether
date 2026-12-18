@@ -162,6 +162,15 @@ func plexSplitContinueTV(pr *Request) bool {
 	}
 }
 
+// Android TV and Fire TV use the dedicated deck for Home Continue Watching.
+// Filter after layout so the Designer still assigns the other rows normally.
+func removePromotedHomeContinue(rows []model.Hub, served map[string]frontend.Hub) []model.Hub {
+	delete(served, "home.continue")
+	return slices.DeleteFunc(rows, func(row model.Hub) bool {
+		return row.HubIdentifier == "home.continue"
+	})
+}
+
 // splitContinueHomeScope recognizes a TV Home directory request. Library
 // requests can name a directory too, but omit the Home projection and pins.
 func splitContinueHomeScope(pr *Request, q url.Values) bool {

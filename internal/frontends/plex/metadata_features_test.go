@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -144,9 +145,17 @@ func recommendedRow(t *testing.T, cat *blockingCatalog, db *sql.DB, token string
 	}
 	f := newFixture(func(d *testServerDeps) { d.DB, d.Catalog, d.EpisodeOrder = db, cat, s })
 	t.Cleanup(func() { f.srv.Close() })
+	var items []core.Title
+	for _, key := range []core.RatingKey{breakingBad.Key, unorderedShow.Key, bbE1.Key} {
+		title, err := cat.Get(t.Context(), key)
+		if err != nil {
+			t.Fatalf("load Recommended fixture title %s: %v", key, err)
+		}
+		items = append(items, *title)
+	}
 	f.srv.setRecommender(&fakeRecommender{section: map[core.MediaType][]core.Hub{core.TypeShow: {{
 		ID: "tv.recommended", Title: "Recommended", Type: core.TypeShow, Context: "hub.tv.recommended",
-		Items: []core.Title{breakingBad, unorderedShow, bbE1},
+		Items: items,
 	}}}})
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -171,7 +180,33 @@ func recommendedRow(t *testing.T, cat *blockingCatalog, db *sql.DB, token string
 	return nil
 }
 
-var unorderedShow = core.Title{Key: core.ShowKey(4242), Type: core.TypeShow, IDs: core.IDs{TMDB: 4242}, Title: "Harbour Lights", ChildCount: 3, LeafCount: 30}
+var unorderedShow = core.Title{
+	Key: core.ShowKey(4242), Type: core.TypeShow, IDs: core.IDs{TMDB: 4242}, Title: "Harbour Lights",
+	Released: time.Date(2012, 1, 1, 0, 0, 0, 0, time.UTC), LastAirDate: time.Date(2014, 1, 10, 0, 0, 0, 0, time.UTC),
+	ChildCount: 3, LeafCount: 30,
+}
+
+func newRecommendedCatalogue(t *testing.T) (*sql.DB, *catalog.Catalog) {
+	t.Helper()
+	titles := []core.Title{unorderedShow}
+	id := unorderedShow.IDs.TMDB
+	episodesPerSeason := unorderedShow.LeafCount / unorderedShow.ChildCount
+	for season := 1; season <= unorderedShow.ChildCount; season++ {
+		released := unorderedShow.Released.AddDate(season-1, 0, 0)
+		titles = append(titles, core.Title{
+			Key: core.SeasonKey(id, season), Type: core.TypeSeason, ShowKey: unorderedShow.Key,
+			Title: fmt.Sprintf("Season %d", season), Season: season, Released: released, ChildCount: episodesPerSeason,
+		})
+		for episode := 1; episode <= episodesPerSeason; episode++ {
+			titles = append(titles, core.Title{
+				Key: core.EpisodeKey(id, season, episode), Type: core.TypeEpisode, ShowKey: unorderedShow.Key,
+				Title: fmt.Sprintf("Episode %d", episode), Season: season, Episode: episode,
+				Released: released.AddDate(0, 0, episode-1),
+			})
+		}
+	}
+	return newEpisodeOrderCatalogue(t, titles...)
+}
 
 func tileOf(t *testing.T, row []model.Metadata, k core.RatingKey) model.Metadata {
 	t.Helper()
@@ -185,7 +220,7 @@ func tileOf(t *testing.T, row []model.Metadata, k core.RatingKey) model.Metadata
 }
 
 func TestListRenderDoesNotLoadSeasonsOfUnorderedShows(t *testing.T) {
-	db, catalog := newEpisodeOrderCatalogue(t, unorderedShow)
+	db, catalog := newRecommendedCatalogue(t)
 	cat := &blockingCatalog{Catalog: catalog, block: map[core.RatingKey]bool{breakingBad.Key: true, unorderedShow.Key: true}, release: make(chan struct{})}
 	defer close(cat.release)
 	row := recommendedRow(t, cat, db, ownerToken, nil)
@@ -203,7 +238,7 @@ func TestListRenderDoesNotLoadSeasonsOfUnorderedShows(t *testing.T) {
 }
 
 func TestListRenderAppliesConfiguredEpisodeGroups(t *testing.T) {
-	db, catalog := newEpisodeOrderCatalogue(t, unorderedShow)
+	db, catalog := newRecommendedCatalogue(t)
 	// Only the show without an order would block a direct season load.
 	cat := &blockingCatalog{Catalog: catalog, block: map[core.RatingKey]bool{unorderedShow.Key: true}, release: make(chan struct{})}
 	defer close(cat.release)
@@ -236,7 +271,7 @@ func TestListRenderAppliesConfiguredEpisodeGroups(t *testing.T) {
 		t.Fatalf("unordered show loaded seasons %d times", n)
 	}
 
-	db, catalog = newEpisodeOrderCatalogue(t, unorderedShow)
+	db, catalog = newRecommendedCatalogue(t)
 	cat = &blockingCatalog{Catalog: catalog, block: map[core.RatingKey]bool{breakingBad.Key: true, unorderedShow.Key: true}, release: make(chan struct{})}
 	defer close(cat.release)
 	row = recommendedRow(t, cat, db, friendToken, save)

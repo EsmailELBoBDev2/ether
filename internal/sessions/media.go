@@ -544,19 +544,6 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		}
 		dec, allowed = b.httpOutputDecision(ps, s.caps, opts, s.allowTranscoding, dec)
 		if !allowed {
-			if adaptive && s.public.Protocol == "vela" && !s.live && dec.VideoCopy {
-				// A read-through copy can be cached upstream yet still arrive too
-				// slowly to feed this HLS presentation at its segment peaks.
-				if route := b.velaSourceRouteKbps(ps); route > 0 {
-					budget := (route / 6) * 5
-					if transcode.HLSCopyPeakKbps(ps.Info, req.SegmentDuration) > budget {
-						if encoded, ok := b.budgetedHLSEncode(ps, s, dec, budget); ok {
-							encoded.ClientOpeningCopyKbps = transcode.HLSCopyPeakKbps(ps.Info, req.SegmentDuration)
-							dec = encoded
-						}
-					}
-				}
-			}
 			if !s.live && b.videoOff(s.caps) && decisionEncodesVideo(dec, ps.Info) {
 				return "", &frontend.NoCompatiblePathError{
 					RejectedPaths: []frontend.RejectedPlaybackPath{{Path: string(req.Format), Reasons: []string{reasonVideoTranscodingOff}}},
@@ -600,6 +587,21 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			}
 		}
 	}
+	velaSourceCap := 0
+	if adaptive && s.public.Protocol == "vela" && !s.live && dec.VideoCopy {
+		// An upstream cache hit still has to feed the HLS segment peaks.
+		if route := b.velaSourceRouteKbps(ps); route >= 1000 {
+			peak := transcode.HLSCopyPeakKbps(ps.Info, req.SegmentDuration)
+			budget := route * 5 / 6
+			if peak > budget {
+				if encoded, ok := b.budgetedHLSEncode(ps, s, dec, budget); ok {
+					encoded.ClientOpeningCopyKbps = peak
+					dec, velaSourceCap = encoded, budget
+				}
+			}
+		}
+	}
+
 	if !s.live && b.videoOff(s.caps) && decisionEncodesVideo(dec, ps.Info) {
 		return "", &frontend.NoCompatiblePathError{
 			RejectedPaths: []frontend.RejectedPlaybackPath{{Path: string(req.Format), Reasons: []string{reasonVideoTranscodingOff}}},
@@ -608,7 +610,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	}
 	if req.RestoreVideoCopy {
 		limit := b.qualityBitrateCap(ctx, s, viewer, s.decision.ClientOpeningCopyKbps)
-		if !dec.VideoCopy || limit > 0 && dec.BitrateKbps > limit {
+		if !dec.VideoCopy || limit > 0 && transcode.HLSCopyPeakKbps(ps.Info, req.SegmentDuration) > limit {
 			return "", core.ErrNotAvailable
 		}
 	}
@@ -689,9 +691,9 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			demand = transcode.HLSCopyPeakKbps(ps.Info, req.SegmentDuration)
 		}
 		hardCap := b.qualityBitrateCap(ctx, s, viewer, demand)
-		request.AdaptiveMaxKbps = hardCap
+		request.AdaptiveMaxKbps = stricterLimit(hardCap, velaSourceCap)
 		if req.AdaptiveMaxBitrate > 0 {
-			request.AdaptiveMaxKbps = stricterLimit(hardCap, max(1, req.AdaptiveMaxBitrate/1000))
+			request.AdaptiveMaxKbps = stricterLimit(request.AdaptiveMaxKbps, max(1, req.AdaptiveMaxBitrate/1000))
 		}
 		request.LazyStart, request.Continuous, request.QualityRungs = true, true, true
 		var base core.Decision

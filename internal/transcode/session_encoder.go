@@ -1658,7 +1658,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		r.proc = proc
 		r.trackEncodeSpeed(Command{Args: args, hardwareDevice: spec.Accel.Device, hardwareLoad: spec.hardwareLoad(), hardwareReservation: spec.hardwareReservation})
 		warm.run = r
-		runLog.Debug("warming adjacent rendition", "track", r.track, "segment", r.startSeg)
+		runLog.Debug("warming adjacent rendition", "track", r.track, "segment", r.startSeg, "target_kbps", spec.Rate.TargetKbps)
 		s.watchers.Add(1)
 		go s.watch(r, stderr)
 		s.broadcastLocked()

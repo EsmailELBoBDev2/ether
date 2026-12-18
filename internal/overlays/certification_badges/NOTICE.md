@@ -29,6 +29,7 @@ digest except where the table records removal of an external DTD. The drawings a
 | `de-16.svg` | [FSK 16.svg](https://commons.wikimedia.org/wiki/File:FSK_16.svg) · [rev 1153603013](https://commons.wikimedia.org/wiki/Special:PermanentLink/1153603013) | 2009-04-30T12:25:12Z | `f4b1548d690097f03073dd7b081f33b0b41b0eff` | Public domain |
 | `de-18.svg` | [FSK 18.svg](https://commons.wikimedia.org/wiki/File:FSK_18.svg) · [rev 1291260606](https://commons.wikimedia.org/wiki/Special:PermanentLink/1291260606) | 2009-06-18T17:32:11Z | `0f5705368926e361be42b0258bac7285f4701ffb` | Public domain |
 | `de-6.svg` | [FSK 6.svg](https://commons.wikimedia.org/wiki/File:FSK_6.svg) · [rev 967849354](https://commons.wikimedia.org/wiki/Special:PermanentLink/967849354) | 2009-06-18T17:28:10Z | `d526ff95b1116f346390e93c488c66c6558b9ae8` | Public domain |
+| `fr-10.svg` | [Moins10.svg](https://commons.wikimedia.org/wiki/File:Moins10.svg) · [rev 857526220](https://commons.wikimedia.org/wiki/Special:PermanentLink/857526220) | 2018-12-12T01:45:55Z | `ca9136fa48bac5640284a52445015b7fcb96ebd1` | Public domain |
 | `fr-12.svg` | [Moins12.svg](https://commons.wikimedia.org/wiki/File:Moins12.svg) · [rev 1221726331](https://commons.wikimedia.org/wiki/Special:PermanentLink/1221726331) | 2018-12-12T01:43:20Z | `be60ba997afd7e90f77a86b86bacfd51de3b1208` | Public domain |
 | `fr-16.svg` | [Moins16.svg](https://commons.wikimedia.org/wiki/File:Moins16.svg) · [rev 1105178640](https://commons.wikimedia.org/wiki/Special:PermanentLink/1105178640) | 2018-12-12T01:40:58Z | `fc1d29bb53f91157f8a2ce4fb5938a6c45a93ced` | Public domain |
 | `fr-18.svg` | [Moins18.svg](https://commons.wikimedia.org/wiki/File:Moins18.svg) · [rev 1138599256](https://commons.wikimedia.org/wiki/Special:PermanentLink/1138599256) | 2018-12-12T01:38:02Z | `b6a5f40c9795482cccbef86fa0047a70df2c9dc1` | Public domain |
@@ -86,5 +87,4 @@ digest except where the table records removal of an external DTD. The drawings a
 
 | Rating key | Reason |
 | --- | --- |
-| `fr-10` | Commons download unavailable |
 | `us-nr` | No matching free SVG found |

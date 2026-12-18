@@ -21,7 +21,7 @@ import (
 //go:embed certification_badges/*.svg
 var certificationAssets embed.FS
 
-const certificationArtworkVersion = "commons-certifications-v1"
+const certificationArtworkVersion = "commons-certifications-v2"
 
 var certificationRasterizer = artwork.NewEmbeddedSVGRasterizer()
 

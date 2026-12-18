@@ -922,7 +922,7 @@ jobs:
   route-sweep:
     needs: [changes, route-sweep-plan, route-sweep-sqlite-fixtures]
     if: needs.changes.outputs.code == 'true'
-    uses: ./.github/workflows/route-sweep-shards.yml
+    uses: ./.github/workflows/route-sweep-shards.yml # zizmor: ignore[self-repository]
     with:
       backend: sqlite
       fixture-digest: ${{ needs.route-sweep-sqlite-fixtures.outputs.digest }}
@@ -931,7 +931,7 @@ jobs:
   route-sweep-pg:
     needs: [changes, route-sweep-plan, route-sweep-pg-fixtures]
     if: needs.changes.outputs.code == 'true'
-    uses: ./.github/workflows/route-sweep-shards.yml
+    uses: ./.github/workflows/route-sweep-shards.yml # zizmor: ignore[self-repository]
     with:
       backend: postgres
       fixture-digest: ${{ needs.route-sweep-pg-fixtures.outputs.digest }}

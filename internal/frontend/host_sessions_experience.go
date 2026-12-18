@@ -449,7 +449,7 @@ func (v Visibility) TitlesAllowedContext(ctx context.Context, viewer *core.User,
 // AdmitTitles also returns the prepared context for subsequent inherited
 // and availability checks on the same title batch.
 func (v Visibility) AdmitTitles(ctx context.Context, viewer *core.User, titles []core.Title) (context.Context, []core.Title) {
-	ctx = v.prepareTitles(ctx, viewer, titles)
+	ctx = v.PrepareTitles(ctx, viewer, titles)
 	out := make([]core.Title, 0, len(titles))
 	for i := range titles {
 		if v.TitleAllowedContext(ctx, viewer, &titles[i]) {
@@ -469,7 +469,7 @@ func (v Visibility) TitlesAllowedByRow(ctx context.Context, viewer *core.User, r
 	if len(candidates) == 0 {
 		return
 	}
-	ctx = v.prepareTitles(ctx, viewer, candidates)
+	ctx = v.PrepareTitles(ctx, viewer, candidates)
 	for i, titles := range rows {
 		allowed := make([]core.Title, 0, len(titles))
 		for _, title := range titles {

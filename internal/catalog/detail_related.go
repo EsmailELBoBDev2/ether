@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -49,7 +50,9 @@ func (c *Catalog) readDetailListTitles(ctx context.Context, keys []core.RatingKe
 		return nil, nil
 	}
 	where, args := c.keyMembership("key", false, keys)
-	items, err := c.queryTitlesUnfiltered(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE `+where, args...)
+	items, err := reqmemo.Do(ctx, fmt.Sprintf("catalog:detail-list-titles:%p:%s", c, ratingKeyJSON(keys)), func() ([]core.Title, error) {
+		return c.queryTitlesUnfiltered(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE `+where, args...)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -69,6 +72,19 @@ func (c *Catalog) readDetailListTitles(ctx context.Context, keys []core.RatingKe
 // DetailCollection reads the last TMDB membership. Older mirrors can serve
 // their known members while the existing collection fill obtains the parts.
 func (c *Catalog) DetailCollection(ctx context.Context, viewer *core.User, id int64) (string, []core.Title, error) {
+	type detailCollection struct {
+		name  string
+		items []core.Title
+	}
+	key := fmt.Sprintf("catalog:detail-collection:%p:%p:%d", c, viewer, id)
+	result, err := reqmemo.Do(ctx, key, func() (detailCollection, error) {
+		name, items, err := c.detailCollection(ctx, viewer, id)
+		return detailCollection{name, items}, err
+	})
+	return result.name, slices.Clone(result.items), err
+}
+
+func (c *Catalog) detailCollection(ctx context.Context, viewer *core.User, id int64) (string, []core.Title, error) {
 	var at sql.NullInt64
 	var name string
 	var encoded sql.NullString

@@ -123,15 +123,23 @@ func xtreamBinding(r *http.Request, target string) (string, string, error) {
 // PrepareAppConnection preserves multi-view below the cap. At the cap a new
 // primary request switches the oldest stream on this same login and peer.
 func (s *lazyStreams) PrepareAppConnection(r *http.Request, credential string, req frontend.PlanRequest) error {
+	if s.statelessLinks || r.Method == http.MethodHead {
+		// Stateless links admit only when the player follows them.
+		return nil
+	}
 	ref, v, err := s.xtreamConnectionGrant(r.Context(), credential, req)
 	if err != nil {
 		return err
 	}
-	peer, target, err := xtreamBinding(r, fmt.Sprint(req.Item)+"/"+req.Channel)
+	return s.prepareXtreamConnection(r, ref, v.ID, fmt.Sprint(req.Item)+"/"+req.Channel, req.Device.ID)
+}
+
+func (s *lazyStreams) prepareXtreamConnection(r *http.Request, ref string, viewer int64, target, device string) error {
+	peer, target, err := xtreamBinding(r, target)
 	if err != nil {
 		return err
 	}
-	return s.admitXtream(r.Context(), ref, v.ID, peer, target, req.Device.ID, xtreamConnectionTTL, true)
+	return s.admitXtream(r.Context(), ref, viewer, peer, target, device, xtreamConnectionTTL, true)
 }
 
 func (s *lazyStreams) RenewAppConnection(r *http.Request, credential string, req frontend.PlanRequest) (context.Context, func(), error) {

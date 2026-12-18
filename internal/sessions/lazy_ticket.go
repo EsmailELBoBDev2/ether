@@ -65,6 +65,8 @@ func (s *lazyStreams) ticketBinding(prefix string) []byte {
 type lazyDirectTicket struct {
 	Viewer    int64
 	Reference string
+	Binding   string `json:",omitempty"`
+	Peer      string `json:",omitempty"`
 	Request   json.RawMessage
 	Expires   int64
 }

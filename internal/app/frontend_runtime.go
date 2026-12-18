@@ -335,7 +335,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 			}
 		}
 		lazy, lazyErr := sessions.NewLazyStreams(a.db, r.broker, id, grants, time.Hour, func(req *http.Request) bool { ip, ok := a.frontendClientIP(req); return !ok || !a.playbackLAN(ip) })
-		if (id == "stremio" || id == "m3u") && lazyErr == nil {
+		if (id == "stremio" || id == "m3u" || id == "xtream") && lazyErr == nil {
 			lazyErr = sessions.EnableStatelessLazyLinks(lazy, a.cfg.DerivedKey("ether-lazy-direct-ticket-v1"))
 			if lazyErr != nil {
 				lazy = nil

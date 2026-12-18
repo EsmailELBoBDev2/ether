@@ -700,10 +700,14 @@ func (s *Server) playlistItemRows(ctx context.Context, pr *Request, pl *frontend
 				continue
 			}
 			br := s.parseBrowse(ctx, sec, typ, pr.User, filterQuery, raw)
-			if br.none {
+			if br.none && br.policyErr == nil {
 				continue
 			}
-			br.q.Filter = s.browseSelection(pr, br)
+			filter, err := s.browseSelection(ctx, pr, br)
+			if err != nil {
+				return playlistRows{}, err
+			}
+			br.q.Filter = filter
 			br.q.SuppressExpand = true
 			br.q.NoTotal = true
 			for chunk := range slices.Chunk(slices.Collect(maps.Keys(keys)), 200) {
@@ -878,7 +882,11 @@ func (s *Server) smartPlaylistPage(ctx context.Context, pr *Request, source brow
 	if source.invalidSort || source.invalidFilter {
 		return frontend.Page{}, 0, frontend.ErrBadPlaylist
 	}
-	source.q.Filter = s.browseSelection(pr, source)
+	filter, err := s.browseSelection(ctx, pr, source)
+	if err != nil {
+		return frontend.Page{}, 0, err
+	}
+	source.q.Filter = filter
 	if source.sortLastViewed {
 		source.q.SortLastViewed = true
 		source.q.Desc = source.lastViewedDesc
@@ -906,12 +914,17 @@ func (s *Server) smartPlaylistPage(ctx context.Context, pr *Request, source brow
 		if outer.invalidSort || outer.invalidFilter {
 			return frontend.Page{}, 0, frontend.ErrBadPlaylist
 		}
+	} else {
+		outer.q.Filter, outer.none, outer.policyErr = s.plexListingFilter(ctx, pr.User, outer.q.Filter, typ, true)
 	}
 	offset, size := pr.pageOf(query.limit)
-	if outer.none {
+	if outer.none && outer.policyErr == nil {
 		return frontend.Page{}, offset, nil
 	}
-	outer.q.Filter = s.browseSelection(pr, outer)
+	outer.q.Filter, err = s.browseSelection(ctx, pr, outer)
+	if err != nil {
+		return frontend.Page{}, offset, err
+	}
 	outer.q.PlaylistSource = &source.q
 	outer.q.PlaylistSourceLimit = source.limit
 	outer.q.PlaylistLimit = query.limit

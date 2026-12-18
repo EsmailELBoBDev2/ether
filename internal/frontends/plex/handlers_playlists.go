@@ -244,6 +244,9 @@ func (s *Server) smartPlaylistRequest(ctx context.Context, pr *Request, uri stri
 		t = sec.Type
 	}
 	br, _ := s.sectionBrowseRequest(ctx, sec, t, pr.User, q, raw, m[2])
+	if br.policyErr != nil {
+		return browseRequest{}, br.policyErr
+	}
 	br.q.Filter, _ = s.sectionBrowseScope(ctx, sec, pr.User, br.q.Filter)
 	if t == frontend.TypeShow {
 		// Select episodes by the complete show predicate in SQL. Do not
@@ -253,7 +256,13 @@ func (s *Server) smartPlaylistRequest(ctx context.Context, pr *Request, uri stri
 		show.Group = andBrowseGroup(show.Group, s.browseState(pr.User, br))
 		br.unwatched, br.inProgress = nil, nil
 		br.lastViewedAfter, br.lastViewedBefore = 0, 0
-		br.q.Filter = frontend.Filter{Type: frontend.TypeEpisode, Group: &frontend.FilterGroup{ParentOnly: true, Filter: &show}}
+		episode := frontend.Filter{Type: frontend.TypeEpisode, Group: &frontend.FilterGroup{ParentOnly: true, Filter: &show}}
+		var empty bool
+		br.q.Filter, empty, err = s.plexListingFilter(ctx, pr.User, episode, frontend.TypeEpisode, true)
+		if err != nil {
+			return browseRequest{}, err
+		}
+		br.none = br.none || empty
 	}
 	return br, nil
 }

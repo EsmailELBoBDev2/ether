@@ -553,6 +553,7 @@ type browseRequest struct {
 	lastViewedDesc   bool
 	invalidSort      bool
 	invalidFilter    bool
+	policyErr        error
 	lastViewedAfter  int64
 	lastViewedBefore int64
 	limit            int  // "limit" param; 0 = none
@@ -817,24 +818,13 @@ func (s *Server) parseBrowse(ctx context.Context, sec Section, t frontend.MediaT
 	}
 	f := s.parseBrowseFilters(ctx, t, u, filters, &br)
 	f.Group = andBrowseGroup(group, f.Group)
-	if u != nil {
-		f.MaxContentRating = u.MaxContentRating
-	}
-	if blocks := s.listingPolicy(); blocks != nil {
-		genres, keywords := blocks.BrowseBlocks(u)
-		f.ExcludeGenres = append(f.ExcludeGenres, genres...)
-		f.ExcludeKeywords = keywords
-	}
-	f.SaferPlexRating = s.plexMetaOn()
 	_, local := localLibraryScope(ctx)
 	// A mixed local library applies share restrictions per title type in
 	// LibraryItems. A typed listing or facet has a single share predicate.
 	mixedRoots := local && sec.Mixed && typeFromParam(q.Get("type")) == ""
-	if share := s.listingPolicy(); share != nil && u != nil && !mixedRoots {
-		var empty bool
-		f, empty = s.exp().MergeShareFilter(f, share.BrowseShareFilter(u, t))
-		br.none = br.none || empty
-	}
+	var empty bool
+	f, empty, br.policyErr = s.plexListingFilter(ctx, u, f, t, !mixedRoots)
+	br.none = br.none || empty
 	br.q.Filter = f
 	br.limit, _ = strconv.Atoi(strings.TrimSpace(q.Get("limit")))
 	br.applySortParam(q.Get("sort"), t, false)
@@ -1412,8 +1402,47 @@ func titleSortKey(t frontend.Title) string {
 	return frontend.EffectiveSortTitle(t.Title, t.SortTitle)
 }
 
+// plexListingFilter adds the declared viewer policy to a listing predicate.
+// Mixed library callers apply the share filters separately for each media type.
+func (s *Server) plexListingFilter(ctx context.Context, user *frontend.User, filter frontend.Filter, typ frontend.MediaType, typedShare bool) (frontend.Filter, bool, error) {
+	if user != nil {
+		filter.MaxContentRating = user.MaxContentRating
+	}
+	filter.SaferPlexRating = s.plexMetaOn()
+	host := s.getHost()
+	policy := host.PlexListingPolicy
+	if policy == nil {
+		if host.ViewerPolicy != nil {
+			return filter, false, fmt.Errorf("plex: viewer policy requires a listing declaration")
+		}
+		return filter, false, nil
+	}
+	genres, keywords := policy.BrowseBlocks(user)
+	filter.ExcludeGenres = append(filter.ExcludeGenres, genres...)
+	filter.ExcludeKeywords = append(filter.ExcludeKeywords, keywords...)
+	viewerID := int64(0)
+	if user != nil {
+		viewerID = user.ID
+	}
+	keys, err := reqmemo.Do(ctx, fmt.Sprintf("plex:listing-exclusions:%p:%d", s, viewerID), func() ([]frontend.RatingKey, error) {
+		return policy.BrowseExcludedKeys(ctx, user)
+	})
+	if err != nil {
+		return filter, false, err
+	}
+	filter.ExcludeKeys = append(filter.ExcludeKeys, keys...)
+	var none bool
+	if typedShare && user != nil {
+		filter, none = s.exp().MergeShareFilter(filter, policy.BrowseShareFilter(user, typ))
+	}
+	return filter, none, nil
+}
+
 // browseSelection completes the section predicate before any count or page.
-func (s *Server) browseSelection(pr *Request, br browseRequest) frontend.Filter {
+func (s *Server) browseSelection(ctx context.Context, pr *Request, br browseRequest) (frontend.Filter, error) {
+	if br.policyErr != nil {
+		return frontend.Filter{}, br.policyErr
+	}
 	if pr.User != nil && s.playback() != nil {
 		for _, session := range s.playback().Sessions() {
 			if session != nil && session.UserID == pr.User.ID {
@@ -1422,17 +1451,14 @@ func (s *Server) browseSelection(pr *Request, br browseRequest) frontend.Filter 
 		}
 	}
 	if pr.User != nil && br.q.Filter.Type == frontend.TypeEpisode {
-		policy := frontend.Filter{MaxContentRating: pr.User.MaxContentRating, SaferPlexRating: s.needPlexRatingFilter(pr.User)}
-		if blocks := s.listingPolicy(); blocks != nil {
-			policy.ExcludeGenres, policy.ExcludeKeywords = blocks.BrowseBlocks(pr.User)
-		}
-		if share := s.listingPolicy(); share != nil {
-			policy, _ = s.exp().MergeShareFilter(policy, share.BrowseShareFilter(pr.User, frontend.TypeEpisode))
+		policy, _, err := s.plexListingFilter(ctx, pr.User, frontend.Filter{}, frontend.TypeEpisode, true)
+		if err != nil {
+			return frontend.Filter{}, err
 		}
 		br.q.Filter.ChildVisibility = &policy
 	}
 	br.q.Filter.Group = andBrowseGroup(br.q.Filter.Group, s.browseState(pr.User, br))
-	return br.q.Filter
+	return br.q.Filter, nil
 }
 
 // browse runs a catalogue query honouring paging and watch-state filters.
@@ -1441,10 +1467,14 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 	if br.invalidSort || br.invalidFilter {
 		return nil, 0, offset, fmt.Errorf("plex: unknown sort")
 	}
-	if br.none {
+	if br.none && br.policyErr == nil {
 		return nil, 0, offset, nil
 	}
-	br.q.Filter = s.browseSelection(pr, br)
+	filter, err := s.browseSelection(ctx, pr, br)
+	if err != nil {
+		return nil, 0, offset, err
+	}
+	br.q.Filter = filter
 	if br.sortLastViewed {
 		br.q.SortLastViewed = true
 		br.q.Desc = br.lastViewedDesc
@@ -1452,17 +1482,6 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 			br.q.SortViewerID = pr.User.ID
 		}
 		br.sortLastViewed = false
-	}
-	host := s.getHost()
-	if host.ViewerPolicy != nil && host.PlexListingPolicy == nil {
-		return nil, 0, offset, fmt.Errorf("plex: viewer policy requires a listing declaration")
-	}
-	if policy := host.PlexListingPolicy; policy != nil {
-		keys, err := policy.BrowseExcludedKeys(ctx, pr.User)
-		if err != nil {
-			return nil, 0, offset, err
-		}
-		br.q.Filter.ExcludeKeys = append(br.q.Filter.ExcludeKeys, keys...)
 	}
 	q := br.q
 	q.Offset, q.Limit = offset, size
@@ -2137,7 +2156,11 @@ func (s *Server) sectionFirstCharacters(ctx context.Context, pr *Request, sec Se
 		if scoped {
 			facetCtx = frontend.WithLibraryVisibilityScope(ctx, br.q.Filter)
 		}
-		buckets, err := s.firstCharacter(facetCtx, s.browseSelection(pr, br))
+		filter, err := s.browseSelection(facetCtx, pr, br)
+		if err != nil {
+			return nil, err
+		}
+		buckets, err := s.firstCharacter(facetCtx, filter)
 		if err != nil {
 			return nil, err
 		}
@@ -2423,28 +2446,25 @@ func (s *Server) handleOnDeck(w http.ResponseWriter, r *http.Request) {
 	hideSpecials, seasonExceptions := vis.IndexedSeasonPolicy(ctx)
 	if paged, ok := s.catalog().(frontend.OnDeckPageCatalog); ok && pr.User != nil && !pendingVisible && !customOrder && !seasonExceptions {
 		_, size := pr.pageOf(0)
-		filter := frontend.Filter{MaxContentRating: pr.User.MaxContentRating, SaferPlexRating: s.plexMetaOn()}
+		filter, _, err := s.plexListingFilter(ctx, pr.User, frontend.Filter{}, "", false)
+		if err != nil {
+			s.writeErr(w, r, err)
+			return
+		}
+		movieFilter, movieNone, err := s.plexListingFilter(ctx, pr.User, frontend.Filter{}, frontend.TypeMovie, true)
+		if err != nil {
+			s.writeErr(w, r, err)
+			return
+		}
+		epFilter, epNone, err := s.plexListingFilter(ctx, pr.User, frontend.Filter{HideSpecialsInIndex: hideSpecials}, frontend.TypeEpisode, true)
+		if err != nil {
+			s.writeErr(w, r, err)
+			return
+		}
 		movieAllowed, episodeAllowed := false, false
 		for _, section := range s.userSections(pr.User) {
-			movieAllowed = movieAllowed || section.Type == frontend.TypeMovie
-			episodeAllowed = episodeAllowed || section.Type == frontend.TypeShow
-		}
-		if blocks := s.listingPolicy(); blocks != nil {
-			filter.ExcludeGenres, filter.ExcludeKeywords = blocks.BrowseBlocks(pr.User)
-		}
-		movieFilter := filter
-		epFilter := filter
-		epFilter.HideSpecialsInIndex = hideSpecials
-		if share := s.listingPolicy(); share != nil {
-			var none bool
-			movieFilter, none = s.exp().MergeShareFilter(movieFilter, share.BrowseShareFilter(pr.User, frontend.TypeMovie))
-			if none {
-				movieAllowed = false
-			}
-			epFilter, none = s.exp().MergeShareFilter(epFilter, share.BrowseShareFilter(pr.User, frontend.TypeEpisode))
-			if none {
-				episodeAllowed = false
-			}
+			movieAllowed = movieAllowed || !movieNone && section.Type == frontend.TypeMovie
+			episodeAllowed = episodeAllowed || !epNone && section.Type == frontend.TypeShow
 		}
 		if !movieAllowed && !episodeAllowed {
 			mc := libraryContainer()
@@ -2719,21 +2739,18 @@ func (s *Server) handleRecentlyAdded(w http.ResponseWriter, r *http.Request) {
 		if paged, ok := s.catalog().(frontend.RecentPageCatalog); ok && r.URL.Path == "/library/recentlyAdded" {
 			_, pageSize := pr.pageOf(0)
 			q := frontend.BrowseQuery{Filter: frontend.Filter{KnownAddedDate: true, SaferPlexRating: s.plexMetaOn()}, Sort: frontend.SortAdded, Desc: true, Offset: max(pr.Start, 0), Limit: pageSize}
-			if pr.User != nil {
-				q.Filter.MaxContentRating = pr.User.MaxContentRating
-				if unwatched {
-					q.Filter.Group = &frontend.FilterGroup{Unwatched: &unwatched, UserID: pr.User.ID}
-				}
+			if pr.User != nil && unwatched {
+				q.Filter.Group = &frontend.FilterGroup{Unwatched: &unwatched, UserID: pr.User.ID}
 			}
-			if blocks := s.listingPolicy(); blocks != nil {
-				q.Filter.ExcludeGenres, q.Filter.ExcludeKeywords = blocks.BrowseBlocks(pr.User)
+			movieFilter, movieNone, err := s.plexListingFilter(ctx, pr.User, q.Filter, frontend.TypeMovie, true)
+			if err != nil {
+				s.writeErr(w, r, err)
+				return
 			}
-			movieFilter := q.Filter
-			epFilter := q.Filter
-			movieNone, epNone := false, false
-			if share := s.listingPolicy(); share != nil && pr.User != nil {
-				movieFilter, movieNone = s.exp().MergeShareFilter(movieFilter, share.BrowseShareFilter(pr.User, frontend.TypeMovie))
-				epFilter, epNone = s.exp().MergeShareFilter(epFilter, share.BrowseShareFilter(pr.User, frontend.TypeEpisode))
+			epFilter, epNone, err := s.plexListingFilter(ctx, pr.User, q.Filter, frontend.TypeEpisode, true)
+			if err != nil {
+				s.writeErr(w, r, err)
+				return
 			}
 			var kinds []frontend.MediaType
 			for _, sec := range selected {
@@ -2808,19 +2825,15 @@ func (s *Server) handleRecentlyAdded(w http.ResponseWriter, r *http.Request) {
 		if unwatched && pr.User != nil {
 			q.Filter.Group = &frontend.FilterGroup{Unwatched: &unwatched, UserID: pr.User.ID}
 		}
-		if pr.User != nil {
-			q.Filter.MaxContentRating = pr.User.MaxContentRating
+		filter, none, err := s.plexListingFilter(ctx, pr.User, q.Filter, q.Filter.Type, true)
+		if err != nil {
+			s.writeErr(w, r, err)
+			return
 		}
-		if blocks := s.listingPolicy(); blocks != nil {
-			q.Filter.ExcludeGenres, q.Filter.ExcludeKeywords = blocks.BrowseBlocks(pr.User)
+		if none {
+			continue
 		}
-		if share := s.listingPolicy(); share != nil && pr.User != nil {
-			var none bool
-			q.Filter, none = s.exp().MergeShareFilter(q.Filter, share.BrowseShareFilter(pr.User, q.Filter.Type))
-			if none {
-				continue
-			}
-		}
+		q.Filter = filter
 		if q.Filter.Type == frontend.TypeEpisode {
 			child := q.Filter
 			q.Filter.ChildVisibility = &child

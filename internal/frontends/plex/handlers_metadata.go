@@ -1751,16 +1751,12 @@ func (s *Server) publishedLeafPage(ctx context.Context, r *http.Request, pr *Req
 			return frontend.Page{}, false, nil
 		}
 	}
-	filter := frontend.Filter{Type: frontend.TypeEpisode, MaxContentRating: pr.User.MaxContentRating, SaferPlexRating: s.needPlexRatingFilter(pr.User)}
-	if blocks := s.listingPolicy(); blocks != nil {
-		filter.ExcludeGenres, filter.ExcludeKeywords = blocks.BrowseBlocks(pr.User)
+	filter, none, err := s.plexListingFilter(ctx, pr.User, frontend.Filter{Type: frontend.TypeEpisode}, frontend.TypeEpisode, true)
+	if err != nil {
+		return frontend.Page{}, false, err
 	}
-	if share := s.listingPolicy(); share != nil {
-		var none bool
-		filter, none = s.exp().MergeShareFilter(filter, share.BrowseShareFilter(pr.User, frontend.TypeEpisode))
-		if none {
-			return frontend.Page{}, false, nil
-		}
+	if none {
+		return frontend.Page{TotalExact: true}, true, nil
 	}
 	child := filter
 	filter.ChildVisibility = &child

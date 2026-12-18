@@ -244,6 +244,10 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 		mc.Title2 = title
 	}
 
+	if br.policyErr != nil {
+		s.writeErr(w, r, br.policyErr)
+		return
+	}
 	if !isPlugin {
 		if pr.User != nil && s.playback() != nil {
 			for _, session := range s.playback().Sessions() {
@@ -253,12 +257,10 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 			}
 		}
 		if pr.User != nil && t == frontend.TypeEpisode {
-			policy := frontend.Filter{MaxContentRating: pr.User.MaxContentRating, SaferPlexRating: s.needPlexRatingFilter(pr.User)}
-			if blocks := s.listingPolicy(); blocks != nil {
-				policy.ExcludeGenres, policy.ExcludeKeywords = blocks.BrowseBlocks(pr.User)
-			}
-			if share := s.listingPolicy(); share != nil {
-				policy, _ = s.exp().MergeShareFilter(policy, share.BrowseShareFilter(pr.User, frontend.TypeEpisode))
+			policy, _, err := s.plexListingFilter(ctx, pr.User, frontend.Filter{}, frontend.TypeEpisode, true)
+			if err != nil {
+				s.writeErr(w, r, err)
+				return
 			}
 			br.q.Filter.ChildVisibility = &policy
 		}

@@ -2067,11 +2067,16 @@ func (s *Server) recentHubPage(ctx context.Context, pr *Request, id string, sect
 		page, err = reader.MixedRecentlyAddedPage(ctx, pr.User, plexDevice(pr), sec.IDString(), offset, size)
 	case isKindSection(sec):
 		br, _ := s.sectionBrowseRequest(ctx, sec, kind, pr.User, nil, "", "recentlyAdded")
+		if br.policyErr != nil {
+			return hubSpec{}, false, br.policyErr
+		}
 		query, _, size := s.browseItemQuery(&request, br)
 		_, local := localLibraryScope(ctx)
 		query.Filter.LocalFileAdded = local
 		query.Filter.SaferPlexRating = s.plexMetaOn()
-		page, err = s.exp().LibraryItems(ctx, pr.User, plexDevice(pr), sec.IDString(), query)
+		if !br.none {
+			page, err = s.exp().LibraryItems(ctx, pr.User, plexDevice(pr), sec.IDString(), query)
+		}
 		if size == 0 {
 			page.Items = nil
 		}

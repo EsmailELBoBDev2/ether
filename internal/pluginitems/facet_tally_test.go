@@ -553,6 +553,9 @@ DROP FUNCTION plugin_search_vector(text, tsvector);
 		{"plugin_item_fields", "shelf_admission_add"},
 		{"plugin_item_fields", "shelf_admission_remove"},
 		{"plugin_item_fields", "shelf_admission_change"},
+		{"plugin_facet_number_count", "shelf_prefix_add"},
+		{"plugin_facet_number_count", "shelf_prefix_change"},
+		{"plugin_facet_number_count", "shelf_prefix_remove"},
 	} {
 		name := trigger.table + "_" + trigger.suffix
 		ddl := "DROP TRIGGER IF EXISTS " + name
@@ -575,6 +578,7 @@ DROP FUNCTION plugin_search_vector(text, tsvector);
 		`DROP TABLE IF EXISTS plugin_shelf_admission_viewer`,
 		`DROP TABLE IF EXISTS plugin_shelf_admission_dirty`,
 		`DROP TABLE IF EXISTS plugin_shelf_admission_recording_viewer`,
+		`DROP TABLE IF EXISTS plugin_shelf_number_prefix_count`,
 		`DROP TABLE IF EXISTS plugin_item_person_tally`,
 		`DROP INDEX IF EXISTS plugin_item_field_tally_count`,
 		`DROP INDEX IF EXISTS plugin_item_field_tally_name`,

@@ -170,6 +170,9 @@ func (k *APIKeys) List(ctx context.Context, surface string) ([]APIKeyInfo, error
 	if !validAPIKeySurface(surface) {
 		return nil, errors.New("identity: invalid api key surface")
 	}
+	// Snapshot observations before reading the rows. A flush that removes an
+	// observation afterward has already committed it to the database.
+	pending := store.PendingBookkeepingValues(k.db, apiKeyActivityKind)
 	rows, err := k.db.QueryContext(
 		ctx,
 		`SELECT id, handle, app_name, created_at, last_used FROM identity_api_keys WHERE surface=? AND revoked_at=0 ORDER BY created_at ASC, id ASC`,
@@ -188,6 +191,9 @@ func (k *APIKeys) List(ctx context.Context, surface string) ([]APIKeyInfo, error
 		}
 		if createdMs > 0 {
 			item.CreatedAt = time.UnixMilli(createdMs).UTC()
+		}
+		if observed, ok := pending[strconv.FormatInt(item.ID, 10)].(int64); ok {
+			lastUsedMs = max(lastUsedMs, observed)
 		}
 		if lastUsedMs > 0 {
 			item.LastUsed = time.UnixMilli(lastUsedMs).UTC()
@@ -236,7 +242,7 @@ func (k *APIKeys) Resolve(ctx context.Context, surface, credential string) (*cor
 	}
 	nowMs := k.now().UTC().UnixMilli()
 	id := info.ID
-	key := store.BookkeepingKey{Kind: "API key activity", ID: strconv.FormatInt(id, 10)}
+	key := store.BookkeepingKey{Kind: apiKeyActivityKind, ID: strconv.FormatInt(id, 10)}
 	if value, ok := store.PendingBookkeeping(k.db, key); ok {
 		lastUsedMs = max(lastUsedMs, value.(int64))
 	}
@@ -269,6 +275,8 @@ func (k *APIKeys) Resolve(ctx context.Context, surface, credential string) (*cor
 
 // Revoke immediately revokes an API key identified either by its plaintext key
 // or by its non-secret list handle. Returns the revoked key ID (or 0 if none).
+const apiKeyActivityKind = "API key activity"
+
 const apiKeyActivitySQL = `UPDATE identity_api_keys SET last_used=? WHERE id=? AND revoked_at=0 AND last_used<?`
 
 func (k *APIKeys) enqueueActivity(id, at int64) bool {

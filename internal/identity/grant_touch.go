@@ -3,19 +3,15 @@ package identity
 import (
 	"context"
 	"database/sql"
-	"github.com/braedonsaunders/ether/internal/store"
 	"log/slog"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// Sliding-expiry refresh of a grant Resolve already validated is
-// bookkeeping, never part of the auth decision (#648). Resolve enqueues
-// the touch and returns; one background drainer per Grants coalesces
-// touches by (hash, surface) and applies them off the request path, so a
-// valid token can never answer 401 — or wait out the SQLite write gate —
-// because another writer holds the database. A touch whose write fails
-// (still locked) stays queued: it keeps extending its grant in memory
-// until the background drainer commits the write.
+// Resolve only records the observation. The application database's shared
+// bookkeeping writer batches grant, API-key and viewer activity on its timer
+// and before shutdown. Pending grant refreshes preserve sliding expiry locally.
 type grantTouchKey struct {
 	hash    string
 	surface string
@@ -27,8 +23,6 @@ type grantTouch struct {
 	expires  int64
 }
 
-// enqueueTouch records a pending last_used/expires refresh, coalescing
-// repeats for the same grant, and starts the drainer if it is not running.
 func (key grantTouchKey) bookkeepingKey() store.BookkeepingKey {
 	return store.BookkeepingKey{Kind: "grant activity " + key.surface, ID: key.hash}
 }

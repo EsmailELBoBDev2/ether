@@ -344,7 +344,7 @@ func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageA
 		args := make([]any, 0, len(pageArgs)+1)
 		args = append(args, pageArgs...)
 		args = append(args, limitPlusOne)
-		if p.matchSort != "" {
+		if p.matchSort != "" && len(offsets) == 0 {
 			return p.matchFirstPageSQL("WITH ", cols, pageWhere, orderBy), args
 		}
 		if isPG && p.keyIndex == libraryTitleAscendingIndex {
@@ -368,6 +368,11 @@ LIMIT ?`
 	args = append(args, p.driver.cteArgs...)
 	args = append(args, pageArgs...)
 	args = append(args, limitPlusOne)
+	offsetSQL := ""
+	if len(offsets) > 0 {
+		offsetSQL = " OFFSET ?"
+		args = append(args, offsets[0])
+	}
 	if isPG {
 		// Materializing the narrow driver CTE and joining through a LIMIT 1
 		// LATERAL probe fences PostgreSQL against planner cardinality skew
@@ -384,14 +389,14 @@ CROSS JOIN LATERAL (
 	LIMIT 1
 ) i
 ORDER BY ` + orderBy + `
-LIMIT ?`, args
+LIMIT ?` + offsetSQL, args
 	}
 	return `SELECT ` + cols + `
 FROM (` + p.driver.cteSQL + `) _d
 CROSS JOIN ` + p.sqliteItemSource() + `
 WHERE i.item_ref = _d.item_ref AND ` + pageWhere + `
 ORDER BY ` + orderBy + `
-LIMIT ?`, args
+LIMIT ?` + offsetSQL, args
 }
 
 func (p browseQueryPlan) itemOrderSource(isPG bool) string {
@@ -1047,7 +1052,9 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 	}
 
 	var items []core.KindItem
-	if q.Offset > 0 {
+	if col == "released" && q.Offset > 0 {
+		items, err = s.browseReleasedOffset(ctx, plan, desc, limit+1, q.Offset)
+	} else if q.Offset > 0 {
 		querySQL, queryArgs := plan.pageSQLAndArgs(store.DialectOf(s.db) == store.Postgres, prefixedItemCols("i."), plan.baseWhere, plan.baseArgs, browseOrderBy(col, desc), limit+1, q.Offset)
 		items, err = s.queryItems(ctx, querySQL, queryArgs, false)
 	} else if col == "released" {

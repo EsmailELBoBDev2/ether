@@ -52,8 +52,8 @@ type mediaHomePage struct {
 }
 
 func mediaHomeStamps(f frontend.PageFreshness) (frontend.PageFreshness, frontend.PageFreshness) {
-	soft := frontend.PageFreshness{Catalog: f.Catalog, Images: f.Images, Screens: f.Screens}
-	f.Catalog, f.Images, f.Screens = 0, 0, 0
+	soft := frontend.PageFreshness{Images: f.Images, Screens: f.Screens}
+	f.Images, f.Screens = 0, 0
 	return f, soft
 }
 

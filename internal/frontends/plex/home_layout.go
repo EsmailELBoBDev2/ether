@@ -154,8 +154,11 @@ func finalizeHomeHubs(pr *Request, mc *model.MediaContainer, count int, keep fun
 // plexSplitContinueTV identifies the official TV apps observed assembling
 // Home from the dedicated Continue Watching deck and the promoted directories.
 func plexSplitContinueTV(pr *Request) bool {
+	if plexAndroidTVProduct(pr.Product) {
+		return true
+	}
 	switch strings.ToLower(strings.TrimSpace(pr.Product)) {
-	case "plex for android (tv)", "plex for amazon firetv", "plex for fire tv":
+	case "plex for amazon firetv", "plex for fire tv":
 		return true
 	default:
 		return false
@@ -199,7 +202,7 @@ func homeContinueRequest(pr *Request, q url.Values) bool {
 }
 
 func (s *Server) movedHomeContinue(ctx context.Context, pr *Request) bool {
-	if !designerHomeClient(pr) {
+	if plexSplitContinueTV(pr) || !designerHomeClient(pr) {
 		return false
 	}
 	layout, ok := s.recommender().(frontend.HomeRowPositionReader)

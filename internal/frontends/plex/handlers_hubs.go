@@ -1770,7 +1770,8 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 		lookupCtx, lookupRequest := ctx, pr
 		cancelLookup := func() {}
 		if optional {
-			lookupCtx, lookupRequest, cancelLookup = optionalDetailRequest(ctx, pr)
+			lookupCtx, cancelLookup = frontend.WithDetailEnrichmentBudget(ctx, optionalPlexReadBudget)
+			lookupCtx, lookupRequest = withOptionalDetailRequest(lookupCtx, pr)
 		}
 		hs, ok, err := s.findHub(lookupCtx, lookupRequest, id, sections, q.Get("metadataID"), count)
 		cancelLookup()
@@ -1781,7 +1782,8 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 		if ok && ctx.Err() == nil {
 			if optional {
 				var cancelRender context.CancelFunc
-				ctx, pr, cancelRender = optionalDetailRequest(ctx, pr)
+				ctx, cancelRender = frontend.WithDetailEnrichmentBudget(ctx, optionalPlexReadBudget)
+				ctx, pr = withOptionalDetailRequest(ctx, pr)
 				defer cancelRender()
 			}
 			hc := hubCtx{pageItems: true}
@@ -2161,7 +2163,6 @@ func (s *Server) renderDetailRelated(ctx, lookupParent context.Context, pr *Requ
 		lookupCtx, cancelLookup := frontend.WithDetailEnrichmentBudget(lookupCtx, optionalPlexReadBudget)
 		var err error
 		lookupCtx, lookupRequest := withOptionalDetailRequest(lookupCtx, pr)
-		lookupRequest.metadataRenderUntil = time.Time{}
 		hubs, err = s.detailRelated(lookupCtx, lookupRequest).Rows(lookupCtx, pr.User, key, count)
 		cancelLookup()
 		if err != nil && !errors.Is(err, frontend.ErrNotFound) {
@@ -2176,7 +2177,6 @@ func (s *Server) renderDetailRelated(ctx, lookupParent context.Context, pr *Requ
 	renderCtx, cancel := frontend.WithDetailEnrichmentBudget(ctx, optionalPlexReadBudget)
 	defer cancel()
 	renderCtx, pr = withOptionalDetailRequest(renderCtx, pr)
-	pr.metadataRenderUntil = time.Time{}
 	var out []model.Hub
 	if len(hubs) > 0 {
 		out = s.renderHubs(renderCtx, pr, hubs, hubCtx{related: key})

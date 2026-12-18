@@ -939,6 +939,7 @@
   "m_0200a95f434a49": "Sjekker tittel …",
   "m_020146dd3d3d5a": "Nettsted",
   "m_02018945deb233": "mangler guide",
+  "m_0202821f0d7f07": "Appversjon",
   "m_02028c63a936c8": "Ingen beslutninger ennå",
   "m_0202a7046bfdc2": "Tittelfiltre",
   "m_0202b8c8867ddd": "{size} beskyttet",
@@ -2629,6 +2630,7 @@
   "m_056ad9c0570254": "Aktiver 16:9 breddekort",
   "m_056b160b9ba411": "Ingen endringer fra programtillegget trer i kraft mens dette er på. Slå av senere for å la programtillegget gjøre endringene.",
   "m_056b42426c4a68": "På lar eierkonsollen svare utenfor hjemmenettverket, for eksempel gjennom eget domene eller omvendt proxy. Fremdeles kan bare eierens Plex-konto logge inn.",
+  "m_056b7f9e4e7001": "Diagnostikk fra denne enheten",
   "m_056be7fc47e13f": {
     "one": "Tar opp {count} program",
     "other": "Tar opp {count} programmer"

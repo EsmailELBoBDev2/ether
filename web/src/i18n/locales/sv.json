@@ -939,6 +939,7 @@
   "m_0200a95f434a49": "Kontrollerar titel…",
   "m_020146dd3d3d5a": "Webbplats",
   "m_02018945deb233": "saknar guide",
+  "m_0202821f0d7f07": "Appversion",
   "m_02028c63a936c8": "Inga beslut ännu",
   "m_0202a7046bfdc2": "Titelfilter",
   "m_0202b8c8867ddd": "{size} skyddat",
@@ -2629,6 +2630,7 @@
   "m_056ad9c0570254": "Aktivera 16:9 liggande kort",
   "m_056b160b9ba411": "Insticksprogrammets åtgärder genomförs först när du stänger av testläget.",
   "m_056b42426c4a68": "När inställningen är på tar ägarkonsolen emot anslutningar utanför hemnätverket, till exempel via en egen domän eller omvänd proxy. Det går fortfarande bara att logga in med ägarens Plex-konto.",
+  "m_056b7f9e4e7001": "Diagnostik från den här enheten",
   "m_056be7fc47e13f": {
     "one": "Spelar in {count} program",
     "other": "Spelar in {count} program"

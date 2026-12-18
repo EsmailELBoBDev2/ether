@@ -953,6 +953,7 @@
   "m_0200a95f434a49": "Verificando título…",
   "m_020146dd3d3d5a": "Site",
   "m_02018945deb233": "sem guia",
+  "m_0202821f0d7f07": "Versão do app",
   "m_02028c63a936c8": "Nenhuma decisão ainda",
   "m_0202a7046bfdc2": "Filtros de títulos",
   "m_0202b8c8867ddd": "{size} protegidos",
@@ -2679,6 +2680,7 @@
   "m_056ad9c0570254": "Ativar cartões paisagem 16:9",
   "m_056b160b9ba411": "As ações da extensão não têm efeito enquanto esse modo está ativo. Você pode desativar o modo depois para permitir as mudanças reais.",
   "m_056b42426c4a68": "Com a opção ativada, o console do proprietário atende dispositivos de fora da rede de casa, por exemplo por um domínio próprio ou proxy reverso. Apenas o proprietário pode entrar com sua conta Plex.",
+  "m_056b7f9e4e7001": "Diagnóstico deste dispositivo",
   "m_056be7fc47e13f": {
     "many": "Gravando {count} programas",
     "one": "Gravando {count} programa",

@@ -939,6 +939,7 @@
   "m_0200a95f434a49": "Tarkistetaan nimikettä…",
   "m_020146dd3d3d5a": "Sivusto",
   "m_02018945deb233": "tarvitsee oppaan",
+  "m_0202821f0d7f07": "Sovelluksen versio",
   "m_02028c63a936c8": "Ei vielä päätöksiä",
   "m_0202a7046bfdc2": "Nimikkeiden suodatus",
   "m_0202b8c8867ddd": "{size} suojattu",
@@ -2629,6 +2630,7 @@
   "m_056ad9c0570254": "Ota käyttöön 16:9 vaakakortit",
   "m_056b160b9ba411": "Lisäosan muutokset eivät tule voimaan asetuksen ollessa päällä. Poista asetus myöhemmin käytöstä, jotta lisäosa voi tehdä muutokset.",
   "m_056b42426c4a68": "Kun käytössä, omistajan konsoli vastaa myös kotiverkon ulkopuolelta esimerkiksi omalla verkkotunnuksella tai käänteisen välityspalvelimen kautta. Vain omistajan Plex-tili voi kirjautua.",
+  "m_056b7f9e4e7001": "Tämän laitteen diagnostiikka",
   "m_056be7fc47e13f": {
     "one": "Tallennetaan {count} ohjelmaa",
     "other": "Tallennetaan {count} ohjelmaa"

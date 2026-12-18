@@ -967,6 +967,7 @@
   "m_0200a95f434a49": "Kontrola titulu…",
   "m_020146dd3d3d5a": "Web",
   "m_02018945deb233": "chybí program",
+  "m_0202821f0d7f07": "Verze aplikace",
   "m_02028c63a936c8": "Zatím žádná rozhodnutí",
   "m_0202a7046bfdc2": "Filtry titulů",
   "m_0202b8c8867ddd": "{size} chráněno",
@@ -2729,6 +2730,7 @@
   "m_056ad9c0570254": "Povolit širokoúhlé karty 16:9",
   "m_056b160b9ba411": "Při zapnutí se žádné změny doplňku neuplatní. Vypnutím později umožníte jeho běžné fungování.",
   "m_056b42426c4a68": "Po zapnutí konzole vlastníka odpovídá klientům mimo domácí síť, například přes vlastní doménu nebo reverzní proxy. Přihlásit se stále může jen účet Plex vlastníka.",
+  "m_056b7f9e4e7001": "Diagnostika z tohoto zařízení",
   "m_056be7fc47e13f": {
     "few": "Nahrávají se {count} pořady",
     "many": "Nahrává se {count} pořadů",

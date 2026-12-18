@@ -953,6 +953,7 @@
   "m_0200a95f434a49": "Vérification du titre…",
   "m_020146dd3d3d5a": "Site",
   "m_02018945deb233": "sans guide",
+  "m_0202821f0d7f07": "Version de l’application",
   "m_02028c63a936c8": "Aucune décision pour le moment",
   "m_0202a7046bfdc2": "Filtres de titres",
   "m_0202b8c8867ddd": "{size} protégés",
@@ -2679,6 +2680,7 @@
   "m_056ad9c0570254": "Activer les cartes paysage 16:9",
   "m_056b160b9ba411": "Tant que ce mode est actif, les actions de l’extension n’ont pas d’effet. Désactivez le mode pour lui permettre d’agir réellement.",
   "m_056b42426c4a68": "Si l’option est activée, la console du propriétaire répond aux appareils extérieurs au réseau domestique, par exemple via un domaine ou un proxy inverse. Seul le propriétaire peut se connecter avec son compte Plex.",
+  "m_056b7f9e4e7001": "Diagnostic envoyé par cet appareil",
   "m_056be7fc47e13f": {
     "many": "Enregistrement de {count} programmes",
     "one": "Enregistrement de {count} programme",

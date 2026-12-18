@@ -229,6 +229,9 @@ var (
 )
 
 func problemHeadline(r *record) text {
+	if r.Type == TypeRecorded && r.Facts["clientReport"] != "" {
+		return text{english: clientDiagnosticsLabel + " " + r.Facts["clientReport"]}
+	}
 	if r.Subject.Kind == "cause" {
 		tp := groupedStartHeadline
 		if r.Type == TypePlaybackFailed {
@@ -257,6 +260,9 @@ func displayedSpec(r *record) spec {
 }
 
 func problemSummary(r *record) text {
+	if r.Type == TypeRecorded && r.Facts["clientReport"] != "" {
+		return text{english: clientDiagnosticsLabel}
+	}
 	if r.Subject.Kind == "cause" {
 		return text{english: r.Facts["reason"]}
 	}

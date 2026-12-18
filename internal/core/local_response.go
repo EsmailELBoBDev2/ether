@@ -74,16 +74,16 @@ func ColdPublicationWait(ctx context.Context) time.Duration {
 }
 
 type publicationWaitScopeKey struct{}
-type publicationWaitScope func(context.Context, func() error) error
+type publicationWaitScope func(func() error) error
 
 // WithPublicationWaitScope lets request admission yield during a synchronous
 // cold publication wait and resume before the caller reads the snapshot.
-func WithPublicationWaitScope(ctx context.Context, scope func(context.Context, func() error) error) context.Context {
+func WithPublicationWaitScope(ctx context.Context, scope func(func() error) error) context.Context {
 	parent, _ := ctx.Value(publicationWaitScopeKey{}).(publicationWaitScope)
 	if parent != nil {
 		inner := scope
-		scope = func(ctx context.Context, wait func() error) error {
-			return parent(ctx, func() error { return inner(ctx, wait) })
+		scope = func(wait func() error) error {
+			return parent(func() error { return inner(wait) })
 		}
 	}
 	return context.WithValue(ctx, publicationWaitScopeKey{}, publicationWaitScope(scope))
@@ -95,7 +95,7 @@ func WithoutPublicationWaitScope(ctx context.Context) context.Context {
 
 func DuringPublicationWait(ctx context.Context, wait func() error) error {
 	if scope, ok := ctx.Value(publicationWaitScopeKey{}).(publicationWaitScope); ok {
-		return scope(ctx, wait)
+		return scope(wait)
 	}
 	return wait()
 }

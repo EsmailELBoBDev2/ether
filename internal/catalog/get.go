@@ -1224,7 +1224,7 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 			seasonFailed := false
 			if complete || core.ColdDetail(ctx, key) {
 				if err := c.waitOrderedSeasons(ctx, show, order, seasons); err != nil {
-					if errors.Is(err, core.ErrDetailPending) || !canFallback || ctx.Err() != nil {
+					if errors.Is(err, core.ErrDetailPending) || errors.Is(err, context.Canceled) || !canFallback || ctx.Err() != nil {
 						return nil, err
 					}
 					seasonFailed = true
@@ -1335,6 +1335,18 @@ const seasonLoads = 6
 // long-running show does not refetch every past season once its details go
 // stale. Fetches run concurrently.
 func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.Title) (bool, error) {
+	for {
+		cacheable, joinedDiscovery, err := c.loadSeasonSet(ctx, showID, seasons)
+		if !joinedDiscovery || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, core.ErrDetailPending) {
+			return cacheable, err
+		}
+		// Discovery may have covered a different set (for example an
+		// announced future season). Recheck only the requested set now that
+		// the shared job has published its rows and recorded any misses.
+	}
+}
+
+func (c *Catalog) loadSeasonSet(ctx context.Context, showID int64, seasons []core.Title) (bool, bool, error) {
 	showKey := core.ShowKey(showID)
 	complete := core.CompleteEpisodeList(ctx, showKey)
 	opened := complete || core.ColdDetail(ctx, showKey)
@@ -1343,7 +1355,7 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 		// response must not re-read show/count metadata once per season, or
 		// wait for the writes made by those refreshes.
 		c.loadSeasonsLater(ctx, showID, seasons)
-		return false, nil
+		return false, false, nil
 	}
 	// Apply the same active-season TTL as direct season reads. Using fresh
 	// alone here kept watchlist Grandchildren reads stale for the general TTL.
@@ -1362,20 +1374,20 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 		COALESCE(MAX(CASE WHEN release_known=1 THEN released_ts END),0)
 		FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE type='episode' AND show_key=? GROUP BY season`, c.now().Unix(), c.now().Unix(), int64(core.ShowKey(showID)))
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	for rows.Next() {
 		var season int
 		var m mirrored
 		if err := rows.Scan(&season, &m.episodes, &m.pending, &m.lastAired, &m.lastScheduled); err != nil {
 			rows.Close()
-			return false, err
+			return false, false, err
 		}
 		have[season] = m
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return false, err
+		return false, false, err
 	}
 	type record struct {
 		detailed, fresh bool
@@ -1386,14 +1398,14 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 	records := map[int]record{}
 	rows, err = c.db.QueryContext(ctx, `SELECT season,detail,detail_at,child_count,released_ts FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE type='season' AND show_key=?`, int64(core.ShowKey(showID)))
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	for rows.Next() {
 		var season, detail, child int
 		var detailAt, released int64
 		if err := rows.Scan(&season, &detail, &detailAt, &child, &released); err != nil {
 			rows.Close()
-			return false, err
+			return false, false, err
 		}
 		st := storedTitle{detail: detail != 0}
 		st.t.Season = season
@@ -1404,7 +1416,7 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return false, err
+		return false, false, err
 	}
 	cacheable := true
 	now := c.now().Unix()
@@ -1418,7 +1430,8 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 	for _, s := range seasons {
 		latest = max(latest, s.Season)
 	}
-	var load []int
+	cold := core.ColdDetail(ctx, showKey) && ctx.Value(deferAiredCountsKey{}) != true
+	var load, refresh []int
 	for _, s := range seasons {
 		m, ok := have[s.Season]
 		r := records[s.Season]
@@ -1435,18 +1448,29 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 		case s.Season != latest && m.pending == 0 && r.episodes <= m.episodes:
 			continue
 		}
+		if (cold || complete) && r.detailed && m.episodes >= r.episodes {
+			refresh = append(refresh, s.Season)
+			continue
+		}
 		load = append(load, s.Season)
 	}
-	if len(load) == 0 {
-		return cacheable, nil
+	if len(load) == 0 && len(refresh) == 0 {
+		return cacheable, false, nil
 	}
-	cold := core.ColdDetail(ctx, core.ShowKey(showID)) && ctx.Value(deferAiredCountsKey{}) != true
 	if show == nil || (!cold && !complete) {
 		var err error
 		show, err = c.ensureShow(ctx, showID)
 		if err != nil {
-			return false, err
+			return false, false, err
 		}
+	}
+	for _, season := range refresh {
+		if ctx.Err() == nil && c.TMDBConfigured() && !c.refreshMissed(seasonRefreshKey(showID, season)) {
+			_ = c.refreshSeason(ctx, showID, show, season, 0, seasonRefreshOptions{})
+		}
+	}
+	if len(load) == 0 {
+		return cacheable, false, ctx.Err()
 	}
 	run := func(worker context.Context) error {
 		errs := make([]error, len(load))
@@ -1473,18 +1497,8 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 				if !c.TMDBConfigured() {
 					return
 				}
-				record := records[season]
-				mirrored := record.detailed && have[season].episodes >= record.episodes
 				if miss := c.refreshMissError(seasonRefreshKey(showID, season)); miss != nil {
-					if !mirrored {
-						errs[i] = coldPublicationError(miss)
-					}
-					return
-				}
-				if mirrored {
-					if worker.Err() == nil {
-						_ = c.refreshSeason(worker, showID, show, season, 0, seasonRefreshOptions{})
-					}
+					errs[i] = coldPublicationError(miss)
 					return
 				}
 				err := c.refreshSeason(worker, showID, show, season, hydrateBudget, seasonRefreshOptions{
@@ -1508,9 +1522,10 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 		return errors.Join(errs...)
 	}
 	if cold || complete {
-		return cacheable, c.waitColdSeasonLoad(ctx, showID, run)
+		joinedDiscovery, err := c.waitColdSeasonLoad(ctx, showID, run)
+		return cacheable, joinedDiscovery, err
 	}
-	return cacheable, run(ctx)
+	return cacheable, false, run(ctx)
 }
 
 // NextStoredEpisode is the next regular episode already in the catalogue.

@@ -273,23 +273,24 @@ func (c *Catalog) refreshing(refreshKey string) bool {
 
 // waitColdSeasonLoad shares an explicitly requested episode fill. A viewer
 // can leave while the admitted queue finishes for the next viewer.
-func (c *Catalog) waitColdSeasonLoad(ctx context.Context, showID int64, load func(context.Context) error) error {
+func (c *Catalog) waitColdSeasonLoad(ctx context.Context, showID int64, load func(context.Context) error) (joinedDiscovery bool, err error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return false, err
 	}
 	c.hydrateMu.Lock()
 	job := c.coldSeasonLoads[showID]
 	if job == nil {
 		job = c.seasonLoading[showID]
+		joinedDiscovery = job != nil
 	}
 	if job == nil {
 		if len(c.coldSeasonLoads) >= 2 {
 			c.hydrateMu.Unlock()
-			return core.ErrNotAvailable
+			return false, core.ErrNotAvailable
 		}
 		if !c.beginBackground() {
 			c.hydrateMu.Unlock()
-			return context.Canceled
+			return false, context.Canceled
 		}
 		if c.coldSeasonLoads == nil {
 			c.coldSeasonLoads = make(map[int64]*hydration)
@@ -309,10 +310,13 @@ func (c *Catalog) waitColdSeasonLoad(ctx context.Context, showID int64, load fun
 		}()
 	}
 	c.hydrateMu.Unlock()
-	return waitSeasonLoad(ctx, job)
+	return joinedDiscovery, waitSeasonLoad(ctx, job)
 }
 
 func waitSeasonLoad(ctx context.Context, job *hydration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	select {
 	case <-job.done:
 		return job.err
@@ -411,7 +415,9 @@ func (c *Catalog) loadSeasonsLater(ctx context.Context, showID int64, seasons []
 	go func() {
 		defer c.background.Done()
 		defer cancel()
-		worker := core.WithColdPublicationWait(context.WithValue(context.WithValue(bg, deferAiredCountsKey{}, true), waitBudgetKey{}, struct{}{}), 2*time.Minute)
+		worker := core.WithCompleteEpisodeList(bg, 0)
+		worker = context.WithValue(worker, deferAiredCountsKey{}, true)
+		worker = core.WithColdPublicationWait(context.WithValue(worker, waitBudgetKey{}, struct{}{}), 2*time.Minute)
 		if len(seasons) == 0 {
 			_, job.err = c.ensureShow(worker, showID)
 			if job.err == nil {
@@ -422,9 +428,6 @@ func (c *Catalog) loadSeasonsLater(ctx context.Context, showID int64, seasons []
 		}
 		if job.err == nil {
 			_, job.err = c.loadSeasons(worker, showID, seasons)
-		}
-		if worker.Err() != nil {
-			job.err = worker.Err()
 		}
 		// Publish final tallies only once, after the chunked fills. Intermediate
 		// metadata loads must not recount the show after each season/chunk.
@@ -446,7 +449,10 @@ func (c *Catalog) loadSeasonsLater(ctx context.Context, showID int64, seasons []
 		if c.seasonLoaded == nil || len(c.seasonLoaded) >= 256 {
 			c.seasonLoaded = map[int64]time.Time{}
 		}
-		if job.err == nil && worker.Err() == nil {
+		if err := worker.Err(); err != nil {
+			job.err = err
+		}
+		if job.err == nil {
 			c.seasonLoaded[showID] = c.now()
 		}
 		delete(c.seasonLoading, showID)

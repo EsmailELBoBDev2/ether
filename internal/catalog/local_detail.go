@@ -97,6 +97,9 @@ func (c *Catalog) localDetail(ctx context.Context, key core.RatingKey) (*core.Ti
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	if errors.Is(fillErr, context.Canceled) {
+		return nil, fillErr
+	}
 	if key.Kind() == core.KindShow {
 		title, err := c.showAfterColdWait(lookup, key, fillErr)
 		if err == nil && !core.CompleteEpisodeList(ctx, key) {
@@ -180,6 +183,9 @@ func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core
 }
 
 func (c *Catalog) showAfterColdWait(ctx context.Context, key core.RatingKey, fillErr error) (*core.Title, error) {
+	if errors.Is(fillErr, context.Canceled) {
+		return nil, fillErr
+	}
 	stored, err := c.loadByKey(ctx, key)
 	if err == nil && stored.detail {
 		return &stored.t, nil
@@ -284,6 +290,9 @@ func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey) error 
 	})
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if errors.Is(err, context.Canceled) {
+		return err
 	}
 
 	// A background refresh can race the deadline or finish with an error

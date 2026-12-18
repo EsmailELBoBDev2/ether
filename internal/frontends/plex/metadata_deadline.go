@@ -48,7 +48,8 @@ func boundedMetadataReads(next http.Handler) http.Handler {
 			ctx, cancel := context.WithDeadline(parent, deadline)
 			defer cancel()
 			if publication {
-				ctx = core.WithPublicationWaitScope(ctx, func(ctx context.Context, wait func() error) error {
+				requestCtx := ctx
+				ctx = core.WithPublicationWaitScope(ctx, func(wait func() error) error {
 					<-active
 					held = false
 					err := wait()
@@ -56,8 +57,8 @@ func boundedMetadataReads(next http.Handler) http.Handler {
 					case active <- struct{}{}:
 						held = true
 						return err
-					case <-ctx.Done():
-						return ctx.Err()
+					case <-requestCtx.Done():
+						return requestCtx.Err()
 					}
 				})
 			}

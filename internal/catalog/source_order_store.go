@@ -434,6 +434,9 @@ func (c *Catalog) startOrderedSeasonLoad(ctx context.Context, show *core.Title, 
 			}
 			job.err = errors.Join(job.err, c.ensureOrderSeason(worker, &storedShow, order, season))
 		}
+		if err := worker.Err(); err != nil {
+			job.err = err
+		}
 	}()
 	return job
 }

@@ -92,7 +92,7 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 			if sqliteReadGate != nil {
 				release := sqliteReadGate.ClientRequest()
 				defer func() { release() }()
-				ctx = core.WithPublicationWaitScope(ctx, func(_ context.Context, wait func() error) error {
+				ctx = core.WithPublicationWaitScope(ctx, func(wait func() error) error {
 					release()
 					defer func() { release = sqliteReadGate.ClientRequest() }()
 					return wait()

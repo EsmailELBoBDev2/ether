@@ -345,6 +345,84 @@ func (e *Engine) buildLibraryPool(ctx context.Context, key libraryPoolKey, refre
 	return pool
 }
 
+func (e *Engine) canReadLibraryTopRated(section core.MediaType, hc core.HubContext) bool {
+	return !hc.HomeScoped && hc.SectionID > 0 && e.opts.BrowsePageLibrary != nil &&
+		(section == core.TypeMovie || section == core.TypeShow)
+}
+
+// Read just the bounded catalogue windows used by Top Rated. The existing
+// generator still applies its vote floor and weighted rating to these titles.
+func (e *Engine) readLibraryTopRated(ctx context.Context, user *core.User, section core.MediaType, hc core.HubContext, pl *pagePlan) (*candRow, string) {
+	if !e.canReadLibraryTopRated(section, hc) {
+		return nil, ""
+	}
+	identity := core.HomeRow{HubID: sectionPrefix(section) + ".toprated", Kind: KindTopRated}
+	rule := pl.match(identity)
+	if (rule == nil || !rule.active(user.ID, hc)) && !pl.canFillSuggestion(identity, user.ID, hc) &&
+		!slices.ContainsFunc(pl.derived, func(r *rule) bool { return r.Source == KindTopRated && r.active(user.ID, hc) }) {
+		return nil, ""
+	}
+	ctx = core.WithSearchLocalOnly(core.WithLocalResponse(ctx))
+	id := core.LibraryID(hc.SectionID)
+	rated, err := e.opts.BrowsePageLibrary(ctx, id, core.BrowseQuery{
+		Filter: core.Filter{Type: section, MinRating: 7, MaxContentRating: user.MaxContentRating},
+		Sort:   core.SortRating, Desc: true, Limit: libraryPoolPageSize, NoTotal: true,
+	})
+	if err != nil {
+		return nil, ""
+	}
+	var keys []core.RatingKey
+	var titles []core.Title
+	for _, title := range rated.Items {
+		if e.opts.Allowed == nil || e.opts.Allowed(user, &title) {
+			titles = append(titles, title)
+			keys = append(keys, title.Key)
+		}
+	}
+	windows := &libraryWindows{rated: titles}
+	if len(titles) > 0 {
+		popular, err := e.opts.BrowsePageLibrary(ctx, id, core.BrowseQuery{
+			Filter: core.Filter{Type: section}, Sort: core.SortPopularity, Desc: true, Limit: 200, NoTotal: true,
+		})
+		if err != nil {
+			return nil, ""
+		}
+		windows.popular = popular.Items
+	}
+	var statuses map[core.RatingKey]core.WatchStatus
+	if e.state != nil && user.ID > 0 && len(keys) > 0 {
+		statuses, err = e.state.GetMany(ctx, user.ID, keys)
+		if err != nil {
+			return nil, ""
+		}
+	}
+	b := builder{
+		e: e, ctx: ctx, user: *user, now: hc.Now, generic: true, library: id, media: section,
+		statuses: statuses, fits: make(map[core.RatingKey]fitMemo),
+		libraryWindows: windows,
+	}
+	row := b.genTopRated()[0]
+	keys = keys[:0]
+	for _, title := range row.candidateTitles(nil) {
+		keys = append(keys, title.Key)
+	}
+	return row, fmt.Sprint("|rated:", e.libraryCandidateSource(), keys)
+}
+
+func withLibraryTopRated(model *userModel, row *candRow, section core.MediaType) *userModel {
+	if row == nil {
+		return model
+	}
+	out := *model
+	out.rows = slices.Clone(model.rows)
+	if i := slices.IndexFunc(out.rows, func(c *candRow) bool { return c.id == row.id }); i >= 0 {
+		out.rows[i] = mergeLibraryRow(out.rows[i], row, section)
+	} else {
+		out.rows = append(out.rows, row)
+	}
+	return &out
+}
+
 func (e *Engine) libraryCandidates(ctx context.Context, user *core.User, section core.MediaType, hc core.HubContext, model *userModel) (*userModel, uint64, string) {
 	if hc.HomeScoped {
 		return model, 0, ""

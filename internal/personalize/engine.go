@@ -805,7 +805,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	}
 	pl := e.planFor(ctx, u.ID, e.sectionFor(section, hc))
 	var m, shared *userModel
-	needsModel := pl.needsRecommendationModel(u.ID, hc)
+	needsModel := pl.needsRecommendationModel(u.ID, hc, e.canReadLibraryTopRated(section, hc))
 	if needsModel {
 		if !wait {
 			m, shared = e.modelForPage(ctx, &u, hc, exclusionSig)
@@ -828,6 +828,9 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	if m == nil {
 		m = &userModel{user: u, generic: true, taste: &Taste{}}
 	}
+	rated, ratedRevision := e.readLibraryTopRated(ctx, &u, section, hc, pl)
+	m = withLibraryTopRated(m, rated, section)
+	libraryViewer += ratedRevision
 	// Keep the saved placement even when no model is available. The Home
 	// composer fills this slot with the current native continuation items.
 	if !inLibrary && pl.listed[KindContinue] && !slices.ContainsFunc(m.rows, func(row *candRow) bool {

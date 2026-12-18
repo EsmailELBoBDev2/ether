@@ -427,7 +427,7 @@ func (pl *pagePlan) onlyFixed() bool {
 }
 
 // Native and stored catalogue rows have their own read paths.
-func (pl *pagePlan) needsRecommendationModel(viewer int64, hc core.HubContext) bool {
+func (pl *pagePlan) needsRecommendationModel(viewer int64, hc core.HubContext, directLibraryRating bool) bool {
 	if !pl.saved {
 		return true
 	}
@@ -445,7 +445,11 @@ func (pl *pagePlan) needsRecommendationModel(viewer int64, hc core.HubContext) b
 			if hc.SectionID == 0 || hc.HomeScoped {
 				continue
 			}
-		case KindTrending, KindPopular, KindTopRated, KindAiringToday, KindNewReleases, KindUpcoming:
+		case KindTopRated:
+			if directLibraryRating || row.Derived {
+				continue
+			}
+		case KindTrending, KindPopular, KindAiringToday, KindNewReleases, KindUpcoming:
 			// Parameterized catalogue rows have a bounded list fallback.
 			if row.Derived {
 				continue

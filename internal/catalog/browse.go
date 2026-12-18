@@ -120,6 +120,12 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	if q.Sort == core.SortKey && q.ListRows == nil {
 		maxLimit = 10000
 	}
+	if q.NoTotal && q.CheapTotal && core.ClientCatalogueCount(ctx) && limit == maxLimit+1 {
+		// The client-count caller included one lookahead row above the
+		// normal page size. Returning it in the same read avoids a second
+		// page query merely to decide whether a full page has a successor.
+		maxLimit++
+	}
 	limit = min(limit, maxLimit)
 	offset := q.Offset
 	if offset < 0 {

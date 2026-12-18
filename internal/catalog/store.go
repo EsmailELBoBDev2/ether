@@ -2260,6 +2260,10 @@ func (c *Catalog) queryTitlesRowsWithHistory(ctx context.Context, sqlGated, rows
 		return nil, err
 	}
 	_ = rows.Close()
+	return c.hydrateTitleRows(ctx, out, gen, minute, sqlGated, rowsOnly)
+}
+
+func (c *Catalog) hydrateTitleRows(ctx context.Context, out []core.Title, gen uint64, minute int64, sqlGated, rowsOnly bool) ([]core.Title, error) {
 	asRow := func(t *core.Title) bool {
 		return rowsOnly && (t.Type == core.TypeMovie || t.Type == core.TypeShow)
 	}

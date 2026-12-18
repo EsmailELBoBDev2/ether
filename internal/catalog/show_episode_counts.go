@@ -125,6 +125,11 @@ func (c *Catalog) countStoredEpisodesBySeries(ctx context.Context, f core.Filter
 		known = sum("catalog_show_episode_ratings", "h", strings.Join(hist, " AND ")+" AND "+where)
 		bind = append(histArgs, args...)
 	}
+	if len(vis) == 0 && f.Group == nil {
+		if query, args, ok := c.episodeLibraryKnown(show, where, args); ok {
+			known, bind = query, args
+		}
+	}
 	query := "SELECT (" + known + ")"
 	subtract := func(sql string, args ...any) {
 		query += " - (" + sql + ")"

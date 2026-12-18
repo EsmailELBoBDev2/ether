@@ -40,7 +40,7 @@ func init() {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM plugin_shelf_admission_viewer; DELETE FROM plugin_shelf_admission_recording_viewer;"); err != nil {
 			return nil, err
 		}
-		if err := pruneShelfAdmissionRows(ctx, tx); err != nil {
+		if err := pruneShelfAdmissionRows(ctx, tx, 0); err != nil {
 			return nil, err
 		}
 		return func(ctx context.Context, tx *sql.Tx) error {
@@ -51,9 +51,9 @@ func init() {
 }
 
 func shelfAdmissionDDL(d store.Dialect) string {
-	ref, value := "TEXT", "value"
+	ref, value, writer := "TEXT", "value", "0"
 	if d == store.Postgres {
-		ref, value = `TEXT COLLATE "C"`, "(md5(value))"
+		ref, value, writer = `TEXT COLLATE "C"`, "(md5(value))", "txid_current()"
 	}
 	ddl := shelfRecordingAdmissionDDL + `
 CREATE TABLE plugin_shelf_admission_policy (
@@ -69,7 +69,8 @@ CREATE TABLE plugin_shelf_admission_viewer (
 );
 CREATE INDEX plugin_shelf_admission_viewers ON plugin_shelf_admission_viewer(library_id,policy_hash);
 CREATE TABLE plugin_shelf_admission_dirty (
-	library_id BIGINT NOT NULL, item_ref ` + ref + ` NOT NULL, PRIMARY KEY(library_id,item_ref)
+	library_id BIGINT NOT NULL, item_ref ` + ref + ` NOT NULL, writer BIGINT NOT NULL DEFAULT (` + writer + `),
+	PRIMARY KEY(library_id,item_ref,writer)
 );
 CREATE TABLE plugin_shelf_admission (
 	library_id BIGINT NOT NULL, policy_hash TEXT NOT NULL, item_ref ` + ref + ` NOT NULL, level ` + ref + ` NOT NULL,
@@ -103,11 +104,11 @@ CREATE INDEX plugin_shelf_admission_facet_date ON plugin_shelf_admission_facet(l
 				value + ",visible," + field + " " + dir + ",item_ref " + tie + ");\n"
 		}
 	}
-	old := "INSERT INTO plugin_shelf_admission_dirty VALUES(OLD.library_id,OLD.item_ref) ON CONFLICT DO NOTHING;"
-	new := "INSERT INTO plugin_shelf_admission_dirty VALUES(NEW.library_id,NEW.item_ref) ON CONFLICT DO NOTHING;"
+	old := "INSERT INTO plugin_shelf_admission_dirty(library_id,item_ref) VALUES(OLD.library_id,OLD.item_ref) ON CONFLICT DO NOTHING;"
+	new := "INSERT INTO plugin_shelf_admission_dirty(library_id,item_ref) VALUES(NEW.library_id,NEW.item_ref) ON CONFLICT DO NOTHING;"
 	const relevant = "library_id,level,fields,year,released,rating,sort_title,added_at,idx,track_order,rating_level,browse_display_level,browse_rating_kind,seq,item_ref"
 	fieldMark := func(row string) string {
-		return "INSERT INTO plugin_shelf_admission_dirty SELECT library_id,item_ref FROM plugin_items WHERE item_ref=" + row + ".item_ref ON CONFLICT DO NOTHING;"
+		return "INSERT INTO plugin_shelf_admission_dirty(library_id,item_ref) SELECT library_id,item_ref FROM plugin_items WHERE item_ref=" + row + ".item_ref ON CONFLICT DO NOTHING;"
 	}
 	return ddl + shelfCollectionAdmissionDDL(ref) +
 		collectionDerivedTrigger(d, "plugin_items", "INSERT", "shelf_admission_add", "", new) +
@@ -247,7 +248,7 @@ func (s *Service) removeShelfAdmissions(ctx context.Context, viewer int64, lib c
 	if _, err := tx.ExecContext(ctx, strings.Replace(query, "plugin_shelf_admission_viewer", "plugin_shelf_admission_recording_viewer", 1), args...); err != nil {
 		return err
 	}
-	if err := pruneShelfAdmissionRows(ctx, tx); err != nil {
+	if err := pruneShelfAdmissionRows(ctx, tx, lib); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -261,7 +262,7 @@ func purgeShelfAdmissionViewer(ctx context.Context, tx *sql.Tx, viewerID int64) 
 			return err
 		}
 	}
-	return pruneShelfAdmissionRows(ctx, tx)
+	return pruneShelfAdmissionRows(ctx, tx, 0)
 }
 
 // Writers touching more than one library take these locks in library ID
@@ -270,11 +271,16 @@ func lockShelfLibrary(ctx context.Context, tx *sql.Tx, d store.Dialect, library 
 	return store.LockKey(ctx, d, tx, fmt.Sprintf("plugin-shelf-admission:%d", library))
 }
 
-func pruneShelfAdmissionRows(ctx context.Context, tx *sql.Tx) error {
-	rows, err := tx.QueryContext(ctx, `DELETE FROM plugin_shelf_admission_policy AS p
+func pruneShelfAdmissionRows(ctx context.Context, tx *sql.Tx, library core.LibraryID) error {
+	query := `DELETE FROM plugin_shelf_admission_policy AS p
 		WHERE NOT EXISTS(SELECT 1 FROM plugin_shelf_admission_viewer v WHERE v.library_id=p.library_id AND v.policy_hash=p.policy_hash)
-		AND NOT EXISTS(SELECT 1 FROM plugin_shelf_admission_recording_viewer v WHERE v.library_id=p.library_id AND v.policy_hash=p.policy_hash)
-		RETURNING library_id,policy_hash`)
+		AND NOT EXISTS(SELECT 1 FROM plugin_shelf_admission_recording_viewer v WHERE v.library_id=p.library_id AND v.policy_hash=p.policy_hash)`
+	var args []any
+	if library > 0 {
+		query += " AND p.library_id=?"
+		args = append(args, library)
+	}
+	rows, err := tx.QueryContext(ctx, query+" RETURNING library_id,policy_hash", args...)
 	if err != nil {
 		return err
 	}
@@ -389,6 +395,10 @@ func shelfAdmissionSQLNumbers(args []any) error {
 	return nil
 }
 
+// PostgreSQL dirty keys include the writing transaction's ID. A publication
+// cannot consume an uncommitted writer's mark, and two transactions that
+// touch the same item can reach the library lock without waiting on a mark
+// held by the other writer. SQLite serializes writers itself.
 func maintainShelfAdmissions(ctx context.Context, tx *sql.Tx, d store.Dialect, lockLibraries ...core.LibraryID) error {
 	rows, err := tx.QueryContext(ctx, "SELECT DISTINCT library_id FROM plugin_shelf_admission_dirty ORDER BY library_id")
 	if err != nil {
@@ -680,7 +690,7 @@ func (s *Service) PruneViewerShelfLibraries(ctx context.Context, viewer int64, a
 			return err
 		}
 	}
-	if err := pruneShelfAdmissionRows(ctx, tx); err != nil {
+	if err := pruneShelfAdmissionRows(ctx, tx, 0); err != nil {
 		return err
 	}
 	return tx.Commit()

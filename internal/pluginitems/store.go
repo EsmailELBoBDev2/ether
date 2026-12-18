@@ -3705,7 +3705,7 @@ func (s *Service) purgeKindTx(ctx context.Context, tx *sql.Tx, pluginID, kindKey
 			return err
 		}
 	}
-	if err := pruneShelfAdmissionRows(ctx, tx); err != nil {
+	if err := pruneShelfAdmissionRows(ctx, tx, libraryID); err != nil {
 		return err
 	}
 

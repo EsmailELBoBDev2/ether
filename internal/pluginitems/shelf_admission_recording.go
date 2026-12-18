@@ -56,7 +56,7 @@ func publishShelfRecordingAdmission(ctx context.Context, tx *sql.Tx, viewer int6
 		if _, err := tx.ExecContext(ctx, "DELETE FROM plugin_shelf_admission_recording_viewer WHERE viewer_id=? AND library_id=?", viewer, library); err != nil {
 			return err
 		}
-		return pruneShelfAdmissionRows(ctx, tx)
+		return pruneShelfAdmissionRows(ctx, tx, library)
 	}
 	var base shelfAdmissionProgram
 	err := tx.QueryRowContext(ctx, `SELECT p.policy_hash,p.predicate,p.arguments,p.movie_sql,p.cutoff_ts,p.now_ts,p.window_seconds,p.allow_upcoming FROM plugin_shelf_admission_policy p
@@ -81,5 +81,5 @@ func publishShelfRecordingAdmission(ctx context.Context, tx *sql.Tx, viewer int6
 		ON CONFLICT(viewer_id,library_id) DO UPDATE SET policy_hash=excluded.policy_hash`, viewer, library, p.hash); err != nil {
 		return err
 	}
-	return pruneShelfAdmissionRows(ctx, tx)
+	return pruneShelfAdmissionRows(ctx, tx, library)
 }

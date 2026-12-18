@@ -10,7 +10,7 @@ import (
 
 type publishedCollectionPager interface {
 	PublishedCollectionIDs(context.Context, core.Filter, *core.Filter, []int64, core.RatingKey, int, int) ([]int64, error)
-	PublishedCollectionEvidence(context.Context, core.Filter, []int64, int) (map[int64]core.Title, map[int64]int, error)
+	PublishedCollectionEvidence(context.Context, core.Filter, *core.Filter, []int64, int) (map[int64]core.Title, map[int64]int, error)
 }
 
 // PublishedCollectionPage evaluates special serving rules first, then seeks
@@ -113,11 +113,10 @@ func (s *Service) PublishedCollectionPage(ctx context.Context, viewer *core.User
 	if err != nil {
 		return nil, false, err
 	}
-	samples, counts, err := source.PublishedCollectionEvidence(ctx, filter, ordinary, maxMembers)
+	samples, counts, err := source.PublishedCollectionEvidence(ctx, filter, scope, ordinary, maxMembers)
 	if err != nil {
 		return nil, false, err
 	}
-	cards := make([]core.Collection, 0, len(ordinary))
 	for _, id := range ordinary {
 		row, sample := specs[id], samples[id]
 		if row == nil || sample.Key == 0 || counts[id] == 0 {
@@ -132,14 +131,7 @@ func (s *Service) PublishedCollectionPage(ctx context.Context, viewer *core.User
 		if col.BackdropPath == "" {
 			col.BackdropPath = sample.BackdropPath
 		}
-		cards = append(cards, col)
-	}
-	cards, err = scopePublishedCards(cards, scopeCounts)
-	if err != nil {
-		return nil, false, err
-	}
-	for _, card := range cards {
-		byID[card.Key.TMDB()] = card
+		byID[id] = col
 	}
 	page := make([]core.Collection, 0, len(ids))
 	for _, id := range ids {

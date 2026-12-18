@@ -23,12 +23,11 @@ func (c *Catalog) PublishedCollectionIDs(ctx context.Context, filter core.Filter
 		from + " WHERE " + member + " LIMIT 1 OFFSET 0)"
 	args = append([]any{filter.Type}, args...)
 	if scope != nil {
-		where, bind, err := c.collectionMemberPredicate(ctx, *scope)
+		from, bind, err := c.publishedCollectionScope(ctx, *scope, "s.id")
 		if err != nil {
 			return nil, err
 		}
-		ordinary += " AND EXISTS (SELECT 1 FROM collections_members cm CROSS JOIN catalog_titles t" +
-			" WHERE cm.spec_id=s.id AND cm.shared=1 AND t.key=cm.key AND " + where + " LIMIT 1 OFFSET 0)"
+		ordinary += " AND EXISTS (SELECT 1" + from + " LIMIT 1 OFFSET 0)"
 		args = append(args, bind...)
 	}
 	where := " WHERE s.owner_user_id=0 AND (" + ordinary + ")"
@@ -68,7 +67,7 @@ func (c *Catalog) PublishedCollectionIDs(ctx context.Context, filter core.Filter
 
 // PublishedCollectionEvidence returns the same sample and count used by a
 // plain card header, with indexed member probes for the selected IDs only.
-func (c *Catalog) PublishedCollectionEvidence(ctx context.Context, filter core.Filter, ids []int64, limit int) (map[int64]core.Title, map[int64]int, error) {
+func (c *Catalog) PublishedCollectionEvidence(ctx context.Context, filter core.Filter, scope *core.Filter, ids []int64, limit int) (map[int64]core.Title, map[int64]int, error) {
 	samples, counts := make(map[int64]core.Title), make(map[int64]int)
 	if len(ids) == 0 {
 		return samples, counts, nil
@@ -83,10 +82,19 @@ func (c *Catalog) PublishedCollectionEvidence(ctx context.Context, filter core.F
 	count := "(SELECT COUNT(*) FROM (SELECT DISTINCT t.key FROM " + from + " WHERE " + where + " LIMIT ?) visible_members)"
 	encoded, _ := json.Marshal(ids)
 	bind := append([]any{string(encoded)}, args...)
-	bind = append(bind, args...)
 	bind = append(bind, limit)
+	scopeCount := ""
+	if scope != nil {
+		from, scopeArgs, err := c.publishedCollectionScope(ctx, *scope, "r.spec_id")
+		if err != nil {
+			return nil, nil, err
+		}
+		scopeCount = ",(SELECT COUNT(*) FROM (SELECT DISTINCT cm.key" + from + " LIMIT 1025) scoped_members)"
+		bind = append(bind, scopeArgs...)
+	}
+	bind = append(bind, args...)
 	rows, err := c.db.QueryContext(ctx, "WITH requested(spec_id) AS ("+jsonIntegerRows(c.db)+") "+
-		"SELECT r.spec_id,t.key,t.type,t.poster,t.backdrop,"+count+
+		"SELECT r.spec_id,t.key,t.type,t.poster,t.backdrop,"+count+scopeCount+
 		" FROM requested r CROSS JOIN catalog_titles t WHERE t.key="+sample, bind...)
 	if err != nil {
 		return nil, nil, err
@@ -96,10 +104,26 @@ func (c *Catalog) PublishedCollectionEvidence(ctx context.Context, filter core.F
 		var id int64
 		var n int
 		var title core.Title
-		if err := rows.Scan(&id, &title.Key, &title.Type, &title.PosterPath, &title.BackdropPath, &n); err != nil {
+		var scoped int
+		dest := []any{&id, &title.Key, &title.Type, &title.PosterPath, &title.BackdropPath, &n}
+		if scope != nil {
+			dest = append(dest, &scoped)
+		}
+		if err := rows.Scan(dest...); err != nil {
 			return nil, nil, err
+		}
+		if scope != nil {
+			n = min(n, scoped)
 		}
 		samples[id], counts[id] = title, n
 	}
 	return samples, counts, rows.Err()
+}
+
+// publishedCollectionScope shares the member-first predicate used for existing
+// scoped counts. specID is a fixed SQL column from the surrounding query.
+func (c *Catalog) publishedCollectionScope(ctx context.Context, scope core.Filter, specID string) (string, []any, error) {
+	where, args, err := c.collectionMemberPredicate(ctx, scope)
+	return " FROM collections_members cm CROSS JOIN catalog_titles t WHERE cm.spec_id=" + specID +
+		" AND cm.shared=1 AND t.key=cm.key AND " + where, args, err
 }

@@ -428,23 +428,43 @@ func (c *Catalog) reportDetailPending(ctx context.Context, key core.RatingKey) {
 // counts are applied. A detailed season may have gained episodes since its
 // last full fetch. A detailed season with zero episodes is a valid empty page.
 func (c *Catalog) seasonPageReady(ctx context.Context, key core.RatingKey) (bool, error) {
+	ready, _, err := c.seasonPagePublication(ctx, key)
+	return ready, err
+}
+
+func (c *Catalog) seasonPagePublication(ctx context.Context, key core.RatingKey) (ready, hasHeader bool, err error) {
 	var count int
 	var detailed bool
 	var manualType string
-	err := c.db.QueryRowContext(ctx, `SELECT detail, child_count, manual_type FROM catalog_titles WHERE key=?`, int64(key)).Scan(&detailed, &count, &manualType)
+	err = c.db.QueryRowContext(ctx, `SELECT detail, child_count, manual_type FROM catalog_titles WHERE key=?`, int64(key)).Scan(&detailed, &count, &manualType)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return false, false, nil
 	}
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if manualType == "season" {
-		return true, nil
+		return true, true, nil
 	}
 	if !detailed || count == 0 {
-		return detailed, nil
+		return detailed, true, nil
 	}
-	return c.seasonMirrored(ctx, key.TMDB(), key.Season(), count)
+	ready, err = c.seasonMirrored(ctx, key.TMDB(), key.Season(), count)
+	return ready, true, err
+}
+
+// Continue a stored read without starting a provider request. Legacy episode
+// rows with no season header remain readable. A known incomplete season can
+// contain committed chunks from its first fill.
+func (c *Catalog) checkStoredSeasonPage(ctx context.Context, key core.RatingKey) error {
+	if !c.TMDBConfigured() {
+		return nil
+	}
+	ready, hasHeader, err := c.seasonPagePublication(ctx, key)
+	if err == nil && hasHeader && !ready {
+		return core.ErrDetailPending
+	}
+	return err
 }
 
 func (c *Catalog) ensureSeasonPage(ctx context.Context, key core.RatingKey) error {

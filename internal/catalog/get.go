@@ -752,12 +752,14 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 	// A cold fill may publish while this read is waiting to enter its
 	// season flight. Recheck the mirror inside the flight before fetching.
 	missingOnly := !force && !strict && (lerr != nil || !stored.detail || !mirrored)
+	options := seasonRefreshOptions{missingOnly: missingOnly}
 	if _, bounded := ctx.Value(waitBudgetKey{}).(*waitBudget); serveStored && missingOnly && !opened && !bounded {
-		// An ordinary first open needs all episode chunks. The worker's
-		// deadline still bounds the wait, and the request can cancel it.
-		wait = hydrateBudget
+		// An ordinary first open needs all chunks. Yield read admission
+		// while waiting for the same publication signal as an explicit open.
+		ctx = core.WithColdPublicationWait(ctx, hydrateBudget)
+		options.waitForPublish = true
 	}
-	if err := c.refreshSeason(ctx, showID, show, season, wait, seasonRefreshOptions{missingOnly: missingOnly}); err != nil {
+	if err := c.refreshSeason(ctx, showID, show, season, wait, options); err != nil {
 		if lerr == nil && stored.detail && mirrored && !strict {
 			return &stored.t, nil
 		}
@@ -786,8 +788,9 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 }
 
 type seasonRefreshOptions struct {
-	missingOnly bool
-	coldFill    bool // keep a show-wide cold fill within its worker deadline
+	missingOnly    bool
+	coldFill       bool // keep a show-wide cold fill within its worker deadline
+	waitForPublish bool
 }
 
 // refreshSeason shares the same provider fetch and mirror write across title
@@ -831,7 +834,7 @@ func (c *Catalog) refreshSeason(ctx context.Context, showID int64, show *core.Ti
 	}
 	refresh := seasonRefreshKey(showID, season)
 	deferred, _ := ctx.Value(deferAiredCountsKey{}).(bool)
-	if wait > 0 && (opts.coldFill || deferred || core.ColdDetail(ctx, core.ShowKey(showID)) || core.ColdDetail(ctx, core.SeasonKey(showID, season))) {
+	if wait > 0 && (opts.waitForPublish || opts.coldFill || deferred || core.ColdDetail(ctx, core.ShowKey(showID)) || core.ColdDetail(ctx, core.SeasonKey(showID, season))) {
 		return c.waitForPublication(ctx, refresh, fetchSeason)
 	}
 	return c.hydrate(ctx, refresh, wait, fetchSeason)
@@ -1097,6 +1100,9 @@ func (c *Catalog) SeasonEpisodePage(ctx context.Context, show core.RatingKey, se
 		return c.seasonEpisodeQuery(ctx, show.TMDB(), season, offset, limit)
 	}
 	if offset > 0 {
+		if err := c.checkStoredSeasonPage(ctx, core.SeasonKey(show.TMDB(), season)); err != nil {
+			return core.Page{}, err
+		}
 		return c.seasonEpisodeQuery(ctx, show.TMDB(), season, offset, limit)
 	}
 	_, fillErr := c.readSeason(ctx, show.TMDB(), season)
@@ -1285,7 +1291,11 @@ func (c *Catalog) Children(ctx context.Context, key core.RatingKey) ([]core.Titl
 			if err := c.ensureSeasonPage(ctx, key); err != nil {
 				return nil, err
 			}
-		} else if !noReadWait(ctx) {
+		} else if noReadWait(ctx) {
+			if err := c.checkStoredSeasonPage(ctx, key); err != nil {
+				return nil, err
+			}
+		} else {
 			if _, err := c.readSeason(ctx, key.TMDB(), key.Season()); err != nil {
 				return nil, err
 			}

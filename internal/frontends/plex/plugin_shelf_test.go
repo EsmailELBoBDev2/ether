@@ -270,6 +270,69 @@ func TestPluginShelfReadsDoNotRejectAColdLibraryAtCapacity(t *testing.T) {
 	})
 }
 
+func TestPluginShelfSharesAcrossDevicesAndCancelsWithoutWaiters(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		starts := 0
+		stopped := make(chan struct{}, 2)
+		exp := &revisionedPluginShelfExperience{pluginShelfTestExperience: &pluginShelfTestExperience{
+			kindVideoHubExperience: &kindVideoHubExperience{Experience: frontend.NoopExperience()},
+			read: func(ctx context.Context, _ *frontend.Viewer, _ frontend.Device, _, _ string) ([]frontend.Row, error) {
+				starts++
+				<-ctx.Done()
+				stopped <- struct{}{}
+				return nil, ctx.Err()
+			},
+		}}
+		srv := newTestServer(testServerDeps{Experience: exp})
+		defer srv.Close()
+		start := func(id, language string) (context.CancelFunc, <-chan error) {
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() {
+				pr := &Request{User: &ownerUser, ClientID: id, Language: language}
+				_, _, err := srv.readPluginShelfRows(ctx, pr, Section{ID: 9}, exp, nil)
+				done <- err
+			}()
+			synctest.Wait()
+			return cancel, done
+		}
+		cancelFirst, first := start("one", "en-US")
+		defer cancelFirst()
+		cancelSecond, second := start("two", "en-CA")
+		defer cancelSecond()
+		if starts != 1 {
+			t.Fatalf("started %d reads for the same shelf", starts)
+		}
+		cancelFirst()
+		if err := <-first; !errors.Is(err, context.Canceled) {
+			t.Fatalf("first waiter: %v", err)
+		}
+		synctest.Wait()
+		select {
+		case <-stopped:
+			t.Fatal("read canceled with a waiter remaining")
+		default:
+		}
+		cancelSecond()
+		if err := <-second; !errors.Is(err, context.Canceled) {
+			t.Fatalf("last waiter: %v", err)
+		}
+		synctest.Wait()
+		select {
+		case <-stopped:
+		default:
+			t.Fatal("read still running without waiters")
+		}
+		cancelNext, next := start("three", "en")
+		defer cancelNext()
+		if starts != 2 {
+			t.Fatalf("replacement joined the canceled read: %d starts", starts)
+		}
+		cancelNext()
+		<-next
+	})
+}
+
 func TestPluginShelfUsesRecentRowsDuringSlowRead(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		exp := &revisionedPluginShelfExperience{pluginShelfTestExperience: &pluginShelfTestExperience{

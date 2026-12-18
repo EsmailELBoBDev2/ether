@@ -100,13 +100,20 @@ func (c *browseCache) wrap(next http.Handler, host frontend.Host, warm func(*htt
 		output := w
 		var cap *bodyCapture
 		var partial atomic.Bool
+		var expiry *responseexpiry.Expiry
 		if homeFeed {
 			// Completion can be reported after a handler writes its first
 			// JSON chunk. Hold Home feeds until their cache policy is known.
 			cap = &bodyCapture{ResponseWriter: w, buffered: true}
 			w = cap
-			r = r.WithContext(frontend.WithHomeWorkPending(r.Context(), func() { partial.Store(true) }))
-			defer func() { cap.flush(partial.Load()) }()
+			parent := r.Context()
+			var ctx context.Context
+			ctx, expiry = host.TrackScopedBrowseExpiry(parent)
+			r = r.WithContext(frontend.WithHomeWorkPending(ctx, func() {
+				partial.Store(true)
+				frontend.ReportHomeWorkPending(parent)
+			}))
+			defer func() { cap.flush(partial.Load() || expiry.Partial()) }()
 		}
 		if !cacheableBrowse(r) || host.PageFreshness == nil {
 			next.ServeHTTP(w, r)
@@ -150,17 +157,17 @@ func (c *browseCache) wrap(next http.Handler, host frontend.Host, warm func(*htt
 		// finished stays on the background worker; the cache must not wait for it.
 		var warmed detailWarm
 		var changingVersionMenu bool
-		ctx, expiry := host.TrackScopedBrowseExpiry(frontend.WithoutSynchronousArtworkMetadata(r.Context()))
+		ctx := frontend.WithoutSynchronousArtworkMetadata(r.Context())
+		if expiry == nil {
+			ctx, expiry = host.TrackScopedBrowseExpiry(ctx)
+		}
 		if strings.HasSuffix(r.URL.Path, "/Items") {
 			expiry.TrackAvailability()
 		}
 		ctx = context.WithValue(ctx, detailWarmKey{}, &warmed)
 		ctx = context.WithValue(ctx, changingVersionMenuKey{}, &changingVersionMenu)
 		next.ServeHTTP(cap, r.WithContext(ctx))
-		if expiry.Partial() {
-			partial.Store(true)
-		}
-		if partial.Load() || changingVersionMenu || cap.code != http.StatusOK || cap.buf.Len() == 0 || cap.buf.Len() > browseCacheMaxBody || cap.Header().Get("Cache-Control") == "no-store" {
+		if partial.Load() || expiry.Partial() || changingVersionMenu || cap.code != http.StatusOK || cap.buf.Len() == 0 || cap.buf.Len() > browseCacheMaxBody || cap.Header().Get("Cache-Control") == "no-store" {
 			return
 		}
 		until, err := expiry.Resolve(ctx)

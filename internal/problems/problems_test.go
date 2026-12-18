@@ -54,6 +54,27 @@ func TestPluginSourceHealthIsCoalescedAndNeverStored(t *testing.T) {
 	}
 }
 
+func TestMutePluginSourceHealthSuppressesNewObservations(t *testing.T) {
+	svc, _ := newTestService(t, Options{})
+	ctx := t.Context()
+	pluginID := "org.ether.guide"
+	svc.ObservePluginSource(pluginID, "Guide", errors.New("invalid document"))
+	if err := svc.Mute(ctx, "home-source:"+pluginID); err != nil {
+		t.Fatal(err)
+	}
+	svc.ObservePluginSource(pluginID, "Guide", errors.New("invalid document again"))
+	page, err := svc.List(ctx, Query{})
+	if err != nil || len(page.Items) != 0 || page.Counts.Open != 0 {
+		t.Fatalf("muted source health list = %+v, err = %v", page, err)
+	}
+	reopened := New(svc.opts)
+	reopened.loadMutes(ctx)
+	reopened.ObservePluginSource(pluginID, "Guide", errors.New("invalid document after restart"))
+	if len(reopened.sourceProblems()) != 0 {
+		t.Fatal("mute did not survive restart")
+	}
+}
+
 func envelope(t *testing.T, typ string, at time.Time, payload any) events.Envelope {
 	t.Helper()
 	ev, err := events.NewEnvelope(typ, payload)

@@ -623,7 +623,8 @@ func (s *httpSession) serveAudioSpool(w http.ResponseWriter, r *http.Request) bo
 }
 
 func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	core.SetMediaPaced(w, false)
+	// Each path records pacing after its own request snapshot, where it
+	// writes its headers.
 	if s.serveAudioSpool(w, r) || s.serveProgressiveMux(w, r) {
 		return
 	}
@@ -646,6 +647,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		contentType := httpContentType(s.req.Info, s.req.Decision)
 		s.mu.Unlock()
+		core.SetMediaPaced(w, false)
 		writeHTTPHeaders(w, contentType)
 		return
 	}

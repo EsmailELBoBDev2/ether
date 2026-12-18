@@ -206,6 +206,9 @@ func (s *Server) parse(next http.Handler) http.Handler {
 			return
 		}
 		ctx := withRequest(r.Context(), pr)
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			ctx = frontend.WithClientRead(ctx)
+		}
 		ctx = frontend.WithBrowseScope(ctx, browseScope(r, pr))
 		if s.plexMetaOn() {
 			ctx = frontend.WithPlexSaferRating(ctx)
@@ -743,6 +746,9 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 		writeHTTPError(w, http.StatusServiceUnavailable)
 	case errors.Is(err, r.Context().Err()):
 		// client gone; nothing useful to write
+	case errors.Is(err, context.Canceled):
+		w.Header().Set("Retry-After", notAvailableRetryAfter)
+		writeHTTPError(w, http.StatusServiceUnavailable)
 	default:
 		s.log.Warn("request failed", "path", r.URL.Path, "err", err)
 		writeHTTPError(w, http.StatusInternalServerError)

@@ -562,7 +562,7 @@ func (c *Catalog) putSnapshotLocked(key core.RatingKey, gen uint64, minute int64
 }
 
 // CachedGetMany applies CachedGet's visibility gates to bounded local reads.
-// Missing or hidden titles are omitted. It never refreshes or admits fallbacks.
+// Hidden and missing titles are omitted.
 func (c *Catalog) CachedGetMany(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
 	return c.cachedProjectedTitles(ctx, keys, nil)
 }
@@ -641,7 +641,7 @@ func (c *Catalog) cachedProjectedTitles(ctx context.Context, keys []core.RatingK
 		return nil, err
 	}
 	for _, item := range items {
-		if visible(&item) {
+		if (item.Type != core.TypeEpisode && item.Type != core.TypeSeason) || visible(&item) {
 			out[item.Key] = item
 		} else {
 			delete(out, item.Key)

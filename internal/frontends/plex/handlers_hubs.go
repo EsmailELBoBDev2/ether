@@ -871,18 +871,25 @@ func (s *Server) renderHubs(ctx context.Context, pr *Request, hubs []frontend.Hu
 			break
 		}
 		refStart, finishStart := len(slots.refs), len(slots.finish)
-		row := page.paint(ctx)
+		// A stalled version read on one shelf must leave time to paint its
+		// siblings and finish the version IDs of already painted shelves.
+		budget := optionalPlexReadBudget / 2
+		if deadline, ok := ctx.Deadline(); ok {
+			budget = min(budget, time.Until(deadline)/2)
+		}
+		rowCtx, cancel := context.WithTimeout(ctx, budget)
+		row := page.paint(rowCtx)
+		rowErr := rowCtx.Err()
+		cancel()
 		if err := pr.versionErr; err != nil {
 			pr.versionErr = nil
 			s.warnRelatedRender(ctx, err)
+			rowErr = err
+		}
+		if rowErr != nil {
 			slots.refs = slots.refs[:refStart]
 			slots.finish = slots.finish[:finishStart]
 			continue
-		}
-		if ctx.Err() != nil {
-			slots.refs = slots.refs[:refStart]
-			slots.finish = slots.finish[:finishStart]
-			break
 		}
 		out = append(out, row)
 		needsIDs = append(needsIDs, len(slots.refs) > refStart)
@@ -1789,7 +1796,8 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 		lookupCtx, lookupRequest := ctx, pr
 		cancelLookup := func() {}
 		if optional {
-			lookupCtx, lookupRequest, cancelLookup = optionalDetailRequest(ctx, pr)
+			lookupCtx, cancelLookup = frontend.WithDetailEnrichmentBudget(ctx, optionalPlexReadBudget)
+			lookupCtx, lookupRequest = withOptionalDetailRequest(lookupCtx, pr)
 		}
 		hs, ok, err := s.findHub(lookupCtx, lookupRequest, id, sections, q.Get("metadataID"), count)
 		cancelLookup()
@@ -1800,7 +1808,8 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 		if ok && ctx.Err() == nil {
 			if optional {
 				var cancelRender context.CancelFunc
-				ctx, pr, cancelRender = optionalDetailRequest(ctx, pr)
+				ctx, cancelRender = frontend.WithDetailEnrichmentBudget(ctx, optionalPlexReadBudget)
+				ctx, pr = withOptionalDetailRequest(ctx, pr)
 				defer cancelRender()
 			}
 			hc := hubCtx{pageItems: true}
@@ -2203,8 +2212,9 @@ func (s *Server) renderDetailRelated(ctx, lookupParent context.Context, pr *Requ
 	var hubs []frontend.Hub
 	if s.recommender() != nil {
 		lookupCtx := frontend.WithPublishedAvailability(frontend.WithoutDirectLookup(lookupParent))
-		lookupCtx, lookupRequest, cancelLookup := optionalDetailRequest(lookupCtx, pr)
+		lookupCtx, cancelLookup := frontend.WithDetailEnrichmentBudget(lookupCtx, optionalPlexReadBudget)
 		var err error
+		lookupCtx, lookupRequest := withOptionalDetailRequest(lookupCtx, pr)
 		hubs, err = s.detailRelated(lookupCtx, lookupRequest).Rows(lookupCtx, pr.User, key, count)
 		cancelLookup()
 		if err != nil && !errors.Is(err, frontend.ErrNotFound) {
@@ -2216,8 +2226,9 @@ func (s *Server) renderDetailRelated(ctx, lookupParent context.Context, pr *Requ
 		return nil
 	}
 	ctx = frontend.WithPublishedAvailability(frontend.WithoutDirectLookup(ctx))
-	renderCtx, pr, cancel := optionalDetailRequest(ctx, pr)
+	renderCtx, cancel := frontend.WithDetailEnrichmentBudget(ctx, optionalPlexReadBudget)
 	defer cancel()
+	renderCtx, pr = withOptionalDetailRequest(renderCtx, pr)
 	var out []model.Hub
 	if len(hubs) > 0 {
 		out = s.renderHubs(renderCtx, pr, hubs, hubCtx{related: key})
@@ -2228,7 +2239,7 @@ func (s *Server) renderDetailRelated(ctx, lookupParent context.Context, pr *Requ
 			out = append(out, hub)
 		}
 	}
-	if ctx.Err() != nil {
+	if errors.Is(ctx.Err(), context.Canceled) {
 		return nil
 	}
 	return out
@@ -2344,6 +2355,12 @@ func (s *Server) pluginEpisodeUpNext(ctx context.Context, pr *Request, key front
 		Context: "hub.tv.upnext", Items: items}, state: s.stateFor(ctx, pr, items)}, true
 }
 
+// Plex fetches post-play in the background at playback start. Allow
+// the local catalogue time to read its published lists on a cold cache.
+const postPlayLookupBudget = 1500 * time.Millisecond
+
+type postPlayProjectionKey struct{}
+
 // handlePostplay is /hubs/metadata/{key}/postplay. An episode with a
 // next episode keeps Up Next first; everything else leads with the
 // viewer's personalized hook queue (#30, the same #1 pick prefetch
@@ -2351,7 +2368,7 @@ func (s *Server) pluginEpisodeUpNext(ctx context.Context, pr *Request, key front
 // old behaviour: Up Next, then related.
 func (s *Server) handlePostplay(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(s.exp().NoProviderWait(r.Context()))
-	ctx := r.Context()
+	ctx := context.WithValue(r.Context(), postPlayProjectionKey{}, true)
 	pr := FromContext(ctx)
 	k, err := frontend.ParseRatingKey(chi.URLParam(r, "key"))
 	if err != nil || !s.relatedSourceVisible(ctx, pr, k) {
@@ -2361,19 +2378,24 @@ func (s *Server) handlePostplay(w http.ResponseWriter, r *http.Request) {
 	count := countParam(r, 12)
 	mc := hubContainer()
 	mc.SetSyncProjection(false)
-	mc.Hub, err = frontend.AssemblePostPlay(ctx, s.postPlaySelection(ctx, pr, k, !s.viewerRestricted(pr.User)), pr.User, k, count,
-		func() (frontend.RatingKey, model.Hub, bool) {
+	mc.Hub, err = frontend.AssemblePostPlay(ctx, s.postPlaySelection(ctx, pr, k, !s.viewerRestricted(pr.User)), pr.User, k, count, postPlayLookupBudget, optionalPlexReadBudget,
+		func(ctx context.Context) (frontend.RatingKey, model.Hub, bool) {
+			ctx, pr := withOptionalDetailRequest(ctx, pr)
 			hub, ok := s.upNextHub(ctx, pr, k)
 			if !ok {
 				return 0, model.Hub{}, false
 			}
-			return hub.Items[0].Key, s.renderHub(ctx, pr, hub, hubCtx{related: k}), true
+			projected := s.renderHub(ctx, pr, hub, hubCtx{related: k})
+			return hub.Items[0].Key, projected, projected.Size > 0 && pr.versionErr == nil
 		}, func(ctx context.Context, row frontend.PostPlayRow) (model.Hub, bool) {
 			ctx, pr := withOptionalDetailRequest(ctx, pr)
 			hub, ok := s.postPlayHub(ctx, pr, k, row)
-			return hub, ok && pr.versionErr == nil
+			return hub, ok && hub.Size > 0 && pr.versionErr == nil
 		}, func(ctx context.Context, hubs []frontend.Hub) []model.Hub {
-			return s.renderPostPlayRelated(ctx, pr, k, hubs)
+			// Related rows paint beside the picks, so they get their own request copy.
+			ctx, pr := withOptionalDetailRequest(ctx, pr)
+			rows := s.renderPostPlayRelated(ctx, pr, k, hubs)
+			return slices.DeleteFunc(rows, func(hub model.Hub) bool { return hub.Size == 0 })
 		})
 	if err != nil {
 		s.log.Debug("postplay related hubs", "key", k, "err", err)

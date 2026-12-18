@@ -66,9 +66,10 @@ type airedMemo struct {
 }
 
 type seasonAired struct {
-	date     sql.NullInt64
-	added    sql.NullInt64
-	eligible int
+	date           sql.NullInt64
+	added          sql.NullInt64
+	eligible       int
+	mirrorComplete bool
 }
 
 // applyAiredCounts replaces the child and leaf counts of shows and seasons,
@@ -232,7 +233,13 @@ func queryAiredCounts(ctx context.Context, db, reader *sql.DB, now time.Time, sh
 		airedHint = indexedBy("catalog_titles_episode_counts")
 	}
 	dates := seasonDates("s", now.Unix(), episodeHint, airedHint)
+	// A legacy season can still have detail=0 after every advertised episode
+	// has been stored. Compare against all mirrored episodes, including unaired
+	// ones, so a provider summary cannot override that season's aired count.
+	mirrorComplete := "CASE WHEN s.detail=0 AND s.child_count>0 THEN CASE WHEN (SELECT COUNT(*)" +
+		seasonEpisodeRows("s", episodeHint) + " AND air_ep.key<5000000000000000)>=s.child_count THEN 1 ELSE 0 END ELSE 0 END"
 	seasonSQL := "SELECT s.show_key,s.season," + dates.premiere + " AS premiere," + dates.added + " AS added," + dates.eligible + " AS eligible" +
+		"," + mirrorComplete + " AS mirror_complete" +
 		" FROM catalog_titles s" + seasonHint + " WHERE s.type='season' AND " + showFilter
 	if store.DialectOf(db) == store.Postgres {
 		// Aggregate counts avoid walking each aired episode. The date
@@ -244,8 +251,11 @@ func queryAiredCounts(ctx context.Context, db, reader *sql.DB, now time.Time, sh
 				WHERE upcoming.show_key=s.show_key AND upcoming.season=s.season
 				AND upcoming.type='episode' AND upcoming.adult=0 AND upcoming.release_known=1 AND upcoming.released_ts>?) END`
 		seasonSQL = "SELECT s.show_key,s.season," + dates.premiere + " AS premiere," + dates.added + " AS added," + eligible + " AS eligible" +
+			// The aggregate also serves allocated seasons. Use its total as
+			// a precheck, then count only canonical keys for mirror completion.
+			",CASE WHEN counts.total>=s.child_count THEN " + mirrorComplete + " ELSE 0 END AS mirror_complete" +
 			" FROM " + pgKeySource + ` CROSS JOIN LATERAL (
-				SELECT show_key,season,release_known,released_ts,child_count FROM catalog_titles
+				SELECT show_key,season,release_known,released_ts,child_count,detail FROM catalog_titles
 				WHERE type='season' AND show_key=keys.key OFFSET 0
 			) s LEFT JOIN LATERAL (
 				SELECT total,known FROM catalog_season_episode_counts
@@ -292,9 +302,9 @@ func queryAiredCounts(ctx context.Context, db, reader *sql.DB, now time.Time, sh
 			SELECT wanted.key FROM (` + fallbackKeys + `) wanted
 			WHERE NOT EXISTS (SELECT 1 FROM seasons s WHERE s.show_key=wanted.key)
 		)
-		SELECT show_key,season,premiere,added,eligible FROM seasons
+		SELECT show_key,season,premiere,added,eligible,mirror_complete FROM seasons
 		UNION ALL
-		SELECT e.show_key,e.season,MIN(e.released_ts),MAX(e.released_ts),COUNT(*)
+		SELECT e.show_key,e.season,MIN(e.released_ts),MAX(e.released_ts),COUNT(*),0
 		FROM ` + fallbackFrom + `
 		WHERE ` + typeCol + `='episode' AND e.adult IS NOT NULL AND e.adult=0 AND e.release_known=1 AND e.released_ts<=?
 			AND ` + fallbackMembership + `
@@ -308,7 +318,7 @@ func queryAiredCounts(ctx context.Context, db, reader *sql.DB, now time.Time, sh
 		var show core.RatingKey
 		var season int
 		var value seasonAired
-		if err := rows.Scan(&show, &season, &value.date, &value.added, &value.eligible); err != nil {
+		if err := rows.Scan(&show, &season, &value.date, &value.added, &value.eligible, &value.mirrorComplete); err != nil {
 			rows.Close()
 			return airedResult{}, err
 		}
@@ -336,6 +346,10 @@ func applyAiredResult(items []*core.Title, seasons map[airedSeasonID]seasonAired
 			}
 			if s, ok := seasons[airedSeasonID{show, season}]; ok {
 				t.ChildCount = s.eligible
+				if s.mirrorComplete {
+					t.SeasonSummaryOnly = false
+					t.SeasonSummaryEpisodeCount = 0
+				}
 				if s.added.Valid {
 					t.AddedAt = time.Unix(s.added.Int64, 0).UTC()
 				}

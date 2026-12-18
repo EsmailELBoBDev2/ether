@@ -321,35 +321,39 @@ type Catalog struct {
 	// refreshMiss remembers a failed metadata read so one library list does
 	// not repeat it for every row. A later read retries after refreshMissTTL.
 	refreshMissMu sync.Mutex
-	refreshMiss   map[string]time.Time
+	refreshMiss   map[string]refreshFailure
 
 	// hydrating holds the TMDB refreshes running behind reads (hydrate.go).
-	hydrateMu       sync.Mutex
-	hydrating       map[string]*hydration
-	hydrateSlots    chan struct{}
-	seasonLoaded    map[int64]time.Time     // hydrateMu; short discovery cooldown
-	seasonLoading   map[int64]chan struct{} // hydrateMu; orchestration never holds a provider slot
-	coldSeasonLoads map[int64]*hydration    // hydrateMu; a shared explicit fill per show
+	hydrateMu          sync.Mutex
+	hydrating          map[string]*hydration
+	hydrationChanged   chan struct{}                // hydrateMu; wakes viewers queued for admission
+	seasonRepairAfter  map[int64]time.Time          // hydrateMu; cooldown for season-summary repair
+	seasonLoaded       map[int64]refreshFailure     // hydrateMu; short discovery cooldown
+	seasonLoading      map[int64]*hydration         // hydrateMu; orchestration never holds a provider slot
+	orderedSeasonLoads map[orderFetchKey]*hydration // hydrateMu; alternate-order discovery
+	coldSeasonLoads    map[int64]*hydration         // hydrateMu; a shared explicit fill per show
 
 	trendFlights flight.Group[string, trendSnapshot]
 	listMu       sync.Mutex
 	listCache    map[string]listEntry
 	similarCache map[core.RatingKey]listEntry
 
-	syncing      atomic.Bool
-	backgroundMu sync.Mutex
-	background   lifecycle.Activity
-	closed       bool // backgroundMu
-	retier       retierWorker
-	syncBatch    atomic.Int64 // adaptive sync write batch (sync.go nextSyncBatch)
-	syncContend  atomic.Int32 // consecutive sync attempts ended by write contention (sync.go)
-	detailWrites detailWrites // batched detail writes (detail_writer.go)
-	holds        writeHolds   // background batch sizes by measured hold (write_hold.go)
-	ftsFold      bool         // bulk writes fold new rows into the title FTS (fts_fold.go)
-	personFold   bool         // and new credits into person names (fts_fold.go)
-	xtreamBatch  bool         // PostgreSQL trigger supports publishing reserved IDs in bulk
-	progress     SyncProgress
-	progressMu   sync.RWMutex
+	syncing              atomic.Bool
+	backgroundMu         sync.Mutex
+	background           lifecycle.Activity
+	closed               bool // backgroundMu
+	publicationLifecycle context.Context
+	stopPublications     context.CancelFunc
+	retier               retierWorker
+	syncBatch            atomic.Int64 // adaptive sync write batch (sync.go nextSyncBatch)
+	syncContend          atomic.Int32 // consecutive sync attempts ended by write contention (sync.go)
+	detailWrites         detailWrites // batched detail writes (detail_writer.go)
+	holds                writeHolds   // background batch sizes by measured hold (write_hold.go)
+	ftsFold              bool         // bulk writes fold new rows into the title FTS (fts_fold.go)
+	personFold           bool         // and new credits into person names (fts_fold.go)
+	xtreamBatch          bool         // PostgreSQL trigger supports publishing reserved IDs in bulk
+	progress             SyncProgress
+	progressMu           sync.RWMutex
 
 	yearMu         sync.RWMutex
 	yearRunning    atomic.Bool
@@ -685,7 +689,7 @@ func New(db *sql.DB, client TMDB, cfg config.Catalog, log *slog.Logger, opts ...
 	if stale <= 0 {
 		stale = 24 * time.Hour
 	}
-	c := &Catalog{db: db, cfg: cfg, cfgVersion: &configVersion{}, log: log, hydrateSlots: make(chan struct{}, hydrateLimit), plannerStatsWake: make(chan struct{}, 1), sortTitleDemand: make(chan struct{}),
+	c := &Catalog{db: db, cfg: cfg, cfgVersion: &configVersion{}, log: log, plannerStatsWake: make(chan struct{}, 1), sortTitleDemand: make(chan struct{}),
 		staleAfter: stale, listTTL: 15 * time.Minute, yearGap: 100 * time.Millisecond, yearAhead: make(chan core.RatingKey, 256),
 		genres: map[string]map[int]string{}, listCache: map[string]listEntry{},
 		titleCache: map[core.RatingKey]cachedStoredTitle{}, countCache: map[string]cachedCount{},

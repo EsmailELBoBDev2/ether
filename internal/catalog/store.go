@@ -263,6 +263,10 @@ func scanTitle(s scanner, extra ...any) (*storedTitle, error) {
 		PosterBrand: decodePosterBrand(brandJSON), Popularity: pop, PosterPath: poster, BackdropPath: backdrop, StillPath: still, LogoPath: logo,
 		CatalogAddedAt: addedAt, CollectionID: int64(collID), CollectionName: collName, ChildCount: child, LeafCount: leaf,
 	}
+	if t.Type == core.TypeSeason && detail == 0 && t.ManualType != "season" {
+		t.SeasonSummaryOnly = true
+		t.SeasonSummaryEpisodeCount = child
+	}
 	if showTMDB != 0 {
 		t.ShowIDs.TMDB = showTMDB
 	}
@@ -355,6 +359,10 @@ func (c *Catalog) hydrateVisibilityFacts(ctx context.Context, items []core.Title
 // hydrateFacts fills the requested facts in one key-set read. Facts it reads
 // must not be on items already.
 func (c *Catalog) hydrateFacts(ctx context.Context, items []core.Title, facts core.TitleFacts) error {
+	return c.hydrateStoredFacts(ctx, items, factSet(facts))
+}
+
+func (c *Catalog) hydrateStoredFacts(ctx context.Context, items []core.Title, facts factSet) error {
 	if facts == 0 || len(items) == 0 {
 		return nil
 	}
@@ -365,13 +373,13 @@ func (c *Catalog) hydrateFacts(ctx context.Context, items []core.Title, facts co
 			keys = append(keys, int64(items[i].Key))
 		}
 		idx[items[i].Key] = append(idx[items[i].Key], i)
-		if facts&core.FactHomeRelease != 0 {
+		if facts&factSet(core.FactHomeRelease) != 0 {
 			items[i].HomeReleaseChecked = false
 			items[i].HomeReleased = time.Time{}
 			items[i].HomeReleaseFallbackAdmitted = false
 		}
 	}
-	return c.hydrateFactBatch(ctx, items, idx, keys, factSet(facts))
+	return c.hydrateFactBatch(ctx, items, idx, keys, facts)
 }
 
 // hydrateRankSlice is hydrateSlice for a ranking window

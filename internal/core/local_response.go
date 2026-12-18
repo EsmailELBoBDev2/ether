@@ -13,7 +13,19 @@ import (
 var ErrDetailPending = errors.New("catalogue detail pending")
 
 type localResponseKey struct{}
+type clientReadKey struct{}
 type detailEnrichmentKey struct{}
+
+// WithClientRead marks a client request that can serve stored metadata while
+// stale details refresh, even when the request has a cold publication budget.
+func WithClientRead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, clientReadKey{}, true)
+}
+
+func ClientRead(ctx context.Context) bool {
+	read, _ := ctx.Value(clientReadKey{}).(bool)
+	return read
+}
 
 // WithLocalResponse requests an immediate answer from local snapshots and
 // caches. Optional enrichment may refresh behind the response.
@@ -71,22 +83,63 @@ func ReportIncompleteDetailRows(ctx context.Context) {
 	}
 }
 
-// WithDetailRowRead preserves the optional deadline for other protocols.
+// WithDetailRowRead keeps the caller’s snapshot or enrichment deadline.
 func WithDetailRowRead(ctx context.Context) (context.Context, context.CancelFunc) {
-	if DetailRowSnapshot(ctx) {
+	if DetailRowSnapshot(ctx) || DetailEnrichment(ctx) {
 		return context.WithCancel(ctx)
 	}
 	return WithDetailEnrichment(ctx)
 }
 
-// WithColdDetail permits one bounded provider payload for this exact page's
-// missing catalogue record. Nested list rows and unrelated recommendations
-// retain the ordinary local-response policy.
+// WithColdDetail marks the exact catalogue page that may wait for its first
+// publication. The enclosing request controls cancellation and deadlines.
+// Nested list rows and recommendations retain their ordinary read policy.
 func WithColdDetail(ctx context.Context, key RatingKey) context.Context {
 	return context.WithValue(ctx, coldDetailKey{}, key)
 }
 
 type coldDetailKey struct{}
+type coldPublicationWaitKey struct{}
+
+// WithColdPublicationWait gives a direct open outside interactive admission
+// more time to wait for its first stored snapshot.
+func WithColdPublicationWait(ctx context.Context, wait time.Duration) context.Context {
+	return context.WithValue(ctx, coldPublicationWaitKey{}, wait)
+}
+
+func ColdPublicationWait(ctx context.Context) time.Duration {
+	if wait, ok := ctx.Value(coldPublicationWaitKey{}).(time.Duration); ok {
+		return wait
+	}
+	return 3 * time.Second
+}
+
+type publicationWaitScopeKey struct{}
+type publicationWaitScope func(func() error) error
+
+// WithPublicationWaitScope lets request admission yield during a synchronous
+// cold publication wait and resume before the caller reads the snapshot.
+func WithPublicationWaitScope(ctx context.Context, scope func(func() error) error) context.Context {
+	parent, _ := ctx.Value(publicationWaitScopeKey{}).(publicationWaitScope)
+	if parent != nil {
+		inner := scope
+		scope = func(wait func() error) error {
+			return parent(func() error { return inner(wait) })
+		}
+	}
+	return context.WithValue(ctx, publicationWaitScopeKey{}, publicationWaitScope(scope))
+}
+
+func WithoutPublicationWaitScope(ctx context.Context) context.Context {
+	return context.WithValue(ctx, publicationWaitScopeKey{}, nil)
+}
+
+func DuringPublicationWait(ctx context.Context, wait func() error) error {
+	if scope, ok := ctx.Value(publicationWaitScopeKey{}).(publicationWaitScope); ok {
+		return scope(wait)
+	}
+	return wait()
+}
 
 // ColdDetail reports whether key is the exact page allowed a cold fill.
 func ColdDetail(ctx context.Context, key RatingKey) bool {
@@ -161,6 +214,29 @@ func WithCompleteEpisodeList(ctx context.Context, show RatingKey) context.Contex
 func CompleteEpisodeList(ctx context.Context, show RatingKey) bool {
 	requested, ok := ctx.Value(completeEpisodeListKey{}).(RatingKey)
 	return ok && requested == show
+}
+
+type pendingEpisodeListKey struct{}
+
+type pendingEpisodeList struct {
+	show    RatingKey
+	pending atomic.Bool
+}
+
+// WithPendingEpisodeList lets a list response serve committed episodes during
+// publication and tells the caller when to suppress caching.
+func WithPendingEpisodeList(ctx context.Context, show RatingKey) (context.Context, func() bool) {
+	list := &pendingEpisodeList{show: show}
+	return context.WithValue(ctx, pendingEpisodeListKey{}, list), list.pending.Load
+}
+
+func ReportPendingEpisodeList(ctx context.Context, show RatingKey) bool {
+	list, _ := ctx.Value(pendingEpisodeListKey{}).(*pendingEpisodeList)
+	if list == nil || list.show != show {
+		return false
+	}
+	list.pending.Store(true)
+	return true
 }
 
 type homeWorkPendingKey struct{}

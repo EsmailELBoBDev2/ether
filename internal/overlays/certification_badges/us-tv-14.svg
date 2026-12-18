@@ -1,3 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" aria-label="TV-14">
-  <rect x="1" y="1" width="62" height="62" rx="8" fill="#fff"/><rect x="3" y="3" width="58" height="58" rx="6" fill="#111"/><g transform="translate(16.7 7.5) scale(1.7 1.7)" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path transform="translate(0 0)" d="M1 1H7M4 1V9"/><path transform="translate(10 0)" d="M1 1L4 9L7 1"/></g><g transform="translate(9.5 29.5) scale(2.5 2.5)" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path transform="translate(0 0)" d="M2 3L4 1V9"/><path transform="translate(10 0)" d="M5 1L1 6H7M5 1V9"/></g>
-</svg>

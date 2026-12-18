@@ -1,3 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="88" height="64" viewBox="0 0 88 64" aria-label="M">
-  <rect x="1" y="1" width="86" height="62" rx="12" fill="#fff"/><rect x="4" y="4" width="80" height="56" rx="9" fill="#f0c236"/><g transform="translate(30.8 15.5) scale(3.3 3.3)" fill="none" stroke="#111" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path transform="translate(0 0)" d="M1 9V1L4 5L7 1V9"/></g>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg id="a" width="72.966" height="72.965" version="1.1" viewBox="0 0 19.306 19.306" xmlns="http://www.w3.org/2000/svg">
+ <g id="b" transform="matrix(.99999 0 0 .99999 -26.265 -117.2)">
+  <g id="c">
+   <ellipse id="d" cx="35.918" cy="126.85" rx="9.6531" ry="9.6529" fill="#ffec00"/>
+   <g id="e" transform="matrix(.42512 0 0 .42512 20.083 120.61)" aria-label="M">
+    <path id="f" d="m42.512 0.26967h8.6523v28.789h-5.6055v-19.473q0-0.83984 0.01953-2.3438 0.01953-1.5234 0.01953-2.3438l-5.4492 24.16h-5.8398l-5.4102-24.16q0 0.82031 0.01953 2.3438 0.01953 1.5039 0.01953 2.3438v19.473h-5.6055v-28.789h8.75l5.2344 22.637z"/>
+   </g>
+  </g>
+ </g>
 </svg>

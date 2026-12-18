@@ -770,7 +770,7 @@ func (s *Service) Version(ctx context.Context, u *core.User, t *core.Title, lang
 		parts = append(parts, plan.legacyMarks())
 	}
 	if cfg.AgeRatingFormat == AgeRatingBadge && cfg.ShowAgeRating() {
-		parts = append(parts, cfg.AgeRatingFormat, plan.Elements.certificationBadge, t.ContentRatings)
+		parts = append(parts, cfg.AgeRatingFormat, plan.Elements.certificationBadge, t.ContentRatings, certificationArtworkVersion)
 	}
 	if gen := s.PosterGeneration(); gen > 0 {
 		parts = append(parts, gen)
@@ -920,6 +920,9 @@ func (s *Service) compositeSized(ctx context.Context, data []byte, labels []stri
 	if len(marks.Icons) > 0 || marks.Certification != nil {
 		parts = append(parts, marks)
 	}
+	if marks.Certification != nil {
+		parts = append(parts, certificationArtworkVersion)
+	}
 	_ = json.NewEncoder(hash).Encode(parts)
 	key := hex.EncodeToString(hash.Sum(nil))
 	result, err := s.generated.get(ctx, key, func(workCtx context.Context) ([]byte, error) {
@@ -951,7 +954,7 @@ func (s *Service) compositeStudioSized(ctx context.Context, data []byte, element
 		parts = append(parts, elements.networkDigest)
 	}
 	if elements.certificationBadge != "" {
-		parts = append(parts, elements.certificationBadge)
+		parts = append(parts, elements.certificationBadge, certificationArtworkVersion)
 	}
 	if len(elements.ratingIcons) > 0 {
 		parts = append(parts, elements.ratingIcons)

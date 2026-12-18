@@ -622,6 +622,14 @@ func (s *Server) scrobble(w http.ResponseWriter, r *http.Request, watched bool) 
 	if key.Kind() == frontend.KindShow || key.Kind() == frontend.KindSeason || (s.isExpKindKey(key) && title != nil && !s.isSpokenAlbum(ctx, title) && (title.Type == frontend.TypeShow || title.Type == frontend.TypeSeason)) {
 		episodes, err := s.expandKey(noExpandCtx, pr, key)
 		if err != nil {
+			if errors.Is(err, frontend.ErrDetailPending) && errors.Is(err, frontend.ErrNotAvailable) {
+				s.writePendingDetail(w, r, err)
+				return
+			}
+			if key.Kind() == frontend.KindShow && errors.Is(err, frontend.ErrNotFound) {
+				writeHTTPError(w, http.StatusNotFound)
+				return
+			}
 			s.log.Warn("could not load episodes for watch state change", "key", key, "err", err)
 			writeHTTPError(w, http.StatusInternalServerError)
 			return

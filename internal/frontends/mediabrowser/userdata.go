@@ -62,6 +62,10 @@ func (i *instance) mutate(w http.ResponseWriter, r *http.Request, kind string) {
 		err = i.host.Experience.SetFavorite(r.Context(), v, key, r.Method == "POST")
 	}
 	if err != nil {
+		if kind == "played" && key.Kind() == frontend.KindShow {
+			writeShowLookupError(w, r, err)
+			return
+		}
 		if errors.Is(err, frontend.ErrNotFound) {
 			http.NotFound(w, r)
 			return

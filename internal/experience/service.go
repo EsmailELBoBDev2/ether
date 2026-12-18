@@ -2666,7 +2666,8 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 	} else if page, handled, pageErr := s.pagedSeason(ctx, v, key, q); handled || pageErr != nil {
 		// pageErr, not err: the branches below assign the outer err.
 		return page, pageErr
-	} else if page, ok, pageErr := s.indexedParentEpisodes(ctx, v, parent, q); ok || pageErr != nil {
+	} else if page, ok, pageErr := s.indexedParentEpisodes(ctx, v, parent, q); pageErr != nil ||
+		(ok && (!core.CompleteEpisodeList(ctx, key) || page.Total > 0 || len(page.Items) > 0)) {
 		return page, pageErr
 	} else if q.Recursive && key.Kind() == core.KindShow {
 		if page, ok, err := s.favoriteEpisodePage(ctx, v, &Library{Type: core.TypeShow}, key, q); err != nil {
@@ -2684,17 +2685,23 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 		} else if ok {
 			return page, nil
 		}
-		if s.d.Grandchildren == nil {
-			return core.Page{}, errors.New("experience: recursive children unavailable")
-		}
+		seasonHandled := false
 		if q.Season != nil && s.d.SeasonEpisodes != nil {
-			// Filters and navigation anchors use the existing whole-show
-			// ordering below. Fill only the season that query will keep.
-			if _, _, err := s.d.SeasonEpisodes(ctx, v, key, *q.Season, 0, 1); err != nil && !errors.Is(err, core.ErrNotFound) {
-				return core.Page{}, err
+			// Read the requested season before applying filters and anchors.
+			// Other seasons may still be publishing.
+			var seasonPage core.Page
+			seasonPage, seasonHandled, err = s.d.SeasonEpisodes(ctx, v, key, *q.Season, 0, 0)
+			if errors.Is(err, core.ErrNotFound) {
+				seasonHandled, err = true, nil
 			}
+			items = seasonPage.Items
 		}
-		items, err = s.d.Grandchildren(ctx, v, key)
+		if !seasonHandled && err == nil {
+			if s.d.Grandchildren == nil {
+				return core.Page{}, errors.New("experience: recursive children unavailable")
+			}
+			items, err = s.d.Grandchildren(ctx, v, key)
+		}
 	} else {
 		items, err = s.d.Children(ctx, v, key)
 	}

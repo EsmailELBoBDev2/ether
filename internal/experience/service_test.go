@@ -2,11 +2,13 @@ package experience
 
 import (
 	"context"
+	"errors"
+	"testing"
+
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/state"
 	"github.com/braedonsaunders/ether/internal/store"
-	"testing"
 )
 
 type serviceState struct{ core.State }
@@ -521,5 +523,34 @@ func TestPersonFacetsAreViewerScopedAndDeduplicated(t *testing.T) {
 	}
 	if _, err = s.ResolveFacet(context.Background(), v, core.Device{}, "1", "person", facetID("person", "99")); err == nil {
 		t.Fatal("hidden person resolved")
+	}
+}
+
+func TestPlaylistSelectionSkipsPendingShowInContainer(t *testing.T) {
+	pending := core.ShowKey(601)
+	ready := core.ShowKey(602)
+	episode := core.EpisodeKey(ready.TMDB(), 1, 1)
+	movie := core.MovieKey(603)
+	selection := PlaylistSelection{
+		Collections: serviceCollections{titles: []core.Title{{Key: pending}, {Key: movie}, {Key: ready}}},
+		Grandchildren: func(ctx context.Context, key core.RatingKey) ([]core.Title, error) {
+			if !core.CompleteEpisodeList(ctx, key) {
+				t.Fatal("show expansion did not request a complete list")
+			}
+			if key == pending {
+				return nil, errors.Join(core.ErrNotAvailable, core.ErrDetailPending)
+			}
+			return []core.Title{{Key: episode, Type: core.TypeEpisode}}, nil
+		},
+	}
+	viewer := &core.User{ID: 1}
+	for _, container := range []core.RatingKey{core.CollectionKey(1), core.SmartKey(1)} {
+		keys, err := selection.Expand(t.Context(), viewer, container)
+		if err != nil || len(keys) != 2 || keys[0] != movie || keys[1] != episode {
+			t.Fatalf("expanding %s returned %v, %v", container, keys, err)
+		}
+	}
+	if _, err := selection.Expand(t.Context(), viewer, pending); !errors.Is(err, core.ErrDetailPending) || !errors.Is(err, core.ErrNotAvailable) {
+		t.Fatalf("explicit pending show expansion returned %v", err)
 	}
 }

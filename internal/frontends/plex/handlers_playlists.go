@@ -2,6 +2,7 @@ package plex
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -695,7 +696,12 @@ func (s *Server) handlePlaylistCreate(w http.ResponseWriter, r *http.Request) {
 	if uri := q.Get("uri"); uri != "" {
 		// Unresolvable sources are valid empty playlist creations.
 		if s.playlistItemURI(uri) {
-			keys, _ = s.resolveURI(ctx, pr, uri)
+			var err error
+			keys, err = s.resolveURI(ctx, pr, uri)
+			if errors.Is(err, frontend.ErrDetailPending) && errors.Is(err, frontend.ErrNotAvailable) {
+				s.writePendingDetail(w, r, err)
+				return
+			}
 		}
 	} else if pqID, err := strconv.ParseInt(q.Get("playQueueID"), 10, 64); err == nil {
 		if pq, ok := s.queues.Get(pqID, pr.User.ID); ok {
@@ -952,7 +958,12 @@ func (s *Server) handlePlaylistAdd(w http.ResponseWriter, r *http.Request) {
 	uri := r.URL.Query().Get("uri")
 	var keys []frontend.RatingKey
 	if s.playlistItemURI(uri) {
-		keys, _ = s.resolveURI(ctx, pr, uri)
+		var err error
+		keys, err = s.resolveURI(ctx, pr, uri)
+		if errors.Is(err, frontend.ErrDetailPending) && errors.Is(err, frontend.ErrNotAvailable) {
+			s.writePendingDetail(w, r, err)
+			return
+		}
 	}
 	if store, ok := s.playlists().(frontend.PlaylistMutator); ok {
 		updated, added, err := store.MutatePlaylist(ctx, pr.User.ID, pl.Key, frontend.PlaylistMutation{Operation: "add", Items: keys})

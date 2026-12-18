@@ -125,6 +125,10 @@ type Title struct {
 	// AwaitingEpisodeRelease marks a metadata-only episode in a client listing.
 	AwaitingEpisodeRelease bool `json:"-"`
 
+	// Season summary counts are provisional until the episode mirror commits.
+	SeasonSummaryOnly         bool `json:"-"`
+	SeasonSummaryEpisodeCount int  `json:"-"`
+
 	AttachedSource bool `json:"-"`
 	ManualArtwork  int  `json:"-"`
 

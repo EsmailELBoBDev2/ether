@@ -24,18 +24,15 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem, warmSn
 }
 
 func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, warmSnapshots bool) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	// Keep the short detail budget for show metadata. A season page must
-	// publish all its episodes atomically, within the shared fill deadline.
-	if warmSnapshots {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, detailWriteBudget)
-		defer cancel()
-	}
+	// The shared worker owns the deadline for this atomic publication.
+	// A caller can stop waiting without rolling back the minimum page.
 	now := c.now().Unix()
 	postgres := store.DialectOf(c.db) == store.Postgres
 	keys := make([]core.RatingKey, len(items))
@@ -248,10 +245,12 @@ func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, war
 	if c.writeGen.Load() == gen {
 		c.cacheMu.Lock()
 		for i, item := range items {
-			var detailAt time.Time
-			if item.o.detail {
-				detailAt = time.Unix(now, 0)
+			if !item.o.detail {
+				// A summary upsert preserves any existing detailed season. Only
+				// cache rows whose detail state is known from this write.
+				continue
 			}
+			detailAt := time.Unix(now, 0)
 			delete(c.titleCache, item.t.Key)
 			c.putSnapshotLocked(item.t.Key, gen, c.minuteBucket(), storedTitle{t: cloneTitle(titles[i]), detail: item.o.detail, detailAt: detailAt, fetchedAt: time.Unix(now, 0), browsable: item.o.browsable || !released[item.t.Key].IsZero(), metaKnown: true})
 		}

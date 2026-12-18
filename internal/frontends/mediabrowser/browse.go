@@ -749,7 +749,11 @@ func (i *instance) browseRoutes() error {
 		}
 		d, err := i.host.Experience.Item(frontend.WithColdDetail(i.identityContext(r), key), frontend.ItemRequest{Viewer: v, Device: device(r), Key: key})
 		if err != nil {
-			http.NotFound(w, r)
+			if key.Kind() == frontend.KindShow && (errors.Is(err, frontend.ErrNotAvailable) || errors.Is(err, frontend.ErrDetailPending)) {
+				writeShowLookupError(w, r, err)
+			} else {
+				http.NotFound(w, r)
+			}
 			return
 		}
 		rokuChapters := i.protocol == "jellyfin" && isJellyfinRoku(device(r)) && fieldSet(r)["chapters"]
@@ -1444,11 +1448,23 @@ func (i *instance) children(w http.ResponseWriter, r *http.Request) {
 	perftrace.CataloguePhase(r.Context(), "season_children")
 	page, err := i.host.Experience.Children(frontend.WithColdDetail(r.Context(), key), v, device(r), key, q)
 	if err != nil {
-		http.Error(w, "Unavailable", 503)
+		writeShowLookupError(w, r, err)
 		return
 	}
 	i.nameChildSeries(r, v, key, &page)
 	i.page(w, r, v, page, q.Offset)
+}
+
+func writeShowLookupError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, frontend.ErrNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if errors.Is(err, frontend.ErrNotAvailable) || errors.Is(err, frontend.ErrDetailPending) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Retry-After", "2")
+	}
+	http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 }
 
 func (i *instance) search(w http.ResponseWriter, r *http.Request) {
@@ -2261,14 +2277,24 @@ func (i *instance) episodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	i.seriesPlayQuery(r, v, &q)
-	page, err := i.host.Experience.Children(frontend.WithColdDetail(r.Context(), requested), v, device(r), key, q)
-	if err != nil {
-		if errors.Is(err, frontend.ErrNotFound) {
-			http.NotFound(w, r)
-			return
-		}
-		http.Error(w, "Unavailable", 503)
+	ctx := frontend.WithColdDetail(r.Context(), requested)
+	pending := func() bool { return false }
+	if requested == key && key.Kind() == frontend.KindShow && q.Season == nil && !q.FilterByProviderIDs {
+		ctx, pending = frontend.WithPendingEpisodeList(ctx, key)
+		ctx = frontend.WithCompleteEpisodeList(ctx, key)
+	}
+	page, err := i.host.Experience.Children(ctx, v, device(r), key, q)
+	if errors.Is(err, frontend.ErrDetailPending) {
+		w.Header().Set("Cache-Control", "no-store")
+		i.pageWithVersion(w, r, v, frontend.Page{}, q.Offset, q.StartAt, version)
 		return
+	}
+	if err != nil {
+		writeShowLookupError(w, r, err)
+		return
+	}
+	if pending() {
+		w.Header().Set("Cache-Control", "no-store")
 	}
 	i.pageWithVersion(w, r, v, page, q.Offset, q.StartAt, version)
 }

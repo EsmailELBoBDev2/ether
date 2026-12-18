@@ -20,6 +20,16 @@ CREATE INDEX IF NOT EXISTS catalog_titles_episode_release ON catalog_titles(rele
 DROP INDEX catalog_titles_episode_release;
 CREATE INDEX catalog_titles_episode_release ON catalog_titles(released_ts DESC, key ASC, show_key)
 INCLUDE (content_rating, content_rating_rank) WHERE type='episode' AND release_known=1 AND adult=0;`)
+	// Episode listings and gated counts both require a parent. Make that
+	// condition part of the ordered PostgreSQL index predicate, so it need
+	// not be applied after the date seek. The general recent index still
+	// covers release reads that don't require a parent.
+	store.Register("catalog", 108, "")
+	store.RegisterDialect("catalog", 108, store.Postgres, `
+DROP INDEX catalog_titles_episode_release;
+CREATE INDEX catalog_titles_episode_release ON catalog_titles(released_ts DESC, key ASC)
+INCLUDE (show_key, content_rating, content_rating_rank)
+WHERE type='episode' AND release_known=1 AND adult=0 AND show_key<>0;`)
 	store.Register("catalog", 91, `
 CREATE INDEX catalog_titles_episode_name_asc ON catalog_titles(sort_title, key) WHERE type='episode' AND adult=0;
 CREATE INDEX catalog_titles_episode_name_desc ON catalog_titles(sort_title DESC, key) WHERE type='episode' AND adult=0;

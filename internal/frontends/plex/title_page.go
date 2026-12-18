@@ -67,11 +67,11 @@ func titlePageClient(pr *Request) bool {
 	official := func(name string) bool {
 		switch strings.ToLower(strings.TrimSpace(name)) {
 		case "plex for android", "plex for android (mobile)", "plex for android (tv)", "plex for fire tv",
-			"plex for ios", "plex for apple tv", "plex for roku", "plex for lg", "plex for samsung",
+			"plex for amazon firetv", "plex for ios", "plex for apple tv", "plex for roku", "plex for lg", "plex for samsung",
 			"plex for smart tvs", "plex for vizio", "plex for xbox", "plex for playstation",
 			"plex for vidaa", "plex for hisense", "plex for playstation 4", "plex for playstation 5",
 			"plex for fetch tv", "plex for x1",
-			"plex web", "plex for windows", "plex for mac", "plex for linux", "plex htpc":
+			"plex web", "plex desktop", "plex for windows", "plex for mac", "plex for linux", "plex htpc", "plex htpc for mac":
 			return true
 		}
 		return false
@@ -88,6 +88,13 @@ func titlePageOpen(r *http.Request, pr *Request, q url.Values) bool {
 
 func titlePageDeviceFor(pr *Request) titlePageDevice {
 	return titlePageDevice{viewer: pr.User.ID, device: pr.wireIdentity().ClientID}
+}
+
+func (s *Server) hasOpenTitlePage(pr *Request, key frontend.RatingKey) bool {
+	s.titlePages.mu.Lock()
+	defer s.titlePages.mu.Unlock()
+	page := s.titlePages.pages[titlePageDeviceFor(pr)]
+	return page != nil && page.title == key && (page.expires.IsZero() || s.now().Before(page.expires))
 }
 
 func (s *Server) scheduleTitlePage(pr *Request, t *frontend.Title, lookup bool, order uint64) {

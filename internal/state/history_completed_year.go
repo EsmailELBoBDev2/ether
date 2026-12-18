@@ -1,0 +1,136 @@
+package state
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+func init() {
+	const component = "state_completed_year"
+	store.RegisterAfter(component, "state")
+	store.RegisterAfter(component, "catalog_identity_ancestry")
+	store.Register(component, 1, completedYearSchema(false))
+	store.RegisterDialect(component, 1, store.Postgres, completedYearSchema(true))
+}
+
+// Keep one reference count per title and calendar year so deleting one of
+// several plays cannot remove a title from the year's distinct counts.
+func completedYearSchema(pg bool) string {
+	year := "CAST(strftime('%Y',(viewed_at/1000000000 - CASE WHEN viewed_at<0 AND viewed_at%1000000000<>0 THEN 1 ELSE 0 END),'unixepoch') AS INTEGER)"
+	if pg {
+		year = "CAST(EXTRACT(YEAR FROM (TIMESTAMP 'epoch' + floor(viewed_at::numeric/1000000000) * INTERVAL '1 second')) AS INTEGER)"
+	}
+	title := func(key, show string) string {
+		return "CASE WHEN " + key + "/1000000000000000=1 THEN " + key + " ELSE " + store.CatalogShowKeySQL(key, show) + " END"
+	}
+	project := func(where string) string {
+		return `SELECT id,user_id,` + year + `,rating_key,COALESCE(` + title("rating_key", "a.show_key") + `,0)
+ FROM state_history LEFT JOIN catalog_allocated_child a ON a.key=rating_key
+ WHERE completed=1` + where
+	}
+	var sql strings.Builder
+	sql.WriteString(`
+CREATE TABLE state_completed_year_event (
+ event_id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL, year INTEGER NOT NULL,
+ rating_key BIGINT NOT NULL, title_key BIGINT NOT NULL
+);
+CREATE INDEX state_completed_year_event_key ON state_completed_year_event(rating_key);
+CREATE TABLE state_completed_year_title (
+ user_id BIGINT NOT NULL, year INTEGER NOT NULL, title_key BIGINT NOT NULL, plays BIGINT NOT NULL,
+ PRIMARY KEY(user_id,year,title_key)
+);
+CREATE TABLE state_completed_year_count (
+ user_id BIGINT NOT NULL, year INTEGER NOT NULL, movies BIGINT NOT NULL, shows BIGINT NOT NULL,
+ PRIMARY KEY(user_id,year)
+);
+INSERT INTO state_completed_year_event ` + project("") + `;
+INSERT INTO state_completed_year_title
+ SELECT user_id,year,title_key,COUNT(*) FROM state_completed_year_event WHERE title_key<>0 GROUP BY user_id,year,title_key;
+INSERT INTO state_completed_year_count
+ SELECT user_id,year,
+ SUM(CASE WHEN title_key/1000000000000000=1 THEN 1 ELSE 0 END),
+ SUM(CASE WHEN title_key/1000000000000000=2 THEN 1 ELSE 0 END)
+ FROM state_completed_year_title GROUP BY user_id,year;
+`)
+	// Update the year row first. On PostgreSQL this serializes changes to
+	// the same year before checking whether a title crossed zero plays.
+	lockYear := func(row string) string {
+		conflict := "DO NOTHING"
+		if pg {
+			conflict = "DO UPDATE SET movies=state_completed_year_count.movies"
+		}
+		return fmt.Sprintf(`INSERT INTO state_completed_year_count VALUES (%[1]s.user_id,%[1]s.year,0,0)
+ ON CONFLICT(user_id,year) %[2]s;
+`, row, conflict)
+	}
+	titleMatch := func(row string) string {
+		return fmt.Sprintf("user_id=%[1]s.user_id AND year=%[1]s.year AND title_key=%[1]s.title_key AND title_key<>0", row)
+	}
+	bump := func(row, direction string) string {
+		return fmt.Sprintf(`UPDATE state_completed_year_count SET
+ movies=movies %[2]s CASE WHEN %[1]s.title_key/1000000000000000=1 THEN 1 ELSE 0 END,
+ shows=shows %[2]s CASE WHEN %[1]s.title_key/1000000000000000=2 THEN 1 ELSE 0 END
+ WHERE user_id=%[1]s.user_id AND year=%[1]s.year AND EXISTS(
+  SELECT 1 FROM state_completed_year_title WHERE %[3]s AND plays=1
+ );
+`, row, direction, titleMatch(row))
+	}
+	add := lockYear("new") + `INSERT INTO state_completed_year_title SELECT new.user_id,new.year,new.title_key,1 WHERE new.title_key<>0
+ ON CONFLICT(user_id,year,title_key) DO UPDATE SET plays=state_completed_year_title.plays+1;
+` + bump("new", "+")
+	remove := lockYear("old") + bump("old", "-") + `UPDATE state_completed_year_title SET plays=plays-1 WHERE ` + titleMatch("old") + `;
+DELETE FROM state_completed_year_title WHERE ` + titleMatch("old") + ` AND plays=0;
+`
+	insertEvent := "INSERT INTO state_completed_year_event " + project(" AND id=new.id") + ";"
+	deleteEvent := "DELETE FROM state_completed_year_event WHERE event_id=old.id;"
+	reparent := func(row, show string) string {
+		key := "rating_key"
+		return "UPDATE state_completed_year_event SET title_key=COALESCE(" + title(key, show) + ",0) WHERE " +
+			key + "=" + row + ".key AND title_key<>COALESCE(" + title(key, show) + ",0);"
+	}
+	if pg {
+		sql.WriteString(`
+CREATE FUNCTION state_completed_year_rollup() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF TG_OP IN ('DELETE','UPDATE') AND old.title_key<>0 THEN ` + remove + ` END IF;
+ IF TG_OP IN ('INSERT','UPDATE') AND new.title_key<>0 THEN ` + add + ` END IF;
+ RETURN NULL;
+END $$;
+CREATE TRIGGER state_completed_year_rollup AFTER INSERT OR UPDATE OR DELETE ON state_completed_year_event
+ FOR EACH ROW EXECUTE FUNCTION state_completed_year_rollup();
+CREATE FUNCTION state_completed_year_history() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF TG_OP IN ('DELETE','UPDATE') AND old.completed=1 THEN ` + deleteEvent + ` END IF;
+ IF TG_OP IN ('INSERT','UPDATE') AND new.completed=1 THEN ` + insertEvent + ` END IF;
+ RETURN NULL;
+END $$;
+CREATE TRIGGER state_completed_year_history AFTER INSERT OR DELETE OR UPDATE OF id,user_id,rating_key,viewed_at,completed ON state_history
+ FOR EACH ROW EXECUTE FUNCTION state_completed_year_history();
+CREATE FUNCTION state_completed_year_ancestry() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF TG_OP='DELETE' THEN ` + reparent("old", "NULL") + ` ELSE ` + reparent("new", "new.show_key") + ` END IF;
+ RETURN NULL;
+END $$;
+CREATE TRIGGER state_completed_year_ancestry AFTER INSERT OR DELETE OR UPDATE OF show_key ON catalog_allocated_child
+ FOR EACH ROW EXECUTE FUNCTION state_completed_year_ancestry();
+`)
+		return sql.String()
+	}
+	trigger := func(name, event, table, guard, body string) {
+		fmt.Fprintf(&sql, "CREATE TRIGGER state_completed_year_%s AFTER %s ON %s WHEN %s BEGIN %s END;\n", name, event, table, guard, body)
+	}
+	trigger("add", "INSERT", "state_completed_year_event", "new.title_key<>0", add)
+	trigger("remove", "DELETE", "state_completed_year_event", "old.title_key<>0", remove)
+	trigger("move", "UPDATE OF title_key", "state_completed_year_event", "old.title_key<>new.title_key",
+		remove+add)
+	trigger("insert", "INSERT", "state_history", "new.completed=1", insertEvent)
+	trigger("delete", "DELETE", "state_history", "old.completed=1", deleteEvent)
+	trigger("update", "UPDATE OF id,user_id,rating_key,viewed_at,completed", "state_history",
+		"old.completed=1 OR new.completed=1", deleteEvent+insertEvent)
+	trigger("allocate", "INSERT", "catalog_allocated_child", "1=1", reparent("new", "new.show_key"))
+	trigger("reparent", "UPDATE OF show_key", "catalog_allocated_child", "old.show_key<>new.show_key", reparent("new", "new.show_key"))
+	trigger("unallocate", "DELETE", "catalog_allocated_child", "1=1", reparent("old", "NULL"))
+	return sql.String()
+}

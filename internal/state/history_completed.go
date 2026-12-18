@@ -88,6 +88,14 @@ func (s *State) CompletedCounts(ctx context.Context, userID int64, from, to time
 	if userID <= 0 || !to.After(from) {
 		return 0, 0, nil
 	}
+	utc := from.UTC()
+	year := utc.Year()
+	if utc.Equal(time.Date(year, 1, 1, 0, 0, 0, 0, time.UTC)) && to.Equal(utc.AddDate(1, 0, 0)) {
+		err = s.db.QueryRowContext(ctx, `SELECT COALESCE(c.movies,0),COALESCE(c.shows,0)
+FROM (SELECT 1) AS singleton LEFT JOIN state_completed_year_count c ON c.user_id=? AND c.year=?`,
+			userID, year).Scan(&movies, &shows)
+		return movies, shows, err
+	}
 	err = s.db.QueryRowContext(ctx, completedCountsQuery, userID, from.UnixNano(), to.UnixNano()).Scan(&movies, &shows)
 	return movies, shows, err
 }

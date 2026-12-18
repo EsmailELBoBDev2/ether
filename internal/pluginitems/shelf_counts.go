@@ -19,6 +19,12 @@ INSERT INTO plugin_shelf_item_count(kind,item_ref,total)
 func init() {
 	store.Register("plugin_shelf_projection_order", 2, "CREATE INDEX plugin_item_members_reverse ON plugin_item_members(member_ref,item_ref);")
 	store.RegisterDialect("plugin_shelf_projection_order", 2, store.Postgres, `CREATE INDEX plugin_item_members_reverse ON plugin_item_members(member_ref COLLATE "C",item_ref);`)
+	store.Register("plugin_shelf_projection_backfill", 2, "")
+	store.RegisterDeferredPostgresApply("plugin_shelf_projection_backfill", 2, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `LOCK TABLE plugin_items, plugin_item_members, plugin_item_parts IN SHARE MODE;
+			DELETE FROM plugin_shelf_item_count;`+shelfCountBackfill)
+		return err
+	})
 	store.Register("pluginitems", 79, shelfCountSchema(store.SQLite))
 	store.RegisterDialect("pluginitems", 79, store.Postgres, shelfCountSchema(store.Postgres))
 	store.RegisterLocalTable("plugin_shelf_item_count")
@@ -31,12 +37,19 @@ func init() {
 }
 
 func shelfCountSchema(d store.Dialect) string {
+	ref := "TEXT"
+	if d == store.Postgres {
+		ref = `TEXT COLLATE "C"`
+	}
 	ddl := `
 CREATE TABLE plugin_shelf_item_count (
-	kind TEXT NOT NULL, item_ref TEXT NOT NULL, total BIGINT NOT NULL,
+	kind TEXT NOT NULL, item_ref ` + ref + ` NOT NULL, total BIGINT NOT NULL,
 	PRIMARY KEY(kind,item_ref)
 );
-` + shelfCountBackfill
+`
+	if d == store.SQLite {
+		ddl += shelfCountBackfill
+	}
 	memberRef := "member_ref"
 	if d == store.Postgres {
 		memberRef += ` COLLATE "C"`
@@ -82,9 +95,21 @@ func (s *Service) ShelfItemCounts(ctx context.Context, refs []core.ItemRef) (mem
 	set, params := memberRefSource(pg, refs)
 	query := "SELECT kind,item_ref,total FROM plugin_shelf_item_count WHERE kind IN ('member','part') AND item_ref IN (" + set + ")"
 	if pg {
+		ready, err := s.shelfProjectionReady(ctx, 2)
+		if err != nil {
+			return nil, nil, err
+		}
 		query = "SELECT counts.* FROM (" + set + ") wanted CROSS JOIN LATERAL (" +
 			"SELECT kind,item_ref,total FROM plugin_shelf_item_count WHERE kind IN ('member','part') AND item_ref=wanted.item_ref OFFSET 0" +
 			") counts"
+		if !ready {
+			query = "SELECT counts.* FROM (" + set + `) wanted CROSS JOIN LATERAL (
+				SELECT 'part' AS kind,wanted.item_ref,(SELECT COUNT(*) FROM plugin_item_parts p WHERE p.item_ref=wanted.item_ref) AS total
+				UNION ALL
+				SELECT 'member',wanted.item_ref,(SELECT COUNT(*) FROM plugin_item_members m JOIN plugin_items i ON i.item_ref=m.member_ref
+					WHERE m.item_ref=wanted.item_ref)
+			) counts`
+		}
 	}
 	rows, err := s.catalogueReader(ctx).QueryContext(ctx, query, params)
 	if err != nil {

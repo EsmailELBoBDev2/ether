@@ -880,6 +880,15 @@ func (s *Service) buildBrowsePlan(
 			return browseQueryPlan{}, err
 		}
 	}
+	if shelfRelease != nil && (admission.hash == "" || len(admission.levels) == 0) {
+		ready, err := s.shelfProjectionReady(ctx, 1)
+		if err != nil {
+			return browseQueryPlan{}, err
+		}
+		if !ready {
+			shelfRelease = nil
+		}
+	}
 	var matchSort string
 	if len(tally.emptyMatchFirst) > 0 && driver == nil && col != "seq" {
 		matchSort = col

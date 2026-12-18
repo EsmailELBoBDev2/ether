@@ -313,7 +313,7 @@ func migratePostgresWithLog(ctx context.Context, db *sql.DB, log *slog.Logger, g
 	steps := pendingFor(ctx)
 	if deferIndexes, _ := ctx.Value(deferPostgresIndexesKey{}).(bool); deferIndexes && len(applied) != 0 {
 		// Fresh schemas have no populated tables to index.
-		steps = slices.DeleteFunc(steps, func(m migration) bool { return len(deferredPostgresIndexes(m)) != 0 })
+		steps = slices.DeleteFunc(steps, func(m migration) bool { return m.pgDeferred || len(deferredPostgresIndexes(m)) != 0 })
 	}
 	seeded := map[string]bool{}
 	total, done := 0, 0

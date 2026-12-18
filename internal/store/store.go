@@ -46,6 +46,7 @@ type migration struct {
 	overrides   map[Dialect]string
 	sqliteApply func(context.Context, *sql.Tx) error
 	pgApply     func(context.Context, *sql.Tx) error
+	pgDeferred  bool
 }
 
 var (
@@ -158,6 +159,21 @@ func RegisterPostgresApply(component string, version int, apply func(context.Con
 		}
 	}
 	panic("store: RegisterPostgresApply " + component + "/" + strconv.Itoa(version) + " is not registered")
+}
+
+// RegisterDeferredPostgresApply defers a projection backfill until after
+// readiness on existing databases. Fresh and offline migrations still
+// apply it synchronously. Callers must serve exact reads until its receipt.
+func RegisterDeferredPostgresApply(component string, version int, apply func(context.Context, *sql.Tx) error) {
+	RegisterPostgresApply(component, version, apply)
+	regMu.Lock()
+	defer regMu.Unlock()
+	for i := range migrations {
+		if migrations[i].component == component && migrations[i].version == version {
+			migrations[i].pgDeferred = true
+			return
+		}
+	}
 }
 
 // RegisterApply binds one Go data migration to both dialects. The function

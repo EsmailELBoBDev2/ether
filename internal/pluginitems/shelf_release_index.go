@@ -3,8 +3,10 @@ package pluginitems
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -13,6 +15,16 @@ func init() {
 	store.RegisterAfter(order, "pluginitems")
 	store.Register(order, 1, shelfReleaseOrderDDL(false))
 	store.RegisterDialect(order, 1, store.Postgres, shelfReleaseOrderDDL(true))
+	store.Register(order, 3, "")
+	store.RegisterDialect(order, 3, store.Postgres, `CREATE INDEX plugin_shelf_text_release_ref ON plugin_shelf_text_release(item_ref,field,(md5(value)),value_id);`)
+	const backfill = "plugin_shelf_projection_backfill"
+	store.RegisterAfter(backfill, order)
+	store.Register(backfill, 1, "")
+	store.RegisterDeferredPostgresApply(backfill, 1, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `LOCK TABLE plugin_items, plugin_item_fields IN SHARE MODE;
+			DELETE FROM plugin_shelf_text_release;`+shelfReleaseInsert(""))
+		return err
+	})
 	store.Register("pluginitems", 78, shelfReleaseSchema(store.SQLite))
 	store.RegisterDialect("pluginitems", 78, store.Postgres, shelfReleaseSchema(store.Postgres))
 	store.RegisterLocalTable("plugin_shelf_text_release")
@@ -43,18 +55,20 @@ func shelfReleaseInsert(predicate string) string {
 }
 
 func shelfReleaseSchema(d store.Dialect) string {
-	value, refType := "value", "TEXT"
+	refType := "TEXT"
 	if d == store.Postgres {
-		value, refType = "(md5(value))", `TEXT COLLATE "C"`
+		refType = `TEXT COLLATE "C"`
 	}
 	ddl := `CREATE TABLE plugin_shelf_text_release (
 		item_ref ` + refType + ` NOT NULL,
 		library_id BIGINT NOT NULL, level TEXT NOT NULL, field TEXT NOT NULL,
 		value TEXT NOT NULL, value_id BIGINT NOT NULL, released BIGINT NOT NULL, rating_level INTEGER NOT NULL
 	);
-` + shelfReleaseInsert("") + `
-	CREATE UNIQUE INDEX plugin_shelf_text_release_ref ON plugin_shelf_text_release(item_ref,field,` + value + `,value_id);
 `
+	if d == store.SQLite {
+		ddl += shelfReleaseInsert("") + `CREATE UNIQUE INDEX plugin_shelf_text_release_ref
+			ON plugin_shelf_text_release(item_ref,field,value,value_id);`
+	}
 	const remove = `DELETE FROM plugin_shelf_text_release WHERE item_ref=OLD.item_ref AND field=OLD.field AND value=OLD.v_text AND value_id=OLD.v_int;`
 	add := shelfReleaseInsert(" AND f.item_ref=NEW.item_ref AND f.field=NEW.field AND f.v_text=NEW.v_text AND f.v_int=NEW.v_int")
 	return ddl +
@@ -143,4 +157,16 @@ func (p browseQueryPlan) shelfReleaseValuePage(isPG bool, cols, where string, ar
 		" WHERE s.library_id=? AND s.level=? AND s.field=? AND " + value +
 		" AND (" + where + ") ORDER BY " + order + " LIMIT ?"
 	return query, append(append(params, args...), limit)
+}
+
+func (s *Service) shelfProjectionReady(ctx context.Context, version int) (bool, error) {
+	if store.DialectOf(s.db) != store.Postgres {
+		return true, nil
+	}
+	return reqmemo.Do(ctx, fmt.Sprintf("plugin-shelf-projection-ready:%p:%d", s, version), func() (bool, error) {
+		var ready bool
+		err := s.catalogueReader(ctx).QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM schema_migrations WHERE component='plugin_shelf_projection_backfill' AND version=?)`, version).Scan(&ready)
+		return ready, err
+	})
 }

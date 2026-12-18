@@ -35,7 +35,7 @@ func deferredPostgresIndexes(m migration) []upgradeIndex {
 			return nil
 		}
 	case "plugin_shelf_projection_order":
-		if m.version != 1 && m.version != 2 {
+		if m.version != 1 && m.version != 2 && m.version != 3 {
 			return nil
 		}
 	case "pluginitems":
@@ -85,7 +85,7 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 	db := BackgroundDB(primary)
 	for _, m := range pendingFor(ctx) {
 		indexes := deferredPostgresIndexes(m)
-		if len(indexes) == 0 {
+		if len(indexes) == 0 && !m.pgDeferred {
 			continue
 		}
 		for ctx.Err() == nil {
@@ -105,7 +105,7 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 				}
 			}
 			if err != nil && ctx.Err() == nil {
-				log.Warn("store: deferred PostgreSQL indexes will retry", "component", m.component, "version", m.version, "err", err)
+				log.Warn("store: deferred PostgreSQL migration will retry", "component", m.component, "version", m.version, "err", err)
 			}
 			timer := time.NewTimer(15 * time.Second)
 			select {
@@ -150,6 +150,11 @@ func finishDeferredPostgresIndexes(ctx context.Context, conn *sql.Conn, gate Mig
 		return err
 	}
 	defer tx.Rollback()
+	if m.pgDeferred {
+		if err := m.pgApply(ctx, tx); err != nil {
+			return err
+		}
+	}
 	for _, index := range built {
 		if index.replace || index.optional {
 			if _, err := tx.ExecContext(ctx, "DROP INDEX IF EXISTS "+index.name); err != nil {

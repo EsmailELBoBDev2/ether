@@ -860,7 +860,7 @@ func (p *searchPreparation) handoffPlayableSlate(ctx context.Context, round *sou
 		!p.svc.resolverCfg().SourceAlwaysFirst && elapsed >= coldSlateGrace
 	var lead candidate
 	var first string
-	skippedUncached := false
+	var skippedUnknown *candidate
 	for _, c := range p.ranked {
 		if p.svc.isBadRelease(c.rel) || p.svc.recentlyFailedRelease(c.rel) {
 			continue
@@ -888,30 +888,38 @@ func (p *searchPreparation) handoffPlayableSlate(ctx context.Context, round *sou
 		if p.slateDecline != "" {
 			return nil
 		}
-		if coldSlate && !c.identityWeak && !c.audioUnverified && !c.localFirst && c.bandwidth >= 0 &&
-			c.autoVideo <= autoVideoUnknown && p.foregroundQualityEligible(c, audio) {
-			if protocolOf(c.rel) != core.ProtocolTorrent || p.svc.knownCached(c.rel) {
-				return append([]core.Release(nil), p.all...)
-			}
-			// A torrent without a cache verdict can stay on the slate.
-			// The next usable row lets foreground validation start, even
-			// if it occupies a different rank band. The full slate is ranked
-			// again before any candidate can win.
-			skippedUncached = true
-			continue
-		}
+		coldLead := coldSlate && !c.identityWeak && !c.audioUnverified && !c.localFirst &&
+			c.bandwidth >= 0 && c.keys.sourceBand == 0 && !c.starved && !c.audioKnownWrong && !c.yearGuessed
+		cacheUnconfirmed := protocolOf(c.rel) == core.ProtocolTorrent && !p.svc.knownCached(c.rel)
 		switch {
 		case c.autoVideo > autoVideoCopy:
 			p.slateDecline = "video copy unconfirmed or unavailable"
 		case !p.foregroundQualityEligible(c, audio):
 			p.slateDecline = "release outside primary profile or audio requirements"
-		case protocolOf(c.rel) == core.ProtocolTorrent && !p.svc.knownCached(c.rel):
-			p.slateDecline = "torrent cache unconfirmed"
 		case p.waitForPreferredSource(c):
 			p.slateDecline = "preferred source window open"
+		case skippedUnknown != nil && (!coldLead || !sameStartupRankBand(*skippedUnknown, c)):
+			p.slateDecline = "next candidate ineligible or in a different rank band"
+		case cacheUnconfirmed:
+			if coldLead && first == "" && !p.svc.recentlyUncachedTorrent(c.rel) {
+				// Keep the unknown torrent in the slate. It can still win
+				// validation, and only an eligible peer may start it early.
+				if skippedUnknown == nil {
+					skippedUnknown = &c
+				}
+				continue
+			}
+			p.slateDecline = "torrent cache unconfirmed"
 		}
 		if p.slateDecline != "" {
 			return nil
+		}
+		if coldLead && first == "" {
+			if !p.discoveryHandoffReady(round, c, elapsed, p.discoveryHandoffWindow()) {
+				p.slateDecline = "waiting for competing sources"
+				return nil
+			}
+			return append([]core.Release(nil), p.all...)
 		}
 		if first == "" {
 			if c.verified || p.svc.knownCached(c.rel) && p.atDiscoveryQualityCeiling(c) {
@@ -941,7 +949,7 @@ func (p *searchPreparation) handoffPlayableSlate(ctx context.Context, round *sou
 		p.slateDecline = "no second distinct candidate in leading rank band"
 	case len(p.ranked) == 0:
 		p.slateDecline = "no ranked candidates"
-	case skippedUncached:
+	case skippedUnknown != nil:
 		p.slateDecline = "torrent cache unconfirmed"
 	default:
 		p.slateDecline = "no usable ranked candidates"
@@ -951,7 +959,7 @@ func (p *searchPreparation) handoffPlayableSlate(ctx context.Context, round *sou
 
 func (p *searchPreparation) logSlateDecline(exit string) {
 	if !core.ExplicitPlay(p.ctx) || !playbackSearch(p.ctx) || core.IsSpeculative(p.ctx) ||
-		core.SpeculativeIndexerWork(p.ctx) || core.IsBackgroundCheck(p.ctx) {
+		core.SpeculativeIndexerWork(p.ctx) || core.IsBackgroundCheck(p.ctx) || channelAvailabilityCheck(p.ctx) {
 		return
 	}
 	p.mu.Lock()

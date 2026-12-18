@@ -1468,6 +1468,10 @@ func (p *Postgres) connect(ctx context.Context, role string, params map[string]s
 	// A config copied from a live connection carries that connection's
 	// notification buffer hook; pgx installs a fresh one when nil.
 	cfg.OnNotification = nil
+	// It also carries the pool's per-connection commit tracer and notice
+	// hook. Leader and bus connections must not share them.
+	cfg.Tracer = nil
+	cfg.OnNotice = nil
 	rp := map[string]string{}
 	for k, v := range cfg.RuntimeParams {
 		rp[k] = v

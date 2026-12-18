@@ -88,6 +88,8 @@ type session struct {
 	consumed             bool
 	mediaStarted         bool
 	activeReads          atomic.Int32
+	pendingDeliveries    atomic.Int32
+	lastDeliveryStart    atomic.Int64
 	startupCancel        context.CancelFunc // immutable after publication; cancels I/O before locking
 	view                 core.PlaySession   // immutable monitoring snapshot, including pending tunes
 	reserved             bool
@@ -1144,6 +1146,26 @@ func (s *Service) getSession(ctx context.Context, id string, u *core.User) (*ses
 	return ss, nil
 }
 
+// beginDelivery holds the viewer lease while an authorized manifest or segment
+// request waits for the producer. The reaper uses the same registry lock.
+func (s *Service) beginDelivery(r *http.Request, id string, u *core.User) (*session, func(), error) {
+	ss, err := s.getSession(r.Context(), id, u)
+	if err != nil {
+		return nil, nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sessions[id] != ss {
+		return nil, nil, core.ErrNotFound
+	}
+	if r.Method == http.MethodHead {
+		return ss, func() {}, nil
+	}
+	ss.lastDeliveryStart.Store(s.clockNow().UnixNano())
+	ss.pendingDeliveries.Add(1)
+	return ss, func() { ss.pendingDeliveries.Add(-1) }, nil
+}
+
 // Media consumption renews the lease and records playback evidence.
 func (s *Service) touchMedia(ss *session) {
 	ss.mu.Lock()
@@ -1368,11 +1390,12 @@ func writeStreamError(w http.ResponseWriter, err error) {
 // ServePlaylist writes the shared broadcast view or the owner's unchanged
 // IPTV passthrough/relay view when continuous output is disabled.
 func (s *Service) ServePlaylist(w http.ResponseWriter, r *http.Request, id string, u *core.User) {
-	ss, err := s.getSession(r.Context(), id, u)
+	ss, done, err := s.beginDelivery(r, id, u)
 	if err != nil {
 		writeStreamError(w, err)
 		return
 	}
+	defer done()
 	ss.mu.Lock()
 	ss.consumed = true
 	shared := ss.broadcast != nil
@@ -1738,11 +1761,12 @@ func (s *Service) passthroughToRelay(ctx context.Context, ss *session) (*ownedLe
 // ServeRelaySegment serves segment n of the session's owned timeline (or of
 // its shared broadcast).
 func (s *Service) ServeRelaySegment(w http.ResponseWriter, r *http.Request, id string, n int, u *core.User) {
-	ss, err := s.getSession(r.Context(), id, u)
+	ss, done, err := s.beginDelivery(r, id, u)
 	if err != nil {
 		writeStreamError(w, err)
 		return
 	}
+	defer done()
 	ss.mu.Lock()
 	shared := ss.broadcast != nil
 	fmp4 := broadcastUsesFMP4(ss.caps)
@@ -1823,9 +1847,15 @@ func (s *Service) sessionLivenessLocked(ss *session, now time.Time) core.Session
 		in.MediaBytes = max(int64(1), ss.bytesServed)
 	}
 	liveness := core.EvaluateSessionLiveness(in, now)
+	deliveryPending := false
+	if ss.pendingDeliveries.Load() > 0 {
+		manager, _ := s.transcoder().(*transcode.Manager)
+		deliveryPending = now.Sub(time.Unix(0, ss.lastDeliveryStart.Load())) <= manager.SegmentDeliveryTimeout()
+	}
 	// Player observations and completed deliveries renew the viewer lease
 	// independently of playback accounting.
-	if !ss.closed && !ss.lastControl.IsZero() && now.Sub(ss.lastControl) <= in.IdleTimeout {
+	if !ss.closed && (deliveryPending ||
+		!ss.lastControl.IsZero() && now.Sub(ss.lastControl) <= in.IdleTimeout) {
 		liveness.Expired = false
 	}
 	return liveness

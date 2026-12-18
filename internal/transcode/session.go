@@ -636,7 +636,7 @@ func (s *Session) activitySnapshot(now time.Time) sessionActivitySnapshot {
 	// Allow one producer wait plus the response write. A read that outlives
 	// both bounds cannot pin the session indefinitely.
 	busy := s.mediaReads.Load() > 0 &&
-		now.Sub(time.Unix(0, s.lastMediaReadStart.Load())) <= s.m.opts.segmentTimeout+segmentWriteTimeout
+		now.Sub(time.Unix(0, s.lastMediaReadStart.Load())) <= s.m.SegmentDeliveryTimeout()
 	return sessionActivitySnapshot{
 		idle:          now.Sub(s.LastAccess()),
 		lastMedia:     s.LastMediaAccess(),

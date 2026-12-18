@@ -3,6 +3,7 @@ package tmdb
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -322,5 +323,44 @@ func TestDiskCacheIgnoresCorruptAndAncientEntries(t *testing.T) {
 	srv.Close()
 	if _, err := restarted.MovieDetails(ctx, 550); err != nil {
 		t.Fatalf("database was not rebuilt after corruption: %v", err)
+	}
+}
+
+func TestLegacyDiskCacheIsDroppedWithoutCreatingDatabase(t *testing.T) {
+	dir := t.TempDir()
+	shard := filepath.Join(dir, "07")
+	if err := os.Mkdir(shard, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"ff.json.gz", ".ff.json.gz.123.tmp"} {
+		if err := os.WriteFile(filepath.Join(shard, name), []byte("legacy"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := newDiskCache(dir, 0, 0)
+	defer d.close()
+	if _, ok := d.get(cacheDigest("https://api.example/3/movie/1")); ok {
+		t.Fatal("empty cache unexpectedly returned a response")
+	}
+	for _, path := range []string{shard, filepath.Join(dir, diskCacheFilename)} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("stat %s: got %v, want not found", path, err)
+		}
+	}
+}
+
+func TestBulkCatalogueResponseDoesNotFillDiskCache(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"id":550,"title":"Fjord Harbor","images":{"backdrops":[]}}`)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	c := testClient(t, srv, "key", WithCacheDir(dir), WithCacheTTL(time.Hour))
+	if _, err := c.MovieDetails(Background(context.Background()), 550); err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	if _, err := os.Stat(filepath.Join(dir, diskCacheFilename)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("bulk request created the disk cache: %v", err)
 	}
 }

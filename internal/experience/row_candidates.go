@@ -75,7 +75,7 @@ func (c CandidateComposer) Rows(ctx context.Context, req frontend.RowRequest, si
 			return []RankedCandidate{{ID: "home.continue", Purpose: frontend.RowContinue, Title: "Continue Watching", TitleMessage: rowtext.Label("Continue Watching"), Style: "hero", Promoted: true, Items: resume}}, nil
 		}
 		hubs, err := c.Ranker.Home(ctx, req.Viewer, sit, req.Limit, allow)
-		if err != nil {
+		if err != nil && !frontend.OmitUnavailableHomeSource(ctx, "", "Recommendations", "ranked rows", err) {
 			return nil, err
 		}
 		// A purpose-specific request will discard Continue rows. Do not

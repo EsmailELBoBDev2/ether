@@ -1444,9 +1444,7 @@ func (i *instance) buildBootstrap(r *http.Request, v *frontend.Viewer, t string,
 		return nil, err
 	}
 	surfaces, err := i.screenSurfaces(r, v)
-	if frontend.OmitUnavailableHomeSource(r.Context(), "", "Vela", "plugin surfaces", err) {
-		surfaces = json.RawMessage("[]")
-	} else if err != nil {
+	if err != nil {
 		return nil, err
 	}
 	out := object{

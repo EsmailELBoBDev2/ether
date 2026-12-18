@@ -31,7 +31,9 @@ func OmitUnavailableHomeSource(ctx context.Context, pluginID, name, stage string
 	var upstream *url.Error
 	if !errors.Is(err, ErrNotAvailable) && !errors.Is(err, ErrPreparing) &&
 		!errors.Is(err, ErrSourceUnavailable) && !errors.Is(err, ErrSourceGone) &&
-		!errors.Is(err, ErrNoSources) && !errors.As(err, &upstream) {
+		!errors.Is(err, ErrNoSources) && !errors.Is(err, ErrLiveGuideStale) &&
+		!errors.Is(err, ErrDebridAuth) && !errors.Is(err, ErrJobsBusy) &&
+		!errors.Is(err, ErrRateLimited) && !errors.As(err, &upstream) {
 		return false
 	}
 	ReportHomeWorkPending(ctx)

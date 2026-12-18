@@ -19,7 +19,7 @@ func TestResumeCommittedWriteSurvivesCleanupFailure(t *testing.T) {
 	for _, mode := range []string{"save", "put", "outbox-direct", "outbox-replay"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := context.Background()
-			db := store.OpenTest(t)
+			db := playbackFixtureDB(t, false)
 			rs, err := newResumeStore(db, t.TempDir())
 			if err != nil {
 				t.Fatal(err)

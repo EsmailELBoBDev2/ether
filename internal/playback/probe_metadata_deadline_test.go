@@ -13,7 +13,7 @@ import (
 // slow step of the warm-up).
 func slowProbeHarness(t *testing.T, probeAt time.Duration) *harness {
 	t.Helper()
-	h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"})
+	h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"}, withPlaybackDB)
 	h.resolver.mu.Lock()
 	h.resolver.delay = probeAt
 	h.resolver.mu.Unlock()
@@ -223,7 +223,7 @@ func (r *playProbeGatingResolver) Resolve(ctx context.Context, req core.ResolveR
 
 func TestProbePlayMetadataIgnoresLocalResponseWarmMissAndSpeculationOff(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"})
+	h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"}, withPlaybackDB)
 	caps := defaultCaps("plezy-tv")
 	id := identity{userID: owner.ID, clientID: caps.ClientID, key: movieKey, surface: h.m.playbackSurface(string(caps.Protocol))}
 
@@ -265,7 +265,7 @@ func TestProbePlayMetadataIgnoresLocalResponseWarmMissAndSpeculationOff(t *testi
 func TestProbePlayMetadataJoinsInFlightAndRetriesSpeculativeFailure(t *testing.T) {
 	t.Run("joins-and-promotes-inflight", func(t *testing.T) {
 		t.Parallel()
-		h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"})
+		h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"}, withPlaybackDB)
 		gate := make(chan struct{})
 		entered := make(chan struct{}, 1)
 		gating := &playProbeGatingResolver{Resolver: h.resolver, gate: gate, entered: entered}
@@ -308,7 +308,7 @@ func TestProbePlayMetadataJoinsInFlightAndRetriesSpeculativeFailure(t *testing.T
 
 	t.Run("retries-after-speculative-failure", func(t *testing.T) {
 		t.Parallel()
-		h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"})
+		h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"}, withPlaybackDB)
 		specGate := make(chan struct{})
 		specEntered := make(chan struct{}, 1)
 		// First resolve (speculative) blocks until Play joins, then fails;
@@ -374,7 +374,7 @@ func (r *playProbeFuncResolver) Resolve(ctx context.Context, req core.ResolveReq
 
 func TestProbePlayMetadataCancellationKeepsFlight(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"})
+	h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"}, withPlaybackDB)
 	gate := make(chan struct{})
 	entered := make(chan struct{}, 1)
 	h.m.deps.Resolver = &playProbeGatingResolver{Resolver: h.resolver, gate: gate, entered: entered}
@@ -399,7 +399,7 @@ func TestProbePlayMetadataCancellationKeepsFlight(t *testing.T) {
 
 func TestTakeWarmResolutionAdoptsPlayProbeForClientlessStream(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"})
+	h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"}, withPlaybackDB)
 	gate := make(chan struct{})
 	entered := make(chan struct{}, 1)
 	h.m.deps.Resolver = &playProbeGatingResolver{Resolver: h.resolver, gate: gate, entered: entered}
@@ -442,7 +442,7 @@ func TestTakeWarmResolutionAdoptsPlayProbeForClientlessStream(t *testing.T) {
 	}
 
 	// A non-playProbe, non-promoted warm entry stays scoped to its own clientID.
-	h2 := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"})
+	h2 := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"}, withPlaybackDB)
 	otherCaps := defaultCaps("other-client")
 	if !h2.m.Prewarm(context.Background(), owner, movieKey, otherCaps, core.PrewarmOptions{Reason: core.PrewarmDetail}) {
 		t.Fatal("speculative prewarm did not start")
@@ -462,7 +462,7 @@ func TestTakeWarmResolutionAdoptsPlayProbeForClientlessStream(t *testing.T) {
 
 func TestProbePlayMetadataJoinsActivePrepareFlight(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"})
+	h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"}, withPlaybackDB)
 	gate := make(chan struct{})
 	entered := make(chan struct{}, 1)
 	h.m.deps.Resolver = &playProbeGatingResolver{Resolver: h.resolver, gate: gate, entered: entered}

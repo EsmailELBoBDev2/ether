@@ -673,6 +673,36 @@ func defaultCaps(client string) core.ClientCaps {
 
 type harnessOpt func(*harness, *Options)
 
+// playbackFixtureDB keeps the configured SQL backend and the real playback
+// migrations. Catalogue, authentication and the other fake collaborators do
+// not need their database tables in these tests.
+func playbackFixtureDB(t *testing.T, withResolver bool) *sql.DB {
+	t.Helper()
+	db, err := store.OpenMemoryFixture(t.Context(), func(component string) bool {
+		if component == "playback" || strings.HasPrefix(component, "playback_") {
+			return true
+		}
+		return withResolver && (component == "resolver" || strings.HasPrefix(component, "resolver_"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return db
+}
+
+func withPlaybackDB(h *harness, _ *Options) {
+	h.db = playbackFixtureDB(h.t, false)
+}
+
+func withPlaybackAndResolverDB(h *harness, _ *Options) {
+	h.db = playbackFixtureDB(h.t, true)
+}
+
 func newHarness(t *testing.T, rels []*fakeRelease, ids []string, opts ...harnessOpt) *harness {
 	t.Helper()
 	h := &harness{

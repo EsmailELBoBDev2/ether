@@ -63,6 +63,48 @@ func OpenMemory(ctx context.Context) (*sql.DB, error) {
 	return db, nil
 }
 
+// OpenMemoryFixture limits fresh PostgreSQL fixture DDL to the selected
+// components and their registered dependencies. SQLite already copies a
+// fully migrated image and continues to use that shared image.
+func OpenMemoryFixture(ctx context.Context, selectComponent func(string) bool) (*sql.DB, error) {
+	rawURL := os.Getenv(TestPostgresEnv)
+	if rawURL == "" {
+		return OpenMemory(ctx)
+	}
+	steps := registered()
+	components := make(map[string]bool)
+	for _, m := range steps {
+		if selectComponent(m.component) {
+			components[m.component] = true
+		}
+	}
+	regMu.Lock()
+	var includeDependencies func(string)
+	includeDependencies = func(component string) {
+		for dependency := range dependencies[component] {
+			if !components[dependency] {
+				components[dependency] = true
+				includeDependencies(dependency)
+			}
+		}
+	}
+	for component := range components {
+		includeDependencies(component)
+	}
+	regMu.Unlock()
+	if len(components) == 0 {
+		return nil, errors.New("store: no migrations selected for test fixture")
+	}
+	ceiling := make(map[string]int)
+	for _, m := range steps {
+		if !components[m.component] {
+			// Component versions start at 1.
+			ceiling[m.component] = 0
+		}
+	}
+	return OpenTestPostgres(WithMigrationCeiling(ctx, ceiling), rawURL)
+}
+
 // TB is the part of testing.TB that OpenTest uses.
 type TB interface {
 	Helper()

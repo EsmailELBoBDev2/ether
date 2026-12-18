@@ -299,9 +299,8 @@ func (s *Server) readPluginSectionHubs(ctx context.Context, pr *Request, sec Sec
 			fh := frontend.Hub{ID: row.ID, Title: row.Title, TitleMessage: row.TitleMessage, Type: hubType, Items: members, Promoted: true}
 			hc := hubCtx{section: sec.ID}
 			key := hubItemsKey(fh, hc)
-			if !row.ScanTruncated {
+			if !uncacheable {
 				spec := hubSpec{Hub: fh, renderSec: &secCopy, membershipChecked: true}
-				s.rememberHub(ctx, pr, spec, hc)
 				if _, revision := s.publishHubMembership(ctx, pr, spec, hc, members); revision != "" {
 					key = shelfPresentationValue(key, publishedHubRevisionParam, revision)
 				}
@@ -458,13 +457,20 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 			}
 			hs.Hub = h
 			discoverySpecs = append(discoverySpecs, hs)
-			discoveryTitles = append(discoveryTitles, h.Items...)
+			if h.PublishedItems != nil {
+				discoveryTitles = append(discoveryTitles, h.PublishedItems...)
+			} else {
+				discoveryTitles = append(discoveryTitles, h.Items...)
+			}
 		}
 	}
 	keep := s.sectionMemberFilter(ctx, sec, discoveryTitles)
 	for _, spec := range discoverySpecs {
 		if keep != nil {
 			spec.Items = slices.DeleteFunc(slices.Clone(spec.Items), func(title frontend.Title) bool {
+				return !keep(title)
+			})
+			spec.PublishedItems = slices.DeleteFunc(slices.Clone(spec.PublishedItems), func(title frontend.Title) bool {
 				return !keep(title)
 			})
 		}
@@ -540,7 +546,6 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 					served[newID] = h
 					rem := h
 					rem.ID = newID
-					s.rememberHub(ctx, pr, hubSpec{Hub: rem}, hc)
 					s.recordPresentedHub(ctx, pr, sec.ID, mc.Hub[i])
 					if strings.HasPrefix(mc.Hub[i].Key, "/hubs/items/") {
 						_, query, _ := strings.Cut(mc.Hub[i].Key, "?")
@@ -1087,7 +1092,6 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 				scopedID := libraryHubID(view.ID, sec)
 				rem := view
 				rem.ID = scopedID
-				s.rememberHub(ctx, pr, hubSpec{Hub: rem}, hubCtx{section: sec.ID})
 				specs = append(specs, hubSpec{Hub: view, key: hubItemsKey(rem, hubCtx{section: sec.ID})})
 			}
 		}
@@ -1125,7 +1129,6 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 				scopedID := libraryHubID(view.ID, sec)
 				rem := view
 				rem.ID = scopedID
-				s.rememberHub(ctx, pr, hubSpec{Hub: rem}, hubCtx{section: sec.ID})
 				specs = append(specs, hubSpec{Hub: view, key: hubItemsKey(rem, hubCtx{section: sec.ID})})
 			}
 		}

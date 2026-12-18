@@ -329,8 +329,8 @@ func (s *Server) expandURIWith(ctx context.Context, pr *Request, uri string, exp
 		var h hubSpec
 		var ok bool
 		if revision := q.Get(publishedHubRevisionParam); revision != "" {
-			h, ok, err = s.resolvePublishedHub(ctx, pr, id, revision, q.Get("metadataID"), sections)
-		} else if h, ok = s.publishedHubMembership(ctx, pr, id, "", q.Get("metadataID"), sections); !ok {
+			h, ok, err = s.resolvePublishedHub(ctx, pr, id, revision, q.Get("metadataID"), sections, false)
+		} else if h, ok, err = s.readPublishedHub(ctx, pr, id, "", q.Get("metadataID"), sections, false); err == nil && !ok {
 			h, ok, err = s.findHub(ctx, pr, id, sections, q.Get("metadataID"), maxExpand)
 		}
 		if err != nil {

@@ -23,6 +23,10 @@ type shelfWrite struct {
 	generation, scope, path string
 	keys                    []frontend.RatingKey
 	expires                 int64
+	hubID, hubPresentation  string
+	hubSection              int
+	hubParent               frontend.RatingKey
+	hubPublishedAt          int64
 }
 type shelfBatchKey struct{}
 type shelfBatch struct{ records map[string]shelfWrite }
@@ -266,7 +270,11 @@ func (s *Server) persistShelfBatch(ctx context.Context, batch map[string]shelfWr
 		if err != nil {
 			return err
 		}
-		result, err := tx.ExecContext(ctx, `INSERT INTO plex_shelf_generations(generation,scope,path,keys_json,expires_at,member_count) VALUES(?,?,?,?,?,?) ON CONFLICT(generation) DO NOTHING`, record.generation, record.scope, record.path, string(data), record.expires, len(record.keys))
+		result, err := tx.ExecContext(ctx, `INSERT INTO plex_shelf_generations
+ (generation,scope,path,keys_json,expires_at,member_count,hub_id,hub_section,hub_parent,hub_published_at,hub_presentation)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(generation) DO NOTHING`,
+			record.generation, record.scope, record.path, string(data), record.expires, len(record.keys),
+			record.hubID, record.hubSection, record.hubParent, record.hubPublishedAt, record.hubPresentation)
 		if err != nil {
 			return err
 		}

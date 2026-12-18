@@ -57,6 +57,15 @@ INSERT INTO plex_shelf_members
  SELECT g.generation,j.ordinal-1,CAST(j.value AS BIGINT) FROM plex_shelf_generations g
  CROSS JOIN LATERAL json_array_elements_text(CAST(COALESCE(NULLIF(g.keys_json,'null'),'[]') AS JSON)) WITH ORDINALITY j(value,ordinal);
 `+backfillCount)
+	frontend.RegisterMigration("plex_shelf_generations", 3, `
+ALTER TABLE plex_shelf_generations ADD COLUMN hub_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE plex_shelf_generations ADD COLUMN hub_section INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE plex_shelf_generations ADD COLUMN hub_parent BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE plex_shelf_generations ADD COLUMN hub_published_at BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE plex_shelf_generations ADD COLUMN hub_presentation TEXT NOT NULL DEFAULT '';
+CREATE INDEX plex_shelf_generations_current_hub ON plex_shelf_generations(scope,hub_id,hub_parent,hub_published_at DESC)
+WHERE hub_id<>'';
+`)
 
 }
 

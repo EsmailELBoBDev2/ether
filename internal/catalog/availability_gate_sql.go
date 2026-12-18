@@ -2,7 +2,6 @@ package catalog
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -328,7 +327,7 @@ func (c *Catalog) searchGateConds(ctx context.Context, alias string) (string, []
 }
 
 // PublishedDiscoveryEvidence checks show and release evidence for one batch.
-func (c *Catalog) PublishedDiscoveryEvidence(ctx context.Context, shows, releases []core.RatingKey, f core.Filter) (map[core.RatingKey]bool, error) {
+func (c *Catalog) PublishedDiscoveryEvidence(ctx context.Context, shows, releases []core.RatingKey, f core.Filter) (map[core.RatingKey]core.PublishedDiscoveryEvidence, error) {
 	var queries []string
 	var args []any
 	if len(shows) > 0 {
@@ -341,15 +340,11 @@ func (c *Catalog) PublishedDiscoveryEvidence(ctx context.Context, shows, release
 		if gate != "" {
 			member += " AND (" + gate + ")"
 		}
-		queries = append(queries, "SELECT t.key FROM catalog_titles t WHERE "+member)
+		queries = append(queries, "SELECT t.key,TRUE,FALSE,CAST(0 AS BIGINT),FALSE FROM catalog_titles t WHERE "+member)
 		args = append(args, keys...)
 		args = append(args, gateArgs...)
 	}
 	if len(releases) > 0 && f.GatePolicy != "" {
-		keys, err := json.Marshal(releases)
-		if err != nil {
-			return nil, err
-		}
 		source := "SELECT CAST(value AS BIGINT) AS key FROM json_each(?)"
 		if store.DialectOf(c.db) == store.Postgres {
 			source = "SELECT CAST(value AS BIGINT) AS key FROM json_array_elements_text(CAST(? AS JSON))"
@@ -357,13 +352,25 @@ func (c *Catalog) PublishedDiscoveryEvidence(ctx context.Context, shows, release
 		gate, gateArgs := gateEvidenceSQL("requested.key", f)
 		// Start from the requested keys so admissions for unmirrored releases
 		// (including provisional observations) still count.
-		queries = append(queries, "SELECT requested.key FROM ("+source+") requested WHERE "+gate)
-		args = append(args, string(keys))
-		args = append(args, gateArgs...)
+		admitted, home := "TRUE", "FALSE,CAST(0 AS BIGINT),FALSE"
+		join := ""
+		where := " WHERE " + gate
+		if f.DigitalDateEvidence || f.DigitalDiscovery {
+			admitted = gate
+			args = append(args, gateArgs...)
+			home = "h.key IS NOT NULL,COALESCE(h.earliest_ts,0),EXISTS (SELECT 1 FROM catalog_home_release_sources hsrc WHERE hsrc.key=requested.key)"
+			join = " LEFT JOIN catalog_home_release h ON h.key=requested.key AND h.checked=1"
+			where = ""
+		}
+		queries = append(queries, "SELECT requested.key,"+admitted+","+home+" FROM ("+source+") requested"+join+where)
+		args = append(args, ratingKeyJSON(releases))
+		if where != "" {
+			args = append(args, gateArgs...)
+		}
 	}
-	visible := make(map[core.RatingKey]bool)
+	evidence := make(map[core.RatingKey]core.PublishedDiscoveryEvidence)
 	if len(queries) == 0 {
-		return visible, nil
+		return evidence, nil
 	}
 	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), strings.Join(queries, " UNION ALL "), args...)
 	if err != nil {
@@ -372,15 +379,28 @@ func (c *Catalog) PublishedDiscoveryEvidence(ctx context.Context, shows, release
 	defer rows.Close()
 	for rows.Next() {
 		var key core.RatingKey
-		if err := rows.Scan(&key); err != nil {
+		var row core.PublishedDiscoveryEvidence
+		var home int64
+		if err := rows.Scan(&key, &row.Admitted, &row.HomeChecked, &home, &row.HomeObserved); err != nil {
 			return nil, err
 		}
-		visible[key] = true
+		if home != 0 {
+			row.HomeReleased = time.Unix(home, 0).UTC()
+		}
+		evidence[key] = row
 	}
-	return visible, rows.Err()
+	return evidence, rows.Err()
 }
 
 // PublishedDiscoveryShows checks series keys with the catalogue paging predicate.
 func (c *Catalog) PublishedDiscoveryShows(ctx context.Context, keys []core.RatingKey, f core.Filter) (map[core.RatingKey]bool, error) {
-	return c.PublishedDiscoveryEvidence(ctx, keys, nil, f)
+	evidence, err := c.PublishedDiscoveryEvidence(ctx, keys, nil, f)
+	if err != nil {
+		return nil, err
+	}
+	visible := make(map[core.RatingKey]bool, len(evidence))
+	for key := range evidence {
+		visible[key] = true
+	}
+	return visible, nil
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
@@ -59,16 +58,14 @@ func (s *Service) filterDiscovery(ctx context.Context, items []core.Title, input
 			releases = append(releases, t)
 		}
 	}
-	var published map[core.RatingKey]bool
+	var published map[core.RatingKey]core.PublishedDiscoveryEvidence
 	if reader, ok := s.d.Catalog.(publishedEvidenceReader); ok && s.hasGateTable && core.PublishedAvailability(ctx) {
 		var releaseKeys []core.RatingKey
 		for _, t := range releases {
-			if input.needsEvidence(t) && !input.upcomingMovie(t) &&
-				(t.Type != core.TypeMovie || input.availability.ModeFor(hiddenMovies) != config.ModeDigital) {
+			if input.needsEvidence(t) && !input.upcomingMovie(t) {
 				releaseKeys = append(releaseKeys, t.Key)
 			}
 		}
-		published = map[core.RatingKey]bool{}
 		if len(keys)+len(releaseKeys) > 0 {
 			if f, err := s.pagingFilterFor(ctx, core.Filter{Type: core.TypeShow}, input); err == nil {
 				if evidence, err := s.readPublishedEvidence(ctx, reader, keys, releaseKeys, f); err == nil {
@@ -82,7 +79,7 @@ func (s *Service) filterDiscovery(ctx context.Context, items []core.Title, input
 	}
 	if published != nil {
 		for _, show := range shows {
-			allowed[show.Key] = !show.Adult && show.IsReleased(input.now) && published[show.Key]
+			allowed[show.Key] = !show.Adult && show.IsReleased(input.now) && published[show.Key].Admitted
 		}
 	} else if c, ok := s.d.Catalog.(interface {
 		PublishedDiscoveryShows(context.Context, []core.RatingKey, core.Filter) (map[core.RatingKey]bool, error)

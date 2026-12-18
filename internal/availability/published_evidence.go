@@ -9,29 +9,29 @@ import (
 )
 
 type publishedEvidenceReader interface {
-	PublishedDiscoveryEvidence(context.Context, []core.RatingKey, []core.RatingKey, core.Filter) (map[core.RatingKey]bool, error)
+	PublishedDiscoveryEvidence(context.Context, []core.RatingKey, []core.RatingKey, core.Filter) (map[core.RatingKey]core.PublishedDiscoveryEvidence, error)
 }
 
 type publishedEvidenceMemoKey struct{}
 
 type publishedEvidenceMemo struct {
 	mu   sync.Mutex
-	keys map[core.RatingKey]bool
+	keys map[core.RatingKey]core.PublishedDiscoveryEvidence
 }
 
 // readPublishedEvidence lets later checks in the same search reuse raw gate
 // evidence. Title policy, scope, dates and playback pins are still evaluated
 // for each projection. Fresh policy proofs use an unmarked context.
-func (s *Service) readPublishedEvidence(ctx context.Context, reader publishedEvidenceReader, shows, releases []core.RatingKey, f core.Filter) (map[core.RatingKey]bool, error) {
+func (s *Service) readPublishedEvidence(ctx context.Context, reader publishedEvidenceReader, shows, releases []core.RatingKey, f core.Filter) (map[core.RatingKey]core.PublishedDiscoveryEvidence, error) {
 	memo, _ := ctx.Value(publishedEvidenceMemoKey{}).(*core.SearchMemo)
 	if memo == nil {
 		return reader.PublishedDiscoveryEvidence(ctx, shows, releases, f)
 	}
-	id := fmt.Sprintf("published-discovery:%p:%s:%d:%d:%d:%d:%d:%t",
-		s, f.GatePolicy, f.GateRev, f.GateNow, f.ShowGateCutoff, f.EpisodeGateCutoff, f.GateSeedCutoff, f.GateShowAired)
+	id := fmt.Sprintf("published-discovery:%p:%s:%d:%d:%d:%d:%d:%t:%t:%t",
+		s, f.GatePolicy, f.GateRev, f.GateNow, f.ShowGateCutoff, f.EpisodeGateCutoff, f.GateSeedCutoff, f.GateShowAired, f.DigitalDiscovery, f.DigitalDateEvidence)
 	value, ok := memo.Load(id)
 	if !ok {
-		value = memo.LoadOrStore(id, &publishedEvidenceMemo{keys: make(map[core.RatingKey]bool)})
+		value = memo.LoadOrStore(id, &publishedEvidenceMemo{keys: make(map[core.RatingKey]core.PublishedDiscoveryEvidence)})
 	}
 	batch := value.(*publishedEvidenceMemo)
 	batch.mu.Lock()
@@ -57,12 +57,10 @@ func (s *Service) readPublishedEvidence(ctx context.Context, reader publishedEvi
 			}
 		}
 	}
-	found := make(map[core.RatingKey]bool, len(shows)+len(releases))
+	found := make(map[core.RatingKey]core.PublishedDiscoveryEvidence, len(shows)+len(releases))
 	for _, keys := range [][]core.RatingKey{shows, releases} {
 		for _, key := range keys {
-			if batch.keys[key] {
-				found[key] = true
-			}
+			found[key] = batch.keys[key]
 		}
 	}
 	return found, nil

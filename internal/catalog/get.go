@@ -287,7 +287,7 @@ func (c *Catalog) get(ctx context.Context, key core.RatingKey) (*core.Title, err
 	case core.KindMovie:
 		return c.getMovie(ctx, key.TMDB())
 	case core.KindShow:
-		return c.getShow(ctx, key.TMDB())
+		return c.readShow(ctx, key.TMDB(), true)
 	case core.KindSeason:
 		return c.getSeason(ctx, key)
 	case core.KindEpisode:
@@ -462,6 +462,10 @@ func (c *Catalog) showFresh(st *storedTitle) bool {
 }
 
 func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
+	return c.readShow(ctx, id, false)
+}
+
+func (c *Catalog) readShow(ctx context.Context, id int64, detailRead bool) (*core.Title, error) {
 	key := core.ShowKey(id)
 	st, err := c.loadByKey(ctx, key)
 	if err == nil && c.showFresh(st) {
@@ -540,7 +544,9 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 		return c.showAfterColdWait(ctx, key, fillErr)
 	}
 	wait := c.listReadWait(held || (st != nil && st.detail), fromList)
-	if strict {
+	// A direct read of stale details can wait within the usual budget.
+	// Internal show lookups and list-only summaries keep their fast path.
+	if strict || (detailRead && st != nil && st.detail && !core.LocalResponse(ctx)) {
 		wait = hydrateWait
 	}
 	fillErr := c.hydrate(ctx, showRefreshKey(id), wait, fetch)

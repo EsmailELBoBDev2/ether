@@ -64,20 +64,24 @@ func (c *Catalog) hydrateValue(ctx context.Context, refreshKey string, wait time
 	if h == nil || wait <= 0 {
 		return nil, errHydrating
 	}
+	strict := scheduleRefresh(ctx)
 	published := h.published
-	if scheduleRefresh(ctx) {
+	// Cold readers use waitForPublication to return at the primary commit.
+	// Let ordinary show reads finish the flight within their short budget so
+	// a later refresh does not join a flight that has already published.
+	if strict || strings.HasPrefix(refreshKey, "show:") {
 		published = nil
 	}
 	select {
 	case <-published:
 		return nil, nil
 	case <-h.done:
-		if published != nil && h.isPublished() {
+		if !strict && h.isPublished() {
 			return nil, nil
 		}
 		return h.val, h.err
 	case <-deadline:
-		if published != nil && h.isPublished() {
+		if !strict && h.isPublished() {
 			return nil, nil
 		}
 		return nil, errHydrating

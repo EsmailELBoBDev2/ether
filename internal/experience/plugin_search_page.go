@@ -67,7 +67,10 @@ func (s *Service) exactPluginSearchPage(ctx context.Context, v *core.User, lib c
 	revision := s.pluginCursorScope(ctx, "plugin-search")
 	key := pluginSearchPageKey{scope: scope, revision: revision}
 	now := s.d.Now()
-	cache := &s.pluginSearchPages
+	cache := s.pluginSearchPages
+	if cache == nil {
+		cache = &pluginSearchPages{}
+	}
 
 	cache.mu.Lock()
 	if cache.entries != nil {

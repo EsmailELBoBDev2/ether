@@ -95,7 +95,8 @@ type RankedWindowConfig[R any] struct {
 	ImmediateOvertake func(lead, other int) bool
 	// BackupDeadline gives a ready candidate its own overtake deadline.
 	// A nonzero deadline replaces the usual pairwise grace and holds.
-	BackupDeadline func(lead, other int, r R, readyAt time.Time) time.Time
+	// leadLaunched is the actual window launch, before AdjustStart.
+	BackupDeadline func(lead, other int, r R, leadLaunched, readyAt time.Time) time.Time
 	// HoldOvertake keeps a ready backup behind an unresolved lead. The
 	// coordinator reconsiders the backup when another result arrives.
 	HoldOvertake func(lead, other int) bool
@@ -189,6 +190,7 @@ func RunRankedWindow[R any](ctx context.Context, cfg RankedWindowConfig[R]) Rank
 	workCtx, cancelWork := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	results := make(chan rankedItem[R], limit)
+	launchedAt := make([]time.Time, limit)
 	startedAt := make([]time.Time, limit)
 	graceFrom := make([]time.Time, limit)
 	readyAt := make([]time.Time, limit)
@@ -236,6 +238,7 @@ func RunRankedWindow[R any](ctx context.Context, cfg RankedWindowConfig[R]) Rank
 		next++
 		inflight++
 		now := time.Now()
+		launchedAt[i] = now
 		if cfg.AdjustStart != nil {
 			now = cfg.AdjustStart(i, now)
 		}
@@ -449,7 +452,7 @@ func RunRankedWindow[R any](ctx context.Context, cfg RankedWindowConfig[R]) Rank
 			}
 			var deadline time.Time
 			if cfg.BackupDeadline != nil {
-				deadline = cfg.BackupDeadline(lead, k, *r, readyAt[k])
+				deadline = cfg.BackupDeadline(lead, k, *r, launchedAt[lead], readyAt[k])
 			}
 			switch {
 			case !deadline.IsZero():
@@ -630,8 +633,15 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 			}
 			return s.immediateCachedHedge(cands[lead], cands[other], margin)
 		},
-		BackupDeadline: func(lead, other int, v validation, readyAt time.Time) time.Time {
-			if !boundDebrid || !(v.healthChecked || v.healthCached) || !debridHasHealthyUsenetBackup(cands[lead], cands[other]) {
+		BackupDeadline: func(lead, other int, v validation, leadLaunched, readyAt time.Time) time.Time {
+			if !boundDebrid || !(v.healthChecked || v.healthCached) {
+				return time.Time{}
+			}
+			backup := cands[other]
+			if v.promoted != nil {
+				backup = *v.promoted
+			}
+			if !debridHasHealthyUsenetBackup(cands[lead], backup, margin) {
 				return time.Time{}
 			}
 			if check := cands[other].prepared; check != nil && v.promoted == nil {
@@ -642,6 +652,9 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 					}
 				default:
 				}
+			}
+			if leadLaunched.After(readyAt) {
+				readyAt = leadLaunched
 			}
 			return readyAt.Add(debridHealthyGrace)
 		},

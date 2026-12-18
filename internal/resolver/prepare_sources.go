@@ -148,7 +148,7 @@ func (s *Service) prepareSources(ctx context.Context, cands []candidate, title *
 		// prep-checked candidate inside the budget after reordering.
 		for i := from; i < len(cands) && i < maxHealthAttempts-2; i++ {
 			c := &cands[i]
-			canRaceDebrid := boundDebrid && debridHasHealthyUsenetBackup(lead, *c)
+			canRaceDebrid := boundDebrid && debridHasHealthyUsenetBackup(lead, *c, margin)
 			if protocolOf(c.rel) != core.ProtocolUsenet || !eligible(*c) && !canRaceDebrid {
 				continue
 			}
@@ -166,7 +166,7 @@ func (s *Service) prepareSources(ctx context.Context, cands []candidate, title *
 	if shortGrace && core.PlaybackAudioSearch(ctx) == nil && !s.usenetBackingOff() {
 		for i := 1; i < len(cands) && i < maxHealthAttempts-2; i++ {
 			c := cands[i]
-			if protocolOf(c.rel) != core.ProtocolUsenet || c.prepared == nil || !(eligible(c) || boundDebrid && debridHasHealthyUsenetBackup(lead, c)) {
+			if protocolOf(c.rel) != core.ProtocolUsenet || c.prepared == nil || !(eligible(c) || boundDebrid && debridHasHealthyUsenetBackup(lead, c, margin)) {
 				continue
 			}
 			select {
@@ -289,7 +289,7 @@ func (s *Service) prepareSources(ctx context.Context, cands []candidate, title *
 				// A healthy backup is in hand; spend no more speculative
 				// checks. It may proceed once preparation has had the
 				// same grace ranked validation gives a preferred source.
-				if boundDebrid && (v.healthChecked || v.healthCached) && debridHasHealthyUsenetBackup(lead, cands[ready]) {
+				if boundDebrid && (v.healthChecked || v.healthCached) && debridHasHealthyUsenetBackup(lead, cands[ready], margin) {
 					// Give debrid the remaining grace in validation, where it
 					// can prove playback. Descriptor preparation cannot prove it.
 					return abandon()

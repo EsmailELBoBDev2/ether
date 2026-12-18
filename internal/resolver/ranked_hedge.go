@@ -87,14 +87,14 @@ const debridHealthyGrace = time.Second
 
 // A source preference gets a short wait once a usable copy has passed
 // health. Preserve explicit tiers, local priority and add-on ordering.
-func debridHasHealthyUsenetBackup(lead, backup candidate) bool {
+func debridHasHealthyUsenetBackup(lead, backup candidate, margin float64) bool {
 	return protocolOf(lead.rel) == core.ProtocolTorrent && protocolOf(backup.rel) == core.ProtocolUsenet &&
 		!lead.rel.OpensOnDemand() && !backup.rel.OpensOnDemand() &&
 		lead.keys.addonOrder == 0 && backup.keys.addonOrder == 0 &&
-		lead.keys.sourceBand == backup.keys.sourceBand && !lead.localFirst && !backup.localFirst &&
+		!lead.localFirst && !backup.localFirst &&
 		!backup.fallback && !backup.belowScore && !backup.identityWeak && !backup.identityConflict &&
 		!backup.audioUnverified && backup.langOK && !backup.starved && backup.bandwidth >= 0 &&
-		backup.keys.position == lead.keys.position && backup.rel.Info.ResolutionTier() == lead.rel.Info.ResolutionTier() &&
+		sameTier(lead, backup) && backup.autoVideo <= lead.autoVideo && backup.rel.Score >= lead.rel.Score-margin &&
 		(!lead.preferredStereo || backup.preferredStereo) &&
 		core.SameReleaseCut(lead.rel.Info, backup.rel.Info) &&
 		releasepolicy.Equivalent(lead.policy, backup.policy) && pluginKeysEqual(lead, backup)

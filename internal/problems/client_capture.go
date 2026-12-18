@@ -48,7 +48,7 @@ type clientRecording struct {
 func (s *Service) RecordClient(ctx context.Context, device string, rec Recorded, view diagnostics.CaptureView, archive []byte) (diagnostics.ClientReceipt, error) {
 	info := *view.Client
 	view.Client = &info
-	_, err := s.record(ctx, rec, &clientRecording{device: device, view: view, archive: archive})
+	_, err := s.recordCapture(ctx, rec, &clientRecording{device: device, view: view, archive: archive})
 	if err != nil {
 		return diagnostics.ClientReceipt{}, err
 	}

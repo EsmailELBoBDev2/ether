@@ -70,10 +70,10 @@ type Recorded struct {
 // problem's id. It does not group with other problems and ignores mutes:
 // the owner asked for it.
 func (s *Service) RecordOwner(ctx context.Context, rec Recorded) (string, error) {
-	return s.record(ctx, rec, nil)
+	return s.recordCapture(ctx, rec, nil)
 }
 
-func (s *Service) record(ctx context.Context, rec Recorded, client *clientRecording) (string, error) {
+func (s *Service) recordCapture(ctx context.Context, rec Recorded, client *clientRecording) (string, error) {
 	if s == nil || s.db == nil {
 		return "", errors.New("problems unavailable")
 	}

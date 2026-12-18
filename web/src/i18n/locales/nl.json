@@ -8661,6 +8661,10 @@
   "m_122adee6bf9c84": "Waar",
   "m_122b0241250c97": "Niet gecachet en debrid heeft zijn downloadlimiet bereikt",
   "m_122be4351f2d77": "Geen plafond.",
+  "m_122e936e2575b3": {
+    "one": "Posters: {size} · {count} poster",
+    "other": "Posters: {size} · {count} posters"
+  },
   "m_122ef520c3f426": "Ether kon deze video niet lezen. Controleer of het een werkend videobestand is.",
   "m_122fa62c6f6e97": "Geleerd uit kijkgeschiedenis",
   "m_122fb32c171081": "Codeer video opnieuw in plaats van te kopiëren tijdens het streamen. Direct afspelen van het originele bestand blijft ongewijzigd. Wordt genegeerd voor films en series wanneer ‘Geen videotranscodering’ aan staat voor de server of de kijker.",

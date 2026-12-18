@@ -8840,6 +8840,11 @@
   "m_122adee6bf9c84": "Onde",
   "m_122b0241250c97": "Não está em cache, e o debrid atingiu o limite de downloads",
   "m_122be4351f2d77": "Sem teto.",
+  "m_122e936e2575b3": {
+    "one": "Pôsteres: {size} · {count} pôster",
+    "many": "Pôsteres: {size} · {count} pôsteres",
+    "other": "Pôsteres: {size} · {count} pôsteres"
+  },
   "m_122ef520c3f426": "O Ether não conseguiu ler este vídeo. Confira se é um arquivo de vídeo válido.",
   "m_122fa62c6f6e97": "Aprendido com o histórico de exibição",
   "m_122fb32c171081": "Codifica o vídeo em vez de copiá-lo ao transmitir. A reprodução direta do arquivo original não é afetada. Ignorado para filmes e séries quando “Sem transcodificação de vídeo” está ativo para o servidor ou para o espectador.",

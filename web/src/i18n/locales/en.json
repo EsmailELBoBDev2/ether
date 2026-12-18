@@ -8668,6 +8668,10 @@
   "m_122adee6bf9c84": "Where",
   "m_122b0241250c97": "Not cached, and debrid is at its download limit",
   "m_122be4351f2d77": "No cap.",
+  "m_122e936e2575b3": {
+    "one": "Posters: {size} · {count} poster",
+    "other": "Posters: {size} · {count} posters"
+  },
   "m_122ef520c3f426": "Ether couldn't read this video. Check that it's a working video file.",
   "m_122fa62c6f6e97": "Learned from viewing history",
   "m_122fb32c171081": "Encode video instead of copying it when streaming. Direct play of the original file is unaffected. Ignored for movies and shows when “No video transcoding” is on for the server or the viewer.",

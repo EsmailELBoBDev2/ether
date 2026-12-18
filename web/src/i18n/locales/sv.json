@@ -8661,6 +8661,10 @@
   "m_122adee6bf9c84": "Var",
   "m_122b0241250c97": "Inte cachad, och debrid har nått sin nedladdningsgräns",
   "m_122be4351f2d77": "Inget tak.",
+  "m_122e936e2575b3": {
+    "one": "Affischer: {size} · {count} affisch",
+    "other": "Affischer: {size} · {count} affischer"
+  },
   "m_122ef520c3f426": "Ether kunde inte läsa den här videon. Kontrollera att videofilen fungerar.",
   "m_122fa62c6f6e97": "Inlärd från tittarhistorik",
   "m_122fb32c171081": "Koda om video i stället för att kopiera den vid strömning. Direktuppspelning av originalfilen påverkas inte. Ignoreras för filmer och serier när ”Ingen videoomkodning” är på för servern eller tittaren.",

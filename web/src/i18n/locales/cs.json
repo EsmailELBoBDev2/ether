@@ -9021,6 +9021,12 @@
   "m_122adee6bf9c84": "Kde",
   "m_122b0241250c97": "Není v mezipaměti a debrid dosáhl limitu stahování",
   "m_122be4351f2d77": "Bez stropu.",
+  "m_122e936e2575b3": {
+    "one": "Plakáty: {size} · {count} plakát",
+    "few": "Plakáty: {size} · {count} plakáty",
+    "many": "Plakáty: {size} · {count} plakátů",
+    "other": "Plakáty: {size} · {count} plakátů"
+  },
   "m_122ef520c3f426": "Ether toto video nedokázal přečíst. Zkontrolujte, že jde o funkční soubor s videem.",
   "m_122fa62c6f6e97": "Naučeno z historie sledování",
   "m_122fb32c171081": "Při streamování video překóduje místo kopírování. Přímé přehrávání původního souboru není ovlivněno. Ignorováno u filmů a seriálů, když je pro server nebo diváka zapnuto „Bez překódování videa“.",

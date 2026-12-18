@@ -8840,6 +8840,11 @@
   "m_122adee6bf9c84": "Où",
   "m_122b0241250c97": "Pas en cache, et le service debrid a atteint sa limite de téléchargements",
   "m_122be4351f2d77": "Aucun plafond.",
+  "m_122e936e2575b3": {
+    "one": "Affiches : {size} · {count} affiche",
+    "many": "Affiches : {size} · {count} affiches",
+    "other": "Affiches : {size} · {count} affiches"
+  },
   "m_122ef520c3f426": "Ether n’a pas pu lire cette vidéo. Vérifiez qu’il s’agit bien d’un fichier vidéo valide.",
   "m_122fa62c6f6e97": "Appris à partir de l’historique de visionnage",
   "m_122fb32c171081": "Encode la vidéo au lieu de la copier lors de la lecture en continu. La lecture directe du fichier d'origine n'est pas affectée. Ignoré pour les films et séries lorsque « Aucun transcodage vidéo » est activé pour le serveur ou le spectateur.",

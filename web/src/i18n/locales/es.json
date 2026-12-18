@@ -8840,6 +8840,11 @@
   "m_122adee6bf9c84": "Dónde",
   "m_122b0241250c97": "No está en caché y debrid alcanzó su límite de descargas",
   "m_122be4351f2d77": "Sin tope.",
+  "m_122e936e2575b3": {
+    "one": "Pósteres: {size} · {count} póster",
+    "many": "Pósteres: {size} · {count} pósteres",
+    "other": "Pósteres: {size} · {count} pósteres"
+  },
   "m_122ef520c3f426": "Ether no pudo leer este vídeo. Comprueba que sea un archivo de vídeo válido.",
   "m_122fa62c6f6e97": "Aprendido del historial de reproducción",
   "m_122fb32c171081": "Codifica el vídeo en lugar de copiarlo al transmitir. La reproducción directa del archivo original no se ve afectada. Se ignora en películas y series cuando «Sin transcodificación de vídeo» está activado para el servidor o el espectador.",

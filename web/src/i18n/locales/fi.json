@@ -8661,6 +8661,10 @@
   "m_122adee6bf9c84": "Missä",
   "m_122b0241250c97": "Ei välimuistissa, ja debridin latausraja on täynnä",
   "m_122be4351f2d77": "Ei ylärajaa.",
+  "m_122e936e2575b3": {
+    "one": "Julisteet: {size} · {count} juliste",
+    "other": "Julisteet: {size} · {count} julistetta"
+  },
   "m_122ef520c3f426": "Ether ei voinut lukea tätä videota. Tarkista, että videotiedosto toimii.",
   "m_122fa62c6f6e97": "Opittu katseluhistoriasta",
   "m_122fb32c171081": "Koodaa videon uudelleen kopioinnin sijaan suoratoistossa. Alkuperäisen tiedoston suora toisto ei muutu. Ohitetaan elokuvissa ja sarjoissa, kun ”Ei videon transkoodausta” on käytössä palvelimella tai katsojalla.",

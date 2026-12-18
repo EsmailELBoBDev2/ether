@@ -8661,6 +8661,10 @@
   "m_122adee6bf9c84": "Hvor",
   "m_122b0241250c97": "Ikke i hurtiglager, og debrid har nådd nedlastingsgrensen",
   "m_122be4351f2d77": "Intet tak.",
+  "m_122e936e2575b3": {
+    "one": "Plakater: {size} · {count} plakat",
+    "other": "Plakater: {size} · {count} plakater"
+  },
   "m_122ef520c3f426": "Ether kunne ikke lese denne videoen. Sjekk at videofilen fungerer.",
   "m_122fa62c6f6e97": "Lært fra visningshistorikk",
   "m_122fb32c171081": "Kod video på nytt i stedet for å kopiere den ved strømming. Direkte avspilling av originalfilen påvirkes ikke. Ignoreres for filmer og serier når «Ingen videotranskoding» er på for serveren eller seeren.",

@@ -9021,6 +9021,12 @@
   "m_122adee6bf9c84": "Gdzie",
   "m_122b0241250c97": "Brak w pamięci podręcznej, a debrid osiągnął limit pobierania",
   "m_122be4351f2d77": "Bez pułapu.",
+  "m_122e936e2575b3": {
+    "one": "Plakaty: {size} · {count} plakat",
+    "few": "Plakaty: {size} · {count} plakaty",
+    "many": "Plakaty: {size} · {count} plakatów",
+    "other": "Plakaty: {size} · {count} plakatów"
+  },
   "m_122ef520c3f426": "Ether nie mógł odczytać tego wideo. Sprawdź, czy plik wideo nie jest uszkodzony.",
   "m_122fa62c6f6e97": "Nauczone z historii oglądania",
   "m_122fb32c171081": "Koduj wideo zamiast je kopiować podczas strumieniowania. Bezpośrednie odtwarzanie oryginalnego pliku pozostaje bez zmian. Ignorowane dla filmów i seriali, gdy opcja „Bez transkodowania wideo” jest włączona dla serwera lub widza.",

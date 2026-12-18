@@ -8661,6 +8661,10 @@
   "m_122adee6bf9c84": "Hvor",
   "m_122b0241250c97": "Ikke i cache, og debrid har nået sin downloadgrænse",
   "m_122be4351f2d77": "Intet loft.",
+  "m_122e936e2575b3": {
+    "one": "Plakater: {size} · {count} plakat",
+    "other": "Plakater: {size} · {count} plakater"
+  },
   "m_122ef520c3f426": "Ether kunne ikke læse denne video. Tjek, at videofilen virker.",
   "m_122fa62c6f6e97": "Lært fra visningshistorik",
   "m_122fb32c171081": "Kod video i stedet for at kopiere den ved streaming. Direkte afspilning af den originale fil påvirkes ikke. Ignoreres for film og serier, når “Ingen videotranskodning” er slået til for serveren eller seeren.",

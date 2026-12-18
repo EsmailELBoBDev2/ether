@@ -8652,6 +8652,10 @@
   "m_122adee6bf9c84": "Nerede",
   "m_122b0241250c97": "Önbellekte değil ve debrid indirme sınırına ulaştı",
   "m_122be4351f2d77": "Üst sınır yok.",
+  "m_122e936e2575b3": {
+    "one": "Posterler: {size} · {count} poster",
+    "other": "Posterler: {size} · {count} poster"
+  },
   "m_122ef520c3f426": "Ether bu videoyu okuyamadı. Dosyanın bozuk olmadığından emin olun.",
   "m_122fa62c6f6e97": "İzleme geçmişinden öğrenildi",
   "m_122fb32c171081": "Akış sırasında videoyu kopyalamak yerine yeniden kodlar. Orijinal dosyanın doğrudan oynatılması etkilenmez. Sunucu veya izleyici için “Video kod dönüştürme kapalı” etkinken filmlerde ve dizilerde yok sayılır.",

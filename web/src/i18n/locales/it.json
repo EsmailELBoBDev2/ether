@@ -8840,6 +8840,11 @@
   "m_122adee6bf9c84": "Dove",
   "m_122b0241250c97": "Non nella cache, e debrid ha raggiunto il limite di download",
   "m_122be4351f2d77": "Nessun tetto.",
+  "m_122e936e2575b3": {
+    "one": "Locandine: {size} · {count} locandina",
+    "many": "Locandine: {size} · {count} locandine",
+    "other": "Locandine: {size} · {count} locandine"
+  },
   "m_122ef520c3f426": "Ether non è riuscito a leggere questo video. Controlla che sia un file video funzionante.",
   "m_122fa62c6f6e97": "Appreso dalla cronologia di visione",
   "m_122fb32c171081": "Codifica il video invece di copiarlo durante lo streaming. La riproduzione diretta del file originale non cambia. Ignorato per film e serie quando «Nessuna transcodifica video» è attivo per il server o lo spettatore.",

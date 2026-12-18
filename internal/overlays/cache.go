@@ -160,6 +160,14 @@ func validTemporaryName(name string) bool {
 	return err == nil && strings.ToLower(name) == name
 }
 
+// DiskUsage returns the in-memory counters from the local poster index.
+func (s *Service) DiskUsage() (bytes int64, count int) {
+	c := s.generated
+	c.diskMu.Lock()
+	defer c.diskMu.Unlock()
+	return c.diskBytes, len(c.disk)
+}
+
 func (s *Service) CacheStats() CacheStats { return s.generated.stats() }
 func (s *Service) ClearCache()            { s.generated.clear() }
 func (c *posterCache) stats() CacheStats {

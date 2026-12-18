@@ -277,6 +277,40 @@ func (e *Engine) modelForPage(ctx context.Context, user *core.User, hc core.HubC
 	return model, shared
 }
 
+// waitForPageModel joins cold model work already requested by modelForPage.
+func (e *Engine) waitForPageModel(ctx context.Context, user *core.User, hc core.HubContext, exclusions string) (*userModel, *userModel) {
+	e.mu.Lock()
+	var viewerDone, genericDone <-chan struct{}
+	if f := e.flights[user.ID]; f != nil && user.ID > 0 {
+		viewerDone = f.done
+	}
+	if f := e.flights[genericID]; f != nil {
+		genericDone = f.done
+	}
+	ready := e.models[user.ID] != nil || e.models[genericID] != nil
+	e.mu.Unlock()
+
+	for !ready && (viewerDone != nil || genericDone != nil) {
+		select {
+		case <-viewerDone:
+			viewerDone = nil
+		case <-genericDone:
+			genericDone = nil
+		case <-ctx.Done():
+			return nil, nil
+		case <-e.ctx.Done():
+			return nil, nil
+		}
+		e.mu.Lock()
+		ready = e.models[user.ID] != nil || e.models[genericID] != nil
+		e.mu.Unlock()
+	}
+	if !ready {
+		return nil, nil
+	}
+	return e.modelForPage(ctx, user, hc, exclusions)
+}
+
 // readyViewerModel selects an installed model and triggers a single refresh
 // for cold or stale viewers. A pending correction makes the old model unusable.
 func (e *Engine) readyViewerModel(user *core.User) *userModel {

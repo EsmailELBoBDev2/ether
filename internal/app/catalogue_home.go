@@ -66,7 +66,7 @@ func homeResponseHandler(surface string, next http.Handler, smallHost, hub bool)
 	firstPaintBudget := responseBudget
 	if hub {
 		responseBudget = 1900 * time.Millisecond
-		firstPaintBudget = 12 * time.Second
+		firstPaintBudget = frontend.PlexHomeFirstPaintBudget
 	}
 	timed := http.TimeoutHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Plex viewers are admitted for the lookup. A cold first-paint
@@ -134,6 +134,12 @@ type homeFallbackWriter struct {
 
 func (w *homeFallbackWriter) WriteHeader(code int) {
 	if code != http.StatusServiceUnavailable && code != http.StatusGatewayTimeout {
+		w.ResponseWriter.WriteHeader(code)
+		return
+	}
+	// Plex treats an empty Home response as the finished screen.
+	if w.partial.Load() == nil && w.request.Method == http.MethodGet && plexHubOverview(w.surface, w.request) {
+		w.Header().Set("Cache-Control", "no-store")
 		w.ResponseWriter.WriteHeader(code)
 		return
 	}

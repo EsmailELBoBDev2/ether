@@ -244,10 +244,6 @@ func (p pluginSectionPaint) rows(painted []model.Hub) []model.Hub {
 // ids, drawn the way each row's Present asks.
 func (s *Server) preparePluginSectionHubs(ctx context.Context, pr *Request, sec Section, visibleCount int) pluginSectionPaint {
 	return readHomeRow(ctx, func(ctx context.Context) pluginSectionPaint {
-		if loading, ok := ctx.Value(homePluginLoadingKey{}).(func(bool)); ok {
-			loading(true)
-			defer loading(false)
-		}
 		return s.readPluginSectionHubs(ctx, pr, sec, visibleCount)
 	})
 }

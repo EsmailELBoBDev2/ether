@@ -105,7 +105,6 @@ type homeEntry struct {
 	tmpl        *http.Request // the latest request of this shape, detached
 	pr          Request
 	progress    *homeEntry
-	snapshot    *homeBuild
 	failedAt    time.Time
 	pending     bool // refresh template without a reusable response
 	queued      bool
@@ -115,29 +114,28 @@ type homeEntry struct {
 }
 
 type homeFlight struct {
-	hard     homeStamp
-	cancel   context.CancelFunc
-	updated  chan struct{}
-	err      error
-	baseline *homeEntry
-
-	pluginLoading bool
+	hard    homeStamp
+	cancel  context.CancelFunc
+	updated chan struct{}
+	err     error
+	result  *homeEntry
 }
 
 type homeCache struct {
-	mu            sync.Mutex
-	entries       map[string]*homeEntry
-	closing       bool
-	work          sync.WaitGroup
-	activity      activity.Tracker
-	bytes         int64
-	progressBytes int64
-	generation    uint64
-	queue         chan string
+	mu             sync.Mutex
+	entries        map[string]*homeEntry
+	closing        bool
+	work           sync.WaitGroup
+	activity       activity.Tracker
+	bytes          int64
+	progressBytes  int64
+	generation     uint64
+	queue          chan string
+	flightFinished chan struct{}
 }
 
 func newHomeCache() *homeCache {
-	return &homeCache{entries: map[string]*homeEntry{}, queue: make(chan string, homeRefreshQueue)}
+	return &homeCache{entries: map[string]*homeEntry{}, queue: make(chan string, homeRefreshQueue), flightFinished: make(chan struct{})}
 }
 
 // serveHome answers a Home route from the viewer's cached screen, or builds,
@@ -159,6 +157,12 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	uncached := func() {
 		if head {
 			s.writeHomeHead(w, r)
+			return
+		}
+		if frontend.HasHomeResponseBudget(ctx) {
+			// This request could not establish a managed cache stamp.
+			// A short untracked read could make a cold screen look empty.
+			writeHomeUnavailable(w)
 			return
 		}
 		s.writeHomeBuild(w, r, s.buildHomeScreen(r, build))
@@ -728,6 +732,7 @@ func (s *Server) refreshHome(key string) {
 		if cur := c.entries[key]; cur != nil && cur.flight == flight {
 			cur.flight = nil
 		}
+		c.notifyFlightFinished()
 		c.mu.Unlock()
 	}()
 	// Start from the server context so an exact rebuild has its own deadline

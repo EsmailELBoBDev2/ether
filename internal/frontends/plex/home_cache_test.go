@@ -68,10 +68,8 @@ func (c *buildCountingRecommender) HomeHubs(ctx context.Context, u *core.User, n
 
 // TestHomeCacheRevisionContract pins what may be served from a viewer's
 // cached Home: devices with the same effective profile share a cached screen;
-// a viewer revision change (watch state, playlists, exclusions) is rebuilt
-// on the request; the shared policy epoch only refreshes behind the response
-// for an unrestricted viewer, but is rebuilt on the request for a restricted
-// one.
+// an unrestricted viewer can see the last screen once after an activity
+// change, while a restricted viewer's policy change requires a rebuild.
 func TestHomeCacheRevisionContract(t *testing.T) {
 	var mu sync.Mutex
 	revs := map[int64]experience.HomeRevision{}
@@ -115,9 +113,16 @@ func TestHomeCacheRevisionContract(t *testing.T) {
 	if soft := home(ownerToken, "living-room"); soft != first {
 		t.Fatal("an unrestricted viewer waited for a rebuild on a shared policy change")
 	}
+	if idle := f.srv.homeCache().activity.Idle(); idle != nil {
+		<-idle
+	}
+	warm := home(ownerToken, "living-room")
 	setRev(ownerUser.ID, func(r *experience.HomeRevision) { r.Viewer = "watched-more" })
-	if hard := home(ownerToken, "living-room"); hard == first {
-		t.Fatal("a viewer revision change was served from the cache")
+	if once := home(ownerToken, "living-room"); once != warm {
+		t.Fatal("a viewer revision change made the viewer wait for a rebuild")
+	}
+	if rebuilt := home(ownerToken, "living-room"); rebuilt == warm {
+		t.Fatal("the same older revision was served twice")
 	}
 
 	kid := home("kid-token", "kid-tv")
@@ -235,5 +240,76 @@ func TestManagedHomeStampsDistinguishContentAndVisibility(t *testing.T) {
 	changed, _ := f.srv.homeResponseStamps(ctx, pr, rev, "hubs/promoted", true)
 	if admitted.matches(changed, true) {
 		t.Fatal("new visibility rules must invalidate the stored Home")
+	}
+}
+
+func TestHomeKeyIgnoresViewport(t *testing.T) {
+	f := newFixture()
+	defer f.srv.Close()
+	first := httptest.NewRequest(http.MethodGet, "/hubs/promoted?count=12&X-Plex-Device-Screen-Resolution=1920x1080&devicePixelRatio=1", nil)
+	second := httptest.NewRequest(http.MethodGet, "/hubs/promoted?count=12&X-Plex-Device-Pixel-Ratio=2", nil)
+	original := &Request{User: &ownerUser, Product: "Plex Web", ScreenResolution: "1920x1080", DevicePixelRatio: "1"}
+	resized := *original
+	resized.ScreenResolution, resized.DevicePixelRatio = "1440x900", "2"
+	want := f.srv.homeKey("hubs/promoted", first, original)
+	if got := f.srv.homeKey("hubs/promoted", second, &resized); got != want {
+		t.Fatal("a viewport change changed the Home key")
+	}
+	second.URL.RawQuery = "count=24"
+	if got := f.srv.homeKey("hubs/promoted", second, &resized); got == want {
+		t.Fatal("different shelf sizes shared a Home key")
+	}
+}
+
+func TestManagedHomeStoresAndRetriesCutShortPluginRows(t *testing.T) {
+	f := newFixture(func(d *testServerDeps) {
+		d.HomeCache = &testHomeCache{Revision: func(context.Context, *core.User) (experience.HomeRevision, error) {
+			return experience.HomeRevision{}, nil
+		}}
+	})
+	defer f.srv.Close()
+
+	finish := make(chan struct{})
+	release := sync.OnceFunc(func() { close(finish) })
+	defer release()
+	var builds atomic.Int64
+	build := func(ctx context.Context, _ *http.Request) homeBuild {
+		mc := hubContainer()
+		row := model.Hub{HubIdentifier: "plugin-row", Title: "Cut-short row", Size: 1}
+		cut := builds.Add(1) == 1
+		if !cut {
+			select {
+			case <-finish:
+				row.Title = "Complete row"
+			case <-ctx.Done():
+				return homeBuild{err: ctx.Err()}
+			}
+		}
+		mc.Hub = []model.Hub{row}
+		return homeBuild{mc: mc, skipCache: cut, pluginPartial: cut}
+	}
+	request := func() *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "/hubs/sections/9", nil)
+		pr := &Request{User: &ownerUser, Format: model.XML}
+		r = r.WithContext(withRequest(r.Context(), pr))
+		w := httptest.NewRecorder()
+		f.srv.serveManagedHome(w, r, "hubs/sections/9", "plugin-home", homeStamp{}, "", frontend.HomeRevision{}, build, false)
+		return w
+	}
+
+	for range 2 {
+		w := request()
+		if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Body.String(), "Cut-short row") {
+			t.Fatalf("cut-short response: %d %v %s", w.Code, w.Header(), w.Body.String())
+		}
+	}
+	release()
+	f.srv.homeCache().work.Wait()
+	w := request()
+	if w.Code != http.StatusOK || w.Header().Get("X-Ether-Home-Partial") != "" || !strings.Contains(w.Body.String(), "Complete row") {
+		t.Fatalf("complete response: %d %v %s", w.Code, w.Header(), w.Body.String())
+	}
+	if n := builds.Load(); n != 2 {
+		t.Fatalf("builds = %d, want one initial build and one retry", n)
 	}
 }

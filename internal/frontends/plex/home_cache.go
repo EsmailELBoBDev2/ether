@@ -204,8 +204,9 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 		now = time.Now()
 		e = c.entries[key]
 		match := e != nil && e.hard.matches(hard, e.pluginItems)
-		// A second request for the same stale screen can join the refresh.
-		if !head && !match && e != nil && e.hard.safety == hard.safety && e.staleServed && (e.queued || e.flight != nil) {
+		// A request that cannot reuse the old screen joins the current refresh.
+		if !head && !manage && !match && e != nil && e.hard.safety == hard.safety &&
+			(e.flight != nil || e.staleServed && e.queued) {
 			done := c.flightFinished
 			c.mu.Unlock()
 			timer := time.NewTimer(time.Until(waitUntil))
@@ -228,7 +229,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 			continue
 		}
 		valid = match && !e.pending && responseexpiry.Valid(e.until, s.now())
-		serveStale = !head && !match && e.canServeStale(hard, now, s.now())
+		serveStale = !head && !manage && !match && e.canServeStale(hard, now, s.now())
 		if (valid || serveStale) && len(e.checks) != 0 {
 			c.mu.Unlock()
 			current := e.checks.Valid(ctx)
@@ -495,6 +496,7 @@ func (s *Server) homeKey(route string, r *http.Request, pr *Request) string {
 	}
 	caps := s.clientCaps(pr)
 	caps.ClientID, caps.DeviceName = "", ""
+	// Home rows are independent of viewport size and pixel density.
 	caps.Screen = clientcaps.ScreenSize{}
 	capsJSON, _ := json.Marshal(caps)
 	h := sha256.New()
@@ -785,6 +787,7 @@ func (s *Server) refreshHome(key string) {
 	c.mu.Lock()
 	e := c.entries[key]
 	if e == nil || e.flight != nil {
+		c.notifyFlightFinished()
 		c.mu.Unlock()
 		return
 	}

@@ -184,7 +184,7 @@ func (s *Server) publishHubMembership(ctx context.Context, pr *Request, hs hubSp
 		return items, ""
 	}
 	revision := fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(wire, "|%s|%s|%d|%+v", scope, hs.ID, hc.section, rev)))
-	hs.Items, hs.Backfill, hs.More = members, nil, false
+	hs.Items, hs.Backfill, hs.PublishedItems, hs.More = members, nil, nil, false
 	hs.membershipChecked, hs.publishedMembership = true, true
 	if !s.storeEmittedHub(ctx, scope+"|"+hs.ID+"|"+revision, hs, hc) {
 		return items, ""
@@ -451,22 +451,44 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 	generation, publishedRevision := "", ""
 	var canonicalTotal *int
 	publishGenerated := func(items []frontend.Title) []frontend.Title {
+		listing := hs.key
+		if listing == "" {
+			listing = hubItemsKey(h, hc)
+		}
+		link, err := url.Parse(listing)
 		if manage || hc.pageItems || related || hc.searchIdentity || hs.uncacheablePluginShelf ||
-			hs.key != "" || h.Key != 0 || len(items) == 0 || hc.visible <= 0 || (!h.More && len(items) <= hc.visible) {
+			h.Key != 0 || err != nil || !strings.HasPrefix(link.Path, "/hubs/items/") ||
+			len(items) == 0 || (h.More && h.PublishedItems == nil) ||
+			(h.PublishedItems == nil && (hc.visible <= 0 || len(items) <= hc.visible)) {
 			return items
 		}
+
+		sourceItems := items
+		if h.PublishedItems != nil {
+			previewItems := h.Items
+			h.Items = h.PublishedItems
+			sourceItems = build()
+			h.Items = previewItems
+		}
 		publishOpts := opts
-		members := s.hubPageTitles(ctx, pr, items, &publishOpts)
-		spec := hs
-		spec.renderSec = renderSec
-		members, publishedRevision = s.publishHubMembership(ctx, pr, spec, hc, members)
+		members := s.hubPageTitles(ctx, pr, sourceItems, &publishOpts)
+		spec, publicationContext := hs, hc
+		spec.ID, spec.renderSec = strings.TrimPrefix(link.Path, "/hubs/items/"), renderSec
+		if section, _ := strconv.Atoi(link.Query().Get("contentDirectoryID")); section > 0 {
+			publicationContext.section = section
+		}
+		members, publishedRevision = s.publishHubMembership(ctx, pr, spec, publicationContext, members)
 		if publishedRevision == "" {
 			return items
 		}
-		h.More = len(members) > hc.visible
+		preview := hc.visible
+		if preview <= 0 {
+			preview = len(items)
+		}
+		h.More = len(members) > preview
 		canonicalTotal = model.Ptr(len(members))
 		opts.membershipChecked = true
-		return members
+		return members[:min(preview, len(members))]
 	}
 	if pinned {
 		var selected []frontend.Title
@@ -635,13 +657,9 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		key := hs.key
 		if key == "" {
 			key = hubItemsKey(h, hc)
-			if publishedRevision != "" {
-				separator := "?"
-				if strings.Contains(key, "?") {
-					separator = "&"
-				}
-				key += separator + publishedHubRevisionParam + "=" + publishedRevision
-			}
+		}
+		if publishedRevision != "" {
+			key = shelfPresentationValue(key, publishedHubRevisionParam, publishedRevision)
 		}
 		mh := model.Hub{
 			Key:            s.shelfURL(key, generation),
@@ -2108,7 +2126,7 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 	s.emittedHubMu.Unlock()
 	found = found && (remembered.related == 0 || metadataID == "") && s.now().Before(remembered.expires) && s.hubInSections(ctx, remembered.spec.Hub, sections) &&
 		(remembered.related == 0 || (metadataID == "" || metadataID == remembered.related.String()) && s.relatedSourceVisible(ctx, pr, remembered.related))
-	if found && (pr.HasPage || remembered.related != 0 || !remembered.spec.More || count <= len(remembered.spec.Items)) {
+	if found && (remembered.related != 0 || !remembered.spec.More || count <= len(remembered.spec.Items)) {
 		hs := remembered.spec
 		if pluginSec != nil {
 			hs.renderSec = pluginSec

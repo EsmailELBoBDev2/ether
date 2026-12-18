@@ -551,6 +551,9 @@ func (d *Discovery) homeHubs(ctx context.Context, viewer *core.User, kind string
 			}
 			if len(hub.Items) > 0 {
 				hub.More = len(hub.Items) > limit
+				if hub.More && core.LiveApp(ctx) == "plex" {
+					hub.PublishedItems = hub.Items
+				}
 				hub.Items = hub.Items[:min(len(hub.Items), limit)]
 				out = append(out, hub)
 			}

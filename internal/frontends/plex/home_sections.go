@@ -540,7 +540,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 					s.recordPresentedHub(ctx, pr, sec.ID, mc.Hub[i])
 					if strings.HasPrefix(mc.Hub[i].Key, "/hubs/items/") {
 						_, query, _ := strings.Cut(mc.Hub[i].Key, "?")
-						if shelfToken(query) == "" {
+						if values, _ := url.ParseQuery(query); shelfToken(query) == "" && values.Get(publishedHubRevisionParam) == "" {
 							mc.Hub[i].Key = hubItemsKey(rem, hubCtx{section: sec.ID})
 						}
 						values, _ := url.ParseQuery(query)

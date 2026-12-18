@@ -893,7 +893,13 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		key.lead = lead.sig
 	}
 	stableCardWindow := inLibrary && !hc.HomeScoped || pl.page.ListOrder
+	publishPlexWindow := core.LiveApp(ctx) == "plex"
 	requestedLimit := limit
+	publishedLimit := requestedLimit
+	if publishPlexWindow {
+		publishedLimit = max(publishedLimit, 200)
+		key.limits += "|plex-published"
+	}
 	if stableCardWindow {
 		limit = max(limit, libraryCardWindow)
 		key.limit = limit
@@ -1006,8 +1012,8 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	if ent, ok := e.memoGet(key); ok && !draft && observe == nil && len(etherSpecs) == 0 {
 		e.touchPresentation(key, m.generic)
 		p.Rows, p.HomeDeduped = ent.rows, ent.deduped
-		if stableCardWindow {
-			p.Rows = limitPageCards(p.Rows, requestedLimit, limit)
+		if stableCardWindow || publishPlexWindow {
+			p.Rows = limitPageCards(p.Rows, requestedLimit, max(limit, publishedLimit))
 		}
 		return p
 	}
@@ -1028,6 +1034,9 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	if stableCardWindow {
 		a.outputLimit = limit
 		a.limit = libraryCardWindow
+	}
+	if publishPlexWindow {
+		a.outputLimit = max(a.outputLimit, publishedLimit)
 	}
 	a.explore = clamp(a.explore*tune.exploreScale(), 0, 1)
 	if !inLibrary {
@@ -1058,8 +1067,8 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	if !draft && observe == nil && len(etherSpecs) == 0 {
 		e.memoPut(key, memoEntry{rows: p.Rows, deduped: p.HomeDeduped})
 	}
-	if stableCardWindow {
-		p.Rows = limitPageCards(p.Rows, requestedLimit, limit)
+	if stableCardWindow || publishPlexWindow {
+		p.Rows = limitPageCards(p.Rows, requestedLimit, max(limit, publishedLimit))
 	}
 	return p
 }
@@ -1073,6 +1082,7 @@ func limitPageCards(rows []core.HomeRow, requested, assembled int) []core.HomeRo
 	for i := range out {
 		r := &out[i]
 		if len(r.Items) > requested {
+			r.Hub.PublishedItems = r.Items
 			r.Items = r.Items[:requested]
 			r.Hub.Items = r.Items
 			r.Hub.More = true

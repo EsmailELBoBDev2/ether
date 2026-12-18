@@ -578,6 +578,7 @@ func (s *Service) buildBrowsePlan(
 			collectionClauses = clauses
 
 			driverIdx := -1
+			releaseIndexPending := false
 			if q.ShelfPolicy != nil {
 				blocked := q.ShelfPolicy.Viewer.BlockedGenres
 				for _, clause := range clauses {
@@ -591,6 +592,16 @@ func (s *Service) buildBrowsePlan(
 						(shelfRelease == nil || len(clause.vals) < len(shelfRelease.values)) {
 						shelfRelease = &shelfReleaseScope{level: level, field: clause.key, values: clause.vals}
 					}
+				}
+			}
+			if shelfRelease != nil {
+				ready, err := s.shelfProjectionReady(ctx, 1)
+				if err != nil {
+					return browseQueryPlan{}, err
+				}
+				if !ready {
+					releaseIndexPending = true
+					shelfRelease = nil
 				}
 			}
 			if parentRef == "" && shelfRelease == nil {
@@ -623,7 +634,12 @@ func (s *Service) buildBrowsePlan(
 					existsArgs: exArgs,
 					estCount:   dc.estCount,
 				}
-				if dc.kind == clauseText {
+				// While the release projection is building, drive from the
+				// exact posting list. Neither the rating-band walk nor the
+				// capped PG probe may fall back to scanning the library.
+				if releaseIndexPending {
+					shelfRatingBand = false
+				} else if dc.kind == clauseText {
 					driver.textField = dc.key
 					driver.textValues = dc.vals
 				}
@@ -874,15 +890,6 @@ func (s *Service) buildBrowsePlan(
 		collectionDriver, err = s.collectionFacetDriver(ctx, q, collectionClauses, limit)
 		if err != nil {
 			return browseQueryPlan{}, err
-		}
-	}
-	if shelfRelease != nil && (admission.hash == "" || len(admission.levels) == 0) {
-		ready, err := s.shelfProjectionReady(ctx, 1)
-		if err != nil {
-			return browseQueryPlan{}, err
-		}
-		if !ready {
-			shelfRelease = nil
 		}
 	}
 	var matchSort string

@@ -17,6 +17,8 @@ INSERT INTO plugin_shelf_item_count(kind,item_ref,total)
 	JOIN plugin_items i ON i.item_ref=m.member_ref GROUP BY m.item_ref;
 `
 
+const lockShelfCountRows = " ON CONFLICT(kind,item_ref) DO UPDATE SET total=plugin_shelf_item_count.total;"
+
 func init() {
 	store.Register("plugin_shelf_projection_order", 2, "CREATE INDEX plugin_item_members_reverse ON plugin_item_members(member_ref,item_ref);")
 	store.RegisterDialect("plugin_shelf_projection_order", 2, store.Postgres, `CREATE INDEX plugin_item_members_reverse ON plugin_item_members(member_ref COLLATE "C",item_ref);`)
@@ -50,8 +52,8 @@ func backfillShelfItemCountChunk(ctx context.Context, tx *sql.Tx, cursor string)
 	// locks, while a pending delta applies after the exact count is set.
 	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_shelf_item_count(kind,item_ref,total)
 		SELECT kind,item_ref,0 FROM (`+wanted+`) wanted
-		CROSS JOIN (VALUES ('member'),('part')) kinds(kind) ORDER BY item_ref,kind
-		ON CONFLICT(kind,item_ref) DO UPDATE SET total=plugin_shelf_item_count.total`, string(encoded)); err != nil {
+		CROSS JOIN (VALUES ('member'),('part')) kinds(kind) ORDER BY item_ref,kind`+lockShelfCountRows,
+		string(encoded)); err != nil {
 		return cursor, false, err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_shelf_item_count(kind,item_ref,total)
@@ -117,8 +119,10 @@ func shelfCountTriggers(d store.Dialect) string {
 	activate := ""
 	if d == store.Postgres {
 		// A parent can reappear behind the cursor. Initialize its own
-		// counts from any surviving children before applying list deltas.
-		activate = prefix + `
+		// counts from any surviving children after locking both tallies
+		// so a concurrent child delta cannot be overwritten by the recount.
+		activate = prefix + "VALUES('member',NEW.item_ref,0),('part',NEW.item_ref,0)" + lockShelfCountRows +
+			prefix + `
 			SELECT 'member',NEW.item_ref,COUNT(*) FROM plugin_item_members m
 				JOIN plugin_items i ON i.item_ref=m.member_ref WHERE m.item_ref=NEW.item_ref
 			UNION ALL

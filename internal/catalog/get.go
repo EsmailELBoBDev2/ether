@@ -1498,7 +1498,7 @@ func (c *Catalog) ShowEpisodeListReady(ctx context.Context, key core.RatingKey) 
 }
 
 func (c *Catalog) canonicalShowEpisodeList(ctx context.Context, key core.RatingKey) ([]core.Title, error) {
-	ready, hasEpisodes, hasStored, discoverSpecials, err := c.showEpisodeListState(ctx, key)
+	ready, hasEpisodes, _, discoverSpecials, err := c.showEpisodeListState(ctx, key)
 	if err != nil {
 		return nil, err
 	}
@@ -1514,7 +1514,7 @@ func (c *Catalog) canonicalShowEpisodeList(ctx context.Context, key core.RatingK
 			return c.pendingCanonicalEpisodes(ctx, key)
 		}
 		// Discovery can finish between the state query and admission.
-		ready, _, hasStored, _, err = c.showEpisodeListState(ctx, key)
+		ready, _, hasStored, _, err := c.showEpisodeListState(ctx, key)
 		if err != nil {
 			return nil, err
 		}
@@ -1545,7 +1545,7 @@ func (c *Catalog) canonicalShowEpisodeList(ctx context.Context, key core.RatingK
 	if errors.Is(fillErr, context.Canceled) {
 		return nil, fillErr
 	}
-	ready, _, hasStored, _, err = c.showEpisodeListState(ctx, key)
+	ready, _, hasStored, _, err := c.showEpisodeListState(ctx, key)
 	if err != nil {
 		return nil, err
 	}

@@ -236,6 +236,7 @@ type ServiceDeps struct {
 	// Scheduled lists metadata-only future episodes for one season. Nil means
 	// the host has not opted in. Callers must not resolve a release from it.
 	Scheduled               func(context.Context, core.RatingKey) ([]core.Title, error)
+	ScheduledSeasonBatch    func(context.Context, core.RatingKey, []core.RatingKey) (map[core.RatingKey][]core.Title, bool, error)
 	UpcomingEpisodesEnabled func() bool
 	// Grouped reports shows whose episode order is not the canonical season
 	// tree. Future episodes stay off those shows.

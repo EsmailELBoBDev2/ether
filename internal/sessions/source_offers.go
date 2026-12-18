@@ -117,20 +117,31 @@ func (s *sourceOffers) selector(ctx context.Context, tx *sql.Tx, scope frontend.
 		lookup = s.db
 	}
 	if target.DetailSource != "" {
-		kind, reference, revision = "detail", normalizeVersionUUID(target.DetailSource), target.ETag
+		kind, reference, revision = "detail", normalizeDetailSource(target.DetailSource), target.ETag
 		if reference == "" || revision == "" || len(revision) > 512 || target.ListedRelease != "" {
 			return offerSelector{}, 0, core.ErrNotFound
 		}
-		query := `SELECT item_id,expires FROM sessions_detail_sources WHERE handle=? AND viewer_id=? AND surface=? AND device_id=? AND revision=? AND expires>?`
-		if store.DialectOf(s.db) == store.Postgres {
-			query += ` FOR SHARE`
-		}
-		if p, pending := s.broker.pendingDetailSource(reference, scope.Viewer.ID, s.protocol, scope.Device.ID); pending && p.revision == revision && p.expires > now {
-			item, expires = int64(p.item), p.expires
-		} else {
-			err := lookup.QueryRowContext(ctx, query, reference, scope.Viewer.ID, string(s.protocol), scope.Device.ID, revision, now).Scan(&item, &expires)
+		if strings.HasPrefix(reference, detailSourceTokenPrefix) {
+			claims, err := s.broker.openDetailSourceToken(scope, reference)
 			if err != nil {
-				return offerSelector{}, 0, offerLookupError(err)
+				return offerSelector{}, 0, err
+			}
+			if claims.Revision != revision {
+				return offerSelector{}, 0, frontend.ErrSourceGone
+			}
+			item, expires = int64(claims.Item), claims.Expires
+		} else {
+			query := `SELECT item_id,expires FROM sessions_detail_sources WHERE handle=? AND viewer_id=? AND surface=? AND device_id=? AND revision=? AND expires>?`
+			if store.DialectOf(s.db) == store.Postgres {
+				query += ` FOR SHARE`
+			}
+			if p, pending := s.broker.pendingDetailSource(reference, scope.Viewer.ID, s.protocol, scope.Device.ID); pending && p.revision == revision && p.expires > now {
+				item, expires = int64(p.item), p.expires
+			} else {
+				err := lookup.QueryRowContext(ctx, query, reference, scope.Viewer.ID, string(s.protocol), scope.Device.ID, revision, now).Scan(&item, &expires)
+				if err != nil {
+					return offerSelector{}, 0, offerLookupError(err)
+				}
 			}
 		}
 	} else {

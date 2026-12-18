@@ -4,12 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/store"
 )
+
+const detailSourceTokenPrefix = "sd1_"
 
 const detailSourceTTL = time.Hour
 const detailSourceRetain = 7 * 24 * time.Hour
@@ -21,11 +24,43 @@ type detailSourceRecord struct {
 	release, revision string
 }
 
+type detailSourceClaims struct {
+	Item     core.RatingKey
+	Release  string
+	Revision string
+	Expires  int64
+}
+
+func (b *Broker) openDetailSourceToken(scope frontend.VersionScope, handle string) (detailSourceClaims, error) {
+	var claims detailSourceClaims
+	if scope.Protocol != "silo" ||
+		!openSourceToken(b.versionHandles(scope.Protocol).key, detailSourceTokenPrefix, scope, handle, &claims) ||
+		!claims.Item.Valid() || claims.Release == "" || claims.Revision == "" ||
+		claims.Expires <= b.deps.Now().UnixMilli() {
+		return detailSourceClaims{}, frontend.ErrSourceGone
+	}
+	return claims, nil
+}
+
+func normalizeDetailSource(handle string) string {
+	if strings.HasPrefix(handle, detailSourceTokenPrefix) {
+		return handle
+	}
+	return normalizeVersionUUID(handle)
+}
+
 // issueDetailSource stores only an authenticated scope and the source facts
 // needed to re-open the exact release on another node. Handles are not grants.
 func (b *Broker) issueDetailSource(ctx context.Context, req frontend.PlanRequest, ps *core.PlaySession, etag string) (string, error) {
 	if b.deps.DB == nil || req.Viewer == nil || ps == nil || ps.Resolution == nil || ps.Resolution.Release.ID == "" || len(ps.Resolution.Release.ID) > 512 || etag == "" {
 		return "", nil
+	}
+	if req.Protocol == "silo" {
+		scope := frontend.VersionScope{Viewer: req.Viewer, Device: req.Device, Protocol: req.Protocol}
+		return sealSourceToken(b.versionHandles(req.Protocol).key, detailSourceTokenPrefix, scope, detailSourceClaims{
+			Item: req.Item, Release: ps.Resolution.Release.ID, Revision: etag,
+			Expires: b.deps.Now().Add(detailSourceTTL).UnixMilli(),
+		})
 	}
 	if b.detailSourceWrites != nil {
 		return b.issueLocalDetailSource(ctx, req, ps.Resolution.Release.ID, etag)
@@ -85,7 +120,7 @@ func (b *Broker) issueDetailSource(ctx context.Context, req frontend.PlanRequest
 
 func (b *Broker) resolveDetailSource(ctx context.Context, scope frontend.VersionScope, handle string) (detailSourceRecord, error) {
 	var out detailSourceRecord
-	if b.deps.DB == nil || scope.Viewer == nil || scope.Device.ID == "" || len(scope.Device.ID) > 512 || scope.Protocol == "" || normalizeVersionUUID(handle) == "" {
+	if b.deps.DB == nil || scope.Viewer == nil || scope.Device.ID == "" || len(scope.Device.ID) > 512 || scope.Protocol == "" || normalizeDetailSource(handle) == "" {
 		return out, core.ErrNotFound
 	}
 	viewer, err := b.viewer(ctx, scope.Viewer)
@@ -96,20 +131,29 @@ func (b *Broker) resolveDetailSource(ctx context.Context, scope frontend.Version
 	if err != nil {
 		return out, err
 	}
-	handle = normalizeVersionUUID(handle)
-	selector, ok := b.pendingDetailSource(handle, viewer.ID, scope.Protocol, scope.Device.ID)
-	if ok && selector.expires > b.deps.Now().UnixMilli() {
-		out = selector.detailSourceRecord
-	} else {
-		var item int64
-		err = b.deps.DB.QueryRowContext(ctx, `SELECT item_id,release_id,revision FROM sessions_detail_sources WHERE handle=? AND viewer_id=? AND surface=? AND device_id=? AND expires>?`, handle, viewer.ID, string(scope.Protocol), scope.Device.ID, b.deps.Now().UnixMilli()).Scan(&item, &out.release, &out.revision)
-		if errors.Is(err, sql.ErrNoRows) {
-			return detailSourceRecord{}, frontend.ErrSourceGone
-		}
+	if strings.HasPrefix(handle, detailSourceTokenPrefix) {
+		scope.Viewer = viewer
+		claims, err := b.openDetailSourceToken(scope, handle)
 		if err != nil {
-			return detailSourceRecord{}, err
+			return out, err
 		}
-		out.item = core.RatingKey(item)
+		out = detailSourceRecord{item: claims.Item, release: claims.Release, revision: claims.Revision}
+	} else {
+		handle = normalizeVersionUUID(handle)
+		selector, ok := b.pendingDetailSource(handle, viewer.ID, scope.Protocol, scope.Device.ID)
+		if ok && selector.expires > b.deps.Now().UnixMilli() {
+			out = selector.detailSourceRecord
+		} else {
+			var item int64
+			err = b.deps.DB.QueryRowContext(ctx, `SELECT item_id,release_id,revision FROM sessions_detail_sources WHERE handle=? AND viewer_id=? AND surface=? AND device_id=? AND expires>?`, handle, viewer.ID, string(scope.Protocol), scope.Device.ID, b.deps.Now().UnixMilli()).Scan(&item, &out.release, &out.revision)
+			if errors.Is(err, sql.ErrNoRows) {
+				return detailSourceRecord{}, frontend.ErrSourceGone
+			}
+			if err != nil {
+				return detailSourceRecord{}, err
+			}
+			out.item = core.RatingKey(item)
+		}
 	}
 	lookup := b.deps.MediaLookup
 	if lookup == nil {

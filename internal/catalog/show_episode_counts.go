@@ -74,6 +74,9 @@ func (c *Catalog) countStoredEpisodesBySeries(ctx context.Context, f core.Filter
 		return 0, false, nil
 	}
 	show, childExclude := splitStoredFilter(f, core.KindEpisode)
+	// Count held shows as excluded, then add any episodes that the active
+	// sessions explicitly admit. The stored tally does not carry session IDs.
+	show.StepAsideSessionKeys = nil
 	if f.EpisodeShowKey != 0 {
 		show.IncludeKeys = []core.RatingKey{f.EpisodeShowKey}
 	}
@@ -89,6 +92,7 @@ func (c *Catalog) countStoredEpisodesBySeries(ctx context.Context, f core.Filter
 	rest := f
 	clearGateFields(&rest)
 	rest.HiddenEpisodeSeq, rest.AvailabilityKeepKeys = 0, nil
+	rest.StepAsideProtocol, rest.StepAsideSessionKeys = "", nil
 	if conds, _ := c.childFilterConds("e", rest, nil); len(conds) > 0 {
 		return 0, false, nil
 	}
@@ -231,6 +235,19 @@ func (c *Catalog) countStoredEpisodesBySeries(ctx context.Context, f core.Filter
 		}
 		subtract(q, vals...)
 	}
+	if f.StepAsideProtocol != "" && len(f.StepAsideSessionKeys) > 0 {
+		where, args, err := c.storedEpisodesProbeWhere(f)
+		if err != nil {
+			return 0, false, err
+		}
+		member, keys := c.keyMembership("e.key", false, f.StepAsideSessionKeys)
+		query += ` + (SELECT COUNT(*) FROM catalog_titles e WHERE ` + member + ` AND ` + where +
+			` AND EXISTS (SELECT 1 FROM media_server_hidden msh WHERE msh.protocol=? AND msh.key=e.show_key))`
+		bind = append(bind, keys...)
+		bind = append(bind, args...)
+		bind = append(bind, f.StepAsideProtocol)
+	}
+
 	var total int
 	if err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), query, bind, &total); err != nil {
 		return 0, false, err

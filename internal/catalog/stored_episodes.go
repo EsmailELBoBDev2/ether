@@ -957,8 +957,8 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		if err != nil {
 			return core.Page{}, err
 		}
-		if !(boundedTotal && total > itemTotalCap) && (total == 0 || offset >= total) {
-			return core.Page{Items: []core.Title{}, Total: total, TotalExact: !q.NoTotal && published}, nil
+		if (!boundedTotal || total <= itemTotalCap) && (total == 0 || offset >= total) {
+			return core.Page{Items: []core.Title{}, Total: total, TotalExact: published}, nil
 		}
 	}
 
@@ -1078,7 +1078,8 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		// The cursor already supplied this page.
 	case played:
 		items, err = c.playedEpisodeOrderPage(ctx, q, afterKey, offset, limit, keyOrder || ratingKeyOrder)
-	case (keyOrder || ratingKeyOrder) && q.Filter.EpisodeShowKey != 0 && q.Filter.IncludeKeys == nil:
+	case (keyOrder || ratingKeyOrder) && q.Filter.IncludeKeys == nil &&
+		(q.Filter.EpisodeShowKey != 0 || !storedShowScoped(q.Filter)):
 		where, args, werr := c.storedEpisodesProbeWhere(q.Filter)
 		if werr != nil {
 			return core.Page{}, werr
@@ -1093,8 +1094,14 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 			args = append(args, afterKey)
 			skip = 0
 		}
-		items, err = c.indexedEpisodeWindow(ctx, episodeParentOrderIndex(q.Filter, "catalog_episode_key"),
-			where, args, order, skip, limit)
+		index := "catalog_episode_count_keys"
+		if q.Filter.EpisodeShowKey != 0 {
+			index = episodeParentOrderIndex(q.Filter, "catalog_episode_key")
+		} else {
+			where += " AND e.key>? AND e.key<?"
+			args = append(args, episodeKeyStart, c.storedEpisodeKeyEnd())
+		}
+		items, err = c.indexedEpisodeWindow(ctx, index, where, args, order, skip, limit)
 	case ratingKeyOrder:
 		where, args, werr := c.storedEpisodesProbeWhere(q.Filter)
 		if werr != nil {
@@ -1185,7 +1192,10 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 			args = append([]any{int64(0)}, args...)
 		}
 		order := storedChildOrder("e", q)
-		sqlQ := `SELECT ` + prefixedCols("e") + from + where + ` ORDER BY ` + order + browseKeyOrder("e", q) + ` LIMIT ? OFFSET ?`
+		order += browseKeyOrder("e", q)
+		sqlQ := `WITH keys AS MATERIALIZED (SELECT e.key` + from + where +
+			` ORDER BY ` + order + ` LIMIT ? OFFSET ?) SELECT ` + prefixedCols("e") +
+			` FROM keys CROSS JOIN catalog_titles e WHERE e.key=keys.key ORDER BY ` + order
 		items, err = c.queryPagedTitles(ctx, sqlQ, append(append(fromArgs, args...), limit, offset)...)
 	}
 	if err != nil {

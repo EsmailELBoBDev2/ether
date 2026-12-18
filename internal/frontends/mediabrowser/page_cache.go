@@ -124,7 +124,7 @@ func (c *browseCache) wrap(next http.Handler, host frontend.Host, warm func(*htt
 		ctx = context.WithValue(ctx, detailWarmKey{}, &warmed)
 		ctx = context.WithValue(ctx, changingVersionMenuKey{}, &changingVersionMenu)
 		next.ServeHTTP(cap, r.WithContext(ctx))
-		if changingVersionMenu || cap.code != http.StatusOK || cap.buf.Len() == 0 || cap.buf.Len() > browseCacheMaxBody {
+		if changingVersionMenu || cap.code != http.StatusOK || cap.buf.Len() == 0 || cap.buf.Len() > browseCacheMaxBody || cap.Header().Get("Cache-Control") == "no-store" {
 			return
 		}
 		until, err := expiry.Resolve(ctx)

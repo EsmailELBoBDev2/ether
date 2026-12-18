@@ -206,6 +206,9 @@ func (s *Server) parse(next http.Handler) http.Handler {
 			return
 		}
 		ctx := withRequest(r.Context(), pr)
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			ctx = frontend.WithClientRead(ctx)
+		}
 		ctx = frontend.WithBrowseScope(ctx, browseScope(r, pr))
 		if s.plexMetaOn() {
 			ctx = frontend.WithPlexSaferRating(ctx)

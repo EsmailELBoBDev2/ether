@@ -413,6 +413,11 @@ func ExplicitPlay(ctx context.Context) bool {
 	return core.ExplicitPlay(ctx)
 }
 
+// WithClientRead marks a client read that should serve stored metadata during refresh.
+func WithClientRead(ctx context.Context) context.Context {
+	return core.WithClientRead(ctx)
+}
+
 // WithColdDetail identifies the single title page allowed a minimum cold fill.
 func WithColdDetail(ctx context.Context, key RatingKey) context.Context {
 	return core.WithColdDetail(ctx, key)

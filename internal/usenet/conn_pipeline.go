@@ -16,31 +16,35 @@ import (
 // response. It has not consumed its own article retry budget.
 var errPipelineUnanswered = errors.New("nntp: pipeline reply not reached")
 
-func (c *Conn) bodyPipelineStarted(ctx context.Context, ids []string, opt *yenc.DecodeOptions, progress func(yenc.Header, []byte), started func(), deliver func(int, *yenc.Part, error)) {
-	fail := func(from int, err error) {
-		for i := from; i < len(ids); i++ {
+func (c *Conn) bodyPipelineStarted(ctx context.Context, ids []string, opt *yenc.DecodeOptions, progress func(yenc.Header, []byte), started func(), depth int, next func(int) (string, func()), deliver func(int, *yenc.Part, error)) {
+	type command struct {
+		id, normalized string
+		sent           time.Time
+	}
+	pending := make([]command, len(ids), max(len(ids), depth))
+	fail := func(index int, err error) {
+		for offset := range pending {
 			replyErr := err
-			if i > from {
+			if offset > 0 {
 				replyErr = fmt.Errorf("%w: %w", errPipelineUnanswered, err)
 			}
-			deliver(i, nil, replyErr)
+			deliver(index+offset, nil, replyErr)
 		}
 	}
 	if len(ids) == 0 {
 		return
 	}
-	if len(ids) > 16 || c.inBody {
+	if len(ids) > 16 || depth > 16 || c.inBody {
 		fail(0, errors.New("nntp: invalid BODY pipeline window"))
 		return
 	}
-	normalized := make([]string, len(ids))
 	for i, id := range ids {
-		var err error
-		normalized[i], err = normalizeMessageID(id)
+		normalized, err := normalizeMessageID(id)
 		if err != nil {
 			fail(0, err)
 			return
 		}
+		pending[i] = command{id: id, normalized: normalized}
 	}
 	end, err := c.begin(ctx, c.commandTimeout)
 	if err != nil {
@@ -49,11 +53,9 @@ func (c *Conn) bodyPipelineStarted(ctx context.Context, ids []string, opt *yenc.
 	}
 	c.bodyStarted = false
 	start := time.Now()
-	for _, id := range normalized {
-		if c.onCommand != nil && (c.traceEnabled == nil || c.traceEnabled()) {
-			c.onCommand("BODY " + id)
-		}
-		if _, err = c.w.WriteString("BODY " + id + "\r\n"); err != nil {
+	for i := range pending {
+		pending[i].sent = start
+		if err = c.writeBody(pending[i].normalized); err != nil {
 			break
 		}
 	}
@@ -68,7 +70,25 @@ func (c *Conn) bodyPipelineStarted(ctx context.Context, ids []string, opt *yenc.
 	if started != nil {
 		started()
 	}
-	for i := range ids {
+	for i := 0; len(pending) > 0; i++ {
+		c.bodyStarted = false
+		c.firstBody, c.firstBodyMeasured = 0, false
+		if next != nil && len(pending) < depth && ctx.Err() == nil {
+			if id, sent := next(len(pending)); sent != nil {
+				normalized, writeErr := normalizeMessageID(id)
+				pending = append(pending, command{id: id, normalized: normalized, sent: time.Now()})
+				if writeErr == nil {
+					writeErr = c.sendBodyTail(ctx, normalized)
+				}
+				if writeErr != nil {
+					c.broken = true
+					fail(i, writeErr)
+					return
+				}
+				sent()
+			}
+		}
+		reply := pending[0]
 		var accepted atomic.Bool
 		end, err = c.beginInterrupt(ctx, c.commandTimeout, func() bool {
 			return accepted.Load() && context.Cause(ctx) != errPrefetchYield
@@ -78,10 +98,8 @@ func (c *Conn) bodyPipelineStarted(ctx context.Context, ids []string, opt *yenc.
 			fail(i, err)
 			return
 		}
-		c.bodyStarted = false
-		c.firstBody, c.firstBodyMeasured = 0, false
 		code, msg, err := c.readBodyStatus()
-		c.lastRTT = time.Since(start)
+		c.lastRTT = time.Since(reply.sent)
 		if err != nil {
 			c.broken = true
 			fail(i, end(err))
@@ -97,6 +115,7 @@ func (c *Conn) bodyPipelineStarted(ctx context.Context, ids []string, opt *yenc.
 				return
 			}
 			deliver(i, nil, err)
+			pending = pending[1:]
 			continue
 		}
 		c.bodyStarted = true
@@ -104,7 +123,7 @@ func (c *Conn) bodyPipelineStarted(ctx context.Context, ids []string, opt *yenc.
 		c.bodyInput.ctx, c.bodyInput.remaining = ctx, cancelledBodyDrainBytes
 		c.inBody = true
 		br := &BodyReader{c: c, end: end}
-		if len(ids) == 1 {
+		if i == 0 && len(ids) == 1 {
 			// Time to the first body byte, without consuming it; a stall
 			// later in the body belongs to the transfer. Peek takes bufio's
 			// read error, so it fails the body here as the decoder would.
@@ -124,7 +143,7 @@ func (c *Conn) bodyPipelineStarted(ctx context.Context, ids []string, opt *yenc.
 		if progress == nil {
 			part, derr = decodeBody(br, opt)
 		} else {
-			part, derr = decodeProgressiveBody(br, opt, msg, normalized[i], progress)
+			part, derr = decodeProgressiveBody(br, opt, msg, reply.normalized, progress)
 		}
 		cerr := br.Close()
 		c.bodyInput.ctx = nil
@@ -137,11 +156,31 @@ func (c *Conn) bodyPipelineStarted(ctx context.Context, ids []string, opt *yenc.
 			return
 		}
 		if derr != nil {
-			deliver(i, part, fmt.Errorf("%w: %s: %w", ErrCorrupt, ids[i], derr))
+			deliver(i, part, fmt.Errorf("%w: %s: %w", ErrCorrupt, reply.id, derr))
 		} else {
 			deliver(i, part, nil)
 		}
+		pending = pending[1:]
 	}
+}
+
+func (c *Conn) writeBody(id string) error {
+	if c.onCommand != nil && (c.traceEnabled == nil || c.traceEnabled()) {
+		c.onCommand("BODY " + id)
+	}
+	_, err := c.w.WriteString("BODY " + id + "\r\n")
+	return err
+}
+
+func (c *Conn) sendBodyTail(ctx context.Context, id string) error {
+	end, err := c.begin(ctx, c.commandTimeout)
+	if err != nil {
+		return err
+	}
+	if err = c.writeBody(id); err == nil {
+		err = c.w.Flush()
+	}
+	return end(err)
 }
 
 // Only a matching BODY echo may publish a prefix. A provider that cannot

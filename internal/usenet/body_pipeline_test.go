@@ -1160,3 +1160,57 @@ func TestCancelledBodyDrainBudget(t *testing.T) {
 		})
 	}
 }
+
+func TestBodyPipelineRefillsBeforeReadingTail(t *testing.T) {
+	dial := func(context.Context, string, string) (net.Conn, error) {
+		client, server := net.Pipe()
+		done := make(chan struct{})
+		t.Cleanup(func() {
+			client.Close()
+			server.Close()
+			<-done
+		})
+		go func() {
+			defer close(done)
+			defer server.Close()
+			_, _ = io.WriteString(server, "200 ready\r\n")
+			r := bufio.NewReader(server)
+			for i, want := range []string{"BODY <first@test>\r\n", "BODY <second@test>\r\n", "BODY <third@test>\r\n"} {
+				got, err := r.ReadString('\n')
+				if err != nil || got != want {
+					t.Errorf("command %d = %q, %v, want %q", i, got, err, want)
+					return
+				}
+				// Release the first reply after the initial two commands.
+				// The second reply waits for the command that refills its window.
+				if i > 0 {
+					_, _ = io.WriteString(server, strings.Repeat("430 missing\r\n", i))
+				}
+			}
+		}()
+		return client, nil
+	}
+	c, err := Dial(t.Context(), DialOptions{Host: "test", DialContext: dial})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	var delivered, sent int
+	c.bodyPipelineStarted(t.Context(), []string{"first@test", "second@test"}, nil, nil, nil, 2, func(outstanding int) (string, func()) {
+		if sent > 0 {
+			return "", nil
+		}
+		if delivered != 1 || outstanding != 1 {
+			t.Errorf("refill after %d replies with %d outstanding", delivered, outstanding)
+		}
+		return "third@test", func() { sent++ }
+	}, func(i int, _ *yenc.Part, err error) {
+		if i != delivered || !errors.Is(err, ErrNoSuchArticle) {
+			t.Errorf("reply %d after %d deliveries = %v", i, delivered, err)
+		}
+		delivered++
+	})
+	if delivered != 3 || sent != 1 {
+		t.Fatalf("delivered %d replies, sent %d refills", delivered, sent)
+	}
+}

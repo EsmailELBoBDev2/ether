@@ -574,33 +574,91 @@ func (p *pool) bodyWorker(prio core.Priority) {
 			}
 		}
 		p.bodyMu.Unlock()
-		p.runBodyBatchContext(commandCtx, c, batch, prio)
+		p.runBodyBatchContext(commandCtx, c, batch, prio, depth)
 		if yield != nil {
 			yield(nil)
 		}
 	}
 }
 
+// takeBodyTail uses an existing slot and leaves queued work for free sockets
+// and higher priorities. Prefetch, solo work and recovery probes use depth one.
+func (p *pool) takeBodyTail(key bodyKey, until time.Time, depth, outstanding int) *bodyFlight {
+	p.bodyMu.Lock()
+	defer p.bodyMu.Unlock()
+	prio := key.prio
+	ss, admission := p.sem.stats(), p.bodyAdmission.stats()
+	if prio == core.PriorityReadahead && (ss.Size < 2 || outstanding >= 2 && !time.Now().Before(until)) {
+		return nil
+	}
+	for higher := core.PriorityLive; higher < prio; higher++ {
+		if len(p.bodyQueue[higher]) > 0 || ss.Waiting[higher] > 0 || admission.Waiting[higher] > 0 {
+			return nil
+		}
+	}
+	q := p.bodyQueue[prio]
+	spare := min(p.bodyWorkers[prio]-p.bodyClaimed[prio], p.sem.available(prio, until))
+	matches := func(f *bodyFlight) bool {
+		return !f.solo && f.key.group == key.group && f.key.decodeLimit == key.decodeLimit && f.ctx.Err() == nil
+	}
+	index := -1
+	if prio == core.PriorityReadahead && depth == 2 && p.raisedBodies > 0 && p.pipelinePays() {
+		for i := len(q) - 1; i >= spare; i-- {
+			if q[i].raised && matches(q[i]) {
+				index = i
+				break
+			}
+		}
+	}
+	if index < 0 {
+		for i := 0; i < len(q)-spare; i++ {
+			if !q[i].raised && matches(q[i]) {
+				index = i
+				break
+			}
+		}
+	}
+	if index < 0 {
+		return nil
+	}
+	f := q[index]
+	p.bodyQueue[prio] = slices.Delete(q, index, index+1)
+	f.connected = true
+	if f.connecting != nil {
+		close(f.connecting)
+		f.connecting = nil
+	}
+	return f
+}
+
 // runBodyBatch sends batch on c. A raised read-ahead BODY after the first is
 // marked behind until the reply ahead of it arrives, for live reads to bypass.
 func (p *pool) runBodyBatch(c *Conn, batch []*bodyFlight, prio core.Priority) {
-	p.runBodyBatchContext(context.Background(), c, batch, prio)
+	p.runBodyBatchContext(context.Background(), c, batch, prio, len(batch))
 }
 
-func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bodyFlight, prio core.Priority) {
+func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bodyFlight, prio core.Priority, depth int) {
 	reused := c.uses > 0 || !c.idleSince.IsZero()
 	c.uses += len(batch)
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	var alive atomic.Int32
-	alive.Store(int32(len(batch)))
 	stops := make([]func() bool, 0, len(batch))
-	for _, f := range batch {
+	watch := func(f *bodyFlight) {
+		alive.Add(1)
 		stops = append(stops, context.AfterFunc(f.ctx, func() {
 			if alive.Add(-1) == 0 {
 				cancel()
 			}
 		}))
+	}
+	// Register the initial window before any cancellation can take it to zero.
+	alive.Store(1)
+	for _, f := range batch {
+		watch(f)
+	}
+	if alive.Add(-1) == 0 {
+		cancel()
 	}
 	defer func() {
 		for _, stop := range stops {
@@ -662,6 +720,33 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 			}
 		}
 	}
+	key := batch[0].key
+	until := burstUntil(batch[0].ctx)
+	pipelined := len(batch) > 1
+	next := func(outstanding int) (string, func()) {
+		f := p.takeBodyTail(key, until, depth, outstanding)
+		if f == nil {
+			return "", nil
+		}
+		batch = append(batch, f)
+		watch(f)
+		if spans != nil {
+			spans = append(spans, beginBodySpan(f.ctx, p, prio, false))
+		}
+		return f.key.id, func() {
+			p.bodyMu.Lock()
+			f.started, f.behind, f.startedAt = true, f.raised, time.Now()
+			p.bodyMu.Unlock()
+			c.uses++
+			if !pipelined {
+				p.bodyPipelined.Add(1)
+				pipelined = true
+			}
+			p.bodyPipelined.Add(1)
+		}
+	}
+	// Keep the rolling window separate from the caller's initial batch.
+	batch = slices.Clone(batch)
 	c.wireConn.onRead = batch[0].transfer.Receive
 	c.bodyPipelineStarted(ctx, ids, opt, report, func() {
 		p.bodyMu.Lock()
@@ -674,17 +759,33 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 		if p.onBatchStarted != nil {
 			p.onBatchStarted()
 		}
-	}, func(i int, part *yenc.Part, err error) {
-		f := batch[i]
-		if i+1 < len(batch) {
-			c.wireConn.onRead = batch[i+1].transfer.Receive
+	}, depth, next, func(i int, part *yenc.Part, err error) {
+		f := batch[0]
+		last := len(batch) == 1
+		if !last {
+			defer func() {
+				batch[0] = nil
+				batch = batch[1:]
+				if stops[0]() {
+					alive.Add(-1)
+				}
+				stops[0] = nil
+				stops = stops[1:]
+				if spans != nil {
+					spans[0] = nil
+					spans = spans[1:]
+				}
+			}()
+		}
+		if !last {
+			c.wireConn.onRead = batch[1].transfer.Receive
 		} else {
 			c.wireConn.onRead = nil
 		}
 		err = articleDecodeError(err, p.o.MaxArticleSize, limit)
-		if i+1 < len(batch) {
+		if !last {
 			p.bodyMu.Lock()
-			next := batch[i+1]
+			next := batch[1]
 			next.behind = false
 			if next.front != nil {
 				close(next.front)
@@ -695,7 +796,7 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 		bodyStarted := c.bodyStarted
 		var span *bodySpan
 		if spans != nil {
-			span = spans[i]
+			span = spans[0]
 		}
 		f.wire += span.end(f.ctx, &wire, part, f.poolWait, err)
 		if err != nil && bodyStarted {
@@ -707,7 +808,7 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 			// playback first, and requeueBodies promotes any joined live reader.
 			p.commandFailed(c, err, false, ctx)
 			replay = append(replay, f)
-			lastReplayed = i == len(batch)-1
+			lastReplayed = last
 			return
 		}
 		if err != nil {
@@ -719,7 +820,7 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 			f.solo = true
 			replay = append(replay, f)
 			timedOutTail = timedOutTail || isTimeoutError(err)
-			lastReplayed = i == len(batch)-1
+			lastReplayed = last
 			return
 		}
 		if err != nil {
@@ -743,7 +844,7 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 			if errors.Is(err, errStaleReuse) && !f.staleRetried && f.ctx.Err() == nil {
 				f.staleRetried = true
 				replay = append(replay, f)
-				lastReplayed = i == len(batch)-1
+				lastReplayed = last
 				return
 			}
 		} else {
@@ -752,8 +853,8 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 			p.articles.Add(1)
 			p.latMu.Lock()
 			p.latency.add(c.lastRTT)
-			p.fetching.add(time.Since(start))
-			if len(batch) == 1 && c.firstBodyMeasured {
+			p.fetching.add(time.Since(f.startedAt))
+			if c.firstBodyMeasured {
 				p.firstByte.add(c.firstBody)
 			}
 			if i == 0 {
@@ -766,7 +867,7 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 			err = f.ctx.Err()
 			part = nil
 		}
-		if i == len(batch)-1 {
+		if last {
 			lastPart, lastErr = part, err
 		} else {
 			p.completeBody(f, part, err)
@@ -789,7 +890,7 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 		p.requeueBodies(replay, prio)
 	}
 	if !lastReplayed {
-		p.completeBody(batch[len(batch)-1], lastPart, lastErr)
+		p.completeBody(batch[0], lastPart, lastErr)
 	}
 }
 

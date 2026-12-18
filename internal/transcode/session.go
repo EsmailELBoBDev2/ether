@@ -351,7 +351,7 @@ type sessionDelivery struct {
 	done                []map[int]bool      // finished segments per track
 	inflight            map[int]int         // segment -> in-flight GETs
 	inflightTracks      map[int]map[int]int // segment -> track -> in-flight GETs
-	lastReq             int                 // confirmed playback position used by pruning
+	lastReq             int                 // playback position used by pruning
 	playheadSeq         uint64
 	fetchHead           int
 	hasFetchHead        bool

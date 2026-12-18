@@ -2983,10 +2983,19 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 		expected.sessionID = p.sessionID
 	}
 	settingsMatch := p.sameHLSStartSettings(expected, entry, startPR, reboundPrior)
-	if settingsMatch && !reboundPrior && entry != nil && entry.started && ps != nil && ps.ReplacementRestartHeight == 0 &&
+	if ok && !reboundPrior && entry != nil && entry.started && ps != nil && ps.ReplacementRestartHeight == 0 &&
 		!entry.requested.restartEncoder && entry.offset == p.offset {
 		if existing, ok := s.plexHLSSession(p.sessionID); ok && existing != nil && !frontend.OutputStopped(existing) {
-			if waited, err := frontend.WaitHLSHeaderRecovery(ctx, existing); waited {
+			// The admitted source fields are stored by prepare, not supplied
+			// by the loader. The source binding was checked above.
+			resume := p
+			resume.sourceRevision, resume.sourceRelease = expected.sourceRevision, expected.sourceRelease
+			reuse := resume.sameHLSStartSettings(expected, entry, startPR, false) && resumeHLSStart(existing)
+			var err error
+			if !reuse && settingsMatch {
+				reuse, err = frontend.WaitHLSHeaderRecovery(ctx, existing)
+			}
+			if reuse {
 				if err != nil {
 					w.Header().Set("Retry-After", "1")
 					writePlaybackStatus(w, http.StatusServiceUnavailable)
@@ -3077,6 +3086,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	decideDur := time.Since(decideStarted)
 	if existing, ok := s.plexHLSSession(p.sessionID); ok && existing != nil {
 		if entry.started && !entry.requested.restartEncoder && entry.offset == p.offset && !frontend.OutputStopped(existing) {
+			resumeHLSStart(existing)
 			dec = liveSessionDecision(existing, dec)
 			s.rebindSessionTranscode(entry)
 			s.notePlexEncoder(p.sessionID, frontend.StreamHLS, dec, p.offset)
@@ -3189,6 +3199,11 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 		"total_ms", time.Since(startHLSReqStarted).Milliseconds(),
 	)
 	writeMasterPlaylist(w, r, body)
+}
+
+func resumeHLSStart(output frontend.HLSSession) bool {
+	resumable, ok := output.(interface{ ResumeHLSStart() bool })
+	return ok && resumable.ResumeHLSStart()
 }
 
 func plexQualityPinned(q url.Values, auto bool) bool {

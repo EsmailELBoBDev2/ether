@@ -201,10 +201,9 @@ func (s *Session) throttleLocked() {
 	// limits still pause and stop the run as before.
 	want := s.subtitleDemandLocked(r.track)
 	subtitlePending := want > r.maxDone
-	// A player can stop reading an already published segment when it
-	// pauses while its next GET is waiting on the encoder. That older
-	// response still owns the playhead. Let the missing GET wake this run
-	// without advancing the playhead or opening a new encode for a seek.
+	// A player can pause while its next GET is waiting on the encoder.
+	// Let that GET wake this run even when the paused player retains its
+	// delivery window.
 	mediaPending := s.proto == core.ProtocolHLS && !s.liveInput && s.runHasMediaDemandLocked(r)
 
 	// SIGSTOP on the ffmpeg pid does not always stop a VideoToolbox encode.
@@ -403,7 +402,7 @@ func (s *Session) aheadLimit() int {
 
 // pruneLocked deletes finished segments well behind the playhead (and, when
 // throttling bounds the encoder, stale ones far ahead of it) to bound disk
-// use. The playhead advances as segments are delivered. A prefetch of
+// use. The playhead follows playback demand. A prefetch of
 // the encoder's newest segment does not move it, so the segment the client
 // is still waiting on is not evicted to make room for the encoder head.
 func (s *Session) pruneLocked() {

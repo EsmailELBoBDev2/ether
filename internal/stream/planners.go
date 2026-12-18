@@ -948,10 +948,14 @@ func (b *builder) planRAROrdered(ctx context.Context, vols []*postedFile) (*plan
 		if (k > 0 && rarVolumeClaimsFirst(v)) || (v.Number >= 0 && v.Number != k) {
 			return nil, nil
 		}
-		if len(v.Files) == 0 || v.Files[0].Name != main.Name || !v.Files[0].SplitBefore {
+		if v.Format != v0.Format || len(v.Files) == 0 {
 			return nil, nil
 		}
-		return &v.Files[0], nil
+		f := &v.Files[0]
+		if f.Name != main.Name || !f.SplitBefore || !f.Stored || f.Encrypted || f.Solid || f.Dir || f.NonRegular {
+			return nil, nil
+		}
+		return f, nil
 	}
 	f1, err := read(1)
 	if err != nil {
@@ -963,7 +967,8 @@ func (b *builder) planRAROrdered(ctx context.Context, vols []*postedFile) (*plan
 			return nil, err
 		}
 	}
-	if f1 == nil || fl == nil || fl.SplitAfter {
+	if f1 == nil || fl == nil || fl.SplitAfter || f1.SplitAfter != (n > 2) ||
+		!main.Stored || main.Solid || main.Dir || main.NonRegular {
 		return b.rarFullScan(ctx, vols)
 	}
 
@@ -985,13 +990,16 @@ func (b *builder) planRAROrdered(ctx context.Context, vols []*postedFile) (*plan
 	}
 	p := newPlan(b.rel, kindRAR, path.Base(main.Name), main.UnpackedSize, vols, info, verified)
 	p.member = main.Name
+	p.uniformRAR = true
+	p.rarFormat = v0.Format
+	p.rarTail = n
+	p.extendRARAnchors()
 	if err := p.init(); err != nil {
-		// The uniform model does not add up: learn every volume.
-		if debuggate.Enabled(ctx, b.e.log) {
-			b.e.log.Debug("rar uniform layout rejected; reading all volume headers", "outcome", logredact.ErrorKind(err))
-		}
-		if err := p.rebuildExact(ctx, verifier{e: b.e, prio: b.prio, fo: b.fo}); err != nil {
-			return nil, err
+		// Even when the middle does not fit the model, the header-proven
+		// head and tail are enough to open an ordinary video and probe it.
+		// Resolve the middle only if a read actually needs it.
+		if core.DiscNavigation(ctx) || isISOName(p.name) || !p.initRARAnchors() {
+			return b.rarFullScan(ctx, vols)
 		}
 	}
 	return p, nil
@@ -1097,11 +1105,14 @@ func (b *builder) rarFullScan(ctx context.Context, vols []*postedFile) (*plan, e
 		}); err != nil {
 			return nil, err
 		}
-	} else if err := b.heads(ctx, vols); err != nil {
-		return nil, err
 	}
 	parsed := make([]*archive.RARVolume, len(vols))
 	err := b.parallel(ctx, len(vols), func(ctx context.Context, k int) error {
+		// Parse while the first article is hot. Warming the entire set
+		// before parsing evicts the earliest articles on large archives.
+		if _, err := b.e.segment(ctx, b.rel, vols[k], 0, b.prio, b.fo); err != nil {
+			return err
+		}
 		v, err := archive.ReadRARVolume(b.reader(ctx, vols[k]), vols[k].Size(), b.rarOptionsFor(ctx, vols[k], 0))
 		if err != nil {
 			return fmt.Errorf("stream: rar volume %d (%s): %w", k+1, vols[k].Name(), err)

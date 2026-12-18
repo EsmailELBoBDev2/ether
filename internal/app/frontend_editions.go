@@ -356,14 +356,45 @@ func (s surfaceEditions) VersionSlots(ctx context.Context, req core.ResolveReque
 	}
 	req.StepAside = s.stepAsideHolds(req.Client.Protocol, req.Title)
 	versions, err := s.app.resolver.VersionSlots(ctx, req, max, labels)
-	if err == nil && s.app.playback != nil && (labels || req.Title != nil && core.CanReadTitleTrackFacts(ctx, req.Title.Key)) {
-		versions = s.app.playback.WithCachedVariantInfo(ctx, req.User, req.Title, versions)
-		applyMenuResume(req, versions, resume)
+	if err == nil && s.app.playback != nil {
+		if labels {
+			versions = s.app.playback.WithCachedVariantInfo(ctx, req.User, req.Title, versions)
+			applyMenuResume(req, versions, resume)
+		} else if req.Title != nil && core.CanReadTitleTrackFacts(ctx, req.Title.Key) && s.app.cfg.Read().RemuxDB.Enabled {
+			s.enrichListedVersionFacts(ctx, req, max, versions)
+		}
 	}
 	if labels {
 		s.app.projectVersionAudio(ctx, req, versions)
 	}
 	return versions, err
+}
+
+// enrichListedVersionFacts uses the concrete cached releases to look up
+// tracks while retaining each lightweight slot's issued identity.
+func (s surfaceEditions) enrichListedVersionFacts(ctx context.Context, req core.ResolveRequest, max int, versions []core.ReleaseVariant) {
+	if len(versions) == 0 {
+		return
+	}
+	cached := s.app.resolver.CachedVersionSlotSources(ctx, req, max)
+	sources := slices.Clone(versions)
+	for i := range sources {
+		v := &sources[i]
+		if !core.IsExplicitVersionSlotSelector(v.Release.ID) && v.Release.ID != "" {
+			continue
+		}
+		if at := slices.IndexFunc(cached, func(candidate core.ReleaseVariant) bool {
+			return candidate.ID == v.ID && candidate.Release.ID != "" && candidate.Release.ID != candidate.ID
+		}); at >= 0 {
+			*v = cached[at]
+		}
+	}
+	facts := s.app.playback.WithCachedVariantInfo(ctx, req.User, req.Title, sources)
+	for i := range facts {
+		if facts[i].Info.ExternalProbe {
+			versions[i].Info, versions[i].SourceEstimate = facts[i].Info, facts[i].SourceEstimate
+		}
+	}
 }
 
 func (s surfaceEditions) CachedDiscVariants(ctx context.Context, observed map[core.RatingKey]core.ReleaseVariant) map[core.RatingKey][]core.ReleaseVariant {

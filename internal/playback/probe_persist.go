@@ -618,7 +618,8 @@ func (m *Manager) WithCachedVariantInfo(ctx context.Context, user *core.User, ti
 			if found {
 				out[i].Info = info
 			}
-			if out[i].Info.Estimated {
+			if out[i].Info.Estimated || (!found && !out[i].Info.HasPlayableMedia() && core.CanReadTitleTrackFacts(ctx, title.Key) &&
+				(probeRel.Protocol == core.ProtocolTorrent || probeRel.TorrentInfoHash() != "")) {
 				m.enrichVariantEstimate(ctx, user, &out[i], title, probeRel)
 			}
 			if out[i].Release.Size <= 0 {
@@ -685,6 +686,7 @@ func (m *Manager) enrichVariantEstimate(ctx context.Context, user *core.User, v 
 	if !info.Estimated {
 		if info.ExternalProbe {
 			estimate := v.Info
+			estimate.Estimated = true
 			v.SourceEstimate = &estimate
 		}
 		v.Info = info

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,6 +37,8 @@ type BrowseQuery struct {
 	ProjectedReleaseOldest   time.Time
 	ProjectedReleaseUpcoming time.Time
 	TitleFilter              *core.Filter
+	ShelfPolicy              *TitleRankPolicy
+	ViewerHistoryOnly        bool
 	Policy                   *libraryfilter.Filter
 	TabPolicy                *libraryfilter.Filter
 	ViewerID                 int64
@@ -216,6 +219,9 @@ type browseDriver struct {
 type browseQueryPlan struct {
 	driver           *browseDriver
 	collectionDriver *browseDriver
+	shelfRelease     *shelfReleaseScope
+	shelfRatingBand  bool
+	shelfDigital     *shelfDigitalRelease
 	collectionID     int64
 	ratingCap        int
 	scoreFloor       int
@@ -230,6 +236,13 @@ type browseQueryPlan struct {
 }
 
 func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageArgs []any, orderBy string, limitPlusOne int, offsets ...int) (string, []any) {
+	if p.shelfRatingBand && len(offsets) == 0 && strings.Contains(orderBy, ",") &&
+		slices.Contains(shelfRatingSorts, strings.TrimPrefix(strings.Fields(orderBy)[0], "i.")) {
+		return p.shelfRatingPage(isPG, cols, pageWhere, pageArgs, orderBy, limitPlusOne)
+	}
+	if p.shelfRelease != nil && len(offsets) == 0 {
+		return p.shelfReleasePage(isPG, cols, pageWhere, pageArgs, orderBy, limitPlusOne, 0)
+	}
 	if p.collectionID > 0 {
 		if strings.HasPrefix(orderBy, "i.updated_at ") || strings.HasPrefix(orderBy, "i.rating_key ") {
 			where, args := collectionPredicate(p.collectionID, p.libraryID)
@@ -500,7 +513,16 @@ func (s *Service) buildBrowsePlan(
 	limit int,
 	tally browseTallyInfo,
 ) (browseQueryPlan, error) {
-	driveFacetFromSort := shouldDriveFacetFromSortIndex(tally, col, kind, desc, defaultDesc, level, q.Levels, q.AnyLevel, limit)
+	var shelfRelease *shelfReleaseScope
+	var shelfDigital *shelfDigitalRelease
+	shelfRatingBand := q.ShelfPolicy != nil && q.CollectionID == 0 && level != "" && len(q.Levels) == 0 &&
+		parentRef == "" && contentrating.EnforceLevelOf(q.MaxContentRating) > 0
+	if q.ShelfPolicy != nil && q.ShelfPolicy.Viewer.DigitalOnly && len(q.ShelfPolicy.LevelTypes) == 1 &&
+		len(q.ShelfPolicy.LevelTypes[core.TypeMovie]) != 0 {
+		viewer := q.ShelfPolicy.Viewer
+		shelfDigital = &shelfDigitalRelease{viewer.ReleaseCutoff, viewer.Now, viewer.AllowUpcoming}
+	}
+	driveFacetFromSort := q.ShelfPolicy == nil && shouldDriveFacetFromSortIndex(tally, col, kind, desc, defaultDesc, level, q.Levels, q.AnyLevel, limit)
 
 	var (
 		filterWhere       strings.Builder
@@ -548,7 +570,22 @@ func (s *Service) buildBrowsePlan(
 			collectionClauses = clauses
 
 			driverIdx := -1
-			if parentRef == "" {
+			if q.ShelfPolicy != nil {
+				blocked := q.ShelfPolicy.Viewer.BlockedGenres
+				for _, clause := range clauses {
+					if clause.kind != clauseText || clause.negate || !isTalliedTextType(types[clause.key]) {
+						continue
+					}
+					if slices.Contains(titleGenreAliases, clause.key) && shelfGenresAllBlocked(clause.vals, blocked) {
+						return browseQueryPlan{empty: true}, nil
+					}
+					if q.CollectionID == 0 && col == "released" && level != "" && len(q.Levels) == 0 && parentRef == "" &&
+						(shelfRelease == nil || len(clause.vals) < len(shelfRelease.values)) {
+						shelfRelease = &shelfReleaseScope{level: level, field: clause.key, values: clause.vals}
+					}
+				}
+			}
+			if parentRef == "" && shelfRelease == nil {
 				var tallyEmpty bool
 				driverIdx, tallyEmpty = pickBrowseDriver(clauses, tally)
 				if tallyEmpty {
@@ -638,7 +675,7 @@ func (s *Service) buildBrowsePlan(
 	// Base filter predicate.
 	var bw strings.Builder
 	baseArgs := []any{int64(q.LibraryID)}
-	if !isPG && col != "seq" && (q.MemberRefs != nil || driveFromFields && parentRef == "" && kind != "field" && !q.seek) {
+	if !isPG && !shelfRatingBand && col != "seq" && (q.MemberRefs != nil || driveFromFields && parentRef == "" && kind != "field" && !q.seek) {
 		bw.WriteString(`i.library_id + 0 = ?`)
 	} else {
 		bw.WriteString(`i.library_id = ?`)
@@ -709,6 +746,15 @@ func (s *Service) buildBrowsePlan(
 			bw.WriteString(" AND (" + predicate + ")")
 			baseArgs = append(baseArgs, args...)
 		}
+	}
+	if q.ShelfPolicy != nil {
+		duration := positiveRankField(isPG, q.ShelfPolicy.DurationFields(), true)
+		popularity := positiveRankField(isPG, []string{"popularity", "fans", "listeners"}, false)
+		rank := *q.ShelfPolicy
+		rank.ProbeGenreByItem = true
+		predicate, args := rank.predicate(store.DialectOf(s.db), memberKeySQL(q.CollectionID > 0), popularity, duration)
+		bw.WriteString(" AND (" + predicate + ")")
+		baseArgs = append(baseArgs, args...)
 	}
 	if q.ProjectedVisibility != "" {
 		bw.WriteString(" AND (" + q.ProjectedVisibility + ")")
@@ -797,6 +843,9 @@ func (s *Service) buildBrowsePlan(
 		projectedCount:   (q.ProjectedVisibility != "" || !q.ProjectedReleaseOldest.IsZero()) && (!driveFromFields || q.seek),
 		driver:           driver,
 		collectionDriver: collectionDriver,
+		shelfRelease:     shelfRelease,
+		shelfRatingBand:  shelfRatingBand,
+		shelfDigital:     shelfDigital,
 		baseWhere:        bw.String(),
 		baseArgs:         baseArgs,
 		viewerID:         viewerID,
@@ -808,16 +857,6 @@ func (s *Service) buildBrowsePlan(
 // child-scoped totals execute an exact COUNT(*) with the same WHERE clauses,
 // so a filtered total is never a capped count presented as the total.
 func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error) {
-	return s.browse(ctx, q, MaxBrowseLimit)
-}
-
-// BrowseShelfWindow reads an existing candidate scan window in one pass.
-// The caller supplies the shelf scan limit, which can exceed a public page.
-func (s *Service) BrowseShelfWindow(ctx context.Context, q BrowseQuery) (BrowsePage, error) {
-	return s.browse(ctx, q, q.Limit)
-}
-
-func (s *Service) browse(ctx context.Context, q BrowseQuery, maxLimit int) (BrowsePage, error) {
 	if s == nil || s.db == nil {
 		return BrowsePage{}, fmt.Errorf("pluginitems: nil service")
 	}
@@ -833,8 +872,8 @@ func (s *Service) browse(ctx context.Context, q BrowseQuery, maxLimit int) (Brow
 	if limit <= 0 {
 		limit = DefaultBrowseLimit
 	}
-	if maxLimit > 0 && limit > maxLimit {
-		limit = maxLimit
+	if limit > MaxBrowseLimit {
+		limit = MaxBrowseLimit
 	}
 
 	col, kind, desc, defaultDesc := parseBrowseSort(q)
@@ -864,7 +903,7 @@ func (s *Service) browse(ctx context.Context, q BrowseQuery, maxLimit int) (Brow
 			return BrowsePage{}, errInvalidPageCursor
 		}
 	}
-	hasFacets := q.TitleFilter != nil || hasActiveFacets(q.Facets) || hasActiveFacets(q.AllFacets) || hasActiveFacets(q.ExcludeFacets) || hasActiveAnyGroups(q.AnyGroups) || len(q.Empty) > 0 || hasActiveExcludeQuery(q.ExcludeQuery) || !q.Policy.Passive() || !q.TabPolicy.Passive() || q.Hidden || q.PersonID > 0 || len(q.Levels) > 0 || q.AnyLevel || q.Watched != nil || q.MaxContentRating != "" || len(q.ExcludeKeys) > 0 || q.ReleaseFrom != nil
+	hasFacets := q.ShelfPolicy != nil || q.TitleFilter != nil || hasActiveFacets(q.Facets) || hasActiveFacets(q.AllFacets) || hasActiveFacets(q.ExcludeFacets) || hasActiveAnyGroups(q.AnyGroups) || len(q.Empty) > 0 || hasActiveExcludeQuery(q.ExcludeQuery) || !q.Policy.Passive() || !q.TabPolicy.Passive() || q.Hidden || q.PersonID > 0 || len(q.Levels) > 0 || q.AnyLevel || q.Watched != nil || q.MaxContentRating != "" || len(q.ExcludeKeys) > 0 || q.ReleaseFrom != nil
 
 	// Probe O(1) item/field tallies before building the page query so single
 	// tallied facets answer totals without COUNT(*), empty buckets return
@@ -1387,7 +1426,7 @@ func (s *Service) browseTallyProbe(ctx context.Context, q BrowseQuery, parentRef
 	if hasActiveExcludeQuery(q.ExcludeQuery) {
 		return browseTallyInfo{}, nil
 	}
-	noExtraFilters := q.ProjectedVisibility == "" && q.ProjectedReleaseOldest.IsZero() && q.Policy.Passive() && q.TabPolicy.Passive() && !q.Hidden && q.PersonID <= 0 && q.Watched == nil && q.MaxContentRating == "" && len(q.ExcludeKeys) == 0
+	noExtraFilters := q.ShelfPolicy == nil && q.ProjectedVisibility == "" && q.ProjectedReleaseOldest.IsZero() && q.Policy.Passive() && q.TabPolicy.Passive() && !q.Hidden && q.PersonID <= 0 && q.Watched == nil && q.MaxContentRating == "" && len(q.ExcludeKeys) == 0
 	if parentRef != "" {
 		if !noExtraFilters || hasActiveFacets(q.Facets) || hasActiveFacets(q.AllFacets) || hasActiveFacets(q.ExcludeFacets) || hasActiveAnyGroups(q.AnyGroups) {
 			return browseTallyInfo{}, nil

@@ -15,9 +15,21 @@ import (
 )
 
 type TitleRankPolicy struct {
-	Viewer     libraryfilter.PluginTitlePolicy
-	Decl       plugins.MediaKindMeta
-	LevelTypes map[core.MediaType][]string
+	Viewer           libraryfilter.PluginTitlePolicy
+	Decl             plugins.MediaKindMeta
+	LevelTypes       map[core.MediaType][]string
+	ProbeGenreByItem bool
+}
+
+// DurationFields returns the plugin fields used by title runtime projection.
+func (p TitleRankPolicy) DurationFields() []string {
+	var fields []string
+	for _, f := range p.Decl.Fields {
+		if f.Type == "duration" {
+			fields = append(fields, f.Key)
+		}
+	}
+	return append(fields, "duration", "runtime", "length")
 }
 
 func (p TitleRankPolicy) predicate(d store.Dialect, key, popularity, duration string) (string, []any) {
@@ -55,7 +67,7 @@ func (p TitleRankPolicy) predicate(d store.Dialect, key, popularity, duration st
 		args = append(args, string(keys))
 	}
 	if len(viewer.BlockedGenres) > 0 {
-		match, bind := titleGenrePredicate(d, extraGenres, viewer.BlockedGenres)
+		match, bind := titleGenrePredicate(d, extraGenres, viewer.BlockedGenres, p.ProbeGenreByItem)
 		common = append(common, "NOT ("+match+")")
 		args = append(args, bind...)
 	}

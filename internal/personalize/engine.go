@@ -816,15 +816,6 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	}
 	m, chartVersion := withSharedChart(m, shared)
 	m, libraryCandidates, libraryViewer := e.libraryCandidates(ctx, &u, section, hc, m)
-	if m == nil && core.HomeWaitsForModel(ctx) {
-		// The page lookup already requested the models. When the local pool
-		// also has no rows, let this build join their first publication.
-		m, shared = e.waitForPageModel(ctx, &u, hc, exclusionSig)
-		m, chartVersion = withSharedChart(m, shared)
-	}
-	if core.HomeWaitsForModel(ctx) && (m == nil || m.degraded && len(m.rows) == 0) {
-		core.ReportHomeWorkPending(ctx)
-	}
 	if m == nil {
 		return p
 	}

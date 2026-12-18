@@ -524,7 +524,44 @@ DROP FUNCTION plugin_search_vector(text, tsvector);
 	if _, err := db.ExecContext(ctx, titleGenreRollback); err != nil {
 		t.Fatalf("rollback title genre triggers: %v", err)
 	}
+	for _, field := range shelfRatingSorts {
+		for _, dir := range []string{"ASC", "DESC"} {
+			if _, err := db.ExecContext(ctx, "DROP INDEX IF EXISTS "+shelfRatingIndex(field, dir)); err != nil {
+				t.Fatalf("rollback shelf rating index: %v", err)
+			}
+		}
+	}
+	// These triggers belong to their source tables, so dropping the
+	// maintained shelf tables alone would leave dangling trigger bodies.
+	for _, trigger := range []struct{ table, suffix string }{
+		{"plugin_item_fields", "shelf_release_add"},
+		{"plugin_item_fields", "shelf_release_remove"},
+		{"plugin_item_fields", "shelf_release_replace"},
+		{"plugin_items", "shelf_release_move"},
+		{"plugin_items", "shelf_release_remove"},
+		{"plugin_item_parts", "shelf_count_add"},
+		{"plugin_item_parts", "shelf_count_delete"},
+		{"plugin_item_parts", "shelf_count_move"},
+		{"plugin_item_members", "shelf_count_add"},
+		{"plugin_item_members", "shelf_count_delete"},
+		{"plugin_item_members", "shelf_count_move"},
+		{"plugin_items", "shelf_count_activate"},
+		{"plugin_items", "shelf_count_deactivate"},
+	} {
+		name := trigger.table + "_" + trigger.suffix
+		ddl := "DROP TRIGGER IF EXISTS " + name
+		if store.DialectOf(db) == store.Postgres {
+			ddl += " ON " + trigger.table + "; DROP FUNCTION IF EXISTS " + name + "();"
+		}
+		if _, err := db.ExecContext(ctx, ddl); err != nil {
+			t.Fatalf("rollback shelf trigger %s: %v", name, err)
+		}
+	}
 	for _, stmt := range []string{
+		`DROP INDEX IF EXISTS plugin_collection_facet_counts_order`,
+		`DROP TABLE IF EXISTS plugin_shelf_text_release`,
+		`DROP INDEX IF EXISTS plugin_item_members_reverse`,
+		`DROP TABLE IF EXISTS plugin_shelf_item_count`,
 		`DROP TABLE IF EXISTS plugin_item_person_tally`,
 		`DROP INDEX IF EXISTS plugin_item_field_tally_count`,
 		`DROP INDEX IF EXISTS plugin_item_field_tally_name`,

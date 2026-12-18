@@ -81,7 +81,7 @@ func insertTitleGenreIndex(pg bool, from string) string {
 		" WHERE f.key IN " + keys + " AND " + predicate + " AND " + value + "<>'';\n"
 }
 
-func titleGenrePredicate(d store.Dialect, extraFields, genres []string) (string, []any) {
+func titleGenrePredicate(d store.Dialect, extraFields, genres []string, byItem ...bool) (string, []any) {
 	values := foldProjectionValues(genres)
 	match, bind := store.FoldInSQL(d, "g.genre", values)
 	if d == store.Postgres {
@@ -92,6 +92,9 @@ func titleGenrePredicate(d store.Dialect, extraFields, genres []string) (string,
 		bind = append(append([]any(nil), bind...), bind...)
 	}
 	sql := "i.item_ref IN (SELECT g.item_ref FROM plugin_title_genres g WHERE " + match + ")"
+	if len(byItem) != 0 && byItem[0] {
+		sql = "EXISTS (SELECT 1 FROM plugin_title_genres g WHERE g.item_ref=i.item_ref AND " + match + " LIMIT 1 OFFSET 0)"
+	}
 	if len(extraFields) > 0 {
 		match, args := store.FoldInSQL(d, "g.value", values)
 		sql = "(" + sql + " OR EXISTS (SELECT 1 FROM (" + projectedTextValues(d, extraFields) + ") g WHERE " + match + "))"

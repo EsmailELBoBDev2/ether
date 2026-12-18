@@ -38,6 +38,10 @@ func deferredPostgresIndexes(m migration) []upgradeIndex {
 		if m.version != 36 {
 			return nil
 		}
+	case "pluginitems":
+		if m.version != 77 && m.version != 80 {
+			return nil
+		}
 	case "stats":
 		if m.version != 39 {
 			return nil

@@ -121,7 +121,14 @@ func (s *Service) BrowseBatch(ctx context.Context, queries []BrowseQuery) ([]Bro
 			seenRef := make(map[core.ItemRef]struct{}, len(active)*8)
 			isPG := store.DialectOf(s.db) == store.Postgres
 
-			readBatch := func(active []int, releaseRange int) error {
+			releaseSpans := make(map[int][]browseRange)
+			for _, i := range active {
+				e := &eligible[i]
+				if e.col == "released" {
+					releaseSpans[i] = releaseBrowseRanges(e.plan, browseCursor{}, e.desc)
+				}
+			}
+			readBatch := func(active []int, segment int) error {
 				const maxUnionArms = 40
 				for start := 0; start < len(active); start += maxUnionArms {
 					chunk := active[start:min(start+maxUnionArms, len(active))]
@@ -138,8 +145,7 @@ func (s *Service) BrowseBatch(ctx context.Context, queries []BrowseQuery) ([]Bro
 							tie = dir
 						}
 						if e.col == "released" {
-							remaining := e.limit + 1 - len(refsByEntry[ei])
-							query, args := e.releaseBatchArm(isPG, ei, releaseRange, remaining)
+							query, args := e.releaseBatchArm(isPG, ei, releaseSpans[ei][segment], e.limit+1-len(refsByEntry[ei]))
 							arms[armIdx] = query
 							armArgs = append(armArgs, args...)
 							continue
@@ -193,19 +199,16 @@ ORDER BY shelf_idx ASC, pos ASC`
 			if err := readBatch(active, 0); err != nil {
 				return nil, err
 			}
-			if isPG {
-				// Each pass is a disjoint release-date range in display order.
-				// Read later ranges only for shelves with unfilled pages.
-				released := slices.DeleteFunc(slices.Clone(active), func(i int) bool {
-					return eligible[i].col != "released"
-				})
-				for rangeIndex := 1; rangeIndex < core.ReleaseDateRangeCount; rangeIndex++ {
-					released = slices.DeleteFunc(released, func(i int) bool {
-						return len(refsByEntry[i]) >= eligible[i].limit+1
-					})
-					if err := readBatch(released, rangeIndex); err != nil {
-						return nil, err
+
+			for segment := 1; segment < core.ReleaseDateRangeCount; segment++ {
+				var remaining []int
+				for _, i := range active {
+					if segment < len(releaseSpans[i]) && len(refsByEntry[i]) < eligible[i].limit+1 {
+						remaining = append(remaining, i)
 					}
+				}
+				if err := readBatch(remaining, segment); err != nil {
+					return nil, err
 				}
 			}
 
@@ -274,27 +277,16 @@ ORDER BY shelf_idx ASC, pos ASC`
 }
 
 // Release dates are read in three index ranges so undated items sort last.
-func (e *browseBatchEntry) releaseBatchArm(isPG bool, shelfIdx, rangeIndex, limit int) (string, []any) {
-	order := browseOrderBy(e.col, e.desc)
+func (e *browseBatchEntry) releaseBatchArm(isPG bool, shelfIdx int, span browseRange, limit int) (string, []any) {
 	plan := e.plan
-	ranges := releaseBrowseRanges(plan, browseCursor{}, e.desc)
 	if isPG {
-		ranges = ranges[rangeIndex : rangeIndex+1]
 		// Keep the release predicate and limit on the ordered item scan.
-		// Match-first would materialize all matching refs before the limit.
 		plan.matchSort = ""
 	}
-	var segments []string
-	args := []any{shelfIdx}
-	for _, span := range ranges {
-		query, pageArgs := plan.pageSQLAndArgs(isPG, "i.item_ref,i.released", span.where, span.args, order, limit)
-		args = append(args, pageArgs...)
-		segments = append(segments, "SELECT * FROM ("+query+") release_segment")
-	}
-	query := "SELECT * FROM (SELECT CAST(? AS INTEGER) AS shelf_idx, sub.item_ref, ROW_NUMBER() OVER (ORDER BY " +
-		core.ReleaseDateOrderSQL("sub.released", e.desc) + ", sub.item_ref ASC) AS pos FROM (" +
-		strings.Join(segments, " UNION ALL ") + ") sub ORDER BY pos LIMIT ?) release_arm"
-	return query, append(args, limit)
+	query, args := plan.pageSQLAndArgs(isPG, "i.item_ref,i.released", span.where, span.args, browseOrderBy(e.col, e.desc), limit)
+	return "SELECT CAST(? AS INTEGER) AS shelf_idx, sub.item_ref, ROW_NUMBER() OVER (ORDER BY " +
+			core.ReleaseDateOrderSQL("sub.released", e.desc) + ", sub.item_ref ASC) AS pos FROM (" + query + ") sub",
+		append([]any{shelfIdx}, args...)
 }
 
 // resolveBrowseBatchTallies computes browseTallyInfo for every eligible batch
@@ -381,7 +373,7 @@ func (s *Service) resolveBrowseBatchTallies(ctx context.Context, libraryID core.
 		if e.parentRef != "" || len(q.Empty) > 0 || hasActiveExcludeQuery(q.ExcludeQuery) {
 			continue
 		}
-		noExtraFilters := q.Policy.Passive() && q.TabPolicy.Passive() && !q.Hidden && q.PersonID <= 0 && q.Watched == nil && q.MaxContentRating == "" && len(q.ExcludeKeys) == 0
+		noExtraFilters := q.Policy.Passive() && q.TabPolicy.Passive() && !q.Hidden && q.PersonID <= 0 && q.Watched == nil && q.MaxContentRating == "" && len(q.ExcludeKeys) == 0 && q.ShelfPolicy == nil && q.ProjectedVisibility == "" && q.ProjectedReleaseOldest.IsZero()
 
 		var (
 			levels        []string

@@ -717,7 +717,7 @@ type pivRequestCache struct {
 }
 
 func (c *KindCatalog) pivMemo(ctx context.Context) *pivRequestCache {
-	if c == nil || c.items == nil || !reqmemo.Active(ctx) {
+	if c == nil || c.items == nil || !reqmemo.Active(ctx) || experience.PluginShelfCandidates(ctx) {
 		return nil
 	}
 	key := fmt.Sprintf("kindcatalog:piv:%p:%d:%d", c, core.CatalogViewerID(ctx), c.items.WriteGen())
@@ -767,6 +767,9 @@ func (c *KindCatalog) rememberBrowseViews(ctx context.Context, rec pluginitems.K
 // shelf queries for one library together in pluginitems.Service.BrowseBatch and
 // projecting every unique item once.
 func (c *KindCatalog) BrowseBatch(ctx context.Context, lib core.Library, queries []frontend.ItemQuery) ([]experience.PluginBrowsePage, error) {
+	if experience.PluginShelfCandidates(ctx) {
+		ctx = pluginitems.WithDeferredArtwork(ctx)
+	}
 	if c == nil || c.items == nil {
 		return nil, core.ErrNotFound
 	}
@@ -798,6 +801,7 @@ func (c *KindCatalog) BrowseBatch(ctx context.Context, lib core.Library, queries
 	bqIdx := make([]int, 0, len(queries))
 	flatFlags := make([]bool, 0, len(queries))
 	viewerID := core.CatalogViewerID(ctx)
+	shelfPolicy, shelf := experience.PluginShelfPolicy(ctx)
 
 	for i, q := range queries {
 		if q.Filter.Person != 0 && !core.IsPluginPersonID(q.Filter.Person) {
@@ -830,6 +834,13 @@ func (c *KindCatalog) BrowseBatch(ctx context.Context, lib core.Library, queries
 			MaxContentRating: q.Filter.MaxContentRating,
 			ExcludeKeys:      q.Filter.ExcludeKeys,
 			Limit:            limit,
+		}
+		if shelf {
+			rank := pluginTitleRankPolicy(rec, lib, q, shelfPolicy)
+			bq.MaxContentRating = shelfPolicy.RatingCap
+			bq.ShelfPolicy = &rank
+			bq.ViewerHistoryOnly = q.PluginViewerHistoryOnly
+			bq.OrderedLibrary = true
 		}
 		if len(q.Filter.TabRules) > 0 || q.Filter.TabFallback != "" {
 			tp, tpErr := c.items.CompilePolicy(ctx, lib.ID, q.Filter.TabRules, q.Filter.TabFallback)
@@ -909,16 +920,9 @@ func (c *KindCatalog) QueueLibraryOpen(ctx context.Context, lib core.Library) {
 // Browse implements experience.PluginLibraries. It reads strictly from the
 // pluginitems store and never invokes the plugin runtime.
 func (c *KindCatalog) Browse(ctx context.Context, lib core.Library, q frontend.ItemQuery, cursor string, limit int) (experience.PluginBrowsePage, error) {
-	return c.browse(ctx, lib, q, cursor, limit, false)
-}
-
-// BrowseShelfWindow is used for a background Home row that has a host policy
-// to apply to its already bounded candidate window.
-func (c *KindCatalog) BrowseShelfWindow(ctx context.Context, lib core.Library, q frontend.ItemQuery) (experience.PluginBrowsePage, error) {
-	return c.browse(ctx, lib, q, "", q.PluginScanLimit, true)
-}
-
-func (c *KindCatalog) browse(ctx context.Context, lib core.Library, q frontend.ItemQuery, cursor string, limit int, shelfWindow bool) (experience.PluginBrowsePage, error) {
+	if experience.PluginShelfCandidates(ctx) {
+		ctx = pluginitems.WithDeferredArtwork(ctx)
+	}
 	if c == nil || c.items == nil {
 		return experience.PluginBrowsePage{}, core.ErrNotFound
 	}
@@ -932,11 +936,7 @@ func (c *KindCatalog) browse(ctx context.Context, lib core.Library, q frontend.I
 	if !matched {
 		return experience.PluginBrowsePage{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
 	}
-	browse := c.items.Browse
-	if shelfWindow {
-		browse = c.items.BrowseShelfWindow
-	}
-	page, err := browse(ctx, bq)
+	page, err := c.items.Browse(ctx, bq)
 	if err != nil {
 		return experience.PluginBrowsePage{}, err
 	}
@@ -1076,6 +1076,13 @@ func (c *KindCatalog) browseQuery(ctx context.Context, lib core.Library, q front
 		ExcludeKeys:      q.Filter.ExcludeKeys,
 		Cursor:           cursor,
 		Limit:            limit,
+	}
+	if shelfPolicy, shelf := experience.PluginShelfPolicy(ctx); shelf {
+		rank := pluginTitleRankPolicy(rec, lib, q, shelfPolicy)
+		bq.MaxContentRating = shelfPolicy.RatingCap
+		bq.ShelfPolicy = &rank
+		bq.ViewerHistoryOnly = q.PluginViewerHistoryOnly
+		bq.OrderedLibrary = lib.Source == core.LibraryPlugin
 	}
 	rule := experience.PluginProjectedPredicate(ctx, lib.ID)
 	bq.ProjectedVisibility, bq.ProjectedVisibilityArgs = rule.Where, rule.Args
@@ -1312,6 +1319,9 @@ func (c *KindCatalog) syntheticPartItemView(ctx context.Context, parentKey core.
 // ItemsMany implements experience.PluginLibraries using batched item, artwork,
 // and visibility queries per library rather than one query per key.
 func (c *KindCatalog) ItemsMany(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]experience.PluginItemView, error) {
+	if experience.PluginShelfCandidates(ctx) {
+		ctx = pluginitems.WithDeferredArtwork(ctx)
+	}
 	out := make(map[core.RatingKey]experience.PluginItemView, len(keys))
 	if c == nil || c.items == nil || c.libs == nil || len(keys) == 0 {
 		return out, nil
@@ -1486,7 +1496,9 @@ func (c *KindCatalog) ItemsMany(ctx context.Context, keys []core.RatingKey) (map
 				pivCache.items[it.Key] = view
 			}
 			if storedParts := storedPartsByParent[it.Ref]; len(storedParts) > 0 {
-				c.items.PinItemAsync(it.Ref)
+				if !experience.PluginShelfCandidates(ctx) {
+					c.items.PinItemAsync(it.Ref)
+				}
 				for _, part := range storedParts {
 					partView := view
 					partView.Title = projectPartTitle(rec, lib, view.Title, part)
@@ -2952,8 +2964,13 @@ func (c *KindCatalog) projectItems(ctx context.Context, rec pluginitems.KindReco
 			listRefs = append(listRefs, it.Ref)
 		}
 	}
-	memberCounts, _ := c.items.CountMembersMany(ctx, listRefs)
-	partCounts, _ := c.items.CountPartsMany(ctx, refs)
+	var memberCounts, partCounts map[core.ItemRef]int
+	if experience.PluginShelfCandidates(ctx) {
+		memberCounts, partCounts, _ = c.items.ShelfItemCounts(ctx, refs)
+	} else {
+		memberCounts, _ = c.items.CountMembersMany(ctx, listRefs)
+		partCounts, _ = c.items.CountPartsMany(ctx, refs)
+	}
 	var parentCounts map[core.ItemRef]pluginitems.ParentCounts
 	if len(rec.Decl.Levels) >= 2 {
 		containerRefs := make([]core.ItemRef, 0, len(items))
@@ -4257,6 +4274,23 @@ func mapVelaFacetType(raw string) string {
 // FacetBuckets implements experience.PluginPresentationLibraries.
 func (c *KindCatalog) FacetBuckets(ctx context.Context, lib core.Library, field string) ([]frontend.FacetBucket, error) {
 	return c.FacetBucketsAtLevel(ctx, lib, "", field)
+}
+
+// ShelfFacetBuckets supplies the indexed pool for daily shelf rotation.
+func (c *KindCatalog) ShelfFacetBuckets(ctx context.Context, lib core.Library, field string, limit int) ([]frontend.FacetBucket, error) {
+	rec, err := c.kindForLibrary(ctx, lib)
+	if err != nil {
+		return nil, err
+	}
+	buckets, err := c.items.ShelfFacetBuckets(ctx, lib, rec, field, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]frontend.FacetBucket, len(buckets))
+	for i, bucket := range buckets {
+		out[i] = frontend.FacetBucket{ID: bucket.ID, Label: bucket.Label, Count: bucket.Count}
+	}
+	return out, nil
 }
 
 // FacetBucketsAtLevel implements experience.PluginLevelFacetLibraries.

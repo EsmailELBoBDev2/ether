@@ -20,13 +20,11 @@ func (c *KindCatalog) RootTitleBrowseRank(ctx context.Context, lib core.Library,
 	if err != nil || !matched {
 		return core.TitleBrowseRank{}, err
 	}
-	var durationFields []string
-	for _, f := range rec.Decl.Fields {
-		if f.Type == "duration" {
-			durationFields = append(durationFields, f.Key)
-		}
-	}
-	durationFields = append(durationFields, "duration", "runtime", "length")
+	rank := pluginTitleRankPolicy(rec, lib, q, policy)
+	return c.items.TitleBrowseRank(ctx, bq, q.Sort, rank.DurationFields(), q.Resumable, rank)
+}
+
+func pluginTitleRankPolicy(rec pluginitems.KindRecord, lib core.Library, q frontend.ItemQuery, policy libraryfilter.PluginTitlePolicy) pluginitems.TitleRankPolicy {
 	levelTypes := make(map[core.MediaType][]string)
 	levels := rec.Decl.Levels
 	if len(levels) == 0 {
@@ -38,7 +36,5 @@ func (c *KindCatalog) RootTitleBrowseRank(ctx context.Context, lib core.Library,
 			levelTypes[t.Type] = append(levelTypes[t.Type], level.Key)
 		}
 	}
-	return c.items.TitleBrowseRank(ctx, bq, q.Sort, durationFields, q.Resumable, pluginitems.TitleRankPolicy{
-		Viewer: policy, Decl: rec.Decl, LevelTypes: levelTypes,
-	})
+	return pluginitems.TitleRankPolicy{Viewer: policy, Decl: rec.Decl, LevelTypes: levelTypes}
 }

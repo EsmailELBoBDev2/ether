@@ -541,6 +541,7 @@ type HomeRevision struct {
 	AvailabilityRows string
 	Listing          string
 	Ranking          string
+	Recommendations  uint64
 	Policy           int64
 }
 

@@ -3,9 +3,7 @@ package app
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 
-	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/trackprefs"
 )
 
@@ -25,26 +23,18 @@ type managedViewerPolicies struct {
 // WithManagedViewerPolicies prepares the fresh policy inputs used in the
 // owner-only user listing. Playback and other callers keep their own reads.
 func (s surfacePreferences) WithManagedViewerPolicies(ctx context.Context, ids []int64) context.Context {
-	raw, err := json.Marshal(ids)
-	if err != nil {
-		return ctx
-	}
-	wanted := `SELECT value FROM json_each(?)`
-	if store.DialectOf(s.app.db) == store.Postgres {
-		wanted = `SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))`
-	}
-	rows, err := s.app.db.QueryContext(ctx, `WITH wanted(id) AS (`+wanted+`),
+	rows, err := s.app.users.QueryViewerBatch(ctx, ids, `,
  shared AS (SELECT generation,EXISTS(SELECT 1 FROM livetv_channels LIMIT 1) AS has_tv,
  (SELECT rules FROM trackprefs_rules WHERE user_id=0) AS shared_rules
  FROM viewer_policy_epoch WHERE id=1)
 SELECT u.id,p.policy,l.data,r.rules,shared.shared_rules,
  EXISTS(SELECT 1 FROM identity_links i WHERE i.viewer_id=u.id AND i.provider='local' AND i.password_hash<>'' AND u.active=1 AND u.origin<>'dlna_guest'),
  shared.generation,shared.has_tv
-FROM wanted w JOIN auth_users u ON u.id=w.id
+FROM requested_viewers u
 LEFT JOIN safety_policies p ON p.user_id=u.id
 LEFT JOIN livetv_policies l ON l.user_id=u.id
 LEFT JOIN trackprefs_rules r ON r.user_id=u.id
-CROSS JOIN shared`, string(raw))
+CROSS JOIN shared`)
 	if err != nil {
 		return ctx
 	}

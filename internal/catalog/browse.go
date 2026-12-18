@@ -412,6 +412,15 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 			keysetHint = c.indexedBy(index)
 		}
 	}
+	if keysetHint == "" && q.Sort == core.SortAdded && q.Filter.KnownAddedDate &&
+		q.Filter.IncludeKeys == nil && slices.Contains(conditions, "t.adult=0") {
+		// Latest reads a typed DateCreated page. Use the existing
+		// (type, adult, date, key) index to apply the limit in order.
+		if index := plexClientCoverIndex(q); index != "" {
+			keysetHint = c.indexedBy(index)
+		}
+	}
+
 	if keysetHint == "" && q.Sort == core.SortContentRating && len(q.SecondarySorts) == 0 && q.Filter.IncludeKeys == nil {
 		index := "catalog_titles_rating_order"
 		if q.Filter.Type == "" {

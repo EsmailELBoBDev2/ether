@@ -7,7 +7,9 @@ func init() {
 	// SQLite already serializes these writes. Fold studio contributions
 	// in their writing transaction so a paged read sees only rank buckets.
 	// The existing tally triggers update studio presence and its counts.
-	store.Register("catalog", 108, `
+	const component = "catalog_studio_tally_fold"
+	store.RegisterAfter(component, "catalog")
+	store.Register(component, 1, `
 INSERT INTO catalog_facet_tally(type,facet,value,rating_rank,n)
  SELECT type,facet,value,rating_rank,SUM(d)
  FROM catalog_facet_tally_delta WHERE facet='studio'
@@ -24,5 +26,5 @@ END;
 `)
 	// PostgreSQL keeps its background fold to avoid locking shared tally
 	// rows in catalogue writer transactions.
-	store.RegisterDialect("catalog", 108, store.Postgres, "")
+	store.RegisterDialect(component, 1, store.Postgres, "")
 }

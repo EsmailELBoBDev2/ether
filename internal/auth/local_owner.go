@@ -27,15 +27,14 @@ func (s *Service) RefreshViewer(ctx context.Context, id int64) error {
 
 func (s *Service) refreshViewer(ctx context.Context, id int64) error {
 	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
 	current, err := loadRow(ctx, s.db, id)
 	if err != nil {
-		s.reloadMu.Unlock()
 		return err
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	defer s.reloadMu.Unlock()
 	previous := s.users[id]
 	if previous == nil || previous.Active != current.Active || previous.Thumb != current.Thumb ||
 		previous.inheritsLanguages != current.inheritsLanguages ||

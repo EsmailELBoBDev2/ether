@@ -550,7 +550,7 @@ func (a *App) startRechecker(ctx context.Context, roles config.NodeRoles) {
 	a.scopeMu.Lock()
 	a.rechecker = r
 	a.scopeMu.Unlock()
-	a.closers = append(a.closers, r.Close)
+	a.closers = append(a.closers, a.shutdownCloser("release rechecker", "jobs", r.Close))
 	r.Kick()
 }
 

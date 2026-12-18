@@ -104,7 +104,11 @@ func (a *App) stopStep(name string, work startup.StopWork, fn func()) {
 }
 
 func (a *App) drainHTTP(front *frontDoor, timeout time.Duration) {
-	a.stopStep("HTTP request drain", startup.StopWork{Kind: "requests"}, func() {
+	work := startup.StopWork{Kind: "requests"}
+	if a.backups != nil && a.backups.Creating() {
+		work.Kind = "backup"
+	}
+	a.stopStep("HTTP request drain", work, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		front.closeGates(ctx)
@@ -114,6 +118,12 @@ func (a *App) drainHTTP(front *frontDoor, timeout time.Duration) {
 func (a *App) stopCloser(close func()) {
 	fn := runtime.FuncForPC(reflect.ValueOf(close).Pointer())
 	a.stopStep(fn.Name(), startup.StopWork{Kind: "services"}, close)
+}
+
+// shutdownCloser registers descriptive progress for a component without
+// changing the caller's cleanup order or its synchronous join.
+func (a *App) shutdownCloser(name, kind string, fn func()) func() {
+	return func() { a.stopStep(name, startup.StopWork{Kind: kind}, fn) }
 }
 
 func (a *App) stopCluster() {

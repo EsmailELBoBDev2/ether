@@ -71,6 +71,7 @@ type Service struct {
 	version         string
 	retain          int
 	mu              sync.Mutex
+	creating        atomic.Int64
 	// node is set on a clustered server (SetCluster).
 	node atomic.Pointer[Node]
 	// restoring serialises uploaded restores (Handler).
@@ -430,8 +431,13 @@ func hashReader(r io.Reader) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// Creating reports whether a requested snapshot is still in progress.
+func (s *Service) Creating() bool { return s.creating.Load() != 0 }
+
 // Create takes a snapshot with everything, On Air media included.
 func (s *Service) Create(ctx context.Context) (Snapshot, error) {
+	s.creating.Add(1)
+	defer s.creating.Add(-1)
 	started := time.Now()
 	snap, dest, encrypted, err := s.createDetailed(ctx, true)
 	durMS := max(time.Since(started).Milliseconds(), int64(0))

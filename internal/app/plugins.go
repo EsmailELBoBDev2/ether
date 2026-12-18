@@ -840,16 +840,16 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	if !a.opts.fixtureDisablePluginScheduler && a.cfg.OperatorPolicy().Allows(operatorpolicy.Marketplace) {
 		pluginWorkers.start(func() { cat.RunRevocations(runCtx, catalogue.DefaultRefreshInterval) })
 	}
-	a.closers = append(a.closers, func() {
+	a.closers = append(a.closers, a.shutdownCloser("plugin runtime", "plugins", func() {
 		cancelRun()
-		cat.Close()
-		kindResolver.Close()
+		a.shutdownCloser("plugin catalogue refresh", "plugins", cat.Close)()
+		a.shutdownCloser("plugin media sources", "plugins", kindResolver.Close)()
 		stopPlayback()
 		stopState()
 		stopNotify()
 		unsubscribe()
-		pluginWorkers.Wait()
-	})
+		a.shutdownCloser("plugin scheduler and runtimes", "plugins", pluginWorkers.Wait)()
+	}))
 	mgr.SetSeasonInstallDate(a.serverInstallDate)
 	return &pluginRuntime{
 		librarySchedules: schedules,

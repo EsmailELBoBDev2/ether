@@ -24,6 +24,8 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem, warmSn
 }
 
 func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, warmSnapshots bool) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

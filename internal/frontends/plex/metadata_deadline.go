@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // Give metadata (including authentication and rendering) a total budget.
@@ -20,27 +23,25 @@ func boundedMetadataReads(next http.Handler) http.Handler {
 	active := make(chan struct{}, maxInFlight)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		parent := r.Context()
-		if metadataPublicationRead(r) {
-			select {
-			case active <- struct{}{}:
-				defer func() { <-active }()
-				next.ServeHTTP(w, r)
-			default:
-				writeHTTPError(w, http.StatusServiceUnavailable)
-			}
-			return
+		publication := MetadataPublicationRead(r)
+		routeBudget := budget
+		if publication {
+			parent = core.WithColdPublicationWait(store.WithoutCatalogueRead(parent), 3*time.Minute)
+			routeBudget = 4 * time.Minute
 		}
-		deadline := time.Now().Add(budget)
+		deadline := time.Now().Add(routeBudget)
 		if earlier, ok := parent.Deadline(); ok && earlier.Before(deadline) {
 			deadline = earlier
 		}
 		handler := http.TimeoutHandler(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			select {
-			case active <- struct{}{}:
-				defer func() { <-active }()
-			default:
-				writeHTTPError(w, http.StatusServiceUnavailable)
-				return
+			if !publication {
+				select {
+				case active <- struct{}{}:
+					defer func() { <-active }()
+				default:
+					writeHTTPError(w, http.StatusServiceUnavailable)
+					return
+				}
 			}
 			ctx, cancel := context.WithDeadline(parent, deadline)
 			defer cancel()
@@ -53,16 +54,32 @@ func boundedMetadataReads(next http.Handler) http.Handler {
 	})
 }
 
-// Direct page opens can need a catalogue publication before they have
-// anything to render. Keep admission bounded and use the request's context
-// for the wait. Auxiliary metadata routes retain their short read budget.
-func metadataPublicationRead(r *http.Request) bool {
-	key := strings.TrimPrefix(r.URL.Path, "/library/metadata/")
-	if strings.HasPrefix(key, "plex:/") {
-		return true
+// MetadataPublicationRead identifies single-title opens that can wait
+// outside interactive admission for their first catalogue publication.
+func MetadataPublicationRead(r *http.Request) bool {
+	if !isMetadataRead(r) {
+		return false
 	}
-	_, tail, hasTail := strings.Cut(key, "/")
-	return !hasTail || tail == "children" || tail == "allLeaves" || tail == "grandchildren"
+	key := strings.TrimPrefix(r.URL.Path, "/library/metadata/")
+	if decoded, err := url.PathUnescape(key); err == nil {
+		key = decoded
+	}
+	if strings.Contains(key, ",") {
+		return false
+	}
+	if guid, ok := strings.CutPrefix(key, "plex://"); ok {
+		kind, id, ok := strings.Cut(guid, "/")
+		if !ok || kind != "show" {
+			return false
+		}
+		id, tail, _ := strings.Cut(id, "/")
+		return id != "" && (tail == "" || tail == "children")
+	}
+	if strings.HasPrefix(key, "plex:/") {
+		return false
+	}
+	id, tail, _ := strings.Cut(key, "/")
+	return id != "" && (tail == "" || tail == "children" || tail == "allLeaves" || tail == "grandchildren")
 }
 
 func isMetadataRead(r *http.Request) bool {

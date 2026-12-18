@@ -129,11 +129,8 @@ func (c *Catalog) flushDetailsBudget(batch []detailWrite, budget time.Duration) 
 			break
 		}
 	}
-	if ctx.Done() == nil {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, time.Minute)
-		defer cancel()
-	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
 	var flush func([]detailWrite)
 	flush = func(ws []detailWrite) {
 		items := make([]upsertItem, len(ws))

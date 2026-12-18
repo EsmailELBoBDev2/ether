@@ -176,6 +176,7 @@ type Server struct {
 	shelfRefRebuilt   time.Time
 	shelfRebuild      chan struct{}
 	guidResolveMu     sync.Mutex
+	guidResolveClosed bool
 	liveLogoKeyOnce   sync.Once
 	liveLogoKey       []byte
 	publishedLogos    publishedLiveLogoIndex
@@ -929,6 +930,9 @@ func (s *Server) Close() error {
 			home.closing = true
 			home.mu.Unlock()
 		}
+		s.guidResolveMu.Lock()
+		s.guidResolveClosed = true
+		s.guidResolveMu.Unlock()
 		s.pauseDownloads(true)
 		if home != nil {
 			home.work.Wait()

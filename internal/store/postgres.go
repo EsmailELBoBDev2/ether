@@ -81,7 +81,12 @@ func WithCatalogueRead(ctx context.Context) context.Context {
 
 // WithoutCatalogueRead returns detached work to the ordinary database pools.
 func WithoutCatalogueRead(ctx context.Context) context.Context {
-	return context.WithValue(ctx, catalogueReadKey{}, false)
+	ctx = context.WithValue(ctx, catalogueReadKey{}, false)
+	ctx = context.WithValue(ctx, catalogueReaderPoolKey{}, false)
+	ctx = context.WithValue(ctx, sqliteCatalogueReaderKey{}, nil)
+	ctx = context.WithValue(ctx, bulkCatalogueReadKey{}, false)
+	ctx = context.WithValue(ctx, catalogueReadGateKey{}, nil)
+	return context.WithValue(ctx, catalogueReadLeaseKey{}, nil)
 }
 
 // CatalogueRead reports whether a read is serving an interactive catalogue page.

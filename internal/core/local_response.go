@@ -58,6 +58,20 @@ func WithColdDetail(ctx context.Context, key RatingKey) context.Context {
 }
 
 type coldDetailKey struct{}
+type coldPublicationWaitKey struct{}
+
+// WithColdPublicationWait gives a direct open outside interactive admission
+// more time to wait for its first stored snapshot.
+func WithColdPublicationWait(ctx context.Context, wait time.Duration) context.Context {
+	return context.WithValue(ctx, coldPublicationWaitKey{}, wait)
+}
+
+func ColdPublicationWait(ctx context.Context) time.Duration {
+	if wait, ok := ctx.Value(coldPublicationWaitKey{}).(time.Duration); ok {
+		return wait
+	}
+	return 3 * time.Second
+}
 
 // ColdDetail reports whether key is the exact page allowed a cold fill.
 func ColdDetail(ctx context.Context, key RatingKey) bool {

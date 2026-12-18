@@ -570,7 +570,7 @@ func (c *Client) doAttempts(ctx context.Context, path, full, etag string, cfg cl
 				if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 					lastErr = he
 					wait := backoff
-					if ra, _ := retryafter.Parse(resp.Header.Get("Retry-After"), time.Now(), 0); ra > 0 {
+					if ra, _ := retryafter.Parse(resp.Header.Get("Retry-After"), time.Now(), time.Minute); ra > 0 {
 						wait = ra
 					}
 					if attempt < c.opts.maxRetries && !stopped() {

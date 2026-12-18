@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -20,7 +21,7 @@ func (c *Catalog) publicationContext(ctx context.Context) (context.Context, cont
 	c.backgroundMu.Unlock()
 
 	bg := store.WithoutCatalogueRead(store.DetachQueryStats(reqmemo.With(context.WithoutCancel(ctx))))
-	bg, cancel := context.WithCancel(bg)
+	bg, cancel := context.WithTimeout(bg, 2*time.Minute)
 	stop := context.AfterFunc(lifecycle, cancel)
 	return bg, func() {
 		stop()

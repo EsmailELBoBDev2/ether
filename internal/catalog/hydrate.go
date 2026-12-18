@@ -79,6 +79,8 @@ func (c *Catalog) hydrateValue(ctx context.Context, refreshKey string, wait time
 
 // waitForPublication joins the flight without spending a browse allowance.
 func (c *Catalog) waitForPublication(ctx context.Context, refreshKey string, fetch func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, core.ColdPublicationWait(ctx))
+	defer cancel()
 	h := c.startHydration(ctx, refreshKey, true, nil, func(bg context.Context) (any, error) {
 		return nil, fetch(bg)
 	})
@@ -166,8 +168,9 @@ func (c *Catalog) startHydration(ctx context.Context, refreshKey string, block b
 		bg = store.WithoutCatalogueRead(store.DetachQueryStats(bg))
 	}
 	var cancel context.CancelFunc
-	if strings.HasPrefix(refreshKey, "show:") || strings.HasPrefix(refreshKey, "season:") ||
-		strings.HasPrefix(refreshKey, "order-manifest:") || strings.HasPrefix(refreshKey, "order-episodes:") ||
+	if strings.HasPrefix(refreshKey, "show:") ||
+		(strings.HasPrefix(refreshKey, "season:") && !strings.HasSuffix(refreshKey, ":credits")) ||
+		strings.HasPrefix(refreshKey, "order-manifest:") ||
 		strings.HasPrefix(refreshKey, "order-season:") {
 		// A required reader can join any TV flight, even one admitted by
 		// a browse. Keep its publication alive until completion or shutdown.

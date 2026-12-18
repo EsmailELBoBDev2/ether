@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
@@ -25,6 +26,10 @@ func (s *Server) resolveGUID(ctx context.Context, guid string) (frontend.RatingK
 		return 0, frontend.ErrNotAvailable
 	}
 	s.guidResolveMu.Lock()
+	if s.guidResolveClosed {
+		s.guidResolveMu.Unlock()
+		return 0, frontend.ErrNotAvailable
+	}
 	if s.guidResolving == nil {
 		s.guidResolving = map[string]*guidResolution{}
 	}
@@ -32,7 +37,7 @@ func (s *Server) resolveGUID(ctx context.Context, guid string) (frontend.RatingK
 	if result == nil {
 		if len(s.guidResolving) >= maxGUIDResolves {
 			s.guidResolveMu.Unlock()
-			return guidSrc.Lookup(ctx, guid)
+			return 0, frontend.ErrDetailPending
 		}
 		result = &guidResolution{done: make(chan struct{})}
 		s.guidResolving[guid] = result
@@ -41,8 +46,12 @@ func (s *Server) resolveGUID(ctx context.Context, guid string) (frontend.RatingK
 		// Claim a queued lookup before the batch reaches it, or start a
 		// lookup of our own. Only a lookup already underway can make us wait.
 		result.started = true
+		s.wg.Add(1)
 		s.guidResolveMu.Unlock()
-		go s.lookupGUID(guidSrc, guid, result)
+		go func() {
+			defer s.wg.Done()
+			s.lookupGUID(s.ctx, guidSrc, guid, result)
+		}()
 	} else {
 		s.guidResolveMu.Unlock()
 	}
@@ -54,13 +63,14 @@ func (s *Server) resolveGUID(ctx context.Context, guid string) (frontend.RatingK
 	}
 }
 
-func (s *Server) lookupGUID(guidSrc frontend.LibraryGUIDs, guid string, result *guidResolution) {
-	ctx := s.ctx
-	if !strings.HasPrefix(guid, "plex://show/") {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 20*time.Second)
-		defer cancel()
+func (s *Server) lookupGUID(parent context.Context, guidSrc frontend.LibraryGUIDs, guid string, result *guidResolution) {
+	budget := 2 * time.Minute
+	if strings.HasPrefix(guid, "plex://show/") {
+		budget = 3 * time.Minute
+		parent = core.WithColdPublicationWait(parent, 2*time.Minute)
 	}
+	ctx, cancel := context.WithTimeout(parent, budget)
+	defer cancel()
 	key, err := guidSrc.Lookup(ctx, guid)
 	if err != nil {
 		s.log.Debug("plex identity unresolved", "guid", guid, "err", err)
@@ -84,6 +94,10 @@ func (s *Server) resolveGUIDsLater(guids []string) {
 		result *guidResolution
 	}
 	s.guidResolveMu.Lock()
+	if s.guidResolveClosed {
+		s.guidResolveMu.Unlock()
+		return
+	}
 	if s.guidResolving == nil {
 		s.guidResolving = map[string]*guidResolution{}
 	}
@@ -98,11 +112,16 @@ func (s *Server) resolveGUIDsLater(guids []string) {
 			queued = append(queued, job{guid, result})
 		}
 	}
-	s.guidResolveMu.Unlock()
 	if len(queued) == 0 {
+		s.guidResolveMu.Unlock()
 		return
 	}
+	s.wg.Add(1)
+	s.guidResolveMu.Unlock()
 	go func() {
+		defer s.wg.Done()
+		ctx, cancel := context.WithTimeout(s.ctx, 3*time.Minute)
+		defer cancel()
 		for _, j := range queued {
 			s.guidResolveMu.Lock()
 			if j.result.started {
@@ -111,7 +130,7 @@ func (s *Server) resolveGUIDsLater(guids []string) {
 			}
 			j.result.started = true
 			s.guidResolveMu.Unlock()
-			s.lookupGUID(guidSrc, j.guid, j.result)
+			s.lookupGUID(ctx, guidSrc, j.guid, j.result)
 		}
 	}()
 }

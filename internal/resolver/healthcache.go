@@ -496,7 +496,9 @@ func (s *Service) verifiedAmongAt(ctx context.Context, ids []string, now time.Ti
 
 	slices.Sort(missing)
 	missing = slices.Compact(missing)
-	s.loadVerificationMisses(ctx, missing, now, window, epoch, out, hits)
+	if !s.loadVerificationMisses(ctx, missing, now, window, epoch, out, hits) {
+		core.NoteKeepEvidenceGap(ctx)
+	}
 
 	s.mu.RLock()
 	for id, generation := range hits {
@@ -510,15 +512,16 @@ func (s *Service) verifiedAmongAt(ctx context.Context, ids []string, now time.Ti
 
 // loadVerificationMisses reads all missing release IDs and revocation scopes
 // in one statement, independent of the number of cards sharing the lookup.
-func (s *Service) loadVerificationMisses(ctx context.Context, missing []string, now time.Time, window time.Duration, epoch uint64, out map[string]time.Time, hits map[string]*verificationGeneration) {
+// It reports false when the read failed or raced a revocation; the caller
+// records the evidence gap.
+func (s *Service) loadVerificationMisses(ctx context.Context, missing []string, now time.Time, window time.Duration, epoch uint64, out map[string]time.Time, hits map[string]*verificationGeneration) bool {
 	pairs := make([][2]string, len(missing))
 	for i, id := range missing {
 		pairs[i] = [2]string{id, verificationScope(id)}
 	}
 	encoded, err := json.Marshal(pairs)
 	if err != nil {
-		core.NoteKeepEvidenceGap(ctx)
-		return
+		return false
 	}
 	source := `SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?)`
 	if store.DialectOf(s.db) == store.Postgres {
@@ -531,8 +534,7 @@ FROM wanted
 LEFT JOIN resolver_verification_generation g ON g.scope=wanted.scope
 LEFT JOIN resolver_verified v ON v.release_id=wanted.id AND v.sample_version=1 AND v.generation=COALESCE(g.generation, 0)`, string(encoded))
 	if err != nil {
-		core.NoteKeepEvidenceGap(ctx)
-		return
+		return false
 	}
 	type record struct {
 		id         string
@@ -548,15 +550,13 @@ LEFT JOIN resolver_verified v ON v.release_id=wanted.id AND v.sample_version=1 A
 		found = append(found, r)
 	}
 	if closeErr := rows.Close(); err != nil || closeErr != nil || rows.Err() != nil || ctx.Err() != nil {
-		core.NoteKeepEvidenceGap(ctx)
-		return
+		return false
 	}
 	s.mu.Lock()
 	if epoch != s.verificationEpoch {
-		core.NoteKeepEvidenceGap(ctx)
 		s.mu.Unlock()
 		clear(out)
-		return
+		return false
 	}
 	for _, r := range found {
 		scope := verificationScope(r.id)
@@ -589,6 +589,7 @@ LEFT JOIN resolver_verified v ON v.release_id=wanted.id AND v.sample_version=1 A
 		s.verified[r.id] = entry
 	}
 	s.mu.Unlock()
+	return true
 }
 
 // dropVerificationScopeLocked also drops every exact payload verdict under

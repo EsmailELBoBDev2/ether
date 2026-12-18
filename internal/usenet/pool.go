@@ -1728,7 +1728,7 @@ func (p *pool) commandFailed(c *Conn, err error, reused bool, ctx context.Contex
 	if cause := ctxErr(ctx); cause != nil {
 		return cause
 	}
-	if errors.Is(err, errBodyDrainLimit) {
+	if isBodyDrainError(err) {
 		p.brk.releaseProbe(probe)
 		return err
 	}
@@ -1758,7 +1758,7 @@ func (p *pool) failed(err error, reused bool, ctx context.Context) error {
 		// not clear a cooldown earned by failed BODY commands.
 		p.misses.Add(1)
 		p.brk.connectOK(0)
-	case errors.Is(err, ErrInvalidMessageID), errors.Is(err, core.ErrBudgetExhausted), errors.Is(err, ErrArticleDecodeLimit), errors.Is(err, errBodyDrainLimit):
+	case errors.Is(err, ErrInvalidMessageID), errors.Is(err, core.ErrBudgetExhausted), errors.Is(err, ErrArticleDecodeLimit), isBodyDrainError(err):
 	default:
 		// EOF or a reset on a connection that had been idle means the
 		// server dropped it, and very likely its idle siblings with it.

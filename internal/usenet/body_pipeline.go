@@ -587,6 +587,19 @@ func (p *pool) bodyWorker(prio core.Priority) {
 	}
 }
 
+// canDrainBody checks work that could use the released socket, including
+// queued work whose worker has yet to reach the connection semaphore.
+func (p *pool) canDrainBody() bool {
+	if p.ctx.Err() != nil {
+		return false
+	}
+	p.bodyMu.Lock()
+	defer p.bodyMu.Unlock()
+	return len(p.bodyQueue[core.PriorityLive]) == 0 &&
+		p.sem.stats().Waiting[core.PriorityLive] == 0 &&
+		p.bodyAdmission.stats().Waiting[core.PriorityLive] == 0
+}
+
 // takeBodyTail uses an existing slot and leaves queued work for free sockets
 // and higher priorities. Prefetch, solo work and recovery probes use depth one.
 func (p *pool) takeBodyTail(prio core.Priority, key bodyKey, until time.Time, depth, outstanding int) *bodyFlight {
@@ -780,7 +793,7 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 		if p.onBatchStarted != nil {
 			p.onBatchStarted()
 		}
-	}, depth, next, func() bool { return batch[0].abandoned.Load() }, func(i int, part *yenc.Part, err error) {
+	}, depth, next, func() bool { return batch[0].abandoned.Load() }, p.canDrainBody, func(i int, part *yenc.Part, err error) {
 		f := batch[0]
 		last := len(batch) == 1
 		if !last {

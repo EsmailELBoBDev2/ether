@@ -401,7 +401,7 @@ func (c *Conn) beginInterrupt(ctx context.Context, timeout time.Duration, drain 
 			}
 		}
 		if err != nil {
-			if isNetworkError(err) || errors.Is(err, bufio.ErrBufferFull) || errors.Is(err, errBodyDrainLimit) {
+			if isNetworkError(err) || errors.Is(err, bufio.ErrBufferFull) || isBodyDrainError(err) {
 				c.broken = true
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -719,10 +719,10 @@ func (c *Conn) RemoteIP() netip.Addr { return c.remoteIP }
 // reader must be closed (which drains any unread remainder) before the
 // connection is used again.
 func (c *Conn) Body(ctx context.Context, messageID string) (*BodyReader, error) {
-	return c.body(ctx, messageID, nil)
+	return c.body(ctx, messageID, nil, nil)
 }
 
-func (c *Conn) body(ctx context.Context, messageID string, abandoned func() bool) (*BodyReader, error) {
+func (c *Conn) body(ctx context.Context, messageID string, abandoned, canDrain func() bool) (*BodyReader, error) {
 	id, err := normalizeMessageID(messageID)
 	if err != nil {
 		return nil, err
@@ -734,7 +734,7 @@ func (c *Conn) body(ctx context.Context, messageID string, abandoned func() bool
 	var accepted atomic.Bool
 	var drain func() bool
 	if abandoned != nil {
-		drain = accepted.Load
+		drain = func() bool { return accepted.Load() && (canDrain == nil || canDrain()) }
 	}
 	end, err := c.beginInterrupt(ctx, c.commandTimeout, drain)
 	if err != nil {
@@ -755,7 +755,8 @@ func (c *Conn) body(ctx context.Context, messageID string, abandoned func() bool
 	}
 	c.bodyStarted = true
 	accepted.Store(true)
-	c.bodyInput.abandoned, c.bodyInput.remaining = abandoned, cancelledBodyDrainBytes
+	c.bodyInput.abandoned, c.bodyInput.canDrain = abandoned, canDrain
+	c.bodyInput.remaining = cancelledBodyDrainBytes
 	c.inBody = true
 	return &BodyReader{c: c, end: end}, nil
 }
@@ -764,15 +765,15 @@ func (c *Conn) body(ctx context.Context, messageID string, abandoned func() bool
 // connection buffer. Decoding problems wrap ErrCorrupt; the connection stays
 // usable after them because the body is drained to its terminator.
 func (c *Conn) BodyDecode(ctx context.Context, messageID string, opt *yenc.DecodeOptions) (*yenc.Part, error) {
-	return c.bodyDecode(ctx, messageID, opt, func() bool { return ctx.Err() != nil })
+	return c.bodyDecode(ctx, messageID, opt, func() bool { return ctx.Err() != nil }, nil)
 }
 
-func (c *Conn) bodyDecode(ctx context.Context, messageID string, opt *yenc.DecodeOptions, abandoned func() bool) (*yenc.Part, error) {
+func (c *Conn) bodyDecode(ctx context.Context, messageID string, opt *yenc.DecodeOptions, abandoned, canDrain func() bool) (*yenc.Part, error) {
 	if p := core.SourceProgressFrom(ctx); p != nil && p.Received != nil {
 		c.wireConn.onRead = p.Received
 		defer func() { c.wireConn.onRead = nil }()
 	}
-	br, err := c.body(ctx, messageID, abandoned)
+	br, err := c.body(ctx, messageID, abandoned, canDrain)
 	if err != nil {
 		return nil, err
 	}
@@ -866,7 +867,7 @@ func (b *BodyReader) finish(err error) {
 	}
 	b.done = true
 	b.c.inBody = false
-	b.c.bodyInput.abandoned = nil
+	b.c.bodyInput.abandoned, b.c.bodyInput.canDrain = nil, nil
 	if e := b.end(err); e != nil {
 		b.ioErr = fmt.Errorf("nntp: BODY: %w", e)
 	}

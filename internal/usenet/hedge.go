@@ -614,7 +614,7 @@ func (p *pool) decodeHedge(ctx context.Context, c *Conn, id string) (*yenc.Part,
 	limit := articleDecodeLimit(ctx)
 	part, err := c.bodyDecode(readCtx, id, &yenc.DecodeOptions{MaxSize: articleDecodeSize(p.o.MaxArticleSize, limit)}, func() bool {
 		return ctx.Err() != nil || readCtx.Err() != nil
-	})
+	}, p.canDrainBody)
 	return part, articleDecodeError(err, p.o.MaxArticleSize, limit)
 }
 

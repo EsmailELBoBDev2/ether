@@ -16,7 +16,7 @@ import (
 // response. It has not consumed its own article retry budget.
 var errPipelineUnanswered = errors.New("nntp: pipeline reply not reached")
 
-func (c *Conn) bodyPipelineStarted(ctx context.Context, ids []string, opt *yenc.DecodeOptions, progress func(yenc.Header, []byte), started func(), depth int, next func(int) (string, func(error)), abandoned func() bool, deliver func(int, *yenc.Part, error)) {
+func (c *Conn) bodyPipelineStarted(ctx context.Context, ids []string, opt *yenc.DecodeOptions, progress func(yenc.Header, []byte), started func(), depth int, next func(int) (string, func(error)), abandoned, canDrain func() bool, deliver func(int, *yenc.Part, error)) {
 	type command struct {
 		id, normalized string
 		sent           time.Time
@@ -91,9 +91,16 @@ func (c *Conn) bodyPipelineStarted(ctx context.Context, ids []string, opt *yenc.
 			}
 		}
 		reply := pending[0]
+		last := len(pending) == 1
+		drainAllowed := func() bool {
+			// When the whole window was cancelled, the replies behind
+			// this one are unread too. There is no socket to salvage.
+			return (last || ctx.Err() == nil) && context.Cause(ctx) != errPrefetchYield &&
+				(canDrain == nil || canDrain())
+		}
 		var accepted atomic.Bool
 		end, err = c.beginInterrupt(ctx, c.commandTimeout, func() bool {
-			return accepted.Load() && context.Cause(ctx) != errPrefetchYield
+			return accepted.Load() && drainAllowed()
 		})
 		if err != nil {
 			c.broken = true
@@ -125,6 +132,7 @@ func (c *Conn) bodyPipelineStarted(ctx context.Context, ids []string, opt *yenc.
 		c.bodyInput.abandoned = func() bool {
 			return ctx.Err() != nil || abandoned != nil && abandoned()
 		}
+		c.bodyInput.canDrain = drainAllowed
 		c.bodyInput.remaining = cancelledBodyDrainBytes
 		c.inBody = true
 		br := &BodyReader{c: c, end: end}
@@ -213,7 +221,14 @@ func decodeProgressiveBody(br *BodyReader, opt *yenc.DecodeOptions, msg, id stri
 
 const cancelledBodyDrainBytes = 1 << 20
 
-var errBodyDrainLimit = errors.New("nntp: cancelled BODY exceeds drain limit")
+var (
+	errBodyDrainLimit   = errors.New("nntp: cancelled BODY exceeds drain limit")
+	errBodyDrainSkipped = errors.New("nntp: cancelled BODY drain skipped")
+)
+
+func isBodyDrainError(err error) bool {
+	return errors.Is(err, errBodyDrainLimit) || errors.Is(err, errBodyDrainSkipped)
+}
 
 // bodyDrainReader limits actual BODY bytes still to be read after cancellation.
 // Bytes already in bufio are free to consume, and no announced article size is
@@ -221,11 +236,15 @@ var errBodyDrainLimit = errors.New("nntp: cancelled BODY exceeds drain limit")
 type bodyDrainReader struct {
 	io.Reader
 	abandoned func() bool
+	canDrain  func() bool
 	remaining int
 }
 
 func (r *bodyDrainReader) Read(p []byte) (int, error) {
 	if r.abandoned != nil && r.abandoned() {
+		if r.canDrain != nil && !r.canDrain() {
+			return 0, errBodyDrainSkipped
+		}
 		if r.remaining == 0 {
 			return 0, errBodyDrainLimit
 		}
@@ -234,6 +253,9 @@ func (r *bodyDrainReader) Read(p []byte) (int, error) {
 	n, err := r.Reader.Read(p)
 	if r.abandoned != nil && r.abandoned() {
 		r.remaining = max(0, r.remaining-n)
+		if err == nil && r.canDrain != nil && !r.canDrain() {
+			return n, errBodyDrainSkipped
+		}
 	}
 	return n, err
 }

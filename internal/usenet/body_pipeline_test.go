@@ -1216,7 +1216,7 @@ func TestBodyPipelineRefillsBeforeReadingTail(t *testing.T) {
 			}
 			sent++
 		}
-	}, nil, func(i int, _ *yenc.Part, err error) {
+	}, nil, nil, func(i int, _ *yenc.Part, err error) {
 		if i != delivered || !errors.Is(err, ErrNoSuchArticle) {
 			t.Errorf("reply %d after %d deliveries = %v", i, delivered, err)
 		}
@@ -1288,4 +1288,32 @@ func refillTestFlight(t *testing.T, p *pool, id string, prio core.Priority) *bod
 	f := &bodyFlight{key: bodyKey{id: id, prio: prio}, ctx: ctx, cancel: cancel, done: make(chan struct{}), waiters: 1}
 	p.bodyFlights[f.key] = f
 	return f
+}
+
+func TestCancelledBodySkipsDrainWithLiveWaiter(t *testing.T) {
+	status, body, _ := strings.Cut(pipelineReply(t, strings.Repeat("a", 64<<10)), "\r\n")
+	p, c := refillTestPool(t, pipelineDial(t, 1, []string{status + "\r\n", body}, nil))
+	current := refillTestFlight(t, p, "current@test", core.PriorityLive)
+	waiter := refillTestFlight(t, p, "waiting@test", core.PriorityLive)
+	// The sole socket is checked out. The next viewer has queued for it.
+	p.bodyQueue[core.PriorityLive] = []*bodyFlight{waiter}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	c.wireConn.onRead = func(int) {
+		if c.inBody {
+			cancel()
+		}
+	}
+	c.bodyPipelineStarted(ctx, []string{current.key.id}, nil, nil, nil, 1, nil, nil, p.canDrainBody, func(_ int, _ *yenc.Part, err error) {
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("abandoned BODY = %v", err)
+		}
+	})
+	if !c.Broken() {
+		t.Fatal("the cancelled BODY held the waiting viewer's socket for a drain")
+	}
+	p.put(c, core.PriorityLive)
+	p.bodyQueue[core.PriorityLive] = nil
+	p.completeBody(current, nil, context.Canceled)
+	p.completeBody(waiter, nil, context.Canceled)
 }

@@ -13,7 +13,7 @@ type discoveryMemo struct {
 	mu       sync.Mutex
 	ready    bool
 	snap     discoverySnapshot
-	evidence *core.SearchMemo
+	evidence core.SearchMemo
 }
 
 // WithDiscoveryMemo shares one availability snapshot for the rest of this
@@ -26,9 +26,7 @@ func WithDiscoveryMemo(ctx context.Context) context.Context {
 	if _, ok := discoveryMemoFrom(ctx); ok {
 		return ctx
 	}
-	return context.WithValue(ctx, discoveryMemoKey{}, &discoveryMemo{
-		evidence: core.SearchMemoFrom(core.WithSearchMemo(context.Background())),
-	})
+	return context.WithValue(ctx, discoveryMemoKey{}, &discoveryMemo{})
 }
 
 func discoveryMemoFrom(ctx context.Context) (*discoveryMemo, bool) {

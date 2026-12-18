@@ -62,7 +62,7 @@ func (s *Service) filterDiscoverySnapshotAtRevision(ctx context.Context, items [
 		if _, ok := s.d.Catalog.(publishedEvidenceReader); ok {
 			memo := core.SearchMemoFrom(ctx)
 			if discovery, ok := discoveryMemoFrom(ctx); memo == nil && ok {
-				memo = discovery.evidence
+				memo = &discovery.evidence
 			}
 			if memo != nil {
 				// Raw evidence is shared by the ranking pass and the later

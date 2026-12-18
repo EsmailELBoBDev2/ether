@@ -466,7 +466,7 @@ func (s *Server) expandQueueURIAt(ctx context.Context, pr *Request, uri string, 
 			return nil, nil
 		}
 	}
-	keys, err := s.expandURIWith(ctx, pr, uri, func(ctx context.Context, k frontend.RatingKey) ([]frontend.RatingKey, error) {
+	keys, err := s.expandURIWith(ctx, pr, uri, true, func(ctx context.Context, k frontend.RatingKey) ([]frontend.RatingKey, error) {
 		return s.expandKeyForQueue(ctx, pr, k, &start)
 	})
 	if err == nil || errors.Is(err, frontend.ErrNotFound) {

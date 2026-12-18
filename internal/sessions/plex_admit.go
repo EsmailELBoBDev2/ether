@@ -155,6 +155,7 @@ func (b *Broker) planPlexAdmission(ctx context.Context, req frontend.PlanRequest
 	if ps.RestartBitrateKbps > 0 && req.Intent.AllowTranscoding != nil && !*req.Intent.AllowTranscoding {
 		opts.DisableVideoTranscode = true
 	}
+	opts.PreferMP4InterleaveRemux = b.deps.Transcoder != nil && prefersMP4InterleaveRemux(ps, opts)
 	dec, err := Decide(b.deps.Playback, b.deps.Transcoder, DecisionRequest{
 		Session: ps, Caps: caps, Options: opts, PreferRemux: preferRemux,
 		Protocol: protocol, RemoteMaxBitrateKbps: admitted.RemoteMaxBitrateKbps,

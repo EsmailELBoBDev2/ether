@@ -2283,7 +2283,7 @@ func (s *Server) decisionContainer(ctx context.Context, pr *Request, t *frontend
 		dec.Container == p.opts.PreferHLSCopyContainer
 	dv81HLSRemux := p.protocol == frontend.ProtocolHLS && appleTVDV81Remux(ps.Info, dec, p.caps)
 	mdeDirect := p.mde && p.opts.DirectPlay && !belowSource && !dec.StripDolbyVision && !dec.ConvertDolbyVision && !dec.BurnSubtitles && (!pm4k || dec.Kind == frontend.DecisionDirectPlay) && len(p.opts.AudioFilters) == 0 && !p.opts.ForceAudioEncode && !ownerConverts &&
-		!explicitHLSRemux && !dv81HLSRemux && !trueHDConversion && !appleDTSConversion && !(onDemandSession(ps) && (mustConvert || (p.opts.DirectStream && dec.Kind != frontend.DecisionDirectPlay)))
+		!dec.RemuxesForMP4Interleave() && !explicitHLSRemux && !dv81HLSRemux && !trueHDConversion && !appleDTSConversion && !(onDemandSession(ps) && (mustConvert || (p.opts.DirectStream && dec.Kind != frontend.DecisionDirectPlay)))
 	shown := dec
 	if mdeDirect {
 		shown = frontend.Decision{Kind: frontend.DecisionDirectPlay, VideoCopy: true, AudioCopy: true, Container: ps.Info.Container}

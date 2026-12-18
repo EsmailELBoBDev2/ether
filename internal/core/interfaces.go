@@ -1463,6 +1463,9 @@ const (
 	DecisionTranscode  DecisionKind = "transcode"
 )
 
+// MP4InterleaveRemuxReason is a decision clause shared by delivery and history.
+const MP4InterleaveRemuxReason = "Remuxed because the file's audio and video are stored far apart"
+
 type Decision struct {
 	// BitrateLimit records the original-file comparison used during negotiation.
 	// A rejection applies to the original file. A mux of selected tracks may fit.
@@ -1528,6 +1531,10 @@ type Decision struct {
 	StripDolbyVision bool `json:"stripDolbyVision,omitempty"`
 	// ConvertDolbyVision rewrites a copied profile 7 stream as profile 8.1.
 	ConvertDolbyVision bool `json:"convertDolbyVision,omitempty"`
+}
+
+func (d Decision) RemuxesForMP4Interleave() bool {
+	return d.Kind == DecisionRemux && strings.Contains(d.Reason, MP4InterleaveRemuxReason)
 }
 
 // EncodesVideo reports whether this decision re-encodes a video stream.

@@ -816,7 +816,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	// decision instead of being told to direct-play an incompatible source.
 	staticClient := !infuseCapped && jellyfinStaticPlayable(i.protocol, channel, opts) && !intent.DeclaredCaps
 	// A static file cannot satisfy a request that the planner needs to scale.
-	staticPlayable := staticClient && !caps.AndroidMobile(capability.Client) &&
+	staticPlayable := staticClient && !plan.Decision.RemuxesForMP4Interleave() && !caps.AndroidMobile(capability.Client) &&
 		((opts.MaxWidth == 0 && opts.MaxHeight == 0) || plan.Decision.VideoCopy)
 	media := plan.Media
 	media.Estimated = media.Estimated || plan.Estimated
@@ -909,7 +909,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			format := frontend.StreamDirect
 			audioOnly := channel == "" && plan.Media.Video() == nil && plan.Media.HasPlayableMedia()
 			findroidVideo := i.protocol == "jellyfin" && strings.EqualFold(product, "Findroid") && channel == "" && plan.Media.Video() != nil
-			if channel != "" || (plan.Decision.Kind != "directplay" && ((i.protocol == "jellyfin" && intent.DeclaredCaps) || plan.Decision.Kind != "copy" || !plan.Decision.AudioCopy)) {
+			if channel != "" || plan.Decision.RemuxesForMP4Interleave() || (plan.Decision.Kind != "directplay" && ((i.protocol == "jellyfin" && intent.DeclaredCaps) || plan.Decision.Kind != "copy" || !plan.Decision.AudioCopy)) {
 				if plan.HTTP && (!plan.HLS || audioOnly && !mbIsHLSContainer(plan.Decision.Container)) {
 					format = frontend.StreamHTTP
 				} else {

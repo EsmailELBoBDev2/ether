@@ -972,7 +972,8 @@ func decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		}
 		return d
 	}
-	if directOK && !convertDV {
+	preferInterleaveRemux := opts.PreferMP4InterleaveRemux && info.PoorlyInterleaved && opts.DirectStream && v != nil && a != nil
+	if directOK && !convertDV && !preferInterleaveRemux {
 		return direct()
 	}
 
@@ -1163,7 +1164,9 @@ func decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	remux.VideoCopy = true
 	remuxAudio.apply(&remux, a, caps)
 	remuxKbps := deliveryRates(info, remux).total
-	if opts.DirectStream && videoCopyable && !burn && (bitrateCap == 0 || remuxKbps <= bitrateCap) {
+	interleaveCopy := preferInterleaveRemux && remux.AudioCopy && !stripDV && !convertDV
+	if opts.DirectStream && videoCopyable && !burn && (bitrateCap == 0 || remuxKbps <= bitrateCap) &&
+		(!directOK || !preferInterleaveRemux || interleaveCopy || convertDV) {
 		d.Kind = core.DecisionRemux
 		d.VideoCopy = true
 		// A client without this profile direct-plays the compatible base
@@ -1186,6 +1189,9 @@ func decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		}
 		d.BitrateKbps = remuxKbps
 		parts := []string{fmt.Sprintf("remux to HLS (%s)", d.Container)}
+		if interleaveCopy {
+			parts = append(parts, core.MP4InterleaveRemuxReason)
+		}
 		if !d.ConvertDolbyVision && v != nil && v.DolbyVision && !supportsDVStream(caps, v, false) {
 			if base, ok := dvBaseLayer(v); ok {
 				parts = append(parts, "using compatible "+base+" base layer")

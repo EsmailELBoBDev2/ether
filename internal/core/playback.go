@@ -348,6 +348,9 @@ type DecideOptions struct {
 	// BudgetedDolbyVisionEncode qualifies the Main10 path for a delivery-budget step down.
 	BudgetedDolbyVisionEncode bool `json:",omitempty"`
 
+	// PreferMP4InterleaveRemux allows a copy-only remux for a streamed MP4 with distant tracks.
+	PreferMP4InterleaveRemux bool `json:",omitempty"`
+
 	DirectPlay   bool // client allows direct play
 	DirectStream bool // client allows remux
 	// PreferHLSCopyContainer selects an explicitly requested HLS container

@@ -249,6 +249,10 @@ func (s *Service) playShareKey(ctx context.Context, req core.ResolveRequest, pro
 }
 
 func discoveryIdentity(rel core.Release) string {
+	// Each IPTV link has its own provider and validation result.
+	if rel.IsIPTVVOD() {
+		return "iptv|" + rel.ID
+	}
 	if rel.Protocol == core.ProtocolUsenet {
 		if cid := rel.EffectiveContentID(); cid != "" {
 			return "cid|" + cid

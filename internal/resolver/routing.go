@@ -270,7 +270,11 @@ func (s *Service) routeSources(cands []candidate, t *core.Title, trace *Trace) [
 	if usenetBackoff && mode == PreferUsenet {
 		mode = PreferAuto
 	}
-	explicit := mode != "" && mode != PreferAuto
+	return s.routeSourceMode(cands, t, trace, mode, rcfg.SourceScoreMargin, rcfg.SourceAlwaysFirst, usenetBackoff)
+}
+
+func (s *Service) routeSourceMode(cands []candidate, t *core.Title, trace *Trace, mode string, margin float64, alwaysFirst, usenetBackoff bool) []candidate {
+	explicit := mode == PreferUsenet || mode == PreferDebrid || mode == PreferIPTV
 	preferredProtocol := core.ProtocolUsenet
 	if mode == PreferDebrid {
 		preferredProtocol = core.ProtocolTorrent
@@ -290,7 +294,7 @@ func (s *Service) routeSources(cands []candidate, t *core.Title, trace *Trace) [
 			trace.Routing = "first compatible result (add-on order)"
 		}
 	}
-	if explicit && mode != PreferIPTV && rcfg.SourceAlwaysFirst {
+	if explicit && mode != PreferIPTV && alwaysFirst {
 		return s.sourceAlwaysFirst(cands, preferredProtocol, trace)
 	}
 	if len(cands) > 0 && cands[0].keys.addonOrder > 0 {
@@ -301,7 +305,6 @@ func (s *Service) routeSources(cands []candidate, t *core.Title, trace *Trace) [
 	if cands[0].verified && (!explicit || sourceClassOf(cands[0].rel) == preferredProtocol) {
 		return cands
 	}
-	margin := rcfg.SourceScoreMargin
 	if margin <= 0 {
 		margin = defaultSourceScoreMargin
 	}
@@ -333,6 +336,11 @@ func (s *Service) routeSources(cands []candidate, t *core.Title, trace *Trace) [
 		case PreferIPTV:
 			hasIPTV = true
 		}
+	}
+	if mode == PreferIPTV && !hasIPTV {
+		// Keep automatic startup and cached debrid behavior when IPTV has
+		// no copy in the leading quality band.
+		return s.routeSourceMode(cands, t, trace, PreferAuto, margin, false, usenetBackoff)
 	}
 	if hasTorrent && !hasUsenet && !hasIPTV {
 		// Availability still matters when only torrents are eligible. The
@@ -370,7 +378,7 @@ func (s *Service) routeSources(cands []candidate, t *core.Title, trace *Trace) [
 	case PreferDebrid:
 		want, why, hasWant = core.ProtocolTorrent, "owner prefers debrid", true
 	case PreferIPTV:
-		want, why, hasWant = PreferIPTV, "owner prefers IPTV", hasIPTV
+		want, why, hasWant = PreferIPTV, "owner prefers IPTV", true
 	default:
 		want, why, hasWant = s.autoSource(group, t)
 	}

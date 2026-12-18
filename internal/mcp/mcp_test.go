@@ -351,8 +351,8 @@ func TestMCPBoundaryAuthResourcesAndScopes(t *testing.T) {
 
 	_, resListBody := postRPC(t, h, "tok-read", "resources/list", nil)
 	resources := resListBody["result"].(map[string]any)["resources"].([]any)
-	if len(resources) != 5 {
-		t.Fatalf("expected 5 static resources, got %d", len(resources))
+	if len(resources) != 6 {
+		t.Fatalf("expected 6 static resources, got %d", len(resources))
 	}
 
 	_, schemaReadBody := postRPC(t, h, "tok-read", "resources/read", map[string]any{"uri": "ether://schemas/plugin-manifest"})

@@ -326,6 +326,9 @@ func (s *Service) canReuseAutoWinner(key core.RatingKey, ranked []candidate, ind
 		if i > index && lead.playbackSlowness > pick.playbackSlowness {
 			continue
 		}
+		if i < index && s.preferredIPTV(lead.rel) && !pick.rel.IsIPTVVOD() {
+			return false
+		}
 		if i < index && (lead.playbackSlowness < pick.playbackSlowness || lead.autoVideo < pick.autoVideo) {
 			return false
 		}

@@ -80,10 +80,7 @@ func (s *Service) healthHedgeDelay(rel core.Release) time.Duration {
 
 // sameIPTVQuality keeps IPTV routing within the leading quality and playback band.
 func sameIPTVQuality(a, b candidate) bool {
-	return sameQuality(a, b) && sameStartupRankBand(a, b) &&
-		a.rangeFit == b.rangeFit && a.hybridDV == b.hybridDV &&
-		a.audioEvidence == b.audioEvidence && a.trackPreference == b.trackPreference &&
-		a.playbackSlowness == b.playbackSlowness
+	return sameQuality(a, b) && sameStartupRankBand(a, b)
 }
 
 func (s *Service) preferredIPTV(rel core.Release) bool {

@@ -101,7 +101,7 @@ func TestRankedBackdrop(t *testing.T) {
 	}
 }
 
-func TestRankedPosterKeepsNumberInsidePoster(t *testing.T) {
+func TestRankedLegacyInsetKeepsNumberInsidePoster(t *testing.T) {
 	ctx := context.Background()
 	var source bytes.Buffer
 	poster := image.NewRGBA(image.Rect(0, 0, 64, 96))
@@ -115,7 +115,7 @@ func TestRankedPosterKeepsNumberInsidePoster(t *testing.T) {
 	}
 	s := New(nil, Options{CacheDir: t.TempDir()})
 	for _, rank := range []int{1, 10} {
-		data, _, err := s.RankedPoster(ctx, source.Bytes(), rank, 240)
+		data, _, err := s.ranked(ctx, source.Bytes(), rank, rankedInsetPoster, 240)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -163,7 +163,7 @@ func TestRankedPosterKeepsNumberInsidePoster(t *testing.T) {
 	}
 }
 
-func TestRankedPortraitMatchesRankedPosterFullBleed(t *testing.T) {
+func TestRankedPortraitMatchesRankedPoster(t *testing.T) {
 	ctx := context.Background()
 	var source bytes.Buffer
 	poster := image.NewRGBA(image.Rect(0, 0, 100, 150))
@@ -195,11 +195,11 @@ func TestRankedPortraitMatchesRankedPosterFullBleed(t *testing.T) {
 		if got.Bounds() != image.Rect(0, 0, 500, 750) {
 			t.Fatalf("rank %d bounds=%v, want 500x750", rank, got.Bounds())
 		}
-		// The top stays full-bleed.
-		for _, pt := range []image.Point{{60, 60}, {250, 120}, {440, 200}} {
+		// These areas are outside every rank treatment.
+		for _, pt := range []image.Point{{250, 120}, {440, 200}} {
 			r, g, b, _ := got.At(pt.X, pt.Y).RGBA()
 			if r < 205*257 || g < 150*257 || b > 135*257 {
-				t.Fatalf("rank %d upper-half not full-bleed at %v: rgb=(%d,%d,%d)", rank, pt, r>>8, g>>8, b>>8)
+				t.Fatalf("rank %d altered artwork at %v: rgb=(%d,%d,%d)", rank, pt, r>>8, g>>8, b>>8)
 			}
 		}
 	}

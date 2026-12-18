@@ -214,11 +214,22 @@ func (p *pool) applySize() (int, bool) {
 	p.mu.Unlock()
 	changed := p.sem.setSize(n, fraction)
 	if changed {
+		p.sockets.signalBodyCapacity()
 		p.sockets.mu.Lock()
 		p.sockets.signalLocked()
 		p.sockets.mu.Unlock()
 	}
 	return n, changed
+}
+
+// bodyAtConnectionLimit reports whether all slots at a learned or stated
+// ceiling are occupied. Use the ceiling even while applySize is catching up.
+func (p *pool) bodyAtConnectionLimit() bool {
+	p.mu.Lock()
+	limited := p.limit.cap > 0 || p.limit.ceiling > 0
+	size := p.effectiveLocked()
+	p.mu.Unlock()
+	return limited && p.sem.stats().InUse >= size
 }
 
 // noteClose records that Ether closed n of this pool's sockets.

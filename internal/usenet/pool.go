@@ -37,6 +37,7 @@ type pool struct {
 	bodyClaimed          [numPriorities]int // workers holding a dequeued flight
 	bodyFlights          map[bodyKey]*bodyFlight
 	bodyAdmission        *prioSem
+	bodySpillClaims      atomic.Int32
 	raisedBodies         int           // registered raised flights, guarded by bodyMu
 	raisedChanged        chan struct{} // closed on completion or capacity changes
 	bodyBatches          atomic.Int64
@@ -200,6 +201,7 @@ func newPool(key string, cfg config.UsenetProvider, o *Options, log *slog.Logger
 		stop:          make(chan struct{}),
 	}
 	p.sem.reserveLive = true
+	p.sem.onRelease = sockets.signalBodyCapacity
 	p.prefetchFraction = o.PrefetchFraction
 	p.brk.onChange = o.OnStateChange
 	p.brk.hasHealthy = func() bool { return p.establishedCount() > 0 }

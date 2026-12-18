@@ -467,7 +467,8 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 
 func (c *Catalog) readShow(ctx context.Context, id int64, detailRead bool) (*core.Title, error) {
 	key := core.ShowKey(id)
-	st, err := c.loadByKey(ctx, key)
+	// A list snapshot may carry title facts without detail or freshness metadata.
+	st, err := c.loadStoredTitle(ctx, key, true)
 	if err == nil && c.showFresh(st) {
 		return &st.t, nil
 	}
@@ -577,6 +578,11 @@ func (c *Catalog) readShow(ctx context.Context, id int64, detailRead bool) (*cor
 	}
 	if warmOnly(ctx) && fetched != nil {
 		return fetched, nil
+	}
+	if !strict && detailRead && st != nil && st.detail {
+		// Keep the stored snapshot selected for this read. Later reads see
+		// the refreshed details once the worker has published them.
+		return &st.t, nil
 	}
 	st2, err := c.loadByKey(ctx, key)
 	if err != nil {

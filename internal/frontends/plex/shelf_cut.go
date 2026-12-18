@@ -116,18 +116,10 @@ func (s *Server) readShelfScope(ctx context.Context, pr *Request) (string, strin
 // continuations that already name a generation. Home evidence is needed to
 // build a new generation, but cannot change the authorization of that link.
 func (s *Server) shelfAuthorizationScope(ctx context.Context, pr *Request) (string, bool) {
-	rev, ok := s.shelfAuthorizationRevision(ctx, pr)
-	if !ok {
-		return "", false
-	}
-	return s.shelfScopeHash(pr, rev), true
-}
-
-func (s *Server) shelfAuthorizationRevision(ctx context.Context, pr *Request) (frontend.HomeRevision, bool) {
 	source, ok := s.exp().(frontend.ShelfAuthorizationRevisionSource)
 	if !ok {
-		rev, _, err := s.homeRevision(ctx, pr.User)
-		return rev, err == nil
+		scope, _, ok := s.shelfScope(ctx, pr)
+		return scope, ok
 	}
 	var rev frontend.HomeRevision
 	if s.viewerRestricted(pr.User) {
@@ -136,31 +128,17 @@ func (s *Server) shelfAuthorizationRevision(ctx context.Context, pr *Request) (f
 			return source.ShelfAuthorizationRevision(ctx)
 		})
 		if err != nil {
-			return frontend.HomeRevision{}, false
+			return "", false
 		}
 	}
-	return rev, true
+	return s.shelfScopeHash(pr, rev), true
 }
+
+// Version the scope so an older generation is a cache miss while a current
+// generation belonging to another viewer still fails authorization.
+const shelfScopePrefix = "v2:"
 
 func (s *Server) shelfScopeHash(pr *Request, rev frontend.HomeRevision) string {
-	return s.shelfScopeHashWithLegacyRemote(pr, rev, nil)
-}
-
-// Existing generations remain readable during their retention period. Test
-// both historical classifications with the current viewer and policy epoch.
-func (s *Server) shelfScopeMatches(pr *Request, rev frontend.HomeRevision, stored string) bool {
-	if stored == s.shelfScopeHash(pr, rev) {
-		return true
-	}
-	for _, remote := range []bool{false, true} {
-		if stored == s.shelfScopeHashWithLegacyRemote(pr, rev, &remote) {
-			return true
-		}
-	}
-	return false
-}
-
-func (s *Server) shelfScopeHashWithLegacyRemote(pr *Request, rev frontend.HomeRevision, legacyRemote *bool) string {
 	user, _ := json.Marshal(pr.User)
 	var policy int64
 	if s.viewerRestricted(pr.User) {
@@ -168,17 +146,13 @@ func (s *Server) shelfScopeHashWithLegacyRemote(pr *Request, rev frontend.HomeRe
 	}
 	// Local config/layout counters and timestamp formatting are not cluster
 	// identities. Authorization is the shared policy epoch and stable user data.
-	fields := []any{json.RawMessage(user), pr.User != nil && pr.User.Delegated, policy,
+	data, _ := json.Marshal([]any{json.RawMessage(user), pr.User != nil && pr.User.Delegated, policy,
 		pr.Language, pr.Product, pr.Version, pr.Platform, pr.PlatformVersion,
-		pr.Device, pr.Model, pr.ProfileExtra, pr.ClientCapabilities}
-	if legacyRemote != nil {
-		fields = append(fields, *legacyRemote)
-	}
-	data, _ := json.Marshal(fields)
+		pr.Device, pr.Model, pr.ProfileExtra, pr.ClientCapabilities})
 	if pr.RowLocale != "" && pr.RowLocale != "en" {
 		data = append(data, pr.RowLocale...)
 	}
-	return fmt.Sprintf("%x", sha256.Sum256(data))
+	return fmt.Sprintf("%s%x", shelfScopePrefix, sha256.Sum256(data))
 }
 
 func (s *Server) shelfSnapshot(ctx context.Context, pr *Request, h frontend.Hub, hc hubCtx, build func(context.Context) ([]frontend.Title, []model.Metadata)) ([]frontend.Title, string) {
@@ -417,7 +391,7 @@ func (s *Server) shelfPageSource(ctx context.Context, generation string) (shelfG
 	g, ok := s.shelfGenerations[generation]
 	s.shelfMu.Unlock()
 	if ok && (s.runtimeDB() == nil || g.expires >= s.now().Unix()) {
-		return g, len(g.keys), true
+		return g, len(g.keys), strings.HasPrefix(g.scope, shelfScopePrefix)
 	}
 	db := s.runtimeDB()
 	if db == nil {
@@ -428,7 +402,7 @@ func (s *Server) shelfPageSource(ctx context.Context, generation string) (shelfG
 	err := db.QueryRowContext(ctx, `SELECT scope,path,expires_at,member_count,hub_id,hub_section,hub_parent,hub_presentation
  FROM plex_shelf_generations WHERE generation=? AND expires_at>=?`, generation, s.now().Unix()).Scan(
 		&g.scope, &g.path, &g.expires, &total, &g.hub.id, &g.hub.section, &g.hub.parent, &g.presentation)
-	if err != nil {
+	if err != nil || !strings.HasPrefix(g.scope, shelfScopePrefix) {
 		return shelfGeneration{}, 0, false
 	}
 	if total < 0 { // A node on the previous release wrote this generation.
@@ -598,8 +572,8 @@ func (s *Server) serveShelfGeneration(w http.ResponseWriter, r *http.Request) bo
 			return true
 		}
 	}
-	rev, valid := s.shelfAuthorizationRevision(r.Context(), pr)
-	if !valid || !s.shelfScopeMatches(pr, rev, g.scope) {
+	scope, valid := s.shelfAuthorizationScope(r.Context(), pr)
+	if !valid || g.scope != scope {
 		writeHTTPError(w, http.StatusNotFound)
 		return true
 	}

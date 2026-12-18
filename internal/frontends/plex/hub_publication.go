@@ -107,7 +107,7 @@ func (s *Server) authorizePublishedHub(ctx context.Context, pr *Request, section
 }
 
 func (s *Server) readPublishedHub(ctx context.Context, pr *Request, id, revision, metadataID string, sections []int, paging bool) (hubSpec, bool, error) {
-	rev, valid := s.shelfAuthorizationRevision(ctx, pr)
+	scope, valid := s.shelfAuthorizationScope(ctx, pr)
 	if !valid {
 		return hubSpec{}, false, frontend.ErrNotFound
 	}
@@ -125,11 +125,10 @@ func (s *Server) readPublishedHub(ctx context.Context, pr *Request, id, revision
 		if !ok || g.hub.id == "" {
 			return hubSpec{}, false, nil
 		}
-		if g.hub.id != id || !s.shelfScopeMatches(pr, rev, g.scope) {
+		if g.hub.id != id || g.scope != scope {
 			return hubSpec{}, false, frontend.ErrNotFound
 		}
 	} else {
-		scope := s.shelfScopeHash(pr, rev)
 		db := s.runtimeDB()
 		if db == nil {
 			entry := s.localPublishedHub(scope, id, "", parent, sections)

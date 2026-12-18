@@ -1527,7 +1527,7 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 	}
 	req.Key = key
 	if s.IsLocalPersonalKey(req.Key) {
-		if req.IntroOnly {
+		if req.IntroOnly || req.MarkersOnly {
 			return s.localPersonalStoredDetail(ctx, v, req.Key)
 		}
 		return s.localPersonalDetail(ctx, v, req.Key)
@@ -1537,7 +1537,7 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 		if err != nil {
 			return frontend.ItemDetail{}, err
 		}
-		if req.IntroOnly || req.ExtrasOnly {
+		if req.IntroOnly || req.ExtrasOnly || req.MarkersOnly {
 			return frontend.ItemDetail{Title: piv.Title}, nil
 		}
 		canPlay, canRead := pluginPlayRead(piv)
@@ -1593,7 +1593,7 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 		if err != nil {
 			return frontend.ItemDetail{}, err
 		}
-		if req.IntroOnly {
+		if req.IntroOnly || req.MarkersOnly {
 			return frontend.ItemDetail{Collection: c}, nil
 		}
 		items, err := s.collectionItemsFor(ctx, v, c.Key, c.Upcoming)
@@ -1619,7 +1619,7 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 		if err != nil {
 			return frontend.ItemDetail{}, err
 		}
-		if req.IntroOnly {
+		if req.IntroOnly || req.MarkersOnly {
 			return frontend.ItemDetail{Playlist: p}, nil
 		}
 		contents, err := s.playlistContents(ctx, v, p)
@@ -1677,7 +1677,7 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 		}
 		d.Extras = extras
 	}
-	if req.ExtrasOnly {
+	if req.ExtrasOnly || req.MarkersOnly {
 		return d, nil
 	}
 	d.UserData, err = s.d.State.Get(ctx, v.ID, title.Key)

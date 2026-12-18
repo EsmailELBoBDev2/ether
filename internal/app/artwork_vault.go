@@ -74,13 +74,16 @@ func (a *App) keepArtwork(ctx context.Context, key core.RatingKey) bool {
 	if key.Kind() == core.KindEpisode {
 		parent = key.Parent().Parent()
 	}
+	var pending bool
 	for _, candidate := range [2]core.RatingKey{key, parent} {
 		if _, found := store.PendingBookkeeping(a.db, homeArtworkKey(candidate)); found {
-			return true
+			pending = true
+			break
 		}
 	}
 	var shown bool
-	if err := a.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artwork_home_titles WHERE key IN (?,?))`, key, parent).Scan(&shown); err == nil && shown {
+	err := a.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artwork_home_titles WHERE key IN (?,?))`, key, parent).Scan(&shown)
+	if pending || err == nil && shown {
 		return true
 	}
 	return (a.catalog != nil && a.catalog.HasArrTitle(ctx, key, parent)) ||

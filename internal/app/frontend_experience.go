@@ -678,7 +678,9 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 				result.Markers = result.Versions[0].Markers
 			}
 		}
-		loadExtras()
+		if !req.MarkersOnly {
+			loadExtras()
+		}
 		return result, nil
 	}, Favorites: func(ctx context.Context, u *core.User, k core.RatingKey, on bool) (bool, error) {
 		return a.favorites.Set(ctx, u, favorites.Subject{Kind: favorites.KindTitle, ID: k.String()}, on)
@@ -1683,7 +1685,7 @@ func (s *surfaceExperience) RelatedArtwork(ctx context.Context, viewer *core.Vie
 
 func (s *surfaceExperience) Item(ctx context.Context, req frontend.ItemRequest) (frontend.ItemDetail, error) {
 	detail, err := s.Service.Item(ctx, req)
-	if err != nil || req.IntroOnly || req.ExtrasOnly {
+	if err != nil || req.IntroOnly || req.ExtrasOnly || req.MarkersOnly {
 		return detail, err
 	}
 	if req.Key.Allocated() && detail.Title.Key != 0 && detail.Title.Key != req.Key {

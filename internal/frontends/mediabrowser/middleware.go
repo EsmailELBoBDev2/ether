@@ -150,7 +150,9 @@ func (i *instance) routeMiddleware(rt route.Route, next http.Handler) http.Handl
 			// The viewer's policy is then fixed for this one request.
 			r = r.WithContext(frontend.WithRequestMemo(r.Context()))
 		}
-		if (r.Method == http.MethodGet || r.Method == http.MethodHead || rt.Pattern == "/Items/{id}/PlaybackInfo") && !reqmemo.Active(r.Context()) {
+		if rt.Pattern == "/Items/{id}/PlaybackInfo" {
+			r = r.WithContext(reqmemo.WithPageSnapshot(r.Context()))
+		} else if (r.Method == http.MethodGet || r.Method == http.MethodHead) && !reqmemo.Active(r.Context()) {
 			r = r.WithContext(reqmemo.With(r.Context()))
 		}
 		if trace := playbackRequestTrace(rt, r); trace != "" {

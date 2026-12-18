@@ -72,7 +72,7 @@ func (a *App) loadPageLibraries(ctx context.Context) ([]core.PageLibrary, error)
 	var pluginNames map[string]string
 	for _, lib := range libs {
 		pl := core.PageLibrary{ID: lib.ID, Name: lib.Name, Experience: core.LibraryExperienceWatch}
-		if lib.Source == core.LibraryPlugin {
+		if lib.IsPluginBacked() {
 			if !a.pluginsReady() {
 				continue
 			}

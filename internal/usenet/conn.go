@@ -288,6 +288,7 @@ func Dial(ctx context.Context, o DialOptions) (*Conn, error) {
 		}
 	}
 	c.bodyInput.Reader = nc
+	c.bodyInput.conn = c
 	c.r = bufio.NewReaderSize(&c.bodyInput, readBufferSize)
 	if err := c.handshake(dctx, o.Username, o.Password); err != nil {
 		c.Close()
@@ -868,9 +869,6 @@ func (b *BodyReader) finish(err error) {
 		return
 	}
 	b.done = true
-	if isBodyDrainError(err) {
-		b.c.broken = true
-	}
 	b.c.inBody = false
 	b.c.bodyInput.abandoned, b.c.bodyInput.canDrain = nil, nil
 	if e := b.end(err); e != nil {

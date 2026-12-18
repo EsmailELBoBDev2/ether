@@ -235,18 +235,23 @@ func isBodyDrainError(err error) bool {
 // trusted. The command still owns its socket until the terminator or failure.
 type bodyDrainReader struct {
 	io.Reader
+	conn      *Conn
+	stopErr   error
 	abandoned func() bool
 	canDrain  func() bool
 	remaining int
 }
 
 func (r *bodyDrainReader) Read(p []byte) (int, error) {
+	if r.stopErr != nil {
+		return 0, r.stopErr
+	}
 	if r.abandoned != nil && r.abandoned() {
 		if r.canDrain != nil && !r.canDrain() {
-			return 0, errBodyDrainSkipped
+			return r.stop(errBodyDrainSkipped)
 		}
 		if r.remaining == 0 {
-			return 0, errBodyDrainLimit
+			return r.stop(errBodyDrainLimit)
 		}
 		p = p[:min(len(p), r.remaining)]
 	}
@@ -258,6 +263,14 @@ func (r *bodyDrainReader) Read(p []byte) (int, error) {
 		// The next read can decline the drain before touching the wire.
 	}
 	return n, err
+}
+
+func (r *bodyDrainReader) stop(err error) (int, error) {
+	// A speculative Peek can consume a bufio error. Keep the decision
+	// here so a subsequent read cannot resume an abandoned reply.
+	r.stopErr = err
+	r.conn.broken = true
+	return 0, err
 }
 
 func minDeadline(a, b time.Time) time.Time {

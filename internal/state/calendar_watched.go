@@ -39,13 +39,15 @@ func (s *State) CalendarWatched(ctx context.Context, requested map[int64][]core.
 		return nil, err
 	}
 	source := `SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?)`
+	join := `CROSS JOIN state_watch w ON w.user_id=r.user_id AND w.rating_key=r.rating_key`
 	if store.DialectOf(s.db) == store.Postgres {
 		source = `SELECT CAST(value->>0 AS BIGINT),CAST(value->>1 AS BIGINT) FROM json_array_elements(CAST(? AS JSON))`
+		join = `CROSS JOIN LATERAL (SELECT * FROM state_watch WHERE user_id=r.user_id AND rating_key=r.rating_key LIMIT 1) w`
 	}
 	rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), `
 WITH requested(user_id,rating_key) AS (`+source+`)
 SELECT r.user_id,r.rating_key,w.view_count,w.view_offset_ns,w.duration_ns,w.counted,w.watch_at,w.listening_completions
-FROM requested r JOIN state_watch w ON w.user_id=r.user_id AND w.rating_key=r.rating_key`, string(encoded))
+FROM requested r `+join, string(encoded))
 	if err != nil {
 		return nil, err
 	}

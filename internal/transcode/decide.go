@@ -340,6 +340,8 @@ func outputChannels(codec string, src *core.StreamInfo) int {
 	switch codec {
 	case "ac3", "eac3":
 		return min(ch, 6)
+	case "flac":
+		return min(ch, 8)
 	}
 	if ch > 2 {
 		return 2
@@ -633,8 +635,18 @@ func encodeAudioPlan(codec string, a *core.StreamInfo, caps core.ClientCaps, cha
 	applyAudioLimits(&d, a, caps)
 	ch := decisionAudioChannels(d, a)
 	kbps := encodedAudioKbps(d, a)
-	return audioPlan{codec: codec, channels: ch, kbps: kbps,
-		note: fmt.Sprintf("audio %s %s -> %s %dch", a.Codec, channelLabel(a), codec, ch)}
+	note := fmt.Sprintf("audio %s %s -> %s %dch", a.Codec, channelLabel(a), codec, ch)
+	if codec == "flac" && ch < a.Channels {
+		switch {
+		case ch < channels && caps.ConvertSurroundAudio && ch == 2:
+			note += " (stereo requested)"
+		case ch < channels:
+			note += " (client channel limit)"
+		default:
+			note += " (FLAC supports up to 8 channels)"
+		}
+	}
+	return audioPlan{codec: codec, channels: ch, kbps: kbps, note: note}
 }
 
 // planAudio is shared by remux and transcode.
@@ -683,7 +695,9 @@ func segmentedAudioPlan(a *core.StreamInfo, caps core.ClientCaps, opts core.Deci
 			return core.IsSurroundAudioCodec(codec) && !caps.OwnerPlayback.SupportsAudio(codec)
 		}
 		if refusedSurround(plan.codec) || (!plan.copy && plan.codec == "aac" && refusedSurround(a.Codec)) {
-			return encodeAudioPlan("aac", a, caps, min(a.Channels, 2))
+			fallback := encodeAudioPlan("aac", a, caps, min(a.Channels, 2))
+			fallback.note += " (surround playback stalled on this device)"
+			return fallback
 		}
 	}
 	if opts.Protocol == core.ProtocolDASH && a != nil && !dashAudioOK(plan.codec) {

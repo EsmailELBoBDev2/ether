@@ -1206,6 +1206,19 @@ func PresentationArt(item core.KindItem) []core.KindArtRef {
 	if item.Ref.Plugin() != "ether.music" || item.Level == "concert" {
 		return item.Art
 	}
+	hasCover := false
+	for _, image := range item.Art {
+		switch strings.ToLower(strings.TrimSpace(image.Role)) {
+		case "", "poster", "cover", "front", "square", "thumb":
+			hasCover = strings.TrimSpace(image.URL) != ""
+		}
+		if hasCover {
+			break
+		}
+	}
+	if !hasCover {
+		return item.Art
+	}
 	var art []core.KindArtRef
 	for i, image := range item.Art {
 		if strings.EqualFold(strings.TrimSpace(image.Role), "backdrop") && image.Width > 0 && image.Width <= image.Height {

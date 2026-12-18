@@ -95,6 +95,9 @@ func (s *Service) saveMemberEdit(ctx context.Context, row *specRow, sp core.Coll
 			return err
 		}
 	}
+	if err := store.MaintainPluginShelves(ctx, tx, store.DialectOf(s.db), removed...); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 

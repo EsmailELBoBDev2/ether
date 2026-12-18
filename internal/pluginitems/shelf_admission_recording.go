@@ -24,10 +24,10 @@ func init() {
 	store.RegisterAfter("pluginitems", "state_recording_prefs")
 	store.RegisterLocalTable("plugin_shelf_admission_recording_viewer")
 	store.RegisterRecordingShelfWrite(func(ctx context.Context, tx *sql.Tx, d store.Dialect, viewer, library int64) error {
-		if err := lockShelfAdmission(ctx, tx); err != nil {
+		if err := lockShelfLibrary(ctx, tx, d, core.LibraryID(library)); err != nil {
 			return err
 		}
-		return publishShelfRecordingAdmission(ctx, tx, d, viewer, core.LibraryID(library))
+		return publishShelfRecordingAdmission(ctx, tx, viewer, core.LibraryID(library))
 	})
 }
 
@@ -47,7 +47,7 @@ func withShelfRecordingAdmission(p shelfAdmissionProgram, viewer int64) shelfAdm
 
 // Only viewers with an actual recording preference need an individual
 // profile. Everyone else continues to share the base admission generation.
-func publishShelfRecordingAdmission(ctx context.Context, tx *sql.Tx, d store.Dialect, viewer int64, library core.LibraryID) error {
+func publishShelfRecordingAdmission(ctx context.Context, tx *sql.Tx, viewer int64, library core.LibraryID) error {
 	var hidden bool
 	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM state_recording_hidden WHERE user_id=? AND library_id=?)",
 		viewer, library).Scan(&hidden); err != nil {
@@ -57,7 +57,7 @@ func publishShelfRecordingAdmission(ctx context.Context, tx *sql.Tx, d store.Dia
 		if _, err := tx.ExecContext(ctx, "DELETE FROM plugin_shelf_admission_recording_viewer WHERE viewer_id=? AND library_id=?", viewer, library); err != nil {
 			return err
 		}
-		return pruneShelfAdmissions(ctx, tx, d)
+		return pruneShelfAdmissionRows(ctx, tx)
 	}
 	var base shelfAdmissionProgram
 	err := tx.QueryRowContext(ctx, `SELECT p.policy_hash,p.predicate,p.arguments FROM plugin_shelf_admission_policy p
@@ -75,12 +75,12 @@ func publishShelfRecordingAdmission(ctx context.Context, tx *sql.Tx, d store.Dia
 		return err
 	}
 	p := withShelfRecordingAdmission(base, viewer)
-	if err := ensureShelfAdmissionProgram(ctx, tx, d, library, p); err != nil {
+	if err := ensureShelfAdmissionProgram(ctx, tx, library, p); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_shelf_admission_recording_viewer VALUES(?,?,?)
 		ON CONFLICT(viewer_id,library_id) DO UPDATE SET policy_hash=excluded.policy_hash`, viewer, library, p.hash); err != nil {
 		return err
 	}
-	return pruneShelfAdmissions(ctx, tx, d)
+	return pruneShelfAdmissionRows(ctx, tx)
 }

@@ -604,6 +604,10 @@ func (s *Service) deleteMatchingRowTx(ctx context.Context, id int64, prunePages 
 		return err
 	}
 	defer tx.Rollback()
+	prior, err := readPluginShelfMembers(ctx, tx, id)
+	if err != nil {
+		return err
+	}
 	query := `DELETE FROM collections_specs WHERE id=? AND builtin=0`
 	args := []any{id}
 	if expected != nil {
@@ -632,6 +636,9 @@ func (s *Service) deleteMatchingRowTx(ctx context.Context, id int64, prunePages 
 		}); err != nil {
 			return err
 		}
+	}
+	if err := store.MaintainPluginShelves(ctx, tx, store.DialectOf(s.db), changedPluginShelfMembers(prior, nil, nil)...); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -687,6 +694,16 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 			return time.Time{}, nil, errIncompleteBuild
 		}
 		return time.Time{}, nil, errBuildSuperseded
+	}
+	prior, err := readPluginShelfMembers(ctx, tx, id)
+	if err != nil {
+		return time.Time{}, nil, err
+	}
+	if expected != resolved {
+		// A renamed collection can change the share label of unchanged picks.
+		if err := store.MaintainPluginShelves(ctx, tx, store.DialectOf(s.db), changedPluginShelfMembers(prior, nil, nil)...); err != nil {
+			return time.Time{}, nil, err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM collections_members WHERE spec_id=? AND (pos<0 OR pos>=?)`, id, len(keys)); err != nil {
 		return time.Time{}, nil, err
@@ -759,6 +776,9 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 	if err := tx.QueryRowContext(ctx, `UPDATE collections_specs SET changed_at=CASE WHEN build_hash<>? THEN ? ELSE changed_at END,
 		last_built_at=?, item_count=?, warnings_json=?, build_hash=? WHERE id=? RETURNING changed_at`,
 		hash, at.Unix(), at.Unix(), itemCount, string(wj), hash, id).Scan(&changedAt); err != nil {
+		return time.Time{}, nil, err
+	}
+	if err := store.MaintainPluginShelves(ctx, tx, store.DialectOf(s.db), changedPluginShelfMembers(prior, keys, unshared)...); err != nil {
 		return time.Time{}, nil, err
 	}
 	if err := tx.Commit(); err != nil {

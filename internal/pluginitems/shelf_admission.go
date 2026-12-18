@@ -34,19 +34,18 @@ func init() {
 	store.RegisterLocalTable("plugin_shelf_admission_policy")
 	store.RegisterLocalTable("plugin_shelf_admission_viewer")
 	store.RegisterLocalTable("plugin_shelf_admission_dirty")
-	store.RegisterLocalTable("plugin_shelf_admission_lock")
 	store.RegisterRestore("pluginitems_shelf_admission", func(ctx context.Context, tx *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM plugin_shelf_admission_viewer; DELETE FROM plugin_shelf_admission_recording_viewer;"); err != nil {
 			return nil, err
 		}
-		if err := pruneShelfAdmissions(ctx, tx, store.RestoreDialect(ctx)); err != nil {
+		if err := pruneShelfAdmissionRows(ctx, tx); err != nil {
 			return nil, err
 		}
 		return func(ctx context.Context, tx *sql.Tx) error {
 			_, err := tx.ExecContext(ctx, "DELETE FROM plugin_shelf_admission_dirty")
 			return err
 		}, nil
-	}, "plugin_shelf_admission", "plugin_shelf_admission_facet", "plugin_shelf_admission_policy", "plugin_shelf_admission_recording_viewer", "plugin_shelf_admission_viewer", "plugin_shelf_admission_dirty", "plugin_shelf_admission_dependency")
+	}, "plugin_shelf_admission", "plugin_shelf_admission_facet", "plugin_shelf_admission_policy", "plugin_shelf_admission_recording_viewer", "plugin_shelf_admission_viewer", "plugin_shelf_admission_dirty")
 }
 
 func shelfAdmissionDDL(d store.Dialect) string {
@@ -54,9 +53,7 @@ func shelfAdmissionDDL(d store.Dialect) string {
 	if d == store.Postgres {
 		ref, value = `TEXT COLLATE "C"`, "(md5(value))"
 	}
-	ddl := shelfAdmissionDependencyDDL + shelfRecordingAdmissionDDL + `
-CREATE TABLE plugin_shelf_admission_lock (id INTEGER PRIMARY KEY);
-INSERT INTO plugin_shelf_admission_lock VALUES(1);
+	ddl := shelfRecordingAdmissionDDL + `
 CREATE TABLE plugin_shelf_admission_policy (
 	library_id BIGINT NOT NULL, policy_hash TEXT NOT NULL, predicate TEXT NOT NULL, arguments TEXT NOT NULL,
 	PRIMARY KEY(library_id,policy_hash)
@@ -70,14 +67,14 @@ CREATE TABLE plugin_shelf_admission_dirty (
 	library_id BIGINT NOT NULL, item_ref ` + ref + ` NOT NULL, PRIMARY KEY(library_id,item_ref)
 );
 CREATE TABLE plugin_shelf_admission (
-	library_id BIGINT NOT NULL, policy_hash TEXT NOT NULL, item_ref ` + ref + ` NOT NULL, level TEXT NOT NULL,
+	library_id BIGINT NOT NULL, policy_hash TEXT NOT NULL, item_ref ` + ref + ` NOT NULL, level ` + ref + ` NOT NULL,
 	released BIGINT NOT NULL, added_at BIGINT NOT NULL, rating DOUBLE PRECISION NOT NULL,
-	sort_title TEXT NOT NULL, year BIGINT NOT NULL, idx BIGINT NOT NULL, track_order TEXT NOT NULL,
+	sort_title ` + ref + ` NOT NULL, year BIGINT NOT NULL, idx BIGINT NOT NULL, track_order ` + ref + ` NOT NULL,
 	PRIMARY KEY(library_id,policy_hash,item_ref)
 );
 CREATE TABLE plugin_shelf_admission_facet (
 	library_id BIGINT NOT NULL, policy_hash TEXT NOT NULL, item_ref ` + ref + ` NOT NULL,
-	level TEXT NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL, released BIGINT NOT NULL
+	level ` + ref + ` NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL, released BIGINT NOT NULL
 );
 CREATE INDEX plugin_shelf_admission_item ON plugin_shelf_admission(library_id,item_ref);
 CREATE INDEX plugin_shelf_admission_facet_item ON plugin_shelf_admission_facet(library_id,item_ref);
@@ -124,6 +121,13 @@ type shelfAdmissionProgram struct {
 // policy. Date ranges seek the admission index and hidden keys remain live.
 func shelfAdmissionPredicate(d store.Dialect, rank TitleRankPolicy) shelfAdmissionProgram {
 	viewer := &rank.Viewer
+	viewer.Rules = viewer.Rules.PluginShelfStatic()
+	if viewer.UseOwnerTags {
+		// Global label existence is a live share-mode switch. An owner
+		// adding the first such label must not rewrite every plugin item.
+		viewer.Movie.IncludeCollectionNames = nil
+		viewer.Show.IncludeCollectionNames = nil
+	}
 	viewer.HiddenKeys = nil
 	viewer.RecordingViewer = 0
 	viewer.DigitalOnly, viewer.AllowUpcoming = false, false
@@ -150,27 +154,27 @@ func (s *Service) PublishShelfAdmission(ctx context.Context, viewer int64, lib c
 		return err
 	}
 	defer tx.Rollback()
-	if err := lockShelfAdmission(ctx, tx); err != nil {
-		return err
-	}
-	if err := maintainShelfAdmissions(ctx, tx); err != nil {
-		return err
-	}
 	d := store.DialectOf(s.db)
-	if err := ensureShelfAdmissionProgram(ctx, tx, d, lib, program); err != nil {
+	if err := maintainShelfAdmissions(ctx, tx, d); err != nil {
+		return err
+	}
+	if err := lockShelfLibrary(ctx, tx, d, lib); err != nil {
+		return err
+	}
+	if err := ensureShelfAdmissionProgram(ctx, tx, lib, program); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_shelf_admission_viewer VALUES(?,?,?)
 		ON CONFLICT(viewer_id,library_id) DO UPDATE SET policy_hash=excluded.policy_hash`, viewer, lib, program.hash); err != nil {
 		return err
 	}
-	if err := publishShelfRecordingAdmission(ctx, tx, d, viewer, lib); err != nil {
+	if err := publishShelfRecordingAdmission(ctx, tx, viewer, lib); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func ensureShelfAdmissionProgram(ctx context.Context, tx *sql.Tx, d store.Dialect, lib core.LibraryID, program shelfAdmissionProgram) error {
+func ensureShelfAdmissionProgram(ctx context.Context, tx *sql.Tx, lib core.LibraryID, program shelfAdmissionProgram) error {
 	var found bool
 	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM plugin_shelf_admission_policy WHERE library_id=? AND policy_hash=?)",
 		lib, program.hash).Scan(&found); err != nil || found {
@@ -178,9 +182,6 @@ func ensureShelfAdmissionProgram(ctx context.Context, tx *sql.Tx, d store.Dialec
 	}
 	if _, err := tx.ExecContext(ctx, "INSERT INTO plugin_shelf_admission_policy VALUES(?,?,?,?)",
 		lib, program.hash, program.where, program.encoded); err != nil {
-		return err
-	}
-	if err := attachShelfAdmissionDependencies(ctx, tx, d, lib, program); err != nil {
 		return err
 	}
 	return writeShelfAdmission(ctx, tx, lib, program, false)
@@ -196,9 +197,6 @@ func (s *Service) removeShelfAdmissions(ctx context.Context, viewer int64, lib c
 		return err
 	}
 	defer tx.Rollback()
-	if err := lockShelfAdmission(ctx, tx); err != nil {
-		return err
-	}
 	query, args := "DELETE FROM plugin_shelf_admission_viewer WHERE viewer_id=?", []any{viewer}
 	if lib > 0 {
 		query += " AND library_id=?"
@@ -210,7 +208,7 @@ func (s *Service) removeShelfAdmissions(ctx context.Context, viewer int64, lib c
 	if _, err := tx.ExecContext(ctx, strings.Replace(query, "plugin_shelf_admission_viewer", "plugin_shelf_admission_recording_viewer", 1), args...); err != nil {
 		return err
 	}
-	if err := pruneShelfAdmissions(ctx, tx, store.DialectOf(s.db)); err != nil {
+	if err := pruneShelfAdmissionRows(ctx, tx); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -219,9 +217,6 @@ func (s *Service) removeShelfAdmissions(ctx context.Context, viewer int64, lib c
 // A durable account purge removes both viewer references in its own
 // transaction. Dependency triggers check that their policy still exists.
 func purgeShelfAdmissionViewer(ctx context.Context, tx *sql.Tx, viewerID int64) error {
-	if err := lockShelfAdmission(ctx, tx); err != nil {
-		return err
-	}
 	for _, table := range []string{"plugin_shelf_admission_viewer", "plugin_shelf_admission_recording_viewer"} {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE viewer_id=?", viewerID); err != nil {
 			return err
@@ -230,16 +225,10 @@ func purgeShelfAdmissionViewer(ctx context.Context, tx *sql.Tx, viewerID int64) 
 	return pruneShelfAdmissionRows(ctx, tx)
 }
 
-func lockShelfAdmission(ctx context.Context, tx *sql.Tx) error {
-	_, err := tx.ExecContext(ctx, "UPDATE plugin_shelf_admission_lock SET id=1 WHERE id=1")
-	return err
-}
-
-func pruneShelfAdmissions(ctx context.Context, tx *sql.Tx, d store.Dialect) error {
-	if err := pruneShelfAdmissionRows(ctx, tx); err != nil {
-		return err
-	}
-	return pruneShelfAdmissionDependencies(ctx, tx, d)
+// Writers touching more than one library take these locks in library ID
+// order. Independent plugin libraries never serialize on a shared row.
+func lockShelfLibrary(ctx context.Context, tx *sql.Tx, d store.Dialect, library core.LibraryID) error {
+	return store.LockKey(ctx, d, tx, fmt.Sprintf("plugin-shelf-admission:%d", library))
 }
 
 func pruneShelfAdmissionRows(ctx context.Context, tx *sql.Tx) error {
@@ -328,19 +317,39 @@ func decodeShelfAdmissionArgs(p *shelfAdmissionProgram) error {
 	return nil
 }
 
-func maintainShelfAdmissions(ctx context.Context, tx *sql.Tx) error {
+func maintainShelfAdmissions(ctx context.Context, tx *sql.Tx, d store.Dialect) error {
 	var dirty bool
 	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM plugin_shelf_admission_dirty)").Scan(&dirty); err != nil || !dirty {
 		return err
 	}
-	if err := lockShelfAdmission(ctx, tx); err != nil {
+	rows, err := tx.QueryContext(ctx, "SELECT DISTINCT library_id FROM plugin_shelf_admission_dirty ORDER BY library_id")
+	if err != nil {
 		return err
+	}
+	var libraries []core.LibraryID
+	for rows.Next() {
+		var id core.LibraryID
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		libraries = append(libraries, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, library := range libraries {
+		if err := lockShelfLibrary(ctx, tx, d, library); err != nil {
+			return err
+		}
 	}
 	type program struct {
 		lib core.LibraryID
 		shelfAdmissionProgram
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT library_id,policy_hash,predicate,arguments FROM plugin_shelf_admission_policy
+	rows, err = tx.QueryContext(ctx, `SELECT library_id,policy_hash,predicate,arguments FROM plugin_shelf_admission_policy
 		WHERE library_id IN (SELECT library_id FROM plugin_shelf_admission_dirty)`)
 	if err != nil {
 		return err
@@ -439,4 +448,24 @@ func (p browseQueryPlan) shelfAdmissionPage(pg bool, cols, where string, args []
 		" WHERE a.library_id=? AND a.policy_hash=? AND a.level=? AND (" + where + ") ORDER BY " + order + " LIMIT ?"
 	bind := []any{p.libraryID, p.shelfAdmissionHash, p.shelfAdmissionLevel}
 	return query, append(append(bind, args...), limit)
+}
+
+func init() {
+	store.RegisterPluginShelfWrite(func(ctx context.Context, tx *sql.Tx, d store.Dialect, keys []core.RatingKey) error {
+		var seqs []int64
+		for _, key := range keys {
+			if seq := key.PluginSeq(); seq > 0 {
+				seqs = append(seqs, seq)
+			}
+		}
+		if len(seqs) == 0 {
+			return nil
+		}
+		set, bind := numberSet(d == store.Postgres, seqs)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_shelf_admission_dirty(library_id,item_ref)
+			SELECT library_id,item_ref FROM plugin_items WHERE seq IN (`+set+`) ON CONFLICT DO NOTHING`, bind); err != nil {
+			return err
+		}
+		return maintainShelfAdmissions(ctx, tx, d)
+	})
 }

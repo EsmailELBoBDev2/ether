@@ -148,3 +148,35 @@ func (c condition) projectedSQL(typ core.MediaType, p PluginTitleProjection, d s
 	}
 	return ruleBit(c.matches(&core.Title{Type: typ})) + "=1", nil
 }
+
+// PluginShelfStatic is a candidate superset for the full viewer policy.
+// Viewer history, favourites and ratings stay live: their positive matches
+// are bounded by the viewer's state, and a playback heartbeat never rewrites
+// catalogue admission. An allow rule driven by viewer state may admit a
+// title a later static rule would hide, so keep that admission conservative.
+func (f *Filter) PluginShelfStatic() *Filter {
+	if f == nil {
+		return nil
+	}
+	var dynamic func([]condition) bool
+	dynamic = func(conditions []condition) bool {
+		for _, c := range conditions {
+			if c.field == "viewer" || c.predicate != nil && c.predicate.Group != nil || dynamic(c.children) {
+				return true
+			}
+		}
+		return false
+	}
+	out := *f
+	out.rules = make([]rule, 0, len(f.rules))
+	for _, rule := range f.rules {
+		if dynamic(rule.rules) {
+			if rule.action == "show" {
+				return nil
+			}
+			continue
+		}
+		out.rules = append(out.rules, rule)
+	}
+	return &out
+}

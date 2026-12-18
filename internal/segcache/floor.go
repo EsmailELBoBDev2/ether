@@ -59,6 +59,16 @@ func (c *Cache) SetDiskUsage(fn DiskUsageFunc) {
 	c.evict()
 }
 
+// SetFileDiskUsage sets a separate volume for whole files when segments use SMB.
+func (c *Cache) SetFileDiskUsage(fn DiskUsageFunc) {
+	c.floorMu.Lock()
+	c.fileDiskFn = fn
+	c.floorMu.Unlock()
+	if c.shared != nil && c.shared.fallback != nil {
+		c.shared.fallback.SetDiskUsage(fn)
+	}
+}
+
 // FreeFloor reports the floor and the free space last measured (0, 0 while
 // the floor is off or unmeasured).
 func (c *Cache) FreeFloor() (floor, free int64) {

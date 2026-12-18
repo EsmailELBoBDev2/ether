@@ -33,6 +33,9 @@ type FilePool interface {
 
 // SetFilePool attaches the file store to the media cache budget.
 func (c *Cache) SetFilePool(files FilePool) {
+	if c.shared != nil && c.shared.fallback != nil {
+		c.shared.fallback.SetFilePool(files)
+	}
 	c.mu.Lock()
 	c.files = files
 	c.mu.Unlock()
@@ -102,10 +105,16 @@ func (c *Cache) MakeStagingRoom(accounted, unwritten, additional int64, candidat
 type roomPolicy struct {
 	watermarked bool
 	staging     bool
+	segment     bool
 	admission   bool
 }
 
 func (c *Cache) makeRoom(accounted, unwritten, additional int64, candidates FileCandidates, policy roomPolicy) error {
+	if c.shared != nil {
+		if fallback := c.shared.localFallback(); fallback != nil {
+			return fallback.makeRoom(accounted, unwritten, additional, candidates, policy)
+		}
+	}
 	if accounted < 0 || unwritten < 0 || additional < 0 || unwritten > accounted {
 		return errors.New("invalid media allocation")
 	}
@@ -131,20 +140,78 @@ func (c *Cache) makeRoom(accounted, unwritten, additional int64, candidates File
 	if policy.watermarked && cap > 0 && used >= highWatermark(cap) {
 		shortage = max(shortage, total-lowWatermark(cap))
 	}
-	diskShort, err := c.volumeShortfall(used, unwritten, pending, additional)
+	c.floorMu.Lock()
+	fileDisk := c.fileDiskFn
+	c.floorMu.Unlock()
+	var files []FileCandidate
+	loaded := false
+	loadFiles := func() error {
+		if !loaded && accounted > 0 && candidates != nil {
+			loaded = true
+			var err error
+			files, err = candidates()
+			return err
+		}
+		return nil
+	}
+	var diskShort int64
+	if fileDisk == nil {
+		diskShort, err = c.volumeShortfall(used, unwritten, pending, additional)
+		shortage = max(shortage, diskShort)
+	} else if policy.segment {
+		// SMB segments and local plugin files share a budget, but evicting
+		// from one volume cannot make physical space on the other.
+		diskShort, err = c.volumeShortfall(used, 0, pending, additional)
+		if err == nil && diskShort > 0 {
+			var reclaimed int64
+			reclaimed, err = c.evictSegmentsBefore(diskShort, time.Time{}, policy.admission)
+			used -= reclaimed
+			shortage -= reclaimed
+			if err == nil {
+				diskShort, err = c.volumeShortfall(used, 0, pending, additional)
+			}
+		}
+	} else {
+		diskShort, err = fileVolumeShortfall(fileDisk, unwritten, additional)
+		if err == nil && diskShort > 0 {
+			if err := loadFiles(); err != nil {
+				return err
+			}
+			for len(files) > 0 && diskShort > 0 {
+				reclaimed, err := files[0].Evict()
+				if err != nil {
+					return err
+				}
+				files = files[1:]
+				diskShort -= reclaimed
+				shortage -= reclaimed
+			}
+			diskShort, err = fileVolumeShortfall(fileDisk, unwritten, additional)
+		}
+	}
 	if err != nil {
 		return err
 	}
-	shortage = max(shortage, diskShort)
+	if fileDisk != nil && diskShort > 0 {
+		return ErrPoolFull
+	}
 	if shortage <= 0 {
 		return nil
 	}
-	var files []FileCandidate
-	if accounted > 0 && candidates != nil {
-		files, err = candidates()
-		if err != nil {
-			return err
+	if err := loadFiles(); err != nil {
+		return err
+	}
+	confirmRoom := func() error {
+		if diskShort > 0 {
+			left, err := c.volumeShortfall(used, unwritten, pending, additional)
+			if err != nil {
+				return err
+			}
+			if left > 0 {
+				return ErrPoolFull
+			}
 		}
+		return nil
 	}
 	// Walk the sorted file list. At each boundary, evict only playback
 	// segments ranked older than that file. Its whole size is reclaimed
@@ -159,7 +226,7 @@ func (c *Cache) makeRoom(accounted, unwritten, additional int64, candidates File
 			used -= reclaimed
 		}
 		if shortage <= 0 {
-			return nil
+			return confirmRoom()
 		}
 		reclaimed, err := file.Evict()
 		if err != nil {
@@ -167,7 +234,7 @@ func (c *Cache) makeRoom(accounted, unwritten, additional int64, candidates File
 		}
 		shortage -= reclaimed
 		if shortage <= 0 {
-			return nil
+			return confirmRoom()
 		}
 	}
 	if used > 0 {
@@ -176,11 +243,12 @@ func (c *Cache) makeRoom(accounted, unwritten, additional int64, candidates File
 			return err
 		}
 		shortage -= reclaimed
+		used -= reclaimed
 	}
 	if shortage > 0 {
 		return ErrPoolFull
 	}
-	return nil
+	return confirmRoom()
 }
 
 func (c *Cache) publishFileUsage(retained int64) func() {
@@ -246,6 +314,21 @@ func (c *Cache) volumeShortfall(used, unwritten, pending, additional int64) (int
 	return max(required-free, 0), nil
 }
 
+func fileVolumeShortfall(disk DiskUsageFunc, unwritten, additional int64) (int64, error) {
+	total, free, err := disk()
+	if err != nil {
+		return 0, err
+	}
+	if total <= 0 || free < 0 {
+		return 0, errors.New("cannot measure media file volume")
+	}
+	required, err := sumSizes(MinFreeBytes(total), unwritten, additional)
+	if err != nil {
+		return 0, err
+	}
+	return max(required-free, 0), nil
+}
+
 func sumSizes(values ...int64) (int64, error) {
 	var total int64
 	for _, n := range values {
@@ -276,7 +359,7 @@ func (c *Cache) segmentAllocation() (used, pending int64, err error) {
 func (c *Cache) reserveSegment(files FilePool, size int64) (string, error) {
 	var lease string
 	err := files.WithAllocation(func(accounted, unwritten int64, candidates FileCandidates) error {
-		if err := c.MakeFileRoom(accounted, unwritten, size, candidates); err != nil {
+		if err := c.makeRoom(accounted, unwritten, size, candidates, roomPolicy{admission: true, segment: true}); err != nil {
 			return err
 		}
 		if c.shared == nil {

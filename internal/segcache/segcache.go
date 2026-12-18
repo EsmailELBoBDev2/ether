@@ -138,10 +138,11 @@ type Cache struct {
 	expPending map[string][]byte
 	expWriting bool
 
-	evictMu sync.Mutex // serialises passes that free space; taken before floorMu
-	floorMu sync.Mutex // guards diskFn and floor; taken before mu
-	diskFn  DiskUsageFunc
-	floor   floorStat
+	evictMu    sync.Mutex // serialises passes that free space; taken before floorMu
+	floorMu    sync.Mutex // guards diskFn and floor; taken before mu
+	diskFn     DiskUsageFunc
+	fileDiskFn DiskUsageFunc
+	floor      floorStat
 
 	protMu     sync.Mutex
 	protFn     func() map[string]bool

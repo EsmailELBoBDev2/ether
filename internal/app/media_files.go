@@ -44,6 +44,9 @@ func (a *App) openMediaFiles(disk segcache.DiskUsageFunc) error {
 	if err != nil {
 		return err
 	}
+	if a.cache.NASDiskUsage() != nil {
+		a.cache.SetFileDiskUsage(disk)
+	}
 	a.mediaFiles = files
 	a.cache.SetFilePool(files)
 	a.closers = append(a.closers, func() {

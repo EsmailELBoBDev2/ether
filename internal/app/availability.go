@@ -98,8 +98,9 @@ func (a *App) upgradeAvailabilityFeeds(ctx context.Context) (availability.FeedUp
 			if err != nil {
 				return err
 			}
+			self := a.cluster.Self().ID
 			for _, peer := range peers {
-				if peer.ID != a.cluster.Self().ID && peer.Caps.Roles.FullServer() && peer.Migrations["availability"] < 14 {
+				if peer.ID != self && peer.Caps.Roles.FullServer() && peer.Migrations["availability"] < 14 {
 					firstResults, err := availability.FirstResultFingerprintsActive(ctx, a.db)
 					if firstResults {
 						state = availability.FeedUpgradeWaitingForFirstResultPeers
@@ -124,7 +125,11 @@ func (a *App) upgradeAvailabilityFeeds(ctx context.Context) (availability.FeedUp
 		}
 		state = availability.FeedUpgradePolicyPending
 		if unreadable != nil {
-			a.log.Debug("Some add-on sources could not be read for the availability upgrade", "error", unreadable)
+			if a.watchesAvailabilityUpgrade() {
+				a.log.Debug("Some add-on sources could not be read for the availability upgrade", "error", unreadable)
+			} else {
+				a.log.Warn("Some add-on sources could not be read for the availability upgrade; they will retry on restart", "error", unreadable)
+			}
 			return nil
 		}
 

@@ -331,14 +331,26 @@ func settingsPolicy(c config.Config) string {
 	for i := range q.Rules {
 		q.Rules[i].From = nil
 		q.Rules[i].Name = ""
+		q.Rules[i].Devices = slices.Clone(q.Rules[i].Devices)
+		for j := range q.Rules[i].Devices {
+			q.Rules[i].Devices[j].Label = ""
+		}
 	}
 	r, u, d := c.Resolver, c.Usenet, c.Debrid
+	formats := slices.Clone(r.CustomFormats)
+	for i := range formats {
+		// A manually defined format can use its name as its ID.
+		formats[i].ID = cmp.Or(formats[i].ID, formats[i].Name)
+		formats[i].Name, formats[i].ManagedBy = "", ""
+	}
 	health := u.ReleaseHealth
 	health.Report, health.PlayEvents = nil, nil
 	var usenet []config.UsenetProvider
 	for _, p := range u.Providers {
 		if p.Enabled && p.Host != "" {
-			p.Name, p.MinIdle = "", 0
+			p.Name, p.Username, p.Password = "", "", ""
+			p.MinIdle, p.Connections, p.Priority, p.Port = 0, 0, 0, 0
+			p.TLS, p.Metered = false, false
 			usenet = append(usenet, p)
 		}
 	}
@@ -346,14 +358,15 @@ func settingsPolicy(c config.Config) string {
 	if c.Availability.Debrid {
 		for _, p := range d.Providers {
 			if p.Enabled && p.APIKey != "" {
-				p.Name, p.ThroughputMbps = "", 0
+				p.Name, p.APIKey = "", ""
+				p.ThroughputMbps, p.Priority = 0, 0
 				debrid = append(debrid, p)
 			}
 		}
 	}
 	return hashSettings("source-suitability-v3", q.Profiles, q.Rules, q.Default, q.DefaultAway, q.DefaultLimits, q.DefaultAwayLimits,
-		c.Catalog.Language, r.HardSubtitles, r.BlockedGroups, r.BlockedTerms, r.CustomFormats,
-		health, u.Repair, u.LoadMode, usenet, debrid, d.CachedOnly, d.RealDebridSkipAddNames)
+		c.Catalog.Language, r.HardSubtitles, r.BlockedGroups, r.BlockedTerms, formats, r.HealthSamples,
+		health, u.Repair, usenet, debrid, d.CachedOnly, d.RealDebridSkipAddNames)
 }
 
 func hashSettings(inputs ...any) string {

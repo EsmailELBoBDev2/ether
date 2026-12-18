@@ -69,8 +69,9 @@ func (s *Service) backfillConsoleEvidence(ctx context.Context) {
 		id, source, generation, raw string
 		key                         core.RatingKey
 	}
+	input := s.discoverySnapshot()
 	generations := map[string]string{}
-	for _, feed := range s.feedSources() {
+	for _, feed := range input.sources.byID {
 		generations[feed.ID] = feed.Generation
 	}
 	lastID, lastSource := "", ""
@@ -107,7 +108,7 @@ func (s *Service) backfillConsoleEvidence(ctx context.Context) {
 				continue
 			}
 			r.ID = o.id
-			s.publishConsoleEvidence(ctx, o.key, r, o.source, s.policy(), -1)
+			s.publishConsoleEvidence(ctx, o.key, r, o.source, input.policy, -1)
 		}
 		if len(batch) < 500 {
 			return

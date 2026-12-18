@@ -280,7 +280,7 @@ func (p *pool) checkBodyHeader(ctx context.Context, id string, groups []string, 
 		prio = core.PriorityPrefetch
 	}
 	var bodyStarted bool
-	err := p.withConn(ctx, prio, func(c *Conn) error {
+	err := p.withConn(ctx, prio, func(ctx context.Context, c *Conn) error {
 		if p.o.UseGroup && len(groups) > 0 && !slices.Contains(groups, c.CurrentGroup()) {
 			if err := c.Group(ctx, groups[0]); err != nil && !errors.Is(err, ErrNoSuchGroup) {
 				return err
@@ -294,7 +294,7 @@ func (p *pool) checkBodyHeader(ctx context.Context, id string, groups []string, 
 			reader, err := c.Body(ctx, id)
 			bodyStarted = c.bodyStarted
 			if err == nil {
-				err = probeBodyHeader(c, reader, p.o.MaxArticleSize, want)
+				err = probeBodyHeader(c, reader, p.o.MaxArticleSize, want, core.PlaybackUsenetCheckSlot(ctx) != nil)
 			}
 			if errors.Is(err, ErrNoSuchArticle) {
 				p.bodyMisses.Add(1)
@@ -320,7 +320,7 @@ func (p *pool) verifyFullBody(ctx context.Context, id string, groups []string, p
 	}
 	var bodyStarted bool
 	var rtt, took time.Duration
-	err := p.withConn(ctx, prio, func(c *Conn) error {
+	err := p.withConn(ctx, prio, func(ctx context.Context, c *Conn) error {
 		start := time.Now()
 		if p.o.UseGroup && len(groups) > 0 && !slices.Contains(groups, c.CurrentGroup()) {
 			if err := c.Group(ctx, groups[0]); err != nil && !errors.Is(err, ErrNoSuchGroup) {

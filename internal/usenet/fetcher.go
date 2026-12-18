@@ -680,7 +680,7 @@ func (p *pool) meteredBody(ctx context.Context, id string, groups []string, prio
 	if telemetry.Enabled() {
 		waitStart = time.Now()
 	}
-	err := p.withConn(ctx, prio, func(c *Conn) (err error) {
+	err := p.withConn(ctx, prio, func(ctx context.Context, c *Conn) (err error) {
 		var poolWait time.Duration
 		if !waitStart.IsZero() {
 			poolWait = time.Since(waitStart)
@@ -832,6 +832,25 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 	}
 	if fn == nil {
 		return errors.New("usenet: StatStream without a result function")
+	}
+	if core.PlaybackUsenetCheckSlot(ctx) != nil {
+		var firstErr error
+		for _, id := range messageIDs {
+			present, err := f.Stat(ctx, id)
+			if err != nil {
+				if errors.Is(err, core.ErrBudgetExhausted) || ctx.Err() != nil {
+					return err
+				}
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			if !fn(id, present) {
+				return nil
+			}
+		}
+		return firstErr
 	}
 	pend := make(map[string]*statPending, len(messageIDs))
 	var order []string // normalized ids, first-seen order
@@ -1981,12 +2000,12 @@ func (f *Fetcher) CheckBodyPart(ctx context.Context, messageID string, groups []
 
 // probeBodyHeader validates the yEnc header at the start of an open BODY
 // response and leaves the connection either drained (reusable) or closed.
-func probeBodyHeader(c *Conn, reader *BodyReader, maxPart int64, want core.ArticlePart) error {
+func probeBodyHeader(c *Conn, reader *BodyReader, maxPart int64, want core.ArticlePart, keepWarm bool) error {
 	hdr, err := readYencHeader(c)
 	if err == nil {
 		err = validateYencHeader(hdr, maxPart, want)
 	}
-	if err == nil && hdr.PartSize() <= checkBodyDrainMax {
+	if err == nil && (keepWarm || hdr.PartSize() <= checkBodyDrainMax) {
 		return drainBodyBounded(c, reader, maxEncodedBody(hdr.PartSize()))
 	}
 	_ = c.Close()

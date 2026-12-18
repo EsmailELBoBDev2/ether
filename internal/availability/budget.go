@@ -36,6 +36,9 @@ func (s *Service) budgetContext(ctx context.Context, kind requestKind) context.C
 	ctx = core.WithIndexerPurpose(ctx, core.IndexerPurposeAvailability)
 	if kind == verifyCheck {
 		ctx = core.WithMeteredUsenetBody(core.WithUnattendedMedia(ctx))
+		if s.d.Active != nil && s.d.Active() {
+			ctx = core.WithPlaybackUsenetCheck(ctx)
+		}
 	}
 	if (kind == verifyCheck && s.checksEnabled(cfg)) || (kind == channelSearch && cfg.Verify) {
 		ctx = core.WithSpeculativeGrabs(ctx)

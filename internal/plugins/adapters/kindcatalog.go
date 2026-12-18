@@ -798,6 +798,7 @@ func (c *KindCatalog) BrowseBatch(ctx context.Context, lib core.Library, queries
 	bqIdx := make([]int, 0, len(queries))
 	flatFlags := make([]bool, 0, len(queries))
 	viewerID := core.CatalogViewerID(ctx)
+	rule := experience.PluginProjectedPredicate(ctx, lib.ID)
 
 	for i, q := range queries {
 		if q.Filter.Person != 0 && !core.IsPluginPersonID(q.Filter.Person) {
@@ -830,6 +831,11 @@ func (c *KindCatalog) BrowseBatch(ctx context.Context, lib core.Library, queries
 			MaxContentRating: q.Filter.MaxContentRating,
 			ExcludeKeys:      q.Filter.ExcludeKeys,
 			Limit:            limit,
+		}
+		bq.ProjectedVisibility, bq.ProjectedVisibilityArgs = rule.Where, rule.Args
+		bq.ProjectedReleaseOldest, bq.ProjectedReleaseUpcoming = rule.Oldest, rule.Upcoming
+		if bq.ProjectedVisibility == "1=1" {
+			bq.ProjectedVisibility = ""
 		}
 		if len(q.Filter.TabRules) > 0 || q.Filter.TabFallback != "" {
 			tp, tpErr := c.items.CompilePolicy(ctx, lib.ID, q.Filter.TabRules, q.Filter.TabFallback)

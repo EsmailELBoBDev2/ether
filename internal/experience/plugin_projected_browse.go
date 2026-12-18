@@ -38,10 +38,17 @@ func PluginProjectedPredicate(ctx context.Context, library core.LibraryID) Proje
 }
 
 func (s *Service) pluginProjectedBrowseContext(ctx context.Context, v *core.User, lib core.Library, q frontend.ItemQuery) context.Context {
+	if !IndexedPluginLibraryBrowse(lib, q) {
+		return ctx
+	}
+	return s.compilePluginProjectedBrowseContext(ctx, v, lib, q)
+}
+
+func (s *Service) compilePluginProjectedBrowseContext(ctx context.Context, v *core.User, lib core.Library, q frontend.ItemQuery) context.Context {
 	source, ok := s.d.PluginLibraries.(interface {
 		ProjectedBrowsePredicate(context.Context, core.Library, frontend.ItemQuery, *libraryfilter.Filter, time.Time, time.Time) (ProjectedPluginPredicate, bool)
 	})
-	if !ok || !IndexedPluginLibraryBrowse(lib, q) || s.d.FlatPluginBrowseRules == nil || s.d.PageExclusions == nil {
+	if !ok || s.d.FlatPluginBrowseRules == nil || s.d.PageExclusions == nil {
 		return ctx
 	}
 	policy, oldest, upcoming, ok := s.d.FlatPluginBrowseRules(v)

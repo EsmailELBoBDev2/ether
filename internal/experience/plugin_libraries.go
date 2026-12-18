@@ -3037,9 +3037,8 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 	const (
 		maxCandidates = 16
 		rowLimit      = 20
-		// Bound both the candidate count per row and the time across browses.
-		rowScanLimit = 5_000
-		browseBudget = 2 * time.Second
+		// A fixed window for adapters or host policies with a Go predicate.
+		rowScanLimit = 2 * rowLimit
 	)
 	s.queueOwnerLibraryOpen(ctx, v, lib)
 	tabID = strings.TrimSpace(tabID)
@@ -3069,8 +3068,11 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 		rowPrefix = "plugin:" + viewID + ":tab:" + targetTabID + ":"
 	}
 
+	if v != nil && core.CatalogViewerID(ctx) == 0 {
+		ctx = core.WithCatalogViewer(ctx, v)
+	}
 	var rows []frontend.Row
-	var scanTruncated, budgetExpired bool
+	var scanTruncated bool
 	appendRow := func(id, title string, purpose frontend.RowPurpose, layout, kind string, page core.Page) {
 		items := page.Items
 		if len(items) == 0 || (!declaredShelves && len(rows) >= maxCandidates) {
@@ -3164,35 +3166,20 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 		}
 	}
 
-	// The shared budget starts with the first in-process scan. Indexed
-	// reads and layout still use the original request context.
-	var scanCtx context.Context
-	var cancelScan context.CancelFunc
-	defer func() {
-		if cancelScan != nil {
-			cancelScan()
-		}
-	}()
+	// The SQL adapter compiles a library-wide predicate for flat titles.
+	// Keep it scoped to candidate reads and reuse it across every shelf.
+	shelfCtx := ctx
+	if lib.Source == core.LibraryPlugin {
+		shelfCtx = s.compilePluginProjectedBrowseContext(ctx, v, lib, frontend.ItemQuery{})
+	}
 	browseShelf := func(q frontend.ItemQuery) (core.Page, error) {
-		page, err := s.readPluginLibraryItems(ctx, v, lib, q, func() context.Context {
-			if frontend.FullHomeBuild(ctx) {
-				return ctx
-			}
-			if scanCtx == nil {
-				scanCtx, cancelScan = context.WithTimeout(ctx, browseBudget)
-			}
-			return scanCtx
-		})
+		page, err := s.readPluginLibraryItems(shelfCtx, v, lib, q, func() context.Context { return shelfCtx })
 		scanTruncated = scanTruncated || page.ScanTruncated
-		budgetExpired = budgetExpired || (page.ScanTruncated && scanCtx != nil && scanCtx.Err() == context.DeadlineExceeded)
 		return page, err
 	}
 	finish := func() (frontend.PluginShelfRows, bool, bool, error) {
 		if err := ctx.Err(); err != nil {
 			return frontend.PluginShelfRows{}, declaredShelves, isDefaultTab, err
-		}
-		if len(rows) == 0 && budgetExpired {
-			return frontend.PluginShelfRows{}, declaredShelves, isDefaultTab, fmt.Errorf("plugin shelf browse budget exhausted: %w", frontend.ErrNotAvailable)
 		}
 		if rows == nil {
 			rows = []frontend.Row{}
@@ -3231,13 +3218,13 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 				if cq.q.Sort.IsLastViewed() {
 					continue
 				}
-				if sqlQ, sqlOK := s.pluginBrowseQuery(ctx, v, lib, cq.q); sqlOK && sqlQ.Limit > 0 {
+				if sqlQ, sqlOK := s.pluginBrowseQuery(shelfCtx, v, lib, cq.q); sqlOK && sqlQ.Limit > 0 {
 					batchSlot[idx] = len(batchQs)
 					batchQs = append(batchQs, sqlQ)
 				}
 			}
 			if len(batchQs) > 1 || len(batchQs) == 1 && lib.Source == core.LibraryPlugin {
-				pages, err := batcher.BrowseBatch(ctx, lib, batchQs)
+				pages, err := batcher.BrowseBatch(shelfCtx, lib, batchQs)
 				if err != nil {
 					return nil, fmt.Errorf("browse plugin shelf batch: %w", err)
 				}
@@ -3269,9 +3256,6 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 	// auto-generated facet shelves and are not clamped to the auto
 	// candidate cap.
 	if declaredShelves {
-		if v != nil && core.CatalogViewerID(ctx) == 0 {
-			ctx = core.WithCatalogViewer(ctx, v)
-		}
 		queries := make([]candidateQuery, 0, len(activeShelves)+len(generic))
 		for _, sh := range activeShelves {
 			sortOrder := sh.Sort
@@ -3389,7 +3373,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 			_, canBatch := s.d.PluginLibraries.(PluginBatchBrowseLibraries)
 			batchPool := false
 			if canBatch && lib.Source != core.LibraryCollection && len(queries) > 1 {
-				_, batchPool = s.pluginBrowseQuery(ctx, v, lib, queries[0].q)
+				_, batchPool = s.pluginBrowseQuery(shelfCtx, v, lib, queries[0].q)
 			}
 			added := 0
 			for len(queries) > 0 && added < pluginFacetShelves && len(rows) < maxCandidates {

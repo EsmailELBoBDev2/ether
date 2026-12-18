@@ -203,12 +203,10 @@ func (c *Catalog) upsertSeasonRows(ctx context.Context, titles []core.Title, o u
 	return c.upsertSeasonChunks(ctx, titles, o, nil, nil)
 }
 
-// A mixed batch must lock its show rows as well as its children's parents
-// before any statement can take a step-aside version or projection lock.
+// Lock every batch title and its show parents before any statement can take
+// a credit, step-aside version or projection lock.
 func lockUpsertShows(ctx context.Context, tx *sql.Tx, items []upsertItem, aliases sourceAliasLocks) error {
-	if len(aliases) == 0 && !slices.ContainsFunc(items, func(item upsertItem) bool {
-		return item.t.Type == core.TypeSeason || item.t.Type == core.TypeEpisode || item.writesChildren
-	}) {
+	if len(aliases) == 0 && len(items) == 0 {
 		return nil
 	}
 	if len(aliases) > 0 {
@@ -217,28 +215,30 @@ func lockUpsertShows(ctx context.Context, tx *sql.Tx, items []upsertItem, aliase
 		}
 	}
 	var shows, children []int64
-	var identityKeys []core.RatingKey
-	keys := aliases.appendKeys(nil)
+	keys := aliases.appendKeys(make([]int64, 0, len(items)+len(aliases)))
 	for _, item := range items {
-		if item.o.checkIdentity {
-			identityKeys = append(identityKeys, item.t.Key)
-		}
+		keys = append(keys, int64(item.t.Key))
 		switch item.t.Type {
-		case core.TypeMovie:
-			keys = append(keys, int64(item.t.Key))
-		case core.TypeShow:
-			shows = append(shows, int64(item.t.Key))
 		case core.TypeSeason, core.TypeEpisode:
-			shows = append(shows, int64(item.t.ShowKey))
+			if item.t.ShowKey != 0 {
+				shows = append(shows, int64(item.t.ShowKey))
+			}
 			children = append(children, int64(item.t.Key))
 		}
 	}
-	// Match operations take their identity advisory locks before title rows.
-	slices.Sort(identityKeys)
-	for _, key := range slices.Compact(identityKeys) {
-		if err := store.LockKey(ctx, store.Postgres, tx, "title-match:"+key.String()); err != nil {
-			return err
-		}
+
+	// A row lock cannot cover a first insert. Reserve the keys in the
+	// title-match namespace, in numeric key order, before locking rows.
+	reserved := append(slices.Clone(keys), shows...)
+	slices.Sort(reserved)
+	reserved = slices.Compact(reserved)
+	for i, key := range reserved {
+		reserved[i] = store.LockHash("title-match:" + core.RatingKey(key).String())
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(locks.id)
+		FROM unnest(?::bigint[]) WITH ORDINALITY AS locks(id, position)
+		ORDER BY locks.position`, reserved); err != nil {
+		return err
 	}
 	_, err := store.LockCatalogueTitles(ctx, tx, keys, shows, children)
 	return err

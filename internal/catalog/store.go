@@ -1195,6 +1195,9 @@ type upsertOpts struct {
 	// joins, set by upsertItems, collects the batch's facet and credit
 	// writes (join_batch.go).
 	joins *joinBatch
+	// orderedCredits receives this title's credits for replay in caller
+	// order after PostgreSQL has acquired its title locks in key order.
+	orderedCredits *core.Title
 	// region is the owner's catalogue region; upsertMany sets it. A TMDB
 	// rating from the region or the US outranks a provider rating.
 	region string
@@ -1286,10 +1289,9 @@ func (c *Catalog) upsertSummaryChunks(ctx context.Context, items []upsertItem, b
 
 // upsertItem is one title and its write options.
 type upsertItem struct {
-	t              core.Title
-	o              upsertOpts
-	committed      func(core.Title, refreshOutcome, bool)
-	writesChildren bool // a transaction callback also writes this show's children
+	t         core.Title
+	o         upsertOpts
+	committed func(core.Title, refreshOutcome, bool)
 }
 
 // upsertItems stores items in one transaction, each with its own options,
@@ -1321,8 +1323,8 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 	postgres := dialect == store.Postgres
 	var writeOrder []int
 	if postgres && len(items) > 1 {
-		// Keep duplicate writes and post-commit callbacks in caller order.
-		// Only the transaction's acquisition of distinct title keys changes.
+		// Acquire distinct title keys in a consistent order. Stable sorting
+		// preserves the order of title writes to the same key.
 		writeOrder = make([]int, len(items))
 		for i := range writeOrder {
 			writeOrder[i] = i
@@ -1438,6 +1440,10 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 			}
 		}
 		joins := &joinBatch{personFold: c.personFold && anyCredits, bulk: bulk, postgres: postgres}
+		var orderedCredits []core.Title
+		if writeOrder != nil && anyCredits {
+			orderedCredits = make([]core.Title, len(items))
+		}
 		for i := range items {
 			if writeOrder != nil {
 				i = writeOrder[i]
@@ -1445,6 +1451,9 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 			it := items[i]
 			o := it.o
 			o.joins = joins
+			if orderedCredits != nil {
+				o.orderedCredits = &orderedCredits[i]
+			}
 			if !collection {
 				o.region, o.ratingCuts, o.stored = region, &cuts, stored
 			}
@@ -1475,6 +1484,25 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 		}
 		if err := joins.flush(ctx, tx, now); err != nil {
 			return err
+		}
+		// The last nonempty credit name wins. Replay in caller order so
+		// PostgreSQL's title lock order cannot change that name.
+		for i, t := range orderedCredits {
+			if t.Key == 0 {
+				continue
+			}
+			var creditChanged *bool
+			if items[i].committed != nil {
+				creditChanged = &changed[i]
+			}
+			if err := joins.add(ctx, tx, t, now, creditChanged); err != nil {
+				return err
+			}
+		}
+		if orderedCredits != nil {
+			if err := joins.flush(ctx, tx, now); err != nil {
+				return err
+			}
 		}
 		if batchNetwork {
 			if err := networkindex.FinishSQLiteTitleBatch(ctx, tx, batchKeys, len(fresh) == len(batchKeys)); err != nil {
@@ -1963,6 +1991,10 @@ func upsertTitleRow(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts,
 	// Replace join rows only when the incoming title carries that facet, so
 	// summary upserts don't wipe detail-fetched genres/credits. A batch
 	// writes them together after its titles (join_batch.go).
+	if o.orderedCredits != nil && hasCredits(&t) {
+		*o.orderedCredits = core.Title{Key: t.Key, Cast: t.Cast, Directors: t.Directors, Writers: t.Writers, Crew: t.Crew}
+		t.Cast, t.Directors, t.Writers, t.Crew = nil, nil, nil, nil
+	}
 	if o.joins != nil {
 		return o.joins.add(ctx, tx, t, now, o.changed)
 	}

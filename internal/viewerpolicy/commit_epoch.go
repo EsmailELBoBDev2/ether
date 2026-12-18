@@ -10,8 +10,8 @@ import (
 )
 
 func init() {
-	// The PostgreSQL publication queue never holds rows past a commit, and a
-	// SQLite source has no such table, so a live copy must not compare it.
+	// PostgreSQL markers are folded into the exported epoch. SQLite has
+	// no marker table, so a live copy must not compare it.
 	store.RegisterLocalTable("viewer_policy_pending")
 	store.Register("viewer_policy", 12, "SELECT 1;")
 	store.RegisterSQLiteApply("viewer_policy", 12, func(ctx context.Context, tx *sql.Tx) error {

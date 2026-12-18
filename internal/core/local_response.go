@@ -50,9 +50,9 @@ func DetailEnrichment(ctx context.Context) bool {
 	return optional
 }
 
-// WithColdDetail permits one bounded provider payload for this exact page's
-// missing catalogue record. Nested list rows and unrelated recommendations
-// retain the ordinary local-response policy.
+// WithColdDetail marks the exact catalogue page that may wait for its first
+// publication. The enclosing request controls cancellation and deadlines.
+// Nested list rows and recommendations retain their ordinary read policy.
 func WithColdDetail(ctx context.Context, key RatingKey) context.Context {
 	return context.WithValue(ctx, coldDetailKey{}, key)
 }

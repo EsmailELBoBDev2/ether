@@ -1252,10 +1252,17 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	if parent.Type == frontend.TypeShow && len(kids) > 0 {
 		showEpisodes, episodeReadErr = s.metadataGrandchildren(childrenCtx, pr, k)
 	}
-	provisionalCounts := episodeReadErr != nil || len(pending.Fields()) != 0
+	activePending := len(pending.Fields()) != 0 || errors.Is(episodeReadErr, frontend.ErrDetailPending)
+	hasSummaryOnly := slices.ContainsFunc(kids, func(season frontend.Title) bool { return season.SeasonSummaryOnly })
+	if hasSummaryOnly && errors.Is(episodeReadErr, frontend.ErrNotAvailable) {
+		w.Header().Set("Cache-Control", "no-store")
+		s.writeErr(w, r, episodeReadErr)
+		return
+	}
+	provisionalCounts := activePending || hasSummaryOnly || episodeReadErr != nil
 	if parent.Type == frontend.TypeShow && len(kids) == 0 {
 		w.Header().Set("Cache-Control", "no-store")
-		if provisionalCounts {
+		if activePending {
 			s.write(w, r, pendingDetailContainer(w))
 			return
 		}

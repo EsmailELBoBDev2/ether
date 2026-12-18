@@ -366,17 +366,27 @@ func (c *Catalog) commitOrderWrite(tx *sql.Tx) error {
 	return nil
 }
 
-func (c *Catalog) loadOrderedSeasonsLater(ctx context.Context, show *core.Title, order core.EpisodeOrder, seasons []orderSeason) {
+func (c *Catalog) loadOrderedSeasonsLater(ctx context.Context, show *core.Title, order core.EpisodeOrder, seasons []orderSeason) error {
 	pending := c.pendingOrderedSeasons(order, seasons)
-	if len(pending) == 0 || c.startOrderedSeasonLoad(ctx, show, order, pending) == nil {
-		return
+	if len(pending) == 0 {
+		return nil
 	}
+	job := c.startOrderedSeasonLoad(ctx, show, order, pending)
 	for _, season := range pending {
 		if season.fetched <= 0 {
-			core.ReportDetailPending(ctx, show.Key, "episodes")
-			return
+			if job == nil {
+				return core.ErrNotAvailable
+			}
+			select {
+			case <-job.done:
+				return job.err
+			default:
+				core.ReportDetailPending(ctx, show.Key, "episodes")
+				return nil
+			}
 		}
 	}
+	return nil
 }
 
 func (c *Catalog) pendingOrderedSeasons(order core.EpisodeOrder, seasons []orderSeason) []orderSeason {

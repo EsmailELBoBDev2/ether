@@ -50,9 +50,18 @@ func boundedMetadataReads(next http.Handler) http.Handler {
 			if publication {
 				requestCtx := ctx
 				ctx = core.WithPublicationWaitScope(ctx, func(wait func() error) error {
+					if err := requestCtx.Err(); err != nil {
+						return err
+					}
+					if !held {
+						return wait()
+					}
 					<-active
 					held = false
 					err := wait()
+					if requestErr := requestCtx.Err(); requestErr != nil {
+						return requestErr
+					}
 					select {
 					case active <- struct{}{}:
 						held = true

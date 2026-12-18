@@ -428,7 +428,7 @@ func (c *Catalog) loadSeasonsLater(ctx context.Context, showID int64, seasons []
 	go func() {
 		defer c.background.Done()
 		defer cancel()
-		worker := core.WithColdDetail(core.WithCompleteEpisodeList(bg, 0), core.ShowKey(showID))
+		worker := core.WithColdDetail(core.WithCompleteEpisodeList(bg, core.ShowKey(showID)), core.ShowKey(showID))
 		worker = context.WithValue(worker, deferAiredCountsKey{}, true)
 		worker = core.WithColdPublicationWait(context.WithValue(worker, waitBudgetKey{}, struct{}{}), 2*time.Minute)
 		if len(seasons) == 0 {

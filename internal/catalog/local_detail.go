@@ -127,14 +127,7 @@ func (c *Catalog) localDetail(ctx context.Context, key core.RatingKey) (*core.Ti
 // are pending. Both row types come from the same indexed season read.
 func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core.Title, error) {
 	read := func() ([]core.Title, error) {
-		items, err := c.seasonsOfShowMode(ctx, show.Key.TMDB(), true)
-		for _, item := range items {
-			if item.SeasonSummaryOnly {
-				core.ReportDetailPending(ctx, show.Key, "episodes")
-				break
-			}
-		}
-		return items, err
+		return c.seasonsOfShowMode(ctx, show.Key.TMDB(), true)
 	}
 	items, err := read()
 	if err != nil {
@@ -177,7 +170,21 @@ func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core
 		}
 	}
 	if !core.CompleteEpisodeList(ctx, show.Key) {
-		c.loadSeasonsLater(ctx, show.Key.TMDB(), nil)
+		running, loadErr := c.loadSeasonsLater(ctx, show.Key.TMDB(), nil)
+		for _, item := range items {
+			if !item.SeasonSummaryOnly {
+				continue
+			}
+			if running {
+				core.ReportDetailPending(ctx, show.Key, "episodes")
+				break
+			}
+			if loadErr != nil {
+				return nil, coldPublicationError(loadErr)
+			}
+			// The job completed between the first read and admission.
+			return read()
+		}
 	}
 	return items, nil
 }

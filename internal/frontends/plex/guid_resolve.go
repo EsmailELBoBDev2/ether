@@ -21,6 +21,9 @@ type guidResolution struct {
 }
 
 func (s *Server) resolveGUID(ctx context.Context, guid string) (frontend.RatingKey, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	guidSrc := s.libraryGUIDs()
 	if guidSrc == nil {
 		return 0, frontend.ErrNotAvailable
@@ -88,7 +91,8 @@ func (s *Server) lookupGUID(parent context.Context, guidSrc frontend.LibraryGUID
 	budget := 2 * time.Minute
 	if strings.HasPrefix(guid, "plex://show/") {
 		budget = 3 * time.Minute
-		parent = core.WithColdPublicationWait(parent, 2*time.Minute)
+		// Leave time for the publication to finish after a pending reply.
+		parent = core.WithColdPublicationWait(parent, 90*time.Second)
 	}
 	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()

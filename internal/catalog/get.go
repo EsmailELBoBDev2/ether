@@ -1228,7 +1228,9 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 			if !complete && noReadWait(ctx) && core.ColdDetail(ctx, key) {
 				// Read the committed order in one pass. Refresh missing provider
 				// episodes in a shared worker without making the list wait.
-				c.loadOrderedSeasonsLater(ctx, show, order, seasons)
+				if err := c.loadOrderedSeasonsLater(ctx, show, order, seasons); err != nil {
+					return nil, coldPublicationError(err)
+				}
 				page, err := c.orderedEpisodePage(ctx, show, order, -1, 0, allOrderedEpisodes, false)
 				return page.Items, err
 			}

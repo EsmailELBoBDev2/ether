@@ -10,6 +10,9 @@ import (
 func With(ctx context.Context) context.Context { return kit.With(ctx) }
 func Active(ctx context.Context) bool          { return kit.Active(ctx) }
 func PageSnapshot(ctx context.Context) bool    { return kit.PageSnapshot(ctx) }
+func WithPageSnapshot(ctx context.Context) context.Context {
+	return kit.WithPageSnapshot(ctx)
+}
 func Lookup[T any](ctx context.Context, key string) (T, bool) {
 	return kit.Lookup[T](ctx, key)
 }

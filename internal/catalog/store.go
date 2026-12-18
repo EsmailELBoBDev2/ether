@@ -174,8 +174,16 @@ func (c *Catalog) PreloadStored(ctx context.Context, keys []core.RatingKey) {
 func (c *Catalog) readStoredBatch(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]storedTitle, error) {
 	gen, minute := c.writeGen.Load(), c.minuteBucket()
 	out := make(map[core.RatingKey]storedTitle, len(keys))
+	var snapshot *searchTitleSnapshots
+	if pageTitleSnapshotsEnabled(ctx) && len(keys) > 0 {
+		snapshot = c.titleSnapshots(ctx, gen, minute)
+		// Concurrent painters of one response can ask for overlapping sets.
+		// Assemble each pending batch after the previous batch has published.
+		snapshot.batchMu.Lock()
+		defer snapshot.batchMu.Unlock()
+	}
 	seen := make(map[core.RatingKey]bool, len(keys))
-	var missing []any
+	var missing []core.RatingKey
 	for _, key := range keys {
 		if seen[key] {
 			continue
@@ -183,15 +191,15 @@ func (c *Catalog) readStoredBatch(ctx context.Context, keys []core.RatingKey) (m
 		seen[key] = true
 		if st, ok := c.storedSnapshot(ctx, key, gen, minute); ok {
 			out[key] = st
-		} else {
-			missing = append(missing, int64(key))
+		} else if snapshot == nil || !snapshot.absent[key] {
+			missing = append(missing, key)
 		}
 	}
 	if len(missing) == 0 {
 		return out, nil
 	}
-	ph, args := c.jsonHydrationKeys(missing)
-	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), `SELECT `+titleCols+`,detail_at FROM catalog_titles WHERE key IN (`+ph+`)`, args...)
+	query := keyedTitleRows(c.db, qualifiedTitleCols("t")+",t.detail_at", "", "")
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), query, ratingKeyJSON(missing))
 	if err != nil {
 		return nil, err
 	}
@@ -223,6 +231,13 @@ func (c *Catalog) readStoredBatch(ctx context.Context, keys []core.RatingKey) (m
 		out[item.Key] = stored[i]
 	}
 	c.rememberStoredSnapshot(ctx, gen, minute, stored)
+	if snapshot != nil {
+		for _, key := range missing {
+			if _, found := out[key]; !found {
+				snapshot.absent[key] = true
+			}
+		}
+	}
 	return out, nil
 }
 
@@ -967,13 +982,14 @@ func (c *Catalog) loadSeriesIdentities(ctx context.Context, showArgs []any, seas
 		return c.querySeriesIdentities(ctx, showArgs, seasonCountThrough, shows)
 	}
 	_, generation := c.snapshotTimeAndGeneration(ctx)
-	memo, err := reqmemo.Do(ctx, fmt.Sprintf("catalog:series-identity:%p:%d", c, generation), func() (*seriesIdentityMemo, error) {
+	memo, err := reqmemo.Snapshot(ctx, fmt.Sprintf("catalog:series-identity:%p:%d", c, generation), func() (*seriesIdentityMemo, error) {
 		return &seriesIdentityMemo{shows: make(map[core.RatingKey]*seriesIdentity)}, nil
 	})
 	if err != nil {
 		return err
 	}
 	memo.mu.Lock()
+	defer memo.mu.Unlock()
 	missing := showArgs[:0]
 	for _, arg := range showArgs {
 		key := core.RatingKey(arg.(int64))
@@ -983,21 +999,18 @@ func (c *Catalog) loadSeriesIdentities(ctx context.Context, showArgs []any, seas
 			missing = append(missing, arg)
 		}
 	}
-	memo.mu.Unlock()
 	if len(missing) == 0 {
 		return nil
 	}
 	if err := c.querySeriesIdentities(ctx, missing, seasonCountThrough, shows); err != nil {
 		return err
 	}
-	memo.mu.Lock()
 	for _, arg := range missing {
 		key := core.RatingKey(arg.(int64))
 		if previous := memo.shows[key]; previous == nil || previous.seasonCountThrough < shows[key].seasonCountThrough {
 			memo.shows[key] = shows[key]
 		}
 	}
-	memo.mu.Unlock()
 	return nil
 }
 
@@ -2159,7 +2172,7 @@ func (c *Catalog) rememberExportTitles(ctx context.Context, gen uint64, minute i
 	if viewer == 0 {
 		return
 	}
-	if snapshot := c.searchSnapshots(ctx); snapshot != nil {
+	if snapshot := c.titleSnapshots(ctx, gen, minute); snapshot != nil {
 		snapshot.mu.Lock()
 		if snapshot.exports == nil {
 			snapshot.exports = make(map[exportCacheKey]core.Title)
@@ -2171,7 +2184,7 @@ func (c *Catalog) rememberExportTitles(ctx context.Context, gen uint64, minute i
 		}
 		snapshot.mu.Unlock()
 	}
-	if c.writeGen.Load() != gen {
+	if pageTitleSnapshotsEnabled(ctx) || c.writeGen.Load() != gen {
 		return
 	}
 	c.cacheMu.Lock()
@@ -2192,13 +2205,16 @@ func (c *Catalog) exportTitle(ctx context.Context, key core.RatingKey, gen uint6
 	if viewer == 0 {
 		return core.Title{}, false
 	}
-	if snapshot := c.searchSnapshots(ctx); snapshot != nil {
+	if snapshot := c.titleSnapshots(ctx, gen, minute); snapshot != nil {
 		snapshot.mu.Lock()
 		title, ok := snapshot.exports[exportCacheKey{viewer, key}]
 		snapshot.mu.Unlock()
 		if ok {
 			return cloneTitle(title), true
 		}
+	}
+	if pageTitleSnapshotsEnabled(ctx) {
+		return core.Title{}, false
 	}
 	c.cacheMu.RLock()
 	ent, ok := c.exportCache[exportCacheKey{viewer, key}]

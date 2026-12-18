@@ -1440,13 +1440,19 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 				}
 				return out, err
 			}
+		} else if err := c.reportIncompleteShowEpisodes(ctx, key); err != nil {
+			return nil, err
 		}
 		return []core.Title{}, nil
 	}
 	cacheable, err := c.loadSeasons(ctx, key.TMDB(), seasons)
-
 	if err != nil {
 		return nil, err
+	}
+	if !cacheable && !noReadWait(ctx) {
+		if err := c.reportIncompleteShowEpisodes(ctx, key); err != nil {
+			return nil, err
+		}
 	}
 	// One membership bind keeps statement count fixed even for a series
 	// with more seasons than SQLite's ordinary placeholder window.
@@ -1505,11 +1511,15 @@ func (c *Catalog) canonicalShowEpisodeList(ctx context.Context, key core.RatingK
 			return c.pendingCanonicalEpisodes(ctx, key)
 		}
 		// Discovery can finish between the state query and admission.
-		ready, _, _, err = c.showEpisodeListState(ctx, key)
+		ready, held, _, err = c.showEpisodeListState(ctx, key)
 		if err != nil {
 			return nil, err
 		}
 		if ready {
+			return c.storedShowEpisodes(ctx, key)
+		}
+		if held {
+			core.ReportPendingEpisodeList(ctx, key)
 			return c.storedShowEpisodes(ctx, key)
 		}
 		if loadErr != nil {
@@ -1557,6 +1567,17 @@ func (c *Catalog) pendingCanonicalEpisodes(ctx context.Context, key core.RatingK
 		return c.storedShowEpisodes(ctx, key)
 	}
 	return nil, showEpisodesPending(ctx, key)
+}
+
+func (c *Catalog) reportIncompleteShowEpisodes(ctx context.Context, key core.RatingKey) error {
+	if key.Allocated() {
+		return nil
+	}
+	ready, _, _, err := c.showEpisodeListState(ctx, key)
+	if err == nil && !ready {
+		core.ReportPendingEpisodeList(ctx, key)
+	}
+	return err
 }
 
 func showEpisodesPending(ctx context.Context, key core.RatingKey) error {
@@ -1612,9 +1633,10 @@ func (c *Catalog) loadSeasonSet(ctx context.Context, showID int64, seasons []cor
 		// One bounded, deduplicated job owns cold season discovery. A detail
 		// response must not re-read show/count metadata once per season, or
 		// wait for the writes made by those refreshes.
-		if running, _ := c.loadSeasonsLater(ctx, showID, seasons); running {
-			core.ReportPendingEpisodeList(ctx, showKey)
+		if err := c.reportIncompleteShowEpisodes(ctx, showKey); err != nil {
+			return false, false, err
 		}
+		c.loadSeasonsLater(ctx, showID, seasons)
 		return false, false, nil
 	}
 	// Apply the same active-season TTL as direct season reads. Using fresh

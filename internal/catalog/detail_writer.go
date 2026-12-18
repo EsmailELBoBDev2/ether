@@ -211,6 +211,11 @@ func lockUpsertShows(ctx context.Context, tx *sql.Tx, items []upsertItem, aliase
 	}) {
 		return nil
 	}
+	if len(aliases) > 0 {
+		if err := beginAliasLockSnapshot(ctx, tx); err != nil {
+			return err
+		}
+	}
 	var shows, children []int64
 	var identityKeys []core.RatingKey
 	keys := aliases.appendKeys(nil)

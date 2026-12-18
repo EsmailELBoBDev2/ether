@@ -53,11 +53,6 @@ func (c *Catalog) upsertSummaryBatch(ctx context.Context, titles []core.Title, b
 		packedKeys := packedWriteKeys(titles[start:end])
 		held, err := c.runWriteChunk(ctx, budget, func(ctx context.Context, tx *sql.Tx) error {
 			if postgres {
-				if len(aliasLocks) > 0 {
-					if err := beginAliasLockSnapshot(ctx, tx); err != nil {
-						return err
-					}
-				}
 				if err := lockUpsertShows(ctx, tx, items, aliasLocks); err != nil {
 					return err
 				}

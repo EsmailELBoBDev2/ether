@@ -804,12 +804,19 @@ func (c *Catalog) tryStoreSourceDetails(ctx context.Context, t *core.Title, sour
 		if _, err := store.LockCatalogueTitles(ctx, tx, keys, nil, nil); err != nil {
 			return err
 		}
-		current, err := sourceAliasKey(ctx, tx, original)
-		if err != nil {
-			return err
-		}
-		if current != key {
-			return errAliasLockScopeChanged
+		if original.Allocated() {
+			// Lock the alias row after the title rows. An alias changed since
+			// a repeatable-read snapshot causes a serialization retry here.
+			var current core.RatingKey
+			err := tx.QueryRowContext(ctx, `SELECT canonical_key FROM catalog_identity_alias WHERE old_key=? FOR UPDATE`, original).Scan(&current)
+			if errors.Is(err, sql.ErrNoRows) {
+				current = original
+			} else if err != nil {
+				return err
+			}
+			if current != key {
+				return errAliasLockScopeChanged
+			}
 		}
 		t.Key = key
 	} else {

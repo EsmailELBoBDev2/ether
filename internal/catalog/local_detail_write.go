@@ -38,11 +38,6 @@ func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, war
 	now := c.now().Unix()
 	postgres := store.DialectOf(c.db) == store.Postgres
 	if postgres {
-		if len(*aliasLocks) > 0 {
-			if err := beginAliasLockSnapshot(ctx, tx); err != nil {
-				return err
-			}
-		}
 		if err := lockUpsertShows(ctx, tx, items, *aliasLocks); err != nil {
 			return err
 		}

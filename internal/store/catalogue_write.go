@@ -18,12 +18,16 @@ func LockCatalogueTitles(ctx context.Context, tx *sql.Tx, keys, showKeys, titleK
 	if len(keys) == 0 && len(showKeys) == 0 && len(titleKeys) == 0 {
 		return 0, nil
 	}
-	result, err := tx.ExecContext(ctx, `SELECT key FROM catalog_titles WHERE key=ANY(?::bigint[]) OR (type='show' AND key IN (
+	result, err := tx.ExecContext(ctx, `SELECT key FROM catalog_titles WHERE key IN (
 		SELECT unnest(?::bigint[])
 		UNION ALL
-		SELECT CASE WHEN type='show' THEN key ELSE show_key END FROM catalog_titles
-		WHERE key=ANY(?::bigint[]) AND type IN ('show','season','episode')
-	)) ORDER BY key FOR UPDATE`, keys, showKeys, titleKeys)
+		SELECT key FROM catalog_titles WHERE type='show' AND key IN (
+			SELECT unnest(?::bigint[])
+			UNION ALL
+			SELECT CASE WHEN type='show' THEN key ELSE show_key END FROM catalog_titles
+			WHERE key=ANY(?::bigint[]) AND type IN ('show','season','episode')
+		)
+	) ORDER BY key FOR UPDATE`, keys, showKeys, titleKeys)
 	if err != nil {
 		return 0, err
 	}

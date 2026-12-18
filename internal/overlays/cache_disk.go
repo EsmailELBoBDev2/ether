@@ -16,11 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/segcache"
 )
 
-const (
-	posterDiskQueueBytes = 8 << 20
-	posterVolumeRefresh  = 2 * time.Second
-	posterDiskSweep      = 30 * time.Second
-)
+const posterDiskQueueBytes = 8 << 20
 
 // The first eight digest bytes identify the design generation. The rest
 // identify the exact pixels, including source, title facts and output size.
@@ -76,8 +72,6 @@ func (s *Service) Close() {
 func (c *posterCache) runDisk(ctx context.Context) {
 	defer close(c.diskDone)
 	c.indexDisk(ctx)
-	tick := time.NewTicker(posterDiskSweep)
-	defer tick.Stop()
 	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
@@ -89,13 +83,7 @@ func (c *posterCache) runDisk(ctx context.Context) {
 				c.writeDisk(job.key, job.data, job.epoch)
 				c.diskQueuedBytes.Add(-int64(len(job.data)))
 			}
-		case <-tick.C:
-			c.diskIO.Lock()
-			if root, err := c.openRoot(); err == nil {
-				c.pruneDisk(root, 0, "")
-				root.Close()
-			}
-			c.diskIO.Unlock()
+
 		}
 	}
 }
@@ -181,7 +169,7 @@ func (c *posterCache) indexDisk(ctx context.Context) {
 	c.diskReady = true
 	c.diskMu.Unlock()
 	if c.diskLimit > 0 {
-		c.pruneDisk(root, 0, "")
+		c.pruneDisk(root, 0, 0, "")
 	}
 }
 
@@ -253,28 +241,22 @@ func (c *posterCache) persistTouch(key string, epoch uint64) {
 	}
 }
 
-// pruneDisk holds diskIO. Like the segment cache, account for writes between
-// volume samples and leave the same minimum free space on the actual volume.
-func (c *posterCache) pruneDisk(root *os.Root, incoming int64, keep string) bool {
+// pruneDisk runs with diskIO held. The budget credits a replacement, but
+// the filesystem must fit the entire temporary file before the rename.
+func (c *posterCache) pruneDisk(root *os.Root, incoming, replaced int64, keep string) bool {
 	c.diskMu.Lock()
 	used := c.diskBytes
 	c.diskMu.Unlock()
-	now := time.Now()
-	if now.Sub(c.diskMeasured) >= posterVolumeRefresh {
-		total, free, err := datafs.Usage(c.dir)
-		if err != nil || total <= 0 {
-			c.diskErrors.Add(1)
-			c.diskMeasured = time.Time{}
-			return false
-		}
-		c.diskMeasured = now
-		c.diskCap = used + free - segcache.MinFreeBytes(total)
+	total, free, err := c.diskUsage(c.dir)
+	if err != nil || total <= 0 {
+		c.diskErrors.Add(1)
+		return false
 	}
-	limit := c.diskCap
+	diskShort := segcache.MinFreeBytes(total) + incoming - free
+	needed := diskShort
 	if c.diskLimit > 0 {
-		limit = min(limit, c.diskLimit)
+		needed = max(needed, used+incoming-replaced-c.diskLimit)
 	}
-	needed := used + incoming - limit
 	if needed <= 0 {
 		return true
 	}
@@ -305,7 +287,14 @@ func (c *posterCache) pruneDisk(root *os.Root, incoming int64, keep string) bool
 		c.diskMu.Unlock()
 		c.diskEvictions.Add(1)
 	}
-	return remaining <= 0
+	if remaining > 0 {
+		return false
+	}
+	if diskShort > 0 {
+		total, free, err = c.diskUsage(c.dir)
+		return err == nil && total > 0 && free-incoming >= segcache.MinFreeBytes(total)
+	}
+	return true
 }
 
 func (c *posterCache) clearDisk() {
@@ -336,5 +325,4 @@ func (c *posterCache) clearDisk() {
 		c.forgetDisk(key)
 		c.diskMu.Unlock()
 	}
-	c.diskMeasured = time.Time{}
 }

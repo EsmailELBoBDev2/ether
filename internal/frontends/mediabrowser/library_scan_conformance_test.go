@@ -201,8 +201,8 @@ func TestArrMediaBrowserConnectionConformance(t *testing.T) {
 				item := media.Items[idx]
 				if protocol == "emby" {
 					assertPaths(item.ID, item.folderPaths, want)
-				} else if item.Locations == nil || !slices.Equal(item.Locations, want) {
-					t.Fatalf("Jellyfin media folder %q Locations: got %v, want %v", item.ID, item.Locations, want)
+				} else if item.Locations != nil || item.LibraryOptions.PathInfos != nil {
+					t.Fatalf("Jellyfin media folder %q included library root lists: %+v", item.ID, item.folderPaths)
 				}
 				assertPaths(item.ID, byID[item.ID], want)
 			}

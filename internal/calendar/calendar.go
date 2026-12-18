@@ -12,6 +12,7 @@ package calendar
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"

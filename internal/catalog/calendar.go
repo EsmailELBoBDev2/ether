@@ -192,64 +192,33 @@ func (c *Catalog) PopularScheduledMovies(ctx context.Context, from, until time.T
 	if err != nil {
 		return nil, err
 	}
-	window := `WHERE type='movie' AND adult=0 AND release_known=1 AND popularity>0
-		AND released_ts/86400=%s AND released_ts>=? AND released_ts<?
-		ORDER BY popularity DESC,key LIMIT ?`
-	var query string
+	window := func(bucket string) string {
+		return ` WHERE type='movie' AND adult=0 AND release_known=1 AND popularity>0
+			AND released_ts/86400=` + bucket + ` AND released_ts>=? AND released_ts<?
+			ORDER BY popularity DESC,key LIMIT ?`
+	}
+	var candidates string
 	if store.DialectOf(c.db) == store.Postgres {
-		query = `SELECT p.key,p.popularity FROM json_array_elements_text(CAST(? AS JSON)) d
-			CROSS JOIN LATERAL (SELECT key,popularity FROM catalog_titles ` +
-			strings.Replace(window, "%s", "CAST(d.value AS BIGINT)", 1) + `) p`
+		candidates = `SELECT p.key,p.popularity FROM json_array_elements_text(CAST(? AS JSON)) d
+			CROSS JOIN LATERAL (SELECT key,popularity FROM catalog_titles` +
+			window("CAST(d.value AS BIGINT)") + `) p`
 	} else {
-		query = `SELECT json_extract(p.value,'$[0]'),json_extract(p.value,'$[1]')
+		candidates = `SELECT json_extract(p.value,'$[0]'),json_extract(p.value,'$[1]')
 			FROM json_each(?) d CROSS JOIN json_each((
 				SELECT json_group_array(json_array(key,popularity)) FROM (
-					SELECT key,popularity FROM catalog_titles` + c.indexedBy("catalog_calendar_movie_popularity") + " " +
-			strings.Replace(window, "%s", "d.value", 1) + `))) p`
+					SELECT key,popularity FROM catalog_titles` + c.indexedBy("catalog_calendar_movie_popularity") +
+			window("d.value") + `))) p`
 	}
-	rows, err := c.db.QueryContext(ctx, query, string(encoded), from.Unix(), until.Unix(), limit)
+	items, err := c.scheduleRows(ctx, `WITH candidates(key,popularity) AS (`+candidates+`),
+		page AS MATERIALIZED (SELECT key FROM candidates ORDER BY popularity DESC,key LIMIT ?)
+		SELECT `+prefixedCols("t")+` FROM page`+c.calendarTitleJoin("page.key"),
+		string(encoded), from.Unix(), until.Unix(), limit, limit)
 	if err != nil {
 		return nil, err
 	}
-	type rankedMovie struct {
-		key        core.RatingKey
-		popularity float64
-	}
-	var ranked []rankedMovie
-	for rows.Next() {
-		var movie rankedMovie
-		if err := rows.Scan(&movie.key, &movie.popularity); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ranked = append(ranked, movie)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	slices.SortFunc(ranked, func(a, b rankedMovie) int {
-		if n := cmp.Compare(b.popularity, a.popularity); n != 0 {
-			return n
-		}
-		return cmp.Compare(a.key, b.key)
+	slices.SortFunc(items, func(a, b core.Title) int {
+		return cmp.Or(cmp.Compare(b.Popularity, a.Popularity), cmp.Compare(a.Key, b.Key))
 	})
-	ranked = ranked[:min(len(ranked), limit)]
-	keys := make([]core.RatingKey, 0, len(ranked))
-	pos := make(map[core.RatingKey]int, len(ranked))
-	for i, movie := range ranked {
-		keys = append(keys, movie.key)
-		pos[movie.key] = i
-	}
-	if len(keys) == 0 {
-		return nil, nil
-	}
-	member, args := c.keyMembership("key", false, keys)
-	items, err := c.scheduleRows(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE `+member, args...)
-	if err != nil {
-		return nil, err
-	}
-	slices.SortFunc(items, func(a, b core.Title) int { return cmp.Compare(pos[a.Key], pos[b.Key]) })
 	return c.scheduleEntries(ctx, items)
 }
 

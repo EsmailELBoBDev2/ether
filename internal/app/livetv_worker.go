@@ -113,9 +113,7 @@ func (a *App) liveTVTransport(ctx context.Context, existing bool) (*url.URL, *ou
 	if guard == nil {
 		return nil, nil, core.ErrNotAvailable
 	}
-	op, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	nodes, err := a.cluster.Nodes(op)
+	nodes, err := a.cluster.Nodes(ctx)
 	if err != nil {
 		return nil, nil, core.ErrNotAvailable
 	}
@@ -140,6 +138,9 @@ func (a *App) liveTVTransport(ctx context.Context, existing bool) (*url.URL, *ou
 	if err != nil {
 		return nil, nil, core.ErrNotAvailable
 	}
+	// The caller owns the operation lifetime. The transport still bounds
+	// private connection establishment and TLS admission.
+	tr.ResponseHeaderTimeout(0)
 	return endpoint, tr, nil
 }
 
@@ -240,21 +241,6 @@ func callLiveTVWorker[T any](ctx context.Context, a *App, method string, input l
 		return out, unavailable()
 	}
 	defer tr.CloseIdleConnections()
-	timeout := 5 * time.Second
-	switch method {
-	case "allowed-channel":
-		// The cold guide wait alone can take up to five seconds.
-		timeout = 15 * time.Second
-	case "refresh-source", "refresh-vod":
-		timeout = 30 * time.Minute
-	case "tune", "tune-direct", "tune-preview", "catch-up", "seek", "dvr-create", "dvr-series", "dvr-once", "guide", "prune", "plugin-import", "refresh-guide":
-		timeout = 90 * time.Second
-	}
-	// The transport defaults to the handshake budget for response headers.
-	// A cold tune or import may legitimately need longer to produce them.
-	tr.ResponseHeaderTimeout(timeout)
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	body, err := json.Marshal(input)
 	if err != nil {
 		return out, unavailable()
@@ -572,13 +558,6 @@ func (a *App) relayLiveTV(w http.ResponseWriter, r *http.Request, path, rawPath 
 		return err
 	}
 	defer tr.CloseIdleConnections()
-	headersTimeout := 90 * time.Second
-	if input == nil && strings.HasPrefix(path, liveTVWorkerPath+"owner/livetv/sources") &&
-		(r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete) {
-		// Source edits can wait for an existing import before starting their own.
-		headersTimeout = 32 * time.Minute
-	}
-	tr.ResponseHeaderTimeout(headersTimeout)
 	var envelope string
 	if input != nil {
 		input.Path, input.RawPath = r.URL.Path, r.URL.RawPath
@@ -680,8 +659,7 @@ func (a *App) authenticateLiveTVWorkerGrant(r *http.Request, active func(context
 		return nil, false
 	}
 	endpoint.Path, endpoint.RawQuery = liveTVWorkerPath+"media/grant", r.URL.RawQuery
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-	defer cancel()
+	ctx := r.Context()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
 		return nil, false

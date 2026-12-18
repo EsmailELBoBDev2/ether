@@ -2,9 +2,7 @@ package plex
 
 import (
 	"context"
-	"maps"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -13,9 +11,6 @@ import (
 )
 
 type homeProgressKey struct{}
-type homePluginLoadingKey struct{}
-
-var homeFallbackWorkers = make(chan struct{}, 3)
 
 func publishHomeRows(ctx context.Context, b homeBuild) {
 	if publish, ok := ctx.Value(homeProgressKey{}).(func(homeBuild)); ok {
@@ -29,9 +24,15 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 	c := s.homeCache()
 	cutoff, stop := frontend.HomeResponseCutoff(ctx)
 	defer stop()
+	// Continue waiting for the first rows past the ordinary partial cutoff.
+	deadline := time.Now().Add(frontend.PlexHomeFirstPaintBudget)
+	if requestDeadline, ok := ctx.Deadline(); ok && requestDeadline.Before(deadline) {
+		deadline = requestDeadline
+	}
+	firstPaint := time.NewTimer(time.Until(deadline) - 100*time.Millisecond)
+	defer firstPaint.Stop()
 	var started, observed *homeFlight
-	expired := false
-	joined := false
+	expired, firstPaintExpired := false, false
 	for {
 		now := time.Now()
 		c.mu.Lock()
@@ -57,8 +58,12 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 		stale := !valid || e.soft != soft || hard.volatileKindSync && e.pluginItems && e.hard.kindSync != hard.kindSync || now.Sub(e.builtAt) >= homeRefreshAfter ||
 			e.outcome == homeProvisional && now.Sub(e.builtAt) >= homeProvisionalRefresh
 		head := r.Method == http.MethodHead
-		if !c.closing && !head && started == nil && stale && (e == nil || e.flight == nil) &&
-			(!match || now.Sub(e.failedAt) >= homeProvisionalRefresh) {
+		if !head && valid && stale && e.outcome == homeEmpty {
+			valid = false
+		}
+		joined := observed != nil && observed.updated != nil && observed.hard.matches(hard, true)
+		if !c.closing && !head && !firstPaintExpired && ctx.Err() == nil && started == nil && !joined && stale && (e == nil || e.flight == nil) &&
+			(!match || !valid && e.progress == nil || now.Sub(e.failedAt) >= homeProvisionalRefresh) {
 			if !valid {
 				var progress *homeEntry
 				if match {
@@ -72,8 +77,16 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 						}
 					}
 					if victim == nil {
+						available := c.flightFinished
 						c.mu.Unlock()
-						s.writeManagedHomePartial(w, r, nil)
+						select {
+						case <-available:
+							continue
+						case <-firstPaint.C:
+							writeHomeUnavailable(w)
+						case <-ctx.Done():
+							writeHomeUnavailable(w)
+						}
 						return
 					}
 					c.bytes -= victim.size
@@ -92,11 +105,7 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 			c.generation++
 			parent, cancel := context.WithCancel(s.ctx)
 			started = &homeFlight{hard: hard, cancel: cancel, updated: make(chan struct{})}
-			if e.progress != nil && e.progress.soft == soft && e.progress.hard == hard {
-				started.baseline = e.progress
-			}
 			e.flight, e.queued = started, false
-			needFallback := !valid && e.progress == nil
 			tmpl, prc := detachedTemplate(r, pr)
 			input := homeEntry{key: key, route: route, hard: hard, soft: soft, generation: c.generation,
 				scope: frontend.SectionHubScopeFrom(ctx), smallHost: frontend.SmallHostHomeRead(ctx),
@@ -109,15 +118,6 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 				defer c.activity.Done()
 				s.buildManagedHome(parent, input, rev)
 			}()
-			if needFallback {
-				c.work.Add(1)
-				c.activity.Add()
-				go func() {
-					defer c.work.Done()
-					defer c.activity.Done()
-					s.buildManagedFallback(ctx, input, rev)
-				}()
-			}
 			c.mu.Unlock()
 			continue
 		}
@@ -134,28 +134,35 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 		}
 		var progress *homeEntry
 		var updated <-chan struct{}
-		var pluginLoading bool
+
 		if e != nil {
 			e.usedAt = now
 			if e.flight != nil {
 				observed, updated = e.flight, e.flight.updated
-				pluginLoading = observed.pluginLoading
-				joined = joined || started == nil && observed.hard.matches(hard, true)
+				if updated == nil {
+					updated = c.flightFinished
+				}
 			}
 			if match && e.progress != nil && e.progress.hard.matches(hard, e.progress.pluginItems) {
 				progress = e.progress
 			}
 		}
 		var buildErr error
+		var result *homeEntry
 		if started != nil {
-			buildErr = started.err
+			buildErr, result = started.err, started.result
 		} else if observed != nil && observed.hard.matches(hard, true) {
-			buildErr = observed.err
+			buildErr, result = observed.err, observed.result
 		}
+		closing := c.closing
 		c.mu.Unlock()
+		if result != nil && responseexpiry.Valid(result.until, s.now()) && result.checks.Valid(ctx) {
+			s.writeManagedHome(w, r, result)
+			return
+		}
 		if progress != nil && responseexpiry.Valid(progress.until, s.now()) && progress.checks.Valid(ctx) {
 			publishHomePartial(r, progress.body)
-			if joined || expired || updated == nil || progress.snapshot != nil && progress.snapshot.pluginPartial {
+			if expired || firstPaintExpired || updated == nil || progress.pluginPartial {
 				s.writeManagedHomePartial(w, r, progress)
 				return
 			}
@@ -164,8 +171,8 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 			writePluginShelfError(w, buildErr)
 			return
 		}
-		if updated == nil || expired && pluginLoading {
-			s.writeManagedHomePartial(w, r, nil)
+		if firstPaintExpired || updated == nil || closing || ctx.Err() != nil {
+			writeHomeUnavailable(w)
 			return
 		}
 		select {
@@ -173,7 +180,10 @@ func (s *Server) serveManagedHome(w http.ResponseWriter, r *http.Request, route,
 		case <-cutoff:
 			expired = true
 			cutoff = nil
+		case <-firstPaint.C:
+			firstPaintExpired = true
 		case <-ctx.Done():
+			writeHomeUnavailable(w)
 			return
 		}
 	}
@@ -191,10 +201,7 @@ func (s *Server) writeManagedHome(w http.ResponseWriter, r *http.Request, page *
 
 func (s *Server) writeManagedHomePartial(w http.ResponseWriter, r *http.Request, page *homeEntry) {
 	w.Header().Set("Cache-Control", "no-store")
-	if page == nil {
-		WritePartialHome(w, r, nil)
-		return
-	}
+	w.Header().Set("X-Ether-Home-Partial", "1")
 	pr := FromContext(r.Context())
 	publishHomePartial(r, page.body)
 	writePartialHomeFormat(w, r, page.body, pr.Format)
@@ -203,87 +210,24 @@ func (s *Server) writeManagedHomePartial(w http.ResponseWriter, r *http.Request,
 	}
 }
 
-func (s *Server) buildManagedFallback(request context.Context, input homeEntry, rev frontend.HomeRevision) {
-	// Like the full publisher, the fallback owns its read snapshot and
-	// request copy. Its lifetime ends when the waiting request goes away.
-	defer func() {
-		if err := recover(); err != nil {
-			s.log.Error("Home fallback failed", "route", input.route, "error", err)
-		}
-	}()
-	// Give the full publisher one row's budget to publish the first
-	// snapshot. Start a second build only while no published rows exist.
-	timer := time.NewTimer(optionalPlexReadBudget)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-	case <-request.Done():
-		return
-	case <-s.ctx.Done():
-		return
-	}
-	c := s.homeCache()
-	c.mu.Lock()
-	e := c.entries[input.key]
-	needed := e != nil && e.flight == input.flight && e.pending && e.progress == nil
-	c.mu.Unlock()
-	if !needed {
-		return
-	}
-	select {
-	case homeFallbackWorkers <- struct{}{}:
-		defer func() { <-homeFallbackWorkers }()
-	default:
-		return
-	}
-	pr := input.pr
-	parent, cancel := context.WithCancel(s.ctx)
-	defer cancel()
-	stop := context.AfterFunc(request, cancel)
-	defer stop()
-	if deadline, ok := request.Deadline(); ok {
-		var stopDeadline context.CancelFunc
-		parent, stopDeadline = context.WithDeadline(parent, deadline)
-		defer stopDeadline()
-	}
-	ctx := reqmemo.With(frontend.WithSectionHubScope(withRequest(parent, &pr), input.scope))
-	if input.smallHost {
-		ctx = frontend.WithSmallHostHomeRead(ctx)
-	}
-	if s.plexMetaOn() {
-		ctx = frontend.WithPlexSaferRating(ctx)
-	}
-	ctx = withHomeBuildRevision(withHomeRowBudget(ctx), &pr, rev)
-	ctx, expiry, _ := s.getHost().TrackBrowseExpiry(withSectionHubGateRevision(ctx, rev))
-	r := input.tmpl.WithContext(ctx)
-	b := s.buildHomeScreen(r, input.build)
-	input.until, input.checks = expiry.Until(), expiry.Checks()
-	s.saveManagedProgress(r, input, b, true)
+func writeHomeUnavailable(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Retry-After", "1")
+	writeHTTPError(w, http.StatusServiceUnavailable)
 }
 
-func (s *Server) saveManagedProgress(r *http.Request, input homeEntry, b homeBuild, fallback bool) {
+func (s *Server) saveManagedProgress(r *http.Request, input homeEntry, b homeBuild) {
 	ctx := r.Context()
 	if b.mc == nil || len(b.mc.Hub) == 0 || ctx.Err() != nil {
 		return
 	}
 	flight := input.flight
 	c := s.homeCache()
-	c.mu.Lock()
-	baseline := flight.baseline
-	c.mu.Unlock()
-	if !fallback && baseline != nil && baseline.snapshot != nil && baseline.section == b.section &&
-		responseexpiry.Valid(baseline.until, s.now()) && baseline.checks.Valid(ctx) {
-		b = mergeHomeProgress(FromContext(ctx), b, *baseline.snapshot)
-		if input.until.IsZero() || !baseline.until.IsZero() && baseline.until.Before(input.until) {
-			input.until = baseline.until
-		}
-		input.checks = append(input.checks, baseline.checks...)
-	}
 	body, err := s.encodeResponse(r, b.mc)
 	if err != nil || len(body) > homeCacheMaxBytes/8 {
 		return
 	}
-	input.body, input.section, input.snapshot = body, b.section, &b
+	input.body, input.section, input.pluginPartial = body, b.section, b.pluginPartial
 	input.size = int64(2*len(body) + 2048)
 	input.impressions = s.impressionHubs(FromContext(ctx), b.mc.Hub, b.served)
 	// Until plugin participation is known, require the plugin stamp too.
@@ -294,12 +238,6 @@ func (s *Server) saveManagedProgress(r *http.Request, input homeEntry, b homeBui
 	if current == nil || current.flight != flight || ctx.Err() != nil ||
 		current.generation == input.generation && !current.pending {
 		return
-	}
-	if fallback {
-		flight.baseline = &input
-		if current.progress != nil {
-			return
-		}
 	}
 	replaced := int64(0)
 	if current.progress != nil {
@@ -330,36 +268,10 @@ func (c *homeCache) dropProgress(e *homeEntry) {
 	}
 }
 
-func mergeHomeProgress(pr *Request, current, baseline homeBuild) homeBuild {
-	// Both inputs went through the route's filters and layout. A paged response
-	// is already a window of the row set, so retain its own offsets and rows.
-	if pr.HasPage {
-		return current
-	}
-	mc := *current.mc
-	mc.Hub = slices.Clone(mc.Hub)
-	current.served = maps.Clone(current.served)
-	if current.served == nil {
-		current.served = make(map[string]frontend.Hub)
-	}
-	seen := make(map[string]bool, len(mc.Hub))
-	for _, row := range mc.Hub {
-		seen[row.HubIdentifier] = true
-	}
-	for _, row := range baseline.mc.Hub {
-		id := row.HubIdentifier
-		if id == "" || seen[id] {
-			continue
-		}
-		seen[id] = true
-		mc.Hub = append(mc.Hub, row)
-		if source, ok := baseline.served[id]; ok {
-			current.served[id] = source
-		}
-	}
-	mc.Size = len(mc.Hub)
-	current.mc = &mc
-	return current
+// notifyFlightFinished runs with the cache lock held.
+func (c *homeCache) notifyFlightFinished() {
+	close(c.flightFinished)
+	c.flightFinished = make(chan struct{})
 }
 
 func notifyHomeFlight(f *homeFlight) {
@@ -385,6 +297,7 @@ func (s *Server) buildManagedHome(parent context.Context, input homeEntry, rev f
 			}
 		}
 		close(f.updated)
+		c.notifyFlightFinished()
 	}()
 	ctx, finish, admitted := frontend.StartHomeBuild(parent, func(row string) {
 		s.log.Warn("Home took too long to build", "route", input.route, "row", row, "problem", "home-build-timeout")
@@ -399,21 +312,11 @@ func (s *Server) buildManagedHome(parent context.Context, input homeEntry, rev f
 		ctx = frontend.WithPlexSaferRating(ctx)
 	}
 	ctx = withHomeBuildRevision(withFullHomeRowBudget(ctx), &pr, rev)
-	ctx = context.WithValue(ctx, homePluginLoadingKey{}, func(loading bool) {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		if current := c.entries[input.key]; current != nil && current.flight == f {
-			f.pluginLoading = loading
-			if loading {
-				notifyHomeFlight(f)
-			}
-		}
-	})
 	ctx, expiry, cacheable := s.getHost().TrackBrowseExpiry(withSectionHubGateRevision(ctx, rev))
 	ctx = context.WithValue(ctx, homeProgressKey{}, func(b homeBuild) {
 		snapshot := input
 		snapshot.until, snapshot.checks = expiry.Until(), expiry.Checks()
-		s.saveManagedProgress(input.tmpl.WithContext(ctx), snapshot, b, false)
+		s.saveManagedProgress(input.tmpl.WithContext(ctx), snapshot, b)
 	})
 	r := input.tmpl.WithContext(ctx)
 	b := s.buildHomeScreen(r, input.build)
@@ -424,8 +327,17 @@ func (s *Server) buildManagedHome(parent context.Context, input homeEntry, rev f
 		c.mu.Unlock()
 		return
 	}
-	if b.skipCache || b.outcome == homeFailed || (isSectionHome(input.route) && b.outcome == homeProvisional) || pr.versionErr != nil || !cacheable || ctx.Err() != nil {
-		s.saveManagedProgress(r, input, b, false)
+	// A complete read can yield an empty page because of visibility, layout
+	// or paging. A failed or incomplete read must never turn into that page.
+	if b.skipCache || b.outcome == homeFailed || pr.versionErr != nil || !cacheable || ctx.Err() != nil {
+		s.saveManagedProgress(r, input, b)
+		return
+	}
+	if len(b.mc.Hub) == 0 {
+		b.outcome = homeEmpty
+	}
+	if isSectionHome(input.route) && b.outcome == homeProvisional {
+		s.saveManagedProgress(r, input, b)
 		return
 	}
 	entry, err := s.prepareHomeEntry(r, b, input)
@@ -437,8 +349,11 @@ func (s *Server) buildManagedHome(parent context.Context, input homeEntry, rev f
 	s.storeHome(ctx, entry)
 	c.mu.Lock()
 	stored := c.entries[input.key] == entry
+	if stored && ctx.Err() == nil {
+		f.result = entry
+	}
 	c.mu.Unlock()
 	if !stored {
-		s.saveManagedProgress(r, input, b, false)
+		s.saveManagedProgress(r, input, b)
 	}
 }

@@ -11,6 +11,9 @@ import (
 
 type homeBuildKey struct{}
 
+// PlexHomeFirstPaintBudget bounds the wait for a cold Plex Home response.
+const PlexHomeFirstPaintBudget = 12 * time.Second
+
 // WithHomeResponseBudget marks routes with a separate HTTP response budget.
 func WithHomeResponseBudget(ctx context.Context, budget time.Duration) context.Context {
 	return context.WithValue(ctx, homeBuildKey{}, time.Now().Add(budget))

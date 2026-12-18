@@ -168,7 +168,13 @@ func (c *Catalog) tryWriteChunk(ctx context.Context, budget time.Duration, opts 
 		return 0, err
 	}
 	defer releaseBG()
-	tx, err := store.WorkDB(ctx, c.db).BeginTx(work, opts)
+	db := store.WorkDB(ctx, c.db)
+	var tx *sql.Tx
+	if ctx.Value(publicationWriterKey{}) == true {
+		tx, err = store.BeginBackgroundWriteTx(work, db, opts)
+	} else {
+		tx, err = db.BeginTx(work, opts)
+	}
 	if err != nil {
 		return 0, err
 	}

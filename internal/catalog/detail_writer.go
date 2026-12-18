@@ -331,7 +331,8 @@ func (c *Catalog) upsertSeasonChunks(ctx context.Context, titles []core.Title, o
 			return nil
 		})
 		c.holds.seasonRows.observe(seasonRowHold, len(titles), held)
-		if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil || len(titles) <= 1 {
+		canSplit := errors.Is(err, context.DeadlineExceeded) || store.PostgresWriterTimedOut(err)
+		if !canSplit || ctx.Err() != nil || len(titles) <= 1 {
 			return err
 		}
 		n := len(titles) / 2

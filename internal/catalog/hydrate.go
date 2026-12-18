@@ -239,8 +239,9 @@ func (c *Catalog) startHydration(ctx context.Context, refreshKey string, block b
 		bg = store.WithoutCatalogueRead(store.DetachQueryStats(bg))
 	}
 	var cancel context.CancelFunc
-	if strings.HasPrefix(refreshKey, "show:") ||
-		(strings.HasPrefix(refreshKey, "season:") && !strings.HasSuffix(refreshKey, ":credits")) {
+	canonicalTV := strings.HasPrefix(refreshKey, "show:") ||
+		(strings.HasPrefix(refreshKey, "season:") && !strings.HasSuffix(refreshKey, ":credits"))
+	if canonicalTV {
 		// A required reader can join any TV flight, even one admitted by
 		// a browse. Keep its publication alive until completion or shutdown.
 		bg, cancel = c.publicationLifecycleContext(ctx)
@@ -255,6 +256,9 @@ func (c *Catalog) startHydration(ctx context.Context, refreshKey string, block b
 		defer c.background.Done()
 		defer cancel()
 		h.val, h.err = fetch(bg)
+		if canonicalTV && bg.Err() == nil && store.PostgresWriterTimedOut(h.err) {
+			h.err = errors.Join(core.ErrDetailPending, h.err)
+		}
 		if h.err != nil && bg.Err() == nil && !h.isPublished() && !errors.Is(h.err, core.ErrDetailPending) {
 			c.noteRefreshMiss(refreshKey, h.err)
 		}
@@ -494,7 +498,9 @@ func (c *Catalog) loadSeasonsLater(ctx context.Context, showID int64, seasons []
 				flight := c.hydrating[showRefreshKey(showID)]
 				c.hydrateMu.Unlock()
 				if flight != nil {
-					_ = waitForHydration(worker, flight)
+					if err := waitForHydration(worker, flight); errors.Is(err, core.ErrDetailPending) {
+						job.err = err
+					}
 				}
 			}
 			if job.err == nil {
@@ -529,7 +535,11 @@ func (c *Catalog) loadSeasonsLater(ctx context.Context, showID int64, seasons []
 		if err := worker.Err(); err != nil {
 			job.err = err
 		}
-		c.seasonLoaded[showID] = refreshFailure{at: c.now(), err: job.err}
+		if errors.Is(job.err, core.ErrDetailPending) {
+			delete(c.seasonLoaded, showID)
+		} else {
+			c.seasonLoaded[showID] = refreshFailure{at: c.now(), err: job.err}
+		}
 		delete(c.seasonLoading, showID)
 		close(job.done)
 		c.hydrateMu.Unlock()

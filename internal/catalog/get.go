@@ -1447,7 +1447,10 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 	}
 	cacheable, err := c.loadSeasons(ctx, key.TMDB(), seasons)
 	if err != nil {
-		return nil, err
+		if !errors.Is(err, core.ErrDetailPending) || !core.ReportPendingEpisodeList(ctx, key) {
+			return nil, err
+		}
+		cacheable = false
 	}
 	if !cacheable && !noReadWait(ctx) {
 		if err := c.reportIncompleteShowEpisodes(ctx, key); err != nil {
@@ -1507,7 +1510,7 @@ func (c *Catalog) canonicalShowEpisodeList(ctx context.Context, key core.RatingK
 	}
 	if noReadWait(ctx) && !core.CompleteEpisodeList(ctx, key) {
 		running, loadErr := c.loadSeasonsLater(ctx, key.TMDB(), nil)
-		if running {
+		if running || errors.Is(loadErr, core.ErrDetailPending) {
 			return c.pendingCanonicalEpisodes(ctx, key)
 		}
 		// Discovery can finish between the state query and admission.

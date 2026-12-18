@@ -26,7 +26,7 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem, warmSn
 }
 
 func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, warmSnapshots bool, aliasLocks *sourceAliasLocks) error {
-	tx, err := c.db.BeginTx(ctx, nil)
+	tx, err := store.BeginBackgroundWriteTx(ctx, c.db, nil)
 	if err != nil {
 		return err
 	}

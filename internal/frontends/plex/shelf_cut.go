@@ -105,9 +105,7 @@ func (s *Server) readShelfScope(ctx context.Context, pr *Request) (string, strin
 // continuations that already name a generation. Home evidence is needed to
 // build a new generation, but cannot change the authorization of that link.
 func (s *Server) shelfAuthorizationScope(ctx context.Context, pr *Request) (string, bool) {
-	source, ok := s.exp().(interface {
-		ShelfAuthorizationRevision(context.Context) (int64, error)
-	})
+	source, ok := s.exp().(frontend.ShelfAuthorizationRevisionSource)
 	if !ok {
 		scope, _, ok := s.shelfScope(ctx, pr)
 		return scope, ok

@@ -267,7 +267,9 @@ func (s *Service) verifiedKeys(ctx context.Context) []core.RatingKey {
 // and moves verified titles forward in discovery rows.
 func (s *Service) HomeRowsRevision(ctx context.Context, windows func() []HomeWindow) string {
 	input := s.discoverySnapshot()
-	if !input.availability.NewlyAvailable && !input.availability.PreferVerified {
+	genreShelf := frontend.OmitHomeAvailabilityRevision(ctx)
+	newlyAvailable := input.availability.NewlyAvailable && !genreShelf
+	if !newlyAvailable && !input.availability.PreferVerified {
 		return ""
 	}
 	hash := sha256.New()
@@ -286,12 +288,15 @@ func (s *Service) HomeRowsRevision(ctx context.Context, windows func() []HomeWin
 		slices.Sort(keys)
 		writeKeys(keys)
 	}
-	if input.availability.NewlyAvailable {
+	if genreShelf {
+		return fmt.Sprintf("verified.%x", hash.Sum(nil))
+	}
+	if newlyAvailable {
 		for _, window := range windows() {
 			writeKeys(s.homeKeys(ctx, input, window))
 		}
 	}
-	return fmt.Sprintf("%t.%t.%x", input.availability.NewlyAvailable, input.availability.PreferVerified, hash.Sum(nil))
+	return fmt.Sprintf("%t.%t.%x", newlyAvailable, input.availability.PreferVerified, hash.Sum(nil))
 }
 
 // verifiedKeysSnapshot is read once per request: Home prioritizes every

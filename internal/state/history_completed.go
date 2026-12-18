@@ -26,13 +26,10 @@ func (s *State) CompletedHomeWindow(ctx context.Context, userID int64, from, to 
 	return !tooMany, err
 }
 
-// completedBetweenQuery is one row per key the viewer completed in the
-// window, latest completion first. It reads only this viewer's completed rows
-// on state_history_continue_series (user_id, completed, rating_key, viewed_at),
-// covering, so started-only rows and later rows never take a share of a
-// fixed page (#799) and nothing in it grows with the library.
-const completedBetweenQuery = `SELECT rating_key, MAX(viewed_at) AS latest FROM state_history
- WHERE user_id=? AND completed=1 AND viewed_at>=? AND viewed_at<?`
+// Walk the completed history index in display order. A point/range lookup
+// by key finds a newer event within the same window. Using the row ID breaks
+// ties between completions of the same title at the same time.
+const completedBetweenQuery = `SELECT h.rating_key, h.viewed_at FROM state_history h`
 
 // completedCountsQuery counts the distinct films and shows (an episode or
 // season counts as its show) userID completed in the window, on the same
@@ -51,15 +48,22 @@ func (s *State) CompletedBetween(ctx context.Context, userID int64, from, to tim
 		return nil, nil
 	}
 	q := completedBetweenQuery
-	args := []any{userID, from.UnixNano(), to.UnixNano()}
+	if store.DialectOf(s.db) == store.SQLite {
+		q += " INDEXED BY state_history_completed_home_window"
+	}
+	q += ` WHERE h.user_id=? AND h.completed=1 AND h.viewed_at>=? AND h.viewed_at<?
+ AND NOT EXISTS (SELECT 1 FROM state_history newer
+ WHERE newer.user_id=h.user_id AND newer.completed=1 AND newer.rating_key=h.rating_key
+ AND newer.viewed_at<? AND (newer.viewed_at,newer.id)>(h.viewed_at,h.id))`
+	args := []any{userID, from.UnixNano(), to.UnixNano(), to.UnixNano()}
 	if len(kinds) > 0 {
 		list := make([]string, len(kinds))
 		for i, k := range kinds {
 			list[i] = strconv.Itoa(int(k))
 		}
-		q += " AND " + store.RatingKeyKindSQL("rating_key") + " IN (" + strings.Join(list, ",") + ")"
+		q += " AND " + store.RatingKeyKindSQL("h.rating_key") + " IN (" + strings.Join(list, ",") + ")"
 	}
-	q += " GROUP BY rating_key ORDER BY latest DESC, rating_key"
+	q += " ORDER BY h.viewed_at DESC, h.rating_key"
 	rows, err := s.queryWindow(ctx, q, args, offset, limit)
 	if err != nil {
 		return nil, err

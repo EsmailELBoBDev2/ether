@@ -1159,6 +1159,7 @@ func (b *Broker) httpOutputDecision(ps *core.PlaySession, caps core.ClientCaps, 
 	}
 	opts.DirectPlay = false
 	opts.Protocol = core.ProtocolHTTP
+	opts.PreferMP4InterleaveRemux = dec.RemuxesForMP4Interleave()
 	if b.videoOff(caps) {
 		caps.NoVideoTranscode = true
 	}
@@ -1233,6 +1234,7 @@ func (b *Broker) hlsOutputDecision(ps *core.PlaySession, caps core.ClientCaps, o
 	}
 	hlsOpts := opts
 	hlsOpts.Protocol = core.ProtocolHLS
+	hlsOpts.PreferMP4InterleaveRemux = dec.RemuxesForMP4Interleave()
 	hlsOpts.ServerHLS = opts.ServerHLS || opts.DirectPlay
 	hlsOpts.DirectPlay = false
 	if allowTranscoding != nil && !*allowTranscoding {

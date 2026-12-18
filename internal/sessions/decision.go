@@ -169,6 +169,9 @@ func prefersMP4InterleaveRemux(ps *core.PlaySession, opts core.DecideOptions) bo
 	if ps == nil || !ps.Info.PoorlyInterleaved || !opts.DirectPlay || !opts.DirectStream || ps.Resolution == nil {
 		return false
 	}
+	if _, local := ps.Source.(core.LocalFileSource); local {
+		return false
+	}
 	release := ps.Resolution.Release
 	// A local .strm entry points to a streamed file. A native file or a
 	// plugin folder grant can serve its bytes from disk.

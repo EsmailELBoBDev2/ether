@@ -17,6 +17,10 @@ import (
 
 func setPlaybackDecisionReason(path object, decision frontend.Decision, language string) {
 	reason, code := decision.Reason, decision.ReasonCode
+	if decision.RemuxesForMP4Interleave() {
+		const message = frontend.MP4InterleaveRemuxReason
+		reason = rowtext.Template(message).Render(rowtext.Locale(language), message)
+	}
 	const hlsReason = "Ether chose HLS delivery"
 	if strings.Contains(reason, hlsReason) {
 		const message = "Ether chose how to stream this video"

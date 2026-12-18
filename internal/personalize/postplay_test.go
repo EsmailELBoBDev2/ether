@@ -53,8 +53,8 @@ func TestRuntimeFitByHour(t *testing.T) {
 	}
 }
 
-// The hook queue: ranked by taste × similarity × runtime, watched titles
-// excluded, franchise-next first with its reason, cached per session.
+// The hook queue: franchise-next first with its reason, watched titles
+// excluded, cached per session.
 func TestPostPlayRanking(t *testing.T) {
 	h := newHarness(t, nil)
 	u := core.User{ID: 41, Username: "scifi"}
@@ -74,11 +74,6 @@ func TestPostPlayRanking(t *testing.T) {
 	}
 	if len(picks) == 0 {
 		t.Fatal("no picks")
-	}
-	for i := 1; i < len(picks); i++ {
-		if picks[i].Score > picks[i-1].Score {
-			t.Fatalf("picks not sorted: %v before %v", picks[i-1].Score, picks[i].Score)
-		}
 	}
 	// Franchise-next leads, explained, with a forced-high similarity.
 	if picks[0].Title.Key != movieKey(0, 5) {

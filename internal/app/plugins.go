@@ -533,7 +533,13 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 		ScheduleNow:       schedules.localNow,
 		CachedAudioProbe:  a.playback.CachedItemProbe,
 		CachedAudioProbes: a.playback.CachedItemProbes,
-		TitleInLibrary:    a.titleInLibrary,
+		TitleInLibrary: func(ctx context.Context, lib core.Library, key core.RatingKey) (bool, error) {
+			if lib.IsPluginBacked() {
+				members, err := a.pluginTitlesInLibrary(ctx, lib, []core.RatingKey{key}, true)
+				return members[key], err
+			}
+			return a.catalog.TitleInFilter(ctx, libraryTitleAccessFilter(lib, key), key)
+		},
 		TitlesInLibrary: func(ctx context.Context, lib core.Library, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
 			return a.titlesInLibrary(ctx, lib, keys)
 		},

@@ -58,9 +58,6 @@ func initialEpisodeGateCutoff(now time.Time) time.Time {
 }
 
 func (input discoverySnapshot) needsEvidence(t core.Title) bool {
-	if t.RecoveredShow {
-		return true
-	}
 	if t.Type == core.TypeShow && input.usesReleaseDate(core.TypeEpisode) {
 		return t.Key.Kind() == core.KindShow && t.ManualType == ""
 	}

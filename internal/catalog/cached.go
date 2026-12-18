@@ -21,19 +21,13 @@ func (c *Catalog) CachedTitle(ctx context.Context, key core.RatingKey) (*core.Ti
 		return nil, err
 	}
 	st, err := c.loadByKey(ctx, key)
-	var title *core.Title
-	if err == nil {
-		title = &st.t
-	} else if errors.Is(err, core.ErrNotFound) {
-		title, err = c.recoverStoredShow(ctx, key)
-	}
 	if err != nil {
 		return nil, err
 	}
-	if err := c.projectSingle(ctx, title); err != nil {
+	if err := c.projectSingle(ctx, &st.t); err != nil {
 		return nil, err
 	}
-	return title, nil
+	return &st.t, nil
 }
 
 // RecentEpisodes returns only local, released episode identities for artwork
@@ -726,9 +720,7 @@ func (c *Catalog) cachedGetMany(ctx context.Context, keys []core.RatingKey, reus
 			return nil, err
 		}
 		admitted := make([]storedTitle, 0, len(items))
-		found := make(map[core.RatingKey]bool, len(items))
 		for i := range items {
-			found[items[i].Key] = true
 			if visible(&items[i]) || projected && (items[i].Type == core.TypeEpisode || items[i].Type == core.TypeSeason) {
 				out[items[i].Key] = items[i]
 				st := *stored[i]
@@ -738,22 +730,6 @@ func (c *Catalog) cachedGetMany(ctx context.Context, keys []core.RatingKey, reus
 		}
 		if reuse {
 			c.rememberStoredSnapshot(ctx, gen, minute, admitted)
-			for _, key := range part {
-				if key.Kind() != core.KindShow || key.Allocated() || found[key] {
-					continue
-				}
-				found[key] = true
-				show, err := c.recoverStoredShow(ctx, key)
-				if errors.Is(err, core.ErrNotFound) {
-					continue
-				}
-				if err != nil {
-					return nil, err
-				}
-				if !show.Adult && (visible(show) || c.hasPinnedChild(ctx, show) || c.ArrLibraryDownloaded(ctx, show.Key)) {
-					out[key] = *show
-				}
-			}
 		}
 	}
 	return out, nil

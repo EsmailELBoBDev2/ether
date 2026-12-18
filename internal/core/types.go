@@ -129,9 +129,6 @@ type Title struct {
 	SeasonSummaryOnly         bool `json:"-"`
 	SeasonSummaryEpisodeCount int  `json:"-"`
 
-	// RecoveredShow marks a series projected from its stored children.
-	RecoveredShow bool `json:"-"`
-
 	AttachedSource bool `json:"-"`
 	ManualArtwork  int  `json:"-"`
 

@@ -55,13 +55,6 @@ func (c *Catalog) localDetail(ctx context.Context, key core.RatingKey) (*core.Ti
 		refresh = seasonRefreshKey(key.TMDB(), key.Season())
 	}
 	fillErr := c.refreshMissError(refresh)
-	var fallback *core.Title
-	if key.Kind() == core.KindShow {
-		fallback, err = c.showFromStoredChildren(lookup, key, stored)
-		if err != nil {
-			return nil, err
-		}
-	}
 	if fillErr == nil {
 		fetch := func(bg context.Context) error {
 			// A queued viewer may win admission just after another flight
@@ -102,11 +95,7 @@ func (c *Catalog) localDetail(ctx context.Context, key core.RatingKey) (*core.Ti
 			signalHydrationPublication(bg)
 			return nil
 		}
-		if fallback != nil {
-			_ = c.hydrate(ctx, refresh, 0, fetch)
-		} else {
-			fillErr = c.waitForPublication(ctx, refresh, fetch)
-		}
+		fillErr = c.waitForPublication(ctx, refresh, fetch)
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -115,12 +104,6 @@ func (c *Catalog) localDetail(ctx context.Context, key core.RatingKey) (*core.Ti
 		return nil, fillErr
 	}
 	if key.Kind() == core.KindShow {
-		if fallback != nil {
-			if !core.CompleteEpisodeList(ctx, key) {
-				c.loadSeasonsLater(ctx, key.TMDB(), nil)
-			}
-			return fallback, nil
-		}
 		title, err := c.showAfterColdWait(ctx, key, fillErr)
 		if err == nil && !core.CompleteEpisodeList(ctx, key) {
 			c.loadSeasonsLater(ctx, key.TMDB(), nil)
@@ -175,15 +158,17 @@ func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core
 			return nil, err
 		}
 		if !stored {
-			local, err := c.showFromStoredChildren(ctx, show.Key, nil)
+			var held bool
+			err = c.metadataReader(ctx).QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM catalog_titles`+
+				c.indexedBy("catalog_titles_show")+` WHERE show_key=? AND type='episode' AND key<5000000000000000)`, show.Key).Scan(&held)
 			if err != nil {
 				return nil, err
 			}
-			if local != nil {
+			if held {
 				if !c.refreshMissed(refresh) {
 					_ = c.hydrate(ctx, refresh, 0, repair)
+					core.ReportDetailPending(ctx, show.Key, "seasons", "episodes")
 				}
-				core.ReportDetailPending(ctx, show.Key, "seasons", "episodes")
 				return items, ctx.Err()
 			}
 			if show.ChildCount == 0 {
@@ -312,69 +297,10 @@ func (c *Catalog) showAfterColdWait(ctx context.Context, key core.RatingKey, fil
 	if err != nil && !errors.Is(err, core.ErrNotFound) {
 		return nil, err
 	}
-	if title, err := c.showFromStoredChildren(ctx, key, stored); title != nil || err != nil {
-		return title, err
-	}
 	if fillErr != nil {
 		return nil, coldPublicationError(fillErr)
 	}
 	return nil, core.ErrNotFound
-}
-
-// recoverStoredShow is the local-only fallback for a missing canonical show.
-func (c *Catalog) recoverStoredShow(ctx context.Context, key core.RatingKey) (*core.Title, error) {
-	show, err := c.showFromStoredChildren(ctx, key, nil)
-	if show == nil && err == nil {
-		return nil, core.ErrNotFound
-	}
-	return show, err
-}
-
-// A summary alone still needs a cold publication. Stored children prove that
-// the show can be opened immediately, even if its own row is missing.
-func (c *Catalog) showFromStoredChildren(ctx context.Context, key core.RatingKey, stored *storedTitle) (*core.Title, error) {
-	if key.Kind() != core.KindShow || key.Allocated() {
-		return nil, nil
-	}
-	show := &core.Title{Key: key, Type: core.TypeShow, IDs: core.IDs{TMDB: key.TMDB()}}
-	var released sql.NullInt64
-	var certifications string
-	err := c.metadataReader(ctx).QueryRowContext(ctx, `SELECT show_title,
-		CASE WHEN release_known=1 THEN released_ts END, adult,
-		content_rating, enforcement_rating, content_rating_source, certifications
-		FROM catalog_titles`+c.indexedBy("catalog_titles_show")+`
-		WHERE show_key=? AND type IN ('season','episode') AND key<5000000000000000
-		ORDER BY adult, CASE WHEN show_title='' THEN 1 ELSE 0 END,
-			CASE WHEN release_known=1 THEN released_ts END NULLS LAST, season, episode, key LIMIT 1`, key).
-		Scan(&show.Title, &released, &show.Adult, &show.ContentRating, &show.EnforcementRating, &show.ContentRatingSource, &certifications)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if stored != nil {
-		minimum, _ := ctx.Value(minimumPageKey{}).(bool)
-		if !minimum || stored.detail {
-			return &stored.t, nil
-		}
-		row, err := c.loadByKey(context.WithValue(ctx, minimumPageKey{}, false), key)
-		if err == nil {
-			return &row.t, nil
-		}
-		if !errors.Is(err, core.ErrNotFound) {
-			return nil, err
-		}
-	}
-	show.RecoveredShow = true
-	show.LibraryID = core.CanonicalLibraryForTitle(core.TypeShow)
-	show.ContentRatings = decodeCertifications(certifications)
-	show.SortTitle = sortTitle(show.Title)
-	if released.Valid {
-		show.Released = time.Unix(released.Int64, 0).UTC()
-		show.Year = show.Released.Year()
-	}
-	return show, nil
 }
 
 func (c *Catalog) seasonTitleFromMirror(ctx context.Context, key core.RatingKey) (*core.Title, error) {

@@ -46,14 +46,8 @@ func (s *Service) filterDiscovery(ctx context.Context, items []core.Title, input
 	noTVFeed := input.usesReleaseDate(core.TypeEpisode)
 	var shows, releases []core.Title
 	allowed := map[core.RatingKey]bool{}
-	var keys, recovered []core.RatingKey
+	var keys []core.RatingKey
 	for _, t := range items {
-		if t.RecoveredShow {
-			if !t.Adult && !t.IsFutureRelease(input.now) {
-				recovered = append(recovered, t.Key)
-			}
-			continue
-		}
 		if !t.Adult && s.hasPlaybackPin(t.Key) && (!noTVFeed || t.Type != core.TypeShow) {
 			allowed[t.Key] = true
 			continue
@@ -64,9 +58,6 @@ func (s *Service) filterDiscovery(ctx context.Context, items []core.Title, input
 		} else {
 			releases = append(releases, t)
 		}
-	}
-	if len(recovered) > 0 {
-		s.admitRecoveredShows(ctx, recovered, input, allowed)
 	}
 	publishedRead := core.PublishedAvailability(ctx) || frontend.CalendarArtwork(ctx)
 	var published map[core.RatingKey]core.PublishedDiscoveryEvidence
@@ -203,31 +194,4 @@ func (s *Service) filterDiscovery(ctx context.Context, items []core.Title, input
 		}
 	}
 	return out
-}
-
-// A missing series row has no published show evidence. Evaluate its held
-// episodes with the same release gate as an episode response.
-func (s *Service) admitRecoveredShows(ctx context.Context, keys []core.RatingKey, input discoverySnapshot, allowed map[core.RatingKey]bool) {
-	catalog, ok := s.d.Catalog.(interface {
-		CachedDiscoveryEpisodes(context.Context, []core.RatingKey) (map[core.RatingKey][]core.Title, error)
-		FilterVisibility(context.Context, []core.Title) []core.Title
-	})
-	if !ok {
-		return
-	}
-	children, err := catalog.CachedDiscoveryEpisodes(ctx, keys)
-	if err != nil {
-		return
-	}
-	var aired []core.Title
-	for _, episodes := range children {
-		for _, ep := range episodes {
-			if !ep.Adult && ((!ep.Released.IsZero() && ep.IsReleased(input.now)) || s.hasPlaybackPin(ep.Key)) {
-				aired = append(aired, ep)
-			}
-		}
-	}
-	for _, ep := range s.filterDiscovery(ctx, catalog.FilterVisibility(ctx, aired), input) {
-		allowed[ep.ShowKey] = true
-	}
 }

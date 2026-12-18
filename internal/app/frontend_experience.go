@@ -193,7 +193,9 @@ func (a *App) experienceLibraryDeps(protocol core.Protocol) experience.ServiceDe
 		deps.PluginLibraries = a.pluginsRT.kindCatalog
 	} else if a.libraries != nil {
 		deps.PluginLibraries = adapters.AttachKindCatalog(context.Background(), adapters.KindCatalogDeps{
-			TitleInLibrary: a.titleInLibrary,
+			TitleInLibrary: func(ctx context.Context, lib core.Library, key core.RatingKey) (bool, error) {
+				return a.catalog.TitleInFilter(ctx, libraryTitleAccessFilter(lib, key), key)
+			},
 			TitlesInLibrary: func(ctx context.Context, lib core.Library, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
 				return a.titlesInLibrary(ctx, lib, keys)
 			},

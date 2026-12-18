@@ -168,13 +168,6 @@ func (c *Catalog) StoredTitle(ctx context.Context, key core.RatingKey) (*core.Ti
 
 func (c *Catalog) projectStoredTitle(ctx context.Context, key core.RatingKey, refresh bool) (*core.Title, error) {
 	t, err := c.storedTitleRead(ctx, key, refresh)
-	if errors.Is(err, core.ErrNotFound) {
-		key, err = c.ResolveTitleAlias(ctx, key)
-		if err != nil {
-			return nil, err
-		}
-		t, err = c.recoverStoredShow(ctx, key)
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -230,9 +223,6 @@ func (c *Catalog) get(ctx context.Context, key core.RatingKey) (*core.Title, err
 		} else if !errors.Is(err, core.ErrNotFound) {
 			return nil, err
 		} else if key.Allocated() || !c.MetadataSources().Get(core.MetadataTMDB).Configured() {
-			if show, err := c.recoverStoredShow(ctx, key); !errors.Is(err, core.ErrNotFound) {
-				return show, err
-			}
 			typ := core.TypeShow
 			if key.Kind() == core.KindMovie {
 				typ = core.TypeMovie
@@ -468,9 +458,6 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 		err = nil
 	}
 	if !c.TMDBConfigured() {
-		if errors.Is(err, core.ErrNotFound) {
-			return c.recoverStoredShow(ctx, key)
-		}
 		if err != nil {
 			return nil, err
 		}
@@ -478,18 +465,7 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 	}
 	strict := scheduleRefresh(ctx)
 	cold := !strict && core.ColdDetail(ctx, key) && (err != nil || !st.detail)
-	var fallback *core.Title
-	if !strict && (errors.Is(err, core.ErrNotFound) || (err == nil && !st.detail)) {
-		var readErr error
-		fallback, readErr = c.showFromStoredChildren(ctx, key, st)
-		if readErr != nil {
-			return nil, readErr
-		}
-	}
 	if miss := c.refreshMissError(showRefreshKey(id)); miss != nil {
-		if fallback != nil {
-			return fallback, nil
-		}
 		if cold {
 			return c.showAfterColdWait(ctx, key, miss)
 		}
@@ -522,10 +498,6 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 			crowd = c.crowdExtra(work, key, tvCrowdTitles(c, work, d.Recommendations))
 		}
 		return c.storeShowDetails(work, t, d, crowd)
-	}
-	if fallback != nil {
-		_ = c.hydrate(ctx, showRefreshKey(id), 0, fetch)
-		return fallback, ctx.Err()
 	}
 	if cold {
 		fillErr := c.waitForPublication(ctx, showRefreshKey(id), fetch)
@@ -1345,16 +1317,7 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 	}
 	c.cacheMu.RUnlock()
 	var seasons []core.Title
-	if show == nil {
-		show, err = c.recoverStoredShow(ctx, key)
-		if err != nil && !errors.Is(err, core.ErrNotFound) {
-			return nil, err
-		}
-	}
-	recovered := show != nil && show.RecoveredShow
-	if recovered {
-		seasons, _, err = c.showSeasonsFromMirror(ctx, show, false)
-	} else if (complete || cold) && c.TMDBConfigured() {
+	if (complete || cold) && c.TMDBConfigured() {
 		if _, err := c.Get(ctx, key); err != nil {
 			return nil, err
 		}
@@ -1381,12 +1344,9 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 		}
 		return []core.Title{}, nil
 	}
-	cacheable := false
-	if !recovered {
-		cacheable, err = c.loadSeasons(ctx, key.TMDB(), seasons)
-		if err != nil {
-			return nil, err
-		}
+	cacheable, err := c.loadSeasons(ctx, key.TMDB(), seasons)
+	if err != nil {
+		return nil, err
 	}
 	// One membership bind keeps statement count fixed even for a series
 	// with more seasons than SQLite's ordinary placeholder window.

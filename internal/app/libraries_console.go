@@ -560,12 +560,7 @@ func (a *App) titlesInLibrary(ctx context.Context, lib core.Library, keys []core
 		return a.pluginTitlesInLibrary(ctx, lib, keys, true)
 	}
 	if !lib.ArrBacked() && !lib.FolderOnly() {
-		f := libraryAccessFilter(lib)
-		members, err := a.catalog.TitlesInFilter(ctx, f, keys)
-		if err != nil {
-			return nil, err
-		}
-		return members, a.catalog.RecoveredShowMembership(ctx, f, keys, members)
+		return a.catalog.TitlesInFilter(ctx, libraryAccessFilter(lib), keys)
 	}
 	groups := map[core.KeyKind][]core.RatingKey{}
 	for _, key := range keys {
@@ -577,17 +572,9 @@ func (a *App) titlesInLibrary(ctx context.Context, lib core.Library, keys []core
 		if err != nil {
 			return nil, err
 		}
-		if err := a.catalog.RecoveredShowMembership(ctx, libraryTitleAccessFilter(lib, group[0]), group, members); err != nil {
-			return nil, err
-		}
 		maps.Copy(out, members)
 	}
 	return out, nil
-}
-
-func (a *App) titleInLibrary(ctx context.Context, lib core.Library, key core.RatingKey) (bool, error) {
-	members, err := a.titlesInLibrary(ctx, lib, []core.RatingKey{key})
-	return members[key], err
 }
 
 // libraryRecommendationMembers implements personalize.Options.LibraryMembers:

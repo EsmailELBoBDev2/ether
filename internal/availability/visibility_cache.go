@@ -18,9 +18,8 @@ type visibilityEntry struct {
 }
 
 type visibilityKey struct {
-	policy    string
-	title     [sha256.Size]byte
-	recovered bool
+	policy string
+	title  [sha256.Size]byte
 }
 
 // A short local memo keeps repeated artwork/shelf checks inexpensive while
@@ -84,7 +83,7 @@ func (s *Service) filterDiscoverySnapshotAtRevision(ctx context.Context, items [
 			continue
 		}
 		raw, _ := json.Marshal(t)
-		keys[t.Key] = visibilityKey{policy: policy, title: sha256.Sum256(raw), recovered: t.RecoveredShow}
+		keys[t.Key] = visibilityKey{policy: policy, title: sha256.Sum256(raw)}
 		candidates = append(candidates, i)
 	}
 	// The title digest and release-policy checks can be expensive for a

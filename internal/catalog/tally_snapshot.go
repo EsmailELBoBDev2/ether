@@ -51,22 +51,26 @@ INSERT INTO catalog_commit_revision VALUES (1, 0);
 CREATE TABLE catalog_commit_pending (xid BIGINT PRIMARY KEY);
 CREATE OR REPLACE FUNCTION ether_catalog_tallies_changed() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-	INSERT INTO catalog_commit_pending VALUES (txid_current()) ON CONFLICT DO NOTHING;
+	IF current_setting('ether.catalog_commit_queued', true) IS DISTINCT FROM TG_TABLE_SCHEMA THEN
+		INSERT INTO catalog_commit_pending VALUES (txid_current()) ON CONFLICT DO NOTHING;
+		PERFORM set_config('ether.catalog_commit_queued', TG_TABLE_SCHEMA, true);
+		PERFORM pg_notify('ether_cache_invalidation', TG_TABLE_SCHEMA || chr(10) || 'catalog-tallies');
+	END IF;
 	RETURN NULL;
 END $$;
-CREATE FUNCTION catalog_publish_commit_revision() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-	DELETE FROM catalog_commit_pending WHERE xid=NEW.xid;
-	UPDATE catalog_commit_revision SET revision=revision+1 WHERE id=1;
-	PERFORM pg_notify('ether_cache_invalidation', TG_TABLE_SCHEMA || chr(10) || 'catalog-tallies');
-	RETURN NULL;
-END $$;
-CREATE CONSTRAINT TRIGGER catalog_publish_commit_revision
-	AFTER INSERT ON catalog_commit_pending DEFERRABLE INITIALLY DEFERRED
-	FOR EACH ROW EXECUTE FUNCTION catalog_publish_commit_revision();
+
+-- The derived tally tables are written by row triggers. Signal from their
+-- source statements instead. Folding a tally does not change its total.
+DROP TRIGGER ether_catalog_stats_delta ON catalog_stats_tally_delta;
+DROP TRIGGER ether_catalog_stats_base ON catalog_stats_tally;
+DROP TRIGGER ether_catalog_known_episodes ON catalog_show_episodes;
+CREATE TRIGGER ether_catalog_home_release_change AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON catalog_home_release
+	FOR EACH STATEMENT EXECUTE FUNCTION ether_catalog_tallies_changed();
+CREATE TRIGGER ether_catalog_collections_change AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON catalog_collections
+	FOR EACH STATEMENT EXECUTE FUNCTION ether_catalog_tallies_changed();
 `)
-	// Queue once per transaction so bulk writes do not lock the counter
-	// while they are still updating catalogue rows.
+	// Each writer inserts a transaction-private marker. Listeners fold
+	// committed markers separately, outside the catalogue transaction.
 	store.RegisterLocalTable("catalog_commit_revision")
 	store.RegisterLocalTable("catalog_commit_pending")
 

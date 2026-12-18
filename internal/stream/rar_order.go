@@ -163,6 +163,11 @@ func canBudget(fetches *atomic.Int64, maxFetches, need int) bool {
 	return int(fetches.Load())+need <= maxFetches
 }
 
+func rarHeadCorrupt(err error) bool {
+	return !isMissing(err) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) &&
+		(errors.Is(err, archive.ErrCorrupt) || errors.Is(err, archive.ErrNotArchive))
+}
+
 // readRARHead parses a volume's RAR header from seg0, optionally fetching slot 1
 // (at most 1 extra article) when the header or leading member spans past seg0.
 func (b *builder) readRARHead(ctx context.Context, pf *postedFile, seg0 *segData, maxFetches int, fetches *atomic.Int64) (*archive.RARVolume, error) {
@@ -250,7 +255,7 @@ func (b *builder) orderRARVolumes(ctx context.Context, vols []*postedFile, opts 
 
 	v0, err := b.readRARHead(ctx, vols[0], seg0, opts.maxFetches, &fetches)
 	if err != nil {
-		if !errors.Is(err, archive.ErrCorrupt) && !errors.Is(err, archive.ErrNotArchive) {
+		if !rarHeadCorrupt(err) {
 			return resWith(orderRARResult{vols: vols}), err
 		}
 		// In unbounded Open mode, a volume with >2 segments might have a
@@ -343,7 +348,7 @@ func (b *builder) orderRARVolumes(ctx context.Context, vols []*postedFile, opts 
 			if errors.Is(err, archive.ErrEncrypted) || errors.Is(err, archive.ErrPasswordRequired) {
 				return resWith(orderRARResult{vols: vols, v0: v0}), err
 			}
-			if !errors.Is(err, archive.ErrCorrupt) && !errors.Is(err, archive.ErrNotArchive) {
+			if !rarHeadCorrupt(err) {
 				return resWith(orderRARResult{vols: vols, v0: v0}), err
 			}
 			continue
@@ -513,7 +518,7 @@ func (b *builder) reorderByYEnc(ctx context.Context, vols []*postedFile, knownSe
 		if errors.Is(err, archive.ErrEncrypted) || errors.Is(err, archive.ErrPasswordRequired) {
 			return resWith(orderRARResult{vols: reordered, kind: volumeOrderConcat, baseOff: baseOff, chunkLen: chunkLen, reordered: true}), err
 		}
-		if errors.Is(err, archive.ErrCorrupt) || errors.Is(err, archive.ErrNotArchive) {
+		if rarHeadCorrupt(err) {
 			return resWith(orderRARResult{vols: vols}), fmt.Errorf("stream: rar %s: %w", reordered[0].Name(), errArchivePartsOutOfOrder)
 		}
 		return resWith(orderRARResult{vols: vols}), err
@@ -634,7 +639,7 @@ func (b *builder) reorderByRARVolume(ctx context.Context, vols []*postedFile, kn
 			if errors.Is(err, archive.ErrEncrypted) || errors.Is(err, archive.ErrPasswordRequired) {
 				return resWith(orderRARResult{vols: vols}), err
 			}
-			if errors.Is(err, archive.ErrCorrupt) || errors.Is(err, archive.ErrNotArchive) {
+			if rarHeadCorrupt(err) {
 				return resWith(orderRARResult{vols: vols}), fmt.Errorf("stream: rar %s: %w", vols[i].Name(), errArchivePartsOutOfOrder)
 			}
 			return resWith(orderRARResult{vols: vols}), err
@@ -766,7 +771,7 @@ func (b *builder) classifyLargeContinuationSet(ctx context.Context, vols []*post
 			var err error
 			v, err = b.readRARHead(ctx, vols[idx], seg, opts.maxFetches, fetches)
 			if err != nil {
-				if !errors.Is(err, archive.ErrCorrupt) && !errors.Is(err, archive.ErrNotArchive) {
+				if !rarHeadCorrupt(err) {
 					return resWith(orderRARResult{vols: vols, v0: v0}), err
 				}
 				return resWith(orderRARResult{vols: vols, v0: v0}), errArchivePartsOutOfOrder

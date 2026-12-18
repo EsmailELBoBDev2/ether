@@ -89,6 +89,7 @@ type session struct {
 	mediaStarted         bool
 	activeReads          atomic.Int32
 	pendingDeliveries    atomic.Int32
+	lastDeliveryStart    atomic.Int64
 	startupCancel        context.CancelFunc // immutable after publication; cancels I/O before locking
 	view                 core.PlaySession   // immutable monitoring snapshot, including pending tunes
 	reserved             bool
@@ -1157,6 +1158,10 @@ func (s *Service) beginDelivery(r *http.Request, id string, u *core.User) (*sess
 	if s.sessions[id] != ss {
 		return nil, nil, core.ErrNotFound
 	}
+	if r.Method == http.MethodHead {
+		return ss, func() {}, nil
+	}
+	ss.lastDeliveryStart.Store(s.clockNow().UnixNano())
 	ss.pendingDeliveries.Add(1)
 	return ss, func() { ss.pendingDeliveries.Add(-1) }, nil
 }
@@ -1842,9 +1847,14 @@ func (s *Service) sessionLivenessLocked(ss *session, now time.Time) core.Session
 		in.MediaBytes = max(int64(1), ss.bytesServed)
 	}
 	liveness := core.EvaluateSessionLiveness(in, now)
+	deliveryPending := false
+	if ss.pendingDeliveries.Load() > 0 {
+		manager, _ := s.transcoder().(*transcode.Manager)
+		deliveryPending = now.Sub(time.Unix(0, ss.lastDeliveryStart.Load())) <= manager.SegmentDeliveryTimeout()
+	}
 	// Player observations and completed deliveries renew the viewer lease
 	// independently of playback accounting.
-	if !ss.closed && (ss.pendingDeliveries.Load() > 0 ||
+	if !ss.closed && (deliveryPending ||
 		!ss.lastControl.IsZero() && now.Sub(ss.lastControl) <= in.IdleTimeout) {
 		liveness.Expired = false
 	}

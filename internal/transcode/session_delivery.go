@@ -1958,6 +1958,15 @@ func (s *Session) cachedOutput(f *os.File, st os.FileInfo, rev outputRevision) [
 // that takes longer than this is far below playable bitrate anyway.
 const segmentWriteTimeout = 5 * time.Minute
 
+// SegmentDeliveryTimeout allows one producer wait plus the response write.
+// Without a manager, it uses the default producer wait.
+func (m *Manager) SegmentDeliveryTimeout() time.Duration {
+	if m == nil {
+		return defaultOptions().segmentTimeout + segmentWriteTimeout
+	}
+	return m.opts.segmentTimeout + segmentWriteTimeout
+}
+
 // armSegmentDeadline sets the connection write deadline just before a
 // segment is written (never before waiting for ffmpeg).
 func armSegmentDeadline(w http.ResponseWriter) {

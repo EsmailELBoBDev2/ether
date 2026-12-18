@@ -203,13 +203,13 @@ func (c *Catalog) upsertSeasonRows(ctx context.Context, titles []core.Title, o u
 }
 
 // Episode inserts lock the show before updating its step-aside version.
-// A season detail write can update that version before its first episode
-// insert. Take the show locks first so concurrent season chunks for the
-// same show cannot take those locks in opposite orders on PostgreSQL.
-func lockSeasonPublicationParents(ctx context.Context, tx *sql.Tx, items []upsertItem) error {
+// A season header can update that version before the transaction writes
+// an episode or another header. Lock the show first in both detail and
+// summary writes so these PostgreSQL transactions use the same order.
+func lockSeasonParents(ctx context.Context, tx *sql.Tx, items []upsertItem) error {
 	var parents []int64
 	for _, item := range items {
-		if item.o.detail && item.t.Type == core.TypeSeason && item.t.ShowKey != 0 {
+		if item.t.Type == core.TypeSeason && item.t.ShowKey != 0 {
 			parents = append(parents, int64(item.t.ShowKey))
 		}
 	}

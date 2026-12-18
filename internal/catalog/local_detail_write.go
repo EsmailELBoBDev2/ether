@@ -36,7 +36,7 @@ func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, war
 	now := c.now().Unix()
 	postgres := store.DialectOf(c.db) == store.Postgres
 	if postgres {
-		if err := lockSeasonPublicationParents(ctx, tx, items); err != nil {
+		if err := lockSeasonParents(ctx, tx, items); err != nil {
 			return err
 		}
 	}

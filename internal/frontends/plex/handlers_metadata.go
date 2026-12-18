@@ -779,13 +779,7 @@ func (s *Server) detail(ctx context.Context, pr *Request, t *frontend.Title, chi
 
 	// Per-viewer decision header (#31); detail pages only, never lists.
 	s.decorateDetail(ctx, pr, t, &md)
-	optionalCtx := ctx
-	if !pr.metadataRenderUntil.IsZero() {
-		var cancel context.CancelFunc
-		optionalCtx, cancel = context.WithDeadline(ctx, pr.metadataRenderUntil)
-		defer cancel()
-	}
-	s.projectDetailBlocks(ctx, optionalCtx, pr, t, &md, memo, children, onDeck, related, extras, extraTypes)
+	s.projectDetailBlocks(ctx, ctx, pr, t, &md, memo, children, onDeck, related, extras, extraTypes)
 	if extras || related {
 		s.refreshDetailGUID(ctx, t, &md, extras)
 	}
@@ -876,15 +870,21 @@ func (s *Server) refreshDetailGUID(ctx context.Context, t *frontend.Title, md *m
 }
 
 func (s *Server) projectDetailBlocks(ctx, optionalCtx context.Context, pr *Request, t *frontend.Title, md *model.Metadata, memo showEpisodes, children, onDeck, related, extras bool, extraTypes string) {
+	extrasCtx := optionalCtx
+	if extras && !pr.metadataRenderUntil.IsZero() {
+		var cancel context.CancelFunc
+		extrasCtx, cancel = context.WithDeadline(optionalCtx, pr.metadataRenderUntil)
+		defer cancel()
+	}
 	if extras {
-		ex := s.projectDetailExtras(optionalCtx, pr, t, extraTypes, false)
+		ex := s.projectDetailExtras(extrasCtx, pr, t, extraTypes, false)
 		md.Extras = ex
 		if len(ex.Metadata) > 0 {
 			md.PrimaryExtraKey = "/library/metadata/" + ex.Metadata[0].RatingKey
 		}
 	}
-	// Admit missing TMDB lists before children and On Deck can spend this
-	// batch's optional read budget.
+	// Related lookup shares the batch allowance when present. A single
+	// title gets a new allowance after its metadata and extras reads.
 	if related {
 		hubs := s.renderDetailRelated(ctx, optionalCtx, pr, t.Key, t, 12)
 		if s.recommender() != nil || len(hubs) > 0 {
@@ -926,7 +926,7 @@ func (s *Server) projectDetailBlocks(ctx, optionalCtx context.Context, pr *Reque
 			renderCtx, renderRequest := withOptionalDetailRequest(ctx, pr)
 			if items := s.renderTitles(renderCtx, renderRequest, []frontend.Title{*ep}, renderOpts{media: true, state: st}); len(items) > 0 {
 				if extras {
-					items[0].Extras = s.projectDetailExtras(optionalCtx, pr, ep, extraTypes, frontend.ColdDetail(optionalCtx, t.Key))
+					items[0].Extras = s.projectDetailExtras(extrasCtx, pr, ep, extraTypes, frontend.ColdDetail(optionalCtx, t.Key))
 				}
 				md.OnDeck = &model.OnDeck{Metadata: items[0]}
 			}

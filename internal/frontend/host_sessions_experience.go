@@ -1889,7 +1889,7 @@ func (a HomeAssembly[P]) Rows(hubs []core.Hub, includeContinue, promotedOnly, in
 
 // AssemblePostPlay retains next-up, personal picks and related row ordering.
 // Rendering runs at each original boundary, before fetching the next source.
-func AssemblePostPlay[P any](ctx context.Context, selection PostPlaySelection, viewer *core.User, key core.RatingKey, count int,
+func AssemblePostPlay[P any](ctx context.Context, selection PostPlaySelection, viewer *core.User, key core.RatingKey, count int, readBudget time.Duration,
 	next func() (core.RatingKey, P, bool), picks func(context.Context, PostPlayRow) (P, bool), render func(context.Context, core.Hub) (P, bool)) ([]P, error) {
 	var out []P
 	seen := map[core.RatingKey]bool{key: true}
@@ -1899,11 +1899,11 @@ func AssemblePostPlay[P any](ctx context.Context, selection PostPlaySelection, v
 	}
 	// Lookup and projection are separate bounded phases under the request.
 	// A slow lookup can leave useful rows with almost no time to render.
-	lookupCtx, cancelLookup := core.WithDetailEnrichment(ctx)
+	lookupCtx, cancelLookup := core.WithDetailEnrichmentBudget(ctx, readBudget)
 	row := selection.Row(lookupCtx, viewer, count, seen)
 	cancelLookup()
 	if len(row.Items) > 0 && ctx.Err() == nil {
-		renderCtx, cancelRender := core.WithDetailEnrichment(ctx)
+		renderCtx, cancelRender := core.WithDetailEnrichmentBudget(ctx, readBudget)
 		projected, ok := picks(renderCtx, row)
 		if ok && renderCtx.Err() == nil {
 			out = append(out, projected)
@@ -1913,7 +1913,7 @@ func AssemblePostPlay[P any](ctx context.Context, selection PostPlaySelection, v
 	if ctx.Err() != nil {
 		return out, nil
 	}
-	lookupCtx, cancelLookup = core.WithDetailEnrichment(ctx)
+	lookupCtx, cancelLookup = core.WithDetailEnrichmentBudget(ctx, readBudget)
 	related, err := selection.RelatedRows(lookupCtx, viewer, count, seen)
 	cancelLookup()
 	if err != nil {
@@ -1922,15 +1922,19 @@ func AssemblePostPlay[P any](ctx context.Context, selection PostPlaySelection, v
 	if len(related) == 0 || ctx.Err() != nil {
 		return out, nil
 	}
-	renderCtx, cancelRender := core.WithDetailEnrichment(ctx)
+	renderCtx, cancelRender := core.WithDetailEnrichmentBudget(ctx, readBudget)
 	defer cancelRender()
 	for _, row := range related {
 		if renderCtx.Err() != nil {
 			break
 		}
-		if projected, ok := render(renderCtx, row); ok && renderCtx.Err() == nil {
+		deadline, _ := renderCtx.Deadline()
+		rowCtx, cancelRow := context.WithTimeout(renderCtx, time.Until(deadline)/2)
+		projected, ok := render(rowCtx, row)
+		if ok && rowCtx.Err() == nil {
 			out = append(out, projected)
 		}
+		cancelRow()
 	}
 	return out, nil
 }

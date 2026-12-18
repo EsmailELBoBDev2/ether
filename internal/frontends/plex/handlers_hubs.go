@@ -848,18 +848,25 @@ func (s *Server) renderHubs(ctx context.Context, pr *Request, hubs []frontend.Hu
 			break
 		}
 		refStart, finishStart := len(slots.refs), len(slots.finish)
-		row := page.paint(ctx)
+		// A stalled version read on one shelf must leave time to paint its
+		// siblings and finish the version IDs of already painted shelves.
+		budget := optionalPlexReadBudget / 2
+		if deadline, ok := ctx.Deadline(); ok {
+			budget = min(budget, time.Until(deadline)/2)
+		}
+		rowCtx, cancel := context.WithTimeout(ctx, budget)
+		row := page.paint(rowCtx)
+		rowErr := rowCtx.Err()
+		cancel()
 		if err := pr.versionErr; err != nil {
 			pr.versionErr = nil
 			s.warnRelatedRender(ctx, err)
+			rowErr = err
+		}
+		if rowErr != nil {
 			slots.refs = slots.refs[:refStart]
 			slots.finish = slots.finish[:finishStart]
 			continue
-		}
-		if ctx.Err() != nil {
-			slots.refs = slots.refs[:refStart]
-			slots.finish = slots.finish[:finishStart]
-			break
 		}
 		out = append(out, row)
 		needsIDs = append(needsIDs, len(slots.refs) > refStart)
@@ -2151,8 +2158,10 @@ func (s *Server) renderDetailRelated(ctx, lookupParent context.Context, pr *Requ
 	var hubs []frontend.Hub
 	if s.recommender() != nil {
 		lookupCtx := frontend.WithPublishedAvailability(frontend.WithoutDirectLookup(lookupParent))
-		lookupCtx, lookupRequest, cancelLookup := optionalDetailRequest(lookupCtx, pr)
+		lookupCtx, cancelLookup := frontend.WithDetailEnrichmentBudget(lookupCtx, optionalPlexReadBudget)
 		var err error
+		lookupCtx, lookupRequest := withOptionalDetailRequest(lookupCtx, pr)
+		lookupRequest.metadataRenderUntil = time.Time{}
 		hubs, err = s.detailRelated(lookupCtx, lookupRequest).Rows(lookupCtx, pr.User, key, count)
 		cancelLookup()
 		if err != nil && !errors.Is(err, frontend.ErrNotFound) {
@@ -2164,8 +2173,10 @@ func (s *Server) renderDetailRelated(ctx, lookupParent context.Context, pr *Requ
 		return nil
 	}
 	ctx = frontend.WithPublishedAvailability(frontend.WithoutDirectLookup(ctx))
-	renderCtx, pr, cancel := optionalDetailRequest(ctx, pr)
+	renderCtx, cancel := frontend.WithDetailEnrichmentBudget(ctx, optionalPlexReadBudget)
 	defer cancel()
+	renderCtx, pr = withOptionalDetailRequest(renderCtx, pr)
+	pr.metadataRenderUntil = time.Time{}
 	var out []model.Hub
 	if len(hubs) > 0 {
 		out = s.renderHubs(renderCtx, pr, hubs, hubCtx{related: key})
@@ -2300,7 +2311,7 @@ func (s *Server) handlePostplay(w http.ResponseWriter, r *http.Request) {
 	count := countParam(r, 12)
 	mc := hubContainer()
 	mc.SetSyncProjection(false)
-	mc.Hub, err = frontend.AssemblePostPlay(ctx, s.postPlaySelection(ctx, pr, k, !s.viewerRestricted(pr.User)), pr.User, k, count,
+	mc.Hub, err = frontend.AssemblePostPlay(ctx, s.postPlaySelection(ctx, pr, k, !s.viewerRestricted(pr.User)), pr.User, k, count, optionalPlexReadBudget,
 		func() (frontend.RatingKey, model.Hub, bool) {
 			hub, ok := s.upNextHub(ctx, pr, k)
 			if !ok {

@@ -1491,7 +1491,7 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 		problem(w, 404, "not-found", "not_found")
 		return
 	}
-	ctx, pending := frontend.WithDetailPending(frontend.WithColdDetail(r.Context(), k), k)
+	ctx, pending := frontend.WithDetailPending(frontend.WithColdDetail(reqmemo.WithPageSnapshot(r.Context()), k), k)
 	r = r.WithContext(ctx)
 	extrasOnly := strings.HasSuffix(r.URL.Path, "/extras")
 	clientTrailers := i.trailerPlaybackMode() == trailerPlaybackClient

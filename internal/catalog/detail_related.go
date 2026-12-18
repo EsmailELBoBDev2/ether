@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -124,14 +125,21 @@ func (c *Catalog) DetailMatches(ctx context.Context, viewer *core.User, key core
 	if !ok {
 		return nil, nil, core.ErrNotFound
 	}
-	var similarAt, recAt sql.NullInt64
-	var similarJSON, recJSON, legacy sql.NullString
-	err = c.metadataReader(ctx).QueryRowContext(ctx, `SELECT s.fetched_at,s.items,r.fetched_at,r.items,l.recs
-		FROM (SELECT CAST(? AS BIGINT) AS id) k
-		LEFT JOIN catalog_detail_lists s ON s.source='similar' AND s.id=k.id
-		LEFT JOIN catalog_detail_lists r ON r.source='recommendations' AND r.id=k.id
-		LEFT JOIN catalog_crowd l ON r.id IS NULL AND l.key=k.id`, int64(key)).
-		Scan(&similarAt, &similarJSON, &recAt, &recJSON, &legacy)
+	type detailLists struct {
+		similarAt, recAt             sql.NullInt64
+		similarJSON, recJSON, legacy sql.NullString
+	}
+	memoKey := fmt.Sprintf("catalog:detail-lists:%p:%d", c, key)
+	published, err := reqmemo.Do(ctx, memoKey, func() (detailLists, error) {
+		var lists detailLists
+		err := c.metadataReader(ctx).QueryRowContext(ctx, `SELECT s.fetched_at,s.items,r.fetched_at,r.items,l.recs
+			FROM (SELECT CAST(? AS BIGINT) AS id) k
+			LEFT JOIN catalog_detail_lists s ON s.source='similar' AND s.id=k.id
+			LEFT JOIN catalog_detail_lists r ON r.source='recommendations' AND r.id=k.id
+			LEFT JOIN catalog_crowd l ON r.id IS NULL AND l.key=k.id`, int64(key)).
+			Scan(&lists.similarAt, &lists.similarJSON, &lists.recAt, &lists.recJSON, &lists.legacy)
+		return lists, err
+	})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -140,16 +148,16 @@ func (c *Catalog) DetailMatches(ctx context.Context, viewer *core.User, key core
 	}
 	var similarKeys, recKeys []core.RatingKey
 	var simErr, recErr error
-	if similarJSON.Valid {
-		simErr = json.Unmarshal([]byte(similarJSON.String), &similarKeys)
+	if published.similarJSON.Valid {
+		simErr = json.Unmarshal([]byte(published.similarJSON.String), &similarKeys)
 	}
-	if recJSON.Valid {
-		recErr = json.Unmarshal([]byte(recJSON.String), &recKeys)
-	} else if legacy.Valid {
-		recKeys = decodeCrowdKeys(legacy.String)
+	if published.recJSON.Valid {
+		recErr = json.Unmarshal([]byte(published.recJSON.String), &recKeys)
+	} else if published.legacy.Valid {
+		recKeys = decodeCrowdKeys(published.legacy.String)
 	}
 	if key.TMDB() > 0 && c.TMDBConfigured() && !c.refreshMissed("similar:"+key.String()) &&
-		(simErr != nil || recErr != nil || stale(similarAt) || stale(recAt)) {
+		(simErr != nil || recErr != nil || stale(published.similarAt) || stale(published.recAt)) {
 		_, _ = c.refreshSimilar(ctx, key, 0)
 	}
 	if simErr != nil {

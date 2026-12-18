@@ -371,9 +371,9 @@ func (e *Engine) LibraryChanged() {
 	e.mu.Unlock()
 	for _, id := range ids {
 		// The worker checks the committed library revision before building.
-		e.queueModel(id, false, true, time.Time{})
+		e.queueModel(id, false, true, false, time.Time{})
 	}
 	if sharedUsed {
-		e.queueModel(genericID, false, true, time.Time{})
+		e.queueModel(genericID, false, true, false, time.Time{})
 	}
 }

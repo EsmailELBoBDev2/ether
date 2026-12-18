@@ -157,9 +157,7 @@ func (e *Engine) scopedLibraryPool(ctx context.Context, id core.LibraryID, media
 	e.work.Add()
 	e.wg.Go(func() {
 		defer e.work.Done()
-		work, cancel := context.WithTimeout(store.WithBackgroundDB(e.ctx), e.opts.BuildTimeout)
-		defer cancel()
-		e.finishLibraryPool(work, key, rev, done, refreshBuiltin, pool)
+		e.finishLibraryPool(store.WithBackgroundDB(e.ctx), key, rev, done, refreshBuiltin, pool)
 	})
 	// The caller always has the last good publication while this runs.
 	return pool, true
@@ -177,32 +175,37 @@ func (e *Engine) finishLibraryPool(ctx context.Context, key libraryPoolKey, rev 
 		}
 		p.mu.Unlock()
 	}()
-	unlock, acquired, err := store.TrySessionLock(ctx, e.opts.DB, "home-library:"+libraryPoolScope(key))
+	build, cancelBuild := context.WithTimeout(ctx, e.opts.BuildTimeout)
+	defer cancelBuild()
+	unlock, acquired, err := store.TrySessionLock(build, e.opts.DB, "home-library:"+libraryPoolScope(key))
 	if err != nil || !acquired {
 		return
 	}
 	if unlock != nil {
 		defer unlock()
 	}
-	latest, err := e.loadPublishedPool(ctx, key, previous, rev)
+	latest, err := e.loadPublishedPool(build, key, previous, rev)
 	if err != nil {
 		return
 	}
 	if latest != nil && latest != previous && latest.revision == rev && e.now().Sub(latest.at) < e.opts.ModelTTL {
 		return
 	}
-	pool := e.buildLibraryPool(ctx, key, refreshBuiltin)
+	pool := e.buildLibraryPool(build, key, refreshBuiltin)
 	// Publish with the input stamp captured before reading. Catalogue chunks
 	// can advance the global revision between any two windows. The next
 	// visit can refresh the stale output; current membership and policy
 	// are applied when rows are served.
-	if ctx.Err() != nil || !pool.retryAt.IsZero() {
+	if build.Err() != nil || !pool.retryAt.IsZero() {
 		return
 	}
+	cancelBuild()
 	output := outputLibraryPool{LibraryRevision: rev.library, Day: rev.day, Input: rev.input,
 		Rows: mapOutput(pool.rows, encodeOutputRow), Recent: mapOutput(pool.recent, encodeOutputTitle)}
 	pool.at, pool.revision = e.now(), rev
-	pool.version, err = homepublish.Publish(ctx, e.opts.DB, libraryPoolOutputKind, libraryPoolScope(key), pool.at, output)
+	// Publish opens its own short transaction after encoding the artifact.
+	// Keep its place between import chunks under the engine's lifetime.
+	pool.version, err = homepublish.Publish(store.WithSQLiteWriterTurn(ctx), e.opts.DB, libraryPoolOutputKind, libraryPoolScope(key), pool.at, output)
 	if err != nil {
 		e.log.Debug("personalize: publish library pool", "err", err)
 		return

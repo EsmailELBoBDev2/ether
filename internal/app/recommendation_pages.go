@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -263,13 +262,6 @@ func (a *App) recommendationAppRows(ctx context.Context, viewer *core.User, key 
 		ctx = reqmemo.With(ctx)
 	}
 	ctx = svc.NoProviderWait(ctx)
-	if key == core.PageHome && a.livetv != nil && a.cfg.Read().LiveTV.AppsOffered() {
-		// Leave time to render the preview when a lineup check is still
-		// queued. The detached check can supply rows on the next visit.
-		wait, cancel := context.WithTimeout(ctx, time.Second)
-		_ = a.livetv.WaitForAppAvailability(core.WithLiveApp(wait, string(designerProtocol)), viewer)
-		cancel()
-	}
 	var assembled []frontend.Row
 	if pluginTab != "" {
 		var result frontend.PluginShelfRows

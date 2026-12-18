@@ -340,7 +340,7 @@ func (e *Engine) debounceBuild(userID int64, force bool) {
 			e.request(userID)
 		} else {
 			// A peer may already have built this exact committed watch revision.
-			e.queueModel(userID, false, true, time.Time{})
+			e.queueModel(userID, false, true, false, time.Time{})
 		}
 	})
 }

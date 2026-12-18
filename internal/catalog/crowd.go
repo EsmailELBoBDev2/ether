@@ -87,11 +87,16 @@ func (c *Catalog) CrowdRecommendations(ctx context.Context, key core.RatingKey, 
 		return nil, true, ferr
 	}
 	if err := c.storeCrowd(ctx, ck, fresh, pages); err != nil {
-		if keys != nil && store.IsDatabaseWriteContention(err) {
-			out, readErr := c.titlesByKeys(ctx, keys)
-			return out, true, readErr
+		c.log.Debug("catalog: crowd list was not saved", "key", ck, "err", err)
+		out := make([]core.Title, 0, len(fresh))
+		seen := map[core.RatingKey]bool{ck: true}
+		for _, t := range fresh {
+			if t.Key != 0 && !seen[t.Key] && c.listTitleReleased(ctx, &t, false) {
+				seen[t.Key] = true
+				out = append(out, t)
+			}
 		}
-		return nil, true, err
+		return out, true, nil
 	}
 	out, err := c.titlesByKeys(ctx, keyList(fresh))
 	return out, true, err
@@ -254,11 +259,14 @@ func (c *Catalog) CachedReviewTitles(ctx context.Context, keys []core.RatingKey,
 	return c.titlesByKeysProjected(ctx, keys, true, &projection)
 }
 
+func (c *Catalog) listTitleReleased(ctx context.Context, t *core.Title, includeUnairedChildren bool) bool {
+	now, cfg := c.now(), c.config()
+	return !t.Adult && (includeUnairedChildren && (t.Type == core.TypeEpisode || t.Type == core.TypeSeason) ||
+		c.HasPlaybackPin(t.Key) || c.upcomingMovie(t) ||
+		(selectedEpisodeReleased(t, now) && (cfg.ReleaseMode != config.ModeDigital || c.homeVisibleAt(ctx, t, now, cfg.HomeReleaseOffsetDays))))
+}
+
 func (c *Catalog) titlesByKeysProjected(ctx context.Context, keys []core.RatingKey, includeUnairedChildren bool, projection *core.ListRows) ([]core.Title, error) {
-	allow := func(t *core.Title) bool {
-		return !t.Adult && (includeUnairedChildren && (t.Type == core.TypeEpisode || t.Type == core.TypeSeason) ||
-			c.HasPlaybackPin(t.Key) || c.upcomingMovie(t) || (selectedEpisodeReleased(t, c.now()) && (c.config().ReleaseMode != config.ModeDigital || c.homeVisible(t))))
-	}
 	out := make([]core.Title, 0, len(keys))
 	if len(keys) == 0 {
 		return out, nil
@@ -275,9 +283,7 @@ func (c *Catalog) titlesByKeysProjected(ctx context.Context, keys []core.RatingK
 		}
 		if cacheStoredTitle(k.Kind()) {
 			if ent, ok := c.titleCache[k]; ok && ent.gen == gen && ent.minute == minBucket {
-				if allow(&ent.st.t) {
-					byKey[k] = cloneTitle(ent.st.t)
-				}
+				byKey[k] = cloneTitle(ent.st.t)
 				continue
 			}
 		}
@@ -310,13 +316,11 @@ func (c *Catalog) titlesByKeysProjected(ctx context.Context, keys []core.RatingK
 		}
 
 		for _, t := range ts {
-			if allow(&t) {
-				byKey[t.Key] = t
-			}
+			byKey[t.Key] = t
 		}
 	}
 	for _, k := range keys {
-		if t, ok := byKey[k]; ok {
+		if t, ok := byKey[k]; ok && c.listTitleReleased(ctx, &t, includeUnairedChildren) {
 			out = append(out, t)
 		}
 	}

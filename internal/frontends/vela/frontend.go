@@ -283,6 +283,7 @@ type replay struct {
 	expires time.Time
 }
 type instance struct {
+	detailBursts     frontend.DetailBurstTracker
 	searchTurns      frontend.SearchTurnTable
 	typeAhead        typeAheadState
 	discs            frontend.DiscMenuSessions

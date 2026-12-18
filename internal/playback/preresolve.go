@@ -393,7 +393,7 @@ func (m *Manager) PrewarmWithOutcome(ctx context.Context, user *core.User, key c
 // DetailBurst shares the same admission history between HTTP detail reads
 // and the warm-up they may request from this manager.
 func (m *Manager) DetailBurst(userID int64, clientID string, key core.RatingKey) bool {
-	return m.detailBursts.Record(userID, clientID, key)
+	return m.detailBursts.DetailBurst(userID, clientID, key)
 }
 
 // RevealDetail looks for cached season evidence on a non-burst detail open.

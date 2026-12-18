@@ -2875,12 +2875,7 @@ func (s *Server) detailBurst(pr *Request, key frontend.RatingKey) bool {
 	if pr.User == nil {
 		return false
 	}
-	if tracker, ok := s.playback().(interface {
-		DetailBurst(int64, string, frontend.RatingKey) bool
-	}); ok {
-		return tracker.DetailBurst(pr.User.ID, pr.ClientID, key)
-	}
-	return s.detailBursts.Record(pr.User.ID, pr.ClientID, key)
+	return frontend.PlaybackDetailBursts(s.playback(), &s.detailBursts).DetailBurst(pr.User.ID, pr.ClientID, key)
 }
 
 // An ordinary single-item read can schedule background preparation. Play

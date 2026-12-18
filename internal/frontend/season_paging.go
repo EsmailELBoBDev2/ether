@@ -35,7 +35,7 @@ func PageFilteredChildren(ctx context.Context, request core.BrowseQuery,
 			result.TotalExact = true
 			return result, nil
 		}
-		if core.BoundedItemTotals(ctx) && !core.ExactListingTotal(ctx) && request.Limit > 0 &&
+		if core.BoundedItemTotals(ctx) && request.Limit > 0 &&
 			result.Total > request.Offset+request.Limit {
 			return result, nil
 		}

@@ -1674,7 +1674,7 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if d.CanPlay == nil || *d.CanPlay {
-		frontend.RefillDetailSearch(i.host.Editions, v.ID, requestDevice(r).ID, d.Title)
+		frontend.RefillDetailSearch(i.host.Editions, i.host.DetailBursts(&i.detailBursts), v.ID, requestDevice(r).ID, d.Title)
 	}
 	i.warmDetail(r, v, d)
 	varyLanguage(w)

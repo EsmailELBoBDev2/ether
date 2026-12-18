@@ -154,12 +154,6 @@ type SQLAvailabilityCatalog interface {
 	BrowseAvailabilityInSQL() bool
 }
 
-// SQLBrowsePolicyCatalog applies declared browse restrictions before the
-// catalogue counts and pages its candidates.
-type SQLBrowsePolicyCatalog interface {
-	BrowsePolicyInSQL() bool
-}
-
 // SQLPlaylistBrowseCatalog reports whether smart playlist browse queries execute in SQL.
 type SQLPlaylistBrowseCatalog interface {
 	BrowsePlaylistInSQL() bool

@@ -1497,23 +1497,7 @@ func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]f
 		ctx = frontend.WithExactListingTotal(ctx)
 		q.Limit = max(size, 1)
 	}
-	catalog := s.catalog()
-	sqlPolicy, _ := catalog.(frontend.SQLBrowsePolicyCatalog)
-	var page frontend.Page
-	if s.viewerRestricted(pr.User) && (sqlPolicy == nil || !sqlPolicy.BrowsePolicyInSQL()) {
-		// Alternate catalogue readers may return candidates without applying
-		// viewer policy. Count admitted rows across their entire listing.
-		vis := s.visibilityCtx(ctx)
-		page, err = frontend.PageFilteredChildren(ctx, q, catalog.Browse, func(ctx context.Context, items []frontend.Title) ([]frontend.Title, error) {
-			ctx = s.withRatingBatch(ctx, pr.User, items)
-			visible := slices.DeleteFunc(slices.Clone(items), func(t frontend.Title) bool {
-				return !s.visibleTitleWith(ctx, vis, pr.User, &t)
-			})
-			return visible, ctx.Err()
-		})
-	} else {
-		page, err = catalog.Browse(ctx, q)
-	}
+	page, err := s.catalog().Browse(ctx, q)
 	if err != nil {
 		return nil, 0, offset, err
 	}

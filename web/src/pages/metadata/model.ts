@@ -4,7 +4,7 @@ export type ArtworkMode = "" | "original" | "textless";
 export type LogoSize = "" | "small" | "medium" | "large";
 export type VignetteMode = "" | "none" | "dark" | "tinted";
 export type RatingLayout =
-  "" | "pills" | "frosted_bar" | "score_bar" | "minimalist" | "clean" | "off";
+  "" | "pills" | "frosted_bar" | "score_bar" | "minimalist" | "clean" | "info_strip" | "off";
 export type RatingPalette = "" | "tiered" | "poster" | "accent";
 export type RibbonShape =
   "" | "pill" | "notch" | "sash" | "banner" | "top_strip" | "bottom_strip" | "off";
@@ -24,6 +24,26 @@ export type NetworkLogoColor = "original" | "white" | "black" | "auto";
 export type QualityStyle =
   "" | "pills" | "bookmark" | "edge_pill" | "quality_age" | "icon_row" | "age_only" | "off";
 export type AgeStyle = "" | "shield" | "pill" | "minimal";
+
+export type StatusFrame = {
+  enabled: boolean;
+  thickness: number;
+  radius: number;
+  shadow: boolean;
+  banner: "top" | "bottom";
+  coming?: string;
+  expected?: string;
+  waiting?: string;
+  new?: string;
+};
+
+export const DEFAULT_STATUS_FRAME: StatusFrame = {
+  enabled: true,
+  thickness: 8,
+  radius: 22,
+  shadow: true,
+  banner: "top",
+};
 
 export type BuiltinLayerId =
   "vignette" | "logo" | "network" | "ribbon" | "marks" | "age" | "ratings";
@@ -98,6 +118,7 @@ export type CanvasPreviewResponse = {
 };
 
 export type StyleOverride = {
+  statusFrame?: StatusFrame;
   enabled?: boolean;
   status?: boolean;
   quality?: boolean;
@@ -166,6 +187,7 @@ export type OverlayCacheStats = {
 };
 
 export type Overlays = {
+  statusFrame?: StatusFrame;
   enabled: boolean;
   episodeBadges: boolean;
   status: boolean;
@@ -199,7 +221,7 @@ export type Overlays = {
   ageStyle: AgeStyle;
   landscape: boolean;
   ageRating: boolean;
-  ageRatingFormat?: "badge" | "text";
+  ageRatingFormat?: "badge" | "text" | "number" | "check";
   canvas?: CanvasDesign;
   rules: StyleRule[];
   customPresets?: StudioPreset[];
@@ -325,6 +347,7 @@ export function formatCacheBytes(bytes: number): string {
 
 export function inferOverlaysEnabled(s: Overlays): boolean {
   const objects = s.canvas?.objects;
+  if (s.statusFrame?.enabled) return true;
   const isHidden = (id: BuiltinLayerId) => Boolean(objects?.[id]?.hidden);
 
   if ((s.vignette === "dark" || s.vignette === "tinted") && !isHidden("vignette")) return true;
@@ -332,7 +355,12 @@ export function inferOverlaysEnabled(s: Overlays): boolean {
   if (s.artworkMode === "textless" && !isHidden("logo")) return true;
   if (s.status && s.ribbonShape !== "off" && !isHidden("ribbon")) return true;
   if (s.quality && s.qualityStyle !== "off" && !isHidden("marks")) return true;
-  if ((s.ratings || s.details) && s.ratingLayout !== "off" && !isHidden("ratings")) return true;
+  if (
+    (s.ratings || s.details || (s.ratingLayout === "info_strip" && s.ageRating)) &&
+    s.ratingLayout !== "off" &&
+    !isHidden("ratings")
+  )
+    return true;
   if (Boolean(objects?.age) && s.ageRating && !isHidden("age")) return true;
   if ((s.canvas?.elements ?? []).some((el) => !el.hidden)) return true;
   if (s.localize || s.personalize || s.landscape) return true;
@@ -340,6 +368,29 @@ export function inferOverlaysEnabled(s: Overlays): boolean {
 }
 
 export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
+  {
+    id: "release_frame",
+    name: t("Release frame"),
+    description: t("A frame for release updates and a soft strip for scores and age"),
+    override: {
+      statusFrame: DEFAULT_STATUS_FRAME,
+      enabled: true,
+      status: false,
+      quality: false,
+      ratings: true,
+      details: false,
+      ageRating: true,
+      artworkMode: "original",
+      vignette: "none",
+      ribbonShape: "off",
+      qualityStyle: "off",
+      ratingStyle: "sources",
+      ratingSourceFormat: "icon",
+      ageRatingFormat: "check",
+      ratingLayout: "info_strip",
+      canvas: {},
+    },
+  },
   {
     id: "clean_posters",
     name: t("Clean"),
@@ -592,6 +643,7 @@ export function snapshotAsStyleOverride(settings: Overlays): StyleOverride {
   const canvas = normalizeCanvas(settings.canvas);
   return {
     enabled: inferOverlaysEnabled(settings),
+    statusFrame: settings.statusFrame ?? { ...DEFAULT_STATUS_FRAME, enabled: false },
     status: settings.status,
     quality: settings.quality,
     ratings: settings.ratings,
@@ -634,6 +686,7 @@ export function applyPresetById(
   if (!found) return base;
   const cleared: Overlays = {
     ...base,
+    statusFrame: undefined,
     artworkMode: "",
     logoSize: "",
     vignette: "",
@@ -662,6 +715,8 @@ export function detectPresetId(
   const customCanvas = hasCustomCanvas(settings.canvas);
   for (const p of presets) {
     const presetHasCanvas = hasCustomCanvas(p.override.canvas);
+    if (Boolean(settings.statusFrame?.enabled) !== Boolean(p.override.statusFrame?.enabled))
+      continue;
     if (customCanvas !== presetHasCanvas) continue;
     const matches = Object.entries(p.override).every(([k, v]) => {
       if (
@@ -670,6 +725,9 @@ export function detectPresetId(
           STUDIO_PRESETS.some((preset) => preset.id === p.id))
       )
         return true;
+      if (k === "statusFrame") {
+        return JSON.stringify(settings.statusFrame) === JSON.stringify(v);
+      }
       if (k === "canvas") {
         return JSON.stringify(settings.canvas ?? null) === JSON.stringify(v ?? null);
       }
@@ -715,10 +773,16 @@ export function resolveRuleSettings(
   if (best.preset) {
     const preset = presets.find((p) => p.id === best.preset);
     resolved = applyPresetById(resolved, best.preset, presets);
-    if (!preset?.override.ratingSourceFormat || STUDIO_PRESETS.some((p) => p.id === preset.id)) {
+    if (
+      !preset?.override.ratingSourceFormat ||
+      (preset.id !== "release_frame" && STUDIO_PRESETS.some((p) => p.id === preset.id))
+    ) {
       resolved.ratingSourceFormat = base.ratingSourceFormat;
     }
-    if (!preset?.override.ageRatingFormat || STUDIO_PRESETS.some((p) => p.id === preset.id)) {
+    if (
+      !preset?.override.ageRatingFormat ||
+      (preset.id !== "release_frame" && STUDIO_PRESETS.some((p) => p.id === preset.id))
+    ) {
       resolved.ageRatingFormat = base.ageRatingFormat;
     }
   }

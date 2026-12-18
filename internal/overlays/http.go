@@ -18,6 +18,7 @@ import (
 // as Plex; the caller supplies real catalog titles, never arbitrary image URLs.
 func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*core.User, error)) http.Handler {
 	r := chi.NewRouter()
+	r.Post("/import/{format:ether|kometa}", importStudioDesign)
 	get := func(pattern string, handler http.HandlerFunc) {
 		r.Get(pattern, handler)
 		r.Head(pattern, handler)

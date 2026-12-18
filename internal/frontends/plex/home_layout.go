@@ -65,8 +65,8 @@ func capHubCards(row model.Hub, count int) model.Hub {
 	if total <= count {
 		return row
 	}
-	if row.TotalSize == nil && !row.More {
-		row.TotalSize = model.Ptr(total)
+	if row.TotalSize == nil {
+		row.TotalSize = row.MembershipSize
 	}
 	if len(row.Metadata) > count {
 		detailKey := row.HubKey

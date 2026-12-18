@@ -282,15 +282,18 @@ func (s *Server) readPluginSectionHubs(ctx context.Context, pr *Request, sec Sec
 		fh := frontend.Hub{ID: row.ID, Title: row.Title, TitleMessage: row.TitleMessage, Type: hubType, Items: items, Promoted: true}
 		hc := hubCtx{section: sec.ID}
 		key := hubItemsKey(fh, hc)
-		cut := publishedHubCut{items: items[:min(len(items), visibleCount)], total: len(items), ready: !row.ScanTruncated}
 		if !uncacheable {
 			spec := hubSpec{Hub: fh, renderSec: &secCopy, membershipChecked: true}
-			cut = s.publishHubMembership(ctx, pr, spec, hc, items, visibleCount)
-			if cut.generation != "" {
-				key = shelfPresentationValue(key, publishedHubRevisionParam, cut.generation)
+			h, shelfHC, _ := hubShelfContext(spec, hc)
+			members, generation := s.shelfSnapshot(ctx, pr, h, shelfHC, func(context.Context) ([]frontend.Title, []model.Metadata) {
+				return items, shelfIdentities(items)
+			})
+			if generation != "" {
+				items, key = members, s.shelfURL(key, generation)
 			}
 		}
-		items, fh.Items = cut.items, cut.items
+		total := len(items)
+		items, fh.Items = items[:min(total, visibleCount)], items
 		plan.layout = append(plan.layout, frontend.NeutralHomeRow{Present: row.Layout.Present})
 		plan.pages = append(plan.pages, hubRender{homeID: row.ID, titles: items, paint: func(ctx context.Context) model.Hub {
 			byKey := make(map[string]*frontend.Title, len(items))
@@ -314,13 +317,13 @@ func (s *Server) readPluginSectionHubs(ctx context.Context, pr *Request, sec Sec
 				HubIdentifier: row.ID,
 				Context:       "hub." + string(sec.Type) + "." + pluginRowContext(row.ID),
 				Size:          len(md),
-				More:          row.ScanTruncated || cut.ready && cut.total > len(md),
+				More:          row.ScanTruncated || total > len(md),
 				Style:         "shelf",
 				Promoted:      model.Ptr(true),
 				Metadata:      md,
 			}
-			if cut.ready {
-				mh.TotalSize = model.Ptr(cut.total)
+			if !row.ScanTruncated {
+				mh.TotalSize = model.Ptr(total)
 			}
 			if mh.More {
 				mh.HubKey = pageableHubKey(mh.HubKey, mh.Key)
@@ -550,7 +553,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 					s.recordPresentedHub(ctx, pr, sec.ID, mc.Hub[i])
 					if strings.HasPrefix(mc.Hub[i].Key, "/hubs/items/") {
 						_, query, _ := strings.Cut(mc.Hub[i].Key, "?")
-						if values, _ := url.ParseQuery(query); shelfToken(query) == "" && values.Get(publishedHubRevisionParam) == "" {
+						if shelfToken(query) == "" {
 							mc.Hub[i].Key = hubItemsKey(rem, hubCtx{section: sec.ID})
 						}
 						values, _ := url.ParseQuery(query)

@@ -1,9 +1,12 @@
 package plex
 
 import (
+	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -86,7 +89,7 @@ func (s *Server) enqueueShelves(records map[string]shelfWrite) bool {
 		if w.active[key] {
 			continue
 		}
-		if prior, ok := w.pending[key]; !ok || prior.expires < record.expires {
+		if prior, ok := w.pending[key]; !ok || prior.expires < record.expires || prior.hubPublishedAt < record.hubPublishedAt {
 			w.pending[key] = record
 		}
 	}
@@ -101,17 +104,12 @@ func (s *Server) enqueueShelves(records map[string]shelfWrite) bool {
 
 func (s *Server) writeShelves() {
 	defer s.wg.Done()
-	sweep := time.NewTicker(time.Hour)
-	defer sweep.Stop()
 	w := s.shelfWriter
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
 		case <-w.wake:
-		case <-sweep.C:
-			s.sweepShelves()
-			continue
 		}
 		timer := time.NewTimer(shelfCoalesce)
 		select {
@@ -183,8 +181,13 @@ func (s *Server) drainShelves() {
 	}
 }
 
-// Collection and other ordinary shelf cuts still expire independently of
-// screen delivery. Generated hubs are trimmed by the publication writer.
+// Expire durable and resident cuts together when the writer has work.
+func expireShelves(ctx context.Context, tx *sql.Tx, cutoff int64) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM plex_shelf_generations WHERE expires_at<?`, cutoff)
+	return err
+}
+
+// sweepShelves also allows an explicit expiry pass without publishing a row.
 func (s *Server) sweepShelves() {
 	db := s.runtimeDB()
 	if db == nil {
@@ -193,10 +196,12 @@ func (s *Server) sweepShelves() {
 	ctx, cancel := context.WithTimeout(s.ctx, shelfWriteTimeout)
 	defer cancel()
 	cutoff := s.now().Unix()
-	var expired bool
-	err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM plex_shelf_generations WHERE expires_at<? AND hub_id='')`, cutoff).Scan(&expired)
-	if err == nil && expired {
-		_, err = db.ExecContext(ctx, `DELETE FROM plex_shelf_generations WHERE expires_at<? AND hub_id=''`, cutoff)
+	tx, err := db.BeginTx(ctx, nil)
+	if err == nil {
+		defer tx.Rollback()
+		if err = expireShelves(ctx, tx, cutoff); err == nil {
+			err = tx.Commit()
+		}
 	}
 	if err != nil {
 		if s.ctx.Err() == nil {
@@ -204,9 +209,14 @@ func (s *Server) sweepShelves() {
 		}
 		return
 	}
+	s.expireShelfCache(cutoff)
+}
+
+func (s *Server) expireShelfCache(cutoff int64) {
 	s.shelfMu.Lock()
+	defer s.shelfMu.Unlock()
 	for key, generation := range s.shelfGenerations {
-		if generation.persisted && generation.expires < cutoff {
+		if generation.expires < cutoff {
 			s.shelfBytes -= generation.bytes
 			delete(s.shelfGenerations, key)
 		}
@@ -216,20 +226,9 @@ func (s *Server) sweepShelves() {
 			delete(s.shelfCuts, key)
 		}
 	}
-	s.shelfMu.Unlock()
 }
 
 func (s *Server) noteShelfPersistence(record shelfWrite, expires int64) {
-	if record.hubID != "" {
-		key := record.scope + "|" + record.hubID + "|" + record.generation
-		s.emittedHubMu.Lock()
-		if entry, ok := s.emittedHubs[key]; ok {
-			entry.persisted = true
-			s.emittedHubs[key] = entry
-		}
-		s.emittedHubMu.Unlock()
-		return
-	}
 	s.shelfMu.Lock()
 	if g, ok := s.shelfGenerations[record.generation]; ok {
 		g.persisted = true
@@ -242,23 +241,38 @@ func (s *Server) noteShelfPersistence(record shelfWrite, expires int64) {
 // Read first: after a restart or eviction, an unknown local generation can
 // already exist in the shared store. Such a batch must not acquire the writer.
 func (s *Server) persistShelfBatch(ctx context.Context, batch map[string]shelfWrite) error {
-	args := make([]any, 0, len(batch))
+	if len(batch) == 0 {
+		return nil
+	}
+	cutoff := s.now().Unix()
+	args := make([]any, 0, len(batch)+2)
+	args = append(args, cutoff, cutoff)
 	for key := range batch {
 		args = append(args, key)
 	}
+	type storedGeneration struct {
+		expires, publishedAt, newestAt int64
+	}
 	existing := map[string]int64{}
-	rows, err := s.runtimeDB().QueryContext(ctx, `SELECT generation,expires_at FROM plex_shelf_generations WHERE generation IN (`+strings.TrimSuffix(strings.Repeat("?,", len(args)), ",")+`)`, args...)
+	stored := map[string]storedGeneration{}
+	rows, err := s.runtimeDB().QueryContext(ctx, `
+SELECT g.generation,g.expires_at,g.hub_published_at,COALESCE((
+ SELECT MAX(h.hub_published_at) FROM plex_shelf_generations h
+ WHERE h.hub_id<>'' AND h.scope=g.scope AND h.hub_id=g.hub_id AND h.hub_section=g.hub_section
+ AND h.hub_parent=g.hub_parent AND h.expires_at>=?
+),g.hub_published_at)
+FROM plex_shelf_generations g WHERE g.expires_at>=? AND g.generation IN (`+strings.TrimSuffix(strings.Repeat("?,", len(batch)), ",")+`)`, args...)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
 		var key string
-		var expires int64
-		if err := rows.Scan(&key, &expires); err != nil {
+		var entry storedGeneration
+		if err := rows.Scan(&key, &entry.expires, &entry.publishedAt, &entry.newestAt); err != nil {
 			rows.Close()
 			return err
 		}
-		existing[key] = expires
+		stored[key] = entry
 	}
 	err = rows.Err()
 	rows.Close()
@@ -268,9 +282,13 @@ func (s *Server) persistShelfBatch(ctx context.Context, batch map[string]shelfWr
 	work := make([]shelfWrite, 0, len(batch))
 	hasGenerated := false
 	for key, record := range batch {
-		if expires, ok := existing[key]; ok {
-			s.noteShelfPersistence(record, expires)
-			continue
+		if entry, ok := stored[key]; ok {
+			// Returning to a retained cut promotes it without copying any
+			// ordinals. Repeated reads of the newest cut do no writer work.
+			if record.hubID == "" || entry.publishedAt == entry.newestAt || record.hubPublishedAt <= entry.newestAt {
+				s.noteShelfPersistence(record, entry.expires)
+				continue
+			}
 		}
 		work = append(work, record)
 		hasGenerated = hasGenerated || record.hubID != ""
@@ -290,6 +308,10 @@ func (s *Server) persistShelfBatch(ctx context.Context, batch map[string]shelfWr
 			return err
 		}
 	}
+	if err := expireShelves(ctx, tx, cutoff); err != nil {
+		return err
+	}
+	slices.SortFunc(work, func(a, b shelfWrite) int { return cmp.Compare(a.hubPublishedAt, b.hubPublishedAt) })
 	generated := map[publishedShelfScope]struct{}{}
 	var changed uint64
 	for _, record := range work {
@@ -310,6 +332,23 @@ func (s *Server) persistShelfBatch(ctx context.Context, batch map[string]shelfWr
 			return err
 		}
 		if n == 0 {
+			if record.hubID != "" {
+				updated, err := tx.ExecContext(ctx, `UPDATE plex_shelf_generations
+ SET hub_published_at=?, expires_at=? WHERE generation=? AND EXISTS (
+ SELECT MAX(other.hub_published_at) FROM plex_shelf_generations other
+ WHERE other.hub_id<>'' AND other.scope=? AND other.hub_id=? AND other.hub_section=? AND other.hub_parent=?
+ HAVING MAX(other.hub_published_at)>plex_shelf_generations.hub_published_at AND MAX(other.hub_published_at)<?
+ )`, record.hubPublishedAt, record.expires, record.generation, record.scope, record.hubID,
+					record.hubSection, record.hubParent, record.hubPublishedAt)
+				if err != nil {
+					return err
+				}
+				if promoted, err := updated.RowsAffected(); err != nil {
+					return err
+				} else if promoted > 0 {
+					generated[publishedShelfScope{record.scope, record.hubID, record.hubSection, record.hubParent}] = struct{}{}
+				}
+			}
 			if err := tx.QueryRowContext(ctx, `SELECT expires_at FROM plex_shelf_generations WHERE generation=?`, record.generation).Scan(&record.expires); err != nil {
 				return err
 			}
@@ -356,6 +395,7 @@ func (s *Server) persistShelfBatch(ctx context.Context, batch map[string]shelfWr
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	s.expireShelfCache(cutoff)
 	s.shelfWriter.commits.Add(1)
 	s.shelfWriter.rows.Add(changed)
 	for _, record := range work {

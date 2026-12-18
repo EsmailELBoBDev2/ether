@@ -1,6 +1,7 @@
 package plex
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -331,7 +332,7 @@ func (s *Server) expandURIWith(ctx context.Context, pr *Request, uri string, exp
 		sections := parseSectionList(q.Get("contentDirectoryID"))
 		var h hubSpec
 		var ok bool
-		if revision := q.Get(publishedHubRevisionParam); revision != "" {
+		if revision := cmp.Or(q.Get(shelfGenerationParam), q.Get(publishedHubRevisionParam)); revision != "" {
 			h, ok, err = s.resolvePublishedHub(ctx, pr, id, revision, q.Get("metadataID"), sections, false)
 		} else if h, ok, err = s.readPublishedHub(ctx, pr, id, "", q.Get("metadataID"), sections, false); err == nil && !ok {
 			h, ok, err = s.findHub(ctx, pr, id, sections, q.Get("metadataID"), maxExpand)

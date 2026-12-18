@@ -72,6 +72,7 @@ func homeListing(ctx context.Context, experience frontend.Experience, viewer *fr
 // admitting a detached job. Include client shape and origin in its key.
 func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(frontend.WithHomeSourceReporter(r.Context(), i.host.ReportHomeSourceFailure))
 		v, _, err := i.viewer(r)
 		if err != nil || !frontend.HasHomeResponseBudget(r.Context()) || i.host.PageFreshness == nil {
 			next(w, r)
@@ -244,17 +245,23 @@ func (w *mediaHomeWriter) Write(p []byte) (int, error) {
 
 func (i *instance) buildMediaHome(parent context.Context, r *http.Request, next http.HandlerFunc, e *mediaHomeEntry, f *mediaHomeFlight) {
 	c := &i.homeBuilds
-	published := false
+	hardFailure := false
+	var pending atomic.Bool
 	defer func() {
-		if err := recover(); err != nil && i.host.Log != nil {
-			i.host.Log.Error("Home build failed", "route", r.URL.Path, "error", err)
+		if err := recover(); err != nil {
+			hardFailure = true
+			if i.host.Log != nil {
+				i.host.Log.Error("Home build failed", "route", r.URL.Path, "error", err)
+			}
 		}
 		superseded := parent.Err() != nil
 		f.cancel()
 		c.mu.Lock()
 		e.flight = nil
-		if !published && !superseded {
+		if hardFailure && !pending.Load() && !superseded {
 			e.failedAt = time.Now()
+		} else {
+			e.failedAt = time.Time{}
 		}
 		close(f.updated)
 		c.mu.Unlock()
@@ -269,15 +276,14 @@ func (i *instance) buildMediaHome(parent context.Context, r *http.Request, next 
 	}
 	defer finish()
 	ctx, expiry := i.host.TrackScopedBrowseExpiry(ctx)
-	var pending atomic.Bool
-	ctx = frontend.WithFullHomeWorkPending(ctx, func() { pending.Store(true) })
+	ctx = frontend.WithFullHomeWorkPending(frontend.WithHomeSourceReporter(ctx, i.host.ReportHomeSourceFailure), func() { pending.Store(true) })
 	var deliver func(*http.Request)
 	ctx = context.WithValue(ctx, mediaHomeDeliveryKey{}, &deliver)
 	ctx = frontend.WithHomePartial(ctx, func(body []byte) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if ctx.Err() == nil && len(body) <= browseCacheMaxBody {
-			e.partial = &mediaHomePage{body: body, until: expiry.Until(), checks: expiry.Checks()}
+			e.partial = &mediaHomePage{body: body, until: expiry.Until(), checks: expiry.DeliveryChecks()}
 			close(f.updated)
 			f.updated = make(chan struct{})
 		}
@@ -285,7 +291,11 @@ func (i *instance) buildMediaHome(parent context.Context, r *http.Request, next 
 	w := &mediaHomeWriter{header: make(http.Header)}
 	next(w, r.WithContext(ctx))
 	until, err := expiry.Resolve(ctx)
-	checks := expiry.Checks()
+	hardFailure = w.code >= 500 || err != nil || ctx.Err() == context.DeadlineExceeded
+	checks := expiry.DeliveryChecks()
+	if expiry.Partial() {
+		pending.Store(true)
+	}
 	if err != nil || !checks.Valid(ctx) || !responseexpiry.Valid(until, i.host.BrowseClock()) {
 		return
 	}
@@ -301,7 +311,6 @@ func (i *instance) buildMediaHome(parent context.Context, r *http.Request, next 
 		return
 	}
 	e.page = &mediaHomePage{header: w.header, code: w.code, body: w.body.Bytes(), until: until, checks: checks, deliver: deliver}
-	published = true
 	e.partial = nil
 	e.at = time.Now()
 }

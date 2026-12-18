@@ -885,7 +885,11 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	var live []model.Hub
 	if !shelves &&
 		slices.ContainsFunc(allowedSecs, func(sec Section) bool { return sec.ID == firstSec }) {
-		live = s.liveHomeRows(r.WithContext(ctx), count)
+		var err error
+		live, err = s.liveHomeRows(r.WithContext(ctx), count)
+		if err != nil {
+			return homeBuild{mc: hubContainer(), err: err}
+		}
 		if candidateSelection != nil {
 			live = slices.DeleteFunc(live, func(row model.Hub) bool { return !candidateSelection[row.HubIdentifier] })
 		}

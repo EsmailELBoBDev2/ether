@@ -2648,6 +2648,7 @@ func (s *Service) onNow(ctx context.Context, u *core.User, now, until time.Time,
 				ps, err = s.virtualNowNext(ctx, c, now, until)
 				if err != nil {
 					if errors.Is(err, core.ErrPreparing) {
+						core.ReportHomeWorkPending(ctx)
 						continue
 					}
 					return nil, nil, err

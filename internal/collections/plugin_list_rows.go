@@ -2,6 +2,7 @@ package collections
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -221,7 +222,7 @@ func (s *Service) purgeSpecs(ctx context.Context, where string, args ...any) err
 		}
 		ids = append(ids, id)
 	}
-	if err := rows.Err(); err != nil {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
 	var changed []core.RatingKey

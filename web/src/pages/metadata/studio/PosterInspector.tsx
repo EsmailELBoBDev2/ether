@@ -154,16 +154,14 @@ function VisualCardGrid<T extends string>({
   groupLabel,
   value,
   columns = 2,
-  allowReselect = false,
   options,
   disabled,
   onChange,
 }: {
   label: string;
-  value: T;
+  value: T | undefined;
   groupLabel?: string;
   columns?: 2 | 3;
-  allowReselect?: boolean;
   options: ReadonlyArray<{ value: T; label: string; title?: string; preview: ReactNode }>;
   disabled?: boolean;
   onChange: (value: T) => void;
@@ -187,7 +185,7 @@ function VisualCardGrid<T extends string>({
               title={opt.title}
               disabled={disabled}
               onClick={() => {
-                if (allowReselect || opt.value !== value) onChange(opt.value);
+                if (opt.value !== value) onChange(opt.value);
               }}
               className={cn(
                 "flex flex-col items-center gap-1 rounded-lg border px-1.5 py-2 text-center transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",
@@ -672,15 +670,12 @@ export function PosterInspector({
       groupLabel={t("Show the age rating as")}
       columns={3}
       disabled={disabled}
-      allowReselect={
-        !settings.ageRatingFormat || (settings.ageRatingFormat === "text" && !settings.ageStyle)
-      }
       value={
         settings.ageRatingFormat === "badge"
           ? "official"
           : settings.ageRatingFormat === "number" || settings.ageRatingFormat === "check"
             ? settings.ageRatingFormat
-            : settings.ageStyle || "shield"
+            : settings.ageStyle || undefined
       }
       options={[
         {

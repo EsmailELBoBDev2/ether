@@ -262,6 +262,7 @@ function normalizeAgeAppearance<T extends Pick<StyleOverride, "ageRatingFormat" 
   if (ageRatingFormat === "badge" || ageRatingFormat === "number" || ageRatingFormat === "check") {
     return { ...settings, ageStyle: undefined };
   }
+  if (ageRatingFormat === "text" && !ageStyle) return { ...settings, ageStyle: "shield" };
   if (!ageRatingFormat && ageStyle) return { ...settings, ageRatingFormat: "text" };
   return settings;
 }

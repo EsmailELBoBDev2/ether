@@ -606,6 +606,10 @@ func normalizeAgeAppearance(format, style string) (string, string) {
 	switch format {
 	case AgeRatingBadge, AgeRatingNumber, AgeRatingCheck:
 		style = ""
+	case AgeRatingText:
+		if style == "" {
+			style = AgeStyleShield
+		}
 	case "":
 		if style != "" {
 			format = AgeRatingText

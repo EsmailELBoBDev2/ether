@@ -1229,7 +1229,6 @@ func mergeDegradedModelRows(dst, prev []*candRow) []*candRow {
 // ownerRowsTTL is how long owner collection rows are reused per context.
 const ownerRowsTTL = 5 * time.Minute
 const ownerRowsRetryTTL = 15 * time.Second
-const legacyOwnerRowsColdWait = 1500 * time.Millisecond
 
 // InvalidateOwnerRows drops cached owner collection rows and assembled-page
 // memos so collection creates, edits, deletes and rebuilds take effect on the
@@ -1397,33 +1396,12 @@ func (e *Engine) fillPublishedOwnerRows(ctx context.Context, user *core.User, hc
 		return rows, false
 	}
 	reader, indexed := e.opts.Collections.(publishedLayoutRows)
-	legacy, legacyRead := e.opts.Collections.(interface {
-		HomeRowsFor(context.Context, *core.User, core.HubContext) ([]core.CollectionRow, error)
-	})
-	if !indexed && !legacyRead {
+	if !indexed {
 		return rows, false
 	}
 	existing := make(map[string]core.CollectionRow, len(rows))
 	for _, row := range rows {
 		existing[row.CollectionID] = row
-	}
-	if !indexed {
-		published, err := legacy.HomeRowsFor(core.WithPublishedCollectionReads(ctx), user, hc)
-		if err != nil {
-			return rows, false
-		}
-		for _, row := range published {
-			if _, have := existing[row.CollectionID]; !have {
-				existing[row.CollectionID] = row
-			}
-		}
-		ordered := make([]core.CollectionRow, 0, len(placed))
-		for _, id := range placed {
-			if row, have := existing[id]; have {
-				ordered = append(ordered, row)
-			}
-		}
-		return ordered, len(ordered) > len(rows)
 	}
 	var result []core.CollectionRow
 	loaded := false
@@ -1450,7 +1428,7 @@ func (e *Engine) fillPublishedOwnerRows(ctx context.Context, user *core.User, hc
 
 // ownerRows serves the last published placed rows for this viewer and page.
 // A new context can use the previous publication while it refreshes in the
-// background. Designer previews and legacy readers can join the first fetch.
+// background. The explicit Designer preview can briefly wait for output.
 func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubContext, section core.MediaType, pl *pagePlan, wait bool, model *userModel) ([]*candRow, int64) {
 	ctx = core.WithCatalogViewer(ctx, user)
 	placed := pl.placedCollections(user.ID, nil)
@@ -1551,15 +1529,8 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 		}
 	}
 	e.mu.Unlock()
-	// Without an indexed reader there is no stored membership to use while
-	// the first fetch runs. Preserve the bounded join for those callers.
-	_, indexed := e.opts.Collections.(publishedLayoutRows)
-	if !core.PublishedCollectionReads(ctx) && !have && done != nil && (wait || !indexed) {
-		delay := e.opts.SourceTimeout
-		if !wait {
-			delay = min(delay, legacyOwnerRowsColdWait)
-		}
-		t := time.NewTimer(delay)
+	if !core.PublishedCollectionReads(ctx) && !have && done != nil && wait {
+		t := time.NewTimer(e.opts.SourceTimeout)
 		select {
 		case <-done:
 		case <-t.C:

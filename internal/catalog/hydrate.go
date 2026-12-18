@@ -108,6 +108,27 @@ func (c *Catalog) waitForPublication(ctx context.Context, refreshKey string, fet
 	})
 }
 
+// A required canonical TV read waits for the committed snapshot or caller
+// cancellation. The same finite set of slots also serves background reads.
+func (c *Catalog) waitForTVPublication(ctx context.Context, refreshKey string, fetch func(context.Context) error) error {
+	return core.DuringPublicationWait(ctx, func() error {
+		h := c.startHydration(ctx, refreshKey, true, nil, func(bg context.Context) (any, error) {
+			return nil, fetch(bg)
+		})
+		if h == nil {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return context.Canceled
+		}
+		err := waitForHydration(ctx, h)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	})
+}
+
 // A waiter deadline is pending only while the requested job still owns work.
 func waitForHydration(ctx context.Context, h *hydration) error {
 	select {
@@ -219,11 +240,12 @@ func (c *Catalog) startHydration(ctx context.Context, refreshKey string, block b
 	}
 	var cancel context.CancelFunc
 	if strings.HasPrefix(refreshKey, "show:") ||
-		(strings.HasPrefix(refreshKey, "season:") && !strings.HasSuffix(refreshKey, ":credits")) ||
-		strings.HasPrefix(refreshKey, "order-manifest:") ||
-		strings.HasPrefix(refreshKey, "order-season:") {
+		(strings.HasPrefix(refreshKey, "season:") && !strings.HasSuffix(refreshKey, ":credits")) {
 		// A required reader can join any TV flight, even one admitted by
 		// a browse. Keep its publication alive until completion or shutdown.
+		bg, cancel = c.publicationLifecycleContext(ctx)
+		bg = context.WithValue(bg, hydrationPublicationKey{}, h)
+	} else if strings.HasPrefix(refreshKey, "order-manifest:") || strings.HasPrefix(refreshKey, "order-season:") {
 		bg, cancel = c.publicationContext(ctx)
 		bg = context.WithValue(bg, hydrationPublicationKey{}, h)
 	} else {

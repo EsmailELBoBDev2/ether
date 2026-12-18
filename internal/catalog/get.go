@@ -559,7 +559,12 @@ func (c *Catalog) readShow(ctx context.Context, id int64, detailRead bool) (*cor
 	if strict || (detailRead && st != nil && st.detail && !core.LocalResponse(ctx)) {
 		wait = hydrateWait
 	}
-	fillErr := c.hydrate(ctx, showRefreshKey(id), wait, fetch)
+	var fillErr error
+	if !strict && st == nil && !noReadWait(ctx) {
+		fillErr = c.waitForTVPublication(ctx, showRefreshKey(id), fetch)
+	} else {
+		fillErr = c.hydrate(ctx, showRefreshKey(id), wait, fetch)
+	}
 	if fillErr != nil {
 		if err == nil && !strict && ctx.Err() == nil {
 			return &st.t, nil
@@ -747,14 +752,11 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 			return nil, coldPublicationError(miss)
 		}
 	}
-	// A forced refresh is synchronous; a mirrored season is served while it
-	// refreshes; a season with no episodes stored waits briefly.
+	// A mirrored season can be served while it refreshes. A forced refresh
+	// or a read that needs the season's first publication joins the flight.
 	wait := c.readWait(lerr == nil && stored.detail && mirrored)
 	if strict {
 		wait = hydrateWait
-	}
-	if deferred, _ := ctx.Value(deferAiredCountsKey{}).(bool); deferred {
-		wait = hydrateBudget
 	}
 	if force {
 		wait = hydrateBudget
@@ -795,7 +797,7 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 
 type seasonRefreshOptions struct {
 	missingOnly      bool
-	coldFill         bool      // keep a show-wide cold fill within its worker deadline
+	coldFill         bool      // use the show-wide cold fill's season writer
 	observedDetailAt time.Time // freshness observed before joining the flight
 }
 
@@ -860,9 +862,8 @@ func (c *Catalog) refreshSeason(ctx context.Context, showID int64, show *core.Ti
 		return nil
 	}
 	refresh := seasonRefreshKey(showID, season)
-	deferred, _ := ctx.Value(deferAiredCountsKey{}).(bool)
-	if wait > 0 && (opts.coldFill || deferred || core.ColdDetail(ctx, core.ShowKey(showID)) || core.ColdDetail(ctx, core.SeasonKey(showID, season))) {
-		return c.waitForPublication(ctx, refresh, fetchSeason)
+	if wait > 0 && !scheduleRefresh(ctx) && !noReadWait(ctx) {
+		return c.waitForTVPublication(ctx, refresh, fetchSeason)
 	}
 	return c.hydrate(ctx, refresh, wait, fetchSeason)
 }

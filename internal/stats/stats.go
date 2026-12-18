@@ -1506,10 +1506,15 @@ func (s *Service) Activity(ctx context.Context, days int, tzMinutes ...int) ([]c
 	}
 	since, until := s.daysWindow(days)
 	shift := tzShift(tzMinutes...)
-	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(
-		`SELECT (started+%d)/86400,COUNT(*),CAST(COALESCE(SUM(watched_ms),0) AS BIGINT),COUNT(DISTINCT user_id) FROM stats_plays WHERE started>=? AND started<? AND `+summaryPlayFilter+` GROUP BY 1 ORDER BY 1`,
-		shift,
-	), since.Unix(), until.Unix())
+	// The partial history index seeks directly into the requested window.
+	// Walking it in time order lets us count each day's viewers without a
+	// database sort over the plays or an in-memory copy of the window.
+	from := "stats_plays"
+	if store.DialectOf(s.db) == store.SQLite {
+		from += " INDEXED BY stats_plays_history_started"
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT started,watched_ms,user_id FROM `+from+
+		` WHERE started>=? AND started<? AND `+summaryPlayFilter+` ORDER BY started DESC`, since.Unix(), until.Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -1520,13 +1525,26 @@ func (s *Service) Activity(ctx context.Context, days int, tzMinutes ...int) ([]c
 		viewers   int
 	}
 	byDay := map[int64]agg{}
+	viewers := map[int64]struct{}{}
+	var currentDay int64
 	for rows.Next() {
-		var dayIdx int64
-		var a agg
-		if err := rows.Scan(&dayIdx, &a.plays, &a.watchedMS, &a.viewers); err != nil {
+		var started, watchedMS, viewer int64
+		if err := rows.Scan(&started, &watchedMS, &viewer); err != nil {
 			return nil, err
 		}
-		byDay[dayIdx] = a
+		day := (started + int64(shift)) / 86400
+		if day != currentDay {
+			clear(viewers)
+			currentDay = day
+		}
+		a := byDay[day]
+		a.plays++
+		a.watchedMS += watchedMS
+		if _, seen := viewers[viewer]; !seen {
+			viewers[viewer] = struct{}{}
+			a.viewers++
+		}
+		byDay[day] = a
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

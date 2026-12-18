@@ -25,7 +25,7 @@ const profileReplayLifetime = 2 * time.Minute
 
 // family, then session state, then grant authorization. The same view of
 // eligibility is used for both discovery and the locked switch transaction.
-const profileCandidates = `
+const profileSession = `
 WITH s AS (
  SELECT f.id AS family_id, COALESCE(p.id,'') AS session_id, COALESCE(p.generation,0) AS generation,
  COALESCE(p.anchor_id,f.viewer_id) AS anchor_id, f.viewer_id AS active_id,f.absolute_expiry
@@ -41,12 +41,21 @@ WITH s AS (
   AND other.revoked=0 AND other.id<>f.id
  )
 )
+`
+
+const profileCandidateColumns = `
 SELECT u.id,u.username,u.title,u.profile_name,p.password_hash,p.revision,s.active_id,s.anchor_id,s.family_id,s.session_id,s.generation,s.absolute_expiry
-FROM s JOIN auth_users u ON u.active=1 AND u.origin<>'dlna_guest'
+`
+
+const profileCandidateEligibility = `
 LEFT JOIN vela_profile_pins p ON p.viewer_id=u.id
-WHERE (u.id=s.active_id OR ((p.viewer_id IS NOT NULL OR NOT ` + profileRequiresPIN + ` )
+WHERE u.active=1 AND u.origin<>'dlna_guest'
+AND (u.id=s.active_id OR ((p.viewer_id IS NOT NULL OR NOT ` + profileRequiresPIN + ` )
  AND (u.id=s.anchor_id OR ` + profileCommonGroup + `)))
 `
+
+const profileCandidates = profileSession + profileCandidateColumns +
+	` FROM s CROSS JOIN auth_users u ` + profileCandidateEligibility
 
 type profileCandidate struct {
 	profile                              frontend.Profile
@@ -85,12 +94,14 @@ func (g *Grants) Profiles(ctx context.Context, credential string, device core.De
 	now := g.now().UnixMilli()
 	// Drive the list from the active profile, its anchor, and their shared
 	// groups. Unrelated accounts cannot contribute a candidate.
-	query := profileCandidates + ` AND u.id IN (
-		SELECT active_id FROM s UNION ALL SELECT anchor_id FROM s UNION ALL
+	query := profileSession + `, candidates(viewer_id) AS (
+		SELECT active_id FROM s UNION SELECT anchor_id FROM s UNION
 		SELECT c.viewer_id FROM s JOIN vela_profile_group_members a ON a.viewer_id=s.anchor_id
 		JOIN vela_profile_group_members b ON b.group_id=a.group_id AND b.viewer_id=s.active_id
 		JOIN vela_profile_group_members c ON c.group_id=a.group_id
-	)`
+	)` + profileCandidateColumns + `
+	FROM candidates CROSS JOIN auth_users u CROSS JOIN s
+	` + profileCandidateEligibility + ` AND u.id=candidates.viewer_id`
 	sqlite := store.DialectOf(g.db) == store.SQLite
 	if !sqlite {
 		query += ` ORDER BY LOWER(COALESCE(NULLIF(u.profile_name,''),NULLIF(u.username,''),u.title)),u.id`

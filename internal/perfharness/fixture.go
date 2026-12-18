@@ -41,7 +41,7 @@ type Scale struct {
 	// item store at the scale's size, so a request path that scales with a
 	// plugin library fails the browse class bounds (§12 row F).
 	PluginItems int
-	// SweepFactor scales the owner's activity and the entire fixture's
+	// SweepFactor scales historical activity and the entire fixture's
 	// activity by the same factor. The default fixture keeps its household.
 	SweepFactor int
 }
@@ -844,12 +844,17 @@ const (
 	tasteShows  = 300
 )
 
-func (g *generator) taste(s Scale) (movies, eps []core.RatingKey) {
-	for _, i := range g.rng.Perm(len(g.movies))[:min(tasteMovies, len(g.movies))] {
+func (g *generator) taste(s Scale, sweepOwner bool) (movies, eps []core.RatingKey) {
+	movieCount, showCount := len(g.movies), len(g.showEps)
+	if sweepOwner {
+		movieCount /= s.SweepFactor
+		showCount /= s.SweepFactor
+	}
+	for _, i := range g.rng.Perm(movieCount)[:min(tasteMovies, movieCount)] {
 		movies = append(movies, g.movies[i])
 	}
 	if per := s.SeasonsPerShow * s.EpisodesPerSeason; per > 0 {
-		for _, i := range g.rng.Perm(len(g.showEps))[:min(tasteShows, len(g.showEps))] {
+		for _, i := range g.rng.Perm(showCount)[:min(tasteShows, showCount)] {
 			eps = append(eps, g.eps[g.showEps[i]:g.showEps[i]+per]...)
 		}
 	}
@@ -859,14 +864,20 @@ func (g *generator) taste(s Scale) (movies, eps []core.RatingKey) {
 func (g *generator) history(user int64, s Scale, sweepOwner bool) error {
 	seen := map[core.RatingKey]bool{}
 	var recent, progress []core.RatingKey
+	commonEvents := s.HistoryPerViewer
 	if sweepOwner {
+		commonEvents /= s.SweepFactor
+		// Give the measured viewer the same taste and recent history on
+		// both catalogues. Additional events are older repeat plays, so
+		// scaling event volume does not also change the viewer's Home rows.
+		g.resetRandom(45)
 		for n := range 48 {
 			recent = append(recent, sweepMovieOrEpisodeKey(n, 200, 1))
 			progress = append(progress, sweepMovieOrEpisodeKey(n, 300, 25))
 			seen[progress[n]] = true
 		}
 	}
-	movies, eps := g.taste(s)
+	movies, eps := g.taste(s, sweepOwner)
 	pick := func() core.RatingKey {
 		if len(eps) > 0 && g.rng.IntN(2) == 0 {
 			return eps[g.rng.IntN(len(eps))]
@@ -876,6 +887,7 @@ func (g *generator) history(user int64, s Scale, sweepOwner bool) error {
 	// State times are Unix nanoseconds, as internal/state writes them.
 	now := g.now.UnixNano()
 	span := int64(2 * 365 * 24 * time.Hour)
+	var commonKeys []core.RatingKey
 	for i := 0; i < s.HistoryPerViewer; i++ {
 		key := pick()
 		at := now - g.rng.Int64N(span)
@@ -884,6 +896,12 @@ func (g *generator) history(user int64, s Scale, sweepOwner bool) error {
 			if i < len(recent) {
 				key = recent[i]
 				at = now - int64(i+1)*int64(time.Hour)
+			}
+			if i < commonEvents {
+				commonKeys = append(commonKeys, key)
+			} else {
+				key = commonKeys[(i-commonEvents)%len(commonKeys)]
+				at -= span
 			}
 		}
 		viewType := 1

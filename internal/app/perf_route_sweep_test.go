@@ -238,14 +238,21 @@ func seedRouteSweep(ctx context.Context, db *sql.DB, scale perfharness.Scale) er
 	} else if n != 1 {
 		return fmt.Errorf("route sweep studio fixture needs one qualifying movie, got %d", n)
 	}
+	// Both libraries have the same recent playback used by Home and
+	// Insights. Grow the older history so Insights still has to seek into
+	// its requested window, and Home does not get a different popularity row.
 	if _, err := tx.ExecContext(ctx, `INSERT INTO stats_plays
 		(id,user_id,rating_key,username,title,platform,device,decision,started,updated,ended,watched_ms,bytes,completed)
 		SELECT CASE WHEN t.n=1 THEN 'route-sweep-play' ELSE 'route-sweep-play-' || CAST(t.n AS TEXT) END,
-		       u.id,t.key,u.username,t.title,'plex','Sweep fixture','direct',?,?,?,60000,1024,1
+		       u.id,t.key,u.username,t.title,'plex','Sweep fixture','direct',
+		       t.ended-60,t.ended,t.ended,60000,1024,1
 		FROM auth_users u CROSS JOIN (
-			SELECT key,title,ROW_NUMBER() OVER (ORDER BY key) AS n
-			FROM catalog_titles WHERE type='movie' AND adult=0 ORDER BY key LIMIT ?
-		) t WHERE u.is_owner=1`, at-60, at, at, scale.SweepFactor); err != nil {
+			SELECT key,title,n,CASE WHEN n=1 THEN CAST(? AS BIGINT) ELSE CAST(? AS BIGINT) END AS ended
+			FROM (
+				SELECT key,title,ROW_NUMBER() OVER (ORDER BY key) AS n
+				FROM catalog_titles WHERE type='movie' AND adult=0 ORDER BY key LIMIT ?
+			) ranked
+		) t WHERE u.is_owner=1`, at, at-45*86400, scale.SweepFactor); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

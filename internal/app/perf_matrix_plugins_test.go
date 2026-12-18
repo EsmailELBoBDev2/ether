@@ -240,10 +240,19 @@ func installPerfMatrixVelaCatalogue(ctx context.Context, a *App, viewer perfharn
 		{ID: "track-2", Level: "track", Title: "Fixture soundtrack 2", Playable: true, Released: 1577836800, Recording: "isrc:USAAA2600001", Fields: map[string]json.RawMessage{"genre": json.RawMessage(`"Drama"`), "contentRating": json.RawMessage(`"G"`)}},
 	}
 	if len(sweepFactor) != 0 {
-		for i := 2; i < 100*sweepFactor[0]; i++ {
+		const dramaTracks = 100
+		classical := map[string]json.RawMessage{
+			"genre": json.RawMessage(`"Classical"`), "contentRating": json.RawMessage(`"G"`),
+		}
+		for i := 2; i < dramaTracks*sweepFactor[0]; i++ {
 			item := items[1]
 			item.ID = fmt.Sprintf("sweep-track-%04d", i)
 			item.Title = fmt.Sprintf("Sweep track %04d", i)
+			if i >= dramaTracks {
+				// Keep the same Drama shelf while growing the music library.
+				// Otherwise cloning one track makes a narrow facet broad.
+				item.Fields = classical
+			}
 			items = append(items, item)
 		}
 	}

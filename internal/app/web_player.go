@@ -65,7 +65,8 @@ func (a *App) peerWebPlayers(ctx context.Context) map[string]string {
 	self := a.cluster.Self().ID
 	players := make(map[string]string, 2)
 	for _, node := range nodes {
-		if node.ID == self || node.Draining || !node.Caps.Roles.Has(config.RoleServer) {
+		if node.ID == self || !node.Live || node.Draining || !node.Caps.Roles.Has(config.RoleServer) ||
+			(node.Caps.Diagnostics != nil && !node.Caps.Diagnostics.AcceptingNew) {
 			continue
 		}
 		for _, id := range []string{"vela", "jellyfin"} {

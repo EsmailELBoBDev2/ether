@@ -94,7 +94,7 @@ export function WatchButton({
   const hasMenu = offered.length > 1 || showSetupLink;
   const selected = offered.find((player) => player.id === preferred) ?? offered[0];
   if (!selected) {
-    return players ? (
+    return !app && players ? (
       <span className="px-3 text-sm text-fg-muted">{t("No web player available")}</span>
     ) : null;
   }

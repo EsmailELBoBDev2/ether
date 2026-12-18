@@ -154,19 +154,25 @@ func (c *Catalog) CachedGet(ctx context.Context, key core.RatingKey) (*core.Titl
 		return nil, err
 	}
 	stored, err := c.loadByKey(ctx, key)
+	var t *core.Title
+	if err == nil {
+		t = &stored.t
+	} else if errors.Is(err, core.ErrNotFound) {
+		t, err = c.recoverStoredShow(ctx, key)
+	}
 	if err != nil {
 		return nil, err
 	}
-	if err := c.projectSingle(ctx, &stored.t); err != nil {
+	if err := c.projectSingle(ctx, t); err != nil {
 		return nil, err
 	}
-	if !c.visibleTitleAt(ctx, &stored.t) && !c.hasPinnedChild(ctx, &stored.t) && !c.ArrLibraryDownloaded(ctx, stored.t.Key) {
+	if !c.visibleTitleAt(ctx, t) && !c.hasPinnedChild(ctx, t) && !c.ArrLibraryDownloaded(ctx, t.Key) {
 		return nil, core.ErrNotFound
 	}
 	if !noReadWait(ctx) {
-		c.kickMovieYears([]core.Title{stored.t})
+		c.kickMovieYears([]core.Title{*t})
 	}
-	return &stored.t, nil
+	return t, nil
 }
 
 func (c *Catalog) StoredTitle(ctx context.Context, key core.RatingKey) (*core.Title, error) {
@@ -175,6 +181,13 @@ func (c *Catalog) StoredTitle(ctx context.Context, key core.RatingKey) (*core.Ti
 
 func (c *Catalog) projectStoredTitle(ctx context.Context, key core.RatingKey, refresh bool) (*core.Title, error) {
 	t, err := c.storedTitleRead(ctx, key, refresh)
+	if errors.Is(err, core.ErrNotFound) {
+		key, err = c.ResolveTitleAlias(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		t, err = c.recoverStoredShow(ctx, key)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -230,6 +243,9 @@ func (c *Catalog) get(ctx context.Context, key core.RatingKey) (*core.Title, err
 		} else if !errors.Is(err, core.ErrNotFound) {
 			return nil, err
 		} else if key.Allocated() || !c.MetadataSources().Get(core.MetadataTMDB).Configured() {
+			if show, err := c.recoverStoredShow(ctx, key); !errors.Is(err, core.ErrNotFound) {
+				return show, err
+			}
 			typ := core.TypeShow
 			if key.Kind() == core.KindMovie {
 				typ = core.TypeMovie
@@ -465,6 +481,9 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 		err = nil
 	}
 	if !c.TMDBConfigured() {
+		if errors.Is(err, core.ErrNotFound) {
+			return c.recoverStoredShow(ctx, key)
+		}
 		if err != nil {
 			return nil, err
 		}

@@ -116,9 +116,12 @@ func (c *Catalog) localDetail(ctx context.Context, key core.RatingKey) (*core.Ti
 	}
 	if key.Kind() == core.KindShow {
 		if fallback != nil {
+			if !core.CompleteEpisodeList(ctx, key) {
+				c.loadSeasonsLater(ctx, key.TMDB(), nil)
+			}
 			return fallback, nil
 		}
-		title, err := c.showAfterColdWait(lookup, key, fillErr)
+		title, err := c.showAfterColdWait(ctx, key, fillErr)
 		if err == nil && !core.CompleteEpisodeList(ctx, key) {
 			c.loadSeasonsLater(ctx, key.TMDB(), nil)
 		}
@@ -307,16 +310,32 @@ func (c *Catalog) showAfterColdWait(ctx context.Context, key core.RatingKey, fil
 	return nil, core.ErrNotFound
 }
 
+// recoverStoredShow is the local-only fallback for a missing canonical show.
+func (c *Catalog) recoverStoredShow(ctx context.Context, key core.RatingKey) (*core.Title, error) {
+	show, err := c.showFromStoredChildren(ctx, key, nil)
+	if show == nil && err == nil {
+		return nil, core.ErrNotFound
+	}
+	return show, err
+}
+
 // A summary alone still needs a cold publication. Stored children prove that
 // the show can be opened immediately, even if its own row is missing.
 func (c *Catalog) showFromStoredChildren(ctx context.Context, key core.RatingKey, stored *storedTitle) (*core.Title, error) {
+	if key.Kind() != core.KindShow || key.Allocated() {
+		return nil, nil
+	}
 	show := &core.Title{Key: key, Type: core.TypeShow, IDs: core.IDs{TMDB: key.TMDB()}}
 	var released sql.NullInt64
-	err := c.db.QueryRowContext(ctx, `SELECT show_title, CASE WHEN release_known=1 THEN released_ts END, adult
+	var certifications string
+	err := c.metadataReader(ctx).QueryRowContext(ctx, `SELECT show_title,
+		CASE WHEN release_known=1 THEN released_ts END, adult,
+		content_rating, enforcement_rating, content_rating_source, certifications
 		FROM catalog_titles`+c.indexedBy("catalog_titles_show")+`
 		WHERE show_key=? AND type IN ('season','episode') AND key<5000000000000000
-		ORDER BY adult, CASE WHEN release_known=1 THEN released_ts END NULLS LAST, season, episode LIMIT 1`, key).
-		Scan(&show.Title, &released, &show.Adult)
+		ORDER BY adult, CASE WHEN show_title='' THEN 1 ELSE 0 END,
+			CASE WHEN release_known=1 THEN released_ts END NULLS LAST, season, episode, key LIMIT 1`, key).
+		Scan(&show.Title, &released, &show.Adult, &show.ContentRating, &show.EnforcementRating, &show.ContentRatingSource, &certifications)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -324,8 +343,19 @@ func (c *Catalog) showFromStoredChildren(ctx context.Context, key core.RatingKey
 		return nil, err
 	}
 	if stored != nil {
-		return &stored.t, nil
+		minimum, _ := ctx.Value(minimumPageKey{}).(bool)
+		if !minimum || stored.detail {
+			return &stored.t, nil
+		}
+		row, err := c.loadByKey(context.WithValue(ctx, minimumPageKey{}, false), key)
+		if err == nil {
+			return &row.t, nil
+		}
+		if !errors.Is(err, core.ErrNotFound) {
+			return nil, err
+		}
 	}
+	show.ContentRatings = decodeCertifications(certifications)
 	show.SortTitle = sortTitle(show.Title)
 	if released.Valid {
 		show.Released = time.Unix(released.Int64, 0).UTC()

@@ -3,6 +3,7 @@ package catalog
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -562,7 +563,7 @@ func (c *Catalog) putSnapshotLocked(key core.RatingKey, gen uint64, minute int64
 }
 
 // CachedGetMany applies CachedGet's visibility gates to bounded local reads.
-// Missing or hidden titles are omitted. It never refreshes or admits fallbacks.
+// Hidden titles are omitted. Missing show rows can be recovered from stored children.
 func (c *Catalog) CachedGetMany(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
 	return c.cachedProjectedTitles(ctx, keys, nil)
 }
@@ -719,7 +720,9 @@ func (c *Catalog) cachedGetMany(ctx context.Context, keys []core.RatingKey, reus
 			return nil, err
 		}
 		admitted := make([]storedTitle, 0, len(items))
+		found := make(map[core.RatingKey]bool, len(items))
 		for i := range items {
+			found[items[i].Key] = true
 			if visible(&items[i]) || projected && (items[i].Type == core.TypeEpisode || items[i].Type == core.TypeSeason) {
 				out[items[i].Key] = items[i]
 				st := *stored[i]
@@ -729,6 +732,22 @@ func (c *Catalog) cachedGetMany(ctx context.Context, keys []core.RatingKey, reus
 		}
 		if reuse {
 			c.rememberStoredSnapshot(ctx, gen, minute, admitted)
+			for _, key := range part {
+				if key.Kind() != core.KindShow || key.Allocated() || found[key] {
+					continue
+				}
+				found[key] = true
+				show, err := c.recoverStoredShow(ctx, key)
+				if errors.Is(err, core.ErrNotFound) {
+					continue
+				}
+				if err != nil {
+					return nil, err
+				}
+				if visible(show) {
+					out[key] = *show
+				}
+			}
 		}
 	}
 	return out, nil

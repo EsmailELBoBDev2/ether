@@ -60,8 +60,9 @@ func PublishPluginShelfFixture(ctx context.Context, catalog *adapters.KindCatalo
 	return err
 }
 
-func fixtureShelfRating(i int) int {
-	if i%8 < 6 {
+func fixtureShelfRating(i, size int) int {
+	// Place the eligible rating bands at the far end of Added and Title rows.
+	if i < size-max(1, size/125) {
 		return int(contentrating.Mature)
 	}
 	return int(contentrating.Parental)
@@ -160,8 +161,12 @@ VALUES(?, ?, ?, ?, ?, 1)`,
 		sortTitle := fmt.Sprintf("%s %07d", titles[i%len(titles)], i)
 		year := 1970 + (i % 55)
 		rating := float64((i % 100)) / 10
+		released := now - int64(i%365)*86400
+		if i < n/2 {
+			released = 0
+		}
 		if err := g.insert("plugin_items", columns, ref, seq, pluginFixturePluginID, pluginFixtureKindKey, pluginFixtureLibraryID, extID,
-			"clip", title, sortTitle, year, rating, 1, now, now, now, now-int64(i%365)*86400, fmt.Sprintf(`{"genre":%q,"studio":%q}`, genres[i%len(genres)], fixtureShelfStudio(i)), fixtureShelfRating(i)); err != nil {
+			"clip", title, sortTitle, year, rating, 1, now, now, now, released, fmt.Sprintf(`{"genre":%q,"studio":%q}`, genres[i%len(genres)], fixtureShelfStudio(i)), fixtureShelfRating(i, n)); err != nil {
 			return fmt.Errorf("seed plugin item %d: %w", i, err)
 		}
 	}

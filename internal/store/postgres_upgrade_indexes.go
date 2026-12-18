@@ -34,6 +34,10 @@ func deferredPostgresIndexes(m migration) []upgradeIndex {
 		if m.version != 1 && m.version != 2 {
 			return nil
 		}
+	case "plugin_shelf_projection_order":
+		if m.version != 1 && m.version != 2 {
+			return nil
+		}
 	case "pluginitems":
 		if m.version != 77 && m.version != 80 {
 			return nil

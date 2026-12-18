@@ -17,6 +17,8 @@ INSERT INTO plugin_shelf_item_count(kind,item_ref,total)
 `
 
 func init() {
+	store.Register("plugin_shelf_projection_order", 2, "CREATE INDEX plugin_item_members_reverse ON plugin_item_members(member_ref,item_ref);")
+	store.RegisterDialect("plugin_shelf_projection_order", 2, store.Postgres, `CREATE INDEX plugin_item_members_reverse ON plugin_item_members(member_ref COLLATE "C",item_ref);`)
 	store.Register("pluginitems", 79, shelfCountSchema(store.SQLite))
 	store.RegisterDialect("pluginitems", 79, store.Postgres, shelfCountSchema(store.Postgres))
 	store.RegisterLocalTable("plugin_shelf_item_count")
@@ -39,7 +41,6 @@ CREATE TABLE plugin_shelf_item_count (
 	if d == store.Postgres {
 		memberRef += ` COLLATE "C"`
 	}
-	ddl += "CREATE INDEX plugin_item_members_reverse ON plugin_item_members(" + memberRef + ",item_ref);"
 
 	const prefix = "INSERT INTO plugin_shelf_item_count(kind,item_ref,total) "
 	const update = " ON CONFLICT(kind,item_ref) DO UPDATE SET total=plugin_shelf_item_count.total+excluded.total;"

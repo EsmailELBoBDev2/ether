@@ -551,3 +551,26 @@ func init() {
 		return maintainShelfAdmissions(ctx, tx, d)
 	})
 }
+
+// PruneViewerShelfLibraries drops profile references after a grant is revoked.
+func (s *Service) PruneViewerShelfLibraries(ctx context.Context, viewer int64, allowed []core.LibraryID) error {
+	ids := make([]int64, 0, len(allowed))
+	for _, id := range allowed {
+		ids = append(ids, int64(id))
+	}
+	set, bind := numberSet(store.DialectOf(s.db) == store.Postgres, ids)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, table := range []string{"plugin_shelf_admission_viewer", "plugin_shelf_admission_recording_viewer"} {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE viewer_id=? AND library_id NOT IN ("+set+")", viewer, bind); err != nil {
+			return err
+		}
+	}
+	if err := pruneShelfAdmissionRows(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}

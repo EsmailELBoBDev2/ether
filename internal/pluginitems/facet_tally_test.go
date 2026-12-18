@@ -609,6 +609,7 @@ DROP FUNCTION plugin_search_vector(text, tsvector);
 		`ALTER TABLE plugin_kinds DROP COLUMN person_tally_id`,
 		`DROP TABLE IF EXISTS plugin_title_genres`,
 		`ALTER TABLE plugin_resolutions DROP COLUMN winner_generation`,
+		`DELETE FROM schema_migrations WHERE component = 'plugin_shelf_projection_order'`,
 		fmt.Sprintf(`DELETE FROM schema_migrations WHERE component = 'pluginitems' AND version >= 17 AND version NOT IN (%d, %d, %d)`, numericFacetMigrationVersion, numericFacetBatchMigrationVersion, numericFacetGuardMigrationVersion),
 	} {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {

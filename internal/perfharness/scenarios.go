@@ -153,7 +153,8 @@ func addColdHomeSteps(client *Client) {
 					var response struct {
 						MediaContainer struct {
 							Hubs []struct {
-								ID string `json:"hubIdentifier"`
+								ID   string `json:"hubIdentifier"`
+								Size int    `json:"size"`
 							} `json:"Hub"`
 						}
 					}
@@ -162,7 +163,7 @@ func addColdHomeSteps(client *Client) {
 					}
 					if step.Name == "plugin Home" || step.Name == "plugin Recommended" {
 						for _, hub := range response.MediaContainer.Hubs {
-							if strings.HasPrefix(hub.ID, "plugin:") && strings.Contains(hub.ID, ":facet:") {
+							if strings.HasPrefix(hub.ID, "plugin:") && strings.Contains(hub.ID, ":facet:") && hub.Size > 0 {
 								return true
 							}
 						}

@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/libraryfilter"
 )
 
 // A policy write is the upgrade path too. Until this generation exists the
@@ -32,19 +33,54 @@ func (a *App) refreshViewerPluginShelfAdmission(ctx context.Context, viewer *cor
 	if err != nil {
 		return err
 	}
-	policy := (surfaceViewerPolicy{app: a}).PluginTitleCataloguePolicy(viewer)
-	policy.RatingCap = viewer.MaxContentRating
-	policy.BlockedGenres, _ = a.safety.BrowseBlocks(viewer)
-	policy.Movie = a.safety.BrowseShareFilter(viewer, core.TypeMovie)
-	policy.Show = a.safety.BrowseShareFilter(viewer, core.TypeShow)
+	policy := a.pluginShelfViewerPolicy(viewer)
+	var allowed []core.LibraryID
 	for _, lib := range libs {
 		if lib.Source == core.LibraryPlugin && viewer.AllowsLibrary(lib.ID) && adapter.IsPluginLibraryActive(ctx, lib) {
+			allowed = append(allowed, lib.ID)
 			if err := adapter.PublishViewerShelfAdmission(ctx, lib, viewer.ID, policy); err != nil {
 				return err
 			}
 		}
 	}
-	return nil
+	return a.pluginsRT.pluginitems.PruneViewerShelfLibraries(ctx, viewer.ID, allowed)
+}
+
+func (a *App) pluginShelfViewerPolicy(viewer *core.User) libraryfilter.PluginTitlePolicy {
+	policy := (surfaceViewerPolicy{app: a}).PluginTitleCataloguePolicy(viewer)
+	policy.RatingCap = viewer.MaxContentRating
+	policy.BlockedGenres, _ = a.safety.BrowseBlocks(viewer)
+	policy.Movie = a.safety.BrowseShareFilter(viewer, core.TypeMovie)
+	policy.Show = a.safety.BrowseShareFilter(viewer, core.TypeShow)
+	return policy
+}
+
+// An existing catalogue's next completed sync is its upgrade/restore publish
+// point. A newly installed kind also takes this path on its first sync.
+func (a *App) publishPluginShelfAdmissionOnSync(ctx context.Context, id core.LibraryID) {
+	if a.pluginsRT == nil || a.catalog == nil || a.users == nil || a.safety == nil || a.libraries == nil {
+		return
+	}
+	lib, err := a.libraries.Get(ctx, id)
+	if err != nil || lib.Source != core.LibraryPlugin {
+		return
+	}
+	adapter := a.pluginsRT.kindCatalog
+	if !adapter.IsPluginLibraryActive(ctx, lib) {
+		return
+	}
+	viewers, err := a.users.Users(ctx)
+	if err != nil {
+		return
+	}
+	for _, entry := range viewers {
+		viewer, err := a.users.PolicyUser(ctx, entry.ID)
+		if err == nil && viewer != nil && viewer.AllowsLibrary(id) {
+			if err := adapter.PublishViewerShelfAdmission(ctx, lib, viewer.ID, a.pluginShelfViewerPolicy(viewer)); err != nil {
+				a.log.Warn("publish synced plugin shelf policy", "library", id, "viewer", viewer.ID, "err", err)
+			}
+		}
+	}
 }
 
 func (a *App) removeViewerPluginShelfAdmission(ctx context.Context, viewerID int64) {

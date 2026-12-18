@@ -9,6 +9,10 @@ import (
 )
 
 func init() {
+	const order = "plugin_shelf_projection_order"
+	store.RegisterAfter(order, "pluginitems")
+	store.Register(order, 1, shelfReleaseOrderDDL(false))
+	store.RegisterDialect(order, 1, store.Postgres, shelfReleaseOrderDDL(true))
 	store.Register("pluginitems", 78, shelfReleaseSchema(store.SQLite))
 	store.RegisterDialect("pluginitems", 78, store.Postgres, shelfReleaseSchema(store.Postgres))
 	store.RegisterLocalTable("plugin_shelf_text_release")
@@ -18,6 +22,17 @@ func init() {
 			return err
 		}, nil
 	}, "plugin_shelf_text_release")
+}
+
+func shelfReleaseOrderDDL(pg bool) string {
+	value := "value"
+	if pg {
+		value = "(md5(value))"
+	}
+	return "CREATE INDEX plugin_shelf_text_release_desc ON plugin_shelf_text_release(library_id,level,field," + value + ",released DESC,item_ref);" +
+		"CREATE INDEX plugin_shelf_text_release_asc ON plugin_shelf_text_release(library_id,level,field," + value + ",released,item_ref);" +
+		"CREATE INDEX plugin_shelf_text_release_rating_desc ON plugin_shelf_text_release(library_id,level,field," + value + ",rating_level,released DESC,item_ref);" +
+		"CREATE INDEX plugin_shelf_text_release_rating_asc ON plugin_shelf_text_release(library_id,level,field," + value + ",rating_level,released,item_ref);"
 }
 
 func shelfReleaseInsert(predicate string) string {
@@ -39,11 +54,7 @@ func shelfReleaseSchema(d store.Dialect) string {
 	);
 ` + shelfReleaseInsert("") + `
 	CREATE UNIQUE INDEX plugin_shelf_text_release_ref ON plugin_shelf_text_release(item_ref,field,` + value + `,value_id);
-	CREATE INDEX plugin_shelf_text_release_desc ON plugin_shelf_text_release(library_id,level,field,` + value + `,released DESC,item_ref);
-	CREATE INDEX plugin_shelf_text_release_asc ON plugin_shelf_text_release(library_id,level,field,` + value + `,released,item_ref);
-	`
-	ddl += "CREATE INDEX plugin_shelf_text_release_rating_desc ON plugin_shelf_text_release(library_id,level,field," + value + ",rating_level,released DESC,item_ref);"
-	ddl += "CREATE INDEX plugin_shelf_text_release_rating_asc ON plugin_shelf_text_release(library_id,level,field," + value + ",rating_level,released,item_ref);"
+`
 	const remove = `DELETE FROM plugin_shelf_text_release WHERE item_ref=OLD.item_ref AND field=OLD.field AND value=OLD.v_text AND value_id=OLD.v_int;`
 	add := shelfReleaseInsert(" AND f.item_ref=NEW.item_ref AND f.field=NEW.field AND f.v_text=NEW.v_text AND f.v_int=NEW.v_int")
 	return ddl +

@@ -1421,7 +1421,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		}
 	}()
 	if !selectedDisc && !discStart {
-		b.rememberDiscTitle(v.ID, req.Item, ps.Source, ps.SourceReleaseID())
+		b.rememberDiscTitle(v.ID, req.Item, ps)
 	}
 	if attempt, ok := ctx.Value(discOpenKey{}).(*discOpenAttempt); ok {
 		if err := attempt.capture(ps); err != nil {

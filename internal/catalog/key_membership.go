@@ -62,7 +62,7 @@ func keyedTitleRows(db *sql.DB, columns, joins, predicate string) string {
 		return "SELECT hit.* FROM " + pgKeySource + " CROSS JOIN LATERAL (SELECT " + columns +
 			" FROM catalog_titles t" + joins + " WHERE t.key=keys.key" + predicate + " OFFSET 0) hit"
 	}
-	return "SELECT " + columns + " FROM (SELECT DISTINCT value FROM json_each(?)) keys" +
+	return "WITH keys AS (SELECT DISTINCT value FROM json_each(?)) SELECT " + columns + " FROM keys" +
 		" CROSS JOIN catalog_titles t ON t.key=keys.value" + joins + " WHERE 1=1" + predicate
 }
 

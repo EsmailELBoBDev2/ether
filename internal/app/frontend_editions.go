@@ -341,6 +341,13 @@ func (s surfaceEditions) VersionSlots(ctx context.Context, req core.ResolveReque
 	return versions, err
 }
 
+func (s surfaceEditions) CachedDiscVariants(ctx context.Context, observed map[core.RatingKey]core.ReleaseVariant) map[core.RatingKey][]core.ReleaseVariant {
+	if s.app == nil || s.app.resolver == nil {
+		return nil
+	}
+	return s.app.resolver.CachedDiscVariants(ctx, observed)
+}
+
 func (s surfaceEditions) ViewerChoiceFor(ctx context.Context, viewer *core.Viewer, title *core.Title) (*core.ViewerChoiceSummary, error) {
 	if s.app == nil || s.app.resolver == nil {
 		return nil, nil

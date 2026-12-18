@@ -372,6 +372,11 @@ func (i *instance) titlesWithUserData(r *http.Request, v *frontend.Viewer, token
 	loud := i.pageLoudness(r, ts)
 	r, resumes := i.pageClientResumes(r, v, ts)
 	r = r.WithContext(i.host.WithReleaseSummaryPage(r.Context(), ts, i.serverNow()))
+	calendar := frontend.CalendarArtwork(r.Context())
+	var discs map[frontend.RatingKey]frontend.TitleDisc
+	if calendar {
+		discs = i.calendarDiscs(r, v, ts)
+	}
 	out := []object{}
 	showFavorites := i.offersFavorites()
 	for _, t := range ts {
@@ -387,6 +392,10 @@ func (i *instance) titlesWithUserData(r *http.Request, v *frontend.Viewer, token
 		}
 		if detail {
 			i.projectDiscVersion(r, item, v, t, true)
+		} else if calendar {
+			if disc, ok := discs[t.Key]; ok {
+				item["disc"] = disc
+			}
 		} else {
 			i.projectCachedDisc(r, item, v, t)
 		}

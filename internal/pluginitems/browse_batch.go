@@ -121,7 +121,14 @@ func (s *Service) BrowseBatch(ctx context.Context, queries []BrowseQuery) ([]Bro
 			seenRef := make(map[core.ItemRef]struct{}, len(active)*8)
 			isPG := store.DialectOf(s.db) == store.Postgres
 
-			readBatch := func() error {
+			releaseSpans := make(map[int][]browseRange)
+			for _, i := range active {
+				e := &eligible[i]
+				if e.col == "released" {
+					releaseSpans[i] = releaseBrowseRanges(e.plan, browseCursor{}, e.desc)
+				}
+			}
+			readBatch := func(active []int, segment int) error {
 				const maxUnionArms = 40
 				for start := 0; start < len(active); start += maxUnionArms {
 					chunk := active[start:min(start+maxUnionArms, len(active))]
@@ -138,7 +145,7 @@ func (s *Service) BrowseBatch(ctx context.Context, queries []BrowseQuery) ([]Bro
 							tie = dir
 						}
 						if e.col == "released" {
-							query, args := e.releaseBatchArm(isPG, ei, e.limit+1)
+							query, args := e.releaseBatchArm(isPG, ei, releaseSpans[ei][segment], e.limit+1-len(refsByEntry[ei]))
 							arms[armIdx] = query
 							armArgs = append(armArgs, args...)
 							continue
@@ -189,8 +196,20 @@ ORDER BY shelf_idx ASC, pos ASC`
 
 				return nil
 			}
-			if err := readBatch(); err != nil {
+			if err := readBatch(active, 0); err != nil {
 				return nil, err
+			}
+
+			for segment := 1; segment < core.ReleaseDateRangeCount; segment++ {
+				var remaining []int
+				for _, i := range active {
+					if segment < len(releaseSpans[i]) && len(refsByEntry[i]) < eligible[i].limit+1 {
+						remaining = append(remaining, i)
+					}
+				}
+				if err := readBatch(remaining, segment); err != nil {
+					return nil, err
+				}
 			}
 
 			itemsByRef, err := s.fetchItemsByRefsWithArt(ctx, uniqueRefs)
@@ -258,26 +277,16 @@ ORDER BY shelf_idx ASC, pos ASC`
 }
 
 // Release dates are read in three index ranges so undated items sort last.
-func (e *browseBatchEntry) releaseBatchArm(isPG bool, shelfIdx, limit int) (string, []any) {
-	order := browseOrderBy(e.col, e.desc)
+func (e *browseBatchEntry) releaseBatchArm(isPG bool, shelfIdx int, span browseRange, limit int) (string, []any) {
 	plan := e.plan
-	ranges := releaseBrowseRanges(plan, browseCursor{}, e.desc)
 	if isPG {
 		// Keep the release predicate and limit on the ordered item scan.
-		// Match-first would materialize all matching refs before the limit.
 		plan.matchSort = ""
 	}
-	var segments []string
-	args := []any{shelfIdx}
-	for _, span := range ranges {
-		query, pageArgs := plan.pageSQLAndArgs(isPG, "i.item_ref,i.released", span.where, span.args, order, limit)
-		args = append(args, pageArgs...)
-		segments = append(segments, "SELECT * FROM ("+query+") release_segment")
-	}
-	query := "SELECT * FROM (SELECT CAST(? AS INTEGER) AS shelf_idx, sub.item_ref, ROW_NUMBER() OVER (ORDER BY " +
-		core.ReleaseDateOrderSQL("sub.released", e.desc) + ", sub.item_ref ASC) AS pos FROM (" +
-		strings.Join(segments, " UNION ALL ") + ") sub ORDER BY pos LIMIT ?) release_arm"
-	return query, append(args, limit)
+	query, args := plan.pageSQLAndArgs(isPG, "i.item_ref,i.released", span.where, span.args, browseOrderBy(e.col, e.desc), limit)
+	return "SELECT CAST(? AS INTEGER) AS shelf_idx, sub.item_ref, ROW_NUMBER() OVER (ORDER BY " +
+			core.ReleaseDateOrderSQL("sub.released", e.desc) + ", sub.item_ref ASC) AS pos FROM (" + query + ") sub",
+		append([]any{shelfIdx}, args...)
 }
 
 // resolveBrowseBatchTallies computes browseTallyInfo for every eligible batch

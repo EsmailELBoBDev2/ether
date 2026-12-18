@@ -13,12 +13,31 @@ type browseRange struct {
 	args  []any
 }
 
+type shelfDigitalRelease struct {
+	cutoff, now int64
+	upcoming    bool
+}
+
 // The existing cursor carries the signed release timestamp. Zero identifies
 // the final segment, so the wire encoding needs no new field.
 func releaseBrowseRanges(plan browseQueryPlan, cursor browseCursor, desc bool) []browseRange {
 	alias := "i"
 	if plan.collectionID > 0 {
 		alias = "r"
+	}
+	if window := plan.shelfDigital; window != nil && cursor.ItemRef == "" {
+		col := alias + ".released"
+		old := browseRange{plan.baseWhere + " AND " + col + ">0 AND " + col + "<?",
+			append(append([]any(nil), plan.baseArgs...), window.cutoff)}
+		if !window.upcoming {
+			return []browseRange{old}
+		}
+		future := browseRange{plan.baseWhere + " AND " + col + ">?",
+			append(append([]any(nil), plan.baseArgs...), max(0, window.now))}
+		if desc {
+			return []browseRange{future, old}
+		}
+		return []browseRange{old, future}
 	}
 	segments := core.ReleaseDateRanges(desc)
 	current := ">0"

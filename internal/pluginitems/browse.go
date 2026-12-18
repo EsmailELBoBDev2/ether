@@ -219,6 +219,8 @@ type browseQueryPlan struct {
 	driver           *browseDriver
 	collectionDriver *browseDriver
 	shelfRelease     *shelfReleaseScope
+	shelfRatingBand  bool
+	shelfDigital     *shelfDigitalRelease
 	collectionID     int64
 	ratingCap        int
 	scoreFloor       int
@@ -233,8 +235,12 @@ type browseQueryPlan struct {
 }
 
 func (p browseQueryPlan) pageSQLAndArgs(isPG bool, cols, pageWhere string, pageArgs []any, orderBy string, limitPlusOne int, offsets ...int) (string, []any) {
+	if p.shelfRatingBand && len(offsets) == 0 && strings.Contains(orderBy, ",") &&
+		slices.Contains(shelfRatingSorts, strings.TrimPrefix(strings.Fields(orderBy)[0], "i.")) {
+		return p.shelfRatingPage(isPG, cols, pageWhere, pageArgs, orderBy, limitPlusOne)
+	}
 	if p.shelfRelease != nil && len(offsets) == 0 {
-		return p.shelfReleasePage(isPG, cols, pageWhere, pageArgs, orderBy, limitPlusOne)
+		return p.shelfReleasePage(isPG, cols, pageWhere, pageArgs, orderBy, limitPlusOne, 0)
 	}
 	if p.collectionID > 0 {
 		if strings.HasPrefix(orderBy, "i.updated_at ") || strings.HasPrefix(orderBy, "i.rating_key ") {
@@ -507,6 +513,14 @@ func (s *Service) buildBrowsePlan(
 	tally browseTallyInfo,
 ) (browseQueryPlan, error) {
 	var shelfRelease *shelfReleaseScope
+	var shelfDigital *shelfDigitalRelease
+	shelfRatingBand := q.ShelfPolicy != nil && q.CollectionID == 0 && level != "" && len(q.Levels) == 0 &&
+		parentRef == "" && contentrating.EnforceLevelOf(q.MaxContentRating) > 0
+	if q.ShelfPolicy != nil && q.ShelfPolicy.Viewer.DigitalOnly && len(q.ShelfPolicy.LevelTypes) == 1 &&
+		len(q.ShelfPolicy.LevelTypes[core.TypeMovie]) != 0 {
+		viewer := q.ShelfPolicy.Viewer
+		shelfDigital = &shelfDigitalRelease{viewer.ReleaseCutoff, viewer.Now, viewer.AllowUpcoming}
+	}
 	driveFacetFromSort := q.ShelfPolicy == nil && shouldDriveFacetFromSortIndex(tally, col, kind, desc, defaultDesc, level, q.Levels, q.AnyLevel, limit)
 
 	var (
@@ -652,7 +666,7 @@ func (s *Service) buildBrowsePlan(
 	// Base filter predicate.
 	var bw strings.Builder
 	baseArgs := []any{int64(q.LibraryID)}
-	if !isPG && col != "seq" && (q.MemberRefs != nil || driveFromFields && parentRef == "" && kind != "field" && !q.seek) {
+	if !isPG && !shelfRatingBand && col != "seq" && (q.MemberRefs != nil || driveFromFields && parentRef == "" && kind != "field" && !q.seek) {
 		bw.WriteString(`i.library_id + 0 = ?`)
 	} else {
 		bw.WriteString(`i.library_id = ?`)
@@ -819,6 +833,8 @@ func (s *Service) buildBrowsePlan(
 		driver:           driver,
 		collectionDriver: collectionDriver,
 		shelfRelease:     shelfRelease,
+		shelfRatingBand:  shelfRatingBand,
+		shelfDigital:     shelfDigital,
 		baseWhere:        bw.String(),
 		baseArgs:         baseArgs,
 		viewerID:         viewerID,

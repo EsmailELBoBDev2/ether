@@ -524,6 +524,13 @@ DROP FUNCTION plugin_search_vector(text, tsvector);
 	if _, err := db.ExecContext(ctx, titleGenreRollback); err != nil {
 		t.Fatalf("rollback title genre triggers: %v", err)
 	}
+	for _, field := range shelfRatingSorts {
+		for _, dir := range []string{"ASC", "DESC"} {
+			if _, err := db.ExecContext(ctx, "DROP INDEX IF EXISTS "+shelfRatingIndex(field, dir)); err != nil {
+				t.Fatalf("rollback shelf rating index: %v", err)
+			}
+		}
+	}
 	// These triggers belong to their source tables, so dropping the
 	// maintained shelf tables alone would leave dangling trigger bodies.
 	for _, trigger := range []struct{ table, suffix string }{

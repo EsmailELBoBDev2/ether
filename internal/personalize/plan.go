@@ -436,10 +436,14 @@ func (pl *pagePlan) needsRecommendationModel(viewer int64, hc core.HubContext) b
 			continue
 		}
 		switch row.Source {
-		case SourceCollection, SourceShelf, core.RowSourceSeasonal, KindContinue, KindUpNext,
+		case SourceCollection, SourceShelf, core.RowSourceSeasonal, KindContinue,
 			KindRecentlyAdded, KindWatchlist, KindLibraryPlaylists, KindLive, KindCountry,
 			KindNewlyAvailMovies, KindNewlyAvailEpisodes:
 			continue
+		case KindUpNext:
+			if hc.SectionID == 0 || hc.HomeScoped {
+				continue
+			}
 		case KindTrending, KindPopular, KindTopRated, KindAiringToday, KindNewReleases, KindUpcoming:
 			// Parameterized catalogue rows have a bounded list fallback.
 			if row.Derived {

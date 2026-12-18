@@ -805,7 +805,8 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	}
 	pl := e.planFor(ctx, u.ID, e.sectionFor(section, hc))
 	var m, shared *userModel
-	if pl.needsRecommendationModel(u.ID, hc) {
+	needsModel := pl.needsRecommendationModel(u.ID, hc)
+	if needsModel {
 		if !wait {
 			m, shared = e.modelForPage(ctx, &u, hc, exclusionSig)
 		} else {
@@ -821,13 +822,16 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	m, chartVersion := withSharedChart(m, shared)
 	var libraryCandidates uint64
 	var libraryViewer string
-	if inLibrary && pl.needsRecommendationModel(u.ID, hc) {
+	if inLibrary && needsModel {
 		m, libraryCandidates, libraryViewer = e.libraryCandidates(ctx, &u, section, hc, m)
 	}
 	if m == nil {
 		m = &userModel{user: u, generic: true, taste: &Taste{}}
 	}
-	stats := e.statsFor(ctx, u.ID)
+	stats := &statsSnapshot{}
+	if needsModel {
+		stats = e.statsFor(ctx, u.ID)
+	}
 	var inprog []core.WatchStatus
 	if !inLibrary && !m.generic && e.state != nil {
 		var err error
@@ -841,7 +845,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	// Next Up follows committed watch state immediately. Plex Home already
 	// supplies its continuation from the indexed native progress path.
 	var nextUp strings.Builder
-	if !core.PublishedCollectionReads(ctx) && !inLibrary && u.ID > 0 && e.state != nil {
+	if !core.PublishedCollectionReads(ctx) && !inLibrary && u.ID > 0 && e.state != nil && (needsModel || pl.listed[KindUpNext]) {
 		model := *m
 		model.rows = make([]*candRow, 0, len(m.rows)+1)
 		for _, row := range m.rows {

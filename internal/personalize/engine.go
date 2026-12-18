@@ -526,7 +526,7 @@ func (e *Engine) SectionHubs(ctx context.Context, user *core.User, t core.MediaT
 func (e *Engine) Related(ctx context.Context, user *core.User, key core.RatingKey, limit int) ([]core.Hub, error) {
 	ctx, cancel := core.WithDetailRowRead(core.WithCatalogViewer(ctx, user))
 	defer cancel()
-	m := e.readyViewerModel(user)
+	m := e.readyViewerModel(ctx, user)
 	excluded, signature, err := e.exclusions(ctx, user)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -1299,8 +1299,8 @@ func (e *Engine) ownerVersion() uint64 {
 
 // ScoreTitles implements core.PersonalScorer: taste fit blended with
 // quality, roughly -0.7..1 (higher = better fit for this viewer).
-func (e *Engine) ScoreTitles(_ context.Context, user *core.User, titles []core.Title) (map[core.RatingKey]float64, error) {
-	m := e.readyViewerModel(user)
+func (e *Engine) ScoreTitles(ctx context.Context, user *core.User, titles []core.Title) (map[core.RatingKey]float64, error) {
+	m := e.readyViewerModel(ctx, user)
 	if m == nil || m.taste == nil {
 		return nil, nil
 	}

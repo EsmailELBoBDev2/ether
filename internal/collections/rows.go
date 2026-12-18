@@ -2,6 +2,8 @@ package collections
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"strings"
 	"time"
 
@@ -164,4 +166,20 @@ func titlesForRowKeys(keys []core.RatingKey, byKey map[core.RatingKey]core.Title
 		}
 	}
 	return out
+}
+
+// LayoutRowInputRevision identifies the saved definition and its access
+// policy. It does not evaluate rules or open a source.
+func (s *Service) LayoutRowInputRevision(ctx context.Context, user *core.User, id string) (string, error) {
+	if strings.HasPrefix(id, "plugin:") {
+		return id, nil
+	}
+	row, err := s.rowByID(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if !visible(row, user) {
+		return "", core.ErrNotFound
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(row.rawSpec))), nil
 }

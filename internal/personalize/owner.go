@@ -788,12 +788,7 @@ func (e *Engine) Taste(ctx context.Context, user *core.User) (*core.TasteProfile
 	if user == nil {
 		return nil, fmt.Errorf("personalize: no user")
 	}
-	e.mu.Lock()
-	var ts *Taste
-	if m := e.models[user.ID]; m != nil {
-		ts = m.taste
-	}
-	e.mu.Unlock()
+	ts := e.detailedTaste(ctx, e.readyViewerModel(ctx, user))
 	if ts == nil {
 		var err error
 		if ts, _, err = e.buildTaste(ctx, *user); err != nil {

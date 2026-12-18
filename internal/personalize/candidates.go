@@ -111,6 +111,7 @@ type userModel struct {
 	// taste key (crowd.go, buzz.go): ranker features and Top 10 freshness.
 	crowd            map[core.RatingKey]crowdFeat
 	buzz             map[core.RatingKey]float64
+	tasteComplete    bool
 	publishedInputAt time.Time
 	builtAt          time.Time
 	took             time.Duration

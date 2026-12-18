@@ -2,6 +2,7 @@ package personalize
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -249,11 +250,8 @@ func (e *Engine) buildAndPublish(ctx context.Context, userID int64, requestedAt 
 		m.rows = mergeDegradedModelRows(m.rows, previous.rows)
 	}
 	m.publishedInputAt = buildStart
-	encoded, err := encodeOutput(encodeOutputModel(m))
-	if err != nil {
-		return nil, err
-	}
-	m.version, err = homepublish.Publish(bctx, e.opts.DB, modelOutputKind, modelOutputScope(userID), buildStart, encoded)
+	m.tasteComplete = true
+	m.version, err = e.publishRecommendationModel(bctx, userID, m)
 	if err != nil {
 		return nil, err
 	}
@@ -354,10 +352,11 @@ func (e *Engine) modelForPage(ctx context.Context, user *core.User, hc core.HubC
 
 // readyViewerModel selects an installed model and triggers a single refresh
 // for cold or stale viewers. A pending correction makes the old model unusable.
-func (e *Engine) readyViewerModel(user *core.User) *userModel {
+func (e *Engine) readyViewerModel(ctx context.Context, user *core.User) *userModel {
 	if user == nil || user.ID <= 0 {
 		return nil
 	}
+	e.readPublishedModel(ctx, user.ID)
 	var rules int64
 	if e.opts.CatalogRulesRevision != nil {
 		rules = e.opts.CatalogRulesRevision(user)
@@ -1107,6 +1106,7 @@ func (e *Engine) computeStats(ctx context.Context) (*statsSnapshot, error) {
 // ---- owner collection rows ---------------------------------------------------------
 
 type ownerEntry struct {
+	published uint64
 	rows      []core.CollectionRow
 	at        time.Time
 	nextRetry time.Time
@@ -1362,6 +1362,25 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 	_, viewerScope := e.ownerViewerScope(user, pl)
 	requests, scopeKey := e.ownerRowScopes(pl, user)
 	scope += scopeKey
+	if source, ok := e.opts.Collections.(interface {
+		LayoutRowInputRevision(context.Context, *core.User, string) (string, error)
+	}); ok {
+		hash := sha256.New()
+		placed = slices.DeleteFunc(placed, func(id string) bool {
+			version, err := source.LayoutRowInputRevision(ctx, user, id)
+			if err != nil {
+				return true
+			}
+			fmt.Fprintf(hash, "%q:%q\n", id, version)
+			return false
+		})
+		scope += fmt.Sprintf("|%x", hash.Sum(nil))
+		if len(placed) == 0 {
+			return nil, 0
+		}
+		// Do not reuse a last-good row across collection access or rule changes.
+		viewerScope = scope + "|"
+	}
 	day := hc.Now.Format("2006-01-02")
 	prevDay := hc.Now.AddDate(0, 0, -1).Format("2006-01-02")
 	leadRead, _ := ctx.Value(homeLeadReadKey{}).(bool)
@@ -1386,14 +1405,26 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 		}
 	}
 	key := prefix + day + scope
+	durableKey := prefix + fmt.Sprintf("%x", sha256.Sum256([]byte(scope)))
 	ent := e.owner[key]
 	now := e.now()
 	if ent == nil {
 		ent = &ownerEntry{}
 		e.owner[key] = ent
 	}
-	fresh := !ent.at.IsZero() && now.Before(ent.nextRetry)
 	goodPrefix := prefix + viewerScope
+	known := ent.published
+	e.mu.Unlock()
+	output, stamp, err := e.readPublishedOwner(ctx, durableKey, known)
+	e.mu.Lock()
+	if e.owner[key] != ent {
+		e.mu.Unlock()
+		return nil, 0
+	}
+	if err == nil && stamp.Revision > ent.published {
+		e.installPublishedOwner(ent, output, stamp, goodPrefix, placed, requests)
+	}
+	fresh := !ent.at.IsZero() && now.Before(ent.nextRetry)
 	if !e.closed && !cachedOnly && !fresh && !ent.loading {
 		ent.loading = true
 		ent.done = make(chan struct{})
@@ -1401,7 +1432,7 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 		e.work.Add()
 		e.wg.Go(func() {
 			defer e.work.Done()
-			e.fetchOwnerRows(key, goodPrefix, &u, hc, loading, placed, requests)
+			e.refreshOwnerPublication(key, durableKey, goodPrefix, &u, hc, loading, placed, requests)
 		})
 	}
 	done, have := ent.done, !ent.at.IsZero()
@@ -1411,21 +1442,11 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 			have = true
 		}
 	}
-	hasStandIn := false
-	if !have {
-		standIn, _ := e.standInOwnerRowsLocked(prefix, day, prevDay, viewerScope, placed, requests)
-		hasStandIn = len(standIn) > 0
-	}
 	e.mu.Unlock()
-	if !have && done != nil {
-		delay := e.opts.OwnerRowsWait
-		if wait {
-			delay = e.opts.SourceTimeout
-		}
+	if !have && done != nil && wait {
+		delay := e.opts.SourceTimeout
 		if _, preview := previewKey(ctx); preview {
 			delay = min(delay, 100*time.Millisecond)
-		} else if hasStandIn && !wait {
-			delay = min(delay, 50*time.Millisecond)
 		}
 		t := time.NewTimer(delay)
 		select {
@@ -1540,8 +1561,6 @@ func (e *Engine) fetchOwnerRows(key, goodPrefix string, user *core.User, hc core
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	ent.loading = false
-	close(ent.done)
 	if e.owner[key] != ent {
 		return
 	}
@@ -1552,7 +1571,7 @@ func (e *Engine) fetchOwnerRows(key, goodPrefix string, user *core.User, hc core
 		if row, _, ok := src.served(); ok {
 			ent.rows = append(ent.rows, row)
 		}
-		ent.partial = ent.partial || src.outcome == core.RowRefreshPartial || src.outcome == core.RowRefreshError
+		ent.partial = ent.partial || src.outcome == core.RowRefreshPartial || src.outcome == core.RowRefreshError || src.day != day
 		if src.day != day {
 			if retry := ent.at.Add(ownerRowsRetryTTL); retry.Before(ent.nextRetry) {
 				ent.nextRetry = retry

@@ -269,31 +269,85 @@ func decodeTyped(in map[core.MediaType][]outputItem) map[core.MediaType][]candIt
 }
 
 type outputTaste struct {
-	// Keep the exported affinities and explanation data.
-	Taste                        *outputAffinities
-	People                       map[int64]outputPerson
-	GenreCorrections             map[string]float64
-	PreferredLanguages           map[string]bool
-	PlaybackByKey, EvidenceByKey map[core.RatingKey]*Evidence
+	Affinities         *outputAffinities
+	GenreCorrections   map[string]float64
+	PreferredLanguages map[string]bool
+	EvidenceKinds      map[core.RatingKey]string
 }
 
 func encodeTaste(ts *Taste) outputTaste {
 	if ts == nil {
 		return outputTaste{}
 	}
-	// People has a private value type, so encode it separately.
-	public := encodeOutputAffinities(ts)
-	return outputTaste{public, mapOutputValues(ts.People, encodeOutputPerson), ts.genreCorrections, ts.preferredLanguages, ts.playbackByKey, ts.evidenceByKey}
+	// The Home ranker uses the evidence kind, not the historical titles.
+	kinds := make(map[core.RatingKey]string, len(ts.evidenceByKey)+len(ts.playbackByKey))
+	for key, evidence := range ts.evidenceByKey {
+		kinds[key] = evidence.Kind
+	}
+	for key, evidence := range ts.playbackByKey {
+		kinds[key] = evidence.Kind
+	}
+	return outputTaste{encodeOutputAffinities(ts), ts.genreCorrections, ts.preferredLanguages, kinds}
 }
 
 func (out outputTaste) restore() *Taste {
-	ts := decodeOutputAffinities(out.Taste)
+	ts := decodeOutputAffinities(out.Affinities)
 	if ts != nil {
-		ts.People = mapOutputValues(out.People, decodeOutputPerson)
 		ts.genreCorrections, ts.preferredLanguages = out.GenreCorrections, out.PreferredLanguages
-		ts.playbackByKey, ts.evidenceByKey = out.PlaybackByKey, out.EvidenceByKey
+		ts.evidenceByKey = make(map[core.RatingKey]*Evidence, len(out.EvidenceKinds))
+		for key, kind := range out.EvidenceKinds {
+			ts.evidenceByKey[key] = &Evidence{Key: key, Kind: kind}
+		}
 	}
 	return ts
+}
+
+const tasteDetailOutputKind = "taste-detail-v1"
+
+type outputTasteDetail struct {
+	People                       map[int64]outputPerson
+	Evidence                     []Evidence
+	Overrides                    []core.TasteOverride
+	PlaybackByKey, EvidenceByKey map[core.RatingKey]*Evidence
+}
+
+func (e *Engine) detailedTaste(ctx context.Context, m *userModel) *Taste {
+	if m == nil || m.taste == nil {
+		return nil
+	}
+	if m.tasteComplete || e.opts.DB == nil {
+		return m.taste
+	}
+	var encoded []byte
+	stamp, err := homepublish.Read(ctx, e.opts.DB, tasteDetailOutputKind, modelOutputScope(m.taste.UserID), 0, &encoded)
+	if err != nil || stamp.Revision != m.version {
+		return nil
+	}
+	var detail outputTasteDetail
+	if err := decodeOutput(encoded, &detail); err != nil {
+		return nil
+	}
+	full := *m.taste
+	full.People = mapOutputValues(detail.People, decodeOutputPerson)
+	full.Evidence, full.Overrides = detail.Evidence, detail.Overrides
+	full.playbackByKey, full.evidenceByKey = detail.PlaybackByKey, detail.EvidenceByKey
+	return &full
+}
+
+func (e *Engine) publishRecommendationModel(ctx context.Context, id int64, m *userModel) (uint64, error) {
+	encoded, err := encodeOutput(encodeOutputModel(m))
+	if err != nil {
+		return 0, err
+	}
+	ts := m.taste
+	detail, err := encodeOutput(outputTasteDetail{mapOutputValues(ts.People, encodeOutputPerson), ts.Evidence, ts.Overrides, ts.playbackByKey, ts.evidenceByKey})
+	if err != nil {
+		return 0, err
+	}
+	scope := modelOutputScope(id)
+	return homepublish.PublishAll(ctx, e.opts.DB, m.publishedInputAt,
+		homepublish.Artifact{Kind: modelOutputKind, Scope: scope, Value: encoded, ViewerID: max(0, id)},
+		homepublish.Artifact{Kind: tasteDetailOutputKind, Scope: scope, Value: detail, ViewerID: max(0, id)})
 }
 
 type outputAffinities struct {
@@ -307,12 +361,10 @@ type outputAffinities struct {
 	Language     map[string]float64
 	Franchise    map[int64]float64
 	Studio       map[string]float64
-	Evidence     []Evidence
 	Habits       core.TasteHabits
 	DaypartGenre map[string]map[string]float64
 	ContextGenre map[string]map[string]float64
 	MovieShare   map[string]float64
-	Overrides    []core.TasteOverride
 }
 
 func encodeOutputAffinities(v *Taste) *outputAffinities {
@@ -330,12 +382,10 @@ func encodeOutputAffinities(v *Taste) *outputAffinities {
 		Language:     v.Language,
 		Franchise:    v.Franchise,
 		Studio:       v.Studio,
-		Evidence:     v.Evidence,
 		Habits:       v.Habits,
 		DaypartGenre: v.DaypartGenre,
 		ContextGenre: v.ContextGenre,
 		MovieShare:   v.MovieShare,
-		Overrides:    v.Overrides,
 	}
 }
 func decodeOutputAffinities(v *outputAffinities) *Taste {
@@ -353,12 +403,10 @@ func decodeOutputAffinities(v *outputAffinities) *Taste {
 		Language:     v.Language,
 		Franchise:    v.Franchise,
 		Studio:       v.Studio,
-		Evidence:     v.Evidence,
 		Habits:       v.Habits,
 		DaypartGenre: v.DaypartGenre,
 		ContextGenre: v.ContextGenre,
 		MovieShare:   v.MovieShare,
-		Overrides:    v.Overrides,
 	}
 
 	return result
@@ -602,4 +650,99 @@ func (e *Engine) refreshPublishedStats(ctx context.Context) {
 		e.stats = snapshot
 	}
 	e.statsMu.Unlock()
+}
+
+const ownerOutputKind = "owner-rows-v1"
+
+type outputOwnerRows struct {
+	Day  string
+	Rows []core.CollectionRow
+}
+
+func (e *Engine) readPublishedOwner(ctx context.Context, key string, known uint64) (outputOwnerRows, homepublish.Stamp, error) {
+	var encoded []byte
+	var output outputOwnerRows
+	stamp, err := homepublish.Read(ctx, e.opts.DB, ownerOutputKind, key, known, &encoded)
+	if err == nil && stamp.Revision != 0 && stamp.Revision != known {
+		err = decodeOutput(encoded, &output)
+	}
+	return output, stamp, err
+}
+
+// Caller holds e.mu.
+func (e *Engine) installPublishedOwner(ent *ownerEntry, output outputOwnerRows, stamp homepublish.Stamp, goodPrefix string, placed []string, scopes map[string]core.CollectionRowScopes) {
+	ent.published, ent.at, ent.rows, ent.partial = stamp.Revision, stamp.At, output.Rows, false
+	ent.nextRetry = stamp.At.Add(ownerRowsTTL)
+	for _, id := range placed {
+		key := ownerRowSourceKey(goodPrefix+id, scopes[id].CacheKey)
+		e.ownerGood[key] = ownerGoodEntry{gone: true, day: output.Day, nextRetry: ent.nextRetry}
+	}
+	for _, row := range output.Rows {
+		key := ownerRowSourceKey(goodPrefix+row.CollectionID, scopes[row.CollectionID].CacheKey)
+		e.ownerGood[key] = ownerGoodEntry{row: row, at: stamp.At, day: output.Day, nextRetry: ent.nextRetry, outcome: core.RowRefreshComplete}
+	}
+	e.ownerVer++
+}
+
+func (e *Engine) refreshOwnerPublication(key, durableKey, goodPrefix string, user *core.User, hc core.HubContext, ent *ownerEntry, placed []string, scopes map[string]core.CollectionRowScopes) {
+	defer func() {
+		e.mu.Lock()
+		ent.loading = false
+		if ent.nextRetry.IsZero() || !e.now().Before(ent.nextRetry) {
+			ent.nextRetry = e.now().Add(ownerRowsRetryTTL)
+		}
+		close(ent.done)
+		e.mu.Unlock()
+	}()
+	ctx, cancel := context.WithTimeout(store.WithBackgroundDB(e.ctx), e.opts.BuildTimeout)
+	defer cancel()
+	unlock, acquired, err := store.TrySessionLock(ctx, e.opts.DB, "home-owner:"+durableKey)
+	if err != nil || !acquired {
+		return
+	}
+	if unlock != nil {
+		defer unlock()
+	}
+	e.mu.Lock()
+	known := ent.published
+	e.mu.Unlock()
+	latest, stamp, err := e.readPublishedOwner(ctx, durableKey, known)
+	if err != nil {
+		return
+	}
+	e.mu.Lock()
+	if e.owner[key] != ent {
+		e.mu.Unlock()
+		return
+	}
+	if stamp.Revision > ent.published && stamp.Revision != known {
+		e.installPublishedOwner(ent, latest, stamp, goodPrefix, placed, scopes)
+	}
+	fresh := !ent.at.IsZero() && e.now().Before(ent.nextRetry)
+	e.mu.Unlock()
+	if fresh {
+		return
+	}
+
+	e.fetchOwnerRows(key, goodPrefix, user, hc, ent, placed, scopes)
+	e.mu.Lock()
+	at, rows, usable := ent.at, ent.rows, e.owner[key] == ent && !ent.partial
+	e.mu.Unlock()
+	if !usable {
+		return
+	}
+	output := outputOwnerRows{Day: hc.Now.Format("2006-01-02"), Rows: rows}
+	encoded, err := encodeOutput(output)
+	if err == nil {
+		var revision uint64
+		revision, err = homepublish.PublishAll(ctx, e.opts.DB, at, homepublish.Artifact{Kind: ownerOutputKind, Scope: durableKey, Value: encoded, ViewerID: user.ID})
+		if err == nil {
+			e.mu.Lock()
+			ent.published = max(ent.published, revision)
+			e.mu.Unlock()
+		}
+	}
+	if err != nil && ctx.Err() == nil {
+		e.log.Debug("personalize: publish owner rows", "err", err)
+	}
 }

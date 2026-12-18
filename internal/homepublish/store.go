@@ -25,9 +25,12 @@ CREATE TABLE home_published (
   revision BIGINT NOT NULL,
   fetched_at BIGINT NOT NULL,
   document TEXT NOT NULL,
+  viewer_id BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (kind, scope)
 );
+CREATE INDEX home_published_viewer ON home_published(viewer_id) WHERE viewer_id > 0;
 `)
+	store.RegisterViewerTable("home_publish", "home_published", "viewer_id", store.ViewerMergeDrop)
 }
 
 const storedLimit = 32 << 20
@@ -48,7 +51,7 @@ func Read(ctx context.Context, db *sql.DB, kind, scope string, known uint64, dst
 	var stamp Stamp
 	var at int64
 	var document string
-	err := db.QueryRowContext(ctx, `
+	err := store.WorkDB(ctx, db).QueryRowContext(ctx, `
 SELECT revision, fetched_at, CASE WHEN revision = ? THEN '' ELSE document END
 FROM home_published WHERE kind = ? AND scope = ?`, known, kind, scope).Scan(&stamp.Revision, &at, &document)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -71,16 +74,29 @@ FROM home_published WHERE kind = ? AND scope = ?`, known, kind, scope).Scan(&sta
 	return stamp, nil
 }
 
+type Artifact struct {
+	Kind, Scope string
+	Value       any
+	ViewerID    int64
+}
+
 func Publish(ctx context.Context, db *sql.DB, kind, scope string, at time.Time, value any) (uint64, error) {
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return 0, err
+	return PublishAll(ctx, db, at, Artifact{Kind: kind, Scope: scope, Value: value})
+}
+
+func PublishAll(ctx context.Context, db *sql.DB, at time.Time, artifacts ...Artifact) (uint64, error) {
+	documents := make([]string, len(artifacts))
+	for i, artifact := range artifacts {
+		raw, err := json.Marshal(artifact.Value)
+		if err != nil {
+			return 0, err
+		}
+		documents[i] = store.PackJSONText(raw, storedLimit, decodedLimit)
+		if documents[i] == "" {
+			return 0, fmt.Errorf("Home output %s exceeds storage limit", artifact.Kind)
+		}
 	}
-	document := store.PackJSONText(raw, storedLimit, decodedLimit)
-	if document == "" {
-		return 0, fmt.Errorf("Home output %s exceeds storage limit", kind)
-	}
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := store.WorkDB(ctx, db).BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -90,12 +106,15 @@ func Publish(ctx context.Context, db *sql.DB, kind, scope string, at time.Time, 
 UPDATE home_publish_revision SET revision = revision + 1 WHERE id = 1 RETURNING revision`).Scan(&revision); err != nil {
 		return 0, err
 	}
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO home_published (kind, scope, revision, fetched_at, document) VALUES (?, ?, ?, ?, ?)
+	for i, artifact := range artifacts {
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO home_published (kind, scope, revision, fetched_at, document, viewer_id) VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT (kind, scope) DO UPDATE SET
-revision = excluded.revision, fetched_at = excluded.fetched_at, document = excluded.document`,
-		kind, scope, revision, at.UnixNano(), document); err != nil {
-		return 0, err
+revision = excluded.revision, fetched_at = excluded.fetched_at, document = excluded.document,
+viewer_id = excluded.viewer_id`,
+			artifact.Kind, artifact.Scope, revision, at.UnixNano(), documents[i], artifact.ViewerID); err != nil {
+			return 0, err
+		}
 	}
 	return revision, tx.Commit()
 }

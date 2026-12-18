@@ -33,6 +33,7 @@ type coldDetailProvider struct {
 	mu               sync.Mutex
 	seasons          map[int]int
 	seasonCount      int
+	backgroundSize   int
 	seasonDate       string
 	staleCounts      bool
 	showErr          error
@@ -40,6 +41,13 @@ type coldDetailProvider struct {
 	showRelease      chan struct{}
 	seasonErr        error
 	missingSpecials  bool
+}
+
+func (p *coldDetailProvider) episodeCount(season int) int {
+	if p.backgroundSize > 0 && season != p.trackedSeasons[0] && season != p.trackedSeasons[1] {
+		return p.backgroundSize
+	}
+	return 40
 }
 
 func (p *coldDetailProvider) TVDetails(ctx context.Context, id int64) (*tmdb.TVDetails, error) {
@@ -56,7 +64,7 @@ func (p *coldDetailProvider) TVDetails(ctx context.Context, id int64) (*tmdb.TVD
 	if p.showErr != nil {
 		return nil, p.showErr
 	}
-	d := &tmdb.TVDetails{TVShow: tmdb.TVShow{ID: id, Name: "Cold Show", FirstAirDate: "2000-01-01"}, NumberOfSeasons: p.seasonCount, NumberOfEpisodes: p.seasonCount * 40, Status: "Ended"}
+	d := &tmdb.TVDetails{TVShow: tmdb.TVShow{ID: id, Name: "Cold Show", FirstAirDate: "2000-01-01"}, NumberOfSeasons: p.seasonCount, Status: "Ended"}
 	if p.missingSpecials {
 		d.Seasons = append(d.Seasons, tmdb.SeasonSummary{SeasonNumber: 0, Name: "Specials", EpisodeCount: 1})
 	}
@@ -65,7 +73,8 @@ func (p *coldDetailProvider) TVDetails(ctx context.Context, id int64) (*tmdb.TVD
 		seasonDate = "2000-01-01"
 	}
 	for n := 1; n <= p.seasonCount; n++ {
-		count := 40
+		count := p.episodeCount(n)
+		d.NumberOfEpisodes += count
 		if p.staleCounts && n <= 2 {
 			count += 3 - 2*n
 		}
@@ -100,7 +109,7 @@ func (p *coldDetailProvider) SeasonDetails(ctx context.Context, id int64, n int)
 		return nil, p.seasonErr
 	}
 	d := &tmdb.SeasonDetails{SeasonNumber: n, Name: fmt.Sprint("Season ", n), AirDate: "2000-01-01"}
-	for e := 1; e <= 40; e++ {
+	for e := 1; e <= p.episodeCount(n); e++ {
 		date := "2000-01-01"
 		if p.staleCounts && n == 1 {
 			switch e {
@@ -144,6 +153,10 @@ func TestColdDetailFamilyBudget(t *testing.T) {
 			}
 			if local && !explicitLeaves && !seasonList {
 				p.trackedSeasons = [2]int{30, 29}
+				// This case checks admission and deduplication across 30 season
+				// jobs. Only the two explicitly opened seasons need full payloads.
+				// The season-list case exercises all 1,200 episodes for counts.
+				p.backgroundSize = 1
 			}
 			t.Cleanup(c.Close)
 			release := sync.OnceFunc(func() { close(p.release) })
@@ -345,6 +358,7 @@ func TestColdShowChildrenKeepsStartedFills(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(c.Close)
 	show := core.ShowKey(7331)
 	// Publish the show and summaries before holding the season payloads.
 	if _, err := c.Get(core.WithColdDetail(t.Context(), show), show); err != nil {
@@ -358,11 +372,7 @@ func TestColdShowChildrenKeepsStartedFills(t *testing.T) {
 		d.Recommender = nil
 	})
 	release := sync.OnceFunc(func() { close(p.release) })
-	t.Cleanup(func() {
-		release()
-		c.WaitRefreshes()
-		f.srv.Close()
-	})
+	t.Cleanup(func() { f.srv.Close() })
 	call := func(ctx context.Context) *httptest.ResponseRecorder {
 		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/library/metadata/"+show.String()+"/children", nil)
 		r.Header.Set("X-Plex-Token", ownerToken)
@@ -373,9 +383,11 @@ func TestColdShowChildrenKeepsStartedFills(t *testing.T) {
 	}
 
 	first := call(t.Context())
+	fillCtx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 	select {
 	case <-p.firstFill:
-	case <-t.Context().Done():
+	case <-fillCtx.Done():
 		t.Fatal("background fill did not begin")
 	}
 	if first.Code != http.StatusOK || first.Header().Get("Cache-Control") != "no-store" {
@@ -711,7 +723,7 @@ func assertColdMetadata(t *testing.T, w *httptest.ResponseRecorder, keys []core.
 func coldShowFixture(t *testing.T, p *coldDetailProvider, stored bool) (*fixture, *catalog.Catalog, core.RatingKey) {
 	t.Helper()
 	db := store.OpenTest(t)
-	c, err := catalog.New(db, p, config.Catalog{}, nil)
+	c, err := catalog.New(db, p, config.Catalog{}, nil, catalog.WithNow(func() time.Time { return fixedNow }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -777,7 +789,8 @@ func TestColdOrderedChildrenReturnsRetryWhenSeasonQueueIsFull(t *testing.T) {
 func TestColdAllLeavesDoesNotCachePartiallyPublishedShow(t *testing.T) {
 	p := &coldDetailProvider{release: make(chan struct{}), seasonCount: 2, seasons: map[int]int{}}
 	f, c, show := coldShowFixture(t, p, false)
-	defer close(p.release)
+	// Keep the provider held through shutdown. This case checks the partial
+	// mirror, so releasing it in cleanup would enqueue an unused full fill.
 
 	ctx := t.Context()
 	firstSeason := core.SeasonKey(show.TMDB(), 1)
@@ -824,7 +837,6 @@ func TestWarmAllLeavesCachesShowWithMissingUndatedSpecials(t *testing.T) {
 	close(release)
 	p := &coldDetailProvider{release: release, seasonCount: 1, missingSpecials: true, seasons: map[int]int{}}
 	f, c, show := coldShowFixture(t, p, false)
-	c.SetNow(func() time.Time { return fixedNow })
 	first := coldShowRequest(t.Context(), f.srv, show, "/children")
 	if first.Code != http.StatusOK {
 		t.Fatalf("initial children status=%d: %s", first.Code, first.Body)

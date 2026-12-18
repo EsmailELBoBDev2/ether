@@ -31,7 +31,6 @@ type longShowTMDB struct {
 	seasons   int
 	perSeason int
 	now       func() time.Time
-	delay     time.Duration
 
 	mu          sync.Mutex
 	seasonCalls map[int]int
@@ -73,7 +72,6 @@ func (f *longShowTMDB) SeasonDetails(_ context.Context, id int64, season int) (*
 	f.mu.Lock()
 	f.seasonCalls[season]++
 	f.mu.Unlock()
-	time.Sleep(f.delay)
 	sd := &tmdb.SeasonDetails{ID: int64(9000 + season), Name: fmt.Sprintf("Season %d", season), SeasonNumber: season, AirDate: f.airDate(season, 1)}
 	for e := 1; e <= f.episodes(season); e++ {
 		sd.Episodes = append(sd.Episodes, tmdb.Episode{ID: int64(season*1000 + e), Name: fmt.Sprintf("Episode %d", e),
@@ -137,6 +135,7 @@ func newLongShow(t *testing.T, seasons int) *longShow {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(c.Close)
 	ls.cat = &countingCatalog{Catalog: c}
 	ls.f = newFixture(func(d *testServerDeps) { d.Catalog = ls.cat })
 	t.Cleanup(func() { ls.f.srv.Close() })
@@ -286,6 +285,10 @@ func TestLongShowPageLoadsSeasonsOnce(t *testing.T) {
 // by season; each must still equal what that season's own page lists, in
 // canonical order, an alternate episode group, and with specials hidden.
 func TestLongShowSeasonCountsMatchSeasonPages(t *testing.T) {
+	// All three views use the same provider mirror and watch history.
+	// Only the viewer's episode-order preference varies.
+	ls := newLongShow(t, 4)
+	ls.watch(core.EpisodeKey(14658, 1, 1), core.EpisodeKey(14658, 0, 2), core.EpisodeKey(14658, 3, 5))
 	for _, tc := range []struct {
 		name    string
 		pref    *episodeorder.Preference
@@ -296,9 +299,7 @@ func TestLongShowSeasonCountsMatchSeasonPages(t *testing.T) {
 		{"specials hidden", &episodeorder.Preference{Specials: "hidden"}, 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ls := newLongShow(t, 4)
 			ls.useEpisodeOrder(t, tc.pref)
-			ls.watch(core.EpisodeKey(14658, 1, 1), core.EpisodeKey(14658, 0, 2), core.EpisodeKey(14658, 3, 5))
 			_, children := ls.openShowPage(t)
 			if len(children.Metadata) != tc.seasons {
 				t.Fatalf("%d seasons listed, want %d", len(children.Metadata), tc.seasons)

@@ -136,7 +136,7 @@ func (s *Service) WithLibraryKinds(ctx context.Context, libraries []core.Library
 	if err != nil {
 		return ctx, err
 	}
-	kinds, err := reqmemo.Do(ctx, fmt.Sprintf("plugin-library-kinds:%p:%s", s, raw), func() (consoleKinds, error) {
+	kinds, err := reqmemo.Snapshot(ctx, fmt.Sprintf("plugin-library-kinds:%p:%s", s, raw), func() (consoleKinds, error) {
 		return s.loadLibraryKinds(ctx, string(raw))
 	})
 	if err != nil {

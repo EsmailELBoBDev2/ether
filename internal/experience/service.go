@@ -3185,6 +3185,17 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 		if err != nil {
 			return frontend.SearchPage{}, false, err
 		}
+		if q.Filter.MinRating > 0 || q.Filter.MaxRating > 0 {
+			// These indexed facts already travelled with the ranked rows.
+			// They do not depend on the release or library authorization read.
+			candidates = slices.DeleteFunc(candidates, func(title core.Title) bool {
+				if title.Key.IsPluginKey() || s.IsLocalPersonalKey(title.Key) {
+					return false
+				}
+				return q.Filter.MinRating > 0 && title.Rating < q.Filter.MinRating ||
+					q.Filter.MaxRating > 0 && title.Rating > q.Filter.MaxRating
+			})
+		}
 		candidates, err = s.visibleCandidates(findCtx, v, candidates)
 		if err != nil {
 			return frontend.SearchPage{}, false, err

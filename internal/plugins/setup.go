@@ -296,7 +296,7 @@ func (s *storage) setupStatuses(ctx context.Context, plugin string) (map[string]
 		}
 		return out, nil
 	}
-	statuses, err := reqmemo.Do(ctx, fmt.Sprintf("plugin-setup-statuses:%p", s), func() (map[string]map[string]string, error) {
+	statuses, err := reqmemo.Snapshot(ctx, fmt.Sprintf("plugin-setup-statuses:%p", s), func() (map[string]map[string]string, error) {
 		rows, err := s.db.QueryContext(ctx, `SELECT plugin,step,status FROM plugins_setup`)
 		if err != nil {
 			return nil, err

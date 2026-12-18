@@ -157,8 +157,6 @@ func (l *Local) LocalUsername(ctx context.Context, viewerID int64) (string, erro
 	return subject, nil
 }
 
-// LocalPasswordViewerIDs returns the set of viewer IDs (active or paused) that
-// currently have a non-empty local password configured, in one query.
 // ManagedViewerHasPassword reports whether a managed viewer has a stored
 // local password, including while the account is disabled.
 func (l *Local) ManagedViewerHasPassword(ctx context.Context, viewerID int64) (bool, error) {
@@ -167,6 +165,8 @@ func (l *Local) ManagedViewerHasPassword(ctx context.Context, viewerID int64) (b
 	return found, err
 }
 
+// LocalPasswordViewerIDs returns the set of viewer IDs (active or paused) that
+// currently have a non-empty local password configured, in one query.
 func (l *Local) LocalPasswordViewerIDs(ctx context.Context) (map[int64]bool, error) {
 	rows, err := l.db.QueryContext(ctx, `SELECT DISTINCT viewer_id FROM identity_links WHERE provider='local' AND password_hash<>''`)
 	if err != nil {

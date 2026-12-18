@@ -102,6 +102,14 @@ func (s *State) loadPlaylistFrom(ctx context.Context, db playlistQuerier, userID
 }
 
 func (s *State) loadPlaylistEntries(ctx context.Context, db playlistQuerier, p *core.Playlist) error {
+	if store.DialectOf(s.db) == store.SQLite {
+		var encoded []byte
+		err := db.QueryRowContext(ctx, "SELECT "+sqlitePlaylistEntryVector("?"), p.Key.TMDB()).Scan(&encoded)
+		if err != nil {
+			return err
+		}
+		return decodeSQLitePlaylistEntries(p, encoded)
+	}
 	array := s.playlistArrayAggregate()
 	var keysJSON, itemsJSON, datesJSON []byte
 	err := db.QueryRowContext(ctx, `SELECT `+array+`(rating_key ORDER BY position),`+
@@ -126,6 +134,35 @@ func (s *State) loadPlaylistEntries(ctx context.Context, db playlistQuerier, p *
 	}
 	p.ItemAddedAt, err = decodePlaylistDates(datesJSON)
 	return err
+}
+
+// sqlitePlaylistEntryVector feeds the aggregate in membership index order.
+// Aggregates with their own ORDER BY allocate a temporary sorter per column,
+// even when the membership index already supplies the requested order.
+func sqlitePlaylistEntryVector(playlistID string) string {
+	return `(SELECT json_group_array(json_array(rating_key,item_id,added_at))
+		FROM (SELECT rating_key,item_id,added_at FROM state_playlist_items
+		WHERE playlist_id=` + playlistID + ` ORDER BY position LIMIT -1))`
+}
+
+func decodeSQLitePlaylistEntries(p *core.Playlist, encoded []byte) error {
+	var entries [][3]int64
+	if err := json.Unmarshal(encoded, &entries); err != nil {
+		return err
+	}
+	p.Items = make([]core.RatingKey, 0, len(entries))
+	p.ItemIDs = nil
+	p.ItemAddedAt = nil
+	for _, entry := range entries {
+		p.Items = append(p.Items, core.RatingKey(entry[0]))
+		p.ItemIDs = append(p.ItemIDs, entry[1])
+		var at time.Time
+		if entry[2] != 0 {
+			at = time.Unix(0, entry[2]).UTC()
+		}
+		p.ItemAddedAt = append(p.ItemAddedAt, at)
+	}
+	return nil
 }
 
 func decodePlaylistDates(encoded []byte) ([]time.Time, error) {
@@ -155,6 +192,9 @@ func (s *State) List(ctx context.Context, userID int64) ([]core.Playlist, error)
 func (s *State) LoadPlaylistMembers(ctx context.Context, userID int64, headers []core.Playlist) ([]core.Playlist, error) {
 	if len(headers) == 0 {
 		return headers, nil
+	}
+	if store.DialectOf(s.db) == store.SQLite {
+		return s.loadSQLitePlaylistMembers(ctx, userID, headers)
 	}
 	out := append([]core.Playlist(nil), headers...)
 	byID := make(map[int64]int, len(out))
@@ -206,6 +246,41 @@ func (s *State) LoadPlaylistMembers(ctx context.Context, userID int64, headers [
 		if err != nil {
 			return nil, err
 		}
+	}
+	return out, nil
+}
+
+func (s *State) loadSQLitePlaylistMembers(ctx context.Context, userID int64, headers []core.Playlist) ([]core.Playlist, error) {
+	out := append([]core.Playlist(nil), headers...)
+	byID := make(map[int64]int, len(out))
+	ids := make([]int64, 0, len(out))
+	for i := range out {
+		out[i].Items = []core.RatingKey{}
+		out[i].ItemIDs = nil
+		out[i].ItemAddedAt = nil
+		id := out[i].Key.TMDB()
+		byID[id] = i
+		ids = append(ids, id)
+	}
+	keyRows, arg := store.IntegerKeyRows(store.SQLite, ids)
+	rows, err := s.db.QueryContext(ctx, "SELECT p.id,"+sqlitePlaylistEntryVector("p.id")+
+		" FROM state_playlists p WHERE p.user_id=? AND p.id IN ("+keyRows+")", userID, arg)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var encoded []byte
+		if err := rows.Scan(&id, &encoded); err != nil {
+			return nil, err
+		}
+		if err := decodeSQLitePlaylistEntries(&out[byID[id]], encoded); err != nil {
+			return nil, err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

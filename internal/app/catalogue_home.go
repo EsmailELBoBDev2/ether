@@ -137,6 +137,12 @@ func (w *homeFallbackWriter) WriteHeader(code int) {
 		w.ResponseWriter.WriteHeader(code)
 		return
 	}
+	// Plex treats an empty Home response as the finished screen.
+	if w.partial.Load() == nil && w.request.Method == http.MethodGet && plexHubOverview(w.surface, w.request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.ResponseWriter.WriteHeader(code)
+		return
+	}
 	w.replaced = true
 	h := w.Header()
 	h.Set("X-Ether-Home-Partial", "1")

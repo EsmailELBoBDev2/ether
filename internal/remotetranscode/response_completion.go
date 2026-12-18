@@ -35,10 +35,10 @@ func (c RepresentationCompletion) completeStartupSegment(h http.Header) bool {
 	if c.StatusCode == http.StatusPartialContent && c.ContentLength == c.ReadBytes {
 		return h.Get("Content-Range") == fmt.Sprintf("bytes 0-%d/%d", c.ReadBytes-1, c.ReadBytes)
 	}
-	// The worker aborts a paced response if its complete segment was not
+	// The worker aborts a padded response if its complete segment was not
 	// written. The relay must receive clean EOF and write the same body.
 	return c.StatusCode == http.StatusOK && c.ContentLength == -1 &&
-		h.Get(core.EncoderPacedHeader) == "1"
+		h.Get(core.EncoderPacedHeader) == "1" && h.Get("Accept-Ranges") == "none"
 }
 
 // ServeSegmentObserved has exactly the ordinary segment path and returns only

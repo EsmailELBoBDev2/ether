@@ -1946,6 +1946,7 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 		return
 	}
 	trackMedia := func() (http.ResponseWriter, func()) {
+		core.SetMediaPaced(w, false)
 		return frontend.TrackEncodedResponse(w, r, b.Playback(), s.playID)
 	}
 	if len(tail) == 2 && tail[0] == "subtitles" {
@@ -1956,6 +1957,7 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 		if b.redirectOriginal(w, r, s, isDirectHop) {
 			return
 		}
+		core.SetMediaPaced(w, false)
 		if s.decision.Reason == "original_runtime" {
 			policy, _ := core.RangeResponseFrom(r.Context())
 			policy.StrictRanges = true

@@ -222,6 +222,7 @@ func (m *Manager) ServeRelayedRange(w http.ResponseWriter, r *http.Request, sess
 }
 
 func (m *Manager) serveRange(w http.ResponseWriter, r *http.Request, sessionID string, allowPrefix bool) {
+	core.SetMediaPaced(w, false)
 	s := m.lookup(sessionID)
 	if s == nil {
 		http.Error(w, "unknown playback session", http.StatusNotFound)

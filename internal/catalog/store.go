@@ -1162,6 +1162,8 @@ type upsertOpts struct {
 	detailImport  bool
 	checkIdentity bool // provider records must agree with existing standard IDs
 	ownerWrite    bool
+	exportFill    bool // a lean TMDB export backlog summary
+	deferShortFTS bool
 	postgres      bool
 	// preserveDetailed keeps a delayed source snapshot from overwriting details
 	// that completed after the snapshot was queued. Enforced by the UPSERT.
@@ -1341,7 +1343,9 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 	// current keys and keeps the row, facet and search-index updates atomic.
 	now := at.Unix()
 	anyCredits, anyShows := false, false
+	exportFill := !postgres && len(after) == 0
 	for i := range titles {
+		exportFill = exportFill && items[i].o.exportFill
 		anyCredits = anyCredits || hasCredits(&titles[i])
 		anyShows = anyShows || titles[i].Type == core.TypeShow
 	}
@@ -1402,6 +1406,15 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 				fresh = append(fresh, k)
 			}
 		}
+		// A distinct, all-new export chunk can account for its tallies once
+		// from the final rows. Mixed chunks retain the ordinary triggers.
+		foldTallies := exportFill && len(fresh) > 1 && len(fresh) == len(items)
+		if foldTallies {
+			if err := beginFillTally(ctx, tx, fresh); err != nil {
+				return err
+			}
+		}
+		batchShortFTS := !postgres && len(items) > 1
 		batchPresence := !postgres && anyShows && len(items) > 1
 		if batchPresence {
 			if err := networkindex.BeginSQLitePresenceBatch(ctx, tx); err != nil {
@@ -1458,6 +1471,7 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 				o.region, o.ratingCuts, o.stored = region, &cuts, stored
 			}
 			o.postgres = postgres
+			o.deferShortFTS = batchShortFTS
 			key := int64(it.t.Key)
 			existed, wasVisible := stored[key], visible[key]
 			var rowWritten bool
@@ -1501,6 +1515,20 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 		}
 		if orderedCredits != nil {
 			if err := joins.flush(ctx, tx, now); err != nil {
+				return err
+			}
+		}
+		if batchShortFTS {
+			keys := make([]any, len(titles))
+			for i, title := range titles {
+				keys[i] = int64(title.Key)
+			}
+			if err := shortLiteralTitle.indexKeys(ctx, tx, keys...); err != nil {
+				return err
+			}
+		}
+		if foldTallies {
+			if err := finishFillTally(ctx, tx); err != nil {
 				return err
 			}
 		}
@@ -1856,7 +1884,7 @@ func upsertTitleRow(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts,
 	if err != nil {
 		return fmt.Errorf("catalog: upsert %d: %w", t.Key, err)
 	}
-	if !o.postgres {
+	if !o.postgres && !o.deferShortFTS {
 		if err := shortLiteralTitle.indexKeys(ctx, tx, int64(t.Key)); err != nil {
 			return fmt.Errorf("catalog: index literal title %d: %w", t.Key, err)
 		}

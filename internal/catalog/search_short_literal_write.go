@@ -40,7 +40,7 @@ func (index shortLiteralIndex) indexKeys(ctx context.Context, tx *sql.Tx, keys .
 		return nil
 	}
 	_, _, err := index.writeRows(ctx, tx, index.pendingSelect()+
-		" WHERE p."+index.pendingKey+" IN ("+placeholders(len(keys))+")", keys...)
+		" WHERE p."+index.pendingKey+" IN ("+placeholders(len(keys))+") ORDER BY p.id", keys...)
 	return err
 }
 

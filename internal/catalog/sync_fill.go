@@ -267,6 +267,7 @@ func (c *Catalog) fillByID(ctx context.Context, tv bool, ids []uint64, changed, 
 	result := make(refreshResult, len(ids))
 	w := newSyncWriter(c)
 	w.report = report
+	w.exportFill = !changed && !report
 	w.onCommitted = func(t core.Title, outcome refreshOutcome) { result[t.IDs.TMDB] = outcome }
 	var failures refreshFailures
 	var stopErr error
@@ -385,11 +386,18 @@ type syncWriter struct {
 	onStored    func(core.Title)
 	onCommitted func(core.Title, refreshOutcome)
 	report      bool
+	exportFill  bool
 }
 
 func newSyncWriter(c *Catalog) *syncWriter { return &syncWriter{c: c, report: true} }
 
 func (w *syncWriter) limit() int {
+	// The fetch buffer does not hold SQLite's writer. For the export
+	// backlog, let the transaction sizer control holds independently of
+	// WAL waits and time spent writing earlier chunks in the same flush.
+	if w.exportFill && store.DialectOf(w.c.db) == store.SQLite {
+		return syncWriteBatch
+	}
 	if n := int(w.c.syncBatch.Load()); n > 0 {
 		return n
 	}
@@ -417,9 +425,11 @@ func (w *syncWriter) flush(ctx context.Context) error {
 	if n > 0 {
 		// Back-pressure, not failure: wait for a long read to finish and
 		// the checkpoint to drain.
-		if err := store.WaitWALBudget(ctx, w.c.db); err != nil {
-			w.show, w.hide = w.show[:0], w.hide[:0] // the retry fetches them again
-			return err
+		if n == 1 {
+			if err := store.WaitWALBudget(ctx, w.c.db); err != nil {
+				w.show, w.hide = w.show[:0], w.hide[:0] // the retry fetches them again
+				return err
+			}
 		}
 		started := time.Now()
 		var counts [refreshUnchanged + 1]int
@@ -442,14 +452,16 @@ func (w *syncWriter) flush(ctx context.Context) error {
 		}
 		items := make([]upsertItem, 0, n)
 		for _, t := range w.show {
-			items = append(items, upsertItem{t: t, o: upsertOpts{browsable: true}, committed: committed})
+			items = append(items, upsertItem{t: t, o: upsertOpts{browsable: true, exportFill: w.exportFill}, committed: committed})
 		}
 		for _, t := range w.hide {
-			items = append(items, upsertItem{t: t, committed: committed})
+			items = append(items, upsertItem{t: t, o: upsertOpts{exportFill: w.exportFill}, committed: committed})
 		}
 		err := w.c.upsertSummaryChunks(ctx, items, 0)
 		w.show, w.hide = w.show[:0], w.hide[:0]
-		w.c.syncBatch.Store(int64(nextSyncBatch(w.limit(), n, time.Since(started))))
+		if !w.exportFill || store.DialectOf(w.c.db) != store.SQLite {
+			w.c.syncBatch.Store(int64(nextSyncBatch(w.limit(), n, time.Since(started))))
+		}
 		if w.report {
 			w.c.setProgress(func(p *SyncProgress) {
 				p.TitlesAdded += added

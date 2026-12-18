@@ -318,13 +318,14 @@ type ServiceDeps struct {
 }
 
 type Service struct {
-	searchTurns   *core.SearchTurnTable
-	d             ServiceDeps
-	cursors       *episodeCursors
-	pluginCursors *pluginCursorCache
-	pluginCounts  *pluginCountCache
-	searchGate    *descriptiveGate
-	imports       *importJobs
+	peopleSnapshot bool
+	searchTurns    *core.SearchTurnTable
+	d              ServiceDeps
+	cursors        *episodeCursors
+	pluginCursors  *pluginCursorCache
+	pluginCounts   *pluginCountCache
+	searchGate     *descriptiveGate
+	imports        *importJobs
 }
 
 func (s *Service) ensureSearchGate() *descriptiveGate {
@@ -370,6 +371,9 @@ func (s *Service) libraries() []Library {
 func (s *Service) viewer(ctx context.Context, v *core.User) (*core.User, error) {
 	if v == nil || v.ID <= 0 {
 		return nil, core.ErrNotFound
+	}
+	if s.peopleSnapshot {
+		return s.d.Active(ctx, v.ID)
 	}
 	if memo := frontend.RequestMemoFrom(ctx); memo != nil {
 		memo.Mu.Lock()

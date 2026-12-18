@@ -561,7 +561,7 @@ func seedPerfScale(t *testing.T, ctx context.Context, dir, name string, scale pe
 		if sweep {
 			fixtureName = fmt.Sprintf("route-sweep-v10-%s-%+v.db", perfGateNow().Format(time.DateOnly), scale)
 		} else if scale.HasSharedCatalogue() {
-			fixtureName = fmt.Sprintf("gate-paired-v6-%s-%+v.db", perfGateNow().Format(time.DateOnly), scale)
+			fixtureName = fmt.Sprintf("gate-paired-v7-%s-%+v.db", perfGateNow().Format(time.DateOnly), scale)
 		}
 		cached = filepath.Join(fixtures, fixtureName)
 		if _, err := os.Stat(cached); err == nil {

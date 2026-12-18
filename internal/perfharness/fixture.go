@@ -170,6 +170,11 @@ func generate(ctx context.Context, db *sql.DB, s Scale, now time.Time, live, pos
 	if err := g.titles(s); err != nil {
 		return fmt.Errorf("titles: %w", err)
 	}
+	if s.HasSharedCatalogue() {
+		if err := g.stockPortraitEpisode(); err != nil {
+			return fmt.Errorf("paired episode: %w", err)
+		}
+	}
 	if err := g.ratings(); err != nil {
 		return fmt.Errorf("ratings: %w", err)
 	}
@@ -732,15 +737,7 @@ func (g *generator) titles(s Scale) error {
 					return err
 				}
 				g.eps = append(g.eps, ekey)
-				shape := g.shape(core.TypeEpisode)
-				if s.HasSharedCatalogue() && ekey == PairedPortraitEpisode() {
-					for n, name := range []string{"Fixture Guest Actor", "Fixture Lead Actor"} {
-						if err := g.insert("catalog_credits", "key,person_tmdb,name,role,kind,ord,thumb",
-							int64(ekey), int64(sharedFilmographyPerson+2+n), name, "Actor", "cast", n, "/p.jpg"); err != nil {
-							return err
-						}
-					}
-				} else if err := g.details(ekey, shape, etitle); err != nil {
+				if err := g.details(ekey, g.shape(core.TypeEpisode), etitle); err != nil {
 					return err
 				}
 				day = day.AddDate(0, 0, 7)
@@ -751,6 +748,28 @@ func (g *generator) titles(s Scale) error {
 		return err
 	}
 	return g.flush()
+}
+
+func (g *generator) stockPortraitEpisode() error {
+	key := PairedPortraitEpisode()
+	tx, err := g.db.BeginTx(g.ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(g.ctx, `UPDATE catalog_titles SET content_rating='TV-PG' WHERE key=?`, int64(key.Parent().Parent())); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(g.ctx, `DELETE FROM catalog_credits WHERE key=?`, int64(key)); err != nil {
+		return err
+	}
+	for n, name := range []string{"Fixture Guest Actor", "Fixture Lead Actor"} {
+		if _, err := tx.ExecContext(g.ctx, `INSERT INTO catalog_credits (key,person_tmdb,name,role,kind,ord,thumb) VALUES (?,?,?,'Actor','cast',?,'/p.jpg')`,
+			int64(key), int64(sharedFilmographyPerson+2+n), name, n); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (g *generator) sharedFilmographyCredit(key core.RatingKey) error {

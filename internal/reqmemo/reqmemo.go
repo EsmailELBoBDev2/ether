@@ -20,4 +20,5 @@ func Snapshot[T any](ctx context.Context, key string, load func() (T, error)) (T
 	return kit.Snapshot(ctx, key, load)
 }
 func Forget(ctx context.Context, key string)          { kit.Forget(ctx, key) }
+func ForgetSnapshot(ctx context.Context, key string)  { kit.ForgetSnapshot(ctx, key) }
 func ForgetPrefix(ctx context.Context, prefix string) { kit.ForgetPrefix(ctx, prefix) }

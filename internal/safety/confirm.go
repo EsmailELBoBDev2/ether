@@ -39,33 +39,13 @@ func (s *Service) PreviewPlayback(ctx context.Context, u *core.User, remote bool
 		return nil, core.PlaybackPolicyUnavailable
 	}
 	started := time.Now()
-	type previewPolicy struct {
-		user   *core.User
-		policy Policy
-	}
-	load := func() (previewPolicy, error) {
-		fresh, policy, _, err := readFreshPlayback(ctx, s.db, u)
-		return previewPolicy{fresh, policy}, err
-	}
-	var snapshot previewPolicy
-	var err error
-	if reqmemo.PageSnapshot(ctx) {
-		snapshot, err = reqmemo.Snapshot(ctx, fmt.Sprintf("safety:preview:%p:%d", s, u.ID), load)
-	} else {
-		snapshot, err = load()
-	}
+	fresh, policy, _, err := s.PageViewerPolicy(ctx, u)
 	if errors.Is(err, core.ErrUnauthorized) {
 		return nil, err
 	}
 	if err != nil {
 		return confirmFallback(ctx, s.Restricted(u))
 	}
-	merged := *u
-	merged.IsOwner = snapshot.user.IsOwner
-	merged.StreamLimit = snapshot.user.StreamLimit
-	merged.MaxContentRating = snapshot.user.MaxContentRating
-	merged.AllowedLibraries = slices.Clone(snapshot.user.AllowedLibraries)
-	fresh, policy := &merged, snapshot.policy
 	if !CanPlayWithPolicy(fresh, policy, remote, started) || !CanPlayWithPolicy(fresh, policy, remote, time.Now()) || !CanPlayWithPolicy(fresh, policy, remote, now) {
 		return nil, core.PlaybackRemoteDisabled
 	}
@@ -78,6 +58,42 @@ func (s *Service) PreviewPlayback(ctx context.Context, u *core.User, remote bool
 		}
 	}
 	return fresh, nil
+}
+
+// PageViewerPolicy shares durable viewer restrictions with other read-side
+// projections. Authorization callers still validate the epoch before serving.
+func (s *Service) PageViewerPolicy(ctx context.Context, u *core.User) (*core.User, Policy, int64, error) {
+	if !reqmemo.PageSnapshot(ctx) {
+		return readFreshPlayback(ctx, s.db, u)
+	}
+	type pagePolicy struct {
+		user   *core.User
+		policy Policy
+		epoch  int64
+	}
+	snapshot, err := reqmemo.Snapshot(ctx, s.pageViewerPolicyKey(u.ID), func() (pagePolicy, error) {
+		fresh, policy, epoch, err := readFreshPlayback(ctx, s.db, u)
+		return pagePolicy{fresh, policy, epoch}, err
+	})
+	if err != nil {
+		return nil, Policy{}, 0, err
+	}
+	merged := *u
+	merged.IsOwner = snapshot.user.IsOwner
+	merged.PlexRestricted = snapshot.user.PlexRestricted
+	merged.StreamLimit = snapshot.user.StreamLimit
+	merged.MaxContentRating = snapshot.user.MaxContentRating
+	merged.AllowedLibraries = slices.Clone(snapshot.user.AllowedLibraries)
+	return &merged, snapshot.policy, snapshot.epoch, nil
+}
+
+// ForgetPageViewerPolicy discards a snapshot rejected by an epoch check.
+func (s *Service) ForgetPageViewerPolicy(ctx context.Context, viewerID int64) {
+	reqmemo.ForgetSnapshot(ctx, s.pageViewerPolicyKey(viewerID))
+}
+
+func (s *Service) pageViewerPolicyKey(viewerID int64) string {
+	return fmt.Sprintf("safety:preview:%p:%d", s, viewerID)
 }
 
 func (s *Service) confirmPlayback(ctx context.Context, u *core.User, remote bool, now time.Time, admission bool) (*core.User, error) {
@@ -170,11 +186,11 @@ func confirmFallback(ctx context.Context, restricted bool) (*core.User, error) {
 }
 
 func readFreshPlayback(ctx context.Context, db *sql.DB, u *core.User) (*core.User, Policy, int64, error) {
-	var active, owner, streams int
+	var active, owner, streams, restricted int
 	var epoch int64
 	var rating, allowed, plexSecs, raw string
-	err := db.QueryRowContext(ctx, `SELECT active, is_owner, stream_limit, max_content_rating, allowed_libraries, plex_sections, COALESCE((SELECT policy FROM safety_policies WHERE user_id=auth_users.id), ''), e.generation
-		FROM auth_users CROSS JOIN viewer_policy_epoch e WHERE auth_users.id=? AND e.id=1`, u.ID).Scan(&active, &owner, &streams, &rating, &allowed, &plexSecs, &raw, &epoch)
+	err := db.QueryRowContext(ctx, `SELECT active, is_owner, stream_limit, restricted, max_content_rating, allowed_libraries, plex_sections, COALESCE((SELECT policy FROM safety_policies WHERE user_id=auth_users.id), ''), e.generation
+		FROM auth_users CROSS JOIN viewer_policy_epoch e WHERE auth_users.id=? AND e.id=1`, u.ID).Scan(&active, &owner, &streams, &restricted, &rating, &allowed, &plexSecs, &raw, &epoch)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, Policy{}, 0, core.PlaybackViewerMissing
 	}
@@ -195,6 +211,7 @@ func readFreshPlayback(ctx context.Context, db *sql.DB, u *core.User) (*core.Use
 	}
 	out := *u
 	out.IsOwner = owner == 1
+	out.PlexRestricted = restricted == 1
 	out.StreamLimit = streams
 	out.MaxContentRating = rating
 	var sections []core.LibraryID

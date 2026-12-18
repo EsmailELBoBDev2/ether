@@ -6,6 +6,8 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
+	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/safety"
 	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
@@ -56,20 +58,29 @@ func (a *App) beginPeopleRead(ctx context.Context, viewer *core.User) (experienc
 	if !matches {
 		return experience.PeopleRead{}, viewerpolicy.ErrChanged
 	}
-	epoch, err := viewerpolicy.Read(ctx, a.db)
-	if err != nil {
-		return experience.PeopleRead{}, err
+	// Artwork grants issued during a GET can share the durable restrictions
+	// already read by playback previews on the same detail page. A final
+	// epoch fence still protects the result, including on a retry.
+	page := reqmemo.PageSnapshot(ctx) && frontend.QuietIdentity(ctx)
+	var epoch int64
+	var owned *core.User
+	var policy safety.Policy
+	if page {
+		owned, policy, epoch, err = a.safety.PageViewerPolicy(ctx, viewer)
+	} else {
+		epoch, err = viewerpolicy.Read(ctx, a.db)
+		if err == nil {
+			owned, err = a.users.PolicyUser(ctx, viewer.ID)
+		}
+		if err == nil && owned != nil {
+			policy, err = a.safety.FreshPolicy(ctx, owned.ID)
+		}
 	}
-	owned, err := a.users.PolicyUser(ctx, viewer.ID)
 	if err != nil {
 		return experience.PeopleRead{}, err
 	}
 	if owned == nil || owned.ID != viewer.ID {
 		return experience.PeopleRead{}, core.ErrUnauthorized
-	}
-	policy, err := a.safety.FreshPolicy(ctx, owned.ID)
-	if err != nil {
-		return experience.PeopleRead{}, err
 	}
 	var facts core.TitleFacts
 	if len(policy.BlockedGenres) > 0 {
@@ -85,6 +96,12 @@ func (a *App) beginPeopleRead(ctx context.Context, viewer *core.User) (experienc
 	started := time.Now()
 	now := started.UTC()
 	version, clustered := lease.SharedVersion()
+	parentCtx := ctx
+	if page {
+		// Parent row facts can be shared inside this fenced proof. Use a new
+		// memo so earlier page stages and retries cannot seed the proof.
+		parentCtx = core.WithFreshSearchMemo(ctx)
+	}
 	access := experience.PeopleRead{
 		Viewer:     owned,
 		SectionFor: experienceVisibility(nil, nil, nil, nil, serverLibraries(a.spikeLibrary != nil)).SectionFor,
@@ -96,6 +113,9 @@ func (a *App) beginPeopleRead(ctx context.Context, viewer *core.User) (experienc
 			return a.catalog.CachedVisibleTitles(ctx, keys, cfg.Catalog, now, facts, needsAvailabilityFacts)
 		},
 		ParentTitles: func(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+			if page {
+				ctx = parentCtx
+			}
 			return a.catalog.CachedPeopleParents(ctx, keys, cfg.Catalog, now, facts, needsAvailabilityFacts)
 		},
 		PortraitTitles: func(ctx context.Context, refs []experience.PersonCreditRef) (map[core.RatingKey]core.Title, error) {
@@ -118,6 +138,9 @@ func (a *App) beginPeopleRead(ctx context.Context, viewer *core.User) (experienc
 				return viewerpolicy.ErrChanged
 			}
 			if err := viewerpolicy.CheckReadSnapshot(ctx, a.db, epoch, version, clustered); err != nil {
+				if page {
+					a.safety.ForgetPageViewerPolicy(ctx, viewer.ID)
+				}
 				return err
 			}
 			if !validPeopleReadTimes(started, time.Now()) || !evidence.Current() {

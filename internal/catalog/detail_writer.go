@@ -243,12 +243,25 @@ func containsChildTitle(keys []core.RatingKey) bool {
 	})
 }
 
+func containsMultipleShows(keys []core.RatingKey) bool {
+	var first core.RatingKey
+	for _, key := range keys {
+		if key.Kind() == core.KindShow {
+			if first != 0 && first != key {
+				return true
+			}
+			first = key
+		}
+	}
+	return false
+}
+
 // execTitleUpdate keeps standalone updates in autocommit unless the write
-// includes children and must acquire parent locks before running its SQL.
+// includes children or multiple shows and must acquire ordered show locks.
 // shows names the parents of children selected by show_key in the update.
 func (c *Catalog) execTitleUpdate(ctx context.Context, keys []core.RatingKey, shows []int64, query string, args ...any) (sql.Result, error) {
 	db := store.WorkDB(ctx, c.db)
-	if store.DialectOf(db) != store.Postgres || (len(shows) == 0 && !containsChildTitle(keys)) {
+	if store.DialectOf(db) != store.Postgres || (len(shows) == 0 && !containsChildTitle(keys) && !containsMultipleShows(keys)) {
 		return db.ExecContext(ctx, query, args...)
 	}
 	tx, err := db.BeginTx(ctx, nil)

@@ -23,15 +23,18 @@ const (
 // shutdownProgress is owned by Serve. Cleanup stays sequential: if a join
 // expires, the process must exit instead of closing resources still in use.
 type shutdownProgress struct {
-	mu         sync.Mutex
-	log        *slog.Logger
-	tracker    *startup.Tracker
-	deadline   *time.Timer
-	steps      []*shutdownStep
-	restarting func() bool
-	terminate  func(bool)
-	finished   bool
-	expired    bool
+	mu               sync.Mutex
+	log              *slog.Logger
+	tracker          *startup.Tracker
+	deadline         *time.Timer
+	startBackupDrain func() <-chan struct{}
+	backupDone       <-chan struct{}
+	started          bool
+	steps            []*shutdownStep
+	restarting       func() bool
+	terminate        func(bool)
+	finished         bool
+	expired          bool
 }
 
 type shutdownStep struct {
@@ -42,12 +45,30 @@ type shutdownStep struct {
 // beginLocked also covers the interval from cancellation until Run reaches
 // its shutdown path, for example if a ready server is still publishing itself.
 func (s *shutdownProgress) beginLocked() {
-	if s.finished || s.deadline != nil {
+	if s.finished || s.started {
 		return
 	}
-	s.deadline = time.AfterFunc(shutdownDeadline, func() { s.expire(nil) })
+	s.started = true
+	s.backupDone = s.startBackupDrain()
 	s.tracker.Set(startup.PhaseStopping)
-	s.tracker.SetStopWork(startup.StopWork{Kind: "services"})
+	if s.backupDone == nil {
+		s.tracker.SetStopWork(startup.StopWork{Kind: "services"})
+		s.armDeadlineLocked()
+		return
+	}
+	s.tracker.SetStopWork(startup.StopWork{Kind: "backup"})
+	go func(done <-chan struct{}) {
+		<-done
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if !s.finished && !s.expired {
+			s.armDeadlineLocked()
+		}
+	}(s.backupDone)
+}
+
+func (s *shutdownProgress) armDeadlineLocked() {
+	s.deadline = time.AfterFunc(shutdownDeadline, func() { s.expire(nil) })
 }
 
 func (s *shutdownProgress) finish() {
@@ -66,7 +87,7 @@ func (s *shutdownProgress) finish() {
 
 func (s *shutdownProgress) expire(step *shutdownStep) {
 	s.mu.Lock()
-	if s.finished || s.expired {
+	if s.finished || s.expired || (step == nil && s.deadline == nil) {
 		s.mu.Unlock()
 		return
 	}
@@ -148,14 +169,30 @@ func (a *App) stopStep(name string, work startup.StopWork, fn func()) {
 }
 
 func (a *App) drainHTTP(front *frontDoor, timeout time.Duration) {
-	work := startup.StopWork{Kind: "requests"}
-	if a.backups != nil && a.backups.Creating() {
-		work.Kind = "backup"
+	var backupDone <-chan struct{}
+	if s := a.shutdown; s != nil {
+		s.mu.Lock()
+		s.beginLocked()
+		backupDone = s.backupDone
+		s.mu.Unlock()
+	} else {
+		backupDone = a.backups.BeginShutdown()
 	}
-	a.stopStep("HTTP request drain", work, func() {
+	var mainIdle, consoleIdle <-chan struct{}
+	if backupDone != nil {
+		a.stopStep("close HTTP admission", startup.StopWork{Kind: "backup"}, func() {
+			mainIdle, consoleIdle = front.beginCloseGates()
+		})
+		<-backupDone
+	}
+	a.stopStep("HTTP request drain", startup.StopWork{Kind: "requests"}, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		front.closeGates(ctx)
+		if backupDone == nil {
+			front.closeGates(ctx)
+			return
+		}
+		drainGates(ctx, mainIdle, consoleIdle)
 	})
 }
 

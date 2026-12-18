@@ -71,7 +71,10 @@ type Service struct {
 	version         string
 	retain          int
 	mu              sync.Mutex
-	creating        atomic.Int64
+	requestMu       sync.Mutex
+	requests        int
+	requestsDone    chan struct{}
+	stopping        bool
 	// node is set on a clustered server (SetCluster).
 	node atomic.Pointer[Node]
 	// restoring serialises uploaded restores (Handler).
@@ -431,13 +434,39 @@ func hashReader(r io.Reader) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// Creating reports whether a requested snapshot is still in progress.
-func (s *Service) Creating() bool { return s.creating.Load() != 0 }
+// BeginShutdown stops admitting requested snapshots and returns a signal
+// for the requests already admitted, or nil when there are none.
+func (s *Service) BeginShutdown() <-chan struct{} {
+	if s == nil {
+		return nil
+	}
+	s.requestMu.Lock()
+	defer s.requestMu.Unlock()
+	s.stopping = true
+	return s.requestsDone
+}
 
 // Create takes a snapshot with everything, On Air media included.
 func (s *Service) Create(ctx context.Context) (Snapshot, error) {
-	s.creating.Add(1)
-	defer s.creating.Add(-1)
+	s.requestMu.Lock()
+	if s.stopping {
+		s.requestMu.Unlock()
+		return Snapshot{}, errBackupStopping
+	}
+	if s.requests == 0 {
+		s.requestsDone = make(chan struct{})
+	}
+	s.requests++
+	s.requestMu.Unlock()
+	defer func() {
+		s.requestMu.Lock()
+		defer s.requestMu.Unlock()
+		s.requests--
+		if s.requests == 0 {
+			close(s.requestsDone)
+			s.requestsDone = nil
+		}
+	}()
 	started := time.Now()
 	snap, dest, encrypted, err := s.createDetailed(ctx, true)
 	durMS := max(time.Since(started).Milliseconds(), int64(0))
@@ -499,11 +528,11 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 	if e := space.check(0); e != nil {
 		return out, e
 	}
-	stage, e := os.MkdirTemp(dir, ".snapshot-")
+	stage, cleanup, e := s.makeSnapshotStage(dir, shared)
 	if e != nil {
 		return out, e
 	}
-	defer os.RemoveAll(stage)
+	defer cleanup()
 	conf, e := os.ReadFile(s.configPath)
 	if e != nil {
 		return out, e
@@ -705,6 +734,9 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 	}
 	target := filepath.Join(dir, name)
 	if manifest.VaultPackCount > 0 {
+		if e = os.WriteFile(filepath.Join(stage, snapshotCompanion), []byte(name), 0600); e != nil {
+			return out, e
+		}
 		if e = os.Rename(filepath.Join(stage, "packs"), target+".packs"); e != nil {
 			return out, e
 		}

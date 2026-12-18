@@ -17,6 +17,9 @@ import (
 func (a *App) buildAdoption() {
 	a.backups = backup.New(a.db, a.cfg.Path(), filepath.Join(a.opts.DataDir, "backups"), 7)
 	a.backups.SetVersion(a.opts.Version)
+	if err := a.backups.CleanInterruptedSnapshots(); err != nil {
+		a.log.Warn("clean interrupted backups", "error", err)
+	}
 	if a.clustered() {
 		// Record which node holds each bundle (and allow a shared backup
 		// directory): scheduled backups run on whichever node leads.

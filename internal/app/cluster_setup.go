@@ -145,8 +145,9 @@ func serveWithConstructor(ctx context.Context, opts Options, construct func(cont
 		}
 		cleanServiceStop := service.UseShutdownWatchdog(ctx)
 		a.shutdown = &shutdownProgress{
-			tracker: front.tracker,
-			log:     a.log,
+			tracker:          front.tracker,
+			log:              a.log,
+			startBackupDrain: a.backups.BeginShutdown,
 			restarting: func() bool {
 				return errors.Is(a.runResult(), service.ErrRestartRequested)
 			},

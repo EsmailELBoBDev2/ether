@@ -34,7 +34,7 @@ func (p *pool) recordAccountCooldown(err error) error {
 		return nil
 	}
 	now := p.brk.now()
-	delay := 30 * time.Second
+	var delay time.Duration
 	if match := retryDelayPattern.FindStringSubmatch(reply.Msg); len(match) != 0 {
 		if parsed, ok := retryafter.Parse(match[1], now, maxAccountCooldown); ok {
 			switch unit := strings.ToLower(match[2]); {
@@ -45,11 +45,9 @@ func (p *pool) recordAccountCooldown(err error) error {
 			}
 			delay = max(time.Second, parsed)
 		}
-	} else if reply.Code != http.StatusTooManyRequests {
-		return nil
 	}
 	name := providerLabel(p.cfg)
-	cooldown, started := p.brk.pauseAccount(name, now.Add(delay))
+	cooldown, started := p.brk.pauseAccount(name, delay)
 	if started {
 		p.log.Warn("Usenet account asked Ether to slow down", "retry_at", cooldown.Until)
 		if p.o != nil && p.o.Events != nil {
@@ -62,10 +60,18 @@ func (p *pool) recordAccountCooldown(err error) error {
 	return cooldown
 }
 
-func (b *breaker) pauseAccount(name string, until time.Time) (*core.SourceCooldownError, bool) {
+func (b *breaker) pauseAccount(name string, delay time.Duration) (*core.SourceCooldownError, bool) {
 	b.mu.Lock()
-	started := !b.now().Before(b.rateUntil)
-	if until.After(b.rateUntil) {
+	now := b.now()
+	started := !now.Before(b.rateUntil)
+	// Concurrent refusals during one cooldown share the same backoff step.
+	if started {
+		b.rateBackoff = cappedDouble(b.rateBackoff, b.minBackoff, b.maxBackoff)
+		if delay == 0 {
+			delay = b.rateBackoff
+		}
+	}
+	if until := now.Add(delay); delay > 0 && until.After(b.rateUntil) {
 		b.rateUntil = until
 		b.rateName = name
 		b.signalLocked()

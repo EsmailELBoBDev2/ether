@@ -69,6 +69,7 @@ type breaker struct {
 	commandFailures     int
 	commandUntil        time.Time
 	rateUntil           time.Time
+	rateBackoff         time.Duration
 	rateRecovered       time.Time
 	onThrottleRecovered func(time.Time)
 	rateName            string
@@ -291,6 +292,7 @@ func (b *breaker) bodyOK(probeID uint64) {
 	now := b.now()
 	if !b.rateUntil.IsZero() && !now.Before(b.rateUntil) && b.rateUntil.After(b.rateRecovered) {
 		b.rateRecovered = now
+		b.rateBackoff = 0
 		recoveredAt = now
 	}
 	var prevErr string

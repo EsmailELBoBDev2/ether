@@ -3,11 +3,7 @@ package catalog
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"math"
-	"time"
-
-	"github.com/braedonsaunders/ether/internal/store"
 )
 
 const shortLiteralBatch = 256
@@ -99,69 +95,40 @@ func (index shortLiteralIndex) writeRows(ctx context.Context, tx *sql.Tx, query 
 	return len(ids), lastID, nil
 }
 
-func (index shortLiteralIndex) catchUpBatch(ctx context.Context, db *sql.DB) (bool, error) {
-	var hasWork bool
-	if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM catalog_short_bootstrap WHERE kind=?) OR EXISTS(SELECT 1 FROM "+index.pending+")", index.kind).Scan(&hasWork); err != nil || !hasWork {
-		return false, err
-	}
-	if err := store.WaitWALBudget(ctx, db); err != nil {
-		return false, err
-	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback()
-
-	var nextID sql.NullInt64
-	if err := tx.QueryRowContext(ctx, "SELECT (SELECT next_id FROM catalog_short_bootstrap WHERE kind=?)", index.kind).Scan(&nextID); err != nil {
-		return false, err
-	}
-	if nextID.Valid {
-		query := "SELECT " + index.id + "," + index.fields + " FROM " + index.source +
-			" WHERE " + index.id + ">=? ORDER BY " + index.id + " LIMIT ?"
-		n, lastID, err := index.writeRows(ctx, tx, query, nextID.Int64, shortLiteralBatch)
-		if err != nil {
-			return false, err
+// migrateShortLiteralIndex completes the old bootstrap cursor and any
+// invalidations already present on disk. SQLite publishes the data and the
+// migration's completion marker together, so an interrupted upgrade can retry.
+func migrateShortLiteralIndex(ctx context.Context, tx *sql.Tx) error {
+	for _, index := range []shortLiteralIndex{shortLiteralTitle, shortLiteralAlt} {
+		var nextID sql.NullInt64
+		if err := tx.QueryRowContext(ctx, "SELECT (SELECT next_id FROM catalog_short_bootstrap WHERE kind=?)", index.kind).Scan(&nextID); err != nil {
+			return err
 		}
-		if n < shortLiteralBatch || lastID == math.MaxInt64 {
-			_, err = tx.ExecContext(ctx, "DELETE FROM catalog_short_bootstrap WHERE kind=?", index.kind)
-		} else {
-			_, err = tx.ExecContext(ctx, "UPDATE catalog_short_bootstrap SET next_id=? WHERE kind=?", lastID+1, index.kind)
-		}
-		if err != nil {
-			return false, err
-		}
-	}
-	if _, _, err := index.writeRows(ctx, tx, index.pendingSelect()+" ORDER BY p.id LIMIT ?", shortLiteralBatch); err != nil {
-		return false, err
-	}
-	return true, tx.Commit()
-}
-
-func (c *Catalog) catchUpShortLiteralLoop(ctx context.Context) {
-	for ctx.Err() == nil {
-		worked := false
-		delay := 5 * time.Second
-		for _, index := range []shortLiteralIndex{shortLiteralTitle, shortLiteralAlt} {
-			didWork, err := index.catchUpBatch(ctx, c.db)
+		for nextID.Valid {
+			query := "SELECT " + index.id + "," + index.fields + " FROM " + index.source + " AS src" +
+				" WHERE " + index.id + ">=? AND NOT EXISTS (SELECT 1 FROM " + index.fts + " f WHERE f.rowid=src." + index.id + ")" +
+				" ORDER BY " + index.id + " LIMIT ?"
+			n, lastID, err := index.writeRows(ctx, tx, query, nextID.Int64, shortLiteralBatch)
 			if err != nil {
-				if ctx.Err() == nil {
-					c.log.Warn("catalog: catch up literal search", "err", fmt.Errorf("%s: %w", index.fts, err))
-				}
-				continue
+				return err
 			}
-			worked = worked || didWork
+			if n < shortLiteralBatch || lastID == math.MaxInt64 {
+				if _, err := tx.ExecContext(ctx, "DELETE FROM catalog_short_bootstrap WHERE kind=?", index.kind); err != nil {
+					return err
+				}
+				break
+			}
+			nextID.Int64 = lastID + 1
 		}
-		if worked {
-			delay = 10 * time.Millisecond
-		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
+		for {
+			n, _, err := index.writeRows(ctx, tx, index.pendingSelect()+" ORDER BY p.id LIMIT ?", shortLiteralBatch)
+			if err != nil {
+				return err
+			}
+			if n < shortLiteralBatch {
+				break
+			}
 		}
 	}
+	return nil
 }

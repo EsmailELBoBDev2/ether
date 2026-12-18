@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/store"
 )
 
 type gateCarryReview struct {
@@ -108,7 +107,7 @@ func (s *Service) publishCarryReview(ctx context.Context, input discoverySnapsho
 	if err := s.recordPlayableEpisodes(ctx, keys, input.now); err != nil {
 		return false, err
 	}
-	tx, finish, err := store.BeginJoinedTx(ctx, s.db)
+	tx, finish, err := s.beginPolicyWrite(ctx, input.gatePolicy)
 	if err != nil {
 		return false, err
 	}

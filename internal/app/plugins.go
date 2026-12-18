@@ -620,9 +620,11 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	cachePut, cacheOpen, cacheDelete := blobs.HostBackends(kindCatalog.QuotaFor)
 	cachePartial := blobs.HostPartialBackend(kindCatalog.QuotaFor)
 	adapterTickets := frontendadapter.NewTicketIssuer()
-	var admitUsenetCheck func(ctx context.Context, pluginID string) (context.Context, func(), time.Time, error)
-	if a.availability != nil {
-		admitUsenetCheck = a.availability.AdmitPluginUsenetCheck
+	admitUsenetCheck := func(ctx context.Context, pluginID string) (context.Context, func(), time.Time, error) {
+		if avail := a.availabilityLive.Load(); avail != nil {
+			return avail.AdmitPluginUsenetCheck(ctx, pluginID)
+		}
+		return nil, nil, time.Time{}, plugins.ErrUnavailable
 	}
 	mgr.SetKindBackends(plugins.KindBackends{
 		CacheLimit: func(pluginID, libraryKey string) int64 {

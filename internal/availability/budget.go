@@ -79,7 +79,7 @@ func (s *Service) budgetContext(ctx context.Context, kind requestKind) context.C
 			}
 		}
 		budgets := s.budgets()
-		sources := s.d.Feeds.FeedSources()
+		sources := s.feedSources()
 		receipt := core.BackgroundReceiptFrom(ctx)
 		if f, ok := sourceByID(sources, source); ok && resource == "hit" {
 			// Stage hand-backs locally until every allowance and the pacing
@@ -240,7 +240,7 @@ func (s *Service) pageRoom(ctx context.Context, f core.ReleaseFeed, budgets conf
 		}
 	}
 	var feeds []core.ReleaseFeed
-	for _, src := range s.d.Feeds.FeedSources() {
+	for _, src := range s.feedSources() {
 		if !src.UnlimitedDailyLimit || budgets.CustomBudgets() {
 			feeds = append(feeds, src)
 		}

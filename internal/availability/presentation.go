@@ -87,7 +87,7 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	if s.d.Active != nil && s.d.Active() && c.Verify {
 		out.Message = "Source checks are paused while playback is active; feed monitoring can continue."
 	}
-	feeds := s.d.Feeds.FeedSources()
+	feeds := s.feedSources()
 	feedRows, err := s.consoleFeedRows(ctx, feeds)
 	if err != nil {
 		return out, err
@@ -415,15 +415,28 @@ func (s *Service) homeKeys(ctx context.Context, input discoverySnapshot, window 
 			from += " INDEXED BY availability_releases_home_order"
 		}
 		now := input.now.Unix()
-		rows, err := store.QueryRead(ctx, db, `SELECT a.rating_key FROM `+from+`
- WHERE a.state='verified' AND a.policy=? AND a.first_verified BETWEEN ? AND ?
+		policyKeys := func(policy string) string {
+			return `SELECT a.rating_key,a.first_verified FROM ` + from + `
+ WHERE a.state='verified' AND a.policy=` + policy + ` AND a.first_verified BETWEEN ? AND ?
  AND ((a.rating_key>=? AND a.rating_key<?) OR (a.rating_key>=? AND a.rating_key<?))
  AND NOT EXISTS (SELECT 1 FROM availability_releases b
   WHERE b.state='verified' AND b.policy=a.policy AND b.rating_key=a.rating_key
   AND b.first_verified<=? AND (b.first_verified,b.id,b.source_id)>(a.first_verified,a.id,a.source_id)
   LIMIT 1 OFFSET 0)
- ORDER BY a.first_verified DESC,a.rating_key LIMIT 1000`,
-			input.policy, window.cutoff(input.now).Unix(), now, lo, hi, extraLo, extraHi, now)
+ ORDER BY a.first_verified DESC,a.rating_key LIMIT 1000`
+		}
+		// Bound both indexed reads before merging their title sets. If a
+		// title appears under both stamps, keep its newest verification.
+		query := `WITH current_keys AS (` + policyKeys("?") + `),
+ previous_keys AS (` + policyKeys("(SELECT previous_policy FROM availability_home_policy_aliases WHERE current_policy=?)") + `)
+ SELECT rating_key FROM (
+  SELECT rating_key,first_verified FROM current_keys
+  UNION ALL
+  SELECT rating_key,first_verified FROM previous_keys
+ ) home_keys
+ GROUP BY rating_key ORDER BY MAX(first_verified) DESC,rating_key LIMIT 1000`
+		args := []any{input.policy, window.cutoff(input.now).Unix(), now, lo, hi, extraLo, extraHi, now}
+		rows, err := store.QueryRead(ctx, db, query, append(args, args...)...)
 		if err != nil {
 			return nil, err
 		}

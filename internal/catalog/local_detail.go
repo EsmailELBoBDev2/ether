@@ -147,7 +147,13 @@ func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core
 	repair := func(bg context.Context) error {
 		return c.fetchShowDetails(bg, show.Key.TMDB())
 	}
-	read := func() ([]core.Title, error) { return c.showSeasonsFromMirror(ctx, show, true) }
+	read := func() ([]core.Title, error) {
+		items, derived, err := c.showSeasonsFromMirror(ctx, show, true)
+		if derived && !c.refreshMissed(refresh) {
+			_ = c.hydrate(ctx, refresh, 0, repair)
+		}
+		return items, err
+	}
 	items, err := read()
 	if err != nil {
 		return nil, err
@@ -176,7 +182,7 @@ func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core
 				}
 				return items, ctx.Err()
 			}
-			err := c.refreshMissError(refresh)
+			err = c.refreshMissError(refresh)
 			if err == nil {
 				err = c.waitForPublication(ctx, refresh, func(bg context.Context) error {
 					if stored, err := hasSummaries(bg); stored || err != nil {
@@ -218,10 +224,10 @@ func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core
 	return items, nil
 }
 
-func (c *Catalog) showSeasonsFromMirror(ctx context.Context, show *core.Title, includeSummaries bool) ([]core.Title, error) {
+func (c *Catalog) showSeasonsFromMirror(ctx context.Context, show *core.Title, includeSummaries bool) ([]core.Title, bool, error) {
 	items, err := c.seasonsOfShowMode(ctx, show.Key.TMDB(), includeSummaries)
 	if err != nil || show.Key.Allocated() || show.ManualType != "" {
-		return items, err
+		return items, false, err
 	}
 	regular := 0
 	for _, item := range items {
@@ -230,15 +236,15 @@ func (c *Catalog) showSeasonsFromMirror(ctx context.Context, show *core.Title, i
 		}
 	}
 	if len(items) > 0 && regular >= show.ChildCount {
-		return items, nil
+		return items, false, nil
 	}
 	derived, err := c.seasonsFromStoredEpisodes(ctx, *show, nil)
 	if err != nil || len(derived) == 0 {
-		return items, err
+		return items, false, err
 	}
 	items = append(items, derived...)
 	sort.Slice(items, func(i, j int) bool { return items[i].Season < items[j].Season })
-	return items, nil
+	return items, true, nil
 }
 
 // Legacy mirrors can have episodes without a season row. Build the missing
@@ -407,19 +413,19 @@ func (c *Catalog) seasonPageReady(ctx context.Context, key core.RatingKey) (bool
 }
 
 func (c *Catalog) ensureSeasonPage(ctx context.Context, key core.RatingKey) error {
-	if !c.TMDBConfigured() {
-		return nil
-	}
 	// Keep the outcome, including a pending fill, for this request.
 	// A parent metadata lookup and its children share one wait.
 	type result struct{ err error }
 	page, _ := reqmemo.Do(ctx, fmt.Sprintf("catalog:ensure-season-page:%p:%d", c, key), func() (result, error) {
-		return result{err: c.fillSeasonPage(ctx, key)}, nil
+		return result{err: c.fillSeasonPage(ctx, key, true)}, nil
 	})
 	return page.err
 }
 
-func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey) error {
+func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey, serveStored bool) error {
+	if !c.TMDBConfigured() {
+		return nil
+	}
 	ready, err := c.seasonPageReady(ctx, key)
 	if err != nil {
 		return err
@@ -436,18 +442,20 @@ func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey) error 
 		}
 		return c.writeSeasonPage(bg, key)
 	}
-	var available bool
-	err = c.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_titles`+c.indexedBy("catalog_titles_show")+`
-		WHERE show_key=? AND season=? AND type IN ('season','episode') AND key<5000000000000000)`,
-		key.Parent(), key.Season()).Scan(&available)
-	if err != nil {
-		return err
-	}
-	if available {
-		if !c.refreshMissed(refresh) {
-			_ = c.hydrate(ctx, refresh, 0, fetch)
+	if serveStored {
+		var available bool
+		err = c.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_titles`+c.indexedBy("catalog_titles_show")+`
+			WHERE show_key=? AND season=? AND type IN ('season','episode') AND key<5000000000000000)`,
+			key.Parent(), key.Season()).Scan(&available)
+		if err != nil {
+			return err
 		}
-		return nil
+		if available {
+			if !c.refreshMissed(refresh) {
+				_ = c.hydrate(ctx, refresh, 0, fetch)
+			}
+			return nil
+		}
 	}
 	if miss := c.refreshMissError(refresh); miss != nil {
 		return coldPublicationError(miss)

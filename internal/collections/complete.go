@@ -12,14 +12,14 @@ import (
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
 )
 
-// ListComplete builds every eligible collection or returns an error. Unlike
-// List, it never suppresses refresh or franchise-list failures; consumers that
-// advertise an exact total must not use a partial result.
+// ListComplete lists every eligible collection that can be served. A row
+// waiting for its first build contributes no visible members to the total.
+// Other read failures propagate so callers can report an accurate total.
 func (s *Service) ListComplete(ctx context.Context, user *core.User, typ core.MediaType) ([]core.Collection, error) {
 	return s.listCompleteUntil(ctx, user, typ, nil)
 }
 
-// ListOwnedComplete builds every eligible non-franchise collection (built-in,
+// ListOwnedComplete lists eligible non-franchise collections (built-in,
 // owner and ephemeral) without materializing TMDB franchises, and reports
 // whether TMDB franchises also belong to typ for this server configuration.
 func (s *Service) ListOwnedComplete(ctx context.Context, user *core.User, typ core.MediaType) ([]core.Collection, bool, error) {
@@ -273,7 +273,7 @@ func (s *Service) servedMembersBatch(ctx context.Context, rows []*specRow, user 
 			continue
 		}
 		ms, err := s.membersFor(ctx, row, true)
-		if errors.Is(err, errNotBuilt) && core.PublishedCollectionReads(ctx) {
+		if errors.Is(err, errNotBuilt) {
 			dynamic[i] = true // There is no published membership to include yet.
 			continue
 		}
@@ -405,6 +405,9 @@ func (s *Service) listCompleteUntil(ctx context.Context, user *core.User, typ co
 				continue
 			}
 			keys, ms, err := s.serveWithMembers(ctx, row, user, true)
+			if errors.Is(err, errNotBuilt) {
+				continue
+			}
 			if err != nil {
 				return nil, fmt.Errorf("collections: complete list: %w", err)
 			}

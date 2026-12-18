@@ -96,9 +96,14 @@ func (s *Service) homeItems(ctx context.Context, viewer *core.User, limit int, r
 	media, _ := ctx.Value(homeMediaKey{}).(core.MediaType)
 	var predicates []string
 	var filters []any
-	if media == core.TypeMovie || media == core.TypeShow {
+	switch media {
+	case core.TypeMovie:
 		predicates = append(predicates, "media=?")
 		filters = append(filters, media)
+	case core.TypeShow:
+		// Match SectionView: TV sections include saved seasons and episodes.
+		predicates = append(predicates, "media IN (?,?,?)")
+		filters = append(filters, core.TypeShow, core.TypeSeason, core.TypeEpisode)
 	}
 	if s.o.HomeMembership != nil {
 		scoped, _ := ctx.Value(homeLibraryKey{}).(core.LibraryID)

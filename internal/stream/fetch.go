@@ -151,8 +151,12 @@ func (e *Engine) segmentRaw(ctx context.Context, rel *release, pf *postedFile, i
 		fo.burstUntil = time.Time{}
 	}
 	if prio == core.PriorityLive {
-		if seg, handled, err := e.hedgeSpeculative(ctx, rel, pf, i, fo); handled {
+		independent := false
+		if seg, handled, err := e.hedgeSpeculative(ctx, rel, pf, i, fo, &independent); handled {
 			return seg, err
+		}
+		if independent {
+			ctx = core.WithIndependentUsenetLive(ctx)
 		}
 		if e.testHook != nil {
 			e.testHook(hookAfterHedge, prio)
@@ -281,6 +285,9 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 			parent = core.WithInterruptiblePrefetch(parent)
 		}
 		if prio == core.PriorityLive {
+			if core.IndependentUsenetLive(ctx) {
+				parent = core.WithIndependentUsenetLive(parent)
+			}
 			if admit := core.UsenetRead(ctx); admit != nil {
 				parent = core.WithUsenetRead(parent, admit)
 			}
@@ -458,7 +465,7 @@ func (e *Engine) setFlightBackoff(fl *flight, err error) {
 // window, saving a duplicate article without sacrificing a reserved live lane.
 const liveHedgeDelay = 250 * time.Millisecond
 
-func (e *Engine) hedgeSpeculative(ctx context.Context, rel *release, pf *postedFile, i int, fo fetchOpts) (*segData, bool, error) {
+func (e *Engine) hedgeSpeculative(ctx context.Context, rel *release, pf *postedFile, i int, fo fetchOpts, independent *bool) (*segData, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, true, err
 	}
@@ -513,6 +520,7 @@ func (e *Engine) hedgeSpeculative(ctx context.Context, rel *release, pf *postedF
 		select {
 		case <-lower.decoded:
 		default:
+			*independent = lower.encoderWarm
 			return nil, false, nil
 		}
 	case <-ctx.Done():

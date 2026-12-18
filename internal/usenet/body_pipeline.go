@@ -47,6 +47,12 @@ type bodyFlight struct {
 	// front closes when a tail's earlier reply arrives; made only for a
 	// caller that waits on it. Guarded by bodyMu.
 	front chan struct{}
+
+	// Connection assignment ends spillover for this flight. Both fields are
+	// guarded by bodyMu.
+	connected  bool
+	connecting chan struct{}
+	hasSlot    atomic.Bool
 }
 
 type progressiveBodyContext struct {
@@ -109,11 +115,15 @@ func (p *pool) noteBodyTimeout(ctx context.Context, err error) {
 
 func (p *pool) bodyOnce(ctx context.Context, key bodyKey, speculative bool, progress *core.ArticleProgress) (part *yenc.Part, wire int64, err error) {
 	prio := key.prio
+	releaseClaim, _ := ctx.Value(bodySpillClaimKey{}).(func())
 	// Joining transmitted work does not need another admission slot. In
 	// particular, a speculative queue cannot delay this inexpensive join.
 	p.bodyMu.Lock()
 	if f := p.joinBodyLocked(key, speculative); f != nil {
 		p.bodyMu.Unlock()
+		if releaseClaim != nil {
+			releaseClaim()
+		}
 		noteJoinedBody(ctx)
 		return p.waitBody(ctx, key, f)
 	}
@@ -180,6 +190,9 @@ func (p *pool) bodyOnce(ctx context.Context, key bodyKey, speculative bool, prog
 		p.mu.Unlock()
 	}
 	p.bodyMu.Unlock()
+	if releaseClaim != nil {
+		releaseClaim()
+	}
 	return p.waitBody(ctx, key, f)
 }
 
@@ -274,38 +287,72 @@ func (p *pool) waitBody(ctx context.Context, key bodyKey, f *bodyFlight) (*yenc.
 	if p.leaveTail(wait, key, f) {
 		return nil, 0, errLeaveSpeculative
 	}
-	select {
-	case <-wait.Done():
+	canSpill, _ := ctx.Value(bodyCapacitySpillKey{}).(func(undo bool) bool)
+	var connected <-chan struct{}
+	if canSpill != nil && key.prio == f.key.prio {
 		p.bodyMu.Lock()
-		f.waiters--
-		if key.prio == core.PriorityLive && f.key.prio != core.PriorityLive {
-			f.liveWaiters--
-		}
-		// A BODY already sent for an article delivered by another fetch is
-		// read and discarded rather than cut, which would break the socket.
-		if f.waiters == 0 && !(f.started && errors.Is(context.Cause(ctx), core.ErrArticleSuperseded)) {
-			f.cancel(context.Cause(ctx))
+		if !f.connected {
+			if f.connecting == nil {
+				f.connecting = make(chan struct{})
+			}
+			connected = f.connecting
 		}
 		p.bodyMu.Unlock()
-		if ctx.Err() == nil {
-			return nil, maxEncodedBody(p.o.MaxArticleSize), errLeaveSpeculative
+	}
+	for {
+		var capacity <-chan struct{}
+		if connected != nil {
+			capacity = p.bodyCapacityWake()
+			if wait.Err() == nil && !f.hasSlot.Load() && p.bodyAtConnectionLimit() && canSpill(false) {
+				p.bodyMu.Lock()
+				if !f.connected && !f.hasSlot.Load() && f.ctx.Err() == nil {
+					f.waiters--
+					if f.waiters == 0 {
+						f.cancel(errBodyCapacitySpill)
+					}
+					p.bodyMu.Unlock()
+					return nil, 0, errBodyCapacitySpill
+				}
+				p.bodyMu.Unlock()
+				canSpill(true) // the flight stays here; free the backup claim now
+			}
 		}
-		return nil, maxEncodedBody(p.o.MaxArticleSize), ctx.Err()
-	case <-f.done:
-		if out, ok := ctx.Value(poolWaitKey{}).(*time.Duration); ok && out != nil {
-			*out = f.poolWait
+		select {
+		case <-connected:
+			connected = nil
+		case <-capacity:
+		case <-wait.Done():
+			p.bodyMu.Lock()
+			f.waiters--
+			if key.prio == core.PriorityLive && f.key.prio != core.PriorityLive {
+				f.liveWaiters--
+			}
+			// A BODY already sent for an article delivered by another fetch is
+			// read and discarded rather than cut, which would break the socket.
+			if f.waiters == 0 && !(f.started && errors.Is(context.Cause(ctx), core.ErrArticleSuperseded)) {
+				f.cancel(context.Cause(ctx))
+			}
+			p.bodyMu.Unlock()
+			if ctx.Err() == nil {
+				return nil, maxEncodedBody(p.o.MaxArticleSize), errLeaveSpeculative
+			}
+			return nil, maxEncodedBody(p.o.MaxArticleSize), ctx.Err()
+		case <-f.done:
+			if out, ok := ctx.Value(poolWaitKey{}).(*time.Duration); ok && out != nil {
+				*out = f.poolWait
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, f.wire, err
+			}
+			if f.shared && f.part != nil {
+				// Consumers historically own the returned bytes. Dedup must not introduce
+				// aliasing between viewers, including one mutating while another reads.
+				part := *f.part
+				part.Data = bytes.Clone(part.Data)
+				return &part, f.wire, f.err
+			}
+			return f.part, f.wire, f.err
 		}
-		if err := ctx.Err(); err != nil {
-			return nil, f.wire, err
-		}
-		if f.shared && f.part != nil {
-			// Consumers historically own the returned bytes. Dedup must not introduce
-			// aliasing between viewers, including one mutating while another reads.
-			part := *f.part
-			part.Data = bytes.Clone(part.Data)
-			return &part, f.wire, f.err
-		}
-		return f.part, f.wire, f.err
 	}
 }
 
@@ -412,7 +459,7 @@ func (p *pool) bodyWorker(prio core.Priority) {
 			commandCtx, yield = context.WithCancelCause(f.ctx)
 			getCtx, yieldPtr = commandCtx, &yield
 		}
-		c, err := p.getFor(getCtx, prio, true, yieldPtr)
+		c, err := p.getFor(getCtx, prio, f, yieldPtr)
 		if !waitStart.IsZero() {
 			f.poolWait = time.Since(waitStart)
 		}
@@ -444,6 +491,15 @@ func (p *pool) bodyWorker(prio core.Priority) {
 		// Never add speculative work to an occupied socket while more urgent work
 		// waits. Prefetch runs one command at a time so playback can reclaim its socket.
 		p.bodyMu.Lock()
+		if err := f.ctx.Err(); err != nil {
+			p.bodyMu.Unlock()
+			p.put(c, prio)
+			if yield != nil {
+				yield(nil)
+			}
+			p.completeBody(f, nil, err)
+			continue
+		}
 		ss := p.sem.stats()
 		if prio == core.PriorityReadahead {
 			if !time.Now().Before(burstUntil(f.ctx)) {
@@ -510,6 +566,13 @@ func (p *pool) bodyWorker(prio core.Priority) {
 			}
 		}
 		p.bodyQueue[prio] = q
+		for _, flight := range batch {
+			flight.connected = true
+			if flight.connecting != nil {
+				close(flight.connecting)
+				flight.connecting = nil
+			}
+		}
 		p.bodyMu.Unlock()
 		p.runBodyBatchContext(commandCtx, c, batch, prio)
 		if yield != nil {

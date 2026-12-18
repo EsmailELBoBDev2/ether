@@ -1465,17 +1465,31 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 		prevReason  string
 	)
 	debug := debuggate.Enabled(ctx, f.log)
-	for _, p := range pools {
+	var claim func()
+providers:
+	for i := 0; i < len(pools); i++ {
+		p := pools[i]
+		releaseClaim := claim
+		claim = nil
 		if slices.Contains(known, p.key) {
+			if releaseClaim != nil {
+				releaseClaim()
+			}
 			answered++
 			missing++
 			continue
 		}
 		if err := p.brk.accountCooldown(); err != nil {
+			if releaseClaim != nil {
+				releaseClaim()
+			}
 			cooldown.Add(err)
 			continue
 		}
 		if err := p.brk.allow(); errors.Is(err, ErrProviderDisabled) {
+			if releaseClaim != nil {
+				releaseClaim()
+			}
 			lastErr = fmt.Errorf("%s: %w", providerLabel(p.cfg), err)
 			if debug {
 				prevReason = "disabled"
@@ -1494,9 +1508,40 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 		if p == spill && (p.cfg.Backfill || p.cfg.Metered) {
 			attemptCtx = context.WithValue(ctx, throughputPromotionKey{}, true)
 		}
+		if releaseClaim != nil {
+			attemptCtx = context.WithValue(attemptCtx, bodySpillClaimKey{}, releaseClaim)
+		}
+		backup := -1
+		var releaseBackup func()
+		if kind == "fetch-body" && req.joinable != nil && !p.cfg.Backfill &&
+			slices.ContainsFunc(pools[i+1:], func(q *pool) bool {
+				return !q.cfg.Backfill && q.cfg.Priority > p.cfg.Priority
+			}) {
+			attemptCtx = context.WithValue(attemptCtx, bodyCapacitySpillKey{}, func(undo bool) bool {
+				if undo {
+					if releaseBackup != nil {
+						releaseBackup()
+						backup, releaseBackup = -1, nil
+					}
+					return false
+				}
+				if releaseBackup == nil {
+					backup, releaseBackup = claimBodySpill(ctx, p, req.prio, pools[i+1:], known)
+				}
+				return backup >= 0
+			})
+		}
 	attempts:
 		for attempt := 0; attempt <= f.o.Retries; attempt++ {
 			err := op(attemptCtx, p)
+			if releaseClaim != nil {
+				releaseClaim()
+			}
+			cerr := ctxErr(ctx)
+			if releaseBackup != nil && (err != errBodyCapacitySpill || cerr != nil) {
+				releaseBackup()
+				releaseBackup = nil
+			}
 			if err == nil {
 				if kind == "body" || kind == "fetch-body" {
 					evidence.NoteHost(p.cfg.Host)
@@ -1516,7 +1561,7 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 				}
 				return nil
 			}
-			if cerr := ctxErr(ctx); cerr != nil {
+			if cerr != nil {
 				if lastErr != nil || corrupt != nil || cooldown.Failure() != nil ||
 					lastMissing != nil && !errors.Is(lastMissing, ErrNoSuchArticle) {
 					core.StatTraceFrom(ctx).Update(func(s *core.StatTraceStats) { s.Undecided = true })
@@ -1524,6 +1569,20 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 				return cerr
 			}
 			switch {
+			case err == errBodyCapacitySpill:
+				// Keep the primary in the fallback chain if the backup fails.
+				answered--
+				if lacking != nil {
+					asked = asked[:len(asked)-1]
+				}
+				spill = pools[i+1+backup]
+				claim = releaseBackup
+				pools = slices.Concat(pools[:i], promotePool(pools[i:], backup+1))
+				if debug {
+					prevReason = "connection_limit"
+				}
+				i--
+				continue providers
 			case errors.Is(err, errSpeculativePause):
 				lastErr = fmt.Errorf("%s: %w", providerLabel(p.cfg), err)
 				break attempts

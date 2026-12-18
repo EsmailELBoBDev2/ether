@@ -40,6 +40,7 @@ type prioSem struct {
 	prefetchBodies map[*context.CancelCauseFunc]struct{}
 	onSaturated    func(active, maxConns, waiting int)
 	onPlaybackWait func(core.PlaybackRead, time.Duration, int, int, int)
+	onRelease      func()
 }
 
 type semWaiter struct {
@@ -336,6 +337,9 @@ func (s *prioSem) Release(prio core.Priority) {
 	}
 	s.dispatchLocked()
 	s.mu.Unlock()
+	if s.onRelease != nil {
+		s.onRelease()
+	}
 }
 
 // dispatchLocked hands free slots to waiters, most urgent class first.

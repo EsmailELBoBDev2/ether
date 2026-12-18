@@ -791,10 +791,14 @@ func (e *Engine) Taste(ctx context.Context, user *core.User) (*core.TasteProfile
 	}
 	ts := e.detailedTaste(ctx, e.readyViewerModel(ctx, user))
 	if ts == nil {
-		var err error
-		if ts, _, err = e.buildTaste(ctx, *user); err != nil {
+		e.ensureModel(user.ID)
+		// The editor still needs the saved corrections to compute its
+		// conditional-write token while the taste publication is pending.
+		overrides, err := e.store.overrides(ctx, user.ID)
+		if err != nil {
 			return nil, err
 		}
+		ts = &Taste{UserID: user.ID, Overrides: overrides}
 	}
 	return ts.Profile(e.opts.ImageURL), nil
 }
@@ -1040,20 +1044,27 @@ func (e *Engine) ViewerStats(ctx context.Context, userIDs []int64) (map[int64]co
 	if err != nil {
 		return nil, err
 	}
-	if e.viewerStatsWake != nil && (!present || e.now().Sub(stamp.At) >= e.opts.RefreshEvery) {
+	stale := !present || e.now().Sub(stamp.At) >= e.opts.RefreshEvery
+	repair := stamp.Invalid
+	out := make(map[int64]core.ViewerStats, len(userIDs))
+	for _, id := range userIDs {
+		var stats core.ViewerStats
+		scoped, err := homepublish.Read(ctx, e.opts.DB, viewerStatsOutputKind, modelOutputScope(id), 0, &stats)
+		if err != nil {
+			return nil, err
+		}
+		repair = repair || scoped.Invalid
+		stats.UserID = id
+		out[id] = stats
+	}
+	if repair {
+		e.viewerStatsRepair.Store(true)
+	}
+	if e.viewerStatsWake != nil && (stale || repair) {
 		select {
 		case e.viewerStatsWake <- struct{}{}:
 		default:
 		}
-	}
-	out := make(map[int64]core.ViewerStats, len(userIDs))
-	for _, id := range userIDs {
-		var stats core.ViewerStats
-		if _, err := homepublish.Read(ctx, e.opts.DB, viewerStatsOutputKind, modelOutputScope(id), 0, &stats); err != nil {
-			return nil, err
-		}
-		stats.UserID = id
-		out[id] = stats
 	}
 	return out, nil
 }

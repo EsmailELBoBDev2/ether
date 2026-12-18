@@ -17,13 +17,13 @@ const providerOutputKind = "watch-providers-v1"
 const providerRefreshTTL = time.Hour
 const providerRetryDelay = time.Minute
 
-func providerRuleFingerprint(sp core.CollectionSpec) [32]byte {
+func providerRuleFingerprint(sp core.CollectionSpec, region string) [32]byte {
 	// A rule's fetch also depends on its collection's media type, match
 	// mode and sibling air date rules pushed down into TMDB Discover.
 	configuration, _ := json.Marshal(struct {
-		Media, Match   string
-		Rules, Exclude []core.CollectionRule
-	}{sp.MediaType, sp.Match, sp.Rules, sp.Exclude})
+		Media, Match, Region string
+		Rules, Exclude       []core.CollectionRule
+	}{sp.MediaType, sp.Match, region, sp.Rules, sp.Exclude})
 	return sha256.Sum256(configuration)
 }
 
@@ -34,12 +34,14 @@ type providerOutput struct {
 
 func (s *Service) publishedProviderSet(ctx context.Context, sp core.CollectionSpec, index int, r *rule, include bool, rules []*rule) (map[core.RatingKey]bool, bool) {
 	scope := fmt.Sprintf("%s:%d", sp.ID, index)
-	fingerprint := providerRuleFingerprint(sp)
+	concrete := *r
+	concrete.region = s.region(r.region)
+	fingerprint := providerRuleFingerprint(sp, concrete.region)
 	type result struct {
 		output providerOutput
 		stamp  homepublish.Stamp
 	}
-	saved, err := reqmemo.Do(ctx, "collections:watch-providers:"+scope, func() (result, error) {
+	saved, err := reqmemo.Do(ctx, fmt.Sprintf("collections:watch-providers:%s:%x", scope, fingerprint), func() (result, error) {
 		var saved result
 		var err error
 		saved.stamp, err = homepublish.Read(ctx, s.db, providerOutputKind, scope, 0, &saved.output)
@@ -50,7 +52,7 @@ func (s *Service) publishedProviderSet(ctx context.Context, sp core.CollectionSp
 	}
 	have := saved.stamp.Revision != 0 && saved.output.Fingerprint == fingerprint
 	if s.api.configured() && (!have || s.now().Sub(saved.stamp.At) >= providerRefreshTTL) {
-		s.queueProviderRefresh(scope, fingerprint, sp, r, include, rules)
+		s.queueProviderRefresh(scope, fingerprint, sp, &concrete, include, rules)
 	}
 	return saved.output.Keys, have
 }

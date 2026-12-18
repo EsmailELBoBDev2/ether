@@ -1,18 +1,16 @@
 package personalize
 
 import (
-	"bytes"
 	"context"
-	"encoding/gob"
 	"time"
 
+	"fmt"
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"github.com/braedonsaunders/ether/internal/homepublish"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 )
 
-// Gob preserves internal core.Title and core.Hub fields omitted from their
-// public JSON representations. Private personalize fields are mapped explicitly.
+// Serving output keeps candidate scores independent of the in-memory model.
 func mapOutput[A, B any](in []A, convert func(A) B) []B {
 	if in == nil {
 		return nil
@@ -36,7 +34,7 @@ func mapOutputValues[K comparable, A, B any](in map[K]A, convert func(A) B) map[
 }
 
 type outputItem struct {
-	T      core.Title
+	T      outputTitle
 	Base   float64
 	Fit    float64
 	Qual   float64
@@ -46,7 +44,7 @@ type outputItem struct {
 func encodeOutputItem(v candItem) outputItem {
 
 	return outputItem{
-		T:      v.t,
+		T:      encodeOutputTitle(v.t),
 		Base:   v.base,
 		Fit:    v.fit,
 		Qual:   v.qual,
@@ -56,7 +54,7 @@ func encodeOutputItem(v candItem) outputItem {
 func decodeOutputItem(v outputItem) candItem {
 
 	result := candItem{
-		t:      v.T,
+		t:      decodeOutputTitle(v.T),
 		base:   v.Base,
 		fit:    v.Fit,
 		qual:   v.Qual,
@@ -118,7 +116,7 @@ func decodeOutputFilters(v *outputFilters) *rowFilterStats {
 }
 
 type outputRow struct {
-	TitleMessage  *rowtext.Message
+	TitleMessage  *outputMessage
 	Kind          string
 	Id            string
 	Title         string
@@ -134,8 +132,8 @@ type outputRow struct {
 	Typed         map[core.MediaType][]outputItem
 	Relaxed       []outputItem
 	RelaxedTyped  map[core.MediaType][]outputItem
-	Hub           *core.Hub
-	Scoped        *core.ScopedCollectionItems
+	Hub           *outputHub
+	Scoped        *outputScopedCollectionItems
 	ColdHome      bool
 	ColdOnly      bool
 	Group         string
@@ -148,7 +146,7 @@ func encodeOutputRow(v *candRow) *outputRow {
 		return nil
 	}
 	return &outputRow{
-		TitleMessage:  v.titleMessage,
+		TitleMessage:  mapOutputPointer(v.titleMessage, encodeOutputMessage),
 		Kind:          v.kind,
 		Id:            v.id,
 		Title:         v.title,
@@ -164,8 +162,8 @@ func encodeOutputRow(v *candRow) *outputRow {
 		Typed:         encodeTyped(v.typed),
 		Relaxed:       mapOutput(v.relaxed, encodeOutputItem),
 		RelaxedTyped:  encodeTyped(v.relaxedTyped),
-		Hub:           v.hub,
-		Scoped:        v.scoped,
+		Hub:           mapOutputPointer(v.hub, encodeOutputHub),
+		Scoped:        mapOutputPointer(v.scoped, encodeOutputScopedCollectionItems),
 		ColdHome:      v.coldHome,
 		ColdOnly:      v.coldOnly,
 		Group:         v.group,
@@ -178,7 +176,7 @@ func decodeOutputRow(v *outputRow) *candRow {
 		return nil
 	}
 	result := &candRow{
-		titleMessage:  v.TitleMessage,
+		titleMessage:  mapOutputPointer(v.TitleMessage, decodeOutputMessage),
 		kind:          v.Kind,
 		id:            v.Id,
 		title:         v.Title,
@@ -194,8 +192,8 @@ func decodeOutputRow(v *outputRow) *candRow {
 		typed:         decodeTyped(v.Typed),
 		relaxed:       mapOutput(v.Relaxed, decodeOutputItem),
 		relaxedTyped:  decodeTyped(v.RelaxedTyped),
-		hub:           v.Hub,
-		scoped:        v.Scoped,
+		hub:           mapOutputPointer(v.Hub, decodeOutputHub),
+		scoped:        mapOutputPointer(v.Scoped, decodeOutputScopedCollectionItems),
 		coldHome:      v.ColdHome,
 		coldOnly:      v.ColdOnly,
 		group:         v.Group,
@@ -300,11 +298,35 @@ func (out outputTaste) restore() *Taste {
 
 const tasteDetailOutputKind = "taste-detail-v1"
 
+type outputEvidence struct {
+	Key              core.RatingKey
+	Title            outputTitle
+	Weight, Raw      float64
+	At               time.Time
+	Kind             string
+	Completions      int
+	Rewatched        bool
+	Rating, Progress float64
+	IgnoredDays      int
+}
+
+func encodeOutputEvidence(v Evidence) outputEvidence {
+	return outputEvidence{Key: v.Key, Title: encodeOutputTitle(v.Title), Weight: v.Weight, Raw: v.Raw,
+		At: v.At, Kind: v.Kind, Completions: v.Completions, Rewatched: v.Rewatched,
+		Rating: v.Rating, Progress: v.Progress, IgnoredDays: v.IgnoredDays}
+}
+
+func decodeOutputEvidence(v outputEvidence) Evidence {
+	return Evidence{Key: v.Key, Title: decodeOutputTitle(v.Title), Weight: v.Weight, Raw: v.Raw,
+		At: v.At, Kind: v.Kind, Completions: v.Completions, Rewatched: v.Rewatched,
+		Rating: v.Rating, Progress: v.Progress, IgnoredDays: v.IgnoredDays}
+}
+
 type outputTasteDetail struct {
 	People                       map[int64]outputPerson
-	Evidence                     []Evidence
-	Overrides                    []core.TasteOverride
-	PlaybackByKey, EvidenceByKey map[core.RatingKey]*Evidence
+	Evidence                     []outputEvidence
+	Overrides                    []outputTasteOverride
+	PlaybackByKey, EvidenceByKey map[core.RatingKey]*outputEvidence
 }
 
 func (e *Engine) detailedTaste(ctx context.Context, m *userModel) *Taste {
@@ -314,20 +336,38 @@ func (e *Engine) detailedTaste(ctx context.Context, m *userModel) *Taste {
 	if m.tasteComplete || e.opts.DB == nil {
 		return m.taste
 	}
-	var encoded []byte
-	stamp, err := homepublish.Read(ctx, e.opts.DB, tasteDetailOutputKind, modelOutputScope(m.taste.UserID), 0, &encoded)
-	if err != nil || stamp.Revision != m.version {
-		return nil
-	}
-	var detail outputTasteDetail
-	if err := decodeOutput(encoded, &detail); err != nil {
-		return nil
-	}
-	full := *m.taste
-	full.People = mapOutputValues(detail.People, decodeOutputPerson)
-	full.Evidence, full.Overrides = detail.Evidence, detail.Overrides
-	full.playbackByKey, full.evidenceByKey = detail.PlaybackByKey, detail.EvidenceByKey
-	return &full
+	id := m.taste.UserID
+	taste, _ := reqmemo.Do(ctx, fmt.Sprintf("personalize:taste-detail:%p:%d:%d", e, id, m.version), func() (*Taste, error) {
+		var detail outputTasteDetail
+		stamp, err := homepublish.Read(ctx, e.opts.DB, tasteDetailOutputKind, modelOutputScope(id), 0, &detail)
+		if err != nil {
+			return nil, err
+		}
+		if stamp.Revision == 0 {
+			e.request(id)
+			return nil, nil
+		}
+		if stamp.Revision != m.version {
+			e.ensureModel(id)
+			return nil, nil
+		}
+		full := *m.taste
+		full.People = mapOutputValues(detail.People, decodeOutputPerson)
+		full.Evidence = mapOutput(detail.Evidence, decodeOutputEvidence)
+		full.Overrides = mapOutput(detail.Overrides, decodeOutputTasteOverride)
+		decodeEvidence := func(v *outputEvidence) *Evidence { return mapOutputPointer(v, decodeOutputEvidence) }
+		full.playbackByKey = mapOutputValues(detail.PlaybackByKey, decodeEvidence)
+		full.evidenceByKey = mapOutputValues(detail.EvidenceByKey, decodeEvidence)
+		e.mu.Lock()
+		if current := e.models[id]; current != nil && current.version == m.version && !current.tasteComplete {
+			complete := *current
+			complete.taste, complete.tasteComplete = &full, true
+			e.models[id] = &complete
+		}
+		e.mu.Unlock()
+		return &full, nil
+	})
+	return taste
 }
 
 type outputAffinities struct {
@@ -341,7 +381,7 @@ type outputAffinities struct {
 	Language     map[string]float64
 	Franchise    map[int64]float64
 	Studio       map[string]float64
-	Habits       core.TasteHabits
+	Habits       outputTasteHabits
 	DaypartGenre map[string]map[string]float64
 	ContextGenre map[string]map[string]float64
 	MovieShare   map[string]float64
@@ -362,7 +402,7 @@ func encodeOutputAffinities(v *Taste) *outputAffinities {
 		Language:     v.Language,
 		Franchise:    v.Franchise,
 		Studio:       v.Studio,
-		Habits:       v.Habits,
+		Habits:       encodeOutputTasteHabits(v.Habits),
 		DaypartGenre: v.DaypartGenre,
 		ContextGenre: v.ContextGenre,
 		MovieShare:   v.MovieShare,
@@ -383,7 +423,7 @@ func decodeOutputAffinities(v *outputAffinities) *Taste {
 		Language:     v.Language,
 		Franchise:    v.Franchise,
 		Studio:       v.Studio,
-		Habits:       v.Habits,
+		Habits:       decodeOutputTasteHabits(v.Habits),
 		DaypartGenre: v.DaypartGenre,
 		ContextGenre: v.ContextGenre,
 		MovieShare:   v.MovieShare,
@@ -472,14 +512,4 @@ func encodeLibrarySource(src libraryCandidateSource) [2]uint64 {
 
 func decodeLibrarySource(src [2]uint64) libraryCandidateSource {
 	return libraryCandidateSource{catalogue: src[0], availability: src[1]}
-}
-
-func encodeOutput(value any) ([]byte, error) {
-	var buffer bytes.Buffer
-	err := gob.NewEncoder(&buffer).Encode(value)
-	return buffer.Bytes(), err
-}
-
-func decodeOutput(encoded []byte, value any) error {
-	return gob.NewDecoder(bytes.NewReader(encoded)).Decode(value)
 }

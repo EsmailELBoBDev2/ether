@@ -266,15 +266,10 @@ FROM personalize_plays WHERE user_id = ?`, userID, userID, userID).Scan(&watchRe
 			return nil, fmt.Errorf("personalize: preference changed during model build")
 		}
 	}
-	if previous != nil && m.degraded &&
-		previous.catalogRulesRevision == m.catalogRulesRevision &&
-		previous.preferenceSignature == m.preferenceSignature {
-		m.rows = mergeDegradedModelRows(m.rows, previous.rows)
-	}
 	m.publishedInputAt, m.libraryRevision, m.watchRevision = buildStart, input, watchRevision
 	m.watchMembership, m.playUpdatedAt, m.lastPlayID = watchMembership, playUpdatedAt, lastPlayID
 	m.tasteComplete = true
-	m.version, err = e.publishRecommendationModel(bctx, userID, m)
+	m.version, err = e.publishRecommendationModel(bctx, userID, m, previous)
 	if err != nil {
 		return nil, err
 	}
@@ -729,7 +724,7 @@ func (e *Engine) scheduler(ctx context.Context) {
 		case <-wake:
 			var present bool
 			stamp, err := homepublish.Read(store.WithBackgroundDB(ctx), e.opts.DB, viewerStatsOutputKind, "", 0, &present)
-			if err == nil && (!present || e.now().Sub(stamp.At) >= e.opts.RefreshEvery) {
+			if err == nil && (e.viewerStatsRepair.Swap(false) || !present || e.now().Sub(stamp.At) >= e.opts.RefreshEvery) {
 				refreshStats()
 			}
 		case <-timer.C:
@@ -1440,7 +1435,7 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 	if err == nil && stamp.Revision > ent.published {
 		e.installPublishedOwner(ent, output, stamp, goodPrefix, placed, requests)
 	}
-	fresh := now.Before(ent.nextRetry)
+	fresh := !stamp.Invalid && now.Before(ent.nextRetry)
 	if !e.closed && !cachedOnly && !fresh && !ent.loading {
 		ent.loading = true
 		ent.done = make(chan struct{})

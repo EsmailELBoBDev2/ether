@@ -3,6 +3,7 @@ package personalize
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -12,19 +13,27 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-func (e *Engine) publishRecommendationModel(ctx context.Context, id int64, m *userModel) (uint64, error) {
-	encoded, err := encodeOutput(encodeOutputModel(m))
-	if err != nil {
-		return 0, err
+func (e *Engine) publishRecommendationModel(ctx context.Context, id int64, m, previous *userModel) (uint64, error) {
+	if m.degraded && !slices.ContainsFunc(m.rows, func(row *candRow) bool { return !candRowEmpty(row) }) {
+		return 0, core.ErrNotAvailable
+	}
+	if previous != nil && m.degraded &&
+		previous.catalogRulesRevision == m.catalogRulesRevision &&
+		previous.preferenceSignature == m.preferenceSignature {
+		m.rows = mergeDegradedModelRows(m.rows, previous.rows)
 	}
 	ts := m.taste
-	detail, err := encodeOutput(outputTasteDetail{mapOutputValues(ts.People, encodeOutputPerson), ts.Evidence, ts.Overrides, ts.playbackByKey, ts.evidenceByKey})
-	if err != nil {
-		return 0, err
+	encodeEvidence := func(v *Evidence) *outputEvidence { return mapOutputPointer(v, encodeOutputEvidence) }
+	detail := outputTasteDetail{
+		People:        mapOutputValues(ts.People, encodeOutputPerson),
+		Evidence:      mapOutput(ts.Evidence, encodeOutputEvidence),
+		Overrides:     mapOutput(ts.Overrides, encodeOutputTasteOverride),
+		PlaybackByKey: mapOutputValues(ts.playbackByKey, encodeEvidence),
+		EvidenceByKey: mapOutputValues(ts.evidenceByKey, encodeEvidence),
 	}
 	scope := modelOutputScope(id)
 	return homepublish.PublishAll(ctx, e.opts.DB, m.publishedInputAt,
-		homepublish.Artifact{Kind: modelOutputKind, Scope: scope, Value: encoded, ViewerID: max(0, id)},
+		homepublish.Artifact{Kind: modelOutputKind, Scope: scope, Value: encodeOutputModel(m), ViewerID: max(0, id)},
 		homepublish.Artifact{Kind: tasteDetailOutputKind, Scope: scope, Value: detail, ViewerID: max(0, id)})
 }
 
@@ -43,12 +52,13 @@ func (e *Engine) loadPublishedModel(ctx context.Context, id int64) (*userModel, 
 	if previous != nil {
 		known = previous.version
 	}
-	var encoded []byte
-	stamp, err := homepublish.Read(ctx, e.opts.DB, modelOutputKind, modelOutputScope(id), known, &encoded)
+	var output outputModel
+	stamp, err := homepublish.Read(ctx, e.opts.DB, modelOutputKind, modelOutputScope(id), known, &output)
 	if err != nil {
 		return previous, err
 	}
-	if stamp.Revision == 0 && previous != nil && !previous.publishedInputAt.IsZero() {
+	invalid := stamp.Invalid || stamp.Revision != known && stamp.Revision != 0 && output.Taste.Affinities == nil
+	if (stamp.Revision == 0 || invalid) && previous != nil && !previous.publishedInputAt.IsZero() {
 		e.mu.Lock()
 		if e.models[id] == previous {
 			delete(e.models, id)
@@ -58,12 +68,8 @@ func (e *Engine) loadPublishedModel(ctx context.Context, id int64) (*userModel, 
 		e.mu.Unlock()
 		return replacement, nil
 	}
-	if stamp.Revision == known || stamp.Revision == 0 {
+	if stamp.Revision == known || stamp.Revision == 0 || invalid {
 		return previous, nil
-	}
-	var output outputModel
-	if err := decodeOutput(encoded, &output); err != nil {
-		return previous, err
 	}
 	model := decodeOutputModel(&output)
 	model.version, model.publishedInputAt = stamp.Revision, stamp.At
@@ -139,6 +145,10 @@ func (e *Engine) statsFor(ctx context.Context, viewerID int64) *statsSnapshot {
 		stamp, err := homepublish.ReadWithScope(ctx, e.opts.DB, statsOutputKind, modelOutputScope(viewerID), &global, &viewer)
 		if err != nil {
 			return nil, err
+		}
+		if stamp.Invalid {
+			e.invalidateStats()
+			return nil, nil
 		}
 		decode := func(v outputArm) arm { return arm{shows: v.Shows, reward: v.Reward} }
 		return &statsSnapshot{revision: stamp.Revision, at: stamp.At, global: mapOutputValues(global, decode),
@@ -223,28 +233,24 @@ type outputOwnerRows struct {
 	Day       string
 	NextRetry time.Time
 	Partial   bool
-	Rows      []core.CollectionRow
+	Rows      []outputCollectionRow
 }
 
 func (e *Engine) readPublishedOwner(ctx context.Context, key string, known uint64) (outputOwnerRows, homepublish.Stamp, error) {
-	var encoded []byte
 	var output outputOwnerRows
-	stamp, err := homepublish.Read(ctx, e.opts.DB, ownerOutputKind, key, known, &encoded)
-	if err == nil && stamp.Revision != 0 && stamp.Revision != known {
-		err = decodeOutput(encoded, &output)
-	}
+	stamp, err := homepublish.Read(ctx, e.opts.DB, ownerOutputKind, key, known, &output)
 	return output, stamp, err
 }
 
 // Caller holds e.mu.
 func (e *Engine) installPublishedOwner(ent *ownerEntry, output outputOwnerRows, stamp homepublish.Stamp, goodPrefix string, placed []string, scopes map[string]core.CollectionRowScopes) {
-	ent.published, ent.at, ent.rows, ent.partial = stamp.Revision, stamp.At, output.Rows, output.Partial
+	ent.published, ent.at, ent.rows, ent.partial = stamp.Revision, stamp.At, mapOutput(output.Rows, decodeOutputCollectionRow), output.Partial
 	ent.nextRetry = output.NextRetry
 	for _, id := range placed {
 		key := ownerRowSourceKey(goodPrefix+id, scopes[id].CacheKey)
 		e.ownerGood[key] = ownerGoodEntry{gone: true, day: output.Day, nextRetry: ent.nextRetry}
 	}
-	for _, row := range output.Rows {
+	for _, row := range ent.rows {
 		key := ownerRowSourceKey(goodPrefix+row.CollectionID, scopes[row.CollectionID].CacheKey)
 		e.ownerGood[key] = ownerGoodEntry{row: row, at: stamp.At, day: output.Day, nextRetry: ent.nextRetry, outcome: core.RowRefreshComplete}
 	}
@@ -285,7 +291,15 @@ func (e *Engine) refreshOwnerPublication(key, durableKey, goodPrefix string, use
 	if stamp.Revision > ent.published && stamp.Revision != known {
 		e.installPublishedOwner(ent, latest, stamp, goodPrefix, placed, scopes)
 	}
-	fresh := !ent.at.IsZero() && e.now().Before(ent.nextRetry)
+	if stamp.Invalid {
+		for _, id := range placed {
+			sourceKey := ownerRowSourceKey(goodPrefix+id, scopes[id].CacheKey)
+			source := e.ownerGood[sourceKey]
+			source.nextRetry = time.Time{}
+			e.ownerGood[sourceKey] = source
+		}
+	}
+	fresh := !stamp.Invalid && !ent.at.IsZero() && e.now().Before(ent.nextRetry)
 	e.mu.Unlock()
 	if fresh {
 		return
@@ -305,16 +319,13 @@ func (e *Engine) refreshOwnerPublication(key, durableKey, goodPrefix string, use
 	if !usable || partial && len(rows) == 0 {
 		return
 	}
-	output := outputOwnerRows{Day: hc.Now.Format("2006-01-02"), NextRetry: retry, Partial: partial, Rows: rows}
-	encoded, err := encodeOutput(output)
+	output := outputOwnerRows{Day: hc.Now.Format("2006-01-02"), NextRetry: retry, Partial: partial,
+		Rows: mapOutput(rows, encodeOutputCollectionRow)}
+	revision, err := homepublish.PublishAll(ctx, e.opts.DB, at, homepublish.Artifact{Kind: ownerOutputKind, Scope: durableKey, Value: output, ViewerID: user.ID})
 	if err == nil {
-		var revision uint64
-		revision, err = homepublish.PublishAll(ctx, e.opts.DB, at, homepublish.Artifact{Kind: ownerOutputKind, Scope: durableKey, Value: encoded, ViewerID: user.ID})
-		if err == nil {
-			e.mu.Lock()
-			ent.published = max(ent.published, revision)
-			e.mu.Unlock()
-		}
+		e.mu.Lock()
+		ent.published = max(ent.published, revision)
+		e.mu.Unlock()
 	}
 	if err != nil && ctx.Err() == nil {
 		e.log.Debug("personalize: publish owner rows", "err", err)

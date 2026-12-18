@@ -46,6 +46,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/clusterbus"
@@ -329,7 +330,8 @@ type Engine struct {
 	actAt  time.Time
 	actRes *activityResult
 	// Buffered so the first statistics read can wake its background refresh.
-	viewerStatsWake chan struct{}
+	viewerStatsWake   chan struct{}
+	viewerStatsRepair atomic.Bool
 
 	rk *rankerState // learned ranker (ranker.go); nil when disabled
 

@@ -45,7 +45,7 @@ CREATE INDEX home_published_pending ON home_published(revision) WHERE revision =
 }
 
 func deleteViewerArtifacts(ctx context.Context, tx *sql.Tx, id int64) error {
-	result, err := tx.ExecContext(ctx, "DELETE FROM home_published WHERE viewer_id = ?", id)
+	result, err := tx.ExecContext(ctx, "DELETE FROM home_published WHERE viewer_id = ? AND viewer_id > 0", id)
 	if err != nil {
 		return err
 	}
@@ -134,9 +134,12 @@ WHERE base.kind = ? AND base.scope = ''`, scope, kind).Scan(&stamp.Revision, &at
 	if err != nil {
 		return Stamp{}, err
 	}
-	if !decode(base, aggregate) || scoped != "" && !decode(scoped, viewer) {
+	var baseValue A
+	var scopedValue V
+	if !decode(base, &baseValue) || scoped != "" && !decode(scoped, &scopedValue) {
 		return Stamp{Invalid: true}, nil
 	}
+	*aggregate, *viewer = baseValue, scopedValue
 	stamp.At = time.Unix(0, at)
 	return stamp, nil
 }
@@ -147,7 +150,7 @@ func decode[T any](document string, dst *T) bool {
 		return false
 	}
 	var doc envelope
-	if err := json.Unmarshal(raw, &doc); err != nil || doc.Version != documentVersion || len(doc.Payload) == 0 {
+	if err := json.Unmarshal(raw, &doc); err != nil || doc.Version != documentVersion || len(doc.Payload) == 0 || string(doc.Payload) == "null" {
 		return false
 	}
 	// Decode into a temporary value so a corrupt payload cannot leave the

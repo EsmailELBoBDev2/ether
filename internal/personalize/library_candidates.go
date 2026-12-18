@@ -77,7 +77,7 @@ type outputLibraryPool struct {
 	Input           uint64
 	Day             int
 	Rows            []*outputRow
-	Recent          []core.Title
+	Recent          []outputTitle
 }
 
 func libraryPoolScope(key libraryPoolKey) string {
@@ -89,18 +89,17 @@ func (e *Engine) loadPublishedPool(ctx context.Context, key libraryPoolKey, know
 	if known != nil {
 		revision = known.version
 	}
-	var encoded []byte
-	stamp, err := homepublish.Read(ctx, e.opts.DB, libraryPoolOutputKind, libraryPoolScope(key), revision, &encoded)
-	if err != nil || stamp.Revision == 0 || stamp.Revision == revision {
+	var output outputLibraryPool
+	stamp, err := homepublish.Read(ctx, e.opts.DB, libraryPoolOutputKind, libraryPoolScope(key), revision, &output)
+	if err != nil || stamp.Revision == revision {
 		return known, err
 	}
-	var output outputLibraryPool
-	if err := decodeOutput(encoded, &output); err != nil {
-		return known, err
+	if stamp.Revision == 0 {
+		return nil, nil
 	}
 	local.library, local.day, local.input = output.LibraryRevision, output.Day, output.Input
 	return &libraryPool{revision: local, version: stamp.Revision, at: stamp.At,
-		rows: mapOutput(output.Rows, decodeOutputRow), recent: output.Recent}, nil
+		rows: mapOutput(output.Rows, decodeOutputRow), recent: mapOutput(output.Recent, decodeOutputTitle)}, nil
 }
 
 // Read only the published window for this library and media kind. Local
@@ -133,11 +132,13 @@ func (e *Engine) scopedLibraryPool(ctx context.Context, id core.LibraryID, media
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	current, _ := p.cache.Get(key)
-	if current != nil && (pool == nil || current.version > pool.version) {
+	if current != nil && current != known && (pool == nil || current.version > pool.version) {
 		pool = current
 	}
 	if pool != nil {
 		p.cache.Add(key, pool)
+	} else if err == nil {
+		p.cache.Remove(key)
 	}
 	if err != nil || pool != nil && pool.revision == rev && now.Sub(pool.at) < e.opts.ModelTTL {
 		return pool, true
@@ -199,12 +200,8 @@ func (e *Engine) finishLibraryPool(ctx context.Context, key libraryPoolKey, rev 
 	if !pool.retryAt.IsZero() {
 		return
 	}
-	output, err := encodeOutput(outputLibraryPool{LibraryRevision: rev.library, Day: rev.day, Input: rev.input,
-		Rows: mapOutput(pool.rows, encodeOutputRow), Recent: pool.recent})
-	if err != nil {
-		e.log.Debug("personalize: encode library pool", "err", err)
-		return
-	}
+	output := outputLibraryPool{LibraryRevision: rev.library, Day: rev.day, Input: rev.input,
+		Rows: mapOutput(pool.rows, encodeOutputRow), Recent: mapOutput(pool.recent, encodeOutputTitle)}
 	pool.at, pool.revision = e.now(), rev
 	pool.version, err = homepublish.Publish(ctx, e.opts.DB, libraryPoolOutputKind, libraryPoolScope(key), pool.at, output)
 	if err != nil {

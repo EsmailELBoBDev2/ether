@@ -485,17 +485,19 @@ func (m *Manager) ProbePlexPlayHeaders(ctx context.Context, user *core.User, key
 	if entry != nil && !m.now().Before(entry.expires) {
 		entry = nil
 	}
+	sharedTracks := core.QueuePlayProbe(ctx)
+	tap := entry != nil && entry.plexTap
 	m.mu.Unlock()
 
 	// Queue creation already supplies the client's play deadline. Keep
 	// that allowance when waiting for its accepted source.
-	if _, bounded := ctx.Deadline(); !schedule || !bounded {
+	if _, bounded := ctx.Deadline(); (!schedule && !sharedTracks) || !bounded {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, maxPlayProbeMetadataWait)
 		defer cancel()
 	}
 	if entry != nil {
-		if entry.tapHeaders != nil {
+		if entry.tapHeaders != nil || (sharedTracks && tap) {
 			// The lead's early header read is useful inside preparation.
 			// A queue row must describe the accepted source, which can
 			// change after validation or when the first source fails.
@@ -514,8 +516,21 @@ func (m *Manager) ProbePlexPlayHeaders(ctx context.Context, user *core.User, key
 			return nil
 		}
 	}
+	if sharedTracks && flight == nil {
+		// Play may have taken over while a warm candidate was settling.
+		m.mu.Lock()
+		flight = m.activeFlightLocked(id)
+		m.mu.Unlock()
+	}
 	if flight != nil {
-		if err := flight.headers.wait(ctx, flight.done); err != nil {
+		if sharedTracks {
+			// A play-intent row supplies the subtitle picker. Wait for the
+			// accepted source even when foreground discovery is still running.
+			deadline, _ := ctx.Deadline()
+			if err := waitFlightDone(ctx, flight.done, deadline); err != nil {
+				return err
+			}
+		} else if err := flight.headers.wait(ctx, flight.done); err != nil {
 			return err
 		}
 	}

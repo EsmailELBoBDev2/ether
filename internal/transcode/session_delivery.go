@@ -100,6 +100,8 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 	}
 	pull := pullRequest{at: requested, seek: s.recoverySeekAt, input: s.input, epoch: s.clientPullEpoch}
 	readyAtRequest := s.done[t][n]
+	_, tailAtRequest, _ := s.segmentTailLocked(t, n)
+	paced := !readyAtRequest || tailAtRequest != segmentReady
 	// An EVENT client can prefetch a little past the measured prefix while
 	// a replacement run is rebuilding it. Bound how far it can wait ahead.
 	if s.measuredMKV && n >= len(s.measuredMKVCuts) &&
@@ -295,6 +297,9 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			revision := s.runSeq
 			s.mu.Unlock()
 			s.setSegmentHeaders(w)
+			if pw == nil || !pw.committed {
+				core.SetMediaPaced(w, false)
+			}
 			armSegmentDeadline(w)
 			s.serveCounted(w, r, s.segName(n), time.Time{}, bytes.NewReader(data), t, n, revision, outputRevision{})
 			return
@@ -302,6 +307,8 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		// Both a missing response component and a missing opening fragment
 		// are producer demand serviced by the same wait.
 		files, availability, dependency, seek := s.segmentFilesLocked(t, n)
+		// Publication can be invalidated after the initial snapshot.
+		paced = paced || availability != segmentReady
 		if availability == segmentRetry {
 			s.mu.Unlock()
 			continue
@@ -336,9 +343,13 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			if readyAtRequest && !stale {
 				deliveryRequest = r.WithContext(withPullRequest(r.Context(), pull))
 			}
+			if pw == nil || !pw.committed {
+				core.SetMediaPaced(w, paced)
+			}
 			if s.serveFilesLocked(w, deliveryRequest, files, t, n) {
 				return
 			}
+			paced = true
 			continue
 		}
 		if s.stalledInputLocked(n) && availability != segmentFinalizing {
@@ -1189,6 +1200,7 @@ func (s *Session) rungDwellLocked(media bool, n int) time.Duration {
 // serveInit writes the init segment of track t, waiting for ffmpeg to
 // write it.
 func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
+	core.SetMediaPaced(w, false)
 	file := filepath.Base(r.URL.Path)
 	if _, bare, ok := splitMediaGeneration(file); ok {
 		file = bare
@@ -1629,7 +1641,7 @@ func (s *Session) serveCounted(w http.ResponseWriter, r *http.Request, name stri
 	// Range requests can prove playback, including when If-Range falls back
 	// to a full body. Keep them out of sequential bitrate sampling.
 	sample := n != InitSegment && r.Header.Get("Range") == ""
-	if s.velaOpening != nil && (padded != nil && padded.committed || w.Header().Get(core.EncoderPacedHeader) != "") {
+	if s.velaOpening != nil && (padded != nil && padded.committed || w.Header().Get(core.EncoderPacedHeader) == "1") {
 		sample = false
 	}
 	size, err := content.Seek(0, io.SeekEnd)

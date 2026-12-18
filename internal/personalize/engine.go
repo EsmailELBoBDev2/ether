@@ -828,12 +828,21 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	if m == nil {
 		m = &userModel{user: u, generic: true, taste: &Taste{}}
 	}
+	// Keep the saved placement even when no model is available. The Home
+	// composer fills this slot with the current native continuation items.
+	if !inLibrary && pl.listed[KindContinue] && !slices.ContainsFunc(m.rows, func(row *candRow) bool {
+		return row.kind == KindContinue
+	}) {
+		model := *m
+		model.rows = append(slices.Clone(m.rows), continueRow(nil))
+		m = &model
+	}
 	stats := &statsSnapshot{}
 	if needsModel {
 		stats = e.statsFor(ctx, u.ID)
 	}
 	var inprog []core.WatchStatus
-	if !inLibrary && !m.generic && e.state != nil {
+	if !inLibrary && (!m.generic || wait && pl.listed[KindContinue]) && e.state != nil {
 		var err error
 		inprog, err = reqmemo.Do(ctx, fmt.Sprintf("personalize:in-progress:%p:%d", e, u.ID), func() ([]core.WatchStatus, error) {
 			return e.state.InProgress(ctx, u.ID, 50)

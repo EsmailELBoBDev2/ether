@@ -85,8 +85,8 @@ func (s *Service) LayoutRow(ctx context.Context, user *core.User, hc core.HubCon
 		live = s.idx.readyWithin(ctx, homeIndexWait) != nil
 	}
 	var keys []core.RatingKey
-	_, scoped := core.CollectionRowScopesFrom(ctx)
-	if core.PublishedCollectionReads(ctx) && !scoped && s.plainMemberViewer(user) && s.plainPersistedMembers(row) {
+	_, hasScopes := core.CollectionRowScopesFrom(ctx)
+	if core.PublishedCollectionReads(ctx) && !hasScopes && s.plainMemberViewer(user) && s.plainPersistedMembers(row) {
 		keys, err = s.mirror.CollectionMemberPrefix(rctx, row.id, rowItems+1)
 	} else {
 		keys, err = s.serve(rctx, row, user, live && !core.PublishedCollectionReads(ctx))

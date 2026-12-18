@@ -28,6 +28,7 @@ func (c *KindCatalog) RootTitleBrowseRank(ctx context.Context, lib core.Library,
 
 func pluginTitleRankPolicy(rec pluginitems.KindRecord, lib core.Library, q frontend.ItemQuery, policy libraryfilter.PluginTitlePolicy) pluginitems.TitleRankPolicy {
 	levelTypes := make(map[core.MediaType][]string)
+	musicLevels := make(map[core.MediaRole][]string)
 	levels := rec.Decl.Levels
 	if len(levels) == 0 {
 		levels = []plugins.KindLevel{{}}
@@ -36,9 +37,12 @@ func pluginTitleRankPolicy(rec pluginitems.KindRecord, lib core.Library, q front
 		t := pluginitems.Project(core.KindItem{Key: core.PluginKey(1), Level: level.Key}, rec.Decl, lib.Present)
 		if q.MatchesItemTypes(t) && q.AllowsPluginTypeName(string(t.Type), t.MediaClass) {
 			levelTypes[t.Type] = append(levelTypes[t.Type], level.Key)
+			if t.MediaClass == core.MediaClassMusic {
+				musicLevels[t.MediaRole] = append(musicLevels[t.MediaRole], level.Key)
+			}
 		}
 	}
-	return pluginitems.TitleRankPolicy{Viewer: policy, Decl: rec.Decl, LevelTypes: levelTypes, SaferPlexRating: q.Filter.SaferPlexRating}
+	return pluginitems.TitleRankPolicy{Viewer: policy, Decl: rec.Decl, LevelTypes: levelTypes, MusicLevels: musicLevels, SaferPlexRating: q.Filter.SaferPlexRating}
 }
 
 // PublishViewerShelfAdmission refreshes the stored projection for a policy

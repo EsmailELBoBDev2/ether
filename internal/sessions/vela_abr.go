@@ -65,20 +65,16 @@ func (b *Broker) VelaDirectOpeningFits(ctx context.Context, access frontend.Sess
 		hint = &frontend.VelaABRHint{NetworkClass: "unmetered"}
 	}
 	policy := b.velaOpeningPolicy(s, ps, hint)
+	// Match the LAN copy policy. With no client hint, use a measured route
+	// if available and otherwise keep the client's ordinary transport choice.
+	if hint.EstimateSource == "" || !s.caps.Remote && hint.NetworkClass != "metered" {
+		if policy.RouteKbps == 0 && policy.SustainableKbps == 0 {
+			return true
+		}
+		policy.Uncertain = false
+	}
 	peak := transcode.HLSCopyPeakKbps(ps.Info, 0)
-	if !s.caps.Remote && hint.NetworkClass != "metered" {
-		policy.Uncertain, policy.SeedHeight = false, 0
-	}
-	if policy.RouteKbps == 0 && policy.SustainableKbps == 0 && hint.EstimateSource == "" {
-		return true
-	}
-	if policy.RouteKbps == 0 && policy.SustainableKbps == 0 && !policy.Uncertain {
-		return true
-	}
-	video := ps.Info.Video()
-	return peak > 0 && policy.Fits(peak) &&
-		(policy.SeedHeight == 0 || video.Height <= policy.SeedHeight && video.Width <= policy.SeedHeight*16/9) &&
-		(!policy.Uncertain || hint.NetworkClass != "metered" && (policy.RouteKbps > 0 || policy.SustainableKbps > 0))
+	return !policy.Uncertain && peak > 0 && policy.Fits(peak)
 }
 
 func (b *Broker) noteVelaDelivery(key velaDeliveryKey, kbps int) {

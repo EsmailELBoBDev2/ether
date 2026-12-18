@@ -381,6 +381,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 					b.mu.Lock()
 					if live := b.sessions[id]; live != nil {
 						live.format, live.public.MediaPath = req.Format, mediaPath
+						live.public.PlayMethod = playMethod(decision.Kind)
 						live.fixedQualityRung = fixedRung
 						live.adaptiveHLS = false
 						live.adaptiveMaxBitrate = 0

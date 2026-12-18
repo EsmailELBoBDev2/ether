@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/admin"
+	"github.com/braedonsaunders/ether/internal/clusterconfig"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/datafs"
@@ -171,13 +172,19 @@ func (a *App) watchLibrarySources(ctx context.Context, svc *problems.Service) {
 }
 
 func (a *App) checkLibrarySources(ctx context.Context, svc *problems.Service) {
+	connections, version, err := a.currentArrIdentities(ctx)
+	if err != nil {
+		return
+	}
 	libs, err := a.libraries.ListCurrent(ctx)
 	if err != nil {
 		return
 	}
-	connections, err := a.currentArrIdentities(ctx)
-	if err != nil {
-		return
+	if a.clustered() {
+		current, err := clusterconfig.NewShared(a.db).SharedVersion(ctx)
+		if err != nil || current != version {
+			return // Settings and libraries crossed a concurrent update.
+		}
 	}
 	missing := make(map[string]string)
 	for _, lib := range libs {

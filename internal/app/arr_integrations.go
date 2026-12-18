@@ -298,11 +298,13 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 func (a *App) updateArrSettings(ctx context.Context, edit func(*config.Config) error, mutate func(*sql.Tx) error) error {
 	const attempts = 8
 	for attempt := 1; ; attempt++ {
+		if a.clustered() {
+			if err := a.cfg.RefreshShared(ctx); err != nil {
+				return err
+			}
+		}
 		committed, err := a.cfg.UpdateInTransaction(ctx, a.db, edit, mutate)
 		if committed || !errors.Is(err, config.ErrSharedConflict) || attempt == attempts {
-			return err
-		}
-		if err := a.cfg.RefreshShared(ctx); err != nil {
 			return err
 		}
 	}

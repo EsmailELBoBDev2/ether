@@ -152,12 +152,25 @@ func init() {
 	store.RegisterPostgresApply(component, 1, func(ctx context.Context, tx *sql.Tx) error {
 		return migrateArrLibrarySources(ctx, tx, store.Postgres)
 	})
+	store.RegisterRestore(component, func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		if !store.BackupRestore(ctx) || store.RestoreSourceVersion(ctx, component) >= 1 {
+			return nil, nil
+		}
+		// A logical restore populates an already migrated database.
+		return func(ctx context.Context, tx *sql.Tx) error {
+			return repairArrLibrarySources(ctx, tx, store.RestoreDialect(ctx))
+		}, nil
+	})
 }
 
 func migrateArrLibrarySources(ctx context.Context, tx *sql.Tx, dialect store.Dialect) error {
 	if _, err := tx.ExecContext(ctx, arrCleanupSchema); err != nil {
 		return err
 	}
+	return repairArrLibrarySources(ctx, tx, dialect)
+}
+
+func repairArrLibrarySources(ctx context.Context, tx *sql.Tx, dialect store.Dialect) error {
 	var current []config.ArrIntegration
 	var previous []config.ArrIntegration
 	if dialect == store.Postgres {
@@ -249,21 +262,21 @@ func arrIdentities(raw []byte) ([]config.ArrIntegration, error) {
 	return result, nil
 }
 
-func (a *App) currentArrIdentities(ctx context.Context) ([]config.ArrIntegration, error) {
+func (a *App) currentArrIdentities(ctx context.Context) ([]config.ArrIntegration, int64, error) {
 	effective := a.cfg.Read()
 	if !a.clustered() {
-		return effective.ArrIntegrations, nil
+		return effective.ArrIntegrations, 0, nil
 	}
 	doc, found, err := clusterconfig.NewShared(a.db).LoadShared(ctx)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if !found {
-		return nil, config.ErrSharedMissing
+		return nil, 0, config.ErrSharedMissing
 	}
 	current, err := arrIdentities([]byte(doc.Doc))
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	declared := effective.SourceFileLocks().ArrIntegrations
 	for _, row := range effective.ArrIntegrations {
@@ -271,5 +284,5 @@ func (a *App) currentArrIdentities(ctx context.Context) ([]config.ArrIntegration
 			current = append(current, row)
 		}
 	}
-	return current, nil
+	return current, doc.Version, nil
 }

@@ -330,20 +330,26 @@ type ConsoleRelease struct {
 }
 
 // ConsoleSearch is an interactive search answer.
+type ConsoleRuntimeConsensus struct {
+	ReleaseMinutes   int `json:"releaseMinutes"`
+	CatalogueMinutes int `json:"catalogueMinutes"`
+}
+
 type ConsoleSearch struct {
-	Outcome       core.AttemptOutcome `json:"outcome,omitzero"`
-	TitleKey      core.RatingKey      `json:"titleKey,string"`
-	TitleName     string              `json:"titleName"`
-	Profile       string              `json:"profile"`
-	Cached        bool                `json:"cached"`
-	IndexerStatus string              `json:"indexerStatus,omitempty"` // failed or partial when some answers are missing
-	SearchedAt    time.Time           `json:"searchedAt"`
-	Duration      time.Duration       `json:"duration"`
-	Winner        string              `json:"winner,omitempty"`  // release Resolve would try first
-	Routing       string              `json:"routing,omitempty"` // source-routing decision, if any
-	Pin           *Pin                `json:"pin,omitempty"`
-	PinNote       string              `json:"pinNote,omitempty"`
-	Releases      []ConsoleRelease    `json:"releases"`
+	RuntimeConsensus *ConsoleRuntimeConsensus `json:"runtimeConsensus,omitempty"`
+	Outcome          core.AttemptOutcome      `json:"outcome,omitzero"`
+	TitleKey         core.RatingKey           `json:"titleKey,string"`
+	TitleName        string                   `json:"titleName"`
+	Profile          string                   `json:"profile"`
+	Cached           bool                     `json:"cached"`
+	IndexerStatus    string                   `json:"indexerStatus,omitempty"` // failed or partial when some answers are missing
+	SearchedAt       time.Time                `json:"searchedAt"`
+	Duration         time.Duration            `json:"duration"`
+	Winner           string                   `json:"winner,omitempty"`  // release Resolve would try first
+	Routing          string                   `json:"routing,omitempty"` // source-routing decision, if any
+	Pin              *Pin                     `json:"pin,omitempty"`
+	PinNote          string                   `json:"pinNote,omitempty"`
+	Releases         []ConsoleRelease         `json:"releases"`
 }
 
 // SearchReleases runs the indexer search for a title (reusing candidates

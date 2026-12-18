@@ -501,15 +501,8 @@ func runtimeConsensusEligible(t *core.Title, r core.Release, filename string, pr
 	if namesakeTitleConflict(t, r) {
 		return false
 	}
-	if t.Type == core.TypeEpisode {
-		file, release := releaseparse.Parse(filename), releaseparse.Parse(r.Name)
-		fileKind, releaseKind := nzb.Classify(filename), nzb.Classify(r.Name)
-		if r.GrantedLocalFile() || file.FullSeason || release.FullSeason || r.Info.FullSeason ||
-			fileKind.Sample || releaseKind.Sample || fileKind.Extra || releaseKind.Extra ||
-			len(file.Episodes) > 1 || len(release.Episodes) > 1 || len(r.Info.Episodes) > 1 ||
-			len(file.AbsoluteEpisodes) > 1 || len(release.AbsoluteEpisodes) > 1 || len(r.Info.AbsoluteEpisodes) > 1 {
-			return false
-		}
+	if t.Type == core.TypeEpisode && !episodeRuntimeCandidate(r, filename) {
+		return false
 	}
 	minDur := max(5*time.Minute, time.Duration(0.40*float64(t.Runtime)))
 	if t.Type == core.TypeEpisode {
@@ -526,6 +519,15 @@ func runtimeConsensusEligible(t *core.Title, r core.Release, filename string, pr
 		return false
 	}
 	return true
+}
+
+func episodeRuntimeCandidate(r core.Release, filename string) bool {
+	file, release := releaseparse.Parse(filename), releaseparse.Parse(r.Name)
+	fileKind, releaseKind := nzb.Classify(filename), nzb.Classify(r.Name)
+	return !r.GrantedLocalFile() && !file.FullSeason && !release.FullSeason && !r.Info.FullSeason &&
+		!fileKind.Sample && !releaseKind.Sample && !fileKind.Extra && !releaseKind.Extra &&
+		len(file.Episodes) <= 1 && len(release.Episodes) <= 1 && len(r.Info.Episodes) <= 1 &&
+		len(file.AbsoluteEpisodes) <= 1 && len(release.AbsoluteEpisodes) <= 1 && len(r.Info.AbsoluteEpisodes) <= 1
 }
 
 // Treat small encode differences around the half-length boundary alike.
@@ -704,9 +706,8 @@ func (rt *runtimeTracker) commitPendingRejections(ctx context.Context, m *Manage
 	matched := rt.matchedCount > 0
 	rt.pending = nil
 	rt.mu.Unlock()
-	// An uncorroborated catalogue hint can defer an episode candidate for
-	// this attempt. A matching release or probe consensus is needed before
-	// that deferral becomes a durable rejection.
+	// Keep the existing temporary deferral for other episode runtime
+	// mismatches. An uncorroborated short cut retains its rejection.
 	for _, p := range pending {
 		if s.title.Type == core.TypeEpisode && !matched && !consensus && !p.requiresThree {
 			continue

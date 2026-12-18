@@ -52,34 +52,7 @@ func TestRouteScalingSweep(t *testing.T) {
 	if shard.total > 1 && path == "" {
 		t.Fatal("ETHER_ROUTE_SWEEP_REPORT is required for a sharded sweep")
 	}
-	target := perfharness.LargeScale
-	switch {
-	case mode == "xlarge":
-		target = perfharness.XLargeScale
-	case mode == "quick" || testing.Short():
-		target = perfharness.SmallScale
-	}
-	small := target.Divide(10)
-	// The captured clients page as deep as 24,000 movies and 6,000
-	// episodes. Keep those windows populated even in the quick fixture.
-	small.Movies = max(small.Movies, 25_000)
-	episodesPerShow := small.SeasonsPerShow * small.EpisodesPerSeason
-	openedShows := (6_100 + episodesPerShow - 1) / episodesPerShow
-	small.Shows = max(small.Shows, openedShows)
-	small.Viewers, small.SweepFactor = 2, 1
-	small.HistoryPerViewer /= 10
-	small.InProgressPerViewer /= 10
-	if target.EpisodeShows > 0 {
-		small.EpisodeShows = max(target.EpisodeShows/10, openedShows)
-	}
-	large := small
-	large.Movies *= 10
-	large.Shows *= 10
-	large.EpisodeShows *= 10
-	large.PluginItems *= 10
-	// Scale includes the owner in its total even though Viewers excludes it.
-	large.Viewers = (small.Viewers+1)*10 - 1
-	large.SweepFactor = 10
+	small, large := routeSweepScales(mode)
 	var partial *os.File
 	if path != "" {
 		var err error
@@ -116,7 +89,7 @@ func TestRouteScalingSweep(t *testing.T) {
 		return results
 	}
 	var s, l perfharness.SweepResults
-	t.Run("scales", func(t *testing.T) {
+	scalesOK := t.Run("scales", func(t *testing.T) {
 		t.Run("small", func(t *testing.T) {
 			t.Parallel()
 			s = replay(t, "small", small)
@@ -129,10 +102,42 @@ func TestRouteScalingSweep(t *testing.T) {
 	if s == nil || l == nil {
 		return // A scale already reported its setup failure. Keep the partial report.
 	}
-	if shard.total > 1 {
+	if shard.total > 1 && scalesOK {
 		writeRouteSweepShard(t, path, shard, s, l)
 	}
 	reportRouteSweep(t, path, s, l)
+}
+
+func routeSweepScales(mode string) (perfharness.Scale, perfharness.Scale) {
+	target := perfharness.LargeScale
+	switch {
+	case mode == "xlarge":
+		target = perfharness.XLargeScale
+	case mode == "quick" || testing.Short():
+		target = perfharness.SmallScale
+	}
+	small := target.Divide(10)
+	// The captured clients page as deep as 24,000 movies and 6,000
+	// episodes. Keep those windows populated even in the quick fixture.
+	small.Movies = max(small.Movies, 25_000)
+	episodesPerShow := small.SeasonsPerShow * small.EpisodesPerSeason
+	openedShows := (6_100 + episodesPerShow - 1) / episodesPerShow
+	small.Shows = max(small.Shows, openedShows)
+	small.Viewers, small.SweepFactor = 2, 1
+	small.HistoryPerViewer /= 10
+	small.InProgressPerViewer /= 10
+	if target.EpisodeShows > 0 {
+		small.EpisodeShows = max(target.EpisodeShows/10, openedShows)
+	}
+	large := small
+	large.Movies *= 10
+	large.Shows *= 10
+	large.EpisodeShows *= 10
+	large.PluginItems *= 10
+	// Scale includes the owner in its total even though Viewers excludes it.
+	large.Viewers = (small.Viewers+1)*10 - 1
+	large.SweepFactor = 10
+	return small, large
 }
 
 func reportRouteSweep(t *testing.T, path string, small, large perfharness.SweepResults) {

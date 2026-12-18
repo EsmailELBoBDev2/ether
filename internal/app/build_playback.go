@@ -204,7 +204,7 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 		}
 		a.notifySessionsChanged()
 	})
-	a.closers = append(a.closers, func() { a.playback.Close() })
+	a.closers = append(a.closers, a.shutdownCloser("playback and media sources", "plays", func() { _ = a.playback.Close() }))
 	a.cache.Protect(a.protectedReleases)
 
 	return nil
@@ -363,7 +363,7 @@ func (a *App) buildEncoder(ctx context.Context, cfg config.Config) error {
 		} else {
 			tcPtr.Store(tc)
 			a.transcoder = tc
-			a.closers = append(a.closers, func() { tc.Close() })
+			a.closers = append(a.closers, a.shutdownCloser("transcodes and FFmpeg", "plays", func() { _ = tc.Close() }))
 		}
 	}
 

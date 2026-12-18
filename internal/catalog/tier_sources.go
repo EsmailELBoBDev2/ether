@@ -332,6 +332,8 @@ var tierUntouchedTables = []string{
 	"playback_audio_fallback",
 	// Derived indexes of title references in collections_specs, already a touch source.
 	"collections_title_refs", "collections_watch_order",
+	// Derived FTS index of collection names from collections_specs.
+	"collections_search_ascii", "collections_search_ascii_",
 	"provider_speed_results",
 	"state_play_contexts",
 	// Live sports events are keyed by plugin event ids, never catalogue titles.

@@ -154,6 +154,9 @@ func (r *release) ensurePlanWithCandidate(ctx context.Context, prio core.Priorit
 		r.plan, r.planErr = nil, nil
 	}
 	if r.plan != nil {
+		if r.plan.layout() == nil {
+			return nil, fmt.Errorf("stream: %s has no layout: %w", r.plan.name, ErrCorrupt)
+		}
 		if ready != nil {
 			ready(r.plan.vols)
 		}
@@ -169,7 +172,7 @@ func (r *release) ensurePlanWithCandidate(ctx context.Context, prio core.Priorit
 		if err != nil {
 			return nil, err
 		}
-		if p != nil {
+		if p != nil && p.layout() != nil {
 			// Layouts learned before disc feature planning remember the one ISO,
 			// VOB or M2TS member that used to be exposed as ordinary playback.
 			// Restoring that member bypasses build, so neither the image nor its
@@ -195,6 +198,9 @@ func (r *release) ensurePlanWithCandidate(ctx context.Context, prio core.Priorit
 	p, err := b.build(ctx)
 	if probeOnly && ctx.Err() != nil {
 		return nil, ctx.Err()
+	}
+	if err == nil && (p == nil || p.layout() == nil) {
+		err = fmt.Errorf("stream: planner returned no layout: %w", ErrCorrupt)
 	}
 	if err != nil {
 		if IsRejection(err) && ctx.Err() == nil && !probeOnly {

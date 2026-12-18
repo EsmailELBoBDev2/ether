@@ -131,7 +131,8 @@ func (c *Catalog) countStoredEpisodesBySeries(ctx context.Context, f core.Filter
 	episodes := `EXISTS(SELECT 1 FROM catalog_titles t WHERE ` + probeCond + ` LIMIT 1 OFFSET 0)`
 	// Unaired episodes are few; catalog_titles_episode_release reads only them.
 	const stored = ` AND e.type='episode' AND e.adult=0 AND e.show_key<>0 AND `
-	subtract(`SELECT COUNT(*) FROM catalog_titles e
+	releaseCount := "SELECT COUNT(*) FROM catalog_titles e" + c.indexedBy("catalog_titles_episode_release")
+	subtract(releaseCount+`
 		WHERE e.release_known=1 AND e.released_ts>?`+stored+episodes,
 		append([]any{now}, episodeArgs...)...)
 	if len(childExclude) > 0 {
@@ -164,7 +165,7 @@ func (c *Catalog) countStoredEpisodesBySeries(ctx context.Context, f core.Filter
 	if gate != "" {
 		vals := []any{f.EpisodeGateCutoff, min(gateNowTS(f, now), now)}
 		vals = append(vals, gateArgs...)
-		q := `SELECT COUNT(*) FROM catalog_titles e
+		q := releaseCount + `
 		WHERE e.release_known=1 AND e.released_ts>? AND e.released_ts<=?
 		AND NOT ` + c.orPlaybackPin("e", gate) + stored + episodes
 		vals = append(vals, episodeArgs...)

@@ -67,14 +67,14 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 	// Usenet, cache, stream engine. The dialer reads the live proxy policy.
 	a.applyOutbound(cfg)
 	a.fetcher = usenet.New(cfg.Usenet.Providers, usenet.Options{Logger: log.With("component", "usenet"), MinIdle: cfg.Usenet.MinIdle, Balanced: cfg.Usenet.Balanced(), PrefetchFraction: cfg.Usenet.PrefetchFraction(), TraceProtocol: os.Getenv("ETHER_USENET_TRACE") == "1", DialContext: egress.Dial, OnStateChange: a.usenetStateChanged, Events: a.eventBus})
-	a.closers = append(a.closers, func() { a.fetcher.Close() })
+	a.closers = append(a.closers, a.shutdownCloser("Usenet connections", "services", func() { _ = a.fetcher.Close() }))
 	local, err := a.openStartupCache(ctx, cfg)
 	if err != nil {
 		return err
 	}
 	a.startRechecker(ctx, cfg.Server.NodeRoles)
 	a.engine = stream.New(a.fetcher, a.cache, a.vaultStreamOptions(cfg), log.With("component", "stream"))
-	a.closers = append(a.closers, func() { a.engine.Close() })
+	a.closers = append(a.closers, a.shutdownCloser("Usenet stream engine", "services", func() { _ = a.engine.Close() }))
 
 	legacyDir := filepath.Join(dataDir, "nzb")
 	var migrated atomic.Bool
@@ -188,7 +188,7 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 		return a.livetv.AcquireProvider(ctx, id)
 	}, DB: a.db, Logger: log.With("component", "debrid"), OnChange: a.publishDashboard, Events: a.eventBus, InstallID: installID, ProviderLinkKey: a.cfg.DerivedKey("debrid-provider-link/v1")})
 	// Own the writer even if startup ends before the plugin runtime is built.
-	a.closers = append(a.closers, a.debrid.Close)
+	a.closers = append(a.closers, a.shutdownCloser("debrid workers", "services", a.debrid.Close))
 	a.debrid.SetVault(a.vault)
 	innerIndexer := core.Indexer(a.indexers)
 	if a.opts.FixtureMedia != nil {

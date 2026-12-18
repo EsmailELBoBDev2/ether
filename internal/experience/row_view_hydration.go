@@ -160,16 +160,27 @@ func RowViewHydrateEntries(ctx context.Context, viewer *core.User, refs []core.N
 		for _, key := range keys {
 			if t, ok := titles[key]; ok && t.ShowKey != 0 && !seen[t.ShowKey] {
 				seen[t.ShowKey] = true
-				parents = append(parents, t.ShowKey)
+				if _, found := titles[t.ShowKey]; !found {
+					parents = append(parents, t.ShowKey)
+				}
 			}
 		}
-		inherited, err := batch(ctx, parents)
-		if err != nil {
-			return RowViewHydrateLegacy(ctx, viewer, refs, one, cached)
+		var inherited map[core.RatingKey]core.Title
+		if len(parents) > 0 {
+			inherited, err = batch(ctx, parents)
+			if err != nil {
+				return RowViewHydrateLegacy(ctx, viewer, refs, one, cached)
+			}
 		}
 		vis := visibility
 		vis.GetTitle = func(ctx context.Context, key core.RatingKey) (*core.Title, error) {
-			t, ok := inherited[key]
+			if !seen[key] {
+				return nil, core.ErrNotFound
+			}
+			t, ok := titles[key]
+			if !ok {
+				t, ok = inherited[key]
+			}
 			if !ok {
 				return nil, core.ErrNotFound
 			}

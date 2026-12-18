@@ -176,7 +176,7 @@ func (b *Broker) writePlayCaps(ctx context.Context, key deviceKey, caps core.Cli
 	_, err = b.deps.DB.ExecContext(ctx, `INSERT INTO sessions_play_caps(viewer_id,protocol,device_id,caps,updated_at,failure_caps) VALUES(?,?,?,?,?,?)
 		ON CONFLICT(viewer_id,protocol,device_id) DO UPDATE SET caps=excluded.caps,updated_at=excluded.updated_at,
 		failed_video=CASE WHEN sessions_play_caps.failure_caps=excluded.failure_caps
-			OR (? AND sessions_play_caps.failure_caps=? AND sessions_play_caps.caps=?) THEN sessions_play_caps.failed_video ELSE '{}' END,
+			OR (?=1 AND sessions_play_caps.failure_caps=? AND sessions_play_caps.caps=?) THEN sessions_play_caps.failed_video ELSE '{}' END,
 		failure_caps=excluded.failure_caps
 		WHERE sessions_play_caps.updated_at<=excluded.updated_at`,
 		key.viewer, string(key.protocol), key.device, string(data), at.UnixMilli(), identity, compatible, previous, declaration)
@@ -451,7 +451,7 @@ func (b *Broker) persistStartupVideoFailures(ctx context.Context, key deviceKey,
 	// Compare and swap protects concurrent observations on different nodes.
 	for {
 		var previous, currentIdentity, declaration string
-		err := b.deps.DB.QueryRowContext(ctx, `SELECT failed_video,failure_caps,caps FROM sessions_play_caps WHERE viewer_id=? AND protocol=? AND device_id=? AND (? OR failed_video<>'{}')`,
+		err := b.deps.DB.QueryRowContext(ctx, `SELECT failed_video,failure_caps,caps FROM sessions_play_caps WHERE viewer_id=? AND protocol=? AND device_id=? AND (?=1 OR failed_video<>'{}')`,
 			key.viewer, string(key.protocol), key.device, create).Scan(&previous, &currentIdentity, &declaration)
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil

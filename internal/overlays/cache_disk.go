@@ -67,8 +67,8 @@ type diskJob struct {
 }
 
 func (s *Service) Close() {
-	if s.generated.diskStop != nil {
-		s.generated.diskStop()
+	s.generated.stop()
+	if s.generated.diskDone != nil {
 		<-s.generated.diskDone
 	}
 }

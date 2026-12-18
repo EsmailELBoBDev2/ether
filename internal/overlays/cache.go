@@ -76,7 +76,8 @@ type posterCache struct {
 	diskQueue                                  chan diskJob
 	diskQueuedBytes                            atomic.Int64
 	diskEpoch                                  atomic.Uint64
-	diskStop                                   context.CancelFunc
+	lifetime                                   context.Context
+	stop                                       context.CancelFunc
 	diskDone                                   chan struct{}
 	diskCap                                    int64
 	diskMeasured                               time.Time
@@ -107,6 +108,7 @@ func newPosterCache(o Options) *posterCache {
 		o.RenderConcurrency = max(2, runtime.GOMAXPROCS(0)/2)
 	}
 	c := &posterCache{flights: make(map[string]*posterFlight), memoryLimit: o.MemoryCacheBytes, diskLimit: o.DiskCacheBytes, renderLimit: min(o.RenderConcurrency, 16), playbackBusy: o.PlaybackBusy, renderChanged: make(chan struct{}), disk: make(map[string]*list.Element)}
+	c.lifetime, c.stop = context.WithCancel(context.Background())
 	if isAutomatic && c.memoryLimit > 0 {
 		c.decodedLimit = min(c.memoryLimit/4, 32<<20)
 		c.memoryLimit -= c.decodedLimit
@@ -120,10 +122,9 @@ func newPosterCache(o Options) *posterCache {
 	if o.CacheDir != "" && c.diskLimit >= 0 {
 		c.dir = o.CacheDir
 		if o.BackgroundDisk {
-			ctx, cancel := context.WithCancel(context.Background())
-			c.diskStop, c.diskDone = cancel, make(chan struct{})
+			c.diskDone = make(chan struct{})
 			c.diskQueue = make(chan diskJob, 128)
-			go c.runDisk(ctx)
+			go c.runDisk(c.lifetime)
 		} else {
 			c.indexDisk(context.Background())
 		}

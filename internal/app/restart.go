@@ -53,6 +53,15 @@ func (a *App) bindRestart(ctx context.Context, cancel context.CancelFunc) {
 	a.restart.mu.Lock()
 	a.restart.ctx, a.restart.cancel = ctx, cancel
 	a.restart.mu.Unlock()
+	if s := a.shutdown; s != nil {
+		context.AfterFunc(ctx, func() {
+			if a.serving.Load() {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				s.beginLocked()
+			}
+		})
+	}
 }
 
 // requestRestart stops Run now so the server restarts.

@@ -37,6 +37,17 @@ type shutdownStep struct {
 	work startup.StopWork
 }
 
+// beginLocked also covers the interval from cancellation until Run reaches
+// its shutdown path, for example if a ready server is still publishing itself.
+func (s *shutdownProgress) beginLocked() {
+	if s.finished || s.deadline != nil {
+		return
+	}
+	s.deadline = time.AfterFunc(shutdownDeadline, func() { s.expire(nil) })
+	s.tracker.Set(startup.PhaseStopping)
+	s.tracker.SetStopWork(startup.StopWork{Kind: "services"})
+}
+
 func (s *shutdownProgress) finish() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -63,6 +74,9 @@ func (s *shutdownProgress) expire(step *shutdownStep) {
 		return
 	}
 	s.expired = true
+	if len(blocked) == 0 {
+		blocked = append(blocked, "Run or shutdown finalization")
+	}
 	s.mu.Unlock()
 
 	// Bound even diagnostic output if a logger or its destination stalls.
@@ -82,10 +96,7 @@ func (a *App) stopStep(name string, work startup.StopWork, fn func()) {
 	}
 	step := &shutdownStep{name: name, work: work}
 	s.mu.Lock()
-	if s.deadline == nil {
-		s.tracker.Set(startup.PhaseStopping)
-		s.deadline = time.AfterFunc(shutdownDeadline, func() { s.expire(nil) })
-	}
+	s.beginLocked()
 	s.steps = append(s.steps, step)
 	s.tracker.SetStopWork(work)
 	s.mu.Unlock()

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
@@ -380,11 +381,11 @@ func (s surfaceEditions) enrichListedVersionFacts(ctx context.Context, req core.
 	sources := slices.Clone(versions)
 	for i := range sources {
 		v := &sources[i]
-		if !core.IsExplicitVersionSlotSelector(v.Release.ID) && v.Release.ID != "" {
+		if v.Release.ID != "" && !strings.HasPrefix(v.Release.ID, core.VersionSelectorPrefix) {
 			continue
 		}
 		if at := slices.IndexFunc(cached, func(candidate core.ReleaseVariant) bool {
-			return candidate.ID == v.ID && candidate.Release.ID != "" && candidate.Release.ID != candidate.ID
+			return candidate.ID == v.ID && candidate.Release.ID != "" && !strings.HasPrefix(candidate.Release.ID, core.VersionSelectorPrefix)
 		}); at >= 0 {
 			*v = cached[at]
 		}

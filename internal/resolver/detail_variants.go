@@ -353,6 +353,7 @@ func (s *Service) cacheDetailVariantsAt(key [32]byte, req core.ResolveRequest, v
 // CachedVersionSlotSources returns the concrete sources behind lightweight
 // list slots, using the same cached ranking as the listed menu.
 func (s *Service) CachedVersionSlotSources(ctx context.Context, req core.ResolveRequest, limit int) []core.ReleaseVariant {
+	req = s.withClientDeliveryBudget(req)
 	return s.filterCachedLocalVariants(ctx, req, s.cachedSlotMenu(req, limit))
 }
 

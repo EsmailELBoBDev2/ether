@@ -725,6 +725,15 @@ func remuxDBSelectedFile(title *core.Title, rel core.Release, selected core.Sele
 		return core.SelectedReleaseFile{}, false
 	}
 	if len(rel.TorrentFiles) == 0 {
+		if selected.Path == "" && selected.FileIndex == nil && rel.KnownFileCount() == 1 &&
+			!rel.Info.FullSeason && len(rel.Info.Episodes) <= 1 && len(rel.Info.AbsoluteEpisodes) <= 1 {
+			// The sole torrent member is independently identified by
+			// its index even when the release has no filename.
+			selected.Path = core.NormalizeReleaseFilePath(rel.FileName)
+			if selected.Path == "" {
+				selected.FileIndex = new(0)
+			}
+		}
 		// A pack needs a selected path or explicit file index. Episode
 		// coordinates alone identify the title, not the file in the torrent.
 		return selected, selected.Size > 0 && (selected.Path != "" || selected.FileIndex != nil)

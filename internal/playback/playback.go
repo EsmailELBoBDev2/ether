@@ -1361,7 +1361,11 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 				}
 				if play && s.id != reuseID {
 					s.mu.Lock()
-					if s.viewerState == "paused" || s.viewerState == "stopped" || !s.stopAt.IsZero() || s.stoppedBySurface {
+					restarting := s.viewerState == "paused" || s.viewerState == "stopped" || !s.stopAt.IsZero() || s.stoppedBySurface
+					if restarting || s.preparedOnly || (s.viewerState == "" && !s.claimed) {
+						s.resetStartupDeliveryLocked()
+					}
+					if restarting {
 						// This is a new play, not another step in the old
 						// recovery chain. Proven permanent failures remain
 						// in openFailures and the resolver's bad-source store.
@@ -1374,8 +1378,6 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 						s.setViewerStateLocked("", now)
 						s.failovers, s.downFailovers, s.stallContinues = 0, 0, 0
 						s.inputFailureReason = ""
-						s.startupDeliveryInterrupted = false
-						s.outputViewing = viewingClock{}
 						s.deliveredOutput, s.deliveredOutputAt = nil, time.Time{}
 						if s.cur != nil {
 							s.cur.loopbackFailure.Store(nil)
@@ -1903,7 +1905,6 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	s.timelineEnabled = !core.IsBackgroundAnalysis(ctx)
 	ctx = core.WithLocalStartupWaitObserver(ctx, func(waited time.Duration) {
 		if waited >= startupStallEvidence {
-			s.noteStartupDeliveryInterruption(nil)
 			m.recordTimeline(s, TimelineEvent{
 				Kind: "local_disk_wait", Level: "info",
 				Message: fmt.Sprintf("Waited %d s for the disk", waited.Round(time.Second)/time.Second),
@@ -2584,6 +2585,9 @@ func (m *Manager) setSurfacePrepared(id string, prepared bool) bool {
 	m.noteVelaReplaySurfaceLocked(s, prepared)
 	m.mu.Unlock()
 	changed := s.preparedOnly != prepared
+	if !prepared && (changed || s.stoppedBySurface || !s.stopAt.IsZero() || s.viewerState == "stopped") {
+		s.resetStartupDeliveryLocked()
+	}
 	s.preparedOnly = prepared
 	if !prepared {
 		s.switchFrom = ""

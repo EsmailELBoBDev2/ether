@@ -365,7 +365,8 @@ type session struct {
 	startupRecovering     bool
 	startupFailed         bool
 
-	startupDeliveryInterrupted bool // guarded by mu
+	startupDeliveryInterrupted bool   // guarded by mu
+	startupDeliveryEpoch       uint64 // guarded by mu
 
 	// kindOpen opens a non-catalogue plugin item's bytes (spec §15.1). When
 	// set, the session bypasses resolution/failover and opens this source

@@ -511,6 +511,7 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	}
 	s.mu.Lock()
 	decision, downs, misses, viewerState := s.decision, s.downFailovers, s.downMisses, s.viewerState
+	startupEpoch, tracksStartup := s.startupDeliveryEpoch, s.tracksStartupDeliveryLocked(g)
 	realPlay := !s.caps.Download && (viewerState == "playing" || !s.exp.pictureAt.IsZero() ||
 		s.caps.NoPlaybackTelemetry && s.mediaDeliveredLocked())
 	s.mu.Unlock()
@@ -559,7 +560,7 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	}
 	blocked := evidence.blocked
 	if (tracksSeeks || (!hasHLS && decision == core.DecisionDirectPlay)) &&
-		m.checkStartupStarvation(s, g, recovery, blocked, now) {
+		m.checkStartupStarvation(s, g, recovery, blocked, now, startupEpoch) {
 		return
 	}
 	m.noteTimelineStall(s, now)
@@ -768,7 +769,9 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	}
 	checks.slowChecks = 0
 	s.speedMu.Unlock()
-	s.noteStartupDeliveryInterruption(g)
+	if tracksStartup {
+		s.noteStartupDeliveryInterruption(g, startupEpoch)
+	}
 	if learnsPlaybackSpeed && realPlay {
 		g.observePlaybackSpeed(observer, s.ident.key, now, true)
 	}

@@ -67,7 +67,7 @@ func (b *Broker) startupFailureSession(s *brokerSession) *core.PlaySession {
 // startupDeliveryTrouble gates durable observations only. The existing
 // decoder-failure triggers can still supply a fallback within this attempt.
 func (b *Broker) startupDeliveryTrouble(s *brokerSession, ps *core.PlaySession) bool {
-	return ps.StartupDeliveryInterrupted || ps.Failovers > 0 ||
+	return ps.StartupDeliveryInterrupted ||
 		(b.owners != nil && b.owners.StaleFor(s.ownerSurface(), s.public.ViewerID, s.clientID, s.public.Item, s.playbackID))
 }
 

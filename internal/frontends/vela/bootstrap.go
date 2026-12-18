@@ -71,9 +71,11 @@ func noteBootstrapRow(r *http.Request, req frontend.RowViewPageRequest) {
 			if previous.ID != req.ID {
 				continue
 			}
-			end := req.Offset + req.Limit
-			if previous.Offset <= req.Offset && req.Offset <= previous.Offset+previous.Limit && end-previous.Offset <= 100 {
-				previous.Limit = max(previous.Limit, end-previous.Offset)
+			previousEnd, end := previous.Offset+previous.Limit, req.Offset+req.Limit
+			start := min(previous.Offset, req.Offset)
+			limit := max(previousEnd, end) - start
+			if req.Offset <= previousEnd && previous.Offset <= end && limit <= 100 {
+				previous.Offset, previous.Limit = start, limit
 				return
 			}
 			break

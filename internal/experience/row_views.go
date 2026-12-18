@@ -326,8 +326,13 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 		valid = append(valid, snap)
 	}
 	var allRefs []core.NeutralEntryRef
-	for _, snap := range valid {
-		allRefs = append(allRefs, snap.Entries...)
+	// Vela token visits validate the published row and viewer revisions
+	// above. Each page rechecks its entry identities before granting access.
+	// Fetching every title here would hydrate later pages before they open.
+	if !tokenVisit {
+		for _, snap := range valid {
+			allRefs = append(allRefs, snap.Entries...)
+		}
 	}
 	if len(allRefs) > 0 {
 		if _, err = s.resolveAll(policyCtx, u, req.Device, req.Protocol, allRefs); err != nil {

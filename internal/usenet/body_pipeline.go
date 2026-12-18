@@ -52,6 +52,7 @@ type bodyFlight struct {
 	// guarded by bodyMu.
 	connected  bool
 	connecting chan struct{}
+	hasSlot    atomic.Bool
 }
 
 type progressiveBodyContext struct {
@@ -301,10 +302,10 @@ func (p *pool) waitBody(ctx context.Context, key bodyKey, f *bodyFlight) (*yenc.
 	for {
 		var capacity <-chan struct{}
 		if connected != nil {
-			capacity = p.sockets.bodyCapacityWake()
-			if wait.Err() == nil && p.bodyAtConnectionLimit() && canSpill() {
+			capacity = p.bodyCapacityWake()
+			if wait.Err() == nil && !f.hasSlot.Load() && p.bodyAtConnectionLimit() && canSpill() {
 				p.bodyMu.Lock()
-				if !f.connected && f.ctx.Err() == nil {
+				if !f.connected && !f.hasSlot.Load() && f.ctx.Err() == nil {
 					f.waiters--
 					if f.waiters == 0 {
 						f.cancel(errBodyCapacitySpill)
@@ -457,7 +458,7 @@ func (p *pool) bodyWorker(prio core.Priority) {
 			commandCtx, yield = context.WithCancelCause(f.ctx)
 			getCtx, yieldPtr = commandCtx, &yield
 		}
-		c, err := p.getFor(getCtx, prio, true, yieldPtr)
+		c, err := p.getFor(getCtx, prio, f, yieldPtr)
 		if !waitStart.IsZero() {
 			f.poolWait = time.Since(waitStart)
 		}

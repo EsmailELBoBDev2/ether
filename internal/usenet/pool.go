@@ -345,10 +345,10 @@ func (p *pool) noteBodyTransfer(c *Conn, wireBytes int64, d time.Duration) {
 // sockets too: those sockets are what failed. A credential lockout refuses
 // every socket.
 func (p *pool) get(ctx context.Context, prio core.Priority) (*Conn, error) {
-	return p.getFor(ctx, prio, false, nil)
+	return p.getFor(ctx, prio, nil, nil)
 }
 
-func (p *pool) getFor(ctx context.Context, prio core.Priority, body bool, yield *context.CancelCauseFunc) (_ *Conn, resultErr error) {
+func (p *pool) getFor(ctx context.Context, prio core.Priority, body *bodyFlight, yield *context.CancelCauseFunc) (_ *Conn, resultErr error) {
 	if prio == core.PriorityLive {
 		defer func() { p.reportThrottleImpact(ctx, resultErr) }()
 	}
@@ -361,6 +361,9 @@ func (p *pool) getFor(ctx context.Context, prio core.Priority, body bool, yield 
 		}
 		waitStart := debuggate.Start(ctx, p.log)
 		err := p.sem.Acquire(ctx, prio)
+		if err == nil && body != nil {
+			body.hasSlot.Store(true)
+		}
 		if !waitStart.IsZero() {
 			if wait := time.Since(waitStart); wait >= 10*time.Millisecond {
 				p.log.Debug("usenet: pool acquire wait", "prio", prio, "wait", wait, "outcome", logredact.ErrorKind(err))
@@ -373,7 +376,7 @@ func (p *pool) getFor(ctx context.Context, prio core.Priority, body bool, yield 
 			p.sem.addPrefetchBody(yield)
 		}
 		var c *Conn
-		if err = ctx.Err(); err == nil && body {
+		if err = ctx.Err(); err == nil && body != nil {
 			err = p.bodyBackoff(prio)
 		}
 		if err == nil {
@@ -385,6 +388,9 @@ func (p *pool) getFor(ctx context.Context, prio core.Priority, body bool, yield 
 		}
 		if yield != nil {
 			p.sem.donePrefetchBody(yield)
+		}
+		if body != nil {
+			body.hasSlot.Store(false)
 		}
 		p.sem.Release(prio)
 		if !errors.Is(err, errAtLimit) || try >= 3 {

@@ -1471,6 +1471,9 @@ providers:
 		releaseClaim := claim
 		claim = nil
 		if slices.Contains(known, p.key) {
+			if releaseClaim != nil {
+				releaseClaim()
+			}
 			answered++
 			missing++
 			continue
@@ -1526,7 +1529,8 @@ providers:
 			if releaseClaim != nil {
 				releaseClaim()
 			}
-			if releaseBackup != nil && (err != errBodyCapacitySpill || ctx.Err() != nil) {
+			cerr := ctxErr(ctx)
+			if releaseBackup != nil && (err != errBodyCapacitySpill || cerr != nil) {
 				releaseBackup()
 				releaseBackup = nil
 			}
@@ -1549,7 +1553,7 @@ providers:
 				}
 				return nil
 			}
-			if cerr := ctxErr(ctx); cerr != nil {
+			if cerr != nil {
 				if lastErr != nil || corrupt != nil || cooldown.Failure() != nil ||
 					lastMissing != nil && !errors.Is(lastMissing, ErrNoSuchArticle) {
 					core.StatTraceFrom(ctx).Update(func(s *core.StatTraceStats) { s.Undecided = true })

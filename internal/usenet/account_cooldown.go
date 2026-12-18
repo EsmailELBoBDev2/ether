@@ -64,6 +64,7 @@ func (b *breaker) pauseAccount(name string, delay time.Duration) (*core.SourceCo
 	b.mu.Lock()
 	now := b.now()
 	started := !now.Before(b.rateUntil)
+	stated := delay > 0
 	// Concurrent refusals during one cooldown share the same backoff step.
 	if started {
 		b.rateBackoff = cappedDouble(b.rateBackoff, b.minBackoff, b.maxBackoff)
@@ -71,9 +72,12 @@ func (b *breaker) pauseAccount(name string, delay time.Duration) (*core.SourceCo
 			delay = b.rateBackoff
 		}
 	}
-	if until := now.Add(delay); delay > 0 && until.After(b.rateUntil) {
+	// A server deadline supersedes the local estimate. If multiple replies
+	// specify a delay, keep the latest server deadline.
+	if until := now.Add(delay); delay > 0 && (until.After(b.rateUntil) || stated && !b.rateDelayStated) {
 		b.rateUntil = until
 		b.rateName = name
+		b.rateDelayStated = stated
 		b.signalLocked()
 	}
 	cooldown := b.accountCooldownLocked()

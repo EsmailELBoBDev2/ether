@@ -70,6 +70,7 @@ type breaker struct {
 	commandUntil        time.Time
 	rateUntil           time.Time
 	rateBackoff         time.Duration
+	rateDelayStated     bool
 	rateRecovered       time.Time
 	onThrottleRecovered func(time.Time)
 	rateName            string

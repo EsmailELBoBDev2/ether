@@ -232,6 +232,22 @@ func (p *pool) bodyAtConnectionLimit() bool {
 	return limited && p.sem.stats().InUse >= size
 }
 
+// Before a refusal, wait for this provider's dial state to change. Once a
+// ceiling is known, a free slot on any provider can affect the route.
+func (p *pool) bodyCapacityWake() <-chan struct{} {
+	p.mu.Lock()
+	if p.limit.cap == 0 && p.limit.ceiling == 0 {
+		if p.limit.closeWake == nil {
+			p.limit.closeWake = make(chan struct{})
+		}
+		wake := p.limit.closeWake
+		p.mu.Unlock()
+		return wake
+	}
+	p.mu.Unlock()
+	return p.sockets.bodyCapacityWake()
+}
+
 // noteClose records that Ether closed n of this pool's sockets.
 func (p *pool) noteClose(n int) {
 	p.mu.Lock()

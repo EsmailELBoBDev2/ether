@@ -14,6 +14,7 @@ import {
   ChevronDown,
   Download,
   Eye,
+  Film,
   Folder,
   Frame,
   Globe,
@@ -132,6 +133,8 @@ function displayLanguage(locale: string, code: string) {
 
 function layerIcon(kind: BuiltinLayerId | CanvasElementKind) {
   switch (kind) {
+    case "credits":
+      return Film;
     case "vignette":
       return Sparkles;
     case "logo":

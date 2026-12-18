@@ -237,8 +237,9 @@ type Title struct {
 	Runtime                     time.Duration `json:"runtime,omitempty"`
 	Status                      string        `json:"status,omitempty"` // TMDB status: Released, In Production, Ended...
 
-	Genres   []string `json:"genres,omitempty"`
-	Keywords []string `json:"keywords,omitempty"` // TMDB keywords (lower-case), for content-based recommendations
+	Genres             []string `json:"genres,omitempty"`
+	PlayedCreditsScene string   `json:"-"`                  // Positive evidence from a played movie.
+	Keywords           []string `json:"keywords,omitempty"` // TMDB keywords (lower-case), for content-based recommendations
 	// AlternativeTitles are other names the title goes by (TMDB alternative
 	// titles: romanized originals, regional and working titles). Release
 	// matching only; never serialized (additive). Episodes and seasons carry

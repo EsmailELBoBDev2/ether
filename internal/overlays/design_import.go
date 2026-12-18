@@ -205,6 +205,8 @@ func readKometaOverlays(root, templates map[string]*yaml.Node) designImport {
 					out.RatingSources = append(out.RatingSources, source)
 				}
 			}
+		case "mediastinger":
+			layer = "credits"
 		case "network", "streaming", "network_logo":
 			layer = "network"
 			if kind == "streaming" {

@@ -417,9 +417,14 @@ func (s *Server) watchlistArtworkAllowed(ctx context.Context, pr *Request, t *fr
 func (s *Server) renderPlaceholderStudio(r *http.Request, t *frontend.Title, width int) ([]byte, string, error) {
 	d := s.discovery()
 	pr := FromContext(r.Context())
-	if d == nil || d.Overlays == nil || !d.SelectArtwork(r.Context(), pr.User, t, pr.Language).ReleaseFrame {
+	if d == nil || d.Overlays == nil {
 		return nil, "", frontend.ErrNotFound
 	}
+	ctx := d.WithArtworkCredits(r.Context(), t)
+	if !d.SelectArtwork(ctx, pr.User, t, pr.Language).ReleaseFrame {
+		return nil, "", frontend.ErrNotFound
+	}
+	r = r.WithContext(ctx)
 	if width == 0 {
 		width = unsizedImageWidth(r, "poster", 500)
 	}
@@ -445,6 +450,8 @@ func (s *Server) serveDiscoveryPoster(w http.ResponseWriter, r *http.Request, k 
 	if lang == "" {
 		lang = pr.Language
 	}
+	ctx = d.WithArtworkCredits(ctx, t)
+	r = r.WithContext(ctx)
 	t, _, e = d.PrepareArtwork(ctx, pr.User, t, lang)
 	if e != nil {
 		writeHTTPError(w, 404)

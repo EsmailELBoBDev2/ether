@@ -53,7 +53,13 @@ func (c *Catalog) refreshMissError(key string) error {
 	if !ok {
 		return nil
 	}
-	if c.now().Sub(failure.at) >= refreshMissTTL {
+	ttl := refreshMissTTL
+	// A missing Specials season can later appear, but polling for it every
+	// minute keeps otherwise warm shows doing unnecessary provider work.
+	if strings.HasPrefix(key, "season:") && strings.HasSuffix(key, ":0") && errors.Is(failure.err, core.ErrNotFound) {
+		ttl = activeSeasonTTL
+	}
+	if c.now().Sub(failure.at) >= ttl {
 		delete(c.refreshMiss, key)
 		return nil
 	}
@@ -1415,17 +1421,17 @@ func (c *Catalog) ShowEpisodeListReady(ctx context.Context, key core.RatingKey) 
 	if !c.TMDBConfigured() || key.Allocated() {
 		return true, nil
 	}
-	ready, _, err := c.showEpisodeListState(ctx, key)
+	ready, _, _, err := c.showEpisodeListState(ctx, key)
 	return ready, err
 }
 
 func (c *Catalog) canonicalShowEpisodeList(ctx context.Context, key core.RatingKey) ([]core.Title, error) {
-	ready, held, err := c.showEpisodeListState(ctx, key)
+	ready, held, discoverSpecials, err := c.showEpisodeListState(ctx, key)
 	if err != nil {
 		return nil, err
 	}
 	if ready {
-		if held {
+		if held || discoverSpecials {
 			c.loadSeasonsLater(ctx, key.TMDB(), nil)
 		}
 		return c.storedShowEpisodes(ctx, key)
@@ -1445,7 +1451,7 @@ func (c *Catalog) canonicalShowEpisodeList(ctx context.Context, key core.RatingK
 	if errors.Is(fillErr, context.Canceled) {
 		return nil, fillErr
 	}
-	ready, held, err = c.showEpisodeListState(ctx, key)
+	ready, held, _, err = c.showEpisodeListState(ctx, key)
 	if err != nil {
 		return nil, err
 	}
@@ -1521,9 +1527,11 @@ func (c *Catalog) loadSeasonSet(ctx context.Context, showID int64, seasons []cor
 	// Apply the same active-season TTL as direct season reads. Using fresh
 	// alone here kept watchlist Grandchildren reads stale for the general TTL.
 	var show *core.Title
-	if st, err := c.loadByKey(ctx, core.ShowKey(showID)); err == nil {
-		show = &st.t
+	var hydrated bool
+	if st, err := c.loadByKey(ctx, showKey); err == nil {
+		show, hydrated = &st.t, st.detail
 	}
+	missingSpecials := hydrated && errors.Is(c.refreshMissError(seasonRefreshKey(showID, 0)), core.ErrNotFound)
 
 	type mirrored struct {
 		episodes, pending        int
@@ -1582,6 +1590,9 @@ func (c *Catalog) loadSeasonSet(ctx context.Context, showID int64, seasons []cor
 	cacheable := true
 	now := c.now().Unix()
 	for season, r := range records {
+		if season == 0 && hydrated && (r.released == 0 || missingSpecials) {
+			continue
+		}
 		if r.released <= now && (!r.detailed || have[season].episodes < r.episodes) {
 			cacheable = false
 			break
@@ -1598,6 +1609,8 @@ func (c *Catalog) loadSeasonSet(ctx context.Context, showID int64, seasons []cor
 		m, ok := have[s.Season]
 		r := records[s.Season]
 		switch {
+		case s.Season == 0 && missingSpecials:
+			continue
 		case discovery && r.released > now:
 			continue
 		case opened && r.detailed && activeSeason(show, s.Season) && c.activeSeasonDue(r.detailAt, m.lastAired, m.lastScheduled):
@@ -1680,9 +1693,12 @@ func (c *Catalog) loadSeasonSet(ctx context.Context, showID int64, seasons []cor
 		// A completed failure takes precedence over another season's pending fill.
 		// An unavailable season takes precedence over a missing season.
 		var notFound error
-		for _, err := range errs {
+		for i, err := range errs {
 			switch {
 			case err == nil || errors.Is(err, core.ErrDetailPending):
+			case hydrated && load[i] == 0 && errors.Is(err, core.ErrNotFound):
+				// The season refresh already recorded this optional miss.
+				errs[i] = nil
 			case errors.Is(err, core.ErrNotFound):
 				if notFound == nil {
 					notFound = err

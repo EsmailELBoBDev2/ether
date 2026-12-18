@@ -2279,11 +2279,9 @@ func (i *instance) episodes(w http.ResponseWriter, r *http.Request) {
 	i.seriesPlayQuery(r, v, &q)
 	ctx := frontend.WithColdDetail(r.Context(), requested)
 	pending := func() bool { return false }
-	if requested == key && key.Kind() == frontend.KindShow {
+	if requested == key && key.Kind() == frontend.KindShow && q.Season == nil && !q.FilterByProviderIDs {
 		ctx, pending = frontend.WithPendingEpisodeList(ctx, key)
-		if q.Season == nil && !q.FilterByProviderIDs {
-			ctx = frontend.WithCompleteEpisodeList(ctx, key)
-		}
+		ctx = frontend.WithCompleteEpisodeList(ctx, key)
 	}
 	page, err := i.host.Experience.Children(ctx, v, device(r), key, q)
 	if errors.Is(err, frontend.ErrDetailPending) {

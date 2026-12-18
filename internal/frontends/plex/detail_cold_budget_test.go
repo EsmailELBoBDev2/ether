@@ -804,3 +804,37 @@ func TestColdAllLeavesReturnsNotFoundForMissingShow(t *testing.T) {
 		t.Fatalf("status=%d, want 404: %s", w.Code, w.Body)
 	}
 }
+
+func TestWarmAllLeavesCachesShowWithMissingUndatedSpecials(t *testing.T) {
+	p := &coldDetailProvider{seasonCount: 1, missingSpecials: true, seasons: map[int]int{}}
+	f, c, show := coldShowFixture(t, p, false)
+	c.SetNow(func() time.Time { return fixedNow })
+	first := coldShowRequest(t.Context(), f.srv, show, "/children")
+	if first.Code != http.StatusOK {
+		t.Fatalf("initial children status=%d: %s", first.Code, first.Body)
+	}
+	c.WaitRefreshes()
+
+	for _, now := range []time.Time{fixedNow, fixedNow.Add(2 * time.Minute)} {
+		c.SetNow(func() time.Time { return now })
+		leaves := coldShowRequest(t.Context(), f.srv, show, "/allLeaves")
+		var response pendingDetailResponse
+		if err := json.Unmarshal(leaves.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		if leaves.Code != http.StatusOK || leaves.Header().Get("Cache-Control") == "no-store" ||
+			response.MediaContainer.Nocache || len(response.MediaContainer.Metadata) != 40 {
+			t.Fatalf("expected a cacheable list of 40 episodes, got %d: %s", leaves.Code, leaves.Body)
+		}
+		ctx := core.WithCompleteEpisodeList(t.Context(), show)
+		if episodes, err := c.Grandchildren(ctx, show); err != nil || len(episodes) != 40 {
+			t.Fatalf("complete episode read returned %d episodes, %v", len(episodes), err)
+		}
+		c.WaitRefreshes()
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.seasons[0] != 1 {
+		t.Fatalf("expected one Specials lookup, got %d", p.seasons[0])
+	}
+}

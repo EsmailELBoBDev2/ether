@@ -19,12 +19,13 @@ import (
 // rows per statement and batch facet/credit maintenance instead of upsertOne's
 // per-title side work. The background enrichment path still uses small chunks.
 func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem, warmSnapshots bool) error {
+	var aliasLocks sourceAliasLocks
 	return c.retryCatalogWrite(ctx, func(ctx context.Context) error {
-		return c.tryWriteLocalPage(ctx, items, warmSnapshots)
+		return c.tryWriteLocalPage(ctx, items, warmSnapshots, &aliasLocks)
 	})
 }
 
-func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, warmSnapshots bool) error {
+func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, warmSnapshots bool, aliasLocks *sourceAliasLocks) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	tx, err := c.db.BeginTx(ctx, nil)
@@ -37,7 +38,12 @@ func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, war
 	now := c.now().Unix()
 	postgres := store.DialectOf(c.db) == store.Postgres
 	if postgres {
-		if err := lockUpsertShows(ctx, tx, items); err != nil {
+		if len(*aliasLocks) > 0 {
+			if err := beginAliasLockSnapshot(ctx, tx); err != nil {
+				return err
+			}
+		}
+		if err := lockUpsertShows(ctx, tx, items, *aliasLocks); err != nil {
 			return err
 		}
 		items = slices.Clone(items)
@@ -248,7 +254,7 @@ func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, war
 			}
 		}
 	}
-	aliases, err := c.reconcilePackedWrites(ctx, tx, packedWriteKeys(titles))
+	aliases, err := c.reconcilePackedWrites(ctx, tx, packedWriteKeys(titles), aliasLocks)
 	if err != nil {
 		return err
 	}

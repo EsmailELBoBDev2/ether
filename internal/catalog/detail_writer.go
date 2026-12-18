@@ -205,15 +205,22 @@ func (c *Catalog) upsertSeasonRows(ctx context.Context, titles []core.Title, o u
 
 // A mixed batch must lock its show rows as well as its children's parents
 // before any statement can take a step-aside version or projection lock.
-func lockUpsertShows(ctx context.Context, tx *sql.Tx, items []upsertItem) error {
-	if !slices.ContainsFunc(items, func(item upsertItem) bool {
+func lockUpsertShows(ctx context.Context, tx *sql.Tx, items []upsertItem, aliases sourceAliasLocks) error {
+	if len(aliases) == 0 && !slices.ContainsFunc(items, func(item upsertItem) bool {
 		return item.t.Type == core.TypeSeason || item.t.Type == core.TypeEpisode || item.writesChildren
 	}) {
 		return nil
 	}
 	var shows, children []int64
+	var identityKeys []core.RatingKey
+	keys := aliases.appendKeys(nil)
 	for _, item := range items {
+		if item.o.checkIdentity {
+			identityKeys = append(identityKeys, item.t.Key)
+		}
 		switch item.t.Type {
+		case core.TypeMovie:
+			keys = append(keys, int64(item.t.Key))
 		case core.TypeShow:
 			shows = append(shows, int64(item.t.Key))
 		case core.TypeSeason, core.TypeEpisode:
@@ -221,7 +228,14 @@ func lockUpsertShows(ctx context.Context, tx *sql.Tx, items []upsertItem) error 
 			children = append(children, int64(item.t.Key))
 		}
 	}
-	_, err := store.LockCatalogueShows(ctx, tx, shows, children)
+	// Match operations take their identity advisory locks before title rows.
+	slices.Sort(identityKeys)
+	for _, key := range slices.Compact(identityKeys) {
+		if err := store.LockKey(ctx, store.Postgres, tx, "title-match:"+key.String()); err != nil {
+			return err
+		}
+	}
+	_, err := store.LockCatalogueTitles(ctx, tx, keys, shows, children)
 	return err
 }
 

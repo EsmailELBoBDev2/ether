@@ -1334,6 +1334,7 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 	var added []bool
 	var changed []bool
 	var aliases []sourceAliasWrite
+	var aliasLocks sourceAliasLocks
 	packedKeys := packedWriteKeys(titles)
 	var txOpts *sql.TxOptions
 	const networkBatchMin = 4
@@ -1363,7 +1364,12 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 	}
 	held, err := c.runWriteChunkWithOptions(ctx, budget, txOpts, func(ctx context.Context, tx *sql.Tx) error {
 		if postgres {
-			if err := lockUpsertShows(ctx, tx, items); err != nil {
+			if len(aliasLocks) > 0 && txOpts == nil {
+				if err := beginAliasLockSnapshot(ctx, tx); err != nil {
+					return err
+				}
+			}
+			if err := lockUpsertShows(ctx, tx, items, aliasLocks); err != nil {
 				return err
 			}
 		}
@@ -1484,7 +1490,7 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 				return err
 			}
 		}
-		aliases, err = c.reconcilePackedWrites(ctx, tx, packedKeys)
+		aliases, err = c.reconcilePackedWrites(ctx, tx, packedKeys, &aliasLocks)
 		if err != nil {
 			return err
 		}

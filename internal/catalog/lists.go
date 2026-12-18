@@ -49,10 +49,16 @@ func (c *Catalog) upsertSummaryBatch(ctx context.Context, titles []core.Title, b
 			budget = catalogWriteChunkBudget
 		}
 		var aliases []sourceAliasWrite
+		var aliasLocks sourceAliasLocks
 		packedKeys := packedWriteKeys(titles[start:end])
 		held, err := c.runWriteChunk(ctx, budget, func(ctx context.Context, tx *sql.Tx) error {
 			if postgres {
-				if err := lockUpsertShows(ctx, tx, items); err != nil {
+				if len(aliasLocks) > 0 {
+					if err := beginAliasLockSnapshot(ctx, tx); err != nil {
+						return err
+					}
+				}
+				if err := lockUpsertShows(ctx, tx, items, aliasLocks); err != nil {
 					return err
 				}
 			}
@@ -62,7 +68,7 @@ func (c *Catalog) upsertSummaryBatch(ctx context.Context, titles []core.Title, b
 				}
 			}
 			var err error
-			aliases, err = c.reconcilePackedWrites(ctx, tx, packedKeys)
+			aliases, err = c.reconcilePackedWrites(ctx, tx, packedKeys, &aliasLocks)
 			return err
 		})
 		if err == nil {

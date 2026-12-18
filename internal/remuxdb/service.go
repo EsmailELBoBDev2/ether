@@ -24,7 +24,6 @@ const (
 	maxTitles     = 256
 	maxCacheBytes = 16 << 20
 	workers       = 2
-	queueSize     = 32
 )
 
 // Options configures a Service.
@@ -53,12 +52,13 @@ type Service struct {
 	clientID  string
 	ctx       context.Context
 	cancel    context.CancelFunc
-	queue     chan string
 	wg        sync.WaitGroup
 
 	mu      sync.Mutex
 	titles  *lru.Cache[string, entry]
 	pending map[string]bool
+	queue   []string
+	ready   *sync.Cond
 }
 
 // New starts the background workers. They stay idle until the owner turns
@@ -81,7 +81,6 @@ func New(opts Options) *Service {
 		clientID: uuid.NewString(),
 		ctx:      ctx,
 		cancel:   cancel,
-		queue:    make(chan string, queueSize),
 		titles: lru.New(lru.Options[string, entry]{
 			MaxEntries: maxTitles,
 			MaxCost:    maxCacheBytes,
@@ -89,6 +88,7 @@ func New(opts Options) *Service {
 		}),
 		pending: map[string]bool{},
 	}
+	s.ready = sync.NewCond(&s.mu)
 	for range workers {
 		s.wg.Go(s.work)
 	}
@@ -98,7 +98,10 @@ func New(opts Options) *Service {
 // Close stops the workers, abandons queued lookups, and closes idle HTTP
 // connections on the service's own client.
 func (s *Service) Close() {
+	s.mu.Lock()
 	s.cancel()
+	s.ready.Broadcast()
+	s.mu.Unlock()
 	s.wg.Wait()
 	if s.ownClient {
 		s.opts.Client.CloseIdleConnections()
@@ -155,25 +158,32 @@ func (s *Service) Lookup(title *core.Title, rel core.Release, filePath string) (
 func (s *Service) schedule(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.pending[id] {
+	if s.ctx.Err() != nil || s.pending[id] {
 		return
 	}
-	select {
-	case s.queue <- id:
-		s.pending[id] = true
-	default:
-		// Full: the title is asked again the next time it is shown.
-	}
+	s.pending[id] = true
+	s.queue = append(s.queue, id)
+	s.ready.Signal()
 }
 
 func (s *Service) work() {
 	for {
-		select {
-		case <-s.ctx.Done():
-			return
-		case id := <-s.queue:
-			s.fetch(id)
+		s.mu.Lock()
+		for len(s.queue) == 0 && s.ctx.Err() == nil {
+			s.ready.Wait()
 		}
+		if s.ctx.Err() != nil {
+			s.mu.Unlock()
+			return
+		}
+		id := s.queue[0]
+		s.queue[0] = ""
+		s.queue = s.queue[1:]
+		if len(s.queue) == 0 {
+			s.queue = nil
+		}
+		s.mu.Unlock()
+		s.fetch(id)
 	}
 }
 

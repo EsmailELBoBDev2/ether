@@ -49,7 +49,7 @@ func TestTitleID(t *testing.T) {
 	}{
 		{&core.Title{Type: core.TypeMovie, IDs: core.IDs{IMDB: "tt0133093"}}, "tt0133093"},
 		{episodeTitle(), "tt0213338:1:1"},
-		{&core.Title{Type: core.TypeEpisode, ShowIDs: core.IDs{IMDB: "tt0213338"}, Season: 0, Episode: 2}, ""},
+		{&core.Title{Type: core.TypeEpisode, ShowIDs: core.IDs{IMDB: "tt0213338"}, Season: 0, Episode: 2}, "tt0213338:0:2"},
 		{&core.Title{Type: core.TypeMovie, IDs: core.IDs{IMDB: "nm0000206"}}, ""},
 		{&core.Title{Type: core.TypeMovie, IDs: core.IDs{TMDB: 603}}, ""},
 		{&core.Title{Type: core.TypeShow, IDs: core.IDs{IMDB: "tt0213338"}}, ""},

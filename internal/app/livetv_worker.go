@@ -281,7 +281,8 @@ func callLiveTVWorker[T any](ctx context.Context, a *App, method string, input l
 
 func (a *App) recordPlacedLiveTVFailure(ctx context.Context, method string, input liveTVWorkRequest, err error) {
 	if a.livetv == nil || input.viewer == nil || errors.Is(err, context.Canceled) ||
-		errors.Is(err, core.ErrUnauthorized) || errors.Is(err, core.ErrPreparing) || errors.Is(err, core.ErrPrepareSlow) {
+		errors.Is(err, core.ErrUnauthorized) || core.LivePINErrorCode(err) != "" ||
+		errors.Is(err, core.ErrPreparing) || errors.Is(err, core.ErrPrepareSlow) {
 		return
 	}
 	caps := input.Caps

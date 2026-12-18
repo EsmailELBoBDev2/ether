@@ -2865,7 +2865,7 @@
   },
   {
     "path": "internal/plugins/host_ai.go#*Manager.AISearchGranted",
-    "code": "// AISearchGranted reports whether pluginID is enabled, declares\n// permissions.ai: \"complete+search\", and has neither \"ai\" nor \"ai.search\"\n// revoked in its live grants.\nfunc (m *Manager) AISearchGranted(ctx context.Context, pluginID string) bool {\n\tif m == nil || m.store == nil || pluginID == \"\" {\n\t\treturn false\n\t}\n\tr, err := m.store.record(ctx, pluginID)\n\tif err != nil || !r.Enabled {\n\t\treturn false\n\t}\n\treturn m.aiSearchGrantedRecord(ctx, r)\n}"
+    "code": "// AISearchGranted reports whether pluginID is enabled, declares\n// permissions.ai: \"complete+search\", and has neither \"ai\" nor \"ai.search\"\n// revoked in its live grants.\nfunc (m *Manager) AISearchGranted(ctx context.Context, pluginID string) bool {\n\tif m == nil || m.store == nil || pluginID == \"\" {\n\t\treturn false\n\t}\n\tr, err := m.store.cachedRecord(ctx, pluginID)\n\tif err != nil || !r.Enabled {\n\t\treturn false\n\t}\n\treturn m.aiSearchGrantedRecord(ctx, r)\n}"
   },
   {
     "path": "internal/plugins/host_ai.go#*Manager.aiSearchGrantedRecord",
@@ -5781,7 +5781,7 @@
   },
   {
     "path": "internal/plugins/runtime_limits.go#*Manager.MaxPluginItems",
-    "code": "// MaxPluginItems returns the effective stored-item ceiling across all content\n// libraries owned by id (default 2,000,000; owner-configurable globally and per\n// plugin with no upper bound).\nfunc (m *Manager) MaxPluginItems(id string) int {\n\tif m == nil {\n\t\treturn DefaultMaxPluginItems\n\t}\n\tc := m.runtimeCeilings(id)\n\tif m.store != nil \u0026\u0026 id != \"\" {\n\t\tif rec, err := m.store.record(context.Background(), id); err == nil {\n\t\t\treturn m.grantedMaxItems(rec.Manifest, c)\n\t\t}\n\t}\n\treturn c.maxItems\n}"
+    "code": "// MaxPluginItems returns the effective stored-item ceiling across all content\n// libraries owned by id (default 2,000,000; owner-configurable globally and per\n// plugin with no upper bound).\nfunc (m *Manager) MaxPluginItems(id string) int {\n\tif m == nil {\n\t\treturn DefaultMaxPluginItems\n\t}\n\tc := m.runtimeCeilings(id)\n\tif m.store != nil \u0026\u0026 id != \"\" {\n\t\tif rec, err := m.store.cachedRecord(context.Background(), id); err == nil {\n\t\t\treturn m.grantedMaxItems(rec.Manifest, c)\n\t\t}\n\t}\n\treturn c.maxItems\n}"
   },
   {
     "path": "internal/plugins/runtime_limits.go#runtimeLimitsWithCeilings",
@@ -5829,11 +5829,11 @@
   },
   {
     "path": "internal/plugins/runtime_limits.go#withCallRecord",
-    "code": "func withCallRecord(ctx context.Context, h Host) context.Context {\n\tph, ok := h.(*host)\n\tif !ok {\n\t\treturn ctx\n\t}\n\trec, err := ph.m.store.record(ctx, ph.plugin)\n\tif err != nil {\n\t\treturn ctx\n\t}\n\treturn context.WithValue(ctx, callRecordKey{}, cachedCallRecord{m: ph.m, plugin: ph.plugin, rec: rec})\n}"
+    "code": "func withCallRecord(ctx context.Context, h Host) context.Context {\n\tph, ok := h.(*host)\n\tif !ok {\n\t\treturn ctx\n\t}\n\trec, err := ph.m.store.cachedRecord(ctx, ph.plugin)\n\tif err != nil {\n\t\treturn ctx\n\t}\n\treturn context.WithValue(ctx, callRecordKey{}, cachedCallRecord{m: ph.m, plugin: ph.plugin, rec: rec})\n}"
   },
   {
     "path": "internal/plugins/runtime_limits.go#*host.callRecord",
-    "code": "func (h *host) callRecord(ctx context.Context) (Record, error) {\n\tif cached, ok := ctx.Value(callRecordKey{}).(cachedCallRecord); ok \u0026\u0026 cached.m == h.m \u0026\u0026 cached.plugin == h.plugin {\n\t\treturn cached.rec, nil\n\t}\n\treturn h.m.store.record(ctx, h.plugin)\n}"
+    "code": "func (h *host) callRecord(ctx context.Context) (Record, error) {\n\tif cached, ok := ctx.Value(callRecordKey{}).(cachedCallRecord); ok \u0026\u0026 cached.m == h.m \u0026\u0026 cached.plugin == h.plugin {\n\t\treturn cached.rec, nil\n\t}\n\treturn h.m.store.cachedRecord(ctx, h.plugin)\n}"
   },
   {
     "path": "internal/plugins/runtime_limits.go#*Manager.SourceDataLimits",

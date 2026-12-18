@@ -32,7 +32,7 @@ func PredicateRelations(predicate string) []string {
 
 // PredicateDDL binds a host-compiled SQL expression for a trigger definition,
 // where both engines require constants instead of placeholders.
-func PredicateDDL(predicate string, args []any) (string, error) {
+func PredicateDDL(d Dialect, predicate string, args []any) (string, error) {
 	var out strings.Builder
 	pos := 0
 	for _, chunk := range splitSQL(predicate) {
@@ -57,6 +57,10 @@ func PredicateDDL(predicate string, args []any) (string, error) {
 			case string:
 				if strings.ContainsRune(v, 0) {
 					return "", fmt.Errorf("predicate text contains a null byte")
+				}
+				if d == Postgres {
+					out.WriteString("E")
+					v = strings.ReplaceAll(v, "\\", "\\\\")
 				}
 				out.WriteString("'" + strings.ReplaceAll(v, "'", "''") + "'")
 			case int64:

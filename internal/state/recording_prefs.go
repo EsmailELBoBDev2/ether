@@ -52,6 +52,9 @@ func (s *State) SetRecordingPreference(ctx context.Context, uid int64, library c
 			return err
 		}
 	}
+	if err := store.MaintainRecordingShelves(ctx, tx, store.DialectOf(s.db), uid, int64(library)); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}

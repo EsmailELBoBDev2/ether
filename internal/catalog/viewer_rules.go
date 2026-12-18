@@ -581,7 +581,7 @@ func (c *Catalog) PluginTitleCataloguePolicy(v *core.User) libraryfilter.PluginT
 	}
 	return libraryfilter.PluginTitlePolicy{
 		Rules:              c.viewerFilter(viewerID, true),
-		AllowOwnerIncludes: !c.hasCustomViewerRules(viewerID) && c.hasOwnerIncludes(),
+		AllowOwnerIncludes: !c.hasCustomViewerRules(viewerID),
 		DigitalOnly:        cfg.ReleaseMode == config.ModeDigital,
 		AllowUpcoming:      cfg.ShowUpcomingMovies,
 		Now:                now.Unix(),

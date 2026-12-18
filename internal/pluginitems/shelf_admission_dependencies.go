@@ -26,7 +26,7 @@ CREATE TABLE plugin_shelf_admission_dependency (
 // A dependency write rebuilds that policy in the writer's transaction. A
 // failed SQL evaluation rolls the write back with its old generation intact.
 func attachShelfAdmissionDependencies(ctx context.Context, tx *sql.Tx, d store.Dialect, library core.LibraryID, p shelfAdmissionProgram) error {
-	predicate, err := store.PredicateDDL(p.where, p.args)
+	predicate, err := store.PredicateDDL(d, p.where, p.args)
 	if err != nil {
 		return err
 	}
@@ -55,25 +55,26 @@ func attachShelfAdmissionDependencies(ctx context.Context, tx *sql.Tx, d store.D
 			"INSERT INTO plugin_shelf_admission(library_id,policy_hash," + shelfAdmissionColumns + ") SELECT i.library_id,'" + p.hash + "'," +
 			shelfAdmissionProjection + " FROM plugin_items i WHERE i.library_id=" + fmt.Sprint(library) + " AND (" + predicate + ");" +
 			shelfAdmissionFacetSelect + "a." + strings.ReplaceAll(scope, " AND ", " AND a.") + " AND f.v_text<>'';"
+		demand := "EXISTS (SELECT 1 FROM plugin_shelf_admission_policy WHERE " + scope + ")"
 		if d == store.Postgres {
 			// Quote the full function body as one literal. An owner-defined
 			// value containing a dollar quote cannot terminate the body.
-			definition := "BEGIN " + body + " RETURN NULL; END;"
-			ddl := "CREATE FUNCTION " + name + "() RETURNS trigger LANGUAGE plpgsql AS '" +
-				strings.ReplaceAll(definition, "'", "''") + "'; CREATE TRIGGER " + name +
+			definition := "BEGIN IF " + demand + " THEN " + body + " END IF; RETURN NULL; END;"
+			ddl := "CREATE OR REPLACE FUNCTION " + name + "() RETURNS trigger LANGUAGE plpgsql AS E'" +
+				strings.NewReplacer("\\", "\\\\", "'", "''").Replace(definition) + "'; DROP TRIGGER IF EXISTS " + name + " ON " + source + "; CREATE TRIGGER " + name +
 				" AFTER INSERT OR UPDATE OR DELETE ON " + source + " FOR EACH STATEMENT EXECUTE FUNCTION " + name + "();"
 			if _, err := tx.ExecContext(ctx, ddl); err != nil {
 				return err
 			}
 		} else {
 			for i, event := range []string{"INSERT", "UPDATE", "DELETE"} {
-				ddl := fmt.Sprintf("CREATE TRIGGER %s_%d AFTER %s ON %s BEGIN %s END;", name, i, event, source, body)
+				ddl := fmt.Sprintf("CREATE TRIGGER IF NOT EXISTS %s_%d AFTER %s ON %s WHEN %s BEGIN %s END;", name, i, event, source, demand, body)
 				if _, err := tx.ExecContext(ctx, ddl); err != nil {
 					return err
 				}
 			}
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO plugin_shelf_admission_dependency VALUES(?,?,?,?)", library, p.hash, source, name); err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO plugin_shelf_admission_dependency VALUES(?,?,?,?) ON CONFLICT DO NOTHING", library, p.hash, source, name); err != nil {
 			return err
 		}
 	}

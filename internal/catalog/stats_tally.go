@@ -59,6 +59,26 @@ func statsYearSQL(a string) string {
 	return `CASE WHEN ` + a + `type='movie' AND ` + a + `year_source='' THEN 1 ELSE 0 END`
 }
 
+// SQLite already serializes writers, so fold every committed delta in its
+// originating transaction. PostgreSQL keeps its append-only write path to
+// avoid having unrelated catalogue writers contend on a handful of rows.
+func init() {
+	store.RegisterAfter("catalog_stats_sqlite_fold", "catalog")
+	store.Register("catalog_stats_sqlite_fold", 1, `
+INSERT INTO catalog_stats_tally(kind,browsable,home,year_pending,n)
+ SELECT kind,browsable,home,year_pending,SUM(d) FROM catalog_stats_tally_delta
+ GROUP BY kind,browsable,home,year_pending
+ ON CONFLICT(kind,browsable,home,year_pending) DO UPDATE SET n=catalog_stats_tally.n+excluded.n;
+DELETE FROM catalog_stats_tally_delta;
+CREATE TRIGGER catalog_stats_tally_sqlite_fold AFTER INSERT ON catalog_stats_tally_delta BEGIN
+ INSERT INTO catalog_stats_tally(kind,browsable,home,year_pending,n)
+ VALUES(NEW.kind,NEW.browsable,NEW.home,NEW.year_pending,NEW.d)
+ ON CONFLICT(kind,browsable,home,year_pending) DO UPDATE SET n=catalog_stats_tally.n+excluded.n;
+ DELETE FROM catalog_stats_tally_delta WHERE id=NEW.id;
+END;`)
+	store.RegisterDialect("catalog_stats_sqlite_fold", 1, store.Postgres, "")
+}
+
 func statsBackfill(d store.Dialect) string {
 	from, home := "catalog_titles t", statsHomeSQL("t.")
 	if d == store.Postgres {

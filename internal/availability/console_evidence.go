@@ -77,7 +77,7 @@ func (s *Service) backfillConsoleEvidence(ctx context.Context) {
 	lastID, lastSource := "", ""
 	var lastKey int64
 	for scanned := 0; scanned < 30000 && ctx.Err() == nil; scanned += 500 {
-		rows, err := s.db.QueryContext(ctx, `SELECT id,rating_key,source_id,generation,payload FROM availability_releases WHERE (id,rating_key,source_id)>(?,?,?) AND state='verified' AND policy=? AND verified_at>? ORDER BY id,rating_key,source_id LIMIT 500`, lastID, lastKey, lastSource, s.policy(), s.now().Unix()-21600)
+		rows, err := s.db.QueryContext(ctx, `SELECT id,rating_key,source_id,generation,payload FROM availability_releases WHERE (id,rating_key,source_id)>(?,?,?) AND state='verified' AND policy=? AND verified_at>? ORDER BY id,rating_key,source_id LIMIT 500`, lastID, lastKey, lastSource, input.policy, s.now().Unix()-21600)
 		if err != nil {
 			return
 		}

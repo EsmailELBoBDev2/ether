@@ -1136,7 +1136,11 @@ func (s *Service) BeginObservation(ctx context.Context, t *core.Title, r core.Re
 				return err
 			}
 			if r.ID == "" {
-				return s.openGate(ctx, gp, t.Key, cmp.Or(r.Indexer, "playback"), s.now().Unix())
+				err := s.openGate(ctx, gp, t.Key, cmp.Or(r.Indexer, "playback"), s.now().Unix())
+				if errors.Is(err, store.ErrAvailabilityPolicyChanged) {
+					return nil
+				}
+				return err
 			}
 			// Keep the descriptor identity from before the health check. Once
 			// the descriptor lands, retry its downstream writes on that revision.
@@ -1152,6 +1156,9 @@ func (s *Service) BeginObservation(ctx context.Context, t *core.Title, r core.Re
 		}
 		defer s.clearVisibility()
 		_, err := s.saveVerifiedRelease(ctx, f, *t, checked, revision, policy, playbackEvidenceReason, -1, gp, releaseCheckScopes(s.cfg()).forProtocol(cmp.Or(checked.Protocol, f.Protocol)))
+		if errors.Is(err, store.ErrAvailabilityPolicyChanged) {
+			return nil
+		}
 		return err
 	}
 }

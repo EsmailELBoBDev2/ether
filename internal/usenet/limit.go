@@ -259,36 +259,7 @@ func (p *pool) closingLocked(now time.Time) int {
 // connection limits, and general 400/502 service outages).
 func isTemporaryHedgeCapacityRefusal(err error, established int) bool {
 	return established > 0 && !isIPLimitErr(err) && statedConnLimit(err) == 0 &&
-		isHedgeCapacityReply(err)
-}
-
-func isHedgeCapacityReply(err error) bool {
-	if !errors.Is(err, ErrServiceUnavailable) || isDialOutageReply(err) {
-		return false
-	}
-	var pe *ProtocolError
-	if !errors.As(err, &pe) {
-		return errors.Is(err, ErrConnectionLimit)
-	}
-	msg := strings.ToLower(pe.Msg)
-	return strings.Contains(msg, "too many connections") ||
-		strings.Contains(msg, "too many sessions") ||
-		strings.Contains(msg, "connection limit") ||
-		strings.Contains(msg, "session limit") ||
-		strings.Contains(msg, "max connections") ||
-		strings.Contains(msg, "maximum number of connections") ||
-		strings.Contains(msg, "no free connection") ||
-		strings.Contains(msg, "connections in use")
-}
-
-func isDialOutageReply(err error) bool {
-	var pe *ProtocolError
-	if !errors.As(err, &pe) || (pe.Code != 400 && pe.Code != 502) {
-		return false
-	}
-	msg := strings.ToLower(pe.Msg)
-	return strings.Contains(msg, "maintenance") || strings.Contains(msg, "disabled") ||
-		strings.Contains(msg, "unavailable") || strings.Contains(msg, "shutting down")
+		errors.Is(err, ErrConnectionLimit)
 }
 
 // noteCloseLocked is noteClose with p.mu held.

@@ -25,8 +25,7 @@ func (p *pool) recordAccountCooldown(err error) error {
 	switch reply.Code {
 	case http.StatusTooManyRequests:
 	case 400, 481, 482, 502:
-		message := strings.ToLower(reply.Msg)
-		if !strings.Contains(message, "too many") && !strings.Contains(message, "rate limit") && !strings.Contains(message, "throttl") {
+		if errors.Is(reply, ErrConnectionLimit) || !isRateLimitReply(strings.ToLower(reply.Msg)) {
 			return nil
 		}
 	default:

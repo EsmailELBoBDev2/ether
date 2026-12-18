@@ -272,16 +272,34 @@ type storedValue struct {
 	found bool
 }
 
+type viewerRulesSnapshotKey struct{}
+
+// WithStoredViewerRules attaches rows from a single managed-viewer read.
+// Normal rule layering still applies, including absent viewer overrides.
+func WithStoredViewerRules(ctx context.Context, rows map[int64]sql.NullString) context.Context {
+	return context.WithValue(ctx, viewerRulesSnapshotKey{}, rows)
+}
+
 func (s *Service) storedRules(ctx context.Context, generation uint64, user int64) (Rules, bool, error) {
-	row, err := reqmemo.Snapshot(ctx, s.rulesMemoKey("stored", generation, user), func() (storedValue, error) {
-		var v storedValue
-		err := store.ScanRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT rules FROM trackprefs_rules WHERE user_id=?`, []any{user}, &v.raw)
-		if errors.Is(err, sql.ErrNoRows) {
-			return v, nil
-		}
-		v.found = err == nil
-		return v, err
-	})
+	read := func() (storedValue, error) {
+		return reqmemo.Snapshot(ctx, s.rulesMemoKey("stored", generation, user), func() (storedValue, error) {
+			var v storedValue
+			err := store.ScanRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT rules FROM trackprefs_rules WHERE user_id=?`, []any{user}, &v.raw)
+			if errors.Is(err, sql.ErrNoRows) {
+				return v, nil
+			}
+			v.found = err == nil
+			return v, err
+		})
+	}
+	var row storedValue
+	var err error
+	snapshot, _ := ctx.Value(viewerRulesSnapshotKey{}).(map[int64]sql.NullString)
+	if raw, ok := snapshot[user]; ok {
+		row = storedValue{raw: raw.String, found: raw.Valid}
+	} else {
+		row, err = read()
+	}
 	if err != nil || !row.found {
 		return Default(), false, err
 	}

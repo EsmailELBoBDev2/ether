@@ -168,32 +168,46 @@ func (i *instance) managedUsersPage(r *http.Request, callerToken string, offset,
 	}
 	wantHidden, filterHidden := optionalQueryBool(r, "isHidden")
 	wantDisabled, filterDisabled := optionalQueryBool(r, "isDisabled")
+	pageIDs := make([]int64, 0, len(viewers))
+	for _, mv := range viewers {
+		if filterDisabled && (!mv.Active || !mv.OwnerEnabled) != wantDisabled {
+			continue
+		}
+		pageIDs = append(pageIDs, mv.User.ID)
+	}
+	if !filterHidden {
+		start := min(offset, len(pageIDs))
+		end := len(pageIDs)
+		if hasLimit {
+			end = start + min(limit, end-start)
+		}
+		pageIDs = pageIDs[start:end]
+	}
 	var pageTimes map[int64]frontend.ViewerTimes
 	if batch, ok := i.host.Identity.(interface {
 		ViewerTimesMany(context.Context, string, []int64) (map[int64]frontend.ViewerTimes, error)
 	}); ok && callerToken != "" {
-		ids := make([]int64, 0, len(viewers))
-		for _, mv := range viewers {
-			if filterDisabled && (!mv.Active || !mv.OwnerEnabled) != wantDisabled {
-				continue
-			}
-			ids = append(ids, mv.User.ID)
-		}
-		if !filterHidden {
-			start := min(offset, len(ids))
-			end := len(ids)
-			if hasLimit {
-				end = start + min(limit, end-start)
-			}
-			ids = ids[start:end]
-		}
-		if len(ids) > 0 {
-			pageTimes, _ = batch.ViewerTimesMany(i.identityContext(r), callerToken, ids)
+		if len(pageIDs) > 0 {
+			pageTimes, _ = batch.ViewerTimesMany(i.identityContext(r), callerToken, pageIDs)
 		}
 		if pageTimes == nil {
 			pageTimes = make(map[int64]frontend.ViewerTimes)
 		}
 	}
+	if batch, ok := i.host.Preferences.(interface {
+		GetMany(context.Context, []int64, string, string) (map[int64]json.RawMessage, error)
+	}); ok && len(pageIDs) > 0 {
+		configs, err := batch.GetMany(r.Context(), pageIDs, userConfigClient, userConfigKey)
+		if err == nil {
+			r = r.WithContext(context.WithValue(r.Context(), userConfigPageKey{}, configs))
+		}
+	}
+	if batch, ok := i.host.Preferences.(interface {
+		WithManagedViewerPolicies(context.Context, []int64) context.Context
+	}); ok && len(pageIDs) > 0 {
+		r = r.WithContext(batch.WithManagedViewerPolicies(r.Context(), pageIDs))
+	}
+
 	out := make([]any, 0, len(viewers))
 	total := 0
 	for idx := range viewers {

@@ -270,6 +270,29 @@ func LocalMovieArtworkAllowed(ctx context.Context, viewer *core.User, key core.R
 	return r.localMovies[key] == viewer.ID
 }
 
+// PreloadGeneratedPosterPolicy batches availability for generated posters
+// before the individual artwork list and read calls recheck it.
+func (h *Host) PreloadGeneratedPosterPolicy(ctx context.Context, viewer *Viewer, titles []Title) {
+	if !PublishedAvailability(ctx) {
+		return
+	}
+	page, ok := h.Experience.(interface {
+		PageArtworkTitles(context.Context, *Viewer, []RatingKey) ([]Title, error)
+	})
+	if !ok {
+		return
+	}
+	var keys []RatingKey
+	for _, title := range titles {
+		if NeedsGeneratedPoster(&title) {
+			keys = append(keys, title.Key)
+		}
+	}
+	if len(keys) > 0 {
+		_, _ = page.PageArtworkTitles(WithArtworkRows(ctx), viewer, keys)
+	}
+}
+
 type artworkRowsKey struct{}
 
 // WithArtworkRows marks ctx as an artwork request that lists no credited

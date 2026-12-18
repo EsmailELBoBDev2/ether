@@ -87,7 +87,7 @@ func (s *Service) readPeople(ctx context.Context, viewer *core.User, read func(*
 }
 
 func (s *Service) People(ctx context.Context, viewer *core.Viewer, device core.Device, query frontend.PeopleQuery) (result []frontend.PersonDetail, err error) {
-	ctx = core.WithCatalogViewer(ctx, viewer)
+	ctx = core.WithPublishedAvailability(core.WithCatalogViewer(ctx, viewer))
 	ctx, cancel := context.WithTimeout(ctx, peopleReadBudget)
 	defer cancel()
 	err = s.readPeople(ctx, viewer, func(snapshot *Service) error {
@@ -199,6 +199,25 @@ func peopleTitleVisible(ctx context.Context, v *core.Viewer, title *core.Title, 
 	section, ok := visibility.SectionFor(title.Type)
 	return ok && SectionAllowed(v, section) && visibility.Visible(ctx, v, title)
 }
+
+// peopleVisibleKeys checks a credit batch under one visibility proof.
+func peopleVisibleKeys(ctx context.Context, v *core.User, titles map[core.RatingKey]core.Title, visibility Visibility) map[core.RatingKey]bool {
+	visible := make(map[core.RatingKey]bool, len(titles))
+	if visibility.SectionFor == nil {
+		return visible
+	}
+	candidates := make([]core.Title, 0, len(titles))
+	for key, title := range titles {
+		if section, ok := visibility.SectionFor(title.Type); ok && key == title.Key && SectionAllowed(v, section) {
+			candidates = append(candidates, title)
+		}
+	}
+	for _, title := range visibility.VisibleTitles(ctx, v, candidates) {
+		visible[title.Key] = true
+	}
+	return visible
+}
+
 func (s *Service) peopleTitle(ctx context.Context, viewer *core.Viewer, key core.RatingKey) (*core.Title, error) {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	if key.IsPluginKey() {
@@ -284,6 +303,7 @@ func (s *Service) visitPeople(ctx context.Context, viewer *core.Viewer, device c
 		if err != nil {
 			return err
 		}
+		visible := peopleVisibleKeys(ctx, v, titles, visibility)
 		for _, key := range keys {
 			if err = ctx.Err(); err != nil {
 				return err
@@ -299,7 +319,7 @@ func (s *Service) visitPeople(ctx context.Context, viewer *core.Viewer, device c
 					break
 				}
 			}
-			if !include || !peopleTitleVisible(ctx, v, &title, visibility) {
+			if !include || !visible[key] {
 				continue
 			}
 			for _, group := range [][]core.Person{title.Cast, title.Directors, title.Writers, title.Crew} {
@@ -740,12 +760,14 @@ func (s *Service) pagedPeople(ctx context.Context, viewer *core.Viewer, q fronte
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		end := len(candidates)
+		// Candidates already have the response's name order. Prove the
+		// unfilled part of the page and continue only if policy rejected
+		// some of those people. Keep the full candidate pool for backfill.
+		n := q.Limit - len(result)
 		if len(terms) == 0 {
-			// The most-credited directory can stop after filling its page.
-			n := min(peoplePage, max(8, 2*(q.Limit-len(result))))
-			end = min(start+n, end)
+			n = min(peoplePage, max(8, 2*n))
 		}
+		end := min(start+n, len(candidates))
 		page := candidates[start:end]
 		start = end
 		ids := make([]int64, len(page))
@@ -791,9 +813,10 @@ func (s *Service) visibleCredit(ctx context.Context, v *core.User, types []core.
 	if err != nil {
 		return best, err
 	}
+	visible := peopleVisibleKeys(ctx, v, titles, visibility)
 	for _, key := range keys {
-		title, ok := titles[key]
-		if !ok || title.Key != key || !peopleTitleVisible(ctx, v, &title, visibility) {
+		title := titles[key]
+		if !visible[key] {
 			continue
 		}
 		for _, group := range [][]core.Person{title.Cast, title.Directors, title.Writers, title.Crew} {
@@ -1040,7 +1063,7 @@ func (s *Service) WithPersonCredits(ctx context.Context, viewer *core.Viewer, de
 		if err != nil {
 			return err
 		}
-		resolve := func(recheck bool) (map[core.RatingKey]core.Title, Visibility, error) {
+		resolve := func(recheck bool) (map[core.RatingKey]core.Title, map[core.RatingKey]bool, error) {
 			catKeys := make([]core.RatingKey, 0, len(refs))
 			catRefs := make([]PersonCreditRef, 0, len(refs))
 			pluginKeys := make([]core.RatingKey, 0)
@@ -1060,7 +1083,7 @@ func (s *Service) WithPersonCredits(ctx context.Context, viewer *core.Viewer, de
 				}
 			}
 			titles := make(map[core.RatingKey]core.Title, len(seen))
-			var visibility Visibility
+			var visible map[core.RatingKey]bool
 			if len(catKeys) > 0 {
 				var catTitles map[core.RatingKey]core.Title
 				if recheck && snapshot.d.peopleRecheckPortraitTitles != nil {
@@ -1071,12 +1094,13 @@ func (s *Service) WithPersonCredits(ctx context.Context, viewer *core.Viewer, de
 					catTitles, err = snapshot.d.CachedGetMany(ctx, catKeys)
 				}
 				if err != nil {
-					return nil, Visibility{}, err
+					return nil, nil, err
 				}
-				visibility, err = snapshot.peopleVisibility(ctx, catTitles)
+				visibility, err := snapshot.peopleVisibility(ctx, catTitles)
 				if err != nil {
-					return nil, Visibility{}, err
+					return nil, nil, err
 				}
+				visible = peopleVisibleKeys(ctx, current, catTitles, visibility)
 				for k, t := range catTitles {
 					titles[k] = t
 				}
@@ -1084,7 +1108,7 @@ func (s *Service) WithPersonCredits(ctx context.Context, viewer *core.Viewer, de
 			if len(pluginKeys) > 0 && snapshot.d.PluginLibraries != nil {
 				views, err := snapshot.d.PluginLibraries.ItemsMany(ctx, pluginKeys)
 				if err != nil {
-					return nil, Visibility{}, err
+					return nil, nil, err
 				}
 				for k, piv := range views {
 					if snapshot.pluginItemAllowed(ctx, current, piv) {
@@ -1092,14 +1116,14 @@ func (s *Service) WithPersonCredits(ctx context.Context, viewer *core.Viewer, de
 					}
 				}
 			}
-			return titles, visibility, nil
+			return titles, visible, nil
 		}
-		credit := func(titles map[core.RatingKey]core.Title, visibility Visibility, r PersonCreditRef) (frontend.PersonDetail, core.Title, bool, error) {
+		credit := func(titles map[core.RatingKey]core.Title, visible map[core.RatingKey]bool, r PersonCreditRef) (frontend.PersonDetail, core.Title, bool, error) {
 			title, ok := titles[r.Item]
 			if !ok || title.Key != r.Item || r.TMDB <= 0 {
 				return frontend.PersonDetail{}, core.Title{}, false, nil
 			}
-			if !r.Item.IsPluginKey() && !peopleTitleVisible(ctx, current, &title, visibility) {
+			if !r.Item.IsPluginKey() && !visible[r.Item] {
 				return frontend.PersonDetail{}, core.Title{}, false, nil
 			}
 			var best visiblePerson
@@ -1117,13 +1141,13 @@ func (s *Service) WithPersonCredits(ctx context.Context, viewer *core.Viewer, de
 			}
 			return best.detail, title, true, nil
 		}
-		titles, visibility, err := resolve(false)
+		titles, visible, err := resolve(false)
 		if err != nil {
 			return err
 		}
 		ids := make([]string, len(refs))
 		for i, r := range refs {
-			person, title, ok, err := credit(titles, visibility, r)
+			person, title, ok, err := credit(titles, visible, r)
 			if err != nil {
 				return err
 			}
@@ -1137,7 +1161,7 @@ func (s *Service) WithPersonCredits(ctx context.Context, viewer *core.Viewer, de
 			}
 		}
 		// The recheck: every credit read is still current.
-		titles, visibility, err = resolve(true)
+		titles, visible, err = resolve(true)
 		if err != nil {
 			return err
 		}
@@ -1145,7 +1169,7 @@ func (s *Service) WithPersonCredits(ctx context.Context, viewer *core.Viewer, de
 			if skipped[i] {
 				continue
 			}
-			person, _, ok, err := credit(titles, visibility, r)
+			person, _, ok, err := credit(titles, visible, r)
 			if err != nil {
 				return err
 			}

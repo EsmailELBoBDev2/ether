@@ -207,7 +207,10 @@ func (s *Service) PagingFilter(ctx context.Context, f core.Filter) (core.Filter,
 	if f.IncludeKeys != nil || (len(f.CatalogueSources) == 1 && (core.IsArrCatalogueSource(f.CatalogueSources[0]) || core.IsLocalCatalogueSource(f.CatalogueSources[0]))) {
 		return f, nil
 	}
-	input := s.snapshotFor(ctx)
+	return s.pagingFilterFor(ctx, f, s.snapshotFor(ctx))
+}
+
+func (s *Service) pagingFilterFor(ctx context.Context, f core.Filter, input discoverySnapshot) (core.Filter, error) {
 	if _, viewerRequest := discoveryMemoFrom(ctx); viewerRequest {
 		s.noteDiscoveryDemand()
 	}

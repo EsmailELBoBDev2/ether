@@ -238,7 +238,7 @@ func audioTarget(caps core.ClientCaps, src *core.StreamInfo) string {
 		best, channels := "", 0
 		for _, codec := range []string{"eac3", "ac3", "aac", "opus", "flac", "mp3"} {
 			if caps.SupportsAudio(codec) {
-				d := core.Decision{AudioCodec: codec, AudioChannels: targetAudioChannels(codec, src)}
+				d := core.Decision{AudioCodec: codec, AudioChannels: targetAudioChannels(codec, src, caps)}
 				applyAudioLimits(&d, src, caps)
 				ch := decisionAudioChannels(d, src)
 				if ch >= min(src.Channels, 6) {
@@ -340,8 +340,6 @@ func outputChannels(codec string, src *core.StreamInfo) int {
 	switch codec {
 	case "ac3", "eac3":
 		return min(ch, 6)
-	case "flac":
-		return min(ch, 8)
 	}
 	if ch > 2 {
 		return 2
@@ -349,11 +347,18 @@ func outputChannels(codec string, src *core.StreamInfo) int {
 	return ch
 }
 
-// targetAudioChannels preserves AAC surround in an explicit planner decision.
-// Decisions without a channel count retain the encoder's legacy default.
-func targetAudioChannels(codec string, src *core.StreamInfo) int {
-	if codec == "aac" && src != nil && src.Channels > 0 {
-		return min(src.Channels, 8)
+// targetAudioChannels preserves surround in explicit planner decisions.
+// A FLAC codec entry alone does not declare multichannel support.
+func targetAudioChannels(codec string, src *core.StreamInfo, caps core.ClientCaps) int {
+	if src != nil && src.Channels > 0 {
+		if codec == "aac" {
+			return min(src.Channels, 8)
+		}
+		if codec == "flac" && slices.ContainsFunc(caps.AudioLimits, func(limit core.AudioLimit) bool {
+			return limit.Codec == "flac" && limit.Name == "audio.channels" && limit.Type == "upperBound" && limit.Value > 2
+		}) {
+			return min(src.Channels, 8)
+		}
 	}
 	return outputChannels(codec, src)
 }
@@ -629,7 +634,7 @@ func (p audioPlan) apply(d *core.Decision, a *core.StreamInfo, caps core.ClientC
 
 func encodeAudioPlan(codec string, a *core.StreamInfo, caps core.ClientCaps, channels int) audioPlan {
 	if channels == 0 {
-		channels = targetAudioChannels(codec, a)
+		channels = targetAudioChannels(codec, a, caps)
 	}
 	d := core.Decision{AudioCodec: codec, AudioChannels: channels}
 	applyAudioLimits(&d, a, caps)
@@ -642,7 +647,7 @@ func encodeAudioPlan(codec string, a *core.StreamInfo, caps core.ClientCaps, cha
 			note += " (stereo requested)"
 		case ch < channels:
 			note += " (client channel limit)"
-		default:
+		case channels == 8 && a.Channels > channels:
 			note += " (FLAC supports up to 8 channels)"
 		}
 	}

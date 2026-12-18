@@ -522,9 +522,7 @@ func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	mc := &model.MediaContainer{Identifier: "com.plexapp.system.accounts"}
-	batch, canBatch := s.svc().trackPrefs.(interface {
-		GetRulesMany(context.Context, []int64) (map[int64]frontend.PlaybackPreferenceRules, error)
-	})
+	batch, canBatch := s.svc().trackPrefs.(frontend.PlaybackPreferenceRulesBatch)
 	var accountRules map[int64]frontend.PlaybackPreferenceRules
 	if canBatch {
 		ids := make([]int64, 0, len(users))

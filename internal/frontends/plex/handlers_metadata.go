@@ -2164,9 +2164,7 @@ func (s *Server) handleCollections(w http.ResponseWriter, r *http.Request) {
 	}
 	if source := s.collections(); source != nil {
 		pager, hasPager := source.(frontend.CollectionPager)
-		adjusted, hasAdjusted := source.(interface {
-			ListPageAdjusted(context.Context, *frontend.User, frontend.MediaType, int, int, func([]frontend.Collection) []frontend.Collection) ([]frontend.Collection, int, error)
-		})
+		adjusted, hasAdjusted := source.(frontend.AdjustedCollectionPager)
 		seenTypes := make(map[frontend.MediaType]bool)
 		for _, sec := range s.userSections(pr.User) {
 			if sec.PluginID != "" || seenTypes[sec.Type] {

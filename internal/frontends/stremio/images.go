@@ -120,17 +120,6 @@ func (i *instance) artwork(r *http.Request, credential string, viewer *frontend.
 // Stremio's 100 KB poster limit).
 const tmdbPosterBase = "https://image.tmdb.org/t/p/w342"
 
-func directMetadataArtwork(path, tmdbBase string) string {
-	if frontend.ValidArtworkPath(path) {
-		return tmdbBase + path
-	}
-	u, err := url.Parse(path)
-	if err == nil && u.Scheme == "https" && u.Host == "artworks.thetvdb.com" && u.User == nil && u.Path != "" {
-		return u.String()
-	}
-	return ""
-}
-
 // generatedPosterWidth keeps Ether's generated poster at about 11 KB
 // (15 KB as a data URI), under Stremio's recommended 50 KB.
 const generatedPosterWidth = 200
@@ -143,7 +132,7 @@ const generatedPosterWidth = 200
 // experience already returned to this viewer; the generated one is read
 // through the same artwork authorization as every other frontend.
 func (i *instance) directPoster(r *http.Request, viewer *frontend.Viewer, device frontend.Device, title frontend.Title) string {
-	if url := directMetadataArtwork(title.PosterPath, tmdbPosterBase); url != "" {
+	if url := frontend.DirectMetadataArtworkURL(title.PosterPath, tmdbPosterBase); url != "" {
 		return url
 	}
 	if !frontend.NeedsGeneratedPoster(&title) || i.host.Artwork == nil || viewer == nil {
@@ -167,54 +156,6 @@ func (i *instance) directPoster(r *http.Request, viewer *frontend.Viewer, device
 	return ""
 }
 
-// catalogArtwork shares authorization and title hydration for the poster
-// and preview treatments on this page. Only preview cards use backdrops.
-func (i *instance) catalogArtwork(r *http.Request, credential string, device frontend.Device, titles, previews []frontend.Title) (map[frontend.RatingKey]string, map[frontend.RatingKey]string, bool) {
-	source, ok := i.host.ImageGrants.(frontend.ImageGrantCatalogPage)
-	base := i.imageBase(r)
-	if !ok || base == nil || len(previews) == 0 {
-		return nil, nil, false
-	}
-	keys := make([]frontend.RatingKey, 0, len(titles))
-	for _, title := range titles {
-		keys = append(keys, title.Key)
-	}
-	useBackdrop := make(map[frontend.RatingKey]bool, len(previews))
-	for _, title := range previews {
-		useBackdrop[title.Key] = true
-	}
-	items, err := source.IssueCatalogPage(frontend.WithoutArtworkMetadata(r.Context()), frontend.ImageBatchRequest{
-		Credential: credential, Device: device, Items: keys, Kinds: []string{frontend.ImagePoster, frontend.ImageBackdrop},
-	})
-	if err != nil {
-		return nil, nil, false
-	}
-	posters, backdrops := map[frontend.RatingKey]string{}, map[frontend.RatingKey]string{}
-	for _, item := range items {
-		if !item.Authoritative {
-			continue
-		}
-		for _, image := range item.Images {
-			if image.Secret == "" {
-				continue
-			}
-			u := *base
-			u.Path += image.Secret
-			switch image.Image.Kind {
-			case frontend.ImagePoster:
-				if posters[item.Item] == "" {
-					posters[item.Item] = u.String()
-				}
-			case frontend.ImageBackdrop:
-				if useBackdrop[item.Item] && backdrops[item.Item] == "" {
-					backdrops[item.Item] = u.String()
-				}
-			}
-		}
-	}
-	return posters, backdrops, true
-}
-
 // backdropArtwork issues only bounded, already-selected row artwork; it never
 // discovers extras or starts media resolution.
 func (i *instance) backdropArtwork(r *http.Request, credential string, device frontend.Device, titles []frontend.Title) map[frontend.RatingKey]string {
@@ -226,7 +167,7 @@ func (i *instance) backdropArtwork(r *http.Request, credential string, device fr
 	base := i.imageBase(r)
 	if !ok || base == nil {
 		for _, title := range titles {
-			if url := directMetadataArtwork(title.BackdropPath, "https://image.tmdb.org/t/p/w780"); url != "" {
+			if url := frontend.DirectMetadataArtworkURL(title.BackdropPath, "https://image.tmdb.org/t/p/w780"); url != "" {
 				out[title.Key] = url
 			}
 		}

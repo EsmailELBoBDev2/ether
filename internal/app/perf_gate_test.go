@@ -321,6 +321,14 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 		case l.ColdHome:
 			if len(l.Errors)+len(s.Errors) > 0 || l.ColdWork.Samples != 1 || s.ColdWork.Samples != 1 {
 				why = append(why, "missing successful cold Home sample on one or both scales")
+				if strings.HasPrefix(l.Step, "plugin ") {
+					if len(s.Errors) > 0 {
+						why = append(why, "small "+s.Errors[0])
+					}
+					if len(l.Errors) > 0 {
+						why = append(why, "large "+l.Errors[0])
+					}
+				}
 			} else if s.ColdWork.Queries != l.ColdWork.Queries {
 				why = append(why, fmt.Sprintf("cold Home statements differ between scales (%d → %d)", s.ColdWork.Queries, l.ColdWork.Queries))
 			}

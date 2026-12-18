@@ -518,16 +518,26 @@ func (s *Service) updateRow(ctx context.Context, id int64, sp core.CollectionSpe
 }
 
 func (s *Service) updateRowWarnings(ctx context.Context, id int64, sp core.CollectionSpec, keepBuild bool, warnings []string, setWarnings bool) error {
-	if err := s.writeSpecUpdateOn(ctx, s.db, id, sp, keepBuild, warnings, setWarnings, nil); err != nil {
+	if err := s.writeSpecUpdate(ctx, id, sp, keepBuild, warnings, setWarnings, nil); err != nil {
 		return err
 	}
 	s.forgetRowMemo(ctx)
 	return nil
 }
 
-func (s *Service) writeSpecUpdateOn(ctx context.Context, db interface {
-	ExecContext(context.Context, string, ...any) (sql.Result, error)
-}, id int64, sp core.CollectionSpec, keepBuild bool, warnings []string, setWarnings bool, expected *specRow) error {
+func (s *Service) writeSpecUpdate(ctx context.Context, id int64, sp core.CollectionSpec, keepBuild bool, warnings []string, setWarnings bool, expected *specRow) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := s.writeSpecUpdateOn(ctx, tx, id, sp, keepBuild, warnings, setWarnings, expected); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Service) writeSpecUpdateOn(ctx context.Context, tx *sql.Tx, id int64, sp core.CollectionSpec, keepBuild bool, warnings []string, setWarnings bool, expected *specRow) error {
 	js, err := specJSON(sp)
 	if err != nil {
 		return err
@@ -554,7 +564,17 @@ func (s *Service) writeSpecUpdateOn(ctx context.Context, db interface {
 		q += ` AND spec_json=?`
 		args = append(args, expected.rawSpec)
 	}
-	res, err := db.ExecContext(ctx, q, args...)
+	var previousJSON string
+	var owner, builtin int
+	dialect := store.DialectOf(s.db)
+	previousQuery := "SELECT spec_json,owner_user_id,builtin FROM collections_specs WHERE id=?"
+	if dialect == store.Postgres {
+		previousQuery += " FOR UPDATE"
+	}
+	if err := tx.QueryRowContext(ctx, previousQuery, id).Scan(&previousJSON, &owner, &builtin); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, q, args...)
 	if err != nil {
 		return err
 	}
@@ -563,6 +583,18 @@ func (s *Service) writeSpecUpdateOn(ctx context.Context, db interface {
 			return conflictError{errors.New("the collection changed during the update")}
 		}
 		return core.ErrNotFound
+	}
+	var previous struct{ Name string }
+	_ = json.Unmarshal([]byte(previousJSON), &previous)
+	if owner == 0 && builtin == 0 && previous.Name != sp.Name {
+		prior, err := readPluginShelfMembers(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		keys := changedPluginShelfMembers(prior, nil, nil)
+		if len(keys) > 0 {
+			return store.MaintainPluginShelves(ctx, tx, dialect, keys...)
+		}
 	}
 	return nil
 }

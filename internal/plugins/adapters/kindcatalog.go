@@ -121,6 +121,7 @@ type KindCatalog struct {
 	log               *slog.Logger
 	liveSearchTimeout time.Duration
 	lyricsMemos       lyricsMemos
+	relatedMemos      relatedMemos
 
 	quotaMu sync.RWMutex
 	quotas  map[string]blobcache.Quota

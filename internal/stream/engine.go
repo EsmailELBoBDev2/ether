@@ -512,6 +512,9 @@ func (e *Engine) openRelease(ctx context.Context, releaseID, feedbackID string, 
 	p, err := rel.ensurePlan(core.WithStreamKey(ctx, rel), priority, releaseID)
 	if err != nil {
 		e.release(rel)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if IsRejection(err) {
 			err = fmt.Errorf("%w: %w", core.ErrReleaseRejected, err)
 		}

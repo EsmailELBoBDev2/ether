@@ -240,7 +240,7 @@ func (r *sourceRound) pendingMayImprove(lead candidate, now time.Time) bool {
 	for id, src := range r.sources {
 		switch {
 		case src.status == "":
-			if r.svc.discoverySourceMayImprove(r.query, id, lead, now) {
+			if !r.notWaited[id] && r.svc.discoverySourceMayImprove(r.query, id, lead, now) {
 				return true
 			}
 		case src.results > 0 && now.Sub(src.at) < sourceWaitSettle:

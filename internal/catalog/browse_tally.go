@@ -164,6 +164,9 @@ func RebuildLibraryCounts(ctx context.Context, db *sql.DB) error {
 			return err
 		}
 	}
+	if err := rebuildEpisodeLibraryCount(ctx, tx); err != nil {
+		return err
+	}
 	if err := rebuildFacetIDs(ctx, tx); err != nil {
 		return err
 	}

@@ -1908,7 +1908,7 @@ func (s *Server) collectionMetadataInSection(c *frontend.Collection, section *Se
 	var sec Section
 	var ok bool
 	if section != nil {
-		sec, ok = *section, true
+		sec, ok = *section, section.ID != 0
 	} else {
 		sec, ok = s.collectionSectionFor(ctx, c)
 	}
@@ -1978,9 +1978,25 @@ func (s *Server) collectionRows(ctx context.Context, cs []frontend.Collection, s
 			state = nil
 		}
 	}
+	type sectionLookup struct {
+		typ     frontend.MediaType
+		network bool
+	}
+	sections := make(map[sectionLookup]*Section)
 	out := make([]model.Metadata, 0, len(cs))
 	for i := range cs {
-		m := s.collectionMetadataInSection(&cs[i], sec)
+		itemSection := sec
+		if itemSection == nil {
+			key := sectionLookup{cs[i].Type, cs[i].Key.IsHomeNetwork()}
+			resolved, seen := sections[key]
+			if !seen {
+				section, _ := s.collectionSectionFor(context.Background(), &cs[i])
+				resolved = &section
+				sections[key] = resolved
+			}
+			itemSection = resolved
+		}
+		m := s.collectionMetadataInSection(&cs[i], itemSection)
 		if state != nil {
 			st := state[cs[i].Key]
 			m.UserRating = st.UserRating
@@ -2100,7 +2116,7 @@ func (s *Server) sectionCollections(w http.ResponseWriter, r *http.Request, sec 
 
 // handleCollections is /library/collections (all sections).
 func (s *Server) handleCollections(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	ctx := frontend.WithPublishedCollectionReads(frontend.WithPublishedAvailability(s.exp().NoProviderWait(r.Context())))
 	pr := FromContext(ctx)
 	mc := libraryContainer()
 	limit := defaultUnpagedLimit
@@ -2133,6 +2149,10 @@ func (s *Server) handleCollections(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if !order.Mode.Valid() {
+		ctx = frontend.WithCollectionOrder(ctx, frontend.CollectionOrderRequest{Mode: frontend.CollectionOrderExisting})
+	}
+
 	var page []frontend.Collection
 	total := 0
 	appendVisible := func(batch []frontend.Collection) {
@@ -2144,12 +2164,25 @@ func (s *Server) handleCollections(w http.ResponseWriter, r *http.Request) {
 	}
 	if source := s.collections(); source != nil {
 		pager, hasPager := source.(frontend.CollectionPager)
+		adjusted, hasAdjusted := source.(frontend.AdjustedCollectionPager)
 		seenTypes := make(map[frontend.MediaType]bool)
 		for _, sec := range s.userSections(pr.User) {
 			if sec.PluginID != "" || seenTypes[sec.Type] {
 				continue
 			}
 			seenTypes[sec.Type] = true
+			if hasAdjusted && (pr.User == nil || pr.User.MaxContentRating == "") {
+				cs, typeTotal, err := adjusted.ListPageAdjusted(ctx, pr.User, sec.Type, max(pr.Start-total, 0), limit-len(page), func(cs []frontend.Collection) []frontend.Collection {
+					return s.scopedCollectionCounts(ctx, pr.User, cs)
+				})
+				if err != nil {
+					s.writeErr(w, r, err)
+					return
+				}
+				page = append(page, cs...)
+				total += typeTotal
+				continue
+			}
 			if !hasPager {
 				cs, err := source.List(ctx, pr.User, sec.Type)
 				if err != nil {

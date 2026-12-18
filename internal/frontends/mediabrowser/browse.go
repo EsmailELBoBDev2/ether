@@ -695,7 +695,7 @@ func (i *instance) browseRoutes() error {
 		}
 	}
 	detail := func(w http.ResponseWriter, r *http.Request) {
-		r = withSeriesStudioCache(r)
+		r = withSeriesStudioCache(r.WithContext(withListVersionScope(r.Context())))
 		v, token, err := i.viewer(r)
 		if err != nil || v == nil {
 			http.Error(w, "Unauthorized", 401)
@@ -721,7 +721,7 @@ func (i *instance) browseRoutes() error {
 		releaseID := ""
 		if err != nil {
 			if i.host.VersionHandles != nil {
-				if scope, e := i.versionScope(r, v); e == nil {
+				if scope, ok := i.listScope(r, v); ok {
 					if target, e := i.host.VersionHandles.Resolve(i.identityContext(r), scope, wireID); e == nil && target.Item != 0 {
 						key, versionID, releaseID, err = target.Item, wireID, target.Release, nil
 					} else if target, ok := i.resolveListedItem(r, scope, wireID); ok {
@@ -951,6 +951,11 @@ func (i *instance) browseRoutes() error {
 	}
 	if err := add("GET", "/Library/VirtualFolders", i.virtualFolders); err != nil {
 		return err
+	}
+	if i.protocol == "jellyfin" {
+		if err := add("GET", "/Library/PhysicalPaths", i.physicalLibraryPaths); err != nil {
+			return err
+		}
 	}
 	if err := i.clientCompatibilityRoutes(); err != nil {
 		return err

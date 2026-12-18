@@ -120,6 +120,12 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	if q.Sort == core.SortKey && q.ListRows == nil {
 		maxLimit = 10000
 	}
+	if q.NoTotal && q.CheapTotal && core.ClientCatalogueCount(ctx) && limit == maxLimit+1 {
+		// The client-count caller included one lookahead row above the
+		// normal page size. Returning it in the same read avoids a second
+		// page query merely to decide whether a full page has a successor.
+		maxLimit++
+	}
 	limit = min(limit, maxLimit)
 	offset := q.Offset
 	if offset < 0 {
@@ -412,6 +418,15 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 			keysetHint = c.indexedBy(index)
 		}
 	}
+	if keysetHint == "" && q.Sort == core.SortAdded && q.Filter.KnownAddedDate &&
+		q.Filter.IncludeKeys == nil && slices.Contains(conditions, "t.adult=0") {
+		// Latest reads a typed DateCreated page. Use the existing
+		// (type, adult, date, key) index to apply the limit in order.
+		if index := plexClientCoverIndex(q); index != "" {
+			keysetHint = c.indexedBy(index)
+		}
+	}
+
 	if keysetHint == "" && q.Sort == core.SortContentRating && len(q.SecondarySorts) == 0 && q.Filter.IncludeKeys == nil {
 		index := "catalog_titles_rating_order"
 		if q.Filter.Type == "" {

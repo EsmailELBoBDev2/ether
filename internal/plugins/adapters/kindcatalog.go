@@ -560,6 +560,13 @@ func (c *KindCatalog) IsPluginLibraryActive(ctx context.Context, lib core.Librar
 
 // kindForLibrary resolves a collection view to the registered plugin kind.
 func (c *KindCatalog) kindForLibrary(ctx context.Context, lib core.Library) (pluginitems.KindRecord, error) {
+	if reqmemo.Active(ctx) {
+		if libs, err := c.Libraries(ctx); err == nil {
+			if snapshot, err := c.items.WithLibraryKinds(ctx, libs); err == nil {
+				ctx = snapshot
+			}
+		}
+	}
 	if lib.Source == core.LibraryCollection {
 		return c.items.GetKind(ctx, lib.PluginID, lib.KindKey)
 	}

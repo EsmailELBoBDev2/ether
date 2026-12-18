@@ -336,14 +336,15 @@ func (s *Server) homeRevision(ctx context.Context, viewer *frontend.User) (front
 		return s.exp().HomeRevision(ctx, nil)
 	}
 	library := frontend.SectionHubScopeFrom(ctx).Library
-	if admitted, ok := ctx.Value(homeBuildRevisionKey{}).(homeBuildRevision); ok && admitted.viewer == viewer.ID && admitted.library == library {
+	omitAvailability := frontend.OmitHomeAvailabilityRevision(ctx)
+	if admitted, ok := ctx.Value(homeBuildRevisionKey{}).(homeBuildRevision); ok && admitted.viewer == viewer.ID && admitted.library == library && !omitAvailability {
 		return admitted.value, true, nil
 	}
 	type snapshot struct {
 		revision  frontend.HomeRevision
 		supported bool
 	}
-	value, err := reqmemo.Do(ctx, fmt.Sprintf("plex:home-revision:%p:%d:%d", s, viewer.ID, library), func() (snapshot, error) {
+	value, err := reqmemo.Do(ctx, fmt.Sprintf("plex:home-revision:%p:%d:%d:%t", s, viewer.ID, library, omitAvailability), func() (snapshot, error) {
 		revision, supported, err := s.exp().HomeRevision(ctx, viewer)
 		return snapshot{revision, supported}, err
 	})

@@ -449,7 +449,7 @@ func (v Visibility) TitlesAllowedContext(ctx context.Context, viewer *core.User,
 // AdmitTitles also returns the prepared context for subsequent inherited
 // and availability checks on the same title batch.
 func (v Visibility) AdmitTitles(ctx context.Context, viewer *core.User, titles []core.Title) (context.Context, []core.Title) {
-	ctx = v.prepareTitles(ctx, viewer, titles)
+	ctx = v.PrepareTitles(ctx, viewer, titles)
 	out := make([]core.Title, 0, len(titles))
 	for i := range titles {
 		if v.TitleAllowedContext(ctx, viewer, &titles[i]) {
@@ -469,7 +469,7 @@ func (v Visibility) TitlesAllowedByRow(ctx context.Context, viewer *core.User, r
 	if len(candidates) == 0 {
 		return
 	}
-	ctx = v.prepareTitles(ctx, viewer, candidates)
+	ctx = v.PrepareTitles(ctx, viewer, candidates)
 	for i, titles := range rows {
 		allowed := make([]core.Title, 0, len(titles))
 		for _, title := range titles {
@@ -1890,7 +1890,7 @@ func (a HomeAssembly[P]) Rows(hubs []core.Hub, includeContinue, promotedOnly, in
 // AssemblePostPlay retains next-up, personal picks and related row ordering.
 // Rendering runs at each original boundary, before fetching the next source.
 func AssemblePostPlay[P any](ctx context.Context, selection PostPlaySelection, viewer *core.User, key core.RatingKey, count int,
-	next func() (core.RatingKey, P, bool), picks func(context.Context, PostPlayRow) (P, bool), render func(context.Context, core.Hub) (P, bool)) ([]P, error) {
+	next func() (core.RatingKey, P, bool), picks func(context.Context, PostPlayRow) (P, bool), render func(context.Context, []core.Hub) []P) ([]P, error) {
 	var out []P
 	seen := map[core.RatingKey]bool{key: true}
 	if key, row, ok := next(); ok {
@@ -1924,15 +1924,7 @@ func AssemblePostPlay[P any](ctx context.Context, selection PostPlaySelection, v
 	}
 	renderCtx, cancelRender := core.WithDetailEnrichment(ctx)
 	defer cancelRender()
-	for _, row := range related {
-		if renderCtx.Err() != nil {
-			break
-		}
-		if projected, ok := render(renderCtx, row); ok && renderCtx.Err() == nil {
-			out = append(out, projected)
-		}
-	}
-	return out, nil
+	return append(out, render(renderCtx, related)...), nil
 }
 
 // ---------------------------------------------------------------------------

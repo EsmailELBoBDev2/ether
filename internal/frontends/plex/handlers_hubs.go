@@ -134,7 +134,7 @@ func (s *Server) hubPresentationFor(ctx context.Context, pr *Request, section in
 }
 
 func (s *Server) emittedHubKey(ctx context.Context, pr *Request, id string, section int) string {
-	scope, _, ok := s.shelfScope(ctx, pr)
+	scope, ok := s.shelfAuthorizationScope(ctx, pr)
 	if !ok {
 		return ""
 	}
@@ -159,11 +159,32 @@ func (s *Server) rememberHub(ctx context.Context, pr *Request, hs hubSpec, hc hu
 	if ctx.Err() != nil {
 		return
 	}
-	previous := s.emittedHubs[key]
-	if s.emittedHubs == nil || (len(s.emittedHubs) >= 512 && previous.bytes == 0) || s.emittedHubBytes-previous.bytes+len(data) > 4<<20 {
+	if s.emittedHubs == nil {
 		s.emittedHubs = map[string]emittedHub{}
-		s.emittedHubBytes = 0
-		previous.bytes = 0
+	}
+	// Keep recent continuations when an unrelated shelf fills the cache.
+	// Replacing one entry or evicting the oldest must not discard whole
+	// section screens and force their next page to rebuild Home.
+	if previous, exists := s.emittedHubs[key]; exists {
+		s.emittedHubBytes -= previous.bytes
+		delete(s.emittedHubs, key)
+	}
+	for len(s.emittedHubs) >= 512 || s.emittedHubBytes+len(data) > 4<<20 {
+		var oldestKey string
+		var oldest emittedHub
+		for id, item := range s.emittedHubs {
+			if oldestKey == "" || item.expires.Before(oldest.expires) || item.expires.Equal(oldest.expires) && id < oldestKey {
+				oldestKey, oldest = id, item
+			}
+		}
+		if oldestKey == "" {
+			// The size check above already excludes an oversized entry.
+			// Reconcile the accounting if an invalidator cleared the map.
+			s.emittedHubBytes = 0
+			break
+		}
+		delete(s.emittedHubs, oldestKey)
+		s.emittedHubBytes -= oldest.bytes
 	}
 	expires := s.now().Add(shelfRetention)
 	if expiry := responseexpiry.From(ctx); expiry != nil {
@@ -172,7 +193,7 @@ func (s *Server) rememberHub(ctx context.Context, pr *Request, hs hubSpec, hc hu
 		}
 	}
 	s.emittedHubs[key] = emittedHub{hs, hc.related, expires, len(data)}
-	s.emittedHubBytes += len(data) - previous.bytes
+	s.emittedHubBytes += len(data)
 }
 
 func hubItemsKey(h frontend.Hub, hc hubCtx) string {
@@ -646,9 +667,7 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 	ctx = reqmemo.WithPageSnapshot(ctx)
 	var possible []frontend.Title
 	for _, page := range pages {
-		if page.admit != nil {
-			possible = append(possible, page.titles...)
-		}
+		possible = append(possible, page.titles...)
 	}
 	ctx = s.withSeriesRows(ctx, pr.User, possible)
 	ctx = s.withRatingBatch(ctx, pr.User, possible)
@@ -674,7 +693,6 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 		return context.WithValue(ctx, hubTitlePageKey{}, batch), batch
 	}
 	if len(all) > 0 {
-		ctx = s.withSeriesRows(ctx, pr.User, all)
 		ctx = s.preparePlaybackTitleScopes(ctx, pr.User, all)
 		s.sectionsForTitles(ctx, attribution)
 		if len(ordered) > 0 {
@@ -801,7 +819,7 @@ func (s *Server) admitHubPages(ctx context.Context, pr *Request, pages []hubRend
 	}
 }
 
-func (s *Server) renderHubs(ctx context.Context, pr *Request, hubs []frontend.Hub, hc hubCtx) []model.Hub {
+func (s *Server) preloadHubRows(ctx context.Context, pr *Request, hubs []frontend.Hub, related bool) context.Context {
 	if !reqmemo.Active(ctx) {
 		ctx = reqmemo.With(ctx)
 	}
@@ -818,7 +836,7 @@ func (s *Server) renderHubs(ctx context.Context, pr *Request, hubs []frontend.Hu
 			pre.PreloadStored(ctx, keys)
 		}
 	}
-	if hc.related != 0 {
+	if related {
 		var titles []frontend.Title
 		for _, hub := range hubs {
 			titles = append(titles, hub.Items...)
@@ -826,6 +844,11 @@ func (s *Server) renderHubs(ctx context.Context, pr *Request, hubs []frontend.Hu
 		ctx = s.preloadHomeRowFacts(ctx, pr, titles)
 		ctx = s.withRatingBatch(ctx, pr.User, titles)
 	}
+	return ctx
+}
+
+func (s *Server) renderHubs(ctx context.Context, pr *Request, hubs []frontend.Hub, hc hubCtx) []model.Hub {
+	ctx = s.preloadHubRows(ctx, pr, hubs, hc.related != 0)
 	pages := make([]hubRender, 0, len(hubs))
 	for _, h := range hubs {
 		spec := hubSpec{Hub: h}
@@ -1756,6 +1779,9 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 	if rawDir != "" {
 		sections = s.allowedSectionIDs(r.Context(), pr.User, sections)
 	}
+	if len(sections) == 1 && strings.HasPrefix(rowHubID(id), "movie.toprated.genre.") {
+		ctx = frontend.WithoutHomeAvailabilityRevision(ctx)
+	}
 	var ranked bool
 	var total int
 	if (rawDir == "" || len(sections) > 0) && id != "" {
@@ -1930,7 +1956,11 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 	if len(sections) == 1 {
 		discoverySection, _ = s.sectionByIDCtx(ctx, sections[0])
 	}
-	if discoverySection.ID == 0 || isVideoSection(discoverySection) {
+	// Top-rated genre IDs are emitted by the recommender. The discovery
+	// producers cannot supply them, and their larger continuation windows
+	// would otherwise read unrelated availability and viewing history.
+	if !strings.HasPrefix(native, "movie.toprated.genre.") &&
+		(discoverySection.ID == 0 || isVideoSection(discoverySection)) {
 		// A Home availability shelf also opens from a pinned library block.
 		// Discover it again if the original emitted snapshot has expired.
 		libraryPage := section != 0 && !strings.HasPrefix(native, "availability.")
@@ -2115,18 +2145,40 @@ func containsInt(xs []int, x int) bool {
 // title's own credits and collection, and are not the viewer's to see when
 // the title is hidden. Non-title keys are left to their own handlers.
 func (s *Server) relatedSourceVisible(ctx context.Context, pr *Request, k frontend.RatingKey) bool {
+	_, permitted, _ := s.relatedSource(ctx, pr, k)
+	return permitted
+}
+
+// relatedSource shares the title read between authorization, the legacy
+// missing-key response, and section attribution.
+func (s *Server) relatedSource(ctx context.Context, pr *Request, k frontend.RatingKey) (*frontend.Title, bool, error) {
 	if k.IsPluginItemKey() {
 		ctx = frontend.WithNoContainerExpand(ctx)
 		title, err := s.kindItem(ctx, pr, k)
-		return err == nil && title != nil && s.plexMetaRatingAllowed(ctx, pr.User, title)
+		return title, err == nil && title != nil && s.plexMetaRatingAllowed(ctx, pr.User, title), err
 	}
-	return s.detailRelated(ctx, pr).SourceVisible(ctx, pr.User, k)
+	var title *frontend.Title
+	var lookupErr error
+	loaded := false
+	lookup := func(ctx context.Context, key frontend.RatingKey) (*frontend.Title, error) {
+		if !loaded {
+			title, lookupErr = s.metadataTitle(ctx, pr, key)
+			loaded = true
+		}
+		return title, lookupErr
+	}
+	visible := s.newDetailRelated(ctx, lookup).SourceVisible(ctx, pr.User, k)
+	return title, visible, lookupErr
 }
 
 func (s *Server) detailRelated(ctx context.Context, pr *Request) frontend.DetailRelated {
-	return s.exp().NewDetailRelated(frontend.DetailRelatedOptions{Source: s.recommender(), Visibility: s.visibilityCtx(ctx), Get: func(ctx context.Context, key frontend.RatingKey) (*frontend.Title, error) {
+	return s.newDetailRelated(ctx, func(ctx context.Context, key frontend.RatingKey) (*frontend.Title, error) {
 		return s.metadataTitle(ctx, pr, key)
-	}})
+	})
+}
+
+func (s *Server) newDetailRelated(ctx context.Context, lookup func(context.Context, frontend.RatingKey) (*frontend.Title, error)) frontend.DetailRelated {
+	return s.exp().NewDetailRelated(frontend.DetailRelatedOptions{Source: s.recommender(), Visibility: s.visibilityCtx(ctx), Get: lookup})
 }
 
 func (s *Server) warnRelatedRender(ctx context.Context, err error) {
@@ -2201,21 +2253,30 @@ func (s *Server) handleMetadataHubs(w http.ResponseWriter, r *http.Request) {
 		s.write(w, r, &model.MediaContainer{})
 		return
 	}
-	sourceVisible := err == nil && s.relatedSourceVisible(ctx, pr, k)
-	if err == nil && !sourceVisible && strings.HasPrefix(r.URL.Path, "/hubs/") {
-		// Only genuinely absent catalogue identities receive the legacy empty
-		// response; authorization failures retain a refusal.
-		if _, lookupErr := s.metadataTitle(ctx, pr, k); errors.Is(lookupErr, frontend.ErrNotFound) {
+	if err != nil {
+		writeHTTPError(w, http.StatusNotFound)
+		return
+	}
+	title, visible, lookupErr := s.relatedSource(ctx, pr, k)
+	if k.IsPluginItemKey() {
+		// Keep the metadata projection's context separate from the plugin
+		// authorization lookup, which suppresses container expansion.
+		title, lookupErr = s.metadataTitle(ctx, pr, k)
+	}
+	if !visible {
+		// Legacy hubs answer with an empty container for a missing identity.
+		if errors.Is(lookupErr, frontend.ErrNotFound) && strings.HasPrefix(r.URL.Path, "/hubs/") {
 			s.write(w, r, hubContainer())
 			return
 		}
-	}
-	if !sourceVisible {
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}
 	mc := hubContainer()
-	title, lookupErr := s.metadataTitle(ctx, pr, k)
+	if !k.IsPluginItemKey() && title == nil {
+		// Non-title keys can bypass the source visibility lookup.
+		title, lookupErr = s.metadataTitle(ctx, pr, k)
+	}
 	if lookupErr == nil {
 		if sec, ok := s.sectionForTitle(ctx, title); ok {
 			mc.LibrarySectionID = model.Ptr(sec.ID)
@@ -2311,10 +2372,8 @@ func (s *Server) handlePostplay(w http.ResponseWriter, r *http.Request) {
 			ctx, pr := withOptionalDetailRequest(ctx, pr)
 			hub, ok := s.postPlayHub(ctx, pr, k, row)
 			return hub, ok && pr.versionErr == nil
-		}, func(ctx context.Context, hub frontend.Hub) (model.Hub, bool) {
-			ctx, pr := withOptionalDetailRequest(ctx, pr)
-			projected := s.renderHub(ctx, pr, hubSpec{Hub: hub}, hubCtx{related: k})
-			return projected, pr.versionErr == nil
+		}, func(ctx context.Context, hubs []frontend.Hub) []model.Hub {
+			return s.renderPostPlayRelated(ctx, pr, k, hubs)
 		})
 	if err != nil {
 		s.log.Debug("postplay related hubs", "key", k, "err", err)
@@ -3272,7 +3331,7 @@ func searchLimit(w http.ResponseWriter, r *http.Request, fallback, ceiling int) 
 func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 	r, leave := s.enterSearch(r, r.URL.Query().Get("query"))
 	defer leave()
-	ctx, pending := frontend.WithSearchPending(r.Context())
+	ctx, pending := frontend.WithSearchPending(reqmemo.WithPageSnapshot(r.Context()))
 	pr := FromContext(ctx)
 	q := r.URL.Query()
 	query := q.Get("query")
@@ -3643,6 +3702,11 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Prime stored row facts across the final title window. Each hub still
+	// applies its own policy and ordering from the same request snapshot.
+	if loader, ok := s.catalog().(frontend.RowFactsLoader); ok && len(hubTitles) > 0 {
+		loader.LoadRowFacts(ctx, hubTitles)
+	}
 	for _, prepare := range prepareTitlePages {
 		prepare(hubTitles)
 	}
@@ -3958,14 +4022,16 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	if !reqmemo.Active(ctx) {
 		ctx = reqmemo.With(ctx)
 	}
+	// Both sets of results use the same series policy. Keep the parents
+	// available when the final flat page is rendered as well.
+	ctx = s.withSeriesRows(ctx, pr.User, res)
 	storedCtx := withStoredPolicy(ctx)
 	vis := s.visibilityCtx(storedCtx)
 	filterOpenable := func(ts []frontend.Title) []frontend.Title {
 		if len(ts) == 0 {
 			return nil
 		}
-		rowCtx := s.withSeriesRows(storedCtx, pr.User, ts)
-		return s.openableTitlesWith(rowCtx, vis, pr.User, ts, false)
+		return s.openableTitlesWith(storedCtx, vis, pr.User, ts, false)
 	}
 	type librarySearchEntry struct {
 		sr       model.SearchResult

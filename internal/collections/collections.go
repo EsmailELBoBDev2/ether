@@ -1139,6 +1139,13 @@ func (s *Service) ListOwnedMatching(ctx context.Context, user *core.User, typ co
 // tab along with the total count, without materializing every TMDB franchise.
 // A zero limit returns no items with the total count (for Plex Size=0 probes).
 func (s *Service) ListPage(ctx context.Context, user *core.User, t core.MediaType, offset, limit int) ([]core.Collection, int, error) {
+	return s.ListPageAdjusted(ctx, user, t, offset, limit, nil)
+}
+
+// ListPageAdjusted applies release-scope corrections to collection exceptions
+// before offset and total are calculated. The adjustment must leave ordinary
+// persisted collections and franchises unchanged.
+func (s *Service) ListPageAdjusted(ctx context.Context, user *core.User, t core.MediaType, offset, limit int, adjust func([]core.Collection) []core.Collection) ([]core.Collection, int, error) {
 	if offset < 0 {
 		offset = 0
 	}
@@ -1150,10 +1157,13 @@ func (s *Service) ListPage(ctx context.Context, user *core.User, t core.MediaTyp
 		if err != nil {
 			return nil, 0, err
 		}
+		if adjust != nil {
+			all = adjust(all)
+		}
 		start := min(offset, len(all))
 		return all[start : start+min(limit, len(all)-start)], len(all), nil
 	}
-	out, ownedN, handled, err := s.IndexedOwnedCollections(ctx, user, t, nil, offset, limit, nil)
+	out, ownedN, handled, err := s.indexedOwnedCollections(ctx, user, t, nil, offset, limit, nil, adjust)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -1161,6 +1171,9 @@ func (s *Service) ListPage(ctx context.Context, user *core.User, t core.MediaTyp
 		owned, err := s.list(ctx, user, t, false, nil)
 		if err != nil {
 			return nil, 0, err
+		}
+		if adjust != nil {
+			owned = adjust(owned)
 		}
 		ownedN = len(owned)
 		if limit > 0 && offset < ownedN {

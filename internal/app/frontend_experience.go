@@ -448,7 +448,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			return false, nil
 		}
 		return a.episodeorder.Customized(ctx, u)
-	}}, AddedTimes: a.catalog.CachedAddedTimes, PlayedEpisodes: experience.PlayedEpisodeDeps{Page: a.catalog.PlayedEpisodesByLastViewed, Count: a.catalog.CountPlayedEpisodes}, FavoriteEpisodes: experience.FavoriteEpisodeDeps{Page: a.catalog.FavoriteEpisodesByKey, Count: a.catalog.CountFavoriteEpisodes}, LatestGroupedBrowse: a.catalog.LatestGroupedBrowse, CountUnplayedAired: a.catalog.CountUnplayedAired, SimilarSource: a.catalog.Similar, FilterRecommendations: a.personalize.FilterRecommendations, Collections: a.collections, Franchises: a.catalog, CollectionMemberCounts: a.catalog.CollectionMemberCounts, Playlists: a.playlists, StoredPlaylistPage: a.catalog.StoredPlaylistPage, Scheduled: a.scheduledEpisodes, UpcomingEpisodesEnabled: func() bool { return a.cfg.Read().Catalog.ShowUpcomingEpisodes }, Grouped: a.groupedShows, Search: a.experienceSearch(vis, stepAside), CachedGet: a.catalog.CachedGet, CachedGetMany: a.catalog.CachedGetMany, ArtworkGet: a.catalog.ArtworkTitle, ArtworkGetMany: a.catalog.ArtworkTitles, ArtworkRows: a.catalog.ArtworkRows, VisibilityRows: a.catalog.CachedVisibilityRows, PlaylistVisibilityRows: a.catalog.CachedPlaylistVisibilityRows, ParentTitles: a.catalog.ResolveStoredShowParents, Get: func(ctx context.Context, u *core.User, k core.RatingKey) (*core.Title, error) {
+	}}, AddedTimes: a.catalog.CachedAddedTimes, PlayedEpisodes: experience.PlayedEpisodeDeps{Page: a.catalog.PlayedEpisodesByLastViewed, Count: a.catalog.CountPlayedEpisodes}, FavoriteEpisodes: experience.FavoriteEpisodeDeps{Page: a.catalog.FavoriteEpisodesByKey, Count: a.catalog.CountFavoriteEpisodes}, LatestGroupedBrowse: a.catalog.LatestGroupedBrowse, CountUnplayedAired: a.catalog.CountUnplayedAired, SimilarSource: a.catalog.Similar, FilterRecommendations: a.personalize.FilterRecommendations, Collections: a.collections, Franchises: a.catalog, CollectionMemberCounts: a.catalog.CollectionMemberCounts, Playlists: a.playlists, StoredPlaylistPage: a.catalog.StoredPlaylistPage, Scheduled: a.scheduledEpisodes, ScheduledSeasonBatch: a.catalog.ScheduledSeasonBatch, UpcomingEpisodesEnabled: func() bool { return a.cfg.Read().Catalog.ShowUpcomingEpisodes }, Grouped: a.groupedShows, Search: a.experienceSearch(vis, stepAside), CachedGet: a.catalog.CachedGet, CachedGetMany: a.catalog.CachedGetMany, ArtworkGet: a.catalog.ArtworkTitle, ArtworkGetMany: a.catalog.ArtworkTitles, ArtworkRows: a.catalog.ArtworkRows, VisibilityRows: a.catalog.CachedVisibilityRows, PlaylistVisibilityRows: a.catalog.CachedPlaylistVisibilityRows, ParentTitles: a.catalog.ResolveStoredShowParents, Get: func(ctx context.Context, u *core.User, k core.RatingKey) (*core.Title, error) {
 		if a.episodeorder != nil {
 			return a.episodeorder.Get(ctx, u, k)
 		}
@@ -1027,7 +1027,9 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			return
 		}
 		a.playback.RevealDetail(&core.User{ID: viewer.ID}, device.ID, key)
-	}, detail: detail, generation: func(ctx context.Context) (int64, error) {
+	}, detail: detail, shelfPolicyGeneration: func(ctx context.Context) (int64, error) {
+		return viewerpolicy.Read(ctx, a.db)
+	}, generation: func(ctx context.Context) (int64, error) {
 		gen, err := viewerpolicy.Read(ctx, a.db)
 		return rowPolicyVersion(gen), err
 	}, rowRevision: func(ctx context.Context, id int64) (int64, experience.WatchRevision, experience.WatchlistRevision, error) {
@@ -1129,9 +1131,10 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 }
 
 type surfaceExperience struct {
-	pickLibraryTitles   func(context.Context, core.Library, []core.RatingKey) error
-	rememberHomeArtwork func(context.Context, []frontend.Row)
-	background          *appWork
+	shelfPolicyGeneration func(context.Context) (int64, error)
+	pickLibraryTitles     func(context.Context, core.Library, []core.RatingKey) error
+	rememberHomeArtwork   func(context.Context, []frontend.Row)
+	background            *appWork
 	*experience.Service
 	preloadArtworkTitles  func(context.Context, []core.RatingKey)
 	prepareExportChildren func(context.Context, *core.Viewer, []core.Title) (context.Context, error)
@@ -1203,6 +1206,15 @@ type collageSlot struct {
 	img   frontend.Image
 	ready bool
 	busy  bool
+}
+
+// ShelfAuthorizationRevision returns the epoch used in a retained Plex
+// shelf's scope hash. The caller already holds the authenticated viewer.
+func (s *surfaceExperience) ShelfAuthorizationRevision(ctx context.Context) (int64, error) {
+	if s.shelfPolicyGeneration == nil {
+		return 0, core.ErrNotAvailable
+	}
+	return s.shelfPolicyGeneration(ctx)
 }
 
 // PolicyGeneration is the viewer-policy epoch. Personal-view caches drop
@@ -1333,13 +1345,18 @@ func (s *surfaceExperience) LibraryCollage(ctx context.Context, viewer *frontend
 		if !checksFiles || cache.HasLibraryCollage(img.Path) {
 			return img, nil
 		}
+		if frontend.StoredArtwork(ctx) {
+			return frontend.Image{}, core.ErrNotAvailable
+		}
 		s.collageMu.Lock()
 		if slot := s.collage[slotKey]; !slot.busy && slot.img.Path == img.Path {
 			delete(s.collage, slotKey)
 		}
 		s.collageMu.Unlock()
 	}
-	s.startCollage(slotKey, viewID, gen, typ, *viewer, device, builder)
+	if !frontend.StoredArtwork(ctx) {
+		s.startCollage(slotKey, viewID, gen, typ, *viewer, device, builder)
+	}
 	return frontend.Image{}, core.ErrNotFound
 }
 

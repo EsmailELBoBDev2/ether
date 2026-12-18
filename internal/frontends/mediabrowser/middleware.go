@@ -166,7 +166,7 @@ func isSensitiveAuthRoute(pattern string) bool {
 	switch pattern {
 	case "/QuickConnect/Connect", "/Ether/WebExtras", "/Auth/Keys", "/Auth/Keys/{key}", "/Auth/Keys/{key}/Delete",
 		"/Users/New", "/Users/{userId}/Password", "/Users/Password",
-		"/Library/Media/Updated", "/Library/MediaFolders", "/Library/VirtualFolders":
+		"/Library/Media/Updated", "/Library/MediaFolders", "/Library/VirtualFolders", "/Library/PhysicalPaths":
 		return true
 	}
 	return false

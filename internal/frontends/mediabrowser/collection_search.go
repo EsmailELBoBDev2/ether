@@ -62,6 +62,9 @@ func (i *instance) searchPage(r *http.Request, v *frontend.Viewer, term string, 
 	if limit <= 0 {
 		limit = 50
 	}
+	if q.CountOnly {
+		limit = 0
+	}
 	if !titlesWithBoxSets {
 		return i.searchBoxSets(r, v, term, q, offset, limit)
 	}
@@ -73,6 +76,7 @@ func (i *instance) searchPage(r *http.Request, v *frontend.Viewer, term string, 
 	if start == end {
 		// Search returns its candidate count alongside a positive limit.
 		titleQuery.Offset, titleQuery.Limit = 0, 1
+		titleQuery.CountOnly = true
 		ctx = frontend.WithSearchSummaryFacts(ctx)
 	}
 	req := frontend.SearchRequest{Term: term, Options: titleQuery}

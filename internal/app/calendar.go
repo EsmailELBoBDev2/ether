@@ -28,7 +28,7 @@ func (a *App) buildCalendar() {
 			}
 			return out, nil
 		},
-		Watched:     a.state.GetMany,
+		WatchedPage: a.state.CalendarWatched,
 		Watchlisted: a.watchlist.Watchlisted,
 		LookAheads: func(ctx context.Context, from, until time.Time, tasteLimit int) ([]calendar.LookAhead, error) {
 			las, err := a.collections.LookAheads(ctx, from, until, tasteLimit)

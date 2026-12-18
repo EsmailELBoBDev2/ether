@@ -13,7 +13,11 @@ type VisibilityEvidencePreparer interface {
 	PrepareVisibilityEvidence(context.Context, *core.User, []core.Title) context.Context
 }
 
-func (v Visibility) prepareTitles(ctx context.Context, viewer *core.User, titles []core.Title) context.Context {
+// PrepareTitles batches visibility evidence for point checks under one policy.
+func (v Visibility) PrepareTitles(ctx context.Context, viewer *core.User, titles []core.Title) context.Context {
+	if len(titles) == 0 {
+		return ctx
+	}
 	if v.PrepareTitleScope != nil {
 		ctx = v.PrepareTitleScope(ctx, viewer, titles)
 	}
@@ -29,7 +33,20 @@ func (v Visibility) prepareTitles(ctx context.Context, viewer *core.User, titles
 // VisibleTitles applies the same access rules as Visible, with discovery
 // availability read once per distinct library scope in the candidate batch.
 func (v Visibility) VisibleTitles(ctx context.Context, viewer *core.User, titles []core.Title) []core.Title {
-	ctx = v.prepareTitles(core.WithCatalogViewer(ctx, viewer), viewer, titles)
+	visible := v.VisibleTitleMask(ctx, viewer, titles)
+	out := make([]core.Title, 0, len(titles))
+	for i, title := range titles {
+		if visible[i] {
+			out = append(out, title)
+		}
+	}
+	return out
+}
+
+// VisibleTitleMask keeps visibility aligned with the input, including repeated
+// keys that have different title projections.
+func (v Visibility) VisibleTitleMask(ctx context.Context, viewer *core.User, titles []core.Title) []bool {
+	ctx = v.PrepareTitles(core.WithCatalogViewer(ctx, viewer), viewer, titles)
 	type group struct {
 		ctx    context.Context
 		scope  core.Filter
@@ -84,11 +101,5 @@ func (v Visibility) VisibleTitles(ctx context.Context, viewer *core.User, titles
 			}
 		}
 	}
-	out := make([]core.Title, 0, len(titles))
-	for i, title := range titles {
-		if visible[i] {
-			out = append(out, title)
-		}
-	}
-	return out
+	return visible
 }

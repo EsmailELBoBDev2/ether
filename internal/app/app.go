@@ -356,19 +356,21 @@ type App struct {
 	// Debrid: torrent releases stream through owner debrid accounts. The
 	// wrappers dispatch on the payload and delegate Usenet to engine and
 	// indexers, so every consumer uses media and sources.
-	debrid              *debrid.Service
-	media               *debrid.Engine  // core.Engine + core.HealthChecker over engine
-	sources             *debrid.Indexer // core.Indexer over indexers
-	resolver            *resolver.Service
-	releaseHealth       *releasehealth.Service
-	guides              *resolver.TrashGuides
-	dictionarry         *resolver.Dictionarry
-	qualitySync         *resolver.QualitySyncer
-	transcoder          *transcode.Manager
-	sourceProber        *transcode.SourceProber
-	trickplay           *trickplay.Owner
-	load                *sysload.Sampler // machine load for the Overview
-	playback            *playback.Manager
+	debrid        *debrid.Service
+	media         *debrid.Engine  // core.Engine + core.HealthChecker over engine
+	sources       *debrid.Indexer // core.Indexer over indexers
+	resolver      *resolver.Service
+	releaseHealth *releasehealth.Service
+	guides        *resolver.TrashGuides
+	dictionarry   *resolver.Dictionarry
+	qualitySync   *resolver.QualitySyncer
+	transcoder    *transcode.Manager
+	sourceProber  *transcode.SourceProber
+	trickplay     *trickplay.Owner
+	load          *sysload.Sampler // machine load for the Overview
+	playback      *playback.Manager
+	// pinUpkeepWake wakes the preferred pin upkeep schedule.
+	pinUpkeepWake       pinUpkeepWake
 	uploadBudget        *uploadbudget.Manager
 	tracePlayback       bool // ETHER_TRACE_PLAYBACK, set in buildPlayback
 	prefetch            *prefetch.Prefetcher
@@ -1387,6 +1389,9 @@ func (a *App) Run(ctx context.Context) error {
 	background.start(func() { a.cluster.RunAsLeader(ctx, "favorite episode alerts", a.runFavoriteEpisodeAlerts) })
 	background.start(func() { a.cluster.RunAsLeader(ctx, "viewer push delivery", a.runViewerPush) })
 	background.start(func() { a.cluster.RunAsLeader(ctx, "quality profile sync", a.runQualitySync) })
+	// Any settings change, here or on another node, may switch the preferred
+	// pin upkeep on or end a pass's hold.
+	a.cfg.Subscribe(func(config.Config) { a.pinUpkeepWake.poke() })
 	background.start(func() { a.cluster.RunAsLeader(ctx, "preferred pin upkeep", a.runPinUpkeep) })
 	if a.clustered() {
 		background.start(func() { a.sampleHealth(ctx) })
@@ -1406,7 +1411,6 @@ func (a *App) Run(ctx context.Context) error {
 	arrRoots := &arrReportedRoots{
 		wake:      make(chan struct{}, 1),
 		requested: make(map[string]bool),
-		snapshots: make(map[string]arrReportedRootSnapshot),
 	}
 	a.arrReportedRoots.Store(arrRoots)
 	a.cfg.Subscribe(func(config.Config) { arrRoots.signal() })

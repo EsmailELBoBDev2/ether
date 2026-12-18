@@ -46,19 +46,19 @@ func (c *Catalog) CalendarWindowSelected(ctx context.Context, from, until time.T
 	}
 
 	scans := []calendarDateScan{
-		{calendarTitleWindow("episode", ""), core.TypeEpisode, false},
+		{c.calendarTitleWindow("episode", "catalog_titles_episode_date_asc", ""), core.TypeEpisode, false},
 		{`SELECT ` + prefixedCols("t") + `,p.air_ts FROM catalog_episode_provider_air p
 		  ` + c.calendarTitleJoin("p.key") + ` WHERE p.air_ts<>0
 		  AND p.air_ts<? AND (p.air_ts,p.key)>(?,?) AND t.type='episode' AND t.adult=0
 		  ORDER BY p.air_ts,p.key`, core.TypeEpisode, false},
-		{calendarTitleWindow("season", " AND t.season>0"), core.TypeSeason, false},
+		{c.calendarTitleWindow("season", "catalog_calendar_season_date", " AND t.season>0"), core.TypeSeason, false},
 		{`SELECT ` + prefixedCols("t") + `,h.earliest_ts FROM catalog_home_release h
 		  ` + c.calendarTitleJoin("h.key") + ` WHERE h.checked=1 AND h.earliest_ts>0
 		  AND h.earliest_ts<? AND (h.earliest_ts,h.key)>(?,?) AND t.type='movie' AND t.adult=0
 		  ORDER BY h.earliest_ts,h.key`, core.TypeMovie, false},
 	}
 	if movieFallback {
-		scans = append(scans, calendarDateScan{calendarTitleWindow("movie", `
+		scans = append(scans, calendarDateScan{c.calendarTitleWindow("movie", "catalog_calendar_movies", `
 			AND NOT EXISTS (SELECT 1 FROM catalog_home_release h WHERE h.key=t.key AND h.checked=1 AND h.earliest_ts>0 LIMIT 1 OFFSET 0)`),
 			core.TypeMovie, false})
 	}
@@ -161,8 +161,8 @@ func (c *Catalog) calendarWindowBatch(ctx context.Context, from, until time.Time
 	return entries, nil
 }
 
-func calendarTitleWindow(kind, filter string) string {
-	return `SELECT ` + prefixedCols("t") + `,t.released_ts FROM catalog_titles t
+func (c *Catalog) calendarTitleWindow(kind, index, filter string) string {
+	return `SELECT ` + prefixedCols("t") + `,t.released_ts FROM catalog_titles t` + c.indexedBy(index) + `
 		WHERE t.type='` + kind + `' AND t.release_known=1 AND t.adult=0
 		AND t.released_ts<? AND (t.released_ts,t.key)>(?,?)` + filter +
 		` ORDER BY t.released_ts,t.key`
@@ -181,9 +181,7 @@ func (c *Catalog) calendarProviderWindow(table, key string) string {
 		SELECT DISTINCT p.air_date,p.` + key + ` FROM ` + table + ` p
 		WHERE p.season>0 AND p.air_date<>'' AND p.air_date<? AND (p.air_date,p.` + key + `)>(?,?)
 		AND EXISTS (SELECT 1 FROM catalog_titles t WHERE t.key=p.` + key + ` AND t.adult=0 LIMIT 1 OFFSET 0)
-		ORDER BY p.air_date,p.` + key + `
-	) p` + c.calendarTitleJoin("p."+key) + `
-	ORDER BY p.air_date,p.` + key
+		) p` + c.calendarTitleJoin("p."+key)
 }
 
 type calendarCandidate struct {
@@ -282,6 +280,9 @@ func init() {
 		ON catalog_order_episodes(air_date,episode_key) WHERE season>0 AND air_date<>'';
 		CREATE INDEX catalog_calendar_order_season_date
 		ON catalog_order_seasons(air_date,season_key) WHERE season>0 AND air_date<>'';`)
+	store.Register("catalog_calendar_home", 3, `CREATE INDEX catalog_calendar_movie_popularity
+		ON catalog_titles((released_ts/86400),popularity DESC,key,released_ts)
+		WHERE type='movie' AND adult=0 AND release_known=1 AND popularity>0;`)
 	store.Register("catalog_calendar_home", 2, `CREATE INDEX catalog_calendar_movies
 		ON catalog_titles(released_ts,key) WHERE type='movie' AND release_known=1 AND adult=0;
 		CREATE INDEX catalog_calendar_first_episode ON catalog_titles(show_key,season)

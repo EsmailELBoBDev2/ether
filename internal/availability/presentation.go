@@ -14,6 +14,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -86,7 +87,7 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	if s.d.Active != nil && s.d.Active() && c.Verify {
 		out.Message = "Source checks are paused while playback is active; feed monitoring can continue."
 	}
-	feeds := s.d.Feeds.FeedSources()
+	feeds := s.feedSources()
 	feedRows, err := s.consoleFeedRows(ctx, feeds)
 	if err != nil {
 		return out, err
@@ -266,7 +267,9 @@ func (s *Service) verifiedKeys(ctx context.Context) []core.RatingKey {
 // and moves verified titles forward in discovery rows.
 func (s *Service) HomeRowsRevision(ctx context.Context, windows func() []HomeWindow) string {
 	input := s.discoverySnapshot()
-	if !input.availability.NewlyAvailable && !input.availability.PreferVerified {
+	genreShelf := frontend.OmitHomeAvailabilityRevision(ctx)
+	newlyAvailable := input.availability.NewlyAvailable && !genreShelf
+	if !newlyAvailable && !input.availability.PreferVerified {
 		return ""
 	}
 	hash := sha256.New()
@@ -285,24 +288,27 @@ func (s *Service) HomeRowsRevision(ctx context.Context, windows func() []HomeWin
 		slices.Sort(keys)
 		writeKeys(keys)
 	}
-	if input.availability.NewlyAvailable {
+	if genreShelf {
+		return fmt.Sprintf("verified.%x", hash.Sum(nil))
+	}
+	if newlyAvailable {
 		for _, window := range windows() {
 			writeKeys(s.homeKeys(ctx, input, window))
 		}
 	}
-	return fmt.Sprintf("%t.%t.%x", input.availability.NewlyAvailable, input.availability.PreferVerified, hash.Sum(nil))
+	return fmt.Sprintf("%t.%t.%x", newlyAvailable, input.availability.PreferVerified, hash.Sum(nil))
 }
 
 // verifiedKeysSnapshot is read once per request: Home prioritizes every
 // row with it using the recent verified releases.
 func (s *Service) verifiedKeysSnapshot(ctx context.Context, now time.Time, policy string) []core.RatingKey {
 	keys, _ := reqmemo.Do(ctx, fmt.Sprintf("availability:verified:%p:%s", s, policy), func() ([]core.RatingKey, error) {
-		return s.loadVerifiedKeys(ctx, now, policy), nil
+		return s.loadVerifiedKeys(ctx, now, policy, nil), nil
 	})
 	return slices.Clone(keys)
 }
 
-func (s *Service) loadVerifiedKeys(ctx context.Context, now time.Time, policy string) []core.RatingKey {
+func (s *Service) loadVerifiedKeys(ctx context.Context, now time.Time, policy string, page []core.RatingKey) []core.RatingKey {
 	cutoff := now.Add(-6 * time.Hour).Unix()
 	feed := "availability_releases a"
 	if store.DialectOf(s.db) == store.SQLite {
@@ -311,13 +317,22 @@ func (s *Service) loadVerifiedKeys(ctx context.Context, now time.Time, policy st
 	// Match MAX(first_verified) for each title, with a deterministic
 	// release tie-break. Bound the ordered seek by the oldest qualifying
 	// verification, including older releases that were checked again.
-	rows, err := s.db.QueryContext(ctx, `SELECT a.rating_key FROM `+feed+`
+	query := `SELECT a.rating_key FROM ` + feed + `
 		WHERE a.policy=? AND a.state='verified' AND a.verified_at>=?
 		AND a.first_verified>=(SELECT MIN(first_verified) FROM availability_releases WHERE policy=? AND state='verified' AND verified_at>=?)
 		AND NOT EXISTS (SELECT 1 FROM availability_releases b
 			WHERE b.policy=a.policy AND b.rating_key=a.rating_key AND b.state='verified' AND b.verified_at>=?
 			AND (b.first_verified,b.id,b.source_id)>(a.first_verified,a.id,a.source_id) LIMIT 1 OFFSET 0)
-		ORDER BY a.first_verified DESC,a.rating_key LIMIT 1000`, policy, cutoff, policy, cutoff, cutoff)
+		ORDER BY a.first_verified DESC,a.rating_key LIMIT 1000`
+	args := []any{policy, cutoff, policy, cutoff, cutoff}
+	if page != nil {
+		// Keep the existing verification order and selection. Only the
+		// preferred titles on this shelf can affect its item order.
+		source, bound := store.IntegerKeyRows(store.DialectOf(s.db), page)
+		query = "SELECT rating_key FROM (" + query + ") preferred WHERE rating_key IN (" + source + ")"
+		args = append(args, bound)
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil
 	}
@@ -337,11 +352,21 @@ func (s *Service) loadVerifiedKeys(ctx context.Context, now time.Time, policy st
 func (s *Service) Prioritize(ctx context.Context, items []core.Title) []core.Title {
 	input := s.discoverySnapshot()
 	items = s.filterDiscoverySnapshot(ctx, items, input)
-	if !input.availability.PreferVerified {
+	if !input.availability.PreferVerified || len(items) == 0 {
 		return items
 	}
+	var keys []core.RatingKey
+	if frontend.OmitHomeAvailabilityRevision(ctx) {
+		page := make([]core.RatingKey, len(items))
+		for i, item := range items {
+			page[i] = item.Key
+		}
+		keys = s.loadVerifiedKeys(ctx, input.now, input.policy, page)
+	} else {
+		keys = s.verifiedKeysSnapshot(ctx, input.now, input.policy)
+	}
 	known := map[core.RatingKey]bool{}
-	for _, k := range s.verifiedKeysSnapshot(ctx, input.now, input.policy) {
+	for _, k := range keys {
 		known[k] = true
 	}
 	out := append([]core.Title(nil), items...)
@@ -390,15 +415,28 @@ func (s *Service) homeKeys(ctx context.Context, input discoverySnapshot, window 
 			from += " INDEXED BY availability_releases_home_order"
 		}
 		now := input.now.Unix()
-		rows, err := store.QueryRead(ctx, db, `SELECT a.rating_key FROM `+from+`
- WHERE a.state='verified' AND a.policy=? AND a.first_verified BETWEEN ? AND ?
+		policyKeys := func(policy string) string {
+			return `SELECT a.rating_key,a.first_verified FROM ` + from + `
+ WHERE a.state='verified' AND a.policy=` + policy + ` AND a.first_verified BETWEEN ? AND ?
  AND ((a.rating_key>=? AND a.rating_key<?) OR (a.rating_key>=? AND a.rating_key<?))
  AND NOT EXISTS (SELECT 1 FROM availability_releases b
   WHERE b.state='verified' AND b.policy=a.policy AND b.rating_key=a.rating_key
   AND b.first_verified<=? AND (b.first_verified,b.id,b.source_id)>(a.first_verified,a.id,a.source_id)
   LIMIT 1 OFFSET 0)
- ORDER BY a.first_verified DESC,a.rating_key LIMIT 1000`,
-			input.policy, window.cutoff(input.now).Unix(), now, lo, hi, extraLo, extraHi, now)
+ ORDER BY a.first_verified DESC,a.rating_key LIMIT 1000`
+		}
+		// Bound both indexed reads before merging their title sets. If a
+		// title appears under both stamps, keep its newest verification.
+		query := `WITH current_keys AS (` + policyKeys("?") + `),
+ previous_keys AS (` + policyKeys("(SELECT previous_policy FROM availability_home_policy_aliases WHERE current_policy=?)") + `)
+ SELECT rating_key FROM (
+  SELECT rating_key,first_verified FROM current_keys
+  UNION ALL
+  SELECT rating_key,first_verified FROM previous_keys
+ ) home_keys
+ GROUP BY rating_key ORDER BY MAX(first_verified) DESC,rating_key LIMIT 1000`
+		args := []any{input.policy, window.cutoff(input.now).Unix(), now, lo, hi, extraLo, extraHi, now}
+		rows, err := store.QueryRead(ctx, db, query, append(args, args...)...)
 		if err != nil {
 			return nil, err
 		}

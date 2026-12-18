@@ -10,6 +10,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 )
 
 const (
@@ -30,7 +31,7 @@ type searchSequencePage struct {
 }
 
 func (i *instance) writeSearchSequence(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, token, term string, q frontend.ItemQuery, hints, personsEndpoint bool) {
-	r = r.WithContext(frontend.WithSearchMemo(frontend.WithPublishedAvailability(r.Context())))
+	r = r.WithContext(frontend.WithSearchMemo(frontend.WithPublishedAvailability(reqmemo.WithPageSnapshot(r.Context()))))
 	page, err := i.searchSequence(r, v, token, term, q, hints, personsEndpoint)
 	if err != nil {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
@@ -171,6 +172,7 @@ func (i *instance) searchSequence(r *http.Request, v *frontend.Viewer, token, te
 	}
 	if titleQuery.Limit == 0 || titleQuery.Offset >= titleWindow {
 		titleQuery.Offset, titleQuery.Limit = 0, 1
+		titleQuery.CountOnly = true
 	}
 	if resultRead == nil {
 		resultRead = startTitles(titleQuery)

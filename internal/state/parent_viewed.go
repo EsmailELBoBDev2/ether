@@ -11,6 +11,25 @@ import (
 // fillParentViewed recovers a parent's display timestamp when imported leaf
 // state did not cascade. Batch the indexed leaf ranges so a browse page does
 // not issue a separate SQL statement for every unwatched show or season.
+func viewingParentRange(k core.RatingKey) (lo, hi core.RatingKey) {
+	if !k.Allocated() {
+		lo, hi = core.EpisodeKey(k.TMDB(), 0, 0), core.EpisodeKey(k.TMDB()+1, 0, 0)
+		if k.Kind() == core.KindSeason {
+			lo, hi = core.EpisodeKey(k.TMDB(), k.Season(), 0), core.EpisodeKey(k.TMDB(), k.Season()+1, 0)
+		}
+	}
+	return lo, hi
+}
+
+const parentViewedStampSQL = `COALESCE((
+ SELECT MAX(stamp) FROM (
+  SELECT MAX(last_viewed_at) AS stamp FROM state_watch WHERE user_id=viewer.id AND rating_key>=parents.lo AND rating_key<parents.hi
+  UNION ALL
+  SELECT MAX(w.last_viewed_at) FROM catalog_allocated_child a JOIN state_watch w ON w.rating_key=a.key AND w.user_id=viewer.id
+  WHERE a.kind=4 AND (a.show_key=parents.key OR a.parent_key=parents.key)
+ ) AS touches
+),0)`
+
 func (s *State) fillParentViewed(ctx context.Context, user int64, status map[core.RatingKey]core.WatchStatus) error {
 	type parentRange [3]int64
 	var parents []parentRange
@@ -18,13 +37,7 @@ func (s *State) fillParentViewed(ctx context.Context, user int64, status map[cor
 		if !st.LastViewedAt.IsZero() || (k.Kind() != core.KindShow && k.Kind() != core.KindSeason) {
 			continue
 		}
-		var lo, hi core.RatingKey
-		if !k.Allocated() {
-			lo, hi = core.EpisodeKey(k.TMDB(), 0, 0), core.EpisodeKey(k.TMDB()+1, 0, 0)
-			if k.Kind() == core.KindSeason {
-				lo, hi = core.EpisodeKey(k.TMDB(), k.Season(), 0), core.EpisodeKey(k.TMDB(), k.Season()+1, 0)
-			}
-		}
+		lo, hi := viewingParentRange(k)
 		parents = append(parents, parentRange{int64(k), int64(lo), int64(hi)})
 	}
 	if len(parents) == 0 {
@@ -35,15 +48,9 @@ func (s *State) fillParentViewed(ctx context.Context, user int64, status map[cor
 	if store.DialectOf(s.db) == store.Postgres {
 		parentRows = `SELECT CAST(value->>0 AS BIGINT), CAST(value->>1 AS BIGINT), CAST(value->>2 AS BIGINT) FROM json_array_elements(CAST(? AS JSON))`
 	}
-	q := `WITH parents(key,lo,hi) AS (` + parentRows + `) SELECT key,COALESCE((
- SELECT MAX(stamp) FROM (
-  SELECT MAX(last_viewed_at) AS stamp FROM state_watch WHERE user_id=? AND rating_key>=parents.lo AND rating_key<parents.hi
-  UNION ALL
-  SELECT MAX(w.last_viewed_at) FROM catalog_allocated_child a JOIN state_watch w ON w.rating_key=a.key AND w.user_id=?
-  WHERE a.kind=4 AND (a.show_key=parents.key OR a.parent_key=parents.key)
- ) AS touches
- ),0) FROM parents`
-	rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), q, string(encoded), user, user)
+	q := `WITH parents(key,lo,hi) AS (` + parentRows + `), viewer(id) AS (SELECT CAST(? AS BIGINT))
+	 SELECT key,` + parentViewedStampSQL + ` FROM parents CROSS JOIN viewer`
+	rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), q, string(encoded), user)
 	if err != nil {
 		return err
 	}

@@ -2213,7 +2213,7 @@ func (s *Service) searchPluginLibraryPage(ctx context.Context, v *core.User, lib
 	ctx, pending := core.WithSearchPending(ctx)
 	subQ := q
 	subQ.Filter.Query = ""
-	subQ.Offset, subQ.Limit = 0, pluginSearchWindow
+	subQ.Offset, subQ.Limit, subQ.CountOnly = 0, pluginSearchWindow, false
 	subQ.StartAt, subQ.AdjacentTo = 0, 0
 	type titleRead struct {
 		items []core.Title
@@ -2479,7 +2479,7 @@ func (s *Service) pluginSearchItems(ctx context.Context, v *core.User, query str
 	}
 	subQ := q
 	subQ.Filter.Query = ""
-	subQ.Offset, subQ.Limit = 0, window
+	subQ.Offset, subQ.Limit, subQ.CountOnly = 0, window, false
 	subQ.StartAt, subQ.AdjacentTo = 0, 0
 	var targets []core.Library
 	for _, lib := range libs {
@@ -3226,7 +3226,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 		for i := range batchSlot {
 			batchSlot[i] = -1
 		}
-		if batcher, ok := s.d.PluginLibraries.(PluginBatchBrowseLibraries); ok && len(queries) > 1 {
+		if batcher, ok := s.d.PluginLibraries.(PluginBatchBrowseLibraries); ok && len(queries) > 0 {
 			var batchQs []frontend.ItemQuery
 			for idx, cq := range queries {
 				if cq.q.Sort.IsLastViewed() {
@@ -3237,7 +3237,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 					batchQs = append(batchQs, sqlQ)
 				}
 			}
-			if len(batchQs) > 1 {
+			if len(batchQs) > 1 || len(batchQs) == 1 && lib.Source == core.LibraryPlugin {
 				pages, err := batcher.BrowseBatch(ctx, lib, batchQs)
 				if err != nil {
 					return nil, fmt.Errorf("browse plugin shelf batch: %w", err)
@@ -3370,35 +3370,49 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 			}
 			pool := dailyFacetPool(buckets, lib.ID, facet.ID, day, pluginFacetPoolSize)
 			pool = pool[:min(len(pool), pluginFacetProbes)]
-			added := 0
-			for len(pool) > 0 && added < pluginFacetShelves && len(rows) < maxCandidates {
-				// Probe only as many buckets as could still become shelves.
-				n := min(len(pool), pluginFacetShelves-added, maxCandidates-len(rows))
-				queries := make([]candidateQuery, 0, n)
-				for _, b := range pool[:n] {
-					title := b.Label
-					if isOriginFacetKey(facet.ID) {
-						title = "From " + b.Label
-					}
-					queries = append(queries, candidateQuery{
-						id: rowPrefix + "facet:" + facet.ID + ":" + b.ID, title: title, purpose: frontend.RowRecommendation, kind: "facet",
-						q: frontend.ItemQuery{
-							Sort: core.SortReleased, Desc: true, Limit: rowLimit, PluginScanLimit: rowScanLimit, NoTotal: true, SuppressExpand: true,
-							Filter: core.Filter{Facets: map[string][]string{facet.ID: {b.ID}}},
-						},
-					})
+			queries := make([]candidateQuery, 0, len(pool))
+			for _, b := range pool {
+				title := b.Label
+				if isOriginFacetKey(facet.ID) {
+					title = "From " + b.Label
 				}
-				pool = pool[n:]
-				pages, err := browseShelves(queries)
+				queries = append(queries, candidateQuery{
+					id: rowPrefix + "facet:" + facet.ID + ":" + b.ID, title: title, purpose: frontend.RowRecommendation, kind: "facet",
+					q: frontend.ItemQuery{
+						Sort: core.SortReleased, Desc: true, Limit: rowLimit, PluginScanLimit: rowScanLimit, NoTotal: true, SuppressExpand: true,
+						Filter: core.Filter{Facets: map[string][]string{facet.ID: {b.ID}}},
+					},
+				})
+			}
+			// Indexed readers can fetch the candidate pool together. The
+			// number of nonempty buckets then affects only which rows we
+			// display. Projected readers retain their incremental scan.
+			_, canBatch := s.d.PluginLibraries.(PluginBatchBrowseLibraries)
+			batchPool := false
+			if canBatch && lib.Source != core.LibraryCollection && len(queries) > 1 {
+				_, batchPool = s.pluginBrowseQuery(ctx, v, lib, queries[0].q)
+			}
+			added := 0
+			for len(queries) > 0 && added < pluginFacetShelves && len(rows) < maxCandidates {
+				n := min(len(queries), pluginFacetShelves-added, maxCandidates-len(rows))
+				if batchPool {
+					n = len(queries)
+				}
+				batch := queries[:n]
+				pages, err := browseShelves(batch)
 				if err != nil {
 					return frontend.PluginShelfRows{}, false, isDefaultTab, err
 				}
-				for i, cq := range queries {
+				for i, cq := range batch {
+					if added == pluginFacetShelves || len(rows) == maxCandidates {
+						break
+					}
 					if len(pages[i].Items) > 0 {
 						appendRow(cq.id, cq.title, cq.purpose, cq.layout, cq.kind, pages[i])
 						added++
 					}
 				}
+				queries = queries[n:]
 			}
 		}
 	}

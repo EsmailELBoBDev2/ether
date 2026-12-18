@@ -285,6 +285,18 @@ type CollectionPager interface {
 	ListPage(ctx context.Context, user *User, typ MediaType, offset, limit int) ([]Collection, int, error)
 }
 
+// AdjustedCollectionPager applies visibility and count adjustments while paging
+// collections so the offset and total reflect the adjusted results.
+type AdjustedCollectionPager interface {
+	ListPageAdjusted(ctx context.Context, user *User, typ MediaType, offset, limit int, adjust func([]Collection) []Collection) ([]Collection, int, error)
+}
+
+// ShelfAuthorizationRevisionSource supplies the shared policy revision needed
+// to authorize shelf continuations independently of the shelf's content.
+type ShelfAuthorizationRevisionSource interface {
+	ShelfAuthorizationRevision(context.Context) (int64, error)
+}
+
 type pluginLibraryOpenKey struct{}
 
 // WithPluginLibraryOpen marks a client visit to a specific library page.

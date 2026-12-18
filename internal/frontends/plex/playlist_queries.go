@@ -526,10 +526,19 @@ func (s *Server) writeStaticMoviePlaylistPage(w http.ResponseWriter, r *http.Req
 		s.writeErr(w, r, err)
 		return true
 	}
-	rows := s.renderTitles(ctx, pr, page.Items, renderOpts{media: true})
-	if len(rows) != len(page.Items) {
+	// Check whether the fast page is complete before loading presentation
+	// facts. A live visibility change can still require the general reader
+	// to find the correct window, without rendering the rejected page first.
+	ctx = withStoredPolicy(ctx)
+	ctx, candidates, finish := s.prepareOpenableTitles(ctx, s.visibilityCtx(ctx), pr.User, page.Items)
+	if !shelfContainsAll(ctx, page.Items) && len(candidates) > 0 {
+		candidates = s.visibilityCtx(ctx).Available(ctx, pr.User, candidates)
+	}
+	items := finish(candidates)
+	if len(items) != len(page.Items) {
 		return false
 	}
+	rows := s.renderTitles(ctx, pr, items, renderOpts{media: true, membershipChecked: true})
 	if page.Total > 0 && rows == nil {
 		rows = []model.Metadata{}
 	}

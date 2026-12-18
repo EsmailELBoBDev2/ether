@@ -532,7 +532,7 @@ func (s *Service) invalidate(channelID, sourceID string) {
 	}
 	s.mu.Unlock()
 	for _, ss := range stale {
-		s.sessionLog(ss).Info("live session expired")
+		s.sessionLog(ss).Info("live session expired", "reason", "invalidation")
 		ss.close(s)
 		if s.o.SessionExpired != nil {
 			s.o.SessionExpired(ss.info.ID)
@@ -739,7 +739,7 @@ func (s *Service) expireSessions() {
 	}
 	s.mu.Unlock()
 	for _, ss := range stale {
-		s.sessionLog(ss).Info("live session expired")
+		s.sessionLog(ss).Info("live session expired", "reason", "liveness")
 		ss.closeExpired(s)
 		if s.o.SessionExpired != nil {
 			s.o.SessionExpired(ss.info.ID)

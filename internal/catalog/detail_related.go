@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -48,7 +50,9 @@ func (c *Catalog) readDetailListTitles(ctx context.Context, keys []core.RatingKe
 		return nil, nil
 	}
 	where, args := c.keyMembership("key", false, keys)
-	items, err := c.queryTitlesUnfiltered(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE `+where, args...)
+	items, err := reqmemo.Do(ctx, fmt.Sprintf("catalog:detail-list-titles:%p:%s", c, ratingKeyJSON(keys)), func() ([]core.Title, error) {
+		return c.queryTitlesUnfiltered(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE `+where, args...)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -68,6 +72,19 @@ func (c *Catalog) readDetailListTitles(ctx context.Context, keys []core.RatingKe
 // DetailCollection reads the last TMDB membership. Older mirrors can serve
 // their known members while the existing collection fill obtains the parts.
 func (c *Catalog) DetailCollection(ctx context.Context, viewer *core.User, id int64) (string, []core.Title, error) {
+	type detailCollection struct {
+		name  string
+		items []core.Title
+	}
+	key := fmt.Sprintf("catalog:detail-collection:%p:%p:%d", c, viewer, id)
+	result, err := reqmemo.Do(ctx, key, func() (detailCollection, error) {
+		name, items, err := c.detailCollection(ctx, viewer, id)
+		return detailCollection{name, items}, err
+	})
+	return result.name, slices.Clone(result.items), err
+}
+
+func (c *Catalog) detailCollection(ctx context.Context, viewer *core.User, id int64) (string, []core.Title, error) {
 	var at sql.NullInt64
 	var name string
 	var encoded sql.NullString
@@ -147,18 +164,37 @@ func (c *Catalog) DetailNextEpisode(ctx context.Context, key core.RatingKey) (*c
 // DetailMatches reads both published sources and the legacy recommendation
 // fallback together. A cold or stale shelf queues the asynchronous fill.
 func (c *Catalog) DetailMatches(ctx context.Context, viewer *core.User, key core.RatingKey) (similar, recommendations []core.Title, err error) {
+	type matches struct {
+		similar, recommendations []core.Title
+	}
+	memoKey := fmt.Sprintf("catalog:detail-matches:%p:%p:%d", c, viewer, key)
+	result, err := reqmemo.Do(ctx, memoKey, func() (matches, error) {
+		similar, recommendations, err := c.detailMatches(ctx, viewer, key)
+		return matches{similar, recommendations}, err
+	})
+	return slices.Clone(result.similar), slices.Clone(result.recommendations), err
+}
+
+func (c *Catalog) detailMatches(ctx context.Context, viewer *core.User, key core.RatingKey) (similar, recommendations []core.Title, err error) {
 	key, ok := crowdKey(key)
 	if !ok {
 		return nil, nil, core.ErrNotFound
 	}
-	var similarAt, recAt sql.NullInt64
-	var similarJSON, recJSON, legacy sql.NullString
-	err = c.metadataReader(ctx).QueryRowContext(ctx, `SELECT s.fetched_at,s.items,r.fetched_at,r.items,l.recs
-		FROM (SELECT CAST(? AS BIGINT) AS id) k
-		LEFT JOIN catalog_detail_lists s ON s.source='similar' AND s.id=k.id
-		LEFT JOIN catalog_detail_lists r ON r.source='recommendations' AND r.id=k.id
-		LEFT JOIN catalog_crowd l ON r.id IS NULL AND l.key=k.id`, int64(key)).
-		Scan(&similarAt, &similarJSON, &recAt, &recJSON, &legacy)
+	type detailLists struct {
+		similarAt, recAt             sql.NullInt64
+		similarJSON, recJSON, legacy sql.NullString
+	}
+	memoKey := fmt.Sprintf("catalog:detail-lists:%p:%d", c, key)
+	published, err := reqmemo.Do(ctx, memoKey, func() (detailLists, error) {
+		var lists detailLists
+		err := c.metadataReader(ctx).QueryRowContext(ctx, `SELECT s.fetched_at,s.items,r.fetched_at,r.items,l.recs
+			FROM (SELECT CAST(? AS BIGINT) AS id) k
+			LEFT JOIN catalog_detail_lists s ON s.source='similar' AND s.id=k.id
+			LEFT JOIN catalog_detail_lists r ON r.source='recommendations' AND r.id=k.id
+			LEFT JOIN catalog_crowd l ON r.id IS NULL AND l.key=k.id`, int64(key)).
+			Scan(&lists.similarAt, &lists.similarJSON, &lists.recAt, &lists.recJSON, &lists.legacy)
+		return lists, err
+	})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -167,20 +203,20 @@ func (c *Catalog) DetailMatches(ctx context.Context, viewer *core.User, key core
 	}
 	var similarKeys, recKeys []core.RatingKey
 	var simErr, recErr error
-	if similarJSON.Valid {
-		simErr = json.Unmarshal([]byte(similarJSON.String), &similarKeys)
+	if published.similarJSON.Valid {
+		simErr = json.Unmarshal([]byte(published.similarJSON.String), &similarKeys)
 	}
-	if recJSON.Valid {
-		recErr = json.Unmarshal([]byte(recJSON.String), &recKeys)
-	} else if legacy.Valid {
-		recKeys = decodeCrowdKeys(legacy.String)
+	if published.recJSON.Valid {
+		recErr = json.Unmarshal([]byte(published.recJSON.String), &recKeys)
+	} else if published.legacy.Valid {
+		recKeys = decodeCrowdKeys(published.legacy.String)
 	}
 	if key.TMDB() > 0 && c.TMDBConfigured() {
-		if !similarJSON.Valid || !recJSON.Valid && !legacy.Valid {
+		if !published.similarJSON.Valid || !published.recJSON.Valid && !published.legacy.Valid {
 			core.ReportIncompleteDetailRows(ctx)
 		}
 		if !c.refreshMissed("similar:"+key.String()) &&
-			(simErr != nil || recErr != nil || stale(similarAt) || stale(recAt)) {
+			(simErr != nil || recErr != nil || stale(published.similarAt) || stale(published.recAt)) {
 			_, _ = c.refreshSimilar(ctx, key, 0)
 		}
 	}
@@ -239,29 +275,38 @@ func (c *Catalog) DetailPersonWorks(ctx context.Context, people []int64, maxRati
 		args = append(args, filterArgs...)
 		args = append(args, min(limit, 500)) // same maximum as Browse
 	}
-	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), strings.Join(queries, " UNION ALL ")+
-		" ORDER BY person,popularity DESC,key", args...)
+	gen, minute := c.writeGen.Load(), c.minuteBucket()
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx),
+		"WITH works AS MATERIALIZED ("+strings.Join(queries, " UNION ALL ")+") SELECT "+prefixedCols("t")+
+			",w.person FROM works w CROSS JOIN catalog_titles t ON t.key=w.key ORDER BY w.person,w.popularity DESC,w.key", args...)
 	if err != nil {
 		return nil, err
 	}
-	var keys []core.RatingKey
+	var titles []core.Title
+	seen := make(map[core.RatingKey]bool)
 	for rows.Next() {
 		var person int64
-		var key core.RatingKey
-		if err := rows.Scan(&person, &key, new(float64)); err != nil {
+		st, err := scanTitle(rows, &person)
+		if err != nil {
 			rows.Close()
 			return nil, err
 		}
-		keysByPerson[person] = append(keysByPerson[person], key)
-		keys = append(keys, key)
+		keysByPerson[person] = append(keysByPerson[person], st.t.Key)
+		if !seen[st.t.Key] {
+			seen[st.t.Key] = true
+			titles = append(titles, st.t)
+		}
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
 		return nil, err
 	}
-	titles, err := c.titlesInKeyOrder(ctx, uniqueRatingKeys(keys))
+	titles, err = c.hydrateTitleRows(ctx, titles, gen, minute, true, false)
 	if err != nil {
+		return nil, err
+	}
+	if err := c.ProjectEpisodeTitles(ctx, titles); err != nil {
 		return nil, err
 	}
 	byKey := make(map[core.RatingKey]core.Title, len(titles))

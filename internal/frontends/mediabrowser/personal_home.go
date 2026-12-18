@@ -1407,12 +1407,23 @@ const (
 	userConfigKey    = "user-configuration"
 )
 
+type userConfigPageKey struct{}
+
 func (i *instance) storedUserConfig(r *http.Request, v *frontend.Viewer) (map[string]any, bool) {
 	if i.host.Preferences == nil || v == nil {
 		return nil, false
 	}
-	body, err := i.host.Preferences.Get(r.Context(), v, userConfigClient, userConfigKey)
-	if err != nil || len(body) == 0 {
+	var body json.RawMessage
+	if configs, ok := r.Context().Value(userConfigPageKey{}).(map[int64]json.RawMessage); ok {
+		body = configs[v.ID]
+	} else {
+		var err error
+		body, err = i.host.Preferences.Get(r.Context(), v, userConfigClient, userConfigKey)
+		if err != nil {
+			return nil, false
+		}
+	}
+	if len(body) == 0 {
 		return nil, false
 	}
 	var object map[string]any

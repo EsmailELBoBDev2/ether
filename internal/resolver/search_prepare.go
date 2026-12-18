@@ -811,16 +811,22 @@ func (p *searchPreparation) waitForPreferredSource(c candidate) bool {
 }
 
 func (p *searchPreparation) foregroundLeadEligible(c candidate, audio *core.AudioSearch) bool {
+	return p.foregroundQualityEligible(c, audio) &&
+		(protocolOf(c.rel) != core.ProtocolTorrent || p.svc.knownCached(c.rel))
+}
+
+func (p *searchPreparation) foregroundQualityEligible(c candidate, audio *core.AudioSearch) bool {
 	if c.autoVideo > autoVideoCopy || c.policy.Fallback > 0 || c.fallback || c.belowScore || c.identityConflict || !c.langOK ||
 		audio.Exhausted() || c.audioEvidence < core.AudioUnknown || audio.PrefersVerifiedAudio() && c.audioEvidence < core.AudioNamed {
 		return false
 	}
-	return protocolOf(c.rel) != core.ProtocolTorrent || p.svc.knownCached(c.rel)
+	return true
 }
 
 // handoffPlayableSlate lets foreground validation start when discovery
-// already has two distinct choices in its leading rank band or a verified lead.
-// Pending indexers still finish into the normal search cache.
+// has a strong candidate for a cold Play, or the normal slate of two
+// distinct choices in the leading rank band or a verified lead. Pending
+// indexers still finish into the normal search cache.
 func (p *searchPreparation) handoffPlayableSlate(ctx context.Context, round *sourceRound) []core.Release {
 	if !core.ExplicitPlay(ctx) || !playbackSearch(ctx) || core.IsSpeculative(ctx) ||
 		core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) || channelAvailabilityCheck(ctx) {
@@ -835,6 +841,9 @@ func (p *searchPreparation) handoffPlayableSlate(ctx context.Context, round *sou
 	}
 	screenHeight := screenCeiling(p.req)
 	audio := core.PlaybackAudioSearch(ctx)
+	elapsed := time.Since(p.first)
+	coldSlate := p.ctx.Value(autoPlayChecksKey{}) != nil && audio == nil &&
+		!p.svc.resolverCfg().SourceAlwaysFirst
 	var lead candidate
 	var first string
 	for _, c := range p.ranked {
@@ -856,7 +865,22 @@ func (p *searchPreparation) handoffPlayableSlate(ctx context.Context, round *sou
 			}
 		}
 		if c.rel.OpensOnDemand() || c.keys.addonOrder != 0 ||
-			(screenHeight > 0 && !fitsScreen(c, screenHeight)) || !p.foregroundLeadReady(c, audio) {
+			(screenHeight > 0 && !fitsScreen(c, screenHeight)) {
+			return nil
+		}
+		if coldSlate && !c.identityWeak && !c.audioUnverified && c.bandwidth >= 0 && c.keys.sourceBand == 0 &&
+			p.foregroundQualityEligible(c, audio) && (first == "" || sameStartupRankBand(lead, c)) {
+			if p.foregroundLeadEligible(c, audio) &&
+				(p.discoveryHandoffReady(round, c, elapsed, p.discoveryHandoffWindow()) || elapsed >= coldSlateGrace) &&
+				(elapsed >= coldSlateGrace || !p.waitForPreferredSource(c)) {
+				return append([]core.Release(nil), p.all...)
+			}
+			if first == "" {
+				lead, first = c, id
+				continue
+			}
+		}
+		if !p.foregroundLeadReady(c, audio) {
 			return nil
 		}
 		if first == "" {

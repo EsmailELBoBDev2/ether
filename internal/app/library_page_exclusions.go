@@ -33,6 +33,7 @@ func libraryPageExclusions(ctx context.Context, a *App, stepAside *experience.St
 		out.Availability = a.mediaServerFilter(filterCtx, out.Availability, stepAside, protocol)
 	}
 	if readRecordingCopies && a != nil && a.state != nil && viewer != nil {
+		out.RecordingCopiesInSQL = true
 		if hidden, err := a.state.HiddenRecordingCopies(ctx, viewer.ID); err == nil {
 			out.Keys = append(out.Keys, hidden...)
 		}

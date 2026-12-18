@@ -14,6 +14,7 @@ type PluginTitlePolicy struct {
 	Movie, Show              core.Filter
 	BlockedGenres            []string
 	HiddenKeys               []core.RatingKey
+	RecordingViewer          int64
 	RatingCap                string
 	UseOwnerTags             bool
 	UseOwnerCollectionLabels bool
@@ -146,28 +147,4 @@ func (c condition) projectedSQL(typ core.MediaType, p PluginTitleProjection, d s
 		return strings.ReplaceAll(match, "t."+col, number), args
 	}
 	return ruleBit(c.matches(&core.Title{Type: typ})) + "=1", nil
-}
-
-// PluginRulesUseOnlyItemFacts identifies projected rules that a plugin item
-// write can maintain independently. Opaque predicates may read viewer state
-// or other catalogue tables and still run in the live policy.
-func (f *Filter) PluginRulesUseOnlyItemFacts() bool {
-	if f == nil {
-		return true
-	}
-	var local func([]condition) bool
-	local = func(conditions []condition) bool {
-		for _, c := range conditions {
-			if c.predicate != nil || c.libraryID != 0 || !local(c.children) {
-				return false
-			}
-		}
-		return true
-	}
-	for _, rule := range f.rules {
-		if !local(rule.rules) {
-			return false
-		}
-	}
-	return true
 }

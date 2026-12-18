@@ -589,7 +589,7 @@ func (a *App) onAuthViewerEvent(ev auth.ViewerEvent) {
 		return
 	}
 	switch ev.Kind {
-	case "access_changed":
+	case "access_changed", "share_rules_changed":
 		a.publishViewerPluginShelfAdmission(context.Background(), ev.ViewerID)
 	case "deactivated":
 		a.removeViewerPluginShelfAdmission(context.Background(), ev.ViewerID)

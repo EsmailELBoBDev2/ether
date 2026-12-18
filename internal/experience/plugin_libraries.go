@@ -3078,6 +3078,10 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 		}
 		policy.Movie, policy.Show = ex.Movie, ex.Television
 		policy.HiddenKeys, policy.BlockedGenres = ex.Keys, ex.ExcludeGenres
+		if ex.RecordingCopiesInSQL {
+			policy.RecordingViewer = v.ID
+			policy.HiddenKeys = nil
+		}
 	}
 	readCtx = context.WithValue(readCtx, pluginShelfPolicyKey{}, policy)
 	var rows []frontend.Row

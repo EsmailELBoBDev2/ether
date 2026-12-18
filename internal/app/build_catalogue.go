@@ -45,6 +45,13 @@ func (a *App) refreshLibraryPolicies(ctx context.Context) error {
 			a.log.Error("libraries: publish policy config", "err", err)
 		}
 	}
+	if a.pluginsRT != nil && a.users != nil {
+		if viewers, err := a.users.Users(ctx); err == nil {
+			for _, viewer := range viewers {
+				a.publishViewerPluginShelfAdmission(ctx, viewer.ID)
+			}
+		}
+	}
 	a.publishDashboard()
 	return nil
 }

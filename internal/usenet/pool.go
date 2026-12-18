@@ -666,7 +666,7 @@ func (p *pool) waitForDialLocked(ctx context.Context, probe uint64, prio core.Pr
 			return errAtLimit
 		}
 		blocked := p.handshakesLocked() >= maxPoolHandshakes ||
-			(prio != core.PriorityLive && p.limit.liveDialWaiters > 0)
+			(probe == 0 && prio != core.PriorityLive && p.limit.liveDialWaiters > 0)
 		var delay time.Duration
 		if waitedForHandshake && probe == 0 {
 			delay = time.Until(p.limit.dialAfter)
@@ -679,7 +679,7 @@ func (p *pool) waitForDialLocked(ctx context.Context, probe uint64, prio core.Pr
 			liveWaiter = true
 			p.limit.liveDialWaiters++
 		}
-		if err := p.waitDialSlotLocked(ctx, wakeIdle, delay); err != nil {
+		if err := p.waitDialSlotLocked(ctx, wakeIdle, true, delay); err != nil {
 			return err
 		}
 	}
@@ -691,7 +691,7 @@ func (p *pool) handshakesLocked() int {
 }
 
 // waitDialSlotLocked returns with p.mu held.
-func (p *pool) waitDialSlotLocked(ctx context.Context, wakeIdle bool, delay time.Duration) error {
+func (p *pool) waitDialSlotLocked(ctx context.Context, wakeIdle, checkBreaker bool, delay time.Duration) error {
 	if p.limit.closeWake == nil {
 		p.limit.closeWake = make(chan struct{})
 	}
@@ -702,6 +702,15 @@ func (p *pool) waitDialSlotLocked(ctx context.Context, wakeIdle bool, delay time
 	}
 	p.mu.Unlock()
 	defer p.mu.Lock()
+	var breakerWake <-chan struct{}
+	if checkBreaker {
+		// The breaker can acquire p.mu when it checks for healthy sockets.
+		var err error
+		breakerWake, err = p.brk.allowWithWake()
+		if err != nil {
+			return err
+		}
+	}
 	var paced <-chan time.Time
 	if delay > 0 {
 		timer := time.NewTimer(delay)
@@ -712,6 +721,8 @@ func (p *pool) waitDialSlotLocked(ctx context.Context, wakeIdle bool, delay time
 	case <-paced:
 	case <-ch:
 	case <-idleCh:
+	case <-breakerWake:
+		return p.brk.allow()
 	case <-ctx.Done():
 		return ctxErr(ctx)
 	case <-p.stop:
@@ -1527,7 +1538,7 @@ func (p *pool) authProbe() {
 func (p *pool) dialAuthProbe(ctx context.Context) (*Conn, error) {
 	p.mu.Lock()
 	for !p.closed && p.handshakesLocked() >= maxPoolHandshakes {
-		if err := p.waitDialSlotLocked(ctx, false, 0); err != nil {
+		if err := p.waitDialSlotLocked(ctx, false, false, 0); err != nil {
 			p.mu.Unlock()
 			return nil, err
 		}

@@ -143,18 +143,24 @@ func (b *breaker) idleAllowed() error {
 
 // allow returns nil if a new dial may be attempted now.
 func (b *breaker) allow() error {
+	_, err := b.allowWithWake()
+	return err
+}
+
+// allowWithWake checks admission and subscribes to changes under the same lock.
+func (b *breaker) allowWithWake() (<-chan struct{}, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.now().Before(b.rateUntil) {
-		return b.accountCooldownLocked()
+		return nil, b.accountCooldownLocked()
 	}
 	if b.authErr != nil {
-		return fmt.Errorf("%w: %v", ErrProviderDisabled, b.authErr)
+		return nil, fmt.Errorf("%w: %v", ErrProviderDisabled, b.authErr)
 	}
 	if until := b.blockedUntil(); b.now().Before(until) {
-		return fmt.Errorf("%w for %s: %v", ErrProviderBackoff, until.Sub(b.now()).Round(time.Millisecond), b.lastErr)
+		return nil, fmt.Errorf("%w for %s: %v", ErrProviderBackoff, until.Sub(b.now()).Round(time.Millisecond), b.lastErr)
 	}
-	return nil
+	return b.changed, nil
 }
 
 // admit reserves a single half-open dial after a connect backoff and returns

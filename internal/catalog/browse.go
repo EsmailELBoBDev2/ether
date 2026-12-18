@@ -937,12 +937,11 @@ func membershipFilter(f core.Filter) core.Filter {
 
 func (c *Catalog) readTitleMembership(ctx context.Context, f core.Filter, keys []core.RatingKey, out map[core.RatingKey]bool) error {
 	f = membershipFilter(f)
-	f.IncludeKeys = keys
-	where, args, err := c.browseWhereMode(f, true)
+	where, args, err := c.browseWhereForCandidates(f, true, browseAllTiers, c.config(), c.now().Unix(), false, true)
 	if err != nil {
 		return err
 	}
-	rows, err := store.QueryRead(ctx, c.sqliteCatalogueReader(ctx), `SELECT t.key FROM catalog_titles AS t WHERE `+where, args...)
+	rows, err := store.QueryRead(ctx, c.sqliteCatalogueReader(ctx), keyedTitleRows(c.db, "t.key", "", where), append([]any{ratingKeyJSON(keys)}, args...)...)
 	if err != nil {
 		return err
 	}
@@ -1035,11 +1034,16 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 	gateStart, gateArgStart := len(conds), len(args)
 	owned := arrSource != "" || localSource != ""
 	child := f.Type == core.TypeEpisode || f.Type == core.TypeSeason
+	childFilter := f
+	if child && probeMembership && childFilter.IncludeKeys == nil {
+		// The outer query already supplies the candidate keys.
+		childFilter.IncludeKeys = []core.RatingKey{}
+	}
 	if arrSource != "" {
 		downloaded := c.keySubqueryCondition("t.key", c.arrBrowseKeys(f))
 		switch {
 		case child:
-			downloaded = c.arrStoredChildCondition("t", f, f.Type)
+			downloaded = c.arrStoredChildCondition("t", childFilter, f.Type)
 		case probeMembership:
 			downloaded = "EXISTS (SELECT 1 FROM arr_downloaded_titles d WHERE d.source_id=? AND d.kind=t.type AND d.key=t.key)"
 		}
@@ -1048,7 +1052,7 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 	} else if localSource != "" {
 		conds = append(conds, "t.adult=0")
 		if child {
-			matched, values, ok := c.localStoredChildCondition("t", f, f.Type)
+			matched, values, ok := c.localStoredChildCondition("t", childFilter, f.Type)
 			if !ok {
 				matched = "1=0"
 			}

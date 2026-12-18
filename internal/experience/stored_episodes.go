@@ -245,14 +245,36 @@ func (s *Service) visibleEpisodeRows(ctx context.Context, v *core.User, batch []
 		vis = withoutSectionCheck(vis)
 	}
 	shown := map[core.RatingKey]bool{}
-	for k, parent := range parents {
-		switch {
-		case availabilityInSQL:
-			shown[k] = parent.Key == k && vis.Playable(ctx, v, &parent)
-		case skipSectionCheck:
-			shown[k] = parent.Key == k && vis.Visible(ctx, v, &parent)
-		default:
-			shown[k] = parent.Key == k && s.visible(ctx, v, &parent)
+	published := !availabilityInSQL && core.PublishedAvailability(ctx)
+	if published {
+		parentRows := make([]core.Title, 0, len(parents))
+		for key, parent := range parents {
+			if parent.Key == key {
+				parentRows = append(parentRows, parent)
+			}
+		}
+		var visible []core.Title
+		if skipSectionCheck {
+			visible = vis.VisibleTitles(ctx, v, parentRows)
+		} else {
+			visible, err = s.visibleCandidates(ctx, v, parentRows)
+			if err != nil {
+				return nil, err
+			}
+		}
+		for _, parent := range visible {
+			shown[parent.Key] = true
+		}
+	} else {
+		for k, parent := range parents {
+			switch {
+			case availabilityInSQL:
+				shown[k] = parent.Key == k && vis.Playable(ctx, v, &parent)
+			case skipSectionCheck:
+				shown[k] = parent.Key == k && vis.Visible(ctx, v, &parent)
+			default:
+				shown[k] = parent.Key == k && s.visible(ctx, v, &parent)
+			}
 		}
 	}
 	vis.GetTitle = func(_ context.Context, key core.RatingKey) (*core.Title, error) {
@@ -274,16 +296,14 @@ func (s *Service) visibleEpisodeRows(ctx context.Context, v *core.User, batch []
 				continue
 			}
 		}
-		var allowed bool
-		if availabilityInSQL {
-			allowed = vis.Playable(ctx, v, &title)
-		} else {
-			allowed = vis.Visible(ctx, v, &title)
+		if published {
+			out = append(out, title)
+		} else if availabilityInSQL && vis.Playable(ctx, v, &title) || !availabilityInSQL && vis.Visible(ctx, v, &title) {
+			out = append(out, title)
 		}
-		if !allowed {
-			continue
-		}
-		out = append(out, title)
+	}
+	if published {
+		out = vis.VisibleTitles(ctx, v, out)
 	}
 	// An unscoped canonical page has already proved the same section,
 	// inherited policy and availability used for its card watch data.

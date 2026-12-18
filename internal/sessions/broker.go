@@ -256,6 +256,9 @@ type brokerSession struct {
 	multiviewGroup        string
 	multiviewTile         int
 	baseMaxHeight         int
+	fixedQualityRung      string
+	retiredVelaMedia      []retiredVelaPresentation // guarded by Broker.mu
+	velaMediaRetries      map[string]uint8          // guarded by Broker.mu
 	clientCap             clientCapPolicy
 	knownVideoHeight      int
 	sequence              uint64
@@ -1421,7 +1424,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		}
 	}()
 	if !selectedDisc && !discStart {
-		b.rememberDiscTitle(v.ID, req.Item, ps.Source, ps.SourceReleaseID())
+		b.rememberDiscTitle(v.ID, req.Item, ps)
 	}
 	if attempt, ok := ctx.Value(discOpenKey{}).(*discOpenAttempt); ok {
 		if err := attempt.capture(ps); err != nil {
@@ -3312,7 +3315,7 @@ func (b *Broker) admitWithClientCap(ps *core.PlaySession, req *frontend.PlanRequ
 }
 
 func (b *Broker) preferHLSForSlowSource(ps *core.PlaySession, req frontend.PlanRequest, dec core.Decision, admit func(*core.PlaySession, *frontend.PlanRequest) (core.Decision, error)) core.Decision {
-	if req.Intent.VelaABROpening || (dec.Kind != core.DecisionDirectPlay && !dec.VideoCopy) || req.Protocol != "vela" || req.Channel != "" ||
+	if (dec.Kind != core.DecisionDirectPlay && !dec.VideoCopy) || req.Protocol != "vela" || req.Channel != "" ||
 		!req.Intent.Options.DirectStream || req.Caps.NoVideoTranscode || b.videoOff(req.Caps) ||
 		(req.Intent.AllowTranscoding != nil && !*req.Intent.AllowTranscoding) || b.deps.Transcoder == nil {
 		return dec

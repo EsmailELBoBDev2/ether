@@ -106,7 +106,16 @@ func (s *Service) readItemsBatch(ctx context.Context, column, set, arg string, a
 	if s == nil || s.db == nil {
 		return nil
 	}
-	rows, err := s.catalogueReader(ctx).QueryContext(ctx, `SELECT `+itemCols+` FROM plugin_items WHERE `+column+` IN (`+set+`)`, arg)
+	query := `SELECT ` + itemCols + ` FROM plugin_items WHERE ` + column + ` IN (` + set + `)`
+	if store.DialectOf(s.db) == store.Postgres {
+		// Both seq and item_ref are unique. Keep the lookup keyed to the
+		// requested page even when the planner estimates a large key set.
+		query = `SELECT item.* FROM (` + set + `) wanted(key)
+CROSS JOIN LATERAL (
+	SELECT ` + itemCols + ` FROM plugin_items WHERE ` + column + ` = wanted.key LIMIT 1
+) item`
+	}
+	rows, err := s.catalogueReader(ctx).QueryContext(ctx, query, arg)
 	if err != nil {
 		return err
 	}
@@ -159,10 +168,20 @@ func (s *Service) FilterVisibleRefs(ctx context.Context, lib core.Library, refs 
 	if err != nil {
 		return nil, err
 	}
-	set, bound := memberRefSource(store.DialectOf(s.db) == store.Postgres, refs)
+	isPG := store.DialectOf(s.db) == store.Postgres
+	set, bound := memberRefSource(isPG, refs)
+	query := `SELECT i.item_ref FROM plugin_items i WHERE i.library_id=? AND i.item_ref IN (` + set + `) AND NOT (` + q + `)`
 	args := append([]any{lib.ID, bound}, pArgs...)
-	rows, err := s.catalogueReader(ctx).QueryContext(ctx,
-		`SELECT i.item_ref FROM plugin_items i WHERE i.library_id=? AND i.item_ref IN (`+set+`) AND NOT (`+q+`)`, args...)
+	if isPG {
+		query = `SELECT visible.item_ref FROM (` + set + `) wanted
+CROSS JOIN LATERAL (
+	SELECT i.item_ref FROM plugin_items i
+	WHERE i.item_ref = wanted.item_ref AND i.library_id = ? AND NOT (` + q + `)
+	LIMIT 1
+) visible`
+		args = append([]any{bound, lib.ID}, pArgs...)
+	}
+	rows, err := s.catalogueReader(ctx).QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

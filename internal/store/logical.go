@@ -15,8 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // Logical dumps are engine-neutral JSON lines, used to back up PostgreSQL
@@ -406,8 +404,9 @@ type CopyProgress struct {
 }
 
 type logicalCopy struct {
-	tables []string
-	report func(CopyProgress)
+	tables  []string
+	report  func(CopyProgress)
+	fixture *sqliteFixtureCopy
 }
 
 func (c logicalCopy) emit(tables int, rows int64, verifying bool) {
@@ -433,6 +432,14 @@ func CopyLogical(ctx context.Context, src, dst *sql.DB, report func(CopyProgress
 	}
 	move := logicalCopy{tables: tables, report: report}
 	move.emit(0, 0, false)
+	if d == SQLite && DialectOf(dst) == Postgres && ctx.Value(disposablePostgresCopyKey{}) == true {
+		ordered, err := orderedTables(ctx, tx, d, tables)
+		if err != nil {
+			return err
+		}
+		move.fixture = &sqliteFixtureCopy{tx: tx, tables: ordered}
+		return importLogical(ctx, dst, nil, "", &move)
+	}
 	pr, pw := io.Pipe()
 	done := make(chan struct{})
 	go func() {
@@ -471,16 +478,29 @@ func verifyCopyTables(source, target []string) error {
 
 type disposablePostgresCopyKey struct{}
 
-// WithDisposablePostgresCopy uses COPY and skips the commit WAL flush for a
-// disposable PostgreSQL fixture. Do not use it for durable server data.
+// WithDisposablePostgresCopy streams a SQLite snapshot into a disposable
+// PostgreSQL fixture with COPY and skips the commit WAL flush.
 func WithDisposablePostgresCopy(ctx context.Context) context.Context {
 	return context.WithValue(ctx, disposablePostgresCopyKey{}, true)
 }
 
 func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, move *logicalCopy) error {
 	d := DialectOf(db)
-	dec := newLogicalDecoder(r)
-	h, err := dec.header()
+	var dec *logicalDecoder
+	var fixture *sqliteFixtureCopy
+	if move != nil {
+		fixture = move.fixture
+	}
+	var versions map[string]int
+	var err error
+	if fixture != nil {
+		versions, err = appliedMigrations(ctx, fixture.tx)
+	} else {
+		dec = newLogicalDecoder(r)
+		var header LogicalHeader
+		header, err = dec.header()
+		versions = header.Migrations
+	}
 	if err != nil {
 		return err
 	}
@@ -488,14 +508,14 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 	if err != nil {
 		return err
 	}
-	for c, v := range h.Migrations {
+	for c, v := range versions {
 		if have[c] < v {
 			return fmt.Errorf("store: backup has %s schema version %d but this server has %d; restore with a newer Ether", c, v, have[c])
 		}
 	}
 	var bulkConn *sql.Conn
 	begin := db.BeginTx
-	if d == Postgres && move != nil && ctx.Value(disposablePostgresCopyKey{}) == true {
+	if fixture != nil {
 		bulkConn, err = db.Conn(ctx)
 		if err != nil {
 			return err
@@ -509,7 +529,7 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 	}
 	defer tx.Rollback()
 	if bulkConn != nil {
-		if _, err := tx.ExecContext(ctx, "SET LOCAL synchronous_commit = off"); err != nil {
+		if _, err := tx.ExecContext(ctx, "SET LOCAL synchronous_commit = off; SET LOCAL maintenance_work_mem = '256MB'"); err != nil {
 			return err
 		}
 	}
@@ -567,7 +587,7 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 	for _, t := range targetTables {
 		known[t] = true
 	}
-	rctx := context.WithValue(withRestoreDialect(ctx, d), restoreMigrationsKey{}, h.Migrations)
+	rctx := context.WithValue(withRestoreDialect(ctx, d), restoreMigrationsKey{}, versions)
 	finish, err := beginRestoreHooks(rctx, tx, move == nil)
 	if err != nil {
 		return err
@@ -589,7 +609,14 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 	var total int64
 	counts := map[string]int64{}
 	for {
-		head, end, err := dec.next()
+		var head *logicalTable
+		var end *logicalEnd
+		var err error
+		if fixture != nil {
+			head, err = fixture.next(ctx)
+		} else {
+			head, end, err = dec.next()
+		}
 		if err != nil {
 			return err
 		}
@@ -598,6 +625,9 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 				return fmt.Errorf("store: dump trailer mismatch (tables %d/%d, rows %d/%d)", tables, end.Tables, total, end.Rows)
 			}
 			break
+		}
+		if head == nil {
+			break // all fixture snapshot tables have been read
 		}
 		if move == nil && !known[head.Table] && history.tables[strings.ToLower(head.Table)] {
 			// Dropped by a later migration: a backup from before it
@@ -655,6 +685,7 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 			keptKinds = append(keptKinds, kinds[j])
 		}
 		width := len(head.Columns)
+		sourceCols := head.Columns
 		head.Columns = keptCols
 		// Seed rows written by migrations (singleton settings) are replaced.
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+quoteIdent(head.Table)); err != nil {
@@ -666,7 +697,7 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 		}
 		var n int64
 		if bulkConn != nil {
-			n, err = copyPostgresRows(ctx, bulkConn, dec, head, keptKinds, width, keep, onRows)
+			n, err = fixture.copyRows(ctx, bulkConn, head, sourceCols, keptKinds, keep, onRows)
 		} else {
 			n, err = importRows(ctx, tx, dec, head, keptKinds, width, keep, d, onRows)
 		}
@@ -681,8 +712,10 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 		}
 	}
 	if move != nil {
-		if _, err := io.Copy(io.Discard, r); err != nil {
-			return err
+		if fixture == nil {
+			if _, err := io.Copy(io.Discard, r); err != nil {
+				return err
+			}
 		}
 		move.emit(tables, 0, true)
 		verifiedTables, err := listLogicalTables(ctx, tx, d, true)
@@ -713,7 +746,7 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 	if move == nil {
 		WorkProgress(ctx, "restore_indexes", 0, 0)
 	}
-	if d == Postgres {
+	if d == Postgres && fixture == nil {
 		// The target was empty when the transaction began. Collect stats
 		// now so trigger replays and restore hooks plan against the load.
 		for _, table := range targetTables {
@@ -904,7 +937,7 @@ func importRows(ctx context.Context, tx *sql.Tx, dec *logicalDecoder, head *logi
 
 // deferFixtureIndexes leaves constraint, unique and replica identity indexes
 // in place. Rebuild the disposable fixture's secondary indexes before ANALYZE
-// and trigger replay, all inside the existing restore transaction.
+// and publish them inside the existing restore transaction.
 func deferFixtureIndexes(ctx context.Context, tx *sql.Tx, tables []string) (func() error, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT t.relname, x.relname, pg_get_indexdef(x.oid)
 		FROM pg_index i
@@ -948,43 +981,6 @@ func deferFixtureIndexes(ctx context.Context, tx *sql.Tx, tables []string) (func
 		}
 		return nil
 	}, nil
-}
-
-// COPY uses the same physical connection as the open database/sql transaction.
-func copyPostgresRows(ctx context.Context, conn *sql.Conn, dec *logicalDecoder, head *logicalTable, kinds []string, width int, keep []int, onRows func(int64)) (int64, error) {
-	values := make([]any, len(keep))
-	var n int64
-	source := pgx.CopyFromFunc(func() ([]any, error) {
-		row, ok, err := dec.row()
-		if err != nil || !ok {
-			return nil, err
-		}
-		if len(row) != width {
-			return nil, fmt.Errorf("row %d has %d values, want %d", n+1, len(row), width)
-		}
-		for i, src := range keep {
-			values[i], err = decodeValue(row[src], kinds[i])
-			if err != nil {
-				return nil, fmt.Errorf("row %d column %s: %w", n+1, head.Columns[i], err)
-			}
-		}
-		n++
-		if onRows != nil && n%restoreBatchRows == 0 {
-			onRows(n)
-		}
-		return values, nil
-	})
-	var copied int64
-	err := conn.Raw(func(driverConn any) error {
-		pg, ok := driverConn.(interface{ PgxConn() *pgx.Conn })
-		if !ok {
-			return errors.New("store: COPY requires the Ether PostgreSQL driver")
-		}
-		var err error
-		copied, err = pg.PgxConn().CopyFrom(ctx, pgx.Identifier{head.Table}, head.Columns, source)
-		return err
-	})
-	return copied, err
 }
 
 func decodeValue(raw json.RawMessage, kind string) (any, error) {

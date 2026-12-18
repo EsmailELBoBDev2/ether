@@ -182,9 +182,19 @@ func (s *Service) hydrateArtSlice(ctx context.Context, items []core.KindItem) er
 		}
 		byRef[ref] = append(byRef[ref], i)
 	}
-	set, arg := memberRefSource(store.DialectOf(s.db) == store.Postgres, refs)
-	rows, err := s.catalogueReader(ctx).QueryContext(ctx,
-		`SELECT item_ref, role, url, width, height FROM plugin_item_art WHERE item_ref IN (`+set+`) ORDER BY item_ref, role`, arg)
+	isPG := store.DialectOf(s.db) == store.Postgres
+	set, arg := memberRefSource(isPG, refs)
+	const cols = "item_ref, role, url, width, height"
+	query := `SELECT ` + cols + ` FROM plugin_item_art WHERE item_ref IN (` + set + `) ORDER BY item_ref, role`
+	if isPG {
+		// Probe the item's artwork range without restricting the available roles.
+		query = `SELECT art.* FROM (` + set + `) wanted
+CROSS JOIN LATERAL (
+	SELECT ` + cols + ` FROM plugin_item_art WHERE item_ref = wanted.item_ref OFFSET 0
+) art
+ORDER BY art.item_ref, art.role`
+	}
+	rows, err := s.catalogueReader(ctx).QueryContext(ctx, query, arg)
 	if err != nil {
 		return err
 	}

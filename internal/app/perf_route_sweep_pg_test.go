@@ -60,13 +60,27 @@ func TestBuildRouteSweepPostgresFixtures(t *testing.T) {
 			t.Logf("%s: generated %d catalogue rows in %s", name, scale.Rows(), time.Since(start).Round(time.Millisecond))
 
 			start = time.Now()
+			databaseURL := routeSweepPGFixtureURL(t, name)
 			err := clusterconfig.Init(store.WithDisposablePostgresCopy(ctx), clusterconfig.InitOptions{
-				DataDir: dir, DatabaseURL: routeSweepPGFixtureURL(t, name), RequireEmpty: true,
+				DataDir: dir, DatabaseURL: databaseURL, RequireEmpty: true,
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Logf("%s: bulk loaded PostgreSQL in %s", name, time.Since(start).Round(time.Millisecond))
+
+			start = time.Now()
+			db, err := store.OpenPostgresMonitor(databaseURL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			// Collect stats after COPY, index creation, restore hooks and
+			// shared settings writes have finished.
+			if _, err := db.ExecContext(ctx, "ANALYZE"); err != nil {
+				t.Fatalf("analyzing built PostgreSQL fixture: %v", err)
+			}
+			t.Logf("%s: analyzed PostgreSQL in %s", name, time.Since(start).Round(time.Millisecond))
 		})
 	}
 }
@@ -78,8 +92,14 @@ func seedRouteSweepSQLiteFixture(t *testing.T, ctx context.Context, dir string, 
 		t.Fatal(err)
 	}
 	defer db.Close()
-	generatePerfScale(t, ctx, db, scale)
-	seedPerfRouteScale(t, ctx, db, scale)
+	if err := perfharness.GeneratePostgresFixture(ctx, db, scale, perfGateNow()); err != nil {
+		t.Fatal(err)
+	}
+	// SQLite staging is consumed by COPY. The SQLite artifact path analyzes
+	// its own fully seeded database and fingerprints its planner statistics.
+	if err := seedRouteSweep(ctx, db, scale); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func openRouteSweepPGFixture(t *testing.T, ctx context.Context, dir, name string) []perfharness.Viewer {

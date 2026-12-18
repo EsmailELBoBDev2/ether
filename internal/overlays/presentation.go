@@ -101,7 +101,7 @@ func episodeBadgesOff(t *core.Title, cfg Settings) bool {
 }
 
 func (s *Service) presentation(ctx context.Context, u *core.User, t *core.Title, cfg Settings, lang string) Presentation {
-	if episodeBadgesOff(t, cfg) {
+	if episodeBadgesOff(t, cfg) && ctx.Value(canvasPreviewKey{}) == nil {
 		return posterPlan(t, cfg, time.Time{}, Facts{}, nil, nil, nil, lang)
 	}
 	evalCfg := cfg
@@ -128,7 +128,8 @@ func (s *Service) presentation(ctx context.Context, u *core.User, t *core.Title,
 		scores = s.posterRatings(ctx, t, evalCfg.RatingSources, sets, pluginLabels)
 	}
 	regions, _ := contentrating.ViewerRegions(ctx)
-	if (evalCfg.AgeRatingFormat == AgeRatingBadge || evalCfg.AgeRatingFormat == AgeRatingNumber || evalCfg.AgeRatingFormat == AgeRatingCheck) && len(regions) == 0 {
+	preview, _ := ctx.Value(canvasPreviewKey{}).(*canvasPreview)
+	if len(regions) == 0 && (evalCfg.usesRegionalAgeRating() || preview != nil || (evalCfg.AgeStyle != "" && t.ContentRating == "")) {
 		var serverRegion string
 		if s.o.CatalogRegion != nil {
 			serverRegion = s.o.CatalogRegion()
@@ -137,13 +138,18 @@ func (s *Service) presentation(ctx context.Context, u *core.User, t *core.Title,
 	}
 	now := s.o.Now()
 	result := posterPlan(t, evalCfg, now, f, scores, sets, pluginLabels, lang, regions...)
-	if evalCfg.Enabled && evalCfg.StatusFrame.active() {
+	if evalCfg.Enabled && !result.EpisodeBadgesOff && evalCfg.StatusFrame.active() {
 		ctx = s.withFrameEvidence(ctx, []core.Title{*t})
 		evidence, _ := ctx.Value(frameEvidenceKey{}).(map[core.RatingKey]frameEvidence)
 		result.Elements.Frame = evalCfg.StatusFrame.mark(t, now, evidence[t.Key], lang)
 		if mark := result.Elements.Frame; mark != nil && !mark.releaseDate.IsZero() {
 			result.releaseLabel = rowtext.ReleaseDateLabel(mark.releaseDate, now, lang)
 		}
+	}
+	if preview != nil {
+		preview.ageText, _ = posterAge(t, Settings{AgeStyle: AgeStyleShield}, lang, regions)
+		preview.officialAgeText, preview.ageBadgeKey = posterAge(t, Settings{AgeRatingFormat: AgeRatingBadge, RatingLayout: RatingLayoutPills}, lang, regions)
+		preview.numericAgeText, _ = posterAge(t, Settings{AgeRatingFormat: AgeRatingNumber}, lang, regions)
 	}
 	return result
 }
@@ -191,30 +197,36 @@ func ribbonQualityLabel(tokens []string) string {
 
 }
 
+func posterAge(t *core.Title, cfg Settings, lang string, regions []string) (age, badge string) {
+	age = strings.TrimSpace(t.ContentRating)
+	if !cfg.usesRegionalAgeRating() && (cfg.AgeStyle == "" || age != "") {
+		return age, ""
+	}
+	if len(regions) == 0 {
+		regions = contentrating.PreferredRegions(lang, "")
+	}
+	label, country := contentrating.Display(t.ContentRating, t.ContentRatings, regions...)
+	switch cfg.AgeRatingFormat {
+	case AgeRatingBadge:
+		badge = certificationBadgeKey(country, label)
+		if badge != "" || (cfg.UsesStudioCompositor() && age == "") {
+			age = label
+		}
+	case AgeRatingNumber, AgeRatingCheck:
+		age = numericAge(label, country)
+	default:
+		age = label
+	}
+	return age, badge
+}
+
 func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ratings.Badge, pluginSets []PluginBadgeSet, pluginLabels map[string][]string, lang string, regions ...string) Presentation {
 	out := Presentation{Labels: []string{}, Layers: []LayerReport{}, EpisodeBadgesOff: episodeBadgesOff(t, cfg)}
 	enabled := cfg.Enabled && !out.EpisodeBadgesOff
 	studio := cfg.UsesStudioCompositor()
-	age, badge := t.ContentRating, ""
-	if enabled && cfg.ShowAgeRating() && cfg.AgeRatingFormat == AgeRatingBadge {
-		if len(regions) == 0 {
-			regions = contentrating.PreferredRegions(lang, "")
-		}
-		label, country := contentrating.Display(t.ContentRating, t.ContentRatings, regions...)
-		badge = certificationBadgeKey(country, label)
-		if badge != "" {
-			age = label
-		}
-	}
-	if enabled && cfg.ShowAgeRating() && (cfg.AgeRatingFormat == AgeRatingNumber || cfg.AgeRatingFormat == AgeRatingCheck) {
-		if len(regions) == 0 {
-			regions = contentrating.PreferredRegions(lang, "")
-		}
-		label, country := contentrating.Display(t.ContentRating, t.ContentRatings, regions...)
-		age = numericAge(label, country)
-		if cfg.AgeRatingFormat == AgeRatingCheck && cfg.RatingLayout != RatingLayoutInfoStrip && strings.HasSuffix(age, "+") {
-			age = "✓ " + age
-		}
+	age, badge := strings.TrimSpace(t.ContentRating), ""
+	if enabled && cfg.ShowAgeRating() {
+		age, badge = posterAge(t, cfg, lang, regions)
 	}
 	add := func(key string, on bool, labels []string, ready, missing string) {
 		l := LayerReport{Key: key, State: "off", Labels: []string{}, Reason: "Layer switched off"}

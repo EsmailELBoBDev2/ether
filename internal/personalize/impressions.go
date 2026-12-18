@@ -58,6 +58,10 @@ type recorder struct {
 	homePendingItems int
 	dropped          atomic.Int64
 	written          atomic.Int64
+
+	// Only the recorder loop updates the Home flush retry schedule.
+	homeRetryAt    time.Time
+	homeRetryDelay time.Duration
 }
 
 func newRecorder(st *sqlStore, log *slog.Logger, buffer int, every time.Duration) *recorder {

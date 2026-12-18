@@ -114,6 +114,7 @@ newznab.rejectedKeeper.idle outside Unplayable NZB retention is written after th
 newznab.searchCacheWriter.idle shared Only equivalent complete answers may be published.
 newznab.searchFlight.done lane Independent Keep search and recent-answer keys.
 newznab.sqliteBudgetWrites.idle quota Shared daily request accounting.
+overlays.posterCache.decoding outside Poster decoding runs only during artwork rendering.
 resolver.QualitySyncer.sem outside No acquisition, health race, refill or background discovery.
 resolver.Service.bookkeepingIdle outside No acquisition, health race, refill or background discovery.
 resolver.Service.refills outside No acquisition, health race, refill or background discovery.

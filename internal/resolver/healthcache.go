@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -495,79 +496,8 @@ func (s *Service) verifiedAmongAt(ctx context.Context, ids []string, now time.Ti
 
 	slices.Sort(missing)
 	missing = slices.Compact(missing)
-	for start := 0; start < len(missing); start += 500 {
-		batch := missing[start:min(start+500, len(missing))]
-		args := make([]any, 0, 2*len(batch))
-		values := make([]string, 0, len(batch))
-		for _, id := range batch {
-			values = append(values, "(CAST(? AS TEXT), CAST(? AS TEXT))")
-			args = append(args, id, verificationScope(id))
-		}
-		rows, err := s.db.QueryContext(ctx, `
-WITH wanted(id, scope) AS (VALUES `+strings.Join(values, ",")+`)
-SELECT wanted.id, COALESCE(g.generation, 0), v.checked_at
-FROM wanted
-LEFT JOIN resolver_verification_generation g ON g.scope=wanted.scope
-LEFT JOIN resolver_verified v ON v.release_id=wanted.id AND v.sample_version=1 AND v.generation=COALESCE(g.generation, 0)`, args...)
-		if err != nil {
-			core.NoteKeepEvidenceGap(ctx)
-			continue
-		}
-		type record struct {
-			id         string
-			generation int64
-			unix       sql.NullInt64
-		}
-		found := make([]record, 0, len(batch))
-		for rows.Next() {
-			var r record
-			if err = rows.Scan(&r.id, &r.generation, &r.unix); err != nil {
-				break
-			}
-			found = append(found, r)
-		}
-		if closeErr := rows.Close(); err != nil || closeErr != nil || rows.Err() != nil || ctx.Err() != nil {
-			core.NoteKeepEvidenceGap(ctx)
-			continue
-		}
-		s.mu.Lock()
-		if epoch != s.verificationEpoch {
-			core.NoteKeepEvidenceGap(ctx)
-			s.mu.Unlock()
-			return nil
-		}
-		for _, r := range found {
-			scope := verificationScope(r.id)
-			current := s.verificationScopes[scope]
-			if current != nil && current.durable > r.generation {
-				continue
-			}
-			current = s.rememberVerificationScopeLocked(scope, r.generation)
-			entry := s.verified[r.id]
-			if entry.scope != current {
-				entry = verificationEntry{scope: current}
-			}
-			if r.unix.Valid {
-				at := time.Unix(r.unix.Int64, 0)
-				if classifyVerification(now, at, window) != verificationFuture &&
-					(at.After(entry.at) || classifyVerification(now, entry.at, window) == verificationFuture) {
-					entry.at = at
-				}
-			}
-			if classifyVerification(now, entry.at, window) == verificationFresh {
-				out[r.id] = entry.at
-				hits[r.id] = current
-			}
-			if classifyVerification(now, entry.at, s.healthTTL) == verificationFresh {
-				entry.miss = time.Time{}
-			} else {
-				entry.miss = now
-			}
-			s.boundVerifiedLocked(now)
-			s.verified[r.id] = entry
-		}
-		s.mu.Unlock()
-	}
+	s.loadVerificationMisses(ctx, missing, now, window, epoch, out, hits)
+
 	s.mu.RLock()
 	for id, generation := range hits {
 		if s.verificationScopes[verificationScope(id)] != generation {
@@ -576,6 +506,89 @@ LEFT JOIN resolver_verified v ON v.release_id=wanted.id AND v.sample_version=1 A
 	}
 	s.mu.RUnlock()
 	return out
+}
+
+// loadVerificationMisses reads all missing release IDs and revocation scopes
+// in one statement, independent of the number of cards sharing the lookup.
+func (s *Service) loadVerificationMisses(ctx context.Context, missing []string, now time.Time, window time.Duration, epoch uint64, out map[string]time.Time, hits map[string]*verificationGeneration) {
+	pairs := make([][2]string, len(missing))
+	for i, id := range missing {
+		pairs[i] = [2]string{id, verificationScope(id)}
+	}
+	encoded, err := json.Marshal(pairs)
+	if err != nil {
+		core.NoteKeepEvidenceGap(ctx)
+		return
+	}
+	source := `SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?)`
+	if store.DialectOf(s.db) == store.Postgres {
+		source = `SELECT value->>0,value->>1 FROM json_array_elements(CAST(? AS JSON))`
+	}
+	rows, err := s.db.QueryContext(ctx, `
+WITH wanted(id, scope) AS (`+source+`)
+SELECT wanted.id, COALESCE(g.generation, 0), v.checked_at
+FROM wanted
+LEFT JOIN resolver_verification_generation g ON g.scope=wanted.scope
+LEFT JOIN resolver_verified v ON v.release_id=wanted.id AND v.sample_version=1 AND v.generation=COALESCE(g.generation, 0)`, string(encoded))
+	if err != nil {
+		core.NoteKeepEvidenceGap(ctx)
+		return
+	}
+	type record struct {
+		id         string
+		generation int64
+		unix       sql.NullInt64
+	}
+	found := make([]record, 0, len(missing))
+	for rows.Next() {
+		var r record
+		if err = rows.Scan(&r.id, &r.generation, &r.unix); err != nil {
+			break
+		}
+		found = append(found, r)
+	}
+	if closeErr := rows.Close(); err != nil || closeErr != nil || rows.Err() != nil || ctx.Err() != nil {
+		core.NoteKeepEvidenceGap(ctx)
+		return
+	}
+	s.mu.Lock()
+	if epoch != s.verificationEpoch {
+		core.NoteKeepEvidenceGap(ctx)
+		s.mu.Unlock()
+		clear(out)
+		return
+	}
+	for _, r := range found {
+		scope := verificationScope(r.id)
+		current := s.verificationScopes[scope]
+		if current != nil && current.durable > r.generation {
+			continue
+		}
+		current = s.rememberVerificationScopeLocked(scope, r.generation)
+		entry := s.verified[r.id]
+		if entry.scope != current {
+			entry = verificationEntry{scope: current}
+		}
+		if r.unix.Valid {
+			at := time.Unix(r.unix.Int64, 0)
+			if classifyVerification(now, at, window) != verificationFuture &&
+				(at.After(entry.at) || classifyVerification(now, entry.at, window) == verificationFuture) {
+				entry.at = at
+			}
+		}
+		if classifyVerification(now, entry.at, window) == verificationFresh {
+			out[r.id] = entry.at
+			hits[r.id] = current
+		}
+		if classifyVerification(now, entry.at, s.healthTTL) == verificationFresh {
+			entry.miss = time.Time{}
+		} else {
+			entry.miss = now
+		}
+		s.boundVerifiedLocked(now)
+		s.verified[r.id] = entry
+	}
+	s.mu.Unlock()
 }
 
 // dropVerificationScopeLocked also drops every exact payload verdict under

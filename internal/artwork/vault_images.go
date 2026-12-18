@@ -80,7 +80,10 @@ func (im *Images) master(ctx context.Context, path, size string) ([]byte, string
 	// rendition. Only the size-specific cache keys guarantee provenance.
 	masterWidth, _ := strconv.Atoi(masterSize[1:])
 	sourceSize := masterSize
+	stockPoster := kitimages.HasPosterRenderSource(ctx) && strings.HasPrefix(size, "w")
 	switch {
+	case stockPoster:
+		sourceSize = size
 	case strings.HasPrefix(size, "h"):
 		sourceSize = "original"
 	case size == "original" || n > masterWidth:
@@ -94,7 +97,7 @@ func (im *Images) master(ctx context.Context, path, size string) ([]byte, string
 
 	resolve := func(data []byte, ct string) ([]byte, string, error) {
 		pixels := rasterWidth(data)
-		if (role == "poster" || role == "thumb") && sourceSize != "original" && n > 0 &&
+		if !stockPoster && (role == "poster" || role == "thumb") && sourceSize != "original" && n > 0 &&
 			pixels > 0 && pixels < n && !im.cachedArtworkOnly(ctx) {
 			if original, originalType, err := readSource(ctx, "original"); err == nil && rasterWidth(original) > pixels {
 				data, ct = original, originalType
@@ -119,7 +122,7 @@ func (im *Images) master(ctx context.Context, path, size string) ([]byte, string
 		}
 	}
 	if im.cachedArtworkOnly(ctx) {
-		return cachedTMDBFallback(legacy, legacyType, readSource, cacheOnly)
+		return cachedTMDBFallback(legacy, legacyType, readSource, cacheOnly, stockPoster)
 	}
 	data, ct, err := readSource(ctx, sourceSize)
 	if err != nil && ctx.Err() == nil {
@@ -128,7 +131,7 @@ func (im *Images) master(ctx context.Context, path, size string) ([]byte, string
 		if len(legacy) == 0 && sourceSize != masterSize {
 			legacy, legacyType, _ = im.getImmutableURL(cacheOnly, legacyKey, im.o.HTTPClient, im.o.ImageURL(path, masterSize))
 		}
-		legacy, legacyType, _ = cachedTMDBFallback(legacy, legacyType, readSource, cacheOnly)
+		legacy, legacyType, _ = cachedTMDBFallback(legacy, legacyType, readSource, cacheOnly, stockPoster)
 		if len(legacy) == 0 && sourceSize != masterSize {
 			legacy, legacyType, _ = readSource(ctx, masterSize)
 		}
@@ -145,11 +148,15 @@ func (im *Images) master(ctx context.Context, path, size string) ([]byte, string
 
 // Imported artwork has provenance under its CDN key. Probe these entries
 // only for an offline read or a failed upgrade, without rewriting their keys.
-func cachedTMDBFallback(data []byte, ct string, read func(context.Context, string) ([]byte, string, error), ctx context.Context) ([]byte, string, error) {
+func cachedTMDBFallback(data []byte, ct string, read func(context.Context, string) ([]byte, string, error), ctx context.Context, preferStock bool) ([]byte, string, error) {
 	if len(data) > 0 {
 		return data, ct, nil
 	}
-	for _, size := range [...]string{"original", "w1280", "w780", "w500", "h632", "w342", "w300", "w185", "w154", "w92"} {
+	sizes := [...]string{"original", "w1280", "w780", "w500", "h632", "w342", "w300", "w185", "w154", "w92"}
+	if preferStock {
+		sizes = [...]string{"w500", "w342", "w780", "w300", "w185", "w154", "w92", "w1280", "h632", "original"}
+	}
+	for _, size := range sizes {
 		if data, ct, err := read(ctx, size); err == nil {
 			return data, ct, nil
 		}

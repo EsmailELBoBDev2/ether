@@ -180,6 +180,17 @@ func (c *Catalog) coldShowSeasons(ctx context.Context, show *core.Title) ([]core
 	return items, nil
 }
 
+func (c *Catalog) showAfterColdWait(ctx context.Context, key core.RatingKey) (*core.Title, error) {
+	stored, err := c.loadByKey(ctx, key)
+	if err == nil {
+		return &stored.t, nil
+	}
+	if errors.Is(err, core.ErrNotFound) {
+		return nil, fmt.Errorf("%w: %w", core.ErrNotFound, core.ErrDetailPending)
+	}
+	return nil, err
+}
+
 func (c *Catalog) indexedSeasonSummaries() string {
 	return ` FROM catalog_titles` + c.indexedBy("catalog_titles_show") + ` WHERE type='season' AND show_key=?`
 }

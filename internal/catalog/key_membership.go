@@ -51,6 +51,21 @@ func jsonIntegerRows(db *sql.DB) string {
 // lookup with OFFSET 0 keeps PostgreSQL from switching to a catalogue scan.
 const pgKeySource = "(SELECT DISTINCT CAST(value AS BIGINT) AS key FROM json_array_elements_text(CAST(? AS JSON))) AS keys"
 
+// keyedTitleRows keeps visibility predicates inside the lookup for each
+// requested title. The catalogue primary key drives both dialects, including
+// when the policy joins large membership and source tables.
+func keyedTitleRows(db *sql.DB, columns, joins, predicate string) string {
+	if predicate != "" {
+		predicate = " AND (" + predicate + ")"
+	}
+	if store.DialectOf(db) == store.Postgres {
+		return "SELECT hit.* FROM " + pgKeySource + " CROSS JOIN LATERAL (SELECT " + columns +
+			" FROM catalog_titles t" + joins + " WHERE t.key=keys.key" + predicate + " OFFSET 0) hit"
+	}
+	return "WITH keys AS (SELECT DISTINCT value FROM json_each(?)) SELECT " + columns + " FROM keys" +
+		" CROSS JOIN catalog_titles t ON t.key=keys.value" + joins + " WHERE 1=1" + predicate
+}
+
 func ratingKeyJSON(keys []core.RatingKey) string {
 	b := make([]byte, 0, len(keys)*18+2)
 	b = append(b, '[')

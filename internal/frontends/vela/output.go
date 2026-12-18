@@ -221,7 +221,7 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 					continue
 				}
 				playlist := "index.m3u8"
-				if r.ID != "base" && !r.VideoCopy {
+				if r.ID != "base" && !r.VideoCopy && (r.ID != initial || path["id"] != s.plan["selectedPathId"]) {
 					playlist = encodedPlaylist
 				}
 				q := qualityTarget(r)

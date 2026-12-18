@@ -1595,8 +1595,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 			previous := rungs[0]
 			rungs = append(rungs[:top], rungs[top+1:]...)
 			rungs[0], d = selected, selected.decision
-			if !previous.decision.VideoCopy && !previous.outsideRealtimeLadder &&
-				previous.width <= policy.MaxWidth && previous.height <= policy.MaxHeight {
+			if !previous.decision.VideoCopy && !previous.outsideRealtimeLadder {
 				previous.id = "source-size"
 				rungs = append(rungs, previous)
 			}
@@ -2230,6 +2229,9 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	}
 	if softSubtitleStream != nil {
 		s.softSubtitleInputIndex = *softSubtitleStream
+	}
+	if req.FixedVelaRung != "" && !s.SetFixedVelaRung(req.FixedVelaRung) {
+		return nil, core.ErrNotAvailable
 	}
 	s.mu.Lock()
 	s.qualityPinned = req.QualityPinned

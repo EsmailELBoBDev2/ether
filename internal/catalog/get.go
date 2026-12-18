@@ -5,15 +5,15 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/config"
-	"github.com/braedonsaunders/ether/internal/reqmemo"
-	"github.com/braedonsaunders/ether/internal/store"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
+	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/tmdb"
 )
 
@@ -501,6 +501,28 @@ func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
 		fillErr = c.hydrate(ctx, showRefreshKey(id), wait, fetch)
 	}
 	if fillErr != nil {
+		if err == nil && !strict && !cold && ctx.Err() == nil {
+			return &st.t, nil
+		}
+		if !strict && ctx.Err() == nil &&
+			(errors.Is(fillErr, errHydrating) || errors.Is(fillErr, context.DeadlineExceeded)) {
+			// The show can commit before its refresh finishes writing the
+			// rest of the payload. Read it with the live request context.
+			if core.ColdDetail(ctx, key) {
+				title, readErr := c.showAfterColdWait(ctx, key)
+				if err == nil && errors.Is(readErr, core.ErrDetailPending) {
+					return &st.t, nil
+				}
+				return title, readErr
+			}
+			stored, readErr := c.loadByKey(ctx, key)
+			if readErr == nil {
+				return &stored.t, nil
+			}
+			if !errors.Is(readErr, core.ErrNotFound) {
+				return nil, readErr
+			}
+		}
 		if err == nil && !strict && ctx.Err() == nil {
 			return &st.t, nil
 		}
@@ -638,6 +660,16 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 	if err := c.refreshSeason(ctx, showID, show, season, wait, seasonRefreshOptions{missingOnly: missingOnly}); err != nil {
 		if lerr == nil && !strict {
 			return &stored.t, nil
+		}
+		if !strict && ctx.Err() == nil && (errors.Is(err, errHydrating) || errors.Is(err, context.DeadlineExceeded)) {
+			// A season can be published while this reader waits for its fill.
+			st, readErr := c.loadByKey(ctx, key)
+			if readErr == nil {
+				return &st.t, nil
+			}
+			if !errors.Is(readErr, core.ErrNotFound) {
+				return nil, readErr
+			}
 		}
 		return nil, err
 	}

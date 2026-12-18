@@ -726,6 +726,68 @@ func (i *instance) projectCachedDisc(r *http.Request, result object, viewer *fro
 	}
 }
 
+// calendarDiscs projects one concrete disc handle per card using observed
+// menus and published offers. Capability negotiation and release verification
+// are shared by the page.
+func (i *instance) calendarDiscs(r *http.Request, viewer *frontend.Viewer, titles []frontend.Title) map[frontend.RatingKey]frontend.TitleDisc {
+	if !i.discMenusOn() || !i.versionsAvailable() {
+		return nil
+	}
+	cache, ok := i.discSources.(interface {
+		CachedDiscCopies(int64, []frontend.RatingKey) map[frontend.RatingKey]frontend.ReleaseVariant
+	})
+	resolver, batch := i.host.Editions.(interface {
+		CachedDiscVariants(context.Context, map[frontend.RatingKey]frontend.ReleaseVariant) map[frontend.RatingKey][]frontend.ReleaseVariant
+	})
+	signer, sign := i.host.VersionHandles.(frontend.ProjectedVersionHandles)
+	if !ok || !batch || !sign {
+		return nil
+	}
+	var keys []frontend.RatingKey
+	for _, title := range titles {
+		if !title.Key.IsPluginKey() && !title.Key.IsLocalPersonalKey() && (title.Type == frontend.TypeMovie || title.Type == frontend.TypeEpisode) {
+			keys = append(keys, title.Key)
+		}
+	}
+	copies := cache.CachedDiscCopies(viewer.ID, keys)
+	if len(copies) == 0 {
+		return nil
+	}
+	dev := requestDevice(r)
+	client, _ := i.discClientFor(r)
+	declared, err := i.clientCapabilities(r, viewer, client)
+	if err != nil {
+		return nil
+	}
+	caps := declared.Client
+	caps.Protocol = "vela"
+	caps.ClientID = frontend.PlaybackClientID("vela", dev.ID)
+	scope := frontend.VersionScope{Viewer: viewer, Device: dev, Protocol: "vela", Caps: caps}
+	out := make(map[frontend.RatingKey]frontend.TitleDisc, len(copies))
+	for key, variants := range resolver.CachedDiscVariants(r.Context(), copies) {
+		var selected frontend.TitleDisc
+		var release string
+		for _, variant := range variants {
+			meta, ok := i.discVersionMeta(viewer.ID, key, variant)
+			if ok && (release == "" || meta.Menus != "none") {
+				selected, release = meta, variant.Release.ID
+				if meta.Menus != "none" {
+					break
+				}
+			}
+		}
+		if release == "" {
+			continue
+		}
+		handles, err := signer.IssueProjectedVersions(r.Context(), scope, key, []string{release})
+		if err == nil && handles[release] != "" {
+			selected.VersionID = handles[release]
+			out[key] = selected
+		}
+	}
+	return out
+}
+
 // projectDiscVersion consults the same cached offers as /versions. Selection
 // and validation of the actual disc layout happen when the client opens it.
 func (i *instance) projectDiscVersion(r *http.Request, result object, viewer *frontend.Viewer, title frontend.Title, probe bool) {

@@ -7,13 +7,11 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	"image/draw"
 	"image/png"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/ratings"
-	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/font"
 )
 
@@ -199,7 +197,7 @@ func (line ratingLine) paint(dst *image.RGBA, face font.Face, x int, band image.
 			if shadow && run.iconBacking {
 				rounded(dst, rect.Inset(-1), 3, color.NRGBA{A: 190})
 			}
-			xdraw.CatmullRom.Scale(dst, rect, run.icon, run.icon.Bounds(), draw.Over, nil)
+			paintPosterIcon(dst, rect, run.icon)
 			x += w + gap
 		}
 		if shadow {

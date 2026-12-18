@@ -10,14 +10,7 @@ import (
 func (s *Service) paintInfoStrip(dst *image.RGBA, e PosterElements, cfg Settings, showsAge bool, sc func(float64) int, scale float64) error {
 	var items []ratingLine
 	if cfg.ShowAgeRating() && !showsAge && e.ContentRating != "" {
-		run := ratingRun{text: e.ContentRating}
-		switch {
-		case e.certificationImage != nil:
-			run.icon, run.text = e.certificationImage, ""
-		case cfg.AgeRatingFormat == AgeRatingCheck && strings.HasSuffix(e.ContentRating, "+"):
-			run.icon = ageCheckIcon()
-		}
-		items = append(items, ratingLine{run})
+		items = append(items, ratingLine{e.bottomAgeRun})
 	}
 	if cfg.Ratings {
 		for i, label := range e.RatingLabels {
@@ -94,6 +87,14 @@ func (s *Service) paintInfoStrip(dst *image.RGBA, e PosterElements, cfg Settings
 		}
 	}
 	return nil
+}
+
+func numericAgeRun(label, format string) ratingRun {
+	run := ratingRun{text: label}
+	if format == AgeRatingCheck && strings.HasSuffix(label, "+") {
+		run.icon = ageCheckIcon()
+	}
+	return run
 }
 
 func ageCheckIcon() image.Image {

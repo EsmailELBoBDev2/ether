@@ -481,6 +481,48 @@ func (s *Service) storedObservationStates(ctx context.Context, titles map[core.R
 	return out
 }
 
+// retainedFeedMatches reads the existing 2,000 newest matches across the
+// requested names. Each Postgres index range can stop at the same limit: a
+// row ranked below it for one name cannot reach it in the merged result.
+func (s *Service) retainedFeedMatches(ctx context.Context, names []string, cutoff int64) (*sql.Rows, error) {
+	if store.DialectOf(s.db) == store.Postgres {
+		encoded, err := json.Marshal(names)
+		if err != nil {
+			return nil, err
+		}
+		return s.db.QueryContext(ctx, `
+SELECT page.source_id, f.generation, f.payload, page.seen_at
+FROM (
+	SELECT hit.id, hit.source_id, hit.seen_at
+	FROM jsonb_array_elements_text(CAST(? AS jsonb)) AS wanted(title)
+	CROSS JOIN LATERAL (
+		SELECT id, source_id, seen_at
+		FROM availability_feed_items
+		WHERE match_title = wanted.title AND seen_at >= ?
+		ORDER BY seen_at DESC, source_id, id
+		LIMIT 2000
+	) hit
+	ORDER BY hit.seen_at DESC, hit.source_id, hit.id
+	LIMIT 2000
+) page
+CROSS JOIN LATERAL (
+	SELECT generation, payload FROM availability_feed_items
+	WHERE id = page.id AND source_id = page.source_id
+	LIMIT 1
+) f
+ORDER BY page.seen_at DESC, page.source_id, page.id`, string(encoded), cutoff)
+	}
+	args := make([]any, 0, len(names)+1)
+	for _, name := range names {
+		args = append(args, name)
+	}
+	args = append(args, cutoff)
+	return s.db.QueryContext(ctx, `
+SELECT source_id,generation,payload,seen_at FROM availability_feed_items
+WHERE match_title IN (`+store.Placeholders(len(names))+`) AND seen_at>=?
+ORDER BY seen_at DESC, source_id, id LIMIT 2000`, args...)
+}
+
 // matchRetainedAndOpenGate matches retained availability_feed_items against
 // ungated titles and queues newly matched observations in availability_releases
 // for background verification without opening the gate on unverified listings.
@@ -517,14 +559,7 @@ func (s *Service) matchRetainedAndOpenGate(ctx context.Context, titles map[core.
 	var work []pending
 	for start := 0; start < len(names); start += 500 {
 		ns := names[start:min(start+500, len(names))]
-		args := make([]any, 0, len(ns)+1)
-		marks := make([]string, len(ns))
-		for i, n := range ns {
-			marks[i] = "?"
-			args = append(args, n)
-		}
-		args = append(args, input.retentionCutoff().Unix())
-		rows, err := s.db.QueryContext(ctx, `SELECT source_id,generation,payload,seen_at FROM availability_feed_items WHERE match_title IN (`+strings.Join(marks, ",")+`) AND seen_at>=? ORDER BY seen_at DESC, source_id, id LIMIT 2000`, args...)
+		rows, err := s.retainedFeedMatches(ctx, ns, input.retentionCutoff().Unix())
 		if err != nil {
 			continue
 		}

@@ -1397,6 +1397,7 @@ interface ClusterHealth {
   lastHeartbeat?: string;
   /** This node's clock minus the database server's, in nanoseconds. */
   clockSkewNs: number;
+  clock?: ClusterDiagnostics["clock"];
 }
 
 /** Local process observation only. Quota/resources are deliberately not consumed here. */
@@ -1821,7 +1822,10 @@ export interface ClusterDiagnostics {
     ready: boolean;
     reason?: string;
     lastStepNs: number;
+    boundKnown?: boolean;
+    sampleUnavailable?: boolean;
   };
+  os?: string;
   sampledAt: string;
   readyExisting: boolean;
   acceptingNew: boolean;

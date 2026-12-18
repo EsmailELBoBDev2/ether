@@ -497,7 +497,7 @@ var playBefore = map[int]struct {
 	tables  string
 }{
 	50:   {5, playBeforeTables},
-	1000: {8, playBeforeTables},
+	1000: {7, playBeforeTables},
 }
 
 const playBeforeTables = "[resolver_availability resolver_availability resolver_hardsub resolver_slow_playback resolver_verification_generation+resolver_verified]"

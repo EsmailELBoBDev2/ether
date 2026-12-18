@@ -106,9 +106,14 @@ export type CanvasLayer = {
   naturalWidth: number;
   naturalHeight: number;
   sample?: boolean;
+  ageShieldFallback?: boolean;
 };
 
+export type AgeStyleCard = "official" | Exclude<AgeStyle, ""> | "number" | "check";
+export type AgeStylePreviews = Partial<Record<AgeStyleCard, string>>;
+
 export type CanvasPreviewResponse = {
+  ageStylePreviews?: AgeStylePreviews;
   base: string;
   width: number;
   height: number;
@@ -250,7 +255,20 @@ function normalizeCanvas(canvas: CanvasDesign | undefined): CanvasDesign | undef
   return out;
 }
 
+function normalizeAgeAppearance<T extends Pick<StyleOverride, "ageRatingFormat" | "ageStyle">>(
+  settings: T,
+): T {
+  const { ageRatingFormat, ageStyle } = settings;
+  if (ageRatingFormat === "badge" || ageRatingFormat === "number" || ageRatingFormat === "check") {
+    return { ...settings, ageStyle: undefined };
+  }
+  if (ageRatingFormat === "text" && !ageStyle) return { ...settings, ageStyle: "shield" };
+  if (!ageRatingFormat && ageStyle) return { ...settings, ageRatingFormat: "text" };
+  return settings;
+}
+
 export const normalizeOverlays = (s: Partial<Overlays>): Overlays => {
+  const age = normalizeAgeAppearance(s);
   const normalized: Overlays = {
     enabled: false,
     status: false,
@@ -284,7 +302,8 @@ export const normalizeOverlays = (s: Partial<Overlays>): Overlays => {
     ribbonText: s.ribbonText ?? "",
     ribbonColor: s.ribbonColor ?? "",
     qualityStyle: s.qualityStyle ?? "",
-    ageStyle: s.ageStyle ?? "",
+    ageRatingFormat: age.ageRatingFormat,
+    ageStyle: age.ageStyle ?? "",
     canvas: normalizeCanvas(s.canvas),
     rules: Array.isArray(s.rules)
       ? s.rules.map((r) => ({
@@ -295,7 +314,7 @@ export const normalizeOverlays = (s: Partial<Overlays>): Overlays => {
           preset: r.preset || "",
           override: r.override
             ? {
-                ...r.override,
+                ...normalizeAgeAppearance(r.override),
                 ...(Array.isArray(r.override.ratingSources)
                   ? { ratingSources: [...r.override.ratingSources] }
                   : {}),
@@ -311,7 +330,7 @@ export const normalizeOverlays = (s: Partial<Overlays>): Overlays => {
           description: p.description || "",
           override: p.override
             ? {
-                ...p.override,
+                ...normalizeAgeAppearance(p.override),
                 ...(p.override.canvas ? { canvas: normalizeCanvas(p.override.canvas) } : {}),
               }
             : {},
@@ -628,6 +647,10 @@ export function applyStyleOverride(base: Overlays, ov: StyleOverride | undefined
       (next as Record<string, unknown>)[k] = v;
     }
   }
+  if (ov.ageRatingFormat || ov.ageStyle) {
+    next.ageRatingFormat = ov.ageRatingFormat;
+    next.ageStyle = ov.ageStyle ?? "";
+  }
   return normalizeOverlays(next);
 }
 
@@ -780,10 +803,11 @@ export function resolveRuleSettings(
       resolved.ratingSourceFormat = base.ratingSourceFormat;
     }
     if (
-      !preset?.override.ageRatingFormat ||
+      (!preset?.override.ageRatingFormat && !preset?.override.ageStyle) ||
       (preset.id !== "release_frame" && STUDIO_PRESETS.some((p) => p.id === preset.id))
     ) {
       resolved.ageRatingFormat = base.ageRatingFormat;
+      resolved.ageStyle = base.ageStyle;
     }
   }
   return applyStyleOverride(resolved, best.override);

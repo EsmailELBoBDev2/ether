@@ -253,9 +253,9 @@ func (r *bodyDrainReader) Read(p []byte) (int, error) {
 	n, err := r.Reader.Read(p)
 	if r.abandoned != nil && r.abandoned() {
 		r.remaining = max(0, r.remaining-n)
-		if err == nil && r.canDrain != nil && !r.canDrain() {
-			return n, errBodyDrainSkipped
-		}
+		// Let bufio consume bytes already read. If they contain the
+		// terminator, the reply is aligned and no further drain is needed.
+		// The next read can decline the drain before touching the wire.
 	}
 	return n, err
 }

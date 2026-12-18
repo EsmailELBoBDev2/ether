@@ -866,6 +866,9 @@ func (b *BodyReader) finish(err error) {
 		return
 	}
 	b.done = true
+	if isBodyDrainError(err) {
+		b.c.broken = true
+	}
 	b.c.inBody = false
 	b.c.bodyInput.abandoned, b.c.bodyInput.canDrain = nil, nil
 	if e := b.end(err); e != nil {

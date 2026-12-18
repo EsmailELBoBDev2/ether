@@ -1317,3 +1317,30 @@ func TestCancelledBodySkipsDrainWithLiveWaiter(t *testing.T) {
 	p.completeBody(current, nil, context.Canceled)
 	p.completeBody(waiter, nil, context.Canceled)
 }
+
+func TestAbandonedBodyWithBufferedTerminatorKeepsSocket(t *testing.T) {
+	status, body, _ := strings.Cut(pipelineReply(t, "payload"), "\r\n")
+	c, err := Dial(t.Context(), DialOptions{
+		Host: "test", DialContext: pipelineDial(t, 1, []string{status + "\r\n", body}, nil),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	// The waiter's cancellation and the next viewer's arrival are noticed
+	// during the read that also returns the BODY terminator.
+	abandoned := false
+	c.wireConn.onRead = func(int) {
+		if c.inBody {
+			abandoned = true
+		}
+	}
+	part, err := c.bodyDecode(t.Context(), "article@test", nil, func() bool { return abandoned }, func() bool { return false })
+	if !abandoned || err != nil || part == nil || string(part.Data) != "payload" || c.Broken() {
+		t.Fatalf("abandoned = %v, BODY = %v, %v, broken = %v", abandoned, part, err, c.Broken())
+	}
+	if present, err := c.Stat(t.Context(), "next@test"); err != nil || !present {
+		t.Fatalf("STAT on the same socket = %v, %v", present, err)
+	}
+}

@@ -33,6 +33,15 @@ func init() {
 	store.RegisterDialect("localmedia", 35, store.Postgres,
 		store.PostgresCacheInvalidationSQL("local_roots", "invalidate:"+onlineRootsInvalidation, "path", "online")+
 			store.PostgresCacheInvalidationSQL("local_node_roots", "invalidate:"+onlineRootsInvalidation, "path", "online"))
+	// Preserve the default relpath order for root identity samples and stack repair.
+	// IndexedFilePage uses plain dir equality and bytewise relpath order.
+	store.Register("localmedia", 36, "")
+	store.RegisterDialect("localmedia", 36, store.Postgres, `
+DROP INDEX local_files_arr_dirs;
+CREATE INDEX local_files_arr_dirs ON local_files(root_id, dir COLLATE "C") WHERE arr_revision <> '';
+ALTER INDEX local_files_root_dir_rel RENAME TO local_files_root_dir_rel_default;
+CREATE INDEX local_files_root_dir_rel ON local_files(root_id, dir, relpath COLLATE "C");
+`)
 	store.RegisterAfter("localmedia", "libraries", "state", "favorites")
 	store.Register("localmedia", 1, schemaSQLite)
 	store.RegisterDialect("localmedia", 1, store.Postgres, schemaPostgres)

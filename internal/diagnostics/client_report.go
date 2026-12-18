@@ -177,9 +177,7 @@ func (r *Recorder) RecordClient(ctx context.Context, in ClientSubmission) (Clien
 	}
 	r.mu.Unlock()
 
-	// A device submission includes the same scoped server journal and log
-	// projection. Server configuration and viewer snapshots remain part of
-	// the owner-initiated recording flow.
+	// Use the scoped journal and log projection for device submissions.
 	logs, gaps := r.collectCaptureLogs(snap, receiptUses)
 	blob, files, identity, archiveGaps := buildZip(snap, logs, append(snap.view.Coverage, gaps...), receiptUses)
 	if len(blob) == 0 || !slices.Contains(files, "client.json") {
@@ -254,7 +252,7 @@ func cleanClientValue(v any, clean func(string) string, depth int) any {
 				}
 				return -1
 			}, key)
-			if strings.Contains(normalized, "origin") ||
+			if strings.Contains(normalized, "origin") || normalized == "sourcelabel" || normalized == "sourcename" ||
 				(depth > 0 && (normalized == "auth" || normalized != "code" && normalized != "tag" && logredact.Sensitive(key))) ||
 				(depth > 1 && clean(key) != key) {
 				delete(x, key)
@@ -297,7 +295,7 @@ var (
 	clientEncodedURL = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*%3a%2f%2f|magnet%3a%3f)[^\s"'<>\x60]+`)
 	clientQuery      = regexp.MustCompile(`[?#][^\s"'<>\x60]*`)
 	clientAuth       = regexp.MustCompile(`(?i)\b(?:proxy[-_ ]?authorization|authorization|auth|cookies?|set-cookie|[a-z0-9_-]*token|api[-_ ]?key|password|credentials?)["']?\s*[:=][^\r\n]*|\b(?:basic|bearer)\s+[^\s,;"']+`)
-	clientOrigin     = regexp.MustCompile(`(?i)\b(?:[a-z]+[ _-]?)?origin(?:[ _-]?(?:label|name|host|url|id))?["']?\s*[:=][^\r\n]*`)
+	clientOrigin     = regexp.MustCompile(`(?i)\b(?:[a-z]+[ _-]?)?(?:origin(?:[ _-]?(?:label|name|host|url|id))?|source[ _-]?(?:label|name))["']?\s*[:=][^\r\n]*`)
 	clientSecretPath = regexp.MustCompile(`(?i)(/(?:vela/v0/(?:images|download|read|themes)|sessions/media)/)[^/\s]+`)
 )
 

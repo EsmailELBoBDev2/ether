@@ -33,7 +33,7 @@ CREATE TABLE support_client_captures (
 	report_id TEXT NOT NULL UNIQUE,
 	received BIGINT NOT NULL,
 	view_json TEXT NOT NULL,
-	archive BYTEA NOT NULL
+	archive BLOB NOT NULL
 );
 CREATE INDEX support_client_captures_received ON support_client_captures(received, id);
 `)
@@ -48,7 +48,11 @@ type clientRecording struct {
 func (s *Service) RecordClient(ctx context.Context, device string, rec Recorded, view diagnostics.CaptureView, archive []byte) (diagnostics.ClientReceipt, error) {
 	info := *view.Client
 	view.Client = &info
-	_, err := s.recordCapture(ctx, rec, &clientRecording{device: device, view: view, archive: archive})
+	client := &clientRecording{device: device, view: view, archive: archive}
+	_, err := s.recordCapture(ctx, rec, client)
+	for attempt := 0; attempt < 3 && uniqueViolation(err) && ctx.Err() == nil; attempt++ {
+		_, err = s.recordCapture(ctx, rec, client)
+	}
 	if err != nil {
 		return diagnostics.ClientReceipt{}, err
 	}

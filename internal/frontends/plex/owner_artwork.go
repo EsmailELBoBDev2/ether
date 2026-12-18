@@ -20,7 +20,7 @@ func artworkChoiceContext(ctx context.Context, kind string) context.Context {
 
 func ownerArtworkRequest(r *http.Request, key frontend.RatingKey) frontend.ArtworkRequest {
 	pr := FromContext(r.Context())
-	return frontend.ArtworkRequest{Viewer: pr.User, Item: key, Device: plexDevice(pr), PluginNetwork: key.IsPluginKey()}
+	return frontend.ArtworkRequest{Viewer: pr.User, Item: key, Device: frontend.Device{Product: pr.Product, Platform: pr.Platform}, PluginNetwork: key.IsPluginKey()}
 }
 
 func artworkChoiceBase(key frontend.RatingKey, kind string) string {
@@ -191,7 +191,8 @@ func (s *Server) handleOwnerArtwork(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-			if local || (parsed.Scheme == "http" || parsed.Scheme == "https") && strings.EqualFold(parsed.Host, r.Host) {
+			if local || (parsed.Scheme == "http" || parsed.Scheme == "https") &&
+				(strings.EqualFold(parsed.Host, r.Host) || key.IsPluginKey() && s.isSelfHost(r, parsed.Scheme, parsed.Host)) {
 				if parsed.Path == base {
 					s.selectOwnerArtwork(w, r, req, kind, "")
 					return

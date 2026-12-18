@@ -11,7 +11,6 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
-	"image/jpeg"
 	"strconv"
 
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
@@ -74,9 +73,7 @@ func (s *Service) ranked(ctx context.Context, source []byte, rank int, layout st
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		var out bytes.Buffer
-		err = jpeg.Encode(&out, dst, &jpeg.Options{Quality: 88})
-		return out.Bytes(), err
+		return encodePosterJPEG(dst)
 	}
 	if kitimages.NoStore(ctx) {
 		data, err := s.generated.render(ctx, render)

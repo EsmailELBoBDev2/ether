@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"image"
 	"image/draw"
-	"image/jpeg"
 	"os"
 	"path/filepath"
 	"sync"
@@ -102,8 +101,7 @@ func measurePosterStages(ctx context.Context, s *Service, style Settings, elemen
 		return
 	}
 	composed := time.Now()
-	var encoded bytes.Buffer
-	*failure = jpeg.Encode(&encoded, dst, &jpeg.Options{Quality: 88})
+	_, *failure = encodePosterJPEG(dst)
 	total[0] += read.Sub(start)
 	total[1] += decoded.Sub(read)
 	total[2] += scaled.Sub(decoded)

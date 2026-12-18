@@ -25,7 +25,6 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
-	"image/jpeg"
 	_ "image/png"
 	"net/url"
 	"strings"
@@ -36,6 +35,7 @@ import (
 const (
 	legacyPosterRendererVersion = "compositor-v6"
 	studioPosterRendererVersion = "compositor-studio-v7"
+	statusFrameRendererVersion  = "status-frame-v2"
 )
 
 func init() {
@@ -783,7 +783,7 @@ func (s *Service) VersionWithReleaseLabel(ctx context.Context, u *core.User, t *
 	if cfg.UsesStudioCompositor() {
 		parts = append(parts, studioPixelStyle(cfg), plan.Elements, "studio-v6")
 		if cfg.StatusFrame.active() {
-			parts = append(parts, cfg.StatusFrame, "status-frame-v2")
+			parts = append(parts, cfg.StatusFrame, statusFrameRendererVersion)
 		}
 		if cfg.AgeRatingFormat == AgeRatingCheck || cfg.AgeRatingFormat == AgeRatingNumber {
 			parts = append(parts, cfg.AgeRatingFormat)
@@ -1008,7 +1008,7 @@ func (s *Service) compositeStudioSized(ctx context.Context, data []byte, element
 		parts = append(parts, elements.ratingIcons)
 	}
 	if settings.StatusFrame.active() {
-		parts = append(parts, settings.StatusFrame, "status-frame-v2")
+		parts = append(parts, settings.StatusFrame, statusFrameRendererVersion)
 	}
 	if settings.AgeRatingFormat == AgeRatingCheck || settings.AgeRatingFormat == AgeRatingNumber {
 		parts = append(parts, settings.AgeRatingFormat)
@@ -1092,11 +1092,7 @@ func (s *Service) renderPoster(ctx context.Context, data []byte, labels []string
 	if e = ctx.Err(); e != nil {
 		return nil, e
 	}
-	var out bytes.Buffer
-	if e = jpeg.Encode(&out, dst, &jpeg.Options{Quality: 88}); e != nil {
-		return nil, e
-	}
-	return out.Bytes(), nil
+	return encodePosterJPEG(dst)
 }
 
 func (s *Service) renderStudioPoster(ctx context.Context, data []byte, elements PosterElements, labels []string, logoBytes []byte, settings Settings, width int) ([]byte, error) {
@@ -1121,11 +1117,7 @@ func (s *Service) renderStudioPoster(ctx context.Context, data []byte, elements 
 	if e = ctx.Err(); e != nil {
 		return nil, e
 	}
-	var out bytes.Buffer
-	if e = jpeg.Encode(&out, dst, &jpeg.Options{Quality: 88}); e != nil {
-		return nil, e
-	}
-	return out.Bytes(), nil
+	return encodePosterJPEG(dst)
 }
 
 // LandscapeCard renders a 16:9 backdrop card (falling back to the title poster

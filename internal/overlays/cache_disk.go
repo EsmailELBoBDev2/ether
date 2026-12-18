@@ -50,7 +50,7 @@ func (c *posterCache) observeStyle(source string) {
 	if last := c.styleGeneration.Load(); last != nil && last.source == source {
 		return
 	}
-	c.styleGeneration.Store(&styleGeneration{source: source, version: diskVersion(legacyPosterRendererVersion + "/" + studioPosterRendererVersion + ":" + source)})
+	c.styleGeneration.Store(&styleGeneration{source: source, version: diskVersion(legacyPosterRendererVersion + "/" + studioPosterRendererVersion + "/" + statusFrameRendererVersion + ":" + source)})
 }
 
 func (c *posterCache) styledPosterKey(key string) string {

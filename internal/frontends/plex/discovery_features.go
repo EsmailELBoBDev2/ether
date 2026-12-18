@@ -423,7 +423,7 @@ func (s *Server) renderPlaceholderStudio(r *http.Request, t *frontend.Title, wid
 	if width == 0 {
 		width = unsizedImageWidth(r, "poster", 500)
 	}
-	return d.RenderArtworkSized(r.Context(), pr.User, t, "poster", pr.Language, kitimages.PosterWidthBucket(width))
+	return d.RenderArtworkSized(portraitPhotoCanvas(r), pr.User, t, "poster", pr.Language, kitimages.PosterWidthBucket(width))
 }
 
 // serveDiscoveryPoster also serves Plex's photo transcode wrapper. Keep the

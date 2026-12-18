@@ -10,7 +10,6 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
-	"image/jpeg"
 	"math"
 	"strings"
 
@@ -60,11 +59,7 @@ func (s *Service) WideCard(ctx context.Context, backdrop, logo []byte, title str
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		var out bytes.Buffer
-		if err := jpeg.Encode(&out, dst, &jpeg.Options{Quality: 88}); err != nil {
-			return nil, err
-		}
-		return out.Bytes(), nil
+		return encodePosterJPEG(dst)
 	}
 	if kitimages.NoStore(ctx) {
 		data, err := s.generated.render(ctx, render)

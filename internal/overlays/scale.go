@@ -48,6 +48,22 @@ func cubicSamples(dst, src int) []cubicSample {
 	return samples
 }
 
+type cubicSize struct{ target, source int }
+
+var cubicKernels = newPosterRasterCache[cubicSize](512<<10, func(samples []cubicSample) int64 {
+	if len(samples) == 0 {
+		return 0
+	}
+	// The first sample retains the backing array shared by all taps.
+	return int64(32*len(samples) + 16*cap(samples[0].taps))
+})
+
+func posterCubicSamples(target, source int) []cubicSample {
+	return cubicKernels.get(cubicSize{target, source}, func() []cubicSample {
+		return cubicSamples(target, source)
+	})
+}
+
 type cubicScratch struct {
 	horizontal [][3]float64
 	rgb        [][3]uint32
@@ -70,8 +86,8 @@ func scalePoster(dst *image.RGBA, rect image.Rectangle, src image.Image, crop im
 		return
 	}
 	w := rect.Dx()
-	xSamples := cubicSamples(w, crop.Dx())
-	ySamples := cubicSamples(rect.Dy(), crop.Dy())
+	xSamples := posterCubicSamples(w, crop.Dx())
+	ySamples := posterCubicSamples(rect.Dy(), crop.Dy())
 	// A tap can have zero weight inside a span, so size the ring from the
 	// distance between its first and last contributing rows.
 	rows := 1

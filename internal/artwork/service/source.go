@@ -848,7 +848,18 @@ func (a Source) pluginEntries(ctx context.Context, req frontend.ArtworkRequest) 
 		}
 		if path == "" {
 			deferredGenerated = append(deferredGenerated, item.kind)
-			continue
+			// Some music sources supply their only image as a backdrop.
+			// Plex also needs that image as a selectable poster candidate.
+			if item.kind != frontend.ImagePoster || !req.PluginNetwork ||
+				title.MediaClass != core.MediaClassMusic && title.MediaRole != core.MediaRoleArtist &&
+					title.MediaRole != core.MediaRoleAlbum && title.MediaRole != core.MediaRoleTrack {
+				continue
+			}
+			raw = byKind[frontend.ImageBackdrop]
+			path = firstNonEmptyPath(raw.Path, title.BackdropPath)
+			if path == "" {
+				continue
+			}
 		}
 		emittedPrimary[item.kind] = path
 		if item.kind == frontend.ImagePoster {

@@ -242,9 +242,20 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 		}
 		pr := FromContext(r.Context())
 		if pr.Token == "" && r.URL.Path == "/photo/:/transcode" {
-			if u, err := url.Parse(photoQueryValue(r.URL.Query(), "url")); err == nil && signedLiveLogoMatch(u) != nil {
-				next.ServeHTTP(w, r)
-				return
+			if u, err := url.Parse(photoQueryValue(r.URL.Query(), "url")); err == nil {
+				if signedLiveLogoMatch(u) != nil {
+					next.ServeHTTP(w, r)
+					return
+				}
+				// Some clients attach their token only to the nested image
+				// URL. Accept it for local plugin artwork when the outer
+				// request supplies no token, then run normal authentication.
+				local := u.Scheme == "" && u.Host == ""
+				sameHost := (u.Scheme == "http" || u.Scheme == "https") &&
+					strings.EqualFold(withoutDefaultPort(u.Scheme, u.Host), withoutDefaultPort(u.Scheme, r.Host))
+				if u.User == nil && (local || sameHost) && pluginMetadataImagePath(u.Path) {
+					pr.Token = u.Query().Get("X-Plex-Token")
+				}
 			}
 		}
 		if pr.Token != "" && s.getHost().Identity != nil {

@@ -1192,7 +1192,7 @@ func (s *surfaceExperience) pluginArtworkItem(ctx context.Context, viewer *core.
 	if _, err := s.Service.AuthorizeArtwork(ctx, viewer, device, key); err != nil {
 		return nil, nil, err
 	}
-	piv, err := s.pluginLibs.Item(ctx, key)
+	piv, err := s.pluginLibs.Item(core.WithNoContainerExpand(ctx), key)
 	if err != nil {
 		return nil, nil, err
 	}

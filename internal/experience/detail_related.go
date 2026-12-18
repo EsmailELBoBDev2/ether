@@ -2,6 +2,7 @@ package experience
 
 import (
 	"context"
+
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
@@ -34,13 +35,23 @@ func (s DetailRelated) Rows(ctx context.Context, viewer *core.User, key core.Rat
 	if ctx.Err() != nil {
 		return nil, nil
 	}
+	var regular, collections [][]core.Title
+	for _, hub := range hubs {
+		if core.IsDetailCollectionRow(hub.ID) {
+			collections = append(collections, hub.Items)
+		} else {
+			regular = append(regular, hub.Items)
+		}
+	}
+	s.Visibility.TitlesAllowedByRow(ctx, viewer, regular)
+	s.Visibility.TitlesAllowedByRow(core.WithDetailCollectionPolicy(ctx), viewer, collections)
 	out := make([]core.Hub, 0, len(hubs))
 	for _, hub := range hubs {
-		policyCtx := ctx
 		if core.IsDetailCollectionRow(hub.ID) {
-			policyCtx = core.WithDetailCollectionPolicy(ctx)
+			hub.Items, collections = collections[0], collections[1:]
+		} else {
+			hub.Items, regular = regular[0], regular[1:]
 		}
-		hub.Items = s.Visibility.TitlesAllowedContext(policyCtx, viewer, hub.Items)
 		if len(hub.Items) > 0 {
 			out = append(out, hub)
 		}

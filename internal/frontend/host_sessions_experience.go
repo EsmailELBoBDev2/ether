@@ -440,6 +440,28 @@ func (v Visibility) AdmitTitles(ctx context.Context, viewer *core.User, titles [
 	return ctx, out
 }
 
+// TitlesAllowedByRow prepares policy evidence once for rows that share
+// the same policy, preserving each row's order and duplicate titles.
+func (v Visibility) TitlesAllowedByRow(ctx context.Context, viewer *core.User, rows [][]core.Title) {
+	var candidates []core.Title
+	for _, row := range rows {
+		candidates = append(candidates, row...)
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	ctx = v.prepareTitles(ctx, viewer, candidates)
+	for i, titles := range rows {
+		allowed := make([]core.Title, 0, len(titles))
+		for _, title := range titles {
+			if v.TitleAllowedContext(ctx, viewer, &title) {
+				allowed = append(allowed, title)
+			}
+		}
+		rows[i] = allowed
+	}
+}
+
 // MaySetViewerRating is the owner-console rule for changing a household rating cap.
 // Delegated sessions and non-owners cannot write it.
 func MaySetViewerRating(actor *core.Viewer, active *core.User) bool {

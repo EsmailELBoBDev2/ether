@@ -71,6 +71,7 @@ func TestSiloWatchPlaybackResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer broker.Close(ctx)
+	setupSiloVersionHandles(t, db, broker)
 	offers, err := NewSourceOffers(db, broker, "silo")
 	if err != nil {
 		t.Fatal(err)
@@ -298,6 +299,7 @@ func TestSiloTranscodePlanURL(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer broker.Close(ctx)
+	setupSiloVersionHandles(t, db, broker)
 	offers, err := NewSourceOffers(db, broker, "silo")
 	if err != nil {
 		t.Fatal(err)

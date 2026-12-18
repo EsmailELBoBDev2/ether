@@ -202,22 +202,24 @@ func (c *Catalog) upsertSeasonRows(ctx context.Context, titles []core.Title, o u
 	return c.upsertSeasonChunks(ctx, titles, o, nil, nil)
 }
 
-// Episode inserts lock the show before updating its step-aside version.
-// A season header can update that version before the transaction writes
-// an episode or another header. Lock the show first in both detail and
-// summary writes so these PostgreSQL transactions use the same order.
-func lockSeasonParents(ctx context.Context, tx *sql.Tx, items []upsertItem) error {
-	var parents []int64
+// A mixed batch must lock its show rows as well as its children's parents
+// before any statement can take a step-aside version or projection lock.
+func lockUpsertShows(ctx context.Context, tx *sql.Tx, items []upsertItem, writesChildren bool) error {
+	var shows, children []int64
 	for _, item := range items {
-		if item.t.Type == core.TypeSeason && item.t.ShowKey != 0 {
-			parents = append(parents, int64(item.t.ShowKey))
+		switch item.t.Type {
+		case core.TypeShow:
+			shows = append(shows, int64(item.t.Key))
+		case core.TypeSeason, core.TypeEpisode:
+			writesChildren = true
+			shows = append(shows, int64(item.t.ShowKey))
+			children = append(children, int64(item.t.Key))
 		}
 	}
-	if len(parents) == 0 {
+	if !writesChildren {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `SELECT key FROM catalog_titles WHERE type='show' AND key=ANY(?::bigint[]) ORDER BY key FOR UPDATE`, parents)
-	return err
+	return store.LockCatalogueShows(ctx, tx, shows, children)
 }
 
 // Keep the publication header with the final chunk, even when a retry splits

@@ -44,6 +44,25 @@ func TitleAllowed(policy AccessPolicy, viewer *core.User, title *core.Title) boo
 	return TitleAllowedContext(context.Background(), policy, viewer, title)
 }
 
+// ScheduledTitleAllowed applies the direct catalogue and maturity rules for
+// a scheduled item using the caller's batched policy evidence.
+func ScheduledTitleAllowed(ctx context.Context, policy AccessPolicy, viewer *core.User, title *core.Title) bool {
+	if prepared, ok := policy.(interface {
+		ScheduledAllowedInContext(context.Context, *core.User, *core.Title) bool
+	}); ok {
+		return TitleAllowed(titleAccessFunc(func(viewer *core.User, title *core.Title) bool {
+			return prepared.ScheduledAllowedInContext(ctx, viewer, title)
+		}), viewer, title)
+	}
+	return TitleAllowed(policy, viewer, title)
+}
+
+type titleAccessFunc func(*core.User, *core.Title) bool
+
+func (allow titleAccessFunc) Allowed(viewer *core.User, title *core.Title) bool {
+	return allow(viewer, title)
+}
+
 // TitleAllowedContext applies the mandatory content guards and the owner's
 // policy using ctx when the policy supports context-aware checks (such as
 // request cancellation or an Arr library visibility scope).

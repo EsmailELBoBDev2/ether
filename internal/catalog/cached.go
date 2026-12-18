@@ -43,53 +43,39 @@ func (c *Catalog) RecentEpisodes(ctx context.Context, show core.RatingKey, since
 }
 
 // RecentEpisodesMany batches RecentEpisodes across shows so page-level status
-// overlays read catalog_titles_episode_aired once per chunk instead of per tile.
+// overlays read catalog_titles_episode_aired once per page.
 func (c *Catalog) RecentEpisodesMany(ctx context.Context, shows []core.RatingKey, since time.Time) (map[core.RatingKey][]core.Title, error) {
 	out := make(map[core.RatingKey][]core.Title, len(shows))
 	if len(shows) == 0 {
 		return out, nil
 	}
-	args := make([]any, 0, len(shows))
-	seen := make(map[core.RatingKey]bool, len(shows))
-	for _, k := range shows {
-		if k.Kind() == core.KindShow && !seen[k] {
-			seen[k] = true
-			args = append(args, int64(k))
+	keys := make([]core.RatingKey, 0, len(shows))
+	for _, key := range uniqueRatingKeys(shows) {
+		if key.Kind() == core.KindShow {
+			keys = append(keys, key)
 		}
 	}
-	if len(args) == 0 {
+	if len(keys) == 0 {
 		return out, nil
 	}
-	sinceTS := since.Unix()
-	nowTS := c.now().Unix()
-	const batch = 200
-	// Artwork status asks about a page of shows. On SQLite, start with
-	// those shows rather than every recent episode in the catalogue.
+	source, arg := store.IntegerKeyRows(store.DialectOf(c.db), keys)
+	// On SQLite start with the requested shows and seek their air dates.
 	titles := "catalog_titles" + c.indexedBy("catalog_titles_episode_aired")
-	for chunk := range store.Chunks(args, batch) {
-		qArgs := make([]any, 0, 2+len(chunk))
-		qArgs = append(qArgs, sinceTS, nowTS)
-		qArgs = append(qArgs, chunk...)
-		rows, err := c.db.QueryContext(ctx, `SELECT show_key,key,season,episode FROM `+titles+` WHERE type='episode' AND release_known=1 AND adult=0 AND released_ts BETWEEN ? AND ? AND show_key IN (`+placeholders(len(chunk))+`)`, qArgs...)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var t core.Title
-			t.Type = core.TypeEpisode
-			if err := rows.Scan(&t.ShowKey, &t.Key, &t.Season, &t.Episode); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			out[t.ShowKey] = append(out[t.ShowKey], t)
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return nil, err
-		}
+	rows, err := c.db.QueryContext(ctx, `SELECT show_key,key,season,episode FROM `+titles+`
+		WHERE type='episode' AND release_known=1 AND adult=0 AND released_ts BETWEEN ? AND ? AND show_key IN (`+source+`)`,
+		since.Unix(), c.now().Unix(), arg)
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	defer rows.Close()
+	for rows.Next() {
+		t := core.Title{Type: core.TypeEpisode}
+		if err := rows.Scan(&t.ShowKey, &t.Key, &t.Season, &t.Episode); err != nil {
+			return nil, err
+		}
+		out[t.ShowKey] = append(out[t.ShowKey], t)
+	}
+	return out, rows.Err()
 }
 
 // CachedTitles returns mirrored titles in requested order without refreshing.

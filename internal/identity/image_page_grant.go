@@ -288,7 +288,13 @@ func (s *ImageGrantService) SignArtworkSet(ctx context.Context, req frontend.Ima
 			return nil, frontend.ErrImageBatchLimit
 		}
 	}
-	viewer, _, err := s.resolveCredential(ctx, req.Credential)
+	var viewer *core.Viewer
+	var err error
+	if frontend.CalendarArtwork(ctx) && string(s.surface) == "vela" {
+		viewer, _, err = s.grants.ResolveDevice(ctx, string(s.surface), req.Credential, req.Device)
+	} else {
+		viewer, _, err = s.resolveCredential(ctx, req.Credential)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -371,11 +371,17 @@ func (i *instance) titlesWithUserData(r *http.Request, v *frontend.Viewer, token
 	regions := i.preferredRatingRegions(r)
 	loud := i.pageLoudness(r, ts)
 	r, resumes := i.pageClientResumes(r, v, ts)
-	r = r.WithContext(i.host.WithReleaseSummaryPage(r.Context(), ts, i.serverNow()))
 	calendar := frontend.CalendarArtwork(r.Context())
 	var discs map[frontend.RatingKey]frontend.TitleDisc
 	if calendar {
+		ctx, err := i.host.PrepareReleaseSummaryPage(r.Context(), ts, i.serverNow())
+		if err != nil {
+			return nil, err
+		}
+		r = r.WithContext(ctx)
 		discs = i.calendarDiscs(r, v, ts)
+	} else {
+		r = r.WithContext(i.host.WithReleaseSummaryPage(r.Context(), ts, i.serverNow()))
 	}
 	out := []object{}
 	showFavorites := i.offersFavorites()

@@ -63,6 +63,7 @@ import type {
   LLMProvider,
   LoadSample,
   SystemLoad,
+  ClusterLiveTV,
   ClusterNode,
   ClusterControl,
   ClusterControlRequest,
@@ -778,6 +779,38 @@ function databaseUpgrade(opts: FakeOptions) {
     failed: [
       "catalog_person_credit_order/1: index catalog_person_title_rank_order already exists and is not the index this migration creates",
     ],
+  };
+}
+
+/** Mirrors describeLiveTVPlacement in internal/app/livetv_placement.go. */
+function mockLiveTVPlacement(nodes: ClusterNode[], nodeId: string): ClusterLiveTV {
+  const chosen = nodes.find((node) => node.id === nodeId);
+  const available = !!chosen?.live && !chosen.draining && !!chosen.caps.roles?.includes("livetv");
+  const heartbeatAgeMs = chosen ? Date.now() - Date.parse(chosen.lastSeen) : undefined;
+  if (nodeId && available)
+    return {
+      nodeId,
+      available,
+      sessions: 2,
+      recordings: 1,
+      heartbeatAgeMs,
+      servedBy: [nodeId],
+      state: "dedicated",
+    };
+  const servedBy = nodes
+    .filter((node) => node.live && !node.caps.roles?.length)
+    .map((node) => node.id);
+  if (!nodeId)
+    return { nodeId, available: false, sessions: 1, recordings: 0, servedBy, state: "serverNodes" };
+  return {
+    nodeId,
+    available: false,
+    sessions: 1,
+    recordings: 0,
+    heartbeatAgeMs,
+    servedBy,
+    state: "failover",
+    reason: !chosen ? "missing" : !chosen.live ? "offline" : "draining",
   };
 }
 
@@ -2879,7 +2912,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
     string,
     { control: ClusterControl; patch?: ClusterControlRequest["patch"]; due?: number }
   >();
-  let liveTVNode = opts.liveTVWorker ? "n-tv" : "";
+  // ?liveTVWorker=1 chooses the Live TV node; =offline also takes it offline;
+  // =idle keeps Live TV on the server nodes so the node sits idle.
+  let liveTVNode = opts.liveTVWorker && opts.liveTVWorker !== "idle" ? "n-tv" : "";
   function clusterNodes(): ClusterNode[] {
     const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString();
     const nowIso = new Date().toISOString();
@@ -2968,8 +3003,27 @@ export function createFakeServer(opts: FakeOptions = {}) {
               id: "n-tv",
               name: "Live TV",
               live: opts.liveTVWorker !== "offline",
+              ...(opts.liveTVWorker === "offline" ? { lastSeen: ago(720) } : {}),
               addrs: [],
-              caps: { roles: ["livetv"], transcode: true },
+              caps: {
+                roles: ["livetv"],
+                transcode: true,
+                liveTVWorker: liveTVNode === "n-tv",
+                diagnostics: {
+                  sampledAt: nowIso,
+                  readyExisting: true,
+                  acceptingNew: true,
+                  draining: false,
+                  ...(liveTVNode === "n-tv"
+                    ? {}
+                    : {
+                        inactive: true,
+                        inactiveReason: liveTVNode
+                          ? ("liveTVOtherNode" as const)
+                          : ("liveTVServerNodes" as const),
+                      }),
+                },
+              },
             }),
           ]
         : []),
@@ -3130,20 +3184,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         draining: selfDraining,
       },
       warnings,
-      liveTV: state.clustered
-        ? {
-            nodeId: liveTVNode,
-            available: nodes.some(
-              (node) =>
-                node.id === liveTVNode &&
-                node.live &&
-                !node.draining &&
-                node.caps.roles?.includes("livetv"),
-            ),
-            sessions: liveTVNode === "n-tv" ? 2 : 0,
-            recordings: liveTVNode === "n-tv" ? 1 : 0,
-          }
-        : undefined,
+      liveTV: state.clustered ? mockLiveTVPlacement(nodes, liveTVNode) : undefined,
       mode: state.clustered ? "postgres" : "solo",
       engine: state.clustered || standalonePostgres ? "postgres" : "sqlite",
       self,

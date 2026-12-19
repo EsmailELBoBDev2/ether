@@ -54,6 +54,7 @@ import { fixed, formatDateTime, formatNumber, parseTime, relativeTime } from "..
 import { useAsync, useInterval, type AsyncState } from "../../lib/hooks";
 import type {
   ClusterConsole,
+  ClusterLiveTV,
   ClusterControl,
   ClusterControlRequest,
   ClusterDiagnostics,
@@ -738,7 +739,13 @@ export function clusterNodeHealth(
     nodeStatusFresh(n) &&
     (clockDiagnosticFresh(diagnostic) || runtimeFresh(diagnostic.sampledAt))
   )
-    return !diagnostic.readyExisting ? "error" : diagnostic.readinessReason ? "warn" : "ok";
+    return !diagnostic.readyExisting
+      ? "error"
+      : diagnostic.readinessReason
+        ? "warn"
+        : diagnostic.inactive
+          ? "off"
+          : "ok";
   const runtime = nodeRuntime(s, n);
   return runtime && runtimeFresh(runtime.runtimeSampledAt)
     ? runtime.readyExisting
@@ -818,12 +825,104 @@ export function nodeHealthItem(
       summary: clockSummary || readinessReason(reason),
       href: nodeHref(n, IDENTITY_REASONS.includes(reason) ? "roles" : "status"),
     };
+  // Idle on purpose: ready, and not something to fix.
+  if (level === "off")
+    return {
+      ...base,
+      level,
+      statusLabel: t("Idle"),
+      summary: inactiveReason(diagnostics?.inactiveReason),
+      href: nodeHref(n, "status"),
+    };
   return {
     ...base,
     level,
     summary: level === "ok" ? t("Healthy") : t("Playback readiness is not reported."),
     href: nodeHref(n, "status"),
   };
+}
+
+function liveTVPlacementBadge(p: ClusterLiveTV): {
+  label: string;
+  variant?: "warning" | "destructive";
+} {
+  switch (p.state) {
+    case "dedicated":
+    case "serverNodes":
+      return { label: t("Online") };
+    case "failover":
+      return { label: t("Running on another server"), variant: "warning" };
+    case "handingOver":
+      return { label: t("Draining"), variant: "warning" };
+    case "returning":
+      return { label: t("Moving back"), variant: "warning" };
+    case "waiting":
+      return { label: t("Waiting"), variant: "warning" };
+    default:
+      return { label: t("Unavailable"), variant: "destructive" };
+  }
+}
+
+/** One plain sentence or two: what happened to the chosen node, and where Live TV runs. */
+function liveTVPlacementText(status: ClusterStatus, p: ClusterLiveTV, serving: string): string {
+  const node = p.nodeId ? nodeNameById(status, p.nodeId) : "";
+  const waiting = (p.waiting ?? []).map((id) => nodeNameById(status, id)).join(", ");
+  let problem = "";
+  switch (p.reason) {
+    case "offline":
+      problem = t("{node} is offline.", { node });
+      break;
+    case "draining":
+      problem = t("{node} is not taking new streams.", { node });
+      break;
+    case "notReady":
+      problem = t("{node} is not ready.", { node });
+      break;
+    case "missing":
+      problem = t("{node} is no longer in the cluster.", { node });
+      break;
+  }
+  switch (p.state) {
+    case "failover":
+      return [problem, t("Live TV runs on {servers} until it is back.", { servers: serving })]
+        .filter(Boolean)
+        .join(" ");
+    case "handingOver":
+      return t(
+        "{node} is not taking new streams. It finishes its current streams and recordings, then another server takes over Live TV.",
+        { node },
+      );
+    case "returning":
+      return t("{node} is back. Live TV is moving back to it.", { node });
+    case "waiting":
+      return [
+        problem,
+        p.nodeId
+          ? t("{servers} is ready to run Live TV and is waiting for {node} to let go of it.", {
+              servers: waiting,
+              node,
+            })
+          : t(
+              "{servers} is ready to run Live TV and is waiting for another server to let go of it.",
+              {
+                servers: waiting,
+              },
+            ),
+      ]
+        .filter(Boolean)
+        .join(" ");
+    case "unavailable":
+      return [
+        problem,
+        p.reason === "noServer" || !p.reason
+          ? t("No server can run Live TV right now.")
+          : t("No other server can run Live TV right now."),
+      ]
+        .filter(Boolean)
+        .join(" ");
+    default:
+      return "";
+  }
 }
 
 function LiveTVPlacement({
@@ -843,7 +942,13 @@ function LiveTVPlacement({
   if (!placement.nodeId && workers.length === 0) return null;
   const selected = draft ?? placement.nodeId;
   const current = workers.find((node) => node.id === placement.nodeId);
-  const online = placement.available && !cached;
+  const known = !cached && placement.state !== "unknown";
+  // Server-node placement only needs explaining when something is wrong.
+  const showPlacement =
+    known && (!!placement.nodeId || !["serverNodes", "dedicated"].includes(placement.state));
+  const serving = (placement.servedBy ?? []).map((id) => nodeNameById(status, id)).join(", ");
+  const badge = liveTVPlacementBadge(placement);
+  const explanation = liveTVPlacementText(status, placement, serving);
   const save = async () => {
     setSaving(true);
     try {
@@ -890,17 +995,21 @@ function LiveTVPlacement({
           {t("Save")}
         </Button>
       </div>
-      {placement.nodeId && (
+      {showPlacement && (
         <dl className="mt-4 flex flex-wrap items-center gap-5 text-sm">
           <div>
             <dt className="sr-only">{t("Status")}</dt>
             <dd>
-              <Badge variant={online ? undefined : "warning"}>
-                {online ? t("Online") : t("Unavailable")}
-              </Badge>
+              <Badge variant={badge.variant}>{badge.label}</Badge>
             </dd>
           </div>
-          {online && (
+          {serving && (
+            <div>
+              <dt className="text-muted">{t("Running on")}</dt>
+              <dd>{serving}</dd>
+            </div>
+          )}
+          {serving && (
             <>
               <div>
                 <dt className="text-muted">{t("Active streams")}</dt>
@@ -912,8 +1021,15 @@ function LiveTVPlacement({
               </div>
             </>
           )}
+          {placement.nodeId && placement.heartbeatAgeMs !== undefined && (
+            <div>
+              <dt className="text-muted">{t("Last seen")}</dt>
+              <dd>{relativeTime(new Date(Date.now() - placement.heartbeatAgeMs))}</dd>
+            </div>
+          )}
         </dl>
       )}
+      {showPlacement && explanation && <p className="mt-3 text-sm text-muted">{explanation}</p>}
     </Section>
   );
 }
@@ -1310,6 +1426,7 @@ function NodeStatusBadge({
   const level = clusterNodeHealth(status, node, cached);
   if (level === "error") return <LevelBadge level="error" label={t("Problem")} />;
   if (level === "warn") return <LevelBadge level="warn" label={t("Needs attention")} />;
+  if (level === "off") return <LevelBadge level="off" label={t("Idle")} />;
   return <LevelBadge level="ok" label={t("Online")} />;
 }
 
@@ -2735,6 +2852,18 @@ function JoinTokenDrawer({ onClose, onCreated }: { onClose: () => void; onCreate
       </div>
     </Drawer>
   );
+}
+
+/** Why a ready node is idle on purpose. */
+function inactiveReason(reason?: string): string {
+  switch (reason) {
+    case "liveTVServerNodes":
+      return t("Not running Live TV. Live TV is set to run on the server nodes.");
+    case "liveTVOtherNode":
+      return t("Not running Live TV. Another node is chosen for Live TV.");
+    default:
+      return t("Not in use right now.");
+  }
 }
 
 function readinessReason(reason: string): string {

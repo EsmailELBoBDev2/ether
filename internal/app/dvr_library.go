@@ -397,7 +397,15 @@ func dvrLibraryItems(recs []dvr.Recording) (tv, movies []core.KindItem) {
 // recordings folder.
 func (l *dvrLibrary) resolve(ctx context.Context, item core.KindItem) ([]core.PlayableSource, error) {
 	sources, err := dvrResolve(ctx, item)
-	if err == nil || !l.a.liveTVRemote() {
+	if err == nil {
+		return sources, nil
+	}
+	if !l.a.liveTVRemote() {
+		// Serving Live TV in place of the dedicated node: a recording that
+		// is not on this node's disk was made there.
+		if node := l.a.offlineLiveTVNodeName(ctx); node != "" {
+			return nil, &core.RecordingNodeOfflineError{Node: node}
+		}
 		return sources, err
 	}
 	id, ok := strings.CutPrefix(item.Ref.External(), "rec-")

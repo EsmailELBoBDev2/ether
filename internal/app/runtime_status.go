@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/cluster"
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/hoststat"
 	"github.com/braedonsaunders/ether/internal/placement"
@@ -79,7 +80,10 @@ func (a *App) privateAdmissionReason() string {
 // Diagnostics uses local observations only, without membership callbacks.
 func (a *App) nodeDiagnostics() *cluster.Diagnostics {
 	p := a.deployment
-	if p == nil || p.autoManaged {
+	// Only full servers have a public listener to report. Auto-managed
+	// specialists report their private runtime like configured ones; a Live
+	// TV node never serves publicly, so a.serving would always read false.
+	if p == nil || (p.autoManaged && p.settings.Roles.FullServer()) {
 		if !a.clustered() {
 			return nil
 		}
@@ -89,6 +93,7 @@ func (a *App) nodeDiagnostics() *cluster.Diagnostics {
 	if loss := p.readinessLoss.Load(); loss != nil {
 		d.ReadinessReason = string(loss.reason)
 	}
+	a.addLiveTVPlacementDiagnostics(d)
 	a.addClockDiagnostics(d)
 	if p.settings.Roles.Has("transcode") && !p.settings.Roles.FullServer() {
 		capacity := p.settings.Capacity
@@ -219,5 +224,30 @@ func (a *App) addClockDiagnostics(d *cluster.Diagnostics) {
 		}
 	} else if sample.OffsetExceeds(fullServerClockSkewWarn) {
 		d.ReadinessReason = "clock_skew"
+	}
+}
+
+// addLiveTVPlacementDiagnostics marks a Live TV node that placement leaves
+// idle: Live TV runs on server nodes, or another Live TV node is chosen. The
+// node's own readiness is reported unchanged, so real failures still show.
+func (a *App) addLiveTVPlacementDiagnostics(d *cluster.Diagnostics) {
+	if a.cfg == nil || a.cluster == nil || !a.cfg.Get().Server.NodeRoles.Has(config.RoleLiveTV) {
+		return
+	}
+	if reason := liveTVInactiveReason(a.cfg.Get().LiveTV.NodeID, a.cluster.Self().ID); reason != "" {
+		d.Inactive, d.InactiveReason = true, reason
+	}
+}
+
+// liveTVInactiveReason is why a Live TV node is idle by placement, or "" when
+// it is the chosen node.
+func liveTVInactiveReason(selected, self string) string {
+	switch selected {
+	case self:
+		return ""
+	case "":
+		return "liveTVServerNodes"
+	default:
+		return "liveTVOtherNode"
 	}
 }

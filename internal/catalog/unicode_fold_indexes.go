@@ -174,6 +174,13 @@ func init() {
 	store.RegisterSQLiteApply("catalog_unicode_fold", 1, applyCatalogUnicodeFoldSQLite)
 	store.Register("catalog_unicode_fold", 3, "")
 	store.RegisterSQLiteChunks("catalog_unicode_fold", 3, migrateUnicodeFoldPage)
+	var legacy, folds strings.Builder
+	for _, spec := range sqliteUnicodeFoldColumns {
+		legacy.WriteString("DROP INDEX IF EXISTS " + spec.legacyIdx + ";\n")
+		folds.WriteString(spec.foldDDL + ";\n" + spec.unfoldDDL + ";\n")
+	}
+	store.RegisterSQLiteSchemaChanges("catalog_unicode_fold", 1, legacy.String())
+	store.RegisterSQLiteSchemaChanges("catalog_unicode_fold", 3, folds.String())
 	store.RegisterRestore("catalog_unicode_fold", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
 			if store.RestoreDialect(ctx) == store.Postgres {

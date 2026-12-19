@@ -32,7 +32,8 @@ import (
 //     applied in its place instead when a migration the upgrade applies
 //     after it was written to run after it: one that names one of its
 //     indexes, or that drops or renames what one of them is built on
-//     (keepsItsPlace).
+//     (keepsItsPlace). A migration applied by Go code is read from what it
+//     declares it does by name (RegisterSQLiteSchemaChanges).
 //   - A migration that follows a deferred one (same component, or a component
 //     registered after it) waits for it and is then applied in its place.
 //
@@ -484,6 +485,17 @@ func mentionsIdentifier(text, name string) bool {
 	}
 }
 
+// sqliteNames is what a migration does to SQLite's schema by name: its
+// script, and the statements its Go code declares (RegisterSQLiteSchemaChanges).
+// The script of a Go-applied migration is often only "SELECT 1;".
+func (m migration) sqliteNames() string {
+	script := m.sqlFor(SQLite)
+	if m.sqliteSchema == "" {
+		return script
+	}
+	return script + "\n;\n" + m.sqliteSchema
+}
+
 // tableChange is a statement that takes a table, or one of its columns, away
 // from under the indexes on it: the table is dropped or renamed (column is
 // ""), or the column is renamed.
@@ -521,15 +533,17 @@ func tableChanges(script string) []tableChange {
 }
 
 // keepsItsPlace reports whether a later migration was written to run after
-// the index-only migration ops are: its script names one of their indexes,
+// the index-only migration ops are: its script, or what its Go code declares
+// it does by name (RegisterSQLiteSchemaChanges), names one of their indexes,
 // drops or renames a table one of them is built on, or renames a column one
 // of them names. Run before them it would leave their statements something
 // other than what they were written for, or nothing to build on: an index on
 // a table that a later migration drops could never be built once the table
-// is gone.
+// is gone, and a later DROP INDEX of one of their indexes would fail, or run
+// before the index exists and leave it to be built afterwards.
 func keepsItsPlace(ops []onlineIndexOp, later []migration) bool {
 	for _, follower := range later {
-		script := follower.sqlFor(SQLite)
+		script := follower.sqliteNames()
 		for _, op := range ops {
 			if mentionsIdentifier(script, op.name) {
 				return true

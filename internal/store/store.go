@@ -39,12 +39,17 @@ import (
 )
 
 type migration struct {
-	component     string
-	version       int
-	sql           string
-	registered    bool
-	overrides     map[Dialect]string
-	sqliteApply   func(context.Context, *sql.Tx) error
+	component   string
+	version     int
+	sql         string
+	registered  bool
+	overrides   map[Dialect]string
+	sqliteApply func(context.Context, *sql.Tx) error
+	// sqliteSchema holds the statements Go code of the migration runs on
+	// SQLite that create, drop or rename an index or a table by name
+	// (RegisterSQLiteSchemaChanges). An online upgrade reads them as it
+	// reads a script.
+	sqliteSchema  string
 	sqliteChunk   func(context.Context, *sql.Tx, string) (string, bool, error)
 	sqliteRepair  *sqliteRepair
 	sqliteIndexes []SQLiteIndex
@@ -141,7 +146,9 @@ func RegisterDialect(component string, version int, d Dialect, sql string) {
 // failure use the same version bookkeeping as every other migration: the
 // schema_migrations row is inserted only after apply returns nil, and an
 // error rolls the version's transaction back with no row written. apply does
-// not disable foreign keys.
+// not disable foreign keys. An apply that creates or drops an index, or drops
+// or renames a table or a column, by name declares those statements with
+// RegisterSQLiteSchemaChanges: an online upgrade cannot read them otherwise.
 func RegisterSQLiteApply(component string, version int, apply func(context.Context, *sql.Tx) error) {
 	if apply == nil {
 		panic("store: RegisterSQLiteApply requires a function")
@@ -158,6 +165,35 @@ func RegisterSQLiteApply(component string, version int, apply func(context.Conte
 		}
 	}
 	panic("store: RegisterSQLiteApply " + component + "/" + strconv.Itoa(version) + " is not registered")
+}
+
+// RegisterSQLiteSchemaChanges declares what Go code of a migration
+// (RegisterSQLiteApply, RegisterSQLiteChunks) does to SQLite's schema by
+// name: the statements it runs that create or drop an index, or drop or
+// rename a table or one of its columns. They are never run from here.
+//
+// An online upgrade defers a migration that only builds indexes until after
+// the server listens, unless a migration the upgrade applies after it was
+// written to run after it (keepsItsPlace). It finds those by reading their
+// scripts, and Go code has no script to read: an index-only migration whose
+// index a later migration drops in Go would be built after that migration
+// instead of before it, and the drop would fail, or the index would survive
+// it. Every such statement of a Go-applied migration must be declared here,
+// in its own migration's init, next to the code that runs it. Statements on
+// a table the migration creates itself, and on virtual tables, need not be.
+func RegisterSQLiteSchemaChanges(component string, version int, statements string) {
+	regMu.Lock()
+	defer regMu.Unlock()
+	for i := range migrations {
+		if migrations[i].component == component && migrations[i].version == version {
+			if migrations[i].sqliteSchema != "" {
+				panic("store: RegisterSQLiteSchemaChanges " + component + "/" + strconv.Itoa(version) + " already declared")
+			}
+			migrations[i].sqliteSchema = statements
+			return
+		}
+	}
+	panic("store: RegisterSQLiteSchemaChanges " + component + "/" + strconv.Itoa(version) + " is not registered")
 }
 
 // RegisterPostgresApply binds apply to a migration Register or

@@ -212,7 +212,7 @@ func (i *instance) queryFilters(w http.ResponseWriter, r *http.Request) {
 		}
 		return values, err
 	}
-	// The five facets are independent indexed reads; run them together.
+	// The five facets are independent reads; run them together.
 	kinds := [...]string{"genre", "studio", "tag", "contentRating", "year"}
 	var values [len(kinds)][]frontend.FacetValue
 	var errs [len(kinds)]error

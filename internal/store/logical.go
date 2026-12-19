@@ -535,11 +535,13 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 		}
 		defer unlock()
 		// The last step commits durably; a crash before it loses at most
-		// steps of a restore that is still marked unfinished.
-		if _, err := conn.ExecContext(ctx, "SET synchronous_commit = off; SET maintenance_work_mem = '256MB'; SET work_mem = '64MB'"); err != nil {
+		// steps of a restore that is still marked unfinished. work_mem stays
+		// as the server has it: set-returning SQL functions in the rebuilds
+		// size a hash table from it on every call.
+		if _, err := conn.ExecContext(ctx, "SET synchronous_commit = off; SET maintenance_work_mem = '256MB'"); err != nil {
 			return err
 		}
-		defer conn.ExecContext(context.WithoutCancel(ctx), "RESET synchronous_commit; RESET maintenance_work_mem; RESET work_mem")
+		defer conn.ExecContext(context.WithoutCancel(ctx), "RESET synchronous_commit; RESET maintenance_work_mem")
 	}
 	bulkConn := run.conn
 	if fixture == nil {

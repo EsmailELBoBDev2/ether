@@ -141,6 +141,9 @@ func TestOnlineUpgradeFromOlderReleasesMatchesOffline(t *testing.T) {
 			continue
 		}
 		t.Run(release.name, func(t *testing.T) {
+			// Each release upgrades databases of its own, in directories of
+			// its own: the releases run side by side.
+			t.Parallel()
 			ctx := context.Background()
 			onlineDir := release.sqlite(t)
 			offlineDir := copyDatabase(t, onlineDir)
@@ -400,8 +403,10 @@ func postgresUpgradedSchema(t *testing.T, db *sql.DB) map[string]string {
 			FROM pg_constraint WHERE connamespace=current_schema()::regnamespace`,
 		"trigger": `SELECT tgrelid::regclass::text||'.'||tgname, pg_get_triggerdef(oid) FROM pg_trigger
 			WHERE NOT tgisinternal AND tgrelid IN (SELECT oid FROM pg_class WHERE relnamespace=current_schema()::regnamespace)`,
-		"view":     `SELECT viewname, definition FROM pg_views WHERE schemaname=current_schema()`,
-		"function": `SELECT oid::regprocedure::text, pg_get_functiondef(oid) FROM pg_proc WHERE pronamespace=current_schema()::regnamespace AND prokind IN ('f','p')`,
+		"view": `SELECT viewname, definition FROM pg_views WHERE schemaname=current_schema()`,
+		// An extension's functions are the extension's, not the upgrade's.
+		"function": `SELECT oid::regprocedure::text, pg_get_functiondef(oid) FROM pg_proc p WHERE pronamespace=current_schema()::regnamespace AND prokind IN ('f','p')
+			AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid='pg_proc'::regclass AND d.objid=p.oid AND d.deptype='e')`,
 	}
 	out := map[string]string{}
 	for kind, query := range queries {
@@ -593,6 +598,9 @@ func seedOlderLibrary(t *testing.T, q sqlQuery, enabled bool) {
 				k, int64(person), people[person-1], fmt.Sprintf("Role %d", c), "cast", c)
 		}
 	}
+	// 280 titles: more than one chunk of the chunked backfills (the stored
+	// search lexicon fills 256 titles a chunk), so the online upgrade
+	// resumes one from its cursor.
 	const movies, shows = 120, 40
 	for i := 1; i <= movies; i++ {
 		key := core.MovieKey(int64(i))
@@ -638,8 +646,20 @@ func openPostgresURL(t *testing.T, url string) *sql.DB {
 
 // postgresSchemaURL creates an empty schema and returns the URL that selects
 // it. The schema is dropped when the test ends.
+//
+// pg_trgm belongs to the database, not to a schema, and a server's own
+// migrations create it in the first schema that needs it (CREATE EXTENSION
+// without a schema, store.PostgresTrigramDDL). Left to them, the online
+// schema would hold it: the offline schema's trigram indexes would name that
+// schema's operator class, its functions would look like objects the online
+// upgrade left behind, and dropping it would drop the other's indexes. So the
+// extension is installed first, outside every test schema, as
+// OpenTestPostgres does.
 func postgresSchemaURL(t *testing.T, dsn string) string {
 	t.Helper()
+	if err := store.InstallTestPostgresExtensions(context.Background(), dsn); err != nil {
+		t.Fatalf("install pg_trgm: %v", err)
+	}
 	var rnd [6]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
 		t.Fatal(err)

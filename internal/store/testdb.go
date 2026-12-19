@@ -149,6 +149,29 @@ func OpenTest(t TB) *sql.DB {
 
 var sweepOnce sync.Once
 
+// testTrigramInstall installs pg_trgm for every test schema of a database.
+// Its owning schema must outlive each fixture, including fixtures running in
+// other package processes: an extension belongs to the database, so whichever
+// schema created it first would hold the operator class every other schema's
+// trigram indexes name, and dropping that schema would take them with it.
+var testTrigramInstall = `DO $$ BEGIN` + fmt.Sprintf(postgresTrigramInstall, `
+  CREATE SCHEMA IF NOT EXISTS ether_test_extensions;
+  CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA ether_test_extensions;`) + `
+EXCEPTION WHEN insufficient_privilege OR undefined_file OR feature_not_supported THEN
+ NULL; -- Like production, the test database can run without pg_trgm.
+END $$;`
+
+// InstallTestPostgresExtensions installs pg_trgm on the server at rawURL the
+// way OpenTestPostgres does, for a test that creates its own schemas: call it
+// before migrating any of them, so none of them owns the extension.
+func InstallTestPostgresExtensions(ctx context.Context, rawURL string) error {
+	cfg, err := pgx.ParseConfig(rawURL)
+	if err != nil {
+		return fmt.Errorf("store: invalid %s URL %s", TestPostgresEnv, dburl.Redact(rawURL))
+	}
+	return adminExec(ctx, cfg, testTrigramInstall)
+}
+
 // OpenTestPostgres creates a uniquely named schema on the server at rawURL,
 // migrates it and returns a *sql.DB whose connections use it as their
 // search_path. Closing the DB drops the schema.
@@ -163,15 +186,7 @@ func OpenTestPostgres(ctx context.Context, rawURL string) (*sql.DB, error) {
 		return nil, err
 	}
 	schema := testSchemaPrefix + strconv.FormatInt(time.Now().Unix(), 10) + "_" + hex.EncodeToString(rnd[:])
-	// pg_trgm is shared by all test schemas. Its owning schema must outlive
-	// each fixture, including fixtures running in other package processes.
-	trigram := `DO $$ BEGIN` + fmt.Sprintf(postgresTrigramInstall, `
-  CREATE SCHEMA IF NOT EXISTS ether_test_extensions;
-  CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA ether_test_extensions;`) + `
-EXCEPTION WHEN insufficient_privilege OR undefined_file OR feature_not_supported THEN
- NULL; -- Like production, the test database can run without pg_trgm.
-END $$;`
-	if err := adminExec(ctx, cfg, trigram+`CREATE SCHEMA `+schema); err != nil {
+	if err := adminExec(ctx, cfg, testTrigramInstall+`CREATE SCHEMA `+schema); err != nil {
 		return nil, fmt.Errorf("store: create test schema: %w", err)
 	}
 	conf := cfg.Copy()

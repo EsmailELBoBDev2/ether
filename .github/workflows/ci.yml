@@ -169,6 +169,8 @@ jobs:
           - os: ubuntu-latest
             shard: app-upgrade-constant
           - os: ubuntu-latest
+            shard: app-upgrade-older
+          - os: ubuntu-latest
             shard: app-p
           - os: ubuntu-latest
             shard: app-p-section-budget
@@ -445,7 +447,15 @@ jobs:
             # the upgrade on each. With them, M-O hit the 20m cap in run
             # 50495855140; they run on their own runner with the same timeout.
             app-upgrade)
-              run_ci_check go test -race -timeout 20m ./internal/app -run '^Test(Upgrade|Online)' -skip '^TestUpgradeWorkBeforeListeningIsConstant$'
+              run_ci_check go test -race -timeout 20m ./internal/app -run '^Test(Upgrade|Online)' -skip '^TestUpgradeWorkBeforeListeningIsConstant$|^TestOnlineUpgradeFromOlderReleases'
+              ;;
+            # The older-release upgrades replay every migration since v0.2.48,
+            # twice per release, through the transpiled SQLite. Under -race
+            # one release took 8m51s in run 50531520518, so they run without
+            # it, every time, on a runner of their own. The beta 7 upgrade
+            # above keeps the online upgrade under -race.
+            app-upgrade-older)
+              run_ci_check go test -timeout 20m ./internal/app -run '^TestOnlineUpgradeFromOlderReleases'
               ;;
             # The constant-work guardrail seeds and upgrades two libraries
             # (803s of the five guardrails' 1190s under -race locally).

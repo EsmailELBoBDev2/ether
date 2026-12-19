@@ -39,13 +39,7 @@ func TestBackgroundChunksKeepWALWithinBudget(t *testing.T) {
 	// After the deferred close: a hold the last chunk began ends here.
 	t.Cleanup(func() { awaitReclaimerExit(gate) })
 	gate.walBudget.Store(budget)
-	walSize := func() int64 {
-		st, err := os.Stat(gate.walPath)
-		if err != nil {
-			return 0
-		}
-		return st.Size()
-	}
+	walSize := gate.walSize
 	var pageSize int64
 	if err := db.QueryRowContext(ctx, `PRAGMA page_size`).Scan(&pageSize); err != nil {
 		t.Fatal(err)
@@ -155,10 +149,19 @@ func TestBackgroundChunksKeepWALWithinBudget(t *testing.T) {
 	if err := reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM wal_chunks`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
+	// The reader keeps the WAL from starting again, so every chunk makes
+	// it longer: a measure that does not grow is broken, and nothing in
+	// this phase could be held.
+	last := walSize()
 	for i := 0; walHoldOf(gate) == nil; i++ {
-		if size := walSize(); size > budget || int64(i) > 2*budget/(rows*pageSize) {
+		size := walSize()
+		if i > 0 && size <= last {
+			t.Fatalf("the WAL measures %d bytes after chunk %d, %d before it: its size is not measured", size, i, last)
+		}
+		if size > budget {
 			t.Fatalf("WAL of %d bytes after %d chunks, over its %d-byte budget, and background turns are not held", size, i, budget)
 		}
+		last = size
 		if err := chunk(); err != nil {
 			t.Fatal(err)
 		}
@@ -236,23 +239,26 @@ func holdCount(g *writeGate) int {
 	return g.walHolds
 }
 
-// awaitHold waits until chunk turns are held with waiting chunk writers and
-// the reclaimer waits for an event.
-func awaitHold(g *writeGate, waiting int) {
+// awaitHold waits until the hold that has begun has waiting chunk writers
+// and the reclaimer waits for an event. Without a hold there is nothing to
+// wait for: it fails at once, as it does if the hold ends meanwhile.
+func awaitHold(t *testing.T, g *writeGate, waiting int) {
+	t.Helper()
+	hold := walHoldOf(g)
+	if hold == nil {
+		t.Fatalf("chunk turns are not held, with a WAL of %d bytes and a %d-byte budget", g.walSize(), g.walBudget.Load())
+	}
 	for {
 		if held, n, settled := holdState(g); held && n == waiting && settled {
 			return
 		}
+		select {
+		case <-hold:
+			t.Fatalf("the hold ended before %d chunk writers waited for it", waiting)
+		default:
+		}
 		runtime.Gosched()
 	}
-}
-
-func holdWALSize(g *writeGate) int64 {
-	st, err := os.Stat(g.walPath)
-	if err != nil {
-		return 0
-	}
-	return st.Size()
 }
 
 // awaitReclaimerExit returns once the gate has no hold and its reclaimer
@@ -305,19 +311,29 @@ func holdChunk(ctx context.Context, db *sql.DB) error {
 	})
 }
 
-// holdBehind runs chunks until chunk turns are held.
+// holdBehind runs chunks until chunk turns are held. Nothing checkpoints
+// before a hold begins, so every chunk makes the WAL longer, and the chunk
+// that takes it over the budget begins the hold as its turn ends. It fails
+// at the first chunk that breaks either.
 func holdBehind(t *testing.T, db *sql.DB, gate *writeGate) {
 	t.Helper()
-	for i := 0; ; i++ {
-		if held, _, _ := holdState(gate); held {
-			return
-		}
-		if i > 200 {
-			t.Fatal("chunk turns were never held")
-		}
+	budget := gate.walBudget.Load()
+	last := gate.walSize()
+	for i := 1; ; i++ {
 		if err := holdChunk(context.Background(), db); err != nil {
 			t.Fatal(err)
 		}
+		if held, _, _ := holdState(gate); held {
+			return
+		}
+		size := gate.walSize()
+		if size <= last {
+			t.Fatalf("the WAL measures %d bytes after chunk %d, %d before it: its size is not measured", size, i, last)
+		}
+		if size > budget {
+			t.Fatalf("chunk %d left a WAL of %d bytes, over the %d-byte budget, and chunk turns are not held", i, size, budget)
+		}
+		last = size
 	}
 }
 
@@ -441,7 +457,7 @@ func TestWALHoldNeverUnderSnapshotFence(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if size := holdWALSize(gate); size <= holdBudget {
+		if size := gate.walSize(); size <= holdBudget {
 			t.Fatalf("WAL of %d bytes is within the %d-byte budget; the test proves nothing", size, holdBudget)
 		}
 		if n := holdCount(gate); n != 0 {
@@ -462,7 +478,7 @@ func TestWALHoldNeverUnderSnapshotFence(t *testing.T) {
 		if !UpgradeSnapshotPending(ctx, db) {
 			t.Skip("the filesystem cloned the database file; the upgrade was not fenced")
 		}
-		if size := holdWALSize(gate); size <= holdBudget {
+		if size := gate.walSize(); size <= holdBudget {
 			t.Fatalf("WAL of %d bytes is within the %d-byte budget; the test proves nothing", size, holdBudget)
 		}
 		if n := holdCount(gate); n != 0 {
@@ -492,7 +508,7 @@ func TestWALHoldNeverUnderSnapshotFence(t *testing.T) {
 		if err := first.Close(); err != nil {
 			t.Fatal(err)
 		}
-		if size := holdWALSize(gate); size <= holdBudget {
+		if size := gate.walSize(); size <= holdBudget {
 			t.Fatalf("WAL of %d bytes is within the %d-byte budget; the test proves nothing", size, holdBudget)
 		}
 		db, err := openAsServer(ctx, dir, true)
@@ -537,7 +553,7 @@ func TestWALHoldNeverInOpenOrMaintenance(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if size := holdWALSize(gate); size <= holdBudget {
+		if size := gate.walSize(); size <= holdBudget {
 			t.Fatalf("WAL of %d bytes is within the %d-byte budget; the test proves nothing", size, holdBudget)
 		}
 		if n := holdCount(gate); n != 0 {
@@ -551,7 +567,7 @@ func TestWALHoldNeverInOpenOrMaintenance(t *testing.T) {
 		holdBehind(t, db, gate)
 		queued := make(chan error, 1)
 		go func() { queued <- holdChunk(ctx, db) }()
-		awaitHold(gate, 1)
+		awaitHold(t, gate, 1)
 		gate.beginMaintenance(time.Now().Add(time.Hour))
 		defer gate.endMaintenance()
 		if err := <-queued; err != nil {
@@ -582,7 +598,7 @@ func TestWALHoldKeepsNoAdmissionSlot(t *testing.T) {
 		for range backgroundWriters {
 			go func() { parked <- holdChunk(ctx, db) }()
 		}
-		awaitHold(gate, backgroundWriters)
+		awaitHold(t, gate, backgroundWriters)
 		gate.mu.Lock()
 		slots, queued := len(gate.bg), gate.background.Len()
 		gate.mu.Unlock()
@@ -650,7 +666,10 @@ func TestWALHoldKeepsNoAdmissionSlot(t *testing.T) {
 		if err := <-first; err != nil {
 			t.Fatal(err)
 		}
-		awaitHold(gate, 1)
+		if size := gate.walSize(); size <= holdBudget {
+			t.Fatalf("the first chunk left a WAL of %d bytes, within the %d-byte budget: its size is not measured", size, holdBudget)
+		}
+		awaitHold(t, gate, 1)
 		gate.mu.Lock()
 		slots, queued := len(gate.bg), gate.background.Len()
 		gate.mu.Unlock()
@@ -687,7 +706,7 @@ func TestWALHoldEndsAfterReadersOutsidePool(t *testing.T) {
 		holdBehind(t, db, gate)
 		queued := make(chan error, 1)
 		go func() { queued <- holdChunk(ctx, db) }()
-		awaitHold(gate, 1)
+		awaitHold(t, gate, 1)
 		if err := rows.Close(); err != nil {
 			t.Fatal(err)
 		}
@@ -701,7 +720,7 @@ func TestWALHoldEndsAfterReadersOutsidePool(t *testing.T) {
 		holdBehind(t, db, gate)
 		queued := make(chan error, 1)
 		go func() { queued <- holdChunk(ctx, db) }()
-		awaitHold(gate, 1)
+		awaitHold(t, gate, 1)
 		end()
 		// Nothing has happened that the reclaimer hears of.
 		if held, n, settled := holdState(gate); !held || n != 1 || !settled {
@@ -801,7 +820,7 @@ func TestWALHoldFailedReclaimWaitsForAnEvent(t *testing.T) {
 	}
 	pool.closeIdle()
 	holdBehind(t, db, gate)
-	awaitHold(gate, 0)
+	awaitHold(t, gate, 0)
 	// Settled: it waits, so it did not wake itself.
 	before := attempts.Load()
 	if before == 0 {
@@ -838,7 +857,7 @@ func TestWALHoldEndsWithItsPool(t *testing.T) {
 	end := pinOutside(t, path)
 	defer end()
 	holdBehind(t, db, gate)
-	awaitHold(gate, 0)
+	awaitHold(t, gate, 0)
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}

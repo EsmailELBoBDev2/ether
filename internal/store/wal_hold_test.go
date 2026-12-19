@@ -125,7 +125,11 @@ func TestBackgroundChunksKeepWALWithinBudget(t *testing.T) {
 
 	// A reader on a snapshot the WAL still holds keeps it from being
 	// truncated: chunks run until the WAL is over budget, then background
-	// turns are held.
+	// turns are held. The phase starts from an empty WAL, so the reader's
+	// snapshot is in the WAL.
+	if err := CheckpointFull(ctx, db); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO wal_chunks(v) VALUES (zeroblob(10))`); err != nil {
 		t.Fatal(err)
 	}
@@ -141,15 +145,15 @@ func TestBackgroundChunksKeepWALWithinBudget(t *testing.T) {
 	if err := reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM wal_chunks`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	for walSize() <= budget {
+	for i := 0; walHoldOf(gate) == nil; i++ {
+		if size := walSize(); size > budget || int64(i) > 2*budget/(rows*pageSize) {
+			t.Fatalf("WAL of %d bytes after %d chunks, over its %d-byte budget, and background turns are not held", size, i, budget)
+		}
 		if err := chunk(); err != nil {
 			t.Fatal(err)
 		}
 	}
 	held := walHoldOf(gate)
-	if held == nil {
-		t.Fatalf("WAL of %d bytes is over its %d-byte budget, background turns are not held", walSize(), budget)
-	}
 	// Foreground writes and reads do not wait for the WAL: the reader
 	// still pins it, so neither could finish if they did.
 	if _, err := db.ExecContext(ctx, `INSERT INTO wal_chunks(v) VALUES (zeroblob(10))`); err != nil {

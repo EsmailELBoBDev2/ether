@@ -122,6 +122,17 @@ func testVelaBootstrapBoundedQueries(t *testing.T, guideWarming bool) {
 		if size.snapshot {
 			shape = "snapshot"
 		}
+		// Ranking reads the published recommendation models. Publish them
+		// for this catalogue first: otherwise whether a background build
+		// has landed decides which reads a bootstrap makes, not the size.
+		if !size.snapshot {
+			if err := a.personalize.Rebuild(ctx, &core.User{ID: -1}); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.personalize.Rebuild(ctx, viewer); err != nil {
+				t.Fatal(err)
+			}
+		}
 		for _, headers := range headerSets {
 			name := fmt.Sprintf("%s/titles=%d/%s", shape, count, headers.name)
 			t.Run(name, func(t *testing.T) {
@@ -186,6 +197,9 @@ func testVelaBootstrapBoundedQueries(t *testing.T, guideWarming bool) {
 						t.Fatal(err)
 					}
 				}
+				// Each size's first request reads a cold title cache and its
+				// second a warm one, whatever earlier sizes left cached.
+				settleBootstrapFixture(t, a, headers.set == nil)
 				measuredCtx, stats := store.WithQueryStats(ctx)
 				req := httptest.NewRequest("GET", "/vela/v0/bootstrap?limit=100", nil).WithContext(measuredCtx)
 				req.Header.Set("Authorization", "Bearer "+credential)
@@ -230,5 +244,32 @@ func testVelaBootstrapBoundedQueries(t *testing.T, guideWarming bool) {
 				}
 			})
 		}
+	}
+}
+
+// settleBootstrapFixture starts every measurement from the same state: no
+// recommendation build still running from the previous bootstrap, the
+// process-wide overlay and ratings settings loaded (they expire after a few
+// seconds on PostgreSQL), and the title cache cold when coldTitles is set.
+// Otherwise which earlier request warmed a cache decides the count, not the
+// catalogue size.
+func settleBootstrapFixture(t *testing.T, a *App, coldTitles bool) {
+	t.Helper()
+	a.personalize.FlushDebounced()
+	if idle := a.personalize.BackgroundIdle(); idle != nil {
+		select {
+		case <-idle:
+		case <-t.Context().Done():
+			t.Fatal(t.Context().Err())
+		}
+	}
+	if _, err := a.overlays.Settings(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ratings.Settings(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if coldTitles {
+		a.catalog.ClearTitleSnapshots()
 	}
 }

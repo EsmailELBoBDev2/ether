@@ -346,6 +346,13 @@ func (p *sqliteConns) closeIdle() {
 	}
 }
 
+// isClosed reports whether the pool has ended.
+func (p *sqliteConns) isClosed() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.closed
+}
+
 // close ends the pool. Idle connections are closed before it returns; one
 // that is still in use is closed when its checkout is.
 func (p *sqliteConns) close() error {

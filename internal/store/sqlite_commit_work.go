@@ -434,9 +434,16 @@ func (g *writeGate) repairOrphans(work *SQLiteCommitWork) {
 	if pool == nil {
 		return
 	}
-	if db := pool.Value(); db != nil {
-		SubmitOnlineWork(db, work.orphanKey, work.orphanStep)
+	db := pool.Value()
+	if db == nil {
+		return
 	}
+	if conns := sqlitePoolOf(db); conns != nil && conns.isClosed() {
+		// A store closed in this process (a reopen); the next Open names
+		// its own pool, and the startup repair covers the queue until then.
+		return
+	}
+	SubmitOnlineWork(db, work.orphanKey, work.orphanStep)
 }
 
 // workProbes records the probes of one commit: the questions "is anything

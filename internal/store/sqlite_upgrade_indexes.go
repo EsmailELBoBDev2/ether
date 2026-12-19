@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
+	"sync/atomic"
+	"time"
 )
 
 // SQLiteIndex is one independently buildable index in an online upgrade.
@@ -13,6 +16,29 @@ type SQLiteIndex struct {
 	Name string
 	DDL  string
 }
+
+// Building an index on a table that holds rows.
+//
+// SQLite builds an index in one statement that holds the writer from start
+// to commit, and the statement cannot be split. Beta 8 ran each build as a
+// background turn that any queued foreground writer cancelled, and retried
+// it: on a large catalogue the build never once reached its commit while
+// clients wrote, and every writer queued behind each attempt.
+//
+// Each build is now a turn of the online work queue that nothing interrupts
+// (buildIndexTurn):
+//
+//   - A table of at most analyzeCopyRows rows is built with its statistics
+//     in one ordinary background turn.
+//   - A larger table is read first, outside the writer, so the build finds
+//     its pages in memory and holds the writer for CPU work only. Its turn
+//     is admitted only while no foreground writer waits (withSQLiteIdleWriter):
+//     a waiting foreground writer always goes before the next index.
+//
+// One build is one turn, so the writer is never held for more than one
+// index. The index and its statistics commit together (CreateIndexAnalyzed
+// explains why), and the schema is the only cursor: a restart builds what is
+// missing.
 
 // RegisterSQLiteDeferredIndexes adds an online alternative to a version 1
 // index-only migration. Only the original DDL may record the legacy version.
@@ -50,39 +76,279 @@ func DeferredSQLiteIndexesReady(ctx context.Context, db *sql.DB, component strin
 	return false, fmt.Errorf("unknown deferred index component %q", component)
 }
 
-// ApplyDeferredIndex takes a new background writer turn for each missing
-// index. A foreground writer can interrupt the current index without
-// discarding earlier commits.
-func ApplyDeferredIndex(ctx context.Context, db *sql.DB, component string) error {
-	for _, m := range registered() {
-		if m.component != component || m.version != 1 {
-			continue
-		}
-		if len(m.sqliteIndexes) == 0 {
-			return migrateSQLiteSteps(ctx, db, nil, nil, []migration{m})
-		}
-		var legacy bool
-		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE component=? AND version=1)`, component).Scan(&legacy); err != nil || legacy {
-			return err
-		}
-		for _, index := range m.sqliteIndexes {
-			exists, err := sqliteIndexesReady(ctx, db, []SQLiteIndex{index})
-			if err != nil {
-				return err
-			}
-			if !exists {
-				if err := buildDeferredSQLiteIndex(ctx, db, index); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
+// nextDeferredIndex is the first index of component's online set that the
+// schema does not hold yet. ok is false when nothing is left to build: every
+// index is there, or the original migration is recorded.
+func nextDeferredIndex(ctx context.Context, db *sql.DB, m migration) (index SQLiteIndex, ok bool, err error) {
+	var legacy bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE component=? AND version=1)`, m.component).Scan(&legacy); err != nil || legacy {
+		return SQLiteIndex{}, false, err
 	}
-	return fmt.Errorf("unknown deferred index component %q", component)
+	for _, index := range m.sqliteIndexes {
+		exists, err := sqliteIndexExists(ctx, db, index.Name)
+		if err != nil {
+			return SQLiteIndex{}, false, err
+		}
+		if !exists {
+			return index, true, nil
+		}
+	}
+	return SQLiteIndex{}, false, nil
 }
 
-func buildDeferredSQLiteIndex(ctx context.Context, db *sql.DB, index SQLiteIndex) error {
-	return yieldingWrite(ctx, db, func(build context.Context) error {
-		return CreateIndexAnalyzed(build, db, index.Name, index.DDL)
+func deferredIndexMigration(component string) (migration, bool) {
+	for _, m := range registered() {
+		if m.component == component && m.version == 1 {
+			return m, true
+		}
+	}
+	return migration{}, false
+}
+
+// ApplyDeferredIndex builds every missing index of component's online set
+// in the caller, one writer turn each. Tests and offline tools use it; a
+// server queues the same turns as online work (SubmitDeferredIndexes).
+func ApplyDeferredIndex(ctx context.Context, db *sql.DB, component string) error {
+	m, ok := deferredIndexMigration(component)
+	if !ok {
+		return fmt.Errorf("unknown deferred index component %q", component)
+	}
+	if len(m.sqliteIndexes) == 0 {
+		return migrateSQLiteSteps(ctx, db, nil, nil, []migration{m})
+	}
+	for {
+		index, ok, err := nextDeferredIndex(ctx, db, m)
+		if err != nil || !ok {
+			return err
+		}
+		if err := buildIndexTurn(ctx, db, index); err != nil {
+			return err
+		}
+	}
+}
+
+// SubmitDeferredIndexes queues the online index set of component as one unit
+// of online work: one index per turn (buildIndexTurn), never interrupted.
+// ready is asked before every turn; while it says no, the unit ends without
+// building, and the caller submits it again once it would say yes. built runs
+// once every index is there. It never blocks and never builds in the caller.
+func SubmitDeferredIndexes(db *sql.DB, component string, ready func(context.Context) bool, built func(context.Context) error) {
+	submitOnlineTurn(db, "deferred indexes "+component, func(ctx context.Context, db *sql.DB) (bool, error) {
+		if ready != nil && !ready(ctx) {
+			return true, nil
+		}
+		m, ok := deferredIndexMigration(component)
+		if !ok || len(m.sqliteIndexes) == 0 {
+			return true, fmt.Errorf("unknown deferred index component %q", component)
+		}
+		index, ok, err := nextDeferredIndex(ctx, db, m)
+		if err != nil {
+			return false, err
+		}
+		if !ok {
+			if built != nil {
+				return true, built(ctx)
+			}
+			return true, nil
+		}
+		return false, buildIndexTurn(ctx, db, index)
 	})
+}
+
+// IndexBuilds counts the index builds of this process's online work on one
+// database file: Built committed an index, Interrupted ended without one
+// because something took the build's turn away. The design keeps
+// Interrupted at zero; it is counted so that a test can say so.
+type IndexBuilds struct {
+	Built, Interrupted int64
+}
+
+type indexBuildCounts struct {
+	built, interrupted atomic.Int64
+}
+
+// OnlineIndexBuilds reports db's index builds since its file was first
+// opened by this process. It is zero for PostgreSQL and in-memory databases.
+func OnlineIndexBuilds(ctx context.Context, db *sql.DB) IndexBuilds {
+	gate := gateOfDB(ctx, db)
+	if gate == nil {
+		return IndexBuilds{}
+	}
+	return IndexBuilds{Built: gate.indexBuilds.built.Load(), Interrupted: gate.indexBuilds.interrupted.Load()}
+}
+
+// indexBuildTarget is the table an index statement builds on and the shape
+// of what it reads there (indexShape).
+func indexBuildTarget(ddl string) (table, shape string, err error) {
+	pieces := sqlStatements(ddl)
+	if len(pieces) == 1 {
+		if match := onlineCreateIndex.FindStringSubmatch(pieces[0]); match != nil {
+			shape = indexShape(match[3])
+			if table = indexTable(shape); table != "" {
+				return table, shape, nil
+			}
+		}
+	}
+	return "", "", fmt.Errorf("store: %.80q is not a plain CREATE INDEX", ddl)
+}
+
+// buildIndexTurn builds one index and its statistics in one writer turn that
+// nothing interrupts but the end of ctx. A large table is read first,
+// holding nothing, and its turn waits until no foreground writer does. It
+// logs one line per index built.
+func buildIndexTurn(ctx context.Context, db *sql.DB, index SQLiteIndex) error {
+	table, shape, err := indexBuildTarget(index.DDL)
+	if err != nil {
+		return err
+	}
+	exists, err := sqliteIndexExists(ctx, db, index.Name)
+	if err != nil || exists {
+		return err
+	}
+	var rows int64
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM `+quoteIdent(table)+` LIMIT ?)`, analyzeCopyRows+1).Scan(&rows); err != nil {
+		return fmt.Errorf("count %s: %w", table, err)
+	}
+	turn := ctx
+	if rows > analyzeCopyRows {
+		if rows, err = preReadIndexTable(ctx, db, table, shape); err != nil {
+			return fmt.Errorf("read %s before building %s: %w", table, index.Name, err)
+		}
+		turn = withSQLiteIdleWriter(ctx)
+	}
+	gate := gateOfDB(ctx, db)
+	var held time.Duration
+	var built bool
+	_, err = runOnlineStep(turn, db, func(ctx context.Context, tx *sql.Tx) (bool, error) {
+		began := time.Now()
+		defer func() { held = time.Since(began) }()
+		// The schema may have changed while the turn waited.
+		if exists, err := sqliteIndexExists(ctx, tx, index.Name); err != nil || exists {
+			return true, err
+		}
+		// Writers that queue behind the build wait for it rather than
+		// failing at the usual ten seconds.
+		gate.extendHeld(time.Now().Add(maintenanceHold))
+		if err := createIndexAnalyzedTx(ctx, tx, index); err != nil {
+			return false, err
+		}
+		built = true
+		return true, nil
+	})
+	if gate != nil {
+		switch {
+		case err == nil && built:
+			gate.indexBuilds.built.Add(1)
+		case err != nil && writeInterrupted(err) && ctx.Err() == nil:
+			gate.indexBuilds.interrupted.Add(1)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("build index %s: %w", index.Name, err)
+	}
+	if built {
+		storeLog().Info("store: built an index", "table", table, "index", index.Name, "rows", rows, "held", held.Round(time.Millisecond))
+	}
+	return nil
+}
+
+// createIndexAnalyzedTx is CreateIndexAnalyzed inside the caller's
+// transaction: the index and statistics from every one of its rows. The
+// connection's analysis limit is put back before the transaction ends.
+func createIndexAnalyzedTx(ctx context.Context, tx *sql.Tx, index SQLiteIndex) (err error) {
+	var limit int
+	if err := tx.QueryRowContext(ctx, `PRAGMA analysis_limit`).Scan(&limit); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `PRAGMA analysis_limit=0`); err != nil {
+		return err
+	}
+	defer func() {
+		if _, rerr := tx.ExecContext(context.WithoutCancel(ctx), fmt.Sprintf(`PRAGMA analysis_limit=%d`, limit)); err == nil {
+			err = rerr
+		}
+	}()
+	if _, err := tx.ExecContext(ctx, index.DDL); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `ANALYZE `+quoteIdent(index.Name)); err != nil {
+		return fmt.Errorf("analyze %s: %w", index.Name, err)
+	}
+	return nil
+}
+
+// preReadBatch is how many rows one read of preReadIndexTable covers. Each
+// batch is a read transaction of its own, so a long read never keeps the WAL
+// from being checkpointed.
+const preReadBatch = 4096
+
+// preReadIndexTable reads every row of table that an index of shape reads,
+// with the columns it reads, holding no writer: the pages are in memory when
+// the build takes its turn. It returns the number of rows in table.
+func preReadIndexTable(ctx context.Context, db *sql.DB, table, shape string) (int64, error) {
+	var withoutRowid int
+	if err := db.QueryRowContext(ctx, `SELECT wr FROM pragma_table_list WHERE schema='main' AND name=?`, table).Scan(&withoutRowid); err != nil {
+		return 0, err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT name FROM pragma_table_xinfo(?) WHERE hidden IN (0,2,3)`, table)
+	if err != nil {
+		return 0, err
+	}
+	var read []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		if mentionsIdentifier(shape, strings.ToLower(name)) {
+			read = append(read, "max("+quoteIdent(name)+")")
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	columns := ""
+	if len(read) != 0 {
+		columns = "," + strings.Join(read, ",")
+	}
+	from := quoteIdent(table)
+	if withoutRowid != 0 {
+		// Without a rowid there is no cheap position to resume from: one
+		// read covers the table.
+		var count int64
+		err := db.QueryRowContext(ctx, `SELECT COUNT(*)`+columns+` FROM `+from+` NOT INDEXED`).Scan(scanCount(&count, len(read))...)
+		return count, err
+	}
+	var total int64
+	var after any
+	for {
+		var count int64
+		var last sql.NullInt64
+		where := ""
+		args := []any{preReadBatch}
+		if after != nil {
+			where = ` WHERE rowid>?`
+			args = []any{after, preReadBatch}
+		}
+		dest := append([]any{&count, &last}, scanCount(new(int64), len(read))[1:]...)
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*),MAX(rowid)`+columns+` FROM (SELECT rowid,* FROM `+from+` NOT INDEXED`+where+` ORDER BY rowid LIMIT ?)`, args...).Scan(dest...); err != nil {
+			return 0, err
+		}
+		total += count
+		if count < preReadBatch || !last.Valid {
+			return total, nil
+		}
+		after = last.Int64
+	}
+}
+
+// scanCount is a destination for a COUNT(*) followed by n values to discard.
+func scanCount(count *int64, n int) []any {
+	dest := []any{count}
+	for range n {
+		dest = append(dest, new(any))
+	}
+	return dest
 }

@@ -27,6 +27,12 @@ import (
 //     tools use it; a server never does.
 type OnlineStep func(ctx context.Context, tx *sql.Tx) (done bool, err error)
 
+// onlineUnit is one turn of a unit of online work. Most units are an
+// OnlineStep, one background-writer transaction per turn (runOnlineStep).
+// An index build reads its table first, holding nothing, and then takes one
+// writer turn of its own (buildIndexTurn), still through runOnlineStep.
+type onlineUnit func(ctx context.Context, db *sql.DB) (done bool, err error)
+
 // OnlineSource submits the work its durable progress shows as unfinished.
 // It may read a bounded number of rows and must not write.
 type OnlineSource func(ctx context.Context, db *sql.DB) error
@@ -48,7 +54,7 @@ func onlineRetryDelay(failures int) time.Duration {
 type onlineWork struct {
 	mu     sync.Mutex
 	order  []string
-	steps  map[string]OnlineStep
+	steps  map[string]onlineUnit
 	failed map[string]int
 	// failure is what the last attempt of a unit failed with. It is cleared
 	// by the first attempt that succeeds.
@@ -77,7 +83,7 @@ func onlineWorkOf(db *sql.DB) *onlineWork {
 		return w.(*onlineWork)
 	}
 	w, _ := onlineWorks.LoadOrStore(db, &onlineWork{
-		steps: make(map[string]OnlineStep), failed: make(map[string]int), failure: make(map[string]error),
+		steps: make(map[string]onlineUnit), failed: make(map[string]int), failure: make(map[string]error),
 		retryAt: make(map[string]time.Time),
 		wake:    make(chan struct{}, 1), changed: make(chan struct{}),
 	})
@@ -109,6 +115,17 @@ func RegisterOnlineSource(name string, resume OnlineSource) {
 // already queued keeps its place. A key that is running is queued once more,
 // because the caller may have committed state the running step has passed.
 func SubmitOnlineWork(db *sql.DB, key string, step OnlineStep) {
+	if step == nil {
+		return
+	}
+	submitOnlineTurn(db, key, func(ctx context.Context, db *sql.DB) (bool, error) {
+		return runOnlineStep(ctx, db, step)
+	})
+}
+
+// submitOnlineTurn is SubmitOnlineWork for a unit that takes its writer turns
+// itself.
+func submitOnlineTurn(db *sql.DB, key string, step onlineUnit) {
 	if db == nil || key == "" || step == nil {
 		return
 	}
@@ -165,7 +182,7 @@ func ServeOnlineWork(ctx context.Context, db *sql.DB, report func(key string, er
 			timer.Stop()
 			continue
 		}
-		done, err := runOnlineStep(ctx, db, step)
+		done, err := step(ctx, db)
 		if err != nil && ctx.Err() == nil {
 			report(key, err)
 		}
@@ -232,7 +249,7 @@ func DrainOnlineWork(ctx context.Context, db *sql.DB) error {
 		if step == nil {
 			continue
 		}
-		done, err := runOnlineStep(ctx, db, step)
+		done, err := step(ctx, db)
 		w.finish(key, done, err)
 		if err != nil {
 			return err
@@ -258,7 +275,7 @@ func runOnlineStep(ctx context.Context, db *sql.DB, step OnlineStep) (bool, erro
 
 // take reserves the first unit that is due. now-insensitive callers pass
 // ignoreDelay. Without a due unit it returns the wait until the next one.
-func (w *onlineWork) take(now time.Time, ignoreDelay bool) (string, OnlineStep, time.Duration) {
+func (w *onlineWork) take(now time.Time, ignoreDelay bool) (string, onlineUnit, time.Duration) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.running != "" {

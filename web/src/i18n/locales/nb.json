@@ -3302,10 +3302,6 @@
     "other": "{count} titler fordelt på {rows} rader"
   },
   "m_06dc2e2fd1555c": "Kan nå på nettverket ditt: {hosts}",
-  "m_06dc538b98118d": {
-    "one": "{count} databaseindeks mangler. Ether bygger den opp på nytt så snart databasen er ferdig med indeksarbeidet den holder på med, og noe kan gå tregere til da.",
-    "other": "{count} databaseindekser mangler. Ether bygger dem opp på nytt så snart databasen er ferdig med indeksarbeidet den holder på med, og noe kan gå tregere til da."
-  },
   "m_06dc5804d9c769": "Last opp fil",
   "m_06dcde0e8b1a14": "Det er ingen aldersgrense. Velg bibliotektilgang separat nedenfor.",
   "m_06dd1de234dfbc": "Vanligvis avvises adresser på eget nettverk ved installasjon av programtillegg fra lenke. Når dette er på for installasjonen, kan Ether hente filene fra adressen og registrere at tillegget kan nå sin egen lokale vert. Link-lokale metadataadresser forblir blokkert.",
@@ -3789,6 +3785,7 @@
   "m_07eb5a50d55727": "Samle varsler og send dem sammen. 0 sender hvert varsel med en gang.",
   "m_07ec12ffde358d": "Slå på hvis seere ofte starter titler uten undertekster på sitt språk. La ellers stå av.",
   "m_07ed6a0b7435e6": "En av disse",
+  "m_07edc0c81293ff": "I kø bak en annen indeksoppbygging",
   "m_07ef02fccb8c83": "Gjenopprett når ingen ser på",
   "m_07f038b8d95a05": "Ser hvem som ser på (seere du velger)",
   "m_07f09aa61f18db": "Hver time",
@@ -6868,7 +6865,6 @@
   "m_0e7d0390535f56": "Maksimum MB per minutt",
   "m_0e7d5772662683": "Skjul filmer som allerede finnes på denne serveren, i {app}-apper. En serie blir værende i Ether til denne serveren har alle episodene som er sendt.",
   "m_0e7d73e58ddf68": "Lim inn guidelenken i EPG-feltet.",
-  "m_0e7e006e0c31aa": "Venter på å bygge opp manglende indekser på nytt",
   "m_0e7e53f8f36e94": "Behold 50 GiB med mindre diskplassen er knapp eller du vil ha en større hylle.",
   "m_0e7ec772cbc10a": "Ingen regler ennå. Alt vises.",
   "m_0e7eee667c6433": "Holi",
@@ -13197,6 +13193,10 @@
   "m_1b8b83bbc164b6": "Livstegn utilgjengelig",
   "m_1b8c5abda37f0f": "Ether-tjenesten kan ikke skrive til installasjonsmappen sin, så installer den nye versjonen manuelt.",
   "m_1b8d369ae23df1": "Publiserer den offentlige adressen din til plex.tv.",
+  "m_1b8d4c8d2b0f2f": {
+    "one": "{count} databaseindeks mangler. En annen indeksoppbygging kjører i databasen. Ether bygger den opp på nytt så snart den er ferdig, eller ved neste databasekontroll hvis den stopper. Noe kan gå tregere til da.",
+    "other": "{count} databaseindekser mangler. En annen indeksoppbygging kjører i databasen. Ether bygger dem opp på nytt så snart den er ferdig, eller ved neste databasekontroll hvis den stopper. Noe kan gå tregere til da."
+  },
   "m_1b9036be731808": "En enhet eller app som ikke kan dekode 4K, eller en skjerm med lavere oppløsning enn appen oppgir.",
   "m_1b907707665213": "Servere med eget domene og sertifikat.",
   "m_1b90e44b07407d": "Kanalene og programoppføringene fjernes fra Direkte-TV.",

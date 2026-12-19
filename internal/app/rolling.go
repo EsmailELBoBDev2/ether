@@ -234,6 +234,11 @@ func (a *App) runDeferredPostgresIndexes(ctx context.Context) {
 	if a.clustered() {
 		gate = startupMigrationsGate(a.cluster.Self().ID, a.cfg.Get().Database.DeferMigrations, clusterLiveAfter, time.Now)
 	}
+	// A missing-index repair that finds another index build running stops
+	// at once (store.RepairMissingIndexes); whoever held the session starts
+	// the next pass. This node does it each time it releases the session.
+	store.OnIndexBuildReleased(a.db, a.repairMissingIndexes)
+	defer store.OnIndexBuildReleased(a.db, nil)
 	store.RunDeferredPostgresIndexes(ctx, a.db, gate, a.log)
 	if a.catalog != nil {
 		a.catalog.RunPostgresPersonTitleRank(ctx)
@@ -242,12 +247,13 @@ func (a *App) runDeferredPostgresIndexes(ctx context.Context) {
 	if ctx.Err() == nil {
 		// The console drops its progress line now rather than at its next poll.
 		a.publishDashboard()
-		if store.UpgradeProgress(ctx, a.db).Steps != 0 {
-			// An upgrade finished: the indexes the database should have and
-			// lacks are rebuilt, once.
-			a.repairMissingIndexes()
-		}
+		// The open released the migration lock and the upgrade work above
+		// is done: the indexes the database should have and lacks are
+		// rebuilt, once.
+		a.repairMissingIndexes()
 	}
+	// The hook stays until the server stops.
+	<-ctx.Done()
 }
 
 // startupMigrationsGate defers migrations with incompatible data changes

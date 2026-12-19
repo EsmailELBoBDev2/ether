@@ -3428,12 +3428,6 @@
     "other": "{count} titulů v {rows} řadách"
   },
   "m_06dc2e2fd1555c": "Může přistupovat ve vaší síti: {hosts}",
-  "m_06dc538b98118d": {
-    "one": "Chybí {count} index databáze. Ether ho obnoví, jakmile databáze dokončí práci s indexy, kterou právě provádí, a do té doby může být něco pomalejší.",
-    "few": "Chybí {count} indexy databáze. Ether je obnoví, jakmile databáze dokončí práci s indexy, kterou právě provádí, a do té doby může být něco pomalejší.",
-    "many": "Chybí {count} indexu databáze. Ether je obnoví, jakmile databáze dokončí práci s indexy, kterou právě provádí, a do té doby může být něco pomalejší.",
-    "other": "Chybí {count} indexů databáze. Ether je obnoví, jakmile databáze dokončí práci s indexy, kterou právě provádí, a do té doby může být něco pomalejší."
-  },
   "m_06dc5804d9c769": "Nahrát soubor",
   "m_06dcde0e8b1a14": "Věkový limit není nastaven. Přístup ke knihovnám nastavte samostatně níže.",
   "m_06dd1de234dfbc": "Instalace doplňku z odkazu obvykle odmítá adresy ve vaší vlastní síti. Zapnutím pro tuto instalaci Ether soubory z adresy načte a zaznamená, že doplněk může používat svého místního hostitele. Místní adresy metadat vázané na segment sítě zůstanou blokované.",
@@ -3939,6 +3933,7 @@
   "m_07eb5a50d55727": "Shromažďovat upozornění a odeslat je společně. 0 odešle každé okamžitě.",
   "m_07ec12ffde358d": "Zapněte, pokud diváci často spouštějí tituly bez titulků ve svém jazyce. Jinak ponechte vypnuté.",
   "m_07ed6a0b7435e6": "Kterákoli z těchto",
+  "m_07edc0c81293ff": "Ve frontě za jiným sestavováním indexu",
   "m_07ef02fccb8c83": "Obnovit, až nikdo nebude sledovat",
   "m_07f038b8d95a05": "Vidí, kdo sleduje (vámi vybraní diváci)",
   "m_07f09aa61f18db": "Každou hodinu",
@@ -7140,7 +7135,6 @@
   "m_0e7d0390535f56": "Maximum MB za minutu",
   "m_0e7d5772662683": "Skryjte v aplikacích {app} filmy, které už tento server má. Seriál zůstane v Etheru, dokud tento server nebude mít všechny odvysílané díly.",
   "m_0e7d73e58ddf68": "Vložte odkaz na průvodce do pole EPG.",
-  "m_0e7e006e0c31aa": "Čeká se na obnovu chybějících indexů",
   "m_0e7e53f8f36e94": "Ponechte 50 GiB, pokud nemáte málo místa na disku nebo nechcete větší nabídku.",
   "m_0e7ec772cbc10a": "Zatím žádná pravidla. Vše se zobrazuje.",
   "m_0e7eee667c6433": "Holi",
@@ -13730,6 +13724,12 @@
   "m_1b8b83bbc164b6": "Signál dostupnosti není k dispozici",
   "m_1b8c5abda37f0f": "Služba Ether nemůže zapisovat do své instalační složky, takže novou verzi nainstalujte ručně.",
   "m_1b8d369ae23df1": "Publikuje vaši veřejnou adresu na plex.tv.",
+  "m_1b8d4c8d2b0f2f": {
+    "one": "Chybí {count} index databáze. V databázi právě probíhá jiné sestavování indexu. Ether ho obnoví, jakmile skončí, nebo při příští kontrole databáze, pokud se zastaví. Do té doby může být něco pomalejší.",
+    "few": "Chybí {count} indexy databáze. V databázi právě probíhá jiné sestavování indexu. Ether je obnoví, jakmile skončí, nebo při příští kontrole databáze, pokud se zastaví. Do té doby může být něco pomalejší.",
+    "many": "Chybí {count} indexu databáze. V databázi právě probíhá jiné sestavování indexu. Ether je obnoví, jakmile skončí, nebo při příští kontrole databáze, pokud se zastaví. Do té doby může být něco pomalejší.",
+    "other": "Chybí {count} indexů databáze. V databázi právě probíhá jiné sestavování indexu. Ether je obnoví, jakmile skončí, nebo při příští kontrole databáze, pokud se zastaví. Do té doby může být něco pomalejší."
+  },
   "m_1b9036be731808": "Zařízení či aplikace neumí dekódovat 4K nebo má obrazovka menší rozlišení, než aplikace hlásí.",
   "m_1b907707665213": "Servery s vlastní doménou a certifikátem.",
   "m_1b90e44b07407d": "Jeho kanály a jejich pořady se odstraní ze Živé TV.",

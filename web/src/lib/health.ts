@@ -1062,7 +1062,7 @@ function upgradeActivityLabel(activity: string): string {
 /**
  * While Ether rebuilds database indexes of its own that went missing (an
  * owner may have dropped them as unused), the line says which one, or that
- * the rebuild waits for other index work on the database to finish. A build
+ * the rebuild is queued behind another index build on the database. A build
  * that failed is a warning, worded for when Ether tries it again: SQLite
  * retries by itself, PostgreSQL at the next database check. Neither replaces
  * a line that reports a problem of its own.
@@ -1095,15 +1095,15 @@ function withIndexRepair(item: HealthItem | null, v: Record<string, unknown>): H
       details: [failed, ...state],
       note: t("If this does not clear up, report it with the details shown here."),
     };
-  if (!name && repair.waiting === true)
+  if (!name && repair.queued === true)
     return {
       ...base,
       level: "ok",
-      statusLabel: t("Waiting to rebuild missing indexes"),
+      statusLabel: t("Queued behind another index build"),
       summary: tn(
         missing,
-        "{count} database index is missing. Ether rebuilds it as soon as the database finishes the index work it is doing now, and some things may be slower until then.",
-        "{count} database indexes are missing. Ether rebuilds them as soon as the database finishes the index work it is doing now, and some things may be slower until then.",
+        "{count} database index is missing. Another index build is running on the database. Ether rebuilds it as soon as that build finishes, or at the next database check if that build stops. Some things may be slower until then.",
+        "{count} database indexes are missing. Another index build is running on the database. Ether rebuilds them as soon as that build finishes, or at the next database check if that build stops. Some things may be slower until then.",
       ),
       details: state,
     };

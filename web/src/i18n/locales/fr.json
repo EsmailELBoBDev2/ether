@@ -3365,11 +3365,6 @@
     "other": "{count} titres sur {rows} rangées"
   },
   "m_06dc2e2fd1555c": "Peut joindre sur votre réseau : {hosts}",
-  "m_06dc538b98118d": {
-    "one": "{count} index de la base de données manque. Ether le reconstruira dès que la base de données aura terminé le travail sur les index en cours, et certaines choses peuvent être plus lentes d’ici là.",
-    "many": "{count} index de la base de données manquent. Ether les reconstruira dès que la base de données aura terminé le travail sur les index en cours, et certaines choses peuvent être plus lentes d’ici là.",
-    "other": "{count} index de la base de données manquent. Ether les reconstruira dès que la base de données aura terminé le travail sur les index en cours, et certaines choses peuvent être plus lentes d’ici là."
-  },
   "m_06dc5804d9c769": "Téléverser un fichier",
   "m_06dcde0e8b1a14": "Aucune limite d’âge. Choisissez séparément l’accès aux bibliothèques ci-dessous.",
   "m_06dd1de234dfbc": "Ether refuse normalement les adresses de votre réseau lorsque vous installez une extension par un lien. En activant ce réglage pour cette installation, vous l’autorisez à y récupérer les fichiers de l’extension et à noter que celle-ci peut joindre son propre hôte local. Les adresses locales de liaison qui exposent des métadonnées restent bloquées.",
@@ -3864,6 +3859,7 @@
   "m_07eb5a50d55727": "Regroupe les alertes et les envoie ensemble. 0 envoie chacune immédiatement.",
   "m_07ec12ffde358d": "Activez cette option si les spectateurs lancent souvent un titre sans sous-titre dans leur langue. Sinon, laissez-la désactivée.",
   "m_07ed6a0b7435e6": "L'un de ceux-ci",
+  "m_07edc0c81293ff": "En attente derrière une autre construction d’index",
   "m_07ef02fccb8c83": "Restaurer quand personne ne regarde",
   "m_07f038b8d95a05": "Voit qui regarde (spectateurs de votre choix)",
   "m_07f09aa61f18db": "Toutes les heures",
@@ -7003,7 +6999,6 @@
   "m_0e7d0390535f56": "Maximum de Mo par minute",
   "m_0e7d5772662683": "Masquez dans les applications {app} les films déjà présents sur ce serveur. Une série reste dans Ether tant que ce serveur ne possède pas tous les épisodes diffusés.",
   "m_0e7d73e58ddf68": "Collez le lien du guide dans le champ EPG.",
-  "m_0e7e006e0c31aa": "En attente de la reconstruction des index manquants",
   "m_0e7e53f8f36e94": "Gardez 50 GiB, sauf si le disque manque de place ou si vous voulez télécharger plus de titres à l’avance.",
   "m_0e7ec772cbc10a": "Pas encore de règles. Tout est affiché.",
   "m_0e7eee667c6433": "Holi",
@@ -13458,6 +13453,11 @@
   "m_1b8b83bbc164b6": "Signal de vie indisponible",
   "m_1b8c5abda37f0f": "Le service Ether ne peut pas écrire dans son dossier d’installation : installez la nouvelle version à la main.",
   "m_1b8d369ae23df1": "Publie votre adresse publique sur plex.tv.",
+  "m_1b8d4c8d2b0f2f": {
+    "one": "{count} index de la base de données manque. Une autre construction d’index est en cours dans la base de données. Ether le reconstruira dès qu’elle sera terminée, ou lors de la prochaine vérification de la base de données si elle s’arrête. Certaines choses peuvent être plus lentes d’ici là.",
+    "many": "{count} index de la base de données manquent. Une autre construction d’index est en cours dans la base de données. Ether les reconstruira dès qu’elle sera terminée, ou lors de la prochaine vérification de la base de données si elle s’arrête. Certaines choses peuvent être plus lentes d’ici là.",
+    "other": "{count} index de la base de données manquent. Une autre construction d’index est en cours dans la base de données. Ether les reconstruira dès qu’elle sera terminée, ou lors de la prochaine vérification de la base de données si elle s’arrête. Certaines choses peuvent être plus lentes d’ici là."
+  },
   "m_1b9036be731808": "Pour un appareil ou une application qui ne peut pas décoder la 4K, ou un écran dont la résolution est inférieure à celle annoncée par l’application.",
   "m_1b907707665213": "Serveurs qui disposent de leur propre domaine et certificat.",
   "m_1b90e44b07407d": "Ses chaînes et leurs programmes sont retirés de la télévision en direct.",

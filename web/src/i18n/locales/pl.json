@@ -3428,12 +3428,6 @@
     "other": "{count} tytułu w {rows} rzędach"
   },
   "m_06dc2e2fd1555c": "Może łączyć się w twojej sieci z: {hosts}",
-  "m_06dc538b98118d": {
-    "one": "Brakuje {count} indeksu bazy danych. Ether odbuduje go, gdy tylko baza danych skończy bieżącą pracę z indeksami, a do tego czasu niektóre rzeczy mogą działać wolniej.",
-    "few": "Brakuje {count} indeksów bazy danych. Ether odbuduje je, gdy tylko baza danych skończy bieżącą pracę z indeksami, a do tego czasu niektóre rzeczy mogą działać wolniej.",
-    "many": "Brakuje {count} indeksów bazy danych. Ether odbuduje je, gdy tylko baza danych skończy bieżącą pracę z indeksami, a do tego czasu niektóre rzeczy mogą działać wolniej.",
-    "other": "Brakuje {count} indeksu bazy danych. Ether odbuduje je, gdy tylko baza danych skończy bieżącą pracę z indeksami, a do tego czasu niektóre rzeczy mogą działać wolniej."
-  },
   "m_06dc5804d9c769": "Prześlij plik",
   "m_06dcde0e8b1a14": "Nie ustawiono limitu wieku. Wybierz dostęp do bibliotek osobno poniżej.",
   "m_06dd1de234dfbc": "Przy instalowaniu wtyczki z linku Ether zwykle odrzuca adresy w Twojej sieci. Włącz tę opcję na czas instalacji, aby Ether mógł pobrać pliki z tego adresu i zapamiętać, że wtyczka może łączyć się z własnym hostem w sieci lokalnej. Adresy metadanych lokalne dla łącza pozostają zablokowane.",
@@ -3939,6 +3933,7 @@
   "m_07eb5a50d55727": "Zbieraj alerty i wysyłaj je razem. 0 wysyła każdy od razu.",
   "m_07ec12ffde358d": "Włącz, jeśli widzowie często rozpoczynają odtwarzanie bez napisów w swoim języku. W przeciwnym razie zostaw wyłączone.",
   "m_07ed6a0b7435e6": "Dowolne z tych",
+  "m_07edc0c81293ff": "W kolejce za innym budowaniem indeksu",
   "m_07ef02fccb8c83": "Przywróć, gdy nikt nie ogląda",
   "m_07f038b8d95a05": "Widzi, kto ogląda (wybrani widzowie)",
   "m_07f09aa61f18db": "Co godzinę",
@@ -7140,7 +7135,6 @@
   "m_0e7d0390535f56": "Maksimum MB na minutę",
   "m_0e7d5772662683": "Ukryj w aplikacjach {app} filmy, które są już na tym serwerze. Serial pozostaje w Ether, dopóki na tym serwerze nie znajdą się wszystkie wyemitowane odcinki.",
   "m_0e7d73e58ddf68": "Wklej link do przewodnika w polu EPG.",
-  "m_0e7e006e0c31aa": "Oczekiwanie na odbudowę brakujących indeksów",
   "m_0e7e53f8f36e94": "Zostaw 50 GiB, chyba że brakuje miejsca lub chcesz większą półkę.",
   "m_0e7ec772cbc10a": "Nie ma jeszcze reguł. Wszystko jest widoczne.",
   "m_0e7eee667c6433": "Holi",
@@ -13730,6 +13724,12 @@
   "m_1b8b83bbc164b6": "Sygnał aktywności niedostępny",
   "m_1b8c5abda37f0f": "Usługa Ether nie może zapisywać w swoim folderze instalacyjnym, więc zainstaluj nową wersję ręcznie.",
   "m_1b8d369ae23df1": "Publikuje Twój adres publiczny w plex.tv.",
+  "m_1b8d4c8d2b0f2f": {
+    "one": "Brakuje {count} indeksu bazy danych. W bazie danych trwa inne budowanie indeksu. Ether odbuduje go, gdy tylko się skończy, lub przy następnym sprawdzeniu bazy danych, jeśli się zatrzyma. Do tego czasu niektóre rzeczy mogą działać wolniej.",
+    "few": "Brakuje {count} indeksów bazy danych. W bazie danych trwa inne budowanie indeksu. Ether odbuduje je, gdy tylko się skończy, lub przy następnym sprawdzeniu bazy danych, jeśli się zatrzyma. Do tego czasu niektóre rzeczy mogą działać wolniej.",
+    "many": "Brakuje {count} indeksów bazy danych. W bazie danych trwa inne budowanie indeksu. Ether odbuduje je, gdy tylko się skończy, lub przy następnym sprawdzeniu bazy danych, jeśli się zatrzyma. Do tego czasu niektóre rzeczy mogą działać wolniej.",
+    "other": "Brakuje {count} indeksu bazy danych. W bazie danych trwa inne budowanie indeksu. Ether odbuduje je, gdy tylko się skończy, lub przy następnym sprawdzeniu bazy danych, jeśli się zatrzyma. Do tego czasu niektóre rzeczy mogą działać wolniej."
+  },
   "m_1b9036be731808": "Urządzenie lub aplikacja, które nie dekodują 4K, albo ekran o niższej rozdzielczości, niż podaje aplikacja.",
   "m_1b907707665213": "Serwery z własną domeną i certyfikatem.",
   "m_1b90e44b07407d": "Jego kanały i ich wpisy programu zostaną usunięte z telewizji na żywo.",

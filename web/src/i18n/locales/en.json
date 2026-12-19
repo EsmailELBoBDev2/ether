@@ -3305,10 +3305,6 @@
     "other": "{count} titles across {rows} rows"
   },
   "m_06dc2e2fd1555c": "May reach on your network: {hosts}",
-  "m_06dc538b98118d": {
-    "one": "{count} database index is missing. Ether rebuilds it as soon as the database finishes the index work it is doing now, and some things may be slower until then.",
-    "other": "{count} database indexes are missing. Ether rebuilds them as soon as the database finishes the index work it is doing now, and some things may be slower until then."
-  },
   "m_06dc5804d9c769": "Upload file",
   "m_06dcde0e8b1a14": "No rating limit is set. Choose library access separately below.",
   "m_06dd1de234dfbc": "Installing a plugin from a link normally refuses addresses on your own network. Turning this on for this install lets Ether fetch the plugin's files from that address, and records that the plugin may reach its own local host. Link-local metadata addresses stay blocked.",
@@ -3792,6 +3788,7 @@
   "m_07eb5a50d55727": "Collect alerts and send them together. 0 sends each one right away.",
   "m_07ec12ffde358d": "Turn on if viewers often start titles with no subtitle in their language; leave off otherwise.",
   "m_07ed6a0b7435e6": "Any of these",
+  "m_07edc0c81293ff": "Queued behind another index build",
   "m_07ef02fccb8c83": "Restore when idle",
   "m_07f038b8d95a05": "Sees who is watching (viewers you choose)",
   "m_07f09aa61f18db": "Every hour",
@@ -6875,7 +6872,6 @@
   "m_0e7d0390535f56": "Maximum MB per minute",
   "m_0e7d5772662683": "Hide movies this server already has from {app} apps. A show stays in Ether until this server has every aired episode.",
   "m_0e7d73e58ddf68": "Paste the guide link into the EPG field.",
-  "m_0e7e006e0c31aa": "Waiting to rebuild missing indexes",
   "m_0e7e53f8f36e94": "Leave at 50 GiB unless disk is tight or you want a bigger shelf.",
   "m_0e7ec772cbc10a": "No rules yet. Everything is shown.",
   "m_0e7eee667c6433": "Holi",
@@ -13212,6 +13208,10 @@
   "m_1b8b83bbc164b6": "Heartbeat unavailable",
   "m_1b8c5abda37f0f": "The Ether service can't write to its install folder, so install the new version by hand.",
   "m_1b8d369ae23df1": "Publishes your public address to plex.tv.",
+  "m_1b8d4c8d2b0f2f": {
+    "one": "{count} database index is missing. Another index build is running on the database. Ether rebuilds it as soon as that build finishes, or at the next database check if that build stops. Some things may be slower until then.",
+    "other": "{count} database indexes are missing. Another index build is running on the database. Ether rebuilds them as soon as that build finishes, or at the next database check if that build stops. Some things may be slower until then."
+  },
   "m_1b9036be731808": "A device or app that cannot decode 4K, or a screen that is lower resolution than its app claims.",
   "m_1b907707665213": "Servers with their own domain and certificate.",
   "m_1b90e44b07407d": "Its channels and their listings are removed from Live TV.",

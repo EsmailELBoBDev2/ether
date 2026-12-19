@@ -3365,11 +3365,6 @@
     "other": "{count} títulos en {rows} filas"
   },
   "m_06dc2e2fd1555c": "Puede acceder en tu red a: {hosts}",
-  "m_06dc538b98118d": {
-    "one": "Falta {count} índice de la base de datos. Ether lo reconstruirá en cuanto la base de datos termine el trabajo con índices que está haciendo ahora, y algunas cosas pueden ir más lentas hasta entonces.",
-    "many": "Faltan {count} índices de la base de datos. Ether los reconstruirá en cuanto la base de datos termine el trabajo con índices que está haciendo ahora, y algunas cosas pueden ir más lentas hasta entonces.",
-    "other": "Faltan {count} índices de la base de datos. Ether los reconstruirá en cuanto la base de datos termine el trabajo con índices que está haciendo ahora, y algunas cosas pueden ir más lentas hasta entonces."
-  },
   "m_06dc5804d9c769": "Subir archivo",
   "m_06dcde0e8b1a14": "No hay límite de edad. Elige por separado las bibliotecas a continuación.",
   "m_06dd1de234dfbc": "Por defecto, instalar una extensión por enlace rechaza las direcciones de tu red local. Para esta instalación, la opción permite que Ether obtenga los archivos de esa dirección y registra que la extensión puede acceder a su propio equipo local. Las direcciones de enlace local de servicios de metadatos siguen bloqueadas.",
@@ -3864,6 +3859,7 @@
   "m_07eb5a50d55727": "Reúne las alertas y las envía juntas. 0 envía cada una de inmediato.",
   "m_07ec12ffde358d": "Actívalo si a menudo se reproducen títulos sin subtítulos en el idioma preferido. Si no, déjalo desactivado.",
   "m_07ed6a0b7435e6": "Cualquiera de estos",
+  "m_07edc0c81293ff": "En cola tras otra creación de índices",
   "m_07ef02fccb8c83": "Restaurar cuando nadie esté viendo",
   "m_07f038b8d95a05": "Ve quién está viendo contenido (los espectadores que elijas)",
   "m_07f09aa61f18db": "Cada hora",
@@ -7003,7 +6999,6 @@
   "m_0e7d0390535f56": "MB máximos por minuto",
   "m_0e7d5772662683": "Oculta en las apps de {app} las películas que ya tiene este servidor. Las series siguen en Ether hasta que este servidor tiene todos los episodios emitidos.",
   "m_0e7d73e58ddf68": "Pega el enlace de la guía en el campo EPG.",
-  "m_0e7e006e0c31aa": "Esperando para reconstruir los índices que faltan",
   "m_0e7e53f8f36e94": "Mantén 50 GiB salvo que falte espacio o quieras guardar más títulos completos.",
   "m_0e7ec772cbc10a": "Aún no hay reglas. Todo se muestra.",
   "m_0e7eee667c6433": "holi",
@@ -13458,6 +13453,11 @@
   "m_1b8b83bbc164b6": "Latido no disponible",
   "m_1b8c5abda37f0f": "El servicio de Ether no puede escribir en su carpeta de instalación, así que instala la versión nueva a mano.",
   "m_1b8d369ae23df1": "Publica tu dirección pública en plex.tv.",
+  "m_1b8d4c8d2b0f2f": {
+    "one": "Falta {count} índice de la base de datos. Hay otra creación de índices en curso en la base de datos. Ether lo reconstruirá en cuanto termine, o en la próxima comprobación de la base de datos si se detiene. Algunas cosas pueden ir más lentas hasta entonces.",
+    "many": "Faltan {count} índices de la base de datos. Hay otra creación de índices en curso en la base de datos. Ether los reconstruirá en cuanto termine, o en la próxima comprobación de la base de datos si se detiene. Algunas cosas pueden ir más lentas hasta entonces.",
+    "other": "Faltan {count} índices de la base de datos. Hay otra creación de índices en curso en la base de datos. Ether los reconstruirá en cuanto termine, o en la próxima comprobación de la base de datos si se detiene. Algunas cosas pueden ir más lentas hasta entonces."
+  },
   "m_1b9036be731808": "Para un dispositivo que no decodifica 4K o para una pantalla con menos resolución de la que indica la aplicación.",
   "m_1b907707665213": "Servidores con un dominio y certificado propios.",
   "m_1b90e44b07407d": "Sus canales y su programación se eliminan de TV en directo.",

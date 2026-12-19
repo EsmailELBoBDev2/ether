@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"unicode"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -110,7 +111,25 @@ func PostgresIndexValid(ctx context.Context, db Querier, name string) (bool, err
 // excludes migrations, and its database-wide lock serializes builders that
 // can wait on each other's snapshots even across schemas. Both locks survive
 // the internal transactions of CREATE INDEX CONCURRENTLY.
+//
+// It never waits for a session another builder holds: a builder that
+// blocked on the lock would hold a snapshot the holder's concurrent build
+// waits for, and PostgreSQL would end one of them as a deadlock. Instead,
+// once this process releases the session it runs what OnIndexBuildReleased
+// registered for db, so work that found the session taken is picked up by
+// the builder that held it.
 func TryPostgresIndexBuild(ctx context.Context, db *sql.DB, build func(*sql.Conn) error) (bool, error) {
+	return tryPostgresIndexBuild(ctx, db, true, build)
+}
+
+func tryPostgresIndexBuild(ctx context.Context, db *sql.DB, announce bool, build func(*sql.Conn) error) (bool, error) {
+	held := false
+	defer func() {
+		// After the session is closed and its locks are released.
+		if held && announce {
+			indexBuildReleased(db)
+		}
+	}()
 	conn, err := BackgroundDB(db).Conn(ctx)
 	if err != nil {
 		return false, err
@@ -122,6 +141,9 @@ func TryPostgresIndexBuild(ctx context.Context, db *sql.DB, build func(*sql.Conn
 		// Discard the session to release the lock and its lock_timeout setting,
 		// including when cancellation leaves the lock acquisition uncertain.
 		defer conn.Raw(func(any) error { return driver.ErrBadConn })
+		// Release the locks before the session is discarded, so that whoever
+		// is told the session is free finds it free.
+		defer conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock_all()`)
 	}
 	if err != nil || !acquired {
 		return false, err
@@ -129,6 +151,7 @@ func TryPostgresIndexBuild(ctx context.Context, db *sql.DB, build func(*sql.Conn
 	if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(CAST(? AS BIGINT))`, lockHash("background-index-build")).Scan(&acquired); err != nil || !acquired {
 		return false, err
 	}
+	held = true
 	if _, err := conn.ExecContext(ctx, `SET lock_timeout = '500ms'`); err != nil {
 		return false, err
 	}
@@ -138,6 +161,29 @@ func TryPostgresIndexBuild(ctx context.Context, db *sql.DB, build func(*sql.Conn
 		return false, nil
 	}
 	return err == nil, err
+}
+
+var indexBuildReleasedHooks sync.Map // *sql.DB -> func()
+
+// OnIndexBuildReleased registers released to run, in its own goroutine, each
+// time this process releases the index-build session of db
+// (TryPostgresIndexBuild) after holding it; nil removes it. The server
+// starts a missing-index repair pass with it: a pass that found the session
+// taken stopped at once, and the builder that held it picks the work up.
+func OnIndexBuildReleased(db *sql.DB, released func()) {
+	for _, pool := range []*sql.DB{db, BackgroundDB(db)} {
+		if released == nil {
+			indexBuildReleasedHooks.Delete(pool)
+		} else {
+			indexBuildReleasedHooks.Store(pool, released)
+		}
+	}
+}
+
+func indexBuildReleased(db *sql.DB) {
+	if v, ok := indexBuildReleasedHooks.Load(db); ok {
+		go v.(func())()
+	}
 }
 
 // DropPostgresIndex removes index name with DROP INDEX CONCURRENTLY, in the

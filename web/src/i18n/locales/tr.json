@@ -3302,10 +3302,6 @@
     "other": "{count} başlık {rows} sırada"
   },
   "m_06dc2e2fd1555c": "Ağınızda ulaşabileceği adresler: {hosts}",
-  "m_06dc538b98118d": {
-    "one": "{count} veritabanı dizini eksik. Ether, veritabanı şu anda yaptığı dizin işini bitirir bitirmez onu yeniden oluşturur; o zamana kadar bazı şeyler daha yavaş olabilir.",
-    "other": "{count} veritabanı dizini eksik. Ether, veritabanı şu anda yaptığı dizin işini bitirir bitirmez bunları yeniden oluşturur; o zamana kadar bazı şeyler daha yavaş olabilir."
-  },
   "m_06dc5804d9c769": "Dosya yükle",
   "m_06dcde0e8b1a14": "Yaş sınırı ayarlanmadı. Kitaplık erişimini aşağıda ayrı olarak seçin.",
   "m_06dd1de234dfbc": "Ether, bağlantıdan eklenti kurarken normalde kendi ağınızdaki adresleri reddeder. Bu kurulum için ayarı açarsanız eklenti dosyaları belirtilen adresten alınır ve eklentinin kendi yerel sunucusuna erişebileceği kaydedilir. Bağlantı yereli üst veri adresleri engellenmeye devam eder.",
@@ -3789,6 +3785,7 @@
   "m_07eb5a50d55727": "Uyarıları toplayıp birlikte gönderin. 0, her birini hemen gönderir.",
   "m_07ec12ffde358d": "İzleyiciler sık sık kendi dillerinde altyazı olmadan oynatmaya başlıyorsa açın. Değilse kapalı bırakın.",
   "m_07ed6a0b7435e6": "Bunlardan herhangi biri",
+  "m_07edc0c81293ff": "Başka bir dizin oluşturma işleminin ardından sırada",
   "m_07ef02fccb8c83": "Kimse izlemediğinde geri yükle",
   "m_07f038b8d95a05": "Kimin izlediğini görür (seçtiğiniz izleyiciler)",
   "m_07f09aa61f18db": "Her saat",
@@ -6859,7 +6856,6 @@
   "m_0e7d0390535f56": "Dakika başına maksimum MB",
   "m_0e7d5772662683": "Bu sunucuda zaten bulunan filmleri {app} uygulamalarında gizleyin. Bir dizi, bu sunucuda yayımlanmış tüm bölümleri bulunana kadar Ether’da görünür.",
   "m_0e7d73e58ddf68": "Rehber bağlantısını EPG alanına yapıştırın.",
-  "m_0e7e006e0c31aa": "Eksik dizinlerin yeniden oluşturulması bekleniyor",
   "m_0e7e53f8f36e94": "Diskte yer az değilse ve daha büyük bir raf istemiyorsanız 50 GiB değerini koruyun.",
   "m_0e7ec772cbc10a": "Henüz kural yok. Her şey gösteriliyor.",
   "m_0e7eee667c6433": "Holi",
@@ -13185,6 +13181,10 @@
   "m_1b8b83bbc164b6": "Yaşam sinyali kullanılamıyor",
   "m_1b8c5abda37f0f": "Ether hizmeti yükleme klasörüne yazamıyor, bu yüzden yeni sürümü elle yükleyin.",
   "m_1b8d369ae23df1": "Genel adresinizi plex.tv'de yayımlar.",
+  "m_1b8d4c8d2b0f2f": {
+    "one": "{count} veritabanı dizini eksik. Veritabanında başka bir dizin oluşturma işlemi sürüyor. Ether, bu işlem biter bitmez onu yeniden oluşturur; işlem durursa bir sonraki veritabanı denetiminde oluşturur. O zamana kadar bazı şeyler daha yavaş olabilir.",
+    "other": "{count} veritabanı dizini eksik. Veritabanında başka bir dizin oluşturma işlemi sürüyor. Ether, bu işlem biter bitmez bunları yeniden oluşturur; işlem durursa bir sonraki veritabanı denetiminde oluşturur. O zamana kadar bazı şeyler daha yavaş olabilir."
+  },
   "m_1b9036be731808": "4K görüntüyü çözemeyen bir cihaz veya uygulama ya da uygulamanın bildirdiğinden düşük çözünürlükte bir ekran.",
   "m_1b907707665213": "Kendi alan adı ve sertifikası olan sunucular.",
   "m_1b90e44b07407d": "Kanalları ve programları Canlı TV'den kaldırılır.",

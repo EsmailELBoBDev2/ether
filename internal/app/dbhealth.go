@@ -51,25 +51,29 @@ type databaseHealth struct {
 }
 
 // databaseIndexRepair names the indexes being rebuilt: Missing is how many
-// are left, Rebuilding the one being built now ("" between builds), Waiting
-// set while the next build waits for another index build to finish (on
-// PostgreSQL one runs at a time, perhaps on another node), Failed
-// "name: cause" of the last build that failed (PostgreSQL tries it again at
-// the next database check, SQLite shortly by itself).
+// are left, Rebuilding the one being built now ("" between builds), Queued
+// set when the rebuild found another index build running on the database
+// (PostgreSQL builds one at a time, perhaps on another node) and waits for
+// it to finish, Failed "name: cause" of the last build that failed
+// (PostgreSQL tries it again at the next database check, SQLite shortly by
+// itself).
 type databaseIndexRepair struct {
 	Missing    int    `json:"missing"`
 	Rebuilding string `json:"rebuilding,omitempty"`
-	Waiting    bool   `json:"waiting,omitempty"`
+	Queued     bool   `json:"queued,omitempty"`
 	Failed     string `json:"failed,omitempty"`
 }
 
 func (a *App) databaseIndexRepair() *databaseIndexRepair {
-	// Counted in memory; this reads no rows.
-	status := store.IndexRepair(a.db)
+	// Counted in memory; while queued, one read of pg_index for the
+	// indexes still missing, which another node may have built.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	status := store.IndexRepair(ctx, a.db)
 	if !status.Pending() {
 		return nil
 	}
-	return &databaseIndexRepair{Missing: len(status.Missing), Rebuilding: status.Rebuilding, Waiting: status.Waiting, Failed: status.Failed}
+	return &databaseIndexRepair{Missing: len(status.Missing), Rebuilding: status.Rebuilding, Queued: status.Queued, Failed: status.Failed}
 }
 
 // repairMissingIndexes rebuilds, as background work, the indexes Ether

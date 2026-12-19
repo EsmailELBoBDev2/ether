@@ -122,7 +122,7 @@ func TestMissingIndexesRebuilt(t *testing.T) {
 	if missing, err := store.MissingIndexes(ctx, db); err != nil || len(missing) != 0 {
 		t.Fatalf("after repair: %v, %v", missing, err)
 	}
-	if status := store.IndexRepair(db); status.Pending() || status.Failed != "" {
+	if status := store.IndexRepair(ctx, db); status.Pending() || status.Failed != "" {
 		t.Fatalf("repair status %+v", status)
 	}
 	after, err := store.SchemaIndexManifest(ctx, db)
@@ -189,7 +189,7 @@ func TestMissingIndexesRebuiltOnAServerDatabase(t *testing.T) {
 	if after := indexCount(t, db, "catalog_titles"); after != before {
 		t.Fatalf("catalog_titles had %d indexes, has %d after the repair", before, after)
 	}
-	if status := store.IndexRepair(db); status.Pending() || status.Failed != "" || status.Rebuilding != "" {
+	if status := store.IndexRepair(ctx, db); status.Pending() || status.Failed != "" || status.Rebuilding != "" {
 		t.Fatalf("repair status %+v", status)
 	}
 }
@@ -372,9 +372,13 @@ func sqliteIndexExists(t *testing.T, db *sql.DB, name string) bool {
 // index swap replaces, lets a repair pass find it missing, and only then
 // records the swap, as swapTitleIndexes does right before it drops that
 // index. The pass must check again before the build and leave it dropped,
-// and still rebuild the other missing index. On PostgreSQL another builder
-// holds the index-build session meanwhile: the pass says it waits, never
-// that it rebuilds.
+// and still rebuild the other missing indexes.
+//
+// On PostgreSQL another builder holds the index-build session meanwhile. The
+// pass stops at once and says it is queued, never that it rebuilds; the
+// queued list follows the live schema (an index another node builds drops
+// out of it); and releasing the session starts the pass that finishes the
+// work (store.OnIndexBuildReleased), with no wait and no timer.
 func TestIndexRepairChecksEachIndexAgainBeforeItsBuild(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -395,6 +399,12 @@ func TestIndexRepairChecksEachIndexAgainBeforeItsBuild(t *testing.T) {
 		}
 	}
 	if store.DialectOf(db) == store.Postgres {
+		passes := make(chan error, 4)
+		store.OnIndexBuildReleased(db, func() {
+			_, err := store.RepairMissingIndexes(ctx, db, quietLog())
+			passes <- err
+		})
+		defer store.OnIndexBuildReleased(db, nil)
 		held, release := make(chan struct{}), make(chan struct{})
 		released := false
 		defer func() {
@@ -412,25 +422,21 @@ func TestIndexRepairChecksEachIndexAgainBeforeItsBuild(t *testing.T) {
 			holder <- err
 		}()
 		<-held
-		done := make(chan error, 1)
-		go func() {
-			_, err := store.RepairMissingIndexes(ctx, db, quietLog())
-			done <- err
-		}()
-		for status := store.IndexRepair(db); !status.Waiting; status = store.IndexRepair(db) {
-			if status.Rebuilding != "" {
-				t.Fatalf("the pass says it rebuilds %s while another builder holds the session", status.Rebuilding)
-			}
-			select {
-			case <-ctx.Done():
-				t.Fatal("the pass never said it waits for the other builder")
-			case <-time.After(10 * time.Millisecond):
-			}
+		// The session is taken: the pass returns at once, queued. A fresh
+		// schema also lacks the playlist lookup its leader builds after
+		// start.
+		if n, err := store.RepairMissingIndexes(ctx, db, quietLog()); err != nil || n != 3 {
+			t.Fatalf("repair: %d, %v", n, err)
 		}
-		// A fresh schema also lacks the playlist lookup its leader builds
-		// after start.
-		if status := store.IndexRepair(db); status.Rebuilding != "" || len(status.Missing) != 3 {
-			t.Fatalf("waiting: status %+v", status)
+		if status := store.IndexRepair(ctx, db); !status.Queued || status.Rebuilding != "" || len(status.Missing) != 3 {
+			t.Fatalf("queued: status %+v", status)
+		}
+		// Another node builds one of them: the queued list follows.
+		if _, err := db.ExecContext(ctx, `CREATE INDEX catalog_search_postings_key ON catalog_search_postings(key,gram,tier)`); err != nil {
+			t.Fatal(err)
+		}
+		if status := store.IndexRepair(ctx, db); !status.Queued || len(status.Missing) != 2 || slices.Contains(status.Missing, "catalog_search_postings_key") {
+			t.Fatalf("after another node built catalog_search_postings_key: status %+v", status)
 		}
 		swap()
 		close(release)
@@ -438,8 +444,17 @@ func TestIndexRepairChecksEachIndexAgainBeforeItsBuild(t *testing.T) {
 		if err := <-holder; err != nil {
 			t.Fatal(err)
 		}
-		if err := <-done; err != nil {
-			t.Fatal(err)
+		// The holder's release starts the pass that finishes the work.
+		select {
+		case err := <-passes:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-ctx.Done():
+			t.Fatal("releasing the index-build session started no repair pass")
+		}
+		if valid, err := store.PostgresIndexValid(ctx, db, "plugin_item_members_by_member"); err != nil || !valid {
+			t.Fatalf("the pass the release started did not build plugin_item_members_by_member (%v)", err)
 		}
 	} else {
 		if n, err := store.RepairMissingIndexes(ctx, db, quietLog()); err != nil || n != 2 {
@@ -464,7 +479,7 @@ func TestIndexRepairChecksEachIndexAgainBeforeItsBuild(t *testing.T) {
 	if !names["catalog_search_postings_key"] {
 		t.Fatal("the repair did not rebuild catalog_search_postings_key")
 	}
-	if status := store.IndexRepair(db); status.Pending() || status.Failed != "" || status.Rebuilding != "" || status.Waiting {
+	if status := store.IndexRepair(ctx, db); status.Pending() || status.Failed != "" || status.Rebuilding != "" || status.Queued {
 		t.Fatalf("repair status %+v", status)
 	}
 }

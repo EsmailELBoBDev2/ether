@@ -21,6 +21,16 @@ func versionIdentity(v frontend.ReleaseVariant) string {
 	return v.Release.ID
 }
 
+// orderPlexVersionMenu keeps Auto first and sorts configured Plex menus by
+// resolution descending, ready before fetch, and filled before placeholders.
+// Synthetic test menus without KindAutoVersionID retain their authored order.
+func orderPlexVersionMenu(versions []frontend.ReleaseVariant) []frontend.ReleaseVariant {
+	if len(versions) <= 1 || versions[0].ID != frontend.KindAutoVersionID {
+		return versions
+	}
+	return quality.OrderedVersionMenu(versions)
+}
+
 type slotMediaRender func(context.Context, map[frontend.VariantRef]int64) []model.Media
 
 // slotMediaPage collects the exact pairs used by a rendered page, then
@@ -254,19 +264,24 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	}
 	out := make([]model.Media, 0, len(versions))
 	usedLabels := make(map[string]bool, len(versions))
-	compactLabels := make(map[string]bool, len(versions))
 	plexWeb := strings.EqualFold(pr.Product, "Plex Web")
 	webCopyOnly := s.webVideoEncodeDisabled(pr, caps)
 	configuredAuto := len(versions) > 0 && versions[0].ID == frontend.KindAutoVersionID
-	compactMenu := len(versions) > 1 && streams && compactPlexVersionMenu(pr) &&
+	compactMenu := len(versions) > 1 && streams &&
+		!s.isPluginMusicTitle(ctx, t.Key, t) && t.MediaClass != frontend.MediaClassMusic &&
+		compactPlexVersionMenu(pr) &&
 		(webCopyOnly || configuredAuto || slices.ContainsFunc(versions, hasVersionAvailability))
+	var compactEntries []compactPlexMenuEntry
+	if compactMenu {
+		compactEntries = make([]compactPlexMenuEntry, 0, len(versions))
+	}
 	// A plain Watch uses Android's own Media ranking. Expose only Auto as
 	// a delivery candidate before admission. The picker still gets each
 	// issued ID, Part key, source resolution and known source bitrate.
 	mobileAutoOnly := (mobileDetail || mobileQueue) && (ps == nil && !pin.frozen || ps != nil && ps.PreparedOnly) &&
 		selected == int64(t.Key) && len(versions) > 1 && configuredAuto
 	usedFiles := make(map[string]bool, len(versions))
-	appleTV := strings.EqualFold(pr.Product, "Plex for Apple TV")
+	appleTV := plexAppleTVClient(pr)
 	htmlTV := plexSmartTVClient(pr)
 	_, hasReleaseChoices := s.svc().variants.(frontend.ReleaseChoiceSource)
 	stored := selection{}
@@ -496,10 +511,18 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			if probedVideo && !labelVariant.FixedLabel && !listedChoice {
 				labelVariant.Release.Info = probedReleaseInfo(labelVariant.Release, claimed, labelVariant.Info)
 			}
-			compactPlexVersionTitle(pr, t.Key, &m, labelVariant, compactLabels, webPickerOnly)
+			compactEntries = append(compactEntries, compactPlexMenuEntry{
+				variant:             labelVariant,
+				raw:                 raw,
+				labelResolutionOnly: webPickerOnly,
+			})
+		} else {
+			omitUnknownVersionStreamRates(&m)
 		}
-		omitUnknownVersionStreamRates(&m)
 		out = append(out, m)
+	}
+	if compactMenu {
+		applyCompactPlexVersionMenu(pr, t.Key, out, compactEntries)
 	}
 	// A settings list is issued only by detail/queue. Hubs and batch lookups
 	// project the same configured slots without creating per-client flow rows.
@@ -509,9 +532,64 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	return out
 }
 
-// These Plex pickers append their own resolution to the Media title.
+// plexAppleTVClient identifies the official Plex Apple TV / tvOS player.
+func plexAppleTVClient(pr *Request) bool {
+	if pr == nil {
+		return false
+	}
+	product := strings.ToLower(strings.TrimSpace(pr.Product))
+	platform := strings.ToLower(strings.TrimSpace(pr.Platform))
+	return product == "plex for apple tv" || (product == "plex" && platform == "tvos")
+}
+
+// plexNativePickerClient identifies Bedrock and native mobile/TV players that
+// append "- <videoResolution>" on the left and "<bitrate> • <codec>" on the right.
+func plexNativePickerClient(pr *Request) bool {
+	if pr == nil {
+		return false
+	}
+	return plexAndroidClient(pr) || plexIOSClient(pr) || plexAppleTVClient(pr) ||
+		strings.EqualFold(strings.TrimSpace(pr.Product), "Plex for Meta Quest")
+}
+
+// plexDesktopWebClient identifies Plex desktop and HTPC shells built on the
+// Plex Web UI bundle.
+func plexDesktopWebClient(pr *Request) bool {
+	if pr == nil {
+		return false
+	}
+	product := strings.ToLower(strings.TrimSpace(pr.Product))
+	switch product {
+	case "plex for windows", "plex for mac", "plex for macos", "plex for linux",
+		"plex desktop", "plex media player", "plex htpc":
+		return true
+	}
+	return strings.HasPrefix(product, "plex htpc")
+}
+
+// plexWebPickerClient identifies Plex Web and web-shell desktop players that
+// omit missing bitrates cleanly rather than formatting them as "0 Kps".
+func plexWebPickerClient(pr *Request) bool {
+	return browserClient(pr) || plexDesktopWebClient(pr)
+}
+
+// plexClientAppendsResolution reports whether the requesting Plex client's own
+// Watch Version / Play Version menu renders Media.videoResolution itself.
+func plexClientAppendsResolution(pr *Request) bool {
+	return plexNativePickerClient(pr) || plexWebPickerClient(pr) || plexSmartTVClient(pr)
+}
+
+// compactPlexVersionMenu enables compact, phone-budgeted Watch Version labels
+// for identified Plex clients while preserving Plezy, library tools, and
+// anonymous legacy test fixtures.
 func compactPlexVersionMenu(pr *Request) bool {
-	return plexAndroidClient(pr) || plexIOSClient(pr) || strings.EqualFold(pr.Product, "Plex for Apple TV") || strings.EqualFold(pr.Product, "Plex Web")
+	if pr == nil || plezyClient(pr) || libraryToolClient(pr) {
+		return false
+	}
+	return plexClientAppendsResolution(pr) ||
+		strings.TrimSpace(pr.Product) != "" ||
+		strings.TrimSpace(pr.Platform) != "" ||
+		strings.TrimSpace(pr.ProfileName) != ""
 }
 
 func (s *Server) webVideoEncodeDisabled(pr *Request, caps frontend.ClientCaps) bool {
@@ -522,53 +600,134 @@ func (s *Server) webVideoEncodeDisabled(pr *Request, caps frontend.ClientCaps) b
 	return caps.NoVideoTranscode || transcode.VideoTranscodingOff() || transcode.VideoEncodeBlocked()
 }
 
-func compactPlexVersionTitle(pr *Request, key frontend.RatingKey, m *model.Media, v frontend.ReleaseVariant, used map[string]bool, labelResolutionOnly bool) {
-	resolution := ""
-	if video := v.Info.Video(); !v.Info.Estimated && video != nil {
-		resolution = videoResolution(video.Width, video.Height)
+type compactPlexMenuEntry struct {
+	variant             frontend.ReleaseVariant
+	raw                 frontend.MediaInfo
+	labelResolutionOnly bool
+}
+
+func applyCompactPlexVersionMenu(pr *Request, key frontend.RatingKey, media []model.Media, entries []compactPlexMenuEntry) {
+	if len(entries) == 0 || len(media) < len(entries) {
+		return
 	}
-	if !placeholderSlot(v) && v.Release.Info.Height == 0 {
-		v.Release.Info.Height = quality.VersionReleaseInfo(v.Release.Name).Height
-	}
-	if resolution == "" {
-		resolution = videoResolution(0, v.Release.Info.Height)
-	}
-	if resolution == "" {
-		resolution = m.VideoResolution
-	}
-	if resolution == "" && !strings.EqualFold(pr.Product, "Plex Web") {
-		// The native pickers otherwise append an empty resolution suffix.
-		resolution = "unknown"
-	}
-	m.VideoResolution = resolution
-	if labelResolutionOnly || (resolution == "4k" && strings.EqualFold(pr.Product, "Plex Web") && !v.Auto &&
-		placeholderSlot(v) && v.Info.Estimated && !v.Info.HasPlayableMedia()) {
-		// Web can show the tier in the title without using it for playback.
-		m.VideoResolution = ""
-	}
-	if v.Availability == "" && v.Release.GrantedLocalFile() {
-		v.Availability = frontend.VersionInstant
-	}
-	// When Web has no resolution field, the title carries the search tier.
-	label := quality.CompactVersionMenuLabel(v, pr.RowLocale, m.VideoResolution, true, used)
-	attr := "title"
+	appendsRes := plexClientAppendsResolution(pr)
+	nativePicker := plexNativePickerClient(pr)
+	webPicker := plexWebPickerClient(pr)
+	plexWeb := pr != nil && strings.EqualFold(pr.Product, "Plex Web")
 	// iOS queues carry full source titles alongside the picker label.
 	iosQueue := plexIOSClient(pr) && pr.versionFlowKey == key && pr.catalogueDetailKey != key
-	if iosQueue {
-		attr = "displayTitle"
-	}
-	hasLabel := false
-	for i := range m.Extra {
-		if m.Extra[i].Name == attr {
-			hasLabel = true
+
+	rows := make([]quality.VersionMenuRow, len(entries))
+	for i, entry := range entries {
+		m := &media[i]
+		v := entry.variant
+		resolution := ""
+		if video := v.Info.Video(); !v.Info.Estimated && video != nil {
+			resolution = videoResolution(video.Width, video.Height)
 		}
-		if m.Extra[i].Name == attr || m.Extra[i].Name == "displayTitle" {
+		if !placeholderSlot(v) && v.Release.Info.Height == 0 && v.Release.Name != "" {
+			v.Release.Info.Height = quality.VersionReleaseInfo(v.Release.Name).Height
+		}
+		if resolution == "" {
+			resolution = videoResolution(0, v.Release.Info.Height)
+		}
+		if resolution == "" {
+			resolution = m.VideoResolution
+		}
+		if resolution == "" && nativePicker {
+			// The native pickers otherwise append an empty resolution suffix.
+			resolution = "unknown"
+		}
+		m.VideoResolution = resolution
+		if entry.labelResolutionOnly || (resolution == "4k" && plexWeb && !v.Auto &&
+			placeholderSlot(v) && v.Info.Estimated && !v.Info.HasPlayableMedia()) {
+			// Web can show the tier in the title without using it for playback.
+			m.VideoResolution = ""
+		}
+		if (v.Availability == "" || v.Availability == frontend.VersionFetch) && v.Release.GrantedLocalFile() {
+			v.Availability = frontend.VersionInstant
+		}
+		if !webPicker && m.Bitrate <= 0 {
+			if rate := fallbackPlexVersionBitrateKbps(v, entry.raw, resolution, m.Duration); rate > 0 {
+				m.Bitrate = rate
+				if len(m.Part) > 0 {
+					m.Part[0].Bitrate = rate
+				}
+			}
+		}
+		suffix := ""
+		if appendsRes && m.VideoResolution != "" && m.VideoResolution != "unknown" {
+			suffix = m.VideoResolution
+		}
+		rows[i] = quality.VersionMenuRow{
+			Variant:          v,
+			ResolutionSuffix: suffix,
+		}
+	}
+
+	labels := quality.CompactVersionMenuLabels(rows, pr.RowLocale)
+	for i, label := range labels {
+		m := &media[i]
+		setCompactPlexMediaTitle(m, label, iosQueue)
+		omitUnknownVersionStreamRates(m)
+	}
+}
+
+func setCompactPlexMediaTitle(m *model.Media, label string, iosQueue bool) {
+	if iosQueue {
+		if label == "" {
+			m.Extra = slices.DeleteFunc(m.Extra, func(a model.Attr) bool {
+				return a.Name == "displayTitle"
+			})
+			return
+		}
+		for i := range m.Extra {
+			if m.Extra[i].Name == "displayTitle" {
+				m.Extra[i].Value = label
+				return
+			}
+		}
+		m.Extra = append(m.Extra, model.A("displayTitle", label))
+		return
+	}
+	if label == "" {
+		m.Extra = slices.DeleteFunc(m.Extra, func(a model.Attr) bool {
+			return a.Name == "title" || a.Name == "displayTitle"
+		})
+		return
+	}
+	hasTitle := false
+	for i := range m.Extra {
+		if m.Extra[i].Name == "title" {
+			hasTitle = true
+		}
+		if m.Extra[i].Name == "title" || m.Extra[i].Name == "displayTitle" {
 			m.Extra[i].Value = label
 		}
 	}
-	if !hasLabel {
-		m.Extra = append(m.Extra, model.A(attr, label))
+	if !hasTitle {
+		m.Extra = append(m.Extra, model.A("title", label))
 	}
+}
+
+func fallbackPlexVersionBitrateKbps(v frontend.ReleaseVariant, raw frontend.MediaInfo, resolution string, durationMs int64) int {
+	if v.CachedDisplayBitrateKbps > 0 {
+		return v.CachedDisplayBitrateKbps
+	}
+	if !placeholderSlot(v) && durationMs > 0 {
+		if rate := v.DisplayBitrateKbps(time.Duration(durationMs) * time.Millisecond); rate > 0 {
+			return rate
+		}
+	}
+	if !placeholderSlot(v) && raw.BitrateKbps > 0 {
+		if !raw.SyntheticBitrate {
+			return raw.BitrateKbps
+		}
+		if video := raw.Video(); video != nil && videoResolution(video.Width, video.Height) == resolution {
+			return raw.BitrateKbps
+		}
+	}
+	return quality.TypicalVersionBitrateKbps(v, resolution)
 }
 
 // The saved selector identifies a logical slot even if its current pick has
@@ -647,7 +806,7 @@ func (p *playIdentities) extendFrozenAutoSlots(k playIdentityKey, tail []fronten
 		return nil
 	}
 	if len(e.variants) == 1 {
-		e.variants = append(e.variants, cloneVariants(tail)...)
+		e.variants = orderPlexVersionMenu(append(e.variants, cloneVariants(tail)...))
 	}
 	return cloneVariants(e.variants)
 }

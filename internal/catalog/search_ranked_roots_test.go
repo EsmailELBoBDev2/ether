@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func TestRankedRootsApplyEligibilityBeforeCut(t *testing.T) {
@@ -399,13 +400,31 @@ func TestStoredPostingsSkipWithinBandPopularityUpdatesAndCrossBands(t *testing.T
 	}, upsertOpts{detail: true, browsable: true}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.db.ExecContext(ctx, `
+	// Count every posting row update with a row-level trigger on both engines.
+	tallySQL := `
 		CREATE TEMP TABLE posting_write_tally(updates INTEGER NOT NULL);
 		INSERT INTO posting_write_tally(updates) VALUES (0);
 		CREATE TEMP TRIGGER tally_posting_updates AFTER UPDATE ON catalog_search_postings BEGIN
 			UPDATE posting_write_tally SET updates = updates + 1;
 		END;
-	`); err != nil {
+	`
+	if store.DialectOf(c.db) == store.Postgres {
+		// PostgreSQL temp tables are per session and the pool spans sessions,
+		// so the tally is a regular table in the test database.
+		tallySQL = `
+		CREATE TABLE posting_write_tally(updates INTEGER NOT NULL);
+		INSERT INTO posting_write_tally(updates) VALUES (0);
+		CREATE FUNCTION tally_posting_update() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			UPDATE posting_write_tally SET updates = updates + 1;
+			RETURN NULL;
+		END;
+		$$;
+		CREATE TRIGGER tally_posting_updates AFTER UPDATE ON catalog_search_postings
+			FOR EACH ROW EXECUTE FUNCTION tally_posting_update();
+	`
+	}
+	if _, err := c.db.ExecContext(ctx, tallySQL); err != nil {
 		t.Fatal(err)
 	}
 	// Within-band daily popularity update must perform zero posting writes while

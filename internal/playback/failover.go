@@ -34,7 +34,6 @@ import (
 
 type deferGenerationFillsKey struct{}
 type unreadableInputRecoveryKey struct{}
-type setAsideSlowKey struct{}
 
 func withDeferredGenerationFills(ctx context.Context) context.Context {
 	return context.WithValue(ctx, deferGenerationFillsKey{}, true)
@@ -180,7 +179,8 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 		return nil, nil, false, nil
 	}
 	offer := core.PlaybackVersionOffer(ctx, prefer)
-	if res != nil && ((!s.exact && !m.ownerChoiceCovers(s, res.Release.ID) && m.isResolutionStale(s.ident.key, res)) ||
+	if res != nil && ((!s.exact && isAutoVersionSelector(prefer) && !(continuing && fromResume) &&
+		!m.ownerChoiceCovers(s, res.Release.ID) && m.isResolutionStale(s.ident.key, res)) ||
 		(core.IsExplicitVersionSlotSelector(prefer) && offer.ID != "" && offer.ID != res.Release.ID)) {
 		return nil, nil, false, nil
 	}
@@ -417,21 +417,9 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 				current := m.effectiveResolveUser(ctx, s.user)
 				u = &current
 			}
-			req := core.ResolveRequest{Title: s.title, Client: s.caps, User: u, Prefer: s.prefer, Exclude: slices.Clone(preparedTried)}
-			m.mu.Lock()
-			ids, _, rels := m.staleExclusionsLocked(s.ident.key, "", m.now())
-			for _, id := range ids {
-				if !slices.Contains(req.Exclude, id) {
-					req.Exclude = append(req.Exclude, id)
-				}
-			}
-			req.ExcludeReleases = append(req.ExcludeReleases, rels...)
-			for id := range m.openFailures[s.ident.key] {
-				if !slices.Contains(req.Exclude, id) {
-					req.Exclude = append(req.Exclude, id)
-				}
-			}
-			m.mu.Unlock()
+			req, _, _ := m.sourceSelectionExclusions(core.ResolveRequest{
+				Title: s.title, Client: s.caps, User: u, Prefer: s.prefer, Exclude: preparedTried,
+			}, s.ident.key, "")
 			resolveCtx := releasehealth.WithLookupBudget(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback))
 			finishRecheck := m.velaSelectionStage(ctx, s, "prepared_source_recheck")
 			recheck := checker.RecheckPreparedAuto
@@ -862,9 +850,6 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 				alternates = m.audioSearchAlternates(audioSearch, wanted, fallbackLanguage, original, alternates)
 			}
 			resolveCtx := context.WithValue(ctx, verifiedAlternatesKey{}, verifiedAlternates)
-			if setAsideSlowID != "" && !slices.Contains(tried, setAsideSlowID) {
-				resolveCtx = context.WithValue(resolveCtx, setAsideSlowKey{}, []string{setAsideSlowID})
-			}
 			if len(tried) > 0 {
 				resolveCtx = context.WithValue(core.WithDebridFailover(resolveCtx), initialAlternateSearchKey{}, true)
 			}
@@ -885,17 +870,17 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			if s.caps.Protocol == "plex" && len(audioRejected) > 0 && len(alternates) > 0 && mode == searchAllAlternates {
 				// A usable source is already held. Try the ranked alternates
 				// before widening discovery or switching search strategy.
-				res, err = m.nextResolutionTracking(resolveCtx, s, &tried, audioRejected, alternates, searchKnownAlternates)
+				res, err = m.nextResolutionWithSetAside(resolveCtx, s, &tried, audioRejected, alternates, searchKnownAlternates, nil, setAsideSlowID)
 				if res == nil && ctx.Err() == nil && !audioSearch.Exhausted() && !transientDatabaseOpen(err) {
 					if !searchExhausted(err) {
 						noteTransientSearch(resolveCtx)
 					}
 					// The alternate receipt is bounded and can omit sources
 					// from late discovery, rescue, or a lower quality tier.
-					res, err = m.nextResolutionTracking(resolveCtx, s, &tried, audioRejected, nil, mode)
+					res, err = m.nextResolutionWithSetAside(resolveCtx, s, &tried, audioRejected, nil, mode, nil, setAsideSlowID)
 				}
 			} else {
-				res, err = m.nextResolutionTracking(resolveCtx, s, &tried, audioRejected, alternates, mode)
+				res, err = m.nextResolutionWithSetAside(resolveCtx, s, &tried, audioRejected, alternates, mode, nil, setAsideSlowID)
 			}
 			if transientDatabaseOpen(err) {
 				return nil, preparingOpen(err)
@@ -1268,7 +1253,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			continue
 		}
 		if ctx.Err() != nil {
-			if !s.exact && errors.Is(ctx.Err(), context.DeadlineExceeded) && m.ctx.Err() == nil {
+			if !s.exact && playbackAttemptTimedOut(ctx) && m.ctx.Err() == nil {
 				m.log.Warn("release failed to open", "session", s.id, "release", res.Release.Name, "err", err)
 				// The attempt deadline firing on this candidate is the event
 				// that remembers it; no wall-clock share of the attempt is
@@ -1365,7 +1350,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		res, cached, fromResume = nil, nil, false
 	}
 	if ctx.Err() != nil {
-		if !s.exact && errors.Is(ctx.Err(), context.DeadlineExceeded) && m.ctx.Err() == nil {
+		if !s.exact && playbackAttemptTimedOut(ctx) && m.ctx.Err() == nil {
 			if fallbackGen != nil {
 				return adoptFallback(false)
 			}
@@ -1590,6 +1575,10 @@ func (s *session) claimSlowSourceCandidate(current, candidate core.Release) bool
 // resolver results when selected for opening. Resolver passes that only
 // discover candidates do not spend a candidate attempt.
 func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, tried *[]string, audioRejected []core.Release, alternates []core.Release, mode alternateSearch, budget *failoverBudget) (*core.Resolution, error) {
+	return m.nextResolutionWithSetAside(ctx, s, tried, audioRejected, alternates, mode, budget, "")
+}
+
+func (m *Manager) nextResolutionWithSetAside(ctx context.Context, s *session, tried *[]string, audioRejected []core.Release, alternates []core.Release, mode alternateSearch, budget *failoverBudget, setAsideSlowID string) (*core.Resolution, error) {
 	if s.trials != nil {
 		ctx = s.trials.Context(ctx)
 	}
@@ -1617,43 +1606,17 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 	}
 	strictPin := !m.ownerPinAllows(s, "")
 	isSlot := core.IsExplicitVersionSlotSelector(prefer)
-	m.mu.Lock()
-	for id := range m.openFailures[s.ident.key] {
-		if id != pref && !slices.Contains(exclude, id) {
-			exclude = append(exclude, id)
-		}
+	// Disc admission selected a specific source. Keep its exact fence
+	// unless a recovery mode below explicitly permits another source.
+	req := core.ResolveRequest{Title: s.title, Client: s.caps, Prefer: prefer, PreferredOnly: exact, Exclude: exclude, ExcludeReleases: audioRejected}
+	if setAsideSlowID != "" && !slices.Contains(exclude, setAsideSlowID) {
+		req.SetAsideSlow = []string{setAsideSlowID}
 	}
-	baseExclude := slices.Clone(exclude)
-	var transientStaleIDs []string
-	var staleReleases []core.Release
-	// Non-transient stale exclusions stay in force even when the
-	// transient ones are lifted for a sole-copy retry (below).
-	var nonTransientStaleIDs []string
-	var nonTransientStaleReleases []core.Release
-	if !exact {
-		ids, transIDs, rels := m.staleExclusionsLocked(s.ident.key, pref, m.now())
-		for _, id := range ids {
-			if !slices.Contains(exclude, id) {
-				exclude = append(exclude, id)
-			}
-			if !slices.Contains(transIDs, id) && !slices.Contains(baseExclude, id) {
-				nonTransientStaleIDs = append(nonTransientStaleIDs, id)
-			}
-		}
-		for _, id := range transIDs {
-			if !slices.Contains(baseExclude, id) {
-				transientStaleIDs = append(transientStaleIDs, id)
-			}
-		}
-		for _, rel := range rels {
-			if !slices.Contains(transIDs, rel.ID) {
-				nonTransientStaleReleases = append(nonTransientStaleReleases, rel)
-			}
-		}
-		staleReleases = rels
+	if slowSearch {
+		req.ExcludeReleases = append(slices.Clone(req.ExcludeReleases), s.slowSourceExclusions(slowCurrent)...)
 	}
-	m.mu.Unlock()
-	setAsideSlow, _ := ctx.Value(setAsideSlowKey{}).([]string)
+	req, withoutTransient, hadTransientExclusions := m.sourceSelectionExclusions(req, s.ident.key, pref)
+	exclusions := req.ReleaseExclusions()
 	fetch := m.deps.FetchNZB
 	if fetch == nil && knownOnly {
 		fetch = func(ctx context.Context, r core.Release) ([]byte, error) {
@@ -1681,14 +1644,14 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 		// and cancelled its request, so the next eligible source may open.
 		var fetchErr error
 		fetched := 0
-		gate := m.failoverPreferenceGate(ctx, s, exclude)
+		gate := m.failoverPreferenceGate(ctx, s, req.Exclude)
 		for i, alt := range alternates {
 			// Let the resolver exhaust Usenet before using other sources.
 			if usenetFirst && alt.Protocol != core.ProtocolUsenet &&
 				(cfg.SourceAlwaysFirst || !knownOnly && !exact && isAutoVersionSelector(prefer)) {
 				continue
 			}
-			if alt.ID == "" || m.alternateUnreachable(alt) || !m.ownerPinAllows(s, alt.ID) || gate.blocks(alt.ID) || !m.channelSourceAllowed(s, alt) || m.titleReleaseRejected(ctx, s.ident.key, alt) || m.releaseNamesakeRejected(ctx, s, alt) || slices.Contains(exclude, alt.ID) || slices.Contains(setAsideSlow, alt.ID) || excludedByStaleReleases(staleReleases, alt) || audioExcluded(audioRejected, alt) || !m.releaseMatchesTitle(ctx, alt, s.title) {
+			if alt.ID == "" || m.alternateUnreachable(alt) || !m.ownerPinAllows(s, alt.ID) || gate.blocks(alt.ID) || !m.channelSourceAllowed(s, alt) || m.titleReleaseRejected(ctx, s.ident.key, alt) || m.releaseNamesakeRejected(ctx, s, alt) || exclusions.Match(alt) != core.ReleaseNotExcluded || !m.releaseMatchesTitle(ctx, alt, s.title) {
 				continue
 			}
 			if !budget.available() || (budget == nil && !m.attemptAllowed(fetched)) {
@@ -1754,10 +1717,14 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 					m.noteStaleRelease(s.ident.key, alt.ID, s.title, "", err.Error())
 				}
 				// A fresh Resolve must not retry a link that just failed.
-				exclude = append(exclude, alt.ID)
+				req.Exclude = append(req.Exclude, alt.ID)
+				exclusions.AddTried(alt.ID)
 				if !slices.Contains(*tried, alt.ID) {
 					*tried = append(*tried, alt.ID)
 				}
+				continue
+			}
+			if excludedResolution(exclusions, &core.Resolution{Release: alt, NZB: nzb}) {
 				continue
 			}
 			if !readAhead {
@@ -1791,6 +1758,7 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 		return nil, core.ErrNotAvailable
 	}
 	u := m.effectiveResolveUser(ctx, s.user)
+	req.User = &u
 	if !strictPin && pref == "" && s.caps.BroadcastReadyRelease != "" {
 		ready, ok := m.deps.Resolver.(interface {
 			ResolveReadyChannel(context.Context, core.ResolveRequest) (*core.Resolution, error)
@@ -1798,7 +1766,7 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 		if !ok {
 			return nil, core.ErrNotAvailable
 		}
-		req := core.ResolveRequest{Title: s.title, Client: s.caps, User: &u, Exclude: exclude, SetAsideSlow: slices.Clone(setAsideSlow), ExcludeReleases: append(slices.Clone(audioRejected), staleReleases...), Prefer: s.caps.BroadcastReadyRelease}
+		req.Prefer, req.PreferredOnly = s.caps.BroadcastReadyRelease, false
 		if !exact && isAutoVersionSelector(prefer) {
 			req.Prefer = ""
 		}
@@ -1824,20 +1792,6 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 	}
 	search := core.PlaybackAudioSearch(ctx)
 	remaining := search.Remaining()
-	req := core.ResolveRequest{
-		Title:           s.title,
-		Client:          s.caps,
-		User:            &u,
-		Exclude:         slices.Clone(exclude),
-		SetAsideSlow:    slices.Clone(setAsideSlow),
-		ExcludeReleases: append(slices.Clone(audioRejected), staleReleases...),
-		Prefer:          prefer,
-		// Disc admission already selected a concrete authored-disc offer.
-		// Let the broker retry another disc when this one cannot be validated;
-		// accepting the resolver's ordinary-video fallback would only fail the
-		// exact-release fence as a misleading ErrSourceChanged.
-		PreferredOnly: exact,
-	}
 	if _, recovering := ctx.Value(unreadableInputRecoveryKey{}).(releasepolicy.VersionFallback); recovering {
 		req.PreferredOnly = false
 		if !isSlot {
@@ -1859,10 +1813,6 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 			}
 		}
 	}
-	if slowSearch {
-		req.ExcludeReleases = append(req.ExcludeReleases, s.slowSourceExclusions(slowCurrent)...)
-	}
-	hadTransientExclusions := len(transientStaleIDs) > 0 || len(staleReleases) != len(nonTransientStaleReleases)
 	finishResolve := m.velaSelectionStage(ctx, s, "resolver")
 	res, err := resolveWithSearchEvidence(ctx, func(ctx context.Context) (*core.Resolution, error) {
 		if core.IsAutoVersionSelector(req.Prefer) && !req.PreferredOnly && core.ExplicitPlay(ctx) {
@@ -1879,25 +1829,17 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 		// memory must not block what may be the only copy: retry with
 		// only the transient exclusions lifted. Non-transient stale
 		// exclusions and every base exclusion stay in force.
-		retryReq := req
-		retryReq.Exclude = append(slices.Clone(baseExclude), nonTransientStaleIDs...)
-		retryReq.ExcludeReleases = slices.Clone(nonTransientStaleReleases)
+		req.Exclude, req.ExcludeReleases = withoutTransient.Exclude, withoutTransient.ExcludeReleases
+		exclusions = req.ReleaseExclusions()
 		hadTransientExclusions = false
 		finishRetry := m.velaSelectionStage(ctx, s, "resolver")
 		res, err = resolveWithSearchEvidence(ctx, func(ctx context.Context) (*core.Resolution, error) {
-			if core.IsAutoVersionSelector(retryReq.Prefer) && !retryReq.PreferredOnly && core.ExplicitPlay(ctx) {
+			if core.IsAutoVersionSelector(req.Prefer) && !req.PreferredOnly && core.ExplicitPlay(ctx) {
 				ctx = core.WithPlaybackIdentityCheck(ctx, m.checkCandidateIdentity)
 			}
-			return m.deps.Resolver.Resolve(ctx, retryReq)
+			return m.deps.Resolver.Resolve(ctx, req)
 		})
 		finishRetry()
-		if err == nil && res != nil {
-			// The result came from the retry request, so the
-			// excluded-release fence below must judge it against the
-			// retry exclusions, not the first-pass list that still
-			// contains the lifted transient IDs.
-			exclude = slices.Clone(retryReq.Exclude)
-		}
 	}
 	if hadTransientExclusions {
 		noteTransientSearch(ctx)
@@ -1913,7 +1855,7 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 	if res == nil || res.Release.ID == "" || len(res.NZB) == 0 {
 		return nil, fmt.Errorf("%w: resolver returned no usable release", core.ErrNotAvailable)
 	}
-	if id := res.PreferenceFailed; id != "" && !slices.Contains(exclude, id) {
+	if id := res.PreferenceFailed; id != "" && !slices.Contains(req.Exclude, id) {
 		// The preferred release could not be used: later sequential and
 		// raced attempts of this session must not return to it.
 		*tried = append(*tried, id)
@@ -1933,7 +1875,7 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 			m.noteStaleRelease(s.ident.key, failedID, s.title, res.Release.ID, "failed validation during picked version failover")
 		}
 	}
-	if !strictPin && slices.Contains(exclude, res.Release.ID) {
+	if !pinned && !strictPin && excludedResolution(exclusions, res) {
 		return nil, fmt.Errorf("%w: resolver returned an excluded release", core.ErrNotAvailable)
 	}
 	m.recordTimeline(s, TimelineEvent{

@@ -72,7 +72,6 @@ type warmEntry struct {
 	foreground     chan context.Context
 	play           func() // retains explicit Play across the service-owned warm context
 	started        time.Time
-	wallStarted    time.Time
 	expires        time.Time
 	cancelMu       sync.Mutex
 	cancel         context.CancelFunc
@@ -89,7 +88,6 @@ type warmEntry struct {
 	opening        *core.Resolution // mu; the current candidate, published before opening
 	openingPinned  bool             // mu; whether opening is covered by an owner pin
 	openingTitle   *core.Title      // mu; title metadata for opening
-	openingStarted time.Time        // mu; when openSource started for opening
 	openingUpdate  chan struct{}    // mu; signals a change in candidate or probe ownership
 	probing        bool             // mu; this entry owns the current candidate's probe
 	playOpenRacers int              // mu; Play selections taking over the pending open
@@ -1261,7 +1259,6 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		e.openingUpdate = make(chan struct{})
 	}
 	wallStarted := time.Now()
-	e.wallStarted = wallStarted
 	e.extrasOwner, e.extrasCancel = context.WithCancel(core.WithWarmExtras(core.WithUnattendedSearch(m.ctx)))
 	e.extrasUntil = wallStarted.Add(timeout)
 	if playProbe && previous == 0 {
@@ -1418,7 +1415,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		detailOnly := false
 		// Warm an eligible preference before reusing a different resume release.
 		if res != nil && m.rememberedReleaseMatchesTitle(ctx, res.Release, title) && payloadMatchesTitle(res.NZB, title) &&
-			m.ownerPinAllows(session, res.Release.ID) && m.preferenceAllows(session, res.Release.ID, nil) {
+			m.ownerPinAllows(session, res.Release.ID) && m.preferenceAllows(session, res.Release.ID, nil) &&
+			(cachedMetadata || !isAutoVersionSelector(id.variant) || m.ownerChoiceCovers(session, res.Release.ID) ||
+				!m.isResolutionStale(key, res) || m.ResumeInProgress(ctx, u.ID, key)) {
 			fromResume = true
 			if reason == core.PrewarmDetail && !cachedMetadata {
 				// Reusing the remembered source skips Resolve/search. Recover only
@@ -1511,7 +1510,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			}
 			if attempt > 0 {
 				m.mu.Lock()
-				e.opening, e.openingPinned, e.openingTitle, e.openingStarted = nil, false, nil, time.Time{}
+				e.opening, e.openingPinned, e.openingTitle = nil, false, nil
 				e.probing = false
 				e.notifyCandidateChangedLocked()
 				m.mu.Unlock()
@@ -1520,57 +1519,16 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 				fromResume = false
 				if len(tried) == 0 {
 					req := core.ResolveRequest{Title: title, Client: caps, User: &u, Prefer: id.variant, PreferredOnly: id.exact}
-					var baseExclude []string
-					var transientStaleIDs []string
-					var staleReleases []core.Release
+					var retryReq core.ResolveRequest
+					var hadTransient bool
 					if !id.exact {
 						pref, _ := m.preferredRelease(session)
-						m.mu.Lock()
-						for failedID := range m.openFailures[key] {
-							if failedID != pref && !slices.Contains(req.Exclude, failedID) {
-								req.Exclude = append(req.Exclude, failedID)
-							}
-						}
-						baseExclude = slices.Clone(req.Exclude)
-						ids, transIDs, rels := m.staleExclusionsLocked(key, pref, m.now())
-						for _, staleID := range ids {
-							if !slices.Contains(req.Exclude, staleID) {
-								req.Exclude = append(req.Exclude, staleID)
-							}
-						}
-						for _, staleID := range transIDs {
-							if !slices.Contains(baseExclude, staleID) {
-								transientStaleIDs = append(transientStaleIDs, staleID)
-							}
-						}
-						staleReleases = rels
-						req.ExcludeReleases = slices.Clone(staleReleases)
-						m.mu.Unlock()
+						req, retryReq, hadTransient = m.sourceSelectionExclusions(req, key, pref)
 					}
 					res, err = m.deps.Resolver.Resolve(resolveCtx, req)
-					if err != nil && resolveCtx.Err() == nil && !id.exact && isAutoVersionSelector(id.variant) &&
-						len(transientStaleIDs) > 0 &&
+					if err != nil && resolveCtx.Err() == nil && hadTransient &&
 						(errors.Is(err, core.ErrNotAvailable) || errors.Is(err, core.ErrNoSources)) {
-						// No other candidate exists, so the transient
-						// memory must not block the only copy. Lift only
-						// the transient exclusions: req.Exclude holds
-						// base+all stale IDs and staleReleases the
-						// content identities, so rebuild both without
-						// the transient entries.
-						retryReq := req
-						retryReq.Exclude = slices.Clone(baseExclude)
-						for _, staleID := range req.Exclude {
-							if slices.Contains(baseExclude, staleID) || slices.Contains(transientStaleIDs, staleID) {
-								continue
-							}
-							retryReq.Exclude = append(retryReq.Exclude, staleID)
-						}
-						retryReq.ExcludeReleases = nil
-						for _, rel := range staleReleases {
-							if !slices.Contains(transientStaleIDs, rel.ID) {
-								retryReq.ExcludeReleases = append(retryReq.ExcludeReleases, rel)
-							}
-						}
+						// The only copy must remain playable.
 						res, err = m.deps.Resolver.Resolve(resolveCtx, retryReq)
 					}
 					if (err != nil || res == nil) && !id.exact && reason == core.PrewarmDetail && caps.BroadcastBitrateKbps == 0 {
@@ -1660,14 +1618,12 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			if ctx.Err() != nil || e.openingAborted() {
 				return
 			}
-			openStarted := time.Now()
 			if !detailOnly {
 				candidate := *res
 				m.mu.Lock()
 				e.opening = &candidate
 				e.openingPinned = pinned
 				e.openingTitle = title
-				e.openingStarted = openStarted
 				e.notifyCandidateChangedLocked()
 				m.mu.Unlock()
 			}
@@ -1677,7 +1633,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 					// The attempt deadline firing on this candidate is the
 					// remembering event, however long the open ran.
 					if !id.exact && !pinned && !detailOnly && !cachedMetadata &&
-						errors.Is(ctx.Err(), context.DeadlineExceeded) && m.ctx.Err() == nil && !e.openingAborted() {
+						playbackAttemptTimedOut(ctx) && m.ctx.Err() == nil && !e.openingAborted() {
 						m.noteTransientAttemptFailure(key, title, res, err)
 					}
 					return
@@ -1726,7 +1682,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 					// The attempt deadline firing on this candidate is the
 					// remembering event, however long the probe ran.
 					if !id.exact && !pinned && !detailOnly && !cachedMetadata &&
-						errors.Is(ctx.Err(), context.DeadlineExceeded) && m.ctx.Err() == nil && !e.openingAborted() {
+						playbackAttemptTimedOut(ctx) && m.ctx.Err() == nil && !e.openingAborted() {
 						m.noteTransientAttemptFailure(key, title, res, err)
 					}
 					return
@@ -2173,28 +2129,14 @@ func (m *Manager) nextWarmResolution(ctx context.Context, s *session, tried *[]s
 	if m.deps.Vault == nil || len(alternates) == 0 {
 		return nil, core.ErrNotAvailable
 	}
-	exclude := append(slices.Clone(*tried), s.caps.BroadcastExclude...)
 	pref, _ := m.preferredRelease(s)
-	var staleReleases []core.Release
-	m.mu.Lock()
-	for id := range m.openFailures[s.ident.key] {
-		if id != pref && !slices.Contains(exclude, id) {
-			exclude = append(exclude, id)
-		}
-	}
-	if !s.exact {
-		ids, _, rels := m.staleExclusionsLocked(s.ident.key, pref, m.now())
-		for _, id := range ids {
-			if !slices.Contains(exclude, id) {
-				exclude = append(exclude, id)
-			}
-		}
-		staleReleases = rels
-	}
-	m.mu.Unlock()
-	gate := m.preferenceGate(s, exclude)
+	req, _, _ := m.sourceSelectionExclusions(core.ResolveRequest{
+		Prefer: s.prefer, PreferredOnly: s.exact, Exclude: append(slices.Clone(*tried), s.caps.BroadcastExclude...), ExcludeReleases: audioRejected,
+	}, s.ident.key, pref)
+	exclusions := req.ReleaseExclusions()
+	gate := m.preferenceGate(s, req.Exclude)
 	for i, alt := range alternates {
-		if alt.ID == "" || !m.sourceAllowedByAlwaysUsenet(alt) || !m.ownerPinAllows(s, alt.ID) || gate.blocks(alt.ID) || !m.channelSourceAllowed(s, alt) || m.titleReleaseRejected(ctx, s.ident.key, alt) || m.releaseNamesakeRejected(ctx, s, alt) || slices.Contains(exclude, alt.ID) || excludedByStaleReleases(staleReleases, alt) || audioExcluded(audioRejected, alt) || !m.releaseMatchesTitle(ctx, alt, s.title) {
+		if alt.ID == "" || !m.sourceAllowedByAlwaysUsenet(alt) || !m.ownerPinAllows(s, alt.ID) || gate.blocks(alt.ID) || !m.channelSourceAllowed(s, alt) || m.titleReleaseRejected(ctx, s.ident.key, alt) || m.releaseNamesakeRejected(ctx, s, alt) || exclusions.Match(alt) != core.ReleaseNotExcluded || !m.releaseMatchesTitle(ctx, alt, s.title) {
 			continue
 		}
 		vk := vault.KeyOf(alt)
@@ -2211,13 +2153,16 @@ func (m *Manager) nextWarmResolution(ctx context.Context, s *session, tried *[]s
 			}
 			continue
 		}
-		return &core.Resolution{
+		res := &core.Resolution{
 			Title:      s.ident.key,
 			Release:    alt,
 			NZB:        rec.XML,
 			Alternates: slices.Clone(alternates[i+1:]),
 			ResolvedAt: m.now(),
-		}, nil
+		}
+		if !excludedResolution(exclusions, res) {
+			return res, nil
+		}
 	}
 	return nil, core.ErrNotAvailable
 }
@@ -2758,7 +2703,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 				// Requiring a wall-clock share of the warm entry's life
 				// made the note depend on scheduling, so a press that
 				// timed out on a tap could repeat the same stall.
-				if m.ctx.Err() == nil && (ctx.Err() == nil || errors.Is(ctx.Err(), context.DeadlineExceeded)) &&
+				if m.ctx.Err() == nil && (playbackAttemptTimedOut(ctx) || tap && ctx.Err() == nil) &&
 					!warmID.exact && e.opening != nil && !e.openingPinned {
 					cand := *e.opening
 					stalled = &cand

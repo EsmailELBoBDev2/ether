@@ -56,18 +56,11 @@ func (m *Manager) unverifiedLeadContext(ctx context.Context, s *session, res *co
 			exclude = append(exclude, id)
 		}
 	}
-	var staleReleases []core.Release
-	m.mu.Lock()
-	for id := range m.openFailures[s.ident.key] {
-		if id != pref {
-			exclude = append(exclude, id)
-		}
-	}
-	ids, _, rels := m.staleExclusionsLocked(s.ident.key, pref, m.now())
-	exclude = append(exclude, ids...)
-	staleReleases = rels
-	m.mu.Unlock()
-	gate := m.failoverPreferenceGate(ctx, s, exclude)
+	req, _, _ := m.sourceSelectionExclusions(core.ResolveRequest{
+		Prefer: s.prefer, PreferredOnly: s.exact, Exclude: exclude, ExcludeReleases: audioRejected,
+	}, s.ident.key, pref)
+	exclusions := req.ReleaseExclusions()
+	gate := m.failoverPreferenceGate(ctx, s, req.Exclude)
 	cfg := m.config().Resolver
 	knownOnly := checkedOnly || s.caps.Protocol == "plex" && len(audioRejected) > 0
 	usenetFirst := strings.EqualFold(strings.TrimSpace(cfg.SourcePreference), "usenet") && (cfg.SourceAlwaysFirst || !knownOnly)
@@ -82,10 +75,10 @@ func (m *Manager) unverifiedLeadContext(ctx context.Context, s *session, res *co
 		if checkedOnly && len(payload) == 0 || usenetFirst && alt.Protocol != core.ProtocolUsenet {
 			continue
 		}
-		if alt.ID == "" || slices.Contains(exclude, alt.ID) || excludedByStaleReleases(staleReleases, alt) ||
+		if alt.ID == "" || excludedResolution(exclusions, &core.Resolution{Release: alt, NZB: payload}) ||
 			gate.blocks(alt.ID) || !m.ownerPinAllows(s, alt.ID) || m.alternateUnreachable(alt) ||
 			!m.channelSourceAllowed(s, alt) || m.titleReleaseRejected(ctx, s.ident.key, alt) ||
-			m.releaseNamesakeRejected(ctx, s, alt) || audioExcluded(audioRejected, alt) || !m.releaseMatchesTitle(ctx, alt, s.title) {
+			m.releaseNamesakeRejected(ctx, s, alt) || !m.releaseMatchesTitle(ctx, alt, s.title) {
 			continue
 		}
 		if !sameStartupTier(s, res.Release, alt, videoCopy) {

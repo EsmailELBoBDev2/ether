@@ -23,7 +23,7 @@ type exactVersionCheckKey struct{}
 type speculativeChecksKey struct{}
 type healthAttemptsKey struct{}
 type singleGroupHedgeKey struct{}
-type excludedReleasesKey struct{}
+type releaseExclusionsKey struct{}
 
 // One allowance follows the whole resolve through discovery, preparation and
 // ranked validation. Candidate positions cannot enforce this limit because
@@ -578,7 +578,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 			return v
 		}
 		if !pinned {
-			if ex, _ := ctx.Value(excludedReleasesKey{}).([]core.Release); excludedByRelease(ex, rel) {
+			if ex, _ := ctx.Value(releaseExclusionsKey{}).(core.ReleaseExclusions); ex.MatchesContent(rel) {
 				v.err = core.ErrSourceUnavailable
 				return v
 			}

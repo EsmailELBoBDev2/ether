@@ -370,22 +370,10 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 	if ownerReleaseSwitch(openCtx) {
 		pref = ""
 	}
-	var staleReleases []core.Release
-	m.mu.Lock()
-	openFailed := make(map[string]bool, len(m.openFailures[s.ident.key]))
-	for id := range m.openFailures[s.ident.key] {
-		if id != pref {
-			openFailed[id] = true
-		}
-	}
-	if !s.exact {
-		ids, _, rels := m.staleExclusionsLocked(s.ident.key, pref, m.now())
-		for _, id := range ids {
-			openFailed[id] = true
-		}
-		staleReleases = rels
-	}
-	m.mu.Unlock()
+	req, _, _ := m.sourceSelectionExclusions(core.ResolveRequest{
+		Prefer: s.prefer, PreferredOnly: s.exact, Exclude: tried, ExcludeReleases: audioRejected,
+	}, s.ident.key, pref)
+	exclusions := req.ReleaseExclusions()
 
 	audioSearch := core.PlaybackAudioSearch(openCtx)
 	var cands, remaining []core.Release
@@ -399,8 +387,8 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 			continue
 		}
 		if alt.ID == "" || !m.ownerPinAllows(s, alt.ID) || gate.blocks(alt.ID) || !m.channelSourceAllowed(s, alt) ||
-			slices.Contains(tried, alt.ID) || slices.Contains(s.caps.BroadcastExclude, alt.ID) ||
-			openFailed[alt.ID] || excludedByStaleReleases(staleReleases, alt) || m.titleReleaseRejected(openCtx, s.ident.key, alt) || audioExcluded(audioRejected, alt) || !m.releaseMatchesTitle(openCtx, alt, s.title) {
+			slices.Contains(s.caps.BroadcastExclude, alt.ID) || exclusions.Match(alt) != core.ReleaseNotExcluded ||
+			m.titleReleaseRejected(openCtx, s.ident.key, alt) || !m.releaseMatchesTitle(openCtx, alt, s.title) {
 			continue
 		}
 		if m.releaseNamesakeRejected(openCtx, s, alt) {
@@ -473,7 +461,7 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 			if len(res.NZB) > 0 {
 				res.Release.SourceHash = fmt.Sprintf("%x", sha256.Sum256(res.NZB))
 			}
-			if m.titleReleaseRejected(rctx, s.ident.key, res.Release) || audioExcluded(audioRejected, res.Release) {
+			if m.titleReleaseRejected(rctx, s.ident.key, res.Release) || excludedResolution(exclusions, res) {
 				publish(initialRaceResult{alt: res.Release, err: core.ErrReleaseRejected})
 				return
 			}
@@ -483,7 +471,7 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 				if !s.exact && !m.ownerChoiceCovers(s, res.Release.ID) && m.ctx.Err() == nil {
 					if openCtx.Err() == nil && rctx.Err() == nil && shouldRememberTransientOpenFailure(err) {
 						m.noteTransientAttemptFailure(s.ident.key, s.title, res, err)
-					} else if errors.Is(openCtx.Err(), context.DeadlineExceeded) {
+					} else if playbackAttemptTimedOut(openCtx) {
 						// The attempt deadline firing on this candidate is
 						// the remembering event, however long the open ran.
 						m.noteTransientAttemptFailure(s.ident.key, s.title, res, openCtx.Err())

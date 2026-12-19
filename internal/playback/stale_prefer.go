@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -75,13 +76,9 @@ func staleContentRelease(res *core.Resolution) core.Release {
 	return rel
 }
 
-func excludedByStaleReleases(excluded []core.Release, rel core.Release) bool {
-	for _, ex := range excluded {
-		if core.SameReleaseContent(ex, rel) {
-			return true
-		}
-	}
-	return false
+func excludedResolution(exclusions core.ReleaseExclusions, res *core.Resolution) bool {
+	return exclusions.Match(res.Release) != core.ReleaseNotExcluded ||
+		exclusions.HasContent() && exclusions.MatchesContent(staleContentRelease(res))
 }
 
 // preferenceStaleLocked reports a picked concrete release that recently fell
@@ -142,12 +139,8 @@ func (m *Manager) isResolutionStaleLocked(key core.RatingKey, res *core.Resoluti
 	if len(m.stalePrefers) == 0 {
 		return false
 	}
-	cand := staleContentRelease(res)
-	if cand.EffectiveContentID() == "" && cand.SourceHash == "" && cand.InfoHash == "" && cand.StreamURL == "" {
-		return false
-	}
-	_, _, rels := m.staleExclusionsLocked(key, "", now)
-	return excludedByStaleReleases(rels, cand)
+	_, _, rels := m.staleExclusionsLocked(key, "", "", now)
+	return excludedResolution((core.ResolveRequest{ExcludeReleases: rels}).ReleaseExclusions(), res)
 }
 
 func (m *Manager) isResolutionStale(key core.RatingKey, res *core.Resolution) bool {
@@ -163,7 +156,7 @@ func (m *Manager) isResolutionStale(key core.RatingKey, res *core.Resolution) bo
 // their cooldown so a repeat pick of a menu slot skips them and moves on to the
 // next copy. The caller holds m.mu.
 func (m *Manager) staleReleasesLocked(key core.RatingKey, now time.Time) []string {
-	ids, _, _ := m.staleExclusionsLocked(key, "", now)
+	ids, _, _ := m.staleExclusionsLocked(key, "", "", now)
 	return ids
 }
 
@@ -171,7 +164,7 @@ func (m *Manager) staleReleasesLocked(key core.RatingKey, now time.Time) []strin
 // pref when non-empty), the subset recorded from transient startup/open
 // attempts, and their payload-level Release identities for ExcludeReleases.
 // The caller holds m.mu.
-func (m *Manager) staleExclusionsLocked(key core.RatingKey, pref string, now time.Time) (ids, transientIDs []string, releases []core.Release) {
+func (m *Manager) staleExclusionsLocked(key core.RatingKey, selector, ownerPreference string, now time.Time) (ids, transientIDs []string, releases []core.Release) {
 	if len(m.stalePrefers) == 0 {
 		return nil, nil, nil
 	}
@@ -190,18 +183,62 @@ func (m *Manager) staleExclusionsLocked(key core.RatingKey, pref string, now tim
 			}
 			continue
 		}
-		if pref != "" && k.release == pref {
+		// In particular, do not send a transient content exclusion for a
+		// picked slot: another ID may turn out to be its exact NZB mirror.
+		if k.release == ownerPreference || k.release == selector ||
+			entry.transientAttempt && !isAutoVersionSelector(selector) {
 			continue
 		}
 		ids = append(ids, k.release)
 		if entry.transientAttempt {
 			transientIDs = append(transientIDs, k.release)
-		}
-		if entry.release.ID != "" {
-			releases = append(releases, entry.release)
+			if entry.release.ID != "" {
+				releases = append(releases, entry.release)
+			}
 		}
 	}
 	return ids, transientIDs, releases
+}
+
+// sourceSelectionExclusions builds one exclusion snapshot for discovery and
+// direct alternate opens. The second snapshot drops only startup memory:
+// already-tried copies, previous slot failures, and a prepared delivery
+// fallback remain excluded.
+func (m *Manager) sourceSelectionExclusions(req core.ResolveRequest, key core.RatingKey, ownerPreference string) (withMemory, withoutTransient core.ResolveRequest, transient bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	req.Exclude = slices.Clone(req.Exclude)
+	for id := range m.openFailures[key] {
+		if id != ownerPreference && !slices.Contains(req.Exclude, id) {
+			req.Exclude = append(req.Exclude, id)
+		}
+	}
+	withoutTransient = req
+	if req.PreferredOnly {
+		return req, withoutTransient, false
+	}
+	ids, transientIDs, content := m.staleExclusionsLocked(key, req.Prefer, ownerPreference, m.now())
+	for _, id := range ids {
+		if slices.Contains(req.Exclude, id) {
+			continue
+		}
+		req.Exclude = append(req.Exclude, id)
+		if slices.Contains(transientIDs, id) {
+			transient = true
+		} else {
+			withoutTransient.Exclude = append(slices.Clip(withoutTransient.Exclude), id)
+		}
+	}
+	req.ExcludeReleases = append(slices.Clone(req.ExcludeReleases), content...)
+	return req, withoutTransient, transient || len(content) > 0
+}
+
+// A cancelable child (such as a race against a warm open) can report Canceled
+// when the underlying startup clock expires. Its cause preserves the event.
+func playbackAttemptTimedOut(ctx context.Context) bool {
+	return errors.Is(ctx.Err(), context.DeadlineExceeded) ||
+		errors.Is(context.Cause(ctx), core.ErrPlaybackSourceTimeout) ||
+		errors.Is(context.Cause(ctx), context.DeadlineExceeded)
 }
 
 // noteStaleRelease records a single concrete release failure for stalePreferTTL
@@ -223,10 +260,6 @@ func (m *Manager) noteStaleReleaseDetails(key core.RatingKey, release string, co
 	defer m.mu.Unlock()
 	k := stalePreferKey{key, release}
 	if old, ok := m.stalePrefers[k]; ok && old.at.Add(old.ttl).After(now.Add(ttl)) {
-		if old.release.ID == "" && content.ID != "" {
-			old.release = content
-			m.stalePrefers[k] = old
-		}
 		return old, true
 	}
 	if m.stalePrefers == nil {

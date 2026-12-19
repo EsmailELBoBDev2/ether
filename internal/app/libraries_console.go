@@ -43,11 +43,6 @@ type librariesConsole struct {
 	app              *App
 	syncResponseWait time.Duration
 
-	once  sync.Once
-	items *pluginitems.Service
-	blobs *blobcache.Cache
-	err   error
-
 	liveMu       sync.Mutex
 	liveSessions map[string]consoleLiveSession
 }
@@ -61,29 +56,62 @@ func (a *App) libraryHandlers(m map[string]http.Handler) {
 	m["plugins-setup"] = c.setupHandler()
 }
 
+// consoleServices are the plugin item store and plugin media cache the
+// library console builds on first use when the plugin runtime does not
+// provide them. They belong to the App, so every console handler shares
+// one set and App.Close stops their workers.
+var errAppClosed = errors.New("the server is shutting down")
+
+type consoleServices struct {
+	once  sync.Once
+	items *pluginitems.Service
+	blobs *blobcache.Cache
+	err   error
+}
+
 func (c *librariesConsole) services() (*pluginitems.Service, *blobcache.Cache, error) {
-	if c.app.pluginsRT != nil && c.app.pluginsRT.pluginitems != nil && c.app.pluginsRT.blobcache != nil {
-		return c.app.pluginsRT.pluginitems, c.app.pluginsRT.blobcache, nil
+	a := c.app
+	if a.pluginsRT != nil && a.pluginsRT.pluginitems != nil && a.pluginsRT.blobcache != nil {
+		return a.pluginsRT.pluginitems, a.pluginsRT.blobcache, nil
 	}
-	c.once.Do(func() {
+	s := &a.consoleServices
+	s.once.Do(func() {
 		ctx := context.Background()
-		opts := pluginitems.Options{Logger: c.app.log}
-		if c.app.pluginsRT != nil && c.app.pluginsRT.mgr != nil {
-			opts.Caller = c.app.pluginsRT.mgr
-			opts.Health = c.app.pluginsRT.mgr
-			opts.Jobs = pluginSyncJobTracker{mgr: c.app.pluginsRT.mgr}
-			opts.MaxPluginItemsFor = c.app.pluginsRT.mgr.MaxPluginItems
+		opts := pluginitems.Options{Logger: a.log}
+		if a.pluginsRT != nil && a.pluginsRT.mgr != nil {
+			opts.Caller = a.pluginsRT.mgr
+			opts.Health = a.pluginsRT.mgr
+			opts.Jobs = pluginSyncJobTracker{mgr: a.pluginsRT.mgr}
+			opts.MaxPluginItemsFor = a.pluginsRT.mgr.MaxPluginItems
 		}
-		if c.items, c.err = pluginitems.New(ctx, c.app.db, opts); c.err != nil {
+		items, err := pluginitems.New(ctx, a.db, opts)
+		if err != nil {
+			s.err = err
 			return
 		}
-		c.blobs = c.app.mediaFiles
-		if c.blobs == nil {
-			dir := filepath.Join(c.app.opts.DataDir, "cache", "plugin-media")
-			c.blobs, c.err = blobcache.Open(dir, blobcache.Options{Unified: true, SweepPeriod: -1})
+		if !a.lateClosers.add(items.Close) {
+			items.Close()
+			s.err = errAppClosed
+			return
+		}
+		s.items = items
+		s.blobs = a.mediaFiles
+		if s.blobs == nil {
+			dir := filepath.Join(a.opts.DataDir, "cache", "plugin-media")
+			blobs, err := blobcache.Open(dir, blobcache.Options{Unified: true, SweepPeriod: -1})
+			if err != nil {
+				s.err = err
+				return
+			}
+			if !a.lateClosers.add(func() { _ = blobs.Close() }) {
+				_ = blobs.Close()
+				s.err = errAppClosed
+				return
+			}
+			s.blobs = blobs
 		}
 	})
-	return c.items, c.blobs, c.err
+	return s.items, s.blobs, s.err
 }
 
 func libJSON(w http.ResponseWriter, status int, v any) {

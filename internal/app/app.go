@@ -77,6 +77,7 @@ import (
 	plexmeta "github.com/braedonsaunders/ether/internal/plexmeta"
 	"github.com/braedonsaunders/ether/internal/plextv"
 	"github.com/braedonsaunders/ether/internal/plexwatch"
+	"github.com/braedonsaunders/ether/internal/pluginitems"
 	"github.com/braedonsaunders/ether/internal/prefetch"
 	"github.com/braedonsaunders/ether/internal/prerolls"
 	"github.com/braedonsaunders/ether/internal/ramcache"
@@ -436,8 +437,13 @@ type App struct {
 	instanceLock       *instanceLock
 	closers            []func()
 	closeOnce          sync.Once
-	stopPrewarm        context.CancelFunc
-	prewarmDone        chan struct{}
+	// lateClosers stops services built on first use after startup.
+	lateClosers       lateClosers
+	fallbackItemsOnce sync.Once
+	fallbackItems     *pluginitems.Service
+	consoleServices   consoleServices
+	stopPrewarm       context.CancelFunc
+	prewarmDone       chan struct{}
 	// tracker reports this start's progress on the startup status page.
 	tracker  *startup.Tracker
 	shutdown *shutdownProgress
@@ -1675,6 +1681,8 @@ func (a *App) Close() {
 				<-a.prewarmDone
 			}
 		})
+
+		a.stopStep("plugin item services", startup.StopWork{Kind: "jobs"}, a.lateClosers.close)
 
 		// The frontend runtime closes its mounts and joins their workers
 		// before the earlier database closer runs.

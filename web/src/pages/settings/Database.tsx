@@ -151,9 +151,10 @@ export function DatabaseSettings() {
     );
   const health =
     data.health === "ok" ? t("Healthy") : data.health ? t("Needs attention") : t("Not reported");
-  // A step of an update that did not work reads as it does in the health drawer.
+  // An update still finishing, or a step of one that did not work, reads as it
+  // does in the health drawer.
   const checked = databaseStatusHealth(databaseStatus.data?.value);
-  const updateStuck = checked.updateStuck ? checked.health : null;
+  const updateBadge = checked.updateStuck || checked.updateFinishing ? checked.health : null;
   const moveStatus =
     move?.state === "running"
       ? t("Moving to PostgreSQL · {stage}", {
@@ -189,8 +190,8 @@ export function DatabaseSettings() {
                 </span>
               </div>
               {!running &&
-                (updateStuck ? (
-                  <LevelBadge level={updateStuck.level} label={updateStuck.statusLabel} />
+                (updateBadge ? (
+                  <LevelBadge level={updateBadge.level} label={updateBadge.statusLabel} />
                 ) : (
                   <LevelBadge level={data.health === "ok" ? "ok" : "warn"} label={health} />
                 ))}

@@ -284,6 +284,7 @@ it.each([
     { clustered: false, integrity: { ok: true, skipped: true, checked: "2026-11-06T12:00:00Z" } },
     "Not checked",
   ],
+  [{ clustered: false, upgrade: { steps: 12, done: 3 } }, "Finishing update · 3 of 12"],
   [{ clustered: true, state: "ok", reachable: true }, "Shared PostgreSQL database reachable"],
   [
     { clustered: true, state: "degraded", reachable: false, lastError: "connection refused" },

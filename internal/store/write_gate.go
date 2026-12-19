@@ -26,10 +26,16 @@ import (
 // the same moment poll the lock with growing sleeps (up to 100 ms each), so
 // a waiter can sleep well past the moment the lock came free, and a burst of
 // writers starves whoever arrived first. writeGate makes this process's
-// connections to one database file take turns in Go instead: a writer waits
+// writers to one database file take turns in Go instead: a writer waits
 // on a channel and runs as soon as the previous one finishes. Reads never
 // wait on it. Another process writing the same file is still handled by
 // SQLite's busy_timeout.
+//
+// A writer takes its turn before it takes a connection from the read/write
+// pool (see sqliteConns), so the writers queued here hold no connection.
+// The exception is a caller that pinned a connection (sql.Conn) and has
+// already run something on it: its connection-local state has to stay with
+// the write, so it waits with that one connection.
 type writeGate struct {
 	slot chan struct{}
 	// The slot stays reserved during handoff. Waiters of the same
@@ -213,8 +219,9 @@ func gateFor(dsn string) *writeGate {
 	return g
 }
 
-// backgroundWriters bounds how many chunk writers can reserve pooled
-// connections to wait at the gate.
+// backgroundWriters bounds how many of the batch writers that call
+// BackgroundWrite stand in the gate's background queue at once; the rest
+// wait for a place in it. Neither wait holds a connection.
 const backgroundWriters = 2
 
 // SQLiteWAL reports whether readers and a write transaction can run in parallel.
@@ -227,8 +234,8 @@ func SQLiteWAL(ctx context.Context, db *sql.DB) (bool, error) {
 	return strings.EqualFold(mode, "wal"), err
 }
 
-// BackgroundWrite admits a background batch writer (a chunked catalogue or
-// plugin-item transaction) to queue at db's write gate. Call it before
+// BackgroundWrite admits a background batch writer (a chunked plugin-item,
+// payload or guide transaction) to queue at db's write gate. Call it before
 // BeginTx and call the returned func once the transaction has ended.
 // Foreground writers do not call it. On PostgreSQL and in-memory databases
 // it admits at once.
@@ -250,8 +257,9 @@ func BackgroundWrite(ctx context.Context, db *sql.DB) (release func(), err error
 	return func() { once.Do(g.endBackground) }, nil
 }
 
-// RunBackgroundTx admits one batch before it checks out a connection.
-// The batch gives up its writer turn at commit or rollback.
+// RunBackgroundTx admits one batch, which then takes its turn at the gate
+// and only after that a connection. The batch gives up its writer turn at
+// commit or rollback.
 func RunBackgroundTx(ctx context.Context, db *sql.DB, write func(*sql.Tx) error) error {
 	release, err := BackgroundWrite(ctx, db)
 	if err != nil {
@@ -689,12 +697,12 @@ type gatedTx struct {
 
 func (t gatedTx) Commit() error {
 	defer t.conn.endTx()
-	return t.conn.gate.observeIO(t.Tx.Commit())
+	return t.conn.txGate.observeIO(t.Tx.Commit())
 }
 
 func (t gatedTx) Rollback() error {
 	defer t.conn.endTx()
-	return t.conn.gate.observeIO(t.Tx.Rollback())
+	return t.conn.txGate.observeIO(t.Tx.Rollback())
 }
 
 // gatedRows releases the gate when a writing query's rows are closed

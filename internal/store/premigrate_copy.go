@@ -16,7 +16,7 @@ import (
 const snapshotFreeReserve = 256 << 20
 
 // copyCheckpointedSnapshot runs only against the startup pool, before it is
-// shared. Drain its idle connections and close the pinned connection before
+// shared. Close its idle connections and close the pinned connection before
 // closing the raw source file. On POSIX a close of any descriptor on the
 // source inode can release this process's SQLite locks on that inode.
 //
@@ -32,8 +32,17 @@ func copyCheckpointedSnapshot(ctx context.Context, db *sql.DB, path, tmp string,
 	if err != nil {
 		return "", "", err
 	}
-	db.SetMaxIdleConns(0)
-	defer db.SetMaxIdleConns(sqliteIdleConns)
+	// The pool keeps no other connection open on the file, and closes this
+	// one with the checkout rather than keeping it for the next.
+	if err := conn.Raw(func(dc any) error {
+		if sc, ok := dc.(*stmtConn); ok {
+			sc.retireWithCheckout()
+		}
+		return nil
+	}); err != nil {
+		_ = conn.Close()
+		return "", "", err
+	}
 	var src *os.File
 	defer func() {
 		closeErr := conn.Close()

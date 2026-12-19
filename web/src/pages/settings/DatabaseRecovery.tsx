@@ -82,16 +82,17 @@ export function DatabaseCheck({ status }: { status: DatabaseStatus }) {
       ? t("Checking…")
       : status.error || checkError
         ? t("Needs attention")
-        : updateStuck
-          ? (health?.statusLabel ?? t("Needs attention"))
-          : needsAttention
-            ? t("Needs attention")
-            : healthy && db.clustered !== true && db.engine !== "postgres"
-              ? t("Healthy")
-              : (health?.summary ?? t("Not checked"));
-  // While an update finishes, the check shows the health drawer's badge for it.
-  const finishing =
-    updateFinishing && !checking && !status.loading && !status.error && !checkError ? health : null;
+        : needsAttention
+          ? t("Needs attention")
+          : healthy && db.clustered !== true && db.engine !== "postgres"
+            ? t("Healthy")
+            : (health?.summary ?? t("Not checked"));
+  // While an update finishes, or a step of it did not work, the check shows the
+  // health drawer's badge for it, as the Database card does.
+  const updateBadge =
+    (updateFinishing || updateStuck) && !checking && !status.loading && !status.error && !checkError
+      ? health
+      : null;
   const checkedTitle = integrity.checked
     ? `${t("Checked")}: ${formatDateTime(integrity.checked)}`
     : undefined;
@@ -105,8 +106,8 @@ export function DatabaseCheck({ status }: { status: DatabaseStatus }) {
         <h3 className="text-sm font-semibold">{t("Database check")}</h3>
         <div className="flex flex-wrap items-center gap-3">
           <span role="status" title={checkedTitle}>
-            {finishing ? (
-              <LevelBadge level={finishing.level} label={finishing.statusLabel} />
+            {updateBadge ? (
+              <LevelBadge level={updateBadge.level} label={updateBadge.statusLabel} />
             ) : (
               <Badge
                 variant={

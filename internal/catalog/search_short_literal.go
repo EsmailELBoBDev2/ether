@@ -77,13 +77,10 @@ END;`); err != nil {
 			if store.RestoreDialect(ctx) == store.Postgres {
 				return nil
 			}
-			// The destination does not import FTS data. Seed the scan even
-			// when the restore suspended the invalidation triggers.
-			if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_short_bootstrap(kind,next_id)
- VALUES (0,-9223372036854775808),(1,-9223372036854775808) ON CONFLICT(kind) DO UPDATE SET next_id=excluded.next_id`); err != nil {
-				return err
-			}
-			return migrateShortLiteralIndex(ctx, tx)
+			// Rebuild the omitted FTS data for immediate search, using
+			// destination rowids. Leave the local queues as populated by
+			// replayed insert triggers, just as on ordinary SQL inserts.
+			return restoreShortLiteralIndex(ctx, tx)
 		}, nil
 	})
 }

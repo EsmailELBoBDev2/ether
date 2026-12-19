@@ -34,7 +34,9 @@ import (
 //
 // RepairMissingIndexes compares that set with the schema, one read of the
 // catalog whose cost is the number of indexes and never the size of the
-// library, once the schema has every migration. Nothing runs it on a timer:
+// library, once the schema has every migration and no newer release
+// migrated it (schemaCurrent), and compares each index again right before
+// it builds it. Nothing runs it on a timer:
 // the server calls it when an online upgrade finishes, in the database
 // maintenance task and in the owner's database check. Each missing or
 // invalid index is rebuilt as online index work: on PostgreSQL with
@@ -121,6 +123,14 @@ var (
 )
 
 // RegisterIndexRule adds a rule for dialect d. Call it from init.
+//
+// Code that drops or replaces an expected index after start needs a rule
+// that says when, or the next repair builds the index again
+// (TestIndexesAfterStartWork in internal/app runs that work and fails
+// otherwise). A release that adds such code also adds a migration version
+// to the component that owns the index, even an empty one: an older node
+// of a cluster, which does not know the rule, then sees the schema ahead of
+// it and repairs nothing (schemaCurrent).
 func RegisterIndexRule(d Dialect, rule IndexRule) {
 	indexRulesMu.Lock()
 	defer indexRulesMu.Unlock()
@@ -139,6 +149,24 @@ func RegisterRuntimeIndex(d Dialect, index ExpectedIndex, expected func(ctx cont
 	}
 }
 
+// IndexFromDDL is the index one CREATE [UNIQUE] INDEX statement builds, for
+// RegisterRuntimeIndex: a component registers the statement it runs, so the
+// index has a single definition.
+func IndexFromDDL(ddl string) (ExpectedIndex, error) {
+	match := indexStatement.FindStringSubmatch(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(ddl), ";")))
+	if match == nil {
+		return ExpectedIndex{}, fmt.Errorf("store: %.80q is not a single CREATE INDEX", ddl)
+	}
+	return ExpectedIndex{Name: strings.Trim(match[2], `"`), Table: strings.Trim(match[4], `"`), Unique: match[1] != "", Def: strings.TrimSpace(match[3])}, nil
+}
+
+// ExpectedIndexes is every index a current schema of dialect d can have:
+// the manifest and the indexes components build after start.
+func ExpectedIndexes(d Dialect) ([]ExpectedIndex, error) {
+	plan, err := planIndexes(d)
+	return plan.expected, err
+}
+
 // liveIndex is an index the schema holds.
 type liveIndex struct {
 	ExpectedIndex
@@ -149,23 +177,25 @@ var (
 	postgresIndexPrefix = regexp.MustCompile(`(?s)^CREATE (UNIQUE )?INDEX \S+ (ON .*)$`)
 	postgresTrigram     = regexp.MustCompile(`(?:(?:"[^"]+"|[A-Za-z_][A-Za-z_0-9$]*)\.)?gin_trgm_ops\b`)
 	sqliteIndexDDL      = regexp.MustCompile(`(?is)^CREATE\s+(UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"[^"]+"|\S+)\s+(ON\s.+)$`)
+	indexStatement      = regexp.MustCompile(`(?is)^CREATE\s+(UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?("[^"]+"|[A-Za-z_][A-Za-z_0-9$]*)\s+(ON\s+(?:ONLY\s+)?("[^"]+"|[A-Za-z_][A-Za-z_0-9$]*).*)$`)
 )
 
-// schemaIndexes reads every index of the schema db works in, but those that
+// schemaIndexes reads every index of the schema q works in, but those that
 // back a constraint (PostgreSQL) or that SQLite makes itself, and every
-// table. It reads the system catalog only.
-func schemaIndexes(ctx context.Context, db Querier, d Dialect) (map[string]liveIndex, map[string]bool, error) {
+// table; with table set, only that table and its indexes. It reads the
+// system catalog only.
+func schemaIndexes(ctx context.Context, q Querier, d Dialect, table string) (map[string]liveIndex, map[string]bool, error) {
 	indexes := map[string]liveIndex{}
 	tables := map[string]bool{}
 	if d == Postgres {
 		var schema string
-		if err := db.QueryRowContext(ctx, `SELECT quote_ident(current_schema())`).Scan(&schema); err != nil {
+		if err := q.QueryRowContext(ctx, `SELECT quote_ident(current_schema())`).Scan(&schema); err != nil {
 			return nil, nil, err
 		}
-		rows, err := db.QueryContext(ctx, `SELECT c.relname, t.relname, i.indisvalid, pg_get_indexdef(i.indexrelid)
+		rows, err := q.QueryContext(ctx, `SELECT c.relname, t.relname, i.indisvalid, pg_get_indexdef(i.indexrelid)
 			FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_class t ON t.oid=i.indrelid
-			WHERE t.relnamespace=to_regnamespace(current_schema())
-			AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid=i.indexrelid)`)
+			WHERE t.relnamespace=to_regnamespace(current_schema()) AND (?='' OR t.relname=?)
+			AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid=i.indexrelid)`, table, table)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -189,21 +219,21 @@ func schemaIndexes(ctx context.Context, db Querier, d Dialect) (map[string]liveI
 			return nil, nil, err
 		}
 		rows.Close()
-		trows, err := db.QueryContext(ctx, `SELECT relname FROM pg_class WHERE relnamespace=to_regnamespace(current_schema()) AND relkind IN ('r','p')`)
+		trows, err := q.QueryContext(ctx, `SELECT relname FROM pg_class WHERE relnamespace=to_regnamespace(current_schema()) AND relkind IN ('r','p') AND (?='' OR relname=?)`, table, table)
 		if err != nil {
 			return nil, nil, err
 		}
 		defer trows.Close()
 		for trows.Next() {
-			var table string
-			if err := trows.Scan(&table); err != nil {
+			var name string
+			if err := trows.Scan(&name); err != nil {
 				return nil, nil, err
 			}
-			tables[table] = true
+			tables[name] = true
 		}
 		return indexes, tables, trows.Err()
 	}
-	rows, err := db.QueryContext(ctx, `SELECT type, name, tbl_name, COALESCE(sql,'') FROM main.sqlite_schema WHERE type IN ('index','table')`)
+	rows, err := q.QueryContext(ctx, `SELECT type, name, tbl_name, COALESCE(sql,'') FROM main.sqlite_schema WHERE type IN ('index','table') AND (?='' OR tbl_name=?)`, table, table)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -231,7 +261,7 @@ func schemaIndexes(ctx context.Context, db Querier, d Dialect) (map[string]liveI
 // SchemaIndexManifest is the manifest of the indexes db holds: what
 // TestIndexManifests writes for a freshly migrated database.
 func SchemaIndexManifest(ctx context.Context, db *sql.DB) ([]ExpectedIndex, error) {
-	indexes, _, err := schemaIndexes(ctx, db, DialectOf(db))
+	indexes, _, err := schemaIndexes(ctx, db, DialectOf(db), "")
 	if err != nil {
 		return nil, err
 	}
@@ -245,34 +275,229 @@ func SchemaIndexManifest(ctx context.Context, db *sql.DB) ([]ExpectedIndex, erro
 	return out, nil
 }
 
-// sameShape reports whether two definitions build the same index.
-func sameShape(d Dialect, a, b ExpectedIndex) bool {
-	if a.Unique != b.Unique {
-		return false
-	}
-	if d == Postgres {
-		return a.Def == b.Def
-	}
-	return indexShape(a.Def) == indexShape(b.Def)
+// postgresIndexStructure is what an index of pg_index i is, compared field
+// by field rather than as pg_get_indexdef's text, which differs between
+// PostgreSQL versions: unique or not, access method, key column count, and
+// for each column what it indexes (its name, or the expression), operator
+// class, order and collation, then the predicate. Each part is read from the
+// server that holds both indexes, so both are spelled alike.
+const postgresIndexStructure = `concat_ws('|', i.indisunique, (SELECT amname FROM pg_am WHERE oid=(SELECT relam FROM pg_class WHERE oid=i.indexrelid)), i.indnkeyatts,
+	(SELECT string_agg(concat_ws(' ', pg_get_indexdef(i.indexrelid, k, true), oc.opcname, i.indoption[k-1], i.indcollation[k-1]), ',' ORDER BY k)
+		FROM generate_series(1, i.indnatts) k LEFT JOIN pg_opclass oc ON oc.oid=i.indclass[k-1]),
+	pg_get_expr(i.indpred, i.indrelid, true))`
+
+// txBeginner opens a transaction: a *sql.DB, or the *sql.Conn of an
+// index-build session.
+type txBeginner interface {
+	BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error)
 }
 
-// schemaCurrent reports whether db has every migration this binary
-// registers and no upgrade work is left: only then is the manifest the
-// schema db should have.
-func schemaCurrent(ctx context.Context, db *sql.DB) (bool, error) {
-	if UpgradeProgress(ctx, db).Pending() || OnlineIndexPending(ctx, db) {
+// postgresIndexCopyExists reports whether ix's table holds a valid index
+// built exactly as ix is under another name. ix is built, in a transaction
+// that is rolled back, on an empty temporary copy of its table's columns,
+// and its pg_index structure is compared with each index of the table.
+func postgresIndexCopyExists(ctx context.Context, begin txBeginner, ix ExpectedIndex) (bool, error) {
+	def, ok := strings.CutPrefix(ix.Def, "ON "+ix.Table)
+	if !ok || def == "" || (def[0] != ' ' && def[0] != '(') {
 		return false, nil
 	}
-	recorded, err := recordedMigrations(ctx, db)
+	tx, err := begin.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
+	defer tx.Rollback()
+	if strings.Contains(def, postgresTrigramMark) {
+		var class string
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE((`+postgresTrigramClassSQL+`), '')`).Scan(&class); err != nil || class == "" {
+			return false, err
+		}
+		def = strings.ReplaceAll(def, postgresTrigramMark, class)
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE TEMPORARY TABLE ether_index_shape (LIKE `+quoteIdent(ix.Table)+`) ON COMMIT DROP`); err != nil {
+		return false, fmt.Errorf("compare index %s: %w", ix.Name, err)
+	}
+	create := `CREATE INDEX`
+	if ix.Unique {
+		create = `CREATE UNIQUE INDEX`
+	}
+	if _, err := tx.ExecContext(ctx, create+` ether_index_shape_ix ON pg_temp.ether_index_shape`+def); err != nil {
+		return false, fmt.Errorf("compare index %s: %w", ix.Name, err)
+	}
+	var same bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
+		WHERE i.indrelid=to_regclass(quote_ident(current_schema())||'.'||quote_ident(?)) AND i.indisvalid AND c.relname<>?
+		AND `+postgresIndexStructure+`=(SELECT `+postgresIndexStructure+` FROM pg_index i WHERE i.indexrelid='pg_temp.ether_index_shape_ix'::regclass))`,
+		ix.Table, ix.Name).Scan(&same)
+	if err != nil {
+		return false, fmt.Errorf("compare index %s: %w", ix.Name, err)
+	}
+	return same, nil
+}
+
+// indexPlan is what a check compares the schema with: dialect d's manifest
+// and the indexes and rules components registered.
+type indexPlan struct {
+	d        Dialect
+	expected []ExpectedIndex
+	rules    []IndexRule
+}
+
+func planIndexes(d Dialect) (indexPlan, error) {
+	manifests, err := indexManifests()
+	if err != nil {
+		return indexPlan{}, err
+	}
+	indexRulesMu.Lock()
+	defer indexRulesMu.Unlock()
+	return indexPlan{d: d, expected: append(slices.Clone(manifests[d]), runtimeIndexes[d]...), rules: slices.Clone(indexRules[d])}, nil
+}
+
+// wanted asks every rule that selects ix, each at most once per check
+// (answers holds what they said).
+func (p indexPlan) wanted(ctx context.Context, q Querier, ix ExpectedIndex, answers []*bool) (bool, error) {
+	for i, rule := range p.rules {
+		if !slices.Contains(rule.Names, ix.Name) && !slices.Contains(rule.Tables, ix.Table) {
+			continue
+		}
+		if answers[i] == nil {
+			ok, err := rule.Expected(ctx, q)
+			if err != nil {
+				return false, err
+			}
+			answers[i] = &ok
+		}
+		if !*answers[i] {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// missing lists the expected indexes the schema lacks, or holds invalid (a
+// failed PostgreSQL concurrent build), in table order; with only set, only
+// that index, read again right before it is built. current is false while
+// the schema is still being migrated or upgraded, or a newer release
+// migrated it: then nothing is missing. db answers what this process keeps
+// in memory, q reads the schema and the rows the rules read, begin
+// (PostgreSQL) opens the transaction that compares two indexes.
+func (p indexPlan) missing(ctx context.Context, db *sql.DB, q Querier, begin txBeginner, only *ExpectedIndex) (missing []ExpectedIndex, current bool, err error) {
+	if current, err := schemaCurrent(ctx, db, q); err != nil || !current {
+		return nil, false, err
+	}
+	table := ""
+	if only != nil {
+		table = only.Table
+	}
+	live, tables, err := schemaIndexes(ctx, q, p.d, table)
+	if err != nil {
+		return nil, true, err
+	}
+	trigram := false
+	if p.d == Postgres {
+		var class string
+		if err := q.QueryRowContext(ctx, `SELECT COALESCE((`+postgresTrigramClassSQL+`), '')`).Scan(&class); err != nil {
+			return nil, true, err
+		}
+		trigram = class != ""
+	}
+	answers := make([]*bool, len(p.rules))
+	for _, ix := range p.expected {
+		if only != nil && ix.Name != only.Name {
+			continue
+		}
+		if !tables[ix.Table] || (!trigram && strings.Contains(ix.Def, postgresTrigramMark)) {
+			continue
+		}
+		have, present := live[ix.Name]
+		if present && have.valid {
+			continue
+		}
+		ok, err := p.wanted(ctx, q, ix, answers)
+		if err != nil {
+			return nil, true, err
+		}
+		if !ok {
+			continue
+		}
+		if !present {
+			// The same index under another name: never build a duplicate.
+			copied, err := p.copyExists(ctx, begin, ix, live)
+			if err != nil {
+				return nil, true, err
+			}
+			if copied {
+				continue
+			}
+		}
+		missing = append(missing, ix)
+	}
+	slices.SortStableFunc(missing, func(a, b ExpectedIndex) int { return strings.Compare(a.Table, b.Table) })
+	return missing, true, nil
+}
+
+// copyExists reports whether the schema holds ix, valid, under another name.
+// SQLite keeps each index's statement, so the statements are compared;
+// PostgreSQL compares the indexes' structure (postgresIndexCopyExists), and
+// only when the table has a valid index of the same uniqueness at all.
+func (p indexPlan) copyExists(ctx context.Context, begin txBeginner, ix ExpectedIndex, live map[string]liveIndex) (bool, error) {
+	candidate := false
+	for _, other := range live {
+		if other.Table != ix.Table || !other.valid || other.Unique != ix.Unique || other.Name == ix.Name {
+			continue
+		}
+		if p.d != Postgres {
+			if indexShape(other.Def) == indexShape(ix.Def) {
+				return true, nil
+			}
+			continue
+		}
+		candidate = true
+	}
+	if !candidate || begin == nil {
+		return false, nil
+	}
+	return postgresIndexCopyExists(ctx, begin, ix)
+}
+
+// schemaCurrent reports whether db has every migration this binary
+// registers and no upgrade work is left, and no newer release migrated it:
+// only then is the manifest the schema db should have. q reads the ledger.
+//
+// The ledger is what tells an older node of a cluster that a newer release
+// changed the schema. A release that drops an index does it in a new
+// version of the component that created it (RegisterPostgresIndexDrop), so
+// an older node sees that component ahead and leaves the index alone
+// (TestIndexDropsStayInTheirComponent in internal/app).
+func schemaCurrent(ctx context.Context, db *sql.DB, q Querier) (bool, error) {
+	if UpgradeProgress(ctx, db).Pending() || OnlineIndexPending(ctx, db) {
+		return false, nil
+	}
+	recorded, err := recordedMigrations(ctx, q)
+	if err != nil {
+		return false, err
+	}
+	sqlite := DialectOf(db) != Postgres
 	top := map[string]int{}
 	for _, m := range pendingFor(ctx) {
-		if !recorded[migrationVersion{m.component, m.version}] {
-			return false, nil // behind this binary
-		}
 		top[m.component] = max(top[m.component], m.version)
+		if recorded[migrationVersion{m.component, m.version}] {
+			continue
+		}
+		if sqlite && len(m.sqliteIndexes) != 0 {
+			// A server builds this index-only migration's indexes after it
+			// listens, under names of their own, and never records it
+			// (RegisterSQLiteDeferredIndexes). Its complete set is the
+			// migration applied, as migrateSQLitePlan counts it; while the
+			// set is incomplete, its build is still to come.
+			ready, err := sqliteIndexesReady(ctx, q, m.sqliteIndexes)
+			if err != nil {
+				return false, err
+			}
+			if ready {
+				continue
+			}
+		}
+		return false, nil // behind this binary
 	}
 	for m := range recorded {
 		if v, ok := top[m.component]; ok && m.version > v {
@@ -283,81 +508,24 @@ func schemaCurrent(ctx context.Context, db *sql.DB) (bool, error) {
 	return true, nil
 }
 
+// IndexSchemaCurrent reports whether db's schema is the one this binary's
+// index manifest describes, so that MissingIndexes compares anything at
+// all. Tests use it to tell "nothing missing" from "nothing compared".
+func IndexSchemaCurrent(ctx context.Context, db *sql.DB) (bool, error) {
+	return schemaCurrent(ctx, db, db)
+}
+
 // MissingIndexes lists the expected indexes db lacks, or holds invalid (a
 // failed PostgreSQL concurrent build), in table order. It is empty while
 // db's schema is still being migrated or upgraded. It reads the system
 // catalog and the rows the rules read, never a table's rows.
 func MissingIndexes(ctx context.Context, db *sql.DB) ([]ExpectedIndex, error) {
-	d := DialectOf(db)
-	manifests, err := indexManifests()
+	plan, err := planIndexes(DialectOf(db))
 	if err != nil {
 		return nil, err
 	}
-	if current, err := schemaCurrent(ctx, db); err != nil || !current {
-		return nil, err
-	}
-	live, tables, err := schemaIndexes(ctx, db, d)
-	if err != nil {
-		return nil, err
-	}
-	trigram := false
-	if d == Postgres {
-		var class string
-		if err := db.QueryRowContext(ctx, `SELECT COALESCE((`+postgresTrigramClassSQL+`), '')`).Scan(&class); err != nil {
-			return nil, err
-		}
-		trigram = class != ""
-	}
-	indexRulesMu.Lock()
-	expected := append(slices.Clone(manifests[d]), runtimeIndexes[d]...)
-	rules := slices.Clone(indexRules[d])
-	indexRulesMu.Unlock()
-	answers := make([]*bool, len(rules))
-	wanted := func(ix ExpectedIndex) (bool, error) {
-		for i, rule := range rules {
-			if !slices.Contains(rule.Names, ix.Name) && !slices.Contains(rule.Tables, ix.Table) {
-				continue
-			}
-			if answers[i] == nil {
-				ok, err := rule.Expected(ctx, db)
-				if err != nil {
-					return false, err
-				}
-				answers[i] = &ok
-			}
-			if !*answers[i] {
-				return false, nil
-			}
-		}
-		return true, nil
-	}
-	byTable := map[string][]liveIndex{}
-	for _, ix := range live {
-		byTable[ix.Table] = append(byTable[ix.Table], ix)
-	}
-	var missing []ExpectedIndex
-	for _, ix := range expected {
-		if !tables[ix.Table] || (!trigram && strings.Contains(ix.Def, postgresTrigramMark)) {
-			continue
-		}
-		if have, ok := live[ix.Name]; ok && have.valid {
-			continue
-		} else if !ok && slices.ContainsFunc(byTable[ix.Table], func(other liveIndex) bool {
-			return other.valid && sameShape(d, other.ExpectedIndex, ix)
-		}) {
-			// The same index under another name: never build a duplicate.
-			continue
-		}
-		ok, err := wanted(ix)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			missing = append(missing, ix)
-		}
-	}
-	slices.SortStableFunc(missing, func(a, b ExpectedIndex) int { return strings.Compare(a.Table, b.Table) })
-	return missing, nil
+	missing, _, err := plan.missing(ctx, db, db, db, nil)
+	return missing, err
 }
 
 // IndexRepairStatus is what RepairMissingIndexes is doing, for the console.
@@ -367,8 +535,14 @@ type IndexRepairStatus struct {
 	Missing []string
 	// Rebuilding is the index being built now, "" between builds.
 	Rebuilding string
-	// Failed is "name: cause" of the last build that failed. The next pass
-	// tries it again, and the entry clears when a build succeeds.
+	// Waiting is set while the next build waits for another index build
+	// to finish: on PostgreSQL one session builds indexes at a time, for
+	// the whole database (TryPostgresIndexBuild), and it may be another
+	// node's.
+	Waiting bool
+	// Failed is "name: cause" of the last build that failed, and clears
+	// when a build of that index succeeds. PostgreSQL tries it again at
+	// the next pass; SQLite's online work queue tries it again by itself.
 	Failed string
 }
 
@@ -390,6 +564,19 @@ func (s *indexRepairState) update(change func(*IndexRepairStatus)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	change(&s.status)
+}
+
+// settle records that ix needs nothing more from this pass: it was built,
+// or the check right before its build found it no longer missing.
+func (s *indexRepairState) settle(name string) {
+	s.update(func(st *IndexRepairStatus) {
+		st.Rebuilding = ""
+		st.Waiting = false
+		if strings.HasPrefix(st.Failed, name+": ") {
+			st.Failed = ""
+		}
+		st.Missing = slices.DeleteFunc(st.Missing, func(n string) bool { return n == name })
+	})
 }
 
 // IndexRepair is what RepairMissingIndexes is doing for db. It reads memory only.
@@ -419,11 +606,16 @@ func (s IndexRepairStatus) Pending() bool { return len(s.Missing) != 0 }
 
 func indexRepairWork(name string) string { return "rebuild missing index " + name }
 
+// postgresIndexRepairWait is how long a pass waits before it asks again for
+// the index-build session another builder holds.
+const postgresIndexRepairWait = 30 * time.Second
+
 // RepairMissingIndexes finds the expected indexes db lacks and rebuilds
 // them. PostgreSQL builds them here, one at a time; SQLite queues each as a
-// unit of online work (ServeOnlineWork runs it). It returns how many were
-// missing. A call while a pass runs returns at once: that pass rebuilds
-// them.
+// unit of online work (ServeOnlineWork runs it). Each index is checked
+// again right before its build, against the schema and the rules as they
+// are then. It returns how many were missing. A call while a pass runs
+// returns at once: that pass rebuilds them.
 func RepairMissingIndexes(ctx context.Context, db *sql.DB, log *slog.Logger) (int, error) {
 	if db == nil {
 		return 0, nil
@@ -441,8 +633,15 @@ func RepairMissingIndexes(ctx context.Context, db *sql.DB, log *slog.Logger) (in
 	}
 	state.running = true
 	state.mu.Unlock()
-	defer state.update(func(*IndexRepairStatus) { state.running = false })
-	missing, err := MissingIndexes(ctx, db)
+	defer state.update(func(s *IndexRepairStatus) {
+		state.running = false
+		s.Rebuilding, s.Waiting = "", false
+	})
+	plan, err := planIndexes(DialectOf(db))
+	if err != nil {
+		return 0, err
+	}
+	missing, _, err := plan.missing(ctx, db, db, db, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -451,7 +650,7 @@ func RepairMissingIndexes(ctx context.Context, db *sql.DB, log *slog.Logger) (in
 		names[i] = ix.Name
 	}
 	state.update(func(s *IndexRepairStatus) {
-		s.Missing = names
+		s.Missing, s.Rebuilding, s.Waiting = names, "", false
 		if len(names) == 0 {
 			s.Failed = ""
 		}
@@ -464,94 +663,123 @@ func RepairMissingIndexes(ctx context.Context, db *sql.DB, log *slog.Logger) (in
 		listed = append(slices.Clone(listed[:20]), fmt.Sprintf("and %d more", len(names)-20))
 	}
 	log.Warn("database: rebuilding missing indexes", "count", len(missing), "indexes", strings.Join(listed, ", "))
-	if DialectOf(db) == Postgres {
-		return len(missing), repairPostgresIndexes(ctx, db, state, missing, log)
+	if plan.d == Postgres {
+		return len(missing), repairPostgresIndexes(ctx, db, plan, state, missing, log)
 	}
 	for _, ix := range missing {
-		submitOnlineTurn(db, indexRepairWork(ix.Name), sqliteIndexRepairTurn(state, ix, log))
+		submitOnlineTurn(db, indexRepairWork(ix.Name), sqliteIndexRepairTurn(plan, state, ix, log))
 	}
 	return len(missing), nil
 }
 
 // repairPostgresIndexes builds the missing indexes one at a time in the
-// index-build session. Another node that holds the session is building
-// them already: the next check sees what it built.
-func repairPostgresIndexes(ctx context.Context, db *sql.DB, state *indexRepairState, missing []ExpectedIndex, log *slog.Logger) error {
+// index-build session. While another builder holds the session (another
+// node, or this one's own index work), the pass waits for it, says so, and
+// checks the index again once it has the session: what the other builder
+// did is seen then.
+func repairPostgresIndexes(ctx context.Context, db *sql.DB, plan indexPlan, state *indexRepairState, missing []ExpectedIndex, log *slog.Logger) error {
 	var failed error
 	for _, ix := range missing {
-		state.update(func(s *IndexRepairStatus) { s.Rebuilding = ix.Name })
-		began := time.Now()
-		built, err := TryPostgresIndexBuild(ctx, db, func(conn *sql.Conn) error {
-			def := strings.TrimPrefix(ix.Def, "ON ")
-			if strings.Contains(def, postgresTrigramMark) {
-				class, err := PostgresTrigramClass(ctx, conn)
-				if err != nil || class == "" {
+		for {
+			var building, stale bool
+			began := time.Now()
+			built, err := TryPostgresIndexBuild(ctx, db, func(conn *sql.Conn) error {
+				// The session excludes migrations and every other index
+				// builder until the build ends: what this check sees holds
+				// for the build.
+				now, current, err := plan.missing(ctx, db, conn, conn, &ix)
+				if err != nil || len(now) == 0 {
+					stale = err == nil && !current
 					return err
 				}
-				def = strings.ReplaceAll(def, postgresTrigramMark, class)
-			}
-			return buildPostgresIndex(ctx, conn, ix.Name, def, ix.Unique)
-		})
-		state.update(func(s *IndexRepairStatus) {
-			s.Rebuilding = ""
-			if err != nil && ctx.Err() == nil {
-				s.Failed = ix.Name + ": " + err.Error()
-			} else if built {
-				if strings.HasPrefix(s.Failed, ix.Name+": ") {
-					s.Failed = ""
+				building = true
+				state.update(func(s *IndexRepairStatus) { s.Rebuilding, s.Waiting = ix.Name, false })
+				def := strings.TrimPrefix(ix.Def, "ON ")
+				if strings.Contains(def, postgresTrigramMark) {
+					class, err := PostgresTrigramClass(ctx, conn)
+					if err != nil || class == "" {
+						return err
+					}
+					def = strings.ReplaceAll(def, postgresTrigramMark, class)
 				}
-				s.Missing = slices.DeleteFunc(s.Missing, func(name string) bool { return name == ix.Name })
+				return buildPostgresIndex(ctx, conn, ix.Name, def, ix.Unique)
+			})
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
-		})
-		if ctx.Err() != nil {
-			return ctx.Err()
+			switch {
+			case stale:
+				// The schema is being migrated, or a newer release
+				// migrated it: this binary's manifest no longer says
+				// what it should hold. Nothing is rebuilt; the next
+				// check compares again.
+				log.Info("database: the schema changed during the missing-index rebuild; stopping it")
+				state.update(func(s *IndexRepairStatus) { s.Missing, s.Rebuilding, s.Waiting = nil, "", false })
+				return failed
+			case err != nil:
+				// One that fails does not hold back the others.
+				state.update(func(s *IndexRepairStatus) { s.Rebuilding, s.Failed = "", ix.Name+": "+err.Error() })
+				log.Warn("database: could not rebuild a missing index, will retry", "index", ix.Name, "err", err)
+				failed = errors.Join(failed, err)
+			case built:
+				state.settle(ix.Name)
+				if building {
+					log.Info("database: rebuilt a missing index", "index", ix.Name, "table", ix.Table, "took", time.Since(began).Round(time.Millisecond))
+				}
+			default:
+				// Another builder holds the session, or the build met a
+				// lock it could not wait for. Wait, then check again.
+				state.update(func(s *IndexRepairStatus) { s.Rebuilding, s.Waiting = "", true })
+				timer := time.NewTimer(postgresIndexRepairWait)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return ctx.Err()
+				case <-timer.C:
+				}
+				continue
+			}
+			break
 		}
-		if err != nil {
-			// One that fails does not hold back the others.
-			log.Warn("database: could not rebuild a missing index, will retry", "index", ix.Name, "err", err)
-			failed = errors.Join(failed, err)
-			continue
-		}
-		if !built {
-			return failed
-		}
-		log.Info("database: rebuilt a missing index", "index", ix.Name, "table", ix.Table, "took", time.Since(began).Round(time.Millisecond))
 	}
 	return failed
 }
 
-// sqliteIndexRepairTurn is the online work unit that rebuilds ix.
-func sqliteIndexRepairTurn(state *indexRepairState, ix ExpectedIndex, log *slog.Logger) onlineUnit {
+// sqliteIndexRepairTurn is the online work unit that rebuilds ix in one
+// writer turn of its own (buildIndexTurnIf), checking right before the
+// build, inside the turn, that ix is still missing and wanted.
+func sqliteIndexRepairTurn(plan indexPlan, state *indexRepairState, ix ExpectedIndex, log *slog.Logger) onlineUnit {
 	return func(ctx context.Context, db *sql.DB) (bool, error) {
-		state.update(func(s *IndexRepairStatus) { s.Rebuilding = ix.Name })
-		began := time.Now()
-		var err error
+		create := `CREATE INDEX `
 		if ix.Unique {
-			// buildIndexTurn builds plain indexes. A unique one is rarely
-			// large; it is one writer turn of its own.
-			_, err = runOnlineStep(ctx, db, func(ctx context.Context, tx *sql.Tx) (bool, error) {
-				_, err := tx.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS `+quoteIdent(ix.Name)+` `+ix.Def)
-				return true, err
-			})
-		} else {
-			err = buildIndexTurn(ctx, db, SQLiteIndex{Name: ix.Name, DDL: `CREATE INDEX ` + quoteIdent(ix.Name) + ` ` + ix.Def})
+			create = `CREATE UNIQUE INDEX `
 		}
-		state.update(func(s *IndexRepairStatus) {
-			s.Rebuilding = ""
-			if err == nil {
-				if strings.HasPrefix(s.Failed, ix.Name+": ") {
-					s.Failed = ""
-				}
-				s.Missing = slices.DeleteFunc(s.Missing, func(name string) bool { return name == ix.Name })
-			}
-		})
+		stale := false
+		wanted := func(ctx context.Context, q Querier) (bool, error) {
+			now, current, err := plan.missing(ctx, db, q, nil, &ix)
+			stale = err == nil && !current
+			return len(now) != 0, err
+		}
+		began := time.Now()
+		state.update(func(s *IndexRepairStatus) { s.Rebuilding = ix.Name })
+		built, err := buildIndexTurnIf(ctx, db, SQLiteIndex{Name: ix.Name, DDL: create + quoteIdent(ix.Name) + ` ` + ix.Def}, wanted)
 		if err != nil {
+			state.update(func(s *IndexRepairStatus) { s.Rebuilding = "" })
 			if errors.Is(err, context.Canceled) || writeInterrupted(err) {
 				return false, err
 			}
 			return false, fmt.Errorf("index %s: %w", ix.Name, err)
 		}
-		log.Info("database: rebuilt a missing index", "index", ix.Name, "table", ix.Table, "took", time.Since(began).Round(time.Millisecond))
+		if stale {
+			// The schema is being upgraded: this unit leaves it alone, and
+			// the next check compares again.
+			state.update(func(s *IndexRepairStatus) { s.Missing, s.Rebuilding = nil, "" })
+			return true, nil
+		}
+		state.settle(ix.Name)
+		if built {
+			log.Info("database: rebuilt a missing index", "index", ix.Name, "table", ix.Table, "took", time.Since(began).Round(time.Millisecond))
+		}
 		return true, nil
 	}
 }

@@ -596,10 +596,11 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	m.observeTimelineStall(s, now, g, evidence)
 	// A blocked read with no recent progress needs source recovery even
 	// while the player is consuming previously buffered media.
-	if g.res != nil && g.res.Release.Protocol == core.ProtocolUsenet && blocked >= deadSourceReadTime &&
+	usenet := g.res != nil && g.res.Release.Protocol == core.ProtocolUsenet
+	if usenet && blocked >= deadSourceReadTime &&
 		!evidence.netProgress.After(now.Add(-deadSourceReadTime)) &&
 		!evidence.read.last.After(now.Add(-deadSourceReadTime)) {
-		m.recoverStalledRead(s, g, hls, seekSource, recovery, evidence.pending)
+		m.recoverStalledRead(s, g, hls, seekSource, recovery, evidence.pending, now, realPlay)
 		return
 	}
 	// Timeline stalls are independent evidence. Pulled segments can have a
@@ -715,7 +716,7 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	clearlySourceLimited := evidence.hasDelivery && sourceRate > 0 && sourceRate < media*m.opts.SpeedThreshold &&
 		age >= 6*time.Second && (blocked >= time.Second || (tracksSeeks && buffer <= 4*time.Second))
 	eligible := ok && (!grace || clearlySourceLimited || (drainingBuiltBuffer && bufferRunway(buffer, ratio) <= 5*time.Second))
-	// A persisted slow verdict (and delivery-backed speed checks) requires
+	// A slow verdict (and delivery-backed speed checks) requires
 	// evidence that playback was actually waiting on the source: stalls, an
 	// unanswered read, or a draining buffer while reads are outstanding.
 	bufferDraining := (emptyBuffer || drainingBuiltBuffer || (bufferKnown && buffer < 12*time.Second)) && ratio < 1

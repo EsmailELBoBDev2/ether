@@ -87,11 +87,19 @@ type Conn struct {
 
 	recoveryProbe uint64 // pool-owned half-open breaker lease: the probe ID, 0 when none
 	prefetchYield *context.CancelCauseFunc
-	bodyStarted   bool // current command or pipeline reply accepted BODY (222)
-	broken        bool
-	inBody        bool
-	group         string
-	remoteIP      netip.Addr
+	// bodyStarted records that the current command or pipeline reply
+	// accepted BODY (222). It is owned solely by the goroutine driving
+	// this connection and is read only by that goroutine (after the BODY
+	// call returns) to classify failures. The interrupt goroutine in
+	// beginInterrupt must never read it: drain eligibility comes from
+	// bodyInput.bodyActive, which the owner sets under bodyInput.mu in
+	// start() after the 222 reply, giving the interrupting side a
+	// happens-before edge from the BODY start.
+	bodyStarted bool
+	broken      bool
+	inBody      bool
+	group       string
+	remoteIP    netip.Addr
 
 	used time.Time // last time a command completed
 	// idleSince is when the pool last got the connection back from a
@@ -373,9 +381,13 @@ func (c *Conn) beginInterrupt(ctx context.Context, timeout time.Duration, buffer
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	dl := time.Now().Add(timeout)
+	cmdDeadline := time.Now().Add(timeout)
+	dl := cmdDeadline
 	fromCtx := false
-	if d, ok := ctx.Deadline(); ok && d.Before(dl) {
+	// Drainable BODY commands react to ctx expiry through AfterFunc so an
+	// already-progressing small article can finish draining rather than lose a
+	// netpoll race against ctx.Deadline() on the raw socket.
+	if d, ok := ctx.Deadline(); ok && d.Before(dl) && (drain == nil || ctx.Done() == nil) {
 		dl, fromCtx = d, true
 	}
 	if err := c.nc.SetDeadline(dl); err != nil {
@@ -388,25 +400,28 @@ func (c *Conn) beginInterrupt(ctx context.Context, timeout time.Duration, buffer
 	}
 	finished := make(chan struct{})
 	if drain != nil {
-		c.bodyInput.resume = func() error {
+		c.bodyInput.setResume(func(until time.Time) error {
 			if ctx.Err() != nil {
 				<-finished
 			}
-			now := time.Now()
-			if c.bodyInput.drainUntil.IsZero() {
-				c.bodyInput.drainUntil = minDeadline(dl, now.Add(bodyDrainProgressWindow))
-			}
-			return c.nc.SetDeadline(c.bodyInput.drainUntil)
-		}
+			return c.nc.SetDeadline(minDeadline(cmdDeadline, until))
+		})
 	}
 	stop := context.AfterFunc(ctx, func() {
-		// Cancellation always interrupts a read already blocked on the
-		// wire. Only the reader can rearm it after observing fresh data.
-		_ = c.nc.SetDeadline(aLongTimeAgo)
+		// Interrupt blocked reads immediately unless an active yEnc BODY is
+		// within its bounded drain budget, in which case arm its drain
+		// deadline so high-RTT sockets stay reusable after attempt cancel.
+		interruptAt := aLongTimeAgo
+		if drain != nil && drain() {
+			if until, ok := c.bodyInput.interruptDeadline(time.Now()); ok {
+				interruptAt = minDeadline(cmdDeadline, until)
+			}
+		}
+		_ = c.nc.SetDeadline(interruptAt)
 		close(finished)
 	})
 	return func(err error) error {
-		c.bodyInput.resume = nil
+		c.bodyInput.setResume(nil)
 		if !stop() {
 			<-finished
 			if err != nil || drain == nil || !drain() {
@@ -749,7 +764,7 @@ func (c *Conn) body(ctx context.Context, messageID string, abandoned, canDrain f
 	c.bodyStarted = false
 	var drain func() bool
 	if abandoned != nil {
-		drain = func() bool { return c.bodyStarted && (canDrain == nil || canDrain()) }
+		drain = func() bool { return c.bodyInput.bodyActive() && (canDrain == nil || canDrain()) }
 	}
 	end, err := c.beginInterrupt(ctx, c.commandTimeout, false, drain)
 	if err != nil {
@@ -881,8 +896,9 @@ func (b *BodyReader) finish(err error) {
 	}
 	b.done = true
 	b.c.inBody = false
-	b.c.bodyInput.abandoned, b.c.bodyInput.canDrain = nil, nil
-	if e := b.end(err); e != nil {
+	e := b.end(err)
+	b.c.bodyInput.clear()
+	if e != nil {
 		b.ioErr = fmt.Errorf("nntp: BODY: %w", e)
 	} else if err == nil && !b.c.broken {
 		// A nil finish on a closed socket can also mean a header probe

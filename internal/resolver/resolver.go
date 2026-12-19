@@ -1527,8 +1527,11 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	if req.Client.Protocol == "vela" && req.PreferredOnly && !core.SpeculativeIndexerWork(ctx) {
 		ctx = context.WithValue(ctx, exactVersionCheckKey{}, t.Key)
 	}
-	hasFailoverExclude := len(req.Exclude) > 0 || len(req.ExcludeReleases) > 0
-	hasExclude := hasFailoverExclude || len(req.SetAsideSlow) > 0
+	exclusions := req.ReleaseExclusions()
+	hasFailoverExclude, hasExclude := exclusions.IsFailover(), !exclusions.Empty()
+	if hasExclude {
+		ctx = context.WithValue(ctx, releaseExclusionsKey{}, exclusions)
+	}
 	if !hasExclude {
 		// This resolve may answer without ranking the whole pool (a feed or
 		// library hit, a pin); an older pool's revision must not outlive it.
@@ -1741,7 +1744,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 	allowScreenEncodeLimit = allowScreenEncodeLimit && (pin == nil || pin.Fallback)
 	trace.PinStatus = pinNote
-	if pin != nil && pin.Fallback && (exclude[pin.Release.ID] || excludedByRelease(req.ExcludeReleases, pin.Release)) {
+	if pin != nil && pin.Fallback && (exclude[pin.Release.ID] || exclusions.MatchesContent(pin.Release)) {
 		// This playback already tried the preference; do not record a
 		// second outcome for it.
 		trace.PinStatus = "skipped: preferred release already tried"
@@ -1889,13 +1892,16 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 					req.Exclude = append(req.Exclude, id)
 				}
 			}
-			localFiles = slices.DeleteFunc(localFiles, func(rel core.Release) bool { return exclude[rel.ID] })
+			localFiles = slices.DeleteFunc(localFiles, func(rel core.Release) bool {
+				return skipIDs[rel.ID] || exclusions.MatchesContent(rel)
+			})
 		}
 	}
 
 	effectiveThreeD := releaseparse.EffectiveThreeDMode(profile.ThreeDMode, req.Client)
 	titleVC := s.viewerTitleChoiceForResolve(req, skipIDs)
-	if titleVC != nil && (streamOnly || !route.allowsExplicit(titleVC.Release) || effectiveThreeD == core.ThreeDRequire) {
+	if titleVC != nil && (streamOnly || !route.allowsExplicit(titleVC.Release) || effectiveThreeD == core.ThreeDRequire ||
+		exclusions.MatchesContent(titleVC.Release)) {
 		titleVC = nil
 	}
 	if titleVC != nil && effectiveThreeD == core.ThreeDOff {
@@ -4055,19 +4061,7 @@ func (s *Service) rankCandidatesWith(ctx context.Context, req core.ResolveReques
 			notePluginRankingUnavailable(ctx)
 		}
 	}
-	env.exclude = map[string]bool{}
-	for _, id := range req.Exclude {
-		env.exclude[id] = true
-	}
-	if len(req.SetAsideSlow) > 0 {
-		env.setAsideSlow = make(map[string]bool, len(req.SetAsideSlow))
-		for _, id := range req.SetAsideSlow {
-			if !env.exclude[id] {
-				env.setAsideSlow[id] = true
-			}
-		}
-	}
-	env.excludeReleases = req.ExcludeReleases
+	env.exclusions = req.ReleaseExclusions()
 	env.skipPreference, _ = ctx.Value(skipPreferenceKey{}).(string)
 	env.rcfg = s.resolverCfg()
 	env.lang = s.catalogLanguage()
@@ -4091,9 +4085,7 @@ type rankEnv struct {
 	policy                 *releasepolicy.Policy
 	hot                    RankingSession
 	seaDex                 *seaDexEntry
-	exclude                map[string]bool
-	setAsideSlow           map[string]bool
-	excludeReleases        []core.Release
+	exclusions             core.ReleaseExclusions
 	skipPreference         string // a preferred release this resolve already tried
 	feedRejections         map[core.RatingKey][]core.Release
 	rcfg                   config.Resolver
@@ -4249,7 +4241,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			return rankDevicePlayback(ranked, env.rcfg.PreferDirectVersions, pinID, true, nil, mobileAuto(req.Client)), false, titleRej, nil
 		}
 	}
-	policy, hot, exclude, rcfg, wanted, accepted := env.policy, env.hot, env.exclude, env.rcfg, env.wanted, env.accepted
+	policy, hot, rcfg, wanted, accepted := env.policy, env.hot, env.rcfg, env.wanted, env.accepted
 	copyFirst := !env.skipAutoCopyPreference && !videoOff && !menu && pinID == "" && foregroundVideoCopy(ctx, req, rcfg.PreferDirectVersions)
 	sourceDecision, hasSourceDecision := core.PlaybackSourceDecision(ctx)
 	captureRanking := reuseRanking && !menu && !env.skipAutoCopyPreference && !copyFirst && env.hot == nil && env.skipPreference == "" && ctx.Value(usenetRoutingKey{}) == nil &&
@@ -4580,7 +4572,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			reason = ReasonBelowProfileMinResolution
 		} else if effectiveThreeD == core.ThreeDRequire && !isStereo && !menu && !explicitVersion {
 			reason = "profile requires 3D"
-		} else if excludedByRelease(env.excludeReleases, rel) || core.PlaybackAudioSearch(ctx).KnownWrong(rel) {
+		} else if env.exclusions.MatchesContent(rel) || core.PlaybackAudioSearch(ctx).KnownWrong(rel) {
 			reason = "excluded (already tried)"
 		} else if rcfg.HardSubtitles == "exclude" && hardSubbed {
 			reason = "blocked hardcoded subtitles"
@@ -4591,7 +4583,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		} else if policyResult.Rejected {
 			reason = audioAbsentPolicyReason(policy, policyContext, langRel, policyResult)
 		} else {
-			reason = s.rejectReasonFor(ctx, rel, t, candidateReq, profile, rcfg, req.Client, exclude, preferred, req.User, probedLangs, env, &in.metadata)
+			reason = s.rejectReasonFor(ctx, rel, t, candidateReq, profile, rcfg, req.Client, preferred, req.User, probedLangs, env, &in.metadata)
 			if strings.HasPrefix(reason, "audio is not in the profile's language (") {
 				clientRejected = true
 				reason = "audio language absent: " + reason
@@ -4983,7 +4975,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			return hot.Match(r, c, verifiedIDs[r.ID])
 		}
 	}
-	ordered, capped := capUnverifiedAudioCandidates(ordered, results, sreq, exclude, policy, capCtx, profile, t, trace)
+	ordered, capped := capUnverifiedAudioCandidates(ordered, results, sreq, env.exclusions, policy, capCtx, profile, t, trace)
 	if capped {
 		clientRejected = true
 	}
@@ -5223,11 +5215,17 @@ func scoreReleaseWith(scorer *FormatScorer, rel core.Release, profile core.Quali
 // Hard client gates and the identity/absolute-size checks always apply.
 func (s *Service) rejectReason(rel core.Release, t *core.Title, sreq core.SearchRequest,
 	profile core.QualityProfile, rcfg config.Resolver, caps core.ClientCaps, exclude map[string]bool, preferred bool) string {
-	return s.rejectReasonFor(context.Background(), rel, t, sreq, profile, rcfg, caps, exclude, preferred, nil, s.probedAudioLanguagesFor(rel), rankEnv{}, nil)
+	var env rankEnv
+	for id, rejected := range exclude {
+		if rejected {
+			env.exclusions.AddTried(id)
+		}
+	}
+	return s.rejectReasonFor(context.Background(), rel, t, sreq, profile, rcfg, caps, preferred, nil, s.probedAudioLanguagesFor(rel), env, nil)
 }
 
 func (s *Service) rejectReasonFor(ctx context.Context, rel core.Release, t *core.Title, sreq core.SearchRequest,
-	profile core.QualityProfile, rcfg config.Resolver, caps core.ClientCaps, exclude map[string]bool, preferred bool, user *core.User, probedLangs []string, env rankEnv, identity *releaseIdentityCheck) string {
+	profile core.QualityProfile, rcfg config.Resolver, caps core.ClientCaps, preferred bool, user *core.User, probedLangs []string, env rankEnv, identity *releaseIdentityCheck) string {
 	if s.ExecutableRelease(rel) {
 		return core.ReasonNotMediaFile
 	}
@@ -5235,10 +5233,10 @@ func (s *Service) rejectReasonFor(ctx context.Context, rel core.Release, t *core
 	if rel.Password && rel.Protocol == core.ProtocolTorrent {
 		return "passworded"
 	}
-	if exclude[rel.ID] {
+	switch env.exclusions.ID(rel.ID) {
+	case core.ReleaseAlreadyTried:
 		return "excluded (already tried)"
-	}
-	if env.setAsideSlow[rel.ID] {
+	case core.ReleaseSetAsideSlow:
 		return ReasonSetAsideSlow
 	}
 	if reason := s.rankRejection(ctx, env, t.Key, rel); reason != "" {

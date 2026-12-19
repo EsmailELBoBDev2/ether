@@ -134,7 +134,7 @@ VALUES('source-recording',?,'source-job','source-match','','recording',100,'{}',
 	left := map[string]string{
 		"state_watch": "user_id", "state_history": "user_id", "state_playlists": "user_id",
 		"stats_plays": "user_id", "personalize_plays": "user_id", "playback_resume": "user_id",
-		"watchlist_items": "user_id", "favorites_items": "viewer_id", "trackprefs_rules": "user_id",
+		"watchlist_items": "user_id", "watchlist_home_items": "user_id", "favorites_items": "viewer_id", "trackprefs_rules": "user_id",
 		"livetv_dvr_totals": "user_id", "notify_playback_failure": "viewer_id",
 		"identity_links": "viewer_id", "identity_grants": "viewer_id", "collections_specs": "owner_user_id",
 		"state_completed_year_event": "user_id", "state_completed_year_title": "user_id", "state_completed_year_count": "user_id",

@@ -318,7 +318,6 @@ FROM personalize_plays WHERE user_id = ?`, userID, userID, userID).Scan(&watchRe
 	e.mu.Lock()
 	if old := e.models[userID]; old == nil || old.version < m.version {
 		e.models[userID] = m
-		delete(e.pageModels, userID)
 	}
 	e.mu.Unlock()
 	e.log.Debug("personalize: model built", "user", userID, "rows", len(m.rows), "took", m.took,

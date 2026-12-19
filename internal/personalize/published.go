@@ -86,7 +86,6 @@ func (e *Engine) loadPublishedModel(ctx context.Context, id int64) (*userModel, 
 	e.mu.Lock()
 	if current := e.models[id]; current == nil || current.version < model.version {
 		e.models[id] = model
-		delete(e.pageModels, id)
 	} else {
 		model = current
 	}

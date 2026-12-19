@@ -4061,10 +4061,6 @@ func (s *Service) rankCandidatesWith(ctx context.Context, req core.ResolveReques
 			notePluginRankingUnavailable(ctx)
 		}
 	}
-	env.exclude = map[string]bool{}
-	for _, id := range req.Exclude {
-		env.exclude[id] = true
-	}
 	env.exclusions = req.ReleaseExclusions()
 	env.skipPreference, _ = ctx.Value(skipPreferenceKey{}).(string)
 	env.rcfg = s.resolverCfg()
@@ -4089,7 +4085,6 @@ type rankEnv struct {
 	policy                 *releasepolicy.Policy
 	hot                    RankingSession
 	seaDex                 *seaDexEntry
-	exclude                map[string]bool
 	exclusions             core.ReleaseExclusions
 	skipPreference         string // a preferred release this resolve already tried
 	feedRejections         map[core.RatingKey][]core.Release
@@ -4246,7 +4241,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			return rankDevicePlayback(ranked, env.rcfg.PreferDirectVersions, pinID, true, nil, mobileAuto(req.Client)), false, titleRej, nil
 		}
 	}
-	policy, hot, exclude, rcfg, wanted, accepted := env.policy, env.hot, env.exclude, env.rcfg, env.wanted, env.accepted
+	policy, hot, rcfg, wanted, accepted := env.policy, env.hot, env.rcfg, env.wanted, env.accepted
 	copyFirst := !env.skipAutoCopyPreference && !videoOff && !menu && pinID == "" && foregroundVideoCopy(ctx, req, rcfg.PreferDirectVersions)
 	sourceDecision, hasSourceDecision := core.PlaybackSourceDecision(ctx)
 	captureRanking := reuseRanking && !menu && !env.skipAutoCopyPreference && !copyFirst && env.hot == nil && env.skipPreference == "" && ctx.Value(usenetRoutingKey{}) == nil &&
@@ -4588,7 +4583,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		} else if policyResult.Rejected {
 			reason = audioAbsentPolicyReason(policy, policyContext, langRel, policyResult)
 		} else {
-			reason = s.rejectReasonFor(ctx, rel, t, candidateReq, profile, rcfg, req.Client, exclude, preferred, req.User, probedLangs, env, &in.metadata)
+			reason = s.rejectReasonFor(ctx, rel, t, candidateReq, profile, rcfg, req.Client, preferred, req.User, probedLangs, env, &in.metadata)
 			if strings.HasPrefix(reason, "audio is not in the profile's language (") {
 				clientRejected = true
 				reason = "audio language absent: " + reason
@@ -4980,7 +4975,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			return hot.Match(r, c, verifiedIDs[r.ID])
 		}
 	}
-	ordered, capped := capUnverifiedAudioCandidates(ordered, results, sreq, exclude, policy, capCtx, profile, t, trace)
+	ordered, capped := capUnverifiedAudioCandidates(ordered, results, sreq, env.exclusions, policy, capCtx, profile, t, trace)
 	if capped {
 		clientRejected = true
 	}
@@ -5220,11 +5215,17 @@ func scoreReleaseWith(scorer *FormatScorer, rel core.Release, profile core.Quali
 // Hard client gates and the identity/absolute-size checks always apply.
 func (s *Service) rejectReason(rel core.Release, t *core.Title, sreq core.SearchRequest,
 	profile core.QualityProfile, rcfg config.Resolver, caps core.ClientCaps, exclude map[string]bool, preferred bool) string {
-	return s.rejectReasonFor(context.Background(), rel, t, sreq, profile, rcfg, caps, exclude, preferred, nil, s.probedAudioLanguagesFor(rel), rankEnv{}, nil)
+	var env rankEnv
+	for id, rejected := range exclude {
+		if rejected {
+			env.exclusions.AddTried(id)
+		}
+	}
+	return s.rejectReasonFor(context.Background(), rel, t, sreq, profile, rcfg, caps, preferred, nil, s.probedAudioLanguagesFor(rel), env, nil)
 }
 
 func (s *Service) rejectReasonFor(ctx context.Context, rel core.Release, t *core.Title, sreq core.SearchRequest,
-	profile core.QualityProfile, rcfg config.Resolver, caps core.ClientCaps, exclude map[string]bool, preferred bool, user *core.User, probedLangs []string, env rankEnv, identity *releaseIdentityCheck) string {
+	profile core.QualityProfile, rcfg config.Resolver, caps core.ClientCaps, preferred bool, user *core.User, probedLangs []string, env rankEnv, identity *releaseIdentityCheck) string {
 	if s.ExecutableRelease(rel) {
 		return core.ReasonNotMediaFile
 	}
@@ -5232,10 +5233,10 @@ func (s *Service) rejectReasonFor(ctx context.Context, rel core.Release, t *core
 	if rel.Password && rel.Protocol == core.ProtocolTorrent {
 		return "passworded"
 	}
-	if exclude[rel.ID] {
+	switch env.exclusions.ID(rel.ID) {
+	case core.ReleaseAlreadyTried:
 		return "excluded (already tried)"
-	}
-	if env.exclusions.ID(rel.ID) == core.ReleaseSetAsideSlow {
+	case core.ReleaseSetAsideSlow:
 		return ReasonSetAsideSlow
 	}
 	if reason := s.rankRejection(ctx, env, t.Key, rel); reason != "" {

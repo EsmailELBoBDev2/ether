@@ -596,12 +596,18 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	m.observeTimelineStall(s, now, g, evidence)
 	// A blocked read with no recent progress needs source recovery even
 	// while the player is consuming previously buffered media.
-	if g.res != nil && g.res.Release.Protocol == core.ProtocolUsenet && blocked >= deadSourceReadTime &&
+	usenet := g.res != nil && g.res.Release.Protocol == core.ProtocolUsenet
+	if usenet && blocked >= deadSourceReadTime &&
 		!evidence.netProgress.After(now.Add(-deadSourceReadTime)) &&
 		!evidence.read.last.After(now.Add(-deadSourceReadTime)) {
 		m.recoverStalledRead(s, g, hls, seekSource, recovery, evidence.pending)
 		return
 	}
+	// A Usenet read with no progress since it started may still reach
+	// hard-stall recovery. Don't persist a slow-throughput verdict from
+	// old samples while that read is unresolved.
+	canRememberSlow := !usenet || evidence.pending == nil ||
+		evidence.netProgress.After(evidence.pending.start) || evidence.read.last.After(evidence.pending.start)
 	// Timeline stalls are independent evidence. Pulled segments can have a
 	// fast cache-hit read rate and still arrive too late to play.
 	s.mu.Lock()
@@ -629,7 +635,7 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	linkLimit := directLinkLimit(media, sourceRate, evidence.clientBps)
 	if repeated && ((hasHLS && replacementAllowed) ||
 		(!hasHLS && decision == core.DecisionDirectPlay && s.canRestartDirectPlay() && ((replacementAllowed && !retryableDirect) || linkLimit > 0))) {
-		if linkLimit == 0 && realPlay && media > 0 && evidence.stallBps(media) > 0 && (sourceRate <= 0 || sourceRate < media) {
+		if canRememberSlow && linkLimit == 0 && realPlay && media > 0 && evidence.stallBps(media) > 0 && (sourceRate <= 0 || sourceRate < media) {
 			if observer, ok := m.deps.Resolver.(core.PlaybackSourceSpeedObserver); ok {
 				g.observePlaybackSpeed(observer, s.ident.key, now, true)
 			}
@@ -728,7 +734,7 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	} else {
 		s.slowSpeedChecks = slowSpeedChecks{}
 	}
-	verdictFresh, verdictSlow := advanceSlowSpeedChecks(&s.deliverySlowChecks, eligible && waitingOnSource, ratio, blocked, now, evidence.read, clearlySourceLimited)
+	verdictFresh, verdictSlow := advanceSlowSpeedChecks(&s.deliverySlowChecks, canRememberSlow && eligible && waitingOnSource, ratio, blocked, now, evidence.read, clearlySourceLimited)
 	lastSrcPos := s.lastSrcPos
 	s.speedMu.Unlock()
 	if sampleOK {

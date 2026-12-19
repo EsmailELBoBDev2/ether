@@ -10,7 +10,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/plexmeta"
 	"github.com/braedonsaunders/ether/internal/plugins"
@@ -59,17 +58,9 @@ func (s *Service) ProjectedListingVisibility(ctx context.Context, rank TitleRank
 	rank.IndexedGenreFacts = true
 	dialect := store.DialectOf(s.db)
 	isPG := dialect == store.Postgres
-	if isPG {
-		// The online upgrade can serve while the chunks are still running.
-		// Apply the equivalent projected policy until every fact is indexed.
-		rank.IndexedGenreFacts, _ = reqmemo.Do(ctx, "plugin-projected-text-backfill", func() (bool, error) {
-			var indexed bool
-			err := s.catalogueReader(ctx).QueryRowContext(ctx, `SELECT EXISTS (
- SELECT 1 FROM schema_migrations WHERE component=? AND version=1
-)`, projectedTextSeek).Scan(&indexed)
-			return indexed, err
-		})
-	}
+	// An upgrade fills the facts after the server listens. Apply the
+	// equivalent projected policy until every fact is indexed.
+	rank.IndexedGenreFacts, _ = store.Applied(ctx, s.db, projectedTextSeek, 1)
 	// Use the collection-card level mapping for listings of non-video kinds.
 	rank.CollectionCard = true
 	key := memberKeySQL(collection)

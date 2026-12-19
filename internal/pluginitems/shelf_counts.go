@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -26,6 +27,7 @@ func init() {
 	store.RegisterAfterVersion(shelfProjectionBackfill, 2, "pluginitems", triggerVersion)
 	store.Register(shelfProjectionBackfill, 2, "")
 	store.RegisterPostgresChunks(shelfProjectionBackfill, 2, backfillShelfItemCountChunk)
+	store.RegisterSQLiteChunks(shelfProjectionBackfill, 2, backfillShelfItemCountSQLiteChunk)
 	store.Register("pluginitems", 79, shelfCountSchema(store.SQLite))
 	store.RegisterDialect("pluginitems", 79, store.Postgres, shelfCountSchema(store.Postgres))
 	store.Register("pluginitems", triggerVersion, "")
@@ -75,6 +77,42 @@ func backfillShelfItemCountChunk(ctx context.Context, tx *sql.Tx, cursor string)
 	return refs[len(refs)-1], false, nil
 }
 
+// backfillShelfItemCountSQLiteChunk counts one page of items exactly: their
+// parts first, then their live list members. SQLite has one writer, so the
+// count replaces whatever the delta triggers left for these items, and a
+// later delta applies to an exact total.
+func backfillShelfItemCountSQLiteChunk(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+	kind, table := "part", "plugin_item_parts"
+	after, members := strings.CutPrefix(cursor, "member:")
+	if members {
+		kind, table = "member", "plugin_item_members"
+	} else {
+		after = strings.TrimPrefix(cursor, "part:")
+	}
+	last, err := shelfProjectionRefPage(ctx, tx, table, after)
+	if err != nil {
+		return cursor, false, err
+	}
+	if last == "" {
+		if members {
+			return cursor, true, nil
+		}
+		return "member:", false, nil
+	}
+	count := "SELECT 'part',item_ref,COUNT(*) FROM plugin_item_parts WHERE item_ref>? AND item_ref<=? GROUP BY item_ref"
+	if members {
+		count = `SELECT 'member',m.item_ref,COUNT(*) FROM plugin_item_members m
+			JOIN plugin_items i ON i.item_ref=m.member_ref WHERE m.item_ref>? AND m.item_ref<=? GROUP BY m.item_ref`
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM plugin_shelf_item_count WHERE kind=? AND item_ref>? AND item_ref<=?", kind, after, last); err != nil {
+		return cursor, false, err
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO plugin_shelf_item_count(kind,item_ref,total) "+count, after, last); err != nil {
+		return cursor, false, err
+	}
+	return kind + ":" + last, false, nil
+}
+
 func shelfCountSchema(d store.Dialect) string {
 	ref := "TEXT"
 	if d == store.Postgres {
@@ -86,9 +124,6 @@ CREATE TABLE plugin_shelf_item_count (
 	PRIMARY KEY(kind,item_ref)
 );
 `
-	if d == store.SQLite {
-		ddl += shelfCountBackfill
-	}
 	return ddl + shelfCountTriggers(d)
 }
 
@@ -162,11 +197,20 @@ func (s *Service) ShelfItemCounts(ctx context.Context, refs []core.ItemRef) (mem
 	pg := store.DialectOf(s.db) == store.Postgres
 	set, params := memberRefSource(pg, refs)
 	query := "SELECT kind,item_ref,total FROM plugin_shelf_item_count WHERE kind IN ('member','part') AND item_ref IN (" + set + ")"
+	ready, err := s.shelfProjectionReady(ctx, 2)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !pg && !ready {
+		// The tallies are still being filled: count the selected items'
+		// own rows, as the PostgreSQL branch below does.
+		query = "WITH wanted AS (" + set + `)
+			SELECT 'part',w.item_ref,(SELECT COUNT(*) FROM plugin_item_parts p WHERE p.item_ref=w.item_ref) FROM wanted w
+			UNION ALL
+			SELECT 'member',w.item_ref,(SELECT COUNT(*) FROM plugin_item_members m JOIN plugin_items i ON i.item_ref=m.member_ref
+				WHERE m.item_ref=w.item_ref) FROM wanted w`
+	}
 	if pg {
-		ready, err := s.shelfProjectionReady(ctx, 2)
-		if err != nil {
-			return nil, nil, err
-		}
 		query = "SELECT counts.* FROM (" + set + ") wanted CROSS JOIN LATERAL (" +
 			"SELECT kind,item_ref,total FROM plugin_shelf_item_count WHERE kind IN ('member','part') AND item_ref=wanted.item_ref OFFSET 0" +
 			") counts"

@@ -81,8 +81,8 @@ func sqliteIndexStatements(script string) []store.SQLiteIndex {
 
 // StoredSearchReady reports whether the stored search index answers for the
 // whole catalogue. An upgrade fills it after the server listens. Until the
-// fill, its indexes and its repair queue are complete, a search is answered
-// the way the previous release answered it, from the title index and the
+// fill and the rest of that upgrade are complete, a search is answered the
+// way the previous release answered it, from the title index and the
 // full-text tables that are still maintained: every match is found, and the
 // total is reported as a windowed count, as that release reported it. The
 // stored index then takes over in one step, and yes is remembered.
@@ -94,7 +94,9 @@ func (c *Catalog) StoredSearchReady(ctx context.Context) bool {
 	if err := c.metadataReader(ctx).QueryRowContext(ctx, "SELECT pending FROM catalog_search_lexicon_progress WHERE id=1").Scan(&pending); err != nil || pending != 0 {
 		return false
 	}
-	if store.OnlineRepairPending(ctx, c.db, storedLexiconComponent, 2) {
+	// The stored paths also read indexes and repaired rows that the same
+	// upgrade supplies, so they wait for all of it.
+	if store.OnlineUpgrade(ctx, c.db).Pending() {
 		return false
 	}
 	c.storedSearchReady.Store(true)

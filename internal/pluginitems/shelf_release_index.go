@@ -2,10 +2,8 @@ package pluginitems
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
-	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -47,16 +45,14 @@ func shelfGenresAllBlocked(values, blocked []string) bool {
 	return true
 }
 
+// shelfProjectionReady reports whether a projection the shelf readers count
+// from is complete. An upgrade fills each one after the server listens, on
+// either database, and records the version when the fill is done; until then
+// the reader counts the items themselves.
 func (s *Service) shelfProjectionReady(ctx context.Context, version int) (bool, error) {
-	if store.DialectOf(s.db) != store.Postgres {
-		return true, nil
-	}
-	return reqmemo.Do(ctx, fmt.Sprintf("plugin-shelf-projection-ready:%p:%d", s, version), func() (bool, error) {
-		var ready bool
-		err := s.catalogueReader(ctx).QueryRowContext(ctx, `SELECT EXISTS(
-			SELECT 1 FROM schema_migrations WHERE component='plugin_shelf_projection_backfill' AND version=?)
-			AND (CAST(? AS INTEGER)<>1 OR EXISTS(
-				SELECT 1 FROM schema_migrations WHERE component='plugin_shelf_projection_seek' AND version=1))`, version, version).Scan(&ready)
+	ready, err := store.Applied(ctx, s.db, shelfProjectionBackfill, version)
+	if err != nil || !ready || version != 1 {
 		return ready, err
-	})
+	}
+	return store.Applied(ctx, s.db, "plugin_shelf_projection_seek", 1)
 }

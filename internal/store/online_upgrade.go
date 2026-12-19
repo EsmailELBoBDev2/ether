@@ -806,24 +806,6 @@ func OnlineBackfills(ctx context.Context, db *sql.DB) []OnlineBackfill {
 	return out
 }
 
-// OnlineRepairPending reports whether the repair queue registered with the
-// migration still has rows from before this start to drain, or cannot be
-// checked yet because its migration is deferred.
-func OnlineRepairPending(ctx context.Context, db *sql.DB, component string, version int) bool {
-	p := onlineUpgradeOf(ctx, db)
-	if p == nil {
-		return false
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for _, r := range p.repairs {
-		if r.m.component == component && r.m.version == version && !r.drained {
-			return true
-		}
-	}
-	return false
-}
-
 // FinishOnlineUpgrade completes everything db's online upgrade deferred, in
 // the caller: the snapshot copy, every backfill and every index. Tests and
 // offline tools use it. A server never does; its own loops do the same work

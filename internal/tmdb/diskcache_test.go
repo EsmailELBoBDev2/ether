@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -340,21 +341,71 @@ func TestDiskCacheIgnoresCorruptAndAncientEntries(t *testing.T) {
 
 func TestLegacyDiskCacheIsDroppedWithoutCreatingDatabase(t *testing.T) {
 	dir := t.TempDir()
-	shard := filepath.Join(dir, "07")
-	if err := os.Mkdir(shard, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"ff.json.gz", ".ff.json.gz.123.tmp"} {
-		if err := os.WriteFile(filepath.Join(shard, name), []byte("legacy"), 0o600); err != nil {
+	shards := []string{filepath.Join(dir, "00"), filepath.Join(dir, "07")}
+	for _, shard := range shards {
+		if err := os.Mkdir(shard, 0o700); err != nil {
 			t.Fatal(err)
+		}
+		for _, name := range []string{"ff.json.gz", ".ff.json.gz.123.tmp"} {
+			if err := os.WriteFile(filepath.Join(shard, name), []byte("legacy"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	d := newDiskCache(dir, 0, 0)
-	defer d.close()
+	started := make(chan struct{})
+	allow := make(chan struct{})
+	dropped := make(chan struct{})
+	finish := make(chan struct{})
+	allowOnce := sync.OnceFunc(func() { close(allow) })
+	finishOnce := sync.OnceFunc(func() { close(finish) })
+	d.testLegacyHook = func(drop func()) {
+		close(started)
+		<-allow
+		drop()
+		close(dropped)
+		<-finish
+	}
+	defer func() {
+		allowOnce()
+		finishOnce()
+		d.close()
+	}()
+	for _, shard := range shards {
+		if _, err := os.Stat(shard); err != nil {
+			t.Fatalf("startup touched legacy shard %s before first cache use: %v", shard, err)
+		}
+	}
+	select {
+	case <-started:
+		t.Fatal("startup started legacy cleanup before first cache use")
+	default:
+	}
 	if _, ok := d.get(cacheDigest("https://api.example/3/movie/1")); ok {
 		t.Fatal("empty cache unexpectedly returned a response")
 	}
-	for _, path := range []string{shard, filepath.Join(dir, diskCacheFilename)} {
+	<-started
+	for _, shard := range shards {
+		if _, err := os.Stat(shard); err != nil {
+			t.Fatalf("first get waited for legacy shard %s removal: %v", shard, err)
+		}
+	}
+	allowOnce()
+	<-dropped
+	closed := make(chan struct{})
+	go func() {
+		d.close()
+		close(closed)
+	}()
+	<-d.stopping
+	select {
+	case <-closed:
+		t.Fatal("close returned before legacy cleanup finished")
+	default:
+	}
+	finishOnce()
+	<-closed
+	for _, path := range append(shards, filepath.Join(dir, diskCacheFilename)) {
 		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("stat %s: got %v, want not found", path, err)
 		}

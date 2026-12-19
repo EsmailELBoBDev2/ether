@@ -963,19 +963,44 @@ export function transcodeHealth(v: unknown): HealthItem | null {
  *
  * While an update finishes in the background the line says how far it is.
  * It never replaces a line that reports a problem.
+ *
+ * A step of the update that did not work is a warning. The server keeps
+ * trying it, and "failed" lists what it reported at the last attempt. Only a
+ * line that reports a problem of its own is shown instead.
  */
 export function databaseHealth(v: unknown, now = new Date()): HealthItem | null {
   if (!isPlainObject(v)) return null;
   const item = databaseState(v, now);
   const upgrade = isPlainObject(v.upgrade) ? v.upgrade : null;
-  if (!upgrade || (item && item.level !== "ok")) return item;
+  if (!upgrade) return item;
   const steps = num(upgrade.steps);
   const done = Math.min(num(upgrade.done), steps);
   const counts = { done: formatNumber(done, 0), steps: formatNumber(steps, 0) };
-  return {
-    id: "database",
+  const base = {
+    id: "database" as const,
     label: t("Database"),
     href: item?.href ?? "/maintenance/database",
+  };
+  const state = item ? [item.summary, ...item.details].filter(Boolean) : [];
+  const failed = Array.isArray(upgrade.failed)
+    ? upgrade.failed.filter((line): line is string => typeof line === "string" && line !== "")
+    : [];
+  if (failed.length > 0 && (!item || RANK[item.level] < RANK.warn)) {
+    return {
+      ...base,
+      level: "warn",
+      statusLabel:
+        steps > 0 ? t("Update not finished · {done} of {steps}", counts) : t("Update not finished"),
+      summary: t(
+        "A step of the update did not work. Ether keeps trying it, and everything keeps working meanwhile.",
+      ),
+      details: [...failed.slice(0, 3), ...state],
+      note: t("If this does not clear up, report it with the details shown here."),
+    };
+  }
+  if (item && item.level !== "ok") return item;
+  return {
+    ...base,
     level: "ok",
     statusLabel:
       steps > 0 ? t("Finishing update · {done} of {steps}", counts) : t("Finishing update"),
@@ -986,7 +1011,7 @@ export function databaseHealth(v: unknown, now = new Date()): HealthItem | null 
             counts,
           )
         : t("Finishing the update in the background. Everything keeps working."),
-    details: item ? [item.summary, ...item.details].filter(Boolean) : [],
+    details: state,
   };
 }
 

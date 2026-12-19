@@ -27,6 +27,10 @@ export function DatabaseRecovery() {
   );
   const task = awaitingCheck && schedule.data?.tasks?.find(({ id }) => id === "database");
   const issue = db.clustered !== true && integrity.skipped !== true && integrity.ok === false;
+  // A step of an update that did not work. Its lines say what the server reported.
+  const upgrade = isPlainObject(db.upgrade) ? db.upgrade : {};
+  const updateStuck =
+    health?.level === "warn" && Array.isArray(upgrade.failed) && upgrade.failed.length > 0;
   const findings = Array.isArray(integrity.findings)
     ? integrity.findings.filter((line): line is string => typeof line === "string")
     : [];
@@ -106,13 +110,14 @@ export function DatabaseRecovery() {
             <Alert variant="warning">
               <AlertDescription>
                 <p className="font-medium">{health?.summary}</p>
-                {db.clustered === true
+                {db.clustered === true || updateStuck
                   ? health?.details.map((line, i) => (
                       <p className="break-words" key={i}>
                         {line}
                       </p>
                     ))
                   : null}
+                {updateStuck && health?.note ? <p>{health.note}</p> : null}
               </AlertDescription>
             </Alert>
           ) : null}

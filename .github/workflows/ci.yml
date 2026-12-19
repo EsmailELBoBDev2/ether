@@ -233,6 +233,8 @@ jobs:
           - os: windows-latest
             shard: app-migrations
           - os: windows-latest
+            shard: app-upgrade
+          - os: windows-latest
             shard: rest
           - os: windows-latest
             shard: rest-frontends
@@ -590,11 +592,18 @@ jobs:
           source scripts/ci/checks.sh
           case "$SHARD" in
             app-transcode-playback)
-              # The migration failure-injection matrix has its own shard below.
-              run_ci_check go test -timeout 25m -skip '^TestPrismUpgradeCandidateMigrationFailures$' ./internal/app/... ./internal/transcode/... ./internal/playback/...
+              # The migration failure-injection matrix and the upgrade
+              # guardrails have their own shards below.
+              run_ci_check go test -timeout 25m -skip '^TestPrismUpgradeCandidateMigrationFailures$|^Test(Upgrade|Online)' ./internal/app/... ./internal/transcode/... ./internal/playback/...
               ;;
             app-migrations)
               run_ci_check go test -timeout 25m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$'
+              ;;
+            app-upgrade)
+              # Production runs on Windows: keep the upgrade guardrails here
+              # too. With them, app-transcode-playback hit its 25m cap in
+              # run 50495855140.
+              run_ci_check go test -timeout 25m ./internal/app -run '^Test(Upgrade|Online)'
               ;;
             rest*)
               # Live TV alone took 399s in run 48564166010, and the

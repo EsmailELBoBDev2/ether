@@ -3,6 +3,7 @@ package segcache
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -52,5 +53,26 @@ func TestSMBFloorReservationIsSharedAcrossNodes(t *testing.T) {
 	}
 	if reserved != 1 {
 		t.Fatalf("%d writes reserved 60 bytes each against a shared cap of 100", reserved)
+	}
+}
+
+func TestEvictWholeFilesDefersUnlinkPending(t *testing.T) {
+	freed, err := evictWholeFiles(0, func() ([]FileCandidate, error) {
+		t.Fatal("candidates called when need <= 0")
+		return nil, nil
+	})
+	if err != nil || freed != 0 {
+		t.Fatalf("evictWholeFiles(0) = (%d, %v), want (0, nil)", freed, err)
+	}
+
+	now := time.Now()
+	freed, err = evictWholeFiles(50, func() ([]FileCandidate, error) {
+		return []FileCandidate{
+			{LastUsed: now, Deferred: true, Evict: func() (int64, error) { return 0, nil }},
+			{LastUsed: now.Add(time.Second), Deferred: true, Evict: func() (int64, error) { return 60, nil }},
+		}, nil
+	})
+	if !errors.Is(err, ErrFileUnlinkPending) || freed != 60 {
+		t.Fatalf("evictWholeFiles deferred = (%d, %v), want (60, ErrFileUnlinkPending)", freed, err)
 	}
 }

@@ -598,11 +598,42 @@ func unwrittenBytes(admitted, resident int64) int64 {
 
 // Reserve makes room for and reserves space up to total bytes for this partial
 // (including any holes in the file) against the namespace quota, shared cache
-// cap, and disk free-space floor. If the file or reservation already covers
-// total, Reserve is a no-op. If sufficient evictable space cannot
-// be freed, staged bytes and any prior reservation are preserved and
-// ErrQuotaFull (matching ErrTooLarge) is returned.
-func (p *Partial) Reserve(total int64) error {
+// cap, and disk free-space floor, using ctx to bound pool lock waits and
+// eviction passes. If the file or reservation already covers total, Reserve is
+// a no-op. If sufficient evictable space cannot be freed, staged bytes and any
+// prior reservation are preserved and ErrQuotaFull (matching ErrTooLarge) is
+// returned.
+func (p *Partial) Reserve(ctx context.Context, total int64) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if p.closed || p.committed {
+		return ErrClosed
+	}
+	if total <= 0 {
+		return nil
+	}
+	p.n.cache.mu.Lock()
+	closed := p.n.cache.closed
+	p.n.cache.mu.Unlock()
+	if closed {
+		return ErrClosed
+	}
+	if (!p.n.cache.options.Unified && total <= p.fileEnd) || total <= p.reserved {
+		return nil
+	}
+	admit, err := p.prepareRoom(max(0, total-max(p.fileEnd, p.reserved)))
+	if err != nil {
+		return err
+	}
+	return p.n.cache.runEvictionPasses(ctx, quotaFullErrorf("%v", segcache.ErrPoolFull), func(pass *evictionPass) error {
+		return p.reserve(ctx, total, admit, pass)
+	})
+}
+
+func (p *Partial) reserve(ctx context.Context, total int64, admit segcache.PreparedFileRoom, pass *evictionPass) error {
 	if p.closed || p.committed {
 		return ErrClosed
 	}
@@ -619,12 +650,7 @@ func (p *Partial) Reserve(total int64) error {
 		return nil
 	}
 
-	admit, err := p.prepareRoom(max(0, total-max(p.fileEnd, p.reserved)))
-	if err != nil {
-		return err
-	}
-
-	unlock, e := p.n.cache.guard(context.Background())
+	unlock, e := p.n.cache.guard(ctx)
 	if e != nil {
 		return e
 	}
@@ -676,7 +702,7 @@ func (p *Partial) Reserve(total int64) error {
 		}
 	}
 	p.n.mu.Unlock()
-	if err := p.admit(admit, delta); err != nil {
+	if err := p.admit(admit, delta, pass); err != nil {
 		return err
 	}
 	p.n.mu.Lock()
@@ -724,7 +750,7 @@ func (p *Partial) Reserve(total int64) error {
 
 // admitVerifiedPut converts transient staging space into the net pool charge.
 // It runs under the allocation lock after all verification has succeeded.
-func (p *Partial) admitVerifiedPut(prepared segcache.PreparedFileRoom, hash string, size int64) error {
+func (p *Partial) admitVerifiedPut(prepared segcache.PreparedFileRoom, hash string, size int64, pass *evictionPass) error {
 	n, c := p.n, p.n.cache
 	c.evictMu.Lock()
 	defer c.evictMu.Unlock()
@@ -754,7 +780,7 @@ func (p *Partial) admitVerifiedPut(prepared segcache.PreparedFileRoom, hash stri
 	if prepared != nil && (c.options.PrepareFileRoom != nil || c.options.MakeFileRoom != nil) {
 		accounted, unwritten := c.usage()
 		err := prepared(false, accounted-credit+net, unwritten-promised, 0, func() ([]segcache.FileCandidate, error) {
-			return c.fileCandidatesExcept(n, hash)
+			return pass.fileCandidatesExcept(n, hash)
 		})
 		if errors.Is(err, segcache.ErrPoolFull) {
 			return ErrQuotaFull
@@ -792,15 +818,15 @@ func (p *Partial) prepareRoom(incoming int64) (segcache.PreparedFileRoom, error)
 
 // admit runs under the allocation lock. The disk floor charges sparse
 // ranges for unwritten holes even after a high-offset write extends the file.
-func (p *Partial) admit(prepared segcache.PreparedFileRoom, delta int64) error {
+func (p *Partial) admit(prepared segcache.PreparedFileRoom, delta int64, pass *evictionPass) error {
 	if prepared == nil {
 		return nil
 	}
 	c := p.n.cache
-	candidates := c.fileCandidates
+	candidates := pass.fileCandidates
 	if p.verifiedPut {
 		candidates = func() ([]segcache.FileCandidate, error) {
-			return c.fileCandidatesExcept(p.n, p.expectedDigest)
+			return pass.fileCandidatesExcept(p.n, p.expectedDigest)
 		}
 	}
 	accounted, unwritten := c.usage()
@@ -811,7 +837,7 @@ func (p *Partial) admit(prepared segcache.PreparedFileRoom, delta int64) error {
 	return err
 }
 
-func (p *Partial) ensureSpace(add int64) error {
+func (p *Partial) ensureSpace(ctx context.Context, add int64) error {
 	p.n.cache.mu.Lock()
 	closed := p.n.cache.closed
 	p.n.cache.mu.Unlock()
@@ -825,26 +851,34 @@ func (p *Partial) ensureSpace(add int64) error {
 			// External processes may consume disk or the owner may change the
 			// budget while a large transfer is underway.
 			if p.sinceCapCheck >= 32<<20 {
+				if ctx != nil {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+				}
 				admit, err := p.prepareRoom(0)
 				if err != nil {
 					return err
 				}
-				unlock, err := p.n.cache.guard(context.Background())
+				err = p.n.cache.runEvictionPasses(ctx, quotaFullErrorf("%v", segcache.ErrPoolFull), func(pass *evictionPass) error {
+					unlock, err := p.n.cache.guard(ctx)
+					if err != nil {
+						return err
+					}
+					defer unlock()
+					if p.reserved > p.n.cache.EffectiveSharedCap() {
+						return ErrQuotaFull
+					}
+					return p.admit(admit, 0, pass)
+				})
 				if err != nil {
-					return err
-				}
-				defer unlock()
-				if p.reserved > p.n.cache.EffectiveSharedCap() {
-					return ErrQuotaFull
-				}
-				if err := p.admit(admit, 0); err != nil {
 					return err
 				}
 				p.sinceCapCheck = 0
 			}
 			return nil
 		}
-		return p.Reserve(nextSize)
+		return p.Reserve(ctx, nextSize)
 	}
 	curFootprint := max(p.fileEnd, p.reserved)
 	nextFootprint := max(nextSize, p.reserved)
@@ -900,9 +934,23 @@ func (p *Partial) ensureSpace(add int64) error {
 	return nil
 }
 
-// Write appends b to the partial blob while enforcing the namespace quota,
-// shared cache cap, and disk free-space floor.
-func (p *Partial) Write(b []byte) (int, error) {
+type partialWriter struct {
+	ctx context.Context
+	p   *Partial
+}
+
+func (w partialWriter) Write(b []byte) (int, error) {
+	return w.p.write(w.ctx, b)
+}
+
+// Writer returns an io.Writer that appends to the partial blob while enforcing
+// the namespace quota, shared cache cap, and disk free-space floor using ctx to
+// bound pool lock waits and eviction passes.
+func (p *Partial) Writer(ctx context.Context) io.Writer {
+	return partialWriter{ctx: ctx, p: p}
+}
+
+func (p *Partial) write(ctx context.Context, b []byte) (int, error) {
 	if p.closed || p.committed {
 		return 0, ErrClosed
 	}
@@ -912,7 +960,7 @@ func (p *Partial) Write(b []byte) (int, error) {
 	if len(b) == 0 {
 		return 0, nil
 	}
-	if err := p.ensureSpace(int64(len(b))); err != nil {
+	if err := p.ensureSpace(ctx, int64(len(b))); err != nil {
 		return 0, err
 	}
 	if p.f == nil {
@@ -927,7 +975,7 @@ func (p *Partial) Write(b []byte) (int, error) {
 
 // WriteRange appends bytes within one partition using a positioned write.
 // Only WriteRange and Sync may be used concurrently on a Partial.
-func (p *Partial) WriteRange(index int, b []byte) (int, error) {
+func (p *Partial) WriteRange(ctx context.Context, index int, b []byte) (int, error) {
 	p.rangeMu.Lock()
 	defer p.rangeMu.Unlock()
 	if p.closed || p.committed || p.f == nil {
@@ -944,7 +992,7 @@ func (p *Partial) WriteRange(index int, b []byte) (int, error) {
 	if int64(len(b)) > end-offset {
 		return 0, errors.New("blobcache: write exceeds partial range")
 	}
-	if err := p.ensureSpace(max(offset+int64(len(b))-p.fileEnd, 0)); err != nil {
+	if err := p.ensureSpace(ctx, max(offset+int64(len(b))-p.fileEnd, 0)); err != nil {
 		return 0, err
 	}
 	n, err := p.f.WriteAt(b, offset)
@@ -1140,30 +1188,36 @@ func (p *Partial) commit(ctx context.Context, key, mime string, streamed *Stat, 
 			return CommitResult{}, err
 		}
 	}
-	unlock, err := p.n.cache.guard(ctx)
-	if err != nil {
-		return CommitResult{}, err
-	}
-	defer unlock()
-	if p.verifiedPut {
-		if err := p.admitVerifiedPut(admit, digest, hashed); err != nil {
-			return CommitResult{}, err
+	err = p.n.cache.runEvictionPasses(ctx, quotaFullErrorf("%v", segcache.ErrPoolFull), func(pass *evictionPass) error {
+		unlock, err := p.n.cache.guard(ctx)
+		if err != nil {
+			return err
 		}
-	}
-	overNamespace, err := p.n.publish(ctx, key, mime, dataPath, p.id, stat, retained, imported)
+		defer unlock()
+		if p.verifiedPut {
+			if err := p.admitVerifiedPut(admit, digest, hashed, pass); err != nil {
+				return err
+			}
+		}
+		overNamespace, err := p.n.publish(ctx, key, mime, dataPath, p.id, stat, retained, imported)
+		if err != nil {
+			return err
+		}
+		_ = os.Remove(p.n.partialMetaPath(p.id))
+		p.reserved = 0
+		if overNamespace {
+			p.n.sweep(0, digest)
+		}
+		p.n.cache.enforceGlobalLimitProtected(0, p.n, digest)
+		if p.lease != nil {
+			_ = os.Remove(filepath.Join(p.n.partialsDir(), p.id+".claim"))
+		}
+		p.committed = true
+		return nil
+	})
 	if err != nil {
 		return CommitResult{}, err
 	}
-	_ = os.Remove(p.n.partialMetaPath(p.id))
-	p.reserved = 0
-	if overNamespace {
-		p.n.sweep(0, digest)
-	}
-	p.n.cache.enforceGlobalLimitProtected(0, p.n, digest)
-	if p.lease != nil {
-		_ = os.Remove(filepath.Join(p.n.partialsDir(), p.id+".claim"))
-	}
-	p.committed = true
 	return CommitResult{
 		Ref:   Ref("blob:" + digest),
 		Size:  hashed,

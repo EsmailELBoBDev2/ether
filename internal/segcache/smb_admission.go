@@ -133,11 +133,21 @@ func (s *sharedCache) reserveSMBSegment(files FilePool, size int64) (string, err
 		return "", err
 	}
 	if shortage := budget - freed; shortage > 0 && files != nil {
-		err = files.WithAllocation(func(_, _ int64, candidates FileCandidates) error {
-			_, err := evictWholeFiles(shortage, candidates)
+		oldFiles := retained + reserved
+		allocCtx, cancel := s.context()
+		err = files.WithAllocation(allocCtx, func(accounted, _ int64, candidates FileCandidates) error {
+			var need int64
+			if accounted <= oldFiles {
+				need = shortage - (oldFiles - accounted)
+			} else {
+				extra := accounted - oldFiles
+				need = min(shortage, math.MaxInt64-extra) + extra
+			}
+			_, err := evictWholeFiles(need, candidates)
 			return err
 		})
-		if err != nil {
+		cancel()
+		if err != nil && !errors.Is(err, ErrPoolFull) {
 			return "", err
 		}
 		retained, reserved, err = files.FileUsage()
@@ -164,8 +174,10 @@ func evictWholeFiles(need int64, candidates FileCandidates) (int64, error) {
 		return 0, err
 	}
 	var freed int64
+	selected := false
 	for _, file := range files {
 		n, err := file.Evict()
+		selected = selected || file.Deferred && n > 0
 		if err != nil {
 			return freed, err
 		}
@@ -173,6 +185,9 @@ func evictWholeFiles(need int64, candidates FileCandidates) (int64, error) {
 		if freed >= need {
 			break
 		}
+	}
+	if selected {
+		return freed, ErrFileUnlinkPending
 	}
 	return freed, nil
 }

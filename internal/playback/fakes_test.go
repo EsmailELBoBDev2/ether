@@ -219,6 +219,7 @@ type fakeResolver struct {
 	calls           int
 	excludes        [][]string
 	excludeReleases [][]core.Release
+	setAsideSlow    [][]string
 	prefers         []string
 	delay           time.Duration
 	started         chan struct{} // closed on first Resolve, if set
@@ -237,6 +238,7 @@ func (r *fakeResolver) Resolve(ctx context.Context, req core.ResolveRequest) (*c
 	r.calls++
 	r.excludes = append(r.excludes, slices.Clone(req.Exclude))
 	r.excludeReleases = append(r.excludeReleases, slices.Clone(req.ExcludeReleases))
+	r.setAsideSlow = append(r.setAsideSlow, slices.Clone(req.SetAsideSlow))
 	r.prefers = append(r.prefers, req.Prefer)
 	delay := r.delay
 	if r.started != nil && r.calls == 1 {
@@ -254,7 +256,7 @@ func (r *fakeResolver) Resolve(ctx context.Context, req core.ResolveRequest) (*c
 	defer r.mu.Unlock()
 	var pick []core.Release
 	for _, c := range r.candidates {
-		if _, bad := r.bad[c.ID]; bad || slices.Contains(req.Exclude, c.ID) {
+		if _, bad := r.bad[c.ID]; bad || slices.Contains(req.Exclude, c.ID) || slices.Contains(req.SetAsideSlow, c.ID) {
 			continue
 		}
 		excludedContent := false
@@ -386,6 +388,7 @@ func (t *fakeTranscoder) Probe(ctx context.Context, inputURL string) (*core.Medi
 		for _, r := range t.engine.releases {
 			if r.Content != nil && r.Size == total {
 				rel = r
+				break
 			}
 		}
 	}

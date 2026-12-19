@@ -25,7 +25,7 @@ type warmPickKey struct {
 }
 
 func recentWarmKey(req core.ResolveRequest) (warmPickKey, bool) {
-	if req.Prefer != "" || len(req.Exclude) != 0 || len(req.ExcludeReleases) != 0 {
+	if req.Prefer != "" || len(req.Exclude) != 0 || len(req.ExcludeReleases) != 0 || len(req.SetAsideSlow) != 0 {
 		return warmPickKey{}, false
 	}
 	return playPickKey(req)

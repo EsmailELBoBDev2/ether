@@ -451,6 +451,7 @@ type flightKey struct {
 	deferSupersession bool
 	detail            bool
 	unattended        bool
+	discPrewarm       bool
 	noVideoTranscode  bool
 	clientCopyOnly    bool
 	checkVideoCopy    bool
@@ -471,7 +472,7 @@ func (m *Manager) activeFlightLocked(id identity) *flight {
 		if !id.replacement {
 			match.replacement = false
 		}
-		if match == id && !k.detail && !k.unattended {
+		if match == id && !k.detail && !k.unattended && !k.discPrewarm {
 			return f
 		}
 	}
@@ -1466,7 +1467,8 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	// Play must be able to resolve independently if the read found nothing.
 	detail := core.IndexerPurpose(ctx) == core.IndexerPurposeDetail
 	unattended := core.UnattendedIndexerSearch(ctx)
-	fk := flightKey{id: id, reuseID: reuseID, prefer: prefer, exact: exact, deferSupersession: deferSupersession, detail: detail, unattended: unattended, offerID: offerID, offerAudio: offer.AudioLanguage, noVideoTranscode: caps.NoVideoTranscode, clientCopyOnly: core.ClientConversionDisabled(ctx), checkVideoCopy: selection.CheckVideoCopy != nil}
+	discPrewarm := core.DiscPrewarm(ctx)
+	fk := flightKey{id: id, reuseID: reuseID, prefer: prefer, exact: exact, deferSupersession: deferSupersession, detail: detail, unattended: unattended, discPrewarm: discPrewarm, offerID: offerID, offerAudio: offer.AudioLanguage, noVideoTranscode: caps.NoVideoTranscode, clientCopyOnly: core.ClientConversionDisabled(ctx), checkVideoCopy: selection.CheckVideoCopy != nil}
 	if fk.noVideoTranscode {
 		fk.copyMaxHeight, fk.copyMaxKbps = caps.MaxHeight, caps.MaxBitrateKbps
 	}
@@ -1526,7 +1528,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	}
 	if f == nil {
 		parent := context.WithoutCancel(ctx)
-		if detail || unattended || caps.BroadcastBitrateKbps > 0 {
+		if detail || unattended || discPrewarm || caps.BroadcastBitrateKbps > 0 {
 			parent = ctx
 		}
 		wctx, cancel := m.startupContext(parent, caps, !detail && !unattended && !preroll)
@@ -1961,6 +1963,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 		}
 	}()
 	s.preparedOnly = deferSupersession
+	s.discPrewarm = core.DiscPrewarm(ctx)
 	s.switchFrom = reuseID
 	s.checkedLocalFiles = !core.SpeculativeIndexerWork(ctx) && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx)
 	s.prefer = prefer
@@ -2122,19 +2125,21 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 		m.Stop(old)
 	}
 	m.reg.poke()
-	m.saveResume(ctx, s, g)
-	if rec, ok := m.deps.Cache.(core.CacheProvenanceRecorder); ok {
-		rec.RecordProvenance(core.CacheProvenance{ReleaseID: g.releaseID(), RatingKey: s.title.Key, File: g.src.Name(), Size: g.src.Size(), Source: releaseLabel(g.res.Release), Indexer: g.res.Release.Indexer, Origin: sourceOrigin(g.src, g.res.Release), Title: cacheTitle(*s.title), Cause: core.CacheCausePlaying, Play: true})
-	} else if c, ok := m.deps.Cache.(core.CachePlayRecorder); ok {
-		c.RecordPlay(g.releaseID(), cacheTitle(*s.title), g.src.Size())
-	}
 	ginfo := g.infoSnapshot()
 	if s.caps.ForcedOverrideApplied {
 		log.Debug("forced device override replaced a runtime declaration", "device", s.caps.Device, "product", s.caps.Product)
 	}
-	log.Debug("playback session started", "release", g.res.Release.Name,
-		"container", ginfo.Container, "size", g.src.Size(), "duration", ginfo.Duration, "estimated", ginfo.Estimated)
-	m.emitEvent("start", s, nil)
+	if !s.discPrewarm {
+		m.saveResume(ctx, s, g)
+		if rec, ok := m.deps.Cache.(core.CacheProvenanceRecorder); ok {
+			rec.RecordProvenance(core.CacheProvenance{ReleaseID: g.releaseID(), RatingKey: s.title.Key, File: g.src.Name(), Size: g.src.Size(), Source: releaseLabel(g.res.Release), Indexer: g.res.Release.Indexer, Origin: sourceOrigin(g.src, g.res.Release), Title: cacheTitle(*s.title), Cause: core.CacheCausePlaying, Play: true})
+		} else if c, ok := m.deps.Cache.(core.CachePlayRecorder); ok {
+			c.RecordPlay(g.releaseID(), cacheTitle(*s.title), g.src.Size())
+		}
+		log.Debug("playback session started", "release", g.res.Release.Name,
+			"container", ginfo.Container, "size", g.src.Size(), "duration", ginfo.Duration, "estimated", ginfo.Estimated)
+		m.emitEvent("start", s, nil)
+	}
 	m.watchStagedHealth(s, g)
 	return s, nil
 }
@@ -2971,7 +2976,9 @@ func (m *Manager) finishSessionStop(s *session, g *generation) {
 	if stopEv, ok := timelineStopEvent(s, m.now()); ok {
 		m.recordTimeline(s, stopEv)
 	}
-	m.emitEvent("stop", s, nil)
+	if !s.discPrewarm {
+		m.emitEvent("stop", s, nil)
+	}
 	if g != nil {
 		g.retire()
 		m.unpinLive(g.releaseID())
@@ -2981,7 +2988,9 @@ func (m *Manager) finishSessionStop(s *session, g *generation) {
 	}
 	m.finishPlayTrials(s, g)
 	m.kickPins()
-	m.log.Debug("playback session ended", "session", id, "key", s.ident.key, "bytes", s.bytes.Load())
+	if !s.discPrewarm {
+		m.log.Debug("playback session ended", "session", id, "key", s.ident.key, "bytes", s.bytes.Load())
+	}
 }
 
 // InputURL is the loopback URL ffmpeg reads the session's current source

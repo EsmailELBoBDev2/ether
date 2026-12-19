@@ -76,6 +76,7 @@ const (
 	// Resolve for preparation or a watchlist check. Interactive playback
 	// can retry a remembered miss immediately within its indexer limits.
 	unavailableRecheck = 5 * time.Minute
+	ReasonSetAsideSlow = "set aside: slow last time"
 )
 
 // AnimeCour maps an offset TMDB anime season episode to its 1-based cour
@@ -1178,6 +1179,9 @@ func excludedByRelease(excluded []core.Release, rel core.Release) bool {
 
 func flightKey(req core.ResolveRequest, profile core.QualityProfile) string {
 	ex := append([]string(nil), req.Exclude...)
+	for _, id := range req.SetAsideSlow {
+		ex = append(ex, "slow:"+id)
+	}
 	sort.Strings(ex)
 	var exRel []string
 	if len(req.ExcludeReleases) > 0 {
@@ -1516,7 +1520,8 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	if req.Client.Protocol == "vela" && req.PreferredOnly && !core.SpeculativeIndexerWork(ctx) {
 		ctx = context.WithValue(ctx, exactVersionCheckKey{}, t.Key)
 	}
-	hasExclude := len(req.Exclude) > 0 || len(req.ExcludeReleases) > 0
+	hasFailoverExclude := len(req.Exclude) > 0 || len(req.ExcludeReleases) > 0
+	hasExclude := hasFailoverExclude || len(req.SetAsideSlow) > 0
 	if !hasExclude {
 		// This resolve may answer without ranking the whole pool (a feed or
 		// library hit, a pin); an older pool's revision must not outlive it.
@@ -1531,7 +1536,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	ctx = debuggate.WithScope(ctx, "title:"+t.Key.String())
 	trace := Trace{TitleKey: t.Key, ShowKey: t.EpisodeShowKey(), TitleName: consoleTitleName(t), Profile: profile.Name,
 		ProfileSource: profSource, ProfileRuleID: profRuleID, LimitRuleIDs: limitRuleIDs,
-		preferredRelease: req.Prefer, At: s.now(), Failover: hasExclude,
+		preferredRelease: req.Prefer, At: s.now(), Failover: hasFailoverExclude,
 		ClientID: req.Client.ClientID, Speculative: warming || core.SpeculativeIndexerWork(ctx) || core.UnattendedIndexerSearch(ctx)}
 	if req.User != nil {
 		trace.UserID = req.User.ID
@@ -1575,8 +1580,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		s.logger().Debug("resolver: resolve start",
 			"title_key", t.Key,
 			"speculative", trace.Speculative,
-			"failover", hasExclude,
+			"failover", hasFailoverExclude,
 			"excluded_ids", len(req.Exclude),
+			"set_aside_slow_ids", len(req.SetAsideSlow),
 			"excluded_content", len(req.ExcludeReleases),
 			"has_preference", req.Prefer != "",
 			"preferred_only", req.PreferredOnly,
@@ -1700,6 +1706,16 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		exclude[route.failedPreference] = true
 		failedPreference = route.failedPreference
 	}
+	skipIDs := exclude
+	if len(req.SetAsideSlow) > 0 {
+		skipIDs = make(map[string]bool, len(exclude)+len(req.SetAsideSlow))
+		for id := range exclude {
+			skipIDs[id] = true
+		}
+		for _, id := range req.SetAsideSlow {
+			skipIDs[id] = true
+		}
+	}
 
 	// A preferred pin leads Auto unless it already failed. A strict pin
 	// retains its existing precedence relative to saved viewer choices.
@@ -1816,9 +1832,10 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 	if failedPreference != "" {
 		exclude[failedPreference] = true
+		skipIDs[failedPreference] = true
 	}
 	if core.IsAutoVersionSelector(req.Prefer) && !req.PreferredOnly && pin == nil &&
-		s.viewerTitleChoiceForResolve(req, exclude) == nil && s.viewerShowChoiceForResolve(req) == nil {
+		s.viewerTitleChoiceForResolve(req, skipIDs) == nil && s.viewerShowChoiceForResolve(req) == nil {
 		search := s.cachedSearchRequest(t)
 		readLocalFiles := func(ctx context.Context) []core.Release {
 			if !s.mayHaveLocalFileFor(ctx, search) {
@@ -1861,6 +1878,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			for _, id := range failedLocal {
 				if !exclude[id] {
 					exclude[id] = true
+					skipIDs[id] = true
 					req.Exclude = append(req.Exclude, id)
 				}
 			}
@@ -1869,7 +1887,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 
 	effectiveThreeD := releaseparse.EffectiveThreeDMode(profile.ThreeDMode, req.Client)
-	titleVC := s.viewerTitleChoiceForResolve(req, exclude)
+	titleVC := s.viewerTitleChoiceForResolve(req, skipIDs)
 	if titleVC != nil && (streamOnly || !route.allowsExplicit(titleVC.Release) || effectiveThreeD == core.ThreeDRequire) {
 		titleVC = nil
 	}
@@ -2950,7 +2968,11 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	// better was on offer, here or in a release this failover excludes)
 	// waits until everything comparable, a rescue search included, has
 	// failed. Then it plays, and the trace says why.
-	reference := s.referenceHeight(cands, req.Exclude)
+	referenceExclude := req.Exclude
+	if len(req.SetAsideSlow) > 0 {
+		referenceExclude = append(slices.Clone(req.Exclude), req.SetAsideSlow...)
+	}
+	reference := s.referenceHeight(cands, referenceExclude)
 	var primary, downgrades []candidate
 	var primaryErr, budgetErr error
 	if errors.Is(optimisticErr, core.ErrBudgetExhausted) {
@@ -4033,6 +4055,14 @@ func (s *Service) rankCandidatesWith(ctx context.Context, req core.ResolveReques
 	for _, id := range req.Exclude {
 		env.exclude[id] = true
 	}
+	if len(req.SetAsideSlow) > 0 {
+		env.setAsideSlow = make(map[string]bool, len(req.SetAsideSlow))
+		for _, id := range req.SetAsideSlow {
+			if !env.exclude[id] {
+				env.setAsideSlow[id] = true
+			}
+		}
+	}
 	env.excludeReleases = req.ExcludeReleases
 	env.skipPreference, _ = ctx.Value(skipPreferenceKey{}).(string)
 	env.rcfg = s.resolverCfg()
@@ -4058,6 +4088,7 @@ type rankEnv struct {
 	hot                    RankingSession
 	seaDex                 *seaDexEntry
 	exclude                map[string]bool
+	setAsideSlow           map[string]bool
 	excludeReleases        []core.Release
 	skipPreference         string // a preferred release this resolve already tried
 	feedRejections         map[core.RatingKey][]core.Release
@@ -5202,6 +5233,9 @@ func (s *Service) rejectReasonFor(ctx context.Context, rel core.Release, t *core
 	}
 	if exclude[rel.ID] {
 		return "excluded (already tried)"
+	}
+	if env.setAsideSlow[rel.ID] {
+		return ReasonSetAsideSlow
 	}
 	if reason := s.rankRejection(ctx, env, t.Key, rel); reason != "" {
 		return reason

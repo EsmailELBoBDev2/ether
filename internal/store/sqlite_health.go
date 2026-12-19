@@ -64,6 +64,25 @@ func OpenSQLiteReader(path string, connections int) (*sql.DB, error) {
 	return openSQLitePool(dsn, connections, true, "busy_timeout(250)", "query_only(1)"), nil
 }
 
+// OpenSQLitePlanReader opens a read-only pool for planning the statements a
+// request recorded (EXPLAIN QUERY PLAN) on a copy of its database: the
+// route sweep's plan clone, the plan audit's database.
+//
+// Commit work reads the TEMP queue tables of the connection it runs on
+// (SQLiteCommitWork), so its statements can be planned only on a connection
+// that has those tables. Every connection of this pool runs each registered
+// work's Setup before query_only goes on, and holds its TEMP tables in
+// memory, as a writer connection does.
+func OpenSQLitePlanReader(path string, connections int) (*sql.DB, error) {
+	connector := &sqlitePoolConnector{
+		dsn:      sqliteFileURI(path) + "?mode=ro&cache=private",
+		pragmas:  []string{"busy_timeout(10000)", "temp_store(MEMORY)"},
+		readOnly: true,
+		plans:    true,
+	}
+	return openSQLiteConnector(connector, connections), nil
+}
+
 // PrimeSQLiteReaders loads the schema and planner statistics before the
 // listener starts. Hold each checkout until all are prepared so the pool
 // opens distinct connections. No catalogue rows are read.

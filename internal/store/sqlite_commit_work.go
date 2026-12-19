@@ -30,8 +30,16 @@ import (
 // the commit, so no other connection reads the written rows without their
 // maintenance. A statement outside a transaction runs in a savepoint with
 // its work. Work that fails rolls the write back.
+//
+// The work's statements are the write's own. Each is recorded in the
+// caller's query statistics under its own text, with its rows, its time and
+// its read or write count, so a request's statement count, its writes and
+// the plans a guardrail checks include what the write cost at commit. A
+// tool that plans a request's statements on a connection of its own opens
+// that connection with OpenSQLitePlanReader, which gives it the work's
+// TEMP tables.
 type SQLiteCommitWork struct {
-	// Name identifies the work in errors and in query statistics.
+	// Name identifies the work in errors and logs.
 	Name string
 	// Setup installs the connection-local state the work needs (a TEMP
 	// table that takes this connection's queued keys, and the triggers
@@ -47,9 +55,6 @@ type SQLiteCommitWork struct {
 	Pending string
 	// Run performs the queued work and empties the queue.
 	Run func(ctx context.Context, conn SQLiteWorkConn) error
-
-	// entry is what a run is recorded as in query statistics.
-	entry string
 }
 
 // SQLiteWorkConn runs the statements of queued work on the connection
@@ -73,7 +78,6 @@ func RegisterSQLiteCommitWork(work SQLiteCommitWork) {
 	if work.Name == "" || work.Setup == nil || work.Pending == "" || work.Run == nil || len(work.Tables) == 0 {
 		panic("store: RegisterSQLiteCommitWork requires a name, setup, tables, pending query and run function")
 	}
-	work.entry = "commit work (" + work.Name + ")"
 	sqliteCommitWorks.Lock()
 	defer sqliteCommitWorks.Unlock()
 	sqliteCommitWorks.works = append(sqliteCommitWorks.works, &work)
@@ -105,6 +109,29 @@ func (c *sqliteConn) setupSession(ctx context.Context) {
 		c.watched = append(c.watched, work.Tables...)
 	}
 	c.sessionReady = ready
+}
+
+// setupPlanSession gives a read-only connection the TEMP tables of the
+// registered commit work, so that the statements the work runs can be
+// planned on it, and then turns query_only on. Setup creates TEMP objects
+// only: a database file opened read-only takes them, a query_only
+// connection does not. The work is not attached: nothing commits here. A
+// work whose schema does not exist is left out, as on a writer connection,
+// where nothing can queue it.
+func (c *sqliteConn) setupPlanSession(ctx context.Context) error {
+	sqliteCommitWorks.Lock()
+	works := append([]*SQLiteCommitWork(nil), sqliteCommitWorks.works...)
+	sqliteCommitWorks.Unlock()
+	session := sqliteDriverSession{conn: c.inner}
+	for _, work := range works {
+		if _, err := work.Setup(ctx, session); err != nil {
+			return fmt.Errorf("store: %s: plan session: %w", work.Name, err)
+		}
+	}
+	if err := session.ExecContext(ctx, "PRAGMA query_only(1)"); err != nil {
+		return fmt.Errorf("configure SQLite query_only(1): %w", err)
+	}
+	return nil
 }
 
 // dropSession records that the connection's TEMP schema is gone. Setup
@@ -205,7 +232,7 @@ func (c *stmtConn) beginWork(ctx context.Context, query string) (finish func(err
 func (c *stmtConn) workInSavepoint(ctx context.Context) error {
 	queued := false
 	for _, work := range c.work {
-		pending, err := c.workPending(ctx, work.Pending)
+		pending, _, err := c.workPending(ctx, work.Pending, false)
 		if err != nil {
 			return fmt.Errorf("store: %s: %w", work.Name, err)
 		}
@@ -238,20 +265,25 @@ func (c *stmtConn) commitWork(ctx context.Context) error {
 	}
 	c.working = true
 	defer func() { c.working = false }()
+	probes := workProbes{rec: recorderFrom(ctx)}
+	probes.held = probes.space[:0]
 	for pass := 0; ; pass++ {
 		ran := false
 		for _, work := range c.work {
-			pending, err := c.workPending(ctx, work.Pending)
+			pending, spent, err := c.workPending(ctx, work.Pending, probes.rec != nil)
 			if err != nil {
 				return fmt.Errorf("store: %s: %w", work.Name, err)
 			}
+			probes.ran(work.Pending, spent, pending)
 			if !pending {
 				continue
 			}
 			if pass == sqliteCommitWorkPasses {
 				return fmt.Errorf("store: %s queued more work on each of %d passes", work.Name, pass)
 			}
-			if err := c.runWork(ctx, work); err != nil {
+			// The work's statements run on the caller's context: they are
+			// recorded with the caller's own.
+			if err := work.Run(ctx, sqliteWorkConn{c}); err != nil {
 				return fmt.Errorf("store: %s: %w", work.Name, err)
 			}
 			ran = true
@@ -260,6 +292,53 @@ func (c *stmtConn) commitWork(ctx context.Context) error {
 			return nil
 		}
 	}
+}
+
+// workProbes records the probes of one commit: the questions "is anything
+// queued" that precede the work.
+//
+// A commit that has work counts them among the caller's statements, with
+// the work they found. A commit with nothing queued records none. Its
+// probes read the connection's own empty queue tables and belong to
+// committing, as COMMIT does, which is not a statement of the request
+// either: counted, they would add the same two statements to every write
+// transaction of every request and show a guardrail nothing.
+type workProbes struct {
+	rec recorder
+	// worked is set once a probe has found work.
+	worked bool
+	// held are the probes that ran before one did.
+	held  []workProbe
+	space [4]workProbe
+}
+
+type workProbe struct {
+	query string
+	spent time.Duration
+}
+
+func (p *workProbes) ran(query string, spent time.Duration, found bool) {
+	if p.rec == nil {
+		return
+	}
+	if found && !p.worked {
+		p.worked = true
+		for _, probe := range p.held {
+			recordWorkProbe(p.rec, probe.query, probe.spent)
+		}
+		p.held = nil
+	}
+	if !p.worked {
+		p.held = append(p.held, workProbe{query, spent})
+		return
+	}
+	recordWorkProbe(p.rec, query, spent)
+}
+
+// recordWorkProbe counts a probe as the one-row read it is.
+func recordWorkProbe(rec recorder, query string, spent time.Duration) {
+	rec.record(query, 1, spent)
+	rec.addSQLCounts(statementCounts(query, false))
 }
 
 // prepareWork prepares a statement of the commit work, from the statement
@@ -277,49 +356,39 @@ func (c *stmtConn) prepareWork(ctx context.Context, query string) (stmtHold, err
 	return stmt.(stmtHold), nil
 }
 
-// runWork runs one kind of queued work. The caller's query statistics get
-// one entry for the run, with the time it took, as a trigger's work was
-// part of the statement that fired it. The work's own statements are left
-// out: they read the connection's queue tables, which no other connection
-// has, so a tool that plans a request's statements on a connection of its
-// own (the route sweep, the plan audit) could not plan them.
-func (c *stmtConn) runWork(ctx context.Context, work *SQLiteCommitWork) error {
-	rec := recorderFrom(ctx)
-	if rec == nil {
-		return work.Run(ctx, sqliteWorkConn{c})
-	}
-	start := time.Now()
-	open := trackStatement(rec, work.entry, start)
-	err := work.Run(DetachQueryStats(ctx), sqliteWorkConn{c})
-	finishStatement(rec, open, work.entry, 0, time.Since(start))
-	return err
-}
-
 // workPending asks whether the connection has queued work. It runs before
-// every commit and is not counted among the caller's statements.
-func (c *stmtConn) workPending(ctx context.Context, query string) (bool, error) {
+// every commit; see workProbes for how it is counted. spent is measured
+// only for a caller that records its statements.
+func (c *stmtConn) workPending(ctx context.Context, query string, timed bool) (pending bool, spent time.Duration, err error) {
 	hold, err := c.prepareWork(ctx, query)
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	defer hold.Close()
+	var start time.Time
+	if timed {
+		start = time.Now()
+	}
 	rows, err := hold.run(ctx, nil)
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	c.probe[0] = nil
 	err = rows.Next(c.probe[:])
 	_ = rows.Close()
 	if err != nil {
-		return false, err
+		return false, 0, err
+	}
+	if timed {
+		spent = time.Since(start)
 	}
 	switch value := c.probe[0].(type) {
 	case int64:
-		return value != 0, nil
+		return value != 0, spent, nil
 	case bool:
-		return value, nil
+		return value, spent, nil
 	}
-	return false, errors.New("pending query did not return a boolean")
+	return false, 0, errors.New("pending query did not return a boolean")
 }
 
 type sqliteWorkConn struct{ c *stmtConn }

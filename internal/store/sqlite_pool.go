@@ -20,6 +20,9 @@ type sqlitePoolConnector struct {
 	dsn      string
 	pragmas  []string
 	readOnly bool
+	// plans makes each connection of a read-only pool able to plan the
+	// statements of commit work; see OpenSQLitePlanReader.
+	plans bool
 	// conns holds the connections of a read/write pool, which hands
 	// database/sql checkouts that take one at first use. A read-only pool
 	// has none: database/sql pools its connections itself.
@@ -59,28 +62,41 @@ func (c *sqlitePoolConnector) open(ctx context.Context) (*sqliteConn, error) {
 	}
 	sc.backgroundRetire = !c.closeInline
 	sc.readOnlyPool = c.readOnly
+	discard := func() {
+		if ctx.Err() != nil && sc.backgroundRetire {
+			_ = retireSQLiteConnection(sc.closeNative)
+		} else {
+			_ = sc.closeNative()
+		}
+	}
 	exec := sc.inner.(driver.ExecerContext)
 	for _, pragma := range c.pragmas {
 		if _, err := exec.ExecContext(ctx, "PRAGMA "+pragma, nil); err != nil {
-			if ctx.Err() != nil && sc.backgroundRetire {
-				_ = retireSQLiteConnection(sc.closeNative)
-			} else {
-				_ = sc.closeNative()
-			}
+			discard()
 			return nil, fmt.Errorf("configure SQLite %s: %w", pragma, sc.gate.observeIO(err))
 		}
 	}
 	// Session setup runs after the pragmas: changing temp_store drops
 	// the connection's TEMP schema, which would wipe anything a setup
 	// installed during Open.
-	if !c.readOnly {
+	switch {
+	case !c.readOnly:
 		sc.setupSession(ctx)
+	case c.plans:
+		if err := sc.setupPlanSession(ctx); err != nil {
+			discard()
+			return nil, sc.gate.observeIO(err)
+		}
 	}
 	return sc, nil
 }
 
 func openSQLitePool(dsn string, connections int, readOnly bool, pragmas ...string) *sql.DB {
-	connector := &sqlitePoolConnector{dsn: dsn, pragmas: pragmas, readOnly: readOnly}
+	return openSQLiteConnector(&sqlitePoolConnector{dsn: dsn, pragmas: pragmas, readOnly: readOnly}, connections)
+}
+
+func openSQLiteConnector(connector *sqlitePoolConnector, connections int) *sql.DB {
+	dsn, readOnly := connector.dsn, connector.readOnly
 	if gate := gateFor(dsn); gate != nil && !readOnly {
 		// database/sql does not limit the checkouts: a checkout is not a
 		// connection until it runs something, and connections bounds those.

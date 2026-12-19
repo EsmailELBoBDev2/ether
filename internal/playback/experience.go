@@ -29,6 +29,10 @@ const (
 
 type experienceState struct {
 	requestedAt time.Time // earliest play request; zero for a prepared-only source
+	// newPlayAt is when the viewer pressed Play again on this session after
+	// an attempt that ended before its first picture (paused, stopped, gave
+	// up). Requests before it belong to that attempt, not to this one.
+	newPlayAt   time.Time
 	reported    bool      // a client timeline arrived
 	clientStart time.Time // Jellyfin start can arrive before media delivery
 	pictureAt   time.Time
@@ -60,10 +64,32 @@ type experienceState struct {
 	buffered time.Duration
 }
 
-// noteRequest records a play request; the earliest one wins.
+// noteRequest records a play request of the current attempt; the earliest
+// one wins.
 func (e *experienceState) noteRequest(at time.Time) {
-	if !at.IsZero() && (e.requestedAt.IsZero() || at.Before(e.requestedAt)) {
+	if !at.IsZero() && !at.Before(e.newPlayAt) && (e.requestedAt.IsZero() || at.Before(e.requestedAt)) {
 		e.requestedAt = at
+	}
+}
+
+// newPlay starts a fresh attempt when the viewer presses Play again on a
+// session whose earlier attempt never showed a picture. The time that
+// attempt waited (and any pause or silence after it) is not this Play's
+// start time. Once a picture was shown the start is already measured.
+func (e *experienceState) newPlay(at time.Time) {
+	if at.IsZero() || !e.pictureAt.IsZero() || (e.requestedAt.IsZero() && !e.reported) {
+		return
+	}
+	*e = experienceState{newPlayAt: at}
+	e.noteRequest(at)
+}
+
+// closeStartPause ends a pause reported before the first picture; the
+// paused time is the viewer's, not part of the start.
+func (e *experienceState) closeStartPause(at time.Time) {
+	if !e.pausedAt.IsZero() {
+		e.startPaused += max(0, at.Sub(e.pausedAt))
+		e.pausedAt = time.Time{}
 	}
 }
 
@@ -180,17 +206,26 @@ func (e *experienceState) observeStart(now time.Time, explicit bool, pos time.Du
 		if state == "playing" || state == "buffering" {
 			e.pausedOpen = false
 		}
-		if !e.pausedAt.IsZero() {
-			e.startPaused += max(0, now.Sub(e.pausedAt))
-			e.pausedAt = time.Time{}
-		}
+		e.closeStartPause(now)
 		if state == "playing" {
 			e.pictureAt = now
 			e.lastAt, e.lastPos = now, pos
 		}
 		return
 	}
-	if e.baseAt.IsZero() || state == "paused" || state == "buffering" {
+	if state == "paused" {
+		// A player paused before its first picture (by the viewer, or by
+		// the OS when the app went to the background) is not loading.
+		// Position-only clients are held to the same rule as Plex: the
+		// pause is not start time.
+		if e.pausedAt.IsZero() {
+			e.pausedAt = now
+		}
+		e.baseAt, e.basePos = now, pos
+		return
+	}
+	if e.baseAt.IsZero() || state == "buffering" {
+		e.closeStartPause(now)
 		e.baseAt, e.basePos = now, pos
 		return
 	}
@@ -198,6 +233,7 @@ func (e *experienceState) observeStart(now time.Time, explicit bool, pos time.Du
 	if state == "playing" && elapsed > 0 && elapsed <= stallMaxInterval &&
 		advance >= 0 && advance < startupPositionAdvance {
 		// Keep the baseline so small, genuine advances can accumulate.
+		e.closeStartPause(now)
 		return
 	}
 	e.baseAt, e.basePos = now, pos
@@ -205,9 +241,14 @@ func (e *experienceState) observeStart(now time.Time, explicit bool, pos time.Du
 	// the decoder showed a frame. Use the new position as the next baseline.
 	if state != "playing" || elapsed <= 0 ||
 		elapsed > stallMaxInterval || advance <= 0 || advance > elapsed+stallSeekSlack {
+		if state == "playing" {
+			e.closeStartPause(now)
+		}
 		return
 	}
 	at := now.Add(-min(elapsed, advance))
+	// The player resumed no later than the playback this report proves.
+	e.closeStartPause(at)
 	e.pictureAt, e.failure = at, ""
 	if state == "playing" {
 		e.lastAt, e.lastPos = now, pos
@@ -219,7 +260,7 @@ func (e *experienceState) snapshot(now time.Time) *core.PlayExperience {
 	if e.requestedAt.IsZero() && !e.reported {
 		return nil
 	}
-	out := &core.PlayExperience{Requested: true, PausedOpen: e.pausedOpen && e.pictureAt.IsZero(), StartTime: -1, RequestedAt: e.requestedAt, StartFailure: e.failure, StartupStalled: e.startupStalled, BufferEvents: e.events, Buffering: e.buffered}
+	out := &core.PlayExperience{Requested: true, PausedOpen: e.pausedOpen && e.pictureAt.IsZero(), StartTime: -1, RequestedAt: e.requestedAt, NewPlayAt: e.newPlayAt, StartFailure: e.failure, StartupStalled: e.startupStalled, BufferEvents: e.events, Buffering: e.buffered}
 	if !e.pictureAt.IsZero() && e.failure == "" {
 		out.Pictured, out.PicturedAt, out.StartPaused = true, e.pictureAt, e.startPaused
 		if !e.requestedAt.IsZero() {

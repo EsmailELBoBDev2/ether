@@ -339,11 +339,11 @@ func (a *App) observeProblemStart(ev playback.Event) {
 		at = time.Now()
 	}
 	// The detector writes to the database; keep that off the playback path.
-	picturedAt := p.Experience.PicturedAt
+	requestedAt, picturedAt := p.Experience.RequestedAt, p.Experience.PicturedAt
 	a.background.Start(func(ctx context.Context) {
 		svc := a.problemsService()
 		svc.ObserveSuccessfulPlay(ctx, device, viewer, title, picturedAt)
-		svc.ObserveStart(ctx, device, viewer, title, took, at)
+		svc.ObserveStart(ctx, device, viewer, title, took, requestedAt, picturedAt, at)
 	})
 }
 

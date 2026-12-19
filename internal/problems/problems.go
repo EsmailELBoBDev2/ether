@@ -252,6 +252,9 @@ type Service struct {
 	playFailures map[string]Occurrence
 	sourceHealth map[string]record
 	focus        map[string]focusState
+	// slowStarts holds the Plays reported as slow starts in the last
+	// SlowStartWindow per device and title, so one Play counts once.
+	slowStarts map[string][]slowStartPlay
 
 	badge   atomic.Pointer[Badge]
 	badgeAt atomic.Int64

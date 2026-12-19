@@ -2126,6 +2126,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	// Nothing to search at all (no enabled indexer, or debrid as the only
 	// source without a torrent indexer) is a setup problem: say so instead
 	// of "not available", and record nothing about the title.
+	ctx = s.positionalSlotOffer(ctx, req)
 	offer := core.PlaybackVersionOffer(ctx, req.Prefer)
 	if prepared == nil && sreq.AttachedKey == 0 && pin == nil && offer.ID == "" && len(discovered) == 0 && len(library) == 0 {
 		if err := s.missingSources(); err != nil {

@@ -4653,6 +4653,10 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 	if frontend.IsExplicitVersionSlotSelector(releaseID) {
 		offer, _ := s.issuedVersion(ik, releaseID)
 		partRelease = frontend.ExactVersionRelease(releaseID, offer)
+	} else if offer, ok := s.issuedVersion(ik, releaseID); ok && frontend.IsExplicitVersionSlotSelector(offer.ID) {
+		// A configured row's Part is keyed by its file; the row can list a
+		// readier copy of that file.
+		partRelease = frontend.ExactVersionRelease(offer.ID, offer)
 	}
 	// A decision or byte-0 read can admit a replacement for this Part. Keep
 	// subsequent reads on that same source, including range requests.

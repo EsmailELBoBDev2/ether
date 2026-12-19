@@ -456,14 +456,24 @@ func mergePlexReleaseChoices(versions, choices []frontend.ReleaseVariant, pr *Re
 					out[at] = v
 					out[at].MenuEdition = edition
 					keepListedSortFacts(&out[at].Release, size, height)
+				} else if out[at].ID == out[at].Release.ID || quality.MenuAnchorRow(out[at]) {
+					// A row named by its release (the anchor row, an edition
+					// row) keeps that identity: its Media and Part ids are
+					// keyed by it, and the anchor row is found by it. Like
+					// Auto, it takes the readier copy's readiness only.
+					if out[at].Info.Estimated && !v.Info.Estimated {
+						out[at].Info = v.Info
+					}
+					out[at].Availability, out[at].AvailabilityNote = v.Availability, v.AvailabilityNote
 				} else {
 					// Keep a configured selector and any probe for this file,
-					// and the size and tier the row is ordered by.
-					if out[at].ID == out[at].Release.ID {
-						out[at].ID = v.Release.ID
-					}
+					// the size and tier the row is ordered by, and the
+					// release its Media and Part ids were issued for.
 					if out[at].Info.Estimated {
 						out[at].Info = v.Info
+					}
+					if out[at].PartRelease == "" {
+						out[at].PartRelease = out[at].Release.ID
 					}
 					size, height := out[at].Release.Size, out[at].Release.Info.Height
 					out[at].Release = v.Release

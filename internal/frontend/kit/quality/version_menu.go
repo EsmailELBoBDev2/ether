@@ -163,8 +163,10 @@ func OrderedVersionMenuAfter(versions []core.ReleaseVariant, extra func(core.Rel
 
 // MenuAnchorRow reports a positional menu's anchor row: the file the menu's
 // rows were filled against, listed on its own while Auto presents another.
+// Only that row and Auto carry MenuAnchor, so the row stays the anchor row
+// (and last) whatever copy of its file it later shows.
 func MenuAnchorRow(v core.ReleaseVariant) bool {
-	return !v.Auto && v.MenuAnchor != "" && v.ID == v.MenuAnchor
+	return !v.Auto && v.MenuAnchor != ""
 }
 
 // MenuEdition is the cut a menu shows for a release: its edition, or the

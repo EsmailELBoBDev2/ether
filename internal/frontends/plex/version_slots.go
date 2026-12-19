@@ -75,8 +75,40 @@ func (s *Server) finishSlotPage(ctx context.Context, pr *Request, page *slotMedi
 	}
 }
 
+// versionPartIdentity keys a row's Media and Part ids. A configured row a
+// file fills is keyed by that file's release (the release's stored Part
+// number), not by its selector: a refill puts another file behind the
+// selector, and an id a Plex app kept from an earlier list must never open
+// another file. Every other row is keyed by its identity: an exact row by
+// its choice, the anchor and edition rows by their release, and a row no
+// file fills yet by its selector.
+func versionPartIdentity(v frontend.ReleaseVariant) string {
+	if !v.Auto && frontend.IsExplicitVersionSlotSelector(v.ID) && v.Release.ID != "" && !placeholderSlot(v) {
+		if v.PartRelease != "" {
+			return v.PartRelease
+		}
+		return v.Release.ID
+	}
+	return versionIdentity(v)
+}
+
+// filePartRow finds the configured row a list keys by this file identity
+// (versionPartIdentity). A Part kept for that row then opens it as its slot,
+// with its copies, while the row still lists that file.
+func filePartRow(versions []frontend.ReleaseVariant, ref string) (frontend.ReleaseVariant, bool) {
+	if ref == "" || frontend.IsAutoVersionSelector(ref) || frontend.IsExplicitVersionSlotSelector(ref) || isReleaseChoice(ref) {
+		return frontend.ReleaseVariant{}, false
+	}
+	for _, v := range versions {
+		if !v.Auto && frontend.IsExplicitVersionSlotSelector(v.ID) && versionPartIdentity(v) == ref {
+			return v, true
+		}
+	}
+	return frontend.ReleaseVariant{}, false
+}
+
 func slotRef(t *frontend.Title, v frontend.ReleaseVariant) frontend.VariantRef {
-	return frontend.VariantRef{Key: t.Key, ReleaseID: versionIdentity(v)}
+	return frontend.VariantRef{Key: t.Key, ReleaseID: versionPartIdentity(v)}
 }
 
 func (s *Server) variantRefs(t *frontend.Title, versions []frontend.ReleaseVariant) []frontend.VariantRef {
@@ -317,6 +349,22 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		probedRelease = resumedRel.ID
 	}
 	probed := detailTrackRank(slotInfo) == detailTracksVerified
+	// A row for the file Auto presents (an exact pick the viewer made, which
+	// Auto now presents, or a configured row for that file) is described as
+	// fully as Auto: any client that lands on it plays that same file. Plex
+	// Web resumes a kept mediaIndex only on a fully described Media, so an
+	// exact pick resumes on its own row. The description depends on the
+	// row's file only, not on whether a session is live.
+	var autoFile frontend.Release
+	if len(versions) > 0 && versions[0].Auto && versions[0].Release.ID != "" && !placeholderSlot(versions[0]) &&
+		!strings.HasPrefix(versions[0].Release.ID, frontend.VersionSelectorPrefix) {
+		autoFile = versions[0].Release
+	}
+	autoFileRow := func(v frontend.ReleaseVariant) bool {
+		return autoFile.ID != "" && !v.Auto && frontend.VersionSlotLanguage(v.ID) == "" &&
+			v.Release.ID != "" && quality.SameReleaseCopy(v.Release, autoFile)
+	}
+	autoInfo := frontend.MediaInfo{Estimated: true}
 	for _, v := range versions {
 		id := s.variantMediaID(t, v, ids)
 		// Home can expose an alternate only after its ID has been published.
@@ -324,7 +372,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		if id == 0 && buildingHomeScreen(ctx) {
 			continue
 		}
-		listedChoice := isReleaseChoice(v.ID) && (ps == nil || id != selected)
+		listedChoice := isReleaseChoice(v.ID) && (ps == nil || id != selected) && !autoFileRow(v)
 		offered := v.Release
 		claimed := v.Info
 		appliedSlotProbe := false
@@ -356,6 +404,12 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 					v.Release = resumedRel
 				}
 			}
+		}
+		if v.Auto {
+			autoInfo = v.Info
+		} else if v.Info.Estimated && !autoInfo.Estimated && autoFileRow(v) {
+			// The same file as Auto: the same file facts.
+			v.Info = autoInfo
 		}
 		probedVideo := !v.Info.Estimated && v.Info.Video() != nil
 		if probedVideo && v.Info.Size > 0 && v.Release.Size <= 0 {

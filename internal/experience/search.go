@@ -3,6 +3,8 @@ package experience
 import (
 	"cmp"
 	"context"
+	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -323,7 +325,7 @@ func (s Search) Find(ctx context.Context, viewer *core.User, query string, types
 	// an empty page. Only the supplemental natural-language read keeps
 	// the short budget, since keyword results already answer without it.
 	items, err := s.findTitles(ctx, viewer, query, types, limit)
-	if s.Natural == nil || len(types) == 0 || strings.TrimSpace(query) == "" ||
+	if frontend.IsIncompleteSearchRead(err) || s.Natural == nil || len(types) == 0 || strings.TrimSpace(query) == "" ||
 		catalog.IsExternalTitleSearch(query) || catalog.IsPersonIDSearch(query) || HasPersonOrTitleMatch(items) || namesTitle(query, items) {
 		return items, err
 	}
@@ -386,25 +388,53 @@ func (s Search) findTitles(ctx context.Context, viewer *core.User, query string,
 			return nil, err
 		}
 		filtered := s.visibleCandidates(ctx, viewer, items, allowed)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if !catalog.PersonSearchCandidatesRequested(ctx) {
 			want = min(want, catalog.PersonSearchLimit)
 		}
 		return filtered[:min(want, len(filtered))], nil
 	}
 	unrestricted := s.Unrestricted != nil && s.Unrestricted(viewer)
+	shortOwnerCards := core.SearchLocalOnly(ctx) && core.SearchSummaryFacts(ctx) && viewer != nil && viewer.IsOwner && core.IsShortSearch(query)
 	type titleRead struct {
 		items []core.Title
 		err   error
 	}
 	catalogue := frontend.StartSearchRead(ctx, func(ctx context.Context) titleRead {
-		raw, err := s.Catalog(ctx, query, types, want)
-		if err != nil {
-			return titleRead{err: err}
+		fetch := want
+		if !unrestricted && !externalID && !shortOwnerCards && want <= math.MaxInt/3 {
+			fetch = want * 3
 		}
-		if unrestricted {
-			return titleRead{items: s.filterCandidates(ctx, viewer, raw, allowed, false)}
+		for retry := false; ; retry = true {
+			if err := ctx.Err(); err != nil {
+				return titleRead{err: err}
+			}
+			raw, err := s.Catalog(ctx, query, types, fetch)
+			if err != nil {
+				if retry {
+					err = fmt.Errorf("%w: title backfill: %w", frontend.ErrIncompleteSearchRead, err)
+				}
+				return titleRead{err: err}
+			}
+			var visible []core.Title
+			if unrestricted {
+				visible = s.filterCandidates(ctx, viewer, raw, allowed, false)
+			} else {
+				visible = s.visibleCandidates(ctx, viewer, raw, allowed)
+			}
+			if err := ctx.Err(); err != nil {
+				return titleRead{err: err}
+			}
+			// Only the unfiltered response tells us whether the reader
+			// exhausted its prefix. A full but mostly hidden prefix needs
+			// another read, including for local-only cards.
+			if externalID || len(raw) < fetch || len(mergeRankedSearchTitles(ctx, visible)) >= want || fetch == math.MaxInt {
+				return titleRead{items: visible}
+			}
+			fetch += min(fetch, math.MaxInt-fetch)
 		}
-		return titleRead{items: s.visibleCandidates(ctx, viewer, raw, allowed)}
 	})
 	var people <-chan titleRead
 	if !externalID && s.PeopleTitles != nil {
@@ -414,10 +444,18 @@ func (s Search) findTitles(ctx context.Context, viewer *core.User, query string,
 		})
 	}
 	local, localErr := frontend.AwaitSearchRead(ctx, catalogue)
+	// A cancelled search or a failed backfill cannot be replaced by a
+	// supplemental result. An absent worker result is handled at the merge.
+	if err := cmp.Or(ctx.Err(), local.err); frontend.IsIncompleteSearchRead(err) {
+		return nil, err
+	}
 	var credited titleRead
 	var creditedErr error
 	if people != nil {
 		credited, creditedErr = frontend.AwaitSearchRead(ctx, people)
+		if err := cmp.Or(ctx.Err(), credited.err); frontend.IsIncompleteSearchRead(err) {
+			return nil, err
+		}
 		if titleWindowCoversWeakPeople(local.items, want) {
 			credited.items = slices.DeleteFunc(slices.Clone(credited.items), func(t core.Title) bool {
 				return t.SearchScore < PersonMatchScore
@@ -560,6 +598,9 @@ func (s Search) Resolve(ctx context.Context, viewer *core.User, query string, ty
 		}
 		if vibe.handled {
 			items, err := s.findTitles(ctx, viewer, query, types, limit)
+			if frontend.IsIncompleteSearchRead(err) {
+				return SearchResults{}, err
+			}
 			if err == nil && namesExactTitle(query, items) {
 				vibe.items = items
 			}

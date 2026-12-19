@@ -111,8 +111,8 @@ func (c *Catalog) resolveJoinedRootTitles(ctx context.Context, query string, wan
 }
 
 // searchJoinedRanks accepts a split only if every component has an admitted
-// representative. The recognizer has a fixed, small per-component key budget.
-// Its stored admission check reads keys only and uses the page/count policy.
+// representative. Read all admitted exact keys for each component so neither
+// split recognition nor the final page/count loses matches to a candidate cap.
 func (c *Catalog) searchJoinedRanks(ctx context.Context, query string, types []core.MediaType, filters []core.Filter,
 	authorizeLive func(context.Context, []core.Title) ([]core.Title, error),
 ) ([]core.TitleSearchKey, []core.Title, bool, error) {
@@ -126,59 +126,64 @@ func (c *Catalog) searchJoinedRanks(ctx context.Context, query string, types []c
 	if !movie && !show {
 		return nil, nil, false, nil
 	}
+	rootTypes := make([]core.MediaType, 0, 2)
+	if movie {
+		rootTypes = append(rootTypes, core.TypeMovie)
+	}
+	if show {
+		rootTypes = append(rootTypes, core.TypeShow)
+	}
+	policy, values, err := c.searchRootAdmission(ctx, filters, "t.key")
+	if err != nil {
+		return nil, nil, false, err
+	}
 	_, local := localSearchScope(ctx)
 	var lexiconErr error
 	probe := func(text string) []core.RatingKey {
 		if lexiconErr != nil {
 			return nil
 		}
-		rootTypes := make([]core.MediaType, 0, 2)
-		if movie {
-			rootTypes = append(rootTypes, core.TypeMovie)
+		arms, err := c.storedPostingArms(ctx, parseSearchQuery(text), rootTypes, core.ScopedSearch(ctx), true)
+		if err != nil {
+			lexiconErr = err
+			return nil
 		}
-		if show {
-			rootTypes = append(rootTypes, core.TypeShow)
+		source := renderStoredPostingRanks(arms, policy, values, 0, false)
+		if source.sql == "" {
+			return nil
 		}
-		var hits []core.TitleSearchKey
-		hits, lexiconErr = c.readStoredLexemeRanks(ctx, text, rootTypes, ExactTitleName, 20)
-		names := make([]core.RatingKey, len(hits))
-		for i, hit := range hits {
-			names[i] = hit.Key
+		sql := "SELECT key FROM (" + source.sql + ") exact_matches"
+		if text == query {
+			// A visible literal title wins over the joined reading.
+			sql += " LIMIT 1"
 		}
-		return names
+		rows, err := store.QueryRead(ctx, c.metadataReader(ctx), sql, source.args...)
+		if err != nil {
+			lexiconErr = err
+			return nil
+		}
+		defer rows.Close()
+		var keys []core.RatingKey
+		for rows.Next() {
+			var key core.RatingKey
+			if err := rows.Scan(&key); err != nil {
+				lexiconErr = err
+				return nil
+			}
+			keys = append(keys, key)
+		}
+		lexiconErr = rows.Err()
+		return keys
 	}
 	keys, scores, tail, groups := c.resolveJoinedRootTitles(ctx, query, movie, show, local, false, 20, probe)
 	if lexiconErr != nil {
 		return nil, nil, false, lexiconErr
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, false, err
+	}
 	if len(groups) == 0 {
 		return nil, nil, false, nil
-	}
-	admitted := make(map[core.RatingKey]bool, len(keys)+len(tail))
-	if len(keys) > 0 {
-		policy, values, err := c.searchRootAdmission(ctx, filters, "r.key")
-		if err != nil {
-			return nil, nil, false, err
-		}
-		membership, args := c.keyMembership("key", false, keys)
-		// Child alternatives in the policy use the ranked-key alias r.
-		query := "SELECT t.key FROM catalog_titles t JOIN (SELECT key FROM catalog_titles WHERE " +
-			membership + ") r ON r.key=t.key WHERE " + policy
-		rows, err := store.QueryRead(ctx, c.metadataReader(ctx), query, append(args, values...)...)
-		if err != nil {
-			return nil, nil, false, err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var key core.RatingKey
-			if err := rows.Scan(&key); err != nil {
-				return nil, nil, false, err
-			}
-			admitted[key] = true
-		}
-		if err := rows.Err(); err != nil {
-			return nil, nil, false, err
-		}
 	}
 	if core.ScopedSearch(ctx) {
 		tail = nil
@@ -191,6 +196,12 @@ func (c *Catalog) searchJoinedRanks(ctx context.Context, query string, types []c
 		}
 	}
 	name := strings.Join(parseSearchQuery(query).words, " ")
+	admitted := make(map[core.RatingKey]bool, len(keys)+len(tail))
+	out := make([]core.TitleSearchKey, 0, len(keys))
+	for _, key := range keys {
+		admitted[key] = true
+		out = append(out, core.TitleSearchKey{Key: key, Score: scores[key], NameRank: core.ExactTitleName})
+	}
 	for i := range tail {
 		tail[i].SearchExactName = name
 		admitted[tail[i].Key] = true
@@ -198,12 +209,6 @@ func (c *Catalog) searchJoinedRanks(ctx context.Context, query string, types []c
 	for _, group := range groups {
 		if !slices.ContainsFunc(group, func(key core.RatingKey) bool { return admitted[key] }) {
 			return nil, nil, false, nil
-		}
-	}
-	out := make([]core.TitleSearchKey, 0, len(keys))
-	for _, key := range keys {
-		if admitted[key] {
-			out = append(out, core.TitleSearchKey{Key: key, Score: scores[key], NameRank: core.ExactTitleName})
 		}
 	}
 	return out, tail, true, nil

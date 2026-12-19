@@ -43,7 +43,14 @@ func ReadSearchResult[T any](ctx context.Context, source <-chan T) T {
 	return result
 }
 
-var errIncompleteSearchRead = errors.New("search read ended without a result")
+// ErrIncompleteSearchRead marks a read that could not produce a usable result.
+// A worker can wrap it with the cause when a required follow-up read fails.
+var ErrIncompleteSearchRead = errors.New("search read ended without a result")
+
+// IsIncompleteSearchRead reports whether a read ended before it could finish.
+func IsIncompleteSearchRead(err error) bool {
+	return errors.Is(err, ErrIncompleteSearchRead) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
 
 // AwaitSearchRead distinguishes an absent result from a completed empty one.
 // Prefer a delivered result even when cancellation is observed at the same time.
@@ -65,7 +72,7 @@ func AwaitSearchRead[T any](ctx context.Context, source <-chan T) (T, error) {
 		core.SearchPendingFrom(ctx).Mark()
 		return result, err
 	}
-	return result, errIncompleteSearchRead
+	return result, ErrIncompleteSearchRead
 }
 
 type searchTitleCheckKey struct{}

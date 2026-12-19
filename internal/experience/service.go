@@ -3157,9 +3157,17 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 		return s.searchStoredPage(ctx, v, query, types, scope, q, unified)
 	}
 	// Standalone consumers can supply a catalogue without indexed paging.
-	// Use their requested prefix and one continuation witness.
+	// Keep the wider first read for totals, sorting, and filters evaluated
+	// here. A plain relevance page only needs one continuation witness.
 	_, prefix := paging.Bounds(math.MaxInt-1, q.Offset, q.Limit)
-	window := prefix + 1
+	needed := prefix + 1
+	window := needed
+	if !q.NoTotal || q.CountOnly || q.SearchView != "" || q.Sort != "" || !reflect.DeepEqual(q.Filter, core.Filter{}) ||
+		q.Watched != nil || q.Resumable || q.Favorite != nil || q.FilterByProviderIDs ||
+		q.Level != "" || q.Role != "" || q.Season != nil || q.RegularEpisodesOnly {
+		const standaloneSearchInitialWindow = 1000
+		window = max(window, standaloneSearchInitialWindow)
+	}
 	if core.SearchLocalOnly(ctx) && core.SearchSummaryFacts(ctx) {
 		window = 100 // The local typeahead generation reserves a few extra candidates.
 		if core.IsShortSearch(query) && q.Sort == "" && v.IsOwner {
@@ -3219,36 +3227,55 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 			// Authorize the candidates against all allowed libraries below.
 			search.Visibility = withoutSectionCheck(search.Visibility)
 		}
-		candidates, err := search.Find(findCtx, v, query, types, window)
-		if err != nil {
-			return frontend.SearchPage{}, false, err
-		}
-		if q.Filter.MinRating > 0 || q.Filter.MaxRating > 0 {
-			// These indexed facts already travelled with the ranked rows.
-			// They do not depend on the release or library authorization read.
-			candidates = slices.DeleteFunc(candidates, func(title core.Title) bool {
-				if title.Key.IsPluginKey() || s.IsLocalPersonalKey(title.Key) {
-					return false
-				}
-				return q.Filter.MinRating > 0 && title.Rating < q.Filter.MinRating ||
-					q.Filter.MaxRating > 0 && title.Rating > q.Filter.MaxRating
-			})
-		}
-		candidates, err = s.visibleCandidates(findCtx, v, candidates)
-		if err != nil {
-			return frontend.SearchPage{}, false, err
-		}
-		if s.d.Protocol == "vela" && show && q.CatalogueOnly && slices.Equal(q.Types, []core.MediaType{core.TypeShow}) &&
-			containsMediaType(types, core.TypeShow) && !externalID {
-			parents, err := s.exactEpisodeShows(findCtx, v, query)
+		target := min(needed, window)
+		for fetch := window; ; fetch += min(fetch, math.MaxInt-fetch) {
+			candidates, err := search.Find(findCtx, v, query, types, fetch)
 			if err != nil {
 				return frontend.SearchPage{}, false, err
 			}
-			candidates = mergeRankedSearchTitles(ctx, parents, candidates)
-		}
-		items, err = s.filterTitleCandidates(ctx, v, candidates, q)
-		if err != nil {
-			return frontend.SearchPage{}, false, err
+			exhausted := len(candidates) < fetch
+			if q.Filter.MinRating > 0 || q.Filter.MaxRating > 0 {
+				// These indexed facts already travelled with the ranked rows.
+				// They do not depend on the release or library authorization read.
+				candidates = slices.DeleteFunc(candidates, func(title core.Title) bool {
+					if title.Key.IsPluginKey() || s.IsLocalPersonalKey(title.Key) {
+						return false
+					}
+					return q.Filter.MinRating > 0 && title.Rating < q.Filter.MinRating ||
+						q.Filter.MaxRating > 0 && title.Rating > q.Filter.MaxRating
+				})
+			}
+			candidates, err = s.visibleCandidates(findCtx, v, candidates)
+			if err != nil {
+				return frontend.SearchPage{}, false, err
+			}
+			if s.d.Protocol == "vela" && show && q.CatalogueOnly && slices.Equal(q.Types, []core.MediaType{core.TypeShow}) &&
+				containsMediaType(types, core.TypeShow) && !externalID {
+				parents, err := s.exactEpisodeShows(findCtx, v, query)
+				if err != nil {
+					return frontend.SearchPage{}, false, err
+				}
+				candidates = mergeRankedSearchTitles(ctx, parents, candidates)
+			}
+			items, err = s.filterTitleCandidates(findCtx, v, candidates, q)
+			if err != nil {
+				return frontend.SearchPage{}, false, err
+			}
+			if q.SearchView != "" {
+				items, err = s.searchScopeItems(findCtx, v, scope, items)
+				if err != nil {
+					return frontend.SearchPage{}, false, err
+				}
+			}
+			if err := findCtx.Err(); err != nil {
+				return frontend.SearchPage{}, false, err
+			}
+			// Request-level filters are applied after Find's own admission.
+			// A full prefix can still leave this page or its witness short.
+			if len(items) >= target || exhausted || externalID || fetch == math.MaxInt {
+				window = fetch
+				break
+			}
 		}
 	}
 	if localMovies != nil {
@@ -3272,12 +3299,6 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 	}
 	if plugin.err != nil && len(items) == 0 && ctx.Err() == nil {
 		return frontend.SearchPage{}, false, plugin.err
-	}
-	if q.SearchView != "" {
-		items, err = s.searchScopeItems(ctx, v, scope, items)
-		if err != nil {
-			return frontend.SearchPage{}, false, err
-		}
 	}
 	items = mergeKeywordSearch(ctx, query, items, plugin.items)
 	confident := plugin.best >= pluginNamedScore || namesTitle(query, items)

@@ -49,6 +49,9 @@ func (s *Service) indexedResolvedTitles(ctx context.Context, v *core.User, query
 	ctx = core.WithPublishedAvailability(core.WithExplicitSearch(ctx))
 	page, _, err := s.searchStoredPage(ctx, v, query, types, scope, frontend.ItemQuery{
 		Types: types, SearchView: view, Limit: limit, CatalogueOnly: true,
+		// The renderer checks cached Plex ratings too. Apply that check
+		// to stored hits before the page cut, including in global search.
+		Filter: core.Filter{SaferPlexRating: v.MaxContentRating != "" && core.PlexSaferRating(ctx)},
 	}, true)
 	return page.Page.Items, err
 }
@@ -135,7 +138,7 @@ func (s *Service) searchStoredRoots(ctx context.Context, v *core.User, query str
 			}
 			matches, err := check.SearchHasMatchingLevels(ctx, lib, q)
 			if err != nil {
-				return frontend.SearchPage{}, false, false, nil
+				return frontend.SearchPage{}, false, false, err
 			}
 			if !matches {
 				continue
@@ -264,6 +267,9 @@ func (s *Service) searchStoredRoots(ctx context.Context, v *core.User, query str
 		}
 	}
 	if len(filters) == 0 && len(pluginRanks) == 0 && len(pluginLive) == 0 {
+		if err := ctx.Err(); err != nil {
+			return frontend.SearchPage{}, false, true, err
+		}
 		if q.StartAt != 0 || q.AdjacentTo != 0 {
 			return frontend.SearchPage{}, false, true, core.ErrNotFound
 		}
@@ -305,6 +311,9 @@ func (s *Service) searchStoredRoots(ctx context.Context, v *core.User, query str
 	}
 
 	if err := s.hydrateStoredPluginSearchPage(ctx, &page, libs, q); err != nil {
+		return frontend.SearchPage{}, false, true, err
+	}
+	if err := ctx.Err(); err != nil {
 		return frontend.SearchPage{}, false, true, err
 	}
 

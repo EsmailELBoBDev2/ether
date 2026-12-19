@@ -3,6 +3,8 @@ package experience
 import (
 	"cmp"
 	"context"
+	"errors"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -321,7 +323,7 @@ func (s Search) Find(ctx context.Context, viewer *core.User, query string, types
 	ctx, cancel := frontend.SearchBudget(ctx)
 	defer cancel()
 	items, err := s.findTitles(ctx, viewer, query, types, limit)
-	if s.Natural == nil || len(types) == 0 || strings.TrimSpace(query) == "" ||
+	if incompleteTitleRead(err) || s.Natural == nil || len(types) == 0 || strings.TrimSpace(query) == "" ||
 		catalog.IsExternalTitleSearch(query) || catalog.IsPersonIDSearch(query) || HasPersonOrTitleMatch(items) || namesTitle(query, items) {
 		return items, err
 	}
@@ -355,13 +357,15 @@ func (s Search) naturalTitles(ctx context.Context, viewer *core.User, query stri
 	return s.visibleCandidates(ctx, viewer, items, allowed)
 }
 
-// searchWindowLimit bounds how far the candidate reader fetches past the
-// requested page so policy filtering (restrictions, availability, inherited
-// series rules) can still fill the page: candidates are filtered before the
-// limit is applied, and a short page backfills with a wider fetch up to this
-// bound. The indexed path applies admission in SQL before its page cut and
-// does not need it; this bound serves the shared Catalog reader.
-const searchWindowLimit = 1000
+// A failed backfill is not an empty first read that another source can replace.
+type titleBackfillError struct{ error }
+
+func (e titleBackfillError) Unwrap() error { return e.error }
+
+func incompleteTitleRead(err error) bool {
+	var backfill titleBackfillError
+	return errors.As(err, &backfill) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+}
 
 func (s Search) findTitles(ctx context.Context, viewer *core.User, query string, types []core.MediaType, limit int) ([]core.Title, error) {
 	ctx, cancel := frontend.SearchBudget(ctx)
@@ -392,43 +396,52 @@ func (s Search) findTitles(ctx context.Context, viewer *core.User, query string,
 			return nil, err
 		}
 		filtered := s.visibleCandidates(ctx, viewer, items, allowed)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if !catalog.PersonSearchCandidatesRequested(ctx) {
 			want = min(want, catalog.PersonSearchLimit)
 		}
 		return filtered[:min(want, len(filtered))], nil
 	}
 	unrestricted := s.Unrestricted != nil && s.Unrestricted(viewer)
-	localCards := core.SearchLocalOnly(ctx) && core.SearchSummaryFacts(ctx)
-	shortOwnerCards := localCards && viewer != nil && viewer.IsOwner && core.IsShortSearch(query)
+	shortOwnerCards := core.SearchLocalOnly(ctx) && core.SearchSummaryFacts(ctx) && viewer != nil && viewer.IsOwner && core.IsShortSearch(query)
 	type titleRead struct {
 		items []core.Title
 		err   error
 	}
-	var partial atomic.Pointer[[]core.Title]
 	catalogue := frontend.StartSearchRead(ctx, func(ctx context.Context) titleRead {
 		fetch := want
-		if !unrestricted && !externalID && !shortOwnerCards && want < searchWindowLimit {
-			// Fill after policy for consumers of the shared candidate reader.
-			fetch = min(want*3, searchWindowLimit)
+		if !unrestricted && !externalID && !shortOwnerCards && want <= math.MaxInt/3 {
+			fetch = want * 3
 		}
-		var visible []core.Title
-		for {
+		for retry := false; ; retry = true {
+			if err := ctx.Err(); err != nil {
+				return titleRead{err: err}
+			}
 			raw, err := s.Catalog(ctx, query, types, fetch)
 			if err != nil {
-				return titleRead{visible, err}
+				if retry {
+					err = titleBackfillError{err}
+				}
+				return titleRead{err: err}
 			}
+			var visible []core.Title
 			if unrestricted {
-				return titleRead{items: s.filterCandidates(ctx, viewer, raw, allowed, false)}
+				visible = s.filterCandidates(ctx, viewer, raw, allowed, false)
+			} else {
+				visible = s.visibleCandidates(ctx, viewer, raw, allowed)
 			}
-			visible = s.visibleCandidates(ctx, viewer, raw, allowed)
-			if externalID || localCards || len(visible) >= want || len(raw) < fetch ||
-				fetch >= searchWindowLimit || ctx.Err() != nil {
+			if err := ctx.Err(); err != nil {
+				return titleRead{err: err}
+			}
+			// Only the unfiltered response tells us whether the reader
+			// exhausted its prefix. A full but mostly hidden prefix needs
+			// another read, including for local-only cards.
+			if externalID || len(raw) < fetch || len(mergeRankedSearchTitles(ctx, visible)) >= want || fetch == math.MaxInt {
 				return titleRead{items: visible}
 			}
-			// A slower retry must not discard the results already admitted.
-			page := visible
-			partial.Store(&page)
-			fetch = min(fetch*2, searchWindowLimit)
+			fetch += min(fetch, math.MaxInt-fetch)
 		}
 	})
 	var people <-chan titleRead
@@ -439,14 +452,21 @@ func (s Search) findTitles(ctx context.Context, viewer *core.User, query string,
 		})
 	}
 	local := frontend.ReadSearchResult(ctx, catalogue)
-	if len(local.items) == 0 && ctx.Err() != nil {
-		if page := partial.Load(); page != nil {
-			local.items = *page
-		}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if incompleteTitleRead(local.err) {
+		return nil, local.err
 	}
 	var credited titleRead
 	if people != nil {
 		credited = frontend.ReadSearchResult(ctx, people)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if incompleteTitleRead(credited.err) {
+			return nil, credited.err
+		}
 		if titleWindowCoversWeakPeople(local.items, want) {
 			credited.items = slices.DeleteFunc(slices.Clone(credited.items), func(t core.Title) bool {
 				return t.SearchScore < PersonMatchScore
@@ -457,7 +477,7 @@ func (s Search) findTitles(ctx context.Context, viewer *core.User, query string,
 	if !externalID {
 		catalog.RankTitleNames(query, items)
 	}
-	if len(items) == 0 && ctx.Err() == nil {
+	if len(items) == 0 {
 		if local.err != nil {
 			return nil, local.err
 		}
@@ -588,6 +608,9 @@ func (s Search) Resolve(ctx context.Context, viewer *core.User, query string, ty
 		}
 		if vibe.handled {
 			items, err := s.findTitles(ctx, viewer, query, types, limit)
+			if incompleteTitleRead(err) {
+				return SearchResults{}, err
+			}
 			if err == nil && namesExactTitle(query, items) {
 				vibe.items = items
 			}

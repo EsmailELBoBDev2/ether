@@ -123,12 +123,14 @@ func TestPlayedEpisodesQueryUsesTheWatchIndex(t *testing.T) {
 	}
 	q := `SELECT ` + prefixedCols("e") + c.playedEpisodesFrom() + where + ` ORDER BY w.last_viewed_at DESC, e.key ASC LIMIT ? OFFSET ?`
 	p := explainPlanLines(t, ctx, c, q, append([]any{int64(7)}, append(args, 10, 0)...)...)
-	if !strings.Contains(p, "state_watch_played") {
+	// PostgreSQL keeps one of the two identical played indexes
+	// (state_watch_played/2).
+	if !strings.Contains(p, "state_watch_played") && !strings.Contains(p, "state_watch_completed_date_desc") {
 		t.Fatalf("the page did not use the played watch index:\n%s", p)
 	}
 	cq := `SELECT COUNT(*)` + c.playedEpisodesFrom() + where
 	pc := explainPlanLines(t, ctx, c, cq, append([]any{int64(7)}, args...)...)
-	if !strings.Contains(pc, "state_watch_played") && !strings.Contains(pc, "state_watch_last_viewed") && !strings.Contains(pc, "state_watch_completed_key") {
+	if !strings.Contains(pc, "state_watch_played") && !strings.Contains(pc, "state_watch_completed_date_desc") && !strings.Contains(pc, "state_watch_last_viewed") && !strings.Contains(pc, "state_watch_completed_key") {
 		t.Fatalf("the count did not use a played watch index:\n%s", pc)
 	}
 	if store.DialectOf(c.db) == store.Postgres {

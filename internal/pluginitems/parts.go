@@ -26,6 +26,11 @@ CREATE TABLE plugin_item_parts (
   PRIMARY KEY (item_ref, part_index)
 );
 CREATE INDEX plugin_item_parts_seq ON plugin_item_parts(seq);`)
+	store.RegisterAfter("pluginitems_parts_dedupe", "pluginitems")
+	// PostgreSQL: plugin_item_parts_seq is the same index as the UNIQUE (seq) constraint index; every write
+	// to the table kept both. PostgreSQL takes no index hints, so it goes.
+	store.Register("pluginitems_parts_dedupe", 1, `SELECT 1;`)
+	store.RegisterDialect("pluginitems_parts_dedupe", 1, store.Postgres, `DROP INDEX IF EXISTS plugin_item_parts_seq;`)
 }
 
 // StoredPart is one persisted ordered part row for a plugin item, carrying a

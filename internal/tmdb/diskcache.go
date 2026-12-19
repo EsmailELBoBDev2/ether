@@ -40,18 +40,23 @@ type diskCache struct {
 	slots    int
 	maxEntry int
 
-	dbMu       sync.RWMutex
-	db         *sql.DB
-	legacyOnce sync.Once
-	rebuild    atomic.Bool // readers flag the open database for the next writer
+	dbMu    sync.RWMutex
+	db      *sql.DB
+	rebuild atomic.Bool // readers flag the open database for the next writer
 	// A bad payload is repaired on the next write to its slot.
 	badSlots map[int][sha256.Size]byte
+
+	legacyOnce     sync.Once
+	testLegacyHook func(drop func())
 
 	queueMu     sync.Mutex
 	queued      map[int]diskWrite
 	queuedBytes int
 	idle        chan struct{}
 	stopping    chan struct{}
+	// legacyDone is closed when the lazy background removal of the released
+	// cache format finishes. Only close waits on it.
+	legacyDone chan struct{}
 }
 
 type diskWrite struct {
@@ -73,6 +78,28 @@ func newDiskCache(dir string, slots, maxEntry int) *diskCache {
 	return &diskCache{dir: dir, slots: slots, maxEntry: maxEntry, stopping: make(chan struct{})}
 }
 
+func (d *diskCache) startLegacyCleanup() {
+	d.queueMu.Lock()
+	select {
+	case <-d.stopping:
+		d.queueMu.Unlock()
+		return
+	default:
+	}
+	done := make(chan struct{})
+	d.legacyDone = done
+	d.queueMu.Unlock()
+	go func() {
+		defer close(done)
+		drop := func() { dropLegacyCache(d.dir, d.stopping) }
+		if d.testLegacyHook != nil {
+			d.testLegacyHook(drop)
+			return
+		}
+		drop()
+	}()
+}
+
 func cacheDigest(sanitizedURL string) [sha256.Size]byte {
 	return sha256.Sum256([]byte(sanitizedURL))
 }
@@ -84,16 +111,6 @@ func (d *diskCache) slot(digest [sha256.Size]byte) int {
 // open requires the exclusive dbMu lock. Reads do not create a database or
 // run schema writes.
 func (d *diskCache) open(write bool) (*sql.DB, error) {
-	d.legacyOnce.Do(func() {
-		dropLegacyCache(d.dir, d.stopping)
-	})
-	if !write {
-		select {
-		case <-d.stopping:
-			return nil, ErrUnavailable
-		default:
-		}
-	}
 	if d.db != nil {
 		return d.db, nil
 	}
@@ -138,6 +155,7 @@ func (d *diskCache) get(digest [sha256.Size]byte) (cacheEntry, bool) {
 	if d == nil {
 		return cacheEntry{}, false
 	}
+	d.legacyOnce.Do(d.startLegacyCleanup)
 	d.dbMu.RLock()
 	if d.db == nil && !d.rebuild.Load() {
 		d.dbMu.RUnlock()
@@ -234,9 +252,10 @@ func unpackDiskBody(packed, hash []byte, maxEntry int) []byte {
 }
 
 func (d *diskCache) queuePut(digest [sha256.Size]byte, e cacheEntry, seed bool) {
-	if len(e.body) == 0 || len(e.body) > maxDiskResponseBytes {
+	if d == nil || len(e.body) == 0 || len(e.body) > maxDiskResponseBytes {
 		return
 	}
+	d.legacyOnce.Do(d.startLegacyCleanup)
 	d.queueMu.Lock()
 	defer d.queueMu.Unlock()
 	select {
@@ -417,9 +436,13 @@ func (d *diskCache) close() {
 		close(d.stopping)
 	}
 	idle := d.idle
+	legacyDone := d.legacyDone
 	d.queueMu.Unlock()
 	if idle != nil {
 		<-idle
+	}
+	if legacyDone != nil {
+		<-legacyDone
 	}
 	d.dbMu.Lock()
 	defer d.dbMu.Unlock()
@@ -435,7 +458,7 @@ const legacyBatchNames = 256
 // The released format had eight shards, each with 256 fixed slots. Remove
 // those files and any interrupted writes in bounded reads without recursing
 // or following symlinks. The top-level directory may itself be a mount point.
-// A stop signal ends the work between reads.
+// A stop signal ends the work promptly.
 func dropLegacyCache(dir string, stop <-chan struct{}) {
 	for shard := range defaultDiskCacheSlots / 256 {
 		select {
@@ -452,19 +475,20 @@ func dropLegacyCache(dir string, stop <-chan struct{}) {
 	}
 }
 
+// dropLegacyShard removes one shard's legacy files and then the directory.
 func dropLegacyShard(path string, stop <-chan struct{}) {
 	for {
 		removed, finished := dropLegacyNames(path, stop)
+		if !finished {
+			return
+		}
 		// Removal fails while the shard still holds files, including any
 		// that are not part of the released format.
-		if os.Remove(path) == nil {
+		if os.Remove(path) == nil || removed == 0 {
 			return
 		}
 		// Some systems skip names removed during a read, so read a shard
 		// again while the last full read still found legacy files.
-		if !finished || removed == 0 {
-			return
-		}
 	}
 }
 
@@ -484,6 +508,11 @@ func dropLegacyNames(path string, stop <-chan struct{}) (removed int, finished b
 		}
 		names, err := f.Readdirnames(legacyBatchNames)
 		for _, name := range names {
+			select {
+			case <-stop:
+				return removed, false
+			default:
+			}
 			if legacyCacheFile(name) && os.Remove(filepath.Join(path, name)) == nil {
 				removed++
 			}

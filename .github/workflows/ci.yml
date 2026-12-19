@@ -88,6 +88,12 @@ jobs:
             echo "::error::go.mod/go.sum are not tidy: run 'go mod tidy' and commit the result"; exit 1; }
       - name: Module checksums match go.sum
         run: go mod verify
+      - name: Go test shards run every test
+        # Lists the tests of each package the Go job splits by -run/-skip
+        # (scripts/ci/go-test-shards.txt) and fails if one runs in no shard.
+        env:
+          GOEXPERIMENT: simd
+        run: go run ./scripts/ci/testshards
       - name: golangci-lint (new issues only)
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
@@ -155,9 +161,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # The split shards' go test commands are in scripts/ci/go-test-shards.txt.
         include:
           - os: ubuntu-latest
-            shard: app-1
+            shard: app-1-ab
+          - os: ubuntu-latest
+            shard: app-1-c
+          - os: ubuntu-latest
+            shard: app-1-de
+          - os: ubuntu-latest
+            shard: app-1-f
           - os: ubuntu-latest
             shard: app-2-gi
           - os: ubuntu-latest
@@ -169,11 +182,21 @@ jobs:
           - os: ubuntu-latest
             shard: app-upgrade-constant
           - os: ubuntu-latest
+            shard: app-upgrade-older-v0248
+          - os: ubuntu-latest
+            shard: app-upgrade-older-v0251
+          - os: ubuntu-latest
+            shard: app-upgrade-older-v030
+          - os: ubuntu-latest
+            shard: app-upgrade-older
+          - os: ubuntu-latest
             shard: app-p
           - os: ubuntu-latest
             shard: app-p-section-budget
           - os: ubuntu-latest
             shard: app-prism
+          - os: ubuntu-latest
+            shard: app-prism-late
           - os: ubuntu-latest
             shard: app-migrations
           - os: ubuntu-latest
@@ -201,7 +224,13 @@ jobs:
           - os: ubuntu-latest
             shard: transcode-playback
           - os: ubuntu-latest
-            shard: plex
+            shard: plex-a-f
+          - os: ubuntu-latest
+            shard: plex-g-o
+          - os: ubuntu-latest
+            shard: plex-p
+          - os: ubuntu-latest
+            shard: plex-q-z
           - os: ubuntu-latest
             shard: catalog-a-h
           - os: ubuntu-latest
@@ -231,11 +260,21 @@ jobs:
           - os: ubuntu-latest
             shard: pluginitems-shelf
           - os: ubuntu-latest
+            shard: pluginitems-shelf-read
+          - os: ubuntu-latest
+            shard: pluginitems-shelf-view
+          - os: ubuntu-latest
             shard: pluginitems-scale
           - os: ubuntu-latest
             shard: rest-n-z
           - os: windows-latest
-            shard: app-transcode-playback
+            shard: app-a-f
+          - os: windows-latest
+            shard: app-g-p
+          - os: windows-latest
+            shard: app-q-z
+          - os: windows-latest
+            shard: transcode-playback
           - os: windows-latest
             shard: app-migrations
           - os: windows-latest
@@ -427,114 +466,8 @@ jobs:
           GOFLAGS: -gcflags=modernc.org/...=-d=checkptr=0
         run: |
           source scripts/ci/checks.sh
+          source scripts/ci/go-test-shards.sh
           case "$SHARD" in
-            app-1)
-              run_ci_check go test -race -timeout 20m ./internal/app -run '^Test[A-F]'
-              ;;
-            # The combined G–O shard timed out during the database health test.
-            app-2-gi)
-              run_ci_check go test -race -timeout 20m ./internal/app -run '^Test[G-I]'
-              ;;
-            app-2-jl)
-              run_ci_check go test -race -timeout 20m ./internal/app -run '^Test[J-L]'
-              ;;
-            app-2-mo)
-              run_ci_check go test -race -timeout 20m ./internal/app -run '^Test[M-O]' -skip '^TestOnline'
-              ;;
-            # The upgrade guardrails seed a library at two scales and replay
-            # the upgrade on each. With them, M-O hit the 20m cap in run
-            # 50495855140; they run on their own runner with the same timeout.
-            app-upgrade)
-              run_ci_check go test -race -timeout 20m ./internal/app -run '^Test(Upgrade|Online)' -skip '^TestUpgradeWorkBeforeListeningIsConstant$'
-              ;;
-            # The constant-work guardrail seeds and upgrades two libraries
-            # (803s of the five guardrails' 1190s under -race locally).
-            app-upgrade-constant)
-              run_ci_check go test -race -timeout 20m ./internal/app -run '^TestUpgradeWorkBeforeListeningIsConstant$'
-              ;;
-            app-p)
-              run_ci_check go test -race -timeout 20m ./internal/app -run '^TestP' -skip '^TestPrism|^TestPlexSectionAllQueryBudget$'
-              ;;
-            app-p-section-budget)
-              # About 1100 of the P shard's 1800 local race seconds (run
-              # 49731431347 hit the 20m cap): the section query budget runs alone.
-              run_ci_check go test -race -timeout 20m ./internal/app -run '^TestPlexSectionAllQueryBudget$'
-              ;;
-            app-prism)
-              # The P shard had already used 19m30s when the delivered SQLite
-              # upgrade began. Give the Prism acceptance tests their own budget.
-              run_ci_check go test -race -timeout 20m ./internal/app -run '^TestPrism' -skip '^TestPrismUpgradeCandidateMigrationFailures$'
-              ;;
-            app-migrations)
-              # The two original shards took 19m23s and timed out at 20m
-              # in run 48547990097. Give the multi-version components their
-              # own runners and keep the same coverage and timeout.
-              run_ci_check go test -race -timeout 20m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^[a-m]' -skip '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^collections'
-              ;;
-            app-migrations-2)
-              run_ci_check go test -race -timeout 20m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^[n-z]' -skip '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^(personalize|viewer_policy)$'
-              ;;
-            app-migrations-collections)
-              run_ci_check go test -race -timeout 20m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^collections'
-              ;;
-            app-migrations-personalize-viewer)
-              run_ci_check go test -race -timeout 20m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^(personalize|viewer_policy)$'
-              ;;
-            # Q/R and S(a-h) together hit the 20-minute cap in run
-            # 50170515472. Restore tests boot the app repeatedly, so give
-            # them a separate runner from the rest of Q/R.
-            app-3-qr)
-              run_ci_check go test -race -timeout 20m ./internal/app -run '^Test[QR]' -skip '^TestRestore'
-              ;;
-            app-3-restore)
-              run_ci_check go test -race -timeout 20m ./internal/app -run '^TestRestore'
-              ;;
-            app-3-sa-sh)
-              run_ci_check go test -race -timeout 20m ./internal/app -run '^TestS[A-Ha-h]'
-              ;;
-            app-3-si-sz)
-              run_ci_check go test -race -timeout 20m ./internal/app -run '^TestS([^A-Ha-h]|$)'
-              ;;
-            app-3-tz)
-              run_ci_check go test -race -timeout 20m ./internal/app -run '^Test[^A-S]' -skip '^TestUpgrade'
-              ;;
-            # The non-Matroska integration shard took 19m31s in run
-            # 49096053303 and hit the 20-minute cap in run 49102723825.
-            # Run both groups on separate runners with the same timeout.
-            transcode-matroska)
-              run_ci_check go test -race -timeout 20m ./internal/transcode -run '^TestIntegrationMatroska'
-              ;;
-            transcode-integration-a-f)
-              run_ci_check go test -race -timeout 20m ./internal/transcode -run '^TestIntegration[A-F]'
-              ;;
-            transcode-integration-g-z)
-              run_ci_check go test -race -timeout 20m ./internal/transcode -run '^TestIntegration' -skip '^TestIntegration([A-F]|Matroska)'
-              ;;
-            transcode-playback)
-              run_ci_check go test -race -timeout 20m ./internal/transcode -skip '^TestIntegration'
-              run_ci_check go test -race -timeout 20m ./internal/playback/... ./internal/usenet/...
-              ;;
-            # internal/plex, internal/catalog and internal/resolver each ran
-            # close to a 20-minute -race budget while sharing one runner
-            # (run 42559337527): each heavy package gets its own shard, and
-            # catalog's large-catalogue tests (tens of thousands of titles)
-            # get one more.
-            plex)
-              run_ci_check go test -race -timeout 20m ./internal/frontends/plex/...
-              ;;
-            catalog-a-h)
-              run_ci_check go test -race -timeout 20m ./internal/catalog -run '^Test[A-H]' -skip 'Large'
-              ;;
-            catalog-i-r)
-              run_ci_check go test -race -timeout 20m ./internal/catalog -run '^Test[I-R]' -skip 'Large|^TestPlexOnDeckWindowMatchesWholeHistory$'
-              ;;
-            catalog-s-z)
-              # The complement also picks up any examples and fuzz seeds.
-              run_ci_check go test -race -timeout 20m ./internal/catalog -skip '^Test[A-R]|Large|^TestSearch(QualityGate|GateWriteSnapshot)$'
-              ;;
-            catalog-plex-history)
-              run_ci_check go test -race -timeout 20m ./internal/catalog -run '^TestPlexOnDeckWindowMatchesWholeHistory$'
-              ;;
             catalog-large)
               # Prepare a fresh SQLite image from this checkout's migrations
               # and library before instrumenting the search gate itself.
@@ -545,37 +478,11 @@ jobs:
               fi
               ;;
             protocols)
-              run_ci_check go test -race -timeout 20m ./internal/frontends/... ./internal/resolver/... ./internal/debrid/...
-              ;;
-            livetv)
-              # Its broadcast tests run real ffmpeg; under -race the package alone takes ~17 minutes.
-              run_ci_check go test -race -timeout 35m ./internal/livetv/...
-              ;;
-            pluginitems-a-l|pluginitems-m-z|pluginitems-shelf|pluginitems-scale)
-              # The large SQLite fixtures can consume the package's 20-minute
-              # race budget before later tests start. M-Z hit the cap in runs
-              # 50495855140 and 50509069510; under -race locally the shelf
-              # guards were 59% of it, the facet walk equivalence test 336 s
-              # and the 35k tab search 175 s. Each group gets its own runner.
-              skip=''
-              case "$SHARD" in
-                pluginitems-a-l) pattern='^(Test[A-L]|Fuzz|Example)' ;;
-                pluginitems-m-z) pattern='^Test[^A-L]'; skip='^TestShelf|^TestTabSearchScale35k$' ;;
-                pluginitems-shelf) pattern='^TestShelf'; skip='^TestShelfFacetWalkMatchesExactPredicate$' ;;
-                pluginitems-scale) pattern='^(TestShelfFacetWalkMatchesExactPredicate|TestTabSearchScale35k)$' ;;
-              esac
-              run_ci_check go test -race -timeout 20m -run "$pattern" ${skip:+-skip "$skip"} ./internal/pluginitems
-              ;;
-            adapters-k|adapters-other)
-              # Under -race the package needs 880-1200 s on a shared rest-p
-              # runner (run 49945779203 timed out at 20 minutes). Its
-              # TestKind* half and the remainder each take about half.
-              if [ "$SHARD" = adapters-k ]; then
-                pattern='^TestK'
-              else
-                pattern='^(Test[^K]|Fuzz|Example)'
-              fi
-              run_ci_check go test -race -timeout 20m -run "$pattern" ./internal/plugins/adapters
+              # internal/frontends/plex has shards of its own (plex-*).
+              # shellcheck disable=SC2016 # $ is a regex anchor
+              pkgs=$(go list ./internal/frontends/... ./internal/resolver/... ./internal/debrid/... | grep -vE '/ether/internal/frontends/plex($|/)')
+              # shellcheck disable=SC2086 # one argument per package
+              run_ci_check go test -race -timeout 20m $pkgs
               ;;
             rest|rest-p|rest-n-z)
               # Run 48727540558 spent nearly 33 minutes testing these
@@ -592,8 +499,9 @@ jobs:
               run_ci_check go test -race -timeout 20m $pkgs
               ;;
             *)
-              echo "::error::unknown Linux shard: $SHARD" >&2
-              exit 1
+              # Every other shard is a list of go test commands in
+              # scripts/ci/go-test-shards.txt.
+              run_go_test_shard linux "$SHARD"
               ;;
           esac
           finish_ci_checks
@@ -606,21 +514,8 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           source scripts/ci/checks.sh
+          source scripts/ci/go-test-shards.sh
           case "$SHARD" in
-            app-transcode-playback)
-              # The migration failure-injection matrix and the upgrade
-              # guardrails have their own shards below.
-              run_ci_check go test -timeout 25m -skip '^TestPrismUpgradeCandidateMigrationFailures$|^Test(Upgrade|Online)' ./internal/app/... ./internal/transcode/... ./internal/playback/...
-              ;;
-            app-migrations)
-              run_ci_check go test -timeout 25m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$'
-              ;;
-            app-upgrade)
-              # Production runs on Windows: keep the upgrade guardrails here
-              # too. With them, app-transcode-playback hit its 25m cap in
-              # run 50495855140.
-              run_ci_check go test -timeout 25m ./internal/app -run '^Test(Upgrade|Online)'
-              ;;
             rest*)
               # Live TV alone took 399s in run 48564166010, and the
               # serial 50-package batches ran out of job time. Fan out
@@ -647,8 +542,8 @@ jobs:
               printf '%s\n' "$pkgs" | grep -E "$pattern" | grep -vE "$exclude" | xargs -n 50 bash scripts/ci/checks.sh run go test -timeout 25m
               ;;
             *)
-              echo "::error::unknown Windows shard: $SHARD" >&2
-              exit 1
+              # internal/app, transcode and playback: scripts/ci/go-test-shards.txt.
+              run_go_test_shard windows "$SHARD"
               ;;
           esac
           finish_ci_checks

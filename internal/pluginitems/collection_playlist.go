@@ -17,7 +17,7 @@ func init() {
 	store.Register("pluginitems", 34, `CREATE INDEX IF NOT EXISTS plugin_item_members_by_member ON plugin_item_members(item_ref,member_ref,position);`)
 	store.RegisterDialect("pluginitems", 34, store.Postgres, `SELECT 1;`)
 	// Built by the leader after start (ensurePlaylistIndex), not by the
-	// migration. store.RunIndexRepair rebuilds it if it goes missing.
+	// migration. store.RepairMissingIndexes rebuilds it if it goes missing.
 	store.RegisterRuntimeIndex(store.Postgres, store.ExpectedIndex{Name: "plugin_item_members_by_member", Table: "plugin_item_members",
 		Def: "ON plugin_item_members(item_ref,member_ref,position)"}, nil)
 }

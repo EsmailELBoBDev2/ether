@@ -351,6 +351,9 @@ func TestLegacyDiskCacheIsDroppedWithoutCreatingDatabase(t *testing.T) {
 	}
 	d := newDiskCache(dir, 0, 0)
 	defer d.close()
+	if _, err := os.Stat(shard); err != nil {
+		t.Fatalf("startup touched legacy shard before first cache use: %v", err)
+	}
 	if _, ok := d.get(cacheDigest("https://api.example/3/movie/1")); ok {
 		t.Fatal("empty cache unexpectedly returned a response")
 	}

@@ -40,9 +40,10 @@ type diskCache struct {
 	slots    int
 	maxEntry int
 
-	dbMu    sync.RWMutex
-	db      *sql.DB
-	rebuild atomic.Bool // readers flag the open database for the next writer
+	dbMu       sync.RWMutex
+	db         *sql.DB
+	legacyOnce sync.Once
+	rebuild    atomic.Bool // readers flag the open database for the next writer
 	// A bad payload is repaired on the next write to its slot.
 	badSlots map[int][sha256.Size]byte
 
@@ -51,9 +52,6 @@ type diskCache struct {
 	queuedBytes int
 	idle        chan struct{}
 	stopping    chan struct{}
-	// legacyDone is closed when the background removal of the released
-	// cache format finishes. It is nil when startup removed all of it.
-	legacyDone chan struct{}
 }
 
 type diskWrite struct {
@@ -72,17 +70,7 @@ func newDiskCache(dir string, slots, maxEntry int) *diskCache {
 	if maxEntry <= 0 {
 		maxEntry = defaultDiskCacheMaxEntry
 	}
-	d := &diskCache{dir: dir, slots: slots, maxEntry: maxEntry, stopping: make(chan struct{})}
-	// Startup reads a bounded number of names. If the released format is
-	// still there, one background pass removes the rest in the same batches.
-	if !dropLegacyCache(dir, d.stopping, legacyStartupBatches) {
-		d.legacyDone = make(chan struct{})
-		go func() {
-			defer close(d.legacyDone)
-			dropLegacyCache(dir, d.stopping, 0)
-		}()
-	}
-	return d
+	return &diskCache{dir: dir, slots: slots, maxEntry: maxEntry, stopping: make(chan struct{})}
 }
 
 func cacheDigest(sanitizedURL string) [sha256.Size]byte {
@@ -96,6 +84,16 @@ func (d *diskCache) slot(digest [sha256.Size]byte) int {
 // open requires the exclusive dbMu lock. Reads do not create a database or
 // run schema writes.
 func (d *diskCache) open(write bool) (*sql.DB, error) {
+	d.legacyOnce.Do(func() {
+		dropLegacyCache(d.dir, d.stopping)
+	})
+	if !write {
+		select {
+		case <-d.stopping:
+			return nil, ErrUnavailable
+		default:
+		}
+	}
 	if d.db != nil {
 		return d.db, nil
 	}
@@ -423,9 +421,6 @@ func (d *diskCache) close() {
 	if idle != nil {
 		<-idle
 	}
-	if d.legacyDone != nil {
-		<-d.legacyDone
-	}
 	d.dbMu.Lock()
 	defer d.dbMu.Unlock()
 	if d.db != nil {
@@ -434,62 +429,54 @@ func (d *diskCache) close() {
 	}
 }
 
-const (
-	// legacyBatchNames is how many names one directory read returns.
-	legacyBatchNames = 256
-	// legacyStartupBatches bounds the reads each shard gets during startup.
-	legacyStartupBatches = 8
-)
+// legacyBatchNames is how many names one directory read returns.
+const legacyBatchNames = 256
 
 // The released format had eight shards, each with 256 fixed slots. Remove
 // those files and any interrupted writes in bounded reads without recursing
 // or following symlinks. The top-level directory may itself be a mount point.
-//
-// maxBatches limits the reads per shard; 0 reads each shard to the end. It
-// reports whether every shard directory is gone. A stop signal ends the work
-// between reads.
-func dropLegacyCache(dir string, stop <-chan struct{}, maxBatches int) bool {
-	done := true
+// A stop signal ends the work between reads.
+func dropLegacyCache(dir string, stop <-chan struct{}) {
 	for shard := range defaultDiskCacheSlots / 256 {
+		select {
+		case <-stop:
+			return
+		default:
+		}
 		path := filepath.Join(dir, fmt.Sprintf("%02x", shard))
 		info, err := os.Lstat(path)
 		if err != nil || !info.IsDir() {
 			continue
 		}
-		if !dropLegacyShard(path, stop, maxBatches) {
-			done = false
-		}
+		dropLegacyShard(path, stop)
 	}
-	return done
 }
 
-// dropLegacyShard removes one shard's legacy files and then the directory.
-// It reports whether the directory is gone.
-func dropLegacyShard(path string, stop <-chan struct{}, maxBatches int) bool {
+func dropLegacyShard(path string, stop <-chan struct{}) {
 	for {
-		removed, finished := dropLegacyNames(path, stop, maxBatches)
+		removed, finished := dropLegacyNames(path, stop)
 		// Removal fails while the shard still holds files, including any
 		// that are not part of the released format.
 		if os.Remove(path) == nil {
-			return true
+			return
 		}
 		// Some systems skip names removed during a read, so read a shard
 		// again while the last full read still found legacy files.
-		if maxBatches != 0 || !finished || removed == 0 {
-			return false
+		if !finished || removed == 0 {
+			return
 		}
 	}
 }
 
 // dropLegacyNames reads one shard once. It returns how many legacy files it
 // removed and whether it read the whole directory.
-func dropLegacyNames(path string, stop <-chan struct{}, maxBatches int) (removed int, finished bool) {
+func dropLegacyNames(path string, stop <-chan struct{}) (removed int, finished bool) {
 	f, err := os.Open(path)
 	if err != nil {
 		return 0, false
 	}
 	defer f.Close()
-	for batch := 0; maxBatches == 0 || batch < maxBatches; batch++ {
+	for {
 		select {
 		case <-stop:
 			return removed, false
@@ -505,7 +492,6 @@ func dropLegacyNames(path string, stop <-chan struct{}, maxBatches int) (removed
 			return removed, true
 		}
 	}
-	return removed, false
 }
 
 func legacyCacheFile(name string) bool {

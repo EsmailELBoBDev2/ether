@@ -9,16 +9,15 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"runtime/pprof"
 	"slices"
 	"strings"
@@ -1221,29 +1220,34 @@ func moveFile(src, dst string) error {
 	return os.Remove(src)
 }
 
-// cloneFile copies src to dst, as an APFS clone where the system has one.
+// cloneFile copies src to dst, as a copy-on-write clone where the file
+// system has one (APFS clonefile, FICLONE on XFS or btrfs).
 func cloneFile(src, dst string) error {
-	var cloneFlag string
-	switch runtime.GOOS {
-	case "darwin":
-		cloneFlag = "-c"
-	case "linux":
-		cloneFlag = "--reflink=always"
+	_, err := cloneOrCopyFile(src, dst)
+	return err
+}
+
+// cloneOrCopyFile replaces dst with a copy of src and reports whether the copy
+// is a clone. A clone shares src's blocks and costs the same at any file size;
+// the fallback copies every byte.
+func cloneOrCopyFile(src, dst string) (bool, error) {
+	if err := os.Remove(dst); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, err
 	}
-	if cloneFlag != "" && exec.Command("cp", cloneFlag, src, dst).Run() == nil {
-		return nil
+	if cloneFileNative(src, dst) == nil {
+		return true, nil
 	}
 	in, err := os.Open(src)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer in.Close()
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
-		return err
+		return false, err
 	}
 	_, copyErr := io.Copy(out, in)
-	return errors.Join(copyErr, out.Close())
+	return false, errors.Join(copyErr, out.Close())
 }
 
 // ownerHomeRows counts the recommender's rows (beyond Continue Watching and

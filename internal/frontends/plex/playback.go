@@ -2177,13 +2177,16 @@ func (s *Server) writeDecisionFailure(w http.ResponseWriter, r *http.Request, ct
 	// admitted version is live (Plex apps can ask about each Media of the
 	// title they start). That failure answers this request only.
 	keep := s.liveOtherVersion(pr, &p)
+	holdsLive := false
 	if keep != "" {
 		s.log.Info("plex version decision failed; kept the admitted version", "key", p.key, "client", pr.ClientID,
 			"mediaIndex", p.mediaIndex, "mediaID", p.mediaID, "admitted", keep)
+		prior, ok := s.transcodes.get(p.sessionID)
+		holdsLive = ok && prior.playID == keep
 	}
 	// A start for this session should receive the same failure without
 	// resolving the title again, unless the session holds the live version.
-	if prior, ok := s.transcodes.get(p.sessionID); keep == "" || !ok || prior.playID != keep {
+	if !holdsLive {
 		s.transcodes.fail(p.sessionID, pr.User.ID, pr.ClientID, p.key, err, s.now())
 	}
 	if p.refuseConversion {

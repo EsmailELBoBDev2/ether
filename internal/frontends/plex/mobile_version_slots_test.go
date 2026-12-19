@@ -1,0 +1,238 @@
+package plex
+
+// Beta 8 lab report: The Martian on Plex for Android (Mobile) on a Tab A11+
+// listed Auto plus a "Version -" / "0 Kps" Media. That Media was a
+// same-quality slot no release filled under the tablet's 1080p device
+// ceiling, because both saved copies were 4K. The app sent a decision for it
+// right after Auto's decision. That decision searched, failed, and its failure
+// ended the Auto session that had just been admitted. Release names, sizes
+// and media facts below are offline stand-ins.
+
+import (
+	"context"
+	"encoding/xml"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/playback"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
+	"github.com/braedonsaunders/ether/internal/resolver"
+)
+
+type mobileSlotMedia struct {
+	ID         int64  `xml:"id,attr"`
+	Title      string `xml:"title,attr"`
+	Resolution string `xml:"videoResolution,attr"`
+	Bitrate    string `xml:"bitrate,attr"`
+	Selected   int    `xml:"selected,attr"`
+	Part       []struct {
+		Key     string `xml:"key,attr"`
+		Bitrate string `xml:"bitrate,attr"`
+	} `xml:"Part"`
+}
+
+func mobileSlotRelease(id, name string, gib int64) core.Release {
+	return core.Release{
+		ID: id, GUID: id, Indexer: "offline-usenet", IndexerID: "offline-usenet",
+		Name: name, Size: gib << 30, PubDate: fixedNow.Add(-24 * time.Hour),
+		Protocol: core.ProtocolUsenet, NZBURL: "offline", Info: releaseparse.Parse(name),
+	}
+}
+
+func mobileSlotProbe(id string) *core.MediaInfo {
+	width, height, kbps := 1920, 1080, 9000
+	if strings.HasPrefix(id, "uhd-") {
+		width, height, kbps = 3840, 2160, 43000
+	}
+	return &core.MediaInfo{Container: "mkv", Duration: fightClub.Runtime, BitrateKbps: kbps, Streams: []core.StreamInfo{
+		{Index: 0, Type: "video", Codec: "hevc", Profile: "main 10", BitDepth: 10, Width: width, Height: height},
+		{Index: 1, Type: "audio", Codec: "eac3", Channels: 6, Language: "eng"},
+	}}
+}
+
+// A title with two 4K versions on a Mobile profile (1080p device ceiling):
+// every client lists only versions it can play, each fully described, and a
+// pick of every listed version plays the version it listed.
+func TestPlexMobileListsOnlyPlayableVersionsOfTwo4KCopies(t *testing.T) {
+	uhdA := mobileSlotRelease("uhd-a", "Fjord.Harbor.1999.2160p.UHD.BluRay.REMUX.HEVC.DTS-HD.MA.5.1-AAA", 44)
+	uhdB := mobileSlotRelease("uhd-b", "Fjord.Harbor.1999.2160p.UHD.BluRay.REMUX.HEVC.TrueHD.7.1-BBB", 41)
+	hd := mobileSlotRelease("hd", "Fjord.Harbor.1999.1080p.BluRay.x265.DDP5.1-CCC", 9)
+
+	cfg := config.Defaults(t.TempDir())
+	cfg.Quality.DefaultAway, cfg.Quality.Rules = "", nil
+	cfg.Resolver.SameQualityAlternatives = 1
+	cfg.Resolver.OfferHigherVersions = false
+	cfg.Cache.DisableSpeculation = true
+	cfg.Cache.DetailWarmup = "off"
+
+	// The lab state: the search cache is cold after a restart, and the two
+	// verified 4K copies are the saved evidence for this title.
+	rs := resolver.New(&issue94Indexer{[]core.Release{uhdA, uhdB, hd}}, nil, nil, cfg, resolver.Options{
+		SavedVersionCandidates: func(_ context.Context, title *core.Title) []core.Release {
+			if title == nil || title.Key != fightClub.Key {
+				return nil
+			}
+			return []core.Release{uhdA, uhdB}
+		},
+	})
+	defer rs.Close()
+	f := newFixture(func(d *testServerDeps) {
+		setDepsConfig(d, func() config.Config { return cfg })
+		d.DisableEnrichment = true
+	})
+	defer f.srv.Close()
+	tr := &issue94Transcoder{newFakeTranscoder(core.Decision{})}
+	mgr, err := playback.New(playback.Deps{Catalog: f.catalog, Resolver: rs, Engine: issue94Engine{}, Transcoder: tr,
+		SelectProfile: func(c core.ClientCaps, u *core.User, _ string) core.QualityProfile { return rs.ProfileFor(c, u) },
+		NativeProbe: func(_ context.Context, source core.MediaSource) (*core.MediaInfo, error) {
+			return mobileSlotProbe(source.ReleaseID()), nil
+		},
+	}, cfg, playback.Options{DataDir: t.TempDir(), SessionSurface: func(string) string { return "" }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	rs.SetProbedMedia(mgr.CachedReleaseProbe)
+	f.srv.setPlayback(mgr)
+	f.srv.setTranscoder(tr)
+	f.srv.setVariants(plezySlotVariants{rs, mgr})
+
+	key := fightClub.Key
+	detailPath := "/library/metadata/" + key.String()
+	readMenu := func(t *testing.T, headers []string) []mobileSlotMedia {
+		t.Helper()
+		rec := f.get(t, detailPath+"?checkFiles=1&includeStreams=1", headers...)
+		var body struct {
+			Media []mobileSlotMedia `xml:"Video>Media"`
+		}
+		if err := xml.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusOK || len(body.Media) == 0 {
+			t.Fatalf("detail HTTP %d: %v\n%s", rec.Code, err, rec.Body.String())
+		}
+		return body.Media
+	}
+	decide := func(t *testing.T, headers []string, media []mobileSlotMedia, index int, session string) {
+		t.Helper()
+		q := url.Values{"path": {detailPath}, "mediaIndex": {strconv.Itoa(index)}, "partIndex": {"0"},
+			"mediaID": {fmt.Sprint(media[index].ID)}, "session": {session},
+			"protocol": {"hls"}, "directPlay": {"1"}, "directStream": {"1"}}
+		if index > 0 && len(media[index].Part) == 1 {
+			q.Set("key", media[index].Part[0].Key)
+		}
+		rec := f.get(t, "/video/:/transcode/universal/decision?"+q.Encode(), headers...)
+		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `generalDecisionCode="`+strconv.Itoa(codeGeneralError)+`"`) {
+			t.Fatalf("pick of Media[%d] did not play: HTTP %d\n%s", index, rec.Code, rec.Body.String())
+		}
+	}
+
+	t.Run("Plex for Android (Mobile)", func(t *testing.T) {
+		const clientID = "tab-a11-plus"
+		headers := []string{"X-Plex-Product", "Plex for Android (Mobile)", "X-Plex-Platform", "Android",
+			"X-Plex-Platform-Version", "16", "X-Plex-Device", "SM-X230", "X-Plex-Model", "gta11pwifi",
+			"X-Plex-Client-Identifier", clientID, "X-Plex-Session-Identifier", "tab-playback"}
+		media := readMenu(t, headers)
+		ik := playIdentityKey{userID: ownerUser.ID, clientID: clientID, key: key}
+		pin := f.srv.playIDs.pinned(ik, false, f.srv.now())
+		if len(pin.variants) != len(media) {
+			t.Fatalf("issued %d versions for %d Media", len(pin.variants), len(media))
+		}
+		// Neither 4K copy fits this device's 1080p ceiling, so no release can
+		// fill the same-quality slot here. Only Auto is listed.
+		if len(media) != 1 || !pin.variants[0].Auto {
+			t.Fatalf("Mobile listed %d Media, want Auto only: %+v", len(media), media)
+		}
+		for i, v := range pin.variants {
+			if !v.Auto && placeholderSlot(v) {
+				t.Fatalf("Media[%d] is a version no release fills: %+v", i, v)
+			}
+		}
+		for i, m := range media {
+			if i == 0 {
+				continue
+			}
+			if kbps, err := strconv.Atoi(m.Bitrate); m.Resolution == "" || err != nil || kbps <= 0 {
+				t.Fatalf("Media[%d] is not fully described: %+v", i, m)
+			}
+		}
+		for i := range media {
+			decide(t, headers, media, i, fmt.Sprintf("tab-pick-%d", i))
+		}
+		ps, ok := mgr.SessionFor(ownerUser.ID, clientID, key)
+		if !ok || ps.Resolution == nil || ps.Resolution.Release.ID != hd.ID {
+			t.Fatalf("Auto admitted %+v, want the 1080p copy within the device ceiling", ps)
+		}
+
+		// A failed decision for another version of this title is that
+		// request's answer only. Plex apps can send one for a listed Media
+		// while starting another; it must not fail, terminate or thaw the
+		// admitted Auto session, even when it reuses its transcode session.
+		_, admitted := f.srv.playIDs.admitted(ik)
+		if admitted != ps.ID {
+			t.Fatalf("admitted play %q, want %q", admitted, ps.ID)
+		}
+		pr := &Request{User: &ownerUser, ClientID: clientID, SessionID: "tab-playback",
+			Product: "Plex for Android (Mobile)", Platform: "Android"}
+		probe := playRequest{key: key, mediaIndex: 1, mediaID: int64(key) + 1, sessionID: "tab-pick-0", protocol: "hls"}
+		req := httptest.NewRequest(http.MethodGet, "/video/:/transcode/universal/decision", nil)
+		rec := httptest.NewRecorder()
+		f.srv.writeDecisionFailure(rec, req, req.Context(), pr, nil, core.ErrNotAvailable, probe)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), strconv.Itoa(codeGeneralError)) {
+			t.Fatalf("failed version decision answered HTTP %d\n%s", rec.Code, rec.Body.String())
+		}
+		f.srv.termMu.Lock()
+		_, terminated := f.srv.terms[trackID(ownerUser.ID, clientID, "tab-playback")]
+		f.srv.termMu.Unlock()
+		if terminated {
+			t.Fatal("a failed decision for another version terminated the admitted session")
+		}
+		if _, failed := f.srv.transcodes.takeFailure("tab-pick-0", ownerUser.ID, key, f.srv.now()); failed {
+			t.Fatal("a failed decision for another version failed the admitted transcode session")
+		}
+		if _, still := f.srv.playIDs.admitted(ik); still != ps.ID {
+			t.Fatalf("a failed decision for another version thawed the admitted session: %q", still)
+		}
+		// The admitted version's own failure still ends its session.
+		own := probe
+		own.mediaIndex, own.mediaID = 0, int64(key)
+		f.srv.writeDecisionFailure(httptest.NewRecorder(), req, req.Context(), pr, nil, core.ErrNotAvailable, own)
+		f.srv.termMu.Lock()
+		_, terminated = f.srv.terms[trackID(ownerUser.ID, clientID, "tab-playback")]
+		f.srv.termMu.Unlock()
+		if !terminated {
+			t.Fatal("the admitted version's own failure did not reach the player")
+		}
+	})
+
+	t.Run("Plex Web", func(t *testing.T) {
+		const clientID = "web-two-4k"
+		headers := []string{"X-Plex-Product", "Plex Web", "X-Plex-Platform", "Chrome", "X-Plex-Client-Identifier", clientID}
+		media := readMenu(t, headers)
+		ik := playIdentityKey{userID: ownerUser.ID, clientID: clientID, key: key}
+		pin := f.srv.playIDs.pinned(ik, false, f.srv.now())
+		if len(pin.variants) != len(media) || len(media) < 2 || !pin.variants[0].Auto {
+			t.Fatalf("Web should list Auto and the other 4K copy: issued %+v, Media %+v", pin.variants, media)
+		}
+		for i, v := range pin.variants {
+			if !v.Auto && placeholderSlot(v) {
+				t.Fatalf("Media[%d] is a version no release fills: %+v", i, v)
+			}
+		}
+		if alt := pin.variants[1].Release.ID; alt != uhdA.ID && alt != uhdB.ID {
+			t.Fatalf("Web alternative = %q, want the other 4K copy", alt)
+		}
+		for i := 1; i < len(media); i++ {
+			decide(t, headers, media, i, fmt.Sprintf("web-pick-%d", i))
+			ps, ok := mgr.SessionFor(ownerUser.ID, clientID, key)
+			if !ok || ps.Resolution == nil || ps.Resolution.Release.ID != pin.variants[i].Release.ID {
+				t.Fatalf("pick of Media[%d] admitted %+v, want listed release %q", i, ps, pin.variants[i].Release.ID)
+			}
+		}
+	})
+}

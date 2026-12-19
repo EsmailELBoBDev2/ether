@@ -160,6 +160,10 @@ type Options struct {
 	// CatalogNow, when set, is the catalog clock from construction. Tests
 	// pin it so a minute snapshot cannot expire while a background browse runs.
 	CatalogNow func() time.Time
+	// fixtureCluster, when set, replaces the cluster runtime buildCluster
+	// selected before any background work can read it. Tests use it to run
+	// handlers against a controlled membership; production leaves it nil.
+	fixtureCluster func(cluster.Cluster) cluster.Cluster
 	// fixtureNow supplies a shared clock to time-sensitive fixture services.
 	fixtureNow           func() time.Time
 	fixturePerfTracePath string

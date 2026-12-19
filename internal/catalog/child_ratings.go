@@ -95,10 +95,11 @@ func init() {
 		_, err := tx.ExecContext(ctx, sqliteChildRatingTriggers())
 		return err
 	})
-	// Version 3 replaces the bodies of the SQLite UPDATE triggers. Both
-	// were UPDATEs of catalog_titles, which SQLite compiled, with every
-	// trigger they can fire, into each title upsert. They now record the
-	// change, and the copies run once for the write before it commits.
+	// Version 3 replaces the bodies of the SQLite UPDATE and DELETE
+	// triggers. All were UPDATEs of catalog_titles, which SQLite compiled,
+	// with every trigger they can fire, into each title upsert and delete.
+	// They now record the change, and the copies run once for the write
+	// before it commits.
 	store.Register(childRatingComponent, childRatingVersionQueue, "")
 	store.RegisterSQLiteApply(childRatingComponent, childRatingVersionQueue, func(ctx context.Context, tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, sqliteChildRatingTriggers())
@@ -138,9 +139,12 @@ func sqliteChildRatingTriggers() string {
 	// UPDATE cascade into every title INSERT and upsert. Inserted rows take
 	// their inherited rank from sqliteInheritRatings in the same transaction.
 	//
-	// For the same reason the UPDATE triggers write no title themselves.
-	// They queue the change, and drainSQLiteRatingQueue makes the copies
-	// before the write commits.
+	// For the same reason the UPDATE and DELETE triggers write no title
+	// themselves. They queue the change (a deleted series as a series whose
+	// facts are gone), and drainSQLiteRatingQueue makes the copies before
+	// the write commits. As trigger steps the copies could not name the
+	// index that finds a series' seasons and episodes either: SQLite allows
+	// no INDEXED BY on an UPDATE inside a trigger.
 	return sqliteRatingPendingSchema + `
 DROP TRIGGER IF EXISTS catalog_child_rating_insert;
 DROP TRIGGER IF EXISTS catalog_child_rating_update;
@@ -155,7 +159,9 @@ CREATE TRIGGER catalog_parent_rating_update AFTER UPDATE OF ` + parentRatingCols
  WHEN NEW.type='show' AND (` + parentRatingChanged + `) BEGIN
  ` + sqliteQueueRating("1", "NEW.key", "OLD.content_rating,OLD.content_rating_rank,OLD.content_rating_source,OLD.enforcement_rating,OLD.certifications") + `
 END;
-CREATE TRIGGER catalog_parent_rating_delete AFTER DELETE ON catalog_titles WHEN OLD.type='show' BEGIN ` + clearDeletedParentRating + ` END;`
+CREATE TRIGGER catalog_parent_rating_delete AFTER DELETE ON catalog_titles WHEN OLD.type='show' BEGIN
+ ` + sqliteQueueRating("1", "OLD.key", "OLD.content_rating,OLD.content_rating_rank,OLD.content_rating_source,OLD.enforcement_rating,OLD.certifications") + `
+END;`
 }
 
 // sqliteInheritRatings gives unrated seasons and episodes (?, a JSON array

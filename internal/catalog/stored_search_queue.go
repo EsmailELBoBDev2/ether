@@ -63,8 +63,14 @@ var sqliteSearchQueue = func() (q struct {
 	titles, franchises, impacts []string
 	done                        []string
 }) {
+	// Rows with an id up to ?1 are exactly the batch: every earlier batch
+	// left the queue with its rebuild (q.done). NOT INDEXED makes each
+	// statement read that range of ids. Through the queue's (kind,key)
+	// index it walked every key of the kind still queued, for every
+	// statement of every batch: quadratic in the keys one commit queued.
+	const queue = "temp.catalog_search_queued q NOT INDEXED"
 	queued := func(kind string) string {
-		return " IN (SELECT q.key FROM temp.catalog_search_queued q WHERE q.kind='" + kind + "' AND q.id<=?1)"
+		return " IN (SELECT q.key FROM " + queue + " WHERE q.kind='" + kind + "' AND q.id<=?1)"
 	}
 	// The batch drives each statement: its keys are probed in the lexeme
 	// and posting indexes that lead with the key. A connection rebuilds its
@@ -86,23 +92,28 @@ var sqliteSearchQueue = func() (q struct {
 SELECT key,field,name,ether_lexeme_words(name) FROM (
  SELECT t.key AS key,n.field AS field,CASE n.field WHEN 0 THEN t.title WHEN 1 THEN t.original_title
   WHEN 2 THEN t.english_title ELSE t.collection_name END AS name,0 AS written
- FROM temp.catalog_search_queued q CROSS JOIN catalog_titles t ON t.key=q.key
+ FROM ` + queue + ` CROSS JOIN catalog_titles t ON t.key=q.key
  CROSS JOIN (SELECT 0 AS field UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 4) n
  WHERE q.kind='title' AND q.id<=?1 AND ` + searchable + `
  UNION ALL
  SELECT a.key,3,a.title,a.rowid
- FROM temp.catalog_search_queued q CROSS JOIN catalog_titles t ON t.key=q.key
+ FROM ` + queue + ` CROSS JOIN catalog_titles t ON t.key=q.key
  CROSS JOIN catalog_alt_titles a ON a.key=t.key
  WHERE q.kind='title' AND q.id<=?1 AND ` + searchable + `
 ) AS names WHERE name<>'' ORDER BY written
 ON CONFLICT(key,field,name) DO NOTHING`
+	// A title's searched names are fields 0 to 3. Named one by one they are
+	// point lookups under the title's key. As a range (field<4) the plan
+	// reads the same rows, but the route sweep sizes a sort fed by an index
+	// range at the whole table, and would hold every stored name in the
+	// library against each title a request writes.
 	remove, upsert := storedPostingsChanges(postings, queued("title"),
-		projectStoredPostings(queued("title"), lexemes, " CROSS JOIN catalog_titles t ON t.key=n.key", false, false), false, false)
+		projectStoredPostingsOf(queued("title"), lexemes, " CROSS JOIN catalog_titles t ON t.key=n.key", "n.field IN (0,1,2,3)", false, false), false, false)
 	q.titles = []string{names, remove, upsert}
 
 	names = `INSERT INTO catalog_search_lexemes(key,field,name,words)
 SELECT f.collection_id,5,f.name,ether_lexeme_words(f.name)
-FROM temp.catalog_search_queued q CROSS JOIN catalog_franchises f ON f.collection_id=q.key
+FROM ` + queue + ` CROSS JOIN catalog_franchises f ON f.collection_id=q.key
 WHERE q.kind='franchise' AND q.id<=?1 AND f.member_count>=2 AND f.name<>''
 ON CONFLICT(key,field,name) DO NOTHING`
 	remove, upsert = storedPostingsChanges(postings, queued("franchise"),

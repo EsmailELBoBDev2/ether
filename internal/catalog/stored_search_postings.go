@@ -273,9 +273,15 @@ func (c *Catalog) sqliteBoundedPostingsSQL(keys string, franchise bool) string {
 }
 
 func projectStoredPostings(keys, lexemes, join string, franchise, postgres bool) string {
+	return projectStoredPostingsOf(keys, lexemes, join, "n.field<4", franchise, postgres)
+}
+
+// projectStoredPostingsOf is projectStoredPostings with the predicate that
+// selects a title's searched names (fields 0 to 3) given by the caller.
+func projectStoredPostingsOf(keys, lexemes, join, titleFields string, franchise, postgres bool) string {
 	from := "CROSS JOIN json_each(ether_lexeme_terms(n.words," + fmt.Sprint(flagInt(franchise)) + ")) AS term"
 	gram, tier := `term.value->>'Gram'`, `CAST(term.value->>'Tier' AS INTEGER)`
-	fields := "n.field<4 AND " + searchWithoutAlias("n.key")
+	fields := titleFields + " AND " + searchWithoutAlias("n.key")
 	group := ",t.type,t.year,t.released_ts,t.release_epoch,t.manual_type,t.popularity,t.vote_count"
 	kind, year, undated, collation := "t.type", "t.year", searchPostingUndated("t"), ""
 	if postgres {

@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -11,31 +12,61 @@ import (
 )
 
 // Plex names a version by its position in the Media list (mediaIndex), and
-// Plex apps can send a position they kept from an earlier list. A title with
-// a Theatrical and an Extended cut must therefore list the same rows in the
-// same order whatever Auto currently presents: the ranked winner, the
-// viewer's remembered pick, or the copy that last played. A pick made on the
-// old list must still name the same version.
+// Plex apps can send a position they kept from an earlier list. Every row
+// behind Auto must therefore name the same file whatever Auto presents: the
+// ranked winner, the viewer's remembered pick, the copy that last played on
+// Auto, the release being resumed, or the winner after a restart. A pick made
+// on any of those lists must still open the file it named.
 func TestPlexEditionMenuOrderIsStableAcrossAutoChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rels []core.Release
+		// cuts lists the cut of each release when the menu labels cuts.
+		cuts map[string]string
+		min  int
+	}{
+		{
+			name: "two copies of each cut",
+			rels: []core.Release{
+				rel("theatrical-a", "The.Signal.1999.2160p.UHD.BluRay.x265.DTS-HD.MA.5.1-GRP", 40000),
+				rel("theatrical-b", "The.Signal.1999.2160p.UHD.BluRay.x265.DTS-HD.MA.5.1-OTHER", 38000),
+				rel("extended-a", "The.Signal.1999.EXTENDED.2160p.UHD.BluRay.x265.DTS-HD.MA.5.1-GRP", 35000),
+				rel("extended-b", "The.Signal.1999.EXTENDED.2160p.UHD.BluRay.x265.DTS-HD.MA.5.1-OTHER", 33000),
+			},
+			cuts: map[string]string{"theatrical-a": "Theatrical", "theatrical-b": "Theatrical", "extended-a": "Extended", "extended-b": "Extended"},
+			min:  3,
+		},
+		{
+			name: "no cut, two copies of the same quality",
+			rels: []core.Release{
+				rel("copy-a", "The.Signal.1999.2160p.UHD.BluRay.x265.DTS-HD.MA.5.1-GRP", 40000),
+				rel("copy-b", "The.Signal.1999.2160p.UHD.BluRay.x265.DTS-HD.MA.5.1-OTHER", 38000),
+			},
+			min: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkPlexMenuStable(t, tc.rels, tc.cuts, tc.min)
+		})
+	}
+}
+
+func checkPlexMenuStable(t *testing.T, rels []core.Release, cuts map[string]string, minRows int) {
 	ctx := context.Background()
 	cfg := testCfg()
-	rels := []core.Release{
-		rel("theatrical-uhd", "The.Signal.1999.2160p.UHD.BluRay.x265.DTS-HD.MA.5.1-GRP", 40000),
-		rel("extended-uhd", "The.Signal.1999.EXTENDED.2160p.UHD.BluRay.DD5.1.x265-GRP", 35000),
-	}
 	db := store.OpenTest(t)
 	user := &core.User{ID: 7, Username: "viewer"}
 	caps := appleTVCaps()
 	caps.Protocol, caps.ClientID = "plex", "plex-web-client"
-	req := core.ResolveRequest{Title: matrixTitle(), Client: caps, User: user}
+	base := core.ResolveRequest{Title: matrixTitle(), Client: caps, User: user}
 
 	newService := func() *Service {
 		svc := New(&fakeIndexer{releases: rels}, fakeHealth{}, db, cfg, Options{})
 		t.Cleanup(func() { _ = svc.Close() })
-		primeSearchCache(t, svc, req.Client)
+		primeSearchCache(t, svc, base.Client)
 		return svc
 	}
-	menu := func(svc *Service) []core.ReleaseVariant {
+	menu := func(svc *Service, req core.ResolveRequest) []core.ReleaseVariant {
 		t.Helper()
 		vs, err := svc.VersionSlots(ctx, req, core.MaxVariants, true)
 		if err != nil || len(vs) == 0 || !vs[0].Auto {
@@ -44,61 +75,154 @@ func TestPlexEditionMenuOrderIsStableAcrossAutoChanges(t *testing.T) {
 		// The Plex frontend orders every configured menu this way.
 		return quality.OrderedVersionMenu(vs)
 	}
+	// rows is the file behind each position after Auto, with its selector.
 	rows := func(vs []core.ReleaseVariant) []string {
 		var out []string
-		for _, v := range vs[1:] {
-			out = append(out, v.Release.ID+"|"+v.MenuEdition)
+		for i, v := range vs[1:] {
+			out = append(out, fmt.Sprintf("%d:%s|%s|%s", i+1, v.ID, v.Release.ID, v.MenuEdition))
 		}
 		return out
 	}
+	opens := func(svc *Service, req core.ResolveRequest, row core.ReleaseVariant) {
+		t.Helper()
+		open := req
+		open.Prefer, open.PreferredOnly = row.ID, true
+		open.PlayedRelease, open.PlayedSelector, open.PlayedReleaseRecord, open.ResumePlayback = "", "", nil, false
+		if res, err := svc.Resolve(ctx, open); err != nil || res == nil || res.Release.ID != row.Release.ID {
+			t.Fatalf("row %s opened %+v, %v; want %s", row.ID, res, err, row.Release.ID)
+		}
+	}
+
+	first := menu(newService(), base)
+	want := rows(first)
+	if len(first)-1 < minRows {
+		t.Fatalf("first menu %v: want at least %d rows after Auto", want, minRows)
+	}
+	for _, v := range first[1:] {
+		if cut, ok := cuts[v.Release.ID]; ok && v.MenuEdition != cut {
+			t.Fatalf("row %s is labelled %q, want %q: %v", v.Release.ID, v.MenuEdition, cut, want)
+		}
+	}
+	if len(cuts) > 0 {
+		labelled := map[string]bool{}
+		for _, v := range first[1:] {
+			labelled[v.MenuEdition] = true
+		}
+		if !labelled["Theatrical"] || !labelled["Extended"] {
+			t.Fatalf("first menu %v: want a Theatrical and an Extended row", want)
+		}
+	}
+	files := map[string]core.Release{}
+	for _, v := range first {
+		if v.Release.ID != "" && !core.IsAutoVersionSelector(v.Release.ID) && !core.IsExplicitVersionSlotSelector(v.Release.ID) {
+			files[v.Release.ID] = v.Release
+		}
+	}
+	for _, r := range rels {
+		files[r.ID] = r
+	}
+	same := func(state string, got []core.ReleaseVariant) {
+		t.Helper()
+		if g := rows(got); !slices.Equal(g, want) {
+			t.Fatalf("%s: the menu listed\n%v\nfirst\n%v", state, g, want)
+		}
+	}
 
 	svc := newService()
-	first := menu(svc)
-	want := rows(first)
-	if len(first) < 3 {
-		t.Fatalf("first menu %v: want Auto, Theatrical and Extended rows", want)
-	}
-	editions := map[string]string{}
-	for _, v := range first[1:] {
-		editions[v.MenuEdition] = v.Release.ID
-	}
-	if editions["Theatrical"] != "theatrical-uhd" || editions["Extended"] != "extended-uhd" {
-		t.Fatalf("first menu %v: want a Theatrical and an Extended row", want)
-	}
-	if again := rows(menu(svc)); !slices.Equal(again, want) {
-		t.Fatalf("second read listed %v, first %v", again, want)
+	same("a second read", menu(svc, base))
+
+	// A remembered pick of every row: Auto shows the pick, no row moves,
+	// and every kept position still opens its file.
+	for i, picked := range first[1:] {
+		svc := newService()
+		if err := svc.RecordViewerChoice(ctx, user.ID, base.Title, picked.ID, picked.Release, nil); err != nil {
+			t.Fatal(err)
+		}
+		got := menu(svc, base)
+		if got[0].Release.ID != picked.Release.ID {
+			t.Fatalf("after picking row %d Auto shows %s, want the remembered %s", i+1, got[0].Release.ID, picked.Release.ID)
+		}
+		same(fmt.Sprintf("remembered row %d (%s)", i+1, picked.Release.ID), got)
+		for _, row := range got[1:] {
+			opens(svc, base, row)
+		}
+		if _, err := svc.ClearViewerChoice(ctx, user.ID, base.Title, "title"); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	// The viewer picks the second row (mediaIndex=1), whichever cut it is.
-	picked := first[1]
-	if err := svc.RecordViewerChoice(ctx, user.ID, req.Title, picked.ID, picked.Release, nil); err != nil {
+	for _, id := range slices.Sorted(func(yield func(string) bool) {
+		for id := range files {
+			if !yield(id) {
+				return
+			}
+		}
+	}) {
+		file := files[id]
+		// The last Auto play delivered this copy.
+		svc := newService()
+		svc.RecordDeliveredAuto(ctx, base, &core.Resolution{Release: file})
+		got := menu(svc, base)
+		if got[0].Release.ID != file.ID {
+			t.Fatalf("after Auto played %s it shows %s", file.ID, got[0].Release.ID)
+		}
+		same("Auto last played "+file.ID, got)
+
+		// Resuming this copy.
+		resume := base
+		resume.PlayedRelease, resume.PlayedSelector, resume.ResumePlayback = file.ID, core.KindAutoVersionID, true
+		rec := file
+		resume.PlayedReleaseRecord = &rec
+		got = menu(newService(), resume)
+		if got[0].Release.ID != file.ID {
+			t.Fatalf("resuming %s Auto shows %s", file.ID, got[0].Release.ID)
+		}
+		same("resuming "+file.ID, got)
+	}
+
+	// A restart (an upgrade) keeps the list.
+	same("a restart", menu(newService(), base))
+}
+
+// The resolver marks the releases a bounded Plex list must always list: the
+// owner's pin, the viewer's remembered pick and the release being resumed. A
+// remembered exact release stays listed while an owner pin overrides it.
+func TestReleaseChoicesMarkChosenReleasesAlwaysListed(t *testing.T) {
+	ctx := context.Background()
+	rels := []core.Release{
+		rel("pinned", "The.Signal.1999.1080p.BluRay.x264.DTS-HD.MA.5.1-PIN", 12000),
+		rel("ready-1", "The.Signal.1999.1080p.BluRay.x264.DTS-HD.MA.5.1-ONE", 11000),
+		rel("ready-2", "The.Signal.1999.1080p.BluRay.x264.DTS-HD.MA.5.1-TWO", 10000),
+		rel("ready-3", "The.Signal.1999.1080p.BluRay.x264.DTS-HD.MA.5.1-THREE", 9000),
+		rel("remembered", "The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-MINE", 6000),
+		rel("resumed", "The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-RESUME", 5000),
+	}
+	db := store.OpenTest(t)
+	svc := New(&fakeIndexer{releases: rels}, fakeHealth{}, db, testCfg(), Options{})
+	t.Cleanup(func() { _ = svc.Close() })
+	user := &core.User{ID: 7, Username: "viewer"}
+	caps := webCaps()
+	caps.Protocol = "plex"
+	req := core.ResolveRequest{Title: matrixTitle(), Client: caps, User: user}
+	primeSearchCache(t, svc, caps)
+	if _, err := svc.Pin(ctx, req.Title.Key, "The Signal (1999)", rels[0], ""); err != nil {
 		t.Fatal(err)
 	}
-	remembered := menu(svc)
-	if !remembered[0].Remembered || remembered[0].Release.ID != picked.Release.ID {
-		t.Fatalf("Auto = %s (remembered=%v), want the remembered pick %s",
-			remembered[0].Release.ID, remembered[0].Remembered, picked.Release.ID)
+	if err := svc.RecordViewerChoice(ctx, user.ID, req.Title, "remembered", rels[4], nil); err != nil {
+		t.Fatal(err)
 	}
-	if got := rows(remembered); !slices.Equal(got, want) {
-		t.Fatalf("after the pick the menu listed %v, before %v", got, want)
+	req.PlayedRelease, req.PlayedSelector = "resumed", "resumed"
+	choices, err := svc.ReleaseChoices(ctx, req, false)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// The kept position still opens the version picked on the old list.
-	open := req
-	open.Prefer, open.PreferredOnly = remembered[1].ID, true
-	if res, err := svc.Resolve(ctx, open); err != nil || res == nil || res.Release.ID != picked.Release.ID {
-		t.Fatalf("mediaIndex=1 opened %+v, %v; want %s", res, err, picked.Release.ID)
+	kept := map[string]bool{}
+	for _, v := range choices {
+		if v.AlwaysListed {
+			kept[v.Release.ID] = true
+		}
 	}
-
-	// Auto showing the other cut, as after a recent Auto play of it, moves
-	// no row either.
-	other := first[2].Release
-	svc.RecordDeliveredAuto(ctx, req, &core.Resolution{Release: other})
-	if got := rows(menu(svc)); !slices.Equal(got, want) {
-		t.Fatalf("with Auto on %s the menu listed %v, want %v", other.ID, got, want)
-	}
-
-	// A restart (an upgrade) keeps the order.
-	if got := rows(menu(newService())); !slices.Equal(got, want) {
-		t.Fatalf("after a restart the menu listed %v, want %v", got, want)
+	if !kept["pinned"] || !kept["remembered"] || !kept["resumed"] || len(kept) != 3 {
+		t.Fatalf("always listed %v, want the pin, the remembered pick and the resumed release", kept)
 	}
 }

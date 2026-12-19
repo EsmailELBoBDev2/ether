@@ -1417,17 +1417,6 @@ func (s *Server) tvVersionInfo(ctx context.Context, t *frontend.Title, caps fron
 	return info
 }
 
-// autoFileRow reports whether row v lists the file Auto now plays. A
-// positional menu keeps that row in place when Auto moves onto its file (a
-// remembered pick, a resume source, the last Auto play). The row stays a
-// manual pick: Plex apps choose a Media for Play by its file facts, and that
-// choice must stay on Auto. Once the viewer picks the row, the admitted Media
-// (the selected one) is rendered with the file's facts again.
-func autoFileRow(v, auto frontend.ReleaseVariant) bool {
-	return !v.Auto && auto.Auto && !placeholderSlot(v) && !placeholderSlot(auto) &&
-		v.Release.ID != "" && auto.Release.ID != "" && quality.SameReleaseCopy(v.Release, auto.Release)
-}
-
 // manualOnlyOffer reports a version a Plex app must not choose by itself:
 // a listed release choice, a version that is unavailable, or one that still
 // needs a download and has no probe yet. Its facts would only be guesses

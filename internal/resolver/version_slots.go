@@ -711,13 +711,18 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 	if !positional {
 		anchor = auto
 	}
-	// The remembered pick binds its own slot only where rows may follow
-	// Auto; a positional menu fills that slot from the anchor like any other.
+	// The remembered pick and an explicitly played slot bind their own slot
+	// only where rows may follow Auto; a positional menu fills those slots
+	// from the anchor like any other, so a resume does not refill them.
 	pickVC := titleVC
 	if positional {
 		pickVC = nil
 	}
-	slots, picks := s.menuSlotPicksFromSaved(profile, req, limit, langVersions, candidates, anchor, pickVC, savedIDs)
+	pickReq := req
+	if positional {
+		pickReq.PlayedRelease, pickReq.PlayedSelector, pickReq.PlayedReleaseRecord = "", "", nil
+	}
+	slots, picks := s.menuSlotPicksFromSaved(profile, pickReq, limit, langVersions, candidates, anchor, pickVC, savedIDs)
 	out := make([]core.ReleaseVariant, 0, len(slots))
 	wanted := wantedAudio(profile, req.User, s.catalogLanguage())
 	onePerResolution := s.resolverCfg().OneVersionPerResolution
@@ -854,6 +859,9 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 		// release it presents; a row for that file stays where it is.
 		out[0] = slotVariant(0, slots[0], auto)
 		out = labelEditionAuto(out, true)
+	}
+	if positional && len(out) > 0 && out[0].Auto {
+		out[0].MenuAnchor = anchor.ID
 	}
 	for i := range out {
 		v := &out[i]
@@ -1850,6 +1858,16 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 	autoReq.Prefer = ""
 	titleVC := s.viewerTitleChoiceForResolve(autoReq, nil)
 	showVC := s.viewerShowChoiceForResolve(autoReq)
+	pickReq, anchorReq := *p.req, autoReq
+	// A positional (Plex) menu fills every row from its anchor (the owner
+	// pin, else the ranked winner), never from the Auto it shows. Admission
+	// without the issued release must rebuild the same rows.
+	positional := positionalMenu(*p.req)
+	if positional {
+		titleVC, showVC = nil, nil
+		anchorReq.PlayedRelease, anchorReq.PlayedSelector, anchorReq.PlayedReleaseRecord = "", "", nil
+		pickReq.PlayedRelease, pickReq.PlayedSelector, pickReq.PlayedReleaseRecord = "", "", nil
+	}
 	slotProfile := p.profile
 	// A same-quality pick normally stays inside the strict profile with
 	// Auto. The menu ranks it against the Auto row it shows, which can be
@@ -1874,7 +1892,9 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 	openAlternative := shown.ID == "" && p.req.PreferredOnly && p.slot.Kind == "alternative"
 	autoCandidates := cands
 	var auto core.Release
-	if openAlternative {
+	if openAlternative && positional {
+		autoCandidates = s.autoVersionCandidates(autoReq.Client, p.profile, cands)
+	} else if openAlternative {
 		auto = s.selectedSlotAuto(autoReq, p.profile, p.cands)
 		if auto.ID == "" {
 			// A menu can publish Auto before anyone opens it. Use that
@@ -1894,9 +1914,9 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 		}
 	}
 	if auto.ID == "" {
-		auto, _ = s.slotAutoWithSource(autoReq, autoCandidates, titleVC, showVC)
+		auto, _ = s.slotAutoWithSource(anchorReq, autoCandidates, titleVC, showVC)
 	}
-	picks := s.slotPicks(p.plan, pool, auto, *p.req, titleVC, false)
+	picks := s.slotPicks(p.plan, pool, auto, pickReq, titleVC, false)
 	var slotPick core.Release
 	if p.selected >= 0 && p.selected < len(picks) {
 		slotPick = picks[p.selected]

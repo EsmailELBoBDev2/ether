@@ -72,6 +72,11 @@ type ReleaseVariant struct {
 	// this title: the owner's pin, the viewer's remembered pick or the
 	// release being resumed. A bounded version list always lists it.
 	AlwaysListed bool `json:"-"`
+	// MenuAnchor, on a positional (Plex) menu's Auto row, is the release the
+	// menu's other rows were filled against: the owner's pin, else the
+	// ranked winner. It does not move with the Auto the row presents, so a
+	// bounded list can always keep a row for that file.
+	MenuAnchor string `json:"-"`
 	// Availability reports local/cached/fetch/unavailable readiness without
 	// searching indexers or opening remote sources.
 	Availability VersionAvailability `json:"availability,omitempty"`

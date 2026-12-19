@@ -384,15 +384,8 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		coldWebOffer := plexWeb && (playbackFacts.Estimated || !playbackFacts.HasPlayableMedia())
 		webPickerOnly := webCopyOnly && streams && !v.Auto && id != selected &&
 			(coldWebOffer || v.Availability == frontend.VersionUnavailable)
-		// A row for the file Auto now plays stays listed, so no row moves when
-		// Auto does. The app's own choice for Play must still land on Auto.
-		// Once picked, the row is the selected Media and keeps its facts, and
-		// admission decides Direct Play from the file as for any listed
-		// choice. One version per resolution (fixed labels) always listed
-		// Auto's file in its resolution row with its facts, and still does.
-		autoTwin := len(versions) > 0 && versions[0].Auto && !versions[0].FixedLabel && !v.Auto && autoFileRow(v, versions[0])
 		manualOffer := listedChoice || (!v.Auto && id != selected && (coldWebOffer || (appleTV && v.AboveProfileLimit) ||
-			(!htmlTV && (autoTwin || manualOnlyOffer(v, playbackFacts)))))
+			(!htmlTV && manualOnlyOffer(v, playbackFacts))))
 		mobileManual := mobileAutoOnly && !v.Auto
 		manualOffer = manualOffer || mobileManual
 		// ReleaseChoiceSource appends the extra picker offers after the

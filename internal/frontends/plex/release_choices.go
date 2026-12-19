@@ -321,19 +321,29 @@ const (
 // The file Auto plays keeps its own row, and Auto takes its readiness.
 //
 // A choice the resolver marks AlwaysListed (the owner's pin, the viewer's
-// remembered pick, the release being resumed) is admitted first and is never
-// refused by the bounds.
+// remembered pick, the release being resumed) and the menu's anchor (the
+// release its rows were filled against, which Auto presents until the viewer
+// state moves it) are admitted first and are never refused by the bounds. An
+// exact pick then keeps its position after it plays and becomes Auto: the
+// admitted set is the same before and after.
 func mergePlexReleaseChoices(versions, choices []frontend.ReleaseVariant, pr *Request, episode bool) []frontend.ReleaseVariant {
 	out := append([]frontend.ReleaseVariant(nil), versions...)
-	if slices.ContainsFunc(choices, func(v frontend.ReleaseVariant) bool { return v.AlwaysListed }) {
+	anchor := ""
+	if len(out) > 0 && out[0].Auto {
+		anchor = out[0].MenuAnchor
+	}
+	reserved := func(v frontend.ReleaseVariant) bool {
+		return v.AlwaysListed || anchor != "" && v.Release.ID == anchor
+	}
+	if slices.ContainsFunc(choices, reserved) {
 		kept := make([]frontend.ReleaseVariant, 0, len(choices))
 		for _, v := range choices {
-			if v.AlwaysListed {
+			if reserved(v) {
 				kept = append(kept, v)
 			}
 		}
 		for _, v := range choices {
-			if !v.AlwaysListed {
+			if !reserved(v) {
 				kept = append(kept, v)
 			}
 		}
@@ -419,7 +429,7 @@ func mergePlexReleaseChoices(versions, choices []frontend.ReleaseVariant, pr *Re
 		}
 		if len(matches) == 0 {
 			cut := quality.MenuEdition(v.Release)
-			if !v.AlwaysListed && (added >= maxReleaseChoiceRows || perCut[cut] >= maxReleaseChoiceRowsPerEdition) {
+			if !reserved(v) && (added >= maxReleaseChoiceRows || perCut[cut] >= maxReleaseChoiceRowsPerEdition) {
 				continue
 			}
 			added++

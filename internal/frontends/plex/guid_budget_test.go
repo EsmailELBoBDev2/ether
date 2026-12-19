@@ -314,17 +314,19 @@ func TestColdDetailRefreshesPlexGUIDAndExtras(t *testing.T) {
 	f.srv.setPlexGUID(pg)
 
 	path := "/library/metadata/" + fightClub.Key.String() + "?includeExtras=1"
-	start := time.Now()
+	// The upstream extras call is parked on unblock: the open can only
+	// return here because it does not wait for it.
 	rec := f.get(t, path)
 	body := rec.Body.String()
 	if rec.Code != 200 {
 		t.Fatalf("first open HTTP %d: %s", rec.Code, body)
 	}
-	if elapsed := time.Since(start); elapsed > 500*time.Millisecond || strings.Contains(body, `subtype="trailer"`) {
-		t.Fatalf("cold open waited for the gated trailer: %v %s", elapsed, body)
+	if strings.Contains(body, `subtype="trailer"`) {
+		t.Fatalf("cold open waited for the gated trailer: %s", body)
 	}
 	release()
-	deadline := time.Now().Add(3 * time.Second)
+	// Poll until the detached fetch lands; a fetch that never lands fails
+	// on the test timeout, not on a wall-clock budget.
 	for {
 		var stored int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM extras_lists WHERE parent_key=?`, int64(fightClub.Key)).Scan(&stored); err != nil {
@@ -332,9 +334,6 @@ func TestColdDetailRefreshesPlexGUIDAndExtras(t *testing.T) {
 		}
 		if stored > 0 {
 			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("detached extras did not reach the durable cache")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

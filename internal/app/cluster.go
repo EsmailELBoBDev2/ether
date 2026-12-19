@@ -55,7 +55,7 @@ func (a *App) buildCluster(dialect store.Dialect) error {
 	a.peers = &peerSet{}
 	a.egress = &egressIP{}
 	if dialect != store.Postgres || a.dbConfig.Mode == config.DatabaseModeStandalone {
-		a.cluster = cluster.NewSolo(local, log)
+		a.cluster = a.installCluster(cluster.NewSolo(local, log))
 		return nil
 	}
 	a.clusterFatal = make(chan error, 1)
@@ -80,12 +80,23 @@ func (a *App) buildCluster(dialect store.Dialect) error {
 	if err != nil {
 		return err
 	}
-	a.cluster = pg
+	a.cluster = a.installCluster(pg)
 	// Registered after the database closer, so it runs first: leave the
 	// cluster (drop the heartbeat row, release leadership) while the
 	// database is still open.
 	a.closers = append(a.closers, func() { _ = pg.Close() })
 	return nil
+}
+
+// installCluster is the one place a.cluster is chosen. It is set once,
+// before anything that reads it (handlers, problem watchers, leader work)
+// starts, and never replaced afterwards, so readers need no lock. A test
+// fixture may stand in for the runtime here, never later.
+func (a *App) installCluster(c cluster.Cluster) cluster.Cluster {
+	if a.opts.fixtureCluster != nil {
+		return a.opts.fixtureCluster(c)
+	}
+	return c
 }
 
 // clusterStartRetryMin / Max bound the backoff while joining the cluster

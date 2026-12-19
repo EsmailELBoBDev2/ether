@@ -55,6 +55,11 @@ func Checkpoint(ctx context.Context, db *sql.DB, _ bool) error {
 }
 
 func walCheckpoint(ctx context.Context, conn *sql.Conn, mode string) (busy, logFrames, checkpointed int, err error) {
+	// The main file of a fenced database is the snapshot still being copied
+	// (premigrate_online.go). Report busy, as for a reader pinning the WAL.
+	if connGate(conn).snapshotFenced() {
+		return 1, 0, 0, nil
+	}
 	var query string
 	switch mode {
 	case "PASSIVE":

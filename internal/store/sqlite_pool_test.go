@@ -198,9 +198,12 @@ func TestQueuedWritersLeaveTheConnectionsToReads(t *testing.T) {
 	finishReads()
 	readers.Wait()
 
-	// A foreground write (a sign-in) arrives after all of them.
+	// A foreground write (a sign-in) arrives after all of them. It keeps its
+	// place however long this machine takes to get to it: a plain write
+	// gives up after ten seconds, which is the gate's rule and not this test's.
+	foreground := WithSQLiteWriterTurn(ctx)
 	writers.Go(func() {
-		_, err := db.ExecContext(ctx, insert, "foreground")
+		_, err := db.ExecContext(foreground, insert, "foreground")
 		wrote <- err
 	})
 	reach(ctx, t, "the foreground writer to queue at the gate", func() bool {
@@ -368,7 +371,8 @@ func TestPreparedWriteTakesItsTurnEachTimeItRuns(t *testing.T) {
 	defer holder.Rollback()
 	done := make(chan error, 1)
 	go func() {
-		_, err := update.ExecContext(ctx, "queued", 3)
+		// It waits for its turn however long this machine takes.
+		_, err := update.ExecContext(WithSQLiteWriterTurn(ctx), "queued", 3)
 		done <- err
 	}()
 	reach(ctx, t, "the prepared write to queue at the gate", func() bool {

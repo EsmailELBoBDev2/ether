@@ -49,6 +49,9 @@ func (s *Service) indexedResolvedTitles(ctx context.Context, v *core.User, query
 	ctx = core.WithPublishedAvailability(core.WithExplicitSearch(ctx))
 	page, _, err := s.searchStoredPage(ctx, v, query, types, scope, frontend.ItemQuery{
 		Types: types, SearchView: view, Limit: limit, CatalogueOnly: true,
+		// The renderer checks cached Plex ratings too. Apply that check
+		// to stored hits before the page cut, including in global search.
+		Filter: core.Filter{SaferPlexRating: v.MaxContentRating != "" && core.PlexSaferRating(ctx)},
 	}, true)
 	return page.Page.Items, err
 }

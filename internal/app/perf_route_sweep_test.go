@@ -1109,6 +1109,9 @@ func seedRouteSweepApp(ctx context.Context, a *App, viewer perfharness.Viewer, f
 	if err := installPerfMatrixMediaBrowserMusic(ctx, a, viewer, factor); err != nil {
 		return err
 	}
+	if err := publishRouteSweepPluginShelves(ctx, a); err != nil {
+		return err
+	}
 	if err := pinRouteSweepShelves(ctx, a); err != nil {
 		return err
 	}
@@ -1122,6 +1125,45 @@ func seedRouteSweepApp(ctx context.Context, a *App, viewer perfharness.Viewer, f
 		return err
 	}
 	return a.registrar.RefreshOwner(ctx)
+}
+
+// publishRouteSweepPluginShelves publishes every viewer's shelf policy for
+// the plugin libraries the sweep installs and builds their shelf index, so
+// the sweep measures the shelves production serves. The server publishes a
+// push catalogue's policies from its push writer, which these fixtures
+// bypass by writing items directly, and the gate never calls Run, so online
+// work runs here in the bounded steps the server runs after it listens.
+// The unpublished fallback is covered by pluginitems' focused shelf tests.
+func publishRouteSweepPluginShelves(ctx context.Context, a *App) error {
+	users, err := a.users.Users(ctx)
+	if err != nil {
+		return err
+	}
+	for _, entry := range users {
+		viewer, err := a.users.PolicyUser(ctx, entry.ID)
+		if err != nil {
+			return err
+		}
+		if viewer == nil {
+			continue
+		}
+		if err := a.refreshViewerPluginShelfAdmission(ctx, viewer); err != nil {
+			return fmt.Errorf("publishing plugin shelves for viewer %d: %w", viewer.ID, err)
+		}
+	}
+	if err := store.DrainOnlineWork(ctx, a.db); err != nil {
+		return err
+	}
+	var published, unbuilt int
+	if err := a.db.QueryRowContext(ctx, `
+SELECT COUNT(*), COALESCE(SUM(CASE WHEN built<>epoch THEN 1 ELSE 0 END),0) FROM plugin_shelf_library l
+WHERE EXISTS(SELECT 1 FROM plugin_shelf_viewer v WHERE v.library_id=l.library_id)`).Scan(&published, &unbuilt); err != nil {
+		return err
+	}
+	if published == 0 || unbuilt != 0 {
+		return fmt.Errorf("plugin shelf index: %d of %d published libraries are not built", unbuilt, published)
+	}
+	return nil
 }
 
 func pinRouteSweepShelves(ctx context.Context, a *App) error {

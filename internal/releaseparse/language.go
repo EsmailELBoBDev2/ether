@@ -2,8 +2,10 @@ package releaseparse
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/langtag"
 )
 
@@ -223,6 +225,31 @@ func LanguageDisplayName(v string) string {
 		}
 	}
 	return strings.Join(parts, "-")
+}
+
+// MergeStatedAudio returns info's audio languages with the audio languages
+// a source states outside the release name (an indexer's language
+// attributes) added as canonical names. A stated language the name already
+// carries, in any regional variant, is not added again; MULTI and DUAL are
+// never stated this way. A language the name declares only for subtitles
+// (VOSTFR, SUBFRENCH) is not audio, so the name's declaration wins. The
+// name's languages keep their order first.
+func MergeStatedAudio(info core.ReleaseInfo, stated []string) []string {
+	if len(stated) == 0 {
+		return info.Languages
+	}
+	out := slices.Clone(info.Languages)
+	for _, l := range stated {
+		if !KnownLanguage(l) {
+			continue
+		}
+		name := LanguageName(l)
+		same := func(have string) bool { return LanguageMatch(have, name) != LanguageNoMatch }
+		if !slices.ContainsFunc(out, same) && !slices.ContainsFunc(info.SubtitleLanguages, same) {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // KnownLanguage reports whether v names a language the parser knows, in

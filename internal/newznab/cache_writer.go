@@ -370,6 +370,7 @@ func searchCacheSnapshot(results []core.Release) []core.Release {
 		r.StreamHeaders = maps.Clone(r.StreamHeaders)
 		r.AddonSubtitles = slices.Clone(r.AddonSubtitles)
 		r.IndexerSubtitles = slices.Clone(r.IndexerSubtitles)
+		r.IndexerAudioLanguages = slices.Clone(r.IndexerAudioLanguages)
 		r.DebridCached = slices.Clone(r.DebridCached)
 		r.DebridUncached = slices.Clone(r.DebridUncached)
 	}

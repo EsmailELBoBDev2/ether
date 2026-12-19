@@ -24,6 +24,7 @@ func normalizedProfileLanguage(profile core.QualityProfile) string {
 func candidateNeedsAudioVerification(profile core.QualityProfile, title *core.Title, rel core.Release) (required []string, unverified bool) {
 	if rel.Info.Title == "" && len(rel.Info.Languages) == 0 && rel.Name != "" {
 		rel.Info = releaseparse.Parse(rel.Name)
+		rel.Info.Languages = releaseparse.MergeStatedAudio(rel.Info, rel.IndexerAudioLanguages)
 	}
 	orig := ""
 	if title != nil {
@@ -102,7 +103,7 @@ func audioLanguageEvidenceFor(rel core.Release, info core.MediaInfo, wanted []st
 		return core.AudioUnknown
 	}
 	parsed := releaseparse.Parse(rel.Name)
-	langs := append(slices.Clone(rel.Info.Languages), parsed.Languages...)
+	langs := append(releaseparse.MergeStatedAudio(rel.Info, rel.IndexerAudioLanguages), parsed.Languages...)
 	if slices.ContainsFunc(langs, matches) {
 		return core.AudioNamed
 	}
@@ -153,7 +154,8 @@ func plexAudioEvidence(rel core.Release, info core.MediaInfo, wanted []string, o
 		return core.AudioUnknown
 	}
 	parsed := releaseparse.Parse(rel.Name)
-	langs := parsed.Languages
+	// Audio the indexer states counts as named, like the name's own tags.
+	langs := releaseparse.MergeStatedAudio(parsed, rel.IndexerAudioLanguages)
 	if slices.ContainsFunc(langs, matches) {
 		return core.AudioNamed
 	}

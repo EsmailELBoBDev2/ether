@@ -28,8 +28,7 @@ func (c *Catalog) upsertSummaryBatch(ctx context.Context, titles []core.Title, b
 	if browsable {
 		return c.upsertMany(ctx, titles, upsertOpts{browsable: true, preserveDetailed: preserveDetailed})
 	}
-	// Retain each title's threshold. Keep a single transaction in HA to
-	// avoid extra network round trips per tile.
+	// Retain each title's threshold.
 	if len(titles) == 0 {
 		return nil
 	}
@@ -67,9 +66,6 @@ func (c *Catalog) upsertSummaryBatch(ctx context.Context, titles []core.Title, b
 			c.publishSourceAliases(ctx, aliases, titles[start:end])
 		}
 		return err
-	}
-	if postgres {
-		return write(0, len(titles))
 	}
 	return c.writeSummaryChunks(ctx, len(titles), write)
 }

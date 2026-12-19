@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"slices"
 	"sync"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -93,21 +92,10 @@ func (c *Catalog) flushDetails(batch []detailWrite) {
 		return
 	}
 	// Not cancelled with any one caller: a cancelled request must not fail
-	// the others' writes. The first writer's values (its query stats) see
-	// the batch's work.
-	ctx := context.WithoutCancel(batch[0].ctx)
-	// A batch with a show publication must let the primary commit finish.
-	// Catalogue shutdown still releases its workers and their store access.
-	var cancel context.CancelFunc
-	for _, w := range batch {
-		if w.item.t.Type == core.TypeShow && w.ctx.Value(hydrationPublicationKey{}) != nil {
-			ctx, cancel = c.publicationLifecycleContext(ctx)
-			break
-		}
-	}
-	if cancel == nil {
-		ctx, cancel = context.WithTimeout(ctx, time.Minute)
-	}
+	// the others' writes. Catalogue shutdown still releases its workers and
+	// their store access. The first writer's values (its routing and query
+	// stats) see the batch's work.
+	ctx, cancel := c.shutdownContext(batch[0].ctx)
 	defer cancel()
 	var flush func([]detailWrite)
 	flush = func(ws []detailWrite) {
@@ -153,11 +141,9 @@ func (c *Catalog) flushDetails(batch []detailWrite) {
 			}
 		}
 		if len(extra) > 0 || len(after) > 0 {
-			extrasCtx, stopExtras := context.WithTimeout(ctx, time.Minute)
-			if err := c.upsertSummaryChunks(extrasCtx, extra, after...); err != nil && extrasCtx.Err() == nil {
+			if err := c.upsertSummaryChunks(ctx, extra, after...); err != nil && ctx.Err() == nil {
 				c.log.Debug("catalog: detail recommendations not stored", "err", err)
 			}
-			stopExtras()
 		}
 		for _, w := range ws {
 			w.done <- nil

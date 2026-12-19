@@ -14,19 +14,42 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// A cold page stores its minimum provider payload in one short transaction.
+// A cold page stores its minimum provider payload in bounded transactions.
 // Reuse the ordinary upsert's column/rating precedence contract, but bind many
 // rows per statement and batch facet/credit maintenance instead of upsertOne's
-// per-title side work. The background enrichment path still uses small chunks.
+// per-title side work. PostgreSQL bounds cold-season writes into fixed-size
+// episode chunks and publishes detail=1 with the final chunk.
 func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem, warmSnapshots bool) error {
-	var aliasLocks sourceAliasLocks
-	return c.retryCatalogWrite(ctx, func(ctx context.Context) error {
-		return c.tryWriteLocalPage(ctx, items, warmSnapshots, &aliasLocks)
-	})
+	writeChunk := func(chunk []upsertItem) error {
+		var aliasLocks sourceAliasLocks
+		return c.retryCatalogWrite(ctx, func(ctx context.Context) error {
+			return c.tryWriteLocalPage(ctx, chunk, warmSnapshots, &aliasLocks)
+		})
+	}
+	if store.DialectOf(c.db) == store.Postgres && !warmSnapshots && len(items) > 1+seasonWriteRows && items[0].t.Type == core.TypeSeason {
+		season, episodes := items[0], items[1:]
+		for start := 0; start < len(episodes); start += seasonWriteRows {
+			end := min(start+seasonWriteRows, len(episodes))
+			chunk := make([]upsertItem, 0, end-start+1)
+			if end == len(episodes) {
+				chunk = append(chunk, season)
+			} else if start == 0 {
+				header := season
+				header.o.detail = false
+				header.o.preserveDetailed = true
+				chunk = append(chunk, header)
+			}
+			chunk = append(chunk, episodes[start:end]...)
+			if err := writeChunk(chunk); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return writeChunk(items)
 }
 
 func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, warmSnapshots bool, aliasLocks *sourceAliasLocks) error {
-	ctx = store.WithBackgroundDB(ctx)
 	tx, err := store.WorkDB(ctx, c.db).BeginTx(ctx, nil)
 	if err != nil {
 		return err

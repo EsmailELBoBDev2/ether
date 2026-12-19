@@ -138,6 +138,7 @@ var upgradeCodedReviewed = map[store.Dialect]map[string]string{
 		"arr_library_sources/1":           "reads the Arr connections and the libraries they fill",
 		"catalog_stored_search_lexicon/1": "creates the search tables, their functions and their triggers",
 		"catalog_stored_search_lexicon/3": "replaces functions and triggers, and creates two empty tables",
+		"catalog_stored_search_lexicon/4": "sets an option on two functions",
 		"localmedia_plex_parts/2":         "replaces a view",
 		"pluginitems/86":                  "adds a column with a constant default and empties a table this upgrade created",
 		"pluginitems/88":                  "adds a column to plugin_kinds",

@@ -145,6 +145,13 @@ func init() {
 		_, err := tx.ExecContext(ctx, postgresStoredPostingFunctions())
 		return err
 	})
+	// Version 4 stops PostgreSQL compiling the two lexeme functions with JIT
+	// on every call (postgresLexemeFunctionNoJIT).
+	store.Register(storedLexiconComponent, 4, "")
+	store.RegisterPostgresApply(storedLexiconComponent, 4, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, postgresLexemeFunctionsNoJIT)
+		return err
+	})
 	// The PostgreSQL delta queue is empty outside a transaction. Restores
 	// rebuild the frequency table directly and must not replay into it.
 	for _, table := range []string{"catalog_search_frequency_delta", "catalog_search_frequency_fold"} {

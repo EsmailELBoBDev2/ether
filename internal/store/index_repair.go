@@ -489,7 +489,11 @@ func RepairMissingIndexes(ctx context.Context, db *sql.DB, log *slog.Logger) (in
 	if len(missing) == 0 {
 		return 0, nil
 	}
-	log.Warn("database: rebuilding missing indexes", "count", len(missing), "indexes", strings.Join(names, ", "))
+	listed := names
+	if len(listed) > 20 {
+		listed = append(slices.Clone(listed[:20]), fmt.Sprintf("and %d more", len(names)-20))
+	}
+	log.Warn("database: rebuilding missing indexes", "count", len(missing), "indexes", strings.Join(listed, ", "))
 	if DialectOf(db) == Postgres {
 		return len(missing), repairPostgresIndexes(ctx, db, state, missing, log)
 	}
@@ -503,6 +507,7 @@ func RepairMissingIndexes(ctx context.Context, db *sql.DB, log *slog.Logger) (in
 // index-build session. Another node that holds the session is building
 // them already: the next check sees what it built.
 func repairPostgresIndexes(ctx context.Context, db *sql.DB, state *indexRepairState, missing []ExpectedIndex, log *slog.Logger) error {
+	var failed error
 	for _, ix := range missing {
 		state.update(func(s *IndexRepairStatus) { s.Rebuilding = ix.Name })
 		began := time.Now()
@@ -522,22 +527,27 @@ func repairPostgresIndexes(ctx context.Context, db *sql.DB, state *indexRepairSt
 			if err != nil && ctx.Err() == nil {
 				s.Failed = ix.Name + ": " + err.Error()
 			} else if built {
-				s.Failed = ""
+				if strings.HasPrefix(s.Failed, ix.Name+": ") {
+					s.Failed = ""
+				}
 				s.Missing = slices.DeleteFunc(s.Missing, func(name string) bool { return name == ix.Name })
 			}
 		})
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
-			if ctx.Err() == nil {
-				log.Warn("database: could not rebuild a missing index, will retry", "index", ix.Name, "err", err)
-			}
-			return err
+			// One that fails does not hold back the others.
+			log.Warn("database: could not rebuild a missing index, will retry", "index", ix.Name, "err", err)
+			failed = errors.Join(failed, err)
+			continue
 		}
 		if !built {
-			return nil
+			return failed
 		}
 		log.Info("database: rebuilt a missing index", "index", ix.Name, "table", ix.Table, "took", time.Since(began).Round(time.Millisecond))
 	}
-	return nil
+	return failed
 }
 
 // sqliteIndexRepairTurn is the online work unit that rebuilds ix.
@@ -559,7 +569,9 @@ func sqliteIndexRepairTurn(state *indexRepairState, ix ExpectedIndex, log *slog.
 		state.update(func(s *IndexRepairStatus) {
 			s.Rebuilding = ""
 			if err == nil {
-				s.Failed = ""
+				if strings.HasPrefix(s.Failed, ix.Name+": ") {
+					s.Failed = ""
+				}
 				s.Missing = slices.DeleteFunc(s.Missing, func(name string) bool { return name == ix.Name })
 			}
 		})

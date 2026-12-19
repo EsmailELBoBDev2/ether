@@ -116,12 +116,25 @@ func (g *writeGate) beginMaintenance(until time.Time) {
 	if g == nil {
 		return
 	}
+	// No hold on chunk turns in maintenance mode (see wal_hold.go): the
+	// work that holds the gate here checkpoints by itself.
+	var size int64
+	if g.walHolding.Load() {
+		size = g.walSize()
+	}
 	g.mu.Lock()
 	g.maintRefs++
 	if until.After(g.maintUntil) {
 		g.maintUntil = until
 	}
+	var report func()
+	if g.walHold != nil {
+		report = g.endHoldLocked(size)
+	}
 	g.mu.Unlock()
+	if report != nil {
+		report()
+	}
 }
 
 func (g *writeGate) extendMaintenance(until time.Time) {

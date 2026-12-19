@@ -46,7 +46,8 @@ import (
 // While the gate is in maintenance mode the open path writes the WAL back
 // itself (CheckpointBulkWrite after an offline chunk, CheckpointFull at the
 // end, which fails the open if another checkpoint is running), so no hold
-// begins there either. Migrations before the server listens are not chunks.
+// begins there either, and one that is running ends when maintenance begins.
+// Migrations before the server listens are not chunks.
 //
 // What ends a hold. Nothing here polls and nothing sleeps. The reclaimer
 // tries once when the hold begins and again after each event that could have
@@ -258,13 +259,17 @@ func (g *writeGate) awaitWAL(ctx context.Context) error {
 		hold.waiting++
 		hold.writers = max(hold.writers, hold.waiting)
 		g.mu.Unlock()
+		var err error
 		select {
 		case <-hold.done:
 		case <-ctx.Done():
-			g.mu.Lock()
-			hold.waiting--
-			g.mu.Unlock()
-			return writerWaitError(ctx.Err())
+			err = writerWaitError(ctx.Err())
+		}
+		g.mu.Lock()
+		hold.waiting--
+		g.mu.Unlock()
+		if err != nil {
+			return err
 		}
 	}
 	return nil

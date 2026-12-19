@@ -45,8 +45,10 @@ type migration struct {
 	registered  bool
 	overrides   map[Dialect]string
 	sqliteApply func(context.Context, *sql.Tx) error
+	sqliteChunk func(context.Context, *sql.Tx, string) (string, bool, error)
 	pgApply     func(context.Context, *sql.Tx) error
 	pgChunk     func(context.Context, *sql.Tx, string) (string, bool, error)
+	pgTrigram   *upgradeIndex
 }
 
 var (
@@ -179,6 +181,38 @@ func RegisterPostgresApply(component string, version int, apply func(context.Con
 		}
 	}
 	panic("store: RegisterPostgresApply " + component + "/" + strconv.Itoa(version) + " is not registered")
+}
+
+// RegisterPostgresConcurrentTrigramIndex builds an optional pg_trgm index
+// after schema and data migrations, with a qualified operator class.
+func RegisterPostgresConcurrentTrigramIndex(component string, version int, name, definition string) {
+	regMu.Lock()
+	defer regMu.Unlock()
+	for i := range migrations {
+		m := &migrations[i]
+		if m.component == component && m.version == version && m.pgTrigram == nil {
+			m.pgTrigram = &upgradeIndex{name: name, definition: definition, optional: true}
+			return
+		}
+	}
+	panic("store: invalid concurrent trigram migration registration")
+}
+
+// RegisterSQLiteChunks binds a backfill whose cursor commits with each data page.
+func RegisterSQLiteChunks(component string, version int, chunk func(context.Context, *sql.Tx, string) (string, bool, error)) {
+	regMu.Lock()
+	defer regMu.Unlock()
+	for i := range migrations {
+		m := &migrations[i]
+		if m.component == component && m.version == version {
+			if chunk == nil || m.sqliteChunk != nil || m.sqliteApply != nil {
+				panic("store: invalid SQLite chunk registration")
+			}
+			m.sqliteChunk = chunk
+			return
+		}
+	}
+	panic("store: RegisterSQLiteChunks migration is not registered")
 }
 
 // RegisterPostgresChunks binds a resumable backfill. Each call advances from
@@ -432,7 +466,7 @@ func openSQLiteWithOptions(ctx context.Context, path string, opts Options) (*sql
 		}
 		dsn := sqliteFileURI(path) + "?mode=rw&cache=private&_txlock=immediate"
 		return openSQLitePool(dsn, sqliteIdleConns, false,
-			fmt.Sprintf("busy_timeout(%d)", writerBusyTimeout.Milliseconds()),
+			"busy_timeout(10000)",
 			fmt.Sprintf("cache_size(%d)", -cacheKiB),
 			"foreign_keys(1)",
 			fmt.Sprintf("journal_size_limit(%d)", journalSizeLimit),
@@ -695,6 +729,7 @@ func ApplyDeferredIndex(ctx context.Context, db *sql.DB, component string) error
 }
 
 func migrateSQLiteSteps(ctx context.Context, db *sql.DB, log *slog.Logger, progress func(Progress), steps []migration) error {
+	ctx = WithSQLiteBackgroundWriter(ctx)
 	if log == nil {
 		log = storeLog()
 	}
@@ -740,6 +775,12 @@ func migrateSQLiteSteps(ctx context.Context, db *sql.DB, log *slog.Logger, progr
 			stepStart = time.Now()
 		}
 		gate.extendMaintenance(time.Now().Add(maintenanceHold))
+		if m.sqliteChunk != nil {
+			if err := migrateSQLiteChunks(ctx, db, m); err != nil {
+				return fmt.Errorf("migration %s/%d: %w", m.component, m.version, err)
+			}
+			continue
+		}
 		tx, err := db.BeginTx(ctx, nil)
 		if err != nil {
 			return err

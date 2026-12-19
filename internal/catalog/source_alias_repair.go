@@ -256,6 +256,7 @@ func (c *Catalog) publishSourceAliases(ctx context.Context, writes []sourceAlias
 // RepairSourceAliases resumes the migration-96 backfill. Each transaction
 // advances the cursor with its alias and binding writes, so retries are safe.
 func (c *Catalog) RepairSourceAliases(ctx context.Context) error {
+	ctx = store.WithSQLiteBackgroundWriter(ctx)
 	// Keep the SQLite writer available between batches of binding moves.
 	const batchSize = 100
 	for {
@@ -265,7 +266,7 @@ func (c *Catalog) RepairSourceAliases(ctx context.Context) error {
 		if store.DialectOf(c.db) == store.Postgres {
 			opts = &sql.TxOptions{Isolation: sql.LevelRepeatableRead}
 		}
-		_, err := c.runWriteChunkWithOptions(ctx, 0, opts, func(ctx context.Context, tx *sql.Tx) error {
+		err := c.runWriteChunkWithOptions(ctx, opts, func(ctx context.Context, tx *sql.Tx) error {
 			if err := store.LockKey(ctx, store.DialectOf(c.db), tx, "catalog-alias-repair"); err != nil {
 				return err
 			}

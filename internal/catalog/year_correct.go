@@ -366,6 +366,7 @@ func (c *Catalog) enqueueMovieYear(key core.RatingKey) {
 }
 
 func (c *Catalog) startYearFetch(ctx context.Context, key core.RatingKey) bool {
+	ctx = store.WithBackgroundDB(ctx)
 	if c.yearInflightN.Load() >= yearFetchSlots {
 		return false
 	}

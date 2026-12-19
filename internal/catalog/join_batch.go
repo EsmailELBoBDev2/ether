@@ -126,7 +126,7 @@ func (b *joinBatch) flush(ctx context.Context, tx *sql.Tx, now int64) error {
 	}
 	for start := 0; start < len(keys); start += joinChunk {
 		part := keys[start:min(start+joinChunk, len(keys))]
-		if _, err := tx.ExecContext(ctx, `UPDATE catalog_titles SET fetched_at=? WHERE key IN (`+placeholders(len(part))+`)`, append([]any{now}, part...)...); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE catalog_titles SET fetched_at=? WHERE fetched_at<>? AND key IN (`+placeholders(len(part))+`)`, append([]any{now, now}, part...)...); err != nil {
 			return err
 		}
 	}

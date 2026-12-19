@@ -38,7 +38,7 @@ type backgroundDBKey struct{}
 
 // WithBackgroundDB marks work that can queue independently of requests.
 func WithBackgroundDB(ctx context.Context) context.Context {
-	return context.WithValue(ctx, backgroundDBKey{}, true)
+	return WithSQLiteBackgroundWriter(context.WithValue(ctx, backgroundDBKey{}, true))
 }
 
 func WorkDB(ctx context.Context, db *sql.DB) *sql.DB {
@@ -54,28 +54,6 @@ func BackgroundDB(db *sql.DB) *sql.DB {
 		return pools.(postgresWorkPools).background
 	}
 	return db
-}
-
-// BeginBackgroundWriteTx applies server-side limits for this writer
-// transaction. Other work on the pooled connection keeps its own settings.
-func BeginBackgroundWriteTx(ctx context.Context, db *sql.DB, opts *sql.TxOptions) (*sql.Tx, error) {
-	tx, err := db.BeginTx(ctx, opts)
-	if err != nil || DialectOf(db) != Postgres {
-		return tx, err
-	}
-	ms := writerBusyTimeout.Milliseconds()
-	if _, err := tx.ExecContext(ctx, fmt.Sprintf(
-		"SET LOCAL lock_timeout = %d; SET LOCAL statement_timeout = %d", ms, ms)); err != nil {
-		_ = tx.Rollback()
-		return nil, err
-	}
-	return tx, nil
-}
-
-// PostgresWriterTimedOut identifies a server-aborted lock wait or statement.
-func PostgresWriterTimedOut(err error) bool {
-	var pgErr interface{ SQLState() string }
-	return errors.As(err, &pgErr) && (pgErr.SQLState() == "55P03" || pgErr.SQLState() == "57014")
 }
 
 func postgresAuxPool(cfg *pgx.ConnConfig, name string, capacity int, opts ...stdlib.OptionOpenDB) *sql.DB {

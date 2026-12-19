@@ -252,13 +252,13 @@ func (c *Catalog) startHydration(ctx context.Context, refreshKey string, block b
 	} else {
 		bg, cancel = context.WithTimeout(bg, hydrateBudget)
 	}
+	if !block || noReadWait(ctx) {
+		bg = store.WithBackgroundDB(bg)
+	}
 	go func() {
 		defer c.background.Done()
 		defer cancel()
 		h.val, h.err = fetch(bg)
-		if canonicalTV && bg.Err() == nil && store.PostgresWriterTimedOut(h.err) {
-			h.err = errors.Join(core.ErrDetailPending, h.err)
-		}
 		if h.err != nil && bg.Err() == nil && !h.isPublished() && !errors.Is(h.err, core.ErrDetailPending) {
 			c.noteRefreshMiss(refreshKey, h.err)
 		}
@@ -348,7 +348,11 @@ func (c *Catalog) waitColdSeasonLoad(ctx context.Context, showID int64, joinDisc
 		}
 		job = &hydration{done: make(chan struct{})}
 		c.coldSeasonLoads[showID] = job
-		worker, cancel := c.publicationLifecycleContext(ctx)
+		loadCtx := ctx
+		if core.ColdPublicationWait(ctx) <= 0 || noReadWait(ctx) {
+			loadCtx = store.WithBackgroundDB(ctx)
+		}
+		worker, cancel := c.publicationLifecycleContext(loadCtx)
 		worker = context.WithValue(worker, waitBudgetKey{}, struct{}{})
 		go func() {
 			defer c.background.Done()
@@ -482,7 +486,7 @@ func (c *Catalog) loadSeasonsLater(ctx context.Context, showID int64, seasons []
 	job := &hydration{done: make(chan struct{})}
 	c.seasonLoading[showID] = job
 	c.hydrateMu.Unlock()
-	bg, cancel := c.publicationLifecycleContext(ctx)
+	bg, cancel := c.publicationLifecycleContext(store.WithBackgroundDB(ctx))
 	go func() {
 		defer c.background.Done()
 		defer cancel()

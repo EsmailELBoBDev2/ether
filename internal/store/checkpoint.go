@@ -214,17 +214,14 @@ func tryReclaimWAL(ctx context.Context, conn *sql.Conn, version int64) (bool, er
 		return false, err
 	}
 	defer func() {
-		if _, err := conn.ExecContext(context.WithoutCancel(ctx), fmt.Sprintf(`PRAGMA busy_timeout=%d`, writerBusyTimeout.Milliseconds())); err != nil {
+		if _, err := conn.ExecContext(context.WithoutCancel(ctx), `PRAGMA busy_timeout=10000`); err != nil {
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
 	}()
-	select {
-	case gate.slot <- struct{}{}:
-		gate.held()
-		defer gate.release()
-	default:
+	if !gate.tryAcquire() {
 		return false, nil
 	}
+	defer gate.release()
 	var current int64
 	if err := conn.QueryRowContext(ctx, `PRAGMA data_version`).Scan(&current); err != nil || version != current {
 		return false, err
@@ -260,7 +257,7 @@ func TruncateWAL(ctx context.Context, db *sql.DB, wait time.Duration) (bool, err
 	if _, err := conn.ExecContext(ctx, fmt.Sprintf(`PRAGMA busy_timeout=%d`, wait.Milliseconds())); err != nil {
 		return false, err
 	}
-	defer conn.ExecContext(context.WithoutCancel(ctx), fmt.Sprintf(`PRAGMA busy_timeout=%d`, writerBusyTimeout.Milliseconds()))
+	defer conn.ExecContext(context.WithoutCancel(ctx), `PRAGMA busy_timeout=10000`)
 	busy, _, _, err := walCheckpoint(ctx, conn, "TRUNCATE")
 	if err != nil && strings.Contains(err.Error(), "SQLITE_BUSY") {
 		return false, nil

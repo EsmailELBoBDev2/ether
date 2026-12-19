@@ -177,7 +177,7 @@ func (c *Catalog) fetchCrowd(ctx context.Context, key core.RatingKey, pages int)
 // storeCrowd mirrors a fetched list's titles and stores the list.
 func (c *Catalog) storeCrowd(ctx context.Context, key core.RatingKey, titles []core.Title, pages int) error {
 	write := c.crowdWrite(key, titles, pages)
-	return c.upsertSummaryChunks(ctx, write.items, 0, write.after)
+	return c.upsertSummaryChunks(ctx, write.items, write.after)
 }
 
 // crowdExtra includes recommendations in the enclosing detail transaction.

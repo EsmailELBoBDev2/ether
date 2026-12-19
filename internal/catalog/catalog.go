@@ -118,7 +118,7 @@ CREATE INDEX catalog_titles_episode_global_aired ON catalog_titles(released_ts D
 	store.Register("catalog", 15, `CREATE TABLE catalog_alt_titles (key INTEGER NOT NULL, title TEXT NOT NULL, PRIMARY KEY(key, title));`)
 	// content_rating_source records where content_rating came from; see
 	// rating.go. content_rating_rank now holds contentrating.Level, re-ranked
-	// once at startup (rankRatings).
+	// once by the child rating projection migration.
 	store.Register("catalog", 19, `ALTER TABLE catalog_titles ADD COLUMN content_rating_source TEXT NOT NULL DEFAULT '';`)
 	// release_known is 1 when released_ts is a real Unix instant and 0 when
 	// the date is unknown. Zero stays the unknown sentinel: a date before
@@ -343,10 +343,8 @@ type Catalog struct {
 	publicationLifecycle context.Context
 	stopPublications     context.CancelFunc
 	retier               retierWorker
-	syncBatch            atomic.Int64 // adaptive sync write batch (sync.go nextSyncBatch)
 	syncContend          atomic.Int32 // consecutive sync attempts ended by write contention (sync.go)
 	detailWrites         detailWrites // batched detail writes (detail_writer.go)
-	holds                writeHolds   // background batch sizes by measured hold (write_hold.go)
 	ftsFold              bool         // bulk writes fold new rows into the title FTS (fts_fold.go)
 	personFold           bool         // and new credits into person names (fts_fold.go)
 	xtreamBatch          bool         // PostgreSQL trigger supports publishing reserved IDs in bulk
@@ -432,13 +430,12 @@ type Catalog struct {
 	rankReady atomic.Bool
 	// titleIndexesSwapped is set once popularity left the title indexes
 	// (titleidx.go).
-	titleIndexesSwapped     atomic.Bool
-	clientSortPending       atomic.Bool
-	unicodeFoldIndexesReady atomic.Bool
-	onStatusChange          func(progressOnly bool)
-	onSyncEvent             func(SyncEvent)
-	onTitlesAdded           func([]core.Title)
-	onMetadataError         func(MetadataErrorEvent)
+	titleIndexesSwapped atomic.Bool
+	clientSortPending   atomic.Bool
+	onStatusChange      func(progressOnly bool)
+	onSyncEvent         func(SyncEvent)
+	onTitlesAdded       func([]core.Title)
+	onMetadataError     func(MetadataErrorEvent)
 }
 
 // SyncEvent describes a catalogue sync lifecycle transition.

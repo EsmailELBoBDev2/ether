@@ -1,0 +1,178 @@
+package pluginitems
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/plugins"
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+const pluginProjectionRepair = "plugin_item_projection_repair"
+
+func init() {
+	const component = pluginProjectionRepair
+	store.RegisterAfterVersion(component, 1, "pluginitems", reindexCursorMigrationVersion)
+	store.RegisterAfterVersion(component, 1, "plugin_parent_leaf_repair", 1)
+	store.Register(component, 1, "")
+	store.RegisterSQLiteChunks(component, 1, func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+		return repairPluginProjectionChunk(ctx, tx, false, cursor)
+	})
+	store.RegisterPostgresChunks(component, 1, func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+		return repairPluginProjectionChunk(ctx, tx, true, cursor)
+	})
+}
+
+type projectionRepairCursor struct {
+	Plugin, Kind, Item string
+	Orphans            bool
+}
+
+func repairPluginProjectionsTx(ctx context.Context, tx *sql.Tx, isPG bool) error {
+	for cursor := ""; ; {
+		next, done, err := repairPluginProjectionChunk(ctx, tx, isPG, cursor)
+		if err != nil || done {
+			return err
+		}
+		cursor = next
+	}
+}
+
+func repairPluginProjectionChunk(ctx context.Context, tx *sql.Tx, isPG bool, cursor string) (string, bool, error) {
+	var pos projectionRepairCursor
+	if cursor != "" {
+		if err := json.Unmarshal([]byte(cursor), &pos); err != nil {
+			return cursor, false, err
+		}
+	}
+	advance := func() (string, bool, error) {
+		next, err := json.Marshal(pos)
+		return string(next), false, err
+	}
+	missing := `NOT EXISTS (SELECT 1 FROM plugin_item_fts f WHERE f.rowid=plugin_items.seq)
+		AND (trim(title)<>'' OR fields<>'{}')`
+	if isPG {
+		missing = `title_fold IS NULL OR (search_tsv=''::tsvector AND (title<>'' OR fields<>'{}'))`
+	}
+	if pos.Orphans {
+		next, done, err := repairOrphanProjectionChunk(ctx, tx, isPG, pos.Item, missing)
+		if err != nil || done {
+			return cursor, done, err
+		}
+		pos.Item = next
+		return advance()
+	}
+
+	query := `SELECT plugin_id,kind_key,library_id,decl,fts_version FROM plugin_kinds`
+	var args []any
+	if cursor != "" {
+		op := ">"
+		if pos.Item != "" {
+			op = ">="
+		}
+		query += ` WHERE (plugin_id,kind_key)` + op + ` (?,?)`
+		args = append(args, pos.Plugin, pos.Kind)
+	}
+	query += ` ORDER BY plugin_id,kind_key LIMIT 1`
+	if isPG {
+		query += " FOR UPDATE"
+	}
+	var k pendingKindRow
+	var lib, version int64
+	err := tx.QueryRowContext(ctx, query, args...).Scan(&k.pluginID, &k.kindKey, &lib, &k.declJSON, &version)
+	if errors.Is(err, sql.ErrNoRows) {
+		pos = projectionRepairCursor{Orphans: true}
+		return advance()
+	}
+	if err != nil {
+		return cursor, false, err
+	}
+	if pos.Plugin != k.pluginID || pos.Kind != k.kindKey {
+		pos = projectionRepairCursor{Plugin: k.pluginID, Kind: k.kindKey}
+	}
+	k.libraryID = core.LibraryID(lib)
+	var decl plugins.MediaKindMeta
+	if err := json.Unmarshal([]byte(k.declJSON), &decl); err != nil {
+		// As with the legacy repair, an unreadable declaration does not
+		// block healthy plugin kinds from upgrading.
+		pos.Item = ""
+		return advance()
+	}
+	var candidate string
+	var fields []any
+	if version >= currentFTSVersion {
+		candidate = " AND (" + missing
+		for _, field := range decl.Fields {
+			if isArtistStringField(field) {
+				fields = append(fields, field.Key)
+			}
+		}
+		if len(fields) != 0 {
+			candidate += ` OR EXISTS (SELECT 1 FROM plugin_item_fields f WHERE f.item_ref=plugin_items.item_ref
+				AND f.v_text<>'' AND f.v_int=0 AND f.field IN (` + store.Placeholders(len(fields)) + `))`
+		}
+		candidate += ")"
+	}
+	// Use the same presence lock and projection diff as item writes.
+	if err := lockFieldPresence(ctx, tx, isPG, k.libraryID); err != nil {
+		return cursor, false, err
+	}
+	_, next, done, write, err := planKindReindexChunk(ctx, tx, isPG, true, k.pluginID, k.kindKey, k.libraryID, decl, pos.Item, 64, candidate, fields)
+	if err != nil {
+		return cursor, false, err
+	}
+	if write != nil {
+		if err := write(ctx, tx); err != nil {
+			return cursor, false, err
+		}
+		dialect := store.SQLite
+		if isPG {
+			dialect = store.Postgres
+		}
+		if err := maintainShelfAdmissions(ctx, tx, dialect, k.libraryID); err != nil {
+			return cursor, false, err
+		}
+	}
+	pos.Item = next
+	if done {
+		if version < currentFTSVersion {
+			if err := saveKindReindexProgress(ctx, tx, k.pluginID, k.kindKey, "", true); err != nil {
+				return cursor, false, err
+			}
+		}
+		pos.Item = ""
+	}
+	return advance()
+}
+
+func repairOrphanProjectionChunk(ctx context.Context, tx *sql.Tx, isPG bool, cursor, missing string) (string, bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT item_ref,seq,library_id,title FROM plugin_items WHERE item_ref>? AND (`+missing+`)
+		AND NOT EXISTS (SELECT 1 FROM plugin_kinds k WHERE k.plugin_id=plugin_items.plugin_id AND k.kind_key=plugin_items.kind_key)
+		ORDER BY item_ref LIMIT 64`, cursor)
+	if err != nil {
+		return cursor, false, err
+	}
+	var batch []reindexFTSWrite
+	for rows.Next() {
+		var r reindexFTSWrite
+		if err := rows.Scan(&r.itemRef, &r.seq, &r.libraryID, &r.title); err != nil {
+			rows.Close()
+			return cursor, false, err
+		}
+		batch = append(batch, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return cursor, false, err
+	}
+	if len(batch) == 0 {
+		return cursor, true, nil
+	}
+	if err := writeReindexFTS(ctx, tx, isPG, batch); err != nil {
+		return cursor, false, err
+	}
+	return batch[len(batch)-1].itemRef, false, nil
+}

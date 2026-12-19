@@ -327,7 +327,10 @@ func prepareUpsertChunk(ctx context.Context, q queryer, kind KindRecord, chunk [
 	var parentTally *parentTallyTracker
 	if len(kind.Decl.Levels) >= 2 && kind.LibraryID > 0 {
 		leafLevels := kind.Decl.LeafLevels()
-		parentTally = newParentTallyTracker(q, kind.LibraryID, leafLevels, existing)
+		parentTally, err = newParentTallyTracker(ctx, q, kind, leafLevels, existing)
+		if err != nil {
+			return nil, err
+		}
 		primeParentRefs := make([]core.ItemRef, 0, len(chunk))
 		primeLeafRefs := make([]core.ItemRef, 0, len(chunk))
 		for i := range chunk {

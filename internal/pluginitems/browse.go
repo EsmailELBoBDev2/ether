@@ -521,6 +521,38 @@ func (s *Service) buildBrowsePlan(
 	}
 	driveFacetFromSort := q.ShelfPolicy == nil && shouldDriveFacetFromSortIndex(tally, col, kind, desc, defaultDesc, level, q.Levels, q.AnyLevel, limit)
 
+	viewerID := q.ViewerID
+	if viewerID <= 0 {
+		viewerID = core.CatalogViewerID(ctx)
+	}
+
+	// A shelf page asks the shelf index once whether it serves the page.
+	// The facet read below depends on the answer, so it may ask first.
+	var (
+		rank            TitleRankPolicy
+		admission       shelfAdmissionRead
+		admissionLoaded bool
+	)
+	if q.ShelfPolicy != nil {
+		rank = *q.ShelfPolicy
+		rank.ViewerID = viewerID
+		rank.LibraryPolicy = q.Policy
+		rank.ScopePolicy, rank.CollectionID = q.ScopePolicy, q.CollectionID
+		rank.ProbeGenreByItem = true
+	}
+	loadAdmission := func() error {
+		if admissionLoaded || q.ShelfPolicy == nil {
+			return nil
+		}
+		admissionLoaded = true
+		if !q.NoTotal || kind == "last_viewed" || kind == "field" || !slices.Contains(shelfRatingSorts, col) {
+			return nil
+		}
+		var err error
+		admission, err = s.shelfAdmissionForBrowse(ctx, q, rank, level, col, desc)
+		return err
+	}
+
 	var (
 		filterWhere       strings.Builder
 		filterArgs        []any
@@ -585,12 +617,23 @@ func (s *Service) buildBrowsePlan(
 					return browseQueryPlan{empty: true}, nil
 				}
 			}
-			if driverIdx >= 0 && q.ShelfPolicy != nil && shelfFacetWalksOrder(q, clauses, driverIdx, tally, parentRef, col, kind, desc, limit) {
-				// The facet is checked by key on the ordered walk, like the
-				// library's other filters.
-				driverIdx = -1
-				if shelfFacetWalkSeen != nil {
-					shelfFacetWalkSeen()
+			if driverIdx >= 0 && q.ShelfPolicy != nil {
+				// A page the shelf index serves reads the index, whatever the
+				// tally says. Its plan keeps the facet driver at every size, so
+				// a fallback read of the same plan reads only the matches.
+				if err := loadAdmission(); err != nil {
+					return browseQueryPlan{}, err
+				}
+				if admission.served && len(admission.cells) == 0 {
+					return browseQueryPlan{empty: true, viewerID: viewerID}, nil
+				}
+				if !admission.served && shelfFacetWalksOrder(q, clauses, driverIdx, tally, parentRef, col, kind, desc, limit) {
+					// The facet is checked by key on the ordered walk, like
+					// the library's other filters.
+					driverIdx = -1
+					if shelfFacetWalkSeen != nil {
+						shelfFacetWalkSeen()
+					}
 				}
 			}
 			if driverIdx >= 0 {
@@ -622,11 +665,6 @@ func (s *Service) buildBrowsePlan(
 		if !q.Hidden && (q.TabPolicy.HasPositiveViewerFilter() || q.Policy.HasPositiveViewerFilter()) {
 			driveFromFields = true
 		}
-	}
-
-	viewerID := q.ViewerID
-	if viewerID <= 0 {
-		viewerID = core.CatalogViewerID(ctx)
 	}
 
 	seqSQL, seqArgs := q.TabPolicy.PluginRatingCandidateSeqs(viewerID)
@@ -748,24 +786,14 @@ func (s *Service) buildBrowsePlan(
 			baseArgs = append(baseArgs, args...)
 		}
 	}
-	var admission shelfAdmissionRead
 	if q.ShelfPolicy != nil {
 		duration := positiveRankField(isPG, q.ShelfPolicy.DurationFields(), true)
 		popularity := positiveRankField(isPG, []string{"popularity", "fans", "listeners"}, false)
-		rank := *q.ShelfPolicy
-		rank.ViewerID = viewerID
-		rank.LibraryPolicy = q.Policy
-		rank.ScopePolicy, rank.CollectionID = q.ScopePolicy, q.CollectionID
-		rank.ProbeGenreByItem = true
-		if q.NoTotal && kind != "last_viewed" && kind != "field" && slices.Contains(shelfRatingSorts, col) {
-			var err error
-			admission, err = s.shelfAdmissionForBrowse(ctx, q, rank, level, col, desc)
-			if err != nil {
-				return browseQueryPlan{}, err
-			}
-			if admission.served && len(admission.cells) == 0 {
-				return browseQueryPlan{empty: true, viewerID: viewerID}, nil
-			}
+		if err := loadAdmission(); err != nil {
+			return browseQueryPlan{}, err
+		}
+		if admission.served && len(admission.cells) == 0 {
+			return browseQueryPlan{empty: true, viewerID: viewerID}, nil
 		}
 		if !admission.served && !q.Hidden && q.NoTotal && q.CollectionID == 0 && q.MemberRefs == nil && kind != "last_viewed" && kind != "field" {
 			for _, policy := range []*libraryfilter.Filter{q.TabPolicy, q.Policy} {

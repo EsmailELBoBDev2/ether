@@ -15,12 +15,36 @@ import (
 	"github.com/braedonsaunders/ether/internal/pluginitems"
 )
 
-type fallbackPluginItemsEntry struct {
-	once sync.Once
-	svc  *pluginitems.Service
+// lateClosers stops services an App builds on first use, after its
+// startup closers are fixed. App.Close runs them before the database
+// closes; a service built after Close is closed at once instead.
+type lateClosers struct {
+	mu     sync.Mutex
+	closed bool
+	fns    []func()
 }
 
-var fallbackPluginItemsMap sync.Map
+// add registers fn, or reports false when the App has already closed.
+func (l *lateClosers) add(fn func()) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		return false
+	}
+	l.fns = append(l.fns, fn)
+	return true
+}
+
+func (l *lateClosers) close() {
+	l.mu.Lock()
+	l.closed = true
+	fns := l.fns
+	l.fns = nil
+	l.mu.Unlock()
+	for i := len(fns) - 1; i >= 0; i-- {
+		fns[i]()
+	}
+}
 
 func (a *App) pluginItemsStore() *pluginitems.Service {
 	if a == nil || a.db == nil {
@@ -29,15 +53,18 @@ func (a *App) pluginItemsStore() *pluginitems.Service {
 	if a.pluginsRT != nil && a.pluginsRT.pluginitems != nil {
 		return a.pluginsRT.pluginitems
 	}
-	actual, _ := fallbackPluginItemsMap.LoadOrStore(a, &fallbackPluginItemsEntry{})
-	entry := actual.(*fallbackPluginItemsEntry)
-	entry.once.Do(func() {
+	a.fallbackItemsOnce.Do(func() {
 		svc, err := pluginitems.New(context.Background(), a.db, pluginitems.Options{Logger: a.log})
-		if err == nil {
-			entry.svc = svc
+		if err != nil {
+			return
 		}
+		if !a.lateClosers.add(svc.Close) {
+			svc.Close()
+			return
+		}
+		a.fallbackItems = svc
 	})
-	return entry.svc
+	return a.fallbackItems
 }
 
 func (a *App) isPluginLibraryActiveForCollections(ctx context.Context, lib core.Library) bool {

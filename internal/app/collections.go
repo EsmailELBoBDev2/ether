@@ -222,18 +222,10 @@ func (a *App) collectionCardPluginPolicy(ctx context.Context, viewer *core.User)
 				if err != nil {
 					return "", nil, err
 				}
-				grants = append(grants, "("+grantVisible+` AND EXISTS (
-					WITH RECURSIVE parents(ref,parent,depth) AS (
-					 SELECT i.item_ref,i.parent_ref,0
-					 UNION ALL SELECT item.item_ref,item.parent_ref,parents.depth+1
-					 FROM parents JOIN plugin_items item ON item.item_ref=parents.parent
-					 WHERE parents.depth<5 AND item.library_id=i.library_id
-					)
-					SELECT 1 FROM collections_plugin_members gm
-					WHERE gm.spec_id=? AND gm.shared=1 AND gm.plugin_id=i.plugin_id AND gm.kind_key=i.kind_key
-					AND (gm.token=p.token OR gm.token IN (SELECT ref FROM parents))))`)
+				grantMember, grantArg := a.collections.SharedPluginGrantMemberExists(grant.CollectionID, "i", "p")
+				grants = append(grants, "("+grantVisible+" AND "+grantMember+")")
 				grantArgs = append(grantArgs, bind...)
-				grantArgs = append(grantArgs, grant.CollectionID)
+				grantArgs = append(grantArgs, grantArg)
 			}
 		}
 		if len(grants) == 0 {

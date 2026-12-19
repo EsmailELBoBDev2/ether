@@ -10,6 +10,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
+	"github.com/braedonsaunders/ether/internal/state"
 	"github.com/braedonsaunders/ether/internal/store"
 	"golang.org/x/text/cases"
 )
@@ -191,20 +192,25 @@ func (s *Service) cardPrefixAdmission(ctx context.Context, viewer *core.User, ge
 		if err != nil {
 			return "", nil, err
 		}
+		var watchState *state.State
+		if cur, ok := s.stateDep().(*state.State); ok {
+			watchState = cur
+		}
+		watchJoin, watchArg := watchState.ViewerWatchLeftJoin("w", "cm.key", viewer.ID)
 		mode := "COALESCE(" + doc("releaseMode") + ",'')"
 		days := "COALESCE(" + store.JSONInt(d, "spec_json", "lookaheadDays") + ",0)"
 		predicates = append(predicates, `(build_hash<>'' AND EXISTS (
 			SELECT 1 FROM collections_plugin_members p
 			JOIN plugin_items i ON i.item_ref=p.item_ref
 			JOIN collections_members cm ON cm.spec_id=p.spec_id AND cm.pos=p.pos
-			LEFT JOIN state_watch w ON w.user_id=? AND w.rating_key=cm.key
+			`+watchJoin+`
 			WHERE p.spec_id=collections_specs.id AND `+catalog.CollectionCardPersonalPredicate(d, "p.shared")+`
 			AND (`+mode+` NOT IN ('mixed','upcoming') OR (
 				(i.released>0 OR `+mode+`='mixed') AND i.released<=?+86400*`+days+` AND
 				(`+mode+`<>'upcoming' OR i.released>?)))
 			AND (`+policy+`)))`)
 		now := s.now().Unix()
-		args = append(args, viewer.ID, now, now)
+		args = append(args, watchArg, now, now)
 		args = append(args, bind...)
 	}
 

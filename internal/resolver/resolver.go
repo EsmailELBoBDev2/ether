@@ -1529,6 +1529,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 	hasFailoverExclude := len(req.Exclude) > 0 || len(req.ExcludeReleases) > 0
 	hasExclude := hasFailoverExclude || len(req.SetAsideSlow) > 0
+	if len(req.ExcludeReleases) > 0 {
+		ctx = context.WithValue(ctx, excludedReleasesKey{}, req.ExcludeReleases)
+	}
 	if !hasExclude {
 		// This resolve may answer without ranking the whole pool (a feed or
 		// library hit, a pin); an older pool's revision must not outlive it.

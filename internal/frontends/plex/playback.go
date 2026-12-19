@@ -2173,31 +2173,52 @@ func browserUnavailable(pr *Request, err error) bool {
 }
 
 func (s *Server) writeDecisionFailure(w http.ResponseWriter, r *http.Request, ctx context.Context, pr *Request, t *frontend.Title, err error, p playRequest) {
+	// A decision for another listed version can fail while this client's
+	// admitted version is live (Plex apps can ask about each Media of the
+	// title they start). That failure answers this request only.
+	keep := s.liveOtherVersion(pr, &p)
+	if keep != "" {
+		s.log.Info("plex version decision failed; kept the admitted version", "key", p.key, "client", pr.ClientID,
+			"mediaIndex", p.mediaIndex, "mediaID", p.mediaID, "admitted", keep)
+	}
 	// A start for this session should receive the same failure without
-	// resolving the title again.
-	s.transcodes.fail(p.sessionID, pr.User.ID, pr.ClientID, p.key, err, s.now())
+	// resolving the title again, unless the session holds the live version.
+	if prior, ok := s.transcodes.get(p.sessionID); keep == "" || !ok || prior.playID != keep {
+		s.transcodes.fail(p.sessionID, pr.User.ID, pr.ClientID, p.key, err, s.now())
+	}
 	if p.refuseConversion {
 		if message := frontend.PlaybackWithoutConversionMessage(err, pr.Language); message != "" {
 			// Keep the legacy profile's HTTP 400 contract. The timeline can
 			// still explain the refusal in the viewer's language.
-			s.setTermination(trackID(pr.User.ID, pr.ClientID, pr.SessionID), message)
+			if keep == "" {
+				s.setTermination(trackID(pr.User.ID, pr.ClientID, pr.SessionID), message)
+			}
 			writeHTTPError(w, http.StatusBadRequest)
 			return
 		}
 	}
-	s.write(w, r, s.decisionError(ctx, pr, t, err, p))
+	s.write(w, r, s.decisionErrorFor(ctx, pr, t, err, p, keep == ""))
 }
 
 // decisionError is the decision response for a failed resolve: no Media,
 // and the reason in every *DecisionText so whichever field a client shows
 // carries the message instead of a spinner.
 func (s *Server) decisionError(ctx context.Context, pr *Request, t *frontend.Title, err error, p playRequest) *model.MediaContainer {
+	return s.decisionErrorFor(ctx, pr, t, err, p, true)
+}
+
+// decisionErrorFor builds the failed decision response. terminate also
+// queues the reason for the player's next timeline; it is false when the
+// failure must not end a version the same player already has live.
+func (s *Server) decisionErrorFor(ctx context.Context, pr *Request, t *frontend.Title, err error, p playRequest, terminate bool) *model.MediaContainer {
 	var profileErr *profileDecisionError
 	if errors.As(err, &profileErr) {
 		return profileErrorContainer(pr, p, profileErr)
 	}
 	msg := s.playbackMessageFor(pr, err)
-	s.setTermination(trackID(pr.User.ID, pr.ClientID, pr.SessionID), msg)
+	if terminate {
+		s.setTermination(trackID(pr.User.ID, pr.ClientID, pr.SessionID), msg)
+	}
 	mc := libraryContainer()
 	empty := webOSUnavailable(pr, err) || browserUnavailable(pr, err)
 	if t != nil {

@@ -77,10 +77,10 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 					}
 				}
 				if !s.resolverCfg().OneVersionPerResolution {
-					versions = dedupeVersionSlots(versions)
+					versions = dedupeVersionSlots(versions, true)
 				}
 			}
-			versions = labelEditionAuto(versions)
+			versions = labelEditionAuto(versions, positionalMenu(req))
 		} else {
 			versions = limitVersions(versions, limit)
 		}
@@ -135,7 +135,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 				break
 			}
 		}
-		return appendCachedEditionVersions(slots, cached), err
+		return appendCachedEditionVersions(slots, cached, positionalMenu(req)), err
 	}
 	if labels && core.LocalResponse(ctx) {
 		if req.Title == nil {
@@ -790,7 +790,7 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 		out = append(out, v)
 	}
 	if !onePerResolution {
-		out = dedupeVersionSlots(out)
+		out = dedupeVersionSlots(out, positionalMenu(req))
 	}
 	out = s.includeVideoCopyVersion(ctx, req, candidates, out, wanted, limit)
 	out = s.withEditionVersions(ctx, req, out, strictCandidates, candidates, profile, wanted, searchWarm, limit)
@@ -859,12 +859,16 @@ func sameVersionSlotRole(a, b core.ReleaseVariant) bool {
 		a.Release.SelectedFileScope() == b.Release.SelectedFileScope()
 }
 
-func dedupeVersionSlots(in []core.ReleaseVariant) []core.ReleaseVariant {
+// keepAutoRows (a positional menu) never folds a row into Auto. Auto can
+// move onto a listed file (a remembered pick, a resume source, the last Auto
+// play); removing that file's row would move every row behind it.
+func dedupeVersionSlots(in []core.ReleaseVariant, keepAutoRows bool) []core.ReleaseVariant {
 	out := in[:0]
 	for _, v := range in {
 		if v.Release.ID != "" && !strings.HasPrefix(v.Release.ID, core.VersionSelectorPrefix) {
 			at := slices.IndexFunc(out, func(prior core.ReleaseVariant) bool {
-				return prior.Release.ID != "" && !strings.HasPrefix(prior.Release.ID, core.VersionSelectorPrefix) &&
+				return !(keepAutoRows && prior.Auto) &&
+					prior.Release.ID != "" && !strings.HasPrefix(prior.Release.ID, core.VersionSelectorPrefix) &&
 					sameVersionSlotRole(prior, v) &&
 					sameReleaseFile(prior.Release, v.Release)
 			})
@@ -1318,7 +1322,8 @@ func (s *Service) slotPicksFromSaved(slots []versionSlot, ranked []candidate, au
 	// than refilling that slot with another (potentially unprobed) release.
 	// When a remembered choice moved into Auto from an explicit non-Auto slot,
 	// bind that original slot to the remembered release as well so admission
-	// stays consistent and dedupeVersionSlots folds the duplicate row.
+	// stays consistent and dedupeVersionSlots folds the duplicate row (a
+	// positional Plex menu keeps it, so the picked row keeps its position).
 	if titleVC != nil && titleVC.Release.ID != "" && titleVC.Release.ID == auto.ID && titleVC.Selector != "" {
 		if target, ok := parseVersionSlot(titleVC.Selector); ok && target.Kind != "auto" {
 			for i, slot := range slots {

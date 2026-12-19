@@ -56,7 +56,7 @@ func (s *Service) Variants(ctx context.Context, req core.ResolveRequest, max int
 	if err == nil {
 		versions = s.withMoreVersions(ctx, req, versions)
 		versions = s.presentResolvedAuto(ctx, req, versions)
-		versions = limitVersions(labelEditionAuto(versions), max)
+		versions = limitVersions(labelEditionAuto(versions, positionalMenu(req)), max)
 	}
 	return versions, err
 }

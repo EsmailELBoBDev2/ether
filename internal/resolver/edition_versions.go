@@ -8,7 +8,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
-const defaultEdition = "Theatrical"
+const defaultEdition = releaseparse.DefaultVersionEdition
 
 func menuEdition(rel core.Release) string {
 	if rel.ID == "" || core.IsAutoVersionSelector(rel.ID) || core.IsExplicitVersionSlotSelector(rel.ID) {
@@ -20,12 +20,29 @@ func menuEdition(rel core.Release) string {
 	return releaseparse.VersionEditionLabel(rel.Info.Edition)
 }
 
+// positionalMenu reports whether the client names a version by its position
+// in the list. Plex sends mediaIndex, and a Plex app can send a position it
+// kept from an earlier list. Such a menu never folds a row into Auto: Auto
+// moves with the ranking, the viewer's remembered pick and the last Auto
+// play, so every row behind it would move with it.
+func positionalMenu(req core.ResolveRequest) bool {
+	return req.Client.Protocol == "plex"
+}
+
 // withEditionVersions uses the ranked lists already assembled for this menu.
 // The viewer's profile supplies the first pick. A relaxable profile can fill
 // an edition that the strict profile could not offer.
+//
+// A positional (Plex) menu lists every edition as its own row, including the
+// edition Auto plays, so each cut keeps its row whichever cut Auto presents.
 func (s *Service) withEditionVersions(ctx context.Context, req core.ResolveRequest, versions []core.ReleaseVariant, strict, pool []candidate, profile core.QualityProfile, wanted []string, searchWarm bool, limit int) []core.ReleaseVariant {
 	if len(versions) == 0 || !versions[0].Auto || limit == 1 || req.Client.Download {
 		return versions
+	}
+	positional := positionalMenu(req)
+	first := 0
+	if positional {
+		first = 1
 	}
 	seen := make(map[string]bool)
 	var picks []core.Release
@@ -54,10 +71,10 @@ func (s *Service) withEditionVersions(ctx context.Context, req core.ResolveReque
 	for _, rel := range picks {
 		// An already-listed copy serves as this edition's choice. Keep its
 		// configured selector and any selected language or probe facts.
-		if i := slices.IndexFunc(versions, func(v core.ReleaseVariant) bool {
+		if i := slices.IndexFunc(versions[first:], func(v core.ReleaseVariant) bool {
 			return sameReleaseFile(v.Release, rel)
 		}); i >= 0 {
-			versions[i].EditionSlot = true
+			versions[first+i].EditionSlot = true
 			continue
 		}
 		missing = append(missing, rel)
@@ -88,16 +105,26 @@ func (s *Service) withEditionVersions(ctx context.Context, req core.ResolveReque
 			AboveProfileLimit: profile.MaxHeight > 0 && rel.Info.Height > profile.MaxHeight,
 		})
 	}
-	return labelEditionAuto(versions)
+	return labelEditionAuto(versions, positional)
 }
 
 // Auto's advertised source may change after the ranked menu was built,
 // for example on resume or when the last playback decision is known.
-func labelEditionAuto(versions []core.ReleaseVariant) []core.ReleaseVariant {
+// keepRows (a positional menu) labels Auto with its cut and keeps every
+// edition row in place, even the one for the file Auto now plays.
+func labelEditionAuto(versions []core.ReleaseVariant, keepRows bool) []core.ReleaseVariant {
 	if len(versions) == 0 || !versions[0].Auto {
 		return versions
 	}
 	auto := &versions[0]
+	if keepRows {
+		auto.EditionSlot = false
+		auto.MenuEdition = ""
+		if slices.ContainsFunc(versions[1:], func(v core.ReleaseVariant) bool { return v.MenuEdition != "" }) {
+			auto.MenuEdition = menuEdition(auto.Release)
+		}
+		return versions
+	}
 	// An overlay may have moved Auto onto a reserved edition source.
 	// Carry its edition onto Auto and keep just one row for that file.
 	choices := slices.DeleteFunc(versions[1:], func(v core.ReleaseVariant) bool {
@@ -124,15 +151,16 @@ func limitVersions(versions []core.ReleaseVariant, limit int) []core.ReleaseVari
 }
 
 // List responses project already-ranked edition choices from the detail
-// snapshot. A cold list read keeps the existing lightweight menu.
-func appendCachedEditionVersions(slots, cached []core.ReleaseVariant) []core.ReleaseVariant {
+// snapshot. A cold list read keeps the existing lightweight menu. keepRows
+// (a positional menu) never lets Auto stand in for an edition row.
+func appendCachedEditionVersions(slots, cached []core.ReleaseVariant, keepRows bool) []core.ReleaseVariant {
 	for _, version := range cached {
 		if version.MenuEdition == "" {
 			continue
 		}
 		i := slices.IndexFunc(slots, func(v core.ReleaseVariant) bool {
 			return v.Auto && version.Auto || v.ID == version.ID ||
-				(version.EditionSlot && sameReleaseFile(v.Release, version.Release))
+				(version.EditionSlot && !(keepRows && v.Auto) && sameReleaseFile(v.Release, version.Release))
 		})
 		switch {
 		case i >= 0:

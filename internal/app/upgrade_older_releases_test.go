@@ -493,8 +493,11 @@ func applyReleasePostgres(t *testing.T, q sqlQuery, release string) {
 	if _, err := q.ExecContext(ctx, string(dump)); err != nil {
 		t.Fatalf("create the %s schema: %v", release, err)
 	}
+	// Byte order, as sortedKeys sorts the backup's components, whatever the
+	// database's collation: under en_US "playbackcontinuity" sorts before
+	// "playback_index".
 	var levels string
-	if err := q.QueryRowContext(ctx, `SELECT COALESCE(string_agg(component||'='||version, ' ' ORDER BY component),'')
+	if err := q.QueryRowContext(ctx, `SELECT COALESCE(string_agg(component||'='||version, ' ' ORDER BY component COLLATE "C"),'')
 		FROM (SELECT component, MAX(version) AS version FROM schema_migrations GROUP BY component) AS applied`).Scan(&levels); err != nil {
 		t.Fatal(err)
 	}

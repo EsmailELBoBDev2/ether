@@ -212,10 +212,13 @@ func sqlMatchRatings(ratingExpr, rankExpr string, values []string) (string, []an
 	return "(" + strings.Join(parts, " OR ") + ")", vals
 }
 
+// Changing the numbering requires a new scale migration that converts the
+// stored ranks, including old and new bands whose numbers overlap.
+const ratingScaleVersion = ratingScaleV3
+
+var ratingLevels = strconv.Itoa(ratingScaleVersion) // spelling used by legacy catalog_meta rows
+
 const (
-	// ratingLevels versions content_rating_rank's numbering (contentrating
-	// levels). Raising it requires a registered rating projection migration.
-	ratingLevels = "3"
 	// ratingModel versions the background TMDB rating selection sweep.
 	ratingModel         = "1"
 	ratingModelKey      = "content_rating_model"
@@ -224,13 +227,30 @@ const (
 	ratingRankBatchSize = 500
 )
 
-// rankRatings recomputes content_rating_rank from content_rating and
-// enforcement_rating for every row when content_rating_ranked is missing or
-// older than ratingLevels. On migrated databases catalog_child_rating_projection/1
-// has already stamped ratingLevels so this returns immediately.
+// rankRatings trusts the current scale receipt unless a legacy marker
+// disagrees, or an indexed rank proves that the stored data has drifted.
 func (c *Catalog) rankRatings(ctx context.Context) error {
-	if c.getMeta(ctx, ratingRankedKey) == ratingLevels {
-		return nil
+	db := store.WorkDB(ctx, c.db)
+	var marker string
+	var applied bool
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE((SELECT v FROM catalog_meta WHERE k=?),''),
+		EXISTS(SELECT 1 FROM schema_migrations WHERE component=? AND version=?)`,
+		ratingRankedKey, ratingScaleComponent, ratingScaleVersion).Scan(&marker, &applied); err != nil {
+		return err
+	}
+	if marker == "" || marker == ratingLevels {
+		if applied {
+			var drift bool
+			if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_titles`+
+				c.indexedBy(ratingScaleV3DriftIndex)+` WHERE `+ratingScaleV3Drift+`)`).Scan(&drift); err != nil {
+				return err
+			}
+			if !drift {
+				return nil
+			}
+		} else if marker == ratingLevels {
+			return nil
+		}
 	}
 	for first := int64(math.MinInt64); ; {
 		last, count, err := c.rankRatingsBatch(ctx, first)
@@ -238,7 +258,10 @@ func (c *Catalog) rankRatings(ctx context.Context) error {
 			return err
 		}
 		if count < ratingRankBatchSize || last == math.MaxInt64 {
-			return c.setMeta(ctx, ratingRankedKey, ratingLevels)
+			// A receipt and a clean index are enough. Keep a marker an
+			// older binary left for rollback, but never create one.
+			_, err := db.ExecContext(ctx, `UPDATE catalog_meta SET v=? WHERE k=? AND v<>?`, ratingLevels, ratingRankedKey, ratingLevels)
+			return err
 		}
 		first = last + 1
 	}

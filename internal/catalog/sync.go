@@ -289,7 +289,7 @@ func (c *Catalog) MaintainWithRetry(ctx context.Context, retryAt time.Time) erro
 		_, err := c.RebuildRank(ctx)
 		errs = append(errs, err)
 	}
-	return errors.Join(append(errs, c.swapTitleIndexes(ctx))...)
+	return errors.Join(append(errs, c.swapTitleIndexes(ctx), c.buildDeferredKeywordFoldIndexes(ctx))...)
 }
 
 func (c *Catalog) refreshInterval() time.Duration {

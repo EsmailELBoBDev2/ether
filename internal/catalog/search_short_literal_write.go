@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"math"
+	"strings"
 )
 
 const shortLiteralBatch = 256
@@ -36,15 +37,15 @@ func (index shortLiteralIndex) indexKeys(ctx context.Context, tx *sql.Tx, keys .
 	if len(keys) == 0 {
 		return nil
 	}
-	_, _, err := index.writeRows(ctx, tx, index.pendingSelect()+
+	_, _, err := index.writeRows(ctx, tx, true, index.pendingSelect()+
 		" WHERE p."+index.pendingKey+" IN ("+placeholders(len(keys))+") ORDER BY p.id", keys...)
 	return err
 }
 
-// writeRows also consumes tombstones (a missing source row). The source
-// trigger has already removed their FTS entries. Read and write under the
-// same SQLite transaction so a concurrent raw write cannot lose invalidation.
-func (index shortLiteralIndex) writeRows(ctx context.Context, tx *sql.Tx, query string, args ...any) (int, int64, error) {
+// writeRows writes FTS documents and can consume invalidations, including
+// tombstones whose FTS entries the source trigger already removed. Read and
+// write in the same transaction so a concurrent raw write cannot lose invalidation.
+func (index shortLiteralIndex) writeRows(ctx context.Context, tx *sql.Tx, drainPending bool, query string, args ...any) (int, int64, error) {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return 0, 0, err
@@ -86,14 +87,29 @@ func (index shortLiteralIndex) writeRows(ctx context.Context, tx *sql.Tx, query 
 			return 0, 0, err
 		}
 	}
-	for start := 0; start < len(ids); start += shortLiteralBatch {
-		part := ids[start:min(start+shortLiteralBatch, len(ids))]
-		if _, err := tx.ExecContext(ctx, "DELETE FROM "+index.pending+
-			" WHERE id IN ("+placeholders(len(part))+")", part...); err != nil {
-			return 0, 0, err
+	if drainPending {
+		for start := 0; start < len(ids); start += shortLiteralBatch {
+			part := ids[start:min(start+shortLiteralBatch, len(ids))]
+			if _, err := tx.ExecContext(ctx, "DELETE FROM "+index.pending+
+				" WHERE id IN ("+placeholders(len(part))+")", part...); err != nil {
+				return 0, 0, err
+			}
 		}
 	}
 	return len(ids), lastID, nil
+}
+
+func (index shortLiteralIndex) writePage(ctx context.Context, tx *sql.Tx, nextID int64, drainPending bool) (int, int64, error) {
+	// Limit source rows before checking the FTS index, including rows
+	// indexed during the old bootstrap.
+	columns := "page.id"
+	for _, column := range strings.Split(index.fields, ",") {
+		columns += ",CASE WHEN f.rowid IS NULL THEN page." + column + " END"
+	}
+	query := "WITH page AS MATERIALIZED (SELECT " + index.id + " AS id," + index.fields + " FROM " + index.source +
+		" WHERE " + index.id + ">=? ORDER BY " + index.id + " LIMIT ?) " +
+		"SELECT " + columns + " FROM page LEFT JOIN " + index.fts + " f ON f.rowid=page.id ORDER BY page.id"
+	return index.writeRows(ctx, tx, drainPending, query, nextID, shortLiteralBatch)
 }
 
 // Each transaction advances the source key cursor or consumes a keyed
@@ -105,20 +121,7 @@ func migrateShortLiteralPage(ctx context.Context, tx *sql.Tx) (string, bool, err
 			return "", false, err
 		}
 		if nextID.Valid {
-			// Limit source rows before checking the FTS index, including
-			// rows indexed during the old bootstrap.
-			fields := []string{"title"}
-			if index.kind == shortLiteralTitle.kind {
-				fields = append(fields, "original_title")
-			}
-			columns := "page.id"
-			for _, column := range fields {
-				columns += ",CASE WHEN f.rowid IS NULL THEN page." + column + " END"
-			}
-			query := "WITH page AS MATERIALIZED (SELECT " + index.id + " AS id," + index.fields + " FROM " + index.source +
-				" WHERE " + index.id + ">=? ORDER BY " + index.id + " LIMIT ?) " +
-				"SELECT " + columns + " FROM page LEFT JOIN " + index.fts + " f ON f.rowid=page.id ORDER BY page.id"
-			n, last, err := index.writeRows(ctx, tx, query, nextID.Int64, shortLiteralBatch)
+			n, last, err := index.writePage(ctx, tx, nextID.Int64, true)
 			if err != nil {
 				return "", false, err
 			}
@@ -129,7 +132,7 @@ func migrateShortLiteralPage(ctx context.Context, tx *sql.Tx) (string, bool, err
 			}
 			return fmt.Sprintf("index:%d:%d", index.kind, nextID.Int64), false, err
 		}
-		n, last, err := index.writeRows(ctx, tx, index.pendingSelect()+" ORDER BY p.id LIMIT ?", shortLiteralBatch)
+		n, last, err := index.writeRows(ctx, tx, true, index.pendingSelect()+" ORDER BY p.id LIMIT ?", shortLiteralBatch)
 		if err != nil || n > 0 {
 			return fmt.Sprintf("pending:%d:%d", index.kind, last), false, err
 		}
@@ -137,11 +140,18 @@ func migrateShortLiteralPage(ctx context.Context, tx *sql.Tx) (string, bool, err
 	return "", true, nil
 }
 
-func migrateShortLiteralIndex(ctx context.Context, tx *sql.Tx) error {
-	for {
-		_, done, err := migrateShortLiteralPage(ctx, tx)
-		if done || err != nil {
-			return err
+func restoreShortLiteralIndex(ctx context.Context, tx *sql.Tx) error {
+	for _, index := range []shortLiteralIndex{shortLiteralTitle, shortLiteralAlt} {
+		for nextID := int64(math.MinInt64); ; {
+			n, last, err := index.writePage(ctx, tx, nextID, false)
+			if err != nil {
+				return err
+			}
+			if n < shortLiteralBatch || last == math.MaxInt64 {
+				break
+			}
+			nextID = last + 1
 		}
 	}
+	return nil
 }

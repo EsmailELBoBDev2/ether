@@ -719,6 +719,9 @@ func New(db *sql.DB, client TMDB, cfg config.Catalog, log *slog.Logger, opts ...
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := c.rankRatings(ctx); err != nil {
+		return nil, err
+	}
 	ownerCollectionLabels, err := sharefilter.OwnerCollectionsAvailable(ctx, db)
 	if err != nil {
 		return nil, err

@@ -569,14 +569,16 @@ func redactProxyError(err error, proxy *url.URL) string {
 }
 
 // resolveExtra returns an extra's playable input; a pre-roll is its
-// converted local MP4.
+// converted local MP4. It is a local file, not a URL: a URL input goes
+// through the extras proxy check, which would skip the probe and refuse
+// the transcode start whenever trailers are routed through a proxy.
 func (s *Server) resolveExtra(ctx context.Context, e frontend.ExtraClip) (frontend.ResolvedExtra, error) {
 	if e.Source == prerollSource {
 		clip, ok := s.prerollsClip(ctx, e.Key)
 		if !ok {
 			return frontend.ResolvedExtra{}, frontend.ErrNotFound
 		}
-		return frontend.ResolvedExtra{URL: clip.Path, Container: "mp4"}, nil
+		return frontend.ResolvedExtra{LocalPath: clip.Path, Container: "mp4"}, nil
 	}
 	return s.extrasResolve(ctx, e)
 }

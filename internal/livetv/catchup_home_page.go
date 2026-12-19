@@ -3,10 +3,9 @@ package livetv
 import (
 	"context"
 	"encoding/json"
-	"strings"
+	"slices"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -59,33 +58,40 @@ func (h liveTVHost) catchUpHomePage(ctx context.Context, viewer *core.User, q fr
 	policy = "(" + key + "=0 OR (" + policy + "))"
 	window := `p.source_id=` + guideStorageFor("a.source") + ` AND p.channel_id=a.guide AND p.start_ms>=a.earliest`
 	eligible := catchUpGuidePredicate(dialect) + " AND " + policy
-	rating := guideItemRating(dialect)
-	for _, cap := range []string{viewer.MaxContentRating, view.policy.MaxRating} {
-		if strings.TrimSpace(cap) == "" {
-			continue
-		}
-		// An airing with no certification inherits the policy of the
-		// channel already admitted into archive. A certification supplied
-		// by the guide takes precedence and can tighten that policy.
-		eligible += " AND (COALESCE(" + rating + ",'')='' OR " + h.s.catchUpRated(ctx, dialect, rating) + ")"
-		policyArgs = append(policyArgs, int(contentrating.EnforceLevelOf(cap)))
-	}
+	// The airings a page is chosen from, and what narrows them before the
+	// viewer's policy does.
+	airings, started := `archive a JOIN livetv_programmes p ON `+window, ""
 	args := []any{string(archive)}
+	if q.InProgress {
+		channelID := `substr(w.programme_id,1,LENGTH(w.programme_id)-1-LENGTH(CAST(w.start_ms AS TEXT)))`
+		airings = `livetv_catchup_watch w
+			JOIN archive a ON a.id=` + channelID + `
+			JOIN livetv_programmes p ON ` + window + ` AND p.start_ms=w.start_ms`
+		started = `w.user_id=? AND w.offset_ms>0 AND `
+		args = append(args, viewer.ID)
+	}
+	rating := guideItemRating(dialect)
+	caps, capArgs, err := h.s.catchUpRatingCaps(ctx, rating, []string{viewer.MaxContentRating, view.policy.MaxRating}, func() ([]string, error) {
+		return h.s.readGuideRatings(ctx, `WITH archive(id,source,guide,earliest) AS (`+shelfChannelRows(dialect)+`)
+			SELECT DISTINCT `+rating+` FROM `+airings+` WHERE `+started+`p.end_ms<=? AND `+rating+`<>''`,
+			append(slices.Clone(args), now.UnixMilli())...)
+	})
+	if err != nil {
+		return page, err
+	}
+	eligible += caps
+	policyArgs = append(policyArgs, capArgs...)
 	kind := frontend.TypeEpisode
 	order := "start_ms DESC,airing" + idCollation
 	var selected string
 	switch {
 	case q.InProgress:
-		channelID := `substr(w.programme_id,1,LENGTH(w.programme_id)-1-LENGTH(CAST(w.start_ms AS TEXT)))`
-		selected = `SELECT a.id,p.data,w.last_viewed_ms,w.programme_id AS airing FROM livetv_catchup_watch w
-			JOIN archive a ON a.id=` + channelID + `
-			JOIN livetv_programmes p ON ` + window + ` AND p.start_ms=w.start_ms
-			WHERE w.user_id=? AND w.offset_ms>0 AND ` + eligible
-		args = append(args, viewer.ID)
+		selected = `SELECT a.id,p.data,w.last_viewed_ms,w.programme_id AS airing FROM ` + airings + `
+			WHERE ` + started + eligible
 		order = "last_viewed_ms DESC,airing DESC"
 	case q.Recursive:
 		selected = `SELECT a.id,p.data,p.start_ms,a.id || '-' || CAST(p.start_ms AS TEXT) AS airing
-			FROM archive a JOIN livetv_programmes p ON ` + window + ` WHERE ` + eligible
+			FROM ` + airings + ` WHERE ` + eligible
 	default:
 		kind = frontend.TypeShow
 		// Apply viewer admission before selecting the newest airing of each
@@ -93,7 +99,7 @@ func (h liveTVHost) catchUpHomePage(ctx context.Context, viewer *core.User, q fr
 		selected = `SELECT candidates.* FROM (
 			SELECT eligible.*, ROW_NUMBER() OVER (PARTITION BY title_key ORDER BY ` + order + `) AS rank_in_show
 			FROM (SELECT a.id,p.data,p.start_ms,p.title_key,a.id || '-' || CAST(p.start_ms AS TEXT) AS airing
-				FROM archive a JOIN livetv_programmes p ON ` + window + ` WHERE ` + eligible + `) eligible
+				FROM ` + airings + ` WHERE ` + eligible + `) eligible
 		) candidates WHERE rank_in_show=1`
 	}
 	args = append(args, now.UnixMilli())

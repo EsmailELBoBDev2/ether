@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -223,6 +224,80 @@ const (
 	ratingRankBatchSize = 500
 )
 
+// rankRatings recomputes content_rating_rank from content_rating and
+// enforcement_rating for every row when content_rating_ranked is missing or
+// older than ratingLevels. On migrated databases catalog_child_rating_projection/1
+// has already stamped ratingLevels so this returns immediately.
+func (c *Catalog) rankRatings(ctx context.Context) error {
+	if c.getMeta(ctx, ratingRankedKey) == ratingLevels {
+		return nil
+	}
+	for first := int64(math.MinInt64); ; {
+		last, count, err := c.rankRatingsBatch(ctx, first)
+		if err != nil {
+			return err
+		}
+		if count < ratingRankBatchSize || last == math.MaxInt64 {
+			return c.setMeta(ctx, ratingRankedKey, ratingLevels)
+		}
+		first = last + 1
+	}
+}
+
+// rankRatingsBatch reads at most one key range and commits only changed ranks.
+func (c *Catalog) rankRatingsBatch(ctx context.Context, first int64) (last int64, count int, err error) {
+	rows, err := store.WorkDB(ctx, c.db).QueryContext(ctx, `SELECT key, type, content_rating, enforcement_rating, content_rating_rank
+		FROM catalog_titles WHERE key>=? ORDER BY key LIMIT ?`, first, ratingRankBatchSize)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer rows.Close()
+	var values []string
+	var args []any
+	var keys []core.RatingKey
+	for rows.Next() {
+		var kind, display, enforcement string
+		var oldRank int
+		if err := rows.Scan(&last, &kind, &display, &enforcement, &oldRank); err != nil {
+			return 0, 0, err
+		}
+		count++
+		if (kind == "season" || kind == "episode") && display == "" && enforcement == "" {
+			values = append(values, "(CAST(? AS BIGINT),CAST(? AS TEXT),CAST(? AS TEXT),CAST(? AS INTEGER),1)")
+			args = append(args, last, display, enforcement, 0)
+			keys = append(keys, core.RatingKey(last))
+		} else if rank := titleRatingRank(display, enforcement); rank != oldRank {
+			values = append(values, "(CAST(? AS BIGINT),CAST(? AS TEXT),CAST(? AS TEXT),CAST(? AS INTEGER),0)")
+			args = append(args, last, display, enforcement, rank)
+			keys = append(keys, core.RatingKey(last))
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, 0, err
+	}
+	if len(values) == 0 {
+		return last, count, nil
+	}
+
+	// Match the labels observed by the read so a concurrent rating write
+	// keeps the rank it derived from its new labels, and preserve parent
+	// inheritance for unrated season and episode rows.
+	const target = "CASE WHEN page.inherit=0 THEN page.rank WHEN " + unratedChild + " AND " + noChildRatingOverride +
+		" THEN COALESCE(" + inheritRank + ",0) ELSE 0 END"
+	res, err := c.execTitleUpdate(ctx, keys, nil, `WITH page(key, display, enforcement, rank, inherit) AS (VALUES `+strings.Join(values, ",")+`)
+		UPDATE catalog_titles SET content_rating_rank=`+target+`
+		FROM page WHERE catalog_titles.key BETWEEN ? AND ? AND catalog_titles.key=page.key
+			AND content_rating=page.display AND enforcement_rating=page.enforcement
+			AND content_rating_rank<>(`+target+`)`, append(args, first, last)...)
+	if err != nil {
+		return 0, 0, err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		c.writeGen.Add(1)
+	}
+	return last, count, nil
+}
+
 // ratingsTMDB is the light TMDB surface for rating re-selection.
 // *tmdb.Client satisfies it.
 type ratingsTMDB interface {
@@ -290,6 +365,9 @@ func (c *Catalog) ratingsDone(ctx context.Context, tv bool) bool {
 }
 
 func (c *Catalog) refreshTypeRatings(ctx context.Context, src ratingsTMDB, tv bool, limit int) (int, error) {
+	if err := c.rankRatings(ctx); err != nil {
+		return 0, err
+	}
 	// The cursor is "model:key", so a new model starts from the beginning.
 	// A type with no cursor of its own starts from the shared one, which
 	// covered both types.

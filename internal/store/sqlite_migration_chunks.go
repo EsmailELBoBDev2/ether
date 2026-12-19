@@ -47,6 +47,12 @@ func migrateSQLiteChunk(ctx context.Context, db *sql.DB, m migration) (bool, err
 		if _, err := tx.ExecContext(ctx, `DELETE FROM schema_migration_progress WHERE component=? AND version=?`, m.component, m.version); err != nil {
 			return false, err
 		}
+		if err := analyseNewIndexes(ctx, tx); err != nil {
+			return false, err
+		}
+		if err := reloadSQLiteChunkStatistics(ctx, tx); err != nil {
+			return false, err
+		}
 	case next == cursor:
 		return false, fmt.Errorf("chunk did not advance its cursor")
 	default:
@@ -56,4 +62,25 @@ func migrateSQLiteChunk(ctx context.Context, db *sql.DB, m migration) (bool, err
 		}
 	}
 	return done, tx.Commit()
+}
+
+// reloadSQLiteChunkStatistics ensures every pooled SQLite connection —
+// including the connection committing this final chunk — reloads sqlite_stat1
+// rows written by earlier chunks in a chunked migration.
+func reloadSQLiteChunkStatistics(ctx context.Context, tx *sql.Tx) error {
+	var stats int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE name='sqlite_stat1'`).Scan(&stats); err != nil || stats == 0 {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DROP VIEW IF EXISTS store_statistics_reload`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE VIEW store_statistics_reload AS SELECT 1`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DROP VIEW store_statistics_reload`); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `ANALYZE sqlite_schema`)
+	return err
 }

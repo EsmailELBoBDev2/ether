@@ -355,6 +355,9 @@ func migrateUnicodeFoldIndex(ctx context.Context, tx *sql.Tx, spec unicodeFoldCo
 	if _, err := tx.ExecContext(ctx, def.SQL); err != nil {
 		return err
 	}
+	if err := analyzeUnicodeFoldIndex(ctx, tx, def.Name); err != nil {
+		return err
+	}
 	if !pending || spec.table != "catalog_titles" {
 		return nil
 	}
@@ -382,12 +385,35 @@ func migrateUnicodeFoldIndex(ctx context.Context, tx *sql.Tx, spec unicodeFoldCo
 	} else if !keep {
 		return nil // tierPrepareCopy will apply the saved definitions
 	}
-	ddl, err := retargetIndex(def.SQL, tierTempIndex+def.Name, table)
+	tempName := tierTempIndex + def.Name
+	ddl, err := retargetIndex(def.SQL, tempName, table)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, strings.Replace(ddl, "CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ", 1))
-	return err
+	if _, err := tx.ExecContext(ctx, strings.Replace(ddl, "CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ", 1)); err != nil {
+		return err
+	}
+	return analyzeUnicodeFoldIndex(ctx, tx, tempName)
+}
+
+func analyzeUnicodeFoldIndex(ctx context.Context, tx *sql.Tx, name string) error {
+	hasStat1, err := sqliteTableExists(ctx, tx, "sqlite_stat1")
+	if err != nil || !hasStat1 {
+		return err
+	}
+	var limit int
+	if err := tx.QueryRowContext(ctx, `PRAGMA analysis_limit`).Scan(&limit); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `PRAGMA analysis_limit=0`); err != nil {
+		return err
+	}
+	_, analyzeErr := tx.ExecContext(ctx, `ANALYZE "`+strings.ReplaceAll(name, `"`, `""`)+`"`)
+	_, restoreErr := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA analysis_limit=%d`, limit))
+	if analyzeErr != nil {
+		return analyzeErr
+	}
+	return restoreErr
 }
 
 type unicodeFoldCursor struct {

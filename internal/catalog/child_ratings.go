@@ -134,25 +134,28 @@ CREATE TRIGGER catalog_parent_rating_update AFTER UPDATE OF ` + parentRatingCols
 CREATE TRIGGER catalog_parent_rating_delete AFTER DELETE ON catalog_titles WHEN OLD.type='show' BEGIN ` + clearDeletedParentRating + ` END;`
 }
 
-// sqliteInheritRatings gives the unrated seasons and episodes a SQLite write
-// inserted or rewrote (?1, a JSON array of keys), and the children of shows
-// it inserted (?2), their series' rating rank. It is the set-based form of
-// the former INSERT triggers and runs as its own statement, so title INSERTs
-// do not carry the UPDATE cascade. Rows already holding the inherited rank
-// are not rewritten.
+// sqliteInheritRatings gives unrated seasons and episodes (?, a JSON array
+// of keys from sqliteInheritRatingsPending) their series' rating rank. It
+// is the set-based form of the former INSERT triggers and runs as its own
+// statement, so title INSERTs do not carry the UPDATE cascade. Rows already
+// holding the inherited rank are not rewritten.
 const sqliteInheritRatings = `UPDATE catalog_titles SET content_rating_rank=COALESCE(` + inheritRank + `,0)
- WHERE ` + sqliteInheritRatingsWhere
+ WHERE key IN (SELECT j.value FROM json_each(?) j) AND ` + sqliteInheritRatingsDue
 
-// sqliteInheritRatingsPending probes sqliteInheritRatings' predicate. Most
-// writes change no inherited rank (an unrated series, or children already
-// holding its rank); probing first keeps the UPDATE, which carries the
+// sqliteInheritRatingsPending lists the rows sqliteInheritRatings must
+// change among the seasons and episodes a SQLite write inserted or rewrote
+// (?1, a JSON array of keys) and the children of shows it inserted (?2).
+// Most writes change none (an unrated series, or children already holding
+// its rank); listing first keeps the UPDATE, which carries the
 // catalog_titles UPDATE triggers, out of each title write's prepared
-// statements.
-const sqliteInheritRatingsPending = `SELECT 1 FROM catalog_titles WHERE ` + sqliteInheritRatingsWhere + ` LIMIT 1`
+// statements. The written keys drive the lookup (CROSS JOIN keeps that
+// order): as a key IN (...) filter the planner scanned every unrated
+// season and episode, with two correlated lookups each, on every write.
+const sqliteInheritRatingsPending = `SELECT catalog_titles.key FROM (SELECT j.value AS k FROM json_each(?) j
+  UNION ALL SELECT c.key FROM json_each(?) s CROSS JOIN catalog_titles c WHERE c.show_key=s.value AND c.type IN ('season','episode')) w
+ CROSS JOIN catalog_titles WHERE catalog_titles.key=w.k AND ` + sqliteInheritRatingsDue
 
-const sqliteInheritRatingsWhere = `key IN (SELECT j.value FROM json_each(?) j
-  UNION ALL SELECT c.key FROM catalog_titles c WHERE c.show_key IN (SELECT s.value FROM json_each(?) s) AND c.type IN ('season','episode'))
- AND ` + unratedChild + ` AND ` + noChildRatingOverride + ` AND content_rating_rank IS NOT COALESCE(` + inheritRank + `,0)`
+const sqliteInheritRatingsDue = unratedChild + ` AND ` + noChildRatingOverride + ` AND content_rating_rank IS NOT COALESCE(` + inheritRank + `,0)`
 
 // sqliteRatingWrite collects the keys one SQLite catalogue write must pass
 // to sqliteInheritRatings.
@@ -230,16 +233,25 @@ func (w sqliteRatingWrite) apply(ctx context.Context, tx *sql.Tx) error {
 	if len(w.children) == 0 && len(w.shows) == 0 {
 		return nil
 	}
-	children, shows := int64JSON(w.children), int64JSON(w.shows)
-	var pending int
-	err := tx.QueryRowContext(ctx, sqliteInheritRatingsPending, children, shows).Scan(&pending)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
+	rows, err := tx.QueryContext(ctx, sqliteInheritRatingsPending, int64JSON(w.children), int64JSON(w.shows))
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, sqliteInheritRatings, children, shows)
+	var pending []int64
+	for rows.Next() {
+		var key int64
+		if err := rows.Scan(&key); err != nil {
+			rows.Close()
+			return err
+		}
+		pending = append(pending, key)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil || len(pending) == 0 {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, sqliteInheritRatings, int64JSON(pending))
 	return err
 }
 

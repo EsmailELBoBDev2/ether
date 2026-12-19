@@ -276,8 +276,7 @@ func (s *Service) searchStoredRoots(ctx context.Context, v *core.User, query str
 	if q.CountOnly {
 		limit = 0
 	}
-	ctx, cancel := frontend.SearchBudget(s.d.Search.withViewer(ctx, v))
-	defer cancel()
+	ctx = s.d.Search.withViewer(ctx, v)
 	authorizeLive := func(ctx context.Context, hits []core.Title) ([]core.Title, error) {
 		allowed, err := s.visibleCandidates(ctx, v, hits)
 		if err != nil {

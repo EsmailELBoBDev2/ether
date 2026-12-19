@@ -318,17 +318,21 @@ func (s Search) visibleCandidates(ctx context.Context, viewer *core.User, raw []
 // Find is an explicit search: catalogue rules the owner limited to browsing
 // do not apply, so those titles can still be found.
 func (s Search) Find(ctx context.Context, viewer *core.User, query string, types []core.MediaType, limit int) ([]core.Title, error) {
-	ctx, cancel := frontend.SearchBudget(ctx)
-	defer cancel()
+	// Local catalogue reads run to completion under the caller's context:
+	// a slow search must answer with its real results or fail, never with
+	// an empty page. Only the supplemental natural-language read keeps
+	// the short budget, since keyword results already answer without it.
 	items, err := s.findTitles(ctx, viewer, query, types, limit)
 	if s.Natural == nil || len(types) == 0 || strings.TrimSpace(query) == "" ||
 		catalog.IsExternalTitleSearch(query) || catalog.IsPersonIDSearch(query) || HasPersonOrTitleMatch(items) || namesTitle(query, items) {
 		return items, err
 	}
-	natural := frontend.StartSearchRead(ctx, func(ctx context.Context) []core.Title {
+	suppCtx, cancel := frontend.SearchBudget(ctx)
+	defer cancel()
+	natural := frontend.StartSearchRead(suppCtx, func(ctx context.Context) []core.Title {
 		return s.naturalTitles(ctx, viewer, query, types, limit)
 	})
-	found := frontend.ReadSearchResult(ctx, natural)
+	found := frontend.ReadSearchResult(suppCtx, natural)
 	if len(found) == 0 && err != nil {
 		return items, err
 	}
@@ -356,8 +360,6 @@ func (s Search) naturalTitles(ctx context.Context, viewer *core.User, query stri
 }
 
 func (s Search) findTitles(ctx context.Context, viewer *core.User, query string, types []core.MediaType, limit int) ([]core.Title, error) {
-	ctx, cancel := frontend.SearchBudget(ctx)
-	defer cancel()
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	if strings.TrimSpace(query) == "" || len(types) == 0 {
 		return nil, nil
@@ -425,12 +427,18 @@ func (s Search) findTitles(ctx context.Context, viewer *core.User, query string,
 	if !externalID {
 		catalog.RankTitleNames(query, items)
 	}
-	if len(items) == 0 && ctx.Err() == nil {
+	if len(items) == 0 {
+		// An abandoned or failed local read is an error, never an empty
+		// result: ReadSearchResult returns the zero read when ctx ends
+		// before the catalogue answers.
 		if local.err != nil {
 			return nil, local.err
 		}
 		if credited.err != nil {
 			return nil, credited.err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 	}
 	return items[:min(want, len(items))], nil
@@ -486,9 +494,12 @@ func IsDescriptiveQuery(query string, keyword []core.Title, aiAvailable bool) bo
 // Title searches return immediately without starting AI work; descriptive
 // queries wait up to DescriptiveSearchWaitBound and lead with AI items.
 func (s Search) Resolve(ctx context.Context, viewer *core.User, query string, types []core.MediaType, limit int, collections bool) (SearchResults, error) {
-	ctx, cancel := frontend.SearchBudget(ctx)
-	defer cancel()
+	// Keyword search runs under the caller's context to completion (see
+	// Find); descriptive, natural and static-collection reads are
+	// supplemental and keep the short budget below.
 	ctx = core.WithCatalogViewer(ctx, viewer)
+	suppCtx, suppCancel := frontend.SearchBudget(ctx)
+	defer suppCancel()
 	if catalog.IsExternalTitleSearch(query) {
 		s.flightGate().supersede(ctx, viewer, query)
 		items, err := s.findTitles(ctx, viewer, query, types, limit)
@@ -507,7 +518,7 @@ func (s Search) Resolve(ctx context.Context, viewer *core.User, query string, ty
 		}
 		var natural <-chan []core.Title
 		if s.Natural != nil {
-			natural = frontend.StartSearchRead(ctx, func(ctx context.Context) []core.Title {
+			natural = frontend.StartSearchRead(suppCtx, func(ctx context.Context) []core.Title {
 				return s.naturalTitles(ctx, viewer, query, types, limit)
 			})
 		}
@@ -517,11 +528,11 @@ func (s Search) Resolve(ctx context.Context, viewer *core.User, query string, ty
 				items      []core.Title
 				handled    bool
 			}
-			described := frontend.StartSearchRead(ctx, func(ctx context.Context) describedRead {
+			described := frontend.StartSearchRead(suppCtx, func(ctx context.Context) describedRead {
 				collection, items, handled, _ := s.resolveDescriptive(ctx, viewer, query, types, collections, true)
 				return describedRead{collection, items, handled}
 			})
-			ai := frontend.ReadSearchResult(ctx, described)
+			ai := frontend.ReadSearchResult(suppCtx, described)
 			if ai.handled {
 				out.Collection = ai.collection
 				out.CollectionSearch = true
@@ -529,7 +540,7 @@ func (s Search) Resolve(ctx context.Context, viewer *core.User, query string, ty
 			}
 		}
 		if natural != nil {
-			items := frontend.ReadSearchResult(ctx, natural)
+			items := frontend.ReadSearchResult(suppCtx, natural)
 			out.Items, _ = frontend.MergeSearchTitleIdentities(out.Items, items)
 		}
 		return out, nil
@@ -543,11 +554,11 @@ func (s Search) Resolve(ctx context.Context, viewer *core.User, query string, ty
 		err        error
 	}
 	readVibe := func() vibeRead {
-		ch := frontend.StartSearchRead(ctx, func(ctx context.Context) vibeRead {
+		ch := frontend.StartSearchRead(suppCtx, func(ctx context.Context) vibeRead {
 			collection, items, handled, err := s.Vibe.Find(ctx, viewer, query)
 			return vibeRead{collection, items, handled, err}
 		})
-		return frontend.ReadSearchResult(ctx, ch)
+		return frontend.ReadSearchResult(suppCtx, ch)
 	}
 	if collections && s.Vibe.Source != nil {
 		vibe := readVibe()
@@ -581,8 +592,6 @@ func (s Search) Resolve(ctx context.Context, viewer *core.User, query string, ty
 // For descriptive queries when AI is configured, it waits with the same bound
 // and returns AI items matching types ahead of keyword hits.
 func (s Search) Keyword(ctx context.Context, viewer *core.User, query string, types []core.MediaType, limit int) ([]core.Title, error) {
-	ctx, cancel := frontend.SearchBudget(ctx)
-	defer cancel()
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	if strings.TrimSpace(query) == "" {
 		return nil, nil
@@ -602,11 +611,13 @@ func (s Search) Keyword(ctx context.Context, viewer *core.User, query string, ty
 		s.flightGate().supersede(ctx, viewer, query)
 		return keyword, nil
 	}
-	described := frontend.StartSearchRead(ctx, func(ctx context.Context) []core.Title {
+	suppCtx, suppCancel := frontend.SearchBudget(ctx)
+	defer suppCancel()
+	described := frontend.StartSearchRead(suppCtx, func(ctx context.Context) []core.Title {
 		_, items, _, _ := s.resolveDescriptive(ctx, viewer, query, types, false, true)
 		return items
 	})
-	aiItems := frontend.ReadSearchResult(ctx, described)
+	aiItems := frontend.ReadSearchResult(suppCtx, described)
 	if len(aiItems) == 0 {
 		return keyword, nil
 	}

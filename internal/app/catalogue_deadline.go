@@ -253,10 +253,11 @@ func catalogueDeadlineRoute(surface string, r *http.Request) bool {
 	case "plex":
 		return path == "/library/sections" || strings.HasPrefix(path, "/library/sections/") ||
 			path == "/hubs" || strings.HasPrefix(path, "/hubs/") ||
+			path == "/library/search" || path == "/search" ||
 			(strings.HasPrefix(path, "/library/metadata/") && (strings.HasSuffix(path, "/children") || strings.HasSuffix(path, "/allLeaves")))
 	case "jellyfin", "emby":
 		path = mediaBrowserCataloguePath(surface, path)
-		return path == "userviews" || path == "items" || path == "items/latest" ||
+		return path == "userviews" || path == "items" || path == "items/latest" || path == "search/hints" ||
 			path == "items/resume" || path == "useritems/resume" || path == "shows/nextup" ||
 			(strings.HasPrefix(path, "items/") && strings.HasSuffix(path, "/similar")) ||
 			(strings.HasPrefix(path, "shows/") && (strings.HasSuffix(path, "/seasons") || strings.HasSuffix(path, "/episodes"))) ||
@@ -318,10 +319,17 @@ func catalogueRowSnapshotRoute(surface, path string) bool {
 func catalogueHomeRoute(surface, path string) bool {
 	switch surface {
 	case "plex":
-		return path == "/hubs" || strings.HasPrefix(path, "/hubs/")
+		// Search is interactive typing, not a bulk listing: it must use
+		// the reserved reader capacity and count as client activity so
+		// post-upgrade index builds yield to it. /library/search and
+		// /search previously matched no route here and queued on the
+		// shared read/write pool behind maintenance work.
+		return path == "/hubs" || strings.HasPrefix(path, "/hubs/") ||
+			path == "/library/search" || path == "/search" ||
+			strings.HasPrefix(path, "/library/sections/") && (strings.HasSuffix(path, "/search") || strings.HasSuffix(path, "/autocomplete"))
 	case "jellyfin", "emby":
 		path = mediaBrowserCataloguePath(surface, path)
-		return mediaBrowserLatestPath(path) || path == "userviews" ||
+		return mediaBrowserLatestPath(path) || path == "userviews" || path == "search/hints" ||
 			strings.HasSuffix(path, "/views") || strings.HasSuffix(path, "/resume") || path == "shows/nextup"
 	case "vela":
 		path = strings.TrimPrefix(path, "/vela/v0")

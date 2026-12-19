@@ -3177,8 +3177,7 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 		window = catalog.PersonSearchCandidateLimit
 		ctx = catalog.WithPersonSearchCandidates(ctx)
 	}
-	readCtx, cancelRead := frontend.SearchBudget(ctx)
-	defer cancelRead()
+	readCtx := ctx
 	findCtx, cand := readCtx, s.searchCandidates(ctx, v, q)
 	if cand != nil {
 		findCtx = core.WithSearchCandidates(findCtx, cand)

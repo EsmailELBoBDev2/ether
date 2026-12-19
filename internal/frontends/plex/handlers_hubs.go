@@ -3360,8 +3360,9 @@ func (s *Server) runSearch(ctx context.Context, pr *Request, query string, secti
 			}
 		}
 	}
-	readCtx, cancel := frontend.SearchBudget(ctx)
-	defer cancel()
+	// Local search reads run under the request context to completion: an
+	// expired short budget used to abandon them and answer empty.
+	readCtx := ctx
 	readPluginTitles := func(ctx context.Context) []frontend.Title {
 		return s.searchPluginTitles(ctx, pr, query, sectionID, limit)
 	}
@@ -3517,8 +3518,7 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	ctx = frontend.WithSearchPeopleLimit(ctx, max(64, limit*4))
-	readCtx, cancel := frontend.SearchBudget(ctx)
-	defer cancel()
+	readCtx := ctx
 	// People are searched beside titles; neither waits for the other.
 	peopleDone := make(chan peopleSearchResult, 1)
 	peopleCtx := frontend.WithSearchPeopleLimit(readCtx, max(64, limit*4))
@@ -3579,9 +3579,6 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 	// of its window as rows (frontend.SearchCandidates).
 	ctx = frontend.WithSearchClient(ctx, s.searchClientID(pr))
 	searchCtx, listDetails := s.hubSearchCandidates(frontend.WithSearchListFacts(ctx), pr.User)
-	deadline, _ := readCtx.Deadline()
-	searchCtx, stopSearch := context.WithDeadline(searchCtx, deadline)
-	defer stopSearch()
 	readPluginTitles := func(ctx context.Context) []frontend.Title {
 		return s.searchPluginTitles(ctx, pr, query, sectionID, fetch)
 	}
@@ -4043,8 +4040,7 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	r, leave := s.enterSearch(r, r.URL.Query().Get("query"))
 	defer leave()
 	ctx, pending := frontend.WithSearchPending(r.Context())
-	readCtx, cancel := frontend.SearchBudget(ctx)
-	defer cancel()
+	readCtx := ctx
 	pr := FromContext(ctx)
 	q := r.URL.Query()
 	query := q.Get("query")
@@ -4117,9 +4113,6 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	// or full cast). Request visibility-only candidate rows here and hydrate
 	// list facts only for the <= limit titles that survive final ranking.
 	searchCtx, listDetails := s.hubSearchCandidates(frontend.WithSearchListFacts(ctx), pr.User)
-	deadline, _ := readCtx.Deadline()
-	searchCtx, stopSearch := context.WithDeadline(searchCtx, deadline)
-	defer stopSearch()
 	var result frontend.SearchResults
 	var err error
 	if len(queryTypes) > 0 {

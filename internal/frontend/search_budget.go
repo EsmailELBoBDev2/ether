@@ -11,8 +11,11 @@ import (
 // SearchReadBudget leaves time in the one-second search target to render the response.
 const SearchReadBudget = 850 * time.Millisecond
 
-// SearchBudget shares a single cutoff across nested reads and leaves time
-// for the frontend to project and encode the selected page.
+// SearchBudget bounds supplemental search reads only (descriptive,
+// natural-language and static-collection lookups whose absence the keyword
+// results already answer for). Local catalogue search must not run under
+// it: an expired budget abandoned the catalogue read and the caller
+// answered with an empty result instead of the real one.
 func SearchBudget(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, SearchReadBudget)
 }

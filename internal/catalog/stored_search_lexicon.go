@@ -285,11 +285,35 @@ func (c *Catalog) finishStoredLexicon(ctx context.Context, tx *sql.Tx, dialect s
 	}
 }
 
+// StoredSearchWrite is one row a bulk loader wrote while the catalogue
+// triggers were suspended: a catalog_titles row, or, with Alternate set,
+// the catalog_alt_titles row (Key, Title).
+type StoredSearchWrite struct {
+	Key       core.RatingKey
+	Alternate bool
+	Title     string
+}
+
 // BackfillSQLiteStoredSearch indexes titles inserted by a bulk loader
 // that temporarily disabled the catalogue triggers. Replaying existing
 // titles is safe: postings retain their counters unless membership changes.
-func BackfillSQLiteStoredSearch(ctx context.Context, db *sql.DB) error {
+//
+// writes lists the loader's rows in the order it wrote them. The live
+// triggers number names in write order, and those IDs order a field's
+// names (which alternate titles make the search name limit), so the names
+// are numbered from writes first. Rows missing from writes are numbered
+// afterwards in key order. The checkpoint is left as the backfill found
+// it: the triggers it stands in for never move it.
+func BackfillSQLiteStoredSearch(ctx context.Context, db *sql.DB, writes []StoredSearchWrite) error {
 	c := &Catalog{db: db}
+	var last core.RatingKey
+	var pending int
+	if err := db.QueryRowContext(ctx, "SELECT last_key,pending FROM catalog_search_lexicon_progress WHERE id=1").Scan(&last, &pending); err != nil {
+		return err
+	}
+	if err := replaySQLiteLexemeWrites(ctx, db, writes); err != nil {
+		return err
+	}
 	if _, err := db.ExecContext(ctx, "UPDATE catalog_search_lexicon_progress SET last_key=0,pending=1 WHERE id=1"); err != nil {
 		return err
 	}
@@ -306,10 +330,58 @@ func BackfillSQLiteStoredSearch(ctx context.Context, db *sql.DB) error {
 		if err := tx.Commit(); err != nil {
 			return err
 		}
-		if err := store.CheckpointBulkWrite(ctx, db); err != nil || done {
+		if err := store.CheckpointBulkWrite(ctx, db); err != nil {
+			return err
+		}
+		if done {
+			break
+		}
+	}
+	if pending != 0 {
+		// An unfinished migration is now complete through the last key.
+		return nil
+	}
+	_, err := db.ExecContext(ctx, "UPDATE catalog_search_lexicon_progress SET last_key=? WHERE id=1", last)
+	return err
+}
+
+// replaySQLiteLexemeWrites inserts the names the live triggers would have
+// inserted for writes, in the same order, so they receive the same IDs.
+func replaySQLiteLexemeWrites(ctx context.Context, db *sql.DB, writes []StoredSearchWrite) error {
+	if len(writes) == 0 {
+		return nil
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE catalog_lexeme_replay(seq INTEGER PRIMARY KEY, key INTEGER NOT NULL, alternate TEXT)`); err != nil {
+		return err
+	}
+	const chunk = 300
+	for start := 0; start < len(writes); start += chunk {
+		part := writes[start:min(start+chunk, len(writes))]
+		args := make([]any, 0, 3*len(part))
+		for i, w := range part {
+			var alternate any
+			if w.Alternate {
+				alternate = w.Title
+			}
+			args = append(args, start+i+1, int64(w.Key), alternate)
+		}
+		q := "INSERT INTO temp.catalog_lexeme_replay(seq,key,alternate) VALUES " + strings.TrimSuffix(strings.Repeat("(?,?,?),", len(part)), ",")
+		if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 			return err
 		}
 	}
+	if _, err := tx.ExecContext(ctx, sqliteReplayLexemeInsert); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DROP TABLE temp.catalog_lexeme_replay`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // fillStoredLexiconBatch advances the progress row in the same transaction

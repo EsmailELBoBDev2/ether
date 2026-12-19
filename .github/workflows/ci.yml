@@ -167,6 +167,8 @@ jobs:
           - os: ubuntu-latest
             shard: app-upgrade
           - os: ubuntu-latest
+            shard: app-upgrade-constant
+          - os: ubuntu-latest
             shard: app-p
           - os: ubuntu-latest
             shard: app-p-section-budget
@@ -439,7 +441,12 @@ jobs:
             # the upgrade on each. With them, M-O hit the 20m cap in run
             # 50495855140; they run on their own runner with the same timeout.
             app-upgrade)
-              run_ci_check go test -race -timeout 20m ./internal/app -run '^Test(Upgrade|Online)'
+              run_ci_check go test -race -timeout 20m ./internal/app -run '^Test(Upgrade|Online)' -skip '^TestUpgradeWorkBeforeListeningIsConstant$'
+              ;;
+            # The constant-work guardrail seeds and upgrades two libraries
+            # (803s of the five guardrails' 1190s under -race locally).
+            app-upgrade-constant)
+              run_ci_check go test -race -timeout 20m ./internal/app -run '^TestUpgradeWorkBeforeListeningIsConstant$'
               ;;
             app-p)
               run_ci_check go test -race -timeout 20m ./internal/app -run '^TestP' -skip '^TestPrism|^TestPlexSectionAllQueryBudget$'

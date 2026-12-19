@@ -39,9 +39,14 @@ import (
 //   - v0.2.48: testdata/prism-upgrade, that release's own migration SQL.
 //   - v0.2.51 (released main 4588b989, the base the v0.3 line upgraded
 //     from): testdata/main-upgrade, likewise.
-//   - v0.3.0 and v0.3.5: the migration level each release recorded in the
-//     header of its logical backup (testdata/logical), built through this
-//     build's migrations up to that level, as beta7Library builds beta 7.
+//   - v0.3.0 and v0.3.5: on SQLite, the migration level each release
+//     recorded in the header of its logical backup (testdata/logical), built
+//     through this build's migrations up to that level, as beta7Library
+//     builds beta 7. On PostgreSQL, the schema the release's own code created
+//     (testdata/release-postgres): PostgreSQL checks what a migration names
+//     when it runs, and a migration edited since the release names what the
+//     release did not have yet (viewer_policy/1 names allowed_libraries,
+//     which auth/9 renamed from allowed_sections after v0.3.5).
 //   - v0.4.2-beta.7, on PostgreSQL (SQLite has its own test).
 
 type olderRelease struct {
@@ -62,13 +67,12 @@ func olderReleases() []olderRelease {
 				return ceilingLibrary(t, ceiling(t))
 			},
 			postgres: func(t *testing.T, url string) {
-				ctx := store.WithMigrationCeiling(context.Background(), ceiling(t))
-				db, _, err := store.OpenWith(ctx, store.Options{URL: url, Logger: quietLog()})
-				if err != nil {
-					t.Fatalf("create the %s schema: %v", name, err)
-				}
+				db := openPostgresURL(t, url)
 				defer db.Close()
-				seedInTx(t, db, func(q sqlQuery) { seedOlderLibrary(t, q, true) })
+				seedInTx(t, db, func(q sqlQuery) {
+					applyReleasePostgres(t, q, name)
+					seedOlderLibrary(t, q, true)
+				})
 			},
 		}
 	}
@@ -430,6 +434,22 @@ func postgresUpgradedSchema(t *testing.T, db *sql.DB) map[string]string {
 // knows. A component the release did not have is new to its database.
 func logicalBackupCeiling(t *testing.T, release string) map[string]int {
 	t.Helper()
+	released := logicalBackupLevels(t, release)
+	known := store.KnownMigrations()
+	ceiling := make(map[string]int, len(known))
+	for component, version := range known {
+		if released[component] > version {
+			t.Fatalf("%s was at version %d in %s and stops at %d in this build", component, released[component], release, version)
+		}
+		ceiling[component] = released[component]
+	}
+	return ceiling
+}
+
+// logicalBackupLevels is the migration level of every component a release
+// recorded in the header of its logical backup.
+func logicalBackupLevels(t *testing.T, release string) map[string]int {
+	t.Helper()
 	f, err := os.Open(filepath.Join("testdata", "logical", release+".jsonl"))
 	if err != nil {
 		t.Fatal(err)
@@ -450,16 +470,37 @@ func logicalBackupCeiling(t *testing.T, release string) map[string]int {
 	if header.Format != "ether-logical" || len(header.Migrations) == 0 {
 		t.Fatalf("%s backup header is %q with %d components", release, header.Format, len(header.Migrations))
 	}
-	known := store.KnownMigrations()
-	ceiling := make(map[string]int, len(known))
-	for component, version := range known {
-		released := header.Migrations[component]
-		if released > version {
-			t.Fatalf("%s was at version %d in %s and stops at %d in this build", component, released, release, version)
-		}
-		ceiling[component] = released
+	return header.Migrations
+}
+
+// applyReleasePostgres writes the PostgreSQL schema release created through
+// its own migrations, receipts and seeded rows included, into the schema q's
+// search_path selects. testdata/release-postgres/generate.sh dumped it from
+// the release's tag. Its receipts must be the levels the release recorded in
+// its logical backup.
+func applyReleasePostgres(t *testing.T, q sqlQuery, release string) {
+	t.Helper()
+	ctx := context.Background()
+	dump, err := os.ReadFile(filepath.Join("testdata", "release-postgres", release+".sql"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	return ceiling
+	if _, err := q.ExecContext(ctx, string(dump)); err != nil {
+		t.Fatalf("create the %s schema: %v", release, err)
+	}
+	var levels string
+	if err := q.QueryRowContext(ctx, `SELECT COALESCE(string_agg(component||'='||version, ' ' ORDER BY component),'')
+		FROM (SELECT component, MAX(version) AS version FROM schema_migrations GROUP BY component) AS applied`).Scan(&levels); err != nil {
+		t.Fatal(err)
+	}
+	header := logicalBackupLevels(t, release)
+	want := make([]string, 0, len(header))
+	for _, component := range sortedKeys(header) {
+		want = append(want, fmt.Sprintf("%s=%d", component, header[component]))
+	}
+	if got := strings.Fields(levels); !slices.Equal(got, want) {
+		t.Fatalf("the %s dump's migrations are not the release's:\ndump   %v\nbackup %v", release, got, want)
+	}
 }
 
 // ceilingLibrary creates a database through this build's migrations up to

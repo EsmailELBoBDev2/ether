@@ -66,10 +66,19 @@ func (v playlistsView) HomePlaylistCards(ctx context.Context, userID int64, sect
 			lookup = " LEFT JOIN catalog_titles t ON t.key=i.rating_key"
 			mediaFilter = "t.manual_library=" + strconv.FormatInt(int64(library), 10)
 		}
+		// A manual playlist shows in a section when it is empty or holds an
+		// entry of the section. Both probes read the playlist's first
+		// qualifying entry in position order rather than as EXISTS: PostgreSQL
+		// costs an EXISTS by its first row, so when few playlists hold many
+		// entries it reads state_playlist_items whole (and an empty playlist's
+		// NOT EXISTS reads every row). Ordered by position, only the
+		// (playlist_id,position) key serves the probe without sorting the
+		// table, at any size and on both engines. position is NOT NULL, so
+		// IS NULL means no such entry.
 		sectionFilter = ` AND (p.smart_uri LIKE ? OR p.smart_uri LIKE ? OR
-  (p.smart_uri='' AND (NOT EXISTS(SELECT 1 FROM state_playlist_items i WHERE i.playlist_id=p.id)
-  OR EXISTS(SELECT 1 FROM state_playlist_items i` + lookup + pluginJoin + `
-      WHERE i.playlist_id=p.id AND (pi.library_id=? OR (pi.seq IS NULL AND (` + mediaFilter + `))) LIMIT 1))))`
+  (p.smart_uri='' AND ((SELECT i.position FROM state_playlist_items i WHERE i.playlist_id=p.id ORDER BY i.position LIMIT 1) IS NULL
+  OR (SELECT i.position FROM state_playlist_items i` + lookup + pluginJoin + `
+      WHERE i.playlist_id=p.id AND (pi.library_id=? OR (pi.seq IS NULL AND (` + mediaFilter + `))) ORDER BY i.position LIMIT 1) IS NOT NULL)))`
 		args = append(args, path, "%"+path, core.PluginKeyOffset, core.PluginKeyOffset, library)
 		args = append(args, membershipArgs...)
 	}

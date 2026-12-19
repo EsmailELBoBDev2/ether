@@ -12,6 +12,11 @@ import (
 // queue slots at their full picture size, even when renditions share a picture.
 // A short interleave allowance per socket and pictures actively in use remain
 // outside the budget so consumers can always make progress.
+//
+// rawLookaheadBytes holds three kinds of charge: fixed queue depths
+// (ReserveRawLookahead), guarantees (GuaranteeRawLookahead) and optional
+// per-picture charges (TryRawLookahead). What they leave is the elastic pool
+// that decoded-input queues share evenly per output (RawShare).
 var rawLookaheadBytes atomic.Int64
 
 // ReserveRawLookahead returns a channel depth and a release function. Callers
@@ -34,12 +39,28 @@ func ReserveRawLookahead(format RawFormat, minimum, preferred int) (int, func())
 
 // TryRawLookahead accounts for an optional picture in a nonblocking queue.
 // ReleaseRawLookahead returns the same charge when it leaves that queue.
+// The outputs' decoded-input allowances (RawShare) are reserved against it,
+// so an optional charge never takes lookahead a decoder is entitled to.
 func TryRawLookahead(size int64) bool {
-	if rawLookaheadBytes.Add(size) <= rawLookaheadLimit() {
+	claimed := rawElasticClaim()
+	if rawLookaheadBytes.Add(size)+claimed <= rawLookaheadLimit() {
 		return true
 	}
 	ReleaseRawLookahead(size)
 	return false
+}
+
+// GuaranteeRawLookahead charges memory that must always be available, such as
+// the pictures an output's encoders may still be taking when its next tick
+// is published. It is never refused: elastic decoded-input queues give way
+// (their share shrinks and playout drains them), and fixed depths and
+// optional charges see less room.
+func GuaranteeRawLookahead(size int64) func() {
+	if size <= 0 {
+		return func() {}
+	}
+	rawLookaheadBytes.Add(size)
+	return sync.OnceFunc(func() { ReleaseRawLookahead(size) })
 }
 
 func ReleaseRawLookahead(size int64) {

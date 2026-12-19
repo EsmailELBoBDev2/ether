@@ -718,6 +718,28 @@ type soakTranscoder struct {
 
 func (t *soakTranscoder) ContinuousBudget() (float64, bool) { return 100, false }
 
+// aired reports whether the first encoder has written a live picture at or
+// past seq.
+func (t *soakTranscoder) aired(seq uint64) bool {
+	t.mu.Lock()
+	var enc *soakEncoder
+	if len(t.encoders) > 0 {
+		enc = t.encoders[0]
+	}
+	t.mu.Unlock()
+	if enc == nil {
+		return true // nothing airs before an encoder exists
+	}
+	enc.mu.Lock()
+	defer enc.mu.Unlock()
+	for i := len(enc.samples) - 1; i >= 0; i-- {
+		if enc.samples[i].kind == soakKindLive {
+			return enc.samples[i].seq >= seq
+		}
+	}
+	return false
+}
+
 func (t *soakTranscoder) ProbeLive(ctx context.Context, input string) (*core.MediaInfo, error) {
 	return t.Probe(ctx, input)
 }
@@ -826,6 +848,8 @@ type soakTSDecoder struct {
 	tick       int64
 	pcmPeriod  []byte
 	pcmOffset  int
+	lastSeq    uint64 // sequence of the last frame Next returned
+	haveSeq    bool
 	once       sync.Once
 }
 
@@ -873,21 +897,15 @@ func (d *soakTSDecoder) maybeInjectDecoderGap(ctx context.Context) error {
 	if !d.tc.gapTriggered.CompareAndSwap(false, true) {
 		return nil
 	}
-	// Let already-queued frames in broadcastInput.frames drain first so the
+	// Let the frames this decoder already returned air first so the
 	// broadcast clock experiences the full scripted decoder gap without any
-	// upstream transport fault.
-	if s := d.tc.svc.Load(); s != nil {
-		if chID := d.tc.channelID.Load(); chID != nil {
-			if b := s.broadcasts.running(broadcastKey{channelID: *chID}); b != nil && b.current != nil {
-				ch := b.current.frames
-				for len(ch) > 0 {
-					select {
-					case <-ctx.Done():
-						return ctx.Err()
-					case <-time.After(10 * time.Millisecond):
-					}
-				}
-			}
+	// upstream transport fault. The encoder's samples record what aired;
+	// the broadcast's own fields belong to its frame clock goroutine.
+	for d.haveSeq && !d.tc.aired(d.lastSeq) {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
 		}
 	}
 	select {
@@ -947,6 +965,7 @@ func (d *soakTSDecoder) Next(ctx context.Context) (transcode.RawFrame, error) {
 				d.pcmOffset = (d.pcmOffset + n) % len(d.pcmPeriod)
 			}
 			d.tick++
+			d.lastSeq, d.haveSeq = seq, true
 			return transcode.RawFrame{
 				Video:          vid,
 				PCM:            pcm,

@@ -451,7 +451,7 @@ type Deps struct {
 	Now         func() time.Time
 	Version     string
 	Commit      string
-	BuildDate   string
+	CommitDate  string // date of the commit the binary was built from (updater.Date)
 	Platform    string
 	Container   string // "yes", "no", or "" when the caller could not tell
 	InstallType string

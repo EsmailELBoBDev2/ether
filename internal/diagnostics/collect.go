@@ -18,7 +18,7 @@ func (r *Recorder) collect(snap finishSnap, uses []secretUse) ([]archived, []Gap
 	server := map[string]any{
 		"version":     redactString(r.deps.Version, uses),
 		"commit":      redactString(r.deps.Commit, uses),
-		"buildDate":   redactString(r.deps.BuildDate, uses),
+		"commitDate":  redactString(r.deps.CommitDate, uses),
 		"platform":    redactString(r.deps.Platform, uses),
 		"container":   redactString(r.deps.Container, uses),
 		"installType": redactString(r.deps.InstallType, uses),

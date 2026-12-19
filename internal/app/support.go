@@ -40,7 +40,7 @@ func (a *App) supportDeps() diagnostics.Deps {
 		Now:                   parityClock(),
 		Version:               a.opts.Version,
 		Commit:                updater.Commit,
-		BuildDate:             updater.Date,
+		CommitDate:            updater.Date,
 		Platform:              runtime.GOOS + "/" + runtime.GOARCH,
 		Container:             container,
 		InstallType:           supportInstallType(container),

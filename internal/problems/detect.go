@@ -371,7 +371,15 @@ func (s *Service) recordInTx(ctx context.Context, tx *sql.Tx, o Occurrence, stat
 	if prior != nil {
 		scopes = addPlayAffected(r, *prior, scopes)
 	}
-	scopes = addPlayAffected(r, o, scopes)
+	// A crossed threshold credits every pending sample, so each one counts
+	// as an affected Play, not only the newest.
+	credited := decision.credited
+	if len(credited) == 0 {
+		credited = []Occurrence{o}
+	}
+	for _, sample := range credited {
+		scopes = addPlayAffected(r, sample, scopes)
+	}
 	for _, play := range o.interrupted {
 		scopes = addPlayAffected(r, Occurrence{Title: play.Title, Viewer: play.Viewer, Device: play.Device, Play: true}, scopes)
 	}

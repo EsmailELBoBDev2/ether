@@ -86,17 +86,25 @@ func SameReleaseCopy(a, b core.Release) bool {
 // its position (mediaIndex), and can send a position kept from an earlier
 // list, so a row must not move between requests, restarts or upgrades:
 //
-//  1. resolution descending (2160p, 1080p, 720p, SD, unknown), read from the
+//  1. the cut: the standard cut first, then other cuts by name, so each cut's
+//     rows stay together;
+//  2. resolution descending (2160p, 1080p, 720p, SD, unknown), read from the
 //     release (or the slot's tier), then from the probe;
-//  2. the cut: the standard cut first, then other cuts by name;
 //  3. filled rows before rows no file fills yet;
 //  4. the larger file first;
-//  5. the row's identity (its release, else its selector).
+//  5. the order the menu listed them in.
 //
 // Readiness and availability are not ordering keys. They change while the
 // title is listed (a download finishes, a source goes away), and a row that
 // moved for them would turn a kept mediaIndex into another version.
 func OrderedVersionMenu(versions []core.ReleaseVariant) []core.ReleaseVariant {
+	return OrderedVersionMenuAfter(versions, nil)
+}
+
+// OrderedVersionMenuAfter orders like OrderedVersionMenu, and lists every row
+// extra reports after all other rows. Exact-release offers go there: they
+// come and go with the search, and must not move the configured rows.
+func OrderedVersionMenuAfter(versions []core.ReleaseVariant, extra func(core.ReleaseVariant) bool) []core.ReleaseVariant {
 	out := slices.Clone(versions)
 	if len(out) <= 1 {
 		return out
@@ -119,21 +127,32 @@ func OrderedVersionMenu(versions []core.ReleaseVariant) []core.ReleaseVariant {
 		return 1
 	}
 	slices.SortStableFunc(out[start:end], func(a, b core.ReleaseVariant) int {
-		if ha, hb := versionStableHeight(a), versionStableHeight(b); ha != hb {
-			return hb - ha
+		if extra != nil {
+			if ea, eb := boolRank(!extra(a)), boolRank(!extra(b)); ea != eb {
+				return ea - eb
+			}
 		}
 		if c := compareMenuEditions(a.MenuEdition, b.MenuEdition); c != 0 {
 			return c
 		}
+		if ha, hb := versionStableHeight(a), versionStableHeight(b); ha != hb {
+			return hb - ha
+		}
 		if pa, pb := boolRank(!versionPlaceholder(a)), boolRank(!versionPlaceholder(b)); pa != pb {
 			return pa - pb
 		}
-		if sa, sb := versionStableSize(a), versionStableSize(b); sa != sb {
-			return cmp.Compare(sb, sa)
-		}
-		return strings.Compare(versionStableIdentity(a), versionStableIdentity(b))
+		return cmp.Compare(versionStableSize(b), versionStableSize(a))
 	})
 	return out
+}
+
+// MenuEdition is the cut a menu shows for a release: its edition, or the
+// standard cut when the release names none.
+func MenuEdition(rel core.Release) string {
+	if rel.Info.Edition == "" {
+		return releaseparse.DefaultVersionEdition
+	}
+	return releaseparse.VersionEditionLabel(rel.Info.Edition)
 }
 
 // versionStableHeight is the row's resolution tier as its release (or the
@@ -170,13 +189,6 @@ func versionStableSize(v core.ReleaseVariant) int64 {
 		return 0
 	}
 	return v.Release.Size
-}
-
-func versionStableIdentity(v core.ReleaseVariant) string {
-	if !versionPlaceholder(v) {
-		return v.Release.ID
-	}
-	return v.ID
 }
 
 // ReadyVersionLabel renders the localized "Ready" status word for a locale.

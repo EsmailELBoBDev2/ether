@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -158,6 +159,54 @@ func TestPlexReleaseChoiceMergeKeepsReadyCopyAndSeparateFiles(t *testing.T) {
 	if len(merged) != 2 || !merged[0].Auto || merged[0].Availability != core.VersionCached ||
 		strings.Contains(merged[1].Label, "Needs download") || strings.Contains(merged[1].Label, "Ready") {
 		t.Fatalf("expected Auto upgraded in place and fetch choice without status text, got %+v", merged)
+	}
+}
+
+// A title's search can hold hundreds of eligible releases (the lab's copy of
+// The Martian listed 591 Media rows). The Media list carries a bounded number
+// of exact-release rows, grouped by cut; the release list keeps them all.
+func TestPlexReleaseChoiceRowsAreBoundedPerCut(t *testing.T) {
+	versions := []core.ReleaseVariant{{ID: core.KindAutoVersionID, Auto: true, Release: core.Release{ID: "auto", Size: 1}}}
+	var choices []core.ReleaseVariant
+	for i := range 300 {
+		edition := ""
+		if i%2 == 1 {
+			edition = "Extended"
+		}
+		id := fmt.Sprintf("rel-%03d", i)
+		choices = append(choices, core.ReleaseVariant{ID: id, Label: "2160p REMUX", Availability: core.VersionFetch,
+			Release: core.Release{ID: id, Name: id, Size: int64(1000 + i), Info: core.ReleaseInfo{Height: 2160, Edition: edition}}})
+	}
+	out := orderPlexVersionMenu(mergePlexReleaseChoices(versions, choices, &Request{}, false))
+	perCut := map[string]int{}
+	for _, v := range out[1:] {
+		if !isReleaseChoice(v.ID) || v.MenuEdition == "" {
+			t.Fatalf("row %+v: want an exact-release row labelled with its cut", v)
+		}
+		perCut[v.MenuEdition]++
+	}
+	if len(out) != 1+2*maxReleaseChoiceRowsPerEdition || perCut["Theatrical"] != maxReleaseChoiceRowsPerEdition ||
+		perCut["Extended"] != maxReleaseChoiceRowsPerEdition {
+		t.Fatalf("listed %d rows %v, want Auto and %d per cut", len(out), perCut, maxReleaseChoiceRowsPerEdition)
+	}
+	// Grouped by cut: the standard cut first.
+	for i, v := range out[1:] {
+		if want := i >= maxReleaseChoiceRowsPerEdition; (v.MenuEdition == "Extended") != want {
+			t.Fatalf("row %d is %s: cuts are not grouped: %+v", i+1, v.MenuEdition, out)
+		}
+	}
+
+	// Many cuts stop at the overall bound.
+	choices = choices[:0]
+	for i, cut := range []string{"Director's Cut", "Final Cut", "Unrated", "IMAX", "Remastered", "Open Matte", "Uncut", "Criterion"} {
+		for j := range 2 {
+			id := fmt.Sprintf("cut-%d-%d", i, j)
+			choices = append(choices, core.ReleaseVariant{ID: id, Availability: core.VersionFetch,
+				Release: core.Release{ID: id, Name: id, Size: int64(1000 + 10*i + j), Info: core.ReleaseInfo{Height: 1080, Edition: cut}}})
+		}
+	}
+	if out := mergePlexReleaseChoices(versions, choices, &Request{}, false); len(out) != 1+maxReleaseChoiceRows {
+		t.Fatalf("listed %d rows, want Auto and %d exact releases", len(out), maxReleaseChoiceRows)
 	}
 }
 

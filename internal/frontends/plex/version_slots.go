@@ -21,14 +21,17 @@ func versionIdentity(v frontend.ReleaseVariant) string {
 	return v.Release.ID
 }
 
-// orderPlexVersionMenu keeps Auto first and sorts configured Plex menus by
-// resolution descending, ready before fetch, and filled before placeholders.
-// Synthetic test menus without KindAutoVersionID retain their authored order.
+// orderPlexVersionMenu keeps Auto first and orders configured Plex menus by
+// facts of each row's file (quality.OrderedVersionMenu), so a position a Plex
+// app kept names the same version on every request. Exact-release offers
+// follow every configured row: they come and go with the search, and must
+// not move the configured rows. Synthetic test menus without
+// KindAutoVersionID retain their authored order.
 func orderPlexVersionMenu(versions []frontend.ReleaseVariant) []frontend.ReleaseVariant {
 	if len(versions) <= 1 || versions[0].ID != frontend.KindAutoVersionID {
 		return versions
 	}
-	return quality.OrderedVersionMenu(versions)
+	return quality.OrderedVersionMenuAfter(versions, func(v frontend.ReleaseVariant) bool { return isReleaseChoice(v.ID) })
 }
 
 type slotMediaRender func(context.Context, map[frontend.VariantRef]int64) []model.Media
@@ -366,8 +369,11 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		coldWebOffer := plexWeb && (playbackFacts.Estimated || !playbackFacts.HasPlayableMedia())
 		webPickerOnly := webCopyOnly && streams && !v.Auto && id != selected &&
 			(coldWebOffer || v.Availability == frontend.VersionUnavailable)
+		// A row for the file Auto now plays stays listed, so no row moves when
+		// Auto does. The app's own choice for Play must still land on Auto.
+		autoTwin := len(versions) > 0 && versions[0].Auto && !v.Auto && autoFileRow(v, versions[0])
 		manualOffer := listedChoice || (!v.Auto && id != selected && (coldWebOffer || (appleTV && v.AboveProfileLimit) ||
-			(!htmlTV && manualOnlyOffer(v, playbackFacts))))
+			(!htmlTV && (autoTwin || manualOnlyOffer(v, playbackFacts)))))
 		mobileManual := mobileAutoOnly && !v.Auto
 		manualOffer = manualOffer || mobileManual
 		// ReleaseChoiceSource appends the extra picker offers after the

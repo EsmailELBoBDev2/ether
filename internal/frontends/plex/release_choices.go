@@ -298,11 +298,37 @@ func (s *Server) appendReleaseChoices(ctx context.Context, pr *Request, t *front
 	return out
 }
 
+// The Media list carries at most this many exact-release rows for each cut,
+// and at most maxReleaseChoiceRows in all. A title's search can hold hundreds
+// of eligible releases; every one of them stays listed, with its own Part,
+// on the release list (handleReleaseChoices).
+const (
+	maxReleaseChoiceRowsPerEdition = 3
+	maxReleaseChoiceRows           = frontend.MaxVariants
+)
+
 // Auto and the configured choices keep their selectors. A listing for a file
 // already offered by Auto or an explicit slot adds no duplicate row, while
-// upgrading and agreeing on readiness across matching copies.
+// upgrading and agreeing on readiness across matching copies. New rows are
+// bounded per cut (in the resolver's order: ready copies first) and carry
+// their cut when the title lists more than one. orderPlexVersionMenu lists
+// them after every configured row, so they never move a configured row.
 func mergePlexReleaseChoices(versions, choices []frontend.ReleaseVariant, pr *Request, episode bool) []frontend.ReleaseVariant {
 	out := append([]frontend.ReleaseVariant(nil), versions...)
+	cuts := map[string]bool{}
+	for _, v := range out {
+		if v.MenuEdition != "" {
+			cuts[v.MenuEdition] = true
+		}
+	}
+	for _, v := range choices {
+		if playableReleaseChoice(v) {
+			cuts[quality.MenuEdition(v.Release)] = true
+		}
+	}
+	labelCuts := len(cuts) > 1
+	perCut := map[string]int{}
+	added := 0
 	var packChoices map[string]bool
 	eligible := func(v frontend.ReleaseVariant) bool {
 		return v.Release.ID != "" && !placeholderSlot(v) &&
@@ -355,6 +381,15 @@ func mergePlexReleaseChoices(versions, choices []frontend.ReleaseVariant, pr *Re
 			}
 		}
 		if len(matches) == 0 {
+			cut := quality.MenuEdition(v.Release)
+			if added >= maxReleaseChoiceRows || perCut[cut] >= maxReleaseChoiceRowsPerEdition {
+				continue
+			}
+			added++
+			perCut[cut]++
+			if labelCuts {
+				v.MenuEdition = cut
+			}
 			at := len(out)
 			out = append(out, v)
 			for _, key := range keys {

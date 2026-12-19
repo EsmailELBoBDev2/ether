@@ -14,19 +14,21 @@ func TestOrderedVersionMenuKeepsAutoFirstAndSortsDescending(t *testing.T) {
 		{ID: core.KindAutoVersionID, Auto: true, Availability: core.VersionCached, Release: core.Release{ID: "auto-1080", Info: core.ReleaseInfo{Height: 1080}}},
 		{ID: "fetch-720", Availability: core.VersionFetch, Release: core.Release{ID: "fetch-720", Info: core.ReleaseInfo{Height: 720}}},
 		{ID: core.VersionSelectorPrefix + "cold-1080", Availability: core.VersionFetch, Release: core.Release{ID: core.VersionSelectorPrefix + "cold-1080", Info: core.ReleaseInfo{Height: 1080}}},
-		{ID: "fetch-1080", Availability: core.VersionFetch, Release: core.Release{ID: "fetch-1080", Info: core.ReleaseInfo{Height: 1080}}},
-		{ID: "ready-1080", Availability: core.VersionInstant, Release: core.Release{ID: "ready-1080", Info: core.ReleaseInfo{Height: 1080}}},
-		{ID: "fetch-2160", Availability: core.VersionFetch, Release: core.Release{ID: "fetch-2160", Info: core.ReleaseInfo{Height: 2160}}},
-		{ID: "unavail-2160", Availability: core.VersionUnavailable, Release: core.Release{ID: "unavail-2160", Info: core.ReleaseInfo{Height: 2160}}},
+		{ID: "fetch-1080", Availability: core.VersionFetch, Release: core.Release{ID: "fetch-1080", Size: 4 << 30, Info: core.ReleaseInfo{Height: 1080}}},
+		{ID: "ready-1080", Availability: core.VersionInstant, Release: core.Release{ID: "ready-1080", Size: 8 << 30, Info: core.ReleaseInfo{Height: 1080}}},
+		{ID: "fetch-2160", Availability: core.VersionFetch, Release: core.Release{ID: "fetch-2160", Size: 20 << 30, Info: core.ReleaseInfo{Height: 2160}}},
+		{ID: "unavail-2160", Availability: core.VersionUnavailable, Release: core.Release{ID: "unavail-2160", Size: 10 << 30, Info: core.ReleaseInfo{Height: 2160}}},
 		{ID: "sd-480", Availability: core.VersionFetch, Release: core.Release{ID: "sd-480", Info: core.ReleaseInfo{Height: 480}}},
 		{ID: core.MoreVersionsSelector, Availability: core.VersionFetch},
 	}
-
-	ordered := OrderedVersionMenu(rows)
-	got := make([]string, len(ordered))
-	for i, v := range ordered {
-		got[i] = v.ID
+	ids := func(vs []core.ReleaseVariant) []string {
+		got := make([]string, len(vs))
+		for i, v := range vs {
+			got[i] = v.ID
+		}
+		return got
 	}
+
 	want := []string{
 		core.KindAutoVersionID,
 		"fetch-2160",
@@ -38,8 +40,47 @@ func TestOrderedVersionMenuKeepsAutoFirstAndSortsDescending(t *testing.T) {
 		"sd-480",
 		core.MoreVersionsSelector,
 	}
-	if !slices.Equal(got, want) {
+	if got := ids(OrderedVersionMenu(rows)); !slices.Equal(got, want) {
 		t.Fatalf("OrderedVersionMenu = %v, want %v", got, want)
+	}
+
+	// Plex names a version by its position. The order comes from each
+	// row's file alone: neither the order the rows arrive in nor a change of
+	// readiness (a download finishing, a source going away) moves a row.
+	shuffled := slices.Clone(rows)
+	slices.Reverse(shuffled[1 : len(shuffled)-1])
+	for i := range shuffled[1:] {
+		switch shuffled[i+1].Availability {
+		case core.VersionFetch:
+			shuffled[i+1].Availability = core.VersionInstant
+		case core.VersionInstant, core.VersionUnavailable:
+			shuffled[i+1].Availability = core.VersionFetch
+		}
+	}
+	if got := ids(OrderedVersionMenu(shuffled)); !slices.Equal(got, want) {
+		t.Fatalf("reordered, readiness-changed menu = %v, want %v", got, want)
+	}
+
+	// Rows are grouped by cut: the standard cut first, then the others by
+	// name, each cut by resolution. Exact-release offers follow every
+	// configured row, grouped the same way.
+	cuts := []core.ReleaseVariant{
+		{ID: core.KindAutoVersionID, Auto: true, MenuEdition: "Extended", Release: core.Release{ID: "extended", Info: core.ReleaseInfo{Height: 2160}}},
+		{ID: "choice-extended", MenuEdition: "Extended", Release: core.Release{ID: "choice-extended", Size: 2 << 30, Info: core.ReleaseInfo{Height: 2160}}},
+		{ID: "extended", MenuEdition: "Extended", Release: core.Release{ID: "extended", Size: 9 << 30, Info: core.ReleaseInfo{Height: 2160}}},
+		{ID: "choice-theatrical", MenuEdition: "Theatrical", Release: core.Release{ID: "choice-theatrical", Size: 2 << 30, Info: core.ReleaseInfo{Height: 2160}}},
+		{ID: "directors", MenuEdition: "Director's Cut", Release: core.Release{ID: "directors", Size: 9 << 30, Info: core.ReleaseInfo{Height: 2160}}},
+		{ID: "theatrical-hd", MenuEdition: "Theatrical", Release: core.Release{ID: "theatrical-hd", Size: 8 << 30, Info: core.ReleaseInfo{Height: 1080}}},
+		{ID: "theatrical", MenuEdition: "Theatrical", Release: core.Release{ID: "theatrical", Size: 1 << 30, Info: core.ReleaseInfo{Height: 2160}}},
+	}
+	choice := func(v core.ReleaseVariant) bool { return strings.HasPrefix(v.ID, "choice-") }
+	want = []string{core.KindAutoVersionID, "theatrical", "theatrical-hd", "directors", "extended", "choice-theatrical", "choice-extended"}
+	if got := ids(OrderedVersionMenuAfter(cuts, choice)); !slices.Equal(got, want) {
+		t.Fatalf("cut order = %v, want %v", got, want)
+	}
+	slices.Reverse(cuts[1:])
+	if got := ids(OrderedVersionMenuAfter(cuts, choice)); !slices.Equal(got, want) {
+		t.Fatalf("reordered cut order = %v, want %v", got, want)
 	}
 }
 

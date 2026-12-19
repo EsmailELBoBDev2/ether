@@ -465,7 +465,13 @@ func TestPlexWatchVersionStarBlazersMenuAndSelectionAcrossClients(t *testing.T) 
 							t.Fatalf("Media[0] title = %q, want %q: %+v", detail.Media[0].Title, wantAuto, detail.Media)
 						}
 					}
-					for i := 1; i < len(detail.Media); i++ {
+					// Exact-release rows follow every configured row, so they
+					// never move one: only the cold menu lists one (the vault copy).
+					configuredEnd := len(detail.Media)
+					if !scenario.warm {
+						configuredEnd--
+					}
+					for i := 1; i < configuredEnd; i++ {
 						if i > 1 {
 							prevRank := resRank(detail.Media[i-1].Resolution, detail.Media[i-1].Title)
 							currRank := resRank(detail.Media[i].Resolution, detail.Media[i].Title)
@@ -525,9 +531,13 @@ func TestPlexWatchVersionStarBlazersMenuAndSelectionAcrossClients(t *testing.T) 
 							t.Fatalf("expected clean single-copy labels ('Auto · Ready' and omitted 4K/720p titles), got %+v", detail.Media)
 						}
 					} else if !scenario.warm {
-						// Within 1080p, the Ready vault copy sorts ahead of the cold 1080p placeholder.
-						if !strings.Contains(detail.Media[2].Title, "Ready") || strings.Contains(detail.Media[3].Title, "Ready") {
-							t.Fatalf("expected Ready 1080p copy sorted before cold 1080p placeholder, got %+v", detail.Media)
+						// The Ready vault copy is an exact-release row: it follows the
+						// configured rows, whose positions it never moves.
+						last := detail.Media[len(detail.Media)-1]
+						if !strings.Contains(last.Title, "Ready") || slices.ContainsFunc(detail.Media[1:configuredEnd], func(m xmlMedia) bool {
+							return strings.Contains(m.Title, "Ready")
+						}) {
+							t.Fatalf("expected the Ready 1080p copy after the configured rows, got %+v", detail.Media)
 						}
 					}
 

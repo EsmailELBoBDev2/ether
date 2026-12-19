@@ -165,6 +165,8 @@ jobs:
           - os: ubuntu-latest
             shard: app-2-mo
           - os: ubuntu-latest
+            shard: app-upgrade
+          - os: ubuntu-latest
             shard: app-p
           - os: ubuntu-latest
             shard: app-p-section-budget
@@ -429,7 +431,13 @@ jobs:
               run_ci_check go test -race -timeout 20m ./internal/app -run '^Test[J-L]'
               ;;
             app-2-mo)
-              run_ci_check go test -race -timeout 20m ./internal/app -run '^Test[M-O]'
+              run_ci_check go test -race -timeout 20m ./internal/app -run '^Test[M-O]' -skip '^TestOnline'
+              ;;
+            # The upgrade guardrails seed a library at two scales and replay
+            # the upgrade on each. With them, M-O hit the 20m cap in run
+            # 50495855140; they run on their own runner with the same timeout.
+            app-upgrade)
+              run_ci_check go test -race -timeout 20m ./internal/app -run '^Test(Upgrade|Online)'
               ;;
             app-p)
               run_ci_check go test -race -timeout 20m ./internal/app -run '^TestP' -skip '^TestPrism|^TestPlexSectionAllQueryBudget$'
@@ -475,7 +483,7 @@ jobs:
               run_ci_check go test -race -timeout 20m ./internal/app -run '^TestS([^A-Ha-h]|$)'
               ;;
             app-3-tz)
-              run_ci_check go test -race -timeout 20m ./internal/app -run '^Test[^A-S]'
+              run_ci_check go test -race -timeout 20m ./internal/app -run '^Test[^A-S]' -skip '^TestUpgrade'
               ;;
             # The non-Matroska integration shard took 19m31s in run
             # 49096053303 and hit the 20-minute cap in run 49102723825.

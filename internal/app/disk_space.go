@@ -76,12 +76,15 @@ func (a *App) checkDiskSpace() {
 	}
 	if a.overlays != nil {
 		if bytes, _ := a.overlays.DiskUsage(); bytes > 0 {
-			v := addLocal("cache-posters", filepath.Join(a.localCacheRoot(), "overlays"))
+			postersDir := filepath.Join(a.localCacheRoot(), "overlays")
+			v := addLocal("cache-posters", postersDir)
 			v.sources = append(v.sources, func() (cacheDiskSpace, error) {
 				bytes, _ := a.overlays.DiskUsage()
 				return cacheDiskSpace{reclaimable: bytes}, nil
 			})
-			v.trim = append(v.trim, a.overlays.TrimDiskSpace)
+			v.trim = append(v.trim, func() {
+				a.overlays.TrimDiskSpaceWith(func() (int64, int64, error) { return h.diskFunc(postersDir) })
+			})
 		}
 	}
 	measure := func(v *volume) (total, free int64, space cacheDiskSpace, ok bool) {

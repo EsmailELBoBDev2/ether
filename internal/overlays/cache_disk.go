@@ -246,9 +246,19 @@ func (c *posterCache) persistTouch(key string, epoch uint64) {
 // lockDiskSpace takes a fresh stat outside diskIO. If another poster
 // operation changed the volume while we sampled, retry before admission.
 func (c *posterCache) lockDiskSpace() (int64, bool) {
+	return c.lockDiskSpaceWith(nil)
+}
+
+func (c *posterCache) lockDiskSpaceWith(usage segcache.DiskUsageFunc) (int64, bool) {
 	for {
 		revision := c.diskRevision.Load()
-		total, free, err := c.diskUsage(c.dir)
+		var total, free int64
+		var err error
+		if usage != nil {
+			total, free, err = usage()
+		} else {
+			total, free, err = c.diskUsage(c.dir)
+		}
 		if err != nil || total <= 0 {
 			c.diskErrors.Add(1)
 			return 0, false
@@ -264,11 +274,17 @@ func (c *posterCache) lockDiskSpace() (int64, bool) {
 // TrimDiskSpace reuses write-time eviction when the volume needs the
 // reserve back even though no new posters are being generated.
 func (s *Service) TrimDiskSpace() {
+	s.TrimDiskSpaceWith(nil)
+}
+
+// TrimDiskSpaceWith reclaims the reserve using usage to sample the volume,
+// falling back to the cache's own volume stat when usage is nil.
+func (s *Service) TrimDiskSpaceWith(usage segcache.DiskUsageFunc) {
 	c := s.generated
 	if c.dir == "" {
 		return
 	}
-	headroom, ok := c.lockDiskSpace()
+	headroom, ok := c.lockDiskSpaceWith(usage)
 	if !ok {
 		return
 	}

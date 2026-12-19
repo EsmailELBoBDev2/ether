@@ -1064,7 +1064,7 @@ func (s *sharedCache) removeBlocked(id string) error {
 	if err := s.drainBlockedFiles(id); err != nil {
 		return err
 	}
-	if _, _, err := s.evictTarget(id, false, false, -1, time.Time{}, true); err != nil {
+	if _, _, err := s.evictTarget(id, false, false, false, -1, time.Time{}, true); err != nil {
 		return err
 	}
 	ctx, cancel := s.context()
@@ -1132,11 +1132,22 @@ func (s *sharedCache) sweepWatermarked() {
 		}
 	}
 }
+func (s *sharedCache) trimFloor() error {
+	force := true
+	for !s.closed() {
+		more, _, err := s.evictTarget("", false, false, force, -1, time.Time{}, false)
+		if err != nil || !more {
+			return err
+		}
+		force = false
+	}
+	return nil
+}
 func (s *sharedCache) evictWhere(id string, expire bool, watermarked bool) (bool, error) {
-	more, _, err := s.evictTarget(id, expire, watermarked, -1, time.Time{}, false)
+	more, _, err := s.evictTarget(id, expire, watermarked, false, -1, time.Time{}, false)
 	return more, err
 }
-func (s *sharedCache) evictTarget(id string, expire, watermarked bool, need int64, cutoff time.Time, blocked bool) (bool, int64, error) {
+func (s *sharedCache) evictTarget(id string, expire, watermarked, forceFloor bool, need int64, cutoff time.Time, blocked bool) (bool, int64, error) {
 	if err := s.checkMount(); err != nil {
 		return false, 0, err
 	}
@@ -1152,7 +1163,7 @@ func (s *sharedCache) evictTarget(id string, expire, watermarked bool, need int6
 	var floorCap int64
 	var floorOK bool
 	if need < 0 && s.smb == nil && !(expire && pooled) {
-		floorCap, floorOK = s.c.floorCap(s.sharedUsed)
+		floorCap, floorOK = s.c.floorCap(s.sharedUsed, forceFloor)
 	}
 	if !blocked {
 		s.flushPendingTouches()
@@ -1284,7 +1295,7 @@ func (s *sharedCache) evictTarget(id string, expire, watermarked bool, need int6
 			// space yet; floor measurements on any node count it as free.
 			reclaimID = rand.Text()
 			_, err = tx.ExecContext(ctx, `INSERT INTO segcache_reclaim(id,node,bytes,at) VALUES(?,?,?,`+s.nowSQL()+`)`, reclaimID, s.node, reclaimed)
-			if (watermarked || need >= 0) && !within() {
+			if (!expire || watermarked || need >= 0) && !within() {
 				more = true
 			}
 		}

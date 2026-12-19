@@ -1373,6 +1373,15 @@ func (e *Engine) BackgroundBusy() int { return e.work.Busy() }
 // post-build callbacks have drained.
 func (e *Engine) BackgroundIdle() <-chan struct{} { return e.work.Idle() }
 
+// ClearPageModels drops every viewer's page model selection, as the next
+// minute does, so a performance replay serves the models it has just
+// published instead of the ones an earlier page chose this minute.
+func (e *Engine) ClearPageModels() {
+	e.mu.Lock()
+	clear(e.pageModels)
+	e.mu.Unlock()
+}
+
 // FlushDebounced starts every debounced rebuild now instead of after its
 // delay, so the performance gate can wait for it rather than for the timer.
 func (e *Engine) FlushDebounced() {

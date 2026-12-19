@@ -100,11 +100,16 @@ func testVelaBootstrapBoundedQueries(t *testing.T, guideWarming bool) {
 	// Each shape is measured on a catalogue and on one ten times its size.
 	// Ranking runs the real Home selection; the fixed snapshot holds ranking
 	// still for a 20x20 admission gate at 160 and 80x20 at 1,600.
+	//
+	// Ranking starts at 160 titles, more than the 120 the Home's Recently
+	// Added row reads. Below that the row reads the whole catalogue, every
+	// card is already loaded when the bootstrap hydrates its rows, and the
+	// smaller catalogue skips one batched title read the larger one pays.
 	sizes := []struct {
 		count    int
 		snapshot bool
 		base     int
-	}{{40, false, 0}, {400, false, 40}, {160, true, 0}, {1600, true, 160}}
+	}{{160, false, 0}, {1600, false, 160}, {160, true, 0}, {1600, true, 160}}
 	measured := map[string]int64{}
 	seeded := 0
 	for _, size := range sizes {
@@ -112,7 +117,13 @@ func testVelaBootstrapBoundedQueries(t *testing.T, guideWarming bool) {
 		// Each size adds only its new titles: the bootstrap reads the same
 		// catalogue as when every size rewrote them all.
 		for n := seeded + 1; n <= count; n++ {
-			title := core.Title{Key: core.MovieKey(int64(n)), Type: core.TypeMovie, IDs: core.IDs{TMDB: int64(n)}, Title: fmt.Sprintf("Film %03d", n), Year: 2000, Released: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), Runtime: 90 * time.Minute, Genres: []string{"Drama", "Comedy"}, Rating: 8, VoteCount: 1000, Popularity: 50, PosterPath: fmt.Sprintf("/poster%d.jpg", n), BackdropPath: fmt.Sprintf("/backdrop%d.jpg", n)}
+			// Each title is a day newer than the last: Recently Added reads
+			// the newest titles, while the equally rated recommendation rows
+			// keep the oldest. At every size the Home shows cards the
+			// Recently Added read did not load, instead of depending on
+			// which titles the hour's ranking sample picks.
+			released := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, n)
+			title := core.Title{Key: core.MovieKey(int64(n)), Type: core.TypeMovie, IDs: core.IDs{TMDB: int64(n)}, Title: fmt.Sprintf("Film %03d", n), Year: released.Year(), Released: released, Runtime: 90 * time.Minute, Genres: []string{"Drama", "Comedy"}, Rating: 8, VoteCount: 1000, Popularity: 50, PosterPath: fmt.Sprintf("/poster%d.jpg", n), BackdropPath: fmt.Sprintf("/backdrop%d.jpg", n)}
 			if err := a.catalog.UpsertTitle(ctx, title, true); err != nil {
 				t.Fatal(err)
 			}
@@ -231,7 +242,7 @@ func testVelaBootstrapBoundedQueries(t *testing.T, guideWarming bool) {
 				}
 				queries := stats.Queries()
 				t.Logf("bootstrap at %d titles: queries=%d rows=%d", count, queries, stats.Rows())
-				// Measured 48 statements through ranking and 28 through the fixed
+				// Measured 50 statements through ranking and 28 through the fixed
 				// snapshot; the ceiling does not move with the catalogue.
 				if queries > 64 {
 					t.Fatalf("unbounded bootstrap at %d titles: queries=%d", count, queries)
@@ -248,11 +259,16 @@ func testVelaBootstrapBoundedQueries(t *testing.T, guideWarming bool) {
 }
 
 // settleBootstrapFixture starts every measurement from the same state: no
-// recommendation build still running from the previous bootstrap, the
-// process-wide overlay and ratings settings loaded (they expire after a few
-// seconds on PostgreSQL), and the title cache cold when coldTitles is set.
-// Otherwise which earlier request warmed a cache decides the count, not the
-// catalogue size.
+// recommendation build still running from the previous bootstrap, no page
+// model kept from an earlier page this minute, the process-wide overlay and
+// ratings settings loaded (they expire after a few seconds on PostgreSQL),
+// and the title cache cold when coldTitles is set. Otherwise which earlier
+// request warmed a cache decides the count, not the catalogue size.
+//
+// Pages share one model selection per viewer for the wall-clock minute. A
+// size measured in the same minute as the previous size kept the smaller
+// catalogue's model and showed only cards its reads had loaded; one measured
+// in the next minute served the models published for its own catalogue.
 func settleBootstrapFixture(t *testing.T, a *App, coldTitles bool) {
 	t.Helper()
 	a.personalize.FlushDebounced()
@@ -263,6 +279,7 @@ func settleBootstrapFixture(t *testing.T, a *App, coldTitles bool) {
 			t.Fatal(t.Context().Err())
 		}
 	}
+	a.personalize.ClearPageModels()
 	if _, err := a.overlays.Settings(t.Context()); err != nil {
 		t.Fatal(err)
 	}

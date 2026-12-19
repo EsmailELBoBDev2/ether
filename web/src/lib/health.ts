@@ -978,7 +978,7 @@ export function transcodeHealth(v: unknown): HealthItem | null {
  */
 export function databaseHealth(v: unknown, now = new Date()): HealthItem | null {
   if (!isPlainObject(v)) return null;
-  const item = databaseState(v, now);
+  const item = withIndexRepair(databaseState(v, now), v);
   const upgrade = isPlainObject(v.upgrade) ? v.upgrade : null;
   if (!upgrade) return item;
   const steps = num(upgrade.steps);
@@ -1057,6 +1057,50 @@ function upgradeActivityLabel(activity: string): string {
     default:
       return "";
   }
+}
+
+/**
+ * While Ether rebuilds database indexes of its own that went missing (an
+ * owner may have dropped them as unused), the line says which one. A build
+ * that failed is a warning; Ether keeps trying it. Neither replaces a line
+ * that reports a problem of its own.
+ */
+function withIndexRepair(item: HealthItem | null, v: Record<string, unknown>): HealthItem | null {
+  const repair = isPlainObject(v.indexRepair) ? v.indexRepair : null;
+  if (!repair || (item && RANK[item.level] >= RANK.warn)) return item;
+  const missing = num(repair.missing);
+  const name = str(repair.rebuilding);
+  const failed = str(repair.failed);
+  const base = {
+    id: "database" as const,
+    label: t("Database"),
+    href: item?.href ?? "/maintenance/database",
+  };
+  const state = item ? [item.summary, ...item.details].filter(Boolean) : [];
+  if (failed)
+    return {
+      ...base,
+      level: "warn",
+      statusLabel: t("Rebuilding missing indexes"),
+      summary: t(
+        "Ether could not rebuild a missing database index yet. It keeps trying, and everything keeps working meanwhile.",
+      ),
+      details: [failed, ...state],
+      note: t("If this does not clear up, report it with the details shown here."),
+    };
+  return {
+    ...base,
+    level: "ok",
+    statusLabel: name
+      ? t("Rebuilding a missing index ({name})", { name })
+      : t("Rebuilding missing indexes"),
+    summary: tn(
+      missing,
+      "{count} database index was missing. Ether is rebuilding it in the background, and some things may be slower until it finishes.",
+      "{count} database indexes were missing. Ether is rebuilding them in the background, and some things may be slower until it finishes.",
+    ),
+    details: state,
+  };
 }
 
 function databaseState(v: Record<string, unknown>, now: Date): HealthItem | null {

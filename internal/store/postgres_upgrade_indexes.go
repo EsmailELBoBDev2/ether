@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -99,8 +100,14 @@ func deferredPostgresIndexes(m migration) []upgradeIndex {
 // RunDeferredPostgresIndexes builds indexes after readiness. Temporary names
 // allow a previous binary to apply the original migration after interruption.
 // Only the short final rename transaction records the migration as applied.
+//
+// The migrations are finished in their order. One that fails is not recorded
+// and is tried again every fifteen seconds for as long as the server runs,
+// and none after it starts before it is. Each failure is logged, and
+// UpgradeProgress lists the migration (Failed) until it is finished.
 func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate MigrationGate, log *slog.Logger) {
 	db := BackgroundDB(primary)
+	tally := upgradeTallyOf(primary)
 	// An online open leaves out every migration of a chunked component and
 	// of the components registered after it, not only the ones with a
 	// backfill or an index of their own. A plain migration among them (a
@@ -149,6 +156,12 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 			}
 			if err != nil && ctx.Err() == nil {
 				log.Warn("store: deferred PostgreSQL migration will retry", "component", m.component, "version", m.version, "err", err)
+				// A node that waits for an older one, and a database that is
+				// away, say nothing about the migration.
+				if !errors.Is(err, ErrMigrationDeferred) && !IsUnavailable(err) {
+					failed := fmt.Sprintf("%s/%d: %v", m.component, m.version, err)
+					tally.failed.Store(&failed)
+				}
 			}
 			timer := time.NewTimer(15 * time.Second)
 			select {
@@ -157,6 +170,9 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 				return
 			case <-timer.C:
 			}
+		}
+		if ctx.Err() == nil {
+			tally.failed.Store(nil)
 		}
 		if recordedNow := counted[migrationVersion{m.component, m.version}]; recordedNow != nil && ctx.Err() == nil {
 			recordedNow()

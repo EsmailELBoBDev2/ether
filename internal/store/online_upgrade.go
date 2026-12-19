@@ -1184,8 +1184,11 @@ type OnlineUpgradeStatus struct {
 	Failed []string
 }
 
-// Pending reports whether background upgrade work remains.
-func (s OnlineUpgradeStatus) Pending() bool { return s.Snapshot || s.Done < s.Steps }
+// Pending reports whether background upgrade work remains. A migration that
+// failed remains: PostgreSQL may list one it could not count among the steps.
+func (s OnlineUpgradeStatus) Pending() bool {
+	return s.Snapshot || s.Done < s.Steps || len(s.Failed) != 0
+}
 
 // OnlineUpgrade reports the progress of db's online upgrade. The zero value
 // means nothing was deferred, as on PostgreSQL, whose deferred work is

@@ -60,6 +60,12 @@ type Extra struct {
 	Size        int // vertical resolution when known
 	Duration    time.Duration
 	Source      string // SourcePlexDiscover, SourceCommand or SourceClientYouTube
+	// What the source reports about the listed media, "" or 0 when it does
+	// not (Plex Discover reports them; TMDB videos do not).
+	Container   string // mp4
+	VideoCodec  string // h264
+	AudioCodec  string // aac
+	BitrateKbps int
 
 	identity      string // registry identity (collision detection)
 	lookupExpires time.Time

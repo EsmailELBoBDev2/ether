@@ -80,6 +80,10 @@ func toExtraClip(e extras.Extra) frontend.ExtraClip {
 		Size:        e.Size,
 		Duration:    e.Duration,
 		Source:      e.Source,
+		Container:   e.Container,
+		VideoCodec:  e.VideoCodec,
+		AudioCodec:  e.AudioCodec,
+		BitrateKbps: e.BitrateKbps,
 	}
 }
 
@@ -139,6 +143,10 @@ func (s extraSurface) Resolve(ctx context.Context, e frontend.ExtraClip) (fronte
 			Size:        e.Size,
 			Duration:    e.Duration,
 			Source:      e.Source,
+			Container:   e.Container,
+			VideoCodec:  e.VideoCodec,
+			AudioCodec:  e.AudioCodec,
+			BitrateKbps: e.BitrateKbps,
 		}
 	}
 	cached, err := s.extras.CacheExtra(ctx, clip)

@@ -2,6 +2,7 @@
 package frontend
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -908,14 +909,38 @@ type PrerollRequest = core.PrerollRequest
 type PrerollClip = core.PrerollClip
 type PrerollPlay = core.PrerollPlay
 
-// PrerollMediaInfo is the converted clip's media info (H.264 High, AAC stereo,
-// faststart MP4).
+// PrerollMediaInfo is the converted clip's media info: the stream
+// description stored with the converted file, else what conversion
+// guarantees with the measured size, duration, bitrate and picture size
+// stored at publication. prerolls.convertArgs encodes every clip with
+// libx264 -profile:v high -level:v 4.1 from yuv420p (8-bit 4:2:0), native
+// AAC (LC) -ac 2 -ar 48000, and -movflags +faststart into MP4. The frame
+// rate and the stream bitrates follow the source, so they are left out.
 func PrerollMediaInfo(clip PrerollClip) MediaInfo {
+	if clip.Info != nil && clip.Info.Video() != nil {
+		info := *clip.Info
+		info.Streams = slices.Clone(clip.Info.Streams)
+		info.Estimated = false
+		info.Container = cmp.Or(info.Container, "mp4")
+		if info.Duration <= 0 {
+			info.Duration = clip.Duration
+		}
+		if info.Size <= 0 {
+			info.Size = clip.Size
+		}
+		if info.BitrateKbps <= 0 {
+			info.BitrateKbps = clip.BitrateKbps
+		}
+		return info
+	}
+	faststart := true
 	return MediaInfo{
 		Container: "mp4", Duration: clip.Duration, Size: clip.Size, BitrateKbps: clip.BitrateKbps,
+		OptimizedForStreaming: &faststart,
 		Streams: []StreamInfo{
-			{Index: 0, Type: "video", Codec: "h264", Profile: "high", Width: clip.Width, Height: clip.Height, PixelFormat: "yuv420p", Default: true},
-			{Index: 1, Type: "audio", Codec: "aac", Profile: "lc", Channels: 2, SampleRate: 48000, Default: true},
+			{Index: 0, Type: "video", Codec: "h264", Profile: "high", Level: 41, BitDepth: 8, PixelFormat: "yuv420p",
+				Width: clip.Width, Height: clip.Height, Default: true},
+			{Index: 1, Type: "audio", Codec: "aac", Profile: "lc", Channels: 2, ChannelLayout: "stereo", SampleRate: 48000, Default: true},
 		},
 	}
 }

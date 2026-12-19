@@ -42,7 +42,7 @@ func TestShelfFacetWalkMatchesExactPredicate(t *testing.T) {
 	largeFacetMinMatches = 50
 	t.Cleanup(func() { largeFacetMinMatches = prevMin; shelfFacetWalkSeen = nil })
 
-	const base = 400
+	base := shelfWalkBase
 	statements := map[string]int64{}
 	for _, size := range []int{base, 10 * base} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
@@ -66,6 +66,9 @@ func TestShelfFacetWalkMatchesExactPredicate(t *testing.T) {
 }
 
 const (
+	// The smaller library; the test reads ten times this too.
+	shelfWalkBase = 400
+
 	shelfWalkCommon = "Common"
 	shelfWalkRare   = "Rare"
 	shelfWalkLate   = "Late" // mostly undated
@@ -342,8 +345,8 @@ func (w *shelfWalk) run() {
 	}
 	w.compare("not ready", false)
 
-	// The index is built. It serves the newest releases, and no other order
-	// of a facet.
+	// The index is built. It serves the newest releases of a genre; the
+	// other orders of a genre are still read from the library.
 	w.pass()
 	w.drain()
 	w.requireBuilt()
@@ -442,7 +445,7 @@ func (w *shelfWalk) compare(state string, ready bool) {
 		}
 
 		// A viewer with a rating cap, against the facet driver.
-		if w.size == 400 {
+		if w.size == shelfWalkBase {
 			name := fmt.Sprintf("%s: rating cap, %s, %s", state, shelfWalkCommon, sort.sort)
 			q := w.query(w.capped, sort.sort, shelfWalkCommon)
 			served := w.served(q)
@@ -462,9 +465,7 @@ func (w *shelfWalk) compare(state string, ready bool) {
 		}
 	}
 	w.compareBatch(state)
-	if !ready {
-		w.compareExcluded(state)
-	}
+	w.compareExcluded(state)
 }
 
 func (w *shelfWalk) readAllUnchecked(q BrowseQuery) []string {

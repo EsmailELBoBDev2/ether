@@ -36,6 +36,7 @@ func (v testReleaseChoices) LookupReleaseChoice(context.Context, core.RatingKey,
 
 type testReleaseChoicePolicy struct {
 	frontend.ViewerPolicy
+	testListingDefaults
 	block int64
 }
 

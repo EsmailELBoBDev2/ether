@@ -597,7 +597,6 @@ func (s *Server) bindHost(h frontend.Host) {
 	}
 	if h.ViewerPolicy != nil {
 		curHost.ViewerPolicy = h.ViewerPolicy
-		curHost.PlexListingPolicy = h.PlexListingPolicy
 	}
 	if h.Capabilities != nil {
 		curHost.Capabilities = h.Capabilities
@@ -748,8 +747,12 @@ func (s *Server) policy() frontend.AccessPolicy {
 	return s.getHost().ViewerPolicy
 }
 
-func (s *Server) listingPolicy() frontend.PlexListingPolicy {
-	return s.getHost().PlexListingPolicy
+func (s *Server) listingPolicy() frontend.ListingPolicy {
+	if s == nil {
+		return nil
+	}
+	policy, _ := s.getHost().ViewerPolicy.(frontend.ListingPolicy)
+	return policy
 }
 
 func (s *Server) listUsers(ctx context.Context) ([]frontend.User, error) {

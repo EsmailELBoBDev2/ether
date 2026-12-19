@@ -88,10 +88,10 @@ type BrowseShareFilterPolicy interface {
 	BrowseShareFilter(*User, MediaType) Filter
 }
 
-// PlexListingPolicy declares the viewer restrictions a Plex listing can pass
-// to the catalogue. The host's catalogue adds published availability,
-// Step Aside and stored season policy to the same page and count predicates.
-type PlexListingPolicy interface {
+// ListingPolicy declares the viewer restrictions a frontend's catalogue listing
+// passes down. The host's catalogue adds published availability, Step Aside and
+// stored season policy to the same page and count predicates.
+type ListingPolicy interface {
 	BrowseBlocksPolicy
 	BrowseShareFilterPolicy
 	BrowseExcludedKeys(context.Context, *User) ([]RatingKey, error)

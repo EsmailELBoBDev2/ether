@@ -3,6 +3,7 @@ import { Check } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { ErrorPanel } from "../../components/feedback";
+import { LevelBadge } from "../../components/status";
 import { t } from "../../i18n";
 import { api, apiFetch } from "../../lib/api";
 import { formatDateTime, isPlainObject } from "../../lib/format";
@@ -19,21 +20,25 @@ export function useDatabaseStatus() {
 export type DatabaseStatus = ReturnType<typeof useDatabaseStatus>;
 
 /**
- * The database health line, and whether it says a step of an update did not
- * work. Its details then hold what the server reported for that step.
+ * The database health line, whether it says a step of an update did not work
+ * (its details then hold what the server reported for that step), and whether
+ * it says an update is still finishing with nothing wrong.
  */
 export function databaseStatusHealth(value: unknown): {
   health: HealthItem | null;
   updateStuck: boolean;
+  updateFinishing: boolean;
 } {
   const health = databaseHealth(value);
   const db = isPlainObject(value) ? value : {};
-  const upgrade = isPlainObject(db.upgrade) ? db.upgrade : {};
-  const failed = Array.isArray(upgrade.failed) ? upgrade.failed : [];
+  const upgrade = isPlainObject(db.upgrade) ? db.upgrade : null;
+  const failed = Array.isArray(upgrade?.failed) ? upgrade.failed : [];
   const updateStuck =
     health?.level === "warn" &&
     failed.some((line) => typeof line === "string" && health.details.includes(line));
-  return { health, updateStuck };
+  // With an update running, an "ok" line is always the health drawer's "Finishing update".
+  const updateFinishing = upgrade !== null && health?.level === "ok";
+  return { health, updateStuck, updateFinishing };
 }
 
 export function DatabaseRecovery() {
@@ -47,7 +52,7 @@ export function DatabaseCheck({ status }: { status: DatabaseStatus }) {
   const value = status.data?.value;
   const db = isPlainObject(value) ? value : {};
   const integrity = isPlainObject(db.integrity) ? db.integrity : {};
-  const { health, updateStuck } = databaseStatusHealth(value);
+  const { health, updateStuck, updateFinishing } = databaseStatusHealth(value);
   const awaitingCheck =
     db.engine !== "postgres" && db.clustered === false && (!health || health.level === "unknown");
   const schedule = useAsync(
@@ -84,6 +89,9 @@ export function DatabaseCheck({ status }: { status: DatabaseStatus }) {
             : healthy && db.clustered !== true && db.engine !== "postgres"
               ? t("Healthy")
               : (health?.summary ?? t("Not checked"));
+  // While an update finishes, the check shows the health drawer's badge for it.
+  const finishing =
+    updateFinishing && !checking && !status.loading && !status.error && !checkError ? health : null;
   const checkedTitle = integrity.checked
     ? `${t("Checked")}: ${formatDateTime(integrity.checked)}`
     : undefined;
@@ -97,20 +105,24 @@ export function DatabaseCheck({ status }: { status: DatabaseStatus }) {
         <h3 className="text-sm font-semibold">{t("Database check")}</h3>
         <div className="flex flex-wrap items-center gap-3">
           <span role="status" title={checkedTitle}>
-            <Badge
-              variant={
-                checking || status.loading
-                  ? "secondary"
-                  : healthy
-                    ? "success"
-                    : needsAttention || status.error || checkError
-                      ? "warning"
-                      : "secondary"
-              }
-            >
-              {healthy && !checking ? <Check size={13} aria-hidden /> : null}
-              {label}
-            </Badge>
+            {finishing ? (
+              <LevelBadge level={finishing.level} label={finishing.statusLabel} />
+            ) : (
+              <Badge
+                variant={
+                  checking || status.loading
+                    ? "secondary"
+                    : healthy
+                      ? "success"
+                      : needsAttention || status.error || checkError
+                        ? "warning"
+                        : "secondary"
+                }
+              >
+                {healthy && !checking ? <Check size={13} aria-hidden /> : null}
+                {label}
+              </Badge>
+            )}
           </span>
           {!checking && task ? (
             task.running ? (

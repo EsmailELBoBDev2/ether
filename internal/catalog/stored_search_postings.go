@@ -476,51 +476,74 @@ LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE AS $$
   FROM generate_series(1,CASE WHEN length(word) BETWEEN 7 AND 16 THEN length(word) ELSE 0 END) i
   CROSS JOIN LATERAL generate_series(i+1,length(word)) j
 $$;
-CREATE OR REPLACE FUNCTION ether_sync_stored_posting_frequency() RETURNS TRIGGER LANGUAGE plpgsql AS $$
-DECLARE remaining BIGINT;
+CREATE OR REPLACE FUNCTION ether_sync_stored_posting_frequency_insert() RETURNS TRIGGER LANGUAGE plpgsql AS $$
 BEGIN
- IF TG_OP='INSERT' THEN
-  INSERT INTO catalog_search_frequency(gram,documents,movies,shows,seasons,episodes,undated_movies,undated_shows)
-  VALUES(NEW.gram,1,CASE WHEN NEW.kind='movie' THEN 1 ELSE 0 END,CASE WHEN NEW.kind='show' THEN 1 ELSE 0 END,
-   CASE WHEN NEW.kind='season' THEN 1 ELSE 0 END,CASE WHEN NEW.kind='episode' THEN 1 ELSE 0 END,
-   CASE WHEN NEW.kind='movie' THEN NEW.undated ELSE 0 END,CASE WHEN NEW.kind='show' THEN NEW.undated ELSE 0 END)
-  ON CONFLICT(gram) DO UPDATE SET documents=catalog_search_frequency.documents+1,
-   movies=catalog_search_frequency.movies+excluded.movies,shows=catalog_search_frequency.shows+excluded.shows,
-   seasons=catalog_search_frequency.seasons+excluded.seasons,episodes=catalog_search_frequency.episodes+excluded.episodes,
-   undated_movies=catalog_search_frequency.undated_movies+excluded.undated_movies,
-   undated_shows=catalog_search_frequency.undated_shows+excluded.undated_shows
-  RETURNING documents INTO remaining;
-  IF remaining=1 AND substr(NEW.gram,1,2) COLLATE "C"='v:' AND length(NEW.gram) BETWEEN 5 AND 22 THEN
-   INSERT INTO catalog_search_spellings(signature,word)
-   SELECT signatures.term,substr(NEW.gram,3) FROM ether_lexeme_signatures(substr(NEW.gram,3)) AS signatures(term)
-   ON CONFLICT(signature,word) DO NOTHING;
-  END IF;
- ELSIF TG_OP='DELETE' THEN
-  UPDATE catalog_search_frequency SET documents=documents-1,
-   movies=movies-CASE WHEN OLD.kind='movie' THEN 1 ELSE 0 END,
-   shows=shows-CASE WHEN OLD.kind='show' THEN 1 ELSE 0 END,
-   seasons=seasons-CASE WHEN OLD.kind='season' THEN 1 ELSE 0 END,
-   episodes=episodes-CASE WHEN OLD.kind='episode' THEN 1 ELSE 0 END,
-   undated_movies=undated_movies-CASE WHEN OLD.kind='movie' THEN OLD.undated ELSE 0 END,
-   undated_shows=undated_shows-CASE WHEN OLD.kind='show' THEN OLD.undated ELSE 0 END
-  WHERE gram=OLD.gram COLLATE "C" RETURNING documents INTO remaining;
-  IF remaining=0 THEN
-   IF substr(OLD.gram,1,2) COLLATE "C"='v:' THEN DELETE FROM catalog_search_spellings WHERE word=substr(OLD.gram,3) COLLATE "C"; END IF;
-   DELETE FROM catalog_search_frequency WHERE gram=OLD.gram COLLATE "C";
-  END IF;
- ELSIF OLD.kind<>NEW.kind OR OLD.undated<>NEW.undated THEN
-  UPDATE catalog_search_frequency SET
-   movies=movies+CASE WHEN NEW.kind='movie' THEN 1 ELSE 0 END-CASE WHEN OLD.kind='movie' THEN 1 ELSE 0 END,
-   shows=shows+CASE WHEN NEW.kind='show' THEN 1 ELSE 0 END-CASE WHEN OLD.kind='show' THEN 1 ELSE 0 END,
-   seasons=seasons+CASE WHEN NEW.kind='season' THEN 1 ELSE 0 END-CASE WHEN OLD.kind='season' THEN 1 ELSE 0 END,
-   episodes=episodes+CASE WHEN NEW.kind='episode' THEN 1 ELSE 0 END-CASE WHEN OLD.kind='episode' THEN 1 ELSE 0 END,
-   undated_movies=undated_movies+CASE WHEN NEW.kind='movie' THEN NEW.undated ELSE 0 END-CASE WHEN OLD.kind='movie' THEN OLD.undated ELSE 0 END,
-   undated_shows=undated_shows+CASE WHEN NEW.kind='show' THEN NEW.undated ELSE 0 END-CASE WHEN OLD.kind='show' THEN OLD.undated ELSE 0 END
-  WHERE gram=NEW.gram COLLATE "C";
- END IF;
+ INSERT INTO catalog_search_frequency AS f(gram,documents,movies,shows,seasons,episodes,undated_movies,undated_shows)
+ SELECT gram,COUNT(*),COUNT(*) FILTER (WHERE kind='movie'),COUNT(*) FILTER (WHERE kind='show'),
+  COUNT(*) FILTER (WHERE kind='season'),COUNT(*) FILTER (WHERE kind='episode'),
+  COALESCE(SUM(undated) FILTER (WHERE kind='movie'),0),COALESCE(SUM(undated) FILTER (WHERE kind='show'),0)
+ FROM ether_added_postings GROUP BY gram ORDER BY gram
+ ON CONFLICT(gram) DO UPDATE SET documents=f.documents+excluded.documents,
+  movies=f.movies+excluded.movies,shows=f.shows+excluded.shows,
+  seasons=f.seasons+excluded.seasons,episodes=f.episodes+excluded.episodes,
+  undated_movies=f.undated_movies+excluded.undated_movies,undated_shows=f.undated_shows+excluded.undated_shows;
+ -- A gram whose count equals this statement's postings was absent before.
+ INSERT INTO catalog_search_spellings(signature,word)
+ SELECT signatures.term,substr(added.gram,3)
+ FROM (SELECT gram,COUNT(*) AS documents FROM ether_added_postings
+  WHERE substr(gram,1,2)='v:' AND length(gram) BETWEEN 5 AND 22 GROUP BY gram) added
+ JOIN catalog_search_frequency f ON f.gram=added.gram AND f.documents=added.documents
+ CROSS JOIN LATERAL ether_lexeme_signatures(substr(added.gram,3)) AS signatures(term)
+ ON CONFLICT(signature,word) DO NOTHING;
  RETURN NULL;
 END $$;
-CREATE OR REPLACE TRIGGER catalog_search_postings_frequency AFTER INSERT OR DELETE OR UPDATE OF kind,undated ON catalog_search_postings
- FOR EACH ROW EXECUTE FUNCTION ether_sync_stored_posting_frequency();
+CREATE OR REPLACE FUNCTION ether_sync_stored_posting_frequency_delete() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+ UPDATE catalog_search_frequency f SET documents=f.documents-removed.documents,
+  movies=f.movies-removed.movies,shows=f.shows-removed.shows,
+  seasons=f.seasons-removed.seasons,episodes=f.episodes-removed.episodes,
+  undated_movies=f.undated_movies-removed.undated_movies,undated_shows=f.undated_shows-removed.undated_shows
+ FROM (SELECT gram,COUNT(*) AS documents,COUNT(*) FILTER (WHERE kind='movie') AS movies,COUNT(*) FILTER (WHERE kind='show') AS shows,
+  COUNT(*) FILTER (WHERE kind='season') AS seasons,COUNT(*) FILTER (WHERE kind='episode') AS episodes,
+  COALESCE(SUM(undated) FILTER (WHERE kind='movie'),0) AS undated_movies,COALESCE(SUM(undated) FILTER (WHERE kind='show'),0) AS undated_shows
+  FROM ether_removed_postings GROUP BY gram) removed
+ WHERE f.gram=removed.gram;
+ DELETE FROM catalog_search_spellings s USING catalog_search_frequency f
+ WHERE f.gram IN (SELECT gram FROM ether_removed_postings WHERE substr(gram,1,2)='v:')
+  AND f.documents=0 AND s.word=substr(f.gram,3);
+ DELETE FROM catalog_search_frequency WHERE gram IN (SELECT gram FROM ether_removed_postings) AND documents=0;
+ RETURN NULL;
+END $$;
+CREATE OR REPLACE FUNCTION ether_sync_stored_posting_frequency_update() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+ UPDATE catalog_search_frequency f SET
+  movies=f.movies+changed.movies,shows=f.shows+changed.shows,
+  seasons=f.seasons+changed.seasons,episodes=f.episodes+changed.episodes,
+  undated_movies=f.undated_movies+changed.undated_movies,undated_shows=f.undated_shows+changed.undated_shows
+ FROM (SELECT n.gram,
+   SUM(CASE WHEN n.kind='movie' THEN 1 ELSE 0 END-CASE WHEN o.kind='movie' THEN 1 ELSE 0 END) AS movies,
+   SUM(CASE WHEN n.kind='show' THEN 1 ELSE 0 END-CASE WHEN o.kind='show' THEN 1 ELSE 0 END) AS shows,
+   SUM(CASE WHEN n.kind='season' THEN 1 ELSE 0 END-CASE WHEN o.kind='season' THEN 1 ELSE 0 END) AS seasons,
+   SUM(CASE WHEN n.kind='episode' THEN 1 ELSE 0 END-CASE WHEN o.kind='episode' THEN 1 ELSE 0 END) AS episodes,
+   SUM(CASE WHEN n.kind='movie' THEN n.undated ELSE 0 END-CASE WHEN o.kind='movie' THEN o.undated ELSE 0 END) AS undated_movies,
+   SUM(CASE WHEN n.kind='show' THEN n.undated ELSE 0 END-CASE WHEN o.kind='show' THEN o.undated ELSE 0 END) AS undated_shows
+  FROM ether_old_postings o JOIN ether_new_postings n ON n.gram=o.gram AND n.key=o.key
+  WHERE o.kind<>n.kind OR o.undated<>n.undated GROUP BY n.gram) changed
+ WHERE f.gram=changed.gram;
+ RETURN NULL;
+END $$;
+-- Statement-level: one catalogue statement can post the same gram for many
+-- titles (every episode named "Pilot", every title starting with "s").
+-- Counting per row updated each hot frequency row once per posting, and
+-- PostgreSQL walks the row's growing version chain on every update inside
+-- one transaction, so a bulk title insert was quadratic.
+DROP TRIGGER IF EXISTS catalog_search_postings_frequency ON catalog_search_postings;
+DROP FUNCTION IF EXISTS ether_sync_stored_posting_frequency();
+CREATE OR REPLACE TRIGGER catalog_search_postings_frequency_insert AFTER INSERT ON catalog_search_postings
+ REFERENCING NEW TABLE AS ether_added_postings FOR EACH STATEMENT EXECUTE FUNCTION ether_sync_stored_posting_frequency_insert();
+CREATE OR REPLACE TRIGGER catalog_search_postings_frequency_delete AFTER DELETE ON catalog_search_postings
+ REFERENCING OLD TABLE AS ether_removed_postings FOR EACH STATEMENT EXECUTE FUNCTION ether_sync_stored_posting_frequency_delete();
+CREATE OR REPLACE TRIGGER catalog_search_postings_frequency_update AFTER UPDATE ON catalog_search_postings
+ REFERENCING OLD TABLE AS ether_old_postings NEW TABLE AS ether_new_postings FOR EACH STATEMENT EXECUTE FUNCTION ether_sync_stored_posting_frequency_update();
 `
 }

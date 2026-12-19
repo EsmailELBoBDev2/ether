@@ -234,8 +234,19 @@ BEGIN
  RETURN NULL;
 END $$;
 CREATE OR REPLACE TRIGGER catalog_stored_lexicon_title
- AFTER INSERT OR DELETE OR UPDATE OF key,type,adult,title,original_title,english_title,collection_name ON catalog_titles
+ AFTER DELETE OR UPDATE OF key,type,adult,title,original_title,english_title,collection_name ON catalog_titles
  FOR EACH ROW EXECUTE FUNCTION ether_sync_stored_title_lexemes();
+
+-- Inserted titles are indexed once per statement, so a bulk insert writes
+-- each gram's postings in one statement and its frequency row once.
+CREATE OR REPLACE FUNCTION ether_sync_inserted_title_lexemes() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ ` + lexemeInsertSQL("t.key IN (SELECT i.key FROM ether_inserted_titles i)", "a.key IN (SELECT i.key FROM ether_inserted_titles i)", postgresLexemeCollation) +
+		rebuildStoredPostings(" IN (SELECT i.key FROM ether_inserted_titles i)", false, true) + `
+ RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER catalog_stored_lexicon_title_insert AFTER INSERT ON catalog_titles
+ REFERENCING NEW TABLE AS ether_inserted_titles FOR EACH STATEMENT EXECUTE FUNCTION ether_sync_inserted_title_lexemes();
 
 CREATE OR REPLACE FUNCTION ether_sync_stored_alternate_lexeme() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN

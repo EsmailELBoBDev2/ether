@@ -91,6 +91,13 @@ func init() {
 	store.RegisterSQLiteApply(storedLexiconComponent, 2, ensureSQLiteStoredLexiconSchema)
 	store.RegisterSQLiteRepair(storedLexiconComponent, 2,
 		`SELECT EXISTS(SELECT 1 FROM catalog_search_pending)`, repairSQLiteStoredLexiconBatch)
+	// Version 3 replaces PostgreSQL's per-row frequency and inserted-title
+	// triggers with statement-level ones. SQLite keeps its per-row triggers.
+	store.Register(storedLexiconComponent, 3, "")
+	store.RegisterPostgresApply(storedLexiconComponent, 3, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, postgresStoredPostingFunctions()+postgresLexiconTriggers())
+		return err
+	})
 	store.RegisterSQLiteSessionSetup(installSQLiteStoredLexiconSession)
 	// Lexeme IDs order names within a field, including which alternate names
 	// make the search name limit. Carry those IDs and their backfill checkpoint.

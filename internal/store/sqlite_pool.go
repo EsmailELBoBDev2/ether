@@ -252,6 +252,11 @@ func (p *sqliteConns) ready(ctx context.Context, conn *sqliteConn) (*sqliteConn,
 }
 
 func (p *sqliteConns) openOne(ctx context.Context) (*sqliteConn, error) {
+	// A request's trace counts opening a connection as pool acquire, like
+	// waiting for one.
+	if finish := trackQueryWait(ctx, poolAcquire); finish != nil {
+		defer finish()
+	}
 	conn, err := p.open(ctx)
 	if err != nil {
 		p.drop()

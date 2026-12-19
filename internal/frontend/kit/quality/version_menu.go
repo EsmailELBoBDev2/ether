@@ -104,7 +104,22 @@ func OrderedVersionMenu(versions []core.ReleaseVariant) []core.ReleaseVariant {
 // OrderedVersionMenuAfter orders like OrderedVersionMenu, and lists every row
 // extra reports after all other rows. Exact-release offers go there: they
 // come and go with the search, and must not move the configured rows.
+//
+// An anchor row (a positional menu lists the file its rows were filled
+// against on its own only while Auto presents another file) comes last of
+// all, so its coming and going moves no other row.
 func OrderedVersionMenuAfter(versions []core.ReleaseVariant, extra func(core.ReleaseVariant) bool) []core.ReleaseVariant {
+	if slices.ContainsFunc(versions, MenuAnchorRow) {
+		var rest, anchors []core.ReleaseVariant
+		for _, v := range versions {
+			if MenuAnchorRow(v) {
+				anchors = append(anchors, v)
+			} else {
+				rest = append(rest, v)
+			}
+		}
+		return append(OrderedVersionMenuAfter(rest, extra), anchors...)
+	}
 	out := slices.Clone(versions)
 	if len(out) <= 1 {
 		return out
@@ -144,6 +159,12 @@ func OrderedVersionMenuAfter(versions []core.ReleaseVariant, extra func(core.Rel
 		return cmp.Compare(versionStableSize(b), versionStableSize(a))
 	})
 	return out
+}
+
+// MenuAnchorRow reports a positional menu's anchor row: the file the menu's
+// rows were filled against, listed on its own while Auto presents another.
+func MenuAnchorRow(v core.ReleaseVariant) bool {
+	return !v.Auto && v.MenuAnchor != "" && v.ID == v.MenuAnchor
 }
 
 // MenuEdition is the cut a menu shows for a release: its edition, or the

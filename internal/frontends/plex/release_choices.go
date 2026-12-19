@@ -314,27 +314,22 @@ const (
 // the title lists more than one. orderPlexVersionMenu lists them after every
 // configured row, so they never move a configured row.
 //
-// Auto is not a row a listing can fold into. Auto moves with the viewer's
-// remembered pick, the last Auto play and the resume source; an exact row
-// that disappeared whenever Auto played its file would hand its position to
-// the next release, and a Plex app's kept mediaIndex would open that one.
-// The file Auto plays keeps its own row, and Auto takes its readiness.
+// A listing folds into Auto only while Auto presents the menu's anchor (the
+// release the resolver filled every row against; the anchor keeps a row of
+// its own, last, whenever Auto presents another file). Auto moves with the
+// viewer's remembered pick, the last Auto play and the resume source; an
+// exact row that disappeared whenever Auto played its file would hand its
+// position to the next release, and a Plex app's kept mediaIndex would open
+// that one. So any other file Auto presents keeps its own row, and Auto takes
+// its readiness.
 //
 // A choice the resolver marks AlwaysListed (the owner's pin, the viewer's
-// remembered pick, the release being resumed) and the menu's anchor (the
-// release its rows were filled against, which Auto presents until the viewer
-// state moves it) are admitted first and are never refused by the bounds. An
-// exact pick then keeps its position after it plays and becomes Auto: the
-// admitted set is the same before and after.
+// remembered pick, the release being resumed) is admitted first and is never
+// refused by the bounds. An exact pick then keeps its position after it plays
+// and becomes Auto: the admitted set is the same before and after.
 func mergePlexReleaseChoices(versions, choices []frontend.ReleaseVariant, pr *Request, episode bool) []frontend.ReleaseVariant {
 	out := append([]frontend.ReleaseVariant(nil), versions...)
-	anchor := ""
-	if len(out) > 0 && out[0].Auto {
-		anchor = out[0].MenuAnchor
-	}
-	reserved := func(v frontend.ReleaseVariant) bool {
-		return v.AlwaysListed || anchor != "" && v.Release.ID == anchor
-	}
+	reserved := func(v frontend.ReleaseVariant) bool { return v.AlwaysListed }
 	if slices.ContainsFunc(choices, reserved) {
 		kept := make([]frontend.ReleaseVariant, 0, len(choices))
 		for _, v := range choices {
@@ -375,8 +370,11 @@ func mergePlexReleaseChoices(versions, choices []frontend.ReleaseVariant, pr *Re
 			files[key] = append(files[key], idx)
 		}
 	}
+	// Auto stands for its file's row only while it presents the anchor (or
+	// on a menu with no anchor, such as one issued before it had one).
+	autoRow := len(out) > 0 && out[0].Auto && (out[0].MenuAnchor == "" || out[0].MenuAnchor == out[0].Release.ID)
 	for i, v := range out {
-		if eligible(v) && !v.Auto {
+		if eligible(v) && (!v.Auto || autoRow) {
 			for _, key := range plexReleaseFileKeys(v.Release) {
 				addIndex(key, i)
 			}
@@ -384,7 +382,7 @@ func mergePlexReleaseChoices(versions, choices []frontend.ReleaseVariant, pr *Re
 	}
 	autoAt := -1
 	var autoKeys []string
-	if len(out) > 0 && out[0].Auto && eligible(out[0]) {
+	if len(out) > 0 && out[0].Auto && !autoRow && eligible(out[0]) {
 		autoAt, autoKeys = 0, plexReleaseFileKeys(out[0].Release)
 	}
 	readyWord := releaseChoiceReadyLabel(pr)
@@ -423,7 +421,7 @@ func mergePlexReleaseChoices(versions, choices []frontend.ReleaseVariant, pr *Re
 			}
 		}
 		for j, prior := range out {
-			if !slices.Contains(matches, j) && eligible(prior) && !prior.Auto && quality.SameReleaseCopy(prior.Release, v.Release) {
+			if !slices.Contains(matches, j) && eligible(prior) && (!prior.Auto || autoRow) && quality.SameReleaseCopy(prior.Release, v.Release) {
 				matches = append(matches, j)
 			}
 		}
@@ -446,7 +444,12 @@ func mergePlexReleaseChoices(versions, choices []frontend.ReleaseVariant, pr *Re
 		}
 		for _, at := range matches {
 			if plexVersionReadiness(v.Availability) > plexVersionReadiness(out[at].Availability) {
-				if isReleaseChoice(out[at].ID) {
+				if out[at].Auto {
+					if out[at].Info.Estimated && !v.Info.Estimated {
+						out[at].Info = v.Info
+					}
+					out[at].Availability, out[at].AvailabilityNote = v.Availability, v.AvailabilityNote
+				} else if isReleaseChoice(out[at].ID) {
 					// The row keeps the cut and size it was listed with, so
 					// a readier copy of its file does not move it.
 					edition, size, height := out[at].MenuEdition, out[at].Release.Size, out[at].Release.Info.Height

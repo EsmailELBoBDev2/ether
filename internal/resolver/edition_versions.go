@@ -33,17 +33,15 @@ func positionalMenu(req core.ResolveRequest) bool {
 // The viewer's profile supplies the first pick. A relaxable profile can fill
 // an edition that the strict profile could not offer.
 //
-// A positional (Plex) menu lists every edition as its own row, including the
-// edition Auto plays, so each cut keeps its row whichever cut Auto presents.
+// In a positional (Plex) menu Auto is the anchor here, so the anchor's cut is
+// served by Auto. When Auto later presents another file, the anchor keeps a
+// row of its own at the end of the menu (withAnchorRow), so every cut stays
+// listed and no other row moves.
 func (s *Service) withEditionVersions(ctx context.Context, req core.ResolveRequest, versions []core.ReleaseVariant, strict, pool []candidate, profile core.QualityProfile, wanted []string, searchWarm bool, limit int) []core.ReleaseVariant {
 	if len(versions) == 0 || !versions[0].Auto || limit == 1 || req.Client.Download {
 		return versions
 	}
 	positional := positionalMenu(req)
-	first := 0
-	if positional {
-		first = 1
-	}
 	seen := make(map[string]bool)
 	var picks []core.Release
 	add := func(rel core.Release) {
@@ -71,10 +69,10 @@ func (s *Service) withEditionVersions(ctx context.Context, req core.ResolveReque
 	for _, rel := range picks {
 		// An already-listed copy serves as this edition's choice. Keep its
 		// configured selector and any selected language or probe facts.
-		if i := slices.IndexFunc(versions[first:], func(v core.ReleaseVariant) bool {
+		if i := slices.IndexFunc(versions, func(v core.ReleaseVariant) bool {
 			return sameReleaseFile(v.Release, rel)
 		}); i >= 0 {
-			versions[first+i].EditionSlot = true
+			versions[i].EditionSlot = true
 			continue
 		}
 		missing = append(missing, rel)

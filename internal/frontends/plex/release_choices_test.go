@@ -128,7 +128,9 @@ func TestPlexReleaseChoiceMergeKeepsReadyCopyAndSeparateFiles(t *testing.T) {
 	}
 
 	// A cached Usenet/vault choice that matches Auto's corroborated release
-	// upgrades Auto in place instead of appending a duplicate non-Auto row.
+	// upgrades Auto in place. The file keeps its own row too: Auto moves with
+	// the viewer's pick and the last play, and a row that folded into Auto
+	// would hand its position to another release.
 	usenetName := "Star.Blazers.2199.S01E01.1080p.WEB-DL.AAC2.0.H.265-GRP.mkv"
 	autoRel := core.Release{
 		ID: "indexer-usenet-1080", Name: usenetName, Size: 322_122_547,
@@ -156,9 +158,11 @@ func TestPlexReleaseChoiceMergeKeepsReadyCopyAndSeparateFiles(t *testing.T) {
 		&Request{Product: "Plex for Android (Mobile)"},
 		true,
 	)
-	if len(merged) != 2 || !merged[0].Auto || merged[0].Availability != core.VersionCached ||
-		strings.Contains(merged[1].Label, "Needs download") || strings.Contains(merged[1].Label, "Ready") {
-		t.Fatalf("expected Auto upgraded in place and fetch choice without status text, got %+v", merged)
+	if len(merged) != 3 || !merged[0].Auto || merged[0].Availability != core.VersionCached ||
+		merged[1].Release.ID != vaultChoice.Release.ID || !isReleaseChoice(merged[1].ID) ||
+		merged[2].Release.ID != fetch720.Release.ID ||
+		strings.Contains(merged[2].Label, "Needs download") || strings.Contains(merged[2].Label, "Ready") {
+		t.Fatalf("expected Auto upgraded in place, its file's own row, and fetch choice without status text, got %+v", merged)
 	}
 }
 

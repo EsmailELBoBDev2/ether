@@ -34,7 +34,7 @@ func TestPlexEditionMenuOrderIsStableAcrossAutoChanges(t *testing.T) {
 				rel("extended-b", "The.Signal.1999.EXTENDED.2160p.UHD.BluRay.x265.DTS-HD.MA.5.1-OTHER", 33000),
 			},
 			cuts: map[string]string{"theatrical-a": "Theatrical", "theatrical-b": "Theatrical", "extended-a": "Extended", "extended-b": "Extended"},
-			min:  3,
+			min:  2,
 		},
 		{
 			name: "no cut, two copies of the same quality",
@@ -121,10 +121,21 @@ func checkPlexMenuStable(t *testing.T, rels []core.Release, cuts map[string]stri
 	for _, r := range rels {
 		files[r.ID] = r
 	}
+	// Every position of the first list names the same row and file. While
+	// Auto presents another file, the anchor (the file Auto first showed)
+	// keeps its own row after all of them.
+	anchor := first[0].Release.ID
 	same := func(state string, got []core.ReleaseVariant) {
 		t.Helper()
-		if g := rows(got); !slices.Equal(g, want) {
+		g := rows(got)
+		extra := len(g) - len(want)
+		if extra < 0 || !slices.Equal(g[:len(want)], want) {
 			t.Fatalf("%s: the menu listed\n%v\nfirst\n%v", state, g, want)
+		}
+		moved := got[0].Release.ID != anchor
+		if moved && (extra != 1 || got[len(got)-1].Release.ID != anchor) || !moved && extra != 0 {
+			t.Fatalf("%s (Auto %s): want the anchor %s listed last only while Auto shows another file:\n%v",
+				state, got[0].Release.ID, anchor, g)
 		}
 	}
 
@@ -225,4 +236,82 @@ func TestReleaseChoicesMarkChosenReleasesAlwaysListed(t *testing.T) {
 	if !kept["pinned"] || !kept["remembered"] || !kept["resumed"] || len(kept) != 3 {
 		t.Fatalf("always listed %v, want the pin, the remembered pick and the resumed release", kept)
 	}
+}
+
+// A Plex detail read lists the same rows, with the same selectors and files,
+// whether it reads the worker's snapshot (warm), computes the menu itself
+// (cold detail), or runs after a restart. The lab saw the same Media id name
+// different releases between those reads.
+func TestPlexMenuIsTheSameColdAndWarm(t *testing.T) {
+	ctx := context.Background()
+	rels := []core.Release{
+		rel("theatrical-a", "The.Signal.1999.2160p.UHD.BluRay.x265.DTS-HD.MA.5.1-GRP", 40000),
+		rel("theatrical-b", "The.Signal.1999.2160p.UHD.BluRay.x265.DTS-HD.MA.5.1-OTHER", 38000),
+		rel("extended-a", "The.Signal.1999.EXTENDED.2160p.UHD.BluRay.x265.DTS-HD.MA.5.1-GRP", 35000),
+		rel("extended-b", "The.Signal.1999.EXTENDED.2160p.UHD.BluRay.x265.DTS-HD.MA.5.1-OTHER", 33000),
+	}
+	db := store.OpenTest(t)
+	user := &core.User{ID: 7, Username: "viewer"}
+	caps := appleTVCaps()
+	caps.Protocol, caps.ClientID = "plex", "plex-web-client"
+	req := core.ResolveRequest{Title: matrixTitle(), Client: caps, User: user}
+	newService := func() *Service {
+		svc := New(&fakeIndexer{releases: rels}, fakeHealth{}, db, testCfg(), Options{})
+		t.Cleanup(func() { _ = svc.Close() })
+		primeSearchCache(t, svc, req.Client)
+		return svc
+	}
+	read := func(svc *Service, ctx context.Context) []string {
+		t.Helper()
+		vs, err := svc.VersionSlots(ctx, req, core.MaxVariants, true)
+		if err != nil || len(vs) == 0 || !vs[0].Auto {
+			t.Fatalf("VersionSlots = %+v, %v", vs, err)
+		}
+		var out []string
+		for i, v := range quality.OrderedVersionMenu(vs) {
+			out = append(out, fmt.Sprintf("%d:%s|%s", i, v.ID, v.Release.ID))
+		}
+		return out
+	}
+	local := core.WithLocalResponse(ctx)
+	cold := core.WithColdDetail(local, req.Title.Key)
+
+	svc := newService()
+	want := read(svc, ctx) // computes and publishes the snapshot
+	if len(want) < 3 {
+		t.Fatalf("menu %v: want Auto and at least two rows", want)
+	}
+	for name, got := range map[string][]string{
+		"warm snapshot read": read(svc, local),
+		"cold detail read":   read(svc, cold),
+		"restart, cold read": read(newService(), cold),
+	} {
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s listed\n%v\nwant\n%v", name, got, want)
+		}
+	}
+
+	// A remembered pick moves Auto only. The snapshot published while Auto
+	// showed the pick lists the same rows as a cold read afterwards.
+	svc = newService()
+	first := quality.OrderedVersionMenu(mustSlots(t, svc, ctx, req))
+	if err := svc.RecordViewerChoice(ctx, user.ID, req.Title, first[1].ID, first[1].Release, nil); err != nil {
+		t.Fatal(err)
+	}
+	warm := read(svc, ctx)
+	if got := read(svc, cold); !slices.Equal(got, warm) {
+		t.Fatalf("with a remembered pick the cold read listed\n%v\nwarm\n%v", got, warm)
+	}
+	if len(warm) < len(want) || !slices.Equal(warm[1:len(want)], want[1:]) {
+		t.Fatalf("with a remembered pick the rows were\n%v\nbefore\n%v", warm, want)
+	}
+}
+
+func mustSlots(t *testing.T, svc *Service, ctx context.Context, req core.ResolveRequest) []core.ReleaseVariant {
+	t.Helper()
+	vs, err := svc.VersionSlots(ctx, req, core.MaxVariants, true)
+	if err != nil || len(vs) == 0 {
+		t.Fatalf("VersionSlots = %+v, %v", vs, err)
+	}
+	return vs
 }

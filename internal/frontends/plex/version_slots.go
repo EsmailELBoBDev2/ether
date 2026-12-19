@@ -27,6 +27,10 @@ func versionIdentity(v frontend.ReleaseVariant) string {
 // follow every configured row: they come and go with the search, and must
 // not move the configured rows. Synthetic test menus without
 // KindAutoVersionID retain their authored order.
+//
+// The anchor row (the file the resolver filled the rows against, listed on
+// its own only while Auto presents another file) comes last of all, so its
+// coming and going moves no other row.
 func orderPlexVersionMenu(versions []frontend.ReleaseVariant) []frontend.ReleaseVariant {
 	if len(versions) <= 1 || versions[0].ID != frontend.KindAutoVersionID {
 		return versions

@@ -13,6 +13,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/clientreg"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
@@ -90,6 +91,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 				versions = withoutTierlessChoices(versions)
 			}
 		}
+		versions = withoutPresentedAnchorRow(versions)
 	}()
 	ctx = catalog.WithEpisodeTitleReads(ctx)
 	ctx = withAlternateTVDBLookupBudget(ctx)
@@ -240,6 +242,19 @@ func (s *Service) refreshSlotProbes(versions []core.ReleaseVariant) {
 			v.Info = info
 		}
 	}
+}
+
+// withoutPresentedAnchorRow drops a positional menu's anchor row while Auto
+// presents the anchor's file: Auto is that file's row then. The anchor row
+// is always the last row, so dropping it moves no other row.
+func withoutPresentedAnchorRow(versions []core.ReleaseVariant) []core.ReleaseVariant {
+	if len(versions) < 2 || !versions[0].Auto || versions[0].MenuAnchor == "" {
+		return versions
+	}
+	auto := versions[0].Release
+	return slices.DeleteFunc(versions, func(v core.ReleaseVariant) bool {
+		return quality.MenuAnchorRow(v) && sameReleaseFile(auto, v.Release)
+	})
 }
 
 func withoutUnfilledVersionSlots(versions []core.ReleaseVariant) []core.ReleaseVariant {
@@ -853,14 +868,29 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 	if !onePerResolution {
 		out = s.appendStereoVersions(ctx, req, out, stereoCandidates, wanted, searchWarm)
 	}
-	if positional && len(out) > 0 && out[0].Auto && len(slots) > 0 &&
-		(auto.ID != anchor.ID || auto.SelectedFileScope() != anchor.SelectedFileScope()) {
-		// Every other row was filled from the anchor. Auto now shows the
-		// release it presents; a row for that file stays where it is.
-		out[0] = slotVariant(0, slots[0], auto)
-		out = labelEditionAuto(out, true)
-	}
-	if positional && len(out) > 0 && out[0].Auto {
+	if positional && len(out) > 0 && out[0].Auto && len(slots) > 0 && anchor.ID != "" {
+		// The anchor's own row: Auto serves it while Auto presents the
+		// anchor, and VersionSlots drops it then (withoutPresentedAnchorRow).
+		// When Auto presents another file the row keeps the anchor listed,
+		// after every other row, so it moves none of them.
+		if !slices.ContainsFunc(out[1:], func(v core.ReleaseVariant) bool { return sameReleaseFile(v.Release, anchor) }) {
+			row := slotVariant(0, slots[0], anchor)
+			row.ID, row.Auto, row.Remembered, row.AutoSelectionReason = anchor.ID, false, false, ""
+			if !onePerResolution {
+				row.Label = releaseparse.WithStereoLabel(variantLabel(anchor, "alt"), releaseparse.StereoLayout(anchor, "", row.Info))
+			}
+			if slices.ContainsFunc(out[1:], func(v core.ReleaseVariant) bool { return v.MenuEdition != "" }) {
+				row.MenuEdition, row.EditionSlot = menuEdition(anchor), true
+			}
+			row.MenuAnchor = anchor.ID
+			out = append(out, row)
+		}
+		if auto.ID != anchor.ID || auto.SelectedFileScope() != anchor.SelectedFileScope() {
+			// Every other row was filled from the anchor. Auto now shows the
+			// release it presents; a row for that file stays where it is.
+			out[0] = slotVariant(0, slots[0], auto)
+			out = labelEditionAuto(out, true)
+		}
 		out[0].MenuAnchor = anchor.ID
 	}
 	for i := range out {

@@ -245,7 +245,16 @@ func (s *Service) retainDetailAuto(req core.ResolveRequest, previous, next []cor
 
 // retainDetailMenu keeps a transiently smaller ranking from taking away
 // choices that were already published for this viewer and device.
+//
+// A positional (Plex) menu keeps no earlier menu or Auto. A Plex app names a
+// version by its position and Media id, and a read that computes the menu
+// itself (a cold detail read, a restart) must list exactly what a read of
+// this snapshot lists. A retained menu was filled from an earlier search and
+// ranking, so the two reads would list different files under one id.
 func (s *Service) retainDetailMenu(req core.ResolveRequest, previous, next []core.ReleaseVariant) []core.ReleaseVariant {
+	if positionalMenu(req) {
+		return next
+	}
 	if len(next) < len(previous) && slices.ContainsFunc(previous, func(v core.ReleaseVariant) bool {
 		return v.Release.ID != "" && !strings.HasPrefix(v.Release.ID, core.VersionSelectorPrefix)
 	}) {
@@ -322,7 +331,9 @@ func (s *Service) cacheDetailVariantsAt(key [32]byte, req core.ResolveRequest, v
 	// A worker still owns its flight. Publish the synchronous result into
 	// its entry so other readers can use it while that flight finishes.
 	if current := s.detailVariants[key]; current != nil && (current != entry || current.until != until) {
-		if len(current.variants) >= len(versions) {
+		// A positional menu is a function of its inputs: this result is
+		// what the worker computed too, whatever its length.
+		if len(current.variants) >= len(versions) && !positionalMenu(req) {
 			return cloneDetailVariants(current.variants)
 		}
 	}

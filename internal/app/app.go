@@ -192,6 +192,10 @@ type Options struct {
 	// segment cache's free-space floor, so tests never depend on the free
 	// space of the machine running them.
 	diskUsage segcache.DiskUsageFunc
+	// liveTVGuide, when set, makes this node read Live TV guide snapshots
+	// from it instead of building them, as a passive cluster node does, so
+	// tests can hold a guide in its warming state.
+	liveTVGuide func(context.Context, string) (livetv.PlacedGuideSnapshot, error)
 	// front is Serve's listener, bound before the database opens; nil
 	// when an App is run on its own (tests), which then binds in Run.
 	front *frontDoor

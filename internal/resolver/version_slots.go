@@ -87,7 +87,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		if req.Client.Protocol == "plex" {
 			versions = withoutUnfilledAlternativeSlots(versions)
 			if clientreg.AndroidMobile(req.Client) {
-				versions = withoutUnfilledChoices(versions)
+				versions = withoutTierlessChoices(versions)
 			}
 		}
 	}()
@@ -265,16 +265,17 @@ func withoutUnfilledAlternativeSlots(versions []core.ReleaseVariant) []core.Rele
 	})
 }
 
-// withoutUnfilledChoices drops every listed choice but Auto that no release
-// fills yet, including the on-demand "More versions" entry that follows a
-// local file. Plex for Android (Mobile) chooses the Media for a plain Watch
-// on its own, by rate, and sends it like a pick. Such a choice has no rate,
-// so the app chose it over Auto: a title with a local file skipped that file
-// and searched for a streaming copy instead (#1706). A choice is listed once
-// a release fills it, and a pick of a listed choice plays that choice.
-func withoutUnfilledChoices(versions []core.ReleaseVariant) []core.ReleaseVariant {
+// withoutTierlessChoices drops listed choices other than Auto that no
+// release fills and that name no resolution tier, such as the on-demand
+// "More versions" entry that follows a local file. Plex for Android (Mobile)
+// chooses the Media for a plain Watch on its own, by its facts, and sends it
+// like a pick. Such a choice has no resolution or rate, so the app chose it
+// over Auto: a title with a local file skipped that file and searched for a
+// streaming copy instead (#1706). The choice is listed once a release fills
+// it. Cold tier choices keep their tier and planning rate.
+func withoutTierlessChoices(versions []core.ReleaseVariant) []core.ReleaseVariant {
 	return slices.DeleteFunc(versions, func(v core.ReleaseVariant) bool {
-		return !v.Auto && strings.HasPrefix(v.ID, core.VersionSelectorPrefix) &&
+		return !v.Auto && strings.HasPrefix(v.ID, core.VersionSelectorPrefix) && v.Release.Info.Height == 0 &&
 			(v.Release.ID == "" || strings.HasPrefix(v.Release.ID, core.VersionSelectorPrefix))
 	})
 }
@@ -760,8 +761,13 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 			// The slot's label describes a search target. Publishing its
 			// target as file facts lets clients pick a fictitious source
 			// over Auto. Keep the selector so an explicit pick can search.
-			// Plex for Android (Mobile) is never listed such a selector.
 			info = core.MediaInfo{Estimated: true, Duration: req.Title.Runtime}
+			if height > 0 && req.Client.Protocol == "plex" && clientreg.AndroidMobile(req.Client) {
+				// Use the slot's target tier for the cold picker rate.
+				// The selector still has no file, container or tracks.
+				info.BitrateKbps = typicalVariantKbps(height, "")
+				info.SyntheticBitrate = true
+			}
 		}
 		v := core.ReleaseVariant{ID: slot.id(), Label: label, FixedLabel: onePerResolution, Auto: i == 0, Edition: r.Info.Edition, Release: r, Info: info}
 		if labels {

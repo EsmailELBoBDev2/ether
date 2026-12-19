@@ -65,6 +65,10 @@ func plansRestrictedSteps(base []perfharness.Step) []perfharness.Step {
 		"shows all titleSort p1":  4,
 		"shows allLeaves p1":      6,
 		"show children":           2,
+		// The restricted label filter on a deep key-ordered episode
+		// window and on the season count (gate run 50449805835).
+		"shows allLeaves deep": 0,
+		"shows all type=3 p1":  0,
 	}
 	var out []perfharness.Step
 	for _, st := range base {

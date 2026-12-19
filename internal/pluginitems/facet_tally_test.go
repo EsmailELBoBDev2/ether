@@ -506,11 +506,16 @@ func TestMigration17BackfillFromPre17Schema(t *testing.T) {
 DROP TRIGGER IF EXISTS plugin_title_genres_insert;
 DROP TRIGGER IF EXISTS plugin_title_genres_update;
 DROP TRIGGER IF EXISTS plugin_title_genres_delete;
+DROP TRIGGER IF EXISTS plugin_projected_text_insert;
+DROP TRIGGER IF EXISTS plugin_projected_text_update;
+DROP TRIGGER IF EXISTS plugin_projected_text_delete;
 `
 	if store.DialectOf(db) == store.Postgres {
 		titleGenreRollback = `
 DROP TRIGGER IF EXISTS plugin_title_genres_sync ON plugin_items;
 DROP FUNCTION IF EXISTS plugin_sync_title_genres();
+DROP TRIGGER IF EXISTS plugin_projected_text_sync ON plugin_items;
+DROP FUNCTION IF EXISTS plugin_sync_projected_text();
 `
 		if _, err := db.ExecContext(ctx, `
 DROP TRIGGER plugin_item_search_title ON plugin_items;
@@ -621,10 +626,14 @@ DROP FUNCTION plugin_search_vector(text, tsvector);
 		`ALTER TABLE plugin_kinds DROP COLUMN person_tally_field`,
 		`ALTER TABLE plugin_kinds DROP COLUMN person_tally_id`,
 		`DROP TABLE IF EXISTS plugin_title_genres`,
+		`DROP TABLE IF EXISTS plugin_projected_text_facts`,
+		`DROP TABLE IF EXISTS plugin_projected_text_written`,
 		`ALTER TABLE plugin_resolutions DROP COLUMN winner_generation`,
 		`DELETE FROM schema_migrations WHERE component = 'plugin_shelf_projection_order'`,
 		`DELETE FROM schema_migrations WHERE component = 'plugin_shelf_projection_backfill'`,
 		`DELETE FROM schema_migrations WHERE component = 'plugin_shelf_projection_seek'`,
+		`DELETE FROM schema_migrations WHERE component = 'plugin_projected_text_backfill'`,
+		`DELETE FROM schema_migrations WHERE component = 'plugin_projected_text_seek'`,
 		fmt.Sprintf(`DELETE FROM schema_migrations WHERE component = 'pluginitems' AND version >= 17 AND version NOT IN (%d, %d, %d)`, numericFacetMigrationVersion, numericFacetBatchMigrationVersion, numericFacetGuardMigrationVersion),
 	} {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {

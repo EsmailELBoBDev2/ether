@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"weak"
 
 	"github.com/braedonsaunders/ether/internal/debuggate"
 )
@@ -72,6 +73,9 @@ type writeGate struct {
 	// work counts the pages each statement reads while a test accounts for
 	// the work an open does (see sqlite_work.go).
 	work atomic.Pointer[sqliteWork]
+	// orphans is the pool whose online work drains commit work that a
+	// connection without it left queued (see serveOrphans).
+	orphans atomic.Pointer[weak.Pointer[sql.DB]]
 }
 
 // queueWaitLocked is how long a new writer waits for the gate: the plain
@@ -689,14 +693,23 @@ func writes(query string) bool {
 	return classifySQL(query, false)&sqliteWriter != 0
 }
 
-// gatedTx releases the gate when its transaction ends.
+// gatedTx is a write transaction. It runs the connection's queued commit
+// work before it commits, and releases the gate when it ends.
 type gatedTx struct {
 	driver.Tx
 	conn *stmtConn
+	// ctx is the context the transaction began with; database/sql gives
+	// Commit none.
+	ctx context.Context
 }
 
 func (t gatedTx) Commit() error {
 	defer t.conn.endTx()
+	if err := t.conn.commitWork(t.ctx); err != nil {
+		// The rows are not committed without their maintenance.
+		_ = t.Tx.Rollback()
+		return t.conn.observeIO(err)
+	}
 	return t.conn.txGate.observeIO(t.Tx.Commit())
 }
 
@@ -709,12 +722,23 @@ func (t gatedTx) Rollback() error {
 // (INSERT ... RETURNING).
 type gatedRows struct {
 	rowsExtras
+	// release ends the query's turn; nil when it took none (only the
+	// commit work keeps the rows here).
 	release func()
-	once    sync.Once
+	// finish runs the commit work the query queued; see beginWork.
+	finish func(error) error
+	once   sync.Once
 }
 
 func (r *gatedRows) Close() error {
 	err := r.Rows.Close()
-	r.once.Do(r.release)
+	r.once.Do(func() {
+		if r.finish != nil {
+			err = r.finish(err)
+		}
+		if r.release != nil {
+			r.release()
+		}
+	})
 	return err
 }

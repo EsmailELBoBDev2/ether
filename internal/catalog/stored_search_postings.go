@@ -273,9 +273,15 @@ func (c *Catalog) sqliteBoundedPostingsSQL(keys string, franchise bool) string {
 }
 
 func projectStoredPostings(keys, lexemes, join string, franchise, postgres bool) string {
+	return projectStoredPostingsOf(keys, lexemes, join, "n.field<4", franchise, postgres)
+}
+
+// projectStoredPostingsOf is projectStoredPostings with the predicate that
+// selects a title's searched names (fields 0 to 3) given by the caller.
+func projectStoredPostingsOf(keys, lexemes, join, titleFields string, franchise, postgres bool) string {
 	from := "CROSS JOIN json_each(ether_lexeme_terms(n.words," + fmt.Sprint(flagInt(franchise)) + ")) AS term"
 	gram, tier := `term.value->>'Gram'`, `CAST(term.value->>'Tier' AS INTEGER)`
-	fields := "n.field<4 AND " + searchWithoutAlias("n.key")
+	fields := titleFields + " AND " + searchWithoutAlias("n.key")
 	group := ",t.type,t.year,t.released_ts,t.release_epoch,t.manual_type,t.popularity,t.vote_count"
 	kind, year, undated, collation := "t.type", "t.year", searchPostingUndated("t"), ""
 	if postgres {
@@ -398,6 +404,24 @@ WHEN substr(NEW.gram,1,2)='v:' AND length(NEW.gram) BETWEEN 5 AND 22 BEGIN
 END;
 `
 
+// PostgreSQL plans the body of a set-returning SQL function without its
+// arguments, so the generate_series and unnest calls in these two are
+// estimated at their default row counts and the plan at 180,000 to 250,000
+// cost units, above jit_above_cost (100,000). The function runs once per
+// name or word and starts a new executor each time, so a server with JIT on
+// (the default wherever PostgreSQL is built with LLVM) compiled the plan
+// again for every call: tens of milliseconds for a body that runs in tens of
+// microseconds. One title write calls them several times, and a restore
+// once per name in the library.
+const postgresLexemeFunctionNoJIT = "SET jit = off"
+
+// postgresLexemeFunctionsNoJIT applies it to the functions of a database
+// that created them without.
+const postgresLexemeFunctionsNoJIT = `
+ALTER FUNCTION ether_lexeme_terms(TEXT,BOOLEAN) ` + postgresLexemeFunctionNoJIT + `;
+ALTER FUNCTION ether_lexeme_signatures(TEXT) ` + postgresLexemeFunctionNoJIT + `;
+`
+
 func postgresStoredPostingFunctions() string {
 	shortScripts := ""
 	for _, class := range searchSubstringScripts {
@@ -419,7 +443,7 @@ BEGIN
 EXCEPTION WHEN duplicate_object THEN NULL;
 END $$;
 CREATE OR REPLACE FUNCTION ether_lexeme_terms(words TEXT,franchise BOOLEAN) RETURNS TABLE(gram ether_search_gram,tier INTEGER)
-LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE AS $$
+LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE ` + postgresLexemeFunctionNoJIT + ` AS $$
  WITH parts AS (
   SELECT string_to_array(words COLLATE "C",' ') AS terms,replace(words COLLATE "C",' ','') AS joined
  ), names AS (
@@ -469,7 +493,7 @@ LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE AS $$
  FROM postings GROUP BY postings.gram
 $$;
 CREATE OR REPLACE FUNCTION ether_lexeme_signatures(word TEXT) RETURNS SETOF TEXT
-LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE AS $$
+LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE ` + postgresLexemeFunctionNoJIT + ` AS $$
  SELECT word COLLATE "C"
  UNION SELECT (left(word,i-1)||substr(word,i+1)) COLLATE "C" FROM generate_series(1,length(word)) i
  UNION SELECT (left(word,i-1)||substr(word,i+1,j-i-1)||substr(word,j+1)) COLLATE "C"

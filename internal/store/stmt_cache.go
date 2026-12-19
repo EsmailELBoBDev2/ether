@@ -39,7 +39,7 @@ func (d *stmtDriver) Open(name string) (driver.Conn, error) {
 		return nil, err
 	}
 	// A new connection may be used before its first ResetSession.
-	conn.sessionReady = runSQLiteSessionSetups(context.Background(), conn.inner)
+	conn.setupSession(context.Background())
 	return &stmtConn{sqliteConn: conn}, nil
 }
 
@@ -120,6 +120,9 @@ type sqliteConn struct {
 	// sessionReady records that the registered SQLite session setups
 	// have installed their connection-local state on inner.
 	sessionReady bool
+	// setupWarned records that a commit work's setup failed on this
+	// connection and was logged; retries are not logged again.
+	setupWarned bool
 	// idleSince is when the read/write pool got the connection back.
 	idleSince time.Time
 	// late holds statements closed after their checkout gave the connection
@@ -129,6 +132,12 @@ type sqliteConn struct {
 	late    []driver.Stmt
 	hasLate atomic.Bool
 	shut    bool
+	// work is the commit work whose setup has run on this connection, and
+	// watched the tables whose statements can queue it. Both live with the
+	// connection, as its TEMP queue tables do.
+	work    []*SQLiteCommitWork
+	watched []string
+	probe   [1]driver.Value
 }
 
 // stmtConn is one database/sql checkout of a SQLite connection.
@@ -155,6 +164,11 @@ type stmtConn struct {
 	// retire closes the connection with the checkout instead of pooling it.
 	retire bool
 	closed bool
+	// txOpen is set while this checkout's write transaction is open, whose
+	// commit runs the connection's commit work; working while the work
+	// itself runs.
+	txOpen  bool
+	working bool
 }
 
 // fileGate is the gate of the database file the checkout belongs to.
@@ -207,6 +221,7 @@ func (c *stmtConn) native(ctx context.Context) (*sqliteConn, error) {
 }
 
 func (c *stmtConn) endTx() {
+	c.txOpen = false
 	if c.inTx {
 		gate := c.txGate
 		c.inTx, c.txGate = false, nil
@@ -221,7 +236,8 @@ func (c *stmtConn) endTx() {
 // otherwise it must be called when the statement is done.
 func (c *stmtConn) admitWrite(ctx context.Context, kind statementKind) (release func(), err error) {
 	gate := c.writerGate()
-	if gate == nil || c.inTx || kind&sqliteWriter == 0 || ctx.Value(checkpointFenceKey{}) == gate {
+	// Commit work runs under the turn its statement or transaction holds.
+	if gate == nil || c.inTx || c.working || kind&sqliteWriter == 0 || ctx.Value(checkpointFenceKey{}) == gate {
 		return nil, c.attach(ctx, false)
 	}
 	if err := gate.acquire(ctx); err != nil {
@@ -504,15 +520,22 @@ func (c *stmtConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.T
 			rec.beganWrite()
 		}
 	}
-	if !gated {
-		return tx, err
-	}
 	if err != nil {
-		gate.release()
+		if gated {
+			gate.release()
+		}
 		return nil, err
 	}
-	c.inTx, c.txGate = true, gate
-	return gatedTx{Tx: tx, conn: c}, nil
+	if opts.ReadOnly {
+		return tx, nil
+	}
+	// A write transaction runs its connection's commit work before it
+	// commits, with or without a turn to take.
+	if gated {
+		c.inTx, c.txGate = true, gate
+	}
+	c.txOpen = true
+	return gatedTx{Tx: tx, conn: c, ctx: ctx}, nil
 }
 
 func (c *stmtConn) ResetSession(ctx context.Context) error {
@@ -531,7 +554,7 @@ func (c *sqliteConn) resetSession(ctx context.Context) error {
 		}
 	}
 	if !c.readOnlyPool && !c.sessionReady {
-		c.sessionReady = runSQLiteSessionSetups(ctx, c.inner)
+		c.setupSession(ctx)
 	}
 	return nil
 }
@@ -731,8 +754,25 @@ func (s stmtHold) ExecContext(ctx context.Context, args []driver.NamedValue) (_ 
 	return s.execute(ctx, args)
 }
 
-// execute runs a statement whose turn, if it needs one, is already held.
+// execute runs a statement whose turn, if it needs one, is already held. A
+// statement outside a transaction that can queue commit work shares a
+// savepoint with that work, on the same connection and in the same turn.
 func (s stmtHold) execute(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
+	if s.owner.queuesWork(s.kind, s.query) {
+		finish, err := s.owner.beginWork(ctx, s.query)
+		if err != nil {
+			return nil, err
+		}
+		res, err := s.execRecorded(ctx, args)
+		if err = finish(err); err != nil {
+			return nil, err
+		}
+		return res, nil
+	}
+	return s.execRecorded(ctx, args)
+}
+
+func (s stmtHold) execRecorded(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
 	rec := recorderFrom(ctx)
 	signal := slowSignalsEnabled(ctx)
 	if rec == nil && !signal {
@@ -768,29 +808,40 @@ func (s stmtHold) QueryContext(ctx context.Context, args []driver.NamedValue) (d
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.rows(ctx, args)
+	rows, finish, err := s.rows(ctx, args)
 	if err != nil {
 		if release != nil {
 			release()
 		}
 		return nil, err
 	}
-	if release != nil {
-		return &gatedRows{rowsExtras: rowsExtras{rows}, release: release}, nil
+	if release != nil || finish != nil {
+		return &gatedRows{rowsExtras: rowsExtras{rows}, release: release, finish: finish}, nil
 	}
 	return rows, nil
 }
 
-// rows runs a query whose turn, if it needs one, is already held.
-func (s stmtHold) rows(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
+// rows runs a query whose turn, if it needs one, is already held. A writing
+// query (INSERT ... RETURNING) outside a transaction shares a savepoint with
+// the commit work it queues, until its rows close: finish, when set, runs
+// that work and must be called when they do.
+func (s stmtHold) rows(ctx context.Context, args []driver.NamedValue) (_ driver.Rows, finish func(error) error, err error) {
+	if s.owner.queuesWork(s.kind, s.query) {
+		if finish, err = s.owner.beginWork(ctx, s.query); err != nil {
+			return nil, nil, s.conn.observeIO(err)
+		}
+	}
 	rows, err := s.queryRows(ctx, args)
 	if err != nil {
-		return nil, s.conn.observeIO(err)
+		if finish != nil {
+			err = finish(err)
+		}
+		return nil, nil, s.conn.observeIO(err)
 	}
 	if s.conn.gate != nil {
 		rows = ioRows{rowsExtras: rowsExtras{rows}, observe: s.conn.observeIO}
 	}
-	return rows, nil
+	return rows, finish, nil
 }
 
 func (s stmtHold) queryRows(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
@@ -898,12 +949,62 @@ func (s queuedWrite) QueryContext(ctx context.Context, args []driver.NamedValue)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := hold.rows(ctx, args)
+	rows, finish, err := hold.rows(ctx, args)
 	if err != nil {
 		done()
 		return nil, err
 	}
 	// The turn and the prepared statement last until the rows are closed
-	// (INSERT ... RETURNING).
-	return &gatedRows{rowsExtras: rowsExtras{rows}, release: done}, nil
+	// (INSERT ... RETURNING), and the commit work the query queued runs
+	// before they end.
+	return &gatedRows{rowsExtras: rowsExtras{rows}, release: done, finish: finish}, nil
+}
+
+// SQLiteStatementCacheBytes is the statement memory one writer
+// connection's cache holds: the statements a write prepares again and
+// again must fit in it together.
+const SQLiteStatementCacheBytes = stmtCacheBytes
+
+// SQLitePreparedBytes reports the statement memory query takes once
+// prepared on one of db's SQLite connections, as SQLite measures it
+// (SQLITE_DBSTATUS_STMT_USED): its own program and that of every trigger it
+// can fire. The statement is prepared outside the cache and finalized
+// again. Tests use it to keep hot statements inside
+// SQLiteStatementCacheBytes.
+func SQLitePreparedBytes(ctx context.Context, db *sql.DB, query string) (int, error) {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+	var size int
+	err = conn.Raw(func(raw any) error {
+		checkout, ok := raw.(*stmtConn)
+		if !ok {
+			return errors.New("store: not a SQLite connection")
+		}
+		native, err := checkout.native(ctx)
+		if err != nil {
+			return err
+		}
+		status, ok := native.inner.(sqlite.DBStatus)
+		if !ok {
+			return errors.New("store: SQLite connection reports no statement memory")
+		}
+		before, _, err := status.Status(sqlite.DBStatusStmtUsed, false)
+		if err != nil {
+			return err
+		}
+		stmt, err := native.inner.Prepare(query)
+		if err != nil {
+			return err
+		}
+		after, _, err := status.Status(sqlite.DBStatusStmtUsed, false)
+		if closeErr := stmt.Close(); err == nil {
+			err = closeErr
+		}
+		size = after - before
+		return err
+	})
+	return size, err
 }

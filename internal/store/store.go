@@ -669,7 +669,10 @@ func openSQLiteWithOptions(ctx context.Context, path string, opts Options) (*sql
 			return nil, err
 		}
 		// The plan belongs to the file: every open replaces the one before.
+		// So does the pool that repairs commit work left queued by a
+		// connection without it.
 		if gate := gateOfDB(ctx, db); gate != nil {
+			gate.serveOrphans(db)
 			if plan != nil && len(plan.steps) == 0 && len(plan.repairs) == 0 {
 				plan = nil
 			}

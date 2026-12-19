@@ -1254,7 +1254,7 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 				// issued rows and order.
 				merged := s.appendReleaseChoices(vctx, pr, t, req, versions)
 				if len(merged) != len(versions) {
-					versions = orderPlexVersionMenu(merged)
+					versions = orderAppendedPlexVersions(merged, len(pin.variants))
 				} else if slices.ContainsFunc(merged, func(v frontend.ReleaseVariant) bool { return isReleaseChoice(v.ID) }) {
 					versions = merged
 				} else if pr.detailRefillRequested {

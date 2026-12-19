@@ -614,6 +614,13 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 	var discCandidates []candidate
 	var stereoCandidates []candidate
 	var auto core.Release
+	// anchor is the release the configured rows are filled against. A
+	// positional (Plex) menu uses the owner pin, else the ranked winner, and
+	// never the Auto being shown: Auto moves with the viewer's remembered
+	// pick, the last Auto play and the resume source, and a row filled
+	// relative to it would name another file once Auto moved.
+	var anchor core.Release
+	positional := labels && positionalMenu(req)
 	var autoRemembered bool
 	var autoReason core.AutoSelectionReason
 	var titleVC *ViewerChoice
@@ -664,7 +671,13 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 						}
 					}
 				}
-				auto, autoRemembered = s.slotAutoWithSource(req, s.autoVersionCandidates(req.Client, profile, strictCands), titleVC, showVC)
+				autoCands := s.autoVersionCandidates(req.Client, profile, strictCands)
+				auto, autoRemembered = s.slotAutoWithSource(req, autoCands, titleVC, showVC)
+				if positional {
+					anchorReq := req
+					anchorReq.PlayedRelease, anchorReq.PlayedSelector, anchorReq.PlayedReleaseRecord = "", "", nil
+					anchor, _ = s.slotAutoWithSource(anchorReq, autoCands, nil, nil)
+				}
 				if s.resolverCfg().SameQualityAlternatives > 0 {
 					if selected := s.selectedSlotAuto(req, profile, clearCands); selected.ID != "" {
 						autoRemembered = autoRemembered && selected.ID == auto.ID
@@ -695,36 +708,38 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 		}
 	}
 	stereoCandidates, candidates = splitStereoCandidates(candidates)
-	slots, picks := s.menuSlotPicksFromSaved(profile, req, limit, langVersions, candidates, auto, titleVC, savedIDs)
+	if !positional {
+		anchor = auto
+	}
+	// The remembered pick binds its own slot only where rows may follow
+	// Auto; a positional menu fills that slot from the anchor like any other.
+	pickVC := titleVC
+	if positional {
+		pickVC = nil
+	}
+	slots, picks := s.menuSlotPicksFromSaved(profile, req, limit, langVersions, candidates, anchor, pickVC, savedIDs)
 	out := make([]core.ReleaseVariant, 0, len(slots))
 	wanted := wantedAudio(profile, req.User, s.catalogLanguage())
 	onePerResolution := s.resolverCfg().OneVersionPerResolution
 	videoOff, _ := s.transcodeSettingsFor(req.Client)
 	webCopyOnly := videoOff && req.Client.Protocol == "plex" && strings.EqualFold(req.Client.Product, "Plex Web")
-	autoHeight := auto.Info.ResolutionTier()
-	for i, slot := range slots {
-		placeholder := i >= len(picks) || picks[i].ID == ""
-		// A compatible Auto result can leave an upper tier without a pick.
-		// Keep the configured selector for Plex Web without inventing a file.
-		keepUpperTier := slot.Ordinal == 0 && webCopyOnly && autoHeight > 0 && slot.Height > autoHeight
-		unfilledOrdinalTier := labels && req.Client.Protocol == "plex" && slot.Kind == "tier" && slot.Ordinal > 0
-		if i != 0 && placeholder && ((searchWarm && !keepUpperTier) || unfilledOrdinalTier) {
-			continue
-		}
+	anchorHeight := anchor.Info.ResolutionTier()
+	slotVariant := func(i int, slot versionSlot, pick core.Release) core.ReleaseVariant {
+		placeholder := pick.ID == ""
 		height := slot.placeholderHeight(profile)
 		if placeholder && slot.Kind == "alternative" && req.Client.Protocol == "plex" {
 			// This selector has neither a named tier nor a backing file.
 			// Cached menus keep it so a later fill can be retained;
 			// VersionSlots never lists it to a Plex app.
 			height = 0
-		} else if placeholder && slot.Kind == "alternative" && auto.Info.Height > 0 {
-			height = auto.Info.Height
+		} else if placeholder && slot.Kind == "alternative" && anchor.Info.Height > 0 {
+			height = anchor.Info.Height
 		}
 		label := slotLabel(slot)
 		r := core.Release{ID: slot.id(), Name: label, Info: core.ReleaseInfo{Height: height}}
 		var info core.MediaInfo
 		if !placeholder {
-			r = picks[i]
+			r = pick
 			if probed, ok := s.probedMediaFor(r); ok {
 				info = probed
 				if slot.Kind == "language" {
@@ -787,10 +802,24 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 				v.Availability, v.AvailabilityNote = s.promotePlexVaultAvailability(req, r, v.Availability, v.AvailabilityNote)
 			}
 		}
-		out = append(out, v)
+		return v
+	}
+	for i, slot := range slots {
+		var pick core.Release
+		if i < len(picks) {
+			pick = picks[i]
+		}
+		// A compatible Auto result can leave an upper tier without a pick.
+		// Keep the configured selector for Plex Web without inventing a file.
+		keepUpperTier := slot.Ordinal == 0 && webCopyOnly && anchorHeight > 0 && slot.Height > anchorHeight
+		unfilledOrdinalTier := labels && req.Client.Protocol == "plex" && slot.Kind == "tier" && slot.Ordinal > 0
+		if i != 0 && pick.ID == "" && ((searchWarm && !keepUpperTier) || unfilledOrdinalTier) {
+			continue
+		}
+		out = append(out, slotVariant(i, slot, pick))
 	}
 	if !onePerResolution {
-		out = dedupeVersionSlots(out, positionalMenu(req))
+		out = dedupeVersionSlots(out, positional)
 	}
 	out = s.includeVideoCopyVersion(ctx, req, candidates, out, wanted, limit)
 	out = s.withEditionVersions(ctx, req, out, strictCandidates, candidates, profile, wanted, searchWarm, limit)
@@ -818,6 +847,13 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 	}
 	if !onePerResolution {
 		out = s.appendStereoVersions(ctx, req, out, stereoCandidates, wanted, searchWarm)
+	}
+	if positional && len(out) > 0 && out[0].Auto && len(slots) > 0 &&
+		(auto.ID != anchor.ID || auto.SelectedFileScope() != anchor.SelectedFileScope()) {
+		// Every other row was filled from the anchor. Auto now shows the
+		// release it presents; a row for that file stays where it is.
+		out[0] = slotVariant(0, slots[0], auto)
+		out = labelEditionAuto(out, true)
 	}
 	for i := range out {
 		v := &out[i]

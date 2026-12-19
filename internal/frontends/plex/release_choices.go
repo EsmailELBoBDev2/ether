@@ -308,13 +308,37 @@ const (
 )
 
 // Auto and the configured choices keep their selectors. A listing for a file
-// already offered by Auto or an explicit slot adds no duplicate row, while
-// upgrading and agreeing on readiness across matching copies. New rows are
-// bounded per cut (in the resolver's order: ready copies first) and carry
-// their cut when the title lists more than one. orderPlexVersionMenu lists
-// them after every configured row, so they never move a configured row.
+// already offered by an explicit slot adds no duplicate row, while upgrading
+// and agreeing on readiness across matching copies. New rows are bounded per
+// cut (in the resolver's order: ready copies first) and carry their cut when
+// the title lists more than one. orderPlexVersionMenu lists them after every
+// configured row, so they never move a configured row.
+//
+// Auto is not a row a listing can fold into. Auto moves with the viewer's
+// remembered pick, the last Auto play and the resume source; an exact row
+// that disappeared whenever Auto played its file would hand its position to
+// the next release, and a Plex app's kept mediaIndex would open that one.
+// The file Auto plays keeps its own row, and Auto takes its readiness.
+//
+// A choice the resolver marks AlwaysListed (the owner's pin, the viewer's
+// remembered pick, the release being resumed) is admitted first and is never
+// refused by the bounds.
 func mergePlexReleaseChoices(versions, choices []frontend.ReleaseVariant, pr *Request, episode bool) []frontend.ReleaseVariant {
 	out := append([]frontend.ReleaseVariant(nil), versions...)
+	if slices.ContainsFunc(choices, func(v frontend.ReleaseVariant) bool { return v.AlwaysListed }) {
+		kept := make([]frontend.ReleaseVariant, 0, len(choices))
+		for _, v := range choices {
+			if v.AlwaysListed {
+				kept = append(kept, v)
+			}
+		}
+		for _, v := range choices {
+			if !v.AlwaysListed {
+				kept = append(kept, v)
+			}
+		}
+		choices = kept
+	}
 	cuts := map[string]bool{}
 	for _, v := range out {
 		if v.MenuEdition != "" {
@@ -342,11 +366,16 @@ func mergePlexReleaseChoices(versions, choices []frontend.ReleaseVariant, pr *Re
 		}
 	}
 	for i, v := range out {
-		if eligible(v) {
+		if eligible(v) && !v.Auto {
 			for _, key := range plexReleaseFileKeys(v.Release) {
 				addIndex(key, i)
 			}
 		}
+	}
+	autoAt := -1
+	var autoKeys []string
+	if len(out) > 0 && out[0].Auto && eligible(out[0]) {
+		autoAt, autoKeys = 0, plexReleaseFileKeys(out[0].Release)
 	}
 	readyWord := releaseChoiceReadyLabel(pr)
 	for _, v := range choices {
@@ -367,6 +396,14 @@ func mergePlexReleaseChoices(versions, choices []frontend.ReleaseVariant, pr *Re
 			v.Label += " · " + readyWord
 		}
 		keys := plexReleaseFileKeys(v.Release)
+		if autoAt >= 0 && plexVersionReadiness(v.Availability) > plexVersionReadiness(out[autoAt].Availability) &&
+			(slices.ContainsFunc(keys, func(k string) bool { return slices.Contains(autoKeys, k) }) ||
+				quality.SameReleaseCopy(out[autoAt].Release, v.Release)) {
+			if out[autoAt].Info.Estimated && !v.Info.Estimated {
+				out[autoAt].Info = v.Info
+			}
+			out[autoAt].Availability, out[autoAt].AvailabilityNote = v.Availability, v.AvailabilityNote
+		}
 		var matches []int
 		for _, key := range keys {
 			for _, at := range files[key] {
@@ -376,13 +413,13 @@ func mergePlexReleaseChoices(versions, choices []frontend.ReleaseVariant, pr *Re
 			}
 		}
 		for j, prior := range out {
-			if !slices.Contains(matches, j) && eligible(prior) && quality.SameReleaseCopy(prior.Release, v.Release) {
+			if !slices.Contains(matches, j) && eligible(prior) && !prior.Auto && quality.SameReleaseCopy(prior.Release, v.Release) {
 				matches = append(matches, j)
 			}
 		}
 		if len(matches) == 0 {
 			cut := quality.MenuEdition(v.Release)
-			if added >= maxReleaseChoiceRows || perCut[cut] >= maxReleaseChoiceRowsPerEdition {
+			if !v.AlwaysListed && (added >= maxReleaseChoiceRows || perCut[cut] >= maxReleaseChoiceRowsPerEdition) {
 				continue
 			}
 			added++
@@ -400,21 +437,24 @@ func mergePlexReleaseChoices(versions, choices []frontend.ReleaseVariant, pr *Re
 		for _, at := range matches {
 			if plexVersionReadiness(v.Availability) > plexVersionReadiness(out[at].Availability) {
 				if isReleaseChoice(out[at].ID) {
+					// The row keeps the cut and size it was listed with, so
+					// a readier copy of its file does not move it.
+					edition, size, height := out[at].MenuEdition, out[at].Release.Size, out[at].Release.Info.Height
 					out[at] = v
-				} else if out[at].Auto {
-					if out[at].Info.Estimated && !v.Info.Estimated {
-						out[at].Info = v.Info
-					}
-					out[at].Availability, out[at].AvailabilityNote = v.Availability, v.AvailabilityNote
+					out[at].MenuEdition = edition
+					keepListedSortFacts(&out[at].Release, size, height)
 				} else {
-					// Keep a configured selector and any probe for this file.
+					// Keep a configured selector and any probe for this file,
+					// and the size and tier the row is ordered by.
 					if out[at].ID == out[at].Release.ID {
 						out[at].ID = v.Release.ID
 					}
 					if out[at].Info.Estimated {
 						out[at].Info = v.Info
 					}
+					size, height := out[at].Release.Size, out[at].Release.Info.Height
 					out[at].Release = v.Release
+					keepListedSortFacts(&out[at].Release, size, height)
 					out[at].Availability, out[at].AvailabilityNote = v.Availability, v.AvailabilityNote
 				}
 			}
@@ -425,6 +465,18 @@ func mergePlexReleaseChoices(versions, choices []frontend.ReleaseVariant, pr *Re
 	}
 	syncPlexVersionAvailability(out)
 	return out
+}
+
+// keepListedSortFacts keeps the size and resolution a row was listed with
+// when a readier copy of the same file takes its place. Plex menus order rows
+// by those facts, and the copies can report them differently.
+func keepListedSortFacts(rel *frontend.Release, size int64, height int) {
+	if size > 0 {
+		rel.Size = size
+	}
+	if height > 0 && rel.Info.Height == 0 {
+		rel.Info.Height = height
+	}
 }
 
 func syncPlexVersionAvailability(versions []frontend.ReleaseVariant) {

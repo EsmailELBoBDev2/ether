@@ -68,6 +68,10 @@ type ReleaseVariant struct {
 	Remembered bool `json:"remembered,omitempty"`
 	// Pinned marks a variant backed by the owner's pin for this title.
 	Pinned bool `json:"pinned,omitempty"`
+	// AlwaysListed marks an exact release the owner or the viewer chose for
+	// this title: the owner's pin, the viewer's remembered pick or the
+	// release being resumed. A bounded version list always lists it.
+	AlwaysListed bool `json:"-"`
 	// Availability reports local/cached/fetch/unavailable readiness without
 	// searching indexers or opening remote sources.
 	Availability VersionAvailability `json:"availability,omitempty"`

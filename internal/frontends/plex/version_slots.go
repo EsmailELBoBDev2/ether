@@ -34,6 +34,21 @@ func orderPlexVersionMenu(versions []frontend.ReleaseVariant) []frontend.Release
 	return quality.OrderedVersionMenuAfter(versions, func(v frontend.ReleaseVariant) bool { return isReleaseChoice(v.ID) })
 }
 
+// orderAppendedPlexVersions keeps the first issued rows of a menu a Plex app
+// already holds exactly where they are, and orders only the rows appended
+// after them. The app can send a position from the issued menu, so a reopen
+// that adds rows must not re-sort the rows it already listed.
+func orderAppendedPlexVersions(versions []frontend.ReleaseVariant, issued int) []frontend.ReleaseVariant {
+	if issued <= 1 {
+		return orderPlexVersionMenu(versions)
+	}
+	if issued >= len(versions) {
+		return versions
+	}
+	tail := orderPlexVersionMenu(append([]frontend.ReleaseVariant{versions[0]}, versions[issued:]...))
+	return append(slices.Clone(versions[:issued]), tail[1:]...)
+}
+
 type slotMediaRender func(context.Context, map[frontend.VariantRef]int64) []model.Media
 
 // slotMediaPage collects the exact pairs used by a rendered page, then
@@ -371,7 +386,11 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			(coldWebOffer || v.Availability == frontend.VersionUnavailable)
 		// A row for the file Auto now plays stays listed, so no row moves when
 		// Auto does. The app's own choice for Play must still land on Auto.
-		autoTwin := len(versions) > 0 && versions[0].Auto && !v.Auto && autoFileRow(v, versions[0])
+		// Once picked, the row is the selected Media and keeps its facts, and
+		// admission decides Direct Play from the file as for any listed
+		// choice. One version per resolution (fixed labels) always listed
+		// Auto's file in its resolution row with its facts, and still does.
+		autoTwin := len(versions) > 0 && versions[0].Auto && !versions[0].FixedLabel && !v.Auto && autoFileRow(v, versions[0])
 		manualOffer := listedChoice || (!v.Auto && id != selected && (coldWebOffer || (appleTV && v.AboveProfileLimit) ||
 			(!htmlTV && (autoTwin || manualOnlyOffer(v, playbackFacts)))))
 		mobileManual := mobileAutoOnly && !v.Auto

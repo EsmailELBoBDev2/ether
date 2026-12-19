@@ -158,7 +158,17 @@ func MenuEdition(rel core.Release) string {
 // versionStableHeight is the row's resolution tier as its release (or the
 // slot's tier) states it. A probe only fills in a release that states none,
 // so a finished probe does not move the row.
+//
+// A row no file fills yet sorts by the tier its selector names. A selector
+// that names none (an alternative, another-quality or language row) takes
+// the viewer's profile height as its planning height, which differs at home
+// and away; it sorts as unknown so the same menu orders alike everywhere.
 func versionStableHeight(v core.ReleaseVariant) int {
+	if versionPlaceholder(v) {
+		if slot, ok := core.ParseVersionSlotSelector(v.ID); ok && slot.Kind != "auto" {
+			return normalizeResolutionBucket(core.ResolutionTier(0, slot.Height))
+		}
+	}
 	info := v.Release.Info
 	if !versionPlaceholder(v) && info.Height == 0 && v.Release.Name != "" {
 		info = releaseparse.Parse(v.Release.Name)
@@ -169,11 +179,20 @@ func versionStableHeight(v core.ReleaseVariant) int {
 	return versionOrderHeight(v)
 }
 
-// compareMenuEditions puts the standard cut (or a row with no cut label)
-// first and orders the other cuts by name.
+// compareMenuEditions puts the standard cut first and orders the other cuts
+// by name. A row with no cut label (a row no file fills yet, or a menu that
+// lists one cut) is the standard cut: it sorts among the Theatrical rows, so
+// it does not move when a file fills it and it gains its label.
 func compareMenuEditions(a, b string) int {
+	norm := func(edition string) string {
+		if edition == "" {
+			return releaseparse.DefaultVersionEdition
+		}
+		return edition
+	}
+	a, b = norm(a), norm(b)
 	rank := func(edition string) int {
-		if edition == "" || edition == releaseparse.DefaultVersionEdition {
+		if edition == releaseparse.DefaultVersionEdition {
 			return 0
 		}
 		return 1

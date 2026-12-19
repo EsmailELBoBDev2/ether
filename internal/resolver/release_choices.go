@@ -35,11 +35,22 @@ func (s *Service) ReleaseChoices(ctx context.Context, req core.ResolveRequest, l
 		s.observeReleaseSearch(context.WithValue(ctx, requestBookkeepingKey{}, true), t, results)
 	}
 	results = s.withVaultVersionSources(ctx, t, results)
+	// The owner's pin, the viewer's remembered pick and the release being
+	// resumed are always offered, and a bounded version list always lists
+	// them (AlwaysListed): a pick the viewer made or is resuming must not
+	// drop out because other copies became ready.
+	var kept []core.Release
 	if pin, ok := s.PinFor(t.Key); ok {
 		results = withRelease(results, pin.Release)
+		kept = append(kept, pin.Release)
+	}
+	if vc := s.viewerTitleChoiceForResolve(req, nil); vc != nil {
+		results = withRelease(results, vc.Release)
+		kept = append(kept, vc.Release)
 	}
 	if played, ok := s.playedReleaseForSlots(req); ok {
 		results = withRelease(results, played)
+		kept = append(kept, played)
 	}
 	results = s.menuLocalFiles(ctx, req, results)
 	if len(results) == 0 {
@@ -47,8 +58,9 @@ func (s *Service) ReleaseChoices(ctx context.Context, req core.ResolveRequest, l
 	}
 	choices, err := s.rankReleaseChoices(ctx, req, sreq, results)
 	published := make([]core.Release, 0, len(choices))
-	for _, choice := range choices {
+	for i, choice := range choices {
 		published = append(published, choice.Release)
+		choices[i].AlwaysListed = slices.ContainsFunc(kept, func(r core.Release) bool { return sameReleaseFile(r, choice.Release) })
 	}
 	s.rememberReleases(t, published)
 	return choices, err

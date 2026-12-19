@@ -3365,6 +3365,11 @@
     "other": "{count} titres sur {rows} rangées"
   },
   "m_06dc2e2fd1555c": "Peut joindre sur votre réseau : {hosts}",
+  "m_06dc538b98118d": {
+    "one": "{count} index de la base de données manque. Ether le reconstruira dès que la base de données aura terminé le travail sur les index en cours, et certaines choses peuvent être plus lentes d’ici là.",
+    "many": "{count} index de la base de données manquent. Ether les reconstruira dès que la base de données aura terminé le travail sur les index en cours, et certaines choses peuvent être plus lentes d’ici là.",
+    "other": "{count} index de la base de données manquent. Ether les reconstruira dès que la base de données aura terminé le travail sur les index en cours, et certaines choses peuvent être plus lentes d’ici là."
+  },
   "m_06dc5804d9c769": "Téléverser un fichier",
   "m_06dcde0e8b1a14": "Aucune limite d’âge. Choisissez séparément l’accès aux bibliothèques ci-dessous.",
   "m_06dd1de234dfbc": "Ether refuse normalement les adresses de votre réseau lorsque vous installez une extension par un lien. En activant ce réglage pour cette installation, vous l’autorisez à y récupérer les fichiers de l’extension et à noter que celle-ci peut joindre son propre hôte local. Les adresses locales de liaison qui exposent des métadonnées restent bloquées.",
@@ -6932,6 +6937,7 @@
   "m_0e5ae3b66cd6d5": "Non défini",
   "m_0e5baf020dc879": "Source réimportée",
   "m_0e5c6135ab3578": "Mise à jour de {node}",
+  "m_0e5d5dd21e7df3": "Ether n’a pas encore pu reconstruire un index manquant de la base de données. Il réessaiera bientôt de lui-même, et tout continue de fonctionner en attendant.",
   "m_0e5d8a11aa6ef3": "Ce qui passe, quand cela passe, et ce qui se passe quand il n’y a plus rien.",
   "m_0e5d94a36b6efb": "Le meilleur des années 80",
   "m_0e5de120eac394": "Connexion rapide",
@@ -6997,6 +7003,7 @@
   "m_0e7d0390535f56": "Maximum de Mo par minute",
   "m_0e7d5772662683": "Masquez dans les applications {app} les films déjà présents sur ce serveur. Une série reste dans Ether tant que ce serveur ne possède pas tous les épisodes diffusés.",
   "m_0e7d73e58ddf68": "Collez le lien du guide dans le champ EPG.",
+  "m_0e7e006e0c31aa": "En attente de la reconstruction des index manquants",
   "m_0e7e53f8f36e94": "Gardez 50 GiB, sauf si le disque manque de place ou si vous voulez télécharger plus de titres à l’avance.",
   "m_0e7ec772cbc10a": "Pas encore de règles. Tout est affiché.",
   "m_0e7eee667c6433": "Holi",

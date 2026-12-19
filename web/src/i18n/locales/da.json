@@ -3302,6 +3302,10 @@
     "other": "{count} titler fordelt på {rows} rækker"
   },
   "m_06dc2e2fd1555c": "Kan tilgå på dit netværk: {hosts}",
+  "m_06dc538b98118d": {
+    "one": "{count} databaseindeks mangler. Ether genopbygger det, så snart databasen er færdig med det indeksarbejde, den er i gang med, og nogle ting kan være langsommere indtil da.",
+    "other": "{count} databaseindekser mangler. Ether genopbygger dem, så snart databasen er færdig med det indeksarbejde, den er i gang med, og nogle ting kan være langsommere indtil da."
+  },
   "m_06dc5804d9c769": "Upload fil",
   "m_06dcde0e8b1a14": "Der er ingen aldersgrænse. Vælg biblioteksadgang separat nedenfor.",
   "m_06dd1de234dfbc": "Installation af plugins via et link afviser normalt adresser på dit eget netværk. Til for denne installation lader Ether hente pluginets filer fra adressen og registrerer, at pluginet kan nå sin egen lokale vært. Link-lokale metadataadresser forbliver blokerede.",
@@ -6798,6 +6802,7 @@
   "m_0e5ae3b66cd6d5": "Ikke angivet",
   "m_0e5baf020dc879": "Kilde importeret igen",
   "m_0e5c6135ab3578": "Opdaterer {node}",
+  "m_0e5d5dd21e7df3": "Ether kunne endnu ikke genopbygge et manglende databaseindeks. Det prøver snart igen af sig selv, og alt virker imens.",
   "m_0e5d8a11aa6ef3": "Hvad der spilles, hvornår det spilles, og hvad der sker, når det slipper op.",
   "m_0e5d94a36b6efb": "Bedste fra 80'erne",
   "m_0e5de120eac394": "Hurtig forbindelse",
@@ -6863,6 +6868,7 @@
   "m_0e7d0390535f56": "Største MB pr. minut",
   "m_0e7d5772662683": "Skjul film, som denne server allerede har, i {app}-apps. En serie bliver i Ether, indtil denne server har alle afsnit, der er blevet sendt.",
   "m_0e7d73e58ddf68": "Indsæt guidelinket i EPG-feltet.",
+  "m_0e7e006e0c31aa": "Venter på at genopbygge manglende indekser",
   "m_0e7e53f8f36e94": "Behold 50 GiB, medmindre diskpladsen er knap, eller du vil have en større hylde.",
   "m_0e7ec772cbc10a": "Ingen regler endnu. Alt vises.",
   "m_0e7eee667c6433": "Holi",

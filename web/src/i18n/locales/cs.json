@@ -3428,6 +3428,12 @@
     "other": "{count} titulů v {rows} řadách"
   },
   "m_06dc2e2fd1555c": "Může přistupovat ve vaší síti: {hosts}",
+  "m_06dc538b98118d": {
+    "one": "Chybí {count} index databáze. Ether ho obnoví, jakmile databáze dokončí práci s indexy, kterou právě provádí, a do té doby může být něco pomalejší.",
+    "few": "Chybí {count} indexy databáze. Ether je obnoví, jakmile databáze dokončí práci s indexy, kterou právě provádí, a do té doby může být něco pomalejší.",
+    "many": "Chybí {count} indexu databáze. Ether je obnoví, jakmile databáze dokončí práci s indexy, kterou právě provádí, a do té doby může být něco pomalejší.",
+    "other": "Chybí {count} indexů databáze. Ether je obnoví, jakmile databáze dokončí práci s indexy, kterou právě provádí, a do té doby může být něco pomalejší."
+  },
   "m_06dc5804d9c769": "Nahrát soubor",
   "m_06dcde0e8b1a14": "Věkový limit není nastaven. Přístup ke knihovnám nastavte samostatně níže.",
   "m_06dd1de234dfbc": "Instalace doplňku z odkazu obvykle odmítá adresy ve vaší vlastní síti. Zapnutím pro tuto instalaci Ether soubory z adresy načte a zaznamená, že doplněk může používat svého místního hostitele. Místní adresy metadat vázané na segment sítě zůstanou blokované.",
@@ -7068,6 +7074,7 @@
   "m_0e5ae3b66cd6d5": "Nenastaveno",
   "m_0e5baf020dc879": "Zdroj znovu importován",
   "m_0e5c6135ab3578": "Aktualizace uzlu {node}",
+  "m_0e5d5dd21e7df3": "Ether zatím nedokázal obnovit chybějící index databáze. Brzy to sám zkusí znovu a vše mezitím funguje.",
   "m_0e5d8a11aa6ef3": "Co hraje, kdy to hraje a co se stane, když to dojde.",
   "m_0e5d94a36b6efb": "Nejlepší z 80. let",
   "m_0e5de120eac394": "Rychlé připojení",
@@ -7133,6 +7140,7 @@
   "m_0e7d0390535f56": "Maximum MB za minutu",
   "m_0e7d5772662683": "Skryjte v aplikacích {app} filmy, které už tento server má. Seriál zůstane v Etheru, dokud tento server nebude mít všechny odvysílané díly.",
   "m_0e7d73e58ddf68": "Vložte odkaz na průvodce do pole EPG.",
+  "m_0e7e006e0c31aa": "Čeká se na obnovu chybějících indexů",
   "m_0e7e53f8f36e94": "Ponechte 50 GiB, pokud nemáte málo místa na disku nebo nechcete větší nabídku.",
   "m_0e7ec772cbc10a": "Zatím žádná pravidla. Vše se zobrazuje.",
   "m_0e7eee667c6433": "Holi",

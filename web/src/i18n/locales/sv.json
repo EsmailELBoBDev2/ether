@@ -3302,6 +3302,10 @@
     "other": "{count} titlar fördelat på {rows} rader"
   },
   "m_06dc2e2fd1555c": "Kan nå på ditt nätverk: {hosts}",
+  "m_06dc538b98118d": {
+    "one": "{count} databasindex saknas. Ether återskapar det så snart databasen är klar med indexarbetet den håller på med, och vissa saker kan vara långsammare till dess.",
+    "other": "{count} databasindex saknas. Ether återskapar dem så snart databasen är klar med indexarbetet den håller på med, och vissa saker kan vara långsammare till dess."
+  },
   "m_06dc5804d9c769": "Ladda upp fil",
   "m_06dcde0e8b1a14": "Ingen åldersgräns är inställd. Välj biblioteksåtkomst separat nedan.",
   "m_06dd1de234dfbc": "Vid installation från en länk nekar Ether normalt adresser i ditt eget nätverk. Om du slår på detta för installationen får Ether hämta filerna från den adressen och sparar att insticksprogrammet får nå sin egen lokala värd. Länklokala metadataadresser förblir blockerade.",
@@ -6798,6 +6802,7 @@
   "m_0e5ae3b66cd6d5": "Inte angivet",
   "m_0e5baf020dc879": "Källan importerades igen",
   "m_0e5c6135ab3578": "Uppdaterar {node}",
+  "m_0e5d5dd21e7df3": "Ether kunde ännu inte återskapa ett saknat databasindex. Det försöker snart igen av sig självt, och allt fungerar under tiden.",
   "m_0e5d8a11aa6ef3": "Vad som spelas, när det spelas och vad som händer när det tar slut.",
   "m_0e5d94a36b6efb": "80-talets bästa",
   "m_0e5de120eac394": "Snabbanslutning",
@@ -6863,6 +6868,7 @@
   "m_0e7d0390535f56": "Högsta MB per minut",
   "m_0e7d5772662683": "Dölj filmer som redan finns på den här servern i {app}-appar. En serie finns kvar i Ether tills den här servern har alla avsnitt som har sänts.",
   "m_0e7d73e58ddf68": "Klistra in guidelänken i EPG-fältet.",
+  "m_0e7e006e0c31aa": "Väntar på att återskapa saknade index",
   "m_0e7e53f8f36e94": "Behåll 50 GiB om det finns tillräckligt med diskplats och du inte vill ha en större hylla.",
   "m_0e7ec772cbc10a": "Inga regler ännu. Allt visas.",
   "m_0e7eee667c6433": "Holi",

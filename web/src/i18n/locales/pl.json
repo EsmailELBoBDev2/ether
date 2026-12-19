@@ -3428,6 +3428,12 @@
     "other": "{count} tytułu w {rows} rzędach"
   },
   "m_06dc2e2fd1555c": "Może łączyć się w twojej sieci z: {hosts}",
+  "m_06dc538b98118d": {
+    "one": "Brakuje {count} indeksu bazy danych. Ether odbuduje go, gdy tylko baza danych skończy bieżącą pracę z indeksami, a do tego czasu niektóre rzeczy mogą działać wolniej.",
+    "few": "Brakuje {count} indeksów bazy danych. Ether odbuduje je, gdy tylko baza danych skończy bieżącą pracę z indeksami, a do tego czasu niektóre rzeczy mogą działać wolniej.",
+    "many": "Brakuje {count} indeksów bazy danych. Ether odbuduje je, gdy tylko baza danych skończy bieżącą pracę z indeksami, a do tego czasu niektóre rzeczy mogą działać wolniej.",
+    "other": "Brakuje {count} indeksu bazy danych. Ether odbuduje je, gdy tylko baza danych skończy bieżącą pracę z indeksami, a do tego czasu niektóre rzeczy mogą działać wolniej."
+  },
   "m_06dc5804d9c769": "Prześlij plik",
   "m_06dcde0e8b1a14": "Nie ustawiono limitu wieku. Wybierz dostęp do bibliotek osobno poniżej.",
   "m_06dd1de234dfbc": "Przy instalowaniu wtyczki z linku Ether zwykle odrzuca adresy w Twojej sieci. Włącz tę opcję na czas instalacji, aby Ether mógł pobrać pliki z tego adresu i zapamiętać, że wtyczka może łączyć się z własnym hostem w sieci lokalnej. Adresy metadanych lokalne dla łącza pozostają zablokowane.",
@@ -7068,6 +7074,7 @@
   "m_0e5ae3b66cd6d5": "Nie ustawiono",
   "m_0e5baf020dc879": "Źródło zaimportowane ponownie",
   "m_0e5c6135ab3578": "Aktualizowanie {node}",
+  "m_0e5d5dd21e7df3": "Ether nie zdołał jeszcze odbudować brakującego indeksu bazy danych. Wkrótce sam spróbuje ponownie, a w tym czasie wszystko działa.",
   "m_0e5d8a11aa6ef3": "Co gra, kiedy gra i co się dzieje, gdy się skończy.",
   "m_0e5d94a36b6efb": "Najlepsze z lat 80",
   "m_0e5de120eac394": "Szybkie łączenie",
@@ -7133,6 +7140,7 @@
   "m_0e7d0390535f56": "Maksimum MB na minutę",
   "m_0e7d5772662683": "Ukryj w aplikacjach {app} filmy, które są już na tym serwerze. Serial pozostaje w Ether, dopóki na tym serwerze nie znajdą się wszystkie wyemitowane odcinki.",
   "m_0e7d73e58ddf68": "Wklej link do przewodnika w polu EPG.",
+  "m_0e7e006e0c31aa": "Oczekiwanie na odbudowę brakujących indeksów",
   "m_0e7e53f8f36e94": "Zostaw 50 GiB, chyba że brakuje miejsca lub chcesz większą półkę.",
   "m_0e7ec772cbc10a": "Nie ma jeszcze reguł. Wszystko jest widoczne.",
   "m_0e7eee667c6433": "Holi",

@@ -1061,9 +1061,11 @@ function upgradeActivityLabel(activity: string): string {
 
 /**
  * While Ether rebuilds database indexes of its own that went missing (an
- * owner may have dropped them as unused), the line says which one. A build
- * that failed is a warning; Ether keeps trying it. Neither replaces a line
- * that reports a problem of its own.
+ * owner may have dropped them as unused), the line says which one, or that
+ * the rebuild waits for other index work on the database to finish. A build
+ * that failed is a warning, worded for when Ether tries it again: SQLite
+ * retries by itself, PostgreSQL at the next database check. Neither replaces
+ * a line that reports a problem of its own.
  */
 function withIndexRepair(item: HealthItem | null, v: Record<string, unknown>): HealthItem | null {
   const repair = isPlainObject(v.indexRepair) ? v.indexRepair : null;
@@ -1082,11 +1084,28 @@ function withIndexRepair(item: HealthItem | null, v: Record<string, unknown>): H
       ...base,
       level: "warn",
       statusLabel: t("Rebuilding missing indexes"),
-      summary: t(
-        "Ether could not rebuild a missing database index yet. It tries again at the next database check, and everything keeps working meanwhile.",
-      ),
+      summary:
+        v.engine === "postgres"
+          ? t(
+              "Ether could not rebuild a missing database index yet. It tries again at the next database check, and everything keeps working meanwhile.",
+            )
+          : t(
+              "Ether could not rebuild a missing database index yet. It tries again shortly by itself, and everything keeps working meanwhile.",
+            ),
       details: [failed, ...state],
       note: t("If this does not clear up, report it with the details shown here."),
+    };
+  if (!name && repair.waiting === true)
+    return {
+      ...base,
+      level: "ok",
+      statusLabel: t("Waiting to rebuild missing indexes"),
+      summary: tn(
+        missing,
+        "{count} database index is missing. Ether rebuilds it as soon as the database finishes the index work it is doing now, and some things may be slower until then.",
+        "{count} database indexes are missing. Ether rebuilds them as soon as the database finishes the index work it is doing now, and some things may be slower until then.",
+      ),
+      details: state,
     };
   return {
     ...base,

@@ -3305,6 +3305,10 @@
     "other": "{count} titles across {rows} rows"
   },
   "m_06dc2e2fd1555c": "May reach on your network: {hosts}",
+  "m_06dc538b98118d": {
+    "one": "{count} database index is missing. Ether rebuilds it as soon as the database finishes the index work it is doing now, and some things may be slower until then.",
+    "other": "{count} database indexes are missing. Ether rebuilds them as soon as the database finishes the index work it is doing now, and some things may be slower until then."
+  },
   "m_06dc5804d9c769": "Upload file",
   "m_06dcde0e8b1a14": "No rating limit is set. Choose library access separately below.",
   "m_06dd1de234dfbc": "Installing a plugin from a link normally refuses addresses on your own network. Turning this on for this install lets Ether fetch the plugin's files from that address, and records that the plugin may reach its own local host. Link-local metadata addresses stay blocked.",
@@ -6805,6 +6809,7 @@
   "m_0e5ae3b66cd6d5": "Not set",
   "m_0e5baf020dc879": "Source re-imported",
   "m_0e5c6135ab3578": "Updating {node}",
+  "m_0e5d5dd21e7df3": "Ether could not rebuild a missing database index yet. It tries again shortly by itself, and everything keeps working meanwhile.",
   "m_0e5d8a11aa6ef3": "What plays, when it plays, and what happens when it runs out.",
   "m_0e5d94a36b6efb": "Best of the 80s",
   "m_0e5de120eac394": "Quick Connect",
@@ -6870,6 +6875,7 @@
   "m_0e7d0390535f56": "Maximum MB per minute",
   "m_0e7d5772662683": "Hide movies this server already has from {app} apps. A show stays in Ether until this server has every aired episode.",
   "m_0e7d73e58ddf68": "Paste the guide link into the EPG field.",
+  "m_0e7e006e0c31aa": "Waiting to rebuild missing indexes",
   "m_0e7e53f8f36e94": "Leave at 50 GiB unless disk is tight or you want a bigger shelf.",
   "m_0e7ec772cbc10a": "No rules yet. Everything is shown.",
   "m_0e7eee667c6433": "Holi",

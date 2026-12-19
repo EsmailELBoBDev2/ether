@@ -3302,6 +3302,10 @@
     "other": "{count} başlık {rows} sırada"
   },
   "m_06dc2e2fd1555c": "Ağınızda ulaşabileceği adresler: {hosts}",
+  "m_06dc538b98118d": {
+    "one": "{count} veritabanı dizini eksik. Ether, veritabanı şu anda yaptığı dizin işini bitirir bitirmez onu yeniden oluşturur; o zamana kadar bazı şeyler daha yavaş olabilir.",
+    "other": "{count} veritabanı dizini eksik. Ether, veritabanı şu anda yaptığı dizin işini bitirir bitirmez bunları yeniden oluşturur; o zamana kadar bazı şeyler daha yavaş olabilir."
+  },
   "m_06dc5804d9c769": "Dosya yükle",
   "m_06dcde0e8b1a14": "Yaş sınırı ayarlanmadı. Kitaplık erişimini aşağıda ayrı olarak seçin.",
   "m_06dd1de234dfbc": "Ether, bağlantıdan eklenti kurarken normalde kendi ağınızdaki adresleri reddeder. Bu kurulum için ayarı açarsanız eklenti dosyaları belirtilen adresten alınır ve eklentinin kendi yerel sunucusuna erişebileceği kaydedilir. Bağlantı yereli üst veri adresleri engellenmeye devam eder.",
@@ -6789,6 +6793,7 @@
   "m_0e5ae3b66cd6d5": "Ayarlanmadı",
   "m_0e5baf020dc879": "Kaynak yeniden içe aktarıldı",
   "m_0e5c6135ab3578": "{node} güncelleniyor",
+  "m_0e5d5dd21e7df3": "Ether eksik bir veritabanı dizinini henüz yeniden oluşturamadı. Kısa süre içinde kendiliğinden yeniden deneyecek ve bu sırada her şey çalışmaya devam ediyor.",
   "m_0e5d8a11aa6ef3": "Ne oynar, ne zaman oynar ve bitince ne olur.",
   "m_0e5d94a36b6efb": "80'lerin en iyisi",
   "m_0e5de120eac394": "Hızlı bağlantı",
@@ -6854,6 +6859,7 @@
   "m_0e7d0390535f56": "Dakika başına maksimum MB",
   "m_0e7d5772662683": "Bu sunucuda zaten bulunan filmleri {app} uygulamalarında gizleyin. Bir dizi, bu sunucuda yayımlanmış tüm bölümleri bulunana kadar Ether’da görünür.",
   "m_0e7d73e58ddf68": "Rehber bağlantısını EPG alanına yapıştırın.",
+  "m_0e7e006e0c31aa": "Eksik dizinlerin yeniden oluşturulması bekleniyor",
   "m_0e7e53f8f36e94": "Diskte yer az değilse ve daha büyük bir raf istemiyorsanız 50 GiB değerini koruyun.",
   "m_0e7ec772cbc10a": "Henüz kural yok. Her şey gösteriliyor.",
   "m_0e7eee667c6433": "Holi",

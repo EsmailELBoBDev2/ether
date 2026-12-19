@@ -3365,6 +3365,11 @@
     "other": "{count} titoli in {rows} file"
   },
   "m_06dc2e2fd1555c": "Può raggiungere sulla tua rete: {hosts}",
+  "m_06dc538b98118d": {
+    "one": "Manca {count} indice del database. Ether lo ricostruirà appena il database avrà finito il lavoro sugli indici in corso, e fino ad allora alcune cose potrebbero essere più lente.",
+    "many": "Mancano {count} indici del database. Ether li ricostruirà appena il database avrà finito il lavoro sugli indici in corso, e fino ad allora alcune cose potrebbero essere più lente.",
+    "other": "Mancano {count} indici del database. Ether li ricostruirà appena il database avrà finito il lavoro sugli indici in corso, e fino ad allora alcune cose potrebbero essere più lente."
+  },
   "m_06dc5804d9c769": "Carica file",
   "m_06dcde0e8b1a14": "Nessun limite di età impostato. Scegli separatamente l’accesso alle librerie qui sotto.",
   "m_06dd1de234dfbc": "Di norma Ether rifiuta le installazioni da link della tua rete. Per questa installazione, l’opzione consente di recuperare i file da quell’indirizzo e registra che l’estensione può contattare il proprio host locale. Gli indirizzi locali di collegamento dei servizi di metadati restano bloccati.",
@@ -6932,6 +6937,7 @@
   "m_0e5ae3b66cd6d5": "Non impostato",
   "m_0e5baf020dc879": "Fonte reimportata",
   "m_0e5c6135ab3578": "Aggiornamento di {node}",
+  "m_0e5d5dd21e7df3": "Ether non è ancora riuscito a ricostruire un indice mancante del database. Riproverà a breve da solo e nel frattempo tutto continua a funzionare.",
   "m_0e5d8a11aa6ef3": "Cosa va in onda, quando va in onda e cosa succede quando finisce.",
   "m_0e5d94a36b6efb": "Il meglio degli anni '80",
   "m_0e5de120eac394": "Connessione rapida",
@@ -6997,6 +7003,7 @@
   "m_0e7d0390535f56": "MB massimi al minuto",
   "m_0e7d5772662683": "Nascondi nelle app {app} i film che sono già su questo server. Una serie resta in Ether finché questo server non ha tutti gli episodi trasmessi.",
   "m_0e7d73e58ddf68": "Incolla il link della guida nel campo EPG.",
+  "m_0e7e006e0c31aa": "In attesa di ricostruire gli indici mancanti",
   "m_0e7e53f8f36e94": "Mantieni 50 GiB a meno che il disco sia quasi pieno o tu voglia precaricare più titoli.",
   "m_0e7ec772cbc10a": "Nessuna regola ancora. Tutto è visibile.",
   "m_0e7eee667c6433": "Holi",

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -43,6 +44,16 @@ func init() {
 				store.RegisterRuntimeIndex(d, store.ExpectedIndex{Name: s.replacement, Table: "catalog_titles", Def: "ON catalog_titles" + s.def}, swapped)
 			}
 		}
+		// The manifest has the indexes of catalog_rank_a, the copy a fresh
+		// schema starts live; a rebuild gives catalog_rank_b the same ones
+		// (rankIndexSQL) when it makes that copy live.
+		for _, ddl := range strings.Split(strings.TrimSuffix(rankIndexSQL("b"), ";"), ";\n") {
+			ix, err := store.IndexFromDDL(ddl)
+			if err != nil {
+				panic(err)
+			}
+			store.RegisterRuntimeIndex(d, ix, nil)
+		}
 		// Only the live copy of the rank has indexes: a rebuild fills the
 		// idle one without them, and the copy it retires loses them.
 		for _, side := range []string{"a", "b"} {
@@ -72,12 +83,8 @@ func init() {
 		}
 		return pending == 0, err
 	}
-	for _, ix := range []store.ExpectedIndex{
-		{Name: "catalog_lexeme_key_fields", Table: "catalog_search_lexemes", Def: "ON catalog_search_lexemes(key,field,id)"},
-		{Name: "catalog_lexeme_key_words", Table: "catalog_search_lexemes", Def: "ON catalog_search_lexemes(key,field,words)"},
-		{Name: "catalog_search_root_release_scope", Table: "catalog_titles", Def: "ON catalog_titles(type,adult,release_known,released_ts,key)"},
-		{Name: "catalog_search_title_admission", Table: "catalog_titles", Def: "ON " + postgresStoredSearchAdmissionIndexDef},
-	} {
-		store.RegisterRuntimeIndex(store.Postgres, ix, lexiconDone)
+	for _, ix := range postgresLexiconFinishIndexes {
+		table, _, _ := strings.Cut(ix.def, "(")
+		store.RegisterRuntimeIndex(store.Postgres, store.ExpectedIndex{Name: ix.name, Table: table, Def: "ON " + ix.def}, lexiconDone)
 	}
 }

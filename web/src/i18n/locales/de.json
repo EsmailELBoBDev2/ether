@@ -3302,6 +3302,10 @@
     "other": "{count} Titel in {rows} Reihen"
   },
   "m_06dc2e2fd1555c": "Darf in deinem Netzwerk erreichen: {hosts}",
+  "m_06dc538b98118d": {
+    "one": "{count} Datenbankindex fehlt. Ether erstellt ihn neu, sobald die Datenbank mit ihrer laufenden Indexarbeit fertig ist; bis dahin kann manches langsamer sein.",
+    "other": "{count} Datenbankindizes fehlen. Ether erstellt sie neu, sobald die Datenbank mit ihrer laufenden Indexarbeit fertig ist; bis dahin kann manches langsamer sein."
+  },
   "m_06dc5804d9c769": "Datei hochladen",
   "m_06dcde0e8b1a14": "Es gibt keine Altersgrenze. Lege den Bibliothekszugriff unten separat fest.",
   "m_06dd1de234dfbc": "Bei einer Installation per Link sperrt Ether normalerweise Adressen aus Ihrem eigenen Netzwerk. Für diese Installation kann Ether dort die Plugin-Dateien laden und dem Plugin den Zugriff auf seinen eigenen Host erlauben. Link-Local-Adressen für Metadaten bleiben gesperrt.",
@@ -6798,6 +6802,7 @@
   "m_0e5ae3b66cd6d5": "Nicht gesetzt",
   "m_0e5baf020dc879": "Quelle erneut importiert",
   "m_0e5c6135ab3578": "Aktualisiere {node}",
+  "m_0e5d5dd21e7df3": "Ether konnte einen fehlenden Datenbankindex noch nicht neu erstellen. Es versucht es bald von selbst erneut, und alles funktioniert in der Zwischenzeit.",
   "m_0e5d8a11aa6ef3": "Was läuft, wann es läuft und was passiert, wenn nichts mehr da ist.",
   "m_0e5d94a36b6efb": "Das Beste der 80er",
   "m_0e5de120eac394": "Schnellverbindung",
@@ -6863,6 +6868,7 @@
   "m_0e7d0390535f56": "Maximum MB pro Minute",
   "m_0e7d5772662683": "Blende Filme, die schon auf diesem Server liegen, in {app}-Apps aus. Eine Serie bleibt in Ether, bis dieser Server alle ausgestrahlten Folgen hat.",
   "m_0e7d73e58ddf68": "Füge den Guide-Link in das EPG-Feld ein.",
+  "m_0e7e006e0c31aa": "Warten auf die Neuerstellung fehlender Indizes",
   "m_0e7e53f8f36e94": "Behalten Sie 50 GiB bei, sofern der Laufwerksplatz nicht knapp ist und Sie nicht mehr Titel vorladen wollen.",
   "m_0e7ec772cbc10a": "Noch keine Regeln. Alles wird angezeigt.",
   "m_0e7eee667c6433": "Holi",

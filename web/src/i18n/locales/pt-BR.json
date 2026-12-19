@@ -3365,6 +3365,11 @@
     "other": "{count} títulos em {rows} fileiras"
   },
   "m_06dc2e2fd1555c": "Pode acessar na sua rede: {hosts}",
+  "m_06dc538b98118d": {
+    "one": "Falta {count} índice do banco de dados. O Ether vai reconstruí-lo assim que o banco de dados terminar o trabalho com índices que está fazendo agora, e algumas coisas podem ficar mais lentas até lá.",
+    "many": "Faltam {count} índices do banco de dados. O Ether vai reconstruí-los assim que o banco de dados terminar o trabalho com índices que está fazendo agora, e algumas coisas podem ficar mais lentas até lá.",
+    "other": "Faltam {count} índices do banco de dados. O Ether vai reconstruí-los assim que o banco de dados terminar o trabalho com índices que está fazendo agora, e algumas coisas podem ficar mais lentas até lá."
+  },
   "m_06dc5804d9c769": "Enviar arquivo",
   "m_06dcde0e8b1a14": "Não há limite de idade. Escolha separadamente o acesso às bibliotecas abaixo.",
   "m_06dd1de234dfbc": "Por padrão, a instalação por link não aceita endereços da sua rede local. Ativar isso para esta instalação permite baixar os arquivos daquele endereço e registra que a extensão pode acessar o próprio host na rede. Endereços de metadados de enlace local continuam bloqueados.",
@@ -6932,6 +6937,7 @@
   "m_0e5ae3b66cd6d5": "Não definido",
   "m_0e5baf020dc879": "Fonte reimportada",
   "m_0e5c6135ab3578": "Atualizando {node}",
+  "m_0e5d5dd21e7df3": "O Ether ainda não conseguiu reconstruir um índice ausente do banco de dados. Ele tentará novamente em breve por conta própria, e tudo continua funcionando enquanto isso.",
   "m_0e5d8a11aa6ef3": "O que passa, quando passa e o que acontece quando acaba.",
   "m_0e5d94a36b6efb": "O melhor dos anos 80",
   "m_0e5de120eac394": "Conexão rápida",
@@ -6997,6 +7003,7 @@
   "m_0e7d0390535f56": "Máximo de MB por minuto",
   "m_0e7d5772662683": "Oculte nos apps do {app} os filmes que já estão neste servidor. A série fica no Ether até que este servidor tenha todos os episódios exibidos.",
   "m_0e7d73e58ddf68": "Cole o link do guia no campo EPG.",
+  "m_0e7e006e0c31aa": "Aguardando para reconstruir índices ausentes",
   "m_0e7e53f8f36e94": "Mantenha 50 GiB, salvo se o disco estiver apertado ou você quiser guardar mais títulos completos.",
   "m_0e7ec772cbc10a": "Ainda não há regras. Tudo é mostrado.",
   "m_0e7eee667c6433": "Holi",

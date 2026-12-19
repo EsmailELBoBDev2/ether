@@ -51,11 +51,15 @@ type databaseHealth struct {
 }
 
 // databaseIndexRepair names the indexes being rebuilt: Missing is how many
-// are left, Rebuilding the one being built now ("" between builds), Failed
-// "name: cause" of the last build that failed (the next pass tries it again).
+// are left, Rebuilding the one being built now ("" between builds), Waiting
+// set while the next build waits for another index build to finish (on
+// PostgreSQL one runs at a time, perhaps on another node), Failed
+// "name: cause" of the last build that failed (PostgreSQL tries it again at
+// the next database check, SQLite shortly by itself).
 type databaseIndexRepair struct {
 	Missing    int    `json:"missing"`
 	Rebuilding string `json:"rebuilding,omitempty"`
+	Waiting    bool   `json:"waiting,omitempty"`
 	Failed     string `json:"failed,omitempty"`
 }
 
@@ -65,7 +69,7 @@ func (a *App) databaseIndexRepair() *databaseIndexRepair {
 	if !status.Pending() {
 		return nil
 	}
-	return &databaseIndexRepair{Missing: len(status.Missing), Rebuilding: status.Rebuilding, Failed: status.Failed}
+	return &databaseIndexRepair{Missing: len(status.Missing), Rebuilding: status.Rebuilding, Waiting: status.Waiting, Failed: status.Failed}
 }
 
 // repairMissingIndexes rebuilds, as background work, the indexes Ether

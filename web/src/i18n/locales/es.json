@@ -3365,6 +3365,11 @@
     "other": "{count} títulos en {rows} filas"
   },
   "m_06dc2e2fd1555c": "Puede acceder en tu red a: {hosts}",
+  "m_06dc538b98118d": {
+    "one": "Falta {count} índice de la base de datos. Ether lo reconstruirá en cuanto la base de datos termine el trabajo con índices que está haciendo ahora, y algunas cosas pueden ir más lentas hasta entonces.",
+    "many": "Faltan {count} índices de la base de datos. Ether los reconstruirá en cuanto la base de datos termine el trabajo con índices que está haciendo ahora, y algunas cosas pueden ir más lentas hasta entonces.",
+    "other": "Faltan {count} índices de la base de datos. Ether los reconstruirá en cuanto la base de datos termine el trabajo con índices que está haciendo ahora, y algunas cosas pueden ir más lentas hasta entonces."
+  },
   "m_06dc5804d9c769": "Subir archivo",
   "m_06dcde0e8b1a14": "No hay límite de edad. Elige por separado las bibliotecas a continuación.",
   "m_06dd1de234dfbc": "Por defecto, instalar una extensión por enlace rechaza las direcciones de tu red local. Para esta instalación, la opción permite que Ether obtenga los archivos de esa dirección y registra que la extensión puede acceder a su propio equipo local. Las direcciones de enlace local de servicios de metadatos siguen bloqueadas.",
@@ -6932,6 +6937,7 @@
   "m_0e5ae3b66cd6d5": "Sin definir",
   "m_0e5baf020dc879": "Fuente reimportada",
   "m_0e5c6135ab3578": "Actualizando {node}",
+  "m_0e5d5dd21e7df3": "Ether todavía no ha podido reconstruir un índice de la base de datos que falta. Lo volverá a intentar en breve por sí solo y todo sigue funcionando mientras tanto.",
   "m_0e5d8a11aa6ef3": "Qué se emite, cuándo se emite y qué ocurre cuando se acaba.",
   "m_0e5d94a36b6efb": "Lo mejor de los 80",
   "m_0e5de120eac394": "Conexión rápida",
@@ -6997,6 +7003,7 @@
   "m_0e7d0390535f56": "MB máximos por minuto",
   "m_0e7d5772662683": "Oculta en las apps de {app} las películas que ya tiene este servidor. Las series siguen en Ether hasta que este servidor tiene todos los episodios emitidos.",
   "m_0e7d73e58ddf68": "Pega el enlace de la guía en el campo EPG.",
+  "m_0e7e006e0c31aa": "Esperando para reconstruir los índices que faltan",
   "m_0e7e53f8f36e94": "Mantén 50 GiB salvo que falte espacio o quieras guardar más títulos completos.",
   "m_0e7ec772cbc10a": "Aún no hay reglas. Todo se muestra.",
   "m_0e7eee667c6433": "holi",

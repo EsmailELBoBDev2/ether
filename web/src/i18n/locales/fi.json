@@ -3302,6 +3302,10 @@
     "other": "{count} nimikettä {rows} rivillä"
   },
   "m_06dc2e2fd1555c": "Voi tavoittaa verkossasi: {hosts}",
+  "m_06dc538b98118d": {
+    "one": "{count} tietokantaindeksi puuttuu. Ether rakentaa sen uudelleen heti, kun tietokanta saa meneillään olevan indeksityönsä valmiiksi, ja jotkin asiat voivat olla siihen asti hitaampia.",
+    "other": "{count} tietokantaindeksiä puuttuu. Ether rakentaa ne uudelleen heti, kun tietokanta saa meneillään olevan indeksityönsä valmiiksi, ja jotkin asiat voivat olla siihen asti hitaampia."
+  },
   "m_06dc5804d9c769": "Lataa tiedosto",
   "m_06dcde0e8b1a14": "Ikärajaa ei ole asetettu. Valitse kirjastojen käyttöoikeus erikseen alla.",
   "m_06dd1de234dfbc": "Lisäosan asentaminen linkistä hylkää normaalisti oman verkkosi osoitteet. Tämän asennuksen salliminen antaa Etherin hakea lisäosan tiedostot siitä osoitteesta ja kirjaa, että lisäosa saa käyttää omaa paikallista palvelintaan. Linkkipaikalliset metatieto-osoitteet pysyvät estettyinä.",
@@ -6798,6 +6802,7 @@
   "m_0e5ae3b66cd6d5": "Ei asetettu",
   "m_0e5baf020dc879": "Lähde tuotu uudelleen",
   "m_0e5c6135ab3578": "Päivitetään {node}",
+  "m_0e5d5dd21e7df3": "Ether ei vielä pystynyt rakentamaan puuttuvaa tietokantaindeksiä uudelleen. Se yrittää pian itse uudelleen, ja kaikki toimii sillä välin.",
   "m_0e5d8a11aa6ef3": "Mitä esitetään, milloin se esitetään ja mitä tapahtuu, kun sisältö loppuu.",
   "m_0e5d94a36b6efb": "80-luvun paras",
   "m_0e5de120eac394": "Pikayhteys",
@@ -6863,6 +6868,7 @@
   "m_0e7d0390535f56": "Enimmäiskoko (MB/min)",
   "m_0e7d5772662683": "Piilota {app}-sovelluksista elokuvat, jotka ovat jo tällä palvelimella. Sarja pysyy Etherissä, kunnes tällä palvelimella on kaikki esitetyt jaksot.",
   "m_0e7d73e58ddf68": "Liitä opaslinkki EPG-kenttään.",
+  "m_0e7e006e0c31aa": "Odotetaan puuttuvien indeksien uudelleenrakentamista",
   "m_0e7e53f8f36e94": "Säilytä 50 GiB, ellei levytilasta ole pulaa tai ellet halua suurempaa hyllyä.",
   "m_0e7ec772cbc10a": "Ei sääntöjä vielä. Kaikki näytetään.",
   "m_0e7eee667c6433": "Holi",

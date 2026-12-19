@@ -3302,6 +3302,10 @@
     "other": "{count} titler fordelt på {rows} rader"
   },
   "m_06dc2e2fd1555c": "Kan nå på nettverket ditt: {hosts}",
+  "m_06dc538b98118d": {
+    "one": "{count} databaseindeks mangler. Ether bygger den opp på nytt så snart databasen er ferdig med indeksarbeidet den holder på med, og noe kan gå tregere til da.",
+    "other": "{count} databaseindekser mangler. Ether bygger dem opp på nytt så snart databasen er ferdig med indeksarbeidet den holder på med, og noe kan gå tregere til da."
+  },
   "m_06dc5804d9c769": "Last opp fil",
   "m_06dcde0e8b1a14": "Det er ingen aldersgrense. Velg bibliotektilgang separat nedenfor.",
   "m_06dd1de234dfbc": "Vanligvis avvises adresser på eget nettverk ved installasjon av programtillegg fra lenke. Når dette er på for installasjonen, kan Ether hente filene fra adressen og registrere at tillegget kan nå sin egen lokale vert. Link-lokale metadataadresser forblir blokkert.",
@@ -6798,6 +6802,7 @@
   "m_0e5ae3b66cd6d5": "Ikke satt",
   "m_0e5baf020dc879": "Kilden er importert på nytt",
   "m_0e5c6135ab3578": "Oppdaterer {node}",
+  "m_0e5d5dd21e7df3": "Ether har ennå ikke klart å bygge opp en manglende databaseindeks på nytt. Den prøver snart igjen av seg selv, og alt fungerer i mellomtiden.",
   "m_0e5d8a11aa6ef3": "Hva som spilles, når det spilles, og hva som skjer når det tar slutt.",
   "m_0e5d94a36b6efb": "Det beste fra 80-tallet",
   "m_0e5de120eac394": "Hurtigtilkobling",
@@ -6863,6 +6868,7 @@
   "m_0e7d0390535f56": "Maksimum MB per minutt",
   "m_0e7d5772662683": "Skjul filmer som allerede finnes på denne serveren, i {app}-apper. En serie blir værende i Ether til denne serveren har alle episodene som er sendt.",
   "m_0e7d73e58ddf68": "Lim inn guidelenken i EPG-feltet.",
+  "m_0e7e006e0c31aa": "Venter på å bygge opp manglende indekser på nytt",
   "m_0e7e53f8f36e94": "Behold 50 GiB med mindre diskplassen er knapp eller du vil ha en større hylle.",
   "m_0e7ec772cbc10a": "Ingen regler ennå. Alt vises.",
   "m_0e7eee667c6433": "Holi",

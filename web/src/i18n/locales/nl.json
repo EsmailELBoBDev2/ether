@@ -3302,6 +3302,10 @@
     "other": "{count} titels in {rows} rijen"
   },
   "m_06dc2e2fd1555c": "Kan op je netwerk bereiken: {hosts}",
+  "m_06dc538b98118d": {
+    "one": "{count} database-index ontbreekt. Ether bouwt hem opnieuw op zodra de database klaar is met het indexwerk dat nu loopt, en sommige dingen kunnen tot dan trager zijn.",
+    "other": "{count} database-indexen ontbreken. Ether bouwt ze opnieuw op zodra de database klaar is met het indexwerk dat nu loopt, en sommige dingen kunnen tot dan trager zijn."
+  },
   "m_06dc5804d9c769": "Bestand uploaden",
   "m_06dcde0e8b1a14": "Er is geen leeftijdsgrens. Kies hieronder afzonderlijk de bibliotheektoegang.",
   "m_06dd1de234dfbc": "Bij installatie van een plug-in via een link worden adressen op je eigen netwerk normaal geweigerd. Als dit voor deze installatie aanstaat, mag Ether de bestanden daar ophalen en onthoudt het dat de plug-in zijn eigen lokale host mag bereiken. Linklokale metadata-adressen blijven geblokkeerd.",
@@ -6798,6 +6802,7 @@
   "m_0e5ae3b66cd6d5": "Niet ingesteld",
   "m_0e5baf020dc879": "Bron opnieuw geïmporteerd",
   "m_0e5c6135ab3578": "{node} bijwerken",
+  "m_0e5d5dd21e7df3": "Ether kon een ontbrekende database-index nog niet opnieuw opbouwen. Het probeert het binnenkort vanzelf opnieuw, en alles blijft intussen werken.",
   "m_0e5d8a11aa6ef3": "Wat er speelt, wanneer het speelt en wat er gebeurt als het op is.",
   "m_0e5d94a36b6efb": "Het beste van de jaren 80",
   "m_0e5de120eac394": "Snel verbinden",
@@ -6863,6 +6868,7 @@
   "m_0e7d0390535f56": "Maximum MB per minuut",
   "m_0e7d5772662683": "Verberg films die al op deze server staan in {app}-apps. Een serie blijft in Ether totdat deze server alle uitgezonden afleveringen heeft.",
   "m_0e7d73e58ddf68": "Plak de gidslink in het EPG-veld.",
+  "m_0e7e006e0c31aa": "Wachten om ontbrekende indexen opnieuw op te bouwen",
   "m_0e7e53f8f36e94": "Behoud 50 GiB, tenzij de schijfruimte schaars is of je een grotere rij wilt.",
   "m_0e7ec772cbc10a": "Nog geen regels. Alles wordt getoond.",
   "m_0e7eee667c6433": "Holi",

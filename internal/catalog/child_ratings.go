@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -44,6 +45,9 @@ const parentRatingChanged = `OLD.content_rating IS DISTINCT FROM NEW.content_rat
 const (
 	childRatingComponent = "catalog_child_rating_projection"
 	childRatingVersion   = 1
+	// childRatingVersionWriterInherit moves SQLite inheritance on insert
+	// from triggers into the catalogue writers.
+	childRatingVersionWriterInherit = 2
 )
 
 // Projection version 1 installed the triggers and backfilled the then-current
@@ -80,6 +84,14 @@ func init() {
 	}
 	store.RegisterSQLiteChunks(childRatingComponent, childRatingVersion, registerChunks(false))
 	store.RegisterPostgresChunks(childRatingComponent, childRatingVersion, registerChunks(true))
+	// Version 2 drops the SQLite INSERT triggers. Their UPDATE of
+	// catalog_titles compiled every rank-watching UPDATE trigger into each
+	// title INSERT; the writers now inherit ratings set-based instead.
+	store.Register(childRatingComponent, childRatingVersionWriterInherit, "")
+	store.RegisterSQLiteApply(childRatingComponent, childRatingVersionWriterInherit, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, sqliteChildRatingTriggers())
+		return err
+	})
 	store.RegisterRestore(childRatingComponent, func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return migrateChildRatingsTx, nil
 	})
@@ -101,21 +113,147 @@ func sqliteChildRatingTriggers() string {
 	parent := `UPDATE catalog_titles SET content_rating_rank=NEW.content_rating_rank
  WHERE show_key=NEW.key AND ` + unratedChild + ` AND ` + noChildRatingOverride + ` AND content_rating_rank IS NOT NEW.content_rating_rank;`
 	const childWhen = "NEW.type IN ('season','episode') AND NEW.content_rating='' AND NEW.enforcement_rating='' AND NEW.content_rating_source<>'manual'"
+	const childChanged = `OLD.type IS NOT NEW.type OR OLD.show_key IS NOT NEW.show_key
+ OR OLD.content_rating IS NOT NEW.content_rating OR OLD.enforcement_rating IS NOT NEW.enforcement_rating
+ OR OLD.content_rating_source IS NOT NEW.content_rating_source OR OLD.content_rating_rank IS NOT NEW.content_rating_rank`
+	// No INSERT trigger: SQLite compiles every trigger an UPDATE of
+	// catalog_titles can fire into the program of each statement that can
+	// fire this one, so an INSERT trigger here put the whole rank-watching
+	// UPDATE cascade into every title INSERT and upsert. Inserted rows take
+	// their inherited rank from sqliteInheritRatings in the same transaction.
 	return `
 DROP TRIGGER IF EXISTS catalog_child_rating_insert;
 DROP TRIGGER IF EXISTS catalog_child_rating_update;
 DROP TRIGGER IF EXISTS catalog_parent_rating_insert;
 DROP TRIGGER IF EXISTS catalog_parent_rating_update;
 DROP TRIGGER IF EXISTS catalog_parent_rating_delete;
-CREATE TRIGGER catalog_child_rating_insert AFTER INSERT ON catalog_titles
- WHEN ` + childWhen + ` BEGIN ` + child + ` END;
 CREATE TRIGGER catalog_child_rating_update AFTER UPDATE OF type,show_key,content_rating,enforcement_rating,content_rating_source,content_rating_rank ON catalog_titles
- WHEN ` + childWhen + ` BEGIN ` + child + ` END;
-CREATE TRIGGER catalog_parent_rating_insert AFTER INSERT ON catalog_titles
- WHEN NEW.type='show' AND NEW.content_rating_rank<>0 BEGIN ` + parent + ` END;
+ WHEN ` + childWhen + ` AND (` + childChanged + `) BEGIN ` + child + ` END;
 CREATE TRIGGER catalog_parent_rating_update AFTER UPDATE OF ` + parentRatingCols + ` ON catalog_titles
  WHEN NEW.type='show' AND (` + parentRatingChanged + `) BEGIN ` + inheritedParentRatingUpdate + parent + ` END;
 CREATE TRIGGER catalog_parent_rating_delete AFTER DELETE ON catalog_titles WHEN OLD.type='show' BEGIN ` + clearDeletedParentRating + ` END;`
+}
+
+// sqliteInheritRatings gives the unrated seasons and episodes a SQLite write
+// inserted or rewrote (?1, a JSON array of keys), and the children of shows
+// it inserted (?2), their series' rating rank. It is the set-based form of
+// the former INSERT triggers and runs as its own statement, so title INSERTs
+// do not carry the UPDATE cascade. Rows already holding the inherited rank
+// are not rewritten.
+const sqliteInheritRatings = `UPDATE catalog_titles SET content_rating_rank=COALESCE(` + inheritRank + `,0)
+ WHERE ` + sqliteInheritRatingsWhere
+
+// sqliteInheritRatingsPending probes sqliteInheritRatings' predicate. Most
+// writes change no inherited rank (an unrated series, or children already
+// holding its rank); probing first keeps the UPDATE, which carries the
+// catalog_titles UPDATE triggers, out of each title write's prepared
+// statements.
+const sqliteInheritRatingsPending = `SELECT 1 FROM catalog_titles WHERE ` + sqliteInheritRatingsWhere + ` LIMIT 1`
+
+const sqliteInheritRatingsWhere = `key IN (SELECT j.value FROM json_each(?) j
+  UNION ALL SELECT c.key FROM catalog_titles c WHERE c.show_key IN (SELECT s.value FROM json_each(?) s) AND c.type IN ('season','episode'))
+ AND ` + unratedChild + ` AND ` + noChildRatingOverride + ` AND content_rating_rank IS NOT COALESCE(` + inheritRank + `,0)`
+
+// sqliteRatingWrite collects the keys one SQLite catalogue write must pass
+// to sqliteInheritRatings.
+type sqliteRatingWrite struct {
+	children []int64
+	shows    []int64
+}
+
+// newSQLiteShows reports which of the show keys about to be written are not
+// stored yet. A show that already exists keeps its children's ranks through
+// catalog_parent_rating_update when its rating changes.
+func newSQLiteShows(ctx context.Context, tx *sql.Tx, titles []core.Title) ([]int64, error) {
+	var shows []int64
+	for _, t := range titles {
+		if t.Type == core.TypeShow {
+			shows = append(shows, int64(t.Key))
+		}
+	}
+	if len(shows) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT j.value FROM json_each(?) j
+ WHERE NOT EXISTS (SELECT 1 FROM catalog_titles t WHERE t.key=j.value)`, int64JSON(shows))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	shows = shows[:0]
+	for rows.Next() {
+		var key int64
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		shows = append(shows, key)
+	}
+	return shows, rows.Err()
+}
+
+// titleUpsertRankArg is content_rating_rank's position in the arguments of
+// titleUpsertSQL (see prepareTitleUpsert).
+const titleUpsertRankArg = 24
+
+// inheritNewSQLiteChildRank gives a new unrated season or episode its
+// series' rank in the INSERT itself, as the former INSERT trigger did.
+// Leaving it to sqliteInheritRatings would put that UPDATE, with every
+// catalog_titles UPDATE trigger it carries, beside the title upsert in
+// each new episode's write, which no longer fits the statement cache. An
+// existing row takes its rank from the upsert's conflict clause.
+func inheritNewSQLiteChildRank(ctx context.Context, tx *sql.Tx, t core.Title, args []any) error {
+	if (t.Type != core.TypeSeason && t.Type != core.TypeEpisode) || t.ContentRating != "" || t.EnforcementRating != "" || t.ContentRatingSource == "manual" {
+		return nil
+	}
+	var stored, overridden bool
+	var rank int
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_titles WHERE key=?),
+ COALESCE((SELECT content_rating_rank FROM catalog_titles WHERE key=? AND type='show'),0),
+ EXISTS(SELECT 1 FROM catalog_title_overrides WHERE key=? AND field='contentRating')`,
+		int64(t.Key), int64(t.ShowKey), int64(t.Key)).Scan(&stored, &rank, &overridden)
+	if err != nil {
+		return err
+	}
+	if !stored && !overridden {
+		args[titleUpsertRankArg] = rank
+	}
+	return nil
+}
+
+func (w *sqliteRatingWrite) add(t core.Title) {
+	if t.Type == core.TypeSeason || t.Type == core.TypeEpisode {
+		w.children = append(w.children, int64(t.Key))
+	}
+}
+
+func (w sqliteRatingWrite) apply(ctx context.Context, tx *sql.Tx) error {
+	if len(w.children) == 0 && len(w.shows) == 0 {
+		return nil
+	}
+	children, shows := int64JSON(w.children), int64JSON(w.shows)
+	var pending int
+	err := tx.QueryRowContext(ctx, sqliteInheritRatingsPending, children, shows).Scan(&pending)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, sqliteInheritRatings, children, shows)
+	return err
+}
+
+func int64JSON(keys []int64) string {
+	var b strings.Builder
+	b.WriteByte('[')
+	for i, key := range keys {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(strconv.FormatInt(key, 10))
+	}
+	b.WriteByte(']')
+	return b.String()
 }
 
 func postgresChildRatingTriggers() string {

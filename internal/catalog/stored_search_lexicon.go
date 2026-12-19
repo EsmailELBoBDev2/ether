@@ -83,9 +83,10 @@ func sqliteIndexStatements(script string) []store.SQLiteIndex {
 // whole catalogue. An upgrade fills it after the server listens. Until the
 // fill and the rest of that upgrade are complete, a search is answered the
 // way the previous release answered it, from the title index and the
-// full-text tables that are still maintained: every match is found, and the
-// total is reported as a windowed count, as that release reported it. The
-// stored index then takes over in one step, and yes is remembered.
+// full-text tables that are still maintained. That search scores a bounded
+// number of candidates (searchMaxCandidates) and counts the window it read,
+// so its total is never marked exact; only the stored index counts every
+// match. The stored index then takes over in one step, and yes is remembered.
 func (c *Catalog) StoredSearchReady(ctx context.Context) bool {
 	if c.storedSearchReady.Load() {
 		return true

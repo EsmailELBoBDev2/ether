@@ -185,6 +185,17 @@ func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, war
 	for _, g := range groups {
 		orderedGroups = append(orderedGroups, g)
 	}
+	var ratings sqliteRatingWrite
+	if !postgres {
+		titles := make([]core.Title, len(items))
+		for i, item := range items {
+			titles[i] = item.t
+			ratings.add(item.t)
+		}
+		if ratings.shows, err = newSQLiteShows(ctx, tx, titles); err != nil {
+			return err
+		}
+	}
 	for _, g := range orderedGroups {
 		// ~45 parameters per row: 500 stays below both engines' bind limits.
 		for start := 0; start < len(g.rows); start += 500 {
@@ -202,6 +213,9 @@ func (c *Catalog) tryWriteLocalPage(ctx context.Context, items []upsertItem, war
 				}
 			}
 		}
+	}
+	if err := ratings.apply(ctx, tx); err != nil {
+		return err
 	}
 	if err := writeProviderEpisodeAir(ctx, tx, items); err != nil {
 		return err

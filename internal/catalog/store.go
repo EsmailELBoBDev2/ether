@@ -1858,9 +1858,19 @@ func upsertTitleRow(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts,
 	}
 	t = prepared.t
 	releasedTS, detailInt, preserveInt := prepared.releasedTS, prepared.detailInt, prepared.preserveInt
+	var ratings sqliteRatingWrite
+	if !o.postgres {
+		ratings.add(t)
+		if ratings.shows, err = newSQLiteShows(ctx, tx, []core.Title{t}); err != nil {
+			return err
+		}
+	}
 	result, err := tx.ExecContext(ctx, titleUpsertSQL(o.postgres), prepared.args...)
 	if err != nil {
 		return fmt.Errorf("catalog: upsert %d: %w", t.Key, err)
+	}
+	if err := ratings.apply(ctx, tx); err != nil {
+		return fmt.Errorf("catalog: inherit rating %d: %w", t.Key, err)
 	}
 	if !o.postgres && !o.deferShortFTS {
 		if err := shortLiteralTitle.indexKeys(ctx, tx, int64(t.Key)); err != nil {

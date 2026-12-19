@@ -56,17 +56,8 @@ const stmtPoolCap = 4
 // including in-use statements, plus the cache's SQL keys and bookkeeping.
 // Fixed reservations avoid closing statements on another connection while it
 // is in use and impose a process-wide bound without serializing readers.
-//
-// SQLite compiles every trigger a write can fire into that statement's
-// program, so a catalogue write is large: the title upsert is about 1.9 MiB,
-// and its two companion catalog_titles UPDATEs are about 0.65 MiB each (the
-// rating-inheritance and stored-search triggers cascade an UPDATE of
-// catalog_titles into every title write). With a 2 MiB budget the hot write
-// set could never stay cached, so each catalogue write re-parsed megabytes of
-// trigger SQL; writes cost several times their execution. The budget holds
-// that write set with room for the connection's reads.
 const stmtCacheConnections = 16
-const stmtCacheBytes = 8 << 20
+const stmtCacheBytes = 2 << 20
 const stmtCacheEntries = 128
 
 type stmtCacheQuota struct {

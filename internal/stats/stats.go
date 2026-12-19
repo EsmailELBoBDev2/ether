@@ -474,6 +474,7 @@ func (s *Service) Record(ctx context.Context, p *core.PlaySession, ended bool, p
 
 func (s *Service) recordViewing(ctx context.Context, p *core.PlaySession, at time.Time, ended bool, problem string, refusal bool) error {
 	s.resumeSource(ctx, p, at, ended, refusal)
+	s.resumePausedWake(ctx, p, at, refusal)
 	s.vmu.Lock()
 	r, rowID, v, ok := s.viewings.observe(*p, at, ended, problem, refusal)
 	if rowID != "" && rowID != p.ID {

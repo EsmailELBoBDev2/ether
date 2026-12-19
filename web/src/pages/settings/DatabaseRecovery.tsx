@@ -103,19 +103,25 @@ export function DatabaseCheck({ status }: { status: DatabaseStatus }) {
       setStarting(false);
     }
   };
+  // A check that could not finish leaves the last result in place: the badge
+  // shows that result, and the line below says which check it came from.
   const couldNotRun = checkFailed !== null && !checking;
-  const healthy = health?.level === "ok" && !status.error && !checkError && !couldNotRun;
+  const keptChecked = couldNotRun && integrity.checked ? integrity.checked : null;
+  const neverChecked = couldNotRun && !keptChecked;
+  const healthy = health?.level === "ok" && !status.error && !checkError && !neverChecked;
   const needsAttention = issue || health?.level === "error" || health?.level === "warn";
   const label =
     checking || status.loading
       ? t("Checking…")
-      : status.error || checkError || couldNotRun
+      : status.error || checkError
         ? t("Needs attention")
-        : needsAttention
-          ? t("Needs attention")
-          : healthy && db.clustered !== true && db.engine !== "postgres"
-            ? t("Healthy")
-            : (health?.summary ?? t("Not checked"));
+        : neverChecked
+          ? t("Not checked")
+          : needsAttention
+            ? t("Needs attention")
+            : healthy && db.clustered !== true && db.engine !== "postgres"
+              ? t("Healthy")
+              : (health?.summary ?? t("Not checked"));
   // While an update finishes, or a step of it did not work, the check shows the
   // health drawer's badge for it, as the Database card does.
   const updateBadge =
@@ -145,7 +151,7 @@ export function DatabaseCheck({ status }: { status: DatabaseStatus }) {
                     ? "secondary"
                     : healthy
                       ? "success"
-                      : needsAttention || status.error || checkError || couldNotRun
+                      : needsAttention || status.error || checkError
                         ? "warning"
                         : "secondary"
                 }
@@ -172,7 +178,7 @@ export function DatabaseCheck({ status }: { status: DatabaseStatus }) {
           ) : null}
           {db.clustered === false ? (
             <Button size="sm" variant="ghost" disabled={checking} onClick={() => void check()}>
-              {checking ? t("Checking…") : t("Check again")}
+              {t("Check again")}
             </Button>
           ) : null}
         </div>
@@ -232,7 +238,11 @@ export function DatabaseCheck({ status }: { status: DatabaseStatus }) {
             <Alert variant="warning">
               <AlertDescription>
                 <p className="font-medium">
-                  {t("The database check could not finish. The last result is kept.")}
+                  {keptChecked
+                    ? t("The latest check could not finish. Showing the result from {time}.", {
+                        time: formatDateTime(keptChecked),
+                      })
+                    : t("The latest check could not finish.")}
                 </p>
                 {checkFailed ? (
                   <p className="break-words text-xs text-fg-muted">{checkFailed}</p>

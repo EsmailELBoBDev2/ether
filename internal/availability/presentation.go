@@ -308,24 +308,29 @@ func (s *Service) verifiedKeysSnapshot(ctx context.Context, now time.Time, polic
 
 func (s *Service) loadVerifiedKeys(ctx context.Context, now time.Time, policy string, page []core.RatingKey, home bool) []core.RatingKey {
 	cutoff := now.Add(-6 * time.Hour).Unix()
-	feed := "availability_releases a"
+	// Read only the releases verified inside the window, by
+	// availability_releases_verified_home (policy, verified_at, ...). A
+	// recheck refreshes verified_at but keeps the release's original
+	// first_verified, so a first_verified walk bounded by the oldest recent
+	// verification can read the policy's whole verified history. The window
+	// holds what was verified in the last six hours, whatever the library size.
+	feed, fence := "availability_releases a", " OFFSET 0"
 	if store.DialectOf(s.db) == store.SQLite {
-		feed += " INDEXED BY availability_releases_home_order"
+		feed, fence = feed+" INDEXED BY availability_releases_verified_home", ""
 	}
-	// Match MAX(first_verified) for each title, with a deterministic
-	// release tie-break. Bound the ordered seek by the oldest qualifying
-	// verification, including older releases that were checked again.
+	// Keep the latest first_verified for each title, with a deterministic
+	// release tie-break, then order the few recent titles.
 	policyKeys := func(stamp string) string {
-		return `SELECT a.rating_key,a.first_verified FROM ` + feed + `
+		return `SELECT v.rating_key,v.first_verified FROM (
+		SELECT a.rating_key,a.first_verified FROM ` + feed + `
 		WHERE a.policy=` + stamp + ` AND a.state='verified' AND a.verified_at>=?
-		AND a.first_verified>=(SELECT MIN(first_verified) FROM availability_releases WHERE policy=` + stamp + ` AND state='verified' AND verified_at>=?)
 		AND NOT EXISTS (SELECT 1 FROM availability_releases b
 			WHERE b.policy=a.policy AND b.rating_key=a.rating_key AND b.state='verified' AND b.verified_at>=?
-			AND (b.first_verified,b.id,b.source_id)>(a.first_verified,a.id,a.source_id) LIMIT 1 OFFSET 0)
-		ORDER BY a.first_verified DESC,a.rating_key LIMIT 1000`
+			AND (b.first_verified,b.id,b.source_id)>(a.first_verified,a.id,a.source_id) LIMIT 1 OFFSET 0)` + fence + `
+		) v ORDER BY v.first_verified DESC,v.rating_key LIMIT 1000`
 	}
 	query := policyKeys("?")
-	args := []any{policy, cutoff, policy, cutoff, cutoff}
+	args := []any{policy, cutoff, cutoff}
 	if home {
 		query = homeEvidenceKeysSQL(policy, policyKeys)
 		args = append(args, args...)

@@ -589,6 +589,9 @@ func (s *Service) buildBrowsePlan(
 				// The facet is checked by key on the ordered walk, like the
 				// library's other filters.
 				driverIdx = -1
+				if shelfFacetWalkSeen != nil {
+					shelfFacetWalkSeen()
+				}
 			}
 			if driverIdx >= 0 {
 				dc := clauses[driverIdx]
@@ -764,7 +767,7 @@ func (s *Service) buildBrowsePlan(
 				return browseQueryPlan{empty: true, viewerID: viewerID}, nil
 			}
 		}
-		if !admission.served && q.NoTotal && q.CollectionID == 0 && q.MemberRefs == nil && kind != "last_viewed" && kind != "field" {
+		if !admission.served && !q.Hidden && q.NoTotal && q.CollectionID == 0 && q.MemberRefs == nil && kind != "last_viewed" && kind != "field" {
 			for _, policy := range []*libraryfilter.Filter{q.TabPolicy, q.Policy} {
 				sql, args := policy.PluginShelfViewerRefs(viewerID)
 				if sql == "" {
@@ -1232,6 +1235,10 @@ func isSingleValuedTextType(ftype string) bool {
 		return false
 	}
 }
+
+// shelfFacetWalkSeen, when a test sets it, is called for each page plan
+// that checks its facet on the library's order walk.
+var shelfFacetWalkSeen func()
 
 // shelfFacetWalksOrder decides how a shelf page reads a positive text facet
 // when the shelf index does not serve the page: the policy is still being

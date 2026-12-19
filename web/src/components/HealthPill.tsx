@@ -12,7 +12,7 @@ import {
   type HealthLevel,
 } from "../lib/health";
 import { Meter } from "./charts";
-import { LEVEL_LABEL, LevelBadge, StatusDot } from "./status";
+import { LEVEL_LABEL, LevelBadge, StatusDot, UpgradeStepLine } from "./status";
 
 /** The one-line answer to "is everything working?", and how loud to say it. */
 export interface HealthVerdict {
@@ -200,6 +200,7 @@ function HealthDetail({ h, fix, onFollow }: { h: HealthItem; fix: boolean; onFol
           {summary ? (
             <span className="block text-pretty text-sm text-fg-muted">{summary}</span>
           ) : null}
+          {h.step ? <UpgradeStepLine step={h.step} className="mt-1" /> : null}
           {h.fill !== undefined ? (
             <span className="mt-1.5 block max-w-xs">
               <Meter

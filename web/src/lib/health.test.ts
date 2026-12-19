@@ -32,6 +32,42 @@ describe("databaseHealth while an update finishes in the background", () => {
     });
   });
 
+  it("names what the update is doing now, in plain words with the technical name", () => {
+    const step = (v: unknown) =>
+      databaseHealth({ engine: "sqlite", upgrade: { steps: 27, done: 7, step: v } })?.step;
+    expect(
+      step({
+        activity: "index",
+        migration: "catalog_stored_search_lexicon/1",
+        index: "catalog_search_root_release_scope",
+      }),
+    ).toEqual({ label: "Building a lookup index", name: "catalog_search_root_release_scope" });
+    expect(step({ activity: "backfill", migration: "catalog_person_credit_order/1" })).toEqual({
+      label: "Updating stored data",
+      name: "catalog_person_credit_order/1",
+    });
+    expect(step({ activity: "snapshot" })).toEqual({
+      label: "Saving a copy of the database from before the update",
+    });
+    expect(step({ activity: "constructor" })).toBeUndefined();
+    expect(step(undefined)).toBeUndefined();
+    // A step that did not work still says what the update is doing.
+    expect(
+      databaseHealth({
+        engine: "sqlite",
+        upgrade: {
+          steps: 27,
+          done: 7,
+          failed: ["catalog/10: no"],
+          step: { activity: "repair", migration: "catalog/10" },
+        },
+      }),
+    ).toMatchObject({
+      level: "warn",
+      step: { label: "Tidying up after the update", name: "catalog/10" },
+    });
+  });
+
   it("keeps the line of a database that reports a problem", () => {
     const damaged = databaseHealth({
       engine: "sqlite",

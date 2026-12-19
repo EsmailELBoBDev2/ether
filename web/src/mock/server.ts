@@ -172,6 +172,8 @@ export interface FakeOptions {
   upgradingDatabase?: boolean;
   /** With upgradingDatabase: a step of that update did not work and is being tried again. */
   upgradeStepFailed?: boolean;
+  /** `?dbcheck=running` keeps a database check running; "failed" previews one that could not run. */
+  databaseCheck?: string;
   /** Start with a restore report ("restored", "failed") or a scheduled restore ("pending"). */
   restore?: string;
   /** Household audio and subtitle choices, for the Playback screen in the browser mock. */
@@ -771,10 +773,16 @@ function durationMs(w: string): number {
 /** The "upgrade" of the database status section: an update finishing in the background. */
 function databaseUpgrade(opts: FakeOptions) {
   if (!opts.upgradingDatabase) return undefined;
-  if (!opts.upgradeStepFailed) return { steps: 12, done: 3 };
+  const step = {
+    activity: "index",
+    migration: "catalog_stored_search_lexicon/1",
+    index: "catalog_search_root_release_scope",
+  };
+  if (!opts.upgradeStepFailed) return { steps: 12, done: 3, step };
   return {
     steps: 12,
     done: 3,
+    step,
     failed: [
       "catalog_person_credit_order/1: index catalog_person_title_rank_order already exists and is not the index this migration creates",
     ],
@@ -2428,6 +2436,22 @@ export function createFakeServer(opts: FakeOptions = {}) {
     };
   }
 
+  // The database check the owner started (POST status/database/check): it
+  // runs until databaseCheckEnds, then its result is the integrity line.
+  let databaseCheckEnds: number | undefined;
+  let databaseCheckFailed = opts.databaseCheck === "failed";
+  let databaseCheckedAt: number | undefined;
+  function databaseCheck(): { check?: { state: string; error?: string } } {
+    if (opts.databaseCheck === "running") return { check: { state: "running" } };
+    if (databaseCheckEnds !== undefined && Date.now() < databaseCheckEnds)
+      return { check: { state: "running" } };
+    if (databaseCheckEnds !== undefined && !databaseCheckFailed)
+      databaseCheckedAt = databaseCheckEnds;
+    if (databaseCheckFailed)
+      return { check: { state: "failed", error: "sql: database is closed" } };
+    return {};
+  }
+
   function dashboard() {
     const session = catalog[3]!;
     const remoteTitle = catalog[1] ?? session;
@@ -2553,6 +2577,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
               state: "ok",
               reachable: true,
               upgrade: databaseUpgrade(opts),
+              ...databaseCheck(),
               integrity: opts.damagedDatabase
                 ? {
                     ok: false,
@@ -2565,8 +2590,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
                   }
                 : {
                     ok: true,
-                    checked: new Date(Date.now() - 3 * 3600_000).toISOString(),
-                    tookSeconds: 0.9,
+                    checked: new Date(databaseCheckedAt ?? Date.now() - 3 * 3600_000).toISOString(),
+                    tookSeconds: databaseCheckedAt ? 4.2 : 0.9,
                   },
             },
         catalog: {
@@ -11098,9 +11123,12 @@ export function createFakeServer(opts: FakeOptions = {}) {
       });
     }
     if (method === "POST" && seg.join("/") === "status/database/check") {
-      const value = dashboard().sections.database;
-      if (value.integrity) value.integrity.checked = new Date().toISOString();
-      return json({ value });
+      // The check runs in the background; a click while it runs joins it.
+      if (databaseCheckEnds === undefined || Date.now() >= databaseCheckEnds) {
+        databaseCheckEnds = Date.now() + 4_000;
+        databaseCheckFailed = false;
+      }
+      return json({ value: dashboard().sections.database });
     }
     if (seg[0] === "status" && seg[1])
       return json({

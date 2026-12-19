@@ -8,7 +8,7 @@ import { t } from "../../i18n";
 import { api, apiFetch } from "../../lib/api";
 import { formatDateTime, isPlainObject } from "../../lib/format";
 import { databaseHealth, type HealthItem } from "../../lib/health";
-import { useAsync } from "../../lib/hooks";
+import { useAsync, useInterval } from "../../lib/hooks";
 
 type Status = { value: unknown };
 
@@ -45,14 +45,42 @@ export function DatabaseRecovery() {
   return <DatabaseCheck status={useDatabaseStatus()} />;
 }
 
-/** The database check of the Database page, from a status the page already holds. */
+/** How often the Database page reads the status again while a check or an update runs. */
+const DATABASE_POLL_MS = 2000;
+
+/**
+ * The database check of the Database page, from a status the page already holds.
+ *
+ * "Check again" starts the check the database maintenance task runs, in the
+ * background. The server answers at once with the check running ("check"),
+ * and the page reads the status again until it is done: on a large database
+ * it takes minutes. A click while a check runs joins it.
+ */
 export function DatabaseCheck({ status }: { status: DatabaseStatus }) {
-  const [checking, setChecking] = useState(false);
+  const [starting, setStarting] = useState(false);
   const [checkError, setCheckError] = useState<unknown>(null);
   const value = status.data?.value;
   const db = isPlainObject(value) ? value : {};
   const integrity = isPlainObject(db.integrity) ? db.integrity : {};
+  const serverCheck = isPlainObject(db.check) ? db.check : {};
+  const running = serverCheck.state === "running";
+  const checkFailed =
+    serverCheck.state === "failed"
+      ? typeof serverCheck.error === "string"
+        ? serverCheck.error
+        : ""
+      : null;
+  const checking = starting || running;
   const { health, updateStuck, updateFinishing } = databaseStatusHealth(value);
+  useInterval(
+    () => {
+      void apiFetch<Status>("/status/database").then(
+        (next) => status.setData(next),
+        () => undefined,
+      );
+    },
+    running || updateFinishing || updateStuck ? DATABASE_POLL_MS : null,
+  );
   const awaitingCheck =
     db.engine !== "postgres" && db.clustered === false && (!health || health.level === "unknown");
   const schedule = useAsync(
@@ -65,22 +93,23 @@ export function DatabaseCheck({ status }: { status: DatabaseStatus }) {
     ? integrity.findings.filter((line): line is string => typeof line === "string")
     : [];
   const check = async () => {
-    setChecking(true);
+    setStarting(true);
     setCheckError(null);
     try {
       status.setData(await apiFetch<Status>("/status/database/check", { method: "POST" }));
     } catch (error) {
       setCheckError(error);
     } finally {
-      setChecking(false);
+      setStarting(false);
     }
   };
-  const healthy = health?.level === "ok" && !status.error && !checkError;
+  const couldNotRun = checkFailed !== null && !checking;
+  const healthy = health?.level === "ok" && !status.error && !checkError && !couldNotRun;
   const needsAttention = issue || health?.level === "error" || health?.level === "warn";
   const label =
     checking || status.loading
       ? t("Checking…")
-      : status.error || checkError
+      : status.error || checkError || couldNotRun
         ? t("Needs attention")
         : needsAttention
           ? t("Needs attention")
@@ -96,7 +125,8 @@ export function DatabaseCheck({ status }: { status: DatabaseStatus }) {
   const checkedTitle = integrity.checked
     ? `${t("Checked")}: ${formatDateTime(integrity.checked)}`
     : undefined;
-  const showDetails = status.error || checkError || needsAttention || db.clustered === true;
+  const showDetails =
+    status.error || checkError || couldNotRun || needsAttention || db.clustered === true;
   return (
     <section
       className="rounded-xl border border-border bg-surface"
@@ -115,7 +145,7 @@ export function DatabaseCheck({ status }: { status: DatabaseStatus }) {
                     ? "secondary"
                     : healthy
                       ? "success"
-                      : needsAttention || status.error || checkError
+                      : needsAttention || status.error || checkError || couldNotRun
                         ? "warning"
                         : "secondary"
                 }
@@ -125,7 +155,11 @@ export function DatabaseCheck({ status }: { status: DatabaseStatus }) {
               </Badge>
             )}
           </span>
-          {!checking && task ? (
+          {running ? (
+            <span className="text-sm text-fg-muted">
+              {t("This can take a few minutes. Everything keeps working meanwhile.")}
+            </span>
+          ) : !checking && task ? (
             task.running ? (
               <span className="text-sm text-fg-muted">{t("Checking…")}</span>
             ) : task.nextRun ? (
@@ -193,6 +227,18 @@ export function DatabaseCheck({ status }: { status: DatabaseStatus }) {
                 )}
               </p>
             </>
+          ) : null}
+          {couldNotRun ? (
+            <Alert variant="warning">
+              <AlertDescription>
+                <p className="font-medium">
+                  {t("The database check could not finish. The last result is kept.")}
+                </p>
+                {checkFailed ? (
+                  <p className="break-words text-xs text-fg-muted">{checkFailed}</p>
+                ) : null}
+              </AlertDescription>
+            </Alert>
           ) : null}
           {checkError ? <ErrorPanel error={checkError} onRetry={() => void check()} /> : null}
         </div>

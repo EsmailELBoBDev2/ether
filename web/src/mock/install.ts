@@ -92,6 +92,9 @@ export function installMockBackend(): void {
     upgradingDatabase: params.has("upgrading"),
     // `?upgrading=failed` previews an update with a step that did not work.
     upgradeStepFailed: params.get("upgrading") === "failed",
+    // `?dbcheck=running` previews a database check that is still running,
+    // `?dbcheck=failed` one that could not run.
+    databaseCheck: params.get("dbcheck") ?? undefined,
     cacheFolderFallback: params.has("cacheFolderFallback"),
     windowsCache: params.has("windowsCache"),
     nasError: params.get("nasError") ?? undefined,

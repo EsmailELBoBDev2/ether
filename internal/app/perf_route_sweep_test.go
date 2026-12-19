@@ -868,10 +868,11 @@ func routeSweepPGUnchanged(ctx context.Context, admin *sql.DB, name, dsn, sealed
 }
 
 // routeSweepPGFingerprint summarizes every change a session can make to a
-// database: row changes in any table (catalogues and TOAST included, so DDL
-// and large objects count), VACUUM and ANALYZE, which rewrite planner
+// database: row changes in any of its tables (catalogues and TOAST included,
+// so DDL and large objects count), VACUUM and ANALYZE, which rewrite planner
 // statistics in place, the relation set, and sequence positions, which move
-// without a row change.
+// without a row change. Shared catalogues are left out: they change when
+// another replica is created or dropped.
 func routeSweepPGFingerprint(ctx context.Context, dsn string) (string, error) {
 	db, err := sql.Open(store.PostgresDriverName, dsn)
 	if err != nil {
@@ -882,7 +883,8 @@ func routeSweepPGFingerprint(ctx context.Context, dsn string) (string, error) {
 	var changes, relations int64
 	var sequences string
 	if err := db.QueryRowContext(ctx, `SELECT
-		(SELECT COALESCE(SUM(n_tup_ins + n_tup_upd + n_tup_del + vacuum_count + autovacuum_count + analyze_count + autoanalyze_count), 0)::bigint FROM pg_stat_all_tables),
+		(SELECT COALESCE(SUM(s.n_tup_ins + s.n_tup_upd + s.n_tup_del + s.vacuum_count + s.autovacuum_count + s.analyze_count + s.autoanalyze_count), 0)::bigint
+		 FROM pg_stat_all_tables s JOIN pg_class c ON c.oid = s.relid WHERE NOT c.relisshared),
 		(SELECT COUNT(*) FROM pg_class),
 		(SELECT COALESCE(string_agg(format('%I.%I=%s', schemaname, sequencename, COALESCE(last_value::text, '-')), ',' ORDER BY schemaname, sequencename), '') FROM pg_sequences)`).Scan(&changes, &relations, &sequences); err != nil {
 		return "", fmt.Errorf("reading sweep database changes: %w", err)

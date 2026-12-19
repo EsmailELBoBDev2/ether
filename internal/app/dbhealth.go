@@ -64,11 +64,14 @@ type databaseUpgrade struct {
 // databaseUpgradeStep is what the upgrade is doing now. Activity is
 // "snapshot" (copying the database from before the upgrade), "index"
 // (building, or waiting for, Index), "index_drop" (removing Index),
+// "table_rebuild" (copying Table beside itself with its new indexes),
 // "backfill" (rewriting stored rows in chunks), "migration" or "repair".
+// Migration is the step, "component/version".
 type databaseUpgradeStep struct {
 	Activity  string `json:"activity"`
 	Migration string `json:"migration,omitempty"`
 	Index     string `json:"index,omitempty"`
+	Table     string `json:"table,omitempty"`
 }
 
 // databaseCheck is a database check that runs now ("running"), or the last
@@ -87,7 +90,8 @@ func (a *App) databaseUpgrade() *databaseUpgrade {
 	upgrade := &databaseUpgrade{Steps: status.Steps, Done: status.Done, Failed: status.Failed}
 	switch {
 	case status.Step.Activity != "":
-		upgrade.Step = &databaseUpgradeStep{Activity: status.Step.Activity, Migration: status.Step.Migration, Index: status.Step.Index}
+		upgrade.Step = &databaseUpgradeStep{Activity: status.Step.Activity, Migration: status.Step.Migration,
+			Index: status.Step.Index, Table: status.Step.Table}
 	case status.Snapshot:
 		upgrade.Step = &databaseUpgradeStep{Activity: "snapshot"}
 	}

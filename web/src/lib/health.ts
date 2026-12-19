@@ -1027,14 +1027,14 @@ export function databaseHealth(v: unknown, now = new Date()): HealthItem | null 
 
 /**
  * What the update finishing in the background is doing now, from the
- * "step" of the database status: plain words, with the index (or, without
- * one, the step) it works on as the technical name.
+ * "step" of the database status: plain words, with the index or table (or,
+ * without one, the step) it works on as the technical name.
  */
 export function upgradeStep(v: unknown): HealthStep | null {
   if (!isPlainObject(v)) return null;
   const label = upgradeActivityLabel(str(v.activity));
   if (!label) return null;
-  const name = str(v.index) || str(v.migration);
+  const name = str(v.index) || str(v.table) || str(v.migration);
   return name ? { label, name } : { label };
 }
 
@@ -1046,6 +1046,8 @@ function upgradeActivityLabel(activity: string): string {
       return t("Building a lookup index");
     case "index_drop":
       return t("Removing a lookup index that is no longer used");
+    case "table_rebuild":
+      return t("Rebuilding a large table");
     case "backfill":
       return t("Updating stored data");
     case "migration":

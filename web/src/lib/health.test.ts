@@ -46,6 +46,13 @@ describe("databaseHealth while an update finishes in the background", () => {
       label: "Updating stored data",
       name: "catalog_person_credit_order/1",
     });
+    expect(
+      step({
+        activity: "table_rebuild",
+        migration: "catalog_person_credit_order/1",
+        table: "catalog_person_title_rank",
+      }),
+    ).toEqual({ label: "Rebuilding a large table", name: "catalog_person_title_rank" });
     expect(step({ activity: "snapshot" })).toEqual({
       label: "Saving a copy of the database from before the update",
     });

@@ -28,11 +28,14 @@ func TestOnlineUpgradeNamesItsCurrentStep(t *testing.T) {
 		{name: "an index-only migration before its first statement", working: "plugins/3",
 			want: UpgradeStep{Migration: "plugins/3", Activity: UpgradeIndex}},
 		{name: "an index-only migration building", working: "plugins/3",
-			prepare: func() { p.running(genres, genres.ops[0]) },
+			prepare: func() { genres.op = &genres.ops[0] },
 			want:    UpgradeStep{Migration: "plugins/3", Activity: UpgradeIndex, Index: "plugin_title_genres_folded"}},
 		{name: "an index-only migration removing", working: "plugins/3",
-			prepare: func() { p.running(genres, genres.ops[1]) },
+			prepare: func() { genres.op = &genres.ops[1] },
 			want:    UpgradeStep{Migration: "plugins/3", Activity: UpgradeIndexDrop, Index: "plugin_title_genres_old"}},
+		{name: "an index-only migration rebuilding its table beside itself", working: "plugins/3",
+			prepare: func() { genres.swap = "catalog_person_title_rank" },
+			want:    UpgradeStep{Migration: "plugins/3", Activity: UpgradeTableRebuild, Table: "catalog_person_title_rank"}},
 		{name: "a held migration", working: "people/2",
 			want: UpgradeStep{Migration: "people/2", Activity: UpgradeMigration}},
 		{name: "a repair", working: "catalog/9",
@@ -57,7 +60,7 @@ func TestOnlineUpgradeNamesItsCurrentStep(t *testing.T) {
 	p.mu.Lock()
 	got := p.current()
 	p.mu.Unlock()
-	if got != (UpgradeStep{}) || genres.op != nil {
-		t.Errorf("after the step finished the step is %+v (op %+v)", got, genres.op)
+	if got != (UpgradeStep{}) || genres.op != nil || genres.swap != "" {
+		t.Errorf("after the step finished the step is %+v (op %+v, swap %q)", got, genres.op, genres.swap)
 	}
 }

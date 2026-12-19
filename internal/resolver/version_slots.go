@@ -664,6 +664,10 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 	// relative to it would name another file once Auto moved.
 	var anchor core.Release
 	positional := labels && positionalMenu(req)
+	// searchCandidates (a positional menu) ranks every release Auto may
+	// present, the search included. It fills no row; it only tells a row
+	// no saved copy fills whether a pick of it can find one.
+	var searchCandidates []candidate
 	var autoRemembered bool
 	var autoReason core.AutoSelectionReason
 	var titleVC *ViewerChoice
@@ -755,7 +759,15 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 			if err == nil {
 				autoClear = clearIdentityVariants(cands)
 				autoStrict = pinFirst(s.menuAudioCandidates(autoClear, langVersions, req.Title), pinID)
+				searchCandidates = autoStrict
 				ranked = true
+				if s.resolverCfg().OfferHigherVersions {
+					if relaxed, ok := relaxedVariantProfile(profile, req.Client); ok {
+						if pool, _, e := s.rankCandidatesLocal(forVersionMenu(ctx), req, sreq, relaxed, all, nil, pinID, false); e == nil {
+							searchCandidates = pinFirst(s.menuAudioCandidates(clearIdentityVariants(pool), langVersions, req.Title), pinID)
+						}
+					}
+				}
 			} else {
 				searchWarm = false
 			}
@@ -899,6 +911,14 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 		}
 		return v
 	}
+	var searchPicks []core.Release
+	if positional && searchWarm && len(searchCandidates) > 0 {
+		basis := anchor
+		if basis.ID == "" {
+			basis = auto
+		}
+		searchPicks = s.slotPicksFromSaved(slots, searchCandidates, basis, pickReq, nil, len(langVersions) > 0, nil)
+	}
 	for i, slot := range slots {
 		var pick core.Release
 		if i < len(picks) {
@@ -909,12 +929,21 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 		keepUpperTier := slot.Ordinal == 0 && webCopyOnly && anchorHeight > 0 && slot.Height > anchorHeight
 		unfilledOrdinalTier := labels && req.Client.Protocol == "plex" && slot.Kind == "tier" && slot.Ordinal > 0
 		// A positional menu's rows come from persisted evidence, which a
-		// cold read sees as fully as a warm one: it drops an unfilled row
-		// in both, so a cold read lists no row a warm one would not.
-		if i != 0 && pick.ID == "" && (((searchWarm || positional) && !keepUpperTier) || unfilledOrdinalTier) {
+		// cold read sees as fully as a warm one. It keeps a row no saved
+		// copy fills in both, so the warm and cold lists are the same: a
+		// pick of that row discovers its first copy from the search.
+		// The anchor's own tier is served by Auto (or the anchor's row).
+		servedByAnchor := positional && slot.Kind == "tier" && slot.Source == "" && anchor.ID != "" &&
+			core.ResolutionTier(0, slot.Height) == anchor.Info.ResolutionTier()
+		if i != 0 && pick.ID == "" && ((searchWarm && !positional && !keepUpperTier) || unfilledOrdinalTier || servedByAnchor) {
 			continue
 		}
-		out = append(out, slotVariant(i, slot, pick))
+		v := slotVariant(i, slot, pick)
+		if i != 0 && pick.ID == "" && i < len(searchPicks) && searchPicks[i].ID != "" {
+			// The search holds a release this row's pick would open.
+			v.Availability, v.AvailabilityNote = core.VersionFetch, ""
+		}
+		out = append(out, v)
 	}
 	if !onePerResolution {
 		out = dedupeVersionSlots(out, positional)

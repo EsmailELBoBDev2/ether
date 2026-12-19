@@ -8,6 +8,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -18,13 +19,7 @@ import (
 // Auto, the release being resumed, or the winner after a restart. A pick made
 // on any of those lists must still open the file it named.
 func TestPlexEditionMenuOrderIsStableAcrossAutoChanges(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		rels []core.Release
-		// cuts lists the cut of each release when the menu labels cuts.
-		cuts map[string]string
-		min  int
-	}{
+	for _, tc := range []plexMenuCase{
 		{
 			name: "two copies of each cut",
 			rels: []core.Release{
@@ -44,36 +39,108 @@ func TestPlexEditionMenuOrderIsStableAcrossAutoChanges(t *testing.T) {
 			},
 			min: 1,
 		},
+		{
+			// A fresh search finds releases nobody verified yet. They may
+			// move Auto, but never a configured row.
+			name: "search finds more than the saved copies",
+			rels: []core.Release{
+				rel("saved-a", "The.Signal.1999.2160p.UHD.BluRay.x265.DTS-HD.MA.5.1-GRP", 40000),
+				rel("saved-b", "The.Signal.1999.2160p.UHD.BluRay.x265.DTS-HD.MA.5.1-OTHER", 38000),
+				rel("fresh-remux", "The.Signal.1999.2160p.UHD.BluRay.REMUX.HEVC.DTS-HD.MA.5.1-NEW", 60000),
+				rel("fresh-c", "The.Signal.1999.2160p.UHD.BluRay.x265.DTS-HD.MA.5.1-THIRD", 39000),
+			},
+			saved: []string{"saved-a", "saved-b"},
+			min:   1,
+		},
+		{
+			// #1148 language rows: resuming a file whose probe carries a
+			// wanted language does not remove that language's row.
+			name: "language rows and a resume that covers one",
+			rels: []core.Release{
+				rel("jpn", "The.Signal.1999.2160p.UHD.BluRay.REMUX.HEVC.TrueHD.7.1.JPN-TOP", 60000),
+				rel("ita", "The.Signal.1999.2160p.UHD.BluRay.x265.AAC.2.0.ITA.JPN-ITA", 30000),
+				rel("eng", "The.Signal.1999.2160p.UHD.BluRay.x265.FLAC.2.0.ENG.JPN-ENG", 29000),
+			},
+			languages: []string{"en", "it"},
+			min:       2,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			checkPlexMenuStable(t, tc.rels, tc.cuts, tc.min)
+			checkPlexMenuStable(t, tc)
 		})
 	}
 }
 
-func checkPlexMenuStable(t *testing.T, rels []core.Release, cuts map[string]string, minRows int) {
+type plexMenuCase struct {
+	name string
+	rels []core.Release
+	// saved lists the releases with persisted evidence (verified or
+	// cached); every release when empty.
+	saved []string
+	// cuts lists the cut of each release when the menu labels cuts.
+	cuts map[string]string
+	min  int
+	// languages turns per-language versions on for a viewer who wants them.
+	languages []string
+}
+
+// audioOf is the audio a probe of rel reports: the languages its name tags.
+func audioOf(r core.Release) []string {
+	info := releaseparse.Parse(r.Name)
+	return slices.Clone(info.Languages)
+}
+
+func checkPlexMenuStable(t *testing.T, tc plexMenuCase) {
 	ctx := context.Background()
+	rels := tc.rels
 	cfg := testCfg()
-	db := store.OpenTest(t)
+	title := matrixTitle()
 	user := &core.User{ID: 7, Username: "viewer"}
+	if len(tc.languages) > 0 {
+		cfg.Resolver.LanguageVersions = true
+		title.Language = "ja"
+		user.AudioLanguages = tc.languages
+	}
+	db := store.OpenTest(t)
 	caps := appleTVCaps()
 	caps.Protocol, caps.ClientID = "plex", "plex-web-client"
-	base := core.ResolveRequest{Title: matrixTitle(), Client: caps, User: user}
-
-	newService := func() *Service {
-		svc := New(&fakeIndexer{releases: rels}, fakeHealth{}, db, cfg, Options{})
+	base := core.ResolveRequest{Title: title, Client: caps, User: user}
+	var saved []core.Release
+	for _, r := range rels {
+		if len(tc.saved) == 0 || slices.Contains(tc.saved, r.ID) {
+			saved = append(saved, r)
+		}
+	}
+	// A release only the viewer's history knows: no search returns it and
+	// nothing verified it.
+	outsider := rel("outsider", "The.Signal.1999.2160p.UHD.BluRay.x265.DTS-HD.MA.5.1-GONE", 36000)
+	opts := Options{SavedVersionCandidates: func(context.Context, *core.Title) []core.Release { return slices.Clone(saved) }}
+	// newService is a fresh process: a restart. warm primes its search
+	// cache; otherwise the cache is empty, as after a restart or once the
+	// search entry expired.
+	newService := func(warm bool) *Service {
+		svc := New(&fakeIndexer{releases: rels}, fakeHealth{}, db, cfg, opts)
 		t.Cleanup(func() { _ = svc.Close() })
-		primeSearchCache(t, svc, base.Client)
+		if warm {
+			if _, err := svc.Resolve(ctx, core.ResolveRequest{Title: title, Client: caps, User: user}); err != nil {
+				t.Fatalf("prime resolve: %v", err)
+			}
+		}
 		return svc
 	}
-	menu := func(svc *Service, req core.ResolveRequest) []core.ReleaseVariant {
+	cold := core.WithColdDetail(core.WithLocalResponse(ctx), title.Key)
+	menuIn := func(svc *Service, readCtx context.Context, req core.ResolveRequest) []core.ReleaseVariant {
 		t.Helper()
-		vs, err := svc.VersionSlots(ctx, req, core.MaxVariants, true)
+		vs, err := svc.VersionSlots(readCtx, req, core.MaxVariants, true)
 		if err != nil || len(vs) == 0 || !vs[0].Auto {
 			t.Fatalf("VersionSlots = %+v, %v", vs, err)
 		}
 		// The Plex frontend orders every configured menu this way.
 		return quality.OrderedVersionMenu(vs)
+	}
+	menu := func(svc *Service, req core.ResolveRequest) []core.ReleaseVariant {
+		t.Helper()
+		return menuIn(svc, ctx, req)
 	}
 	// rows is the file behind each position after Auto, with its selector.
 	rows := func(vs []core.ReleaseVariant) []string {
@@ -88,28 +155,43 @@ func checkPlexMenuStable(t *testing.T, rels []core.Release, cuts map[string]stri
 		open := req
 		open.Prefer, open.PreferredOnly = row.ID, true
 		open.PlayedRelease, open.PlayedSelector, open.PlayedReleaseRecord, open.ResumePlayback = "", "", nil, false
+		open.PresentedAudioLanguages = nil
 		if res, err := svc.Resolve(ctx, open); err != nil || res == nil || res.Release.ID != row.Release.ID {
 			t.Fatalf("row %s opened %+v, %v; want %s", row.ID, res, err, row.Release.ID)
 		}
 	}
 
-	first := menu(newService(), base)
+	first := menu(newService(true), base)
 	want := rows(first)
-	if len(first)-1 < minRows {
-		t.Fatalf("first menu %v: want at least %d rows after Auto", want, minRows)
+	if len(first)-1 < tc.min {
+		t.Fatalf("first menu %v: want at least %d rows after Auto", want, tc.min)
 	}
 	for _, v := range first[1:] {
-		if cut, ok := cuts[v.Release.ID]; ok && v.MenuEdition != cut {
+		if len(tc.saved) > 0 && !slices.Contains(tc.saved, v.Release.ID) && !quality.MenuAnchorRow(v) {
+			t.Fatalf("row %s names %s, which only a fresh search found: %v", v.ID, v.Release.ID, want)
+		}
+		if cut, ok := tc.cuts[v.Release.ID]; ok && v.MenuEdition != cut {
 			t.Fatalf("row %s is labelled %q, want %q: %v", v.Release.ID, v.MenuEdition, cut, want)
 		}
 	}
-	if len(cuts) > 0 {
+	if len(tc.cuts) > 0 {
 		labelled := map[string]bool{}
 		for _, v := range first[1:] {
 			labelled[v.MenuEdition] = true
 		}
 		if !labelled["Theatrical"] || !labelled["Extended"] {
 			t.Fatalf("first menu %v: want a Theatrical and an Extended row", want)
+		}
+	}
+	if len(tc.languages) > 0 {
+		var langs []string
+		for _, v := range first[1:] {
+			if lang := core.VersionSlotLanguage(v.ID); lang != "" {
+				langs = append(langs, lang)
+			}
+		}
+		if len(langs) == 0 {
+			t.Fatalf("first menu %v: want language rows", want)
 		}
 	}
 	files := map[string]core.Release{}
@@ -121,10 +203,16 @@ func checkPlexMenuStable(t *testing.T, rels []core.Release, cuts map[string]stri
 	for _, r := range rels {
 		files[r.ID] = r
 	}
-	// Every position of the first list names the same row and file. While
-	// Auto presents another file, the anchor (the file Auto first showed)
-	// keeps its own row after all of them.
+	// The configured rows are built from the saved copies, so their anchor
+	// is the saved winner; Auto may present a release only the search
+	// found. Every position of the first list names the same row and file
+	// on every later list. While Auto presents another file than the
+	// anchor, the anchor keeps its own row after all of them.
 	anchor := first[0].Release.ID
+	if quality.MenuAnchorRow(first[len(first)-1]) {
+		anchor = first[len(first)-1].Release.ID
+		want = want[:len(want)-1]
+	}
 	same := func(state string, got []core.ReleaseVariant) {
 		t.Helper()
 		g := rows(got)
@@ -133,27 +221,34 @@ func checkPlexMenuStable(t *testing.T, rels []core.Release, cuts map[string]stri
 			t.Fatalf("%s: the menu listed\n%v\nfirst\n%v", state, g, want)
 		}
 		moved := got[0].Release.ID != anchor
-		if moved && (extra != 1 || got[len(got)-1].Release.ID != anchor) || !moved && extra != 0 {
+		if moved && (extra != 1 || got[len(got)-1].Release.ID != anchor || !quality.MenuAnchorRow(got[len(got)-1])) || !moved && extra != 0 {
 			t.Fatalf("%s (Auto %s): want the anchor %s listed last only while Auto shows another file:\n%v",
 				state, got[0].Release.ID, anchor, g)
 		}
 	}
 
-	svc := newService()
+	svc := newService(true)
 	same("a second read", menu(svc, base))
+	same("a cold detail read", menuIn(svc, cold, base))
+	// A restart empties the search cache: the first detail read is cold.
+	same("a restart, cold read with an empty search cache", menuIn(newService(false), cold, base))
+	same("a restart, then a search", menu(newService(true), base))
 
 	// A remembered pick of every row: Auto shows the pick, no row moves,
 	// and every kept position still opens its file.
-	for i, picked := range first[1:] {
-		svc := newService()
+	picks := slices.Clone(first[1:])
+	picks = append(picks, core.ReleaseVariant{ID: outsider.ID, Release: outsider})
+	for i, picked := range picks {
+		svc := newService(true)
 		if err := svc.RecordViewerChoice(ctx, user.ID, base.Title, picked.ID, picked.Release, nil); err != nil {
 			t.Fatal(err)
 		}
 		got := menu(svc, base)
-		if got[0].Release.ID != picked.Release.ID {
+		if picked.Release.ID != outsider.ID && got[0].Release.ID != picked.Release.ID {
 			t.Fatalf("after picking row %d Auto shows %s, want the remembered %s", i+1, got[0].Release.ID, picked.Release.ID)
 		}
-		same(fmt.Sprintf("remembered row %d (%s)", i+1, picked.Release.ID), got)
+		same(fmt.Sprintf("remembered %d (%s)", i+1, picked.Release.ID), got)
+		same(fmt.Sprintf("remembered %d (%s), restart with an empty search cache", i+1, picked.Release.ID), menuIn(newService(false), cold, base))
 		for _, row := range got[1:] {
 			opens(svc, base, row)
 		}
@@ -171,7 +266,7 @@ func checkPlexMenuStable(t *testing.T, rels []core.Release, cuts map[string]stri
 	}) {
 		file := files[id]
 		// The last Auto play delivered this copy.
-		svc := newService()
+		svc := newService(true)
 		svc.RecordDeliveredAuto(ctx, base, &core.Resolution{Release: file})
 		got := menu(svc, base)
 		if got[0].Release.ID != file.ID {
@@ -179,20 +274,23 @@ func checkPlexMenuStable(t *testing.T, rels []core.Release, cuts map[string]stri
 		}
 		same("Auto last played "+file.ID, got)
 
-		// Resuming this copy.
+		// Resuming this copy, whose probe reports its own audio.
 		resume := base
 		resume.PlayedRelease, resume.PlayedSelector, resume.ResumePlayback = file.ID, core.KindAutoVersionID, true
 		rec := file
 		resume.PlayedReleaseRecord = &rec
-		got = menu(newService(), resume)
+		resume.PresentedAudioLanguages = audioOf(file)
+		svc = newService(true)
+		got = menu(svc, resume)
 		if got[0].Release.ID != file.ID {
 			t.Fatalf("resuming %s Auto shows %s", file.ID, got[0].Release.ID)
 		}
 		same("resuming "+file.ID, got)
+		for _, row := range got[1:] {
+			opens(svc, base, row)
+		}
+		same("resuming "+file.ID+" after a restart", menuIn(newService(false), cold, resume))
 	}
-
-	// A restart (an upgrade) keeps the list.
-	same("a restart", menu(newService(), base))
 }
 
 // The resolver marks the releases a bounded Plex list must always list: the
@@ -240,8 +338,10 @@ func TestReleaseChoicesMarkChosenReleasesAlwaysListed(t *testing.T) {
 
 // A Plex detail read lists the same rows, with the same selectors and files,
 // whether it reads the worker's snapshot (warm), computes the menu itself
-// (cold detail), or runs after a restart. The lab saw the same Media id name
-// different releases between those reads.
+// (cold detail), or runs after a restart with an empty search cache. The lab
+// saw the same Media id name different releases between those reads: a cold
+// read ranked only the saved copies, a warm one the whole search. The rows
+// are built from the saved copies in both; the search only adds exact rows.
 func TestPlexMenuIsTheSameColdAndWarm(t *testing.T) {
 	ctx := context.Background()
 	rels := []core.Release{
@@ -249,19 +349,31 @@ func TestPlexMenuIsTheSameColdAndWarm(t *testing.T) {
 		rel("theatrical-b", "The.Signal.1999.2160p.UHD.BluRay.x265.DTS-HD.MA.5.1-OTHER", 38000),
 		rel("extended-a", "The.Signal.1999.EXTENDED.2160p.UHD.BluRay.x265.DTS-HD.MA.5.1-GRP", 35000),
 		rel("extended-b", "The.Signal.1999.EXTENDED.2160p.UHD.BluRay.x265.DTS-HD.MA.5.1-OTHER", 33000),
+		// Only the search knows these two: the larger would win a ranking
+		// of the whole search, and outranks every saved copy.
+		rel("fresh-remux", "The.Signal.1999.2160p.UHD.BluRay.REMUX.HEVC.DTS-HD.MA.5.1-NEW", 60000),
+		rel("fresh-extended", "The.Signal.1999.EXTENDED.2160p.UHD.BluRay.x265.DTS-HD.MA.5.1-THIRD", 34000),
 	}
+	saved := rels[:4]
 	db := store.OpenTest(t)
 	user := &core.User{ID: 7, Username: "viewer"}
 	caps := appleTVCaps()
 	caps.Protocol, caps.ClientID = "plex", "plex-web-client"
 	req := core.ResolveRequest{Title: matrixTitle(), Client: caps, User: user}
-	newService := func() *Service {
-		svc := New(&fakeIndexer{releases: rels}, fakeHealth{}, db, testCfg(), Options{})
+	opts := Options{SavedVersionCandidates: func(context.Context, *core.Title) []core.Release { return slices.Clone(saved) }}
+	newService := func(warm bool) *Service {
+		svc := New(&fakeIndexer{releases: rels}, fakeHealth{}, db, testCfg(), opts)
 		t.Cleanup(func() { _ = svc.Close() })
-		primeSearchCache(t, svc, req.Client)
+		if warm {
+			primeSearchCache(t, svc, req.Client)
+		}
 		return svc
 	}
-	read := func(svc *Service, ctx context.Context) []string {
+	local := core.WithLocalResponse(ctx)
+	cold := core.WithColdDetail(local, req.Title.Key)
+	// configured lists every row but Auto, the exact rows and the anchor
+	// row: the rows a kept mediaIndex names.
+	configured := func(svc *Service, ctx context.Context) []string {
 		t.Helper()
 		vs, err := svc.VersionSlots(ctx, req, core.MaxVariants, true)
 		if err != nil || len(vs) == 0 || !vs[0].Auto {
@@ -269,41 +381,48 @@ func TestPlexMenuIsTheSameColdAndWarm(t *testing.T) {
 		}
 		var out []string
 		for i, v := range quality.OrderedVersionMenu(vs) {
+			if i == 0 || quality.MenuAnchorRow(v) {
+				continue
+			}
+			if !slices.ContainsFunc(saved, func(r core.Release) bool { return r.ID == v.Release.ID }) {
+				t.Fatalf("row %s names %s, which only the search found", v.ID, v.Release.ID)
+			}
 			out = append(out, fmt.Sprintf("%d:%s|%s", i, v.ID, v.Release.ID))
 		}
 		return out
 	}
-	local := core.WithLocalResponse(ctx)
-	cold := core.WithColdDetail(local, req.Title.Key)
 
-	svc := newService()
-	want := read(svc, ctx) // computes and publishes the snapshot
-	if len(want) < 3 {
-		t.Fatalf("menu %v: want Auto and at least two rows", want)
+	// A restart: the search cache is empty, and the first read is cold.
+	restarted := newService(false)
+	if _, ok := restarted.searchEntry(searchCacheKey(restarted.titleSearchRequest(req.Title))); ok {
+		t.Fatal("a restarted service must start with an empty search cache")
 	}
+	want := configured(restarted, cold)
+	if len(want) < 2 {
+		t.Fatalf("cold rows %v: want at least two rows from the saved copies", want)
+	}
+	svc := newService(true)
 	for name, got := range map[string][]string{
-		"warm snapshot read": read(svc, local),
-		"cold detail read":   read(svc, cold),
-		"restart, cold read": read(newService(), cold),
+		"warm read":          configured(svc, ctx),
+		"warm snapshot read": configured(svc, local),
+		"warm cold detail":   configured(svc, cold),
+		"second restart":     configured(newService(false), cold),
 	} {
 		if !slices.Equal(got, want) {
-			t.Fatalf("%s listed\n%v\nwant\n%v", name, got, want)
+			t.Fatalf("%s listed\n%v\nafter a restart\n%v", name, got, want)
 		}
 	}
 
-	// A remembered pick moves Auto only. The snapshot published while Auto
-	// showed the pick lists the same rows as a cold read afterwards.
-	svc = newService()
+	// A remembered pick moves Auto only.
 	first := quality.OrderedVersionMenu(mustSlots(t, svc, ctx, req))
 	if err := svc.RecordViewerChoice(ctx, user.ID, req.Title, first[1].ID, first[1].Release, nil); err != nil {
 		t.Fatal(err)
 	}
-	warm := read(svc, ctx)
-	if got := read(svc, cold); !slices.Equal(got, warm) {
-		t.Fatalf("with a remembered pick the cold read listed\n%v\nwarm\n%v", got, warm)
+	if got := configured(svc, ctx); !slices.Equal(got, want) {
+		t.Fatalf("with a remembered pick the rows were\n%v\nbefore\n%v", got, want)
 	}
-	if len(warm) < len(want) || !slices.Equal(warm[1:len(want)], want[1:]) {
-		t.Fatalf("with a remembered pick the rows were\n%v\nbefore\n%v", warm, want)
+	if got := configured(svc, cold); !slices.Equal(got, want) {
+		t.Fatalf("with a remembered pick the cold rows were\n%v\nbefore\n%v", got, want)
 	}
 }
 

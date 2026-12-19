@@ -139,7 +139,10 @@ func TestLanguageVersionsMenu(t *testing.T) {
 		t.Helper()
 		cfg := testCfg()
 		cfg.Resolver.LanguageVersions = on
-		svc := New(&fakeIndexer{releases: releases}, fakeHealth{}, nil, cfg, Options{})
+		// Plex rows come from saved (verified or cached) copies; every
+		// release here is one.
+		saved := func(context.Context, *core.Title) []core.Release { return slices.Clone(releases) }
+		svc := New(&fakeIndexer{releases: releases}, fakeHealth{}, nil, cfg, Options{SavedVersionCandidates: saved})
 		defer svc.Close()
 		primeSearchCache(t, svc, appleTVCaps())
 		req := core.ResolveRequest{Title: title, Client: appleTVCaps(), User: user}

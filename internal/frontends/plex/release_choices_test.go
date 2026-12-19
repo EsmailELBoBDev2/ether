@@ -13,6 +13,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
 )
 
 type testReleaseChoices struct {
@@ -327,5 +328,77 @@ func TestOrderAppendedPlexVersionsKeepsIssuedRows(t *testing.T) {
 	out := orderAppendedPlexVersions(append(slices.Clone(issued), mid, big), len(issued))
 	if got := []string{out[1].Release.ID, out[2].Release.ID, out[3].Release.ID}; !slices.Equal(got, []string{"small", "big", "mid"}) {
 		t.Fatalf("rows %v: want the issued row first, then the new rows in menu order", got)
+	}
+}
+
+// A readier copy of a listed file (a vault or cached copy under another
+// release id) lends the row its readiness. The anchor row keeps its id, so it
+// is still the anchor row and still last; a configured row keeps the Media
+// and Part ids it was issued with. No position names another file.
+func TestPlexReadierCopyKeepsRowIdentities(t *testing.T) {
+	const alt = core.VersionSelectorPrefix + "eyJrIjoiYWx0ZXJuYXRpdmUifQ"
+	anchor := exactChoice("anchor", 9000, core.VersionFetch)
+	auto := exactChoice("b", 7000, core.VersionFetch)
+	other := exactChoice("c", 8000, core.VersionFetch)
+	copyOf := func(v core.ReleaseVariant, id string) core.ReleaseVariant {
+		c := v
+		c.ID, c.Release.ID, c.Availability = id, id, core.VersionCached
+		return c
+	}
+	render := func(choices []core.ReleaseVariant) []core.ReleaseVariant {
+		rows := []core.ReleaseVariant{
+			{ID: core.KindAutoVersionID, Auto: true, Remembered: true, Release: auto.Release, MenuAnchor: anchor.Release.ID, Availability: core.VersionFetch},
+			{ID: alt, Release: other.Release, Availability: core.VersionFetch},
+			{ID: anchor.Release.ID, Release: anchor.Release, MenuAnchor: anchor.Release.ID, Availability: core.VersionFetch},
+		}
+		return orderPlexVersionMenu(mergePlexReleaseChoices(rows, choices, &Request{}, false))
+	}
+	before := render([]core.ReleaseVariant{auto, exactChoice("d", 5000, core.VersionFetch)})
+	after := render([]core.ReleaseVariant{copyOf(anchor, "anchor-vault"), copyOf(other, "c-cached"), auto, exactChoice("d", 5000, core.VersionFetch)})
+	if len(after) != len(before) {
+		t.Fatalf("a readier copy changed the row count: before %+v after %+v", before, after)
+	}
+	for i := range before {
+		if before[i].ID != after[i].ID || versionPartIdentity(before[i]) != versionPartIdentity(after[i]) {
+			t.Fatalf("position %d was %s (part %s), now %s (part %s)", i,
+				before[i].ID, versionPartIdentity(before[i]), after[i].ID, versionPartIdentity(after[i]))
+		}
+	}
+	last := after[len(after)-1]
+	if !quality.MenuAnchorRow(last) || last.ID != anchor.Release.ID || last.Release.ID != anchor.Release.ID || last.Availability != core.VersionCached {
+		t.Fatalf("the anchor row %+v: want it last, keeping its id and release, with the copy's readiness", last)
+	}
+	at := slices.IndexFunc(after, func(v core.ReleaseVariant) bool { return v.ID == alt })
+	if at < 0 || after[at].Release.ID != "c-cached" || versionPartIdentity(after[at]) != "c" {
+		t.Fatalf("the configured row %+v: want the ready copy, keyed by the file it was issued for", after[at])
+	}
+}
+
+// A configured row's Media and Part ids are keyed by the file it lists, so a
+// refill that puts another file behind the selector mints another id, and an
+// id kept from the earlier list still names its file.
+func TestConfiguredRowIDsFollowTheirFile(t *testing.T) {
+	const alt = core.VersionSelectorPrefix + "eyJrIjoiYWx0ZXJuYXRpdmUifQ"
+	title := &core.Title{Key: core.MovieKey(603)}
+	row := func(file string) core.ReleaseVariant {
+		return core.ReleaseVariant{ID: alt, Release: core.Release{ID: file, Name: file, Size: 1}}
+	}
+	if slotRef(title, row("a")) == slotRef(title, row("b")) {
+		t.Fatal("two files behind one selector share a Media id")
+	}
+	if got := slotRef(title, row("a")).ReleaseID; got != "a" {
+		t.Fatalf("a filled configured row is keyed by %q, want its file", got)
+	}
+	unfilled := core.ReleaseVariant{ID: alt, Release: core.Release{ID: alt}}
+	if got := slotRef(title, unfilled).ReleaseID; got != alt {
+		t.Fatalf("an unfilled row is keyed by %q, want its selector", got)
+	}
+	listed := []core.ReleaseVariant{{ID: core.KindAutoVersionID, Auto: true, Release: core.Release{ID: "x"}}, row("a")}
+	if got, ok := filePartRow(listed, "a"); !ok || got.ID != alt {
+		t.Fatalf("a Part keyed by file a finds %+v, %t; want the configured row", got, ok)
+	}
+	listed[1] = row("b")
+	if got, ok := filePartRow(listed, "a"); ok {
+		t.Fatalf("after a refill the Part for file a finds %+v; it must open file a, not the row", got)
 	}
 }

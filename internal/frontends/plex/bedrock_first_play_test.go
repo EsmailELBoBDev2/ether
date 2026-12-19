@@ -319,7 +319,10 @@ func TestBedrockPlayQueueProbesVersionsConcurrentlyWithAuto(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rs := resolver.New(idx, nil, nil, cfg, resolver.Options{Now: nowFn})
+	// These copies are saved (verified, or cached on the debrid): Plex
+	// configured rows are filled from saved copies only.
+	saved := func(context.Context, *core.Title) []core.Release { return []core.Release{rel1080, rel4K} }
+	rs := resolver.New(idx, nil, nil, cfg, resolver.Options{Now: nowFn, SavedVersionCandidates: saved})
 	defer rs.Close()
 
 	db, err := store.Open(context.Background(), dir)
@@ -442,7 +445,7 @@ func TestBedrockPlayQueueProbesVersionsConcurrentlyWithAuto(t *testing.T) {
 	var selector string
 	for _, v := range pin.variants {
 		if !v.Auto && v.Release.ID == rel4K.ID {
-			selector = versionIdentity(v)
+			selector = versionPartIdentity(v) // the id its Media is keyed by
 			if v.Release.Size != rel4K.Size {
 				t.Fatalf("4K offer lost its advertised source size: %+v", v.Release)
 			}

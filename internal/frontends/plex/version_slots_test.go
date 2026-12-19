@@ -17,6 +17,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/resolver"
 )
@@ -366,7 +367,7 @@ func TestPlexWatchVersionStarBlazersMenuAndSelectionAcrossClients(t *testing.T) 
 			name:      "cold_cache_before_refill",
 			releases:  []core.Release{rel1080Web, rel720Web},
 			warm:      false,
-			wantCount: 5, // Auto, 4K cold, 1080p Ready vault copy, 1080p cold, 720p cold (zero Alt ghosts)
+			wantCount: 3, // the saved rows, as warm: Auto (1080p Ready vault copy), 4K cold, 720p
 			hasBluRay: false,
 		},
 	} {
@@ -385,7 +386,11 @@ func TestPlexWatchVersionStarBlazersMenuAndSelectionAcrossClients(t *testing.T) 
 					cfg.Cache.DisableSpeculation = true
 					cfg.Cache.DetailWarmup = "off"
 
-					rs := resolver.New(&plezyMultiReleaseIndexer{releases: scenario.releases}, nil, nil, cfg, resolver.Options{})
+					// Every copy here is saved (verified, or the vault's): Plex
+					// configured rows are filled from saved copies only, so a
+					// cold read lists what a warm one does.
+					saved := func(context.Context, *core.Title) []core.Release { return slices.Clone(scenario.releases) }
+					rs := resolver.New(&plezyMultiReleaseIndexer{releases: scenario.releases}, nil, nil, cfg, resolver.Options{SavedVersionCandidates: saved})
 					defer rs.Close()
 					if scenario.warm {
 						if done := rs.RefillSearchCache(&bbE1); done != nil {
@@ -465,10 +470,12 @@ func TestPlexWatchVersionStarBlazersMenuAndSelectionAcrossClients(t *testing.T) 
 							t.Fatalf("Media[0] title = %q, want %q: %+v", detail.Media[0].Title, wantAuto, detail.Media)
 						}
 					}
-					// Exact-release rows follow every configured row, so they
-					// never move one: only the cold menu lists one (the vault copy).
+					// Exact-release rows (and the anchor's own row) follow every
+					// configured row, so they never move one.
+					issued := f.srv.playIDs.pinned(playIdentityKey{userID: ownerUser.ID, clientID: clientID, key: bbE1.Key}, false, f.srv.now()).variants
 					configuredEnd := len(detail.Media)
-					if !scenario.warm {
+					for configuredEnd > 1 && configuredEnd <= len(issued) &&
+						(isReleaseChoice(issued[configuredEnd-1].ID) || quality.MenuAnchorRow(issued[configuredEnd-1])) {
 						configuredEnd--
 					}
 					for i := 1; i < configuredEnd; i++ {
@@ -531,13 +538,12 @@ func TestPlexWatchVersionStarBlazersMenuAndSelectionAcrossClients(t *testing.T) 
 							t.Fatalf("expected clean single-copy labels ('Auto · Ready' and omitted 4K/720p titles), got %+v", detail.Media)
 						}
 					} else if !scenario.warm {
-						// The Ready vault copy is an exact-release row: it follows the
-						// configured rows, whose positions it never moves.
-						last := detail.Media[len(detail.Media)-1]
-						if !strings.Contains(last.Title, "Ready") || slices.ContainsFunc(detail.Media[1:configuredEnd], func(m xmlMedia) bool {
+						// The cold menu is the saved rows: Auto is the Ready vault
+						// copy, and no other row claims to be ready.
+						if !strings.Contains(detail.Media[0].Title, "Ready") || slices.ContainsFunc(detail.Media[1:], func(m xmlMedia) bool {
 							return strings.Contains(m.Title, "Ready")
 						}) {
-							t.Fatalf("expected the Ready 1080p copy after the configured rows, got %+v", detail.Media)
+							t.Fatalf("expected Auto as the only Ready row, got %+v", detail.Media)
 						}
 					}
 
@@ -787,8 +793,13 @@ func TestConfiguredAutoDetailUsesProbedReleaseWhilePickedSlotPlays(t *testing.T)
 		start := httptest.NewRequest(http.MethodGet, strings.Replace(base, "/decision?", "/start.m3u8?", 1)+"&session=remux", nil)
 		pr := &Request{User: &ownerUser, ClientID: "client-1"}
 		play, err := f.srv.parsePlayRequest(start.WithContext(withRequest(start.Context(), pr)))
-		if err != nil || play.partReleaseID != plan[2].ID {
-			t.Fatalf("start with the same stale position: selector %q, error %v", play.partReleaseID, err)
+		// The Part names the file the row listed; while the issued row still
+		// lists it, the pick opens as that row's slot.
+		if err != nil || play.partReleaseID != plan[2].Release.ID {
+			t.Fatalf("start with the same stale position: Part names %q, error %v", play.partReleaseID, err)
+		}
+		if got := f.srv.resolveVariantSelection(start.Context(), pr, &play); got != plan[2].ID {
+			t.Fatalf("the Part for %s selects %q, want its row %q", plan[2].Release.ID, got, plan[2].ID)
 		}
 		rec = f.get(t, base+"&session=uhd&mediaID="+fmt.Sprint(media[1].ID), headers...)
 		if rec.Code != http.StatusOK || len(pb.variantCalls) != 2 || pb.variantCalls[1] != plan[1].Release.ID {

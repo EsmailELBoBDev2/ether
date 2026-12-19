@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -183,7 +184,10 @@ func newEtheLab(t *testing.T, resumed bool, remembered string, n int) *etheLab {
 func (x *etheLab) start(t *testing.T) {
 	t.Helper()
 	// A nil resolver DB ensures there are no owner pins or remembered candidates.
-	x.rs = resolver.New(x.idx, nil, nil, x.cfg, resolver.Options{Now: func() time.Time { return fixedNow }})
+	// Every lab copy is saved (verified): Plex configured rows are filled
+	// from saved copies only, so they survive the restart below.
+	saved := func(context.Context, *core.Title) []core.Release { return slices.Clone(x.idx.releases) }
+	x.rs = resolver.New(x.idx, nil, nil, x.cfg, resolver.Options{Now: func() time.Time { return fixedNow }, SavedVersionCandidates: saved})
 	x.observed = &observedRefillResolver{
 		Service:       x.rs,
 		scheduled:     make(chan (<-chan struct{}), 16),
@@ -353,11 +357,12 @@ func TestResumedDetailRefillDoesNotWaitOrChangeSource(t *testing.T) {
 		t.Fatal("warm completion canceled independent search")
 	default:
 	}
-	// A blocked search cannot delay the menu. Until discovery fills the
-	// alternatives, Plex lists only Auto: an unfilled alternative names no
-	// release, resolution or bitrate the app could show or play.
-	if blocked := x.detail(t, "search-blocked"); len(blocked) != 1 || blocked[0]["id"] != float64(x.title.Key) {
-		t.Fatalf("blocked search menu = %v, want Auto only", blocked)
+	// A blocked search cannot delay the menu. The configured rows come from
+	// the saved copies, so the menu is already the one the finished search
+	// lists: the same Media ids, in the same order.
+	blocked := x.detail(t, "search-blocked")
+	if len(blocked) != 5 || blocked[0]["id"] != float64(x.title.Key) {
+		t.Fatalf("blocked search menu = %v, want Auto and the saved rows", blocked)
 	}
 	// Another client of the same viewer is independently admitted, but joins the
 	// episode search. Its canceled request must not cancel either background path.
@@ -390,6 +395,11 @@ func TestResumedDetailRefillDoesNotWaitOrChangeSource(t *testing.T) {
 	// Auto (the resumed release), 3 alternatives, and the ranked winner.
 	if len(media) != 5 || x.idx.searches.Load() != 1 || x.idx.fetches.Load() != 0 {
 		t.Fatalf("background refill media=%d searches=%d fetches=%d", len(media), x.idx.searches.Load(), x.idx.fetches.Load())
+	}
+	for i := range media {
+		if media[i]["id"] != blocked[i]["id"] {
+			t.Fatalf("Media %d was id %v while the search ran, %v after it", i, blocked[i]["id"], media[i]["id"])
+		}
 	}
 	rp, err := x.mgr.ResumePoint(context.Background(), ownerUser.ID, x.title.Key)
 	if err != nil || rp == nil || rp.Release.ID != "offline-1" {

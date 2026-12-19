@@ -254,6 +254,13 @@ type Release struct {
 	// release (the Newznab "subs" attribute), as release language names.
 	// Empty means the indexer said nothing, not that there are none (additive).
 	IndexerSubtitles []string `json:"indexerSubtitles,omitempty"`
+	// IndexerAudioLanguages are the audio languages the indexer states for
+	// the release (repeated Newznab "language" attributes), as release
+	// language names. The feed parser also merges them into Info.Languages,
+	// so they rank like languages named in the release title; languages
+	// verified from the file's own tracks replace both. Subtitle languages
+	// stay in IndexerSubtitles. Empty means the indexer said nothing (additive).
+	IndexerAudioLanguages []string `json:"indexerAudioLanguages,omitempty"`
 }
 
 // GrantedLocalFile identifies direct media from a native local file

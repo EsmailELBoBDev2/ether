@@ -1554,6 +1554,8 @@ func (a *App) runAutoSpecialist(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	a.bindRestart(ctx, cancel)
+	// A specialist has no public listener to wait for.
+	a.nowListening()
 	defer a.stopCluster()
 	var background backgroundGroup
 	defer a.stopStep("background jobs", startup.StopWork{Kind: "jobs"}, background.Wait)

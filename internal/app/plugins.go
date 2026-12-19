@@ -849,11 +849,21 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	}
 
 	var pluginWorkers backgroundGroup
+	// The scheduler syncs plugins and the revocation refresh fetches and
+	// writes on their own timers. Neither starts before the server listens.
 	if !a.opts.fixtureDisablePluginScheduler {
-		pluginWorkers.start(func() { mgr.Run(runCtx) })
+		pluginWorkers.start(func() {
+			if a.listening.wait(runCtx) {
+				mgr.Run(runCtx)
+			}
+		})
 	}
 	if !a.opts.fixtureDisablePluginScheduler && a.cfg.OperatorPolicy().Allows(operatorpolicy.Marketplace) {
-		pluginWorkers.start(func() { cat.RunRevocations(runCtx, catalogue.DefaultRefreshInterval) })
+		pluginWorkers.start(func() {
+			if a.listening.wait(runCtx) {
+				cat.RunRevocations(runCtx, catalogue.DefaultRefreshInterval)
+			}
+		})
 	}
 	a.closers = append(a.closers, a.shutdownCloser("plugin runtime", "plugins", func() {
 		cancelRun()

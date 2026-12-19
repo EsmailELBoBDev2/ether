@@ -452,6 +452,7 @@ type App struct {
 	// integrity is the database's last integrity check (SQLite).
 	integrity         atomic.Pointer[store.Integrity]
 	integrityChecking atomic.Bool
+	listening         listenLatch // opens when the server listens (listening.go)
 	maintenance       maintenanceControl
 	vaultCompact      func(context.Context) error
 
@@ -514,6 +515,10 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		opts.Version = updater.Version
 	}
 	a := &App{opts: opts, badReleaseWake: make(chan struct{}, 1), logs: admin.NewLogBuffer(4000), playLogs: stats.NewSessionLogSink()}
+	if opts.front == nil {
+		// Not started through Serve: nothing will announce a listening moment.
+		a.listening.release()
+	}
 	base := opts.Logger
 	if base == nil {
 		if a.opts.LogLevel == nil {
@@ -699,6 +704,9 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		Logger: a.log.With("component", "store"), MigrationGate: gate,
 		SnapshotFiles: snapshotFiles, Progress: a.storeProgress, DeferPlannerStats: true, DeferPostgresIndexes: true,
 		DeferMigrationScan: backgroundUpgrade, DeferredSQLiteIndex: deferredIndex,
+		// Only the schema is applied before the server listens. Backfills
+		// and index builds finish in serveOnlineWork and runUpgradeWork.
+		OnlineUpgrade: backgroundUpgrade,
 	}, store.RetryOptions{
 		MinBackoff: a.opts.DBRetryMin, MaxBackoff: a.opts.DBRetryMax,
 		OnRetry: func(attempt int, wait time.Duration, err error) {

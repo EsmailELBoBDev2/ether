@@ -322,6 +322,12 @@ func WithSQLiteBackgroundWriter(ctx context.Context) context.Context {
 	return WithSQLiteWriterTurn(context.WithValue(ctx, sqliteBackgroundWriterKey{}, true))
 }
 
+// SQLiteBackgroundWriter reports whether ctx was marked by
+// WithSQLiteBackgroundWriter.
+func SQLiteBackgroundWriter(ctx context.Context) bool {
+	return ctx.Value(sqliteBackgroundWriterKey{}) != nil
+}
+
 type sqliteYieldIndexKey struct{}
 
 type writerWaiter struct {

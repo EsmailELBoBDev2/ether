@@ -74,17 +74,41 @@ func (c *Catalog) flushDetailsLoop() {
 	dw := &c.detailWrites
 	for {
 		dw.mu.Lock()
-		n := min(len(dw.pending), detailWriteRows)
-		if n == 0 {
+		if len(dw.pending) == 0 {
 			dw.flushing = false
 			dw.mu.Unlock()
 			return
 		}
-		batch := append([]detailWrite(nil), dw.pending[:n]...)
-		dw.pending = append(dw.pending[:0], dw.pending[n:]...)
+		batch := takeDetailBatch(&dw.pending)
 		dw.mu.Unlock()
 		c.flushDetails(batch)
 	}
+}
+
+// takeDetailBatch removes the next group from pending. A group runs with its
+// first writer's context, so it holds one kind of writer only: the writes a
+// request waits for, which go first, or the writes of background refreshes,
+// which queue at the write gate behind foreground writers.
+func takeDetailBatch(pending *[]detailWrite) []detailWrite {
+	background := true
+	for _, w := range *pending {
+		if !store.SQLiteBackgroundWriter(w.ctx) {
+			background = false
+			break
+		}
+	}
+	var batch []detailWrite
+	rest := (*pending)[:0]
+	for _, w := range *pending {
+		if len(batch) < detailWriteRows && store.SQLiteBackgroundWriter(w.ctx) == background {
+			batch = append(batch, w)
+		} else {
+			rest = append(rest, w)
+		}
+	}
+	clear((*pending)[len(rest):])
+	*pending = rest
+	return batch
 }
 
 func (c *Catalog) flushDetails(batch []detailWrite) {

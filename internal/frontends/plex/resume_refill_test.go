@@ -350,10 +350,11 @@ func TestResumedDetailRefillDoesNotWaitOrChangeSource(t *testing.T) {
 		t.Fatal("warm completion canceled independent search")
 	default:
 	}
-	// A blocked search cannot delay or collapse the configured menu;
-	// these rows are stable placeholders until discovery supplies labels.
-	if len(x.detail(t, "search-blocked")) != 4 {
-		t.Fatal("blocked search changed the configured menu")
+	// A blocked search cannot delay the menu. Until discovery fills the
+	// alternatives, Plex lists only Auto: an unfilled alternative names no
+	// release, resolution or bitrate the app could show or play.
+	if blocked := x.detail(t, "search-blocked"); len(blocked) != 1 || blocked[0]["id"] != float64(x.title.Key) {
+		t.Fatalf("blocked search menu = %v, want Auto only", blocked)
 	}
 	// Another client of the same viewer is independently admitted, but joins the
 	// episode search. Its canceled request must not cancel either background path.
@@ -434,25 +435,22 @@ func TestResumedDetailRefillFailureKeepsMedia(t *testing.T) {
 			x := newEtheLab(t, true, "offline-1", 3)
 			x.idx.setSearchResult(nil, tc.err)
 			x.idx.release = make(chan struct{})
-			// Publish a menu with placeholders and the remembered Auto before
-			// letting the refill finish. The next read must use its outcome.
-			if media := x.detail(t, "search-blocked"); len(media) != 4 {
-				t.Fatalf("in-flight search: Media=%d, want Auto and three placeholders", len(media))
+			// Publish a menu with the remembered Auto before letting the
+			// refill finish. Unfilled alternatives are never listed to Plex.
+			// The next read must use the refill's outcome.
+			if media := x.detail(t, "search-blocked"); len(media) != 1 {
+				t.Fatalf("in-flight search: Media=%d, want Auto only", len(media))
 			}
 			x.assertNoWarm(t)
 			done := x.scheduledRefill(t)
 			close(x.idx.release)
 			waitResumeRefill(t, done)
 			media := x.detail(t, tc.name)
-			// A failed or budget-limited search keeps Auto plus the three
-			// placeholders. A search that completed and found nothing drops the
-			// placeholders it could not fill, leaving Auto.
-			want := 4
-			if tc.err == nil {
-				want = 1
-			}
-			if len(media) != want {
-				t.Fatalf("completed search: Media=%d, want %d", len(media), want)
+			// No search outcome fills an alternative here: a failed,
+			// budget-limited or empty search leaves Auto alone, with its
+			// remembered source and tracks.
+			if len(media) != 1 {
+				t.Fatalf("completed search: Media=%d, want Auto only", len(media))
 			}
 			if media[0]["id"] != float64(x.title.Key) {
 				t.Fatalf("completed search: Auto ID=%v, want %s", media[0]["id"], x.title.Key)

@@ -84,6 +84,12 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		} else {
 			versions = limitVersions(versions, limit)
 		}
+		if req.Client.Protocol == "plex" {
+			versions = withoutUnfilledAlternativeSlots(versions)
+			if clientreg.AndroidMobile(req.Client) {
+				versions = withoutTierlessChoices(versions)
+			}
+		}
 	}()
 	ctx = catalog.WithEpisodeTitleReads(ctx)
 	ctx = withAlternateTVDBLookupBudget(ctx)
@@ -239,6 +245,38 @@ func (s *Service) refreshSlotProbes(versions []core.ReleaseVariant) {
 func withoutUnfilledVersionSlots(versions []core.ReleaseVariant) []core.ReleaseVariant {
 	return slices.DeleteFunc(versions, func(v core.ReleaseVariant) bool {
 		return !v.Auto && core.IsExplicitVersionSlotSelector(v.ID) && v.Release.ID == v.ID
+	})
+}
+
+// withoutUnfilledAlternativeSlots drops same-quality alternatives that no
+// release fills for this client. Such a slot names neither a resolution tier
+// nor a file, so a Plex app can show it only as an empty "Version" row. Plex
+// apps also rank and probe each listed Media on their own, and a probe of the
+// empty slot starts a fresh search under this client's limits. The slot comes
+// back once a ranked release fills it. The resolver's internal menu snapshots
+// keep the selector so a later fill can be retained.
+func withoutUnfilledAlternativeSlots(versions []core.ReleaseVariant) []core.ReleaseVariant {
+	return slices.DeleteFunc(versions, func(v core.ReleaseVariant) bool {
+		if v.Auto || (v.Release.ID != "" && v.Release.ID != v.ID) {
+			return false
+		}
+		slot, ok := parseVersionSlot(v.ID)
+		return ok && slot.Kind == "alternative"
+	})
+}
+
+// withoutTierlessChoices drops listed choices other than Auto that no
+// release fills and that name no resolution tier, such as the on-demand
+// "More versions" entry that follows a local file. Plex for Android (Mobile)
+// chooses the Media for a plain Watch on its own, by its facts, and sends it
+// like a pick. Such a choice has no resolution or rate, so the app chose it
+// over Auto: a title with a local file skipped that file and searched for a
+// streaming copy instead (#1706). The choice is listed once a release fills
+// it. Cold tier choices keep their tier and planning rate.
+func withoutTierlessChoices(versions []core.ReleaseVariant) []core.ReleaseVariant {
+	return slices.DeleteFunc(versions, func(v core.ReleaseVariant) bool {
+		return !v.Auto && strings.HasPrefix(v.ID, core.VersionSelectorPrefix) && v.Release.Info.Height == 0 &&
+			(v.Release.ID == "" || strings.HasPrefix(v.Release.ID, core.VersionSelectorPrefix))
 	})
 }
 
@@ -676,7 +714,8 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 		height := slot.placeholderHeight(profile)
 		if placeholder && slot.Kind == "alternative" && req.Client.Protocol == "plex" {
 			// This selector has neither a named tier nor a backing file.
-			// Keep it selectable, without advertising the client's ceiling.
+			// Cached menus keep it so a later fill can be retained;
+			// VersionSlots never lists it to a Plex app.
 			height = 0
 		} else if placeholder && slot.Kind == "alternative" && auto.Info.Height > 0 {
 			height = auto.Info.Height
@@ -1771,7 +1810,14 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 	titleVC := s.viewerTitleChoiceForResolve(autoReq, nil)
 	showVC := s.viewerShowChoiceForResolve(autoReq)
 	slotProfile := p.profile
-	if s.resolverCfg().OfferHigherVersions && p.slot.Kind != "alternative" && p.slot.Kind != "stream" {
+	// A same-quality pick normally stays inside the strict profile with
+	// Auto. The menu ranks it against the Auto row it shows, which can be
+	// the viewer's resume source above this device's ceiling. When higher
+	// versions are offered, the menu can then list a copy at that height;
+	// the viewer's pick of it must open, transcoded, as listed.
+	issuedAbove := p.slot.Kind == "alternative" && shown.ID != "" && p.profile.MaxHeight > 0 &&
+		shown.Info.ResolutionTier() > p.profile.MaxHeight
+	if s.resolverCfg().OfferHigherVersions && p.slot.Kind != "stream" && (p.slot.Kind != "alternative" || issuedAbove) {
 		if relaxed, ok := relaxedVariantProfile(p.profile, p.req.Client); ok {
 			slotProfile = relaxed
 			if ranked, _, e := s.rankCandidatesLocal(ctx, autoReq, p.sreq, relaxed, results, p.trace, p.pinID, false); e == nil {

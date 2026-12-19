@@ -985,7 +985,7 @@ func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playReques
 	s.logVariantChoice(pr, p)
 	mediaID, err := s.admittedMedia(ctx, p)
 	if err != nil {
-		s.endVersionFlow(ctx, s.playIdentityFor(pr, p.key))
+		s.endFailedVersionFlow(ctx, pr, p)
 		return nil, err
 	}
 	p.mediaID = mediaID
@@ -1001,7 +1001,7 @@ func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playReques
 			ps, err := s.prepareForRelease(p.sourceDecisionContext(ctx), pr.User, p.key, stripped, prev, true)
 			if err == nil || ctx.Err() != nil {
 				if err != nil {
-					s.endVersionFlow(ctx, s.playIdentityFor(pr, p.key))
+					s.endFailedVersionFlow(ctx, pr, p)
 				}
 				return ps, err
 			}
@@ -1010,7 +1010,7 @@ func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playReques
 	}
 	ps, err := s.prepareIssuedVersion(p.sourceDecisionContext(ctx), pr, p.key, caps, p.variantRelease, true, true)
 	if err != nil {
-		s.endVersionFlow(ctx, s.playIdentityFor(pr, p.key))
+		s.endFailedVersionFlow(ctx, pr, p)
 	}
 	return ps, err
 }

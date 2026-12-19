@@ -1431,9 +1431,14 @@ func (s *Service) playbackRankingCaps(caps core.ClientCaps) core.ClientCaps {
 }
 
 func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, profile core.QualityProfile, q config.Quality, dec profileDecision, route *usenetRouting) (resolved *core.Resolution, resolveErr error) {
+	ctx = context.WithValue(ctx, requestBookkeepingKey{}, true)
 	callerCtx := ctx
-	if route != nil && route.parentCtx != nil {
-		callerCtx = route.parentCtx
+	if route != nil && route.qualityFallback != nil && !route.discoveryDeadline.IsZero() {
+		// The optional comparison spends only what remains of the first
+		// pass's play-start budget, including validation.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(callerCtx, route.discoveryDeadline)
+		defer cancel()
 	}
 	ctx = context.WithValue(ctx, autoVersionResolveKey{}, core.IsAutoVersionSelector(req.Prefer))
 	if route != nil {
@@ -1497,7 +1502,6 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			resolved = &copy
 		}
 	}()
-	ctx = context.WithValue(ctx, requestBookkeepingKey{}, true)
 	ctx = context.WithValue(ctx, speculativeChecksKey{}, new(atomic.Int64))
 	started := time.Now()
 	// An indexer that was paused or did not answer leaves the search

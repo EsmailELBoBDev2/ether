@@ -1764,24 +1764,6 @@ func prepareTitleUpsert(t core.Title, o upsertOpts, now int64) (preparedTitleUps
 	return preparedTitleUpsert{t: t, releasedTS: releasedTS, releaseEpoch: releaseEpoch, detailInt: detailInt, preserveInt: preserveInt, args: args}, nil
 }
 
-// sqliteTitleInsert is titleUpsertSQL's INSERT for a key the writing
-// transaction found absent. Without the DO UPDATE branch it compiles only
-// the INSERT triggers. args is how many of prepareTitleUpsert's arguments
-// it binds (the conflict clause's own follow them).
-var sqliteTitleInsert = func() (v struct {
-	query string
-	args  int
-}) {
-	upsert := titleUpsertSQL(false)
-	insert, _, ok := strings.Cut(upsert, "\nON CONFLICT")
-	if !ok {
-		panic("catalog: malformed titleUpsertSQL")
-	}
-	v.query = insert + "\nON CONFLICT(key) DO NOTHING"
-	v.args = strings.Count(insert, "?")
-	return v
-}()
-
 func titleUpsertSQL(postgres bool) string {
 	return titleUpsertSQLWithShowSort(postgres, false)
 }
@@ -1886,29 +1868,16 @@ func upsertTitleRow(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts,
 			return err
 		}
 	}
-	// This transaction read the batch's stored keys (storedKeys), so a row
-	// it found absent is inserted without the conflict clause: SQLite
-	// compiles every catalog_titles UPDATE trigger the DO UPDATE branch can
-	// fire into the upsert's program, which made it too large to stay in the
-	// connection's statement cache beside a new title's other writes, so
-	// each new title re-parsed it. A key that is there after all (no row
-	// inserted) takes the full upsert.
+	// One statement writes every title, new or stored. A second, smaller
+	// statement for new keys (INSERT ... ON CONFLICT DO NOTHING, without the
+	// UPDATE triggers) took turns with this one in the connection's
+	// statement cache whenever a write mixed new and stored titles (a
+	// series and its new episodes), and SQLite compiled one of the two
+	// again for nearly every title.
 	fresh := o.stored != nil && !o.stored[int64(t.Key)]
-	var result sql.Result
-	if fresh && !o.postgres {
-		if result, err = tx.ExecContext(ctx, sqliteTitleInsert.query, prepared.args[:sqliteTitleInsert.args]...); err != nil {
-			return fmt.Errorf("catalog: insert %d: %w", t.Key, err)
-		}
-		if n, err := result.RowsAffected(); err != nil {
-			return err
-		} else if n == 0 {
-			result, fresh = nil, false
-		}
-	}
-	if result == nil {
-		if result, err = tx.ExecContext(ctx, titleUpsertSQL(o.postgres), prepared.args...); err != nil {
-			return fmt.Errorf("catalog: upsert %d: %w", t.Key, err)
-		}
+	result, err := tx.ExecContext(ctx, titleUpsertSQL(o.postgres), prepared.args...)
+	if err != nil {
+		return fmt.Errorf("catalog: upsert %d: %w", t.Key, err)
 	}
 	if err := ratings.apply(ctx, tx); err != nil {
 		return fmt.Errorf("catalog: inherit rating %d: %w", t.Key, err)
@@ -2030,8 +1999,23 @@ func upsertTitleRow(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts,
 		}
 	}
 	if o.airDates && !o.detail {
-		if _, err := tx.ExecContext(ctx, `UPDATE catalog_titles SET fetched_at=CASE WHEN released_ts<>? OR release_epoch<>? OR year<>? THEN ? ELSE fetched_at END, released_ts=?, release_epoch=?, year=? WHERE key=? AND (released_ts<>? OR release_epoch<>? OR year<>?)`, releasedTS, prepared.releaseEpoch, t.Year, now, releasedTS, prepared.releaseEpoch, t.Year, int64(t.Key), releasedTS, prepared.releaseEpoch, t.Year); err != nil {
-			return fmt.Errorf("catalog: upsert %d air date: %w", t.Key, err)
+		// The UPDATE assigns three indexed columns, so SQLite compiles 550 KiB
+		// of index and trigger code for it: with the title upsert, more than
+		// a connection's statement cache holds, and every episode of a
+		// season write prepared both again. Nearly all of them already hold
+		// these dates, so SQLite asks first and prepares the UPDATE only for
+		// a row it will change.
+		changed := o.postgres
+		if !changed {
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_titles WHERE key=? AND (released_ts<>? OR release_epoch<>? OR year<>?))`,
+				int64(t.Key), releasedTS, prepared.releaseEpoch, t.Year).Scan(&changed); err != nil {
+				return fmt.Errorf("catalog: upsert %d air date: %w", t.Key, err)
+			}
+		}
+		if changed {
+			if _, err := tx.ExecContext(ctx, `UPDATE catalog_titles SET fetched_at=CASE WHEN released_ts<>? OR release_epoch<>? OR year<>? THEN ? ELSE fetched_at END, released_ts=?, release_epoch=?, year=? WHERE key=? AND (released_ts<>? OR release_epoch<>? OR year<>?)`, releasedTS, prepared.releaseEpoch, t.Year, now, releasedTS, prepared.releaseEpoch, t.Year, int64(t.Key), releasedTS, prepared.releaseEpoch, t.Year); err != nil {
+				return fmt.Errorf("catalog: upsert %d air date: %w", t.Key, err)
+			}
 		}
 	}
 	if !fresh {

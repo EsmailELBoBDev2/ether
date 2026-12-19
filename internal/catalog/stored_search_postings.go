@@ -265,10 +265,10 @@ func storedPostingsProjectedSQL(keys string, franchise, postgres bool) string {
 	return projectStoredPostings(keys, "catalog_search_lexemes n", " JOIN catalog_titles t ON t.key=n.key", franchise, postgres)
 }
 
-func sqliteBoundedPostingsSQL(keys string, franchise bool) string {
+func (c *Catalog) sqliteBoundedPostingsSQL(keys string, franchise bool) string {
 	// The SQLite table has one UNIQUE constraint: (key,field,name).
 	// Use its index even before the read-side covering indexes exist.
-	return projectStoredPostings(keys, "catalog_search_lexemes n INDEXED BY sqlite_autoindex_catalog_search_lexemes_1",
+	return projectStoredPostings(keys, "catalog_search_lexemes n"+c.indexedBy("sqlite_autoindex_catalog_search_lexemes_1"),
 		" CROSS JOIN catalog_titles t ON t.key=n.key", franchise, false)
 }
 

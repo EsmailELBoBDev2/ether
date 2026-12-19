@@ -64,8 +64,9 @@ func init() {
 		return strings.Join(searchWords(name), " "), nil
 	})
 	store.RegisterAfter(storedLexiconComponent, "catalog", "search_unicode")
+	c := &Catalog{} // SQLite callbacks run on a transaction without a live catalog.
 	store.Register(storedLexiconComponent, 1, "")
-	store.RegisterSQLiteChunks(storedLexiconComponent, 1, installSQLiteStoredLexiconChunk)
+	store.RegisterSQLiteChunks(storedLexiconComponent, 1, c.installSQLiteStoredLexiconChunk)
 	store.RegisterPostgresApply(storedLexiconComponent, 1, installPostgresStoredLexicon)
 	store.Register(storedLexiconComponent, 2, "")
 	store.RegisterSQLiteApply(storedLexiconComponent, 2, ensureSQLiteStoredLexiconSchema)
@@ -90,7 +91,7 @@ func init() {
 				ON CONFLICT(id) DO UPDATE SET last_key=excluded.last_key,pending=excluded.pending`); err != nil {
 				return err
 			}
-			return finishStoredLexicon(ctx, tx, store.SQLite)
+			return c.finishStoredLexicon(ctx, tx, store.SQLite)
 		}, nil
 	}, append([]string{"catalog_search_pending"}, storedLexiconRestoreTables...)...)
 }
@@ -143,7 +144,7 @@ func rebuildPostgresStoredLexiconRestore(ctx context.Context, tx *sql.Tx) error 
 	return err
 }
 
-func installSQLiteStoredLexiconChunk(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+func (c *Catalog) installSQLiteStoredLexiconChunk(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
 	if cursor == "" {
 		if _, err := tx.ExecContext(ctx, storedLexiconSchema+storedSearchPostingSchema+storedSearchPostingIndexes); err != nil {
 			return "", false, err
@@ -155,7 +156,7 @@ func installSQLiteStoredLexiconChunk(ctx context.Context, tx *sql.Tx, cursor str
 	if err := ensureSQLiteStoredLexiconSchema(ctx, tx); err != nil {
 		return "", false, err
 	}
-	done, err := fillStoredLexiconBatch(ctx, tx, store.SQLite)
+	done, err := c.fillStoredLexiconBatch(ctx, tx, store.SQLite)
 	if err != nil || done {
 		return "", done, err
 	}
@@ -222,9 +223,9 @@ func installPostgresStoredLexicon(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
-func finishStoredLexicon(ctx context.Context, tx *sql.Tx, dialect store.Dialect) error {
+func (c *Catalog) finishStoredLexicon(ctx context.Context, tx *sql.Tx, dialect store.Dialect) error {
 	for {
-		done, err := fillStoredLexiconBatch(ctx, tx, dialect)
+		done, err := c.fillStoredLexiconBatch(ctx, tx, dialect)
 		if err != nil || done {
 			return err
 		}
@@ -235,6 +236,7 @@ func finishStoredLexicon(ctx context.Context, tx *sql.Tx, dialect store.Dialect)
 // that temporarily disabled the catalogue triggers. Replaying existing
 // titles is safe: postings retain their counters unless membership changes.
 func BackfillSQLiteStoredSearch(ctx context.Context, db *sql.DB) error {
+	c := &Catalog{db: db}
 	if _, err := db.ExecContext(ctx, "UPDATE catalog_search_lexicon_progress SET last_key=0,pending=1 WHERE id=1"); err != nil {
 		return err
 	}
@@ -243,7 +245,7 @@ func BackfillSQLiteStoredSearch(ctx context.Context, db *sql.DB) error {
 		if err != nil {
 			return err
 		}
-		done, err := fillStoredLexiconBatch(ctx, tx, store.SQLite)
+		done, err := c.fillStoredLexiconBatch(ctx, tx, store.SQLite)
 		if err != nil {
 			_ = tx.Rollback()
 			return err
@@ -260,7 +262,7 @@ func BackfillSQLiteStoredSearch(ctx context.Context, db *sql.DB) error {
 // fillStoredLexiconBatch advances the progress row in the same transaction
 // as the lexical rows it published. The PostgreSQL worker commits between
 // calls, keeping a restart from discarding earlier work.
-func fillStoredLexiconBatch(ctx context.Context, tx *sql.Tx, dialect store.Dialect) (bool, error) {
+func (c *Catalog) fillStoredLexiconBatch(ctx context.Context, tx *sql.Tx, dialect store.Dialect) (bool, error) {
 	var last core.RatingKey
 	var pending int
 	if err := tx.QueryRowContext(ctx, "SELECT last_key,pending FROM catalog_search_lexicon_progress WHERE id=1").Scan(&last, &pending); err != nil {
@@ -288,7 +290,7 @@ func fillStoredLexiconBatch(ctx context.Context, tx *sql.Tx, dialect store.Diale
 		return err == nil, err
 	}
 	if dialect == store.SQLite {
-		return false, fillSQLiteStoredLexiconRange(ctx, tx, last, high)
+		return false, c.fillSQLiteStoredLexiconRange(ctx, tx, last, high)
 	}
 	locked, collation := "", ""
 	if dialect == store.Postgres {
@@ -313,13 +315,13 @@ func fillStoredLexiconBatch(ctx context.Context, tx *sql.Tx, dialect store.Diale
 	return false, err
 }
 
-func fillSQLiteStoredLexiconRange(ctx context.Context, tx *sql.Tx, last, high core.RatingKey) error {
+func (c *Catalog) fillSQLiteStoredLexiconRange(ctx context.Context, tx *sql.Tx, last, high core.RatingKey) error {
 	// This is also used by the bulk loader and by an interrupted r10
 	// migration that may have installed the new schema in this transaction.
 	if _, err := tx.ExecContext(ctx, sqliteTempSpellingTrigger); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, sqliteBatchLexemeInsert, last, high); err != nil {
+	if _, err := tx.ExecContext(ctx, c.sqliteBatchLexemeInsert(), last, high); err != nil {
 		return err
 	}
 	const bound = "t.key>? AND t.key<=?"
@@ -337,8 +339,8 @@ func fillSQLiteStoredLexiconRange(ctx context.Context, tx *sql.Tx, last, high co
 		{">? AND key<=?", titleKeys, false},
 		{franchiseKeys, franchiseKeys, true},
 	} {
-		projected := sqliteBoundedPostingsSQL(scope.lexemeKeys, scope.franchise)
-		remove, upsert := storedPostingsChanges(" INDEXED BY catalog_search_postings_key", scope.postingKeys, projected, scope.franchise, false)
+		projected := c.sqliteBoundedPostingsSQL(scope.lexemeKeys, scope.franchise)
+		remove, upsert := storedPostingsChanges(c.indexedBy("catalog_search_postings_key"), scope.postingKeys, projected, scope.franchise, false)
 		if _, err := tx.ExecContext(ctx, remove, last, high, last, high); err != nil {
 			return err
 		}
@@ -388,7 +390,7 @@ func (c *Catalog) fillPostgresStoredLexicon(ctx context.Context) (bool, error) {
 	if err := store.LockKey(ctx, store.Postgres, tx, storedLexiconComponent); err != nil {
 		return false, err
 	}
-	done, err := fillStoredLexiconBatch(ctx, tx, store.Postgres)
+	done, err := c.fillStoredLexiconBatch(ctx, tx, store.Postgres)
 	if err != nil {
 		return false, err
 	}

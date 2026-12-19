@@ -17,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/diagnostics"
+	"github.com/braedonsaunders/ether/internal/livestat"
 	"github.com/braedonsaunders/ether/internal/logfile"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/resolver"
@@ -262,11 +263,11 @@ func (a *App) supportStorage() (diagnostics.StorageFact, error) {
 			fact.CacheFreeKnown = true
 		}
 	}
-	if info, err := os.Stat(filepath.Join(a.opts.DataDir, "ether.db")); err == nil {
+	if info, err := livestat.Stat(filepath.Join(a.opts.DataDir, "ether.db")); err == nil {
 		fact.DatabaseBytes = info.Size()
 		fact.DatabaseKnown = true
 	}
-	if info, err := os.Stat(filepath.Join(a.opts.DataDir, "ether.db-wal")); err == nil {
+	if info, err := livestat.Stat(filepath.Join(a.opts.DataDir, "ether.db-wal")); err == nil {
 		fact.WALBytes = info.Size()
 		fact.WALKnown = true
 	} else if fact.DatabaseKnown && errors.Is(err, os.ErrNotExist) {

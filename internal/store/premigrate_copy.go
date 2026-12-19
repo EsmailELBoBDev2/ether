@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 
 	"github.com/braedonsaunders/ether/internal/datafs"
+	"github.com/braedonsaunders/ether/internal/livestat"
 )
 
 const snapshotFreeReserve = 256 << 20
@@ -71,7 +72,7 @@ func copyCheckpointedSnapshot(ctx context.Context, db *sql.DB, path, tmp string,
 	if _, err := conn.ExecContext(ctx, `BEGIN EXCLUSIVE`); err != nil {
 		return "", "", err
 	}
-	wal, err := os.Stat(path + "-wal")
+	wal, err := livestat.Stat(path + "-wal")
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:

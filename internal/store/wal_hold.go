@@ -4,11 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
 	"weak"
+
+	"github.com/braedonsaunders/ether/internal/livestat"
 )
 
 // The WAL budget of chunk writers.
@@ -148,16 +149,18 @@ func walPathOf(path string) string {
 	return path + "-wal"
 }
 
-// walSize is the size of the WAL file, 0 when there is none.
+// walSize is the size of the WAL file, 0 when there is none. It asks the
+// open file (livestat): on Windows a stat by path reads the directory entry,
+// which says 0 bytes for as long as SQLite holds the WAL open.
 func (g *writeGate) walSize() int64 {
 	if g == nil || g.walPath == "" {
 		return 0
 	}
-	st, err := os.Stat(g.walPath)
+	size, err := livestat.Size(g.walPath)
 	if err != nil {
 		return 0
 	}
-	return st.Size()
+	return size
 }
 
 // reclaimableLocked reports whether this process can truncate the WAL at

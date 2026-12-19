@@ -723,6 +723,12 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 				}
 			}
 		}
+		// Publication registers the policies and queues the index build. The
+		// gate never calls Run, so nothing serves online work: run it here, in
+		// the same bounded steps the server runs after it listens.
+		if err := store.DrainOnlineWork(ctx, a.db); err != nil {
+			t.Fatal(err)
+		}
 		if err := placePerfPluginHomeFacets(ctx, a, lib); err != nil {
 			t.Fatal(err)
 		}
@@ -951,10 +957,16 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 			if err := a.catalog.PutViewerRules(ctx, user.ID, rules); err != nil {
 				t.Fatal(err)
 			}
+			// The new rules are a new policy. Online work moves the items it
+			// admits into its cells before the replay reads them.
+			if err := store.DrainOnlineWork(ctx, a.db); err != nil {
+				t.Fatal(err)
+			}
 			var admitted int
 			if err := a.db.QueryRowContext(ctx, `
-SELECT COUNT(*) FROM plugin_shelf_admission_viewer v
-JOIN plugin_shelf_admission a ON a.library_id=v.library_id AND a.policy_hash=v.policy_hash
+SELECT COUNT(*) FROM plugin_shelf_viewer v
+JOIN plugin_shelf_cell c ON c.library_id=v.library_id AND c.policy_id=v.policy_id
+JOIN plugin_shelf_entry e ON e.library_id=c.library_id AND e.cell=c.cell_id AND e.collection_id=0
 WHERE v.viewer_id=? AND v.view_id=v.library_id`, user.ID).Scan(&admitted); err != nil || admitted == 0 || admitted*100 >= scale.PluginItems {
 				t.Fatalf("%s: restricted plugin shelf generation has %d admitted titles: %v", name, admitted, err)
 			}

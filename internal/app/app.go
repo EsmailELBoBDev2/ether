@@ -1336,6 +1336,7 @@ func (a *App) Run(ctx context.Context) error {
 	background.start(func() { a.runUpdates(ctx) })
 	background.start(func() { a.runUpgradeWork(ctx) })
 	background.start(func() { a.serveOnlineWork(ctx) })
+	background.start(func() { a.runIndexRepair(ctx) })
 	a.catalog.WarmSearch(ctx)
 	defer a.serving.Store(false)
 	uiURL := fmt.Sprintf("http://localhost:%d/ether/", front.activeConsolePort())

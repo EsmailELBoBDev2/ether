@@ -45,6 +45,36 @@ type databaseHealth struct {
 	// Upgrade is set while an upgrade is finishing after the server started
 	// listening. The server answers every request meanwhile.
 	Upgrade *databaseUpgrade `json:"upgrade,omitempty"`
+	// IndexRepair is set while Ether rebuilds indexes of its own that the
+	// database lacks (store.RunIndexRepair).
+	IndexRepair *databaseIndexRepair `json:"indexRepair,omitempty"`
+}
+
+// databaseIndexRepair names the indexes being rebuilt: Missing is how many
+// are left, Rebuilding the one being built now ("" between builds), Failed
+// "name: cause" of the last build that failed (it is tried again).
+type databaseIndexRepair struct {
+	Missing    int    `json:"missing"`
+	Rebuilding string `json:"rebuilding,omitempty"`
+	Failed     string `json:"failed,omitempty"`
+}
+
+func (a *App) databaseIndexRepair() *databaseIndexRepair {
+	// Counted in memory; this reads no rows.
+	status := store.IndexRepair(a.db)
+	if !status.Pending() {
+		return nil
+	}
+	return &databaseIndexRepair{Missing: len(status.Missing), Rebuilding: status.Rebuilding, Failed: status.Failed}
+}
+
+// runIndexRepair rebuilds the indexes Ether expects that the database lacks,
+// such as ones an owner dropped as unused, at start and every hour.
+func (a *App) runIndexRepair(ctx context.Context) {
+	if a.db == nil {
+		return
+	}
+	store.RunIndexRepair(ctx, a.db, a.log.With("component", "database"))
 }
 
 // databaseUpgrade is how far the part of an upgrade that finishes after the
@@ -100,7 +130,7 @@ func (a *App) databaseUpgrade() *databaseUpgrade {
 
 func (a *App) databaseHealth() databaseHealth {
 	if a.dbAvail == nil {
-		h := databaseHealth{Engine: "sqlite", State: "ok", Reachable: true, Integrity: a.integrity.Load(), Check: a.databaseCheckState(), SQLite: a.sqliteHealth(), Upgrade: a.databaseUpgrade()}
+		h := databaseHealth{Engine: "sqlite", State: "ok", Reachable: true, Integrity: a.integrity.Load(), Check: a.databaseCheckState(), SQLite: a.sqliteHealth(), Upgrade: a.databaseUpgrade(), IndexRepair: a.databaseIndexRepair()}
 		if h.SQLite != nil {
 			h.State, h.Reachable = h.SQLite.State, h.SQLite.State == "ok"
 		}
@@ -109,7 +139,7 @@ func (a *App) databaseHealth() databaseHealth {
 		}
 		return h
 	}
-	h := databaseHealth{Engine: "postgres", Clustered: a.clustered(), Check: a.databaseCheckState(), Upgrade: a.databaseUpgrade()}
+	h := databaseHealth{Engine: "postgres", Clustered: a.clustered(), Check: a.databaseCheckState(), Upgrade: a.databaseUpgrade(), IndexRepair: a.databaseIndexRepair()}
 	av := a.dbAvail.State()
 	h.Reachable, h.LastError = av.Reachable, av.LastError
 	if !av.DownSince.IsZero() {

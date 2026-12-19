@@ -151,7 +151,12 @@ func TryPostgresIndexBuild(ctx context.Context, db *sql.DB, build func(*sql.Conn
 // such transactions kept coming. Neither statement blocks reads or writes
 // while it waits: the table lock it takes conflicts only with other schema
 // changes and VACUUM.
-func BuildPostgresIndex(ctx context.Context, conn *sql.Conn, name, definition string) (err error) {
+func BuildPostgresIndex(ctx context.Context, conn *sql.Conn, name, definition string) error {
+	return buildPostgresIndex(ctx, conn, name, definition, false)
+}
+
+// buildPostgresIndex is BuildPostgresIndex for a unique index too.
+func buildPostgresIndex(ctx context.Context, conn *sql.Conn, name, definition string, unique bool) (err error) {
 	var qualified string
 	var valid sql.NullBool
 	err = conn.QueryRowContext(ctx, `SELECT name, (SELECT indisvalid FROM pg_index WHERE indexrelid=to_regclass(name))
@@ -177,7 +182,11 @@ func BuildPostgresIndex(ctx context.Context, conn *sql.Conn, name, definition st
 			return fmt.Errorf("drop invalid index %s: %w", name, err)
 		}
 	}
-	if _, err := conn.ExecContext(ctx, `CREATE INDEX CONCURRENTLY `+name+` ON `+definition); err != nil {
+	create := `CREATE INDEX CONCURRENTLY `
+	if unique {
+		create = `CREATE UNIQUE INDEX CONCURRENTLY `
+	}
+	if _, err := conn.ExecContext(ctx, create+name+` ON `+definition); err != nil {
 		return fmt.Errorf("build index %s: %w", name, err)
 	}
 	return nil

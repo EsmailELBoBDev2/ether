@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/plugins"
@@ -12,6 +13,12 @@ import (
 )
 
 const pluginProjectionRepair = "plugin_item_projection_repair"
+
+// projectionRepairRun is how many items one repair chunk reads, whether or
+// not any of them needs repair. A chunk holds the writer, and the first one
+// runs before the server listens, so what it reads cannot follow the size of
+// a kind: almost every item of a healthy kind needs nothing.
+const projectionRepairRun = 512
 
 func init() {
 	const component = pluginProjectionRepair
@@ -120,9 +127,29 @@ func repairPluginProjectionChunk(ctx context.Context, tx *sql.Tx, isPG bool, cur
 	if err := lockFieldPresence(ctx, tx, isPG, k.libraryID); err != nil {
 		return cursor, false, err
 	}
-	_, next, done, write, err := planKindReindexChunk(ctx, tx, isPG, true, k.pluginID, k.kindKey, k.libraryID, decl, pos.Item, 64, candidate, fields)
+	// The kind's items are the references that begin with its prefix. Bound
+	// the run on the reference and on the external id, so that the read is a
+	// run of one index whichever of the two the planner walks.
+	prefix := string(core.NewItemRef(k.pluginID, k.kindKey, ""))
+	after := strings.TrimPrefix(pos.Item, prefix)
+	var last string
+	err = tx.QueryRowContext(ctx, `SELECT external_id FROM plugin_items WHERE plugin_id=? AND kind_key=? AND external_id>?
+		ORDER BY external_id LIMIT 1 OFFSET ?`, k.pluginID, k.kindKey, after, projectionRepairRun-1).Scan(&last)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return cursor, false, err
+	}
+	run, runArgs := ` AND item_ref<? AND external_id>?`, []any{prefix[:len(prefix)-1] + ";", after}
+	if last != "" {
+		run, runArgs = ` AND item_ref<=? AND external_id>? AND external_id<=?`, []any{prefix + last, after, last}
+	}
+	_, next, done, write, err := planKindReindexChunk(ctx, tx, isPG, true, k.pluginID, k.kindKey, k.libraryID, decl,
+		max(pos.Item, prefix), 64, run+candidate, append(runArgs, fields...))
 	if err != nil {
 		return cursor, false, err
+	}
+	if done && last != "" {
+		// Nothing else in this run needs repair; the kind goes on after it.
+		next, done = prefix+last, false
 	}
 	if write != nil {
 		if err := write(ctx, tx); err != nil {
@@ -149,9 +176,21 @@ func repairPluginProjectionChunk(ctx context.Context, tx *sql.Tx, isPG bool, cur
 }
 
 func repairOrphanProjectionChunk(ctx context.Context, tx *sql.Tx, isPG bool, cursor, missing string) (string, bool, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT item_ref,seq,library_id,title FROM plugin_items WHERE item_ref>? AND (`+missing+`)
+	// Orphans are rare, so the read is bounded by the items it passes, not
+	// by the orphans it finds.
+	var last string
+	err := tx.QueryRowContext(ctx, `SELECT item_ref FROM plugin_items WHERE item_ref>? ORDER BY item_ref LIMIT 1 OFFSET ?`,
+		cursor, projectionRepairRun-1).Scan(&last)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return cursor, false, err
+	}
+	run, args := "", []any{cursor}
+	if last != "" {
+		run, args = " AND item_ref<=?", append(args, last)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT item_ref,seq,library_id,title FROM plugin_items WHERE item_ref>?`+run+` AND (`+missing+`)
 		AND NOT EXISTS (SELECT 1 FROM plugin_kinds k WHERE k.plugin_id=plugin_items.plugin_id AND k.kind_key=plugin_items.kind_key)
-		ORDER BY item_ref LIMIT 64`, cursor)
+		ORDER BY item_ref LIMIT 64`, args...)
 	if err != nil {
 		return cursor, false, err
 	}
@@ -169,7 +208,8 @@ func repairOrphanProjectionChunk(ctx context.Context, tx *sql.Tx, isPG bool, cur
 		return cursor, false, err
 	}
 	if len(batch) == 0 {
-		return cursor, true, nil
+		// The table goes on after a full run without an orphan.
+		return last, last == "", nil
 	}
 	if err := writeReindexFTS(ctx, tx, isPG, batch); err != nil {
 		return cursor, false, err

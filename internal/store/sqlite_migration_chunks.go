@@ -69,6 +69,18 @@ func migrateSQLiteChunk(ctx context.Context, db *sql.DB, m migration) (bool, err
 		return false, err
 	}
 	defer tx.Rollback()
+	done, err := migrateSQLiteChunkTx(ctx, tx, m, false)
+	if err != nil {
+		return false, err
+	}
+	return done, tx.Commit()
+}
+
+// migrateSQLiteChunkTx advances a chunked migration by one chunk inside tx
+// and reports whether the migration is now recorded. An online chunk leaves
+// statistics for new indexes to the index builder and scheduled maintenance:
+// a full ANALYZE is not a bounded writer hold.
+func migrateSQLiteChunkTx(ctx context.Context, tx *sql.Tx, m migration, online bool) (bool, error) {
 	var applied bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE component=? AND version=?)`,
 		m.component, m.version).Scan(&applied); err != nil || applied {
@@ -91,8 +103,10 @@ func migrateSQLiteChunk(ctx context.Context, db *sql.DB, m migration) (bool, err
 		if _, err := tx.ExecContext(ctx, `DELETE FROM schema_migration_progress WHERE component=? AND version=?`, m.component, m.version); err != nil {
 			return false, err
 		}
-		if err := analyseNewIndexes(ctx, tx); err != nil {
-			return false, err
+		if !online {
+			if err := analyseNewIndexes(ctx, tx); err != nil {
+				return false, err
+			}
 		}
 		if err := reloadSQLiteChunkStatistics(ctx, tx); err != nil {
 			return false, err
@@ -105,7 +119,7 @@ func migrateSQLiteChunk(ctx context.Context, db *sql.DB, m migration) (bool, err
 			return false, err
 		}
 	}
-	return done, tx.Commit()
+	return done, nil
 }
 
 // reloadSQLiteChunkStatistics ensures every pooled SQLite connection —

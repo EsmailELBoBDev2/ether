@@ -88,6 +88,7 @@ func (s *Service) SearchFor(src frontend.SearchSources, vis frontend.Visibility,
 		out.gate = s.ensureSearchGate()
 		if s.d.StoredRootSearchPage != nil {
 			out.indexedTitles = s.indexedResolvedTitles
+			out.indexedReady = s.storedSearch
 		}
 		out.PrefetchParents = s.d.Search.PrefetchParents
 		out.Vibe.PrefetchParents = s.d.Search.PrefetchParents

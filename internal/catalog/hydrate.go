@@ -119,6 +119,9 @@ func (c *Catalog) waitForTVPublication(ctx context.Context, refreshKey string, f
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			if c.hydrationHold.held.Load() {
+				return errHydrating
+			}
 			return context.Canceled
 		}
 		err := waitForHydration(ctx, h)
@@ -190,6 +193,9 @@ func signalHydrationPublication(ctx context.Context) {
 // startHydration joins the running refresh of refreshKey or starts one in a
 // free slot. It returns nil when no slot came free in time.
 func (c *Catalog) startHydration(ctx context.Context, refreshKey string, block bool, deadline <-chan time.Time, fetch func(context.Context) (any, error)) *hydration {
+	if c.hydrationRefused(refreshKey) {
+		return nil
+	}
 	c.hydrateMu.Lock()
 	for {
 		if h := c.hydrating[refreshKey]; h != nil {
@@ -253,7 +259,9 @@ func (c *Catalog) startHydration(ctx context.Context, refreshKey string, block b
 		bg, cancel = context.WithTimeout(bg, hydrateBudget)
 	}
 	if !block || noReadWait(ctx) {
-		bg = store.WithBackgroundDB(bg)
+		// Nobody waits for this refresh, so its catalogue writes take their
+		// turn behind every writer a request or a playback is waiting on.
+		bg = store.WithSQLiteBackgroundWriter(store.WithBackgroundDB(bg))
 	}
 	go func() {
 		defer c.background.Done()

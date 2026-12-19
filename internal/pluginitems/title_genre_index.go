@@ -68,17 +68,50 @@ FOR EACH ROW EXECUTE FUNCTION plugin_sync_title_genres();`)
 	const foldMigration = "plugin_title_genre_fold"
 	const nonASCII = "genre GLOB '" + store.SQLiteNonASCIIGlob + "'"
 	store.RegisterAfterVersion(foldMigration, 1, "pluginitems", version)
-	store.Register(foldMigration, 1, `
+	store.Register(foldMigration, 1, "")
+	// The column and its trigger are added at once. The stored folds and the
+	// two indexes over the existing genres follow in pages after the server
+	// listens; until then a reader folds an unfolded genre itself
+	// (store.FoldShadowInSQL), so it matches the same rows throughout.
+	store.RegisterSQLiteChunks(foldMigration, 1, func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+		const built = "indexes"
+		switch cursor {
+		case "":
+			_, err := tx.ExecContext(ctx, `
 ALTER TABLE plugin_title_genres ADD COLUMN genre_fold TEXT;
-UPDATE plugin_title_genres SET genre_fold=unicode_lower(genre) WHERE `+nonASCII+`;
-DROP INDEX IF EXISTS plugin_title_genres_unicode;
-CREATE INDEX plugin_title_genres_folded ON plugin_title_genres(genre_fold,item_ref) WHERE genre_fold IS NOT NULL;
-CREATE INDEX plugin_title_genres_unfolded ON plugin_title_genres(item_ref,genre) WHERE genre_fold IS NULL AND `+nonASCII+`;
 CREATE TRIGGER plugin_title_genres_invalidate_fold AFTER UPDATE OF genre ON plugin_title_genres
 WHEN OLD.genre IS NOT NEW.genre AND NEW.genre_fold IS NOT NULL BEGIN
  UPDATE plugin_title_genres SET genre_fold=NULL WHERE rowid=NEW.rowid;
 END;`)
-	store.RegisterDialect(foldMigration, 1, store.Postgres, "")
+			return "0", false, err
+		case built:
+			for _, index := range []store.SQLiteIndex{
+				{Name: "plugin_title_genres_folded", DDL: "CREATE INDEX IF NOT EXISTS plugin_title_genres_folded ON plugin_title_genres(genre_fold,item_ref) WHERE genre_fold IS NOT NULL"},
+				{Name: "plugin_title_genres_unfolded", DDL: "CREATE INDEX IF NOT EXISTS plugin_title_genres_unfolded ON plugin_title_genres(item_ref,genre) WHERE genre_fold IS NULL AND " + nonASCII},
+			} {
+				if err := store.BuildSQLiteMigrationIndex(ctx, tx, index); err != nil {
+					return cursor, false, err
+				}
+			}
+			_, err := tx.ExecContext(ctx, "DROP INDEX IF EXISTS plugin_title_genres_unicode")
+			return cursor, err == nil, err
+		}
+		after, err := strconv.ParseInt(cursor, 10, 64)
+		if err != nil {
+			return cursor, false, err
+		}
+		var last sql.NullInt64
+		if err := tx.QueryRowContext(ctx, "SELECT MAX(rowid) FROM (SELECT rowid FROM plugin_title_genres WHERE rowid>? ORDER BY rowid LIMIT 4096)",
+			after).Scan(&last); err != nil {
+			return cursor, false, err
+		}
+		if !last.Valid {
+			return built, false, nil
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE plugin_title_genres SET genre_fold=unicode_lower(genre) WHERE rowid>? AND rowid<=? AND genre_fold IS NULL AND "+nonASCII,
+			after, last.Int64)
+		return strconv.FormatInt(last.Int64, 10), false, err
+	})
 	store.RegisterSQLiteSessionSetup(func(ctx context.Context, session store.SQLiteSession) (bool, error) {
 		ready, err := session.QueryBoolContext(ctx, `SELECT EXISTS(
 			SELECT 1 FROM pragma_table_info('plugin_title_genres','main') WHERE name='genre_fold')`)
@@ -147,7 +180,8 @@ func init() {
 		"CREATE INDEX plugin_projected_text_facts_item_field ON " + table + "(item_ref,field);\n"
 	const changed = "(SELECT NEW.item_ref AS item_ref, NEW.fields AS fields) i"
 	sqliteInsert := insertProjectedTextFacts(false, changed)
-	store.Register("pluginitems", version, ddl+insertProjectedTextFacts(false, "plugin_items i")+`
+	// SQLite fills the facts after the server listens (the chunks below).
+	store.Register("pluginitems", version, ddl+`
 CREATE TRIGGER plugin_projected_text_insert AFTER INSERT ON plugin_items BEGIN
 `+sqliteInsert+` END;
 CREATE TRIGGER plugin_projected_text_update AFTER UPDATE OF fields,item_ref ON plugin_items
@@ -166,6 +200,19 @@ CREATE TABLE IF NOT EXISTS plugin_projected_text_written (seq BIGINT PRIMARY KEY
 	store.Register(projectedTextBackfill, 1, "")
 	store.RegisterAfterVersion(projectedTextBackfill, 1, "pluginitems", version)
 	store.RegisterPostgresChunks(projectedTextBackfill, 1, backfillProjectedTextChunk)
+	// An item's facts are a function of its fields alone, so replacing a
+	// page of them is exact whatever the triggers wrote first.
+	store.RegisterSQLiteChunks(projectedTextBackfill, 1, func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+		last, err := shelfProjectionRefPage(ctx, tx, "plugin_items", cursor)
+		if err != nil || last == "" {
+			return cursor, err == nil, err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE item_ref>? AND item_ref<=?", cursor, last); err != nil {
+			return cursor, false, err
+		}
+		_, err = tx.ExecContext(ctx, insertProjectedTextFacts(false, "(SELECT item_ref,fields FROM plugin_items WHERE item_ref>? AND item_ref<=?) i"), cursor, last)
+		return last, false, err
+	})
 	store.RegisterAfterVersion(projectedTextSeek, 1, projectedTextBackfill, 1)
 	store.Register(projectedTextSeek, 1, "")
 	store.RegisterDialect(projectedTextSeek, 1, store.Postgres,

@@ -199,11 +199,21 @@ func (c *Catalog) RunPostgresPersonTitleRank(ctx context.Context) {
 	if store.DialectOf(c.db) != store.Postgres {
 		return
 	}
+	// A fill that has rows left is part of an upgrade the console counts.
+	var filled func()
+	defer func() {
+		if filled != nil {
+			filled()
+		}
+	}()
 	for ctx.Err() == nil {
 		ready, err := c.backfillPersonTitleRankBatch(ctx)
 		if ready {
 			c.personRankReady.Store(true)
 			return
+		}
+		if err == nil && filled == nil {
+			filled = store.TrackUpgradeWork(c.db)
 		}
 		delay := 25 * time.Millisecond
 		if err != nil {

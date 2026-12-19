@@ -21,6 +21,12 @@ func (s *Service) searchStoredPage(ctx context.Context, v *core.User, query stri
 	return page, confident, err
 }
 
+// storedSearch reports whether searches are answered from the stored index:
+// it is configured and, after an upgrade, completely built.
+func (s *Service) storedSearch(ctx context.Context) bool {
+	return s.d.StoredRootSearchPage != nil && (s.d.StoredSearchReady == nil || s.d.StoredSearchReady(ctx))
+}
+
 // Plex keeps its existing hub and descriptive-result presentation. Its
 // title resolver uses the same admitted catalogue ranks as paged search.
 func (s *Service) indexedResolvedTitles(ctx context.Context, v *core.User, query string, types []core.MediaType, limit int) ([]core.Title, error) {
@@ -79,7 +85,7 @@ func (s *Service) searchStoredRoots(ctx context.Context, v *core.User, query str
 		order.CollectionTitleOrder = true
 		order.Sort = core.SortTitle
 	}
-	if s.d.StoredRootSearchPage == nil || s.d.PageExclusions == nil || s.d.Search.Natural != nil ||
+	if !s.storedSearch(ctx) || s.d.PageExclusions == nil || s.d.Search.Natural != nil ||
 		!order.Indexed() ||
 		!storedSearchFilterSupported(q.Filter) {
 		return frontend.SearchPage{}, false, false, nil

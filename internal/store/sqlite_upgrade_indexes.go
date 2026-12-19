@@ -82,19 +82,7 @@ func ApplyDeferredIndex(ctx context.Context, db *sql.DB, component string) error
 }
 
 func buildDeferredSQLiteIndex(ctx context.Context, db *sql.DB, index SQLiteIndex) error {
-	release, err := BackgroundWrite(ctx, db)
-	if err != nil {
-		return err
-	}
-	defer release()
-	build, cancel := context.WithCancelCause(WithSQLiteBackgroundWriter(ctx))
-	defer cancel(nil)
-	build = context.WithValue(build, sqliteYieldIndexKey{}, cancel)
-	if err := CreateIndexAnalyzed(build, db, index.Name, index.DDL); err != nil {
-		if cause := context.Cause(build); cause != nil {
-			return cause
-		}
-		return err
-	}
-	return nil
+	return yieldingWrite(ctx, db, func(build context.Context) error {
+		return CreateIndexAnalyzed(build, db, index.Name, index.DDL)
+	})
 }

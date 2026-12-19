@@ -1653,7 +1653,7 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 		}
 	}
 	if query := strings.TrimSpace(q.Filter.Query); query != "" {
-		if s.d.StoredRootSearchPage != nil {
+		if s.storedSearch(ctx) {
 			q.Filter.Query = ""
 			q.SearchView = strconv.FormatInt(int64(lib.ID), 10)
 			if q.Limit <= 0 {

@@ -56,6 +56,10 @@ func deferredPostgresIndexes(m migration) []upgradeIndex {
 		if m.version != 77 && m.version != 80 {
 			return nil
 		}
+	case "catalog_rating_rank_scale":
+		if m.version != 3 {
+			return nil
+		}
 	case "stats":
 		if m.version != 39 {
 			return nil
@@ -97,9 +101,34 @@ func deferredPostgresIndexes(m migration) []upgradeIndex {
 // Only the short final rename transaction records the migration as applied.
 func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate MigrationGate, log *slog.Logger) {
 	db := BackgroundDB(primary)
-	for _, m := range pendingFor(ctx) {
+	// An online open leaves out every migration of a chunked component and
+	// of the components registered after it, not only the ones with a
+	// backfill or an index of their own. A plain migration among them (a
+	// trigger change that follows a backfill) is applied here in its turn;
+	// it used to be skipped and was never recorded on an upgraded database.
+	_, chunked := splitPostgresChunkMigrations(pendingFor(ctx))
+	late := make(map[migrationVersion]bool, len(chunked))
+	for _, m := range chunked {
+		late[migrationVersion{m.component, m.version}] = true
+	}
+	deferred := func(m migration) ([]upgradeIndex, bool) {
 		indexes := deferredPostgresIndexes(m)
-		if len(indexes) == 0 && m.pgChunk == nil {
+		return indexes, len(indexes) != 0 || m.pgChunk != nil || late[migrationVersion{m.component, m.version}]
+	}
+	// One read tells the console how many of them this start has to see
+	// finished (UpgradeProgress). The work does not depend on it.
+	counted := map[migrationVersion]func(){}
+	if recorded, err := recordedMigrations(ctx, db); err == nil {
+		for _, m := range pendingFor(ctx) {
+			key := migrationVersion{m.component, m.version}
+			if _, ok := deferred(m); ok && !recorded[key] {
+				counted[key] = TrackUpgradeWork(primary)
+			}
+		}
+	}
+	for _, m := range pendingFor(ctx) {
+		indexes, ok := deferred(m)
+		if !ok {
 			continue
 		}
 		for ctx.Err() == nil {
@@ -128,6 +157,9 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 				return
 			case <-timer.C:
 			}
+		}
+		if recordedNow := counted[migrationVersion{m.component, m.version}]; recordedNow != nil && ctx.Err() == nil {
+			recordedNow()
 		}
 	}
 }

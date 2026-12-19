@@ -960,10 +960,38 @@ export function transcodeHealth(v: unknown): HealthItem | null {
  * integrity (checked during maintenance, on demand, or after a restore) or, on a cluster, the shared
  * database's reachability. Damage links to Backups to restore. Null until
  * there is something to report.
+ *
+ * While an update finishes in the background the line says how far it is.
+ * It never replaces a line that reports a problem.
  */
 export function databaseHealth(v: unknown, now = new Date()): HealthItem | null {
-  const base = { id: "database" as const, label: t("Database"), href: "/maintenance/database" };
   if (!isPlainObject(v)) return null;
+  const item = databaseState(v, now);
+  const upgrade = isPlainObject(v.upgrade) ? v.upgrade : null;
+  if (!upgrade || (item && item.level !== "ok")) return item;
+  const steps = num(upgrade.steps);
+  const done = Math.min(num(upgrade.done), steps);
+  const counts = { done: formatNumber(done, 0), steps: formatNumber(steps, 0) };
+  return {
+    id: "database",
+    label: t("Database"),
+    href: item?.href ?? "/maintenance/database",
+    level: "ok",
+    statusLabel:
+      steps > 0 ? t("Finishing update · {done} of {steps}", counts) : t("Finishing update"),
+    summary:
+      steps > 0
+        ? t(
+            "Finishing the update in the background: {done} of {steps} steps done. Everything keeps working.",
+            counts,
+          )
+        : t("Finishing the update in the background. Everything keeps working."),
+    details: item ? [item.summary, ...item.details].filter(Boolean) : [],
+  };
+}
+
+function databaseState(v: Record<string, unknown>, now: Date): HealthItem | null {
+  const base = { id: "database" as const, label: t("Database"), href: "/maintenance/database" };
   if (v.clustered === true) {
     const held = num(v.held);
     if (v.state === "degraded")

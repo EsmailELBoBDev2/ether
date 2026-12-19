@@ -18,7 +18,25 @@ import (
 )
 
 const storedLexiconComponent = "catalog_stored_search_lexicon"
+
+// storedLexiconBatch is how many titles one online batch indexes: few
+// enough that the writer is held for tens of milliseconds.
 const storedLexiconBatch = 256
+
+// storedLexiconBulkBatch is the batch of a fill that holds the writer from
+// its first title to its last anyway: a restore and a bulk loader.
+//
+// The postings are stored in gram order and a fill walks the titles in key
+// order, so each batch inserts its postings (sorted, storedPostingsChanges)
+// across the whole of every gram-ordered index. A 256-title batch has about
+// 5,000 postings, far fewer than a large library's index has leaf pages, so
+// nearly every posting rewrote a page of its own: indexing 540,000 titles
+// wrote 35.7 GiB of WAL in 2,110 batches to build 2.9 GiB of rows and
+// indexes. A batch with more postings than the index has pages writes each
+// page once per batch instead: 3.0 GiB of WAL in 9 batches, in under a third
+// of the time. The price is sorting a batch's postings in memory, about
+// 2.4 KB a title (160 MiB for a full batch).
+const storedLexiconBulkBatch = 1 << 16
 
 const (
 	storedLexemeTable        = "catalog_search_lexemes"
@@ -289,7 +307,7 @@ func (c *Catalog) installSQLiteStoredLexiconChunk(ctx context.Context, tx *sql.T
 			return "", false, err
 		}
 	}
-	done, err := c.fillStoredLexiconBatch(ctx, tx, store.SQLite)
+	done, err := c.fillStoredLexiconBatch(ctx, tx, store.SQLite, storedLexiconBatch)
 	if err != nil || done {
 		return "", done, err
 	}
@@ -357,9 +375,11 @@ func installPostgresStoredLexicon(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
+// finishStoredLexicon fills the rest of the library in the caller's
+// transaction, which holds the writer until it is done.
 func (c *Catalog) finishStoredLexicon(ctx context.Context, tx *sql.Tx, dialect store.Dialect) error {
 	for {
-		done, err := c.fillStoredLexiconBatch(ctx, tx, dialect)
+		done, err := c.fillStoredLexiconBatch(ctx, tx, dialect, storedLexiconBulkBatch)
 		if err != nil || done {
 			return err
 		}
@@ -403,7 +423,7 @@ func BackfillSQLiteStoredSearch(ctx context.Context, db *sql.DB, writes []Stored
 		if err != nil {
 			return err
 		}
-		done, err := c.fillStoredLexiconBatch(ctx, tx, store.SQLite)
+		done, err := c.fillStoredLexiconBatch(ctx, tx, store.SQLite, storedLexiconBulkBatch)
 		if err != nil {
 			_ = tx.Rollback()
 			return err
@@ -465,10 +485,11 @@ func replaySQLiteLexemeWrites(ctx context.Context, db *sql.DB, writes []StoredSe
 	return tx.Commit()
 }
 
-// fillStoredLexiconBatch advances the progress row in the same transaction
-// as the lexical rows it published. The PostgreSQL worker commits between
-// calls, keeping a restart from discarding earlier work.
-func (c *Catalog) fillStoredLexiconBatch(ctx context.Context, tx *sql.Tx, dialect store.Dialect) (bool, error) {
+// fillStoredLexiconBatch indexes up to batch more titles and advances the
+// progress row in the same transaction as the lexical rows it published.
+// The PostgreSQL worker commits between calls, keeping a restart from
+// discarding earlier work.
+func (c *Catalog) fillStoredLexiconBatch(ctx context.Context, tx *sql.Tx, dialect store.Dialect, batch int) (bool, error) {
 	var last core.RatingKey
 	var pending int
 	if err := tx.QueryRowContext(ctx, "SELECT last_key,pending FROM catalog_search_lexicon_progress WHERE id=1").Scan(&last, &pending); err != nil {
@@ -480,7 +501,7 @@ func (c *Catalog) fillStoredLexiconBatch(ctx context.Context, tx *sql.Tx, dialec
 	var high core.RatingKey
 	err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(key),0) FROM (
 		SELECT t.key FROM catalog_titles t WHERE t.key>? ORDER BY t.key LIMIT ?
-	) AS next_keys`, last, storedLexiconBatch).Scan(&high)
+	) AS next_keys`, last, batch).Scan(&high)
 	if err != nil {
 		return false, err
 	}
@@ -507,8 +528,8 @@ func (c *Catalog) fillStoredLexiconBatch(ctx context.Context, tx *sql.Tx, dialec
 	if dialect == store.Postgres {
 		locked, collation = " FOR NO KEY UPDATE", postgresLexemeCollation
 	}
-	batch := "WITH wanted AS MATERIALIZED (SELECT t.key FROM catalog_titles t WHERE t.key>? AND t.key<=? ORDER BY t.key" + locked + ") "
-	if _, err := tx.ExecContext(ctx, batch+lexemeInsertSQL("t.key IN (SELECT key FROM wanted)", "a.key IN (SELECT key FROM wanted)", collation), last, high); err != nil {
+	wanted := "WITH wanted AS MATERIALIZED (SELECT t.key FROM catalog_titles t WHERE t.key>? AND t.key<=? ORDER BY t.key" + locked + ") "
+	if _, err := tx.ExecContext(ctx, wanted+lexemeInsertSQL("t.key IN (SELECT key FROM wanted)", "a.key IN (SELECT key FROM wanted)", collation), last, high); err != nil {
 		return false, err
 	}
 	// The same rows are locked until this transaction publishes their
@@ -611,7 +632,7 @@ func (c *Catalog) fillPostgresStoredLexicon(ctx context.Context) (bool, error) {
 	if err := store.LockKey(ctx, store.Postgres, tx, storedLexiconComponent); err != nil {
 		return false, err
 	}
-	done, err := c.fillStoredLexiconBatch(ctx, tx, store.Postgres)
+	done, err := c.fillStoredLexiconBatch(ctx, tx, store.Postgres, storedLexiconBatch)
 	if err != nil {
 		return false, err
 	}

@@ -227,6 +227,15 @@ func rebuildDerived(ctx context.Context, db *sql.DB, now time.Time, embyFacetRef
 		return err
 	}
 	personSearchTerms := `UPDATE catalog_person_names SET search_terms=` + namematch.SQLiteIndexExpression("name")
+	// The credit and title triggers also maintain the ranked person/title
+	// pairs used to establish visibility in people search.
+	personRank := []string{
+		`DELETE FROM catalog_person_title_rank`,
+		`INSERT INTO catalog_person_title_rank(person_tmdb,key,type,popularity)
+		SELECT DISTINCT cr.person_tmdb,t.key,t.type,t.popularity
+		FROM catalog_credits cr JOIN catalog_titles t ON t.key=cr.key
+		WHERE cr.person_tmdb>0 AND t.adult=0`,
+	}
 	for _, q := range []string{
 		// Per-series episode counts.
 		`DELETE FROM catalog_show_episodes`,
@@ -240,13 +249,8 @@ func rebuildDerived(ctx context.Context, db *sql.DB, now time.Time, embyFacetRef
 		`INSERT INTO catalog_person_names(person_tmdb,name,credits) SELECT person_tmdb, MAX(name), COUNT(*) FROM catalog_credits WHERE person_tmdb>0 GROUP BY person_tmdb`,
 		personSearchTerms,
 		`INSERT INTO catalog_person_names_fts(catalog_person_names_fts) VALUES('rebuild')`,
-		// The credit and title triggers also maintain the ranked person/title
-		// pairs used to establish visibility in people search.
-		`DELETE FROM catalog_person_title_rank`,
-		`INSERT INTO catalog_person_title_rank(person_tmdb,key,type,popularity)
-		SELECT DISTINCT cr.person_tmdb,t.key,t.type,t.popularity
-		FROM catalog_credits cr JOIN catalog_titles t ON t.key=cr.key
-		WHERE cr.person_tmdb>0 AND t.adult=0`,
+		personRank[0],
+		personRank[1],
 		`INSERT INTO catalog_alt_titles_fts(catalog_alt_titles_fts) VALUES('rebuild')`,
 		// The studio vocabulary and its search index.
 		`DELETE FROM catalog_studio_names`,
@@ -270,6 +274,12 @@ func rebuildDerived(ctx context.Context, db *sql.DB, now time.Time, embyFacetRef
 		// PostgreSQL generates search terms from the copied names. Keep
 		// the staging FTS rebuilds so later fixture writes can update them.
 		if postgresStaging && q == personSearchTerms {
+			continue
+		}
+		// A SQLite library rebuilds the ranked pairs with its counts below
+		// (RebuildLibraryCounts). Only the staging copy, whose counts leave
+		// them out, builds them here; doing both built them twice.
+		if !postgresStaging && slices.Contains(personRank, q) {
 			continue
 		}
 		if _, err := db.ExecContext(ctx, q); err != nil {

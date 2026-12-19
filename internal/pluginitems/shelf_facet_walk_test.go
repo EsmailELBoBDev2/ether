@@ -11,6 +11,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
+	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -38,9 +39,7 @@ import (
 // the threshold out of reach (the facet driver). A page that walks takes the
 // same number of statements at both sizes.
 func TestShelfFacetWalkMatchesExactPredicate(t *testing.T) {
-	prevMin := largeFacetMinMatches
-	largeFacetMinMatches = 50
-	t.Cleanup(func() { largeFacetMinMatches = prevMin; shelfFacetWalkSeen = nil })
+	t.Cleanup(func() { shelfFacetWalkSeen = nil })
 
 	base := shelfWalkBase
 	statements := map[string]int64{}
@@ -455,9 +454,7 @@ func (w *shelfWalk) compare(state string, ready bool) {
 			} else {
 				walked = w.readAll(name, q, true)
 			}
-			largeFacetMinMatches = math.MaxInt32
-			exact := w.readAll(name+" (facet driver)", q, false)
-			largeFacetMinMatches = 50
+			exact := readOnFacetDriver(func() []string { return w.readAll(name+" (facet driver)", q, false) })
 			if len(exact) == 0 {
 				t.Fatalf("%s: shows nothing", name)
 			}
@@ -466,6 +463,15 @@ func (w *shelfWalk) compare(state string, ready bool) {
 	}
 	w.compareBatch(state)
 	w.compareExcluded(state)
+}
+
+// readOnFacetDriver runs read with the order walk out of reach, so every page
+// reads the items with the value and sorts them: the exact predicate.
+func readOnFacetDriver[T any](read func() T) T {
+	prev := shelfFacetWalkProbeCost
+	shelfFacetWalkProbeCost = math.MaxInt32
+	defer func() { shelfFacetWalkProbeCost = prev }()
+	return read()
 }
 
 func (w *shelfWalk) readAllUnchecked(q BrowseQuery) []string {
@@ -618,5 +624,101 @@ func (w *shelfWalk) compareExcluded(state string) {
 		} else if page.Total != len(c.want) {
 			t.Fatalf("%s: total %d, want %d", name, page.Total, len(c.want))
 		}
+	}
+}
+
+// TestShelfFacetWalkSweepMusicShelves reads the genre shelves of the route
+// sweep's music library (installPerfMatrixVelaCatalogue in internal/app):
+// one level, a single-valued genre, every track released the same day, and
+// the newest releases of each genre, 20 to a shelf, read as one batch while
+// nobody has published a policy. The small library holds 100 Drama tracks;
+// the large one keeps them and adds 900 Classical tracks.
+//
+// Classical is on nine tracks in ten, but on fewer than a thousand. Its
+// shelf must walk the release order and read about a page rather than all
+// 900 tracks. Drama keeps the facet driver at both sizes, where it reads
+// the same 100 tracks. Every shelf shows the page of the exact predicate,
+// and the same page the facet driver reads.
+func TestShelfFacetWalkSweepMusicShelves(t *testing.T) {
+	t.Cleanup(func() { shelfFacetWalkSeen = nil })
+	const drama = 100
+	genre := func(n int) string {
+		if n < drama {
+			return "Drama"
+		}
+		return "Classical"
+	}
+	for _, size := range []int{drama, 10 * drama} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			decl := shelfGuardDecl()
+			decl.Fields = []plugins.KindField{{Key: "genre", Type: "string", Label: "Genre", Indexed: true}}
+			decl.Browse.Facets = []string{"genre"}
+			g := openShelfGuard(t, nil, decl)
+			walks := 0
+			shelfFacetWalkSeen = func() { walks++ }
+			for start := 0; start < size; start += 100 {
+				items := make([]core.KindItem, 0, 100)
+				for n := start; n < min(start+100, size); n++ {
+					items = append(items, core.KindItem{
+						ID: shelfGuardID(n), Level: "film", Title: fmt.Sprintf("Track %04d", n), Playable: true,
+						Released: shelfGuardStart, Fields: map[string]json.RawMessage{"genre": rawJSON(t, genre(n))},
+					})
+				}
+				g.upsert(items)
+			}
+			viewer := g.viewer()
+
+			// The largest genre leads the row.
+			values := []string{"Drama"}
+			if size > drama {
+				values = []string{"Classical", "Drama"}
+			}
+			queries := make([]BrowseQuery, len(values))
+			for i, value := range values {
+				queries[i] = g.facet(g.query(viewer, libraryfilter.PluginTitlePolicy{}, "released"), "genre", value)
+			}
+			for _, q := range queries {
+				if plan, _ := g.statements(q); plan.shelfAdmission.served {
+					t.Fatal("the shelf index serves a policy nobody published")
+				}
+			}
+			walks = 0
+			pages, err := g.s.BrowseBatch(g.ctx, queries)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantWalks := 0
+			if size > drama {
+				wantWalks = 1 // Classical
+			}
+			if walks != wantWalks {
+				t.Fatalf("%d shelves walked the release order, want %d", walks, wantWalks)
+			}
+			driver := readOnFacetDriver(func() []BrowsePage {
+				pages, err := g.s.BrowseBatch(g.ctx, queries)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return pages
+			})
+			for i, value := range values {
+				// One release date: the page is the first refs in order.
+				var want []string
+				for n := range size {
+					if genre(n) == value {
+						want = append(want, string(shelfGuardRef(n)))
+					}
+				}
+				slices.Sort(want)
+				more := len(want) > shelfGuardPage
+				want = want[:min(len(want), shelfGuardPage)]
+				name := fmt.Sprintf("%d tracks, %s", size, value)
+				requireSameRefs(t, name, shelfWalkItemRefs(t, pages[i].Items), want)
+				requireSameRefs(t, name+" (facet driver)", shelfWalkItemRefs(t, driver[i].Items), want)
+				if (pages[i].NextCursor != "") != more {
+					t.Fatalf("%s: next cursor %q, want one=%t", name, pages[i].NextCursor, more)
+				}
+			}
+		})
 	}
 }

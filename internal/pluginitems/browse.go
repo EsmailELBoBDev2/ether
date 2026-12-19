@@ -1240,6 +1240,11 @@ func isSingleValuedTextType(ftype string) bool {
 // that checks its facet on the library's order walk.
 var shelfFacetWalkSeen func()
 
+// shelfFacetWalkProbeCost is what one item the order walk passes costs
+// against one item the facet driver reads, the weight of #682's rule.
+// Package var so a test can keep every page on the facet driver.
+var shelfFacetWalkProbeCost int64 = 8
+
 // shelfFacetWalksOrder decides how a shelf page reads a positive text facet
 // when the shelf index does not serve the page: the policy is still being
 // built, the library has items waiting to be indexed, or no posting list
@@ -1252,6 +1257,12 @@ var shelfFacetWalkSeen func()
 // the same when the library grows by the same mix. The exact tally picks the
 // cheaper read, with the same rule the unrestricted browse uses for #682.
 // Both reads apply the same predicate, so the page is the same either way.
+//
+// The rule has no floor on the number of items with the value. A floor keeps
+// the facet driver on every value under it, so that read grows with the
+// library until the value reaches the floor: a value on 900 of 1,000 items
+// read all 900 to show 20. The rule alone already keeps a rare value, or a
+// small library, on the facet driver, where the driver reads less.
 //
 // Only a page the order index serves on its own is walked: the first page or
 // a cursor page of an ordered library listing, with no total to count. A
@@ -1281,10 +1292,10 @@ func shelfFacetWalksOrder(q BrowseQuery, clauses []browseFacetClause, driverIdx 
 		matches = max(matches, tally.textCounts[browseTextTallyKey{field: dc.key, val: v}])
 	}
 	items := int64(tally.libTotal)
-	if matches < largeFacetMinMatches || items <= 0 {
+	if matches <= 0 || items <= 0 {
 		return false
 	}
-	return int64(matches)*int64(matches) >= items*int64(limit+1)*8
+	return int64(matches)*int64(matches) >= items*int64(limit+1)*shelfFacetWalkProbeCost
 }
 
 func shouldDriveFacetFromSortIndex(tally browseTallyInfo, col, kind string, desc, defaultDesc bool, level string, levels []string, anyLevel bool, limit int) bool {

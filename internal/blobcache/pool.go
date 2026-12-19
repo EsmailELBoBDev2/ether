@@ -670,7 +670,7 @@ func (c *Cache) AccountedBytes() int64 {
 
 func (c *Cache) FileUsage() (int64, int64, error) {
 	var retained, reserved int64
-	err := c.WithAllocation(func(accounted, unwritten int64, _ segcache.FileCandidates) error {
+	err := c.WithAllocation(context.Background(), func(accounted, unwritten int64, _ segcache.FileCandidates) error {
 		retained, reserved = accounted-unwritten, unwritten
 		return nil
 	})
@@ -690,15 +690,21 @@ func (c *Cache) usage() (accounted, reserved int64) {
 	return
 }
 
-func (c *Cache) WithAllocation(fn func(int64, int64, segcache.FileCandidates) error) error {
-	unlock, err := c.lockPool(context.Background())
+func (c *Cache) WithAllocation(ctx context.Context, fn func(int64, int64, segcache.FileCandidates) error) error {
+	return c.runEvictionPasses(ctx, segcache.ErrPoolFull, func(pass *evictionPass) error {
+		return c.withAllocation(ctx, fn, pass)
+	})
+}
+
+func (c *Cache) withAllocation(ctx context.Context, fn func(int64, int64, segcache.FileCandidates) error, pass *evictionPass) error {
+	unlock, err := c.lockPool(ctx)
 	if err != nil {
 		return err
 	}
 	defer unlock()
 	if !c.options.Shared {
 		a, r := c.usage()
-		return fn(a, r, c.fileCandidates)
+		return fn(a, r, pass.fileCandidates)
 	}
 	// In steady-state, segment fills require one small counter read regardless
 	// of the number of indexed items or libraries on the volume.
@@ -709,7 +715,7 @@ func (c *Cache) WithAllocation(fn func(int64, int64, segcache.FileCandidates) er
 				if err := c.refreshForMutation(); err != nil {
 					return nil, err
 				}
-				return c.fileCandidates()
+				return pass.fileCandidates()
 			})
 		}
 	} else if !os.IsNotExist(err) {
@@ -739,51 +745,8 @@ func (c *Cache) WithAllocation(fn func(int64, int64, segcache.FileCandidates) er
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}
-		return c.fileCandidates()
+		return pass.fileCandidates()
 	})
-}
-
-// fileCandidates snapshots only when an admission needs eviction. Callers
-// retain the allocation lock while merging these entries with segment ages.
-func (c *Cache) fileCandidates() ([]segcache.FileCandidate, error) {
-	return c.fileCandidatesExcept(nil, "")
-}
-
-// An unknown digest may match any completed blob in its namespace.
-func (c *Cache) fileCandidatesExcept(protect *Namespace, digest string) ([]segcache.FileCandidate, error) {
-	var candidates []segcache.FileCandidate
-	for _, n := range c.listNamespaces() {
-		n.mu.Lock()
-		busy := n.busyReadersLocked()
-		for h, e := range n.blobs {
-			if (n == protect && (digest == "" || h == digest)) || fileDisposition(e, busy[h]) != fileIdle || e.Size == 0 {
-				continue
-			}
-			candidates = append(candidates, segcache.FileCandidate{LastUsed: time.Unix(0, e.LastOpen), Evict: func() (int64, error) {
-				n.mu.Lock()
-				size, err := n.removeFileLocked(h)
-				n.mu.Unlock()
-				if errors.Is(err, ErrFileInUse) || errors.Is(err, ErrNotFound) {
-					return 0, nil
-				}
-				if err != nil {
-					return 0, err
-				}
-				return size, n.saveIndex()
-			}})
-		}
-		for id, pe := range n.partials {
-			if n.partialDispositionLocked(id) != fileIdle {
-				continue
-			}
-			candidates = append(candidates, segcache.FileCandidate{LastUsed: time.Unix(0, pe.UpdatedAt), Evict: func() (int64, error) {
-				return n.evictPartial(id), nil
-			}})
-		}
-		n.mu.Unlock()
-	}
-	sort.Slice(candidates, func(i, j int) bool { return candidates[i].LastUsed.Before(candidates[j].LastUsed) })
-	return candidates, nil
 }
 
 func (n *Namespace) applyQuotaLocked() {
@@ -870,7 +833,7 @@ func (n *Namespace) putUnified(ctx context.Context, key string, r io.Reader, siz
 			_ = p.Discard()
 		}
 	}()
-	if err = p.Reserve(size); err != nil {
+	if err = p.Reserve(ctx, size); err != nil {
 		return "", err
 	}
 	var src io.Reader = &ctxReader{ctx, r}
@@ -879,7 +842,7 @@ func (n *Namespace) putUnified(ctx context.Context, key string, r io.Reader, siz
 		// is noticed. Reserve rejected impossible sizes before they reach here.
 		src = &boundedUploadReader{ctx: ctx, r: r, left: size}
 	}
-	stat, err := copyWithDigests(p, src)
+	stat, err := copyWithDigests(p.Writer(ctx), src)
 	if err != nil {
 		return "", err
 	}

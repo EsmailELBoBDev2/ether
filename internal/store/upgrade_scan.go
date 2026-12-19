@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/livestat"
 )
 
 // RunUpgradeIO runs on a disposable thread. Returning without unlocking it
@@ -54,7 +56,7 @@ func CheckUpgrade(ctx context.Context, db *sql.DB, path string, busy func() bool
 	scan, cancel := context.WithCancel(ctx)
 	defer cancel()
 	startSize := int64(0)
-	if info, err := os.Stat(path + "-wal"); err == nil {
+	if info, err := livestat.Stat(path + "-wal"); err == nil {
 		startSize = info.Size()
 	}
 	done := make(chan struct{})
@@ -74,7 +76,7 @@ func CheckUpgrade(ctx context.Context, db *sql.DB, path string, busy func() bool
 					return
 				}
 				if wal {
-					if info, err := os.Stat(path + "-wal"); err == nil && info.Size() > startSize+activeWALLimit {
+					if info, err := livestat.Stat(path + "-wal"); err == nil && info.Size() > startSize+activeWALLimit {
 						cancel()
 						return
 					}

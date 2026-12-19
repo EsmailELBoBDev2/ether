@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/livestat"
 	"github.com/braedonsaunders/ether/internal/schedule"
 )
 
@@ -171,7 +172,7 @@ func walLargerThan(ctx context.Context, db *sql.DB, limit int64) (bool, error) {
 	if err != nil || path == "" {
 		return false, err
 	}
-	st, err := os.Stat(path + "-wal")
+	st, err := livestat.Stat(path + "-wal")
 	if os.IsNotExist(err) {
 		return false, nil
 	}
@@ -282,7 +283,7 @@ func TruncateWAL(ctx context.Context, db *sql.DB, wait time.Duration) (bool, err
 	if err := db.QueryRowContext(ctx, `PRAGMA database_list`).Scan(&seq, &name, &path); err != nil || path == "" {
 		return false, err
 	}
-	st, err := os.Stat(path + "-wal")
+	st, err := livestat.Stat(path + "-wal")
 	if err != nil || st.Size() <= journalSizeLimit {
 		return false, nil
 	}

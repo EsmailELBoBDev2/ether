@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/segcache"
 )
@@ -22,28 +21,10 @@ func TestDiskProblemsSeparateReclaimableCacheAndDataPressure(t *testing.T) {
 	if err := cache.Put("release", 0, make([]byte, 100)); err != nil {
 		t.Fatal(err)
 	}
-	a.cache = cache
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		cache.RunAccounting(ctx)
-	}()
-	defer func() { cancel(); <-done }()
-
-	deadline := time.After(2 * time.Second)
-	tick := time.NewTicker(time.Millisecond)
-	defer tick.Stop()
-	for {
-		if _, err := cache.SegmentDiskSpace(false); err == nil {
-			break
-		}
-		select {
-		case <-tick.C:
-		case <-deadline:
-			t.Fatal("segment accounting did not finish")
-		}
+	if err := cache.Account(context.Background()); err != nil {
+		t.Fatal(err)
 	}
+	a.cache = cache
 
 	h := a.ensureSystemEvents()
 	free := int64(150)
@@ -90,28 +71,10 @@ func TestCheckDiskSpaceReclaimsFreshWithinFloorWindow(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	a.cache = cache
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		cache.RunAccounting(ctx)
-	}()
-	defer func() { cancel(); <-done }()
-
-	deadline := time.After(2 * time.Second)
-	tick := time.NewTicker(time.Millisecond)
-	defer tick.Stop()
-	for {
-		if _, err := cache.SegmentDiskSpace(false); err == nil {
-			break
-		}
-		select {
-		case <-tick.C:
-		case <-deadline:
-			t.Fatal("segment accounting did not finish")
-		}
+	if err := cache.Account(context.Background()); err != nil {
+		t.Fatal(err)
 	}
+	a.cache = cache
 
 	const total = int64(10000) // floor: 500 bytes
 	var other atomic.Int64

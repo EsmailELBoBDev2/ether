@@ -272,14 +272,9 @@ func (c *posterCache) lockDiskSpaceWith(usage segcache.DiskUsageFunc) (int64, bo
 }
 
 // TrimDiskSpace reuses write-time eviction when the volume needs the
-// reserve back even though no new posters are being generated.
-func (s *Service) TrimDiskSpace() {
-	s.TrimDiskSpaceWith(nil)
-}
-
-// TrimDiskSpaceWith reclaims the reserve using usage to sample the volume,
-// falling back to the cache's own volume stat when usage is nil.
-func (s *Service) TrimDiskSpaceWith(usage segcache.DiskUsageFunc) {
+// reserve back even though no new posters are being generated, falling back
+// to the cache's own volume stat when usage is nil.
+func (s *Service) TrimDiskSpace(usage segcache.DiskUsageFunc) {
 	c := s.generated
 	if c.dir == "" {
 		return

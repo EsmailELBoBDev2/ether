@@ -83,7 +83,7 @@ func (a *App) checkDiskSpace() {
 				return cacheDiskSpace{reclaimable: bytes}, nil
 			})
 			v.trim = append(v.trim, func() {
-				a.overlays.TrimDiskSpaceWith(func() (int64, int64, error) { return h.diskFunc(postersDir) })
+				a.overlays.TrimDiskSpace(func() (int64, int64, error) { return h.diskFunc(postersDir) })
 			})
 		}
 	}

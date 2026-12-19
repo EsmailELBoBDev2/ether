@@ -61,6 +61,19 @@ func (a *App) runUpgradeWork(ctx context.Context) {
 	}
 }
 
+// serveOnlineWork runs size-proportional writes (derived-table backfills,
+// row upgrades) once the front door is open. Nothing submitted earlier ran.
+func (a *App) serveOnlineWork(ctx context.Context) {
+	if a.db == nil {
+		return
+	}
+	store.ServeOnlineWork(ctx, a.db, func(work string, err error) {
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, store.ErrWriteGateBusy) {
+			a.log.Warn("database: will retry online work", "work", work, "err", err)
+		}
+	})
+}
+
 func (a *App) waitUpgradeIdle(ctx context.Context) bool {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()

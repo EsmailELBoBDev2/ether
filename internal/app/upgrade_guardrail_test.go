@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -239,16 +238,22 @@ func TestOnlineUpgradeMatchesOfflineUpgrade(t *testing.T) {
 	}
 	defer offline.Close()
 
-	onlineApplied, err := store.AppliedMigrations(ctx, online)
-	if err != nil {
-		t.Fatal(err)
+	// Every migration is recorded by both, and no cursor is left over for
+	// a restart to continue from.
+	const receipts = `SELECT component||'/'||version FROM schema_migrations ORDER BY component,version`
+	onlineApplied, offlineApplied := strings.Fields(queryLines(t, online, receipts)), strings.Fields(queryLines(t, offline, receipts))
+	for _, receipt := range offlineApplied {
+		if !slices.Contains(onlineApplied, receipt) {
+			t.Errorf("the online upgrade did not record %s", strings.TrimSuffix(receipt, "|"))
+		}
 	}
-	offlineApplied, err := store.AppliedMigrations(ctx, offline)
-	if err != nil {
-		t.Fatal(err)
+	for _, receipt := range onlineApplied {
+		if !slices.Contains(offlineApplied, receipt) {
+			t.Errorf("only the online upgrade recorded %s", strings.TrimSuffix(receipt, "|"))
+		}
 	}
-	if !reflect.DeepEqual(onlineApplied, offlineApplied) {
-		t.Errorf("recorded migrations differ:\nonline  %v\noffline %v", onlineApplied, offlineApplied)
+	if cursors := queryLines(t, online, `SELECT component||'/'||version FROM schema_migration_progress ORDER BY component,version`); cursors != "" {
+		t.Errorf("the finished online upgrade left cursors behind:\n%s", cursors)
 	}
 
 	onlineSchema, offlineSchema := upgradedSchema(t, online), upgradedSchema(t, offline)

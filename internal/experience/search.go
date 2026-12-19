@@ -355,6 +355,14 @@ func (s Search) naturalTitles(ctx context.Context, viewer *core.User, query stri
 	return s.visibleCandidates(ctx, viewer, items, allowed)
 }
 
+// searchWindowLimit bounds how far the candidate reader fetches past the
+// requested page so policy filtering (restrictions, availability, inherited
+// series rules) can still fill the page: candidates are filtered before the
+// limit is applied, and a short page backfills with a wider fetch up to this
+// bound. The indexed path applies admission in SQL before its page cut and
+// does not need it; this bound serves the shared Catalog reader.
+const searchWindowLimit = 1000
+
 func (s Search) findTitles(ctx context.Context, viewer *core.User, query string, types []core.MediaType, limit int) ([]core.Title, error) {
 	ctx, cancel := frontend.SearchBudget(ctx)
 	defer cancel()
@@ -390,19 +398,38 @@ func (s Search) findTitles(ctx context.Context, viewer *core.User, query string,
 		return filtered[:min(want, len(filtered))], nil
 	}
 	unrestricted := s.Unrestricted != nil && s.Unrestricted(viewer)
+	localCards := core.SearchLocalOnly(ctx) && core.SearchSummaryFacts(ctx)
+	shortOwnerCards := localCards && viewer != nil && viewer.IsOwner && core.IsShortSearch(query)
 	type titleRead struct {
 		items []core.Title
 		err   error
 	}
+	var partial atomic.Pointer[[]core.Title]
 	catalogue := frontend.StartSearchRead(ctx, func(ctx context.Context) titleRead {
-		raw, err := s.Catalog(ctx, query, types, want)
-		if err != nil {
-			return titleRead{err: err}
+		fetch := want
+		if !unrestricted && !externalID && !shortOwnerCards && want < searchWindowLimit {
+			// Fill after policy for consumers of the shared candidate reader.
+			fetch = min(want*3, searchWindowLimit)
 		}
-		if unrestricted {
-			return titleRead{items: s.filterCandidates(ctx, viewer, raw, allowed, false)}
+		var visible []core.Title
+		for {
+			raw, err := s.Catalog(ctx, query, types, fetch)
+			if err != nil {
+				return titleRead{visible, err}
+			}
+			if unrestricted {
+				return titleRead{items: s.filterCandidates(ctx, viewer, raw, allowed, false)}
+			}
+			visible = s.visibleCandidates(ctx, viewer, raw, allowed)
+			if externalID || localCards || len(visible) >= want || len(raw) < fetch ||
+				fetch >= searchWindowLimit || ctx.Err() != nil {
+				return titleRead{items: visible}
+			}
+			// A slower retry must not discard the results already admitted.
+			page := visible
+			partial.Store(&page)
+			fetch = min(fetch*2, searchWindowLimit)
 		}
-		return titleRead{items: s.visibleCandidates(ctx, viewer, raw, allowed)}
 	})
 	var people <-chan titleRead
 	if !externalID && s.PeopleTitles != nil {
@@ -412,6 +439,11 @@ func (s Search) findTitles(ctx context.Context, viewer *core.User, query string,
 		})
 	}
 	local := frontend.ReadSearchResult(ctx, catalogue)
+	if len(local.items) == 0 && ctx.Err() != nil {
+		if page := partial.Load(); page != nil {
+			local.items = *page
+		}
+	}
 	var credited titleRead
 	if people != nil {
 		credited = frontend.ReadSearchResult(ctx, people)

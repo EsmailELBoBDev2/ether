@@ -232,7 +232,10 @@ func (s *Service) shelfAdmissionForBrowse(ctx context.Context, q BrowseQuery, ra
 	if err != nil || !index.ready {
 		return none, err
 	}
-	if every && index.plan.Levels != nil {
+	// A collection view has an entry for each of its members, whatever the
+	// member's level. A library has entries at the levels of its plan.
+	collection := q.CollectionID > 0
+	if every && index.plan.Levels != nil && !collection {
 		return none, nil // the plan leaves levels out
 	}
 	scope, ok := shelfScope(rank.Decl, d, q)
@@ -261,11 +264,10 @@ func (s *Service) shelfAdmissionForBrowse(ctx context.Context, q BrowseQuery, ra
 		appendBrowseClauseSQL(&bound, &read.boundArgs, clause, nil, d == store.Postgres)
 		read.bound += strings.ReplaceAll(bound.String(), "i.released", "a.released")
 	}
-	collection := q.CollectionID > 0
 	entryIndex, part, ordered := shelfEntryIndex(col, desc, collection)
 	switch {
 	case ordered && !selective:
-		if index.planSince > index.built || !every && !index.plan.covers(wanted) {
+		if index.planSince > index.built || !collection && !every && !index.plan.covers(wanted) {
 			return none, nil
 		}
 		read.index, read.part = entryIndex, part

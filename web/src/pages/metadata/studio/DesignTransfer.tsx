@@ -1,4 +1,4 @@
-import { Button, Input, Textarea } from "@braedonsaunders/appkit-ui";
+import { Button, Input, Select, Textarea } from "@braedonsaunders/appkit-ui";
 import { useEffect, useId, useRef, useState } from "react";
 import { Drawer } from "../../../components/Drawer";
 import { t } from "../../../i18n";
@@ -218,21 +218,21 @@ export function DesignImportDrawer({
             <label htmlFor={libraryID} className="text-sm font-medium">
               {t("Source library")}
             </label>
-            <select
+            <Select
               id={libraryID}
-              className="w-full rounded-md border border-line bg-surface px-3 py-2 text-sm text-fg"
+              sheetTitle={t("Source library")}
               value={source}
-              onChange={(event) => setSource(event.target.value)}
+              onChange={(event) => setSource(event.currentTarget.value)}
             >
               {libraries.map((library, index) => (
-                <option key={index} value={index}>
+                <option key={index} value={String(index)}>
                   {library.name}
                 </option>
               ))}
               {reviewed?.report?.length ? (
                 <option value="file">{t("Overlays outside libraries")}</option>
               ) : null}
-            </select>
+            </Select>
           </div>
         ) : null}
         {result && kometa ? (

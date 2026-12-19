@@ -823,11 +823,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 				allowedSecs = append(allowedSecs, sec)
 			}
 		}
-		dirs := make([]string, 0, len(allowedSecs))
-		for _, sec := range allowedSecs {
-			dirs = append(dirs, strconv.Itoa(sec.ID))
-		}
-		rawDir, pinned = strings.Join(dirs, ","), ""
+		pinned = ""
 		wantPlaylists = true
 	}
 	suggestionSlots := s.pageUsesSuggestionSlots(ctx, pr, "home")

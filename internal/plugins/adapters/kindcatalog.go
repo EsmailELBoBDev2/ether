@@ -3817,8 +3817,6 @@ func searchLevelMatchesRole(title core.Title, role string) bool {
 	return role == "" || strings.EqualFold(string(title.MediaRole), role) || strings.EqualFold(title.KindLevel, role)
 }
 
-func searchWords(s string) []string { return core.FoldSearchWords(s) }
-
 func scorePluginSearchHit(t core.Title, raw core.KindItem, query string) float64 {
 	base, exact := pluginitems.TitleSearchScore(t.Title, t.SortTitle, query, t.Popularity)
 	// On exact title matches in music libraries, prefer studio albums and

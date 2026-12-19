@@ -1492,10 +1492,6 @@ func (c condition) sqlMode(d store.Dialect, probe bool) (string, []any) {
 	}
 }
 
-func (c condition) knownSQL() string {
-	return c.knownSQLMode(false)
-}
-
 func (c condition) knownSQLMode(probe bool) string {
 	if c.predicate != nil || c.libraryID != 0 {
 		return "1=1"

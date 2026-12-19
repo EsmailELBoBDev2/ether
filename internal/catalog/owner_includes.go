@@ -169,12 +169,9 @@ func (c *Catalog) OwnerIncluded(ctx context.Context, key core.RatingKey) (bool, 
 	return true, nil
 }
 
-// policySQLShown keeps visible rows and includes the owner's overrides where
-// they apply. A typed browse exposes just that media type's indexed rules.
-func (c *Catalog) policySQLShown(f core.Filter, policy *libraryfilter.Filter) (string, []any) {
-	return c.policySQLShownMode(f, policy, false)
-}
-
+// policySQLShownMode keeps visible rows and includes the owner's overrides
+// where they apply. A typed browse exposes just that media type's indexed
+// rules. probe narrows the policy to its index-only membership form.
 func (c *Catalog) policySQLShownMode(f core.Filter, policy *libraryfilter.Filter, probe bool) (string, []any) {
 	policy = policy.ForDialect(store.DialectOf(c.db))
 	if probe {

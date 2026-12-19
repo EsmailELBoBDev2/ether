@@ -72,6 +72,19 @@ type writeGate struct {
 	// work counts the pages each statement reads while a test accounts for
 	// the work an open does (see sqlite_work.go).
 	work atomic.Pointer[sqliteWork]
+
+	// The WAL budget of background writers (see wal_hold.go). walPath is
+	// the database file's WAL, empty for a gate with no file. walHold is
+	// closed when held background turns resume, nil while they run;
+	// walHolding mirrors it for callers without mu. walKick wakes the
+	// reclaimer, which runs while reclaiming is set.
+	holderBackground bool
+	walPath          string
+	walBudget        atomic.Int64
+	walHold          chan struct{}
+	walHolding       atomic.Bool
+	walKick          chan struct{}
+	reclaiming       bool
 }
 
 // queueWaitLocked is how long a new writer waits for the gate: the plain
@@ -213,7 +226,9 @@ func gateFor(dsn string) *writeGate {
 	defer gatesMu.Unlock()
 	g := gates[path]
 	if g == nil {
-		g = &writeGate{slot: make(chan struct{}, 1), bg: make(chan struct{}, backgroundWriters)}
+		g = &writeGate{slot: make(chan struct{}, 1), bg: make(chan struct{}, backgroundWriters),
+			walPath: walPathOf(path), walKick: make(chan struct{}, 1)}
+		g.walBudget.Store(journalSizeLimit)
 		gates[path] = g
 	}
 	return g
@@ -359,7 +374,7 @@ func (g *writeGate) tryAcquire() bool {
 	taken := g.takeSlotLocked()
 	g.mu.Unlock()
 	if taken {
-		g.held(nil)
+		g.held(nil, false)
 	}
 	return taken
 }
@@ -372,9 +387,11 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 	lowPriority := ctx.Value(sqliteBackgroundWriterKey{}) != nil
 	yield, _ := ctx.Value(sqliteYieldIndexKey{}).(context.CancelCauseFunc)
 	g.mu.Lock()
-	if g.takeSlotLocked() {
+	// While the WAL is over its budget a background writer queues even at
+	// a free gate: only the release that finds it truncated lets one go.
+	if !(lowPriority && g.walHold != nil) && g.takeSlotLocked() {
 		g.mu.Unlock()
-		g.held(yield)
+		g.held(yield, lowPriority)
 		return nil
 	}
 	if ctx.Value(noSQLiteWriterWaitKey{}) != nil {
@@ -427,7 +444,7 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 			if err := ctx.Err(); err != nil {
 				return writerWaitError(err)
 			}
-			g.held(yield)
+			g.held(yield, lowPriority)
 			wait := time.Since(start)
 			args := []any{"wait", wait}
 			if prior != "" && !priorStart.IsZero() {
@@ -460,10 +477,11 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 	}
 }
 
-// handoffLocked runs after a release or a canceled reservation.
+// handoffLocked runs after a release or a canceled reservation. Background
+// writers get no turn while background turns are held for the WAL.
 func (g *writeGate) handoffLocked() {
 	queue := &g.foreground
-	if g.background.Len() == 0 {
+	if g.background.Len() == 0 || g.walHold != nil {
 		g.foregroundThrough = 0
 	} else {
 		// Only the foreground writers already waiting at the start of
@@ -513,7 +531,7 @@ func (g *writeGate) yieldIndexLocked() {
 	}
 }
 
-func (g *writeGate) held(yield context.CancelCauseFunc) {
+func (g *writeGate) held(yield context.CancelCauseFunc, background bool) {
 	var pcs [32]uintptr
 	n := runtime.Callers(3, pcs[:])
 	frames := runtime.CallersFrames(pcs[:n])
@@ -541,7 +559,7 @@ func (g *writeGate) held(yield context.CancelCauseFunc) {
 	if g.foreground.Len() != 0 {
 		g.yieldIndexLocked()
 	}
-	g.holder, g.started = label, started
+	g.holder, g.started, g.holderBackground = label, started, background
 	g.watchdog = time.AfterFunc(writerStallThreshold, func() {
 		g.logStall(label, started, string(id), pcs[:n])
 	})
@@ -611,18 +629,38 @@ func (g *writeGate) extendHeld(until time.Time) {
 	g.mu.Unlock()
 }
 
-func (g *writeGate) release() {
+func (g *writeGate) release() { g.releaseTurn(true) }
+
+// releaseTurn ends the holder's turn. After a background writer's turn, and
+// while background turns are held, it measures the WAL before the next
+// writer goes: over its budget, background turns are held until a release
+// finds it within budget again (see wal_hold.go). wake tells the reclaimer
+// that a writer has finished. The reclaimer's own fenced truncate passes
+// false, so a truncate that a reader stopped does not run it again at once.
+func (g *writeGate) releaseTurn(wake bool) {
+	g.mu.Lock()
+	check := g.holderBackground || g.walHold != nil
+	g.mu.Unlock()
+	// The holder still has the turn: no writer of this process adds to the
+	// WAL between this measure and the handoff.
+	over := check && g.walPastBudget()
 	g.mu.Lock()
 	label, started := g.holder, g.started
 	if g.watchdog != nil {
 		g.watchdog.Stop()
 		g.watchdog = nil
 	}
-	g.holder, g.started = "", time.Time{}
+	g.holder, g.started, g.holderBackground = "", time.Time{}, false
 	g.yieldIndex = nil
 	g.pausedUntil = time.Time{}
+	if check {
+		g.holdBackgroundLocked(over)
+	}
 	g.handoffLocked()
 	g.mu.Unlock()
+	if wake && over {
+		g.kickReclaim()
+	}
 	if started.IsZero() {
 		return
 	}

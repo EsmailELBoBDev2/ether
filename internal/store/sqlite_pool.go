@@ -285,8 +285,10 @@ func (p *sqliteConns) dropLocked() {
 }
 
 // put takes a connection back from its holder. keep says it can serve
-// another checkout; otherwise it is closed.
+// another checkout; otherwise it is closed. Whatever the connection read has
+// ended, so a WAL that reader held may be truncated now (see wal_hold.go).
 func (p *sqliteConns) put(conn *sqliteConn, keep bool) error {
+	defer p.gate.kickReclaim()
 	now := time.Now()
 	p.mu.Lock()
 	if !keep || p.closed {
@@ -330,9 +332,16 @@ func (p *sqliteConns) closeIdle() {
 	}
 }
 
+func (p *sqliteConns) isClosed() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.closed
+}
+
 // close ends the pool. Idle connections are closed before it returns; one
 // that is still in use is closed when its checkout is.
 func (p *sqliteConns) close() error {
+	defer p.gate.kickReclaim()
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()

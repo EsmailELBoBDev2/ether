@@ -242,7 +242,10 @@ func tryReclaimWAL(ctx context.Context, conn *sql.Conn, version int64) (bool, er
 	if !gate.tryAcquire() {
 		return false, nil
 	}
-	defer gate.release()
+	// This release measures the WAL for held background turns (wal_hold.go)
+	// but does not wake the reclaimer: a truncate a reader stopped would
+	// otherwise run again at once.
+	defer gate.releaseTurn(false)
 	var current int64
 	if err := conn.QueryRowContext(ctx, `PRAGMA data_version`).Scan(&current); err != nil || version != current {
 		return false, err

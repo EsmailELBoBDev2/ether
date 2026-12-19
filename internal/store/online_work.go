@@ -222,9 +222,9 @@ func runOnlineStep(ctx context.Context, db *sql.DB, step OnlineStep) (bool, erro
 	if err != nil {
 		return false, err
 	}
-	// A long run of chunks must not leave the WAL to the next reader. The
-	// runtime checkpointer reports its own errors.
-	_ = CheckpointBulkWrite(ctx, db)
+	// The gate keeps a long run of chunks within the WAL budget: the
+	// release of a chunk that leaves the WAL over it holds the next
+	// background turn until the WAL is truncated (wal_hold.go).
 	return done, nil
 }
 

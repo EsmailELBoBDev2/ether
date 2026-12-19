@@ -608,3 +608,27 @@ func TestServerErrorsOpenOnlyAfterRepeats(t *testing.T) {
 		t.Fatalf("third repeat should open one server problem: %+v", page.Items)
 	}
 }
+
+// One Play can end two playback sessions at once (the support bundle's
+// "iPhone took 1990 seconds", 2 times in one second): each carries the same
+// start. It is one slow Play, so it alone never opens the problem.
+func TestSlowStartCountsOnePlayOnce(t *testing.T) {
+	s, c := newTestService(t, Options{})
+	ctx := t.Context()
+	device := Ref{ID: "iphone-1", Name: "iPhone"}
+	title := &TitleRef{Key: "204", Title: "Episode 4"}
+	request := c.t.Add(-40 * time.Second)
+	pictured := request.Add(30 * time.Second)
+	s.ObserveStart(ctx, device, nil, title, 30*time.Second, request, pictured, c.t)
+	s.ObserveStart(ctx, device, nil, title, 29*time.Second, request.Add(time.Second), pictured, c.t)
+	if page, err := s.List(ctx, Query{}); err != nil || len(page.Items) != 0 {
+		t.Fatalf("one slow Play opened %+v, err=%v", page, err)
+	}
+	c.t = c.t.Add(5 * time.Minute)
+	request = c.t.Add(-40 * time.Second)
+	s.ObserveStart(ctx, device, nil, title, 30*time.Second, request, request.Add(30*time.Second), c.t)
+	page, err := s.List(ctx, Query{})
+	if err != nil || len(page.Items) != 1 || page.Items[0].Occurrences != 2 || page.Items[0].Affected.Plays != 2 {
+		t.Fatalf("two slow Plays = %+v, err=%v", page, err)
+	}
+}

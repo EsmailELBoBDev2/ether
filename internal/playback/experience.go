@@ -262,9 +262,15 @@ func (e *experienceState) snapshot(now time.Time) *core.PlayExperience {
 	}
 	out := &core.PlayExperience{Requested: true, PausedOpen: e.pausedOpen && e.pictureAt.IsZero(), StartTime: -1, RequestedAt: e.requestedAt, NewPlayAt: e.newPlayAt, StartFailure: e.failure, StartupStalled: e.startupStalled, BufferEvents: e.events, Buffering: e.buffered}
 	if !e.pictureAt.IsZero() && e.failure == "" {
-		out.Pictured, out.PicturedAt, out.StartPaused = true, e.pictureAt, e.startPaused
+		paused := e.startPaused
+		if !e.pausedAt.IsZero() && e.pictureAt.After(e.pausedAt) {
+			// Media delivery (Jellyfin) or a redirect proved the picture
+			// while the player still reported its pre-picture pause.
+			paused += e.pictureAt.Sub(e.pausedAt)
+		}
+		out.Pictured, out.PicturedAt, out.StartPaused = true, e.pictureAt, paused
 		if !e.requestedAt.IsZero() {
-			out.StartTime = max(0, e.pictureAt.Sub(e.requestedAt)-e.startPaused)
+			out.StartTime = max(0, e.pictureAt.Sub(e.requestedAt)-paused)
 		}
 	}
 	if d, ok := e.explicitStall(now); ok {

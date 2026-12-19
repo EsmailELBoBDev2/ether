@@ -213,3 +213,49 @@ func TestStartupStallRequiresPlayingReportsAtTheStartingPosition(t *testing.T) {
 		t.Fatal("a play that had advanced was marked as a startup stall")
 	}
 }
+
+// A position-only client (Jellyfin, Emby, Silo) paused before its first
+// picture, for example an iPhone app sent to the background while loading,
+// sits paused for half an hour and then plays. The pause is the viewer's:
+// the start is the seconds spent loading, not a 33-minute start.
+func TestPositionStartTimeExcludesPrePicturePauses(t *testing.T) {
+	request := time.Unix(100, 0)
+	var e experienceState
+	e.noteRequest(request)
+	e.observe(request.Add(2*time.Second), false, 0, "playing")
+	e.observe(request.Add(5*time.Second), false, 0, "paused")
+	e.observe(request.Add(30*time.Minute), false, 0, "paused")
+	e.observe(request.Add(33*time.Minute), false, 0, "playing")
+	report := request.Add(33*time.Minute + 10*time.Second)
+	e.observe(report, false, 8*time.Second, "playing")
+	got := e.snapshot(report)
+	if !got.Pictured || got.PicturedAt != request.Add(33*time.Minute+2*time.Second) || got.StartTime != 7*time.Second {
+		t.Fatalf("start experience = %+v, want a 7 s start", got)
+	}
+}
+
+// A viewer stops a start before any picture and presses Play again on the
+// same title: the session is reused, but the start counts from the new Play.
+func TestNewPlayOnReusedSessionMeasuresItsOwnStart(t *testing.T) {
+	h := newHarness(t, []*fakeRelease{mkv("A", 100_000, time.Hour)}, []string{"A"})
+	first := h.prepare(owner, movieKey, "plex-tv")
+	h.clock.Advance(time.Second)
+	h.m.PlaybackProgress(owner.ID, "plex-tv", movieKey, 0, "buffering")
+	h.clock.Advance(20 * time.Second)
+	h.m.PlaybackProgress(owner.ID, "plex-tv", movieKey, 0, "stopped")
+	h.clock.Advance(30 * time.Second)
+	replay := h.clock.Now()
+	second := h.prepare(owner, movieKey, "plex-tv")
+	if second.ID != first.ID {
+		t.Fatalf("new Play opened session %s, want the stopped session %s reused", second.ID, first.ID)
+	}
+	h.clock.Advance(3 * time.Second)
+	h.m.PlaybackProgress(owner.ID, "plex-tv", movieKey, 0, "playing")
+	ps, ok := h.m.Session(second.ID)
+	if !ok || ps.Experience == nil {
+		t.Fatal("session has no experience")
+	}
+	if e := ps.Experience; !e.Pictured || e.StartTime != 3*time.Second || !e.RequestedAt.Equal(replay) || !e.NewPlayAt.Equal(replay) {
+		t.Fatalf("start experience = %+v, want 3 s from the new Play at %v", e, replay)
+	}
+}

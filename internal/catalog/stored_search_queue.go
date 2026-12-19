@@ -67,9 +67,12 @@ var sqliteSearchQueue = func() (q struct {
 		return " IN (SELECT q.key FROM temp.catalog_search_queued q WHERE q.kind='" + kind + "' AND q.id<=?1)"
 	}
 	// The batch drives each statement: its keys are probed in the lexeme
-	// and posting indexes that lead with the key.
-	const lexemes = "catalog_search_lexemes n INDEXED BY sqlite_autoindex_catalog_search_lexemes_1"
-	const postings = " INDEXED BY catalog_search_postings_key"
+	// and posting indexes that lead with the key. A connection rebuilds its
+	// keys without a live catalog, as the fill's SQLite callbacks do; both
+	// indexes are created with their tables and the tier swap leaves them.
+	c := &Catalog{}
+	lexemes := "catalog_search_lexemes n" + c.indexedBy("sqlite_autoindex_catalog_search_lexemes_1")
+	postings := c.indexedBy("catalog_search_postings_key")
 	const searchable = "t.adult=0 AND t.type IN ('movie','show','season','episode')"
 	q.claim = fmt.Sprintf(`SELECT COALESCE(MAX(id),0),COALESCE(SUM(kind='title'),0),
  COALESCE(SUM(kind='franchise'),0),COALESCE(SUM(kind='impact'),0)

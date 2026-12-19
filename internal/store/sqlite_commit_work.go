@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"time"
 )
 
 // SQLiteCommitWork is maintenance that triggers only queue while a
@@ -30,7 +31,7 @@ import (
 // maintenance. A statement outside a transaction runs in a savepoint with
 // its work. Work that fails rolls the write back.
 type SQLiteCommitWork struct {
-	// Name identifies the work in errors.
+	// Name identifies the work in errors and in query statistics.
 	Name string
 	// Setup installs the connection-local state the work needs (a TEMP
 	// table that takes this connection's queued keys, and the triggers
@@ -46,6 +47,9 @@ type SQLiteCommitWork struct {
 	Pending string
 	// Run performs the queued work and empties the queue.
 	Run func(ctx context.Context, conn SQLiteWorkConn) error
+
+	// entry is what a run is recorded as in query statistics.
+	entry string
 }
 
 // SQLiteWorkConn runs the statements of queued work on the connection
@@ -69,6 +73,7 @@ func RegisterSQLiteCommitWork(work SQLiteCommitWork) {
 	if work.Name == "" || work.Setup == nil || work.Pending == "" || work.Run == nil || len(work.Tables) == 0 {
 		panic("store: RegisterSQLiteCommitWork requires a name, setup, tables, pending query and run function")
 	}
+	work.entry = "commit work (" + work.Name + ")"
 	sqliteCommitWorks.Lock()
 	defer sqliteCommitWorks.Unlock()
 	sqliteCommitWorks.works = append(sqliteCommitWorks.works, &work)
@@ -246,7 +251,7 @@ func (c *stmtConn) commitWork(ctx context.Context) error {
 			if pass == sqliteCommitWorkPasses {
 				return fmt.Errorf("store: %s queued more work on each of %d passes", work.Name, pass)
 			}
-			if err := work.Run(ctx, sqliteWorkConn{c}); err != nil {
+			if err := c.runWork(ctx, work); err != nil {
 				return fmt.Errorf("store: %s: %w", work.Name, err)
 			}
 			ran = true
@@ -270,6 +275,24 @@ func (c *stmtConn) prepareWork(ctx context.Context, query string) (stmtHold, err
 		return stmtHold{}, err
 	}
 	return stmt.(stmtHold), nil
+}
+
+// runWork runs one kind of queued work. The caller's query statistics get
+// one entry for the run, with the time it took, as a trigger's work was
+// part of the statement that fired it. The work's own statements are left
+// out: they read the connection's queue tables, which no other connection
+// has, so a tool that plans a request's statements on a connection of its
+// own (the route sweep, the plan audit) could not plan them.
+func (c *stmtConn) runWork(ctx context.Context, work *SQLiteCommitWork) error {
+	rec := recorderFrom(ctx)
+	if rec == nil {
+		return work.Run(ctx, sqliteWorkConn{c})
+	}
+	start := time.Now()
+	open := trackStatement(rec, work.entry, start)
+	err := work.Run(DetachQueryStats(ctx), sqliteWorkConn{c})
+	finishStatement(rec, open, work.entry, 0, time.Since(start))
+	return err
 }
 
 // workPending asks whether the connection has queued work. It runs before

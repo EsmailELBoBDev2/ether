@@ -337,7 +337,6 @@ type session struct {
 	timelineEnabled       bool
 	firstMediaRequestSeen bool
 	timelineStalls        int
-	timelineStalled       bool
 	timelineDecided       bool
 	timelineDecision      core.DecisionKind
 	timelineReason        string

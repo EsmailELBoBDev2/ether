@@ -197,10 +197,14 @@ func (s *Session) throttleLocked() {
 	// limits still pause and stop the run as before.
 	want := s.subtitleDemandLocked(r.track)
 	subtitlePending := want > r.maxDone
-	// A player can pause while its next GET is waiting on the encoder.
+	// An HLS player can pause while its next GET is waiting on the encoder.
 	// Let that GET wake this run even when the paused player retains its
-	// delivery window.
-	mediaPending := (s.proto == core.ProtocolHLS || s.proto == core.ProtocolDASH) && !s.liveInput && s.runHasMediaDemandLocked(r)
+	// delivery window. DASH stays out of this shortcut: a partial-segment
+	// request must first win the playhead via blockedSeekLocked, so an
+	// older fetch still waiting on its own track keeps the encoder paused
+	// until it finishes or is cancelled. Paused DASH demand is still seen
+	// through openFetch below, which keeps pauseIdle off.
+	mediaPending := s.proto == core.ProtocolHLS && !s.liveInput && s.runHasMediaDemandLocked(r)
 	openFetch := s.runHasUnpublishedFetchLocked(r)
 	pauseIdle := false
 	if paused {

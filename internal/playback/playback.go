@@ -1383,10 +1383,22 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 				if play && s.id != reuseID {
 					s.mu.Lock()
 					restarting := s.viewerState == "paused" || s.viewerState == "stopped" || !s.stopAt.IsZero() || s.stoppedBySurface
-					if restarting || s.preparedOnly || (s.viewerState == "" && !s.claimed) {
+					// A paused player with no viewer action for the away
+					// threshold is "away": a re-request (a sleeping laptop's
+					// tab waking and asking for a decision again) continues
+					// this session instead of starting a new play. Keep its
+					// paused state, action clock, and paused source intact;
+					// a real playing timeline or media pull drives any
+					// transition out of it.
+					actionRef := s.lastActionAt
+					if s.pausedAt.After(actionRef) {
+						actionRef = s.pausedAt
+					}
+					away := core.PausedSessionAway(s.viewerState, actionRef, now)
+					if (restarting && !away) || s.preparedOnly || (s.viewerState == "" && !s.claimed) {
 						s.resetStartupDeliveryLocked()
 					}
-					if restarting {
+					if restarting && !away {
 						// This is a new play, not another step in the old
 						// recovery chain. Proven permanent failures remain
 						// in openFailures and the resolver's bad-source store.

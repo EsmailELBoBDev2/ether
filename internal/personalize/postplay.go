@@ -81,8 +81,10 @@ func (e *Engine) BuildPostPlay(ctx context.Context, user *core.User, justWatched
 	ck := postplayKey{user: u.ID, key: tk, exclusions: exclusionSig, rules: rules}
 	hs := e.hookState()
 	hs.mu.Lock()
-	if ent := hs.postplay[ck]; ent != nil && ent.hour == hc.Now.Hour() && hc.Now.Sub(ent.at) < postplayTTL && len(ent.picks) >= limit {
-		picks := append([]core.PostPlayPick(nil), ent.picks[:limit]...)
+	// Only complete rankings are stored. A short list built for at least
+	// this many picks is the whole eligible pool, so it serves this read too.
+	if ent := hs.postplay[ck]; ent != nil && ent.hour == hc.Now.Hour() && hc.Now.Sub(ent.at) < postplayTTL && max(ent.limit, len(ent.picks)) >= limit {
+		picks := append([]core.PostPlayPick(nil), ent.picks[:min(limit, len(ent.picks))]...)
 		hs.mu.Unlock()
 		return picks, nil
 	}
@@ -123,7 +125,7 @@ func (e *Engine) BuildPostPlay(ctx context.Context, user *core.User, justWatched
 			hs.postplay = map[postplayKey]*postplayEntry{}
 		}
 	}
-	hs.postplay[ck] = &postplayEntry{picks: append([]core.PostPlayPick(nil), picks...), at: hc.Now, hour: hc.Now.Hour()}
+	hs.postplay[ck] = &postplayEntry{picks: append([]core.PostPlayPick(nil), picks...), limit: limit, at: hc.Now, hour: hc.Now.Hour()}
 	hs.mu.Unlock()
 	return picks, nil
 }

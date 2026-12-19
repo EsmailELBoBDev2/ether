@@ -755,6 +755,18 @@ func takeShelfMarks(ctx context.Context, tx *sql.Tx, library core.LibraryID, lim
 	return slices.Compact(refs), taken, nil
 }
 
+// dropShelfMarksOf removes the marks of items the caller is about to bring up
+// to date.
+func dropShelfMarksOf(ctx context.Context, tx *sql.Tx, d store.Dialect, library core.LibraryID, refs []string) error {
+	itemRefs := make([]core.ItemRef, len(refs))
+	for i, ref := range refs {
+		itemRefs[i] = core.ItemRef(ref)
+	}
+	set, bind := memberRefSource(d == store.Postgres, itemRefs)
+	_, err := tx.ExecContext(ctx, "DELETE FROM plugin_shelf_admission_dirty WHERE library_id=? AND item_ref IN ("+set+")", library, bind)
+	return err
+}
+
 // shelfMarkedLibraries lists the libraries that have marks. Each step seeks
 // the next library in the mark index, so the cost follows the number of
 // libraries and not the number of marks.
@@ -798,10 +810,16 @@ func maintainShelfMarks(ctx context.Context, tx *sql.Tx, d store.Dialect, lock .
 			return nil, err
 		}
 		if st == nil {
-			// Nothing is indexed for this library. Its first publication
-			// starts a pass over every item.
-			if _, err := tx.ExecContext(ctx, "DELETE FROM plugin_shelf_admission_dirty WHERE library_id=?", library); err != nil {
+			// Nothing is indexed for this library, so its marks mean nothing:
+			// its first publication starts a pass over every item. A writer
+			// drops its own marks here. A backlog somebody else left is not
+			// this transaction's to carry; online work drops it in steps.
+			_, taken, err := takeShelfMarks(ctx, tx, library, shelfDropMarks)
+			if err != nil {
 				return nil, err
+			}
+			if taken == shelfDropMarks {
+				deferred = append(deferred, library)
 			}
 			continue
 		}

@@ -31,6 +31,8 @@ import (
 //   - TestShelfAdmissionBackfillChunkBound: one online step reads and writes
 //     at most one chunk, a pass resumes where it stopped, and a writer never
 //     carries more than a few chunks of its own.
+//   - TestShelfAdmissionMarkBacklogBound: a backlog of marked items costs no
+//     transaction more than a bounded piece, and no item a second visit.
 //   - TestShelfAdmissionGrowthBound: the index's size on disk is bounded by
 //     its rows.
 //   - TestShelfAdmissionUpgradeRetiresOldTablesOnline and
@@ -446,6 +448,43 @@ func (g *shelfGuard) step() (done bool, stats shelfSyncStats, recorded *store.Qu
 		g.t.Fatal(err)
 	}
 	return done, stats, recorded, time.Since(began)
+}
+
+// The two statements that remove a bounded number of a library's marks: one
+// chunk from the start of its marks, and the marks of the items of one chunk.
+const (
+	shelfGuardTakeMarks = "DELETE FROM plugin_shelf_admission_dirty WHERE (library_id,item_ref,writer) IN"
+	shelfGuardDropMarks = "DELETE FROM plugin_shelf_admission_dirty WHERE library_id=? AND item_ref IN"
+)
+
+// requireMarkSeek fails unless the statement a step removed marks with seeks
+// them in the mark index, by each of the keys given. A scan there would read
+// every mark the library has, in every step.
+func (g *shelfGuard) requireMarkSeek(recorded *store.QueryStats, statement string, args []any, keys ...string) {
+	g.t.Helper()
+	for _, ran := range recorded.Statements() {
+		if !strings.HasPrefix(ran.SQL, statement) {
+			continue
+		}
+		plan := g.explain(shelfGuardStatement{ran.SQL, args})
+		if g.d == store.Postgres {
+			if strings.Contains(plan, "Seq Scan on plugin_shelf_admission_dirty") || !strings.Contains(plan, "plugin_shelf_admission_dirty_pkey") {
+				g.t.Fatalf("removing marks does not seek them by key:\n%s\n%s", plan, ran.SQL)
+			}
+			return
+		}
+		for _, key := range keys {
+			seek := regexp.MustCompile(`SEARCH plugin_shelf_admission_dirty USING (COVERING )?INDEX \w+ \(` + regexp.QuoteMeta(key) + `\)`)
+			if !seek.MatchString(plan) {
+				g.t.Fatalf("removing marks does not seek them by (%s):\n%s\n%s", key, plan, ran.SQL)
+			}
+		}
+		if strings.Contains(plan, "SCAN plugin_shelf_admission_dirty") || strings.Contains(plan, "TEMP B-TREE FOR ORDER BY") {
+			g.t.Fatalf("removing marks reads more than the marks it removes:\n%s\n%s", plan, ran.SQL)
+		}
+		return
+	}
+	g.t.Fatalf("the step ran no statement beginning %q", statement)
 }
 
 type shelfGuardPass struct {
@@ -901,10 +940,20 @@ func TestShelfAdmissionBackfillChunkBound(t *testing.T) {
 	if _, indexed, pages := g.read(newest, 1); indexed != 0 || pages != 1 {
 		t.Fatalf("with marks pending: %d of %d pages came from the index", indexed, pages)
 	}
+	// Online work takes them a chunk at a time. A step seeks its chunk in the
+	// mark index, so what it reads does not follow the marks that are left.
+	read := int64(chunk*(3+len(policies)+shelfGuardMaxValues)) + g.rows().dictionary + int64(len(policies)) + 64
 	for left := int64(budget + 1); left > 0; {
-		done, stats, _, _ := g.step()
+		done, stats, recorded, _ := g.step()
 		if done || stats.Items == 0 || stats.Items > chunk || stats.Rewritten != stats.Items {
 			t.Fatalf("an online step over marked items: done=%t %+v, want at most %d items, all rewritten", done, stats, chunk)
+		}
+		if recorded.Rows() > read {
+			t.Fatalf("an online step over marked items read %d rows, want at most %d", recorded.Rows(), read)
+		}
+		if left == int64(budget+1) {
+			g.requireMarkSeek(recorded, shelfGuardTakeMarks, []any{shelfGuardLibrary, chunk},
+				"library_id=?", "library_id=? AND item_ref=? AND writer=?")
 		}
 		left -= int64(stats.Items)
 		if marks := g.rows().marks; marks != left {
@@ -916,6 +965,77 @@ func TestShelfAdmissionBackfillChunkBound(t *testing.T) {
 	g.requireCurrent()
 	if _, indexed, pages := g.read(newest, 1); indexed != 1 || pages != 1 {
 		t.Fatalf("after the marks were consumed: %d of %d pages came from the index", indexed, pages)
+	}
+}
+
+// A backlog of marks never costs one transaction more than a bounded piece.
+// Rows written with SQL, as a fixture or a repair writes them, leave every
+// item marked. While nothing is published, a writer drops a bounded number of
+// those marks and leaves the rest. The first pass then takes the marks of the
+// items it visits, so each item is still visited once, and the marks of items
+// that are gone are taken a chunk at a time after it.
+func TestShelfAdmissionMarkBacklogBound(t *testing.T) {
+	g := newShelfGuard(t)
+	const items = 1300
+	g.add(items)
+	// Every item is marked, and so are items that no longer exist. The keys
+	// of those sort before the fixture's.
+	const gone = shelfDropMarks + 300
+	g.exec(`INSERT INTO plugin_shelf_admission_dirty(library_id,item_ref)
+		SELECT library_id,item_ref FROM plugin_items WHERE library_id=?`, shelfGuardLibrary)
+	g.exec(`WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM n WHERE v<?)
+		INSERT INTO plugin_shelf_admission_dirty(library_id,item_ref) SELECT CAST(? AS BIGINT),'!gone-'||v FROM n`,
+		gone, shelfGuardLibrary)
+	if marks := g.rows().marks; marks != items+gone {
+		t.Fatalf("%d marks, want %d", marks, items+gone)
+	}
+
+	// Nothing is published, so the marks mean nothing. A writer drops a
+	// bounded number of them and leaves the rest to online work.
+	deferred, statements := g.touch(0)
+	left := int64(items + gone - shelfDropMarks)
+	if !slices.Equal(deferred, []core.LibraryID{shelfGuardLibrary}) || g.rows().marks != left {
+		t.Fatalf("a writer with nothing published deferred %v and left %d marks, want %d left", deferred, g.rows().marks, left)
+	}
+	if statements > 32 {
+		t.Fatalf("a writer that drops marks ran %d statements, want at most 32", statements)
+	}
+
+	// The first publication starts a pass over every item. Until it ends
+	// nothing reads the index, so the pass does not wait for the marks: it
+	// takes those of the items it visits.
+	policy := libraryfilter.PluginTitlePolicy{}
+	viewer := g.viewer()
+	g.publish(viewer, policy)
+	done, stats, recorded, _ := g.step()
+	if done || stats.Items != shelfChunk || stats.Rewritten != shelfChunk {
+		t.Fatalf("the first chunk of the first pass: done=%t %+v, want %d items, all written", done, stats, shelfChunk)
+	}
+	if marks := g.rows().marks; marks != left-shelfChunk {
+		t.Fatalf("after the first chunk %d marks are left, want %d", marks, left-shelfChunk)
+	}
+	g.requireMarkSeek(recorded, shelfGuardDropMarks, []any{shelfGuardLibrary, "[]"}, "library_id=? AND item_ref=?")
+
+	// Each item is visited once. What the pass leaves are the marks of the
+	// items that are gone, and those are taken a chunk at a time.
+	const after = gone - shelfDropMarks
+	rest := g.pass()
+	if visited := stats.Items + rest.total.Items; visited != items+after {
+		t.Fatalf("online work visited %d items, want each of %d once and %d that are gone", visited, items, after)
+	}
+	if want := items/shelfChunk + (after+shelfChunk-1)/shelfChunk + 1; rest.steps != want {
+		t.Fatalf("the rest of the backlog took %d steps, want %d", rest.steps, want)
+	}
+	g.requireBuilt()
+	g.requireCurrent()
+	entries, postings := shelfGuardExpected(items)
+	if rows := g.rows(); rows.entries != entries || rows.postings != postings ||
+		int64(stats.Written+rest.total.Written) != entries+postings {
+		t.Fatalf("after the backlog: %+v and %d rows written, want %d entries and %d postings",
+			rows, stats.Written+rest.total.Written, entries, postings)
+	}
+	if _, indexed, pages := g.read(g.query(viewer, policy, "released"), 1); indexed != 1 || pages != 1 {
+		t.Fatalf("after the backlog: %d of %d pages came from the index", indexed, pages)
 	}
 }
 

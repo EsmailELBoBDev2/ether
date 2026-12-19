@@ -10,8 +10,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// Marks of a library nothing is indexed in mean nothing. Online work drops
-// them this many at a time.
+// Marks of a library nothing is indexed in mean nothing. A transaction drops
+// at most this many of them: a writer its own, online work a backlog.
 const shelfDropMarks = 16 * shelfChunk
 
 func shelfWorkKey(library core.LibraryID) string {
@@ -46,6 +46,10 @@ func shelfLibraryStep(d store.Dialect, library core.LibraryID) store.OnlineStep 
 // it ends, everything added before it began is complete. Its position is
 // committed with each chunk, so it resumes after a restart and on any node.
 //
+// Until a library's first pass has ended nothing reads its index. That pass
+// does not wait for the marks: it takes the marks of the items it visits, so
+// an item is visited once however many of the library's items are marked.
+//
 // A pass rewrites only the items whose rows differ from what it derives.
 // Checking a library that is already right reads it and writes nothing.
 func shelfChunkStep(ctx context.Context, tx *sql.Tx, d store.Dialect, library core.LibraryID) (bool, shelfSyncStats, error) {
@@ -65,16 +69,19 @@ func shelfChunkStep(ctx context.Context, tx *sql.Tx, d store.Dialect, library co
 		return true, stats, nil
 	}
 	limit := st.chunk()
-	refs, _, err := takeShelfMarks(ctx, tx, library, limit)
-	if err != nil {
-		return false, stats, err
-	}
-	if len(refs) > 0 {
-		stats, err = syncShelfItems(ctx, tx, d, st, refs)
-		return false, stats, err
-	}
-	if st.built >= st.epoch {
-		return true, stats, nil
+	first := st.built == 0
+	if !first {
+		marked, _, err := takeShelfMarks(ctx, tx, library, limit)
+		if err != nil {
+			return false, stats, err
+		}
+		if len(marked) > 0 {
+			stats, err = syncShelfItems(ctx, tx, d, st, marked)
+			return false, stats, err
+		}
+		if st.built >= st.epoch {
+			return true, stats, nil
+		}
 	}
 	if st.pass != st.epoch {
 		// Something was added since this pass began. Start again, so that
@@ -86,7 +93,7 @@ func shelfChunkStep(ctx context.Context, tx *sql.Tx, d store.Dialect, library co
 	if err != nil {
 		return false, stats, err
 	}
-	refs = refs[:0]
+	var refs []string
 	for rows.Next() {
 		var ref string
 		if err := rows.Scan(&ref, &st.passSeq); err != nil {
@@ -100,6 +107,13 @@ func shelfChunkStep(ctx context.Context, tx *sql.Tx, d store.Dialect, library co
 	}
 	done := len(refs) < limit
 	slices.Sort(refs)
+	if first && len(refs) > 0 {
+		// The marks go before the items are read, so a mark committed later
+		// is never lost.
+		if err := dropShelfMarksOf(ctx, tx, d, library, refs); err != nil {
+			return false, stats, err
+		}
+	}
 	if stats, err = syncShelfItems(ctx, tx, d, st, refs); err != nil {
 		return false, stats, err
 	}
@@ -114,6 +128,17 @@ func shelfChunkStep(ctx context.Context, tx *sql.Tx, d store.Dialect, library co
 		library); err != nil {
 		return false, stats, err
 	}
+	idle := true
+	if first {
+		// An item that changed after the pass visited it, or that is gone,
+		// is still marked. The next steps take those marks.
+		var marked bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM plugin_shelf_admission_dirty WHERE library_id=?)",
+			library).Scan(&marked); err != nil {
+			return false, stats, err
+		}
+		idle = !marked
+	}
 	if len(st.policies) == 0 {
 		// No viewer reads this library through the index. Once the pass has
 		// cleared its rows, writers stop maintaining it.
@@ -124,12 +149,12 @@ func shelfChunkStep(ctx context.Context, tx *sql.Tx, d store.Dialect, library co
 		}
 		if !remaining {
 			_, err = tx.ExecContext(ctx, "DELETE FROM plugin_shelf_library WHERE library_id=?", library)
-			return true, stats, err
+			return idle, stats, err
 		}
 	}
 	_, err = tx.ExecContext(ctx, "UPDATE plugin_shelf_library SET built=?,pass=?,pass_seq=? WHERE library_id=?",
 		st.pass, st.pass, st.passSeq, library)
-	return true, stats, err
+	return idle, stats, err
 }
 
 // resumeShelfWork submits what the stored progress shows as unfinished: the

@@ -680,10 +680,16 @@ func TestOnlineIndexMigrationThatFailsAfterListening(t *testing.T) {
 	if errors.Is(err, ErrWriteGateBusy) || errors.Is(err, context.Canceled) {
 		t.Fatalf("the failure reads as an interruption, which the server does not report: %v", err)
 	}
-	failed(1)
-	// Its next build waits a second: it is not due before, and it is due then.
-	_, at := retry()
-	if wait := onlineRetryDelay(1); at.Sub(start) < wait || at.Sub(end) > wait {
+	// That was one failure. On a machine that stood still for the second the
+	// failed build waits, the same call has tried it once more; the test does
+	// not depend on how fast the machine is.
+	first, at := retry()
+	if first < 1 {
+		t.Fatal("the failed build was not counted")
+	}
+	failed(first)
+	// Its next build waits: it is not due before, and it is due then.
+	if wait := onlineRetryDelay(first); at.Sub(start) < wait || at.Sub(end) > wait {
 		t.Errorf("the next build is due %s after the failure, want %s", at.Sub(end), wait)
 	}
 	if s, _ := p.nextIndex(at.Add(-time.Nanosecond), false); s != nil {
@@ -693,7 +699,7 @@ func TestOnlineIndexMigrationThatFailsAfterListening(t *testing.T) {
 		t.Error("the failed build is not due when its wait is over")
 	}
 	// Every further failure doubles the wait, up to a minute.
-	for n := 2; n <= 9; n++ {
+	for n := first + 1; n <= first+8; n++ {
 		start := time.Now()
 		err := buildOnlineIndexes(ctx, db, true)
 		end := time.Now()

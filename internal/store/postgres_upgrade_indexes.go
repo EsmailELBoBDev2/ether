@@ -20,6 +20,10 @@ type upgradeIndex struct {
 	optional   bool
 }
 
+// deferredPostgresPoll is how often RunDeferredPostgresIndexes looks again at
+// a migration it cannot work on yet.
+const deferredPostgresPoll = 15 * time.Second
+
 var upgradeIndexDDL = regexp.MustCompile(`(?is)^CREATE INDEX (IF NOT EXISTS )?([a-z_][a-z_0-9]*)\s+ON\s+(.+)$`)
 var dropUpgradeIndexDDL = regexp.MustCompile(`(?i)^DROP INDEX IF EXISTS ([a-z_][a-z_0-9]*)$`)
 
@@ -102,8 +106,9 @@ func deferredPostgresIndexes(m migration) []upgradeIndex {
 // Only the short final rename transaction records the migration as applied.
 //
 // The migrations are finished in their order. One that fails is not recorded
-// and is tried again every fifteen seconds for as long as the server runs,
-// and none after it starts before it is. Each failure is logged, and
+// and is tried again for as long as the server runs, after a wait that
+// doubles with each failure in a row up to a minute (onlineRetryDelay), and
+// none after it starts before it is. Each failure is logged, and
 // UpgradeProgress lists the migration (Failed) until it is finished.
 func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate MigrationGate, log *slog.Logger) {
 	db := BackgroundDB(primary)
@@ -138,6 +143,7 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 		if !ok {
 			continue
 		}
+		failures := 0 // of this migration, in a row
 		for ctx.Err() == nil {
 			var applied bool
 			err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE component=? AND version=?)`,
@@ -154,16 +160,22 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 					break
 				}
 			}
+			// Another node builds it, this node waits for an older one, or
+			// the database is away: look again in a while.
+			wait := deferredPostgresPoll
 			if err != nil && ctx.Err() == nil {
-				log.Warn("store: deferred PostgreSQL migration will retry", "component", m.component, "version", m.version, "err", err)
 				// A node that waits for an older one, and a database that is
-				// away, say nothing about the migration.
+				// away, say nothing about the migration. A migration that
+				// failed waits as failed online work does.
 				if !errors.Is(err, ErrMigrationDeferred) && !IsUnavailable(err) {
+					failures++
+					wait = onlineRetryDelay(failures)
 					failed := fmt.Sprintf("%s/%d: %v", m.component, m.version, err)
 					tally.failed.Store(&failed)
 				}
+				log.Warn("store: deferred PostgreSQL migration will retry", "component", m.component, "version", m.version, "err", err, "in", wait)
 			}
-			timer := time.NewTimer(15 * time.Second)
+			timer := time.NewTimer(wait)
 			select {
 			case <-ctx.Done():
 				timer.Stop()

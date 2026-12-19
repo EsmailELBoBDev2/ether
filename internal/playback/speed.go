@@ -600,14 +600,9 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	if usenet && blocked >= deadSourceReadTime &&
 		!evidence.netProgress.After(now.Add(-deadSourceReadTime)) &&
 		!evidence.read.last.After(now.Add(-deadSourceReadTime)) {
-		m.recoverStalledRead(s, g, hls, seekSource, recovery, evidence.pending)
+		m.recoverStalledRead(s, g, hls, seekSource, recovery, evidence.pending, now, realPlay)
 		return
 	}
-	// A Usenet read with no progress since it started may still reach
-	// hard-stall recovery. Don't persist a slow-throughput verdict from
-	// old samples while that read is unresolved.
-	canRememberSlow := !usenet || evidence.pending == nil ||
-		evidence.netProgress.After(evidence.pending.start) || evidence.read.last.After(evidence.pending.start)
 	// Timeline stalls are independent evidence. Pulled segments can have a
 	// fast cache-hit read rate and still arrive too late to play.
 	s.mu.Lock()
@@ -635,7 +630,7 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	linkLimit := directLinkLimit(media, sourceRate, evidence.clientBps)
 	if repeated && ((hasHLS && replacementAllowed) ||
 		(!hasHLS && decision == core.DecisionDirectPlay && s.canRestartDirectPlay() && ((replacementAllowed && !retryableDirect) || linkLimit > 0))) {
-		if canRememberSlow && linkLimit == 0 && realPlay && media > 0 && evidence.stallBps(media) > 0 && (sourceRate <= 0 || sourceRate < media) {
+		if linkLimit == 0 && realPlay && media > 0 && evidence.stallBps(media) > 0 && (sourceRate <= 0 || sourceRate < media) {
 			if observer, ok := m.deps.Resolver.(core.PlaybackSourceSpeedObserver); ok {
 				g.observePlaybackSpeed(observer, s.ident.key, now, true)
 			}
@@ -721,7 +716,7 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	clearlySourceLimited := evidence.hasDelivery && sourceRate > 0 && sourceRate < media*m.opts.SpeedThreshold &&
 		age >= 6*time.Second && (blocked >= time.Second || (tracksSeeks && buffer <= 4*time.Second))
 	eligible := ok && (!grace || clearlySourceLimited || (drainingBuiltBuffer && bufferRunway(buffer, ratio) <= 5*time.Second))
-	// A persisted slow verdict (and delivery-backed speed checks) requires
+	// A slow verdict (and delivery-backed speed checks) requires
 	// evidence that playback was actually waiting on the source: stalls, an
 	// unanswered read, or a draining buffer while reads are outstanding.
 	bufferDraining := (emptyBuffer || drainingBuiltBuffer || (bufferKnown && buffer < 12*time.Second)) && ratio < 1
@@ -734,7 +729,7 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	} else {
 		s.slowSpeedChecks = slowSpeedChecks{}
 	}
-	verdictFresh, verdictSlow := advanceSlowSpeedChecks(&s.deliverySlowChecks, canRememberSlow && eligible && waitingOnSource, ratio, blocked, now, evidence.read, clearlySourceLimited)
+	verdictFresh, verdictSlow := advanceSlowSpeedChecks(&s.deliverySlowChecks, eligible && waitingOnSource, ratio, blocked, now, evidence.read, clearlySourceLimited)
 	lastSrcPos := s.lastSrcPos
 	s.speedMu.Unlock()
 	if sampleOK {

@@ -27,7 +27,38 @@ func init() {
 CREATE OR REPLACE FUNCTION catalog_home_sources_revision() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN PERFORM catalog_queue_section_hub_revision('movie', 0); RETURN NULL; END; $$;
 `)
+	// Version 2 queues title inserts once per statement. The row trigger
+	// upserted this transaction's pending row once per inserted title; on
+	// PostgreSQL every update of that one row inside a transaction walks
+	// its growing version chain, so a bulk insert was quadratic.
+	store.Register(component, 2, "SELECT 1;")
+	store.RegisterDialect(component, 2, store.Postgres, sectionHubInsertBatchSQL)
 }
+
+const sectionHubInsertBatchSQL = `
+CREATE OR REPLACE FUNCTION catalog_queue_section_hub_revisions(kind TEXT, changes BIGINT, loss BIGINT) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+ INSERT INTO catalog_section_hub_pending AS p
+ VALUES (txid_current(), CASE WHEN kind='movie' THEN changes ELSE 0 END, CASE WHEN kind='movie' THEN loss ELSE 0 END,
+                         CASE WHEN kind='show' THEN changes ELSE 0 END, CASE WHEN kind='show' THEN loss ELSE 0 END)
+ ON CONFLICT (xid) DO UPDATE SET
+  movie_generation=p.movie_generation+EXCLUDED.movie_generation,
+  movie_visibility=p.movie_visibility+EXCLUDED.movie_visibility,
+  show_generation=p.show_generation+EXCLUDED.show_generation,
+  show_visibility=p.show_visibility+EXCLUDED.show_visibility;
+END $$;
+CREATE OR REPLACE FUNCTION section_hubs_catalog_titles_insert_rows() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ PERFORM catalog_queue_section_hub_revisions(inserted.media, inserted.titles, 0)
+ FROM (SELECT CASE WHEN type='movie' THEN 'movie' ELSE 'show' END AS media, COUNT(*) AS titles
+  FROM ether_section_hub_inserted GROUP BY 1 ORDER BY 1) inserted;
+ RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS section_hubs_catalog_titles_insert ON catalog_titles;
+DROP FUNCTION IF EXISTS section_hubs_catalog_titles_insert();
+CREATE OR REPLACE TRIGGER section_hubs_catalog_titles_insert_rows AFTER INSERT ON catalog_titles
+ REFERENCING NEW TABLE AS ether_section_hub_inserted FOR EACH STATEMENT EXECUTE FUNCTION section_hubs_catalog_titles_insert_rows();
+`
 
 // A title trigger must not hold a shared revision row while the transaction
 // can still wait for other title keys. Accumulate the exact increments in

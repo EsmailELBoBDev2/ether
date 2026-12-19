@@ -1355,18 +1355,54 @@ func (e *Engine) ownerScopeKey(user *core.User, pl *pagePlan) (prefix, scope str
 	return prefix, viewerScope + strconv.FormatUint(hash.Sum64(), 10)
 }
 
-// standInOwnerRowsLocked reuses already-fetched collection and plugin rows for
-// the same viewer, page and policy scope while a new placed set is loading.
-func (e *Engine) standInOwnerRowsLocked(prefix, day, prevDay, viewerScope string, placed []string, scopes ...map[string]core.CollectionRowScopes) ([]core.CollectionRow, time.Time) {
+// ownerSources names the last-good entry of every source a page places.
+// A placed row depends on the viewer's limits, the catalogue rules, the
+// source's own saved definition and the libraries it is scoped to. It never
+// depends on the page that places it, so every page placing the same source
+// shares one entry: the first read of a page serves a row another page has
+// already read instead of omitting it while its own read runs.
+type ownerSources struct {
+	prefix    string
+	revisions map[string]string
+	scopes    map[string]core.CollectionRowScopes
+}
+
+func (e *Engine) ownerSourcesFor(user *core.User, revisions map[string]string, scopes map[string]core.CollectionRowScopes) ownerSources {
+	var ruleRevision int64
+	if e.opts.CatalogRulesRevision != nil {
+		ruleRevision = e.opts.CatalogRulesRevision(user)
+	}
+	// Keep the viewer id first: clearViewerOwnerRows drops a viewer's
+	// entries by that prefix.
+	prefix := strconv.FormatInt(user.ID, 10) + "|source|rules:" + strconv.FormatInt(ruleRevision, 10) + "|" +
+		fmt.Sprint(user.MaxContentRating, user.AllowedLibraries, user.IsOwner) + "|"
+	return ownerSources{prefix: prefix, revisions: revisions, scopes: scopes}
+}
+
+// base is the source's entry before any library scope. A changed saved
+// definition or access policy names a new entry, so a last-good row is never
+// reused across it.
+func (s ownerSources) base(id string) string {
+	if revision := s.revisions[id]; revision != "" {
+		return s.prefix + id + "\x01" + revision
+	}
+	return s.prefix + id
+}
+
+func (s ownerSources) key(id string) string {
+	return ownerRowSourceKey(s.base(id), s.scopes[id].CacheKey)
+}
+
+// standInOwnerRowsLocked serves the rows already read for these sources by
+// any page, then rows the same page published for an earlier placed set,
+// while this placed set is loading.
+func (e *Engine) standInOwnerRowsLocked(prefix, day, prevDay, viewerScope string, placed []string, sources ownerSources) ([]core.CollectionRow, time.Time) {
 	byID := make(map[string]core.CollectionRow, len(placed))
 	atByID := make(map[string]time.Time, len(placed))
 	missing := make(map[string]bool, len(placed))
 	for _, id := range placed {
-		baseKey := prefix + viewerScope + id
-		key := baseKey
-		if len(scopes) > 0 {
-			key = ownerRowSourceKey(baseKey, scopes[0][id].CacheKey)
-		}
+		baseKey := sources.base(id)
+		key := sources.key(id)
 		g, ok := e.ownerGood[key]
 		if !ok && key != baseKey {
 			g, ok = e.ownerGood[baseKey]
@@ -1427,7 +1463,7 @@ func (e *Engine) cachedOwnerCollection(user *core.User, hc core.HubContext, pl *
 	day := hc.Now.Format("2006-01-02")
 	prevDay := hc.Now.AddDate(0, 0, -1).Format("2006-01-02")
 	e.mu.Lock()
-	rows, _ := e.standInOwnerRowsLocked(prefix, day, prevDay, viewerScope, []string{collID}, requests)
+	rows, _ := e.standInOwnerRowsLocked(prefix, day, prevDay, viewerScope, []string{collID}, e.ownerSourcesFor(user, nil, requests))
 	e.mu.Unlock()
 	if len(rows) > 0 {
 		return rows[0], true
@@ -1495,8 +1531,10 @@ func (e *Engine) fillPublishedOwnerRows(ctx context.Context, user *core.User, hc
 
 // ownerRows serves the last published placed rows for this viewer and page.
 // A new context can use the previous publication while it refreshes in the
-// background. A Designer preview can join the first read of a source
-// that has no published membership reader.
+// background. A page read for the first time serves the rows any other page
+// already read for the same sources, so it never shows fewer rows than a
+// warm read while its own read runs. A Designer preview can join the first
+// read of a source that has no published membership reader.
 func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubContext, section core.MediaType, pl *pagePlan, wait bool, model *userModel) ([]*candRow, int64) {
 	ctx = core.WithCatalogViewer(ctx, user)
 	placed := pl.placedCollections(user.ID, nil)
@@ -1516,25 +1554,30 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 	_, viewerScope := e.ownerViewerScope(user, pl)
 	requests, scopeKey := e.ownerRowScopes(pl, user)
 	scope += scopeKey
+	var revisions map[string]string
 	if source, ok := e.opts.Collections.(interface {
 		LayoutRowInputRevision(context.Context, *core.User, string) (string, error)
 	}); ok {
 		hash := sha256.New()
+		revisions = make(map[string]string, len(placed))
 		placed = slices.DeleteFunc(placed, func(id string) bool {
 			version, err := source.LayoutRowInputRevision(ctx, user, id)
 			if err != nil {
 				return true
 			}
 			fmt.Fprintf(hash, "%q:%q\n", id, version)
+			revisions[id] = version
 			return false
 		})
 		scope += fmt.Sprintf("|%x", hash.Sum(nil))
 		if len(placed) == 0 {
 			return nil, 0
 		}
-		// Do not reuse a last-good row across collection access or rule changes.
+		// Do not reuse a page's earlier rows across collection access or
+		// rule changes. Each source's own entry is named by its revision.
 		viewerScope = scope + "|"
 	}
+	sources := e.ownerSourcesFor(user, revisions, requests)
 	day := hc.Now.Format("2006-01-02")
 	prevDay := hc.Now.AddDate(0, 0, -1).Format("2006-01-02")
 	leadRead, _ := ctx.Value(homeLeadReadKey{}).(bool)
@@ -1566,7 +1609,6 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 		ent = &ownerEntry{}
 		e.owner[key] = ent
 	}
-	goodPrefix := prefix + viewerScope
 	known := ent.published
 	e.mu.Unlock()
 	output, stamp, err := e.readPublishedOwner(ctx, durableKey, known)
@@ -1576,7 +1618,7 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 		return nil, 0
 	}
 	if err == nil && stamp.Revision > ent.published {
-		e.installPublishedOwner(ent, output, stamp, goodPrefix, placed, requests)
+		e.installPublishedOwner(ent, output, stamp, sources, placed)
 	}
 	fresh := !stamp.Invalid && now.Before(ent.nextRetry)
 	if !e.closed && !cachedOnly && !fresh && !ent.loading {
@@ -1586,7 +1628,7 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 		e.work.Add()
 		e.wg.Go(func() {
 			defer e.work.Done()
-			e.refreshOwnerPublication(key, durableKey, goodPrefix, &u, hc, loading, placed, requests)
+			e.refreshOwnerPublication(key, durableKey, sources, &u, hc, loading, placed)
 		})
 	}
 	done, have := ent.done, !ent.at.IsZero()
@@ -1606,7 +1648,7 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 		}
 	}
 	e.mu.Lock()
-	rows, _ := e.standInOwnerRowsLocked(prefix, day, prevDay, viewerScope, placed, requests)
+	rows, _ := e.standInOwnerRowsLocked(prefix, day, prevDay, viewerScope, placed, sources)
 	version := int64(e.ownerVer + e.ownerProgress)
 	e.mu.Unlock()
 	if filled, loaded := e.fillPublishedOwnerRows(ctx, user, hc, placed, rows, requests); loaded {
@@ -1668,19 +1710,17 @@ func (e *Engine) readOwnerRow(user *core.User, hc core.HubContext, id string, sc
 	return res
 }
 
-func (e *Engine) fetchOwnerRows(key, goodPrefix string, user *core.User, hc core.HubContext, ent *ownerEntry, placed []string, requests ...map[string]core.CollectionRowScopes) {
+func (e *Engine) fetchOwnerRows(key string, sources ownerSources, user *core.User, hc core.HubContext, ent *ownerEntry, placed []string) {
 	e.mu.Lock()
 	e.ownerAttempt++
 	attempt := e.ownerAttempt
 	day := hc.Now.Format("2006-01-02")
 	now := e.now()
 	jobs := make(chan string, len(placed))
-	var scopes map[string]core.CollectionRowScopes
-	if len(requests) > 0 {
-		scopes = requests[0]
-	}
+	scopes := sources.scopes
+	// A source another page read today is not read again until it is due.
 	for _, id := range placed {
-		src := e.ownerGood[ownerRowSourceKey(goodPrefix+id, scopes[id].CacheKey)]
+		src := e.ownerGood[sources.key(id)]
 		if !now.Before(src.nextRetry) || src.day != day {
 			jobs <- id
 		}
@@ -1706,7 +1746,7 @@ func (e *Engine) fetchOwnerRows(key, goodPrefix string, user *core.User, hc core
 			e.log.Debug("personalize: placed collection unavailable", "id", res.id, "err", res.err)
 		}
 		e.mu.Lock()
-		e.publishOwnerRowLocked(key, goodPrefix, day, attempt, ent, res)
+		e.publishOwnerRowLocked(key, sources, day, attempt, ent, res)
 		e.mu.Unlock()
 	}
 	workers.Wait()
@@ -1719,7 +1759,7 @@ func (e *Engine) fetchOwnerRows(key, goodPrefix string, user *core.User, hc core
 	ent.rows, ent.at, ent.partial = nil, e.now(), false
 	ent.nextRetry = ent.at.Add(ownerRowsTTL)
 	for _, id := range placed {
-		src := e.ownerGood[ownerRowSourceKey(goodPrefix+id, scopes[id].CacheKey)]
+		src := e.ownerGood[sources.key(id)]
 		if row, _, ok := src.served(); ok {
 			ent.rows = append(ent.rows, row)
 		}
@@ -1732,15 +1772,15 @@ func (e *Engine) fetchOwnerRows(key, goodPrefix string, user *core.User, hc core
 			ent.nextRetry = src.nextRetry
 		}
 	}
-	e.trimOwnerRowsLocked(key, goodPrefix, placed, scopes)
+	e.trimOwnerRowsLocked(key, sources, placed)
 	e.ownerVer++
 }
 
-func (e *Engine) publishOwnerRowLocked(key, goodPrefix, day string, attempt uint64, ent *ownerEntry, res fetchedOwnerRow) {
+func (e *Engine) publishOwnerRowLocked(key string, sources ownerSources, day string, attempt uint64, ent *ownerEntry, res fetchedOwnerRow) {
 	if e.owner[key] != ent {
 		return
 	}
-	baseKey := goodPrefix + res.id
+	baseKey := sources.base(res.id)
 	gk := ownerRowSourceKey(baseKey, res.scope)
 	src := e.ownerGood[gk]
 	base := e.ownerGood[baseKey]
@@ -1801,7 +1841,7 @@ func ownerRowSourceKey(base, scope string) string {
 	return base + "\x00" + scope
 }
 
-func (e *Engine) trimOwnerRowsLocked(key, goodPrefix string, placed []string, scopes map[string]core.CollectionRowScopes) {
+func (e *Engine) trimOwnerRowsLocked(key string, sources ownerSources, placed []string) {
 	if len(e.owner) > 5000 {
 		for k, v := range e.owner {
 			if k != key && !v.loading {
@@ -1812,7 +1852,7 @@ func (e *Engine) trimOwnerRowsLocked(key, goodPrefix string, placed []string, sc
 	if len(e.ownerGood) > 5000 {
 		kept := make(map[string]ownerGoodEntry, len(placed))
 		for _, id := range placed {
-			gk := ownerRowSourceKey(goodPrefix+id, scopes[id].CacheKey)
+			gk := sources.key(id)
 			if src, ok := e.ownerGood[gk]; ok {
 				kept[gk] = src
 			}

@@ -329,7 +329,6 @@ func (g *writeGate) reclaimWAL() {
 // and neither has one whose database was closed under it.
 func (g *writeGate) attempted(hold *walHold, seen int64, err error) {
 	g.mu.Lock()
-	hold.settled = seen
 	first := err != nil && !hold.failed && !strings.Contains(err.Error(), "database is closed")
 	if first {
 		hold.failed = true
@@ -339,6 +338,10 @@ func (g *writeGate) attempted(hold *walHold, seen int64, err error) {
 		storeLog().Warn("store: could not truncate the write-ahead log; background chunk writers keep waiting and the next try follows the next writer or reader",
 			"hold", hold.seq, "wal_bytes", g.walSize(), "err", err)
 	}
+	// Last, so that a settled attempt has nothing left to do or to say.
+	g.mu.Lock()
+	hold.settled = seen
+	g.mu.Unlock()
 }
 
 // reclaimOnce takes one attempt at a WAL within budget: copy every frame,

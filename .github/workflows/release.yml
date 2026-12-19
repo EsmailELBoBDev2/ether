@@ -11,8 +11,10 @@ name: Release
 # tag's earlier draft first (and refuses a tag that is already published),
 # so every file on the page, checksums.txt, the update feed and the
 # promoted images come from one attempt. Later jobs check they received
-# that attempt's goreleaser files, and the last step before publishing
-# downloads every asset and checks it against checksums.txt.
+# that attempt's goreleaser files. Before anything public moves, every
+# asset's GitHub sha256 digest is checked against checksums.txt; only then
+# do the image tags move and the release publish. The macOS and Windows
+# jobs refuse to touch a published release.
 #
 # The versioned release page lists only what people download (installer,
 # DMG, deb, rpm, tarballs, portable zips, checksums.txt) under a generated

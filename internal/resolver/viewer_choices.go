@@ -15,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/vault"
 )
 
 // Viewer remembered version choices
@@ -680,7 +681,7 @@ func (s *Service) classifyVariantAvailabilityWithVerification(titleKey core.Rati
 	if hasLocal != nil && hasLocal(rel.ID) {
 		return core.VersionInstant, ""
 	}
-	if confirmFile || s.knownCached(rel) || verified() {
+	if confirmFile || s.knownCached(rel) || verified() || (rel.Protocol == core.ProtocolUsenet && vault.KeyOf(rel) != "") {
 		return core.VersionCached, ""
 	}
 	if rel.Protocol == core.ProtocolTorrent {

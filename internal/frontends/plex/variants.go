@@ -399,8 +399,12 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 	stored := s.selections.get(pr.User.ID, int64(t.Key))
 	out := make([]model.Media, 0, len(vs))
 	usedLabels := make(map[string]bool, len(vs))
-	compactLabels := make(map[string]bool, len(vs))
-	compactMenu := compactPlexVersionMenu(pr) && slices.ContainsFunc(vs, hasVersionAvailability)
+	compactMenu := !s.isPluginMusicTitle(ctx, t.Key, t) && t.MediaClass != frontend.MediaClassMusic &&
+		compactPlexVersionMenu(pr) && slices.ContainsFunc(vs, hasVersionAvailability)
+	var compactEntries []compactPlexMenuEntry
+	if compactMenu {
+		compactEntries = make([]compactPlexMenuEntry, 0, len(vs))
+	}
 	usedFiles := make(map[string]bool, len(vs))
 	htmlTV := plexSmartTVClient(pr)
 	for i, v := range vs {
@@ -423,6 +427,7 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 			variant.Info, firstPlaceholderIndex = catalogueDetailEstimate(t, variant.Info, variant.Release.Info)
 		}
 		variant.Info = variantInfoForClient(variant.Info, caps)
+		raw := variant.Info
 		// Plex apps choose a Media by its file facts and ignore selected,
 		// and an automatic choice arrives exactly like a Play Version pick.
 		// Listed release choices and versions that cannot start now keep
@@ -493,10 +498,17 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 				labelVariant.Info = probed
 				labelVariant.Release.Info = probedReleaseInfo(v.Release, v.Info, probed)
 			}
-			compactPlexVersionTitle(pr, t.Key, &m, labelVariant, compactLabels, false)
+			compactEntries = append(compactEntries, compactPlexMenuEntry{
+				variant: labelVariant,
+				raw:     raw,
+			})
+		} else {
+			omitUnknownVersionStreamRates(&m)
 		}
-		omitUnknownVersionStreamRates(&m)
 		out = append(out, m)
+	}
+	if compactMenu {
+		applyCompactPlexVersionMenu(pr, t.Key, out, compactEntries)
 	}
 	// A recorded PMS movie has one Media and does not set Media@selected
 	// (testdata/conform/plex/web movie metadata). A recorded Plex Web
@@ -935,7 +947,7 @@ func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playReques
 				// Catalogue positions need a list the client already saw.
 				// Keep any issued menu so a later lookup cannot remap its indices.
 				if !issued && (s.isExpKindKey(p.key) || p.requestedPart != 0 || p.mediaIndex == 0) {
-					s.playIDs.issueConfiguredSlots(ik, plan, s.now())
+					s.playIDs.issueConfiguredSlots(ik, orderPlexVersionMenu(plan), s.now())
 				}
 			}
 		}

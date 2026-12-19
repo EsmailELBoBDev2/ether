@@ -70,6 +70,9 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		if labels {
 			versions = s.presentResolvedAuto(ctx, req, versions)
 			versions = labelEditionAuto(versions)
+			if !s.resolverCfg().OneVersionPerResolution {
+				versions = dedupeVersionSlots(versions)
+			}
 		} else {
 			versions = limitVersions(versions, limit)
 		}
@@ -145,6 +148,9 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 				for _, r := range s.nativeLocalFilesFor(ctx, req) {
 					results = withRelease(results, r)
 				}
+				if (req.Client.Protocol == "vela" || req.Client.Protocol == "plex") && !req.Client.Download {
+					results = s.withVaultVersionSources(ctx, req.Title, results)
+				}
 				// A remembered or played source can be ranked even if the
 				// search cache is empty. Keep plugin ranking off this path.
 				if searchWarm || len(results) > 0 || req.PlayedRelease != "" ||
@@ -179,6 +185,9 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 			if err != nil {
 				return versions, err
 			}
+			if req.Client.Protocol == "plex" {
+				versions = withoutUnfilledOrdinalTierSlots(versions)
+			}
 		}
 		if req.Title != nil && req.Client.Protocol == "vela" && !req.Client.Download {
 			versions = mergeDiscVariants(versions, s.currentDiscVariants(ctx, req, limit))
@@ -189,6 +198,8 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 			v := &versions[j]
 			if v.Release.Protocol == core.ProtocolTorrent || v.DiscFormat != "" {
 				v.Availability, v.AvailabilityNote = s.classifyVariantAvailability(ctx, req.Title.Key, v.Release, false, true)
+			} else if v.Availability == core.VersionFetch && v.Release.Protocol == core.ProtocolUsenet && vault.KeyOf(v.Release) != "" && !s.VersionSourceUnavailable(req.Title.Key, v.Release) {
+				v.Availability, v.AvailabilityNote = core.VersionCached, ""
 			}
 		}
 		if req.Client.Protocol == "plex" {
@@ -219,6 +230,13 @@ func (s *Service) refreshSlotProbes(versions []core.ReleaseVariant) {
 func withoutUnfilledVersionSlots(versions []core.ReleaseVariant) []core.ReleaseVariant {
 	return slices.DeleteFunc(versions, func(v core.ReleaseVariant) bool {
 		return !v.Auto && core.IsExplicitVersionSlotSelector(v.ID) && v.Release.ID == v.ID
+	})
+}
+
+func withoutUnfilledOrdinalTierSlots(versions []core.ReleaseVariant) []core.ReleaseVariant {
+	return slices.DeleteFunc(versions, func(v core.ReleaseVariant) bool {
+		slot, ok := parseVersionSlot(v.ID)
+		return ok && !v.Auto && slot.Kind == "tier" && slot.Ordinal > 0 && (v.Release.ID == "" || v.Release.ID == v.ID)
 	})
 }
 
@@ -488,7 +506,7 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 			results = append(live, novelReleases(live, results)...)
 			partialLive = true
 		}
-		if req.Client.Protocol == "vela" && !req.Client.Download {
+		if (req.Client.Protocol == "vela" || req.Client.Protocol == "plex") && !req.Client.Download {
 			// A local playback hit can leave indexer discovery cold or partial.
 			// Keep verified Usenet copies selectable from their vault records.
 			results = s.withVaultVersionSources(ctx, req.Title, results)
@@ -602,8 +620,9 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 		placeholder := i >= len(picks) || picks[i].ID == ""
 		// A compatible Auto result can leave an upper tier without a pick.
 		// Keep the configured selector for Plex Web without inventing a file.
-		keepUpperTier := webCopyOnly && autoHeight > 0 && slot.Height > autoHeight
-		if i != 0 && placeholder && searchWarm && !keepUpperTier {
+		keepUpperTier := slot.Ordinal == 0 && webCopyOnly && autoHeight > 0 && slot.Height > autoHeight
+		unfilledOrdinalTier := labels && req.Client.Protocol == "plex" && slot.Kind == "tier" && slot.Ordinal > 0
+		if i != 0 && placeholder && ((searchWarm && !keepUpperTier) || unfilledOrdinalTier) {
 			continue
 		}
 		height := slot.placeholderHeight(profile)
@@ -709,15 +728,33 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 
 // dedupeVersionSlots keeps the first slot for each file, including a
 // remembered or pinned pick that resolves to an already listed file.
+func variantAvailabilityRank(a core.VersionAvailability) int {
+	switch a {
+	case core.VersionInstant:
+		return 3
+	case core.VersionCached:
+		return 2
+	case core.VersionFetch:
+		return 1
+	default:
+		return 0
+	}
+}
+
 func dedupeVersionSlots(in []core.ReleaseVariant) []core.ReleaseVariant {
 	out := in[:0]
-	var listed []core.Release
 	for _, v := range in {
 		if v.Release.ID != "" && !strings.HasPrefix(v.Release.ID, core.VersionSelectorPrefix) {
-			if containsReleaseFile(listed, v.Release) {
+			at := slices.IndexFunc(out, func(prior core.ReleaseVariant) bool {
+				return prior.Release.ID != "" && !strings.HasPrefix(prior.Release.ID, core.VersionSelectorPrefix) &&
+					sameReleaseFile(prior.Release, v.Release)
+			})
+			if at >= 0 {
+				if variantAvailabilityRank(v.Availability) > variantAvailabilityRank(out[at].Availability) {
+					out[at].Availability, out[at].AvailabilityNote = v.Availability, v.AvailabilityNote
+				}
 				continue
 			}
-			listed = append(listed, v.Release)
 		}
 		out = append(out, v)
 	}

@@ -1245,6 +1245,9 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 				}
 				versions = s.appendReleaseChoices(vctx, pr, t, req, versions)
 			}
+			if err == nil {
+				versions = orderPlexVersionMenu(versions)
+			}
 		}
 		if err != nil {
 			if ctx.Err() == nil && !pr.metadataRenderUntil.IsZero() && errors.Is(err, context.DeadlineExceeded) {

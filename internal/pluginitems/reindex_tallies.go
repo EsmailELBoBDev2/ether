@@ -42,7 +42,7 @@ func reindexFieldTallies(ctx context.Context, tx *sql.Tx, pg bool, fields map[co
  ROW_NUMBER() OVER (PARTITION BY p.library_id,p.level,p.field,p.v_text
    ORDER BY i.released DESC,i.added_at DESC,i.year DESC,i.item_ref ASC) AS rn
  FROM page p JOIN plugin_item_fields f ON f.field=p.field AND `+textMatch+`
- JOIN plugin_items i ON i.item_ref=f.item_ref AND i.library_id=p.library_id AND i.level=p.level
+ JOIN plugin_items i ON i.item_ref=f.item_ref AND i.library_id=p.library_id AND i.level<>'' AND (p.level='' OR i.level=p.level)
  )
  SELECT library_id,level,field,v_text,n,item_ref,released,added_at,year FROM ranked WHERE rn=1`, payload)
 	if err != nil {

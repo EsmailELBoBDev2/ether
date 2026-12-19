@@ -828,10 +828,12 @@ func migrateSQLiteSteps(ctx context.Context, db *sql.DB, log *slog.Logger, progr
 // type on a 285k-title catalogue, making the planner scan all seasons instead
 // of using its per-show index. A fresh database has no statistics; every index is then
 // estimated alike and nothing is analysed. Statistics that count no rows
-// are no statistics either. ANALYZE of an empty table records zero counts
-// for its partial indexes only (catalog/43 does that on a new database);
-// its other indexes never gain a row, so every later migration analysed
-// them again and reloaded the whole database's statistics each time.
+// are no statistics either, nor is a targeted ANALYZE of a partial index
+// alone (such as catalog_unicode_fold) whole-table statistics. ANALYZE of an
+// empty table records zero counts for its partial indexes only (catalog/43
+// does that on a new database); its other indexes never gain a row, so every
+// later migration analysed them again and reloaded the whole database's
+// statistics each time.
 func analyseNewIndexes(ctx context.Context, tx *sql.Tx) error {
 	var stats int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE name='sqlite_stat1'`).Scan(&stats); err != nil || stats == 0 {
@@ -840,7 +842,14 @@ func analyseNewIndexes(ctx context.Context, tx *sql.Tx) error {
 	// Each migration asks, so the question must not cost the schema times
 	// the statistics: the subqueries are uncorrelated and built once.
 	rows, err := tx.QueryContext(ctx, `SELECT name FROM sqlite_schema WHERE type='index'
-		AND tbl_name IN (SELECT tbl FROM sqlite_stat1 WHERE CAST(stat AS INTEGER) > 0)
+		AND tbl_name IN (
+			SELECT s.tbl FROM sqlite_stat1 s
+			WHERE CAST(s.stat AS INTEGER) > 0
+			  AND (s.idx IS NULL OR s.idx = s.tbl OR EXISTS (
+				SELECT 1 FROM pragma_index_list(s.tbl) i
+				WHERE i.partial = 0 AND i.name = s.idx
+			  ))
+		)
 		AND name NOT IN (SELECT idx FROM sqlite_stat1 WHERE idx IS NOT NULL)`)
 	if err != nil {
 		return err

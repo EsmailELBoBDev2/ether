@@ -490,6 +490,13 @@ func seedBeta7Library(t *testing.T, db *sql.DB, scale int) {
 	for i := 1; i <= guardMovies*scale; i++ {
 		add(core.MovieKey(int64(i)), "movie", int64(i), 0, 0, 0, 0, i, ratings[i%len(ratings)], 1)
 	}
+	// A server refreshes its planner statistics as its catalogue grows
+	// (Catalog.RunPlannerStats). Without any, SQLite takes an index that
+	// every episode shares to be as selective as a show's own, and the
+	// triggers that keep a show's and a season's dates can read every aired
+	// episode for each new title. The first shows tell the planner enough
+	// to plan the rest as a server would.
+	const statisticsAfterShows = 100
 	for i := 1; i <= guardShows*scale; i++ {
 		show := core.ShowKey(int64(i))
 		add(show, "show", int64(i), 0, 0, 0, 0, i, ratings[i%len(ratings)], 1)
@@ -498,6 +505,11 @@ func seedBeta7Library(t *testing.T, db *sql.DB, scale int) {
 		add(core.SeasonKey(int64(i), 1), "season", 0, show, int64(i), 1, 0, i, "", 0)
 		for e := 1; e <= guardEpisodes; e++ {
 			add(core.EpisodeKey(int64(i), 1, e), "episode", 0, show, int64(i), 1, e, i*10+e, "", 0)
+		}
+		if i == statisticsAfterShows {
+			if _, err := tx.ExecContext(ctx, `PRAGMA analysis_limit=0; ANALYZE catalog_titles;`); err != nil {
+				t.Fatalf("seed: %v", err)
+			}
 		}
 	}
 

@@ -439,7 +439,7 @@ LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE AS $$
    WHERE NOT franchise AND substr(w.word,pos.n,len.n) COLLATE "C" ~ '[` + shortScripts + `]'
  )
  SELECT CAST(postings.gram AS ether_search_gram) COLLATE "C",MIN(postings.tier)
- FROM postings GROUP BY postings.gram COLLATE "C"
+ FROM postings GROUP BY postings.gram
 $$;
 CREATE OR REPLACE FUNCTION ether_lexeme_signatures(word TEXT) RETURNS SETOF TEXT
 LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE AS $$

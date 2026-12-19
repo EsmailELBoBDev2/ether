@@ -36,7 +36,7 @@ RES="$CONTENTS/Resources"
 cd "$ROOT"
 mkdir -p "$MACOS" "$RES" "$ROOT/dist/tmp-mac"
 
-LDFLAGS="-s -w \
+LDFLAGS="-s -w -buildid= \
   -X github.com/braedonsaunders/ether/internal/updater.Version=$VERSION \
   -X github.com/braedonsaunders/ether/internal/updater.Commit=${COMMIT:-} \
   -X github.com/braedonsaunders/ether/internal/updater.PublicKeyB64=${ETHER_UPDATE_PUBLIC_KEY:-} \

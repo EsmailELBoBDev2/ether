@@ -3,9 +3,10 @@ GO ?= go
 # Pure-Go SIMD yEnc; set GOEXPERIMENT= to build the portable SWAR path.
 export GOEXPERIMENT ?= simd
 VERSION ?= dev
-DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+# The commit date, not the build time, so rebuilding a commit gives the same bytes.
+DATE ?= $(shell TZ=UTC git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd 2>/dev/null)
 COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null)
-LDFLAGS := -s -w \
+LDFLAGS := -s -w -buildid= \
 	-X github.com/braedonsaunders/ether/internal/updater.Version=$(VERSION) \
 	-X github.com/braedonsaunders/ether/internal/updater.Commit=$(COMMIT) \
 	-X github.com/braedonsaunders/ether/internal/updater.Date=$(DATE) \

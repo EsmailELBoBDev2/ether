@@ -1136,7 +1136,8 @@ jobs:
         if: ${{ !cancelled() && steps.setup-go.outcome == 'success' }}
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
-          version: "~> v2"
+          # Same version release.yml pins, so the check matches the release.
+          version: v2.20.6
           args: check
       - name: Validate ffmpeg lock JSON
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}

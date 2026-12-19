@@ -22,7 +22,7 @@ if ($Phase -in @("All", "Stage")) {
   }
   New-Item -ItemType Directory -Force $Staging | Out-Null
 
-  $ldflags = "-s -w" +
+  $ldflags = "-s -w -buildid=" +
     " -X github.com/braedonsaunders/ether/internal/updater.Version=$Version" +
     " -X github.com/braedonsaunders/ether/internal/updater.Commit=$env:COMMIT" +
     " -X github.com/braedonsaunders/ether/internal/updater.PublicKeyB64=$env:ETHER_UPDATE_PUBLIC_KEY" +

@@ -85,12 +85,14 @@ func copyCheckpointedSnapshot(ctx context.Context, db *sql.DB, path, tmp string,
 	if err != nil {
 		return "", "", err
 	}
-	if snapshotVolumeShort(tmp, st.Size()) {
-		return "", "", errors.New("insufficient space for a full file copy")
-	}
 	if background {
+		// The copy is written after the server listens, and so is the
+		// answer to a volume without room for it (finishFencedSnapshot).
 		image, err = snapshotImage(ctx, conn, st)
 		return "background", image, err
+	}
+	if snapshotVolumeShort(tmp, st.Size()) {
+		return "", "", errors.New("insufficient space for a full file copy")
 	}
 	dst, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {

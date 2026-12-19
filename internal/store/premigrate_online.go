@@ -216,6 +216,12 @@ func finishFencedSnapshot(ctx context.Context, gate *writeGate, db *sql.DB, mark
 		return nil
 	}
 	_ = os.Remove(tmp)
+	// A volume without room for a second copy gives up the snapshot of an
+	// earlier upgrade first, as a copy made before listening always has.
+	if st, statErr := os.Stat(f.path); statErr == nil && snapshotVolumeShort(tmp, st.Size()) {
+		_ = os.Remove(dst)
+		_ = os.RemoveAll(dst + PreMigrateFilesSuffix)
+	}
 	var err error
 	RunUpgradeIO(func() { err = f.copy(ctx, tmp) })
 	published := false

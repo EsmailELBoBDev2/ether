@@ -959,3 +959,52 @@ func (s queuedWrite) QueryContext(ctx context.Context, args []driver.NamedValue)
 	// before they end.
 	return &gatedRows{rowsExtras: rowsExtras{rows}, release: done, finish: finish}, nil
 }
+
+// SQLiteStatementCacheBytes is the statement memory one writer
+// connection's cache holds: the statements a write prepares again and
+// again must fit in it together.
+const SQLiteStatementCacheBytes = stmtCacheBytes
+
+// SQLitePreparedBytes reports the statement memory query takes once
+// prepared on one of db's SQLite connections, as SQLite measures it
+// (SQLITE_DBSTATUS_STMT_USED): its own program and that of every trigger it
+// can fire. The statement is prepared outside the cache and finalized
+// again. Tests use it to keep hot statements inside
+// SQLiteStatementCacheBytes.
+func SQLitePreparedBytes(ctx context.Context, db *sql.DB, query string) (int, error) {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+	var size int
+	err = conn.Raw(func(raw any) error {
+		checkout, ok := raw.(*stmtConn)
+		if !ok {
+			return errors.New("store: not a SQLite connection")
+		}
+		native, err := checkout.native(ctx)
+		if err != nil {
+			return err
+		}
+		status, ok := native.inner.(sqlite.DBStatus)
+		if !ok {
+			return errors.New("store: SQLite connection reports no statement memory")
+		}
+		before, _, err := status.Status(sqlite.DBStatusStmtUsed, false)
+		if err != nil {
+			return err
+		}
+		stmt, err := native.inner.Prepare(query)
+		if err != nil {
+			return err
+		}
+		after, _, err := status.Status(sqlite.DBStatusStmtUsed, false)
+		if closeErr := stmt.Close(); err == nil {
+			err = closeErr
+		}
+		size = after - before
+		return err
+	})
+	return size, err
+}

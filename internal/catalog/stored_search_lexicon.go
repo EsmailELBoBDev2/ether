@@ -36,6 +36,16 @@ const storedLexiconBatch = 256
 // page once per batch instead: 3.0 GiB of WAL in 9 batches, in under a third
 // of the time. The price is sorting a batch's postings in memory, about
 // 2.4 KB a title (160 MiB for a full batch).
+//
+// What bounds that memory is the batch, not the library: the sort holds
+// one batch's postings and is freed before the next batch starts, so a
+// 3.5M-title restore peaks at one batch, about 54 times over. With
+// temp_store(MEMORY) a sort that outgrows the page cache spills to memory,
+// not disk, so the peak is the whole batch. Its size follows the titles'
+// names: the 2.4 KB is the synthetic fixture's, and a batch of titles with
+// many alternate names costs proportionally more. Only a restore and the
+// bulk loader use it; the online backfill and PostgreSQL keep
+// storedLexiconBatch.
 const storedLexiconBulkBatch = 1 << 16
 
 const (

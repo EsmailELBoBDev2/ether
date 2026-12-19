@@ -36,8 +36,12 @@ type databaseHealth struct {
 	Message string `json:"message,omitempty"`
 	// Integrity is the last SQLite check for damage in this process.
 	// Checks run during maintenance, on demand, or after a restore.
-	Integrity *store.Integrity    `json:"integrity,omitempty"`
-	SQLite    *store.SQLiteHealth `json:"sqlite,omitempty"`
+	Integrity *store.Integrity `json:"integrity,omitempty"`
+	// Check is set while a database check runs (the console's or the
+	// maintenance task's) and after one that could not run. A check that ran
+	// leaves its result in Integrity.
+	Check  *databaseCheck      `json:"check,omitempty"`
+	SQLite *store.SQLiteHealth `json:"sqlite,omitempty"`
 	// Upgrade is set while an upgrade is finishing after the server started
 	// listening. The server answers every request meanwhile.
 	Upgrade *databaseUpgrade `json:"upgrade,omitempty"`
@@ -53,6 +57,28 @@ type databaseUpgrade struct {
 	// "component/version: cause" each. The server keeps trying them, and the
 	// upgrade does not finish while one is listed.
 	Failed []string `json:"failed,omitempty"`
+	// Step is what the upgrade is doing now, when it is doing something.
+	Step *databaseUpgradeStep `json:"step,omitempty"`
+}
+
+// databaseUpgradeStep is what the upgrade is doing now. Activity is
+// "snapshot" (copying the database from before the upgrade), "index"
+// (building, or waiting for, Index), "index_drop" (removing Index),
+// "table_rebuild" (copying Table beside itself with its new indexes),
+// "backfill" (rewriting stored rows in chunks), "migration" or "repair".
+// Migration is the step, "component/version".
+type databaseUpgradeStep struct {
+	Activity  string `json:"activity"`
+	Migration string `json:"migration,omitempty"`
+	Index     string `json:"index,omitempty"`
+	Table     string `json:"table,omitempty"`
+}
+
+// databaseCheck is a database check that runs now ("running"), or the last
+// one that could not run ("failed", with why).
+type databaseCheck struct {
+	State string `json:"state"`
+	Error string `json:"error,omitempty"`
 }
 
 func (a *App) databaseUpgrade() *databaseUpgrade {
@@ -61,12 +87,20 @@ func (a *App) databaseUpgrade() *databaseUpgrade {
 	if !status.Pending() {
 		return nil
 	}
-	return &databaseUpgrade{Steps: status.Steps, Done: status.Done, Failed: status.Failed}
+	upgrade := &databaseUpgrade{Steps: status.Steps, Done: status.Done, Failed: status.Failed}
+	switch {
+	case status.Step.Activity != "":
+		upgrade.Step = &databaseUpgradeStep{Activity: status.Step.Activity, Migration: status.Step.Migration,
+			Index: status.Step.Index, Table: status.Step.Table}
+	case status.Snapshot:
+		upgrade.Step = &databaseUpgradeStep{Activity: "snapshot"}
+	}
+	return upgrade
 }
 
 func (a *App) databaseHealth() databaseHealth {
 	if a.dbAvail == nil {
-		h := databaseHealth{Engine: "sqlite", State: "ok", Reachable: true, Integrity: a.integrity.Load(), SQLite: a.sqliteHealth(), Upgrade: a.databaseUpgrade()}
+		h := databaseHealth{Engine: "sqlite", State: "ok", Reachable: true, Integrity: a.integrity.Load(), Check: a.databaseCheckState(), SQLite: a.sqliteHealth(), Upgrade: a.databaseUpgrade()}
 		if h.SQLite != nil {
 			h.State, h.Reachable = h.SQLite.State, h.SQLite.State == "ok"
 		}
@@ -75,7 +109,7 @@ func (a *App) databaseHealth() databaseHealth {
 		}
 		return h
 	}
-	h := databaseHealth{Engine: "postgres", Clustered: a.clustered(), Upgrade: a.databaseUpgrade()}
+	h := databaseHealth{Engine: "postgres", Clustered: a.clustered(), Check: a.databaseCheckState(), Upgrade: a.databaseUpgrade()}
 	av := a.dbAvail.State()
 	h.Reachable, h.LastError = av.Reachable, av.LastError
 	if !av.DownSince.IsZero() {
@@ -149,27 +183,62 @@ func (a *App) storageStatus(context.Context) any {
 	return nil
 }
 
-// checkDatabase never changes the last completed observation on a failed or
-// cancelled check. Reject concurrent clicks instead of queueing expensive work.
-func (a *App) checkDatabase(ctx context.Context) (any, error) {
-	if !a.integrityChecking.CompareAndSwap(false, true) {
-		return nil, fmt.Errorf("a database integrity check is already running")
-	}
-	defer a.integrityChecking.Store(false)
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
+// checkDatabase is POST /ether/api/status/database/check. It starts the
+// check the database maintenance task runs, PRAGMA quick_check over the
+// background pool, as background work, and answers at once with the check
+// "running". The check has no deadline: on a database of many gigabytes it
+// takes minutes, as it does in maintenance. Its result replaces Integrity
+// when it is done, and the console sees it in GET /ether/api/status/database.
+//
+// One check runs at a time. A click while one runs, the maintenance task's
+// or the upgrade's included, joins it. A check that could not run (the
+// server stopped, the database closed) never changes the last result; it is
+// reported in Check instead. quick_check is a read: requests keep reading
+// and writing meanwhile.
+func (a *App) checkDatabase(context.Context) (any, error) {
 	if a.db == nil {
 		return nil, fmt.Errorf("database is not available")
 	}
-	res, err := store.QuickCheck(ctx, a.db)
-	if err != nil {
-		return nil, err
+	if a.integrityChecking.CompareAndSwap(false, true) {
+		a.integrityCheckFailed.Store(nil)
+		if !a.background.Start(a.runDatabaseCheck) {
+			a.integrityChecking.Store(false)
+			return nil, context.Canceled
+		}
+		a.publishDashboard()
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	return a.databaseHealth(), nil
+}
+
+// runDatabaseCheck is the console's database check. The caller has set
+// integrityChecking, which this clears.
+func (a *App) runDatabaseCheck(ctx context.Context) {
+	defer a.publishDashboard()
+	defer a.integrityChecking.Store(false)
+	res, err := store.QuickCheck(ctx, store.BackgroundDB(a.db))
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		if a.log != nil {
+			a.log.Warn("database check could not run", "err", err)
+		}
+		cause := err.Error()
+		a.integrityCheckFailed.Store(&cause)
+		return
 	}
 	a.recordIntegrity(res)
-	return a.databaseHealth(), nil
+}
+
+// databaseCheckState is the Check of the database status.
+func (a *App) databaseCheckState() *databaseCheck {
+	if a.integrityChecking.Load() {
+		return &databaseCheck{State: "running"}
+	}
+	if cause := a.integrityCheckFailed.Load(); cause != nil {
+		return &databaseCheck{State: "failed", Error: *cause}
+	}
+	return nil
 }
 
 // A separate heartbeat keeps outage handling independent of pool saturation

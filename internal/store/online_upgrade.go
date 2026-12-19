@@ -95,8 +95,13 @@ type onlineStep struct {
 	// The fields below are guarded by onlineUpgrade.mu.
 	finished bool
 	want     *SQLiteIndex // an index the backfill asked for before it continues
-	chunks   int
-	maxRows  int64
+	// op is the statement of an index-only migration being run now, and
+	// swap the table it rebuilds beside itself instead, for the console
+	// (UpgradeStep).
+	op      *onlineIndexOp
+	swap    string
+	chunks  int
+	maxRows int64
 	// ran is the statement of an index-only migration that the last turn
 	// ran. The schema must show it done by the next turn.
 	ran string
@@ -685,7 +690,7 @@ func (p *onlineUpgrade) finish(s *onlineStep) {
 	name := migrationName(s.m)
 	p.mu.Lock()
 	already := s.finished
-	s.finished, s.want, s.ran = true, nil, ""
+	s.finished, s.want, s.ran, s.op, s.swap = true, nil, "", nil, ""
 	if p.working == name {
 		p.working = ""
 	}
@@ -706,6 +711,44 @@ func (p *onlineUpgrade) setWorking(name string) {
 	p.mu.Lock()
 	p.working = name
 	p.mu.Unlock()
+}
+
+// current is what the step being worked on does now. The caller holds
+// onlineUpgrade.mu.
+func (p *onlineUpgrade) current() UpgradeStep {
+	if p.working == "" {
+		return UpgradeStep{}
+	}
+	step := UpgradeStep{Migration: p.working}
+	for _, s := range p.steps {
+		if s.finished || migrationName(s.m) != p.working {
+			continue
+		}
+		switch {
+		case s.want != nil:
+			step.Activity, step.Index = UpgradeIndex, s.want.Name
+		case s.swap != "":
+			step.Activity, step.Table = UpgradeTableRebuild, s.swap
+		case s.op != nil && s.op.drop:
+			step.Activity, step.Index = UpgradeIndexDrop, s.op.name
+		case s.op != nil:
+			step.Activity, step.Index = UpgradeIndex, s.op.name
+		case s.kind == onlineIndexes:
+			step.Activity = UpgradeIndex
+		case s.kind == onlineHeld:
+			step.Activity = UpgradeMigration
+		default:
+			step.Activity = UpgradeBackfill
+		}
+		return step
+	}
+	for _, r := range p.repairs {
+		if !r.drained && migrationName(r.m) == p.working {
+			step.Activity = UpgradeRepair
+			return step
+		}
+	}
+	return UpgradeStep{}
 }
 
 // resume queues every step that can run now, or the repairs when none can.
@@ -948,7 +991,15 @@ func (p *onlineUpgrade) indexTurn(ctx context.Context, db *sql.DB, s *onlineStep
 	// (sqlite_table_swap.go). Its turns come first; once it is swapped and
 	// the old table is gone, the schema shows every statement done.
 	if table := swapTarget(s.m, s.ops); table != "" {
-		if handled, err := p.swapTurn(ctx, db, s, table); handled || err != nil {
+		handled, err := p.swapTurn(ctx, db, s, table)
+		p.mu.Lock()
+		if handled {
+			s.swap = table
+		} else {
+			s.swap = ""
+		}
+		p.mu.Unlock()
+		if handled || err != nil {
 			return false, err
 		}
 	}
@@ -969,7 +1020,7 @@ func (p *onlineUpgrade) indexTurn(ctx context.Context, db *sql.DB, s *onlineStep
 	op := s.ops[next]
 	p.mu.Lock()
 	repeated := s.ran == op.name
-	s.ran = ""
+	s.ran, s.op = "", &op
 	p.mu.Unlock()
 	if repeated {
 		// The statement ran and the schema does not show it. Running it
@@ -1064,6 +1115,9 @@ type OnlineUpgradeStatus struct {
 	Steps, Done int
 	// Working names the migration being worked on, "" between steps.
 	Working string
+	// Step is what Working does now: what kind of work, and the index it
+	// builds, removes or waits for. It is zero between steps.
+	Step UpgradeStep
 	// Snapshot is set while the copy of the database from before the upgrade
 	// is still being written. Backfills wait for it.
 	Snapshot bool
@@ -1100,7 +1154,7 @@ func OnlineUpgrade(ctx context.Context, db *sql.DB) OnlineUpgradeStatus {
 	var steps []unfinished
 	repairing := false
 	p.mu.Lock()
-	status.Steps, status.Working = len(p.steps), p.working
+	status.Steps, status.Working, status.Step = len(p.steps), p.working, p.current()
 	for _, s := range p.steps {
 		if s.finished {
 			status.Done++

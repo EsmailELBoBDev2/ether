@@ -144,6 +144,21 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 			continue
 		}
 		failures := 0 // of this migration, in a row
+		step := UpgradeStep{Migration: fmt.Sprintf("%s/%d", m.component, m.version), Activity: UpgradeMigration}
+		switch {
+		case m.pgChunk != nil:
+			step.Activity = UpgradeBackfill
+		case len(indexes) != 0:
+			step.Activity = UpgradeIndex
+		}
+		tally.step.Store(&step)
+		building := func(index string) {
+			at := step
+			if index != "" {
+				at.Activity, at.Index = UpgradeIndex, index
+			}
+			tally.step.Store(&at)
+		}
 		for ctx.Err() == nil {
 			var applied bool
 			err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE component=? AND version=?)`,
@@ -154,7 +169,7 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 			if err == nil {
 				var finished bool
 				finished, err = TryPostgresIndexBuild(ctx, db, func(conn *sql.Conn) error {
-					return finishDeferredPostgresIndexes(ctx, conn, gate, m, indexes)
+					return finishDeferredPostgresIndexes(ctx, conn, gate, m, indexes, building)
 				})
 				if finished {
 					break
@@ -183,6 +198,7 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 			case <-timer.C:
 			}
 		}
+		tally.step.Store(nil)
 		if ctx.Err() == nil {
 			tally.failed.Store(nil)
 		}
@@ -192,7 +208,9 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 	}
 }
 
-func finishDeferredPostgresIndexes(ctx context.Context, conn *sql.Conn, gate MigrationGate, m migration, indexes []upgradeIndex) error {
+// building, when set, hears the name of each index before it is built, and
+// "" once the indexes are built.
+func finishDeferredPostgresIndexes(ctx context.Context, conn *sql.Conn, gate MigrationGate, m migration, indexes []upgradeIndex, building func(index string)) error {
 	var applied bool
 	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE component=? AND version=?)`,
 		m.component, m.version).Scan(&applied); err != nil || applied {
@@ -224,10 +242,16 @@ func finishDeferredPostgresIndexes(ctx context.Context, conn *sql.Conn, gate Mig
 			}
 			index.definition = strings.ReplaceAll(index.definition, "%1$s", opclass)
 		}
+		if building != nil {
+			building(index.name)
+		}
 		if err := BuildPostgresIndex(ctx, conn, upgradeIndexName(index.name), index.definition); err != nil {
 			return err
 		}
 		built = append(built, index)
+	}
+	if building != nil && len(built) != 0 {
+		building("")
 	}
 	if m.pgChunk != nil {
 		if err := runPostgresMigrationChunks(ctx, conn, m); err != nil {

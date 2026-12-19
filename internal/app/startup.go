@@ -345,6 +345,7 @@ func (a *App) revokeRestoredOwnerAPI(ctx context.Context) error {
 // once, with what to do about it.
 func (a *App) recordIntegrity(res store.Integrity) {
 	a.integrity.Store(&res)
+	a.integrityCheckFailed.Store(nil)
 	a.observeIntegrityResult(res)
 	a.publishDashboard()
 	if res.OK {

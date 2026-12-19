@@ -15,7 +15,7 @@ import {
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { Field, SecretInput, Segmented } from "../../components/fields";
-import { LevelBadge } from "../../components/status";
+import { LevelBadge, UpgradeStepLine } from "../../components/status";
 import { t } from "../../i18n";
 import { ApiError, errorMessage } from "../../lib/api";
 import { databaseApi, type DatabaseAttempt } from "../../lib/database";
@@ -196,6 +196,7 @@ export function DatabaseSettings() {
                   <LevelBadge level={data.health === "ok" ? "ok" : "warn"} label={health} />
                 ))}
             </div>
+            {!running && updateBadge?.step ? <UpgradeStepLine step={updateBadge.step} /> : null}
             {moveStatus && (
               <p
                 role="status"

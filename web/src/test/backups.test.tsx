@@ -1,9 +1,10 @@
 import { ConfirmRoot } from "@braedonsaunders/appkit-ui";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import { DatabaseRecovery } from "../pages/settings/DatabaseRecovery";
 import { setToken } from "../lib/api";
+import { formatDateTime } from "../lib/format";
 import { Backups } from "../pages/settings/Backups";
 import { ViewerImports } from "../pages/viewers/ViewerImports";
 
@@ -275,6 +276,126 @@ describe("Database recovery context", () => {
     expect(screen.queryByText("FTS finding <raw>")).not.toBeInTheDocument();
     expect(screen.queryByText("Check timed out")).not.toBeInTheDocument();
     expect(existing.some((c) => c.init?.method === "POST")).toBe(false);
+  });
+});
+
+// The check runs in the background (#1717): the click answers at once with it
+// running, and the page reads the status again until its result is there.
+describe("Database check in the background", () => {
+  const before = {
+    clustered: false,
+    integrity: { ok: true, checked: "2026-11-06T12:00:00Z", tookSeconds: 240 },
+  };
+  it("shows the check running, then its result", async () => {
+    vi.useFakeTimers();
+    try {
+      let state: "idle" | "running" | "done" = "idle";
+      const posts: string[] = [];
+      const value = () =>
+        state === "running"
+          ? { ...before, check: { state: "running" } }
+          : state === "done"
+            ? { ...before, integrity: { ok: true, checked: "2026-11-07T12:00:00Z" } }
+            : before;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (url.endsWith("/status/database/check")) {
+            posts.push(init?.method ?? "GET");
+            if (state === "idle") state = "running";
+            return Response.json({ value: value() });
+          }
+          if (url.endsWith("/status/database")) return Response.json({ value: value() });
+          return Response.json({ tasks: [] });
+        }),
+      );
+      render(
+        <MemoryRouter>
+          <DatabaseRecovery />
+        </MemoryRouter>,
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getByText("Healthy")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(posts).toEqual(["POST"]);
+      // "Checking…" is said once, by the badge; the button keeps its label.
+      expect(screen.getAllByText("Checking…")).toHaveLength(1);
+      expect(screen.getByRole("button", { name: "Check again" })).toBeDisabled();
+      expect(
+        screen.getByText("This can take a few minutes. Everything keeps working meanwhile."),
+      ).toBeInTheDocument();
+      // Still running at the next read: it stays running.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(screen.getAllByText("Checking…")).toHaveLength(1);
+      expect(screen.getByRole("button", { name: "Check again" })).toBeDisabled();
+      state = "done";
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(screen.getByText("Healthy")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Check again" })).toBeEnabled();
+      expect(
+        screen.queryByText("This can take a few minutes. Everything keeps working meanwhile."),
+      ).not.toBeInTheDocument();
+      expect(posts).toEqual(["POST"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows the kept result when a check could not finish", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({
+          value: { ...before, check: { state: "failed", error: "sql: database is closed" } },
+        }),
+      ),
+    );
+    render(
+      <MemoryRouter>
+        <DatabaseRecovery />
+      </MemoryRouter>,
+    );
+    expect(
+      await screen.findByText(
+        `The latest check could not finish. Showing the result from ${formatDateTime(before.integrity.checked)}.`,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("sql: database is closed")).toBeInTheDocument();
+    // The badge is the kept result, not the failed check.
+    expect(screen.getByText("Healthy")).toBeInTheDocument();
+    expect(screen.queryByText("Needs attention")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Check again" })).toBeEnabled();
+  });
+
+  it("says not checked when a check could not finish and none ever did", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({
+          value: { clustered: false, check: { state: "failed", error: "sql: database is closed" } },
+        }),
+      ),
+    );
+    render(
+      <MemoryRouter>
+        <DatabaseRecovery />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText("The latest check could not finish.")).toBeInTheDocument();
+    expect(screen.getByText("sql: database is closed")).toBeInTheDocument();
+    expect(screen.getByText("Not checked")).toBeInTheDocument();
+    expect(screen.queryByText(/Showing the result from/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Check again" })).toBeEnabled();
   });
 });
 

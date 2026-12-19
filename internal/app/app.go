@@ -466,9 +466,12 @@ type App struct {
 	// integrity is the database's last integrity check (SQLite).
 	integrity         atomic.Pointer[store.Integrity]
 	integrityChecking atomic.Bool
-	listening         listenLatch // opens when the server listens (listening.go)
-	maintenance       maintenanceControl
-	vaultCompact      func(context.Context) error
+	// integrityCheckFailed is why the console's last database check could
+	// not run, nil after one that ran.
+	integrityCheckFailed atomic.Pointer[string]
+	listening            listenLatch // opens when the server listens (listening.go)
+	maintenance          maintenanceControl
+	vaultCompact         func(context.Context) error
 
 	// compaction is the owner's "Compact database" action (dbcompact.go).
 	compaction databaseCompaction

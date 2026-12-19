@@ -20,6 +20,41 @@ type upgradeTally struct {
 	// failed with at its last attempt, "component/version: cause". It is nil
 	// while that migration has not failed.
 	failed atomic.Pointer[string]
+	// step is what RunDeferredPostgresIndexes is working on now, nil
+	// between migrations.
+	step atomic.Pointer[UpgradeStep]
+}
+
+// The kinds of work an UpgradeStep does.
+const (
+	// UpgradeIndex builds an index, Index when known, or waits for it.
+	UpgradeIndex = "index"
+	// UpgradeIndexDrop removes an index the upgrade no longer uses.
+	UpgradeIndexDrop = "index_drop"
+	// UpgradeBackfill rewrites stored rows a chunk at a time.
+	UpgradeBackfill = "backfill"
+	// UpgradeMigration changes the schema or rows in one go.
+	UpgradeMigration = "migration"
+	// UpgradeRepair tidies up what the upgrade's migrations queued.
+	UpgradeRepair = "repair"
+	// UpgradeTableRebuild copies Table beside itself with its new indexes,
+	// a chunk at a time, and swaps the copy in.
+	UpgradeTableRebuild = "table_rebuild"
+)
+
+// UpgradeStep is what the part of an upgrade that finishes after the server
+// listens is doing now. The zero value means it is between steps.
+type UpgradeStep struct {
+	// Migration is the step, "component/version".
+	Migration string
+	// Activity is the kind of work: UpgradeIndex, UpgradeIndexDrop,
+	// UpgradeTableRebuild, UpgradeBackfill, UpgradeMigration or
+	// UpgradeRepair.
+	Activity string
+	// Index is the index the step builds, removes or waits for, if any.
+	Index string
+	// Table is the table an UpgradeTableRebuild rebuilds.
+	Table string
 }
 
 var upgradeTallies sync.Map // weak.Pointer[sql.DB] -> *upgradeTally
@@ -59,6 +94,9 @@ func UpgradeProgress(ctx context.Context, db *sql.DB) OnlineUpgradeStatus {
 	status := OnlineUpgradeStatus{Steps: int(tally.steps.Load()), Done: int(done)}
 	if failed := tally.failed.Load(); failed != nil {
 		status.Failed = []string{*failed}
+	}
+	if step := tally.step.Load(); step != nil {
+		status.Working, status.Step = step.Migration, *step
 	}
 	return status
 }

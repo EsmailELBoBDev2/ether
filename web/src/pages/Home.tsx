@@ -43,7 +43,7 @@ import {
   type HealthVerdict,
 } from "../components/HealthPill";
 import { ServerPanel } from "../components/ServerPanel";
-import { StatusDot } from "../components/status";
+import { StatusDot, UpgradeStepLine } from "../components/status";
 import { getLocale, localized, t, tn } from "../i18n";
 import { api } from "../lib/api";
 import type { ActivityDay, RowInsight, Viewer } from "../lib/contract";
@@ -620,6 +620,7 @@ function HealthRow({ h, fix = false }: { h: HealthItem; fix?: boolean }) {
           {summary}
         </span>
       ) : null}
+      {h.step ? <UpgradeStepLine step={h.step} className="pl-5" /> : null}
       {showDetails &&
         h.details.map((detail, i) => (
           <span

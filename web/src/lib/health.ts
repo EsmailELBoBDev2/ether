@@ -35,6 +35,8 @@ export interface HealthItem {
   level: HealthLevel;
   summary: string;
   details: string[];
+  /** What an update finishing in the background is doing now. */
+  step?: HealthStep;
   /** Explain a known limitation without presenting it as a running check. */
   statusLabel?: string;
   /** Distinguishes rows that share an id, such as one row per cluster node. */
@@ -52,6 +54,12 @@ export interface HealthItem {
   countsOverall?: boolean;
   /** Expected on a new server: something to set up, not a failure. */
   setupGap?: boolean;
+}
+
+/** One step of work: plain words, and the technical name it has, if any. */
+export interface HealthStep {
+  label: string;
+  name?: string;
 }
 
 const RANK: Record<HealthLevel, number> = { error: 4, warn: 3, unknown: 2, ok: 1, off: 0 };
@@ -976,10 +984,12 @@ export function databaseHealth(v: unknown, now = new Date()): HealthItem | null 
   const steps = num(upgrade.steps);
   const done = Math.min(num(upgrade.done), steps);
   const counts = { done: formatNumber(done, 0), steps: formatNumber(steps, 0) };
+  const step = upgradeStep(upgrade.step);
   const base = {
     id: "database" as const,
     label: t("Database"),
     href: item?.href ?? "/maintenance/database",
+    ...(step ? { step } : {}),
   };
   const state = item ? [item.summary, ...item.details].filter(Boolean) : [];
   const failed = Array.isArray(upgrade.failed)
@@ -1013,6 +1023,40 @@ export function databaseHealth(v: unknown, now = new Date()): HealthItem | null 
         : t("Finishing the update in the background. Everything keeps working."),
     details: state,
   };
+}
+
+/**
+ * What the update finishing in the background is doing now, from the
+ * "step" of the database status: plain words, with the index or table (or,
+ * without one, the step) it works on as the technical name.
+ */
+export function upgradeStep(v: unknown): HealthStep | null {
+  if (!isPlainObject(v)) return null;
+  const label = upgradeActivityLabel(str(v.activity));
+  if (!label) return null;
+  const name = str(v.index) || str(v.table) || str(v.migration);
+  return name ? { label, name } : { label };
+}
+
+function upgradeActivityLabel(activity: string): string {
+  switch (activity) {
+    case "snapshot":
+      return t("Saving a copy of the database from before the update");
+    case "index":
+      return t("Building a lookup index");
+    case "index_drop":
+      return t("Removing a lookup index that is no longer used");
+    case "table_rebuild":
+      return t("Rebuilding a large table");
+    case "backfill":
+      return t("Updating stored data");
+    case "migration":
+      return t("Changing how data is stored");
+    case "repair":
+      return t("Tidying up after the update");
+    default:
+      return "";
+  }
 }
 
 function databaseState(v: Record<string, unknown>, now: Date): HealthItem | null {

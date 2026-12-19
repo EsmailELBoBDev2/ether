@@ -5,16 +5,60 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 )
+
+type sqliteRepair struct {
+	pendingSQL string
+	batch      func(context.Context, *sql.Tx) (bool, error)
+}
 
 func migrateSQLiteChunks(ctx context.Context, db *sql.DB, m migration) error {
 	if _, err := db.ExecContext(ctx, createMigrationProgress); err != nil {
 		return err
 	}
+	return runSQLiteMigrationChunks(ctx, db, func() (bool, error) {
+		return migrateSQLiteChunk(ctx, db, m)
+	})
+}
+
+func migrateSQLiteRepair(ctx context.Context, db *sql.DB, repair *sqliteRepair) error {
+	var pending bool
+	if err := db.QueryRowContext(ctx, repair.pendingSQL).Scan(&pending); err != nil || !pending {
+		return err
+	}
+	return runSQLiteMigrationChunks(ctx, db, func() (bool, error) {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return false, err
+		}
+		defer tx.Rollback()
+		done, err := repair.batch(ctx, tx)
+		if err != nil {
+			return false, err
+		}
+		return done, tx.Commit()
+	})
+}
+
+func runSQLiteMigrationChunks(ctx context.Context, db *sql.DB, chunk func() (bool, error)) error {
+	gate := gateOfDB(ctx, db)
 	for {
-		done, err := migrateSQLiteChunk(ctx, db, m)
-		if err != nil || done {
+		gate.extendMaintenance(time.Now().Add(maintenanceHold))
+		done, err := chunk()
+		if err != nil {
 			return err
+		}
+		// Startup has no automatic checkpoint. Copy frames outside the
+		// writer gate after commit so SQLite can reuse the WAL rather than
+		// making later chunks search through an increasingly large log.
+		// A reader holding an older snapshot limits the copy; it does not
+		// wait for the migration or have its snapshot invalidated.
+		if err := CheckpointBulkWrite(ctx, db); err != nil {
+			return err
+		}
+		if done {
+			return nil
 		}
 	}
 }

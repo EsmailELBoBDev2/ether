@@ -262,10 +262,20 @@ func init() {
 }
 
 func storedPostingsProjectedSQL(keys string, franchise, postgres bool) string {
+	return projectStoredPostings(keys, "catalog_search_lexemes n", " JOIN catalog_titles t ON t.key=n.key", franchise, postgres)
+}
+
+func sqliteBoundedPostingsSQL(keys string, franchise bool) string {
+	// The SQLite table has one UNIQUE constraint: (key,field,name).
+	// Use its index even before the read-side covering indexes exist.
+	return projectStoredPostings(keys, "catalog_search_lexemes n INDEXED BY sqlite_autoindex_catalog_search_lexemes_1",
+		" CROSS JOIN catalog_titles t ON t.key=n.key", franchise, false)
+}
+
+func projectStoredPostings(keys, lexemes, join string, franchise, postgres bool) string {
 	from := "CROSS JOIN json_each(ether_lexeme_terms(n.words," + fmt.Sprint(flagInt(franchise)) + ")) AS term"
 	gram, tier := `term.value->>'Gram'`, `CAST(term.value->>'Tier' AS INTEGER)`
 	fields := "n.field<4 AND " + searchWithoutAlias("n.key")
-	join := " JOIN catalog_titles t ON t.key=n.key"
 	group := ",t.type,t.year,t.released_ts,t.release_epoch,t.manual_type,t.popularity,t.vote_count"
 	kind, year, undated, collation := "t.type", "t.year", searchPostingUndated("t"), ""
 	if postgres {
@@ -287,20 +297,22 @@ func storedPostingsProjectedSQL(keys string, franchise, postgres bool) string {
 	if !franchise {
 		wordSource = "SELECT key,words FROM (SELECT key,words,ROW_NUMBER() OVER (PARTITION BY key ORDER BY field,id) AS ordinal FROM (" +
 			"SELECT n.key,n.words,n.field,n.id,ROW_NUMBER() OVER (PARTITION BY n.key,n.words ORDER BY n.field,n.id) AS pick " +
-			"FROM catalog_search_lexemes n WHERE " + keyFilter + fields +
+			"FROM " + lexemes + " WHERE " + keyFilter + fields +
 			") named WHERE pick=1) distinct_names WHERE ordinal<=" + fmt.Sprint(searchMaxNames)
 	} else {
 		wordSource = "SELECT key,CASE WHEN substr(words,length(words)-10)" + collation + "=' collection' THEN substr(words,1,length(words)-11) ELSE words END AS words " +
-			"FROM catalog_search_lexemes n WHERE " + keyFilter + fields
+			"FROM " + lexemes + " WHERE " + keyFilter + fields
 	}
 	return "SELECT " + gram + " AS gram,n.key AS key," + minTier + " AS tier," + kind + " AS kind," + year + " AS year," + undated + " AS undated," +
 		band + " AS band FROM (" + wordSource + ") n" + join +
 		" " + from + " GROUP BY " + gram + ",n.key" + group
 }
 
-// Replace one title's postings after its lexemes have been kept in sync.
-// A franchise has its own namespace and is joined to its members on reads.
-func rebuildStoredPostings(keys string, franchise, postgres bool) string {
+func storedPostingsRebuildSQL(keys string, franchise, postgres bool) (string, string) {
+	return storedPostingsChanges("", keys, storedPostingsProjectedSQL(keys, franchise, postgres), franchise, postgres)
+}
+
+func storedPostingsChanges(index, keys, projected string, franchise, postgres bool) (string, string) {
 	scope := "substr(gram,1,2)<>'f:'"
 	if franchise {
 		scope = "substr(gram,1,2)='f:'"
@@ -309,16 +321,23 @@ func rebuildStoredPostings(keys string, franchise, postgres bool) string {
 	if postgres {
 		collation = postgresLexemeCollation
 	}
-	projected := storedPostingsProjectedSQL(keys, franchise, postgres)
 	// Keep postings present before and after a rename. Their counters and
 	// spelling signatures only change when a document joins or leaves a range.
-	return "DELETE FROM catalog_search_postings WHERE key" + keys + " AND " + scope +
-		" AND (key,gram" + collation + ") NOT IN (SELECT next_postings.key,next_postings.gram" + collation + " FROM (" + projected + ") next_postings);\n" +
-		"INSERT INTO catalog_search_postings(gram,key,tier,kind,year,undated,band) " + projected +
+	deleteSQL := "DELETE FROM catalog_search_postings" + index + " WHERE (key" + keys + ") AND " + scope +
+		" AND (key,gram" + collation + ") NOT IN (SELECT next_postings.key,next_postings.gram" + collation + " FROM (" + projected + ") next_postings)"
+	insertSQL := "INSERT INTO catalog_search_postings(gram,key,tier,kind,year,undated,band) " + projected +
 		" ORDER BY 1,2 ON CONFLICT(gram,key) DO UPDATE SET tier=excluded.tier,kind=excluded.kind,year=excluded.year,undated=excluded.undated," +
 		"band=excluded.band WHERE " +
 		"(catalog_search_postings.tier,catalog_search_postings.kind,catalog_search_postings.year,catalog_search_postings.undated,catalog_search_postings.band)" +
-		" IS DISTINCT FROM (excluded.tier,excluded.kind,excluded.year,excluded.undated,excluded.band);\n"
+		" IS DISTINCT FROM (excluded.tier,excluded.kind,excluded.year,excluded.undated,excluded.band)"
+	return deleteSQL, insertSQL
+}
+
+// Replace one title's postings after its lexemes have been kept in sync.
+// A franchise has its own namespace and is joined to its members on reads.
+func rebuildStoredPostings(keys string, franchise, postgres bool) string {
+	deleteSQL, insertSQL := storedPostingsRebuildSQL(keys, franchise, postgres)
+	return deleteSQL + ";\n" + insertSQL + ";\n"
 }
 
 // An undated catalogue row with no manual source is not released by the
@@ -339,11 +358,6 @@ CREATE TRIGGER IF NOT EXISTS catalog_search_postings_insert AFTER INSERT ON cata
   seasons=catalog_search_frequency.seasons+excluded.seasons,episodes=catalog_search_frequency.episodes+excluded.episodes,
   undated_movies=catalog_search_frequency.undated_movies+excluded.undated_movies,
   undated_shows=catalog_search_frequency.undated_shows+excluded.undated_shows;
- INSERT INTO catalog_search_spellings(signature,word)
- SELECT signature.value,substr(NEW.gram,3) FROM json_each(ether_lexeme_signatures(substr(NEW.gram,3))) AS signature
- WHERE substr(NEW.gram,1,2)='v:' AND length(NEW.gram) BETWEEN 5 AND 22
- AND (SELECT documents FROM catalog_search_frequency WHERE gram=NEW.gram)=1
- ON CONFLICT(signature,word) DO NOTHING;
 END;
 CREATE TRIGGER IF NOT EXISTS catalog_search_postings_delete AFTER DELETE ON catalog_search_postings BEGIN
  UPDATE catalog_search_frequency SET documents=documents-1,
@@ -368,6 +382,19 @@ CREATE TRIGGER IF NOT EXISTS catalog_search_postings_change_kind AFTER UPDATE OF
   undated_movies=undated_movies+CASE WHEN NEW.kind='movie' THEN NEW.undated ELSE 0 END-CASE WHEN OLD.kind='movie' THEN OLD.undated ELSE 0 END,
   undated_shows=undated_shows+CASE WHEN NEW.kind='show' THEN NEW.undated ELSE 0 END-CASE WHEN OLD.kind='show' THEN OLD.undated ELSE 0 END
  WHERE gram=NEW.gram;
+END;
+`
+
+// A frequency row is inserted only for the first posting with that gram.
+// Attaching spelling maintenance to that insertion avoids both a counter
+// lookup per posting and any ordering dependency with the frequency trigger.
+const sqliteTempSpellingTrigger = `
+CREATE TEMP TRIGGER IF NOT EXISTS catalog_search_spellings_insert AFTER INSERT ON main.catalog_search_frequency
+WHEN substr(NEW.gram,1,2)='v:' AND length(NEW.gram) BETWEEN 5 AND 22 BEGIN
+ INSERT INTO catalog_search_spellings(signature,word)
+ SELECT signature.value,substr(NEW.gram,3)
+ FROM json_each(ether_lexeme_signatures(substr(NEW.gram,3))) AS signature
+ WHERE 1 ON CONFLICT(signature,word) DO NOTHING;
 END;
 `
 

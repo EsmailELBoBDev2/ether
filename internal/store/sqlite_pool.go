@@ -21,11 +21,10 @@ func (c *sqlitePoolConnector) Driver() driver.Driver {
 }
 
 func (c *sqlitePoolConnector) Connect(ctx context.Context) (driver.Conn, error) {
-	conn, err := sqliteCachedDriver.Open(c.dsn)
+	sc, err := sqliteCachedDriver.open(c.dsn)
 	if err != nil {
 		return nil, err
 	}
-	sc := conn.(*stmtConn)
 	sc.backgroundRetire = true
 	sc.readOnlyPool = c.readOnly
 	exec := sc.inner.(driver.ExecerContext)
@@ -34,12 +33,18 @@ func (c *sqlitePoolConnector) Connect(ctx context.Context) (driver.Conn, error) 
 			if ctx.Err() != nil {
 				_ = retireSQLiteConnection(sc.closeNative)
 			} else {
-				_ = conn.Close()
+				_ = sc.Close()
 			}
 			return nil, fmt.Errorf("configure SQLite %s: %w", pragma, sc.gate.observeIO(err))
 		}
 	}
-	return conn, nil
+	// Session setup runs after the pragmas: changing temp_store drops
+	// the connection's TEMP schema, which would wipe anything a setup
+	// installed during Open.
+	if !c.readOnly {
+		sc.sessionReady = runSQLiteSessionSetups(ctx, sc.inner)
+	}
+	return sc, nil
 }
 
 func openSQLitePool(dsn string, connections int, readOnly bool, pragmas ...string) *sql.DB {

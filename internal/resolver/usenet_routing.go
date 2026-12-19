@@ -15,9 +15,11 @@ import (
 type usenetRoutingKey struct{}
 
 type usenetRouting struct {
+	parentCtx                            context.Context
 	only, fallback, cooloff, preferLocal bool
 	failedPreference, pinStatus          string
 	first                                Trace
+	firstOptimistic                      bool
 	completedAnimePool                   *[]core.Release
 	discoveryDeadline                    time.Time
 	search                               *usenetSearchHandoff
@@ -97,7 +99,7 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 	// A complete Usenet pass can reuse the usual discovery, early validation
 	// and optimistic play paths. The fallback ranks the same discovery
 	// answers under the opposite source filter.
-	route := &usenetRouting{only: cfg.SourceAlwaysFirst, preferLocal: core.IsAutoVersionSelector(req.Prefer)}
+	route := &usenetRouting{parentCtx: ctx, only: cfg.SourceAlwaysFirst, preferLocal: core.IsAutoVersionSelector(req.Prefer)}
 	if !route.only && playbackSearch(ctx) && !core.IsBackgroundCheck(ctx) {
 		route.discoveryDeadline = time.Now().Add(playStartDeadline)
 	}

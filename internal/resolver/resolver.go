@@ -1431,6 +1431,11 @@ func (s *Service) playbackRankingCaps(caps core.ClientCaps) core.ClientCaps {
 }
 
 func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, profile core.QualityProfile, q config.Quality, dec profileDecision, route *usenetRouting) (resolved *core.Resolution, resolveErr error) {
+	callerCtx := ctx
+	if route != nil && route.parentCtx != nil {
+		callerCtx = route.parentCtx
+	}
+	ctx = context.WithValue(ctx, autoVersionResolveKey{}, core.IsAutoVersionSelector(req.Prefer))
 	if route != nil {
 		ctx = context.WithValue(ctx, usenetRoutingKey{}, route)
 	}
@@ -1463,10 +1468,10 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 					return s.recordLibraryTitle(ctx, req.Title, r, payload)
 				}
 				if p, err := debrid.DecodePayload(payload); err == nil &&
-					debrid.StagePlayVault(ctx, p.InfoHash, "choice", func(ctx context.Context) { _ = write(ctx) }) {
+					debrid.StagePlayVault(callerCtx, p.InfoHash, "choice", func(ctx context.Context) { _ = write(ctx) }) {
 					return
 				}
-				s.persistChoice(ctx, write)
+				s.persistChoice(callerCtx, write)
 			}
 		}()
 	}
@@ -1538,7 +1543,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		!core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx) && !channelAvailabilityCheck(ctx) && !core.DiscNavigation(ctx) {
 		key := s.slotAutoSelectionKey(req, profile)
 		defer func() {
-			if resolved != nil && ctx.Err() == nil && (route == nil || !route.compareQuality) {
+			if resolved != nil && callerCtx.Err() == nil && (route == nil || !route.compareQuality) {
 				s.rememberSlotAuto(key, resolved, trace.PinStatus == "used", choiceReason != "")
 			}
 		}()
@@ -1582,12 +1587,19 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			}
 			if route.fallback {
 				if held := route.qualityFallback; held != nil {
-					if ctx.Err() != nil || resolveErr != nil || resolved == nil || resolved.ValidationFallback ||
+					if callerCtx.Err() != nil {
+						if resolved != nil {
+							resolved.StagedHealth.Cancel()
+						}
+						held.StagedHealth.Cancel()
+						resolved, resolveErr = nil, callerCtx.Err()
+					} else if ctx.Err() != nil || resolveErr != nil || resolved == nil || resolved.ValidationFallback ||
 						resolved.Release.Info.ResolutionTier() < profile.MinHeight {
 						if resolved != nil {
 							resolved.StagedHealth.Cancel()
 						}
 						resolved, resolveErr = held, nil
+						optimisticPick = route.firstOptimistic
 						selector, slotRelease = held.VersionSelector, held.Release.ID
 						trace.Winner, trace.Err = held.Release.ID, ""
 						trace.Unverified, trace.Downgrade = route.first.Unverified, route.first.Downgrade
@@ -1642,7 +1654,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 				choiceReason == "" && !rememberedVersion && trace.Pinned != resolved.Release.ID &&
 				!req.Client.Download && req.Client.BroadcastBitrateKbps == 0 && !core.DiscNavigation(ctx) &&
 				!channelAvailabilityCheck(ctx) && route.canCompareQuality(ctx, resolved, profile) {
-				route.compareQuality, route.first = true, trace
+				route.compareQuality, route.first, route.firstOptimistic = true, trace, optimisticPick
 				route.failedPreference, route.pinStatus = failedPreference, trace.PinStatus
 				return
 			}
@@ -1650,7 +1662,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			// foreground resolves. Preserve the verified first pick across that
 			// short handoff just as we do for a speculative warm-up; the reuse
 			// path re-ranks it under the current owner/client rules before use.
-			if shareWarmPick && ctx.Err() == nil && (warming || playbackSearch(ctx)) {
+			if shareWarmPick && callerCtx.Err() == nil && (warming || playbackSearch(ctx)) {
 				s.rememberWarmPick(warmKey, resolved, trace.Unverified, optimisticPick)
 			}
 		}
@@ -4122,6 +4134,28 @@ func (s *Service) rankRejection(ctx context.Context, env rankEnv, key core.Ratin
 	return ""
 }
 
+type autoVersionResolveKey struct{}
+
+// autoRankUsesMeasuredHeight reports whether ranking should replace a
+// release's title-parsed height with a cached non-estimated probe's video
+// dimensions. Auto playback and cache-fit admission compare actual stream
+// dimensions so mislabeled low-resolution copies do not outrank real higher
+// tiers. Version-menu slot building and explicit version-slot admission keep
+// title-advertised slot identity so a header-probed version offer stays in
+// its configured slot.
+func autoRankUsesMeasuredHeight(ctx context.Context, env rankEnv, menu bool, req core.ResolveRequest) bool {
+	if env.cacheFit {
+		return true
+	}
+	if menu {
+		return false
+	}
+	if auto, ok := ctx.Value(autoVersionResolveKey{}).(bool); ok {
+		return auto
+	}
+	return core.IsAutoVersionSelector(req.Prefer)
+}
+
 func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveRequest, sreq core.SearchRequest, profile core.QualityProfile, results []core.Release, trace *Trace, pinID string) ([]candidate, bool, releaseTitleRejections, error) {
 	var titleRej releaseTitleRejections
 	t := req.Title
@@ -4336,6 +4370,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	prefLang := profilePreferredLanguage(profile)
 	route, _ := ctx.Value(usenetRoutingKey{}).(*usenetRouting)
 	qualityComparison := route != nil && route.qualityFallback != nil
+	autoMeasuredHeight := autoRankUsesMeasuredHeight(ctx, env, menu, req)
 	for ri, rel := range results {
 		if env.skipPreference != "" && rel.ID == env.skipPreference {
 			// The preference attempt already traced this release.
@@ -4413,16 +4448,23 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		if prepared.releaseID != "" && rel.ID == prepared.releaseID {
 			probe, probed = prepared.info, true
 		}
-		if probed && !probe.Estimated {
-			if v := probe.Video(); v != nil && core.ResolutionTier(v.Width, v.Height) > 0 {
-				rel.Info.Height = core.ResolutionTier(v.Width, v.Height)
-				ct.Height = rel.Info.Height
-				if env.cacheFit {
-					rel.Info.VideoCodec = v.Codec
-					rel.Info.DolbyVision = v.DolbyVision
-					rel.Info.HDR10 = v.ColorTransfer == "smpte2084" || v.ColorTransfer == "arib-std-b67"
-					if v.DolbyVision {
-						rel.Info.HDR10 = transcode.HasHDR10Base(v, core.ClientCaps{HDR10: true})
+		if autoMeasuredHeight && probed && !probe.Estimated {
+			if v := probe.Video(); v != nil {
+				if tier := core.ResolutionTier(v.Width, v.Height); tier > 0 {
+					if !env.cacheFit && tier != rel.Info.Height {
+						// Keep version-menu slot picks on title-advertised tiers
+						// instead of reusing an Auto probe-adjusted ranking.
+						captureRanking = false
+					}
+					rel.Info.Height = tier
+					ct.Height = tier
+					if env.cacheFit {
+						rel.Info.VideoCodec = v.Codec
+						rel.Info.DolbyVision = v.DolbyVision
+						rel.Info.HDR10 = v.ColorTransfer == "smpte2084" || v.ColorTransfer == "arib-std-b67"
+						if v.DolbyVision {
+							rel.Info.HDR10 = transcode.HasHDR10Base(v, core.ClientCaps{HDR10: true})
+						}
 					}
 				}
 			}
@@ -4463,7 +4505,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		}
 		var reason string
 		titleRejection := s.rankRejection(ctx, env, t.Key, rel)
-		if qualityComparison && rel.Info.ResolutionTier() < profile.MinHeight {
+		if qualityComparison && !menu && !explicitVersion && rel.Info.ResolutionTier() < profile.MinHeight {
 			reason = ReasonBelowProfileMinResolution
 		} else if effectiveThreeD == core.ThreeDRequire && !isStereo && !menu && !explicitVersion {
 			reason = "profile requires 3D"

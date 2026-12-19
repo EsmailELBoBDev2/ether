@@ -1707,9 +1707,6 @@ func (s *Service) Close() {
 	}
 	if s.bgCancel != nil {
 		s.bgCancel()
-		if s.shelfClockDone != nil {
-			<-s.shelfClockDone
-		}
 	}
 	if s.playlistOrderDone != nil {
 		<-s.playlistOrderDone

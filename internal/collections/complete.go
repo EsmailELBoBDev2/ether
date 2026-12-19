@@ -166,7 +166,14 @@ func (s *Service) completeCollectionHeaders(ctx context.Context, rows []*specRow
 		served[i] = heads[row.id].Keys
 	}
 	if len(remaining) > 0 {
-		batch, members, err := s.servedMembersBatch(ctx, remaining, user)
+		var sections []core.MediaType
+		if typ != "" {
+			sections = make([]core.MediaType, len(remaining))
+			for i := range sections {
+				sections[i] = typ
+			}
+		}
+		batch, members, err := s.servedSectionMembersBatch(ctx, remaining, user, sections)
 		if err != nil {
 			return nil, err
 		}
@@ -254,10 +261,22 @@ func (s *Service) plainMemberViewer(user *core.User) bool {
 // servedMembersBatch shares catalogue and watch-state reads across a batch
 // while applying each collection's own rules and ordering.
 func (s *Service) servedMembersBatch(ctx context.Context, rows []*specRow, user *core.User) ([][]core.RatingKey, []*memberSet, error) {
+	return s.servedSectionMembersBatch(ctx, rows, user, nil)
+}
+
+// servedSectionMembersBatch is servedMembersBatch for callers that keep only
+// one section of each row's served members: sections[i], when set, is the
+// type the caller passes row i's members through sectionKeysFor. A mixed
+// collection seen from the Movies or TV tab drops its other members before
+// their titles are hydrated, so a Shows listing never reads the plugin items
+// or movies it would discard. The served keys are the same as sectioning
+// afterwards; sectionFirst says when that holds.
+func (s *Service) servedSectionMembersBatch(ctx context.Context, rows []*specRow, user *core.User, sections []core.MediaType) ([][]core.RatingKey, []*memberSet, error) {
 	if err := s.preloadMembers(ctx, rows); err != nil {
 		return nil, nil, err
 	}
 	members := make([]*memberSet, len(rows))
+	serving := make([]*memberSet, len(rows))
 	served := make([][]core.RatingKey, len(rows))
 	dynamic := make([]bool, len(rows))
 	var all [2][]core.RatingKey
@@ -272,7 +291,17 @@ func (s *Service) servedMembersBatch(ctx context.Context, rows []*specRow, user 
 			served[i], members[i], dynamic[i] = keys, ms, true
 			continue
 		}
-		ms, err := s.membersFor(ctx, row, true)
+		first := i < len(sections) && sectionFirst(row.spec, sections[i])
+		var ms *memberSet
+		var err error
+		if first {
+			// Only plugin members carry item tokens, and a Movies or TV
+			// section keeps none of them: resolving the tokens would read
+			// every plugin member only to discard it.
+			ms, err = s.membersForRaw(ctx, row, true)
+		} else {
+			ms, err = s.membersFor(ctx, row, true)
+		}
 		if errors.Is(err, errNotBuilt) {
 			dynamic[i] = true // There is no published membership to include yet.
 			continue
@@ -281,6 +310,10 @@ func (s *Service) servedMembersBatch(ctx context.Context, rows []*specRow, user 
 			return nil, nil, fmt.Errorf("collections: complete list: %w", err)
 		}
 		members[i] = ms
+		if first {
+			ms = ms.servingOnly(sectionKeys(ms.keys, sections[i]))
+		}
+		serving[i] = ms
 		if includesFuture(row.spec) {
 			groups[i] = 1
 		}
@@ -309,7 +342,10 @@ func (s *Service) servedMembersBatch(ctx context.Context, rows []*specRow, user 
 	state := s.stateDep()
 	if user != nil && state != nil {
 		seen := make(map[core.RatingKey]bool)
-		for _, ms := range members {
+		for i, ms := range members {
+			if serving[i] != nil {
+				ms = serving[i]
+			}
 			if ms == nil {
 				continue
 			}
@@ -334,19 +370,40 @@ func (s *Service) servedMembersBatch(ctx context.Context, rows []*specRow, user 
 		}
 	}
 	for i, row := range rows {
-		if dynamic[i] || len(members[i].keys) == 0 {
+		if dynamic[i] || len(serving[i].keys) == 0 {
 			continue
 		}
 		if statusErr != nil {
-			pr := members[i].personalRules()
+			pr := serving[i].personalRules()
 			if len(pr.include)+len(pr.exclude) > 0 {
 				continue
 			}
 		}
-		keys := s.serveMembersWithStatuses(ctx, row, user, members[i], snapshots[groups[i]], statuses, true)
+		keys := s.serveMembersWithStatuses(ctx, row, user, serving[i], snapshots[groups[i]], statuses, true)
 		served[i] = keys
 	}
 	return served, members, nil
+}
+
+// sectionFirst reports whether serving a mixed collection's section members
+// gives the same keys as serving every member and sectioning the result.
+// Release, visibility and personal-rule filters judge each member alone, so
+// they commute with the section; a member limit, a rotation window and the
+// personal taste order all depend on the members around a key, so those
+// collections are still served whole.
+func sectionFirst(sp core.CollectionSpec, section core.MediaType) bool {
+	return sp.MediaType == MediaMixed && (section == core.TypeMovie || section == core.TypeShow) &&
+		sp.Limit <= 0 && sp.Sort != "personal" && !rotatingCollection(sp)
+}
+
+// servingOnly is ms restricted to keys for one serve. It shares the build's
+// identity and rules but never enters the member cache.
+func (ms *memberSet) servingOnly(keys []core.RatingKey) *memberSet {
+	if len(keys) == len(ms.keys) {
+		return ms
+	}
+	return &memberSet{keys: keys, personal: ms.personal, personalX: ms.personalX, unshared: ms.unshared, spec: ms.spec,
+		builtAt: ms.builtAt, changedAt: ms.changedAt, hash: ms.hash, loadedAt: ms.loadedAt, partialBuild: ms.partialBuild}
 }
 
 // preloadMembers fills cold persisted membership in one batch. Live and

@@ -4,8 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"slices"
-	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -102,15 +100,6 @@ type shelfPostingCountRequest struct {
 	Value  string `json:"value"`
 }
 
-func shelfSeeksSupported(seeks []shelfFacetSeek, kinds []string) bool {
-	for _, seek := range seeks {
-		if kind, ranged := strings.CutPrefix(seek.kind, "range-"); ranged && !slices.Contains(kinds, kind+"\x00"+seek.field) {
-			return false
-		}
-	}
-	return len(seeks) > 0
-}
-
 // Compare exact posting weights within the policy, collection, levels and
 // active label bands. The winner drives the ordered query and the original
 // SQL predicates probe the other clauses. The tally counts static admissions;
@@ -118,7 +107,7 @@ func shelfSeeksSupported(seeks []shelfFacetSeek, kinds []string) bool {
 func (s *Service) pickShelfPosting(ctx context.Context, q BrowseQuery, read shelfAdmissionRead, options [][]shelfFacetSeek) ([]shelfFacetSeek, error) {
 	var supported [][]shelfFacetSeek
 	for _, seeks := range options {
-		if shelfSeeksSupported(seeks, read.rangeKinds) {
+		if len(seeks) > 0 {
 			supported = append(supported, seeks)
 		}
 	}

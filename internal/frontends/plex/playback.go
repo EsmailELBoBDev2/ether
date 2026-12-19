@@ -3747,8 +3747,9 @@ func (s *Server) handleTranscodeStop(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleTranscodeSessions(w http.ResponseWriter, r *http.Request) {
 	mc := &model.MediaContainer{}
 	u := FromContext(r.Context()).User
+	now := s.now()
 	for _, e := range s.sessions.list() {
-		if !u.IsOwner && e.user.ID != u.ID {
+		if (!u.IsOwner && e.user.ID != u.ID) || s.isAwaySessionEntry(e, now) {
 			continue
 		}
 		if te, ok := s.activeTranscodeForSession(e); ok {

@@ -97,10 +97,12 @@ type source struct {
 	// log what this stream's requests saved.
 	retentionBase [][2]int64
 
-	playRate    atomic.Int64  // playback bytes per second; 0 = unknown
-	lastRead    atomic.Int64  // UnixNano of the last demand read
-	playWake    chan struct{} // coalesced wakeups of the playback read-ahead loop
-	playRunning bool          // protected by mu
+	playRate        atomic.Int64       // playback bytes per second; 0 = unknown
+	lastRead        atomic.Int64       // UnixNano of the last demand read
+	playPaused      atomic.Bool        // true while viewer playback is paused
+	playPauseCancel context.CancelFunc // cancels in-flight play-ahead batch/run on pause; protected by mu
+	playWake        chan struct{}      // coalesced wakeups of the playback read-ahead loop
+	playRunning     bool               // protected by mu
 
 	meter      deliveryMeter // network delivery for this source (delivery.go)
 	throughput playbackThroughput
@@ -218,6 +220,18 @@ func (a *archiveVolumesSource) ArchiveVolumes() ([]core.MediaSource, string, str
 		out[i] = v
 	}
 	return out, a.format, a.member
+}
+
+func (a *archiveVolumesSource) SetPlaybackPaused(paused bool) {
+	for _, v := range a.vols {
+		v.SetPlaybackPaused(paused)
+	}
+}
+
+func (a *archiveVolumesSource) ReleasePausedBuffers() {
+	for _, v := range a.vols {
+		v.ReleasePausedBuffers()
+	}
 }
 
 func (a *archiveVolumesSource) Close() error {
@@ -840,8 +854,11 @@ func (s *source) growAllPlayingWindows() {
 // kickReadAhead coalesces wakeups into one source-local scheduler. Workers add
 // its reference before dropping their own, so Close/Wait cannot miss a refill.
 func (s *source) kickReadAhead() {
+	if s.playPaused.Load() {
+		return
+	}
 	s.mu.Lock()
-	if s.closed || s.ctx.Err() != nil {
+	if s.closed || s.ctx.Err() != nil || s.playPaused.Load() {
 		s.mu.Unlock()
 		return
 	}
@@ -869,7 +886,8 @@ func (s *source) pumpReadAhead() {
 	defer s.raWG.Done()
 	for {
 		s.mu.Lock()
-		if s.closed || s.ctx.Err() != nil || !s.raPending {
+		if s.closed || s.ctx.Err() != nil || !s.raPending || s.playPaused.Load() {
+			s.raPending = false
 			s.raPumping = false
 			s.mu.Unlock()
 			return
@@ -934,9 +952,12 @@ func (s *source) cursorWindow(c *cursor) (int64, int64, bool) {
 	if c == nil {
 		return 0, s.plan.size, true
 	}
+	if s.playPaused.Load() {
+		return 0, 0, false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || c.blocked || c.backoffBlocked {
+	if s.closed || s.playPaused.Load() || c.blocked || c.backoffBlocked {
 		return 0, 0, false
 	}
 	for _, current := range s.cursors {

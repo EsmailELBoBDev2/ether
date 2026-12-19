@@ -226,9 +226,13 @@ type viewing struct {
 	live          map[string]viewingPart
 	// ended folds sessions that stopped; endedIDs keeps their ids (bounded)
 	// so a late sample does not reopen the viewing as a new session.
-	ended            viewingPart
-	endedIDs         []string
-	watched          bool // a timeline said playing
+	ended    viewingPart
+	endedIDs []string
+	watched  bool // a timeline said playing
+	// wakeChecked records that a paused-wake continuation lookup already
+	// ran for this viewing with a known position and found no row to
+	// continue, so later samples do not query again.
+	wakeChecked      bool
 	start            viewingStart
 	problem          bool
 	written          bool
@@ -691,6 +695,16 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 	if !adapterDelivered && !v.written && !v.problem && !v.start.hasFailureCause() && !v.watched && !v.start.pictured && !t.redirectConfirmed && t.bytes < viewingMinBytes && !(ended && p.PlaybackInfoRead) {
 		// A probe or an unread preparation: no history yet. The viewing is
 		// kept for the window so the open that plays continues it.
+		return playSnapshot{}, v.row, nil, false
+	}
+	if !isLive && !ended && !adapterDelivered && !v.written && !v.problem && !v.start.hasFailureCause() &&
+		!v.watched && !v.start.pictured && (pausedOpen || p.ViewerState == "paused") {
+		// A player that opened paused — including a sleeping device's tab
+		// re-opening on a wake — has not played yet. Bytes buffered for a
+		// paused player are not a play: no History row until playback
+		// actually starts or the session ends. This also leaves the
+		// viewing unwritten so resumePausedWake can still bind it to the
+		// paused session it continues.
 		return playSnapshot{}, v.row, nil, false
 	}
 	v.written = true

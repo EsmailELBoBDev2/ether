@@ -263,7 +263,7 @@ func (a *App) buildAdmin() http.Handler {
 			return out, err
 		},
 		SessionsStatus: func(context.Context) any {
-			return a.ownerSessionStatusesWithBudget((ownerPlayback{Playback: a.playback, app: a}).Sessions())
+			return a.ownerSessionStatusesWithBudget((ownerPlayback{Playback: a.playback, app: a}).consoleSessions())
 		},
 		CacheStatus:          a.cacheStatus,
 		CacheRestartRequired: a.cacheRestartRequired,

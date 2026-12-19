@@ -462,6 +462,8 @@ type session struct {
 	directFillUntil          time.Time // active initial/post-seek buffer-fill window for direct-play upload-budget metering
 	openedAt                 time.Time // last Prepare/MarkSurfaceOpened time for StartupGrace
 	pausedAt                 time.Time // set when viewerState enters "paused"
+	lastActionAt             time.Time // last real viewer control action or advancing playback position
+	awayReleased             bool      // true once away resource release ran for the current pause
 	stopAt                   time.Time // set by a "stopped" timeline; expiry after a grace
 	decision                 core.DecisionKind
 	decisionReason           string
@@ -529,6 +531,7 @@ func newSession(id string, ident identity, user *core.User, caps core.ClientCaps
 		startedAt:        now,
 		openedAt:         now,
 		lastActive:       now,
+		lastActionAt:     now,
 		failSem:          make(chan struct{}, 1),
 		rate:             rateMeter{},
 		genSince:         now,
@@ -611,6 +614,9 @@ func (s *session) adopt(g *generation) {
 		s.modTime = s.startedAt
 	}
 	s.modTime = s.modTime.UTC().Truncate(time.Second)
+	if s.viewerState == "paused" {
+		s.setSourcePausedLocked(true)
+	}
 }
 
 func (s *session) current() *generation {
@@ -651,6 +657,34 @@ func (s *session) invalidateDirectRetryLocked() {
 	}
 }
 
+func (s *session) setSourcePausedLocked(paused bool) {
+	if s.cur == nil || s.cur.src == nil {
+		return
+	}
+	type pausableSource interface{ SetPlaybackPaused(bool) }
+	if p, ok := s.cur.src.(pausableSource); ok {
+		p.SetPlaybackPaused(paused)
+		return
+	}
+	if p, ok := sharedInner(s.cur.src).(pausableSource); ok {
+		p.SetPlaybackPaused(paused)
+	}
+}
+
+func (s *session) releaseSourcePausedBuffersLocked() {
+	if s.cur == nil || s.cur.src == nil {
+		return
+	}
+	type bufferReleaser interface{ ReleasePausedBuffers() }
+	if r, ok := s.cur.src.(bufferReleaser); ok {
+		r.ReleasePausedBuffers()
+		return
+	}
+	if r, ok := sharedInner(s.cur.src).(bufferReleaser); ok {
+		r.ReleasePausedBuffers()
+	}
+}
+
 func (s *session) setViewerStateLocked(state string, now time.Time) {
 	if state == "paused" || state == "stopped" {
 		s.cancelReadAheadPreparationLocked()
@@ -664,9 +698,15 @@ func (s *session) setViewerStateLocked(state string, now time.Time) {
 	if state == "paused" {
 		if s.viewerState != "paused" || s.pausedAt.IsZero() {
 			s.pausedAt = now
+			if s.lastActionAt.Before(now) {
+				s.lastActionAt = now
+			}
 		}
+		s.setSourcePausedLocked(true)
 	} else {
 		s.pausedAt = time.Time{}
+		s.awayReleased = false
+		s.setSourcePausedLocked(false)
 	}
 	s.viewerState = state
 }
@@ -801,6 +841,8 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		SpeedBps:          s.rate.rate(now),
 		LastActive:        s.lastActive,
 		ViewerState:       s.viewerState,
+		PausedAt:          s.pausedAt,
+		LastActionAt:      s.lastActionAt,
 		Failovers:         s.failovers,
 		DownFailovers:     s.downFailovers,
 		RequiresRemux:     s.requiresRemux,

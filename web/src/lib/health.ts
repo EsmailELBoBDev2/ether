@@ -1247,6 +1247,7 @@ export interface NowPlaying {
   buffered: number;
   speedBps: number;
   startedAt: Date | null;
+  pausedAt?: Date | null;
   durationMs: number;
   /** 0..1 when the server reports a playback position, else null. */
   progress: number | null;
@@ -1277,7 +1278,7 @@ export interface NowPlaying {
   ratingKey: number;
   /** Selected subtitle, e.g. "English SRT" or "English PGS (burned)". */
   subtitle: string;
-  /** Shared server liveness classification: "playing" or "paused". */
+  /** Shared server liveness classification: "playing", "paused", or "away". */
   liveness?: string;
   /** Last client-reported timeline state: "playing", "paused", or "stopped". */
   viewerState?: string;
@@ -1418,6 +1419,7 @@ export function normalizeSessions(v: unknown): NowPlaying[] {
       buffered,
       speedBps: num(pick(s, "SpeedBps", "speedBps")),
       startedAt: parseTime(pick(s, "StartedAt", "startedAt")),
+      pausedAt: parseTime(pick(s, "pausedAt", "PausedAt", "lastActionAt", "LastActionAt")),
       durationMs,
       progress,
       releaseId: str(source?.releaseId) || str(pick(release, "id", "ID")) || undefined,
@@ -1456,6 +1458,11 @@ export function normalizeSessions(v: unknown): NowPlaying[] {
       ...(exp ? { startMs, bufferEvents, bufferMs } : {}),
     };
   });
+}
+
+/** True when a paused session has had no viewer action for 10 minutes ("away"). */
+export function isAwaySession(s: Pick<NowPlaying, "liveness">): boolean {
+  return s.liveness === "away";
 }
 
 /** True only when the session is explicitly paused under the shared server liveness rule. */

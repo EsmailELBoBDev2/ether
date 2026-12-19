@@ -1384,10 +1384,22 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 				if play && s.id != reuseID {
 					s.mu.Lock()
 					restarting := s.viewerState == "paused" || s.viewerState == "stopped" || !s.stopAt.IsZero() || s.stoppedBySurface
-					if restarting || s.preparedOnly || (s.viewerState == "" && !s.claimed) {
+					// A paused player with no viewer action for the away
+					// threshold is "away": a re-request (a sleeping laptop's
+					// tab waking and asking for a decision again) continues
+					// this session instead of starting a new play. Keep its
+					// paused state, action clock, and paused source intact;
+					// a real playing timeline or media pull drives any
+					// transition out of it.
+					actionRef := s.lastActionAt
+					if s.pausedAt.After(actionRef) {
+						actionRef = s.pausedAt
+					}
+					away := core.PausedSessionAway(s.viewerState, actionRef, now)
+					if (restarting && !away) || s.preparedOnly || (s.viewerState == "" && !s.claimed) {
 						s.resetStartupDeliveryLocked()
 					}
-					if restarting {
+					if restarting && !away {
 						// This is a new play, not another step in the old
 						// recovery chain. Proven permanent failures remain
 						// in openFailures and the resolver's bad-source store.
@@ -2212,6 +2224,7 @@ func (m *Manager) sessionLiveness(s *session, now time.Time) core.SessionLivenes
 		IsHLS:            s.decision == core.DecisionTranscode || s.decision == core.DecisionRemux,
 		ViewerState:      s.viewerState,
 		PausedAt:         s.pausedAt,
+		LastActionAt:     s.lastActionAt,
 		LastProgressAt:   s.lastProgressAt,
 		HasPosition:      !s.viewerAt.IsZero(),
 		ActiveReads:      s.activeReads.Load(),
@@ -2817,7 +2830,7 @@ func (m *Manager) ActivitySessions() []*core.PlaySession {
 	var players map[fileKey]struct{}
 	for _, p := range rows {
 		if p.IndependentRead || p.PreparedOnly || p.Client.Product == "" ||
-			(!core.SessionActiveStream(p) && !core.SessionPaused(p)) || !p.MediaDelivered() ||
+			(!core.SessionActiveStream(p) && !core.SessionPaused(p) && !core.SessionAway(p)) || !p.MediaDelivered() ||
 			!(strings.Contains(strings.ToLower(p.Client.Product), "android") || strings.EqualFold(p.Client.Platform, "Android")) {
 			continue
 		}
@@ -3202,12 +3215,17 @@ func (m *Manager) Timeline(userID int64, key core.RatingKey, state string) {
 			s.mu.Lock()
 			s.stopAt = now.Add(m.opts.StoppedGrace)
 			s.addonPlay.Cancel()
+			s.lastActionAt = now
 			s.setViewerStateLocked("stopped", now)
 			s.invalidateDirectRetryLocked()
 			s.mu.Unlock()
 		} else if state == "playing" || state == "paused" {
 			s.touchTimeline(now)
 			s.mu.Lock()
+			if s.viewerState != state {
+				s.lastActionAt = now
+				s.awayReleased = false
+			}
 			s.setViewerStateLocked(state, now)
 			if state == "paused" {
 				s.invalidateDirectRetryLocked()
@@ -3290,6 +3308,9 @@ func (m *Manager) expire() {
 	m.mu.Unlock()
 	for _, s := range list {
 		l := m.sessionLiveness(s, now)
+		if !l.Expired && l.State == core.SessionLivenessAway {
+			m.releaseAwaySession(s)
+		}
 		if l.Expired {
 			m.log.Debug("session expired", "session", s.id, "liveness", l.State)
 			m.mu.Lock()
@@ -3306,6 +3327,29 @@ func (m *Manager) expire() {
 			m.finishSessionStop(s, g)
 		}
 	}
+}
+
+func (m *Manager) releaseAwaySession(s *session) {
+	s.mu.Lock()
+	if s.closed || s.awayReleased {
+		s.mu.Unlock()
+		return
+	}
+	s.awayReleased = true
+	s.cancelReadAheadPreparationLocked()
+	s.releaseSourcePausedBuffersLocked()
+	id := s.id
+	s.mu.Unlock()
+	s.reserve.stop()
+	if m.deps.HLSLookup != nil {
+		if hls, ok := m.deps.HLSLookup(id); ok && hls != nil {
+			if releaser, ok := hls.(core.AwayResourceReleaser); ok {
+				releaser.ReleaseAwayResources()
+			}
+		}
+	}
+	m.emitEvent("progress", s, nil)
+	m.reg.poke()
 }
 
 // BackgroundReadMeter snapshots one source generation's byte counter. The

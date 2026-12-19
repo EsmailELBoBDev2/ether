@@ -54,6 +54,37 @@ func (c *Catalog) sqliteBatchLexemeInsert() string {
 	CROSS JOIN catalog_franchises f NOT INDEXED ON f.collection_id=c.collection_id WHERE f.member_count>=2`, "")
 }
 
+// sqliteReplayLexemeInsert numbers names as the SQLite triggers do when
+// rows are written in seq order: a title's own names on its insert, then
+// the franchise name when its second member arrives (the franchise trigger
+// fires after the title's), and each alternate title on its insert.
+// Loaders write a title before its alternate titles, as the catalogue does.
+var sqliteReplayLexemeInsert = `WITH writes AS MATERIALIZED (
+	SELECT seq,key,alternate FROM temp.catalog_lexeme_replay
+), seconds AS MATERIALIZED (
+	SELECT seq,collection_id FROM (
+		SELECT w.seq,t.collection_id,ROW_NUMBER() OVER (PARTITION BY t.collection_id ORDER BY w.seq) AS member
+		FROM writes w CROSS JOIN catalog_titles t ON t.key=w.key
+		WHERE w.alternate IS NULL AND ` + franchiseMember("t") + `
+	) WHERE member=2
+) INSERT INTO catalog_search_lexemes(key,field,name,words)
+SELECT key,field,name,ether_lexeme_words(name) FROM (
+	SELECT w.seq,t.key,n.field,CASE n.field WHEN 0 THEN t.title WHEN 1 THEN t.original_title
+		WHEN 2 THEN t.english_title ELSE t.collection_name END AS name
+	FROM writes w CROSS JOIN catalog_titles t ON t.key=w.key
+	CROSS JOIN (SELECT 0 AS field UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 4) n
+	WHERE w.alternate IS NULL AND t.adult=0 AND t.type IN ('movie','show','season','episode')
+	UNION ALL
+	SELECT w.seq,a.key,3,a.title FROM writes w
+	CROSS JOIN catalog_alt_titles a ON a.key=w.key AND a.title=w.alternate
+	CROSS JOIN catalog_titles t ON t.key=a.key
+	WHERE t.adult=0 AND t.type IN ('movie','show','season','episode')
+	UNION ALL
+	SELECT s.seq,f.collection_id,5,f.name FROM seconds s
+	CROSS JOIN catalog_franchises f ON f.collection_id=s.collection_id WHERE f.member_count>=2
+) AS names WHERE name<>'' ORDER BY seq,field
+ON CONFLICT(key,field,name) DO NOTHING`
+
 func postingSortFactsChanged() string {
 	return "OLD.year<>NEW.year OR " + searchPostingUndated("OLD") + "<>" + searchPostingUndated("NEW") +
 		" OR " + searchImpactBand("OLD") + "<>" + searchImpactBand("NEW")

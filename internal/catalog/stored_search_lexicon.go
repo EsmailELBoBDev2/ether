@@ -69,6 +69,12 @@ const clearStoredLexiconProjections = `DELETE FROM catalog_search_postings;
 	DELETE FROM catalog_search_franchise_members;
 	DELETE FROM catalog_search_frequency;`
 
+// Franchise rows are themselves rebuilt on restore. If that chooses a
+// different name, don't keep a lexeme for the discarded name.
+const pruneRestoredFranchiseLexemes = `DELETE FROM catalog_search_lexemes AS n WHERE n.field=5 AND NOT EXISTS (
+	SELECT 1 FROM catalog_franchises f WHERE f.collection_id=n.key AND f.member_count>=2 AND f.name=n.name
+);`
+
 func init() {
 	sqlite.MustRegisterDeterministicScalarFunction("ether_lexeme_words", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
 		name, _ := args[0].(string)
@@ -123,7 +129,7 @@ func (c *Catalog) rebuildSQLiteStoredLexiconRestore(ctx context.Context, tx *sql
 	if pending != 0 {
 		last = 0
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM catalog_search_pending;`+clearStoredLexiconProjections); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM catalog_search_pending;`+clearStoredLexiconProjections+pruneRestoredFranchiseLexemes); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, storedLexiconProgressSet, 0, 1); err != nil {
@@ -164,11 +170,13 @@ func rebuildPostgresStoredLexiconRestore(ctx context.Context, tx *sql.Tx) error 
 		CROSS JOIN LATERAL ether_lexeme_signatures(substr(f.gram,3)) AS signatures(term)
 		WHERE f.documents>0 AND substr(f.gram,1,2) COLLATE "C"='v:' AND length(f.gram) BETWEEN 5 AND 22
 		ON CONFLICT(signature,word) DO NOTHING`
-	statements := []string{clearStoredLexiconProjections}
+	statements := []string{clearStoredLexiconProjections, pruneRestoredFranchiseLexemes}
 	if !carriedProgress {
 		// Fill old dumps and SQLite dumps (which may have had repairs queued).
 		// Existing names keep their IDs through ON CONFLICT DO NOTHING.
 		statements = append(statements, lexemeInsertSQL("1=1", "1=1", postgresLexemeCollation))
+	} else {
+		statements = append(statements, insertLexemeRows(franchiseLexemeRows("1=1"), postgresLexemeCollation))
 	}
 	if err := store.RebuildPostgresRestoreTables(ctx, tx, storedLexiconProjectionTables, append(statements,
 		membersSQL,

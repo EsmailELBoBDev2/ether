@@ -71,6 +71,10 @@ func TestSlowVerdictRequiresWaitingEvidenceAndBurstClearsIt(t *testing.T) {
 		o.SpeedCheckInterval = time.Hour
 		o.SpeedGrace = 6 * time.Second
 		o.SpeedSlowChecks = 2
+		// This test is about the persisted slow verdict, not adaptation:
+		// disabling down-failover keeps the blocked source serving so the
+		// later burst can prove its recovery on the same generation.
+		o.MaxDownFailovers = -1
 	})
 	mem := newSlowMemoryResolver(h.m.deps.Resolver)
 	h.m.deps.Resolver = mem
@@ -85,7 +89,17 @@ func TestSlowVerdictRequiresWaitingEvidenceAndBurstClearsIt(t *testing.T) {
 	}
 	s.mu.Lock()
 	s.viewerState = "playing"
+	// The phases below are steady playback after the first picture, not
+	// startup: without a picture/startupReady, checkSpeed routes a blocked
+	// read to startup-starvation recovery and never reaches the slow
+	// verdict this test is about.
+	s.startupReady = true
+	s.exp.pictureAt = h.clock.Now()
 	s.mu.Unlock()
+	// A Prepare on its own never serves bytes, so the session has no
+	// direct-play decision yet and checkSpeed bails out before sampling.
+	// Serving bytes is what marks it in production.
+	s.markDirectPlay()
 
 	src := &controlledDeliverySource{MediaSource: g.src}
 	g.src = src
@@ -118,7 +132,10 @@ func TestSlowVerdictRequiresWaitingEvidenceAndBurstClearsIt(t *testing.T) {
 	// 2. Real waiting on the source: an unanswered read blocked >= 6s records
 	// ObserveSlowPlaybackSource once sustained across SpeedSlowChecks.
 	endBlocked := g.reads.begin(h.clock.Now())
-	h.clock.Advance(7 * time.Second)
+	// Sustain the checks at 6s and 7s blocked. At 8s a Usenet read with no
+	// progress is a dead source and checkSpeed diverts to hard-stall
+	// recovery instead of the slow verdict this phase is about.
+	h.clock.Advance(6 * time.Second)
 	h.m.checkSpeeds()
 	h.clock.Advance(time.Second)
 	h.m.checkSpeeds()
@@ -161,11 +178,16 @@ func TestResumeTriesSavedSourceFirstAndSetAsideSlowUsesDedicatedField(t *testing
 	// 1. Viewer is resuming (ViewOffset > 0) with SAVED persisted in playback_resume,
 	// and SAVED carries a slow verdict. Resume must still try SAVED first across
 	// both AutomaticSourceMatchesPin and Prepare.
-	h.state.set(owner.ID, movieKey, 20*time.Minute)
-	h.saveResume(owner.ID, movieKey, "SAVED", savedRel.Size, h.clock.Now())
-	mem.setSlow("SAVED", true)
-
 	caps := defaultCaps("resume-client")
+	h.state.set(owner.ID, movieKey, 20*time.Minute)
+	// Persist SAVED the way a played session does (Manager.Remember writes
+	// the profile identity resumeResolution requires). The bare h.saveResume
+	// helper leaves the profile blank, which resume loading deliberately
+	// never matches, so it cannot set up a real saved resume source.
+	if err := h.m.Remember(ctx, owner, movieKey, caps, &core.Resolution{Release: core.Release{ID: "SAVED"}, NZB: []byte("nzb-SAVED")}); err != nil {
+		t.Fatal(err)
+	}
+	mem.setSlow("SAVED", true)
 	if !h.m.AutomaticSourceMatchesPin(ctx, title, owner, caps, "SAVED") {
 		t.Fatal("AutomaticSourceMatchesPin rejected viewer's saved resume source due to slow verdict")
 	}
@@ -195,6 +217,15 @@ func TestResumeTriesSavedSourceFirstAndSetAsideSlowUsesDedicatedField(t *testing
 	delete(h.m.openFailures, movieKey)
 	h.m.mu.Unlock()
 
+	// The failover play above remembered ALT as the serving source, so a
+	// prewarm would reuse ALT. This phase needs SAVED itself prepared
+	// warm: drop the remembered source so the prewarm resolves afresh
+	// and takes SAVED, the resolver's first candidate.
+	h.m.waitResumeSaves()
+	if err := h.m.resume.delete(ctx, owner.ID, movieKey); err != nil {
+		t.Fatal(err)
+	}
+
 	warmCaps := defaultCaps("warm-fresh")
 	mem.setSlow("SAVED", false)
 	if !h.m.Prewarm(ctx, owner, movieKey, warmCaps, core.PrewarmOptions{Reason: core.PrewarmDetail}) {
@@ -207,6 +238,9 @@ func TestResumeTriesSavedSourceFirstAndSetAsideSlowUsesDedicatedField(t *testing
 	case <-we.done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("warm did not finish")
+	}
+	if we.res == nil || we.res.Release.ID != "SAVED" {
+		t.Fatalf("warm prepared %v, want SAVED", we.res)
 	}
 
 	mem.setSlow("SAVED", true)

@@ -331,6 +331,7 @@ var (
 	_ frontend.DownloadLimitPolicy        = surfaceViewerPolicy{}
 	_ frontend.BrowseBlocksPolicy         = surfaceViewerPolicy{}
 	_ frontend.BrowseShareFilterPolicy    = surfaceViewerPolicy{}
+	_ frontend.ListingPolicy              = surfaceViewerPolicy{}
 )
 
 func (s surfaceViewerPolicy) CanChooseRelease(u *core.User) bool {

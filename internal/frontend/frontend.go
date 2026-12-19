@@ -515,7 +515,6 @@ type Host struct {
 	EpisodeAlerts      EpisodeAlerts
 	ViewerCapabilities ViewerCapabilitiesFunc
 	ViewerPolicy       ViewerPolicy
-	PlexListingPolicy  PlexListingPolicy
 	ViewerAdmin        ViewerAdmin
 	Capabilities       Capabilities
 	Preferences        Preferences

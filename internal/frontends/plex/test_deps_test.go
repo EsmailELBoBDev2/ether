@@ -20,6 +20,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/safety"
 	"github.com/braedonsaunders/ether/internal/sessions"
 )
 
@@ -600,42 +601,67 @@ func (s *Server) testAuth() *fakeAuth {
 
 func setDepsPolicy[T any](d *T, p frontend.ViewerPolicy) {
 	if h := hostOf(d); h != nil {
-		h.ViewerPolicy = p
-		h.PlexListingPolicy = testListingPolicy{p}
+		h.ViewerPolicy = wrapTestListingPolicy(p)
 	}
 }
 
 func (s *Server) setTestPolicy(p frontend.ViewerPolicy) {
 	s.mutateHost(func(h *frontend.Host) {
-		h.ViewerPolicy = p
-		h.PlexListingPolicy = testListingPolicy{p}
+		h.ViewerPolicy = wrapTestListingPolicy(p)
 	})
 }
 
-type testListingPolicy struct{ policy frontend.ViewerPolicy }
+type testListingDefaults struct{}
 
-func (p testListingPolicy) BrowseBlocks(u *frontend.User) ([]string, []string) {
-	if policy, ok := p.policy.(frontend.BrowseBlocksPolicy); ok {
-		return policy.BrowseBlocks(u)
-	}
-	if policy, ok := p.policy.(keywordPolicy); ok && u != nil && !u.IsOwner {
-		return nil, []string{policy.blocked}
-	}
-	return nil, nil
-}
-
-func (p testListingPolicy) BrowseShareFilter(u *frontend.User, kind frontend.MediaType) frontend.Filter {
-	if policy, ok := p.policy.(frontend.BrowseShareFilterPolicy); ok {
-		return policy.BrowseShareFilter(u, kind)
-	}
+func (testListingDefaults) BrowseBlocks(*frontend.User) ([]string, []string) { return nil, nil }
+func (testListingDefaults) BrowseShareFilter(*frontend.User, frontend.MediaType) frontend.Filter {
 	return frontend.Filter{}
 }
-
-func (p testListingPolicy) BrowseExcludedKeys(context.Context, *frontend.User) ([]frontend.RatingKey, error) {
-	if policy, ok := p.policy.(collectionGridPolicy); ok {
-		return []frontend.RatingKey{policy.key}, nil
-	}
+func (testListingDefaults) BrowseExcludedKeys(context.Context, *frontend.User) ([]frontend.RatingKey, error) {
 	return nil, nil
+}
+
+type testSafetyListingPolicy struct{ *safety.Service }
+
+func (testSafetyListingPolicy) BrowseExcludedKeys(context.Context, *frontend.User) ([]frontend.RatingKey, error) {
+	return nil, nil
+}
+
+type testListingPolicy struct {
+	frontend.ViewerPolicy
+	testListingDefaults
+}
+
+var (
+	_ frontend.ListingPolicy = collectionGridPolicy{}
+	_ frontend.ListingPolicy = keywordPolicy{}
+	_ frontend.ListingPolicy = sharePolicy{}
+	_ frontend.ListingPolicy = (*forwardedPolicy)(nil)
+	_ frontend.ListingPolicy = (*attemptTestPolicy)(nil)
+	_ frontend.ListingPolicy = blockAllKeyword("")
+	_ frontend.ListingPolicy = unknownPolicy{}
+	_ frontend.ListingPolicy = testReleaseChoicePolicy{}
+	_ frontend.ListingPolicy = denyTitlePolicy{}
+	_ frontend.ListingPolicy = discoveryHiddenPolicy{}
+	_ frontend.ListingPolicy = viewerVideoOffPolicy{}
+	_ frontend.ListingPolicy = testSafetyListingPolicy{}
+	_ frontend.ListingPolicy = testListingPolicy{}
+)
+
+func wrapTestListingPolicy(p frontend.ViewerPolicy) frontend.ViewerPolicy {
+	if p == nil {
+		return nil
+	}
+	if _, ok := p.(frontend.ListingPolicy); ok {
+		return p
+	}
+	if svc, ok := p.(*safety.Service); ok {
+		if svc == nil {
+			return nil
+		}
+		return testSafetyListingPolicy{Service: svc}
+	}
+	return testListingPolicy{ViewerPolicy: p}
 }
 
 func setDepsHTTPClient[T any](d *T, c *http.Client) {

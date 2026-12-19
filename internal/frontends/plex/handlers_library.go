@@ -1412,8 +1412,8 @@ func (s *Server) plexListingFilter(ctx context.Context, user *frontend.User, fil
 	}
 	filter.SaferPlexRating = s.plexMetaOn()
 	host := s.getHost()
-	policy := host.PlexListingPolicy
-	if policy == nil {
+	policy, ok := host.ViewerPolicy.(frontend.ListingPolicy)
+	if !ok {
 		if host.ViewerPolicy != nil {
 			return filter, false, fmt.Errorf("plex: viewer policy requires a listing declaration")
 		}

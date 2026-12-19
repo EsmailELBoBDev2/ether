@@ -58,7 +58,7 @@ func TestPlexPolicyProductionWiringKeepsOwnerSearch(t *testing.T) {
 		Host: frontend.Host{
 			Sessions:     sessions.NewLocalRuntime(sessions.LocalRuntimeDeps{}),
 			Identity:     frontend.BindAuth(policyTestAuth{}),
-			ViewerPolicy: vp, PlexListingPolicy: vp,
+			ViewerPolicy: vp,
 		},
 		DisableEnrichment: true,
 	}

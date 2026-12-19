@@ -88,6 +88,20 @@ func (s *Session) clientGoneLocked(now time.Time) bool {
 	return false
 }
 
+// encoderRetiringLocked reports that the session's encoder lifetime has been
+// sealed for retirement, which may happen before advance sets s.closed.
+func (s *Session) encoderRetiringLocked() bool {
+	if s.encoder == nil {
+		return false
+	}
+	select {
+	case <-s.encoder.cancel:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Session) retireSessionAsync() {
 	if s.encoder != nil {
 		s.encoder.seal()
@@ -879,7 +893,11 @@ func (s *Session) finish(r *run) {
 		argumentError = s.recordRelayExitLocked(r, err)
 	}
 	defer s.broadcastLocked()
-	if s.closed || r.stopped || s.adjacentWarm != nil && s.adjacentWarm.run == r {
+	// Retirement kills the process through fenceProcess as soon as the
+	// encoder is sealed, before advance marks the session closed. That exit
+	// is the stop, not a source failure: it must not fail the input or
+	// start failover.
+	if s.closed || r.stopped || s.encoderRetiringLocked() || s.adjacentWarm != nil && s.adjacentWarm.run == r {
 		return
 	}
 	if err != nil && s.cur == r && s.handoff == nil {

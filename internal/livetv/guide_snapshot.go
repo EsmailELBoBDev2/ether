@@ -288,6 +288,7 @@ func (s *Service) publishVirtualGuideEntry(ctx context.Context, id string, epoch
 	}
 	s.virtualGuide.entries[id] = &published
 	s.virtualGuide.mu.Unlock()
+	s.noteGuideWarmed()
 	if err := s.indexVirtualSearchSnapshot(ctx, id, &published); err != nil && ctx.Err() == nil {
 		s.o.Logger.Warn("virtual guide search index failed", "channel", id, "error", err)
 	}

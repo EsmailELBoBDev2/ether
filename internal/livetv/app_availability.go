@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -41,6 +42,11 @@ type appAvailabilityEntry struct {
 	check        *appAvailabilityCheck
 	checked      time.Time
 	availability appAvailability
+	// guideWait marks a selection whose last check met a Live TV guide that
+	// was still warming. It is checked again once a guide is published after
+	// guideSeen, not on every read.
+	guideWait bool
+	guideSeen uint64
 }
 
 type appAvailabilityCheck struct {
@@ -63,6 +69,15 @@ type appAvailabilityCache struct {
 	mu      sync.Mutex
 	entries map[appAudience]*appAvailabilityEntry
 	work    chan func()
+	// guidesWarmed counts published guide snapshots: the event a selection
+	// waiting on a warming guide is checked again on.
+	guidesWarmed atomic.Uint64
+}
+
+// noteGuideWarmed records that a guide finished warming. A Home selection
+// that was waiting on a guide is checked again on its next read.
+func (s *Service) noteGuideWarmed() {
+	s.appAvailability.guidesWarmed.Add(1)
 }
 
 // AppAvailability uses the same channel selection as the guide. A bounded
@@ -197,7 +212,12 @@ func (s *Service) readAppAvailability(ctx context.Context, u *core.User, key app
 		}
 		entry = &appAvailabilityEntry{revision: revision, availability: appAvailability{visible: true}}
 	}
-	if entry.check == nil && time.Since(entry.checked) >= appAvailabilityAge {
+	// A selection waiting on a warming guide is checked again when a guide
+	// is published, never on every read: each check that lands moves the
+	// Home revision a request is still building against.
+	due := time.Since(entry.checked) >= appAvailabilityAge ||
+		entry.guideWait && cache.guidesWarmed.Load() != entry.guideSeen
+	if entry.check == nil && due {
 		viewer := *u
 		check := &appAvailabilityCheck{done: make(chan struct{})}
 		select {
@@ -214,13 +234,15 @@ func (s *Service) readAppAvailability(ctx context.Context, u *core.User, key app
 func (s *Service) updateAppAvailability(key appAudience, entry *appAvailabilityEntry, check *appAvailabilityCheck, u *core.User) {
 	ctx, cancel := context.WithTimeout(core.WithLiveApp(s.appAvailabilityContext, key.app), 10*time.Second)
 	defer cancel()
+	// A guide published while this check runs may not be in its result.
+	warmed := s.appAvailability.guidesWarmed.Load()
 	ctx, policy, err := s.withPolicy(ctx, u)
 	var homeIDs []string
 	var homeReady bool
-	var homePartial bool
+	var homePartial, livePartial atomic.Bool
 	if err == nil && !policy.Disabled {
 		now := s.o.Now()
-		homeCtx := core.WithHomeWorkPending(ctx, func() { homePartial = true })
+		homeCtx := core.WithHomeWorkPending(ctx, func() { homePartial.Store(true) })
 		home, _, homeErr := s.OnNowN(homeCtx, u, now, now.Add(24*time.Hour), homeChannelLimit)
 		homeReady = homeErr == nil
 		for _, c := range home {
@@ -236,8 +258,11 @@ func (s *Service) updateAppAvailability(key appAudience, entry *appAvailabilityE
 	var liveHistory bool
 	var liveRevision string
 	if err == nil && !policy.Disabled && len(channels) > 0 {
-		liveRows, liveHistory, _ = s.rankLiveHome(ctx, u, channels, s.o.Now())
-		if len(liveRows) > 0 {
+		// Ranking warms cold virtual guides too. Rows ranked without them
+		// are as incomplete as an On Now selection still waiting on a guide.
+		liveCtx := core.WithHomeWorkPending(ctx, func() { livePartial.Store(true) })
+		liveRows, liveHistory, _ = s.rankLiveHome(liveCtx, u, channels, s.o.Now())
+		if len(liveRows) > 0 && !livePartial.Load() {
 			hash := sha256.New()
 			fmt.Fprintln(hash, liveHistory)
 			for _, kind := range slices.Sorted(maps.Keys(liveRows)) {
@@ -253,6 +278,12 @@ func (s *Service) updateAppAvailability(key appAudience, entry *appAvailabilityE
 	for _, channel := range channels {
 		archiveDays = max(archiveDays, channel.ArchiveDays())
 	}
+	// A check that met a warming guide publishes what it found, but Home
+	// built from it reports pending work and is never kept. Its revisions
+	// stay at the cold (empty) value until a check completes, so they move
+	// once when the guides are warm, not each time one more guide lands
+	// under a request that is still building Home.
+	partial := homePartial.Load() || livePartial.Load()
 	cache := &s.appAvailability
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
@@ -267,18 +298,20 @@ func (s *Service) updateAppAvailability(key appAudience, entry *appAvailabilityE
 		entry.availability.liveRowsRevision = liveRevision
 	}
 	if homeReady {
-		entry.availability.homeReady = !homePartial
+		entry.availability.homeReady = !partial
 		entry.availability.homeIDs = homeIDs
 		entry.availability.homeRevision = ""
 		if len(homeIDs) > 0 {
-			sum := sha256.Sum256([]byte(strings.Join(homeIDs, "\x00")))
-			entry.availability.homeRevision = hex.EncodeToString(sum[:])
+			if !partial {
+				sum := sha256.Sum256([]byte(strings.Join(homeIDs, "\x00")))
+				entry.availability.homeRevision = hex.EncodeToString(sum[:])
+			}
 			entry.availability.visible = true
 		}
 	}
-	if homePartial {
-		entry.checked = time.Time{}
-	} else if err == nil || homeReady {
+	entry.guideWait = partial
+	entry.guideSeen = warmed
+	if entry.guideWait || err == nil || homeReady {
 		entry.checked = time.Now()
 	}
 }

@@ -3001,7 +3001,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         ? [
             node({
               id: "n-tv",
-              name: "Live TV",
+              name: "tv-box",
               live: opts.liveTVWorker !== "offline",
               ...(opts.liveTVWorker === "offline" ? { lastSeen: ago(720) } : {}),
               addrs: [],
@@ -3149,16 +3149,20 @@ export function createFakeServer(opts: FakeOptions = {}) {
     return {
       mockConsole: {
         // Explicit synthetic diagnostic evidence, independent of heartbeat liveness.
+        // An idle node reports itself inactive in its own diagnostics, which
+        // the page reads as Idle; an observation here would override that.
         health: Object.fromEntries(
-          nodes.map((n) => [
-            n.id,
-            {
-              nodeId: n.id,
-              boot: n.incarnation!,
-              sampledAt: new Date().toISOString(),
-              level: n.id === "n-garage" ? ("error" as const) : ("ok" as const),
-            },
-          ]),
+          nodes
+            .filter((n) => !n.caps?.diagnostics?.inactive)
+            .map((n) => [
+              n.id,
+              {
+                nodeId: n.id,
+                boot: n.incarnation!,
+                sampledAt: new Date().toISOString(),
+                level: n.id === "n-garage" ? ("error" as const) : ("ok" as const),
+              },
+            ]),
         ),
         metrics: Object.fromEntries(
           nodes.map((n, i) => [

@@ -884,7 +884,10 @@ function liveTVPlacementText(status: ClusterStatus, p: ClusterLiveTV, serving: s
   }
   switch (p.state) {
     case "failover":
-      return [problem, t("Live TV runs on {servers} until it is back.", { servers: serving })]
+      return [
+        problem,
+        t("Live TV runs on {servers} until {node} is back.", { servers: serving, node }),
+      ]
         .filter(Boolean)
         .join(" ");
     case "handingOver":

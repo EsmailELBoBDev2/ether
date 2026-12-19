@@ -662,6 +662,32 @@ describe("cluster helpers", () => {
   });
 });
 
+describe("Live TV placement on the Cluster page", () => {
+  it("names the unavailable Live TV node in the failover sentence", async () => {
+    renderApp("/cluster", { cluster: true, liveTVWorker: "offline" });
+    expect(
+      await screen.findByText(
+        "tv-box is offline. Live TV runs on den, attic until tv-box is back.",
+        {},
+        WAIT,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("calls a node idle by placement Idle in Health, as Nodes does", async () => {
+    renderApp("/cluster", { cluster: true, liveTVWorker: "idle" });
+    const heading = await screen.findByRole("heading", { name: "Health" }, WAIT);
+    const panel = heading.closest("section") ?? heading.parentElement!.parentElement!;
+    const row = (await within(panel as HTMLElement).findByText("tv-box", {}, WAIT)).closest("li")!;
+    expect(within(row).getByText("Idle")).toBeInTheDocument();
+    expect(within(row).queryByText("Healthy")).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Nodes" }));
+    const nodes = await screen.findByRole("table", {}, WAIT);
+    const tvRow = within(nodes).getByText("tv-box").closest("tr")!;
+    expect(within(tvRow).getByText("Idle")).toBeInTheDocument();
+  });
+});
+
 describe("Cluster details elsewhere", () => {
   it("names this node on an Overview stream it serves, beside the stream's other badges", async () => {
     renderApp("/", { cluster: true });

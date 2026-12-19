@@ -147,12 +147,11 @@ func (a *App) publishPluginShelfAdmissionForLibrary(ctx context.Context, adapter
 }
 
 func (a *App) publishPluginShelfAdmissionOnFirstPush(ctx context.Context, id core.LibraryID) {
-	if a.pluginsRT == nil {
+	if a.pluginsRT == nil || a.pluginsRT.pluginitems == nil {
 		return
 	}
-	var published bool
-	if err := a.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM plugin_shelf_admission_viewer v
-		JOIN auth_users u ON u.id=v.viewer_id WHERE v.library_id=? AND v.view_id=v.library_id AND u.is_owner=1)`, id).Scan(&published); err != nil {
+	join, predicate := a.users.OwnerViewerJoin("u", "v.viewer_id")
+	if published, err := a.pluginsRT.pluginitems.HasShelfAdmissionWhere(ctx, id, join, predicate); err != nil {
 		a.log.Warn("read plugin shelf publication", "library", id, "err", err)
 	} else if !published {
 		a.publishPluginShelfAdmissionOnSync(ctx, id)

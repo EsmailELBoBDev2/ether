@@ -26,8 +26,9 @@ type MigrationScript struct {
 	// Coded migrations are applied by Go code in place of the script.
 	Coded bool
 	// IndexOnly migrations create and drop plain indexes and nothing else,
-	// and nothing the upgrade applies after them names one of those indexes.
-	// An online upgrade builds them after the server listens.
+	// and nothing the upgrade applies after them names one of those indexes
+	// or takes away what one of them is built on. An online upgrade builds
+	// them after the server listens.
 	IndexOnly bool
 
 	// Postgres is the PostgreSQL script split at its top-level semicolons.
@@ -74,10 +75,11 @@ func MigrationScripts(since map[string]int) []MigrationScript {
 		}
 		if !script.Released {
 			// An online upgrade applies an index-only migration in its place
-			// when one it has left to apply names an index of it (admit).
+			// when one it has left to apply was written to run after it
+			// (admit).
 			left = left[1:]
 			ops := onlineIndexOps(m)
-			script.IndexOnly = len(ops) != 0 && !namedLater(ops, left)
+			script.IndexOnly = len(ops) != 0 && !keepsItsPlace(ops, left)
 		}
 		out = append(out, script)
 	}

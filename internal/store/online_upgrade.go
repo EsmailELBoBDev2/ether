@@ -28,7 +28,11 @@ import (
 //     Those that do not wait for one another take turns, so a short one is
 //     finished long before a long one.
 //   - A migration that only creates or drops plain indexes is built on the
-//     upgrade-index path, one index per interruptible writer turn.
+//     upgrade-index path, one index per interruptible writer turn. It is
+//     applied in its place instead when a migration the upgrade applies
+//     after it was written to run after it: one that names one of its
+//     indexes, or that drops or renames what one of them is built on
+//     (keepsItsPlace).
 //   - A migration that follows a deferred one (same component, or a component
 //     registered after it) waits for it and is then applied in its place.
 //
@@ -40,7 +44,8 @@ import (
 // builds asks Applied first and, until it says yes, serves from the
 // structures the previous release used.
 //
-// A deferred migration can fail after the server listens. Then:
+// A deferred migration cannot stop the server from starting. What goes wrong
+// with it goes wrong after the server listens. Then:
 //
 //   - It is not recorded, and what the failed turn wrote is undone with its
 //     transaction. Chunks and indexes committed by earlier turns stay; the
@@ -76,8 +81,10 @@ type onlineIndexOp struct {
 	drop   bool
 	strict bool // the original statement fails when already applied
 	// shape is what a created index is built on (indexShape). It tells the
-	// index of this migration from another one that has its name.
+	// index of this migration from another one that has its name. table is
+	// the table in it.
 	shape string
+	table string
 }
 
 type onlineStep struct {
@@ -201,9 +208,10 @@ func onlineIndexOps(m migration) []onlineIndexOp {
 	for _, statement := range sqlStatements(m.sqlFor(SQLite)) {
 		var op onlineIndexOp
 		if match := onlineCreateIndex.FindStringSubmatch(statement); match != nil {
+			shape := indexShape(match[3])
 			op = onlineIndexOp{
 				name: match[2], sql: "CREATE INDEX IF NOT EXISTS " + match[2] + " " + match[3],
-				strict: match[1] == "", shape: indexShape(match[3]),
+				strict: match[1] == "", shape: shape, table: indexTable(shape),
 			}
 		} else if match := onlineDropIndex.FindStringSubmatch(statement); match != nil {
 			op = onlineIndexOp{name: match[2], sql: "DROP INDEX IF EXISTS " + match[2], drop: true, strict: match[1] == ""}
@@ -233,47 +241,78 @@ func isSQLSpace(c byte) bool {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'
 }
 
-// indexShape is the part of a CREATE INDEX statement that says what the
-// index is built on, from ON to its end, without its comments and its
-// layout. Literals and quoted names are kept as written. Two statements of
-// the same shape create the same index.
+// indexShape is what a CREATE INDEX statement builds its index on, from ON to
+// its end, as the list of its tokens: no comment and no layout, a name
+// without its quotes, and everything but a string in lower case. Two
+// statements of the same shape create the same index.
+//
+// The text SQLite keeps for an index does not stay as it was written. A
+// rename of its table, or of a column it names, rewrites it with the new name
+// in quotes, and what moves a table to a new one (the catalogue's tiers)
+// creates its indexes again from the text it found, laid out its own way. The
+// shape is the same after either, so an index this migration built is still
+// taken for its own.
 func indexShape(on string) string {
 	var out strings.Builder
-	gap := false
-	write := func(text string) {
-		if gap && out.Len() != 0 {
+	token := func(text string) {
+		if out.Len() != 0 {
 			out.WriteByte(' ')
 		}
-		gap = false
 		out.WriteString(text)
 	}
 	for _, part := range splitSQL(on) {
-		if !part.code {
-			if strings.HasPrefix(part.text, "--") || strings.HasPrefix(part.text, "/*") {
-				gap = true
-			} else {
-				write(part.text)
-			}
-			continue
-		}
-		start := -1
-		for i := 0; i <= len(part.text); i++ {
-			if i < len(part.text) && !isSQLSpace(part.text[i]) {
-				if start < 0 {
-					start = i
+		switch {
+		case part.code:
+			for i := 0; i < len(part.text); {
+				switch c := part.text[i]; {
+				case isSQLSpace(c):
+					i++
+				case isIdentByte(c):
+					start := i
+					for i < len(part.text) && isIdentByte(part.text[i]) {
+						i++
+					}
+					token(strings.ToLower(part.text[start:i]))
+				default:
+					token(part.text[i : i+1])
+					i++
 				}
-				continue
 			}
-			if start >= 0 {
-				write(part.text[start:i])
-				start = -1
-			}
-			if i < len(part.text) {
-				gap = true
-			}
+		case strings.HasPrefix(part.text, "--"), strings.HasPrefix(part.text, "/*"):
+		case strings.HasPrefix(part.text, `"`):
+			token(unquotedName(part.text))
+		default:
+			token(part.text)
 		}
 	}
 	return out.String()
+}
+
+// unquotedName is a double-quoted name as it reads without its quotes, when
+// it is one that needs none.
+func unquotedName(quoted string) string {
+	if len(quoted) < 3 || !strings.HasSuffix(quoted, `"`) {
+		return quoted
+	}
+	name := quoted[1 : len(quoted)-1]
+	for i := 0; i < len(name); i++ {
+		if !isIdentByte(name[i]) {
+			return quoted
+		}
+	}
+	return strings.ToLower(name)
+}
+
+// indexTable is the table the index of a shape is built on.
+func indexTable(shape string) string {
+	fields := strings.Fields(shape)
+	if len(fields) > 3 && fields[2] == "." {
+		return fields[3]
+	}
+	if len(fields) > 1 {
+		return fields[1]
+	}
+	return ""
 }
 
 // storedIndexShape is the shape of the plain index a statement kept in
@@ -281,7 +320,8 @@ func indexShape(on string) string {
 // included. SQLite keeps the text of a CREATE INDEX from the name of the
 // index to the end of the statement, so the index a migration built has the
 // shape of the migration's own statement, whether an online build ran the
-// rewritten statement or an offline upgrade ran the script.
+// rewritten statement or an offline upgrade ran the script, and keeps it
+// through every rewrite indexShape allows for.
 func storedIndexShape(statement string) (shape string, ok bool) {
 	pieces := sqlStatements(statement)
 	if len(pieces) != 1 {
@@ -444,14 +484,65 @@ func mentionsIdentifier(text, name string) bool {
 	}
 }
 
-// namedLater reports whether the script of a later migration names an index
-// that ops create or drop.
-func namedLater(ops []onlineIndexOp, later []migration) bool {
+// tableChange is a statement that takes a table, or one of its columns, away
+// from under the indexes on it: the table is dropped or renamed (column is
+// ""), or the column is renamed.
+type tableChange struct{ table, column string }
+
+var (
+	laterDropTable    = regexp.MustCompile(`(?is)^DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?"?([A-Za-z_][A-Za-z_0-9]*)"?`)
+	laterRenameTable  = regexp.MustCompile(`(?is)^ALTER\s+TABLE\s+"?([A-Za-z_][A-Za-z_0-9]*)"?\s+RENAME\s+TO\s`)
+	laterRenameColumn = regexp.MustCompile(`(?is)^ALTER\s+TABLE\s+"?([A-Za-z_][A-Za-z_0-9]*)"?\s+RENAME\s+(?:COLUMN\s+)?"?([A-Za-z_][A-Za-z_0-9]*)"?\s+TO\s`)
+
+	// Every index-only migration of an upgrade asks about every migration
+	// after it, so each script is read once.
+	tableChangesOf sync.Map // script -> []tableChange
+)
+
+// tableChanges lists the table changes in a migration script. Dropping a
+// column is not one: SQLite refuses to drop a column an index names, so a
+// script that does it has dropped that index first, by its name.
+func tableChanges(script string) []tableChange {
+	if cached, ok := tableChangesOf.Load(script); ok {
+		return cached.([]tableChange)
+	}
+	var changes []tableChange
+	for _, statement := range sqlStatements(script) {
+		if match := laterDropTable.FindStringSubmatch(statement); match != nil {
+			changes = append(changes, tableChange{table: match[1]})
+		} else if match := laterRenameTable.FindStringSubmatch(statement); match != nil {
+			changes = append(changes, tableChange{table: match[1]})
+		} else if match := laterRenameColumn.FindStringSubmatch(statement); match != nil {
+			changes = append(changes, tableChange{table: match[1], column: strings.ToLower(match[2])})
+		}
+	}
+	tableChangesOf.Store(script, changes)
+	return changes
+}
+
+// keepsItsPlace reports whether a later migration was written to run after
+// the index-only migration ops are: its script names one of their indexes,
+// drops or renames a table one of them is built on, or renames a column one
+// of them names. Run before them it would leave their statements something
+// other than what they were written for, or nothing to build on: an index on
+// a table that a later migration drops could never be built once the table
+// is gone.
+func keepsItsPlace(ops []onlineIndexOp, later []migration) bool {
 	for _, follower := range later {
 		script := follower.sqlFor(SQLite)
 		for _, op := range ops {
 			if mentionsIdentifier(script, op.name) {
 				return true
+			}
+		}
+		for _, change := range tableChanges(script) {
+			for _, op := range ops {
+				if op.drop || !strings.EqualFold(op.table, change.table) {
+					continue
+				}
+				if change.column == "" || mentionsIdentifier(op.shape, change.column) {
+					return true
+				}
 			}
 		}
 	}
@@ -499,23 +590,16 @@ func (p *onlineUpgrade) admit(ctx context.Context, db *sql.DB, m migration, late
 		}
 		step.kind = onlineBackfill
 	case ops != nil:
-		// A later migration that names one of these indexes was written to
-		// run after them. Keep the order by applying this one now; the
-		// guardrail test fails it if the table holds rows.
-		if !blocked && namedLater(ops, later) {
+		// A later migration that names one of these indexes, or that takes
+		// away what they are built on, was written to run after them. Keep
+		// the order by applying this one now; the guardrail test fails it if
+		// the table holds rows.
+		if !blocked && keepsItsPlace(ops, later) {
 			return false, nil
 		}
-		// With no step to wait for, what its statements will find is known
-		// now. An index that is not the migration's under one of its names
-		// fails it here, before the server listens, as it fails an offline
-		// upgrade; reading the schema costs the same on any library. A step
-		// that waits for earlier ones is checked when its turn comes, since
-		// they may still change what is there.
-		if len(needs) == 0 {
-			if _, err := indexOpsDone(ctx, db, ops); err != nil {
-				return false, err
-			}
-		}
+		// Whatever its statements find when their turn comes is found then,
+		// after the server listens: a deferred migration never stops the
+		// server from starting.
 		step.kind, step.ops = onlineIndexes, ops
 	case blocked:
 		step.kind = onlineHeld

@@ -130,6 +130,20 @@ func indexSQL(t *testing.T, q rowQuerier, name string) string {
 	return statement
 }
 
+// keptIndexShape is the shape of the plain index a statement from the schema
+// defines, "" for no statement.
+func keptIndexShape(t *testing.T, statement string) string {
+	t.Helper()
+	if statement == "" {
+		return ""
+	}
+	shape, ok := storedIndexShape(statement)
+	if !ok {
+		t.Fatalf("%q does not define a plain index", statement)
+	}
+	return shape
+}
+
 func tableExists(t *testing.T, q rowQuerier, name string) bool {
 	t.Helper()
 	return onlineCount(t, q, `SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name=?`, name) == 1
@@ -228,12 +242,49 @@ func TestOnlineIndexShapeIsWhatSQLiteKeeps(t *testing.T) {
 			}
 		}
 	}
-	// A unique index and an index on other columns are not the migration's.
+	// SQLite rewrites what it keeps of an index when its table or one of its
+	// columns is renamed. The index is still the migration's own.
+	moved := onlineIndexOps(migration{component: "shape", version: 4, sql: "CREATE INDEX shape_moved ON shape_items (kind, rank)\n\tWHERE rank > 0;"})
+	if len(moved) != 1 || moved[0].table != "shape_items" {
+		t.Fatalf("shape_moved: read as %+v", moved)
+	}
+	for _, statement := range []string{
+		moved[0].sql,
+		`ALTER TABLE shape_items RENAME TO shape_things`,
+		`ALTER TABLE shape_things RENAME TO shape_items`,
+		`ALTER TABLE shape_items RENAME COLUMN rank TO position`,
+		`ALTER TABLE shape_items RENAME COLUMN position TO rank`,
+	} {
+		if _, err := raw.ExecContext(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	if done, err := indexOpsDone(ctx, raw, moved); err != nil || !done[0] {
+		t.Errorf("after its table and a column were renamed and renamed back SQLite keeps %q, which is not taken for the migration's index: %v %v",
+			indexSQL(t, raw, "shape_moved"), done, err)
+	}
+	// So is the same index written another way: what moves a table to a new
+	// one creates its indexes again in a layout of its own.
+	for _, same := range []string{
+		`CREATE INDEX shape_moved ON shape_items(kind,rank) WHERE rank>0`,
+		`create index shape_moved on "SHAPE_ITEMS" ( "Kind" , RANK ) where RANK > 0`,
+	} {
+		if _, err := raw.ExecContext(ctx, `DROP INDEX shape_moved; `+same); err != nil {
+			t.Fatalf("%s: %v", same, err)
+		}
+		if done, err := indexOpsDone(ctx, raw, moved); err != nil || !done[0] {
+			t.Errorf("%s is not taken for the migration's index: %v %v", same, done, err)
+		}
+	}
+	// A unique index and an index on something else are not the migration's.
 	ops := onlineIndexOps(migration{component: "shape", version: 2, sql: `CREATE INDEX shape_taken ON shape_items(kind, rank);`})
 	for _, foreign := range []string{
 		`CREATE UNIQUE INDEX shape_taken ON shape_items(kind, rank)`,
 		`CREATE INDEX shape_taken ON shape_items(kind)`,
+		`CREATE INDEX shape_taken ON shape_items(rank, kind)`,
+		`CREATE INDEX shape_taken ON shape_items(kind, rank DESC)`,
 		`CREATE INDEX shape_taken ON shape_items(kind, rank) WHERE rank>0`,
+		`CREATE INDEX shape_taken ON shape_items(kind, label)`,
 		`CREATE INDEX SHAPE_TAKEN ON shape_items(label)`,
 	} {
 		if _, err := raw.ExecContext(ctx, foreign); err != nil {
@@ -260,15 +311,23 @@ const onlineTakenIndexes = `
 	CREATE INDEX onlinetaken_kind ON onlinetaken_items(kind, rank);
 	CREATE INDEX onlinetaken_rank ON onlinetaken_items(rank) WHERE rank>0;`
 
+const onlineTakenItems = `CREATE TABLE onlinetaken_items(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, rank INTEGER NOT NULL, label TEXT NOT NULL);`
+
+const onlineTakenCause = "index onlinetaken_kind already exists and is not the index this migration creates"
+
 // An index that is not the migration's has the name of its first index when
-// the upgrade starts. The migration fails while the database opens, offline
-// and as a server, and nothing of it is left behind.
+// the upgrade starts, and the migration is applied before the server listens:
+// offline every migration is, and as a server this one keeps its place
+// because a later migration names one of its indexes. It fails while the
+// database opens, either way, and nothing of it is left behind.
 func TestOnlineIndexMigrationFailsBeforeListeningWhenItsNameIsTaken(t *testing.T) {
 	ctx := context.Background()
 	onlineTestRegistry(t)
-	Register("onlinetaken", 1, `CREATE TABLE onlinetaken_items(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, rank INTEGER NOT NULL, label TEXT NOT NULL);`)
+	Register("onlinetaken", 1, onlineTakenItems)
 	path := releasedDatabase(t, `INSERT INTO onlinetaken_items(id,kind,rank,label) VALUES (1,'a',1,'x'),(2,'b',2,'y'),(3,'a',3,'z')`)
 	Register("onlinetaken", 2, onlineTakenIndexes)
+	// Written to run after onlinetaken/2: it replaces one of its indexes.
+	Register("onlinetaken", 3, `DROP INDEX onlinetaken_rank; CREATE INDEX onlinetaken_rank ON onlinetaken_items(rank);`)
 
 	raw := rawSQLite(t, path)
 	if _, err := raw.ExecContext(ctx, `CREATE INDEX onlinetaken_kind ON onlinetaken_items(label)`); err != nil {
@@ -276,21 +335,25 @@ func TestOnlineIndexMigrationFailsBeforeListeningWhenItsNameIsTaken(t *testing.T
 	}
 	raw.Close()
 
-	for how, open := range map[string]func() (*sql.DB, error){
-		"offline":     func() (*sql.DB, error) { return openSQLiteWithOptions(ctx, path, Options{Logger: quietOnlineLog()}) },
-		"as a server": func() (*sql.DB, error) { return openOnline(path) },
+	for _, attempt := range []struct {
+		how  string
+		open func() (*sql.DB, error)
+	}{
+		{"offline", func() (*sql.DB, error) { return openSQLiteWithOptions(ctx, path, Options{Logger: quietOnlineLog()}) }},
+		{"as a server", func() (*sql.DB, error) { return openOnline(path) }},
 	} {
-		db, err := open()
+		how := attempt.how
+		db, err := attempt.open()
 		if err == nil {
 			db.Close()
 			t.Fatalf("%s: the upgrade took an index that is not its own for onlinetaken/2", how)
 		}
-		if !strings.Contains(err.Error(), "onlinetaken/2") || !strings.Contains(err.Error(), "onlinetaken_kind") {
+		if !strings.Contains(err.Error(), "onlinetaken/2") || !strings.Contains(err.Error(), onlineTakenCause) {
 			t.Fatalf("%s: %v", how, err)
 		}
 		raw := rawSQLite(t, path)
-		if recorded(t, raw, "onlinetaken", 2) {
-			t.Errorf("%s: the failed migration was recorded", how)
+		if recorded(t, raw, "onlinetaken", 2) || recorded(t, raw, "onlinetaken", 3) {
+			t.Errorf("%s: the failed migration, or the one after it, was recorded", how)
 		}
 		if begun(t, raw, "onlinetaken", 2) {
 			t.Errorf("%s: the failed migration was left as begun", how)
@@ -307,23 +370,77 @@ func TestOnlineIndexMigrationFailsBeforeListeningWhenItsNameIsTaken(t *testing.T
 		raw.Close()
 	}
 
-	// Without that index the same upgrade defers the migration and builds it
-	// after the server listens.
+	// Without that index the same upgrade applies both migrations in their
+	// order before the server listens, and leaves nothing for afterwards.
 	raw = rawSQLite(t, path)
 	if _, err := raw.ExecContext(ctx, `DROP INDEX onlinetaken_kind`); err != nil {
 		t.Fatal(err)
 	}
 	raw.Close()
 	db := mustOpenOnline(t, path)
+	if status := OnlineUpgrade(ctx, db); status.Steps != 0 || status.Pending() || len(status.Failed) != 0 {
+		t.Fatalf("after the open the upgrade is %+v, want nothing left", status)
+	}
+	wantApplied(t, db, "onlinetaken", 2, true)
+	wantApplied(t, db, "onlinetaken", 3, true)
+	if got := indexSQL(t, db, "onlinetaken_kind"); !strings.Contains(got, "(kind, rank)") {
+		t.Errorf("onlinetaken_kind is %q", got)
+	}
+	if got := indexSQL(t, db, "onlinetaken_rank"); !strings.HasSuffix(got, "onlinetaken_items(rank)") {
+		t.Errorf("onlinetaken_rank is %q, want the index of onlinetaken/3", got)
+	}
+}
+
+// The same index is in the way of a migration that is built after the server
+// listens. The server starts all the same. The migration fails where it runs
+// and is built once the name is free.
+func TestOnlineIndexMigrationWhoseNameIsTakenDoesNotStopTheServer(t *testing.T) {
+	ctx := context.Background()
+	onlineTestRegistry(t)
+	Register("onlinetaken", 1, onlineTakenItems)
+	path := releasedDatabase(t, `INSERT INTO onlinetaken_items(id,kind,rank,label) VALUES (1,'a',1,'x'),(2,'b',2,'y'),(3,'a',3,'z')`)
+	Register("onlinetaken", 2, onlineTakenIndexes)
+
+	raw := rawSQLite(t, path)
+	if _, err := raw.ExecContext(ctx, `CREATE INDEX onlinetaken_kind ON onlinetaken_items(label)`); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	db := mustOpenOnline(t, path)
 	if status := OnlineUpgrade(ctx, db); status.Steps != 1 || status.Done != 0 || !status.Pending() || len(status.Failed) != 0 {
-		t.Fatalf("after the open the upgrade is %+v, want one step left and nothing failed", status)
+		t.Fatalf("after the open the upgrade is %+v, want one step left and nothing tried", status)
 	}
 	wantApplied(t, db, "onlinetaken", 2, false)
 	if !begun(t, db, "onlinetaken", 2) {
 		t.Error("the deferred migration is not marked as begun")
 	}
-	if got := indexSQL(t, db, "onlinetaken_kind") + indexSQL(t, db, "onlinetaken_rank"); got != "" {
-		t.Errorf("an index was built before the server listens: %s", got)
+	for attempt := 1; attempt <= 2; attempt++ {
+		err := FinishOnlineUpgrade(ctx, db)
+		if err == nil || !strings.Contains(err.Error(), "onlinetaken/2") || !strings.Contains(err.Error(), onlineTakenCause) {
+			t.Fatalf("attempt %d reported %v", attempt, err)
+		}
+		wantApplied(t, db, "onlinetaken", 2, false)
+		if !begun(t, db, "onlinetaken", 2) {
+			t.Error("the failed migration is no longer marked as begun; a restart would not continue it")
+		}
+		if got := indexSQL(t, db, "onlinetaken_rank"); got != "" {
+			t.Errorf("the failed migration built its second index: %s", got)
+		}
+		if got := indexSQL(t, db, "onlinetaken_kind"); !strings.Contains(got, "(label)") {
+			t.Errorf("the index that was there is now %q", got)
+		}
+		if got := onlineCount(t, db, `SELECT COUNT(*) FROM onlinetaken_items`); got != 3 {
+			t.Errorf("%d rows left of 3", got)
+		}
+		if status := OnlineUpgrade(ctx, db); status.Steps != 1 || status.Done != 0 || !status.Pending() {
+			t.Errorf("the upgrade is %+v, want its one step left", status)
+		}
+		wantFailed(t, db, "onlinetaken/2: "+onlineTakenCause)
+	}
+
+	if _, err := db.ExecContext(ctx, `DROP INDEX onlinetaken_kind`); err != nil {
+		t.Fatal(err)
 	}
 	if err := FinishOnlineUpgrade(ctx, db); err != nil {
 		t.Fatalf("finish the upgrade: %v", err)
@@ -343,12 +460,93 @@ func TestOnlineIndexMigrationFailsBeforeListeningWhenItsNameIsTaken(t *testing.T
 	}
 }
 
+// A migration that only builds indexes is applied in its place, before the
+// server listens, when a later migration of the upgrade takes away what its
+// index is built on. Built afterwards it would find the table gone, or the
+// column under another name, and could never be finished.
+func TestOnlineIndexMigrationKeepsItsPlaceBeforeItsTableChanges(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name     string
+		follower string
+		deferred bool
+		// index is what the finished upgrade keeps of the index, "" when it
+		// is gone with its table.
+		index string
+	}{
+		{"the table is dropped", `DROP TABLE onlineplace_items;`, false, ""},
+		{"the table is dropped if it exists", `CREATE TABLE onlineplace_other(id INTEGER PRIMARY KEY); DROP TABLE IF EXISTS "onlineplace_items";`, false, ""},
+		{"the table is renamed", `ALTER TABLE onlineplace_items RENAME TO onlineplace_things;`, false, "onlineplace_things"},
+		{"its column is renamed", `ALTER TABLE onlineplace_items RENAME COLUMN kind TO sort;`, false, "sort"},
+		{"another column is renamed", `ALTER TABLE onlineplace_items RENAME COLUMN label TO title;`, true, "kind"},
+		{"another column is dropped", `ALTER TABLE onlineplace_items DROP COLUMN label;`, true, "kind"},
+		{"a column is added", `ALTER TABLE onlineplace_items ADD COLUMN note TEXT NOT NULL DEFAULT '';`, true, "kind"},
+		{"another table is dropped", `CREATE TABLE onlineplace_other(id INTEGER PRIMARY KEY); DROP TABLE onlineplace_other;`, true, "kind"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			onlineTestRegistry(t)
+			Register("onlineplace", 1, `CREATE TABLE onlineplace_items(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, rank INTEGER NOT NULL, label TEXT NOT NULL);`)
+			const seed = `INSERT INTO onlineplace_items(id,kind,rank,label) VALUES (1,'a',1,'x'),(2,'b',2,'y')`
+			path, twin := releasedDatabase(t, seed), releasedDatabase(t, seed)
+			Register("onlineplace", 2, `CREATE INDEX onlineplace_kind ON onlineplace_items(kind, rank) WHERE rank>0;`)
+			Register("onlineplace", 3, c.follower)
+
+			// The guardrail reads the same decision from the scripts.
+			since := KnownMigrations()
+			since["onlineplace"] = 1
+			for _, script := range MigrationScripts(since) {
+				if script.Component == "onlineplace" && script.Version == 2 && script.IndexOnly != c.deferred {
+					t.Errorf("MigrationScripts has onlineplace/2 as built after listening: %v, want %v", script.IndexOnly, c.deferred)
+				}
+			}
+
+			db := mustOpenOnline(t, path)
+			status := OnlineUpgrade(ctx, db)
+			if c.deferred {
+				if status.Steps != 1 || status.Done != 0 {
+					t.Fatalf("after the open the upgrade is %+v, want the index left for afterwards", status)
+				}
+				wantApplied(t, db, "onlineplace", 2, false)
+			} else if status.Steps != 0 || status.Pending() {
+				t.Fatalf("after the open the upgrade is %+v, want nothing left for afterwards", status)
+			}
+			// The migration after it is applied before the server listens in
+			// both cases.
+			wantApplied(t, db, "onlineplace", 3, true)
+			if err := FinishOnlineUpgrade(ctx, db); err != nil {
+				t.Fatalf("finish the upgrade: %v", err)
+			}
+			wantApplied(t, db, "onlineplace", 2, true)
+			if status := OnlineUpgrade(ctx, db); status.Pending() || len(status.Failed) != 0 {
+				t.Errorf("the finished upgrade is %+v", status)
+			}
+			got := indexSQL(t, db, "onlineplace_kind")
+			if c.index == "" && got != "" {
+				t.Errorf("the index outlived its table: %s", got)
+			}
+			if c.index != "" && !strings.Contains(got, c.index) {
+				t.Errorf("the finished upgrade keeps %q of the index, want it to name %s", got, c.index)
+			}
+
+			// An offline upgrade of the same database leaves the same index.
+			offline, err := openSQLiteWithOptions(ctx, twin, Options{Logger: quietOnlineLog()})
+			if err != nil {
+				t.Fatalf("offline upgrade: %v", err)
+			}
+			defer offline.Close()
+			if want := indexSQL(t, offline, "onlineplace_kind"); keptIndexShape(t, got) != keptIndexShape(t, want) {
+				t.Errorf("the index is %q after the upgrade as a server and %q after an offline one", got, want)
+			}
+		})
+	}
+}
+
 // An online build that was interrupted after its first index is finished by
 // an offline upgrade, which takes that index for the migration's own.
 func TestOnlineIndexBuildIsFinishedOffline(t *testing.T) {
 	ctx := context.Background()
 	onlineTestRegistry(t)
-	Register("onlinetaken", 1, `CREATE TABLE onlinetaken_items(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, rank INTEGER NOT NULL, label TEXT NOT NULL);`)
+	Register("onlinetaken", 1, onlineTakenItems)
 	path := releasedDatabase(t, `INSERT INTO onlinetaken_items(id,kind,rank,label) VALUES (1,'a',1,'x'),(2,'b',2,'y')`)
 	Register("onlinetaken", 2, onlineTakenIndexes)
 

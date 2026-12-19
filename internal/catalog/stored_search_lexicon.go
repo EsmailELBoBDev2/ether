@@ -247,10 +247,12 @@ func rebuildPostgresStoredLexiconRestore(ctx context.Context, tx *sql.Tx) error 
 		SELECT t.key,t.collection_id FROM catalog_titles t
 		WHERE t.type COLLATE "C"='movie' AND t.adult=0 AND t.collection_id>0
 		ON CONFLICT(key) DO UPDATE SET collection_id=excluded.collection_id`
+	// Insert in primary key order: millions of postings in hash order touch
+	// random leaves of the key index, which no longer fit in memory.
 	titlePostingsSQL := "INSERT INTO catalog_search_postings(gram,key,tier,kind,year,undated,band) " +
-		storedPostingsProjectedSQL("", false, true) + " ON CONFLICT(gram,key) DO NOTHING"
+		storedPostingsProjectedSQL("", false, true) + " ORDER BY 1,2 ON CONFLICT(gram,key) DO NOTHING"
 	franchisePostingsSQL := "INSERT INTO catalog_search_postings(gram,key,tier,kind,year,undated,band) " +
-		storedPostingsProjectedSQL("", true, true) + " ON CONFLICT(gram,key) DO NOTHING"
+		storedPostingsProjectedSQL("", true, true) + " ORDER BY 1,2 ON CONFLICT(gram,key) DO NOTHING"
 	frequencySQL := `INSERT INTO catalog_search_frequency(gram,documents,movies,shows,seasons,episodes,undated_movies,undated_shows)
 		SELECT gram,COUNT(*),
 		 COALESCE(SUM(CASE WHEN kind COLLATE "C"='movie' THEN 1 ELSE 0 END),0),

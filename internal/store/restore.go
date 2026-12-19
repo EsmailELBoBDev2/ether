@@ -209,23 +209,18 @@ func RebuildPostgresRestoreTables(ctx context.Context, tx *sql.Tx, tables []stri
 			disabled = append(disabled, t)
 		}
 	}
-	// These local tables receive no COPY rows. Set their secondary indexes
-	// aside here so the fixture's derived rows get the same bulk treatment.
-	var rebuildIndexes func() error
-	if ctx.Value(disposablePostgresCopyKey{}) == true {
-		var local []string
-		for _, table := range tables {
-			if omitLogicalTable(table, true) {
-				local = append(local, table)
-			}
+	// These local tables receive no restored rows. Set their secondary
+	// indexes aside so the rebuilt rows get the same bulk treatment as
+	// restored tables: each index is built once over the finished table.
+	var local []string
+	for _, table := range tables {
+		if omitLogicalTable(table, true) {
+			local = append(local, table)
 		}
-		if len(local) > 0 {
-			var err error
-			rebuildIndexes, err = deferSecondaryIndexes(ctx, tx, local)
-			if err != nil {
-				return err
-			}
-		}
+	}
+	rebuildIndexes, err := deferSecondaryIndexes(ctx, tx, local)
+	if err != nil {
+		return err
 	}
 	for _, stmt := range statements {
 		start := time.Now()
@@ -234,10 +229,8 @@ func RebuildPostgresRestoreTables(ctx context.Context, tx *sql.Tx, tables []stri
 		}
 		restorePhase(ctx, "hook_statement", stmt, start)
 	}
-	if rebuildIndexes != nil {
-		if err := rebuildIndexes(); err != nil {
-			return err
-		}
+	if err := rebuildIndexes(); err != nil {
+		return err
 	}
 	for _, t := range disabled {
 		if err := t.resume(ctx, tx, Postgres); err != nil {
@@ -245,6 +238,26 @@ func RebuildPostgresRestoreTables(ctx context.Context, tx *sql.Tx, tables []stri
 		}
 	}
 	return nil
+}
+
+// WithRestoreIndexesDeferred runs fn, a PostgreSQL restore hook's rewrite
+// of every row of the named tables, with their secondary indexes set aside,
+// and builds each index once over the result in the same transaction.
+// Rewriting a million rows of a table with dozens of indexes otherwise
+// inserts a new entry in every index for every row. fn may only read the
+// tables through their primary key and unique indexes.
+func WithRestoreIndexesDeferred(ctx context.Context, tx *sql.Tx, tables []string, fn func() error) error {
+	if _, ok := ctx.Value(restoreTriggersKey{}).([]suspendedTrigger); !ok {
+		return fmt.Errorf("store: deferring indexes requires a PostgreSQL restore transaction")
+	}
+	rebuild, err := deferSecondaryIndexes(ctx, tx, tables)
+	if err != nil {
+		return err
+	}
+	if err := fn(); err != nil {
+		return err
+	}
+	return rebuild()
 }
 
 // PostgreSQL pg_trigger.tgtype bit for INSERT.

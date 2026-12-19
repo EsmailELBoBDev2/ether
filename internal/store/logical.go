@@ -536,10 +536,10 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 		defer unlock()
 		// The last step commits durably; a crash before it loses at most
 		// steps of a restore that is still marked unfinished.
-		if _, err := conn.ExecContext(ctx, "SET synchronous_commit = off; SET maintenance_work_mem = '256MB'"); err != nil {
+		if _, err := conn.ExecContext(ctx, "SET synchronous_commit = off; SET maintenance_work_mem = '256MB'; SET work_mem = '64MB'"); err != nil {
 			return err
 		}
-		defer conn.ExecContext(context.WithoutCancel(ctx), "RESET synchronous_commit; RESET maintenance_work_mem")
+		defer conn.ExecContext(context.WithoutCancel(ctx), "RESET synchronous_commit; RESET maintenance_work_mem; RESET work_mem")
 	}
 	bulkConn := run.conn
 	if fixture == nil {
@@ -711,7 +711,7 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 			return fmt.Errorf("store: backup holds table %s twice", head.Table)
 		}
 		restored[head.Table] = true
-		n, err := restoreTable(ctx, run, head, dec, fixture, bulkConn, move, tables, history)
+		n, err := restoreTable(ctx, run, d, head, dec, fixture, bulkConn, move, tables, history)
 		if err != nil {
 			return fmt.Errorf("restore %s: %w", head.Table, err)
 		}
@@ -791,13 +791,9 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 // restoreTable writes one table's rows. On PostgreSQL the table's secondary
 // indexes are built after its rows, its row count is checked and its
 // statistics collected, and the step commits.
-func restoreTable(ctx context.Context, run *restoreRun, head *logicalTable, dec *logicalDecoder, fixture *sqliteFixtureCopy,
+func restoreTable(ctx context.Context, run *restoreRun, d Dialect, head *logicalTable, dec *logicalDecoder, fixture *sqliteFixtureCopy,
 	bulkConn *sql.Conn, move *logicalCopy, done int, history schemaHistory) (int64, error) {
 	tx := run.tx
-	d := Postgres
-	if !run.split {
-		d = SQLite
-	}
 	server, err := serverColumns(ctx, tx, head.Table)
 	if err != nil {
 		return 0, err

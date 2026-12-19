@@ -597,7 +597,13 @@ UPDATE plugin_facet_number_count SET search_label='' WHERE kind IN ('rating','al
 		if err := store.LockKey(ctx, store.RestoreDialect(ctx), tx, postgresFacetRebuildLock); err != nil {
 			return nil, err
 		}
-		return refillNumericFacets, nil
+		// A PostgreSQL restore commits each step, which releases the lock.
+		return func(ctx context.Context, tx *sql.Tx) error {
+			if err := store.LockKey(ctx, store.RestoreDialect(ctx), tx, postgresFacetRebuildLock); err != nil {
+				return err
+			}
+			return refillNumericFacets(ctx, tx)
+		}, nil
 	}, "plugin_facet_number_member", "plugin_facet_number_count", numericFacetBlockTable,
 		// The PostgreSQL queue is empty after commit. Replaying memberships to
 		// populate these working tables would count the restored items twice.

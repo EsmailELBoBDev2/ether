@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -116,12 +117,10 @@ func (r *restoreRun) lockRestore(ctx context.Context) (func(), error) {
 	return func() {
 		// A session whose unlock fails is discarded, which drops the lock.
 		if _, err := r.conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(?, hashtext(current_schema()))`, restoreLockKey); err != nil {
-			_ = r.conn.Raw(func(any) error { return errBadRestoreSession })
+			_ = r.conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
 	}, nil
 }
-
-var errBadRestoreSession = errors.New("store: restore session discarded")
 
 // restoreState is what a reset needs to return the target to its state
 // before the restore began.
@@ -140,6 +139,14 @@ type restoreStateTrigger struct {
 type restoreSeed struct {
 	Table string          `json:"table"`
 	Rows  json.RawMessage `json:"rows"`
+}
+
+func stateTriggers(triggers []suspendedTrigger) []restoreStateTrigger {
+	out := make([]restoreStateTrigger, len(triggers))
+	for i, t := range triggers {
+		out[i] = restoreStateTrigger{Table: t.table, Qualified: t.qualified, Name: t.name, Enabled: t.enabled}
+	}
+	return out
 }
 
 func (t restoreStateTrigger) trigger() suspendedTrigger {
@@ -211,10 +218,7 @@ func snapshotRows(ctx context.Context, tx *sql.Tx, occupied []string) ([]restore
 // markRestore records the restore with the target's earlier rows and the
 // triggers it is about to suspend.
 func markRestore(ctx context.Context, tx *sql.Tx, seeds []restoreSeed, triggers []suspendedTrigger) error {
-	state := restoreState{Seeds: seeds}
-	for _, t := range triggers {
-		state.Triggers = append(state.Triggers, restoreStateTrigger{Table: t.table, Qualified: t.qualified, Name: t.name, Enabled: t.enabled})
-	}
+	state := restoreState{Seeds: seeds, Triggers: stateTriggers(triggers)}
 	data, err := json.Marshal(state)
 	if err != nil {
 		return err
@@ -228,11 +232,7 @@ func markRestore(ctx context.Context, tx *sql.Tx, seeds []restoreSeed, triggers 
 
 // disableEach turns the suspended triggers off, a few tables per step.
 func disableEach(ctx context.Context, run *restoreRun, triggers []suspendedTrigger) error {
-	state := make([]restoreStateTrigger, len(triggers))
-	for i, t := range triggers {
-		state[i] = restoreStateTrigger{Table: t.table, Qualified: t.qualified, Name: t.name, Enabled: t.enabled}
-	}
-	return setRestoreTriggers(ctx, run, state, func(t suspendedTrigger, tx *sql.Tx) error {
+	return setRestoreTriggers(ctx, run, stateTriggers(triggers), func(t suspendedTrigger, tx *sql.Tx) error {
 		return t.disablePostgres(ctx, tx)
 	})
 }

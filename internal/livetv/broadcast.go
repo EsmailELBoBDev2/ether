@@ -38,12 +38,6 @@ const broadcastStallReport = 250 * time.Millisecond
 // keeps the last picture and fades to silence before the outage screen.
 const liveAudioBridge = 120 * time.Millisecond
 
-// broadcastHandoverDrain bounds how long the end of a startup burst waits for
-// its encoders to take the burst's last queued pictures. A healthy encoder
-// takes two pictures in a few milliseconds; a wedged one must not spend the
-// burst's lead.
-const broadcastHandoverDrain = 100 * time.Millisecond
-
 // gcSummary is the Go runtime's recent collection cost, to tell a process
 // pause from an encoder stall.
 func gcSummary() string {
@@ -245,7 +239,6 @@ type broadcastPrepared struct {
 }
 type broadcast struct {
 	startupUntil         time.Time
-	handoverAt           time.Time // when the burst first tried to hand over to the steady clock
 	startupTarget        time.Duration
 	lead                 time.Duration // media clock minus production clock
 	bursting, burstReady bool
@@ -961,28 +954,7 @@ func (b *broadcast) run() {
 			headroom = b.startupTarget
 		}
 		b.bursting = !b.startupUntil.IsZero() && now.Before(b.startupUntil) && !b.startupOutputReady(now) && scheduled.Sub(now) < headroom
-		if b.bursting {
-			b.handoverAt = time.Time{}
-		}
 		if !b.startupUntil.IsZero() && !b.bursting {
-			// Burst ticks reserve every picture queued beyond the free
-			// handoff, so the burst can leave its encoders holding up to
-			// broadcastPictureHandoff pictures. Steady ticks reserve none:
-			// handing over at once would queue the first steady picture
-			// past that allowance, and without lookahead room the queue
-			// airs the previous picture in its place, losing one frame.
-			// Let the encoders take the burst's pictures first. The wait
-			// spends only lead the burst built; a due tick never waits.
-			if scheduled.After(now) && b.encoderBacklog() {
-				if b.handoverAt.IsZero() {
-					b.handoverAt = now
-				}
-				if now.Sub(b.handoverAt) < broadcastHandoverDrain {
-					timer.Reset(2 * time.Millisecond)
-					continue
-				}
-			}
-			b.handoverAt = time.Time{}
 			b.lead = max(0, min(headroom, scheduled.Sub(now)))
 			b.startupUntil = time.Time{}
 			b.logger.Info("broadcast startup burst finished", "lead", b.lead, "elapsed", now.Sub(b.origin))
@@ -2083,23 +2055,6 @@ func (b *broadcast) reserveStartupPictures() (map[*broadcastFrameQueue]int64, bo
 		}
 	}
 	return reservations, true
-}
-
-// encoderBacklog reports a started rendition whose encoder has not yet taken
-// broadcastPictureHandoff queued pictures, so a picture pushed now would need a
-// lookahead reservation.
-func (b *broadcast) encoderBacklog() bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for _, r := range b.renditions {
-		r.queue.mu.Lock()
-		pending := len(r.queue.frames) - r.queue.head
-		r.queue.mu.Unlock()
-		if pending >= broadcastPictureHandoff {
-			return true
-		}
-	}
-	return false
 }
 
 // The startup cushion is measured at the published edge, not at the producer

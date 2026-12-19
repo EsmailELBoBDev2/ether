@@ -811,6 +811,14 @@ jobs:
               exit 1
             fi
             echo "::notice::v$VERSION is already published with this checksums.txt; leaving its files as they are"
+            # The signer stamps the time into every manifest, so this
+            # attempt's $CHANNEL.json differs from the page's copy. Replace
+            # only that copy and its signature (the updater reads the one on
+            # the channels release, which the publish step moves), so the
+            # verify step compares this attempt's manifest with itself.
+            if [ -f "$CHANNEL.json" ]; then
+              gh release upload "v$VERSION" "$CHANNEL.json" "$CHANNEL.json.sig" --clobber
+            fi
             exit 0
           fi
 

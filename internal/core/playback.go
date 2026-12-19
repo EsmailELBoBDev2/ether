@@ -716,6 +716,10 @@ type PlayExperience struct {
 	// measure from its first request to its first picture.
 	RequestedAt time.Time `json:"requestedAt,omitzero"`
 	PicturedAt  time.Time `json:"picturedAt,omitzero"`
+	// NewPlayAt is set when the viewer pressed Play again on this session
+	// after an attempt that never showed a picture. RequestedAt then dates
+	// from this Play; earlier requests belong to the abandoned attempt.
+	NewPlayAt time.Time `json:"newPlayAt,omitzero"`
 	// StartPaused is the reported pause time preceding the first picture.
 	StartPaused time.Duration `json:"startPaused,omitempty"`
 	// StartFailure is the reported reason an attempt failed before its first picture.

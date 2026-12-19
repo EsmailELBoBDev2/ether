@@ -1417,6 +1417,10 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 							s.cur.loopbackFailure.Store(nil)
 							s.alternates = s.cur.res.Alternates
 						}
+						// Its start counts from this Play. The earliest
+						// request of an attempt that was paused or stopped
+						// before a picture is not this Play's start.
+						s.exp.newPlay(arrived)
 					}
 					s.mu.Unlock()
 				}

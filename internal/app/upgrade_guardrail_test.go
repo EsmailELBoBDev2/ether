@@ -113,11 +113,12 @@ var upgradeRowWorkAllowed = map[store.Dialect]map[string]string{
 		"watchlist_home_page/1 watchlist_items":             "a watchlist entry",
 	},
 	store.Postgres: {
-		"auth/18 auth_removed_plex_tokens":                  "a Plex sign-in that was removed",
-		"episodeorder_home_positions/1 episodeorder_groups": "an episode order someone saved for a show",
-		"keep/3 keep_jobs":                                  "a job of a kept title",
-		"plex_shelf_generations/3 plex_shelf_generations":   "a published Plex shelf",
-		"watchlist_home_page/1 watchlist_items":             "a watchlist entry",
+		"auth/18 auth_removed_plex_tokens":                         "a Plex sign-in that was removed",
+		"catalog_section_hub_commit/2 catalog_section_hub_pending": "what a transaction that is still open has changed",
+		"episodeorder_home_positions/1 episodeorder_groups":        "an episode order someone saved for a show",
+		"keep/3 keep_jobs": "a job of a kept title",
+		"plex_shelf_generations/3 plex_shelf_generations": "a published Plex shelf",
+		"watchlist_home_page/1 watchlist_items":           "a watchlist entry",
 	},
 }
 
@@ -127,14 +128,16 @@ var upgradeRowWorkAllowed = map[store.Dialect]map[string]string{
 // listed with what it was read to do.
 var upgradeCodedReviewed = map[store.Dialect]map[string]string{
 	store.SQLite: {
-		"arr_library_sources/1":           "reads the Arr connections and the libraries they fill",
-		"catalog_stored_search_lexicon/2": "creates triggers",
-		"localmedia_plex_parts/2":         "replaces a view",
-		"pluginitems/88":                  "adds a column to plugin_kinds",
+		"arr_library_sources/1":             "reads the Arr connections and the libraries they fill",
+		"catalog_child_rating_projection/2": "drops and creates triggers",
+		"catalog_stored_search_lexicon/2":   "creates triggers",
+		"localmedia_plex_parts/2":           "replaces a view",
+		"pluginitems/88":                    "adds a column to plugin_kinds",
 	},
 	store.Postgres: {
 		"arr_library_sources/1":           "reads the Arr connections and the libraries they fill",
 		"catalog_stored_search_lexicon/1": "creates the search tables, their functions and their triggers",
+		"catalog_stored_search_lexicon/3": "replaces functions and triggers, and creates two empty tables",
 		"localmedia_plex_parts/2":         "replaces a view",
 		"pluginitems/86":                  "adds a column with a constant default and empties a table this upgrade created",
 		"pluginitems/88":                  "adds a column to plugin_kinds",
@@ -330,7 +333,6 @@ func TestOnlineUpgradeMatchesOfflineUpgrade(t *testing.T) {
 		"catalog_search_frequency":         true,
 		"catalog_search_spellings":         false,
 		"catalog_search_franchise_members": false,
-		"plugin_shelf_text_release":        true,
 		"plugin_shelf_item_count":          true,
 		"plugin_shelf_number_prefix_count": true,
 		"plugin_projected_text_facts":      true,

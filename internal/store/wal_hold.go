@@ -208,7 +208,7 @@ func (g *writeGate) beginHoldLocked(size int64) (report func()) {
 	budget := g.walBudget.Load()
 	return func() {
 		storeLog().Info("store: the write-ahead log is over its budget; background chunk writers wait until it is truncated",
-			"hold", hold.seq, "wal_bytes", size, "budget_bytes", budget, "writers", queued)
+			"wal", g.walPath, "hold", hold.seq, "wal_bytes", size, "budget_bytes", budget, "writers", queued)
 	}
 }
 
@@ -222,7 +222,7 @@ func (g *writeGate) endHoldLocked(size int64) (report func()) {
 	events := g.walEvents.Load() - hold.events
 	return func() {
 		storeLog().Info("store: background chunk writers resumed",
-			"hold", hold.seq, "wal_bytes", size, "writers", writers, "duration", time.Since(hold.began),
+			"wal", g.walPath, "hold", hold.seq, "wal_bytes", size, "writers", writers, "duration", time.Since(hold.began),
 			"attempts", attempts, "events", events)
 	}
 }
@@ -341,7 +341,7 @@ func (g *writeGate) attempted(hold *walHold, seen int64, err error) {
 	g.mu.Unlock()
 	if first {
 		storeLog().Warn("store: could not truncate the write-ahead log; background chunk writers keep waiting and the next try follows the next writer or reader",
-			"hold", hold.seq, "wal_bytes", g.walSize(), "err", err)
+			"wal", g.walPath, "hold", hold.seq, "wal_bytes", g.walSize(), "err", err)
 	}
 	// Last, so that a settled attempt has nothing left to do or to say.
 	g.mu.Lock()

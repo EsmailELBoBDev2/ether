@@ -36,6 +36,8 @@ func TestBackgroundChunksKeepWALWithinBudget(t *testing.T) {
 	if gate == nil || gate.walPath == "" {
 		t.Fatal("database file has no writer gate")
 	}
+	// After the deferred close: a hold the last chunk began ends here.
+	t.Cleanup(func() { awaitReclaimerExit(gate) })
 	gate.walBudget.Store(budget)
 	walSize := func() int64 {
 		st, err := os.Stat(gate.walPath)
@@ -253,6 +255,20 @@ func holdWALSize(g *writeGate) int64 {
 	return st.Size()
 }
 
+// awaitReclaimerExit returns once the gate has no hold and its reclaimer
+// has exited. Call it after the gate's pools have closed, which ends the
+// hold: a hold the test left running then ends, and logs, before the next
+// test begins, not during it.
+func awaitReclaimerExit(g *writeGate) {
+	g.mu.Lock()
+	for g.reclaiming || g.walHold != nil {
+		g.mu.Unlock()
+		runtime.Gosched()
+		g.mu.Lock()
+	}
+	g.mu.Unlock()
+}
+
 // openHoldDB opens a database with a hold_rows table, a WAL budget of
 // holdBudget and an empty WAL followed by one commit, so that a reader that
 // begins now reads a snapshot in the WAL.
@@ -264,8 +280,11 @@ func openHoldDB(t *testing.T) (*sql.DB, *writeGate, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
 	gate := gateOfDB(ctx, db)
+	t.Cleanup(func() {
+		db.Close()
+		awaitReclaimerExit(gate)
+	})
 	gate.walBudget.Store(holdBudget)
 	if _, err := db.ExecContext(ctx, `CREATE TABLE hold_rows(id INTEGER PRIMARY KEY, v BLOB NOT NULL)`); err != nil {
 		t.Fatal(err)
@@ -395,6 +414,8 @@ func holdLibrary(t *testing.T) (dir string, gate *writeGate) {
 	}
 	gate = gateFor(sqliteFileURI(path))
 	gate.walBudget.Store(holdBudget)
+	// After the test's own deferred closes of the databases it opens.
+	t.Cleanup(func() { awaitReclaimerExit(gate) })
 	return dir, gate
 }
 
@@ -695,38 +716,52 @@ func TestWALHoldEndsAfterReadersOutsidePool(t *testing.T) {
 	})
 }
 
-// walLogCount counts log records by message.
+// walLogCount counts the WAL hold's log records by message and by the WAL
+// they name, so that a test counts only its own gate's lines: the default
+// logger is process-wide, and a hold of another database may log while
+// this test runs.
 type walLogCount struct {
 	mu   sync.Mutex
-	msgs map[string]int
+	recs []walLogRecord
 }
+
+type walLogRecord struct{ msg, wal string }
 
 func (h *walLogCount) Enabled(_ context.Context, level slog.Level) bool {
 	return level >= slog.LevelInfo
 }
 func (h *walLogCount) Handle(_ context.Context, r slog.Record) error {
+	rec := walLogRecord{msg: r.Message}
+	r.Attrs(func(a slog.Attr) bool {
+		if a.Key == "wal" {
+			rec.wal = a.Value.String()
+			return false
+		}
+		return true
+	})
 	h.mu.Lock()
-	h.msgs[r.Message]++
+	h.recs = append(h.recs, rec)
 	h.mu.Unlock()
 	return nil
 }
 func (h *walLogCount) WithAttrs([]slog.Attr) slog.Handler { return h }
 func (h *walLogCount) WithGroup(string) slog.Handler      { return h }
 
-func (h *walLogCount) count(prefix string) int {
+// count counts the lines with the prefix that gate logged.
+func (h *walLogCount) count(gate *writeGate, prefix string) int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	n := 0
-	for msg, c := range h.msgs {
-		if strings.HasPrefix(msg, prefix) {
-			n += c
+	for _, rec := range h.recs {
+		if rec.wal == gate.walPath && strings.HasPrefix(rec.msg, prefix) {
+			n++
 		}
 	}
 	return n
 }
 
 func countLogs(t *testing.T) *walLogCount {
-	h := &walLogCount{msgs: map[string]int{}}
+	h := &walLogCount{}
 	prev := slog.Default()
 	slog.SetDefault(slog.New(h))
 	t.Cleanup(func() { slog.SetDefault(prev) })
@@ -785,10 +820,10 @@ func TestWALHoldFailedReclaimWaitsForAnEvent(t *testing.T) {
 			t.Fatalf("%d attempts after %d events, want %d", got, i+1, before+int64(i)+1)
 		}
 	}
-	if n := logs.count("store: the write-ahead log is over its budget"); n != 1 {
+	if n := logs.count(gate, "store: the write-ahead log is over its budget"); n != 1 {
 		t.Errorf("%d lines for the hold beginning, want 1", n)
 	}
-	if n := logs.count("store: could not truncate the write-ahead log"); n != 1 {
+	if n := logs.count(gate, "store: could not truncate the write-ahead log"); n != 1 {
 		t.Errorf("%d lines for %d failed attempts, want 1", n, attempts.Load())
 	}
 }
@@ -821,7 +856,7 @@ func TestWALHoldEndsWithItsPool(t *testing.T) {
 	if held || live != 0 {
 		t.Fatalf("after the pool closed: held=%v, %d connections open", held, live)
 	}
-	if n := logs.count("store: background chunk writers resumed"); n != 1 {
+	if n := logs.count(gate, "store: background chunk writers resumed"); n != 1 {
 		t.Errorf("%d lines for the hold ending, want 1", n)
 	}
 }

@@ -663,9 +663,17 @@ jobs:
             run: '^Test[^A-L]'
           # Playback spends much of the package budget migrating a fresh
           # PostgreSQL schema per fixture. Keep the 20-minute cap per shard.
+          # A-O hit that cap in run 50543042071 after 19m56s in run
+          # 50531520518; it runs as three shards of similar length.
           - package: playback
-            shard: playback-a-o
-            run: '^(Test[A-O]|Fuzz|Example)'
+            shard: playback-a-c
+            run: '^(Test[A-C]|Fuzz|Example)'
+          - package: playback
+            shard: playback-d-f
+            run: '^Test[D-F]'
+          - package: playback
+            shard: playback-g-o
+            run: '^Test[G-O]'
           - package: playback
             shard: playback-p-z
             run: '^Test[^A-O]'

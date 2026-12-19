@@ -398,17 +398,22 @@ type App struct {
 	registrar *plextv.Registrar
 	gdm       *remote.GDMResponder
 
-	episodeorder       *episodeorder.Service
-	watchlist          *watchlist.Service
-	ratings            *ratings.Service
-	overlays           *overlays.Service
-	discoveryPersonal  *personalize.Discovery
-	discoveryFeatures  *discovery.Features
-	stats              *stats.Service
-	hostResources      *hoststat.Resources
-	notifications      *notify.Service
-	livetv             *livetv.Service
-	liveTVWorker       atomic.Bool
+	episodeorder      *episodeorder.Service
+	watchlist         *watchlist.Service
+	ratings           *ratings.Service
+	overlays          *overlays.Service
+	discoveryPersonal *personalize.Discovery
+	discoveryFeatures *discovery.Features
+	stats             *stats.Service
+	hostResources     *hoststat.Resources
+	notifications     *notify.Service
+	livetv            *livetv.Service
+	liveTVWorker      atomic.Bool
+	// liveTVStandIn: this full server serves Live TV while the dedicated
+	// node is not a live placement candidate. liveTVLockWait: Live TV is
+	// wanted here but another node still holds the placement lock.
+	liveTVStandIn      atomic.Bool
+	liveTVLockWait     atomic.Bool
 	liveTVActivityAt   atomic.Int64
 	liveTVRequests     atomic.Pointer[lifecycle.Group]
 	liveTVOwnerHandler http.Handler

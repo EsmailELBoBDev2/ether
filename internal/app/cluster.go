@@ -214,10 +214,14 @@ func (a *App) nodeCaps() cluster.Caps {
 			caps.HardwareEncoderWorking = a.deployment.encoder.WorkingHardwareEncoder()
 		}
 	}
-	if cfg.Server.NodeRoles.Has(config.RoleLiveTV) && a.livetv != nil && a.liveTVWorkAllowed() {
+	// Every node serving Live TV says so, including full servers standing in
+	// for an unavailable dedicated node. Requests are only ever sent to a
+	// node with the Live TV role (findLiveTVWorker).
+	if a.livetv != nil && a.clustered() && a.liveTVWorkAllowed() {
 		caps.LiveTVWorker = true
 		caps.LiveTVSessions, caps.LiveTVRecordings = a.livetv.ActiveWork()
 	}
+	caps.LiveTVWaiting = a.liveTVLockWait.Load()
 	caps.Diagnostics = a.nodeDiagnostics()
 	if a.onair != nil {
 		caps.OnAirAssets = onair.AssetFilesVersion
@@ -400,9 +404,12 @@ func (a *App) clusterHandler() http.Handler {
 		}
 		st.Nodes = nodes
 		if a.clustered() && a.cfg != nil {
-			id := a.cfg.Get().LiveTV.NodeID
-			worker, available := findLiveTVWorker(nodes, id, false)
-			st.LiveTV = &clusterLiveTVStatus{NodeID: id, Available: available, Sessions: worker.Caps.LiveTVSessions, Recordings: worker.Caps.LiveTVRecordings}
+			placement := describeLiveTVPlacement(nodes, a.cfg.Get().LiveTV.NodeID, time.Now())
+			if err != nil {
+				// Without membership nothing is known about placement.
+				placement = clusterLiveTVStatus{NodeID: placement.NodeID, ServedBy: []string{}, State: "unknown"}
+			}
+			st.LiveTV = &placement
 		}
 		if st.Nodes == nil {
 			st.Nodes = []cluster.Node{}

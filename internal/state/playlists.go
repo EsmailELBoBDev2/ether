@@ -23,9 +23,9 @@ func init() {
 CREATE INDEX IF NOT EXISTS state_playlists_viewer_order ON state_playlists(user_id,updated_at DESC,id DESC);
 `)
 	// PostgreSQL: state_playlists_viewer_order is the same index as state_playlists_owner_order; every write
-	// to the table kept both. PostgreSQL takes no index hints, so it goes.
-	store.Register("state_playlists_viewer_order", 2, `SELECT 1;`)
-	store.RegisterDialect("state_playlists_viewer_order", 2, store.Postgres, `DROP INDEX IF EXISTS state_playlists_viewer_order;`)
+	// to the table kept both. PostgreSQL takes no index hints, so it goes,
+	// concurrently and after the server listens on a populated database.
+	store.RegisterPostgresIndexDrop("state_playlists_viewer_order", 2, "state_playlists_viewer_order")
 	// Some older databases recorded state/1 without the optional member
 	// table. Ensure that legacy shape exists before copying its entries.
 	store.Register("state", 7, `

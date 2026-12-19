@@ -15,9 +15,9 @@ func init() {
 CREATE INDEX IF NOT EXISTS availability_gate_title_match ON availability_gate(rating_key);
 `)
 	// PostgreSQL: availability_gate_title_match is the same index as availability_gate_title; every write
-	// to the table kept both. PostgreSQL takes no index hints, so it goes.
-	store.Register("availability_title_match", 2, `SELECT 1;`)
-	store.RegisterDialect("availability_title_match", 2, store.Postgres, `DROP INDEX IF EXISTS availability_gate_title_match;`)
+	// to the table kept both. PostgreSQL takes no index hints, so it goes,
+	// concurrently and after the server listens on a populated database.
+	store.RegisterPostgresIndexDrop("availability_title_match", 2, "availability_gate_title_match")
 }
 
 // RekeyTitle moves releases and gate evidence in the caller’s transaction. When

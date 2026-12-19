@@ -204,12 +204,26 @@ func TestOnlineUpgradeFromOlderReleasesMatchesOfflinePostgres(t *testing.T) {
 
 			// A server opens with the optional indexes and the chunked
 			// migrations left out, and finishes them after it listens.
+			// Duplicate indexes are dropped concurrently then too
+			// (store.RegisterPostgresIndexDrop): the open keeps them.
+			old := openPostgresURL(t, onlineURL)
+			duplicates := queryLines(t, old, duplicateIndexesQuery)
+			old.Close()
 			online, _, err := store.OpenWith(ctx, store.Options{URL: onlineURL, Logger: quietLog(), DeferPostgresIndexes: true})
 			if err != nil {
 				t.Fatalf("online upgrade: %v", err)
 			}
 			defer online.Close()
+			listening := queryLines(t, online, duplicateIndexesQuery)
+			for _, name := range strings.Fields(duplicates) {
+				if !strings.Contains(listening, name) {
+					t.Fatalf("the open dropped %s before listening; has\n%s", name, listening)
+				}
+			}
 			runDeferredPostgres(t, online)
+			if left := queryLines(t, online, duplicateIndexesQuery); left != "" {
+				t.Fatalf("the upgrade kept duplicate indexes:\n%s", left)
+			}
 
 			offline, _, err := store.OpenWith(ctx, store.Options{URL: offlineURL, Logger: quietLog()})
 			if err != nil {
@@ -234,6 +248,13 @@ func TestOnlineUpgradeFromOlderReleasesMatchesOfflinePostgres(t *testing.T) {
 		})
 	}
 }
+
+// duplicateIndexesQuery lists the indexes a PostgreSQL upgrade drops because
+// another index is the same.
+const duplicateIndexesQuery = `SELECT indexname FROM pg_indexes WHERE schemaname=current_schema() AND indexname IN (
+	'availability_gate_title_match','collections_members_title_match','watchlist_items_title_match',
+	'catalog_genres_snapshot_fold','catalog_episode_seek_sequence_by_season','state_playlists_viewer_order',
+	'state_watch_played','flows_run_steps_run','plugin_item_parts_seq') ORDER BY indexname`
 
 // runDeferredPostgres finishes what a PostgreSQL server finishes after it
 // listens. The first failure ends it: RunDeferredPostgresIndexes would try a

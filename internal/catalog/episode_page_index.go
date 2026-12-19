@@ -109,7 +109,7 @@ CREATE INDEX catalog_episode_parent_airing ON catalog_titles(show_key, released_
 	store.Register(component, 1, schema.String())
 	// PostgreSQL: catalog_episode_seek_sequence_by_season is the same index as catalog_episode_seek_sequence_by_show (the season prefix
 	// repeats a column of the sequence order), on every episode; every write
-	// to the table kept both. PostgreSQL takes no index hints, so it goes.
-	store.Register(component, 2, `SELECT 1;`)
-	store.RegisterDialect(component, 2, store.Postgres, `DROP INDEX IF EXISTS catalog_episode_seek_sequence_by_season;`)
+	// to the table kept both. PostgreSQL takes no index hints, so it goes,
+	// concurrently and after the server listens on a populated database.
+	store.RegisterPostgresIndexDrop(component, 2, "catalog_episode_seek_sequence_by_season")
 }

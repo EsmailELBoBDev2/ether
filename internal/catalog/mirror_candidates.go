@@ -15,9 +15,9 @@ func init() {
 CREATE INDEX catalog_genres_snapshot_fold ON catalog_genres(LOWER(genre),key);
 `)
 	// PostgreSQL: catalog_genres_snapshot_fold is the same index as catalog_genres_folded_key; every write
-	// to the table kept both. PostgreSQL takes no index hints, so it goes.
-	store.Register(component, 2, `SELECT 1;`)
-	store.RegisterDialect(component, 2, store.Postgres, `DROP INDEX IF EXISTS catalog_genres_snapshot_fold;`)
+	// to the table kept both. PostgreSQL takes no index hints, so it goes,
+	// concurrently and after the server listens on a populated database.
+	store.RegisterPostgresIndexDrop(component, 2, "catalog_genres_snapshot_fold")
 }
 
 // SnapshotCandidates reads one type's bounded window from the same browsable

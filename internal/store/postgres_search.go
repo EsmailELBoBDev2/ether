@@ -140,6 +140,47 @@ func TryPostgresIndexBuild(ctx context.Context, db *sql.DB, build func(*sql.Conn
 	return err == nil, err
 }
 
+// DropPostgresIndex removes index name with DROP INDEX CONCURRENTLY, in the
+// locked session supplied by TryPostgresIndexBuild, as BuildPostgresIndex
+// builds one: the session's lock_timeout does not apply. The drop waits for
+// the transactions that use the index to end and blocks no read or write of
+// its table meanwhile. An index that is not there is already dropped.
+func DropPostgresIndex(ctx context.Context, conn *sql.Conn, name string) (err error) {
+	var qualified string
+	if err := conn.QueryRowContext(ctx, `SELECT `+postgresIndexName, name).Scan(&qualified); err != nil {
+		return err
+	}
+	restore, err := postgresNoLockTimeout(ctx, conn)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if rerr := restore(); err == nil {
+			err = rerr
+		}
+	}()
+	if _, err := conn.ExecContext(ctx, `DROP INDEX CONCURRENTLY IF EXISTS `+qualified); err != nil {
+		return fmt.Errorf("drop index %s: %w", name, err)
+	}
+	return nil
+}
+
+// postgresNoLockTimeout sets the session's lock_timeout to 0 for a
+// concurrent index statement; restore sets it back.
+func postgresNoLockTimeout(ctx context.Context, conn *sql.Conn) (restore func() error, err error) {
+	var timeout string
+	if err := conn.QueryRowContext(ctx, `SELECT current_setting('lock_timeout')`).Scan(&timeout); err != nil {
+		return nil, err
+	}
+	if _, err := conn.ExecContext(ctx, `SET lock_timeout = 0`); err != nil {
+		return nil, err
+	}
+	return func() error {
+		_, err := conn.ExecContext(context.WithoutCancel(ctx), `SELECT set_config('lock_timeout', ?, false)`, timeout)
+		return err
+	}, nil
+}
+
 // BuildPostgresIndex uses the locked session supplied by TryPostgresIndexBuild.
 // Only an invalid leftover index is dropped before creating its replacement.
 //
@@ -164,16 +205,12 @@ func buildPostgresIndex(ctx context.Context, conn *sql.Conn, name, definition st
 	if err != nil || valid.Bool {
 		return err
 	}
-	var timeout string
-	if err := conn.QueryRowContext(ctx, `SELECT current_setting('lock_timeout')`).Scan(&timeout); err != nil {
-		return err
-	}
-	if _, err := conn.ExecContext(ctx, `SET lock_timeout = 0`); err != nil {
+	restore, err := postgresNoLockTimeout(ctx, conn)
+	if err != nil {
 		return err
 	}
 	defer func() {
-		_, rerr := conn.ExecContext(context.WithoutCancel(ctx), `SELECT set_config('lock_timeout', ?, false)`, timeout)
-		if err == nil {
+		if rerr := restore(); err == nil {
 			err = rerr
 		}
 	}()

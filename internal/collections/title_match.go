@@ -17,9 +17,9 @@ func init() {
 CREATE INDEX IF NOT EXISTS collections_members_title_match ON collections_members(key);
 `)
 	// PostgreSQL: collections_members_title_match is the same index as collections_members_title; every write
-	// to the table kept both. PostgreSQL takes no index hints, so it goes.
-	store.Register("collections_title_match", 2, `SELECT 1;`)
-	store.RegisterDialect("collections_title_match", 2, store.Postgres, `DROP INDEX IF EXISTS collections_members_title_match;`)
+	// to the table kept both. PostgreSQL takes no index hints, so it goes,
+	// concurrently and after the server listens on a populated database.
+	store.RegisterPostgresIndexDrop("collections_title_match", 2, "collections_members_title_match")
 }
 
 // RekeyTitle moves explicit title sources and materialized members. The returned

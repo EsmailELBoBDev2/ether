@@ -950,11 +950,17 @@ func BuildOnlineIndexes(ctx context.Context, db *sql.DB) error {
 	return buildOnlineIndexes(ctx, db, false)
 }
 
+// writeInterrupted reports whether err ended a background write without
+// saying anything about the work: a foreground writer took the turn, or the
+// caller gave up.
+func writeInterrupted(err error) bool {
+	return errors.Is(err, ErrWriteGateBusy) || errors.Is(err, context.Canceled)
+}
+
 // indexBuildInterrupted reports whether err ended an index build without
-// saying anything about the index: the caller gave up, or a foreground
-// writer took the turn.
+// saying anything about the index.
 func indexBuildInterrupted(ctx context.Context, err error) bool {
-	return ctx.Err() != nil || errors.Is(err, ErrWriteGateBusy) || errors.Is(err, context.Canceled)
+	return ctx.Err() != nil || writeInterrupted(err)
 }
 
 // buildOnlineIndexes is BuildOnlineIndexes. With all it also builds what
@@ -1204,7 +1210,8 @@ func OnlineUpgrade(ctx context.Context, db *sql.DB) OnlineUpgradeStatus {
 		return status
 	}
 	// An index build keeps its failure with its step. The chunks and held
-	// migrations fail in the online work queue, which keeps theirs.
+	// migrations fail in the online work queue, which keeps theirs. A turn
+	// that only lost the writer to a client is not a failure of its step.
 	type unfinished struct{ name, failure, work string }
 	var steps []unfinished
 	repairing := false
@@ -1233,7 +1240,7 @@ func OnlineUpgrade(ctx context.Context, db *sql.DB) OnlineUpgradeStatus {
 	for _, step := range steps {
 		failure := step.failure
 		if failure == "" && step.work != "" {
-			if err := onlineFailure(db, step.work); err != nil {
+			if err := onlineFailure(db, step.work); err != nil && !writeInterrupted(err) {
 				failure = err.Error()
 			}
 		}
@@ -1242,7 +1249,7 @@ func OnlineUpgrade(ctx context.Context, db *sql.DB) OnlineUpgradeStatus {
 		}
 	}
 	if repairing {
-		if err := onlineFailure(db, onlineUpgradeWork); err != nil {
+		if err := onlineFailure(db, onlineUpgradeWork); err != nil && !writeInterrupted(err) {
 			status.Failed = append(status.Failed, strings.TrimPrefix(err.Error(), "migration "))
 		}
 	}

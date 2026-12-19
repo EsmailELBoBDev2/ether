@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"weak"
@@ -22,7 +23,8 @@ import (
 //   - A chunked migration (RegisterSQLiteChunks) runs its first chunk, the
 //     one that installs its schema, and leaves the backfill to the online
 //     work queue: one chunk per background-writer turn, behind every
-//     foreground writer.
+//     foreground writer. Backfills that do not wait for one another take
+//     turns, so a short one is finished long before a long one.
 //   - A migration that only creates or drops plain indexes is built on the
 //     upgrade-index path, one index per interruptible writer turn.
 //   - A migration that follows a deferred one (same component, or a component
@@ -83,6 +85,7 @@ type onlineUpgrade struct {
 
 	mu      sync.Mutex
 	steps   []*onlineStep
+	turn    int // the step the next chunk is looked for at
 	repairs []*onlineRepair
 	working string
 }
@@ -384,21 +387,35 @@ func (s *onlineStep) ready() bool {
 	return true
 }
 
-// runnable is the first backfill or held migration that can make progress
-// now. Steps run in registry order, except that one waiting for an index
-// does not hold up work that never depended on it.
+// runnable is the next backfill or held migration that can make progress
+// now. A step waits for the earlier steps it was registered after (needs).
+// The others take turns, a chunk each: a backfill of a few chunks is not kept
+// waiting for one of thousands, and what reads around it until it is recorded
+// (Applied) does so for minutes rather than for the whole upgrade.
 func (p *onlineUpgrade) runnable() *onlineStep {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.gate.snapshotFenced() {
 		return nil
 	}
-	for _, s := range p.steps {
+	for i := range p.steps {
+		s := p.steps[(p.turn+i)%len(p.steps)]
 		if !s.finished && s.kind != onlineIndexes && s.want == nil && s.ready() {
 			return s
 		}
 	}
 	return nil
+}
+
+// begin names s as the step being worked on and gives the next turn to the
+// step after it.
+func (p *onlineUpgrade) begin(s *onlineStep) string {
+	name := migrationName(s.m)
+	p.mu.Lock()
+	p.working = name
+	p.turn = slices.Index(p.steps, s) + 1
+	p.mu.Unlock()
+	return name
 }
 
 func (p *onlineUpgrade) finish(s *onlineStep) {
@@ -453,8 +470,7 @@ func (p *onlineUpgrade) advance(ctx context.Context, tx *sql.Tx) (bool, error) {
 			p.finish(s)
 			continue
 		}
-		name := migrationName(s.m)
-		p.setWorking(name)
+		name := p.begin(s)
 		if s.kind == onlineHeld {
 			if err := applySQLiteMigration(ctx, tx, s.m); err != nil {
 				return false, fmt.Errorf("migration %s: %w", name, err)

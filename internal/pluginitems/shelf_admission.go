@@ -155,7 +155,6 @@ type shelfAdmissionProgram struct {
 	hash, where, encoded string
 	args                 []any
 	scopes               []shelfDeclaredScope
-	rangeKinds           []string
 	sorts                []shelfCustomSort
 	labels               shelfLabelProgram
 	collectionID         int64
@@ -193,20 +192,19 @@ func shelfAdmissionPredicate(d store.Dialect, rank TitleRankPolicy) shelfAdmissi
 	if w.movieSQL != "" {
 		where = "(" + where + ") AND (i.released>0 OR NOT (" + w.movieSQL + "))"
 	}
-	return digestShelfAdmission(shelfAdmissionProgram{where: where, args: args, scopes: declaredShelfScopes(rank.Decl, d == store.Postgres), labels: labels, rangeKinds: declaredShelfRangeKinds(rank.Decl), sorts: declaredShelfSorts(rank.Decl), collectionID: rank.CollectionID, watermark: w})
+	return digestShelfAdmission(shelfAdmissionProgram{where: where, args: args, scopes: declaredShelfScopes(rank.Decl, d == store.Postgres), labels: labels, sorts: declaredShelfSorts(rank.Decl), collectionID: rank.CollectionID, watermark: w})
 }
 
 type shelfAdmissionArguments struct {
 	Policy       []any
 	Scopes       []shelfDeclaredScope
-	RangeKinds   []string
 	Sorts        []shelfCustomSort
 	Labels       shelfLabelProgram
 	CollectionID int64
 }
 
 func digestShelfAdmission(p shelfAdmissionProgram) shelfAdmissionProgram {
-	raw, _ := json.Marshal(shelfAdmissionArguments{p.args, p.scopes, p.rangeKinds, p.sorts, p.labels, p.collectionID})
+	raw, _ := json.Marshal(shelfAdmissionArguments{p.args, p.scopes, p.sorts, p.labels, p.collectionID})
 	p.encoded = string(raw)
 	w := p.watermark
 	sum := sha256.Sum256(append([]byte(fmt.Sprintf("%s\x00%s/%d/%t\x00", p.where, w.movieSQL, w.window, w.upcoming)), raw...))
@@ -515,9 +513,6 @@ func writeShelfFacetProjections(ctx context.Context, tx *sql.Tx, d store.Dialect
 	if err := writeShelfNumberBuckets(ctx, tx, lib, p, dirty); err != nil {
 		return err
 	}
-	if err := writeShelfRangePostings(ctx, tx, lib, p, dirty); err != nil {
-		return err
-	}
 	if err := writeDeclaredShelfScopes(ctx, tx, lib, p, dirty); err != nil {
 		return err
 	}
@@ -534,7 +529,7 @@ func decodeShelfAdmissionArgs(p *shelfAdmissionProgram) error {
 	if err := dec.Decode(&arguments); err != nil {
 		return err
 	}
-	p.args, p.scopes, p.rangeKinds, p.sorts, p.labels, p.collectionID = arguments.Policy, arguments.Scopes, arguments.RangeKinds, arguments.Sorts, arguments.Labels, arguments.CollectionID
+	p.args, p.scopes, p.sorts, p.labels, p.collectionID = arguments.Policy, arguments.Scopes, arguments.Sorts, arguments.Labels, arguments.CollectionID
 	if err := shelfAdmissionSQLNumbers(p.args); err != nil {
 		return err
 	}
@@ -652,7 +647,6 @@ type shelfAdmissionRead struct {
 	hash         string
 	scope        string
 	bands        []int
-	rangeKinds   []string
 	levels       []string
 	cutoff       int64
 	now          int64
@@ -699,7 +693,6 @@ func (s *Service) shelfAdmissionForBrowse(ctx context.Context, q BrowseQuery, ra
 		}
 	}
 	read.current = p.watermark
-	read.rangeKinds = p.rangeKinds
 	if len(p.scopes) != 0 {
 		scope := declaredShelfScope(q, rank.Decl, store.DialectOf(s.db) == store.Postgres)
 		if scope.Key != "" && slices.ContainsFunc(p.scopes, func(s shelfDeclaredScope) bool { return s.Key == scope.Key }) {
@@ -777,7 +770,7 @@ func (p browseQueryPlan) shelfAdmissionPage(pg bool, cols, where string, args []
 	if read.scope != "" {
 		seeks = []shelfFacetSeek{{kind: "declared", value: read.scope}}
 	}
-	if !shelfSeeksSupported(seeks, read.rangeKinds) {
+	if len(seeks) == 0 {
 		seeks = []shelfFacetSeek{{}}
 	}
 	for _, level := range read.levels {

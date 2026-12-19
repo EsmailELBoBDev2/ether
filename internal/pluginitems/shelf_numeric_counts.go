@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/store"
@@ -213,4 +214,32 @@ func (t facetNumberTally) shelfRangeCounts(ctx context.Context, db queryer, buck
 		buckets[idx].Count = count
 	}
 	return rows.Err()
+}
+
+// Four-bit prefixes give a bounded exact cover for a range of signed keys.
+// The numeric tally keeps one count per prefix and sums the cover.
+func shelfRangePrefixes(lo, hi int64, kind, field string) []shelfFacetSeek {
+	const sign = uint64(1) << 63
+	if lo > hi {
+		return nil
+	}
+	start, end := uint64(lo)^sign, uint64(hi)^sign
+	var seeks []shelfFacetSeek
+	for {
+		var shift uint
+		for shift < 60 {
+			size := uint64(1) << (shift + 4)
+			if start&(size-1) != 0 || size-1 > end-start {
+				break
+			}
+			shift += 4
+		}
+		value := strconv.FormatUint(uint64(shift), 10) + ":" + strconv.FormatInt(int64(start^sign)>>shift, 10)
+		seeks = append(seeks, shelfFacetSeek{kind: "range-" + kind, field: field, value: value})
+		step := uint64(1) << shift
+		if end-start < step {
+			return seeks
+		}
+		start += step
+	}
 }

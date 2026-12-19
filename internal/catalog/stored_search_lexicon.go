@@ -19,6 +19,15 @@ import (
 const storedLexiconComponent = "catalog_stored_search_lexicon"
 const storedLexiconBatch = 256
 
+const (
+	storedLexemeTable        = "catalog_search_lexemes"
+	storedLexiconProgress    = "catalog_search_lexicon_progress"
+	storedLexiconPending     = "catalog_search_pending"
+	storedLexiconProgressSet = `INSERT INTO catalog_search_lexicon_progress(id,last_key,pending) VALUES(1,?,?)
+		ON CONFLICT(id) DO UPDATE SET last_key=excluded.last_key,pending=excluded.pending`
+	storedLexiconProgressSeed = `INSERT INTO catalog_search_lexicon_progress(id,last_key,pending) VALUES(1,0,1) ON CONFLICT(id) DO NOTHING;`
+)
+
 const sqliteLexiconPendingSchema = `
 CREATE TABLE IF NOT EXISTS catalog_search_pending (
 	kind TEXT NOT NULL,
@@ -41,22 +50,30 @@ CREATE TABLE IF NOT EXISTS catalog_search_lexicon_progress (
 	last_key BIGINT NOT NULL,
 	pending INTEGER NOT NULL
 );
-INSERT INTO catalog_search_lexicon_progress(id,last_key,pending) VALUES(1,0,1) ON CONFLICT(id) DO NOTHING;
-`
+` + storedLexiconProgressSeed
 
 const storedLexiconCovering = `
 CREATE INDEX IF NOT EXISTS catalog_lexeme_key_fields ON catalog_search_lexemes(key,field,id);
 CREATE INDEX IF NOT EXISTS catalog_lexeme_key_words ON catalog_search_lexemes(key,field,words);
 `
 
-var storedLexiconRestoreTables = []string{
-	"catalog_search_lexemes",
+var storedLexiconProjectionTables = []string{
 	"catalog_search_postings",
 	"catalog_search_frequency",
 	"catalog_search_spellings",
 	"catalog_search_franchise_members",
-	"catalog_search_lexicon_progress",
 }
+
+const clearStoredLexiconProjections = `DELETE FROM catalog_search_postings;
+	DELETE FROM catalog_search_spellings;
+	DELETE FROM catalog_search_franchise_members;
+	DELETE FROM catalog_search_frequency;`
+
+// Franchise rows are themselves rebuilt on restore. If that chooses a
+// different name, don't keep a lexeme for the discarded name.
+const pruneRestoredFranchiseLexemes = `DELETE FROM catalog_search_lexemes AS n WHERE n.field=5 AND NOT EXISTS (
+	SELECT 1 FROM catalog_franchises f WHERE f.collection_id=n.key AND f.member_count>=2 AND f.name=n.name
+);`
 
 func init() {
 	sqlite.MustRegisterDeterministicScalarFunction("ether_lexeme_words", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
@@ -64,43 +81,72 @@ func init() {
 		return strings.Join(searchWords(name), " "), nil
 	})
 	store.RegisterAfter(storedLexiconComponent, "catalog", "search_unicode")
-	store.Register(storedLexiconComponent, 1, "")
-	store.RegisterSQLiteChunks(storedLexiconComponent, 1, installSQLiteStoredLexiconChunk)
+	c := &Catalog{} // SQLite callbacks run on a transaction without a live catalog.
+	// The dialect callbacks install the schema and seed the checkpoint. Register
+	// the seed SQL as well so logical restore knows to replace the singleton.
+	store.Register(storedLexiconComponent, 1, storedLexiconProgressSeed)
+	store.RegisterSQLiteChunks(storedLexiconComponent, 1, c.installSQLiteStoredLexiconChunk)
 	store.RegisterPostgresApply(storedLexiconComponent, 1, installPostgresStoredLexicon)
 	store.Register(storedLexiconComponent, 2, "")
 	store.RegisterSQLiteApply(storedLexiconComponent, 2, ensureSQLiteStoredLexiconSchema)
 	store.RegisterSQLiteRepair(storedLexiconComponent, 2,
 		`SELECT EXISTS(SELECT 1 FROM catalog_search_pending)`, repairSQLiteStoredLexiconBatch)
 	store.RegisterSQLiteSessionSetup(installSQLiteStoredLexiconSession)
-	store.RegisterLocalTable("catalog_search_pending")
-	for _, table := range storedLexiconRestoreTables {
+	// Lexeme IDs order names within a field, including which alternate names
+	// make the search name limit. Carry those IDs and their backfill checkpoint.
+	// The queue and the projections built from the lexemes are local to the DB.
+	store.RegisterLocalTable(storedLexiconPending)
+	for _, table := range storedLexiconProjectionTables {
 		store.RegisterLocalTable(table)
 	}
 	store.RegisterRestore(storedLexiconComponent, func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		if store.RestoreDialect(ctx) == store.Postgres {
 			return rebuildPostgresStoredLexiconRestore, nil
 		}
-		return func(ctx context.Context, tx *sql.Tx) error {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM catalog_search_postings;
-				DELETE FROM catalog_search_spellings;
-				DELETE FROM catalog_search_franchise_members;
-				DELETE FROM catalog_search_frequency;
-				DELETE FROM catalog_search_lexemes;
-				INSERT INTO catalog_search_lexicon_progress(id,last_key,pending) VALUES(1,0,1)
-				ON CONFLICT(id) DO UPDATE SET last_key=excluded.last_key,pending=excluded.pending`); err != nil {
-				return err
-			}
-			return finishStoredLexicon(ctx, tx, store.SQLite)
-		}, nil
-	}, append([]string{"catalog_search_pending"}, storedLexiconRestoreTables...)...)
+		return c.rebuildSQLiteStoredLexiconRestore, nil
+	}, append([]string{storedLexemeTable, storedLexiconProgress, storedLexiconPending}, storedLexiconProjectionTables...)...)
+}
+
+func restoredStoredLexiconProgress(ctx context.Context, tx *sql.Tx) (last core.RatingKey, pending int, ok bool, err error) {
+	if store.RestoreSourceDialect(ctx) != store.RestoreDialect(ctx) ||
+		!store.RestoreImportedTable(ctx, storedLexemeTable) || !store.RestoreImportedTable(ctx, storedLexiconProgress) {
+		return 0, 0, false, nil
+	}
+	err = tx.QueryRowContext(ctx, `SELECT last_key,pending FROM catalog_search_lexicon_progress WHERE id=1`).Scan(&last, &pending)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, false, nil
+	}
+	return last, pending, err == nil, err
+}
+
+func (c *Catalog) rebuildSQLiteStoredLexiconRestore(ctx context.Context, tx *sql.Tx) error {
+	last, pending, _, err := restoredStoredLexiconProgress(ctx, tx)
+	if err != nil {
+		return err
+	}
+	// SQLite completes the backfill here, including when a dump comes from
+	// PostgreSQL mid-backfill. Only keep a cursor from a completed SQLite backfill.
+	if pending != 0 {
+		last = 0
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM catalog_search_pending;`+clearStoredLexiconProjections+pruneRestoredFranchiseLexemes); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, storedLexiconProgressSet, 0, 1); err != nil {
+		return err
+	}
+	if err := c.finishStoredLexicon(ctx, tx, store.SQLite); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, storedLexiconProgressSet, last, 0)
+	return err
 }
 
 func rebuildPostgresStoredLexiconRestore(ctx context.Context, tx *sql.Tx) error {
-	clearSQL := `DELETE FROM catalog_search_postings;
-		DELETE FROM catalog_search_spellings;
-		DELETE FROM catalog_search_franchise_members;
-		DELETE FROM catalog_search_frequency;
-		DELETE FROM catalog_search_lexemes`
+	last, pending, carriedProgress, err := restoredStoredLexiconProgress(ctx, tx)
+	if err != nil {
+		return err
+	}
 	membersSQL := `INSERT INTO catalog_search_franchise_members(key,collection_id)
 		SELECT t.key,t.collection_id FROM catalog_titles t
 		WHERE t.type COLLATE "C"='movie' AND t.adult=0 AND t.collection_id>0
@@ -124,26 +170,34 @@ func rebuildPostgresStoredLexiconRestore(ctx context.Context, tx *sql.Tx) error 
 		CROSS JOIN LATERAL ether_lexeme_signatures(substr(f.gram,3)) AS signatures(term)
 		WHERE f.documents>0 AND substr(f.gram,1,2) COLLATE "C"='v:' AND length(f.gram) BETWEEN 5 AND 22
 		ON CONFLICT(signature,word) DO NOTHING`
-	progressSQL := `INSERT INTO catalog_search_lexicon_progress(id,last_key,pending) VALUES(1,0,0)
-		ON CONFLICT(id) DO UPDATE SET last_key=0,pending=0`
-	if err := store.RebuildPostgresRestoreTables(ctx, tx, storedLexiconRestoreTables,
-		clearSQL,
-		lexemeInsertSQL("1=1", "1=1", postgresLexemeCollation),
+	statements := []string{clearStoredLexiconProjections, pruneRestoredFranchiseLexemes}
+	if !carriedProgress {
+		// Fill old dumps and SQLite dumps (which may have had repairs queued).
+		// Existing names keep their IDs through ON CONFLICT DO NOTHING.
+		statements = append(statements, lexemeInsertSQL("1=1", "1=1", postgresLexemeCollation))
+	} else {
+		statements = append(statements, insertLexemeRows(franchiseLexemeRows("1=1"), postgresLexemeCollation))
+	}
+	if err := store.RebuildPostgresRestoreTables(ctx, tx, storedLexiconProjectionTables, append(statements,
 		membersSQL,
 		titlePostingsSQL,
 		franchisePostingsSQL,
 		frequencySQL,
 		spellingsSQL,
-		progressSQL,
-	); err != nil {
+	)...); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, storedLexiconCovering+storedSearchScopeIndex+
-		"CREATE INDEX IF NOT EXISTS catalog_search_title_admission ON "+postgresStoredSearchAdmissionIndexDef+";")
+	if pending == 0 {
+		if _, err := tx.ExecContext(ctx, storedLexiconCovering+storedSearchScopeIndex+
+			"CREATE INDEX IF NOT EXISTS catalog_search_title_admission ON "+postgresStoredSearchAdmissionIndexDef+";"); err != nil {
+			return err
+		}
+	}
+	_, err = tx.ExecContext(ctx, storedLexiconProgressSet, last, pending)
 	return err
 }
 
-func installSQLiteStoredLexiconChunk(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+func (c *Catalog) installSQLiteStoredLexiconChunk(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
 	if cursor == "" {
 		if _, err := tx.ExecContext(ctx, storedLexiconSchema+storedSearchPostingSchema+storedSearchPostingIndexes); err != nil {
 			return "", false, err
@@ -155,7 +209,7 @@ func installSQLiteStoredLexiconChunk(ctx context.Context, tx *sql.Tx, cursor str
 	if err := ensureSQLiteStoredLexiconSchema(ctx, tx); err != nil {
 		return "", false, err
 	}
-	done, err := fillStoredLexiconBatch(ctx, tx, store.SQLite)
+	done, err := c.fillStoredLexiconBatch(ctx, tx, store.SQLite)
 	if err != nil || done {
 		return "", done, err
 	}
@@ -222,9 +276,9 @@ func installPostgresStoredLexicon(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
-func finishStoredLexicon(ctx context.Context, tx *sql.Tx, dialect store.Dialect) error {
+func (c *Catalog) finishStoredLexicon(ctx context.Context, tx *sql.Tx, dialect store.Dialect) error {
 	for {
-		done, err := fillStoredLexiconBatch(ctx, tx, dialect)
+		done, err := c.fillStoredLexiconBatch(ctx, tx, dialect)
 		if err != nil || done {
 			return err
 		}
@@ -235,6 +289,7 @@ func finishStoredLexicon(ctx context.Context, tx *sql.Tx, dialect store.Dialect)
 // that temporarily disabled the catalogue triggers. Replaying existing
 // titles is safe: postings retain their counters unless membership changes.
 func BackfillSQLiteStoredSearch(ctx context.Context, db *sql.DB) error {
+	c := &Catalog{db: db}
 	if _, err := db.ExecContext(ctx, "UPDATE catalog_search_lexicon_progress SET last_key=0,pending=1 WHERE id=1"); err != nil {
 		return err
 	}
@@ -243,7 +298,7 @@ func BackfillSQLiteStoredSearch(ctx context.Context, db *sql.DB) error {
 		if err != nil {
 			return err
 		}
-		done, err := fillStoredLexiconBatch(ctx, tx, store.SQLite)
+		done, err := c.fillStoredLexiconBatch(ctx, tx, store.SQLite)
 		if err != nil {
 			_ = tx.Rollback()
 			return err
@@ -260,7 +315,7 @@ func BackfillSQLiteStoredSearch(ctx context.Context, db *sql.DB) error {
 // fillStoredLexiconBatch advances the progress row in the same transaction
 // as the lexical rows it published. The PostgreSQL worker commits between
 // calls, keeping a restart from discarding earlier work.
-func fillStoredLexiconBatch(ctx context.Context, tx *sql.Tx, dialect store.Dialect) (bool, error) {
+func (c *Catalog) fillStoredLexiconBatch(ctx context.Context, tx *sql.Tx, dialect store.Dialect) (bool, error) {
 	var last core.RatingKey
 	var pending int
 	if err := tx.QueryRowContext(ctx, "SELECT last_key,pending FROM catalog_search_lexicon_progress WHERE id=1").Scan(&last, &pending); err != nil {
@@ -288,7 +343,7 @@ func fillStoredLexiconBatch(ctx context.Context, tx *sql.Tx, dialect store.Diale
 		return err == nil, err
 	}
 	if dialect == store.SQLite {
-		return false, fillSQLiteStoredLexiconRange(ctx, tx, last, high)
+		return false, c.fillSQLiteStoredLexiconRange(ctx, tx, last, high)
 	}
 	locked, collation := "", ""
 	if dialect == store.Postgres {
@@ -313,13 +368,13 @@ func fillStoredLexiconBatch(ctx context.Context, tx *sql.Tx, dialect store.Diale
 	return false, err
 }
 
-func fillSQLiteStoredLexiconRange(ctx context.Context, tx *sql.Tx, last, high core.RatingKey) error {
+func (c *Catalog) fillSQLiteStoredLexiconRange(ctx context.Context, tx *sql.Tx, last, high core.RatingKey) error {
 	// This is also used by the bulk loader and by an interrupted r10
 	// migration that may have installed the new schema in this transaction.
 	if _, err := tx.ExecContext(ctx, sqliteTempSpellingTrigger); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, sqliteBatchLexemeInsert, last, high); err != nil {
+	if _, err := tx.ExecContext(ctx, c.sqliteBatchLexemeInsert(), last, high); err != nil {
 		return err
 	}
 	const bound = "t.key>? AND t.key<=?"
@@ -337,8 +392,8 @@ func fillSQLiteStoredLexiconRange(ctx context.Context, tx *sql.Tx, last, high co
 		{">? AND key<=?", titleKeys, false},
 		{franchiseKeys, franchiseKeys, true},
 	} {
-		projected := sqliteBoundedPostingsSQL(scope.lexemeKeys, scope.franchise)
-		remove, upsert := storedPostingsChanges(" INDEXED BY catalog_search_postings_key", scope.postingKeys, projected, scope.franchise, false)
+		projected := c.sqliteBoundedPostingsSQL(scope.lexemeKeys, scope.franchise)
+		remove, upsert := storedPostingsChanges(c.indexedBy("catalog_search_postings_key"), scope.postingKeys, projected, scope.franchise, false)
 		if _, err := tx.ExecContext(ctx, remove, last, high, last, high); err != nil {
 			return err
 		}
@@ -388,7 +443,7 @@ func (c *Catalog) fillPostgresStoredLexicon(ctx context.Context) (bool, error) {
 	if err := store.LockKey(ctx, store.Postgres, tx, storedLexiconComponent); err != nil {
 		return false, err
 	}
-	done, err := fillStoredLexiconBatch(ctx, tx, store.Postgres)
+	done, err := c.fillStoredLexiconBatch(ctx, tx, store.Postgres)
 	if err != nil {
 		return false, err
 	}

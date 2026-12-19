@@ -498,13 +498,14 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 	}
 	var versions map[string]int
 	var err error
+	sourceDialect := SQLite
 	if fixture != nil {
 		versions, err = appliedMigrations(ctx, fixture.tx)
 	} else {
 		dec = newLogicalDecoder(r)
 		var header LogicalHeader
 		header, err = dec.header()
-		versions = header.Migrations
+		sourceDialect, versions = header.Dialect, header.Migrations
 	}
 	if err != nil {
 		return err
@@ -593,6 +594,7 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 		known[t] = true
 	}
 	rctx := context.WithValue(withRestoreDialect(ctx, d), restoreMigrationsKey{}, versions)
+	rctx = context.WithValue(rctx, restoreSourceDialectKey{}, sourceDialect)
 	finish, err := beginRestoreHooks(rctx, tx, move == nil)
 	if err != nil {
 		return err
@@ -771,6 +773,7 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 		}
 		rctx = context.WithValue(rctx, restoreTriggersKey{}, suspended)
 	}
+	rctx = context.WithValue(rctx, restoreTablesKey{}, restored)
 	if err := finish(rctx, tx); err != nil {
 		return err
 	}

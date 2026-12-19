@@ -229,6 +229,10 @@ jobs:
           - os: ubuntu-latest
             shard: pluginitems-m-z
           - os: ubuntu-latest
+            shard: pluginitems-shelf
+          - os: ubuntu-latest
+            shard: pluginitems-scale
+          - os: ubuntu-latest
             shard: rest-n-z
           - os: windows-latest
             shard: app-transcode-playback
@@ -547,15 +551,20 @@ jobs:
               # Its broadcast tests run real ffmpeg; under -race the package alone takes ~17 minutes.
               run_ci_check go test -race -timeout 35m ./internal/livetv/...
               ;;
-            pluginitems-a-l|pluginitems-m-z)
+            pluginitems-a-l|pluginitems-m-z|pluginitems-shelf|pluginitems-scale)
               # The large SQLite fixtures can consume the package's 20-minute
-              # race budget before later tests start. Keep both halves in CI.
-              if [ "$SHARD" = pluginitems-a-l ]; then
-                pattern='^(Test[A-L]|Fuzz|Example)'
-              else
-                pattern='^Test[^A-L]'
-              fi
-              run_ci_check go test -race -timeout 20m -run "$pattern" ./internal/pluginitems
+              # race budget before later tests start. M-Z hit the cap in runs
+              # 50495855140 and 50509069510; under -race locally the shelf
+              # guards were 59% of it, the facet walk equivalence test 336 s
+              # and the 35k tab search 175 s. Each group gets its own runner.
+              skip=''
+              case "$SHARD" in
+                pluginitems-a-l) pattern='^(Test[A-L]|Fuzz|Example)' ;;
+                pluginitems-m-z) pattern='^Test[^A-L]'; skip='^TestShelf|^TestTabSearchScale35k$' ;;
+                pluginitems-shelf) pattern='^TestShelf'; skip='^TestShelfFacetWalkMatchesExactPredicate$' ;;
+                pluginitems-scale) pattern='^(TestShelfFacetWalkMatchesExactPredicate|TestTabSearchScale35k)$' ;;
+              esac
+              run_ci_check go test -race -timeout 20m -run "$pattern" ${skip:+-skip "$skip"} ./internal/pluginitems
               ;;
             adapters-k|adapters-other)
               # Under -race the package needs 880-1200 s on a shared rest-p
@@ -698,7 +707,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [store, cluster, clusterconfig, clusterbus, clusterplayback, state, stats, admin, artwork/service, auth, backup, collections, debrid, experience, favorites, handles/capability, identity, libraries, localmedia, migrate, notinterested, notify, playbackcontinuity, placement, plexwatch, pluginitems, sessions, trackprefs, vault, viewerpolicy, watchlist]
+        package: [store, cluster, clusterconfig, clusterbus, clusterplayback, state, stats, admin, artwork/service, auth, backup, collections, debrid, experience, favorites, handles/capability, identity, libraries, localmedia, migrate, notinterested, notify, playbackcontinuity, placement, plexwatch, sessions, trackprefs, vault, viewerpolicy, watchlist]
         include:
           # Each app shard has its own PostgreSQL service and keeps the
           # 20-minute package cap. These filters also partition app subpackages.
@@ -736,6 +745,19 @@ jobs:
             shard: app-3
             run: '^Test[^A-S]'
             skip: '^TestUpgrade'
+          # Plugin items: the 35k tab search, the shelf guards and the rest
+          # each took about a third of the package (891 s locally); with the
+          # facet walk equivalence test the package hit its cap in run
+          # 50509069510. Subpackages run with the rest.
+          - package: pluginitems
+            shard: pluginitems
+            skip: '^TestShelf|^TestTabSearchScale35k$'
+          - package: pluginitems
+            shard: pluginitems-shelf
+            run: '^TestShelf'
+          - package: pluginitems
+            shard: pluginitems-tab-search
+            run: '^TestTabSearchScale35k$'
           # Live TV combines real broadcast runs with fresh PostgreSQL schemas
           # for database fixtures. Give each half its own package budget.
           - package: livetv

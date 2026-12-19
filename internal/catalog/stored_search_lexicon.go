@@ -160,7 +160,6 @@ func init() {
 			return nil, nil
 		}, table)
 	}
-	store.RegisterSQLiteSessionSetup(installSQLiteStoredLexiconSession)
 	// Lexeme IDs order names within a field, including which alternate names
 	// make the search name limit. Carry those IDs and their backfill checkpoint.
 	// The queue and the projections built from the lexemes are local to the DB.
@@ -316,32 +315,33 @@ func installSQLiteStoredLexiconSession(ctx context.Context, session store.SQLite
 	if err != nil || !ready {
 		return ready, err
 	}
-	err = session.ExecContext(ctx, sqliteTempSpellingTrigger+sqliteLexiconTempTriggers())
+	err = session.ExecContext(ctx, sqliteTempSpellingTrigger+sqliteSearchQueueSession)
 	return err == nil, err
 }
 
 // The queue is the repair checkpoint: deleting each key and rebuilding its
 // search rows commit together. The catalogue backfill cursor is independent.
+// These are keys another program queued, or a connection that could not
+// rebuild them; a write rebuilds its own before it commits.
 func repairSQLiteStoredLexiconBatch(ctx context.Context, tx *sql.Tx) (bool, error) {
-	// A bare SQLite connection can delete queue rows without processing
-	// them. Never acknowledge work on such a connection.
+	// A connection without the spelling trigger would rebuild postings
+	// without their spellings. Never acknowledge work on one.
 	var ready bool
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*)=4 FROM temp.sqlite_schema WHERE type='trigger'
-		AND name IN ('catalog_search_pending_title','catalog_search_pending_franchise',
-		'catalog_search_pending_impact','catalog_search_spellings_insert')`).Scan(&ready); err != nil {
+	if err := tx.QueryRowContext(ctx, sqliteSearchQueueInstalled).Scan(&ready); err != nil {
 		return false, err
 	}
 	if !ready {
-		return false, errors.New("catalog: stored search repair triggers not installed on SQLite connection")
+		return false, errors.New("catalog: stored search repair is not installed on this SQLite connection")
 	}
-	result, err := tx.ExecContext(ctx, `DELETE FROM catalog_search_pending WHERE (kind,key) IN (
-		SELECT kind,key FROM catalog_search_pending ORDER BY kind,key LIMIT ?
-	)`, storedLexiconBatch)
+	result, err := tx.ExecContext(ctx, sqliteSearchQueueTake, storedLexiconBatch)
 	if err != nil {
 		return false, err
 	}
-	deleted, err := result.RowsAffected()
-	return deleted < storedLexiconBatch, err
+	taken, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return taken < storedLexiconBatch, drainSQLiteSearchQueue(ctx, sqliteTxWork{tx})
 }
 
 func installPostgresStoredLexicon(ctx context.Context, tx *sql.Tx) error {

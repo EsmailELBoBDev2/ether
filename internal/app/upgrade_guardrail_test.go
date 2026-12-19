@@ -130,6 +130,7 @@ var upgradeCodedReviewed = map[store.Dialect]map[string]string{
 	store.SQLite: {
 		"arr_library_sources/1":             "reads the Arr connections and the libraries they fill",
 		"catalog_child_rating_projection/2": "drops and creates triggers",
+		"catalog_child_rating_projection/3": "creates an empty queue table, and drops and creates triggers",
 		"catalog_stored_search_lexicon/2":   "creates triggers",
 		"localmedia_plex_parts/2":           "replaces a view",
 		"pluginitems/88":                    "adds a column to plugin_kinds",

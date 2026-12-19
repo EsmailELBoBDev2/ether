@@ -209,13 +209,21 @@ func vacuumIncremental(ctx context.Context, db *sql.DB, until time.Time) error {
 	if _, err := conn.ExecContext(ctx, `PRAGMA temp_store=FILE`); err != nil {
 		return err
 	}
+	// Changing temp_store dropped the TEMP schema, and the commit work's
+	// queue tables with it. The checkout has its connection now.
+	_ = conn.Raw(func(dc any) error {
+		if sc, ok := dc.(*stmtConn); ok && sc.sqliteConn != nil {
+			sc.dropSession()
+		}
+		return nil
+	})
 	defer func() {
 		_, _ = conn.ExecContext(context.WithoutCancel(ctx), `PRAGMA temp_store=MEMORY`)
 		// Changing temp_store drops TEMP triggers. Reinstall them before
 		// this connection serves another caller.
 		_ = conn.Raw(func(dc any) error {
 			if sc, ok := dc.(*stmtConn); ok && sc.sqliteConn != nil {
-				sc.sessionReady = false
+				sc.dropSession()
 			}
 			return nil
 		})

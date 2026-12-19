@@ -1174,13 +1174,18 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			if pr.playIntentVersionKey == t.Key {
 				vctx = frontend.WithColdDetail(vctx, t.Key)
 			}
-			if singleDetail && !pr.metadataRenderUntil.IsZero() {
-				var cancel context.CancelFunc
-				vctx, cancel = context.WithDeadline(vctx, pr.metadataRenderUntil)
-				defer cancel()
-			}
 		}
 		pin := s.playIDs.pinned(identityKey, ps != nil || s.trackRestarts.pending(identityKey, s.now()), s.now())
+		if !s.isExpKindKey(t.Key) && singleDetail && !pr.metadataRenderUntil.IsZero() && len(pin.variants) > 0 {
+			// The render budget may only replace a slow menu read with the
+			// menu this client was already issued. Without one, the fallback
+			// would be the client-profile estimate, which presents invented
+			// codecs and channels for a real file (a local file's stored
+			// probe included). The read stays local: no discovery starts.
+			var cancel context.CancelFunc
+			vctx, cancel = context.WithDeadline(vctx, pr.metadataRenderUntil)
+			defer cancel()
+		}
 		var versions []frontend.ReleaseVariant
 		var err error
 		// Queue and batch requests can follow a detail picker. Preserve

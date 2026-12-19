@@ -369,12 +369,12 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		varyLanguage(w)
-		if lease.partial {
-			send(w, http.StatusOK, payload)
-			return
-		}
-		// Preference changes also invalidate bootstrap when the affected title
-		// was only on a library row and the Home payload is otherwise identical.
+		// A partial visit is never retained above, but it still carries its
+		// content ETag. The tag hashes the exact payload, so a 304 only
+		// confirms bytes the client already holds, and a viewer change such as
+		// a new avatar still changes it. Preference changes also invalidate
+		// bootstrap when the affected title was only on a library row and the
+		// Home payload is otherwise identical.
 		cacheWithRevision(w, r, payload, before.Viewer)
 		return
 	}

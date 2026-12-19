@@ -585,6 +585,11 @@ func (s *Service) buildBrowsePlan(
 					return browseQueryPlan{empty: true}, nil
 				}
 			}
+			if driverIdx >= 0 && q.ShelfPolicy != nil && shelfFacetWalksOrder(q, clauses, driverIdx, tally, parentRef, col, kind, desc, limit) {
+				// The facet is checked by key on the ordered walk, like the
+				// library's other filters.
+				driverIdx = -1
+			}
 			if driverIdx >= 0 {
 				dc := clauses[driverIdx]
 				cteSQL, cteArgs := buildClauseDriverSQL(dc, isPG)
@@ -1226,6 +1231,53 @@ func isSingleValuedTextType(ftype string) bool {
 	default:
 		return false
 	}
+}
+
+// shelfFacetWalksOrder decides how a shelf page reads a positive text facet
+// when the shelf index does not serve the page: the policy is still being
+// built, the library has items waiting to be indexed, or no posting list
+// holds the facet.
+//
+// Reading every item with the value and sorting them costs the number of
+// items with the value, which grows with the library. Walking the library's
+// order index and checking the facet on each item by key stops at the page:
+// it reads about (items / items with the value) x the page size, which stays
+// the same when the library grows by the same mix. The exact tally picks the
+// cheaper read, with the same rule the unrestricted browse uses for #682.
+// Both reads apply the same predicate, so the page is the same either way.
+//
+// Only a page the order index serves on its own is walked: the first page or
+// a cursor page of an ordered library listing, with no total to count. A
+// count, an offset, or a page another driver leads keeps the facet driver.
+func shelfFacetWalksOrder(q BrowseQuery, clauses []browseFacetClause, driverIdx int, tally browseTallyInfo, parentRef, col, kind string, desc bool, limit int) bool {
+	if !q.OrderedLibrary || parentRef != "" || q.CollectionID > 0 || q.MemberRefs != nil || q.Hidden ||
+		!q.NoTotal || q.CheapTotal || q.Offset > 0 || len(tally.emptyMatchFirst) > 0 ||
+		kind == "field" || kind == "last_viewed" || libraryBrowseIndex(col, desc, true) == "" ||
+		q.TabPolicy.HasPositiveViewerFilter() || q.Policy.HasPositiveViewerFilter() {
+		return false
+	}
+	dc := clauses[driverIdx]
+	if dc.kind != clauseText || dc.negate || dc.estCount < 0 || !tally.talliesActive {
+		return false
+	}
+	// A second positive filter could leave few items that pass both. Keep
+	// the narrowest driver then. An exclusion passes most items.
+	for i, c := range clauses {
+		if i != driverIdx && !c.negate {
+			return false
+		}
+	}
+	// An item can hold several of the values, so the largest single count is
+	// the most the walk can rely on.
+	matches := 0
+	for _, v := range dc.vals {
+		matches = max(matches, tally.textCounts[browseTextTallyKey{field: dc.key, val: v}])
+	}
+	items := int64(tally.libTotal)
+	if matches < largeFacetMinMatches || items <= 0 {
+		return false
+	}
+	return int64(matches)*int64(matches) >= items*int64(limit+1)*8
 }
 
 func shouldDriveFacetFromSortIndex(tally browseTallyInfo, col, kind string, desc, defaultDesc bool, level string, levels []string, anyLevel bool, limit int) bool {

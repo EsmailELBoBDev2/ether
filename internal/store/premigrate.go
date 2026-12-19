@@ -116,7 +116,7 @@ func sweepPreMigrate(ctx context.Context, db *sql.DB, path string, now time.Time
 }
 
 // pendingMigrations counts the migrations in ms a SQLite database has not
-// recorded yet. A database without schema_migrations is new (or empty) and
+// applied yet. A database without schema_migrations is new (or empty) and
 // reports none: there is nothing in it to protect.
 func pendingMigrations(ctx context.Context, db *sql.DB, ms []migration) (int, error) {
 	var tables int
@@ -149,9 +149,19 @@ func pendingMigrations(ctx context.Context, db *sql.DB, ms []migration) (int, er
 	}
 	n := 0
 	for _, m := range ms {
-		if !applied[fmt.Sprintf("%s/%d", m.component, m.version)] {
-			n++
+		if applied[fmt.Sprintf("%s/%d", m.component, m.version)] {
+			continue
 		}
+		if len(m.sqliteIndexes) != 0 {
+			ready, err := sqliteIndexesReady(ctx, db, m.sqliteIndexes)
+			if err != nil {
+				return 0, err
+			}
+			if ready {
+				continue
+			}
+		}
+		n++
 	}
 	return n, nil
 }

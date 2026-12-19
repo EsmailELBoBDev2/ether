@@ -50,6 +50,7 @@ type writeGate struct {
 	maintRefs   int
 	maintUntil  time.Time
 	mu          sync.Mutex
+	yieldIndex  context.CancelCauseFunc
 	holder      string
 	started     time.Time
 	watchdog    *time.Timer
@@ -287,10 +288,12 @@ func WithSQLiteWriterTurn(ctx context.Context) context.Context {
 type sqliteBackgroundWriterKey struct{}
 
 // WithSQLiteBackgroundWriter queues a transaction behind foreground
-// writers. Admission never interrupts the transaction holding the slot.
+// writers without interrupting the transaction holding the slot.
 func WithSQLiteBackgroundWriter(ctx context.Context) context.Context {
 	return WithSQLiteWriterTurn(context.WithValue(ctx, sqliteBackgroundWriterKey{}, true))
 }
+
+type sqliteYieldIndexKey struct{}
 
 type writerWaiter struct {
 	ready    chan struct{}
@@ -313,7 +316,7 @@ func (g *writeGate) tryAcquire() bool {
 	taken := g.takeSlotLocked()
 	g.mu.Unlock()
 	if taken {
-		g.held()
+		g.held(nil)
 	}
 	return taken
 }
@@ -324,10 +327,11 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 	}
 	start := time.Now()
 	lowPriority := ctx.Value(sqliteBackgroundWriterKey{}) != nil
+	yield, _ := ctx.Value(sqliteYieldIndexKey{}).(context.CancelCauseFunc)
 	g.mu.Lock()
 	if g.takeSlotLocked() {
 		g.mu.Unlock()
-		g.held()
+		g.held(yield)
 		return nil
 	}
 	if ctx.Value(noSQLiteWriterWaitKey{}) != nil {
@@ -344,6 +348,9 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 		waiter.sequence = g.foregroundSequence
 	}
 	entry := queue.PushBack(waiter)
+	if !lowPriority {
+		g.yieldIndexLocked()
+	}
 	prior, priorStart := g.holder, g.started
 	wait := g.queueWaitLocked()
 	g.mu.Unlock()
@@ -377,7 +384,7 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 			if err := ctx.Err(); err != nil {
 				return writerWaitError(err)
 			}
-			g.held()
+			g.held(yield)
 			wait := time.Since(start)
 			args := []any{"wait", wait}
 			if prior != "" && !priorStart.IsZero() {
@@ -454,7 +461,16 @@ func (g *writeGate) pause(ctx context.Context, until time.Time) (release func(),
 	}, nil
 }
 
-func (g *writeGate) held() {
+// A foreground writer requests cancellation, but the index still owns the
+// gate until SQLite finishes commit or rollback and the usual handoff runs.
+func (g *writeGate) yieldIndexLocked() {
+	if g.yieldIndex != nil {
+		g.yieldIndex(ErrWriteGateBusy)
+		g.yieldIndex = nil
+	}
+}
+
+func (g *writeGate) held(yield context.CancelCauseFunc) {
 	var pcs [32]uintptr
 	n := runtime.Callers(3, pcs[:])
 	frames := runtime.CallersFrames(pcs[:n])
@@ -476,6 +492,12 @@ func (g *writeGate) held() {
 	id, _, _ := bytes.Cut(header[:nHeader], []byte(" ["))
 	started := time.Now()
 	g.mu.Lock()
+	g.yieldIndex = yield
+	// A writer can enqueue before the new holder publishes the hook.
+	// A fairness round can also hand off to us with foreground queued.
+	if g.foreground.Len() != 0 {
+		g.yieldIndexLocked()
+	}
 	g.holder, g.started = label, started
 	g.watchdog = time.AfterFunc(writerStallThreshold, func() {
 		g.logStall(label, started, string(id), pcs[:n])
@@ -554,6 +576,7 @@ func (g *writeGate) release() {
 		g.watchdog = nil
 	}
 	g.holder, g.started = "", time.Time{}
+	g.yieldIndex = nil
 	g.pausedUntil = time.Time{}
 	g.handoffLocked()
 	g.mu.Unlock()

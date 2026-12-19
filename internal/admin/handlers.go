@@ -1204,9 +1204,9 @@ func (h *Handler) handleDatabaseCheck(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotImplemented, "not_implemented", "database checks are not available")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
-	value, err := h.deps.DatabaseCheck(ctx)
+	// The check runs in the background and this answers at once with it
+	// running; its result shows in GET /api/status/database when it is done.
+	value, err := h.deps.DatabaseCheck(r.Context())
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "database_check_failed", err.Error())
 		return

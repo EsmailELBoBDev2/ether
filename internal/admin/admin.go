@@ -335,7 +335,9 @@ type Deps struct {
 	// "widget" entry, when provided, backs GET /ether/api/status.
 	ExtraStatus map[string]StatusFunc
 
-	// DatabaseCheck runs an owner-requested integrity check. Optional for offline consoles.
+	// DatabaseCheck starts an owner-requested integrity check in the
+	// background, or joins the one that runs, and returns the database status
+	// at once. Optional for offline consoles.
 	DatabaseCheck StatusFuncE
 	// DatabaseCompactStatus reports what compacting the database would take
 	// and any compaction running; DatabaseCompact starts one. Both optional.

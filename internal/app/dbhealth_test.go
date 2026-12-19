@@ -49,31 +49,60 @@ func TestDatabaseRecheckPreservesFindingsOnFailure(t *testing.T) {
 	a := &App{db: db, log: quietLog(), cluster: cluster.NewSolo(cluster.Local{}, nil)}
 	prior := store.Integrity{Findings: []string{"preserved evidence"}, Checked: time.Now()}
 	a.recordIntegrity(prior)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, err := a.checkDatabase(ctx); err == nil {
-		t.Fatal("cancelled check succeeded")
+	finished := func() {
+		t.Helper()
+		if idle := a.background.Idle(); idle != nil {
+			<-idle
+		}
 	}
-	if a.integrity.Load().OK || a.integrity.Load().Findings[0] != "preserved evidence" {
-		t.Fatal("cancel erased evidence")
+	check := func() databaseHealth {
+		t.Helper()
+		v, err := a.checkDatabase(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.(databaseHealth)
 	}
+
+	// A check that runs (the maintenance task's) is joined, not started again.
 	a.integrityChecking.Store(true)
-	if _, err := a.checkDatabase(context.Background()); err == nil {
-		t.Fatal("concurrent check admitted")
+	if h := check(); h.Check == nil || h.Check.State != "running" {
+		t.Fatalf("a click during a running check reported %+v", h.Check)
+	}
+	finished()
+	if a.integrity.Load().OK || !a.integrityChecking.Load() {
+		t.Fatal("a click during a running check started a second one")
 	}
 	a.integrityChecking.Store(false)
-	if _, err := a.checkDatabase(context.Background()); err != nil {
-		t.Fatal(err)
+
+	// The click answers with the check running, and its result follows.
+	if h := check(); h.Check == nil || h.Check.State != "running" {
+		t.Fatalf("the started check reported %+v", h.Check)
 	}
-	if !a.integrity.Load().OK {
-		t.Fatal("successful check did not replace stale alarm")
+	finished()
+	if h := a.databaseHealth(); h.Check != nil || h.Integrity == nil || !h.Integrity.OK {
+		t.Fatalf("after the check the status is check=%+v integrity=%+v", h.Check, h.Integrity)
 	}
+
+	// A check that cannot run keeps the last result and says why.
 	a.recordIntegrity(prior)
 	db.Close()
-	if _, err := a.checkDatabase(context.Background()); err == nil {
-		t.Fatal("closed database check succeeded")
+	check()
+	finished()
+	h := a.databaseHealth()
+	if h.Integrity == nil || h.Integrity.OK || h.Integrity.Findings[0] != "preserved evidence" {
+		t.Fatalf("a check that could not run changed the result to %+v", h.Integrity)
 	}
-	if a.integrity.Load().OK {
-		t.Fatal("failed check erased evidence")
+	if h.Check == nil || h.Check.State != "failed" || h.Check.Error == "" {
+		t.Fatalf("a check that could not run reported %+v", h.Check)
+	}
+
+	// A stopping server starts no check.
+	a.background.Close()
+	if _, err := a.checkDatabase(context.Background()); err == nil {
+		t.Fatal("a check started while the server stops")
+	}
+	if a.integrityChecking.Load() {
+		t.Fatal("a check that never started is still marked running")
 	}
 }

@@ -157,10 +157,9 @@ const maintenanceHold = 10 * time.Minute
 var dbGates sync.Map // weak.Pointer[sql.DB] -> *writeGate
 
 // gateOfDB is db's write gate, or nil where writes are ungated
-// (PostgreSQL, in-memory). The gate outlives the connection used to
+// (PostgreSQL, in-memory). The gate outlives the checkout used to
 // find it: gates are process-wide per database file. The result is
-// cached per *sql.DB so hot callers (BackgroundWrite) do not check out
-// pooled connections or open extra SQLite connections during a burst.
+// cached per *sql.DB for hot callers (BackgroundWrite).
 func gateOfDB(ctx context.Context, db *sql.DB) *writeGate {
 	if db == nil {
 		return nil
@@ -201,11 +200,13 @@ func MaintenanceHold(ctx context.Context, db *sql.DB) (func(), error) {
 	return func() { once.Do(func() { gate.endMaintenance() }) }, nil
 }
 
+// connGate is the write gate of the database conn belongs to. It takes no
+// SQLite connection from the pool to find out.
 func connGate(conn *sql.Conn) *writeGate {
 	var gate *writeGate
 	_ = conn.Raw(func(dc any) error {
 		if c, ok := dc.(*stmtConn); ok {
-			gate = c.gate
+			gate = c.fileGate()
 		}
 		return nil
 	})

@@ -36,9 +36,13 @@ func withSQLiteConn(ctx context.Context, db *sql.DB, fn func(sqliteImage) error)
 		if !ok {
 			return fmt.Errorf("unexpected driver connection %T", dc)
 		}
-		img, ok := sc.inner.(sqliteImage)
+		native, err := sc.native(ctx)
+		if err != nil {
+			return err
+		}
+		img, ok := native.inner.(sqliteImage)
 		if !ok {
-			return fmt.Errorf("driver connection %T cannot serialize", sc.inner)
+			return fmt.Errorf("driver connection %T cannot serialize", native.inner)
 		}
 		return fn(img)
 	})

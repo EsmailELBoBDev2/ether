@@ -217,7 +217,11 @@ func copyUpgradeSnapshot(ctx context.Context, db *sql.DB, tmp string, compact bo
 	defer conn.Close()
 	return "sqlite backup", conn.Raw(func(raw any) (err error) {
 		if wrapped, ok := raw.(*stmtConn); ok {
-			raw = wrapped.inner
+			native, err := wrapped.native(ctx)
+			if err != nil {
+				return err
+			}
+			raw = native.inner
 		}
 		source, ok := raw.(interface {
 			NewBackup(string) (*sqlite.Backup, error)

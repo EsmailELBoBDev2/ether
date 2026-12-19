@@ -520,10 +520,7 @@ func (p *perfObserver) writeTrace(rec PerfTraceRecord) {
 }
 
 func poolWaitTime(db *sql.DB) time.Duration {
-	if db == nil {
-		return 0
-	}
-	return db.Stats().WaitDuration
+	return store.PoolWaitTime(db)
 }
 
 // budget logs every 503 and rate-limits ordinary budget warnings by route.
@@ -557,8 +554,8 @@ func (p *perfObserver) budget(surface string, r *http.Request, contentType strin
 	}
 	attrs := []any{"surface", surface, "method", r.Method, "route", routeShape(r.URL.Path), "duration", elapsed.Round(time.Millisecond),
 		"queries", stats.Queries(), "writes", stats.Writes(), "rows", stats.Rows(), "db_time", stats.DBTime().Round(time.Millisecond), "lock_wait", stats.LockWait().Round(time.Millisecond)}
-	// database/sql exposes wait totals pool-wide. Keep those separate from
-	// this request's measured checkout and from time executing statements.
+	// Pool wait totals are pool-wide. Keep those separate from this
+	// request's measured checkout and from time executing statements.
 	attrs = append(attrs,
 		"pool_acquire", waits.PoolAcquire.Round(time.Millisecond),
 		"shared_pool_wait", poolDelta.Round(time.Millisecond),

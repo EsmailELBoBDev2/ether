@@ -68,7 +68,7 @@ func SQLiteWork(path string) map[string]SQLiteStatementWork {
 // accountWork adds the pages this connection read since its last statement
 // finished. database/sql serialises a connection, so the counters are read
 // between statements.
-func (c *stmtConn) accountWork(query string) {
+func (c *sqliteConn) accountWork(query string) {
 	if c.gate == nil {
 		return
 	}

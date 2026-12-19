@@ -108,6 +108,9 @@ type Options struct {
 	// LibraryCandidateGeneration tracks catalogue and published availability
 	// changes that can make a section's installed candidates incomplete.
 	LibraryCandidateGeneration func() (catalogue, availability uint64)
+	// SharedSectionGateRevisions snapshots the shared database section-hub
+	// availability gate stamps ([movie, show]) when a model build starts.
+	SharedSectionGateRevisions func(context.Context) ([2]string, error)
 	// Surfaces lists the plugin Home-row surfaces that can be placed as rows
 	// (published for at least one app); the apps gate each viewer and app.
 	Surfaces func(ctx context.Context) []core.SurfaceInfo
@@ -806,7 +809,8 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	needsModel := pl.needsRecommendationModel(u.ID, hc, e.canReadLibraryTopRated(section, hc))
 	if needsModel {
 		if !wait {
-			m, shared = e.modelForPage(ctx, &u, hc, exclusionSig)
+			leadRead, _ := ctx.Value(homeLeadReadKey{}).(bool)
+			m, shared = e.modelForPage(ctx, &u, hc, exclusionSig, !leadRead && pl.usesSharedChart(u.ID, hc, section))
 		} else {
 			m = e.modelFor(ctx, &u, wait)
 			e.mu.Lock()

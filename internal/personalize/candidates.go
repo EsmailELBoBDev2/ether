@@ -101,6 +101,7 @@ func (r *candRow) candidateTitles(pool []core.Title) []core.Title {
 // the candidate rows. Assembly for a request context is pure CPU over it.
 type userModel struct {
 	librarySource        libraryCandidateSource
+	sharedGate           [2]string
 	libraryRevision      uint64
 	watchRevision        uint64
 	watchMembership      uint64
@@ -125,6 +126,20 @@ type userModel struct {
 	preferenceRevision  uint64
 	preferenceSignature string
 	degraded            bool
+}
+
+func (m *userModel) sharedGateRevision(media core.MediaType) string {
+	if m == nil {
+		return ""
+	}
+	switch media {
+	case core.TypeMovie:
+		return m.sharedGate[0]
+	case core.TypeShow:
+		return m.sharedGate[1]
+	default:
+		return ""
+	}
 }
 
 // builder builds one userModel.

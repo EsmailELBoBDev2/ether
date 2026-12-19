@@ -762,9 +762,10 @@ func (e *Engine) finalizeHomeRowsForSituation(ctx context.Context, user *core.Us
 	// only titles this viewer could plausibly want (toppicks.go), unless the
 	// page pins it and so wants any available additions.
 	var taste *Taste
-	model, _ := e.pageTasteModel(ctx, user, hc)
-	if model != nil {
-		taste = model.taste
+	if slices.ContainsFunc(rows, func(r core.HomeRow) bool { return r.Kind == KindRecentlyAdded }) {
+		if model, _ := e.pageTasteModel(ctx, user, hc); model != nil {
+			taste = model.taste
+		}
 	}
 	kept := rows[:0]
 	for _, r := range rows {
@@ -1310,7 +1311,7 @@ func (e *Engine) HubItemsFor(ctx context.Context, u *core.User, hc core.HubConte
 	var selected, shared *userModel
 	needsModel := pl.needsRecommendationModel(user.ID, hc, e.canReadLibraryTopRated(section, hc))
 	if needsModel {
-		selected, shared = e.modelForPage(ctx, &user, hc, exclusionSig)
+		selected, shared = e.modelForPage(ctx, &user, hc, exclusionSig, pl.usesSharedChart(user.ID, hc, section))
 	}
 	owner, _ := e.ownerRows(ctx, &user, hc, section, pl, false, selected)
 	if selected == nil {

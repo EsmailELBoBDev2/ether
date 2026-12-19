@@ -460,6 +460,32 @@ func (pl *pagePlan) needsRecommendationModel(viewer int64, hc core.HubContext, d
 	return false
 }
 
+// usesSharedChart reports whether assembling the page can consult the
+// shared Top 10 Today chart from the generic model.
+func (pl *pagePlan) usesSharedChart(viewer int64, hc core.HubContext, section core.MediaType) bool {
+	if pl == nil || !pl.saved {
+		return true
+	}
+	if pl.canFillSuggestion(core.HomeRow{HubID: sectionPrefix(section) + ".top10.today", Kind: KindTop10Today}, viewer, hc) {
+		return true
+	}
+	collID := etherRowCollectionID(KindTop10Today)
+	for _, r := range pl.rules {
+		if !r.active(viewer, hc) {
+			continue
+		}
+		if r.Source == KindTop10Today {
+			return true
+		}
+		if r.row != nil && r.row.Source.ReferencesCollection(func(id string) bool {
+			return id == collID || strings.HasPrefix(id, collID+"--")
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
 // skipHome reports whether a library page keeps Home's titles off it.
 func (pl *pagePlan) skipHome() bool {
 	return pl == nil || pl.page.SkipHome == nil || *pl.page.SkipHome

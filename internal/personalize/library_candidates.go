@@ -161,17 +161,20 @@ func (e *Engine) scopedLibraryPool(ctx context.Context, id core.LibraryID, media
 	} else if err == nil {
 		p.cache.Remove(key)
 	}
-	if err != nil || pool != nil && pool.revision == rev && now.Sub(pool.at) < e.opts.ModelTTL {
+	if err != nil {
 		return pool, true
+	}
+	if pool != nil && pool.revision == rev && now.Sub(pool.at) < e.opts.ModelTTL {
+		return pool, scoped
 	}
 	retry, _ := p.retry.Get(key)
 	if p.building[key] || pool != nil && time.Now().Before(retry) {
-		return pool, true
+		return pool, scoped
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
-		return pool, true
+		return pool, scoped
 	}
 	p.building[key] = true
 	e.work.Add()
@@ -181,7 +184,7 @@ func (e *Engine) scopedLibraryPool(ctx context.Context, id core.LibraryID, media
 		e.runLibraryPool(work, key, rev, retry, refreshBuiltin, pool)
 	})
 	// The caller always has the last good publication while this runs.
-	return pool, true
+	return pool, scoped
 }
 
 // Keep one queued job per key. Only active builds occupy the two slots,
@@ -480,7 +483,7 @@ func (e *Engine) libraryCandidates(ctx context.Context, user *core.User, section
 		scope := frontend.SectionHubScopeFrom(ctx)
 		// The shared gate can advance independently of the viewer model.
 		refreshBuiltin = model == nil || model.degraded || model.librarySource != source ||
-			(scope.SharedGate && scope.GateRevision != "")
+			(scope.SharedGate && scope.GateRevision != "" && model.sharedGateRevision(section) != scope.GateRevision)
 	}
 	pool, _ := e.scopedLibraryPool(ctx, id, section, refreshBuiltin)
 	if pool == nil || len(pool.rows) == 0 {

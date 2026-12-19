@@ -394,14 +394,14 @@ func (e *Engine) clearPageModel(viewer int64) {
 
 type pageFallbackObserverKey struct{}
 
-func (e *Engine) modelForPage(ctx context.Context, user *core.User, hc core.HubContext, exclusions string) (*userModel, *userModel) {
+func (e *Engine) modelForPage(ctx context.Context, user *core.User, hc core.HubContext, exclusions string, needShared bool) (*userModel, *userModel) {
 	if user.ID <= 0 {
 		e.loadPageModels(ctx, genericID)
 		generic := e.readyGenericModel()
 		return generic, generic
 	}
 	e.loadPageModels(ctx, user.ID)
-	model, shared := e.pageModelFor(user, hc.Now, exclusions)
+	model, shared := e.selectPageModel(user, hc.Now, exclusions, needShared)
 	if pending, ok := ctx.Value(pageFallbackObserverKey{}).(*atomic.Bool); ok && pending != nil && (model == nil || model.generic) {
 		pending.Store(true)
 	}
@@ -448,13 +448,17 @@ func (e *Engine) pageTasteModel(ctx context.Context, user *core.User, hc core.Hu
 	if err != nil {
 		return nil, nil
 	}
-	return e.modelForPage(ctx, user, hc, exclusions)
+	return e.modelForPage(ctx, user, hc, exclusions, false)
 }
 
 // Share the selected model and chart across clients for the minute. A new viewer can
 // use their first personal model as soon as it is ready. During a policy
 // rebuild, keep the generic selection until the next minute.
 func (e *Engine) pageModelFor(user *core.User, at time.Time, exclusions string) (*userModel, *userModel) {
+	return e.selectPageModel(user, at, exclusions, true)
+}
+
+func (e *Engine) selectPageModel(user *core.User, at time.Time, exclusions string, needShared bool) (*userModel, *userModel) {
 	var rules int64
 	if e.opts.CatalogRulesRevision != nil {
 		rules = e.opts.CatalogRulesRevision(user)
@@ -466,7 +470,11 @@ func (e *Engine) pageModelFor(user *core.User, at time.Time, exclusions string) 
 	e.users[user.ID] = *user
 	if selected, ok := e.pageModels[user.ID]; ok &&
 		selected.minute == minute && selected.rules == rules && selected.exclusions == exclusions {
+		shared := e.models[genericID]
 		e.mu.Unlock()
+		if needShared && (shared == nil || e.modelStale(shared, now)) {
+			e.ensureModel(genericID)
+		}
 		return selected.model, selected.shared
 	}
 	pending := e.flights[user.ID]
@@ -486,7 +494,7 @@ func (e *Engine) pageModelFor(user *core.User, at time.Time, exclusions string) 
 	if pending == nil && (m == nil || m.generic || e.modelStale(m, now)) {
 		e.ensureModel(user.ID)
 	}
-	if shared == nil || e.modelStale(shared, now) {
+	if (needShared || m == nil || m.generic) && (shared == nil || e.modelStale(shared, now)) {
 		e.ensureModel(genericID)
 	}
 	return m, shared
@@ -500,7 +508,8 @@ func (e *Engine) PreparePageListing(ctx context.Context, viewer *core.User, at t
 		return "", err
 	}
 	e.loadPageModels(ctx, viewer.ID)
-	model, shared := e.pageModelFor(viewer, at, exclusions)
+	needShared := e.planFor(ctx, viewer.ID, surfHome).usesSharedChart(viewer.ID, core.HubContext{Now: at}, "")
+	model, shared := e.selectPageModel(viewer, at, exclusions, needShared)
 	_, intent := e.intentFor(viewer.ID, at)
 	revision := e.pageListingRevision(at, model, shared)
 	return revision + "." + strconv.FormatUint(intent, 36), nil
@@ -799,6 +808,15 @@ func (e *Engine) scheduler(ctx context.Context) {
 // every generator.
 func (e *Engine) buildModel(ctx context.Context, user core.User, generic bool) (*userModel, error) {
 	librarySource := e.libraryCandidateSource()
+	var sharedGate [2]string
+	if e.opts.SharedSectionGateRevisions != nil {
+		gateCtx, cancelGate := context.WithTimeout(ctx, e.opts.BuildTimeout)
+		revs, err := e.opts.SharedSectionGateRevisions(gateCtx)
+		cancelGate()
+		if err == nil {
+			sharedGate = revs
+		}
+	}
 	ctx = core.WithCatalogViewer(ctx, &user)
 	start := e.now()
 	var ruleRevision int64
@@ -845,7 +863,7 @@ func (e *Engine) buildModel(ctx context.Context, user core.User, generic bool) (
 	defer cancel()
 	b.ctx = features
 	crowd, buzz := b.crowd().features(), b.buzz().scores()
-	m := &userModel{librarySource: librarySource, catalogRulesRevision: ruleRevision, user: user, generic: generic, taste: b.taste, rows: rows, fatigue: fatigue, builtAt: start, preferenceRevision: preferenceRevision, preferenceSignature: preferenceSignature,
+	m := &userModel{librarySource: librarySource, sharedGate: sharedGate, catalogRulesRevision: ruleRevision, user: user, generic: generic, taste: b.taste, rows: rows, fatigue: fatigue, builtAt: start, preferenceRevision: preferenceRevision, preferenceSignature: preferenceSignature,
 		degraded: b.sourceFailed || features.Err() != nil, crowd: crowd, buzz: buzz}
 	if err := ctx.Err(); err != nil {
 		return nil, err

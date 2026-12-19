@@ -224,13 +224,22 @@ const (
 	ratingRankBatchSize = 500
 )
 
-// rankRatings recomputes content_rating_rank from content_rating and
-// enforcement_rating for every row when content_rating_ranked is missing or
-// older than ratingLevels. On migrated databases catalog_child_rating_projection/1
-// has already stamped ratingLevels so this returns immediately.
+// rankRatings normally uses the rating projection migration's receipt.
+// Keep the legacy repair path for an older schema or a stale marker left
+// by a rollback.
 func (c *Catalog) rankRatings(ctx context.Context) error {
-	if c.getMeta(ctx, ratingRankedKey) == ratingLevels {
+	switch c.getMeta(ctx, ratingRankedKey) {
+	case ratingLevels:
 		return nil
+	case "":
+		var applied bool
+		if err := store.WorkDB(ctx, c.db).QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM schema_migrations WHERE component=? AND version=?)`, childRatingComponent, childRatingVersion).Scan(&applied); err != nil {
+			return err
+		}
+		if applied {
+			return nil
+		}
 	}
 	for first := int64(math.MinInt64); ; {
 		last, count, err := c.rankRatingsBatch(ctx, first)

@@ -41,10 +41,14 @@ const parentRatingChanged = `OLD.content_rating IS DISTINCT FROM NEW.content_rat
  OR OLD.content_rating_source IS DISTINCT FROM NEW.content_rating_source
  OR OLD.enforcement_rating IS DISTINCT FROM NEW.enforcement_rating OR OLD.certifications IS DISTINCT FROM NEW.certifications`
 
+const (
+	childRatingComponent = "catalog_child_rating_projection"
+	childRatingVersion   = 1
+)
+
 func init() {
-	const component = "catalog_child_rating_projection"
-	store.RegisterAfter(component, "catalog")
-	store.Register(component, 1, "")
+	store.RegisterAfter(childRatingComponent, "catalog")
+	store.Register(childRatingComponent, childRatingVersion, "")
 	registerChunks := func(pg bool) func(context.Context, *sql.Tx, string) (string, bool, error) {
 		return func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
 			if cursor == "" {
@@ -61,9 +65,9 @@ func init() {
 			return migrateChildRatingChunk(ctx, tx, cursor)
 		}
 	}
-	store.RegisterSQLiteChunks(component, 1, registerChunks(false))
-	store.RegisterPostgresChunks(component, 1, registerChunks(true))
-	store.RegisterRestore(component, func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+	store.RegisterSQLiteChunks(childRatingComponent, childRatingVersion, registerChunks(false))
+	store.RegisterPostgresChunks(childRatingComponent, childRatingVersion, registerChunks(true))
+	store.RegisterRestore(childRatingComponent, func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return migrateChildRatingsTx, nil
 	})
 }
@@ -175,8 +179,10 @@ func migrateChildRatingChunk(ctx context.Context, tx *sql.Tx, cursor string) (st
 		return cursor, false, err
 	}
 	if len(page) == 0 {
+		// The migration receipt records completion. Update a marker left by
+		// an older binary for rollback compatibility, but never seed one.
 		if rankVersion != ratingLevels {
-			_, err = tx.ExecContext(ctx, `INSERT INTO catalog_meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, ratingRankedKey, ratingLevels)
+			_, err = tx.ExecContext(ctx, `UPDATE catalog_meta SET v=? WHERE k=?`, ratingLevels, ratingRankedKey)
 		}
 		return cursor, err == nil, err
 	}

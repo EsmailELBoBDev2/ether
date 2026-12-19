@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -17,6 +18,14 @@ import (
 
 const storedLexiconComponent = "catalog_stored_search_lexicon"
 const storedLexiconBatch = 256
+
+const sqliteLexiconPendingSchema = `
+CREATE TABLE IF NOT EXISTS catalog_search_pending (
+	kind TEXT NOT NULL,
+	key INTEGER NOT NULL,
+	PRIMARY KEY(kind,key)
+) WITHOUT ROWID;
+`
 
 const storedLexiconSchema = `
 CREATE TABLE IF NOT EXISTS catalog_search_lexemes (
@@ -58,6 +67,10 @@ func init() {
 	store.Register(storedLexiconComponent, 1, "")
 	store.RegisterSQLiteChunks(storedLexiconComponent, 1, installSQLiteStoredLexiconChunk)
 	store.RegisterPostgresApply(storedLexiconComponent, 1, installPostgresStoredLexicon)
+	store.Register(storedLexiconComponent, 2, "")
+	store.RegisterSQLiteApply(storedLexiconComponent, 2, ensureSQLiteStoredLexiconSchema)
+	store.RegisterSQLiteSessionSetup(installSQLiteStoredLexiconSession)
+	store.RegisterLocalTable("catalog_search_pending")
 	for _, table := range storedLexiconRestoreTables {
 		store.RegisterLocalTable(table)
 	}
@@ -77,7 +90,7 @@ func init() {
 			}
 			return finishStoredLexicon(ctx, tx, store.SQLite)
 		}, nil
-	}, storedLexiconRestoreTables...)
+	}, append([]string{"catalog_search_pending"}, storedLexiconRestoreTables...)...)
 }
 
 func rebuildPostgresStoredLexiconRestore(ctx context.Context, tx *sql.Tx) error {
@@ -130,8 +143,15 @@ func rebuildPostgresStoredLexiconRestore(ctx context.Context, tx *sql.Tx) error 
 
 func installSQLiteStoredLexiconChunk(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
 	if cursor == "" {
-		_, err := tx.ExecContext(ctx, storedLexiconSchema+storedSearchPostingSchema+storedSearchPostingIndexes+sqliteStoredPostingTriggers+sqliteLexiconTriggers())
-		return "ready", false, err
+		if _, err := tx.ExecContext(ctx, storedLexiconSchema+storedSearchPostingSchema+storedSearchPostingIndexes); err != nil {
+			return "", false, err
+		}
+		return "ready", false, ensureSQLiteStoredLexiconSchema(ctx, tx)
+	}
+	// An interrupted r10 backfill may already have the old schema and
+	// cursor. Replace its triggers before resuming the first unfilled batch.
+	if err := ensureSQLiteStoredLexiconSchema(ctx, tx); err != nil {
+		return "", false, err
 	}
 	done, err := fillStoredLexiconBatch(ctx, tx, store.SQLite)
 	if err != nil || done {
@@ -140,6 +160,73 @@ func installSQLiteStoredLexiconChunk(ctx context.Context, tx *sql.Tx, cursor str
 	var last string
 	err = tx.QueryRowContext(ctx, "SELECT last_key FROM catalog_search_lexicon_progress WHERE id=1").Scan(&last)
 	return last, false, err
+}
+
+const sqliteStoredLexiconInstalled = `SELECT EXISTS(
+	SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='catalog_search_pending')`
+
+func ensureSQLiteStoredLexiconSchema(ctx context.Context, tx *sql.Tx) error {
+	var installed bool
+	if err := tx.QueryRowContext(ctx, sqliteStoredLexiconInstalled).Scan(&installed); err != nil || installed {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, sqliteLexiconLegacyTriggerDrops+sqliteLexiconPendingSchema+sqliteStoredPostingTriggers+sqliteLexiconTriggers())
+	return err
+}
+
+func installSQLiteStoredLexiconSession(ctx context.Context, session store.SQLiteSession) (bool, error) {
+	ready, err := session.QueryBoolContext(ctx, sqliteStoredLexiconInstalled)
+	if err != nil || !ready {
+		return ready, err
+	}
+	err = session.ExecContext(ctx, sqliteTempSpellingTrigger+sqliteLexiconTempTriggers())
+	return err == nil, err
+}
+
+// Only external writers leave work behind. Repair it when stored search is
+// actually used, never by scanning catalogue titles at startup. Claiming
+// the bounded key set and applying its repairs is one SQLite transaction.
+func (c *Catalog) repairSQLiteStoredLexicon(ctx context.Context) error {
+	if store.DialectOf(c.db) != store.SQLite {
+		return nil
+	}
+	for {
+		var pending bool
+		if err := c.metadataReader(ctx).QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_search_pending)`).Scan(&pending); err != nil || !pending {
+			return err
+		}
+		if err := repairSQLiteStoredLexiconBatch(ctx, c.db); err != nil {
+			return err
+		}
+		if err := store.CheckpointBulkWrite(ctx, c.db); err != nil {
+			return err
+		}
+	}
+}
+
+func repairSQLiteStoredLexiconBatch(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// A bare SQLite connection can delete queue rows without processing
+	// them. Never acknowledge work on such a connection.
+	var ready bool
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*)=4 FROM temp.sqlite_schema WHERE type='trigger'
+		AND name IN ('catalog_search_pending_title','catalog_search_pending_franchise',
+		'catalog_search_pending_impact','catalog_search_spellings_insert')`).Scan(&ready); err != nil {
+		return err
+	}
+	if !ready {
+		return errors.New("catalog: stored search repair triggers not installed on SQLite connection")
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM catalog_search_pending WHERE (kind,key) IN (
+		SELECT kind,key FROM catalog_search_pending ORDER BY kind,key LIMIT ?
+	)`, storedLexiconBatch); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func installPostgresStoredLexicon(ctx context.Context, tx *sql.Tx) error {
@@ -247,6 +334,11 @@ func fillStoredLexiconBatch(ctx context.Context, tx *sql.Tx, dialect store.Diale
 }
 
 func fillSQLiteStoredLexiconRange(ctx context.Context, tx *sql.Tx, last, high core.RatingKey) error {
+	// This is also used by the bulk loader and by an interrupted r10
+	// migration that may have installed the new schema in this transaction.
+	if _, err := tx.ExecContext(ctx, sqliteTempSpellingTrigger); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, sqliteBatchLexemeInsert, last, high); err != nil {
 		return err
 	}

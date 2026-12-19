@@ -65,6 +65,9 @@ func (c *Catalog) storedPageNameRanks(ctx context.Context, query string, keys []
 	if parsed.join == "" {
 		return nil, nil
 	}
+	if err := c.repairSQLiteStoredLexicon(ctx); err != nil {
+		return nil, err
+	}
 	scoped := core.ScopedSearch(ctx)
 	rankData := "rank_data"
 	queryArg := "CAST(? AS TEXT)"

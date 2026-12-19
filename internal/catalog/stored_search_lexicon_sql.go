@@ -38,7 +38,7 @@ var sqliteBatchLexemeInsert = `WITH wanted AS MATERIALIZED (
 	SELECT t.key,t.type,t.adult,t.title,t.original_title,t.english_title,t.collection_name,t.collection_id
 	FROM catalog_titles t NOT INDEXED WHERE t.key>? AND t.key<=?
 ), collections AS MATERIALIZED (
-	SELECT DISTINCT collection_id FROM wanted WHERE collection_id>0
+	SELECT DISTINCT collection_id FROM wanted WHERE collection_id>0 ORDER BY collection_id
 ) ` + insertLexemeRows(`
 	SELECT t.key,n.field,CASE n.field WHEN 0 THEN t.title WHEN 1 THEN t.original_title
 		WHEN 2 THEN t.english_title ELSE t.collection_name END AS name
@@ -57,9 +57,13 @@ func postingSortFactsChanged() string {
 }
 
 func sqliteLexiconTriggers() string {
+	queue := func(kind, key, where string) string {
+		return "INSERT INTO catalog_search_pending(kind,key) SELECT '" + kind + "'," + key + " WHERE " + where +
+			" ON CONFLICT(kind,key) DO UPDATE SET key=excluded.key;\n"
+	}
 	return `
 CREATE TRIGGER IF NOT EXISTS catalog_stored_lexicon_title_insert AFTER INSERT ON catalog_titles BEGIN
- ` + lexemeInsertSQL("t.key=NEW.key", "a.key=NEW.key", "") + rebuildStoredPostings("=NEW.key", false, false) + `
+ ` + queue("title", "NEW.key", "1") + `
 END;
 CREATE TRIGGER IF NOT EXISTS catalog_stored_lexicon_title_update
  AFTER UPDATE OF key,type,adult,title,original_title,english_title,collection_name ON catalog_titles
@@ -68,38 +72,38 @@ CREATE TRIGGER IF NOT EXISTS catalog_stored_lexicon_title_update
       OLD.english_title IS NOT NEW.english_title OR OLD.collection_name IS NOT NEW.collection_name
  BEGIN
  DELETE FROM catalog_search_lexemes WHERE key=OLD.key AND field<>5;
- DELETE FROM catalog_search_postings WHERE key=OLD.key AND OLD.key<>NEW.key AND substr(gram,1,2)<>'f:';
- ` + lexemeInsertSQL("t.key=NEW.key", "a.key=NEW.key", "") + rebuildStoredPostings("=NEW.key", false, false) + `
+ ` + queue("title", "OLD.key", "OLD.key<>NEW.key") + queue("title", "NEW.key", "1") + `
 END;
 CREATE TRIGGER IF NOT EXISTS catalog_stored_lexicon_title_delete AFTER DELETE ON catalog_titles BEGIN
  DELETE FROM catalog_search_lexemes WHERE key=OLD.key AND field<>5;
  DELETE FROM catalog_search_postings WHERE key=OLD.key AND substr(gram,1,2)<>'f:';
+ DELETE FROM catalog_search_pending WHERE key=OLD.key AND kind IN ('title','impact');
 END;
 CREATE TRIGGER IF NOT EXISTS catalog_stored_lexicon_alt_insert AFTER INSERT ON catalog_alt_titles BEGIN
- ` + insertLexemeRows(alternateLexemeRows("a.key=NEW.key AND a.title=NEW.title"), "") + rebuildStoredPostings("=NEW.key", false, false) + `
+ ` + queue("title", "NEW.key", "1") + `
 END;
 CREATE TRIGGER IF NOT EXISTS catalog_stored_lexicon_alt_delete AFTER DELETE ON catalog_alt_titles BEGIN
  DELETE FROM catalog_search_lexemes WHERE key=OLD.key AND field=3 AND name=OLD.title;
- ` + rebuildStoredPostings("=OLD.key", false, false) + `
+ ` + queue("title", "OLD.key", "1") + `
 END;
 CREATE TRIGGER IF NOT EXISTS catalog_stored_lexicon_alt_update AFTER UPDATE OF key,title ON catalog_alt_titles
  WHEN OLD.key IS NOT NEW.key OR OLD.title IS NOT NEW.title BEGIN
  DELETE FROM catalog_search_lexemes WHERE key=OLD.key AND field=3 AND name=OLD.title;
- ` + rebuildStoredPostings("=OLD.key AND OLD.key<>NEW.key", false, false) + insertLexemeRows(alternateLexemeRows("a.key=NEW.key AND a.title=NEW.title"), "") + rebuildStoredPostings("=NEW.key", false, false) + `
+ ` + queue("title", "OLD.key", "OLD.key<>NEW.key") + queue("title", "NEW.key", "1") + `
 END;
 CREATE TRIGGER IF NOT EXISTS catalog_stored_lexicon_franchise_insert AFTER INSERT ON catalog_franchises BEGIN
- ` + insertLexemeRows(franchiseLexemeRows("f.collection_id=NEW.collection_id"), "") + rebuildStoredPostings("=NEW.collection_id", true, false) + `
+ ` + queue("franchise", "NEW.collection_id", "NEW.member_count>=2") + `
 END;
 CREATE TRIGGER IF NOT EXISTS catalog_stored_lexicon_franchise_delete AFTER DELETE ON catalog_franchises BEGIN
  DELETE FROM catalog_search_lexemes WHERE key=OLD.collection_id AND field=5;
  DELETE FROM catalog_search_postings WHERE key=OLD.collection_id AND substr(gram,1,2)='f:';
+ DELETE FROM catalog_search_pending WHERE key=OLD.collection_id AND kind='franchise';
 END;
 CREATE TRIGGER IF NOT EXISTS catalog_stored_lexicon_franchise_update AFTER UPDATE OF collection_id,name,member_count ON catalog_franchises
  WHEN OLD.collection_id IS NOT NEW.collection_id OR OLD.name IS NOT NEW.name OR (OLD.member_count>=2)<>(NEW.member_count>=2)
  BEGIN
  DELETE FROM catalog_search_lexemes WHERE key=OLD.collection_id AND field=5;
- DELETE FROM catalog_search_postings WHERE key=OLD.collection_id AND OLD.collection_id<>NEW.collection_id AND substr(gram,1,2)='f:';
- ` + insertLexemeRows(franchiseLexemeRows("f.collection_id=NEW.collection_id"), "") + rebuildStoredPostings("=NEW.collection_id", true, false) + `
+ ` + queue("franchise", "OLD.collection_id", "OLD.collection_id<>NEW.collection_id") + queue("franchise", "NEW.collection_id", "1") + `
 END;
 CREATE TRIGGER IF NOT EXISTS catalog_search_franchise_member_insert AFTER INSERT ON catalog_titles
  WHEN NEW.type='movie' AND NEW.adult=0 AND NEW.collection_id>0 BEGIN
@@ -121,23 +125,71 @@ CREATE TRIGGER IF NOT EXISTS catalog_search_franchise_member_delete AFTER DELETE
 END;
 CREATE TRIGGER IF NOT EXISTS catalog_search_posting_title_impact
  AFTER UPDATE OF popularity,vote_count,year,released_ts,release_epoch,manual_type ON catalog_titles
- WHEN ` + postingSortFactsChanged() + `
+ WHEN OLD.popularity IS NOT NEW.popularity OR OLD.vote_count IS NOT NEW.vote_count OR OLD.year<>NEW.year OR
+      ` + searchPostingUndated("OLD") + "<>" + searchPostingUndated("NEW") + `
  BEGIN
- UPDATE catalog_search_postings SET band=` + searchImpactBand("NEW") + `,
- year=NEW.year,undated=` + searchPostingUndated("NEW") + ` WHERE key=NEW.key AND substr(gram,1,2)<>'f:';
+ ` + queue("impact", "NEW.key", "1") + `
 END;
 CREATE TRIGGER IF NOT EXISTS catalog_search_alias_insert AFTER INSERT ON catalog_identity_alias BEGIN
  DELETE FROM catalog_search_postings WHERE key=NEW.old_key AND substr(gram,1,2)<>'f:';
 END;
 CREATE TRIGGER IF NOT EXISTS catalog_search_alias_delete AFTER DELETE ON catalog_identity_alias BEGIN
- ` + rebuildStoredPostings("=OLD.old_key", false, false) + `
+ ` + queue("title", "OLD.old_key", "1") + `
 END;
 CREATE TRIGGER IF NOT EXISTS catalog_search_alias_update AFTER UPDATE OF old_key ON catalog_identity_alias
  WHEN OLD.old_key<>NEW.old_key BEGIN
  DELETE FROM catalog_search_postings WHERE key=NEW.old_key AND substr(gram,1,2)<>'f:';
- ` + rebuildStoredPostings("=OLD.old_key", false, false) + `
+ ` + queue("title", "OLD.old_key", "1") + `
 END;
 `
+}
+
+// Drop the r10 triggers before installing the portable versions. The
+// franchise membership and posting delete/update triggers already use
+// native SQL and don't need replacing.
+const sqliteLexiconLegacyTriggerDrops = `
+DROP TRIGGER IF EXISTS catalog_stored_lexicon_title_insert;
+DROP TRIGGER IF EXISTS catalog_stored_lexicon_title_update;
+DROP TRIGGER IF EXISTS catalog_stored_lexicon_title_delete;
+DROP TRIGGER IF EXISTS catalog_stored_lexicon_alt_insert;
+DROP TRIGGER IF EXISTS catalog_stored_lexicon_alt_delete;
+DROP TRIGGER IF EXISTS catalog_stored_lexicon_alt_update;
+DROP TRIGGER IF EXISTS catalog_stored_lexicon_franchise_insert;
+DROP TRIGGER IF EXISTS catalog_stored_lexicon_franchise_delete;
+DROP TRIGGER IF EXISTS catalog_stored_lexicon_franchise_update;
+DROP TRIGGER IF EXISTS catalog_search_posting_title_impact;
+DROP TRIGGER IF EXISTS catalog_search_alias_insert;
+DROP TRIGGER IF EXISTS catalog_search_alias_delete;
+DROP TRIGGER IF EXISTS catalog_search_alias_update;
+DROP TRIGGER IF EXISTS catalog_search_postings_insert;
+`
+
+func sqliteLexiconTempTriggers() string {
+	// All repairs consume the same durable work record. The app consumes
+	// it inside the triggering write; stock SQLite leaves it for a later
+	// search. No trigger depends on the firing order of sibling triggers.
+	const consume = `
+ DELETE FROM catalog_search_pending WHERE kind=NEW.kind AND key=NEW.key;
+END;
+`
+	impact := "(SELECT " + searchImpactBand("t") + ",t.year," + searchPostingUndated("t") + " FROM catalog_titles t WHERE t.key=OLD.key)"
+	return `
+CREATE TEMP TRIGGER IF NOT EXISTS catalog_search_pending_title AFTER DELETE ON main.catalog_search_pending
+WHEN OLD.kind='title' BEGIN
+ ` + insertLexemeRows(titleLexemeRows("t.key=OLD.key")+" UNION ALL "+alternateLexemeRows("a.key=OLD.key"), "") + rebuildStoredPostings("=OLD.key", false, false) + `
+END;
+CREATE TEMP TRIGGER IF NOT EXISTS catalog_search_pending_franchise AFTER DELETE ON main.catalog_search_pending
+WHEN OLD.kind='franchise' BEGIN
+ ` + insertLexemeRows(franchiseLexemeRows("f.collection_id=OLD.key"), "") + rebuildStoredPostings("=OLD.key", true, false) + `
+END;
+CREATE TEMP TRIGGER IF NOT EXISTS catalog_search_pending_impact AFTER DELETE ON main.catalog_search_pending
+WHEN OLD.kind='impact' BEGIN
+ UPDATE catalog_search_postings SET (band,year,undated)=` + impact + `
+ WHERE key=OLD.key AND substr(gram,1,2)<>'f:' AND (band,year,undated) IS DISTINCT FROM ` + impact + `
+ AND EXISTS(SELECT 1 FROM catalog_titles t WHERE t.key=OLD.key);
+END;
+CREATE TEMP TRIGGER IF NOT EXISTS catalog_search_pending_insert AFTER INSERT ON main.catalog_search_pending BEGIN` + consume + `
+CREATE TEMP TRIGGER IF NOT EXISTS catalog_search_pending_update AFTER UPDATE ON main.catalog_search_pending BEGIN` + consume
 }
 
 func postgresLexiconFunctions() string {

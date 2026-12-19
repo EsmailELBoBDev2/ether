@@ -358,13 +358,6 @@ CREATE TRIGGER IF NOT EXISTS catalog_search_postings_insert AFTER INSERT ON cata
   seasons=catalog_search_frequency.seasons+excluded.seasons,episodes=catalog_search_frequency.episodes+excluded.episodes,
   undated_movies=catalog_search_frequency.undated_movies+excluded.undated_movies,
   undated_shows=catalog_search_frequency.undated_shows+excluded.undated_shows;
- INSERT INTO catalog_search_spellings(signature,word)
- SELECT signature.value,substr(NEW.gram,3)
- FROM json_each(CASE WHEN substr(NEW.gram,1,2)='v:' AND length(NEW.gram) BETWEEN 5 AND 22
-  AND (SELECT documents FROM catalog_search_frequency WHERE gram=NEW.gram)=1
-  THEN ether_lexeme_signatures(substr(NEW.gram,3)) ELSE '[]' END) AS signature
- WHERE substr(NEW.gram,1,2)='v:' AND length(NEW.gram) BETWEEN 5 AND 22
- ON CONFLICT(signature,word) DO NOTHING;
 END;
 CREATE TRIGGER IF NOT EXISTS catalog_search_postings_delete AFTER DELETE ON catalog_search_postings BEGIN
  UPDATE catalog_search_frequency SET documents=documents-1,
@@ -389,6 +382,19 @@ CREATE TRIGGER IF NOT EXISTS catalog_search_postings_change_kind AFTER UPDATE OF
   undated_movies=undated_movies+CASE WHEN NEW.kind='movie' THEN NEW.undated ELSE 0 END-CASE WHEN OLD.kind='movie' THEN OLD.undated ELSE 0 END,
   undated_shows=undated_shows+CASE WHEN NEW.kind='show' THEN NEW.undated ELSE 0 END-CASE WHEN OLD.kind='show' THEN OLD.undated ELSE 0 END
  WHERE gram=NEW.gram;
+END;
+`
+
+// A frequency row is inserted only for the first posting with that gram.
+// Attaching spelling maintenance to that insertion avoids both a counter
+// lookup per posting and any ordering dependency with the frequency trigger.
+const sqliteTempSpellingTrigger = `
+CREATE TEMP TRIGGER IF NOT EXISTS catalog_search_spellings_insert AFTER INSERT ON main.catalog_search_frequency
+WHEN substr(NEW.gram,1,2)='v:' AND length(NEW.gram) BETWEEN 5 AND 22 BEGIN
+ INSERT INTO catalog_search_spellings(signature,word)
+ SELECT signature.value,substr(NEW.gram,3)
+ FROM json_each(ether_lexeme_signatures(substr(NEW.gram,3))) AS signature
+ WHERE 1 ON CONFLICT(signature,word) DO NOTHING;
 END;
 `
 

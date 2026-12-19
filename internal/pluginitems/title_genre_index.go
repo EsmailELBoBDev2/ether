@@ -30,7 +30,6 @@ func init() {
 	sqliteInsert := insertTitleGenreIndex(false, changedItem)
 	store.Register("pluginitems", version, tables+
 		"CREATE INDEX plugin_title_genres_ascii ON plugin_title_genres(lower(genre),item_ref);\n"+
-		"CREATE INDEX plugin_title_genres_unicode ON plugin_title_genres(unicode_lower(genre),item_ref) WHERE genre GLOB '"+store.SQLiteNonASCIIGlob+"';\n"+
 		insertTitleGenreIndex(false, "plugin_items i")+`
 CREATE TRIGGER plugin_title_genres_insert AFTER INSERT ON plugin_items BEGIN
 `+sqliteInsert+` END;
@@ -62,6 +61,37 @@ END;
 $$;
 CREATE TRIGGER plugin_title_genres_sync AFTER INSERT OR UPDATE OF fields,item_ref OR DELETE ON plugin_items
 FOR EACH ROW EXECUTE FUNCTION plugin_sync_title_genres();`)
+
+	// A persisted expression index using unicode_lower makes even a stock
+	// SQLite integrity_check fail. Index stored folds instead; clients
+	// without the TEMP projection can write NULL and use the read fallback.
+	const foldMigration = "plugin_title_genre_fold"
+	const nonASCII = "genre GLOB '" + store.SQLiteNonASCIIGlob + "'"
+	store.RegisterAfterVersion(foldMigration, 1, "pluginitems", version)
+	store.Register(foldMigration, 1, `
+ALTER TABLE plugin_title_genres ADD COLUMN genre_fold TEXT;
+UPDATE plugin_title_genres SET genre_fold=unicode_lower(genre) WHERE `+nonASCII+`;
+DROP INDEX IF EXISTS plugin_title_genres_unicode;
+CREATE INDEX plugin_title_genres_folded ON plugin_title_genres(genre_fold,item_ref) WHERE genre_fold IS NOT NULL;
+CREATE INDEX plugin_title_genres_unfolded ON plugin_title_genres(item_ref,genre) WHERE genre_fold IS NULL AND `+nonASCII+`;
+CREATE TRIGGER plugin_title_genres_invalidate_fold AFTER UPDATE OF genre ON plugin_title_genres
+WHEN OLD.genre IS NOT NEW.genre AND NEW.genre_fold IS NOT NULL BEGIN
+ UPDATE plugin_title_genres SET genre_fold=NULL WHERE rowid=NEW.rowid;
+END;`)
+	store.RegisterDialect(foldMigration, 1, store.Postgres, "")
+	store.RegisterSQLiteSessionSetup(func(ctx context.Context, session store.SQLiteSession) (bool, error) {
+		ready, err := session.QueryBoolContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM pragma_table_info('plugin_title_genres','main') WHERE name='genre_fold')`)
+		if err != nil || !ready {
+			return ready, err
+		}
+		err = session.ExecContext(ctx, `
+CREATE TEMP TRIGGER IF NOT EXISTS plugin_title_genres_fold_insert AFTER INSERT ON main.plugin_title_genres
+WHEN NEW.genre GLOB '`+store.SQLiteNonASCIIGlob+`' BEGIN
+ UPDATE plugin_title_genres SET genre_fold=unicode_lower(NEW.genre) WHERE rowid=NEW.rowid;
+END;`)
+		return err == nil, err
+	})
 	store.RegisterLocalTable("plugin_title_genres")
 	store.RegisterRestore("pluginitems_title_genres", func(ctx context.Context, tx *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
@@ -87,7 +117,7 @@ func insertTitleGenreIndex(pg bool, from string) string {
 
 func titleGenrePredicate(d store.Dialect, extraFields, genres []string, byItem ...bool) (string, []any) {
 	values := foldProjectionValues(genres)
-	match, bind := store.FoldInSQL(d, "g.genre", values)
+	match, bind := store.FoldShadowInSQL(d, "g.genre", "g.genre_fold", values)
 	if d == store.Postgres {
 		// The hash keeps long labels outside PostgreSQL's btree tuple.
 		// The original text predicate still resolves hash collisions.

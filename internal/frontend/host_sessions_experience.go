@@ -1080,7 +1080,7 @@ type PlaybackActivity struct {
 	Offset, Duration                                       time.Duration
 	PlayQueueItemID                                        int64
 	TranscodeID                                            string
-	StartedAt, UpdatedAt                                   time.Time
+	StartedAt, UpdatedAt, LastActionAt                     time.Time
 }
 
 // StartObservation is the evidence used by stalled-start detection.

@@ -1832,6 +1832,9 @@ type Timeline struct {
 	SourceError    bool `json:"sourceError,omitempty"`
 	// Started marks an explicit player start, including item-only reports.
 	Started bool `json:"started,omitempty"`
+	// UserAction marks an explicit viewer control command (play, pause, seek, or stop)
+	// as opposed to a periodic progress/timeline heartbeat.
+	UserAction bool `json:"userAction,omitempty"`
 	// ThroughputBps is optional client download telemetry in bits/s.
 	ThroughputBps float64 `json:"throughputBps,omitempty"`
 	// Observed track indices are presence-aware client telemetry, not proof of

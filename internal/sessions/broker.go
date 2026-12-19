@@ -2121,7 +2121,7 @@ func (b *Broker) Sessions(ctx context.Context, a frontend.SessionAccess) ([]fron
 				// stream/subtitle/control lookups right after PlaybackInfo, while
 				// excluding Idle and Stopped sessions.
 				st := livenessState.SessionLiveness(s.playID)
-				if st != core.SessionLivenessStarting && st != core.SessionLivenessPlaying && st != core.SessionLivenessPaused {
+				if st != core.SessionLivenessStarting && st != core.SessionLivenessPlaying && st != core.SessionLivenessPaused && st != core.SessionLivenessAway {
 					continue
 				}
 			} else if checkVisible {
@@ -2561,7 +2561,11 @@ func (b *Broker) recordItemTimeline(ctx context.Context, a frontend.SessionAcces
 			return err
 		}
 	}
-	if progress, ok := b.deps.Playback.(core.PlaybackTimeline); ok {
+	if progress, ok := b.deps.Playback.(interface {
+		PlaybackProgressAction(int64, string, core.RatingKey, time.Duration, string, bool)
+	}); ok {
+		progress.PlaybackProgressAction(viewer.ID, clientKey(a.Protocol, a.Device), item, t.Position, t.State, t.UserAction || t.Started)
+	} else if progress, ok := b.deps.Playback.(core.PlaybackTimeline); ok {
 		progress.PlaybackProgress(viewer.ID, clientKey(a.Protocol, a.Device), item, t.Position, t.State)
 	}
 	if b.deps.OnTimeline != nil {
@@ -2766,7 +2770,11 @@ func (b *Broker) ReportProgress(ctx context.Context, a frontend.SessionAccess, i
 			return err
 		}
 	}
-	if progress, ok := b.deps.Playback.(core.PlaybackTimeline); ok {
+	if progress, ok := b.deps.Playback.(interface {
+		PlaybackProgressAction(int64, string, core.RatingKey, time.Duration, string, bool)
+	}); ok {
+		progress.PlaybackProgressAction(viewer.ID, a.Device.ID, item, t.Position, t.State, t.UserAction || t.Started)
+	} else if progress, ok := b.deps.Playback.(core.PlaybackTimeline); ok {
 		progress.PlaybackProgress(viewer.ID, a.Device.ID, item, t.Position, t.State)
 	}
 	if b.deps.OnTimeline != nil {

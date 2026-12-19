@@ -425,14 +425,20 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		}
 		armed := s.decisionArmed(pr, 0)
 		var changed bool
+		now := s.now()
+		var becameAway bool
 		e := s.sessions.update(tid, func(e *playEntry) {
 			nextTranscodeID := ""
 			if te, ok := s.activeTranscodeForClient(user.ID, pr.ClientID, pr.SessionID, key, e.transcodeID); ok {
 				nextTranscodeID = te.id
 			}
-			changed = fresh || e.key != key || e.state != state || e.transcodeID != nextTranscodeID
+			wasAway := frontend.PausedSessionAway(e.state, e.lastActionAt, now)
+			acted := frontend.ViewerReportIsAction(e.state, !e.updatedAt.IsZero() && e.key == key, e.offset, state, offset, fresh || e.key != key)
 			if e.key != key {
-				e.startedAt = s.now()
+				e.startedAt = now
+			}
+			if acted || e.lastActionAt.IsZero() {
+				e.lastActionAt = now
 			}
 			e.user = *user
 			e.client = client
@@ -444,9 +450,17 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 			e.duration = duration
 			e.playQueueItemID = pqItem
 			e.transcodeID = nextTranscodeID
-			e.updatedAt = s.now()
+			e.updatedAt = now
+			isAway := frontend.PausedSessionAway(e.state, e.lastActionAt, now)
+			becameAway = !wasAway && isAway
+			changed = fresh || e.key != key || e.state != state || e.transcodeID != nextTranscodeID || wasAway != isAway
 		})
-		s.notifyPlaying(e, state)
+		if frontend.PausedSessionAway(e.state, e.lastActionAt, now) || s.isAwaySessionEntry(e, now) {
+			s.releaseAwayPlexTranscodes(e, tids)
+		}
+		if !s.isAwaySessionEntry(e, now) || becameAway {
+			s.notifyPlaying(e, state)
+		}
 		if changed {
 			s.cl.poke() // share starts and state changes now; positions ride the heartbeat
 		}
@@ -756,8 +770,9 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 	ctx = frontend.WithWatchOrigin(ctx, frontend.WatchOrigin{SuppressMetadataRefresh: true, Surface: "plex", SessionID: pr.SessionID, ClientID: pr.ClientID})
 	entries := s.sessionEntries(ctx)
 	sort.Slice(entries, func(i, j int) bool { return entries[i].sessionKey < entries[j].sessionKey })
+	now := s.now()
 	entries = slices.DeleteFunc(entries, func(e playEntry) bool {
-		return !e.playingSeen || (!pr.User.IsOwner && e.user.ID != pr.User.ID)
+		return !e.playingSeen || s.isAwaySessionEntry(e, now) || (!pr.User.IsOwner && e.user.ID != pr.User.ID)
 	})
 
 	// Native titles have viewer-independent stored rows. Plugin and virtual
@@ -1063,8 +1078,17 @@ func (s *Server) pauseLimitReached(tid string, key frontend.RatingKey, state str
 	if p, ok := s.pauses[tid]; ok && p.key == key {
 		since = p.since
 	}
-	if ps != nil && ps.ViewerState == "paused" && !ps.PausedAt.IsZero() && ps.PausedAt.Before(since) {
-		since = ps.PausedAt
+	if ps != nil && ps.ViewerState == "paused" {
+		anchor := ps.PausedAt
+		if ps.LastActionAt.After(anchor) {
+			anchor = ps.LastActionAt
+		}
+		if !anchor.IsZero() && anchor.Before(since) {
+			since = anchor
+		}
+		if !ps.LastActionAt.IsZero() && ps.LastActionAt.After(since) {
+			since = ps.LastActionAt
+		}
 	}
 	limit := frontend.EffectivePauseRetention(s.cfg().Server.PausedStreamRetention())
 	if !frontend.PausedPastRetention(since, now, limit) {
@@ -1192,4 +1216,44 @@ func (s *Server) setOwnerTermination(tid, reason string) {
 		s.terms = map[string]termination{}
 	}
 	s.terms[tid] = termination{reason: reason, at: s.now(), ownerKill: true}
+}
+
+func (s *Server) isAwaySessionEntry(e playEntry, now time.Time) bool {
+	if e.state != "paused" {
+		return false
+	}
+	if frontend.PausedSessionAway(e.state, e.lastActionAt, now) {
+		return true
+	}
+	if pb := s.playback(); pb != nil && e.user.ID != 0 && e.client.ClientID != "" && e.key != 0 {
+		if ps, ok := pb.SessionFor(e.user.ID, e.client.ClientID, e.key); ok && ps != nil && ps.Liveness == frontend.SessionLivenessAway {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) releaseAwayPlexTranscodes(e playEntry, extraIDs []string) {
+	tc := s.transcoder()
+	if tc == nil {
+		return
+	}
+	seen := map[string]bool{}
+	release := func(id string) {
+		if id == "" || seen[id] {
+			return
+		}
+		seen[id] = true
+		if hs, ok := tc.Session(id); ok && hs != nil {
+			if releaser, ok := hs.(frontend.AwayResourceReleaser); ok {
+				releaser.ReleaseAwayResources()
+			}
+		}
+	}
+	for _, id := range extraIDs {
+		release(id)
+	}
+	if te, ok := s.activeTranscodeForSession(e); ok && te != nil {
+		release(te.id)
+	}
 }

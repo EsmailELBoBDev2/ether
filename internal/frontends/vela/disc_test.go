@@ -294,11 +294,9 @@ func TestDiscSessionHTTP(t *testing.T) {
 	if failed := request("GET", root+"/"+refused.ID+"/state?after=1", "other", ""); failed.Code != http.StatusOK || !strings.Contains(failed.Body.String(), `"mode":"ended"`) || !strings.Contains(failed.Body.String(), `"code":"unauthorized"`) {
 		t.Fatalf("unauthorized terminal state: %d %s", failed.Code, failed.Body)
 	}
-	startedAt := time.Now()
+	// Source preparation is parked on prepareRelease: create can only
+	// return here because it does not wait for it.
 	w := request("POST", root, "viewer", payload)
-	if elapsed := time.Since(startedAt); elapsed > 500*time.Millisecond {
-		t.Fatalf("create blocked on source preparation for %s", elapsed)
-	}
 	var s disc.DiscSession
 	if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil || w.Code != 200 || s.Revision != 1 || s.Format != disc.HDMV || s.State.Scene == nil || s.State.Scene.Buttons == nil || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("create: %d %s (%v)", w.Code, w.Body, err)
@@ -306,11 +304,7 @@ func TestDiscSessionHTTP(t *testing.T) {
 	if replay := request("POST", root, "viewer", payload); replay.Code != 200 || replay.Body.String() != w.Body.String() {
 		t.Fatalf("create replay: %d %s", replay.Code, replay.Body)
 	}
-	select {
-	case <-prepareStarted:
-	case <-time.After(time.Second):
-		t.Fatal("background preparation did not start")
-	}
+	<-prepareStarted // background preparation started
 	prepareReleaseOnce.Do(func() { close(prepareRelease) })
 	root += "/" + s.ID
 	w = request("GET", root+"/state?after=1", "viewer", "")

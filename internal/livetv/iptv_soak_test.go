@@ -655,6 +655,7 @@ type soakEncoder struct {
 	tick       int64
 	samples    []soakFrameSample
 	pcmSamples int64
+	wrote      chan struct{} // closed and cleared on the next write
 }
 
 func (e *soakEncoder) Write(ctx context.Context, f transcode.RawFrame) error {
@@ -691,6 +692,10 @@ func (e *soakEncoder) WriteShared(ctx context.Context, f transcode.RawFrame) err
 		seq:  seq,
 		at:   time.Now(),
 	})
+	if e.wrote != nil {
+		close(e.wrote)
+		e.wrote = nil
+	}
 	e.mu.Unlock()
 	e.index.recordTick(tick, f.OutputTime, f.PolicyTags)
 	return nil
@@ -718,9 +723,9 @@ type soakTranscoder struct {
 
 func (t *soakTranscoder) ContinuousBudget() (float64, bool) { return 100, false }
 
-// aired reports whether the first encoder has written a live picture at or
-// past seq.
-func (t *soakTranscoder) aired(seq uint64) bool {
+// awaitHold returns once the broadcast airs a held picture: its decoded input
+// has run dry. It waits for the first encoder's writes, never on a clock.
+func (t *soakTranscoder) awaitHold(ctx context.Context) error {
 	t.mu.Lock()
 	var enc *soakEncoder
 	if len(t.encoders) > 0 {
@@ -728,16 +733,26 @@ func (t *soakTranscoder) aired(seq uint64) bool {
 	}
 	t.mu.Unlock()
 	if enc == nil {
-		return true // nothing airs before an encoder exists
+		return nil // nothing airs before an encoder exists
 	}
-	enc.mu.Lock()
-	defer enc.mu.Unlock()
-	for i := len(enc.samples) - 1; i >= 0; i-- {
-		if enc.samples[i].kind == soakKindLive {
-			return enc.samples[i].seq >= seq
+	for {
+		enc.mu.Lock()
+		holding := len(enc.samples) > 0 && enc.samples[len(enc.samples)-1].kind == soakKindHold
+		wrote := enc.wrote
+		if wrote == nil {
+			wrote = make(chan struct{})
+			enc.wrote = wrote
+		}
+		enc.mu.Unlock()
+		if holding {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-wrote:
 		}
 	}
-	return false
 }
 
 func (t *soakTranscoder) ProbeLive(ctx context.Context, input string) (*core.MediaInfo, error) {
@@ -848,8 +863,6 @@ type soakTSDecoder struct {
 	tick       int64
 	pcmPeriod  []byte
 	pcmOffset  int
-	lastSeq    uint64 // sequence of the last frame Next returned
-	haveSeq    bool
 	once       sync.Once
 }
 
@@ -897,16 +910,13 @@ func (d *soakTSDecoder) maybeInjectDecoderGap(ctx context.Context) error {
 	if !d.tc.gapTriggered.CompareAndSwap(false, true) {
 		return nil
 	}
-	// Let the frames this decoder already returned air first so the
-	// broadcast clock experiences the full scripted decoder gap without any
-	// upstream transport fault. The encoder's samples record what aired;
-	// the broadcast's own fields belong to its frame clock goroutine.
-	for d.haveSeq && !d.tc.aired(d.lastSeq) {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(10 * time.Millisecond):
-		}
+	// Start the gap once the broadcast has aired everything it can and
+	// holds its picture, so its clock experiences the full scripted decoder
+	// gap without any upstream transport fault. Waiting for this decoder's
+	// last picture to air instead would never end: while the reserve pacer
+	// stretches it keeps that picture until the next one's audio arrives.
+	if err := d.tc.awaitHold(ctx); err != nil {
+		return err
 	}
 	select {
 	case <-ctx.Done():
@@ -965,7 +975,6 @@ func (d *soakTSDecoder) Next(ctx context.Context) (transcode.RawFrame, error) {
 				d.pcmOffset = (d.pcmOffset + n) % len(d.pcmPeriod)
 			}
 			d.tick++
-			d.lastSeq, d.haveSeq = seq, true
 			return transcode.RawFrame{
 				Video:          vid,
 				PCM:            pcm,

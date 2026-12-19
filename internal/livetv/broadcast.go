@@ -1446,15 +1446,21 @@ func (b *broadcast) step(now time.Time) bool {
 					if b.current.policy != nil {
 						f.PolicyTags = []any{b.current.policy}
 					}
-					if source, ok := b.current.decoder.(interface{ Aired(transcode.RawFrame) }); ok {
-						source.Aired(f)
-					}
 					return f, true
 				default:
 					return transcode.RawFrame{}, false
 				}
 			}
 			if f, pulledNew, got := b.pacer.next(b.current, samples, tempo, pullOne); got {
+				// The pacer pulls pictures ahead of airing them while it
+				// stretches. Only a picture on air counts as aired: a reopen
+				// resumes after the last aired picture, so one still in the
+				// pacer when its input is replaced is decoded again, not lost.
+				if pulledNew {
+					if source, ok := b.current.decoder.(interface{ Aired(transcode.RawFrame) }); ok {
+						source.Aired(f)
+					}
+				}
 				b.burstReady = true
 				frame = f
 				pulledSourceFrame = pulledNew

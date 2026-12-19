@@ -276,7 +276,7 @@ func (a *App) checkRestoredIntegrity(ctx context.Context) error {
 // importRestoredDump imports a restored PostgreSQL-style dump.
 func (a *App) importRestoredDump(ctx context.Context) error {
 	if _, err := os.Stat(filepath.Join(a.opts.DataDir, backup.LogicalDumpFile)); err != nil {
-		return nil
+		return a.refuseUnfinishedRestore(ctx)
 	}
 	a.tracker.Set(startup.PhaseImporting)
 	ctx = store.WithWorkProgress(ctx, func(name string, done, total int) {
@@ -293,12 +293,28 @@ func (a *App) importRestoredDump(ctx context.Context) error {
 	if err != nil {
 		return startFail(startup.FailRestore, fmt.Errorf("database: %w", err))
 	}
+	if err := a.refuseUnfinishedRestore(ctx); err != nil {
+		return err
+	}
 	if imported {
 		a.dumpImported = true
 		a.log.Info("database: imported restored backup")
 		if a.restoreApplied() {
 			a.restored.Imported = true
 		}
+	}
+	return nil
+}
+
+// refuseUnfinishedRestore stops the start on a PostgreSQL database whose
+// restore or copy stopped part way: its tables hold only some of the rows.
+func (a *App) refuseUnfinishedRestore(ctx context.Context) error {
+	unfinished, err := store.RestoreUnfinished(ctx, a.db)
+	if err != nil {
+		return startFail(startup.FailRestore, fmt.Errorf("database: %w", err))
+	}
+	if unfinished {
+		return startFail(startup.FailRestore, fmt.Errorf("database: %w; restore the backup again, or use a new, empty database", store.ErrRestoreUnfinished))
 	}
 	return nil
 }

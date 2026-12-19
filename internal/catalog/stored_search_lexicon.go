@@ -270,7 +270,7 @@ func rebuildPostgresStoredLexiconRestore(ctx context.Context, tx *sql.Tx) error 
 	if !carriedProgress {
 		// Fill old dumps and SQLite dumps (which may have had repairs queued).
 		// Existing names keep their IDs through ON CONFLICT DO NOTHING.
-		statements = append(statements, lexemeInsertSQL("1=1", "1=1", postgresLexemeCollation))
+		statements = append(statements, insertMissingLexemeRows(lexemeRows("1=1", "1=1"), postgresLexemeCollation))
 	} else {
 		statements = append(statements, insertLexemeRows(franchiseLexemeRows("1=1"), postgresLexemeCollation))
 	}

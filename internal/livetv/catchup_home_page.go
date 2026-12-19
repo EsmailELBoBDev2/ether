@@ -67,7 +67,7 @@ func (h liveTVHost) catchUpHomePage(ctx context.Context, viewer *core.User, q fr
 		// An airing with no certification inherits the policy of the
 		// channel already admitted into archive. A certification supplied
 		// by the guide takes precedence and can tighten that policy.
-		eligible += " AND (COALESCE(" + rating + ",'')='' OR EXISTS (SELECT 1 FROM livetv_catchup_ratings r WHERE r.label=" + rating + " AND r.level>0 AND r.level<=?))"
+		eligible += " AND (COALESCE(" + rating + ",'')='' OR " + h.s.catchUpRated(ctx, dialect, rating) + ")"
 		policyArgs = append(policyArgs, int(contentrating.EnforceLevelOf(cap)))
 	}
 	args := []any{string(archive)}

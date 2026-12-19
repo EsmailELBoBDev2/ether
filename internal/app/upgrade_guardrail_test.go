@@ -46,6 +46,7 @@ const (
 	guardShows       = 600
 	guardEpisodes    = 2 // per show, in one season
 	guardPluginItems = 3000
+	guardProgrammes  = 800 // of the Live TV guide
 )
 
 // The same work may read a few more pages on a larger library: every lookup
@@ -68,6 +69,7 @@ var upgradeScanControls = []string{
 	`SELECT COUNT(*) FROM catalog_titles`,
 	`SELECT COUNT(*) FROM plugin_items WHERE summary<>'-'`,
 	`SELECT COUNT(*) FROM plugin_items`,
+	`SELECT COUNT(*) FROM livetv_programmes WHERE data<>''`,
 }
 
 func TestUpgradeWorkBeforeListeningIsConstant(t *testing.T) {
@@ -180,6 +182,8 @@ func TestOnlineUpgradeMatchesOfflineUpgrade(t *testing.T) {
 		"plugin_shelf_number_prefix_count": true,
 		"plugin_projected_text_facts":      true,
 		"plugin_title_genres":              false,
+		"livetv_guide_buckets":             true,
+		"livetv_catchup_ratings":           true,
 	} {
 		if filled && offlineRows[table] == "" {
 			t.Errorf("the fixture gives %s nothing to build", table)
@@ -371,6 +375,25 @@ func seedBeta7Library(t *testing.T, db *sql.DB, scale int) {
 			exec(member, ref(n), 1, ref(n-2))
 		}
 		exec(tally, library, "movie", "int", "budget", n, 1+n%3, strconv.Itoa(n))
+	}
+
+	// A Live TV guide. Its programmes are stored as a guide import writes
+	// them: what a migration reads of one is in its data.
+	programme := prepare(`INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data) VALUES (?,?,?,?,?)`)
+	kinds := []string{"episode", "movie", ""}
+	shelves := []string{"Sports", "News", "Kids", "Film", "Series", "Documentary"}
+	const halfHour = 30 * 60 * 1000
+	for n := 1; n <= guardProgrammes*scale; n++ {
+		text, _ := name(n)
+		data, err := json.Marshal(map[string]any{"item": map[string]any{
+			"title": text, "mediaType": kinds[n%len(kinds)], "rating": ratings[n%len(ratings)],
+			"genres": []string{shelves[n%len(shelves)], genres[n%len(genres)]},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := int64(1700000000000) + int64(n)*halfHour
+		exec(programme, "guide", fmt.Sprintf("channel-%02d", n%40), start, start+halfHour, string(data))
 	}
 	if err := tx.Commit(); err != nil {
 		t.Fatalf("seed: %v", err)

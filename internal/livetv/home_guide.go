@@ -2,9 +2,11 @@ package livetv
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,8 +15,30 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+const homeGuideComponent = "livetv_home_guide"
+
+// A guide genre as its bucket names it, and the category a genre stands for.
+const (
+	guideGenreFold     = "LOWER(TRIM(g.value))"
+	guideGenreCategory = `CASE WHEN ` + guideGenreFold + ` IN ('movie','movies','film','films') THEN 'movie'
+ WHEN ` + guideGenreFold + ` IN ('series','tv series','show') THEN 'series'
+ WHEN ` + guideGenreFold + ` IN ('sports','sport') THEN 'sports' WHEN ` + guideGenreFold + `='news' THEN 'news'
+ WHEN ` + guideGenreFold + ` IN ('kids','children','children''s','children’s') THEN 'kids' END`
+)
+
+// guideBucketMember is the condition that bucket, an SQL expression, names
+// one of the buckets the migration below writes for a programme row.
+func guideBucketMember(row, bucket string) string {
+	media := "json_extract(" + row + ".data,'$.item.mediaType')"
+	return "(" + bucket + "='all'" +
+		" OR ((" + media + ") IN ('episode','movie') AND " + bucket + "='category:'||CASE WHEN (" + media + ")='episode' THEN 'series' ELSE 'movie' END)" +
+		" OR EXISTS (SELECT 1 FROM json_each(" + row + ".data,'$.item.genres') g" +
+		" WHERE (LENGTH(TRIM(g.value)) BETWEEN 1 AND 256 AND " + bucket + "='genre:'||" + guideGenreFold + ")" +
+		" OR " + bucket + "='category:'||(" + guideGenreCategory + ")))"
+}
+
 func init() {
-	const component = "livetv_home_guide"
+	const component = homeGuideComponent
 	store.RegisterAfter(component, "livetv")
 	// SQLite rebuilds these buckets from restored programmes through its insert
 	// trigger. PostgreSQL indexes the programme rows directly.
@@ -27,11 +51,7 @@ CREATE TABLE livetv_guide_buckets (
 );
 CREATE INDEX livetv_home_bucket_time ON livetv_guide_buckets(bucket,start_ms,source_id,channel_id,end_ms);
 `
-	const genre = "LOWER(TRIM(g.value))"
-	category := `CASE WHEN ` + genre + ` IN ('movie','movies','film','films') THEN 'movie'
- WHEN ` + genre + ` IN ('series','tv series','show') THEN 'series'
- WHEN ` + genre + ` IN ('sports','sport') THEN 'sports' WHEN ` + genre + `='news' THEN 'news'
- WHEN ` + genre + ` IN ('kids','children','children''s','children’s') THEN 'kids' END`
+	const genre, category = guideGenreFold, guideGenreCategory
 	extract := func(row, from string) string {
 		prefix := row + ".source_id," + row + ".channel_id," + row + ".start_ms," + row + ".end_ms,"
 		media := "json_extract(" + row + ".data,'$.item.mediaType')"
@@ -49,11 +69,44 @@ CREATE INDEX livetv_home_bucket_time ON livetv_guide_buckets(bucket,start_ms,sou
 	}
 	const insert = "INSERT INTO livetv_guide_buckets "
 	const clear = "DELETE FROM livetv_guide_buckets WHERE source_id=OLD.source_id AND channel_id=OLD.channel_id AND start_ms=OLD.start_ms;"
-	backfill := insert + extract("p", "livetv_programmes p") + " ON CONFLICT DO NOTHING;"
 	write := insert + extract("NEW", "") + " ON CONFLICT DO NOTHING;"
-	store.RegisterDialect(component, 1, store.SQLite, schema+backfill+
-		"CREATE TRIGGER livetv_home_bucket_insert AFTER INSERT ON livetv_programmes BEGIN "+write+" END;"+
-		"CREATE TRIGGER livetv_home_bucket_update AFTER UPDATE OF data,end_ms ON livetv_programmes BEGIN "+clear+write+" END;")
+	triggers := "CREATE TRIGGER livetv_home_bucket_insert AFTER INSERT ON livetv_programmes BEGIN " + write + " END;" +
+		"CREATE TRIGGER livetv_home_bucket_update AFTER UPDATE OF data,end_ms ON livetv_programmes BEGIN " + clear + write + " END;"
+	store.RegisterDialect(component, 1, store.SQLite, schema+triggers)
+	// The table, its index and its triggers are created at once, while the
+	// table is empty. The programmes a server already holds are sorted into
+	// buckets a page at a time after it listens, so an upgrade starts in the
+	// same time whatever the size of the guide. A programme's buckets depend
+	// on that programme alone and a trigger writes them for every programme
+	// that arrives or changes, so a page only adds what is missing. Until
+	// the last page GuideShelf reads the programmes themselves.
+	store.RegisterSQLiteChunks(component, 1, func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+		if cursor == "" {
+			_, err := tx.ExecContext(ctx, schema+triggers)
+			return "0", false, err
+		}
+		after, err := strconv.ParseInt(cursor, 10, 64)
+		if err != nil {
+			return cursor, false, err
+		}
+		last, more, err := guideUpgradePageEnd(ctx, tx, after)
+		if err != nil {
+			return cursor, false, err
+		}
+		// The page appears in each of the four parts of the statement.
+		page, bounds := "(SELECT source_id,channel_id,start_ms,end_ms,data FROM livetv_programmes WHERE rowid>?) p", []any{after}
+		if more {
+			page, bounds = "(SELECT source_id,channel_id,start_ms,end_ms,data FROM livetv_programmes WHERE rowid>? AND rowid<=?) p", []any{after, last}
+		}
+		var args []any
+		for range 4 {
+			args = append(args, bounds...)
+		}
+		if _, err := tx.ExecContext(ctx, insert+extract("p", page)+" ON CONFLICT DO NOTHING", args...); err != nil {
+			return cursor, false, err
+		}
+		return strconv.FormatInt(last, 10), !more, nil
+	})
 	store.RegisterDialect(component, 1, store.Postgres, `
 CREATE OR REPLACE FUNCTION livetv_home_buckets(data TEXT) RETURNS TEXT[] LANGUAGE SQL IMMUTABLE PARALLEL SAFE AS $$
  SELECT ARRAY(
@@ -133,6 +186,23 @@ func (s *Service) GuideShelf(ctx context.Context, u *core.User, from, until time
 		WHERE livetv_home_buckets(p.data) @> ARRAY[CAST(? AS TEXT)]
 		    AND p.start_ms>=? AND p.start_ms<? AND p.end_ms>?
 		ORDER BY p.start_ms,p.source_id,p.channel_id,c.id LIMIT ?`
+	} else if sorted, err := store.Applied(ctx, s.o.DB, homeGuideComponent, 1); err != nil {
+		return nil, nil, err
+	} else if !sorted {
+		// An upgraded server is still sorting the guide it already held
+		// into buckets. Until it has finished, the buckets of a programme
+		// are worked out as its channel's programmes in the window are
+		// read, so the shelf holds the same programmes all along.
+		query = `WITH channels(id,source,guide,unused) AS (` + shelfChannelRows(dialect) + `),
+ wanted(bucket) AS (SELECT CAST(? AS TEXT)),
+ chosen AS (
+ SELECT c.id,b.source_id,b.channel_id,b.start_ms FROM channels c
+ CROSS JOIN livetv_programmes b ON b.source_id=` + guideStorageFor("c.source") + ` AND b.channel_id=c.guide
+ WHERE b.start_ms>=? AND b.start_ms<? AND b.end_ms>? AND ` + guideBucketMember("b", "(SELECT bucket FROM wanted)") + `
+ ORDER BY b.start_ms,b.source_id,b.channel_id LIMIT ?
+ ) SELECT c.id,p.data FROM chosen c JOIN livetv_programmes p
+ ON p.source_id=c.source_id AND p.channel_id=c.channel_id AND p.start_ms=c.start_ms
+ ORDER BY c.start_ms,c.id,c.source_id,c.channel_id`
 	}
 	rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.o.DB), query, args...)
 	if err != nil {

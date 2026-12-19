@@ -47,6 +47,9 @@ func (a *App) runUpgradeWork(ctx context.Context) {
 			// New tables and indexes are planned with real statistics from
 			// the next maintenance pass rather than from defaults.
 			a.catalog.WakePlannerStats()
+			// Then the indexes the database should have and lacks are
+			// rebuilt, once.
+			a.repairMissingIndexes()
 		}
 		sortPending := a.catalog.ClientSortPending()
 		if sortPending && !sortQueued && a.catalog.TierMigrationDone(ctx) {

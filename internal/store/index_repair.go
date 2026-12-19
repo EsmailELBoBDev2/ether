@@ -32,10 +32,12 @@ import (
 // RegisterIndexRule says when some of them are absent on purpose (an index
 // swap that replaces one, the idle copy of a table rebuilt beside itself).
 //
-// RunIndexRepair compares that set with the schema, one read of the catalog
-// whose cost is the number of indexes and never the size of the library,
-// once the schema has every migration, and again every hour. Each missing
-// or invalid index is rebuilt as online index work: on PostgreSQL with
+// RepairMissingIndexes compares that set with the schema, one read of the
+// catalog whose cost is the number of indexes and never the size of the
+// library, once the schema has every migration. Nothing runs it on a timer:
+// the server calls it when an online upgrade finishes, in the database
+// maintenance task and in the owner's database check. Each missing or
+// invalid index is rebuilt as online index work: on PostgreSQL with
 // CREATE INDEX CONCURRENTLY in the index-build session
 // (TryPostgresIndexBuild), on SQLite as a unit of the online work queue that
 // takes one writer turn of its own (buildIndexTurn). IndexRepair tells the
@@ -358,21 +360,23 @@ func MissingIndexes(ctx context.Context, db *sql.DB) ([]ExpectedIndex, error) {
 	return missing, nil
 }
 
-// IndexRepairStatus is what RunIndexRepair is doing, for the console.
+// IndexRepairStatus is what RepairMissingIndexes is doing, for the console.
 type IndexRepairStatus struct {
 	// Missing names the expected indexes the last check found missing and
 	// not yet rebuilt.
 	Missing []string
 	// Rebuilding is the index being built now, "" between builds.
 	Rebuilding string
-	// Failed is "name: cause" of the last build that failed. It is tried
-	// again, and the entry clears when a build succeeds.
+	// Failed is "name: cause" of the last build that failed. The next pass
+	// tries it again, and the entry clears when a build succeeds.
 	Failed string
 }
 
 type indexRepairState struct {
 	mu     sync.Mutex
 	status IndexRepairStatus
+	// running is set while a pass of RepairMissingIndexes runs.
+	running bool
 }
 
 var indexRepairs sync.Map // *sql.DB -> *indexRepairState
@@ -388,7 +392,7 @@ func (s *indexRepairState) update(change func(*IndexRepairStatus)) {
 	change(&s.status)
 }
 
-// IndexRepair is what RunIndexRepair is doing for db. It reads memory only.
+// IndexRepair is what RepairMissingIndexes is doing for db. It reads memory only.
 func IndexRepair(db *sql.DB) IndexRepairStatus {
 	v, ok := indexRepairs.Load(db)
 	if !ok {
@@ -413,65 +417,31 @@ func IndexRepair(db *sql.DB) IndexRepairStatus {
 // Pending reports whether an expected index is missing.
 func (s IndexRepairStatus) Pending() bool { return len(s.Missing) != 0 }
 
-const (
-	// indexRepairInterval is how often the schema is checked again once it
-	// has every index.
-	indexRepairInterval = time.Hour
-	// indexRepairRecheck is how soon it is checked again while indexes are
-	// missing, or while the schema is not current yet.
-	indexRepairRecheck = time.Minute
-)
-
 func indexRepairWork(name string) string { return "rebuild missing index " + name }
 
-// RunIndexRepair rebuilds the expected indexes db lacks until ctx ends: at
-// once, then every hour. A server calls it once it is listening.
-func RunIndexRepair(ctx context.Context, db *sql.DB, log *slog.Logger) {
-	if db == nil {
-		return
-	}
-	if log == nil {
-		log = slog.Default()
-	}
-	failures := 0
-	for ctx.Err() == nil {
-		wait := indexRepairInterval
-		missing, err := RepairMissingIndexes(ctx, db, log)
-		switch {
-		case ctx.Err() != nil:
-			return
-		case err != nil:
-			failures++
-			wait = onlineRetryDelay(failures)
-			log.Warn("database: missing indexes not rebuilt yet, will retry", "err", err, "in", wait)
-		case missing != 0:
-			failures = 0
-			wait = indexRepairRecheck
-		default:
-			failures = 0
-			if current, cerr := schemaCurrent(ctx, db); cerr == nil && !current {
-				wait = indexRepairRecheck
-			}
-		}
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-		}
-	}
-}
-
-// RepairMissingIndexes is one pass of RunIndexRepair: it finds the expected
-// indexes db lacks and rebuilds them. PostgreSQL builds them here, one at a
-// time; SQLite queues each as a unit of online work (ServeOnlineWork runs
-// it). It returns how many were missing.
+// RepairMissingIndexes finds the expected indexes db lacks and rebuilds
+// them. PostgreSQL builds them here, one at a time; SQLite queues each as a
+// unit of online work (ServeOnlineWork runs it). It returns how many were
+// missing. A call while a pass runs returns at once: that pass rebuilds
+// them.
 func RepairMissingIndexes(ctx context.Context, db *sql.DB, log *slog.Logger) (int, error) {
+	if db == nil {
+		return 0, nil
+	}
 	if log == nil {
 		log = slog.Default()
 	}
 	state := indexRepairOf(db)
+	state.mu.Lock()
+	if state.running {
+		// A pass runs: this call joins it.
+		n := len(state.status.Missing)
+		state.mu.Unlock()
+		return n, nil
+	}
+	state.running = true
+	state.mu.Unlock()
+	defer state.update(func(*IndexRepairStatus) { state.running = false })
 	missing, err := MissingIndexes(ctx, db)
 	if err != nil {
 		return 0, err

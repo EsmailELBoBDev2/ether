@@ -9,7 +9,7 @@ import (
 )
 
 // The catalogue's indexes that are absent on purpose at times, and the ones
-// it builds after start, for store.RunIndexRepair (index_repair.go), which
+// it builds after start, for store.RepairMissingIndexes (index_repair.go), which
 // rebuilds every other expected index a database lacks.
 
 // catalogMeta is catalog_meta's value for k, "" when there is none.

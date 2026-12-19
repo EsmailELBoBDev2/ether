@@ -46,13 +46,13 @@ type databaseHealth struct {
 	// listening. The server answers every request meanwhile.
 	Upgrade *databaseUpgrade `json:"upgrade,omitempty"`
 	// IndexRepair is set while Ether rebuilds indexes of its own that the
-	// database lacks (store.RunIndexRepair).
+	// database lacks (repairMissingIndexes).
 	IndexRepair *databaseIndexRepair `json:"indexRepair,omitempty"`
 }
 
 // databaseIndexRepair names the indexes being rebuilt: Missing is how many
 // are left, Rebuilding the one being built now ("" between builds), Failed
-// "name: cause" of the last build that failed (it is tried again).
+// "name: cause" of the last build that failed (the next pass tries it again).
 type databaseIndexRepair struct {
 	Missing    int    `json:"missing"`
 	Rebuilding string `json:"rebuilding,omitempty"`
@@ -68,13 +68,24 @@ func (a *App) databaseIndexRepair() *databaseIndexRepair {
 	return &databaseIndexRepair{Missing: len(status.Missing), Rebuilding: status.Rebuilding, Failed: status.Failed}
 }
 
-// runIndexRepair rebuilds the indexes Ether expects that the database lacks,
-// such as ones an owner dropped as unused, at start and every hour.
-func (a *App) runIndexRepair(ctx context.Context) {
+// repairMissingIndexes rebuilds, as background work, the indexes Ether
+// expects that the database lacks, such as ones an owner dropped as unused
+// (store.RepairMissingIndexes). Nothing runs it on a timer: it runs when an
+// online upgrade finishes, in the database maintenance task and in the
+// owner's database check. A call while a pass runs joins that pass.
+func (a *App) repairMissingIndexes() {
 	if a.db == nil {
 		return
 	}
-	store.RunIndexRepair(ctx, a.db, a.log.With("component", "database"))
+	a.background.Start(func(ctx context.Context) {
+		n, err := store.RepairMissingIndexes(ctx, a.db, a.log.With("component", "database"))
+		if err != nil && ctx.Err() == nil {
+			a.log.Warn("database: could not rebuild every missing index", "err", err)
+		}
+		if n != 0 || err != nil {
+			a.publishDashboard()
+		}
+	})
 }
 
 // databaseUpgrade is how far the part of an upgrade that finishes after the
@@ -258,6 +269,10 @@ func (a *App) runDatabaseCheck(ctx context.Context) {
 		return
 	}
 	a.recordIntegrity(res)
+	if res.OK {
+		// The owner's check also looks for indexes the database lacks.
+		a.repairMissingIndexes()
+	}
 }
 
 // databaseCheckState is the Check of the database status.

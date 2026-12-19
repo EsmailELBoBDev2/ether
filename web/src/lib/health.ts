@@ -1083,7 +1083,7 @@ function withIndexRepair(item: HealthItem | null, v: Record<string, unknown>): H
       level: "warn",
       statusLabel: t("Rebuilding missing indexes"),
       summary: t(
-        "Ether could not rebuild a missing database index yet. It keeps trying, and everything keeps working meanwhile.",
+        "Ether could not rebuild a missing database index yet. It tries again at the next database check, and everything keeps working meanwhile.",
       ),
       details: [failed, ...state],
       note: t("If this does not clear up, report it with the details shown here."),

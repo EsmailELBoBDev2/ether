@@ -22,7 +22,8 @@ import (
 //   - RegisterOnlineSource names an owner of durable progress. The serving
 //     loop asks each source to submit its unfinished work when it starts.
 //   - ServeOnlineWork runs what is queued, one step per background-writer
-//     transaction. The server calls it once it is listening.
+//     transaction and within the WAL budget (RunChunkTx). The server calls
+//     it once it is listening.
 //   - DrainOnlineWork runs or waits for everything queued. Tests and offline
 //     tools use it; a server never does.
 type OnlineStep func(ctx context.Context, tx *sql.Tx) (done bool, err error)
@@ -242,7 +243,10 @@ func DrainOnlineWork(ctx context.Context, db *sql.DB) error {
 
 func runOnlineStep(ctx context.Context, db *sql.DB, step OnlineStep) (bool, error) {
 	var done bool
-	err := RunBackgroundTx(ctx, db, func(tx *sql.Tx) error {
+	// A long run of steps keeps to the WAL budget: a step that leaves the
+	// WAL over it makes the next one wait, here between steps and holding
+	// nothing, until the WAL has been truncated (wal_hold.go).
+	err := RunChunkTx(ctx, db, func(tx *sql.Tx) error {
 		var err error
 		done, err = step(ctx, tx)
 		return err
@@ -250,9 +254,6 @@ func runOnlineStep(ctx context.Context, db *sql.DB, step OnlineStep) (bool, erro
 	if err != nil {
 		return false, err
 	}
-	// A long run of chunks must not leave the WAL to the next reader. The
-	// runtime checkpointer reports its own errors.
-	_ = CheckpointBulkWrite(ctx, db)
 	return done, nil
 }
 

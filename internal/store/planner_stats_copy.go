@@ -107,6 +107,9 @@ func analyzeCopy(ctx context.Context, conn *sql.Conn, path, table string) (time.
 		return 0, err
 	}
 	stats, err := scratchAnalyze(ctx, path, table, schema)
+	// The copy read the source on a connection of its own, which closes
+	// without a word: a WAL it held may be truncated now (see wal_hold.go).
+	connGate(conn).kickReclaim()
 	if err != nil {
 		return 0, err
 	}

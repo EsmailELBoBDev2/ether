@@ -261,7 +261,9 @@ func (p *sqliteConns) served(ctx context.Context, conn *sqliteConn, ok bool) (*s
 func (p *sqliteConns) ready(ctx context.Context, conn *sqliteConn) (*sqliteConn, error) {
 	conn.closeLate()
 	if err := conn.resetSession(ctx); err != nil {
-		_ = p.put(conn, false)
+		// It was idle: closing it ends no read, so it is no event for the
+		// WAL reclaimer, whose own checkout may be the one asking.
+		_ = p.takeBack(conn, false)
 		return nil, err
 	}
 	return conn, nil
@@ -301,8 +303,16 @@ func (p *sqliteConns) dropLocked() {
 }
 
 // put takes a connection back from its holder. keep says it can serve
-// another checkout; otherwise it is closed.
+// another checkout; otherwise it is closed. Whatever the connection read has
+// ended, so a WAL that reader held may be truncated now (see wal_hold.go).
 func (p *sqliteConns) put(conn *sqliteConn, keep bool) error {
+	defer p.gate.kickReclaim()
+	return p.takeBack(conn, keep)
+}
+
+// takeBack is put without the word to the WAL reclaimer. The reclaimer gives
+// its own connection back this way: its work is not a reader ending.
+func (p *sqliteConns) takeBack(conn *sqliteConn, keep bool) error {
 	now := time.Now()
 	p.mu.Lock()
 	if !keep || p.closed {
@@ -356,6 +366,7 @@ func (p *sqliteConns) isClosed() bool {
 // close ends the pool. Idle connections are closed before it returns; one
 // that is still in use is closed when its checkout is.
 func (p *sqliteConns) close() error {
+	defer p.gate.kickReclaim()
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()

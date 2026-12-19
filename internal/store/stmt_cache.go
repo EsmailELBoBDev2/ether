@@ -169,6 +169,9 @@ type stmtConn struct {
 	// itself runs.
 	txOpen  bool
 	working bool
+	// quiet marks the WAL reclaimer's own checkout: its connection going
+	// back to the pool is not a reader ending (see wal_hold.go).
+	quiet bool
 }
 
 // fileGate is the gate of the database file the checkout belongs to.
@@ -577,6 +580,10 @@ func (c *stmtConn) IsValid() bool {
 		c.returned = true
 		return false
 	}
+	// database/sql asks as it takes the connection back, so whatever the
+	// connection read has ended. On a read-only pool of a database file
+	// that may let a held WAL be truncated (see wal_hold.go).
+	c.sqliteConn.gate.kickReclaim()
 	return c.sqliteConn.valid()
 }
 
@@ -606,7 +613,11 @@ func (c *stmtConn) Close() error {
 		return nil
 	}
 	// database/sql keeps a connection it has validated; so does the pool.
-	return c.pool.put(conn, c.returned && !c.retire && conn.valid())
+	keep := c.returned && !c.retire && conn.valid()
+	if c.quiet {
+		return c.pool.takeBack(conn, keep)
+	}
+	return c.pool.put(conn, keep)
 }
 
 // retireWithCheckout closes the pool's idle connections now and this

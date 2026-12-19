@@ -3273,12 +3273,7 @@ func (s *Service) purgeKindTx(ctx context.Context, tx *sql.Tx, pluginID, kindKey
 		return err
 	}
 	for _, library := range libraries {
-		for _, table := range []string{"plugin_shelf_admission_viewer", "plugin_shelf_admission_recording_viewer"} {
-			if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE library_id=?", library); err != nil {
-				return err
-			}
-		}
-		if err := pruneShelfAdmissionRows(ctx, tx, library); err != nil {
+		if err := purgeShelfLibrary(ctx, tx, library); err != nil {
 			return err
 		}
 	}

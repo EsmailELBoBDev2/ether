@@ -43,7 +43,7 @@ func (s *Service) BrowseBatch(ctx context.Context, queries []BrowseQuery) ([]Bro
 		var done func()
 		var err error
 		ctx, done, err = s.beginCatalogueRead(ctx)
-		ctx = context.WithValue(ctx, shelfAdmissionMemoKey{}, make(map[string]shelfAdmissionRead))
+		ctx = context.WithValue(ctx, shelfAdmissionMemoKey{}, make(map[string]*shelfIndexRead))
 		if err != nil {
 			return nil, err
 		}

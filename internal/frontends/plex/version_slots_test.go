@@ -223,6 +223,7 @@ func TestCompactPlexPickerSourceFactsAndMobileManualOffers(t *testing.T) {
 }
 
 type starBlazersVariants struct {
+	testEditions
 	rs      *resolver.Service
 	choices []core.ReleaseVariant
 }
@@ -401,7 +402,12 @@ func TestPlexWatchVersionStarBlazersMenuAndSelectionAcrossClients(t *testing.T) 
 
 					pb := &fakeVariantPlayback{fakePlayback: newFakePlayback(sampleInfo), variantProtocol: core.ProtocolHTTP}
 					f.srv.setPlayback(pb)
-					f.srv.setVariants(starBlazersVariants{rs: rs, choices: []core.ReleaseVariant{vaultChoice}})
+					// The fake must itself be frontend.Editions so setVariants does not wrap
+					// it and hide ReleaseChoiceSource (production binds h.Editions, which
+					// implements both). Its src is the bare fake, as the wrapper used to
+					// be, so search-cache refill and availability stay inert here.
+					choices := []core.ReleaseVariant{vaultChoice}
+					f.srv.setVariants(starBlazersVariants{testEditions: testEditions{src: starBlazersVariants{rs: rs, choices: choices}}, rs: rs, choices: choices})
 					f.srv.setTestPolicy(testReleaseChoicePolicy{})
 
 					clientID := "sb-" + strings.ReplaceAll(strings.ToLower(client.product), " ", "-")
@@ -436,10 +442,28 @@ func TestPlexWatchVersionStarBlazersMenuAndSelectionAcrossClients(t *testing.T) 
 						t.Fatalf("got %d Media rows, want %d:\n%+v", len(detail.Media), scenario.wantCount, detail.Media)
 					}
 
+					// Where FLAC passes through, Auto keeps the uncached 1080p BluRay over
+					// the cached 1080p WEB-DL (a remux never swaps for a web file), so its
+					// row is not Ready; Quest and Samsung transcode FLAC and Auto takes the
+					// cached WEB copy.
+					bluRayAuto := scenario.hasBluRay && client.product != "Plex for Meta Quest" && client.product != "Plex for Samsung"
+
 					// 1. Auto stays first and selected; remaining rows are ordered by resolution descending.
 					if detail.Media[0].Selected != 1 || !strings.HasPrefix(detail.Media[0].Title, "Auto") ||
-						(scenario.warm && !strings.Contains(detail.Media[0].Title, "Ready")) {
+						(scenario.warm && !bluRayAuto && !strings.Contains(detail.Media[0].Title, "Ready")) {
 						t.Fatalf("Media[0] must be Auto and selected: %+v", detail.Media[0])
+					}
+					if scenario.hasBluRay {
+						wantAuto := "Auto · WEB · Ready"
+						if bluRayAuto {
+							wantAuto = "Auto · BluRay"
+							if !client.appendsRes {
+								wantAuto = "Auto · 1080p · BluRay"
+							}
+						}
+						if detail.Media[0].Title != wantAuto {
+							t.Fatalf("Media[0] title = %q, want %q: %+v", detail.Media[0].Title, wantAuto, detail.Media)
+						}
 					}
 					for i := 1; i < len(detail.Media); i++ {
 						if i > 1 {
@@ -459,7 +483,7 @@ func TestPlexWatchVersionStarBlazersMenuAndSelectionAcrossClients(t *testing.T) 
 						if strings.Contains(m.Title, "Needs download") || strings.Contains(m.Title, "Alt") || strings.Contains(m.Title, "Ready to play") {
 							t.Fatalf("Media[%d] title %q contains banned filler", i, m.Title)
 						}
-						if scenario.warm && i > 0 && strings.Contains(m.Title, "Ready") {
+						if scenario.warm && i > 0 && strings.Contains(m.Title, "Ready") && !bluRayAuto {
 							t.Fatalf("Media[%d] duplicated Ready copy or showed Ready on fetch copy: %+v", i, m)
 						}
 						if m.Bitrate == "0" || len(m.Part) != 1 || m.Part[0].Bitrate == "0" || m.Part[0].Key == "" {
@@ -480,7 +504,18 @@ func TestPlexWatchVersionStarBlazersMenuAndSelectionAcrossClients(t *testing.T) 
 						}
 					}
 
-					if scenario.hasBluRay {
+					if bluRayAuto {
+						// Auto is the BluRay; exactly one other row (the cached vault WEB copy) is Ready.
+						ready := 0
+						for _, m := range detail.Media[1:] {
+							if strings.Contains(m.Title, "Ready") {
+								ready++
+							}
+						}
+						if ready != 1 {
+							t.Fatalf("expected exactly one Ready non-Auto row (the vault WEB copy), got %+v", detail.Media)
+						}
+					} else if scenario.hasBluRay {
 						// Same-resolution 1080p rows distinguish WEB vs BluRay without "Alt".
 						if !strings.Contains(detail.Media[0].Title, "WEB") || !strings.Contains(detail.Media[2].Title, "BluRay") {
 							t.Fatalf("expected differential WEB vs BluRay source facts on 1080p rows: %+v", detail.Media)
@@ -516,6 +551,24 @@ func TestPlexWatchVersionStarBlazersMenuAndSelectionAcrossClients(t *testing.T) 
 					pin := f.srv.playIDs.pinned(ik, false, f.srv.now())
 					if len(pin.variants) != len(detail.Media) {
 						t.Fatalf("pinned %d variants, want %d", len(pin.variants), len(detail.Media))
+					}
+					if bluRayAuto {
+						wantVault := "WEB · Ready"
+						if !client.appendsRes {
+							wantVault = "1080p · WEB · Ready"
+						}
+						found := false
+						for i := 1; i < len(pin.variants); i++ {
+							if pin.variants[i].Release.GUID == rel1080Web.GUID {
+								found = true
+								if detail.Media[i].Title != wantVault {
+									t.Fatalf("vault:star1080 row Media[%d] title = %q, want %q: %+v", i, detail.Media[i].Title, wantVault, detail.Media)
+								}
+							}
+						}
+						if !found {
+							t.Fatalf("no non-Auto row carries vault:star1080: %+v", pin.variants)
+						}
 					}
 
 					decBase := "/video/:/transcode/universal/decision?path=" + url.QueryEscape(detailPath) + "&directPlay=1&directStream=1&protocol=hls"

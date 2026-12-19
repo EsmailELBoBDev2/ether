@@ -77,8 +77,7 @@ func (i *instance) searchSequence(r *http.Request, v *frontend.Viewer, token, te
 	implicitPeople := hints && len(q.Types) == 0 && len(q.UnservedTypes) == 0
 	wantPeople := (explicitPeople || implicitPeople) && !personExcluded(q) &&
 		(q.Favorite == nil || !*q.Favorite) && (!hints || queryBool(r, "IncludePeople", true))
-	ctx, cancel := frontend.SearchBudget(r.Context())
-	defer cancel()
+	ctx := r.Context()
 	includeMedia := !hints || queryBool(r, "IncludeMedia", true)
 	var liveRead <-chan []any
 	if includeMedia && !personsEndpoint && !onlyPeople {

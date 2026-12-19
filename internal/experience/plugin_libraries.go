@@ -2239,8 +2239,6 @@ const liveSearchClientWait = time.Second
 // most liveSearchClientWait after it started, ending early on a newer
 // keystroke or cancellation) and read the search once more.
 func (s *Service) searchJoiningLive(ctx context.Context, run func(context.Context) (frontend.SearchPage, bool, error)) (frontend.SearchPage, bool, error) {
-	ctx, cancel := frontend.SearchBudget(ctx)
-	defer cancel()
 	switch s.d.Protocol {
 	case "jellyfin", "emby", "plex":
 	default:

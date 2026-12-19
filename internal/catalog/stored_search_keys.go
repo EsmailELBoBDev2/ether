@@ -624,6 +624,12 @@ func renderStoredPostingRanks(arms []storedPostingArm, visible string, visibleAr
 		selectSQL := "SELECT " + key + " AS key," + name + " AS name_rank," + score + " AS score FROM catalog_search_postings p" +
 			join + " WHERE " + whereSQL
 		if !count && prefix > 0 {
+			// A range can match several names for the same title (or
+			// franchise). Spend the prefix on distinct admitted keys, so
+			// the later merge cannot shrink an otherwise full page.
+			if arm.gramEnd != "" {
+				selectSQL += " GROUP BY 1,2,3,t.popularity"
+			}
 			selectSQL += " ORDER BY score DESC,t.popularity DESC,t.key LIMIT ?"
 			args = append(args, prefix)
 		}

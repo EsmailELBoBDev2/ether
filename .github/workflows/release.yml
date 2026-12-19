@@ -43,6 +43,12 @@ on:
 # Each job requests only what it uses.
 permissions: {}
 
+# One run per tag. A re-pushed tag waits for the earlier run instead of
+# deleting the draft that run is still uploading to (#1718).
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   ci:
     name: Require successful CI for the release commit
@@ -218,7 +224,7 @@ jobs:
             --jq '.[] | select(.tag_name == $ENV.TAG) | "\(.id) \(.draft)"' > "$list"
           while read -r id draft; do
             if [ "$draft" != true ]; then
-              echo "::error::$TAG is already published (release $id). Rebuilding it would change files people have downloaded; tag a new version instead."
+              echo "::error::$TAG is already published (release $id). Rebuilding it would change files people have downloaded. If only steps after publishing failed (moving the channel, pruning), use 'Re-run failed jobs': it reruns just those and keeps this build. A new build needs a new tag."
               exit 1
             fi
           done < "$list"
@@ -308,8 +314,24 @@ jobs:
       - name: Attach DMG to the (draft) release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
           VERSION: ${{ needs.goreleaser.outputs.version }}
-        run: gh release upload "v$VERSION" "dist/Ether-$VERSION.dmg" --clobber
+        run: |
+          set -euo pipefail
+          # A published release keeps the files people downloaded. Rerunning
+          # this job after publishing would re-sign (new bytes) and replace them.
+          # shellcheck disable=SC2016 # $ENV.TAG is jq's environment lookup
+          state=$(TAG="v$VERSION" gh api --paginate "repos/$REPO/releases?per_page=100" \
+            --jq '.[] | select(.tag_name == $ENV.TAG) | .draft')
+          if [ "$state" != true ]; then
+            if [ -z "$state" ]; then
+              echo "::error::no draft release for v$VERSION; rerun the whole release"
+            else
+              echo "::error::v$VERSION is already published, or has more than one release ($(echo "$state" | tr '\n' ' ')); refusing to replace its DMG. A new build needs a new tag."
+            fi
+            exit 1
+          fi
+          gh release upload "v$VERSION" "dist/Ether-$VERSION.dmg" --clobber
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-dmg
@@ -551,9 +573,23 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
           VERSION: ${{ needs.goreleaser.outputs.version }}
         run: |
-          set -eu
+          set -euo pipefail
+          # A published release keeps the files people downloaded. Rerunning
+          # this job after publishing would re-sign (new bytes) and replace them.
+          # shellcheck disable=SC2016 # $ENV.TAG is jq's environment lookup
+          state=$(TAG="v$VERSION" gh api --paginate "repos/$REPO/releases?per_page=100" \
+            --jq '.[] | select(.tag_name == $ENV.TAG) | .draft')
+          if [ "$state" != true ]; then
+            if [ -z "$state" ]; then
+              echo "::error::no draft release for v$VERSION; rerun the whole release"
+            else
+              echo "::error::v$VERSION is already published, or has more than one release ($(echo "$state" | tr '\n' ' ')); refusing to replace its Windows files. A new build needs a new tag."
+            fi
+            exit 1
+          fi
           gh release upload "v$VERSION" \
             "dist/EtherSetup-$VERSION.exe" \
             "dist/windows/release-assets/ether_${VERSION}_windows_amd64.zip" \
@@ -741,49 +777,6 @@ jobs:
           go run ./cmd/ether-release-sign sign -in "$CHANNEL.json" -detached
           go run ./cmd/ether-release-sign verify -in "$CHANNEL.json" -sig "$CHANNEL.json.sig"
           cat "$CHANNEL.json"
-      # GoReleaser publishes only commit-specific candidate images. Public
-      # version/latest tags move here, after CI and the publication approval.
-      # They move to the digests this attempt's goreleaser pushed (from its
-      # artifacts.json), never to whatever the candidate tag holds now: the
-      # images then always match the binaries on the release page.
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Promote approved container images
-        env:
-          VERSION: ${{ needs.goreleaser.outputs.version }}
-          CHANNEL: ${{ needs.goreleaser.outputs.channel }}
-        run: |
-          set -euo pipefail
-          image=ghcr.io/braedonsaunders/ether
-          commit=$(git rev-parse HEAD)
-          meta=artifacts/goreleaser-dist/artifacts.json
-          digest() { # name type -> the one sha256 digest goreleaser pushed
-            jq -er --arg n "$1" --arg t "$2" '
-              [.[] | select(.type == $t and .name == $n) | .extra.Digest // empty]
-              | if length == 1 and (.[0] | test("^sha256:[0-9a-f]{64}$")) then .[0]
-                else error("goreleaser recorded \(length) digests for \($t) \($n)") end' "$meta"
-          }
-          for arch in amd64 arm64; do
-            src="$image@$(digest "$image:candidate-$commit-$arch" "Docker Image")"
-            echo "promoting $src"
-            docker buildx imagetools create --tag "$image:$VERSION-$arch" "$src"
-            # beta follows the newest release of any kind, so :beta users get stables too.
-            docker buildx imagetools create --tag "$image:beta-$arch" "$src"
-            if [ "$CHANNEL" = stable ]; then
-              docker buildx imagetools create --tag "$image:latest-$arch" "$src"
-            fi
-          done
-          src="$image@$(digest "$image:candidate-$commit" "Docker Manifest")"
-          echo "promoting $src"
-          docker buildx imagetools create --tag "$image:$VERSION" "$src"
-          docker buildx imagetools create --tag "$image:beta" "$src"
-          if [ "$CHANNEL" = stable ]; then
-            docker buildx imagetools create --tag "$image:latest" "$src"
-          fi
       - name: Upload update files and checksums
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -794,11 +787,29 @@ jobs:
           set -euo pipefail
           # Exactly one release for this tag, or the uploads below could
           # land on a different draft from goreleaser's.
-          count=$(gh api --paginate "repos/$REPO/releases?per_page=100" \
-            --jq "[.[] | select(.tag_name == \"v$VERSION\")] | length" | awk '{ n += $1 } END { print n + 0 }')
+          # shellcheck disable=SC2016 # $ENV.TAG is jq's environment lookup
+          state=$(TAG="v$VERSION" gh api --paginate "repos/$REPO/releases?per_page=100" \
+            --jq '.[] | select(.tag_name == $ENV.TAG) | .draft')
+          count=$(printf '%s' "$state" | grep -c . || true)
           if [ "$count" != 1 ]; then
             echo "::error::found $count releases for v$VERSION; expected exactly one"
             exit 1
+          fi
+          if [ "$state" != true ]; then
+            # Already published: this is "Re-run failed jobs" after a step
+            # past publishing failed. The release keeps its files; replacing
+            # them, even with the same bytes, briefly removes them from the
+            # page and the update feed. This attempt must have rebuilt
+            # exactly the published checksums.txt, then the later steps
+            # check everything and move the channel.
+            gh release download "v$VERSION" --pattern checksums.txt --output "$RUNNER_TEMP/published-checksums.txt" --clobber
+            if ! cmp -s checksums.txt "$RUNNER_TEMP/published-checksums.txt"; then
+              echo "::error::v$VERSION is already published with a different checksums.txt; refusing to change its files. A new build needs a new tag."
+              diff "$RUNNER_TEMP/published-checksums.txt" checksums.txt || true
+              exit 1
+            fi
+            echo "::notice::v$VERSION is already published with this checksums.txt; leaving its files as they are"
+            exit 0
           fi
 
           notes="release-notes/v$VERSION.md"
@@ -824,13 +835,16 @@ jobs:
           else
             echo "::warning::ETHER_UPDATE_PRIVATE_KEY not set — publishing WITHOUT a signed update manifest. Tray update checks will find nothing."
           fi
-      # The release stays a draft unless every downloadable file matches
-      # checksums.txt, every file is listed there, and the server binary in
-      # the archives and .deb packages is the very one the update feed (and
-      # its signed manifest) serves.
+      # The release stays a draft, and no image tag moves, unless every
+      # downloadable file matches checksums.txt, every file is listed there,
+      # and the server binary in the archives, .deb packages and Windows
+      # zips is the very one the update feed (and its signed manifest)
+      # serves. File hashes come from GitHub's own sha256 digest of each
+      # asset; only the files opened below are downloaded.
       - name: Verify every release asset against checksums.txt
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
           VERSION: ${{ needs.goreleaser.outputs.version }}
           CHANNEL: ${{ needs.goreleaser.outputs.channel }}
         run: |
@@ -838,16 +852,50 @@ jobs:
           tag="v$VERSION"
           dir="$RUNNER_TEMP/verify"
           rm -rf "$dir"
-          mkdir -p "$dir/release" "$dir/channels" "$dir/x"
+          mkdir -p "$dir/release" "$dir/x"
 
-          gh release download "$tag" --dir "$dir/release"
-          gh release view "$tag" --json assets --jq '.assets[].name' | LC_ALL=C sort > "$dir/assets.txt"
+          release_id() { # tag -> its one release id
+            # shellcheck disable=SC2016 # $ENV.TAG is jq's environment lookup
+            TAG="$1" gh api --paginate "repos/$REPO/releases?per_page=100" \
+              --jq '.[] | select(.tag_name == $ENV.TAG) | .id' > "$dir/ids.txt"
+            if [ "$(grep -c . "$dir/ids.txt" || true)" != 1 ]; then
+              echo "::error::expected exactly one release for $1, found: $(tr '\n' ' ' < "$dir/ids.txt")" >&2
+              return 1
+            fi
+            cat "$dir/ids.txt"
+          }
+          digests() { # release id -> "sha256  name" for each asset, sorted by name
+            gh api --paginate "repos/$REPO/releases/$1/assets?per_page=100" \
+              --jq '.[] | "\(.digest // "" | ltrimstr("sha256:"))  \(.name)"' |
+              LC_ALL=C sort -k2,2 > "$2"
+            missing=$(awk '$1 !~ /^[0-9a-f]{64}$/ { print $NF }' "$2")
+            if [ -n "$missing" ]; then
+              echo "::error::GitHub reports no sha256 digest for: $(echo "$missing" | tr '\n' ' ')"
+              return 1
+            fi
+          }
+          check() { # label list-of-"sha  name" against "sha  name" digests
+            bad=$(LC_ALL=C sort -k2,2 "$2" | LC_ALL=C join -1 2 -2 2 -a 1 -e MISSING -o 0,1.1,2.1 - "$3" |
+              awk '$2 != $3 { print $1 " (expected " $2 ", got " $3 ")" }')
+            if [ -n "$bad" ]; then
+              echo "::error::$1 do not match: $(echo "$bad" | tr '\n' ';')"
+              return 1
+            fi
+            echo "ok $1: $(grep -c . "$2") files"
+          }
+
+          # Assigned first: a failed $(...) inside a command's arguments
+          # would not stop the step.
+          id=$(release_id "$tag")
+          digests "$id" "$dir/page.txt"
+          awk '{ print $2 }' "$dir/page.txt" > "$dir/assets.txt"
 
           # The page holds the checksums.txt this job built.
+          gh release download "$tag" --dir "$dir/release" --pattern checksums.txt
           cmp checksums.txt "$dir/release/checksums.txt"
           # Every line matches the bytes on the page; a listed file that is
           # missing from the page fails too.
-          (cd "$dir/release" && sha256sum --strict -c checksums.txt)
+          check "release files listed in checksums.txt" checksums.txt "$dir/page.txt"
           # Every asset is listed, apart from checksums.txt itself and the
           # signed manifest copies (they are signed, and pin the binaries).
           awk '{ print $2 }' checksums.txt | LC_ALL=C sort > "$dir/listed.txt"
@@ -858,17 +906,31 @@ jobs:
             exit 1
           fi
           if [ -f "$CHANNEL.json" ]; then
-            cmp "$CHANNEL.json" "$dir/release/$CHANNEL.json"
-            cmp "$CHANNEL.json.sig" "$dir/release/$CHANNEL.json.sig"
+            sha256sum "$CHANNEL.json" "$CHANNEL.json.sig" > "$dir/manifest.txt"
+            check "signed manifest copies on the release page" "$dir/manifest.txt" "$dir/page.txt"
           fi
 
           # The channels release serves this job's update files byte for byte.
-          patterns=()
-          for f in feed/*; do patterns+=(--pattern "$(basename "$f")"); done
-          gh release download channels --dir "$dir/channels" "${patterns[@]}"
-          for f in feed/*; do
-            cmp "$f" "$dir/channels/$(basename "$f")"
+          id=$(release_id channels)
+          digests "$id" "$dir/channels.txt"
+          (cd feed && sha256sum -- *) > "$dir/feed.txt"
+          check "update files on the channels release" "$dir/feed.txt" "$dir/channels.txt"
+
+          # The binary inside each download is the update feed's binary.
+          # Only these files are downloaded, and each must be the bytes
+          # GitHub reports for it (already checked against checksums.txt).
+          need=()
+          for target in linux_amd64 linux_arm64 darwin_universal; do
+            need+=("ether_${VERSION}_${target}.tar.gz")
           done
+          for arch in amd64 arm64; do
+            need+=("ether_${VERSION}_linux_${arch}.deb" "ether_${VERSION}_windows_${arch}.zip")
+          done
+          patterns=()
+          for f in "${need[@]}"; do patterns+=(--pattern "$f"); done
+          gh release download "$tag" --dir "$dir/release" "${patterns[@]}"
+          (cd "$dir/release" && sha256sum -- "${need[@]}") > "$dir/downloaded.txt"
+          check "downloaded release files" "$dir/downloaded.txt" "$dir/page.txt"
 
           sha() { sha256sum "$1" | cut -d' ' -f1; }
           same() { # label got want
@@ -878,14 +940,21 @@ jobs:
             fi
             echo "ok $1 $2"
           }
-          for target in linux:amd64 linux:arm64 darwin:universal; do
+          for target in linux:amd64 linux:arm64 darwin:universal windows:amd64 windows:arm64; do
             os=${target%%:*} arch=${target#*:}
-            want=$(sha "feed/ether-$VERSION-$os-$arch")
+            ext=""
+            if [ "$os" = windows ]; then ext=.exe; fi
+            want=$(sha "feed/ether-$VERSION-$os-$arch$ext")
             if [ -f "$CHANNEL.json" ]; then
               signed=$(jq -er --arg o "$os" --arg a "$arch" \
                 '[.artifacts[] | select(.os == $o and .arch == $a and .kind == "binary") | .sha256] | if length == 1 then .[0] else error("want one \($o)/\($a) binary") end' \
                 "$CHANNEL.json")
               same "$CHANNEL.json $os-$arch binary" "$want" "$signed"
+            fi
+            if [ "$os" = windows ]; then
+              got=$(unzip -p "$dir/release/ether_${VERSION}_windows_${arch}.zip" ether.exe | sha256sum | cut -d' ' -f1)
+              same "ether.exe in ether_${VERSION}_windows_${arch}.zip" "$got" "$want"
+              continue
             fi
             rm -rf "$dir/x" && mkdir -p "$dir/x"
             tar -xzf "$dir/release/ether_${VERSION}_${os}_${arch}.tar.gz" -C "$dir/x" ether
@@ -897,6 +966,61 @@ jobs:
             fi
           done
           rm -rf "$dir"
+      # GoReleaser publishes only commit-specific candidate images. Public
+      # version/latest tags move here, after CI, the publication approval
+      # and the verification above, and just before the release publishes.
+      # They move to the digests this attempt's goreleaser pushed (from its
+      # artifacts.json), never to whatever the candidate tag holds now: the
+      # images then always match the binaries on the release page. All
+      # three digests resolve before any tag moves, so a missing one moves
+      # nothing. Rerunning this after a failure moves the same digests.
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Promote approved container images
+        env:
+          VERSION: ${{ needs.goreleaser.outputs.version }}
+          CHANNEL: ${{ needs.goreleaser.outputs.channel }}
+        run: |
+          set -euo pipefail
+          image=ghcr.io/braedonsaunders/ether
+          commit=$(git rev-parse HEAD)
+          meta=artifacts/goreleaser-dist/artifacts.json
+          # Pushed entries only. goreleaser v2.20.6 records a pushed arch
+          # image as "Published Docker Image" and the multi-arch manifest as
+          # "Docker Manifest", each with the registry digest in
+          # extra.Digest (internal/artifact/artifact.go, Type.String). The
+          # built-but-unpushed image ("Docker Image", same name) has no
+          # digest. dockers_v2 records its pushed images as "Docker Image"
+          # with a digest, so that type is accepted when it has one.
+          digest() { # image name -> the one sha256 digest goreleaser pushed
+            jq -er --arg n "$1" '
+              [.[] | select(.name == $n)
+                   | select(.type == "Published Docker Image" or .type == "Docker Manifest" or .type == "Docker Image")
+                   | .extra.Digest // empty | select(. != "")] | unique
+              | if length == 1 and (.[0] | test("^sha256:[0-9a-f]{64}$")) then .[0]
+                else error("goreleaser recorded \(length) pushed digests for \($n) in artifacts.json; expected one sha256 digest") end' "$meta"
+          }
+          amd64="$image@$(digest "$image:candidate-$commit-amd64")"
+          arm64="$image@$(digest "$image:candidate-$commit-arm64")"
+          multi="$image@$(digest "$image:candidate-$commit")"
+          echo "promoting amd64 $amd64"
+          echo "promoting arm64 $arm64"
+          echo "promoting multi-arch $multi"
+          promote() { # source digest, tag suffix ("" for the multi-arch tags)
+            docker buildx imagetools create --tag "$image:$VERSION$2" "$1"
+            # beta follows the newest release of any kind, so :beta users get stables too.
+            docker buildx imagetools create --tag "$image:beta$2" "$1"
+            if [ "$CHANNEL" = stable ]; then
+              docker buildx imagetools create --tag "$image:latest$2" "$1"
+            fi
+          }
+          promote "$amd64" -amd64
+          promote "$arm64" -arm64
+          promote "$multi" ""
       - name: Publish release, move the channel
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -91,6 +91,21 @@ func init() {
 	store.RegisterSQLiteApply(storedLexiconComponent, 2, ensureSQLiteStoredLexiconSchema)
 	store.RegisterSQLiteRepair(storedLexiconComponent, 2,
 		`SELECT EXISTS(SELECT 1 FROM catalog_search_pending)`, repairSQLiteStoredLexiconBatch)
+	// Version 3 replaces PostgreSQL's per-row frequency trigger with
+	// statement deltas folded once at commit. SQLite keeps its triggers.
+	store.Register(storedLexiconComponent, 3, "")
+	store.RegisterPostgresApply(storedLexiconComponent, 3, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, postgresStoredPostingFunctions())
+		return err
+	})
+	// The PostgreSQL delta queue is empty outside a transaction. Restores
+	// rebuild the frequency table directly and must not replay into it.
+	for _, table := range []string{"catalog_search_frequency_delta", "catalog_search_frequency_fold"} {
+		store.RegisterLocalTable(table)
+		store.RegisterRestore(table, func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+			return nil, nil
+		}, table)
+	}
 	store.RegisterSQLiteSessionSetup(installSQLiteStoredLexiconSession)
 	// Lexeme IDs order names within a field, including which alternate names
 	// make the search name limit. Carry those IDs and their backfill checkpoint.

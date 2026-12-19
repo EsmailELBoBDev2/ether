@@ -89,6 +89,7 @@ export function installMockBackend(): void {
     viewers: Number(params.get("viewers") ?? 0),
     opsPace: params.has("opsPace") ? Number(params.get("opsPace")) : undefined,
     damagedDatabase: params.has("damaged"),
+    upgradingDatabase: params.has("upgrading"),
     cacheFolderFallback: params.has("cacheFolderFallback"),
     windowsCache: params.has("windowsCache"),
     nasError: params.get("nasError") ?? undefined,

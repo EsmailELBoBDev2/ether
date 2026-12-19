@@ -111,9 +111,24 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 	for _, m := range chunked {
 		late[migrationVersion{m.component, m.version}] = true
 	}
-	for _, m := range pendingFor(ctx) {
+	deferred := func(m migration) ([]upgradeIndex, bool) {
 		indexes := deferredPostgresIndexes(m)
-		if len(indexes) == 0 && m.pgChunk == nil && !late[migrationVersion{m.component, m.version}] {
+		return indexes, len(indexes) != 0 || m.pgChunk != nil || late[migrationVersion{m.component, m.version}]
+	}
+	// One read tells the console how many of them this start has to see
+	// finished (UpgradeProgress). The work does not depend on it.
+	counted := map[migrationVersion]func(){}
+	if recorded, err := recordedMigrations(ctx, db); err == nil {
+		for _, m := range pendingFor(ctx) {
+			key := migrationVersion{m.component, m.version}
+			if _, ok := deferred(m); ok && !recorded[key] {
+				counted[key] = TrackUpgradeWork(primary)
+			}
+		}
+	}
+	for _, m := range pendingFor(ctx) {
+		indexes, ok := deferred(m)
+		if !ok {
 			continue
 		}
 		for ctx.Err() == nil {
@@ -142,6 +157,9 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 				return
 			case <-timer.C:
 			}
+		}
+		if recordedNow := counted[migrationVersion{m.component, m.version}]; recordedNow != nil && ctx.Err() == nil {
+			recordedNow()
 		}
 	}
 }

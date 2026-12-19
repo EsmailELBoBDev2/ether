@@ -239,6 +239,10 @@ func (a *App) runDeferredPostgresIndexes(ctx context.Context) {
 		a.catalog.RunPostgresPersonTitleRank(ctx)
 		a.catalog.RunPostgresStoredLexicon(ctx)
 	}
+	if ctx.Err() == nil {
+		// The console drops its progress line now rather than at its next poll.
+		a.publishDashboard()
+	}
 }
 
 // startupMigrationsGate defers migrations with incompatible data changes

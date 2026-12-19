@@ -472,6 +472,13 @@ func (c *Catalog) RunPostgresStoredLexicon(ctx context.Context) {
 	if store.DialectOf(c.db) != store.Postgres {
 		return
 	}
+	// A fill that has rows left is part of an upgrade the console counts.
+	var complete func()
+	defer func() {
+		if complete != nil {
+			complete()
+		}
+	}()
 	for ctx.Err() == nil {
 		filled, err := c.fillPostgresStoredLexicon(ctx)
 		if filled && err == nil {
@@ -480,6 +487,9 @@ func (c *Catalog) RunPostgresStoredLexicon(ctx context.Context) {
 			if ready {
 				return
 			}
+		}
+		if err == nil && complete == nil {
+			complete = store.TrackUpgradeWork(c.db)
 		}
 		delay := 25 * time.Millisecond
 		if err != nil && ctx.Err() == nil {

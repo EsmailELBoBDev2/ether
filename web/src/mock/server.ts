@@ -168,6 +168,8 @@ export interface FakeOptions {
   cacheFolderFallback?: boolean;
   /** Report a damaged SQLite database in the health checklist. */
   damagedDatabase?: boolean;
+  /** Report an update that is still finishing in the background. */
+  upgradingDatabase?: boolean;
   /** Start with a restore report ("restored", "failed") or a scheduled restore ("pending"). */
   restore?: string;
   /** Household audio and subtitle choices, for the Playback screen in the browser mock. */
@@ -2524,11 +2526,18 @@ export function createFakeServer(opts: FakeOptions = {}) {
         "upload-budget": uploadBudget,
         cache: { used: 87 * 1024 ** 3, budget: state.config.cache.budgetBytes },
         database: state.clustered
-          ? { clustered: true, state: "ok", reachable: true, held: 0 }
+          ? {
+              clustered: true,
+              state: "ok",
+              reachable: true,
+              held: 0,
+              upgrade: opts.upgradingDatabase ? { steps: 12, done: 3 } : undefined,
+            }
           : {
               clustered: false,
               state: "ok",
               reachable: true,
+              upgrade: opts.upgradingDatabase ? { steps: 12, done: 3 } : undefined,
               integrity: opts.damagedDatabase
                 ? {
                     ok: false,

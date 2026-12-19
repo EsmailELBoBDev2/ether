@@ -59,6 +59,8 @@ func (a *App) runUpgradeWork(ctx context.Context) {
 		if upgrading && !online.Pending() {
 			upgrading = false
 			a.log.Info("database: the upgrade finished in the background", "steps", online.Steps)
+			// The console drops its progress line now rather than at its next poll.
+			a.publishDashboard()
 			// New tables and indexes are planned with real statistics from
 			// the next maintenance pass rather than from defaults.
 			a.catalog.WakePlannerStats()

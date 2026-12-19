@@ -3,10 +3,16 @@ package app
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -132,4 +138,232 @@ func TestMissingIndexesRebuilt(t *testing.T) {
 			t.Fatalf("index %s rebuilt as %+v, was %+v", ix.Name, have[ix.Name], ix)
 		}
 	}
+}
+
+// TestMissingIndexesRebuiltOnAServerDatabase checks the repair on SQLite as
+// a server opens its database: a file, with the client sort migration left
+// to the online work queue, which builds its indexes under names of their
+// own and never records the migration. The repair used to wait for that
+// record forever and so never ran on a real server.
+func TestMissingIndexesRebuiltOnAServerDatabase(t *testing.T) {
+	if os.Getenv(store.TestPostgresEnv) != "" {
+		t.Skip("SQLite only: a PostgreSQL server records every migration it applies")
+	}
+	ctx := context.Background()
+	db := upgradedServerDatabase(t)
+	defer db.Close()
+	if current, err := store.IndexSchemaCurrent(ctx, db); err != nil || current {
+		t.Fatalf("before the client sort indexes are built, the schema is current = %v (%v); the repair would race their build", current, err)
+	}
+	if err := store.ApplyDeferredIndex(ctx, db, catalog.ClientSortMigration); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DrainOnlineWork(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if current, err := store.IndexSchemaCurrent(ctx, db); err != nil || !current {
+		t.Fatalf("a server database with every migration applied is not current (%v): the repair never runs", err)
+	}
+	if missing, err := store.MissingIndexes(ctx, db); err != nil || len(missing) != 0 {
+		t.Fatalf("fresh server database reports missing indexes %v, %v", missing, err)
+	}
+	before := indexCount(t, db, "catalog_titles")
+	if _, err := db.ExecContext(ctx, `DROP INDEX catalog_search_postings_key`); err != nil {
+		t.Fatal(err)
+	}
+	missing, err := store.MissingIndexes(ctx, db)
+	if err != nil || len(missing) != 1 || missing[0].Name != "catalog_search_postings_key" {
+		t.Fatalf("after dropping catalog_search_postings_key: missing %v, %v", missing, err)
+	}
+	if n, err := store.RepairMissingIndexes(ctx, db, quietLog()); err != nil || n != 1 {
+		t.Fatalf("repair: %d, %v", n, err)
+	}
+	if err := store.DrainOnlineWork(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if !sqliteIndexExists(t, db, "catalog_search_postings_key") {
+		t.Fatal("catalog_search_postings_key was not rebuilt")
+	}
+	// The client sort indexes live under their online names: the legacy
+	// names in the manifest are the same indexes, and none is built twice.
+	if after := indexCount(t, db, "catalog_titles"); after != before {
+		t.Fatalf("catalog_titles had %d indexes, has %d after the repair", before, after)
+	}
+	if status := store.IndexRepair(db); status.Pending() || status.Failed != "" || status.Rebuilding != "" {
+		t.Fatalf("repair status %+v", status)
+	}
+}
+
+// TestIndexesAfterStartWork runs the index work a server does after it
+// starts (the client sort indexes, the popularity rank on both of its
+// copies, the title index swap, the stored lexicon's indexes) and checks
+// that the repair then expects exactly the schema it finds: every index
+// built after start is registered (RegisterRuntimeIndex), and every index
+// dropped after start has a rule (RegisterIndexRule), or the next repair
+// would build it again.
+func TestIndexesAfterStartWork(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	var db *sql.DB
+	if os.Getenv(store.TestPostgresEnv) != "" {
+		var err error
+		if db, err = store.OpenMemory(ctx); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		db = upgradedServerDatabase(t)
+		if err := store.ApplyDeferredIndex(ctx, db, catalog.ClientSortMigration); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer db.Close()
+	d := store.DialectOf(db)
+	cat, err := catalog.New(db, nil, config.Catalog{}, quietLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cat.Close()
+	cat.RunPostgresStoredLexicon(ctx)
+
+	check := func(stage string) {
+		t.Helper()
+		if err := store.DrainOnlineWork(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+		if current, err := store.IndexSchemaCurrent(ctx, db); err != nil || !current {
+			t.Fatalf("%s: the schema is not current (%v): nothing was compared", stage, err)
+		}
+		missing, err := store.MissingIndexes(ctx, db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ix := range missing {
+			// The plugin playlist lookup is the leader's to build after
+			// start (pluginitems.ensurePlaylistIndex).
+			if d != store.Postgres || ix.Name != "plugin_item_members_by_member" {
+				t.Fatalf("%s: %s is missing; work after start dropped it without a rule saying so (store.RegisterIndexRule)", stage, ix.Name)
+			}
+		}
+		expected, err := store.ExpectedIndexes(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		known := map[string]bool{}
+		shapes := map[string]bool{}
+		for _, ix := range expected {
+			if known[ix.Name] {
+				t.Fatalf("index %s has two definitions", ix.Name)
+			}
+			known[ix.Name] = true
+			shapes[fmt.Sprint(ix.Unique, ix.Table, ix.Def)] = true
+		}
+		live, err := store.SchemaIndexManifest(ctx, db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ix := range live {
+			if !known[ix.Name] && (d == store.Postgres || !shapes[fmt.Sprint(ix.Unique, ix.Table, ix.Def)]) {
+				t.Fatalf("%s: %s (%s) was built after start but is not registered (store.RegisterRuntimeIndex)", stage, ix.Name, ix.Def)
+			}
+		}
+	}
+	check("fresh")
+	// The first rebuild makes catalog_rank_b live, the second catalog_rank_a.
+	for _, side := range []string{"b", "a"} {
+		if _, err := cat.RebuildRank(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := cat.ReplacePopularityIndexes(ctx); err != nil {
+			t.Fatal(err)
+		}
+		check("rank on " + side)
+		name := "catalog_rank_" + side + "_pop"
+		if _, err := db.ExecContext(ctx, `DROP INDEX `+name); err != nil {
+			t.Fatal(err)
+		}
+		missing, err := store.MissingIndexes(ctx, db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(missing, func(ix store.ExpectedIndex) bool { return ix.Name == name }) {
+			t.Fatalf("the live rank copy lost %s and the check did not see it: %v", name, missing)
+		}
+		if _, err := store.RepairMissingIndexes(ctx, db, quietLog()); err != nil {
+			t.Fatal(err)
+		}
+		check("rank on " + side + " repaired")
+	}
+}
+
+// TestIndexDropsStayInTheirComponent keeps every new index drop in the
+// component that created the index (store.RegisteredIndexDrops says why).
+// The drops listed here shipped before the repair existed: every node that
+// repairs indexes already knows them.
+func TestIndexDropsStayInTheirComponent(t *testing.T) {
+	shipped := map[string]bool{}
+	for _, drop := range shippedForeignIndexDrops {
+		shipped[drop] = true
+	}
+	for _, drop := range store.RegisteredIndexDrops() {
+		if len(drop.CreatedBy) == 0 || slices.Contains(drop.CreatedBy, drop.Component) {
+			continue
+		}
+		key := fmt.Sprintf("%s/%d %s", drop.Component, drop.Version, drop.Index)
+		if !shipped[key] {
+			t.Errorf("%s drops an index %v created; drop it in a new version of that component", key, drop.CreatedBy)
+		}
+	}
+}
+
+// shippedForeignIndexDrops are "component/version index" drops of an index
+// another component created, released before 0.4.2.
+var shippedForeignIndexDrops = []string{
+	"catalog_person_credit_order/1 catalog_person_title_rank_top", // v0.4.2-beta.7
+}
+
+// upgradedServerDatabase is a SQLite database a server opened and finished
+// upgrading, as a server does after it listens, but for the client sort
+// indexes: the database predates them, so the server builds them later
+// under names of their own (catalog.QueueClientSortIndexes).
+func upgradedServerDatabase(t *testing.T) *sql.DB {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+	old, _, err := store.OpenWith(store.WithMigrationCeiling(ctx, map[string]int{catalog.ClientSortMigration: 0}),
+		store.Options{DataDir: dir, Logger: quietLog(), DeferPlannerStats: true})
+	if err != nil {
+		t.Fatalf("create the database: %v", err)
+	}
+	if err := store.CheckpointFull(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db := openAsServer(t, dir)
+	if err := store.FinishUpgradeSnapshot(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.FinishOnlineUpgrade(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
+func indexCount(t *testing.T, db *sql.DB, table string) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_schema WHERE type='index' AND tbl_name=?`, table).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func sqliteIndexExists(t *testing.T, db *sql.DB, name string) bool {
+	t.Helper()
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_schema WHERE type='index' AND name=?`, name).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n == 1
 }

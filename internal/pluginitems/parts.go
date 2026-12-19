@@ -32,7 +32,7 @@ CREATE INDEX plugin_item_parts_seq ON plugin_item_parts(seq);`)
 	// The drop is a version of pluginitems, the component that created the
 	// index, so an older node of a cluster sees pluginitems ahead of it and
 	// never rebuilds it (store.RepairMissingIndexes).
-	store.RegisterPostgresIndexDrop("pluginitems", 84, "plugin_item_parts_seq")
+	store.RegisterPostgresIndexDrop("pluginitems", 90, "plugin_item_parts_seq")
 }
 
 // StoredPart is one persisted ordered part row for a plugin item, carrying a

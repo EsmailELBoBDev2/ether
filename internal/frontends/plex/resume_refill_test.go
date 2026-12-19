@@ -163,6 +163,7 @@ func newEtheLab(t *testing.T, resumed bool, remembered string, n int) *etheLab {
 	})
 	return x
 }
+
 // restart is a clean local shutdown and reopen: it preserves the database
 // (the resume row, the probe, the issued Part numbers), not the caches. The
 // search cache starts empty.

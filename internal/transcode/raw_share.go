@@ -5,6 +5,7 @@ import (
 	"context"
 	"slices"
 	"sync"
+	"sync/atomic"
 )
 
 // Decoded-input queues are the elastic part of the raw lookahead budget.
@@ -28,20 +29,34 @@ var rawShares = struct {
 	shares map[*RawShare]struct{}
 }{shares: map[*RawShare]struct{}{}}
 
+// rawShareSeconds is one second of raw pictures for every running output, at
+// each output's own picture size and frame rate. It raises the budget
+// (rawLookaheadLimit) as outputs start and lowers it as they stop.
+var rawShareSeconds, rawShareCount atomic.Int64
+
 // RawShare is one continuous output's share of the elastic pool.
 type RawShare struct {
 	members map[*RawElastic]struct{} // guarded by rawShares.mu
+	second  int64                    // one second of this output's pictures
 
 	wakeMu sync.Mutex
 	wake   chan struct{} // closed when one of this output's pictures leaves a queue
 }
 
-// NewRawShare registers a running continuous output. Close it when the output stops.
-func NewRawShare() *RawShare {
+// NewRawShare registers a running continuous output producing format. The
+// budget grows by one second of its pictures. Close it when the output stops.
+func NewRawShare(format RawFormat) *RawShare {
 	s := &RawShare{members: map[*RawElastic]struct{}{}}
+	if format.FPSDen > 0 && format.FPSNum > 0 {
+		perSecond := int64((format.FPSNum + format.FPSDen - 1) / format.FPSDen)
+		s.second = max(0, int64(format.Width)*int64(format.Height)*3/2*perSecond)
+	}
 	rawShares.mu.Lock()
 	rawShares.shares[s] = struct{}{}
+	rawShareSeconds.Add(s.second)
+	rawShareCount.Add(1)
 	rawShares.mu.Unlock()
+	rawLookaheadLimit() // log the new limit
 	return s
 }
 
@@ -51,8 +66,13 @@ func (s *RawShare) Close() {
 		return
 	}
 	rawShares.mu.Lock()
-	delete(rawShares.shares, s)
+	if _, running := rawShares.shares[s]; running {
+		delete(rawShares.shares, s)
+		rawShareSeconds.Add(-s.second)
+		rawShareCount.Add(-1)
+	}
 	rawShares.mu.Unlock()
+	rawLookaheadLimit() // log the new limit
 	s.notify()
 }
 

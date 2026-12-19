@@ -417,7 +417,7 @@ func (b *broadcast) start() {
 	if b.startupTarget > 0 {
 		b.startupUntil = time.Now().Add(20 * time.Second)
 	}
-	b.share = transcode.NewRawShare()
+	b.share = transcode.NewRawShare(b.format)
 	b.wg.Add(1)
 	go func() { defer b.wg.Done(); b.run() }()
 }

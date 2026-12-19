@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"bytes"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 
@@ -19,6 +20,15 @@ import (
 // that decoded-input queues share evenly per output (RawShare).
 var rawLookaheadBytes atomic.Int64
 
+// rawFixedBytes is the part of rawLookaheadBytes held by fixed depths and
+// guarantees: buffers every running pipeline keeps for its whole life.
+var rawFixedBytes atomic.Int64
+
+// rawLookaheadFloor is the budget with no outputs that need more.
+const rawLookaheadFloor = 384 << 20
+
+var rawLimitLogged atomic.Int64
+
 // ReserveRawLookahead returns a channel depth and a release function. Callers
 // release the reservation only after producers stop and the channel is drained.
 func ReserveRawLookahead(format RawFormat, minimum, preferred int) (int, func()) {
@@ -32,7 +42,11 @@ func ReserveRawLookahead(format RawFormat, minimum, preferred int) (int, func())
 		extra := min(int64(preferred-minimum), available/size)
 		reserved := extra * size
 		if rawLookaheadBytes.CompareAndSwap(used, used+reserved) {
-			return minimum + int(extra), sync.OnceFunc(func() { ReleaseRawLookahead(reserved) })
+			rawFixedBytes.Add(reserved)
+			return minimum + int(extra), sync.OnceFunc(func() {
+				rawFixedBytes.Add(-reserved)
+				ReleaseRawLookahead(reserved)
+			})
 		}
 	}
 }
@@ -59,8 +73,12 @@ func GuaranteeRawLookahead(size int64) func() {
 	if size <= 0 {
 		return func() {}
 	}
+	rawFixedBytes.Add(size)
 	rawLookaheadBytes.Add(size)
-	return sync.OnceFunc(func() { ReleaseRawLookahead(size) })
+	return sync.OnceFunc(func() {
+		rawFixedBytes.Add(-size)
+		ReleaseRawLookahead(size)
+	})
 }
 
 func ReleaseRawLookahead(size int64) {
@@ -69,8 +87,20 @@ func ReleaseRawLookahead(size int64) {
 	}
 }
 
+// rawLookaheadLimit scales with what the running outputs need: their fixed
+// buffers plus one second of decoded pictures each at its own format
+// (RawShare). With few or small outputs it stays at the floor, which a
+// low-memory host still caps at a sixteenth of its optional memory; it only
+// grows above that while outputs need it, and never past an eighth.
 func rawLookaheadLimit() int64 {
-	return min(384<<20, hoststat.OptionalMemoryLimit()/16)
+	optional := hoststat.OptionalMemoryLimit()
+	floor := min(rawLookaheadFloor, optional/16)
+	needed := rawFixedBytes.Load() + rawShareSeconds.Load()
+	limit := max(floor, min(optional/8, needed))
+	if rawLimitLogged.Swap(limit) != limit {
+		slog.Debug("raw lookahead limit changed", "limit", limit, "outputs", rawShareCount.Load(), "needed", needed, "fixed", rawFixedBytes.Load(), "floor", floor, "ceiling", optional/8)
+	}
+	return limit
 }
 
 // Keep enough returned pictures for bursty encoder handoffs. UHD pictures

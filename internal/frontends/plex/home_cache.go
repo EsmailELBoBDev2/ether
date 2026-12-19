@@ -469,7 +469,7 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 			}
 			availability = rev.SectionGateFallback
 			gateHard += fmt.Sprintf("|%d|%d|%q", pins, rev.SectionMembershipLoss, rev.SectionCollectionHash)
-			soft += fmt.Sprintf("|%d", rev.SectionMembership)
+			soft = strconv.FormatInt(rev.SectionMembership, 10)
 		}
 		for _, revisions := range selected {
 			gateHard += fmt.Sprintf("|%d|%d", revisions.Visibility, revisions.Revocations)

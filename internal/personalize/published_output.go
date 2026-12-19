@@ -440,6 +440,7 @@ type outputModel struct {
 	LastPlayID           int64
 	LibraryRevision      uint64
 	LibrarySource        [2]uint64
+	SharedGate           [2]string
 	CatalogRulesRevision int64
 	Generic              bool
 	Taste                outputTaste
@@ -465,6 +466,7 @@ func encodeOutputModel(v *userModel) *outputModel {
 		LastPlayID:           v.lastPlayID,
 		LibraryRevision:      v.libraryRevision,
 		LibrarySource:        encodeLibrarySource(v.librarySource),
+		SharedGate:           v.sharedGate,
 		CatalogRulesRevision: v.catalogRulesRevision,
 		Generic:              v.generic,
 		Taste:                encodeTaste(v.taste),
@@ -490,6 +492,7 @@ func decodeOutputModel(v *outputModel) *userModel {
 		lastPlayID:           v.LastPlayID,
 		libraryRevision:      v.LibraryRevision,
 		librarySource:        decodeLibrarySource(v.LibrarySource),
+		sharedGate:           v.SharedGate,
 		catalogRulesRevision: v.CatalogRulesRevision,
 		generic:              v.Generic,
 		taste:                v.Taste.restore(),

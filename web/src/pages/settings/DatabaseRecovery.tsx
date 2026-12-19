@@ -6,19 +6,48 @@ import { ErrorPanel } from "../../components/feedback";
 import { t } from "../../i18n";
 import { api, apiFetch } from "../../lib/api";
 import { formatDateTime, isPlainObject } from "../../lib/format";
-import { databaseHealth } from "../../lib/health";
+import { databaseHealth, type HealthItem } from "../../lib/health";
 import { useAsync } from "../../lib/hooks";
 
 type Status = { value: unknown };
 
+/** The database section of the server status, which the Database page reads once. */
+export function useDatabaseStatus() {
+  return useAsync((signal) => apiFetch<Status>("/status/database", { signal }), []);
+}
+
+export type DatabaseStatus = ReturnType<typeof useDatabaseStatus>;
+
+/**
+ * The database health line, and whether it says a step of an update did not
+ * work. Its details then hold what the server reported for that step.
+ */
+export function databaseStatusHealth(value: unknown): {
+  health: HealthItem | null;
+  updateStuck: boolean;
+} {
+  const health = databaseHealth(value);
+  const db = isPlainObject(value) ? value : {};
+  const upgrade = isPlainObject(db.upgrade) ? db.upgrade : {};
+  const failed = Array.isArray(upgrade.failed) ? upgrade.failed : [];
+  const updateStuck =
+    health?.level === "warn" &&
+    failed.some((line) => typeof line === "string" && health.details.includes(line));
+  return { health, updateStuck };
+}
+
 export function DatabaseRecovery() {
-  const status = useAsync((signal) => apiFetch<Status>("/status/database", { signal }), []);
+  return <DatabaseCheck status={useDatabaseStatus()} />;
+}
+
+/** The database check of the Database page, from a status the page already holds. */
+export function DatabaseCheck({ status }: { status: DatabaseStatus }) {
   const [checking, setChecking] = useState(false);
   const [checkError, setCheckError] = useState<unknown>(null);
   const value = status.data?.value;
   const db = isPlainObject(value) ? value : {};
   const integrity = isPlainObject(db.integrity) ? db.integrity : {};
-  const health = databaseHealth(value);
+  const { health, updateStuck } = databaseStatusHealth(value);
   const awaitingCheck =
     db.engine !== "postgres" && db.clustered === false && (!health || health.level === "unknown");
   const schedule = useAsync(
@@ -46,11 +75,15 @@ export function DatabaseRecovery() {
   const label =
     checking || status.loading
       ? t("Checking…")
-      : status.error || checkError || needsAttention
+      : status.error || checkError
         ? t("Needs attention")
-        : healthy && db.clustered !== true && db.engine !== "postgres"
-          ? t("Healthy")
-          : (health?.summary ?? t("Not checked"));
+        : updateStuck
+          ? (health?.statusLabel ?? t("Needs attention"))
+          : needsAttention
+            ? t("Needs attention")
+            : healthy && db.clustered !== true && db.engine !== "postgres"
+              ? t("Healthy")
+              : (health?.summary ?? t("Not checked"));
   const checkedTitle = integrity.checked
     ? `${t("Checked")}: ${formatDateTime(integrity.checked)}`
     : undefined;
@@ -106,13 +139,21 @@ export function DatabaseRecovery() {
             <Alert variant="warning">
               <AlertDescription>
                 <p className="font-medium">{health?.summary}</p>
-                {db.clustered === true
+                {db.clustered === true || updateStuck
                   ? health?.details.map((line, i) => (
-                      <p className="break-words" key={i}>
+                      <p
+                        className={
+                          updateStuck ? "break-words text-xs text-fg-muted" : "break-words"
+                        }
+                        key={i}
+                      >
                         {line}
                       </p>
                     ))
                   : null}
+                {updateStuck && health?.note ? (
+                  <p className="text-xs text-fg-subtle">{health.note}</p>
+                ) : null}
               </AlertDescription>
             </Alert>
           ) : null}

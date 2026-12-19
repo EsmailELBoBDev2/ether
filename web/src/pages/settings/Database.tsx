@@ -23,7 +23,7 @@ import { formatBytes } from "../../lib/format";
 import { useAsync, useInterval } from "../../lib/hooks";
 import { startupStatus } from "../../lib/ops";
 import { DatabaseMaintenanceTask } from "./MaintenanceSchedule";
-import { DatabaseRecovery } from "./DatabaseRecovery";
+import { DatabaseCheck, databaseStatusHealth, useDatabaseStatus } from "./DatabaseRecovery";
 
 type Phase = "connection" | "review" | "progress";
 
@@ -39,6 +39,8 @@ const initialDetails = {
 
 export function DatabaseSettings() {
   const status = useAsync(databaseApi.status, []);
+  // The database check below reads this too, so the card and the check say the same.
+  const databaseStatus = useDatabaseStatus();
   const [live, setLive] = useState<DatabaseAttempt>();
   const [open, setOpen] = useState<boolean>();
   const [phase, setPhase] = useState<Phase>();
@@ -149,6 +151,9 @@ export function DatabaseSettings() {
     );
   const health =
     data.health === "ok" ? t("Healthy") : data.health ? t("Needs attention") : t("Not reported");
+  // A step of an update that did not work reads as it does in the health drawer.
+  const checked = databaseStatusHealth(databaseStatus.data?.value);
+  const updateStuck = checked.updateStuck ? checked.health : null;
   const moveStatus =
     move?.state === "running"
       ? t("Moving to PostgreSQL · {stage}", {
@@ -183,9 +188,12 @@ export function DatabaseSettings() {
                   {data.sizeBytes == null ? t("Not reported") : formatBytes(data.sizeBytes)}
                 </span>
               </div>
-              {!running && (
-                <LevelBadge level={data.health === "ok" ? "ok" : "warn"} label={health} />
-              )}
+              {!running &&
+                (updateStuck ? (
+                  <LevelBadge level={updateStuck.level} label={updateStuck.statusLabel} />
+                ) : (
+                  <LevelBadge level={data.health === "ok" ? "ok" : "warn"} label={health} />
+                ))}
             </div>
             {moveStatus && (
               <p
@@ -229,7 +237,7 @@ export function DatabaseSettings() {
           </div>
         )}
       </SettingsSection>
-      <DatabaseRecovery />
+      <DatabaseCheck status={databaseStatus} />
       <DatabaseMaintenanceTask />
       <Drawer
         open={open ?? Boolean(move)}

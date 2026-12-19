@@ -170,6 +170,8 @@ export interface FakeOptions {
   damagedDatabase?: boolean;
   /** Report an update that is still finishing in the background. */
   upgradingDatabase?: boolean;
+  /** With upgradingDatabase: a step of that update did not work and is being tried again. */
+  upgradeStepFailed?: boolean;
   /** Start with a restore report ("restored", "failed") or a scheduled restore ("pending"). */
   restore?: string;
   /** Household audio and subtitle choices, for the Playback screen in the browser mock. */
@@ -764,6 +766,19 @@ function durationMs(w: string): number {
   if (!m) return 0;
   const n = Number(m[1]);
   return n * { d: 1, w: 7, m: 30, y: 365 }[m[2] as "d" | "w" | "m" | "y"] * 86400000;
+}
+
+/** The "upgrade" of the database status section: an update finishing in the background. */
+function databaseUpgrade(opts: FakeOptions) {
+  if (!opts.upgradingDatabase) return undefined;
+  if (!opts.upgradeStepFailed) return { steps: 12, done: 3 };
+  return {
+    steps: 12,
+    done: 3,
+    failed: [
+      "catalog_person_credit_order/1: index catalog_person_title_rank_order already exists and is not the index this migration creates",
+    ],
+  };
 }
 
 export function createFakeServer(opts: FakeOptions = {}) {
@@ -2531,13 +2546,13 @@ export function createFakeServer(opts: FakeOptions = {}) {
               state: "ok",
               reachable: true,
               held: 0,
-              upgrade: opts.upgradingDatabase ? { steps: 12, done: 3 } : undefined,
+              upgrade: databaseUpgrade(opts),
             }
           : {
               clustered: false,
               state: "ok",
               reachable: true,
-              upgrade: opts.upgradingDatabase ? { steps: 12, done: 3 } : undefined,
+              upgrade: databaseUpgrade(opts),
               integrity: opts.damagedDatabase
                 ? {
                     ok: false,

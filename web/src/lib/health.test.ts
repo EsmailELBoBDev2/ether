@@ -42,6 +42,56 @@ describe("databaseHealth while an update finishes in the background", () => {
     expect(damaged?.statusLabel).toBeUndefined();
   });
 
+  it("warns when a step of the update did not work, with what the server reported", () => {
+    const failed = ["catalog/10: index catalog_titles_episode_aired already exists"];
+    const stuck = databaseHealth({ engine: "sqlite", upgrade: { steps: 12, done: 3, failed } });
+    expect(stuck).toMatchObject({
+      id: "database",
+      level: "warn",
+      statusLabel: "Update not finished · 3 of 12",
+      href: "/maintenance/database",
+      details: failed,
+    });
+    expect(stuck?.summary).toContain("Ether keeps trying");
+    // PostgreSQL can list a step it could not count, beside what else it reports.
+    expect(
+      databaseHealth({
+        engine: "postgres",
+        reachable: true,
+        state: "ok",
+        upgrade: { steps: 0, done: 0, failed },
+      }),
+    ).toMatchObject({
+      level: "warn",
+      statusLabel: "Update not finished",
+      details: [...failed, "PostgreSQL is reachable"],
+    });
+    // A database that was never checked says less than an update that is stuck.
+    expect(
+      databaseHealth({
+        engine: "sqlite",
+        upgrade: { steps: 12, done: 3, failed },
+        integrity: { skipped: true },
+      }),
+    ).toMatchObject({ level: "warn", details: [...failed, "Not checked"] });
+  });
+
+  it("keeps the line of a damaged database over a step that did not work", () => {
+    const damaged = databaseHealth({
+      engine: "sqlite",
+      upgrade: { steps: 12, done: 3, failed: ["catalog/10: no"] },
+      integrity: { ok: false, checked: new Date().toISOString(), findings: ["page 7"] },
+    });
+    expect(damaged?.level).toBe("error");
+    expect(damaged?.statusLabel).toBeUndefined();
+  });
+
+  it("goes back to the progress line once the step works", () => {
+    expect(
+      databaseHealth({ engine: "sqlite", upgrade: { steps: 12, done: 4, failed: [] } }),
+    ).toMatchObject({ level: "ok", statusLabel: "Finishing update · 4 of 12" });
+  });
+
   it("reports nothing once the update is finished and nothing was checked", () => {
     expect(databaseHealth({ engine: "sqlite" })).toBeNull();
   });

@@ -90,6 +90,8 @@ export function installMockBackend(): void {
     opsPace: params.has("opsPace") ? Number(params.get("opsPace")) : undefined,
     damagedDatabase: params.has("damaged"),
     upgradingDatabase: params.has("upgrading"),
+    // `?upgrading=failed` previews an update with a step that did not work.
+    upgradeStepFailed: params.get("upgrading") === "failed",
     cacheFolderFallback: params.has("cacheFolderFallback"),
     windowsCache: params.has("windowsCache"),
     nasError: params.get("nasError") ?? undefined,

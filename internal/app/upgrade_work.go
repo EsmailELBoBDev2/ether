@@ -40,7 +40,10 @@ func (a *App) runUpgradeWork(ctx context.Context) {
 		if !ok {
 			return
 		}
-		if store.OnlineIndexPending(ctx, a.db) {
+		// An index whose build failed waits for its retry time, a second at
+		// first and at most a minute. The loop comes round without building
+		// until then, and the wait counts as time the index has waited.
+		if store.OnlineIndexDue(ctx, a.db) {
 			err := a.buildUpgradeIndexes(ctx, quiet, func(build context.Context) error {
 				return store.BuildOnlineIndexes(build, a.db)
 			})
@@ -50,10 +53,15 @@ func (a *App) runUpgradeWork(ctx context.Context) {
 			if err != nil {
 				if !errors.Is(err, context.Canceled) && !errors.Is(err, store.ErrWriteGateBusy) {
 					a.log.Warn("database: will retry upgrade indexes", "err", err)
+					// The console says that the update is not finishing now
+					// rather than at its next poll.
+					a.publishDashboard()
 				}
 				continue
 			}
-			starved = time.Time{}
+			if !store.OnlineIndexPending(ctx, a.db) {
+				starved = time.Time{}
+			}
 		}
 		online = store.OnlineUpgrade(ctx, a.db)
 		if upgrading && !online.Pending() {
@@ -116,6 +124,8 @@ func (a *App) serveOnlineWork(ctx context.Context) {
 	store.ServeOnlineWork(ctx, a.db, func(work string, err error) {
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, store.ErrWriteGateBusy) {
 			a.log.Warn("database: will retry online work", "work", work, "err", err)
+			// A step of an upgrade that fails shows in the console now.
+			a.publishDashboard()
 		}
 	})
 }

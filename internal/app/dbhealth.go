@@ -49,6 +49,10 @@ type databaseHealth struct {
 type databaseUpgrade struct {
 	Steps int `json:"steps"`
 	Done  int `json:"done"`
+	// Failed lists the steps that failed at their last attempt, one
+	// "component/version: cause" each. The server keeps trying them, and the
+	// upgrade does not finish while one is listed.
+	Failed []string `json:"failed,omitempty"`
 }
 
 func (a *App) databaseUpgrade() *databaseUpgrade {
@@ -57,7 +61,7 @@ func (a *App) databaseUpgrade() *databaseUpgrade {
 	if !status.Pending() {
 		return nil
 	}
-	return &databaseUpgrade{Steps: status.Steps, Done: status.Done}
+	return &databaseUpgrade{Steps: status.Steps, Done: status.Done, Failed: status.Failed}
 }
 
 func (a *App) databaseHealth() databaseHealth {

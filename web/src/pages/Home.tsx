@@ -589,11 +589,12 @@ function HealthRow({ h, fix = false }: { h: HealthItem; fix?: boolean }) {
   const more = showDetails ? "" : [explain ? "" : summary, ...h.details].filter(Boolean).join("\n");
   return (
     <li className="relative rounded-md px-2 py-1 hover:bg-surface-hover" title={more || undefined}>
-      <span className="flex items-center gap-2.5">
+      {/* A status too long to sit beside the label wraps onto its own line, on the right. */}
+      <span className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
         <StatusDot level={h.level} pulse={fix} />
         <Link
           to={h.href}
-          className="min-w-0 text-sm font-medium text-fg after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-ring/50"
+          className="min-w-0 text-sm font-medium text-fg [overflow-wrap:anywhere] after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-ring/50"
         >
           {h.label}
         </Link>
@@ -605,7 +606,12 @@ function HealthRow({ h, fix = false }: { h: HealthItem; fix?: boolean }) {
             />
           ) : null}
         </span>
-        <span className={cn("shrink-0 text-xs font-medium", LEVEL_TONE[h.level])}>
+        <span
+          className={cn(
+            "ml-auto max-w-full shrink-0 text-right text-xs font-medium",
+            LEVEL_TONE[h.level],
+          )}
+        >
           {statusText}
         </span>
       </span>

@@ -14,7 +14,13 @@ import (
 // unrecorded when it started, and the fills a component reports with
 // TrackUpgradeWork. SQLite keeps no tally. The steps of its online upgrade
 // are the parts.
-type upgradeTally struct{ steps, done atomic.Int64 }
+type upgradeTally struct {
+	steps, done atomic.Int64
+	// failed is what the migration RunDeferredPostgresIndexes is finishing
+	// failed with at its last attempt, "component/version: cause". It is nil
+	// while that migration has not failed.
+	failed atomic.Pointer[string]
+}
 
 var upgradeTallies sync.Map // weak.Pointer[sql.DB] -> *upgradeTally
 
@@ -50,7 +56,11 @@ func UpgradeProgress(ctx context.Context, db *sql.DB) OnlineUpgradeStatus {
 	tally := v.(*upgradeTally)
 	// A part is counted before it can finish, so done is read first.
 	done := tally.done.Load()
-	return OnlineUpgradeStatus{Steps: int(tally.steps.Load()), Done: int(done)}
+	status := OnlineUpgradeStatus{Steps: int(tally.steps.Load()), Done: int(done)}
+	if failed := tally.failed.Load(); failed != nil {
+		status.Failed = []string{*failed}
+	}
+	return status
 }
 
 // TrackUpgradeWork counts one more part of db's upgrade that is finishing

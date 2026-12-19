@@ -35,11 +35,24 @@ type OnlineSource func(ctx context.Context, db *sql.DB) error
 // is never dropped: its progress is durable and only a step can finish it.
 const onlineRetryCap = time.Minute
 
+// onlineRetryDelay is how long work waits for its next attempt after that
+// many failures in a row: a second, then twice as long each time, up to
+// onlineRetryCap.
+func onlineRetryDelay(failures int) time.Duration {
+	if failures < 7 {
+		return time.Second << (max(failures, 1) - 1)
+	}
+	return onlineRetryCap
+}
+
 type onlineWork struct {
-	mu      sync.Mutex
-	order   []string
-	steps   map[string]OnlineStep
-	failed  map[string]int
+	mu     sync.Mutex
+	order  []string
+	steps  map[string]OnlineStep
+	failed map[string]int
+	// failure is what the last attempt of a unit failed with. It is cleared
+	// by the first attempt that succeeds.
+	failure map[string]error
 	retryAt map[string]time.Time
 	running string
 	again   bool
@@ -64,10 +77,25 @@ func onlineWorkOf(db *sql.DB) *onlineWork {
 		return w.(*onlineWork)
 	}
 	w, _ := onlineWorks.LoadOrStore(db, &onlineWork{
-		steps: make(map[string]OnlineStep), failed: make(map[string]int), retryAt: make(map[string]time.Time),
-		wake: make(chan struct{}, 1), changed: make(chan struct{}),
+		steps: make(map[string]OnlineStep), failed: make(map[string]int), failure: make(map[string]error),
+		retryAt: make(map[string]time.Time),
+		wake:    make(chan struct{}, 1), changed: make(chan struct{}),
 	})
 	return w.(*onlineWork)
+}
+
+// onlineFailure is what the last attempt of the unit named key failed with.
+// It is nil when that attempt succeeded and when nothing is queued under the
+// name. It reads memory only and queues nothing.
+func onlineFailure(db *sql.DB, key string) error {
+	v, ok := onlineWorks.Load(db)
+	if !ok {
+		return nil
+	}
+	w := v.(*onlineWork)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.failure[key]
 }
 
 // RegisterOnlineSource adds a source of unfinished work. Call it from init.
@@ -260,18 +288,17 @@ func (w *onlineWork) finish(key string, done bool, err error) {
 	switch {
 	case err != nil:
 		w.failed[key]++
-		delay := onlineRetryCap
-		if n := w.failed[key]; n < 7 {
-			delay = time.Second << (n - 1)
-		}
-		w.retryAt[key] = time.Now().Add(delay)
+		w.failure[key] = err
+		w.retryAt[key] = time.Now().Add(onlineRetryDelay(w.failed[key]))
 		w.order = append(w.order, key)
 	case !done || w.again:
 		delete(w.failed, key)
+		delete(w.failure, key)
 		delete(w.retryAt, key)
 		w.order = append(w.order, key)
 	default:
 		delete(w.failed, key)
+		delete(w.failure, key)
 		delete(w.retryAt, key)
 		delete(w.steps, key)
 	}

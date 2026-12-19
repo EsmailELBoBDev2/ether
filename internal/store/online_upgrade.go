@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"weak"
 )
 
@@ -23,19 +24,36 @@ import (
 //   - A chunked migration (RegisterSQLiteChunks) runs its first chunk, the
 //     one that installs its schema, and leaves the backfill to the online
 //     work queue: one chunk per background-writer turn, behind every
-//     foreground writer. Backfills that do not wait for one another take
-//     turns, so a short one is finished long before a long one.
+//     foreground writer. Each backfill is a unit of that queue of its own.
+//     Those that do not wait for one another take turns, so a short one is
+//     finished long before a long one.
 //   - A migration that only creates or drops plain indexes is built on the
 //     upgrade-index path, one index per interruptible writer turn.
 //   - A migration that follows a deferred one (same component, or a component
 //     registered after it) waits for it and is then applied in its place.
 //
 // A deferred migration is recorded in schema_migrations only when its work
-// is complete. The ledger and the cursors in schema_migration_progress are
-// the whole durable state: every start rebuilds the same plan from them, and
-// an offline Migrate finishes the same work inline. Code that reads what a
-// deferred migration builds asks Applied first and, until it says yes, serves
-// from the structures the previous release used.
+// is complete. The ledger, the cursors in schema_migration_progress and, for
+// an index-only migration, the indexes the schema holds are the whole durable
+// state: every start rebuilds the same plan from them, and an offline Migrate
+// finishes the same work inline. Code that reads what a deferred migration
+// builds asks Applied first and, until it says yes, serves from the
+// structures the previous release used.
+//
+// A deferred migration can fail after the server listens. Then:
+//
+//   - It is not recorded, and what the failed turn wrote is undone with its
+//     transaction. Chunks and indexes committed by earlier turns stay; the
+//     cursor and the schema say where to continue.
+//   - It is tried again: a second later, then twice as long after each
+//     failure in a row, up to a minute (onlineRetryDelay), for as long as the
+//     server runs. Nothing gives up on it.
+//   - Every failure is reported to the server's log by the loop that ran it,
+//     and OnlineUpgrade lists it (Failed) until an attempt succeeds, so the
+//     console can say that the upgrade is not finishing.
+//   - Applied stays false, so its readers stay on what the previous release
+//     used, and the steps that wait for it (needs) do not start. Steps that
+//     never depended on it carry on.
 //
 // A new migration must keep to this. Work that follows the size of a table
 // belongs in chunks after the first, or in an index-only migration. The
@@ -57,6 +75,9 @@ type onlineIndexOp struct {
 	sql    string
 	drop   bool
 	strict bool // the original statement fails when already applied
+	// shape is what a created index is built on (indexShape). It tells the
+	// index of this migration from another one that has its name.
+	shape string
 }
 
 type onlineStep struct {
@@ -66,10 +87,15 @@ type onlineStep struct {
 	needs []*onlineStep
 	// The fields below are guarded by onlineUpgrade.mu.
 	finished bool
-	next     int          // first index operation not yet known to be done
 	want     *SQLiteIndex // an index the backfill asked for before it continues
 	chunks   int
 	maxRows  int64
+	// An index build that failed: how often in a row, with what, and when it
+	// is next due. The online work queue keeps the same for the chunks and
+	// held migrations it runs.
+	failures int
+	failure  string
+	retryAt  time.Time
 }
 
 type onlineRepair struct {
@@ -85,7 +111,6 @@ type onlineUpgrade struct {
 
 	mu      sync.Mutex
 	steps   []*onlineStep
-	turn    int // the step the next chunk is looked for at
 	repairs []*onlineRepair
 	working string
 }
@@ -176,18 +201,23 @@ func onlineIndexOps(m migration) []onlineIndexOp {
 	for _, statement := range sqlStatements(m.sqlFor(SQLite)) {
 		var op onlineIndexOp
 		if match := onlineCreateIndex.FindStringSubmatch(statement); match != nil {
-			op = onlineIndexOp{name: match[2], sql: "CREATE INDEX IF NOT EXISTS " + match[2] + " " + match[3], strict: match[1] == ""}
+			op = onlineIndexOp{
+				name: match[2], sql: "CREATE INDEX IF NOT EXISTS " + match[2] + " " + match[3],
+				strict: match[1] == "", shape: indexShape(match[3]),
+			}
 		} else if match := onlineDropIndex.FindStringSubmatch(statement); match != nil {
 			op = onlineIndexOp{name: match[2], sql: "DROP INDEX IF EXISTS " + match[2], drop: true, strict: match[1] == ""}
 		} else {
 			return nil
 		}
 		// Dropping and creating one name cannot be told apart from a
-		// half-finished run by looking at the schema.
-		if seen[op.name] {
+		// half-finished run by looking at the schema. SQLite compares the
+		// names of indexes without regard to case.
+		key := strings.ToLower(op.name)
+		if seen[key] {
 			return nil
 		}
-		seen[op.name] = true
+		seen[key] = true
 		ops = append(ops, op)
 	}
 	return ops
@@ -199,18 +229,137 @@ func sqliteIndexExists(ctx context.Context, q queryer, name string) (bool, error
 	return exists, err
 }
 
-// partlyApplied reports whether an index-only migration's own statements
-// would fail because an interrupted online build already ran some of them.
-func partlyApplied(ctx context.Context, q queryer, ops []onlineIndexOp) (bool, error) {
-	for _, op := range ops {
-		if !op.strict {
+func isSQLSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'
+}
+
+// indexShape is the part of a CREATE INDEX statement that says what the
+// index is built on, from ON to its end, without its comments and its
+// layout. Literals and quoted names are kept as written. Two statements of
+// the same shape create the same index.
+func indexShape(on string) string {
+	var out strings.Builder
+	gap := false
+	write := func(text string) {
+		if gap && out.Len() != 0 {
+			out.WriteByte(' ')
+		}
+		gap = false
+		out.WriteString(text)
+	}
+	for _, part := range splitSQL(on) {
+		if !part.code {
+			if strings.HasPrefix(part.text, "--") || strings.HasPrefix(part.text, "/*") {
+				gap = true
+			} else {
+				write(part.text)
+			}
 			continue
 		}
-		exists, err := sqliteIndexExists(ctx, q, op.name)
-		if err != nil {
-			return false, err
+		start := -1
+		for i := 0; i <= len(part.text); i++ {
+			if i < len(part.text) && !isSQLSpace(part.text[i]) {
+				if start < 0 {
+					start = i
+				}
+				continue
+			}
+			if start >= 0 {
+				write(part.text[start:i])
+				start = -1
+			}
+			if i < len(part.text) {
+				gap = true
+			}
 		}
-		if exists != op.drop {
+	}
+	return out.String()
+}
+
+// storedIndexShape is the shape of the plain index a statement kept in
+// sqlite_schema defines. ok is false for anything else, a unique index
+// included. SQLite keeps the text of a CREATE INDEX from the name of the
+// index to the end of the statement, so the index a migration built has the
+// shape of the migration's own statement, whether an online build ran the
+// rewritten statement or an offline upgrade ran the script.
+func storedIndexShape(statement string) (shape string, ok bool) {
+	pieces := sqlStatements(statement)
+	if len(pieces) != 1 {
+		return "", false
+	}
+	match := onlineCreateIndex.FindStringSubmatch(pieces[0])
+	if match == nil {
+		return "", false
+	}
+	return indexShape(match[3]), true
+}
+
+// indexOpsDone reports, for each statement of an index-only migration,
+// whether the schema already holds its result: the index it creates exists
+// as the statement defines it, the index it drops is gone. An interrupted
+// online build leaves a migration partly that way, and an online build and an
+// offline upgrade both continue from there. The schema is the cursor of an
+// index-only migration.
+//
+// A name alone proves nothing. An index of that name that is built on
+// something else is not this migration's index, whoever created it, and the
+// statement that creates it fails as it does when SQLite runs it. That error
+// is returned for the whole migration, so none of its statements runs beside
+// an index that is not its own. A statement written with IF NOT EXISTS takes
+// what it finds, as it always has.
+func indexOpsDone(ctx context.Context, q queryer, ops []onlineIndexOp) ([]bool, error) {
+	names := make([]any, len(ops))
+	for i, op := range ops {
+		names[i] = op.name
+	}
+	// SQLite compares the names of indexes without regard to case.
+	rows, err := q.QueryContext(ctx, `SELECT name, COALESCE(sql,'') FROM main.sqlite_schema
+		WHERE type='index' AND name COLLATE NOCASE IN (`+Placeholders(len(names))+`)`, names...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	stored := make(map[string]string, len(ops))
+	for rows.Next() {
+		var name, statement string
+		if err := rows.Scan(&name, &statement); err != nil {
+			return nil, err
+		}
+		stored[strings.ToLower(name)] = statement
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	done := make([]bool, len(ops))
+	for i, op := range ops {
+		statement, exists := stored[strings.ToLower(op.name)]
+		switch {
+		case op.drop:
+			done[i] = !exists
+		case !exists:
+		case !op.strict:
+			done[i] = true
+		default:
+			if shape, ok := storedIndexShape(statement); !ok || shape != op.shape {
+				return nil, fmt.Errorf("index %s already exists and is not the index this migration creates", op.name)
+			}
+			done[i] = true
+		}
+	}
+	return done, nil
+}
+
+// partlyApplied reports whether an index-only migration's own statements
+// would fail because an interrupted online build already ran some of them.
+// It fails when one of them would fail for another reason: an index that is
+// not the migration's has one of its names.
+func partlyApplied(ctx context.Context, q queryer, ops []onlineIndexOp) (bool, error) {
+	done, err := indexOpsDone(ctx, q, ops)
+	if err != nil {
+		return false, err
+	}
+	for i, op := range ops {
+		if op.strict && done[i] {
 			return true, nil
 		}
 	}
@@ -356,6 +505,17 @@ func (p *onlineUpgrade) admit(ctx context.Context, db *sql.DB, m migration, late
 		if !blocked && namedLater(ops, later) {
 			return false, nil
 		}
+		// With no step to wait for, what its statements will find is known
+		// now. An index that is not the migration's under one of its names
+		// fails it here, before the server listens, as it fails an offline
+		// upgrade; reading the schema costs the same on any library. A step
+		// that waits for earlier ones is checked when its turn comes, since
+		// they may still change what is there.
+		if len(needs) == 0 {
+			if _, err := indexOpsDone(ctx, db, ops); err != nil {
+				return false, err
+			}
+		}
 		step.kind, step.ops = onlineIndexes, ops
 	case blocked:
 		step.kind = onlineHeld
@@ -394,41 +554,44 @@ func (s *onlineStep) ready() bool {
 	return true
 }
 
-// runnable is the next backfill or held migration that can make progress
-// now. A step waits for the earlier steps it was registered after (needs).
-// The others take turns, a chunk each: a backfill of a few chunks is not kept
-// waiting for one of thousands, and what reads around it until it is recorded
-// (Applied) does so for minutes rather than for the whole upgrade.
-func (p *onlineUpgrade) runnable() *onlineStep {
+// runnable reports whether a backfill or a held migration can make progress
+// now. A step waits for the earlier steps it was registered after (needs) and
+// for an index it asked for. The caller holds onlineUpgrade.mu.
+func (s *onlineStep) runnable() bool {
+	return !s.finished && s.kind != onlineIndexes && s.want == nil && s.ready()
+}
+
+// startable lists the backfills and held migrations that can make progress
+// now.
+func (p *onlineUpgrade) startable() []*onlineStep {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.gate.snapshotFenced() {
 		return nil
 	}
-	for i := range p.steps {
-		s := p.steps[(p.turn+i)%len(p.steps)]
-		if !s.finished && s.kind != onlineIndexes && s.want == nil && s.ready() {
-			return s
+	var out []*onlineStep
+	for _, s := range p.steps {
+		if s.runnable() {
+			out = append(out, s)
 		}
 	}
-	return nil
+	return out
 }
 
-// begin names s as the step being worked on and gives the next turn to the
-// step after it.
-func (p *onlineUpgrade) begin(s *onlineStep) string {
-	name := migrationName(s.m)
-	p.mu.Lock()
-	p.working = name
-	p.turn = slices.Index(p.steps, s) + 1
-	p.mu.Unlock()
-	return name
+// stepWorkKey names the unit of online work that runs s.
+func stepWorkKey(s *onlineStep) string {
+	return onlineUpgradeWork + " " + migrationName(s.m)
 }
 
 func (p *onlineUpgrade) finish(s *onlineStep) {
+	name := migrationName(s.m)
 	p.mu.Lock()
 	already := s.finished
 	s.finished, s.want = true, nil
+	s.failures, s.failure, s.retryAt = 0, "", time.Time{}
+	if p.working == name {
+		p.working = ""
+	}
 	left := 0
 	for _, other := range p.steps {
 		if !other.finished {
@@ -439,7 +602,7 @@ func (p *onlineUpgrade) finish(s *onlineStep) {
 	if already {
 		return
 	}
-	p.log.Info("store: finished an upgrade step in the background", "migration", migrationName(s.m), "remaining", left)
+	p.log.Info("store: finished an upgrade step in the background", "migration", name, "remaining", left)
 }
 
 func (p *onlineUpgrade) setWorking(name string) {
@@ -448,93 +611,120 @@ func (p *onlineUpgrade) setWorking(name string) {
 	p.mu.Unlock()
 }
 
-// resume queues the sequencer when a backfill, a held migration or a repair
-// can run. It never blocks and never runs the work itself.
+// resume queues every backfill and held migration that can run now, or the
+// repairs when none can. It never blocks and never runs the work itself.
+//
+// Each step is a unit of online work of its own. The queue gives its units
+// turns, a chunk each: a backfill of a few chunks is not kept waiting for one
+// of thousands, and what reads around it until it is recorded (Applied) does
+// so for minutes rather than for the whole upgrade. The queue also retries
+// each unit by itself. A step that fails waits longer after every failure in
+// a row, up to onlineRetryCap, while the steps that never depended on it
+// carry on at their own pace, and it is never dropped.
+//
+// The repairs come last, as they do offline: they drain what the migrations
+// queued, so they wait for every step that can still run, a failing one
+// included.
 func (p *onlineUpgrade) resume(db *sql.DB) {
-	if p.runnable() != nil || p.repair() != nil {
-		SubmitOnlineWork(db, onlineUpgradeWork, p.advance)
+	steps := p.startable()
+	for _, s := range steps {
+		SubmitOnlineWork(db, stepWorkKey(s), p.work(db, s))
+	}
+	if len(steps) == 0 && p.repair() != nil {
+		SubmitOnlineWork(db, onlineUpgradeWork, p.drainRepair)
 	}
 }
 
-// advance is the upgrade's unit of online work: one chunk of one backfill,
-// one held migration or one repair batch per background-writer turn. It
-// reports done when nothing can run now; whoever unblocks the next step
-// (the index builder, the snapshot copy) queues it again, so it never spins.
-func (p *onlineUpgrade) advance(ctx context.Context, tx *sql.Tx) (bool, error) {
-	for {
-		s := p.runnable()
-		if s == nil {
-			p.setWorking("")
-			return p.drainRepair(ctx, tx)
+// work is the unit of online work of one backfill or held migration: one
+// chunk, or the held migration whole, per background-writer turn. It reports
+// done when the step is recorded and when the step cannot continue now;
+// whoever unblocks it (the index builder, the snapshot copy, the step it
+// waited for) queues it again, so it never spins. An error undoes the turn
+// with its transaction and leaves the step unrecorded for the queue to retry.
+func (p *onlineUpgrade) work(db *sql.DB, s *onlineStep) OnlineStep {
+	name := migrationName(s.m)
+	return func(ctx context.Context, tx *sql.Tx) (bool, error) {
+		p.mu.Lock()
+		waits := p.gate.snapshotFenced() || !s.runnable()
+		p.mu.Unlock()
+		if waits {
+			return true, nil
 		}
 		// A step is finished only once its receipt is committed, which this
 		// transaction can see and the previous one could not promise.
 		applied, err := migrationApplied(ctx, tx, s.m)
 		if err != nil {
-			return false, err
+			return false, fmt.Errorf("migration %s: %w", name, err)
 		}
 		if applied {
 			p.finish(s)
-			continue
+			// The steps that waited for this one, and its repair, can start.
+			p.resume(db)
+			return true, nil
 		}
-		name := p.begin(s)
+		p.setWorking(name)
 		if s.kind == onlineHeld {
 			if err := applySQLiteMigration(ctx, tx, s.m); err != nil {
 				return false, fmt.Errorf("migration %s: %w", name, err)
 			}
 			if _, err := tx.ExecContext(ctx, `DELETE FROM schema_migration_progress WHERE component=? AND version=?`,
 				s.m.component, s.m.version); err != nil {
-				return false, err
+				return false, fmt.Errorf("migration %s: %w", name, err)
 			}
 			return false, nil
 		}
-		if err := p.chunk(ctx, tx, s); err != nil {
+		parked, err := p.chunk(ctx, tx, s)
+		if err != nil {
 			return false, fmt.Errorf("migration %s: %w", name, err)
 		}
-		return false, nil
+		if parked {
+			// With this step waiting for its index the repairs may be next.
+			p.resume(db)
+		}
+		return parked, nil
 	}
 }
 
 // chunk runs one chunk of a backfill inside the caller's transaction and
 // counts the rows it changed. A chunk that asks for an index is undone and
 // parked until the index builder has built it.
-func (p *onlineUpgrade) chunk(ctx context.Context, tx *sql.Tx, s *onlineStep) error {
+func (p *onlineUpgrade) chunk(ctx context.Context, tx *sql.Tx, s *onlineStep) (parked bool, err error) {
 	var before, after int64
 	if err := tx.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&before); err != nil {
-		return err
+		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `SAVEPOINT online_chunk`); err != nil {
-		return err
+		return false, err
 	}
-	_, err := migrateSQLiteChunkTx(context.WithValue(ctx, onlineIndexKey{}, true), tx, s.m, true)
+	_, err = migrateSQLiteChunkTx(context.WithValue(ctx, onlineIndexKey{}, true), tx, s.m, true)
 	var want *indexWanted
 	if errors.As(err, &want) {
 		if _, err := tx.ExecContext(ctx, `ROLLBACK TO online_chunk`); err != nil {
-			return err
+			return false, err
 		}
 		if _, err := tx.ExecContext(ctx, `RELEASE online_chunk`); err != nil {
-			return err
+			return false, err
 		}
 		p.mu.Lock()
 		index := want.index
 		s.want = &index
 		p.mu.Unlock()
-		return nil
+		return true, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `RELEASE online_chunk`); err != nil {
-		return err
+		return false, err
 	}
 	if err := tx.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&after); err != nil {
-		return err
+		return false, err
 	}
 	p.mu.Lock()
 	s.chunks++
 	s.maxRows = max(s.maxRows, after-before)
 	p.mu.Unlock()
-	return nil
+	return false, nil
 }
 
 // repair is the first repair queue that can be drained now.
@@ -552,32 +742,42 @@ func (p *onlineUpgrade) repair() *onlineRepair {
 	return nil
 }
 
+// drainRepair is the unit of online work of the repairs: one batch per
+// background-writer turn. It reports done when no repair can run now, which
+// includes while a backfill or a held migration can; resume queues it again.
 func (p *onlineUpgrade) drainRepair(ctx context.Context, tx *sql.Tx) (bool, error) {
 	for {
+		if len(p.startable()) != 0 {
+			return true, nil
+		}
 		r := p.repair()
 		if r == nil {
 			return true, nil
 		}
+		name := migrationName(r.m)
 		var pending bool
 		if err := tx.QueryRowContext(ctx, r.m.sqliteRepair.pendingSQL).Scan(&pending); err != nil {
-			return false, fmt.Errorf("migration %s repair: %w", migrationName(r.m), err)
+			return false, fmt.Errorf("migration %s repair: %w", name, err)
 		}
 		// The probe is the truth. A batch that reported the queue drained
 		// while the probe still finds work must not turn into a busy loop.
 		if !pending || r.claimed {
 			p.mu.Lock()
 			r.drained = true
+			if p.working == name {
+				p.working = ""
+			}
 			p.mu.Unlock()
 			if pending {
 				p.log.Warn("store: a repair reported its queue drained with work left; it runs again at the next start",
-					"migration", migrationName(r.m))
+					"migration", name)
 			}
 			continue
 		}
-		p.setWorking(migrationName(r.m))
+		p.setWorking(name)
 		done, err := r.m.sqliteRepair.batch(ctx, tx)
 		if err != nil {
-			return false, fmt.Errorf("migration %s repair: %w", migrationName(r.m), err)
+			return false, fmt.Errorf("migration %s repair: %w", name, err)
 		}
 		p.mu.Lock()
 		r.claimed = done
@@ -607,114 +807,240 @@ func yieldingWrite(ctx context.Context, db *sql.DB, write func(context.Context) 
 }
 
 // nextIndex is the next piece of index work: an index a backfill is waiting
-// for, or the first index-only migration whose prerequisites are finished.
-func (p *onlineUpgrade) nextIndex() (*onlineStep, *SQLiteIndex) {
+// for, or the first index-only migration whose prerequisites are finished. A
+// step whose last build failed is passed over until now reaches its retry
+// time, unless all is set.
+func (p *onlineUpgrade) nextIndex(now time.Time, all bool) (*onlineStep, *SQLiteIndex) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.gate.snapshotFenced() {
 		return nil, nil
 	}
+	due := func(s *onlineStep) bool { return all || !s.retryAt.After(now) }
 	for _, s := range p.steps {
-		if !s.finished && s.want != nil {
+		if !s.finished && s.want != nil && due(s) {
 			return s, s.want
 		}
 	}
 	for _, s := range p.steps {
-		if !s.finished && s.kind == onlineIndexes && s.ready() {
+		if !s.finished && s.kind == onlineIndexes && s.ready() && due(s) {
 			return s, nil
 		}
 	}
 	return nil, nil
 }
 
-// OnlineIndexPending reports whether db's upgrade has an index it could
-// build now.
+// OnlineIndexPending reports whether db's upgrade has an index it is ready
+// to build, including one whose last build failed and waits for its retry.
 func OnlineIndexPending(ctx context.Context, db *sql.DB) bool {
 	p := onlineUpgradeOf(ctx, db)
 	if p == nil {
 		return false
 	}
-	s, _ := p.nextIndex()
+	s, _ := p.nextIndex(time.Time{}, true)
+	return s != nil
+}
+
+// OnlineIndexDue reports whether BuildOnlineIndexes has an index to build
+// now: one db's upgrade is ready for that is not waiting out a failed build.
+func OnlineIndexDue(ctx context.Context, db *sql.DB) bool {
+	p := onlineUpgradeOf(ctx, db)
+	if p == nil {
+		return false
+	}
+	s, _ := p.nextIndex(time.Now(), false)
 	return s != nil
 }
 
 // BuildOnlineIndexes builds the indexes db's upgrade is ready for, each in
 // its own writer turn together with its statistics. A queued foreground
 // writer interrupts the index being built, which returns ErrWriteGateBusy;
-// indexes already committed stay. It returns nil when no index is ready,
+// indexes already committed stay. It returns nil when no index is due,
 // including when the rest wait for a backfill.
+//
+// A build that fails is not an interruption. Its migration stays unrecorded
+// and waits as failed online work does (onlineRetryDelay) for a later call.
+// This call still builds what the other migrations are ready for, and then
+// returns what failed.
 func BuildOnlineIndexes(ctx context.Context, db *sql.DB) error {
+	return buildOnlineIndexes(ctx, db, false)
+}
+
+// indexBuildInterrupted reports whether err ended an index build without
+// saying anything about the index: the caller gave up, or a foreground
+// writer took the turn.
+func indexBuildInterrupted(ctx context.Context, err error) bool {
+	return ctx.Err() != nil || errors.Is(err, ErrWriteGateBusy) || errors.Is(err, context.Canceled)
+}
+
+// buildOnlineIndexes is BuildOnlineIndexes. With all it also builds what
+// waits out a failed build, and returns at the first failure: that is for a
+// caller that finishes the upgrade itself and wants to know now.
+func buildOnlineIndexes(ctx context.Context, db *sql.DB, all bool) error {
 	p := onlineUpgradeOf(ctx, db)
 	if p == nil {
 		return nil
 	}
+	var failed []*onlineStep
+	causes := map[*onlineStep]error{}
+	failures := func() error {
+		errs := make([]error, len(failed))
+		for i, s := range failed {
+			errs[i] = causes[s]
+		}
+		return errors.Join(errs...)
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			if len(failed) != 0 {
+				return failures()
+			}
+			return err
+		}
+		s, wanted := p.nextIndex(time.Now(), all)
+		if s == nil {
+			return failures()
+		}
+		name := migrationName(s.m)
+		p.setWorking(name)
+		var err error
+		if wanted != nil {
+			err = p.buildWanted(ctx, db, s, *wanted)
+		} else {
+			err = p.buildIndexStep(ctx, db, s)
+		}
+		if err == nil {
+			if _, was := causes[s]; was {
+				delete(causes, s)
+				failed = slices.DeleteFunc(failed, func(other *onlineStep) bool { return other == s })
+			}
+			// What waited for this index, or for this migration, can start.
+			p.resume(db)
+			continue
+		}
+		if indexBuildInterrupted(ctx, err) {
+			// Nothing is wrong with the index. A failure from earlier in
+			// this call is still what the caller has to hear about.
+			if len(failed) != 0 {
+				return failures()
+			}
+			return err
+		}
+		err = fmt.Errorf("migration %s: %w", name, err)
+		p.indexFailed(s, err)
+		if all {
+			return err
+		}
+		if _, was := causes[s]; !was {
+			failed = append(failed, s)
+		}
+		causes[s] = err
+	}
+}
+
+// indexFailed notes that an index build of s failed. Its next build waits as
+// failed online work does.
+func (p *onlineUpgrade) indexFailed(s *onlineStep, err error) {
+	p.mu.Lock()
+	s.failures++
+	s.failure = err.Error()
+	s.retryAt = time.Now().Add(onlineRetryDelay(s.failures))
+	p.mu.Unlock()
+}
+
+// indexBuilt notes that an index build of s succeeded, which ends a run of
+// failures as a successful turn of online work does.
+func (p *onlineUpgrade) indexBuilt(s *onlineStep) {
+	p.mu.Lock()
+	s.failures, s.failure, s.retryAt = 0, "", time.Time{}
+	p.mu.Unlock()
+}
+
+// buildWanted builds the index a backfill of s asked for and lets it
+// continue.
+func (p *onlineUpgrade) buildWanted(ctx context.Context, db *sql.DB, s *onlineStep, wanted SQLiteIndex) error {
+	exists, err := sqliteIndexExists(ctx, db, wanted.Name)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if err := buildDeferredSQLiteIndex(ctx, db, wanted); err != nil {
+			return err
+		}
+	}
+	p.mu.Lock()
+	s.want = nil
+	s.failures, s.failure, s.retryAt = 0, "", time.Time{}
+	p.mu.Unlock()
+	return nil
+}
+
+// buildIndexStep builds what is left of an index-only migration and records
+// it. The schema is its cursor (indexOpsDone), read again before every
+// statement, so a restart, an interruption and a failure all continue from
+// what the database holds, and no statement runs once an index that is not
+// the migration's has one of its names.
+func (p *onlineUpgrade) buildIndexStep(ctx context.Context, db *sql.DB, s *onlineStep) error {
+	last := -1
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		s, wanted := p.nextIndex()
-		if s == nil {
-			return nil
-		}
-		p.setWorking(migrationName(s.m))
-		if wanted != nil {
-			exists, err := sqliteIndexExists(ctx, db, wanted.Name)
-			if err != nil {
-				return err
-			}
-			if !exists {
-				if err := buildDeferredSQLiteIndex(ctx, db, *wanted); err != nil {
-					return err
-				}
-			}
-			p.mu.Lock()
-			s.want = nil
-			p.mu.Unlock()
-			p.resume(db)
-			continue
-		}
-		p.mu.Lock()
-		next := s.next
-		p.mu.Unlock()
-		if next < len(s.ops) {
-			op := s.ops[next]
-			exists, err := sqliteIndexExists(ctx, db, op.name)
-			if err != nil {
-				return err
-			}
-			switch {
-			case exists && op.drop:
-				// Dropping an index frees every page it holds.
-				err = yieldingWrite(ctx, db, func(build context.Context) error {
-					_, err := db.ExecContext(build, op.sql)
-					return err
-				})
-			case !exists && !op.drop:
-				err = buildDeferredSQLiteIndex(ctx, db, SQLiteIndex{Name: op.name, DDL: op.sql})
-			}
-			if err != nil {
-				return fmt.Errorf("migration %s: %w", migrationName(s.m), err)
-			}
-			p.mu.Lock()
-			s.next = next + 1
-			p.mu.Unlock()
-			continue
-		}
-		err := RunBackgroundTx(ctx, db, func(tx *sql.Tx) error {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(component,version) VALUES(?,?)
-				ON CONFLICT(component,version) DO NOTHING`, s.m.component, s.m.version); err != nil {
-				return err
-			}
-			_, err := tx.ExecContext(ctx, `DELETE FROM schema_migration_progress WHERE component=? AND version=?`,
-				s.m.component, s.m.version)
-			return err
-		})
+		done, err := indexOpsDone(ctx, db, s.ops)
 		if err != nil {
 			return err
 		}
-		p.finish(s)
-		p.resume(db)
+		next := slices.Index(done, false)
+		if next < 0 {
+			if err := recordIndexStep(ctx, db, s); err != nil {
+				return err
+			}
+			p.finish(s)
+			return nil
+		}
+		op := s.ops[next]
+		if next == last {
+			// The statement ran and the schema does not show it. Running it
+			// again would not end.
+			return fmt.Errorf("index %s is unchanged by the statement that should have changed it", op.name)
+		}
+		last = next
+		if op.drop {
+			// Dropping an index frees every page it holds.
+			err = yieldingWrite(ctx, db, func(build context.Context) error {
+				_, err := db.ExecContext(build, op.sql)
+				return err
+			})
+		} else {
+			err = buildDeferredSQLiteIndex(ctx, db, SQLiteIndex{Name: op.name, DDL: op.sql})
+		}
+		if err != nil {
+			return err
+		}
+		p.indexBuilt(s)
 	}
+}
+
+// recordIndexStep writes the receipt of an index-only migration. It reads
+// the schema again in the transaction that writes it, so the receipt commits
+// only beside every index the migration creates and without those it drops.
+func recordIndexStep(ctx context.Context, db *sql.DB, s *onlineStep) error {
+	return RunBackgroundTx(ctx, db, func(tx *sql.Tx) error {
+		done, err := indexOpsDone(ctx, tx, s.ops)
+		if err != nil {
+			return err
+		}
+		if at := slices.Index(done, false); at >= 0 {
+			return fmt.Errorf("index %s changed while the migration was being recorded", s.ops[at].name)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(component,version) VALUES(?,?)
+			ON CONFLICT(component,version) DO NOTHING`, s.m.component, s.m.version); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `DELETE FROM schema_migration_progress WHERE component=? AND version=?`,
+			s.m.component, s.m.version)
+		return err
+	})
 }
 
 // buildsIndex reports whether the unfinished part of the upgrade creates
@@ -767,6 +1093,11 @@ type OnlineUpgradeStatus struct {
 	// Snapshot is set while the copy of the database from before the upgrade
 	// is still being written. Backfills wait for it.
 	Snapshot bool
+	// Failed lists what failed at its last attempt, one "component/version:
+	// cause" each. Those migrations are not recorded and are tried again for
+	// as long as the server runs; one leaves the list when an attempt of it
+	// succeeds.
+	Failed []string
 }
 
 // Pending reports whether background upgrade work remains.
@@ -785,18 +1116,47 @@ func OnlineUpgrade(ctx context.Context, db *sql.DB) OnlineUpgradeStatus {
 	if p == nil {
 		return status
 	}
+	// An index build keeps its failure with its step. The chunks and held
+	// migrations fail in the online work queue, which keeps theirs.
+	type unfinished struct{ name, failure, work string }
+	var steps []unfinished
+	repairing := false
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	status.Steps, status.Working = len(p.steps), p.working
 	for _, s := range p.steps {
 		if s.finished {
 			status.Done++
+			continue
 		}
+		step := unfinished{name: migrationName(s.m), failure: s.failure}
+		if s.kind != onlineIndexes {
+			step.work = stepWorkKey(s)
+		}
+		steps = append(steps, step)
 	}
 	for _, r := range p.repairs {
 		status.Steps++
 		if r.drained {
 			status.Done++
+		} else {
+			repairing = true
+		}
+	}
+	p.mu.Unlock()
+	for _, step := range steps {
+		failure := step.failure
+		if failure == "" && step.work != "" {
+			if err := onlineFailure(db, step.work); err != nil {
+				failure = err.Error()
+			}
+		}
+		if failure != "" {
+			status.Failed = append(status.Failed, step.name+": "+strings.TrimPrefix(failure, "migration "+step.name+": "))
+		}
+	}
+	if repairing {
+		if err := onlineFailure(db, onlineUpgradeWork); err != nil {
+			status.Failed = append(status.Failed, strings.TrimPrefix(err.Error(), "migration "))
 		}
 	}
 	return status
@@ -832,7 +1192,9 @@ func OnlineBackfills(ctx context.Context, db *sql.DB) []OnlineBackfill {
 // FinishOnlineUpgrade completes everything db's online upgrade deferred, in
 // the caller: the snapshot copy, every backfill and every index. Tests and
 // offline tools use it. A server never does; its own loops do the same work
-// between requests.
+// between requests. It does not wait out a failure: it tries what failed
+// again at once and returns the first failure of this call, which leaves the
+// migration unrecorded and the upgrade pending.
 func FinishOnlineUpgrade(ctx context.Context, db *sql.DB) error {
 	for {
 		if err := FinishUpgradeSnapshot(ctx, db); err != nil {
@@ -846,11 +1208,11 @@ func FinishOnlineUpgrade(ctx context.Context, db *sql.DB) error {
 		if err := DrainOnlineWork(ctx, db); err != nil {
 			return err
 		}
-		if err := BuildOnlineIndexes(ctx, db); err != nil {
+		if err := buildOnlineIndexes(ctx, db, true); err != nil {
 			return err
 		}
-		if p.runnable() == nil && p.repair() == nil {
-			if s, _ := p.nextIndex(); s == nil {
+		if len(p.startable()) == 0 && p.repair() == nil {
+			if s, _ := p.nextIndex(time.Time{}, true); s == nil {
 				if status := OnlineUpgrade(ctx, db); status.Pending() {
 					return fmt.Errorf("store: online upgrade cannot make progress with %d of %d steps done", status.Done, status.Steps)
 				}

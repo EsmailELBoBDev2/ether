@@ -295,6 +295,20 @@ func mentionsIdentifier(text, name string) bool {
 	}
 }
 
+// namedLater reports whether the script of a later migration names an index
+// that ops create or drop.
+func namedLater(ops []onlineIndexOp, later []migration) bool {
+	for _, follower := range later {
+		script := follower.sqlFor(SQLite)
+		for _, op := range ops {
+			if mentionsIdentifier(script, op.name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // admit decides, while the database opens, whether m is finished after the
 // server listens. later holds the pending migrations that follow it. It
 // reports true when the caller has nothing more to do for m now.
@@ -338,16 +352,9 @@ func (p *onlineUpgrade) admit(ctx context.Context, db *sql.DB, m migration, late
 	case ops != nil:
 		// A later migration that names one of these indexes was written to
 		// run after them. Keep the order by applying this one now; the
-		// guardrail test fails it if the table is large.
-		if !blocked {
-			for _, follower := range later {
-				script := follower.sqlFor(SQLite)
-				for _, op := range ops {
-					if mentionsIdentifier(script, op.name) {
-						return false, nil
-					}
-				}
-			}
+		// guardrail test fails it if the table holds rows.
+		if !blocked && namedLater(ops, later) {
+			return false, nil
 		}
 		step.kind, step.ops = onlineIndexes, ops
 	case blocked:

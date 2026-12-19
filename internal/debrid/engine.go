@@ -4198,6 +4198,7 @@ type httpSource struct {
 	raCtx    context.Context
 	raCancel context.CancelFunc
 	closed   bool
+	paused   bool          // viewer paused: cancels speculative read-ahead until play
 	playing  bool          // counted in f.playback until Close
 	sustain  sourceSustain // guarded by mu; metered only by foreground reads
 }
@@ -4223,6 +4224,48 @@ func (s *httpSource) SetPlaybackRate(bytesPerSecond int64) {
 
 var _ core.PlaybackDurationSetter = (*httpSource)(nil)
 var _ core.PlaybackRateSetter = (*httpSource)(nil)
+
+// SetPlaybackPaused cancels in-flight speculative HTTP read-ahead ranges while
+// the viewer is paused and resumes read-ahead once playback resumes.
+func (s *httpSource) SetPlaybackPaused(paused bool) {
+	s.mu.Lock()
+	if s.closed || s.paused == paused {
+		s.mu.Unlock()
+		return
+	}
+	s.paused = paused
+	if paused {
+		if s.raCancel != nil {
+			s.raCancel()
+		}
+		epochParent := s.ctx
+		if epochParent == nil && s.f != nil {
+			epochParent = s.f.ctx
+		}
+		if epochParent != nil {
+			s.raCtx, s.raCancel = newSeekEpoch(epochParent)
+		}
+		s.mu.Unlock()
+		return
+	}
+	epoch, caller, last := s.raCtx, s.ctx, s.last
+	s.mu.Unlock()
+	if caller != nil && epoch != nil && last >= 0 && s.f != nil {
+		s.readAhead(caller, epoch, last)
+	}
+}
+
+// ReleasePausedBuffers stops speculative read-ahead and drops buffered memory
+// blocks once an idle paused session transitions to away.
+func (s *httpSource) ReleasePausedBuffers() {
+	s.SetPlaybackPaused(true)
+	if s.f == nil || s.f.playback.Load() > 1 {
+		return
+	}
+	s.f.bmu.Lock()
+	s.f.trimMemoryLocked(0)
+	s.f.bmu.Unlock()
+}
 
 func (s *httpSource) MediaCapWaitKnown() bool { p, _ := s.f.payload(); return !p.IsDirect() }
 
@@ -4549,6 +4592,10 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 		if sideRead {
 			runLen = min(maxRun, max(1, lastBlock-first+1))
 		}
+		if s.paused {
+			runLen = min(maxRun, max(1, lastBlock-first+1))
+		}
+		pausedNow := s.paused
 		if !sideRead {
 			if !seek && (first < s.last-2 || first > s.last+2) {
 				s.sustain.sequentialBytes = 0
@@ -4603,7 +4650,7 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 			fl = parallel.flights[first]
 		} else if !present {
 			runCtx, release := liveRun, context.CancelFunc(nil)
-			if seek && foreground && !warmSeek {
+			if seek && foreground && !warmSeek && !pausedNow {
 				if span := s.seekSpan(maxRun); span > demandBlocks {
 					runCtx = context.WithValue(runCtx, spanFallbackKey{}, demandBlocks)
 					demandBlocks = span
@@ -4767,9 +4814,9 @@ func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 		return
 	}
 	s.mu.Lock()
-	ctx, closed, rate, measured, sequentialBytes := s.raCtx, s.closed, s.sustain.rate, s.sustain.measured, s.sustain.sequentialBytes
+	ctx, closed, paused, rate, measured, sequentialBytes := s.raCtx, s.closed, s.paused, s.sustain.rate, s.sustain.measured, s.sustain.sequentialBytes
 	s.mu.Unlock()
-	if closed || ctx != epoch || ctx.Err() != nil {
+	if closed || paused || ctx != epoch || ctx.Err() != nil {
 		return
 	}
 	if end := core.DownloadEnd(caller); end > 0 && fixed == 0 && sequentialBytes >= 4<<20 &&

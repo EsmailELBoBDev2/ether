@@ -221,22 +221,31 @@ func (e *Engine) readPublishedOwner(ctx context.Context, key string, known uint6
 	return output, stamp, err
 }
 
-// Caller holds e.mu.
-func (e *Engine) installPublishedOwner(ent *ownerEntry, output outputOwnerRows, stamp homepublish.Stamp, goodPrefix string, placed []string, scopes map[string]core.CollectionRowScopes) {
+// Caller holds e.mu. Sources are shared by every page placing them, so a
+// page's publication never replaces a source read after it was published.
+func (e *Engine) installPublishedOwner(ent *ownerEntry, output outputOwnerRows, stamp homepublish.Stamp, sources ownerSources, placed []string) {
 	ent.published, ent.at, ent.rows, ent.partial = stamp.Revision, stamp.At, mapOutput(output.Rows, decodeOutputCollectionRow), output.Partial
 	ent.nextRetry = output.NextRetry
-	for _, id := range placed {
-		key := ownerRowSourceKey(goodPrefix+id, scopes[id].CacheKey)
-		e.ownerGood[key] = ownerGoodEntry{gone: true, day: output.Day, nextRetry: ent.nextRetry}
+	install := func(key string, source ownerGoodEntry) {
+		if current, ok := e.ownerGood[key]; ok && current.lastAttempt.After(stamp.At) {
+			return
+		}
+		e.ownerGood[key] = source
 	}
+	published := make(map[string]bool, len(ent.rows))
 	for _, row := range ent.rows {
-		key := ownerRowSourceKey(goodPrefix+row.CollectionID, scopes[row.CollectionID].CacheKey)
-		e.ownerGood[key] = ownerGoodEntry{row: row, at: stamp.At, day: output.Day, nextRetry: ent.nextRetry, outcome: core.RowRefreshComplete}
+		published[row.CollectionID] = true
+		install(sources.key(row.CollectionID), ownerGoodEntry{row: row, at: stamp.At, lastAttempt: stamp.At, day: output.Day, nextRetry: ent.nextRetry, outcome: core.RowRefreshComplete})
+	}
+	for _, id := range placed {
+		if !published[id] {
+			install(sources.key(id), ownerGoodEntry{gone: true, lastAttempt: stamp.At, day: output.Day, nextRetry: ent.nextRetry})
+		}
 	}
 	e.ownerVer++
 }
 
-func (e *Engine) refreshOwnerPublication(key, durableKey, goodPrefix string, user *core.User, hc core.HubContext, ent *ownerEntry, placed []string, scopes map[string]core.CollectionRowScopes) {
+func (e *Engine) refreshOwnerPublication(key, durableKey string, sources ownerSources, user *core.User, hc core.HubContext, ent *ownerEntry, placed []string) {
 	defer func() {
 		e.mu.Lock()
 		ent.loading = false
@@ -268,11 +277,11 @@ func (e *Engine) refreshOwnerPublication(key, durableKey, goodPrefix string, use
 		return
 	}
 	if stamp.Revision > ent.published && stamp.Revision != known {
-		e.installPublishedOwner(ent, latest, stamp, goodPrefix, placed, scopes)
+		e.installPublishedOwner(ent, latest, stamp, sources, placed)
 	}
 	if stamp.Invalid {
 		for _, id := range placed {
-			sourceKey := ownerRowSourceKey(goodPrefix+id, scopes[id].CacheKey)
+			sourceKey := sources.key(id)
 			source := e.ownerGood[sourceKey]
 			source.nextRetry = time.Time{}
 			e.ownerGood[sourceKey] = source
@@ -284,12 +293,12 @@ func (e *Engine) refreshOwnerPublication(key, durableKey, goodPrefix string, use
 		return
 	}
 
-	e.fetchOwnerRows(key, goodPrefix, user, hc, ent, placed, scopes)
+	e.fetchOwnerRows(key, sources, user, hc, ent, placed)
 	e.mu.Lock()
 	at, retry, partial, usable := ent.at, ent.nextRetry, ent.partial, e.owner[key] == ent
 	var rows []core.CollectionRow
 	for _, id := range placed {
-		source := e.ownerGood[ownerRowSourceKey(goodPrefix+id, scopes[id].CacheKey)]
+		source := e.ownerGood[sources.key(id)]
 		if !source.gone && !source.at.IsZero() {
 			rows = append(rows, source.row)
 		}

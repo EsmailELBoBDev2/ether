@@ -46,9 +46,22 @@ const (
 	childRatingVersion   = 1
 )
 
+// Projection version 1 installed the triggers and backfilled the then-current
+// scale (3). Record that scale separately, and index ranks that prove the
+// stored data has since drifted (for example after a rollback).
+const (
+	ratingScaleComponent    = "catalog_rating_rank_scale"
+	ratingScaleV3           = 3
+	ratingScaleV3Drift      = "content_rating_rank < 0 OR content_rating_rank > 6"
+	ratingScaleV3DriftIndex = "catalog_titles_rating_scale_3_drift"
+)
+
 func init() {
 	store.RegisterAfter(childRatingComponent, "catalog")
 	store.Register(childRatingComponent, childRatingVersion, "")
+	store.RegisterAfterVersion(ratingScaleComponent, ratingScaleV3, childRatingComponent, childRatingVersion)
+	store.Register(ratingScaleComponent, ratingScaleV3, `CREATE INDEX IF NOT EXISTS `+ratingScaleV3DriftIndex+
+		` ON catalog_titles(key) WHERE `+ratingScaleV3Drift)
 	registerChunks := func(pg bool) func(context.Context, *sql.Tx, string) (string, bool, error) {
 		return func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
 			if cursor == "" {

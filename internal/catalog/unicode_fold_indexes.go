@@ -354,10 +354,10 @@ func migrateUnicodeFoldIndex(ctx context.Context, tx *sql.Tx, spec unicodeFoldCo
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, def.SQL); err != nil {
-		return err
-	}
-	if err := analyzeUnicodeFoldIndex(ctx, tx, def.Name); err != nil {
+	// The index covers a table that already holds rows. An online upgrade
+	// builds it, with its statistics, as an interruptible writer turn of its
+	// own and runs this chunk again; nothing has been written in it yet.
+	if err := buildUnicodeFoldIndex(ctx, tx, def.Name, def.SQL); err != nil {
 		return err
 	}
 	if !pending || spec.table != "catalog_titles" {
@@ -392,10 +392,20 @@ func migrateUnicodeFoldIndex(ctx context.Context, tx *sql.Tx, spec unicodeFoldCo
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, strings.Replace(ddl, "CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ", 1)); err != nil {
+	return buildUnicodeFoldIndex(ctx, tx, tempName, strings.Replace(ddl, "CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ", 1))
+}
+
+// buildUnicodeFoldIndex creates one fold index if it is missing and analyses
+// it when this transaction built it.
+func buildUnicodeFoldIndex(ctx context.Context, tx *sql.Tx, name, ddl string) error {
+	var exists bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='index' AND name=?)`, name).Scan(&exists); err != nil || exists {
 		return err
 	}
-	return analyzeUnicodeFoldIndex(ctx, tx, tempName)
+	if err := store.BuildSQLiteMigrationIndex(ctx, tx, store.SQLiteIndex{Name: name, DDL: ddl}); err != nil {
+		return err
+	}
+	return analyzeUnicodeFoldIndex(ctx, tx, name)
 }
 
 func analyzeUnicodeFoldIndex(ctx context.Context, tx *sql.Tx, name string) error {

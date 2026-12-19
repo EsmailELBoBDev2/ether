@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -56,6 +57,49 @@ const storedLexiconCovering = `
 CREATE INDEX IF NOT EXISTS catalog_lexeme_key_fields ON catalog_search_lexemes(key,field,id);
 CREATE INDEX IF NOT EXISTS catalog_lexeme_key_words ON catalog_search_lexemes(key,field,words);
 `
+
+// The lexicon's SQLite indexes as single statements, for a migration chunk
+// to ask for by name.
+var (
+	sqliteStoredSearchIndexes = sqliteIndexStatements(storedSearchPostingImpact + storedLexiconCovering)
+	sqliteStoredSearchScope   = sqliteIndexStatements(storedSearchScopeIndex)
+)
+
+// sqliteIndexStatements splits a script of CREATE INDEX IF NOT EXISTS
+// statements.
+func sqliteIndexStatements(script string) []store.SQLiteIndex {
+	var out []store.SQLiteIndex
+	for _, statement := range strings.Split(script, ";") {
+		fields := strings.Fields(statement)
+		if len(fields) < 7 {
+			continue
+		}
+		out = append(out, store.SQLiteIndex{Name: fields[5], DDL: strings.TrimSpace(statement)})
+	}
+	return out
+}
+
+// StoredSearchReady reports whether the stored search index answers for the
+// whole catalogue. An upgrade fills it after the server listens. Until the
+// fill, its indexes and its repair queue are complete, a search is answered
+// the way the previous release answered it, from the title index and the
+// full-text tables that are still maintained: every match is found, and the
+// total is reported as a windowed count, as that release reported it. The
+// stored index then takes over in one step, and yes is remembered.
+func (c *Catalog) StoredSearchReady(ctx context.Context) bool {
+	if c.storedSearchReady.Load() {
+		return true
+	}
+	var pending int
+	if err := c.metadataReader(ctx).QueryRowContext(ctx, "SELECT pending FROM catalog_search_lexicon_progress WHERE id=1").Scan(&pending); err != nil || pending != 0 {
+		return false
+	}
+	if store.OnlineRepairPending(ctx, c.db, storedLexiconComponent, 2) {
+		return false
+	}
+	c.storedSearchReady.Store(true)
+	return true
+}
 
 var storedLexiconProjectionTables = []string{
 	"catalog_search_postings",
@@ -199,7 +243,12 @@ func rebuildPostgresStoredLexiconRestore(ctx context.Context, tx *sql.Tx) error 
 
 func (c *Catalog) installSQLiteStoredLexiconChunk(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
 	if cursor == "" {
-		if _, err := tx.ExecContext(ctx, storedLexiconSchema+storedSearchPostingSchema+storedSearchPostingIndexes); err != nil {
+		// The tables are empty here, so every index they need is created
+		// now and kept current by each batch of the fill. Building them
+		// over the filled tables at the end held the writer for as long as
+		// the catalogue is large.
+		if _, err := tx.ExecContext(ctx, storedLexiconSchema+storedSearchPostingSchema+storedSearchPostingIndexes+
+			storedSearchPostingImpact+storedLexiconCovering); err != nil {
 			return "", false, err
 		}
 		return "ready", false, ensureSQLiteStoredLexiconSchema(ctx, tx)
@@ -208,6 +257,13 @@ func (c *Catalog) installSQLiteStoredLexiconChunk(ctx context.Context, tx *sql.T
 	// cursor. Replace its triggers before resuming the first unfilled batch.
 	if err := ensureSQLiteStoredLexiconSchema(ctx, tx); err != nil {
 		return "", false, err
+	}
+	// A fill begun by a build that left these indexes for its end resumes
+	// without them. Ask before this batch writes.
+	for _, index := range sqliteStoredSearchIndexes {
+		if err := store.BuildSQLiteMigrationIndex(ctx, tx, index); err != nil {
+			return "", false, err
+		}
 	}
 	done, err := c.fillStoredLexiconBatch(ctx, tx, store.SQLite)
 	if err != nil || done {
@@ -336,8 +392,13 @@ func (c *Catalog) fillStoredLexiconBatch(ctx context.Context, tx *sql.Tx, dialec
 			_, err := tx.ExecContext(ctx, "UPDATE catalog_search_lexicon_progress SET pending=2 WHERE id=1")
 			return err == nil, err
 		}
-		if _, err := tx.ExecContext(ctx, storedSearchPostingImpact+storedLexiconCovering+storedSearchScopeIndex); err != nil {
-			return false, err
+		// The scope index covers every title. An online upgrade builds it
+		// as an interruptible writer turn of its own and runs this last
+		// batch again; nothing has been written in it yet.
+		for _, index := range slices.Concat(sqliteStoredSearchIndexes, sqliteStoredSearchScope) {
+			if err := store.BuildSQLiteMigrationIndex(ctx, tx, index); err != nil {
+				return false, err
+			}
 		}
 		_, err := tx.ExecContext(ctx, "UPDATE catalog_search_lexicon_progress SET pending=0 WHERE id=1")
 		return err == nil, err

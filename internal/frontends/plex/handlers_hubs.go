@@ -2592,6 +2592,7 @@ type peopleSearchResult struct {
 	directors     []model.Directory
 	directorsMore bool
 	titles        map[frontend.MediaType][]reasonedTitle
+	seriesRows    map[frontend.RatingKey]frontend.Title
 	// rows: titles are visibility rows, to be read in full when shown.
 	rows bool
 	// actorScores and directorScores are each directory's relevance.
@@ -2869,9 +2870,11 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 		if err != nil {
 			return out
 		}
-		if err := s.peopleVisibilityRows(ctx, batch, &vis, pr.User, rows); err != nil {
+		parents, err := s.peopleVisibilityRows(ctx, batch, &vis, pr.User, rows)
+		if err != nil {
 			return out
 		}
+		out.seriesRows = parents
 		for i, p := range walked {
 			roles := map[frontend.RatingKey]map[string]frontend.Person{}
 			browsableKeys := map[frontend.RatingKey]bool{}
@@ -3071,7 +3074,7 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 // hubSearchCandidates asks the catalogue for the search's candidate window
 // as rows with what the viewer's policy reads, and returns how a hub reads
 // the rows it shows as list items. Nil when the catalogue cannot.
-func (s *Server) hubSearchCandidates(ctx context.Context, u *frontend.User) (context.Context, func([]frontend.Title) ([]frontend.Title, error)) {
+func (s *Server) hubSearchCandidates(ctx context.Context, u *frontend.User) (context.Context, func(context.Context, []frontend.Title) ([]frontend.Title, error)) {
 	list, ok := s.catalog().(frontend.SearchListDetailsCatalog)
 	if !ok {
 		return ctx, nil
@@ -3081,52 +3084,75 @@ func (s *Server) hubSearchCandidates(ctx context.Context, u *frontend.User) (con
 	if !known {
 		return ctx, nil
 	}
-	ctx = frontend.WithSearchCandidates(ctx, &frontend.SearchCandidates{Facts: vis.TitleFacts(u), Detail: judge})
-	return ctx, func(items []frontend.Title) ([]frontend.Title, error) { return list.SearchListDetails(ctx, items) }
+	candidates := &frontend.SearchCandidates{Facts: vis.TitleFacts(u), Detail: judge}
+	ctx = frontend.WithSearchCandidates(ctx, candidates)
+	return ctx, func(ctx context.Context, items []frontend.Title) ([]frontend.Title, error) {
+		return list.SearchListDetails(frontend.WithSearchCandidates(frontend.WithSearchListFacts(ctx), candidates), items)
+	}
 }
 
-// hubReasoned is the titles people found for a hub of typ: those not in seen,
-// in order, as many as fill room and one more (the hub's More), read in
-// full when they are visibility rows. A title no longer readable gives its
-// place to the next, as it did when every reasoned title was read first.
-func (s *Server) hubReasoned(ctx context.Context, people peopleSearchResult, typ frontend.MediaType, seen map[frontend.RatingKey]bool, room int) []reasonedTitle {
-	var cands []reasonedTitle
-	for _, rt := range people.titles[typ] {
-		if !seen[rt.title.Key] {
-			cands = append(cands, rt)
+// hubReasoned loads only the entries each hub can use, including its More
+// witness. All hubs share the same title batch. A missing title leaves
+// room for the next reasoned result in that hub.
+func (s *Server) hubReasoned(ctx context.Context, people peopleSearchResult, defs []searchHubDef, allowed map[frontend.MediaType]bool, byType map[frontend.MediaType][]frontend.Title, limit int) map[frontend.MediaType][]reasonedTitle {
+	type lane struct {
+		typ        frontend.MediaType
+		candidates []reasonedTitle
+		want       int
+		page       []reasonedTitle
+	}
+	var lanes []lane
+	out := make(map[frontend.MediaType][]reasonedTitle)
+	for _, def := range defs {
+		typ := frontend.MediaType(def.typ)
+		if !allowed[typ] || len(people.titles[typ]) == 0 {
+			continue
 		}
-	}
-	if !people.rows {
-		return cands
-	}
-	want := room + 1
-	if room < 0 {
-		want = 0
-	}
-	if want == 0 {
-		return nil
-	}
-	keys := make([]frontend.RatingKey, 0, len(cands))
-	full := make(map[frontend.RatingKey]frontend.Title, len(cands))
-	for _, rt := range cands {
-		if rt.title.Key.IsPluginKey() {
-			full[rt.title.Key] = rt.title
-		} else {
-			keys = append(keys, rt.title.Key)
+		seen := make(map[frontend.RatingKey]bool, len(byType[typ]))
+		for _, title := range byType[typ] {
+			seen[title.Key] = true
 		}
-	}
-	for _, t := range s.getTitles(withStoredPolicy(ctx), keys) {
-		full[t.Key] = t
-	}
-	out := make([]reasonedTitle, 0, min(want, len(cands)))
-	for _, rt := range cands {
-		if t, ok := full[rt.title.Key]; ok {
-			rt.title = t
-			out = append(out, rt)
-			if len(out) == want {
-				break
+		var candidates []reasonedTitle
+		for _, rt := range people.titles[typ] {
+			if !seen[rt.title.Key] {
+				candidates = append(candidates, rt)
 			}
 		}
+		if !people.rows {
+			out[typ] = candidates
+		} else if want := limit - len(byType[typ]) + 1; want > 0 && len(candidates) > 0 {
+			lanes = append(lanes, lane{typ: typ, candidates: candidates, want: want})
+		}
+	}
+	for len(lanes) > 0 {
+		var keys []frontend.RatingKey
+		for i := range lanes {
+			lane := &lanes[i]
+			n := min(lane.want-len(out[lane.typ]), len(lane.candidates))
+			lane.page, lane.candidates = lane.candidates[:n], lane.candidates[n:]
+			for _, rt := range lane.page {
+				if !rt.title.Key.IsPluginKey() {
+					keys = append(keys, rt.title.Key)
+				}
+			}
+		}
+		full := make(map[frontend.RatingKey]frontend.Title, len(keys))
+		for _, title := range s.getTitles(withStoredPolicy(ctx), keys) {
+			full[title.Key] = title
+		}
+		for _, lane := range lanes {
+			for _, rt := range lane.page {
+				if rt.title.Key.IsPluginKey() {
+					out[lane.typ] = append(out[lane.typ], rt)
+				} else if title, ok := full[rt.title.Key]; ok {
+					rt.title = title
+					out[lane.typ] = append(out[lane.typ], rt)
+				}
+			}
+		}
+		lanes = slices.DeleteFunc(lanes, func(lane lane) bool {
+			return len(lane.candidates) == 0 || len(out[lane.typ]) == lane.want
+		})
 	}
 	return out
 }
@@ -3135,7 +3161,7 @@ func (s *Server) hubReasoned(ctx context.Context, people peopleSearchResult, typ
 // (PersonCreditTitles) for vis's decisions for u: titles availability
 // judges on their facts are read in full, and vis resolves the shows of
 // seasons and episodes from their rows.
-func (s *Server) peopleVisibilityRows(ctx context.Context, batch peopleBatchCatalog, vis *frontend.Visibility, u *frontend.User, rows map[frontend.RatingKey]frontend.Title) error {
+func (s *Server) peopleVisibilityRows(ctx context.Context, batch peopleBatchCatalog, vis *frontend.Visibility, u *frontend.User, rows map[frontend.RatingKey]frontend.Title) (map[frontend.RatingKey]frontend.Title, error) {
 	ctx = withStoredPolicy(ctx)
 	judge, known := vis.FactJudge(frontend.WithCatalogViewer(ctx, u))
 	var detail, shows []frontend.RatingKey
@@ -3155,11 +3181,11 @@ func (s *Server) peopleVisibilityRows(ctx context.Context, batch peopleBatchCata
 		}
 	}
 	if len(shows) == 0 {
-		return nil
+		return nil, nil
 	}
 	parents, err := batch.CachedVisibilityRows(ctx, shows, vis.TitleFacts(u))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	get := vis.GetTitle
 	vis.GetTitle = func(ctx context.Context, key frontend.RatingKey) (*frontend.Title, error) {
@@ -3171,7 +3197,7 @@ func (s *Server) peopleVisibilityRows(ctx context.Context, batch peopleBatchCata
 		}
 		return get(ctx, key)
 	}
-	return nil
+	return parents, nil
 }
 
 func (s *Server) searchRequestContext(ctx context.Context) context.Context {
@@ -3322,6 +3348,9 @@ func (s *Server) runSearch(ctx context.Context, pr *Request, query string, secti
 	fetch := s.saferFetchCount(pr.User, limit)
 	if sectionID > 0 {
 		if sec, ok := s.sectionByIDCtx(ctx, sectionID); ok {
+			if !isKindSection(sec) && s.canSeeSectionCtx(ctx, pr.User, sec.ID) {
+				ctx = frontend.WithSearchView(ctx, strconv.FormatInt(int64(sectionLibraryID(sec)), 10))
+			}
 			if scope, ok := s.sectionBrowseScope(ctx, sec, pr.User, frontend.Filter{Type: sec.Type}); ok {
 				ctx = frontend.WithLibraryVisibilityScope(ctx, scope)
 				scopedSec, scoped = sec, true
@@ -3475,6 +3504,9 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 	fetch := max(limit*2, s.saferFetchCount(pr.User, limit))
 	if sectionID > 0 {
 		if sec, ok := s.sectionByIDCtx(ctx, sectionID); ok {
+			if !isKindSection(sec) && s.canSeeSectionCtx(ctx, pr.User, sec.ID) {
+				ctx = frontend.WithSearchView(ctx, strconv.FormatInt(int64(sectionLibraryID(sec)), 10))
+			}
 			if scope, ok := s.sectionBrowseScope(ctx, sec, pr.User, frontend.Filter{Type: sec.Type}); ok {
 				ctx = frontend.WithLibraryVisibilityScope(ctx, scope)
 				scopedSec, scopedSection = sec, true
@@ -3559,6 +3591,14 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 		s.writeSearchErr(w, r, err, emptyHubSearch())
 		return
 	}
+	if !local && len(people.seriesRows) > 0 {
+		// The people branch already resolved these parents for the same
+		// viewer. Use those rows when preparing and painting the title hubs.
+		parents := maps.Clone(people.seriesRows)
+		existing, _ := ctx.Value(seriesRowsKey{}).(map[frontend.RatingKey]frontend.Title)
+		maps.Copy(parents, existing)
+		ctx = context.WithValue(ctx, seriesRowsKey{}, parents)
+	}
 	if scopedSection {
 		prefix := min(max(result.AIItems, 0), len(result.Items))
 		ai := s.filterSectionMembers(ctx, scopedSec, result.Items[:prefix])
@@ -3634,6 +3674,12 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 		allowed[plexTypeClip] = true
 		defs = append(slices.Clone(defs), searchHubDef{plexTypeClip, plexTypeClip, musicVideoTitle(pr)})
 	}
+	detailCtx := ctx
+	var completeShowCounts func([]frontend.Title) error
+	if reader, ok := s.catalog().(frontend.SearchShowCountsCatalog); ok && listDetails != nil && !local && len(localSearchSections(ctx)) == 0 {
+		detailCtx, completeShowCounts = reader.DeferSearchShowCounts(ctx)
+	}
+	reasonedPages := s.hubReasoned(detailCtx, people, defs, allowed, byType, limit)
 	for _, hd := range defs {
 		top := 0.0
 		hubMediaType := frontend.MediaType(hd.typ)
@@ -3651,9 +3697,7 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 						peopleByKey[rt.title.Key] = rt
 					}
 				}
-				seen := map[frontend.RatingKey]bool{}
 				for _, t := range byType[mediaType] {
-					seen[t.Key] = true
 					items = append(items, t)
 					if t.SearchScore < 0.96 {
 						if rt, ok := peopleByKey[t.Key]; ok {
@@ -3662,7 +3706,7 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				var reasoned []frontend.Title
-				for _, rt := range s.hubReasoned(ctx, people, mediaType, seen, limit-len(items)) {
+				for _, rt := range reasonedPages[mediaType] {
 					reasoned = append(reasoned, rt.title)
 					reasons[rt.title.Key.String()] = rt
 				}
@@ -3818,7 +3862,13 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 		tops = append(tops, top)
 	}
 	if listDetails != nil {
-		if hubTitles, err = listDetails(hubTitles); err != nil {
+		if hubTitles, err = listDetails(detailCtx, hubTitles); err != nil {
+			s.writeSearchErr(w, r, err, emptyHubSearch())
+			return
+		}
+	}
+	if completeShowCounts != nil {
+		if err = completeShowCounts(hubTitles); err != nil {
 			s.writeSearchErr(w, r, err, emptyHubSearch())
 			return
 		}
@@ -4334,7 +4384,7 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	mdByKey := make(map[string]model.Metadata, len(surviving))
 	if len(surviving) > 0 {
 		if listDetails != nil {
-			if surviving, err = listDetails(surviving); err != nil {
+			if surviving, err = listDetails(ctx, surviving); err != nil {
 				s.writeSearchErr(w, r, err, &model.MediaContainer{})
 				return
 			}

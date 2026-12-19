@@ -1653,6 +1653,17 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 		}
 	}
 	if query := strings.TrimSpace(q.Filter.Query); query != "" {
+		if s.d.StoredRootSearchPage != nil {
+			q.Filter.Query = ""
+			q.SearchView = strconv.FormatInt(int64(lib.ID), 10)
+			if q.Limit <= 0 {
+				q.Limit = 200
+			}
+			page, _, err := s.searchJoiningLive(ctx, func(ctx context.Context) (frontend.SearchPage, bool, error) {
+				return s.searchStoredPage(ctx, v, query, q.Types, lib, q, true)
+			})
+			return page.Page, err
+		}
 		if exactTotal {
 			reader, ok := s.d.PluginLibraries.(interface {
 				SearchCollectionPage(context.Context, core.Library, string, frontend.ItemQuery, string, int) (PluginBrowsePage, error)
@@ -2294,7 +2305,7 @@ func (s *Service) searchPluginLibraryPage(ctx context.Context, v *core.User, lib
 		}
 		peopleTitles = result.items
 	}
-	filtered = mergeRankedSearchTitles(filtered, peopleTitles)
+	filtered = mergeRankedSearchTitles(ctx, filtered, peopleTitles)
 	confident := namesTitle(query, filtered) || (len(filtered) > 0 && filtered[0].SearchScore >= pluginNamedScore)
 	if q.Sort.IsLastViewed() {
 		s.sortTitlesByLastViewed(ctx, v, filtered, q.Desc)
@@ -2572,7 +2583,7 @@ func (s *Service) pluginSearchItems(ctx context.Context, v *core.User, query str
 		}
 		hits = append(hits, result.items)
 	}
-	items = mergeRankedSearchTitles(hits...)
+	items = mergeRankedSearchTitles(ctx, hits...)
 	if len(items) > 0 {
 		best = items[0].SearchScore
 	}

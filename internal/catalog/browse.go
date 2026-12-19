@@ -1048,6 +1048,10 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 	if f.Anime {
 		f.Keywords = append(append([]string{}, f.Keywords...), "anime")
 	}
+	probeLimit := ""
+	if probeMembership {
+		probeLimit = " LIMIT 1 OFFSET 0"
+	}
 	var conds []string
 	var args []any
 	if f.Topic != "" {
@@ -1056,7 +1060,11 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		args = append(args, topicArgs...)
 	}
 	if len(f.Tags) > 0 {
-		conds = append(conds, "t.key IN (SELECT key FROM catalog_owner_tags WHERE tag IN ("+placeholders(len(f.Tags))+"))")
+		if probeMembership {
+			conds = append(conds, "EXISTS (SELECT 1 FROM catalog_owner_tags ot WHERE ot.key=t.key AND ot.tag IN ("+placeholders(len(f.Tags))+") LIMIT 1 OFFSET 0)")
+		} else {
+			conds = append(conds, "t.key IN (SELECT key FROM catalog_owner_tags WHERE tag IN ("+placeholders(len(f.Tags))+"))")
+		}
 		for _, tag := range f.Tags {
 			args = append(args, strings.ToLower(strings.TrimSpace(tag)))
 		}
@@ -1079,7 +1087,7 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 	conds = append(conds, evidenceConds...)
 	args = append(args, evidenceArgs...)
 	if f.Kids {
-		conds = append(conds, "EXISTS (SELECT 1 FROM catalog_genres kg WHERE kg.key=t.key AND kg.genre='Kids')")
+		conds = append(conds, "EXISTS (SELECT 1 FROM catalog_genres kg WHERE kg.key=t.key AND kg.genre='Kids'"+probeLimit+")")
 	}
 	arrSource := arrLibrarySource(f)
 	localSource := localLibrarySource(f)
@@ -1097,7 +1105,7 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		case child:
 			downloaded = c.arrStoredChildCondition("t", childFilter, f.Type)
 		case probeMembership:
-			downloaded = "EXISTS (SELECT 1 FROM arr_downloaded_titles d WHERE d.source_id=? AND d.kind=t.type AND d.key=t.key)"
+			downloaded = "EXISTS (SELECT 1 FROM arr_downloaded_titles d WHERE d.source_id=? AND d.kind=t.type AND d.key=t.key LIMIT 1 OFFSET 0)"
 		}
 		conds = append(conds, downloaded, "t.adult=0")
 		args = append(args, arrSource)
@@ -1112,7 +1120,7 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 			args = append(args, values...)
 		}
 	} else if !membershipOnly {
-		if tier != browseMirrored && cfg.ShowUpcomingMovies && f.RuleVisibility == "" && (f.Type == "" || f.Type == core.TypeMovie) {
+		if !f.SearchVisibility && tier != browseMirrored && cfg.ShowUpcomingMovies && f.RuleVisibility == "" && (f.Type == "" || f.Type == core.TypeMovie) {
 			upcoming := "t.type='movie' AND t.release_known=1 AND t.released_ts>? AND ((CAST(? AS DOUBLE PRECISION)<=0 AND ?<=0) OR (CAST(? AS DOUBLE PRECISION)>0 AND t.popularity>=?) OR (?>0 AND t.vote_count>=?))"
 			if tier == browseUpcomingOutsideMirror {
 				conds = append(conds, "NOT "+c.orPlaybackPin("t", browsableTitlePredicate), upcoming)
@@ -1120,7 +1128,7 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 				conds = append(conds, c.orPlaybackPin("t", "(t.browsable=1 OR ("+upcoming+"))"))
 			}
 			args = append(args, nowTS, cfg.MinPopularity, cfg.MinVotes, cfg.MinPopularity, cfg.MinPopularity, cfg.MinVotes, cfg.MinVotes)
-		} else {
+		} else if !f.SearchVisibility {
 			conds = append(conds, c.orPlaybackPin("t", browsableTitlePredicate))
 		}
 		conds = append(conds, "t.adult=0")
@@ -1129,8 +1137,14 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		// The Postgres driver binds Go bools as 0/1 for the BIGINT flag
 		// columns; a bare `AND ?` would make Postgres infer boolean and reject
 		// the int. Compare the flag numerically with an int argument instead.
-		conds = append(conds, c.orPlaybackPin("t", "(t.release_known=1 AND (t.released_ts<=? OR (t.type='movie' AND ?<>0)))"))
-		args = append(args, nowTS, flagInt(cfg.ShowUpcomingMovies))
+		if f.SearchVisibility {
+			released, values := c.searchRootReleaseSQL("t")
+			conds = append(conds, c.orPlaybackPin("t", released))
+			args = append(args, values...)
+		} else {
+			conds = append(conds, c.orPlaybackPin("t", "(t.release_known=1 AND (t.released_ts<=? OR (t.type='movie' AND ?<>0)))"))
+			args = append(args, nowTS, flagInt(cfg.ShowUpcomingMovies))
+		}
 		if gc, ga := c.browseGateConds(f, nowTS); len(gc) > 0 {
 			gate, ga := c.gateWithPlaybackPins("t", "("+strings.Join(gc, " AND ")+")", f, nowTS, ga)
 			conds = append(conds, gate)
@@ -1145,18 +1159,18 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 			{"movie", f.HiddenMovieSeq}, {"show", f.HiddenShowSeq},
 		} {
 			if hidden.seq != 0 {
-				conds = append(conds, c.orPlaybackPin("t", "NOT EXISTS (SELECT 1 FROM availability_hidden ah WHERE ah.kind=? AND ah.from_seq<=? AND ah.to_seq>? AND ah.rating_key=t.key)"))
+				conds = append(conds, c.orPlaybackPin("t", "NOT EXISTS (SELECT 1 FROM availability_hidden ah WHERE ah.kind=? AND ah.from_seq<=? AND ah.to_seq>? AND ah.rating_key=t.key"+probeLimit+")"))
 				args = append(args, hidden.kind, hidden.seq, hidden.seq)
 			}
 		}
 		// Facets query children directly rather than through storedEpisodesWhere.
 		// They inherit their show's decision and episodes apply their own too.
 		if (f.Type == core.TypeEpisode || f.Type == core.TypeSeason) && f.HiddenShowSeq != 0 {
-			conds = append(conds, c.orPlaybackPin("t", "NOT EXISTS (SELECT 1 FROM availability_hidden ah WHERE ah.kind='show' AND ah.from_seq<=? AND ah.to_seq>? AND ah.rating_key=t.show_key)"))
+			conds = append(conds, c.orPlaybackPin("t", "NOT EXISTS (SELECT 1 FROM availability_hidden ah WHERE ah.kind='show' AND ah.from_seq<=? AND ah.to_seq>? AND ah.rating_key=t.show_key"+probeLimit+")"))
 			args = append(args, f.HiddenShowSeq, f.HiddenShowSeq)
 		}
 		if f.Type == core.TypeEpisode && f.HiddenEpisodeSeq != 0 {
-			clause := "NOT EXISTS (SELECT 1 FROM availability_hidden ah WHERE ah.kind='episode' AND ah.from_seq<=? AND ah.to_seq>? AND ah.rating_key=t.key)"
+			clause := "NOT EXISTS (SELECT 1 FROM availability_hidden ah WHERE ah.kind='episode' AND ah.from_seq<=? AND ah.to_seq>? AND ah.rating_key=t.key" + probeLimit + ")"
 			args = append(args, f.HiddenEpisodeSeq, f.HiddenEpisodeSeq)
 			if len(f.AvailabilityKeepKeys) > 0 {
 				clause = "(" + clause + " OR t.key IN (" + placeholders(len(f.AvailabilityKeepKeys)) + "))"
@@ -1186,20 +1200,20 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 						matchArgs = append(matchArgs, id)
 					}
 				} else {
-					matches = append(matches, "EXISTS (SELECT 1 FROM libraries_catalogue_members m WHERE m.source_id=? AND m.key=t.key)")
+					matches = append(matches, "EXISTS (SELECT 1 FROM libraries_catalogue_members m WHERE m.source_id=? AND m.key=t.key"+probeLimit+")")
 					matchArgs = append(matchArgs, core.CatalogueSourceStorageKey(source))
 				}
 			case core.IsArrCatalogueSource(source):
 				if child {
 					matches = append(matches, arrChildDownloaded("t", "?", f.Type))
 				} else {
-					matches = append(matches, "EXISTS (SELECT 1 FROM arr_downloaded_titles d WHERE d.source_id=? AND d.kind=t.type AND d.key=t.key)")
+					matches = append(matches, "EXISTS (SELECT 1 FROM arr_downloaded_titles d WHERE d.source_id=? AND d.kind=t.type AND d.key=t.key"+probeLimit+")")
 				}
 				matchArgs = append(matchArgs, source)
 			case core.IsIPTVCatalogueSource(source):
-				memberClause := "EXISTS (SELECT 1 FROM libraries_catalogue_members m WHERE m.source_id=? AND m.key=t.key)"
+				memberClause := "EXISTS (SELECT 1 FROM libraries_catalogue_members m WHERE m.source_id=? AND m.key=t.key" + probeLimit + ")"
 				if child {
-					memberClause = "EXISTS (SELECT 1 FROM libraries_catalogue_members m WHERE m.source_id=? AND m.key=t.show_key)"
+					memberClause = "EXISTS (SELECT 1 FROM libraries_catalogue_members m WHERE m.source_id=? AND m.key=t.show_key" + probeLimit + ")"
 				}
 				key := core.CatalogueSourceStorageKey(source)
 				matches = append(matches, memberClause)
@@ -1226,7 +1240,7 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 	if f.RuleVisibility != "" {
 		if f.ApplyCanonicalInPreview {
 			if policy := c.libraryViewerPolicy(f, f.CatalogViewerID, false); policy != nil {
-				clause, a := c.policySQLShown(f, policy)
+				clause, a := c.policySQLShownMode(f, policy, probeMembership)
 				conds = append(conds, clause)
 				args = append(args, a...)
 			}
@@ -1236,7 +1250,11 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 			if err != nil {
 				return nil, nil, err
 			}
-			clause, values := c.libraryBrowsePolicy(f, policy).ForDialect(store.DialectOf(c.db)).SQLHidden()
+			previewPol := c.libraryBrowsePolicy(f, policy).ForDialect(store.DialectOf(c.db))
+			if probeMembership {
+				previewPol = previewPol.ForProbe()
+			}
+			clause, values := previewPol.SQLHidden()
 			if f.RuleVisibility == "shown" {
 				clause = "NOT (" + clause + ")"
 			}
@@ -1244,7 +1262,7 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 			args = append(args, values...)
 		}
 	} else if !membershipOnly && !f.CatalogCandidates {
-		rules, ruleArgs := c.browseViewerRules(f)
+		rules, ruleArgs := c.browseViewerRulesMode(f, probeMembership)
 		conds = append(conds, rules...)
 		args = append(args, ruleArgs...)
 	}
@@ -1255,7 +1273,11 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		}
 		extra = c.libraryBrowsePolicy(f, extra)
 		if !extra.Passive() {
-			clause, values := extra.ForDialect(store.DialectOf(c.db)).SQLShown()
+			extraPol := extra.ForDialect(store.DialectOf(c.db))
+			if probeMembership {
+				extraPol = extraPol.ForProbe()
+			}
+			clause, values := extraPol.SQLShown()
 			conds = append(conds, "("+clause+")")
 			args = append(args, values...)
 		}
@@ -1267,14 +1289,18 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		}
 		tabPolicy = c.libraryBrowsePolicy(f, tabPolicy)
 		if !tabPolicy.Passive() {
-			clause, values := tabPolicy.ForDialect(store.DialectOf(c.db)).SQLShown()
+			tabPol := tabPolicy.ForDialect(store.DialectOf(c.db))
+			if probeMembership {
+				tabPol = tabPol.ForProbe()
+			}
+			clause, values := tabPol.SQLShown()
 			conds = append(conds, "("+clause+")")
 			args = append(args, values...)
 		}
 	}
 	// Rule browsing gates like everything else: its totals must match the
 	// titles queryTitles hands back, which never include ungated movies.
-	if !owned && !iptvOnly && !membershipOnly && cfg.ReleaseMode == config.ModeDigital && !(f.DigitalDiscovery && f.HiddenMovieSeq != 0) {
+	if !owned && !iptvOnly && !membershipOnly && cfg.ReleaseMode == config.ModeDigital && (f.SearchVisibility || !(f.DigitalDiscovery && f.HiddenMovieSeq != 0)) {
 		gateSQL := homeReleaseSQL("t")
 		if cfg.ShowUpcomingMovies {
 			gateSQL = "(t.type='movie' AND t.release_known=1 AND t.released_ts>? OR (" + gateSQL + "))"
@@ -1329,7 +1355,7 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		}
 		if probeMembership || arrSource != "" {
 			// Probe the candidate's membership through (source_id, key).
-			clause = "EXISTS (SELECT 1" + sourceMembers + " AND lcm.key=" + memberKey + ")"
+			clause = "EXISTS (SELECT 1" + sourceMembers + " AND lcm.key=" + memberKey + probeLimit + ")"
 		}
 		if f.ManualLibraryID == 0 && slices.Contains(f.CatalogueSources, string(core.MetadataManual)) {
 			clause = "(" + clause + " OR t.manual_type<>'')"
@@ -1343,7 +1369,7 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		// Look up the collection's shared keys before reading catalogue rows.
 		clause := c.keySubqueryCondition("t.key", "SELECT cm.key FROM collections_members cm WHERE cm.spec_id=? AND cm.shared=1")
 		if probeMembership {
-			clause = "EXISTS (SELECT 1 FROM collections_members cm WHERE cm.spec_id=? AND cm.key=t.key AND cm.shared=1)"
+			clause = "EXISTS (SELECT 1 FROM collections_members cm WHERE cm.spec_id=? AND cm.key=t.key AND cm.shared=1 LIMIT 1 OFFSET 0)"
 		}
 		conds = append(conds, clause)
 		args = append(args, f.CollectionMembers)
@@ -1406,7 +1432,11 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		}
 	}
 	if len(f.Genres) > 0 {
-		conds = append(conds, genreExistsSQL(len(f.Genres)))
+		if probeMembership {
+			conds = append(conds, "EXISTS (SELECT 1 FROM catalog_genres g WHERE g.key=t.key AND g.genre IN ("+placeholders(len(f.Genres))+") LIMIT 1 OFFSET 0)")
+		} else {
+			conds = append(conds, genreExistsSQL(len(f.Genres)))
+		}
 		for _, g := range f.Genres {
 			args = append(args, g)
 		}
@@ -1417,13 +1447,13 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		if k == "" {
 			continue
 		}
-		if f.LocalOnly {
+		if f.LocalOnly && !probeMembership {
 			pred, fArgs := store.FoldShadowEqSQL(d, "keyword", "keyword_fold", k)
 			conds = append(conds, `t.key IN (SELECT key FROM catalog_keywords WHERE `+pred+`)`)
 			args = append(args, fArgs...)
 		} else {
 			pred, fArgs := store.FoldShadowEqSQL(d, "kw.keyword", "kw.keyword_fold", k)
-			conds = append(conds, `EXISTS (SELECT 1 FROM catalog_keywords kw WHERE kw.key=t.key AND `+pred+`)`)
+			conds = append(conds, `EXISTS (SELECT 1 FROM catalog_keywords kw WHERE kw.key=t.key AND `+pred+probeLimit+`)`)
 			args = append(args, fArgs...)
 		}
 	}
@@ -1433,7 +1463,7 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 			folded[i] = strings.ToLower(strings.TrimSpace(g))
 		}
 		pred, fArgs := store.FoldShadowInSQL(d, "g.genre", "g.genre_fold", folded)
-		conds = append(conds, `NOT EXISTS (SELECT 1 FROM catalog_genres g WHERE g.key=t.key AND `+pred+`)`)
+		conds = append(conds, `NOT EXISTS (SELECT 1 FROM catalog_genres g WHERE g.key=t.key AND `+pred+probeLimit+`)`)
 		args = append(args, fArgs...)
 	}
 	if len(f.ExcludeKeywords) > 0 {
@@ -1442,7 +1472,7 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 			folded[i] = strings.ToLower(strings.TrimSpace(k))
 		}
 		pred, fArgs := store.FoldShadowInSQL(d, "k.keyword", "k.keyword_fold", folded)
-		conds = append(conds, `NOT EXISTS (SELECT 1 FROM catalog_keywords k WHERE k.key=t.key AND `+pred+`)`)
+		conds = append(conds, `NOT EXISTS (SELECT 1 FROM catalog_keywords k WHERE k.key=t.key AND `+pred+probeLimit+`)`)
 		args = append(args, fArgs...)
 	}
 	if f.YearFrom > 0 && f.YearFrom == f.YearTo {
@@ -1539,13 +1569,13 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		}
 	}
 	if len(f.Countries) > 0 {
-		conds = append(conds, countryExistsSQL(len(f.Countries), ""))
+		conds = append(conds, countryExistsSQL(len(f.Countries), probeLimit))
 		for _, v := range f.Countries {
 			args = append(args, v)
 		}
 	}
 	if len(f.ExcludeCountries) > 0 {
-		conds = append(conds, "NOT "+countryExistsSQL(len(f.ExcludeCountries), ""))
+		conds = append(conds, "NOT "+countryExistsSQL(len(f.ExcludeCountries), probeLimit))
 		for _, v := range f.ExcludeCountries {
 			args = append(args, v)
 		}
@@ -1612,9 +1642,13 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		}
 	}
 	if f.Person > 0 && len(f.Credits) == 0 {
-		// IN, not a correlated EXISTS: a person's few titles drive the
-		// query by key instead of a walk over every browsable title.
-		conds = append(conds, `t.key IN (SELECT key FROM catalog_credits WHERE person_tmdb=?)`)
+		if probeMembership {
+			conds = append(conds, `EXISTS (SELECT 1 FROM catalog_credits cc WHERE cc.key=t.key AND cc.person_tmdb=? LIMIT 1 OFFSET 0)`)
+		} else {
+			// IN, not a correlated EXISTS: a person's few titles drive the
+			// query by key instead of a walk over every browsable title.
+			conds = append(conds, `t.key IN (SELECT key FROM catalog_credits WHERE person_tmdb=?)`)
+		}
 		args = append(args, f.Person)
 	}
 	for _, cf := range f.Credits {
@@ -1660,7 +1694,11 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 	// title it walks instead (studioProbe), so a dense studio does not
 	// enumerate its whole matching set per request.
 	byStudio := func(names string, nameArgs []any) {
-		conds = append(conds, studioINListSQL(names))
+		if probeMembership {
+			conds = append(conds, `EXISTS (SELECT 1 FROM catalog_studios s WHERE s.key=t.key AND s.studio IN (`+names+`) LIMIT 1 OFFSET 0)`)
+		} else {
+			conds = append(conds, studioINListSQL(names))
+		}
 		args = append(args, nameArgs...)
 	}
 	switch {
@@ -1685,12 +1723,12 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 			byStudio(`SELECT n.studio FROM catalog_studio_names n WHERE n.titles>0 AND `+pred, fArgs)
 		case "!==":
 			pred, fArgs := store.FoldShadowEqSQL(d, "s.studio", "s.studio_fold", val)
-			conds = append(conds, `NOT EXISTS (SELECT 1 FROM catalog_studios s WHERE s.key=t.key AND `+pred+`)`)
+			conds = append(conds, `NOT EXISTS (SELECT 1 FROM catalog_studios s WHERE s.key=t.key AND `+pred+probeLimit+`)`)
 			args = append(args, fArgs...)
 		case "!=":
 			pat := "%" + escapeLike(val) + "%"
 			pred, fArgs := store.FoldShadowLikeSQL(d, "s.studio", "s.studio_fold", pat)
-			conds = append(conds, `NOT EXISTS (SELECT 1 FROM catalog_studios s WHERE s.key=t.key AND `+pred+`)`)
+			conds = append(conds, `NOT EXISTS (SELECT 1 FROM catalog_studios s WHERE s.key=t.key AND `+pred+probeLimit+`)`)
 			args = append(args, fArgs...)
 		case "<=":
 			byStudio(c.studioNamesLike(escapeLike(val)+"%", val))
@@ -1778,7 +1816,7 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 			}
 		}
 	}
-	if !owned && !membershipOnly && f.RuleVisibility == "" {
+	if !owned && !membershipOnly && !f.SearchVisibility && f.RuleVisibility == "" {
 		// The unary plus keeps "released by now" (nearly every title) from
 		// steering the plan: without planner statistics SQLite took it as a
 		// selective range on catalog_titles_type_browse_count and sorted the
@@ -1802,14 +1840,21 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 }
 
 func (c *Catalog) browseViewerRules(f core.Filter) ([]string, []any) {
-	policy := c.libraryViewerPolicy(f, f.CatalogViewerID, false)
+	return c.browseViewerRulesMode(f, false)
+}
+
+func (c *Catalog) browseViewerRulesMode(f core.Filter, probe bool) ([]string, []any) {
+	policy := c.libraryViewerPolicy(f, f.CatalogViewerID, f.SearchVisibility)
 	if policy == nil {
 		return nil, nil
 	}
-	clause, args := c.policySQLShown(f, policy)
+	if probe {
+		policy = policy.ForProbe()
+	}
+	clause, args := c.policySQLShownMode(f, policy, probe)
 	conds := []string{clause}
 	// Strict viewers cannot see rows whose missing facts make a rule undecidable.
-	if !policy.Passive() && c.strictViewer(f.CatalogViewerID, f.MaxContentRating != "") {
+	if !policy.Passive() && c.strictViewer(f.CatalogViewerID, f.MaxContentRating != "" || f.SearchRestricted) {
 		if unknown := policy.SQLUndecidable(); unknown != "0=1" {
 			conds = append(conds, "NOT (t.detail=0 AND "+unknown+")")
 		}

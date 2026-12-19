@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -848,7 +847,7 @@ func (c *KindCatalog) BrowseBatch(ctx context.Context, lib core.Library, queries
 		}
 		if shelf {
 			shelfQuery := frontend.ItemQuery{Filter: core.Filter{SaferPlexRating: q.Filter.SaferPlexRating || core.PlexSaferRating(ctx)}}
-			rank := pluginTitleRankPolicy(rec, lib, shelfQuery, shelfPolicy)
+			rank := pluginTitleRankPolicy(rec, lib, shelfQuery, shelfPolicy, core.CatalogViewerID(ctx))
 			bq.MaxContentRating = shelfPolicy.RatingCap
 			bq.ShelfPolicy = &rank
 			bq.ViewerHistoryOnly = q.PluginViewerHistoryOnly
@@ -1103,7 +1102,7 @@ func (c *KindCatalog) browseQuery(ctx context.Context, lib core.Library, q front
 	}
 	if shelfPolicy, shelf := experience.PluginShelfPolicy(ctx); shelf {
 		shelfQuery := frontend.ItemQuery{Filter: core.Filter{SaferPlexRating: q.Filter.SaferPlexRating || core.PlexSaferRating(ctx)}}
-		rank := pluginTitleRankPolicy(rec, lib, shelfQuery, shelfPolicy)
+		rank := pluginTitleRankPolicy(rec, lib, shelfQuery, shelfPolicy, core.CatalogViewerID(ctx))
 		bq.MaxContentRating = shelfPolicy.RatingCap
 		bq.ShelfPolicy = &rank
 		bq.ViewerHistoryOnly = q.PluginViewerHistoryOnly
@@ -2318,8 +2317,23 @@ func (c *KindCatalog) HasNamedFacet(ctx context.Context, lib core.Library, kind,
 	return false, nil
 }
 
+// SearchHasMatchingLevels reports whether a published kind can answer the
+// requested types. Global search and plugin people search share these level
+// rules, so neither needs a candidate read when the type sets do not overlap.
+func (c *KindCatalog) SearchHasMatchingLevels(ctx context.Context, lib core.Library, q frontend.ItemQuery) (bool, error) {
+	if lib.Source == core.LibraryCollection {
+		return true, nil
+	}
+	rec, err := c.kindForLibrary(ctx, lib)
+	if err != nil {
+		return false, err
+	}
+	_, matched := searchLevelsForQuery(rec.Decl, lib.Present, q)
+	return matched, nil
+}
+
 // Search implements experience.PluginLibraries: local FTS5/tsvector search plus
-// optional 2-second bounded live plugin search with background upsert (§15.4).
+// optional bounded live plugin search (§15.4).
 func (c *KindCatalog) Search(ctx context.Context, lib core.Library, query string, q frontend.ItemQuery, limit int) ([]core.Title, error) {
 	if c == nil || c.items == nil || lib.Source == core.LibraryCollection && lib.CollectionID <= 0 {
 		return nil, nil
@@ -2378,17 +2392,7 @@ func (c *KindCatalog) Search(ctx context.Context, lib core.Library, query string
 	var namedKey core.RatingKey
 	var discography map[core.RatingKey]bool
 	if rec.Decl.Browse.LiveSearch && c.mgr != nil && c.IsPluginLibraryActive(ctx, lib) {
-		if core.WantsSearchOffers(ctx) && !core.IsShortSearch(query) {
-			offer := sq
-			offer.Limit = frontend.TypeAheadMaxCards
-			core.CollectSearchOffer(ctx, core.SearchOffer{
-				ID: "plugin:" + string(lib.Key), Kind: "plugin", Label: "More from " + lib.Name, Library: lib.ID,
-				Find: func(work context.Context) ([]core.Title, error) {
-					items := c.mergeLiveSearch(work, rec, offer, nil)
-					return c.projectSearchHits(work, rec, lib, offer, q, items, 0, nil)
-				},
-			})
-		}
+		c.collectPluginSearchOffer(ctx, rec, lib, q, sq)
 		combined = c.mergeLiveSearch(ctx, rec, sq, combined)
 		// A search that names an artist (or any container the kind expands on
 		// open) gets that container's whole discography, not only what the
@@ -2396,6 +2400,20 @@ func (c *KindCatalog) Search(ctx context.Context, lib core.Library, query string
 		combined, namedKey, discography = c.storedNamedDiscography(ctx, rec, lib, query, combined)
 	}
 	return c.projectSearchHits(ctx, rec, lib, sq, q, combined, namedKey, discography)
+}
+
+func (c *KindCatalog) collectPluginSearchOffer(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, q frontend.ItemQuery, plan pluginitems.SearchQuery) {
+	if !core.WantsSearchOffers(ctx) || core.IsShortSearch(plan.Query) {
+		return
+	}
+	plan.Limit = frontend.TypeAheadMaxCards
+	core.CollectSearchOffer(ctx, core.SearchOffer{
+		ID: "plugin:" + string(lib.Key), Kind: "plugin", Label: "More from " + lib.Name, Library: lib.ID,
+		Find: func(work context.Context) ([]core.Title, error) {
+			items := c.mergeLiveSearch(work, rec, plan, nil)
+			return c.projectSearchHits(work, rec, lib, plan, q, items, 0, nil)
+		},
+	})
 }
 
 // mergeLiveSearch keeps the local order, replaces duplicate payloads with
@@ -2896,14 +2914,21 @@ func (c *KindCatalog) execLiveSearch(sfKey liveSearchKey, sem chan struct{}, que
 	if err := json.Unmarshal(resp.Body, &page); err != nil {
 		return
 	}
-	items := page.Items[:min(len(page.Items), pluginitems.MaxBrowseLimit)]
+	items := page.Items[:min(len(page.Items), sfKey.limit, pluginitems.MaxBrowseLimit)]
 	if len(items) > 0 {
 		if !c.liveSearchCurrent(sfKey) || bgCtx.Err() != nil {
 			return
 		}
-		if _, err := c.items.UpsertPinnedItems(bgCtx, sfKey.pluginID, sfKey.kindKey, items); err != nil {
-			c.log.Debug("live search upsert failed", "plugin", sfKey.pluginID, "kind", sfKey.kindKey, "err", err)
+		stored, err := c.items.LiveSearchItemsStored(bgCtx, sfKey.pluginID, sfKey.kindKey, items)
+		if err != nil {
+			c.log.Debug("live search validation failed", "plugin", sfKey.pluginID, "kind", sfKey.kindKey, "err", err)
 			return
+		}
+		if !stored {
+			if _, err := c.items.UpsertPinnedItems(bgCtx, sfKey.pluginID, sfKey.kindKey, items); err != nil {
+				c.log.Debug("live search upsert failed", "plugin", sfKey.pluginID, "kind", sfKey.kindKey, "err", err)
+				return
+			}
 		}
 		call.refs = make([]core.ItemRef, 0, len(items))
 		for _, item := range items {
@@ -3737,16 +3762,22 @@ func searchLevelsForQuery(decl plugins.MediaKindMeta, present core.Presentations
 		if strings.TrimSpace(q.Level) != "" {
 			return nil, false
 		}
-		return nil, true
+		return nil, searchLevelMatchesRole(pluginitems.Project(core.KindItem{}, decl, present), q.Role)
 	}
 	flatAudio := flatAudioQuery(decl, present, q)
+	roleMatches := func(title core.Title) bool {
+		if flatAudio {
+			title = flatAlbumIncarnation(title)
+		}
+		return searchLevelMatchesRole(title, q.Role)
+	}
 	if reqLevel := strings.TrimSpace(q.Level); reqLevel != "" {
 		lv, idx, found := decl.Level(reqLevel)
 		if !found {
 			return nil, false
 		}
 		projected := pluginitems.Project(core.KindItem{Level: lv.Key}, decl, present)
-		if levelExcludedByQuery(lv, idx, decl, present, projected, q) {
+		if !roleMatches(projected) || levelExcludedByQuery(lv, idx, decl, present, projected, q) {
 			return nil, false
 		}
 		if len(q.Types) > 0 || len(q.UnservedTypes) > 0 {
@@ -3756,12 +3787,15 @@ func searchLevelsForQuery(decl plugins.MediaKindMeta, present core.Presentations
 		}
 		return []string{lv.Key}, true
 	}
-	if len(q.Types) == 0 && len(q.UnservedTypes) == 0 && len(q.ExcludedTypes) == 0 {
+	if len(q.Types) == 0 && len(q.UnservedTypes) == 0 && len(q.ExcludedTypes) == 0 && q.Role == "" {
 		return nil, true
 	}
 	var matched []string
 	for idx, lv := range decl.Levels {
 		projected := pluginitems.Project(core.KindItem{Level: lv.Key}, decl, present)
+		if !roleMatches(projected) {
+			continue
+		}
 		if len(q.Types) == 0 && len(q.UnservedTypes) == 0 {
 			if !levelExcludedByQuery(lv, idx, decl, present, projected, q) {
 				matched = append(matched, lv.Key)
@@ -3779,49 +3813,14 @@ func searchLevelsForQuery(decl plugins.MediaKindMeta, present core.Presentations
 	return matched, true
 }
 
-func searchWords(s string) []string { return core.FoldSearchWords(s) }
-
-func normalizeArticleSort(s string) string {
-	return core.TitleSortKey(s)
+func searchLevelMatchesRole(title core.Title, role string) bool {
+	return role == "" || strings.EqualFold(string(title.MediaRole), role) || strings.EqualFold(title.KindLevel, role)
 }
 
+func searchWords(s string) []string { return core.FoldSearchWords(s) }
+
 func scorePluginSearchHit(t core.Title, raw core.KindItem, query string) float64 {
-	qNorm := core.FoldSearchText(query)
-	qSort := normalizeArticleSort(query)
-	tNorm := core.FoldSearchText(t.Title)
-	tSort := core.EffectiveSortTitle(t.Title, t.SortTitle)
-
-	var base float64
-	exact := false
-	switch {
-	case qNorm != "" && (tNorm == qNorm || (qSort != "" && tSort == qSort)):
-		base = 1.0
-		exact = true
-	case qNorm != "" && (strings.HasPrefix(tNorm, qNorm) || (qSort != "" && strings.HasPrefix(tSort, qSort))):
-		base = 0.90
-	default:
-		qTokens := searchWords(query)
-		tWords := searchWords(t.Title)
-		switch {
-		case len(qTokens) > 1 &&
-			strings.Contains(" "+strings.Join(tWords, " ")+" ", " "+strings.Join(qTokens, " ")+" "):
-			base = 0.89
-		case len(qTokens) > 0 && pluginTitleHasTerms(tWords, qTokens):
-			base = 0.85
-		case len(qTokens) > 1:
-			// FTS can satisfy other terms through indexed fields or credits.
-			// A title hit carries more weight than those partial matches.
-			base = 0.35
-		default:
-			base = 0.60
-		}
-	}
-
-	// Popularity prior aligned with catalog search_titles.go (0..0.08),
-	// separating iconic works from obscure covers/matches of the same title.
-	if t.Popularity > 0 {
-		base += 0.08 * min(1.0, math.Log10(1+t.Popularity)/6.0)
-	}
+	base, exact := pluginitems.TitleSearchScore(t.Title, t.SortTitle, query, t.Popularity)
 	// On exact title matches in music libraries, prefer studio albums and
 	// tracks over tribute artists, cover singles, or remixes.
 	if exact && t.MediaClass == core.MediaClassMusic {
@@ -3838,15 +3837,6 @@ func scorePluginSearchHit(t core.Title, raw core.KindItem, query string) float64
 		}
 	}
 	return base
-}
-
-func pluginTitleHasTerms(title, query []string) bool {
-	for _, term := range query {
-		if !slices.ContainsFunc(title, func(word string) bool { return strings.HasPrefix(word, term) }) {
-			return false
-		}
-	}
-	return true
 }
 
 func mapBrowseSort(sortBy core.SortOrder, desc bool) string {

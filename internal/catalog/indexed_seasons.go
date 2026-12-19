@@ -46,10 +46,10 @@ func (c *Catalog) indexedSeasonCoordinates(alias string, choices []core.IndexedE
 		return row + ".show_key=o.show_key AND " + row + ".provider=o.provider AND " + row + ".order_kind=o.order_kind"
 	}
 	if alias == "s" {
-		return with + " coordinates AS (SELECT COALESCE(m.season,s.season) AS season_number,COALESCE(m.title,s.title) AS season_name" +
+		return with + " coordinates AS (SELECT COALESCE(m.season,s.season) AS season_number,0 AS episode_number,COALESCE(m.title,s.title) AS season_name" +
 			" FROM projected_order o LEFT JOIN catalog_order_seasons m ON " + byOrder("m") + " AND m.season_key=s.key AND " + layout + ") ", args, nil
 	}
-	return with + " coordinates AS (SELECT COALESCE(m.season,e.season) AS season_number,COALESCE(n.title,e.season_title) AS season_name" +
+	return with + " coordinates AS (SELECT COALESCE(m.season,e.season) AS season_number,COALESCE(m.episode,e.episode) AS episode_number,COALESCE(n.title,e.season_title) AS season_name" +
 		" FROM projected_order o LEFT JOIN catalog_order_episodes m ON " + byOrder("m") + " AND m.episode_key=e.key AND " + layout +
 		" LEFT JOIN catalog_order_seasons n ON " + byOrder("n") + " AND n.season=COALESCE(m.season," +
 		// A canonical special that does not occur in the selected provider
@@ -67,18 +67,36 @@ func (c *Catalog) indexedSeasonCondition(alias string, policy *core.IndexedSeaso
 	if alias == "s" {
 		name = alias + ".title"
 	}
+	var projection string
+	var positionArgs []any
 	wrap := func(predicate string, args []any) (string, []any, error) {
+		var conditions []string
+		if predicate != "" {
+			conditions = append(conditions, predicate)
+		}
+		if policy.SearchNumber != nil {
+			conditions = append(conditions, number+"=?")
+			args = append(args, *policy.SearchNumber)
+		}
+		if policy.RegularOnly && alias == "e" {
+			conditions = append(conditions, number+"<>0")
+		}
+		if len(conditions) == 0 {
+			return "", nil, nil
+		}
+		predicate = strings.Join(conditions, " AND ")
+		if projection != "" {
+			return "(" + projection + "SELECT " + predicate + " FROM coordinates)", append(positionArgs, args...), nil
+		}
 		return predicate, args, nil
 	}
 	if c.canProjectAlternateOrders() {
-		projection, bind, err := c.indexedSeasonCoordinates(alias, policy.OrderChoices)
+		var err error
+		projection, positionArgs, err = c.indexedSeasonCoordinates(alias, policy.OrderChoices)
 		if err != nil {
 			return "", nil, err
 		}
 		number, name = "season_number", "season_name"
-		wrap = func(predicate string, args []any) (string, []any, error) {
-			return "(" + projection + "SELECT " + predicate + " FROM coordinates)", append(bind, args...), nil
-		}
 	}
 	// The whitespace set is Go's strings.TrimSpace. Retain a stored name
 	// containing only whitespace as empty, rather than substituting a name.
@@ -104,7 +122,7 @@ func (c *Catalog) indexedSeasonCondition(alias string, policy *core.IndexedSeaso
 
 	if len(policy.Libraries) == 0 {
 		if policy.ShowSpecials {
-			return "", nil, nil
+			return wrap("", nil)
 		}
 		return wrap("NOT "+special, nil)
 	}

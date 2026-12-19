@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"math"
 	"math/rand/v2"
 	"reflect"
 	"slices"
@@ -50,11 +51,12 @@ type LibraryPageExclusions struct {
 
 // ServiceDeps contains trusted host dependencies, never provided by a frontend.
 type ServiceDeps struct {
-	ResolveTitleAliases func(context.Context, []core.RatingKey) (map[core.RatingKey]core.RatingKey, error)
-	ResolveTitleAlias   func(context.Context, core.RatingKey) (core.RatingKey, error)
-	CollectionLayout    CollectionLayoutDesigner
-	WatchOrderEdge      func(context.Context, core.RatingKey) (core.RatingKey, bool, error)
-	WatchOrderAvailable func(context.Context, core.RatingKey) (bool, bool)
+	StoredRootSearchPage func(context.Context, string, []core.MediaType, []core.Filter, core.SearchPageOrder, int, int, []core.StoredPluginSearchRank, []core.Title, core.SearchLeadingResults, func(context.Context, []core.Title) ([]core.Title, error)) (core.CanonicalSearchPage, bool, error)
+	ResolveTitleAliases  func(context.Context, []core.RatingKey) (map[core.RatingKey]core.RatingKey, error)
+	ResolveTitleAlias    func(context.Context, core.RatingKey) (core.RatingKey, error)
+	CollectionLayout     CollectionLayoutDesigner
+	WatchOrderEdge       func(context.Context, core.RatingKey) (core.RatingKey, bool, error)
+	WatchOrderAvailable  func(context.Context, core.RatingKey) (bool, bool)
 	// ActivityScopeTitles reads bounded history candidates before library admission.
 	ActivityScopeTitles func(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error)
 	// ContinueCandidates returns the bounded TV continuation selection for the viewer.
@@ -719,6 +721,15 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 	// Person/Music* favorites asks used to scan the whole TV library.
 	if !s.requestedTypesServable(ctx, v, q) {
 		return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
+	}
+	if term := strings.TrimSpace(q.Filter.Query); term != "" && s.d.StoredRootSearchPage != nil &&
+		(viewID != "" && (s.d.Protocol == "plex" || s.d.Protocol == "stremio" || s.d.Protocol == "dlna")) {
+		q.Filter.Query, q.SearchView = "", viewID
+		page, err := s.Search(ctx, v, device, term, q)
+		if err == nil && s.d.Protocol == "dlna" && page.Pending {
+			return core.Page{}, core.ErrLibraryPageUnavailable
+		}
+		return page.Page, err
 	}
 	if q.FilterByProviderIDs {
 		if q.SeekOnly {
@@ -3046,6 +3057,7 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 	if q.Limit <= 0 {
 		q.Limit = 50
 	}
+	indexed := s.d.StoredRootSearchPage != nil
 	var scope core.Library
 	var scopeType core.MediaType
 	if q.SearchView != "" {
@@ -3055,6 +3067,9 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 		}
 		if scope.IsPluginBacked() {
 			sub := s.sanitizePluginLibraryQuery(ctx, scope, q)
+			if indexed {
+				return s.searchStoredPage(ctx, v, query, sub.Types, scope, sub, unified)
+			}
 			return s.searchPluginLibraryPage(ctx, v, scope, query, sub)
 		}
 		filter := s.libraryBrowseFilter(ctx, v, scope, core.Filter{})
@@ -3138,15 +3153,13 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 		}
 		types = filtered
 	}
-	window := searchWindowLimit
-	if q.NoTotal && q.SearchView == "" && q.Sort == "" && reflect.DeepEqual(q.Filter, core.Filter{}) &&
-		q.Watched == nil && !q.Resumable && q.Favorite == nil && !q.FilterByProviderIDs &&
-		q.Level == "" && q.Role == "" && q.Season == nil && !q.RegularEpisodesOnly {
-		// Relevance-only pages without a total need the requested prefix
-		// and one result to distinguish a next page from exhaustion.
-		_, end := paging.Bounds(searchWindowLimit, q.Offset, q.Limit)
-		window = min(searchWindowLimit, end+1)
+	if indexed {
+		return s.searchStoredPage(ctx, v, query, types, scope, q, unified)
 	}
+	// Standalone consumers can supply a catalogue without indexed paging.
+	// Use their requested prefix and one continuation witness.
+	_, prefix := paging.Bounds(math.MaxInt-1, q.Offset, q.Limit)
+	window := prefix + 1
 	if core.SearchLocalOnly(ctx) && core.SearchSummaryFacts(ctx) {
 		window = 100 // The local typeahead generation reserves a few extra candidates.
 		if core.IsShortSearch(query) && q.Sort == "" && v.IsOwner {
@@ -3232,7 +3245,7 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 			if err != nil {
 				return frontend.SearchPage{}, false, err
 			}
-			candidates = mergeRankedSearchTitles(parents, candidates)
+			candidates = mergeRankedSearchTitles(ctx, parents, candidates)
 		}
 		items, err = s.filterTitleCandidates(ctx, v, candidates, q)
 		if err != nil {
@@ -3267,7 +3280,7 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 			return frontend.SearchPage{}, false, err
 		}
 	}
-	items = mergeKeywordSearch(query, items, plugin.items)
+	items = mergeKeywordSearch(ctx, query, items, plugin.items)
 	confident := plugin.best >= pluginNamedScore || namesTitle(query, items)
 	var aiItems []core.Title
 	if externalID {
@@ -3329,10 +3342,10 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 			return frontend.SearchPage{}, false, err
 		}
 	}
-	items = mergeAIAndKeyword(aiItems, items)
 	if personID {
 		window = min(window, catalog.PersonSearchLimit)
 	}
+	items = mergeAIAndKeyword(aiItems, items)
 	if len(items) > window {
 		items = items[:window]
 	}

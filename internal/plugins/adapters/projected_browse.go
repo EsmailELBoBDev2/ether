@@ -50,8 +50,7 @@ func (c *KindCatalog) CompilePluginListing(ctx context.Context, lib core.Library
 		return experience.ProjectedPluginPredicate{}, false
 	}
 	q.Filter.SaferPlexRating = q.Filter.SaferPlexRating || core.PlexSaferRating(ctx)
-	rank := pluginTitleRankPolicy(rec, lib, q, policy)
-	rank.ViewerID = core.CatalogViewerID(ctx)
+	rank := pluginTitleRankPolicy(rec, lib, q, policy, core.CatalogViewerID(ctx))
 	where, args := c.items.ProjectedListingVisibility(ctx, rank, lib.CollectionID > 0)
 	return experience.ProjectedPluginPredicate{Where: where, Args: args, Complete: true}, true
 }

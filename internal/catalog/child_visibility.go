@@ -78,8 +78,8 @@ func (c *Catalog) childVisibilityCondsOn(p *core.Filter, e childCols) ([]string,
 	}
 	if len(p.ContentRatings) > 0 || len(p.ExcludeContentRatings) > 0 {
 		conds = append(conds, sqlBlockUncertifiedAdult("t"))
-		if e.key == "e.key" {
-			conds = append(conds, sqlBlockUncertifiedAdult("e"))
+		if e.key == "e.key" || e.key == "s.key" {
+			conds = append(conds, sqlBlockUncertifiedAdult(strings.TrimSuffix(e.key, ".key")))
 		}
 	}
 	if len(p.ContentRatings) > 0 {
@@ -119,7 +119,7 @@ func (c *Catalog) childVisibilityCondsOn(p *core.Filter, e childCols) ([]string,
 			folded[i] = strings.ToLower(strings.TrimSpace(v))
 		}
 		pred, fArgs := store.FoldInSQL(d, "TRIM(cv."+part.column+")", folded)
-		conds = append(conds, "NOT EXISTS (SELECT 1 FROM "+part.table+" cv WHERE cv.key="+e.key+" AND "+pred+")")
+		conds = append(conds, "NOT EXISTS (SELECT 1 FROM "+part.table+" cv WHERE cv.key="+e.key+" AND "+pred+" LIMIT 1 OFFSET 0)")
 		args = append(args, fArgs...)
 	}
 	return conds, args

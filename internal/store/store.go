@@ -148,7 +148,7 @@ func RegisterSQLiteApply(component string, version int, apply func(context.Conte
 	defer regMu.Unlock()
 	for i := range migrations {
 		if migrations[i].component == component && migrations[i].version == version {
-			if migrations[i].sqliteApply != nil {
+			if migrations[i].sqliteApply != nil || migrations[i].sqliteChunk != nil {
 				panic("store: RegisterSQLiteApply " + component + "/" + strconv.Itoa(version) + " already bound")
 			}
 			migrations[i].sqliteApply = apply

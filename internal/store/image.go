@@ -84,6 +84,8 @@ func sqliteRegistryKey(ctx context.Context) [sha256.Size]byte {
 		var apply, chunk uintptr
 		if m.sqliteApply != nil {
 			apply = reflect.ValueOf(m.sqliteApply).Pointer()
+		} else if m.sqliteChunk != nil {
+			apply = reflect.ValueOf(m.sqliteChunk).Pointer()
 		}
 		if m.sqliteChunk != nil {
 			chunk = reflect.ValueOf(m.sqliteChunk).Pointer()

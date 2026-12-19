@@ -203,7 +203,8 @@ func (s *Server) extrasFor(ctx context.Context, pr *Request, parent *frontend.Ti
 }
 
 // extraEstimateInfo is the virtual media info of an extra before (or
-// without) a probe: hosted trailers are overwhelmingly H.264/AAC MP4.
+// without) a probe. What the extra's source reported is used; the rest is
+// estimated: hosted trailers are overwhelmingly H.264/AAC MP4.
 func extraEstimateInfo(e frontend.ExtraClip) frontend.MediaInfo {
 	h := e.Size
 	if h <= 0 {
@@ -211,12 +212,47 @@ func extraEstimateInfo(e frontend.ExtraClip) frontend.MediaInfo {
 	}
 	w := h * 16 / 9
 	return frontend.MediaInfo{
-		Container: "mp4", Duration: e.Duration, BitrateKbps: 8000, Estimated: true,
+		Container: cmp.Or(e.Container, "mp4"), Duration: e.Duration, BitrateKbps: cmp.Or(max(e.BitrateKbps, 0), 8000), Estimated: true,
 		Streams: []frontend.StreamInfo{
-			{Index: 0, Type: "video", Codec: "h264", Width: w, Height: h, Default: true},
-			{Index: 1, Type: "audio", Codec: "aac", Channels: 2, Default: true, Language: e.Language},
+			{Index: 0, Type: "video", Codec: cmp.Or(e.VideoCodec, "h264"), Width: w, Height: h, Default: true},
+			{Index: 1, Type: "audio", Codec: cmp.Or(e.AudioCodec, "aac"), Channels: 2, Default: true, Language: e.Language},
 		},
 	}
+}
+
+// extraReportedInfo is what an extra's source reported about its streams,
+// and nothing more: the picture height, the codecs and the audio language
+// when the source gave them. The layout is the one the Media element already
+// describes: one video stream, then one audio stream (the trailer muxer
+// writes exactly 0:v:0 and 1:a:0). A field the source did not report is left
+// out rather than estimated.
+func extraReportedInfo(e frontend.ExtraClip) frontend.MediaInfo {
+	return frontend.MediaInfo{
+		Container: e.Container, Duration: e.Duration, Estimated: true,
+		Streams: []frontend.StreamInfo{
+			{Index: 0, Type: "video", Codec: e.VideoCodec, Height: max(e.Size, 0), Default: true},
+			{Index: 1, Type: "audio", Codec: e.AudioCodec, Language: e.Language, Default: true},
+		},
+	}
+}
+
+// describeExtraStreams gives a hosted extra's Part the Stream elements PMS
+// gives an analyzed file. Plex apps refuse a play queue item whose Part has
+// none as one "the server hasn't analyzed" (#1691), so a Cinema Trailer is
+// described like a pre-roll. Only stored facts are read; nothing is probed.
+func (s *Server) describeExtraStreams(pr *Request, e frontend.ExtraClip, md *model.Metadata) {
+	if len(md.Media) == 0 || len(md.Media[0].Part) == 0 {
+		return
+	}
+	var viewer *frontend.User
+	if pr != nil {
+		viewer = pr.User
+	}
+	media := &md.Media[0]
+	// Every reported stream is listed: a language from the source is not a
+	// reason to hide the only audio track.
+	media.Part[0].Stream, _ = s.issuedStreamsWithSourcesMode(e.Key, playIdentityKey{}, media.ID, extraReportedInfo(e),
+		selection{subtitle: -1}, viewer, estimatedAudioAll, pr)
 }
 
 // extraMetadata renders one extra as PMS does: a clip Video with a
@@ -293,7 +329,9 @@ func (s *Server) extraMetadataByKey(ctx context.Context, pr *Request, key fronte
 	if err != nil || !s.visibleOrWatchlistTitle(ctx, pr, parent) {
 		return model.Metadata{}, false
 	}
-	return s.extraMetadata(ctx, e, parent, true), true
+	md := s.extraMetadata(ctx, e, parent, true)
+	s.describeExtraStreams(pr, e, &md)
+	return md, true
 }
 
 // handleExtras serves /library/metadata/{key}/extras.

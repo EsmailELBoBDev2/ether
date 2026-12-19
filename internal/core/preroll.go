@@ -86,7 +86,8 @@ type PrerollClip struct {
 	Height      int
 	BitrateKbps int
 	Size        int64
-	// Info is the probe of the converted file, nil while it cannot be read.
+	// Info is the stream description stored when the converted file was
+	// published (or described after an upgrade), nil until it is stored.
 	// Clients are told its streams so they see an analyzed item (#1691).
 	Info *MediaInfo
 	// Order is PrerollBeforeTrailers or PrerollAfterTrailers.

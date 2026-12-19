@@ -387,10 +387,19 @@ func (c *Catalog) emitMetadataError(key core.RatingKey, mediaType core.MediaType
 
 // fetchMovieDetails fetches and stores a movie's full details.
 func (c *Catalog) fetchMovieDetails(ctx context.Context, id int64) error {
+	return c.fetchMovieDetailsThen(ctx, id, nil)
+}
+
+// fetchMovieDetailsThen is fetchMovieDetails that calls answered once TMDB
+// has returned the details, before they are converted and stored.
+func (c *Catalog) fetchMovieDetailsThen(ctx context.Context, id int64, answered func()) error {
 	d, err := c.tmdb().MovieDetails(ctx, id)
 	if err != nil {
 		c.emitMetadataError(core.MovieKey(id), core.TypeMovie, err)
 		return err
+	}
+	if answered != nil {
+		answered()
 	}
 	if core.MetadataRefreshRequested(ctx) && (d == nil || d.ID != id) {
 		return fmt.Errorf("catalog: invalid movie details for %d", id)

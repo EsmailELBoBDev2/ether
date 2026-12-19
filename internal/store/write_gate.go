@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"weak"
 
 	"github.com/braedonsaunders/ether/internal/debuggate"
 )
@@ -72,6 +73,9 @@ type writeGate struct {
 	// work counts the pages each statement reads while a test accounts for
 	// the work an open does (see sqlite_work.go).
 	work atomic.Pointer[sqliteWork]
+	// orphans is the pool whose online work drains commit work that a
+	// connection without it left queued (see serveOrphans).
+	orphans atomic.Pointer[weak.Pointer[sql.DB]]
 }
 
 // queueWaitLocked is how long a new writer waits for the gate: the plain

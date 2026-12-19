@@ -106,7 +106,7 @@ func init() {
 		return err
 	})
 	store.RegisterSQLiteRepair(childRatingComponent, childRatingVersionQueue,
-		`SELECT EXISTS(SELECT 1 FROM catalog_rating_pending)`, repairSQLiteRatingQueueBatch)
+		sqliteRatingPendingAny, repairSQLiteRatingQueueBatch)
 	// The queue holds only changes whose copies have not committed.
 	store.RegisterLocalTable("catalog_rating_pending")
 	store.RegisterRestore(childRatingComponent, func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {

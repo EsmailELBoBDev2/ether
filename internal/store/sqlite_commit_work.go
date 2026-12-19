@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"weak"
 )
 
 // SQLiteCommitWork is maintenance that triggers only queue while a
@@ -29,7 +31,18 @@ import (
 // The work runs inside the transaction that queued it, immediately before
 // the commit, so no other connection reads the written rows without their
 // maintenance. A statement outside a transaction runs in a savepoint with
-// its work. Work that fails rolls the write back.
+// its work, and so does a script of row statements and schema changes.
+// Work that fails rolls the write back. A script that writes rows and also
+// runs a PRAGMA, VACUUM, ATTACH or transaction control outside a
+// transaction is refused: its statements would commit before their work.
+//
+// The work depends on state each connection installs for itself, so a
+// write from a connection without it (the sqlite3 shell, another program)
+// leaves its keys in the durable queue. A connection that has run its own
+// work then asks once whether the durable queue still holds anything
+// (Orphans). Under the single writer, anything there is such a leftover,
+// and it is handed to the online work queue (Repair), which drains it a
+// batch at a time once the server is listening.
 //
 // The work's statements are the write's own. Each is recorded in the
 // caller's query statistics under its own text, with its rows, its time and
@@ -55,6 +68,19 @@ type SQLiteCommitWork struct {
 	Pending string
 	// Run performs the queued work and empties the queue.
 	Run func(ctx context.Context, conn SQLiteWorkConn) error
+	// Orphans is a query of one row holding one boolean: whether the
+	// durable queue holds anything. It runs once after a commit's work
+	// ran, when the connection's own keys have left that queue, and must
+	// cost the same whatever the queue holds (EXISTS).
+	Orphans string
+	// Repair drains one bounded batch of the durable queue in tx and
+	// reports whether the queue is now empty. It runs as online work.
+	Repair func(ctx context.Context, tx *sql.Tx) (bool, error)
+
+	// orphanStep is the online step that runs Repair while Orphans holds.
+	orphanStep OnlineStep
+	// orphanKey names that step in the online work queue.
+	orphanKey string
 }
 
 // SQLiteWorkConn runs the statements of queued work on the connection
@@ -77,6 +103,20 @@ var sqliteCommitWorks struct {
 func RegisterSQLiteCommitWork(work SQLiteCommitWork) {
 	if work.Name == "" || work.Setup == nil || work.Pending == "" || work.Run == nil || len(work.Tables) == 0 {
 		panic("store: RegisterSQLiteCommitWork requires a name, setup, tables, pending query and run function")
+	}
+	if (work.Orphans == "") != (work.Repair == nil) {
+		panic("store: RegisterSQLiteCommitWork takes an orphan query and a repair together")
+	}
+	if work.Repair != nil {
+		orphans, repair := work.Orphans, work.Repair
+		work.orphanKey = "commit work leftovers (" + work.Name + ")"
+		work.orphanStep = func(ctx context.Context, tx *sql.Tx) (bool, error) {
+			var pending bool
+			if err := tx.QueryRowContext(ctx, orphans).Scan(&pending); err != nil || !pending {
+				return err == nil, err
+			}
+			return repair(ctx, tx)
+		}
 	}
 	sqliteCommitWorks.Lock()
 	defer sqliteCommitWorks.Unlock()
@@ -101,7 +141,16 @@ func (c *sqliteConn) setupSession(ctx context.Context) {
 	c.work, c.watched = nil, nil
 	session := sqliteDriverSession{conn: c.inner}
 	for _, work := range works {
-		if ok, err := work.Setup(ctx, session); err != nil || !ok {
+		ok, err := work.Setup(ctx, session)
+		if err != nil && !c.setupWarned {
+			// The connection serves writes without this work until a
+			// later checkout's setup succeeds; what its writes queue
+			// stays in the durable queue for another connection.
+			c.setupWarned = true
+			storeLog().Warn("store: could not prepare a SQLite connection's commit work; another connection repairs what it writes",
+				"work", work.Name, "err", err)
+		}
+		if err != nil || !ok {
 			ready = false
 			continue
 		}
@@ -156,8 +205,8 @@ func (c *stmtConn) queuesWork(kind statementKind, query string) bool {
 }
 
 // rowStatementsOnly reports whether every statement in query reads or
-// writes rows. Anything else (DDL, a PRAGMA, transaction control) either
-// cannot run inside a savepoint or would end it.
+// writes rows. Anything else (DDL, a PRAGMA, transaction control) needs
+// scriptKinds to decide whether the query can share a savepoint.
 func rowStatementsOnly(query string) bool {
 	tokens := sqlTokens{rest: query}
 	for token := tokens.next(); token != ""; token = tokens.next() {
@@ -174,6 +223,32 @@ func rowStatementsOnly(query string) bool {
 	}
 	return true
 }
+
+// scriptKinds sorts the statements of a script that rowStatementsOnly
+// refused. rows is set when a statement reads or writes rows; other when
+// one cannot run inside a savepoint or would end it: a PRAGMA, VACUUM,
+// ATTACH, DETACH or transaction control. Schema statements (CREATE, DROP,
+// ALTER, ANALYZE, REINDEX) are neither: SQLite runs them inside a
+// transaction and undoes them with it. A trigger's body is part of its
+// CREATE statement (topLevelStatements).
+func scriptKinds(query string) (rows, other bool) {
+	for _, statement := range topLevelStatements(query) {
+		tokens := sqlTokens{rest: statement}
+		switch strings.ToUpper(tokens.next()) {
+		case "":
+		case "INSERT", "UPDATE", "DELETE", "REPLACE", "WITH", "SELECT", "VALUES":
+			rows = true
+		case "CREATE", "DROP", "ALTER", "ANALYZE", "REINDEX":
+		default:
+			other = true
+		}
+	}
+	return rows, other
+}
+
+// errScriptCommitWork refuses a script whose row writes would commit
+// before their commit work.
+var errScriptCommitWork = errors.New("store: a statement list that writes catalogue rows outside a transaction cannot also run a PRAGMA, VACUUM, ATTACH, DETACH or transaction control; run its writes in a transaction")
 
 const (
 	sqliteWorkSavepoint = "SAVEPOINT ether_commit_work"
@@ -196,16 +271,28 @@ func (c *stmtConn) control(ctx context.Context, query string) error {
 // beginWork opens the savepoint a statement outside a transaction shares
 // with its commit work. The returned finish runs the work and releases the
 // savepoint, or rolls the statement back when it or its work failed.
+//
+// A script of row statements and schema changes shares the savepoint the
+// same way, so a failed rebuild undoes every statement of it. A script with
+// a statement that cannot run inside one (scriptKinds) writes no rows, or
+// is refused before it runs: its statements would each commit before their
+// work, and a failed rebuild could not undo them.
 func (c *stmtConn) beginWork(ctx context.Context, query string) (finish func(error) error, err error) {
 	if !rowStatementsOnly(query) {
-		// The script manages its own transactions or changes the schema.
-		// Its statements have each committed; do their work next.
-		return func(err error) error {
-			if err != nil {
-				return err
-			}
-			return c.workInSavepoint(ctx)
-		}, nil
+		switch rows, other := scriptKinds(query); {
+		case other && rows:
+			return nil, errScriptCommitWork
+		case other:
+			// Schema statements and PRAGMAs write no rows, so they queue
+			// nothing of their own. Work an earlier statement left on this
+			// connection runs next, in a savepoint of its own.
+			return func(err error) error {
+				if err != nil {
+					return err
+				}
+				return c.workInSavepoint(ctx)
+			}, nil
+		}
 	}
 	if err := c.control(ctx, sqliteWorkSavepoint); err != nil {
 		return nil, err
@@ -267,6 +354,7 @@ func (c *stmtConn) commitWork(ctx context.Context) error {
 	defer func() { c.working = false }()
 	probes := workProbes{rec: recorderFrom(ctx)}
 	probes.held = probes.space[:0]
+	worked := false
 	for pass := 0; ; pass++ {
 		ran := false
 		for _, work := range c.work {
@@ -286,11 +374,68 @@ func (c *stmtConn) commitWork(ctx context.Context) error {
 			if err := work.Run(ctx, sqliteWorkConn{c}); err != nil {
 				return fmt.Errorf("store: %s: %w", work.Name, err)
 			}
-			ran = true
+			ran, worked = true, true
 		}
 		if !ran {
+			if worked {
+				return c.findOrphans(ctx, probes.rec)
+			}
 			return nil
 		}
+	}
+}
+
+// findOrphans asks, once per commit whose work ran, whether the durable
+// queues hold keys that no connection of this process will drain: a write
+// from a connection without the work's TEMP tables (the sqlite3 shell,
+// another program, a connection whose setup failed). This connection's own
+// keys have just left them, and the writer is held, so anything left is
+// such a key. It is handed to the online work queue. Each probe is one
+// EXISTS, recorded among the caller's statements with the work it follows.
+func (c *stmtConn) findOrphans(ctx context.Context, rec recorder) error {
+	for _, work := range c.work {
+		if work.Orphans == "" {
+			continue
+		}
+		found, spent, err := c.workPending(ctx, work.Orphans, rec != nil)
+		if err != nil {
+			return fmt.Errorf("store: %s: %w", work.Name, err)
+		}
+		if rec != nil {
+			recordWorkProbe(rec, work.Orphans, spent)
+		}
+		if found {
+			c.gate.repairOrphans(work)
+		}
+	}
+	return nil
+}
+
+// serveOrphans names the pool whose online work drains the keys
+// findOrphans finds on this database file. The store's Open names the pool
+// it returns.
+func (g *writeGate) serveOrphans(db *sql.DB) {
+	if g == nil || db == nil {
+		return
+	}
+	pool := weak.Make(db)
+	g.orphans.Store(&pool)
+}
+
+// repairOrphans queues the online step that drains work's durable queue.
+// It never runs the step: the serving loop does, after listen, a batch per
+// background-writer turn. A step already queued keeps its place. Before a
+// pool is named (inside Open) the startup repair covers the queue instead.
+func (g *writeGate) repairOrphans(work *SQLiteCommitWork) {
+	if g == nil || work.orphanStep == nil {
+		return
+	}
+	pool := g.orphans.Load()
+	if pool == nil {
+		return
+	}
+	if db := pool.Value(); db != nil {
+		SubmitOnlineWork(db, work.orphanKey, work.orphanStep)
 	}
 }
 

@@ -23,8 +23,10 @@ import (
 // sqliteSearchQueueSession gives a connection its own copy of the keys its
 // writes queue. catalog_search_pending stays the durable record: a
 // connection without these triggers (stock SQLite, or one opened before
-// the schema existed) leaves its keys there for the repair at the next
-// start, and a write only ever rebuilds the keys it queued itself.
+// the schema existed) leaves its keys there. A write only ever rebuilds the
+// keys it queued itself; the connection then finds any such leftovers with
+// one probe (sqliteSearchPendingAny) and hands them to the online repair,
+// and the repair at the next start covers whatever is left after that.
 //
 // The copies are upserts, not INSERT OR IGNORE: a conflict policy on the
 // statement that fired the trigger replaces a trigger's own.
@@ -44,6 +46,11 @@ END;
 `
 
 const sqliteSearchQueuePending = `SELECT EXISTS(SELECT 1 FROM temp.catalog_search_queued)`
+
+// sqliteSearchPendingAny asks whether the durable queue holds anything: at
+// open, and after a connection's own rebuild, for keys that a connection
+// without the queue session left there.
+const sqliteSearchPendingAny = `SELECT EXISTS(SELECT 1 FROM main.catalog_search_pending)`
 
 // sqliteSearchQueueInstalled reports whether a connection can rebuild
 // queued keys: it needs the queue copy and the spelling trigger.

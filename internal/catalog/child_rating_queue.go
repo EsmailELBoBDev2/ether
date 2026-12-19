@@ -77,6 +77,11 @@ const sqliteRatingQueueSchemaInstalled = `SELECT EXISTS(
 
 const sqliteRatingQueuePending = `SELECT EXISTS(SELECT 1 FROM temp.catalog_rating_queued)`
 
+// sqliteRatingPendingAny asks whether the durable queue holds anything: at
+// open, and after a connection's own copies, for changes that a connection
+// without the queue session left there.
+const sqliteRatingPendingAny = `SELECT EXISTS(SELECT 1 FROM main.catalog_rating_pending)`
+
 const sqliteRatingQueueInstalled = `SELECT COUNT(*)=2 FROM temp.sqlite_schema
  WHERE type='table' AND name IN ('catalog_rating_queued','catalog_rating_due')`
 

@@ -17,6 +17,8 @@ func init() {
 		Tables:  []string{"catalog_titles"},
 		Pending: sqliteRatingQueuePending,
 		Run:     drainSQLiteRatingQueue,
+		Orphans: sqliteRatingPendingAny,
+		Repair:  repairSQLiteRatingQueueBatch,
 	})
 	store.RegisterSQLiteCommitWork(store.SQLiteCommitWork{
 		Name:  "stored search index",
@@ -25,6 +27,8 @@ func init() {
 		Tables:  []string{"catalog_titles", "catalog_alt_titles", "catalog_franchises", "catalog_collections", "catalog_identity_alias"},
 		Pending: sqliteSearchQueuePending,
 		Run:     drainSQLiteSearchQueue,
+		Orphans: sqliteSearchPendingAny,
+		Repair:  repairSQLiteStoredLexiconBatch,
 	})
 }
 

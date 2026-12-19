@@ -120,6 +120,9 @@ type sqliteConn struct {
 	// sessionReady records that the registered SQLite session setups
 	// have installed their connection-local state on inner.
 	sessionReady bool
+	// setupWarned records that a commit work's setup failed on this
+	// connection and was logged; retries are not logged again.
+	setupWarned bool
 	// idleSince is when the read/write pool got the connection back.
 	idleSince time.Time
 	// late holds statements closed after their checkout gave the connection

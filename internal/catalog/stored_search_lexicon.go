@@ -155,7 +155,7 @@ func init() {
 	store.Register(storedLexiconComponent, 2, "")
 	store.RegisterSQLiteApply(storedLexiconComponent, 2, ensureSQLiteStoredLexiconSchema)
 	store.RegisterSQLiteRepair(storedLexiconComponent, 2,
-		`SELECT EXISTS(SELECT 1 FROM catalog_search_pending)`, repairSQLiteStoredLexiconBatch)
+		sqliteSearchPendingAny, repairSQLiteStoredLexiconBatch)
 	// Version 3 replaces PostgreSQL's per-row frequency trigger with
 	// statement deltas folded once at commit. SQLite keeps its triggers.
 	store.Register(storedLexiconComponent, 3, "")

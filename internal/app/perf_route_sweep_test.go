@@ -405,9 +405,11 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 			return nil, err
 		}
 		// Plan inspection and table counts must not warm the serving clones.
+		// The SQLite plan reader has the commit work's TEMP queue tables, so
+		// the statements a write runs at commit are planned like any other.
 		var planDB *sql.DB
 		if planURL == "" {
-			planDB, err = store.OpenSQLiteReader(filepath.Join(planDir, "ether.db"), 1)
+			planDB, err = store.OpenSQLitePlanReader(filepath.Join(planDir, "ether.db"), 1)
 		} else {
 			planDB, err = store.OpenPostgresMonitor(planURL)
 		}

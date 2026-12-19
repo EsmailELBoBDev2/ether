@@ -541,6 +541,78 @@ func TestOnlineIndexMigrationKeepsItsPlaceBeforeItsTableChanges(t *testing.T) {
 	}
 }
 
+// A migration applied by Go code has no script to read. What its code does
+// to the schema by name is declared (RegisterSQLiteSchemaChanges), and an
+// index-only migration before it keeps its place exactly as it does before a
+// script that does the same: collections/15 drops in Go the two indexes
+// collections/13 and /14 build.
+func TestOnlineIndexMigrationKeepsItsPlaceBeforeGoCode(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name     string
+		code     string // what the Go code of the later migration runs
+		declared string
+		deferred bool
+		index    bool // whether the finished upgrade keeps the index
+	}{
+		{"it drops the index", `DROP INDEX onlinego_kind;`, `DROP INDEX onlinego_kind;`, false, false},
+		{"it drops the table", `DROP TABLE onlinego_items;`, `DROP TABLE onlinego_items;`, false, false},
+		{"it drops and builds the index again", `DROP INDEX onlinego_kind; CREATE INDEX onlinego_kind ON onlinego_items(kind);`,
+			`DROP INDEX onlinego_kind; CREATE INDEX onlinego_kind ON onlinego_items(kind);`, false, true},
+		{"it adds a column", `ALTER TABLE onlinego_items ADD COLUMN note TEXT NOT NULL DEFAULT '';`, "", true, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			onlineTestRegistry(t)
+			Register("onlinego", 1, `CREATE TABLE onlinego_items(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, rank INTEGER NOT NULL);`)
+			const seed = `INSERT INTO onlinego_items(id,kind,rank) VALUES (1,'a',1),(2,'b',2)`
+			path, twin := releasedDatabase(t, seed), releasedDatabase(t, seed)
+			Register("onlinego", 2, `CREATE INDEX onlinego_kind ON onlinego_items(kind, rank) WHERE rank>0;`)
+			Register("onlinego", 3, `SELECT 1;`)
+			RegisterSQLiteApply("onlinego", 3, func(ctx context.Context, tx *sql.Tx) error {
+				_, err := tx.ExecContext(ctx, c.code)
+				return err
+			})
+			if c.declared != "" {
+				RegisterSQLiteSchemaChanges("onlinego", 3, c.declared)
+			}
+
+			since := KnownMigrations()
+			since["onlinego"] = 1
+			for _, script := range MigrationScripts(since) {
+				if script.Component == "onlinego" && script.Version == 2 && script.IndexOnly != c.deferred {
+					t.Errorf("MigrationScripts has onlinego/2 as built after listening: %v, want %v", script.IndexOnly, c.deferred)
+				}
+			}
+
+			// Opening must not fail: the Go code runs before the server
+			// listens, after the index it was written to follow.
+			db := mustOpenOnline(t, path)
+			if status := OnlineUpgrade(ctx, db); c.deferred != (status.Steps == 1) {
+				t.Fatalf("after the open the upgrade is %+v, want the index left for afterwards: %v", status, c.deferred)
+			}
+			wantApplied(t, db, "onlinego", 3, true)
+			if err := FinishOnlineUpgrade(ctx, db); err != nil {
+				t.Fatalf("finish the upgrade: %v", err)
+			}
+			wantApplied(t, db, "onlinego", 2, true)
+			got := indexSQL(t, db, "onlinego_kind")
+			if (got != "") != c.index {
+				t.Errorf("the finished upgrade keeps %q of the index, want it kept: %v", got, c.index)
+			}
+
+			offline, err := openSQLiteWithOptions(ctx, twin, Options{Logger: quietOnlineLog()})
+			if err != nil {
+				t.Fatalf("offline upgrade: %v", err)
+			}
+			defer offline.Close()
+			want := indexSQL(t, offline, "onlinego_kind")
+			if (got == "") != (want == "") || (got != "" && keptIndexShape(t, got) != keptIndexShape(t, want)) {
+				t.Errorf("the index is %q after the upgrade as a server and %q after an offline one", got, want)
+			}
+		})
+	}
+}
+
 // An online build that was interrupted after its first index is finished by
 // an offline upgrade, which takes that index for the migration's own.
 func TestOnlineIndexBuildIsFinishedOffline(t *testing.T) {

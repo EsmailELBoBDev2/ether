@@ -1,0 +1,623 @@
+package app
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/braedonsaunders/ether/internal/catalog"
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+// An online upgrade is the offline upgrade, from any release.
+//
+// The online plan (store/online_upgrade.go, and RunDeferredPostgresIndexes on
+// PostgreSQL) applies to every older database, not only to the previous
+// release that TestOnlineUpgradeMatchesOfflineUpgrade starts from. From an
+// older release far more is pending, and migrations meet that never met from
+// beta 7: an index-only migration that the online plan leaves for after the
+// server listens, followed by a migration that drops its index or its table
+// before the server listens. These tests upgrade each older release we hold a
+// fixture of both ways and require the same database: every table, index
+// (with its statement), trigger and view, every receipt, and on SQLite the
+// rows the backfills write.
+//
+// The releases:
+//
+//   - v0.2.48: testdata/prism-upgrade, that release's own migration SQL.
+//   - v0.2.51 (released main 4588b989, the base the v0.3 line upgraded
+//     from): testdata/main-upgrade, likewise.
+//   - v0.3.0 and v0.3.5: the migration level each release recorded in the
+//     header of its logical backup (testdata/logical), built through this
+//     build's migrations up to that level, as beta7Library builds beta 7.
+//   - v0.4.2-beta.7, on PostgreSQL (SQLite has its own test).
+
+type olderRelease struct {
+	name string
+	// sqlite returns a data directory holding only the release's closed
+	// database, with a library in it.
+	sqlite func(t *testing.T) string
+	// postgres builds the release's schema, with a library in it, in the
+	// empty schema url selects.
+	postgres func(t *testing.T, url string)
+}
+
+func olderReleases() []olderRelease {
+	ceilingRelease := func(name string, ceiling func(t *testing.T) map[string]int) olderRelease {
+		return olderRelease{
+			name: name,
+			sqlite: func(t *testing.T) string {
+				return ceilingLibrary(t, ceiling(t))
+			},
+			postgres: func(t *testing.T, url string) {
+				ctx := store.WithMigrationCeiling(context.Background(), ceiling(t))
+				db, _, err := store.OpenWith(ctx, store.Options{URL: url, Logger: quietLog()})
+				if err != nil {
+					t.Fatalf("create the %s schema: %v", name, err)
+				}
+				defer db.Close()
+				seedInTx(t, db, func(q sqlQuery) { seedOlderLibrary(t, q, true) })
+			},
+		}
+	}
+	return []olderRelease{
+		{
+			name: "v0.2.48",
+			sqlite: func(t *testing.T) string {
+				dir := t.TempDir()
+				buildDeliveredDB(t, dir, func(q sqlQuery) { seedOlderLibrary(t, q, true) })
+				return dir
+			},
+			postgres: func(t *testing.T, url string) {
+				db := openPostgresURL(t, url)
+				defer db.Close()
+				seedInTx(t, db, func(q sqlQuery) {
+					applyDelivered9503(t, q, store.Postgres)
+					seedDeliveredRows(t, q)
+					seedOlderLibrary(t, q, true)
+				})
+			},
+		},
+		{
+			name: "v0.2.51",
+			sqlite: func(t *testing.T) string {
+				dir := t.TempDir()
+				db := openSQLiteRW(t, filepath.Join(dir, "ether.db"))
+				seedInTx(t, db, func(q sqlQuery) {
+					applyReleasedMain(t, q, store.SQLite)
+					seedOlderLibrary(t, q, true)
+				})
+				if err := db.Close(); err != nil {
+					t.Fatal(err)
+				}
+				return dir
+			},
+			postgres: func(t *testing.T, url string) {
+				db := openPostgresURL(t, url)
+				defer db.Close()
+				seedInTx(t, db, func(q sqlQuery) {
+					applyReleasedMain(t, q, store.Postgres)
+					seedOlderLibrary(t, q, true)
+				})
+			},
+		},
+		ceilingRelease("v0.3.0", func(t *testing.T) map[string]int { return logicalBackupCeiling(t, "v0.3.0") }),
+		ceilingRelease("v0.3.5", func(t *testing.T) map[string]int { return logicalBackupCeiling(t, "v0.3.5") }),
+		{
+			name: "v0.4.2-beta.7",
+			postgres: func(t *testing.T, url string) {
+				ctx := store.WithMigrationCeiling(context.Background(), beta7Ceiling(t))
+				db, _, err := store.OpenWith(ctx, store.Options{URL: url, Logger: quietLog()})
+				if err != nil {
+					t.Fatalf("create the beta 7 schema: %v", err)
+				}
+				defer db.Close()
+				// collections/20 dropped collections_specs.enabled.
+				seedInTx(t, db, func(q sqlQuery) { seedOlderLibrary(t, q, false) })
+			},
+		},
+	}
+}
+
+func TestOnlineUpgradeFromOlderReleasesMatchesOffline(t *testing.T) {
+	for _, release := range olderReleases() {
+		if release.sqlite == nil {
+			continue
+		}
+		t.Run(release.name, func(t *testing.T) {
+			ctx := context.Background()
+			onlineDir := release.sqlite(t)
+			offlineDir := copyDatabase(t, onlineDir)
+
+			// Opening as a server applies before listening only what does
+			// not follow the size of the data. It must open at all: a
+			// migration that runs before listening and expects what a
+			// deferred one builds fails here.
+			online := openAsServer(t, onlineDir)
+			defer online.Close()
+			if !store.OnlineUpgrade(ctx, online).Pending() {
+				t.Fatal("the upgrade left nothing for after listening; the fixture no longer exercises the online plan")
+			}
+			if err := store.FinishOnlineUpgrade(ctx, online); err != nil {
+				t.Fatalf("finish the online upgrade: %v", err)
+			}
+			if status := store.OnlineUpgrade(ctx, online); status.Pending() {
+				t.Fatalf("the online upgrade stopped with %d of %d steps done: %v", status.Done, status.Steps, status.Failed)
+			}
+			// A server builds the client sort indexes in their own pass,
+			// under names of their own (catalog.BuildClientSortIndexes).
+			if err := store.ApplyDeferredIndex(ctx, online, catalog.ClientSortMigration); err != nil {
+				t.Fatalf("build the client sort indexes: %v", err)
+			}
+
+			options := serverStoreOptions(false)
+			options.DataDir, options.Logger = offlineDir, quietLog()
+			offline, _, err := store.OpenWith(ctx, options)
+			if err != nil {
+				t.Fatalf("offline upgrade: %v", err)
+			}
+			defer offline.Close()
+
+			assertSameReceipts(t, online, offline)
+			if cursors := queryLines(t, online, `SELECT component||'/'||version FROM schema_migration_progress ORDER BY component,version`); cursors != "" {
+				t.Errorf("the finished online upgrade left cursors behind:\n%s", cursors)
+			}
+			assertSameSchema(t, clientSortAsOffline(upgradedSchema(t, online)), upgradedSchema(t, offline))
+			assertSameBackfilledRows(t, online, offline)
+		})
+	}
+}
+
+func TestOnlineUpgradeFromOlderReleasesMatchesOfflinePostgres(t *testing.T) {
+	dsn := os.Getenv(store.TestPostgresEnv)
+	if dsn == "" {
+		t.Skip("ETHER_TEST_POSTGRES is not set")
+	}
+	for _, release := range olderReleases() {
+		if release.postgres == nil {
+			continue
+		}
+		t.Run(release.name, func(t *testing.T) {
+			ctx := context.Background()
+			onlineURL, offlineURL := postgresSchemaURL(t, dsn), postgresSchemaURL(t, dsn)
+			release.postgres(t, onlineURL)
+			release.postgres(t, offlineURL)
+
+			// A server opens with the optional indexes and the chunked
+			// migrations left out, and finishes them after it listens.
+			online, _, err := store.OpenWith(ctx, store.Options{URL: onlineURL, Logger: quietLog(), DeferPostgresIndexes: true})
+			if err != nil {
+				t.Fatalf("online upgrade: %v", err)
+			}
+			defer online.Close()
+			runDeferredPostgres(t, online)
+
+			offline, _, err := store.OpenWith(ctx, store.Options{URL: offlineURL, Logger: quietLog()})
+			if err != nil {
+				t.Fatalf("offline upgrade: %v", err)
+			}
+			defer offline.Close()
+
+			assertSameReceipts(t, online, offline)
+			for _, db := range []*sql.DB{online, offline} {
+				var progress sql.NullString
+				if err := db.QueryRowContext(ctx, `SELECT to_regclass('schema_migration_progress')::text`).Scan(&progress); err != nil {
+					t.Fatal(err)
+				}
+				if !progress.Valid {
+					continue
+				}
+				if cursors := queryLines(t, db, `SELECT component||'/'||version FROM schema_migration_progress ORDER BY component,version`); cursors != "" {
+					t.Errorf("a finished upgrade left cursors behind:\n%s", cursors)
+				}
+			}
+			assertSameSchema(t, postgresUpgradedSchema(t, online), postgresUpgradedSchema(t, offline))
+		})
+	}
+}
+
+// runDeferredPostgres finishes what a PostgreSQL server finishes after it
+// listens. The first failure ends it: RunDeferredPostgresIndexes would try a
+// failed migration again for as long as it runs.
+func runDeferredPostgres(t *testing.T, db *sql.DB) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	failures := &warnings{cancel: cancel}
+	store.RunDeferredPostgresIndexes(ctx, db, nil, slog.New(failures))
+	if len(failures.lines) != 0 {
+		t.Fatalf("a migration deferred past listening failed:\n%s", strings.Join(failures.lines, "\n"))
+	}
+}
+
+// warnings collects every warning and stops the run at the first.
+type warnings struct {
+	cancel context.CancelFunc
+	mu     sync.Mutex
+	lines  []string
+}
+
+func (w *warnings) Enabled(_ context.Context, level slog.Level) bool { return level >= slog.LevelWarn }
+
+func (w *warnings) Handle(_ context.Context, r slog.Record) error {
+	line := r.Message
+	r.Attrs(func(a slog.Attr) bool {
+		line += fmt.Sprintf(" %s=%v", a.Key, a.Value)
+		return true
+	})
+	w.mu.Lock()
+	w.lines = append(w.lines, line)
+	w.mu.Unlock()
+	w.cancel()
+	return nil
+}
+
+func (w *warnings) WithAttrs([]slog.Attr) slog.Handler { return w }
+func (w *warnings) WithGroup(string) slog.Handler      { return w }
+
+// assertSameReceipts requires both upgrades to have recorded the same
+// migrations. A server records no receipt for the client sort indexes; it
+// builds them under names of their own.
+func assertSameReceipts(t *testing.T, online, offline *sql.DB) {
+	t.Helper()
+	const receipts = `SELECT component||'/'||version FROM schema_migrations ORDER BY component,version`
+	onlineApplied, offlineApplied := strings.Fields(queryLines(t, online, receipts)), strings.Fields(queryLines(t, offline, receipts))
+	clientSort := catalog.ClientSortMigration + "/1|"
+	if store.DialectOf(online) == store.SQLite && !slices.Contains(onlineApplied, clientSort) {
+		ready, err := store.DeferredSQLiteIndexesReady(context.Background(), online, catalog.ClientSortMigration)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ready {
+			t.Error("the online upgrade built neither the client sort indexes nor their receipt")
+		}
+		offlineApplied = slices.DeleteFunc(offlineApplied, func(receipt string) bool { return receipt == clientSort })
+	}
+	for _, receipt := range offlineApplied {
+		if !slices.Contains(onlineApplied, receipt) {
+			t.Errorf("the online upgrade did not record %s", strings.TrimSuffix(receipt, "|"))
+		}
+	}
+	for _, receipt := range onlineApplied {
+		if !slices.Contains(offlineApplied, receipt) {
+			t.Errorf("only the online upgrade recorded %s", strings.TrimSuffix(receipt, "|"))
+		}
+	}
+}
+
+func assertSameSchema(t *testing.T, online, offline map[string]string) {
+	t.Helper()
+	for _, name := range sortedKeys(offline) {
+		if got, ok := online[name]; !ok {
+			t.Errorf("the online upgrade did not create %s", name)
+		} else if got != offline[name] {
+			t.Errorf("%s differs:\nonline  %s\noffline %s", name, got, offline[name])
+		}
+	}
+	for _, name := range sortedKeys(online) {
+		if _, ok := offline[name]; !ok {
+			t.Errorf("the online upgrade left %s behind", name)
+		}
+	}
+}
+
+// clientSortAsOffline renames the client sort indexes a server builds
+// (catalog_client_sort_*_online) to the names an offline upgrade gives them.
+// They are the same indexes.
+func clientSortAsOffline(schema map[string]string) map[string]string {
+	out := make(map[string]string, len(schema))
+	for key, statement := range schema {
+		name := strings.TrimPrefix(key, "index ")
+		if strings.HasPrefix(key, "index ") && strings.HasPrefix(name, catalog.ClientSortMigration+"_") && strings.HasSuffix(name, "_online") {
+			offlineName := strings.TrimSuffix(name, "_online")
+			key, statement = "index "+offlineName, strings.ReplaceAll(statement, name, offlineName)
+		}
+		out[key] = statement
+	}
+	return out
+}
+
+// assertSameBackfilledRows compares what the upgrade's backfills and Go
+// migrations write: every derived catalogue table, the catalogue's ranks and
+// folds, and the browse order and card names collections/15 and /33 give
+// each collection. They are functions of the library alone.
+func assertSameBackfilledRows(t *testing.T, online, offline *sql.DB) {
+	t.Helper()
+	onlineRows, offlineRows := tableContents(t, online), tableContents(t, offline)
+	tables := map[string]bool{
+		"catalog_genres":                   true,
+		"catalog_studios":                  true,
+		"catalog_countries":                true,
+		"catalog_keywords":                 true,
+		"catalog_credits":                  true,
+		"catalog_genre_pairs":              true,
+		"catalog_person_names":             true,
+		"catalog_studio_names":             false,
+		"catalog_search_postings":          true,
+		"catalog_search_frequency":         true,
+		"catalog_search_spellings":         false,
+		"catalog_search_franchise_members": false,
+		"catalog_facet_ids":                false,
+		"catalog_browse_tally":             false,
+		"catalog_facet_tally":              false,
+		"catalog_stats_tally":              false,
+	}
+	for _, table := range sortedKeys(tables) {
+		if tables[table] && offlineRows[table] == "" {
+			t.Errorf("the fixture gives %s nothing to build", table)
+		}
+		if onlineRows[table] != offlineRows[table] {
+			t.Errorf("%s differs: %d rows after the online upgrade, %d after the offline one", table,
+				lineCount(onlineRows[table]), lineCount(offlineRows[table]))
+		}
+	}
+	for what, query := range map[string]string{
+		"the ranks and folded titles of catalog_titles": `SELECT key,content_rating_rank,COALESCE(title_fold,''),COALESCE(original_title_fold,'') FROM catalog_titles ORDER BY key`,
+		"the browse order and card names of collections_specs": `SELECT id,slug,spec_json,browse_group,browse_anchor,browse_rank,browse_type,browse_mode,card_name_folded,owner_user_id
+			FROM collections_specs ORDER BY id`,
+	} {
+		got, want := queryLines(t, online, query), queryLines(t, offline, query)
+		if want == "" {
+			t.Errorf("the fixture gives %s nothing to build", what)
+		}
+		if got != want {
+			t.Errorf("%s differ between the online and the offline upgrade", what)
+		}
+	}
+}
+
+// postgresUpgradedSchema is every column, index, constraint, trigger, view
+// and function of the current schema by name, as PostgreSQL describes it,
+// with the schema's own name taken out.
+func postgresUpgradedSchema(t *testing.T, db *sql.DB) map[string]string {
+	t.Helper()
+	var schema string
+	if err := db.QueryRow(`SELECT current_schema()`).Scan(&schema); err != nil {
+		t.Fatal(err)
+	}
+	queries := map[string]string{
+		"column": `SELECT table_name||'.'||column_name, data_type||' '||is_nullable||' '||COALESCE(column_default,'')||' '||
+			COALESCE(collation_name,'')||' '||is_generated||' '||COALESCE(generation_expression,'')||' '||is_identity
+			FROM information_schema.columns WHERE table_schema=current_schema()`,
+		"index": `SELECT indexname, tablename||': '||indexdef FROM pg_indexes WHERE schemaname=current_schema()`,
+		"constraint": `SELECT conrelid::regclass::text||'.'||conname, pg_get_constraintdef(oid)
+			FROM pg_constraint WHERE connamespace=current_schema()::regnamespace`,
+		"trigger": `SELECT tgrelid::regclass::text||'.'||tgname, pg_get_triggerdef(oid) FROM pg_trigger
+			WHERE NOT tgisinternal AND tgrelid IN (SELECT oid FROM pg_class WHERE relnamespace=current_schema()::regnamespace)`,
+		"view":     `SELECT viewname, definition FROM pg_views WHERE schemaname=current_schema()`,
+		"function": `SELECT oid::regprocedure::text, pg_get_functiondef(oid) FROM pg_proc WHERE pronamespace=current_schema()::regnamespace AND prokind IN ('f','p')`,
+	}
+	out := map[string]string{}
+	for kind, query := range queries {
+		rows, err := db.Query(query)
+		if err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
+		for rows.Next() {
+			var name, definition string
+			if err := rows.Scan(&name, &definition); err != nil {
+				rows.Close()
+				t.Fatal(err)
+			}
+			unqualified := func(s string) string {
+				s = strings.ReplaceAll(s, schema+".", "")
+				return strings.ReplaceAll(s, schema, "<schema>")
+			}
+			out[kind+" "+unqualified(name)] = schemaSpace.ReplaceAllString(unqualified(definition), " ")
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		rows.Close()
+	}
+	return out
+}
+
+// logicalBackupCeiling is the migration level a release recorded in the
+// header of its logical backup, as a ceiling for every component this build
+// knows. A component the release did not have is new to its database.
+func logicalBackupCeiling(t *testing.T, release string) map[string]int {
+	t.Helper()
+	f, err := os.Open(filepath.Join("testdata", "logical", release+".jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	lines := bufio.NewScanner(f)
+	lines.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	if !lines.Scan() {
+		t.Fatalf("%s backup has no header: %v", release, lines.Err())
+	}
+	var header struct {
+		Format     string         `json:"format"`
+		Migrations map[string]int `json:"migrations"`
+	}
+	if err := json.Unmarshal(lines.Bytes(), &header); err != nil {
+		t.Fatal(err)
+	}
+	if header.Format != "ether-logical" || len(header.Migrations) == 0 {
+		t.Fatalf("%s backup header is %q with %d components", release, header.Format, len(header.Migrations))
+	}
+	known := store.KnownMigrations()
+	ceiling := make(map[string]int, len(known))
+	for component, version := range known {
+		released := header.Migrations[component]
+		if released > version {
+			t.Fatalf("%s was at version %d in %s and stops at %d in this build", component, released, release, version)
+		}
+		ceiling[component] = released
+	}
+	return ceiling
+}
+
+// ceilingLibrary creates a database through this build's migrations up to
+// ceiling, with a library in it, and returns a data directory with nothing
+// else in it.
+func ceilingLibrary(t *testing.T, ceiling map[string]int) string {
+	t.Helper()
+	built := t.TempDir()
+	ctx := context.Background()
+	db, _, err := store.OpenWith(store.WithMigrationCeiling(ctx, ceiling),
+		store.Options{DataDir: built, Logger: quietLog(), DeferPlannerStats: true})
+	if err != nil {
+		t.Fatalf("create the database: %v", err)
+	}
+	seedInTx(t, db, func(q sqlQuery) { seedOlderLibrary(t, q, true) })
+	if err := store.CheckpointFull(ctx, db); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return copyDatabase(t, built)
+}
+
+func seedInTx(t *testing.T, db *sql.DB, seed func(sqlQuery)) {
+	t.Helper()
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	seed(tx)
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+}
+
+// seedOlderLibrary writes a small library through the columns every release
+// since v0.2.48 has: titles with accented names, their genres, studios,
+// countries, keywords and cast, and collections. That is what catalog/47
+// rebuilds, what the fold, rating, search and facet backfills read, and what
+// collections/15 and /33 order and fold. enabled says whether
+// collections_specs still has its enabled column (before collections/20).
+func seedOlderLibrary(t *testing.T, q sqlQuery, enabled bool) {
+	t.Helper()
+	ctx := context.Background()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := q.ExecContext(ctx, query, args...); err != nil {
+			t.Fatalf("seed: %v\n%s %v", err, query, args)
+		}
+	}
+	words := []string{"Harbor", "Lantern", "Meridian", "Orchard", "Quarry", "Sable", "Tundra", "Vesper", "Cinder", "Marrow", "Thistle"}
+	ratings := []string{"", "G", "PG", "PG-13", "R", "TV-14", "TV-MA"}
+	genres := []string{"Drama", "Comédie", "Mystery", "Western", "Noir", "Ciencia ficción", "Romance", "Thriller"}
+	keywords := []string{"heist", "café", "small town", "über", "lighthouse", "naïve", "storm"}
+	studios := []string{"Studio Nord", "Société Lumière", "Harbor Pictures", "Estudios Peña"}
+	countries := []string{"US", "FR", "ES", "JP", "DE"}
+	people := []string{"Zoë Ångström", "Ana Peña", "John Harbor", "Mirela Ćosić", "Lee Vesper", "Søren Kirk"}
+	name := func(n int) (title, original string) {
+		title = fmt.Sprintf("%s %s %d", words[n%len(words)], words[(n/len(words))%len(words)], n)
+		original = title
+		if n%7 == 0 {
+			title = "Señor " + title
+		}
+		if n%9 == 0 {
+			original = fmt.Sprintf("Élan %s Ærø %d", words[n%len(words)], n)
+		}
+		return title, original
+	}
+	add := func(key core.RatingKey, kind string, tmdb int64, show core.RatingKey, showTMDB int64, season, episode, n int, rating string, browsable int) {
+		text, original := name(n)
+		exec(`INSERT INTO catalog_titles
+			(key,type,tmdb_id,show_key,show_tmdb,season,episode,title,original_title,sort_title,summary,year,released_ts,content_rating,browsable,added_at,popularity,vote_count)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			int64(key), kind, tmdb, int64(show), showTMDB, season, episode, text, original, strings.ToLower(text),
+			"A "+kind+" called "+original+".", 1950+n%75, int64(315532800+n*86400), rating, browsable, int64(1700000000+n),
+			float64(n%97), n%500)
+	}
+	facets := func(key core.RatingKey, n int) {
+		k := int64(key)
+		exec(`INSERT INTO catalog_genres(key,genre) VALUES (?,?),(?,?)`, k, genres[n%len(genres)], k, genres[(n+3)%len(genres)])
+		exec(`INSERT INTO catalog_studios(key,studio) VALUES (?,?)`, k, studios[n%len(studios)])
+		exec(`INSERT INTO catalog_countries(key,country) VALUES (?,?)`, k, countries[n%len(countries)])
+		exec(`INSERT INTO catalog_keywords(key,keyword) VALUES (?,?),(?,?)`, k, keywords[n%len(keywords)], k, keywords[(n+1)%len(keywords)])
+		for c := 0; c < 3; c++ {
+			person := (n+c)%len(people) + 1
+			exec(`INSERT INTO catalog_credits(key,person_tmdb,name,role,kind,ord) VALUES (?,?,?,?,?,?)`,
+				k, int64(person), people[person-1], fmt.Sprintf("Role %d", c), "cast", c)
+		}
+	}
+	const movies, shows = 120, 40
+	for i := 1; i <= movies; i++ {
+		key := core.MovieKey(int64(i))
+		add(key, "movie", int64(i), 0, 0, 0, 0, i, ratings[i%len(ratings)], 1)
+		facets(key, i)
+	}
+	for i := 1; i <= shows; i++ {
+		show := core.ShowKey(int64(i))
+		add(show, "show", int64(i), 0, 0, 0, 0, i, ratings[i%len(ratings)], 1)
+		facets(show, i)
+		// A season and its episodes carry no rating of their own; the
+		// rating projection gives them their show's.
+		add(core.SeasonKey(int64(i), 1), "season", 0, show, int64(i), 1, 0, i, "", 0)
+		for e := 1; e <= 2; e++ {
+			add(core.EpisodeKey(int64(i), 1, e), "episode", 0, show, int64(i), 1, e, i*10+e, "", 0)
+		}
+	}
+	for i, spec := range []struct {
+		name    string
+		enabled int
+	}{{"Éclat du soir", 1}, {"Weekend picks", 1}, {"Ölmez klassiker", 0}, {"Señor Westerns", 1}} {
+		doc, err := json.Marshal(map[string]any{"name": spec.name, "enabled": spec.enabled == 1, "browseInApps": true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if enabled {
+			exec(`INSERT INTO collections_specs(id,slug,spec_json,enabled) VALUES (?,?,?,?)`,
+				801+i, fmt.Sprintf("older-release-%d", i), string(doc), spec.enabled)
+		} else {
+			exec(`INSERT INTO collections_specs(id,slug,spec_json) VALUES (?,?,?)`, 801+i, fmt.Sprintf("older-release-%d", i), string(doc))
+		}
+	}
+}
+
+func openPostgresURL(t *testing.T, url string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open(store.PostgresDriverName, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
+// postgresSchemaURL creates an empty schema and returns the URL that selects
+// it. The schema is dropped when the test ends.
+func postgresSchemaURL(t *testing.T, dsn string) string {
+	t.Helper()
+	var rnd [6]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		t.Fatal(err)
+	}
+	schema := "ether_older_up_" + hex.EncodeToString(rnd[:])
+	admin, err := sql.Open(store.PostgresDriverName, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { admin.Close() })
+	if _, err := admin.ExecContext(context.Background(), `CREATE SCHEMA `+schema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = admin.ExecContext(context.Background(), `DROP SCHEMA IF EXISTS `+schema+` CASCADE`)
+	})
+	url, err := postgresSearchPath(dsn, schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return url
+}

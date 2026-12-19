@@ -55,6 +55,20 @@ type unicodeFoldColumn struct {
 	clearTrg  string
 }
 
+var sqliteKeywordFoldColumn = unicodeFoldColumn{
+	table:     "catalog_keywords",
+	col:       "keyword",
+	foldCol:   "keyword_fold",
+	pkCol:     "key",
+	pkKind:    foldPKComposite,
+	foldIdx:   "catalog_keywords_keyword_fold",
+	foldDDL:   `CREATE INDEX IF NOT EXISTS catalog_keywords_keyword_fold ON catalog_keywords(keyword_fold, key) WHERE keyword_fold IS NOT NULL`,
+	unfoldIdx: "catalog_keywords_keyword_unfolded",
+	unfoldDDL: `CREATE INDEX IF NOT EXISTS catalog_keywords_keyword_unfolded ON catalog_keywords(keyword_fold, key) WHERE keyword_fold IS NULL AND keyword GLOB '` + store.SQLiteNonASCIIGlob + `'`,
+	legacyIdx: "catalog_keywords_ulower",
+	clearTrg:  "catalog_keywords_keyword_fold_clear",
+}
+
 var sqliteUnicodeFoldColumns = []unicodeFoldColumn{
 	{
 		table:     "catalog_titles",
@@ -82,19 +96,7 @@ var sqliteUnicodeFoldColumns = []unicodeFoldColumn{
 		legacyIdx: "catalog_titles_ulower_original",
 		clearTrg:  "catalog_titles_original_title_fold_clear",
 	},
-	{
-		table:     "catalog_keywords",
-		col:       "keyword",
-		foldCol:   "keyword_fold",
-		pkCol:     "key",
-		pkKind:    foldPKComposite,
-		foldIdx:   "catalog_keywords_keyword_fold",
-		foldDDL:   `CREATE INDEX IF NOT EXISTS catalog_keywords_keyword_fold ON catalog_keywords(keyword_fold, key) WHERE keyword_fold IS NOT NULL`,
-		unfoldIdx: "catalog_keywords_keyword_unfolded",
-		unfoldDDL: `CREATE INDEX IF NOT EXISTS catalog_keywords_keyword_unfolded ON catalog_keywords(keyword_fold, key) WHERE keyword_fold IS NULL AND keyword GLOB '` + store.SQLiteNonASCIIGlob + `'`,
-		legacyIdx: "catalog_keywords_ulower",
-		clearTrg:  "catalog_keywords_keyword_fold_clear",
-	},
+	sqliteKeywordFoldColumn,
 	{
 		table:     "catalog_genres",
 		col:       "genre",
@@ -436,12 +438,22 @@ func migrateUnicodeFoldPage(ctx context.Context, tx *sql.Tx, cursor string) (str
 		}
 	} else if pos.Index < 2*len(sqliteUnicodeFoldColumns) {
 		spec := sqliteUnicodeFoldColumns[pos.Index/2]
+		build := true
+		if spec.table == sqliteKeywordFoldColumn.table {
+			// Saved-keyword projection handles the first import without
+			// these optional indexes. Leave an empty catalogue on that path.
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_keywords)`).Scan(&build); err != nil {
+				return cursor, false, err
+			}
+		}
 		def := tierIndexDef{Name: spec.foldIdx, SQL: spec.foldDDL}
 		if pos.Index%2 != 0 {
 			def = tierIndexDef{Name: spec.unfoldIdx, SQL: spec.unfoldDDL}
 		}
-		if err := migrateUnicodeFoldIndex(ctx, tx, spec, def); err != nil {
-			return cursor, false, err
+		if build {
+			if err := migrateUnicodeFoldIndex(ctx, tx, spec, def); err != nil {
+				return cursor, false, err
+			}
 		}
 		pos.Index++
 	} else {
@@ -449,6 +461,30 @@ func migrateUnicodeFoldPage(ctx context.Context, tx *sql.Tx, cursor string) (str
 	}
 	raw, err := json.Marshal(pos)
 	return string(raw), false, err
+}
+
+// buildDeferredKeywordFoldIndexes finishes the empty-store case in the
+// existing maintenance pass, after imports have saved keywords. The partial
+// unfolded index still covers writes made without a folded shadow value.
+func (c *Catalog) buildDeferredKeywordFoldIndexes(ctx context.Context) error {
+	db := store.WorkDB(ctx, c.db)
+	if store.DialectOf(db) != store.SQLite {
+		return nil
+	}
+	spec := sqliteKeywordFoldColumn
+	for _, def := range []tierIndexDef{{Name: spec.foldIdx, SQL: spec.foldDDL}, {Name: spec.unfoldIdx, SQL: spec.unfoldDDL}} {
+		var build bool
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_keywords)
+			AND NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND name=?)`, def.Name).Scan(&build); err != nil {
+			return err
+		}
+		if build {
+			if err := store.CreateIndexAnalyzed(ctx, db, def.Name, def.SQL); err != nil {
+				return fmt.Errorf("catalog: build %s: %w", def.Name, err)
+			}
+		}
+	}
+	return nil
 }
 
 // Advance by physical keys, including rows that need no change, so the

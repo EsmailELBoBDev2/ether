@@ -25,6 +25,9 @@ func TestCommitWorkQueuesKeepTitleUpsertInStmtCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	if store.DialectOf(db) != store.SQLite {
+		t.Skip("SQLite statement cache")
+	}
 	// The TEMP queues belong to the connection: ask on one, and give it
 	// back before measuring, as an in-memory store has only the one.
 	conn, err := db.Conn(ctx)

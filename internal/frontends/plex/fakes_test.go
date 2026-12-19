@@ -987,6 +987,7 @@ type fakeTranscoder struct {
 	lastOpts core.DecideOptions
 	lastCaps core.ClientCaps
 	rungs    []core.HLSRung
+	probes   int // Probe calls
 }
 
 func newFakeTranscoder(d core.Decision) *fakeTranscoder {
@@ -994,7 +995,16 @@ func newFakeTranscoder(d core.Decision) *fakeTranscoder {
 }
 
 func (t *fakeTranscoder) Probe(context.Context, string) (*core.MediaInfo, error) {
+	t.mu.Lock()
+	t.probes++
+	t.mu.Unlock()
 	return nil, fmt.Errorf("no probe")
+}
+
+func (t *fakeTranscoder) probeCount() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.probes
 }
 func (t *fakeTranscoder) Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions) core.Decision {
 	t.mu.Lock()

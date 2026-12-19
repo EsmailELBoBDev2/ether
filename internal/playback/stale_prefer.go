@@ -129,40 +129,25 @@ func (m *Manager) isReleaseStale(key core.RatingKey, release string) bool {
 	return m.preferenceStaleLocked(key, release, m.now())
 }
 
-func (m *Manager) isResolutionStaleLocked(key core.RatingKey, res *core.Resolution, now time.Time) bool {
-	if res == nil {
+// preparedSourceCoolingDownLocked applies the same cooldowns to a warm or
+// saved source as discovery does. A slot selects a tier, not a concrete copy:
+// recovery can cool down one copy without changing the viewer's selected tier.
+func (m *Manager) preparedSourceCoolingDownLocked(key core.RatingKey, selector string, res *core.Resolution, now time.Time) bool {
+	if res == nil || (!isAutoVersionSelector(selector) && !core.IsExplicitVersionSlotSelector(selector)) {
 		return false
 	}
-	if m.preferenceStaleLocked(key, res.Release.ID, now) {
-		return true
-	}
-	if len(m.stalePrefers) == 0 {
-		return false
-	}
-	_, _, rels := m.staleExclusionsLocked(key, "", "", now)
-	return excludedResolution((core.ResolveRequest{ExcludeReleases: rels}).ReleaseExclusions(), res)
+	ids, _, rels := m.staleExclusionsLocked(key, selector, "", now)
+	return excludedResolution((core.ResolveRequest{Exclude: ids, ExcludeReleases: rels}).ReleaseExclusions(), res)
 }
 
-func (m *Manager) isResolutionStale(key core.RatingKey, res *core.Resolution) bool {
-	if res == nil {
-		return false
-	}
+func (m *Manager) preparedSourceCoolingDown(key core.RatingKey, selector string, res *core.Resolution) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.isResolutionStaleLocked(key, res, m.now())
+	return m.preparedSourceCoolingDownLocked(key, selector, res, m.now())
 }
 
-// staleReleasesLocked returns concrete release IDs for key that failed within
-// their cooldown so a repeat pick of a menu slot skips them and moves on to the
-// next copy. The caller holds m.mu.
-func (m *Manager) staleReleasesLocked(key core.RatingKey, now time.Time) []string {
-	ids, _, _ := m.staleExclusionsLocked(key, "", "", now)
-	return ids
-}
-
-// staleExclusionsLocked returns active stale release IDs for key (excluding
-// pref when non-empty), the subset recorded from transient startup/open
-// attempts, and their payload-level Release identities for ExcludeReleases.
+// staleExclusionsLocked returns active cooldown IDs for the selector, the
+// subset from transient startup attempts, and the startup payload identities.
 // The caller holds m.mu.
 func (m *Manager) staleExclusionsLocked(key core.RatingKey, selector, ownerPreference string, now time.Time) (ids, transientIDs []string, releases []core.Release) {
 	if len(m.stalePrefers) == 0 {
@@ -259,8 +244,13 @@ func (m *Manager) noteStaleReleaseDetails(key core.RatingKey, release string, co
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	k := stalePreferKey{key, release}
-	if old, ok := m.stalePrefers[k]; ok && old.at.Add(old.ttl).After(now.Add(ttl)) {
-		return old, true
+	if old, ok := m.stalePrefers[k]; ok && now.Sub(old.at) < old.ttl {
+		// An Auto timeout must not turn a slot recovery cooldown into a
+		// hint a slot can ignore. A new recovery can supersede an Auto hint.
+		if !old.transientAttempt && transientAttempt ||
+			old.transientAttempt == transientAttempt && old.at.Add(old.ttl).After(now.Add(ttl)) {
+			return old, true
+		}
 	}
 	if m.stalePrefers == nil {
 		m.stalePrefers = map[stalePreferKey]stalePreference{}
@@ -293,14 +283,16 @@ func (m *Manager) noteStaleReleaseDetails(key core.RatingKey, release string, co
 	return entry, true
 }
 
-func shouldRememberTransientOpenFailure(err error) bool {
+func shouldRememberTransientOpenFailure(err error, fromResume bool) bool {
 	if err == nil || permanentSourceFailure(err) {
 		return false
 	}
 	if errors.Is(err, core.ErrPlaybackSourceTimeout) || errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}
-	if !core.SourceRetryAt(err).IsZero() {
+	// A saved source can fail quickly on resume. Try the next candidate
+	// for this play; only an actual timeout should carry to future Auto starts.
+	if fromResume || !core.SourceRetryAt(err).IsZero() {
 		return false
 	}
 	var mismatch *runtimeMismatchError

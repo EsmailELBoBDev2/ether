@@ -1411,13 +1411,14 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		session.threeDMode = profile.ThreeDMode
 		defer session.stopCancel()
 		defer session.sources.seal()
+		auto := !id.exact && isAutoVersionSelector(id.variant)
 		fromResume := false
 		detailOnly := false
 		// Warm an eligible preference before reusing a different resume release.
 		if res != nil && m.rememberedReleaseMatchesTitle(ctx, res.Release, title) && payloadMatchesTitle(res.NZB, title) &&
 			m.ownerPinAllows(session, res.Release.ID) && m.preferenceAllows(session, res.Release.ID, nil) &&
-			(cachedMetadata || !isAutoVersionSelector(id.variant) || m.ownerChoiceCovers(session, res.Release.ID) ||
-				!m.isResolutionStale(key, res) || m.ResumeInProgress(ctx, u.ID, key)) {
+			(cachedMetadata || m.ownerChoiceCovers(session, res.Release.ID) ||
+				!m.preparedSourceCoolingDown(key, id.variant, res) || auto && m.ResumeInProgress(ctx, u.ID, key)) {
 			fromResume = true
 			if reason == core.PrewarmDetail && !cachedMetadata {
 				// Reusing the remembered source skips Resolve/search. Recover only
@@ -1632,14 +1633,14 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 				if ctx.Err() != nil {
 					// The attempt deadline firing on this candidate is the
 					// remembering event, however long the open ran.
-					if !id.exact && !pinned && !detailOnly && !cachedMetadata &&
+					if auto && !pinned && !detailOnly && !cachedMetadata &&
 						playbackAttemptTimedOut(ctx) && m.ctx.Err() == nil && !e.openingAborted() {
 						m.noteTransientAttemptFailure(key, title, res, err)
 					}
 					return
 				}
 				m.rememberOpenFailure(session, res.Release, err)
-				if !id.exact && !pinned && !detailOnly && !cachedMetadata && !e.openingAborted() && shouldRememberTransientOpenFailure(err) {
+				if auto && !pinned && !detailOnly && !cachedMetadata && !e.openingAborted() && shouldRememberTransientOpenFailure(err, fromResume) {
 					m.noteTransientAttemptFailure(key, title, res, err)
 				}
 				lastRel, lastErr = res.Release, err
@@ -1681,7 +1682,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 				if ctx.Err() != nil {
 					// The attempt deadline firing on this candidate is the
 					// remembering event, however long the probe ran.
-					if !id.exact && !pinned && !detailOnly && !cachedMetadata &&
+					if auto && !pinned && !detailOnly && !cachedMetadata &&
 						playbackAttemptTimedOut(ctx) && m.ctx.Err() == nil && !e.openingAborted() {
 						m.noteTransientAttemptFailure(key, title, res, err)
 					}
@@ -1689,7 +1690,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 				}
 				if !errors.Is(err, errRuntimeMismatchDeferred) {
 					m.rememberOpenFailure(session, res.Release, err)
-					if !id.exact && !pinned && !detailOnly && !cachedMetadata && !e.openingAborted() && shouldRememberTransientOpenFailure(err) {
+					if auto && !pinned && !detailOnly && !cachedMetadata && !e.openingAborted() && shouldRememberTransientOpenFailure(err, fromResume) {
 						m.noteTransientAttemptFailure(key, title, res, err)
 					}
 				}
@@ -2641,7 +2642,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 			m.mu.Unlock()
 			return nil
 		}
-		if !warmID.exact && e.opening != nil && !e.openingPinned && m.isResolutionStaleLocked(id.key, e.opening, now) {
+		if !warmID.exact && e.opening != nil && !e.openingPinned && m.preparedSourceCoolingDownLocked(id.key, prefer, e.opening, now) {
 			if warmID == id {
 				m.removeWarmLocked(warmID)
 				e.cancelOpening()
@@ -2704,7 +2705,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 				// made the note depend on scheduling, so a press that
 				// timed out on a tap could repeat the same stall.
 				if m.ctx.Err() == nil && (playbackAttemptTimedOut(ctx) || tap && ctx.Err() == nil) &&
-					!warmID.exact && e.opening != nil && !e.openingPinned {
+					!warmID.exact && isAutoVersionSelector(prefer) && e.opening != nil && !e.openingPinned {
 					cand := *e.opening
 					stalled = &cand
 					stalledTitle = e.openingTitle

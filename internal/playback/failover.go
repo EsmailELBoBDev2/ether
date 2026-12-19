@@ -179,9 +179,10 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 		return nil, nil, false, nil
 	}
 	offer := core.PlaybackVersionOffer(ctx, prefer)
-	if res != nil && ((!s.exact && isAutoVersionSelector(prefer) && !(continuing && fromResume) &&
-		!m.ownerChoiceCovers(s, res.Release.ID) && m.isResolutionStale(s.ident.key, res)) ||
-		(core.IsExplicitVersionSlotSelector(prefer) && offer.ID != "" && offer.ID != res.Release.ID)) {
+	isSlot := core.IsExplicitVersionSlotSelector(prefer)
+	if res != nil && ((!s.exact && (isSlot || !(continuing && fromResume)) &&
+		!m.ownerChoiceCovers(s, res.Release.ID) && m.preparedSourceCoolingDown(s.ident.key, prefer, res)) ||
+		(isSlot && offer.ID != "" && offer.ID != res.Release.ID)) {
 		return nil, nil, false, nil
 	}
 	if res != nil && (!m.rememberedReleaseMatchesTitle(ctx, res.Release, s.title) || !payloadMatchesTitle(res.NZB, s.title)) {
@@ -1259,7 +1260,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 				// that remembers it; no wall-clock share of the attempt is
 				// required, so scheduling cannot make the next press repeat
 				// the same stall.
-				if !pinned {
+				if auto && !pinned {
 					m.noteTransientAttemptFailure(s.ident.key, s.title, res, err)
 				}
 				if fallbackGen != nil {
@@ -1339,7 +1340,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		if core.SourceRetryAt(err).IsZero() && !leadInterrupted && isSlot && !errors.As(err, &mismatch) && !isPlaybackFileFailure(err) && !errors.Is(err, core.ErrLocalRootOffline) && !errors.Is(err, releasehealth.ErrBlocked) && !errors.Is(err, core.ErrVersionUnavailable) && !errors.Is(err, core.ErrReleaseIdentity) {
 			m.noteStaleRelease(s.ident.key, res.Release.ID, s.title, "", err.Error())
 		}
-		if !pinned && !s.exact && (leadInterrupted || shouldRememberTransientOpenFailure(err)) {
+		if auto && !pinned && (leadInterrupted || shouldRememberTransientOpenFailure(err, fromResume)) {
 			m.noteTransientAttemptFailure(s.ident.key, s.title, res, err)
 		}
 		if !pinned && !leadInterrupted && !errors.Is(err, core.ErrLocalRootOffline) && core.SourceRetryAt(err).IsZero() {

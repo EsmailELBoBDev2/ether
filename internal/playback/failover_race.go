@@ -440,6 +440,7 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 	results := make(chan initialRaceResult, len(cands))
 	altSel, altFallback, allowScreenEncodeLimit := s.alternateMeta()
 	hasNext := len(cands)+len(remaining) > 1
+	rememberStartup := !s.exact && isAutoVersionSelector(s.prefer)
 	next, running := 0, 0
 	launch := func() {
 		alt := cands[next]
@@ -468,8 +469,8 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 			cached := m.persistedProbe(rctx, s.ident.userID, s.ident.key, res.Release.ID, res.NZB)
 			g, err := m.openInitialGeneration(rctx, s, res, fallback, cached)
 			if err != nil {
-				if !s.exact && !m.ownerChoiceCovers(s, res.Release.ID) && m.ctx.Err() == nil {
-					if openCtx.Err() == nil && rctx.Err() == nil && shouldRememberTransientOpenFailure(err) {
+				if rememberStartup && !m.ownerChoiceCovers(s, res.Release.ID) && m.ctx.Err() == nil {
+					if openCtx.Err() == nil && rctx.Err() == nil && shouldRememberTransientOpenFailure(err, false) {
 						m.noteTransientAttemptFailure(s.ident.key, s.title, res, err)
 					} else if playbackAttemptTimedOut(openCtx) {
 						// The attempt deadline firing on this candidate is

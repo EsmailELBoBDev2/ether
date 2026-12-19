@@ -1764,6 +1764,24 @@ func prepareTitleUpsert(t core.Title, o upsertOpts, now int64) (preparedTitleUps
 	return preparedTitleUpsert{t: t, releasedTS: releasedTS, releaseEpoch: releaseEpoch, detailInt: detailInt, preserveInt: preserveInt, args: args}, nil
 }
 
+// sqliteTitleInsert is titleUpsertSQL's INSERT for a key the writing
+// transaction found absent. Without the DO UPDATE branch it compiles only
+// the INSERT triggers. args is how many of prepareTitleUpsert's arguments
+// it binds (the conflict clause's own follow them).
+var sqliteTitleInsert = func() (v struct {
+	query string
+	args  int
+}) {
+	upsert := titleUpsertSQL(false)
+	insert, _, ok := strings.Cut(upsert, "\nON CONFLICT")
+	if !ok {
+		panic("catalog: malformed titleUpsertSQL")
+	}
+	v.query = insert + "\nON CONFLICT(key) DO NOTHING"
+	v.args = strings.Count(insert, "?")
+	return v
+}()
+
 func titleUpsertSQL(postgres bool) string {
 	return titleUpsertSQLWithShowSort(postgres, false)
 }
@@ -1868,9 +1886,29 @@ func upsertTitleRow(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts,
 			return err
 		}
 	}
-	result, err := tx.ExecContext(ctx, titleUpsertSQL(o.postgres), prepared.args...)
-	if err != nil {
-		return fmt.Errorf("catalog: upsert %d: %w", t.Key, err)
+	// This transaction read the batch's stored keys (storedKeys), so a row
+	// it found absent is inserted without the conflict clause: SQLite
+	// compiles every catalog_titles UPDATE trigger the DO UPDATE branch can
+	// fire into the upsert's program, which made it too large to stay in the
+	// connection's statement cache beside a new title's other writes, so
+	// each new title re-parsed it. A key that is there after all (no row
+	// inserted) takes the full upsert.
+	fresh := o.stored != nil && !o.stored[int64(t.Key)]
+	var result sql.Result
+	if fresh && !o.postgres {
+		if result, err = tx.ExecContext(ctx, sqliteTitleInsert.query, prepared.args[:sqliteTitleInsert.args]...); err != nil {
+			return fmt.Errorf("catalog: insert %d: %w", t.Key, err)
+		}
+		if n, err := result.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			result, fresh = nil, false
+		}
+	}
+	if result == nil {
+		if result, err = tx.ExecContext(ctx, titleUpsertSQL(o.postgres), prepared.args...); err != nil {
+			return fmt.Errorf("catalog: upsert %d: %w", t.Key, err)
+		}
 	}
 	if err := ratings.apply(ctx, tx); err != nil {
 		return fmt.Errorf("catalog: inherit rating %d: %w", t.Key, err)
@@ -1908,7 +1946,6 @@ func upsertTitleRow(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts,
 	// index on a column an UPDATE assigns (37 on catalog_titles), which made
 	// a popularity-only refresh 33 WAL pages a title. After a full upsert
 	// the values match and this matches no row.
-	fresh := o.stored != nil && !o.stored[int64(t.Key)]
 	if o.stored != nil {
 		o.stored[int64(t.Key)] = true // a repeat in the batch updates it
 	}

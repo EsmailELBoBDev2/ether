@@ -675,23 +675,25 @@ func (p browseQueryPlan) shelfPage(pg bool, cols, where string, args []any, orde
 		}
 		// What the viewer has touched is small whatever the library holds, so
 		// these cells are read from the viewer's side: one key lookup per
-		// candidate, then the same checks.
+		// candidate, then the same checks. On PostgreSQL the lookup is a
+		// lateral subquery the planner cannot flatten into a join of the
+		// whole index; it names the index table "a" as every other arm does.
 		source := "(SELECT DISTINCT item_ref FROM (" + read.viewerRefs + ") refs) v"
 		sourceArgs := append(slices.Clone(read.viewerArgs), library)
 		switch {
 		case read.seeks != nil && pg:
-			source += " CROSS JOIN LATERAL (SELECT * FROM plugin_shelf_posting WHERE library_id=? AND source_ref=v.item_ref OFFSET 0) a"
+			source += " CROSS JOIN LATERAL (SELECT a.* FROM plugin_shelf_posting a WHERE a.library_id=? AND a.source_ref=v.item_ref OFFSET 0) a"
 		case read.seeks != nil:
 			source += " CROSS JOIN plugin_shelf_posting a INDEXED BY plugin_shelf_posting_source ON a.library_id=? AND a.source_ref=v.item_ref"
 		case collection && pg:
-			source += " CROSS JOIN LATERAL (SELECT * FROM plugin_shelf_entry WHERE library_id=? AND source_ref=v.item_ref AND collection_id=? OFFSET 0) a"
+			source += " CROSS JOIN LATERAL (SELECT a.* FROM plugin_shelf_entry a WHERE a.library_id=? AND a.source_ref=v.item_ref AND a.collection_id=? OFFSET 0) a"
 			sourceArgs = append(sourceArgs, p.collectionID)
 		case collection:
 			source += " CROSS JOIN plugin_shelf_entry a INDEXED BY sqlite_autoindex_plugin_shelf_entry_1" +
 				" ON a.library_id=? AND a.source_ref=v.item_ref AND a.collection_id=?"
 			sourceArgs = append(sourceArgs, p.collectionID)
 		case pg:
-			source += " CROSS JOIN LATERAL (SELECT * FROM plugin_shelf_entry WHERE library_id=? AND source_ref=v.item_ref AND collection_id=0 AND item_ref=v.item_ref OFFSET 0) a"
+			source += " CROSS JOIN LATERAL (SELECT a.* FROM plugin_shelf_entry a WHERE a.library_id=? AND a.source_ref=v.item_ref AND a.collection_id=0 AND a.item_ref=v.item_ref OFFSET 0) a"
 		default:
 			source += " CROSS JOIN plugin_shelf_entry a INDEXED BY sqlite_autoindex_plugin_shelf_entry_1" +
 				" ON a.library_id=? AND a.source_ref=v.item_ref AND a.collection_id=0 AND a.item_ref=v.item_ref"

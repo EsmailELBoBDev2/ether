@@ -178,6 +178,8 @@ func TestOnlineUpgradeFromOlderReleasesMatchesOffline(t *testing.T) {
 			defer offline.Close()
 
 			assertSameReceipts(t, online, offline)
+			assertIndexesComplete(t, online)
+			assertIndexesComplete(t, offline)
 			if cursors := queryLines(t, online, `SELECT component||'/'||version FROM schema_migration_progress ORDER BY component,version`); cursors != "" {
 				t.Errorf("the finished online upgrade left cursors behind:\n%s", cursors)
 			}
@@ -232,6 +234,8 @@ func TestOnlineUpgradeFromOlderReleasesMatchesOfflinePostgres(t *testing.T) {
 			defer offline.Close()
 
 			assertSameReceipts(t, online, offline)
+			assertIndexesComplete(t, online)
+			assertIndexesComplete(t, offline)
 			for _, db := range []*sql.DB{online, offline} {
 				var progress sql.NullString
 				if err := db.QueryRowContext(ctx, `SELECT to_regclass('schema_migration_progress')::text`).Scan(&progress); err != nil {
@@ -705,4 +709,25 @@ func postgresSchemaURL(t *testing.T, dsn string) string {
 		t.Fatal(err)
 	}
 	return url
+}
+
+// assertIndexesComplete checks that an upgraded database is the schema the
+// index manifest describes, so the missing-index repair compares it at all,
+// and that it lacks none of the indexes the repair expects. On PostgreSQL
+// the plugin playlist lookup is the leader's to build after start.
+func assertIndexesComplete(t *testing.T, db *sql.DB) {
+	t.Helper()
+	ctx := context.Background()
+	if current, err := store.IndexSchemaCurrent(ctx, db); err != nil || !current {
+		t.Fatalf("the upgraded schema is not current (%v): the missing-index repair would never run on it", err)
+	}
+	missing, err := store.MissingIndexes(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ix := range missing {
+		if store.DialectOf(db) != store.Postgres || ix.Name != "plugin_item_members_by_member" {
+			t.Errorf("the upgraded schema lacks %s (%s)", ix.Name, ix.Def)
+		}
+	}
 }

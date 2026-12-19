@@ -367,3 +367,157 @@ func sqliteIndexExists(t *testing.T, db *sql.DB, name string) bool {
 	}
 	return n == 1
 }
+
+// TestIndexRepairChecksEachIndexAgainBeforeItsBuild drops an index the title
+// index swap replaces, lets a repair pass find it missing, and only then
+// records the swap, as swapTitleIndexes does right before it drops that
+// index. The pass must check again before the build and leave it dropped,
+// and still rebuild the other missing index. On PostgreSQL another builder
+// holds the index-build session meanwhile: the pass says it waits, never
+// that it rebuilds.
+func TestIndexRepairChecksEachIndexAgainBeforeItsBuild(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	db, err := store.OpenMemory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	const replaced = "catalog_titles_type_browse_year"
+	for _, name := range []string{replaced, "catalog_search_postings_key"} {
+		if _, err := db.ExecContext(ctx, `DROP INDEX `+name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	swap := func() {
+		if _, err := db.ExecContext(ctx, `INSERT INTO catalog_meta(k,v) VALUES('title_indexes_swapped','1') ON CONFLICT(k) DO UPDATE SET v=excluded.v`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if store.DialectOf(db) == store.Postgres {
+		held, release := make(chan struct{}), make(chan struct{})
+		released := false
+		defer func() {
+			if !released {
+				close(release)
+			}
+		}()
+		holder := make(chan error, 1)
+		go func() {
+			_, err := store.TryPostgresIndexBuild(ctx, db, func(*sql.Conn) error {
+				close(held)
+				<-release
+				return nil
+			})
+			holder <- err
+		}()
+		<-held
+		done := make(chan error, 1)
+		go func() {
+			_, err := store.RepairMissingIndexes(ctx, db, quietLog())
+			done <- err
+		}()
+		for status := store.IndexRepair(db); !status.Waiting; status = store.IndexRepair(db) {
+			if status.Rebuilding != "" {
+				t.Fatalf("the pass says it rebuilds %s while another builder holds the session", status.Rebuilding)
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal("the pass never said it waits for the other builder")
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		// A fresh schema also lacks the playlist lookup its leader builds
+		// after start.
+		if status := store.IndexRepair(db); status.Rebuilding != "" || len(status.Missing) != 3 {
+			t.Fatalf("waiting: status %+v", status)
+		}
+		swap()
+		close(release)
+		released = true
+		if err := <-holder; err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		if n, err := store.RepairMissingIndexes(ctx, db, quietLog()); err != nil || n != 2 {
+			t.Fatalf("repair: %d, %v", n, err)
+		}
+		swap()
+		if err := store.DrainOnlineWork(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	live, err := store.SchemaIndexManifest(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, ix := range live {
+		names[ix.Name] = true
+	}
+	if names[replaced] {
+		t.Fatalf("the repair rebuilt %s after the swap was recorded", replaced)
+	}
+	if !names["catalog_search_postings_key"] {
+		t.Fatal("the repair did not rebuild catalog_search_postings_key")
+	}
+	if status := store.IndexRepair(db); status.Pending() || status.Failed != "" || status.Rebuilding != "" || status.Waiting {
+		t.Fatalf("repair status %+v", status)
+	}
+}
+
+// TestMissingIndexesSeesACopyUnderAnotherName checks that an index that
+// exists under another name, spelled differently, is not built twice, and
+// that one that differs is. PostgreSQL compares the indexes' structure, not
+// pg_get_indexdef's text, which changes between versions and never matches
+// the definitions components register in their own words.
+func TestMissingIndexesSeesACopyUnderAnotherName(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.OpenMemory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	pg := store.DialectOf(db) == store.Postgres
+	reported := func(name string) bool {
+		t.Helper()
+		missing, err := store.MissingIndexes(ctx, db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(missing, func(ix store.ExpectedIndex) bool { return ix.Name == name })
+	}
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`DROP INDEX catalog_search_postings_key`)
+	if pg {
+		exec(`CREATE INDEX postings_copy ON catalog_search_postings USING btree ("key", gram ASC, tier)`)
+	} else {
+		exec(`CREATE INDEX postings_copy ON catalog_search_postings ( key , gram, tier )`)
+	}
+	if reported("catalog_search_postings_key") {
+		t.Fatal("catalog_search_postings_key is reported missing beside a copy of it")
+	}
+	exec(`DROP INDEX postings_copy`)
+	exec(`CREATE INDEX postings_other ON catalog_search_postings (gram, key, tier)`)
+	if !reported("catalog_search_postings_key") {
+		t.Fatal("an index of other columns counts as catalog_search_postings_key")
+	}
+	if pg {
+		// Registered in the component's words, not PostgreSQL's.
+		if !reported("plugin_item_members_by_member") {
+			t.Fatal("a fresh schema is expected to lack plugin_item_members_by_member")
+		}
+		exec(`CREATE INDEX members_copy ON plugin_item_members USING btree (item_ref, member_ref, "position")`)
+		if reported("plugin_item_members_by_member") {
+			t.Fatal("plugin_item_members_by_member is reported missing beside a copy of it")
+		}
+	}
+}

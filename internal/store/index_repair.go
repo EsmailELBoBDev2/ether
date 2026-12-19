@@ -608,7 +608,7 @@ func indexRepairWork(name string) string { return "rebuild missing index " + nam
 
 // postgresIndexRepairWait is how long a pass waits before it asks again for
 // the index-build session another builder holds.
-const postgresIndexRepairWait = 30 * time.Second
+const postgresIndexRepairWait = 10 * time.Second
 
 // RepairMissingIndexes finds the expected indexes db lacks and rebuilds
 // them. PostgreSQL builds them here, one at a time; SQLite queues each as a

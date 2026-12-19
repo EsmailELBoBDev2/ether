@@ -228,7 +228,7 @@ func (s *Server) extraMetadata(ctx context.Context, e frontend.ExtraClip, parent
 
 func (s *Server) extraMetadataInSection(e frontend.ExtraClip, parent *frontend.Title, withMedia bool, sec Section) model.Metadata {
 	if e.Source == prerollSource {
-		return s.prerollMetadata(e, frontend.PrerollClip{UpdatedAt: e.PublishedAt}, false)
+		return s.prerollMetadata(nil, e, frontend.PrerollClip{UpdatedAt: e.PublishedAt}, false)
 	}
 	thumb := s.thumbURL(parent)
 	if parent.BackdropPath != "" {
@@ -280,7 +280,7 @@ func (s *Server) extraMetadataByKey(ctx context.Context, pr *Request, key fronte
 		if !ok {
 			return model.Metadata{}, false
 		}
-		return s.prerollMetadata(e, clip, true), true
+		return s.prerollMetadata(pr, e, clip, true), true
 	}
 	if s.svc().extras == nil {
 		return model.Metadata{}, false

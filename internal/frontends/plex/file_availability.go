@@ -32,10 +32,6 @@ func (s *Server) projectFileAvailability(r *http.Request, mc *model.MediaContain
 	if !metadataOptionOn(q.Get("checkFiles")) && !metadataOptionOn(q.Get("asyncCheckFiles")) && !metadataOptionOn(q.Get("checkFileAvailability")) {
 		return
 	}
-	checker, ok := s.playback().(fileAvailabilityChecker)
-	if !ok {
-		return
-	}
 	type target struct {
 		key     frontend.RatingKey
 		release string
@@ -47,6 +43,12 @@ func (s *Server) projectFileAvailability(r *http.Request, mc *model.MediaContain
 		for j := range md.Media {
 			for k := range md.Media[j].Part {
 				part := &md.Media[j].Part[k]
+				if frontend.RatingKey(part.ID).IsPreroll() {
+					// A pre-roll renders only while its converted file is
+					// on this node (#1691).
+					part.Exists, part.Accessible = model.Ptr(true), model.Ptr(true)
+					continue
+				}
 				key, release, found := s.partTitle(part.ID)
 				if !found || s.isExpKindKey(key) || release == frontend.MoreVersionsSelector {
 					continue
@@ -60,6 +62,10 @@ func (s *Server) projectFileAvailability(r *http.Request, mc *model.MediaContain
 		}
 	}
 	if len(order) == 0 {
+		return
+	}
+	checker, ok := s.playback().(fileAvailabilityChecker)
+	if !ok {
 		return
 	}
 	requestCtx := r.Context()

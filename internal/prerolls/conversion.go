@@ -260,6 +260,9 @@ func (s *Service) publish(ctx context.Context, p Preroll, v videoUpdate, part, t
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	if v.state == StateReady && v.info != nil {
+		s.clipInfos.remember(videoPath, v.info)
+	}
 	s.invalidate()
 	s.removeUpload(p)
 	return nil

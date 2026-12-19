@@ -51,7 +51,7 @@ func (s *Service) Pick(ctx context.Context, req core.PrerollRequest) (core.Prero
 	if dec.winner == nil {
 		return core.PrerollClip{}, false
 	}
-	clip := s.clipOf(*dec.winner)
+	clip := s.clipOf(ctx, *dec.winner)
 	if req.Viewer != nil {
 		key, err := s.newAttempt(ctx, req, dec.winner.seq)
 		if err != nil {
@@ -73,12 +73,15 @@ func featureTitle(t *core.Title) string {
 	return t.Title
 }
 
-func (s *Service) clipOf(p Preroll) core.PrerollClip {
+// clipOf describes a ready pre-roll, with the probe of its converted file
+// so clients see an analyzed item (#1691).
+func (s *Service) clipOf(ctx context.Context, p Preroll) core.PrerollClip {
+	path := s.artifact(p, ".mp4")
 	return core.PrerollClip{
-		Key: p.Key(), Name: p.Name, Path: s.artifact(p, ".mp4"),
+		Key: p.Key(), Name: p.Name, Path: path,
 		Duration: time.Duration(p.Video.DurationMs) * time.Millisecond,
 		Width:    p.Video.Width, Height: p.Video.Height, BitrateKbps: p.bitrate, Size: p.sizeBytes,
-		Order: p.Order, UpdatedAt: p.UpdatedAt,
+		Order: p.Order, UpdatedAt: p.UpdatedAt, Info: s.clipInfo(ctx, path),
 	}
 }
 
@@ -101,7 +104,7 @@ func (s *Service) Clip(ctx context.Context, key core.RatingKey) (core.PrerollCli
 	if !ok {
 		return core.PrerollClip{}, false
 	}
-	clip := s.clipOf(p)
+	clip := s.clipOf(ctx, p)
 	if key.PrerollAttemptID() != 0 {
 		clip.AttemptKey = key
 	}

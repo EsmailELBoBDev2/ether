@@ -2,6 +2,7 @@
 package frontend
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -908,9 +909,26 @@ type PrerollRequest = core.PrerollRequest
 type PrerollClip = core.PrerollClip
 type PrerollPlay = core.PrerollPlay
 
-// PrerollMediaInfo is the converted clip's media info (H.264 High, AAC stereo,
-// faststart MP4).
+// PrerollMediaInfo is the converted clip's media info: the probe of the
+// converted file when it has been read, else what conversion always produces
+// (H.264 High, AAC stereo, faststart MP4) with the stored size and duration.
 func PrerollMediaInfo(clip PrerollClip) MediaInfo {
+	if clip.Info != nil && clip.Info.Video() != nil {
+		info := *clip.Info
+		info.Streams = slices.Clone(clip.Info.Streams)
+		info.Estimated = false
+		info.Container = cmp.Or(info.Container, "mp4")
+		if info.Duration <= 0 {
+			info.Duration = clip.Duration
+		}
+		if info.Size <= 0 {
+			info.Size = clip.Size
+		}
+		if info.BitrateKbps <= 0 {
+			info.BitrateKbps = clip.BitrateKbps
+		}
+		return info
+	}
 	return MediaInfo{
 		Container: "mp4", Duration: clip.Duration, Size: clip.Size, BitrateKbps: clip.BitrateKbps,
 		Streams: []StreamInfo{

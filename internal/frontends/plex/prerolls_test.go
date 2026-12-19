@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -188,4 +189,127 @@ func equalStrings(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// Plex apps refuse a queue item whose Media/Part carry no analysis ("the
+// server hasn't analyzed it yet", #1691). A queued pre-roll is described like
+// an analyzed PMS file: the converted clip's probed Media, Part and Streams,
+// before a movie and before an episode, and on its own metadata request.
+func TestPrerollQueueItemIsAnalyzed(t *testing.T) {
+	dir := t.TempDir()
+	clipPath := filepath.Join(dir, "1.mp4")
+	payload := bytes.Repeat([]byte("preroll!"), 512)
+	if err := os.WriteFile(clipPath, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	optimized, offsets := true, false
+	probed := &core.MediaInfo{
+		Container: "mp4", Duration: 9520 * time.Millisecond, Size: int64(len(payload)), BitrateKbps: 6143,
+		OptimizedForStreaming: &optimized, Has64bitOffsets: &offsets,
+		Streams: []core.StreamInfo{
+			{Index: 0, Type: "video", Codec: "h264", Profile: "High", Level: 41, Width: 1920, Height: 1080, FrameRate: 23.976,
+				BitDepth: 8, PixelFormat: "yuv420p", BitrateKbps: 5940, Default: true},
+			{Index: 1, Type: "audio", Codec: "aac", Profile: "LC", Channels: 2, ChannelLayout: "stereo", SampleRate: 48000,
+				BitrateKbps: 192, Default: true},
+		},
+	}
+	clip := core.PrerollClip{Key: core.PrerollKey(1), Name: "Halloween sting", Path: clipPath, Duration: 9500 * time.Millisecond,
+		Width: 1920, Height: 1080, BitrateKbps: 6000, Size: int64(len(payload)), Order: core.PrerollBeforeTrailers,
+		UpdatedAt: time.Unix(1700000000, 0), Info: probed}
+	f, _, _ := extrasFixture(t)
+	f.srv.setPrerolls(&fakePrerolls{clip: &clip})
+	const server = "server://0123456789abcdef0123456789abcdef01234567/com.plexapp.plugins.library/library/metadata/"
+
+	// PMS's analyzed Media and Part attributes for a local MP4.
+	wantMedia := map[string]any{
+		"duration": float64(9520), "bitrate": float64(6143), "width": float64(1920), "height": float64(1080),
+		"aspectRatio": 1.78, "audioChannels": float64(2), "audioCodec": "aac", "videoCodec": "h264",
+		"videoResolution": "1080", "container": "mp4", "videoFrameRate": "24p", "videoProfile": "high",
+		"audioProfile": "lc", "optimizedForStreaming": float64(1), "has64bitOffsets": false,
+	}
+	wantPart := map[string]any{
+		"duration": float64(9520), "size": float64(len(payload)), "container": "mp4", "videoProfile": "high",
+		"audioProfile": "lc", "optimizedForStreaming": true, "has64bitOffsets": false,
+	}
+	wantVideo := map[string]any{
+		"streamType": float64(1), "codec": "h264", "index": float64(0), "width": float64(1920), "height": float64(1080),
+		"frameRate": 23.976, "level": float64(41), "profile": "high", "bitDepth": float64(8), "bitrate": float64(5940),
+		"chromaSubsampling": "4:2:0", "default": true,
+	}
+	wantAudio := map[string]any{
+		"streamType": float64(2), "codec": "aac", "index": float64(1), "channels": float64(2), "samplingRate": float64(48000),
+		"bitrate": float64(192), "audioChannelLayout": "stereo", "profile": "lc", "selected": true, "default": true,
+	}
+	check := func(label string, item map[string]any, checked bool) {
+		t.Helper()
+		if item["ratingKey"] != clip.Key.String() || item["type"] != "clip" {
+			t.Fatalf("%s: first item is not the pre-roll: %v", label, item)
+		}
+		media := item["Media"].([]any)[0].(map[string]any)
+		for k, v := range wantMedia {
+			if media[k] != v {
+				t.Errorf("%s: Media %s = %v, want %v", label, k, media[k], v)
+			}
+		}
+		if media["id"] == nil || media["id"] == float64(0) {
+			t.Errorf("%s: Media id %v", label, media["id"])
+		}
+		part := media["Part"].([]any)[0].(map[string]any)
+		for k, v := range wantPart {
+			if part[k] != v {
+				t.Errorf("%s: Part %s = %v, want %v", label, k, part[k], v)
+			}
+		}
+		for _, k := range []string{"id", "key", "file"} {
+			if part[k] == nil || part[k] == "" || part[k] == float64(0) {
+				t.Errorf("%s: Part %s missing: %v", label, k, part)
+			}
+		}
+		if checked && (part["exists"] != true || part["accessible"] != true) {
+			t.Errorf("%s: checked Part must exist and be accessible: %v", label, part)
+		}
+		streams, _ := part["Stream"].([]any)
+		if len(streams) != 2 {
+			t.Fatalf("%s: Part streams %v", label, part["Stream"])
+		}
+		for i, want := range []map[string]any{wantVideo, wantAudio} {
+			st := streams[i].(map[string]any)
+			for k, v := range want {
+				if st[k] != v {
+					t.Errorf("%s: Stream %d %s = %v, want %v", label, i, k, st[k], v)
+				}
+			}
+			if st["id"] == nil || st["id"] == float64(0) || st["displayTitle"] == nil || st["displayTitle"] == "" {
+				t.Errorf("%s: Stream %d identity %v", label, i, st)
+			}
+		}
+	}
+	for _, tc := range []struct{ label, target string }{
+		{"movie queue", "/playQueues?type=video&uri=" + urlEsc(server+fightClub.Key.String())},
+		{"movie cinema queue", "/playQueues?type=video&extrasPrefixCount=1&uri=" + urlEsc(server+fightClub.Key.String()) +
+			"&key=" + urlEsc("/library/metadata/"+fightClub.Key.String())},
+		{"episode queue", "/playQueues?type=video&uri=" + urlEsc(server+bbE1.Key.String())},
+	} {
+		mc := decodeJSON(t, f.request(t, http.MethodPost, tc.target, map[string]string{"Accept": "application/json"}))
+		check(tc.label, mc["Metadata"].([]any)[0].(map[string]any), false)
+		// XML clients read the same Stream elements under the Part.
+		xml := f.request(t, http.MethodPost, tc.target, map[string]string{"Accept": "application/xml"}).Body.String()
+		start := strings.Index(xml, `ratingKey="`+clip.Key.String()+`"`)
+		end := strings.Index(xml[max(start, 0):], "</Video>")
+		if start < 0 || end < 0 || strings.Count(xml[start:start+end], "<Stream ") != 2 {
+			t.Fatalf("%s: XML pre-roll item without streams: %s", tc.label, xml)
+		}
+	}
+	mc := decodeJSON(t, f.request(t, http.MethodGet, "/library/metadata/"+clip.Key.String()+"?checkFiles=1", map[string]string{"Accept": "application/json"}))
+	check("metadata", mc["Metadata"].([]any)[0].(map[string]any), true)
+
+	// Before its probe can be read, the clip is still described with the
+	// streams every conversion produces.
+	clip.Info = nil
+	mc = decodeJSON(t, f.request(t, http.MethodPost, "/playQueues?type=video&uri="+urlEsc(server+fightClub.Key.String()), map[string]string{"Accept": "application/json"}))
+	part := mc["Metadata"].([]any)[0].(map[string]any)["Media"].([]any)[0].(map[string]any)["Part"].([]any)[0].(map[string]any)
+	streams, _ := part["Stream"].([]any)
+	if len(streams) != 2 || streams[0].(map[string]any)["codec"] != "h264" || streams[1].(map[string]any)["codec"] != "aac" {
+		t.Fatalf("unprobed pre-roll streams %v", part)
+	}
 }

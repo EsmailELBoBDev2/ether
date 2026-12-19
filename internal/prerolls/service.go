@@ -76,6 +76,8 @@ type Service struct {
 
 	mediaMu sync.Mutex // serializes local storage admission, publication and deletion
 
+	clipInfos clipInfoCache // probes of converted clips (#1691)
+
 	mu       sync.Mutex
 	cache    []Preroll
 	cacheSel string

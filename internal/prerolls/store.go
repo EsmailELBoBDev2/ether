@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -267,6 +268,7 @@ type videoUpdate struct {
 	durationMs                         int64
 	width, height, bitrate             int
 	size                               int64
+	info                               *core.MediaInfo // probe of the converted file
 }
 
 func (s *Service) setVideo(ctx context.Context, seq int64, v videoUpdate) error {

@@ -130,6 +130,7 @@ func TestSummaryUpsertYieldsToPlaybackWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(users.Close)
 	if err := users.BootstrapOwner(ctx, config.Plex{OwnerPlexID: 7, OwnerUsername: "owner", Token: "server-token"}); err != nil {
 		t.Fatal(err)
 	}

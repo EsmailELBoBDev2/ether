@@ -674,7 +674,11 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 			continue
 		}
 		height := slot.placeholderHeight(profile)
-		if placeholder && slot.Kind == "alternative" && auto.Info.Height > 0 {
+		if placeholder && slot.Kind == "alternative" && req.Client.Protocol == "plex" {
+			// This selector has neither a named tier nor a backing file.
+			// Keep it selectable, without advertising the client's ceiling.
+			height = 0
+		} else if placeholder && slot.Kind == "alternative" && auto.Info.Height > 0 {
 			height = auto.Info.Height
 		}
 		label := slotLabel(slot)
@@ -719,7 +723,7 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 			// target as file facts lets clients pick a fictitious source
 			// over Auto. Keep the selector so an explicit pick can search.
 			info = core.MediaInfo{Estimated: true, Duration: req.Title.Runtime}
-			if req.Client.Protocol == "plex" && clientreg.AndroidMobile(req.Client) {
+			if height > 0 && req.Client.Protocol == "plex" && clientreg.AndroidMobile(req.Client) {
 				// Use the slot's target tier for the cold picker rate.
 				// The selector still has no file, container or tracks.
 				info.BitrateKbps = typicalVariantKbps(height, "")

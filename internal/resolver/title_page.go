@@ -87,7 +87,7 @@ func (s *Service) searchTitlePage(ctx context.Context, req *core.SearchRequest) 
 		return nil
 	}
 	*req = s.explicitNumberedRequest(ctx, *req)
-	if entry, ok := s.searchEntryFor(*req); ok {
+	if entry, ok := s.searchEntryFor(*req); ok && entry.completeForVersionSlots() {
 		*req = withSearchEnrichment(*req, entry.req)
 		return slices.Clone(entry.results)
 	}

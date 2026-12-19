@@ -3651,14 +3651,11 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		return cached
 	}
 	usableCache := func(entry searchCacheEntry, ok bool) bool {
-		if !ok || (refill && (entry.incomplete || entry.emptyFromSharedSearch())) {
+		if !ok || ((refill || core.CompleteDetailSearch(ctx)) && !entry.completeForVersionSlots()) {
 			return false
 		}
 		if !entry.incomplete || core.CachedIndexerSearch(ctx) {
 			return true
-		}
-		if core.CompleteDetailSearch(ctx) {
-			return false
 		}
 		if entry.incompleteScope != "" && (early == nil || entry.incompleteScope != early.shareKey) {
 			return false

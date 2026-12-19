@@ -39,16 +39,17 @@ import (
 )
 
 type migration struct {
-	component   string
-	version     int
-	sql         string
-	registered  bool
-	overrides   map[Dialect]string
-	sqliteApply func(context.Context, *sql.Tx) error
-	sqliteChunk func(context.Context, *sql.Tx, string) (string, bool, error)
-	pgApply     func(context.Context, *sql.Tx) error
-	pgChunk     func(context.Context, *sql.Tx, string) (string, bool, error)
-	pgTrigram   *upgradeIndex
+	component    string
+	version      int
+	sql          string
+	registered   bool
+	overrides    map[Dialect]string
+	sqliteApply  func(context.Context, *sql.Tx) error
+	sqliteChunk  func(context.Context, *sql.Tx, string) (string, bool, error)
+	sqliteRepair *sqliteRepair
+	pgApply      func(context.Context, *sql.Tx) error
+	pgChunk      func(context.Context, *sql.Tx, string) (string, bool, error)
+	pgTrigram    *upgradeIndex
 }
 
 var (
@@ -213,6 +214,24 @@ func RegisterSQLiteChunks(component string, version int, chunk func(context.Cont
 		}
 	}
 	panic("store: RegisterSQLiteChunks migration is not registered")
+}
+
+// RegisterSQLiteRepair binds durable repair work to the migration that
+// installs its queue. After schema migration, including when that version
+// was already applied, pendingSQL probes for work before taking a write
+// transaction. Each batch records progress in the same transaction as its
+// repairs and reports whether the queue is drained. The runner commits it.
+func RegisterSQLiteRepair(component string, version int, pendingSQL string, batch func(context.Context, *sql.Tx) (bool, error)) {
+	regMu.Lock()
+	defer regMu.Unlock()
+	for i := range migrations {
+		m := &migrations[i]
+		if m.component == component && m.version == version && m.registered && m.sqliteRepair == nil && pendingSQL != "" && batch != nil {
+			m.sqliteRepair = &sqliteRepair{pendingSQL: pendingSQL, batch: batch}
+			return
+		}
+	}
+	panic("store: invalid SQLite repair registration")
 }
 
 // RegisterPostgresChunks binds a resumable backfill. Each call advances from
@@ -813,6 +832,13 @@ func migrateSQLiteSteps(ctx context.Context, db *sql.DB, log *slog.Logger, progr
 		}
 		if debug {
 			log.Debug("store: applied migration", "dialect", "sqlite", "component", m.component, "version", m.version, "duration", time.Since(stepStart))
+		}
+	}
+	for _, m := range steps {
+		if m.sqliteRepair != nil {
+			if err := migrateSQLiteRepair(ctx, db, m.sqliteRepair); err != nil {
+				return fmt.Errorf("migration %s/%d repair: %w", m.component, m.version, err)
+			}
 		}
 	}
 	return nil

@@ -118,18 +118,20 @@ type Options struct {
 	// LocalSeasonSplit checks already mirrored episode orders without upstream work.
 	LocalSeasonSplit func(context.Context, core.SearchRequest) (core.SeasonSplit, error)
 	// EpisodeIdentity must read only bounded local catalogue data; no upstream calls.
-	BroadcastEpisodes func(context.Context, core.SearchRequest) map[string][]core.EpisodeNumber
-	EpisodeIdentity   func(context.Context, core.RatingKey, core.EpisodeOrder, int, int, []string) (core.EpisodeIdentity, error)
-	SpecialTitles     func(context.Context, int64) []string
-	SearchObserved    func(context.Context, *core.Title, []core.Release)
-	Discovered        func(context.Context, *core.Title) []core.Release
+	BroadcastEpisodes    func(context.Context, core.SearchRequest) map[string][]core.EpisodeNumber
+	EpisodeIdentity      func(context.Context, core.RatingKey, core.EpisodeOrder, int, int, []string) (core.EpisodeIdentity, error)
+	SpecialTitles        func(context.Context, int64) []string
+	SearchObserved       func(context.Context, *core.Title, []core.Release)
+	Discovered           func(context.Context, *core.Title) []core.Release
+	Observed             func(context.Context, *core.Title, core.Release)
+	BeginObservation     func(context.Context, *core.Title, core.Release) func(context.Context, core.Release) error
+	PersistSearch        func(context.Context, *core.Title, []core.Release) error
+	Invalidated          func(context.Context, string)
+	PinVisibilityChanged func()
+
 	// SavedVersionCandidates reads verified or provider-cached descriptors locally.
 	SavedVersionCandidates func(context.Context, *core.Title) []core.Release
-	Observed               func(context.Context, *core.Title, core.Release)
-	BeginObservation       func(context.Context, *core.Title, core.Release) func(context.Context, core.Release) error
-	PersistSearch          func(context.Context, *core.Title, []core.Release) error
-	Invalidated            func(context.Context, string)
-	PinVisibilityChanged   func()
+
 	// PinsChanged is called when the set of torrents preferred pin upkeep
 	// checks (UpkeepHash of each pin) gains or loses a hash, after the
 	// change is stored: a preferred torrent pin added, replaced or removed
@@ -442,22 +444,24 @@ type Service struct {
 	availabilityDeadlines     availabilityDeadlines
 	availabilityDeadlineByKey map[int64]*availabilityDeadline
 
-	subtitleChecks         map[string]bool
-	subMiss                map[string]time.Time
-	subVerdicts            map[string]bool
-	rejectionWriteMu       sync.Mutex
-	rejections             map[core.RatingKey][]core.Release
-	titleBlocks            map[core.RatingKey]map[string]string
-	searchObserved         func(context.Context, *core.Title, []core.Release)
-	discovered             func(context.Context, *core.Title) []core.Release
+	subtitleChecks       map[string]bool
+	subMiss              map[string]time.Time
+	subVerdicts          map[string]bool
+	rejectionWriteMu     sync.Mutex
+	rejections           map[core.RatingKey][]core.Release
+	titleBlocks          map[core.RatingKey]map[string]string
+	searchObserved       func(context.Context, *core.Title, []core.Release)
+	discovered           func(context.Context, *core.Title) []core.Release
+	offlineLocalFile     func(context.Context, core.SearchRequest, bool) (offline, recovered bool)
+	observed             func(context.Context, *core.Title, core.Release)
+	beginObservation     func(context.Context, *core.Title, core.Release) func(context.Context, core.Release) error
+	persistSearch        func(context.Context, *core.Title, []core.Release) error
+	invalidated          func(context.Context, string)
+	pinVisibilityChanged func()
+	pinsChanged          func()
+
 	savedVersionCandidates func(context.Context, *core.Title) []core.Release
-	offlineLocalFile       func(context.Context, core.SearchRequest, bool) (offline, recovered bool)
-	observed               func(context.Context, *core.Title, core.Release)
-	beginObservation       func(context.Context, *core.Title, core.Release) func(context.Context, core.Release) error
-	persistSearch          func(context.Context, *core.Title, []core.Release) error
-	invalidated            func(context.Context, string)
-	pinVisibilityChanged   func()
-	pinsChanged            func()
+
 	// pinRecovery holds the pin reads that failed and wait for the one
 	// recovery in flight (recoverPins).
 	pinRecovery pinRecovery

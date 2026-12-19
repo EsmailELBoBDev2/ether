@@ -88,6 +88,7 @@ func QueueBookkeeping(db *sql.DB, key BookkeepingKey, write BookkeepingWrite) bo
 }
 
 // PendingBookkeeping exposes an observation before it reaches durable storage.
+// Call it before reading the observation's row, as with Outbox.Pending.
 func PendingBookkeeping(db *sql.DB, key BookkeepingKey) (any, bool) {
 	entry, ok := bookkeepingWriters.Load(db)
 	if !ok {

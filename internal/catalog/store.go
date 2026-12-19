@@ -1860,6 +1860,9 @@ func upsertTitleRow(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts,
 	releasedTS, detailInt, preserveInt := prepared.releasedTS, prepared.detailInt, prepared.preserveInt
 	var ratings sqliteRatingWrite
 	if !o.postgres {
+		if err := inheritNewSQLiteChildRank(ctx, tx, t, prepared.args); err != nil {
+			return err
+		}
 		ratings.add(t)
 		if ratings.shows, err = newSQLiteShows(ctx, tx, []core.Title{t}); err != nil {
 			return err

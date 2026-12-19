@@ -120,21 +120,34 @@ func CheckpointFull(ctx context.Context, db *sql.DB) error {
 // RunCheckpointer copies frames without writer admission. It reclaims an
 // oversized WAL only after a complete copy and a fenced, non-waiting attempt.
 // The old idle callback remains for source compatibility. onErr may be nil.
+//
+// Chunk writers held for the WAL (wal_hold.go) rely on this loop for one
+// thing: a reader that ends without an event of its own, such as one in
+// another process, leaves nothing else to try the truncate again.
 func RunCheckpointer(ctx context.Context, db *sql.DB, _ func() bool, onErr func(error)) {
 	if db == nil || DialectOf(db) == Postgres {
 		return
 	}
 	for schedule.Wait(ctx, time.Now, walCheckpointInterval) {
-		large, err := walLargerThan(ctx, db, journalSizeLimit)
-		if err == nil && large {
-			_, err = checkpointLargeWAL(ctx, db)
-		} else if err == nil {
-			err = Checkpoint(ctx, db, false)
-		}
-		if err != nil && ctx.Err() == nil && onErr != nil {
+		if err := checkpointPass(ctx, db); err != nil && ctx.Err() == nil && onErr != nil {
 			onErr(err)
 		}
 	}
+}
+
+// checkpointPass is one turn of the runtime checkpointer. Each connection it
+// gives back to the pool is an event for the WAL reclaimer, and a WAL over
+// journalSizeLimit is truncated here when nothing reads from it.
+func checkpointPass(ctx context.Context, db *sql.DB) error {
+	large, err := walLargerThan(ctx, db, journalSizeLimit)
+	if err != nil {
+		return err
+	}
+	if large {
+		_, err = checkpointLargeWAL(ctx, db)
+		return err
+	}
+	return Checkpoint(ctx, db, false)
 }
 
 // CheckpointBulkWrite gives chunked writers a checkpoint opportunity after
@@ -242,9 +255,9 @@ func tryReclaimWAL(ctx context.Context, conn *sql.Conn, version int64) (bool, er
 	if !gate.tryAcquire() {
 		return false, nil
 	}
-	// This release measures the WAL for held background turns (wal_hold.go)
-	// but does not wake the reclaimer: a truncate a reader stopped would
-	// otherwise run again at once.
+	// This release measures the WAL for held chunk turns (wal_hold.go) but
+	// is not an event for the reclaimer, whose own truncate this may be: a
+	// truncate that a reader stopped would otherwise run again at once.
 	defer gate.releaseTurn(false)
 	var current int64
 	if err := conn.QueryRowContext(ctx, `PRAGMA data_version`).Scan(&current); err != nil || version != current {

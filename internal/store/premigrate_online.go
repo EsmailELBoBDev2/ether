@@ -242,7 +242,9 @@ func finishFencedSnapshot(ctx context.Context, gate *writeGate, db *sql.DB, mark
 		storeLog().Info("store: wrote pre-migrate snapshot", "path", dst, "method", "background copy", "duration", time.Since(start))
 	}
 	gate.snapshot.Store(nil)
-	// Checkpoints may run again: a WAL held over budget can be truncated.
+	// Checkpoints may run again. No hold begins under the fence, so the
+	// next chunk is what measures the WAL the copy left behind; this is for
+	// a hold that the fence found already there (wal_hold.go).
 	gate.kickReclaim()
 	if f.hold != nil {
 		_ = f.hold.Close()

@@ -61,6 +61,12 @@ func BeginLongRead(db *sql.DB, label string) func() {
 			close(lr.changed)
 			lr.changed = make(chan struct{})
 			lr.mu.Unlock()
+			// The read may have run on a connection of its own, which
+			// closes without a word: a WAL it held may be truncated now
+			// (see wal_hold.go).
+			if pool := sqlitePoolOf(db); pool != nil {
+				pool.gate.kickReclaim()
+			}
 		})
 	}
 }

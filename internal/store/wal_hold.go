@@ -3,12 +3,15 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 	"weak"
 )
 
-// The WAL budget of background writers.
+// The WAL budget of chunk writers.
 //
 // SQLite can start its WAL again from the top only once every frame has been
 // copied into the database file and no reader still reads from the WAL. When
@@ -19,20 +22,121 @@ import (
 // everything written (689 MB and 1,074 MB against a 64 MiB budget during an
 // online upgrade of a 497k-title library, in chunks of at most 0.61 s).
 //
-// So the release that ends a background writer's turn measures the WAL. Over
-// the budget, the gate holds background turns: background writers queue,
-// holding no connection, while foreground writers and readers go on as
-// before. The gate's reclaimer copies the WAL (PASSIVE, outside the gate, so
-// it never waits on a writer or makes one wait), then takes the writer fence
-// without queueing and truncates the WAL (tryReclaimWAL). The release of that
-// fence finds the WAL within budget and gives the turn to the background
-// writer waiting first.
+// Who is held. Only a writer that asks to be: RunChunkTx runs one chunk of
+// a long run of them, and the online work queue runs every step with it (a
+// schema backfill, a repair batch, a plugin shelf step). Such a writer stops
+// between chunks holding nothing, so it can wait as long as a reader takes.
+// No other writer is ever held, background ones included (RunBackgroundTx,
+// WithSQLiteBackgroundWriter, WithBackgroundDB): a notification, an audit
+// entry, a guide batch or a title refresh writes a few rows, and it may hold
+// a lock or a slot that a request is waiting for.
 //
-// Nothing polls and nothing sleeps. The reclaimer tries once when the hold
-// begins and again after each event that could have stopped it: a writer's
-// release (a writer held the fence or added frames), a connection coming
-// back to the pool (a reader on an older snapshot has ended), the pre-migrate
-// snapshot fence coming down, and the pool closing.
+// How. The release that ends a chunk's turn measures the WAL. Over the
+// budget, the gate holds chunk turns: a chunk waits to start, with no
+// admission slot, no place in the writer queue and no connection, while
+// every other writer and every reader goes on as before. The gate's
+// reclaimer copies the WAL (PASSIVE, outside the gate, so it never waits on
+// a writer or makes one wait), then takes the writer fence without queueing
+// and truncates the WAL (tryReclaimWAL). The release of that fence finds the
+// WAL within budget and chunks start again.
+//
+// When there is no hold. A hold exists only while something in this process
+// can end it. Under the pre-migrate snapshot fence nothing checkpoints, so
+// no hold begins and the WAL grows as it did before, until the copy is done.
+// While the gate is in maintenance mode the open path writes the WAL back
+// itself (CheckpointBulkWrite after an offline chunk, CheckpointFull at the
+// end, which fails the open if another checkpoint is running), so no hold
+// begins there either. Migrations before the server listens are not chunks.
+//
+// What ends a hold. Nothing here polls and nothing sleeps. The reclaimer
+// tries once when the hold begins and again after each event that could have
+// removed what stopped it:
+//
+//   - a writer's release (it held the fence, or added frames to copy)
+//   - a connection coming back to the read/write pool, or to a read-only
+//     pool of the same file (a reader on an older snapshot has ended)
+//   - the end of an announced long read (BeginLongRead)
+//   - the snapshot fence coming down, and the pool closing
+//
+// Its own work is not an event: an attempt that is refused, or fails, waits
+// for somebody else. Between attempts it holds no connection.
+//
+// A reader that ends without any of these (another process, a connection
+// opened on the file outside the store's pools) is covered by the runtime
+// checkpointer, RunCheckpointer, which every server runs once a second: its
+// pass returns a pool connection, which is an event, and truncates a WAL
+// over journalSizeLimit itself. That loop is the only clock the hold relies
+// on. A process that runs chunks without it (a test, an offline tool) has
+// its own readers covered by the events above and no others to wait for.
+
+// errWALHeld is the gate's answer to a chunk while chunk turns are held.
+// RunChunkTx is the only caller that can receive it, and never returns it.
+var errWALHeld = errors.New("store: the WAL is over its budget")
+
+type sqliteChunkWriterKey struct{}
+
+// RunChunkTx runs one chunk of a long run of background writes, and keeps
+// the run within the WAL budget. It is RunBackgroundTx with two differences:
+// the chunk does not start while the WAL is over its budget, and the end of
+// its writer turn measures the WAL for the next chunk.
+//
+// The wait holds nothing: no admission slot, no place in the writer queue
+// and no connection. It ends when the WAL has been truncated, which a long
+// read (the integrity check, a backup) puts off for as long as it runs. So
+// call it only between chunks, with no lock held that a request or another
+// writer needs, and never for a write that somebody waits on. On PostgreSQL
+// and in-memory databases it is RunBackgroundTx.
+func RunChunkTx(ctx context.Context, db *sql.DB, write func(*sql.Tx) error) error {
+	gate := gateOfDB(ctx, db)
+	begin := context.WithValue(WithSQLiteBackgroundWriter(ctx), sqliteChunkWriterKey{}, true)
+	for {
+		if err := gate.awaitWAL(ctx); err != nil {
+			return err
+		}
+		release, err := BackgroundWrite(ctx, db)
+		if err != nil {
+			return err
+		}
+		tx, err := db.BeginTx(begin, nil)
+		if errors.Is(err, errWALHeld) {
+			// The WAL went over its budget after the wait above. Give the
+			// slot back before waiting again.
+			release()
+			continue
+		}
+		if err != nil {
+			release()
+			return err
+		}
+		return func() error {
+			defer release()
+			defer tx.Rollback()
+			if err := write(tx); err != nil {
+				return err
+			}
+			return tx.Commit()
+		}()
+	}
+}
+
+// walHold is one stretch of time during which chunk turns are held.
+type walHold struct {
+	done  chan struct{} // closed when chunk turns resume
+	seq   int           // which hold of this gate, to pair its log lines
+	began time.Time
+	// events is the gate's walEvents when the hold began.
+	events int64
+
+	// The fields below are guarded by the gate's mu.
+	waiting  int // chunk writers waiting now
+	writers  int // the most that waited at once
+	attempts int // the reclaimer's attempts
+	// settled is walEvents as the last finished attempt began, -1 before
+	// the first has finished. While it equals walEvents the reclaimer has
+	// tried after everything that has happened, and waits.
+	settled int64
+	failed  bool // a failed attempt has been logged
+}
 
 // walPathOf is the WAL of the database file at path. SQLite names the WAL
 // after the file it opened, symbolic links resolved.
@@ -43,123 +147,231 @@ func walPathOf(path string) string {
 	return path + "-wal"
 }
 
-// walPastBudget reports whether the WAL file is larger than background
-// writers may find it at the start of their turn.
-func (g *writeGate) walPastBudget() bool {
+// walSize is the size of the WAL file, 0 when there is none.
+func (g *writeGate) walSize() int64 {
 	if g == nil || g.walPath == "" {
-		return false
+		return 0
 	}
 	st, err := os.Stat(g.walPath)
-	return err == nil && st.Size() > g.walBudget.Load()
+	if err != nil {
+		return 0
+	}
+	return st.Size()
 }
 
-// holdBackgroundLocked holds background turns while the WAL is over its
-// budget and resumes them once it is not, starting the reclaimer if needed.
-func (g *writeGate) holdBackgroundLocked(over bool) {
+// reclaimableLocked reports whether this process can truncate the WAL at
+// all. Under the pre-migrate snapshot fence nothing checkpoints. In
+// maintenance mode the open path checkpoints by itself and its last
+// checkpoint must not find another one running.
+func (g *writeGate) reclaimableLocked() bool {
+	return g.maintRefs == 0 && !g.snapshotFenced()
+}
+
+// settleWALLocked applies the WAL size measured at the end of a turn. A
+// chunk that left the WAL over its budget begins a hold. Any turn that finds
+// it within budget again, or finds that nothing here could truncate it, ends
+// one. report, when not nil, logs the change once mu is released.
+func (g *writeGate) settleWALLocked(size int64, chunk bool) (report func()) {
+	over := size > g.walBudget.Load() && g.reclaimableLocked()
 	switch {
-	case over && g.walHold == nil:
-		g.walHold = make(chan struct{})
-		g.walHolding.Store(true)
-		if !g.reclaiming {
-			g.reclaiming = true
-			go g.reclaimWAL()
-		}
+	case over && chunk && g.walHold == nil:
+		return g.beginHoldLocked(size)
 	case !over && g.walHold != nil:
-		g.resumeBackgroundLocked()
+		return g.endHoldLocked(size)
+	}
+	return nil
+}
+
+// beginHoldLocked holds chunk turns and starts the reclaimer. A chunk that
+// already queues for a turn leaves the queue to wait for the WAL instead: it
+// gives back its admission slot on the way (RunChunkTx).
+func (g *writeGate) beginHoldLocked(size int64) (report func()) {
+	g.walHolds++
+	hold := &walHold{done: make(chan struct{}), seq: g.walHolds, began: time.Now(), events: g.walEvents.Load(), settled: -1}
+	g.walHold = hold
+	g.walHolding.Store(true)
+	queued := 0
+	for entry := g.background.Front(); entry != nil; {
+		next := entry.Next()
+		if waiter := entry.Value.(writerWaiter); waiter.held != nil {
+			g.background.Remove(entry)
+			close(waiter.held)
+			queued++
+		}
+		entry = next
+	}
+	if !g.reclaiming {
+		g.reclaiming = true
+		go g.reclaimWAL()
+	}
+	budget := g.walBudget.Load()
+	return func() {
+		storeLog().Info("store: the write-ahead log is over its budget; background chunk writers wait until it is truncated",
+			"hold", hold.seq, "wal_bytes", size, "budget_bytes", budget, "writers", queued)
 	}
 }
 
-func (g *writeGate) resumeBackgroundLocked() {
-	close(g.walHold)
+// endHoldLocked lets chunk turns start again.
+func (g *writeGate) endHoldLocked(size int64) (report func()) {
+	hold := g.walHold
 	g.walHold = nil
 	g.walHolding.Store(false)
+	close(hold.done)
+	writers, attempts := hold.writers, hold.attempts
+	events := g.walEvents.Load() - hold.events
+	return func() {
+		storeLog().Info("store: background chunk writers resumed",
+			"hold", hold.seq, "wal_bytes", size, "writers", writers, "duration", time.Since(hold.began),
+			"attempts", attempts, "events", events)
+	}
 }
 
-// resumeBackground ends a hold outside a writer's turn. A free gate goes to
-// the first waiting background writer at once.
-func (g *writeGate) resumeBackground() {
+// endHold ends hold outside a writer's turn: the reclaimer found the WAL
+// within budget, or found that it cannot truncate it. A hold that has ended
+// already, or a later one, is left alone.
+func (g *writeGate) endHold(hold *walHold) {
+	size := g.walSize()
 	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.walHold == nil {
-		return
+	var report func()
+	if g.walHold == hold {
+		report = g.endHoldLocked(size)
 	}
-	g.resumeBackgroundLocked()
-	if g.takeSlotLocked() {
-		g.handoffLocked()
+	g.mu.Unlock()
+	if report != nil {
+		report()
 	}
 }
 
-// kickReclaim tells a running reclaimer to try again. It never blocks.
+// awaitWAL returns once chunk turns are not held, or with ctx's error. The
+// caller holds nothing.
+func (g *writeGate) awaitWAL(ctx context.Context) error {
+	if g == nil {
+		return nil
+	}
+	for g.walHolding.Load() {
+		g.mu.Lock()
+		hold := g.walHold
+		if hold == nil {
+			g.mu.Unlock()
+			return nil
+		}
+		hold.waiting++
+		hold.writers = max(hold.writers, hold.waiting)
+		g.mu.Unlock()
+		select {
+		case <-hold.done:
+		case <-ctx.Done():
+			g.mu.Lock()
+			hold.waiting--
+			g.mu.Unlock()
+			return writerWaitError(ctx.Err())
+		}
+	}
+	return nil
+}
+
+// kickReclaim tells the reclaimer that something has happened which may let
+// it truncate the WAL. It never blocks, and costs one atomic load while no
+// hold is active.
 func (g *writeGate) kickReclaim() {
 	if g == nil || !g.walHolding.Load() {
 		return
 	}
+	g.walEvents.Add(1)
 	select {
 	case g.walKick <- struct{}{}:
 	default:
 	}
 }
 
-// reclaimWAL runs while background turns are held. It keeps one connection
-// of the pool for its attempts, so its own work never reads as a reader
-// ending.
+// reclaimWAL runs while chunk turns are held. It takes a connection for one
+// attempt at a time and gives it back without a word to itself, so nothing
+// it does counts as an event: after an attempt it waits for somebody else.
 func (g *writeGate) reclaimWAL() {
 	ctx := context.Background()
-	var conn *sql.Conn
-	defer func() {
-		if conn != nil {
-			_ = conn.Close()
-		}
-	}()
 	for {
 		g.mu.Lock()
-		held := g.walHold
-		if held == nil {
+		hold := g.walHold
+		if hold == nil {
 			g.reclaiming = false
 			g.mu.Unlock()
 			return
 		}
+		// An event from here on is one this attempt may have missed.
+		seen := g.walEvents.Load()
+		reclaimable := g.reclaimableLocked()
+		if reclaimable {
+			hold.attempts++
+		}
 		g.mu.Unlock()
-		if conn == nil {
-			// With no open pool on the file there is no writer here to hold.
-			db := g.poolDB()
-			if db == nil {
-				g.resumeBackground()
-				continue
-			}
-			c, err := db.Conn(ctx)
-			if err != nil {
-				g.resumeBackground()
-				continue
-			}
-			conn = c
+		if !reclaimable {
+			// Nothing here can truncate the WAL now, so nothing waits.
+			g.endHold(hold)
+			continue
 		}
-		if err := g.reclaimOnce(ctx, conn); err != nil {
-			storeLog().Debug("store: could not truncate the WAL for background writers yet", "err", err)
-			_ = conn.Close()
-			conn = nil
-			if g.poolDB() == nil {
-				g.resumeBackground()
-				continue
+		g.attempted(hold, seen, g.reclaimOnce(ctx, hold))
+		// walKick only wakes. walEvents says whether there is a reason to
+		// try again, so a word left over from before this attempt began
+		// does not run another.
+		for waiting := true; waiting && g.walEvents.Load() == seen; {
+			select {
+			case <-hold.done:
+				waiting = false
+			case <-g.walKick:
 			}
 		}
-		select {
-		case <-held:
-		case <-g.walKick:
-		}
+	}
+}
+
+// attempted records the end of an attempt that began with seen events, and
+// logs the first of a hold's attempts that failed. An attempt that was
+// refused (a reader, a writer's turn, another checkpoint) has not failed,
+// and neither has one whose database was closed under it.
+func (g *writeGate) attempted(hold *walHold, seen int64, err error) {
+	g.mu.Lock()
+	hold.settled = seen
+	first := err != nil && !hold.failed && !strings.Contains(err.Error(), "database is closed")
+	if first {
+		hold.failed = true
+	}
+	g.mu.Unlock()
+	if first {
+		storeLog().Warn("store: could not truncate the write-ahead log; background chunk writers keep waiting and the next try follows the next writer or reader",
+			"hold", hold.seq, "wal_bytes", g.walSize(), "err", err)
 	}
 }
 
 // reclaimOnce takes one attempt at a WAL within budget: copy every frame,
 // then truncate under the writer fence. A reader on an older snapshot, a
-// writer's turn, another checkpoint or the snapshot fence stops it without
-// waiting; each of them ends with an event that runs it again.
-func (g *writeGate) reclaimOnce(ctx context.Context, conn *sql.Conn) error {
-	if !g.walPastBudget() {
+// writer's turn or another checkpoint stops it without waiting.
+func (g *writeGate) reclaimOnce(ctx context.Context, hold *walHold) error {
+	if g.walSize() <= g.walBudget.Load() {
 		// Truncated by someone else (the runtime checkpointer, another
-		// process) or the file is gone.
-		g.resumeBackground()
+		// process), or the file is gone.
+		g.endHold(hold)
 		return nil
+	}
+	db := g.poolDB()
+	if db == nil {
+		// No pool is open on the file: there is no writer here to hold,
+		// and the reclaimer has no connection to keep.
+		g.endHold(hold)
+		return nil
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	// This connection goes back to the pool without a word to the
+	// reclaimer: its own work is not a reader ending.
+	if err := conn.Raw(func(dc any) error {
+		if c, ok := dc.(*stmtConn); ok {
+			c.quiet = true
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	var version int64
 	if err := conn.QueryRowContext(ctx, `PRAGMA data_version`).Scan(&version); err != nil {
@@ -171,14 +383,13 @@ func (g *writeGate) reclaimOnce(ctx context.Context, conn *sql.Conn) error {
 	}
 	if busy == 0 && frames < 0 {
 		// Not in WAL mode: there is no WAL to wait for.
-		g.resumeBackground()
+		g.endHold(hold)
 		return nil
 	}
 	if busy != 0 || copied < frames {
 		return nil
 	}
-	// The fence's release measures the truncated WAL and resumes the
-	// background turns.
+	// The fence's release measures the truncated WAL and ends the hold.
 	_, err = tryReclaimWAL(ctx, conn, version)
 	return err
 }

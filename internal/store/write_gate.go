@@ -73,18 +73,22 @@ type writeGate struct {
 	// the work an open does (see sqlite_work.go).
 	work atomic.Pointer[sqliteWork]
 
-	// The WAL budget of background writers (see wal_hold.go). walPath is
+	// The WAL budget of chunk writers (see wal_hold.go). holderChunk says
+	// the holder's turn is a chunk's: its end measures the WAL. walPath is
 	// the database file's WAL, empty for a gate with no file. walHold is
-	// closed when held background turns resume, nil while they run;
-	// walHolding mirrors it for callers without mu. walKick wakes the
-	// reclaimer, which runs while reclaiming is set.
-	holderBackground bool
-	walPath          string
-	walBudget        atomic.Int64
-	walHold          chan struct{}
-	walHolding       atomic.Bool
-	walKick          chan struct{}
-	reclaiming       bool
+	// set while chunk turns are held and walHolds counts the holds so far;
+	// walHolding mirrors walHold for callers without mu. walEvents counts
+	// the events that can let a held WAL be truncated and walKick wakes
+	// the reclaimer for one. The reclaimer runs while reclaiming is set.
+	holderChunk bool
+	walPath     string
+	walBudget   atomic.Int64
+	walHold     *walHold
+	walHolds    int
+	walHolding  atomic.Bool
+	walEvents   atomic.Int64
+	walKick     chan struct{}
+	reclaiming  bool
 }
 
 // queueWaitLocked is how long a new writer waits for the gate: the plain
@@ -274,7 +278,8 @@ func BackgroundWrite(ctx context.Context, db *sql.DB) (release func(), err error
 
 // RunBackgroundTx admits one batch, which then takes its turn at the gate
 // and only after that a connection. The batch gives up its writer turn at
-// commit or rollback.
+// commit or rollback. It never waits for the WAL: a long run of chunks that
+// has to keep the WAL within its budget uses RunChunkTx.
 func RunBackgroundTx(ctx context.Context, db *sql.DB, write func(*sql.Tx) error) error {
 	release, err := BackgroundWrite(ctx, db)
 	if err != nil {
@@ -356,6 +361,9 @@ type sqliteYieldIndexKey struct{}
 type writerWaiter struct {
 	ready    chan struct{}
 	sequence uint64
+	// held is closed, instead of ready, when a chunk under the WAL budget
+	// loses its place in the queue to a hold. Nil for every other writer.
+	held chan struct{}
 }
 
 // takeSlotLocked reserves a free gate. release hands the existing slot
@@ -385,13 +393,19 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 	}
 	start := time.Now()
 	lowPriority := ctx.Value(sqliteBackgroundWriterKey{}) != nil
+	// Only RunChunkTx marks a chunk. While the WAL is over its budget a
+	// chunk gets no turn and no place in the queue: its caller waits for
+	// the WAL holding nothing (see wal_hold.go).
+	chunk := lowPriority && ctx.Value(sqliteChunkWriterKey{}) != nil
 	yield, _ := ctx.Value(sqliteYieldIndexKey{}).(context.CancelCauseFunc)
 	g.mu.Lock()
-	// While the WAL is over its budget a background writer queues even at
-	// a free gate: only the release that finds it truncated lets one go.
-	if !(lowPriority && g.walHold != nil) && g.takeSlotLocked() {
+	if chunk && g.walHold != nil {
 		g.mu.Unlock()
-		g.held(yield, lowPriority)
+		return errWALHeld
+	}
+	if g.takeSlotLocked() {
+		g.mu.Unlock()
+		g.held(yield, chunk)
 		return nil
 	}
 	if ctx.Value(noSQLiteWriterWaitKey{}) != nil {
@@ -403,6 +417,9 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 		queue = &g.background
 	}
 	waiter := writerWaiter{ready: make(chan struct{})}
+	if chunk {
+		waiter.held = make(chan struct{})
+	}
 	if !lowPriority {
 		g.foregroundSequence++
 		waiter.sequence = g.foregroundSequence
@@ -444,7 +461,7 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 			if err := ctx.Err(); err != nil {
 				return writerWaitError(err)
 			}
-			g.held(yield, lowPriority)
+			g.held(yield, chunk)
 			wait := time.Since(start)
 			args := []any{"wait", wait}
 			if prior != "" && !priorStart.IsZero() {
@@ -460,6 +477,10 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 				}
 			}
 			return nil
+		case <-waiter.held:
+			// The hold took this chunk out of the queue, so the cleanup
+			// above finds nothing left to remove.
+			return errWALHeld
 		case <-ctx.Done():
 			g.logHolder(time.Since(start))
 			return writerWaitError(ctx.Err())
@@ -477,11 +498,10 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 	}
 }
 
-// handoffLocked runs after a release or a canceled reservation. Background
-// writers get no turn while background turns are held for the WAL.
+// handoffLocked runs after a release or a canceled reservation.
 func (g *writeGate) handoffLocked() {
 	queue := &g.foreground
-	if g.background.Len() == 0 || g.walHold != nil {
+	if g.background.Len() == 0 {
 		g.foregroundThrough = 0
 	} else {
 		// Only the foreground writers already waiting at the start of
@@ -531,7 +551,7 @@ func (g *writeGate) yieldIndexLocked() {
 	}
 }
 
-func (g *writeGate) held(yield context.CancelCauseFunc, background bool) {
+func (g *writeGate) held(yield context.CancelCauseFunc, chunk bool) {
 	var pcs [32]uintptr
 	n := runtime.Callers(3, pcs[:])
 	frames := runtime.CallersFrames(pcs[:n])
@@ -559,7 +579,7 @@ func (g *writeGate) held(yield context.CancelCauseFunc, background bool) {
 	if g.foreground.Len() != 0 {
 		g.yieldIndexLocked()
 	}
-	g.holder, g.started, g.holderBackground = label, started, background
+	g.holder, g.started, g.holderChunk = label, started, chunk
 	g.watchdog = time.AfterFunc(writerStallThreshold, func() {
 		g.logStall(label, started, string(id), pcs[:n])
 	})
@@ -631,34 +651,44 @@ func (g *writeGate) extendHeld(until time.Time) {
 
 func (g *writeGate) release() { g.releaseTurn(true) }
 
-// releaseTurn ends the holder's turn. After a background writer's turn, and
-// while background turns are held, it measures the WAL before the next
-// writer goes: over its budget, background turns are held until a release
-// finds it within budget again (see wal_hold.go). wake tells the reclaimer
-// that a writer has finished. The reclaimer's own fenced truncate passes
-// false, so a truncate that a reader stopped does not run it again at once.
+// releaseTurn ends the holder's turn. After a chunk's turn, and after any
+// turn while chunk turns are held, it measures the WAL before the next
+// writer goes: a chunk that left it over its budget begins a hold, and a
+// turn that finds it within budget again ends one (see wal_hold.go). wake
+// tells the reclaimer that a writer has finished. The reclaimer's own
+// fenced truncate passes false: its work is never its own event.
 func (g *writeGate) releaseTurn(wake bool) {
 	g.mu.Lock()
-	check := g.holderBackground || g.walHold != nil
+	chunk, holding := g.holderChunk, g.walHold != nil
 	g.mu.Unlock()
 	// The holder still has the turn: no writer of this process adds to the
 	// WAL between this measure and the handoff.
-	over := check && g.walPastBudget()
+	var size int64
+	if chunk || holding {
+		size = g.walSize()
+	}
 	g.mu.Lock()
 	label, started := g.holder, g.started
 	if g.watchdog != nil {
 		g.watchdog.Stop()
 		g.watchdog = nil
 	}
-	g.holder, g.started, g.holderBackground = "", time.Time{}, false
+	g.holder, g.started, g.holderChunk = "", time.Time{}, false
 	g.yieldIndex = nil
 	g.pausedUntil = time.Time{}
-	if check {
-		g.holdBackgroundLocked(over)
+	var report func()
+	if chunk || holding {
+		report = g.settleWALLocked(size, chunk)
 	}
+	// A hold that this release began needs no event: its reclaimer starts
+	// with an attempt of its own.
+	wake = wake && holding && g.walHold != nil
 	g.handoffLocked()
 	g.mu.Unlock()
-	if wake && over {
+	if report != nil {
+		report()
+	}
+	if wake {
 		g.kickReclaim()
 	}
 	if started.IsZero() {

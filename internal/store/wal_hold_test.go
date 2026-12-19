@@ -53,7 +53,7 @@ func TestBackgroundChunksKeepWALWithinBudget(t *testing.T) {
 		mu.Unlock()
 	}
 	chunk := func() error {
-		err := RunBackgroundTx(ctx, db, func(tx *sql.Tx) error {
+		err := RunChunkTx(ctx, db, func(tx *sql.Tx) error {
 			size := walSize()
 			mu.Lock()
 			starts = append(starts, size)
@@ -189,8 +189,13 @@ func TestBackgroundChunksKeepWALWithinBudget(t *testing.T) {
 	}
 }
 
+// walHoldOf is closed when the gate's hold on chunk turns ends, nil when
+// there is no hold.
 func walHoldOf(g *writeGate) chan struct{} {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.walHold
+	if g.walHold == nil {
+		return nil
+	}
+	return g.walHold.done
 }

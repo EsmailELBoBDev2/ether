@@ -181,7 +181,10 @@ func BackfillSQLiteStoredSearch(ctx context.Context, db *sql.DB) error {
 			_ = tx.Rollback()
 			return err
 		}
-		if err := tx.Commit(); err != nil || done {
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		if err := store.CheckpointBulkWrite(ctx, db); err != nil || done {
 			return err
 		}
 	}
@@ -217,6 +220,9 @@ func fillStoredLexiconBatch(ctx context.Context, tx *sql.Tx, dialect store.Diale
 		_, err := tx.ExecContext(ctx, "UPDATE catalog_search_lexicon_progress SET pending=0 WHERE id=1")
 		return err == nil, err
 	}
+	if dialect == store.SQLite {
+		return false, fillSQLiteStoredLexiconRange(ctx, tx, last, high)
+	}
 	locked, collation := "", ""
 	if dialect == store.Postgres {
 		locked, collation = " FOR NO KEY UPDATE", postgresLexemeCollation
@@ -238,6 +244,38 @@ func fillStoredLexiconBatch(ctx context.Context, tx *sql.Tx, dialect store.Diale
 	}
 	_, err = tx.ExecContext(ctx, "UPDATE catalog_search_lexicon_progress SET last_key=? WHERE id=1", high)
 	return false, err
+}
+
+func fillSQLiteStoredLexiconRange(ctx context.Context, tx *sql.Tx, last, high core.RatingKey) error {
+	if _, err := tx.ExecContext(ctx, sqliteBatchLexemeInsert, last, high); err != nil {
+		return err
+	}
+	const bound = "t.key>? AND t.key<=?"
+	const titleKeys = ">? AND n.key<=?"
+	const franchiseKeys = " IN (SELECT t.collection_id FROM catalog_titles t NOT INDEXED WHERE " + bound + " AND t.collection_id>0)"
+	const members = "INSERT INTO catalog_search_franchise_members(key,collection_id) SELECT t.key,t.collection_id FROM catalog_titles t NOT INDEXED WHERE " +
+		bound + " AND t.type='movie' AND t.adult=0 AND t.collection_id>0 ON CONFLICT(key) DO UPDATE SET collection_id=excluded.collection_id"
+	if _, err := tx.ExecContext(ctx, members, last, high); err != nil {
+		return err
+	}
+	for _, scope := range []struct {
+		postingKeys, lexemeKeys string
+		franchise               bool
+	}{
+		{">? AND key<=?", titleKeys, false},
+		{franchiseKeys, franchiseKeys, true},
+	} {
+		projected := sqliteBoundedPostingsSQL(scope.lexemeKeys, scope.franchise)
+		remove, upsert := storedPostingsChanges(" INDEXED BY catalog_search_postings_key", scope.postingKeys, projected, scope.franchise, false)
+		if _, err := tx.ExecContext(ctx, remove, last, high, last, high); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, upsert, last, high); err != nil {
+			return err
+		}
+	}
+	_, err := tx.ExecContext(ctx, "UPDATE catalog_search_lexicon_progress SET last_key=? WHERE id=1", high)
+	return err
 }
 
 func (c *Catalog) RunPostgresStoredLexicon(ctx context.Context) {

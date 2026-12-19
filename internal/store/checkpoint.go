@@ -132,6 +132,22 @@ func RunCheckpointer(ctx context.Context, db *sql.DB, _ func() bool, onErr func(
 	}
 }
 
+// CheckpointBulkWrite gives chunked writers a checkpoint opportunity after
+// commit, including before the runtime checkpointer starts. As on the live
+// pool, copy with PASSIVE and only try to truncate an already copied WAL
+// under the nonblocking writer fence.
+func CheckpointBulkWrite(ctx context.Context, db *sql.DB) error {
+	if db == nil || DialectOf(db) == Postgres {
+		return nil
+	}
+	large, err := walLargerThan(ctx, db, journalSizeLimit)
+	if err != nil || !large {
+		return err
+	}
+	_, err = checkpointLargeWAL(ctx, db)
+	return err
+}
+
 func walLargerThan(ctx context.Context, db *sql.DB, limit int64) (bool, error) {
 	path, err := sqlitePath(ctx, db)
 	if err != nil || path == "" {

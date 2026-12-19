@@ -31,6 +31,26 @@ func lexemeInsertSQL(titles, alternatives, collation string) string {
 	return insertLexemeRows(titleLexemeRows(titles)+" UNION ALL "+alternateLexemeRows(alternatives)+" UNION ALL "+franchises, collation)
 }
 
+// Drive all three arms from the batch: catalogue/type statistics must not
+// turn an alternate-title join or a franchise existence check into an outer
+// scan of the whole table. SQLite preserves CROSS JOIN loop order.
+var sqliteBatchLexemeInsert = `WITH wanted AS MATERIALIZED (
+	SELECT t.key,t.type,t.adult,t.title,t.original_title,t.english_title,t.collection_name,t.collection_id
+	FROM catalog_titles t NOT INDEXED WHERE t.key>? AND t.key<=?
+), collections AS MATERIALIZED (
+	SELECT DISTINCT collection_id FROM wanted WHERE collection_id>0
+) ` + insertLexemeRows(`
+	SELECT t.key,n.field,CASE n.field WHEN 0 THEN t.title WHEN 1 THEN t.original_title
+		WHEN 2 THEN t.english_title ELSE t.collection_name END AS name
+	FROM wanted t CROSS JOIN (SELECT 0 AS field UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 4) n
+	WHERE t.adult=0 AND t.type IN ('movie','show','season','episode')
+	UNION ALL
+	SELECT a.key,3,a.title FROM wanted t CROSS JOIN catalog_alt_titles a ON a.key=t.key
+	WHERE t.adult=0 AND t.type IN ('movie','show','season','episode')
+	UNION ALL
+	SELECT f.collection_id,5,f.name FROM collections c
+	CROSS JOIN catalog_franchises f ON f.collection_id=c.collection_id WHERE f.member_count>=2`, "")
+
 func postingSortFactsChanged() string {
 	return "OLD.year<>NEW.year OR " + searchPostingUndated("OLD") + "<>" + searchPostingUndated("NEW") +
 		" OR " + searchImpactBand("OLD") + "<>" + searchImpactBand("NEW")

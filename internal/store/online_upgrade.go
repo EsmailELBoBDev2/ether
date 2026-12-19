@@ -411,6 +411,11 @@ func applySQLiteMigration(ctx context.Context, tx *sql.Tx, m migration) error {
 		err = m.sqliteApply(ctx, tx)
 	} else {
 		ops := onlineIndexOps(m)
+		// What an unfinished online swap of the table left goes first; the
+		// migration then applies as written.
+		if err := dropUnfinishedSwap(ctx, tx, m); err != nil {
+			return err
+		}
 		resumed := false
 		if ops != nil {
 			if resumed, err = partlyApplied(ctx, tx, ops); err != nil {
@@ -939,6 +944,14 @@ func (p *onlineUpgrade) buildWanted(ctx context.Context, db *sql.DB, s *onlineSt
 // continue from what the database holds, and no statement runs once an index
 // that is not the migration's has one of its names.
 func (p *onlineUpgrade) indexTurn(ctx context.Context, db *sql.DB, s *onlineStep) (bool, error) {
+	// A large table registered for it is rebuilt beside itself instead
+	// (sqlite_table_swap.go). Its turns come first; once it is swapped and
+	// the old table is gone, the schema shows every statement done.
+	if table := swapTarget(s.m, s.ops); table != "" {
+		if handled, err := p.swapTurn(ctx, db, s, table); handled || err != nil {
+			return false, err
+		}
+	}
 	done, err := indexOpsDone(ctx, db, s.ops)
 	if err != nil {
 		return false, err

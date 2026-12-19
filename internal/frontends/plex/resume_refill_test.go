@@ -293,8 +293,11 @@ func TestResumedDetailColdRestartRefill(t *testing.T) {
 	x.assertNoWarm(t)
 	waitResumeRefill(t, x.scheduledRefill(t))
 	second := x.detail(t, "second")
-	if len(second) != 4 {
-		t.Fatalf("reported intent failed: second page Media=%d, want Auto + 3 alternatives; searches=%d", len(second), x.idx.searches.Load())
+	// Auto presents the resumed release. The alternatives are filled from the
+	// ranked winner (the menu's anchor), so they name the same files as on a
+	// menu without a resume, and the winner keeps its own row after them.
+	if len(second) != 5 {
+		t.Fatalf("reported intent failed: second page Media=%d, want Auto + 3 alternatives + the ranked winner; searches=%d", len(second), x.idx.searches.Load())
 	}
 	if x.idx.searches.Load() != 1 || x.idx.fetches.Load() != 0 {
 		t.Fatal("refill must search only once")
@@ -384,7 +387,8 @@ func TestResumedDetailRefillDoesNotWaitOrChangeSource(t *testing.T) {
 	close(x.idx.release)
 	waitResumeRefill(t, done)
 	media := x.detail(t, "search-completed")
-	if len(media) != 4 || x.idx.searches.Load() != 1 || x.idx.fetches.Load() != 0 {
+	// Auto (the resumed release), 3 alternatives, and the ranked winner.
+	if len(media) != 5 || x.idx.searches.Load() != 1 || x.idx.fetches.Load() != 0 {
 		t.Fatalf("background refill media=%d searches=%d fetches=%d", len(media), x.idx.searches.Load(), x.idx.fetches.Load())
 	}
 	rp, err := x.mgr.ResumePoint(context.Background(), ownerUser.ID, x.title.Key)

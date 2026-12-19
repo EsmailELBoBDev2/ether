@@ -874,13 +874,14 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 		// When Auto presents another file the row keeps the anchor listed,
 		// after every other row, so it moves none of them.
 		if !slices.ContainsFunc(out[1:], func(v core.ReleaseVariant) bool { return sameReleaseFile(v.Release, anchor) }) {
-			row := slotVariant(0, slots[0], anchor)
-			row.ID, row.Auto, row.Remembered, row.AutoSelectionReason = anchor.ID, false, false, ""
-			if !onePerResolution {
-				row.Label = releaseparse.WithStereoLabel(variantLabel(anchor, "alt"), releaseparse.StereoLayout(anchor, "", row.Info))
-			}
+			// Index 1 builds it as an ordinary (non-Auto) row of this file.
+			row := slotVariant(1, slots[0], anchor)
+			row.ID = anchor.ID
 			if slices.ContainsFunc(out[1:], func(v core.ReleaseVariant) bool { return v.MenuEdition != "" }) {
 				row.MenuEdition, row.EditionSlot = menuEdition(anchor), true
+				if !onePerResolution {
+					row.Label = variantLabel(anchor, "edition")
+				}
 			}
 			row.MenuAnchor = anchor.ID
 			out = append(out, row)

@@ -2144,7 +2144,14 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		forceFresh = false
 	} else if playbackSearch(ctx) && (!req.PreferredOnly || pickedSlot) {
 		followingSearch := hasExclude && core.IsAutoVersionSelector(req.Prefer) && s.activeLiveSearch(searchCacheKey(sreq)) != nil
-		forceFresh = forceFresh || (!followingSearch && s.searchNeedsRefresh(ctx, t, sreq))
+		// A version the viewer picked from a list names its file (the
+		// offer). Once that file failed, only an equivalent copy may stand
+		// in, and the known results were already checked for one. A fresh
+		// fan-out waits for the slowest indexer and hid the answer for the
+		// whole start budget (18 s on the lab) before failing anyway; the
+		// viewer gets the plain "can't play right now" answer at once.
+		offerFailed := pickedSlot && req.PreferredOnly && hasExclude && offer.ID != ""
+		forceFresh = forceFresh || (!followingSearch && !offerFailed && s.searchNeedsRefresh(ctx, t, sreq))
 	} else if !forceFresh && !hasExclude && req.Prefer == "" && pin == nil && len(discovered) == 0 && len(library) == 0 && !s.hasRuntimeReprobe(ctx, t.Key) {
 		if e, ok := s.getAvailability(ctx, int64(t.Key)); ok && !e.available {
 			// With cached-only off, a remembered unavailable answer older

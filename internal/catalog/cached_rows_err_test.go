@@ -81,6 +81,13 @@ func (c *trajStubConn) QueryContext(_ context.Context, query string, _ []driver.
 	switch {
 	case strings.Contains(query, "FROM catalog_episode_order"):
 		return &trajStubRows{cols: []string{"has_layouts"}, data: [][]driver.Value{{false}}}, nil
+	case strings.Contains(query, "FROM catalog_meta WHERE k=?") && strings.Contains(query, "FROM schema_migrations"):
+		// catalog.New's rating-scale check: a migrated store has the scale
+		// receipt and no legacy marker.
+		return &trajStubRows{cols: []string{"marker", "applied"}, data: [][]driver.Value{{"", true}}}, nil
+	case strings.Contains(query, "content_rating_rank < 0"):
+		// ...and no rank outside the current scale.
+		return &trajStubRows{cols: []string{"drift"}, data: [][]driver.Value{{false}}}, nil
 	case strings.Contains(query, "FROM schema_migrations"):
 		return &trajStubRows{cols: []string{"has_collections"}, data: [][]driver.Value{{false}}}, nil
 	case strings.Contains(query, "FROM main.sqlite_schema WHERE type='index'"):

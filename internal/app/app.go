@@ -506,6 +506,23 @@ func newLogStack(base *slog.Logger, logs *admin.LogBuffer, playLogs *stats.Sessi
 	}))
 }
 
+// serverStoreOptions is how a server opens its database. With background,
+// only the schema is applied before the server listens: backfills, index
+// builds and the copy from before the upgrade finish in serveOnlineWork and
+// runUpgradeWork. Without it (a restore was just applied, or the database is
+// being moved) the open finishes everything itself. The upgrade guardrail
+// test opens its databases with these options.
+func serverStoreOptions(background bool) store.Options {
+	options := store.Options{
+		DeferPlannerStats: true, DeferPostgresIndexes: true,
+		DeferMigrationScan: background, OnlineUpgrade: background,
+	}
+	if background {
+		options.DeferredSQLiteIndex = catalog.ClientSortMigration
+	}
+	return options
+}
+
 // New builds every component. Nothing listens until Run.
 func New(ctx context.Context, opts Options) (_ *App, err error) {
 	if opts.DataDir == "" {
@@ -694,20 +711,12 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		dbCtx, dbCancel = context.WithTimeout(ctx, 45*time.Second)
 	}
 	backgroundUpgrade := !a.restoreApplied() && (opts.clusterSetup == nil || !opts.clusterSetup.move.opening())
-	deferredIndex := ""
-	if backgroundUpgrade {
-		deferredIndex = catalog.ClientSortMigration
-	}
+	storeOptions := serverStoreOptions(backgroundUpgrade)
+	storeOptions.DataDir, storeOptions.Driver, storeOptions.URL = opts.DataDir, dbCfg.Driver, dbCfg.URL
+	storeOptions.Logger, storeOptions.MigrationGate = a.log.With("component", "store"), gate
+	storeOptions.SnapshotFiles, storeOptions.Progress = snapshotFiles, a.storeProgress
 	databaseOpened := a.startupStep("open database and apply schema updates")
-	a.db, dialect, err = store.OpenWithRetry(auth.WithAccountLanguage(context.WithValue(dbCtx, arrMigrationDirectory{}, opts.DataDir), cfg.Catalog.Language), store.Options{
-		DataDir: opts.DataDir, Driver: dbCfg.Driver, URL: dbCfg.URL,
-		Logger: a.log.With("component", "store"), MigrationGate: gate,
-		SnapshotFiles: snapshotFiles, Progress: a.storeProgress, DeferPlannerStats: true, DeferPostgresIndexes: true,
-		DeferMigrationScan: backgroundUpgrade, DeferredSQLiteIndex: deferredIndex,
-		// Only the schema is applied before the server listens. Backfills
-		// and index builds finish in serveOnlineWork and runUpgradeWork.
-		OnlineUpgrade: backgroundUpgrade,
-	}, store.RetryOptions{
+	a.db, dialect, err = store.OpenWithRetry(auth.WithAccountLanguage(context.WithValue(dbCtx, arrMigrationDirectory{}, opts.DataDir), cfg.Catalog.Language), storeOptions, store.RetryOptions{
 		MinBackoff: a.opts.DBRetryMin, MaxBackoff: a.opts.DBRetryMax,
 		OnRetry: func(attempt int, wait time.Duration, err error) {
 			if errors.Is(err, store.ErrMigrationDeferred) {

@@ -785,7 +785,22 @@ func (i *instance) personalByNumber(r *http.Request, v *frontend.Viewer, number 
 }
 
 // loadedPersonalShelves shares one detached build between Home and shelf reads.
+// A shelf read waits briefly; the next request reads the finished build.
 func (i *instance) loadedPersonalShelves(ctx context.Context, v *frontend.Viewer, dev frontend.Device) []personalShelf {
+	return i.loadedPersonalShelvesWithin(ctx, v, dev, personalConfigurationWait)
+}
+
+// layoutPersonalShelves reads the shelves that define a client's Home layout:
+// the folder list and Emby's HomeSections. Clients keep that list, so it
+// waits for the shared build to finish rather than answering without the
+// owner's rows. The request context still bounds the wait.
+func (i *instance) layoutPersonalShelves(ctx context.Context, v *frontend.Viewer, dev frontend.Device) []personalShelf {
+	return i.loadedPersonalShelvesWithin(ctx, v, dev, 0)
+}
+
+// loadedPersonalShelvesWithin waits up to wait for an unfinished build, or
+// until it finishes when wait is zero.
+func (i *instance) loadedPersonalShelvesWithin(ctx context.Context, v *frontend.Viewer, dev frontend.Device, wait time.Duration) []personalShelf {
 	cfg := i.personalConfig()
 	if v == nil || i.host.Experience == nil || dev.ID == "" {
 		return nil
@@ -803,7 +818,10 @@ func (i *instance) loadedPersonalShelves(ctx context.Context, v *frontend.Viewer
 	if ok && slot.gen == gen {
 		return cloneLoaded(slot.shelves)
 	}
-	wait, cancel := context.WithTimeout(ctx, personalConfigurationWait)
+	waitCtx, cancel := ctx, context.CancelFunc(func() {})
+	if wait > 0 {
+		waitCtx, cancel = context.WithTimeout(ctx, wait)
+	}
 	defer cancel()
 	select {
 	case <-done:
@@ -813,7 +831,7 @@ func (i *instance) loadedPersonalShelves(ctx context.Context, v *frontend.Viewer
 		if !slot.at.IsZero() && slot.gen == gen && i.policyGeneration(ctx) == gen.policy {
 			return cloneLoaded(slot.shelves)
 		}
-	case <-wait.Done():
+	case <-waitCtx.Done():
 	}
 	frontend.ReportHomeWorkPending(ctx)
 	return nil
@@ -866,7 +884,7 @@ func (i *instance) prependPersonalViews(r *http.Request, v *frontend.Viewer, ite
 	// already holds. A first request without fresh identities still loads Home.
 	shelves := slot.shelves
 	if !ok || slot.gen != gen || time.Since(slot.at) >= personalIdentityTTL {
-		shelves = i.loadedPersonalShelves(ctx, v, dev)
+		shelves = i.layoutPersonalShelves(ctx, v, dev)
 	}
 	shelves = i.personalViewShelves(r, shelves)
 	if len(shelves) == 0 {

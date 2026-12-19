@@ -59,6 +59,34 @@ func mobileSlotProbe(id string) *core.MediaInfo {
 	}}
 }
 
+// issuedVersions returns the version list Play resolves a mediaIndex
+// against for ik, and checks that it matches the rendered menu. A
+// single-Media menu is issued as a resolved singleton: the identity keeps no
+// rows for it (cloneVariants stores lists of two or more), and releases maps
+// its only position to Auto, so a later nonzero mediaIndex cannot pick up a
+// version discovered after the menu was read. That one Media is Auto, whose
+// Media id is the rating key, which is how Play maps it back.
+func issuedVersions(t *testing.T, srv *Server, ik playIdentityKey, media []mobileSlotMedia) []frontend.ReleaseVariant {
+	t.Helper()
+	now := srv.now()
+	pin := srv.playIDs.pinned(ik, false, now)
+	positions, issued := srv.playIDs.releases(ik, now)
+	if !issued || !pin.configured || len(positions) != len(media) {
+		t.Fatalf("issued %d versions for %d Media (issued=%v configured=%v)", len(positions), len(media), issued, pin.configured)
+	}
+	if len(media) == 1 {
+		if positions[0] != "" || len(pin.variants) != 0 || media[0].ID != int64(ik.key) {
+			t.Fatalf("single Media is not Auto: position %q, rows %+v, Media id %d, want rating key %d",
+				positions[0], pin.variants, media[0].ID, int64(ik.key))
+		}
+		return []frontend.ReleaseVariant{{Auto: true}}
+	}
+	if len(pin.variants) != len(media) {
+		t.Fatalf("issued %d version rows for %d Media", len(pin.variants), len(media))
+	}
+	return pin.variants
+}
+
 // A title with two 4K versions on a Mobile profile (1080p device ceiling):
 // every client lists only versions it can play, each fully described, and a
 // pick of every listed version plays the version it listed.
@@ -140,16 +168,13 @@ func TestPlexMobileListsOnlyPlayableVersionsOfTwo4KCopies(t *testing.T) {
 			"X-Plex-Client-Identifier", clientID, "X-Plex-Session-Identifier", "tab-playback"}
 		media := readMenu(t, headers)
 		ik := playIdentityKey{userID: ownerUser.ID, clientID: clientID, key: key}
-		pin := f.srv.playIDs.pinned(ik, false, f.srv.now())
-		if len(pin.variants) != len(media) {
-			t.Fatalf("issued %d versions for %d Media", len(pin.variants), len(media))
-		}
+		issued := issuedVersions(t, f.srv, ik, media)
 		// Neither 4K copy fits this device's 1080p ceiling, so no release can
 		// fill the same-quality slot here. Only Auto is listed.
-		if len(media) != 1 || !pin.variants[0].Auto {
+		if len(media) != 1 || !issued[0].Auto {
 			t.Fatalf("Mobile listed %d Media, want Auto only: %+v", len(media), media)
 		}
-		for i, v := range pin.variants {
+		for i, v := range issued {
 			if !v.Auto && placeholderSlot(v) {
 				t.Fatalf("Media[%d] is a version no release fills: %+v", i, v)
 			}
@@ -336,11 +361,10 @@ func TestPlexMobilePlaysLocalArrFileAndEachListedPick(t *testing.T) {
 			t.Fatalf("detail HTTP %d: %v\n%s", rec.Code, err, rec.Body.String())
 		}
 		ik := playIdentityKey{userID: ownerUser.ID, clientID: clientID, key: key}
-		issued := x.f.srv.playIDs.pinned(ik, false, x.f.srv.now()).variants
-		if len(issued) != len(body.Media) {
-			t.Fatalf("issued %d versions for %d Media", len(issued), len(body.Media))
-		}
-		if !issued[0].Auto || issued[0].Release.ID != local.ID {
+		issued := issuedVersions(t, x.f.srv, ik, body.Media)
+		// A singleton keeps no Auto row to read its release from; playEach
+		// proves that Auto plays the local file.
+		if !issued[0].Auto || (len(issued) > 1 && issued[0].Release.ID != local.ID) {
 			t.Fatalf("Auto = %+v, want the local file %q", issued[0], local.ID)
 		}
 		for i, v := range issued {
@@ -388,9 +412,13 @@ func TestPlexMobilePlaysLocalArrFileAndEachListedPick(t *testing.T) {
 		for i := range want {
 			clientID := fmt.Sprintf("%s-%d", prefix, i)
 			decide(t, x, clientID, menus[i], i)
+			wantID := want[i].Release.ID
+			if want[i].Auto {
+				wantID = local.ID
+			}
 			ps, ok := x.mgr.SessionFor(ownerUser.ID, clientID, key)
-			if !ok || ps.Resolution == nil || ps.Resolution.Release.ID != want[i].Release.ID {
-				t.Fatalf("pick of Media[%d] admitted %+v, want %q", i, ps, want[i].Release.ID)
+			if !ok || ps.Resolution == nil || ps.Resolution.Release.ID != wantID {
+				t.Fatalf("pick of Media[%d] admitted %+v, want %q", i, ps, wantID)
 			}
 		}
 	}

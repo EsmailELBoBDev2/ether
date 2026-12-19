@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,6 +38,15 @@ import (
 // server listens fails TestUpgradeWorkBeforeListeningIsConstant. Put that
 // work in the chunks of a chunked migration after its first, or in a
 // migration that only creates indexes; see store/online_upgrade.go.
+//
+// The fixture cannot hold every table, so the scripts of the upgrade are
+// read as well: TestUpgradeScriptsDoNoRowWorkBeforeListening fails for a
+// statement that reads or writes the rows of a table, whatever that table
+// holds here.
+//
+// The baseline in testdata/beta7-upgrade is the highest version of every
+// component in the release (store.KnownMigrations at its tag). Record the
+// next release the same way when users upgrade from it.
 
 // One unit of library. Every count is larger than the largest run of rows a
 // migration reads in one chunk, so the first chunk of each sees the same
@@ -86,6 +96,92 @@ func TestUpgradeWorkBeforeListeningIsConstant(t *testing.T) {
 	if grown := upgradeWorkGrowth(small, large); len(grown) != 0 {
 		t.Fatalf("opening the database did more work on a larger library. Before the server listens an upgrade may change the schema "+
 			"and nothing else; move this work to chunks that run afterwards (store/online_upgrade.go):\n%s", strings.Join(grown, "\n"))
+	}
+}
+
+// Row work the upgrade from the baseline may do before the server listens,
+// because the table it touches does not grow with the library: the
+// migration, the table or index, and what the table holds a row for. A new
+// entry is a decision that a server with millions of titles starts no
+// slower for it.
+var upgradeRowWorkAllowed = map[string]string{
+	"auth/18 auth_removed_plex_tokens":                  "a Plex sign-in that was removed",
+	"episodeorder_home_positions/1 episodeorder_groups": "an episode order someone saved for a show",
+	"keep/3 keep_jobs":                                  "a job of a kept title",
+	"keep/3 keep_jobs_due":                              "a job of a kept title (its index)",
+	"plex_shelf_generations/3 plex_shelf_generations":   "a published Plex shelf",
+	"watchlist_home_page/1 watchlist_items":             "a watchlist entry",
+}
+
+// Migrations of the upgrade from the baseline that Go code applies before
+// the server listens. Code cannot be read here, so each is listed with what
+// it was read to do.
+var upgradeCodedReviewed = map[string]string{
+	"arr_library_sources/1":           "reads the Arr connections and the libraries they fill",
+	"catalog_stored_search_lexicon/2": "creates triggers",
+	"localmedia_plex_parts/2":         "replaces a view",
+	"pluginitems/88":                  "adds a column to plugin_kinds",
+}
+
+func TestUpgradeScriptsDoNoRowWorkBeforeListening(t *testing.T) {
+	ceiling := beta7Ceiling(t)
+	// Tables and indexes this upgrade creates hold nothing when a later
+	// statement of it reads them.
+	created := map[string]bool{}
+	allowed, reviewed := map[string]bool{}, map[string]bool{}
+	for _, m := range store.MigrationScripts() {
+		if m.Version <= ceiling[m.Component] {
+			continue
+		}
+		name := fmt.Sprintf("%s/%d", m.Component, m.Version)
+		switch {
+		case m.Chunked, m.IndexOnly:
+			// Chunks are held to TestOnlineBackfillChunksAreBounded, and
+			// these indexes are built after the server listens.
+			continue
+		case m.Coded:
+			if _, ok := upgradeCodedReviewed[name]; !ok {
+				t.Errorf("%s is applied by Go code before the server listens, which this test cannot read. "+
+					"Make it a chunked migration, or list it in upgradeCodedReviewed with what it reads", name)
+			}
+			reviewed[name] = true
+			continue
+		}
+		for _, statement := range m.Statements {
+			why, touched := upgradeRowWork(statement, created)
+			if why == "" {
+				continue
+			}
+			var unlisted []string
+			for _, object := range touched {
+				if _, ok := upgradeRowWorkAllowed[name+" "+object]; ok {
+					allowed[name+" "+object] = true
+				} else {
+					unlisted = append(unlisted, object)
+				}
+			}
+			if len(touched) != 0 && len(unlisted) == 0 {
+				continue
+			}
+			text := strings.Join(strings.Fields(statement), " ")
+			if len(text) > 240 {
+				text = text[:240] + " ..."
+			}
+			t.Errorf("%s %s before the server listens (%s):\n\t%s\n"+
+				"Move the rows to the later chunks of a chunked migration (store/online_upgrade.go). "+
+				"Only a table that does not grow with the library belongs in upgradeRowWorkAllowed.",
+				name, why, strings.Join(unlisted, ", "), text)
+		}
+	}
+	for _, entry := range sortedKeys(upgradeRowWorkAllowed) {
+		if !allowed[entry] {
+			t.Errorf("upgradeRowWorkAllowed lists %q, which no statement of the upgrade touches any more; remove it", entry)
+		}
+	}
+	for _, name := range sortedKeys(upgradeCodedReviewed) {
+		if !reviewed[name] {
+			t.Errorf("upgradeCodedReviewed lists %q, which is not a migration Go code applies in this upgrade; remove it", name)
+		}
 	}
 }
 
@@ -476,6 +572,106 @@ func finishedBackfills(t *testing.T, scale int) map[string]store.OnlineBackfill 
 		t.Fatalf("size %d: the upgrade had no backfill; the fixture no longer exercises it", scale)
 	}
 	return backfills
+}
+
+var (
+	scriptCreateTable = regexp.MustCompile(`(?is)^CREATE\s+(?:TEMP\s+|TEMPORARY\s+)?(?:VIRTUAL\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?"?([A-Za-z_][A-Za-z_0-9]*)"?\s*(AS\b)?`)
+	scriptCreateIndex = regexp.MustCompile(`(?is)^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?"?([A-Za-z_][A-Za-z_0-9]*)"?\s+ON\s+"?([A-Za-z_][A-Za-z_0-9]*)"?`)
+	scriptSchemaOnly  = regexp.MustCompile(`(?is)^(CREATE\s+(TEMP\s+|TEMPORARY\s+)?(TRIGGER|VIEW)|DROP\s+(TRIGGER|VIEW)|PRAGMA)\b`)
+	scriptDrop        = regexp.MustCompile(`(?is)^DROP\s+(?:TABLE|INDEX)\s+(?:IF\s+EXISTS\s+)?"?([A-Za-z_][A-Za-z_0-9]*)"?`)
+	scriptAlter       = regexp.MustCompile(`(?is)^ALTER\s+TABLE\s+"?([A-Za-z_][A-Za-z_0-9]*)"?\s+(RENAME|ADD|DROP)\b(.*)$`)
+	scriptTested      = regexp.MustCompile(`(?is)\bCHECK\b|\bGENERATED\b|\bAS\s*\(`)
+	scriptInsert      = regexp.MustCompile(`(?is)^(?:INSERT(?:\s+OR\s+[A-Za-z]+)?|REPLACE)\s+INTO\b`)
+	scriptChange      = regexp.MustCompile(`(?is)^(?:UPDATE(?:\s+OR\s+[A-Za-z]+)?|DELETE\s+FROM)\s+"?([A-Za-z_][A-Za-z_0-9]*)"?`)
+	scriptQuery       = regexp.MustCompile(`(?is)\b(SELECT|WITH)\b`)
+	scriptSource      = regexp.MustCompile(`(?is)\b(?:FROM|JOIN)\s+"?([A-Za-z_][A-Za-z_0-9]*)"?\s*(\()?`)
+	scriptReadsAll    = regexp.MustCompile(`(?is)^(ANALYZE|REINDEX|VACUUM)\b`)
+)
+
+// upgradeRowWork reports what a top-level statement of a migration script
+// does to the rows of tables that existed before the upgrade, "" when it
+// touches none, and names those tables. created collects the tables and
+// indexes the upgrade's own statements create.
+func upgradeRowWork(statement string, created map[string]bool) (why string, touched []string) {
+	s := strings.Join(strings.Fields(statement), " ")
+	existing := func(names ...string) []string {
+		var out []string
+		for _, name := range names {
+			if name = strings.ToLower(name); !created[name] && !slices.Contains(out, name) {
+				out = append(out, name)
+			}
+		}
+		return out
+	}
+	// The tables a query reads. A name followed by a bracket is a function.
+	sources := func() []string {
+		var names []string
+		for _, match := range scriptSource.FindAllStringSubmatch(s, -1) {
+			if match[2] == "" {
+				names = append(names, match[1])
+			}
+		}
+		return existing(names...)
+	}
+	switch {
+	case scriptSchemaOnly.MatchString(s):
+		return "", nil
+	case scriptCreateTable.MatchString(s):
+		match := scriptCreateTable.FindStringSubmatch(s)
+		created[strings.ToLower(match[1])] = true
+		if match[2] == "" {
+			return "", nil
+		}
+		if touched = sources(); len(touched) == 0 {
+			return "", nil
+		}
+		return "creates a table from the rows of another", touched
+	case scriptCreateIndex.MatchString(s):
+		match := scriptCreateIndex.FindStringSubmatch(s)
+		if touched = existing(match[2]); len(touched) == 0 {
+			created[strings.ToLower(match[1])] = true
+			return "", nil
+		}
+		return "builds an index over a table that holds rows", touched
+	case scriptDrop.MatchString(s):
+		if touched = existing(scriptDrop.FindStringSubmatch(s)[1]); len(touched) == 0 {
+			return "", nil
+		}
+		return "frees every page of a table or an index", touched
+	case scriptAlter.MatchString(s):
+		match := scriptAlter.FindStringSubmatch(s)
+		switch touched = existing(match[1]); {
+		case len(touched) == 0, strings.EqualFold(match[2], "RENAME"):
+			return "", nil
+		case strings.EqualFold(match[2], "ADD"):
+			if !scriptTested.MatchString(match[3]) {
+				return "", nil
+			}
+			return "adds a column that SQLite tests against every row", touched
+		}
+		return "rewrites every row of a table", touched
+	case scriptInsert.MatchString(s):
+		if !scriptQuery.MatchString(s) {
+			return "", nil
+		}
+		if touched = sources(); len(touched) == 0 {
+			return "", nil
+		}
+		return "writes rows that it reads from a table", touched
+	case scriptChange.MatchString(s):
+		if touched = existing(scriptChange.FindStringSubmatch(s)[1]); len(touched) == 0 {
+			return "", nil
+		}
+		return "changes the rows of a table", touched
+	case scriptReadsAll.MatchString(s):
+		return "reads every row of the database", nil
+	case scriptQuery.MatchString(s):
+		if touched = sources(); len(touched) == 0 {
+			return "", nil
+		}
+		return "reads the rows of a table", touched
+	}
+	return "runs a statement this test does not know", nil
 }
 
 var statementNumbers = regexp.MustCompile(`\d+`)

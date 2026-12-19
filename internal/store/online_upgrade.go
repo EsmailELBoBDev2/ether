@@ -126,8 +126,8 @@ var (
 )
 
 // sqlStatements splits a migration script at the semicolons outside its
-// literals and drops its comments. A trigger body comes apart too, which is
-// fine for the one caller: its pieces are not index statements.
+// literals and drops its comments. A trigger body comes apart too: its
+// pieces are not index statements, and topLevelStatements joins them again.
 func sqlStatements(script string) []string {
 	var out []string
 	var current strings.Builder

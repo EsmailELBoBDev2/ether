@@ -244,7 +244,6 @@ func backfillShelfNumberCountChunk(ctx context.Context, tx *sql.Tx, cursor strin
 }
 
 func shelfNumberCountSchema(d store.Dialect) string {
-	const source = "plugin_facet_number_count"
 	const ddl = `CREATE TABLE ` + shelfNumberCountsTable + ` (
 		library_id BIGINT NOT NULL, level TEXT NOT NULL, kind TEXT NOT NULL, field TEXT NOT NULL,
 		prefix TEXT NOT NULL, cnt BIGINT NOT NULL,

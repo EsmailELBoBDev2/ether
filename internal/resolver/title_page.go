@@ -37,6 +37,9 @@ func (s *Service) TitlePageCopies(ctx context.Context, req core.ResolveRequest, 
 		rows, _, _ = s.searchCached(ctx, search, false)
 		rows = s.withVaultVersionSources(ctx, title, rows)
 	}
+	for _, r := range s.savedPlexVersionSources(ctx, req) {
+		rows = withRelease(rows, r)
+	}
 	pinID := ""
 	if pin, ok := s.PinFor(title.Key); ok {
 		rows = withRelease(rows, pin.Release)

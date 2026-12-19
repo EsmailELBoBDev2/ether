@@ -22,6 +22,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/resolver"
@@ -234,5 +235,221 @@ func TestPlexMobileListsOnlyPlayableVersionsOfTwo4KCopies(t *testing.T) {
 				t.Fatalf("pick of Media[%d] admitted %+v, want listed release %q", i, ps, pin.variants[i].Release.ID)
 			}
 		}
+	})
+}
+
+// GitHub #1706: Plex for Android (Mobile) on a title with a local Arr file
+// and remote releases. After a restart the search cache was cold, so the
+// menu listed the on-demand "More versions" entry after Auto, with no
+// resolution, rate or file. The app chose it for Watch, its resolve leaves
+// local files out, and playback failed with "not available yet".
+type localArrIndexer struct {
+	issue94Indexer
+	local core.Release
+}
+
+func (i *localArrIndexer) NativeLocalFileReleases(context.Context, core.SearchRequest) []core.Release {
+	return []core.Release{i.local}
+}
+
+// Mobile lists only fully described versions, Auto plays the local file,
+// and a pick of each listed version plays the version it listed, before and
+// after discovery has found streaming copies.
+func TestPlexMobilePlaysLocalArrFileAndEachListedPick(t *testing.T) {
+	local := core.Release{
+		ID: "local:fjord-harbor", GUID: "local-file:1706", Indexer: "Local files", Protocol: "direct",
+		Name: "Fjord.Harbor.1999.1080p.WEB-DL.EAC3.2.0.H.264-ARR.mkv", Size: 3 << 30,
+		TitleIDs: fightClub.IDs, TitleIDsEchoed: true,
+	}
+	local.Info = releaseparse.Parse(local.Name)
+	remoteA := mobileSlotRelease("web-a", "Fjord.Harbor.1999.1080p.WEB-DL.DDP5.1.H.264-AAA", 6)
+	remoteB := mobileSlotRelease("web-b", "Fjord.Harbor.1999.1080p.BluRay.x264.DTS-BBB", 11)
+	probe := func(id string) *core.MediaInfo {
+		if id != local.ID {
+			return mobileSlotProbe(id)
+		}
+		// The local file's stored facts from the report: MKV, 1080p H.264,
+		// E-AC-3 2.0.
+		return &core.MediaInfo{Container: "mkv", Duration: fightClub.Runtime, BitrateKbps: 3000, Streams: []core.StreamInfo{
+			{Index: 0, Type: "video", Codec: "h264", Width: 1920, Height: 1080},
+			{Index: 1, Type: "audio", Codec: "eac3", Channels: 2, Language: "eng"},
+		}}
+	}
+
+	type lab struct {
+		f   *fixture
+		rs  *resolver.Service
+		mgr *playback.Manager
+		cfg config.Config
+	}
+	setup := func(t *testing.T) lab {
+		t.Helper()
+		cfg := config.Defaults(t.TempDir())
+		cfg.Quality.DefaultAway, cfg.Quality.Rules = "", nil
+		cfg.Resolver.SameQualityAlternatives = 1
+		cfg.Resolver.OfferHigherVersions = false
+		cfg.Cache.DisableSpeculation = true
+		cfg.Cache.DetailWarmup = "off"
+		idx := &localArrIndexer{issue94Indexer: issue94Indexer{[]core.Release{remoteA, remoteB}}, local: local}
+		rs := resolver.New(idx, nil, nil, cfg, resolver.Options{})
+		t.Cleanup(func() { rs.Close() })
+		f := newFixture(func(d *testServerDeps) {
+			setDepsConfig(d, func() config.Config { return cfg })
+			d.DisableEnrichment = true
+		})
+		t.Cleanup(func() { f.srv.Close() })
+		tr := &issue94Transcoder{newFakeTranscoder(core.Decision{})}
+		mgr, err := playback.New(playback.Deps{Catalog: f.catalog, Resolver: rs, Engine: issue94Engine{}, Transcoder: tr,
+			SelectProfile: func(c core.ClientCaps, u *core.User, _ string) core.QualityProfile { return rs.ProfileFor(c, u) },
+			NativeProbe: func(_ context.Context, source core.MediaSource) (*core.MediaInfo, error) {
+				return probe(source.ReleaseID()), nil
+			},
+		}, cfg, playback.Options{DataDir: t.TempDir(), SessionSurface: func(string) string { return "" }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { mgr.Close() })
+		rs.SetProbedMedia(mgr.CachedReleaseProbe)
+		f.srv.setPlayback(mgr)
+		f.srv.setTranscoder(tr)
+		f.srv.setVariants(plezySlotVariants{rs, mgr})
+		return lab{f: f, rs: rs, mgr: mgr, cfg: cfg}
+	}
+
+	key := fightClub.Key
+	detailPath := "/library/metadata/" + key.String()
+	mobileHeaders := func(clientID string) []string {
+		return []string{"X-Plex-Product", "Plex for Android (Mobile)", "X-Plex-Platform", "Android",
+			"X-Plex-Platform-Version", "16", "X-Plex-Device", "SM-X230", "X-Plex-Model", "gta11pwifi",
+			"X-Plex-Client-Identifier", clientID, "X-Plex-Session-Identifier", clientID + "-playback"}
+	}
+	// readMenu reads the detail page as a Mobile client and checks that the
+	// page and the issued list agree, Auto is the local file, and every
+	// other version is a fully described release.
+	readMenu := func(t *testing.T, x lab, clientID string) ([]mobileSlotMedia, []frontend.ReleaseVariant) {
+		t.Helper()
+		rec := x.f.get(t, detailPath+"?checkFiles=1&includeStreams=1", mobileHeaders(clientID)...)
+		var body struct {
+			Media []mobileSlotMedia `xml:"Video>Media"`
+		}
+		if err := xml.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusOK || len(body.Media) == 0 {
+			t.Fatalf("detail HTTP %d: %v\n%s", rec.Code, err, rec.Body.String())
+		}
+		ik := playIdentityKey{userID: ownerUser.ID, clientID: clientID, key: key}
+		issued := x.f.srv.playIDs.pinned(ik, false, x.f.srv.now()).variants
+		if len(issued) != len(body.Media) {
+			t.Fatalf("issued %d versions for %d Media", len(issued), len(body.Media))
+		}
+		if !issued[0].Auto || issued[0].Release.ID != local.ID {
+			t.Fatalf("Auto = %+v, want the local file %q", issued[0], local.ID)
+		}
+		for i, v := range issued {
+			if i == 0 {
+				continue
+			}
+			if v.Auto || placeholderSlot(v) {
+				t.Fatalf("Media[%d] is a version no release fills: %+v", i, v)
+			}
+			m := body.Media[i]
+			if kbps, err := strconv.Atoi(m.Bitrate); m.Resolution == "" || err != nil || kbps <= 0 {
+				t.Fatalf("Media[%d] is not fully described: %+v", i, m)
+			}
+		}
+		return body.Media, issued
+	}
+	decide := func(t *testing.T, x lab, clientID string, media []mobileSlotMedia, index int) {
+		t.Helper()
+		q := url.Values{"path": {detailPath}, "mediaIndex": {strconv.Itoa(index)}, "partIndex": {"0"},
+			"mediaID": {fmt.Sprint(media[index].ID)}, "session": {fmt.Sprintf("%s-pick-%d", clientID, index)},
+			"protocol": {"hls"}, "directPlay": {"1"}, "directStream": {"1"}}
+		if index > 0 && len(media[index].Part) == 1 {
+			q.Set("key", media[index].Part[0].Key)
+		}
+		rec := x.f.get(t, "/video/:/transcode/universal/decision?"+q.Encode(), mobileHeaders(clientID)...)
+		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `generalDecisionCode="`+strconv.Itoa(codeGeneralError)+`"`) {
+			t.Fatalf("pick of Media[%d] did not play: HTTP %d\n%s", index, rec.Code, rec.Body.String())
+		}
+	}
+	// playEach gives each listed version its own phone. Every phone reads
+	// the menu before any version plays, so a remembered pick cannot change
+	// the menu another phone was issued. Auto plays first and plays the
+	// local file; every other pick plays exactly the release it listed.
+	playEach := func(t *testing.T, x lab, prefix string, want []frontend.ReleaseVariant) {
+		t.Helper()
+		menus := make([][]mobileSlotMedia, len(want))
+		for i := range want {
+			clientID := fmt.Sprintf("%s-%d", prefix, i)
+			media, issued := readMenu(t, x, clientID)
+			if len(issued) != len(want) || issued[i].Release.ID != want[i].Release.ID {
+				t.Fatalf("%s read a different menu: %+v, want %+v", clientID, issued, want)
+			}
+			menus[i] = media
+		}
+		for i := range want {
+			clientID := fmt.Sprintf("%s-%d", prefix, i)
+			decide(t, x, clientID, menus[i], i)
+			ps, ok := x.mgr.SessionFor(ownerUser.ID, clientID, key)
+			if !ok || ps.Resolution == nil || ps.Resolution.Release.ID != want[i].Release.ID {
+				t.Fatalf("pick of Media[%d] admitted %+v, want %q", i, ps, want[i].Release.ID)
+			}
+		}
+	}
+
+	t.Run("search cache cold", func(t *testing.T) {
+		x := setup(t)
+		// The cold menu holds Auto and the on-demand "More versions" entry.
+		// Other Plex apps keep that entry for an explicit pick. Mobile lists
+		// it only once a release fills it.
+		caps := func(pr *Request) frontend.ClientCaps {
+			pr.User = &ownerUser
+			return pr.ClientCaps(x.cfg.Transcode.RemoteMaxBitrateKbps)
+		}
+		slots := func(c frontend.ClientCaps) []core.ReleaseVariant {
+			t.Helper()
+			title := fightClub
+			out, err := x.rs.VersionSlots(t.Context(), core.ResolveRequest{Title: &title, Client: c, User: &ownerUser}, core.MaxVariants, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		moreVersions := func(vs []core.ReleaseVariant) bool {
+			for _, v := range vs {
+				if v.ID == core.MoreVersionsSelector {
+					return true
+				}
+			}
+			return false
+		}
+		if web := slots(caps(&Request{ClientID: "arr-web", Product: "Plex Web", Platform: "Chrome"})); !moreVersions(web) {
+			t.Fatalf("Plex Web lost the on-demand More versions entry: %+v", web)
+		}
+		mobile := caps(&Request{ClientID: "arr-phone", Product: "Plex for Android (Mobile)", Platform: "Android", Device: "SM-X230", Model: "gta11pwifi"})
+		if vs := slots(mobile); moreVersions(vs) {
+			t.Fatalf("Mobile lists the unfilled More versions entry: %+v", vs)
+		}
+
+		_, want := readMenu(t, x, "arr-cold")
+		playEach(t, x, "arr-cold-pick", want)
+	})
+
+	t.Run("after discovery", func(t *testing.T) {
+		x := setup(t)
+		title := fightClub
+		done := x.rs.RefillSearchCache(&title)
+		if done == nil {
+			t.Fatal("discovery did not start")
+		}
+		<-done
+		_, want := readMenu(t, x, "arr-warm")
+		if len(want) < 2 {
+			t.Fatalf("Mobile lists %d versions after discovery, want Auto and a streaming copy: %+v", len(want), want)
+		}
+		for i, v := range want[1:] {
+			if v.Release.ID != remoteA.ID && v.Release.ID != remoteB.ID {
+				t.Fatalf("Media[%d] = %q, want a remote release", i+1, v.Release.ID)
+			}
+		}
+		playEach(t, x, "arr-warm-pick", want)
 	})
 }

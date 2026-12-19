@@ -130,8 +130,9 @@ func (p appPluginCatalog) ResolveTokens(ctx context.Context, tokens []string) (m
 		}
 	}
 
+	// Token resolution reads only each item's key, never its artwork.
 	if len(refs) > 0 {
-		byRef, err := items.GetByRefs(ctx, refs)
+		byRef, err := items.GetByRefsWithoutArt(ctx, refs)
 		if err != nil {
 			return nil, err
 		}
@@ -146,7 +147,7 @@ func (p appPluginCatalog) ResolveTokens(ctx context.Context, tokens []string) (m
 	}
 
 	if len(keys) > 0 {
-		byKey, err := items.GetByKeys(ctx, keys)
+		byKey, err := items.GetByKeysWithoutArt(ctx, keys)
 		if err != nil {
 			return nil, err
 		}
@@ -209,7 +210,9 @@ func (p appPluginCatalog) Identities(ctx context.Context, keys []core.RatingKey)
 	if len(fetchKeys) == 0 {
 		return out, nil
 	}
-	byKey, err := items.GetByKeys(ctx, fetchKeys)
+	// Identities describe where an item lives (plugin, kind, library and
+	// part), never how it looks: skip the artwork read.
+	byKey, err := items.GetByKeysWithoutArt(ctx, fetchKeys)
 	if err != nil {
 		return nil, err
 	}
@@ -251,7 +254,7 @@ func (p appPluginCatalog) Identities(ctx context.Context, keys []core.RatingKey)
 			for _, part := range parts {
 				refs = append(refs, part.ItemRef)
 			}
-			if parents, rerr := items.GetByRefs(ctx, refs); rerr == nil {
+			if parents, rerr := items.GetByRefsWithoutArt(ctx, refs); rerr == nil {
 				for rk, part := range parts {
 					parent, ok := parents[part.ItemRef]
 					if !ok {

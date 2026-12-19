@@ -36,6 +36,14 @@ const (
 // more titles match, so compare against a ceiling independent of library size.
 const searchRowsBound = 1500
 
+// showCollectionsRowsBound caps the TV library's Collections tab. The
+// fixture's one mixed collection holds only plugin clips, so the tab is
+// empty; it once hydrated every clip and its artwork (5,113 + 5,113 rows on
+// the small library, ten times that on the large) before the TV section
+// discarded them. The tab reads its specs, their counts and the viewer, and
+// must not grow with the plugin library or the collection.
+const showCollectionsRowsBound = 1000
+
 type Step struct {
 	Name  string
 	Class string
@@ -848,7 +856,7 @@ func vela() Client {
 			{Name: "library shows rows", Class: classBrowse, Path: "/libraries/{seriesLibrary}/rows?limit=100"},
 			{Name: "library movies collections", Class: classBrowse, Path: "/libraries/{movieLibrary}/collections?limit=100", Discover: discoverVelaCollectionsCursor},
 			{Name: "library movies collections p2", Class: classBrowse, Path: "/libraries/{movieLibrary}/collections?limit=100&cursor={collectionsCursor}"},
-			{Name: "library shows collections", Class: classBrowse, Path: "/libraries/{seriesLibrary}/collections?limit=100"},
+			{Name: "library shows collections", Class: classBrowse, RowsBound: showCollectionsRowsBound, Path: "/libraries/{seriesLibrary}/collections?limit=100"},
 		},
 	}
 }

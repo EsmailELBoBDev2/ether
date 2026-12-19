@@ -217,6 +217,8 @@ func (s *ViewerTimes) Close(ctx context.Context) error {
 // state, so a stale node cannot assert owner access. Plex's durable last_seen
 // records real authenticated events and can contribute to the activity time.
 func (s *ViewerTimes) Get(ctx context.Context, actorID, viewerID int64) (frontend.ViewerTimes, error) {
+	observations := s.activityQueue()
+	pending := s.queuedActivity(observations, viewerID)
 	var login, activity, sourceSeen int64
 	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(t.last_login,0),COALESCE(t.last_activity,0),u.last_seen_at
  FROM auth_users u LEFT JOIN identity_viewer_times t ON t.viewer_id=u.id
@@ -227,7 +229,7 @@ func (s *ViewerTimes) Get(ctx context.Context, actorID, viewerID int64) (fronten
 	if err != nil {
 		return frontend.ViewerTimes{}, err
 	}
-	return s.viewerTimes(viewerID, login, activity, sourceSeen), nil
+	return viewerTimes(observations, viewerID, login, activity, sourceSeen, pending), nil
 }
 
 // GetMany applies the same durable actor and target checks as Get in one read.
@@ -239,6 +241,13 @@ func (s *ViewerTimes) GetMany(ctx context.Context, actorID int64, viewerIDs []in
 	ids, err := json.Marshal(viewerIDs)
 	if err != nil {
 		return nil, err
+	}
+	observations := s.activityQueue()
+	pending := make(map[int64]int64)
+	for _, id := range viewerIDs {
+		if at := s.queuedActivity(observations, id); at > 0 {
+			pending[id] = at
+		}
 	}
 	wanted := `SELECT value FROM json_each(?)`
 	if store.DialectOf(s.db) == store.Postgres {
@@ -257,19 +266,28 @@ func (s *ViewerTimes) GetMany(ctx context.Context, actorID int64, viewerIDs []in
 		if err := rows.Scan(&id, &login, &activity, &sourceSeen); err != nil {
 			return nil, err
 		}
-		out[id] = s.viewerTimes(id, login, activity, sourceSeen)
+		out[id] = viewerTimes(observations, id, login, activity, sourceSeen, pending[id])
 	}
 	return out, rows.Err()
 }
 
-func (s *ViewerTimes) viewerTimes(viewerID, login, activity, sourceSeen int64) frontend.ViewerTimes {
-	observations := s.activityQueue()
-	var pending int64
+// queuedActivity is a viewer's observation that has yet to be written, or 0.
+// Callers read it before the viewer's row: an observation leaves the queue
+// only after its write commits, so one missing from the queue is in the row.
+func (s *ViewerTimes) queuedActivity(observations *viewerActivity, viewerID int64) int64 {
 	if observations != nil && observations.touches != nil {
-		pending, _ = observations.touches.Pending(viewerID)
-	} else if value, ok := store.PendingBookkeeping(s.db, viewerActivityKey(viewerID)); ok {
-		pending = value.(int64)
+		pending, _ := observations.touches.Pending(viewerID)
+		return pending
 	}
+	if value, ok := store.PendingBookkeeping(s.db, viewerActivityKey(viewerID)); ok {
+		return value.(int64)
+	}
+	return 0
+}
+
+// viewerTimes reports a viewer's row together with the observation that was
+// queued before the row was read.
+func viewerTimes(observations *viewerActivity, viewerID, login, activity, sourceSeen, pending int64) frontend.ViewerTimes {
 	if observations != nil {
 		observations.noteStored(viewerID, activity)
 	}

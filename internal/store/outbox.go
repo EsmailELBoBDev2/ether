@@ -592,6 +592,9 @@ func (ob *Outbox[K, V]) flush(ctx context.Context, closing bool) (result outboxF
 
 // Pending returns a value that has yet to finish replay, including an
 // active attempt. Use this only for queues that enqueue without direct writes.
+// Call it before reading the rows the write lands in: a value leaves the
+// queue only after its write commits, so a caller that reads the rows first
+// can miss a write that finishes in between.
 func (ob *Outbox[K, V]) Pending(key K) (V, bool) {
 	ob.mu.Lock()
 	defer ob.mu.Unlock()

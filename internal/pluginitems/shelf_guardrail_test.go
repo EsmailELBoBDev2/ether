@@ -26,7 +26,8 @@ import (
 // statements, and never in time:
 //
 //   - TestShelfAdmissionRowsPerItemBound: the rows an item has and the rows a
-//     change writes do not grow with viewers or policies.
+//     change writes do not grow with viewers or policies. A collection view
+//     adds rows for its members only.
 //   - TestShelfAdmissionBackfillChunkBound: one online step reads and writes
 //     at most one chunk, a pass resumes where it stopped, and a writer never
 //     carries more than a few chunks of its own.
@@ -36,7 +37,8 @@ import (
 //     TestShelfAdmissionMigrationDoesNoLibraryWork: an upgrade does no work
 //     that follows the size of a library before the server listens.
 //
-// The read side is in shelf_read_guard_test.go.
+// The read side is in shelf_read_guard_test.go, and the pages that are not a
+// plain library shelf are in shelf_view_guard_test.go.
 
 const (
 	shelfGuardPlugin  = "test.shelf"
@@ -49,6 +51,10 @@ const (
 	// A film of the fixture has at most four genres and one length, so at
 	// most this many postings.
 	shelfGuardMaxValues = 5
+
+	// The fixture's collection view picks a film as itself and as each of its
+	// reels: at most this many members a film.
+	shelfGuardMaxPicks = 3
 
 	// Publishing a viewer's policy reads the plan's inputs and writes a few
 	// small rows.
@@ -87,7 +93,9 @@ type shelfGuardFilm struct {
 	rating   string
 	length   int64 // 0: none
 	released int64
+	year     int
 	score    float64
+	reels    int // parts a collection view can pick on their own
 }
 
 func shelfGuardFilmOf(n int) shelfGuardFilm {
@@ -116,9 +124,16 @@ func shelfGuardFilmOf(n int) shelfGuardFilm {
 	default:
 		f.released = shelfGuardStart + int64((n*7919)%450)*shelfGuardDay
 	}
+	f.year = 1990 + (n*13)%30
 	f.score = float64((n*37)%100) / 10
+	if n%12 == 0 {
+		f.reels = shelfGuardMaxPicks - 1
+	}
 	return f
 }
+
+// shelfGuardReel is the title of one reel of a film.
+func shelfGuardReel(n, reel int) string { return fmt.Sprintf("Film %06d reel %d", n, reel+1) }
 
 func shelfGuardValues(n int) int {
 	f := shelfGuardFilmOf(n)
@@ -159,12 +174,12 @@ func shelfGuardPolicies(count int) []libraryfilter.PluginTitlePolicy {
 	return out[:count]
 }
 
-// shelfGuardStatements is the most statements one batch of items may take: a
-// fixed number, one for each policy, and the multi-row inserts. No term
-// follows the size of the library.
-func shelfGuardStatements(policies, dictionary, items int) int {
+// shelfGuardStatements is the most statements one batch may take: a fixed
+// number, one for each policy and declared list, and the multi-row inserts
+// of its entries. No term follows the size of the library.
+func shelfGuardStatements(policies, dictionary, entries int) int {
 	const fixed, rowsPerInsert = 14, 64
-	return fixed + policies + dictionary/rowsPerInsert + items/rowsPerInsert + items*shelfGuardMaxValues/rowsPerInsert
+	return fixed + policies + dictionary/rowsPerInsert + entries/rowsPerInsert + entries*shelfGuardMaxValues/rowsPerInsert
 }
 
 type shelfGuard struct {
@@ -178,20 +193,23 @@ type shelfGuard struct {
 	batch int
 	items int
 	users int64
+	// The most members of collection views one film is: itself, and each of
+	// its reels a view picks. Each is one more entry, with postings of its own.
+	picks int
 	// PostgreSQL has statistics for the tables a plan guard explains.
 	analyzed bool
 }
 
 func newShelfGuard(t *testing.T) *shelfGuard {
 	t.Helper()
-	return openShelfGuard(t, nil)
+	return openShelfGuard(t, nil, shelfGuardDecl())
 }
 
-// openShelfGuard installs the fixture's kind on db, or on a fresh test
+// openShelfGuard installs a kind of the fixture on db, or on a fresh test
 // database when db is nil.
-func openShelfGuard(t *testing.T, db *sql.DB) *shelfGuard {
+func openShelfGuard(t *testing.T, db *sql.DB, decl plugins.MediaKindMeta) *shelfGuard {
 	t.Helper()
-	g := &shelfGuard{t: t, ctx: context.Background(), decl: shelfGuardDecl(), batch: 100}
+	g := &shelfGuard{t: t, ctx: context.Background(), decl: decl, batch: 100}
 	// Later than every release date of the fixture.
 	g.clock.Store(shelfGuardStart + 500*shelfGuardDay)
 	opts := Options{DisableWriteChunkBudget: true, Now: func() time.Time { return time.Unix(g.clock.Load(), 0) }}
@@ -237,10 +255,18 @@ func (g *shelfGuard) item(n int, f shelfGuardFilm) core.KindItem {
 	if f.length > 0 {
 		fields["length"] = rawJSON(g.t, f.length)
 	}
-	return core.KindItem{
+	item := core.KindItem{
 		ID: shelfGuardID(n), Level: "film", Title: fmt.Sprintf("Film %06d", n), Playable: true,
-		Released: f.released, Rating: f.score, Fields: fields,
+		Released: f.released, Year: f.year, Rating: f.score, Fields: fields,
 	}
+	if f.reels > 0 {
+		reels := make([]string, f.reels)
+		for reel := range reels {
+			reels[reel] = shelfGuardReel(n, reel)
+		}
+		item.Hints = rawJSON(g.t, map[string][]string{"parts": reels})
+	}
+	return item
 }
 
 func (g *shelfGuard) upsert(items []core.KindItem) {
@@ -349,9 +375,9 @@ func (g *shelfGuard) requireBuilt() {
 	}
 }
 
-// requireCurrent fails unless every row agrees with the item it was derived
-// from: an entry carries the item's order keys, a posting carries its entry's
-// cell and date, and nothing outlives its item.
+// requireCurrent fails unless every row agrees with what it was derived
+// from: an entry carries the order keys of its item or collection member, a
+// posting carries its entry's cell and date, and nothing outlives its item.
 func (g *shelfGuard) requireCurrent() {
 	g.t.Helper()
 	lib := shelfGuardLibrary
@@ -360,9 +386,13 @@ func (g *shelfGuard) requireCurrent() {
 			LEFT JOIN plugin_items i ON i.item_ref=e.source_ref
 			WHERE e.library_id=? AND (i.item_ref IS NULL OR e.collection_id=0 AND
 				(e.released<>i.released OR e.added_at<>i.added_at OR e.rating<>i.rating))`,
+		"entries that disagree with their collection member": `SELECT COUNT(*) FROM plugin_shelf_entry e
+			LEFT JOIN plugin_collection_items r ON r.collection_id=e.collection_id AND r.item_ref=e.item_ref AND r.live=1
+			WHERE e.library_id=? AND e.collection_id>0 AND (r.item_ref IS NULL OR r.source_ref<>e.source_ref OR
+				e.released<>r.released OR e.added_at<>r.added_at OR e.rating<>r.rating)`,
 		"postings without an entry in their cell": `SELECT COUNT(*) FROM plugin_shelf_posting p
 			WHERE p.library_id=? AND NOT EXISTS (SELECT 1 FROM plugin_shelf_entry e
-				WHERE e.library_id=p.library_id AND e.source_ref=p.item_ref AND e.collection_id=0
+				WHERE e.library_id=p.library_id AND e.source_ref=p.source_ref
 					AND e.item_ref=p.item_ref AND e.cell=p.cell AND e.released=p.released)`,
 		"entries in a cell nobody reads": `SELECT COUNT(*) FROM plugin_shelf_entry e
 			WHERE e.library_id=? AND NOT EXISTS (SELECT 1 FROM plugin_shelf_cell c
@@ -449,7 +479,20 @@ func (p shelfGuardPass) all() time.Duration {
 func (g *shelfGuard) pass() shelfGuardPass {
 	g.t.Helper()
 	policies := int(g.rows().policies)
+	views := int(g.count("SELECT COUNT(*) FROM plugin_shelf_policy WHERE library_id=? AND collection_id>0", shelfGuardLibrary))
 	chunk := (&shelfState{policies: make([]shelfPolicy, policies)}).chunk()
+	// A declared shelf has a list of its own, with a filter to evaluate.
+	declared := 0
+	for _, list := range g.plan().Lists {
+		if list.Source == "" {
+			declared++
+		}
+	}
+	// An item has an entry in its library and one for each member of a
+	// collection view it is. Each entry has a posting for each of its values
+	// and for each declared list it is on.
+	entries := 1 + g.picks
+	most := entries * (1 + shelfGuardMaxValues + declared)
 	var out shelfGuardPass
 	for {
 		done, stats, recorded, held := g.step()
@@ -457,18 +500,19 @@ func (g *shelfGuard) pass() shelfGuardPass {
 		out.total.add(stats)
 		out.held = append(out.held, held)
 		dictionary := int(g.rows().dictionary)
-		statements := shelfGuardStatements(policies, dictionary, stats.Items)
-		// The items, their stored entries, what each policy admits, their
-		// field values, the next keys of the pass, and the cell dictionary.
-		read := int64(chunk*(3+policies+shelfGuardMaxValues) + dictionary + policies + 64)
+		statements := shelfGuardStatements(policies+declared, dictionary, stats.Items*entries*(1+declared))
+		// The items, their stored entries, what each policy admits (a view's
+		// policy answers for each member), their field values, the next keys
+		// of the pass, and the cell dictionary.
+		read := int64(chunk*(2+entries+policies-views+views*g.picks+declared+shelfGuardMaxValues) + dictionary + policies + 64)
 		switch {
 		case stats.Items > chunk:
 			g.t.Fatalf("step %d evaluated %d items, more than a chunk of %d", out.steps, stats.Items, chunk)
 		case stats.Rewritten > stats.Items:
 			g.t.Fatalf("step %d rewrote %d of %d items", out.steps, stats.Rewritten, stats.Items)
-		case stats.Written > stats.Rewritten*(1+shelfGuardMaxValues) || stats.Deleted > stats.Rewritten*(1+shelfGuardMaxValues):
+		case stats.Written > stats.Rewritten*most || stats.Deleted > stats.Rewritten*most:
 			g.t.Fatalf("step %d wrote %d and deleted %d rows for %d rewritten items, more than %d each",
-				out.steps, stats.Written, stats.Deleted, stats.Rewritten, 1+shelfGuardMaxValues)
+				out.steps, stats.Written, stats.Deleted, stats.Rewritten, most)
 		case stats.Statements > statements:
 			g.t.Fatalf("step %d took %d statements for %d items and %d policies, want at most %d",
 				out.steps, stats.Statements, stats.Items, policies, statements)
@@ -539,7 +583,8 @@ func (g *shelfGuard) byteCeiling(rows shelfGuardRows) int64 {
 
 // The rows an item has in the index, and the rows a change to it writes, are
 // bounded by the item alone: one entry, and one posting for each value on a
-// posting list. Viewers and policies add nothing to either.
+// posting list. Viewers and policies add nothing to either. A collection view
+// adds the same again for each of its members, and nothing for anything else.
 func TestShelfAdmissionRowsPerItemBound(t *testing.T) {
 	g := newShelfGuard(t)
 	const items = 500
@@ -612,7 +657,7 @@ func TestShelfAdmissionRowsPerItemBound(t *testing.T) {
 		t.Fatalf("an item has %d entries, want 1", most)
 	}
 	if most := g.count(`SELECT COALESCE(MAX(n),0) FROM (SELECT COUNT(*) AS n FROM plugin_shelf_posting
-		WHERE library_id=? GROUP BY item_ref) per_item`, shelfGuardLibrary); most > shelfGuardMaxValues {
+		WHERE library_id=? GROUP BY source_ref) per_item`, shelfGuardLibrary); most > shelfGuardMaxValues {
 		t.Fatalf("an item has %d postings, want at most its %d values", most, shelfGuardMaxValues)
 	}
 	t.Logf("25 policies, %d items: %d entries, %d postings (%.2f rows an item), %d cells, %d dictionary rows",
@@ -684,6 +729,61 @@ func TestShelfAdmissionRowsPerItemBound(t *testing.T) {
 		{"strictest policy, newest releases", g.query(viewers[strictest], policies[strictest], "released"), true},
 		{"strictest policy, recently added", g.query(viewers[strictest], policies[strictest], "added"), true},
 	}, 2)
+
+	// A collection view has rows for its members only: an entry each, with
+	// that member's postings. A film the view shows three times, as itself
+	// and as two of its reels, has three entries more. The view's viewers and
+	// policies multiply nothing, like the library's.
+	before := g.rows()
+	g.picks = shelfGuardMaxPicks
+	members := g.collect(func(n int) bool { return n%10 == 0 })
+	for _, v := range []int{0, 1, strictest} {
+		if statements := g.publishView(viewers[v], policies[v]); statements > shelfGuardPublishStatements {
+			t.Fatalf("publishing a collection view ran %d statements, want at most %d", statements, shelfGuardPublishStatements)
+		}
+	}
+	if rows := g.rows(); rows.entries != before.entries || rows.postings != before.postings || rows.policies != 28 {
+		t.Fatalf("publishing a collection view wrote item rows: %+v", rows)
+	}
+	viewed := g.pass()
+	g.drain()
+	g.requireBuilt()
+	g.requireCurrent()
+	films := make([]int, g.items)
+	for n := range films {
+		films[n] = n
+	}
+	g.requireRows(films, members)
+	memberFilms := len(slices.Compact(slices.Clone(members)))
+	if viewed.total.Items != g.items || viewed.total.Rewritten != memberFilms {
+		t.Fatalf("the pass for a collection view visited %d items and rewrote %d, want %d visited and its %d member films rewritten",
+			viewed.total.Items, viewed.total.Rewritten, g.items, memberFilms)
+	}
+	if most := g.count(`SELECT COALESCE(MAX(n),0) FROM (SELECT COUNT(*) AS n FROM plugin_shelf_entry
+		WHERE library_id=? GROUP BY source_ref) per_item`, shelfGuardLibrary); most != 1+shelfGuardMaxPicks {
+		t.Fatalf("an item has %d entries, want %d: its own and one for each of its %d members", most, 1+shelfGuardMaxPicks, shelfGuardMaxPicks)
+	}
+	if most := g.count(`SELECT COALESCE(MAX(n),0) FROM (SELECT COUNT(*) AS n FROM plugin_shelf_posting
+		WHERE library_id=? GROUP BY source_ref) per_item`, shelfGuardLibrary); most > (1+shelfGuardMaxPicks)*shelfGuardMaxValues {
+		t.Fatalf("an item has %d postings, want at most its %d values for each of its %d entries", most, shelfGuardMaxValues, 1+shelfGuardMaxPicks)
+	}
+	// A change to a film the view shows three times rewrites that film's
+	// rows, (1 + members) x (1 + values), and no others.
+	const shown = 120
+	if f := shelfGuardFilmOf(shown); f.reels != shelfGuardMaxPicks-1 || !slices.Contains(members, shown) {
+		t.Fatalf("film %d is not a member with reels", shown)
+	}
+	g.exec("UPDATE plugin_items SET rating=rating+0.25 WHERE item_ref=?", string(shelfGuardRef(shown)))
+	wantRows = (1 + shelfGuardMaxPicks) * (1 + shelfGuardValues(shown))
+	_, stats, _, _ = g.step()
+	if stats.Items != 1 || stats.Rewritten != 1 || stats.Written != wantRows || stats.Deleted != wantRows {
+		t.Fatalf("changing a film with %d members: %+v, want %d rows deleted and %d written", shelfGuardMaxPicks, stats, wantRows, wantRows)
+	}
+	g.requireBuilt()
+	g.requireCurrent()
+	g.requireRows(films, members)
+	t.Logf("a collection view of %d members over %d films: %d entries and %d postings more",
+		len(members), memberFilms, g.rows().entries-before.entries, g.rows().postings-before.postings)
 }
 
 // A backfill is a sequence of bounded steps. One step evaluates at most one
@@ -981,7 +1081,7 @@ func TestShelfAdmissionFirstStartScale(t *testing.T) {
 		}
 		t.Cleanup(func() { db.Close() })
 	}
-	g := openShelfGuard(t, db)
+	g := openShelfGuard(t, db, shelfGuardDecl())
 	g.batch = 1000
 	began := time.Now()
 	g.add(items)

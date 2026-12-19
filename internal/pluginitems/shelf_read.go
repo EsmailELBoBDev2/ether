@@ -271,11 +271,15 @@ func (s *Service) shelfAdmissionForBrowse(ctx context.Context, q BrowseQuery, ra
 			return none, nil
 		}
 		read.index, read.part = entryIndex, part
-	case collection:
-		return none, nil
 	default:
-		read.ord, _ = shelfOrder(col, desc)
-		read.seeks, ok = index.plan.seeks(scope, col, read.ord, func(list shelfList) bool {
+		// A list is named by the order a library keeps it in. A collection
+		// member's rows are in the index that keeps the collection's ties.
+		ord, _ := shelfOrder(col, desc)
+		read.ord = ord
+		if collection {
+			read.ord = shelfCollectionOrd(ord)
+		}
+		read.seeks, ok = index.plan.seeks(scope, col, ord, func(list shelfList) bool {
 			if list.Since > index.built {
 				return false
 			}
@@ -676,9 +680,9 @@ func (p browseQueryPlan) shelfPage(pg bool, cols, where string, args []any, orde
 		sourceArgs := append(slices.Clone(read.viewerArgs), library)
 		switch {
 		case read.seeks != nil && pg:
-			source += " CROSS JOIN LATERAL (SELECT * FROM plugin_shelf_posting WHERE library_id=? AND item_ref=v.item_ref OFFSET 0) a"
+			source += " CROSS JOIN LATERAL (SELECT * FROM plugin_shelf_posting WHERE library_id=? AND source_ref=v.item_ref OFFSET 0) a"
 		case read.seeks != nil:
-			source += " CROSS JOIN plugin_shelf_posting a INDEXED BY plugin_shelf_posting_item ON a.library_id=? AND a.item_ref=v.item_ref"
+			source += " CROSS JOIN plugin_shelf_posting a INDEXED BY plugin_shelf_posting_source ON a.library_id=? AND a.source_ref=v.item_ref"
 		case collection && pg:
 			source += " CROSS JOIN LATERAL (SELECT * FROM plugin_shelf_entry WHERE library_id=? AND source_ref=v.item_ref AND collection_id=? OFFSET 0) a"
 			sourceArgs = append(sourceArgs, p.collectionID)
@@ -719,18 +723,21 @@ func (p browseQueryPlan) shelfPage(pg bool, cols, where string, args []any, orde
 		arms = grouped
 	}
 	merged := strings.Join(arms, " UNION ALL ")
+	// An item with two of the values asked for is on two runs.
+	distinct := ""
+	if len(seeks) > 1 {
+		distinct = "DISTINCT "
+	}
 	if collection {
 		outer := make([]string, len(names))
 		for n, name := range names {
 			outer[n] = "i." + name
 		}
+		if distinct != "" {
+			merged = "SELECT DISTINCT * FROM (" + merged + ") runs"
+		}
 		return "SELECT " + strings.Join(outer, ",") + " FROM (" + merged + ") i ORDER BY i.shelf_order " + dir +
 			", i.shelf_token " + tie + " LIMIT ?", append(params, limit), true
-	}
-	// An item with two of the values asked for is on two runs.
-	distinct := ""
-	if len(seeks) > 1 {
-		distinct = "DISTINCT "
 	}
 	return "SELECT " + distinct + "* FROM (" + merged + ") i ORDER BY " + order + " LIMIT ?", append(params, limit), true
 }

@@ -220,6 +220,18 @@ func shelfOrder(column string, desc bool) (ord int, entry bool) {
 	}
 }
 
+// shelfCollectionOrd is the posting order a collection member's row goes in
+// for a list a library keeps in ord. A collection view breaks ties in the
+// direction of its order, except by release date, so its descending orders
+// are the ascending indexes read backwards.
+func shelfCollectionOrd(ord int) int {
+	switch ord {
+	case 3, 5, 7:
+		return ord - 1
+	}
+	return ord
+}
+
 // shelfOrderKey names the posting column that carries an order.
 func shelfOrderKey(column string) string {
 	switch column {

@@ -213,18 +213,20 @@ type shelfEntryRow struct {
 type shelfPostingRow struct {
 	list, value string
 	ord         int
+	member      string
 	cell        int64
 	released, n int64
 	r           float64
 	t           string
 }
 
+// One member of a collection view: the item or part the view shows, with the
+// order values the view shows it by.
 type shelfMemberRow struct {
-	collection        int64
-	member, level     string
-	released, addedAt int64
-	rating            float64
-	members           []shelfMember
+	collection int64
+	member     string
+	item       shelfItem
+	members    []shelfMember
 }
 
 type shelfStored struct {
@@ -410,7 +412,7 @@ func syncShelfItems(ctx context.Context, tx *sql.Tx, d store.Dialect, st *shelfS
 			band, bandArgs := p.program.labels.projection(d, memberKeySQL(true))
 			where := strings.ReplaceAll(p.program.where, pluginRatingKeySQL("i.seq"), memberKey)
 			args := append(append([]any(nil), bandArgs...), p.collection, st.library, bind)
-			rows, err := w.query("SELECT i.item_ref,r.item_ref,i.level,r.released,r.added_at,r.rating,"+band+
+			rows, err := w.query("SELECT i.item_ref,r.item_ref,i.level,r.released,r.added_at,r.rating,r.sort_title,r.year,r.idx,r.track_order,"+band+
 				" FROM plugin_items i JOIN plugin_collection_items r ON r.source_ref=i.item_ref AND r.live=1 AND r.collection_id=?"+
 				" WHERE i.library_id=? AND i.item_ref IN ("+set+") AND ("+where+")", append(args, p.program.args...)...)
 			if err != nil {
@@ -420,7 +422,8 @@ func syncShelfItems(ctx context.Context, tx *sql.Tx, d store.Dialect, st *shelfS
 				var source string
 				row := shelfMemberRow{collection: p.collection}
 				m := shelfMember{policy: p.id}
-				if err := rows.Scan(&source, &row.member, &row.level, &row.released, &row.addedAt, &row.rating, &m.band); err != nil {
+				if err := rows.Scan(&source, &row.member, &row.item.level, &row.item.released, &row.item.addedAt, &row.item.rating,
+					&row.item.sortTitle, &row.item.year, &row.item.idx, &row.item.trackOrder, &m.band); err != nil {
 					rows.Close()
 					return stats, err
 				}
@@ -441,10 +444,10 @@ func syncShelfItems(ctx context.Context, tx *sql.Tx, d store.Dialect, st *shelfS
 		}
 	}
 
-	// The values and declared filters of the items a library policy admits.
+	// The values and declared filters of the items a policy admits.
 	values := make(map[string][]shelfFieldValue)
 	matched := make(map[string]map[string]bool)
-	if len(admitted) > 0 {
+	if len(admitted) > 0 || len(scoped) > 0 {
 		if fields := st.plan.fields(); len(fields) > 0 {
 			args := []any{bind}
 			for _, field := range fields {
@@ -514,11 +517,12 @@ func syncShelfItems(ctx context.Context, tx *sql.Tx, d store.Dialect, st *shelfS
 			if members := admitted[ref]; len(members) > 0 {
 				cell := st.cell(item.level, members, storedCell(0, ref))
 				entries = append(entries, shelfEntryRow{0, ref, cell, item.released, item.addedAt, item.rating})
-				postings = shelfPostings(st.plan, ref, item, cell, values[ref], matched)
+				postings = shelfPostings(st.plan, ref, item, ref, item, cell, false, values[ref], matched)
 			}
 			for _, row := range scoped[ref] {
-				cell := st.cell(row.level, row.members, storedCell(row.collection, row.member))
-				entries = append(entries, shelfEntryRow{row.collection, row.member, cell, row.released, row.addedAt, row.rating})
+				cell := st.cell(row.item.level, row.members, storedCell(row.collection, row.member))
+				entries = append(entries, shelfEntryRow{row.collection, row.member, cell, row.item.released, row.item.addedAt, row.item.rating})
+				postings = append(postings, shelfPostings(st.plan, ref, item, row.member, row.item, cell, true, values[ref], matched)...)
 			}
 		}
 		if len(entries) == 0 {
@@ -537,7 +541,13 @@ func syncShelfItems(ctx context.Context, tx *sql.Tx, d store.Dialect, st *shelfS
 			if c := strings.Compare(a.list, b.list); c != 0 {
 				return c
 			}
-			return strings.Compare(a.value, b.value)
+			if c := strings.Compare(a.value, b.value); c != 0 {
+				return c
+			}
+			if a.cell != b.cell {
+				return int(min(max(a.cell-b.cell, -1), 1))
+			}
+			return strings.Compare(a.member, b.member)
 		})
 		digest := shelfDigest(entries, postings)
 		if have != nil && have.uniform && have.rows == len(entries) && have.digest == digest {
@@ -551,7 +561,7 @@ func syncShelfItems(ctx context.Context, tx *sql.Tx, d store.Dialect, st *shelfS
 			entryValues = append(entryValues, st.library, ref, e.collection, e.member, e.cell, digest, e.released, e.addedAt, e.rating)
 		}
 		for _, p := range postings {
-			postingValues = append(postingValues, st.library, p.cell, ref, p.list, p.value, p.ord, p.released, p.n, p.r, p.t)
+			postingValues = append(postingValues, st.library, p.cell, ref, p.member, p.list, p.value, p.ord, p.released, p.n, p.r, p.t)
 		}
 	}
 	stats.Rewritten = len(changed)
@@ -559,7 +569,7 @@ func syncShelfItems(ctx context.Context, tx *sql.Tx, d store.Dialect, st *shelfS
 		clearedSet, clearedBind := memberRefSource(pg, cleared)
 		for _, statement := range []string{
 			"DELETE FROM plugin_shelf_entry WHERE library_id=? AND source_ref IN (" + clearedSet + ")",
-			"DELETE FROM plugin_shelf_posting WHERE library_id=? AND item_ref IN (" + clearedSet + ")",
+			"DELETE FROM plugin_shelf_posting WHERE library_id=? AND source_ref IN (" + clearedSet + ")",
 		} {
 			n, err := w.exec(statement, st.library, clearedBind)
 			if err != nil {
@@ -588,7 +598,7 @@ func syncShelfItems(ctx context.Context, tx *sql.Tx, d store.Dialect, st *shelfS
 	if err := w.insert("plugin_shelf_entry", "library_id,source_ref,collection_id,item_ref,cell,digest,released,added_at,rating", 9, entryValues); err != nil {
 		return stats, err
 	}
-	if err := w.insert("plugin_shelf_posting", "library_id,cell,item_ref,list,value,ord,released,n,r,t", 10, postingValues); err != nil {
+	if err := w.insert("plugin_shelf_posting", "library_id,cell,source_ref,item_ref,list,value,ord,released,n,r,t", 11, postingValues); err != nil {
 		return stats, err
 	}
 	return stats, nil
@@ -602,32 +612,40 @@ func closeRows(rows *sql.Rows) error {
 	return err
 }
 
-// shelfPostings lists the posting rows of one admitted item: one per value
-// or bucket on each facet list, and one on each declared list it matches.
-func shelfPostings(plan shelfPlan, ref string, item shelfItem, cell int64, values []shelfFieldValue, matched map[string]map[string]bool) []shelfPostingRow {
+// shelfPostings lists the posting rows of one entry: one per value or bucket
+// on each facet list, and one on each declared list its item matches.
+//
+// ref and item are the catalogue item: a filter reads its values, so they
+// decide the lists and the buckets. member and shown are what the entry
+// shows and the values it is ordered by: the item itself in its library, and
+// the item or one of its parts in a collection view.
+func shelfPostings(plan shelfPlan, ref string, item shelfItem, member string, shown shelfItem, cell int64, collection bool, values []shelfFieldValue, matched map[string]map[string]bool) []shelfPostingRow {
 	var out []shelfPostingRow
 	for _, list := range plan.Lists {
 		if !slices.Contains(list.Levels, item.level) {
 			continue
 		}
-		row := shelfPostingRow{list: list.Key, ord: list.Ord, cell: cell, released: item.released}
+		row := shelfPostingRow{list: list.Key, ord: list.Ord, member: member, cell: cell, released: shown.released}
+		if collection {
+			row.ord = shelfCollectionOrd(list.Ord)
+		}
 		if list.Source == "" {
 			if list.Predicate != "" && !matched[list.Key][ref] {
 				continue
 			}
 			switch list.Column {
 			case "added_at":
-				row.n = item.addedAt
+				row.n = shown.addedAt
 			case "year":
-				row.n = item.year
+				row.n = shown.year
 			case "idx":
-				row.n = item.idx
+				row.n = shown.idx
 			case "rating":
-				row.r = item.rating
+				row.r = shown.rating
 			case "sort_title":
-				row.t = item.sortTitle
+				row.t = shown.sortTitle
 			case "track_order":
-				row.t = item.trackOrder
+				row.t = shown.trackOrder
 			}
 			out = append(out, row)
 			continue
@@ -682,7 +700,7 @@ func shelfDigest(entries []shelfEntryRow, postings []shelfPostingRow) int64 {
 		fmt.Fprintf(h, "e\x00%d\x00%s\x00%d\x00%d\x00%d\x00%x\n", e.collection, e.member, e.cell, e.released, e.addedAt, math.Float64bits(e.rating))
 	}
 	for _, p := range postings {
-		fmt.Fprintf(h, "p\x00%s\x00%s\x00%d\x00%d\x00%d\x00%d\x00%x\x00%s\n", p.list, p.value, p.ord, p.cell, p.released, p.n, math.Float64bits(p.r), p.t)
+		fmt.Fprintf(h, "p\x00%s\x00%s\x00%s\x00%d\x00%d\x00%d\x00%d\x00%x\x00%s\n", p.member, p.list, p.value, p.ord, p.cell, p.released, p.n, math.Float64bits(p.r), p.t)
 	}
 	return int64(binary.BigEndian.Uint64(h.Sum(nil)[:8]))
 }

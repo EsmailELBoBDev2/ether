@@ -14,11 +14,12 @@ import (
 // this order" from an index instead of evaluating the viewer's policy on
 // every row it passes.
 //
-// An admitted item has one entry row. The entry's cell names the exact set
-// of (policy, label band) that admit the item at its level, so an item's rows
-// do not multiply with viewers or policies: a policy reads the cells that
-// contain it, one index range per cell. Posting rows carry the same cell for
-// the declared shelf orders and facet values an entry order cannot seek.
+// An admitted item has one entry row, and one more for each collection view
+// it is a member of. The entry's cell names the exact set of (policy, label
+// band) that admit it at its level, so an item's rows do not multiply with
+// viewers or policies: a policy reads the cells that contain it, one index
+// range per cell. Each entry has posting rows with the same cell for the
+// declared shelf orders and facet values an entry order cannot seek.
 //
 // Everything here is derived. Rows are written by the transaction that
 // changed an item, or by online work in bounded chunks; never by a migration,
@@ -39,6 +40,10 @@ const (
 
 // The key every arm seeks after (library, cell, list, value), per order
 // shape. A posting row is in exactly one of these indexes.
+//
+// A library breaks ties by item, ascending. A collection view breaks them in
+// the direction of its order, except by release date, so its descending
+// orders are the ascending indexes read backwards (shelfCollectionOrd).
 var shelfPostingOrders = []string{
 	"released DESC,item_ref",
 	"released,item_ref",
@@ -189,11 +194,11 @@ CREATE INDEX IF NOT EXISTS plugin_shelf_entry_rating ON plugin_shelf_entry(libra
 CREATE INDEX IF NOT EXISTS plugin_shelf_entry_scope_added ON plugin_shelf_entry(library_id,cell,added_at,item_ref,released) WHERE collection_id>0;
 CREATE INDEX IF NOT EXISTS plugin_shelf_entry_scope_rating ON plugin_shelf_entry(library_id,cell,rating,item_ref,released) WHERE collection_id>0;
 CREATE TABLE IF NOT EXISTS plugin_shelf_posting (
-	library_id BIGINT NOT NULL, cell BIGINT NOT NULL, item_ref ` + ref + ` NOT NULL,
+	library_id BIGINT NOT NULL, cell BIGINT NOT NULL, source_ref ` + ref + ` NOT NULL, item_ref ` + ref + ` NOT NULL,
 	list TEXT NOT NULL, value TEXT NOT NULL, ord INTEGER NOT NULL,
 	released BIGINT NOT NULL, n BIGINT NOT NULL, r DOUBLE PRECISION NOT NULL, t ` + ref + ` NOT NULL
 );
-CREATE INDEX IF NOT EXISTS plugin_shelf_posting_item ON plugin_shelf_posting(library_id,item_ref);
+CREATE INDEX IF NOT EXISTS plugin_shelf_posting_source ON plugin_shelf_posting(library_id,source_ref);
 `)
 	for ord, key := range shelfPostingOrders {
 		fmt.Fprintf(&b, "CREATE INDEX IF NOT EXISTS %s ON plugin_shelf_posting(library_id,cell,list,%s,%s) WHERE ord=%d;\n",

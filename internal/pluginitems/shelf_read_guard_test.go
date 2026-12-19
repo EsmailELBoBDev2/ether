@@ -46,10 +46,15 @@ func shelfGuardIndexed(stats *store.QueryStats) bool {
 	})
 }
 
+// shelfGuardIDs names what a page shows: a film, or one reel of a film that
+// a collection view picked on its own.
 func shelfGuardIDs(items []core.KindItem) []string {
 	ids := make([]string, len(items))
 	for i, item := range items {
 		ids[i] = item.ID
+		if at := strings.Index(item.Title, " reel "); at >= 0 {
+			ids[i] += item.Title[at:]
+		}
 	}
 	return ids
 }
@@ -297,11 +302,19 @@ func (g *shelfGuard) requireWalk(name string, statement shelfGuardStatement, ind
 	}
 }
 
-// admitted lists the items a plan's complete predicate keeps.
+// admitted lists the items, or the members of a collection view, that a
+// plan's complete predicate keeps.
 func (g *shelfGuard) admitted(plan browseQueryPlan) map[string]bool {
 	g.t.Helper()
 	where, args := plan.fullWhereAndArgs()
-	rows, err := g.db.QueryContext(g.ctx, "SELECT i.item_ref FROM plugin_items i WHERE "+where, args...)
+	query := "SELECT i.item_ref FROM plugin_items i WHERE " + where
+	if plan.collectionID > 0 {
+		// A collection view's predicate reads the member row as well.
+		scope, bind := collectionPredicate(plan.collectionID, plan.libraryID)
+		query = "SELECT r.item_ref FROM " + collectionIndexSource(g.d == store.Postgres, "") + " WHERE " + scope + " AND " + plan.baseWhere
+		args = append(bind, plan.baseArgs...)
+	}
+	rows, err := g.db.QueryContext(g.ctx, query, args...)
 	if err != nil {
 		g.t.Fatal(err)
 	}
@@ -426,6 +439,7 @@ func (g *shelfGuard) mutate() {
 		default:
 			f.released += 40 * shelfGuardDay
 		}
+		f.year += 3
 		f.score++
 		changed = append(changed, g.item(n, f))
 	}
@@ -531,23 +545,9 @@ func TestShelfAdmissionMatchesExactPredicate(t *testing.T) {
 func TestShelfAdmissionCollectionReadPlan(t *testing.T) {
 	g := newShelfGuard(t)
 	const items = 600
-	const collection, view = int64(97), core.LibraryID(72)
+	g.picks = shelfGuardMaxPicks
 	g.add(items)
-	var members []core.ItemRef
-	for n := 0; n < items; n += 3 {
-		members = append(members, shelfGuardRef(n))
-	}
-	tx, err := g.db.BeginTx(g.ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	if err := g.s.ReplaceCollectionItemsTx(g.ctx, tx, collection, members); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
+	members := g.collect(func(n int) bool { return n%3 == 0 })
 
 	viewers := []struct {
 		name   string
@@ -560,35 +560,29 @@ func TestShelfAdmissionCollectionReadPlan(t *testing.T) {
 		{name: "rating cap", policy: libraryfilter.PluginTitlePolicy{RatingCap: "PG-13"}, arms: 1},
 		{name: "every title", arms: 2},
 	}
-	query := func(viewer int, sort string) BrowseQuery {
-		rank := g.rank(viewers[viewer].id, viewers[viewer].policy)
-		return BrowseQuery{
-			LibraryID: shelfGuardLibrary, CollectionID: collection, ViewerID: viewers[viewer].id, AnyLevel: true, Sort: sort,
-			Limit: shelfGuardPage, NoTotal: true, MaxContentRating: viewers[viewer].policy.RatingCap, ShelfPolicy: &rank,
-		}
-	}
 	for i := range viewers {
 		viewers[i].id = g.viewer()
 		g.publish(viewers[i].id, viewers[i].policy)
-		rank := g.rank(viewers[i].id, viewers[i].policy)
-		rank.CollectionID = collection
-		if err := g.s.PublishShelfAdmission(g.ctx, viewers[i].id, shelfGuardLibrary, view, rank); err != nil {
-			t.Fatal(err)
-		}
+		g.publishView(viewers[i].id, viewers[i].policy)
 	}
 	g.pass()
 	g.drain()
 	g.requireBuilt()
 	g.requireCurrent()
 
-	// A member has one entry more than its item, in a cell of its own.
-	rows := g.rows()
-	if want := int64(items + len(members)); rows.entries != want || rows.policies != 4 || rows.cells != 4 {
-		t.Fatalf("%+v, want %d entries for %d items and %d members, in 4 cells of 4 policies", rows, want, items, len(members))
+	// A member has an entry of its own, in a cell of the view, whether it is
+	// a film or one reel of a film.
+	films := make([]int, items)
+	for n := range films {
+		films[n] = n
+	}
+	g.requireRows(films, members)
+	if rows := g.rows(); rows.policies != 4 || rows.cells != 4 {
+		t.Fatalf("%+v, want 4 cells of 4 policies", rows)
 	}
 	if most := g.count(`SELECT COALESCE(MAX(n),0) FROM (SELECT COUNT(*) AS n FROM plugin_shelf_entry
-		WHERE library_id=? GROUP BY source_ref) per_item`, shelfGuardLibrary); most != 2 {
-		t.Fatalf("an item has %d entries, want 2: its own and its membership", most)
+		WHERE library_id=? GROUP BY source_ref) per_item`, shelfGuardLibrary); most != 1+shelfGuardMaxPicks {
+		t.Fatalf("an item has %d entries, want %d: its own, its membership and one for each of its reels", most, 1+shelfGuardMaxPicks)
 	}
 
 	orders := []struct{ sort, index string }{
@@ -599,10 +593,10 @@ func TestShelfAdmissionCollectionReadPlan(t *testing.T) {
 		{"released", "plugin_shelf_entry_released"},
 	}
 	var shapes []shelfGuardShape
-	for v, viewer := range viewers {
+	for _, viewer := range viewers {
 		for _, order := range orders {
 			name := viewer.name + ", " + order.sort
-			first := query(v, order.sort)
+			first := g.viewQuery(viewer.id, viewer.policy, order.sort)
 			shapes = append(shapes, shelfGuardShape{name, first, true})
 			page, err := g.s.Browse(g.ctx, first)
 			if err != nil || len(page.Items) != shelfGuardPage || page.NextCursor == "" {
@@ -624,7 +618,11 @@ func TestShelfAdmissionCollectionReadPlan(t *testing.T) {
 			}
 		}
 	}
-	g.requireSameAsExact(shapes, 3)
+	shown := g.requireSameAsExact(shapes, 20)
+	// Every member is on the view's pages, the reels among them.
+	if every := shown[len(orders)]; len(every) != len(members) || !slices.ContainsFunc(every, func(id string) bool { return strings.Contains(id, " reel ") }) {
+		t.Fatalf("%s shows %d members, want all %d with their reels", shapes[len(orders)].name, len(every), len(members))
+	}
 }
 
 // A shelf with a facet filter reads the facet's posting run, in the order of

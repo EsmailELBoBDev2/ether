@@ -1207,14 +1207,17 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 				}
 			}
 			if singleDetail && withVariants && !pin.frozen && !stoppedMenu &&
-				(clientcaps.AndroidMobile(caps) || strings.EqualFold(pr.Product, "Plex Web")) &&
 				slices.ContainsFunc(versions, func(v frontend.ReleaseVariant) bool {
 					return placeholderSlot(v) || v.Availability == ""
 				}) {
 				// File-check detail requests can hold earlier Media indices.
-				// Refresh unfilled selectors and readiness in place.
+				// Refresh unfilled selectors and readiness in place for every
+				// client, and append slots the refill has since published.
+				// Existing rows keep their identities and positions; a frozen
+				// (playing) menu above is never extended.
 				latest, err := source.VersionSlots(vctx, req, frontend.MaxVariants, true)
 				if err == nil {
+					versions = slices.Clone(versions)
 					for i, prior := range versions {
 						if j := slices.IndexFunc(latest, func(v frontend.ReleaseVariant) bool {
 							return versionIdentity(v) == versionIdentity(prior)
@@ -1226,6 +1229,38 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 								versions[i].Availability = next.Availability
 							}
 						}
+					}
+					for _, next := range latest {
+						if next.Auto || slices.ContainsFunc(versions, func(v frontend.ReleaseVariant) bool {
+							return versionIdentity(v) == versionIdentity(next)
+						}) {
+							continue
+						}
+						versions = append(versions, next)
+					}
+				}
+			}
+			if singleDetail && withVariants && !pin.frozen && !stoppedMenu && ps == nil &&
+				!slices.ContainsFunc(versions, func(v frontend.ReleaseVariant) bool { return isReleaseChoice(v.ID) }) {
+				// The first render may have pinned the menu before the search
+				// refill published any release choices. Merge them on the
+				// reopen instead of serving the cold menu until the pin
+				// expires. Menus that already carry choices keep their exact
+				// issued rows and order.
+				merged := s.appendReleaseChoices(vctx, pr, t, req, versions)
+				if len(merged) != len(versions) {
+					versions = orderPlexVersionMenu(merged)
+				} else if slices.ContainsFunc(merged, func(v frontend.ReleaseVariant) bool { return isReleaseChoice(v.ID) }) {
+					versions = merged
+				} else if pr.detailRefillRequested {
+					var placeholders []string
+					for _, v := range versions {
+						if placeholderSlot(v) {
+							placeholders = append(placeholders, v.ID)
+						}
+					}
+					if len(placeholders) > 0 {
+						s.watchVariantMenu(pr, req, placeholders...)
 					}
 				}
 			}

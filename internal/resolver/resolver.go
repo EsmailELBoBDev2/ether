@@ -3648,7 +3648,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		return cached
 	}
 	usableCache := func(entry searchCacheEntry, ok bool) bool {
-		if !ok || (refill && entry.emptyFromSharedSearch()) {
+		if !ok || (refill && (entry.incomplete || entry.emptyFromSharedSearch())) {
 			return false
 		}
 		if !entry.incomplete || core.CachedIndexerSearch(ctx) {

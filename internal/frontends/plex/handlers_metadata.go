@@ -458,7 +458,11 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 				variants := s.svc().variants
 				policy, _ := variants.(frontend.VersionDiscoveryPolicy)
 				pr.versionDiscoveryOnPlay = policy != nil && policy.VersionDiscoveryOnPlay(ctx, pr.User, t)
-				if !pageHandled && !playProbed && !s.isExpKindKey(t.Key) && !pr.versionDiscoveryOnPlay {
+				// A title-page open is the same real detail use as any other
+				// detail read: it may refill the version search. Lean
+				// refreshes of an already-open page (pageHandled without
+				// pageOpen) still start no search or warm-up.
+				if (!pageHandled || pageOpen) && !playProbed && !s.isExpKindKey(t.Key) && !pr.versionDiscoveryOnPlay {
 					if pr.User != nil && s.detailSearchAllowed(pr) && !s.detailBurst(pr, t.Key) && variants != nil {
 						// Repeated metadata fetches while the same page is being
 						// watched must not retry a failed search on every fetch.
@@ -471,7 +475,8 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 							pr.detailRefill = variants.RefillSearchCache(t)
 						}
 					}
-					warmDetail = true
+					// Title-page opens warm through their own lookup.
+					warmDetail = !pageHandled
 				}
 			}
 			// Live session intent (#32): a single-item detail open.

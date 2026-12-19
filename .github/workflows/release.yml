@@ -892,7 +892,7 @@ jobs:
             same "ether in ether_${VERSION}_${os}_${arch}.tar.gz" "$(sha "$dir/x/ether")" "$want"
             if [ "$os" = linux ]; then
               got=$(dpkg-deb --fsys-tarfile "$dir/release/ether_${VERSION}_linux_${arch}.deb" |
-                tar -xO --wildcards '*usr/lib/ether/ether' | sha256sum | cut -d' ' -f1)
+                tar -xO ./usr/lib/ether/ether | sha256sum | cut -d' ' -f1)
               same "ether in ether_${VERSION}_linux_${arch}.deb" "$got" "$want"
             fi
           done

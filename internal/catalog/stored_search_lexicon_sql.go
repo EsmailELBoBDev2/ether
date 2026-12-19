@@ -167,8 +167,8 @@ DROP TRIGGER IF EXISTS catalog_search_postings_insert;
 
 func sqliteLexiconTempTriggers() string {
 	// All repairs consume the same durable work record. The app consumes
-	// it inside the triggering write; stock SQLite leaves it for a later
-	// search. No trigger depends on the firing order of sibling triggers.
+	// it inside the triggering write; stock SQLite leaves it for the next
+	// Ether database open. No trigger depends on sibling trigger order.
 	const consume = `
  DELETE FROM catalog_search_pending WHERE kind=NEW.kind AND key=NEW.key;
 END;

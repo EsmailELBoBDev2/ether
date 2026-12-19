@@ -411,9 +411,6 @@ func (c *Catalog) storedPostingArms(ctx context.Context, query searchQuery, type
 	if len(kinds) == 0 || query.join == "" {
 		return nil, nil
 	}
-	if err := c.repairSQLiteStoredLexicon(ctx); err != nil {
-		return nil, err
-	}
 	kindSQL := strings.Join(kinds, ",")
 	var arms []storedPostingArm
 	add := func(gram string, tier int, nameRank core.TitleNameRank, where string, args ...any) {

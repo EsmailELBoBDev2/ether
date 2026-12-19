@@ -149,25 +149,7 @@ func newEtheLab(t *testing.T, resumed bool, remembered string, n int) *etheLab {
 		if ps.Resolution.Release.ID != remembered {
 			t.Fatalf("seed release = %s", ps.Resolution.Release.ID)
 		}
-		// A clean local shutdown/reopen preserves the resume row and probe, not caches.
-		x.f.srv.Close()
-		closeErr := x.mgr.Close()
-		x.rs.Close()
-		x.db.Close()
-		if closeErr != nil {
-			t.Fatalf("close playback before restart: %v", closeErr)
-		}
-		x.db, err = store.Open(context.Background(), x.dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		x.f = newFixture(func(d *testServerDeps) {
-			setDepsConfig(d, func() config.Config { return x.cfg })
-			d.DisableEnrichment = true
-		})
-		x.f.catalog.titles[x.title.Key] = x.title
-		x.f.state.set(ownerUser.ID, core.WatchStatus{Key: x.title.Key, ViewOffset: 10 * time.Minute})
-		x.start(t)
+		x.restart(t)
 	}
 	x.idx.searches.Store(0)
 	x.idx.fetches.Store(0)
@@ -181,6 +163,32 @@ func newEtheLab(t *testing.T, resumed bool, remembered string, n int) *etheLab {
 	})
 	return x
 }
+// restart is a clean local shutdown and reopen: it preserves the database
+// (the resume row, the probe, the issued Part numbers), not the caches. The
+// search cache starts empty.
+func (x *etheLab) restart(t *testing.T) {
+	t.Helper()
+	x.f.srv.Close()
+	closeErr := x.mgr.Close()
+	x.rs.Close()
+	x.db.Close()
+	if closeErr != nil {
+		t.Fatalf("close playback before restart: %v", closeErr)
+	}
+	var err error
+	x.db, err = store.Open(context.Background(), x.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.f = newFixture(func(d *testServerDeps) {
+		setDepsConfig(d, func() config.Config { return x.cfg })
+		d.DisableEnrichment = true
+	})
+	x.f.catalog.titles[x.title.Key] = x.title
+	x.f.state.set(ownerUser.ID, core.WatchStatus{Key: x.title.Key, ViewOffset: 10 * time.Minute})
+	x.start(t)
+}
+
 func (x *etheLab) start(t *testing.T) {
 	t.Helper()
 	// A nil resolver DB ensures there are no owner pins or remembered candidates.
@@ -482,5 +490,74 @@ func TestResumedDetailRefillFailureKeepsMedia(t *testing.T) {
 				t.Fatalf("detail refill searches=%d descriptor fetches=%d, want 1 and 0", x.idx.searches.Load(), x.idx.fetches.Load())
 			}
 		})
+	}
+}
+
+// A Media id or Part key, once issued for a file, never names another file:
+// not after the search refills the menu, not between a cold and a warm read,
+// and not across a restart. The lab saw the same ids name different files
+// across those renders (1.7 GB, then 1.8 GB behind one Media id).
+func TestPlexMediaIDsKeepTheirFileAcrossRefillsAndRestarts(t *testing.T) {
+	x := newEtheLab(t, true, "offline-1", 3)
+	type row struct {
+		media int64
+		part  string
+		file  string
+	}
+	ik := playIdentityKey{ownerUser.ID, "client-1", x.title.Key}
+	render := func(label string) []row {
+		t.Helper()
+		media := x.detail(t, label)
+		issued := x.f.srv.playIDs.pinned(ik, false, fixedNow).variants
+		if len(issued) != len(media) {
+			t.Fatalf("%s: issued %d rows for %d Media", label, len(issued), len(media))
+		}
+		out := make([]row, len(media))
+		for i, m := range media {
+			part := m["Part"].([]any)[0].(map[string]any)
+			out[i] = row{media: int64(m["id"].(float64)), part: part["key"].(string), file: issued[i].Release.ID}
+			if i == 0 {
+				continue
+			}
+			// The server resolves the Part back to the same file.
+			key, release, ok := x.f.srv.partTitle(int64(part["id"].(float64)))
+			if !ok || key != x.title.Key || strings.TrimPrefix(release, releaseChoicePrefix) != issued[i].Release.ID {
+				t.Fatalf("%s: Part %v of row %d resolves to %q, the row lists %s", label, part["id"], i, release, issued[i].Release.ID)
+			}
+		}
+		return out
+	}
+	files := map[int64]string{}
+	parts := map[string]string{}
+	check := func(label string, rows []row) {
+		t.Helper()
+		for i, r := range rows[1:] {
+			if f, ok := files[r.media]; ok && f != r.file {
+				t.Fatalf("%s: Media %d (position %d) names %s, earlier %s", label, r.media, i+1, r.file, f)
+			}
+			if f, ok := parts[r.part]; ok && f != r.file {
+				t.Fatalf("%s: Part %s (position %d) names %s, earlier %s", label, r.part, i+1, r.file, f)
+			}
+			files[r.media], parts[r.part] = r.file, r.file
+		}
+	}
+	// After the restart in newEtheLab the search cache is empty: a cold read.
+	cold := render("cold after restart")
+	check("cold after restart", cold)
+	waitResumeRefill(t, x.scheduledRefill(t))
+	warm := render("after the search refill")
+	check("after the search refill", warm)
+	x.restart(t)
+	again := render("cold after a second restart")
+	check("cold after a second restart", again)
+	for _, rows := range [][]row{warm, again} {
+		if len(rows) != len(cold) {
+			t.Fatalf("the list changed length: cold %+v, later %+v", cold, rows)
+		}
+		for i := range cold {
+			if rows[i] != cold[i] {
+				t.Fatalf("position %d was %+v, later %+v", i, cold[i], rows[i])
+			}
+		}
 	}
 }

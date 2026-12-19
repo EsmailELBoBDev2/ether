@@ -442,7 +442,10 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		coldWebOffer := plexWeb && (playbackFacts.Estimated || !playbackFacts.HasPlayableMedia())
 		webPickerOnly := webCopyOnly && streams && !v.Auto && id != selected &&
 			(coldWebOffer || v.Availability == frontend.VersionUnavailable)
-		manualOffer := listedChoice || (!v.Auto && id != selected && (coldWebOffer || (appleTV && v.AboveProfileLimit) ||
+		// A row for Auto's file plays what Auto plays, so it is never a
+		// manual-only offer once that file's facts are known.
+		autoFacts := autoFileRow(v) && !playbackFacts.Estimated && playbackFacts.HasPlayableMedia()
+		manualOffer := listedChoice || (!v.Auto && id != selected && !autoFacts && (coldWebOffer || (appleTV && v.AboveProfileLimit) ||
 			(!htmlTV && manualOnlyOffer(v, playbackFacts))))
 		mobileManual := mobileAutoOnly && !v.Auto
 		manualOffer = manualOffer || mobileManual

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -400,5 +401,156 @@ func TestConfiguredRowIDsFollowTheirFile(t *testing.T) {
 	listed[1] = row("b")
 	if got, ok := filePartRow(listed, "a"); ok {
 		t.Fatalf("after a refill the Part for file a finds %+v; it must open file a, not the row", got)
+	}
+}
+
+// resumeMenu is a positional menu source whose Auto presents a chosen file.
+type resumeMenu struct {
+	testEditions
+	plan    func() []core.ReleaseVariant
+	choices []core.ReleaseVariant
+}
+
+func (v *resumeMenu) VersionSlots(context.Context, core.ResolveRequest, int, bool) ([]core.ReleaseVariant, error) {
+	return v.plan(), nil
+}
+
+func (v *resumeMenu) ReleaseChoices(context.Context, core.ResolveRequest, bool) ([]core.ReleaseVariant, error) {
+	return slices.Clone(v.choices), nil
+}
+
+func (v *resumeMenu) CheckReleaseChoice(context.Context, core.ResolveRequest, core.Release, core.MediaInfo) error {
+	return nil
+}
+
+func (v *resumeMenu) LookupReleaseChoice(_ context.Context, _ core.RatingKey, id string) (core.Release, bool) {
+	for _, c := range v.choices {
+		if c.Release.ID == id {
+			return c.Release, true
+		}
+	}
+	return core.Release{}, false
+}
+
+// Plex Web resumes a title on the Media index it kept when that Media is
+// fully described, and otherwise picks the highest-bitrate fully described
+// Media. A viewer who picked exact row k (release B) and watched it must
+// resume on B: Auto then presents B, and row k (the same file) is described
+// as fully as Auto, while the anchor A (a larger file) keeps its row last.
+func TestPlexWebResumesAnExactPickOnItsOwnRow(t *testing.T) {
+	f, _ := newVariantPlaybackFixture(t)
+	const alt = core.VersionSelectorPrefix + "eyJrIjoiYWx0ZXJuYXRpdmUifQ"
+	file := func(id string, kbps int) core.ReleaseVariant {
+		v := mkVariant(id, id, "", false, 1080, "h264", "eac3", false, kbps)
+		v.Release = core.Release{ID: id, Name: "Fight.Club.1999.1080p.BluRay.x264-" + id, Size: int64(kbps) << 20, Info: core.ReleaseInfo{Height: 1080, Source: core.SourceBluRay}}
+		v.Availability = core.VersionFetch
+		return v
+	}
+	anchor, other, picked, extra := file("A", 20000), file("C", 15000), file("B", 6000), file("D", 5000)
+	probed := sampleInfo
+	probed.Estimated = false
+	autoOn := func(rel core.ReleaseVariant) core.ReleaseVariant {
+		a := rel
+		a.ID, a.Auto, a.Label, a.MenuAnchor, a.Info = core.KindAutoVersionID, true, "Auto", anchor.Release.ID, probed
+		return a
+	}
+	configured := other
+	configured.ID = alt
+	configured.Info.Estimated = false
+	exact := func(v core.ReleaseVariant) core.ReleaseVariant {
+		c := v
+		c.Info.Estimated = true
+		return c
+	}
+	menu := &resumeMenu{testEditions: testEditions{src: f.resolver}}
+	menu.choices = []core.ReleaseVariant{exact(anchor), exact(picked), exact(extra)}
+	menu.plan = func() []core.ReleaseVariant { return []core.ReleaseVariant{autoOn(anchor), configured} }
+	f.srv.setVariants(menu)
+	f.srv.setTestPolicy(testReleaseChoicePolicy{})
+	path := "/library/metadata/" + fightClub.Key.String()
+	headers := []string{"X-Plex-Product", "Plex Web", "X-Plex-Client-Identifier", "web-1", "Accept", "application/json"}
+	type media struct {
+		id        int64
+		bitrate   float64
+		described bool
+	}
+	// read decodes the detail's Media list: a Media is fully described when
+	// it carries a video codec and its Part lists streams.
+	read := func() []media {
+		t.Helper()
+		w := f.get(t, path, headers...)
+		var body struct {
+			MediaContainer struct {
+				Metadata []struct {
+					Media []map[string]any `json:"Media"`
+				} `json:"Metadata"`
+			} `json:"MediaContainer"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusOK || len(body.MediaContainer.Metadata) != 1 {
+			t.Fatalf("detail: %d %v %s", w.Code, err, w.Body)
+		}
+		var out []media
+		for _, m := range body.MediaContainer.Metadata[0].Media {
+			var row media
+			row.id, _ = strconv.ParseInt(fmt.Sprint(m["id"]), 10, 64)
+			if f, ok := m["id"].(float64); ok {
+				row.id = int64(f)
+			}
+			row.bitrate, _ = m["bitrate"].(float64)
+			parts, _ := m["Part"].([]any)
+			if codec, _ := m["videoCodec"].(string); codec != "" && len(parts) == 1 {
+				streams, _ := parts[0].(map[string]any)["Stream"].([]any)
+				row.described = len(streams) > 0
+			}
+			out = append(out, row)
+		}
+		return out
+	}
+	before := read()
+	ik := playIdentityKey{userID: ownerUser.ID, clientID: "web-1", key: fightClub.Key}
+	issued := f.srv.playIDs.pinned(ik, false, f.srv.now()).variants
+	k := slices.IndexFunc(issued, func(v core.ReleaseVariant) bool { return v.Release.ID == picked.Release.ID })
+	if k <= 0 || len(before) != len(issued) {
+		t.Fatalf("the first list has no row for B: %+v", issued)
+	}
+	keptMedia := before[k].id
+
+	// B played past the threshold: the resolver presents it on Auto, keeps it
+	// listed, and lists the anchor on its own row at the end.
+	pickedChoice := exact(picked)
+	pickedChoice.AlwaysListed = true
+	menu.choices = []core.ReleaseVariant{exact(anchor), pickedChoice, exact(extra)}
+	anchorRow := anchor
+	anchorRow.MenuAnchor, anchorRow.Info.Estimated = anchor.Release.ID, false
+	menu.plan = func() []core.ReleaseVariant {
+		a := autoOn(picked)
+		a.Remembered = true
+		return []core.ReleaseVariant{a, configured, anchorRow}
+	}
+	f.srv.playIDs = newPlayIdentities() // a new page load: no issued list to reuse
+	after := read()
+	issued = f.srv.playIDs.pinned(ik, false, f.srv.now()).variants
+	if len(after) != len(issued) || k >= len(after) || after[k].id != keptMedia || issued[k].Release.ID != picked.Release.ID {
+		t.Fatalf("row %d no longer names B with Media %d: %+v", k, keptMedia, issued)
+	}
+	// Plex Web's choice: the kept index if it is fully described, else the
+	// highest-bitrate fully described Media.
+	choose := func(list []media, kept int) int {
+		if kept >= 0 && kept < len(list) && list[kept].described {
+			return kept
+		}
+		best := -1
+		for i, m := range list {
+			if m.described && (best < 0 || m.bitrate > list[best].bitrate) {
+				best = i
+			}
+		}
+		return best
+	}
+	if got := choose(after, k); got != k || issued[got].Release.ID != picked.Release.ID {
+		t.Fatalf("Plex Web resumes Media %d (%s), want row %d (B): %+v", got, issued[max(got, 0)].Release.ID, k, after)
+	}
+	if last := issued[len(issued)-1]; !quality.MenuAnchorRow(last) || last.Release.ID != anchor.Release.ID {
+		t.Fatalf("the anchor row %+v: want it last", last)
 	}
 }

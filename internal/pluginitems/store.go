@@ -371,10 +371,14 @@ func (s *Service) upsertKindLocked(ctx context.Context, pluginID string, library
 		// A pending version marks unfinished work, including when this
 		// registration resumes the same declaration after a restart.
 		scheduleReindex = ftsVer < currentFTSVersion
+		resetCursor := 0
+		if resetReindexCursor {
+			resetCursor = 1
+		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE plugin_kinds SET library_id = ?, decl = ?, decl_hash = ?, schema_version = ?, fts_version = ?,
-				reindex_after_ref = CASE WHEN ? THEN '' ELSE reindex_after_ref END WHERE plugin_id = ? AND kind_key = ?`,
-			int64(libraryID), string(declJSON), declHash, schemaVer, ftsVer, resetReindexCursor, pluginID, decl.Key); err != nil {
+				reindex_after_ref = CASE WHEN ? <> 0 THEN '' ELSE reindex_after_ref END WHERE plugin_id = ? AND kind_key = ?`,
+			int64(libraryID), string(declJSON), declHash, schemaVer, ftsVer, resetCursor, pluginID, decl.Key); err != nil {
 			return KindRecord{}, err
 		}
 		if len(lostLeafLevels) > 0 && !rebuilt {

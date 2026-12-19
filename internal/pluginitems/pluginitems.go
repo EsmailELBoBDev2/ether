@@ -29,11 +29,23 @@ const reindexCursorMigrationVersion = 88
 
 var pluginItemsRestoreGen atomic.Uint64
 
+func addReindexCursorColumn(dialect store.Dialect) func(context.Context, *sql.Tx) error {
+	return func(ctx context.Context, tx *sql.Tx) error {
+		if hasColumnTx(ctx, tx, dialect, "plugin_kinds", "reindex_after_ref") {
+			return nil
+		}
+		_, err := tx.ExecContext(ctx, `ALTER TABLE plugin_kinds ADD COLUMN reindex_after_ref TEXT NOT NULL DEFAULT ''`)
+		return err
+	}
+}
+
 func init() {
 	store.Register("pluginitems", 26, `ALTER TABLE plugin_sync_state ADD COLUMN failure_json TEXT NOT NULL DEFAULT '';`)
 	store.Register("pluginitems", 27, `SELECT 1;`)
 	store.Register("pluginitems", 75, `ALTER TABLE plugin_resolutions ADD COLUMN winner_generation TEXT NOT NULL DEFAULT '';`)
-	store.Register("pluginitems", reindexCursorMigrationVersion, `ALTER TABLE plugin_kinds ADD COLUMN reindex_after_ref TEXT NOT NULL DEFAULT '';`)
+	store.Register("pluginitems", reindexCursorMigrationVersion, "SELECT 1;")
+	store.RegisterSQLiteApply("pluginitems", reindexCursorMigrationVersion, addReindexCursorColumn(store.SQLite))
+	store.RegisterPostgresApply("pluginitems", reindexCursorMigrationVersion, addReindexCursorColumn(store.Postgres))
 	store.Register("pluginitems", 31, `
 CREATE TABLE IF NOT EXISTS plugin_catalogue_revision (
     id INTEGER PRIMARY KEY CHECK (id = 1),

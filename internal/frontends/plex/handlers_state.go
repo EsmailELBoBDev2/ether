@@ -432,7 +432,10 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 			if te, ok := s.activeTranscodeForClient(user.ID, pr.ClientID, pr.SessionID, key, e.transcodeID); ok {
 				nextTranscodeID = te.id
 			}
-			wasAway := frontend.PausedSessionAway(e.state, e.lastActionAt, now)
+			prevKey, prevState, prevTranscodeID := e.key, e.state, e.transcodeID
+			// Away as of the previous report: the threshold is crossed by the
+			// passage of time between reports, not by this report itself.
+			wasAway := frontend.PausedSessionAway(e.state, e.lastActionAt, e.updatedAt)
 			acted := frontend.ViewerReportIsAction(e.state, !e.updatedAt.IsZero() && e.key == key, e.offset, state, offset, fresh || e.key != key)
 			if e.key != key {
 				e.startedAt = now
@@ -453,7 +456,7 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 			e.updatedAt = now
 			isAway := frontend.PausedSessionAway(e.state, e.lastActionAt, now)
 			becameAway = !wasAway && isAway
-			changed = fresh || e.key != key || e.state != state || e.transcodeID != nextTranscodeID || wasAway != isAway
+			changed = fresh || prevKey != key || prevState != state || prevTranscodeID != nextTranscodeID || wasAway != isAway
 		})
 		if frontend.PausedSessionAway(e.state, e.lastActionAt, now) || s.isAwaySessionEntry(e, now) {
 			s.releaseAwayPlexTranscodes(e, tids)

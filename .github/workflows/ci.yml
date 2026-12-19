@@ -702,19 +702,40 @@ jobs:
         include:
           # Each app shard has its own PostgreSQL service and keeps the
           # 20-minute package cap. These filters also partition app subpackages.
-          # The migration matrix is covered by app-p.
+          # The candidate migration matrix has two shards of its own below.
           - package: app
             shard: app-1
             run: '^Test[A-F]'
           - package: app
             shard: app-2
             run: '^Test[G-O]'
+            skip: '^TestOnline'
+          # The Prism tests and the candidate migration matrix took the P
+          # shard past its 20-minute cap in run 50509069510 (the matrix alone
+          # ran 12 minutes). Give the matrix two shards of its own.
           - package: app
             shard: app-p
             run: '^TestP'
+            skip: '^TestPrismUpgradeCandidateMigrationFailures$'
+          - package: app
+            shard: app-migrations
+            run: '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^[a-m]'
+          - package: app
+            shard: app-migrations-2
+            run: '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^[n-z]'
+          # The upgrade guardrails seed a library at two scales and replay the
+          # upgrade on each; with them app-3 hit its cap in runs 50495855140
+          # and 50509069510. They run on their own runner, and Q-S on another.
+          - package: app
+            shard: app-upgrade
+            run: '^Test(Upgrade|Online)'
+          - package: app
+            shard: app-3-qs
+            run: '^Test[Q-S]'
           - package: app
             shard: app-3
-            run: '^Test[^A-P]'
+            run: '^Test[^A-S]'
+            skip: '^TestUpgrade'
           # Live TV combines real broadcast runs with fresh PostgreSQL schemas
           # for database fixtures. Give each half its own package budget.
           - package: livetv
@@ -796,8 +817,9 @@ jobs:
           ETHER_TEST_POSTGRES: postgres://ether:ether@127.0.0.1:5432/ether?sslmode=disable
           PACKAGE: ${{ matrix.package }}
           RUN: ${{ matrix.run }}
+          SKIP: ${{ matrix.skip }}
         shell: bash
-        run: bash scripts/ci/checks.sh run go test -count=1 -timeout 20m ${RUN:+-run "$RUN"} "./internal/$PACKAGE/..."
+        run: bash scripts/ci/checks.sh run go test -count=1 -timeout 20m ${RUN:+-run "$RUN"} ${SKIP:+-skip "$SKIP"} "./internal/$PACKAGE/..."
       - name: Summarize test failures
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         shell: bash

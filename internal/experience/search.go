@@ -413,10 +413,11 @@ func (s Search) findTitles(ctx context.Context, viewer *core.User, query string,
 			return titleRead{items, err}
 		})
 	}
-	local := frontend.ReadSearchResult(ctx, catalogue)
+	local, localErr := frontend.AwaitSearchRead(ctx, catalogue)
 	var credited titleRead
+	var creditedErr error
 	if people != nil {
-		credited = frontend.ReadSearchResult(ctx, people)
+		credited, creditedErr = frontend.AwaitSearchRead(ctx, people)
 		if titleWindowCoversWeakPeople(local.items, want) {
 			credited.items = slices.DeleteFunc(slices.Clone(credited.items), func(t core.Title) bool {
 				return t.SearchScore < PersonMatchScore
@@ -428,16 +429,8 @@ func (s Search) findTitles(ctx context.Context, viewer *core.User, query string,
 		catalog.RankTitleNames(query, items)
 	}
 	if len(items) == 0 {
-		// An abandoned or failed local read is an error, never an empty
-		// result: ReadSearchResult returns the zero read when ctx ends
-		// before the catalogue answers.
-		if local.err != nil {
-			return nil, local.err
-		}
-		if credited.err != nil {
-			return nil, credited.err
-		}
-		if err := ctx.Err(); err != nil {
+		// An incomplete or failed read is not evidence that nothing matches.
+		if err := cmp.Or(local.err, credited.err, localErr, creditedErr, ctx.Err()); err != nil {
 			return nil, err
 		}
 	}

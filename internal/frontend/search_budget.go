@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -26,28 +27,45 @@ func StartSearchRead[T any](ctx context.Context, run func(context.Context) T) <-
 	out := make(chan T, 1)
 	finish := perftrace.BeginBackgroundWork(ctx)
 	go func() {
+		// A callback can exit the goroutine without returning (runtime.Goexit).
+		// Signal completion even then so a reader with no deadline can leave.
+		defer close(out)
 		defer finish()
 		out <- run(ctx)
 	}()
 	return out
 }
 
-// ReadSearchResult keeps a completed result even when the deadline and its
-// arrival are observed in the same turn.
+// ReadSearchResult reads an optional result, returning the zero value if the
+// source did not deliver one.
 func ReadSearchResult[T any](ctx context.Context, source <-chan T) T {
+	result, _ := AwaitSearchRead(ctx, source)
+	return result
+}
+
+var errIncompleteSearchRead = errors.New("search read ended without a result")
+
+// AwaitSearchRead distinguishes an absent result from a completed empty one.
+// Prefer a delivered result even when cancellation is observed at the same time.
+func AwaitSearchRead[T any](ctx context.Context, source <-chan T) (T, error) {
+	var result T
+	var ok bool
 	select {
-	case result := <-source:
-		return result
+	case result, ok = <-source:
 	case <-ctx.Done():
 		select {
-		case result := <-source:
-			return result
+		case result, ok = <-source:
 		default:
-			core.SearchPendingFrom(ctx).Mark()
-			var zero T
-			return zero
 		}
 	}
+	if ok {
+		return result, nil
+	}
+	if err := ctx.Err(); err != nil {
+		core.SearchPendingFrom(ctx).Mark()
+		return result, err
+	}
+	return result, errIncompleteSearchRead
 }
 
 type searchTitleCheckKey struct{}

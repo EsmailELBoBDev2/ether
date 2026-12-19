@@ -644,7 +644,7 @@ func applyCompactPlexVersionMenu(pr *Request, key frontend.RatingKey, media []mo
 			// Web can show the tier in the title without using it for playback.
 			m.VideoResolution = ""
 		}
-		if v.Availability == "" && v.Release.GrantedLocalFile() {
+		if (v.Availability == "" || v.Availability == frontend.VersionFetch) && v.Release.GrantedLocalFile() {
 			v.Availability = frontend.VersionInstant
 		}
 		if !webPicker && m.Bitrate <= 0 {

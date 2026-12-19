@@ -69,10 +69,18 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		}
 		if labels {
 			versions = s.presentResolvedAuto(ctx, req, versions)
-			versions = labelEditionAuto(versions)
-			if !s.resolverCfg().OneVersionPerResolution {
-				versions = dedupeVersionSlots(versions)
+			if req.Client.Protocol == "plex" {
+				for j := range versions {
+					v := &versions[j]
+					if v.Release.ID != "" && !strings.HasPrefix(v.Release.ID, core.VersionSelectorPrefix) {
+						v.Availability, v.AvailabilityNote = s.promotePlexVaultAvailability(req, v.Release, v.Availability, v.AvailabilityNote)
+					}
+				}
+				if !s.resolverCfg().OneVersionPerResolution {
+					versions = dedupeVersionSlots(versions)
+				}
 			}
+			versions = labelEditionAuto(versions)
 		} else {
 			versions = limitVersions(versions, limit)
 		}
@@ -148,7 +156,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 				for _, r := range s.nativeLocalFilesFor(ctx, req) {
 					results = withRelease(results, r)
 				}
-				if (req.Client.Protocol == "vela" || req.Client.Protocol == "plex") && !req.Client.Download {
+				if req.Client.Protocol == "plex" && !req.Client.Download {
 					results = s.withVaultVersionSources(ctx, req.Title, results)
 				}
 				// A remembered or played source can be ranked even if the
@@ -198,8 +206,8 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 			v := &versions[j]
 			if v.Release.Protocol == core.ProtocolTorrent || v.DiscFormat != "" {
 				v.Availability, v.AvailabilityNote = s.classifyVariantAvailability(ctx, req.Title.Key, v.Release, false, true)
-			} else if v.Availability == core.VersionFetch && v.Release.Protocol == core.ProtocolUsenet && vault.KeyOf(v.Release) != "" && !s.VersionSourceUnavailable(req.Title.Key, v.Release) {
-				v.Availability, v.AvailabilityNote = core.VersionCached, ""
+			} else if req.Client.Protocol == "plex" {
+				v.Availability, v.AvailabilityNote = s.promotePlexVaultAvailability(req, v.Release, v.Availability, v.AvailabilityNote)
 			}
 		}
 		if req.Client.Protocol == "plex" {
@@ -686,6 +694,9 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 			}
 			v.Pinned = hasOwnerPin && !placeholder && r.ID == ownerPin.Release.ID && (!ownerPin.Fallback || i == 0)
 			v.Availability, v.AvailabilityNote = s.classifyVariantAvailability(ctx, req.Title.Key, r, placeholder, searchWarm)
+			if !placeholder {
+				v.Availability, v.AvailabilityNote = s.promotePlexVaultAvailability(req, r, v.Availability, v.AvailabilityNote)
+			}
 		}
 		out = append(out, v)
 	}
@@ -741,12 +752,31 @@ func variantAvailabilityRank(a core.VersionAvailability) int {
 	}
 }
 
+func (s *Service) promotePlexVaultAvailability(req core.ResolveRequest, rel core.Release, availability core.VersionAvailability, note string) (core.VersionAvailability, string) {
+	if req.Client.Protocol == "plex" && availability == core.VersionFetch &&
+		rel.Protocol == core.ProtocolUsenet && vault.KeyOf(rel) != "" &&
+		req.Title != nil && !s.VersionSourceUnavailable(req.Title.Key, rel) {
+		return core.VersionCached, ""
+	}
+	return availability, note
+}
+
+func sameVersionSlotRole(a, b core.ReleaseVariant) bool {
+	return a.DiscFormat == b.DiscFormat &&
+		a.EditionSlot == b.EditionSlot &&
+		(a.ID == core.VersionCopySelector) == (b.ID == core.VersionCopySelector) &&
+		(a.ID == core.MoreVersionsSelector) == (b.ID == core.MoreVersionsSelector) &&
+		core.VersionSlotLanguage(a.ID) == core.VersionSlotLanguage(b.ID) &&
+		a.Release.SelectedFileScope() == b.Release.SelectedFileScope()
+}
+
 func dedupeVersionSlots(in []core.ReleaseVariant) []core.ReleaseVariant {
 	out := in[:0]
 	for _, v := range in {
 		if v.Release.ID != "" && !strings.HasPrefix(v.Release.ID, core.VersionSelectorPrefix) {
 			at := slices.IndexFunc(out, func(prior core.ReleaseVariant) bool {
 				return prior.Release.ID != "" && !strings.HasPrefix(prior.Release.ID, core.VersionSelectorPrefix) &&
+					sameVersionSlotRole(prior, v) &&
 					sameReleaseFile(prior.Release, v.Release)
 			})
 			if at >= 0 {

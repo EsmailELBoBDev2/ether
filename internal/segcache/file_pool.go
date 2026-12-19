@@ -111,8 +111,7 @@ func (c *Cache) TrimDiskSpace(remote bool) error {
 	files := owner.files
 	owner.mu.Unlock()
 	if files == nil {
-		owner.evict()
-		return nil
+		return owner.trimFloor()
 	}
 	return owner.trimFiles(files, roomPolicy{staging: true, disk: limit})
 }
@@ -247,11 +246,11 @@ func (c *Cache) evictSegmentsBefore(need int64, cutoff time.Time, admission bool
 			c.evictMu.Lock()
 		}
 		defer c.evictMu.Unlock()
-		return c.evictLocalTarget(false, need, cutoff)
+		return c.evictLocalTarget(false, false, need, cutoff)
 	}
 	var freed int64
 	for freed < need {
-		more, n, err := c.shared.evictTarget("", false, false, need-freed, cutoff, false)
+		more, n, err := c.shared.evictTarget("", false, false, false, need-freed, cutoff, false)
 		freed += n
 		if err != nil || !more {
 			return freed, err

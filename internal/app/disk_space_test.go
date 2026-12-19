@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/segcache"
 )
@@ -21,28 +21,10 @@ func TestDiskProblemsSeparateReclaimableCacheAndDataPressure(t *testing.T) {
 	if err := cache.Put("release", 0, make([]byte, 100)); err != nil {
 		t.Fatal(err)
 	}
-	a.cache = cache
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		cache.RunAccounting(ctx)
-	}()
-	defer func() { cancel(); <-done }()
-
-	deadline := time.After(2 * time.Second)
-	tick := time.NewTicker(time.Millisecond)
-	defer tick.Stop()
-	for {
-		if _, err := cache.SegmentDiskSpace(false); err == nil {
-			break
-		}
-		select {
-		case <-tick.C:
-		case <-deadline:
-			t.Fatal("segment accounting did not finish")
-		}
+	if err := cache.Account(context.Background()); err != nil {
+		t.Fatal(err)
 	}
+	a.cache = cache
 
 	h := a.ensureSystemEvents()
 	free := int64(150)
@@ -74,4 +56,47 @@ func TestDiskProblemsSeparateReclaimableCacheAndDataPressure(t *testing.T) {
 	check(true, false)
 	offline = true
 	check(false, false) // Volume reachability has its own Problem.
+}
+
+func TestCheckDiskSpaceReclaimsFreshWithinFloorWindow(t *testing.T) {
+	a, _ := newSystemEventsTestApp(t)
+	a.opts.DataDir = t.TempDir()
+	cache, err := segcache.Open(filepath.Join(a.opts.DataDir, "cache"), 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cache.Close() })
+	for i := 0; i < 3; i++ {
+		if err := cache.Put("release", i, make([]byte, 1000)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := cache.Account(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	a.cache = cache
+
+	const total = int64(10000) // floor: 500 bytes
+	var other atomic.Int64
+	disk := func() (int64, int64, error) {
+		used, _ := cache.Usage()
+		return total, total - other.Load() - used, nil
+	}
+	// Prime a healthy reading on the cache immediately before the volume fills.
+	cache.SetDiskUsage(disk)
+	other.Store(6700) // 10000 - 6700 - 3000 = 300 free (200 short of the 500-byte floor)
+
+	h := a.ensureSystemEvents()
+	h.diskFunc = func(string) (int64, int64, error) { return disk() }
+	a.checkDiskSpace()
+
+	if used, _ := cache.Usage(); used != 2000 {
+		t.Fatalf("cache usage after detector trim = %d, want 2000", used)
+	}
+	if _, free, _ := disk(); free != 1300 {
+		t.Fatalf("free bytes after detector trim = %d, want 1300", free)
+	}
+	if h.diskLow["data"] || h.diskLow["cache"] {
+		t.Fatalf("unexpected disk problem after reclamation: %v", h.diskLow)
+	}
 }

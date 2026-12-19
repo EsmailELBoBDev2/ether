@@ -90,11 +90,11 @@ func (c *Cache) FreeFloor() (floor, free int64) {
 }
 
 // floorCap returns the usage cap the floor imposes, measuring the volume at
-// most every floorStatEvery; ok is false while the floor is off or the volume
-// cannot be measured. used reads the usage the cap is expressed in (the
-// local index, or the shared pool plus bytes still being unlinked). Callers
-// hold evictMu.
-func (c *Cache) floorCap(used func() (int64, error)) (int64, bool) {
+// most every floorStatEvery unless force is true; ok is false while the floor
+// is off or the volume cannot be measured. used reads the usage the cap is
+// expressed in (the local index, or the shared pool plus bytes still being
+// unlinked). Callers hold evictMu.
+func (c *Cache) floorCap(used func() (int64, error), force bool) (int64, bool) {
 	c.floorMu.Lock()
 	defer c.floorMu.Unlock()
 	if c.diskFn == nil {
@@ -107,7 +107,7 @@ func (c *Cache) floorCap(used func() (int64, error)) (int64, bool) {
 		return 0, false
 	}
 	now := c.now()
-	if c.floor.ok && now.Sub(c.floor.at) < floorStatEvery && !now.Before(c.floor.at) {
+	if !force && c.floor.ok && now.Sub(c.floor.at) < floorStatEvery && !now.Before(c.floor.at) {
 		return c.floor.cap, true
 	}
 	u, uerr := used()
@@ -138,6 +138,22 @@ func (c *Cache) floorCap(used func() (int64, error)) (int64, bool) {
 	c.floorAtNs = now.UnixNano()
 	c.mu.Unlock()
 	return c.floor.cap, true
+}
+
+func (c *Cache) trimFloor() error {
+	if c.shared != nil {
+		if c.shared.smb != nil {
+			if fallback := c.shared.localFallback(); fallback != nil {
+				return fallback.trimFloor()
+			}
+			return nil
+		}
+		return c.shared.trimFloor()
+	}
+	c.evictMu.Lock()
+	defer c.evictMu.Unlock()
+	_, err := c.evictLocalTarget(false, true, -1, time.Time{})
+	return err
 }
 
 // localUsed is the local index's usage plus any dropped bytes still awaiting

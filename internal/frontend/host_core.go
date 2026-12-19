@@ -378,6 +378,13 @@ func IsExplicitVersionSlotSelector(selector string) bool {
 	return core.IsExplicitVersionSlotSelector(selector)
 }
 
+// IsSameQualityAlternative reports whether selector denotes a configured
+// fallback copy without a named resolution tier.
+func IsSameQualityAlternative(selector string) bool {
+	slot, ok := core.ParseVersionSlotSelector(selector)
+	return ok && slot.Kind == "alternative"
+}
+
 const (
 	IndexerPurposePlayback = core.IndexerPurposePlayback
 	IndexerPurposeDetail   = core.IndexerPurposeDetail

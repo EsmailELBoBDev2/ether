@@ -385,6 +385,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			v.Info, firstPlaceholderIndex = catalogueDetailEstimate(t, v.Info, v.Release.Info)
 		}
 		raw := v.Info
+		unbound := unboundPlexAlternative(v)
 		file := libpath.DistinctMediaFile(displayPartFile(t, library, v), usedFiles)
 		if !streams && !mobileSummary && v.Info.Estimated {
 			// Older estimates may carry a planning rate without marking it
@@ -405,8 +406,12 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			}
 		}
 		externalFacts := v.Info
-		if webPickerOnly {
+		if unbound {
 			v.Info = frontend.MediaInfo{Estimated: true, Duration: v.Info.Duration}
+		} else if webPickerOnly {
+			// A concrete manual offer still has a source rate even when
+			// Web must not use its stream and container facts for Auto.
+			v.Info = frontend.MediaInfo{Estimated: true, Duration: v.Info.Duration, BitrateKbps: v.Info.BitrateKbps}
 		} else if manualOffer && !mobileFacts {
 			// The display projection already removes planning rates. Keep
 			// any independently known source rate on the picker row.
@@ -422,7 +427,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		if externalFacts.ExternalProbe {
 			m.Part[0].Size = externalFacts.FileSize
 		}
-		if !listedChoice && !plexWeb && streams && !batchDetail && pr.versionItemKey == t.Key && !v.Auto && m.VideoResolution == "" {
+		if !unbound && !listedChoice && !plexWeb && streams && !batchDetail && pr.versionItemKey == t.Key && !v.Auto && m.VideoResolution == "" {
 			// A named slot needs a resolution for the picker subtitle even
 			// when its dimensions and streams are withheld until admission.
 			if video := claimed.Video(); video != nil {
@@ -448,7 +453,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			}
 			m.Part[0].Bitrate = m.Bitrate
 		}
-		if webPickerOnly || mobileManual || listedChoice && !mobileFacts {
+		if unbound || webPickerOnly || mobileManual || listedChoice && !mobileFacts {
 			// buildMedia supplies a default MKV container, even for an
 			// empty estimate. A manual offer must leave it unset.
 			m.Container = ""
@@ -462,7 +467,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 				m.Part[0].Key = s.playIDs.partKey(ik, m.ID, m.Part[0].Key, now)
 			}
 		}
-		if mobileFacts || streams && externalFacts.ExternalProbe || !listedChoice && (streams || !v.Info.Estimated && (playedSlot || probedAuto)) {
+		if !unbound && (mobileFacts || streams && externalFacts.ExternalProbe || !listedChoice && (streams || !v.Info.Estimated && (playedSlot || probedAuto))) {
 			facts := v.Info
 			if externalFacts.ExternalProbe {
 				facts = variantInfoForClient(externalFacts, caps)
@@ -606,6 +611,10 @@ type compactPlexMenuEntry struct {
 	labelResolutionOnly bool
 }
 
+func unboundPlexAlternative(v frontend.ReleaseVariant) bool {
+	return frontend.IsSameQualityAlternative(v.ID) && placeholderSlot(v) && v.Release.Info.Height == 0
+}
+
 func applyCompactPlexVersionMenu(pr *Request, key frontend.RatingKey, media []model.Media, entries []compactPlexMenuEntry) {
 	if len(entries) == 0 || len(media) < len(entries) {
 		return
@@ -621,6 +630,10 @@ func applyCompactPlexVersionMenu(pr *Request, key frontend.RatingKey, media []mo
 	for i, entry := range entries {
 		m := &media[i]
 		v := entry.variant
+		if unboundPlexAlternative(v) {
+			rows[i] = quality.VersionMenuRow{Variant: v}
+			continue
+		}
 		resolution := ""
 		if video := v.Info.Video(); !v.Info.Estimated && video != nil {
 			resolution = videoResolution(video.Width, video.Height)

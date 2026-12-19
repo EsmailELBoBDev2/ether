@@ -129,6 +129,10 @@ type Options struct {
 	PersistSearch        func(context.Context, *core.Title, []core.Release) error
 	Invalidated          func(context.Context, string)
 	PinVisibilityChanged func()
+
+	// SavedVersionCandidates reads verified or provider-cached descriptors locally.
+	SavedVersionCandidates func(context.Context, *core.Title) []core.Release
+
 	// PinsChanged is called when the set of torrents preferred pin upkeep
 	// checks (UpkeepHash of each pin) gains or loses a hash, after the
 	// change is stored: a preferred torrent pin added, replaced or removed
@@ -456,6 +460,9 @@ type Service struct {
 	invalidated          func(context.Context, string)
 	pinVisibilityChanged func()
 	pinsChanged          func()
+
+	savedVersionCandidates func(context.Context, *core.Title) []core.Release
+
 	// pinRecovery holds the pin reads that failed and wait for the one
 	// recovery in flight (recoverPins).
 	pinRecovery pinRecovery
@@ -612,7 +619,7 @@ var _ core.Resolver = (*Service)(nil)
 // then skipped); db may be nil (state then lives in memory).
 func New(indexer core.Indexer, health core.HealthChecker, db *sql.DB, cfg config.Config, opts Options) *Service {
 	s := &Service{vault: opts.Vault, verifier: opts.Verifier, providerScope: opts.ProviderScope, deadHereKey: opts.DeadHereKey, forgetRejected: opts.ForgetRejected, releaseTitleIDs: opts.ReleaseTitleIDs, verifyTitleIDs: opts.VerifyTitleIDs, episodeNumbering: opts.EpisodeNumbering, episodeCrosswalk: opts.EpisodeCrosswalk, seasonSplits: opts.SeasonSplits, localSeasonSplit: opts.LocalSeasonSplit, episodeIdentity: opts.EpisodeIdentity, broadcastEpisodes: opts.BroadcastEpisodes, specialTitles: opts.SpecialTitles, seriesNamesake: opts.SeriesNamesake, seriesYearConflict: opts.SeriesYearConflict, animeCour: opts.AnimeCour, libProfiles: opts.LibraryProfiles, searchObserved: opts.SearchObserved, persistSearch: opts.PersistSearch, discovered: opts.Discovered, offlineLocalFile: opts.OfflineLocalFile, observed: opts.Observed, beginObservation: opts.BeginObservation, invalidated: opts.Invalidated, usenetServing: opts.UsenetServing,
-		movieTitleConflict: opts.MovieTitleConflict, beginNZBOpening: opts.BeginNZBOpening,
+		movieTitleConflict: opts.MovieTitleConflict, beginNZBOpening: opts.BeginNZBOpening, savedVersionCandidates: opts.SavedVersionCandidates,
 		indexer: indexer, health: health, db: db, releaseHealth: opts.ReleaseHealth,
 		bad: map[string]badMark{}, badContent: map[string]badMark{},
 		contentByRelease: map[string]contentLink{}, failedGrabs: map[string]failedGrabMark{},
@@ -3670,14 +3677,11 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		return cached
 	}
 	usableCache := func(entry searchCacheEntry, ok bool) bool {
-		if !ok || (refill && (entry.incomplete || entry.emptyFromSharedSearch())) {
+		if !ok || ((refill || core.CompleteDetailSearch(ctx)) && !entry.completeForVersionSlots()) {
 			return false
 		}
 		if !entry.incomplete || core.CachedIndexerSearch(ctx) {
 			return true
-		}
-		if core.CompleteDetailSearch(ctx) {
-			return false
 		}
 		if entry.incompleteScope != "" && (early == nil || entry.incompleteScope != early.shareKey) {
 			return false

@@ -37,6 +37,9 @@ func (s *Service) TitlePageCopies(ctx context.Context, req core.ResolveRequest, 
 		rows, _, _ = s.searchCached(ctx, search, false)
 		rows = s.withVaultVersionSources(ctx, title, rows)
 	}
+	for _, r := range s.savedPlexVersionSources(ctx, req) {
+		rows = withRelease(rows, r)
+	}
 	pinID := ""
 	if pin, ok := s.PinFor(title.Key); ok {
 		rows = withRelease(rows, pin.Release)
@@ -84,7 +87,7 @@ func (s *Service) searchTitlePage(ctx context.Context, req *core.SearchRequest) 
 		return nil
 	}
 	*req = s.explicitNumberedRequest(ctx, *req)
-	if entry, ok := s.searchEntryFor(*req); ok {
+	if entry, ok := s.searchEntryFor(*req); ok && entry.completeForVersionSlots() {
 		*req = withSearchEnrichment(*req, entry.req)
 		return slices.Clone(entry.results)
 	}

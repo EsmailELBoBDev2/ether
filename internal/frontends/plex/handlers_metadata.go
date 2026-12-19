@@ -450,11 +450,10 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 				if reqCtx.Err() != nil {
 					return
 				}
-				// Version discovery belongs to the open detail page, not to
-				// admission of the independent playback warm-up. Start it first
-				// so a warm-up that needs a search can join the same work.
-				// Plugin items resolve through their plugin rather than the
-				// built-in catalogue search cache or detail prewarmer.
+				// Native page opens use the debounced title-page lookup below.
+				// Lean reads of an open page render local slots without starting
+				// any work. The legacy detail path keeps its cache-only refill
+				// and lets its independent warm-up join it.
 				variants := s.svc().variants
 				policy, _ := variants.(frontend.VersionDiscoveryPolicy)
 				pr.versionDiscoveryOnPlay = policy != nil && policy.VersionDiscoveryOnPlay(ctx, pr.User, t)
@@ -513,7 +512,15 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 				// A live invalidation can cause a lean re-fetch of the open item.
 				// It can read the page's facts without scheduling another search.
 				s.projectTitlePageFacts(pr, t, &md)
-				lookupPage = titlePage != nil && !pr.detailTracksKnown
+				if titlePage != nil && !pr.versionDiscoveryOnPlay {
+					if s.cfg().Resolver.SearchAllOnTitleOpen {
+						// Known Auto tracks do not mean the version list is
+						// filled. Honor the opt-in on a real page open.
+						lookupPage = s.detailSearchAllowed(pr) && !s.detailBurst(pr, t.Key)
+					} else {
+						lookupPage = !pr.detailTracksKnown
+					}
+				}
 			}
 			s.projectMetadataLocks(ctx, pr, t.Key, &md)
 			if warmDetail && (!pr.detailTracksKnown || pr.detailTracksExternal) {

@@ -1102,7 +1102,8 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 		if source, ok := s.svc().variants.(frontend.VersionSlots); ok {
 			if title, err := s.metadataTitle(ctx, pr, key); err == nil && title != nil {
 				req := frontend.ResolveRequest{Title: title, User: pr.User, Client: caps}
-				if versions, err := source.VersionSlots(frontend.WithLocalResponse(ctx), req, frontend.MaxVariants, true); err == nil {
+				local := frontend.WithColdDetail(frontend.WithLocalResponse(ctx), key)
+				if versions, err := source.VersionSlots(local, req, frontend.MaxVariants, true); err == nil {
 					for _, version := range versions {
 						if !version.Auto && versionIdentity(version) == selector {
 							offer, issued = version, true

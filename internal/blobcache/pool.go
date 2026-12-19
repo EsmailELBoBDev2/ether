@@ -34,7 +34,36 @@ type FileInfo struct {
 	Retained   bool
 }
 
+func (c *Cache) isClosed() bool {
+	c.mu.Lock()
+	closed := c.closed
+	c.mu.Unlock()
+	return closed
+}
+
+func (c *Cache) openAllocationFileLocked() (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(c.dir, ".allocation.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	c.allocationFile = f
+	return f, nil
+}
+
+func (c *Cache) dropAllocationFileLocked(f *os.File) {
+	_ = f.Close()
+	if c.allocationFile == f {
+		c.allocationFile = nil
+	}
+}
+
 func (c *Cache) lockPool(ctx context.Context) (func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if !c.options.Unified && !c.options.Shared {
 		return func() {}, nil
 	}
@@ -47,17 +76,41 @@ func (c *Cache) lockPool(ctx context.Context) (func(), error) {
 	if !c.options.Shared {
 		return c.poolMu.Unlock, nil
 	}
-	f, err := os.OpenFile(filepath.Join(c.dir, ".allocation.lock"), os.O_RDWR, 0)
-	if err != nil {
+	if c.isClosed() {
 		c.poolMu.Unlock()
-		return nil, err
+		return nil, ErrClosed
 	}
+	f := c.allocationFile
+	fresh := false
+	if f == nil {
+		var err error
+		f, err = c.openAllocationFileLocked()
+		if err != nil {
+			c.poolMu.Unlock()
+			return nil, err
+		}
+		fresh = true
+	}
+	var err error
 	for {
 		ok, e := tryFileLock(f, true)
 		if ok {
 			break
 		}
 		if e != nil {
+			if !errors.Is(e, context.Canceled) && !errors.Is(e, context.DeadlineExceeded) {
+				c.dropAllocationFileLocked(f)
+				if !fresh && !c.isClosed() {
+					var openErr error
+					f, openErr = c.openAllocationFileLocked()
+					if openErr != nil {
+						err = openErr
+						break
+					}
+					fresh = true
+					continue
+				}
+			}
 			err = e
 			break
 		}
@@ -71,13 +124,23 @@ func (c *Cache) lockPool(ctx context.Context) (func(), error) {
 		}
 	}
 
-	if err == nil && c.options.CheckVolume != nil {
-		err = c.options.CheckVolume()
-	}
-	unlock := func() { f.Close(); c.poolMu.Unlock() }
 	if err != nil {
-		unlock()
+		c.poolMu.Unlock()
 		return nil, err
+	}
+	unlock := func() {
+		if err := unlockFile(f); err != nil {
+			// Close releases the kernel lock even when explicit unlock fails.
+			c.dropAllocationFileLocked(f)
+			c.logger.Error("unlock media allocation", "err", err)
+		}
+		c.poolMu.Unlock()
+	}
+	if c.options.CheckVolume != nil {
+		if err := c.options.CheckVolume(); err != nil {
+			unlock()
+			return nil, err
+		}
 	}
 	return unlock, nil
 }
@@ -280,6 +343,16 @@ func (n *Namespace) lease(kind, id string, exclusive bool) (*os.File, error) {
 		err = ErrFileInUse
 	}
 	return nil, err
+}
+
+func (n *Namespace) releaseLeaseLocked(kind, id string, lease *os.File) {
+	if lease == nil {
+		return
+	}
+	_ = lease.Close()
+	if !n.remoteBusy(kind, id) {
+		_ = os.Remove(n.leasePath(kind, id))
+	}
 }
 
 // ErrFileInUse indicates an active reader or writer protects the requested entry.

@@ -73,6 +73,10 @@ FOR EACH ROW EXECUTE FUNCTION plugin_sync_title_genres();`)
 	// two indexes over the existing genres follow in pages after the server
 	// listens; until then a reader folds an unfolded genre itself
 	// (store.FoldShadowInSQL), so it matches the same rows throughout.
+	store.RegisterSQLiteSchemaChanges(foldMigration, 1, `
+CREATE INDEX IF NOT EXISTS plugin_title_genres_folded ON plugin_title_genres(genre_fold,item_ref) WHERE genre_fold IS NOT NULL;
+CREATE INDEX IF NOT EXISTS plugin_title_genres_unfolded ON plugin_title_genres(item_ref,genre) WHERE genre_fold IS NULL AND `+nonASCII+`;
+DROP INDEX IF EXISTS plugin_title_genres_unicode;`)
 	store.RegisterSQLiteChunks(foldMigration, 1, func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
 		const built = "indexes"
 		switch cursor {

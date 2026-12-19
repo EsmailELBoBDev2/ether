@@ -84,6 +84,7 @@ CREATE TABLE availability_hidden (
 ) WITHOUT ROWID;`)
 		return err
 	})
+	store.RegisterSQLiteSchemaChanges("availability_hidden_slim", 1, `DROP TABLE availability_hidden;`)
 	store.RegisterDialect("availability_hidden_slim", 1, store.Postgres, `DELETE FROM availability_hidden_current; DELETE FROM availability_hidden;`)
 
 	// Interval membership: a key is hidden in snapshot N iff
@@ -117,6 +118,10 @@ CREATE TABLE availability_hidden_retired (
 ) WITHOUT ROWID;`)
 		return err
 	})
+	store.RegisterSQLiteSchemaChanges("availability_hidden_intervals", 1, `
+DROP TABLE availability_hidden;
+CREATE INDEX availability_hidden_toseq ON availability_hidden(kind,to_seq,rating_key);
+DROP TABLE availability_hidden_current;`)
 	store.RegisterDialect("availability_hidden_intervals", 1, store.Postgres, `
 CREATE TABLE availability_hidden_new (
  kind TEXT NOT NULL, rating_key BIGINT NOT NULL, from_seq BIGINT NOT NULL,

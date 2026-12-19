@@ -815,6 +815,7 @@ func TestPrepareFileRoomRunsOutsidePoolLockAcrossEvictionPasses(t *testing.T) {
 	var c *Cache
 	prepareCalls := 0
 	admitCalls := 0
+	chargedAdmits := 0
 
 	var err error
 	c, err = Open(t.TempDir(), Options{
@@ -829,12 +830,19 @@ func TestPrepareFileRoomRunsOutsidePoolLockAcrossEvictionPasses(t *testing.T) {
 			prepareCalls++
 			sampleID := prepareCalls
 			seenPasses := 0
-			return func(_ bool, accounted, _, additional int64, candidates segcache.FileCandidates) error {
+			return func(staging bool, accounted, _, additional int64, candidates segcache.FileCandidates) error {
 				admitCalls++
 				seenPasses++
 				if sampleID != prepareCalls {
 					t.Fatalf("PreparedFileRoom sample replaced mid-admission: sample=%d current=%d", sampleID, prepareCalls)
 				}
+				// Match segcache.makeRoom: a staging admission is not charged
+				// against the file cap (only the disk floor, unbounded here).
+				// The cap is charged once, at commit, with staging=false.
+				if staging {
+					return nil
+				}
+				chargedAdmits++
 				if accounted+additional <= 100 {
 					return nil
 				}
@@ -867,21 +875,23 @@ func TestPrepareFileRoomRunsOutsidePoolLockAcrossEvictionPasses(t *testing.T) {
 	if _, err := ns.Put(ctx, "old", bytes.NewReader(bytes.Repeat([]byte("a"), 60)), 60); err != nil {
 		t.Fatal(err)
 	}
-	prepareCalls, admitCalls = 0, 0
+	prepareCalls, admitCalls, chargedAdmits = 0, 0, 0
 
-	// Put(size=-1) stages without initial eviction and runs admitVerifiedPut at commit,
-	// taking one room measurement outside poolMu and reusing it across deferred unlinks.
+	// Put(size=-1) reserves nothing up front, but its first Write reserves the
+	// staged bytes (one staging prepare+admit, not charged against the cap).
+	// Commit then takes one more room measurement outside poolMu and reuses
+	// that single sample across both charged passes, around the deferred unlink.
 	if _, err := ns.Put(ctx, "replacement", bytes.NewReader(bytes.Repeat([]byte("b"), 60)), -1); err != nil {
 		t.Fatalf("Put replacement: %v", err)
 	}
-	if prepareCalls != 1 || admitCalls != 2 {
-		t.Fatalf("commit passes = (%d prepare, %d admit), want (1, 2)", prepareCalls, admitCalls)
+	if prepareCalls != 2 || admitCalls != 3 || chargedAdmits != 2 {
+		t.Fatalf("Put passes = (%d prepare, %d admit, %d charged), want (2, 3, 2)", prepareCalls, admitCalls, chargedAdmits)
 	}
 	if _, ok := ns.LookupKey("old"); ok {
 		t.Fatal("old file survived eviction")
 	}
 
-	prepareCalls, admitCalls = 0, 0
+	prepareCalls, admitCalls, chargedAdmits = 0, 0, 0
 	p, err := ns.OpenPartial(ctx, "partial")
 	if err != nil {
 		t.Fatal(err)
@@ -890,7 +900,7 @@ func TestPrepareFileRoomRunsOutsidePoolLockAcrossEvictionPasses(t *testing.T) {
 	if err := p.Reserve(ctx, 60); err != nil {
 		t.Fatalf("Reserve: %v", err)
 	}
-	if prepareCalls != 1 || admitCalls != 2 {
-		t.Fatalf("Reserve passes = (%d prepare, %d admit), want (1, 2)", prepareCalls, admitCalls)
+	if prepareCalls != 1 || admitCalls != 2 || chargedAdmits != 2 {
+		t.Fatalf("Reserve passes = (%d prepare, %d admit, %d charged), want (1, 2, 2)", prepareCalls, admitCalls, chargedAdmits)
 	}
 }

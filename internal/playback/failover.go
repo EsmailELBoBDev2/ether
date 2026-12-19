@@ -34,6 +34,7 @@ import (
 
 type deferGenerationFillsKey struct{}
 type unreadableInputRecoveryKey struct{}
+type setAsideSlowKey struct{}
 
 func withDeferredGenerationFills(ctx context.Context) context.Context {
 	return context.WithValue(ctx, deferGenerationFillsKey{}, true)
@@ -382,14 +383,15 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 	var preparedResume bool
 	var recheckLocalFallback bool
 	var preparedTried []string
+	var setAsideSlowID string
 	reusePlexTap := s.caps.Protocol == "plex" && probeViewer != nil && res != nil &&
 		(res.ProfileIdentity == "" || res.ProfileIdentity == profileKey(profile))
-	slowPrepared := !replaying && !reusePlexTap && auto && res != nil && !racedWarm && s.offlineOriginal == nil && !s.caps.Download &&
+	slowPrepared := !replaying && !reusePlexTap && auto && res != nil && !racedWarm && resumeRelease == "" && s.offlineOriginal == nil && !s.caps.Download &&
 		s.caps.BroadcastBitrateKbps == 0 && !core.DiscNavigation(ctx) &&
 		m.rememberedSourceSlow(ctx, s.ident.key, playbackDeliveryRelease(res, nil)) && !m.hasAuthoritativeAutoChoice(s, res.Release.ID)
 	if slowPrepared {
 		preparedFallback, preparedFacts, preparedResume = res, cached, fromResume
-		preparedTried = []string{res.Release.ID}
+		setAsideSlowID = res.Release.ID
 		res, cached, fromResume = nil, nil, false
 	}
 	profileChanged := res != nil && res.ProfileIdentity != "" && res.ProfileIdentity != profileKey(profile)
@@ -854,6 +856,9 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 				alternates = m.audioSearchAlternates(audioSearch, wanted, fallbackLanguage, original, alternates)
 			}
 			resolveCtx := context.WithValue(ctx, verifiedAlternatesKey{}, verifiedAlternates)
+			if setAsideSlowID != "" && !slices.Contains(tried, setAsideSlowID) {
+				resolveCtx = context.WithValue(resolveCtx, setAsideSlowKey{}, []string{setAsideSlowID})
+			}
 			if len(tried) > 0 {
 				resolveCtx = context.WithValue(core.WithDebridFailover(resolveCtx), initialAlternateSearchKey{}, true)
 			}
@@ -861,7 +866,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 				resolveCtx = core.WithValidationPass(resolveCtx, continuation, morePasses == maxMoreCandidatePasses)
 			}
 			var rankedPool core.RankedCandidatePool
-			checkAudioPool := !checkedAudioPool && auto && len(wanted) > 0 && supportsAudioVerdicts && len(tried) == 0 && len(alternates) == 0
+			checkAudioPool := !checkedAudioPool && auto && len(wanted) > 0 && supportsAudioVerdicts && len(tried) == 0 && setAsideSlowID == "" && len(alternates) == 0
 			if checkAudioPool {
 				checkedAudioPool = true
 				resolveCtx = core.WithRankedCandidatePool(resolveCtx, func(pool core.RankedCandidatePool) { rankedPool = pool })
@@ -1649,7 +1654,8 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 				(cfg.SourceAlwaysFirst || !knownOnly && !exact && isAutoVersionSelector(prefer)) {
 				continue
 			}
-			if alt.ID == "" || m.alternateUnreachable(alt) || !m.ownerPinAllows(s, alt.ID) || gate.blocks(alt.ID) || !m.channelSourceAllowed(s, alt) || m.titleReleaseRejected(ctx, s.ident.key, alt) || m.releaseNamesakeRejected(ctx, s, alt) || slices.Contains(exclude, alt.ID) || audioExcluded(audioRejected, alt) || !m.releaseMatchesTitle(ctx, alt, s.title) {
+			setAsideSlow, _ := ctx.Value(setAsideSlowKey{}).([]string)
+			if alt.ID == "" || m.alternateUnreachable(alt) || !m.ownerPinAllows(s, alt.ID) || gate.blocks(alt.ID) || !m.channelSourceAllowed(s, alt) || m.titleReleaseRejected(ctx, s.ident.key, alt) || m.releaseNamesakeRejected(ctx, s, alt) || slices.Contains(exclude, alt.ID) || slices.Contains(setAsideSlow, alt.ID) || audioExcluded(audioRejected, alt) || !m.releaseMatchesTitle(ctx, alt, s.title) {
 				continue
 			}
 			if !budget.available() || (budget == nil && !m.attemptAllowed(fetched)) {
@@ -1752,6 +1758,7 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 		return nil, core.ErrNotAvailable
 	}
 	u := m.effectiveResolveUser(ctx, s.user)
+	setAsideSlow, _ := ctx.Value(setAsideSlowKey{}).([]string)
 	if !strictPin && pref == "" && s.caps.BroadcastReadyRelease != "" {
 		ready, ok := m.deps.Resolver.(interface {
 			ResolveReadyChannel(context.Context, core.ResolveRequest) (*core.Resolution, error)
@@ -1759,7 +1766,7 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 		if !ok {
 			return nil, core.ErrNotAvailable
 		}
-		req := core.ResolveRequest{Title: s.title, Client: s.caps, User: &u, Exclude: exclude, ExcludeReleases: slices.Clone(audioRejected), Prefer: s.caps.BroadcastReadyRelease}
+		req := core.ResolveRequest{Title: s.title, Client: s.caps, User: &u, Exclude: exclude, SetAsideSlow: slices.Clone(setAsideSlow), ExcludeReleases: slices.Clone(audioRejected), Prefer: s.caps.BroadcastReadyRelease}
 		if !exact && isAutoVersionSelector(prefer) {
 			req.Prefer = ""
 		}
@@ -1790,6 +1797,7 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 		Client:          s.caps,
 		User:            &u,
 		Exclude:         slices.Clone(exclude),
+		SetAsideSlow:    slices.Clone(setAsideSlow),
 		ExcludeReleases: slices.Clone(audioRejected),
 		Prefer:          prefer,
 		// Disc admission already selected a concrete authored-disc offer.

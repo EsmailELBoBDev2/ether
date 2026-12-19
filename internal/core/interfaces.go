@@ -983,6 +983,9 @@ type ResolveRequest struct {
 	PresentedAudioLanguages []string
 	// Exclude releases already tried (failover).
 	Exclude []string
+	// SetAsideSlow skips prepared releases held back as a fallback because a
+	// prior playback recorded a slow-delivery verdict for them.
+	SetAsideSlow []string
 	// ExcludeReleases excludes every copy/repost matching these releases
 	// (same content/source/info/stream identity or normalized release name),
 	// used for content-level rejections such as probed audio language mismatch.

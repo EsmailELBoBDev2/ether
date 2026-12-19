@@ -976,7 +976,7 @@ const recentAutoSelectionTTL = 15 * time.Minute
 
 func (s *Service) slotAutoSelectionKey(req core.ResolveRequest, profile core.QualityProfile) autoSelectionKey {
 	req.Prefer, req.PreferredOnly = "", false
-	req.Exclude, req.ExcludeReleases = nil, nil
+	req.Exclude, req.ExcludeReleases, req.SetAsideSlow = nil, nil, nil
 	key := autoSelectionKey{
 		title: req.Title.Key, client: req.Client.ClientID, product: req.Client.Product,
 		surface: req.Client.Protocol, profile: profile.SelectionIdentity(),
@@ -1061,7 +1061,7 @@ func (s *Service) selectedSlotAuto(req core.ResolveRequest, profile core.Quality
 // need not be present in its search snapshot.
 func (s *Service) presentResolvedAuto(ctx context.Context, req core.ResolveRequest, versions []core.ReleaseVariant) []core.ReleaseVariant {
 	if req.Title == nil || req.PlayedRelease != "" || req.Client.Download || req.Client.BroadcastBitrateKbps != 0 ||
-		req.PreferredOnly || !core.IsAutoVersionSelector(req.Prefer) || len(req.Exclude)+len(req.ExcludeReleases) != 0 {
+		req.PreferredOnly || !core.IsAutoVersionSelector(req.Prefer) || len(req.Exclude)+len(req.ExcludeReleases)+len(req.SetAsideSlow) != 0 {
 		return versions
 	}
 	dec := decideProfile(s.qualityCfg(), req.Client, req.User, titleTarget(req.Title, s.membershipFor(ctx, req.Title)))

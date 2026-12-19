@@ -405,6 +405,7 @@ type session struct {
 
 	mu                 sync.Mutex
 	preparedOnly       bool
+	discPrewarm        bool
 	switchFrom         string // staged source, awaiting the active session handover
 	preparedForPreroll bool
 	lastPreroll        time.Time

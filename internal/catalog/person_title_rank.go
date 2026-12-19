@@ -151,6 +151,11 @@ FOR EACH ROW EXECUTE FUNCTION catalog_person_title_rank_credit();
 CREATE INDEX catalog_person_title_rank_order ON catalog_person_title_rank(person_tmdb,type,popularity DESC,key);
 DROP INDEX catalog_person_title_rank_top;`)
 	store.RegisterDialect("catalog_person_credit_order", 1, store.Postgres, "")
+	// The table is large (3.3 million rows at 540,000 titles) and derived,
+	// and the migration drops its only named index: an online upgrade
+	// rebuilds it beside itself in bounded turns rather than holding the
+	// writer for one long build.
+	store.RegisterSQLiteIndexSwap("catalog_person_credit_order", 1)
 	store.RegisterLocalTable("catalog_person_title_rank")
 	store.RegisterLocalTable("catalog_person_title_rank_progress")
 	store.RegisterRestore("catalog_person_title_rank", func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {

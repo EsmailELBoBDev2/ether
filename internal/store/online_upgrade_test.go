@@ -180,7 +180,7 @@ func onlineTurn(db *sql.DB, now time.Time) (string, error) {
 	if step == nil {
 		return "", nil
 	}
-	done, err := runOnlineStep(context.Background(), db, step)
+	done, err := step(context.Background(), db)
 	w.finish(key, done, err)
 	return key, err
 }
@@ -632,7 +632,7 @@ func TestOnlineIndexBuildIsFinishedOffline(t *testing.T) {
 	// The builder commits each index in a turn of its own. This is the
 	// database it leaves when the server stops after the first.
 	first := onlineIndexOps(migration{component: "onlinetaken", version: 2, sql: onlineTakenIndexes})[0]
-	if err := buildDeferredSQLiteIndex(ctx, db, SQLiteIndex{Name: first.name, DDL: first.sql}); err != nil {
+	if err := buildIndexTurn(ctx, db, SQLiteIndex{Name: first.name, DDL: first.sql}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
@@ -693,10 +693,12 @@ func TestOnlineIndexMigrationThatFailsAfterListening(t *testing.T) {
 	if step == nil || step.kind != onlineIndexes {
 		t.Fatalf("onlineidx/2 was not deferred as an index build: %+v", step)
 	}
+	key := stepWorkKey(step)
+	w := onlineWorkOf(db)
 	retry := func() (failures int, at time.Time) {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		return step.failures, step.retryAt
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		return w.failed[key], w.retryAt[key]
 	}
 	const cause = "index onlineidx_rank already exists and is not the index this migration creates"
 	failed := func(n int) {
@@ -741,47 +743,55 @@ func TestOnlineIndexMigrationThatFailsAfterListening(t *testing.T) {
 		}
 	}
 
-	// The server's loop builds what is ready. One call builds the migration
-	// that does not depend on the failed one and reports the failure.
+	// The server's queue takes what the upgrade left. Time stands still, so
+	// the failed build is not due again; the migration that does not depend
+	// on it is built and recorded in turns of its own.
+	if !resumeOnlineSources(ctx, db, func(name string, err error) { t.Errorf("resume %s: %v", name, err) }) {
+		t.Fatal("the upgrade was not resumed")
+	}
 	start := time.Now()
-	err := BuildOnlineIndexes(ctx, db)
+	var reported error
+	for {
+		ran, err := onlineTurn(db, start)
+		if ran == "" {
+			break
+		}
+		if err != nil {
+			if ran != key || reported != nil {
+				t.Fatalf("%s reported %v", ran, err)
+			}
+			reported = err
+		}
+	}
 	end := time.Now()
-	if err == nil || !strings.Contains(err.Error(), "onlineidx/2") || !strings.Contains(err.Error(), cause) {
-		t.Fatalf("the index build reported %v", err)
+	if reported == nil || !strings.Contains(reported.Error(), "onlineidx/2") || !strings.Contains(reported.Error(), cause) {
+		t.Fatalf("the index build reported %v", reported)
 	}
-	if errors.Is(err, ErrWriteGateBusy) || errors.Is(err, context.Canceled) {
-		t.Fatalf("the failure reads as an interruption, which the server does not report: %v", err)
+	if errors.Is(reported, ErrWriteGateBusy) || errors.Is(reported, context.Canceled) {
+		t.Fatalf("the failure reads as an interruption, which the server does not report: %v", reported)
 	}
-	// That was one failure. On a machine that stood still for the second the
-	// failed build waits, the same call has tried it once more; the test does
-	// not depend on how fast the machine is.
-	first, at := retry()
-	if first < 1 {
-		t.Fatal("the failed build was not counted")
-	}
-	failed(first)
-	// Its next build waits: it is not due before, and it is due then.
-	if wait := onlineRetryDelay(first); at.Sub(start) < wait || at.Sub(end) > wait {
+	failed(1)
+	_, at := retry()
+	if wait := onlineRetryDelay(1); at.Sub(start) < wait || at.Sub(end) > wait {
 		t.Errorf("the next build is due %s after the failure, want %s", at.Sub(end), wait)
 	}
-	if s, _ := p.nextIndex(at.Add(-time.Nanosecond), false); s != nil {
-		t.Errorf("%s is due before the failed build's wait is over", migrationName(s.m))
-	}
-	if s, _ := p.nextIndex(at, false); s != step {
-		t.Error("the failed build is not due when its wait is over")
-	}
-	// Every further failure doubles the wait, up to a minute.
-	for n := first + 1; n <= first+8; n++ {
+	// Every further failure doubles the wait, up to a minute. The build is
+	// not due a moment before its wait is over and is due then.
+	for n := 2; n <= 9; n++ {
+		_, at := retry()
+		if ran, _ := onlineTurn(db, at.Add(-time.Nanosecond)); ran != "" {
+			t.Fatalf("%q ran before the wait after %d failures was over", ran, n-1)
+		}
 		start := time.Now()
-		err := buildOnlineIndexes(ctx, db, true)
+		ran, err := onlineTurn(db, at)
 		end := time.Now()
-		if err == nil || !strings.Contains(err.Error(), cause) {
-			t.Fatalf("attempt %d reported %v", n, err)
+		if ran != key || err == nil || !strings.Contains(err.Error(), cause) {
+			t.Fatalf("attempt %d ran %q and reported %v", n, ran, err)
 		}
 		failed(n)
-		_, at := retry()
-		if wait := onlineRetryDelay(n); at.Sub(start) < wait || at.Sub(end) > wait {
-			t.Errorf("after %d failures the next build is due %s later, want %s", n, at.Sub(end), wait)
+		_, next := retry()
+		if wait := onlineRetryDelay(n); next.Sub(start) < wait || next.Sub(end) > wait {
+			t.Errorf("after %d failures the next build is due %s later, want %s", n, next.Sub(end), wait)
 		}
 	}
 
@@ -831,7 +841,7 @@ func TestOnlineIndexMigrationWhoseReceiptFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	for attempt := 1; attempt <= 2; attempt++ {
-		err := buildOnlineIndexes(ctx, db, true)
+		err := FinishOnlineUpgrade(ctx, db)
 		if err == nil || !strings.Contains(err.Error(), "onlinereceipt/2") || !strings.Contains(err.Error(), "no receipt today") {
 			t.Fatalf("attempt %d reported %v", attempt, err)
 		}

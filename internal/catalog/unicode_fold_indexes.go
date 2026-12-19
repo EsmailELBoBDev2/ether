@@ -362,8 +362,9 @@ func migrateUnicodeFoldIndex(ctx context.Context, tx *sql.Tx, spec unicodeFoldCo
 		}
 	}
 	// The index covers a table that already holds rows. An online upgrade
-	// builds it, with its statistics, as an interruptible writer turn of its
-	// own and runs this chunk again; nothing has been written in it yet.
+	// builds it, with its statistics, as a writer turn of its own that
+	// nothing interrupts, and runs this chunk again; nothing has been
+	// written in it yet.
 	if err := buildUnicodeFoldIndex(ctx, tx, def.Name, def.SQL); err != nil {
 		return err
 	}

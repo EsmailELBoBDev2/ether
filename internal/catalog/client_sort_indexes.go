@@ -56,14 +56,32 @@ func (c *Catalog) ClientSortPending() bool {
 	return c != nil && c.clientSortPending.Load()
 }
 
+// BuildClientSortIndexes builds the client sort indexes in the caller, one
+// writer turn each. Tests use it; a server queues the same turns as online
+// work (QueueClientSortIndexes).
 func (c *Catalog) BuildClientSortIndexes(ctx context.Context) error {
-	if !c.ClientSortPending() || !c.TierMigrationDone(ctx) || c.tier.hintsOff.Load() {
+	if !c.clientSortBuildable(ctx) {
 		return nil
 	}
 	if err := store.ApplyDeferredIndex(ctx, c.db, ClientSortMigration); err != nil {
 		return err
 	}
 	return c.loadClientSortIndexes(ctx)
+}
+
+// QueueClientSortIndexes hands the client sort indexes to the online work
+// queue: one index per background-writer turn, which a client neither waits
+// a quiet period for nor interrupts. Queries switch to them once all eight
+// have committed with their statistics.
+func (c *Catalog) QueueClientSortIndexes() {
+	store.SubmitDeferredIndexes(c.db, ClientSortMigration, c.clientSortBuildable, c.loadClientSortIndexes)
+}
+
+// clientSortBuildable reports whether the client sort indexes are wanted and
+// can be built now: the catalogue has moved to its tiers, whose table they
+// are built on.
+func (c *Catalog) clientSortBuildable(ctx context.Context) bool {
+	return c.ClientSortPending() && c.TierMigrationDone(ctx) && !c.tier.hintsOff.Load()
 }
 
 func (c *Catalog) loadClientSortIndexes(ctx context.Context) error {

@@ -142,14 +142,36 @@ func TryPostgresIndexBuild(ctx context.Context, db *sql.DB, build func(*sql.Conn
 
 // BuildPostgresIndex uses the locked session supplied by TryPostgresIndexBuild.
 // Only an invalid leftover index is dropped before creating its replacement.
-func BuildPostgresIndex(ctx context.Context, conn *sql.Conn, name, definition string) error {
+//
+// The session's lock_timeout does not apply to the concurrent statements.
+// CREATE INDEX CONCURRENTLY scans the table and then waits for every
+// transaction older than its snapshot; with a timeout, one transaction that
+// ran longer than it failed the build after the whole scan, left the index
+// invalid, and the next attempt dropped it and scanned again, for as long as
+// such transactions kept coming. Neither statement blocks reads or writes
+// while it waits: the table lock it takes conflicts only with other schema
+// changes and VACUUM.
+func BuildPostgresIndex(ctx context.Context, conn *sql.Conn, name, definition string) (err error) {
 	var qualified string
 	var valid sql.NullBool
-	err := conn.QueryRowContext(ctx, `SELECT name, (SELECT indisvalid FROM pg_index WHERE indexrelid=to_regclass(name))
+	err = conn.QueryRowContext(ctx, `SELECT name, (SELECT indisvalid FROM pg_index WHERE indexrelid=to_regclass(name))
 		FROM (SELECT `+postgresIndexName+` AS name) index_name`, name).Scan(&qualified, &valid)
 	if err != nil || valid.Bool {
 		return err
 	}
+	var timeout string
+	if err := conn.QueryRowContext(ctx, `SELECT current_setting('lock_timeout')`).Scan(&timeout); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, `SET lock_timeout = 0`); err != nil {
+		return err
+	}
+	defer func() {
+		_, rerr := conn.ExecContext(context.WithoutCancel(ctx), `SELECT set_config('lock_timeout', ?, false)`, timeout)
+		if err == nil {
+			err = rerr
+		}
+	}()
 	if valid.Valid {
 		if _, err := conn.ExecContext(ctx, `DROP INDEX CONCURRENTLY IF EXISTS `+qualified); err != nil {
 			return fmt.Errorf("drop invalid index %s: %w", name, err)

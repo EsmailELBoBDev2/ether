@@ -521,7 +521,7 @@ func (c *Catalog) fillStoredLexiconBatch(ctx context.Context, tx *sql.Tx, dialec
 			return err == nil, err
 		}
 		// The scope index covers every title. An online upgrade builds it
-		// as an interruptible writer turn of its own and runs this last
+		// as a writer turn of its own and runs this last
 		// batch again; nothing has been written in it yet.
 		for _, index := range slices.Concat(sqliteStoredSearchIndexes, sqliteStoredSearchScope) {
 			if err := store.BuildSQLiteMigrationIndex(ctx, tx, index); err != nil {

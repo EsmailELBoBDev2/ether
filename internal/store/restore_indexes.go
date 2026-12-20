@@ -88,11 +88,18 @@ func setAsideIndexes(ctx context.Context, tx *sql.Tx, table string) ([]deferredI
 	return indexes, nil
 }
 
-// buildRecordedIndex creates a set-aside index and drops its record.
+// buildRecordedIndex creates a set-aside index and drops its record. A
+// restore hook may have created the index itself in the meantime.
 func buildRecordedIndex(ctx context.Context, tx *sql.Tx, ix deferredIndex) error {
 	start := time.Now()
-	if _, err := tx.ExecContext(ctx, ix.definition); err != nil {
-		return fmt.Errorf("build index %s: %w", ix.name, err)
+	var exists bool
+	if err := tx.QueryRowContext(ctx, `SELECT to_regclass(quote_ident(current_schema())||'.'||quote_ident(?)) IS NOT NULL`, ix.name).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		if _, err := tx.ExecContext(ctx, ix.definition); err != nil {
+			return fmt.Errorf("build index %s: %w", ix.name, err)
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM `+logicalRestoreIndexes+` WHERE name=?`, ix.name); err != nil {
 		return err
@@ -282,4 +289,50 @@ func (b *indexBuilders) close() {
 	b.cancel()
 	close(b.jobs)
 	b.done.Wait()
+}
+
+type restoreRunKey struct{}
+
+// deferHookIndexes sets the tables' secondary indexes aside for a restore
+// hook's rewrite and returns the function the hook calls when the rows are
+// written. With builders the indexes are built after the hook's step
+// commits, before the next hook runs; without them, in the hook's own
+// transaction.
+func deferHookIndexes(ctx context.Context, tx *sql.Tx, tables []string) (func() error, error) {
+	run, _ := ctx.Value(restoreRunKey{}).(*restoreRun)
+	if run == nil || run.builders == nil {
+		return deferSecondaryIndexes(ctx, tx, tables)
+	}
+	var indexes []deferredIndex
+	for _, table := range tables {
+		set, err := setAsideIndexes(ctx, tx, table)
+		if err != nil {
+			return nil, err
+		}
+		indexes = append(indexes, set...)
+	}
+	return func() error {
+		run.pendingIndexes = append(run.pendingIndexes, indexes...)
+		return nil
+	}, nil
+}
+
+// buildHookIndexes builds the indexes the committed hook set aside.
+func (r *restoreRun) buildHookIndexes() error {
+	if len(r.pendingIndexes) == 0 {
+		return nil
+	}
+	pending := r.pendingIndexes
+	r.pendingIndexes = nil
+	for start := 0; start < len(pending); {
+		end := start
+		for end < len(pending) && pending[end].table == pending[start].table {
+			end++
+		}
+		if err := r.builders.add(pending[start].table, pending[start:end]); err != nil {
+			return err
+		}
+		start = end
+	}
+	return r.builders.wait()
 }

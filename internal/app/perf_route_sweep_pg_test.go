@@ -135,6 +135,9 @@ func TestBuildRouteSweepPostgresFixtures(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
+			if err := checkRouteSweepHousehold(ctx, db, scale); err != nil {
+				t.Fatal(err)
+			}
 			// Collect stats after COPY, index creation, restore hooks and
 			// shared settings writes have finished.
 			if _, err := db.ExecContext(ctx, "ANALYZE"); err != nil {

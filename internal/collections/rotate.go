@@ -155,6 +155,7 @@ func (s *Service) recordPluginRefresh(row *specRow, retryNeeded bool) (firstFail
 func (s *Service) runDue(ctx context.Context, maintenance bool, spacing time.Duration) int {
 	if maintenance {
 		s.repairMemberTiers(ctx)
+		s.recordMembersPlain(ctx)
 	}
 	rows, err := s.loadRows(ctx)
 	if err != nil {

@@ -822,6 +822,9 @@ func (s *Service) visibleOwnedBatch(ctx context.Context, v *core.User, typ core.
 		if scoped && counter != nil && ownedCountID(c) != 0 {
 			continue
 		}
+		if countedNone(counts, c) {
+			continue
+		}
 		if scoped && q.ServerOnly && s.d.LibraryMembers != nil {
 			needScopedItems = append(needScopedItems, c)
 			continue
@@ -929,6 +932,15 @@ func cappedCollectionCount(c core.Collection, count int) int {
 		count = min(count, 10)
 	}
 	return count
+}
+
+// countedNone reports a collection the viewer's member count proves empty:
+// none of its shared members passes the viewer's filter, and its stored
+// members are all it can serve (SharedCountExact).
+func countedNone(counts map[int64]int, c core.Collection) bool {
+	id := ownedCountID(c)
+	n, counted := counts[id]
+	return id != 0 && counted && n == 0 && c.SharedCountExact
 }
 
 func ownedCountID(c core.Collection) int64 {
@@ -1627,7 +1639,7 @@ func (s *Service) smartCollectionHasVisibleMember(ctx context.Context, v *core.U
 		}
 		if counter != nil {
 			n, err := counter(c)
-			if err != nil || n > 0 {
+			if err != nil || n > 0 || c.SharedCountExact && ownedCountID(c) != 0 {
 				return n > 0, err
 			}
 		}
@@ -1734,7 +1746,7 @@ func (s *Service) PageArtworkSmartCollections(ctx context.Context, viewer *core.
 		for _, item := range cols {
 			if counts[ownedCountID(item.col)] > 0 {
 				out[item.key] = item.col
-			} else {
+			} else if !countedNone(counts, item.col) {
 				unchecked = append(unchecked, item.col)
 			}
 		}

@@ -130,6 +130,7 @@ type Service struct {
 	invalMu       sync.Mutex
 	inval         *clusterbus.Invalidator // nil on a standalone server
 	repairedTiers atomic.Bool
+	recordedPlain atomic.Bool
 
 	// settings captured from options before New finishes.
 	opts options
@@ -1034,7 +1035,8 @@ func (s *Service) collectionWithArt(ctx context.Context, row *specRow, t core.Me
 		keys = s.sectionKeysFor(ctx, keys, t)
 	}
 	c := core.Collection{PreviewOnFocus: row.spec.PreviewOnFocus, RankedTop10: row.spec.RankedTop10, Key: row.key(), Title: row.spec.Name, SortTitle: strings.TrimSpace(row.spec.SortTitle), Summary: row.spec.Description, Kind: "smart",
-		MemberLimit: row.spec.Limit, Folder: row.spec.Folder, OwnerUserID: row.owner, CreatedAt: row.createdAt, ChildCount: len(keys), Upcoming: row.spec.ReleaseMode == "upcoming" || row.spec.ReleaseMode == "mixed"}
+		MemberLimit: row.spec.Limit, Folder: row.spec.Folder, OwnerUserID: row.owner, CreatedAt: row.createdAt, ChildCount: len(keys), Upcoming: row.spec.ReleaseMode == "upcoming" || row.spec.ReleaseMode == "mixed",
+		SharedCountExact: row.sharedCountExact()}
 	if !row.spec.WatchOrder && !row.spec.SortDesc && !rotatingCollection(row.spec) {
 		c.Sort = core.SortOrder(row.spec.Sort)
 	}

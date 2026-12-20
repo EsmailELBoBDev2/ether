@@ -18,8 +18,8 @@ import (
 // A rebuild recomputed a collection's release projection for every member
 // row it stored, and each recompute read all of the collection's members:
 // a 2,160-title collection held the SQLite writer for 39.7 s. The
-// collection is now recomputed once per write, so a rebuild of 2,000
-// members costs a few tens of times one of 100, not four hundred times.
+// collection is now recomputed once per write, so a rebuild's work grows
+// with its members: twice the members, twice the work.
 // Work is what the database read (SQLite pages, PostgreSQL rows), never
 // time.
 func TestCollectionRebuildReleaseWorkGrowsWithMembers(t *testing.T) {
@@ -71,7 +71,7 @@ func TestCollectionRebuildReleaseWorkGrowsWithMembers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const small, large = 100, 2000
+	const small, middle, large = 100, 1000, 2000
 	// Titles 1..2*large; a rebuild moves every position to another title.
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -136,16 +136,18 @@ func TestCollectionRebuildReleaseWorkGrowsWithMembers(t *testing.T) {
 		}
 		return spent
 	}
-	smallWork, largeWork := rebuild(small), rebuild(large)
-	t.Logf("rebuild work: %d members %d, %d members %d (×%.1f for ×%d members)",
-		small, smallWork, large, largeWork, float64(largeWork)/float64(smallWork), large/small)
+	smallWork, middleWork, largeWork := rebuild(small), rebuild(middle), rebuild(large)
+	t.Logf("rebuild work: %d members %d, %d members %d, %d members %d", small, smallWork, middle, middleWork, large, largeWork)
 	if smallWork <= 0 {
 		t.Fatal("no work was counted")
 	}
-	// Each member costs a few B-tree descents, which deepen a little as
-	// the collection grows; a refresh per member multiplies by the
-	// collection instead (×20 per member here).
-	if largeWork > 4*int64(large/small)*smallWork {
-		t.Fatalf("a rebuild of %d members read %d, of %d members %d: it grows faster than its members", large, largeWork, small, smallWork)
+	// Each member costs a few index descents. From 100 to 2,000 members the
+	// member indexes gain a level, which doubles the pages a descent reads
+	// on SQLite: compare per member only where the depth no longer moves.
+	// A refresh per member multiplied by the collection instead (×20 from
+	// 100 to 2,000, ×2 from 1,000 to 2,000).
+	if largeWork > 4*int64(large/small)*smallWork || 10*largeWork > 22*middleWork {
+		t.Fatalf("rebuild work grows faster than its members: %d members %d, %d members %d, %d members %d",
+			small, smallWork, middle, middleWork, large, largeWork)
 	}
 }

@@ -177,6 +177,9 @@ func (g *writeGate) walSize() (int64, error) {
 	if wal == "" {
 		return 0, errWALUnnamed
 	}
+	if measure := g.walMeasure.Load(); measure != nil {
+		return (*measure)(wal)
+	}
 	return measureWAL(wal)
 }
 

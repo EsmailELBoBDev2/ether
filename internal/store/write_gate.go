@@ -83,8 +83,11 @@ type writeGate struct {
 	// walHolding mirrors walHold for callers without mu. walEvents counts
 	// the events that can let a held WAL be truncated and walKick wakes
 	// the reclaimer for one. The reclaimer runs while reclaiming is set.
+	// walMeasure, when a test sets it, measures the WAL in place of
+	// measureWAL; it is nil otherwise.
 	holderChunk  bool
 	walFile      atomic.Pointer[string]
+	walMeasure   atomic.Pointer[func(path string) (int64, error)]
 	walTruncated bool
 	walBudget    atomic.Int64
 	walHold      *walHold

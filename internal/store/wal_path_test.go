@@ -100,12 +100,18 @@ func TestWALMeasureErrorIsNotEmpty(t *testing.T) {
 // leaves it so holds the next until the reclaimer has truncated it, and the
 // truncate is what tells the gate that it is empty. The WAL never grows by
 // more than a chunk.
+//
+// Every measure of the gate fails as it did on Windows, where the name was
+// a network name with an empty host. The failure goes in at the measure,
+// not as a bad name in the gate: every connection that opens the file names
+// the WAL again (openedFile), and the pool opens one whenever a chunk and
+// the reclaimer want one each.
 func TestUnmeasuredWALHoldsChunksUntilTruncated(t *testing.T) {
 	ctx := context.Background()
 	db, gate, _ := openHoldDB(t)
 	real := gate.walPath()
-	bad := real + "\x00"
-	gate.walFile.Store(&bad)
+	unmeasurable := func(wal string) (int64, error) { return measureWAL(wal + "\x00") }
+	gate.walMeasure.Store(&unmeasurable)
 	var pageSize int64
 	if err := db.QueryRowContext(ctx, `PRAGMA page_size`).Scan(&pageSize); err != nil {
 		t.Fatal(err)

@@ -38,8 +38,9 @@ type CensusCounts struct {
 	// IndexBuild (a background turn admitted only while no foreground
 	// writer waits).
 	ForegroundTurns, BackgroundTurns, IndexBuildTurns int64
-	// QueuedBehindIndexBuild counts writers of this origin that found an
-	// online index build holding the writer and queued behind it;
+	// QueuedBehindIndexBuild counts client (foreground) writers of this
+	// origin that found an online index build holding the writer and queued
+	// behind it;
 	// PassedOverIndexBuild counts the times a foreground writer of this
 	// origin took the turn ahead of a waiting index build.
 	QueuedBehindIndexBuild, PassedOverIndexBuild int64

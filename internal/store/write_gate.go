@@ -456,7 +456,9 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 	wait := g.queueWaitLocked()
 	behindBuild := g.holderIndexBuild
 	g.mu.Unlock()
-	if behindBuild {
+	if behindBuild && !lowPriority {
+		// A background writer waiting behind the build is the order the
+		// gate wants; only a client queued there is counted.
 		censusQueuedBehindBuild(ctx)
 	}
 	defer func() {

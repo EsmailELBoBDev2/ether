@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/catalog"
+	"github.com/braedonsaunders/ether/internal/cluster"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -807,7 +808,7 @@ func TestServerStartRepairsMissingIndexesOnSQLite(t *testing.T) {
 		a.runUpgradeWork(ctx)
 	}()
 	<-work
-	<-a.background.Idle()
+	waitIdle(&a.background)
 	if err := store.DrainOnlineWork(ctx, db); err != nil {
 		t.Fatal(err)
 	}
@@ -816,5 +817,76 @@ func TestServerStartRepairsMissingIndexesOnSQLite(t *testing.T) {
 	}
 	if status := store.IndexRepair(db); status.Pending() || status.Failed != "" {
 		t.Fatalf("status %+v", status)
+	}
+}
+
+// TestIndexBuildReleaseOfAnotherNodeResumesTheRepair queues the repair
+// behind a session another node holds, as this node sees it, and delivers
+// that node's release on the cluster bus: the repair resumes and finishes.
+// This node's own echo of the event resumes nothing a second time, and a
+// release while nothing is queued starts no pass.
+func TestIndexBuildReleaseOfAnotherNodeResumesTheRepair(t *testing.T) {
+	if os.Getenv(store.TestPostgresEnv) == "" {
+		t.Skip("PostgreSQL only")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	db, err := store.OpenMemory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	const name = "catalog_search_postings_key"
+	if _, err := db.ExecContext(ctx, `DROP INDEX `+name); err != nil {
+		t.Fatal(err)
+	}
+	bus := cluster.NewSolo(cluster.Local{Identity: cluster.Identity{NodeID: "self", Name: "self"}}, nil)
+	a := &App{db: db, cluster: bus, log: quietLog()}
+	stop := a.watchIndexBuildReleases()
+	defer stop()
+
+	// Another node holds the session: a connection of its own takes the
+	// migration lock as its index-build session does.
+	other, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if _, err := other.ExecContext(ctx, `SELECT pg_advisory_lock(1165256818, hashtext(current_schema()))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RepairMissingIndexes(ctx, db, quietLog()); err != nil {
+		t.Fatal(err)
+	}
+	if status := store.IndexRepair(db); !status.Queued {
+		t.Fatalf("not queued behind the other node: %+v", status)
+	}
+	if _, err := other.ExecContext(ctx, `SELECT pg_advisory_unlock_all()`); err != nil {
+		t.Fatal(err)
+	}
+	// This node's own echo is not the other node's release.
+	if err := bus.Publish(ctx, indexBuildReleasedTopic, []byte("self")); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(&a.background)
+	if status := store.IndexRepair(db); !status.Queued {
+		t.Fatalf("this node's own echo resumed the repair: %+v", status)
+	}
+	if err := bus.Publish(ctx, indexBuildReleasedTopic, []byte("other")); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(&a.background)
+	if valid, err := store.PostgresIndexValid(ctx, db, name); err != nil || !valid {
+		t.Fatalf("the other node's release did not resume the repair (%v); status %+v", err, store.IndexRepair(db))
+	}
+	if status := store.IndexRepair(db); status.Queued || status.Failed != "" {
+		t.Fatalf("status %+v", status)
+	}
+}
+
+// waitIdle returns once no work of g runs.
+func waitIdle(g *appWork) {
+	if idle := g.Idle(); idle != nil {
+		<-idle
 	}
 }

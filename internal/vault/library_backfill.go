@@ -227,11 +227,11 @@ func backfillLibraryCounts(ctx context.Context, tx *sql.Tx, d store.Dialect, cur
 	if err := lockLibraryWrites(ctx, tx, d); err != nil {
 		return cursor, false, err
 	}
-	rows := store.ChunkRows(ctx, libraryBackfillRows)
 	if cursor == "" {
 		cursor = "r:"
 	}
 	if from, ok := strings.CutPrefix(cursor, "r:"); ok {
+		rows := store.ChunkPhaseRows(ctx, "totals", libraryBackfillRows)
 		to, last, err := libraryReleaseRange(ctx, tx, from, rows)
 		if err != nil {
 			return cursor, false, err
@@ -255,7 +255,7 @@ func backfillLibraryCounts(ctx context.Context, tx *sql.Tx, d store.Dialect, cur
 		return "g:", false, nil
 	}
 	from := strings.TrimPrefix(cursor, "g:")
-	to, last, err := libraryGroupRange(ctx, tx, from, rows)
+	to, last, err := libraryGroupRange(ctx, tx, from, store.ChunkPhaseRows(ctx, "titles", libraryBackfillRows))
 	if err != nil {
 		return cursor, false, err
 	}
@@ -265,10 +265,10 @@ func backfillLibraryCounts(ctx context.Context, tx *sql.Tx, d store.Dialect, cur
 			`INSERT INTO vault_library_counts(title_key,releases) SELECT ` + libraryTitleKey + `,COUNT(*)
 				FROM vault_releases WHERE dead=0 AND ` + libraryTitleKey + `>? AND ` + libraryTitleKey + `<=? GROUP BY 1`,
 			`UPDATE vault_library_counts SET (last_used,latest_release)=(
-				SELECT last_used,key FROM vault_releases WHERE dead=0 AND ` + libraryTitleKey + `=vault_library_counts.title_key
+				SELECT last_used,key FROM vault_releases WHERE dead=0 AND ` + libraryTitleKey + `=$counts
 				ORDER BY last_used DESC,key DESC LIMIT 1) WHERE title_key>? AND title_key<=?`,
 		} {
-			if _, err := tx.ExecContext(ctx, query, from, to); err != nil {
+			if _, err := tx.ExecContext(ctx, libraryCountsColumn(query, d), from, to); err != nil {
 				return cursor, false, err
 			}
 		}

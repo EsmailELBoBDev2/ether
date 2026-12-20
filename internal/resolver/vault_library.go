@@ -48,11 +48,11 @@ const (
 // ("h" cursors), then binds the vault records of a range of vault keys
 // ("k" cursors), then drops what it gathered.
 func bindLibraryTitles(ctx context.Context, tx *sql.Tx, d store.Dialect, cursor string) (string, bool, error) {
-	rows := store.ChunkRows(ctx, libraryTitleRows)
 	if cursor == "" {
 		cursor = "h:0"
 	}
 	if from, ok := strings.CutPrefix(cursor, "h:"); ok {
+		rows := store.ChunkPhaseRows(ctx, "history", libraryTitleRows)
 		after, err := strconv.ParseInt(from, 10, 64)
 		if err != nil {
 			return cursor, false, err
@@ -77,6 +77,9 @@ func bindLibraryTitles(ctx context.Context, tx *sql.Tx, d store.Dialect, cursor 
 		}
 		return "h:" + strconv.FormatInt(to.Int64, 10), false, nil
 	}
+	// Binding a release fires the vault's triggers: a row costs far more
+	// than one of the history.
+	rows := store.ChunkPhaseRows(ctx, "bind", libraryTitleRows)
 	from := strings.TrimPrefix(cursor, "k:")
 	var to sql.NullString
 	if err := tx.QueryRowContext(ctx, `SELECT MAX(key) FROM (SELECT key FROM vault_aliases WHERE key>? ORDER BY key LIMIT ?) page`,

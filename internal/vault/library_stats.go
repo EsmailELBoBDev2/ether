@@ -35,10 +35,10 @@ INSERT INTO vault_library_stats SELECT 1, (SELECT count(*) FROM vault_library_co
 		return `
  UPDATE vault_library_counts SET (last_used,latest_release)=(
   SELECT last_used,key FROM vault_releases WHERE dead=0
-   AND ` + libraryTitleKey + `=vault_library_counts.title_key ORDER BY last_used DESC,key DESC LIMIT 1
+   AND ` + libraryTitleKey + `=$counts ORDER BY last_used DESC,key DESC LIMIT 1
  ) WHERE releases>0 AND title_key=` + key + gate + `
   AND EXISTS (SELECT 1 FROM vault_releases WHERE dead=0
-   AND ` + libraryTitleKey + `=vault_library_counts.title_key);
+   AND ` + libraryTitleKey + `=$counts);
 `
 	}
 	refresh := func(key string) string { return refreshWhen(key, "") }
@@ -79,15 +79,27 @@ INSERT INTO vault_library_stats SELECT 1, (SELECT count(*) FROM vault_library_co
 	// (library_backfill.go). Until then the totals row does not exist, so the
 	// triggers below leave it alone, and the backfill keeps its own.
 	sqliteAdd, sqliteRemove := strings.ReplaceAll(add, "$indexed", sqliteIndexed), strings.ReplaceAll(remove, "$indexed", sqliteIndexed)
+	sqliteAdd, sqliteRemove = libraryCountsColumn(sqliteAdd, store.SQLite), libraryCountsColumn(sqliteRemove, store.SQLite)
 	add, remove = strings.ReplaceAll(add, "$indexed", postgresIndexed), strings.ReplaceAll(remove, "$indexed", postgresIndexed)
-	store.Register("vault", 12, schema+libraryStatsBackfillSchema(store.SQLite)+`
+	add, remove = libraryCountsColumn(add, store.Postgres), libraryCountsColumn(remove, store.Postgres)
+	sqliteTriggers := `
 CREATE TRIGGER vault_library_stats_insert AFTER INSERT ON vault_releases
-BEGIN`+sqliteAdd+`END;
+BEGIN` + sqliteAdd + `END;
 CREATE TRIGGER vault_library_stats_delete AFTER DELETE ON vault_releases
-BEGIN`+sqliteRemove+`END;
+BEGIN` + sqliteRemove + `END;
 CREATE TRIGGER vault_library_stats_update AFTER UPDATE ON vault_releases
-WHEN NOT (`+unchanged+`) BEGIN`+sqliteRemove+sqliteAdd+`END;
-`)
+WHEN NOT (` + unchanged + `) BEGIN` + sqliteRemove + sqliteAdd + `END;
+`
+	store.Register("vault", 12, schema+libraryStatsBackfillSchema(store.SQLite)+sqliteTriggers)
+	// Beta 8 wrote the triggers of vault/12 with a lookup by title that
+	// could not use the title index (libraryCountsColumn), so every write
+	// to a release read every release. They are written again here.
+	store.Register("vault", 25, `
+DROP TRIGGER vault_library_stats_insert;
+DROP TRIGGER vault_library_stats_delete;
+DROP TRIGGER vault_library_stats_update;
+`+sqliteTriggers)
+	store.RegisterDialect("vault", 25, store.Postgres, "")
 	postgresFunction := `
 CREATE OR REPLACE FUNCTION vault_update_library_stats() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -130,7 +142,8 @@ CREATE TRIGGER vault_library_write_lock BEFORE INSERT OR UPDATE OR DELETE ON vau
 	store.RegisterLocalTable("vault_library_stats")
 	store.RegisterRestore("vault_library_stats", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
-			for _, query := range []string{"DELETE FROM vault_library_counts", "DELETE FROM vault_library_stats", insertCounts, refresh("vault_library_counts.title_key"), rebuildStats} {
+			for _, query := range []string{"DELETE FROM vault_library_counts", "DELETE FROM vault_library_stats", insertCounts,
+				libraryCountsColumn(refresh("vault_library_counts.title_key"), store.RestoreDialect(ctx)), rebuildStats} {
 				if _, err := tx.ExecContext(ctx, query); err != nil {
 					return err
 				}
@@ -182,4 +195,17 @@ $$;
 CREATE TRIGGER vault_library_stats_insert AFTER INSERT ON vault_releases
  REFERENCING NEW TABLE AS new_releases FOR EACH STATEMENT EXECUTE FUNCTION vault_insert_library_stats();
 `
+}
+
+// libraryCountsColumn writes the title of the vault_library_counts row being
+// updated where query says $counts. On SQLite the column's TEXT affinity
+// would be applied to the title expression it is compared with, and the
+// title index, built on the expression, could not serve the lookup: every
+// release would be read for each title. A unary plus removes the affinity.
+func libraryCountsColumn(query string, d store.Dialect) string {
+	column := "vault_library_counts.title_key"
+	if d == store.SQLite {
+		column = "+" + column
+	}
+	return strings.ReplaceAll(query, "$counts", column)
 }

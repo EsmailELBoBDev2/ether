@@ -21,6 +21,11 @@ import (
 // takes longer. It never exceeds the chunk's own ceiling, nor falls below
 // chunkFloorRows. Outside an online upgrade (an offline Migrate, a new
 // database) nothing waits behind the work, and ChunkRows is the ceiling.
+//
+// A step whose chunks change what they do part way through (gather, then
+// write) names each part with ChunkPhaseRows: a row of one part says
+// nothing about the cost of a row of the next, so each part has a pace of
+// its own and starts small.
 
 const (
 	// chunkTarget is how long one chunk should hold on.
@@ -35,10 +40,14 @@ type chunkPaceKey struct{}
 
 // chunkPace paces the chunks of one step.
 type chunkPace struct {
-	mu   sync.Mutex
-	rows int // the next chunk's row limit; 0 until the first chunk
-	// asked is the limit the running chunk was given (the last ChunkRows).
+	mu sync.Mutex
+	// rows is the next chunk's row limit by phase ("" unless the chunks
+	// name one); 0 until the phase's first chunk.
+	rows map[string]int
+	// asked is the limit the running chunk was given (the last ChunkRows),
+	// and phase the phase it asked for.
 	asked   int
+	phase   string
 	longest time.Duration
 }
 
@@ -52,18 +61,24 @@ func withChunkPace(ctx context.Context, pace *chunkPace) context.Context {
 // ChunkRows is how many rows the chunk running under ctx may read or write,
 // at most ceiling.
 func ChunkRows(ctx context.Context, ceiling int) int {
+	return ChunkPhaseRows(ctx, "", ceiling)
+}
+
+// ChunkPhaseRows is ChunkRows for the part phase of a step's chunks.
+func ChunkPhaseRows(ctx context.Context, phase string, ceiling int) int {
 	pace, _ := ctx.Value(chunkPaceKey{}).(*chunkPace)
 	if pace == nil || ceiling <= chunkFloorRows {
 		return max(ceiling, 1)
 	}
 	pace.mu.Lock()
 	defer pace.mu.Unlock()
-	rows := pace.rows
+	rows := pace.rows[phase]
 	if rows == 0 {
 		rows = chunkStartRows
 	}
 	rows = min(max(rows, chunkFloorRows), ceiling)
 	pace.asked = max(pace.asked, rows)
+	pace.phase = phase
 	return rows
 }
 
@@ -85,7 +100,10 @@ func (p *chunkPace) observe(held time.Duration) {
 	if held > 0 {
 		next = min(next, int(int64(asked)*int64(chunkTarget)/int64(held)))
 	}
-	p.rows = max(next, chunkFloorRows)
+	if p.rows == nil {
+		p.rows = map[string]int{}
+	}
+	p.rows[p.phase] = max(next, chunkFloorRows)
 }
 
 // held is the longest a chunk of the step has held on.

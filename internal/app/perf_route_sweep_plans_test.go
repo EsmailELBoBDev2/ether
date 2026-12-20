@@ -98,6 +98,9 @@ func (p *routeSweepPlans) measure(ctx context.Context, statements []store.Statem
 		total.Statements[fingerprint] = entry
 	}
 
+	if dialect == store.Postgres {
+		total.PendingStreamClaim = sweepAdmissionEvidence(statements, fingerprints)
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	db := p.db

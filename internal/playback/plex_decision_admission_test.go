@@ -11,6 +11,23 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+// Keep the resolved payload under an existing owner while tracing admission.
+// A first-ever NZB open also publishes its payload capabilities, an independent
+// transaction which must remain visible in a full request trace.
+func holdDecisionPayload(t *testing.T, h *harness) {
+	t.Helper()
+	p := h.m.resume.payload
+	o, err := p.reserve(t.Context(), owner.ID, "plex", "fixture", "other-source", nzbHash([]byte("nzb-A")), "source-open")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := p.release(context.Background(), o); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
 func TestPlexDecisionPreparationWritesOnlyForNewEnforcedAdmission(t *testing.T) {
 	for _, limit := range []int{0, 1} {
 		name := "limits disabled"
@@ -22,6 +39,7 @@ func TestPlexDecisionPreparationWritesOnlyForNewEnforcedAdmission(t *testing.T) 
 				h.cfg.Server.MaxStreams = limit
 				h.cfg.Server.DefaultStreamLimit = limit
 			})
+			holdDecisionPayload(t, a)
 			caps := defaultCaps("plex-tv")
 			caps.Protocol = "plex"
 			prepare := func(wantWrites int64) *core.PlaySession {
@@ -73,6 +91,8 @@ func TestPlexDecisionPreparationReservesOneClusterSlotAtomically(t *testing.T) {
 		o.SessionHeartbeat = time.Hour
 		h.testEngine = &heldDecisionSourceEngine{Engine: h.engine, open: open}
 	})
+	holdDecisionPayload(t, a)
+	holdDecisionPayload(t, b)
 	type result struct {
 		manager *Manager
 		session *core.PlaySession

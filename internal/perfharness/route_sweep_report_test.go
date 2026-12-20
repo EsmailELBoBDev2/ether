@@ -115,3 +115,43 @@ func TestResponseOutputRows(t *testing.T) {
 		}
 	}
 }
+
+func TestRouteSweepDecisionChecksOnlyOneProvenClaim(t *testing.T) {
+	key := SweepKey{MatrixRouteKey: MatrixRouteKey{Surface: "plex", Method: "GET", Pattern: "/video/:/transcode/universal/decision?path=movie"}}
+	claim := SweepSample{Status: 200, Trace: TraceRecord{Writes: 1, WriteTransactions: 1}, Work: SweepWork{PendingStreamClaim: true}}
+	check := func(name string, k SweepKey, a, b SweepSample, fail bool) {
+		t.Helper()
+		got := CompareRouteSweep(io.Discard, SweepResults{k: a}, SweepResults{k: b})
+		if (len(got) > 0) != fail {
+			t.Errorf("%s: failures %v, expected failure %t", name, got, fail)
+		}
+	}
+	check("one claim each", key, claim, claim, false)
+	var report strings.Builder
+	CompareRouteSweep(&report, SweepResults{key: claim}, SweepResults{key: claim})
+	if !strings.Contains(report.String(), "one pending stream reservation at each size") {
+		t.Fatalf("missing reservation evidence: %s", report.String())
+	}
+	grew := claim
+	grew.Trace.Queries++
+	check("query growth", key, claim, grew, true)
+	check("one scale only", key, SweepSample{Status: 200}, claim, true)
+	for _, change := range []func(*SweepSample){
+		func(s *SweepSample) { s.Trace.Writes++ },
+		func(s *SweepSample) { s.Trace.WriteTransactions++ },
+		func(s *SweepSample) { s.Trace.WriteTransactions = 0 },
+		func(s *SweepSample) { s.Work.PendingStreamClaim = false },
+		func(s *SweepSample) { s.Status = 503 },
+	} {
+		bad := claim
+		change(&bad)
+		check("invalid evidence", key, bad, bad, true)
+	}
+	head, browse, other := key, key, key
+	head.Method = "HEAD"
+	browse.Pattern = "/hubs"
+	other.Surface = "jellyfin"
+	for _, k := range []SweepKey{head, browse, other} {
+		check("other route", k, claim, claim, true)
+	}
+}

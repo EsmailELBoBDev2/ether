@@ -172,7 +172,11 @@ func (a Source) upload(ctx context.Context, req frontend.ArtworkRequest, kind st
 	if err = f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), p)
+	if err := os.Rename(f.Name(), p); err != nil {
+		return err
+	}
+	ownerFolder(a.OwnerDir).add(filepath.Base(p))
+	return nil
 }
 
 func validArtworkUpload(data []byte, ct string) bool {
@@ -376,7 +380,7 @@ func (a Source) selectedOwnerPath(ctx context.Context, key core.RatingKey, kind 
 		return ""
 	}
 	p := a.ownerPath(key, kind)
-	if p != "" {
+	if p != "" && ownerFolder(a.OwnerDir).mayExist(a.OwnerDir, filepath.Base(p)) {
 		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
 			return p
 		}
@@ -474,6 +478,7 @@ func (a Source) ClearOwner() (bool, error) {
 		if err := os.Remove(filepath.Join(a.OwnerDir, entry.Name())); err != nil && !os.IsNotExist(err) {
 			return false, err
 		}
+		ownerFolder(a.OwnerDir).remove(entry.Name())
 		removed++
 	}
 	return len(entries) == 256 && removed > 0, nil

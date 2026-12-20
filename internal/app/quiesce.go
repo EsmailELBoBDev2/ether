@@ -88,6 +88,11 @@ func (a *App) nextBackgroundCompletion() <-chan struct{} {
 			return signal
 		}
 	}
+	if a.extras != nil {
+		if signal := a.extras.PendingList(); signal != nil {
+			return signal
+		}
+	}
 	if signal := a.plexGUID.Idle(); signal != nil {
 		return signal
 	}

@@ -213,9 +213,10 @@ func (c *pgConn) Ping(ctx context.Context) error { return c.inner.Ping(ctx) }
 
 func (c *pgConn) ResetSession(ctx context.Context) error { return c.inner.ResetSession(ctx) }
 
-// CheckNamedValue passes values straight to pgx, except bool: the schema
-// stores flags in BIGINT columns (as SQLite stores them in INTEGER), so a
-// Go bool binds as 0/1 the way it does on SQLite.
+// CheckNamedValue passes values straight to pgx, except bool and text. The
+// schema stores flags in BIGINT columns (as SQLite stores them in INTEGER),
+// so a Go bool binds as 0/1 the way it does on SQLite. Text loses what
+// PostgreSQL cannot store (text_values.go).
 func (c *pgConn) CheckNamedValue(nv *driver.NamedValue) error {
 	if b, ok := nv.Value.(bool); ok {
 		if b {
@@ -223,7 +224,9 @@ func (c *pgConn) CheckNamedValue(nv *driver.NamedValue) error {
 		} else {
 			nv.Value = int64(0)
 		}
+		return nil
 	}
+	guardPostgresArg(nv)
 	return nil
 }
 

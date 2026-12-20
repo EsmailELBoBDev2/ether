@@ -675,7 +675,15 @@ export function PlayDrawer({
                 }
                 previous={live?.previousLiveProvider}
               />
-              {subtitle ? <p className="truncate text-xs text-fg-muted">{subtitle}</p> : null}
+              {subtitle ? (
+                <p className="truncate text-xs text-fg-muted">
+                  {openableKey ? (
+                    <TitleLink ratingKey={openableKey}>{subtitle}</TitleLink>
+                  ) : (
+                    subtitle
+                  )}
+                </p>
+              ) : null}
               <p className="text-sm text-fg-muted">
                 {viewer} · {device}
               </p>

@@ -83,10 +83,19 @@ type CensusOrigin struct {
 	SQL []CensusStatement
 }
 
+// CensusBackfill counts yields and client writes that waited for an online
+// PostgreSQL backfill's gate, including the writes that ended in an error.
+type CensusBackfill struct {
+	ChunkYields  int64
+	GateWaits    int64
+	FailedWrites int64
+}
+
 // Census collects database work by origin. See StartCensus.
 type Census struct {
-	mu      sync.Mutex
-	origins map[string]*censusEntry
+	mu        sync.Mutex
+	origins   map[string]*censusEntry
+	backfills map[string]CensusBackfill
 	// collect gates recording: Reset clears it while it swaps the maps.
 	stopped atomic.Bool
 }
@@ -123,7 +132,28 @@ func (c *Census) Stop() {
 func (c *Census) Reset() {
 	c.mu.Lock()
 	c.origins = map[string]*censusEntry{}
+	clear(c.backfills)
 	c.mu.Unlock()
+}
+
+// Backfill returns the activity recorded for a migration as component/version.
+func (c *Census) Backfill(migration string) CensusBackfill {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.backfills[migration]
+}
+
+func (c *Census) countBackfill(migration string, counts CensusBackfill) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.backfills == nil {
+		c.backfills = make(map[string]CensusBackfill)
+	}
+	current := c.backfills[migration]
+	current.ChunkYields += counts.ChunkYields
+	current.GateWaits += counts.GateWaits
+	current.FailedWrites += counts.FailedWrites
+	c.backfills[migration] = current
 }
 
 // Origins returns each origin's work, sorted by name.

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -83,7 +82,9 @@ func runPostgresMigrationChunks(ctx context.Context, conn *sql.Conn, m migration
 			// nothing it wrote stays, and the same range is tried again
 			// shortly, smaller.
 			yields++
-			postgresChunkYields.Add(1)
+			if census := runningCensus(); census != nil {
+				census.countBackfill(fmt.Sprintf("%s/%d", m.component, m.version), CensusBackfill{ChunkYields: 1})
+			}
 			wait := min(time.Duration(yields)*postgresChunkLockWait, time.Second)
 			timer := time.NewTimer(wait)
 			select {
@@ -124,13 +125,6 @@ const postgresChunkStatementYields = 8
 
 // postgresChunkLockWait is the longest an online chunk waits for a lock.
 const postgresChunkLockWait = 100 * time.Millisecond
-
-// postgresChunkYields counts the chunks that gave way (tests and census).
-var postgresChunkYields atomic.Int64
-
-// PostgresChunkYields reports how many online backfill chunks gave way to
-// client writes since the process started.
-func PostgresChunkYields() int64 { return postgresChunkYields.Load() }
 
 type onlineChunksKey struct{}
 

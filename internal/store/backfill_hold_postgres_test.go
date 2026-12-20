@@ -3,7 +3,11 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // onlineChunkConns opens a connection of db for a chunk, and one for a
@@ -233,5 +237,95 @@ CREATE TRIGGER hold_total_add AFTER INSERT ON hold_plays FOR EACH ROW EXECUTE FU
 	var held int
 	if err := writer.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_locks WHERE locktype='advisory' AND pid=pg_backend_pid()`).Scan(&held); err != nil || held != 0 {
 		t.Fatalf("a write after the backfill holds %d advisory locks, %v", held, err)
+	}
+}
+
+// A writer that does not hold the gate yet, and arrives while a chunk waits
+// for it, queues behind the chunk (PostgreSQL grants locks in order). Its
+// wait ends when the chunk gives up at lock_timeout: it writes while the
+// writer the chunk waited for is still open. It is counted as a write that
+// waited for the gate.
+func TestPostgresBackfillGateWaitEndsWhenTheChunkGivesUp(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	db, err := OpenTestPostgres(ctx, pgURL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	const component = "hold_queue_backfill"
+	if _, err := db.ExecContext(ctx, createMigrationProgress+`;
+INSERT INTO schema_migration_progress(component,version,cursor) VALUES('`+component+`',1,'pending');
+CREATE TABLE hold_queue_plays(id BIGINT PRIMARY KEY);
+CREATE FUNCTION hold_queue_add() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN `+BackfillHold(component)+` RETURN NULL; END $$;
+CREATE TRIGGER hold_queue_add AFTER INSERT ON hold_queue_plays FOR EACH ROW EXECUTE FUNCTION hold_queue_add();`); err != nil {
+		t.Fatal(err)
+	}
+	chunkConn, firstConn, chunkPID := onlineChunkConns(t, ctx, db)
+	secondConn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer secondConn.Close()
+	var secondPID int
+	if err := secondConn.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&secondPID); err != nil {
+		t.Fatal(err)
+	}
+	census := StartCensus()
+	defer census.Stop()
+
+	first, err := firstConn.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Rollback()
+	if _, err := first.ExecContext(ctx, `INSERT INTO hold_queue_plays VALUES(1)`); err != nil {
+		t.Fatal(err)
+	}
+
+	online := withOnlineChunks(ctx)
+	chunk, err := chunkConn.BeginTx(online, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer chunk.Rollback()
+	if err := postgresChunkLimits(online, chunk, false); err != nil {
+		t.Fatal(err)
+	}
+	// Long enough for the second writer to queue: the order below is
+	// read from the server, not from a clock.
+	if _, err := chunk.ExecContext(online, `SELECT set_config('lock_timeout','2s',true)`); err != nil {
+		t.Fatal(err)
+	}
+	gaveUp := make(chan error, 1)
+	go func() { gaveUp <- HoldBackfill(online, chunk, component) }()
+	waitForLockWait(t, ctx, db, chunkPID, gaveUp)
+
+	wrote := make(chan error, 1)
+	go func() {
+		_, err := secondConn.ExecContext(ctx, `INSERT INTO hold_queue_plays VALUES(2)`)
+		wrote <- err
+	}()
+	waitForLockWait(t, ctx, db, secondPID, wrote)
+	var behindChunk bool
+	if err := db.QueryRowContext(ctx, `SELECT ? = ANY(pg_blocking_pids(?))`, chunkPID, secondPID).Scan(&behindChunk); err != nil || !behindChunk {
+		t.Fatalf("second writer queued behind chunk = %v, %v", behindChunk, err)
+	}
+
+	err = <-gaveUp
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "55P03" || !postgresChunkYielded(online, err) {
+		t.Fatalf("the chunk did not give up at lock_timeout: %v", err)
+	}
+	// The first writer is still open: the second one's wait ended with the
+	// chunk's.
+	if err := <-wrote; err != nil {
+		t.Fatalf("the queued write failed: %v", err)
+	}
+	if err := first.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if counts := census.Backfill(component + "/1"); counts.GateWaits != 1 || counts.FailedWrites != 0 {
+		t.Fatalf("queued write census = %+v, want one gate wait and zero failures", counts)
 	}
 }

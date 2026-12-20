@@ -61,16 +61,28 @@ INSERT INTO schema_migration_progress(component,version,cursor) VALUES('` + comp
 // it already takes it again without waiting. Once the backfill is done the
 // mark is gone and the trigger takes nothing.
 //
+// A writer that has to wait for the lock says so in a notice, which the
+// connection records during a census.
+//
 // A chunk holds nothing before it waits for the lock, and a writer that
 // holds it shared never waits for the chunk, so the two cannot wait on each
 // other through it; an online chunk also gives way rather than wait long
 // (postgresChunkLimits).
 func BackfillHold(component string) string {
+	key := `hashtextextended('` + backfillHoldKey(component) + `',0)`
 	return `IF EXISTS(SELECT 1 FROM schema_migration_progress WHERE component='` + component + `' AND version=1) THEN
- PERFORM pg_advisory_xact_lock_shared(hashtextextended('` + backfillHoldKey(component) + `',0));
+ IF NOT pg_try_advisory_xact_lock_shared(` + key + `) THEN
+  RAISE NOTICE USING ERRCODE = '` + backfillGateWaitCode + `', MESSAGE = 'Ether backfill gate wait', DETAIL = '` + component + `';
+  PERFORM pg_advisory_xact_lock_shared(` + key + `);
+ END IF;
 END IF;
 `
 }
+
+// backfillGateWaitCode is the SQLSTATE of the notice a trigger raises when
+// it waits for a backfill's gate (BackfillHold): a chunk holds it, or waits
+// for it ahead of the trigger.
+const backfillGateWaitCode = "ET043"
 
 // HoldBackfill takes the backfill component's advisory lock exclusive for
 // the rest of tx (BackfillHold). A chunk calls it before it reads.

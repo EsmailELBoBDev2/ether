@@ -101,6 +101,26 @@ INSERT INTO catalog_facet_tally_delta(type,facet,value,rating_rank,d) SELECT ` +
 INSERT INTO catalog_facet_tally_delta(type,facet,value,rating_rank,d) SELECT ` + a + `type,'studio',studio,` + a + `content_rating_rank,` + sign + ` FROM catalog_studios WHERE key=` + a + `key AND studio<>'' AND ` + cond + `;`
 }
 
+// franchiseKnownRow appends sign for alias's franchise to
+// catalog_franchise_known_delta when it is a known franchise member and cond
+// holds. A pending member is not a tally member, so a franchise's known
+// count (franchise_known.go) leaves it out; the delta rows are what the
+// pending set changes of it. They only append, so they do not depend on the
+// order the franchise triggers and these run in, and a writer takes no
+// franchise row for them.
+func franchiseKnownRow(a, sign, cond string) string {
+	return `INSERT INTO catalog_franchise_known_delta(collection_id,d) SELECT ` + a + `collection_id,` + sign + `
+ WHERE ` + franchiseMember(strings.TrimSuffix(a, ".")) + ` AND ` + a + `release_known=1 AND ` + cond + `;`
+}
+
+// franchiseKnownKeys appends sign × the known franchise members among the
+// titles keys selects, one delta row per franchise.
+func franchiseKnownKeys(keys, sign string) string {
+	return `INSERT INTO catalog_franchise_known_delta(collection_id,d)
+ SELECT t.collection_id,` + sign + `*COUNT(*) FROM catalog_titles t WHERE t.key IN (` + keys + `) AND ` + franchiseMember("t") + ` AND t.release_known=1
+ GROUP BY t.collection_id`
+}
+
 // tallyPairRow adds sign × a genre, country or studio row's tally row when
 // its title is pending.
 func tallyPairRow(table, col, a, sign string) string {
@@ -143,11 +163,12 @@ const tallyEpisodeSourceView = `CREATE VIEW catalog_episode_library_source AS
   AND NOT EXISTS (SELECT 1 FROM catalog_tally_pending tp WHERE tp.key=t.key) THEN 1 ELSE 0 END AS included
  FROM catalog_show_episodes a LEFT JOIN catalog_titles t ON t.key=a.show_key;`
 
-const tallyPendingUpdateColumns = `key,type,browsable,adult,release_known,released_ts,content_rating_rank,year,sort_title`
+// A pending member's collection is its franchise's (franchiseKnownRow).
+const tallyPendingUpdateColumns = `key,type,browsable,adult,release_known,released_ts,content_rating_rank,year,sort_title,collection_id`
 
 const tallyPendingChanged = `OLD.key IS NOT NEW.key OR OLD.type IS NOT NEW.type OR OLD.browsable IS NOT NEW.browsable OR OLD.adult IS NOT NEW.adult
  OR OLD.release_known IS NOT NEW.release_known OR OLD.released_ts IS NOT NEW.released_ts OR OLD.content_rating_rank IS NOT NEW.content_rating_rank
- OR OLD.year IS NOT NEW.year OR OLD.sort_title IS NOT NEW.sort_title`
+ OR OLD.year IS NOT NEW.year OR OLD.sort_title IS NOT NEW.sort_title OR OLD.collection_id IS NOT NEW.collection_id`
 
 func sqliteTallyPendingSchema(horizon string) string {
 	pairs := ""
@@ -165,23 +186,29 @@ CREATE TABLE catalog_tally_horizon(id INTEGER PRIMARY KEY, ts INTEGER NOT NULL);
 INSERT INTO catalog_tally_horizon(id,ts) VALUES(1,` + horizon + `);
 CREATE TABLE catalog_tally_pending(key INTEGER PRIMARY KEY, due INTEGER NOT NULL);
 CREATE INDEX catalog_tally_pending_due ON catalog_tally_pending(due,key);
+CREATE TABLE catalog_franchise_known_delta(id INTEGER PRIMARY KEY, collection_id INTEGER NOT NULL, d INTEGER NOT NULL);
+CREATE INDEX catalog_franchise_known_delta_collection ON catalog_franchise_known_delta(collection_id);
 DROP VIEW catalog_episode_library_source;
 ` + tallyEpisodeSourceView + `
 CREATE TRIGGER catalog_tally_pending_title_insert AFTER INSERT ON catalog_titles WHEN ` + pendingDueSQL("NEW.") + ` BEGIN
  INSERT INTO catalog_tally_pending(key,due) VALUES(NEW.key,NEW.released_ts);
  ` + tallyTitleRows("NEW.", "-1", "1") + `
+ ` + franchiseKnownRow("NEW.", "-1", "1") + `
  ` + episodeParentRefresh("NEW.type='show' AND show_key=NEW.key") + `
 END;
 CREATE TRIGGER catalog_tally_pending_title_delete AFTER DELETE ON catalog_titles WHEN ` + tallyPendingSQL("OLD.") + ` BEGIN
  ` + tallyTitleRows("OLD.", "1", "1") + `
+ ` + franchiseKnownRow("OLD.", "1", "1") + `
  DELETE FROM catalog_tally_pending WHERE key=OLD.key;
 END;
 CREATE TRIGGER catalog_tally_pending_title_update AFTER UPDATE OF ` + tallyPendingUpdateColumns + ` ON catalog_titles
 WHEN (` + tallyPendingChanged + `) AND (` + tallyPendingSQL("OLD.") + ` OR ` + pendingDueSQL("NEW.") + `) BEGIN
  ` + tallyTitleRows("OLD.", "1", tallyPendingSQL("OLD.")) + `
+ ` + franchiseKnownRow("OLD.", "1", tallyPendingSQL("OLD.")) + `
  DELETE FROM catalog_tally_pending WHERE key=OLD.key;
  INSERT INTO catalog_tally_pending(key,due) SELECT NEW.key,NEW.released_ts WHERE ` + pendingDueSQL("NEW.") + `;
  ` + tallyTitleRows("NEW.", "-1", tallyPendingSQL("NEW.")) + `
+ ` + franchiseKnownRow("NEW.", "-1", tallyPendingSQL("NEW.")) + `
  ` + episodeParentRefresh("(OLD.type='show' OR NEW.type='show') AND show_key IN (OLD.key,NEW.key)") + `
 END;` + pairs
 }
@@ -205,6 +232,8 @@ CREATE TABLE catalog_tally_horizon(id BIGINT PRIMARY KEY, ts BIGINT NOT NULL);
 INSERT INTO catalog_tally_horizon(id,ts) VALUES(1,` + horizon + `);
 CREATE TABLE catalog_tally_pending(key BIGINT PRIMARY KEY, due BIGINT NOT NULL);
 CREATE INDEX catalog_tally_pending_due ON catalog_tally_pending(due,key);
+CREATE TABLE catalog_franchise_known_delta(id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, collection_id BIGINT NOT NULL, d BIGINT NOT NULL);
+CREATE INDEX catalog_franchise_known_delta_collection ON catalog_franchise_known_delta(collection_id);
 CREATE OR REPLACE ` + strings.TrimPrefix(tallyEpisodeSourceView, "CREATE ") + `
 CREATE FUNCTION catalog_tally_pending_title() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE was BOOLEAN := FALSE; now_pending BOOLEAN := FALSE;
@@ -213,6 +242,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM catalog_tally_pending WHERE key=OLD.key) THEN
    was := TRUE;
    ` + tallyTitleRows("OLD.", "1", "TRUE") + `
+   ` + franchiseKnownRow("OLD.", "1", "TRUE") + `
    DELETE FROM catalog_tally_pending WHERE key=OLD.key;
   END IF;
  END IF;
@@ -221,6 +251,7 @@ BEGIN
    now_pending := TRUE;
    INSERT INTO catalog_tally_pending(key,due) VALUES(NEW.key,NEW.released_ts);
    ` + tallyTitleRows("NEW.", "-1", "TRUE") + `
+   ` + franchiseKnownRow("NEW.", "-1", "TRUE") + `
   END IF;
  END IF;
  IF TG_OP='INSERT' THEN
@@ -254,13 +285,14 @@ func init() {
 	store.RegisterPostgresChunks(tallyPendingComponent, tallyPendingBackfill, markPendingChunks(store.Postgres))
 	store.RegisterLocalTable("catalog_tally_horizon")
 	store.RegisterLocalTable("catalog_tally_pending")
+	store.RegisterLocalTable("catalog_franchise_known_delta")
 	// After the tallies and the episode summary are rebuilt from the
 	// restored titles (their hooks sort first), stage the pending members.
 	store.RegisterRestore(tallyPendingComponent, func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
 			return stagePendingOffline(ctx, tx, store.RestoreDialect(ctx), store.RestoreNow(ctx).Unix())
 		}, nil
-	}, "catalog_tally_horizon", "catalog_tally_pending")
+	}, "catalog_tally_horizon", "catalog_tally_pending", "catalog_franchise_known_delta")
 }
 
 // stagePendingOffline marks every member released after horizon pending in
@@ -269,8 +301,11 @@ func stagePendingOffline(ctx context.Context, tx *sql.Tx, d store.Dialect, horiz
 	if ok, err := tallyPendingTableExists(ctx, tx, d); err != nil || !ok {
 		return err
 	}
+	// The franchises' known counts are recounted from the staged set
+	// (franchise_known.go), so no delta is kept.
 	stmts := []string{
 		`DELETE FROM catalog_tally_pending`,
+		`DELETE FROM catalog_franchise_known_delta`,
 		`UPDATE catalog_tally_horizon SET ts=` + strconv.FormatInt(horizon, 10) + ` WHERE id=1`,
 		`INSERT INTO catalog_tally_pending(key,due) SELECT t.key,t.released_ts FROM catalog_titles t WHERE ` + pendingDueSQL("t."),
 	}
@@ -284,7 +319,9 @@ func stagePendingOffline(ctx context.Context, tx *sql.Tx, d store.Dialect, horiz
 	return nil
 }
 
-func tallyPendingTableExists(ctx context.Context, tx *sql.Tx, d store.Dialect) (bool, error) {
+func tallyPendingTableExists(ctx context.Context, tx interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, d store.Dialect) (bool, error) {
 	var n int
 	q := `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='catalog_tally_pending'`
 	if d == store.Postgres {
@@ -411,7 +448,7 @@ func settlePending(ctx context.Context, tx *sql.Tx, keys []int64) error {
 }
 
 func restageTallyRows(ctx context.Context, tx *sql.Tx, in string, args []any, sign string) error {
-	for _, q := range tallyKeyRows(in, sign) {
+	for _, q := range append(tallyKeyRows(in, sign), franchiseKnownKeys(in, sign)) {
 		if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 			return err
 		}

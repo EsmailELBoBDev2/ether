@@ -467,3 +467,65 @@ func TestTallyPendingSkipsAHeldTitle(t *testing.T) {
 }
 
 var _ = context.Background
+
+// The pending set's franchise deltas sum, per franchise, to minus its
+// pending known members, through every write and the settle, whatever
+// order the franchise triggers run in.
+func TestTallyPendingKeepsFranchiseKnownDeltas(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	ctx := t.Context()
+	now := time.Now().Truncate(time.Second)
+	c.SetNow(func() time.Time { return now })
+	if _, _, err := c.settleTallyPending(ctx); err != nil {
+		t.Fatal(err)
+	}
+	released, upcoming := now.Add(-48*time.Hour).Unix(), now.Add(48*time.Hour).Unix()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := c.db.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	movie := func(tmdbID, colID, at int64) {
+		exec(`INSERT INTO catalog_titles(key,type,tmdb_id,title,sort_title,released_ts,browsable,adult,collection_id,collection_name)
+			VALUES(?,'movie',?,'Movie','movie',?,1,0,?,'Saga')`, int64(core.MovieKey(tmdbID)), tmdbID, at, colID)
+	}
+	check := func(step string) {
+		t.Helper()
+		var wrong int
+		if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (
+			SELECT collection_id, SUM(d) AS d FROM (
+			 SELECT collection_id, d FROM catalog_franchise_known_delta
+			 UNION ALL SELECT t.collection_id, 1 FROM catalog_titles t JOIN catalog_tally_pending p ON p.key=t.key
+			 WHERE t.type='movie' AND t.browsable=1 AND t.adult=0 AND t.collection_id>0 AND t.release_known=1) x
+			GROUP BY collection_id) s WHERE d<>0`).Scan(&wrong); err != nil || wrong != 0 {
+			t.Fatalf("%s: %d franchises whose deltas are not minus their pending known members (%v)", step, wrong, err)
+		}
+	}
+	movie(1, 10, released)
+	movie(2, 10, upcoming)
+	movie(3, 20, upcoming)
+	movie(4, 20, upcoming)
+	movie(5, 30, 0)
+	check("seeded")
+	exec(`UPDATE catalog_titles SET collection_id=30 WHERE key=?`, int64(core.MovieKey(3)))
+	check("an upcoming movie moved franchise")
+	exec(`UPDATE catalog_titles SET released_ts=? WHERE key=?`, upcoming, int64(core.MovieKey(5)))
+	check("an undated movie gained a future date")
+	exec(`UPDATE catalog_titles SET released_ts=? WHERE key=?`, released, int64(core.MovieKey(4)))
+	check("an upcoming movie gained a past date")
+	exec(`UPDATE catalog_titles SET browsable=0 WHERE key=?`, int64(core.MovieKey(2)))
+	check("an upcoming movie left the library")
+	exec(`DELETE FROM catalog_titles WHERE key=?`, int64(core.MovieKey(3)))
+	check("an upcoming movie was deleted")
+	movie(6, 40, upcoming)
+	now = now.Add(72 * time.Hour)
+	if _, _, err := c.settleTallyPending(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check("settled")
+	var pending int
+	if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_tally_pending`).Scan(&pending); err != nil || pending != 0 {
+		t.Fatalf("%d titles still pending (%v)", pending, err)
+	}
+}

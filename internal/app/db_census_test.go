@@ -578,7 +578,12 @@ func writeCensusTable(w *bytes.Buffer, c idleCensus) {
 		if minutes > 0 {
 			rate = float64(o.Statements) / minutes
 		}
-		fmt.Fprintf(w, "| %s | %d | %.2f | %d | %d | %d | %d | %d | %d/%d/%d | %s |\n", strings.ReplaceAll(o.Origin, "|", "\\|"),
+		// A reviewed exception says why it may work at idle.
+		origin := o.Origin
+		if allow, ok := censusAllowanceFor(o.Origin); ok {
+			origin += " (allowed: " + allow.reason + ")"
+		}
+		fmt.Fprintf(w, "| %s | %d | %.2f | %d | %d | %d | %d | %d | %d/%d/%d | %s |\n", strings.ReplaceAll(origin, "|", "\\|"),
 			o.Statements, rate, o.Reads, o.Writes, o.ReadTxns, o.WriteTxns, o.Rows, o.ForegroundTurns, o.BackgroundTurns, o.IndexBuildTurns, top)
 		total.Statements += o.Statements
 		total.Writes += o.Writes

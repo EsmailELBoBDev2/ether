@@ -92,6 +92,9 @@ func TestTallyUnairedBackfillAndClock(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(true, 1, 0)
+	if n, next, err := c.settleTallyPending(ctx); err != nil || n != 0 || next != due.Unix() {
+		t.Fatalf("settled %d, next %d, err %v, want next airing %d", n, next, err, due.Unix())
+	}
 
 	now = due.Add(2 * time.Hour)
 	check(true, 2, 1)
@@ -175,7 +178,7 @@ func TestTallyUnairedAiringDoesNotWaitForTitleWriter(t *testing.T) {
 	if err := held.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := c.foldUnairedRestages(ctx); err != nil || n != 1 {
+	if n, _, err := c.settleTallyPending(ctx); err != nil || n != 1 {
 		t.Fatalf("fold after release: %d, %v", n, err)
 	}
 	check(0, 0)

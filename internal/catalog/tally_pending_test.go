@@ -163,6 +163,39 @@ func dueByNow(t *testing.T, c *Catalog) int {
 	return n
 }
 
+// Restarting between releases must preserve the next wake without touching
+// the horizon or trying to claim an empty PostgreSQL restage queue.
+func TestTallyQuietRestartKeepsNextRelease(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	horizon := horizonOf(t, c)
+	now := time.Unix(horizon, 0).UTC().Add(time.Hour)
+	c.SetNow(func() time.Time { return now })
+	quiet := func(want int64) {
+		t.Helper()
+		ctx, stats := store.WithQueryStats(t.Context())
+		n, next, err := c.settleTallyPending(ctx)
+		if err != nil || n != 0 || next != want {
+			t.Fatalf("settled %d, next %d, err %v, want idle until %d", n, next, err, want)
+		}
+		if stats.Writes() != 0 || stats.WriteTransactions() != 0 || horizonOf(t, c) != horizon {
+			t.Fatalf("quiet pass moved the horizon or wrote to the database: %v", stats.Statements())
+		}
+	}
+	quiet(0)
+	release := now.Add(time.Hour)
+	if err := c.upsertMany(t.Context(), []core.Title{{Key: core.MovieKey(1), Type: core.TypeMovie, Title: "Later", Released: release}},
+		upsertOpts{detail: true, browsable: true}); err != nil {
+		t.Fatal(err)
+	}
+	quiet(release.Unix())
+	now = release
+	if n, next, err := c.settleTallyPending(t.Context()); err != nil || n != 1 || next != 0 {
+		t.Fatalf("settled %d, next %d, err %v, want the one due title", n, next, err)
+	}
+	horizon = release.Unix()
+	quiet(0)
+}
+
 // Members released after the horizon are pending and out of the tallies;
 // writes that move a release across it, change a pending title's genres or
 // delete it keep the tallies exact; the settle pass moves the horizon and

@@ -31,9 +31,9 @@ type hardwareState struct {
 	videoEncoderUnavailable bool
 	// pending marks the state of a deferred manager before its first
 	// detection: executables only, nothing probed.
-	pending                 bool
-	alternatives            []*hardwareState
-	liveSpeedIdentity       *hardwareState // shared by copies retaining this device snapshot
+	pending           bool
+	alternatives      []*hardwareState
+	liveSpeedIdentity *hardwareState // shared by copies retaining this device snapshot
 }
 
 var emptyHardwareState = &hardwareState{

@@ -316,21 +316,21 @@ func (m *Manager) stageExternalSubtitle(dir string, info core.MediaInfo, source 
 
 // Manager runs ffmpeg for Ether. It implements core.Transcoder.
 type Manager struct {
-	replayOpenings  replayOpenings
-	openingSpeeds   openingSpeeds
-	encodeSpeedsMu  sync.Mutex
-	encodeSpeeds    *lru.Cache[encodeSpeedKey, encodeSpeedSample]
-	state           atomic.Pointer[hardwareState]
-	detecting       atomic.Bool
-	hwDetect        *hwDetectWorker
+	replayOpenings replayOpenings
+	openingSpeeds  openingSpeeds
+	encodeSpeedsMu sync.Mutex
+	encodeSpeeds   *lru.Cache[encodeSpeedKey, encodeSpeedSample]
+	state          atomic.Pointer[hardwareState]
+	detecting      atomic.Bool
+	hwDetect       *hwDetectWorker
 	// hwReady closes once the first hardware detection has published its
 	// result (or failed for good, or the manager closed). With deferred
 	// detection, hwStart starts it once and rtxGOOS is kept for the RTX
 	// setup that starts with it.
-	hwReady     chan struct{}
-	hwReadyOnce sync.Once
-	hwStart     sync.Once
-	rtxGOOS     string
+	hwReady         chan struct{}
+	hwReadyOnce     sync.Once
+	hwStart         sync.Once
+	rtxGOOS         string
 	retired         []*hardwareState
 	textCues        textCueStore
 	slotChanged     chan struct{}

@@ -39,8 +39,8 @@ type recordedPhase struct {
 }
 
 func (r *phaseRecorder) Enabled(context.Context, slog.Level) bool { return true }
-func (r *phaseRecorder) WithAttrs([]slog.Attr) slog.Handler      { return r }
-func (r *phaseRecorder) WithGroup(string) slog.Handler           { return r }
+func (r *phaseRecorder) WithAttrs([]slog.Attr) slog.Handler       { return r }
+func (r *phaseRecorder) WithGroup(string) slog.Handler            { return r }
 func (r *phaseRecorder) Handle(_ context.Context, rec slog.Record) error {
 	if rec.Message != "startup phase" {
 		return nil

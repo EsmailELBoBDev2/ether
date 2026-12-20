@@ -286,7 +286,6 @@ END $$;
 func registerCollectionScope() {
 	store.Register(collectionScopeComponent, collectionScopeVersion, "")
 	store.Register(collectionScopeComponent, collectionScopeAiredVersion, "")
-	store.RegisterAfterVersion(collectionScopeComponent, collectionScopeVersion, collectionReleaseBackfill, 1)
 	store.RegisterAfterVersion(collectionScopeComponent, collectionScopeAiredVersion, showAiredComponent, showAiredVersion)
 	chunk := func(pg, aired bool) func(context.Context, *sql.Tx, string) (string, bool, error) {
 		return func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
@@ -314,15 +313,12 @@ func registerCollectionScope() {
 	store.RegisterPostgresChunks(collectionScopeComponent, collectionScopeAiredVersion, chunk(true, true))
 	store.RegisterLocalTable("collections_scope_projection")
 	store.RegisterLocalTable("collections_scope_totals")
-	store.RegisterRestore(collectionScopeComponent, func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
-		return rebuildCollectionScope, nil
-	}, "collections_scope_projection", "collections_scope_totals")
 }
 
 // collectionScopeBackfill fills the scope rows of one page of collections.
 // The triggers keep every row they touch exact from the first chunk on.
 func collectionScopeBackfill(ctx context.Context, tx *sql.Tx, cursor string, pg, aired bool) (string, bool, error) {
-	const page = 256
+	page := store.ChunkRows(ctx, 256)
 	after, err := strconv.ParseInt(cursor, 10, 64)
 	if err != nil {
 		return cursor, false, err
@@ -337,13 +333,22 @@ func collectionScopeBackfill(ctx context.Context, tx *sql.Tx, cursor string, pg,
 	var last int64
 	var n int
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(id),0),COUNT(*) FROM (
-		SELECT id FROM collections_release_projection WHERE id>? ORDER BY id LIMIT ?) page_ids`, after, page).Scan(&last, &n); err != nil {
+		SELECT id FROM collections_specs WHERE id>? ORDER BY id LIMIT ?) page_ids`, after, page).Scan(&last, &n); err != nil {
 		return cursor, false, err
 	}
 	if n == 0 {
 		return cursor, true, nil
 	}
-	if _, err := tx.ExecContext(ctx, collectionScopeRefresh("id>"+strconv.FormatInt(after, 10)+" AND id<="+strconv.FormatInt(last, 10), aired)); err != nil {
+	predicate := "id>" + strconv.FormatInt(after, 10) + " AND id<=" + strconv.FormatInt(last, 10)
+	if !aired {
+		// The release backfill depends on this component and can still be
+		// pending. Stage this page's missing release inputs before scope.
+		if _, err := tx.ExecContext(ctx, collectionReleaseRefresh(predicate+`
+ AND NOT EXISTS (SELECT 1 FROM collections_release_projection p WHERE p.id=collections_release_source.id)`)); err != nil {
+			return cursor, false, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, collectionScopeRefresh(predicate, aired)); err != nil {
 		return cursor, false, err
 	}
 	return strconv.FormatInt(last, 10), n < page, nil

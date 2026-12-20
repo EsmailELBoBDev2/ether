@@ -24,7 +24,8 @@ func RegisterCollectionReleaseProjection() {
 	store.RegisterLocalTable("collections_release_spec_pending")
 	store.RegisterRestore(component, func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return restoreCollectionReleaseProjection, nil
-	}, "collections_release_projection", "collections_release_totals", "collections_release_pending", "collections_release_spec_pending")
+	}, "collections_release_projection", "collections_release_totals", "collections_release_pending", "collections_release_spec_pending",
+		"collections_scope_projection", "collections_scope_totals")
 	const schema = `
 CREATE TABLE collections_release_projection(id BIGINT PRIMARY KEY,owner_user_id BIGINT NOT NULL,browse_type TEXT NOT NULL,release_at BIGINT);
 CREATE TABLE collections_release_totals(owner_user_id BIGINT NOT NULL,browse_type TEXT NOT NULL,release_at BIGINT NOT NULL,total BIGINT NOT NULL,
@@ -382,10 +383,11 @@ func restoreCollectionReleaseProjection(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	if store.RestoreDialect(ctx) == store.Postgres {
-		_, err := tx.ExecContext(ctx, "DELETE FROM collections_release_pending")
-		return err
+		if _, err := tx.ExecContext(ctx, "DELETE FROM collections_release_pending"); err != nil {
+			return err
+		}
 	}
-	return nil
+	return rebuildCollectionScope(ctx, tx)
 }
 
 // rebuildCollectionReleaseProjection is shared with logical restore and the

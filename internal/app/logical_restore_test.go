@@ -245,6 +245,16 @@ func foldCountersForRestoreTest(t *testing.T, db *sql.DB) {
 
 func TestLogicalRestoreCollectionReleasesWithPendingWork(t *testing.T) {
 	ctx := t.Context()
+	projections := []string{
+		"collections_release_projection", "collections_release_totals",
+		"collections_scope_projection", "collections_scope_totals",
+	}
+	localTables := append(append([]string(nil), projections...), "collections_release_spec_pending", "collections_release_pending")
+	for _, table := range localTables {
+		if hooks := store.RestoreMaintainers(table); len(hooks) != 1 || hooks[0] != "collections_release_counts" {
+			t.Fatalf("%s restore hooks = %v, want one ordered release and scope rebuild", table, hooks)
+		}
+	}
 	var src, writer *sql.DB
 	if os.Getenv(store.TestPostgresEnv) != "" {
 		src = store.OpenTest(t)
@@ -300,8 +310,7 @@ func TestLogicalRestoreCollectionReleasesWithPendingWork(t *testing.T) {
 		if err := store.ExportLogical(ctx, src, &dump); err != nil {
 			t.Fatal(err)
 		}
-		for _, table := range []string{"collections_release_projection", "collections_release_totals",
-			"collections_release_spec_pending", "collections_release_pending"} {
+		for _, table := range localTables {
 			if bytes.Contains(dump.Bytes(), []byte(`{"table":"`+table+`"`)) {
 				t.Fatalf("logical backup exported %s", table)
 			}
@@ -309,10 +318,10 @@ func TestLogicalRestoreCollectionReleasesWithPendingWork(t *testing.T) {
 		return dump.Bytes()
 	}
 
-	exec(t, src, `INSERT INTO catalog_titles(key,type,title,released_ts) VALUES(?,'movie','Film',900)`, int64(core.MovieKey(20)))
+	exec(t, src, `INSERT INTO catalog_titles(key,type,title,released_ts,browsable) VALUES(?,'movie','Film',900,1)`, int64(core.MovieKey(20)))
 	exec(t, src, `INSERT INTO collections_specs(id,owner_user_id,spec_json,browse_mode,browse_type,last_built_at,build_hash)
 		VALUES(700,7,'{"name":"Films","mediaType":"movie","browseInApps":true}',1,'movie',1,'built')`)
-	exec(t, writer, `INSERT INTO collections_members(spec_id,pos,key) VALUES(700,0,?)`, int64(core.MovieKey(20)))
+	exec(t, writer, `INSERT INTO collections_members(spec_id,pos,key,shared) VALUES(700,0,?,1)`, int64(core.MovieKey(20)))
 	exec(t, writer, `UPDATE catalog_titles SET released_ts=100 WHERE key=?`, int64(core.MovieKey(20)))
 	if n := queued(t, src); n == 0 {
 		t.Fatal("source must have committed, pending release work")
@@ -365,7 +374,7 @@ func TestLogicalRestoreCollectionReleasesWithPendingWork(t *testing.T) {
 			}
 			assertVisible(t, dst)
 			got := tableContents(t, dst)
-			for _, table := range []string{"collections_release_projection", "collections_release_totals"} {
+			for _, table := range projections {
 				if want[table] == "" || got[table] != want[table] {
 					t.Errorf("%s after restore = %q, want exercised folded state %q", table, got[table], want[table])
 				}

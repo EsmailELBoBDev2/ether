@@ -343,6 +343,10 @@ type App struct {
 	metadataSources      *core.MetadataSources
 
 	catalogStatusSnapshot atomic.Pointer[catalog.Stats]
+	// catalogStatusAt is when the snapshot was last sampled (unix nanos);
+	// catalogStatusWanted asks the sampler for a fresh one.
+	catalogStatusAt     atomic.Int64
+	catalogStatusWanted chan struct{}
 	// titleRefresh serves app "Refresh metadata" requests (title_refresh.go).
 	titleRefresh     *titleRefresher
 	titleRefreshOnce sync.Once
@@ -566,7 +570,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	if opts.Version == "" {
 		opts.Version = updater.Version
 	}
-	a := &App{opts: opts, badReleaseWake: make(chan struct{}, 1), logs: admin.NewLogBuffer(4000), playLogs: stats.NewSessionLogSink()}
+	a := &App{opts: opts, badReleaseWake: make(chan struct{}, 1), catalogStatusWanted: make(chan struct{}, 1), logs: admin.NewLogBuffer(4000), playLogs: stats.NewSessionLogSink()}
 	if opts.front == nil {
 		// Not started through Serve: nothing will announce a listening moment.
 		a.listening.release()

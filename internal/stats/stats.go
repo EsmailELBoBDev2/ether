@@ -919,6 +919,8 @@ func (s *Service) Sample(ctx context.Context) {
 		// Cumulative provider counters and snapshots wait for the next tick.
 		return
 	}
+	// Counters and snapshots queue behind requests.
+	ctx = store.WithBackgroundDB(ctx)
 	newsletterCtx, cancelNewsletter := context.WithTimeout(ctx, statsSampleTimeout)
 	err := s.MaybeNewsletter(newsletterCtx)
 	cancelNewsletter()
@@ -989,14 +991,23 @@ type sampledSnapshot struct {
 	at      int64
 }
 
-// snapshot stores the latest sample of kind. A sample equal to the stored one
-// is only remembered: an idle server must not take the writer every 30 s.
+// snapshot stores the latest sample of kind. A sample equal to this node's
+// last one costs no statement, and one equal to the stored row no write: an
+// idle server must not touch the database every 30 s.
 func (s *Service) snapshot(ctx context.Context, kind string, v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
 	payload, now := string(b), s.opts.Now().Unix()
+	s.sampledMu.Lock()
+	last, seen := s.sampled[kind]
+	if seen && last.payload == payload {
+		s.sampled[kind] = sampledSnapshot{payload: payload, at: now}
+		s.sampledMu.Unlock()
+		return nil
+	}
+	s.sampledMu.Unlock()
 	var stored string
 	err = s.db.QueryRowContext(ctx, `SELECT payload FROM stats_snapshots WHERE kind=?`, kind).Scan(&stored)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {

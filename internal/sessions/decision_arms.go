@@ -8,6 +8,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -27,10 +28,26 @@ type DecisionArms struct {
 	decisionWriterOnce sync.Once
 	decisionWriter     chan decisionArmWrite
 	localWrites        *store.Outbox[decisionArmKey, decisionArmWrite]
+	// rowsUntil is the latest expiry of a row this node wrote, unix ms (0:
+	// none left): with no live arm and none, Refresh costs no statement.
+	// It starts three minutes out for rows a previous run left behind.
+	rowsUntil atomic.Int64
 }
 
 func NewDecisionArms(ctx context.Context, db *sql.DB, now func() time.Time, node string, log *slog.Logger, wg *sync.WaitGroup) *DecisionArms {
-	return &DecisionArms{ctx: ctx, db: db, now: now, node: node, log: log, wg: wg}
+	s := &DecisionArms{ctx: ctx, db: db, now: now, node: node, log: log, wg: wg}
+	s.rowsUntil.Store(now().Add(3 * time.Minute).UnixMilli())
+	return s
+}
+
+// noteRow records that a row expiring at ms may be stored.
+func (s *DecisionArms) noteRow(ms int64) {
+	for {
+		cur := s.rowsUntil.Load()
+		if cur >= ms || s.rowsUntil.CompareAndSwap(cur, ms) {
+			return
+		}
+	}
 }
 
 func (s *DecisionArms) enableLocalPersistence() {
@@ -258,6 +275,7 @@ type decisionArmKey struct {
 // generation-aware disarm cannot overtake a later one.
 func (s *DecisionArms) enqueueLocal(pr DecisionOwner, key core.RatingKey, disarm bool, now time.Time) {
 	cmd := decisionArmWrite{disarm: disarm, user: pr.UserID, client: pr.ClientID, session: pr.SessionID, generation: pr.Generation, key: key, expires: now.Add(3 * time.Minute).UnixMilli()}
+	s.noteRow(cmd.expires)
 	s.localWrites.Enqueue(decisionArmKey{pr.UserID, pr.ClientID, pr.SessionID, key}, cmd)
 }
 
@@ -283,6 +301,7 @@ func (s *DecisionArms) persistDecisionChange(pr DecisionOwner, key core.RatingKe
 		go func() { defer s.wg.Done(); s.writeDecisionArms() }()
 	})
 	cmd := decisionArmWrite{disarm: disarm, user: pr.UserID, client: pr.ClientID, session: pr.SessionID, generation: pr.Generation, key: key, expires: s.now().Add(3 * time.Minute).UnixMilli(), done: make(chan struct{})}
+	s.noteRow(cmd.expires)
 	select {
 	case s.decisionWriter <- cmd:
 	case <-s.ctx.Done():
@@ -369,6 +388,13 @@ func (s *DecisionArms) Refresh(now time.Time) {
 		}
 	}
 	s.mu.Unlock()
+	until := s.rowsUntil.Load()
+	if len(rows) == 0 && until == 0 {
+		return
+	}
+	for _, row := range rows {
+		s.noteRow(row.expires)
+	}
 	ctx, cancel := context.WithTimeout(s.ctx, decisionDBTimeout)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -390,6 +416,11 @@ func (s *DecisionArms) Refresh(now time.Time) {
 	}
 	if err = tx.Commit(); err != nil {
 		s.log.Warn("refresh playback decision arms", "err", err)
+		return
+	}
+	// Every row this node wrote has expired and is deleted.
+	if len(rows) == 0 && until < now.UnixMilli() {
+		s.rowsUntil.CompareAndSwap(until, 0)
 	}
 }
 

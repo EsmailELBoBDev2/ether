@@ -6,9 +6,11 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"io/fs"
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/livestat"
 	"github.com/braedonsaunders/ether/internal/schedule"
 )
 
@@ -127,11 +129,62 @@ func RunCheckpointer(ctx context.Context, db *sql.DB, _ func() bool, onErr func(
 	if db == nil || DialectOf(db) == Postgres {
 		return
 	}
+	var seen walSeen
 	for schedule.Wait(ctx, time.Now, walCheckpointInterval) {
-		if err := checkpointPass(ctx, db); err != nil && ctx.Err() == nil && onErr != nil {
-			onErr(err)
+		before, ok := seen.unchanged(ctx, db)
+		if ok {
+			continue
 		}
+		if err := checkpointPass(ctx, db); err != nil {
+			if ctx.Err() == nil && onErr != nil {
+				onErr(err)
+			}
+			continue
+		}
+		seen.last, seen.copied = before, true
 	}
+}
+
+// walSeen lets an idle server skip the checkpointer's statements: a pass
+// that copied everything leaves nothing to do until a commit appends to
+// the WAL, which changes its modification time. A WAL over its budget is
+// tried every pass, as a reader elsewhere may have let it go.
+type walSeen struct {
+	path     string
+	resolved bool
+	last     walStamp
+	copied   bool
+}
+
+type walStamp struct {
+	size    int64
+	modTime time.Time
+}
+
+// unchanged stats the WAL (no statement) and reports whether it is as the
+// last complete pass left it. before is the stamp to keep when this pass
+// completes: a commit after it makes the next stamp differ.
+func (w *walSeen) unchanged(ctx context.Context, db *sql.DB) (before walStamp, ok bool) {
+	if !w.resolved {
+		path, err := SQLiteWALFile(ctx, db)
+		if err != nil {
+			return walStamp{}, false
+		}
+		w.path, w.resolved = path, true
+	}
+	if w.path == "" {
+		// In memory: there is no WAL to copy.
+		return walStamp{}, w.copied
+	}
+	st, err := livestat.Stat(w.path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return walStamp{}, false
+	default:
+		before = walStamp{size: st.Size(), modTime: st.ModTime()}
+	}
+	return before, w.copied && before.size <= journalSizeLimit && before.size == w.last.size && before.modTime.Equal(w.last.modTime)
 }
 
 // checkpointPass is one turn of the runtime checkpointer. Each connection it

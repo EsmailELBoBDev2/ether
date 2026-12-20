@@ -1539,6 +1539,8 @@ export interface ClusterSetupStatus {
   canPromote?: boolean;
   state: "idle" | "restarting" | "applying" | "starting" | "complete" | "failed";
   message?: string;
+  /** Fills the message's {placeholders}, such as the table a move could not copy. */
+  params?: Record<string, string>;
 }
 
 export interface AvailabilityConfig {

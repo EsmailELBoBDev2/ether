@@ -89,7 +89,8 @@ func sweepMethod(step Step) string {
 // collector. Routes within each worker are measured sequentially.
 type SweepWorker struct {
 	Port int
-	Cold func(reuseStatic bool) error
+	// Cold starts a fresh App before the next request's prerequisites run.
+	Cold func() error
 	// BeforeCold runs immediately before each measured cold request, after
 	// its setup requests. It expires caches that keep data for a span of
 	// wall-clock time, which setup at one scale would otherwise leave warm.
@@ -254,6 +255,16 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal, restricted View
 		// is all per-viewer catalogue, as that viewer too.
 		for _, request := range slices.Clone(requests) {
 			if request.skip == "" && sweepRestrictedRequest(request) {
+				switch request.key.Surface {
+				case "jellyfin", "emby":
+					// Registered fallback steps bind parameters immediately,
+					// including the user ID in the path and query.
+					if !request.variant {
+						mount := request.client.SharedPrefix + request.client.Prefix
+						relative := strings.TrimPrefix(request.key.Pattern, mount)
+						request.step = r.sweepStep(request.client, r.session(restricted, request.client), request.key, relative)
+					}
+				}
 				request.variant, request.restricted = true, true
 				requests = append(requests, request)
 			}
@@ -269,6 +280,9 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal, restricted View
 		requests = slices.DeleteFunc(requests, func(request sweepRequest) bool {
 			return !include(request.sampleKey("cold"))
 		})
+	}
+	if r.sweepReversed {
+		slices.Reverse(requests)
 	}
 	results := SweepResults{}
 	if len(requests) == 0 {
@@ -328,7 +342,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal, restricted View
 				var coldErr error
 				needsCold := request.skip == "" && (pathOK || queue || row || quick || webCode || velaHandle.Path != "" || len(prerequisites) != 0)
 				if needsCold {
-					coldErr = worker.Cold(staticSweepRank(request.key) == 0)
+					coldErr = worker.Cold()
 				}
 				if needsCold && coldErr == nil {
 					// These handles refer to memory that is lost on restart.

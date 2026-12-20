@@ -125,9 +125,12 @@ type Runner struct {
 	owner   Viewer
 
 	// before, when set, runs before each request (the gate's quiesce).
-	before       func(ctx context.Context, phase, client, step string)
-	requestTime  time.Time
-	matrixRoutes map[string][]matrixRoute
+	before      func(ctx context.Context, phase, client, step string)
+	requestTime time.Time
+	// sweepReversed runs the route sweep's requests in reverse order
+	// (ReverseSweepOrder).
+	sweepReversed bool
+	matrixRoutes  map[string][]matrixRoute
 
 	mu       sync.Mutex
 	results  []Result
@@ -187,6 +190,10 @@ func (r *Runner) saveBody(res Result, body []byte) {
 	}, name)
 	_ = os.WriteFile(filepath.Join(dir, safe+".body"), body, 0o600)
 }
+
+// ReverseSweepOrder runs the route sweep's requests last to first, so a
+// check can show that no cold sample depends on what ran before it.
+func (r *Runner) ReverseSweepOrder(on bool) { r.sweepReversed = on }
 
 // NewRunner drives a server whose main port is basePort. With shared set,
 // Jellyfin, Emby and Silo are reached under their path prefixes on that

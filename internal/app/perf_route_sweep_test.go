@@ -342,6 +342,7 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 	}
 	port := server.Listener.Addr().(*net.TCPAddr).Port
 	runner := perfharness.NewRunner(port, true, viewers)
+	runner.ReverseSweepOrder(os.Getenv(routeSweepReverseEnv) == "1")
 	defer runner.Close()
 	runner.SetRequestTime(perfGateNow())
 	runner.SetTimeout(routeSweepHangTimeout)
@@ -582,14 +583,9 @@ func newRouteSweepWorker(ctx context.Context, opts Options, replica routeSweepRe
 		}
 	}
 	recent := map[string]PerfTraceRecord{}
-	staticClean := false
 	return perfharness.SweepWorker{
 		Port: server.Listener.Addr().(*net.TCPAddr).Port,
-		Cold: func(reuseStatic bool) error {
-			if current != nil && staticClean && reuseStatic {
-				return nil
-			}
-			staticClean = false
+		Cold: func() error {
 			coldStart := time.Now()
 			// Read the watch while the previous App is still open, so its
 			// shutdown, like its startup, is part of a cold App.
@@ -654,7 +650,6 @@ func newRouteSweepWorker(ctx context.Context, opts Options, replica routeSweepRe
 			serving.Lock()
 			active = a
 			serving.Unlock()
-			staticClean = reuseStatic
 			stats.coldNanos.Add(int64(time.Since(coldStart)))
 			return nil
 		},
@@ -680,8 +675,6 @@ func newRouteSweepWorker(ctx context.Context, opts Options, replica routeSweepRe
 			rec := recent[tag]
 			clear(recent)
 			current.perf.mu.Unlock()
-			staticClean = staticClean && rec.Tag != "" && !rec.Unsettled && rec.Status < 400 &&
-				rec.Reads == 0 && rec.Writes == 0 && rec.WriteTransactions == 0
 			wrote := rec.Unsettled || rec.Writes != 0 || rec.WriteTransactions != 0
 			lifeMu.Lock()
 			if life.changed != nil || life.watchErr != nil {

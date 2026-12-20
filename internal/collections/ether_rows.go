@@ -92,6 +92,37 @@ func repairPluginShelfScope(sp *core.CollectionSpec, src core.CollectionSource) 
 	}
 }
 
+type etherRowSnapshotKey struct{}
+
+type etherRowSaved struct {
+	slug, template string
+}
+
+// WithEtherRowSnapshot reads every saved built-in row and its template in one
+// query, for a batch of EnsureEtherRow calls (start-up registers every row
+// source): a row whose template is unchanged then costs nothing. Rows the
+// batch ensures are written as before. On error ctx is returned unchanged.
+func (s *Service) WithEtherRowSnapshot(ctx context.Context) context.Context {
+	rows, err := s.db.QueryContext(ctx, `SELECT s.id,s.slug,COALESCE(m.v,'') FROM collections_specs s LEFT JOIN collections_meta m ON m.k='default:'||s.slug WHERE s.builtin=1`)
+	if err != nil {
+		return ctx
+	}
+	defer rows.Close()
+	saved := map[int64]etherRowSaved{}
+	for rows.Next() {
+		var id int64
+		var row etherRowSaved
+		if err := rows.Scan(&id, &row.slug, &row.template); err != nil {
+			return ctx
+		}
+		saved[id] = row
+	}
+	if rows.Err() != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, etherRowSnapshotKey{}, saved)
+}
+
 // EnsureEtherRow saves the original template alongside the editable record.
 // Both inserts are idempotent across restarts and safe to retry after a
 // page save fails. IDs are disjoint from ordinary and shipped collections.
@@ -109,6 +140,13 @@ func (s *Service) EnsureEtherRow(ctx context.Context, id, title string, src core
 		return err
 	}
 	key := etherRowStableID(id)
+	if saved, ok := ctx.Value(etherRowSnapshotKey{}).(map[int64]etherRowSaved); ok {
+		// The batch read every built-in row once. A row already saved under
+		// this ID with this template has nothing to change.
+		if row, found := saved[key]; found && row.slug == id && row.template == raw {
+			return nil
+		}
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

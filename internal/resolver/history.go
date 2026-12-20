@@ -469,6 +469,13 @@ func (s *Service) writeHistory(ctx context.Context, work []historyWork) error {
 		if !q.run {
 			continue
 		}
+		// Below the retention limits there is no writer work. Keep the
+		// predicate on the delete too, since another node may prune between
+		// this check and the write.
+		found, err := store.HasWork(ctx, s.db, `SELECT 1 FROM resolver_history WHERE `+q.where, q.args...)
+		if err == nil && !found {
+			continue
+		}
 		if _, err := s.db.ExecContext(ctx, `DELETE FROM resolver_history WHERE id IN (
 			SELECT id FROM resolver_history WHERE `+q.where+` LIMIT 32)`, q.args...); err != nil {
 			s.log.Debug("resolver history not pruned", "err", err)

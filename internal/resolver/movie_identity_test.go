@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -127,8 +128,10 @@ func TestTwoTowersResolverAndFailoverRejectRing(t *testing.T) {
 	}
 }
 
-func TestMovieTitleVerdictMigrationClearsOnlyMovieAliases(t *testing.T) {
+func TestMovieTitleVerdictMigrationIgnoresLegacyMovieAliases(t *testing.T) {
 	ctx := t.Context()
+	now := time.Now()
+	expires := now.Add(time.Hour)
 	db, err := store.OpenMemory(store.WithMigrationCeiling(ctx, map[string]int{"resolver": 27}))
 	if err != nil {
 		t.Fatal(err)
@@ -136,21 +139,31 @@ func TestMovieTitleVerdictMigrationClearsOnlyMovieAliases(t *testing.T) {
 	defer db.Close()
 	_, err = db.ExecContext(ctx, `INSERT INTO resolver_release_titles
 		(media_type, language, normalized_title, tmdb_id, updated_at, expires_at)
-		VALUES ('movie', 'en-US', 'ring', 121, 1, 2), ('show', 'en-US', 'simpsons', 456, 1, 2)`)
+		VALUES ('movie', 'en-US', 'ring', 121, ?, ?), ('show', 'en-US', 'simpsons', 456, ?, ?)`,
+		now.Unix(), expires.Unix(), now.Unix(), expires.Unix())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Migrate(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	var movies, shows int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM resolver_release_titles WHERE media_type = 'movie'`).Scan(&movies); err != nil {
+	legacy := releaseTitleKey{kind: core.TypeMovie, language: "en-US", title: "ring"}
+	show := releaseTitleKey{kind: core.TypeShow, language: "en-US", title: "simpsons"}
+	svc := New(nil, nil, db, testCfg(), Options{})
+	defer svc.Close()
+	if ids, ok := svc.cachedReleaseTitle(legacy); ok {
+		t.Fatalf("legacy movie verdict loaded: %+v", ids)
+	}
+	if ids, ok := svc.cachedReleaseTitle(show); !ok || ids.TMDB != 456 {
+		t.Fatalf("existing show verdict = %+v, present %v", ids, ok)
+	}
+	// A verified verdict can replace the ignored entry and survive a restart.
+	if err := svc.saveReleaseTitleDB(ctx, legacy, core.IDs{TMDB: 565}, now, expires); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM resolver_release_titles WHERE media_type = 'show'`).Scan(&shows); err != nil {
-		t.Fatal(err)
-	}
-	if movies != 0 || shows != 1 {
-		t.Fatalf("persisted verdicts: %d movies, %d shows", movies, shows)
+	reopened := New(nil, nil, db, testCfg(), Options{})
+	defer reopened.Close()
+	if ids, ok := reopened.cachedReleaseTitle(legacy); !ok || ids.TMDB != 565 {
+		t.Fatalf("verified movie verdict = %+v, present %v", ids, ok)
 	}
 }

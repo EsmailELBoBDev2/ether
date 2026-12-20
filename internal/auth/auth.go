@@ -1638,7 +1638,67 @@ func (s *Service) BootstrapOwner(ctx context.Context, p config.Plex) error {
 			acct.Username = r.Username
 		}
 	}
+	// Every start runs this with the same config: when the owner it would
+	// set is already the stored one, nothing is written.
+	if current, err := s.ownerCurrent(ctx, acct, p.Token); err != nil || current {
+		return err
+	}
 	return s.SetOwner(ctx, acct, p.Token)
+}
+
+// ownerCurrent reports that setOwnerTx would change nothing for a and
+// serverToken but the times it stamps: a is the only owner, with the
+// profile, flags, Plex identity link and server token setOwnerTx gives it,
+// and nothing setOwnerTx removes is there.
+func (s *Service) ownerCurrent(ctx context.Context, a plextv.Account, serverToken string) (bool, error) {
+	if a.ID == 0 || !defaultsFromAccount(a).empty() {
+		return false, nil
+	}
+	var owners, id, derived, active, enabled, shared int64
+	var uuid, username, title, email, thumb, origin string
+	err := s.db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM auth_users WHERE is_owner=1),
+		id, uuid, username, title, plex_title_derived, email, thumb, active, owner_enabled, plex_shared, origin
+		FROM auth_users WHERE plex_id=? AND is_owner=1`, a.ID).Scan(
+		&owners, &id, &uuid, &username, &title, &derived, &email, &thumb, &active, &enabled, &shared, &origin)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	same := func(incoming, stored string) bool { return incoming == "" || incoming == stored }
+	display := a.DisplayName()
+	if owners != 1 || active != 1 || enabled != 1 || shared != 1 || origin != "owner" ||
+		!same(a.UUID, uuid) || !same(a.Username, username) || !same(display, title) || !same(a.Email, email) || !same(a.Thumb, thumb) ||
+		(display != "" && derived != 0) {
+		return false, nil
+	}
+	var linked int64
+	var linkedDisplay string
+	err = s.db.QueryRowContext(ctx, `SELECT viewer_id, display FROM identity_links WHERE provider='plex' AND subject=?`,
+		strconv.FormatInt(a.ID, 10)).Scan(&linked, &linkedDisplay)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if linked != id || linkedDisplay != display {
+		return false, nil
+	}
+	tokenHash := ""
+	if serverToken != "" {
+		tokenHash = HashToken(serverToken)
+	}
+	var sessions, others, registered int
+	if err := s.db.QueryRowContext(ctx, `SELECT
+		CASE WHEN EXISTS(SELECT 1 FROM auth_sessions WHERE user_id NOT IN (SELECT id FROM auth_users WHERE is_owner=1)) THEN 1 ELSE 0 END,
+		CASE WHEN EXISTS(SELECT 1 FROM auth_tokens WHERE source=? AND token_hash<>?) THEN 1 ELSE 0 END,
+		CASE WHEN EXISTS(SELECT 1 FROM auth_tokens WHERE token_hash=? AND user_id=? AND source=?) THEN 1 ELSE 0 END`,
+		sourceServer, tokenHash, tokenHash, id, sourceServer).Scan(&sessions, &others, &registered); err != nil {
+		return false, err
+	}
+	return sessions == 0 && others == 0 && (tokenHash == "" || registered == 1), nil
 }
 
 // SetOwner implements plextv.UserSync: it makes a the owner and registers

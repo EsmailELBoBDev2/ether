@@ -671,9 +671,12 @@ type Cache struct {
 	PreloadSource          string `json:"preloadSource,omitempty"`          // smart (household only, default), popular, recent
 	PreloadContent         string `json:"preloadContent,omitempty"`         // mixed (default), movies, tv
 	PreloadHouseholdWeight *int   `json:"preloadHouseholdWeight,omitempty"` // 0–100; nil = 65
-	PreloadHouseholdScope  string `json:"preloadHouseholdScope,omitempty"`  // home (default), all
-	PreloadEpisodesAhead   int    `json:"preloadEpisodesAhead,omitempty"`   // per-show shelf window; 0 = 3
-	PreloadHistoryDays     int    `json:"preloadHistoryDays,omitempty"`     // 0 = 90
+	PreloadHouseholdScope  string `json:"preloadHouseholdScope,omitempty"`  // home (default), all, viewers
+	// PreloadHouseholdViewers are the viewer IDs the shelf learns from when
+	// PreloadHouseholdScope is "viewers".
+	PreloadHouseholdViewers []int64 `json:"preloadHouseholdViewers,omitempty"`
+	PreloadEpisodesAhead    int     `json:"preloadEpisodesAhead,omitempty"` // per-show shelf window; 0 = 3
+	PreloadHistoryDays      int     `json:"preloadHistoryDays,omitempty"`   // 0 = 90
 
 	// Mode: empty/demand retains fetched bytes; adaptive favours replayed titles;
 	// off bypasses persistent media writes. Zero budget remains unlimited.

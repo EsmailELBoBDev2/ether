@@ -772,8 +772,15 @@ func (s *Service) prune(ctx context.Context) error {
 		return err
 	}
 	cutoff := s.now().Add(-Retention).UnixMilli()
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM problem_playback_attempts WHERE at<?`, cutoff); err != nil {
+	// Read first: an idle server must not take the writer every hour.
+	var stale bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM problem_playback_attempts WHERE at<?)`, cutoff).Scan(&stale); err != nil {
 		return err
+	}
+	if stale {
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM problem_playback_attempts WHERE at<?`, cutoff); err != nil {
+			return err
+		}
 	}
 	if err := s.dropResolvedBefore(ctx, cutoff); err != nil {
 		return err
@@ -796,6 +803,10 @@ func (s *Service) prune(ctx context.Context) error {
 // dropResolvedBefore deletes problems that are not open and were last seen
 // before cutoff, with their timelines and scopes.
 func (s *Service) dropResolvedBefore(ctx context.Context, cutoff int64) error {
+	var any bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM problems WHERE status<>? AND last_seen<?)`, StatusOpen, cutoff).Scan(&any); err != nil || !any {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

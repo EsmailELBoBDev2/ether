@@ -407,6 +407,14 @@ func parseGroup(raw string) (stem, group, container string) {
 	return stem, group, container
 }
 
+// theatreCopyTags are whole-token tags that mark a cinema recording.
+var theatreCopyTags = []string{
+	"MD", "LD",
+	"HD-CAM", "HQ-CAM", "NEWCAM",
+	"TS-RIP", "TCRIP", "TC-RIP",
+	"PDVD", "PREDVD", "PRE-DVD", "PREDVDRIP", "HDPRE",
+}
+
 // overrideSource applies the CAM and screener overrides to source: an explicit
 // low-quality tag outranks a contradictory WEB/BD claim. Only release
 // metadata (spaced at or after floor) is inspected, never words in the
@@ -416,17 +424,23 @@ func overrideSource(source core.Source, spaced string, floor int, group string) 
 	if containsAny(metadata, " HDCAM", " HD CAM", " CAM ", " CAM-", "CAMRIP", " HQCAM", " HDTS", " HD-TS", " TSRIP", " HDTC", " HD-TC", " TELESYNC", " TELECINE", " HQ PRE ", " HQ-PRE ") {
 		return core.SourceCam
 	}
-	// MD ("mic dubbed") audio was recorded with a microphone in a cinema.
-	// Whatever picture rides along, often an untagged or WEB-claimed 1080p
+	// MD ("mic dubbed") audio was recorded with a microphone in a cinema
+	// and LD ("line dubbed") audio was taken from its sound feed. Whatever
+	// picture rides along, often an untagged or WEB-claimed 1080p
 	// ("Movie.2026.1080p.x265.MD-AAC5.1.ITA-ENG"), the copy is a theatre
-	// recording, so it counts as CAM. A release group named MD
-	// ("...x264-MD") is not an audio tag.
+	// recording, so it counts as CAM. So do the hyphenated CAM/TS/TC
+	// spellings and the PreDVD family ("PDVD", "Pre-DVD", "PreDVDRip"),
+	// which are theatre recordings despite the DVD in their name. Each tag
+	// matches only as a whole token, and a release group with the same
+	// name ("...x264-MD") is not a tag.
 	tags := metadata
 	if group != "" {
 		tags = strings.TrimSuffix(strings.TrimRight(tags, " "), "-"+strings.ToUpper(group))
 	}
-	if tokenIndex(tags, "MD") >= 0 {
-		return core.SourceCam
+	for _, tag := range theatreCopyTags {
+		if tokenIndex(tags, tag) >= 0 {
+			return core.SourceCam
+		}
 	}
 	// Screeners, R5 retail telecines and workprints are pre-release copies
 	// whatever disc or web tag rides along ("Movie.2024.SCREENER.WEBRip").

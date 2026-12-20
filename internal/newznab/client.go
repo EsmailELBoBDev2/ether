@@ -1188,7 +1188,7 @@ func cacheKey(c *Client, req core.SearchRequest) string {
 	// v7: Usenet poster and upload date preserved for cross-indexer content identity.
 	// v8: Brazilian/Portuguese release language variants (PT.BR, PTBR, Dublado/Legendado, slash/plus delimiters).
 	// v9: discard misses accepted from invalid feeds and separate typed lookup keys.
-	// v10: MD (mic-dubbed cinema audio) releases parse as CAM.
+	// v10: MD/LD cinema audio, hyphenated CAM/TS/TC and PreDVD tags parse as CAM.
 	fmt.Fprint(h, "release-parse-v10|")
 	if mode := c.currentSearchCatMode(); mode != searchCatDefault {
 		fmt.Fprintf(h, "catmode:%d|", mode)

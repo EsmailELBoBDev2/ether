@@ -469,7 +469,7 @@ func (c *Catalog) storedPostingArms(ctx context.Context, query searchQuery, type
 		if hasMatch {
 			// A vocabulary hit only identifies a possible spelling. Check
 			// for an actual intersection before it can suppress the retry.
-			source := renderStoredPostingRanks(terms, "", nil, 1, false)
+			source := c.renderStoredPostingRanks(terms, "", nil, 1, false)
 			err = c.metadataReader(ctx).QueryRowContext(ctx,
 				"SELECT EXISTS (SELECT 1 FROM ("+source.sql+") AS strict_terms)", source.args...).Scan(&hasMatch)
 			if err != nil {
@@ -554,13 +554,49 @@ func storedPostingRank(arm storedPostingArm) (string, string) {
 	return fmt.Sprint(arm.nameRank), base[tier] + "+" + liveSearchImpactSQL
 }
 
-// Each arm has at most one posting per title (or is deduplicated by key).
-// Postings are ordered by coarse quantized band DESC; when taking a top-K
-// prefix, exact-gram arms stop at the K-th admitted candidate's boundary band
-// and compute exact live scores from catalog_titles across that boundary band.
-func renderStoredPostingRanks(arms []storedPostingArm, visible string, visibleArgs []any, prefix int, count bool) storedLexemeRankSource {
+// storedPostingCompleteRead is the largest posting list (or gram range) a
+// page reads completely to rank by exact live scores. Longer lists are read
+// in their stored impact order instead, so the page never reads or sorts a
+// whole posting list of a growing catalogue.
+const storedPostingCompleteRead = 256
+
+// storedPostingDriver is the stored short-prefix posting list that holds
+// every posting of a 4+ rune gram range: title-start prefixes (h:) for joined
+// and article-free names, word prefixes (w:) for vocabulary words, and f:h:
+// for franchise names. An empty result means the arm has no such list.
+func storedPostingDriver(arm storedPostingArm) string {
+	if arm.gramEnd == "" {
+		return arm.gram
+	}
+	for _, ns := range [...][2]string{{"f:n:", "f:h:"}, {"n:", "h:"}, {"a:", "h:"}, {"v:", "w:"}} {
+		if text, ok := strings.CutPrefix(arm.gram, ns[0]); ok {
+			if runes := []rune(text); len(runes) > storedShortPrefixRunes {
+				return ns[1] + string(runes[:storedShortPrefixRunes])
+			}
+			return ""
+		}
+	}
+	return ""
+}
+
+// renderStoredPostingRanks renders one rank source per posting arm.
+//
+// Counting (count) and unbounded reads (prefix 0, used by explicit sorts and
+// anchors) read each arm's whole posting list. A page read (prefix > 0) is
+// bounded by the page, whatever the catalogue size:
+//   - When the arm's gram (or gram range) holds at most
+//     storedPostingCompleteRead postings, the page reads all of them and
+//     ranks them by exact live score.
+//   - A longer list is walked in its stored order (impact band, then tier
+//     and key) and stops at the prefix-th admitted title. A range walks the
+//     short-prefix list that contains it and probes the range by key.
+//
+// One bounded probe picks the branch, so the statement shape never depends
+// on the data.
+func (c *Catalog) renderStoredPostingRanks(arms []storedPostingArm, visible string, visibleArgs []any, prefix int, count bool) storedLexemeRankSource {
 	var chunks []string
 	var args []any
+	ordered := c.orderedJoin()
 	for _, arm := range arms {
 		name, score := storedPostingRank(arm)
 		if arm.coverage {
@@ -577,7 +613,9 @@ func renderStoredPostingRanks(arms []storedPostingArm, visible string, visibleAr
 				score = "1.0"
 			}
 		}
-		join, key, kind := " JOIN catalog_titles t ON t.key=p.key", "t.key", "p.kind"
+		// The posting list drives every read: catalogue rows are looked up
+		// by key for each posting, never scanned and matched to postings.
+		join, key, kind := ordered+"catalog_titles t ON t.key=p.key", "t.key", "p.kind"
 		if count {
 			join, key = "", "p.key"
 		}
@@ -588,11 +626,11 @@ func renderStoredPostingRanks(arms []storedPostingArm, visible string, visibleAr
 				join = " JOIN catalog_search_franchise_members member ON member.collection_id=p.key"
 				key, kind = "member.key", "'movie'"
 			} else {
-				join = " JOIN catalog_franchises f ON f.collection_id=p.key AND f.member_count>=2 JOIN catalog_titles t ON t.collection_id=p.key"
+				join = ordered + "catalog_franchises f ON f.collection_id=p.key AND f.member_count>=2" +
+					ordered + "catalog_titles t ON t.collection_id=p.key"
 				kind = "t.type"
 			}
 		}
-		gramPred, gramBind := arm.gramWhere("p")
 		tailWhere := []string{kind + " IN (" + arm.kinds + ")"}
 		var tailArgs []any
 		if !count && visible == "" {
@@ -607,33 +645,59 @@ func renderStoredPostingRanks(arms []storedPostingArm, visible string, visibleAr
 			tailArgs = append(tailArgs, visibleArgs...)
 		}
 		tailSQL := strings.Join(tailWhere, " AND ")
-
-		whereSQL := gramPred + " AND " + tailSQL
-		args = append(args, gramBind...)
-		if !count && prefix > 0 && arm.gramEnd == "" && !arm.franchise {
-			cutoffSQL := "COALESCE((SELECT p.band FROM catalog_search_postings p" + join +
-				" WHERE " + gramPred + " AND " + tailSQL +
-				" ORDER BY p.band DESC LIMIT 1 OFFSET ?),0)"
-			whereSQL = gramPred + " AND p.band>=" + cutoffSQL + " AND " + tailSQL
+		columns := "SELECT " + key + " AS key," + name + " AS name_rank," + score + " AS score"
+		if count || prefix <= 0 {
+			gramPred, gramBind := arm.gramWhere("p")
 			args = append(args, gramBind...)
 			args = append(args, tailArgs...)
-			args = append(args, max(0, prefix-1))
+			chunks = append(chunks, "SELECT * FROM ("+columns+" FROM catalog_search_postings p"+join+
+				" WHERE "+gramPred+" AND "+tailSQL+") AS posting_range")
+			continue
 		}
-		args = append(args, tailArgs...)
+		// A range can match several names for the same title (or
+		// franchise). Spend the prefix on distinct admitted keys, so the
+		// later merge cannot shrink an otherwise full page.
+		group := ""
+		if arm.gramEnd != "" {
+			group = " GROUP BY 1,2,3,t.popularity"
+		}
+		probePred, probeBind := arm.gramWhere("c")
+		read := max(storedPostingCompleteRead, prefix)
+		probe := "(SELECT COUNT(*) FROM (SELECT 1 FROM catalog_search_postings c WHERE " + probePred + " LIMIT ?) AS posting_probe)"
 
-		selectSQL := "SELECT " + key + " AS key," + name + " AS name_rank," + score + " AS score FROM catalog_search_postings p" +
-			join + " WHERE " + whereSQL
-		if !count && prefix > 0 {
-			// A range can match several names for the same title (or
-			// franchise). Spend the prefix on distinct admitted keys, so
-			// the later merge cannot shrink an otherwise full page.
-			if arm.gramEnd != "" {
-				selectSQL += " GROUP BY 1,2,3,t.popularity"
-			}
-			selectSQL += " ORDER BY score DESC,t.popularity DESC,t.key LIMIT ?"
-			args = append(args, prefix)
+		complete := columns + " FROM (SELECT c.gram,c.key FROM catalog_search_postings c WHERE " + probePred +
+			" LIMIT ?) AS posting_hits" + ordered + "catalog_search_postings p ON p.gram=posting_hits.gram AND p.key=posting_hits.key" +
+			join + " WHERE " + tailSQL + group + " ORDER BY score DESC,t.popularity DESC,t.key LIMIT ?"
+		args = append(args, probeBind...)
+		args = append(args, read)
+		args = append(args, tailArgs...)
+		args = append(args, prefix)
+		args = append(args, probeBind...)
+		args = append(args, read+1, read)
+		chunks = append(chunks, "SELECT * FROM ("+complete+") AS posting_complete WHERE "+probe+"<=?")
+
+		driver := storedPostingDriver(arm)
+		if driver == "" {
+			continue
 		}
-		chunks = append(chunks, "SELECT * FROM ("+selectSQL+") AS posting_range")
+		walkWhere := "p.gram=?"
+		walkArgs := []any{driver}
+		if arm.gramEnd != "" {
+			rangePred, rangeBind := arm.gramWhere("x")
+			walkWhere += " AND EXISTS (SELECT 1 FROM catalog_search_postings x WHERE x.key=p.key AND " + rangePred + " LIMIT 1 OFFSET 0)"
+			walkArgs = append(walkArgs, rangeBind...)
+		}
+		order := " ORDER BY p.band DESC,p.tier,p.key"
+		if arm.franchise {
+			order += ",t.key"
+		}
+		walk := columns + " FROM catalog_search_postings p" + join + " WHERE " + walkWhere + " AND " + tailSQL + order + " LIMIT ?"
+		args = append(args, walkArgs...)
+		args = append(args, tailArgs...)
+		args = append(args, prefix)
+		args = append(args, probeBind...)
+		args = append(args, read+1, read)
+		chunks = append(chunks, "SELECT * FROM ("+walk+") AS posting_walk WHERE "+probe+">?")
 	}
 	if len(chunks) == 0 {
 		return storedLexemeRankSource{}

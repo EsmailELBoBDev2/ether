@@ -235,7 +235,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 	hasCredits := credits != ""
 	storedArms, _ := ctx.Value(storedLexemeSourceKey{}).([]storedPostingArm)
 	countArms := consolidateSingleTermPostings(parseSearchQuery(query), storedArms)
-	storedSource := renderStoredPostingRanks(countArms, "", nil, 0, true)
+	storedSource := c.renderStoredPostingRanks(countArms, "", nil, 0, true)
 	var postingPolicy string
 	var postingPolicyArgs []any
 	if len(storedArms) > 0 {
@@ -292,7 +292,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 		if bounded && order.Sort == "" && anchor == 0 {
 			window = postingPagePrefix(offset, limit)
 		}
-		prefix, args = rankSQL(renderStoredPostingRanks(storedArms, postingPolicy, postingPolicyArgs, window, false))
+		prefix, args = rankSQL(c.renderStoredPostingRanks(storedArms, postingPolicy, postingPolicyArgs, window, false))
 		nativeAdmitted = credits == "" && episodeParents.sql == "" && len(keys) == 0
 	}
 	nativeJoin := " FROM ranks r JOIN catalog_titles t ON t.key=r.key"
@@ -375,7 +375,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 		if frequency.coverage != "" {
 			// Keep covered keys in the extras: a franchise may supply
 			// stronger name evidence for a title already counted.
-			prefix, args = rankSQL(renderStoredPostingRanks(frequency.extras, "", nil, 0, true))
+			prefix, args = rankSQL(c.renderStoredPostingRanks(frequency.extras, "", nil, 0, true))
 		}
 		countArgs := append(slices.Clone(args), policyArgs...)
 		for _, source := range pluginRanks {

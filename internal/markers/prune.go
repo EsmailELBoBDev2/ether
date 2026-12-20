@@ -17,9 +17,12 @@ CREATE INDEX markers_breaks_cache_analyzed ON markers_breaks_cache(analyzed_at);
 CREATE INDEX markers_breaks_observed_updated ON markers_breaks_observed(updated_at);`)
 	store.RegisterAfter("markers_retention", "markers")
 	store.Register("markers_retention", 1, `CREATE INDEX markers_refresh_queue_played ON markers_refresh_queue(last_played);`)
-	// Marker plugins are asked on playback only; nothing re-fetches recently
-	// played titles in the background any more.
-	store.Register("markers_retention", 2, `DROP TABLE markers_refresh_queue;`)
+	// Marker plugins are asked on playback only. Older nodes still use the queue.
+	store.Register("markers_retention", 2, `SELECT 1;`)
+	// Repair databases that already ran the original version 2.
+	store.Register("markers_retention", 3, `
+CREATE TABLE IF NOT EXISTS markers_refresh_queue(rating_key INTEGER NOT NULL,runtime_ms INTEGER NOT NULL,last_played INTEGER NOT NULL,PRIMARY KEY(rating_key,runtime_ms));
+CREATE INDEX IF NOT EXISTS markers_refresh_queue_played ON markers_refresh_queue(last_played);`)
 }
 
 const (

@@ -123,4 +123,3 @@ func (s *Service) DeletePlugin(ctx context.Context, source string) error {
 func init() {
 	store.Register("markers", 3, `CREATE TABLE markers_refresh_queue(rating_key INTEGER NOT NULL,runtime_ms INTEGER NOT NULL,last_played INTEGER NOT NULL,PRIMARY KEY(rating_key,runtime_ms));`)
 }
-

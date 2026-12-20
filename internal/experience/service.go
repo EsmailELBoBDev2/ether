@@ -2049,6 +2049,9 @@ func (s *Service) allowTitlesWithParents(ctx context.Context, v *core.User, titl
 	if err != nil {
 		return nil, err
 	}
+	// One read of the page's policy evidence (labels, shares) serves every
+	// TitleAllowed below instead of one read per title.
+	ctx = s.preparePageVisibility(ctx, v, titles)
 	candidates := make([]core.Title, 0, len(titles))
 	for i := range titles {
 		title := titles[i]

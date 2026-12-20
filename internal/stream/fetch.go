@@ -144,6 +144,7 @@ type fetchOpts struct {
 	deferObserve bool // readFile observes assembled segments in file order
 	noRepair     bool // dependency reads must never recursively enter repair
 	noHot        bool // don't fill the hot buffer (background prefetch)
+	hedged       bool // a live read already waited out the hedge delay on a lower lane
 	// drain keeps a slot charged through persistence if the waiter started
 	// the flight or is its last waiter. Other waiters may still use the data.
 	drain bool
@@ -157,11 +158,15 @@ func (e *Engine) segmentRaw(ctx context.Context, rel *release, pf *postedFile, i
 		prio = core.PriorityPrefetch
 		fo.burstUntil = time.Time{}
 	}
-	if prio == core.PriorityLive {
-		independent := false
-		if seg, handled, err := e.hedgeSpeculative(ctx, rel, pf, i, fo, &independent); handled {
+hedge:
+	if prio == core.PriorityLive && !fo.hedged {
+		independent, waited := false, false
+		if seg, handled, err := e.hedgeSpeculative(ctx, rel, pf, i, fo, &independent, &waited); handled {
 			return seg, err
 		}
+		// After waiting out the hedge delay on a slower read-ahead copy, the
+		// live read fetches its own (only then, never by racing one).
+		fo.hedged = waited
 		if independent {
 			ctx = core.WithIndependentUsenetLive(ctx)
 		}
@@ -175,6 +180,9 @@ func (e *Engine) segmentRaw(ctx context.Context, rel *release, pf *postedFile, i
 	}
 	for {
 		seg, abandoned, err := e.segmentOnce(ctx, rel, pf, i, prio, fo)
+		if errors.Is(err, errLowerFlight) {
+			goto hedge // a read-ahead copy started meanwhile: wait on it
+		}
 		if !abandoned {
 			return seg, err
 		}
@@ -236,7 +244,7 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 		e.learnHot(rel, pf, i, seg)
 		return seg, false, nil
 	}
-	if p := e.persisting[persistKey{key, fo.cacheID}]; p != nil && p.settled && !fo.noHot {
+	if p := e.persisting[persistKey{key, fo.cacheID}]; p != nil && !fo.noHot {
 		e.mu.Unlock()
 		e.learnHot(rel, pf, i, p.seg)
 		return p.seg, false, nil
@@ -272,6 +280,13 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 		case <-ctx.Done():
 			return nil, false, ctx.Err()
 		}
+	}
+	if !joined && prio == core.PriorityLive && !fo.hedged && e.lowerFlightLocked(key, fo) != nil {
+		// A read-ahead copy registered after this read's hedge check. The
+		// check and the new flight are decided under one lock hold, so a
+		// read and its read-ahead never both fetch the article.
+		e.mu.Unlock()
+		return nil, true, errLowerFlight
 	}
 	if joined {
 		if prio != core.PriorityLive && fl.backoffErr != nil {
@@ -480,7 +495,27 @@ func (e *Engine) setFlightBackoff(fl *flight, err error) {
 // window, saving a duplicate article without sacrificing a reserved live lane.
 const liveHedgeDelay = 250 * time.Millisecond
 
-func (e *Engine) hedgeSpeculative(ctx context.Context, rel *release, pf *postedFile, i int, fo fetchOpts, independent *bool) (*segData, bool, error) {
+// lowerFlightLocked returns the read-ahead or prefetch flight for key that a
+// live read waits on (for up to the hedge delay) instead of fetching the
+// article itself, or nil. e.mu must be held.
+func (e *Engine) lowerFlightLocked(key segKey, fo fetchOpts) *flight {
+	for p := core.PriorityReadahead; p <= core.PriorityPrefetch; p++ {
+		if fl := e.flights[flightKey{key, p}]; fl != nil && fl.waiters > 0 {
+			if fo.afterJump && fl.raised && !fl.encoderWarm && !fl.decodedClosed {
+				// Let the provider race a pipeline tail against the next
+				// live socket immediately. The stream's ordinary hedge
+				// delay would otherwise hide a free socket for up to 250 ms.
+				return nil
+			}
+			return fl
+		}
+	}
+	return nil
+}
+
+// hedgeSpeculative waits, for up to the hedge delay, on a read-ahead or
+// prefetch flight already fetching slot i. waited reports that it found one.
+func (e *Engine) hedgeSpeculative(ctx context.Context, rel *release, pf *postedFile, i int, fo fetchOpts, independent, waited *bool) (*segData, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, true, err
 	}
@@ -500,20 +535,12 @@ func (e *Engine) hedgeSpeculative(ctx context.Context, rel *release, pf *postedF
 		e.mu.Unlock()
 		return nil, false, nil
 	}
-	var lower *flight
-	for p := core.PriorityReadahead; p <= core.PriorityPrefetch; p++ {
-		if fl := e.flights[flightKey{key, p}]; fl != nil && fl.waiters > 0 {
-			lower = fl
-			break
-		}
-	}
-	if lower == nil || (fo.afterJump && lower.raised && !lower.encoderWarm && !lower.decodedClosed) {
-		// Let the provider race a pipeline tail against the next live
-		// socket immediately. The stream's ordinary hedge delay would
-		// otherwise hide a free socket for up to 250 ms.
+	lower := e.lowerFlightLocked(key, fo)
+	if lower == nil {
 		e.mu.Unlock()
 		return nil, false, nil
 	}
+	*waited = true
 	lower.waiters++
 	releaseDemand := lower.promoteWarm(ctx)
 	e.mu.Unlock()
@@ -675,8 +702,9 @@ type persisting struct {
 	seg  *segData
 	from *flight // the flight that registered it
 	n    int     // disk writes in progress for the key
-	// settled: its flight was raised or settled another. Only then do
-	// readers take it; otherwise only a raised grant does.
+	// settled: its flight was raised or settled another. Any reader of the
+	// namespace takes the article while it is written, so a read that the
+	// hot buffer no longer serves does not fetch it a second time.
 	settled bool
 }
 
@@ -689,6 +717,10 @@ const (
 	hookAfterPublish                   // a fetch has published its result
 	hookSettledWait                    // a settled flight waits for the winner's disk write
 )
+
+// errLowerFlight sends a live read back to wait on a read-ahead or prefetch
+// copy of its article that started after its hedge check.
+var errLowerFlight = errors.New("stream: a lower lane is fetching the article")
 
 // errFlightAbandoned is published by a fetch that ended without a result.
 var errFlightAbandoned = errors.New("stream: segment fetch ended without a result")

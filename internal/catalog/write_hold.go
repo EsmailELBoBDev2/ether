@@ -36,8 +36,24 @@ func (c *Catalog) runWriteChunkWithOptions(ctx context.Context, opts *sql.TxOpti
 
 // catalogWriteAttempts bounds how often one write is retried after its
 // transaction was aborted. Each abort means another writer got there first;
-// the retry runs only once that writer has finished.
+// the retry runs only once that writer has finished. A sync's writes are
+// not bounded (untilWritten): an abort is never the sync's failure.
 const catalogWriteAttempts = 8
+
+// untilWrittenKey marks work whose catalogue writes retry every abort
+// until they commit (untilWritten).
+type untilWrittenKey struct{}
+
+// untilWritten makes every catalogue write under ctx retry an aborted
+// transaction until it commits or ctx ends. A catalogue sync runs so: a
+// serialization failure or a deadlock means another writer committed or
+// holds the rows, and the retry waits for it (retryCatalogWrite), so a busy
+// catalogue slows a sync down and never fails it. Every
+// catalogWriteAttempts aborts in a row are logged, so a write that keeps
+// meeting others shows.
+func untilWritten(ctx context.Context) context.Context {
+	return context.WithValue(ctx, untilWrittenKey{}, true)
+}
 
 // A deadlock, a serialization failure or a raced insert aborts the
 // transaction. Retry only those definite rollbacks since the outcome of a
@@ -64,6 +80,7 @@ func (c *Catalog) retryCatalogWrite(ctx context.Context, write func(context.Cont
 		return write(ctx)
 	}
 	nested := ctx.Value(catalogWriteRunKey{}) != nil
+	persistent := ctx.Value(untilWrittenKey{}) != nil
 	var err error
 	for attempt := 1; ; attempt++ {
 		run := c.writeRuns.start()
@@ -78,10 +95,13 @@ func (c *Catalog) retryCatalogWrite(ctx context.Context, write func(context.Cont
 			attempt--
 			continue
 		}
-		if !catalogTransactionAborted(err) || ctx.Err() != nil || attempt == catalogWriteAttempts {
+		if !catalogTransactionAborted(err) || ctx.Err() != nil || attempt == catalogWriteAttempts && !persistent {
 			return err
 		}
 		c.abortedWrites.Add(1)
+		if attempt%catalogWriteAttempts == 0 {
+			c.log.Warn("catalog: write still meets other writers, retrying", "attempts", attempt, "err", err)
+		}
 		c.log.Debug("catalog: write aborted, retrying", "attempt", attempt, "err", err, "waiting_for", len(overlapped))
 		for _, done := range overlapped {
 			select {

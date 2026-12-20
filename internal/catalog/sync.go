@@ -386,7 +386,7 @@ func (c *Catalog) reserveSync(ctx context.Context, trigger string) (func(), erro
 func (c *Catalog) runSync(ctx context.Context, nextRetry func(error) time.Time) error {
 	c.fill.batch.Lock()
 	defer c.fill.batch.Unlock()
-	ctx = tmdb.Background(store.WithBackgroundDB(ctx))
+	ctx = untilWritten(tmdb.Background(store.WithBackgroundDB(ctx)))
 	attempt := c.SyncProgress()
 	if attempt.Trigger == "manual" {
 		ctx = context.WithValue(ctx, manualSyncKey{}, true)
@@ -397,16 +397,14 @@ func (c *Catalog) runSync(ctx context.Context, nextRetry func(error) time.Time) 
 		alarm := c.getMeta(ctx, "sync_error")
 		c.setProgress(func(p *SyncProgress) { p.alarmError = alarm })
 	}
-	var err error
-	if attempt.Trigger == "manual" {
-		_, err = store.WorkDB(ctx, c.db).ExecContext(ctx, `DELETE FROM catalog_meta WHERE k='sync_resume'`)
-	}
+	// Every sync, manual ones too, continues the pass an earlier attempt
+	// left unfinished from its last stored batch: a failed attempt keeps
+	// what it read. A pass that finished cleared its resume point, so the
+	// next sync starts a fresh one. Changed settings start one too (the
+	// resume point's fingerprint).
+	resumeCtx, err := c.resumeSync(ctx)
 	if err == nil {
-		var resumeCtx context.Context
-		resumeCtx, err = c.resumeSync(ctx)
-		if err == nil {
-			err = c.syncLocked(resumeCtx, attempt.Trigger == "manual")
-		}
+		err = c.syncLocked(resumeCtx, attempt.Trigger == "manual")
 	}
 	if err == nil {
 		c.setProgress(func(p *SyncProgress) { p.Phase = "saving" })

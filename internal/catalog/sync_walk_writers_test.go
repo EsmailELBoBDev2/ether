@@ -343,4 +343,3 @@ func (f flushCounter) setFlushHook(fn func(context.Context) error) {
 		return err
 	})
 }
-

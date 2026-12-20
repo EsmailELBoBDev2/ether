@@ -9979,6 +9979,7 @@
     "one": "Reguła odtwarzania zablokowała oglądanie dla {name} {count} raz.",
     "other": "Reguła odtwarzania zablokowała oglądanie dla {name} {count} razy."
   },
+  "m_13efd981100350": "Niektóre kanały nie zostały zaktualizowane",
   "m_13f084dd5ec346": "Telegram",
   "m_13f14bbfc670da": "2010s",
   "m_13f18f570d960b": "Eksportuj reguły",
@@ -10192,6 +10193,12 @@
   "m_14642381c69fd5": "Z ilu dni historii oglądania półka korzysta przy wyborze tytułów.",
   "m_146441e3b28881": "{viewer} na {device}",
   "m_1464a151ebae01": "0 wyłącza automatyczne kopie zapasowe.",
+  "m_1464a5d14565f0": {
+    "one": "Ostatnie odświeżenie nie mogło użyć nowych strumieni dla {names}. Kanał nadal odtwarza swoje wcześniejsze strumienie.",
+    "few": "Ostatnie odświeżenie nie mogło użyć nowych strumieni dla {count} kanałów: {names}. Nadal odtwarzają swoje wcześniejsze strumienie.",
+    "many": "Ostatnie odświeżenie nie mogło użyć nowych strumieni dla {count} kanałów: {names}. Nadal odtwarzają swoje wcześniejsze strumienie.",
+    "other": "Ostatnie odświeżenie nie mogło użyć nowych strumieni dla {count} kanału: {names}. Nadal odtwarzają swoje wcześniejsze strumienie."
+  },
   "m_1464cb1baed281": "Powiąż ten serwer ze swoim kontem Plex, aby używać webhooków.",
   "m_1465570cc145ad": "Ostatniego sprawdzenia nie udało się dokończyć.",
   "m_146568fdbdf29e": "Zapisz i zaimportuj ponownie",
@@ -14640,6 +14647,7 @@
   "m_1d5c68f71b884a": "Kanał utworzony",
   "m_1d5d13df688453": "Teraz na żywo · Na topie",
   "m_1d5dbd5a81c213": "Nie znaleziono modeli. Wpisz identyfikator modelu.",
+  "m_1d5e33a4467dee": "Niezaktualizowane kanały",
   "m_1d5fc6f377511b": "Twórz widzów przy pierwszym logowaniu",
   "m_1d60538c722ef0": "Zgłaszaj potwierdzone wyniki do usługi",
   "m_1d612f622c37e5": "Nawet po uwzględnieniu plików, które Ether może usunąć, dysk jest zapełniony w {percent}%. Przenieś stare kopie zapasowe lub nagrania, aby zwolnić miejsce na bazę danych i dzienniki.",

@@ -9581,6 +9581,7 @@
     "one": "Eine Wiedergaberegel hat {name} {count}-mal am Ansehen gehindert.",
     "other": "Eine Wiedergaberegel hat {name} {count}-mal am Ansehen gehindert."
   },
+  "m_13efd981100350": "Einige Sender wurden nicht aktualisiert",
   "m_13f084dd5ec346": "Telegram",
   "m_13f14bbfc670da": "2010s",
   "m_13f18f570d960b": "Regeln exportieren",
@@ -9786,6 +9787,10 @@
   "m_14642381c69fd5": "Wie viele Tage des Wiedergabeverlaufs Ether beim Vorladen berücksichtigt.",
   "m_146441e3b28881": "{viewer} auf {device}",
   "m_1464a151ebae01": "0 schaltet automatische Backups aus.",
+  "m_1464a5d14565f0": {
+    "one": "Bei der letzten Aktualisierung konnten die neuen Streams für {names} nicht verwendet werden. Der Sender spielt weiterhin seine bisherigen Streams.",
+    "other": "Bei der letzten Aktualisierung konnten die neuen Streams für {count} Sender nicht verwendet werden: {names}. Sie spielen weiterhin ihre bisherigen Streams."
+  },
   "m_1464cb1baed281": "Verknüpfe diesen Server mit deinem Plex-Konto, um Plex-Webhooks zu verwenden.",
   "m_1465570cc145ad": "Die letzte Prüfung konnte nicht abgeschlossen werden.",
   "m_146568fdbdf29e": "Speichern und erneut importieren",
@@ -14079,6 +14084,7 @@
   "m_1d5c68f71b884a": "Kanal erstellt",
   "m_1d5d13df688453": "Jetzt live · Im Trend",
   "m_1d5dbd5a81c213": "Keine Modelle gefunden. Tippe eine Modell-ID.",
+  "m_1d5e33a4467dee": "Nicht aktualisierte Sender",
   "m_1d5fc6f377511b": "Zuschauer bei der ersten Anmeldung erstellen",
   "m_1d60538c722ef0": "Bestätigte Ergebnisse an den Dienst melden",
   "m_1d612f622c37e5": "Selbst mit dem Platz, den Ether freigeben kann, ist dieses Laufwerk zu {percent} % belegt. Verschiebe alte Sicherungen oder Aufnahmen, um Platz für die Datenbank und die Protokolle zu schaffen.",

@@ -9779,6 +9779,7 @@
     "one": "Une règle de lecture a empêché {name} de regarder {count} fois.",
     "other": "Une règle de lecture a empêché {name} de regarder {count} fois."
   },
+  "m_13efd981100350": "Certaines chaînes n’ont pas été mises à jour",
   "m_13f084dd5ec346": "Telegram",
   "m_13f14bbfc670da": "2010s",
   "m_13f18f570d960b": "Exporter les règles",
@@ -9988,6 +9989,11 @@
   "m_14642381c69fd5": "Nombre de jours d’historique utilisés pour choisir les titres à télécharger à l’avance.",
   "m_146441e3b28881": "{viewer} sur {device}",
   "m_1464a151ebae01": "0 désactive les sauvegardes automatiques.",
+  "m_1464a5d14565f0": {
+    "one": "La dernière actualisation n’a pas pu utiliser les nouveaux flux de {names}. Elle continue de diffuser ses flux précédents.",
+    "many": "La dernière actualisation n’a pas pu utiliser les nouveaux flux de {count} chaînes : {names}. Elles continuent de diffuser leurs flux précédents.",
+    "other": "La dernière actualisation n’a pas pu utiliser les nouveaux flux de {count} chaînes : {names}. Elles continuent de diffuser leurs flux précédents."
+  },
   "m_1464cb1baed281": "Associez ce serveur à votre compte Plex pour utiliser les webhooks.",
   "m_1465570cc145ad": "La dernière vérification n’a pas pu se terminer.",
   "m_146568fdbdf29e": "Enregistrer et réimporter",
@@ -14354,6 +14360,7 @@
   "m_1d5c68f71b884a": "Chaîne créée",
   "m_1d5d13df688453": "En direct · Tendances",
   "m_1d5dbd5a81c213": "Aucun modèle trouvé. Saisissez un ID de modèle.",
+  "m_1d5e33a4467dee": "Chaînes non mises à jour",
   "m_1d5fc6f377511b": "Créer les spectateurs à la première connexion",
   "m_1d60538c722ef0": "Signaler les résultats confirmés au service",
   "m_1d612f622c37e5": "Même en tenant compte de l’espace qu’Ether peut libérer, ce disque est rempli à {percent} %. Déplacez d’anciennes sauvegardes ou des enregistrements pour faire de la place à la base de données et aux journaux.",

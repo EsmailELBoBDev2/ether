@@ -9588,6 +9588,7 @@
     "one": "A playback rule stopped {name} from watching {count} time.",
     "other": "A playback rule stopped {name} from watching {count} times."
   },
+  "m_13efd981100350": "Some channels weren't updated",
   "m_13f084dd5ec346": "Telegram",
   "m_13f14bbfc670da": "2010s",
   "m_13f18f570d960b": "Export rules",
@@ -9793,6 +9794,10 @@
   "m_14642381c69fd5": "How many days of viewing history the shelf learns from.",
   "m_146441e3b28881": "{viewer} on {device}",
   "m_1464a151ebae01": "0 turns automatic backups off.",
+  "m_1464a5d14565f0": {
+    "one": "The last refresh couldn't use the new streams for {names}. It still plays its earlier streams.",
+    "other": "The last refresh couldn't use the new streams for {count} channels: {names}. They still play their earlier streams."
+  },
   "m_1464cb1baed281": "Claim this server to use Plex webhooks.",
   "m_1465570cc145ad": "The latest check could not finish.",
   "m_146568fdbdf29e": "Save and re-import",
@@ -14097,6 +14102,7 @@
   "m_1d5c68f71b884a": "Channel created",
   "m_1d5d13df688453": "Live now · Trending",
   "m_1d5dbd5a81c213": "No models found. Type a model ID.",
+  "m_1d5e33a4467dee": "Channels not updated",
   "m_1d5fc6f377511b": "Create viewers on first sign-in",
   "m_1d60538c722ef0": "Report confirmed outcomes to the hub",
   "m_1d612f622c37e5": "This drive is {percent}% full after allowing for files Ether can clear. Move old backups or recordings to make room for the database and logs.",

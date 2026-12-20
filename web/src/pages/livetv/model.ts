@@ -429,6 +429,9 @@ export type Source = {
   programmeCount?: number;
   /** VOD entries the last playlist import left out. */
   skippedVod?: number;
+  /** Channels (up to 20 names) whose new streams the last import couldn't use. */
+  keptChannels?: string[];
+  keptChannelCount?: number;
   guideFrom?: string;
   guideUntil?: string;
   lastError?: string;

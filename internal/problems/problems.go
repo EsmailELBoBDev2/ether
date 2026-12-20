@@ -235,8 +235,12 @@ type Options struct {
 	// start can tell an update from other stops.
 	Version     string
 	ActivePlays func() []InterruptedPlay
-	Now         func() time.Time
-	Logger      *slog.Logger
+	// BootID identifies the host's current boot, so the start check can tell
+	// a host restart from an Ether crash. "" means the host can't say.
+	// Defaults to the host's own boot identity.
+	BootID func(context.Context) string
+	Now    func() time.Time
+	Logger *slog.Logger
 }
 
 // Service detects, stores and serves problems.
@@ -282,6 +286,9 @@ type focusState struct {
 func New(opts Options) *Service {
 	if opts.Now == nil {
 		opts.Now = time.Now
+	}
+	if opts.BootID == nil {
+		opts.BootID = hostBootID
 	}
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()

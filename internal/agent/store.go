@@ -56,9 +56,13 @@ CREATE INDEX agent_audit_created ON agent_audit(created_at);
 CREATE UNIQUE INDEX agent_messages_thread ON agent_messages(thread_id, seq);`)
 	store.RegisterAfterVersion(unique, 1, messageOrderBackfill, 1)
 	store.Register("agent", 3, `ALTER TABLE agent_approvals ADD COLUMN outcome TEXT NOT NULL DEFAULT '{}';`)
-	// Scrub decisions recorded by versions that retained the sealed credential.
-	store.Register("agent", 4, `UPDATE agent_approvals SET input=json_remove(input,'$.password') WHERE tool_name='viewer_create' AND status<>'pending';`)
-	store.RegisterDialect("agent", 4, store.Postgres, `UPDATE agent_approvals SET input=((input::jsonb) - 'password')::text WHERE tool_name='viewer_create' AND status<>'pending';`)
+	// Scrub decisions recorded by versions that retained the sealed
+	// credential: after the server listens, a range of approvals at a time.
+	const scrub = "agent_approval_scrub_backfill"
+	store.Register("agent", 4, store.BackfillPending(scrub))
+	store.RegisterRangeBackfill(scrub, "agent", 4, "agent_approvals", "id", 2000,
+		[]string{`UPDATE agent_approvals SET input=json_remove(input,'$.password') WHERE tool_name='viewer_create' AND status<>'pending' AND $range`},
+		[]string{`UPDATE agent_approvals SET input=((input::jsonb) - 'password')::text WHERE tool_name='viewer_create' AND status<>'pending' AND $range`})
 }
 
 const messageOrderBackfill = "agent_message_order_backfill"

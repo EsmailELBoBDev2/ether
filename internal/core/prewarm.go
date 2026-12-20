@@ -202,6 +202,10 @@ func ReportMissingUsenetCheck(ctx context.Context, releaseID string, elapsed tim
 
 type plexTapPreparationKey struct{}
 
+// PlexTapPreparationTimeout bounds the shared file lookup for a Plex Play
+// request and the track menus that depend on its result.
+const PlexTapPreparationTimeout = 15 * time.Second
+
 // WithPlexTapPreparation marks a detached source resolve for a Plex Play tap.
 func WithPlexTapPreparation(ctx context.Context) context.Context {
 	return context.WithValue(ctx, plexTapPreparationKey{}, true)

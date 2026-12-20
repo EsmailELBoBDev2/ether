@@ -175,7 +175,12 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 		caps = preferFireTVSource(caps)
 	}
 	wait := queuePlayProbeWait
-	if !sharedTracks && plexMobileOrTVBedrockClient(pr) {
+	if _, canShare := s.playback().(plexPlayHeaderProber); sharedTracks && canShare {
+		// Plex can freeze the track menu before it asks for a decision.
+		// Keep the selected queue and metadata on the same file lookup
+		// through validation. An earlier caller deadline still wins.
+		wait = frontend.PlexTapPreparationTimeout
+	} else if !sharedTracks && plexMobileOrTVBedrockClient(pr) {
 		wait = playIntentProbeWait
 	}
 	if !exact && !sharedTracks && (plexFireTV(pr) || googleTVStreamer(pr)) {
@@ -306,7 +311,7 @@ func (s *Server) playIntentFirstPlay(ctx, reqCtx context.Context, pr *Request, t
 				// Join its preparation or the decision within the same window.
 				key := queueProbeKey{pr.User.ID, pr.ClientID, itemID}
 				done := s.queueProbeWaits.creationDone(key)
-				deadline := s.queueProbeWaits.deadline(key, time.Now(), queuePlayProbeWait)
+				deadline := s.queueProbeWaits.deadline(key, time.Now(), frontend.PlexTapPreparationTimeout)
 				probeCtx, cancel := context.WithDeadline(reqCtx, deadline)
 				defer cancel()
 				probeCtx = frontend.WithQueuePlayProbe(probeCtx)

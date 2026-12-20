@@ -8,7 +8,8 @@ import (
 
 // VisitCollectionMemberPages reads the same ordered members and total as Items,
 // sharing membership, release validation and title hydration across collections.
-// The visitor returns the collections that still need another page.
+// The visitor returns the collections that still need another page; the
+// first page holds size members and each later page twice the one before.
 func (s *Service) VisitCollectionMemberPages(ctx context.Context, user *core.User, keys []core.RatingKey, size int, visit func(map[core.RatingKey]core.Page) ([]core.RatingKey, error)) error {
 	var ids []int64
 	for _, key := range keys {
@@ -79,8 +80,11 @@ func (s *Service) VisitCollectionMemberPages(ctx context.Context, user *core.Use
 			}
 		}
 	}
+	// Each further page doubles: a collection whose first members are all
+	// hidden from the viewer is walked in a few reads, however deep its
+	// first visible member sits, not one read per page of hidden members.
 	size = max(size, 1)
-	for offset := 0; len(requested) > 0; offset += size {
+	for offset := 0; len(requested) > 0; offset, size = offset+size, size*2 {
 		pageKeys := [2][][]core.RatingKey{}
 		prefixes := make(map[core.RatingKey][]core.RatingKey, len(requested))
 		for _, key := range requested {

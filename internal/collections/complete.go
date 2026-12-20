@@ -103,6 +103,8 @@ func (s *Service) visitOwned(ctx context.Context, user *core.User, typ core.Medi
 			cols, err = s.collectionHeaders(ctx, batchRows, user, typ)
 		}
 		batchRows = batchRows[:0]
+		// Each later batch doubles, as the spec reads do (visitCollectionSpecs).
+		batchSize = max(batchSize, min(batchSize*2, maxSpecBatch))
 		if err != nil {
 			return false, err
 		}

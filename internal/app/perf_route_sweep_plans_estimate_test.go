@@ -3,6 +3,7 @@ package app
 import (
 	"database/sql"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -231,5 +232,58 @@ func TestRouteSweepSQLiteReadSteps(t *testing.T) {
 	const perRow = `SELECT i.item_ref, (SELECT COUNT(*) FROM grams g WHERE g.gram='m' AND g.item_ref>=i.item_ref) FROM items i WHERE i.released<?`
 	if small, large := measure(perRow, int64(10)), measure(perRow, int64(100)); small.ReadSteps == 0 || large.ReadSteps < 5*small.ReadSteps {
 		t.Errorf("a correlated subquery over 9 then 99 outer rows took %d then %d steps", small.ReadSteps, large.ReadSteps)
+	}
+}
+
+func TestRouteSweepLockingReadPlan(t *testing.T) {
+	plan := sweepPostgresNode{Type: "Limit", Children: []sweepPostgresNode{{Type: "LockRows"}}}
+	if !plan.lockingRead() {
+		t.Fatal("nested LockRows was not recognized")
+	}
+	plan.Children = append(plan.Children, sweepPostgresNode{Type: "ModifyTable"})
+	if plan.lockingRead() {
+		t.Fatal("a modifying CTE must not enable read-write replay")
+	}
+}
+
+func TestRouteSweepPostgresLockingReads(t *testing.T) {
+	dsn := os.Getenv(store.TestPostgresEnv)
+	if dsn == "" {
+		t.Skip("requires PostgreSQL")
+	}
+	ctx := t.Context()
+	db, err := store.OpenTestPostgres(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, "CREATE TABLE sweep_locks (id BIGINT PRIMARY KEY)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "INSERT INTO sweep_locks VALUES (1), (2)"); err != nil {
+		t.Fatal(err)
+	}
+	plans := newRouteSweepPlans(db)
+	for _, tc := range []struct {
+		query string
+		locks bool
+	}{
+		{"SELECT id FROM sweep_locks WHERE id=? FOR KEY SHARE", true},
+		{"SELECT id FROM sweep_locks WHERE id=? LIMIT 1 FOR UPDATE", true},
+		{"SELECT id, 'FOR UPDATE' FROM sweep_locks WHERE id=?", false},
+	} {
+		for _, id := range []int64{1, 2} {
+			work, err := plans.measure(ctx, []store.StatementStat{{SQL: tc.query, Count: 1, Args: [][]any{{id}}}})
+			if err != nil {
+				t.Fatalf("%s: %v", tc.query, err)
+			}
+			if plans.work[tc.query].lockingRead != tc.locks || work.ReadSteps < 1 {
+				t.Fatalf("%s: locking read %v, measured rows %d", tc.query, plans.work[tc.query].lockingRead, work.ReadSteps)
+			}
+		}
+	}
+	// The next writer must be able to take both locks immediately.
+	if _, err := db.ExecContext(ctx, "SELECT id FROM sweep_locks FOR UPDATE NOWAIT"); err != nil {
+		t.Fatal(err)
 	}
 }

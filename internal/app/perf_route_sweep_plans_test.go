@@ -31,7 +31,8 @@ type routeSweepPlans struct {
 }
 
 type routeSweepPlanResult struct {
-	work perfharness.SweepWork
+	lockingRead bool
+	work        perfharness.SweepWork
 	// ranged is the part of work that range reads contribute. How far a
 	// range reads depends on its bound values, which a plan does not have.
 	ranged perfharness.SweepWork
@@ -120,7 +121,7 @@ func (p *routeSweepPlans) measure(ctx context.Context, statements []store.Statem
 		result, cached := p.work[query]
 		if !cached {
 			if dialect == store.Postgres {
-				result.work, result.err = p.postgres(ctx, db, query)
+				result = p.postgres(ctx, db, query)
 			} else {
 				result.work, result.ranged, result.err = p.sqlite(ctx, db, query)
 			}
@@ -142,7 +143,7 @@ func (p *routeSweepPlans) measure(ctx context.Context, statements []store.Statem
 		var steps int64
 		if !writes[i] {
 			var err error
-			if steps, err = p.readSteps(ctx, db, statement); err != nil {
+			if steps, err = p.readSteps(ctx, db, statement, result.lockingRead); err != nil {
 				return total, err
 			}
 		}
@@ -173,7 +174,7 @@ func (p *routeSweepPlans) measure(ctx context.Context, statements []store.Statem
 // planning clone holds the fixture as the request found it. A statement
 // that ran more times than the trace kept arguments for is scaled to its
 // count.
-func (p *routeSweepPlans) readSteps(ctx context.Context, db *sql.DB, statement store.StatementStat) (int64, error) {
+func (p *routeSweepPlans) readSteps(ctx context.Context, db *sql.DB, statement store.StatementStat, lockingRead bool) (int64, error) {
 	if len(statement.Args) == 0 {
 		if statement.Count == 0 {
 			return 0, nil
@@ -189,7 +190,7 @@ func (p *routeSweepPlans) readSteps(ctx context.Context, db *sql.DB, statement s
 		result, ok := p.steps[key]
 		if !ok {
 			if store.DialectOf(db) == store.Postgres {
-				result.steps, result.err = sweepPostgresReadRows(ctx, db, statement.SQL, args)
+				result.steps, result.err = sweepPostgresReadRows(ctx, db, statement.SQL, args, lockingRead)
 			} else {
 				result.steps, result.err = store.SQLiteStatementSteps(ctx, db, statement.SQL, args)
 			}
@@ -208,14 +209,17 @@ func (p *routeSweepPlans) readSteps(ctx context.Context, db *sql.DB, statement s
 }
 
 // sweepPostgresReadRows runs a read with its captured arguments under
-// EXPLAIN ANALYZE, in a read-only transaction on the planning copy, and adds
+// EXPLAIN ANALYZE, in a rolled-back transaction on the planning copy, and adds
 // up the rows its scans read: the rows each relation and index scan
 // returned and the rows its filters and rechecks discarded, over every loop.
 // It is PostgreSQL's measure of the work the request's own arguments asked
 // for, which a generic plan's estimate cannot give for a range or a list
 // whose bounds are parameters.
-func sweepPostgresReadRows(ctx context.Context, db *sql.DB, query string, args []any) (int64, error) {
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+func sweepPostgresReadRows(ctx context.Context, db *sql.DB, query string, args []any, lockingRead bool) (int64, error) {
+	// PostgreSQL rejects row locks in read-only transactions. Keep the
+	// original query and its locking plan on the isolated clone. Rollback
+	// releases those locks before the next measurement.
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: !lockingRead})
 	if err != nil {
 		return 0, err
 	}
@@ -638,17 +642,35 @@ type sweepPostgresNode struct {
 	Children  []sweepPostgresNode `json:"Plans"`
 }
 
+func (n sweepPostgresNode) containsNode(kind string) bool {
+	if n.Type == kind {
+		return true
+	}
+	for _, child := range n.Children {
+		if child.containsNode(kind) {
+			return true
+		}
+	}
+	return false
+}
+
+// Consult the parsed plan, since a locking clause may be nested and
+// quoted text can look like a lock. A modifying CTE is never eligible.
+func (n sweepPostgresNode) lockingRead() bool {
+	return n.containsNode("LockRows") && !n.containsNode("ModifyTable")
+}
+
 // PostgreSQL 14 does not have EXPLAIN (GENERIC_PLAN). Force a generic plan
 // for a prepared statement instead, using the same approach as the hot-plan
 // gate. EXPLAIN without ANALYZE works without pg_stat_statements, and does
 // not execute the captured statement even when it is a write.
-func (p *routeSweepPlans) postgres(ctx context.Context, db *sql.DB, query string) (perfharness.SweepWork, error) {
+func (p *routeSweepPlans) postgres(ctx context.Context, db *sql.DB, query string) routeSweepPlanResult {
 	plan, err := sweepPostgresPlan(ctx, db, query)
 	if err != nil {
-		return perfharness.SweepWork{}, err
+		return routeSweepPlanResult{err: err}
 	}
 	n, err := p.postgresScanRows(ctx, db, plan, false)
-	return perfharness.SweepWork{ScanRows: n}, err
+	return routeSweepPlanResult{work: perfharness.SweepWork{ScanRows: n}, lockingRead: plan.lockingRead(), err: err}
 }
 
 func sweepPostgresPlan(ctx context.Context, db *sql.DB, query string) (sweepPostgresNode, error) {

@@ -3,7 +3,9 @@
 package nodecontrol
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -242,15 +244,20 @@ func (s *Service) reconcile(parent context.Context) {
 	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 	defer cancel()
 	obs, caps := s.Target.Observe()
-	initial := document{Control: Control{NodeID: s.NodeID, Boot: s.Boot, State: "idle", UpdatedAt: time.Now().UTC(), Observed: obs, Capabilities: caps}}
-	raw, _ := json.Marshal(initial)
-	if s.Store.Initialize(ctx, s.NodeID, s.Boot, raw) != nil {
-		return
-	}
+	// Read before write: the row exists after this boot's first pass.
 	d, v, err := s.load(ctx, s.NodeID, s.Boot)
+	if errors.Is(err, sql.ErrNoRows) {
+		initial := document{Control: Control{NodeID: s.NodeID, Boot: s.Boot, State: "idle", UpdatedAt: time.Now().UTC(), Observed: obs, Capabilities: caps}}
+		raw, _ := json.Marshal(initial)
+		if s.Store.Initialize(ctx, s.NodeID, s.Boot, raw) != nil {
+			return
+		}
+		d, v, err = s.load(ctx, s.NodeID, s.Boot)
+	}
 	if err != nil {
 		return
 	}
+	before := d
 	if d.State == "pending" {
 		code := s.Target.Apply(ctx, d.Patch)
 		d.ErrorCode = code
@@ -262,7 +269,21 @@ func (s *Service) reconcile(parent context.Context) {
 		}
 	}
 	d.Observed, d.Capabilities = s.Target.Observe()
-	d.UpdatedAt = time.Now().UTC()
-	raw, _ = json.Marshal(d)
+	// An unchanged document is rewritten only to keep UpdatedAt inside
+	// Freshness, not on every 5 s pass.
+	now := time.Now().UTC()
+	if sameControl(before, d) && now.Sub(before.UpdatedAt) < Freshness/3 && before.UpdatedAt.Sub(now) < time.Second {
+		return
+	}
+	d.UpdatedAt = now
+	raw, _ := json.Marshal(d)
 	_ = s.Store.CompareAndSwap(ctx, s.NodeID, s.Boot, v, raw)
+}
+
+// sameControl reports whether a and b differ only in UpdatedAt.
+func sameControl(a, b document) bool {
+	a.UpdatedAt, b.UpdatedAt = time.Time{}, time.Time{}
+	ra, errA := json.Marshal(a)
+	rb, errB := json.Marshal(b)
+	return errA == nil && errB == nil && bytes.Equal(ra, rb)
 }

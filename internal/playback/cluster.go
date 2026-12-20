@@ -319,6 +319,15 @@ func (r *registry) sync(ctx context.Context) error {
 	defer r.usenetMu.Unlock()
 	rows := r.desired()
 	now := r.m.now().UnixMilli()
+	if len(rows) == 0 {
+		// Read before write: with no playback here, the sync only deletes,
+		// and an idle cluster has nothing to delete.
+		var stored bool
+		if err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM playback_live_sessions WHERE node_id=?)
+			OR EXISTS(SELECT 1 FROM playback_live_sessions WHERE updated_at<?)`, r.self, now-staleRowAge.Milliseconds()).Scan(&stored); err != nil || !stored {
+			return err
+		}
+	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

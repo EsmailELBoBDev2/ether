@@ -324,6 +324,7 @@ func (s *DecisionArms) Refresh(now time.Time) {
 	}
 	if err = tx.Commit(); err != nil {
 		s.log.Warn("refresh playback decision arms", "err", err)
+		return
 	}
 }
 

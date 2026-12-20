@@ -15,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/perftrace"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // Start loads mutes, records a crash left by the previous run, subscribes to
@@ -72,6 +73,7 @@ func (s *Service) Close() {
 }
 
 func (s *Service) housekeeping(ctx context.Context) {
+	ctx = store.WithBackgroundDB(ctx)
 	s.loadMutes(ctx)
 	var snapshots, errorScans <-chan time.Time
 	var lastErrorScan time.Time

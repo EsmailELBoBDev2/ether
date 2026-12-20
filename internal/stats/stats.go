@@ -196,6 +196,10 @@ type Service struct {
 	// prevDebrid and prevStream are the last debrid samples (under mu).
 	prevDebrid map[string]DebridSample
 	prevStream StreamSample
+	// sampled is this node's last sample per snapshot kind: an unchanged
+	// sample is not rewritten, and its time is served as the sampled time.
+	sampledMu sync.Mutex
+	sampled   map[string]sampledSnapshot
 	// vmu serializes play records: viewings maps playback sessions onto
 	// history rows, and a row's writes must land in observation order.
 	restartAt    time.Time
@@ -915,6 +919,8 @@ func (s *Service) Sample(ctx context.Context) {
 		// Cumulative provider counters and snapshots wait for the next tick.
 		return
 	}
+	// Counters and snapshots queue behind requests.
+	ctx = store.WithBackgroundDB(ctx)
 	newsletterCtx, cancelNewsletter := context.WithTimeout(ctx, statsSampleTimeout)
 	err := s.MaybeNewsletter(newsletterCtx)
 	cancelNewsletter()
@@ -980,13 +986,56 @@ func (s *Service) samplePlays(ctx context.Context, databaseDown bool) {
 	}
 }
 
+type sampledSnapshot struct {
+	payload string
+	at      int64
+}
+
+// snapshot stores the latest sample of kind. A sample equal to this node's
+// last one costs no statement, and one equal to the stored row no write: an
+// idle server must not touch the database every 30 s.
 func (s *Service) snapshot(ctx context.Context, kind string, v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO stats_snapshots(kind,payload,at) VALUES(?,?,?) ON CONFLICT(kind) DO UPDATE SET payload=excluded.payload,at=excluded.at`, kind, string(b), s.opts.Now().Unix())
-	return err
+	payload, now := string(b), s.opts.Now().Unix()
+	s.sampledMu.Lock()
+	last, seen := s.sampled[kind]
+	if seen && last.payload == payload {
+		s.sampled[kind] = sampledSnapshot{payload: payload, at: now}
+		s.sampledMu.Unlock()
+		return nil
+	}
+	s.sampledMu.Unlock()
+	var stored string
+	err = s.db.QueryRowContext(ctx, `SELECT payload FROM stats_snapshots WHERE kind=?`, kind).Scan(&stored)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err != nil || stored != payload {
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO stats_snapshots(kind,payload,at) VALUES(?,?,?) ON CONFLICT(kind) DO UPDATE SET payload=excluded.payload,at=excluded.at`, kind, payload, now); err != nil {
+			return err
+		}
+	}
+	s.sampledMu.Lock()
+	if s.sampled == nil {
+		s.sampled = map[string]sampledSnapshot{}
+	}
+	s.sampled[kind] = sampledSnapshot{payload: payload, at: now}
+	s.sampledMu.Unlock()
+	return nil
+}
+
+// sampledAt is when this node last sampled payload for kind, or at when it
+// did not: an unchanged sample keeps its stored row and time.
+func (s *Service) sampledAt(kind, payload string, at int64) int64 {
+	s.sampledMu.Lock()
+	defer s.sampledMu.Unlock()
+	if last, ok := s.sampled[kind]; ok && last.payload == payload && last.at > at {
+		return last.at
+	}
+	return at
 }
 func (s *Service) SnapshotProviders(ctx context.Context, ps []usenet.ProviderStats) error {
 	s.mu.Lock()
@@ -1004,11 +1053,15 @@ func (s *Service) SnapshotProviders(ctx context.Context, ps []usenet.ProviderSta
 			id = p.Host
 		}
 		old := s.previous[id]
+		s.previous[id] = p
+		if allZero([]int64{delta(p.Bytes, old.Bytes), delta(p.Articles, old.Articles), delta(p.Misses, old.Misses), delta(p.Errors, old.Errors), delta(p.BackfillSaves, old.BackfillSaves), delta(p.BodyMisses, old.BodyMisses), delta(p.BodyTakedowns, old.BodyTakedowns), delta(p.Spillovers, old.Spillovers)}) {
+			continue
+		}
 		_, err := s.db.ExecContext(ctx, `INSERT INTO stats_provider_days(provider,day,bytes,articles,misses,errors,backfill_saves,body_misses,body_takedowns,spillovers) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(provider,day) DO UPDATE SET bytes=stats_provider_days.bytes+excluded.bytes,articles=stats_provider_days.articles+excluded.articles,misses=stats_provider_days.misses+excluded.misses,errors=stats_provider_days.errors+excluded.errors,backfill_saves=stats_provider_days.backfill_saves+excluded.backfill_saves,body_misses=stats_provider_days.body_misses+excluded.body_misses,body_takedowns=stats_provider_days.body_takedowns+excluded.body_takedowns,spillovers=stats_provider_days.spillovers+excluded.spillovers`, id, day, delta(p.Bytes, old.Bytes), delta(p.Articles, old.Articles), delta(p.Misses, old.Misses), delta(p.Errors, old.Errors), delta(p.BackfillSaves, old.BackfillSaves), delta(p.BodyMisses, old.BodyMisses), delta(p.BodyTakedowns, old.BodyTakedowns), delta(p.Spillovers, old.Spillovers))
 		if err != nil {
+			s.previous[id] = old
 			return err
 		}
-		s.previous[id] = p
 	}
 	return s.snapshot(ctx, "providers", ps)
 }

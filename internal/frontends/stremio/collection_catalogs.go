@@ -41,7 +41,7 @@ func (i *instance) collectionCatalogs(r *http.Request, viewer *frontend.Viewer, 
 func (i *instance) readCollectionCatalogs(r *http.Request, viewer *frontend.Viewer, device frontend.Device) ([]any, error) {
 	// The manifest lists every collection: one pass over them all, so its
 	// reads do not grow with how many collections the server has.
-	page, err := i.host.Experience.Collections(r.Context(), viewer, device, frontend.CollectionQuery{AuthoredOnly: true, ServerOnly: true, All: true})
+	page, err := i.host.Experience.Collections(r.Context(), viewer, device, frontend.CollectionQuery{AuthoredOnly: true, ServerOnly: true, All: true, NamesOnly: true})
 	if err != nil {
 		return nil, err
 	}

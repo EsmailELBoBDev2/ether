@@ -2,6 +2,7 @@ package safety
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
@@ -254,11 +255,15 @@ func (s *Service) labelCompiledPasses(ctx context.Context, t *core.Title, f comp
 }
 
 func (s *Service) taggedLabelPredicate(f compiledFilter) (string, []any) {
+	return s.shareLabelPredicate(f, "facts.name", "facts.title_key", "facts.show_key")
+}
+
+func (s *Service) shareLabelPredicate(f compiledFilter, name, titleKey, showKey string) (string, []any) {
 	var predicates []string
 	var args []any
 	keySQL := ""
 	if s.ownerCollectionLabels {
-		keySQL = "COALESCE(NULLIF(facts.show_key,0),facts.title_key)"
+		keySQL = "COALESCE(NULLIF(" + showKey + ",0)," + titleKey + ")"
 	}
 	for _, part := range []struct {
 		labels []string
@@ -267,11 +272,54 @@ func (s *Service) taggedLabelPredicate(f compiledFilter) (string, []any) {
 		if len(part.labels) == 0 {
 			continue
 		}
-		pred, bind := sharefilter.CollectionLabelProbeSQL(store.DialectOf(s.db), "facts.name", keySQL, part.labels, part.deny, "facts.title_key", "facts.show_key")
+		pred, bind := sharefilter.CollectionLabelProbeSQL(store.DialectOf(s.db), name, keySQL, part.labels, part.deny, titleKey, showKey)
 		predicates = append(predicates, pred)
 		args = append(args, bind...)
 	}
 	return strings.Join(predicates, " AND "), args
+}
+
+// CollectionsExcludedByShareLabels proves that a published collection
+// cannot serve a title of typ under this viewer's share labels. This
+// considers all stored members regardless of whether they appear in Browse.
+func (s *Service) CollectionsExcludedByShareLabels(ctx context.Context, viewer *core.User, typ core.MediaType, ids []int64) (map[int64]bool, error) {
+	if len(ids) == 0 || s.ownerTags == nil || (typ != core.TypeMovie && typ != core.TypeShow) {
+		return nil, nil
+	}
+	filter := shareFilterFor(&core.Title{Type: typ}, s.compiledFor(viewer))
+	predicate, args := s.shareLabelPredicate(filter, "t.collection_name", "t.key", "t.show_key")
+	if predicate == "" {
+		return nil, nil
+	}
+	encoded, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	source := "SELECT value FROM json_each(?)"
+	if store.DialectOf(s.db) == store.Postgres {
+		source = "SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))"
+	}
+	args = append([]any{string(encoded), string(typ)}, args...)
+	rows, err := s.db.QueryContext(ctx, `WITH requested(id) AS (`+source+`)
+		SELECT cs.id FROM requested r CROSS JOIN collections_specs cs
+		WHERE cs.id=r.id AND cs.members_plain=1 AND NOT EXISTS (
+			SELECT 1 FROM collections_members m CROSS JOIN catalog_titles t
+			WHERE m.spec_id=cs.id AND m.shared=1 AND t.key=m.key AND t.type=? AND `+predicate+`
+			LIMIT 1 OFFSET 0
+		)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	excluded := make(map[int64]bool)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		excluded[id] = true
+	}
+	return excluded, rows.Err()
 }
 
 // taggedLabelPasses reads one title's label decision on the caller's

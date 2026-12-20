@@ -20,14 +20,9 @@ func plainMembers(keys []core.RatingKey, unshared map[core.RatingKey]bool) bool 
 	return true
 }
 
-// sharedCountExact reports whether a zero count of the stored shared
-// members visible under a viewer's catalogue filter proves the collection
-// serves that viewer nothing. Serving only narrows the stored members
-// (release, personal rules, limits, rotation), so this holds for a
-// published, released-only build of plain members. Live rows, local facet
-// collections and anything admitting future titles serve members the
-// stored count does not see.
-func (r *specRow) sharedCountExact() bool {
+// sharedCatalogueMembers reports whether serving only narrows the stored
+// shared catalogue members of a published build.
+func (r *specRow) sharedCatalogueMembers() bool {
 	if r.membersPlain != 1 || r.lastBuilt.IsZero() || r.buildHash == "" || r.partialBuild || includesFuture(r.spec) {
 		return false
 	}

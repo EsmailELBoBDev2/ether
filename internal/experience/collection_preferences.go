@@ -108,8 +108,8 @@ func (s *Service) Collections(ctx context.Context, viewer *core.Viewer, _ core.D
 		order = core.CollectionOrderRequest{Mode: core.CollectionOrderExisting}
 	}
 	ctx = core.WithCollectionOrder(ctx, order)
-	if q.MatchTitle != nil || q.CountOnly || q.ExistsOnly {
-		ctx = core.WithCollectionListOptions(ctx, core.CollectionListOptions{MatchTitle: q.MatchTitle, CountOnly: q.CountOnly || q.ExistsOnly, ExistsOnly: q.ExistsOnly})
+	if q.MatchTitle != nil || q.CountOnly || q.ExistsOnly || q.NamesOnly {
+		ctx = core.WithCollectionListOptions(ctx, core.CollectionListOptions{MatchTitle: q.MatchTitle, CountOnly: q.CountOnly || q.ExistsOnly || q.NamesOnly, ExistsOnly: q.ExistsOnly})
 	}
 	pageRevision := collectionPageRevision(order, revision)
 	if q.Revision != "" && q.Revision != pageRevision {
@@ -816,13 +816,15 @@ func (s *Service) visibleOwnedBatch(ctx context.Context, v *core.User, typ core.
 	var unchecked, needScopedItems []core.Collection
 	scoped := stored != nil && filterHasLibraryScope(s.libraryBrowseFilter(ctx, v, *stored, core.Filter{}))
 	for _, c := range eligible {
-		if counts[ownedCountID(c)] > 0 {
+		if n := counts[ownedCountID(c)]; n > 0 {
+			if q.ExistsOnly {
+				seenColKey[c.Key] = true
+				c.ChildCount = cappedCollectionCount(c, n)
+				return []core.Collection{c}, nil
+			}
 			continue
 		}
 		if scoped && counter != nil && ownedCountID(c) != 0 {
-			continue
-		}
-		if countedNone(counts, c) {
 			continue
 		}
 		if scoped && q.ServerOnly && s.d.LibraryMembers != nil {
@@ -837,6 +839,10 @@ func (s *Service) visibleOwnedBatch(ctx context.Context, v *core.User, typ core.
 		} else {
 			needScopedItems = append(needScopedItems, c)
 		}
+	}
+	unchecked, err := s.excludeCollectionsByShareLabels(ctx, v, typ, unchecked)
+	if err != nil {
+		return nil, err
 	}
 	probes, err := s.collectionVisibleProbes(ctx, v, unchecked)
 	if err != nil {
@@ -934,13 +940,30 @@ func cappedCollectionCount(c core.Collection, count int) int {
 	return count
 }
 
-// countedNone reports a collection the viewer's member count proves empty:
-// none of its shared members passes the viewer's filter, and its stored
-// members are all it can serve (SharedCountExact).
-func countedNone(counts map[int64]int, c core.Collection) bool {
-	id := ownedCountID(c)
-	n, counted := counts[id]
-	return id != 0 && counted && n == 0 && c.SharedCountExact
+func (s *Service) excludeCollectionsByShareLabels(ctx context.Context, viewer *core.User, typ core.MediaType, collections []core.Collection) ([]core.Collection, error) {
+	policy, ok := s.d.Visibility.Policy.(interface {
+		CollectionsExcludedByShareLabels(context.Context, *core.User, core.MediaType, []int64) (map[int64]bool, error)
+	})
+	if !ok || len(collections) == 0 {
+		return collections, nil
+	}
+	var ids []int64
+	for _, c := range collections {
+		if id := ownedCountID(c); id != 0 && c.SharedCatalogueMembers {
+			ids = append(ids, id)
+		}
+	}
+	excluded, err := policy.CollectionsExcludedByShareLabels(ctx, viewer, typ, ids)
+	if err != nil {
+		return nil, err
+	}
+	keep := collections[:0]
+	for _, c := range collections {
+		if !excluded[ownedCountID(c)] {
+			keep = append(keep, c)
+		}
+	}
+	return keep, nil
 }
 
 func ownedCountID(c core.Collection) int64 {
@@ -1639,7 +1662,7 @@ func (s *Service) smartCollectionHasVisibleMember(ctx context.Context, v *core.U
 		}
 		if counter != nil {
 			n, err := counter(c)
-			if err != nil || n > 0 || c.SharedCountExact && ownedCountID(c) != 0 {
+			if err != nil || n > 0 {
 				return n > 0, err
 			}
 		}
@@ -1746,7 +1769,7 @@ func (s *Service) PageArtworkSmartCollections(ctx context.Context, viewer *core.
 		for _, item := range cols {
 			if counts[ownedCountID(item.col)] > 0 {
 				out[item.key] = item.col
-			} else if !countedNone(counts, item.col) {
+			} else {
 				unchecked = append(unchecked, item.col)
 			}
 		}

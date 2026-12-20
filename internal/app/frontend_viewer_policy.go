@@ -154,6 +154,13 @@ func (s surfaceViewerPolicy) PrepareVisibilityEvidence(ctx context.Context, u *c
 	return ctx
 }
 
+func (s surfaceViewerPolicy) CollectionsExcludedByShareLabels(ctx context.Context, viewer *core.User, typ core.MediaType, ids []int64) (map[int64]bool, error) {
+	if s.app == nil || s.app.safety == nil {
+		return nil, nil
+	}
+	return s.app.safety.CollectionsExcludedByShareLabels(ctx, viewer, typ, ids)
+}
+
 func (s surfaceViewerPolicy) DiscoveryAllowed(u *core.User, t *core.Title) bool {
 	return s.DiscoveryAllowedContext(context.Background(), u, t)
 }

@@ -578,10 +578,9 @@ type Collection struct {
 	CreatedAt           time.Time `json:"-"`
 	GeneratedPoster     bool      `json:"-"`
 	NetworkFallbackLogo string    `json:"-"`
-	// SharedCountExact: a zero count of the shared catalogue members a
-	// viewer's filter admits means the collection serves that viewer
-	// nothing, so no member walk is needed to prove it.
-	SharedCountExact bool `json:"-"`
+	// SharedCatalogueMembers means serving can only narrow the published
+	// shared catalogue membership.
+	SharedCatalogueMembers bool `json:"-"`
 }
 
 // OwnedCollectionLister lists the collections the owner made or can browse,

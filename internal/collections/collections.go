@@ -1098,7 +1098,7 @@ func (s *Service) collectionWithArt(ctx context.Context, row *specRow, t core.Me
 	}
 	c := core.Collection{PreviewOnFocus: row.spec.PreviewOnFocus, RankedTop10: row.spec.RankedTop10, Key: row.key(), Title: row.spec.Name, SortTitle: strings.TrimSpace(row.spec.SortTitle), Summary: row.spec.Description, Kind: "smart",
 		MemberLimit: row.spec.Limit, Folder: row.spec.Folder, OwnerUserID: row.owner, CreatedAt: row.createdAt, ChildCount: len(keys), Upcoming: row.spec.ReleaseMode == "upcoming" || row.spec.ReleaseMode == "mixed",
-		SharedCountExact: row.sharedCountExact()}
+		SharedCatalogueMembers: row.sharedCatalogueMembers()}
 	if !row.spec.WatchOrder && !row.spec.SortDesc && !rotatingCollection(row.spec) {
 		c.Sort = core.SortOrder(row.spec.Sort)
 	}

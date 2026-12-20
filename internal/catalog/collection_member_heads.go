@@ -53,17 +53,19 @@ func (m *Mirror) collectionMemberHeads(ctx context.Context, ids []int64, limit i
 		count = "(SELECT COUNT(*)" + eligible + ")"
 		args = append(args, now, now)
 	}
-	head := "SELECT cm.key, cm.pos, t.poster" + eligible + " ORDER BY cm.pos LIMIT ?"
-	posterFilter := ""
-	if postersOnly {
-		// Check artwork after selecting the prefix, as callers use the
-		// same candidate window whether or not each item has a poster.
-		posterFilter = " WHERE poster <> ''"
+	prefix := "'[]'"
+	if limit > 0 {
+		head := "SELECT cm.key, cm.pos, t.poster" + eligible + " ORDER BY cm.pos LIMIT ?"
+		posterFilter := ""
+		if postersOnly {
+			// Keep the poster candidates in the same member prefix.
+			posterFilter = " WHERE poster <> ''"
+		}
+		prefix = "COALESCE((SELECT CAST(" + array + "(key ORDER BY pos) AS TEXT) FROM (" + head + ") head" + posterFilter + "), '[]')"
+		args = append(args, now, now, limit)
 	}
-	args = append(args, now, now, limit)
 	rows, err := m.db.QueryContext(ctx, `WITH requested(spec_id) AS (`+jsonIntegerRows(m.db)+`)
-		SELECT r.spec_id, `+count+`, COALESCE((SELECT CAST(`+array+`(key ORDER BY pos) AS TEXT)
-			FROM (`+head+`) head`+posterFilter+`), '[]')
+		SELECT r.spec_id, `+count+`, `+prefix+`
 		FROM requested r`, args...)
 	if err != nil {
 		return nil, err
@@ -79,7 +81,7 @@ func (m *Mirror) collectionMemberHeads(ctx context.Context, ids []int64, limit i
 		if err := json.Unmarshal(keys, &head.Keys); err != nil {
 			return nil, err
 		}
-		if len(head.Keys) > 0 {
+		if len(head.Keys) > 0 || head.Count > 0 {
 			out[id] = head
 		}
 	}

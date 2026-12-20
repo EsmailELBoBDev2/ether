@@ -150,16 +150,22 @@ func (s *Service) completeCollectionHeaders(ctx context.Context, rows []*specRow
 	var coldIDs []int64
 	var remaining []*specRow
 	var remainingIndexes []int
-	useHeads := allowHeads && (core.PublishedCollectionReads(ctx) || s.idx.current() == nil) && s.plainMemberViewer(user)
+	countOnly := core.RequestedCollectionListOptions(ctx).CountOnly
+	published := core.PublishedCollectionReads(ctx)
+	useHeads := allowHeads && (published || s.idx.current() == nil) && s.plainMemberViewer(user)
 	for i, row := range rows {
-		if useHeads && s.plainPersistedMembers(row) {
+		if (useHeads || published && countOnly && row.sharedCatalogueMembers()) && s.plainPersistedMembers(row) {
 			coldIDs = append(coldIDs, row.id)
 		} else {
 			remaining = append(remaining, row)
 			remainingIndexes = append(remainingIndexes, i)
 		}
 	}
-	heads, err := s.mirror.CollectionMemberHeads(ctx, coldIDs, 4, false)
+	headLimit := 4
+	if countOnly {
+		headLimit = 0
+	}
+	heads, err := s.mirror.CollectionMemberHeads(ctx, coldIDs, headLimit, false)
 	if err != nil {
 		return nil, err
 	}
@@ -185,7 +191,7 @@ func (s *Service) completeCollectionHeaders(ctx context.Context, rows []*specRow
 		}
 	}
 	var art map[core.RatingKey]core.Title
-	if !core.RequestedCollectionListOptions(ctx).CountOnly {
+	if !countOnly {
 		var artKeys []core.RatingKey
 		artSeen := make(map[core.RatingKey]bool)
 		for i, row := range rows {

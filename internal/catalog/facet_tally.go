@@ -20,9 +20,10 @@ import (
 //     total, one row per stored value, as the genre rows of the browse
 //     tally answer /genre and a genre-filtered total.
 //
-// Membership is the browse tally's (tallyMemberSQL), so the same
-// correction over the unsettled titles (not yet released, availability
-// hidden, excluded by key) makes a read exact. Writers append signed
+// Membership is the browse tally's (tallyMemberSQL, settled members only:
+// tally_pending.go), so the same correction over the unsettled titles
+// (pending members due by now, the gate's window, availability hidden,
+// excluded by key) makes a read exact. Writers append signed
 // deltas from triggers; the catalogue's fold moves them into the tally.
 
 // jumpBucketSQL is a title's jump-bar bucket, exactly as countFacet's

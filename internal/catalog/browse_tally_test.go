@@ -457,7 +457,7 @@ func TestBrowseTallyTotalsMatchPages(t *testing.T) {
 	presence("a second fold")
 	check("a second fold")
 	exec(`UPDATE catalog_titles SET browsable=1 WHERE key=?`, int64(keys[20]))
-	if err := RebuildLibraryCounts(ctx, db); err != nil {
+	if err := RebuildLibraryCounts(ctx, db, now); err != nil {
 		t.Fatal(err)
 	}
 	check("after a rebuild")
@@ -570,7 +570,7 @@ func TestRestrictedEpisodeTotalsMatchPages(t *testing.T) {
 	check("after writes")
 	now = now.Add(48 * time.Hour)
 	check("two days later")
-	if err := RebuildLibraryCounts(ctx, db); err != nil {
+	if err := RebuildLibraryCounts(ctx, db, now); err != nil {
 		t.Fatal(err)
 	}
 	check("after a rebuild")

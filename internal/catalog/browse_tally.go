@@ -20,13 +20,17 @@ import (
 //
 // catalog_browse_tally keeps that number instead, per (type, genre, content
 // rating rank), for the titles every library listing starts from: movies and
-// series that are browsable, not adult and have a known release. The empty
-// genre row is every title of the type. A total is then a few tally rows, corrected over
-// the titles where the listing's predicate and the tally's can disagree:
-// those not yet released (the "released by now" cut moves with the clock),
-// the availability hidden set (the evidence window) and the viewer's
-// excluded keys. Each is a short index range, so the cost follows the
-// releases of the coming days and the evidence window, never the library.
+// series that are browsable, not adult and have a known release, and are
+// settled: released by the release horizon (tally_pending.go keeps the
+// members released after it out of the tally until they are). The empty
+// genre row is every title of the type. A total is then a few tally rows,
+// corrected over the titles where the listing's predicate and the tally's
+// can disagree: the pending members due by now and the settled titles
+// released within the hour (the "released by now" cut moves with the
+// clock), the gate's evidence window, the availability hidden set and the
+// viewer's excluded keys. Each is a short index range: the releases since
+// the horizon last moved, the evidence window and the viewer's own sets,
+// never the library or its upcoming catalogue.
 //
 // Writers append signed deltas to catalog_browse_tally_delta from triggers
 // rather than update the few tally rows in place: every title write would
@@ -35,9 +39,9 @@ import (
 // tally and the pending deltas in one statement; the catalogue's background
 // loop folds deltas into the tally. Reads are exact either way.
 //
-// The tally depends only on stored columns, never on the clock, the viewer
-// or settings, so it needs no expiry: the triggers keep it exact in the same
-// transaction as the write.
+// The tally depends only on stored rows, never on the viewer or settings:
+// the triggers keep it exact in the same transaction as the write, and the
+// clock reaches it only through the horizon, which the settle pass moves.
 // tallyMemberSQL is a title's tally membership. alias is "NEW." or "OLD."
 // in triggers and "t." in queries.
 func tallyMemberSQL(a string) string {
@@ -137,18 +141,19 @@ func rebuildBrowseTally(ctx context.Context, db execer) error {
 // and dashboard tallies and the series' episode rating histograms) from the
 // stored titles and credits, including facet identifiers and people ranks,
 // for a bulk load that set the catalogue's triggers aside (the performance
-// fixture).
-func RebuildLibraryCounts(ctx context.Context, db *sql.DB) error {
-	return rebuildLibraryCounts(ctx, db, true)
+// fixture). now is the catalogue's clock: the members released after it are
+// pending, so a fixture on a fixed clock settles against that clock.
+func RebuildLibraryCounts(ctx context.Context, db *sql.DB, now time.Time) error {
+	return rebuildLibraryCounts(ctx, db, now, true)
 }
 
 // RebuildPostgresStagingCounts omits the SQLite-only credit ranking index
 // from a staging database whose rows are copied into PostgreSQL.
-func RebuildPostgresStagingCounts(ctx context.Context, db *sql.DB) error {
-	return rebuildLibraryCounts(ctx, db, false)
+func RebuildPostgresStagingCounts(ctx context.Context, db *sql.DB, now time.Time) error {
+	return rebuildLibraryCounts(ctx, db, now, false)
 }
 
-func rebuildLibraryCounts(ctx context.Context, db *sql.DB, includePersonRank bool) error {
+func rebuildLibraryCounts(ctx context.Context, db *sql.DB, now time.Time, includePersonRank bool) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -173,6 +178,11 @@ func rebuildLibraryCounts(ctx context.Context, db *sql.DB, includePersonRank boo
 		if _, err := tx.ExecContext(ctx, q); err != nil {
 			return err
 		}
+	}
+	// The members released after now are pending (tally_pending.go):
+	// their rows come back out of the counts just rebuilt.
+	if err := stagePendingOffline(ctx, tx, store.DialectOf(db), now.Unix()); err != nil {
+		return err
 	}
 	if err := rebuildEpisodeLibraryCount(ctx, tx); err != nil {
 		return err
@@ -298,9 +308,27 @@ const tallyFoldEvery = 10 * time.Second
 func (c *Catalog) foldLibraryTalliesLoop(ctx context.Context) {
 	ticker := time.NewTicker(tallyFoldEvery)
 	defer ticker.Stop()
+	// release fires at the next pending release (tally_pending.go). The
+	// first pass settles whatever came due while the server was down.
+	release := time.NewTimer(0)
+	defer release.Stop()
+	due := true
 	for {
-		if _, err := c.foldLibraryTallies(ctx); err != nil && ctx.Err() == nil {
+		moved, err := c.foldLibraryTallies(ctx)
+		if err != nil && ctx.Err() == nil {
 			c.log.Warn("catalog: fold library totals", "err", err)
+		}
+		if due || moved > 0 {
+			// A fold moved writes, which may have marked titles pending or
+			// left stragglers; or a release came due.
+			if _, next, err := c.settleTallyPending(ctx); err != nil {
+				if ctx.Err() == nil {
+					c.log.Warn("catalog: settle released titles in library totals", "err", err)
+				}
+			} else {
+				armReleaseTimer(release, c.now(), next)
+			}
+			due = false
 		}
 		if _, err := c.nameQueuedFacets(ctx); err != nil && ctx.Err() == nil {
 			c.log.Warn("catalog: name new studios and people", "err", err)
@@ -309,8 +337,31 @@ func (c *Catalog) foldLibraryTalliesLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-release.C:
+			due = true
 		}
 	}
+}
+
+// armReleaseTimer sets t to fire at next, the earliest pending release, or
+// stops it when nothing is pending. A release already due (a title the last
+// pass skipped because a writer held it) is retried by the next fold that
+// moves its write, or a minute later.
+func armReleaseTimer(t *time.Timer, now time.Time, next int64) {
+	if !t.Stop() {
+		select {
+		case <-t.C:
+		default:
+		}
+	}
+	if next == 0 {
+		return
+	}
+	wait := time.Unix(next, 0).Sub(now)
+	if wait <= 0 {
+		wait = time.Minute
+	}
+	t.Reset(wait)
 }
 
 // tallyShape is what of a browse filter the tally answers directly.
@@ -337,6 +388,11 @@ type tallyShape struct {
 	names  sortNameRange
 	ranked bool
 	lo, hi int
+	// pending: members released after the horizon are kept out of the
+	// tally (tally_pending.go), so a title counts as a member only when
+	// settled; staged: every such member is pending, so the release
+	// correction is the pending rows due by now.
+	pending, staged bool
 }
 
 // tallyShape reports whether f's predicate, outside the titles tallyTotal
@@ -430,6 +486,8 @@ func (c *Catalog) tallyShape(f core.Filter) (tallyShape, bool) {
 		s.first, s.names = buckets, names
 	}
 	s.lo, s.hi = 0, int(^uint(0)>>1)
+	s.pending = c.tallyPendingLive(context.Background())
+	s.staged = s.pending && c.tallyPendingReady(context.Background())
 	if f.MaxContentRating != "" {
 		level := contentrating.EnforceLevelOf(f.MaxContentRating)
 		if level == contentrating.Unrated || (f.SaferPlexRating && c.saferRating != nil) {
@@ -716,6 +774,9 @@ func (s tallyShape) facetDims(facet, value string) (dims string, dimArgs []any, 
 
 func (s tallyShape) typeMember() (string, []any) {
 	member := tallyMemberSQL("t.") + ` AND t.type IN (` + placeholders(len(s.types)) + `)`
+	if s.pending {
+		member += ` AND ` + tallySettledSQL("t.")
+	}
 	var args []any
 	for _, typ := range s.types {
 		args = append(args, typ)
@@ -741,8 +802,30 @@ func (c *Catalog) tallyUnsettled(s tallyShape, f core.Filter) (string, []any) {
 	// An hour early: browseWhere read the clock a moment ago, and a title
 	// released in between must be re-checked rather than taken from the
 	// tally. U may hold more titles than needed, never fewer.
-	baseCutoff := c.now().Add(-time.Hour).Unix()
-	if f.GatePolicy != "" && (f.MovieGateCutoff != 0 || f.ShowGateCutoff != 0) {
+	now := c.now()
+	baseCutoff := now.Add(-time.Hour).Unix()
+	gated := f.GatePolicy != "" && (f.MovieGateCutoff != 0 || f.ShowGateCutoff != 0)
+	if s.staged {
+		// The release cut: the pending rows due by now and the settled
+		// titles released within the hour (tally_pending.go).
+		arms, args := c.pendingArms(s.types, c.config().ShowUpcomingMovies)
+		unsettled, unsettledArgs = append(unsettled, arms...), append(unsettledArgs, args...)
+		if gated {
+			// The gate's evidence window: the titles released between
+			// its cutoff and now (at most homeReleaseAge for movies, a day
+			// for series). Later titles are pending and fail both.
+			for _, typ := range s.types {
+				cutoff := f.MovieGateCutoff
+				if typ == string(core.TypeShow) {
+					cutoff = f.ShowGateCutoff
+				}
+				if cutoff != 0 && cutoff < baseCutoff {
+					unsettled = append(unsettled, `SELECT key FROM catalog_titles WHERE type=? AND released_ts>? AND released_ts<=?`)
+					unsettledArgs = append(unsettledArgs, typ, cutoff, baseCutoff)
+				}
+			}
+		}
+	} else if gated {
 		for _, typ := range s.types {
 			cutoff := baseCutoff
 			if typ == string(core.TypeMovie) && f.MovieGateCutoff != 0 && f.MovieGateCutoff < cutoff {

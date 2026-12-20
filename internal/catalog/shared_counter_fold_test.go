@@ -237,3 +237,63 @@ func assertCountersExact(t *testing.T, c *Catalog, before counterRead, movies in
 		t.Fatalf("spellings: %d words missing, %d stale", missing, stale)
 	}
 }
+
+// A writer that does not reserve title keys inserts a key the chunk read
+// as new. The chunk's insert waits for that writer, finds the row, and is
+// retried once from the committed row instead of counting an insert.
+func TestSyncChunkRetriesAKeyAnotherWriterInserted(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	if store.DialectOf(c.db) != store.Postgres {
+		t.Skip("SQLite admits one writer at a time")
+	}
+	ctx := t.Context()
+	key := core.MovieKey(7)
+	other, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Rollback()
+	if _, err := other.ExecContext(ctx, `INSERT INTO catalog_titles(key,type,title,released_ts,browsable) VALUES(?,'movie','Other',978307200,1)`, int64(key)); err != nil {
+		t.Fatal(err)
+	}
+	var otherPID int
+	if err := other.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&otherPID); err != nil {
+		t.Fatal(err)
+	}
+	var outcomes []refreshOutcome
+	done := make(chan error, 1)
+	go func() {
+		items := []upsertItem{{t: counterMovies(7, 1, "Sync")[0], o: upsertOpts{browsable: true},
+			committed: func(_ core.Title, outcome refreshOutcome, _ bool) { outcomes = append(outcomes, outcome) }}}
+		done <- c.upsertSummaryChunks(ctx, items)
+	}()
+	// Commit the other insert once the chunk waits on it.
+	for {
+		var waiting bool
+		if err := c.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+			WHERE CAST(? AS INTEGER)=ANY(pg_blocking_pids(pid)))`, otherPID).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("the chunk finished before the other insert committed: %v", err)
+		default:
+		}
+	}
+	if err := other.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if c.abortedWrites.Load() != 1 || len(outcomes) != 1 || outcomes[0] == refreshInserted {
+		t.Fatalf("aborted %d times with outcomes %v, want one retry that updates the row", c.abortedWrites.Load(), outcomes)
+	}
+	var title string
+	if err := c.db.QueryRowContext(ctx, `SELECT title FROM catalog_titles WHERE key=?`, int64(key)).Scan(&title); err != nil || title != "Sync Starlight 7" {
+		t.Fatalf("title %q, err %v", title, err)
+	}
+}

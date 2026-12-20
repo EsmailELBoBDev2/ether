@@ -66,6 +66,14 @@ func (a *App) nextBackgroundCompletion() <-chan struct{} {
 			return signal
 		}
 	}
+	if a.personalHomeWrites != nil {
+		// A built MediaBrowser Home list is saved after the build
+		// finishes; the saved row decides what a later read and a
+		// viewer purge touch.
+		if signal := a.personalHomeWrites.Idle(); signal != nil {
+			return signal
+		}
+	}
 	if a.personalize != nil {
 		if signal := a.personalize.BackgroundIdle(); signal != nil {
 			return signal

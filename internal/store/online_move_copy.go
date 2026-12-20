@@ -23,7 +23,7 @@ func (t *moveTable) keyList(dst bool) string {
 	names := make([]string, len(t.pk))
 	for i, p := range t.pk {
 		if dst {
-			names[i] = quoteIdent(t.dstCols[p])
+			names[i] = t.dstKey(i)
 		} else {
 			names[i] = quoteIdent(t.srcCols[p])
 		}
@@ -34,11 +34,31 @@ func (t *moveTable) keyList(dst bool) string {
 	return "(" + strings.Join(names, ",") + ")"
 }
 
-func (t *moveTable) tuple() string {
-	if len(t.pk) == 1 {
-		return "?"
+// dstKey is key position i as PostgreSQL's key names it: the column, or
+// md5 of it (moveTable.hashedKey).
+func (t *moveTable) dstKey(i int) string {
+	c := quoteIdent(t.dstCols[t.pk[i]])
+	if i < len(t.hashedKey) && t.hashedKey[i] {
+		return "md5(" + c + ")"
 	}
-	return "(" + strings.TrimSuffix(strings.Repeat("?,", len(t.pk)), ",") + ")"
+	return c
+}
+
+func (t *moveTable) tuple() string { return t.keyTuple(false) }
+
+// keyTuple is the placeholders of one key, hashed where PostgreSQL's key is.
+func (t *moveTable) keyTuple(dst bool) string {
+	marks := make([]string, len(t.pk))
+	for i := range t.pk {
+		marks[i] = "?"
+		if dst && i < len(t.hashedKey) && t.hashedKey[i] {
+			marks[i] = "md5(CAST(? AS TEXT))"
+		}
+	}
+	if len(marks) == 1 {
+		return marks[0]
+	}
+	return "(" + strings.Join(marks, ",") + ")"
 }
 
 func quotedList(cols []string) string {
@@ -51,7 +71,7 @@ func quotedList(cols []string) string {
 
 // keyMatch is "WHERE <key> IN (<n tuples>)" for SQLite or PostgreSQL.
 func (t *moveTable) keyMatch(dst bool, n int) string {
-	tuples := strings.TrimSuffix(strings.Repeat(t.tuple()+",", n), ",")
+	tuples := strings.TrimSuffix(strings.Repeat(t.keyTuple(dst)+",", n), ",")
 	if !dst && len(t.pk) > 1 {
 		tuples = "VALUES " + tuples
 	}
@@ -374,7 +394,10 @@ func (t *moveTable) upsertSQL(rows int) string {
 	pk := make([]string, len(t.pk))
 	isKey := map[int]bool{}
 	for i, p := range t.pk {
-		pk[i] = quoteIdent(t.dstCols[p])
+		pk[i] = t.dstKey(i)
+		if t.hashedKey != nil && t.hashedKey[i] {
+			pk[i] = "(" + pk[i] + ")"
+		}
 		isKey[p] = true
 	}
 	var set []string

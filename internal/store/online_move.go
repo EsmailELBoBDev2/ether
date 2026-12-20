@@ -164,6 +164,11 @@ type moveTable struct {
 	// pk are positions in cols of the primary key, in key order.
 	pk     []int
 	pkCols []string // SQLite names
+	// hashedKey marks key positions PostgreSQL keys by md5 of the column,
+	// a unique index on md5(v_text) standing in for a primary key on text
+	// too long for a btree entry (plugin_item_fields, the field tally).
+	// Rows are matched there by the same expression, so the index serves.
+	hashedKey []bool
 	// uniques are SQLite columns of the table's other UNIQUE indexes.
 	uniques [][]string
 	// triggerWritten: PostgreSQL triggers write this table.
@@ -694,23 +699,78 @@ func (m *OnlineMove) describe(ctx context.Context, name string, order int, histo
 	for i, c := range t.dst {
 		t.dstKinds[i] = c.kind
 	}
-	// The target's primary key must be the same columns: rows are matched
-	// by it on both sides.
-	dstPK, err := postgresPrimaryKey(ctx, tx, name)
-	if err != nil {
-		return nil, err
-	}
+	// The target must key rows by the same columns: rows are matched by
+	// them on both sides. That is its primary key, or a unique index on the
+	// same columns where a long text column enters as md5(column).
 	want := make([]string, len(t.pk))
 	for i, p := range t.pk {
 		want[i] = t.dstCols[p]
 	}
-	if !slices.Equal(dstPK, want) {
-		return nil, fmt.Errorf("%w (%s: SQLite key %v, PostgreSQL key %v)", ErrMoveNoKey, name, want, dstPK)
+	if t.hashedKey, err = postgresRowKey(ctx, tx, name, want); err != nil {
+		return nil, err
 	}
 	if t.uniques, err = sqliteUniqueIndexes(ctx, m.src, name); err != nil {
 		return nil, err
 	}
 	return t, nil
+}
+
+// postgresRowKey finds how PostgreSQL keys table by the columns want: its
+// primary key, or else a unique index without a predicate whose elements
+// are those columns in order, each either the column or md5 of it. It
+// reports which positions are hashed.
+func postgresRowKey(ctx context.Context, q queryer, table string, want []string) ([]bool, error) {
+	pk, err := postgresPrimaryKey(ctx, q, table)
+	if err != nil {
+		return nil, err
+	}
+	if slices.Equal(pk, want) {
+		return make([]bool, len(want)), nil
+	}
+	rows, err := q.QueryContext(ctx, `SELECT i.indexrelid::bigint, k.n, pg_get_indexdef(i.indexrelid, k.n::int, true)
+		FROM pg_index i JOIN pg_class c ON c.oid=i.indrelid
+		CROSS JOIN LATERAL generate_series(1, i.indnkeyatts) AS k(n)
+		WHERE i.indisunique AND i.indpred IS NULL AND i.indnkeyatts=? AND c.relname=? AND c.relnamespace=current_schema()::regnamespace
+		ORDER BY 1, 2`, len(want), table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	elements := map[int64][]string{}
+	var order []int64
+	for rows.Next() {
+		var id int64
+		var n int
+		var def string
+		if err := rows.Scan(&id, &n, &def); err != nil {
+			return nil, err
+		}
+		if elements[id] == nil {
+			order = append(order, id)
+		}
+		elements[id] = append(elements[id], strings.ToLower(strings.TrimSpace(def)))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, id := range order {
+		hashed := make([]bool, len(want))
+		match := true
+		for i, el := range elements[id] {
+			el = strings.Trim(el, "()")
+			switch {
+			case el == want[i] || el == `"`+want[i]+`"`:
+			case el == "md5("+want[i] || el == `md5("`+want[i]+`"`:
+				hashed[i] = true
+			default:
+				match = false
+			}
+		}
+		if match {
+			return hashed, nil
+		}
+	}
+	return nil, fmt.Errorf("%w (%s: SQLite key %v, PostgreSQL key %v)", ErrMoveNoKey, table, want, pk)
 }
 
 func postgresPrimaryKey(ctx context.Context, q queryer, table string) ([]string, error) {

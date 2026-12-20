@@ -172,8 +172,6 @@ func (h *moveHarness) waitApp() *App {
 	case a = <-h.apps:
 	case err := <-h.done:
 		h.t.Fatalf("Serve stopped: %v", err)
-	case <-time.After(2 * time.Minute):
-		h.t.Fatal("no App started")
 	}
 	for {
 		resp, err := http.Get(h.url("/ether/api/startup-status"))

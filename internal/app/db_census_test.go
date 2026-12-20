@@ -569,6 +569,12 @@ func writeCensusTable(w *bytes.Buffer, c idleCensus) {
 		fmt.Fprintln(w, "| (nothing) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0/0/0 | |")
 	}
 	fmt.Fprintf(w, "\nTotal: %d statements, %d writes, %d read and %d write transactions, %d rows.\n", total.Statements, total.Writes, total.ReadTxns, total.WriteTxns, total.Rows)
+	fmt.Fprintln(w, "\nWhere each origin's most frequent statements come from:")
+	for _, o := range c.origins {
+		if len(o.SQL) > 0 {
+			fmt.Fprintf(w, "- %s:%s\n", o.Origin, censusTopSQL(o))
+		}
+	}
 }
 
 func writeCensusFailures(w *bytes.Buffer, failures []string) {

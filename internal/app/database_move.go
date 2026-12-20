@@ -33,9 +33,11 @@ type databaseMoveStatus struct {
 	State   string `json:"state"`
 	Stage   string `json:"stage,omitempty"`
 	Message string `json:"message,omitempty"`
-	Tables  int    `json:"tables,omitempty"`
-	Total   int    `json:"total,omitempty"`
-	Rows    int64  `json:"rows,omitempty"`
+	// Params fills the message's {placeholders} (a table and row name).
+	Params map[string]string `json:"params,omitempty"`
+	Tables int               `json:"tables,omitempty"`
+	Total  int               `json:"total,omitempty"`
+	Rows   int64             `json:"rows,omitempty"`
 }
 
 type databaseMove struct {
@@ -108,6 +110,11 @@ func (m *databaseMove) recoverInterrupted() error {
 }
 
 func (m *databaseMove) fail(reason string) error {
+	return m.failWith(reason, nil)
+}
+
+// failWith records a failure whose message has placeholders.
+func (m *databaseMove) failWith(reason string, params map[string]string) error {
 	st := m.snapshot()
 	if st.Stage == "restart" {
 		previous, err := os.ReadFile(filepath.Join(m.dir, databaseMovePrevious))
@@ -118,7 +125,7 @@ func (m *databaseMove) fail(reason string) error {
 			return err
 		}
 	}
-	st.State, st.Message = "failed", reason
+	st.State, st.Message, st.Params = "failed", reason, params
 	if err := m.record(st); err != nil {
 		return err
 	}
@@ -185,7 +192,7 @@ func (m *databaseMove) apply(ctx context.Context, req clusterconfig.SetupRequest
 	})
 	if err != nil {
 		m.log.Error("database move failed; returning to SQLite", "err", err)
-		return m.fail(clusterconfig.SetupError(err))
+		return m.failWith(clusterconfig.SetupError(err), clusterconfig.SetupErrorParams(err))
 	}
 	return nil
 }

@@ -53,7 +53,7 @@ type setupNotice string
 func (notice setupNotice) Error() string { return string(notice) }
 
 var (
-	errSetupCopyData         = setupNotice(extend.T("PostgreSQL rejected text in the SQLite database. Check the Ether logs to see which table needs attention.").Source)
+	errSetupCopyData         = setupNotice(extend.T("PostgreSQL rejected a value from the SQLite database. Your server is still running on SQLite and nothing was changed. Report this on GitHub so the next update can move it, then try again with a fresh empty database.").Source)
 	errSetupCopyConnection   = setupNotice(extend.T("The connection to PostgreSQL dropped while copying. Check the connection and use a fresh empty database to try again.").Source)
 	errSetupVerify           = setupNotice(extend.T("Ether could not verify the copied data. Check the Ether logs and use a fresh empty database to try again.").Source)
 	errSetupExistingCluster  = setupNotice(extend.T("This database already contains cluster settings. Join that cluster with a token.").Source)
@@ -74,6 +74,45 @@ var (
 	// ErrSetupLocalRead reports unreadable settings or credentials before setup.
 	ErrSetupLocalRead = setupNotice(extend.T("Ether could not read the settings or credential key in its data folder. Check that both files are readable.").Source)
 )
+
+// setupValueNotice names the table, column and row PostgreSQL would not
+// store, so the owner can report exactly that. The message is a template;
+// SetupErrorParams fills it.
+type setupValueNotice struct{ table, column, row string }
+
+var (
+	setupValueMessage    = extend.T("PostgreSQL could not store a value from the {table} table ({column} column, {row}). Your server is still running on SQLite and nothing was changed. Report this message on GitHub so the next update can move it, then try again with a fresh empty database.").Source
+	setupValueRowMessage = extend.T("PostgreSQL could not store a row of the {table} table ({row}). Your server is still running on SQLite and nothing was changed. Report this message on GitHub so the next update can move it, then try again with a fresh empty database.").Source
+)
+
+func (n setupValueNotice) Error() string {
+	if n.column == "" {
+		return setupValueRowMessage
+	}
+	return setupValueMessage
+}
+
+func (n setupValueNotice) params() map[string]string {
+	row := n.row
+	if row == "" {
+		row = "?"
+	}
+	return map[string]string{"table": n.table, "column": n.column, "row": row}
+}
+
+// copyValueError reports a row the copy could not store, unless the cause
+// was the connection or the database rather than the value.
+func copyValueError(err error) (error, bool) {
+	var value *store.CopyValueError
+	if !errors.As(err, &value) {
+		return nil, false
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && !strings.HasPrefix(pgErr.Code, "22") && !strings.HasPrefix(pgErr.Code, "23") {
+		return nil, false
+	}
+	return fmt.Errorf("%w: %w", setupValueNotice{table: value.Table, column: value.Column, row: value.Row}, err), true
+}
 
 // setupStage keeps the diagnostic for logs and a safe, actionable message for the console.
 func setupStage(stage, cause error) error {
@@ -231,10 +270,24 @@ func checkJoin(ctx context.Context, db *sql.DB, tok JoinToken, now time.Time) er
 	return nil
 }
 
+// SetupErrorParams fills the placeholders of SetupError's message, or is
+// nil when it has none.
+func SetupErrorParams(err error) map[string]string {
+	var value setupValueNotice
+	if errors.As(err, &value) {
+		return value.params()
+	}
+	return nil
+}
+
 // SetupError never includes connection strings or join-token material.
 func SetupError(err error) string {
 	if err == nil {
 		return ""
+	}
+	var value setupValueNotice
+	if errors.As(err, &value) {
+		return value.Error()
 	}
 	var notice setupNotice
 	if errors.As(err, &notice) {

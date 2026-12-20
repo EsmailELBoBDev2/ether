@@ -660,9 +660,20 @@ func TestPlexIOSFailedTierDecisionUsesKnownCopiesAndKeepsAutoLocal(t *testing.T)
 			assertAdmitted := func(session, wantRelease string) {
 				t.Helper()
 				entry, ok := f.srv.transcodes.get(session)
-				if !ok || entry.requested.sourceRelease != wantRelease || entry.decision.VideoCopy ||
-					entry.decision.MaxHeight != 720 || entry.decision.BitrateKbps <= 0 || entry.decision.BitrateKbps > 2000 {
-					t.Fatalf("expected %s encoded at up to 720p / 2 Mbps, got %+v", wantRelease, entry)
+				if !ok {
+					t.Fatalf("no transcode for %s", session)
+				}
+				req, d := entry.requested, entry.decision
+				if req.sourceRelease != wantRelease || req.opts.MaxHeight != 720 || req.opts.MaxBitrateKbps != 2000 {
+					t.Fatalf("want %s with a 720p / 2 Mbps cap, got %s with %dp / %d kbps",
+						wantRelease, req.sourceRelease, req.opts.MaxHeight, req.opts.MaxBitrateKbps)
+				}
+				// The 2 Mbps cap includes audio. That leaves less than the
+				// 2 Mbps video budget required for the 720p H.264 rung.
+				if d.Kind != core.DecisionTranscode || d.VideoCopy || d.VideoCodec != "h264" ||
+					d.MaxHeight != 480 || d.BitrateKbps != 2000 {
+					t.Fatalf("want %s encoded as 480p H.264 at 2 Mbps total, got %s copy=%t %s %dp / %d kbps",
+						wantRelease, d.Kind, d.VideoCopy, d.VideoCodec, d.MaxHeight, d.BitrateKbps)
 				}
 			}
 

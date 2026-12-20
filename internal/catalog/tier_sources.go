@@ -154,6 +154,8 @@ var tierTouchSources = []touchSource{
 	{table: "sessions_delivery_authority", column: "item_id"},
 	{table: "sessions_source_offers", column: "item_id"},
 	{table: "variants_ids", column: "rating_key"},
+	// Older nodes still record recently played titles for marker refresh.
+	{table: "markers_refresh_queue", column: "rating_key"},
 
 	// Opaque stores: scanned.
 	{table: "plugins_kv", column: "value", form: touchScan},
@@ -241,7 +243,7 @@ var tierUntouchedTables = []string{
 	// releases are re-found by search, so the vault never pins a title.
 	"vault_",
 	// Artwork data and its retention markers do not pin catalogue metadata.
-	"artwork_budget", "artwork_entries", "artwork_packs",
+	"artwork_budget", "artwork_entries", "artwork_home_titles", "artwork_packs",
 	// Connected media servers: settings, a revision counter, and the hide set
 	// rebuilt from each server's snapshot on sync. A hidden key only filters
 	// a title that is present, so none of them pins one.

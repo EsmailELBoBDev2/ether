@@ -39,9 +39,10 @@ CREATE INDEX artwork_entries_digest ON artwork_entries(node,digest,kept);
 CREATE TABLE artwork_home_titles (key BIGINT PRIMARY KEY);
 CREATE TABLE artwork_budget (node TEXT PRIMARY KEY, bytes BIGINT NOT NULL);
 `)
-	// Home membership is held in memory (app keepArtwork): a Home read
-	// writes nothing.
-	store.Register("artwork_vault", 2, `DROP TABLE artwork_home_titles;`)
+	// Home membership is held in memory. Retain the table for older nodes.
+	store.Register("artwork_vault", 2, `SELECT 1;`)
+	// Repair databases that already ran the original version 2.
+	store.Register("artwork_vault", 3, `CREATE TABLE IF NOT EXISTS artwork_home_titles (key BIGINT PRIMARY KEY);`)
 }
 
 type ArtworkStorage struct {

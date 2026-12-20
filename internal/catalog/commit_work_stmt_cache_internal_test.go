@@ -52,6 +52,8 @@ func TestCommitWorkQueuesKeepTitleUpsertInStmtCache(t *testing.T) {
 		{"temp", "catalog_episode_library_parent_pending_queued"},
 		{"main", "catalog_tally_unaired_title_delta"},
 		{"temp", "catalog_tally_unaired_title_delta_queued"},
+		{"main", "catalog_tally_pending_title_delta"},
+		{"temp", "catalog_tally_pending_title_delta_queued"},
 		{"main", "network_index_title_pending"},
 		{"temp", "network_index_title_pending_queued"},
 		{"main", "local_plex_parts_title_pending"},

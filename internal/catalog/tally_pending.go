@@ -189,28 +189,36 @@ CREATE INDEX catalog_tally_pending_due ON catalog_tally_pending(due,key);
 CREATE TABLE catalog_franchise_known_delta(id INTEGER PRIMARY KEY, collection_id INTEGER NOT NULL, d INTEGER NOT NULL);
 CREATE INDEX catalog_franchise_known_delta_collection ON catalog_franchise_known_delta(collection_id);
 DROP VIEW catalog_episode_library_source;
-` + tallyEpisodeSourceView + `
+` + tallyEpisodeSourceView + sqliteTallyPendingTitleTriggers(
+		tallyTitleRows,
+		episodeParentRefresh("NEW.type='show' AND show_key=NEW.key"),
+		episodeParentRefresh("(OLD.type='show' OR NEW.type='show') AND show_key IN (OLD.key,NEW.key)"),
+	) + pairs
+}
+
+func sqliteTallyPendingTitleTriggers(titleRows func(alias, sign, condition string) string, parentInsert, parentUpdate string) string {
+	return `
 CREATE TRIGGER catalog_tally_pending_title_insert AFTER INSERT ON catalog_titles WHEN ` + pendingDueSQL("NEW.") + ` BEGIN
  INSERT INTO catalog_tally_pending(key,due) VALUES(NEW.key,NEW.released_ts);
- ` + tallyTitleRows("NEW.", "-1", "1") + `
+ ` + titleRows("NEW.", "-1", "1") + `
  ` + franchiseKnownRow("NEW.", "-1", "1") + `
- ` + episodeParentRefresh("NEW.type='show' AND show_key=NEW.key") + `
+ ` + parentInsert + `
 END;
 CREATE TRIGGER catalog_tally_pending_title_delete AFTER DELETE ON catalog_titles WHEN ` + tallyPendingSQL("OLD.") + ` BEGIN
- ` + tallyTitleRows("OLD.", "1", "1") + `
+ ` + titleRows("OLD.", "1", "1") + `
  ` + franchiseKnownRow("OLD.", "1", "1") + `
  DELETE FROM catalog_tally_pending WHERE key=OLD.key;
 END;
 CREATE TRIGGER catalog_tally_pending_title_update AFTER UPDATE OF ` + tallyPendingUpdateColumns + ` ON catalog_titles
 WHEN (` + tallyPendingChanged + `) AND (` + tallyPendingSQL("OLD.") + ` OR ` + pendingDueSQL("NEW.") + `) BEGIN
- ` + tallyTitleRows("OLD.", "1", tallyPendingSQL("OLD.")) + `
+ ` + titleRows("OLD.", "1", tallyPendingSQL("OLD.")) + `
  ` + franchiseKnownRow("OLD.", "1", tallyPendingSQL("OLD.")) + `
  DELETE FROM catalog_tally_pending WHERE key=OLD.key;
  INSERT INTO catalog_tally_pending(key,due) SELECT NEW.key,NEW.released_ts WHERE ` + pendingDueSQL("NEW.") + `;
- ` + tallyTitleRows("NEW.", "-1", tallyPendingSQL("NEW.")) + `
+ ` + titleRows("NEW.", "-1", tallyPendingSQL("NEW.")) + `
  ` + franchiseKnownRow("NEW.", "-1", tallyPendingSQL("NEW.")) + `
- ` + episodeParentRefresh("(OLD.type='show' OR NEW.type='show') AND show_key IN (OLD.key,NEW.key)") + `
-END;` + pairs
+ ` + parentUpdate + `
+END;`
 }
 
 func postgresTallyPendingSchema(horizon string) string {

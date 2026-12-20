@@ -301,6 +301,7 @@
 {"name":"catalog_titles_rating_order_desc_by_show","table":"catalog_titles","def":"ON catalog_titles(show_key,(content_rating_rank = 0),content_rating_rank DESC,key) WHERE type='episode' AND adult=0"},
 {"name":"catalog_titles_rating_scale_3_drift","table":"catalog_titles","def":"ON catalog_titles(key) WHERE content_rating_rank \u003c 0 OR content_rating_rank \u003e 6"},
 {"name":"catalog_titles_rating_sweep","table":"catalog_titles","def":"ON catalog_titles(type, key) WHERE detail=1 AND tmdb_id\u003e0 AND manual_type=''"},
+{"name":"catalog_titles_rule_rating","table":"catalog_titles","def":"ON catalog_titles(enforcement_rating,content_rating_rank,key) WHERE type IN ('movie','show') AND browsable=1 AND adult=0"},
 {"name":"catalog_titles_season_aired_count","table":"catalog_titles","def":"ON catalog_titles(show_key, season, released_ts)\nWHERE type='episode' AND adult=0 AND release_known=1 AND key\u003c5000000000000000"},
 {"name":"catalog_titles_season_episode_aired","table":"catalog_titles","def":"ON catalog_titles(show_key, season, released_ts DESC) WHERE type='episode' AND release_known=1"},
 {"name":"catalog_titles_season_key","table":"catalog_titles","def":"ON catalog_titles(key ASC) WHERE type='season' AND adult=0"},

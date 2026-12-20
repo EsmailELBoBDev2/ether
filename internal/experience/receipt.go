@@ -13,6 +13,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/handles"
 	"github.com/braedonsaunders/ether/internal/handles/capability"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -64,9 +65,8 @@ type ReceiptOptions struct {
 	// read before Allowed checks them one by one, so a row of cards costs
 	// one catalogue read, not one per card.
 	Prefetch func(context.Context, []core.RatingKey)
-	// PrepareBatch, when set, runs fresh at the start of each IssueBatch
-	// policy pass (including retries) to batch collection and playlist checks
-	// across the subjects in that pass.
+	// PrepareBatch batches policy reads across the subjects of each issuance
+	// attempt or across the entries of a reported subject.
 	PrepareBatch  func(context.Context, *core.User, []ReceiptSubject) context.Context
 	AllowedAction func(context.Context, *core.User, core.Device, core.Protocol, ReceiptSubject, frontend.RowInteractionKind) bool
 	Record        func(context.Context, *core.User, core.Device, core.Protocol, ReceiptSubject, frontend.RowInteractionKind) error
@@ -220,7 +220,15 @@ func (s *Receipts) Report(ctx context.Context, interaction frontend.RowInteracti
 		}
 		subject.Impression = &imp
 	}
-	if err != nil || viewer == nil || viewer.ID != uid || !s.opts.Allowed(ctx, viewer, interaction.Device, interaction.Protocol, subject) {
+	if err != nil || viewer == nil || viewer.ID != uid {
+		return ErrReceipt
+	}
+	if s.opts.PrepareBatch != nil && subject.Impression != nil {
+		// A report reauthorizes the saved entries with fresh evidence, even
+		// when the caller just issued or rendered the receipt.
+		ctx = s.opts.PrepareBatch(reqmemo.With(ctx), viewer, []ReceiptSubject{subject})
+	}
+	if !s.opts.Allowed(ctx, viewer, interaction.Device, interaction.Protocol, subject) {
 		return ErrReceipt
 	}
 	if !s.opts.AllowedAction(ctx, viewer, interaction.Device, interaction.Protocol, subject, interaction.Kind) {

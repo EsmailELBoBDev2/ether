@@ -2,11 +2,103 @@ package experience
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/store"
 )
+
+func TestReportedRowBatchesVisibilityAndRechecksCurrentPolicy(t *testing.T) {
+	db := store.OpenTest(t)
+	first, second := core.ShowKey(10), core.ShowKey(20)
+	var availabilityCalls, recorded int
+	revoke := false
+	visibility := Visibility{
+		Policy: allowAllPolicy{},
+		TitleScope: func(ctx context.Context, _ *core.User, _ *core.Title) (context.Context, bool) {
+			return ctx, true
+		},
+		FilterAvailable: func(_ context.Context, titles []core.Title) []core.Title {
+			availabilityCalls++
+			if len(titles) != 2 {
+				t.Errorf("availability input = %v, want both row titles", titles)
+			}
+			if revoke {
+				return titles[:1]
+			}
+			return titles
+		},
+	}
+	policy := RowInteractionPolicy{
+		Libraries: []Library{{ID: 2, Type: core.TypeShow}},
+		AllowEntry: func(context.Context, *core.User, string, string) bool {
+			t.Error("report used a scalar title policy check")
+			return false
+		},
+		AllowTitles: func(ctx context.Context, u *core.User, keys []core.RatingKey) map[core.RatingKey]bool {
+			titles := make([]core.Title, 0, len(keys))
+			for _, key := range keys {
+				titles = append(titles, core.Title{Key: key, Type: core.TypeShow})
+			}
+			allowed := FavoriteVisibleTitleKeys(ctx, u, titles, visibility)
+			for _, key := range keys {
+				if _, checked := allowed[key]; !checked {
+					allowed[key] = false
+				}
+			}
+			return allowed
+		},
+	}
+	receipts, err := NewReceipts(ReceiptOptions{
+		DB: db, TTL: time.Minute, MaxPerDevice: 10,
+		Active: func(_ context.Context, id int64) (*core.User, error) {
+			return &core.User{ID: id, IsOwner: true}, nil
+		},
+		Allowed: func(ctx context.Context, u *core.User, _ core.Device, _ core.Protocol, subject ReceiptSubject) bool {
+			return policy.Allowed(ctx, u, subject)
+		},
+		AllowedAction: func(context.Context, *core.User, core.Device, core.Protocol, ReceiptSubject, frontend.RowInteractionKind) bool {
+			return true
+		},
+		PrepareBatch: policy.PrepareBatch,
+		Record: func(context.Context, *core.User, core.Device, core.Protocol, ReceiptSubject, frontend.RowInteractionKind) error {
+			recorded++
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewer := &core.User{ID: 1, IsOwner: true}
+	dev := core.Device{ID: "tv"}
+	handle, err := receipts.Issue(t.Context(), viewer, dev, "emby", ReceiptSubject{
+		Kind: "row", ID: "recent", Impression: &core.NeutralImpression{
+			RowID: "recent", Kind: "recent", Placement: string(frontend.PlacementLibrary), ViewID: "2",
+			Entries: []core.NeutralEntryRef{
+				{Kind: string(frontend.RowEntryTitle), ID: first.String()},
+				{Kind: string(frontend.RowEntryTitle), ID: second.String()},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	interaction := frontend.RowInteraction{Viewer: viewer, Device: dev, Protocol: "emby", Handle: handle, Kind: frontend.RowImpression}
+	if err := receipts.Report(t.Context(), interaction); err != nil {
+		t.Fatal(err)
+	}
+	revoke = true
+	interaction.Kind = frontend.RowPlay
+	if err := receipts.Report(t.Context(), interaction); !errors.Is(err, ErrReceipt) {
+		t.Fatalf("report after a title was revoked = %v, want ErrReceipt", err)
+	}
+	if recorded != 1 || availabilityCalls != 3 {
+		t.Fatalf("recorded %d interactions in %d availability calls, want 1 in 3", recorded, availabilityCalls)
+	}
+}
 
 type receiptEvidenceKey struct{}
 type receiptViewKey struct{}

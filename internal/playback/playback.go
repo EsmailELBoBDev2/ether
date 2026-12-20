@@ -399,6 +399,11 @@ type Manager struct {
 	episodeRuntimes     map[core.RatingKey]episodeRuntimeObservation
 
 	pinReconcileMu sync.Mutex // serializes reconciliation through resume and payload cleanup
+	pinSchedMu     sync.Mutex
+	pinSched       pinSchedule // the last complete reconcile (see pinsSettled)
+	// pinSweptWrites is the resume mutation count the last orphan sweep ran
+	// after.
+	pinSweptWrites atomic.Uint64
 	pinMu          sync.Mutex
 	livePins       map[string]int
 	progressPins   map[string]bool

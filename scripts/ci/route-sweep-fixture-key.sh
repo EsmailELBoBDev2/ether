@@ -27,6 +27,7 @@ files=$(
 {{end}}{{range .XTestGoFiles}}{{$dir}}/{{.}}
 {{end}}{{range .EmbedFiles}}{{$dir}}/{{.}}
 {{end}}{{range .TestEmbedFiles}}{{$dir}}/{{.}}
+{{end}}{{range .XTestEmbedFiles}}{{$dir}}/{{.}}
 {{end}}{{end}}{{end}}' ./internal/app |
         # The test binary's generated main package lives in the build cache.
         grep -F "$root/" | grep -v // | sed "s|^$root/||" | LC_ALL=C sort -u

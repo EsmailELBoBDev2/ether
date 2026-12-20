@@ -2,8 +2,10 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -26,6 +28,10 @@ import (
 const (
 	databaseMoveFile     = "database-move-status.json"
 	databaseMovePrevious = ".database-move-previous-config"
+	// databaseMoveTarget holds an online move's PostgreSQL connection,
+	// sealed with the credential key, from the start of the move until the
+	// server confirms it runs there or the target has been emptied again.
+	databaseMoveTarget = ".database-move-target"
 )
 
 type databaseMoveStatus struct {
@@ -47,12 +53,39 @@ type databaseMoveStatus struct {
 	FirstRun bool `json:"firstRun,omitempty"`
 }
 
+// databaseMove is the database change of this data folder: a move from
+// SQLite to PostgreSQL, or enabling clustering on PostgreSQL.
+//
+// A move runs online (store.OnlineMove). The server keeps serving from
+// SQLite while the move copies, replays and verifies in its background
+// (stages prepare, copy, verify). When the copy is ready the switch
+// (stage restart) holds every client at the front door, stops the App,
+// cuts over on a pool of its own, points the settings at PostgreSQL and
+// starts the next App in the same process, which releases the clients. A
+// failure at any point leaves SQLite serving with nothing lost and empties
+// the target again.
 type databaseMove struct {
 	mu      sync.Mutex
 	dir     string
 	status  databaseMoveStatus
 	tracker *startup.Tracker
 	log     *slog.Logger
+	// front holds clients during the switch.
+	front *frontDoor
+	// switching is the move whose copy is ready: the App stopped for it,
+	// and Serve cuts over before the next App starts.
+	switching *onlineSwitch
+}
+
+type onlineSwitch struct {
+	move *store.OnlineMove
+	url  string
+}
+
+// onlineStage reports whether a move in stage runs in the server's
+// background, so a restart resumes it.
+func onlineStage(stage string) bool {
+	return stage == "prepare" || stage == "copy" || stage == "verify"
 }
 
 func (m *databaseMove) snapshot() databaseMoveStatus {
@@ -92,14 +125,22 @@ func (m *databaseMove) stage(stage string) error {
 	return m.record(st)
 }
 
-func (m *databaseMove) progress(p store.CopyProgress) {
+// onlineProgress hears an online move. A new stage is saved, so a restart
+// knows where the move was; counters are only published.
+func (m *databaseMove) onlineProgress(p store.OnlineMoveProgress) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.status.Tables, m.status.Total, m.status.Rows = p.Tables, p.Total, p.Rows
-	if p.Verifying {
-		m.status.Cleaned, m.status.Merged = p.Cleaned, p.Merged
+	if m.status.State != "running" || m.status.Stage == p.Stage {
+		m.publish()
+		m.mu.Unlock()
+		return
 	}
-	m.publish()
+	st := m.status
+	st.Stage = p.Stage
+	m.mu.Unlock()
+	if err := m.record(st); err != nil {
+		m.log.Warn("could not save database move progress", "err", err)
+	}
 }
 
 func (m *databaseMove) recoverInterrupted() error {
@@ -113,10 +154,21 @@ func (m *databaseMove) recoverInterrupted() error {
 	if err := json.Unmarshal(raw, &m.status); err != nil {
 		return err
 	}
-	if m.status.State == "running" {
-		return m.fail(extend.T("Ether stopped before the change finished. Check the Ether logs before trying again.").Source)
+	if m.status.State != "running" {
+		return nil
 	}
-	return nil
+	if m.status.Kind == "move" && onlineStage(m.status.Stage) {
+		if _, err := os.Stat(filepath.Join(m.dir, databaseMoveTarget)); err == nil {
+			// The server resumes the copy where it stopped once it serves.
+			m.publish()
+			return nil
+		}
+	}
+	if m.status.Kind == "move" && m.status.Stage == "restart" {
+		// The target is emptied again once the server serves from SQLite.
+		return m.fail(extend.T("Ether stopped while it switched to PostgreSQL. Try the move again.").Source)
+	}
+	return m.fail(extend.T("Ether stopped before the change finished. Check the Ether logs before trying again.").Source)
 }
 
 func (m *databaseMove) fail(reason string) error {
@@ -128,11 +180,15 @@ func (m *databaseMove) failWith(reason string, params map[string]string) error {
 	st := m.snapshot()
 	if st.Stage == "restart" {
 		previous, err := os.ReadFile(filepath.Join(m.dir, databaseMovePrevious))
-		if err != nil {
+		switch {
+		case errors.Is(err, os.ErrNotExist) && st.Kind == "move":
+			// The switch stopped before it changed the settings.
+		case err != nil:
 			return err
-		}
-		if err := atomicfile.Write(filepath.Join(m.dir, "config.json"), previous, 0600); err != nil {
-			return err
+		default:
+			if err := atomicfile.Write(filepath.Join(m.dir, "config.json"), previous, 0600); err != nil {
+				return err
+			}
 		}
 	}
 	st.State, st.Message, st.Params = "failed", reason, params
@@ -169,40 +225,227 @@ func (m *databaseMove) confirm(ctx context.Context, a *App) error {
 		return err
 	}
 	_ = os.Remove(filepath.Join(m.dir, databaseMovePrevious))
+	if st.Kind == "move" {
+		// From here PostgreSQL is the database: nothing may empty it.
+		if err := store.ConfirmOnlineMove(ctx, a.db); err != nil {
+			m.log.Warn("could not remove the database move's records from PostgreSQL", "err", err)
+		}
+		_ = os.Remove(filepath.Join(m.dir, databaseMoveTarget))
+	}
 	return nil
 }
 
-func (m *databaseMove) apply(ctx context.Context, req clusterconfig.SetupRequest, progress func(store.Progress)) error {
+// savePrevious keeps the settings a switch replaces, then marks the switch.
+// A crash after the settings change undoes it until readiness is recorded.
+func (m *databaseMove) savePrevious() error {
+	b, err := os.ReadFile(filepath.Join(m.dir, "config.json"))
+	if err != nil {
+		return err
+	}
+	if err := atomicfile.Write(filepath.Join(m.dir, databaseMovePrevious), b, 0600); err != nil {
+		return err
+	}
+	return m.stage("restart")
+}
+
+// saveTarget keeps an online move's connection for a restart (resume) or
+// for emptying the target after a failure.
+func (m *databaseMove) saveTarget(cfg *config.Store, url string) error {
+	sealed, err := cfg.SealField(url, "database-move", "target")
+	if err != nil {
+		return err
+	}
+	return atomicfile.Write(filepath.Join(m.dir, databaseMoveTarget), []byte(sealed), 0600)
+}
+
+func (m *databaseMove) readTarget(cfg *config.Store) (string, bool, error) {
+	raw, err := os.ReadFile(filepath.Join(m.dir, databaseMoveTarget))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", true, err
+	}
+	url, _, err := cfg.OpenField(strings.TrimSpace(string(raw)), "database-move", "target")
+	return url, true, err
+}
+
+func (m *databaseMove) dropTarget() { _ = os.Remove(filepath.Join(m.dir, databaseMoveTarget)) }
+
+// serving runs when a server on SQLite starts serving: it resumes a move a
+// restart interrupted, or cleans up after one that failed (the target
+// emptied again, SQLite's change capture removed), or removes a change
+// capture a restored backup brought back.
+func (m *databaseMove) serving(a *App) {
+	if a.dbConfig.IsPostgres() || a.db == nil {
+		return
+	}
+	st := m.snapshot()
+	url, saved, err := m.readTarget(a.cfg)
+	if st.Kind == "move" && st.State == "running" && onlineStage(st.Stage) {
+		if err == nil && saved {
+			a.background.Start(func(ctx context.Context) { m.runOnline(ctx, a, url) })
+			return
+		}
+		if ferr := m.fail(extend.T("Ether stopped before the change finished. Check the Ether logs before trying again.").Source); ferr != nil {
+			m.log.Error("could not save database move failure", "err", ferr)
+		}
+	}
+	if err != nil {
+		m.log.Warn("could not read the earlier database move's connection", "err", err)
+	}
+	a.background.Start(func(ctx context.Context) {
+		if !saved || err != nil {
+			if err := store.RemoveMoveCapture(ctx, a.db); err != nil {
+				m.log.Warn("could not remove an earlier database move's change capture", "err", err)
+			}
+			return
+		}
+		if err := store.AbortOnlineMove(ctx, a.db, url, m.log); err != nil {
+			if ctx.Err() == nil {
+				m.log.Warn("could not empty the earlier database move's PostgreSQL database; Ether tries again at its next start", "err", err)
+			}
+			return
+		}
+		m.dropTarget()
+	})
+}
+
+// runOnline copies, replays and verifies in the server's background, then
+// starts the switch. A server that stops meanwhile leaves the move for the
+// next start to resume.
+func (m *databaseMove) runOnline(ctx context.Context, a *App, url string) {
+	err := waitForUpgrade(ctx, a.db)
+	var mv *store.OnlineMove
+	if err == nil {
+		o := store.OnlineMoveOptions{
+			Source: a.db, TargetURL: url, Logger: m.log.With("component", "database-move"), Progress: m.onlineProgress,
+			ChunkRows: a.opts.moveChunkRows,
+		}
+		if hook := a.opts.moveAfterChunk; hook != nil {
+			o.AfterChunk = func(table string, rows int64) error { return hook(ctx, table, rows) }
+		}
+		mv, err = store.OpenOnlineMove(ctx, o)
+	}
+	if err == nil {
+		err = mv.Run(ctx)
+	}
+	if ctx.Err() != nil {
+		if mv != nil {
+			mv.Close()
+		}
+		return
+	}
+	if err != nil {
+		m.log.Error("database move stopped; Ether keeps using SQLite", "err", err)
+		var cleanup error
+		if mv != nil {
+			cleanup = mv.Abort(ctx)
+		} else {
+			cleanup = store.AbortOnlineMove(ctx, a.db, url, m.log)
+		}
+		if cleanup == nil {
+			m.dropTarget()
+		} else {
+			m.log.Warn("could not empty the PostgreSQL database after the move stopped; Ether tries again at its next start", "err", cleanup)
+		}
+		if ferr := m.fail(clusterconfig.MoveError(err)); ferr != nil {
+			m.log.Error("could not save database move failure", "err", ferr)
+		}
+		return
+	}
+	// The copy is ready: hold every client, stop this App and switch.
+	m.mu.Lock()
+	m.switching = &onlineSwitch{move: mv, url: url}
+	front := m.front
+	m.mu.Unlock()
+	if err := m.stage("restart"); err != nil {
+		m.log.Warn("could not save database move progress", "err", err)
+	}
+	if front != nil {
+		front.hold()
+	}
+	select {
+	case a.opts.clusterSetup.stop <- struct{}{}:
+	default:
+	}
+}
+
+// waitForUpgrade waits until SQLite has no online upgrade work left: the
+// move copies the finished schema.
+func waitForUpgrade(ctx context.Context, db *sql.DB) error {
+	for {
+		st := store.OnlineUpgrade(ctx, db)
+		if !st.Pending() {
+			return nil
+		}
+		if len(st.Failed) > 0 {
+			return fmt.Errorf("%w: %s", store.ErrMoveUpgradePending, strings.Join(st.Failed, "; "))
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Second):
+		}
+	}
+}
+
+// takeSwitch returns the move whose copy is ready, once.
+func (m *databaseMove) takeSwitch() *onlineSwitch {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	sw := m.switching
+	m.switching = nil
+	return sw
+}
+
+// switchOnline cuts over once the App that served from SQLite has stopped:
+// on a pool of its own nothing else writes, the rest of the changes are
+// replayed and checked, then the settings point at PostgreSQL. Its work
+// does not grow with the library. The next App starts on PostgreSQL and
+// confirms the move once it can serve; until then a failure goes back to
+// SQLite and empties the target again.
+func (m *databaseMove) switchOnline(ctx context.Context, sw *onlineSwitch) error {
+	start := time.Now()
+	lite, err := store.Open(ctx, m.dir)
+	if err != nil {
+		sw.move.Close()
+		m.log.Error("database move: could not open SQLite for the switch", "err", err)
+		// The next start on SQLite empties the target (databaseMoveTarget).
+		return m.fail(clusterconfig.SetupError(err))
+	}
+	defer lite.Close()
+	sw.move.UseSource(lite)
+	report, err := sw.move.Cutover(ctx)
+	if err != nil {
+		m.log.Error("database move: the switch stopped; Ether keeps using SQLite", "err", err)
+		if cleanup := sw.move.Abort(ctx); cleanup == nil {
+			m.dropTarget()
+		} else {
+			m.log.Warn("could not empty the PostgreSQL database after the switch stopped; Ether tries again at its next start", "err", cleanup)
+		}
+		return m.fail(clusterconfig.MoveError(err))
+	}
+	sw.move.Close()
+	m.log.Info("database move: copy verified", "tables", len(report.Tables), "replayed", report.Replayed,
+		"rechecked", report.Rechecked, "statements", report.Statements, "took", time.Since(start).Round(time.Millisecond))
+	if err := clusterconfig.SwitchToPostgres(m.dir, sw.url, m.savePrevious); err != nil {
+		m.log.Error("database move: could not save the PostgreSQL settings", "err", err)
+		return m.fail(clusterconfig.SetupError(err))
+	}
+	return nil
+}
+
+// apply enables clustering on this server's PostgreSQL database once every
+// writer has stopped. (A move to PostgreSQL runs online: runOnline and
+// switchOnline.)
+func (m *databaseMove) apply(ctx context.Context, req clusterconfig.SetupRequest) error {
 	if p, err := backup.ReadPending(m.dir); err != nil || p != nil {
 		return m.fail(extend.T("Finish or cancel the pending restore before changing databases.").Source)
 	}
-	// Save the final sealed config after every writer has stopped. A crash
-	// after changing the connection can undo it until readiness is recorded.
-	savePrevious := func() error {
-		b, err := os.ReadFile(filepath.Join(m.dir, "config.json"))
-		if err != nil {
-			return err
-		}
-		if err := atomicfile.Write(filepath.Join(m.dir, databaseMovePrevious), b, 0600); err != nil {
-			return err
-		}
-		return m.stage("restart")
-	}
-	if req.Mode == "promote" {
-		if err := clusterconfig.EnableCluster(ctx, m.dir, req.DatabaseURL, savePrevious); err != nil {
-			m.log.Error("could not enable clustering", "err", err)
-			return m.fail(clusterconfig.SetupError(err))
-		}
-		return nil
-	}
-	err := clusterconfig.Init(ctx, clusterconfig.InitOptions{
-		DataDir: m.dir, DatabaseURL: req.DatabaseURL, Logger: m.log,
-		RequireEmpty: true, Standalone: true, Progress: progress,
-		Stage: m.stage, CopyProgress: m.progress, BeforeSwitch: savePrevious,
-	})
-	if err != nil {
-		m.log.Error("database move failed; returning to SQLite", "err", err)
-		return m.failWith(clusterconfig.SetupError(err), clusterconfig.SetupErrorParams(err))
+	if err := clusterconfig.EnableCluster(ctx, m.dir, req.DatabaseURL, m.savePrevious); err != nil {
+		m.log.Error("could not enable clustering", "err", err)
+		return m.fail(clusterconfig.SetupError(err))
 	}
 	return nil
 }
@@ -337,6 +580,29 @@ func (a *App) handleDatabaseTransition(kind string) http.HandlerFunc {
 			return
 		}
 
+		if kind == "move" {
+			// The move runs in the background while the server keeps
+			// serving: no backup first (SQLite stays as it is until the
+			// switch, and is then the copy from before the move) and no
+			// wait for streams.
+			if err := s.move.saveTarget(a.cfg, req.DatabaseURL); err != nil {
+				fail(500, extend.T("Ether could not save the setup request. Check that its data folder is writable and has free space.").Source)
+				return
+			}
+			st := databaseMoveStatus{Kind: kind, State: "running", Stage: "prepare"}
+			if err := s.move.record(st); err != nil {
+				s.move.dropTarget()
+				fail(500, extend.T("Ether could not save the setup request. Check that its data folder is writable and has free space.").Source)
+				return
+			}
+			url := req.DatabaseURL
+			if !a.background.Start(func(ctx context.Context) { s.move.runOnline(ctx, a, url) }) {
+				// The server is stopping; its next start resumes the move.
+				a.log.Info("database move: the server is stopping; the move starts with the next start")
+			}
+			databaseReply(w, http.StatusAccepted, st)
+			return
+		}
 		drain := &clusterUpdates{a: a}
 		if a.nodeDraining() {
 			fail(409, extend.T("Resume playback on this server before changing databases.").Source)

@@ -1,0 +1,1039 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"slices"
+	"strings"
+	"time"
+)
+
+// An online move copies a live SQLite database into an empty PostgreSQL
+// database while the server keeps serving from SQLite, and switches to
+// PostgreSQL with a pause whose length does not depend on the size of the
+// library.
+//
+//   - Capture (online_move_capture.go): triggers record the key of every
+//     row written to a copied table in ether_move_journal, from before the
+//     first row is read.
+//   - Copy (online_move_copy.go): one table at a time, parents first, in
+//     chunks read by primary key, each in its own short read, so the copy
+//     never holds a snapshot that pins the WAL. Each chunk is written to
+//     PostgreSQL together with the table's cursor in ether_online_move_tables,
+//     so a restart resumes where the copy stopped. A table's secondary
+//     indexes are set aside for its load and built right after it, on the
+//     restore's index builders.
+//   - Replay: between chunks the journal is replayed. The current row of
+//     every recorded key is written to PostgreSQL, or deleted there when it
+//     is gone, and the applied journal position is saved in the same
+//     transaction. Rows PostgreSQL refuses for now (a parent that is not
+//     there yet, a unique value another changed row still holds) wait in a
+//     retry set for the next round.
+//   - Finish: the restore hooks rebuild what PostgreSQL derives from the
+//     copied tables, and the triggers that were off during the load come
+//     back on, as for a logical restore. From here the replay writes with
+//     PostgreSQL's triggers on; tables those triggers write are applied last
+//     in each round, so they end exactly as SQLite has them.
+//   - Verify (online_move_verify.go): per table, every SQLite row is
+//     compared with PostgreSQL by key and content hash, and every
+//     PostgreSQL key is looked up in SQLite. Keys that changed during the
+//     check are rechecked at the cutover. The check also records each
+//     table's row count and checksum, which every later replay keeps
+//     current.
+//   - Cutover: once the server serving from SQLite has stopped, the rest
+//     of the journal is replayed, the keys changed since the check are rechecked, identities
+//     are moved past the copied ids and the restore marker is removed. Its
+//     work grows with the changes made since the check, not with the
+//     library.
+//
+// Until the cutover the target carries the logical restore marker
+// (restore_steps.go): no server starts on it, and a failure resets it to an
+// empty Ether database a new attempt accepts.
+
+const (
+	moveStateTable  = "ether_online_move"
+	moveTablesTable = "ether_online_move_tables"
+	moveKeysTable   = "ether_online_move_keys"
+)
+
+func init() {
+	RegisterLocalTable(moveStateTable)
+	RegisterLocalTable(moveTablesTable)
+	RegisterLocalTable(moveKeysTable)
+}
+
+var (
+	// ErrMoveCaptureLost means a copied table lost its change capture.
+	ErrMoveCaptureLost = errors.New("store: change capture lost")
+	// ErrMoveDiverged means the copy does not match SQLite.
+	ErrMoveDiverged = errors.New("store: the copy does not match SQLite")
+	// ErrMoveSchemaChanged means the schema changed since the move began.
+	ErrMoveSchemaChanged = errors.New("store: the database schema changed during the move")
+	// ErrMoveNoKey means a copied table has no primary key to copy it by.
+	ErrMoveNoKey = errors.New("store: a copied table has no primary key")
+	// ErrMoveUpgradePending means SQLite still has online upgrade work.
+	ErrMoveUpgradePending = errors.New("store: SQLite is still finishing a database update")
+)
+
+// Move phases, persisted in ether_online_move.
+const (
+	movePhaseCopy      = "copy"
+	movePhaseFinishing = "finishing"
+	movePhaseReady     = "ready"
+	// movePhaseSwitched: the cutover committed; the target serves once the
+	// server confirms it (ConfirmOnlineMove). The state row keeps the
+	// restore's record so AbortOnlineMove can still empty the target.
+	movePhaseSwitched = "switched"
+)
+
+// Table phases.
+const (
+	tablePending = "pending"
+	tableLoading = "loading"
+	tableLoaded  = "loaded"
+)
+
+// OnlineMoveOptions configure an online move.
+type OnlineMoveOptions struct {
+	// Source is the live SQLite pool the server serves from.
+	Source *sql.DB
+	// TargetURL is the PostgreSQL database to move into.
+	TargetURL string
+	Logger    *slog.Logger
+	// Progress hears the move's stage and counters.
+	Progress func(OnlineMoveProgress)
+	// ChunkRows bounds the rows one copy chunk reads (default 1000).
+	ChunkRows int
+	// ReplayRows bounds the journal entries one replay round applies
+	// (default 5000).
+	ReplayRows int
+	// CutoverLag and CutoverRecheck bound the journal entries left to
+	// replay and the keys left to recheck when Run reports the move ready
+	// for its cutover (defaults 2000 and 20000).
+	CutoverLag, CutoverRecheck int
+	// AfterChunk, when set, runs after each committed copy chunk; an error
+	// stops the move there, as a crash would. Tests use it.
+	AfterChunk func(table string, rows int64) error
+}
+
+// OnlineMoveProgress is what the move is doing.
+type OnlineMoveProgress struct {
+	// Stage is "prepare", "copy" or "verify".
+	Stage         string
+	Tables, Total int
+	Rows          int64
+	// Lag is the journal entries not yet replayed.
+	Lag int64
+}
+
+// OnlineMoveReport is a finished cutover's verification.
+type OnlineMoveReport struct {
+	Tables []OnlineMoveTableReport
+	// Replayed and Rechecked are the journal entries replayed and the keys
+	// rechecked during the cutover.
+	Replayed, Rechecked int
+	// Statements is the number of SQL statements the cutover ran.
+	Statements int
+}
+
+// OnlineMoveTableReport is one table's row count and content checksum, the
+// same on both sides.
+type OnlineMoveTableReport struct {
+	Table    string
+	Rows     int64
+	Checksum uint64
+}
+
+// moveTable is one copied table.
+type moveTable struct {
+	name  string
+	order int
+	// cols are the copied columns: SQLite name, PostgreSQL name and kinds.
+	srcCols, dstCols   []string
+	srcKinds, dstKinds []string
+	// pk are positions in cols of the primary key, in key order.
+	pk     []int
+	pkCols []string // SQLite names
+	// uniques are SQLite columns of the table's other UNIQUE indexes.
+	uniques [][]string
+	// triggerWritten: PostgreSQL triggers write this table.
+	triggerWritten bool
+
+	// persisted state
+	phase    string
+	cursor   string
+	rows     int64
+	verified bool
+	baseSeq  int64
+	count    int64
+	sum      uint64
+}
+
+// OnlineMove is one move in progress.
+type OnlineMove struct {
+	o        OnlineMoveOptions
+	log      *slog.Logger
+	src      *sql.DB
+	pg       *sql.DB
+	run      *restoreRun
+	unlock   func()
+	tables   []*moveTable
+	byName   map[string]*moveTable
+	triggers []suspendedTrigger
+	versions map[string]int
+	phase    string
+	applied  int64
+	builders *indexBuilders
+	// stmts counts statements while a cutover runs.
+	stmts *int
+}
+
+func (m *OnlineMove) progress(p OnlineMoveProgress) {
+	if m.o.Progress != nil {
+		m.o.Progress(p)
+	}
+}
+
+// OpenOnlineMove prepares a move into o.TargetURL, or resumes the one a
+// restart interrupted there. The target must be empty (or hold a failed
+// earlier attempt) or hold this move's own state.
+func OpenOnlineMove(ctx context.Context, o OnlineMoveOptions) (_ *OnlineMove, err error) {
+	if o.ChunkRows <= 0 {
+		o.ChunkRows = 1000
+	}
+	if o.ReplayRows <= 0 {
+		o.ReplayRows = 5000
+	}
+	if o.CutoverLag <= 0 {
+		o.CutoverLag = 2000
+	}
+	if o.CutoverRecheck <= 0 {
+		o.CutoverRecheck = 20000
+	}
+	log := o.Logger
+	if log == nil {
+		log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	if DialectOf(o.Source) != SQLite {
+		return nil, errors.New("store: an online move copies a SQLite database")
+	}
+	if OnlineUpgrade(ctx, o.Source).Pending() {
+		return nil, ErrMoveUpgradePending
+	}
+	m := &OnlineMove{o: o, log: log, src: o.Source, byName: map[string]*moveTable{}}
+	m.progress(OnlineMoveProgress{Stage: "prepare"})
+	pg, _, err := OpenWith(ctx, Options{Driver: Postgres.String(), URL: o.TargetURL, Logger: log})
+	if err != nil {
+		return nil, fmt.Errorf("store: open the target: %w", err)
+	}
+	m.pg = pg
+	defer func() {
+		if err != nil {
+			m.Close()
+		}
+	}()
+	conn, err := pg.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	m.run = &restoreRun{db: pg, conn: conn, split: true}
+	if m.unlock, err = m.run.lockRestore(ctx); err != nil {
+		return nil, err
+	}
+	if _, err := conn.ExecContext(ctx, "SET synchronous_commit = off; SET maintenance_work_mem = '256MB'"); err != nil {
+		return nil, err
+	}
+	if err := m.checkSchemas(ctx); err != nil {
+		return nil, err
+	}
+	if _, err := m.run.begin(ctx); err != nil {
+		return nil, err
+	}
+	resumed, err := m.resume(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !resumed {
+		if err := m.start(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+// checkSchemas requires both databases to hold exactly the schema this
+// build knows: the copy maps columns by name, and the target's own
+// migrations must not run again on copied rows.
+func (m *OnlineMove) checkSchemas(ctx context.Context) error {
+	known := KnownMigrations()
+	src, err := AppliedMigrations(ctx, m.src)
+	if err != nil {
+		return err
+	}
+	dst, err := AppliedMigrations(ctx, m.pg)
+	if err != nil {
+		return err
+	}
+	for c, v := range known {
+		if src[c] != v || dst[c] != v {
+			return fmt.Errorf("%w (%s: SQLite %d, PostgreSQL %d, expected %d)", ErrMoveSchemaChanged, c, src[c], dst[c], v)
+		}
+	}
+	m.versions = map[string]int{}
+	for c, v := range src {
+		if _, ok := known[c]; ok {
+			m.versions[c] = v
+		}
+	}
+	return nil
+}
+
+func (m *OnlineMove) step(ctx context.Context) (*sql.Tx, error) {
+	return m.run.step(ctx)
+}
+
+func (m *OnlineMove) tx() *sql.Tx { return m.run.tx }
+
+// resume picks up the move a restart interrupted.
+func (m *OnlineMove) resume(ctx context.Context) (bool, error) {
+	tx := m.tx()
+	var present bool
+	if err := tx.QueryRowContext(ctx, `SELECT to_regclass(quote_ident(current_schema())||'.`+moveStateTable+`') IS NOT NULL`).Scan(&present); err != nil {
+		return false, err
+	}
+	marked, err := restoreMarked(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	if present && !marked {
+		// A cutover that committed but never reached service.
+		if marked, err = remarkSwitched(ctx, tx); err != nil {
+			return false, err
+		}
+		if marked {
+			m.log.Warn("database move: undoing a switch that never served")
+			if err := resetRestore(ctx, m.run); err != nil {
+				return false, fmt.Errorf("store: undo the earlier attempt: %w", err)
+			}
+			marked = false
+		}
+	}
+	stale := func(why string) (bool, error) {
+		if marked {
+			m.log.Warn("database move: starting the copy again", "reason", why)
+			if err := resetRestore(ctx, m.run); err != nil {
+				return false, fmt.Errorf("store: undo the earlier attempt: %w", err)
+			}
+		}
+		if err := dropMoveTables(ctx, m.tx()); err != nil {
+			return false, err
+		}
+		_, err := m.step(ctx)
+		return false, err
+	}
+	if !present || !marked {
+		return stale("no earlier copy")
+	}
+	var phase, migrations string
+	var applied int64
+	if err := tx.QueryRowContext(ctx, `SELECT phase, applied, migrations FROM `+moveStateTable+` WHERE id=1`).Scan(&phase, &applied, &migrations); err != nil {
+		return stale("no earlier copy")
+	}
+	var recorded map[string]int
+	if err := json.Unmarshal([]byte(migrations), &recorded); err != nil || !mapsEqual(recorded, m.versions) {
+		return stale("Ether was updated since the copy began")
+	}
+	if phase == movePhaseFinishing {
+		return stale("the copy stopped while it was being finished")
+	}
+	if installed, err := MoveCaptureInstalled(ctx, m.src); err != nil {
+		return false, err
+	} else if !installed {
+		return stale("SQLite no longer records changes for the copy")
+	}
+	state, err := readRestoreState(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	if err := m.loadTables(ctx); err != nil {
+		return false, err
+	}
+	if err := captureIntact(ctx, m.src, m.tables); err != nil {
+		return stale(err.Error())
+	}
+	// The journal must still hold everything after the applied position.
+	var first sql.NullInt64
+	if err := m.src.QueryRowContext(ctx, `SELECT MIN(seq) FROM `+moveJournal).Scan(&first); err != nil {
+		return stale("SQLite no longer records changes for the copy")
+	}
+	if first.Valid && first.Int64 > applied+1 {
+		return stale("part of the change journal is missing")
+	}
+	if err := m.loadTriggers(ctx, state.Triggers); err != nil {
+		return false, err
+	}
+	if err := m.readTableState(ctx); err != nil {
+		return false, err
+	}
+	m.phase, m.applied = phase, applied
+	m.log.Info("database move: resuming the copy", "phase", phase, "applied", applied)
+	return true, nil
+}
+
+// remarkSwitched puts back the restore record of a move whose cutover
+// committed but whose server never confirmed it, so resetRestore can empty
+// the target. It reports whether there was such a move.
+func remarkSwitched(ctx context.Context, tx *sql.Tx) (bool, error) {
+	var present bool
+	if err := tx.QueryRowContext(ctx, `SELECT to_regclass(quote_ident(current_schema())||'.`+moveStateTable+`') IS NOT NULL`).Scan(&present); err != nil || !present {
+		return false, err
+	}
+	var phase string
+	var restore sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT phase, restore FROM `+moveStateTable+` WHERE id=1`).Scan(&phase, &restore)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (phase != movePhaseSwitched || !restore.Valid)) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO `+logicalRestoreState+`(id,state) VALUES (1,?)`, restore.String); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ConfirmOnlineMove makes a move final once the server runs on the target:
+// the record that let AbortOnlineMove empty it goes. It does nothing on a
+// database no move switched to.
+func ConfirmOnlineMove(ctx context.Context, db *sql.DB) error {
+	if DialectOf(db) != Postgres {
+		return nil
+	}
+	_, err := db.ExecContext(ctx, `DROP TABLE IF EXISTS `+moveStateTable+`, `+moveTablesTable+`, `+moveKeysTable)
+	return err
+}
+
+// UseSource points the move at another pool on the same SQLite file: the
+// server's own pool closes before the cutover, which then reads SQLite
+// through one nothing else writes.
+func (m *OnlineMove) UseSource(db *sql.DB) { m.src = db }
+
+func mapsEqual(a, b map[string]int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if w, ok := b[k]; !ok || w != v {
+			return false
+		}
+	}
+	return true
+}
+
+func dropMoveTables(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS `+moveStateTable+`, `+moveTablesTable+`, `+moveKeysTable)
+	return err
+}
+
+// start begins a new move: marks the target, turns its triggers off,
+// installs change capture on SQLite.
+func (m *OnlineMove) start(ctx context.Context) error {
+	tx := m.tx()
+	all, err := schemaTables(ctx, tx)
+	if err != nil {
+		return err
+	}
+	occupied, err := occupiedTables(ctx, m.run, all)
+	if err != nil {
+		return err
+	}
+	tx = m.tx()
+	if err := m.loadTables(ctx); err != nil {
+		return err
+	}
+	seeded := seededTables()
+	for _, t := range occupied {
+		if _, copied := m.byName[t]; copied && !seeded[t] {
+			return fmt.Errorf("%w (table %s has rows)", ErrNotEmpty, t)
+		}
+	}
+	seeds, err := snapshotRows(ctx, tx, occupied)
+	if err != nil {
+		return err
+	}
+	triggers, err := postgresTriggers(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if err := markRestore(ctx, tx, seeds, triggers); err != nil {
+		return err
+	}
+	migrations, _ := json.Marshal(m.versions)
+	if _, err := tx.ExecContext(ctx, `CREATE TABLE `+moveStateTable+` (id INTEGER PRIMARY KEY CHECK (id=1), phase TEXT NOT NULL, applied BIGINT NOT NULL, migrations TEXT NOT NULL, restore TEXT);
+		CREATE TABLE `+moveTablesTable+` (name TEXT PRIMARY KEY, phase TEXT NOT NULL, cursor TEXT, rows BIGINT NOT NULL DEFAULT 0,
+			verified BOOLEAN NOT NULL DEFAULT false, base_seq BIGINT NOT NULL DEFAULT 0, cnt BIGINT NOT NULL DEFAULT 0, sum BIGINT NOT NULL DEFAULT 0);
+		CREATE TABLE `+moveKeysTable+` (tbl TEXT NOT NULL, k TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KEY (kind, tbl, k))`); err != nil {
+		return err
+	}
+	for _, t := range m.tables {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO `+moveTablesTable+`(name, phase) VALUES (?, ?)`, t.name, tablePending); err != nil {
+			return err
+		}
+		t.phase = tablePending
+	}
+	if _, err := m.step(ctx); err != nil {
+		return err
+	}
+	if err := disableEach(ctx, m.run, triggers); err != nil {
+		return err
+	}
+	m.setTriggers(triggers)
+	// Capture starts before the first row is read: every change after this
+	// point is in the journal.
+	head, err := installCapture(ctx, m.src, m.tables)
+	if err != nil {
+		return fmt.Errorf("store: record changes during the move: %w", err)
+	}
+	m.phase, m.applied = movePhaseCopy, head
+	if _, err := m.tx().ExecContext(ctx, `INSERT INTO `+moveStateTable+`(id, phase, applied, migrations) VALUES (1, ?, ?, ?)`, m.phase, head, string(migrations)); err != nil {
+		return err
+	}
+	_, err = m.step(ctx)
+	return err
+}
+
+func (m *OnlineMove) setTriggers(triggers []suspendedTrigger) {
+	m.triggers = triggers
+	for _, t := range triggers {
+		for w := range t.writes {
+			if mt := m.byName[w]; mt != nil {
+				mt.triggerWritten = true
+			}
+		}
+	}
+}
+
+// loadTriggers rebuilds the suspended trigger list a resumed move recorded.
+func (m *OnlineMove) loadTriggers(ctx context.Context, recorded []restoreStateTrigger) error {
+	all, err := listPostgresTriggers(ctx, m.tx(), true)
+	if err != nil {
+		return err
+	}
+	byName := map[string]suspendedTrigger{}
+	for _, t := range all {
+		byName[t.table+"."+t.name] = t
+	}
+	out := make([]suspendedTrigger, 0, len(recorded))
+	for _, r := range recorded {
+		t, ok := byName[r.Table+"."+r.Name]
+		if !ok {
+			return fmt.Errorf("store: trigger %s on %s is gone", r.Name, r.Table)
+		}
+		t.enabled = r.Enabled
+		out = append(out, t)
+	}
+	m.setTriggers(out)
+	return nil
+}
+
+func (m *OnlineMove) readTableState(ctx context.Context) error {
+	rows, err := m.tx().QueryContext(ctx, `SELECT name, phase, COALESCE(cursor,''), rows, verified, base_seq, cnt, sum FROM `+moveTablesTable)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	seen := 0
+	for rows.Next() {
+		var name, phase, cursor string
+		var n, base, count, sum int64
+		var verified bool
+		if err := rows.Scan(&name, &phase, &cursor, &n, &verified, &base, &count, &sum); err != nil {
+			return err
+		}
+		t := m.byName[name]
+		if t == nil {
+			return fmt.Errorf("%w (table %s)", ErrMoveSchemaChanged, name)
+		}
+		t.phase, t.cursor, t.rows, t.verified, t.baseSeq, t.count, t.sum = phase, cursor, n, verified, base, count, uint64(sum)
+		seen++
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if seen != len(m.tables) {
+		return fmt.Errorf("%w (copied tables changed)", ErrMoveSchemaChanged)
+	}
+	return nil
+}
+
+// loadTables reads the copied tables of SQLite and how they map onto the
+// target.
+func (m *OnlineMove) loadTables(ctx context.Context) error {
+	m.tables, m.byName = nil, map[string]*moveTable{}
+	srcTables, err := listLogicalTables(ctx, m.src, SQLite, true)
+	if err != nil {
+		return err
+	}
+	ordered, err := orderedTables(ctx, m.src, SQLite, srcTables)
+	if err != nil {
+		return err
+	}
+	dstTables, err := listLogicalTables(ctx, m.tx(), Postgres, true)
+	if err != nil {
+		return err
+	}
+	if err := verifyCopyTables(ordered, dstTables); err != nil {
+		return err
+	}
+	history := migrationHistory()
+	for i, name := range ordered {
+		t, err := m.describe(ctx, name, i, history)
+		if err != nil {
+			return err
+		}
+		m.tables = append(m.tables, t)
+		m.byName[name] = t
+	}
+	return nil
+}
+
+func (m *OnlineMove) describe(ctx context.Context, name string, order int, history schemaHistory) (*moveTable, error) {
+	t := &moveTable{name: name, order: order}
+	rows, err := m.src.QueryContext(ctx, `SELECT name, type, pk, hidden FROM pragma_table_xinfo(?) ORDER BY cid`, name)
+	if err != nil {
+		return nil, err
+	}
+	type col struct {
+		name, typ  string
+		pk, hidden int
+	}
+	var cols []col
+	for rows.Next() {
+		var c col
+		if err := rows.Scan(&c.name, &c.typ, &c.pk, &c.hidden); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		cols = append(cols, c)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	tx := m.tx()
+	server, err := serverColumns(ctx, tx, name)
+	if err != nil {
+		return nil, err
+	}
+	generated, err := generatedColumns(ctx, tx, Postgres, name)
+	if err != nil {
+		return nil, err
+	}
+	pkPos := map[int]int{}
+	for _, c := range cols {
+		if c.hidden == 2 || c.hidden == 3 {
+			continue
+		}
+		to, ok := history.column(name, c.name, server)
+		if !ok {
+			return nil, fmt.Errorf("store: column %s.%s does not exist on PostgreSQL", name, c.name)
+		}
+		if to == "" || generated[to] {
+			if c.pk > 0 {
+				return nil, fmt.Errorf("%w (%s.%s is not copied)", ErrMoveNoKey, name, c.name)
+			}
+			continue
+		}
+		if c.pk > 0 {
+			pkPos[c.pk] = len(t.srcCols)
+		}
+		t.srcCols = append(t.srcCols, c.name)
+		t.dstCols = append(t.dstCols, to)
+		t.srcKinds = append(t.srcKinds, columnKind(c.typ))
+	}
+	if len(pkPos) == 0 {
+		return nil, fmt.Errorf("%w (%s)", ErrMoveNoKey, name)
+	}
+	for i := 1; i <= len(pkPos); i++ {
+		p, ok := pkPos[i]
+		if !ok {
+			return nil, fmt.Errorf("%w (%s)", ErrMoveNoKey, name)
+		}
+		t.pk = append(t.pk, p)
+		t.pkCols = append(t.pkCols, t.srcCols[p])
+	}
+	if t.dstKinds, err = targetKinds(ctx, tx, name, t.dstCols); err != nil {
+		return nil, err
+	}
+	// The target's primary key must be the same columns: rows are matched
+	// by it on both sides.
+	dstPK, err := postgresPrimaryKey(ctx, tx, name)
+	if err != nil {
+		return nil, err
+	}
+	want := make([]string, len(t.pk))
+	for i, p := range t.pk {
+		want[i] = t.dstCols[p]
+	}
+	if !slices.Equal(dstPK, want) {
+		return nil, fmt.Errorf("%w (%s: SQLite key %v, PostgreSQL key %v)", ErrMoveNoKey, name, want, dstPK)
+	}
+	if t.uniques, err = sqliteUniqueIndexes(ctx, m.src, name); err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
+func postgresPrimaryKey(ctx context.Context, q queryer, table string) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT a.attname FROM pg_index i
+		JOIN pg_class c ON c.oid=i.indrelid
+		JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, n) ON true
+		JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=k.attnum
+		WHERE i.indisprimary AND c.relname=? AND c.relnamespace=current_schema()::regnamespace
+		ORDER BY k.n`, table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		out = append(out, strings.ToLower(name))
+	}
+	return out, rows.Err()
+}
+
+// sqliteUniqueIndexes lists the columns of table's UNIQUE indexes other than
+// its primary key. An index over an expression is left out: its conflicts
+// cannot be found by column.
+func sqliteUniqueIndexes(ctx context.Context, db *sql.DB, table string) ([][]string, error) {
+	rows, err := db.QueryContext(ctx, `SELECT name FROM pragma_index_list(?) WHERE "unique"=1 AND origin<>'pk'`, table)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		names = append(names, n)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var out [][]string
+	for _, n := range names {
+		cols, err := db.QueryContext(ctx, `SELECT cid, COALESCE(name,'') FROM pragma_index_info(?) ORDER BY seqno`, n)
+		if err != nil {
+			return nil, err
+		}
+		var list []string
+		expr := false
+		for cols.Next() {
+			var cid int
+			var c string
+			if err := cols.Scan(&cid, &c); err != nil {
+				cols.Close()
+				return nil, err
+			}
+			if cid < 0 {
+				expr = true
+			}
+			list = append(list, c)
+		}
+		cols.Close()
+		if err := cols.Err(); err != nil {
+			return nil, err
+		}
+		if !expr && len(list) > 0 {
+			out = append(out, list)
+		}
+	}
+	return out, nil
+}
+
+// Close ends the move's sessions. The target and SQLite keep the move's
+// state, so a later OpenOnlineMove resumes it; Abort removes it.
+func (m *OnlineMove) Close() {
+	if m.builders != nil {
+		m.builders.close()
+		m.builders = nil
+	}
+	if m.run != nil {
+		m.run.rollback()
+		m.run.tx = nil
+	}
+	if m.unlock != nil {
+		m.unlock()
+		m.unlock = nil
+	}
+	if m.run != nil && m.run.conn != nil {
+		_ = m.run.conn.Close()
+		m.run.conn = nil
+	}
+	if m.pg != nil {
+		_ = m.pg.Close()
+		m.pg = nil
+	}
+}
+
+// Abort ends a move that will not finish: SQLite stops recording changes
+// and the target goes back to an empty Ether database. Both happen even if
+// the other fails.
+func (m *OnlineMove) Abort(ctx context.Context) error {
+	ctx = context.WithoutCancel(ctx)
+	if m.builders != nil {
+		m.builders.close()
+		m.builders = nil
+	}
+	captureErr := RemoveMoveCapture(ctx, m.src)
+	var targetErr error
+	if m.run != nil && m.run.conn != nil {
+		targetErr = func() error {
+			m.run.rollback()
+			m.run.tx = nil
+			if _, err := m.run.begin(ctx); err != nil {
+				return err
+			}
+			marked, err := restoreMarked(ctx, m.run.tx)
+			if err == nil && !marked {
+				marked, err = remarkSwitched(ctx, m.run.tx)
+			}
+			if err != nil {
+				return err
+			}
+			if marked {
+				if err := resetRestore(ctx, m.run); err != nil {
+					return err
+				}
+			}
+			if err := dropMoveTables(ctx, m.run.tx); err != nil {
+				return err
+			}
+			_, err = m.step(ctx)
+			return err
+		}()
+	}
+	m.Close()
+	return errors.Join(captureErr, targetErr)
+}
+
+// AbortOnlineMove cleans up after a move whose process stopped, or whose
+// switch never reached service: SQLite's change capture, and the target
+// when it can be reached, which goes back to an empty Ether database. Only
+// a server running on SQLite calls it; a target ConfirmOnlineMove made
+// final is left alone.
+func AbortOnlineMove(ctx context.Context, source *sql.DB, targetURL string, log *slog.Logger) error {
+	captureErr := RemoveMoveCapture(ctx, source)
+	if targetURL == "" {
+		return captureErr
+	}
+	pg, _, err := OpenWith(ctx, Options{Driver: Postgres.String(), URL: targetURL, Logger: log})
+	if err != nil {
+		return errors.Join(captureErr, err)
+	}
+	defer pg.Close()
+	conn, err := pg.Conn(ctx)
+	if err != nil {
+		return errors.Join(captureErr, err)
+	}
+	defer conn.Close()
+	run := &restoreRun{db: pg, conn: conn, split: true}
+	unlock, err := run.lockRestore(ctx)
+	if err != nil {
+		return errors.Join(captureErr, err)
+	}
+	defer unlock()
+	targetErr := func() error {
+		defer run.rollback()
+		if _, err := run.begin(ctx); err != nil {
+			return err
+		}
+		marked, err := restoreMarked(ctx, run.tx)
+		if err == nil && !marked {
+			marked, err = remarkSwitched(ctx, run.tx)
+		}
+		if err != nil {
+			return err
+		}
+		if marked {
+			if err := resetRestore(ctx, run); err != nil {
+				return err
+			}
+		}
+		if err := dropMoveTables(ctx, run.tx); err != nil {
+			return err
+		}
+		_, err = run.step(ctx)
+		return err
+	}()
+	return errors.Join(captureErr, targetErr)
+}
+
+// Run copies, finishes and verifies, replaying changes as it goes, and
+// returns once the move can cut over: every table copied and verified, and
+// at most CutoverLag journal entries and CutoverRecheck keys left. It can be
+// called again to catch up before a cutover.
+func (m *OnlineMove) Run(ctx context.Context) error {
+	if m.phase == movePhaseCopy {
+		if err := m.copyAll(ctx); err != nil {
+			return err
+		}
+		if err := m.finish(ctx); err != nil {
+			return err
+		}
+	}
+	for {
+		if err := m.verifyAll(ctx); err != nil {
+			return err
+		}
+		lag, err := m.catchUp(ctx)
+		if err != nil {
+			return err
+		}
+		recheck, worst, err := m.recheckSize(ctx)
+		if err != nil {
+			return err
+		}
+		if recheck <= m.o.CutoverRecheck {
+			m.progress(OnlineMoveProgress{Stage: "verify", Tables: len(m.tables), Total: len(m.tables), Lag: lag})
+			return nil
+		}
+		// Too many keys changed since the check for a constant cutover:
+		// check the table that changed most again.
+		if t := m.byName[worst]; t != nil {
+			t.verified = false
+		}
+	}
+}
+
+// catchUp replays until at most CutoverLag entries are left, and returns
+// how many are.
+func (m *OnlineMove) catchUp(ctx context.Context) (int64, error) {
+	for {
+		n, err := m.replay(ctx, m.o.ReplayRows)
+		if err != nil {
+			return 0, err
+		}
+		lag, err := m.lag(ctx)
+		if err != nil {
+			return 0, err
+		}
+		if lag <= int64(m.o.CutoverLag) || n == 0 {
+			return lag, nil
+		}
+	}
+}
+
+func (m *OnlineMove) lag(ctx context.Context) (int64, error) {
+	var n int64
+	err := m.src.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+moveJournal+` WHERE seq > ?`, m.applied).Scan(&n)
+	return n, err
+}
+
+func (m *OnlineMove) recheckSize(ctx context.Context) (int, string, error) {
+	rows, err := m.tx().QueryContext(ctx, `SELECT tbl, COUNT(*) FROM `+moveKeysTable+` WHERE kind='recheck' GROUP BY tbl ORDER BY 2 DESC`)
+	if err != nil {
+		return 0, "", err
+	}
+	defer rows.Close()
+	total, worst := 0, ""
+	for rows.Next() {
+		var tbl string
+		var n int
+		if err := rows.Scan(&tbl, &n); err != nil {
+			return 0, "", err
+		}
+		if worst == "" {
+			worst = tbl
+		}
+		total += n
+	}
+	return total, worst, rows.Err()
+}
+
+// finish runs the restore's ending over the copied tables: the restore
+// hooks, the triggers back on (replaying the ones that build tables the copy
+// does not carry), identities moved past the copied ids.
+func (m *OnlineMove) finish(ctx context.Context) error {
+	if m.builders != nil {
+		if err := m.builders.wait(); err != nil {
+			return err
+		}
+		m.builders.close()
+		m.builders = nil
+	}
+	if _, err := m.replay(ctx, 0); err != nil {
+		return err
+	}
+	tx := m.tx()
+	// Indexes a resumed copy set aside before its restart.
+	if err := rebuildRecordedIndexes(ctx, tx); err != nil {
+		return err
+	}
+	if err := m.setPhase(ctx, movePhaseFinishing); err != nil {
+		return err
+	}
+	rctx := context.WithValue(withRestoreDialect(ctx, Postgres), restoreMigrationsKey{}, m.versions)
+	rctx = context.WithValue(rctx, restoreSourceDialectKey{}, SQLite)
+	rctx = context.WithValue(rctx, restoreSessionKey{}, m.run)
+	start := time.Now()
+	after, err := beginRestoreHooks(rctx, m.tx(), false)
+	if err != nil {
+		return err
+	}
+	restored := map[string]bool{}
+	for _, t := range m.tables {
+		restored[t.name] = true
+	}
+	if err := resumeTriggers(ctx, m.run, Postgres, m.triggers, restored); err != nil {
+		return err
+	}
+	if err := resetIdentities(ctx, m.tx()); err != nil {
+		return err
+	}
+	if _, err := m.step(ctx); err != nil {
+		return err
+	}
+	rctx = context.WithValue(rctx, restoreTriggersKey{}, m.triggers)
+	rctx = context.WithValue(rctx, restoreRunKey{}, m.run)
+	rctx = context.WithValue(rctx, restoreTablesKey{}, restored)
+	if err := after(rctx, m.run); err != nil {
+		return err
+	}
+	for _, t := range m.tables {
+		if _, err := m.tx().ExecContext(ctx, "ANALYZE "+quoteIdent(t.name)); err != nil {
+			return fmt.Errorf("analyze %s: %w", t.name, err)
+		}
+		if (t.order+1)%restoreStepTables == 0 {
+			if _, err := m.step(ctx); err != nil {
+				return err
+			}
+		}
+	}
+	m.log.Info("database move: copy finished", "took", time.Since(start).Round(time.Millisecond))
+	return m.setPhase(ctx, movePhaseReady)
+}
+
+func (m *OnlineMove) setPhase(ctx context.Context, phase string) error {
+	if _, err := m.tx().ExecContext(ctx, `UPDATE `+moveStateTable+` SET phase=? WHERE id=1`, phase); err != nil {
+		return err
+	}
+	if _, err := m.step(ctx); err != nil {
+		return err
+	}
+	m.phase = phase
+	return nil
+}

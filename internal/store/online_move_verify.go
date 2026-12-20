@@ -1,0 +1,527 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"io"
+	"log/slog"
+	"slices"
+	"time"
+)
+
+// Verification and cutover for an online move; see online_move.go.
+//
+// A table is checked against a PostgreSQL side that nothing writes during
+// the check: the replay waits, so the target holds every change up to the
+// applied position S0 and none after it. Two passes:
+//
+//   - PostgreSQL to SQLite: every PostgreSQL row is read once (which gives
+//     the table's row count and checksum at S0) and its key is looked up in
+//     SQLite. A key SQLite lacks must have changed after S0.
+//   - SQLite to PostgreSQL: SQLite is read by key in chunks, each in a short
+//     read that also reads the journal's end h. Each row is compared, by
+//     content hash, with PostgreSQL's row for the same key. A row that
+//     differs must have changed after S0, and the chunk's read shows that:
+//     its key is in the journal between S0 and h.
+//
+// So when both pass, SQLite and PostgreSQL hold the same rows, except keys
+// changed after S0. Every such key is replayed later and, because the table
+// is now verified, recorded for a recheck at the cutover, where it is
+// compared again once nothing writes SQLite. The row count and checksum taken at S0
+// are kept current by every replay (track), so the cutover reports them
+// without reading the table again.
+
+// verifyAll checks every table that is not verified.
+func (m *OnlineMove) verifyAll(ctx context.Context) error {
+	done := 0
+	for _, t := range m.tables {
+		if t.verified {
+			done++
+		}
+	}
+	for _, t := range m.tables {
+		if t.verified {
+			continue
+		}
+		m.progress(OnlineMoveProgress{Stage: "verify", Tables: done, Total: len(m.tables)})
+		if err := m.verifyTable(ctx, t); err != nil {
+			return fmt.Errorf("verify %s: %w", t.name, err)
+		}
+		done++
+	}
+	return nil
+}
+
+// journalKeys is the canonical keys of table recorded after after, up to
+// through (everything when through is 0).
+func (m *OnlineMove) journalKeys(ctx context.Context, q queryer, table string, after, through int64) (map[string]bool, error) {
+	query := `SELECT seq, tbl, k FROM ` + moveJournal + ` WHERE seq > ? AND tbl=?`
+	args := []any{after, table}
+	if through > 0 {
+		query += ` AND seq <= ?`
+		args = append(args, through)
+	}
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	t := m.byName[table]
+	out := map[string]bool{}
+	for rows.Next() {
+		var seq int64
+		var tbl, raw string
+		if err := rows.Scan(&seq, &tbl, &raw); err != nil {
+			return nil, err
+		}
+		vals, err := parseKey(raw)
+		if err != nil {
+			return nil, err
+		}
+		for i, p := range t.pk {
+			if i < len(vals) {
+				if vals[i], err = convertValue(vals[i], t.srcKinds[p], t.dstKinds[p]); err != nil {
+					return nil, err
+				}
+				vals[i] = normalizeKeyValue(vals[i], t.dstKinds[p])
+			}
+		}
+		out[formatKey(vals)] = true
+	}
+	return out, rows.Err()
+}
+
+const verifyMaxMissing = 10000
+
+func (m *OnlineMove) verifyTable(ctx context.Context, t *moveTable) error {
+	if _, err := m.catchUp(ctx); err != nil {
+		return err
+	}
+	s0 := m.applied
+	tx := m.tx()
+	if err := m.nullKeys(ctx, t); err != nil {
+		return err
+	}
+	// Rows waiting in the retry set are written by a later round and, once
+	// the table is verified, rechecked at the cutover.
+	waiting := map[string]bool{}
+	rows, err := tx.QueryContext(ctx, `SELECT k FROM `+moveKeysTable+` WHERE kind='retry' AND tbl=?`, t.name)
+	if err != nil {
+		return err
+	}
+	if err := scanRows(rows, 1, func(v []any) error { waiting[asString(v[0])] = true; return nil }); err != nil {
+		return err
+	}
+	// PostgreSQL to SQLite, and the table's count and checksum at S0.
+	var count int64
+	var sum uint64
+	var missing []string
+	rows, err = tx.QueryContext(ctx, `SELECT `+quotedList(t.dstCols)+` FROM `+quoteIdent(t.name))
+	if err != nil {
+		return err
+	}
+	var batch []string
+	check := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		found, err := m.exists(ctx, t, batch)
+		if err != nil {
+			return err
+		}
+		for _, k := range batch {
+			if !found[k] {
+				missing = append(missing, k)
+			}
+		}
+		batch = batch[:0]
+		if len(missing) > verifyMaxMissing {
+			return fmt.Errorf("%w: PostgreSQL holds more than %d rows SQLite does not", ErrMoveDiverged, verifyMaxMissing)
+		}
+		return nil
+	}
+	err = scanRows(rows, len(t.dstCols), func(vals []any) error {
+		r := t.row(vals)
+		count++
+		sum += r.hash
+		batch = append(batch, r.key)
+		if len(batch) == 500 {
+			return check()
+		}
+		return nil
+	})
+	if err == nil {
+		err = check()
+	}
+	if err != nil {
+		return err
+	}
+	// SQLite to PostgreSQL.
+	cursor := ""
+	for {
+		src, err := m.src.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return err
+		}
+		raw, last, err := m.readChunk(ctx, src, t, cursor, m.o.ChunkRows)
+		var head int64
+		if err == nil {
+			err = src.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq),0) FROM `+moveJournal).Scan(&head)
+		}
+		_ = src.Rollback()
+		if err != nil {
+			return err
+		}
+		if len(raw) == 0 {
+			break
+		}
+		keys := make([]string, len(raw))
+		mine := make(map[string]moveRow, len(raw))
+		for i, v := range raw {
+			r, err := t.fromSQLite(v)
+			if err != nil {
+				return err
+			}
+			keys[i] = r.key
+			mine[r.key] = r
+		}
+		theirs, err := m.fetch(ctx, m.tx(), t, keys, false)
+		if err != nil {
+			return err
+		}
+		var changed map[string]bool
+		for _, k := range keys {
+			if r, ok := theirs[k]; (ok && r.hash == mine[k].hash) || waiting[k] {
+				continue
+			}
+			if changed == nil {
+				if changed, err = m.journalKeys(ctx, m.src, t.name, s0, head); err != nil {
+					return err
+				}
+			}
+			if !changed[k] {
+				return fmt.Errorf("%w: row %s differs", ErrMoveDiverged, k)
+			}
+		}
+		cursor = last
+		if len(raw) < m.o.ChunkRows {
+			break
+		}
+	}
+	if len(missing) > 0 {
+		changed, err := m.journalKeys(ctx, m.src, t.name, s0, 0)
+		if err != nil {
+			return err
+		}
+		for _, k := range missing {
+			if !changed[k] && !waiting[k] {
+				return fmt.Errorf("%w: PostgreSQL holds row %s that SQLite does not", ErrMoveDiverged, k)
+			}
+		}
+	}
+	tx = m.tx()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM `+moveKeysTable+` WHERE kind='recheck' AND tbl=?`, t.name); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE `+moveTablesTable+` SET verified=true, base_seq=?, cnt=?, sum=? WHERE name=?`, s0, count, int64(sum), t.name); err != nil {
+		return err
+	}
+	if _, err := m.step(ctx); err != nil {
+		return err
+	}
+	t.verified, t.baseSeq, t.count, t.sum = true, s0, count, sum
+	return nil
+}
+
+// exists reports which keys SQLite holds.
+func (m *OnlineMove) exists(ctx context.Context, t *moveTable, keys []string) (map[string]bool, error) {
+	args := make([]any, 0, len(keys)*len(t.pk))
+	for _, k := range keys {
+		v, err := t.keyValues(k)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, v...)
+	}
+	cols := make([]string, len(t.pk))
+	for i, p := range t.pk {
+		cols[i] = t.srcCols[p]
+	}
+	rows, err := m.src.QueryContext(ctx, `SELECT `+quotedList(cols)+` FROM `+quoteIdent(t.name)+t.keyMatch(false, len(keys)), args...)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	err = scanRows(rows, len(cols), func(vals []any) error {
+		for i, p := range t.pk {
+			v, err := convertValue(vals[i], t.srcKinds[p], t.dstKinds[p])
+			if err != nil {
+				return err
+			}
+			vals[i] = normalizeKeyValue(v, t.dstKinds[p])
+		}
+		out[formatKey(vals)] = true
+		return nil
+	})
+	return out, err
+}
+
+// countingQueryer counts the statements run through it.
+type countingQueryer struct {
+	q queryer
+	n *int
+}
+
+func (c countingQueryer) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	*c.n++
+	return c.q.QueryContext(ctx, query, args...)
+}
+
+func (c countingQueryer) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	*c.n++
+	return c.q.QueryRowContext(ctx, query, args...)
+}
+
+func (c countingQueryer) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	*c.n++
+	return c.q.ExecContext(ctx, query, args...)
+}
+
+// Ready reports whether Run has finished the copy and verified every table.
+func (m *OnlineMove) Ready() bool {
+	if m.phase != movePhaseReady {
+		return false
+	}
+	for _, t := range m.tables {
+		if !t.verified {
+			return false
+		}
+	}
+	return true
+}
+
+// Cutover finishes the move. The caller guarantees that nothing writes
+// SQLite any more: the server that served from it has stopped, and m reads
+// it through a pool of its own (UseSource). Cutover replays the rest of the
+// journal, rechecks the keys changed since each table was verified, moves
+// identities past the copied ids and ends the restore on the target, then
+// removes the change capture from SQLite. Its work depends on the changes
+// made since the verification, not on the size of the tables. After it
+// returns successfully nothing may write SQLite again: the target is the
+// database, until ConfirmOnlineMove makes that final or AbortOnlineMove
+// empties the target again. On an error the target still holds the move,
+// so Abort (or a later Run and Cutover) can follow.
+func (m *OnlineMove) Cutover(ctx context.Context) (*OnlineMoveReport, error) {
+	if !m.Ready() {
+		return nil, fmt.Errorf("store: the copy is not verified yet")
+	}
+	start := time.Now()
+	stmts := 0
+	m.stmts = &stmts
+	defer func() { m.stmts = nil }()
+	report := &OnlineMoveReport{}
+	var err error
+	if report.Replayed, err = m.replay(ctx, 0); err != nil {
+		return nil, err
+	}
+	var retries int
+	stmts++
+	if err := m.tx().QueryRowContext(ctx, `SELECT COUNT(*) FROM `+moveKeysTable+` WHERE kind='retry'`).Scan(&retries); err != nil {
+		return nil, err
+	}
+	if retries > 0 {
+		if _, err := m.replayRound(ctx, 1); err != nil {
+			return nil, err
+		}
+		stmts++
+		if err := m.tx().QueryRowContext(ctx, `SELECT COUNT(*) FROM `+moveKeysTable+` WHERE kind='retry'`).Scan(&retries); err != nil {
+			return nil, err
+		}
+		if retries > 0 {
+			return nil, fmt.Errorf("%w: PostgreSQL refused %d changed rows", ErrMoveDiverged, retries)
+		}
+	}
+	stmts++
+	if err := captureIntact(ctx, m.src, m.tables); err != nil {
+		return nil, err
+	}
+	stmts++
+	now, err := AppliedMigrations(ctx, m.src)
+	if err != nil {
+		return nil, err
+	}
+	for c, v := range m.versions {
+		if now[c] != v {
+			return nil, fmt.Errorf("%w (%s)", ErrMoveSchemaChanged, c)
+		}
+	}
+	if report.Rechecked, err = m.recheck(ctx); err != nil {
+		return nil, err
+	}
+	tx := m.tx()
+	if err := advanceIdentities(ctx, countingQueryer{q: tx, n: &stmts}, nil); err != nil {
+		return nil, err
+	}
+	// The restore's record stays with the move until the server confirms
+	// it runs on the target, so a failed start can still empty it.
+	var restore string
+	stmts++
+	if err := tx.QueryRowContext(ctx, `SELECT state FROM `+logicalRestoreState+` WHERE id=1`).Scan(&restore); err != nil {
+		return nil, err
+	}
+	if err := finishRestore(ctx, tx); err != nil {
+		return nil, err
+	}
+	stmts++
+	if _, err := tx.ExecContext(ctx, `DROP TABLE `+moveTablesTable+`, `+moveKeysTable); err != nil {
+		return nil, err
+	}
+	stmts++
+	if _, err := tx.ExecContext(ctx, `UPDATE `+moveStateTable+` SET phase=?, restore=? WHERE id=1`, movePhaseSwitched, restore); err != nil {
+		return nil, err
+	}
+	stmts++
+	if _, err := tx.ExecContext(ctx, `DELETE FROM `+logicalRestoreIndexes); err != nil {
+		return nil, err
+	}
+	stmts++
+	if _, err := tx.ExecContext(ctx, "SET LOCAL synchronous_commit = on"); err != nil {
+		return nil, err
+	}
+	stmts++
+	m.run.tx = nil
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	stmts++
+	for _, t := range m.tables {
+		report.Tables = append(report.Tables, OnlineMoveTableReport{Table: t.name, Rows: t.count, Checksum: t.sum})
+	}
+	slices.SortFunc(report.Tables, func(a, b OnlineMoveTableReport) int {
+		if a.Table < b.Table {
+			return -1
+		}
+		if a.Table > b.Table {
+			return 1
+		}
+		return 0
+	})
+	// SQLite stays as it was before the move: the capture goes.
+	err = RunBackgroundTx(ctx, m.src, func(tx *sql.Tx) error { return dropCapture(ctx, tx) })
+	stmts += captureTriggerCount(m.tables) + 3
+	if err != nil {
+		// The target is complete; a leftover capture is removed at the next
+		// start on SQLite (RemoveMoveCapture).
+		m.log.Warn("database move: could not remove change capture from SQLite", "err", err)
+	}
+	report.Statements = stmts
+	m.log.Info("database move: switched", "pause_work", time.Since(start).Round(time.Millisecond),
+		"replayed", report.Replayed, "rechecked", report.Rechecked, "statements", stmts)
+	m.phase = ""
+	return report, nil
+}
+
+// recheck compares every key changed since its table was verified.
+func (m *OnlineMove) recheck(ctx context.Context) (int, error) {
+	rows, err := m.query(ctx, m.tx(), `SELECT tbl, k FROM `+moveKeysTable+` WHERE kind='recheck' ORDER BY tbl`)
+	if err != nil {
+		return 0, err
+	}
+	keys := map[string][]string{}
+	n := 0
+	err = scanRows(rows, 2, func(v []any) error {
+		table := asString(v[0])
+		keys[table] = append(keys[table], asString(v[1]))
+		n++
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	if n == 0 {
+		return 0, nil
+	}
+	src, err := m.src.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return 0, err
+	}
+	defer src.Rollback()
+	for table, list := range keys {
+		t := m.byName[table]
+		if t == nil {
+			continue
+		}
+		mine, err := m.fetch(ctx, src, t, list, true)
+		if err != nil {
+			return 0, err
+		}
+		theirs, err := m.fetch(ctx, m.tx(), t, list, false)
+		if err != nil {
+			return 0, err
+		}
+		for _, k := range list {
+			a, inSQLite := mine[k]
+			b, inPG := theirs[k]
+			if inSQLite != inPG || (inSQLite && a.hash != b.hash) {
+				return 0, fmt.Errorf("%w: %s row %s differs after the last changes", ErrMoveDiverged, table, k)
+			}
+		}
+	}
+	return n, nil
+}
+
+// MoveChecksums reads every table a move copies, on both sides, and
+// returns each side's row count and content checksum per table, in copy
+// order. Each side is read on its own, with the rows normalized as the
+// move compares them, so equal reports mean equal tables. Tests use it to
+// check a finished move independently of the move's own bookkeeping.
+func MoveChecksums(ctx context.Context, src, pg *sql.DB) (sqlite, postgres []OnlineMoveTableReport, err error) {
+	m := &OnlineMove{src: src, pg: pg, byName: map[string]*moveTable{}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	m.run = &restoreRun{db: pg}
+	if _, err := m.run.begin(ctx); err != nil {
+		return nil, nil, err
+	}
+	defer m.run.rollback()
+	if err := m.loadTables(ctx); err != nil {
+		return nil, nil, err
+	}
+	for _, t := range m.tables {
+		lite := OnlineMoveTableReport{Table: t.name}
+		cursor := ""
+		for {
+			raw, last, err := m.readChunk(ctx, src, t, cursor, 1000)
+			if err != nil {
+				return nil, nil, fmt.Errorf("%s: %w", t.name, err)
+			}
+			if len(raw) == 0 {
+				break
+			}
+			for _, v := range raw {
+				r, err := t.fromSQLite(v)
+				if err != nil {
+					return nil, nil, fmt.Errorf("%s: %w", t.name, err)
+				}
+				lite.Rows++
+				lite.Checksum += r.hash
+			}
+			cursor = last
+		}
+		post := OnlineMoveTableReport{Table: t.name}
+		rows, err := m.run.tx.QueryContext(ctx, `SELECT `+quotedList(t.dstCols)+` FROM `+quoteIdent(t.name))
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", t.name, err)
+		}
+		if err := scanRows(rows, len(t.dstCols), func(vals []any) error {
+			r := t.row(vals)
+			post.Rows++
+			post.Checksum += r.hash
+			return nil
+		}); err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", t.name, err)
+		}
+		sqlite = append(sqlite, lite)
+		postgres = append(postgres, post)
+	}
+	return sqlite, postgres, nil
+}

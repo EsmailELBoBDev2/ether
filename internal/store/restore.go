@@ -349,6 +349,16 @@ func suspendTriggers(ctx context.Context, tx *sql.Tx, d Dialect) ([]suspendedTri
 
 // postgresTriggers lists the schema's enabled user triggers, by table.
 func postgresTriggers(ctx context.Context, tx *sql.Tx) ([]suspendedTrigger, error) {
+	return listPostgresTriggers(ctx, tx, false)
+}
+
+// listPostgresTriggers lists the schema's user triggers; disabled too when
+// includeDisabled is set (an online move that resumes finds them disabled).
+func listPostgresTriggers(ctx context.Context, tx *sql.Tx, includeDisabled bool) ([]suspendedTrigger, error) {
+	enabled := " AND t.tgenabled<>'D'"
+	if includeDisabled {
+		enabled = ""
+	}
 	bodies := map[string]string{}
 	rows, err := tx.QueryContext(ctx, `SELECT proname, prosrc FROM pg_proc WHERE pronamespace=current_schema()::regnamespace`)
 	if err != nil {
@@ -369,7 +379,7 @@ func postgresTriggers(ctx context.Context, tx *sql.Tx) ([]suspendedTrigger, erro
 	rows, err = tx.QueryContext(ctx, `SELECT c.relname, t.tgname, quote_ident(n.nspname)||'.'||quote_ident(c.relname),
 			pg_get_triggerdef(t.oid), t.tgenabled::text, (t.tgtype & `+fmt.Sprint(pgTriggerInsert)+`) <> 0, p.proname
 		FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_proc p ON p.oid=t.tgfoid
-		WHERE NOT t.tgisinternal AND t.tgenabled<>'D' AND n.nspname=current_schema()
+		WHERE NOT t.tgisinternal`+enabled+` AND n.nspname=current_schema()
 		ORDER BY c.relname, t.tgname`)
 	if err != nil {
 		return nil, err

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -416,4 +417,36 @@ func sweepTestSchemas(ctx context.Context, cfg *pgx.ConnConfig) {
 			slog.Default().Warn("drop stale test schema", "schema", name, "err", err)
 		}
 	}
+}
+
+// NewTestPostgresTarget creates an empty, unmigrated schema on the server
+// named by TestPostgresEnv and returns a URL whose connections use it (a
+// database move's target). The schema is dropped when the test ends. It
+// reports false when no server is configured.
+func NewTestPostgresTarget(t TB) (string, bool) {
+	t.Helper()
+	raw := os.Getenv(TestPostgresEnv)
+	if raw == "" {
+		return "", false
+	}
+	ctx := context.Background()
+	cfg, err := pgx.ParseConfig(raw)
+	if err != nil {
+		t.Fatalf("store: invalid %s URL %s", TestPostgresEnv, dburl.Redact(raw))
+	}
+	var rnd [6]byte
+	_, _ = rand.Read(rnd[:])
+	schema := testSchemaPrefix + strconv.FormatInt(time.Now().Unix(), 10) + "_" + hex.EncodeToString(rnd[:])
+	if err := adminExec(ctx, cfg, testTrigramInstall+`CREATE SCHEMA `+schema); err != nil {
+		t.Fatalf("store: create test schema: %v", err)
+	}
+	t.Cleanup(func() { _ = dropTestSchema(context.Background(), cfg, schema) })
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("store: invalid %s URL", TestPostgresEnv)
+	}
+	q := u.Query()
+	q.Set("search_path", schema)
+	u.RawQuery = q.Encode()
+	return u.String(), true
 }

@@ -1,0 +1,450 @@
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"math/big"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// MoveTestTarget creates an empty schema on the server named by
+// TestPostgresEnv and returns a URL that uses it; the schema is dropped
+// when the test ends. The test is skipped without a server.
+func moveTestTarget(t *testing.T) string {
+	t.Helper()
+	target, ok := NewTestPostgresTarget(t)
+	if !ok {
+		t.Skip(TestPostgresEnv + " is not set")
+	}
+	return target
+}
+
+const moveTestSchema = `
+CREATE TABLE move_parent(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, v REAL, b BLOB);
+CREATE TABLE move_child(pid INTEGER NOT NULL REFERENCES move_parent(id) ON DELETE CASCADE, k TEXT NOT NULL, val TEXT, PRIMARY KEY(pid, k));
+CREATE TABLE move_text(k TEXT PRIMARY KEY, n INTEGER NOT NULL DEFAULT 0);`
+
+const moveTestSchemaPG = `
+CREATE TABLE move_parent(id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, v DOUBLE PRECISION, b BYTEA);
+CREATE TABLE move_child(pid BIGINT NOT NULL REFERENCES move_parent(id) ON DELETE CASCADE, k TEXT NOT NULL, val TEXT, PRIMARY KEY(pid, k));
+CREATE TABLE move_text(k TEXT PRIMARY KEY, n BIGINT NOT NULL DEFAULT 0);`
+
+type moveFixture struct {
+	src    *sql.DB
+	target string
+	pg     *sql.DB
+	dir    string
+}
+
+func newMoveFixture(t *testing.T, rows int) *moveFixture {
+	t.Helper()
+	ctx := context.Background()
+	target := moveTestTarget(t)
+	dir := t.TempDir()
+	src, err := Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { src.Close() })
+	if _, err := src.ExecContext(ctx, moveTestSchema); err != nil {
+		t.Fatal(err)
+	}
+	pg, _, err := OpenWith(ctx, Options{Driver: "postgres", URL: target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pg.Close() })
+	if _, err := pg.ExecContext(ctx, moveTestSchemaPG); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := src.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= rows; i++ {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO move_parent(id,name,v,b) VALUES(?,?,?,?)`, i, fmt.Sprintf("p%06d", i), float64(i)/3, []byte{byte(i), 0, byte(i >> 8)}); err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range []string{"a", "b'q", "ç"} {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO move_child(pid,k,val) VALUES(?,?,?)`, i, k, strings.Repeat("x", i%7)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO move_text(k,n) VALUES(?,?)`, fmt.Sprintf("key-%d", i), i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	return &moveFixture{src: src, target: target, pg: pg, dir: dir}
+}
+
+// moveWriter changes every table while a move runs: inserts, updates,
+// deletes, a primary key change and INSERT OR REPLACE over a unique name.
+type moveWriter struct {
+	db     *sql.DB
+	next   atomic.Int64
+	writes atomic.Int64
+	// pause, held, stops the writer between two writes.
+	pause sync.Mutex
+	stop  chan struct{}
+	done  chan error
+}
+
+func startMoveWriter(db *sql.DB, first int64) *moveWriter {
+	w := &moveWriter{db: db, stop: make(chan struct{}), done: make(chan error, 1)}
+	w.next.Store(first)
+	go func() {
+		ctx := context.Background()
+		for i := 0; ; i++ {
+			select {
+			case <-w.stop:
+				w.done <- nil
+				return
+			default:
+			}
+			w.pause.Lock()
+			err := w.step(ctx, i)
+			w.pause.Unlock()
+			if err != nil {
+				w.done <- err
+				return
+			}
+			w.writes.Add(1)
+			// A busy server's pace, not a benchmark's: the replay keeps up.
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	return w
+}
+
+func (w *moveWriter) step(ctx context.Context, i int) error {
+	id := w.next.Add(1)
+	n, _ := rand.Int(rand.Reader, big.NewInt(id))
+	other := n.Int64() + 1
+	var err error
+	switch i % 8 {
+	case 0:
+		_, err = w.db.ExecContext(ctx, `INSERT INTO move_parent(id,name,v) VALUES(?,?,?)`, id, fmt.Sprintf("p%06d", id), 1.5)
+		if err == nil {
+			_, err = w.db.ExecContext(ctx, `INSERT INTO move_child(pid,k,val) VALUES(?,?,?)`, id, "new", "fresh")
+		}
+	case 1:
+		_, err = w.db.ExecContext(ctx, `UPDATE move_parent SET v=v+1, b=? WHERE id=?`, []byte("changed"), other)
+	case 2:
+		_, err = w.db.ExecContext(ctx, `DELETE FROM move_parent WHERE id=?`, other)
+	case 3:
+		_, err = w.db.ExecContext(ctx, `UPDATE move_child SET val=val||'!' WHERE pid=?`, other)
+	case 4:
+		_, err = w.db.ExecContext(ctx, `INSERT INTO move_text(k,n) VALUES(?,1) ON CONFLICT(k) DO UPDATE SET n=n+1`, fmt.Sprintf("key-%d", other))
+	case 5:
+		_, err = w.db.ExecContext(ctx, `UPDATE move_text SET k=k||'-moved' WHERE k=?`, fmt.Sprintf("key-%d", other))
+	case 6:
+		// Replaces whatever row holds this name: a delete no DELETE trigger sees.
+		_, err = w.db.ExecContext(ctx, `INSERT OR REPLACE INTO move_parent(id,name,v) VALUES(?,?,?)`, id, fmt.Sprintf("p%06d", other), 9.0)
+	case 7:
+		_, err = w.db.ExecContext(ctx, `DELETE FROM move_text WHERE k=?`, fmt.Sprintf("key-%d", other))
+	}
+	if err != nil && !IsWriteContention(err) && !strings.Contains(err.Error(), "constraint failed") {
+		return err
+	}
+	return nil
+}
+
+func (w *moveWriter) halt(t *testing.T) {
+	t.Helper()
+	close(w.stop)
+	if err := <-w.done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// moveContents is every row of the test tables, as text, sorted.
+func moveContents(t *testing.T, db *sql.DB) map[string][]string {
+	t.Helper()
+	out := map[string][]string{}
+	for _, q := range []struct{ table, sql string }{
+		{"move_parent", `SELECT id, name, v, b FROM move_parent`},
+		{"move_child", `SELECT pid, k, val FROM move_child`},
+		{"move_text", `SELECT k, n FROM move_text`},
+	} {
+		rows, err := db.Query(q.sql)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cols, _ := rows.Columns()
+		for rows.Next() {
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				t.Fatal(err)
+			}
+			parts := make([]string, len(vals))
+			for i, v := range vals {
+				switch x := v.(type) {
+				case []byte:
+					parts[i] = hex.EncodeToString(x)
+				case nil:
+					parts[i] = "NULL"
+				default:
+					parts[i] = fmt.Sprint(x)
+				}
+			}
+			out[q.table] = append(out[q.table], strings.Join(parts, "|"))
+		}
+		rows.Close()
+		sort.Strings(out[q.table])
+	}
+	return out
+}
+
+func compareMoveContents(t *testing.T, src, dst *sql.DB) {
+	t.Helper()
+	a, b := moveContents(t, src), moveContents(t, dst)
+	for table, rows := range a {
+		if len(rows) != len(b[table]) {
+			t.Fatalf("%s: SQLite has %d rows, PostgreSQL %d", table, len(rows), len(b[table]))
+		}
+		for i := range rows {
+			if rows[i] != b[table][i] {
+				t.Fatalf("%s: row %d differs:\n SQLite     %s\n PostgreSQL %s", table, i, rows[i], b[table][i])
+			}
+		}
+	}
+}
+
+func runMove(t *testing.T, f *moveFixture, o OnlineMoveOptions) (*OnlineMove, *OnlineMoveReport) {
+	t.Helper()
+	ctx := context.Background()
+	o.Source, o.TargetURL = f.src, f.target
+	m, err := OpenOnlineMove(ctx, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.Close)
+	if err := m.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return m, nil
+}
+
+func cutover(t *testing.T, f *moveFixture, m *OnlineMove) *OnlineMoveReport {
+	t.Helper()
+	ctx := context.Background()
+	report, err := m.Cutover(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+	return report
+}
+
+func TestOnlineMoveConvergesUnderWrites(t *testing.T) {
+	f := newMoveFixture(t, 3000)
+	w := startMoveWriter(f.src, 3000)
+	var walResets atomic.Int64
+	walPath := f.dir + "/ether.db-wal"
+	m, _ := runMove(t, f, OnlineMoveOptions{ChunkRows: 200, ReplayRows: 300, AfterChunk: func(string, int64) error {
+		// The WAL stays bounded: between two chunks nothing of the copy
+		// holds a read snapshot, so with the writer paused a TRUNCATE
+		// checkpoint copies every frame back and empties the WAL. A reader
+		// on an old snapshot would make it report busy.
+		w.pause.Lock()
+		defer w.pause.Unlock()
+		var busy, logged, done int
+		if err := f.src.QueryRow(`PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logged, &done); err != nil {
+			return err
+		}
+		if busy != 0 || logged != done {
+			return fmt.Errorf("WAL pinned between chunks: busy=%d logged=%d checkpointed=%d", busy, logged, done)
+		}
+		if st, err := os.Stat(walPath); err == nil && st.Size() != 0 {
+			return fmt.Errorf("WAL still holds %d bytes after a full checkpoint", st.Size())
+		}
+		walResets.Add(1)
+		return nil
+	}})
+	// Writes continue during the verification and the catch-up too.
+	if err := m.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	w.halt(t)
+	if walResets.Load() == 0 {
+		t.Fatal("the WAL was never checked between chunks")
+	}
+	if w.writes.Load() < 50 {
+		t.Fatalf("only %d writes ran during the move", w.writes.Load())
+	}
+	report := cutover(t, f, m)
+	compareMoveContents(t, f.src, f.pg)
+	byTable := map[string]OnlineMoveTableReport{}
+	for _, r := range report.Tables {
+		byTable[r.Table] = r
+	}
+	for _, table := range []string{"move_parent", "move_child", "move_text"} {
+		var n int64
+		if err := f.src.QueryRow(`SELECT COUNT(*) FROM ` + table).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if byTable[table].Rows != n {
+			t.Fatalf("%s: report says %d rows, SQLite has %d", table, byTable[table].Rows, n)
+		}
+	}
+	if installed, err := MoveCaptureInstalled(context.Background(), f.src); err != nil || installed {
+		t.Fatalf("change capture left on SQLite: %v %v", installed, err)
+	}
+	if err := CheckRestoreFinished(context.Background(), f.pg); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("writes during the move: %d; cutover replayed %d, rechecked %d, %d statements", w.writes.Load(), report.Replayed, report.Rechecked, report.Statements)
+}
+
+var errCrash = errors.New("simulated crash")
+
+func TestOnlineMoveResumesAfterCrash(t *testing.T) {
+	f := newMoveFixture(t, 2000)
+	ctx := context.Background()
+	w := startMoveWriter(f.src, 2000)
+	chunks := 0
+	m, err := OpenOnlineMove(ctx, OnlineMoveOptions{Source: f.src, TargetURL: f.target, ChunkRows: 150, AfterChunk: func(table string, rows int64) error {
+		chunks++
+		if table == "move_child" && rows >= 1500 {
+			return errCrash
+		}
+		return nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Run(ctx); !errors.Is(err, errCrash) {
+		t.Fatalf("Run = %v", err)
+	}
+	m.Close() // the process stops: the target and the journal keep the move
+	var cursor sql.NullString
+	if err := f.pg.QueryRow(`SELECT cursor FROM ether_online_move_tables WHERE name='move_child'`).Scan(&cursor); err != nil || !cursor.Valid {
+		t.Fatalf("no saved cursor: %v %v", cursor, err)
+	}
+	resumedChunks := 0
+	m, err = OpenOnlineMove(ctx, OnlineMoveOptions{Source: f.src, TargetURL: f.target, ChunkRows: 150, AfterChunk: func(table string, rows int64) error {
+		resumedChunks++
+		if table == "move_parent" {
+			return fmt.Errorf("the resumed move copied move_parent again")
+		}
+		return nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.Close)
+	if err := m.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w.halt(t)
+	cutover(t, f, m)
+	compareMoveContents(t, f.src, f.pg)
+	t.Logf("chunks before the crash %d, after %d", chunks, resumedChunks)
+}
+
+func TestOnlineMoveAbortLeavesSQLiteAndAnEmptyTarget(t *testing.T) {
+	f := newMoveFixture(t, 500)
+	ctx := context.Background()
+	m, err := OpenOnlineMove(ctx, OnlineMoveOptions{Source: f.src, TargetURL: f.target, ChunkRows: 100, AfterChunk: func(table string, rows int64) error {
+		if table == "move_text" {
+			return errCrash
+		}
+		return nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Run(ctx); !errors.Is(err, errCrash) {
+		t.Fatalf("Run = %v", err)
+	}
+	before := moveContents(t, f.src)
+	if err := m.Abort(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if installed, err := MoveCaptureInstalled(ctx, f.src); err != nil || installed {
+		t.Fatalf("change capture left on SQLite: %v %v", installed, err)
+	}
+	after := moveContents(t, f.src)
+	if fmt.Sprint(before) != fmt.Sprint(after) {
+		t.Fatal("SQLite changed")
+	}
+	empty, err := EmptyEtherSchema(ctx, f.pg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows int
+	if err := f.pg.QueryRow(`SELECT (SELECT COUNT(*) FROM move_parent)+(SELECT COUNT(*) FROM move_child)+(SELECT COUNT(*) FROM move_text)`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if !empty || rows != 0 {
+		t.Fatalf("target after abort: empty=%v rows=%d", empty, rows)
+	}
+	// A new attempt into the same target works.
+	m2, _ := runMove(t, f, OnlineMoveOptions{ChunkRows: 100})
+	cutover(t, f, m2)
+	compareMoveContents(t, f.src, f.pg)
+	// A switch whose server never confirmed it still empties the target.
+	if err := AbortOnlineMove(ctx, f.src, f.target, nil); err != nil {
+		t.Fatal(err)
+	}
+	if empty, err := EmptyEtherSchema(ctx, f.pg); err != nil || !empty {
+		t.Fatalf("target after undoing the switch: empty=%v err=%v", empty, err)
+	}
+	if fmt.Sprint(moveContents(t, f.src)) != fmt.Sprint(after) {
+		t.Fatal("SQLite changed")
+	}
+	// Once confirmed, the target is the server's database: nothing undoes it.
+	m3, _ := runMove(t, f, OnlineMoveOptions{ChunkRows: 100})
+	cutover(t, f, m3)
+	if err := ConfirmOnlineMove(ctx, f.pg); err != nil {
+		t.Fatal(err)
+	}
+	if err := AbortOnlineMove(ctx, f.src, f.target, nil); err != nil {
+		t.Fatal(err)
+	}
+	compareMoveContents(t, f.src, f.pg)
+}
+
+// The cutover's statements do not depend on the size of the tables.
+func TestOnlineMoveCutoverIsConstant(t *testing.T) {
+	statements := func(rows int) int {
+		f := newMoveFixture(t, rows)
+		m, _ := runMove(t, f, OnlineMoveOptions{ChunkRows: 500})
+		// The same changes after the verification, at both sizes.
+		for i := 1; i <= 20; i++ {
+			if _, err := f.src.Exec(`UPDATE move_parent SET v=v+1 WHERE id=?`, i); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := m.Run(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		report := cutover(t, f, m)
+		compareMoveContents(t, f.src, f.pg)
+		return report.Statements
+	}
+	small, large := statements(300), statements(3000)
+	if small != large {
+		t.Fatalf("cutover ran %d statements at 1x and %d at 10x", small, large)
+	}
+	t.Logf("cutover statements: %d at both sizes", small)
+}
+
+var _ = sync.Mutex{}

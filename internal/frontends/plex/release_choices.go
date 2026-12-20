@@ -16,6 +16,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -308,6 +309,17 @@ const (
 	maxReleaseChoiceRows           = frontend.MaxVariants
 )
 
+// compareMenuCuts puts the standard cut first and the other cuts by name.
+func compareMenuCuts(a, b string) int {
+	if sa, sb := a == releaseparse.DefaultVersionEdition, b == releaseparse.DefaultVersionEdition; sa != sb {
+		if sa {
+			return -1
+		}
+		return 1
+	}
+	return strings.Compare(a, b)
+}
+
 // Auto and the configured choices keep their selectors. A listing for a file
 // already offered by an explicit slot adds no duplicate row, while upgrading
 // and agreeing on readiness across matching copies. New rows are bounded per
@@ -332,11 +344,21 @@ const (
 // set is known (MenuKnown: its search has completed) only the members that
 // lead its order whatever the search finds are listed, so a cold list never
 // puts a row where a warm list lists another; Auto presents the viewer's
-// own pick meanwhile.
+// own pick meanwhile. A source that does not rank its choices (MenuRanked
+// unset: a plugin's versions) is listed in its own order.
 func mergePlexReleaseChoices(versions, choices []frontend.ReleaseVariant, pr *Request, episode bool) []frontend.ReleaseVariant {
 	out := append([]frontend.ReleaseVariant(nil), versions...)
 	reserved := func(v frontend.ReleaseVariant) bool { return v.AlwaysListed }
 	known := slices.ContainsFunc(choices, func(v frontend.ReleaseVariant) bool { return v.MenuKnown })
+	if !slices.ContainsFunc(choices, func(v frontend.ReleaseVariant) bool { return v.MenuRanked }) {
+		// A source that does not rank its choices (a plugin's versions)
+		// lists them in its own order.
+		choices = slices.Clone(choices)
+		for i := range choices {
+			choices[i].MenuRank = i + 1
+		}
+		known = true
+	}
 	var members, extras []frontend.ReleaseVariant
 	for _, v := range choices {
 		switch {
@@ -346,7 +368,14 @@ func mergePlexReleaseChoices(versions, choices []frontend.ReleaseVariant, pr *Re
 			extras = append(extras, v)
 		}
 	}
-	slices.SortStableFunc(members, func(a, b frontend.ReleaseVariant) int { return cmp.Compare(a.MenuRank, b.MenuRank) })
+	// Each cut's rows stay together, the standard cut first: a release's
+	// cut is a fact of its descriptor, so this order moves no row either.
+	slices.SortStableFunc(members, func(a, b frontend.ReleaseVariant) int {
+		if c := compareMenuCuts(quality.MenuEdition(a.Release), quality.MenuEdition(b.Release)); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.MenuRank, b.MenuRank)
+	})
 	choices = append(members, extras...)
 	cuts := map[string]bool{}
 	for _, v := range out {

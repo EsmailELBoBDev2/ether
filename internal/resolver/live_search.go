@@ -373,7 +373,8 @@ func (s *Service) WatchVersionSlots(
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		vs, err := s.versionSlotsWithResults(ctx, req, limit, true, results, searchWarm)
+		// These lists only schedule header probes; no client sees them.
+		vs, err := s.versionSlotsWithResults(withProbeCandidates(ctx), req, limit, true, results, searchWarm)
 		if err == nil && len(vs) > 0 {
 			emit(vs)
 		}

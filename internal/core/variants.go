@@ -84,6 +84,11 @@ type ReleaseVariant struct {
 	// on that set only then, so a cold read never puts a row where a warm
 	// read lists another.
 	MenuKnown bool `json:"-"`
+	// MenuRanked marks a choice from a source that ranks its choices for a
+	// positional menu (the resolver): only choices with a MenuRank, and the
+	// always-listed ones once the set is known, are listed. A source that
+	// does not rank (a plugin's versions) is listed in its own order.
+	MenuRanked bool `json:"-"`
 	// PartRelease, on a positional (Plex) menu's configured row, is the
 	// release the row's Media and Part ids are keyed by when a readier copy
 	// of the same file has since taken the row's place. The ids keep naming

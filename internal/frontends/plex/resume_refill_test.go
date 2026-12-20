@@ -193,8 +193,8 @@ func (x *etheLab) restart(t *testing.T) {
 func (x *etheLab) start(t *testing.T) {
 	t.Helper()
 	// A nil resolver DB ensures there are no owner pins or remembered candidates.
-	// Every lab copy is saved (verified): Plex configured rows are filled
-	// from saved copies only, so they survive the restart below.
+	// Every lab copy is saved (verified). Plex rows come from the title's
+	// search, never from which copies are saved.
 	saved := func(context.Context, *core.Title) []core.Release { return slices.Clone(x.idx.releases) }
 	x.rs = resolver.New(x.idx, nil, nil, x.cfg, resolver.Options{Now: func() time.Time { return fixedNow }, SavedVersionCandidates: saved})
 	x.observed = &observedRefillResolver{
@@ -307,10 +307,10 @@ func TestResumedDetailColdRestartRefill(t *testing.T) {
 	waitResumeRefill(t, x.scheduledRefill(t))
 	second := x.detail(t, "second")
 	// Auto presents the resumed release. The alternatives are filled from the
-	// ranked winner (the menu's anchor), so they name the same files as on a
-	// menu without a resume, and the winner keeps its own row after them.
-	if len(second) != 5 {
-		t.Fatalf("reported intent failed: second page Media=%d, want Auto + 3 alternatives + the ranked winner; searches=%d", len(second), x.idx.searches.Load())
+	// first file of the title's stable order, so they name the same files as
+	// on a menu without a resume.
+	if len(second) != 4 {
+		t.Fatalf("reported intent failed: second page Media=%d, want Auto + 3 alternatives; searches=%d", len(second), x.idx.searches.Load())
 	}
 	if x.idx.searches.Load() != 1 || x.idx.fetches.Load() != 0 {
 		t.Fatal("refill must search only once")
@@ -366,12 +366,13 @@ func TestResumedDetailRefillDoesNotWaitOrChangeSource(t *testing.T) {
 		t.Fatal("warm completion canceled independent search")
 	default:
 	}
-	// A blocked search cannot delay the menu. The configured rows come from
-	// the saved copies, so the menu is already the one the finished search
-	// lists: the same Media ids, in the same order.
+	// A blocked search cannot delay the menu. Until the search completes
+	// the release set is not known, so no alternative row is listed yet
+	// (a row listed now could name another file once it completes): the
+	// menu is Auto alone, and the finished search only adds rows after it.
 	blocked := x.detail(t, "search-blocked")
-	if len(blocked) != 5 || blocked[0]["id"] != float64(x.title.Key) {
-		t.Fatalf("blocked search menu = %v, want Auto and the saved rows", blocked)
+	if len(blocked) != 1 || blocked[0]["id"] != float64(x.title.Key) {
+		t.Fatalf("blocked search menu = %v, want Auto alone", blocked)
 	}
 	// Another client of the same viewer is independently admitted, but joins the
 	// episode search. Its canceled request must not cancel either background path.
@@ -401,11 +402,11 @@ func TestResumedDetailRefillDoesNotWaitOrChangeSource(t *testing.T) {
 	close(x.idx.release)
 	waitResumeRefill(t, done)
 	media := x.detail(t, "search-completed")
-	// Auto (the resumed release), 3 alternatives, and the ranked winner.
-	if len(media) != 5 || x.idx.searches.Load() != 1 || x.idx.fetches.Load() != 0 {
+	// Auto (the resumed release) and 3 alternatives.
+	if len(media) != 4 || x.idx.searches.Load() != 1 || x.idx.fetches.Load() != 0 {
 		t.Fatalf("background refill media=%d searches=%d fetches=%d", len(media), x.idx.searches.Load(), x.idx.fetches.Load())
 	}
-	for i := range media {
+	for i := range blocked {
 		if media[i]["id"] != blocked[i]["id"] {
 			t.Fatalf("Media %d was id %v while the search ran, %v after it", i, blocked[i]["id"], media[i]["id"])
 		}

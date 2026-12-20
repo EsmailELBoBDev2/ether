@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -227,9 +228,11 @@ func fixedPositionalRow(v core.ReleaseVariant) bool {
 }
 
 // positionalLayout puts a positional menu into its one layout: Auto, the
-// fixed rows in configured order, then every other row by its file's place
-// in the stable order (rows the order does not know keep their relative
-// order, after the ranked ones).
+// fixed rows from the highest resolution down (configured order within a
+// resolution), then every other row by its file's place in the stable order
+// (rows the order does not know keep their relative order, after the ranked
+// ones). Which fixed rows a menu lists depends on the configuration and the
+// device only, so their order never moves a row either.
 func positionalLayout(versions []core.ReleaseVariant, ranks map[string]int) []core.ReleaseVariant {
 	if len(versions) == 0 {
 		return versions
@@ -246,6 +249,11 @@ func positionalLayout(versions []core.ReleaseVariant, ranks map[string]int) []co
 			rest = append(rest, v)
 		}
 	}
+	slices.SortStableFunc(fixed, func(a, b core.ReleaseVariant) int {
+		sa, _ := parseVersionSlot(a.ID)
+		sb, _ := parseVersionSlot(b.ID)
+		return cmp.Compare(sb.Height, sa.Height)
+	})
 	rank := func(v core.ReleaseVariant) int {
 		if r, ok := ranks[stableFileIdentity(v.Release)]; ok {
 			return r
@@ -257,4 +265,21 @@ func positionalLayout(versions []core.ReleaseVariant, ranks map[string]int) []co
 	out = append(out, versions[:start]...)
 	out = append(out, fixed...)
 	return append(out, rest...)
+}
+
+type probeCandidatesKey struct{}
+
+// withProbeCandidates marks a version list built only to choose which files
+// to probe ahead of play (WatchVersionSlots), never shown to a client. A
+// positional menu then fills its rows from a search still in progress, so
+// the files likely to fill them are probed while the slower indexers finish
+// (#715). A probe is per file: a file that ends up behind no row costs one
+// bounded probe and changes no list.
+func withProbeCandidates(ctx context.Context) context.Context {
+	return context.WithValue(ctx, probeCandidatesKey{}, true)
+}
+
+func probeCandidates(ctx context.Context) bool {
+	on, _ := ctx.Value(probeCandidatesKey{}).(bool)
+	return on
 }

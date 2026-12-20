@@ -1038,8 +1038,8 @@ func TestPlezyFirstPlayProbesAutoAndVersionsConcurrentlyAsSlotsFill(t *testing.T
 		t.Fatal(err)
 	}
 
-	// These copies are saved (verified, or cached on the debrid): Plex
-	// configured rows are filled from saved copies only.
+	// These copies are saved (verified, or cached on the debrid). The rows
+	// a client sees wait for the whole search; the probes do not.
 	saved := func(context.Context, *core.Title) []core.Release { return []core.Release{rel1080, rel4K} }
 	rs := resolver.New(idx, nil, nil, cfg, resolver.Options{Now: nowFn, SavedVersionCandidates: saved})
 	defer rs.Close()

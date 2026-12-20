@@ -751,14 +751,15 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 		// files) fill rows; every other fixed row waits as a placeholder.
 		var evidence []core.Release
 		if positional {
-			if searchWarm {
+			setKnown := searchWarm || probeCandidates(ctx)
+			if setKnown {
 				evidence = slices.Clone(results)
 			}
 			if hasOwnerPin {
 				evidence = withRelease(evidence, ownerPin.Release)
 			}
 			evidence = s.menuLocalFiles(ctx, req, evidence)
-			if !searchWarm {
+			if !setKnown {
 				evidence = slices.DeleteFunc(evidence, func(r core.Release) bool {
 					return !(hasOwnerPin && r.ID == ownerPin.Release.ID) && !isNativeLocalFile(r)
 				})

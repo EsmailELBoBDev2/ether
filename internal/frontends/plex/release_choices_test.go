@@ -130,8 +130,9 @@ func TestPlexReleaseChoiceMergeKeepsReadyCopyAndSeparateFiles(t *testing.T) {
 	}
 
 	// A cached Usenet/vault choice that matches Auto's corroborated release
-	// upgrades Auto in place instead of appending a duplicate non-Auto row
-	// while Auto presents the menu's anchor (here, a menu with none).
+	// lends Auto its readiness, and keeps its own row: Auto moves with the
+	// viewer's pick and plays, and a row that folded into Auto would hand
+	// its position to the next release.
 	usenetName := "Star.Blazers.2199.S01E01.1080p.WEB-DL.AAC2.0.H.265-GRP.mkv"
 	autoRel := core.Release{
 		ID: "indexer-usenet-1080", Name: usenetName, Size: 322_122_547,
@@ -159,9 +160,10 @@ func TestPlexReleaseChoiceMergeKeepsReadyCopyAndSeparateFiles(t *testing.T) {
 		&Request{Product: "Plex for Android (Mobile)"},
 		true,
 	)
-	if len(merged) != 2 || !merged[0].Auto || merged[0].Availability != core.VersionCached ||
-		strings.Contains(merged[1].Label, "Needs download") || strings.Contains(merged[1].Label, "Ready") {
-		t.Fatalf("expected Auto upgraded in place and fetch choice without status text, got %+v", merged)
+	if len(merged) != 3 || !merged[0].Auto || merged[0].Availability != core.VersionCached ||
+		merged[1].Release.ID != vaultChoice.Release.ID || merged[2].Release.ID != fetch720.Release.ID ||
+		strings.Contains(merged[2].Label, "Needs download") || strings.Contains(merged[2].Label, "Ready") {
+		t.Fatalf("expected Auto upgraded in place, the cached copy on its own row and the fetch choice without status text, got %+v", merged)
 	}
 }
 
@@ -252,7 +254,7 @@ func exactChoice(id string, size int64, availability core.VersionAvailability) c
 func ranked(choices ...core.ReleaseVariant) []core.ReleaseVariant {
 	out := slices.Clone(choices)
 	for i := range out {
-		out[i].MenuRank, out[i].MenuKnown = i+1, true
+		out[i].MenuRank, out[i].MenuKnown, out[i].MenuRanked = i+1, true, true
 	}
 	return out
 }
@@ -322,7 +324,8 @@ func TestPlexRememberedExactReleaseSurvivesPinAndReadyCopies(t *testing.T) {
 }
 
 // Reopening a pinned menu that gained rows keeps every issued row where it
-// was and orders only the new ones after them.
+// was and lists the new ones after them, in the order they came in (the
+// title's stable order), never re-sorted by size.
 func TestOrderAppendedPlexVersionsKeepsIssuedRows(t *testing.T) {
 	auto := core.ReleaseVariant{ID: core.KindAutoVersionID, Auto: true, Release: core.Release{ID: "auto"}}
 	small := exactChoice("small", 1000, core.VersionFetch)
@@ -333,8 +336,8 @@ func TestOrderAppendedPlexVersionsKeepsIssuedRows(t *testing.T) {
 	mid.ID = releaseChoicePrefix + "mid"
 	issued := []core.ReleaseVariant{auto, small}
 	out := orderAppendedPlexVersions(append(slices.Clone(issued), mid, big), len(issued))
-	if got := []string{out[1].Release.ID, out[2].Release.ID, out[3].Release.ID}; !slices.Equal(got, []string{"small", "big", "mid"}) {
-		t.Fatalf("rows %v: want the issued row first, then the new rows in menu order", got)
+	if got := []string{out[1].Release.ID, out[2].Release.ID, out[3].Release.ID}; !slices.Equal(got, []string{"small", "mid", "big"}) {
+		t.Fatalf("rows %v: want the issued row first, then the new rows in the order given", got)
 	}
 }
 

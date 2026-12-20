@@ -148,7 +148,7 @@ func (s *Service) rankReleaseChoicesWithMembers(ctx context.Context, req core.Re
 		}
 		v := core.ReleaseVariant{ID: rel.ID, Label: releaseparse.VersionLabel(rel, rel.Size),
 			Edition: rel.Info.Edition, Release: rel, Info: info, Availability: availability, AvailabilityNote: note,
-			MenuRank: menuRanks[stableFileIdentity(rel)], MenuKnown: known}
+			MenuRank: menuRanks[stableFileIdentity(rel)], MenuKnown: known, MenuRanked: true}
 		if availability == core.VersionInstant || availability == core.VersionCached {
 			ready = append(ready, v)
 		} else {

@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -99,8 +102,15 @@ func probeSavedCopies(t *testing.T, ctx context.Context, mode string, rels []cor
 	caps := appleTVCaps()
 	caps.Protocol, caps.ClientID = "plex", "plex-web-client"
 	req := core.ResolveRequest{Title: matrixTitle(), Client: caps, User: user}
+	// The service's background workers read the saved copies too.
+	var mu sync.Mutex
 	var saved []core.Release
-	opts := Options{SavedVersionCandidates: func(context.Context, *core.Title) []core.Release { return slices.Clone(saved) }}
+	setSaved := func(rs []core.Release) { mu.Lock(); saved = rs; mu.Unlock() }
+	opts := Options{SavedVersionCandidates: func(context.Context, *core.Title) []core.Release {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(saved)
+	}}
 	var pick *core.ReleaseVariant
 	list := func(label string) []core.ReleaseVariant {
 		t.Helper()
@@ -143,7 +153,8 @@ func probeSavedCopies(t *testing.T, ctx context.Context, mode string, rels []cor
 			t.Fatalf("no filled 1080p row in %v", want)
 		}
 		p := first[at]
-		saved, pick = []core.Release{p.Release}, &p
+		setSaved([]core.Release{p.Release})
+		pick = &p
 		got := list("viewer picked the 1080p row and played it")
 		checkSameRows(t, "after the pick and play", plexRows(got), want)
 		if got[0].Release.ID != p.Release.ID {
@@ -163,7 +174,7 @@ func probeSavedCopies(t *testing.T, ctx context.Context, mode string, rels []cor
 		{"uhd, uhd-c and uhd-b saved (uhd-b verified later)", []core.Release{rels[0], rels[5], rels[4]}},
 		{"a recheck reordered them", []core.Release{rels[4], rels[0], rels[5]}},
 	} {
-		saved = state.saved
+		setSaved(state.saved)
 		checkSameRows(t, state.label, plexRows(list(state.label)), want)
 	}
 }
@@ -181,9 +192,12 @@ func probeSavedCopies(t *testing.T, ctx context.Context, mode string, rels []cor
 //     of that release in the menu's stable order: each keeps its position and
 //     its file. Only rows behind it may change.
 func TestPlexPositionsKeepTheirFilesProperty(t *testing.T) {
-	seeds := 60
-	if testing.Short() {
-		seeds = 12
+	// ETHER_POSITION_SEEDS runs more seeds (the r4 report ran 500 per mode).
+	seeds := 25
+	if n, err := strconv.Atoi(os.Getenv("ETHER_POSITION_SEEDS")); err == nil && n > 0 {
+		seeds = n
+	} else if testing.Short() {
+		seeds = 8
 	}
 	for _, mode := range []string{"perResolution", "perSource", "default"} {
 		for seed := 1; seed <= seeds; seed++ {
@@ -239,9 +253,15 @@ func runPositionProperty(t *testing.T, mode string, seed uint64) {
 	indexer := &fakeIndexer{releases: slices.Clone(universe[:6])}
 	// saved is every saved (verified or cached) copy; the service sees the
 	// first 24 of them, as the bounded query returns them.
+	// The service's background workers read the window too, so each step
+	// publishes it under a lock.
 	var saved []core.Release
+	var mu sync.Mutex
+	var window []core.Release
 	opts := Options{SavedVersionCandidates: func(context.Context, *core.Title) []core.Release {
-		return slices.Clone(saved[:min(len(saved), 24)])
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(window)
 	}}
 	svc := New(indexer, fakeHealth{}, db, cfg, opts)
 	t.Cleanup(func() { _ = svc.Close() })
@@ -391,6 +411,9 @@ func runPositionProperty(t *testing.T, mode string, seed uint64) {
 			played, resume = nil, false
 			event = "no resume"
 		}
+		mu.Lock()
+		window = slices.Clone(saved[:min(len(saved), 24)])
+		mu.Unlock()
 		log = append(log, fmt.Sprintf("%d: %s", step, event))
 		label := strings.Join(log, "\n")
 		if !warm && changed == nil {

@@ -280,21 +280,26 @@ func seedRouteSweep(ctx context.Context, db *sql.DB, scale perfharness.Scale) er
 }
 
 func checkRouteSweepFixture(ctx context.Context, db *sql.DB, scale perfharness.Scale) error {
-	for _, axis := range []struct {
-		name, query string
-		want        int
-	}{
+	if err := checkRouteSweepAxes(ctx, db, []routeSweepAxis{
 		{"catalogue items", "SELECT COUNT(*) FROM catalog_titles", scale.Rows()},
 		{"collections", "SELECT COUNT(*) FROM collections_specs", 240 * scale.SweepFactor},
 		{"collection members", "SELECT COUNT(*) FROM collections_members", 240*48*scale.SweepFactor + routeSweepAnchorCollectionMembers - 48},
 		{"add-on collections", "SELECT COUNT(*) FROM collections_specs WHERE browse_group LIKE 'addon:%'", 80 * scale.SweepFactor},
-		{"playlists", "SELECT COUNT(*) FROM state_playlists", 9 * scale.SweepFactor},
-		{"owner playlists", "SELECT COUNT(*) FROM state_playlists p JOIN auth_users u ON u.id=p.user_id WHERE u.is_owner=1", 3},
 		{"anchor person credits", "SELECT COUNT(*) FROM catalog_credits WHERE person_tmdb=2000000000 AND kind='cast'", 96},
 		{"plugin items", "SELECT COUNT(*) FROM plugin_items", scale.PluginItems},
-		{"viewers", "SELECT COUNT(*) FROM auth_users", 1 + scale.Viewers},
-		{"watch history", "SELECT COUNT(*) FROM state_history", 3 * scale.HistoryPerViewer * scale.SweepFactor},
-	} {
+	}); err != nil {
+		return err
+	}
+	return checkRouteSweepHousehold(ctx, db, scale)
+}
+
+type routeSweepAxis struct {
+	name, query string
+	want        int
+}
+
+func checkRouteSweepAxes(ctx context.Context, db *sql.DB, axes []routeSweepAxis) error {
+	for _, axis := range axes {
 		var got int
 		if err := db.QueryRowContext(ctx, axis.query).Scan(&got); err != nil {
 			return fmt.Errorf("route fixture %s: %w", axis.name, err)
@@ -302,6 +307,59 @@ func checkRouteSweepFixture(ctx context.Context, db *sql.DB, scale perfharness.S
 		if got != axis.want {
 			return fmt.Errorf("route fixture %s: got %d, want %d", axis.name, got, axis.want)
 		}
+	}
+	return nil
+}
+
+func checkRouteSweepHousehold(ctx context.Context, db *sql.DB, scale perfharness.Scale) error {
+	const playlistsPerViewer = 3
+	ownerHistory := scale.HistoryPerViewer * scale.SweepFactor
+	// Three viewer shares scale with the library. The owner keeps one
+	// share, and the other two are split evenly across the fixed household.
+	if err := checkRouteSweepAxes(ctx, db, []routeSweepAxis{
+		{"viewers", "SELECT COUNT(*) FROM auth_users", routeSweepHousehold},
+		{"owners", "SELECT COUNT(*) FROM auth_users WHERE is_owner=1", 1},
+		{"restricted viewers", "SELECT COUNT(*) FROM auth_users WHERE restricted=1 AND is_owner=0", 1},
+		{"playlists", "SELECT COUNT(*) FROM state_playlists", routeSweepHousehold * playlistsPerViewer},
+		{"watch history", "SELECT COUNT(*) FROM state_history", 3 * ownerHistory},
+		{"owner in-progress items", "SELECT COUNT(*) FROM state_watch w JOIN auth_users u ON u.id=w.user_id WHERE u.is_owner=1 AND w.view_offset_ns>0", 48},
+	}); err != nil {
+		return err
+	}
+	minHistory := 2 * ownerHistory / (routeSweepHousehold - 1)
+	maxHistory := (2*ownerHistory + routeSweepHousehold - 2) / (routeSweepHousehold - 1)
+	rows, err := db.QueryContext(ctx, `SELECT u.id,u.is_owner,
+		(SELECT COUNT(*) FROM state_playlists p WHERE p.user_id=u.id),
+		(SELECT COUNT(*) FROM state_history h WHERE h.user_id=u.id)
+		FROM auth_users u`)
+	if err != nil {
+		return fmt.Errorf("route fixture viewer activity: %w", err)
+	}
+	defer rows.Close()
+	var viewerHistory int
+	for rows.Next() {
+		var id int64
+		var owner, playlists, history int
+		if err := rows.Scan(&id, &owner, &playlists, &history); err != nil {
+			return fmt.Errorf("route fixture viewer activity: %w", err)
+		}
+		if playlists != playlistsPerViewer {
+			return fmt.Errorf("route fixture viewer %d playlists: got %d, want %d", id, playlists, playlistsPerViewer)
+		}
+		low, high := minHistory, maxHistory
+		if owner == 1 {
+			low, high = ownerHistory, ownerHistory
+		}
+		if history < low || history > high {
+			return fmt.Errorf("route fixture viewer %d watch history: got %d, want %d to %d", id, history, low, high)
+		}
+		viewerHistory += history
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if viewerHistory != 3*ownerHistory {
+		return fmt.Errorf("route fixture household watch history: got %d, want %d", viewerHistory, 3*ownerHistory)
 	}
 	return nil
 }

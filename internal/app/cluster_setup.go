@@ -153,6 +153,7 @@ func serveWithConstructor(ctx context.Context, opts Options, construct func(cont
 			tracker:          front.tracker,
 			log:              a.log,
 			startBackupDrain: a.backups.BeginShutdown,
+			reportProgress:   func() { service.ReportShutdownProgress(ctx) },
 			restarting: func() bool {
 				return errors.Is(a.runResult(), service.ErrRestartRequested)
 			},

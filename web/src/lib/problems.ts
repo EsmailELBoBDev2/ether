@@ -188,9 +188,18 @@ export function problemText(
         ? translateConfigMessage(reason)
         : problemReason(reason)
       : undefined;
-  return PROBLEM_TEXT[key]!(
+  const summary = PROBLEM_TEXT[key]!(
     localizedReason !== undefined ? { ...params, reason: localizedReason } : (params ?? {}),
   );
+  const advice = params?.adviceKey;
+  if (
+    typeof advice === "string" &&
+    advice.startsWith("problems.server.forced_stop.advice_") &&
+    Object.hasOwn(PROBLEM_TEXT, advice)
+  ) {
+    return summary + " " + PROBLEM_TEXT[advice]!({});
+  }
+  return summary;
 }
 
 export const problemHeadline = (p: ProblemSummary) =>

@@ -231,6 +231,8 @@ type Options struct {
 	// RunMarker is a file whose presence at start means the last run ended
 	// without a clean stop. Empty skips the check.
 	RunMarker string
+	// Installation selects local shutdown advice using the service manager name.
+	Installation string
 	// Version is this build's version, kept in the run marker so the next
 	// start can tell an update from other stops.
 	Version     string

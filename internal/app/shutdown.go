@@ -27,6 +27,7 @@ type shutdownProgress struct {
 	tracker          *startup.Tracker
 	deadline         *time.Timer
 	startBackupDrain func() <-chan struct{}
+	reportProgress   func()
 	backupDone       <-chan struct{}
 	started          bool
 	steps            []*shutdownStep
@@ -152,11 +153,18 @@ func (a *App) stopStep(name string, work startup.StopWork, fn func()) {
 	s.beginLocked()
 	s.steps = append(s.steps, step)
 	s.tracker.SetStopWork(work)
+	if s.reportProgress != nil {
+		s.reportProgress()
+	}
 	s.mu.Unlock()
 
+	started := time.Now()
 	timer := time.AfterFunc(shutdownStepLimit, func() { s.expire(step) })
 	defer func() {
 		timer.Stop()
+		if elapsed := time.Since(started); elapsed >= time.Second {
+			s.log.Info("shutdown step finished", "step", name, "duration", elapsed)
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.steps = s.steps[:len(s.steps)-1]
@@ -210,4 +218,10 @@ func (a *App) stopCluster() {
 	a.stopStep("cluster leases and membership", startup.StopWork{Kind: "cluster"}, func() {
 		_ = a.cluster.Close()
 	})
+}
+
+func (a *App) closeDatabase() {
+	if err := a.db.Close(); err != nil {
+		a.log.Warn("database close failed", "err", err)
+	}
 }

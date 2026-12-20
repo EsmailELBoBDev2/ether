@@ -247,24 +247,29 @@ type Engine struct {
 	ctx    context.Context // cancelled by Close; parent of every fetch
 	cancel context.CancelFunc
 
-	mu           sync.Mutex
-	healthMu     sync.RWMutex
-	healthTrace  HealthTrace
-	releases     map[string]*list.Element // digest -> *release
-	relLRU       *list.List
-	flights      map[flightKey]*flight
-	persisting   map[persistKey]*persisting
-	cacheWriters map[string]int
-	persistBytes int64         // decoded bytes charged to active disk writes, guarded by mu
-	persistRoom  chan struct{} // closed when a writer releases its charge, guarded by mu
-	clearingDisk map[string]chan struct{}
-	wg           sync.WaitGroup // fetch and persistence work
-	memoryDone   chan struct{}  // lifetime of the cache trim loop
-	closed       bool
+	mu          sync.Mutex
+	healthMu    sync.RWMutex
+	healthTrace HealthTrace
+	releases    map[string]*list.Element // digest -> *release
+	relLRU      *list.List
+	flights     map[flightKey]*flight
+	// articleFlights indexes flights by article across listings
+	// (article_flights.go).
+	articleFlights map[articleRef][]articleFlight
+	persisting     map[persistKey]*persisting
+	cacheWriters   map[string]int
+	persistBytes   int64         // decoded bytes charged to active disk writes, guarded by mu
+	persistRoom    chan struct{} // closed when a writer releases its charge, guarded by mu
+	clearingDisk   map[string]chan struct{}
+	wg             sync.WaitGroup // fetch and persistence work
+	memoryDone     chan struct{}  // lifetime of the cache trim loop
+	closed         bool
 
 	fetches, fetchedBytes, hotHits, cacheHits, missing, coalesced, active atomic.Int64
 	// sharedHits counts cacheHits read from another listing of the same file.
 	sharedHits atomic.Int64
+	// sharedJoins counts fetches served by another listing's flight.
+	sharedJoins atomic.Int64
 
 	playAhead   atomic.Int64 // time.Duration of playback read-ahead; 0 = off
 	prefixOn    atomic.Bool  // Options.ArticlePrefix, changeable while running

@@ -86,6 +86,11 @@ type flight struct {
 	// is closed.
 	putErr error
 
+	// article is this flight's entry in Engine.articleFlights when indexed.
+	// Guarded by Engine.mu.
+	article articleRef
+	indexed bool
+
 	liveWaiters int
 	liveCtx     context.Context
 	liveCancel  context.CancelFunc
@@ -162,6 +167,10 @@ func (e *Engine) segmentRaw(ctx context.Context, rel *release, pf *postedFile, i
 		if e.testHook != nil {
 			e.testHook(hookAfterHedge, prio)
 		}
+	}
+	// Another listing of the same posting may be fetching this article.
+	if seg, handled, err := e.joinListingFlight(ctx, rel, pf, i, prio, fo); handled {
+		return seg, err
 	}
 	for {
 		seg, abandoned, err := e.segmentOnce(ctx, rel, pf, i, prio, fo)
@@ -338,6 +347,7 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 			}
 		}
 		e.flights[fkey] = fl
+		e.indexArticleFlightLocked(fl, fkey, pf, i)
 		rel.refs++ // pin this untrimmed instance through hot and disk publication
 		e.wg.Add(1)
 		fctx = core.WithSourceProgress(fctx, &core.SourceProgress{Received: fl.transfer.Receive})
@@ -699,6 +709,7 @@ func (e *Engine) closeFlightLocked(fl *flight, key flightKey) {
 	if e.flights[key] == fl {
 		delete(e.flights, key)
 	}
+	e.forgetArticleFlightLocked(fl)
 	e.publishLocked(fl, nil, errFlightAbandoned)
 	if !fl.doneClosed {
 		fl.doneClosed = true

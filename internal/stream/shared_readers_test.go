@@ -255,3 +255,91 @@ func TestAnotherListingReadsWhatWasCachedBeforeARestart(t *testing.T) {
 		})
 	}
 }
+
+// gatedFetcher holds every fetch of one article until released, and reports
+// each one that reaches the providers.
+type gatedFetcher struct {
+	*fakeFetcher
+	id      string
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (g *gatedFetcher) BodyPart(ctx context.Context, id string, groups []string, prio core.Priority) ([]byte, core.ArticlePart, error) {
+	if id == g.id {
+		g.entered <- struct{}{}
+		select {
+		case <-g.release:
+		case <-ctx.Done():
+			return nil, core.ArticlePart{}, ctx.Err()
+		}
+	}
+	return g.fakeFetcher.BodyPart(ctx, id, groups, prio)
+}
+
+// Two viewers of different listings of one posting read the same article at
+// the same moment: one provider fetch serves both.
+func TestSimultaneousViewersOfTwoListingsShareOneFetch(t *testing.T) {
+	f := newFakeFetcher()
+	const part = 256 << 10
+	episode := mkvBytes(41, 6<<20)
+	video := postFile{name: "Show.S01E04.1080p.mkv", data: episode}
+	nfo := postFile{name: "Show.S01E04.1080p.nfo", data: randBytes(42, 300<<10)}
+	first := post(t, f, part, video, nfo)
+	second := post(t, f, part, nfo, video)
+	gated := &gatedFetcher{fakeFetcher: f, id: postID(video.name, 10), entered: make(chan struct{}, 2), release: make(chan struct{})}
+	// No disk cache: only the shared flight can save the second fetch.
+	e := newTestEngine(t, gated, nil, Options{})
+	a := openSource(t, e, "indexer-one-release", first)
+	b := openSource(t, e, "indexer-two-release", second)
+
+	off := int64(9 * part) // part 10
+	read := func(src core.MediaSource, playID string, out chan<- []byte) {
+		buf := make([]byte, part)
+		n, err := src.(core.MetadataReaderAt).ReadMetadataAtContext(playbackContext(t, playID), buf, off)
+		if err != nil {
+			t.Errorf("%s: read: %v", playID, err)
+		}
+		out <- buf[:n]
+	}
+	gotA, gotB := make(chan []byte, 1), make(chan []byte, 1)
+	go read(a, "fire-tv", gotA)
+	<-gated.entered // A's fetch is at the provider
+
+	go read(b, "roku", gotB)
+	// Wait until B has joined A's flight, or (without sharing) reached the
+	// provider itself. Each yield lets B progress; nothing here measures time.
+	for joined := false; !joined; {
+		select {
+		case <-gated.entered:
+			joined = true
+		default:
+			e.mu.Lock()
+			for _, list := range e.articleFlights {
+				for _, af := range list {
+					joined = joined || af.fl.waiters >= 2
+				}
+			}
+			e.mu.Unlock()
+			runtime.Gosched()
+		}
+	}
+	close(gated.release)
+
+	want := episode[off : off+part]
+	if got := <-gotA; !bytes.Equal(got, want) {
+		t.Fatal("viewer A got the wrong bytes")
+	}
+	if got := <-gotB; !bytes.Equal(got, want) {
+		t.Fatal("viewer B got the wrong bytes")
+	}
+	if n := f.calls(gated.id); n != 1 {
+		t.Fatalf("the shared article was fetched %d times, want once", n)
+	}
+	if e.sharedJoins.Load() != 1 {
+		t.Fatalf("shared joins = %d, want 1", e.sharedJoins.Load())
+	}
+	if _, fetched := b.(core.SessionSourceReporter).SessionSourceBytes("roku"); fetched != 0 {
+		t.Fatalf("viewer B is charged %d fetched bytes for a shared article", fetched)
+	}
+}

@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"image"
 	"strconv"
@@ -213,12 +212,11 @@ func (q *MetadataQueue) Preload(ctx context.Context, items []artworkMetadataLook
 		for i, m := range dbMisses {
 			keys[i] = m.key
 		}
-		payload, _ := json.Marshal(keys)
-		keySource := "SELECT value FROM json_each(?)"
-		if store.DialectOf(q.db) == store.Postgres {
-			keySource = "SELECT value FROM json_array_elements_text(CAST(? AS JSON))"
+		query, payload, err := store.TextKeyLookup(store.DialectOf(q.db), keys, "artwork_image_metadata", "image_key", "image_key,width,height,blurhash,thumbhash,used_at")
+		var rows *sql.Rows
+		if err == nil {
+			rows, err = q.db.QueryContext(loadCtx, query, payload)
 		}
-		rows, err := q.db.QueryContext(loadCtx, `SELECT image_key,width,height,blurhash,thumbhash,used_at FROM artwork_image_metadata WHERE image_key IN (`+keySource+`)`, string(payload))
 		// Keep the batch authoritative for this page even if its read expires.
 		// Retrying each cold key separately turns a busy database into one
 		// timeout per image. A later page can retry the batch.

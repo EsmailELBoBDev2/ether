@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"iter"
 	"slices"
 	"strconv"
@@ -69,9 +70,31 @@ func IntegerKeyRows[T ~int64](dialect Dialect, keys []T) (query, arg string) {
 // qualified.
 func IntegerKeyLookup[T ~int64](dialect Dialect, keys []T, table, column, columns string) (query, arg string) {
 	source, arg := IntegerKeyRows(dialect, keys)
-	if dialect == Postgres {
-		return "SELECT hit.* FROM (SELECT DISTINCT k AS key FROM (" + source + ") AS wanted(k)) AS keys CROSS JOIN LATERAL (SELECT " +
-			columns + " FROM " + table + " WHERE " + column + "=keys.key OFFSET 0) AS hit", arg
+	return keyLookup(dialect, source, table, column, columns), arg
+}
+
+// TextKeyLookup is IntegerKeyLookup for a text key column. The keys are bound
+// as one JSON array.
+func TextKeyLookup(dialect Dialect, keys []string, table, column, columns string) (query, arg string, err error) {
+	data, err := json.Marshal(keys)
+	if err != nil {
+		return "", "", err
 	}
-	return "SELECT " + columns + " FROM " + table + " WHERE " + column + " IN (" + source + ")", arg
+	source := "SELECT value FROM json_each(?)"
+	if dialect == Postgres {
+		source = "SELECT json_array_elements_text(CAST(? AS JSON))"
+	}
+	return keyLookup(dialect, source, table, column, columns), string(data), nil
+}
+
+func keyLookup(dialect Dialect, source, table, column, columns string) string {
+	if dialect == Postgres {
+		// OFFSET 0 keeps the lookup a separate subquery, so the planner
+		// probes the key index once per key instead of hash-joining a scan
+		// of the table, which it prefers while the table is small or the
+		// key count is unknown (a generic plan).
+		return "SELECT hit.* FROM (SELECT DISTINCT k AS key FROM (" + source + ") AS wanted(k)) AS keys CROSS JOIN LATERAL (SELECT " +
+			columns + " FROM " + table + " WHERE " + column + "=keys.key OFFSET 0) AS hit"
+	}
+	return "SELECT " + columns + " FROM " + table + " WHERE " + column + " IN (" + source + ")"
 }

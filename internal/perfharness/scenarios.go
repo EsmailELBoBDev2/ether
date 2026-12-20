@@ -170,15 +170,21 @@ func addColdHomeSteps(client *Client) {
 						return false
 					}
 					if strings.HasPrefix(step.Name, "plugin ") {
-						var genre, numericRange bool
+						var added, genre, numericRange bool
 						for _, hub := range response.MediaContainer.Hubs {
 							if !strings.HasPrefix(hub.ID, "plugin:") || hub.Size <= 0 {
 								continue
 							}
+							added = added || strings.HasSuffix(hub.ID, ":added")
 							genre = genre || strings.Contains(hub.ID, ":facet:genre:")
 							numericRange = numericRange || strings.Contains(hub.ID, ":facet:length:") && strings.Contains(hub.ID, "..")
 						}
-						return genre && (step.Name == "plugin collection Recommended" || numericRange)
+						if step.Name == "plugin collection Recommended" {
+							// A collection view has no facet shelves: its
+							// presentation drops the kind's facets.
+							return added
+						}
+						return genre && numericRange
 					}
 					if step.Name == "/hubs" {
 						for _, hub := range response.MediaContainer.Hubs {

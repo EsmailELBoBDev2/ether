@@ -54,6 +54,13 @@ func (a *App) nextBackgroundCompletion() <-chan struct{} {
 			return signal
 		}
 	}
+	if a.pluginsRT != nil && a.pluginsRT.pluginitems != nil {
+		// A changed kind declaration rebuilds its search and field index
+		// in the background; every chunk commit invalidates plugin reads.
+		if signal := a.pluginsRT.pluginitems.ReindexIdle(); signal != nil {
+			return signal
+		}
+	}
 	if a.state != nil {
 		if signal := a.state.WatchWritesIdle(); signal != nil {
 			return signal

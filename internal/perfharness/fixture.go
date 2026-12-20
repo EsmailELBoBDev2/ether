@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/compactids"
 	"github.com/braedonsaunders/ether/internal/namematch"
 	"github.com/braedonsaunders/ether/internal/personalize"
+	"github.com/braedonsaunders/ether/internal/pluginitems"
 )
 
 // Scale sizes a synthetic library. Every title is browsable, detailed and
@@ -200,6 +201,12 @@ func generate(ctx context.Context, db *sql.DB, s Scale, now time.Time, live, pos
 	if s.PluginItems > 0 {
 		if err := seedPluginLibrary(ctx, db, s.PluginItems, live, postgresStaging); err != nil {
 			return fmt.Errorf("plugin library: %w", err)
+		}
+		// With its indexes and triggers back, write the search projection
+		// and mark the index current, as a restore does, so the first start
+		// does not rebuild the whole library behind the measurements.
+		if err := pluginitems.BuildFixtureProjections(ctx, db); err != nil {
+			return fmt.Errorf("plugin search projection: %w", err)
 		}
 	}
 	if _, err := db.ExecContext(ctx, `ANALYZE`); err != nil {

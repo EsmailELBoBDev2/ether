@@ -35,9 +35,9 @@ func (c *Catalog) localLatestSource(ctx context.Context, q core.BrowseQuery) str
 // movie, show_added_ts for a series), and reads each candidate's title
 // row for where. It stops at the page's LIMIT: the read follows the page,
 // not the size of the library. notAfter, when nonzero, is a date the
-// predicates already require the date added not to pass (a movie page
-// that admits only released titles), so the walk starts there instead of
-// reading through the library's upcoming titles first.
+// predicates already keep the date added from passing (a page of released
+// titles only), so the walk starts there instead of reading through the
+// library's upcoming titles first.
 func (c *Catalog) browseLocalLatestPage(ctx context.Context, source string, typ core.MediaType, notAfter int64, where string, args []any, offset, limit int) ([]core.Title, error) {
 	from := "libraries_catalogue_members m" + c.indexedBy("local_catalogue_latest") + " CROSS JOIN catalog_titles t ON t.key=m.key"
 	if store.DialectOf(c.db) == store.Postgres {

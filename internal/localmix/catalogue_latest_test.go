@@ -53,16 +53,19 @@ func TestLocalLatestPageFollowsTitleWrites(t *testing.T) {
 	exec(`INSERT INTO libraries_catalogue_members(source_id,key) VALUES ('local:11',?)`, int64(m(5)))
 	exec(`INSERT INTO libraries_catalogue_members(source_id,key) VALUES ('iptv:1',?)`, int64(m(5)))
 
+	known := false
 	check := func(typ core.MediaType, offset, limit int, want ...core.RatingKey) {
 		t.Helper()
-		q := core.BrowseQuery{Filter: core.Filter{CatalogueSources: []string{"local:10"}, Type: typ}, Sort: core.SortAdded, Desc: true, Offset: offset, Limit: limit}
+		q := core.BrowseQuery{Filter: core.Filter{CatalogueSources: []string{"local:10"}, Type: typ, KnownAddedDate: known}, Sort: core.SortAdded, Desc: true, Offset: offset, Limit: limit}
 		statsCtx, stats := store.WithQueryStats(ctx)
 		stats.TrackAllStatements()
 		page, err := c.Browse(statsCtx, q)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !slices.ContainsFunc(stats.Statements(), func(s store.StatementStat) bool { return strings.Contains(s.SQL, "m.title_added_ts DESC") }) {
+		if !slices.ContainsFunc(stats.Statements(), func(s store.StatementStat) bool {
+			return strings.Contains(s.SQL, "m.title_added_ts DESC") && (!known || strings.Contains(s.SQL, "m.title_added_ts<=?"))
+		}) {
 			t.Fatal("the latest page does not walk the membership projection")
 		}
 		var got []core.RatingKey
@@ -76,6 +79,17 @@ func TestLocalLatestPageFollowsTitleWrites(t *testing.T) {
 	check(core.TypeMovie, 0, 10, m(2), m(3), m(1), m(4))
 	check(core.TypeMovie, 1, 2, m(3), m(1))
 	check(core.TypeShow, 0, 10, s(1), s(2))
+
+	// An upcoming movie leads the library; a page of released titles
+	// starts its walk at now and leaves it out.
+	upsert(m(6), core.TypeMovie, time.Now().AddDate(1, 0, 0))
+	exec(`INSERT INTO libraries_catalogue_members(source_id,key) VALUES ('local:10',?)`, int64(m(6)))
+	check(core.TypeMovie, 0, 7, m(6), m(2), m(3), m(1), m(4))
+	known = true
+	check(core.TypeMovie, 0, 7, m(2), m(3), m(1), m(4))
+	check(core.TypeShow, 0, 7, s(1), s(2))
+	known = false
+	exec(`DELETE FROM libraries_catalogue_members WHERE key=?`, int64(m(6)))
 
 	// A release date that moves reorders the page.
 	upsert(m(4), core.TypeMovie, day(35))

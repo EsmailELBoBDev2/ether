@@ -560,8 +560,11 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		if resolvedStudios == nil {
 			latestWhere = c.studioProbe(ctx, latestWhere, q.Filter)
 		}
+		// A known date added excludes titles released after now. A
+		// series' date added is its latest aired episode, or its premiere,
+		// so neither passes now once the premiere has not.
 		var notAfter int64
-		if q.Filter.KnownAddedDate && q.Filter.Type == core.TypeMovie {
+		if q.Filter.KnownAddedDate {
 			notAfter = nowTS
 		}
 		if items, err = c.browseLocalLatestPage(ctx, latestSource, q.Filter.Type, notAfter, latestWhere, latestArgs, offset, limit); err != nil {

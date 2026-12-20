@@ -387,6 +387,24 @@ func TestStoredPostingsCompactFootprintAndDistinctSpellings(t *testing.T) {
 	if badSpellings != 0 {
 		t.Fatalf("spellings contain %d non-vocabulary entries", badSpellings)
 	}
+	// A word that leaves the vocabulary takes its spellings with it.
+	if err := c.upsertMany(ctx, []core.Title{{
+		Key:           triple,
+		Type:          core.TypeMovie,
+		Title:         "The Big Bang Theory",
+		OriginalTitle: "Big Bang Saga",
+		EnglishTitle:  "The Big Bang International",
+		Released:      released,
+	}}, upsertOpts{detail: true, browsable: true}); err != nil {
+		t.Fatal(err)
+	}
+	var gone, kept int
+	if err := c.db.QueryRowContext(ctx, `SELECT COUNT(CASE WHEN word='chronicles' THEN 1 END), COUNT(CASE WHEN word='international' THEN 1 END) FROM catalog_search_spellings`).Scan(&gone, &kept); err != nil {
+		t.Fatal(err)
+	}
+	if gone != 0 || kept == 0 {
+		t.Fatalf("spellings of a removed word = %d, of a kept word = %d; want 0 and some", gone, kept)
+	}
 }
 
 func TestStoredPostingsSkipWithinRankPopularityUpdatesAndCrossRanks(t *testing.T) {

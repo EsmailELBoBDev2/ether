@@ -451,9 +451,6 @@ CREATE TRIGGER IF NOT EXISTS catalog_search_postings_delete AFTER DELETE ON cata
   undated_movies=undated_movies-CASE WHEN OLD.kind='movie' THEN OLD.undated ELSE 0 END,
   undated_shows=undated_shows-CASE WHEN OLD.kind='show' THEN OLD.undated ELSE 0 END
  WHERE gram=OLD.gram;
- DELETE FROM catalog_search_spellings WHERE substr(OLD.gram,1,2)='v:' AND length(OLD.gram) BETWEEN 5 AND 22
- AND signature IN (SELECT value FROM json_each(ether_lexeme_signatures(substr(OLD.gram,3)))) AND word=substr(OLD.gram,3)
- AND (SELECT documents FROM catalog_search_frequency WHERE gram=OLD.gram)=0;
  DELETE FROM catalog_search_frequency WHERE gram=OLD.gram AND documents=0;
 END;
 CREATE TRIGGER IF NOT EXISTS catalog_search_postings_change_kind AFTER UPDATE OF kind,undated ON catalog_search_postings
@@ -469,9 +466,14 @@ CREATE TRIGGER IF NOT EXISTS catalog_search_postings_change_kind AFTER UPDATE OF
 END;
 `
 
-// A frequency row is inserted only for the first posting with that gram.
-// Attaching spelling maintenance to that insertion avoids both a counter
-// lookup per posting and any ordering dependency with the frequency trigger.
+// A frequency row is inserted only for the first posting with that gram
+// and deleted with the last. Attaching spelling maintenance to those two
+// writes avoids both a counter lookup per posting and any ordering
+// dependency with the frequency triggers. Both are TEMP triggers: they call
+// ether_lexeme_signatures, which only Ether's connections register, so a
+// plain SQLite writer never fails on them. A spelling such a writer leaves
+// behind names a word without a frequency row, and spelling reads join the
+// frequency row, so it is never offered; the word's next insertion keeps it.
 const sqliteTempSpellingTrigger = `
 CREATE TEMP TRIGGER IF NOT EXISTS catalog_search_spellings_insert AFTER INSERT ON main.catalog_search_frequency
 WHEN substr(NEW.gram,1,2)='v:' AND length(NEW.gram) BETWEEN 5 AND 22 BEGIN
@@ -479,6 +481,11 @@ WHEN substr(NEW.gram,1,2)='v:' AND length(NEW.gram) BETWEEN 5 AND 22 BEGIN
  SELECT signature.value,substr(NEW.gram,3)
  FROM json_each(ether_lexeme_signatures(substr(NEW.gram,3))) AS signature
  WHERE 1 ON CONFLICT(signature,word) DO NOTHING;
+END;
+CREATE TEMP TRIGGER IF NOT EXISTS catalog_search_spellings_delete AFTER DELETE ON main.catalog_search_frequency
+WHEN substr(OLD.gram,1,2)='v:' AND length(OLD.gram) BETWEEN 5 AND 22 BEGIN
+ DELETE FROM catalog_search_spellings WHERE word=substr(OLD.gram,3)
+ AND signature IN (SELECT value FROM json_each(ether_lexeme_signatures(substr(OLD.gram,3))));
 END;
 `
 

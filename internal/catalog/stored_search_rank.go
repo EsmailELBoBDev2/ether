@@ -25,15 +25,18 @@ import (
 //   - Version 2 ranks the postings written before version 1, in chunks, after
 //     the server listens. Readers keep the previous ranking until it is
 //     recorded (storedRankReady), and then switch in one step.
-//   - storedSearchRankOrder builds the index that walks a list in rank
-//     order, also after the server listens and after version 2. Readers do
-//     not wait for it: the same statements are exact without it, and slower.
+//   - storedSearchRankOrder serves a list in rank order, also after the
+//     server listens and after version 2: PostgreSQL builds an index, and
+//     SQLite moves the postings into a table clustered in that order.
+//     Readers do not wait for it: the same statements are exact before it,
+//     and sort the gram's postings instead of reading a prefix.
 const (
 	storedSearchRankComponent = "catalog_search_rank"
 	storedSearchRankColumn    = 1
 	storedSearchRankBackfill  = 2
 	storedSearchRankOrder     = "catalog_search_rank_order"
-	storedSearchRankBatch     = 2000
+	// About 5,000 postings: a title has some 25 (the swap turn, swapBatch).
+	storedSearchRankBatch = 200
 )
 
 func init() {
@@ -61,8 +64,10 @@ func init() {
 	// index (a deferred index), SQLite moves the postings into a table
 	// clustered in that order (rebuildSQLitePostings). Version 2 then drops
 	// what no read uses any more: the band index, and the spelling index on
-	// the word (spellings are removed by the word's signatures since version
-	// 1 of catalog_search_rank on PostgreSQL, and since the move on SQLite).
+	// the word (spellings are removed by the word's signatures: since
+	// version 1 of catalog_search_rank on PostgreSQL, and by a connection's
+	// TEMP trigger on SQLite, sqliteTempSpellingTrigger; the move recreates
+	// the posting triggers without the word delete before this drop).
 	store.RegisterAfter(storedSearchRankOrder, storedLexiconComponent, storedSearchRankComponent)
 	store.Register(storedSearchRankOrder, 1, storedSearchPostingRankIndex)
 	store.RegisterSQLiteChunks(storedSearchRankOrder, 1, rebuildSQLitePostings)
@@ -192,6 +197,10 @@ const (
 	postingsRetired = "catalog_search_postings_retired"
 	postingsBatch   = 5000
 	postingsColumns = "gram,tier,impact,key,kind,year,undated,band"
+	// A retired row leaves the table and three indexes, the key index in
+	// an order unrelated to the rowid's: about a page of log per row. A
+	// thousand rows change about as many entries as a copy chunk.
+	postingsRetireBatch = 1000
 )
 
 func postingsSyncTriggers() string {
@@ -279,17 +288,19 @@ func rebuildSQLitePostings(ctx context.Context, tx *sql.Tx, cursor string) (stri
 			return "", false, err
 		}
 		return "retire", false, nil
-	case cursor == "retire":
+	case cursor == "retire" || strings.HasPrefix(cursor, "retire:"):
+		// Each chunk names the next, so every chunk advances the cursor.
+		done, _ := strconv.ParseInt(strings.TrimPrefix(cursor, "retire:"), 10, 64)
 		ddl, err := sqliteTableSQL(ctx, tx, postingsRetired)
 		if err != nil || ddl == "" {
 			return "", err == nil, err
 		}
-		result, err := tx.ExecContext(ctx, `DELETE FROM `+postingsRetired+` WHERE rowid IN (SELECT rowid FROM `+postingsRetired+` LIMIT ?)`, postingsBatch)
+		result, err := tx.ExecContext(ctx, `DELETE FROM `+postingsRetired+` WHERE rowid IN (SELECT rowid FROM `+postingsRetired+` LIMIT ?)`, postingsRetireBatch)
 		if err != nil {
 			return "", false, err
 		}
 		if n, err := result.RowsAffected(); err != nil || n != 0 {
-			return "retire", false, err
+			return "retire:" + strconv.FormatInt(done+1, 10), false, err
 		}
 		_, err = tx.ExecContext(ctx, `DROP TABLE `+postingsRetired)
 		return "", err == nil, err

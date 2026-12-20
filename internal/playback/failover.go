@@ -232,9 +232,10 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 	ctx = core.WithOnDemandPlay(releasehealth.WithPlayback(ctx), s.addonPlay)
 	ctx = withEpisodeRuntimeReprobe(ctx, m.titleWithEffectiveRuntime(s.title))
 	var reportedMissing sync.Map
+	timelineCtx := ctx
 	ctx = core.WithMissingUsenetCheck(ctx, func(id string, elapsed time.Duration) {
 		if _, reported := reportedMissing.LoadOrStore(id, struct{}{}); !reported {
-			m.recordMissingUsenetCheck(s, elapsed)
+			m.recordMissingUsenetCheck(timelineCtx, s, elapsed)
 		}
 	})
 	if s.caps.Protocol == "vela" && core.ExplicitPlay(ctx) {
@@ -248,7 +249,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		var once sync.Once
 		ctx = core.WithPreferredDebridHoldObserver(ctx, func() {
 			once.Do(func() {
-				m.recordTimeline(s, TimelineEvent{
+				m.recordTimelineContext(timelineCtx, s, TimelineEvent{
 					Kind: "preferred_debrid_hold", Level: "info",
 					Message: "Waited for debrid sources (preferred)",
 				})
@@ -479,7 +480,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 				}
 				next, searchErr := m.nextResolutionTracking(tryCtx, s, &attempted, nil, better[:limit], searchKnownAlternates)
 				if errors.Is(tryCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
-					m.log.Warn("prepared source upgrade exhausted startup budget", "session", s.id, "candidates", limit)
+					m.log.WarnContext(ctx, "prepared source upgrade exhausted startup budget", "session", s.id, "candidates", limit)
 				}
 				cancel()
 				if searchErr == nil && next != nil {
@@ -623,7 +624,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		rt.commitPendingRejections(m.ctx, m, s)
 		s.rememberVelaCandidates(ctx, primary, g.res)
 		if s.offer.SameTier {
-			m.recordTimeline(s, versionCopyTimelineEvent())
+			m.recordTimelineContext(ctx, s, versionCopyTimelineEvent())
 		}
 		s.mu.Lock()
 		s.tried = append(s.tried, tried...)
@@ -704,7 +705,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		} else if fromResume {
 			msg = "Reused remembered release " + timelineReleaseName(res.Release)
 		}
-		m.recordTimeline(s, TimelineEvent{
+		m.recordTimelineContext(ctx, s, TimelineEvent{
 			Kind:    "resolve",
 			Level:   "info",
 			Message: msg,
@@ -934,7 +935,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 					return nil, err
 				}
 				rt.commitPendingRejections(m.ctx, m, s)
-				m.recordTimeline(s, TimelineEvent{
+				m.recordTimelineContext(ctx, s, TimelineEvent{
 					Kind:    "resolve",
 					Level:   "warn",
 					Failing: true,
@@ -1117,8 +1118,8 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		if err == nil && s.offlineOriginal == nil && m.videoOff(s.caps) {
 			if refusal := m.sourceCopyRejection(ctx, g.infoSnapshot(), res, s.caps); refusal != nil {
 				reason := refusal.Error()
-				m.log.Info("trying next candidate", "session", s.id, "release", res.Release.Name, "reason", reason)
-				m.recordTimeline(s, TimelineEvent{
+				m.log.InfoContext(ctx, "trying next candidate", "session", s.id, "release", res.Release.Name, "reason", reason)
+				m.recordTimelineContext(ctx, s, TimelineEvent{
 					Kind:    "candidate",
 					Level:   "info",
 					Message: "Skipped candidate " + timelineReleaseName(res.Release),
@@ -1219,8 +1220,8 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 				} else {
 					m.dropGeneration(g)
 				}
-				m.log.Info("trying next candidate", "session", s.id, "release", res.Release.Name, "reason", reason)
-				m.recordTimeline(s, TimelineEvent{
+				m.log.InfoContext(ctx, "trying next candidate", "session", s.id, "release", res.Release.Name, "reason", reason)
+				m.recordTimelineContext(ctx, s, TimelineEvent{
 					Kind:    "candidate",
 					Level:   "info",
 					Message: "Skipped candidate " + timelineReleaseName(res.Release),
@@ -1255,7 +1256,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		}
 		if ctx.Err() != nil {
 			if !s.exact && playbackAttemptTimedOut(ctx) && m.ctx.Err() == nil {
-				m.log.Warn("release failed to open", "session", s.id, "release", res.Release.Name, "err", err)
+				m.log.WarnContext(ctx, "release failed to open", "session", s.id, "release", res.Release.Name, "err", err)
 				// The attempt deadline firing on this candidate is the event
 				// that remembers it; no wall-clock share of the attempt is
 				// required, so scheduling cannot make the next press repeat
@@ -1334,7 +1335,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		}
 		allUncached = allUncached && errors.Is(err, core.ErrNotCached)
 		if !leadInterrupted && core.SourceRetryAt(err).IsZero() {
-			m.log.Warn("release failed to open", "session", s.id, "release", res.Release.Name, "err", err)
+			m.log.WarnContext(ctx, "release failed to open", "session", s.id, "release", res.Release.Name, "err", err)
 		}
 		var mismatch *runtimeMismatchError
 		if core.SourceRetryAt(err).IsZero() && !leadInterrupted && isSlot && !errors.As(err, &mismatch) && !isPlaybackFileFailure(err) && !errors.Is(err, core.ErrLocalRootOffline) && !errors.Is(err, releasehealth.ErrBlocked) && !errors.Is(err, core.ErrVersionUnavailable) && !errors.Is(err, core.ErrReleaseIdentity) {
@@ -1692,7 +1693,7 @@ func (m *Manager) nextResolutionWithSetAside(ctx context.Context, s *session, tr
 				if ctx.Err() != nil {
 					if errors.Is(ctx.Err(), context.DeadlineExceeded) && m.ctx.Err() == nil {
 						if core.SourceRetryAt(err).IsZero() {
-							m.log.Warn("alternate nzb fetch failed", "session", s.id, "release", alt.Name, "err", err)
+							m.log.WarnContext(ctx, "alternate nzb fetch failed", "session", s.id, "release", alt.Name, "err", err)
 						}
 					}
 					return nil, ctx.Err()
@@ -1700,8 +1701,8 @@ func (m *Manager) nextResolutionWithSetAside(ctx context.Context, s *session, tr
 				fetchCooldown.Add(err)
 				fetchesSettled = fetchesSettled && settledCooldownCandidate(err)
 				if !readAhead && core.SourceRetryAt(err).IsZero() {
-					m.log.Warn("alternate nzb fetch failed", "session", s.id, "release", alt.Name, "err", err)
-					m.recordTimeline(s, TimelineEvent{
+					m.log.WarnContext(ctx, "alternate nzb fetch failed", "session", s.id, "release", alt.Name, "err", err)
+					m.recordTimelineContext(ctx, s, TimelineEvent{
 						Kind:    "candidate",
 						Level:   "warn",
 						Failing: true,
@@ -1729,7 +1730,7 @@ func (m *Manager) nextResolutionWithSetAside(ctx context.Context, s *session, tr
 				continue
 			}
 			if !readAhead {
-				m.recordTimeline(s, TimelineEvent{
+				m.recordTimelineContext(ctx, s, TimelineEvent{
 					Kind:    "resolve",
 					Level:   "info",
 					Message: "Selected alternate " + timelineReleaseName(alt),
@@ -1879,7 +1880,7 @@ func (m *Manager) nextResolutionWithSetAside(ctx context.Context, s *session, tr
 	if !pinned && !strictPin && excludedResolution(exclusions, res) {
 		return nil, fmt.Errorf("%w: resolver returned an excluded release", core.ErrNotAvailable)
 	}
-	m.recordTimeline(s, TimelineEvent{
+	m.recordTimelineContext(ctx, s, TimelineEvent{
 		Kind:    "resolve",
 		Level:   "info",
 		Message: "Resolved " + timelineReleaseName(res.Release),
@@ -2079,7 +2080,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		switch {
 		case readErr == nil:
 			noteStartupAdvance(ctx)
-			m.log.Info("playback opening confirmed before full health check", "session", s.id, "release_ref", logredact.Fingerprint(res.Release.ID))
+			m.log.InfoContext(ctx, "playback opening confirmed before full health check", "session", s.id, "release_ref", logredact.Fingerprint(res.Release.ID))
 		case !requireOpening && errors.Is(readErr, core.ErrNotAvailable) && ctx.Err() == nil:
 			// Play already owns an open source and a matching probe. A
 			// pending optional prefetch (or a source without contextual
@@ -2089,7 +2090,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 			err = fmt.Errorf("read opening: %w", readErr)
 		}
 	}
-	m.log.Debug("playback candidate open", "session", s.id, "release", res.Release.ID, "duration", time.Since(openStarted), "ok", err == nil)
+	m.log.DebugContext(ctx, "playback candidate open", "session", s.id, "release", res.Release.ID, "duration", time.Since(openStarted), "ok", err == nil)
 	m.noteLiveOpen(ctx, s.id, res, time.Since(openStarted), err)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -2104,7 +2105,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		}
 		openErr := fmt.Errorf("open %s: %w", res.Release.Name, err)
 		if ctx.Err() == nil {
-			m.recordTimeline(s, TimelineEvent{
+			m.recordTimelineContext(ctx, s, TimelineEvent{
 				Kind:    "candidate",
 				Level:   "warn",
 				Failing: true,
@@ -2118,7 +2119,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		finish(src.Close())
 		openErr := fmt.Errorf("open %s: empty media file", res.Release.Name)
 		if ctx.Err() == nil {
-			m.recordTimeline(s, TimelineEvent{
+			m.recordTimelineContext(ctx, s, TimelineEvent{
 				Kind:    "candidate",
 				Level:   "warn",
 				Failing: true,
@@ -2149,7 +2150,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 			m.dropGeneration(g)
 			budgetErr := fmt.Errorf("%w: selected file exceeds channel delivery budget", core.ErrNotAvailable)
 			if ctx.Err() == nil {
-				m.recordTimeline(s, TimelineEvent{
+				m.recordTimelineContext(ctx, s, TimelineEvent{
 					Kind:    "candidate",
 					Level:   "warn",
 					Failing: true,
@@ -2174,7 +2175,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 	}
 	if err != nil {
 		if ctx.Err() == nil {
-			m.recordTimeline(s, TimelineEvent{
+			m.recordTimelineContext(ctx, s, TimelineEvent{
 				Kind:    "candidate",
 				Level:   "warn",
 				Failing: true,
@@ -2185,7 +2186,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		return nil, err
 	}
 	if g != nil {
-		m.recordTimeline(s, TimelineEvent{
+		m.recordTimelineContext(ctx, s, TimelineEvent{
 			Kind:    "candidate",
 			Level:   "info",
 			Message: "Opened candidate " + timelineReleaseName(res.Release),
@@ -2444,7 +2445,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		}
 		return nil, perr
 	case perr != nil || info == nil:
-		m.log.Warn("probe failed; using estimated media info", "session", s.id, "release", res.Release.Name, "err", perr)
+		m.log.WarnContext(ctx, "probe failed; using estimated media info", "session", s.id, "release", res.Release.Name, "err", perr)
 		mi = core.CloneMediaInfo(fallback(src.Size()))
 		mi.Estimated = true
 		mi.StreamListIncomplete = true
@@ -2502,7 +2503,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	// failed/incomplete probe cannot supply those identities. Let the bounded
 	// candidate loop try another release, without blacklisting this one.
 	if s.caps.Protocol == "vela" && !knownDisc && (mi.Estimated || mi.Duration <= 0 || !mi.HasPlayableMedia() || len(mi.Streams) == 0) {
-		m.log.Warn("source lacks verified playback facts", "session", s.id, "release", res.Release.Name, "sourceSize", src.Size(), "releaseSize", res.Release.Size, "duration", mi.Duration, "estimated", mi.Estimated, "probeError", perr)
+		m.log.WarnContext(ctx, "source lacks verified playback facts", "session", s.id, "release", res.Release.Name, "sourceSize", src.Size(), "releaseSize", res.Release.Size, "duration", mi.Duration, "estimated", mi.Estimated, "probeError", perr)
 		m.dropGeneration(g)
 		if pinned && perr != nil {
 			return nil, fmt.Errorf("could not read the media tracks: %w", perr)
@@ -2593,7 +2594,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 				if payload, ok := selector.NZBWithoutStream(res.NZB); ok {
 					next := *res
 					next.NZB = payload
-					m.log.Info("trying next file in NZB", "session", s.id, "release", res.Release.Name,
+					m.log.InfoContext(ctx, "trying next file in NZB", "session", s.id, "release", res.Release.Name,
 						"reason", "runtime doesn't match this title", "file", src.Name(), "file_size", src.Size(),
 						"probed", mi.Duration, "catalogue", effTitle.Runtime)
 					resetPlexHeaderProbe(ctx)
@@ -2651,7 +2652,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 				holdRuntimeFallback = true
 			case runtimeDefer:
 				m.dropGeneration(g)
-				m.log.Info("trying next candidate", "session", s.id, "release", res.Release.Name, "reason", "runtime doesn't match this title",
+				m.log.InfoContext(ctx, "trying next candidate", "session", s.id, "release", res.Release.Name, "reason", "runtime doesn't match this title",
 					"file", src.Name(), "file_size", src.Size(),
 					"probed", mi.Duration, "catalogue", effTitle.Runtime)
 				return nil, &runtimeMismatchError{reason: runtimeReason, cause: errRuntimeMismatchDeferred}
@@ -2660,7 +2661,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 				if err := m.rejectRuntimeRelease(ctx, s, runtimeRelease); err != nil {
 					return nil, fmt.Errorf("remember runtime rejection: %w", err)
 				}
-				m.log.Info("trying next candidate", "session", s.id, "release", res.Release.Name, "reason", "runtime doesn't match this title",
+				m.log.InfoContext(ctx, "trying next candidate", "session", s.id, "release", res.Release.Name, "reason", "runtime doesn't match this title",
 					"file", src.Name(), "file_size", src.Size(),
 					"probed", mi.Duration, "catalogue", effTitle.Runtime)
 				return nil, &runtimeMismatchError{reason: runtimeReason, cause: core.ErrReleaseRejected}
@@ -2673,7 +2674,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 			if err := m.rejectRuntimeRelease(ctx, s, runtimeRelease); err != nil {
 				return nil, fmt.Errorf("remember runtime rejection: %w", err)
 			}
-			m.log.Info("trying next candidate", "session", s.id, "release", res.Release.Name, "reason", "runtime doesn't match this title",
+			m.log.InfoContext(ctx, "trying next candidate", "session", s.id, "release", res.Release.Name, "reason", "runtime doesn't match this title",
 				"file", src.Name(), "file_size", src.Size(),
 				"probed", mi.Duration, "catalogue", effTitle.Runtime)
 			return nil, &runtimeMismatchError{reason: runtimeReason, cause: core.ErrReleaseRejected}
@@ -2704,7 +2705,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		m.dropGeneration(g)
 		return nil, err
 	}
-	m.log.Debug("media preparation completed", "session", s.id, "release", res.Release.ID,
+	m.log.DebugContext(ctx, "media preparation completed", "session", s.id, "release", res.Release.ID,
 		"probe", probeDuration, "probeCached", facts != nil, "prober", prober, "estimated", mi.Estimated,
 		"augment", time.Since(augmentStarted))
 	var points []IndexPoint
@@ -2774,7 +2775,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		if !rt.tryStashFallback(g, res, mi.Duration) {
 			m.dropGeneration(g)
 		}
-		m.log.Info("trying next candidate", "session", s.id, "release", res.Release.Name, "reason", "runtime doesn't match this title",
+		m.log.InfoContext(ctx, "trying next candidate", "session", s.id, "release", res.Release.Name, "reason", "runtime doesn't match this title",
 			"file", src.Name(), "file_size", src.Size(),
 			"probed", mi.Duration, "catalogue", effTitle.Runtime)
 		return nil, &runtimeMismatchError{reason: runtimeReason, cause: errRuntimeMismatchDeferred}
@@ -3651,14 +3652,14 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	if fo.hardStall && direct && !s.canRestartDirectPlay() {
 		return cur, nil
 	}
-	refused := m.recordProviderRefusal(s, sourceErr)
+	refused := m.recordProviderRefusal(ctx, s, sourceErr)
 	if !replaceable {
 		if fo.stopOnFailure && !fo.startup && m.trySkipDamagedSegment(ctx, s, cur, at) {
 			return cur, nil
 		}
 		if unreadable {
 			if !deadInput {
-				m.recordTimeline(s, TimelineEvent{
+				m.recordTimelineContext(ctx, s, TimelineEvent{
 					Kind:    "error",
 					Level:   "error",
 					Failing: true,
@@ -3689,7 +3690,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		if fo.down {
 			failMsg = "Adapting down from " + timelineReleaseName(cur.res.Release)
 		}
-		m.recordTimeline(s, TimelineEvent{
+		m.recordTimelineContext(ctx, s, TimelineEvent{
 			Kind:    "failover",
 			Level:   "warn",
 			Failing: true,
@@ -4321,7 +4322,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 				log.Debug("failover found no working release", "err", lastErr)
 			} else if !fo.startup && !deadInput && core.SourceRetryAt(lastErr).IsZero() {
 				log.Error("failover found no working release", "err", lastErr)
-				m.recordTimeline(s, TimelineEvent{
+				m.recordTimelineContext(ctx, s, TimelineEvent{
 					Kind:    "failover",
 					Level:   "warn",
 					Failing: true,
@@ -4503,7 +4504,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		failedID := g.releaseID()
 		if isPlaybackFileFailure(err) {
 			m.rememberFileFailure(g, err)
-			m.recordTimeline(s, TimelineEvent{
+			m.recordTimelineContext(ctx, s, TimelineEvent{
 				Kind: "candidate", Level: "warn", Failing: true,
 				Message: "Candidate failed: " + timelineReleaseName(g.res.Release), Detail: OwnerError(err),
 			})
@@ -4601,7 +4602,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	s.resetSpeed(m.now(), m.opts.SpeedGrace)
 
 	if fo.down {
-		m.recordTimeline(s, TimelineEvent{
+		m.recordTimelineContext(ctx, s, TimelineEvent{
 			Kind:    "quality",
 			Level:   "warn",
 			Failing: true,
@@ -4619,7 +4620,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 				detail = "switching to remux"
 			}
 		}
-		m.recordTimeline(s, TimelineEvent{
+		m.recordTimelineContext(ctx, s, TimelineEvent{
 			Kind:    "failover",
 			Level:   "info",
 			Message: "Switched to " + timelineReleaseName(g.res.Release),

@@ -2147,14 +2147,14 @@ func (s *Server) awaitSource(ctx context.Context, r *http.Request, pr *Request, 
 	}
 	if err != nil {
 		s.reportPlaybackFailure(ctx, pr, &p, t, err)
-		s.log.Debug("Plex source wait failed", "key", p.key, "session", p.sessionID, "endpoint", endpoint, "duration", time.Since(start), "err", err)
+		s.log.DebugContext(ctx, "Plex source wait failed", "key", p.key, "session", p.sessionID, "endpoint", endpoint, "duration", time.Since(start), "err", err)
 		if p.refuseConversion {
 			err = frontend.WithoutPlaybackConversion(err)
 		}
 		return ctx, t, err
 	}
 	if source != nil {
-		s.log.Debug("Plex source ready", "key", p.key, "session", p.sessionID, "endpoint", endpoint, "source", source.ID, "duration", time.Since(start))
+		s.log.DebugContext(ctx, "Plex source ready", "key", p.key, "session", p.sessionID, "endpoint", endpoint, "source", source.ID, "duration", time.Since(start))
 	}
 	if tracksGeneration && t.Type == frontend.TypeMovie && t.Key == p.key {
 		ctx = context.WithValue(ctx, decisionTitleKey{}, decisionTitleSnapshot{title: *t, generation: generation})
@@ -2352,7 +2352,7 @@ func (s *Server) decisionContainer(ctx context.Context, pr *Request, t *frontend
 	chosen := s.decisionMedia(t, ps, shown, p, pr.User, md.LibrarySectionTitle)
 	for _, track := range chosen.Part[0].Stream {
 		if track.StreamType == 3 && streamSelected(track) {
-			s.log.Debug("Plex subtitle delivery", "key", p.key, "client", pr.ClientID, "session", p.sessionID,
+			s.log.DebugContext(ctx, "Plex subtitle delivery", "key", p.key, "client", pr.ClientID, "session", p.sessionID,
 				"streamID", track.ID, "decision", track.Decision, "location", track.Location,
 				"container", shown.Container, "protocol", p.protocol, "clientRequest", p.subtitles)
 			break

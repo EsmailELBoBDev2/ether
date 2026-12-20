@@ -247,7 +247,7 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 			failed = append(failed, r.alt.ID)
 			lastErr = r.err
 			if swap && r.fetch && core.SourceRetryAt(r.err).IsZero() {
-				m.recordTimeline(s, TimelineEvent{
+				m.recordTimelineContext(ctx, s, TimelineEvent{
 					Kind:    "candidate",
 					Level:   "warn",
 					Failing: true,
@@ -260,9 +260,9 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 				stage = "failover"
 			}
 			if isNeedsEncodingRejection(r.err) {
-				m.log.Debug("alternate candidate requires video encoding", "stage", stage, "session", s.id, "release", r.alt.Name, "err", r.err)
+				m.log.DebugContext(ctx, "alternate candidate requires video encoding", "stage", stage, "session", s.id, "release", r.alt.Name, "err", r.err)
 			} else if core.SourceRetryAt(r.err).IsZero() {
-				m.log.Warn("alternate candidate failed", "stage", stage, "session", s.id, "release", r.alt.Name, "err", r.err)
+				m.log.WarnContext(ctx, "alternate candidate failed", "stage", stage, "session", s.id, "release", r.alt.Name, "err", r.err)
 			}
 		}
 		for running < width && budget.available() && s.canRaceFallback(cands, next, running) && (held == nil || (s.compareFallbackQuality(held.res.Release, cands[next]) == 0 && m.attemptAllowed(next))) {
@@ -484,8 +484,8 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 			if m.videoOff(s.caps) {
 				if refusal := m.sourceCopyRejection(rctx, g.infoSnapshot(), g.res, s.caps); refusal != nil {
 					reason := refusal.Error()
-					m.log.Info("trying next candidate", "session", s.id, "release", res.Release.Name, "reason", reason)
-					m.recordTimeline(s, TimelineEvent{
+					m.log.InfoContext(openCtx, "trying next candidate", "session", s.id, "release", res.Release.Name, "reason", reason)
+					m.recordTimelineContext(openCtx, s, TimelineEvent{
 						Kind:    "candidate",
 						Level:   "info",
 						Message: "Skipped candidate " + timelineReleaseName(res.Release),
@@ -565,8 +565,8 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 				if r.burned {
 					reason = "burned-in subtitles detected"
 				}
-				m.log.Info("trying next candidate", "session", s.id, "release", r.alt.Name, "reason", reason)
-				m.recordTimeline(s, TimelineEvent{
+				m.log.InfoContext(openCtx, "trying next candidate", "session", s.id, "release", r.alt.Name, "reason", reason)
+				m.recordTimelineContext(openCtx, s, TimelineEvent{
 					Kind:    "candidate",
 					Level:   "info",
 					Message: "Skipped candidate " + timelineReleaseName(r.alt),
@@ -649,8 +649,8 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 		if !core.SourceRetryAt(r.err).IsZero() {
 			// The account transition already records this refusal.
 		} else if r.fetch {
-			m.log.Warn("alternate nzb fetch failed", "session", s.id, "release", r.alt.Name, "err", r.err)
-			m.recordTimeline(s, TimelineEvent{
+			m.log.WarnContext(openCtx, "alternate nzb fetch failed", "session", s.id, "release", r.alt.Name, "err", r.err)
+			m.recordTimelineContext(openCtx, s, TimelineEvent{
 				Kind:    "candidate",
 				Level:   "warn",
 				Failing: true,
@@ -658,7 +658,7 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 				Detail:  OwnerError(r.err),
 			})
 		} else {
-			m.log.Warn("release failed to open", "session", s.id, "release", r.alt.Name, "err", r.err)
+			m.log.WarnContext(openCtx, "release failed to open", "session", s.id, "release", r.alt.Name, "err", r.err)
 		}
 		for running < width && canRace(cands, next, running) && openCtx.Err() == nil {
 			launch()

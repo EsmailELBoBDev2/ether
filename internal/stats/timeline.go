@@ -16,6 +16,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/logredact"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -88,13 +89,30 @@ type TimelineWrite struct {
 	Level   string // "debug", "info", "warn", "error"
 	Message string
 	Detail  string
+
+	attribution context.Context
 }
 
 type timelineCmd struct {
-	write     *TimelineWrite
-	aliasFrom string
-	aliasInto string
-	flush     chan struct{}
+	write            *TimelineWrite
+	aliasFrom        string
+	aliasInto        string
+	aliasAttribution context.Context
+	flush            chan struct{}
+}
+
+// Capture on the producer, before a long-lived writer or another request
+// flushes this entry. Keep accounting values without holding the request.
+func captureTimelineAttribution(ctx context.Context) context.Context {
+	base := perftrace.WithOrigin(context.Background(), perftrace.Origin(ctx))
+	return store.CarryQueryStats(base, ctx)
+}
+
+func timelineStatementContext(ctx, attribution context.Context) context.Context {
+	if attribution == nil {
+		return ctx
+	}
+	return store.CarryQueryStats(perftrace.WithOrigin(ctx, perftrace.Origin(attribution)), attribution)
 }
 
 func clampTimelineText(s string) string {
@@ -329,7 +347,7 @@ func appendBoundedPending(buf []TimelineWrite, ws ...TimelineWrite) []TimelineWr
 	return buf
 }
 
-func (k *SessionLogSink) ingestLog(at time.Time, rawSession string, level slog.Level, msg, detail string) {
+func (k *SessionLogSink) ingestLog(ctx context.Context, at time.Time, rawSession string, level slog.Level, msg, detail string) {
 	playID := k.resolveID(rawSession)
 	if playID == "" {
 		return
@@ -357,6 +375,7 @@ func (k *SessionLogSink) ingestLog(at time.Time, rawSession string, level slog.L
 	if entry.Message == "" {
 		return
 	}
+	entry.attribution = captureTimelineAttribution(ctx)
 
 	var toSend []TimelineWrite
 	k.mu.Lock()
@@ -424,7 +443,7 @@ func (h *sessionLogHandler) Handle(ctx context.Context, r slog.Record) error {
 			parts = appendFormattedAttr(parts, h.group, a)
 			return true
 		})
-		h.sink.ingestLog(r.Time, session, r.Level, r.Message, strings.Join(parts, " · "))
+		h.sink.ingestLog(ctx, r.Time, session, r.Level, r.Message, strings.Join(parts, " · "))
 	}
 	if h.next != nil && h.next.Enabled(ctx, r.Level) {
 		return h.next.Handle(ctx, r)
@@ -568,17 +587,18 @@ func (s *Service) ObserveTimeline(ev playback.TimelineEvent) {
 		return
 	}
 	s.enqueueTimelineWrite(TimelineWrite{
-		PlayID:  playID,
-		At:      at,
-		Type:    "event",
-		Kind:    strings.TrimSpace(ev.Kind),
-		Level:   normalizeTimelineLevel(ev.Level),
-		Message: msg,
-		Detail:  clampTimelineText(ev.Detail),
+		PlayID:      playID,
+		At:          at,
+		Type:        "event",
+		Kind:        strings.TrimSpace(ev.Kind),
+		Level:       normalizeTimelineLevel(ev.Level),
+		Message:     msg,
+		Detail:      clampTimelineText(ev.Detail),
+		attribution: captureTimelineAttribution(ev.Context),
 	})
 }
 
-func (s *Service) aliasTimelineSession(from, into string) {
+func (s *Service) aliasTimelineSession(ctx context.Context, from, into string) {
 	if from == "" || into == "" || from == into {
 		return
 	}
@@ -588,7 +608,7 @@ func (s *Service) aliasTimelineSession(from, into string) {
 	if sink != nil {
 		sink.AliasSession(from, into)
 	}
-	s.enqueueTimeline(timelineCmd{aliasFrom: from, aliasInto: into})
+	s.enqueueTimeline(timelineCmd{aliasFrom: from, aliasInto: into, aliasAttribution: captureTimelineAttribution(ctx)})
 }
 
 func (s *Service) enqueueTimelineWrite(w TimelineWrite) {
@@ -601,19 +621,22 @@ func (s *Service) enqueueTimelineWrite(w TimelineWrite) {
 	s.enqueueTimeline(timelineCmd{write: &w})
 }
 
+func (s *Service) startTimelineWriter() {
+	// Start with the service so the worker has no request ancestry of its own.
+	s.timelineCh = make(chan timelineCmd, timelineQueueSize)
+	s.timelineDone = make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	s.timelineCancel = cancel
+	go s.runTimelineWriter(ctx)
+}
+
 func (s *Service) enqueueTimeline(cmd timelineCmd) {
 	s.timelineMu.Lock()
 	defer s.timelineMu.Unlock()
 	if s.timelineClosed {
 		return
 	}
-	if s.timelineCh == nil {
-		s.timelineCh = make(chan timelineCmd, timelineQueueSize)
-		s.timelineDone = make(chan struct{})
-		ctx, cancel := context.WithCancel(context.Background())
-		s.timelineCancel = cancel
-		go s.runTimelineWriter(ctx)
-	}
+	s.timelineActive = true
 	select {
 	case s.timelineCh <- cmd:
 	default:
@@ -638,6 +661,10 @@ func (s *Service) FlushTimeline(ctx context.Context) error {
 	defer tick.Stop()
 	for {
 		s.timelineMu.Lock()
+		if !s.timelineActive {
+			s.timelineMu.Unlock()
+			return nil
+		}
 		done := s.timelineDone
 		ch := s.timelineCh
 		if s.timelineClosed {
@@ -761,7 +788,7 @@ func (s *Service) runTimelineWriter(ctx context.Context) {
 						}
 					}
 				}
-				err := store.RetryWrite(ctx, time.Second, func(attempt context.Context) error {
+				err := store.RetryWrite(timelineStatementContext(ctx, cmd.aliasAttribution), time.Second, func(attempt context.Context) error {
 					err := s.rekeyTimelineRows(attempt, from, into, seqByPlay)
 					if err != nil {
 						delete(seqByPlay, from)
@@ -857,13 +884,19 @@ func (s *Service) insertTimelineRow(
 }
 
 func (s *Service) writeTimelineBatch(ctx context.Context, batch []TimelineWrite, seqByPlay map[string]int64, canonical func(string) string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	// The first entry opens the shared transaction. Each statement belongs
+	// to the entry that drives it, including retention for that play.
+	tx, err := s.db.BeginTx(timelineStatementContext(ctx, batch[0].attribution), nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	touched := make(map[string]int64)
+	type timelineTail struct {
+		seq int64
+		ctx context.Context
+	}
+	touched := make(map[string]timelineTail)
 	for _, w := range batch {
 		playID := canonical(w.PlayID)
 		if playID == "" {
@@ -873,17 +906,18 @@ func (s *Service) writeTimelineBatch(ctx context.Context, batch []TimelineWrite,
 		if entryType != "event" && entryType != "log" {
 			entryType = "event"
 		}
-		cur, err := s.insertTimelineRow(ctx, tx, seqByPlay, playID, w.At.UnixMilli(), entryType, w.Kind, normalizeTimelineLevel(w.Level), clampTimelineText(w.Message), clampTimelineText(w.Detail))
+		entryCtx := timelineStatementContext(ctx, w.attribution)
+		cur, err := s.insertTimelineRow(entryCtx, tx, seqByPlay, playID, w.At.UnixMilli(), entryType, w.Kind, normalizeTimelineLevel(w.Level), clampTimelineText(w.Message), clampTimelineText(w.Detail))
 		if err != nil {
 			return err
 		}
-		touched[playID] = cur
+		touched[playID] = timelineTail{seq: cur, ctx: entryCtx}
 	}
-	for playID, maxSeq := range touched {
-		if maxSeq > TimelineCap {
-			if _, err := tx.ExecContext(ctx,
+	for playID, tail := range touched {
+		if tail.seq > TimelineCap {
+			if _, err := tx.ExecContext(tail.ctx,
 				`DELETE FROM stats_play_timeline WHERE play_id=? AND seq>? AND seq<=?`,
-				playID, timelineKeepHead, maxSeq-timelineKeepTail,
+				playID, timelineKeepHead, tail.seq-timelineKeepTail,
 			); err != nil {
 				return err
 			}

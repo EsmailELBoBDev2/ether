@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,94 @@ import (
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/store"
 )
+
+func TestTimelineKeepsCallerAccountingThroughCoalescing(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.OpenMemory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := time.Date(2026, 11, 18, 1, 0, 0, 0, time.UTC)
+	svc := New(db, Options{Now: func() time.Time { return now }})
+	defer svc.Close(ctx)
+
+	sink := NewSessionLogSink()
+	svc.AttachLogSink(sink)
+	logger := slog.New(sink.Wrap(slog.NewTextHandler(io.Discard, nil)))
+	first := core.PlaySession{ID: "first", UserID: 9, ClientID: "shield", Key: 3003, StartedAt: now.Add(-2 * time.Second), BytesServed: 2 << 20}
+	if err := svc.Record(ctx, &first, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	second := first
+	second.ID, second.StartedAt = "second", now
+
+	eventCtx, cancelEvent := context.WithCancel(ctx)
+	eventCtx, eventStats := store.WithQueryStats(eventCtx)
+	cancelEvent()
+	svc.ObserveTimeline(playback.TimelineEvent{
+		Context: eventCtx, SessionID: second.ID, Kind: "quality", Message: "Switched quality",
+	})
+	debugCtx, cancelDebug := context.WithCancel(ctx)
+	debugCtx, debugStats := store.WithQueryStats(debugCtx)
+	logger.With("session", second.ID).DebugContext(debugCtx, "Opened replacement source")
+	cancelDebug()
+
+	// A failing destination promotes the replacement's buffered debug record
+	// during aliasing. Its insert still belongs to the original logger.
+	warnCtx, warnStats := store.WithQueryStats(ctx)
+	logger.WarnContext(warnCtx, "Source stalled", "session", first.ID)
+	aliasCtx, cancelAlias := context.WithCancel(ctx)
+	aliasCtx, aliasStats := store.WithQueryStats(aliasCtx)
+	err = svc.Record(aliasCtx, &second, true, "")
+	cancelAlias()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	flushCtx, flushStats := store.WithQueryStats(ctx)
+	if err := svc.FlushTimeline(flushCtx); err != nil {
+		t.Fatal(err)
+	}
+	count := func(stats *store.QueryStats, prefix string) int64 {
+		var n int64
+		for _, stmt := range stats.Statements() {
+			if strings.HasPrefix(stmt.SQL, prefix) && strings.Contains(stmt.SQL, "stats_play_timeline") {
+				n += stmt.Count
+			}
+		}
+		return n
+	}
+	for _, caller := range []struct {
+		name  string
+		stats *store.QueryStats
+	}{
+		{"event", eventStats}, {"buffered debug", debugStats}, {"warning", warnStats}, {"alias", aliasStats},
+	} {
+		if n := count(caller.stats, "INSERT INTO"); n != 1 {
+			t.Errorf("%s: timeline inserts = %d, want 1", caller.name, n)
+		}
+	}
+	if n := count(eventStats, "SELECT CAST(COALESCE(MAX(seq)"); n != 1 {
+		t.Errorf("event: timeline sequence reads = %d, want 1", n)
+	}
+	if reads, deletes := count(aliasStats, "SELECT at_ms"), count(aliasStats, "DELETE FROM"); reads != 1 || deletes != 1 {
+		t.Errorf("alias: timeline rekey reads = %d, deletes = %d, want 1 each", reads, deletes)
+	}
+	if n := flushStats.Queries(); n != 0 {
+		t.Errorf("flush: queries = %d, want 0", n)
+	}
+	var canonical, orphaned int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM stats_play_timeline WHERE play_id=?`, first.ID).Scan(&canonical); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM stats_play_timeline WHERE play_id=?`, second.ID).Scan(&orphaned); err != nil {
+		t.Fatal(err)
+	}
+	if canonical != 3 || orphaned != 0 {
+		t.Fatalf("timeline rows after coalescing = %d canonical, %d orphaned, want 3 and 0", canonical, orphaned)
+	}
+}
 
 func TestPlayTimelineCaptureCapRetentionAndEmptyState(t *testing.T) {
 	ctx := context.Background()

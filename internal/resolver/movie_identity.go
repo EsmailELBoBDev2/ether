@@ -18,7 +18,16 @@ func (s *Service) MovieReleaseTitleConflicts(ctx context.Context, t *core.Title,
 	if t == nil || t.Type != core.TypeMovie {
 		return false
 	}
-	check := s.movieTitleCheck(ctx, t, searchRequestFor(t))
+	req := searchRequestFor(t)
+	if rel.Info.Title == "" {
+		rel.Info = releaseparse.Parse(rel.Name)
+	}
+	keep := core.KeepWork(ctx)
+	rel = s.applyVerifiedTitleIDsFor(keep, rel, t, req)
+	if s.checkReleaseIdentity(keep, rel, t, req, false, nil).reason != "" {
+		return true
+	}
+	check := s.movieTitleCheck(ctx, t, req)
 	return check != nil && check(rel)
 }
 

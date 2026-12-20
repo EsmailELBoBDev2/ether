@@ -5501,14 +5501,13 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 			}
 		}
 	}
-	canRecoverTitle := !mapped && titleMismatchRecoverable(rel.Info.Title, t, sreq)
 	matchesTitle := releaseparse.TitleMatches
 	if isEpisode {
 		matchesTitle = func(info core.ReleaseInfo, want string) bool {
 			return releaseparse.EpisodeSeriesMatches(info.Title, want)
 		}
 	}
-	titleOK := entryMatch || (addonEpisode && releaseparse.SeriesTitleUnknown(rel.Info.Title)) || (metadataMatch && canRecoverTitle) || miniseriesPart > 0 || (!mapped && (matchesTitle(rel.Info, wantTitle) ||
+	titleOK := entryMatch || (addonEpisode && releaseparse.SeriesTitleUnknown(rel.Info.Title)) || (metadataMatch && !mapped && titleMismatchRecoverable(rel.Info.Title, t, sreq)) || miniseriesPart > 0 || (!mapped && (matchesTitle(rel.Info, wantTitle) ||
 		(sreq.OriginalTitle != "" && matchesTitle(rel.Info, sreq.OriginalTitle)) ||
 		(!isEpisode && t.OriginalTitle != "" && matchesTitle(rel.Info, t.OriginalTitle)) ||
 		(isEpisode && t.ShowOriginalTitle != "" && matchesTitle(rel.Info, t.ShowOriginalTitle)) ||
@@ -5554,15 +5553,17 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 	if titleOK && !idMatch && releaseparse.SeriesRegionConflicts(rel.Info.Title, wantTitle, t.Countries) {
 		titleOK = false
 	}
-	if !titleOK && !(idMatch && canRecoverTitle) {
+	if !titleOK {
 		obf := releaseparse.IsObfuscated(rel.Info.Title)
-		if obf && !releaseparse.HasUsableInfo(rel.Info) {
-			return "obfuscated, no usable info"
+		// Reported IDs can identify an opaque movie release, but cannot
+		// override a readable name. Verify a new movie alias independently.
+		usable := !obf || releaseparse.HasUsableInfo(rel.Info)
+		if !(idMatch && !mapped && (isEpisode || (obf && usable)) && titleMismatchRecoverable(rel.Info.Title, t, sreq)) {
+			if !usable {
+				return "obfuscated, no usable info"
+			}
+			return formatTitleMismatch(rel.Info.Title, expectedTitlesFor(t, sreq))
 		}
-		// Querying by ID does not prove that the indexer honored it.
-		// Independent metadata or reported identifiers are needed to
-		// establish an otherwise alternate title's identity.
-		return formatTitleMismatch(rel.Info.Title, expectedTitlesFor(t, sreq))
 	}
 	if isEpisode {
 		releaseYear := episodeSeriesYearFor(rel, t, sreq)

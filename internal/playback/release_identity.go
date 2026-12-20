@@ -298,7 +298,7 @@ func (m *Manager) releaseIdentityRejection(ctx context.Context, rel core.Release
 		if checker, ok := m.deps.Resolver.(interface {
 			MovieReleaseTitleConflicts(context.Context, *core.Title, core.Release) bool
 		}); ok && checker.MovieReleaseTitleConflicts(ctx, title, rel) {
-			return "name_matches_another_movie"
+			return "movie_title_mismatch"
 		}
 	}
 	if title.Type != core.TypeEpisode {

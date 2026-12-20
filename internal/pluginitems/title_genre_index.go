@@ -105,8 +105,8 @@ END;`)
 			return cursor, false, err
 		}
 		var last sql.NullInt64
-		if err := tx.QueryRowContext(ctx, "SELECT MAX(rowid) FROM (SELECT rowid FROM plugin_title_genres WHERE rowid>? ORDER BY rowid LIMIT 4096)",
-			after).Scan(&last); err != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT MAX(rowid) FROM (SELECT rowid FROM plugin_title_genres WHERE rowid>? ORDER BY rowid LIMIT ?)",
+			after, store.ChunkRows(ctx, 4096)).Scan(&last); err != nil {
 			return cursor, false, err
 		}
 		if !last.Valid {
@@ -283,8 +283,8 @@ DROP TABLE IF EXISTS plugin_projected_text_written;`)
 	var last sql.NullInt64
 	if err := tx.QueryRowContext(ctx, `
 SELECT MAX(seq) FROM (
- SELECT seq FROM plugin_items WHERE seq>? ORDER BY seq LIMIT 512 FOR SHARE
-) batch`, after).Scan(&last); err != nil {
+ SELECT seq FROM plugin_items WHERE seq>? ORDER BY seq LIMIT ? FOR SHARE
+) batch`, after, store.ChunkRows(ctx, 512)).Scan(&last); err != nil {
 		return cursor, false, err
 	}
 	if !last.Valid {

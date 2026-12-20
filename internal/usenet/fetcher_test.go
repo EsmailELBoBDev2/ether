@@ -529,19 +529,44 @@ func TestCorruptArticleFallsThrough(t *testing.T) {
 func TestReconnectAfterServerDrop(t *testing.T) {
 	s := nntptest.Start(t, nntptest.Options{})
 	addSeg(t, s, "a@x", []byte("alpha"))
-	f := newFetcher(t, []config.UsenetProvider{s.Provider("p", 4)}, Options{})
+	f := newFetcher(t, []config.UsenetProvider{s.Provider("p", 4)}, Options{
+		Retries: -1, KeepAlive: -1, IdleTimeout: time.Hour,
+	})
 	// Explicitly warm several sockets: duplicate BODY requests now coalesce.
 	if err := f.Warm(context.Background(), 4); err != nil {
 		t.Fatal(err)
 	}
+	before := statsFor(f, "p")
+	if before.IdleConnections != 4 || before.LiveConnections != 4 || before.Dials != 4 {
+		t.Fatalf("warm: %+v", before)
+	}
+	p := f.pools[0]
+	p.mu.Lock()
+	idle := append([]*Conn(nil), p.idle...)
+	p.mu.Unlock()
 	s.DropConnections()
-	time.Sleep(20 * time.Millisecond)
+	// Wait for each peer close on the transport without retiring the socket
+	// in the pool. This guarantees the stale siblings can be identified.
+	deadline := time.Now().Add(5 * time.Second)
+	for _, c := range idle {
+		wire := c.wireConn.Conn
+		if err := wire.SetReadDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+		var b [1]byte
+		if n, err := wire.Read(b[:]); n != 0 || !errors.Is(err, io.EOF) {
+			t.Fatalf("waiting for peer close: read %d bytes, err = %v", n, err)
+		}
+		if err := wire.SetReadDeadline(time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	got, err := f.Body(context.Background(), "a@x", nil, core.PriorityLive)
 	if err != nil || string(got) != "alpha" {
-		t.Fatalf("after drop: %v", err)
+		t.Fatalf("after drop: %q, %v", got, err)
 	}
 	st := statsFor(f, "p")
-	if st.LiveConnections != 1 || st.State != StateOK {
+	if st.LiveConnections != 1 || st.IdleConnections != 1 || st.State != StateOK || st.Dials != before.Dials+1 {
 		t.Fatalf("stale idle connections not discarded: %+v", st)
 	}
 }

@@ -115,15 +115,10 @@ CREATE TABLE problem_counts (id INTEGER PRIMARY KEY, open_count BIGINT NOT NULL,
 INSERT INTO problem_counts(id,open_count,resolved_count)
 SELECT 1, COUNT(CASE WHEN status='open' THEN 1 END), COUNT(CASE WHEN status<>'open' THEN 1 END) FROM problems;
 `)
-	// Move legacy one-off pauses to history while retaining their reference and timeline.
-	store.Register("problems", 6, `
-UPDATE problems SET status='resolved', resolved_by='observed', resolved_at=last_seen
-WHERE status='open' AND type IN ('provider.throttled', 'indexer.rate_limited')
-AND occurrences=1 AND affected NOT LIKE '%"plays"%';
-UPDATE problem_counts SET
- open_count=(SELECT COUNT(*) FROM problems WHERE status='open'),
- resolved_count=(SELECT COUNT(*) FROM problems WHERE status<>'open') WHERE id=1;
-`)
+	// Move legacy one-off pauses to history while retaining their reference
+	// and timeline: after the server listens, a range of problems at a time.
+	store.Register("problems", 6, store.BackfillPending(legacyPausesBackfill))
+	store.RegisterBackfill(legacyPausesBackfill, "problems", 6, resolveLegacyPauses, resolveLegacyPauses)
 	store.Register("problems", 7, `
 CREATE INDEX problems_type_listing ON problems(status, type, last_seen, id);
 CREATE INDEX problems_severity_listing ON problems(status, severity, last_seen, id);
@@ -903,4 +898,32 @@ func clip(s string, n int) string {
 func escapeLike(s string) string {
 	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 	return r.Replace(s)
+}
+
+const legacyPausesBackfill = "problems_legacy_pauses_backfill"
+
+// resolveLegacyPauses resolves the legacy one-off pauses of the next range
+// of problems and moves them from the open count to the resolved one, as a
+// resolution does.
+func resolveLegacyPauses(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+	r, err := store.NextKeyRange(ctx, tx, "problems", "", "id", cursor, 2000)
+	if err != nil {
+		return "", false, err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE problems SET status='resolved', resolved_by='observed', resolved_at=last_seen
+WHERE status='open' AND type IN ('provider.throttled', 'indexer.rate_limited')
+AND occurrences=1 AND affected NOT LIKE '%"plays"%' AND `+r.Where, r.Args...)
+	if err != nil {
+		return "", false, err
+	}
+	resolved, err := result.RowsAffected()
+	if err != nil {
+		return "", false, err
+	}
+	if resolved != 0 {
+		if _, err := tx.ExecContext(ctx, `UPDATE problem_counts SET open_count=open_count-?,resolved_count=resolved_count+? WHERE id=1`, resolved, resolved); err != nil {
+			return "", false, err
+		}
+	}
+	return r.Next, r.Last, nil
 }

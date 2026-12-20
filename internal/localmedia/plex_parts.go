@@ -392,3 +392,87 @@ func bulkPublishCatalogueParts(ctx context.Context, tx *sql.Tx) error {
 	_, err := tx.ExecContext(ctx, q)
 	return err
 }
+
+// On SQLite the Parts of a title that local files match are published at
+// commit (store.SQLiteKeyWork) for the titles the catalog_titles triggers
+// queue. As trigger bodies the eight-way match against local files put 66
+// KiB into every title upsert, and ran for every title inserted, in a
+// catalogue with no local file at all. Titles queue only while some local
+// file has a release.
+const localPartsTitleQueue = "local_plex_parts_title_pending"
+
+var localPartsTitleWork = store.SQLiteKeyWork{
+	Name:    "local file Parts",
+	Queue:   localPartsTitleQueue,
+	Columns: []string{"key"},
+	Tables:  []string{"catalog_titles"},
+	Apply:   applyLocalPartsTitles,
+}
+
+// The match runs a key at a time, as the trigger did: SQLite pushes a key
+// into each of the view's eight arms, so each reads the files of that one
+// title by index, but it does not push a list of keys there, and the view
+// would read every local file.
+var (
+	sqliteLocalPartsNext = `SELECT q.id,q.key FROM ` + store.SQLiteKeyQueued(localPartsTitleQueue) + ` q
+		WHERE q.id>?1 AND q.id<=?2 ORDER BY q.id LIMIT 1`
+	sqliteLocalPartsTitleApply = []string{sqliteLocalPartsTitle("rating_key"), sqliteLocalPartsTitle("identity_key")}
+)
+
+// sqliteLocalPartsTitle publishes the Parts whose target (an episode, a
+// movie) or identity (a series, a movie) is the key: one statement each,
+// so that each arm reads the title by key and its files by index.
+func sqliteLocalPartsTitle(column string) string {
+	return `INSERT INTO plex_release_parts(rating_key,release_id)
+		SELECT t.rating_key, r.release_id FROM local_file_plex_targets t
+		JOIN local_file_plex_releases r ON r.file_id=t.file_id WHERE t.` + column + `=?1
+		ON CONFLICT(rating_key,release_id) DO NOTHING`
+}
+
+func applyLocalPartsTitles(ctx context.Context, conn store.SQLiteWorkConn, high int64) error {
+	var next [2]int64
+	for id := int64(0); ; id = next[0] {
+		found, err := conn.Ints(ctx, sqliteLocalPartsNext, next[:], id, high)
+		if err != nil || !found {
+			return err
+		}
+		for _, statement := range sqliteLocalPartsTitleApply {
+			if _, err := conn.Exec(ctx, statement, next[1]); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func init() {
+	const component = "localmedia_plex_parts"
+	// Version 4 moves the catalog_titles triggers to commit-time work on
+	// SQLite (localPartsTitleWork). DDL only. (Version 3 is PostgreSQL's
+	// title publication, queue/042-pg-tier-migration.)
+	store.Register(component, 4, "")
+	store.RegisterSQLiteApply(component, 4, func(ctx context.Context, tx *sql.Tx) error {
+		// The queue always exists: the startup repair reads it.
+		if _, err := tx.ExecContext(ctx, localPartsTitleWork.Schema()); err != nil {
+			return err
+		}
+		var installed bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='local_plex_parts_title_insert')`).Scan(&installed); err != nil || !installed {
+			return err
+		}
+		const released = "EXISTS (SELECT 1 FROM local_file_plex_releases)"
+		_, err := tx.ExecContext(ctx, `
+DROP TRIGGER local_plex_parts_title_insert;
+DROP TRIGGER local_plex_parts_title_update;
+CREATE TRIGGER local_plex_parts_title_insert AFTER INSERT ON catalog_titles WHEN `+released+`
+ BEGIN `+localPartsTitleWork.Enqueue("NEW.key")+` END;
+CREATE TRIGGER local_plex_parts_title_update AFTER UPDATE OF tmdb_id,imdb,tvdb,show_key,season,episode,type ON catalog_titles
+ WHEN (OLD.tmdb_id<>NEW.tmdb_id OR OLD.imdb<>NEW.imdb OR OLD.tvdb<>NEW.tvdb OR OLD.show_key<>NEW.show_key
+  OR OLD.season<>NEW.season OR OLD.episode<>NEW.episode OR OLD.type<>NEW.type) AND `+released+`
+ BEGIN `+localPartsTitleWork.Enqueue("NEW.key")+` END;`)
+		return err
+	})
+	pending, repair := store.SQLiteKeyWorkRepair(localPartsTitleWork)
+	store.RegisterSQLiteRepair(component, 4, pending, repair)
+	store.RegisterLocalTable(localPartsTitleQueue)
+	localPartsTitleWork.Register()
+}

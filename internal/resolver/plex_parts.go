@@ -12,6 +12,14 @@ import (
 // Live and complete indexer answers publish their exact, normalized IDs
 // before exposing the answer to detail readers. Availability observation is
 // asynchronous and intentionally skips some otherwise selectable releases.
+//
+// A viewer is waiting on this: the answer's releases stay out of the search
+// cache, and so out of pre-play metadata, until it succeeds (#1730). Most
+// answers repeat releases that are already published, so it reads first and
+// takes the writer only for the new ones. That write is a foreground writer:
+// it goes ahead of background chunks at the write gate and keeps its place
+// in the queue for up to partsPublishWait instead of failing at the gate's
+// busy wait.
 func (s *Service) publishSearchParts(key core.RatingKey, results []core.Release) bool {
 	if s.db == nil || !key.Valid() || len(results) == 0 {
 		return true
@@ -22,14 +30,24 @@ func (s *Service) publishSearchParts(key core.RatingKey, results []core.Release)
 			ids = append(ids, release.ID)
 		}
 	}
-	ctx, cancel := context.WithTimeout(s.bgCtx, time.Second)
+	ctx, cancel := context.WithTimeout(s.bgCtx, partsPublishWait)
 	defer cancel()
-	if err := partids.Publish(ctx, s.db, key, ids); err != nil {
+	missing, err := partids.Unpublished(ctx, s.db, key, ids)
+	if err == nil && len(missing) > 0 {
+		err = partids.Publish(store.WithSQLiteWriterTurn(ctx), s.db, key, missing)
+	}
+	if err != nil {
 		s.log.Warn("publish search release Parts", "err", err)
 		return false
 	}
 	return true
 }
+
+// partsPublishWait bounds a Parts publish. A foreground writer goes ahead
+// of the next background catalogue chunk, which holds the writer for a few
+// tens of milliseconds, so no normal run comes near it: it is reached only
+// when another process holds the database or the disk stalls.
+const partsPublishWait = 10 * time.Second
 
 func init() {
 	const component = "resolver_plex_parts"

@@ -712,7 +712,7 @@ func (g *writeGate) releaseTurn(wake bool) {
 		return
 	}
 	elapsed := time.Since(started)
-	writeGateHolds.add(elapsed)
+	writeGateHolds.add(label, elapsed)
 	if elapsed >= time.Second {
 		storeLog().Warn("sqlite writer held", "holder", label, "duration", elapsed)
 	} else if elapsed >= 50*time.Millisecond && debuggate.Enabled(context.Background(), slog.Default()) {
@@ -735,11 +735,14 @@ var writeGateHolds gateHoldStats
 type gateHoldStats struct {
 	mu sync.Mutex
 	s  WriteGateHolds
+	// samples, while a benchmark records them, is every hold's duration
+	// by holder (RecordWriteGateHoldSamples).
+	samples map[string][]time.Duration
 }
 
 var gateHoldBounds = [5]time.Duration{time.Millisecond, 5 * time.Millisecond, 20 * time.Millisecond, 100 * time.Millisecond, time.Second}
 
-func (g *gateHoldStats) add(d time.Duration) {
+func (g *gateHoldStats) add(holder string, d time.Duration) {
 	b := len(gateHoldBounds)
 	for i, bound := range gateHoldBounds {
 		if d < bound {
@@ -752,7 +755,34 @@ func (g *gateHoldStats) add(d time.Duration) {
 	g.s.Held += d
 	g.s.Max = max(g.s.Max, d)
 	g.s.Buckets[b]++
+	if g.samples != nil {
+		g.samples[holder] = append(g.samples[holder], d)
+	}
 	g.mu.Unlock()
+}
+
+// RecordWriteGateHoldSamples starts (on) or stops keeping every hold's
+// duration by holder, for benchmarks that report percentiles. Starting
+// drops the samples kept so far.
+func RecordWriteGateHoldSamples(on bool) {
+	writeGateHolds.mu.Lock()
+	writeGateHolds.samples = nil
+	if on {
+		writeGateHolds.samples = map[string][]time.Duration{}
+	}
+	writeGateHolds.mu.Unlock()
+}
+
+// WriteGateHoldSamples returns the holds recorded since
+// RecordWriteGateHoldSamples, by holder (the function that took the turn).
+func WriteGateHoldSamples() map[string][]time.Duration {
+	writeGateHolds.mu.Lock()
+	defer writeGateHolds.mu.Unlock()
+	out := make(map[string][]time.Duration, len(writeGateHolds.samples))
+	for k, v := range writeGateHolds.samples {
+		out[k] = slices.Clone(v)
+	}
+	return out
 }
 
 // ResetWriteGateHolds starts the counts again.

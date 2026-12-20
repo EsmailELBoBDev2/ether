@@ -781,13 +781,8 @@ func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastL
 			b.steadyBitrate = admitted.shape.bitrateKbps
 		}
 		b.dvrCache = s.liveDVRCache()
-		if c.Kind == "iptv" {
-			b.providerBacked = true
-			b.dvr = s.timeshiftWindow(c)
-			b.dvrLiveWindow = s.latencyPolicy().PlaylistWindow()
-		} else if c.DVRMinutes > 0 {
-			b.dvr = time.Duration(c.DVRMinutes) * time.Minute
-		}
+		b.providerBacked = c.Kind == "iptv"
+		s.setBroadcastTimeshift(b, c)
 		return b, nil
 	}
 	id := "channel-" + c.ID + "-" + strconv.Itoa(outputHeight) + "-" + strconv.Itoa(bitrate)

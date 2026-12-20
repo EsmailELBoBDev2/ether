@@ -65,6 +65,7 @@ const (
 type perfObserver struct {
 	log                 *slog.Logger
 	db, catalogueReadDB *sql.DB
+	runtime             runtimeFacts
 
 	mu       sync.Mutex
 	lastWarn map[string]time.Time
@@ -338,6 +339,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 				})
 			}
 			p.budget(surface, r, contentType, workElapsed, stats, status, reason, waits, poolDelta, readerDelta, phase, phases)
+			p.readWrote(surface, r, stats)
 		}
 		if deferred {
 			// The sequential gate joins this trace before
@@ -578,11 +580,50 @@ func (p *perfObserver) budget(surface string, r *http.Request, contentType strin
 		}
 		attrs = append(attrs, "top"+string(rune('1'+i)), summarizeStatement(st))
 	}
+	attrs = append(attrs, p.runtime.read(time.Now())...)
 	if failed {
 		p.log.Warn("request unavailable", attrs...)
 	} else {
 		p.log.Warn("request over performance budget", attrs...)
 	}
+}
+
+// readWrote names the statements that changed data during a GET or HEAD.
+// Opening a screen must never write. A fast request that writes is invisible
+// to the budget warning, so each such route is logged on its own (as often as
+// budget warnings) with the writing statements, which identifies them from a
+// field log.
+func (p *perfObserver) readWrote(surface string, r *http.Request, stats *store.QueryStats) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead || stats.Writes() == 0 {
+		return
+	}
+	route := routeShape(r.URL.Path)
+	shape := "writes " + surface + " " + r.Method + " " + route
+	now := time.Now()
+	p.mu.Lock()
+	if last, ok := p.lastWarn[shape]; ok && now.Sub(last) < perfWarnInterval {
+		p.mu.Unlock()
+		return
+	}
+	if len(p.lastWarn) > 1024 {
+		clear(p.lastWarn)
+	}
+	p.lastWarn[shape] = now
+	p.mu.Unlock()
+	postgres := store.DialectOf(p.db) == store.Postgres
+	attrs := []any{"surface", surface, "method", r.Method, "route", route, "writes", stats.Writes(), "queries", stats.Queries()}
+	named := 0
+	for _, st := range stats.Statements() {
+		if !store.MutatesSQL(st.SQL, postgres) {
+			continue
+		}
+		named++
+		attrs = append(attrs, "write"+string(rune('0'+named)), summarizeStatement(st))
+		if named == 3 {
+			break
+		}
+	}
+	p.log.Warn("read request wrote to the database", attrs...)
 }
 
 // streamingResponse reports media, event and socket responses whose

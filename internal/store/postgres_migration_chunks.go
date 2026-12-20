@@ -15,6 +15,7 @@ const createMigrationProgress = `CREATE TABLE IF NOT EXISTS schema_migration_pro
 
 func init() {
 	RegisterLocalTable("schema_migration_progress")
+	RegisterLocalTable(freshInstallMarker)
 }
 
 // Chunked migrations and their dependents must run after the schema

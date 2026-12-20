@@ -283,14 +283,14 @@ var tierUntouchedTables = []string{
 	// Network counts and facets are derived from titles and library membership.
 	"network_index_counts", "network_index_facets", "network_index_links", "network_index_members",
 	"network_index_keywords", "network_index_keyword_members", "network_index_keyword_counts", "network_index_keyword_genre_counts", "network_index_keyword_case",
-	"network_index_membership_bulk", "network_index_saved_pending", "network_index_title_dirty",
+	"network_index_membership_bulk", "network_index_saved_pending", "network_index_title_dirty", "network_index_title_pending",
 	"network_index_rule_fields", "network_index_rule_facts", "network_index_presence_epoch", "network_index_presence_pending",
 	// Startup upgrade markers and cursors do not keep titles.
 	"credentials_upgrades", "schema_migration_progress",
 	// Tier C: caches and derived state, rebuilt on demand.
 	"markers_cache", "markers_plugin_cache", "markers_breaks_", "ratings_cache", "ratings_settings",
 	"plexmeta_titles", "plexguid_", "resolver_availability", "resolver_hardsub", "resolver_reputation",
-	"resolver_chapter_files", "resolver_release_titles", "resolver_seadex", "resolver_source_wait", "resolver_slow_playback", "resolver_seadex_keys", "resolver_subtitle_checks", "resolver_verified", "collections_air_dates", "collections_external",
+	"resolver_chapter_files", "resolver_release_titles", "resolver_release_set", "resolver_seadex", "resolver_source_wait", "resolver_slow_playback", "resolver_seadex_keys", "resolver_subtitle_checks", "resolver_verified", "collections_air_dates", "collections_external",
 	"collections_names", "collections_meta", "release_observations", "release_probes", "release_indexes", "vault_tracks", "availability_",
 	"cachefill_shared", "plex_ultrablur", "plex_shelf_generations", "onair_", "xtream_vod", "xtream_vod_refresh", "experience_row_",
 	"mediabrowser_personal_home", "segcache_", "debrid_", "newznab_", "cardigann_",
@@ -341,6 +341,9 @@ var tierUntouchedTables = []string{
 	"local_candidates", "local_dirs", "local_file_episodes", "local_file_parts", "local_import_state",
 	"local_file_plex_releases", // Release bindings belong to files. Matched titles are kept by local_files.
 	"local_node_roots",         // Physical mount observations and scan epochs are node-local.
+	// SQLite commit-time work queues: a title's mixed-library ranks and its
+	// local file Parts, rebuilt from the title when the write commits.
+	"local_mixed_pending", "local_plex_parts_title_pending",
 	"local_personal", "local_personal_counts", "local_personal_entries", "local_personal_folders",
 	"local_personal_rank_counts", "local_personal_rank_favorite", "local_personal_rank_rows", "local_personal_rank_watch", "local_personal_scan_rank_guard", "local_personal_search", "local_personal_search_fts", "local_personal_search_fts_", "local_roots", "local_seq", "local_sidecars", "local_sidecar_ids",
 	// Expiring audio fallback verdicts are rebuilt on playback.

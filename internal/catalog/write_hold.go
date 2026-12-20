@@ -12,10 +12,17 @@ import (
 
 const (
 	summaryWriteRows = 64
-	detailWriteRows  = 2
-	seasonWriteRows  = 8
-	tallyWriteRows   = 2000
-	facetWriteRows   = 100
+	// backgroundSummaryRows is a background writer's summary chunk on
+	// SQLite. Each chunk holds the database's only writer, and a viewer's
+	// write (a Play saving its release's Parts) waits for the chunk in
+	// progress (#1730). The rows are a fixed count, so a chunk's statements
+	// keep one shape and stay prepared, and the cost of a row shows in the
+	// sweep instead of being hidden by a chunk that shrinks to fit a time.
+	backgroundSummaryRows = 16
+	detailWriteRows       = 2
+	seasonWriteRows       = 8
+	tallyWriteRows        = 2000
+	facetWriteRows        = 100
 )
 
 func (c *Catalog) runWriteChunk(ctx context.Context, write func(context.Context, *sql.Tx) error) error {
@@ -107,13 +114,17 @@ func (c *Catalog) tryWriteChunk(ctx context.Context, opts *sql.TxOptions, write 
 }
 
 func (c *Catalog) writeSummaryChunks(ctx context.Context, count int, write func(start, end int) error) error {
-	for start := 0; start < count; start += summaryWriteRows {
+	rows := summaryWriteRows
+	if store.SQLiteBackgroundWriter(ctx) && store.DialectOf(c.db) == store.SQLite {
+		rows = backgroundSummaryRows
+	}
+	for start := 0; start < count; start += rows {
 		if count > 1 {
 			if err := store.WaitWALBudget(ctx, c.db); err != nil {
 				return err
 			}
 		}
-		if err := write(start, min(start+summaryWriteRows, count)); err != nil {
+		if err := write(start, min(start+rows, count)); err != nil {
 			return err
 		}
 	}

@@ -99,6 +99,7 @@ livetv.signalInputDecoder.closed outside No live stream, guide or VOD work in to
 livetv.slateCache.encode outside No live stream, guide or VOD work in torrent matching.
 livetv.slateEntry.done outside No live stream, guide or VOD work in torrent matching.
 livetv.sourceHistoryStore.wake outside No live stream, guide or VOD work in torrent matching.
+livetv.sourceLoad.done outside Live TV source settings, read once for concurrent streams, listings and source checks; torrent matching never reads them.
 livetv.steadyStandby.done outside No live stream, guide or VOD work in torrent matching.
 livetv.upstreamTap.closedDone outside No live stream, guide or VOD work in torrent matching.
 livetv.upstreamTap.opening outside No live stream, guide or VOD work in torrent matching.

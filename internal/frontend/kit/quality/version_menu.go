@@ -79,11 +79,15 @@ func SameReleaseCopy(a, b core.Release) bool {
 	return name != "" && strings.EqualFold(name, strings.TrimSpace(b.Name))
 }
 
+// StandardEdition is the cut MenuEdition names for a release that names
+// none; menus list it before the other cuts.
+const StandardEdition = releaseparse.DefaultVersionEdition
+
 // MenuEdition is the cut a menu shows for a release: its edition, or the
 // standard cut when the release names none.
 func MenuEdition(rel core.Release) string {
 	if rel.Info.Edition == "" {
-		return releaseparse.DefaultVersionEdition
+		return StandardEdition
 	}
 	return releaseparse.VersionEditionLabel(rel.Info.Edition)
 }

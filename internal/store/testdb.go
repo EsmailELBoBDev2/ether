@@ -13,12 +13,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/dburl"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
-	"golang.org/x/sync/semaphore"
 )
 
 // TestPostgresEnv names the environment variable that points package tests
@@ -306,11 +306,12 @@ func openTestPostgres(ctx context.Context, cfg *pgx.ConnConfig, dropped func() e
 	db.SetMaxOpenConns(4)
 	db.SetMaxIdleConns(2)
 	db.SetConnMaxIdleTime(2 * time.Second)
-	if err := schemaWork.Acquire(ctx, 1); err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
+	release := schemaWork.migration()
 	err := preparePostgres(ctx, db, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil)
-	schemaWork.Release(1)
+	release()
 	if err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
@@ -323,15 +324,51 @@ func openTestPostgres(ctx context.Context, cfg *pgx.ConnConfig, dropped func() e
 // allow two migrations or one exclusive drop in this test process.
 const schemaMigrationSlots = 2
 
-var schemaWork = semaphore.NewWeighted(schemaMigrationSlots)
+var schemaWork schemaSlots
+
+// schemaSlots is that budget. Each slot is a mutex, not a channel-based
+// semaphore: a test inside a synctest bubble opens and drops its fixture
+// inside the bubble, and waiting there on a channel made in the bubble is
+// durably blocked, so waiting for another test's migration or drop (which
+// the bubble cannot see) would read as a deadlock of the bubble. A goroutine
+// waiting for a mutex is never durably blocked.
+type schemaSlots struct {
+	slot [schemaMigrationSlots]sync.Mutex
+	next atomic.Uint32
+}
+
+// migration takes one slot, a free one if there is one.
+func (s *schemaSlots) migration() (release func()) {
+	for i := range s.slot {
+		if s.slot[i].TryLock() {
+			return s.slot[i].Unlock
+		}
+	}
+	i := int(s.next.Add(1) % schemaMigrationSlots)
+	s.slot[i].Lock()
+	return s.slot[i].Unlock
+}
+
+// exclusive takes every slot, always in the same order, so drops queue
+// behind one another and a queued drop holds back new migrations.
+func (s *schemaSlots) exclusive() (release func()) {
+	for i := range s.slot {
+		s.slot[i].Lock()
+	}
+	return func() {
+		for i := range s.slot {
+			s.slot[i].Unlock()
+		}
+	}
+}
 
 func dropTestSchema(ctx context.Context, cfg *pgx.ConnConfig, schema string) error {
 	// Queue outside the DDL timeout so a burst of test cleanups still drops
 	// every schema. A queued drop also stops new migrations from barging in.
-	if err := schemaWork.Acquire(ctx, schemaMigrationSlots); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	defer schemaWork.Release(schemaMigrationSlots)
+	defer schemaWork.exclusive()()
 	dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	return adminExec(dctx, cfg, `SET lock_timeout = '5s'; DROP SCHEMA IF EXISTS `+pgx.Identifier{schema}.Sanitize()+` CASCADE`)

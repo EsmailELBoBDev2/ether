@@ -649,12 +649,8 @@ func (s *Service) buildWithViewerAirBudget(ctx context.Context, row *specRow, vi
 	fresh := freshLists(ctx)
 	for {
 		result, err := s.flights.DoDetached(ctx, bk, func(ctx context.Context) (*buildFlightResult, error) {
-			timeout := 2 * time.Minute
 			addon := pluginAddonID(row.spec) != ""
-			if addon {
-				timeout = AddonListReadTimeout + 30*time.Second
-			}
-			ctx, cancel := context.WithTimeout(ctx, timeout)
+			ctx, cancel := context.WithTimeout(ctx, evaluationBudget(row.spec))
 			defer cancel()
 			ms, err := s.buildNow(ctx, row, viewerAirBuild)
 			if addon && !errors.Is(err, context.Canceled) {

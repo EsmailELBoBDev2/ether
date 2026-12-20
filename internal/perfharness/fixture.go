@@ -693,8 +693,16 @@ func (g *generator) titles(s Scale) error {
 					first, pool = pool+1, max(1, g.franchises-pool)
 				}
 			}
-			if sweep && i <= commonMovies {
-				pool = max(1, commonMovies/40)
+			if sweep {
+				// A larger library holds more franchises, not larger
+				// ones: the movies past the common library fill
+				// franchises of their own, so every common franchise
+				// keeps its members at each gate scale.
+				common := max(1, commonMovies/40)
+				first, pool = 1, common
+				if i > commonMovies {
+					first, pool = common+1, max(1, g.franchises-common)
+				}
 			}
 			franchise = first + g.rng.IntN(pool)
 			collection = g.franchiseName(franchise)

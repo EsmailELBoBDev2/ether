@@ -546,8 +546,25 @@ func (c *Catalog) SetTallyPendingHealth(report func(problem string)) {
 	c.tallyPendingHealth.Store(&report)
 }
 
-// settleTallyPending moves H to now and settles the pending rows due by
-// then, tallyPendingBatch titles a transaction, in (due, key) order from
+// nextTallyWork checks the heads of both due indexes in one snapshot.
+// PostgreSQL can also have deferred airing changes without a due marker.
+func (c *Catalog) nextTallyWork(ctx context.Context, d store.Dialect) (sql.NullInt64, bool, error) {
+	query := `SELECT MIN(due) AS due FROM catalog_tally_pending`
+	restages := "FALSE"
+	if c.tallyUnairedLive(ctx) {
+		query += ` UNION ALL SELECT MIN(due) FROM catalog_tally_unaired WHERE due<` + tallyUnairedNeverSQL
+		if d == store.Postgres {
+			restages = `EXISTS (SELECT 1 FROM catalog_tally_unaired_pending)`
+		}
+	}
+	var due sql.NullInt64
+	var queued bool
+	err := store.WorkDB(ctx, c.db).QueryRowContext(ctx, `SELECT MIN(head.due), `+restages+` FROM (`+query+`) head`).Scan(&due, &queued)
+	return due, queued, err
+}
+
+// settleTallyPending advances H when there is work and settles rows due
+// by now, tallyPendingBatch titles a transaction, in (due, key) order from
 // the earliest. It returns the earliest due still pending (0 when none).
 func (c *Catalog) settleTallyPending(ctx context.Context) (settled int, next int64, err error) {
 	if !c.tallyPendingLive(ctx) {
@@ -555,6 +572,17 @@ func (c *Catalog) settleTallyPending(ctx context.Context) (settled int, next int
 	}
 	d := store.DialectOf(c.db)
 	now := c.now().Unix()
+	// A quiet restart only needs to arm the next timer. Keeping the old
+	// horizon is safe: a later write can only mark more titles pending,
+	// and its wake will settle any already due.
+	due, queued, err := c.nextTallyWork(ctx, d)
+	if err != nil {
+		return 0, 0, err
+	}
+	if !queued && (!due.Valid || due.Int64 > now) {
+		c.reportTallyPending(now, due)
+		return 0, due.Int64, ctx.Err()
+	}
 	if _, err := store.WorkDB(ctx, c.db).ExecContext(ctx, `UPDATE catalog_tally_horizon SET ts=? WHERE id=1 AND ts<?`, now, now); err != nil {
 		return 0, 0, err
 	}

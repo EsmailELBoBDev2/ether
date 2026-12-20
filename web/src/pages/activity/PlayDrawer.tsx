@@ -38,6 +38,7 @@ import {
 import { useAsync, useInterval } from "../../lib/hooks";
 import { qualityFallback } from "../../lib/quality-fallback";
 import { useTitle } from "../../lib/titles";
+import { openTitleInWebPlayer } from "../../lib/webPlayer";
 import { trackLanguageName } from "../viewers/shared";
 import { ToneValue } from "./ExperienceDrawer";
 import { decisionReasonLabel, networkReasonLabel } from "./types";
@@ -414,6 +415,7 @@ export function PlayDrawer({
         ? live.key
         : undefined;
   const media = useTitle(id ? titleKey : undefined);
+  const openableKey = !isLivePlay && ratingKey && ratingKey > 0 ? ratingKey : undefined;
   const releaseId = live?.releaseId || p?.releaseId;
   const canBlockRelease = useCanBlockRelease();
 
@@ -517,7 +519,7 @@ export function PlayDrawer({
       documentTitle={displayTitle}
       description={description}
       footer={
-        hasTimelineActions || canReportRelease || canMessagePlayer ? (
+        hasTimelineActions || canReportRelease || canMessagePlayer || openableKey ? (
           <div className="flex w-full flex-wrap items-center justify-end gap-3">
             {hasTimelineActions && tl ? (
               <>
@@ -551,6 +553,11 @@ export function PlayDrawer({
                 releaseId={releaseId}
                 releaseName={live?.release || p?.releaseName}
               />
+            ) : null}
+            {openableKey ? (
+              <Button variant="outline" onClick={() => void openTitleInWebPlayer(openableKey)}>
+                {t("Open the web player")}
+              </Button>
             ) : null}
             {canMessagePlayer ? (
               <Button variant="outline" onClick={() => setMessageOpen(true)}>

@@ -19,6 +19,7 @@ import { getLocale, t, tc, tn } from "../../i18n";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
 import type { EtherUser } from "../../lib/types";
 import { PlayDrawer, usePlayParam } from "./PlayDrawer";
+import { TitleLink } from "../../components/TitleLink";
 import { viewerConnectionFallback } from "../../lib/quality-fallback";
 import { ActivityTable } from "./ActivityTable";
 import { ToneValue } from "./ExperienceDrawer";
@@ -257,7 +258,9 @@ export function PlayHistory({
                 const connection = viewerConnectionFallback(p.qualityFallback);
                 return (
                   <>
-                    <p className="font-medium text-fg">{p.title}</p>
+                    <p className="font-medium text-fg">
+                      <TitleLink ratingKey={p.ratingKey}>{p.title}</TitleLink>
+                    </p>
                     <p className="text-xs text-fg-muted">{p.username || t("Unknown viewer")}</p>
                     {connection ? <p className="text-xs text-fg-muted">{connection}</p> : null}
                   </>

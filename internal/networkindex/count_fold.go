@@ -8,7 +8,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// Version 4 (#1729): on PostgreSQL the bucket counts of network rows
+// Version 5 (#1729): on PostgreSQL the bucket counts of network rows
 // (network_index_counts) and of saved keywords by genre
 // (network_index_keyword_genre_counts) were upserted by every writer's
 // statement triggers. A catalogue sync and an episode backfill both wrote
@@ -131,9 +131,9 @@ func runCountFold(ctx context.Context, db *sql.DB, fold string) (int, bool, erro
 }
 
 func init() {
-	store.Register("network_index", 4, sqliteCountTotals())
-	store.RegisterDialect("network_index", 4, store.Postgres, pgCountQueue())
-	store.RegisterAfterVersion("network_index", 4, "catalog_browse_invalidation", 3)
+	store.Register("network_index", 5, sqliteCountTotals())
+	store.RegisterDialect("network_index", 5, store.Postgres, pgCountQueue())
+	store.RegisterAfterVersion("network_index", 5, "catalog_browse_invalidation", 3)
 	// The queues are not state: a restore recounts the buckets and empties
 	// them (network_index_zz_counts, network_index_zzzz_keywords).
 	for _, pending := range []string{countPendingTable, keywordGenrePendingTable} {

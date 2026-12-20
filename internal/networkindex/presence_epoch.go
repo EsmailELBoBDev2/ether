@@ -62,7 +62,7 @@ func presenceTitleTriggers(d store.Dialect) string {
 		" FOR EACH ROW WHEN (NEW.type='show' AND " + change + ") EXECUTE FUNCTION network_presence_title();"
 }
 
-// Version 3 (#1729): the deferred trigger bumped the one epoch row at every
+// Version 4 (#1729): the deferred trigger bumped the one epoch row at every
 // writer's commit, after the writer's other deferred work had begun, so
 // two committing catalogue writers queued on it. The marker now stays
 // until the post-commit fold moves it (FoldPresenceMarkers), and readers
@@ -111,9 +111,9 @@ func FoldPresenceMarkers(ctx context.Context, db *sql.DB) (int, bool, error) {
 func init() {
 	const epoch = "network_index_presence_epoch"
 	const pending = "network_index_presence_pending"
-	store.Register("network_index", 3, `CREATE VIEW network_index_presence_generation AS SELECT id,generation FROM network_index_presence_epoch;`)
-	store.RegisterDialect("network_index", 3, store.Postgres, pgPresenceFold)
-	store.RegisterAfterVersion("network_index", 3, "catalog_browse_invalidation", 3)
+	store.Register("network_index", 4, `CREATE VIEW network_index_presence_generation AS SELECT id,generation FROM network_index_presence_epoch;`)
+	store.RegisterDialect("network_index", 4, store.Postgres, pgPresenceFold)
+	store.RegisterAfterVersion("network_index", 4, "catalog_browse_invalidation", 3)
 	store.RegisterLocalTable(epoch)
 	store.RegisterLocalTable(pending)
 	// Run after the network projections are rebuilt. SQLite's projection

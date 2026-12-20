@@ -69,6 +69,7 @@ func (s *Service) applyRemote(_ context.Context, hints []string, all bool) {
 		s.members = map[int64]*memberSet{}
 		s.personal = map[string]personalEntry{}
 		s.failed = map[buildKey]time.Time{}
+		s.scan.resetLocked()
 		s.mu.Unlock()
 		return
 	}

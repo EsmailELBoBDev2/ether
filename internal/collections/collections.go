@@ -117,12 +117,15 @@ type Service struct {
 	buildBudget            time.Duration
 	maxPluginBuildsPerTick int
 
-	mu              sync.Mutex
-	airGate         chan struct{} // context-aware admission to serialized air-date refreshes
-	remoteGate      chan struct{} // bounds concurrent background remote-list builds
-	members         map[int64]*memberSet
-	failed          map[buildKey]time.Time
-	pluginRetries   map[int64]pluginRefreshRetry
+	mu            sync.Mutex
+	airGate       chan struct{} // context-aware admission to serialized air-date refreshes
+	remoteGate    chan struct{} // bounds concurrent background remote-list builds
+	members       map[int64]*memberSet
+	failed        map[buildKey]time.Time
+	pluginRetries map[int64]pluginRefreshRetry
+	// scan schedules the refresh pass outside the maintenance window (see
+	// runDue): any collection change here or on another node resets it.
+	scan            dueScan
 	providerRefresh map[string]time.Time
 	flights         flight.Group[buildKey, *buildFlightResult]
 	personal        map[string]personalEntry
@@ -457,6 +460,7 @@ func (s *Service) invalidate(id int64) {
 func (s *Service) invalidateMany(ids map[int64]struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.scan.resetLocked()
 	for id := range ids {
 		delete(s.members, id)
 		delete(s.pluginRetries, id)

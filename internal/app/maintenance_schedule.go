@@ -45,7 +45,17 @@ type maintenanceControl struct {
 	wake           chan struct{}
 	backupAlerts   backupAlerts
 	backupAttempts backup.ScheduledAttempts
+	// quiet holds the runs that found nothing due (errNothingDue): they
+	// move the schedule here, in memory, and write nothing.
+	quiet map[string]quietMaintenance
 }
+
+type quietMaintenance struct{ ran, next time.Time }
+
+// errNothingDue is a task's report that it ran and found no work. The
+// schedule moves on without a write: an idle server's scheduler does not
+// rewrite its task rows every pass. A restart runs such a task once more.
+var errNothingDue = errors.New("nothing was due")
 
 type maintenanceRequest struct {
 	id        string
@@ -81,12 +91,16 @@ func (task maintenanceTask) needsWindow() bool {
 
 func (a *App) collectionRefresh() maintenanceTask {
 	return maintenanceTask{collectionRefreshTask, 15 * time.Minute, false, func(ctx context.Context) error {
+		var built int
 		if updater.InMaintenanceWindow(time.Now(), a.cfg.Read().Updates) {
-			a.collections.RunDue(ctx)
+			built = a.collections.RunDue(ctx)
 		} else {
-			a.collections.RunDueRebuilds(ctx)
+			built = a.collections.RunDueRebuilds(ctx)
 		}
-		return ctx.Err()
+		if err := ctx.Err(); err != nil || built > 0 {
+			return err
+		}
+		return errNothingDue
 	}}
 }
 
@@ -233,6 +247,12 @@ func (a *App) maintenanceRows(ctx context.Context, tasks []maintenanceTask, now 
 		if due == 0 {
 			row.due = now
 		}
+		c.mu.Lock()
+		quiet, ok := c.quiet[task.id]
+		c.mu.Unlock()
+		if ok && row.Failure == "" && (row.LastRun == nil || quiet.ran.After(*row.LastRun)) {
+			row.LastRun, row.due = &quiet.ran, quiet.next
+		}
 		if task.id == "backup" {
 			v, err := a.backups.Settings(ctx)
 			if err != nil {
@@ -326,6 +346,9 @@ func (a *App) saveMaintenance(ctx context.Context, id string, ran, due time.Time
 }
 
 func (a *App) runMaintenance(ctx context.Context) {
+	// Scheduled maintenance is background work: its writes queue behind
+	// request writers.
+	ctx = store.MaintenanceWrite(ctx)
 	c := &a.maintenance
 	wake := make(chan struct{}, 1)
 	c.mu.Lock()
@@ -510,6 +533,10 @@ func (a *App) performMaintenance(ctx context.Context, now time.Time, task mainte
 			next = close
 		}
 	}
+	nothingDue := errors.Is(runErr, errNothingDue)
+	if nothingDue {
+		runErr = nil
+	}
 	failure := ""
 	var providerFailure *ratings.ProviderError
 	if runErr != nil {
@@ -519,9 +546,20 @@ func (a *App) performMaintenance(ctx context.Context, now time.Time, task mainte
 		}
 		failure = runErr.Error()
 		a.log.Warn("maintenance task failed", "task", task.id, "err", runErr)
-	} else {
+	} else if !nothingDue {
 		a.log.Info("maintenance task finished", "task", task.id, "took", time.Since(now))
 	}
+	c.mu.Lock()
+	if nothingDue && req == nil && row.Failure == "" && row.LastRun != nil {
+		if c.quiet == nil {
+			c.quiet = make(map[string]quietMaintenance)
+		}
+		c.quiet[task.id] = quietMaintenance{ran: now, next: next}
+		c.mu.Unlock()
+		return nil
+	}
+	delete(c.quiet, task.id)
+	c.mu.Unlock()
 	if err := a.saveMaintenance(ctx, task.id, now, next, failure, providerFailure); err != nil {
 		return fmt.Errorf("record %s: %w", task.id, err)
 	}

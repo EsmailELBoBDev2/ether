@@ -244,6 +244,9 @@ func (s *Service) loadRows(ctx context.Context) ([]*specRow, error) {
 }
 
 func (s *Service) forgetRowMemo(ctx context.Context) {
+	s.mu.Lock()
+	s.scan.resetLocked()
+	s.mu.Unlock()
 	reqmemo.Forget(ctx, fmt.Sprintf("ether-row-specs:%p", s))
 	reqmemo.Forget(ctx, fmt.Sprintf("collections-rows:%p", s))
 	reqmemo.ForgetPrefix(ctx, fmt.Sprintf("collections-name-candidates:%p:", s))
@@ -731,6 +734,17 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 		}
 		return time.Time{}, nil, errBuildSuperseded
 	}
+	same := false
+	if expected == resolved && len(pluginIDs) == 0 {
+		if same, err = sameCatalogueMembers(ctx, tx, id, keys, unshared); err != nil {
+			return time.Time{}, nil, err
+		}
+	}
+	if same {
+		// A refresh that found the same titles in the same order rewrites
+		// nothing but the build report below.
+		return s.finishBuild(ctx, tx, id, hash, at, itemCount, wj, partial, nil, nil)
+	}
 	prior, err := readPluginShelfMembers(ctx, tx, id)
 	if err != nil {
 		return time.Time{}, nil, err
@@ -811,6 +825,11 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 			return time.Time{}, nil, err
 		}
 	}
+	return s.finishBuild(ctx, tx, id, hash, at, itemCount, wj, partial, changed, itemRefs)
+}
+
+// finishBuild records the build report and commits a build's transaction.
+func (s *Service) finishBuild(ctx context.Context, tx *sql.Tx, id int64, hash string, at time.Time, itemCount int, wj []byte, partial bool, changed []core.RatingKey, itemRefs []string) (time.Time, []string, error) {
 	var changedAt int64
 	if err := tx.QueryRowContext(ctx, `UPDATE collections_specs SET changed_at=CASE WHEN build_hash<>? THEN ? ELSE changed_at END,
 		last_built_at=?, item_count=?, warnings_json=?, build_hash=?, partial_build=? WHERE id=? RETURNING changed_at`,
@@ -825,6 +844,39 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 	}
 	s.forgetRowMemo(ctx)
 	return unixStamp(changedAt), itemRefs, nil
+}
+
+// sameCatalogueMembers reports whether a build of catalogue titles only
+// stores exactly what the collection holds: the same keys at the same
+// positions, shared the same way, and no plugin members.
+func sameCatalogueMembers(ctx context.Context, tx *sql.Tx, id int64, keys []core.RatingKey, unshared map[core.RatingKey]bool) (bool, error) {
+	for _, k := range keys {
+		if k.IsPluginKey() {
+			return false, nil
+		}
+	}
+	var plugin bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM collections_plugin_members WHERE spec_id=?)`, id).Scan(&plugin); err != nil || plugin {
+		return false, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT pos,key,shared FROM collections_members WHERE spec_id=? ORDER BY pos`, id)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var pos, key int64
+		var shared int
+		if err := rows.Scan(&pos, &key, &shared); err != nil {
+			return false, err
+		}
+		if pos != int64(n) || n >= len(keys) || key != int64(keys[n]) || (shared != 0) == unshared[keys[n]] {
+			return false, rows.Err()
+		}
+		n++
+	}
+	return n == len(keys), rows.Err()
 }
 
 func (s *Service) loadMembers(ctx context.Context, id int64) ([]core.RatingKey, map[core.RatingKey]bool, error) {

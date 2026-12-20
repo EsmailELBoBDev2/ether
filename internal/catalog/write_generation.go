@@ -122,6 +122,8 @@ func (c *Catalog) counterFolds() []counterFold {
 		{name: "episode library total", run: installed(foldEpisodeLibraryTotal), batch: episodeLibraryFoldBatch},
 		{name: "network presence epoch", run: networkindex.FoldPresenceMarkers, batch: networkindex.PresenceFoldBatch},
 		{name: "Emby facet numbers", run: compactids.FoldEmbyFacets, batch: compactids.EmbyFacetFoldBatch},
+		{name: "network bucket counts", run: networkindex.FoldBucketCounts, batch: networkindex.CountFoldBatch},
+		{name: "network keyword genre counts", run: networkindex.FoldKeywordGenreCounts, batch: networkindex.CountFoldBatch},
 	}
 	for i := range folds {
 		folds[i].wake = make(chan struct{}, 1)

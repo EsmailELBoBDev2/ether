@@ -46,7 +46,7 @@ func TestNetworkRuleFacetsFollowSavedRulesAndTitleChanges(t *testing.T) {
 		}
 	}
 	const keywordCount = "SELECT COALESCE(SUM(titles),0) FROM network_index_keyword_counts WHERE keyword=?"
-	const keywordGenreCount = "SELECT COALESCE(SUM(titles),0) FROM network_index_keyword_genre_counts WHERE keyword='underwater' AND studio=? AND genre='animation'"
+	const keywordGenreCount = "SELECT COALESCE(SUM(titles),0) FROM network_index_keyword_genre_totals WHERE keyword='underwater' AND studio=? AND genre='animation'"
 	count(keywordGenreCount, 1, "summit channel")
 	count(keywordGenreCount, 0, "harbor tv")
 	const keywordLinks = "SELECT COUNT(*) FROM network_index_keyword_members WHERE keyword=?"
@@ -236,7 +236,7 @@ func TestCatalogueMembershipReplacementBatchesChangedNetworkLinks(t *testing.T) 
 	const generation = "SELECT generation FROM network_index_presence_generation WHERE id=1"
 	const links = "SELECT COUNT(*) FROM network_index_keyword_members WHERE scope=?"
 	const linksFor = links + " AND key=?"
-	const savedGenres = "SELECT COALESCE(SUM(titles),0) FROM network_index_keyword_genre_counts WHERE scope=? AND keyword='underwater' AND genre='animation'"
+	const savedGenres = "SELECT COALESCE(SUM(titles),0) FROM network_index_keyword_genre_totals WHERE scope=? AND keyword='underwater' AND genre='animation'"
 	if got := count(savedGenres, "nonmanual"); got != 40 {
 		t.Fatalf("fresh-title genre count = %d, want 40", got)
 	}
@@ -318,7 +318,7 @@ func TestCatalogueMembershipReplacementBatchesChangedNetworkLinks(t *testing.T) 
 	if got := count(savedGenres, "source:fixture"); got != 0 {
 		t.Fatalf("re-import left %d old genre memberships", got)
 	}
-	const updated = "SELECT COALESCE(SUM(titles),0) FROM network_index_keyword_genre_counts WHERE scope=? AND keyword='underwater' AND genre='documentary' AND studio='summit channel'"
+	const updated = "SELECT COALESCE(SUM(titles),0) FROM network_index_keyword_genre_totals WHERE scope=? AND keyword='underwater' AND genre='documentary' AND studio='summit channel'"
 	if got := count(updated, "source:fixture"); got != 4 {
 		t.Fatalf("re-import projected %d updated source memberships, want 4", got)
 	}
@@ -331,6 +331,9 @@ func TestCatalogueMembershipReplacementBatchesChangedNetworkLinks(t *testing.T) 
 	}
 	audited := []string{"network_index_members", "network_index_facets", "network_index_counts",
 		"network_index_keyword_members", "network_index_keyword_counts", "network_index_keyword_genre_counts", "network_index_rule_facts"}
+	if dialect == store.Postgres {
+		audited = append(audited, "network_index_counts_pending", "network_index_keyword_genre_pending")
+	}
 	for _, table := range audited {
 		if dialect == store.Postgres {
 			exec("CREATE TRIGGER fixture_no_network_write BEFORE INSERT OR UPDATE OR DELETE ON " + table +
@@ -374,7 +377,7 @@ func TestCatalogueMembershipReplacementBatchesChangedNetworkLinks(t *testing.T) 
 		if got := count(updated, "source:fixture"); got != 0 {
 			t.Fatalf("genre-only projection retained %d documentary counts", got)
 		}
-		if got := count("SELECT COALESCE(SUM(titles),0) FROM network_index_keyword_genre_counts WHERE scope=? AND keyword='underwater' AND genre='mystery'", "source:fixture"); got != 4 {
+		if got := count("SELECT COALESCE(SUM(titles),0) FROM network_index_keyword_genre_totals WHERE scope=? AND keyword='underwater' AND genre='mystery'", "source:fixture"); got != 4 {
 			t.Fatalf("genre-only projection updated %d mystery counts, want 4", got)
 		}
 		if got := count(links+" AND score=9", "source:fixture"); got != 4 {

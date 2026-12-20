@@ -69,7 +69,7 @@ func init() {
 		return func(ctx context.Context, tx *sql.Tx) error {
 			if store.RestoreDialect(ctx) == store.Postgres {
 				return store.RebuildPostgresRestoreTables(ctx, tx, []string{"network_index_members", "network_index_counts"},
-					"TRUNCATE network_index_members,network_index_counts", projection+memberRows("", ""),
+					"TRUNCATE network_index_members,network_index_counts,"+countPendingTable, projection+memberRows("", ""),
 					backfillCounts)
 			}
 			if _, err := tx.ExecContext(ctx, "DELETE FROM network_index_members"); err != nil {

@@ -1642,6 +1642,9 @@ func seedRouteSweepMCP(ctx context.Context, a *App, viewers []perfharness.Viewer
 
 func seedRouteSweepApp(ctx context.Context, a *App, viewers []perfharness.Viewer, dir string, scale perfharness.Scale) error {
 	viewer, factor := viewers[0], scale.SweepFactor
+	if err := stockRouteSweepRestrictedMovie(ctx, a, perfGateNow()); err != nil {
+		return err
+	}
 	var poster bytes.Buffer
 	if err := jpeg.Encode(&poster, image.NewRGBA(image.Rect(0, 0, 10, 16)), nil); err != nil {
 		return err

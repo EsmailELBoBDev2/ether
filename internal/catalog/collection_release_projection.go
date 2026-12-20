@@ -20,9 +20,11 @@ func RegisterCollectionReleaseProjection() {
 	store.RegisterLocalTable("collections_release_projection")
 	store.RegisterLocalTable("collections_release_totals")
 	store.RegisterLocalTable("collections_release_lock")
+	store.RegisterLocalTable("collections_release_pending")
+	store.RegisterLocalTable("collections_release_spec_pending")
 	store.RegisterRestore(component, func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
-		return rebuildCollectionReleaseProjection, nil
-	}, "collections_release_projection", "collections_release_totals")
+		return restoreCollectionReleaseProjection, nil
+	}, "collections_release_projection", "collections_release_totals", "collections_release_pending", "collections_release_spec_pending")
 	const schema = `
 CREATE TABLE collections_release_projection(id BIGINT PRIMARY KEY,owner_user_id BIGINT NOT NULL,browse_type TEXT NOT NULL,release_at BIGINT);
 CREATE TABLE collections_release_totals(owner_user_id BIGINT NOT NULL,browse_type TEXT NOT NULL,release_at BIGINT NOT NULL,total BIGINT NOT NULL,
@@ -248,12 +250,6 @@ END $$;
 `)
 	store.RegisterAfterVersion(component, 3, "catalog_browse_invalidation", 3)
 	registerSQLiteCollectionReleaseQueue()
-
-	store.RegisterLocalTable("collections_release_pending")
-	store.RegisterLocalTable("collections_release_spec_pending")
-	store.RegisterRestore("collections_release_pending", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
-		return nil, nil
-	}, "collections_release_pending", "collections_release_spec_pending")
 }
 
 // sqliteQueueSpecConflict rewrites a collection that is already queued, so
@@ -307,6 +303,22 @@ const collectionReleaseTotalsSQL = `INSERT INTO collections_release_totals(owner
   SELECT owner_user_id,'*',release_at,COUNT(*) FROM collections_release_projection
   WHERE release_at IS NOT NULL GROUP BY owner_user_id,release_at
  ) entered GROUP BY owner_user_id,browse_type,release_at`
+
+func restoreCollectionReleaseProjection(ctx context.Context, tx *sql.Tx) error {
+	if err := rebuildCollectionReleaseProjection(ctx, tx); err != nil {
+		return err
+	}
+	// The rebuild used the restored memberships and release dates directly.
+	// Any queue entries belong to the target and are now superseded.
+	if _, err := tx.ExecContext(ctx, "DELETE FROM collections_release_spec_pending"); err != nil {
+		return err
+	}
+	if store.RestoreDialect(ctx) == store.Postgres {
+		_, err := tx.ExecContext(ctx, "DELETE FROM collections_release_pending")
+		return err
+	}
+	return nil
+}
 
 // rebuildCollectionReleaseProjection is shared with logical restore and the
 // SQLite tier swap, which replaces the catalogue without row-level deletes.

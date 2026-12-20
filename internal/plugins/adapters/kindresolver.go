@@ -30,6 +30,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/braedonsaunders/ether/internal/egress"
+	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/kindstream"
 	"github.com/braedonsaunders/ether/internal/libraries"
@@ -123,13 +124,14 @@ type KindResolverDeps struct {
 	Now           func() time.Time
 	HTTP          *http.Client
 	Authorize     func(ctx context.Context, viewer *core.Viewer, key core.RatingKey) error
-	// AuthorizeMany is Authorize for a page of keys, read once per page.
-	// It returns the keys the viewer may open. RefsForKeys uses it when set.
-	AuthorizeMany func(ctx context.Context, viewer *core.Viewer, keys []core.RatingKey) (map[core.RatingKey]bool, error)
-	ProbeCache    MediaProbeCache
-	ProbeStream   func(ctx context.Context, inputURL string) (*core.MediaInfo, error)
-	FFmpegPath    func() string
-	Logger        *slog.Logger
+	// AuthorizeViews is Authorize for a page of items the resolver already
+	// read. It returns the keys the viewer may open. RefsForKeys uses it
+	// when set.
+	AuthorizeViews func(ctx context.Context, viewer *core.Viewer, views map[core.RatingKey]experience.PluginItemView) (map[core.RatingKey]bool, error)
+	ProbeCache     MediaProbeCache
+	ProbeStream    func(ctx context.Context, inputURL string) (*core.MediaInfo, error)
+	FFmpegPath     func() string
+	Logger         *slog.Logger
 	// Optional release-open budget overrides (0 uses sensible production defaults).
 	NZBFetchTimeout      time.Duration
 	EngineOpenTimeout    time.Duration
@@ -199,7 +201,7 @@ type KindResolver struct {
 	now                  func() time.Time
 	http                 *http.Client
 	authorize            func(ctx context.Context, viewer *core.Viewer, key core.RatingKey) error
-	authorizeMany        func(ctx context.Context, viewer *core.Viewer, keys []core.RatingKey) (map[core.RatingKey]bool, error)
+	authorizeViews       func(ctx context.Context, viewer *core.Viewer, views map[core.RatingKey]experience.PluginItemView) (map[core.RatingKey]bool, error)
 	probeCache           MediaProbeCache
 	probeStream          func(ctx context.Context, inputURL string) (*core.MediaInfo, error)
 	ffmpegPath           func() string
@@ -349,7 +351,7 @@ func NewKindResolver(deps KindResolverDeps) *KindResolver {
 		now:                  nowFn,
 		http:                 hc,
 		authorize:            deps.Authorize,
-		authorizeMany:        deps.AuthorizeMany,
+		authorizeViews:       deps.AuthorizeViews,
 		probeCache:           deps.ProbeCache,
 		probeStream:          deps.ProbeStream,
 		ffmpegPath:           deps.FFmpegPath,
@@ -1901,63 +1903,57 @@ func (r *KindResolver) KeyForRef(ctx context.Context, viewer *core.Viewer, ref c
 
 // RefsForKeys implements frontend.KindRefKeys. It returns the ItemRef of each
 // key the viewer may see; unknown or unauthorized keys are omitted. The
-// items, their libraries and the viewer check are each read once for the
-// page, so the statements do not grow with the number of keys.
+// page's items are read once and checked together, so the statements do
+// not grow with the number of keys.
 func (r *KindResolver) RefsForKeys(ctx context.Context, viewer *core.Viewer, keys []core.RatingKey) (map[core.RatingKey]core.ItemRef, error) {
 	out := make(map[core.RatingKey]core.ItemRef, len(keys))
-	if r == nil || r.items == nil || r.libs == nil || viewer == nil || viewer.ID <= 0 {
+	if r == nil || r.catalog == nil || viewer == nil || viewer.ID <= 0 {
 		return out, nil
 	}
-	pluginKeys := make([]core.RatingKey, 0, len(keys))
+	// Only stored items have a ref; part and chapter keys never do.
+	itemKeys := make([]core.RatingKey, 0, len(keys))
 	for _, key := range keys {
-		if key.IsPluginKey() {
-			pluginKeys = append(pluginKeys, key)
+		if key.PluginSeq() > 0 {
+			itemKeys = append(itemKeys, key)
 		}
 	}
-	if len(pluginKeys) == 0 {
+	if len(itemKeys) == 0 {
 		return out, nil
 	}
-	keyed, err := r.items.GetByKeysWithoutArt(ctx, pluginKeys)
+	views, err := r.catalog.ItemsMany(ctx, itemKeys)
 	if err != nil {
 		return nil, err
 	}
-	candidates := make(map[core.RatingKey]core.ItemRef, len(keyed))
-	itemKeys := make([]core.RatingKey, 0, len(keyed))
-	for _, key := range pluginKeys {
-		found, ok := keyed[key]
-		if !ok {
+	candidates := make(map[core.RatingKey]experience.PluginItemView, len(views))
+	for _, key := range itemKeys {
+		view, ok := views[key]
+		if !ok || view.Title.Key != key || !view.Title.ItemRef.Valid() || view.Library.Hidden || !viewer.AllowsLibrary(view.Library.ID) {
 			continue
 		}
-		if _, dup := candidates[key]; dup {
-			continue
-		}
-		lib, err := r.libs.Get(ctx, found.LibraryID)
-		if err != nil || lib.Hidden || !viewer.AllowsLibrary(lib.ID) {
-			continue
-		}
-		candidates[key] = found.Item.Ref
-		itemKeys = append(itemKeys, found.Item.Key)
+		candidates[key] = view
 	}
+	if len(candidates) == 0 {
+		return out, nil
+	}
+	allowed := make(map[core.RatingKey]bool, len(candidates))
 	switch {
-	case len(itemKeys) == 0:
-	case r.authorizeMany != nil:
-		allowed, err := r.authorizeMany(ctx, viewer, itemKeys)
-		if err != nil {
+	case r.authorizeViews != nil:
+		if allowed, err = r.authorizeViews(ctx, viewer, candidates); err != nil {
 			return nil, err
 		}
-		for key, ref := range candidates {
-			if allowed[key] {
-				out[key] = ref
-			}
-		}
 	case r.authorize != nil:
-		for key, ref := range candidates {
-			if r.authorize(ctx, viewer, key) == nil {
-				out[key] = ref
-			}
+		for key := range candidates {
+			allowed[key] = r.authorize(ctx, viewer, key) == nil
 		}
 	default:
-		maps.Copy(out, candidates)
+		for key := range candidates {
+			allowed[key] = true
+		}
+	}
+	for key, view := range candidates {
+		if allowed[key] {
+			out[key] = view.Title.ItemRef
+		}
 	}
 	return out, nil
 }

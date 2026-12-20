@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -870,10 +871,10 @@ func TestSetupGatingOfflineBrowseRolesAndRemovePurge(t *testing.T) {
 			t.Error("RefsForKeys authorized one card at a time")
 			return nil
 		},
-		AuthorizeMany: func(_ context.Context, _ *core.Viewer, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
-			batches = append(batches, slices.Clone(keys))
+		AuthorizeViews: func(_ context.Context, _ *core.Viewer, views map[core.RatingKey]experience.PluginItemView) (map[core.RatingKey]bool, error) {
+			batches = append(batches, slices.Collect(maps.Keys(views)))
 			allowed := map[core.RatingKey]bool{}
-			for _, key := range keys {
+			for key := range views {
 				allowed[key] = key != track2Key
 			}
 			return allowed, nil
@@ -888,19 +889,20 @@ func TestSetupGatingOfflineBrowseRolesAndRemovePurge(t *testing.T) {
 		}
 		return refs, stats.Queries()
 	}
-	one, oneStatements := pageStatements(albumKey)
-	all, allStatements := pageStatements(albumKey, track1Key, track2Key, core.PluginKey(999_999))
+	unknown := core.PluginKey(999_999)
+	one, oneStatements := pageStatements(albumKey, unknown)
+	all, allStatements := pageStatements(albumKey, track1Key, track2Key, unknown)
 	if len(one) != 1 || len(all) != 2 || all[albumKey] != one[albumKey] || all[track1Key] != trackRef {
 		t.Fatalf("batched RefsForKeys: one %+v, all %+v", one, all)
 	}
 	if _, refused := all[track2Key]; refused {
 		t.Fatal("batched RefsForKeys returned a card the viewer check refused")
 	}
-	if len(batches) != 2 || len(batches[1]) != 3 {
+	if len(batches) != 2 || len(batches[0]) != 1 || len(batches[1]) != 3 {
 		t.Fatalf("viewer checks per page: %v, want one per page", batches)
 	}
 	if allStatements > oneStatements {
-		t.Fatalf("RefsForKeys ran %d statements for four cards and %d for one", allStatements, oneStatements)
+		t.Fatalf("RefsForKeys ran %d statements for four cards and %d for two", allStatements, oneStatements)
 	}
 
 	// RolesOff and SetEnabled(false) hide without deleting items.

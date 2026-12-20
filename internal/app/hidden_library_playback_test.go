@@ -368,7 +368,8 @@ func TestHiddenAppLibraryUnreachableAcrossPlaybackEndpoints(t *testing.T) {
 	pageCheckAgrees := func(label string, want bool) {
 		t.Helper()
 		_, err := a.pluginPlayableTitle(stremioCtx, a.pluginsRT.kindCatalog, owner, stored.Key)
-		allowed, batchErr := a.pluginPlayableKeys(stremioCtx, a.pluginsRT.kindCatalog, owner, []core.RatingKey{stored.Key, core.PluginKey(999_999)})
+		views, batchErr := a.pluginsRT.kindCatalog.ItemsMany(stremioCtx, []core.RatingKey{stored.Key, core.PluginKey(999_999)})
+		allowed := a.pluginPlayableViews(stremioCtx, a.pluginsRT.kindCatalog, owner, views)
 		if (err == nil) != want || batchErr != nil || allowed[stored.Key] != want || len(allowed) != map[bool]int{true: 1}[want] {
 			t.Fatalf("%s: item check %v, page check %v %v, want allowed=%v", label, err, allowed, batchErr, want)
 		}

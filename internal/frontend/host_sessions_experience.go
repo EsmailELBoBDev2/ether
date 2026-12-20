@@ -324,7 +324,7 @@ func (v Visibility) Available(ctx context.Context, viewer *core.User, titles []c
 			missing = append(missing, title.Key)
 		}
 	}
-	local := v.readLocalMovieAdmission(ctx, viewer, missing)
+	local, _ := ReadLocalMovieAdmission(ctx, viewer, missing, v.LocalMovies)
 	if len(local) == 0 {
 		return available
 	}
@@ -430,6 +430,7 @@ func (v Visibility) CollectionAllowed(viewer *core.User, c *core.Collection) boo
 func (v Visibility) UpcomingItems(ctx context.Context, viewer *core.User, items []core.Title, now func() time.Time) []core.Title {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	items = v.Listed(ctx, items)
+	ctx = v.PrepareLocalMovies(ctx, viewer, items)
 	nowVal := time.Now()
 	if now != nil {
 		nowVal = now()

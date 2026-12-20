@@ -60,7 +60,6 @@ type virtualGuideCache struct {
 	prepOnce       sync.Once
 	prepSem        chan struct{}
 	wake           chan struct{}
-	refreshPending atomic.Bool
 	builds         atomic.Int64 // snapshot builds, for idle-cost checks
 }
 
@@ -264,9 +263,6 @@ func (s *Service) virtualGuideLoop() {
 	}
 	defer timer.Stop()
 	for {
-		if s.virtualGuide.refreshPending.Swap(false) {
-			s.invalidateGuide()
-		}
 		now := s.o.Now()
 		if !s.virtualGuideActive(now) {
 			s.evictIdleVirtualGuide(now)
@@ -844,11 +840,13 @@ func (s *Service) refreshVirtualGuideIfWarm(ctx context.Context) error {
 	return s.buildVirtualGuide(ctx, s.serviceContext() != nil)
 }
 
-// RequestGuideRefresh queues snapshot invalidation on the demand-driven
-// guide worker. Config saves can use it without waiting for catalogue I/O or
-// an in-progress guide build. A cold, idle guide stays cold.
+// RequestGuideRefresh marks the snapshots stale at once and leaves the
+// rebuild to the demand-driven guide worker. Config saves can use it without
+// waiting for catalogue I/O or an in-progress guide build. A cold, idle guide
+// stays cold. The invalidation is not left to the worker: a build that ran
+// before the worker woke would read the change and then be marked stale by it.
 func (s *Service) RequestGuideRefresh() {
-	s.virtualGuide.refreshPending.Store(true)
+	s.invalidateGuide()
 	s.wakeVirtualGuide()
 }
 

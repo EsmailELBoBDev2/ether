@@ -763,14 +763,6 @@ func (e *Engine) scheduler(ctx context.Context) {
 			return
 		}
 	}
-	refreshStats := func() {
-		if ctx.Err() != nil {
-			return
-		}
-		if err := e.refreshViewerStats(ctx); err != nil && ctx.Err() == nil {
-			e.log.Warn("refresh viewer statistics", "err", err)
-		}
-	}
 	deadline := schedule.New(e.now(), e.opts.RefreshEvery)
 
 	lastPurge := time.Time{}
@@ -793,11 +785,7 @@ func (e *Engine) scheduler(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-wake:
-			var present bool
-			stamp, err := homepublish.Read(store.WithBackgroundDB(ctx), e.opts.DB, viewerStatsOutputKind, "", 0, &present)
-			if err == nil && (e.viewerStatsRepair.Swap(false) || !present || e.now().Sub(stamp.At) >= e.opts.RefreshEvery) {
-				refreshStats()
-			}
+			e.refreshViewerStatsIfNeeded(ctx)
 		case <-timer.C:
 			if ctx.Err() == nil && deadline.Remaining(e.now()) == 0 {
 				tick()
@@ -805,6 +793,23 @@ func (e *Engine) scheduler(ctx context.Context) {
 			}
 			timer.Reset(min(deadline.Remaining(e.now()), schedule.MaxWait))
 		}
+	}
+}
+
+// ViewerStats returns the published snapshot immediately. Only the scheduler
+// consumes the coalesced wake and checks whether another node refreshed it.
+func (e *Engine) refreshViewerStatsIfNeeded(ctx context.Context) {
+	ctx = perftrace.WithOrigin(ctx, "personalize viewer statistics")
+	var present bool
+	stamp, err := homepublish.Read(store.WithBackgroundDB(ctx), e.opts.DB, viewerStatsOutputKind, "", 0, &present)
+	if err != nil || ctx.Err() != nil {
+		return
+	}
+	if !e.viewerStatsRepair.Swap(false) && present && e.now().Sub(stamp.At) < e.opts.RefreshEvery {
+		return
+	}
+	if err := e.refreshViewerStats(ctx); err != nil && ctx.Err() == nil {
+		e.log.Warn("refresh viewer statistics", "err", err)
 	}
 }
 

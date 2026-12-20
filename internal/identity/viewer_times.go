@@ -253,9 +253,12 @@ func (s *ViewerTimes) GetMany(ctx context.Context, actorID int64, viewerIDs []in
 	if store.DialectOf(s.db) == store.Postgres {
 		wanted = `SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))`
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT u.id,COALESCE(t.last_login,0),COALESCE(t.last_activity,0),u.last_seen_at
- FROM auth_users u LEFT JOIN identity_viewer_times t ON t.viewer_id=u.id
- WHERE u.id IN (`+wanted+`) AND u.active=1
+	// The requested ids drive the join, so the read follows the page and
+	// never scans every viewer.
+	rows, err := s.db.QueryContext(ctx, `WITH wanted(id) AS (`+wanted+`)
+SELECT u.id,COALESCE(t.last_login,0),COALESCE(t.last_activity,0),u.last_seen_at
+ FROM wanted w CROSS JOIN auth_users u LEFT JOIN identity_viewer_times t ON t.viewer_id=u.id
+ WHERE u.id=w.id AND u.active=1
  AND EXISTS (SELECT 1 FROM auth_users a WHERE a.id=? AND a.active=1 AND (a.id=u.id OR a.is_owner=1))`, string(ids), actorID)
 	if err != nil {
 		return nil, err

@@ -333,14 +333,25 @@ func (e *Engine) detailedTaste(ctx context.Context, m *userModel) *Taste {
 	if m == nil || m.taste == nil {
 		return nil
 	}
-	// Only models loaded from a publication can have a separate detail record.
-	if m.tasteComplete || m.publishedInputAt.IsZero() || e.opts.DB == nil {
+	// Only published models have a separate detail record.
+	if m.publishedInputAt.IsZero() || e.opts.DB == nil {
 		return m.taste
 	}
 	id := m.taste.UserID
 	taste, _ := reqmemo.Do(ctx, fmt.Sprintf("personalize:taste-detail:%p:%d:%d", e, id, m.version), func() (*Taste, error) {
+		// A model this node built, or one whose detail was already read,
+		// holds the detail in memory. The read still runs, without the
+		// document, so a detail page costs the same statements whichever
+		// node built the model and whenever the build finished.
+		var known uint64
+		if m.tasteComplete {
+			known = m.version
+		}
 		var detail outputTasteDetail
-		stamp, err := homepublish.Read(ctx, e.opts.DB, tasteDetailOutputKind, modelOutputScope(id), 0, &detail)
+		stamp, err := homepublish.Read(ctx, e.opts.DB, tasteDetailOutputKind, modelOutputScope(id), known, &detail)
+		if m.tasteComplete {
+			return m.taste, nil
+		}
 		if err != nil {
 			return nil, err
 		}

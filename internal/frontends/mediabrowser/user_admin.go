@@ -207,6 +207,7 @@ func (i *instance) managedUsersPage(r *http.Request, callerToken string, offset,
 	}); ok && len(pageIDs) > 0 {
 		r = r.WithContext(batch.WithManagedViewerPolicies(r.Context(), pageIDs))
 	}
+	r = r.WithContext(i.withSavedPersonalHomes(r.Context(), pageIDs))
 
 	out := make([]any, 0, len(viewers))
 	total := 0

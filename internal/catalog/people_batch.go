@@ -20,11 +20,8 @@ import (
 // viewer can see at least one title crediting them. Per person that was a
 // credit query, a full title read (every credit of every title) and a
 // re-read of the portrait title: a statement set per matching person,
-// growing with the library. These read a page of people in a few
-// statements, and only the facts a visibility decision needs.
-
-// peopleBatch bounds the people one credits statement covers.
-const peopleBatch = 25
+// growing with the library. These read a page of people in one fixed
+// statement each, and only the facts a visibility decision needs.
 
 // PersonCreditsMany is PersonCreditKeys for several people at once: each
 // person's most popular credited titles of the given types (at most limit
@@ -62,12 +59,20 @@ func (c *Catalog) PersonCreditTitles(ctx context.Context, persons []int64, types
 	return credits, rows, nil
 }
 
-// personCredits reads persons' credits in one statement per batch, a row
-// per credit; withTitles also reads each credited title's row.
+// personCredits reads persons' credits in one statement, a row per credit;
+// withTitles also reads each credited title's row. The people are one bound
+// list and each person's most popular titles are read for that person
+// (correlated), so the statement is the same for any number of people.
 func (c *Catalog) personCredits(ctx context.Context, persons []int64, types []core.MediaType, limit int, withTitles bool) (map[int64][]core.PersonCredit, map[core.RatingKey]core.Title, error) {
 	out := map[int64][]core.PersonCredit{}
 	titles := map[core.RatingKey]core.Title{}
-	if len(persons) == 0 || len(types) == 0 || limit <= 0 {
+	list := make([]core.RatingKey, 0, len(persons))
+	for _, p := range persons {
+		if p > 0 {
+			list = append(list, core.RatingKey(p))
+		}
+	}
+	if len(list) == 0 || len(types) == 0 || limit <= 0 {
 		return out, titles, nil
 	}
 	cols := ""
@@ -84,87 +89,69 @@ func (c *Catalog) personCredits(ctx context.Context, persons []int64, types []co
 			}
 		}
 	}
-	dialect := store.DialectOf(c.db)
-	batch := peopleBatch
-	if dialect == store.SQLite || core.SearchMemoFrom(ctx) != nil {
-		// One UNION arm per person. SQLite permits 500 compound terms;
-		// this is a statement boundary, so it never drops candidates.
-		batch = 500
+	// Each person's most popular credited titles, then that person's
+	// credit rows on them. SQLite has no LATERAL: a table-valued function's
+	// argument may name the tables before it, so the person's keys come as
+	// one JSON array, and the rank row gives each key's popularity exactly.
+	person := "CAST(pj.value AS BIGINT)"
+	top, topArgs := personTopCreditsSQL(person, nil, types, limit)
+	from := ` FROM json_each(?) AS pj
+		CROSS JOIN json_each((SELECT json_group_array(key) FROM (` + top + `) AS top)) AS kj
+		CROSS JOIN catalog_person_title_rank k ON k.key=kj.value AND k.person_tmdb=pj.value`
+	if store.DialectOf(c.db) == store.Postgres {
+		from = ` FROM json_array_elements_text(CAST(? AS JSON)) AS pj
+		CROSS JOIN LATERAL (` + top + `) AS k`
 	}
+	join := ""
+	if withTitles {
+		join = ` CROSS JOIN catalog_titles t ON t.key=k.key`
+	}
+	query := `SELECT ` + cols + person + ` AS person, k.key AS credit_key, k.popularity AS credit_popularity, cr.kind AS kind, cr.name AS name, cr.role AS role, cr.thumb AS thumb, cr.provider_id AS provider_id, COALESCE(pp.imdb,'') AS imdb, cr.ord AS ord` +
+		from + `
+		CROSS JOIN catalog_credits cr ON cr.person_tmdb=` + person + ` AND cr.key=k.key
+		LEFT JOIN catalog_people pp ON pp.person_tmdb=cr.person_tmdb` + join
+	args := append(append(append([]any{}, gateArgs...), ratingKeyJSON(list)), topArgs...)
 	type rankedCredit struct {
 		credit     core.PersonCredit
 		popularity float64
 		order      int64
 	}
 	ranked := make(map[int64][]rankedCredit)
-	for part := range store.Chunks(persons, batch) {
-		// One statement: each person's most popular credited titles with
-		// that person's credit rows on them, a row per credit.
-		var parts []string
-		var args []any
-		for _, p := range part {
-			if p <= 0 {
-				continue
+	rows, err := c.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, nil, err
+	}
+	for rows.Next() {
+		var person, key, ord int64
+		var pop float64
+		var cr core.PersonCredit
+		dest := []any{&person, &key, &pop, &cr.Kind, &cr.Person.Name, &cr.Person.Role, &cr.Person.ThumbPath, &cr.Person.ID, &cr.Person.IMDB, &ord}
+		if withTitles {
+			var admitted sql.NullBool
+			if showProofs != nil {
+				dest = append([]any{&admitted}, dest...)
 			}
-			q, a := personCreditKeysSQL(p, types, limit)
-			join, where := "", ""
-			if withTitles {
-				join = ` CROSS JOIN catalog_titles t`
-				where = ` AND t.key=k.key`
-			}
-			parts = append(parts, `SELECT `+cols+`CAST(? AS BIGINT) AS person, k.key AS credit_key, k.popularity AS credit_popularity, cr.kind AS kind, cr.name AS name, cr.role AS role, cr.thumb AS thumb, cr.provider_id AS provider_id, COALESCE(pp.imdb,'') AS imdb, cr.ord AS ord
-		FROM (`+q+`) AS k CROSS JOIN catalog_credits cr LEFT JOIN catalog_people pp ON pp.person_tmdb=cr.person_tmdb`+join+`
-		WHERE cr.person_tmdb=? AND cr.key=k.key`+where)
-			args = append(args, gateArgs...)
-			args = append(append(append(args, p), a...), p)
-		}
-		if len(parts) == 0 {
-			continue
-		}
-		query := strings.Join(parts, "\nUNION ALL\n")
-		if dialect != store.SQLite {
-			query += "\nORDER BY person, credit_popularity DESC, credit_key, kind, ord"
-		}
-		rows, err := c.db.QueryContext(ctx, query, args...)
-		if err != nil {
-			return nil, nil, err
-		}
-		for rows.Next() {
-			var person, key, ord int64
-			var pop float64
-			var cr core.PersonCredit
-			dest := []any{&person, &key, &pop, &cr.Kind, &cr.Person.Name, &cr.Person.Role, &cr.Person.ThumbPath, &cr.Person.ID, &cr.Person.IMDB, &ord}
-			if withTitles {
-				var admitted sql.NullBool
-				if showProofs != nil {
-					dest = append([]any{&admitted}, dest...)
-				}
-				st, err := scanTitle(extraScan{rows, dest})
-				if err != nil {
-					rows.Close()
-					return nil, nil, err
-				}
-				titles[st.t.Key] = st.t
-				if admitted.Valid {
-					showProofs.Store(st.t.Key, admitted.Bool)
-				}
-				cr.Browsable = st.browsable
-			} else if err := rows.Scan(dest...); err != nil {
+			st, err := scanTitle(extraScan{rows, dest})
+			if err != nil {
 				rows.Close()
 				return nil, nil, err
 			}
-			cr.Key, cr.Person.TMDB = core.RatingKey(key), person
-			if dialect == store.SQLite {
-				ranked[person] = append(ranked[person], rankedCredit{cr, pop, ord})
-			} else {
-				out[person] = append(out[person], cr)
+			titles[st.t.Key] = st.t
+			if admitted.Valid {
+				showProofs.Store(st.t.Key, admitted.Bool)
 			}
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
+			cr.Browsable = st.browsable
+		} else if err := rows.Scan(dest...); err != nil {
+			rows.Close()
 			return nil, nil, err
 		}
+		cr.Key, cr.Person.TMDB = core.RatingKey(key), person
+		ranked[person] = append(ranked[person], rankedCredit{cr, pop, ord})
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, nil, err
 	}
 	// Order only the bounded proof rows. A compound SQL ORDER BY can make
 	// SQLite budget a temporary sort over the underlying credit index.

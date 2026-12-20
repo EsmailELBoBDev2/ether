@@ -178,6 +178,14 @@ func rebuildPersonTitleRank(ctx context.Context, tx *sql.Tx) error {
 }
 
 func personCreditKeysSQL(person int64, types []core.MediaType, limit int) (string, []any) {
+	return personTopCreditsSQL("?", []any{person}, types, limit)
+}
+
+// personTopCreditsSQL reads person's most popular credited titles of types
+// (at most limit), as rows (key, popularity). person is an SQL expression
+// with personArgs bound once per type, so the same statement reads one
+// bound person or, correlated, each person of a list.
+func personTopCreditsSQL(person string, personArgs []any, types []core.MediaType, limit int) (string, []any) {
 	var sources []string
 	var args []any
 	var seen []core.MediaType
@@ -188,10 +196,10 @@ func personCreditKeysSQL(person int64, types []core.MediaType, limit int) (strin
 		seen = append(seen, typ)
 		sources = append(sources, `SELECT * FROM (
 			SELECT r.canonical_key AS key,r.popularity FROM catalog_search_credits r
-			WHERE r.person_tmdb=? AND r.type=? AND `+searchWithoutAlias("r.canonical_key")+`
+			WHERE r.person_tmdb=`+person+` AND r.type=? AND `+searchWithoutAlias("r.canonical_key")+`
 			ORDER BY r.popularity DESC,r.canonical_key LIMIT ?
 		) AS typed_credits`)
-		args = append(args, person, string(typ), limit)
+		args = append(append(args, personArgs...), string(typ), limit)
 	}
 	// An item below the page in its own type cannot reach the merged page.
 	return strings.Join(sources, " UNION ALL ") + " ORDER BY popularity DESC,key LIMIT ?", append(args, limit)

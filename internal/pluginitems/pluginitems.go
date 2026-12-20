@@ -67,10 +67,19 @@ INSERT INTO plugin_catalogue_revision (id, revision) VALUES (1, 0) ON CONFLICT(i
 				return repairPluginProjectionsTx(ctx, tx, store.RestoreDialect(ctx) == store.Postgres)
 			}
 			if store.RestoreDialect(ctx) == store.Postgres {
-				// A dump never carries search_tsv, so every item is rewritten.
-				// The repair reads items by reference and external id only.
+				// A dump never carries search_tsv or title_fold, so every item
+				// is rewritten. A current dump needs nothing else; an older one
+				// gets the full projection repair, which reads items by
+				// reference and external id only.
+				current, err := restoreSearchCurrent(ctx, tx)
+				if err != nil {
+					return err
+				}
 				repair = func() error {
 					return store.WithRestoreIndexesDeferred(ctx, tx, []string{"plugin_items"}, func() error {
+						if current {
+							return rebuildPostgresSearchColumns(ctx, tx)
+						}
 						return repairPluginProjectionsTx(ctx, tx, true)
 					})
 				}

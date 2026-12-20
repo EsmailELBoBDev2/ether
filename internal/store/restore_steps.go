@@ -119,6 +119,34 @@ type restoreRun struct {
 	builders *indexBuilders
 	// pendingIndexes are set aside by the running restore hook.
 	pendingIndexes []deferredIndex
+	// checkpoint, when set, makes the restore's ending resumable: an
+	// online move records each finished step (a trigger replay, a restore
+	// hook) in the step's own transaction and skips it after a restart.
+	checkpoint *finishCheckpoint
+}
+
+// finishCheckpoint is the set of finished ending steps and how to record one.
+type finishCheckpoint struct {
+	done map[string]bool
+	mark func(ctx context.Context, tx *sql.Tx, step string) error
+}
+
+// finished reports whether step already ran.
+func (r *restoreRun) finished(step string) bool {
+	return r.checkpoint != nil && r.checkpoint.done[step]
+}
+
+// markFinished records step in the transaction that did its work, so the
+// two commit together.
+func (r *restoreRun) markFinished(ctx context.Context, step string) error {
+	if r.checkpoint == nil {
+		return nil
+	}
+	if err := r.checkpoint.mark(ctx, r.tx, step); err != nil {
+		return err
+	}
+	r.checkpoint.done[step] = true
+	return nil
 }
 
 func (r *restoreRun) begin(ctx context.Context) (*sql.Tx, error) {

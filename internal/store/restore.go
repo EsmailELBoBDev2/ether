@@ -141,10 +141,13 @@ func beginRestoreHooks(ctx context.Context, tx *sql.Tx, reportProgress bool) (fu
 			WorkProgress(ctx, "restore_components", 0, len(afters))
 		}
 		for i, after := range afters {
-			if after != nil {
+			if after != nil && !run.finished("hook:"+names[i]) {
 				start := time.Now()
 				if err := after(ctx, run.tx); err != nil {
 					return fmt.Errorf("restore hook %s: %w", names[i], err)
+				}
+				if err := run.markFinished(ctx, "hook:"+names[i]); err != nil {
+					return err
 				}
 				if _, err := run.step(ctx); err != nil {
 					return fmt.Errorf("restore hook %s: %w", names[i], err)
@@ -507,9 +510,15 @@ func resumeTriggers(ctx context.Context, run *restoreRun, d Dialect, triggers []
 		return err
 	}
 	for _, table := range tables {
+		if run.finished("replay:" + table) {
+			continue
+		}
 		start := time.Now()
 		if err := replayInserts(ctx, run.tx, d, table, replay[table]); err != nil {
 			return fmt.Errorf("rebuild state derived from %s: %w", table, err)
+		}
+		if err := run.markFinished(ctx, "replay:"+table); err != nil {
+			return err
 		}
 		if _, err := run.step(ctx); err != nil {
 			return err

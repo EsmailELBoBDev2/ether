@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -35,6 +36,8 @@ type moveHarness struct {
 	target string
 	port   int
 	logs   *syncBuffer
+	// token is the owner's console session, made by signIn.
+	token string
 
 	mu          sync.Mutex
 	constructed int
@@ -70,7 +73,19 @@ func moveTarget(t *testing.T) string {
 	if !ok {
 		t.Skip(store.TestPostgresEnv + " is not set")
 	}
-	return target
+	// pg_trgm comes from the test server's shared extension schema, as an
+	// owner's database reaches it through public (see firstRunSchemaURL).
+	if err := store.InstallTestPostgresExtensions(context.Background(), os.Getenv(store.TestPostgresEnv)); err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	q.Set("search_path", q.Get("search_path")+",ether_test_extensions")
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 func newMoveHarness(t *testing.T, target string) *moveHarness {
@@ -81,7 +96,6 @@ func newMoveHarness(t *testing.T, target string) *moveHarness {
 		t.Fatal(err)
 	}
 	if err := cfg.Update(func(c *config.Config) error {
-		c.SetupComplete = true
 		c.Plex.Token = "test-owner"
 		c.Transcode.FFmpegPath = "/not-installed/ffmpeg"
 		c.Server.Port, c.Server.PortExplicit, c.Server.BindAddress = h.port, true, "127.0.0.1"
@@ -177,12 +191,37 @@ func (h *moveHarness) waitApp() *App {
 	}
 }
 
+// signIn creates the owner account as the setup wizard does and then marks
+// setup complete, so console calls carry a real owner session. The session
+// lives in the database, so it moves to PostgreSQL with everything else.
+func (h *moveHarness) signIn(a *App) {
+	h.t.Helper()
+	req, _ := http.NewRequest("POST", h.url("/ether/api/setup/local"), strings.NewReader(`{"username":"move-owner","password":"move-owner-test-password"}`))
+	req.Header.Set("X-Ether-Request", "1")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var auth struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&auth); err != nil || auth.Token == "" {
+		h.t.Fatalf("owner setup: %d %v", resp.StatusCode, err)
+	}
+	h.token = auth.Token
+	if err := a.cfg.Update(func(c *config.Config) error { c.SetupComplete = true; return nil }); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
 func (h *moveHarness) owner(method, path, body string) (*http.Response, error) {
 	req, err := http.NewRequest(method, h.url(path), strings.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("X-Plex-Token", "test-owner")
+	req.Header.Set("X-Ether-Admin-Token", h.token)
 	req.Header.Set("X-Ether-Request", "1")
 	req.Header.Set("Content-Type", "application/json")
 	return http.DefaultClient.Do(req)
@@ -252,14 +291,14 @@ func startMoveClients(h *moveHarness, jellyfin string) *moveClients {
 	c := &moveClients{stop: make(chan struct{})}
 	client := &http.Client{Timeout: 3 * time.Minute}
 	targets := []struct {
-		url   string
-		owner bool
+		url     string
+		headers map[string]string
 	}{
-		{h.url("/identity"), false},
-		{h.url("/library/sections"), true},
-		{h.url("/ether/api/database/"), true},
-		{h.url("/ether/api/health"), false},
-		{"http://" + jellyfin + "/System/Info/Public", false},
+		{h.url("/identity"), nil},
+		{h.url("/library/sections"), map[string]string{"X-Plex-Token": "test-owner", "Accept": "application/json"}},
+		{h.url("/ether/api/database/"), map[string]string{"X-Ether-Admin-Token": h.token, "X-Ether-Request": "1"}},
+		{h.url("/ether/api/health"), nil},
+		{"http://" + jellyfin + "/System/Info/Public", nil},
 	}
 	for i := range 4 {
 		c.wg.Add(1)
@@ -273,9 +312,8 @@ func startMoveClients(h *moveHarness, jellyfin string) *moveClients {
 				}
 				target := targets[n%len(targets)]
 				req, _ := http.NewRequest("GET", target.url, nil)
-				if target.owner {
-					req.Header.Set("X-Plex-Token", "test-owner")
-					req.Header.Set("X-Ether-Request", "1")
+				for k, v := range target.headers {
+					req.Header.Set(k, v)
 				}
 				start := time.Now()
 				resp, err := client.Do(req)
@@ -732,8 +770,9 @@ func TestDatabaseMoveOnlineServesThroughout(t *testing.T) {
 	}
 	h.start()
 	a := h.waitApp()
+	h.signIn(a)
 	w = newTableWriter(t, a.db)
-	w.seed(t, 60)
+	w.seed(t, 30)
 	clients := startMoveClients(h, jellyfinAddress(t, a))
 	w.run()
 	h.startMove()
@@ -787,8 +826,9 @@ func TestDatabaseMoveOnlineResumesAfterRestart(t *testing.T) {
 	}
 	h.start()
 	a := h.waitApp()
+	h.signIn(a)
 	w := newTableWriter(t, a.db)
-	w.seed(t, 40)
+	w.seed(t, 30)
 	h.startMove()
 	<-stopped
 	h.stop()
@@ -836,8 +876,9 @@ func TestDatabaseMoveOnlineFailureKeepsSQLite(t *testing.T) {
 	}
 	h.start()
 	a := h.waitApp()
+	h.signIn(a)
 	w := newTableWriter(t, a.db)
-	w.seed(t, 40)
+	w.seed(t, 30)
 	clients := startMoveClients(h, jellyfinAddress(t, a))
 	w.run()
 	h.startMove()

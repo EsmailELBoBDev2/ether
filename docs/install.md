@@ -699,10 +699,11 @@ and one-time join tokens. No terminal commands are required for setup.
 ### What you need
 
 - **PostgreSQL 14 or newer**, with a dedicated, empty database for Ether.
-  Create it with the C collation so text sorts exactly as on a single server:
+  Any collation works; Ether sorts text the same way as on a single server
+  whatever the database was created with:
 
   ```sql
-  CREATE DATABASE ether LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0;
+  CREATE DATABASE ether;
   ```
 
 - **A database that stays up.** Ether does not install, replicate or fail over

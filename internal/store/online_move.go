@@ -249,7 +249,7 @@ func OpenOnlineMove(ctx context.Context, o OnlineMoveOptions) (_ *OnlineMove, er
 	if err != nil {
 		return nil, err
 	}
-	m.run = &restoreRun{db: pg, conn: conn, split: true}
+	m.run = &restoreRun{db: pg, conn: conn, split: true, checkpoint: &finishCheckpoint{done: map[string]bool{}, mark: markFinishStep}}
 	if m.unlock, err = m.run.lockRestore(ctx); err != nil {
 		return nil, err
 	}
@@ -347,17 +347,14 @@ func (m *OnlineMove) resume(ctx context.Context) (bool, error) {
 	if !present || !marked {
 		return stale("no earlier copy")
 	}
-	var phase, migrations string
+	var phase, migrations, finished string
 	var applied int64
-	if err := tx.QueryRowContext(ctx, `SELECT phase, applied, migrations FROM `+moveStateTable+` WHERE id=1`).Scan(&phase, &applied, &migrations); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT phase, applied, migrations, finished FROM `+moveStateTable+` WHERE id=1`).Scan(&phase, &applied, &migrations, &finished); err != nil {
 		return stale("no earlier copy")
 	}
 	var recorded map[string]int
 	if err := json.Unmarshal([]byte(migrations), &recorded); err != nil || !mapsEqual(recorded, m.versions) {
 		return stale("Ether was updated since the copy began")
-	}
-	if phase == movePhaseFinishing {
-		return stale("the copy stopped while it was being finished")
 	}
 	if installed, err := MoveCaptureInstalled(ctx, m.src); err != nil {
 		return false, err
@@ -388,9 +385,22 @@ func (m *OnlineMove) resume(ctx context.Context) (bool, error) {
 	if err := m.readTableState(ctx); err != nil {
 		return false, err
 	}
+	for step := range strings.SplitSeq(finished, "\n") {
+		if step != "" {
+			m.run.checkpoint.done[step] = true
+		}
+	}
 	m.phase, m.applied = phase, applied
-	m.log.Info("database move: resuming the copy", "phase", phase, "applied", applied)
+	m.log.Info("database move: resuming the copy", "phase", phase, "applied", applied, "finished_steps", len(m.run.checkpoint.done))
 	return true, nil
+}
+
+// markFinishStep records a finished step of the copy's ending (a trigger
+// replay or a restore hook) with the step's own work: a restart resumes the
+// ending after it, and the change journal covers the writes meanwhile.
+func markFinishStep(ctx context.Context, tx *sql.Tx, step string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE `+moveStateTable+` SET finished=finished||? WHERE id=1`, step+"\n")
+	return err
 }
 
 // remarkSwitched puts back the restore record of a move whose cutover
@@ -483,7 +493,8 @@ func (m *OnlineMove) start(ctx context.Context) error {
 		return err
 	}
 	migrations, _ := json.Marshal(m.versions)
-	if _, err := tx.ExecContext(ctx, `CREATE TABLE `+moveStateTable+` (id INTEGER PRIMARY KEY CHECK (id=1), phase TEXT NOT NULL, applied BIGINT NOT NULL, migrations TEXT NOT NULL, restore TEXT);
+	if _, err := tx.ExecContext(ctx, `CREATE TABLE `+moveStateTable+` (id INTEGER PRIMARY KEY CHECK (id=1), phase TEXT NOT NULL, applied BIGINT NOT NULL, migrations TEXT NOT NULL, restore TEXT,
+			finished TEXT NOT NULL DEFAULT '');
 		CREATE TABLE `+moveTablesTable+` (name TEXT PRIMARY KEY, phase TEXT NOT NULL, cursor TEXT, rows BIGINT NOT NULL DEFAULT 0,
 			verified BOOLEAN NOT NULL DEFAULT false, base_seq BIGINT NOT NULL DEFAULT 0, cnt BIGINT NOT NULL DEFAULT 0, sum BIGINT NOT NULL DEFAULT 0);
 		CREATE TABLE `+moveKeysTable+` (tbl TEXT NOT NULL, k TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KEY (kind, tbl, k))`); err != nil {
@@ -903,6 +914,8 @@ func (m *OnlineMove) Run(ctx context.Context) error {
 		if err := m.copyAll(ctx); err != nil {
 			return err
 		}
+	}
+	if m.phase == movePhaseCopy || m.phase == movePhaseFinishing {
 		if err := m.finish(ctx); err != nil {
 			return err
 		}
@@ -995,8 +1008,10 @@ func (m *OnlineMove) finish(ctx context.Context) error {
 	if err := rebuildRecordedIndexes(ctx, tx); err != nil {
 		return err
 	}
-	if err := m.setPhase(ctx, movePhaseFinishing); err != nil {
-		return err
+	if m.phase != movePhaseFinishing {
+		if err := m.setPhase(ctx, movePhaseFinishing); err != nil {
+			return err
+		}
 	}
 	rctx := context.WithValue(withRestoreDialect(ctx, Postgres), restoreMigrationsKey{}, m.versions)
 	rctx = context.WithValue(rctx, restoreSourceDialectKey{}, SQLite)

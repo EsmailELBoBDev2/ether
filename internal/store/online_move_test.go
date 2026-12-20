@@ -359,6 +359,65 @@ func TestOnlineMoveResumesAfterCrash(t *testing.T) {
 	t.Logf("chunks before the crash %d, after %d", chunks, resumedChunks)
 }
 
+// moveEndingProbe, when set, runs as the after half of two restore hooks
+// registered only in this package's tests.
+var moveEndingProbe func(name string) error
+
+func init() {
+	for _, name := range []string{"zz_move_probe_a", "zz_move_probe_b"} {
+		RegisterRestore(name, func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+			return func(context.Context, *sql.Tx) error {
+				if moveEndingProbe != nil {
+					return moveEndingProbe(name)
+				}
+				return nil
+			}, nil
+		})
+	}
+}
+
+// A stop in the copy's ending (the restore hooks) resumes after the last
+// finished hook: neither the copy nor a finished hook runs again, and the
+// journal carries the writes made meanwhile.
+func TestOnlineMoveResumesInsideItsEnding(t *testing.T) {
+	f := newMoveFixture(t, 800)
+	ctx := context.Background()
+	w := startMoveWriter(f.src, 800)
+	runs := map[string]int{}
+	moveEndingProbe = func(name string) error {
+		runs[name]++
+		if name == "zz_move_probe_b" && runs[name] == 1 {
+			return errCrash
+		}
+		return nil
+	}
+	t.Cleanup(func() { moveEndingProbe = nil })
+	m, err := OpenOnlineMove(ctx, OnlineMoveOptions{Source: f.src, TargetURL: f.target, ChunkRows: 150})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Run(ctx); !errors.Is(err, errCrash) {
+		t.Fatalf("Run = %v", err)
+	}
+	m.Close()
+	m, err = OpenOnlineMove(ctx, OnlineMoveOptions{Source: f.src, TargetURL: f.target, ChunkRows: 150, AfterChunk: func(table string, rows int64) error {
+		return fmt.Errorf("the resumed move copied %s again", table)
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.Close)
+	if err := m.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if runs["zz_move_probe_a"] != 1 || runs["zz_move_probe_b"] != 2 {
+		t.Fatalf("hook runs = %v, want the finished hook once and the stopped one again", runs)
+	}
+	w.halt(t)
+	cutover(t, f, m)
+	compareMoveContents(t, f.src, f.pg)
+}
+
 func TestOnlineMoveAbortLeavesSQLiteAndAnEmptyTarget(t *testing.T) {
 	f := newMoveFixture(t, 500)
 	ctx := context.Background()

@@ -435,7 +435,7 @@ func (a *App) continueSelector(ctx context.Context, viewer *core.User, libraries
 	unavailable := func(ctx context.Context, title *core.Title) bool {
 		return experience.SameDayUnavailable(ctx, title, now(), filter, source)
 	}
-	c := experience.Continue{State: a.state, Now: now, FavoriteShows: a.favoriteShows, GetTitles: getTitles, PrefetchTitles: prefetch, Grandchildren: grandchildren, NextEpisode: a.catalog.NextStoredEpisode, NextEpisodes: nextEpisodes, Visible: visibility.Visible, Listed: visibility.Listed,
+	c := experience.Continue{State: a.state, Now: now, FavoriteShowsFor: a.favoriteShowsFor, GetTitles: getTitles, PrefetchTitles: prefetch, Grandchildren: grandchildren, NextEpisode: a.catalog.NextStoredEpisode, NextEpisodes: nextEpisodes, Visible: visibility.Visible, Listed: visibility.Listed,
 		SameDayUnavailable: unavailable, PrepareVisibility: visibility.PrepareTitleScope,
 		PrepareAvailability: func(ctx context.Context, titles []core.Title) func(*core.Title) bool {
 			return experience.BatchSameDayUnavailable(ctx, titles, filter, func(title *core.Title) bool {
@@ -449,9 +449,6 @@ func (a *App) continueSelector(ctx context.Context, viewer *core.User, libraries
 			id, ok := visibility.SectionFor(kind)
 			return !ok || experience.SectionAllowed(u, id)
 		}
-	}
-	if a.favorites != nil {
-		c.FavoriteShowsFor = a.favorites.HasTitles
 	}
 	if a.episodeorder != nil {
 		c.EpisodeOrder = a.episodeorder

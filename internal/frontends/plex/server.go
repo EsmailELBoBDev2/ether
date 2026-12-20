@@ -804,8 +804,8 @@ func (s *Server) vibeSearch() frontend.VibeSearcher { return s.exp().VibeSearchS
 func (s *Server) searchSources() frontend.SearchSources {
 	return s.exp().SearchSources()
 }
-func (s *Server) favoriteShows() func(context.Context, *frontend.User) (map[frontend.RatingKey]bool, error) {
-	return s.exp().FavoriteShowsFunc()
+func (s *Server) favoriteShowsFor() func(context.Context, *frontend.User, []frontend.RatingKey) (map[frontend.RatingKey]bool, error) {
+	return s.exp().FavoriteShowsForFunc()
 }
 func (s *Server) filterAvailable() func(context.Context, []frontend.Title) []frontend.Title {
 	return s.exp().FilterAvailableFunc()

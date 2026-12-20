@@ -210,7 +210,7 @@ func TestContinueFavoriteShowPrecedesNewerProgressAndRetainsGroupOrder(t *testin
 			t.Fatalf("baseline %+v", base)
 		}
 	}
-	svc.FavoriteShows = func(context.Context, *core.User) (map[core.RatingKey]bool, error) {
+	svc.FavoriteShowsFor = func(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]bool, error) {
 		return map[core.RatingKey]bool{core.ShowKey(2): true, core.ShowKey(4): true}, nil
 	}
 	got, _ := svc.InProgress(context.Background(), &core.User{ID: 1}, core.TypeShow, 3)

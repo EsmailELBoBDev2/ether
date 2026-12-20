@@ -73,7 +73,7 @@ func (s *Server) continueExperienceForSection(pr *Request, scope Section) fronte
 		return vis.Listed(frontend.WithCatalogViewer(ctx, pr.User), eps), nil
 	}
 	deck := s.exp().NewContinueDeck(deckOpts)
-	opts := frontend.ContinueOptions{ShowOnDeck: deck.Select, PrepareShowOnDeck: deck.Prepare, State: s.state(), Now: s.now, FavoriteShows: s.favoriteShows(),
+	opts := frontend.ContinueOptions{ShowOnDeck: deck.Select, PrepareShowOnDeck: deck.Prepare, State: s.state(), Now: s.now, FavoriteShowsFor: s.favoriteShowsFor(),
 		Grandchildren: func(ctx context.Context, k frontend.RatingKey) ([]frontend.Title, error) {
 			return s.metadataGrandchildren(frontend.WithNoContainerExpand(ctx), pr, k)
 		},

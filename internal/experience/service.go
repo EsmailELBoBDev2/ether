@@ -303,7 +303,7 @@ type ServiceDeps struct {
 	Recommender         core.Recommender
 	VibeSearch          frontend.VibeSearcher
 	SearchSources       frontend.SearchSources
-	FavoriteShows       func(context.Context, *core.User) (map[core.RatingKey]bool, error)
+	FavoriteShowsFor    func(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]bool, error)
 	FilterAvailable     func(context.Context, []core.Title) []core.Title
 	JudgedOnFacts       func(context.Context) func(core.Title) bool
 	PrioritizeAvailable func(context.Context, []core.Title) []core.Title

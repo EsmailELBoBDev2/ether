@@ -2125,7 +2125,7 @@ type ContinueOptions struct {
 	GetTitles           func(context.Context, []core.RatingKey) []core.Title
 	SectionAllowed      func(*core.User, core.MediaType) bool
 	OnError             func(error)
-	FavoriteShows       func(context.Context, *core.User) (map[core.RatingKey]bool, error)
+	FavoriteShowsFor    func(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]bool, error)
 	Unrestricted        func(*core.User) bool
 }
 
@@ -2279,7 +2279,7 @@ type ExperienceServices interface {
 	RecommenderSource() core.Recommender
 	VibeSearchSource() VibeSearcher
 	SearchSources() SearchSources
-	FavoriteShowsFunc() func(context.Context, *core.User) (map[core.RatingKey]bool, error)
+	FavoriteShowsForFunc() func(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]bool, error)
 	FilterAvailableFunc() func(context.Context, []core.Title) []core.Title
 	JudgedOnFactsFunc() func(context.Context) func(core.Title) bool
 	PrioritizeAvailableFunc() func(context.Context, []core.Title) []core.Title
@@ -2699,7 +2699,7 @@ func (noopExperience) PlaylistsSource() Playlists     { return nil }
 func (noopExperience) RecommenderSource() Recommender { return nil }
 func (noopExperience) VibeSearchSource() VibeSearcher { return nil }
 func (noopExperience) SearchSources() SearchSources   { return SearchSources{} }
-func (noopExperience) FavoriteShowsFunc() func(context.Context, *User) (map[RatingKey]bool, error) {
+func (noopExperience) FavoriteShowsForFunc() func(context.Context, *User, []RatingKey) (map[RatingKey]bool, error) {
 	return nil
 }
 func (noopExperience) FilterAvailableFunc() func(context.Context, []Title) []Title {

@@ -288,6 +288,11 @@ func MoveError(err error) string {
 	switch {
 	case err == nil:
 		return ""
+	}
+	if value, ok := copyValueError(err); ok {
+		return SetupError(value)
+	}
+	switch {
 	case errors.Is(err, store.ErrMoveUpgradePending):
 		return errMoveUpgrade.Error()
 	case errors.Is(err, store.ErrMoveSchemaChanged), errors.Is(err, store.ErrMoveCaptureLost), errors.Is(err, store.ErrRestoreSchemaChanged):
@@ -308,6 +313,15 @@ func MoveError(err error) string {
 		return errMoveConnection.Error()
 	}
 	return SetupError(setupPostgresError(err, errMoveCopy))
+}
+
+// MoveErrorParams fills the placeholders of MoveError's message, or is nil
+// when it has none.
+func MoveErrorParams(err error) map[string]string {
+	if value, ok := copyValueError(err); ok {
+		return SetupErrorParams(value)
+	}
+	return nil
 }
 
 // SwitchToPostgres points a stopped standalone server's settings at the

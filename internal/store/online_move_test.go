@@ -448,3 +448,59 @@ func TestOnlineMoveCutoverIsConstant(t *testing.T) {
 }
 
 var _ = sync.Mutex{}
+
+// Text PostgreSQL cannot hold is cleaned as a logical copy cleans it, in
+// the copy and in the replay; the content check compares the cleaned rows.
+// A key that would need cleaning stops the move with its table and row.
+func TestOnlineMoveCleansTextAndRefusesUnstorableKeys(t *testing.T) {
+	f := newMoveFixture(t, 50)
+	ctx := context.Background()
+	// SQL literals: Ether's own writes already clean bound text (text_values.go).
+	if _, err := f.src.Exec(`UPDATE move_child SET val=CAST(X'610062' AS TEXT) WHERE pid=3`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.src.Exec(`UPDATE move_child SET val=CAST(X'61ff62' AS TEXT) WHERE pid=4`); err != nil {
+		t.Fatal(err)
+	}
+	m, err := OpenOnlineMove(ctx, OnlineMoveOptions{Source: f.src, TargetURL: f.target, ChunkRows: 20, AfterChunk: func(table string, rows int64) error {
+		if table == "move_parent" {
+			// Changed during the copy: the replay cleans too.
+			_, err := f.src.Exec(`UPDATE move_child SET val=CAST(X'630064' AS TEXT) WHERE pid=5`)
+			return err
+		}
+		return nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.Close)
+	if err := m.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cutover(t, f, m)
+	var a, b, c string
+	if err := f.pg.QueryRow(`SELECT (SELECT val FROM move_child WHERE pid=3 AND k='a'), (SELECT val FROM move_child WHERE pid=4 AND k='a'), (SELECT val FROM move_child WHERE pid=5 AND k='a')`).Scan(&a, &b, &c); err != nil {
+		t.Fatal(err)
+	}
+	if a != "ab" || b != "a�b" || c != "cd" {
+		t.Fatalf("cleaned values: %q %q %q", a, b, c)
+	}
+
+	g := newMoveFixture(t, 20)
+	if _, err := g.src.Exec(`INSERT INTO move_text(k,n) VALUES(CAST(X'626164ff6b6579' AS TEXT),1)`); err != nil {
+		t.Fatal(err)
+	}
+	m2, err := OpenOnlineMove(ctx, OnlineMoveOptions{Source: g.src, TargetURL: g.target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m2.Close)
+	err = m2.Run(ctx)
+	var value *CopyValueError
+	if !errors.As(err, &value) || value.Table != "move_text" || value.Column != "k" {
+		t.Fatalf("Run = %v, want a CopyValueError for move_text.k", err)
+	}
+	if err := m2.Abort(ctx); err != nil {
+		t.Fatal(err)
+	}
+}

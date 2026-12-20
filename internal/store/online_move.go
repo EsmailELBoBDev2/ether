@@ -129,6 +129,9 @@ type OnlineMoveProgress struct {
 	Rows          int64
 	// Lag is the journal entries not yet replayed.
 	Lag int64
+	// Cleaned counts text values the copy changed because PostgreSQL
+	// cannot store them (move_values.go), since this process resumed it.
+	Cleaned int64
 }
 
 // OnlineMoveReport is a finished cutover's verification.
@@ -156,6 +159,8 @@ type moveTable struct {
 	// cols are the copied columns: SQLite name, PostgreSQL name and kinds.
 	srcCols, dstCols   []string
 	srcKinds, dstKinds []string
+	// dst describes the PostgreSQL columns (move_values.go).
+	dst []restoreColumn
 	// pk are positions in cols of the primary key, in key order.
 	pk     []int
 	pkCols []string // SQLite names
@@ -189,11 +194,14 @@ type OnlineMove struct {
 	phase    string
 	applied  int64
 	builders *indexBuilders
+	// repairs counts the text the copy cleaned (move_values.go).
+	repairs *moveRepairs
 	// stmts counts statements while a cutover runs.
 	stmts *int
 }
 
 func (m *OnlineMove) progress(p OnlineMoveProgress) {
+	p.Cleaned, _ = m.repairs.totals()
 	if m.o.Progress != nil {
 		m.o.Progress(p)
 	}
@@ -225,7 +233,7 @@ func OpenOnlineMove(ctx context.Context, o OnlineMoveOptions) (_ *OnlineMove, er
 	if OnlineUpgrade(ctx, o.Source).Pending() {
 		return nil, ErrMoveUpgradePending
 	}
-	m := &OnlineMove{o: o, log: log, src: o.Source, byName: map[string]*moveTable{}}
+	m := &OnlineMove{o: o, log: log, src: o.Source, byName: map[string]*moveTable{}, repairs: newMoveRepairs(false)}
 	m.progress(OnlineMoveProgress{Stage: "prepare"})
 	pg, _, err := OpenWith(ctx, Options{Driver: Postgres.String(), URL: o.TargetURL, Logger: log})
 	if err != nil {
@@ -668,8 +676,12 @@ func (m *OnlineMove) describe(ctx context.Context, name string, order int, histo
 		t.pk = append(t.pk, p)
 		t.pkCols = append(t.pkCols, t.srcCols[p])
 	}
-	if t.dstKinds, err = targetKinds(ctx, tx, name, t.dstCols); err != nil {
+	if t.dst, err = targetColumns(ctx, tx, Postgres, name, t.dstCols); err != nil {
 		return nil, err
+	}
+	t.dstKinds = make([]string, len(t.dst))
+	for i, c := range t.dst {
+		t.dstKinds[i] = c.kind
 	}
 	// The target's primary key must be the same columns: rows are matched
 	// by it on both sides.

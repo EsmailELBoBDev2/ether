@@ -58,37 +58,65 @@ func (t *moveTable) keyMatch(dst bool, n int) string {
 	return ` WHERE ` + t.keyList(dst) + ` IN (` + tuples + `)`
 }
 
-// convert turns a SQLite value into the value the PostgreSQL column takes,
-// exactly as a logical dump and restore would (encodeValue/decodeValue).
-func convertValue(v any, srcKind, dstKind string) (any, error) {
+// convertValue turns a SQLite value into the value PostgreSQL column c
+// takes, exactly as a logical copy does (move_values.go): exportValue, then
+// decodeValue and fitValue. Text PostgreSQL cannot hold is cleaned (the
+// repair says how); any other change is refused with an error.
+func convertValue(v any, srcKind string, c restoreColumn) (any, valueRepair, error) {
+	plain := !c.boolean && !c.timestamp
 	switch x := v.(type) {
 	case nil:
-		return nil, nil
+		return nil, 0, nil
 	case int64:
-		if dstKind == kindInteger {
-			return x, nil
+		if c.kind == kindInteger && plain {
+			out, err := fitInteger(x, c.intBits)
+			return out, 0, err
 		}
 	case string:
-		if dstKind == kindText {
-			return x, nil
+		if c.kind == kindText && plain && srcKind != kindBlob {
+			out, r := storableText(x, true)
+			return out, r, nil
 		}
 	case float64:
-		if dstKind == kindReal && !math.IsNaN(x) && !math.IsInf(x, 0) {
-			return x, nil
+		if c.kind == kindReal && plain && !c.single && !math.IsNaN(x) && !math.IsInf(x, 0) {
+			return x, 0, nil
 		}
 	case []byte:
-		if dstKind == kindBlob && srcKind == kindBlob {
-			return x, nil
-		}
-		if dstKind == kindText && srcKind != kindBlob {
-			return string(x), nil
+		if c.kind == kindBlob && srcKind == kindBlob {
+			return x, 0, nil
 		}
 	}
-	raw, err := json.Marshal(encodeValue(v, srcKind))
+	exported, r := exportValue(v, srcKind)
+	raw, err := json.Marshal(exported)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return decodeValue(raw, dstKind)
+	decoded, err := decodeValue(raw, c.kind)
+	if err != nil {
+		return nil, 0, err
+	}
+	out, r2, err := fitValue(decoded, c)
+	return out, r | r2, err
+}
+
+// convertKey converts the key values of t (in key order) to PostgreSQL's,
+// in canonical form. A key the conversion would change is refused: rows
+// are matched by key on both sides, and SQLite holds the original.
+func (t *moveTable) convertKey(vals []any) error {
+	for i, p := range t.pk {
+		if i >= len(vals) {
+			break
+		}
+		v, r, err := convertValue(vals[i], t.srcKinds[p], t.dst[p])
+		if err == nil && r != 0 {
+			err = fmt.Errorf("the key holds text PostgreSQL cannot store")
+		}
+		if err != nil {
+			return &CopyValueError{Table: t.name, Column: t.dstCols[p], Row: t.dstCols[p] + "=" + keyValue(vals[i]), Err: err}
+		}
+		vals[i] = normalizeKeyValue(v, t.dstKinds[p])
+	}
+	return nil
 }
 
 // moveRow is one row in PostgreSQL's terms.
@@ -98,12 +126,26 @@ type moveRow struct {
 	hash uint64
 }
 
-func (t *moveTable) fromSQLite(raw []any) (moveRow, error) {
+func (t *moveTable) fromSQLite(raw []any) (moveRow, error) { return t.convertRow(raw, nil) }
+
+// convertRow converts one SQLite row; repairs, when set, counts the text
+// it cleaned (the copy counts each value once, the replays do not).
+func (t *moveTable) convertRow(raw []any, repairs *moveRepairs) (moveRow, error) {
 	vals := make([]any, len(raw))
 	for i, v := range raw {
-		c, err := convertValue(v, t.srcKinds[i], t.dstKinds[i])
+		c, r, err := convertValue(v, t.srcKinds[i], t.dst[i])
+		if err == nil && r != 0 && t.dst[i].key {
+			err = fmt.Errorf("the key holds text PostgreSQL cannot store")
+		}
 		if err != nil {
-			return moveRow{}, fmt.Errorf("%s.%s: %w", t.name, t.srcCols[i], err)
+			key := make([]string, 0, len(t.pk))
+			for _, p := range t.pk {
+				key = append(key, t.dstCols[p]+"="+keyValue(raw[p]))
+			}
+			return moveRow{}, &CopyValueError{Table: t.name, Column: t.dstCols[i], Row: strings.Join(key, ", "), Err: err}
+		}
+		if r != 0 {
+			repairs.note(t.name, t.dstCols[i], r)
 		}
 		vals[i] = c
 	}
@@ -361,7 +403,13 @@ func (m *OnlineMove) writeRows(ctx context.Context, tx *sql.Tx, t *moveTable, ro
 		part := rows[start:min(start+batch, len(rows))]
 		args := make([]any, 0, len(part)*len(t.dstCols))
 		for _, r := range part {
-			args = append(args, r.vals...)
+			for _, v := range r.vals {
+				if b, ok := v.(bool); ok {
+					// A Go bool binds as 0/1 (pgdriver.go); a boolean column takes text.
+					v = strconv.FormatBool(b)
+				}
+				args = append(args, v)
+			}
 		}
 		if _, err := m.exec(ctx, tx, `SAVEPOINT ether_move_batch`); err != nil {
 			return nil, err
@@ -538,7 +586,7 @@ func (m *OnlineMove) copyTable(ctx context.Context, t *moveTable, done int) erro
 		}
 		rows := make([]moveRow, len(raw))
 		for i, r := range raw {
-			if rows[i], err = t.fromSQLite(r); err != nil {
+			if rows[i], err = t.convertRow(r, m.repairs); err != nil {
 				return err
 			}
 		}
@@ -659,11 +707,8 @@ func (m *OnlineMove) readJournal(ctx context.Context, q queryer, after int64, li
 		if len(vals) != len(t.pk) {
 			return nil, fmt.Errorf("store: journal key %s of %s has %d values", raw, e.table, len(vals))
 		}
-		for i, p := range t.pk {
-			if vals[i], err = convertValue(vals[i], t.srcKinds[p], t.dstKinds[p]); err != nil {
-				return nil, err
-			}
-			vals[i] = normalizeKeyValue(vals[i], t.dstKinds[p])
+		if err := t.convertKey(vals); err != nil {
+			return nil, err
 		}
 		e.key = formatKey(vals)
 		out = append(out, e)

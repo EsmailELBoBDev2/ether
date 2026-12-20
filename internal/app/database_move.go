@@ -130,6 +130,7 @@ func (m *databaseMove) stage(stage string) error {
 func (m *databaseMove) onlineProgress(p store.OnlineMoveProgress) {
 	m.mu.Lock()
 	m.status.Tables, m.status.Total, m.status.Rows = p.Tables, p.Total, p.Rows
+	m.status.Cleaned = max(m.status.Cleaned, p.Cleaned)
 	if m.status.State != "running" || m.status.Stage == p.Stage {
 		m.publish()
 		m.mu.Unlock()
@@ -349,7 +350,7 @@ func (m *databaseMove) runOnline(ctx context.Context, a *App, url string) {
 		} else {
 			m.log.Warn("could not empty the PostgreSQL database after the move stopped; Ether tries again at its next start", "err", cleanup)
 		}
-		if ferr := m.fail(clusterconfig.MoveError(err)); ferr != nil {
+		if ferr := m.failWith(clusterconfig.MoveError(err), clusterconfig.MoveErrorParams(err)); ferr != nil {
 			m.log.Error("could not save database move failure", "err", ferr)
 		}
 		return
@@ -424,7 +425,7 @@ func (m *databaseMove) switchOnline(ctx context.Context, sw *onlineSwitch) error
 		} else {
 			m.log.Warn("could not empty the PostgreSQL database after the switch stopped; Ether tries again at its next start", "err", cleanup)
 		}
-		return m.fail(clusterconfig.MoveError(err))
+		return m.failWith(clusterconfig.MoveError(err), clusterconfig.MoveErrorParams(err))
 	}
 	sw.move.Close()
 	m.log.Info("database move: copy verified", "tables", len(report.Tables), "replayed", report.Replayed,
@@ -589,7 +590,8 @@ func (a *App) handleDatabaseTransition(kind string) http.HandlerFunc {
 				fail(500, extend.T("Ether could not save the setup request. Check that its data folder is writable and has free space.").Source)
 				return
 			}
-			st := databaseMoveStatus{Kind: kind, State: "running", Stage: "prepare"}
+			// FirstRun: chosen in the setup wizard, before setup finished.
+			st := databaseMoveStatus{Kind: kind, State: "running", Stage: "prepare", FirstRun: !a.cfg.Get().SetupComplete}
 			if err := s.move.record(st); err != nil {
 				s.move.dropTarget()
 				fail(500, extend.T("Ether could not save the setup request. Check that its data folder is writable and has free space.").Source)
@@ -619,35 +621,21 @@ func (a *App) handleDatabaseTransition(kind string) http.HandlerFunc {
 			fail(409, extend.T("Wait for active streams to finish, then try again.").Source)
 			return
 		}
-		// A switch chosen in the first-run wizard skips the backup. Setup
-		// is not finished, so the database holds only what the wizard has
-		// written (the owner account, language and app choices): no
-		// library, history or watch state that a restore point protects.
-		// The move never changes the SQLite file either; it stays in the
-		// data folder, and a failure resumes on it. Skipping the backup
-		// also keeps this request short, so the wizard follows the rest on
-		// the startup progress instead of waiting on an open request.
-		firstRun := kind == "move" && !a.cfg.Get().SetupComplete
-		st := databaseMoveStatus{Kind: kind, State: "running", Stage: "backup", FirstRun: firstRun}
-		if firstRun {
-			st.Stage = "prepare"
-		}
+		st := databaseMoveStatus{Kind: kind, State: "running", Stage: "backup"}
 		if err := s.move.record(st); err != nil {
 			fail(500, extend.T("Ether could not save the setup request. Check that its data folder is writable and has free space.").Source)
 			return
 		}
-		if !firstRun {
-			bctx, finish := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Minute)
-			_, err = a.backups.Create(bctx)
-			finish()
-			if err != nil {
-				message := extend.T("Could not create the automatic backup. Check the backup directory and try again.").Source
-				if ferr := s.move.fail(message); ferr != nil {
-					a.log.Error("could not save database move failure", "err", ferr)
-				}
-				fail(500, message)
-				return
+		bctx, finish := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Minute)
+		_, err = a.backups.Create(bctx)
+		finish()
+		if err != nil {
+			message := extend.T("Could not create the automatic backup. Check the backup directory and try again.").Source
+			if ferr := s.move.fail(message); ferr != nil {
+				a.log.Error("could not save database move failure", "err", ferr)
 			}
+			fail(500, message)
+			return
 		}
 		s.mu.Lock()
 		s.request = &req

@@ -79,13 +79,8 @@ func (m *OnlineMove) journalKeys(ctx context.Context, q queryer, table string, a
 		if err != nil {
 			return nil, err
 		}
-		for i, p := range t.pk {
-			if i < len(vals) {
-				if vals[i], err = convertValue(vals[i], t.srcKinds[p], t.dstKinds[p]); err != nil {
-					return nil, err
-				}
-				vals[i] = normalizeKeyValue(vals[i], t.dstKinds[p])
-			}
+		if err := t.convertKey(vals); err != nil {
+			return nil, err
 		}
 		out[formatKey(vals)] = true
 	}
@@ -254,12 +249,8 @@ func (m *OnlineMove) exists(ctx context.Context, t *moveTable, keys []string) (m
 	}
 	out := map[string]bool{}
 	err = scanRows(rows, len(cols), func(vals []any) error {
-		for i, p := range t.pk {
-			v, err := convertValue(vals[i], t.srcKinds[p], t.dstKinds[p])
-			if err != nil {
-				return err
-			}
-			vals[i] = normalizeKeyValue(v, t.dstKinds[p])
+		if err := t.convertKey(vals); err != nil {
+			return err
 		}
 		out[formatKey(vals)] = true
 		return nil
@@ -416,6 +407,7 @@ func (m *OnlineMove) Cutover(ctx context.Context) (*OnlineMoveReport, error) {
 		m.log.Warn("database move: could not remove change capture from SQLite", "err", err)
 	}
 	report.Statements = stmts
+	m.repairs.log("move")
 	m.log.Info("database move: switched", "pause_work", time.Since(start).Round(time.Millisecond),
 		"replayed", report.Replayed, "rechecked", report.Rechecked, "statements", stmts)
 	m.phase = ""

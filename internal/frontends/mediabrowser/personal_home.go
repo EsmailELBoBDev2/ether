@@ -30,6 +30,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 )
 
 const (
@@ -113,6 +114,8 @@ type personalIdentitySlot struct {
 }
 
 type personalCredit struct {
+	request   *http.Request
+	done      func()
 	viewer    frontend.Viewer
 	device    frontend.Device
 	placement frontend.Placement
@@ -1229,10 +1232,10 @@ func (i *instance) notePersonalDelivery(r *http.Request, v *frontend.Viewer, she
 	}
 	dev := device(r)
 	if shelf.row.Handle == "" {
-		i.queuePersonalCredit(v, dev, shelf.placement, shelf.viewID, shelf.row, titles)
+		i.queuePersonalCredit(r, v, dev, shelf.placement, shelf.viewID, shelf.row, titles)
 		return
 	}
-	i.queuePersonalImpressions(v, dev, []string{shelf.row.Handle})
+	i.queuePersonalImpressions(r.Context(), v, dev, []string{shelf.row.Handle})
 	for _, title := range titles {
 		i.credits.remember(v.ID, dev.ID, ids.RatingKeyGUID(title.Key), shelf.row.Handle)
 	}
@@ -1240,7 +1243,7 @@ func (i *instance) notePersonalDelivery(r *http.Request, v *frontend.Viewer, she
 
 // MediaBrowser clients do not report delivery themselves. Claim impressions
 // off the browse request so the shared receipt write never blocks the read.
-func (i *instance) queuePersonalImpressions(v *frontend.Viewer, dev frontend.Device, handles []string) {
+func (i *instance) queuePersonalImpressions(request context.Context, v *frontend.Viewer, dev frontend.Device, handles []string) {
 	if v == nil || len(handles) == 0 {
 		return
 	}
@@ -1248,8 +1251,10 @@ func (i *instance) queuePersonalImpressions(v *frontend.Viewer, dev frontend.Dev
 		return
 	}
 	viewer := *v
-	i.startBackground(func(ctx context.Context) {
-		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	done := perftrace.BeginBackgroundWork(request)
+	if !i.startBackground(func(ctx context.Context) {
+		defer done()
+		ctx, cancel := context.WithTimeout(frontend.CarryQueryStats(ctx, request), 15*time.Second)
 		defer cancel()
 		for _, handle := range handles {
 			if ctx.Err() != nil {
@@ -1257,7 +1262,9 @@ func (i *instance) queuePersonalImpressions(v *frontend.Viewer, dev frontend.Dev
 			}
 			i.reportPersonalImpression(ctx, &viewer, dev, handle)
 		}
-	})
+	}) {
+		done()
+	}
 }
 
 func (i *instance) reportPersonalImpression(ctx context.Context, v *frontend.Viewer, dev frontend.Device, handle string) {
@@ -1271,7 +1278,7 @@ func (i *instance) reportPersonalImpression(ctx context.Context, v *frontend.Vie
 	}
 }
 
-func (i *instance) queuePersonalCredit(v *frontend.Viewer, dev frontend.Device, placement frontend.Placement, viewID string, row frontend.Row, titles []frontend.Title) {
+func (i *instance) queuePersonalCredit(r *http.Request, v *frontend.Viewer, dev frontend.Device, placement frontend.Placement, viewID string, row frontend.Row, titles []frontend.Title) {
 	rowID := row.ID
 	if v == nil || dev.ID == "" || rowID == "" || len(titles) == 0 || i.host.Experience == nil {
 		return
@@ -1285,21 +1292,24 @@ func (i *instance) queuePersonalCredit(v *frontend.Viewer, dev frontend.Device, 
 		title := titles[n]
 		row.Entries = append(row.Entries, frontend.RowEntry{Kind: frontend.RowEntryTitle, Title: &title})
 	}
-	credit := personalCredit{viewer: *v, device: dev, placement: placement, viewID: viewID, rowID: rowID, row: row}
 	i.personal.mu.Lock()
 	if i.life.Err() != nil {
 		i.personal.mu.Unlock()
 		return
 	}
+	credit := personalCredit{request: r, done: perftrace.BeginBackgroundWork(r.Context()), viewer: *v, device: dev, placement: placement, viewID: viewID, rowID: rowID, row: row}
 	// Repeated Latest requests for the same shelf share one pending receipt.
 	for n, pending := range i.personal.pending {
 		if pending.viewer.ID == v.ID && pending.device.ID == dev.ID && pending.placement == placement && pending.viewID == viewID && pending.rowID == rowID {
 			i.personal.pending[n] = credit
 			i.personal.mu.Unlock()
+			pending.done()
 			return
 		}
 	}
 	if len(i.personal.pending) >= 128 {
+		i.personal.pending[0].done()
+		i.personal.pending[0] = personalCredit{}
 		i.personal.pending = i.personal.pending[1:]
 	}
 	if len(i.personal.pending) == 0 {
@@ -1317,28 +1327,36 @@ func (i *instance) queuePersonalCredit(v *frontend.Viewer, dev frontend.Device, 
 
 func (i *instance) flushPersonalCredits() {
 	i.personal.mu.Lock()
-	pending := i.personal.pending
-	i.personal.pending = nil
-	if i.personal.creditsReady != nil {
-		close(i.personal.creditsReady)
-		i.personal.creditsReady = nil
-	}
+	pending := i.takePersonalCreditsLocked()
 	i.personal.mu.Unlock()
+	defer func() {
+		for _, credit := range pending {
+			credit.done()
+		}
+	}()
 	if len(pending) == 0 || i.life.Err() != nil {
 		return
 	}
-	groups := map[string][]personalCredit{}
+	type creditGroup struct {
+		request *http.Request
+		scope   string
+	}
+	groups := map[creditGroup][]personalCredit{}
 	for _, credit := range pending {
-		key := personalCacheKey(string(i.protocol), &credit.viewer, credit.device, i.personalConfig()) + "\n" + string(credit.placement) + "\n" + credit.viewID
+		scope := personalCacheKey(string(i.protocol), &credit.viewer, credit.device, i.personalConfig()) + "\n" + string(credit.placement) + "\n" + credit.viewID
+		key := creditGroup{credit.request, scope}
 		groups[key] = append(groups[key], credit)
 	}
-	for _, credits := range groups {
+	for group, credits := range groups {
 		viewer := credits[0].viewer
 		placement := credits[0].placement
 		if placement == "" {
 			placement = frontend.PlacementHome
 		}
-		ctx, cancel := context.WithTimeout(i.life, 15*time.Second)
+		// Reauthorize against current policy on the instance lifetime, carrying
+		// only the SQL accounting of the request that sent these rows.
+		base := frontend.CarryQueryStats(i.life, group.request.Context())
+		ctx, cancel := context.WithTimeout(base, 15*time.Second)
 		req := frontend.RowRequest{Viewer: &viewer, Device: credits[0].device, Placement: placement, ViewID: credits[0].viewID, Limit: personalRowFetch}
 		var rows []frontend.Row
 		var err error
@@ -1367,7 +1385,7 @@ func (i *instance) flushPersonalCredits() {
 			if row.Handle == "" {
 				continue
 			}
-			i.reportPersonalImpression(i.life, &viewer, credits[0].device, row.Handle)
+			i.reportPersonalImpression(base, &viewer, credits[0].device, row.Handle)
 			for _, entry := range row.Entries {
 				if entry.Kind == frontend.RowEntryTitle && entry.Title != nil {
 					i.credits.remember(viewer.ID, credits[0].device.ID, ids.RatingKeyGUID(entry.Title.Key), row.Handle)
@@ -1375,6 +1393,16 @@ func (i *instance) flushPersonalCredits() {
 			}
 		}
 	}
+}
+
+func (i *instance) takePersonalCreditsLocked() []personalCredit {
+	pending := i.personal.pending
+	i.personal.pending = nil
+	if i.personal.creditsReady != nil {
+		close(i.personal.creditsReady)
+		i.personal.creditsReady = nil
+	}
+	return pending
 }
 
 func (i *instance) writePersonalItems(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, number int64, q frontend.ItemQuery) {

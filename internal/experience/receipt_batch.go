@@ -12,6 +12,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/handles/capability"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/viewerpolicy"
@@ -37,6 +38,9 @@ func (s *Receipts) issueBatchChecked(ctx context.Context, viewer *core.User, dev
 }
 
 func (s *Receipts) issueBatchAttempt(ctx context.Context, viewer *core.User, device core.Device, protocol core.Protocol, subjects []ReceiptSubject, current func() bool, fence func(context.Context, *sql.Tx) error) ([]string, error) {
+	if !reqmemo.Active(ctx) {
+		ctx = reqmemo.With(ctx)
+	}
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	if s.opts.PolicyLease != nil {
 		release, err := s.opts.PolicyLease(ctx)

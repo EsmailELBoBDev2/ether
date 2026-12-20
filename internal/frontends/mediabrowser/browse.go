@@ -686,7 +686,7 @@ func (i *instance) browseRoutes() error {
 						handles = append(handles, span.handle)
 					}
 				}
-				i.queuePersonalImpressions(v, device(r), handles)
+				i.queuePersonalImpressions(r.Context(), v, device(r), handles)
 			}
 			if asArray {
 				i.replyItems(w, r, items)

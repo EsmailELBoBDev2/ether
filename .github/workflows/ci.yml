@@ -266,6 +266,8 @@ jobs:
           - os: ubuntu-latest
             shard: rest
           - os: ubuntu-latest
+            shard: rest-a-c
+          - os: ubuntu-latest
             shard: rest-p
           - os: ubuntu-latest
             shard: adapters-k
@@ -479,6 +481,13 @@ jobs:
           ETHER_TEST_BUNDLED_KEY: ether-linker-smoke
         shell: bash
         run: bash scripts/ci/checks.sh run go test ./internal/tmdb -run TestBundledKeyLinker -ldflags "-X github.com/braedonsaunders/ether/internal/tmdb.BundledKey=ether-linker-smoke"
+      - name: Verify bundled TheTVDB linker symbol
+        if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && (matrix.shard == 'rest') }}
+        env:
+          CGO_ENABLED: "0"
+          ETHER_TEST_BUNDLED_KEY: ether-linker-smoke
+        shell: bash
+        run: bash scripts/ci/checks.sh run go test ./internal/tvdb -run TestBundledKeyLinker -ldflags "-X github.com/braedonsaunders/ether/internal/tvdb.BundledKey=ether-linker-smoke"
       - name: Vet
         if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && (matrix.shard == 'rest') }}
         env:
@@ -525,14 +534,17 @@ jobs:
               # shellcheck disable=SC2086 # one argument per package
               run_ci_check go test -race -timeout 20m $pkgs
               ;;
-            rest|rest-p|rest-n-z)
+            rest|rest-a-c|rest-p|rest-n-z)
               # Run 48727540558 spent nearly 33 minutes testing these
               # packages. The internal/p* group alone accounted for over
-              # a third of the summed package times.
+              # a third of the summed package times. rest took 38 of its
+              # 45 minutes in run 50585084679, internal/[a-c] about half
+              # of its package time: rest-a-c runs them.
               # shellcheck disable=SC2016 # $ is a regex anchor
               pkgs=$(go list ./... | grep -vE '/ether/internal/(app|transcode|playback|usenet|plex|frontends|catalog|resolver|debrid|livetv)($|/)')
               case "$SHARD" in
-                rest)      pkgs=$(printf '%s\n' "$pkgs" | grep -vE '/ether/internal/[n-z]') ;;
+                rest)      pkgs=$(printf '%s\n' "$pkgs" | grep -vE '/ether/internal/[a-cn-z]') ;;
+                rest-a-c)  pkgs=$(printf '%s\n' "$pkgs" | grep -E '/ether/internal/[a-c]') ;;
                 rest-p)    pkgs=$(printf '%s\n' "$pkgs" | grep -E '/ether/internal/p' | grep -vE '/ether/internal/(pluginitems|plugins/adapters)$') ;;
                 rest-n-z)  pkgs=$(printf '%s\n' "$pkgs" | grep -E '/ether/internal/[noq-z]') ;;
               esac
@@ -905,7 +917,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # Two go test steps of at most 30 minutes each (generate, then load),
+    # plus setup, dump, cache and upload.
+    timeout-minutes: 70
     outputs:
       digest: ${{ steps.dump.outputs.digest }}
     services:
@@ -930,20 +944,58 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Generate both disposable databases
+      # The dumps depend only on the code the internal/app test binary
+      # links, the pinned modules, the Go toolchain and the PostgreSQL image
+      # (scripts/ci/route-sweep-fixture-key.sh). A rerun, or a change outside
+      # those inputs, restores the dumps a previous run built from them.
+      - name: Compute the fixtures' content key
+        id: key
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        shell: bash
+        run: |
+          image=$(docker inspect --format '{{.Image}}' "$PG_CONTAINER")
+          key=$(bash scripts/ci/route-sweep-fixture-key.sh "$image")
+          printf 'key=route-sweep-pg-fixtures-%s\n' "$key" >> "$GITHUB_OUTPUT"
+      - name: Restore fixtures built from the same inputs
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/route-sweep-fixtures/small.dump
+            ${{ runner.temp }}/route-sweep-fixtures/large.dump
+          key: ${{ steps.key.outputs.key }}
+      # Two steps, each with its own limit: the SQLite libraries the
+      # generator writes, then the product's SQLite-to-PostgreSQL copy and
+      # restore. A slow load can then never borrow the generator's time.
+      - name: Generate both SQLite staging libraries
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          CGO_ENABLED: "0"
+          ETHER_ROUTE_SWEEP_PG_STAGING: ${{ runner.temp }}/route-sweep-staging
+          ETHER_ROUTE_SWEEP_BUILD_PG_STAGING: "1"
+        shell: bash
+        run: |
+          mkdir -p "$ETHER_ROUTE_SWEEP_PG_STAGING"
+          bash scripts/ci/checks.sh run go test ./internal/app -run '^TestBuildRouteSweepPostgresStaging$' -count=1 -timeout 30m -v
+      - name: Load both libraries into PostgreSQL
+        if: steps.cache.outputs.cache-hit != 'true'
         env:
           CGO_ENABLED: "0"
           PG_CONTAINER: ${{ job.services.postgres.id }}
           ETHER_PERF_GATE_PG: postgres://ether:ether@127.0.0.1:5432/ether?sslmode=disable
           ETHER_ROUTE_SWEEP_BUILD_PG_FIXTURES: "1"
+          ETHER_ROUTE_SWEEP_PG_STAGING: ${{ runner.temp }}/route-sweep-staging
         shell: bash
         run: |
           for scale in small large; do
             docker exec "$PG_CONTAINER" createdb -U ether "ether_gate_route_${scale}_fixture"
           done
           bash scripts/ci/checks.sh run go test ./internal/app -run '^TestBuildRouteSweepPostgresFixtures$' -count=1 -timeout 30m -v
-      - name: Dump and fingerprint both scales
-        id: dump
+          # The dumps are what later jobs need; free the runner's disk.
+          rm -rf "$ETHER_ROUTE_SWEEP_PG_STAGING"
+      - name: Dump both scales
+        if: steps.cache.outputs.cache-hit != 'true'
         env:
           PG_CONTAINER: ${{ job.services.postgres.id }}
         shell: bash
@@ -953,6 +1005,19 @@ jobs:
           for scale in small large; do
             docker exec "$PG_CONTAINER" pg_dump -U ether -Fc --compress=1 "ether_gate_route_${scale}_fixture" > "$scale.dump"
           done
+      - name: Keep the fixtures for runs with the same inputs
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/route-sweep-fixtures/small.dump
+            ${{ runner.temp }}/route-sweep-fixtures/large.dump
+          key: ${{ steps.key.outputs.key }}
+      - name: Fingerprint both scales
+        id: dump
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/route-sweep-fixtures"
           sha256sum small.dump large.dump > SHA256SUMS
           digest=$(sha256sum SHA256SUMS)
           printf 'digest=%s\n' "${digest%% *}" >> "$GITHUB_OUTPUT"

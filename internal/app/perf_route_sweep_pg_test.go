@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -41,25 +42,74 @@ func installRouteSweepPGFixtureKey(t *testing.T, dir, name string) {
 	}
 }
 
+// routeSweepPGStagingEnv names a directory holding one SQLite staging data
+// directory per scale (route_small, route_large). CI builds them in one
+// step and loads them into PostgreSQL in the next, so each step has its own
+// time limit and a generator regression cannot hide inside the load.
+const routeSweepPGStagingEnv = "ETHER_ROUTE_SWEEP_PG_STAGING"
+
+func routeSweepPGScales() map[string]perfharness.Scale {
+	small, large := routeSweepScales("large")
+	return map[string]perfharness.Scale{"route_small": small, "route_large": large}
+}
+
+// buildRouteSweepPGStaging writes a scale's SQLite library into dir: the
+// data directory clusterconfig.Init copies into PostgreSQL.
+func buildRouteSweepPGStaging(t *testing.T, ctx context.Context, dir, name string, scale perfharness.Scale) {
+	t.Helper()
+	start := time.Now()
+	installRouteSweepPGFixtureKey(t, dir, name)
+	configurePerfScale(t, dir, true, nil)
+	seedRouteSweepSQLiteFixture(t, ctx, dir, scale)
+	t.Logf("%s: generated %d catalogue rows in %s", name, scale.Rows(), time.Since(start).Round(time.Millisecond))
+}
+
+// TestBuildRouteSweepPostgresStaging writes each scale's SQLite staging
+// library under $ETHER_ROUTE_SWEEP_PG_STAGING for
+// TestBuildRouteSweepPostgresFixtures to load.
+func TestBuildRouteSweepPostgresStaging(t *testing.T) {
+	root := os.Getenv(routeSweepPGStagingEnv)
+	if root == "" || os.Getenv("ETHER_ROUTE_SWEEP_BUILD_PG_STAGING") != "1" {
+		t.Skip("requires an output directory for the PostgreSQL route sweep staging libraries")
+	}
+	for name, scale := range routeSweepPGScales() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := filepath.Join(root, name)
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatalf("staging directory %s must not exist yet: %v", dir, err)
+			}
+			buildRouteSweepPGStaging(t, t.Context(), dir, name, scale)
+		})
+	}
+}
+
 // TestBuildRouteSweepPostgresFixtures prepares both scales for the CI dump
-// step. Credentials and replay-specific state are minted on the shard.
+// step. Credentials and replay-specific state are minted on the shard. With
+// $ETHER_ROUTE_SWEEP_PG_STAGING set it loads, and consumes, the staging
+// libraries TestBuildRouteSweepPostgresStaging wrote; otherwise it generates
+// them first.
 func TestBuildRouteSweepPostgresFixtures(t *testing.T) {
 	if os.Getenv("ETHER_ROUTE_SWEEP_BUILD_PG_FIXTURES") != "1" {
 		t.Skip("requires disposable PostgreSQL fixture databases")
 	}
-	small, large := routeSweepScales("large")
-	for name, scale := range map[string]perfharness.Scale{"route_small": small, "route_large": large} {
+	staging := os.Getenv(routeSweepPGStagingEnv)
+	for name, scale := range routeSweepPGScales() {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
-			dir := t.TempDir()
-			start := time.Now()
-			installRouteSweepPGFixtureKey(t, dir, name)
-			configurePerfScale(t, dir, true, nil)
-			seedRouteSweepSQLiteFixture(t, ctx, dir, scale)
-			t.Logf("%s: generated %d catalogue rows in %s", name, scale.Rows(), time.Since(start).Round(time.Millisecond))
+			var dir string
+			if staging != "" {
+				dir = filepath.Join(staging, name)
+				if _, err := os.Stat(filepath.Join(dir, "ether.db")); err != nil {
+					t.Fatalf("%s has no staging library: %v", name, err)
+				}
+			} else {
+				dir = t.TempDir()
+				buildRouteSweepPGStaging(t, ctx, dir, name, scale)
+			}
 
-			start = time.Now()
+			start := time.Now()
 			databaseURL := routeSweepPGFixtureURL(t, name)
 			err := clusterconfig.Init(store.WithDisposablePostgresCopy(ctx), clusterconfig.InitOptions{
 				DataDir: dir, DatabaseURL: databaseURL, RequireEmpty: true,

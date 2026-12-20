@@ -41,6 +41,7 @@ type clusterSetup struct {
 	request  *clusterconfig.SetupRequest
 	state    string
 	message  string
+	params   map[string]string // fills message's {placeholders}
 	checking bool
 	log      *slog.Logger
 	stop     chan struct{}
@@ -249,7 +250,11 @@ func (s *clusterSetup) loadStatus(dir string) {
 		s.log.Warn("could not read cluster setup status", "err", err)
 		return
 	}
-	s.state, s.message = "failed", string(raw)
+	s.state, s.message, s.params = "failed", string(raw), nil
+	var saved clusterSetupFailure
+	if len(raw) > 0 && raw[0] == '{' && json.Unmarshal(raw, &saved) == nil {
+		s.message, s.params = saved.Message, saved.Params
+	}
 	if s.message == clusterSetupPending {
 		s.message = clusterSetupInterrupted
 	}
@@ -259,13 +264,20 @@ func (s *clusterSetup) started(dir string, clustered bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if clustered && (s.state == "starting" || s.state == "failed") {
-		s.state, s.message = "complete", ""
+		s.state, s.message, s.params = "complete", "", nil
 		if err := os.Remove(filepath.Join(dir, clusterSetupFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			s.log.Warn("could not clear cluster setup status", "err", err)
 		}
 	} else if s.state == "starting" {
-		s.state, s.message = "failed", clusterSetupInterrupted
+		s.state, s.message, s.params = "failed", clusterSetupInterrupted, nil
 	}
+}
+
+// clusterSetupFailure is the saved failure when its message has
+// placeholders; a plain message is saved as text.
+type clusterSetupFailure struct {
+	Message string            `json:"message"`
+	Params  map[string]string `json:"params"`
 }
 
 func (s *clusterSetup) apply(ctx context.Context, dir string) error {
@@ -331,15 +343,19 @@ func (s *clusterSetup) apply(ctx context.Context, dir string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err != nil {
-		s.state, s.message = "failed", clusterconfig.SetupError(err)
+		s.state, s.message, s.params = "failed", clusterconfig.SetupError(err), clusterconfig.SetupErrorParams(err)
 		if s.log != nil {
 			s.log.Error("cluster setup failed; starting with the previous local settings", "err", err)
-			if writeErr := atomicfile.Write(filepath.Join(dir, clusterSetupFile), []byte(s.message), 0600); writeErr != nil {
+			saved := []byte(s.message)
+			if s.params != nil {
+				saved, _ = json.Marshal(clusterSetupFailure{Message: s.message, Params: s.params})
+			}
+			if writeErr := atomicfile.Write(filepath.Join(dir, clusterSetupFile), saved, 0600); writeErr != nil {
 				s.log.Warn("could not save cluster setup failure", "err", writeErr)
 			}
 		}
 	} else {
-		s.state, s.message = "starting", ""
+		s.state, s.message, s.params = "starting", "", nil
 	}
 	return nil
 }
@@ -365,14 +381,14 @@ func (a *App) clusterSetupHandler() http.Handler {
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		state, message := s.state, s.message
+		state, message, params := s.state, s.message, s.params
 		if s.move != nil {
 			move := s.move.snapshot()
 			if move.Kind == "promote" && move.State == "failed" {
-				state, message = move.State, move.Message
+				state, message, params = move.State, move.Message, move.Params
 			}
 		}
-		reply(w, 200, map[string]any{"available": available, "state": state, "message": message, "canPromote": a.promoteAvailable()})
+		reply(w, 200, map[string]any{"available": available, "state": state, "message": message, "params": params, "canPromote": a.promoteAvailable()})
 	})
 	for _, path := range []string{"/setup/check", "/setup/apply"} {
 		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
@@ -462,7 +478,7 @@ func (a *App) clusterSetupHandler() http.Handler {
 			}
 			s.mu.Lock()
 			s.checking = false
-			s.request, s.state, s.message = &req, "restarting", ""
+			s.request, s.state, s.message, s.params = &req, "restarting", "", nil
 			s.mu.Unlock()
 			queued = true
 			reply(w, http.StatusAccepted, map[string]any{"state": "restarting"})

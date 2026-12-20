@@ -183,6 +183,8 @@ func TestOnlineUpgradeFromOlderReleasesMatchesOffline(t *testing.T) {
 			}
 			assertSameSchema(t, clientSortAsOffline(upgradedSchema(t, online)), upgradedSchema(t, offline))
 			assertSameBackfilledRows(t, online, offline)
+			assertIndexRepairCompletes(t, online)
+			assertIndexRepairCompletes(t, offline)
 		})
 	}
 }
@@ -204,12 +206,26 @@ func TestOnlineUpgradeFromOlderReleasesMatchesOfflinePostgres(t *testing.T) {
 
 			// A server opens with the optional indexes and the chunked
 			// migrations left out, and finishes them after it listens.
+			// Duplicate indexes are dropped concurrently then too
+			// (store.RegisterPostgresIndexDrop): the open keeps them.
+			old := openPostgresURL(t, onlineURL)
+			duplicates := queryLines(t, old, duplicateIndexesQuery)
+			old.Close()
 			online, _, err := store.OpenWith(ctx, store.Options{URL: onlineURL, Logger: quietLog(), DeferPostgresIndexes: true})
 			if err != nil {
 				t.Fatalf("online upgrade: %v", err)
 			}
 			defer online.Close()
+			listening := queryLines(t, online, duplicateIndexesQuery)
+			for _, name := range strings.Fields(duplicates) {
+				if !strings.Contains(listening, name) {
+					t.Fatalf("the open dropped %s before listening; has\n%s", name, listening)
+				}
+			}
 			runDeferredPostgres(t, online)
+			if left := queryLines(t, online, duplicateIndexesQuery); left != "" {
+				t.Fatalf("the upgrade kept duplicate indexes:\n%s", left)
+			}
 
 			offline, _, err := store.OpenWith(ctx, store.Options{URL: offlineURL, Logger: quietLog()})
 			if err != nil {
@@ -231,9 +247,18 @@ func TestOnlineUpgradeFromOlderReleasesMatchesOfflinePostgres(t *testing.T) {
 				}
 			}
 			assertSameSchema(t, postgresUpgradedSchema(t, online), postgresUpgradedSchema(t, offline))
+			assertIndexRepairCompletes(t, online)
+			assertIndexRepairCompletes(t, offline)
 		})
 	}
 }
+
+// duplicateIndexesQuery lists the indexes a PostgreSQL upgrade drops because
+// another index is the same.
+const duplicateIndexesQuery = `SELECT indexname FROM pg_indexes WHERE schemaname=current_schema() AND indexname IN (
+	'availability_gate_title_match','collections_members_title_match','watchlist_items_title_match',
+	'catalog_genres_snapshot_fold','catalog_episode_seek_sequence_by_season','state_playlists_viewer_order',
+	'state_watch_played','flows_run_steps_run','plugin_item_parts_seq') ORDER BY indexname`
 
 // runDeferredPostgres finishes what a PostgreSQL server finishes after it
 // listens. The first failure ends it: RunDeferredPostgresIndexes would try a
@@ -684,4 +709,34 @@ func postgresSchemaURL(t *testing.T, dsn string) string {
 		t.Fatal(err)
 	}
 	return url
+}
+
+// assertIndexRepairCompletes checks that an upgraded database is the schema
+// the index manifest describes, so the missing-index repair compares it at
+// all, and that one repair pass leaves no expected index missing. (The
+// PostgreSQL release fixtures were made without pg_trgm, so their search
+// indexes are among what it builds, as on a server that gained pg_trgm
+// after its upgrade.)
+func assertIndexRepairCompletes(t *testing.T, db *sql.DB) {
+	t.Helper()
+	ctx := context.Background()
+	if current, err := store.IndexSchemaCurrent(ctx, db); err != nil || !current {
+		t.Fatalf("the upgraded schema is not current (%v): the missing-index repair would never run on it", err)
+	}
+	if _, err := store.RepairMissingIndexes(ctx, db, quietLog()); err != nil {
+		t.Fatalf("repair missing indexes: %v", err)
+	}
+	if err := store.DrainOnlineWork(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	missing, err := store.MissingIndexes(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ix := range missing {
+		t.Errorf("after a repair the upgraded schema still lacks %s (%s)", ix.Name, ix.Def)
+	}
+	if status := store.IndexRepair(db); status.Pending() || status.Failed != "" {
+		t.Errorf("repair status %+v", status)
+	}
 }

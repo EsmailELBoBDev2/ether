@@ -483,6 +483,7 @@ export function ClusterOverview() {
           canPromote={setup.data?.canPromote ?? false}
           onAdd={setAddingNode}
           message={setup.data?.state === "failed" ? setup.data.message : undefined}
+          messageParams={setup.data?.params}
           onComplete={refreshSetup}
         />
       </DomainPage>
@@ -1161,6 +1162,7 @@ function Standalone({
   canPromote,
   onAdd,
   message,
+  messageParams,
   onComplete,
 }: {
   status: ClusterStatus;
@@ -1168,6 +1170,7 @@ function Standalone({
   canPromote: boolean;
   onAdd: (active: boolean) => void;
   message?: string;
+  messageParams?: Record<string, string>;
   onComplete: () => void;
 }) {
   const postgres = status.engine === "postgres";
@@ -1214,7 +1217,7 @@ function Standalone({
       {message ? (
         <Alert variant="destructive" role="alert">
           <AlertTitle>{t("Cluster setup needs attention")}</AlertTitle>
-          <AlertDescription>{translateSetupMessage(message)}</AlertDescription>
+          <AlertDescription>{translateSetupMessage(message, messageParams)}</AlertDescription>
         </Alert>
       ) : null}
       <SettingsSection title={t("This server")}>

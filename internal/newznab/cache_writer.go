@@ -383,12 +383,12 @@ func cacheableSearch(results []core.Release) bool {
 			return false
 		}
 		for _, link := range releaseLinks(&r) {
-			if strings.ContainsRune(*link, 0) {
+			if cacheUnsafe(*link) {
 				return false
 			}
 		}
 		for _, value := range r.StreamHeaders {
-			if strings.ContainsRune(value, 0) {
+			if cacheUnsafe(value) {
 				return false
 			}
 		}

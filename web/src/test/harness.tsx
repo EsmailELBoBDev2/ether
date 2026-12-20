@@ -24,14 +24,15 @@ export function renderApp(
 }
 
 /**
- * Retry `assert` until it passes. Fake timers advance the visibility draft
- * debounce. Real timers yield one macrotask and jump the animation clock, so a
- * drawer spring finishes without a wall-clock budget.
+ * Retry `assert` until it passes. Fake timers advance the clock 25 ms a step,
+ * up to `fakeMs` in all (the visibility draft debounce, a polling interval).
+ * Real timers yield one macrotask and jump the animation clock, so a drawer
+ * spring finishes without a wall-clock budget.
  */
-export async function settleUi(assert: () => void) {
+export async function settleUi(assert: () => void, { fakeMs = 1000 }: { fakeMs?: number } = {}) {
   let last: unknown = new Error("settleUi assertion did not pass");
   const fake = vi.isFakeTimers();
-  const steps = fake ? 40 : 100;
+  const steps = fake ? Math.ceil(fakeMs / 25) : 100;
   let clock = fake ? 0 : Date.now();
   const now = fake ? null : vi.spyOn(performance, "now").mockImplementation(() => clock);
   try {

@@ -924,9 +924,14 @@ export function createFakeServer(opts: FakeOptions = {}) {
           : "none";
     const tmdbEnabled = !state.config.catalog.tmdbDisabled;
     const tvdbDefault = previewParams.get("tvdbDefault") === "1";
+    // A build that carries a TheTVDB key: available, off until turned on.
+    const tvdbBundled = previewParams.get("tvdbBundled") === "1";
     const tvdbConfigured = Boolean(
       envTVDB ||
-      (!state.config.catalog.tvdbDisabled && (state.config.catalog.tvdbKey || tvdbDefault)),
+      (!state.config.catalog.tvdbDisabled &&
+        (state.config.catalog.tvdbKey ||
+          tvdbDefault ||
+          (tvdbBundled && state.config.catalog.tvdbBuiltIn))),
     );
     return [
       {
@@ -945,11 +950,12 @@ export function createFakeServer(opts: FakeOptions = {}) {
         configured: tvdbConfigured,
         enabled: tvdbConfigured,
         hasDefault: tvdbDefault,
+        bundled: tvdbBundled,
         keySource: envTVDB
           ? "environment"
           : state.config.catalog.tvdbKey
             ? "owner"
-            : tvdbDefault
+            : tvdbDefault || tvdbBundled
               ? "built-in"
               : "none",
         movies: true,
@@ -2862,7 +2868,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
   const moveTableTotal = 547;
   const moveCopyStarts = 1200;
   const moveVerifyStarts = 4300;
-  let standalonePostgres = opts.databaseMove === "success" || opts.databaseMove === "standalone";
+  let standalonePostgres =
+    opts.databaseMove === "success" ||
+    opts.databaseMove === "cleaned" ||
+    opts.databaseMove === "standalone";
   let databaseAttempt: DatabaseAttempt =
     opts.databaseMove === "progress"
       ? {
@@ -2881,9 +2890,20 @@ export function createFakeServer(opts: FakeOptions = {}) {
             message:
               "The connection to PostgreSQL dropped while copying. Check the connection and use a fresh empty database to try again.",
           }
-        : opts.databaseMove === "success"
-          ? { kind: "move", state: "complete", stage: "restart" }
-          : { state: "idle" };
+        : opts.databaseMove === "value"
+          ? {
+              kind: "move",
+              state: "failed",
+              stage: "copy",
+              message:
+                "PostgreSQL could not store a value from the {table} table ({column} column, {row}). Your server is still running on SQLite and nothing was changed. Report this message on GitHub so the next update can move it, then try again with a fresh empty database.",
+              params: { table: "problem_playback_attempts", column: "id", row: 'id="a81f…"' },
+            }
+          : opts.databaseMove === "success"
+            ? { kind: "move", state: "complete", stage: "restart" }
+            : opts.databaseMove === "cleaned"
+              ? { kind: "move", state: "complete", stage: "restart", cleaned: 3, merged: 1 }
+              : { state: "idle" };
   let mockMoveStarted = 0;
   // `?databaseMove=environment` previews a server whose ETHER_DATABASE_URL opens PostgreSQL.
   const environmentDatabase = opts.databaseMove === "environment";

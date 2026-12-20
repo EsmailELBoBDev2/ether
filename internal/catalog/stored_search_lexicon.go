@@ -661,21 +661,24 @@ func (c *Catalog) finishPostgresStoredLexicon(ctx context.Context) (bool, error)
 		return pending == 0 && err == nil, err
 	}
 	return store.TryPostgresIndexBuild(ctx, db, func(conn *sql.Conn) error {
-		if err := store.BuildPostgresIndex(ctx, conn, "catalog_lexeme_key_fields", "catalog_search_lexemes(key,field,id)"); err != nil {
-			return err
-		}
-		if err := store.BuildPostgresIndex(ctx, conn, "catalog_lexeme_key_words", "catalog_search_lexemes(key,field,words)"); err != nil {
-			return err
-		}
-		if err := store.BuildPostgresIndex(ctx, conn, "catalog_search_root_release_scope", "catalog_titles(type,adult,release_known,released_ts,key)"); err != nil {
-			return err
-		}
-		if err := store.BuildPostgresIndex(ctx, conn, "catalog_search_title_admission", postgresStoredSearchAdmissionIndexDef); err != nil {
-			return err
+		for _, ix := range postgresLexiconFinishIndexes {
+			if err := store.BuildPostgresIndex(ctx, conn, ix.name, ix.def); err != nil {
+				return err
+			}
 		}
 		_, err := conn.ExecContext(ctx, "UPDATE catalog_search_lexicon_progress SET pending=0 WHERE id=1 AND pending=2")
 		return err
 	})
+}
+
+// postgresLexiconFinishIndexes are the indexes finishPostgresStoredLexicon
+// builds once the backfill is done: a name, and the definition after ON.
+// index_rules.go registers them for store.RepairMissingIndexes.
+var postgresLexiconFinishIndexes = []struct{ name, def string }{
+	{"catalog_lexeme_key_fields", "catalog_search_lexemes(key,field,id)"},
+	{"catalog_lexeme_key_words", "catalog_search_lexemes(key,field,words)"},
+	{"catalog_search_root_release_scope", "catalog_titles(type,adult,release_known,released_ts,key)"},
+	{"catalog_search_title_admission", postgresStoredSearchAdmissionIndexDef},
 }
 
 // postgresLexemeAlphabet spells out Unicode classes because PostgreSQL's

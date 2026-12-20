@@ -1,6 +1,7 @@
 package calendar
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"slices"
@@ -188,36 +189,100 @@ func (s *Service) publishRefresh(ctx context.Context, attempt time.Time, outcome
 	s.mu.Unlock()
 }
 
+// followedCache is what the background pass knows of the followed shows.
+// Watch activity is read in full once a day and otherwise only since the
+// previous pass; watchlists are reread only when their revision changes. An
+// idle server's pass therefore reads no viewer's history or watchlist.
+// Activity that was removed (history cleared, marked unwatched) drops out at
+// the next full read.
+type followedCache struct {
+	activity    map[core.RatingKey]time.Time // most recent watch activity per show
+	readFrom    time.Time                    // the next activity read starts here
+	fullAt      time.Time                    // the last full read
+	watchlisted []core.RatingKey             // watchlisted shows, sorted
+	revision    string                       // WatchlistRevision of watchlisted
+	listed      bool                         // watchlisted is current for revision
+}
+
 // followedShows lists every viewer's followed shows, watched ones by most
-// recent activity, then watchlisted ones.
+// recent activity, then watchlisted ones. The caller holds refreshMu.
 func (s *Service) followedShows(ctx context.Context) ([]core.RatingKey, error) {
-	acts, err := s.o.Followed(ctx, s.o.Now().Add(-followWindow))
+	c := &s.followed
+	now := s.o.Now()
+	cutoff := now.Add(-followWindow)
+	full := c.activity == nil || now.Sub(c.fullAt) >= followedFullEvery || now.Before(c.fullAt)
+	since := cutoff
+	if !full && c.readFrom.After(since) {
+		since = c.readFrom
+	}
+	acts, err := s.o.Followed(ctx, since)
 	if err != nil {
 		return nil, err
 	}
-	seen := map[core.RatingKey]bool{}
-	var out []core.RatingKey
+	activity := c.activity
+	if full {
+		activity = make(map[core.RatingKey]time.Time, len(acts))
+	}
 	for _, a := range acts {
-		if !seen[a.Show] {
-			seen[a.Show] = true
-			out = append(out, a.Show)
+		if last, ok := activity[a.Show]; !ok || a.LastViewed.After(last) {
+			activity[a.Show] = a.LastViewed
 		}
 	}
-	if s.o.Watchlisted != nil {
-		lists, err := s.o.Watchlisted(ctx)
-		if err != nil {
-			return nil, err
+	for k, last := range activity {
+		if last.Before(cutoff) {
+			delete(activity, k)
 		}
-		start := len(out)
-		for _, keys := range lists {
-			for _, k := range keys {
-				if k.Kind() == core.KindShow && !seen[k] {
-					seen[k] = true
-					out = append(out, k)
-				}
+	}
+
+	var watchlisted []core.RatingKey
+	revision, listed := "", false
+	if s.o.Watchlisted != nil {
+		if s.o.WatchlistRevision != nil {
+			if revision, err = s.o.WatchlistRevision(ctx); err != nil {
+				return nil, err
 			}
 		}
-		slices.Sort(out[start:])
+		if c.listed && s.o.WatchlistRevision != nil && revision == c.revision {
+			watchlisted, listed = c.watchlisted, true
+		} else {
+			lists, err := s.o.Watchlisted(ctx)
+			if err != nil {
+				return nil, err
+			}
+			seen := map[core.RatingKey]bool{}
+			for _, keys := range lists {
+				for _, k := range keys {
+					if k.Kind() == core.KindShow && !seen[k] {
+						seen[k] = true
+						watchlisted = append(watchlisted, k)
+					}
+				}
+			}
+			slices.Sort(watchlisted)
+			listed = true
+		}
+	}
+
+	c.activity, c.readFrom = activity, now.Add(-followedOverlap)
+	if full {
+		c.fullAt = now
+	}
+	c.watchlisted, c.revision, c.listed = watchlisted, revision, listed
+
+	out := make([]core.RatingKey, 0, len(activity)+len(watchlisted))
+	for k := range activity {
+		out = append(out, k)
+	}
+	slices.SortFunc(out, func(a, b core.RatingKey) int {
+		if c := activity[b].Compare(activity[a]); c != 0 {
+			return c
+		}
+		return cmp.Compare(a, b)
+	})
+	for _, k := range watchlisted {
+		if _, watched := activity[k]; !watched {
+			out = append(out, k)
+		}
 	}
 	return out, nil
 }

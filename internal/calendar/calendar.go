@@ -61,6 +61,9 @@ type Options struct {
 	WatchedPage func(context.Context, map[int64][]core.RatingKey) (map[core.RatingKey][]int64, error)
 	// Watchlisted lists every viewer's watchlisted movies and shows.
 	Watchlisted func(context.Context) (map[int64][]core.RatingKey, error)
+	// WatchlistRevision changes whenever Watchlisted's answer may have; with
+	// it the background pass rereads watchlists only after a change.
+	WatchlistRevision func(context.Context) (string, error)
 	// LookAheads lists the server-wide Look Ahead collections.
 	LookAheads func(context.Context, time.Time, time.Time, int) ([]LookAhead, error)
 	// Allowed applies the owner's content policy for a viewer (rating caps,
@@ -94,6 +97,12 @@ const (
 	refreshBudget = 200
 	// upcomingEvery is how often TMDB's upcoming movie list is mirrored.
 	upcomingEvery = 6 * time.Hour
+	// followedFullEvery is how often the background pass rereads every
+	// viewer's watch activity; between those it reads only new activity.
+	followedFullEvery = 24 * time.Hour
+	// followedOverlap is how far before the previous pass a pass reads new
+	// activity, for watches saved while that pass ran.
+	followedOverlap = 10 * time.Minute
 )
 
 // Service builds calendars and keeps the mirror ready for them.
@@ -108,6 +117,7 @@ type Service struct {
 	refreshMu    sync.Mutex
 	lastAttempts map[core.RatingKey]time.Time
 	failedShows  map[core.RatingKey]bool
+	followed     followedCache
 }
 
 type cached struct {

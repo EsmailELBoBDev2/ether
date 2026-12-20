@@ -3,6 +3,7 @@ package watchlist
 import (
 	"context"
 	"database/sql"
+	"fmt"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -58,4 +59,16 @@ func ListedTitleKeys(ctx context.Context, db *sql.DB) ([]core.RatingKey, error) 
 		keys = append(keys, key)
 	}
 	return keys, rows.Err()
+}
+
+// Revision changes whenever any viewer's watchlist does (the database keeps
+// a revision per viewer, see revision.go), so a reader of Watchlisted can
+// tell its last read is still current from one aggregate row.
+func (s *Service) Revision(ctx context.Context) (string, error) {
+	var viewers, revisions, items int64
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*),CAST(COALESCE(SUM(revision),0) AS BIGINT),CAST(COALESCE(SUM(item_count),0) AS BIGINT) FROM watchlist_revisions`).Scan(&viewers, &revisions, &items)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%d/%d/%d", viewers, revisions, items), nil
 }

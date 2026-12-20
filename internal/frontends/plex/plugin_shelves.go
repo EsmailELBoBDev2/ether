@@ -67,7 +67,6 @@ func (c *pluginShelfSnapshots) store(key string, snapshot pluginShelfSnapshot) {
 type pluginShelfRead struct {
 	done    chan struct{}
 	cancel  context.CancelFunc
-	started time.Time
 	waiters int
 	// detached records that a Home screen did not wait and holds the read
 	// until it finishes (finishPluginShelfReadDetached). settleHome asks

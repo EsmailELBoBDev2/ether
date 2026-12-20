@@ -326,12 +326,17 @@ func refuseDial(p *pool, ticket dialTicket, est, others int) bool {
 	return p.teardownRefusals.Load() > before
 }
 
-// acceptDial completes one dial, leaving est sockets established and others
-// handshakes still in flight.
+// acceptDial completes one dial reserved now, leaving est sockets established
+// and others handshakes still in flight.
 func acceptDial(p *pool, est, others int) {
+	acceptDialTicket(p, ticketNow(p), est, others)
+}
+
+// acceptDialTicket is acceptDial for a dial reserved with ticket.
+func acceptDialTicket(p *pool, ticket dialTicket, est, others int) {
 	p.mu.Lock()
 	setDialsLocked(p, est-1, others+1)
-	resized := p.dialSucceededLocked()
+	resized := p.dialSucceededLocked(ticket)
 	if others == 0 {
 		p.live = 0 // the test pool holds no real sockets
 	}
@@ -443,6 +448,25 @@ func TestTeardownRefusalNeedsOurSocketsAtTheLimit(t *testing.T) {
 		}
 		if st := p.stats(); st.LimitRefusals != 1 || st.MaxConnections != 5 {
 			t.Fatalf("limit not learned: %+v", st)
+		}
+	})
+	t.Run("a dial that raced the refusal does not end the streak", func(t *testing.T) {
+		// Two dials in flight; one is refused at 4 established, the
+		// other is accepted afterwards. The server admitted it at the
+		// refusal: 5 is the level the server refused at, not above it.
+		p := newPool(t)
+		p.noteClose(2)
+		wave := ticketNow(p)
+		if !refuseDial(p, wave, 4, 1) {
+			t.Fatal("teardown refusal learned")
+		}
+		acceptDialTicket(p, wave, 5, 0)
+		if _, paused := teardownPause(p); !paused {
+			t.Fatal("a dial that raced the refusal ended the streak")
+		}
+		acceptDial(p, 6, 0)
+		if _, paused := teardownPause(p); paused {
+			t.Fatal("pause kept after the server accepted more than it refused at")
 		}
 	})
 	t.Run("a dial above the refused level ends the streak", func(t *testing.T) {

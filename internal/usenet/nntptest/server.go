@@ -111,7 +111,8 @@ type FaultFunc func(cmd, arg string) Fault
 type Stats struct {
 	Accepted      int // connections accepted (including rejected ones)
 	Rejected      int // turned away by MaxConns
-	Active        int // currently open
+	Active        int // currently open, including closed ones still in teardown (TeardownDelay/TeardownGate)
+	Serving       int // currently open and being served: Active less those in teardown
 	MaxActive     int // high-water mark of concurrently open connections
 	AuthFailures  int
 	Commands      map[string]int // by verb
@@ -289,6 +290,7 @@ func (s *Server) Stats() Stats {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := s.stats
+	st.Serving = len(s.conns)
 	st.Commands = make(map[string]int, len(s.stats.Commands))
 	for k, v := range s.stats.Commands {
 		st.Commands[k] = v

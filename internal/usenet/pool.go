@@ -614,7 +614,7 @@ func (p *pool) dialConn(ctx context.Context, probe uint64, prio core.Priority, h
 		return nil, p.accountDialFailure(ctx, err, probe, hedge, ticket)
 	}
 	p.dials.Add(1)
-	p.dialSucceeded()
+	p.dialSucceeded(ticket)
 
 	return c, nil
 }
@@ -712,7 +712,7 @@ func (p *pool) dialDetachable(ctx context.Context, ticket dialTicket, policy soc
 		p.dials.Add(1)
 		p.mu.Lock()
 		if !detached {
-			resized := p.dialSucceededLocked()
+			resized := p.dialSucceededLocked(ticket)
 			handoff <- dialOutcome{c: c}
 			p.mu.Unlock()
 			if resized {
@@ -721,7 +721,7 @@ func (p *pool) dialDetachable(ctx context.Context, ticket dialTicket, policy soc
 			return
 		}
 		p.limit.detachedDialing--
-		resized := p.dialSucceededLocked()
+		resized := p.dialSucceededLocked(ticket)
 		p.mu.Unlock()
 		if resized {
 			p.applySize()

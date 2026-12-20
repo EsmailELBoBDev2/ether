@@ -60,11 +60,14 @@ import (
 //     of them, the next refusal is a limit even with ghosts present, so a
 //     limit below the pool's size is learned while sockets keep closing.
 //     Only evidence that the refusals were teardown ends a streak early: a
-//     dial the server accepts with more of our sockets open than at any
-//     refusal of the streak. A dial accepted at or below that level proves
-//     nothing (a real limit accepts it too, and a socket closing every
-//     round keeps such dials coming), so it neither ends the streak nor
-//     clears its pause.
+//     dial reserved after a refusal that the server accepts with more of
+//     our sockets open than it had admitted at any refusal of the streak
+//     (dials that raced a refusal and were accepted count as admitted at
+//     it). The dials it refused are demand, so once the server lets go of
+//     what it was tearing down the pool rises above that level. A dial
+//     accepted at or below it proves nothing (a real limit accepts it too,
+//     and a socket closing every round keeps such dials coming), so it
+//     neither ends the streak nor clears its pause.
 //   - Every normal dial waits out the pause a refusal sets, so rounds are at
 //     least a pause apart, and the pause doubles with each round of the
 //     streak: a server slow to retire a socket gets 0.5 + 1 + 2 + 4 s by
@@ -168,11 +171,9 @@ type connLimit struct {
 	// (roundExcused).
 	refusalRound uint64
 	roundExcused bool
-	// excusedRounds counts the rounds in a row excused as teardown, at most
-	// teardownRounds; excusedLevel is the most of our sockets, ghosts aside,
-	// the server could have been counting at any of them.
-	excusedRounds int
-	excusedLevel  int
+	// excused lists the rounds excused as teardown that nothing has
+	// explained yet, at most teardownRounds (see dialSucceededLocked).
+	excused []excusedRound
 
 	// Speculative hedge dial accounting (guarded by pool.mu).
 	hedgeReserved  int       // admitted hedges not yet holding or dialing a socket
@@ -183,6 +184,14 @@ type connLimit struct {
 // teardownRounds is how many refusal rounds in a row a pool excuses as
 // teardown before it judges the next one a limit.
 const teardownRounds = 4
+
+// excusedRound is a refusal round excused as teardown: the round, and how
+// many of our sockets the server had admitted at it (dials that raced its
+// refusal and were accepted included).
+type excusedRound struct {
+	round uint64
+	level int
+}
 
 // dialTicket is what a dial records when it is reserved, so its refusal can
 // be judged against the state it raced.
@@ -451,32 +460,32 @@ func (p *pool) teardownRefusalLocked(round uint64) bool {
 	}
 	l.refusalRound++
 	others := p.otherPoolSocketsLocked()
-	// Ghosts aside, the most of our sockets the server could be counting.
-	level := p.live - l.dialing + // established
-		max(l.dialing-1, 0) + l.authDialing + // other handshakes
-		l.closing + others
+	// Sockets of ours the server has certainly admitted: established,
+	// still closing, and other pools' open sockets on the account.
+	held := p.live - l.dialing + l.closing + others
+	ours := held + max(l.dialing-1, 0) + l.authDialing + // other handshakes
+		l.ghosts
 	l.roundExcused = l.closing+l.ghosts > 0 &&
-		level+l.ghosts >= p.effectiveLocked() &&
-		l.excusedRounds < teardownRounds
+		ours >= p.effectiveLocked() &&
+		len(l.excused) < teardownRounds
 	if !l.roundExcused {
 		p.endTeardownStreakLocked()
 		return false
 	}
-	l.excusedRounds++
-	l.excusedLevel = max(l.excusedLevel, level)
+	l.excused = append(l.excused, excusedRound{round, held})
 	return true
 }
 
 // endTeardownStreakLocked forgets the excused rounds. p.mu must be held.
 func (p *pool) endTeardownStreakLocked() {
-	p.limit.excusedRounds, p.limit.excusedLevel = 0, 0
+	p.limit.excused = p.limit.excused[:0]
 }
 
 // teardownPauseLocked is the pause before the next dial after an excused
 // refusal: refusalPause, doubled for each earlier round of the streak.
 // p.mu must be held.
 func (p *pool) teardownPauseLocked() time.Duration {
-	return p.o.limits.refusalPause << max(p.limit.excusedRounds-1, 0)
+	return p.o.limits.refusalPause << max(len(p.limit.excused)-1, 0)
 }
 
 // hedgeRefused handles a capacity refusal on a speculative hedge dial. Unlike
@@ -617,9 +626,9 @@ func (p *pool) paceDial(ctx context.Context) error {
 
 // dialSucceeded records an established socket, clears handshake backoff,
 // and raises an unknown-limit cap if more sockets are now open simultaneously.
-func (p *pool) dialSucceeded() {
+func (p *pool) dialSucceeded(ticket dialTicket) {
 	p.mu.Lock()
-	resized := p.dialSucceededLocked()
+	resized := p.dialSucceededLocked(ticket)
 	p.mu.Unlock()
 	if resized {
 		p.applySize()
@@ -628,7 +637,7 @@ func (p *pool) dialSucceeded() {
 
 // dialSucceededLocked updates dial accounting with p.mu held and reports
 // whether applySize should run after releasing p.mu.
-func (p *pool) dialSucceededLocked() bool {
+func (p *pool) dialSucceededLocked(ticket dialTicket) bool {
 	resized := false
 	l := &p.limit
 	l.dialing--
@@ -642,14 +651,26 @@ func (p *pool) dialSucceededLocked() bool {
 	// free slots are gone. Handshakes still in flight are not certainly
 	// counted, so they retire nothing.
 	p.retireGhostsLocked(p.effectiveLocked() - est)
-	// More of our sockets open at once than at any refusal of the streak:
-	// the server allows more than it refused at, so those refusals were
-	// teardown. At or below that level this success is what a real limit
-	// would allow too: the streak and its pause stand.
-	if l.excusedRounds > 0 && est+l.closing+others > l.excusedLevel {
-		p.endTeardownStreakLocked()
+	held := est + l.closing + others
+	kept := l.excused[:0]
+	for _, r := range l.excused {
+		switch {
+		case ticket.refusalRound <= r.round:
+			// This dial raced the round's refusal: the server admitted
+			// it at that refusal.
+			r.level = max(r.level, held)
+		case held > r.level:
+			// More of our sockets open at once than the server had
+			// admitted at that refusal: it allows more than it refused
+			// at, so the refusal was teardown.
+			continue
+		}
+		// At or below the level, this success is what a real limit
+		// would allow too: the round stands, and so does its pause.
+		kept = append(kept, r)
 	}
-	if l.excusedRounds == 0 {
+	l.excused = kept
+	if len(l.excused) == 0 {
 		l.dialAfter = time.Time{}
 	}
 	if p.limit.cap > 0 {

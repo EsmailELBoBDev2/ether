@@ -838,7 +838,7 @@ func TestMixedProtocolOperability(t *testing.T) {
 				t.Fatalf("%s missing from restart activity (count %d): %+v", format, status.Active, rows)
 			}
 			activity := ownerPlayback{Playback: a.playback, app: a}
-			if row, ok := activity.Session(id); !ok || !core.SessionActiveStream(row) {
+			if row, ok := activity.Session(context.Background(), id); !ok || !core.SessionActiveStream(row) {
 				t.Fatalf("%s missing from owner Activity: %+v", format, row)
 			}
 		}
@@ -884,14 +884,14 @@ func TestMixedProtocolOperability(t *testing.T) {
 					t.Fatalf("invalid range returned %d", w.Code)
 				}
 				view := ownerPlayback{Playback: a.playback, app: a}
-				reservation, ok := view.Session(playID)
+				reservation, ok := view.Session(context.Background(), playID)
 				if !ok || core.SessionActiveStream(reservation) || reservation.BytesServed != 0 {
 					t.Fatalf("probe should leave an inactive reservation: %+v", reservation)
 				}
 				if w := serve(http.MethodGet, ""); w.Code != http.StatusOK || w.Body.Len() != operabilityOutputBytes {
 					t.Fatalf("media returned %d with %d bytes", w.Code, w.Body.Len())
 				}
-				play, ok := view.Session(playID)
+				play, ok := view.Session(context.Background(), playID)
 				if !ok || !core.SessionActiveStream(play) || play.Username != owner.Username || play.TitleName == "" || play.Client.Product != device.Product ||
 					play.Client.Protocol != protocol || play.BytesServed != operabilityOutputBytes || play.ViewOffset != nil {
 					t.Fatalf("Activity session = %+v", play)

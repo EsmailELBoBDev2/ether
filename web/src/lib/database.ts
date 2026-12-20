@@ -12,6 +12,8 @@ export interface DatabaseWork {
   cleaned?: number;
   /** Rows the move merged because they matched another row after cleaning. */
   merged?: number;
+  /** Chosen in the setup wizard: there is nothing to back up yet, so no backup stage. */
+  firstRun?: boolean;
 }
 
 export type DatabaseAttempt =

@@ -80,6 +80,8 @@ type DatabaseMove struct {
 	Tables int    `json:"tables,omitempty"`
 	Total  int    `json:"total,omitempty"`
 	Rows   int64  `json:"rows,omitempty"`
+	// FirstRun is a switch chosen in the setup wizard: it has no backup stage.
+	FirstRun bool `json:"firstRun,omitempty"`
 }
 
 // StopWork is the credential-free component currently being stopped.

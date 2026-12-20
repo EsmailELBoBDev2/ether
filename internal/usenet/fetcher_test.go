@@ -1,6 +1,7 @@
 package usenet
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -340,57 +342,97 @@ func TestConnectionLimit(t *testing.T) {
 	}
 }
 
+// Cancellation releases the connection slot and discards the interrupted
+// socket. Fake time and explicit events order the steps: the live BODY is on
+// the wire before the prefetch queues behind it, and the prefetch is waiting
+// for the slot (not on a socket of its own) when its caller cancels. The
+// checks run once every goroutine has settled, so the scheduler's
+// asynchronous cancellation join has finished rather than raced a deadline.
 func TestCancellationReleasesSlot(t *testing.T) {
-	s := nntptest.Start(t, nntptest.Options{})
-	addSeg(t, s, "a@x", []byte("a"))
-	f := newFetcher(t, []config.UsenetProvider{s.Provider("p", 1)}, Options{})
-	// Warm a connection, then make the server slow.
-	if _, err := f.Body(context.Background(), "a@x", nil, core.PriorityLive); err != nil {
-		t.Fatal(err)
-	}
-	s.SetLatency(400 * time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		reply := pipelineReply(t, "a")
+		var open atomic.Int32 // upstream sockets still open
+		var slow atomic.Bool
+		bodySent := make(chan string, 4) // BODY lines the server got while slow
+		dial := func(_ context.Context, _, _ string) (net.Conn, error) {
+			client, server := net.Pipe()
+			open.Add(1)
+			go func() {
+				defer open.Add(-1)
+				defer server.Close()
+				_, _ = io.WriteString(server, "200 test\r\n")
+				r := bufio.NewReader(server)
+				for {
+					line, err := r.ReadString('\n')
+					if err != nil || !strings.HasPrefix(line, "BODY ") {
+						return
+					}
+					if slow.Load() {
+						// Never answer: only the client closing the socket
+						// ends this read.
+						bodySent <- line
+						continue
+					}
+					if _, err := io.WriteString(server, reply); err != nil {
+						return
+					}
+				}
+			}()
+			return stallTestConn{client}, nil
+		}
+		f := newFetcher(t, []config.UsenetProvider{stallTestProvider("p", false)}, Options{DialContext: dial})
+		// Warm a connection, then make the server stop answering.
+		if _, err := f.Body(t.Context(), "a@x", nil, core.PriorityLive); err != nil {
+			t.Fatal(err)
+		}
+		slow.Store(true)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	inflight := make(chan error, 1)
-	go func() {
-		_, err := f.Body(ctx, "a@x", nil, core.PriorityLive)
-		inflight <- err
-	}()
-	// A queued request behind it, cancelled while waiting.
-	time.Sleep(10 * time.Millisecond)
-	ctx2, cancel2 := context.WithCancel(context.Background())
-	queued := make(chan error, 1)
-	go func() {
-		_, err := f.Body(ctx2, "a@x", nil, core.PriorityPrefetch)
-		queued <- err
-	}()
-	time.Sleep(10 * time.Millisecond)
-	cancel2()
-	if err := <-queued; !errors.Is(err, context.Canceled) {
-		t.Fatalf("queued err = %v", err)
-	}
-	if err := <-inflight; !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("inflight err = %v", err)
-	}
-	// Caller cancellation returns immediately; the scheduler joins the socket
-	// cancellation asynchronously so independent pipelined callers can survive.
-	deadline := time.Now().Add(200 * time.Millisecond)
-	st := statsFor(f, "p")
-	for st.ActiveConnections != 0 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-		st = statsFor(f, "p")
-	}
-	if st.ActiveConnections != 0 || st.WaitingPrefetch != 0 || st.LiveConnections != 0 {
-		t.Fatalf("slots not released / broken conn kept: %+v", st)
-	}
-	if st.Errors != 0 {
-		t.Fatalf("cancellation counted as provider error: %+v", st)
-	}
-	s.SetLatency(0)
-	if _, err := f.Body(context.Background(), "a@x", nil, core.PriorityLive); err != nil {
-		t.Fatal(err)
-	}
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		inflight := make(chan error, 1)
+		go func() {
+			_, err := f.Body(ctx, "a@x", nil, core.PriorityLive)
+			inflight <- err
+		}()
+		<-bodySent // the live BODY holds the only slot
+
+		// A queued request behind it, cancelled while waiting.
+		ctx2, cancel2 := context.WithCancel(t.Context())
+		queued := make(chan error, 1)
+		go func() {
+			_, err := f.Body(ctx2, "a@x", nil, core.PriorityPrefetch)
+			queued <- err
+		}()
+		synctest.Wait()
+		if st := statsFor(f, "p"); st.ActiveConnections != 1 || st.WaitingPrefetch != 1 || st.LiveConnections != 1 {
+			t.Fatalf("prefetch did not queue behind the live BODY: %+v", st)
+		}
+		cancel2()
+		if err := <-queued; !errors.Is(err, context.Canceled) {
+			t.Fatalf("queued err = %v", err)
+		}
+		if err := <-inflight; !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("inflight err = %v", err)
+		}
+		// Caller cancellation returns immediately; the scheduler joins the
+		// socket cancellation asynchronously so independent pipelined callers
+		// can survive. Wait for that join, without letting time pass.
+		synctest.Wait()
+		st := statsFor(f, "p")
+		if st.ActiveConnections != 0 || st.WaitingPrefetch != 0 || st.LiveConnections != 0 || open.Load() != 0 {
+			t.Fatalf("slots not released / broken conn kept (%d upstream sockets open): %+v", open.Load(), st)
+		}
+		if st.Errors != 0 {
+			t.Fatalf("cancellation counted as provider error: %+v", st)
+		}
+		if n := len(bodySent); n != 0 {
+			t.Fatalf("%d more BODY commands reached the server after the live one", n)
+		}
+		slow.Store(false)
+		if _, err := f.Body(t.Context(), "a@x", nil, core.PriorityLive); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestPrefetchYieldsToLive(t *testing.T) {

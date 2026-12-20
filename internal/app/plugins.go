@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -45,6 +46,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/plugins/remote"
 	"github.com/braedonsaunders/ether/internal/plugins/studio"
 	"github.com/braedonsaunders/ether/internal/plugins/wasm"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/screens"
 	"github.com/braedonsaunders/ether/internal/state"
 	"github.com/braedonsaunders/ether/internal/transcode"
@@ -612,6 +614,9 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 			_, err := a.pluginPlayableTitle(ctx, kindCatalog, viewer, key)
 			return err
 		},
+		AuthorizeViews: func(ctx context.Context, viewer *core.Viewer, views map[core.RatingKey]experience.PluginItemView) (map[core.RatingKey]bool, error) {
+			return a.pluginPlayableViews(ctx, kindCatalog, viewer, views), nil
+		},
 		ProbeCache:  a.playback,
 		ProbeStream: probeStream,
 		FFmpegPath: func() string {
@@ -1073,17 +1078,45 @@ func (a *App) pluginPlayableTitle(ctx context.Context, kindCatalog *adapters.Kin
 	if err != nil {
 		return nil, core.ErrNotFound
 	}
-	if !a.pluginLibraryGrantsItem(ctx, kindCatalog, u, piv) {
-		return nil, core.ErrNotFound
-	}
-	if u.MaxContentRating != "" && piv.Title.ContentRating != "" && contentrating.Exceeds(piv.Title.ContentRating, u.MaxContentRating) {
-		return nil, core.ErrNotFound
-	}
-	if !experience.TitleAllowed(a.safety, u, &piv.Title) {
+	if !a.pluginLibraryGrantsItem(ctx, kindCatalog, u, piv) || !a.pluginTitlePolicyAllows(u, &piv.Title) {
 		return nil, core.ErrNotFound
 	}
 	t := piv.Title
 	return &t, nil
+}
+
+// pluginPlayableViews is pluginPlayableTitle for a page of items the caller
+// already read: the viewer's policy and the library grants are each read
+// once for the page, so a listing's statements do not grow with its card
+// count.
+func (a *App) pluginPlayableViews(ctx context.Context, kindCatalog *adapters.KindCatalog, viewer *core.Viewer, views map[core.RatingKey]experience.PluginItemView) map[core.RatingKey]bool {
+	allowed := make(map[core.RatingKey]bool, len(views))
+	if viewer == nil || viewer.ID <= 0 || a.users == nil || kindCatalog == nil || len(views) == 0 {
+		return allowed
+	}
+	// A catalog page checks several windows or rows; the request reads the
+	// viewer's durable policy once for all of them.
+	u, err := reqmemo.Do(ctx, "plugin-playable:policy:"+strconv.FormatInt(viewer.ID, 10), func() (*core.User, error) {
+		return a.users.PolicyUser(ctx, viewer.ID)
+	})
+	if err != nil || u == nil {
+		return allowed
+	}
+	for key, granted := range a.pluginLibraryGrants(ctx, kindCatalog, u, views) {
+		if view := views[key]; granted && a.pluginTitlePolicyAllows(u, &view.Title) {
+			allowed[key] = true
+		}
+	}
+	return allowed
+}
+
+// pluginTitlePolicyAllows applies the viewer's rating limit and safety
+// policy to a plugin item the viewer's libraries already grant.
+func (a *App) pluginTitlePolicyAllows(u *core.User, title *core.Title) bool {
+	if u.MaxContentRating != "" && title.ContentRating != "" && contentrating.Exceeds(title.ContentRating, u.MaxContentRating) {
+		return false
+	}
+	return experience.TitleAllowed(a.safety, u, title)
 }
 
 // pluginLibraryGrantsItem applies app publication and library membership to

@@ -2899,6 +2899,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
               ? { kind: "move", state: "complete", stage: "restart", cleaned: 3, merged: 1 }
               : { state: "idle" };
   let mockMoveStarted = 0;
+  // `?databaseMove=environment` previews a server whose ETHER_DATABASE_URL opens PostgreSQL.
+  const environmentDatabase = opts.databaseMove === "environment";
+  // A switch started before setup finished has no backup stage, as on the server.
+  let mockMoveFirstRun = false;
   let clusterSetupState = opts.clusterSetupFailed ? "failed" : "idle";
   let nodePaused = false;
   let mockLeaderId: string | undefined;
@@ -8813,9 +8817,11 @@ export function createFakeServer(opts: FakeOptions = {}) {
       case "GET /database": {
         if (mockMoveStarted && databaseAttempt.state === "running") {
           const elapsed = Date.now() - mockMoveStarted;
+          const firstRun = mockMoveFirstRun ? { firstRun: true } : {};
           if (elapsed >= 7000) {
             standalonePostgres = true;
             databaseAttempt = {
+              ...firstRun,
               kind: "move",
               state: "complete",
               stage: "restart",
@@ -8824,6 +8830,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
             };
           } else if (elapsed >= 5500) {
             databaseAttempt = {
+              ...firstRun,
               kind: "move",
               state: "running",
               stage: "restart",
@@ -8832,6 +8839,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
             };
           } else if (elapsed >= moveVerifyStarts) {
             databaseAttempt = {
+              ...firstRun,
               kind: "move",
               state: "running",
               stage: "verify",
@@ -8840,6 +8848,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
             };
           } else if (elapsed >= moveCopyStarts) {
             databaseAttempt = {
+              ...firstRun,
               kind: "move",
               state: "running",
               stage: "copy",
@@ -8850,20 +8859,35 @@ export function createFakeServer(opts: FakeOptions = {}) {
             };
           }
         }
-        const postgres = standalonePostgres || state.clustered;
+        const postgres = standalonePostgres || state.clustered || environmentDatabase;
         return json({
           engine: postgres ? "postgres" : "sqlite",
           sizeBytes: postgres ? 2_900_000_000 : 2_600_000_000,
           health: opts.damagedDatabase ? "degraded" : "ok",
+          ...(environmentDatabase
+            ? { environmentUrl: "postgres://ether:xxxxx@db.lan:5432/ether?sslmode=verify-full" }
+            : {}),
           moveAvailable: !postgres,
           move: databaseAttempt,
         });
       }
-      case "POST /database/check":
+      case "POST /database/check": {
+        // A host containing "unreachable" previews a failed connection test.
+        const url = (body as { databaseUrl?: string } | undefined)?.databaseUrl ?? "";
+        if (url.includes("unreachable"))
+          return err(
+            400,
+            "database_move",
+            "Ether could not reach PostgreSQL. Check the host, port, and database encryption settings from the machine running Ether.",
+          );
         return json({ ok: true });
+      }
       case "POST /database/move":
         mockMoveStarted = Date.now();
-        databaseAttempt = { kind: "move", state: "running", stage: "backup" };
+        mockMoveFirstRun = !state.config.setupComplete;
+        databaseAttempt = mockMoveFirstRun
+          ? { kind: "move", state: "running", stage: "prepare", firstRun: true }
+          : { kind: "move", state: "running", stage: "backup" };
         return json(databaseAttempt, 202);
       case "POST /database/promote":
         state.clustered = true;

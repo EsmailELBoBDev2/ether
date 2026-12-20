@@ -372,12 +372,22 @@ func NewServer(d Deps) *Server {
 	go s.writeShelves()
 	s.liveFavoriteJobs = newBGQueue(ctx, &s.wg, 2, 32)
 	s.variantIDs.start(ctx, &s.wg)
-	s.decisionArms = rt.NewDecisionArms(s.ctx, db, s.now, node, s.log, &s.wg)
+	// Only cluster peers read a published arm; a standalone server keeps
+	// its arms in memory, so a decision writes nothing.
+	var armsDB *sql.DB
+	if cluster != nil {
+		armsDB = db
+	}
+	s.decisionArms = rt.NewDecisionArms(s.ctx, armsDB, s.now, node, s.log, &s.wg)
 	s.clearOwnDecisionArms()
 	s.loadDownloads()
 	s.wg.Add(1)
 	go s.writeDownloads(s.downloadPersistence())
-	s.scheduleDownloads()
+	// Only restored downloads need scheduling; an empty queue starts
+	// nothing and wakes no writer.
+	if len(s.downloads.AllItems()) > 0 {
+		s.scheduleDownloads()
+	}
 	s.wg.Add(1)
 	go s.janitor()
 	if s.cl != nil {

@@ -1046,6 +1046,9 @@ type DecisionOwner struct {
 	// Generation identifies a delivery attempt within the public player.
 	// It scopes stale timeline stops; it never authorizes another player.
 	Generation string
+	// Probe marks an arm made by a HEAD: it is kept in memory and never
+	// written by the request (a cluster's Refresh shares it with peers).
+	Probe bool
 }
 
 // VersionFlowKey scopes issued versions to one viewer, client and title.

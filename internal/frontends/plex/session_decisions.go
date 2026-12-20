@@ -96,6 +96,7 @@ func (s *Server) admitStart(w http.ResponseWriter, r *http.Request) *http.Reques
 		if tt := chi.URLParam(r, "ttype"); tt != "video" && tt != "music" && tt != "audio" {
 			return r // nothing to decide; the start refuses it unarmed
 		}
+		owner.Probe = r.Method == http.MethodHead
 		s.decisionArms.Arm(owner, p.key)
 		s.clearAttemptTermination(owner.ID)
 		if isPlayableKey(p.key) {

@@ -2,6 +2,8 @@ package catalog
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"sort"
 	"strconv"
 	"time"
@@ -13,6 +15,12 @@ import (
 // reads at most 16 entries from either range and applies at most 16 changes.
 func (c *Catalog) refreshShowAdded(ctx context.Context) (bool, error) {
 	const batchSize = 16
+	// Read before write: with nothing aired since the cursor, the cursor
+	// is left where it is and no write is opened. The ranges below still
+	// start from it, so nothing is skipped.
+	if aired, err := c.showAddedPending(ctx); err != nil || !aired {
+		return false, err
+	}
 	tx, err := store.WorkDB(ctx, c.db).BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -144,4 +152,41 @@ func (c *Catalog) refreshShowAddedLoop(ctx context.Context) {
 		case <-ticker.C:
 		}
 	}
+}
+
+// showAddedPending reports whether an episode or season aired after the
+// cursor and by now, the rows refreshShowAdded would read.
+func (c *Catalog) showAddedPending(ctx context.Context) (bool, error) {
+	db := store.WorkDB(ctx, c.db)
+	var ts, key int64
+	if err := db.QueryRowContext(ctx, `SELECT ts,episode_key FROM catalog_show_added_cursor WHERE id=1`).Scan(&ts, &key); err != nil {
+		return false, err
+	}
+	now := c.now().Unix()
+	if ts > now {
+		// The clock went back: the pass moves the cursor to now.
+		return true, nil
+	}
+	for _, source := range []struct{ typ, index string }{
+		{"episode", "catalog_titles_episode_recent"},
+		{"season", "catalog_season_air_cursor"},
+	} {
+		for _, probe := range []struct {
+			predicate string
+			args      []any
+		}{
+			{`released_ts=? AND key<?`, []any{ts, key}},
+			{`released_ts>? AND released_ts<=?`, []any{ts, now}},
+		} {
+			var one int
+			err := db.QueryRowContext(ctx, `SELECT 1 FROM catalog_titles`+c.indexedBy(source.index)+` WHERE type='`+source.typ+`' AND release_known=1 AND `+probe.predicate+` LIMIT 1`, probe.args...).Scan(&one)
+			if err == nil {
+				return true, nil
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return false, err
+			}
+		}
+	}
+	return false, nil
 }

@@ -324,12 +324,13 @@ func (a *App) watchMembers(ctx context.Context, epoch int64) {
 	defer t.Stop()
 	statusTick := time.NewTicker(2 * time.Second)
 	defer statusTick.Stop()
+	var snapshot remoteSnapshot
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-statusTick.C:
-			a.writeRemoteSnapshot(ctx, epoch)
+			a.writeRemoteSnapshot(ctx, epoch, &snapshot)
 			continue
 		case <-t.C:
 		case <-poke:

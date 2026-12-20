@@ -481,6 +481,13 @@ func (s *Store) Prune(ctx context.Context) error {
 		return nil
 	}
 	cutoff := s.now().Add(-s.retention).UnixMilli()
+	// Read before write: the hourly pass opens a write only when a row is
+	// past retention or beyond the cap.
+	var due bool
+	if err := store.WorkDB(ctx, s.db).QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM audit_log WHERE at_ms < ?)
+		OR EXISTS(SELECT 1 FROM (SELECT id FROM audit_log ORDER BY at_ms DESC, id DESC LIMIT 1 OFFSET ?) beyond)`, cutoff, MaxEntries).Scan(&due); err != nil || !due {
+		return err
+	}
 	tx, err := store.WorkDB(ctx, s.db).BeginTx(ctx, nil)
 	if err != nil {
 		return err

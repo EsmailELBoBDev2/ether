@@ -106,6 +106,11 @@ func (s *Service) PruneLimitNotices(ctx context.Context, before time.Time) error
 	if s == nil || s.db == nil {
 		return nil
 	}
+	// Read before write: an idle server has no old notices to delete.
+	var old bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM safety_limit_notices WHERE sent_at<?)`, before.Unix()).Scan(&old); err != nil || !old {
+		return err
+	}
 	_, err := s.db.ExecContext(ctx, `DELETE FROM safety_limit_notices WHERE sent_at<?`, before.Unix())
 	return err
 }

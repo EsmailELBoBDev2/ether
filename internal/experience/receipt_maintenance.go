@@ -26,8 +26,16 @@ func PruneReceiptShard(ctx context.Context, db *sql.DB, now time.Time, shard int
 		return 0, errors.New("experience: invalid receipt maintenance scope")
 	}
 	if shard == 0 {
-		if _, err := store.PruneBatched(ctx, db, `DELETE FROM experience_receipt_token_claims WHERE (digest,action) IN (SELECT digest,action FROM experience_receipt_token_claims WHERE expires<=? ORDER BY expires LIMIT ?)`, now.Unix()); err != nil {
+		// Read before write: an idle server has no expired claims, and
+		// a delete that finds nothing still takes the writer.
+		var hasExpiredClaims bool
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM experience_receipt_token_claims WHERE expires<=?)`, now.Unix()).Scan(&hasExpiredClaims); err != nil {
 			return 0, err
+		}
+		if hasExpiredClaims {
+			if _, err := store.PruneBatched(ctx, db, `DELETE FROM experience_receipt_token_claims WHERE (digest,action) IN (SELECT digest,action FROM experience_receipt_token_claims WHERE expires<=? ORDER BY expires LIMIT ?)`, now.Unix()); err != nil {
+				return 0, err
+			}
 		}
 	}
 	cutoff := now.UnixMilli()

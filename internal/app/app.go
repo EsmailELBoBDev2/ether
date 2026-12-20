@@ -1601,6 +1601,8 @@ func (a *App) runQualitySync(ctx context.Context) {
 }
 
 func (a *App) housekeeping(ctx context.Context) {
+	// Maintenance writes queue behind requests and online upgrade work.
+	ctx = store.WithBackgroundDB(ctx)
 	pins := time.NewTicker(5 * time.Minute)
 	defer pins.Stop()
 	receiptTimer := time.NewTicker(5 * time.Second)

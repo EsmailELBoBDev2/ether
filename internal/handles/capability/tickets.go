@@ -268,6 +268,11 @@ func PruneExpired(ctx context.Context, db *sql.DB, now time.Time) (int64, error)
 		return 0, errors.New("capability: database required")
 	}
 	ms := now.UnixMilli()
+	// Read before write: with nothing expired no write is opened.
+	var expired bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM capability_headers WHERE namespace=? AND expires<=?)`, ticketNamespace, ms).Scan(&expired); err != nil || !expired {
+		return 0, err
+	}
 	res, err := db.ExecContext(ctx, `DELETE FROM capability_headers WHERE namespace=? AND expires<=? AND digest IN (SELECT digest FROM capability_headers WHERE namespace=? AND expires<=? ORDER BY expires,digest LIMIT ?)`, ticketNamespace, ms, ticketNamespace, ms, ticketMaintenanceMax)
 	if err != nil {
 		return 0, err

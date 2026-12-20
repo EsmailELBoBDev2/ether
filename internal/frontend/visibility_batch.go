@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"context"
+	"maps"
 	"reflect"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -63,26 +64,47 @@ func (v Visibility) readLocalMovieAdmission(ctx context.Context, viewer *core.Us
 	return local
 }
 
+// PrepareLocalMovies reads the local-library admission of every movie in
+// titles with one read per local movie library, so the point checks that
+// follow (Visible, Playable, RowTitle) answer from memory. Without it each
+// movie card costs a membership query per local movie library. Keys a batch
+// in ctx already covers for the same viewer and scope are not read again.
+func (v Visibility) PrepareLocalMovies(ctx context.Context, viewer *core.User, titles []core.Title) context.Context {
+	if v.LocalMovies == nil || viewer == nil || len(titles) == 0 {
+		return ctx
+	}
+	scope, scoped := core.LibraryVisibilityScope(ctx)
+	var prior localMovieAdmission
+	if batch, ok := ctx.Value(localMovieAdmissionKey{}).(localMovieAdmission); ok && batch.viewer == viewer &&
+		scoped == batch.scoped && (!scoped || reflect.DeepEqual(scope, batch.scope)) {
+		prior = batch
+	}
+	checked := make(map[core.RatingKey]bool, len(prior.checked)+len(titles))
+	maps.Copy(checked, prior.checked)
+	var keys []core.RatingKey
+	for _, title := range titles {
+		if title.Key.Kind() == core.KindMovie && !checked[title.Key] {
+			checked[title.Key] = true
+			keys = append(keys, title.Key)
+		}
+	}
+	if len(keys) == 0 {
+		return ctx
+	}
+	// A failed read admits none of these keys, as a failed point check does.
+	local, _ := v.LocalMovies(ctx, viewer, keys)
+	admitted := make(map[core.RatingKey]core.Title, len(prior.titles)+len(local))
+	maps.Copy(admitted, prior.titles)
+	maps.Copy(admitted, local)
+	return context.WithValue(ctx, localMovieAdmissionKey{}, localMovieAdmission{viewer: viewer, scope: scope, scoped: scoped, checked: checked, titles: admitted})
+}
+
 // PrepareTitles batches visibility evidence for point checks under one policy.
 func (v Visibility) PrepareTitles(ctx context.Context, viewer *core.User, titles []core.Title) context.Context {
 	if len(titles) == 0 {
 		return ctx
 	}
-	if v.LocalMovies != nil && viewer != nil {
-		var keys []core.RatingKey
-		checked := make(map[core.RatingKey]bool)
-		for _, title := range titles {
-			if title.Key.Kind() == core.KindMovie && !checked[title.Key] {
-				checked[title.Key] = true
-				keys = append(keys, title.Key)
-			}
-		}
-		if len(keys) > 0 {
-			local := v.readLocalMovieAdmission(ctx, viewer, keys)
-			scope, scoped := core.LibraryVisibilityScope(ctx)
-			ctx = context.WithValue(ctx, localMovieAdmissionKey{}, localMovieAdmission{viewer: viewer, scope: scope, scoped: scoped, checked: checked, titles: local})
-		}
-	}
+	ctx = v.PrepareLocalMovies(ctx, viewer, titles)
 	if v.PrepareTitleScope != nil {
 		ctx = v.PrepareTitleScope(ctx, viewer, titles)
 	}

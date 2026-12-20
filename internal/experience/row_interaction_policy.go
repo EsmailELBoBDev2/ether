@@ -292,6 +292,13 @@ func (p RowInteractionPolicy) prepareCatalogueTitles(ctx context.Context, u *cor
 	if err != nil {
 		return nil
 	}
+	movies := make([]core.Title, 0, len(titles))
+	for _, t := range titles {
+		if t.Type == core.TypeMovie {
+			movies = append(movies, t)
+		}
+	}
+	ctx = p.Visibility.PrepareLocalMovies(ctx, u, movies)
 	var eligible []core.Title
 	result := make(map[core.RatingKey]bool, len(titles))
 	for _, key := range list {

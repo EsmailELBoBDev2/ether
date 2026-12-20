@@ -2432,6 +2432,9 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 		vis = *o.vis
 	}
 	ctx = s.withSeriesRows(ctx, pr.User, ts)
+	// Admission and every row's Playable check (resumed tracks) start with
+	// local-library admission: read it for the page's movies at once.
+	ctx = vis.PrepareLocalMovies(ctx, pr.User, ts)
 	if !o.membershipChecked {
 		ts = s.openableTitlesWith(ctx, vis, pr.User, ts, o.availabilityInSQL || shelfContainsAll(ctx, ts))
 	}

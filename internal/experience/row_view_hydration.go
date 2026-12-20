@@ -189,6 +189,13 @@ func RowViewHydrateEntries(ctx context.Context, viewer *core.User, refs []core.N
 			}
 			return &t, nil
 		}
+		movies := make([]core.Title, 0, len(keys))
+		for _, key := range keys {
+			if t, ok := titles[key]; ok && t.Type == core.TypeMovie {
+				movies = append(movies, t)
+			}
+		}
+		ctx = vis.PrepareLocalMovies(ctx, viewer, movies)
 		var otherRefs []core.NeutralEntryRef
 		var otherIndexes []int
 		var discoveryTitles []core.Title

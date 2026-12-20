@@ -22,6 +22,10 @@ const ttl = 2 * time.Second
 type entry struct {
 	v  any
 	at time.Time
+	// point marks Do's load in flight. Its caller's context (and deadline)
+	// is not the page's, so a page render that joins it and sees it fail
+	// makes its own attempt.
+	point bool
 }
 
 type memoKey struct{}
@@ -108,7 +112,7 @@ func Do[T any](ctx context.Context, key string, load func() (T, error)) (T, erro
 		joined = false
 		once = sync.OnceValues(load)
 		if len(m.m) < 16384 {
-			m.m[flightKey] = entry{v: once, at: time.Now()}
+			m.m[flightKey] = entry{v: once, at: time.Now(), point: true}
 		}
 	}
 	m.mu.Unlock()
@@ -146,6 +150,13 @@ func Snapshot[T any](ctx context.Context, key string, load func() (T, error)) (T
 	var once func() (T, error)
 	if cached, ok := m.m[snapshotKey]; ok {
 		once = cached.v.(func() (T, error))
+		if cached.point {
+			m.mu.Unlock()
+			if v, err := once(); err == nil {
+				return v, nil
+			}
+			return load()
+		}
 	} else if e, ok := m.m[key]; ok {
 		// The request already read this key outside the page render.
 		m.mu.Unlock()

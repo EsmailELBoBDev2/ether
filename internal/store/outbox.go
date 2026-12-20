@@ -466,7 +466,9 @@ func (ob *Outbox[K, V]) loop() {
 			timer.Stop()
 			timer = nil
 		}
-		ctx, cancel := context.WithCancel(perftrace.WithOrigin(context.Background(), "outbox: "+ob.o.Name))
+		// Nobody waits on a replay: its writers returned when they queued
+		// it. It takes background turns, behind clients and index builds.
+		ctx, cancel := context.WithCancel(MaintenanceWrite(perftrace.WithOrigin(context.Background(), "outbox: "+ob.o.Name)))
 		go func() {
 			select {
 			case <-ob.abort:

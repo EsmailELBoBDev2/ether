@@ -37,6 +37,7 @@ type restoreColumn struct {
 	name      string
 	kind      string
 	intBits   int // 16 or 32 for smaller PostgreSQL integer columns
+	single    bool // PostgreSQL real (float4)
 	boolean   bool
 	timestamp bool
 	nullable  bool
@@ -92,6 +93,8 @@ func targetColumns(ctx context.Context, tx *sql.Tx, d Dialect, table string, col
 				c.intBits = 16
 			case "INT4":
 				c.intBits = 32
+			case "FLOAT4":
+				c.single = true
 			case "BOOL":
 				c.boolean = true
 			case "TIMESTAMP", "TIMESTAMPTZ":
@@ -324,9 +327,15 @@ func fitReal(v any, c restoreColumn) (any, valueRepair) {
 			return float64(1), 0
 		}
 		return float64(0), 0
+	case float64:
+		// float4 keeps a finite value finite rather than let it overflow
+		// to infinity.
+		if c.single && !math.IsInf(x, 0) && math.Abs(x) > math.MaxFloat32 {
+			return math.Copysign(math.MaxFloat32, x), repairRange
+		}
 	case string:
 		if f, err := strconv.ParseFloat(strings.TrimSpace(x), 64); err == nil {
-			return f, 0
+			return fitReal(f, c)
 		}
 		return c.missing(), repairNotNumber
 	}
@@ -513,7 +522,10 @@ func (e *CopyValueError) Error() string {
 
 func (e *CopyValueError) Unwrap() error { return e.Err }
 
+// PostgreSQL names a rejected bind "parameter $n"; pgx names a value it
+// could not encode "args[i]" (0-based).
 var reBindParameter = regexp.MustCompile(`parameter \$(\d+)`)
+var reEncodeArg = regexp.MustCompile(`failed to encode args\[(\d+)\]`)
 var reKeyDetail = regexp.MustCompile(`^Key \((.*)\)=\((.*)\)`)
 
 // rowKey describes one row by its primary key (or its position).
@@ -564,6 +576,11 @@ func attributeBatchError(err error, table string, cols []restoreColumn, args []a
 		rows = len(args) / width
 	}
 	row := func(r int) string { return rowKey(cols, args[r*width:(r+1)*width], first+int64(r)) }
+	if m := reEncodeArg.FindStringSubmatch(err.Error()); m != nil {
+		if k, convErr := strconv.Atoi(m[1]); convErr == nil && k < rows*width {
+			e.Column, e.Row = cols[k%width].name, row(k/width)
+		}
+	}
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
 		if m := reBindParameter.FindStringSubmatch(pgErr.Where); m != nil {

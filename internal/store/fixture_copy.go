@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"math"
@@ -152,7 +151,8 @@ func fixtureCopyValue(value any, kind string) (any, error) {
 	case string:
 		switch kind {
 		case kindBlob:
-			return base64.StdEncoding.DecodeString(v)
+			// SQLite keeps text stored in a BLOB column as text.
+			return []byte(v), nil
 		case kindInteger:
 			if n, err := strconv.ParseInt(v, 10, 64); err == nil {
 				return n, nil

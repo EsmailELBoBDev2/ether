@@ -592,6 +592,7 @@ export default function Setup() {
   };
   const [metadataConfigured, setMetadataConfigured] = useState(false);
   const [tmdbEnabled, setTmdbEnabled] = useState<boolean | null>(null);
+  const [tvdbBuiltIn, setTvdbBuiltIn] = useState<boolean | null>(null);
   const [metadataKeys, setMetadataKeys] = useState<Partial<Record<BuiltinMetadataSource, string>>>(
     {},
   );
@@ -924,7 +925,10 @@ export default function Setup() {
   );
   const tmdb = metadata.data?.find((source) => source.id === "tmdb");
   const tvdb = metadata.data?.find((source) => source.id === "tvdb");
-  const tvdbConfigured = Boolean(tvdb?.configured || cfg?.catalog.tvdbKey?.trim());
+  // The key this build carries waits for the owner to turn TheTVDB on.
+  const tvdbBundled = !!tvdb?.bundled && tvdb.keySource === "built-in" && !tvdb.hasDefault;
+  const tvdbConfigured =
+    Boolean(cfg?.catalog.tvdbKey?.trim()) || (tvdbBuiltIn ?? Boolean(tvdb?.configured));
   const effectiveIndexers = (cfg?.indexers ?? []).map((row) =>
     cfg?.prowlarr?.disabled && (row.prowlarrImport || row.id.startsWith("prowlarr-"))
       ? { ...row, enabled: false }
@@ -1136,6 +1140,10 @@ export default function Setup() {
       if (stepId === "catalog") {
         const catalog = { ...draft.catalog };
         if (tmdbEnabled !== null) catalog.tmdbDisabled = !tmdbEnabled;
+        if (tvdbBuiltIn !== null) {
+          catalog.tvdbBuiltIn = tvdbBuiltIn;
+          if (tvdbBuiltIn) catalog.tvdbDisabled = false;
+        }
         for (const source of opts?.skipMetadata ? [] : SETUP_METADATA_SOURCES) {
           if (metadata.data?.some((item) => item.id === source && item.keySource === "environment"))
             continue;
@@ -2238,6 +2246,17 @@ export default function Setup() {
                           checked={tmdbEnabled ?? tmdb.enabled}
                           disabled={saving}
                           onChange={(event) => setTmdbEnabled(event.currentTarget.checked)}
+                        />
+                      </div>
+                    ) : null}
+                    {source === "tvdb" && tvdbBundled && tvdb ? (
+                      <div className="flex items-center justify-between gap-2 text-sm">
+                        <span>{t("Use built-in TheTVDB")}</span>
+                        <Switch
+                          aria-label={t("Use built-in TheTVDB")}
+                          checked={tvdbBuiltIn ?? tvdb.enabled}
+                          disabled={saving}
+                          onChange={(event) => setTvdbBuiltIn(event.currentTarget.checked)}
                         />
                       </div>
                     ) : null}

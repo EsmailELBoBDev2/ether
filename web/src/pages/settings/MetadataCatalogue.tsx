@@ -22,6 +22,7 @@ export function MetadataCatalogue({
   storedKey,
   bundled,
   hasDefault = false,
+  builtInAvailable = false,
   fromEnvironment = false,
   customEndpoint,
   enabled,
@@ -35,6 +36,8 @@ export function MetadataCatalogue({
   storedKey: string;
   bundled: boolean;
   hasDefault?: boolean;
+  /** This build carries a key, so a cleared key falls back to it (TheTVDB). */
+  builtInAvailable?: boolean;
   /** The environment supplies and locks the key. */
   fromEnvironment?: boolean;
   /** Environment base URL override, when active. */
@@ -129,11 +132,16 @@ export function MetadataCatalogue({
       })
     : keyFixed
       ? t("Fixed by operator policy")
-      : bundled
+      : bundled || builtInAvailable
         ? t("Ether includes a key. You can use your own.")
         : t("Use your own key");
   const emptyKeyDisconnects =
-    source === "tvdb" && enabled && !fromEnvironment && !hasDefault && !effectiveKey.trim();
+    source === "tvdb" &&
+    enabled &&
+    !fromEnvironment &&
+    !hasDefault &&
+    !builtInAvailable &&
+    !effectiveKey.trim();
   const fields = (
     <>
       {!manage && <p className="mb-3 text-sm text-fg-muted">{keyDescription}</p>}

@@ -6,6 +6,8 @@ export interface MetadataSource {
   name: string;
   configured: boolean;
   hasDefault?: boolean;
+  /** This build carries a key the owner can turn on (TheTVDB). */
+  bundled?: boolean;
   enabled: boolean;
   keySource: "environment" | "owner" | "built-in" | "none";
   movies: boolean;

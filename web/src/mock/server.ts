@@ -924,9 +924,14 @@ export function createFakeServer(opts: FakeOptions = {}) {
           : "none";
     const tmdbEnabled = !state.config.catalog.tmdbDisabled;
     const tvdbDefault = previewParams.get("tvdbDefault") === "1";
+    // A build that carries a TheTVDB key: available, off until turned on.
+    const tvdbBundled = previewParams.get("tvdbBundled") === "1";
     const tvdbConfigured = Boolean(
       envTVDB ||
-      (!state.config.catalog.tvdbDisabled && (state.config.catalog.tvdbKey || tvdbDefault)),
+      (!state.config.catalog.tvdbDisabled &&
+        (state.config.catalog.tvdbKey ||
+          tvdbDefault ||
+          (tvdbBundled && state.config.catalog.tvdbBuiltIn))),
     );
     return [
       {
@@ -945,11 +950,12 @@ export function createFakeServer(opts: FakeOptions = {}) {
         configured: tvdbConfigured,
         enabled: tvdbConfigured,
         hasDefault: tvdbDefault,
+        bundled: tvdbBundled,
         keySource: envTVDB
           ? "environment"
           : state.config.catalog.tvdbKey
             ? "owner"
-            : tvdbDefault
+            : tvdbDefault || tvdbBundled
               ? "built-in"
               : "none",
         movies: true,

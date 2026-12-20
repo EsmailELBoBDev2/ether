@@ -44,6 +44,7 @@ func TestMetadataSourcesReportBundledTVDBKey(t *testing.T) {
 				KeySource  string `json:"keySource"`
 				Enabled    bool   `json:"enabled"`
 				HasDefault bool   `json:"hasDefault"`
+				Bundled    bool   `json:"bundled"`
 			} `json:"sources"`
 		}
 		if err := json.Unmarshal([]byte(call("GET", "/ether/api/metadata/sources", "")), &body); err != nil {
@@ -51,6 +52,9 @@ func TestMetadataSourcesReportBundledTVDBKey(t *testing.T) {
 		}
 		for _, s := range body.Sources {
 			if s.ID == string(core.MetadataTVDB) {
+				if !s.Bundled {
+					t.Fatal("the TheTVDB card did not report the build's key")
+				}
 				return s.KeySource, s.Enabled, s.HasDefault
 			}
 		}

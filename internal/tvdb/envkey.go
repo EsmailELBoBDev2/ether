@@ -38,6 +38,9 @@ func EnvKey() string { return strings.TrimSpace(os.Getenv(APIKeyEnv)) }
 
 func bundledKey() string { return strings.TrimSpace(BundledKey) }
 
+// HasBundledKey reports whether this build carries a TheTVDB key.
+func HasBundledKey() bool { return bundledKey() != "" }
+
 // ResolveKey returns the key TheTVDB requests use, or "" while it is off.
 func ResolveKey(cfg config.Catalog) string {
 	key, _ := ResolveCredential(cfg)

@@ -721,7 +721,9 @@ export function ConnectedServices({
       tvdb?.keySource === "environment" ||
       (!!stored &&
         stored.catalog?.tvdbDisabled !== true &&
-        (tvdb?.keySource === "built-in" || secretConfigured(stored.catalog?.tvdbKey))),
+        (secretConfigured(stored.catalog?.tvdbKey) ||
+          !!tvdb?.hasDefault ||
+          (!!tvdb?.bundled && stored.catalog?.tvdbBuiltIn === true))),
     ratings: ratings.data?.enabled,
     posterflow: posterFlowEnabled,
     ...arr.enabled,
@@ -1127,18 +1129,25 @@ export function ConnectedServices({
         storedKey={String(stored?.catalog?.[provider.key] ?? "")}
         bundled={metadata?.keySource === "built-in"}
         hasDefault={metadata?.hasDefault}
+        builtInAvailable={!!metadata?.bundled}
         fromEnvironment={metadata?.keySource === "environment"}
         customEndpoint={metadataEndpoints?.[source]}
         enabled={!!enabled[source]}
         onSetEnabled={async (on) => {
-          await saveMetadata(source === "tmdb" ? { tmdbDisabled: !on } : { tvdbDisabled: !on });
+          await saveMetadata(
+            source === "tmdb"
+              ? { tmdbDisabled: !on }
+              : { tvdbDisabled: !on, ...(on && tvdb?.bundled ? { tvdbBuiltIn: true } : {}) },
+          );
           if (!on && manage) navigate("/services/overview");
         }}
         locked={locked || busyId !== null || sources.loading}
         onSave={(key) =>
           saveMetadata({
             [provider.key]: key,
-            ...(source === "tmdb" ? { tmdbDisabled: false } : { tvdbDisabled: false }),
+            ...(source === "tmdb"
+              ? { tmdbDisabled: false }
+              : { tvdbDisabled: false, ...(tvdb?.bundled ? { tvdbBuiltIn: true } : {}) }),
           })
         }
         manage={manage}

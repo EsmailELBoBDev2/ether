@@ -353,10 +353,15 @@ func TestDictionarryRejectsUnsafeSQLAndDuplicateOps(t *testing.T) {
 }
 
 func TestDictionarryCompilesBaseSQLDataset(t *testing.T) {
-	basePath := "/Users/braedonsaunders/.bb/thread-storage/thr_v375b2ntiq/issue128/base.sql"
+	// Dictionarry-Hub/database, ops/0.rosettarr.sql at
+	// 857e0b9a46ca2f387e3ac2aae75875ef017ea96d (the issue #128 snapshot).
+	basePath := os.Getenv("ETHER_TEST_DICTIONARRY_BASE_SQL")
+	if basePath == "" {
+		t.Skip("set ETHER_TEST_DICTIONARRY_BASE_SQL to the issue #128 snapshot")
+	}
 	baseBytes, err := os.ReadFile(basePath)
 	if err != nil {
-		t.Skip("local base.sql fixture not present")
+		t.Fatal(err)
 	}
 	files := map[string]string{
 		"pcd.json":            `{"dependencies":{"https://github.com/Dictionarry-Hub/schema":"1.1.0"}}`,

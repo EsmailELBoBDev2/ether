@@ -522,3 +522,36 @@ func TestColdPlayReportsNothingFromCache(t *testing.T) {
 		t.Fatalf("re-reading the opening: fetched %d → %d, cached 0 → %d", fetched, f2, c2)
 	}
 }
+
+// A node whose reads all hit its own cache never reads its homes log, so
+// restarts keep appending the same homes. Past its limit the log is
+// compacted in the background to what memory holds, without being read on
+// a playback path.
+func TestUnreadFileHomesLogIsCompacted(t *testing.T) {
+	dir := t.TempDir()
+	var id fileIdentity
+	id[0] = 7
+	home := fileHome{cacheID: "release", segBase: 0}
+	line := appendHomeLine(nil, storedHome{id, home})
+	if err := os.WriteFile(filepath.Join(dir, homeLogName), bytes.Repeat(line, 1000), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := newFileHomes(dir, nil, nil)
+	h.store.limit = int64(100 * len(line)) // as if maxUnloadedHomeLog were small
+	h.homes.Add(id, []fileHome{home})
+	h.store.append([]storedHome{{id, fileHome{cacheID: "other", segBase: 64}}}, h)
+	h.store.wg.Wait() // the compaction (close would skip its rewrite)
+	data, err := os.ReadFile(filepath.Join(dir, homeLogName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("compacted log holds %d lines, want the 2 distinct homes:\n%s", len(lines), data)
+	}
+	for _, l := range lines {
+		if _, ok := parseHomeLine(l); !ok {
+			t.Fatalf("compacted log line %q does not parse", l)
+		}
+	}
+}

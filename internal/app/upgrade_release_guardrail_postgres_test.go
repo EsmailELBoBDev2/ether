@@ -39,7 +39,7 @@ var releaseListenDebtPostgres = map[string][]string{
 		"agent/4", "arr_download/6", "collections_release_counts/1", "emby_plugin_facet_ids/1",
 		"episodeorder_home_positions/1", "livetv/43", "localmedia/26", "localmedia/31",
 		"localmedia_plex_parts/1", "network_index_rule_keywords/1", "plugin_candidate_plex_parts/1",
-		"pluginitems/74", "problems/6", "sessions_play_caps/4",
+		"pluginitems/74", "problems/6", "sessions_play_caps/4", "stats/40", "stats_source_play_rollup/1",
 	},
 	"v0.4.0": {
 		"agent/4", "arr_download/4", "arr_download/6", "auth/11", "availability/10", "catalog/93",
@@ -51,7 +51,8 @@ var releaseListenDebtPostgres = map[string][]string{
 		"newznab/16", "onair/8", "plex/3", "plexwatch_pms/9", "plugin_candidate_plex_parts/1",
 		"pluginitems/55", "pluginitems/58", "pluginitems/61", "pluginitems/71", "pluginitems/74",
 		"problems/5", "problems/6", "sessions_play_caps/3", "sessions_play_caps/4",
-		"state_history_projection/1", "stats/27", "watchlist/18",
+		"state_history_projection/1", "stats/27", "stats/37", "stats/40", "stats/43",
+		"stats_report_rollup/1", "stats_source_play_rollup/1", "watchlist/18",
 	},
 }
 

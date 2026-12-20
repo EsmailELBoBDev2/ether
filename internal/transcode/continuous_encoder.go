@@ -109,7 +109,7 @@ func (e *continuousEncoder) recoverFromEncoderFailure(child **continuousChild, t
 	if old.rtx {
 		e.recordRTXFailure(old.attemptKey)
 	} else {
-		e.gpuFailover.rejectFor(e.m, old.accel, "live hardware encoder failed")
+		e.gpuFailover.rejectEncoderFailure(e.m, runSpec{Accel: old.accel}, err.Error(), "live hardware encoder failed")
 	}
 	e.m.log.Warn("continuous encoder exited; retrying", "session", e.req.SessionID, "tick", tick, "err", err)
 	old.retire()
@@ -474,9 +474,11 @@ func (m *Manager) continuousEncodeArgsAtFor(st *hardwareState, r EncoderRequest,
 		ceiling = bitrateCeiling(r.Decision.MaxHeight, codec)
 	}
 	// Reserve AAC and container overhead, and bound a one-second VBV burst:
-	// maxrate + buffer <= remaining budget. Keep CRF/mbtree/lookahead intact.
+	// maxrate + buffer <= remaining budget, with the buffer no smaller than
+	// the minimum VBV window. Keep CRF/mbtree/lookahead intact.
 	budget := max(200, ceiling-max(r.Decision.AudioBitrateKbps, 128)-64)
-	spec.Rate = rateControl{TargetKbps: budget * 9 / 10, MaxrateKbps: budget * 9 / 10, BufsizeKbps: budget / 10}
+	maxrate := vbvRateLimit(float64(budget), 1, float64(f.FPSNum)/float64(max(1, f.FPSDen)))
+	spec.Rate = rateControl{TargetKbps: maxrate, MaxrateKbps: maxrate, BufsizeKbps: budget - maxrate}
 	if r.LiveSource {
 		// A segment's average stays under the ceiling; within it, an I-frame
 		// may borrow from the pictures after it.

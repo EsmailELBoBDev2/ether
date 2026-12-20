@@ -1120,7 +1120,7 @@ func (s *Session) finish(r *run) {
 		if err != nil && r.hw && !s.forceCPU && (looksLikeEncoderFailure(r.stderr.String(), r.spec) || r.produced == 0) {
 			enc, _ := videoEncoder(r.spec.Decision.VideoCodec, r.spec.Accel, r.spec.Features)
 			if looksLikeEncoderFailure(r.stderr.String(), r.spec) {
-				s.gpuFailover.rejectFor(s.m, r.spec.Accel, "live hardware encoder failed")
+				s.gpuFailover.rejectEncoderFailure(s.m, r.spec, r.stderr.String(), "live hardware encoder failed")
 			} else {
 				s.gpuFailover.reject(r.spec.Accel, "live hardware encoder failed")
 			}
@@ -1300,7 +1300,7 @@ func (s *Session) finish(r *run) {
 	if s.isDASH() && r.hw && r.produced == 0 && !s.forceCPU && !r.stalled && !s.inputFailed {
 		if !s.deferVAAPIRungLocked(r, "VAAPI DASH startup failed", err) {
 			if looksLikeEncoderFailure(stderr, r.spec) {
-				s.gpuFailover.rejectFor(s.m, r.spec.Accel, "hardware DASH startup failed")
+				s.gpuFailover.rejectEncoderFailure(s.m, r.spec, stderr, "hardware DASH startup failed")
 			} else {
 				s.gpuFailover.reject(r.spec.Accel, "hardware DASH startup failed")
 			}
@@ -1330,8 +1330,8 @@ func (s *Session) finish(r *run) {
 	if !r.stalled && r.hw && !s.forceCPU && looksLikeEncoderFailure(stderr, r.spec) {
 		next := r.next()
 		if !s.deferVAAPIRungLocked(r, "VAAPI encoder failed", err) {
-			s.gpuFailover.rejectFor(s.m, r.spec.Accel, "hardware encoder failed")
-			log.Warn("hardware encoder failed; retrying", "hwaccel", r.spec.Accel.Name, "segment", next)
+			s.gpuFailover.rejectEncoderFailure(s.m, r.spec, stderr, "hardware encoder failed")
+			log.Warn("hardware encoder failed; retrying", "hwaccel", r.spec.Accel.Name, "segment", next, "rateControl", rateControlFailure(r.spec, stderr))
 		}
 		if retryErr := s.startRunForLocked(next, r.spec.BigProbe, "hardware fallback"); retryErr != nil {
 			if errors.Is(retryErr, errCopyRecoveryHardware) {

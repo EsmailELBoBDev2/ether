@@ -614,7 +614,20 @@ func skipHardwareCooldown(s runSpec, stderr string) bool {
 	if (hardwareInitCheck{device: true}).failed(stderr) {
 		return false
 	}
-	return safeHardwareParameterRetry(s, stderr) || !looksLikeEncoderFailure(stderr, s)
+	return safeHardwareParameterRetry(s, stderr) || rateControlFailure(s, stderr) || !looksLikeEncoderFailure(stderr, s)
+}
+
+// rateControlFailure reports an encode that the encoder's own rate control
+// stopped: the device worked, but the run's rate settings could not be met.
+// FFmpeg's QSV wrapper fails with "Invalid FrameType:0" when the Intel BRC
+// returns an empty picture instead of overflowing the VBV buffer (#1741).
+// That is a property of this run's rate plan and source, not a device fault,
+// so it must not cool down the GPU or mark it unhealthy for other sessions.
+func rateControlFailure(s runSpec, stderr string) bool {
+	if (hardwareInitCheck{device: true}).failed(stderr) {
+		return false
+	}
+	return s.Accel.Name == AccelQSV && strings.Contains(strings.ToLower(stderr), "invalid frametype")
 }
 
 func safeHardwareParameterRetry(s runSpec, stderr string) bool {

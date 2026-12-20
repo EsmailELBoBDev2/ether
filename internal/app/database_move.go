@@ -36,6 +36,9 @@ type databaseMoveStatus struct {
 	Tables  int    `json:"tables,omitempty"`
 	Total   int    `json:"total,omitempty"`
 	Rows    int64  `json:"rows,omitempty"`
+	// FirstRun marks a switch chosen in the setup wizard, which has no
+	// backup stage (see handleDatabaseTransition).
+	FirstRun bool `json:"firstRun,omitempty"`
 }
 
 type databaseMove struct {
@@ -72,7 +75,7 @@ func (m *databaseMove) record(st databaseMoveStatus) error {
 func (m *databaseMove) publish() {
 	var work *startup.DatabaseMove
 	if m.status.State == "running" {
-		work = &startup.DatabaseMove{Kind: m.status.Kind, Stage: m.status.Stage, Tables: m.status.Tables, Total: m.status.Total, Rows: m.status.Rows}
+		work = &startup.DatabaseMove{Kind: m.status.Kind, Stage: m.status.Stage, Tables: m.status.Tables, Total: m.status.Total, Rows: m.status.Rows, FirstRun: m.status.FirstRun}
 	}
 	m.tracker.SetDatabaseMove(work)
 }
@@ -190,8 +193,10 @@ func (m *databaseMove) apply(ctx context.Context, req clusterconfig.SetupRequest
 	return nil
 }
 
+// moveAvailable also holds during first-run setup: the wizard offers the same
+// switch before any library data exists, so a large library never needs a move.
 func (a *App) moveAvailable() bool {
-	return a.opts.clusterSetup != nil && a.deployment == nil && a.cfg.Get().SetupComplete &&
+	return a.opts.clusterSetup != nil && a.deployment == nil &&
 		!a.dbConfig.IsPostgres() && strings.TrimSpace(os.Getenv(config.DatabaseURLEnv)) == "" &&
 		!strings.EqualFold(strings.TrimSpace(os.Getenv(config.DatabaseModeEnv)), config.DatabaseModeCluster)
 }
@@ -204,7 +209,7 @@ func (a *App) promoteAvailable() bool {
 
 func (a *App) databaseHandler() http.Handler {
 	mux := &route.Mux{}
-	mux.HandleFunc("GET /{$}", databaseOwner(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /{$}", a.databaseOwner(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
 		var bytes int64
@@ -232,15 +237,19 @@ func (a *App) databaseHandler() http.Handler {
 			"move": st,
 		})
 	}))
-	mux.HandleFunc("POST /check", databaseOwner(a.handleDatabaseTransition("check")))
-	mux.HandleFunc("POST /move", databaseOwner(a.handleDatabaseTransition("move")))
-	mux.HandleFunc("POST /promote", databaseOwner(a.handleDatabaseTransition("promote")))
+	mux.HandleFunc("POST /check", a.databaseOwner(a.handleDatabaseTransition("check")))
+	mux.HandleFunc("POST /move", a.databaseOwner(a.handleDatabaseTransition("move")))
+	mux.HandleFunc("POST /promote", a.databaseOwner(a.handleDatabaseTransition("promote")))
 	return mux
 }
 
-func databaseOwner(next http.HandlerFunc) http.HandlerFunc {
+// databaseOwner admits the owner and, until setup is complete, the setup
+// wizard: requireAuth already limits setup access to the local network or a
+// redeemed setup code, the same access that creates the owner account.
+func (a *App) databaseOwner(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if access, _ := admin.RequestAccess(r.Context()); !access.Owner {
+		access, _ := admin.RequestAccess(r.Context())
+		if !access.Owner && (access.Admins || a.cfg.Get().SetupComplete) {
 			databaseReply(w, http.StatusForbidden, map[string]any{"error": map[string]string{"code": "forbidden", "message": "Owner access required"}})
 			return
 		}
@@ -330,21 +339,35 @@ func (a *App) handleDatabaseTransition(kind string) http.HandlerFunc {
 			fail(409, extend.T("Wait for active streams to finish, then try again.").Source)
 			return
 		}
-		st := databaseMoveStatus{Kind: kind, State: "running", Stage: "backup"}
+		// A switch chosen in the first-run wizard skips the backup. Setup
+		// is not finished, so the database holds only what the wizard has
+		// written (the owner account, language and app choices): no
+		// library, history or watch state that a restore point protects.
+		// The move never changes the SQLite file either; it stays in the
+		// data folder, and a failure resumes on it. Skipping the backup
+		// also keeps this request short, so the wizard follows the rest on
+		// the startup progress instead of waiting on an open request.
+		firstRun := kind == "move" && !a.cfg.Get().SetupComplete
+		st := databaseMoveStatus{Kind: kind, State: "running", Stage: "backup", FirstRun: firstRun}
+		if firstRun {
+			st.Stage = "prepare"
+		}
 		if err := s.move.record(st); err != nil {
 			fail(500, extend.T("Ether could not save the setup request. Check that its data folder is writable and has free space.").Source)
 			return
 		}
-		bctx, finish := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Minute)
-		_, err = a.backups.Create(bctx)
-		finish()
-		if err != nil {
-			message := extend.T("Could not create the automatic backup. Check the backup directory and try again.").Source
-			if ferr := s.move.fail(message); ferr != nil {
-				a.log.Error("could not save database move failure", "err", ferr)
+		if !firstRun {
+			bctx, finish := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Minute)
+			_, err = a.backups.Create(bctx)
+			finish()
+			if err != nil {
+				message := extend.T("Could not create the automatic backup. Check the backup directory and try again.").Source
+				if ferr := s.move.fail(message); ferr != nil {
+					a.log.Error("could not save database move failure", "err", ferr)
+				}
+				fail(500, message)
+				return
 			}
-			fail(500, message)
-			return
 		}
 		s.mu.Lock()
 		s.request = &req

@@ -1066,6 +1066,9 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			if retry := s.qsvRetries[routeFor(st.hw)]; spec.Decision.VideoCodec == retry.codec && spec.Rate.Quality == retry.quality {
 				spec.QSVMode = retry.mode
 			}
+			if mode := s.m.qsvModeFor(*spec); mode != "" {
+				spec.QSVMode = mode
+			}
 			// This short encode only primes a copy session. Keep its UHD Main10
 			// input off Radeon VCN even if it arrives before any competing run.
 			if rp.mode == ModeFastStart && s.decision.VideoCopy && !spec.Decision.VideoCopy &&
@@ -1846,6 +1849,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		runLog.Info("ffmpeg run", "event", "start", "reason", cause, "qualityReason", qualityReason, "measuredSpeed", spec.qualityRejectedSpeed, "segment", seg, "playhead", s.lastReq, "oldest", s.oldestFetchLocked())
 	}
 	startLog.Debug("ffmpeg args", "args", spec.redactedEncoderArgs(args))
+	r.args = args
 	s.noteEncoder(true, spec, args)
 	s.watchers.Add(1)
 	go s.watch(r, stderr)

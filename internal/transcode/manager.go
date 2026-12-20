@@ -348,6 +348,11 @@ type Manager struct {
 	slateMu         sync.Mutex
 	subtitles       subtitleCache
 
+	// qsvModeFailed holds Quick Sync rate controls whose encode failed on a
+	// device during playback (qsv.go). Guarded by qsvModeMu.
+	qsvModeMu     sync.Mutex
+	qsvModeFailed map[qsvModeFailure]bool
+
 	liveDecodeSpeeds liveDecodeSpeeds
 
 	// subtitleSlotsCh bounds concurrent StreamSubtitle readers.

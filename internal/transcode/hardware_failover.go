@@ -27,6 +27,7 @@ type hardwareFailover struct {
 	from             core.HWAccel
 	last             hardwareRoute
 	reason           string
+	diag             fallbackDiagnostics
 	softwareToneOnly bool
 }
 
@@ -35,7 +36,7 @@ func (f *hardwareFailover) reject(hw core.HWAccel, reason string) {
 		f.failed = make(map[hardwareRoute]bool)
 	}
 	f.failed[routeFor(hw)] = true
-	f.from, f.reason = hw, reason
+	f.from, f.reason, f.diag = hw, reason, fallbackDiagnostics{}
 }
 
 // rejectFor excludes hw for this session and records the runtime failure on m,
@@ -49,19 +50,27 @@ func (f *hardwareFailover) rejectFor(m *Manager, hw core.HWAccel, reason string)
 
 // rejectEncoderFailure takes a failed encoder route out of this session. A
 // device fault also records the route as unhealthy for every session. A run
-// stopped by its own rate control showed no device fault: other sessions and
-// later runs keep the GPU, without a recovery cooldown.
-func (f *hardwareFailover) rejectEncoderFailure(m *Manager, spec runSpec, stderr, reason string) {
-	if rateControlFailure(spec, stderr) {
+// stopped by its own rate control, or an Intel encode that failed after the
+// device opened (MFX_ERR_DEVICE_FAILED, qsvEncodeFailed), showed no device
+// fault: other sessions and later runs keep the GPU, without a recovery
+// cooldown.
+// args is the failed command; the fallback problem carries it, redacted,
+// with the source picture and FFmpeg's error.
+func (f *hardwareFailover) rejectEncoderFailure(m *Manager, spec runSpec, args []string, stderr, reason string) {
+	switch {
+	case rateControlFailure(spec, stderr):
 		f.reject(spec.Accel, "hardware encoder could not keep to this video's bitrate limit")
-		return
+	case qsvEncodeFailed(spec, stderr):
+		f.reject(spec.Accel, "hardware encoder could not convert this video")
+	default:
+		f.rejectFor(m, spec.Accel, reason)
 	}
-	f.rejectFor(m, spec.Accel, reason)
+	f.diag = fallbackDiagnosticsFor(spec, args, stderr)
 }
 
 func (f *hardwareFailover) emit(m *Manager, session string, preferred, selected core.HWAccel, encoder string) {
-	from, reason := f.from, f.reason
-	f.from, f.reason = core.HWAccel{}, ""
+	from, reason, diag := f.from, f.reason, f.diag
+	f.from, f.reason, f.diag = core.HWAccel{}, "", fallbackDiagnostics{}
 	selectedRoute := routeFor(selected)
 	last := f.last
 	f.last = selectedRoute
@@ -79,9 +88,9 @@ func (f *hardwareFailover) emit(m *Manager, session string, preferred, selected 
 		if m.log != nil {
 			m.log.Info(fromName+" → "+toName, "session", session, "reason", reason)
 		}
-		m.publishTranscodeFallback(session, fromName, encoder, toName, reason)
+		m.publishTranscodeFallback(session, fromName, encoder, toName, reason, diag)
 	} else {
-		m.emitTranscodeFallback(session, from.Name, encoder, reason)
+		m.publishTranscodeFallback(session, from.Name, encoder, "", reason, diag)
 	}
 }
 

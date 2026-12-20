@@ -506,6 +506,7 @@ type run struct {
 	startSeg           int
 	warmCatchupSegment int // requested segment a promoted warm is producing toward
 	spec               runSpec
+	args               []string // the started ffmpeg command, for fallback diagnostics
 	proc               Process
 	watchWork          *encoderWork
 	stopWork           *encoderWork

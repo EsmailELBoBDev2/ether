@@ -125,7 +125,7 @@ func TestQSVRateControlFailureKeepsGPUHealthy(t *testing.T) {
 	}
 	m := &Manager{}
 	var f hardwareFailover
-	f.rejectEncoderFailure(m, qsv, stderr, "hardware encoder failed")
+	f.rejectEncoderFailure(m, qsv, nil, stderr, "hardware encoder failed")
 	if !f.failed[routeFor(qsv.Accel)] || len(m.hwFailed) != 0 {
 		t.Fatalf("session failover=%v manager health=%v", f.failed, m.hwFailed)
 	}
@@ -133,7 +133,7 @@ func TestQSVRateControlFailureKeepsGPUHealthy(t *testing.T) {
 	if rateControlFailure(qsv, device) || skipHardwareCooldown(qsv, device) {
 		t.Fatal("a device error skipped the cooldown")
 	}
-	f.rejectEncoderFailure(m, qsv, device, "hardware encoder failed")
+	f.rejectEncoderFailure(m, qsv, nil, device, "hardware encoder failed")
 	if len(m.hwFailed) != 1 {
 		t.Fatalf("device fault not recorded: %v", m.hwFailed)
 	}

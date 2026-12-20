@@ -23,6 +23,8 @@ type routeSweepPlans struct {
 	db   *sql.DB
 	work map[string]routeSweepPlanResult
 	rows map[string]int64
+	// predicates caches each partial index's WHERE clause by index name.
+	predicates map[string]string
 }
 
 type routeSweepPlanResult struct {
@@ -32,9 +34,10 @@ type routeSweepPlanResult struct {
 
 func newRouteSweepPlans(db *sql.DB) *routeSweepPlans {
 	return &routeSweepPlans{
-		db:   db,
-		work: make(map[string]routeSweepPlanResult),
-		rows: make(map[string]int64),
+		db:         db,
+		work:       make(map[string]routeSweepPlanResult),
+		rows:       make(map[string]int64),
+		predicates: make(map[string]string),
 	}
 }
 
@@ -111,16 +114,77 @@ func sweepQuoteIdentifier(name string) string {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
 
-func (p *routeSweepPlans) countTable(ctx context.Context, db *sql.DB, qualified string) (int64, error) {
-	if n, ok := p.rows[qualified]; ok {
+// countTable counts a table's rows, or with where set, the rows a partial
+// index on it holds.
+func (p *routeSweepPlans) countTable(ctx context.Context, db *sql.DB, qualified, where string) (int64, error) {
+	key := qualified
+	query := "SELECT COUNT(*) FROM " + qualified
+	if where != "" {
+		key += " WHERE " + where
+		query += " WHERE " + where
+	}
+	if n, ok := p.rows[key]; ok {
 		return n, nil
 	}
 	var n int64
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+qualified).Scan(&n); err != nil {
+	if err := db.QueryRowContext(ctx, query).Scan(&n); err != nil {
 		return 0, err
 	}
-	p.rows[qualified] = n
+	p.rows[key] = n
 	return n, nil
+}
+
+// indexPredicate returns the WHERE clause of a partial SQLite index, or ""
+// for a full index or no index.
+func (p *routeSweepPlans) indexPredicate(ctx context.Context, db *sql.DB, index string) (string, error) {
+	if index == "" {
+		return "", nil
+	}
+	key := "predicate:" + strings.ToLower(index)
+	if where, ok := p.predicates[key]; ok {
+		return where, nil
+	}
+	var definition sql.NullString
+	err := db.QueryRowContext(ctx, `SELECT sql FROM main.sqlite_schema WHERE type='index' AND name=? COLLATE NOCASE`, index).Scan(&definition)
+	if err != nil && err != sql.ErrNoRows {
+		return "", err
+	}
+	where := sweepIndexPredicate(definition.String)
+	p.predicates[key] = where
+	return where, nil
+}
+
+// sweepIndexPredicate extracts the WHERE clause that follows the column
+// list of a CREATE INDEX statement. Automatic indexes have no SQL.
+func sweepIndexPredicate(definition string) string {
+	open := strings.IndexByte(definition, '(')
+	if open < 0 {
+		return ""
+	}
+	depth, quote := 0, byte(0)
+	for i := open; i < len(definition); i++ {
+		c := definition[i]
+		switch {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '\'' || c == '"' || c == '`':
+			quote = c
+		case c == '(':
+			depth++
+		case c == ')':
+			depth--
+			if depth == 0 {
+				rest := strings.TrimSpace(definition[i+1:])
+				if len(rest) > 5 && strings.EqualFold(rest[:5], "WHERE") {
+					return strings.TrimSpace(rest[5:])
+				}
+				return ""
+			}
+		}
+	}
+	return ""
 }
 
 type sweepSQLiteLoop struct {
@@ -270,7 +334,13 @@ func (p *routeSweepPlans) sqlite(ctx context.Context, db *sql.DB, query string) 
 		if err != nil {
 			return work, err
 		}
-		n, err := p.countTable(ctx, db, `main.`+sweepQuoteIdentifier(physical))
+		// A partial index holds only the rows its WHERE clause admits, so
+		// a read through it is sized from those rows alone.
+		where, err := p.indexPredicate(ctx, db, loop.index)
+		if err != nil {
+			return work, err
+		}
+		n, err := p.countTable(ctx, db, `main.`+sweepQuoteIdentifier(physical), where)
 		if err != nil {
 			return work, err
 		}
@@ -279,7 +349,7 @@ func (p *routeSweepPlans) sqlite(ctx context.Context, db *sql.DB, query string) 
 		}
 		if !loop.scan && loop.equal > 0 {
 			// The range reads one value of its leading equality columns.
-			if n, err = p.countPrefix(ctx, db, physical, loop.index, loop.equal, n); err != nil {
+			if n, err = p.countPrefix(ctx, db, physical, loop.index, where, loop.equal, n); err != nil {
 				return work, err
 			}
 		}
@@ -293,7 +363,7 @@ func (p *routeSweepPlans) sqlite(ctx context.Context, db *sql.DB, query string) 
 // those columns whatever the bound value is, and it still grows when the
 // rows behind one value grow with the library. An index this cannot read
 // column by column (an expression or the rowid) keeps the table's size.
-func (p *routeSweepPlans) countPrefix(ctx context.Context, db *sql.DB, table, index string, columns int, whole int64) (int64, error) {
+func (p *routeSweepPlans) countPrefix(ctx context.Context, db *sql.DB, table, index, where string, columns int, whole int64) (int64, error) {
 	if index == "" {
 		return whole, nil
 	}
@@ -327,8 +397,12 @@ func (p *routeSweepPlans) countPrefix(ctx context.Context, db *sql.DB, table, in
 		// NULLs form one group here although an equality never matches
 		// them, which can only make the bound larger.
 		group := strings.Join(names, ",")
+		filter := ""
+		if where != "" {
+			filter = ` WHERE ` + where
+		}
 		if err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(n),0) FROM (SELECT COUNT(*) AS n FROM main.`+
-			sweepQuoteIdentifier(table)+` GROUP BY `+group+`)`).Scan(&n); err != nil {
+			sweepQuoteIdentifier(table)+filter+` GROUP BY `+group+`)`).Scan(&n); err != nil {
 			return 0, err
 		}
 	}
@@ -342,6 +416,7 @@ type sweepPostgresNode struct {
 	Relation  string              `json:"Relation Name"`
 	Rows      int64               `json:"Plan Rows"`
 	IndexCond string              `json:"Index Cond"`
+	Index     string              `json:"Index Name"`
 	Children  []sweepPostgresNode `json:"Plans"`
 }
 
@@ -434,7 +509,21 @@ func (p *routeSweepPlans) postgresScanRows(ctx context.Context, db *sql.DB, plan
 		if plan.Schema != "" && plan.Relation != "" {
 			// Plan Rows is after filtering and can also be stale. Size
 			// the underlying relation to catch scans masked by either.
-			n, err := p.countTable(ctx, db, sweepQuoteIdentifier(plan.Schema)+"."+sweepQuoteIdentifier(plan.Relation))
+			// An index walk reads only the rows a partial index holds.
+			var where string
+			if walk && plan.Index != "" {
+				key := "predicate:" + plan.Schema + "." + plan.Index
+				var ok bool
+				if where, ok = p.predicates[key]; !ok {
+					if err := db.QueryRowContext(ctx, `SELECT COALESCE(pg_get_expr(i.indpred, i.indrelid), '')
+FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+WHERE n.nspname=$1 AND c.relname=$2`, plan.Schema, plan.Index).Scan(&where); err != nil && err != sql.ErrNoRows {
+						return 0, err
+					}
+					p.predicates[key] = where
+				}
+			}
+			n, err := p.countTable(ctx, db, sweepQuoteIdentifier(plan.Schema)+"."+sweepQuoteIdentifier(plan.Relation), where)
 			if err != nil {
 				return 0, err
 			}

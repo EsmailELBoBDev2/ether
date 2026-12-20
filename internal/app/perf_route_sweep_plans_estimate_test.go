@@ -29,6 +29,8 @@ func TestRouteSweepSQLiteEstimate(t *testing.T) {
 		`CREATE INDEX tally_value ON tally(facet, value)`,
 		`CREATE TABLE studios(key INT, studio TEXT)`,
 		`CREATE INDEX studios_studio ON studios(studio, key)`,
+		`CREATE TABLE files(id INTEGER PRIMARY KEY, imdb TEXT, size INT)`,
+		`CREATE INDEX files_imdb ON files(imdb) WHERE imdb <> ''`,
 		// 30 items and postings; one viewer has 7 watch rows, the others 3.
 		`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<30)
 		 INSERT INTO items SELECT 'i'||i, i, 1 FROM n`,
@@ -37,6 +39,8 @@ func TestRouteSweepSQLiteEstimate(t *testing.T) {
 		 INSERT INTO watch SELECT 1, i, i FROM n UNION ALL SELECT 2, i, i FROM n WHERE i<=3 UNION ALL SELECT 3, i, i FROM n WHERE i<=3`,
 		`INSERT INTO tally SELECT 'studio', 's'||released, 1 FROM items`,
 		`INSERT INTO studios SELECT released, 's'||released FROM items`,
+		// 20 files have no IMDb ID, which the partial index leaves out.
+		`INSERT INTO files(imdb, size) SELECT CASE WHEN released<=3 THEN 'tt1' WHEN released<=5 THEN 'tt2' ELSE '' END, released FROM items WHERE released<=25`,
 		`ANALYZE`,
 	} {
 		if _, err := db.Exec(stmt); err != nil {
@@ -73,6 +77,16 @@ func TestRouteSweepSQLiteEstimate(t *testing.T) {
 		name:  "sort over an equality read",
 		query: `SELECT w.rating_key FROM watch w WHERE w.user_id=? ORDER BY w.v`,
 		sort:  7,
+	}, {
+		// A partial index holds no row its WHERE clause leaves out, so the
+		// rows it excludes never size a read through it.
+		name:  "sort over an equality read on a partial index",
+		query: `SELECT id FROM files INDEXED BY files_imdb WHERE imdb <> '' AND imdb=? ORDER BY size`,
+		sort:  3,
+	}, {
+		name:  "partial index walk into a sort",
+		query: `SELECT id FROM files INDEXED BY files_imdb WHERE imdb <> '' ORDER BY size`,
+		sort:  5,
 	}, {
 		name:  "sort over unique lookups",
 		query: `SELECT i.item_ref FROM items i WHERE i.item_ref IN (?,?) ORDER BY i.released`,

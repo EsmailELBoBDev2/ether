@@ -582,7 +582,7 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 	versions, err := s.versionSlotsWithResults(ctx, req, limit, labels, results, searchWarm)
 	// A positional menu is built from the release set, never from a search
 	// in progress: it is as cacheable as any other read.
-	cacheable := !partialLive || positional
+	cacheable := !partialLive || positional && !probeCandidates(ctx)
 	if allowLive && labels && keyErr == nil && err == nil && len(versions) > 0 && cacheable {
 		versions = s.cacheDetailVariantsAt(menuKey, req, versions, searchExpires)
 		if completeEmpty {

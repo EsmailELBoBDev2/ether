@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -301,8 +302,8 @@ type positionalPool struct {
 	// anchor is the first file of the order (the owner's pin, if any).
 	anchor core.Release
 	// ranks numbers every file by its place in the stable order; batch is
-	// the search that added it to the set (0: the owner's pin or a local
-	// file), and firstBatch the set's first search.
+	// the search that added it to the set (0: the owner's pin;
+	// localFileBatch: a local file), and firstBatch the set's first search.
 	ranks      map[string]int
 	batch      map[string]int
 	firstBatch int
@@ -316,9 +317,12 @@ type positionalPool struct {
 	members []core.Release
 }
 
+// localFileBatch is a local file's batch: after every search's.
+const localFileBatch = math.MaxInt32
+
 // leadingRow reports a listed row that leads the list (the fixed block):
-// a named resolution row that a file of the set's first search, the owner's
-// pin or a local file can fill. Those rows are filled from the moment the
+// a named resolution row that a file of the set's first search or the
+// owner's pin can fill. Those rows are filled from the moment the
 // set is known and stay filled (the set only grows), so the block never
 // gains a row in front of one a client was shown. A named resolution row
 // that only a later search could fill is listed by its file's place in the
@@ -536,7 +540,13 @@ func (s *Service) positionalMenuPool(ctx context.Context, req core.ResolveReques
 		}
 		for _, r := range local {
 			evidence = withRelease(evidence, r)
-			p.batch[r.ID] = 0
+			// A local file can be added at any time (the set does not
+			// record it), so it never fills a leading row: its rows are
+			// listed by its place in the order, ahead of every streaming
+			// copy, and a file added later moves no row ahead of it.
+			if _, member := p.batch[r.ID]; !member {
+				p.batch[r.ID] = localFileBatch
+			}
 		}
 		original := titleOriginalLanguage(t)
 		langsOf := func(r core.Release) []string { return descriptorAudioLanguages(r, original) }

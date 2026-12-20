@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/gob"
 	"encoding/json"
 	"reflect"
@@ -502,11 +503,17 @@ func (s *Service) positionalStamp(req core.ResolveRequest) time.Time {
 		entry, ok := s.searchEntry(searchCacheKey(s.titleSearchRequest(req.Title)))
 		known = ok && entry.completeForVersionSlots()
 	}
-	stamp := int64(revision) << 1
+	// The stamp names the set's revision, whether it is known and the
+	// invalidations so far (detailGeneration): the inputs a positional
+	// list is built from that change without a search.
+	var b [17]byte
+	binary.LittleEndian.PutUint64(b[:8], revision)
+	binary.LittleEndian.PutUint64(b[8:16], s.detailGeneration.Load())
 	if known {
-		stamp |= 1
+		b[16] = 1
 	}
-	return time.Unix(0, stamp)
+	sum := sha256.Sum256(b[:])
+	return time.Unix(0, int64(binary.LittleEndian.Uint64(sum[:8])>>1))
 }
 
 // detailSnapshotCurrent reports a snapshot built from the same inputs as
@@ -555,6 +562,7 @@ func (s *Service) InvalidateDetailVariants() {
 		return
 	}
 	s.descriptorPools.reset()
+	s.detailGeneration.Add(1)
 	s.bgMu.Lock()
 	clear(s.versionRankings)
 	for k, v := range s.detailVariants {

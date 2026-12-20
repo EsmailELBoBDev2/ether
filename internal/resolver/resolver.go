@@ -467,6 +467,11 @@ type Service struct {
 	relSets releaseSetState
 	// descriptorPools memoizes positional menu pools (positional_menu.go).
 	descriptorPools descriptorPoolCache
+	// detailGeneration counts InvalidateDetailVariants calls. A positional
+	// snapshot's stamp carries it, so a snapshot a worker built from inputs
+	// an invalidation replaced (a local file found, a pin set) is never
+	// taken for current.
+	detailGeneration atomic.Uint64
 
 	// pinRecovery holds the pin reads that failed and wait for the one
 	// recovery in flight (recoverPins).

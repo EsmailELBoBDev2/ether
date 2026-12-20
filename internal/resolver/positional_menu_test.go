@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -182,15 +184,21 @@ func probeSavedCopies(t *testing.T, ctx context.Context, mode string, rels []cor
 // A property test of the invariant Plex needs: the file behind a position a
 // client was shown never changes because of something the viewer did not do.
 // Random sequences of plays, picks, verifications, rechecks, saved-window
-// rotations, new releases, removals, restarts and search-cache expiries run
-// against one title. After each step:
+// rotations, header probes that change a release's verdicts (audio
+// languages, 3D layout, measured height), health failures and their expiry,
+// indexer churn on a re-search (the oldest results falling off), new
+// releases, the owner's local files (present from the start or added later),
+// restarts and search-cache expiries run against one title. After
+// each step:
 //
-//   - with the same release set, the warm list is exactly the last warm list;
+//   - unless a new release joined the title's release set, the warm list is
+//     exactly the last warm list, and every exact release keeps its number
+//     (MenuRank);
 //   - a cold read (no completed search) lists nothing a warm read lists
 //     differently (checkColdRows);
-//   - a release joining or leaving the set moves no row whose file is ahead
-//     of that release in the menu's stable order: each keeps its position and
-//     its file. Only rows behind it may change.
+//   - a release joining the set moves no row whose file is ahead of that
+//     release in the menu's stable order: each keeps its position and its
+//     file. Only rows behind it may change.
 func TestPlexPositionsKeepTheirFilesProperty(t *testing.T) {
 	// ETHER_POSITION_SEEDS runs more seeds (the r4 report ran 500 per mode).
 	seeds := 25
@@ -218,12 +226,52 @@ func propertyUniverse(rng *rand.Rand) []core.Release {
 		if rng.IntN(5) == 0 {
 			cut = "EXTENDED."
 		}
-		name := fmt.Sprintf("The.Signal.1999.%s%s.%s.DTS-HD.MA.5.1-%s%d", cut, tiers[rng.IntN(len(tiers))], sources[rng.IntN(len(sources))], groups[rng.IntN(len(groups))], i)
+		lang := ""
+		switch rng.IntN(6) {
+		case 0:
+			lang = "GERMAN."
+		case 1:
+			lang = "MULTi."
+		}
+		name := fmt.Sprintf("The.Signal.1999.%s%s%s.%s.DTS-HD.MA.5.1-%s%d", cut, lang, tiers[rng.IntN(len(tiers))], sources[rng.IntN(len(sources))], groups[rng.IntN(len(groups))], i)
 		size := int64(2000 + rng.IntN(60000))
 		if rng.IntN(6) == 0 && len(out) > 0 {
 			size = out[rng.IntN(len(out))].Size >> 20 // equal sizes need the id tie-break
 		}
 		out = append(out, rel(fmt.Sprintf("r%02d", i), name, size))
+	}
+	return out
+}
+
+// propertyIndexer is the property test's indexer: the search's releases,
+// and the owner's local files of the title (native local-file releases).
+type propertyIndexer struct {
+	fakeIndexer
+	locals []core.Release
+}
+
+func (i *propertyIndexer) MayHaveLocalFile(context.Context, core.SearchRequest) bool {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return len(i.locals) > 0
+}
+
+func (i *propertyIndexer) NativeLocalFileReleases(context.Context, core.SearchRequest) []core.Release {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return slices.Clone(i.locals)
+}
+
+// propertyLocalFiles is the local files the owner may add, at any tier, so
+// a later one does not always lead the list.
+func propertyLocalFiles(rng *rand.Rand) []core.Release {
+	tiers := []string{"2160p.BluRay.x265", "1080p.WEB-DL.H.264", "720p.BluRay.x264"}
+	var out []core.Release
+	for i := range 3 {
+		r := withParsed(rel(fmt.Sprintf("local:%02d", i), fmt.Sprintf("The.Signal.1999.%s.DTS-HD.MA.5.1-HOME%d.mkv", tiers[rng.IntN(len(tiers))], i), int64(3000+rng.IntN(40000))))
+		r.Protocol, r.GUID, r.Indexer = "direct", fmt.Sprintf("local-file:%d", 40+i), "Local files"
+		r.TitleIDs, r.TitleIDsEchoed = matrixTitle().IDs, true
+		out = append(out, r)
 	}
 	return out
 }
@@ -246,11 +294,18 @@ func runPositionProperty(t *testing.T, mode string, seed uint64) {
 	universe := propertyUniverse(rng)
 	db := store.OpenTest(t)
 	user := &core.User{ID: 7, Username: "viewer"}
+	if rng.IntN(2) == 0 {
+		// A required audio language: untagged and MULTi releases carry the
+		// unverified-audio penalty until a probe verifies them.
+		user.AudioLanguages = []string{"de", "en"}
+	}
 	caps := appleTVCaps()
 	caps.Protocol, caps.ClientID = "plex", "plex-web-client"
 	base := core.ResolveRequest{Title: matrixTitle(), Client: caps, User: user}
 
-	indexer := &fakeIndexer{releases: slices.Clone(universe[:6])}
+	indexer := &propertyIndexer{fakeIndexer: fakeIndexer{releases: slices.Clone(universe[:6])}}
+	locals := propertyLocalFiles(rng)
+	indexer.locals = slices.Clone(locals[:rng.IntN(3)])
 	// saved is every saved (verified or cached) copy; the service sees the
 	// first 24 of them, as the bounded query returns them.
 	// The service's background workers read the window too, so each step
@@ -258,12 +313,31 @@ func runPositionProperty(t *testing.T, mode string, seed uint64) {
 	var saved []core.Release
 	var mu sync.Mutex
 	var window []core.Release
+	// probes is what header probes found (by release), and clock the
+	// service's time: a health failure expires when it moves on.
+	probes := map[string]core.MediaInfo{}
+	clock := time.Now()
 	opts := Options{SavedVersionCandidates: func(context.Context, *core.Title) []core.Release {
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Clone(window)
+	}, Now: func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return clock
 	}}
-	svc := New(indexer, fakeHealth{}, db, cfg, opts)
+	probed := func(r core.Release) (core.MediaInfo, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		info, ok := probes[r.ID]
+		return info, ok
+	}
+	newService := func() *Service {
+		svc := New(indexer, fakeHealth{}, db, cfg, opts)
+		svc.SetProbedMedia(probed)
+		return svc
+	}
+	svc := newService()
 	t.Cleanup(func() { _ = svc.Close() })
 	warm := false
 	var played *core.Release
@@ -295,13 +369,27 @@ func runPositionProperty(t *testing.T, mode string, seed uint64) {
 		if err != nil || len(vs) == 0 || !vs[0].Auto {
 			t.Fatalf("%s: VersionSlots = %+v, %v\n%s", label, vs, err, strings.Join(log, "\n"))
 		}
+		if os.Getenv("POSDEBUG") != "" {
+			var b strings.Builder
+			for _, v := range vs {
+				fmt.Fprintf(&b, " [%s auto=%t rel=%s avail=%s]", v.ID, v.Auto, v.Release.ID, v.Availability)
+			}
+			t.Logf("read %d: %s", len(log), b.String())
+		}
 		return plexRows(vs)
 	}
 	ensureWarm := func() {
 		t.Helper()
 		if !warm {
 			forgetSearchCache(svc)
-			primeSearchCache(t, svc, caps)
+			// What an open detail page starts: the title's search, in the
+			// background. It completes whatever the files' health.
+			if done := svc.RefillSearchCache(matrixTitle()); done != nil {
+				<-done
+			}
+			if e, ok := svc.searchEntryFor(svc.cachedSearchRequest(matrixTitle())); !ok || !e.completeForVersionSlots() {
+				t.Fatalf("the search did not complete\n%s", strings.Join(log, "\n"))
+			}
 			warm = true
 		}
 	}
@@ -327,11 +415,11 @@ func runPositionProperty(t *testing.T, mode string, seed uint64) {
 	if len(ref) == 0 {
 		t.Fatal("the first warm read lists no rows")
 	}
+	refRanks := ranks()
 	for step := range 40 {
 		event := ""
 		var changed *core.Release
-		var before map[string]int
-		switch rng.IntN(10) {
+		switch rng.IntN(15) {
 		case 0: // A play of some listed file: saved, verified, resumed.
 			rs := search()
 			f := rs[rng.IntN(len(rs))]
@@ -350,7 +438,8 @@ func runPositionProperty(t *testing.T, mode string, seed uint64) {
 				continue
 			}
 			r := rows[rng.IntN(len(rows))]
-			f := universe[slices.IndexFunc(universe, func(u core.Release) bool { return u.ID == r.file })]
+			files := append(slices.Clone(universe), locals...)
+			f := files[slices.IndexFunc(files, func(u core.Release) bool { return u.ID == r.file })]
 			if err := svc.RecordViewerChoice(bg, user.ID, base.Title, r.id, f, nil); err != nil {
 				t.Fatal(err)
 			}
@@ -369,6 +458,56 @@ func runPositionProperty(t *testing.T, mode string, seed uint64) {
 			k := 1 + rng.IntN(len(saved)-1)
 			saved = append(saved[k:], saved[:k]...)
 			event = "rotate saved window"
+		case 10: // A header probe (#715) finds a file's real tracks.
+			f := universe[rng.IntN(len(universe))]
+			langs := [][]string{{"ger"}, {"eng"}, {"ger", "eng"}, {"fre"}}[rng.IntN(4)]
+			height := []int{720, 1080, 2160}[rng.IntN(3)]
+			info := core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", Codec: "hevc", Width: height * 16 / 9, Height: height}}}
+			if rng.IntN(5) == 0 {
+				info.Streams[0].Stereo3D = "sbs"
+			}
+			for _, l := range langs {
+				info.Streams = append(info.Streams, core.StreamInfo{Type: "audio", Codec: "dts", Language: l, Channels: 6})
+			}
+			mu.Lock()
+			probes[f.ID] = info
+			mu.Unlock()
+			// What app wiring does on every version probe (OnVersionProbed).
+			svc.RefreshDetailVariants()
+			event = fmt.Sprintf("probe %s: %v %dp", f.ID, langs, height)
+		case 11: // A health check of a listed file times out.
+			f := universe[rng.IntN(len(universe))]
+			svc.noteFailedHealth(f.ID)
+			svc.RefreshDetailVariants()
+			event = "health failure " + f.ID
+		case 12: // Health failures expire.
+			mu.Lock()
+			clock = clock.Add(failedHealthTTL + time.Second)
+			mu.Unlock()
+			svc.RefreshDetailVariants()
+			event = "health failures expired"
+		case 13: // A re-search: the indexer's capped answer drops its oldest results.
+			rs := search()
+			if len(rs) < 2 {
+				continue
+			}
+			setSearch(slices.Clone(rs[1+rng.IntN(len(rs)-1):]))
+			forgetSearchCache(svc)
+			warm = false
+			event = "re-search: oldest results fell off"
+		case 14: // The owner adds a local file of the title.
+			indexer.mu.Lock()
+			if len(indexer.locals) == len(locals) {
+				indexer.mu.Unlock()
+				continue
+			}
+			f := locals[len(indexer.locals)]
+			indexer.locals = append(indexer.locals, f)
+			indexer.mu.Unlock()
+			// What app wiring does when a library scan finds the file.
+			svc.InvalidateDetailVariants()
+			changed = &f
+			event = "local file " + f.ID
 		case 5: // A new release arrives in the search.
 			rs := search()
 			var fresh []core.Release
@@ -385,21 +524,20 @@ func runPositionProperty(t *testing.T, mode string, seed uint64) {
 			warm = false
 			changed = &f
 			event = "new release " + f.ID
-		case 6: // A release leaves the search.
+		case 6: // A release leaves the search (it keeps its place in the set).
 			rs := search()
 			if len(rs) < 3 {
 				continue
 			}
-			before = ranks()
 			i := rng.IntN(len(rs))
 			f := rs[i]
 			setSearch(slices.Delete(rs, i, i+1))
+			forgetSearchCache(svc)
 			warm = false
-			changed = &f
-			event = "removed " + f.ID
+			event = "removed from the search " + f.ID
 		case 7: // A restart: a new process with an empty search cache.
 			_ = svc.Close()
-			svc = New(indexer, fakeHealth{}, db, cfg, opts)
+			svc = newService()
 			t.Cleanup(func() { _ = svc.Close() })
 			warm = false
 			event = "restart"
@@ -421,21 +559,30 @@ func runPositionProperty(t *testing.T, mode string, seed uint64) {
 		}
 		ensureWarm()
 		got := read(label)
+		order := ranks()
 		if changed == nil {
 			checkSameRows(t, label, got, ref)
+			if !maps.Equal(order, refRanks) {
+				t.Fatalf("%s: exact releases were renumbered\n got %v\nwant %v", label, order, refRanks)
+			}
 			continue
 		}
-		// A membership change: rows ahead of the release keep their place.
-		order := ranks()
-		if before != nil {
-			order = before
-		}
+		// A new member: rows ahead of the release keep their place.
 		limit := order[changed.ID]
 		if limit == 0 {
 			// The release is not part of this client's set: nothing moves.
 			checkSameRows(t, label, got, ref)
+			if !maps.Equal(order, refRanks) {
+				t.Fatalf("%s: exact releases were renumbered\n got %v\nwant %v", label, order, refRanks)
+			}
 			continue
 		}
+		for id, r := range refRanks {
+			if r < limit && order[id] != r {
+				t.Fatalf("%s: exact release %s (number %d, ahead of %s) is now number %d", label, id, r, changed.ID, order[id])
+			}
+		}
+		refRanks = order
 		for i, row := range ref {
 			if row.file == "" || order[row.file] == 0 || order[row.file] >= limit {
 				continue

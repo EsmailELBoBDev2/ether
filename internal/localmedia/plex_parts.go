@@ -24,7 +24,9 @@ func init() {
 	);`
 	store.Register(component, 1, schema)
 	store.Register(component, 2, "")
-	store.Register(component, 3, "")
+	// Version 3 replaces PostgreSQL's catalog_titles trigger function;
+	// SQLite's triggers are unchanged.
+	store.Register(component, 3, "SELECT 1;")
 	for _, dialect := range []store.Dialect{store.SQLite, store.Postgres} {
 		apply := func(ctx context.Context, tx *sql.Tx) error {
 			if _, err := tx.ExecContext(ctx, schema); err != nil {
@@ -47,7 +49,6 @@ func init() {
 		} else {
 			store.RegisterSQLiteApply(component, 1, apply)
 			store.RegisterSQLiteApply(component, 2, upgradeView)
-			store.RegisterSQLiteApply(component, 3, func(context.Context, *sql.Tx) error { return nil })
 		}
 	}
 	store.RegisterRestore(component, func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {

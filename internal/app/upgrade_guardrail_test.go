@@ -141,6 +141,7 @@ var upgradeCodedReviewed = map[store.Dialect]map[string]string{
 		"catalog_stored_search_lexicon/3": "replaces functions and triggers, and creates two empty tables",
 		"catalog_stored_search_lexicon/4": "sets an option on two functions",
 		"localmedia_plex_parts/2":         "replaces a view",
+		"localmedia_plex_parts/3":         "reads whether one trigger function exists (to_regprocedure), and replaces it",
 		"pluginitems/86":                  "adds a column with a constant default and empties a table this upgrade created",
 		"pluginitems/88":                  "adds a column to plugin_kinds",
 	},

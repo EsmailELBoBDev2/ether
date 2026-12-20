@@ -127,6 +127,7 @@ resolver.candidateCheck.done outside No acquisition, health race, refill or back
 resolver.candidateCheck.startNow outside No acquisition, health race, refill or background discovery.
 resolver.inflight.done outside No acquisition, health race, refill or background discovery.
 resolver.liveSearch.changed outside No acquisition, health race, refill or background discovery.
+state.State.hiddenLoads outside A viewer's hidden recordings: the painters of one response wait on one state_recording_hidden read per viewer and cache generation, each leaving on its own request context; no timer, and not on indexer search or release scoring.
 stremio.specialLoad.done cached A missing special mapping cannot start or join a lookup.
 tmdb.diskCache.idle quota Metadata service pacing and disk cache writer lifecycle.
 tmdb.diskCache.legacyDone quota Shutdown-only wait for lazy first-use removal of legacy cache shards; requests never wait on it.

@@ -131,6 +131,7 @@ var upgradeCodedReviewed = map[store.Dialect]map[string]string{
 		"arr_library_sources/1":             "reads the Arr connections and the libraries they fill",
 		"catalog_child_rating_projection/2": "drops and creates triggers",
 		"catalog_child_rating_projection/3": "creates an empty queue table, and drops and creates triggers",
+		"catalog_search_rank/1":             "reads catalog_search_postings' columns and adds one with a constant default",
 		"catalog_stored_search_lexicon/2":   "creates triggers",
 		"catalog_write_projections/7":       "creates three empty queue tables, and drops and creates triggers",
 		"localmedia_mixed/5":                "creates an empty queue table, and drops and creates triggers",

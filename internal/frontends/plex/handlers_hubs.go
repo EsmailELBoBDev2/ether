@@ -670,6 +670,47 @@ type hubTitlePage struct {
 	leaves          *hubLeafCounts
 	projectedLeaves map[frontend.RatingKey]frontend.AiredEpisodeTally
 	episodeOrder    *episodeOrderView
+	// searchGUIDs collects the search results still without a verified
+	// Plex GUID across all painted hubs, so the response re-reads them
+	// once instead of once per hub.
+	searchGUIDs *searchGUIDRefresh
+}
+
+type searchGUIDRefresh struct {
+	mu   sync.Mutex
+	keys []frontend.RatingKey
+}
+
+func (r *searchGUIDRefresh) add(keys []frontend.RatingKey) {
+	r.mu.Lock()
+	r.keys = append(r.keys, keys...)
+	r.mu.Unlock()
+}
+
+// refreshSearchGUIDs picks up proofs the identity worker published while the
+// hubs were rendered: one read for every hub of the response.
+func (s *Server) refreshSearchGUIDs(ctx context.Context, refresh *searchGUIDRefresh, hubs []model.Hub) {
+	guidSrc := s.libraryGUIDs()
+	if refresh == nil || guidSrc == nil || len(refresh.keys) == 0 || ctx.Err() != nil {
+		return
+	}
+	verified := guidSrc.CachedMany(ctx, refresh.keys)
+	if len(verified) == 0 {
+		return
+	}
+	byKey := make(map[string]string, len(verified))
+	for key, guid := range verified {
+		if guid != "" {
+			byKey[key.String()] = guid
+		}
+	}
+	for h := range hubs {
+		for i := range hubs[h].Metadata {
+			if guid := byKey[hubs[h].Metadata[i].RatingKey]; guid != "" {
+				hubs[h].Metadata[i].GUID = guid
+			}
+		}
+	}
 }
 
 func (s *Server) withHubVersionPage(ctx context.Context, pr *Request, titles []frontend.Title) context.Context {
@@ -683,11 +724,14 @@ func (s *Server) withHubVersionPage(ctx context.Context, pr *Request, titles []f
 // continuation receipts have already been cut using their own row policy.
 func (s *Server) paintHubPages(ctx context.Context, pr *Request, pages []hubRender) []model.Hub {
 	ctx, batch := s.prepareHubPages(ctx, pr, pages)
+	batch.searchGUIDs = &searchGUIDRefresh{}
+	ctx = context.WithValue(ctx, hubTitlePageKey{}, batch)
 	out := make([]model.Hub, 0, len(pages))
 	for _, page := range pages {
 		out = append(out, page.paint(ctx))
 	}
 	s.finishSlotPage(ctx, pr, batch.slots)
+	s.refreshSearchGUIDs(ctx, batch.searchGUIDs, out)
 	return out
 }
 
@@ -3094,7 +3138,13 @@ func (s *Server) hubSearchCandidates(ctx context.Context, u *frontend.User) (con
 // hubReasoned loads only the entries each hub can use, including its More
 // witness. All hubs share the same title batch. A missing title leaves
 // room for the next reasoned result in that hub.
-func (s *Server) hubReasoned(ctx context.Context, people peopleSearchResult, defs []searchHubDef, allowed map[frontend.MediaType]bool, byType map[frontend.MediaType][]frontend.Title, limit int) map[frontend.MediaType][]reasonedTitle {
+//
+// When the search reads its hubs' list facts as one batch (candidates, see
+// hubSearchCandidates), the people rows join that batch instead: they are
+// rows the people search already read and admitted under the stored policy
+// (PersonCreditTitles, visibleCreditTitles), so none is missing, and the
+// hubs read the same statements whether or not people matched.
+func (s *Server) hubReasoned(ctx context.Context, people peopleSearchResult, defs []searchHubDef, allowed map[frontend.MediaType]bool, byType map[frontend.MediaType][]frontend.Title, limit int, candidates *frontend.SearchCandidates) map[frontend.MediaType][]reasonedTitle {
 	type lane struct {
 		typ        frontend.MediaType
 		candidates []reasonedTitle
@@ -3123,6 +3173,20 @@ func (s *Server) hubReasoned(ctx context.Context, people peopleSearchResult, def
 		} else if want := limit - len(byType[typ]) + 1; want > 0 && len(candidates) > 0 {
 			lanes = append(lanes, lane{typ: typ, candidates: candidates, want: want})
 		}
+	}
+	if candidates != nil {
+		var keys []frontend.RatingKey
+		for _, lane := range lanes {
+			page := lane.candidates[:min(lane.want, len(lane.candidates))]
+			for _, rt := range page {
+				if !rt.title.Key.IsPluginKey() {
+					keys = append(keys, rt.title.Key)
+				}
+			}
+			out[lane.typ] = append(out[lane.typ], page...)
+		}
+		candidates.MarkPartial(keys)
+		return out
 	}
 	for len(lanes) > 0 {
 		var keys []frontend.RatingKey
@@ -3676,7 +3740,11 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 	if reader, ok := s.catalog().(frontend.SearchShowCountsCatalog); ok && listDetails != nil && !local && len(localSearchSections(ctx)) == 0 {
 		detailCtx, completeShowCounts = reader.DeferSearchShowCounts(ctx)
 	}
-	reasonedPages := s.hubReasoned(detailCtx, people, defs, allowed, byType, limit)
+	var reasonedRows *frontend.SearchCandidates
+	if listDetails != nil {
+		reasonedRows = frontend.SearchCandidatesFrom(searchCtx)
+	}
+	reasonedPages := s.hubReasoned(detailCtx, people, defs, allowed, byType, limit, reasonedRows)
 	for _, hd := range defs {
 		top := 0.0
 		hubMediaType := frontend.MediaType(hd.typ)

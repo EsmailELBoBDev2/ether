@@ -97,11 +97,11 @@ func postgresSourcePlayRollup() string {
 		WHERE h.hour=p.hour AND h.day=p.day AND h.origin=p.origin AND h.plays=0;`
 	return `
 CREATE FUNCTION stats_source_play_insert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-	` + applySourcePlayChanges(add) + ` RETURN NULL; END $$;
+	` + store.BackfillHold(sourcePlayBackfill) + applySourcePlayChanges(add) + ` RETURN NULL; END $$;
 CREATE FUNCTION stats_source_play_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-	` + applySourcePlayChanges(remove) + prune + ` RETURN NULL; END $$;
+	` + store.BackfillHold(sourcePlayBackfill) + applySourcePlayChanges(remove) + prune + ` RETURN NULL; END $$;
 CREATE FUNCTION stats_source_play_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-	` + applySourcePlayChanges(remove+" UNION ALL "+add) + prune + ` RETURN NULL; END $$;
+	` + store.BackfillHold(sourcePlayBackfill) + applySourcePlayChanges(remove+" UNION ALL "+add) + prune + ` RETURN NULL; END $$;
 CREATE FUNCTION stats_source_play_truncate() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
 	TRUNCATE stats_source_play_hours; RETURN NULL; END $$;
 CREATE TRIGGER stats_source_play_insert AFTER INSERT ON stats_plays

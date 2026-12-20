@@ -126,13 +126,13 @@ func postgresHistoryRollup() string {
 	}
 	return `
 CREATE FUNCTION stats_history_rollup_insert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-	` + apply(add) + ` RETURN NULL;
+	` + store.BackfillHold(historyDailyBackfill) + apply(add) + ` RETURN NULL;
 END $$;
 CREATE FUNCTION stats_history_rollup_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-	` + apply(remove) + discardEmpty + ` RETURN NULL;
+	` + store.BackfillHold(historyDailyBackfill) + apply(remove) + discardEmpty + ` RETURN NULL;
 END $$;
 CREATE FUNCTION stats_history_rollup_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-	` + apply(remove+" UNION ALL "+add) + discardEmpty + ` RETURN NULL;
+	` + store.BackfillHold(historyDailyBackfill) + apply(remove+" UNION ALL "+add) + discardEmpty + ` RETURN NULL;
 END $$;
 CREATE FUNCTION stats_history_rollup_truncate() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
 	TRUNCATE stats_history_daily; RETURN NULL;

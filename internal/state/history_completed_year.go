@@ -67,12 +67,18 @@ func completedYearChunk(pg bool) store.BackfillChunk {
 		}
 		if pg {
 			// The history and ancestry triggers keep the projection; hold
-			// the range's plays and the ancestry still while this chunk
-			// projects them, as the inline migration held both tables.
-			if _, err := tx.ExecContext(ctx, "LOCK TABLE catalog_allocated_child IN SHARE MODE"); err != nil {
+			// the range's plays, and the ancestry rows of their keys, still
+			// while this chunk projects them: a reparent or unallocate
+			// already written commits before the projection below reads
+			// (each statement reads afresh), and one written after waits
+			// and moves the rows this chunk wrote. A key's ancestry row is
+			// written with its allocation (saveAllocatedAncestry), before
+			// any play can name it, so no row is held for a key without one.
+			if _, err := tx.ExecContext(ctx, "SELECT 1 FROM state_history WHERE "+r.Where+" ORDER BY id FOR SHARE", r.Args...); err != nil {
 				return "", false, err
 			}
-			if _, err := tx.ExecContext(ctx, "SELECT 1 FROM state_history WHERE "+r.Where+" ORDER BY id FOR SHARE", r.Args...); err != nil {
+			if _, err := tx.ExecContext(ctx, "SELECT 1 FROM catalog_allocated_child WHERE key IN (SELECT rating_key FROM state_history WHERE "+
+				r.Where+" AND completed=1) ORDER BY key FOR SHARE", r.Args...); err != nil {
 				return "", false, err
 			}
 		}

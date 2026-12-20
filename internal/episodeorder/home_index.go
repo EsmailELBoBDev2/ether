@@ -78,8 +78,13 @@ func init() {
 	pending := store.BackfillPending(homePositionsBackfill)
 	store.RegisterRangeBackfill(homePositionsBackfill, "episodeorder_home_positions", 1, "episodeorder_groups", "id", 500,
 		[]string{clear, backfill(sqliteExtract("src.id", "src.body"), false)},
-		// A group saved during the chunk lands wholly before or after it.
-		[]string{"LOCK TABLE episodeorder_groups IN SHARE MODE", clear, backfill(pgExtract("src.id", "src.body"), true)})
+		// The range's groups are held still while the chunk fills them: a
+		// save already made commits first (each statement reads afresh),
+		// and one made after waits and refills its group. A group added
+		// meanwhile is filled by its own trigger, and the chunk's rows for
+		// one that commits between the two statements are the same rows
+		// (ON CONFLICT DO NOTHING).
+		[]string{"SELECT 1 FROM episodeorder_groups WHERE $range ORDER BY id FOR SHARE", clear, backfill(pgExtract("src.id", "src.body"), true)})
 	sqliteBody := insert(sqliteExtract("NEW.id", "NEW.body"), false)
 	store.RegisterDialect("episodeorder_home_positions", 1, store.SQLite, homePositionsDDL+pending+
 		`CREATE TRIGGER episodeorder_positions_insert AFTER INSERT ON episodeorder_groups BEGIN `+sqliteBody+` END;

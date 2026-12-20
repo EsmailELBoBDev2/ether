@@ -80,12 +80,6 @@ const ownerTagCountsTags = 200
 // counts. The cursor is the last tag counted, as JSON.
 func ownerTagCountsChunk(pg bool) store.BackfillChunk {
 	return func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
-		if pg {
-			// A concurrent delta must land wholly before or after the count.
-			if _, err := tx.ExecContext(ctx, "LOCK TABLE catalog_titles,catalog_owner_tags IN SHARE MODE"); err != nil {
-				return "", false, err
-			}
-		}
 		after, where := "", "1=1"
 		var args []any
 		if cursor != "" {
@@ -116,6 +110,21 @@ func ownerTagCountsChunk(pg bool) store.BackfillChunk {
 			return cursor, true, nil
 		}
 		in := strings.TrimSuffix(strings.Repeat("?,", len(tags)), ",")
+		if pg {
+			// A concurrent delta must land wholly before or after the
+			// count. Every delta upserts its tag's count row, so the chunk
+			// holds those rows, in tag order as the title deltas take
+			// them, never a table: a delta already written is committed
+			// before the count below reads (each statement reads afresh),
+			// and one written after waits and adds to the exact count.
+			if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_owner_tag_counts(tag,n)
+ SELECT tag,0 FROM catalog_owner_tags WHERE tag IN (`+in+`) GROUP BY tag ORDER BY tag ON CONFLICT(tag) DO NOTHING`, tags...); err != nil {
+				return "", false, err
+			}
+			if _, err := tx.ExecContext(ctx, `SELECT 1 FROM catalog_owner_tag_counts WHERE tag IN (`+in+`) ORDER BY tag FOR UPDATE`, tags...); err != nil {
+				return "", false, err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_owner_tag_counts(tag,n)
  SELECT ot.tag, COUNT(*) FROM catalog_owner_tags ot JOIN catalog_titles t ON t.key=ot.key WHERE ot.tag IN (`+in+`) GROUP BY ot.tag
  ON CONFLICT(tag) DO UPDATE SET n=excluded.n`, tags...); err != nil {

@@ -28,6 +28,8 @@ const playRollupPlays = 5000
 
 type playRollup struct {
 	table string
+	// backfill is the component of the rollup's backfill.
+	backfill string
 	// bucket names the table's column of the span, and seconds its length.
 	bucket  string
 	seconds int64
@@ -42,8 +44,10 @@ type playRollup struct {
 func (r playRollup) chunk(pg bool) store.BackfillChunk {
 	return func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
 		if pg {
-			// A play written during the count lands wholly before or after it.
-			if _, err := tx.ExecContext(ctx, "LOCK TABLE stats_plays IN SHARE MODE"); err != nil {
+			// A play written during the count lands wholly before or after
+			// it: the rollup's triggers share the backfill's mark
+			// (store.BackfillHold), which the chunk holds. No table is held.
+			if err := store.HoldBackfill(ctx, tx, r.backfill); err != nil {
 				return "", false, err
 			}
 		}
@@ -106,5 +110,6 @@ func floorDiv(a, b int64) int64 {
 // registerPlayRollupBackfill registers component/1 as the backfill of the
 // rollup that parent/version installs.
 func registerPlayRollupBackfill(component, parent string, version int, r playRollup) {
+	r.backfill = component
 	store.RegisterBackfill(component, parent, version, r.chunk(false), r.chunk(true))
 }

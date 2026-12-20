@@ -47,6 +47,26 @@ INSERT INTO schema_migration_progress(component,version,cursor) VALUES('` + comp
 `
 }
 
+// BackfillHold is the statement a PostgreSQL trigger function runs first
+// when it keeps a structure a backfill replaces by totals, so a chunk can
+// see every write that adds to what it counts land wholly before or after
+// it without holding the source table. While the backfill is owed, the
+// trigger shares its mark row; HoldBackfill takes that row for update, so a
+// chunk waits for the writes whose triggers ran before it, and writes whose
+// triggers run after wait for the chunk and add to its totals. Once the
+// backfill is done its mark is gone and the trigger holds nothing.
+func BackfillHold(component string) string {
+	return `PERFORM 1 FROM schema_migration_progress WHERE component='` + component + `' AND version=1 FOR SHARE;
+`
+}
+
+// HoldBackfill takes the mark row of the backfill component for the rest of
+// tx (BackfillHold). A chunk calls it before it reads.
+func HoldBackfill(ctx context.Context, tx *sql.Tx, component string) error {
+	_, err := tx.ExecContext(ctx, `SELECT 1 FROM schema_migration_progress WHERE component=? AND version=1 FOR UPDATE`, component)
+	return err
+}
+
 // BackfillChunk advances a backfill from cursor, "" at its start, by one
 // bounded chunk in tx. It returns the cursor to continue from and whether
 // the backfill is complete.

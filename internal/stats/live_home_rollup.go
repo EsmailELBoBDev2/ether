@@ -111,11 +111,11 @@ func postgresLiveHome() string {
         AND d.genres=p.live_genres AND d.watched_ms=0;`
 	return `
 CREATE FUNCTION stats_live_home_insert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-    ` + liveHomeApply(add) + ` RETURN NULL; END $$;
+    ` + store.BackfillHold(liveHomeBackfill) + liveHomeApply(add) + ` RETURN NULL; END $$;
 CREATE FUNCTION stats_live_home_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-    ` + liveHomeApply(remove) + prune + ` RETURN NULL; END $$;
+    ` + store.BackfillHold(liveHomeBackfill) + liveHomeApply(remove) + prune + ` RETURN NULL; END $$;
 CREATE FUNCTION stats_live_home_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-    ` + liveHomeApply(remove+" UNION ALL "+add) + prune + ` RETURN NULL; END $$;
+    ` + store.BackfillHold(liveHomeBackfill) + liveHomeApply(remove+" UNION ALL "+add) + prune + ` RETURN NULL; END $$;
 CREATE FUNCTION stats_live_home_truncate() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
     TRUNCATE stats_live_home; RETURN NULL; END $$;
 CREATE TRIGGER stats_live_home_insert AFTER INSERT ON stats_plays

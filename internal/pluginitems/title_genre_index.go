@@ -71,8 +71,15 @@ FOR EACH ROW EXECUTE FUNCTION plugin_sync_title_genres();`)
 	const clear = "DELETE FROM plugin_title_genres WHERE item_ref IN (SELECT item_ref FROM plugin_items WHERE $range)"
 	store.RegisterRangeBackfill(titleGenreBackfill, "pluginitems", version, "plugin_items", "item_ref", 2000,
 		[]string{clear, insertTitleGenreIndex(false, rangeItems)},
-		// An item written during the chunk lands wholly before or after it.
-		[]string{"LOCK TABLE plugin_items IN SHARE MODE", clear, insertTitleGenreIndex(true, rangeItems)})
+		// The range's items are held still while the chunk indexes them:
+		// a write already made commits first (each statement reads
+		// afresh), and one made after waits and re-indexes its item. An
+		// item added meanwhile is indexed by its own trigger; one that
+		// commits between the two statements already has its rows, so the
+		// chunk leaves it alone.
+		[]string{"SELECT 1 FROM plugin_items WHERE $range ORDER BY item_ref FOR SHARE", clear,
+			insertTitleGenreIndex(true, "(SELECT item_ref,fields FROM plugin_items WHERE $range AND NOT EXISTS"+
+				" (SELECT 1 FROM plugin_title_genres g WHERE g.item_ref=plugin_items.item_ref)) i")})
 
 	// A persisted expression index using unicode_lower makes even a stock
 	// SQLite integrity_check fail. Index stored folds instead; clients

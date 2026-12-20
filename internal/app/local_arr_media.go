@@ -163,6 +163,11 @@ func arrCodec(raw string) string {
 		return "h264"
 	case "x265", "h.265", "h265":
 		return "hevc"
+	// Arr's names for the other video formats; ffprobe's names elsewhere.
+	case "mpeg2", "mpeg-2":
+		return "mpeg2video"
+	case "xvid", "divx":
+		return "mpeg4"
 	case "e-ac-3", "eac-3", "ddp":
 		return "eac3"
 	case "ac-3", "dd":

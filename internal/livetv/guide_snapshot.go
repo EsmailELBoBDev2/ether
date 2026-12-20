@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -127,6 +129,19 @@ func (s *Service) virtualGuideActive(now time.Time) bool {
 // demandedVirtualChannels filters the live worker's lineup to channels a
 // viewer requested recently. Offline builds can still compile a whole lineup.
 func (s *Service) demandedVirtualChannels(channels []Channel, now time.Time, timeline bool) []Channel {
+	demanded := s.demandedChannelIDs(now, timeline)
+	var requested []Channel
+	for _, c := range channels {
+		if demanded[c.ID] && c.Enabled {
+			requested = append(requested, c)
+		}
+	}
+	return requested
+}
+
+// demandedChannelIDs is the set of channels viewers asked the guide worker
+// for within the idle window, or are watching (timeline excepted).
+func (s *Service) demandedChannelIDs(now time.Time, timeline bool) map[string]bool {
 	var watching map[string]bool
 	if !timeline {
 		watching = s.activeWatchedChannels()
@@ -137,18 +152,44 @@ func (s *Service) demandedVirtualChannels(channels []Channel, now time.Time, tim
 	if timeline {
 		demand = s.virtualGuide.timelineDemand
 	}
+	ids := make(map[string]bool, len(demand)+len(watching))
 	for id, last := range demand {
 		if now.Sub(last) >= virtualGuideIdleWindow {
 			delete(demand, id)
+			continue
+		}
+		ids[id] = true
+	}
+	for id, ok := range watching {
+		if ok {
+			ids[id] = true
 		}
 	}
-	var requested []Channel
-	for _, c := range channels {
-		if _, ok := demand[c.ID]; (ok || watching[c.ID]) && c.Enabled {
-			requested = append(requested, c)
+	return ids
+}
+
+// demandedChannels reads, by ID, the enabled channels viewers asked the
+// guide worker for, in lineup order. A demand-driven refresh never decodes
+// the whole lineup: that snapshot is loaded by the requests that list it,
+// so a viewer's request never depends on whether this worker got there
+// first.
+func (s *Service) demandedChannels(ctx context.Context, now time.Time, timeline bool) ([]Channel, error) {
+	ids := slices.Sorted(maps.Keys(s.demandedChannelIDs(now, timeline)))
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	byID, err := s.readChannelsByIDs(ctx, ids, make(map[string]Channel, len(ids)))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Channel, 0, len(byID))
+	for _, id := range ids {
+		if c, ok := byID[id]; ok && c.Enabled {
+			out = append(out, c)
 		}
 	}
-	return requested
+	sortChannels(out)
+	return out, nil
 }
 
 func (s *Service) noteVirtualGuideDemand(id string, timeline bool) {
@@ -447,13 +488,16 @@ func (s *Service) buildVirtualGuide(ctx context.Context, demandedOnly bool) erro
 	if err := s.o.DB.QueryRowContext(ctx, `SELECT generation FROM livetv_channel_epoch WHERE id=1`).Scan(&epoch); err != nil {
 		return err
 	}
-	cs, _, err := s.channelSnapshot(ctx)
+	now := s.o.Now()
+	var cs []Channel
+	var err error
+	if demandedOnly {
+		cs, err = s.demandedChannels(ctx, now, false)
+	} else {
+		cs, _, err = s.channelSnapshot(ctx)
+	}
 	if err != nil {
 		return err
-	}
-	now := s.o.Now()
-	if demandedOnly {
-		cs = s.demandedVirtualChannels(cs, now, false)
 	}
 	var users []core.User
 	hasPersonal := false

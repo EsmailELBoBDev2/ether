@@ -60,7 +60,7 @@ func (f *sqliteFixtureCopy) copyRows(ctx context.Context, conn *sql.Conn, l tabl
 	var n int64
 	var held []any
 	var heldOrdinals []int64
-	source := pgx.CopyFromFunc(func() ([]any, error) {
+	next := func() ([]any, error) {
 		for {
 			if !rows.Next() {
 				return nil, rows.Err()
@@ -75,7 +75,10 @@ func (f *sqliteFixtureCopy) copyRows(ctx context.Context, conn *sql.Conn, l tabl
 				}
 				values[i] = converted
 			}
-			collides := l.fitRow(values, n)
+			collides, err := l.fitRow(values, n)
+			if err != nil {
+				return nil, err
+			}
 			n++
 			if l.onRows != nil && n%restoreBatchRows == 0 {
 				l.onRows(n)
@@ -92,6 +95,13 @@ func (f *sqliteFixtureCopy) copyRows(ctx context.Context, conn *sql.Conn, l tabl
 			}
 			return values, nil
 		}
+	}
+	// pgx reports a source error to the server as text; keep the original.
+	var sourceErr error
+	source := pgx.CopyFromFunc(func() ([]any, error) {
+		values, err := next()
+		sourceErr = err
+		return values, err
 	})
 	var copied int64
 	err = conn.Raw(func(driverConn any) error {
@@ -104,6 +114,9 @@ func (f *sqliteFixtureCopy) copyRows(ctx context.Context, conn *sql.Conn, l tabl
 		copied, err = pg.PgxConn().CopyFrom(ctx, pgx.Identifier{head.Table}, head.Columns, source)
 		return err
 	})
+	if err != nil && sourceErr != nil {
+		err = sourceErr
+	}
 	if err == nil && copied != n-int64(len(heldOrdinals)) {
 		err = fmt.Errorf("COPY wrote %d of %d source rows", copied, n-int64(len(heldOrdinals)))
 	}

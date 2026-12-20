@@ -226,7 +226,7 @@ func (c *pgConn) CheckNamedValue(nv *driver.NamedValue) error {
 		}
 		return nil
 	}
-	nv.Value = guardPostgresArg(nv.Value)
+	guardPostgresArg(nv)
 	return nil
 }
 

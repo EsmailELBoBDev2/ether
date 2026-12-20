@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"math"
 	"strings"
 	"testing"
 	"time"
@@ -47,10 +46,10 @@ func seedRejectedValues(t *testing.T, db *sql.DB) {
 		`INSERT INTO storenul_items(id, title) VALUES('f', CAST(X'436166FF' AS TEXT))`,
 		// Text that is not JSON keeps a literal \u0000.
 		`INSERT INTO storenul_items(id, title, data) VALUES('g', 'literal \u0000 text', 'not json \u0000')`,
-		// Numbers and timestamps PostgreSQL narrows or rejects.
-		`INSERT INTO storenul_items(id, title, raw, year, score, flag, seen, rank) VALUES('h', 'Numbers', 'text in a blob', 3000000000, 'abc', 1, 1700000000, 1e300)`,
-		`INSERT INTO storenul_items(id, title, raw, year, score, flag, seen, rank) VALUES('i', 'Fraction', X'00FF', 1.5, 2.5, 0, '2024-05-06 07:08:09', 0.5)`,
-		`INSERT INTO storenul_items(id, title, year) VALUES('j', 'Not a year', '19x')`,
+		// Values whose meaning survives the stricter PostgreSQL types.
+		`INSERT INTO storenul_items(id, title, raw, year, score, flag, seen, rank) VALUES('h', 'Numbers', 'text in a blob', 2024, '2.5', 1, 1700000000, 0.5)`,
+		`INSERT INTO storenul_items(id, title, raw, year, score, flag, seen, rank) VALUES('i', 'Whole', X'00FF', 1999.0, 2.5, 0, '2024-05-06 07:08:09', 0.5)`,
+		`INSERT INTO storenul_items(id, title, year) VALUES('j', 'Text year', '1984')`,
 	} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)
@@ -125,15 +124,15 @@ func checkMovedItems(t *testing.T, dst *sql.DB) {
 		t.Fatalf("text that is not JSON changed: %+v", it)
 	}
 	h := got["h"]
-	if !bytes.Equal(h.raw, []byte("text in a blob")) || h.score.Valid {
+	if !bytes.Equal(h.raw, []byte("text in a blob")) || h.score.Float64 != 2.5 {
 		t.Fatalf("h raw/score = %q %+v", h.raw, h.score)
 	}
 	if DialectOf(dst) == Postgres {
-		if h.year.Int64 != math.MaxInt32 || !h.flag.Bool || !h.seen.Valid || h.seen.Time.Unix() != 1700000000 || h.rank.Float64 != float64(float32(math.MaxFloat32)) {
+		if h.year.Int64 != 2024 || !h.flag.Bool || !h.seen.Valid || h.seen.Time.Unix() != 1700000000 || h.rank.Float64 != 0.5 {
 			t.Fatalf("h = %+v", h)
 		}
 		i := got["i"]
-		if i.year.Int64 != 2 || i.score.Float64 != 2.5 || i.flag.Bool || !i.flag.Valid || i.seen.Time.Format("2006-01-02 15:04:05") != "2024-05-06 07:08:09" || !bytes.Equal(i.raw, []byte{0, 0xff}) {
+		if i.year.Int64 != 1999 || i.score.Float64 != 2.5 || i.flag.Bool || !i.flag.Valid || i.seen.Time.Format("2006-01-02 15:04:05") != "2024-05-06 07:08:09" || !bytes.Equal(i.raw, []byte{0, 0xff}) {
 			t.Fatalf("i = %+v", i)
 		}
 		var hits int
@@ -141,8 +140,8 @@ func checkMovedItems(t *testing.T, dst *sql.DB) {
 			t.Fatalf("jsonb read = %d, %v", hits, err)
 		}
 	}
-	if j := got["j"]; j.year.Valid {
-		t.Fatalf("j year = %+v, want NULL", j.year)
+	if j := got["j"]; j.year.Int64 != 1984 {
+		t.Fatalf("j year = %+v", j.year)
 	}
 	var ref string
 	if err := dst.QueryRow(`SELECT item_id FROM storenul_refs WHERE k=1`).Scan(&ref); err != nil || ref != "ab" {
@@ -162,10 +161,19 @@ func TestCopyLogicalConvertsValuesPostgresRejects(t *testing.T) {
 		t.Run(mode.name, func(t *testing.T) {
 			src, dst := openSQLiteMemory(t), OpenTest(t)
 			seedRejectedValues(t, src)
-			if err := CopyLogical(mode.ctx(context.Background()), src, dst, nil); err != nil {
+			var last CopyProgress
+			if err := CopyLogical(mode.ctx(context.Background()), src, dst, func(p CopyProgress) {
+				if p.Verifying {
+					last = p
+				}
+			}); err != nil {
 				t.Fatal(err)
 			}
 			checkMovedItems(t, dst)
+			// a\0b, its JSON, its reference, two NUL titles, two UTF-8 titles.
+			if last.Cleaned != 7 || last.Merged != 3 {
+				t.Fatalf("reported %d cleaned values and %d merged rows, want 7 and 3", last.Cleaned, last.Merged)
+			}
 		})
 	}
 }
@@ -282,5 +290,60 @@ func TestCopyLogicalNamesFailingRow(t *testing.T) {
 	var ve *CopyValueError
 	if !errors.As(err, &ve) || ve.Table != "storenul_items" || ve.Row != `id="z"` {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A value PostgreSQL could only store by changing it stops the move and
+// names the table, column and row; nothing is clamped, rounded or dropped.
+func TestCopyLogicalStopsOnValuesItWouldChange(t *testing.T) {
+	pgURL(t)
+	for _, c := range []struct{ column, value, problem string }{
+		{"year", "3000000000", "does not fit a 32-bit"},
+		{"year", "1.5", "not a whole number"},
+		{"year", "'19x'", "not a number"},
+		{"score", "'abc'", "not a number"},
+		{"rank", "1e300", "too large"},
+		{"flag", "2", "not 0 or 1"},
+		{"seen", "'last tuesday'", "not a time"},
+	} {
+		for _, mode := range []struct {
+			name string
+			ctx  func(context.Context) context.Context
+		}{
+			{"stream", func(ctx context.Context) context.Context { return ctx }},
+			{"fixture", WithDisposablePostgresCopy},
+		} {
+			t.Run(c.column+"="+c.value+"/"+mode.name, func(t *testing.T) {
+				src, dst := openSQLiteMemory(t), OpenTest(t)
+				if _, err := src.Exec(`INSERT INTO storenul_items(id, title, ` + c.column + `) VALUES('bad', 'Bad', ` + c.value + `)`); err != nil {
+					t.Fatal(err)
+				}
+				err := CopyLogical(mode.ctx(context.Background()), src, dst, nil)
+				var ve *CopyValueError
+				if !errors.As(err, &ve) || ve.Table != "storenul_items" || ve.Column != c.column || ve.Row != `id="bad"` || !strings.Contains(err.Error(), c.problem) {
+					t.Fatalf("err = %v", err)
+				}
+				var n int
+				if err := dst.QueryRow(`SELECT COUNT(*) FROM storenul_items`).Scan(&n); err != nil || n != 0 {
+					t.Fatalf("a failed copy left %d rows (%v)", n, err)
+				}
+			})
+		}
+	}
+}
+
+// A restore into SQLite keeps what SQLite kept: only text is cleaned.
+func TestRestoreIntoSQLiteKeepsLooseValues(t *testing.T) {
+	src, dst := openSQLiteMemory(t), openSQLiteMemory(t)
+	if _, err := src.Exec(`INSERT INTO storenul_items(id, title, year, score) VALUES('x', 'Loose', '19x', 1.5)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := CopyLogical(context.Background(), src, dst, nil); err != nil {
+		t.Fatal(err)
+	}
+	var year any
+	var score float64
+	if err := dst.QueryRow(`SELECT year, score FROM storenul_items WHERE id='x'`).Scan(&year, &score); err != nil || year != "19x" || score != 1.5 {
+		t.Fatalf("year %#v score %v, %v", year, score, err)
 	}
 }

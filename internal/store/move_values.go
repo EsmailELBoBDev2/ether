@@ -18,19 +18,24 @@ import (
 )
 
 // A logical copy moves values one engine accepted into another that may
-// not. SQLite stores any value in any column; PostgreSQL rejects
+// not. SQLite stores any value in any column; PostgreSQL types are strict.
 //
-//   - U+0000 in text, and \u0000 escapes in JSON read as jsonb
-//   - invalid UTF-8 in text
-//   - text that is not a number in a numeric column
-//   - fractions in, and numbers beyond the range of, whole-number columns
-//     (integer columns are 32-bit on PostgreSQL where the schema says so)
-//   - numbers and unreadable text in timestamp columns
+// A value whose meaning survives is converted: 0/1 into a boolean column, a
+// Unix time into a timestamp column, text SQLite kept in a BLOB column into
+// its bytes, a whole number SQLite stored as REAL or text into an integer
+// column.
 //
-// Each is converted the same way every time, counted per table and column,
-// and logged (moveRepairs). A converted value in a primary key or unique
-// column can collide with another row; the copy inserts those rows last
-// and keeps the first value already present (importRows).
+// Text PostgreSQL cannot hold at all (U+0000, \u0000 in JSON, invalid
+// UTF-8) is cleaned, counted per table and column, logged, and summed into
+// the copy's final progress (moveRepairs). A cleaned value in a primary key
+// or unique column can collide with another row; the copy inserts those
+// rows last and keeps the row already present (importRows).
+//
+// Anything else would change a value PostgreSQL could otherwise store or
+// refuse to store: a fraction or an out-of-range number in an integer
+// column, text that is not a number in a numeric column, a finite number
+// too large for a real column, an unreadable timestamp. The copy stops
+// with a CopyValueError naming the table, column and row.
 
 // restoreColumn is one destination column and what it accepts.
 type restoreColumn struct {
@@ -43,28 +48,10 @@ type restoreColumn struct {
 	nullable  bool
 	unique    bool // in the primary key or a unique index
 	key       bool // in the primary key
-}
-
-// missing is what a value that cannot be converted becomes.
-func (c restoreColumn) missing() any {
-	if c.nullable {
-		return nil
-	}
-	switch {
-	case c.boolean:
-		return false
-	case c.timestamp:
-		return time.Unix(0, 0).UTC()
-	}
-	switch c.kind {
-	case kindInteger:
-		return int64(0)
-	case kindReal:
-		return float64(0)
-	case kindBlob:
-		return []byte{}
-	}
-	return ""
+	// postgres columns take only values of their type. SQLite keeps any
+	// value in any column, so a restore into SQLite converts nothing but
+	// text neither engine should hold.
+	postgres bool
 }
 
 // targetColumns describes cols of table on the destination.
@@ -86,7 +73,7 @@ func targetColumns(ctx context.Context, tx *sql.Tx, d Dialect, table string, col
 	byName := map[string]restoreColumn{}
 	for i, n := range names {
 		typ := strings.ToUpper(cts[i].DatabaseTypeName())
-		c := restoreColumn{name: n, kind: columnKind(typ)}
+		c := restoreColumn{name: n, kind: columnKind(typ), postgres: d == Postgres}
 		if d == Postgres {
 			switch typ {
 			case "INT2":
@@ -225,42 +212,59 @@ func exportValue(v any, kind string) (any, valueRepair) {
 		return storableText(x, true)
 	case int64:
 		if kind == kindBlob {
-			return base64.StdEncoding.EncodeToString([]byte(strconv.FormatInt(x, 10))), repairBinaryValue
+			return base64.StdEncoding.EncodeToString([]byte(strconv.FormatInt(x, 10))), 0
 		}
 	case float64:
 		if kind == kindBlob {
-			return base64.StdEncoding.EncodeToString([]byte(strconv.FormatFloat(x, 'g', -1, 64))), repairBinaryValue
+			return base64.StdEncoding.EncodeToString([]byte(strconv.FormatFloat(x, 'g', -1, 64))), 0
 		}
 	}
 	return encodeValue(v, kind), 0
 }
 
-// fitValue converts a decoded value to one column c accepts.
-func fitValue(v any, c restoreColumn) (any, valueRepair) {
+// fitValue converts a decoded value to one column c accepts without
+// changing what it means. It cleans text PostgreSQL cannot hold (the
+// repair says how) and refuses any other change.
+func fitValue(v any, c restoreColumn) (any, valueRepair, error) {
 	if v == nil {
-		return nil, 0
+		return nil, 0, nil
+	}
+	if s, ok := v.(string); ok && c.kind == kindText && !c.boolean && !c.timestamp {
+		out, r := storableText(s, true)
+		return out, r, nil
+	}
+	if !c.postgres {
+		if s, ok := v.(string); ok && c.kind == kindBlob {
+			return []byte(s), 0, nil
+		}
+		return v, 0, nil
 	}
 	switch {
 	case c.boolean:
-		return fitBool(v, c)
+		out, err := fitBool(v)
+		return out, 0, err
 	case c.timestamp:
-		return fitTimestamp(v, c)
+		out, err := fitTimestamp(v)
+		return out, 0, err
 	}
 	switch c.kind {
 	case kindText:
 		if s, ok := v.(string); ok {
-			return storableText(s, true)
+			out, r := storableText(s, true)
+			return out, r, nil
 		}
 	case kindInteger:
-		return fitInteger(v, c)
+		out, err := fitInteger(v, c.intBits)
+		return out, 0, err
 	case kindReal:
-		return fitReal(v, c)
+		out, err := fitReal(v, c.single)
+		return out, 0, err
 	case kindBlob:
 		if s, ok := v.(string); ok {
-			return []byte(s), repairBinaryValue
+			return []byte(s), 0, nil
 		}
 	}
-	return v, 0
+	return v, 0, nil
 }
 
 func intBounds(bits int) (int64, int64) {
@@ -273,97 +277,91 @@ func intBounds(bits int) (int64, int64) {
 	return math.MinInt64, math.MaxInt64
 }
 
-func fitInteger(v any, c restoreColumn) (any, valueRepair) {
-	lo, hi := intBounds(c.intBits)
+func integerColumn(bits int) string {
+	if bits == 0 {
+		return "a 64-bit whole-number column"
+	}
+	return fmt.Sprintf("a %d-bit whole-number column", bits)
+}
+
+func fitInteger(v any, bits int) (any, error) {
+	lo, hi := intBounds(bits)
 	switch x := v.(type) {
 	case int64:
-		switch {
-		case x < lo:
-			return lo, repairRange
-		case x > hi:
-			return hi, repairRange
+		if x < lo || x > hi {
+			return nil, fmt.Errorf("%d does not fit %s", x, integerColumn(bits))
 		}
-		return x, 0
+		return x, nil
 	case bool:
 		if x {
-			return int64(1), 0
+			return int64(1), nil
 		}
-		return int64(0), 0
+		return int64(0), nil
 	case float64:
-		if math.IsNaN(x) {
-			return c.missing(), repairNotNumber
-		}
-		var r valueRepair
-		if t := math.Round(x); t != x && !math.IsInf(x, 0) {
-			x, r = t, repairRounded
-		}
 		// -lo is 2^(bits-1), exactly representable; hi may not be.
-		switch {
-		case x < float64(lo):
-			return lo, r | repairRange
-		case x >= -float64(lo):
-			return hi, r | repairRange
+		if math.IsNaN(x) || math.IsInf(x, 0) || x != math.Trunc(x) || x < float64(lo) || x >= -float64(lo) {
+			return nil, fmt.Errorf("%v is not a whole number that fits %s", x, integerColumn(bits))
 		}
-		return fitInteger(int64(x), restoreColumn{intBits: c.intBits})
+		return int64(x), nil
 	case string:
 		t := strings.TrimSpace(x)
 		if n, err := strconv.ParseInt(t, 10, 64); err == nil {
-			return fitInteger(n, c)
+			return fitInteger(n, bits)
 		}
 		if f, err := strconv.ParseFloat(t, 64); err == nil {
-			return fitInteger(f, c)
+			return fitInteger(f, bits)
 		}
-		return c.missing(), repairNotNumber
+		return nil, fmt.Errorf("text %s is not a number", keyValue(x))
 	}
-	return v, 0
+	return v, nil
 }
 
-func fitReal(v any, c restoreColumn) (any, valueRepair) {
+func fitReal(v any, single bool) (any, error) {
 	switch x := v.(type) {
 	case int64:
-		return float64(x), 0
+		if x > 1<<53 || x < -(1<<53) {
+			return nil, fmt.Errorf("%d cannot be stored exactly in a decimal-number column", x)
+		}
+		return float64(x), nil
 	case bool:
 		if x {
-			return float64(1), 0
+			return float64(1), nil
 		}
-		return float64(0), 0
+		return float64(0), nil
 	case float64:
-		// float4 keeps a finite value finite rather than let it overflow
-		// to infinity.
-		if c.single && !math.IsInf(x, 0) && math.Abs(x) > math.MaxFloat32 {
-			return math.Copysign(math.MaxFloat32, x), repairRange
+		// float4 would turn a finite value into infinity.
+		if single && !math.IsInf(x, 0) && math.Abs(x) > math.MaxFloat32 {
+			return nil, fmt.Errorf("%v is too large for a single-precision column", x)
 		}
+		return x, nil
 	case string:
 		if f, err := strconv.ParseFloat(strings.TrimSpace(x), 64); err == nil {
-			return fitReal(f, c)
+			return fitReal(f, single)
 		}
-		return c.missing(), repairNotNumber
+		return nil, fmt.Errorf("text %s is not a number", keyValue(x))
 	}
-	return v, 0
+	return v, nil
 }
 
-func fitBool(v any, c restoreColumn) (any, valueRepair) {
+func fitBool(v any) (any, error) {
 	switch x := v.(type) {
 	case bool:
-		return x, 0
+		return x, nil
 	case int64:
-		return x != 0, 0
-	case float64:
-		if math.IsNaN(x) {
-			return c.missing(), repairNotNumber
+		if x == 0 || x == 1 {
+			return x == 1, nil
 		}
-		return x != 0, 0
+	case float64:
+		if x == 0 || x == 1 {
+			return x == 1, nil
+		}
 	case string:
 		t := strings.TrimSpace(x)
 		if b, err := strconv.ParseBool(t); err == nil {
-			return b, 0
+			return b, nil
 		}
-		if f, err := strconv.ParseFloat(t, 64); err == nil && !math.IsNaN(f) {
-			return f != 0, 0
-		}
-		return c.missing(), repairNotNumber
 	}
-	return v, 0
+	return nil, fmt.Errorf("%s is not 0 or 1", keyValue(v))
 }
 
 // timestampLayouts are the text forms SQLite servers have written.
@@ -377,33 +375,37 @@ var timestampLayouts = []string{
 	"2006-01-02",
 }
 
+// maxUnixSeconds bounds a number read as Unix seconds (year 2286); a larger
+// one is some other unit, and guessing which would change the time.
+const maxUnixSeconds = 1e10
+
 // fitTimestamp reads a SQLite timestamp. Numbers are Unix seconds, the form
 // the rest of the schema uses.
-func fitTimestamp(v any, c restoreColumn) (any, valueRepair) {
+func fitTimestamp(v any) (any, error) {
 	switch x := v.(type) {
 	case time.Time:
-		return x, 0
+		return x, nil
 	case int64:
-		return time.Unix(x, 0).UTC(), repairTimestamp
-	case float64:
-		if math.IsNaN(x) || math.IsInf(x, 0) || math.Abs(x) > 1e13 {
-			return c.missing(), repairTimestamp
+		if x > -maxUnixSeconds && x < maxUnixSeconds {
+			return time.Unix(x, 0).UTC(), nil
 		}
-		sec, frac := math.Modf(x)
-		return time.Unix(int64(sec), int64(frac*1e9)).UTC(), repairTimestamp
+	case float64:
+		if !math.IsNaN(x) && x > -maxUnixSeconds && x < maxUnixSeconds {
+			sec, frac := math.Modf(x)
+			return time.Unix(int64(sec), int64(math.Round(frac*1e9))).UTC(), nil
+		}
 	case string:
 		t := strings.TrimSpace(x)
 		for _, layout := range timestampLayouts {
 			if ts, err := time.Parse(layout, t); err == nil {
-				return ts, 0
+				return ts, nil
 			}
 		}
 		if n, err := strconv.ParseInt(t, 10, 64); err == nil {
-			return time.Unix(n, 0).UTC(), repairTimestamp
+			return fitTimestamp(n)
 		}
-		return c.missing(), repairTimestamp
 	}
-	return v, 0
+	return nil, fmt.Errorf("%s is not a time Ether wrote", keyValue(v))
 }
 
 // moveRepairs counts converted values per table and column, and the rows a
@@ -412,6 +414,7 @@ func fitTimestamp(v any, c restoreColumn) (any, valueRepair) {
 // key it never saw in its original form.
 type moveRepairs struct {
 	mu      sync.Mutex
+	values  int64 // cleaned values, each counted once
 	counts  map[[2]string]map[valueRepair]int64
 	rows    map[string]map[int64][]string
 	merged  map[string]int64
@@ -428,6 +431,7 @@ func (m *moveRepairs) note(table, column string, r valueRepair) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.values++
 	key := [2]string{table, column}
 	if m.counts[key] == nil {
 		m.counts[key] = map[valueRepair]int64{}
@@ -462,6 +466,19 @@ func (m *moveRepairs) marked(table string, row int64) []string {
 	return m.rows[table][row]
 }
 
+// totals returns how many values were cleaned and rows merged.
+func (m *moveRepairs) totals() (cleaned, merged int64) {
+	if m == nil {
+		return 0, 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, n := range m.merged {
+		merged += n
+	}
+	return m.values, merged
+}
+
 func (m *moveRepairs) mergedRows(table string, n int64) {
 	if m == nil || n == 0 {
 		return
@@ -488,7 +505,7 @@ func (m *moveRepairs) log(op string) {
 	for _, k := range keys {
 		for _, n := range repairNames {
 			if count := m.counts[k][n.bit]; count > 0 {
-				storeLog().Warn("store: converted values the destination cannot hold", "op", op, "table", k[0], "column", k[1], "change", n.name, "values", count)
+				storeLog().Warn("store: cleaned text the destination cannot hold", "op", op, "table", k[0], "column", k[1], "change", n.name, "values", count)
 			}
 		}
 	}

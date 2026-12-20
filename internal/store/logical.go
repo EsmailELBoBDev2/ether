@@ -413,11 +413,15 @@ func init() {
 	RegisterLocalTable(logicalImportReceipts)
 }
 
-// CopyProgress reports rows inserted in the current table and completed tables.
+// CopyProgress reports rows inserted in the current table and completed
+// tables. From the first Verifying report it also carries the totals of
+// text values cleaned because the destination cannot hold them, and of rows
+// merged into an equal row after cleaning (move_values.go).
 type CopyProgress struct {
-	Tables, Total int
-	Rows          int64
-	Verifying     bool
+	Tables, Total   int
+	Rows            int64
+	Verifying       bool
+	Cleaned, Merged int64
 }
 
 type logicalCopy struct {
@@ -430,7 +434,11 @@ type logicalCopy struct {
 
 func (c logicalCopy) emit(tables int, rows int64, verifying bool) {
 	if c.report != nil {
-		c.report(CopyProgress{Tables: tables, Total: len(c.tables), Rows: rows, Verifying: verifying})
+		p := CopyProgress{Tables: tables, Total: len(c.tables), Rows: rows, Verifying: verifying}
+		if verifying {
+			p.Cleaned, p.Merged = c.repairs.totals()
+		}
+		c.report(p)
 	}
 }
 
@@ -865,10 +873,11 @@ type tableLoad struct {
 	onRows     func(int64)
 }
 
-// fitRow converts one row's values in place and reports whether a
-// conversion touched a primary key or unique column. row is the 0-based
-// position of the row in the dump.
-func (l tableLoad) fitRow(values []any, row int64) bool {
+// fitRow converts one row's values in place and reports whether cleaning
+// touched a primary key or unique column. row is the 0-based position of
+// the row in the dump. A value that cannot be stored unchanged stops the
+// load with an error naming it.
+func (l tableLoad) fitRow(values []any, row int64) (bool, error) {
 	collides := false
 	for _, column := range l.repairs.marked(l.head.Table, row) {
 		for i, src := range l.keep {
@@ -878,7 +887,10 @@ func (l tableLoad) fitRow(values []any, row int64) bool {
 		}
 	}
 	for i, c := range l.columns {
-		v, r := fitValue(values[i], c)
+		v, r, err := fitValue(values[i], c)
+		if err != nil {
+			return false, &CopyValueError{Table: l.head.Table, Column: c.name, Row: rowKey(l.columns, values, row+1), Err: err}
+		}
 		if r != 0 {
 			l.repairs.note(l.head.Table, c.name, r)
 			collides = collides || c.unique
@@ -889,7 +901,7 @@ func (l tableLoad) fitRow(values []any, row int64) bool {
 		}
 		values[i] = v
 	}
-	return collides
+	return collides, nil
 }
 
 // insertStatement builds a multi-row INSERT for the load's columns.
@@ -1005,7 +1017,11 @@ func importRows(ctx context.Context, dec *logicalDecoder, l tableLoad, width int
 			}
 			values[i] = v
 		}
-		if l.fitRow(values, n) {
+		collides, err := l.fitRow(values, n)
+		if err != nil {
+			return n, 0, err
+		}
+		if collides {
 			held = append(held, values...)
 			heldOrdinals = append(heldOrdinals, n+1)
 			n++

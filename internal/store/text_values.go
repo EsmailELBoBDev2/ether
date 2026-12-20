@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"sync/atomic"
+	"time"
 	"unicode/utf8"
 )
 
@@ -20,19 +21,16 @@ import (
 // it; the SQLite connection keeps it, because a Linux file name that is not
 // UTF-8 is still a path the server must be able to open again.
 
-// valueRepair records how a value was changed to fit its column.
+// valueRepair records how a text value was cleaned. These are the only
+// changes the store makes on its own: PostgreSQL cannot store the original
+// at all. Every other value a copy cannot store unchanged is an error
+// (move_values.go).
 type valueRepair uint16
 
 const (
-	repairNUL         valueRepair = 1 << iota // dropped U+0000 characters
-	repairJSONNUL                             // dropped \u0000 escapes from JSON text
-	repairUTF8                                // replaced invalid UTF-8 with U+FFFD
-	repairBinaryText                          // a binary value in a text column, moved as text
-	repairNotNumber                           // text in a numeric column that is not a number
-	repairRounded                             // a fraction in a whole-number column
-	repairRange                               // a number beyond the column's range
-	repairTimestamp                           // a timestamp column value converted or unreadable
-	repairBinaryValue                         // a text or number value in a binary column, moved as bytes
+	repairNUL     valueRepair = 1 << iota // dropped U+0000 characters
+	repairJSONNUL                         // dropped \u0000 escapes from JSON text
+	repairUTF8                            // replaced invalid UTF-8 with U+FFFD
 )
 
 var repairNames = []struct {
@@ -42,12 +40,6 @@ var repairNames = []struct {
 	{repairNUL, "dropped NUL characters"},
 	{repairJSONNUL, `dropped \u0000 escapes from JSON`},
 	{repairUTF8, "replaced invalid UTF-8"},
-	{repairBinaryText, "moved binary data as text"},
-	{repairNotNumber, "replaced text that is not a number"},
-	{repairRounded, "rounded a fraction in a whole-number column"},
-	{repairRange, "clamped a number to the column's range"},
-	{repairTimestamp, "converted a timestamp"},
-	{repairBinaryValue, "moved text or a number as bytes"},
 }
 
 func (r valueRepair) names() []string {
@@ -146,18 +138,14 @@ func noteGuardRepair(r valueRepair) {
 	}
 }
 
-// guardText cleans one bound argument when it is text. ok reports that v
-// should replace the argument; otherwise the caller passes it on unchanged.
-// Values of other types, and text that needs no change, keep their own
-// conversion (a named string type, a driver.Valuer).
-func guardText(v any, validUTF8 bool) (any, bool) {
+// guardText cleans one bound argument of a type other than the plain
+// driver values the callers handle first. ok reports that the returned
+// value should replace the argument; otherwise the argument keeps its own
+// conversion (a named string type, a driver.Valuer). With resolve, a
+// Valuer's result replaces it whenever that result is a driver value, so
+// database/sql does not call Value a second time.
+func guardText(v any, validUTF8, resolve bool) (any, bool) {
 	switch x := v.(type) {
-	case nil, int64, int, int32, float64, bool, []byte:
-		return v, false
-	case string:
-		s, r := storableText(x, validUTF8)
-		noteGuardRepair(r)
-		return s, true
 	case *string:
 		if x == nil {
 			return v, false
@@ -168,8 +156,16 @@ func guardText(v any, validUTF8 bool) (any, bool) {
 			return v, false
 		}
 		out, err := x.Value()
-		if s, ok := out.(string); ok && err == nil {
-			return guardChanged(s, validUTF8)
+		if err != nil {
+			return v, false
+		}
+		if s, ok := out.(string); ok {
+			if clean, changed := guardChanged(s, validUTF8); changed {
+				return clean, true
+			}
+		}
+		if resolve && driver.IsValue(out) {
+			return out, true
 		}
 		return v, false
 	}
@@ -188,40 +184,59 @@ func guardChanged(s string, validUTF8 bool) (any, bool) {
 	return clean, true
 }
 
-// CheckNamedValue cleans text arguments for SQLite and leaves every other
-// value to database/sql's default conversion.
-func (c *stmtConn) CheckNamedValue(nv *driver.NamedValue) error {
-	v, ok := guardText(nv.Value, false)
-	if !ok {
-		return driver.ErrSkip
+// guardString cleans a plain string argument in place. It allocates only
+// when the text changes.
+func guardString(nv *driver.NamedValue, s string, validUTF8 bool) {
+	if clean, r := storableText(s, validUTF8); r != 0 {
+		noteGuardRepair(r)
+		nv.Value = clean
 	}
-	nv.Value = v
-	return nil
+}
+
+// CheckNamedValue cleans text arguments for SQLite. Plain driver values
+// pass as they are; other types get database/sql's default conversion.
+func (c *stmtConn) CheckNamedValue(nv *driver.NamedValue) error {
+	switch x := nv.Value.(type) {
+	case string:
+		guardString(nv, x, false)
+		return nil
+	case nil, int64, float64, bool, []byte, time.Time:
+		return nil
+	}
+	if v, ok := guardText(nv.Value, false, true); ok {
+		nv.Value = v
+		return nil
+	}
+	return driver.ErrSkip
 }
 
 // guardPostgresArg cleans text arguments (and text arrays) for PostgreSQL.
-func guardPostgresArg(v any) any {
-	if out, ok := guardText(v, true); ok {
-		return out
-	}
-	list, ok := v.([]string)
-	if !ok {
-		return v
-	}
-	var copied []string
-	for i, s := range list {
-		clean, r := storableText(s, true)
-		if r == 0 {
-			continue
+func guardPostgresArg(nv *driver.NamedValue) {
+	switch x := nv.Value.(type) {
+	case string:
+		guardString(nv, x, true)
+		return
+	case nil, int64, int, int32, float64, bool, []byte, time.Time:
+		return
+	case []string:
+		var copied []string
+		for i, s := range x {
+			clean, r := storableText(s, true)
+			if r == 0 {
+				continue
+			}
+			noteGuardRepair(r)
+			if copied == nil {
+				copied = append([]string(nil), x...)
+			}
+			copied[i] = clean
 		}
-		noteGuardRepair(r)
-		if copied == nil {
-			copied = append([]string(nil), list...)
+		if copied != nil {
+			nv.Value = copied
 		}
-		copied[i] = clean
+		return
 	}
-	if copied != nil {
-		return copied
+	if v, ok := guardText(nv.Value, true, false); ok {
+		nv.Value = v
 	}
-	return v
 }

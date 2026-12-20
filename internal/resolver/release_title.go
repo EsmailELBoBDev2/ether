@@ -362,9 +362,11 @@ func (s *Service) saveReleaseTitleDB(ctx context.Context, key releaseTitleKey, i
 	}
 	wctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+	// The PostgreSQL driver binds Go bools as integers. Compare the flag in
+	// SQL to produce a Boolean for movie_name_verified on both backends.
 	_, err := s.db.ExecContext(wctx,
 		`INSERT INTO resolver_release_titles(media_type, language, normalized_title, tmdb_id, imdb_id, tvdb_id, updated_at, expires_at, movie_name_verified)
-		 VALUES (?,?,?,?,?,?,?,?,?)
+		 VALUES (?,?,?,?,?,?,?,?,? <> 0)
 		 ON CONFLICT(media_type, language, normalized_title) DO UPDATE SET
 		   tmdb_id=excluded.tmdb_id,
 		   imdb_id=excluded.imdb_id,
@@ -372,7 +374,7 @@ func (s *Service) saveReleaseTitleDB(ctx context.Context, key releaseTitleKey, i
 		   updated_at=excluded.updated_at,
 		   expires_at=excluded.expires_at,
 		   movie_name_verified=excluded.movie_name_verified`,
-		string(key.kind), key.language, key.title, ids.TMDB, ids.IMDB, ids.TVDB, now.Unix(), expires.Unix(), key.kind == core.TypeMovie)
+		string(key.kind), key.language, key.title, ids.TMDB, ids.IMDB, ids.TVDB, now.Unix(), expires.Unix(), store.BoolInt(key.kind == core.TypeMovie))
 	if err != nil {
 		return err
 	}

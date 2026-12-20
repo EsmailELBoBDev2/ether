@@ -161,6 +161,15 @@ func TestMovieTitleVerdictMigrationIgnoresLegacyMovieAliases(t *testing.T) {
 	if err := svc.saveReleaseTitleDB(ctx, legacy, core.IDs{TMDB: 565}, now, expires); err != nil {
 		t.Fatal(err)
 	}
+	var movieVerified bool
+	if err := db.QueryRowContext(ctx, `SELECT movie_name_verified FROM resolver_release_titles
+		WHERE media_type=? AND language=? AND normalized_title=?`,
+		string(legacy.kind), legacy.language, legacy.title).Scan(&movieVerified); err != nil {
+		t.Fatal(err)
+	}
+	if !movieVerified {
+		t.Fatal("replacement movie verdict was not marked verified")
+	}
 	reopened := New(nil, nil, db, testCfg(), Options{})
 	defer reopened.Close()
 	if ids, ok := reopened.cachedReleaseTitle(legacy); !ok || ids.TMDB != 565 {

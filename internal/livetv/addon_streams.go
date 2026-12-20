@@ -46,7 +46,8 @@ func addonSource(src Source) bool {
 }
 
 // redactAddonChannels hides add-on input URLs and header values. The owner
-// can still reorder and switch the inputs off.
+// can still reorder and switch the inputs off. The import's input record is
+// bookkeeping that saves restore from storage, so it is not sent either.
 func (s *Service) redactAddonChannels(_ context.Context, channels []Channel) {
 	for i := range channels {
 		c := &channels[i]
@@ -54,6 +55,7 @@ func (s *Service) redactAddonChannels(_ context.Context, channels []Channel) {
 		// Redaction owns its slice so an owner read cannot overwrite playback
 		// URLs/headers or turn a later health sweep into failed probes.
 		c.StreamSources = slices.Clone(c.StreamSources)
+		c.ImportedInputs = nil
 		for j := range c.StreamSources {
 			input := &c.StreamSources[j]
 			if !isAddonInput(input.ID) {

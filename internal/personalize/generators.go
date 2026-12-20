@@ -89,16 +89,25 @@ func (b *builder) genFavorites() []*candRow {
 		}
 	}
 	preloadTitles(b.ctx, b.e.catalog, keys)
-	var items []candItem
+	titles := make([]core.Title, 0, len(favorites))
 	for _, favorite := range favorites {
 		if favorite.Key == 0 {
 			continue
 		}
 		title, err := b.e.catalog.Get(b.ctx, favorite.Key)
-		if err != nil || title == nil || title.Adult || (b.e.opts.Allowed != nil && !b.e.opts.Allowed(&b.user, title)) {
+		if err != nil || title == nil || title.Adult {
 			continue
 		}
-		items = append(items, candItem{t: *title, base: rankScore(len(items), len(favorites)), qual: quality(title), reason: "A favorite"})
+		titles = append(titles, *title)
+	}
+	// Every favourite's policy evidence is read together.
+	allowed := b.e.allowedTitles(b.ctx, &b.user, titles)
+	var items []candItem
+	for i := range titles {
+		if !allowed(&titles[i]) {
+			continue
+		}
+		items = append(items, candItem{t: titles[i], base: rankScore(len(items), len(favorites)), qual: quality(&titles[i]), reason: "A favorite"})
 	}
 	if len(items) == 0 {
 		return nil

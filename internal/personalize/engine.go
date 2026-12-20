@@ -126,8 +126,13 @@ type Options struct {
 	PageLibraries   func(ctx context.Context) []core.PageLibrary
 	FilterAvailable func(context.Context, []core.Title) []core.Title
 	// Owner previews use the same effective viewer and title policy as Plex.
-	UserPolicy        func(*core.User) *core.User
-	Allowed           func(*core.User, *core.Title) bool
+	UserPolicy func(*core.User) *core.User
+	Allowed    func(*core.User, *core.Title) bool
+	// PrepareAllowed reads the policy evidence Allowed needs for titles in
+	// batches, and AllowedIn decides with the evidence ctx carries; a page of
+	// titles then costs a few reads rather than one per title.
+	PrepareAllowed    func(context.Context, *core.User, []core.Title) context.Context
+	AllowedIn         func(context.Context, *core.User, *core.Title) bool
 	DB                *sql.DB
 	BrowsePageLibrary func(context.Context, core.LibraryID, core.BrowseQuery) (core.Page, error)
 	Catalog           core.Catalog
@@ -1398,4 +1403,17 @@ func (e *Engine) FlushDebounced() {
 		e.request(user)
 		e.work.Done()
 	}
+}
+
+// allowedTitles returns the viewer policy check for titles, with the policy
+// evidence for all of them read in batches when the engine can.
+func (e *Engine) allowedTitles(ctx context.Context, u *core.User, titles []core.Title) func(*core.Title) bool {
+	if e.opts.PrepareAllowed != nil && e.opts.AllowedIn != nil {
+		ctx = e.opts.PrepareAllowed(ctx, u, titles)
+		return func(t *core.Title) bool { return e.opts.AllowedIn(ctx, u, t) }
+	}
+	if e.opts.Allowed != nil {
+		return func(t *core.Title) bool { return e.opts.Allowed(u, t) }
+	}
+	return func(*core.Title) bool { return true }
 }

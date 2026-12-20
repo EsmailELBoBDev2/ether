@@ -295,17 +295,22 @@ type Catalog struct {
 	searchVis                *libraryfilter.Filter // rules scoped everywhere: explicit search
 	pgSearchReady            atomic.Bool
 	personRankReady          atomic.Bool
-	db                       *sql.DB
-	metadataReadDB           *sql.DB
-	catalogueReadDB          *sql.DB
-	remote                   atomic.Pointer[tmdbRef]
-	configUpdateMu           sync.Mutex // serializes transitions without blocking config readers
-	cfgMu                    sync.RWMutex
-	cfg                      config.Catalog
-	libPolicies              LibraryPolicies
-	cfgVersion               *configVersion
-	log                      *slog.Logger
-	clock                    atomic.Value // func() time.Time
+	// Release staging of the library tallies (tally_pending.go).
+	tallyPendingLiveDone  atomic.Bool
+	tallyPendingReadyDone atomic.Bool
+	tallyPendingHealth    atomic.Pointer[func(string)]
+	tallyPendingProblem   atomic.Pointer[string]
+	db                    *sql.DB
+	metadataReadDB        *sql.DB
+	catalogueReadDB       *sql.DB
+	remote                atomic.Pointer[tmdbRef]
+	configUpdateMu        sync.Mutex // serializes transitions without blocking config readers
+	cfgMu                 sync.RWMutex
+	cfg                   config.Catalog
+	libPolicies           LibraryPolicies
+	cfgVersion            *configVersion
+	log                   *slog.Logger
+	clock                 atomic.Value // func() time.Time
 
 	staleAfter time.Duration
 	listTTL    time.Duration

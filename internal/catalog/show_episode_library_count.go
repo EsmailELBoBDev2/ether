@@ -32,14 +32,7 @@ CREATE VIEW catalog_episode_library_source AS
  CASE WHEN t.type='show' AND t.browsable=1 AND t.adult=0 AND t.release_known=1 THEN 1 ELSE 0 END AS included
  FROM catalog_show_episodes a LEFT JOIN catalog_titles t ON t.key=a.show_key;
 `
-	refresh := func(condition string) string {
-		return `INSERT INTO catalog_episode_library_parent SELECT show_key,known,first_air,included
- FROM catalog_episode_library_source WHERE ` + condition + `
- ON CONFLICT(show_key) DO UPDATE SET known=excluded.known, first_air=excluded.first_air, included=excluded.included
- WHERE catalog_episode_library_parent.known IS DISTINCT FROM excluded.known
- OR catalog_episode_library_parent.first_air IS DISTINCT FROM excluded.first_air
- OR catalog_episode_library_parent.included IS DISTINCT FROM excluded.included;`
-	}
+	refresh := episodeParentRefresh
 	const add = "UPDATE catalog_episode_library_total SET known=known+new.known*new.included WHERE id=1;"
 	const remove = "UPDATE catalog_episode_library_total SET known=known-old.known*old.included WHERE id=1;"
 	const change = "UPDATE catalog_episode_library_total SET known=known+new.known*new.included-old.known*old.included WHERE id=1;"
@@ -118,6 +111,18 @@ CREATE TRIGGER catalog_episode_library_title_update AFTER UPDATE OF `+fields+` O
 	}, episodeLibraryCountTable, episodeParentCountTable)
 }
 
+// episodeParentRefresh rewrites the parent summary rows of the series
+// condition selects from catalog_episode_library_source, changing only those
+// that differ.
+func episodeParentRefresh(condition string) string {
+	return `INSERT INTO catalog_episode_library_parent SELECT show_key,known,first_air,included
+ FROM catalog_episode_library_source WHERE ` + condition + `
+ ON CONFLICT(show_key) DO UPDATE SET known=excluded.known, first_air=excluded.first_air, included=excluded.included
+ WHERE catalog_episode_library_parent.known IS DISTINCT FROM excluded.known
+ OR catalog_episode_library_parent.first_air IS DISTINCT FROM excluded.first_air
+ OR catalog_episode_library_parent.included IS DISTINCT FROM excluded.included;`
+}
+
 func rebuildEpisodeLibraryCount(ctx context.Context, tx *sql.Tx) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM catalog_episode_library_parent"); err != nil {
 		return err
@@ -153,8 +158,14 @@ func (c *Catalog) episodeLibraryKnown(show core.Filter, where string, args []any
 			UNION ALL SELECT show_key FROM catalog_episode_library_parent WHERE known>0 AND included=1 AND first_air>?`
 		unsettledArgs = append(unsettledArgs, gateNowTS(show, c.now().Unix()))
 		if show.GatePolicy == "" {
-			unsettled += ` UNION ALL SELECT key FROM catalog_titles WHERE type='show' AND released_ts>?`
-			unsettledArgs = append(unsettledArgs, show.ShowGateCutoff)
+			if shape.staged {
+				// Later series are pending (tallyUnsettled has those due).
+				unsettled += ` UNION ALL SELECT key FROM catalog_titles WHERE type='show' AND released_ts>? AND released_ts<=?`
+				unsettledArgs = append(unsettledArgs, show.ShowGateCutoff, c.now().Unix())
+			} else {
+				unsettled += ` UNION ALL SELECT key FROM catalog_titles WHERE type='show' AND released_ts>?`
+				unsettledArgs = append(unsettledArgs, show.ShowGateCutoff)
+			}
 		}
 	}
 	if c.playbackPins.Load() != nil {

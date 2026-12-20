@@ -137,6 +137,7 @@ type Cache struct {
 	expCond    *sync.Cond
 	expPending map[string][]byte
 	expWriting bool
+	expClosed  bool // Close ran: later metadata writes are dropped
 
 	evictMu       sync.Mutex // serialises passes that free space; taken before floorMu
 	floorMu       sync.Mutex // guards diskFn and floor; taken before mu
@@ -1076,6 +1077,9 @@ func (c *Cache) Close() error {
 		c.drainPendingUnlinks()
 		c.evictMu.Unlock()
 	}
+	// No metadata write outlives Close, including one a provenance record
+	// already past its closed check queues afterwards.
+	c.closeExperience()
 	if c.pinStop == nil {
 		return nil
 	}
@@ -1084,7 +1088,6 @@ func (c *Cache) Close() error {
 		<-c.pinDone
 		c.pinErr = c.writePinsFile()
 	})
-	c.flushExperience()
 	return c.pinErr
 }
 

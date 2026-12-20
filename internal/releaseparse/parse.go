@@ -51,11 +51,13 @@ var (
 	reRawChannels         = regexp.MustCompile(`\b(5\.1|7\.1|2\.0|2\.1|6\.1)\b`)
 	reGroupTail           = regexp.MustCompile(`-([A-Za-z0-9][A-Za-z0-9_]{1,})$`)
 	reBracket             = regexp.MustCompile(`\[([^\]]+)\]`)
-	reLeadingWWWBracket   = regexp.MustCompile(`(?i)^\[www\.[^\]]+\]\s*[-–—]?\s*`)
 	reSpanishYear         = regexp.MustCompile(`(?i)\bA[ñn]o\s+(188[89]|189\d|19\d{2}|20\d{2})\b`)
 	reTrailingBracketYear = regexp.MustCompile(`(?i)[\[(]\s*(?:A[ñn]o\s+)?(188[89]|189\d|19\d{2}|20\d{2})\s*[\])](?:\.(?:part\d+|rar|zip|7z|iso))?\s*$`)
 	reBracketedYear       = regexp.MustCompile(`[\[(]\s*(?:188[89]|189\d|19\d{2}|20\d{2})\s*[\])]`)
 )
+
+// Bare website stamps require a known host and a spaced dash to preserve domain-like titles.
+var reLeadingSiteWatermark = regexp.MustCompile(`(?i)^(?:\[www\.[^\]]+\]\s*[-–—]?\s*|www\.(?:5movierulz\.company|1tamilmv\.de)[ \t]+[-–—][ \t]+)`)
 
 var containers = map[string]bool{
 	"mkv": true, "mp4": true, "avi": true, "m4v": true, "mov": true,
@@ -123,7 +125,7 @@ func parseName(name string) core.ReleaseInfo {
 	if raw == "" {
 		return info
 	}
-	raw = strings.TrimSpace(reLeadingWWWBracket.ReplaceAllString(raw, ""))
+	raw = strings.TrimSpace(reLeadingSiteWatermark.ReplaceAllString(raw, ""))
 	if raw == "" {
 		return info
 	}

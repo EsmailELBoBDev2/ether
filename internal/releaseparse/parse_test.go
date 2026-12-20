@@ -97,6 +97,24 @@ func check(t *testing.T, name string, e expect) {
 	}
 }
 
+func TestParseLeadingSiteWatermark(t *testing.T) {
+	for _, name := range []string{
+		"www.5MovieRulz.company - ENE Repeat (2026) 4K HQ TRUE WEB-DL - HEVC",
+		"www.1TamilMV.de - ENE Repeat (2026) TRUE WEB-DL - 4K SDR - HEVC",
+	} {
+		check(t, name, expect{title: "ENE Repeat", year: 2026, height: 2160, source: core.SourceWEBDL, codec: "hevc"})
+	}
+	for _, tc := range []struct{ name, title string }{
+		{"WWW.1TAMILMV.DE — Spider-Man: No Way Home (2021) 1080p WEB-DL", "Spider-Man: No Way Home"},
+		{"[www.example.com] - Spider-Man: No Way Home (2021) 1080p WEB-DL", "Spider-Man: No Way Home"},
+		{"www.example.com - A Love Story (2021) 1080p WEB-DL", "www example com - A Love Story"},
+		{"www.1TamilMV.de: A Love Story (2021) 1080p WEB-DL", "www 1TamilMV de: A Love Story"},
+		{"A Love Story - www.5MovieRulz.company (2021) 1080p WEB-DL", "A Love Story - www 5MovieRulz company"},
+	} {
+		check(t, tc.name, expect{title: tc.title, year: 2021})
+	}
+}
+
 func TestParseGolden(t *testing.T) {
 	cases := []struct {
 		name string

@@ -509,6 +509,9 @@ func TestColdPluginShelfReadDoesNotHoldHome(t *testing.T) {
 		if rr := serve(paths[0]); !strings.Contains(rr.Body.String(), "Healthy Movie") {
 			t.Fatalf("Home without plugin rows: %s", rr.Body.String())
 		}
+		// The shared read runs on its own goroutine, which Home does not
+		// wait for; let it reach its pending state before counting.
+		synctest.Wait()
 		if n := reads.Load(); n != 1 {
 			t.Errorf("plugin rows read %d times while pending, want the one shared read", n)
 		}

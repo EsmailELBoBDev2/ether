@@ -18,7 +18,12 @@ import (
 )
 
 const (
-	pluginShelfReadTimeout           = 12 * time.Second
+	// pluginShelfReadHangGuard stops a shared read that never ends, such as
+	// one stuck on a database call. It bounds no request: a Home screen
+	// never waits for an unpublished read, and a request that waits has its
+	// own deadline and cancels the read when it is the last to leave. A
+	// read that reaches it is a fault and is logged as one.
+	pluginShelfReadHangGuard         = 2 * time.Minute
 	pluginShelfFallbackAfter         = 3 * time.Second
 	pluginShelfLastGoodTTL           = time.Minute
 	pluginShelfLastGoodMaxEntries    = 16
@@ -248,7 +253,7 @@ func (s *Server) startPluginShelfRead(ctx context.Context, key string, load func
 		read.waiters++
 		return read, nil
 	}
-	work, cancel := context.WithTimeout(frontend.DetachQueryStats(context.WithoutCancel(ctx)), pluginShelfReadTimeout)
+	work, cancel := context.WithTimeout(frontend.DetachQueryStats(context.WithoutCancel(ctx)), pluginShelfReadHangGuard)
 	read := &pluginShelfRead{done: make(chan struct{}), cancel: cancel, waiters: 1}
 	if s.pluginShelfReads == nil {
 		s.pluginShelfReads = make(map[string]*pluginShelfRead)
@@ -262,7 +267,11 @@ func (s *Server) startPluginShelfRead(ctx context.Context, key string, load func
 			stop := context.AfterFunc(s.ctx, cancel)
 			defer stop()
 		}
+		started := time.Now()
 		load(reqmemo.With(frontend.WithFreshRequestMemo(work)), read)
+		if errors.Is(work.Err(), context.DeadlineExceeded) {
+			s.log.Error("plugin shelf read did not finish", "key", key, "elapsed", time.Since(started).Round(time.Millisecond))
+		}
 
 		s.pluginShelfReadsMu.Lock()
 		if s.pluginShelfReads[key] == read {

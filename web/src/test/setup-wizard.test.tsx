@@ -666,7 +666,9 @@ describe("setup wizard", () => {
     expect(calls(fake, "PUT", "/config").at(-1)?.body).toMatchObject({
       plex: { token: "••••", claimed: true, ownerUsername: "alice" },
     });
-    expect(screen.getByRole("heading", { name: "Where should Ether keep its data?" })).toBeVisible();
+    expect(
+      screen.getByRole("heading", { name: "Where should Ether keep its data?" }),
+    ).toBeVisible();
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
     });

@@ -1,4 +1,10 @@
-import { Alert, AlertDescription, Button, Input, SettingsSection } from "@braedonsaunders/appkit-ui";
+import {
+  Alert,
+  AlertDescription,
+  Button,
+  Input,
+  SettingsSection,
+} from "@braedonsaunders/appkit-ui";
 import { ArrowRight, Database } from "lucide-react";
 import { useState } from "react";
 import {

@@ -758,7 +758,7 @@ export default function Setup() {
   );
   const plexSelected = Boolean(frontends.plex);
   const showLocalOwner = !plexSelected || plexLater;
-  // The database is chosen on a first run only; later, Settings › Database moves it.
+  // The database is chosen on a first run only; later, Maintenance › Database moves it.
   const firstRun = !(app?.boot.setupComplete || cfg?.setupComplete);
   const steps = wizardSteps(plexSelected && !plexLater).filter(
     (item) =>
@@ -1160,7 +1160,7 @@ export default function Setup() {
           setStep(step + 1);
           return;
         }
-        // The same move as Settings › Database. The server answers once the
+        // The same move as Maintenance › Database. The server answers once the
         // switch is queued; the watcher follows it and continues the wizard.
         try {
           const queued = await databaseApi.move(postgresConnectionUrl(databaseConnection));
@@ -1170,7 +1170,12 @@ export default function Setup() {
           if (!current()) return;
           // The reply can be lost as Ether stops to switch; follow the switch.
           if (e instanceof ApiError && (e.status === 0 || e.status === 503))
-            setDatabaseAttempt({ kind: "move", state: "running", stage: "prepare", firstRun: true });
+            setDatabaseAttempt({
+              kind: "move",
+              state: "running",
+              stage: "prepare",
+              firstRun: true,
+            });
           else throw e;
         }
         return;

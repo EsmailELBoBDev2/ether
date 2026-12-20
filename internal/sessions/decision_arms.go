@@ -3,12 +3,13 @@ package sessions
 import (
 	"context"
 	"database/sql"
-	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/frontend"
-	"github.com/braedonsaunders/ether/internal/store"
 	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 const decisionDBTimeout = 5 * time.Second
@@ -16,7 +17,7 @@ const decisionDBTimeout = 5 * time.Second
 // DecisionArms owns per-player decision authorization and, in a cluster, its
 // publication to the peers. db is the cluster's shared database, or nil on a
 // standalone server: there no other process ever reads an arm, so arms live
-// in memory only and a decision writes nothing. The host cancels ctx and
+// in memory only. The host cancels ctx and
 // joins wg before clearing its durable rows on shutdown.
 type DecisionArms struct {
 	ctx                context.Context
@@ -86,7 +87,7 @@ func (s *DecisionArms) Arm(pr DecisionOwner, key core.RatingKey) {
 	s.decisionArms[id] = a
 	s.mu.Unlock()
 	if pr.Probe {
-		// A HEAD writes nothing; Refresh shares a live arm with the peers.
+		// A HEAD skips immediate arm publication. Refresh shares it with peers.
 		return
 	}
 	s.persistDecisionChange(pr, key, false)
@@ -260,9 +261,8 @@ func (s *DecisionArms) writeDecisionArms() {
 						break
 					}
 				}
-				if err == nil {
-					_, err = tx.ExecContext(ctx, `DELETE FROM plex_decision_arms WHERE expires<?`, s.now().UnixMilli())
-				}
+				// All readers check expiry. The session janitors prune
+				// those rows independently of publishing a decision.
 				if err == nil {
 					err = tx.Commit()
 				} else {
@@ -281,7 +281,6 @@ func (s *DecisionArms) writeDecisionArms() {
 }
 
 // The session janitor refreshes live arms and removes expired durable entries.
-// Timeline and read handlers update only memory; SQLite writes stay here.
 func (s *DecisionArms) Refresh(now time.Time) {
 	if s.db == nil {
 		return

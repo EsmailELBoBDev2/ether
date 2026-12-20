@@ -225,24 +225,6 @@ func walLargerThan(ctx context.Context, db *sql.DB, limit int64) (bool, error) {
 	return err == nil && size > limit, err
 }
 
-// walOverBudget also checks active frames: backfilled pages remain in the WAL
-// until readers let it reset. The on-disk allocation may be larger than the
-// current WAL, so it is only a fast precheck.
-func walOverBudget(ctx context.Context, db *sql.DB, limit int64) (bool, int, error) {
-	large, err := walLargerThan(ctx, db, limit)
-	if err != nil || !large {
-		return false, 0, err
-	}
-	state, err := checkpointLargeWAL(ctx, db)
-	if err != nil {
-		return false, 0, err
-	}
-	if state.busy || int64(state.frames)*state.frameBytes > activeWALLimit {
-		return true, state.frames, nil
-	}
-	return int64(state.pending)*state.frameBytes > limit, state.pending, nil
-}
-
 type walProgress struct {
 	frames, pending int
 	frameBytes      int64
@@ -274,7 +256,7 @@ func checkpointLargeWAL(ctx context.Context, db *sql.DB) (walProgress, error) {
 	}
 	state := walProgress{frames: frames, pending: frames - copied, frameBytes: pageSize + 24}
 	if int64(frames)*state.frameBytes > journalSizeLimit && state.pending == 0 {
-		done, err := tryReclaimWAL(ctx, conn, version)
+		done, _, err := tryReclaimWAL(ctx, conn, version)
 		if done || err != nil {
 			return walProgress{}, err
 		}
@@ -286,13 +268,13 @@ func checkpointLargeWAL(ctx context.Context, db *sql.DB) (walProgress, error) {
 // data-version check and TRUNCATE. SQLite's native busy handler stays off:
 // a reader or an external writer wins immediately. PASSIVE did the copying
 // before taking this fence, so it never queues a large copy behind writers.
-func tryReclaimWAL(ctx context.Context, conn *sql.Conn, version int64) (bool, error) {
+func tryReclaimWAL(ctx context.Context, conn *sql.Conn, version int64) (truncated, blocked bool, err error) {
 	gate := connGate(conn)
 	if gate == nil {
-		return false, nil
+		return false, false, nil
 	}
 	if _, err := conn.ExecContext(ctx, `PRAGMA busy_timeout=0`); err != nil {
-		return false, err
+		return false, false, err
 	}
 	defer func() {
 		if _, err := conn.ExecContext(context.WithoutCancel(ctx), `PRAGMA busy_timeout=10000`); err != nil {
@@ -300,7 +282,7 @@ func tryReclaimWAL(ctx context.Context, conn *sql.Conn, version int64) (bool, er
 		}
 	}()
 	if !gate.tryAcquire() {
-		return false, nil
+		return false, false, nil
 	}
 	// This release measures the WAL for held chunk turns (wal_hold.go) but
 	// is not an event for the reclaimer, whose own truncate this may be: a
@@ -308,14 +290,14 @@ func tryReclaimWAL(ctx context.Context, conn *sql.Conn, version int64) (bool, er
 	defer gate.releaseTurn(false)
 	var current int64
 	if err := conn.QueryRowContext(ctx, `PRAGMA data_version`).Scan(&current); err != nil || version != current {
-		return false, err
+		return false, false, err
 	}
 	busy, _, _, err := walCheckpoint(context.WithValue(ctx, checkpointFenceKey{}, gate), conn, "TRUNCATE")
 	if err != nil || busy != 0 {
-		return false, err
+		return false, err == nil && busy != 0, err
 	}
 	gate.truncatedWAL()
-	return true, nil
+	return true, false, nil
 }
 
 // TruncateWAL runs a TRUNCATE checkpoint when the WAL file is larger than

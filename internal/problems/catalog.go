@@ -46,6 +46,7 @@ const (
 	TypeDBSharedFolder       = "system.database_shared_folder"
 	TypeDatabaseMoveWaiting  = "system.database_move_waiting"
 	TypeDiskLow              = "system.disk_low"
+	TypeDatabaseReaderHeld   = "system.database_reader_held"
 	TypeNodeLost             = "cluster.node_lost"
 	TypeDatabase             = "cluster.database"
 	TypeFlowFailed           = "flows.failed"
@@ -321,8 +322,8 @@ func problemSummary(r *record) text {
 
 func quietFor(typ string) time.Duration {
 	switch typ {
-	case TypeDiskLow:
-		return 0 // The detector resolves the row once capacity recovers.
+	case TypeDiskLow, TypeDatabaseReaderHeld:
+		return 0 // The detector resolves the row once the condition clears.
 	case TypePlaybackNeverStarted, TypePlaybackFailed, TypePlaybackSlowStart, TypeProviderSaturated:
 		return 3 * time.Hour
 	case TypeBackupFailed, TypeRecorded:
@@ -615,6 +616,10 @@ var catalog = map[string]spec{
 		summary:     fixed(def("system.database_move_waiting.summary", "Ether is copying your data to PostgreSQL and keeps working on SQLite meanwhile. The database is changing faster than the copy can catch up, so the switch waits until that slows down.")),
 		alreadyDone: []template{def("system.database_move_waiting.done.held", "Paused background work until the switch")},
 		fixes:       []fixSpec{link(def("system.database_move_waiting.fix.progress", "See the move's progress"), "/maintenance/database")},
+	},
+	TypeDatabaseReaderHeld: {severity: Warning,
+		headline: fixed(def("system.database_reader_held.headline", "Something is keeping Ether's database busy")),
+		summary:  fixed(def("system.database_reader_held.summary", "A program is taking a long time to finish reading the database. Library updates will resume when it finishes.")),
 	},
 	TypeDiskLow: {severity: Critical,
 		headline: diskHeadline,

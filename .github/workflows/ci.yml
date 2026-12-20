@@ -978,6 +978,9 @@ jobs:
         run: |
           mkdir -p "$ETHER_ROUTE_SWEEP_PG_STAGING"
           bash scripts/ci/checks.sh run go test ./internal/app -run '^TestBuildRouteSweepPostgresStaging$' -count=1 -timeout 30m -v
+      # One after the other, on the stock server settings users run: each
+      # load creates the schema in one transaction (~6,900 locks), and two
+      # at once overflow the default lock table.
       - name: Load both libraries into PostgreSQL
         if: steps.cache.outputs.cache-hit != 'true'
         env:

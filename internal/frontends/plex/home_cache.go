@@ -69,6 +69,9 @@ type homeBuild struct {
 	outcome     homeOutcome
 	pluginItems bool
 	skipCache   bool
+	// partial is set when an input was still pending (frontend.ReportHomeWorkPending).
+	// The screen is stored and served until that work finishes.
+	partial bool
 }
 
 type homeBuildFunc func(ctx context.Context, r *http.Request) homeBuild
@@ -87,6 +90,7 @@ type homeEntry struct {
 	checks      responseexpiry.Checks
 	usedAt      time.Time
 	outcome     homeOutcome
+	partial     bool
 	generation  uint64
 	pluginItems bool
 	impressions []homeImpression
@@ -183,9 +187,12 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 				e.smallHost = smallHost
 			}
 			stale := e.soft != soft || age >= homeRefreshAfter
-			body, gz, offset, total := e.body, e.gz, e.offset, e.total
+			body, gz, offset, total, partial := e.body, e.gz, e.offset, e.total, e.partial
 			impressions, warm, section := e.impressions, e.warm, e.section
 			c.mu.Unlock()
+			if partial {
+				writeHomePartialHeaders(w)
+			}
 			if head {
 				s.writeBody(w, r, http.StatusOK, body, gz, offset, total)
 				return
@@ -225,9 +232,8 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 		return
 	}
 	publishHomePartial(r, e.body)
-	if b.skipCache || b.outcome == homeFailed {
-		w.Header().Set("X-Ether-Home-Partial", "1")
-		w.Header().Set("Cache-Control", "no-store")
+	if b.skipCache || b.partial || b.outcome == homeFailed {
+		writeHomePartialHeaders(w)
 	}
 	s.collectHomeEntryFacts(r, b, e)
 	// Publish before the response can reach another device and before browse
@@ -240,6 +246,13 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	s.warmKey(ctx, pr, e.warm)
 }
 
+// writeHomePartialHeaders tells the client not to keep a screen that lacks
+// rows still being prepared.
+func writeHomePartialHeaders(w http.ResponseWriter) {
+	w.Header().Set("X-Ether-Home-Partial", "1")
+	w.Header().Set("Cache-Control", "no-store")
+}
+
 // prepareHomeEntry encodes and stamps a screen for either publication path.
 func (s *Server) prepareHomeEntry(r *http.Request, b homeBuild, e homeEntry) (*homeEntry, error) {
 	body, err := s.encodeResponse(r, b.mc)
@@ -250,7 +263,7 @@ func (s *Server) prepareHomeEntry(r *http.Request, b homeBuild, e homeEntry) (*h
 	e.offset, e.total = b.mc.Offset, b.mc.TotalSize
 	e.builtAt = time.Now()
 	e.usedAt = e.builtAt
-	e.outcome, e.pluginItems, e.section = b.outcome, b.pluginItems, b.section
+	e.outcome, e.pluginItems, e.section, e.partial = b.outcome, b.pluginItems, b.section, b.partial
 	if e.outcome == homeComplete && len(b.mc.Hub) == 0 {
 		e.outcome = homeEmpty
 	}
@@ -317,7 +330,13 @@ func (s *Server) buildHomeScreen(r *http.Request, build homeBuildFunc) homeBuild
 	ctx = context.WithValue(ctx, homePluginReadKey{}, &read)
 	ctx = frontend.WithFullHomeWorkPending(reqmemo.WithPageSnapshot(ctx), func() { pending.Store(true) })
 	b := build(ctx, r.WithContext(ctx))
-	b.skipCache = b.skipCache || pending.Load()
+	if pending.Load() {
+		// Stored like any screen, under a check that holds until pending
+		// work finishes (responseexpiry, core.HomeWorkSettled). Rebuilding
+		// before then would read the same unfinished inputs again.
+		b.partial = true
+		responseexpiry.From(ctx).MarkPartial()
+	}
 	b.pluginItems = read.Load()
 	if b.err != nil {
 		return b
@@ -338,9 +357,8 @@ func (s *Server) writeHomeBuild(w http.ResponseWriter, r *http.Request, b homeBu
 		writePluginShelfError(w, b.err)
 		return
 	}
-	if b.skipCache || b.outcome == homeFailed {
-		w.Header().Set("X-Ether-Home-Partial", "1")
-		w.Header().Set("Cache-Control", "no-store")
+	if b.skipCache || b.partial || b.outcome == homeFailed {
+		writeHomePartialHeaders(w)
 	}
 	pr := FromContext(r.Context())
 	s.write(w, r, b.mc)

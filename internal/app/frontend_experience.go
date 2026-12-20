@@ -1865,6 +1865,14 @@ type rowCacheSlot struct {
 	rows  []frontend.Row
 	ready bool
 	busy  bool
+	// pending rows lack what deferred work had not produced. They stay
+	// fresh until some of that work settles, which advances epoch.
+	pending bool
+	epoch   uint64
+}
+
+func (slot rowCacheSlot) current() bool {
+	return !slot.pending || slot.epoch == core.HomeWorkEpoch()
 }
 
 const homeRowCacheTTL = 15 * time.Second
@@ -1971,14 +1979,20 @@ func (s *surfaceExperience) readRows(ctx context.Context, req frontend.RowReques
 
 	s.rowMu.Lock()
 	slot := s.rowCache[key]
-	fresh := slot.ready && slot.gen == gen && time.Since(slot.at) < homeRowCacheTTL
+	fresh := slot.ready && slot.gen == gen && time.Since(slot.at) < homeRowCacheTTL && slot.current()
 	if fresh || (slot.ready && slot.gen == gen && slot.busy) {
 		rows := cloneHomeRows(slot.rows)
 		s.rowMu.Unlock()
+		if slot.pending {
+			frontend.ReportHomeWorkPending(ctx)
+		}
 		return rows, nil
 	}
 	stale := slot.ready && slot.gen == gen
 	if stale {
+		if slot.pending {
+			frontend.ReportHomeWorkPending(ctx)
+		}
 		slot.busy = true
 		s.rowCache[key] = slot
 		rows := cloneHomeRows(slot.rows)
@@ -1995,6 +2009,7 @@ func (s *surfaceExperience) readRows(ctx context.Context, req frontend.RowReques
 		return rows, nil
 	}
 	s.rowMu.Unlock()
+	epoch := core.HomeWorkEpoch()
 	var pending atomic.Bool
 	observed := frontend.WithFullHomeWorkPending(ctx, func() {
 		pending.Store(true)
@@ -2009,8 +2024,10 @@ func (s *surfaceExperience) readRows(ctx context.Context, req frontend.RowReques
 	}
 	// A model can finish while a cold snapshot uses the previous model.
 	// Serve this policy-checked response and let the next read use the new model.
-	if !pending.Load() && s.rowRecommendationRevision(req) == gen.recommendations {
-		s.storeRows(key, viewerID, gen, rows)
+	// Rows that lack only deferred work are kept until that work settles;
+	// loading them again before then reads the same unfinished inputs.
+	if s.rowRecommendationRevision(req) == gen.recommendations {
+		s.storeRows(key, viewerID, gen, rows, pending.Load(), epoch)
 	}
 	return rows, nil
 }
@@ -2063,19 +2080,20 @@ func (s *surfaceExperience) refreshRows(parent context.Context, key string, gen 
 	if s.rowRecommendationRevision(req) != gen.recommendations {
 		return
 	}
+	epoch := core.HomeWorkEpoch()
 	var pending atomic.Bool
 	rows, err := s.loadRows(frontend.WithFullHomeWorkPending(ctx, func() { pending.Store(true) }), req, issue)
-	if err != nil || pending.Load() || s.checkRowCacheRevision(ctx, req, gen) != nil {
+	if err != nil || s.checkRowCacheRevision(ctx, req, gen) != nil {
 		return
 	}
 	var viewerID int64
 	if req.Viewer != nil {
 		viewerID = req.Viewer.ID
 	}
-	s.storeRows(key, viewerID, gen, rows)
+	s.storeRows(key, viewerID, gen, rows, pending.Load(), epoch)
 }
 
-func (s *surfaceExperience) storeRows(key string, viewerID int64, gen rowCacheRevision, rows []frontend.Row) {
+func (s *surfaceExperience) storeRows(key string, viewerID int64, gen rowCacheRevision, rows []frontend.Row, pending bool, epoch uint64) {
 	s.rowMu.Lock()
 	defer s.rowMu.Unlock()
 	if s.rowWatchMarks[viewerID] != gen.watchMark {
@@ -2084,7 +2102,7 @@ func (s *surfaceExperience) storeRows(key string, viewerID int64, gen rowCacheRe
 	if s.rowCache == nil {
 		s.rowCache = map[string]rowCacheSlot{}
 	}
-	s.rowCache[key] = rowCacheSlot{gen: gen, at: time.Now(), rows: cloneHomeRows(rows), ready: true}
+	s.rowCache[key] = rowCacheSlot{gen: gen, at: time.Now(), rows: cloneHomeRows(rows), ready: true, pending: pending, epoch: epoch}
 }
 
 func (s *surfaceExperience) rowCacheKey(req frontend.RowRequest) (string, uint64) {

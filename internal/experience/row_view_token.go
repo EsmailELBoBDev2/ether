@@ -48,7 +48,9 @@ func (s *RowViewService) rowTokenMAC(data []byte, req frontend.RowViewRequest) [
 	return mac.Sum(nil)
 }
 
-func (s *RowViewService) newVelaVisit(req frontend.RowViewRequest, scope string, candidates []rowViewCandidate, complete bool) ([]frontend.RowView, error) {
+// newVelaVisit signs a visit. pending marks a visit built while deferred
+// work was unfinished; it is reused until that work settles (epoch).
+func (s *RowViewService) newVelaVisit(req frontend.RowViewRequest, scope string, candidates []rowViewCandidate, pending bool, epoch uint64) ([]frontend.RowView, error) {
 	now := s.o.Now()
 	expires := now.Add(s.o.TTL).UnixMilli()
 	manifestExpiry := expires
@@ -90,8 +92,8 @@ func (s *RowViewService) newVelaVisit(req frontend.RowViewRequest, scope string,
 		manifestExpiry = min(manifestExpiry, row.expires)
 		views = append(views, frontend.RowView{ExpiresAt: time.UnixMilli(row.expires), ID: row.ref.Snapshot, Key: snap.Row.ID, Title: snap.Row.Title, Kind: snap.Row.Kind, Purpose: snap.Row.Purpose, Layout: snap.Row.Layout, Rank: snap.Row.Rank})
 	}
-	if complete && len(views) > 0 {
-		s.velaManifests.Add(scope, velaVisitManifest{views, manifestExpiry})
+	if len(views) > 0 {
+		s.velaManifests.Add(scope, velaVisitManifest{views, manifestExpiry, pending, epoch})
 	} else {
 		s.velaManifests.Remove(scope)
 	}
@@ -101,22 +103,27 @@ func (s *RowViewService) newVelaVisit(req frontend.RowViewRequest, scope string,
 type velaVisitManifest struct {
 	views   []frontend.RowView
 	expires int64
+	pending bool
+	epoch   uint64
 }
 
-func (s *RowViewService) cachedVelaVisit(scope string) []frontend.RowView {
+// cachedVelaVisit returns the visit for scope and whether it was built while
+// deferred work was unfinished.
+func (s *RowViewService) cachedVelaVisit(scope string) ([]frontend.RowView, bool) {
 	s.visitMu.Lock()
 	defer s.visitMu.Unlock()
 	if s.velaManifests != nil {
-		if entry, ok := s.velaManifests.Get(scope); ok && entry.expires > s.o.Now().UnixMilli() {
+		if entry, ok := s.velaManifests.Get(scope); ok && entry.expires > s.o.Now().UnixMilli() &&
+			(!entry.pending || entry.epoch == frontend.HomeWorkEpoch()) {
 			for _, view := range entry.views {
 				if !s.velaRows.Contains(view.ID) {
-					return nil
+					return nil, false
 				}
 			}
-			return entry.views
+			return entry.views, entry.pending
 		}
 	}
-	return nil
+	return nil, false
 }
 
 func (s *RowViewService) cachedVelaRow(id string) (storedVisit, bool) {

@@ -78,6 +78,8 @@ type appAvailabilityCache struct {
 // that was waiting on a guide is checked again on its next read.
 func (s *Service) noteGuideWarmed() {
 	s.appAvailability.guidesWarmed.Add(1)
+	// Home built while this guide was warming reported it as pending.
+	core.HomeWorkSettled()
 }
 
 // AppAvailability uses the same channel selection as the guide. A bounded
@@ -285,8 +287,17 @@ func (s *Service) updateAppAvailability(key appAudience, entry *appAvailabilityE
 	// under a request that is still building Home.
 	partial := homePartial.Load() || livePartial.Load()
 	cache := &s.appAvailability
+	// Home built before this check reported it as pending work. Once the
+	// result is published, that Home can be built from it.
+	var settled bool
+	defer func() {
+		if settled {
+			core.HomeWorkSettled()
+		}
+	}()
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
+	settled = entry.guideWait || entry.checked.IsZero()
 	entry.check = nil
 	check.err = err
 	defer close(check.done)

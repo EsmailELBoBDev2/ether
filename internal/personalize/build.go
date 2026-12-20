@@ -316,10 +316,16 @@ FROM personalize_plays WHERE user_id = ?`, userID, userID, userID).Scan(&watchRe
 		return nil, err
 	}
 	e.mu.Lock()
+	installed := false
 	if old := e.models[userID]; old == nil || old.version < m.version {
 		e.models[userID] = m
+		installed = true
 	}
 	e.mu.Unlock()
+	if installed {
+		// Home built without this model reported it as pending.
+		core.HomeWorkSettled()
+	}
 	e.log.Debug("personalize: model built", "user", userID, "rows", len(m.rows), "took", m.took,
 		"confidence", fmt.Sprintf("%.2f", m.taste.Confidence))
 	// Warm the shared ranking statistics before the build finishes. Publish

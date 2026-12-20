@@ -158,6 +158,10 @@ func (e *Engine) scopedLibraryPool(ctx context.Context, id core.LibraryID, media
 	}
 	if pool != nil {
 		p.cache.Add(key, pool)
+		if current == nil {
+			// Published elsewhere or before this process started.
+			core.HomeWorkSettled()
+		}
 	} else if err == nil {
 		p.cache.Remove(key)
 	}
@@ -263,6 +267,8 @@ func (e *Engine) finishLibraryPool(ctx context.Context, key libraryPoolKey, rev 
 	p.mu.Lock()
 	p.cache.Add(key, pool)
 	p.mu.Unlock()
+	// Library rows built without this pool reported it as pending.
+	core.HomeWorkSettled()
 	return true
 }
 

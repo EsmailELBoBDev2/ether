@@ -317,10 +317,19 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 			refreshRows = retryBootstrap(buildErr)
 		}
 		until, checks := expiry.Until(), expiry.DeliveryChecks()
-		lease.partial = lease.partial || pendingWork.Load() || expiry.Partial()
+		// A row dropped on an error is not retained. A visit that lacks only
+		// what deferred work has not produced is kept until some of that work
+		// settles (core.HomeWorkSettled): building it again before then reads
+		// the same unfinished inputs.
+		dropped := lease.partial
+		lease.partial = dropped || pendingWork.Load() || expiry.Partial()
 		if buildErr == nil && temporalCacheable && (!responseexpiry.Valid(until, i.host.BrowseClock()) || !checks.Valid(finalCtx)) {
 			buildErr = frontend.ErrRowViewStale
 			refreshRows = true
+		}
+		if lease.partial && !dropped {
+			expiry.MarkPartial()
+			checks = expiry.Checks()
 		}
 		if pending != nil {
 			i.bootstrapMu.Lock()
@@ -330,7 +339,7 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 					total += old.bytes()
 				}
 			}
-			if buildErr == nil && temporalCacheable && !lease.partial && !revisionMoved && total <= bootstrapBytes {
+			if buildErr == nil && temporalCacheable && !dropped && !revisionMoved && total <= bootstrapBytes {
 				pending.payload = payload
 				pending.expires = lease.expires
 				pending.until = until
@@ -369,7 +378,7 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		varyLanguage(w)
-		// A partial visit is never retained above, but it still carries its
+		// A visit with a dropped row is never retained above, but it still carries its
 		// content ETag. The tag hashes the exact payload, so a 304 only
 		// confirms bytes the client already holds, and a viewer change such as
 		// a new avatar still changes it. Preference changes also invalidate

@@ -238,7 +238,10 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 	manifestScope := hex.EncodeToString(scopeHash[:])
 	tokenVisit := s.useVelaRowTokens(req.Protocol)
 	if tokenVisit && !req.Refresh {
-		if views := s.cachedVelaVisit(manifestScope); views != nil {
+		if views, pending := s.cachedVelaVisit(manifestScope); views != nil {
+			if pending {
+				frontend.ReportHomeWorkPending(ctx)
+			}
 			return views, nil
 		}
 	}
@@ -254,6 +257,7 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 		// or policy revision; replace it instead of rejecting a fresh visit.
 		req.Refresh = errors.Is(err, ErrRowViewStale)
 	}
+	epoch := frontend.HomeWorkEpoch()
 	var homePending atomic.Bool
 	buildCtx := frontend.WithHomeWorkPending(ctx, func() {
 		homePending.Store(true)
@@ -370,7 +374,7 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 		})
 	}
 	if tokenVisit {
-		return s.newVelaVisit(req, manifestScope, candidates, !homePending.Load())
+		return s.newVelaVisit(req, manifestScope, candidates, homePending.Load(), epoch)
 	}
 	// UUIDs have no embedded visit data. Clustered clients can use a new
 	// UUID on another node immediately, so publish shared visits before reply.

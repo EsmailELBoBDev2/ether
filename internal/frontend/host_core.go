@@ -522,8 +522,18 @@ func WithHomeWorkPending(ctx context.Context, pending func()) context.Context {
 	return core.WithHomeWorkPending(ctx, pending)
 }
 
-// ReportHomeWorkPending marks the home page being built as incomplete, so it
-// is served uncached and rebuilt rather than stored.
+// HomeWorkEpoch identifies the deferred work finished so far (see
+// core.HomeWorkEpoch). A page built while an input was pending stays valid
+// while it is current.
+func HomeWorkEpoch() uint64 { return core.HomeWorkEpoch() }
+
+// HomeWorkSettled records that deferred work a home page may have reported
+// as pending has finished (core.HomeWorkSettled).
+func HomeWorkSettled() { core.HomeWorkSettled() }
+
+// ReportHomeWorkPending marks the home page being built as incomplete. A
+// cache keeps such a page only while HomeWorkEpoch is the one it was built
+// under, and rebuilds it once pending work finishes.
 func ReportHomeWorkPending(ctx context.Context) {
 	core.ReportHomeWorkPending(ctx)
 }

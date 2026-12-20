@@ -280,3 +280,19 @@ func ReportHomeWorkPending(ctx context.Context) {
 		pending()
 	}
 }
+
+// homeWorkEpoch counts completions of deferred work that a home page can
+// have reported as pending: a step of a background upgrade, a published
+// recommendation model, a compiled Live TV guide, a published plugin kind.
+var homeWorkEpoch atomic.Uint64
+
+// HomeWorkEpoch identifies the deferred work finished so far. A home page
+// built while some of its inputs were pending stays valid for as long as
+// the epoch it was built under is current: nothing it waited for has
+// finished, so rebuilding it would produce the same page.
+func HomeWorkEpoch() uint64 { return homeWorkEpoch.Load() }
+
+// HomeWorkSettled records that deferred work a home page may wait for has
+// finished. Pages built while it was pending are rebuilt on their next
+// request. Call it after the result is visible to readers.
+func HomeWorkSettled() { homeWorkEpoch.Add(1) }

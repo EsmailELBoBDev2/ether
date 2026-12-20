@@ -106,6 +106,10 @@ type personalIdentitySlot struct {
 	at      time.Time
 	gen     personalHomeStamp
 	shelves []personalShelf
+	// pending marks a load that ended while deferred work was unfinished.
+	// It holds no shelves and stands until that work settles (epoch).
+	pending bool
+	epoch   uint64
 }
 
 type personalCredit struct {
@@ -123,6 +127,9 @@ type personalIdentityCache struct {
 	saved        map[string][]personalShelf
 	loaded       map[string]personalIdentitySlot
 	inflight     map[string]chan struct{}
+	// abandoned marks loads a reader stopped waiting for and answered
+	// without; their completion is a settle event for that answer.
+	abandoned map[string]bool
 	pending      []personalCredit
 	issueTimer   *time.Timer
 	creditsReady chan struct{}
@@ -194,7 +201,7 @@ func (i *instance) personalShelvesWithWait(r *http.Request, v *frontend.Viewer, 
 	saved := i.personal.saved[personalSavedKey(string(i.protocol), v.ID, cfg)]
 	fresh := ok && time.Since(slot.at) < personalIdentityTTL && slot.gen == gen
 	var done <-chan struct{}
-	if !fresh {
+	if !fresh && !i.personalLoadPendingLocked(key, gen) {
 		done = i.fillPersonalShelvesLocked(key, gen, cfg, v, dev)
 	}
 	i.personal.mu.Unlock()
@@ -220,6 +227,13 @@ func (i *instance) personalShelvesWithWait(r *http.Request, v *frontend.Viewer, 
 		return cloneShelves(saved)
 	}
 	return nil
+}
+
+// personalLoadPendingLocked reports whether the last load for key ended
+// with deferred work unfinished and none of that work has settled since.
+func (i *instance) personalLoadPendingLocked(key string, gen personalHomeStamp) bool {
+	slot, ok := i.personal.loaded[key]
+	return ok && slot.pending && slot.gen == gen && slot.epoch == frontend.HomeWorkEpoch() && time.Since(slot.at) < personalIdentityTTL
 }
 
 // fillPersonalShelvesLocked joins or registers a load while the caller still
@@ -256,12 +270,29 @@ func (i *instance) fillPersonalShelvesLocked(key string, gen personalHomeStamp, 
 		loaded := func() []personalShelf {
 			defer finishBuild()
 			var pending atomic.Bool
+			epoch := frontend.HomeWorkEpoch()
 			shelves := i.loadPersonalShelves(frontend.WithFullHomeWorkPending(ctx, func() { pending.Store(true) }), &viewer, dev)
-			if ctx.Err() != nil || pending.Load() || i.policyGeneration(ctx) != gen.policy {
+			if ctx.Err() != nil || i.policyGeneration(ctx) != gen.policy {
+				return nil
+			}
+			if pending.Load() {
+				// Clients keep the folder list, so an incomplete load is not
+				// shown. Remember that it was incomplete: loading again before
+				// the pending work settles reads the same unfinished inputs.
+				i.personal.mu.Lock()
+				if i.personal.loaded == nil {
+					i.personal.loaded = map[string]personalIdentitySlot{}
+				}
+				i.personal.loaded[key] = personalIdentitySlot{at: time.Now(), gen: gen, pending: true, epoch: epoch}
+				i.personal.mu.Unlock()
 				return nil
 			}
 			return shelves
 		}()
+		i.personal.mu.Lock()
+		abandoned := i.personal.abandoned[key]
+		delete(i.personal.abandoned, key)
+		i.personal.mu.Unlock()
 		if loaded == nil {
 			return
 		}
@@ -269,6 +300,9 @@ func (i *instance) fillPersonalShelvesLocked(key string, gen personalHomeStamp, 
 		// Publish both in-memory caches before releasing waiters. The disk
 		// copy can follow independently.
 		finished()
+		if abandoned {
+			frontend.HomeWorkSettled()
+		}
 		if save != nil {
 			i.savePersonalIdentitiesAfterPlays(parent, save)
 		}
@@ -808,7 +842,13 @@ func (i *instance) loadedPersonalShelvesWithin(ctx context.Context, v *frontend.
 	key := personalCacheKey(string(i.protocol), v, dev, cfg)
 	gen := i.personalHomeGeneration(ctx, v.ID)
 	i.personal.mu.Lock()
+	if i.personalLoadPendingLocked(key, gen) {
+		i.personal.mu.Unlock()
+		frontend.ReportHomeWorkPending(ctx)
+		return nil
+	}
 	slot, ok := i.personal.loaded[key]
+	ok = ok && !slot.pending
 	if ok && slot.gen == gen && time.Since(slot.at) < personalIdentityTTL {
 		i.personal.mu.Unlock()
 		return cloneLoaded(slot.shelves)
@@ -828,10 +868,18 @@ func (i *instance) loadedPersonalShelvesWithin(ctx context.Context, v *frontend.
 		i.personal.mu.Lock()
 		slot = i.personal.loaded[key]
 		i.personal.mu.Unlock()
-		if !slot.at.IsZero() && slot.gen == gen && i.policyGeneration(ctx) == gen.policy {
+		if !slot.at.IsZero() && !slot.pending && slot.gen == gen && i.policyGeneration(ctx) == gen.policy {
 			return cloneLoaded(slot.shelves)
 		}
 	case <-waitCtx.Done():
+		i.personal.mu.Lock()
+		if i.personal.inflight[key] == done {
+			if i.personal.abandoned == nil {
+				i.personal.abandoned = map[string]bool{}
+			}
+			i.personal.abandoned[key] = true
+		}
+		i.personal.mu.Unlock()
 	}
 	frontend.ReportHomeWorkPending(ctx)
 	return nil

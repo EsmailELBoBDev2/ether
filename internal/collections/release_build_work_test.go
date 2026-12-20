@@ -142,6 +142,16 @@ func TestCollectionRebuildReleaseWorkGrowsWithMembers(t *testing.T) {
 		if !projected.Valid || projected != source || projected.Int64 != 1_000_000+int64(n) {
 			t.Fatalf("%d members: projection holds %v, source %v, want %d", n, projected, source, 1_000_000+n)
 		}
+		// The same rebuild maintains the library scopes. A missing scope
+		// refresh would save work but leave the previous members visible.
+		var movie, show, aired sql.NullInt64
+		if err := db.QueryRowContext(ctx, `SELECT movie_at,show_at,aired_show_at
+			FROM collections_scope_projection WHERE id=?`, row.id).Scan(&movie, &show, &aired); err != nil {
+			t.Fatal(err)
+		}
+		if movie != projected || show.Valid || aired.Valid {
+			t.Fatalf("%d members: scope movie=%v show=%v aired=%v, want only movie=%v", n, movie, show, aired, projected)
+		}
 		return spent
 	}
 	smallWork, middleWork, largeWork := rebuild(small), rebuild(middle), rebuild(large)

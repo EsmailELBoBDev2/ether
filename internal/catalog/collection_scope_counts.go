@@ -37,13 +37,34 @@ const (
 	// library whose date fallback admits only series that have aired
 	// (catalog_show_aired), and the indexes that list the collections whose
 	// membership witness can fail (collectionScopeExceptions).
-	collectionScopeAiredVersion = 5
+	collectionScopeAiredVersion  = 5
+	collectionScopeLookupVersion = 6
 )
 
-func collectionScopeAt(typ string) string {
+// PostgreSQL can choose a browse index filtered by type and visibility,
+// then scan it from the start for every member until the title key matches.
+// Look up the unique key before testing eligibility, including during the
+// initial backfill. SQLite keeps its ordinary primary-key join.
+func collectionScopeSource(pg, aired bool) string {
+	join := "JOIN catalog_titles t ON t.key=cm.key"
+	if pg {
+		join = `JOIN LATERAL (
+   SELECT key,type,browsable,adult,release_known,released_ts
+   FROM catalog_titles WHERE key=cm.key LIMIT 1
+  ) t ON true`
+	}
+	columns := collectionScopeAt("movie", join) + " AS movie_at," + collectionScopeAt("show", join) + " AS show_at"
+	if aired {
+		columns += ",\n " + collectionScopeAiredAt(join) + " AS aired_show_at"
+	}
+	return "VIEW collections_scope_source AS\n SELECT p.id,p.owner_user_id,p.browse_type," + columns +
+		"\n FROM collections_release_projection p;\n"
+}
+
+func collectionScopeAt(typ, join string) string {
 	return `CASE WHEN p.release_at IS NULL THEN NULL ELSE (
   SELECT CASE WHEN MIN(t.released_ts) IS NULL THEN NULL WHEN MIN(t.released_ts)>p.release_at THEN MIN(t.released_ts) ELSE p.release_at END
-  FROM collections_members cm JOIN catalog_titles t ON t.key=cm.key
+  FROM collections_members cm ` + join + `
   WHERE cm.spec_id=p.id AND cm.shared=1 AND t.type='` + typ + `' AND t.browsable=1 AND t.adult=0 AND t.release_known=1
  ) END`
 }
@@ -52,29 +73,28 @@ func collectionScopeAt(typ string) string {
 // library that admits only aired series: the later of its release
 // projection instant and the earliest instant one of its shared tally
 // series has both released and aired.
-const collectionScopeAiredAt = `CASE WHEN p.release_at IS NULL THEN NULL ELSE (
+func collectionScopeAiredAt(join string) string {
+	return `CASE WHEN p.release_at IS NULL THEN NULL ELSE (
   SELECT CASE WHEN MIN(CASE WHEN a.aired_at>t.released_ts THEN a.aired_at ELSE t.released_ts END) IS NULL THEN NULL
    WHEN MIN(CASE WHEN a.aired_at>t.released_ts THEN a.aired_at ELSE t.released_ts END)>p.release_at
    THEN MIN(CASE WHEN a.aired_at>t.released_ts THEN a.aired_at ELSE t.released_ts END) ELSE p.release_at END
-  FROM collections_members cm JOIN catalog_titles t ON t.key=cm.key JOIN catalog_show_aired a ON a.key=t.key
+  FROM collections_members cm ` + join + ` JOIN catalog_show_aired a ON a.key=t.key
   WHERE cm.spec_id=p.id AND cm.shared=1 AND t.type='show' AND t.browsable=1 AND t.adult=0 AND t.release_known=1 AND a.aired_at IS NOT NULL
  ) END`
+}
 
-var collectionScopeSchema = `
+const collectionScopeSchema = `
 CREATE TABLE collections_scope_projection(id BIGINT PRIMARY KEY,owner_user_id BIGINT NOT NULL,browse_type TEXT NOT NULL,movie_at BIGINT,show_at BIGINT);
 CREATE INDEX collections_scope_projection_movie ON collections_scope_projection(owner_user_id,browse_type,movie_at) WHERE movie_at IS NOT NULL;
 CREATE INDEX collections_scope_projection_show ON collections_scope_projection(owner_user_id,browse_type,show_at) WHERE show_at IS NOT NULL;
 CREATE TABLE collections_scope_totals(owner_user_id BIGINT NOT NULL,browse_type TEXT NOT NULL,member_type TEXT NOT NULL,n BIGINT NOT NULL,
  PRIMARY KEY(owner_user_id,browse_type,member_type));
-CREATE VIEW collections_scope_source AS
- SELECT p.id,p.owner_user_id,p.browse_type,` + collectionScopeAt("movie") + ` AS movie_at,` + collectionScopeAt("show") + ` AS show_at
- FROM collections_release_projection p;
 `
 
 // collectionScopeAiredSchema upgrades version 2's projection. The NULL
 // indexes list the collections no member admits, which the exception
 // listing reads with those whose instant is still to come.
-var collectionScopeAiredSchema = `
+const collectionScopeAiredSchema = `
 ALTER TABLE collections_scope_projection ADD COLUMN aired_show_at BIGINT;
 CREATE INDEX collections_scope_projection_aired ON collections_scope_projection(owner_user_id,browse_type,aired_show_at) WHERE aired_show_at IS NOT NULL;
 CREATE INDEX collections_scope_projection_movie_none ON collections_scope_projection(owner_user_id,browse_type) WHERE movie_at IS NULL;
@@ -83,10 +103,6 @@ CREATE INDEX collections_scope_projection_aired_none ON collections_scope_projec
 CREATE INDEX collections_release_projection_none ON collections_release_projection(owner_user_id,browse_type) WHERE release_at IS NULL;
 CREATE INDEX collections_specs_exception ON collections_specs(owner_user_id) WHERE browse_mode<>1 OR last_built_at=0 OR build_hash='';
 DROP VIEW collections_scope_source;
-CREATE VIEW collections_scope_source AS
- SELECT p.id,p.owner_user_id,p.browse_type,` + collectionScopeAt("movie") + ` AS movie_at,` + collectionScopeAt("show") + ` AS show_at,
- ` + collectionScopeAiredAt + ` AS aired_show_at
- FROM collections_release_projection p;
 `
 
 // collectionScopeRefresh recomputes the scope rows of the collections that
@@ -287,19 +303,25 @@ func registerCollectionScope() {
 	store.Register(collectionScopeComponent, collectionScopeVersion, "")
 	store.Register(collectionScopeComponent, collectionScopeAiredVersion, "")
 	store.RegisterAfterVersion(collectionScopeComponent, collectionScopeAiredVersion, showAiredComponent, showAiredVersion)
+	// Install the keyed view on databases that already completed version 5.
+	// Its output is unchanged, so existing projection rows remain valid.
+	store.Register(collectionScopeComponent, collectionScopeLookupVersion, "SELECT 1;")
+	store.RegisterDialect(collectionScopeComponent, collectionScopeLookupVersion, store.Postgres, "CREATE OR REPLACE "+collectionScopeSource(true, true))
+	store.RegisterAfterVersion(collectionScopeComponent, collectionScopeLookupVersion, showAiredComponent, showAiredVersion)
 	chunk := func(pg, aired bool) func(context.Context, *sql.Tx, string) (string, bool, error) {
 		return func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
 			if cursor == "" {
-				var ddl string
-				switch {
-				case aired && pg:
-					ddl = collectionScopeAiredSchema + collectionScopeAiredTriggersPostgres()
-				case aired:
-					ddl = collectionScopeAiredSchema + collectionScopeTriggersSQLite(true)
-				case pg:
-					ddl = collectionScopeSchema + collectionScopeTriggersPostgres()
-				default:
-					ddl = collectionScopeSchema + collectionScopeTriggersSQLite(false)
+				ddl := collectionScopeSchema
+				if aired {
+					ddl = collectionScopeAiredSchema
+				}
+				ddl += "CREATE " + collectionScopeSource(pg, aired)
+				if !pg {
+					ddl += collectionScopeTriggersSQLite(aired)
+				} else if aired {
+					ddl += collectionScopeAiredTriggersPostgres()
+				} else {
+					ddl += collectionScopeTriggersPostgres()
 				}
 				_, err := tx.ExecContext(ctx, ddl)
 				return "0", false, err

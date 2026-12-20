@@ -8,6 +8,8 @@ import (
 
 // VisitCollectionMemberPages reads the same ordered members and total as Items,
 // sharing membership, release validation and title hydration across collections.
+// Members carry what visibility needs (ServeTitles: scalar columns and text
+// facets), not credits.
 // The visitor returns the collections that still need another page; the
 // first page holds size members and each later page twice the one before.
 func (s *Service) VisitCollectionMemberPages(ctx context.Context, user *core.User, keys []core.RatingKey, size int, visit func(map[core.RatingKey]core.Page) ([]core.RatingKey, error)) error {
@@ -97,7 +99,9 @@ func (s *Service) VisitCollectionMemberPages(ctx context.Context, user *core.Use
 		var hydrated [2]map[core.RatingKey]core.Title
 		for group, pages := range pageKeys {
 			keys := uniqueMemberKeys(pages)
-			titles, err := s.memberTitles(ctx, keys, group == 1)
+			// Pages answer visibility probes: policy reads scalar columns
+			// and text facets, never credits (serveMemberTitles).
+			titles, err := s.serveMemberTitles(ctx, keys, group == 1)
 			if err != nil {
 				return err
 			}

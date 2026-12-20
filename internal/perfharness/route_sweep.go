@@ -122,7 +122,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal, restricted View
 	}
 	r.SetMatrixRoutes(matching)
 	clients := MatrixClients(true, false)
-	primary := map[string]string{"plex": "plex-appletv", "jellyfin": "infuse-jellyfin", "emby": "emby-sdk", "vela": "vela", "console": "console"}
+	primary := map[string]string{"plex": "plex-appletv", "jellyfin": "infuse-jellyfin", "emby": "emby-sdk", "vela": "vela", "console": "console", "stremio": "stremio"}
 	corpus, err := sweepCorpora(profileDir, clients)
 	if err != nil {
 		return nil, err
@@ -247,9 +247,10 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal, restricted View
 	}
 	if restricted.ID != 0 {
 		// A restricted viewer's Home runs policy checks the owner's never
-		// does. Replay every Home request as that viewer too.
+		// does. Replay every Home request, and every read of a surface that
+		// is all per-viewer catalogue, as that viewer too.
 		for _, request := range slices.Clone(requests) {
-			if request.skip == "" && sweepHomeRequest(request) {
+			if request.skip == "" && sweepRestrictedRequest(request) {
 				request.variant, request.restricted = true, true
 				requests = append(requests, request)
 			}
@@ -806,7 +807,9 @@ func sweepRegistrationMatches(key MatrixRouteKey, registration string) bool {
 		if root, ok := strings.CutSuffix(pattern, "/{$}"); ok && root == key.Pattern {
 			pattern = root
 		}
-	case "jellyfin", "emby":
+	case "jellyfin", "emby", "stremio":
+		// Mounted under the surface's prefix; the handler records its own
+		// pattern without it.
 		pattern = "/" + key.Surface + pattern
 	}
 	return pattern == key.Pattern && (method == key.Method || method == "*" ||

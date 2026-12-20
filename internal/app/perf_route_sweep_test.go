@@ -339,7 +339,7 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 	runner.SetRequestTime(perfGateNow())
 	runner.SetTimeout(routeSweepHangTimeout)
 	surfaces := map[string]bool{
-		"plex": true, "jellyfin": true, "emby": true, "vela": true, "console": true,
+		"plex": true, "jellyfin": true, "emby": true, "vela": true, "console": true, "stremio": true,
 	}
 	inventory := perfMatrixInventory(t, initial, surfaces, nil, true)
 	checkReplicaRoutes := func(a *App) error {

@@ -39,6 +39,18 @@ var sweepHomePaths = map[string]*regexp.Regexp{
 	"emby":     regexp.MustCompile(`(?i)^/(UserViews|Users/[^/]+/Views|UserItems/Resume|Users/[^/]+/Items/Resume|Shows/NextUp|Items/Latest|Users/[^/]+/Items/Latest)$`),
 }
 
+// sweepRestrictedSurfaces serve nothing but the viewer's own catalogue:
+// every Stremio read (manifest, catalog pages, meta and streams) is
+// filtered by the viewer's policy.
+var sweepRestrictedSurfaces = map[string]bool{"stremio": true}
+
+func sweepRestrictedRequest(request sweepRequest) bool {
+	if sweepRestrictedSurfaces[request.key.Surface] {
+		return request.key.Method == http.MethodGet || request.key.Method == http.MethodHead
+	}
+	return sweepHomeRequest(request)
+}
+
 func sweepHomeRequest(request sweepRequest) bool {
 	home := sweepHomePaths[request.key.Surface]
 	if home == nil || request.key.Method != http.MethodGet && request.key.Method != http.MethodHead {
@@ -65,6 +77,16 @@ func (r *Runner) sweepRestrictedSession(ctx context.Context, viewer Viewer, clie
 		res := r.do(ctx, "sweep-setup", client, s, *client.SignIn)
 		if res.Err != "" || s.vars["token"] == "" {
 			return nil, fmt.Errorf("%s %s %s: restricted fixture sign-in failed (HTTP %d)", client.Name, sweepMethod(*client.SignIn), client.SignIn.Path, res.Status)
+		}
+	}
+	if sweepRestrictedSurfaces[client.Surface] {
+		// Every read of this surface replays as the restricted viewer, so
+		// its titles come from that viewer's own lists: the owner's first
+		// title can be one the restricted viewer is not allowed to open.
+		for _, step := range client.Steps {
+			if step.Discover != nil && sweepMethod(step) == http.MethodGet && step.Stream == 0 {
+				r.do(ctx, "sweep-setup", client, s, step)
+			}
 		}
 	}
 	return s, nil

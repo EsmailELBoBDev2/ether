@@ -301,6 +301,8 @@ type Catalog struct {
 	// Release staging of the library tallies (tally_pending.go).
 	tallyPendingLiveDone  atomic.Bool
 	tallyPendingReadyDone atomic.Bool
+	tallyUnairedLiveDone  atomic.Bool
+	tallyUnairedReadyDone atomic.Bool
 	tallyPendingHealth    atomic.Pointer[func(string)]
 	tallyPendingProblem   atomic.Pointer[string]
 	db                    *sql.DB

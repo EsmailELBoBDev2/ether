@@ -169,3 +169,115 @@ func TestFranchiseTallyTriggersRebuildCursorAndFilters(t *testing.T) {
 		t.Fatalf("rebuilt page = %+v err=%v", rebuilt, err)
 	}
 }
+
+// A plain library's franchise total is read from the franchise tally and
+// the known-release counts, corrected over the franchises holding a title
+// the tally re-checks. Every write keeps it equal to proving each franchise.
+func TestFranchiseFilteredTotalFollowsWrites(t *testing.T) {
+	ctx := context.Background()
+	db := store.OpenTest(t)
+	c, err := New(db, nil, config.Catalog{}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	c.SetNow(func() time.Time { return now })
+	released, upcoming := now.Add(-48*time.Hour).Unix(), now.Add(48*time.Hour).Unix()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	movie := func(tmdbID, colID, at int64) {
+		exec(`INSERT INTO catalog_titles(key,type,tmdb_id,title,sort_title,released_ts,browsable,adult,collection_id,collection_name)
+			VALUES(?,'movie',?,'Movie','movie',?,1,0,?,'Saga')`, int64(core.MovieKey(tmdbID)), tmdbID, at, colID)
+	}
+	filter := core.Filter{Type: core.TypeMovie, LocalOnly: true}
+	// Every other step folds the deltas, so reads see both.
+	folded := false
+	check := func(step string) {
+		t.Helper()
+		where, args, err := c.franchiseMemberWhere(filter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_franchises f WHERE f.member_count>=2 AND EXISTS (
+			SELECT 1 FROM catalog_titles t WHERE t.collection_id=f.collection_id AND `+where+`)`, args...).Scan(&want); err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err := c.franchiseFilteredTotal(ctx, filter, where, args)
+		if err != nil || !ok {
+			t.Fatalf("%s: maintained total unavailable (ok=%v err=%v)", step, ok, err)
+		}
+		if got != want {
+			t.Fatalf("%s: total=%d, proving each franchise gives %d", step, got, want)
+		}
+		_, paged, err := c.FranchiseFilteredPage(ctx, filter, 0, 10, 0, 0, true)
+		if err != nil || paged != want {
+			t.Fatalf("%s: page total=%d err=%v, want %d", step, paged, err, want)
+		}
+		// known_count and the unfolded delta rows count the tally members:
+		// known, not pending. Folding moves the rows into known_count.
+		var stale, orphans int
+		if err := db.QueryRowContext(ctx, `SELECT
+			(SELECT COUNT(*) FROM catalog_franchises f WHERE known_count+COALESCE((SELECT SUM(d) FROM catalog_franchise_known_delta k
+			 WHERE k.collection_id=f.collection_id),0)<>(SELECT COUNT(*) FROM catalog_titles t
+			 WHERE t.collection_id=f.collection_id AND t.type='movie' AND t.browsable=1 AND t.adult=0 AND t.release_known=1
+			 AND NOT EXISTS (SELECT 1 FROM catalog_tally_pending p WHERE p.key=t.key))),
+			(SELECT COUNT(*) FROM catalog_franchises WHERE member_count<=0)`).Scan(&stale, &orphans); err != nil || stale != 0 || orphans != 0 {
+			t.Fatalf("%s: %d franchises hold a stale known count, %d hold no member (err %v)", step, stale, orphans, err)
+		}
+		if folded {
+			if _, err := c.foldLibraryTallies(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var left int
+			if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_franchise_known_delta`).Scan(&left); err != nil || left != 0 {
+				t.Fatalf("%s: %d delta rows left after the fold (%v)", step, left, err)
+			}
+		}
+		folded = !folded
+	}
+	movie(1, 10, released)
+	movie(2, 10, released)
+	movie(3, 20, upcoming)
+	movie(4, 20, upcoming)
+	movie(5, 30, 0)
+	movie(6, 30, 0)
+	movie(7, 40, released)
+	movie(8, 40, upcoming)
+	check("seeded") // 10 and 40
+	exec(`UPDATE catalog_titles SET released_ts=? WHERE key=?`, released, int64(core.MovieKey(5)))
+	check("an undated movie gained a date")
+	exec(`UPDATE catalog_titles SET released_ts=? WHERE key=?`, now.Add(-10*time.Minute).Unix(), int64(core.MovieKey(3)))
+	check("a movie released within the hour")
+	exec(`UPDATE catalog_titles SET browsable=0 WHERE key=?`, int64(core.MovieKey(7)))
+	check("a franchise lost its released movie")
+	exec(`UPDATE catalog_titles SET collection_id=10 WHERE key=?`, int64(core.MovieKey(6)))
+	check("a movie moved franchise")
+	exec(`DELETE FROM catalog_titles WHERE key=?`, int64(core.MovieKey(1)))
+	check("a movie was deleted")
+	exec(`UPDATE catalog_franchises SET known_count=known_count+1 WHERE collection_id=30`)
+	exec(`UPDATE catalog_franchises SET known_count=known_count-1 WHERE collection_id=30`)
+	// Pending members: one moves franchise, one is deleted, one gains a
+	// past date, and the rest settle once the clock passes their release.
+	movie(9, 50, upcoming)
+	movie(10, 50, upcoming)
+	movie(11, 60, upcoming)
+	check("a franchise of upcoming movies")
+	exec(`UPDATE catalog_titles SET collection_id=60 WHERE key=?`, int64(core.MovieKey(10)))
+	check("an upcoming movie moved franchise")
+	exec(`UPDATE catalog_titles SET collection_id=70 WHERE key=?`, int64(core.MovieKey(11)))
+	check("a lone upcoming movie moved to a new franchise")
+	exec(`DELETE FROM catalog_titles WHERE key=?`, int64(core.MovieKey(11)))
+	check("an upcoming movie was deleted")
+	exec(`UPDATE catalog_titles SET released_ts=? WHERE key=?`, released, int64(core.MovieKey(10)))
+	check("an upcoming movie gained a past date")
+	now = now.Add(72 * time.Hour)
+	if _, _, err := c.settleTallyPending(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check("the upcoming movies settled")
+}

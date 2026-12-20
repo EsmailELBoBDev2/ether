@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"strings"
 	"time"
 
@@ -61,6 +62,17 @@ func (c *Catalog) jumpCorrectionInputs(ctx context.Context, shape tallyShape, f 
 			add(`SELECT key FROM catalog_titles`+c.indexedBy("catalog_manual_titles_by_type")+` WHERE type=? AND manual_type<>'' ORDER BY key`, typ)
 		}
 	}
+	if shape.airedShows {
+		// The "has aired" gate's series (tallyUnsettled): before every
+		// unaired series is marked, more than the budget on any library
+		// with announced series, and the listing counts directly.
+		arms, armArgs := c.airedArms(shape, f)
+		for _, arm := range arms {
+			n := strings.Count(arm, "?")
+			add(arm, armArgs[:n]...)
+			armArgs = armArgs[n:]
+		}
+	}
 	keys := append(append([]core.RatingKey{}, f.ExcludeKeys...), f.AvailabilityKeepKeys...)
 	if c.playbackPins.Load() != nil {
 		pins := c.pinSnapshot(ctx)
@@ -101,8 +113,16 @@ func (c *Catalog) jumpTallyCTEs(shape tallyShape, where string, whereArgs []any)
 	}
 	var deltas []string
 	var args []any
-	for _, typ := range shape.types {
-		deltas = append(deltas, `SELECT value,d FROM (
+	types := shape.types
+	if shape.unaired {
+		types = append(slices.Clone(types), tallyUnairedType)
+	}
+	for _, typ := range types {
+		d := "d"
+		if typ == tallyUnairedType {
+			d = "-d"
+		}
+		deltas = append(deltas, `SELECT value,`+d+` AS d FROM (
  SELECT value,d FROM catalog_facet_tally_delta`+c.indexedBy("catalog_facet_tally_delta_dims")+`
  WHERE type=? AND facet='first' ORDER BY value,rating_rank LIMIT ?) jump_type_delta`)
 		args = append(args, typ, tallyOnlyBudget+1)
@@ -122,13 +142,19 @@ func (c *Catalog) jumpTallyCTEs(shape tallyShape, where string, whereArgs []any)
 		query += ` AND value IN (` + placeholders(len(shape.first)) + `)`
 		args = append(args, shape.first...)
 	}
+	if shape.unaired {
+		udims, uargs := shape.unairedDims(dims, dimArgs)
+		query += `
+ UNION ALL SELECT value,-n FROM catalog_facet_tally WHERE ` + udims + ` AND (SELECT exact FROM jump_exact)`
+		args = append(args, uargs...)
+	}
 	query += `
- UNION ALL SELECT ` + bucket + `, (CASE WHEN ` + where + ` THEN 1 ELSE 0 END) - (CASE WHEN ` + member + ` THEN 1 ELSE 0 END)
+ UNION ALL SELECT ` + bucket + `, (CASE WHEN ` + where + ` THEN 1 ELSE 0 END) - (CASE WHEN ` + member + ` THEN 1 ELSE 0 END)` + shape.unairedTerm(member) + `
  FROM ` + c.jumpTitleLookup("jump_recheck r", "(SELECT exact FROM jump_exact)") + `
  ) s GROUP BY value HAVING SUM(n)>0
  )`
 	args = append(args, whereArgs...)
-	return query, append(args, memberArgs...)
+	return query, append(append(args, memberArgs...), shape.unairedArgs(memberArgs)...)
 }
 
 func (c *Catalog) jumpTally(ctx context.Context, f core.Filter) ([]core.FacetValue, bool, error) {

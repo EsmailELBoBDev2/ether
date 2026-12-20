@@ -140,6 +140,7 @@ VALUES('source-recording',?,'source-job','source-match','','recording',100,'{}',
 		"identity_links": "viewer_id", "identity_grants": "viewer_id", "collections_specs": "owner_user_id",
 		"state_completed_year_event": "user_id", "state_completed_year_title": "user_id", "state_completed_year_count": "user_id",
 		"collections_release_projection": "owner_user_id", "collections_release_totals": "owner_user_id",
+		"collections_scope_projection": "owner_user_id", "collections_scope_totals": "owner_user_id",
 	}
 	for table, col := range left {
 		if n := count(`SELECT COUNT(*) FROM `+table+` WHERE `+col+`=?`, src); n != 0 {

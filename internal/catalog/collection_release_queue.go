@@ -41,16 +41,44 @@ const (
 	sqliteCollectionReleaseLeftoverDone = `DELETE FROM main.collections_release_spec_pending WHERE spec_id IN (` + sqliteCollectionReleaseLeftover + `)`
 )
 
+// collectionReleaseScope is how far the scope projection
+// (collection_scope_counts.go) is installed: not at all, without the aired
+// column, or with it.
+type collectionReleaseScope int
+
+const (
+	collectionReleaseScopeNone collectionReleaseScope = iota
+	collectionReleaseScopePlain
+	collectionReleaseScopeAired
+)
+
+// sqliteCollectionReleaseScopeProbe reads the installed scope in one row.
+const sqliteCollectionReleaseScopeProbe = `SELECT
+ EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='collections_scope_projection'),
+ EXISTS(SELECT 1 FROM pragma_table_info('collections_scope_projection','main') WHERE name='aired_show_at')`
+
 // collectionReleaseSpecRefreshes are the statements that recompute the
-// projections of the collections predicate selects, once per collection.
-func collectionReleaseSpecRefreshes(predicate string) []string {
-	return []string{collectionReleaseRefresh(predicate)}
+// projections of the collections predicate selects, once per collection:
+// the release rows, then the scope rows read from them.
+func collectionReleaseSpecRefreshes(predicate string, scope collectionReleaseScope) []string {
+	out := []string{collectionReleaseRefresh(predicate)}
+	if scope != collectionReleaseScopeNone {
+		out = append(out, collectionScopeRefresh(predicate, scope == collectionReleaseScopeAired))
+	}
+	return out
 }
 
 var (
-	sqliteCollectionReleaseRefreshQueued   = collectionReleaseSpecRefreshes("id IN (" + sqliteCollectionReleaseQueued + ")")
-	sqliteCollectionReleaseRefreshLeftover = collectionReleaseSpecRefreshes("id IN (" + sqliteCollectionReleaseLeftover + ")")
+	sqliteCollectionReleaseRefreshQueued   [3][]string
+	sqliteCollectionReleaseRefreshLeftover [3][]string
 )
+
+func init() {
+	for scope := collectionReleaseScopeNone; scope <= collectionReleaseScopeAired; scope++ {
+		sqliteCollectionReleaseRefreshQueued[scope] = collectionReleaseSpecRefreshes("id IN ("+sqliteCollectionReleaseQueued+")", scope)
+		sqliteCollectionReleaseRefreshLeftover[scope] = collectionReleaseSpecRefreshes("id IN ("+sqliteCollectionReleaseLeftover+")", scope)
+	}
+}
 
 func registerSQLiteCollectionReleaseQueue() {
 	store.RegisterSQLiteCommitWork(store.SQLiteCommitWork{
@@ -77,7 +105,15 @@ func installSQLiteCollectionReleaseSession(ctx context.Context, session store.SQ
 // connection's write queued once, and takes them off both queues. The
 // refresh writes only the projection, which queues nothing.
 func drainSQLiteCollectionReleaseQueue(ctx context.Context, conn store.SQLiteWorkConn) error {
-	for _, statement := range append(append([]string(nil), sqliteCollectionReleaseRefreshQueued...),
+	var installed [2]int64
+	if _, err := conn.Ints(ctx, sqliteCollectionReleaseScopeProbe, installed[:]); err != nil {
+		return err
+	}
+	scope := collectionReleaseScopeNone
+	if installed[0] != 0 {
+		scope = collectionReleaseScopePlain + collectionReleaseScope(installed[1])
+	}
+	for _, statement := range append(append([]string(nil), sqliteCollectionReleaseRefreshQueued[scope]...),
 		sqliteCollectionReleaseQueuedDone, sqliteCollectionReleaseSelfDone) {
 		if _, err := conn.Exec(ctx, statement); err != nil {
 			return err
@@ -89,7 +125,18 @@ func drainSQLiteCollectionReleaseQueue(ctx context.Context, conn store.SQLiteWor
 // repairSQLiteCollectionReleaseBatch refreshes collections that another
 // program, or a connection opened before the queue existed, left queued.
 func repairSQLiteCollectionReleaseBatch(ctx context.Context, tx *sql.Tx) (bool, error) {
-	for _, statement := range append(append([]string(nil), sqliteCollectionReleaseRefreshLeftover...), sqliteCollectionReleaseLeftoverDone) {
+	var installed [2]bool
+	if err := tx.QueryRowContext(ctx, sqliteCollectionReleaseScopeProbe).Scan(&installed[0], &installed[1]); err != nil {
+		return false, err
+	}
+	scope := collectionReleaseScopeNone
+	switch {
+	case installed[1]:
+		scope = collectionReleaseScopeAired
+	case installed[0]:
+		scope = collectionReleaseScopePlain
+	}
+	for _, statement := range append(append([]string(nil), sqliteCollectionReleaseRefreshLeftover[scope]...), sqliteCollectionReleaseLeftoverDone) {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return false, err
 		}

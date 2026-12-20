@@ -339,6 +339,10 @@ func (c *reviewCollections) VisitOwned(ctx context.Context, u *core.User, typ co
 	if err != nil || stopped {
 		return false, err
 	}
+	if core.RequestedCollectionListOptions(ctx).ServerOnly {
+		// Year in Review belongs to the viewer's profile.
+		return franchises, nil
+	}
 	_, err = visit(c.withReviews(ctx, u, typ, nil))
 	return franchises, err
 }

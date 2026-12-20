@@ -61,13 +61,13 @@ CREATE INDEX plexguid_person_map_tmdb ON plexguid_person_map(person_tmdb);`)
 }
 
 const (
-	cacheTTL          = 30 * 24 * time.Hour
-	recheckInterval   = 24 * time.Hour
-	bgWorkers         = 2
-	bgQueueSize       = 256
-	bgLookupTimeout   = 10 * time.Second
-	childrenPageSize  = 50
-	maxChildrenItems  = 2500
+	cacheTTL         = 30 * 24 * time.Hour
+	recheckInterval  = 24 * time.Hour
+	bgWorkers        = 2
+	bgQueueSize      = 256
+	bgLookupTimeout  = 10 * time.Second
+	childrenPageSize = 50
+	maxChildrenItems = 2500
 )
 
 type Options struct {
@@ -133,10 +133,10 @@ func New(db *sql.DB, o Options) *Service {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Service{
-		db:         db,
-		o:          o,
-		ctx:        ctx,
-		cancel:     cancel,
+		db:      db,
+		o:       o,
+		ctx:     ctx,
+		cancel:  cancel,
 		pending: map[core.RatingKey]bool{},
 		force:   map[core.RatingKey]bool{},
 	}

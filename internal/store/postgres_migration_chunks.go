@@ -50,7 +50,7 @@ func finishPostgresChunkMigrations(ctx context.Context, db *sql.DB, gate Migrati
 	for _, m := range steps {
 		for {
 			finished, err := TryPostgresIndexBuild(ctx, db, func(conn *sql.Conn) error {
-				return finishDeferredPostgresIndexes(ctx, conn, gate, m, deferredPostgresIndexes(m), nil)
+				return finishDeferredPostgresIndexes(ctx, conn, gate, m, deferredPostgresIndexes(m), nil, nil)
 			})
 			if err != nil {
 				return fmt.Errorf("migration %s/%d: %w", m.component, m.version, err)

@@ -23,6 +23,9 @@ type upgradeTally struct {
 	// step is what RunDeferredPostgresIndexes is working on now, nil
 	// between migrations.
 	step atomic.Pointer[UpgradeStep]
+	// pgBuilds counts RunDeferredPostgresIndexes's index builds
+	// (OnlineIndexBuilds): PostgreSQL has no writer gate to count them.
+	pgBuilds indexBuildCounts
 }
 
 // The kinds of work an UpgradeStep does.

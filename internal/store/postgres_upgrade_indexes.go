@@ -185,10 +185,20 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 				break
 			}
 			if err == nil {
-				var finished bool
-				finished, err = TryPostgresIndexBuild(ctx, db, func(conn *sql.Conn) error {
-					return finishDeferredPostgresIndexes(ctx, conn, gate, m, indexes, building)
+				var held bool
+				held, err = tryPostgresIndexBuild(ctx, db, func(conn *sql.Conn) error {
+					return finishDeferredPostgresIndexes(ctx, conn, gate, m, indexes, building, &tally.pgBuilds)
 				})
+				// TryPostgresIndexBuild's outcomes, counted: a lock
+				// conflict puts the build off as no failure.
+				finished := held && err == nil
+				switch {
+				case postgresLockConflict(err):
+					tally.pgBuilds.passedOver.Add(1)
+					err = nil
+				case !held && err == nil:
+					tally.pgBuilds.deferred.Add(1)
+				}
 				if finished {
 					break
 				}
@@ -227,8 +237,9 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 }
 
 // building, when set, hears each index before it is built or dropped, and
-// a zero upgradeIndex once they are.
-func finishDeferredPostgresIndexes(ctx context.Context, conn *sql.Conn, gate MigrationGate, m migration, indexes []upgradeIndex, building func(index upgradeIndex)) error {
+// a zero upgradeIndex once they are. builds, when set, counts the indexes
+// built and the builds that failed while ctx was live.
+func finishDeferredPostgresIndexes(ctx context.Context, conn *sql.Conn, gate MigrationGate, m migration, indexes []upgradeIndex, building func(index upgradeIndex), builds *indexBuildCounts) error {
 	var applied bool
 	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE component=? AND version=?)`,
 		m.component, m.version).Scan(&applied); err != nil || applied {
@@ -276,7 +287,13 @@ func finishDeferredPostgresIndexes(ctx context.Context, conn *sql.Conn, gate Mig
 		}
 		holdCensusIndexBuild(ctx, index.name)
 		if err := BuildPostgresIndex(ctx, conn, upgradeIndexName(index.name), index.definition); err != nil {
+			if builds != nil && ctx.Err() == nil {
+				builds.interrupted.Add(1)
+			}
 			return err
+		}
+		if builds != nil {
+			builds.built.Add(1)
 		}
 		built = append(built, index)
 	}

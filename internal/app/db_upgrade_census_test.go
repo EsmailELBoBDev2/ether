@@ -253,8 +253,8 @@ func writeUpgradeCensus(w *bytes.Buffer, c upgradeCensus) {
 		background = append(background, "none")
 	}
 	fmt.Fprintf(w, "\nCounted as background, allowed to wait behind %s (waits): %s.\n", c.index, strings.Join(background, ", "))
-	fmt.Fprintf(w, "\nIndex builds: %d built, %d interrupted, %d passed over. Viewer request during the build: %d (%v). Upgrade finished after release: %v.\n",
-		c.builds.Built, c.builds.Interrupted, c.builds.PassedOver, c.viewerStatus, c.viewerErr, c.finished)
+	fmt.Fprintf(w, "\nIndex builds: %d built, %d interrupted, %d passed over, %d deferred to another session. Viewer request during the build: %d (%v). Upgrade finished after release: %v.\n",
+		c.builds.Built, c.builds.Interrupted, c.builds.PassedOver, c.builds.Deferred, c.viewerStatus, c.viewerErr, c.finished)
 }
 
 // TestUpgradeIndexBuildAtIdle is the upgrade interaction gate: while an

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
 
 // A logical restore into PostgreSQL commits in steps: one transaction per
@@ -169,6 +170,10 @@ func (r *restoreRun) lockRestore(ctx context.Context) (func(), error) {
 	}, nil
 }
 
+// restoreCrashForTest leaves a failed restore's record behind, as a crash
+// would (SimulateRestoreCrash).
+var restoreCrashForTest atomic.Bool
+
 type restoreSessionKey struct{}
 
 // LockRestoreKey is LockKey for a restore hook that must exclude key's other
@@ -189,6 +194,9 @@ func LockRestoreKey(ctx context.Context, d Dialect, tx *sql.Tx, key string) erro
 // lock is still held. If the reset cannot run, the record stays and the
 // next restore into the database resets it.
 func undoFailedRestore(ctx context.Context, run *restoreRun, cause error) error {
+	if restoreCrashForTest.Load() {
+		return cause
+	}
 	ctx = context.WithoutCancel(ctx)
 	run.rollback()
 	run.tx = nil

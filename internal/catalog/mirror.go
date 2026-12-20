@@ -97,11 +97,12 @@ type MirrorItem struct {
 // titles are never shown, whatever the sync settings.
 const mirrorBrowsableWhere = `t.type IN ('movie','show') AND t.browsable=1 AND t.adult=0`
 
-// mirrorSnapshotChunk bounds the titles one snapshot statement reads. A
-// whole-catalogue statement holds its read snapshot until it finishes, and
-// while it does the WAL can neither be checkpointed past it nor restart, so
-// every concurrent read searches a growing WAL index. Each key range is read
-// in its own short statements instead.
+// mirrorSnapshotChunk bounds the titles one SQLite snapshot statement
+// reads. A whole-catalogue statement holds its read snapshot until it
+// finishes, and while it does the WAL can neither be checkpointed past it nor
+// restart, so every concurrent read searches a growing WAL index. On SQLite
+// each key range is read in its own short statements instead; PostgreSQL has
+// no such limit and reads the snapshot set-based (SnapshotAt).
 const mirrorSnapshotChunk = 4000
 
 // titleChunkEnd is shared by the search and browse indexes. Both read only
@@ -127,18 +128,28 @@ func (m *Mirror) Snapshot(ctx context.Context) ([]MirrorItem, error) {
 func (m *Mirror) SnapshotAt(ctx context.Context, now time.Time) ([]MirrorItem, error) {
 	var items []*MirrorItem
 	byKey := map[core.RatingKey]*MirrorItem{}
-	for lo := int64(core.MovieKey(0)) - 1; ; {
-		hi, done, err := titleChunkEnd(ctx, m.db, lo)
-		if err != nil {
+	first := int64(core.MovieKey(0)) - 1
+	if store.DialectOf(m.db) == store.Postgres {
+		// PostgreSQL reads are MVCC snapshots that hold back neither writers
+		// nor checkpoints, so the whole catalogue is one statement per table:
+		// a fixed number of statements at any library size.
+		if err := m.snapshotRange(ctx, first, seasonKeyStart, &items, byKey); err != nil {
 			return nil, err
 		}
-		if err := m.snapshotRange(ctx, lo, hi, &items, byKey); err != nil {
-			return nil, err
+	} else {
+		for lo := first; ; {
+			hi, done, err := titleChunkEnd(ctx, m.db, lo)
+			if err != nil {
+				return nil, err
+			}
+			if err := m.snapshotRange(ctx, lo, hi, &items, byKey); err != nil {
+				return nil, err
+			}
+			if done {
+				break
+			}
+			lo = hi
 		}
-		if done {
-			break
-		}
-		lo = hi
 	}
 	sort.Slice(items, func(i, j int) bool {
 		if items[i].Title.Popularity != items[j].Title.Popularity {

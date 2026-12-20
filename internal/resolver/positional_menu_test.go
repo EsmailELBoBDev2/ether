@@ -410,8 +410,36 @@ func runPositionProperty(t *testing.T, mode string, seed uint64) {
 		return out
 	}
 
+	// members is every file the title's set and local files held at the
+	// last step; joined is what they hold now that they did not.
+	members := map[string]bool{}
+	current := func() []string {
+		set, _, _ := svc.releaseSetFor(bg, base.Title.Key)
+		var out []string
+		for _, m := range set {
+			out = append(out, m.rel.ID)
+		}
+		indexer.mu.Lock()
+		for _, r := range indexer.locals {
+			out = append(out, r.ID)
+		}
+		indexer.mu.Unlock()
+		return out
+	}
+	joined := func() map[string]bool {
+		out := map[string]bool{}
+		for _, id := range current() {
+			if !members[id] {
+				out[id] = true
+			}
+		}
+		return out
+	}
 	ensureWarm()
 	ref := read("first warm read")
+	for _, id := range current() {
+		members[id] = true
+	}
 	if len(ref) == 0 {
 		t.Fatal("the first warm read lists no rows")
 	}
@@ -554,21 +582,33 @@ func runPositionProperty(t *testing.T, mode string, seed uint64) {
 		mu.Unlock()
 		log = append(log, fmt.Sprintf("%d: %s", step, event))
 		label := strings.Join(log, "\n")
-		if !warm && changed == nil {
+		// A search still in flight when the indexer's answer changed may
+		// add its releases a step later: what joined the set is what the
+		// set holds now that it did not before.
+		if !warm && changed == nil && len(joined()) == 0 {
 			checkColdRows(t, "cold read after\n"+label, read(label), ref)
 		}
 		ensureWarm()
 		got := read(label)
 		order := ranks()
-		if changed == nil {
+		joiners := joined()
+		for id := range joiners {
+			members[id] = true
+		}
+		if len(joiners) == 0 {
 			checkSameRows(t, label, got, ref)
 			if !maps.Equal(order, refRanks) {
 				t.Fatalf("%s: exact releases were renumbered\n got %v\nwant %v", label, order, refRanks)
 			}
 			continue
 		}
-		// A new member: rows ahead of the release keep their place.
-		limit := order[changed.ID]
+		// New members: rows ahead of the first of them keep their place.
+		limit, first := 0, ""
+		for id := range joiners {
+			if r := order[id]; r > 0 && (limit == 0 || r < limit) {
+				limit, first = r, id
+			}
+		}
 		if limit == 0 {
 			// The release is not part of this client's set: nothing moves.
 			checkSameRows(t, label, got, ref)
@@ -579,7 +619,7 @@ func runPositionProperty(t *testing.T, mode string, seed uint64) {
 		}
 		for id, r := range refRanks {
 			if r < limit && order[id] != r {
-				t.Fatalf("%s: exact release %s (number %d, ahead of %s) is now number %d", label, id, r, changed.ID, order[id])
+				t.Fatalf("%s: exact release %s (number %d, ahead of %s) is now number %d", label, id, r, first, order[id])
 			}
 		}
 		refRanks = order
@@ -588,7 +628,7 @@ func runPositionProperty(t *testing.T, mode string, seed uint64) {
 				continue
 			}
 			if i >= len(got) || got[i] != row {
-				t.Fatalf("%s: position %d (%v, ahead of %s) moved\n got %v\nwas %v", label, i+1, row, changed.ID, got, ref)
+				t.Fatalf("%s: position %d (%v, ahead of %s) moved\n got %v\nwas %v", label, i+1, row, first, got, ref)
 			}
 		}
 		ref = got

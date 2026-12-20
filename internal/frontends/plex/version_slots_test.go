@@ -372,9 +372,10 @@ func TestPlexWatchVersionStarBlazersMenuAndSelectionAcrossClients(t *testing.T) 
 			name:     "cold_cache_before_refill",
 			releases: []core.Release{rel1080Web, rel720Web},
 			warm:     false,
-			// Before the search completes: Auto (the Ready vault copy) and
-			// the configured tiers as placeholders; no exact row yet.
-			wantCount: 4,
+			// Before the search completes Auto (the Ready vault copy) is
+			// listed alone: an empty row is never listed (#1730), and every
+			// later list starts with this one.
+			wantCount: 1,
 			hasBluRay: false,
 		},
 	} {
@@ -483,6 +484,14 @@ func TestPlexWatchVersionStarBlazersMenuAndSelectionAcrossClients(t *testing.T) 
 						if detail.Media[0].Title != wantAuto {
 							t.Fatalf("Media[0] title = %q, want %q: %+v", detail.Media[0].Title, wantAuto, detail.Media)
 						}
+					}
+					if !scenario.warm {
+						// Auto alone is the item's one Media, as PMS lists a
+						// single file: no picker, and no rows to compare.
+						if m := detail.Media[0]; len(m.Part) != 1 || m.Part[0].Key == "" || m.Bitrate == "" || m.Bitrate == "0" {
+							t.Fatalf("cold Auto has no playable Part or rate: %+v", m)
+						}
+						return
 					}
 					// The resolution tiers come first, highest first; every
 					// other row (an alternative, an exact release) follows them,

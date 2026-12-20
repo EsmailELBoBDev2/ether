@@ -205,10 +205,13 @@ func uniqueTags(tags []string) map[string]bool {
 	return out
 }
 
-// facetExists is EXISTS over one facet table for the folded values.
+// facetExists admits the titles with one of the folded values in a facet
+// table. It is written as IN over the facet's keys, not a correlated
+// EXISTS, so the facet's value index drives the read instead of a walk
+// over every title.
 func facetExists(d store.Dialect, table, col string, values []string) (string, []any) {
 	pred, args := store.FoldShadowInSQL(d, "f."+col, "f."+col+"_fold", values)
-	return "EXISTS (SELECT 1 FROM " + table + " f WHERE f.key=t.key AND " + pred + ")", args
+	return "t.key IN (SELECT f.key FROM " + table + " f WHERE " + pred + ")", args
 }
 
 // setFilter applies a rule's operator to per-value conditions: is (all of),
@@ -247,8 +250,7 @@ func tagFilter(d store.Dialect, r *rule) catalogueFilter {
 			w, a := facetExists(d, "catalog_countries", "country", countrySpellings(tag))
 			conds = append(conds, catalogueFilter{where: w, args: a, exact: true, bounded: true})
 		case "language":
-			w, a := store.FoldInSQL(d, "t.language", []string{tag})
-			conds = append(conds, catalogueFilter{where: w, args: a, exact: true, bounded: true})
+			conds = append(conds, languageFilter(d, tag))
 		default:
 			return ratingFilter(r)
 		}
@@ -257,53 +259,74 @@ func tagFilter(d store.Dialect, r *rule) catalogueFilter {
 }
 
 // ratingFilter reads a content rating rule's levels from the columns
-// viewer visibility enforces. A title's level is its enforcement rating's
-// (stored as the canonical "G" … "NC-17", or "XXX" for uncertified adult),
-// else its displayed rating's, whose level is content_rating_rank, else
-// "XXX" when its keywords say adult, else unrated. Which levels the rule
-// accepts is asked of the rule itself.
+// viewer visibility enforces. The catalogue stores enforcement_rating as
+// the canonical "G" … "NC-17", "XXX" or "" (catalog.upsert and storeRating
+// write contentrating.EffectiveEnforcement / EnforceRating), so a title's
+// level is that rating's; with none, its displayed rating's, whose level
+// is content_rating_rank (rows from before enforcement ratings were
+// stored); else "XXX" when its keywords say adult, else unrated. Which
+// levels the rule accepts is asked of the rule itself.
 //
-// Superset where the columns cannot say: an enforcement rating that is not
-// canonical, and a displayed rating the rank does not place (rank 0), are
-// read and the rule decides; so are titles with neither rating when the
-// rule accepts unrated or "XXX" titles, since adult keywords decide those.
+// Superset where the columns cannot say: a displayed rating the rank
+// leaves at 0 (contentrating.LevelOf does not read "FR 16"; the rule's
+// EnforceLevelOf does), and titles with no rating at all when the rule
+// accepts unrated or "XXX" titles, since adult keywords decide those. The
+// catalog_titles_rule_rating index serves each term.
 func ratingFilter(r *rule) catalogueFilter {
 	accepts := func(enforcement string) bool {
 		return r.matchTags(&entry{erating: enforcement})
 	}
-	canonical := []any{}
 	var levels, ranks []any
 	for l := contentrating.AllAges; l <= contentrating.Adult; l++ {
-		canonical = append(canonical, l.Key())
 		if accepts(l.Key()) {
 			levels = append(levels, l.Key())
 			ranks = append(ranks, int(l))
 		}
 	}
-	xxx, unrated := accepts(contentrating.UncertifiedAdult), accepts("")
+	if accepts(contentrating.UncertifiedAdult) {
+		levels = append(levels, contentrating.UncertifiedAdult)
+	}
 	var parts []string
 	var args []any
 	if len(levels) > 0 {
 		parts = append(parts, "t.enforcement_rating IN ("+store.Placeholders(len(levels))+")")
 		args = append(args, levels...)
 	}
-	if xxx {
-		parts = append(parts, "t.enforcement_rating=?")
-		args = append(args, contentrating.UncertifiedAdult)
-	}
-	parts = append(parts, "t.enforcement_rating NOT IN ("+store.Placeholders(len(canonical)+2)+")")
-	args = append(args, canonical...)
-	args = append(args, contentrating.UncertifiedAdult, "")
-	display := []string{"(t.content_rating_rank=0 AND t.content_rating<>'')"}
+	display := []string{"t.content_rating_rank=0 AND t.content_rating<>''"}
 	if len(ranks) > 0 {
 		display = append(display, "t.content_rating_rank IN ("+store.Placeholders(len(ranks))+")")
+		args = append(args, ranks...)
 	}
-	if xxx || unrated {
-		display = append(display, "t.content_rating=''")
+	if accepts(contentrating.UncertifiedAdult) || accepts("") {
+		display = append(display, "t.content_rating_rank=0 AND t.content_rating=''")
 	}
-	parts = append(parts, "(t.enforcement_rating='' AND ("+strings.Join(display, " OR ")+"))")
-	args = append(args, ranks...)
+	for _, d := range display {
+		parts = append(parts, "(t.enforcement_rating='' AND "+d+")")
+	}
 	return catalogueFilter{where: strings.Join(parts, " OR "), args: args, bounded: true}
+}
+
+// languageFilter matches a stored language (an ISO code) case-blind. A
+// short ASCII code is matched by its every casing, so the browse language
+// index serves it; anything else folds the column.
+func languageFilter(d store.Dialect, tag string) catalogueFilter {
+	if len(tag) > 0 && len(tag) <= 3 && store.IsASCII(tag) {
+		var spellings []any
+		for mask := 0; mask < 1<<len(tag); mask++ {
+			b := []byte(tag)
+			for i := range b {
+				if mask&(1<<i) != 0 {
+					b[i] = strings.ToUpper(string(b[i]))[0]
+				}
+			}
+			if !slices.Contains(spellings, any(string(b))) {
+				spellings = append(spellings, string(b))
+			}
+		}
+		return catalogueFilter{where: "t.language IN (" + store.Placeholders(len(spellings)) + ")", args: spellings, exact: true, bounded: true}
+	}
+	w, a := store.FoldInSQL(d, "t.language", []string{tag})
+	return catalogueFilter{where: w, args: a, exact: true, bounded: true}
 }
 
 // countrySpellings lists every stored spelling (lower-cased) that
@@ -402,7 +425,7 @@ func personFilter(rf ref) catalogueFilter {
 		kinds = " AND c.kind IN ('director','writer','crew')"
 	}
 	return catalogueFilter{
-		where: "EXISTS (SELECT 1 FROM catalog_credits c WHERE c.key=t.key AND c.person_tmdb=?" + kinds + ")",
+		where: "t.key IN (SELECT c.key FROM catalog_credits c WHERE c.person_tmdb=?" + kinds + ")",
 		args:  []any{id}, exact: true, bounded: true,
 	}
 }
@@ -597,7 +620,7 @@ func dateFilter(r *rule, ec *evalCtx) catalogueFilter {
 		released, args := window("t.released_ts")
 		episode, episodeArgs := window("e.released_ts")
 		return catalogueFilter{
-			where: "(" + released + ") OR (t.type='show' AND EXISTS (SELECT 1 FROM catalog_titles e WHERE e.type='episode' AND e.show_key=t.key AND e.release_known=1 AND " + episode + "))",
+			where: "(" + released + ") OR (t.type='show' AND t.key IN (SELECT e.show_key FROM catalog_titles e WHERE e.type='episode' AND e.release_known=1 AND " + episode + "))",
 			args:  append(args, episodeArgs...), bounded: true,
 		}
 	}

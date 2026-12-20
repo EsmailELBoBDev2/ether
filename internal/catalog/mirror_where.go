@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"time"
 
@@ -22,10 +23,13 @@ func (m *Mirror) SnapshotWhere(ctx context.Context, now time.Time, predicate str
 	if predicate != "" {
 		cond = " AND (" + predicate + ")"
 	}
-	keys, err := m.snapshotCandidateKeys(ctx, `SELECT t.key FROM catalog_titles t WHERE `+mirrorBrowsableWhere+cond+` ORDER BY t.key`, args...)
+	keys, err := m.snapshotCandidateKeys(ctx, SnapshotWhereKeys(predicate), args...)
 	if err != nil {
 		return nil, err
 	}
+	// Unordered, so the plan can start from whichever index the condition
+	// is most selective on.
+	slices.Sort(keys)
 	var items []*MirrorItem
 	byKey := make(map[core.RatingKey]*MirrorItem, len(keys))
 	for start := 0; start < len(keys); start += mirrorSnapshotChunk {
@@ -55,4 +59,14 @@ func (m *Mirror) SnapshotWhere(ctx context.Context, now time.Time, predicate str
 		out[i] = *item
 	}
 	return out, nil
+}
+
+// SnapshotWhereKeys is the statement SnapshotWhere reads the matching keys
+// with, for plan checks.
+func SnapshotWhereKeys(predicate string) string {
+	cond := ""
+	if predicate != "" {
+		cond = " AND (" + predicate + ")"
+	}
+	return `SELECT t.key FROM catalog_titles t WHERE ` + mirrorBrowsableWhere + cond
 }

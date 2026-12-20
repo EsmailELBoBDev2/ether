@@ -2,10 +2,12 @@ package collections
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -55,6 +57,9 @@ type parityTemplate struct {
 type parityRow struct {
 	scanned, kept, catalogue int
 	exact, bounded           bool
+	// plan is the key read's plan; walks, that it visits every title.
+	plan  string
+	walks bool
 }
 
 func pr(field, op string, v any) core.CollectionRule {
@@ -283,6 +288,10 @@ func TestCatalogueFilterParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		seedParityCatalogue(t, ctx, cat, &clock, now, 240*scale)
+		// Plans are read with statistics, as the server keeps them.
+		if _, err := db.ExecContext(ctx, "ANALYZE"); err != nil {
+			t.Fatal(err)
+		}
 		ix := newIndex(db, func() time.Time { return now }, 0)
 		snap, err := ix.load(ctx)
 		if err != nil {
@@ -334,11 +343,12 @@ func TestCatalogueFilterParity(t *testing.T) {
 			if f.exact && len(items) != len(got) {
 				t.Errorf("%dx %s: an exact filter read %d titles for %d matches: %s", scale, tpl.name, len(items), len(got), f.where)
 			}
-			rows[tpl.name] = append(rows[tpl.name], parityRow{scanned: len(items), kept: len(got), catalogue: len(snap.order), exact: f.exact, bounded: f.bounded})
+			plan, walks := planCatalogueRead(t, db, f)
+			rows[tpl.name] = append(rows[tpl.name], parityRow{scanned: len(items), kept: len(got), catalogue: len(snap.order), exact: f.exact, bounded: f.bounded, plan: plan, walks: walks})
 		}
 	}
 	var report strings.Builder
-	report.WriteString("| Template | Filter | 1x kept/scanned | 10x kept/scanned | Overscan 1x | Overscan 10x | Grows |\n|---|---|---|---|---|---|---|\n")
+	report.WriteString("| Template | Filter | 1x kept/scanned | 10x kept/scanned | Overscan 1x | Overscan 10x | Grows | Walks the catalogue | Plan |\n|---|---|---|---|---|---|---|---|---|\n")
 	for _, tpl := range templates {
 		r := rows[tpl.name]
 		if len(r) != len(scales) {
@@ -355,12 +365,17 @@ func TestCatalogueFilterParity(t *testing.T) {
 		case !r[1].bounded:
 			kind = "whole catalogue"
 		}
-		fmt.Fprintf(&report, "| %s | %s | %d/%d | %d/%d | %.1f | %.1f | %v |\n", tpl.name, kind, r[0].kept, r[0].scanned, r[1].kept, r[1].scanned, over(r[0]), over(r[1]), grows)
+		// A plan that visits every title is a whole read whatever it
+		// returns; it matters where the matches stay few.
+		walks := r[1].walks && r[1].kept <= 10*max(r[0].kept, 1)/2
+		fmt.Fprintf(&report, "| %s | %s | %d/%d | %d/%d | %.1f | %.1f | %v | %v | %s |\n", tpl.name, kind, r[0].kept, r[0].scanned, r[1].kept, r[1].scanned, over(r[0]), over(r[1]), grows, r[1].walks, r[1].plan)
 		reason, listed := unboundedTemplates[tpl.name]
 		switch {
 		case grows && !listed:
 			t.Errorf("%s: the read grows with the catalogue (%d of %d titles read at 10x for %d matches)", tpl.name, r[1].scanned, r[1].catalogue, r[1].kept)
-		case !grows && listed:
+		case walks && !listed:
+			t.Errorf("%s: the read visits every title for %d matches: %s", tpl.name, r[1].kept, r[1].plan)
+		case !grows && !walks && listed:
 			t.Errorf("%s: listed as unbounded (%s) but its read no longer grows; take it off the list", tpl.name, reason)
 		}
 	}
@@ -370,6 +385,80 @@ func TestCatalogueFilterParity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// planCatalogueRead plans the filter's key read and reports whether it
+// visits every title: a SQLite scan of catalog_titles or a search on the
+// browsable columns alone, or a PostgreSQL sequential scan of it with
+// sequential scans discouraged (the fixture is small; this asks whether an
+// index path exists).
+func planCatalogueRead(t *testing.T, db *sql.DB, f catalogueFilter) (string, bool) {
+	t.Helper()
+	ctx := t.Context()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	query := catalog.SnapshotWhereKeys(f.where)
+	var lines []string
+	if store.DialectOf(db) == store.Postgres {
+		if _, err := conn.ExecContext(ctx, "SET enable_seqscan=off"); err != nil {
+			t.Fatal(err)
+		}
+		defer conn.ExecContext(context.WithoutCancel(ctx), "RESET enable_seqscan")
+		rows, err := conn.QueryContext(ctx, "EXPLAIN "+query, f.args...)
+		if err != nil {
+			t.Fatalf("explain %s: %v", query, err)
+		}
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				t.Fatal(err)
+			}
+			lines = append(lines, strings.TrimSpace(line))
+		}
+		rows.Close()
+		walks := slices.ContainsFunc(lines, func(l string) bool {
+			return strings.Contains(l, "Seq Scan on catalog_titles t ")
+		})
+		return compactPlan(lines), walks
+	}
+	rows, err := conn.QueryContext(ctx, "EXPLAIN QUERY PLAN "+query, f.args...)
+	if err != nil {
+		t.Fatalf("explain %s: %v", query, err)
+	}
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, detail)
+	}
+	rows.Close()
+	walks := slices.ContainsFunc(lines, func(l string) bool {
+		if l == "SCAN t" || strings.HasPrefix(l, "SCAN t USING") {
+			return true
+		}
+		m := planSearchT.FindStringSubmatch(l)
+		if m == nil {
+			return false
+		}
+		for _, c := range strings.Split(m[1], " AND ") {
+			if c != "type=?" && c != "browsable=?" && c != "adult=?" {
+				return false
+			}
+		}
+		return true
+	})
+	return compactPlan(lines), walks
+}
+
+var planSearchT = regexp.MustCompile(`^SEARCH t USING (?:COVERING )?INDEX \S+ \((.*)\)$`)
+
+func compactPlan(lines []string) string {
+	return strings.ReplaceAll(strings.Join(lines, "; "), "|", "/")
 }
 
 // resolveParitySets stands in for the title search, the provider lookup and

@@ -27,6 +27,7 @@ func TestMovieReleaseTitleWithReportedID(t *testing.T) {
 	}{
 		{"full title", "", twoTowersPrimary, ""},
 		{"subtitle alias", "", "The.Two.Towers.2002.1080p.BluRay", ""},
+		{"watermarked catalogue alias", "", "www.1TamilMV.de - The.Two.Towers.2002.1080p.BluRay", ""},
 		{"initialism alias", "", "L.O.T.R.The.Two.Towers.2002.1080p.BluRay", ""},
 		{"standalone catalogue alias", "", "LOTR.2002.1080p.BluRay", ""},
 		{"translated alias", "", "Le.Seigneur.des.anneaux.Les.Deux.Tours.2002.1080p.BluRay", ""},
@@ -34,12 +35,14 @@ func TestMovieReleaseTitleWithReportedID(t *testing.T) {
 		{"original title", "", "Der.Herr.der.Ringe.Die.zwei.Türme.2002.1080p.BluRay", ""},
 		{"obfuscated title with usable info", "", "a1b2c3d4e5f6g7h8.1080p.BluRay", ""},
 		{"same-year different movie", "", "The.Ring.2002.1080p.BluRay", "title mismatch"},
+		{"watermarked same-year different movie", "", "www.5MovieRulz.company - The.Ring.2002.1080p.BluRay", "title mismatch"},
 		{"different title with no shared words", "", "Signs.2002.1080p.BluRay", "title mismatch"},
 		{"shared prefix", "Up", "Upgrade.2002.1080p.BluRay", "title mismatch"},
 		{"shared words", "It", "It.Follows.2002.1080p.BluRay", "title mismatch"},
 		{"shared plural", "The Rings of Power", "Ring.2002.1080p.BluRay", "title mismatch"},
 		{"literal short title", "It", "It.2002.1080p.BluRay", ""},
 		{"known alias with wrong year", "", "The.Two.Towers.2009.1080p.BluRay", "year mismatch"},
+		{"watermarked alias with wrong year", "", "www.1TamilMV.de - The.Two.Towers.2009.1080p.BluRay", "year mismatch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			title := twoTowersTitle()

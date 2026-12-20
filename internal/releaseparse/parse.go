@@ -212,7 +212,7 @@ func parseName(name string) core.ReleaseInfo {
 	if source == "" && (tokenIndex(metadata, "BD") >= 0 || tokenIndex(metadata, "BDMUX") >= 0) {
 		source = core.SourceBluRay
 	}
-	info.Source = overrideSource(source, spaced, floor)
+	info.Source = overrideSource(source, spaced, floor, info.Group)
 	info.NativeSource = parseNativeSource(metadata, info.Source)
 	info.VideoCodec = parseVideoCodec(upper)
 	info.AudioCodec, info.Atmos = parseAudio(upper)
@@ -411,9 +411,21 @@ func parseGroup(raw string) (stem, group, container string) {
 // low-quality tag outranks a contradictory WEB/BD claim. Only release
 // metadata (spaced at or after floor) is inspected, never words in the
 // film's title.
-func overrideSource(source core.Source, spaced string, floor int) core.Source {
+func overrideSource(source core.Source, spaced string, floor int, group string) core.Source {
 	metadata := " " + strings.ToUpper(spaced[max(floor, 0):]) + " "
 	if containsAny(metadata, " HDCAM", " HD CAM", " CAM ", " CAM-", "CAMRIP", " HQCAM", " HDTS", " HD-TS", " TSRIP", " HDTC", " HD-TC", " TELESYNC", " TELECINE", " HQ PRE ", " HQ-PRE ") {
+		return core.SourceCam
+	}
+	// MD ("mic dubbed") audio was recorded with a microphone in a cinema.
+	// Whatever picture rides along, often an untagged or WEB-claimed 1080p
+	// ("Movie.2026.1080p.x265.MD-AAC5.1.ITA-ENG"), the copy is a theatre
+	// recording, so it counts as CAM. A release group named MD
+	// ("...x264-MD") is not an audio tag.
+	tags := metadata
+	if group != "" {
+		tags = strings.TrimSuffix(strings.TrimRight(tags, " "), "-"+strings.ToUpper(group))
+	}
+	if tokenIndex(tags, "MD") >= 0 {
 		return core.SourceCam
 	}
 	// Screeners, R5 retail telecines and workprints are pre-release copies

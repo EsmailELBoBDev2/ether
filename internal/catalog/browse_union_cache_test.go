@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,71 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/store"
 )
+
+func TestTitleUnionSharesPersonCreditAcrossLibraries(t *testing.T) {
+	ctx := core.WithBoundedItemTotals(t.Context())
+	c := newChunkTestCatalog(t)
+	t.Cleanup(c.Close)
+	released := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	film, series, otherSeries := core.MovieKey(1), core.ShowKey(1), core.ShowKey(2)
+	for _, title := range []core.Title{
+		{Key: film, Type: core.TypeMovie, Title: "Alpha", Year: 2020, Released: released},
+		{Key: series, Type: core.TypeShow, Title: "Bravo", Year: 2020, Released: released},
+		{Key: otherSeries, Type: core.TypeShow, Title: "Charlie", Year: 2020, Released: released},
+		{Key: core.MovieKey(2), Type: core.TypeMovie, Title: "Delta", Year: 2021, Released: released},
+		{Key: core.MovieKey(3), Type: core.TypeMovie, Title: "Echo", Year: 2020, Released: released},
+	} {
+		if err := c.UpsertTitle(ctx, title, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The first movie matches two scopes and has two credits for the same
+	// person. The second movie has the credit but misses both scopes.
+	if _, err := c.db.ExecContext(ctx, `INSERT INTO catalog_credits(key,person_tmdb,kind,role) VALUES
+		(?,7,'cast','Lead'),(?,7,'cast','Cameo'),(?,7,'director',''),(?,7,'cast','Lead'),(?,8,'cast','Lead')`,
+		film, film, series, core.MovieKey(2), otherSeries); err != nil {
+		t.Fatal(err)
+	}
+	base := []core.Filter{
+		{Type: core.TypeMovie, Person: 7, Years: []int{2020}},
+		{Type: core.TypeMovie, Person: 7, IncludeKeys: []core.RatingKey{film}},
+	}
+	read := func(show core.Filter, want []core.RatingKey) *store.QueryStats {
+		t.Helper()
+		req, stats := store.WithQueryStats(ctx)
+		filters := append(slices.Clone(base), show)
+		page, err := c.BrowseTitleUnion(req, core.BrowseQuery{Sort: core.SortTitle, Limit: 10}, filters)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []core.RatingKey
+		for _, item := range page.Items {
+			got = append(got, item.Key)
+		}
+		if !page.TotalExact || page.Total != len(want) || !slices.Equal(got, want) {
+			t.Fatalf("got %v, total %d (exact %t), want %v", got, page.Total, page.TotalExact, want)
+		}
+		return stats
+	}
+	stats := read(core.Filter{Type: core.TypeShow, Person: 7}, []core.RatingKey{film, series})
+	var counted, ranked bool
+	for _, stmt := range stats.Statements() {
+		isCount := strings.Contains(stmt.SQL, " AS title_union_total")
+		isRank := strings.HasPrefix(stmt.SQL, "SELECT rating_key, 0, sort_value, sort_title")
+		if isCount || isRank {
+			if credits := strings.Count(stmt.SQL, "FROM catalog_credits"); credits != 1 {
+				t.Fatalf("got %d credit lookups in %s, want 1", credits, stmt.SQL)
+			}
+			counted, ranked = counted || isCount, ranked || isRank
+		}
+	}
+	if !counted || !ranked {
+		t.Fatalf("expected both count and rank statements, got count=%t rank=%t", counted, ranked)
+	}
+	read(core.Filter{Type: core.TypeShow, Person: 8}, []core.RatingKey{film, otherSeries})
+	read(core.Filter{Type: core.TypeShow, Person: 7, Credits: []core.CreditFilter{{People: []int64{8}, Kind: "cast"}}},
+		[]core.RatingKey{film, otherSeries})
+}
 
 func TestTitleUnionRetriesIncompleteThirdWindow(t *testing.T) {
 	ctx := core.WithCatalogViewer(context.Background(), &core.User{ID: 12})
@@ -304,6 +370,7 @@ func TestTitleUnionCacheExpiresAtRelease(t *testing.T) {
 		{core.ShowKey(3), 0, core.TypeShow, now.Add(-2 * time.Hour)},
 		{core.ShowKey(4), 0, core.TypeShow, now.Add(-time.Hour)},
 		{core.EpisodeKey(3, 1, 1), core.ShowKey(3), core.TypeEpisode, episodeAir},
+		{core.EpisodeKey(3, 1, 2), core.ShowKey(3), core.TypeEpisode, episodeAir},
 	} {
 		if _, err := db.ExecContext(ctx, `INSERT INTO catalog_titles(key,show_key,type,title,sort_title,browsable,adult,released_ts)
 			VALUES(?,?,?,'Series','series',1,0,?)`, row.key, row.show, row.typ, row.at.Unix()); err != nil {
@@ -325,4 +392,27 @@ func TestTitleUnionCacheExpiresAtRelease(t *testing.T) {
 	rankFirst(core.ShowKey(4))
 	now = episodeAir
 	rankFirst(core.ShowKey(3))
+
+	// Episodes at both inclusive bounds still repair the stale projection,
+	// with the show appearing only once even when two episodes aired.
+	if _, err := db.ExecContext(ctx, "UPDATE catalog_show_added_cursor SET ts=? WHERE id=1", now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	req, stats := store.WithQueryStats(ctx)
+	page, err := c.BrowseTitleUnion(req, core.BrowseQuery{Sort: core.SortAdded, Desc: true, Offset: 1, Limit: 1}, []core.Filter{{Type: core.TypeShow}})
+	if err != nil || !page.TotalExact || page.Total != 2 || len(page.Items) != 1 || page.Items[0].Key != core.ShowKey(4) {
+		t.Fatalf("second show after the airing: %+v, %v", page, err)
+	}
+	if store.DialectOf(db) == store.Postgres {
+		var probed bool
+		for _, stmt := range stats.Statements() {
+			if strings.HasPrefix(stmt.SQL, "SELECT rating_key, 0, sort_value, sort_title") &&
+				strings.Contains(stmt.SQL, "AND NOT EXISTS (SELECT 1 FROM catalog_titles e WHERE e.show_key=t.key") {
+				probed = true
+			}
+		}
+		if !probed {
+			t.Fatal("PostgreSQL DateCreated rank did not probe pending episodes by show")
+		}
+	}
 }

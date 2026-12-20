@@ -1104,7 +1104,13 @@ func countryExistsSQL(n int, limit string) string {
 	return `EXISTS (SELECT 1 FROM catalog_countries co WHERE co.key=t.key AND co.country IN (` + placeholders(n) + `)` + limit + `)`
 }
 
+const browsePersonSQL = "t.key IN (SELECT key FROM catalog_credits WHERE person_tmdb=?)"
+
 func (c *Catalog) browseConditions(ctx context.Context, f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64, joinedLocalMembership, probeMembership bool, resolvedStudios []any) ([]string, []any, error) {
+	return c.browseConditionsWithPerson(ctx, f, membershipOnly, tier, cfg, nowTS, joinedLocalMembership, probeMembership, resolvedStudios, true)
+}
+
+func (c *Catalog) browseConditionsWithPerson(ctx context.Context, f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64, joinedLocalMembership, probeMembership bool, resolvedStudios []any, includePerson bool) ([]string, []any, error) {
 	f.MovieFilter, f.EpisodeFilter = nil, nil
 	// Positive metadata flags retain their source meaning; absence is unknown.
 	if f.Anime {
@@ -1711,13 +1717,13 @@ func (c *Catalog) browseConditions(ctx context.Context, f core.Filter, membershi
 			args = append(args, id)
 		}
 	}
-	if f.Person > 0 && len(f.Credits) == 0 {
+	if includePerson && f.Person > 0 && len(f.Credits) == 0 {
 		if probeMembership {
 			conds = append(conds, `EXISTS (SELECT 1 FROM catalog_credits cc WHERE cc.key=t.key AND cc.person_tmdb=? LIMIT 1 OFFSET 0)`)
 		} else {
 			// IN, not a correlated EXISTS: a person's few titles drive the
 			// query by key instead of a walk over every browsable title.
-			conds = append(conds, `t.key IN (SELECT key FROM catalog_credits WHERE person_tmdb=?)`)
+			conds = append(conds, browsePersonSQL)
 		}
 		args = append(args, f.Person)
 	}

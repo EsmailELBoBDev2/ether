@@ -98,17 +98,21 @@ func (c *Catalog) personCredits(ctx context.Context, persons []int64, types []co
 	from := ` FROM json_each(?) AS pj
 		CROSS JOIN json_each((SELECT json_group_array(key) FROM (` + top + `) AS top)) AS kj
 		CROSS JOIN catalog_person_title_rank k ON k.key=kj.value AND k.person_tmdb=pj.value`
+	// SQLite's CROSS JOIN keeps this join order; PostgreSQL takes no ON
+	// with CROSS JOIN, and plans the inner joins from the person's keys.
+	inner := "CROSS JOIN"
 	if store.DialectOf(c.db) == store.Postgres {
 		from = ` FROM json_array_elements_text(CAST(? AS JSON)) AS pj
 		CROSS JOIN LATERAL (` + top + `) AS k`
+		inner = "JOIN"
 	}
 	join := ""
 	if withTitles {
-		join = ` CROSS JOIN catalog_titles t ON t.key=k.key`
+		join = ` ` + inner + ` catalog_titles t ON t.key=k.key`
 	}
 	query := `SELECT ` + cols + person + ` AS person, k.key AS credit_key, k.popularity AS credit_popularity, cr.kind AS kind, cr.name AS name, cr.role AS role, cr.thumb AS thumb, cr.provider_id AS provider_id, COALESCE(pp.imdb,'') AS imdb, cr.ord AS ord` +
 		from + `
-		CROSS JOIN catalog_credits cr ON cr.person_tmdb=` + person + ` AND cr.key=k.key
+		` + inner + ` catalog_credits cr ON cr.person_tmdb=` + person + ` AND cr.key=k.key
 		LEFT JOIN catalog_people pp ON pp.person_tmdb=cr.person_tmdb` + join
 	args := append(append(append([]any{}, gateArgs...), ratingKeyJSON(list)), topArgs...)
 	type rankedCredit struct {

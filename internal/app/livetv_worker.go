@@ -67,9 +67,12 @@ func liveTVWorkFor(ctx context.Context, viewer *core.User) liveTVWorkRequest {
 	return req
 }
 
+// liveTVRemote reports that Live TV requests on this node go to the dedicated
+// Live TV node. A full server serving Live TV in its place keeps them local.
 func (a *App) liveTVRemote() bool {
 	return a != nil && a.cfg != nil && a.clustered() &&
-		!a.cfg.Get().Server.NodeRoles.Has(config.RoleLiveTV) && a.cfg.Get().LiveTV.NodeID != ""
+		!a.cfg.Get().Server.NodeRoles.Has(config.RoleLiveTV) && a.cfg.Get().LiveTV.NodeID != "" &&
+		!a.liveTVServedHere()
 }
 
 func findLiveTVWorker(nodes []cluster.Node, id string, existing bool) (cluster.Node, bool) {

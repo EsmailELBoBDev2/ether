@@ -627,6 +627,65 @@ describe("cluster helpers", () => {
     );
     expect(item(live, "ok", true)).toMatchObject({ level: "unknown", summary: "Stale status" });
   });
+
+  it("shows a Live TV node idle by placement as idle, not as a problem", () => {
+    // Health reads freshness against the real clock.
+    const at = Date.now();
+    const tv = (readyExisting: boolean, inactive: boolean) => ({
+      ...base.self,
+      id: "tv",
+      name: "tv",
+      lastSeen: new Date(at).toISOString(),
+      live: true,
+      caps: {
+        ...base.self.caps,
+        roles: ["livetv"],
+        diagnostics: {
+          sampledAt: new Date(at).toISOString(),
+          readyExisting,
+          acceptingNew: readyExisting,
+          draining: false,
+          ...(inactive ? { inactive: true, inactiveReason: "liveTVServerNodes" as const } : {}),
+        },
+      },
+    });
+    const idle = tv(true, true);
+    expect(clusterNodeHealth(base, idle, false)).toBe("off");
+    expect(nodeHealthItem(idle, false, "off", at)).toMatchObject({
+      level: "off",
+      statusLabel: "Idle",
+      summary: "Not running Live TV. Live TV is set to run on the server nodes.",
+    });
+    // A real readiness failure still shows, idle or not.
+    expect(clusterNodeHealth(base, tv(false, true), false)).toBe("error");
+    expect(clusterNodeHealth(base, tv(true, false), false)).toBe("ok");
+  });
+});
+
+describe("Live TV placement on the Cluster page", () => {
+  it("names the unavailable Live TV node in the failover sentence", async () => {
+    renderApp("/cluster", { cluster: true, liveTVWorker: "offline" });
+    expect(
+      await screen.findByText(
+        "tv-box is offline. Live TV runs on den, attic until tv-box is back.",
+        {},
+        WAIT,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("calls a node idle by placement Idle in Health, as Nodes does", async () => {
+    renderApp("/cluster", { cluster: true, liveTVWorker: "idle" });
+    const heading = await screen.findByRole("heading", { name: "Health" }, WAIT);
+    const panel = heading.closest("section") ?? heading.parentElement!.parentElement!;
+    const row = (await within(panel as HTMLElement).findByText("tv-box", {}, WAIT)).closest("li")!;
+    expect(within(row).getByText("Idle")).toBeInTheDocument();
+    expect(within(row).queryByText("Healthy")).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Nodes" }));
+    const nodes = await screen.findByRole("table", {}, WAIT);
+    const tvRow = within(nodes).getByText("tv-box").closest("tr")!;
+    expect(within(tvRow).getByText("Idle")).toBeInTheDocument();
+  });
 });
 
 describe("Cluster details elsewhere", () => {

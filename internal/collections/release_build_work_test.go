@@ -39,8 +39,12 @@ func TestCollectionRebuildReleaseWorkGrowsWithMembers(t *testing.T) {
 			if _, err := db.ExecContext(ctx, `SELECT pg_stat_force_next_flush()`); err != nil {
 				t.Fatal(err)
 			}
-			if err := db.QueryRowContext(ctx, `SELECT COALESCE(SUM(COALESCE(seq_tup_read,0)+COALESCE(idx_tup_fetch,0)),0)
-				FROM pg_stat_user_tables WHERE schemaname=current_schema()`).Scan(&rows); err != nil {
+			// Rows scanned and index entries read. Not heap fetches: an
+			// index-only scan fetches none once vacuum has marked the
+			// pages all-visible, so they follow autovacuum's timing.
+			if err := db.QueryRowContext(ctx, `SELECT
+				(SELECT COALESCE(SUM(seq_tup_read),0) FROM pg_stat_user_tables WHERE schemaname=current_schema())+
+				(SELECT COALESCE(SUM(idx_tup_read),0) FROM pg_stat_user_indexes WHERE schemaname=current_schema())`).Scan(&rows); err != nil {
 				t.Fatal(err)
 			}
 			return rows
@@ -71,8 +75,12 @@ func TestCollectionRebuildReleaseWorkGrowsWithMembers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const small, middle, large = 100, 1000, 2000
-	// Titles 1..2*large; a rebuild moves every position to another title.
+	const small, middle, large, catalogue = 100, 1000, 2000, 5 * 2000
+	// Titles 1..2*large take part; a rebuild moves every position to
+	// another title. As in a real library, the catalogue is many times the
+	// largest collection: with one only twice its size, PostgreSQL may
+	// rightly read every title in index order and probe its members
+	// instead, a plan that follows the catalogue, not the collection.
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +89,7 @@ func TestCollectionRebuildReleaseWorkGrowsWithMembers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := range int64(2 * large) {
+	for i := range int64(catalogue) {
 		if _, err := stmt.ExecContext(ctx, int64(core.MovieKey(i+1)), fmt.Sprintf("Title %d", i+1), 1_000_000+i); err != nil {
 			t.Fatal(err)
 		}

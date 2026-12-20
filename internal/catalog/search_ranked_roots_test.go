@@ -3,6 +3,8 @@ package catalog
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -501,5 +503,47 @@ func TestStoredSearchBTreePrefixAndRestrictedBigBangAdmission(t *testing.T) {
 		if item.Key == rMovie {
 			t.Fatalf("restricted viewer admitted R-rated movie %v", rMovie)
 		}
+	}
+}
+
+// Posting lists longer than one complete read are walked in their stored
+// impact order. The page still holds the most popular matches and the
+// total stays exact.
+func TestStoredSearchWalksLongPostingListsInImpactOrder(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	ctx := t.Context()
+	released := c.now().Add(-72 * time.Hour)
+	var titles []core.Title
+	var popular []core.RatingKey
+	// Every list and range is longer than a complete read: v:star,
+	// v:starlight..v:stardust and n:star.. are all walked.
+	for i := range 3*storedPostingCompleteRead + 3 {
+		key := core.MovieKey(int64(20000 + i))
+		name := [...]string{"Star Over", "Starlight", "Stardust"}[i%3]
+		title := core.Title{Key: key, Type: core.TypeMovie, Title: fmt.Sprintf("%s %d", name, i), Released: released, Popularity: 0.5, VoteCount: 1}
+		if i%97 == 3 {
+			title.Popularity, title.VoteCount = 300+float64(i), 40000
+			popular = append(popular, key)
+		}
+		titles = append(titles, title)
+	}
+	if err := c.upsertMany(ctx, titles, upsertOpts{detail: true, browsable: true}); err != nil {
+		t.Fatal(err)
+	}
+	slices.Reverse(popular) // the most popular first
+	movies := []core.MediaType{core.TypeMovie}
+	page, _, err := c.StoredRootSearchPage(core.WithSearchLocalOnly(ctx), "star", movies, []core.Filter{{Type: core.TypeMovie}}, core.SearchPageOrder{}, 0, len(popular), nil, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != len(titles) {
+		t.Fatalf("total = %d, want %d", page.Total, len(titles))
+	}
+	var got []core.RatingKey
+	for _, item := range page.Items {
+		got = append(got, item.Key)
+	}
+	if !slices.Equal(got, popular) {
+		t.Fatalf("page = %v, want the popular matches %v in order", got, popular)
 	}
 }

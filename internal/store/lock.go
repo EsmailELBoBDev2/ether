@@ -6,6 +6,8 @@ import (
 	"database/sql/driver"
 	"hash/fnv"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/perftrace"
 )
 
 // LockKey serialises transactions that use the same key until tx ends: a
@@ -96,8 +98,11 @@ func sessionLock(ctx context.Context, db *sql.DB, key string, shared bool) (unlo
 		conn.Close()
 		return nil, false, err
 	}
+	// A lock can outlive the acquisition deadline. Retain its accounting
+	// without keeping the caller's request or transaction alive.
+	releaseCtx := CarryQueryStats(perftrace.WithOrigin(context.Background(), perftrace.Origin(ctx)), ctx)
 	return func() {
-		uctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		uctx, cancel := context.WithTimeout(releaseCtx, 5*time.Second)
 		defer cancel()
 		query := `SELECT pg_advisory_unlock(CAST(? AS BIGINT))`
 		if shared {

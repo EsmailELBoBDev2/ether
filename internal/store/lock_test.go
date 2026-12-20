@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/perftrace"
 )
 
 // LockKey makes "read, then write" atomic across connections: concurrent
@@ -121,4 +123,33 @@ func TestSessionLockExcludesUntilUnlock(t *testing.T) {
 	if _, err := SessionLock(cctx, db, "site:a"); err == nil {
 		t.Fatal("waiting past the deadline should fail")
 	}
+}
+
+func TestSessionUnlockKeepsAccountingAfterCancellation(t *testing.T) {
+	db := OpenTest(t)
+	census := StartCensus()
+	defer census.Stop()
+	ctx, stats := WithQueryStats(perftrace.WithOrigin(t.Context(), "lock holder"))
+	ctx, cancel := context.WithCancel(ctx)
+	unlock, err := SessionLock(ctx, db, "test:session-accounting")
+	cancel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if DialectOf(db) != Postgres {
+		if unlock != nil || stats.Queries() != 0 {
+			t.Fatal("SQLite should take no session lock")
+		}
+		return
+	}
+	unlock()
+	if stats.Queries() != 2 {
+		t.Fatalf("expected acquire and release, got %+v", stats.Statements())
+	}
+	for _, origin := range census.Origins() {
+		if origin.Origin == "lock holder" && !origin.Unattributed && origin.Statements == 2 {
+			return
+		}
+	}
+	t.Fatalf("lock holder census: %+v", census.Origins())
 }

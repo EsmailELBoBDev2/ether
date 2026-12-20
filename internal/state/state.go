@@ -1569,9 +1569,51 @@ func init() {
 		WHERE last_viewed_at>0 AND `+nonMovieResumeKey+`;`)
 }
 
+// inProgressPageWindow is the resume window a page render reads once. It
+// matches the largest window a page shelf asks for (TV Continue Watching).
+const inProgressPageWindow = 1000
+
 // InProgress returns items with a resume point, most recently viewed first.
+// A bounded page render reads the viewer's window once and every shelf
+// takes its prefix of that read.
 func (s *State) InProgress(ctx context.Context, userID int64, limit int) ([]core.WatchStatus, error) {
-	return s.inProgress(ctx, userID, limit, time.Time{}, time.Time{})
+	if limit <= 0 {
+		limit = 50
+	}
+	if !reqmemo.PageSnapshot(ctx) {
+		return s.inProgress(ctx, userID, limit, time.Time{}, time.Time{})
+	}
+	key := fmt.Sprintf("state:in-progress:%p:%d:%d:%d", s, userID, s.ResumeAfter(), core.MovieResumeCutoff(ctx).UnixNano())
+	window, _ := reqmemo.Do(ctx, key, func() (*inProgressWindow, error) { return &inProgressWindow{}, nil })
+	if window == nil {
+		return s.inProgress(ctx, userID, limit, time.Time{}, time.Time{})
+	}
+	window.mu.Lock()
+	defer window.mu.Unlock()
+	if !window.read || (window.limit < limit && len(window.statuses) >= window.limit) {
+		read := max(limit, inProgressPageWindow)
+		statuses, err := s.inProgress(ctx, userID, read, time.Time{}, time.Time{})
+		if err != nil {
+			return nil, err
+		}
+		window.read, window.limit, window.statuses = true, read, statuses
+	}
+	out := slices.Clone(window.statuses[:min(limit, len(window.statuses))])
+	for i := range out {
+		if out[i].Reading != nil {
+			reading := *out[i].Reading
+			out[i].Reading = &reading
+		}
+	}
+	return out, nil
+}
+
+// inProgressWindow is one page render's read of a viewer's resume points.
+type inProgressWindow struct {
+	mu       sync.Mutex
+	read     bool
+	limit    int
+	statuses []core.WatchStatus
 }
 
 func (s *State) inProgress(ctx context.Context, userID int64, limit int, since, at time.Time) ([]core.WatchStatus, error) {

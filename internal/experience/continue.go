@@ -617,15 +617,29 @@ func (c Continue) readCandidates(ctx context.Context, viewer *core.User, kind co
 	var resumes []core.Title
 	var accepted []ContinueCandidate
 	state := map[core.RatingKey]core.WatchStatus{}
+	// Titles are checked in growing slices of the viewer's window, so a
+	// page whose first titles are visible hydrates only those. The window
+	// itself is read at most twice: the first slice, then (only when hidden
+	// or finished titles leave the page short) the whole budget at once.
+	var window []core.WatchStatus
+	fetched := 0
 	position := 0
 	for {
-		statuses, err := c.State.InProgress(ctx, viewer.ID, request)
-		if err != nil {
-			if c.OnError != nil {
-				c.OnError(err)
+		if request > fetched && len(window) >= fetched {
+			fetch := request
+			if fetched > 0 {
+				fetch = budget
 			}
-			break
+			statuses, err := c.State.InProgress(ctx, viewer.ID, fetch)
+			if err != nil {
+				if c.OnError != nil {
+					c.OnError(err)
+				}
+				break
+			}
+			window, fetched = statuses, fetch
 		}
+		statuses := window[:min(request, len(window))]
 		if position > len(statuses) {
 			break
 		}

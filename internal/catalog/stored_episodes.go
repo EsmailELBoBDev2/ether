@@ -453,10 +453,22 @@ func (c *Catalog) storedEpisodesWhere(ctx context.Context, f core.Filter) (strin
 	return strings.Join(conds, " AND "), outArgs, nil
 }
 
-// storedEpisodesProbeWhere selects stored, aired, non-adult episodes (e) and
-// probes each episode's series (t) by primary key in a correlated EXISTS with
-// OFFSET 0 so PostgreSQL and SQLite walk an episode index in order without
-// hashing or scanning catalog_titles t.
+// storedEpisodeShowProbe checks a parent after looking it up by episode.
+// PostgreSQL otherwise can use a partial rating index with the show key
+// behind unconstrained columns. LIMIT keeps the viewer predicates outside
+// the unique-key lookup, so none of them can make that index eligible.
+func (c *Catalog) storedEpisodeShowProbe(where string) string {
+	if store.DialectOf(c.db) == store.Postgres {
+		return `EXISTS(SELECT 1 FROM (
+ SELECT * FROM catalog_titles episode_parent WHERE episode_parent.key=e.show_key LIMIT 1
+) t WHERE ` + where + ` LIMIT 1 OFFSET 0)`
+	}
+	return `EXISTS(SELECT 1 FROM catalog_titles t WHERE t.key=e.show_key AND ` + where + ` LIMIT 1 OFFSET 0)`
+}
+
+// storedEpisodesProbeWhere selects stored, aired, non-adult episodes (e)
+// and probes each episode's series (t) by key, so the listing can walk
+// the episode index in order.
 func (c *Catalog) storedEpisodesProbeWhere(ctx context.Context, f core.Filter) (string, []any, error) {
 	show, childExclude := splitStoredFilter(f, core.KindEpisode)
 	var where string
@@ -503,10 +515,7 @@ func (c *Catalog) storedEpisodesProbeWhere(ctx context.Context, f core.Filter) (
 		outArgs = append(outArgs, seasonArgs...)
 	}
 	visibility, visibilityArgs := c.childVisibilityConds(f.ChildVisibility)
-	showCond := "t.key=e.show_key AND " + where
-	if f.SearchVisibility && store.DialectOf(c.db) == store.Postgres {
-		showCond = "t.key=e.show_key AND t.adult=0 AND CAST(t.key AS NUMERIC)>0 AND " + where
-	}
+	showCond := where
 	probeArgs := append([]any{}, args...)
 	if len(visibility) > 0 {
 		showCond += " AND " + strings.Join(visibility, " AND ")
@@ -525,7 +534,11 @@ func (c *Catalog) storedEpisodesProbeWhere(ctx context.Context, f core.Filter) (
 		showCond += " AND (" + clause + ")"
 		probeArgs = append(probeArgs, a...)
 	}
-	conds = append(conds, "EXISTS(SELECT 1 FROM catalog_titles t WHERE "+showCond+" LIMIT 1 OFFSET 0)")
+	if f.SearchVisibility && store.DialectOf(c.db) == store.Postgres {
+		conds = append(conds, "EXISTS(SELECT 1 FROM catalog_titles t WHERE t.key=e.show_key AND t.adult=0 AND CAST(t.key AS NUMERIC)>0 AND "+showCond+" LIMIT 1 OFFSET 0)")
+	} else {
+		conds = append(conds, c.storedEpisodeShowProbe(showCond))
+	}
 	outArgs = append(outArgs, probeArgs...)
 	return strings.Join(conds, " AND "), outArgs, nil
 }

@@ -468,6 +468,9 @@ func checkRouteSweepFixture(ctx context.Context, db *sql.DB, scale perfharness.S
 	}); err != nil {
 		return err
 	}
+	if err := perfharness.CheckPluginShelfFixture(ctx, db, scale.PluginItems); err != nil {
+		return err
+	}
 	return checkRouteSweepHousehold(ctx, db, scale)
 }
 

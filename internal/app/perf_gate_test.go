@@ -687,9 +687,9 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 	var viewers []perfharness.Viewer
 	var caps map[string]int
 	if restoredSweep {
-		viewers = openRouteSweepPGFixture(t, ctx, dir, name)
+		viewers = openRouteSweepPGFixture(t, ctx, dir, name, scale)
 	} else if fixtures := os.Getenv(routeSweepSQLiteFixturesEnv); sweep && fixtures != "" {
-		viewers = openRouteSweepSQLiteFixture(t, ctx, dir, name, fixtures)
+		viewers = openRouteSweepSQLiteFixture(t, ctx, dir, name, fixtures, scale)
 	} else {
 		viewers, caps = seedPerfScale(t, ctx, dir, name, scale, sweep)
 		if pg := os.Getenv(PerfGatePGEnv); pg != "" {

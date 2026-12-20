@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,6 +61,32 @@ func TestGenerateSeedsPluginLibraryBrowsable(t *testing.T) {
 	s.PluginItems = 500
 	if err := Generate(ctx, db, s, time.Now()); err != nil {
 		t.Fatal(err)
+	}
+	if err := CheckPluginShelfFixture(ctx, db, s.PluginItems); err != nil {
+		t.Fatal(err)
+	}
+	// Each stale copy has the expected number of items. Test the source
+	// independently of the cached length rows and declaration receipt.
+	for _, tc := range []struct{ name, change, want string }{
+		{"legacy declaration", `UPDATE plugin_kinds SET decl_hash='fixture'`, "stale plugin fixture"},
+		{"pending search", `UPDATE plugin_kinds SET fts_version=0`, "unfinished search index"},
+		{"missing source", `UPDATE plugin_items SET fields='{"genre":"Adventure"}' WHERE seq=1`, "length"},
+		{"missing rating", `UPDATE plugin_items SET fields='{"length":2}' WHERE seq=1`, "contentRating"},
+		{"missing index", `DELETE FROM plugin_item_fields WHERE field='length' AND item_ref=(SELECT item_ref FROM plugin_items WHERE seq=1)`, "length"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if _, err := tx.ExecContext(ctx, tc.change); err != nil {
+				t.Fatal(err)
+			}
+			if err := CheckPluginShelfFixture(ctx, tx, s.PluginItems); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("stale fixture error = %v, want %q", err, tc.want)
+			}
+		})
 	}
 	items, err := pluginitems.New(ctx, db, pluginitems.Options{})
 	if err != nil {

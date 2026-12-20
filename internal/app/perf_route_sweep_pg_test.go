@@ -144,6 +144,9 @@ func TestBuildRouteSweepPostgresFixtures(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
+			if err := perfharness.CheckPluginShelfFixture(ctx, db, scale.PluginItems); err != nil {
+				t.Fatal(err)
+			}
 			if err := checkRouteSweepHousehold(ctx, db, scale); err != nil {
 				t.Fatal(err)
 			}
@@ -177,7 +180,7 @@ func seedRouteSweepSQLiteFixture(t *testing.T, ctx context.Context, dir string, 
 	}
 }
 
-func openRouteSweepPGFixture(t *testing.T, ctx context.Context, dir, name string) []perfharness.Viewer {
+func openRouteSweepPGFixture(t *testing.T, ctx context.Context, dir, name string, scale perfharness.Scale) []perfharness.Viewer {
 	t.Helper()
 	databaseURL := routeSweepPGFixtureURL(t, name)
 	db, err := store.OpenPostgresMonitor(databaseURL)
@@ -185,6 +188,9 @@ func openRouteSweepPGFixture(t *testing.T, ctx context.Context, dir, name string
 		t.Fatal(err)
 	}
 	defer db.Close()
+	if err := perfharness.CheckPluginShelfFixture(ctx, db, scale.PluginItems); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
 	viewers, err := perfharness.MintCredentials(ctx, db, perfharness.RestrictedViewer+1)
 	if err != nil {
 		t.Fatal(fmt.Errorf("minting credentials in restored %s fixture: %w", name, err))

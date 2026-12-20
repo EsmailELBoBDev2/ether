@@ -696,7 +696,7 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 	defer a.Close()
 	if !sweep && scale.PluginItems > 0 {
 		shelves := time.Now()
-		if err := publishPerfPluginShelfFixture(ctx, a, dir, viewers); err != nil {
+		if err := publishPerfPluginShelfFixture(ctx, a, dir, viewers, 1); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		t.Logf("%s: published the plugin shelf fixture for %d viewers in %s", name, len(viewers), time.Since(shelves).Round(time.Millisecond))
@@ -1013,7 +1013,11 @@ WHERE v.viewer_id=? AND v.view_id=v.library_id`, user.ID).Scan(&admitted); err !
 // places its facet rows on Home. The host kind lives in memory: an App
 // started later on the same database registers it again with
 // registerPerfPluginShelfFixture.
-func publishPerfPluginShelfFixture(ctx context.Context, a *App, dir string, viewers []perfharness.Viewer) error {
+//
+// The collection is one viewer's import, which is personal content, so it
+// holds the items of a library factor times smaller: a scaling sweep grows
+// the library and keeps each viewer's own data the same size.
+func publishPerfPluginShelfFixture(ctx context.Context, a *App, dir string, viewers []perfharness.Viewer, factor int) error {
 	lib, err := registerPerfPluginShelfFixture(ctx, a, dir)
 	if err != nil {
 		return err
@@ -1022,7 +1026,7 @@ func publishPerfPluginShelfFixture(ctx context.Context, a *App, dir string, view
 	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM plugin_items WHERE library_id=?`, lib.ID).Scan(&items); err != nil {
 		return err
 	}
-	collection, err := seedPerfPluginShelfCollection(ctx, a, lib, viewers[0].ID, items)
+	collection, err := seedPerfPluginShelfCollection(ctx, a, lib, viewers[0].ID, items/max(factor, 1))
 	if err != nil {
 		return err
 	}
@@ -1097,7 +1101,7 @@ func seedPerfPluginShelfCollection(ctx context.Context, a *App, source core.Libr
 	}
 	defer tx.Rollback()
 	rows, err := tx.QueryContext(ctx, `SELECT seq FROM plugin_items
-		WHERE library_id=? AND (seq%23=0 OR seq>?) ORDER BY seq`, source.ID, size-max(1, size/125))
+		WHERE library_id=? AND seq<=? AND (seq%23=0 OR seq>?) ORDER BY seq`, source.ID, size, size-max(1, size/125))
 	if err != nil {
 		return core.Library{}, err
 	}

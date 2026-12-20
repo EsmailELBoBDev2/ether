@@ -437,6 +437,12 @@ func (r *Runner) sweepStep(client Client, s *session, key MatrixRouteKey, relati
 	// Prefer the real client's request when it can reach this registration.
 	// Its query, headers and body often carry the window or a second fixture ID.
 	for _, step := range client.Steps {
+		// A cold Home step is the matrix's first-paint check, listed before
+		// the client's own request. The sweep supplies cold and warm itself,
+		// as sweepClientRequests does for the clients' rows.
+		if step.ColdHome {
+			continue
+		}
 		method := sweepMethod(step)
 		if step.Stream != 0 || (method != key.Method && !(key.Method == http.MethodHead && method == http.MethodGet)) ||
 			step.ExpectedStatus >= 400 {

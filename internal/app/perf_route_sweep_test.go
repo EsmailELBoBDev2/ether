@@ -378,17 +378,40 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 		defer func() { stats.workersReady.Store(int64(time.Since(start))) }()
 		settleCtx, cancel := context.WithTimeout(ctx, routeSweepHangTimeout)
 		defer cancel()
+		database := initial.cfg.Read().Database.URL
 		if err := initial.waitForIdle(settleCtx); err != nil {
 			return nil, fmt.Errorf("waiting for fixture background work: %w", err)
 		}
-		database := initial.cfg.Read().Database.URL
-		if os.Getenv(PerfGatePGEnv) == "" {
-			var busy, log, checkpointed int
-			if err := initial.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &log, &checkpointed); err != nil {
-				return nil, err
+		// A running server's maintenance gives a table planner statistics
+		// once its row count is ten times what they record. The seed adds
+		// rows after startup analysed the fixture, so plan the snapshot
+		// with the statistics that maintenance would have installed: not
+		// with a 0-row record for a library the seed just filled.
+		if err := routeSweepRefreshStatistics(settleCtx, initial.db); err != nil {
+			return nil, fmt.Errorf("refreshing the fixture's planner statistics: %w", err)
+		}
+		// A truncating checkpoint is busy while a reader still holds a
+		// snapshot, such as a request the seed started that is finishing
+		// after the queues went idle. Wait for the work again and retry; a
+		// checkpoint that never completes fails at the hang timeout.
+		for {
+			if err := initial.waitForIdle(settleCtx); err != nil {
+				return nil, fmt.Errorf("waiting for fixture background work: %w", err)
 			}
-			if busy != 0 {
-				return nil, fmt.Errorf("fixture WAL checkpoint did not finish")
+			if os.Getenv(PerfGatePGEnv) != "" {
+				break
+			}
+			var busy, log, checkpointed int
+			if err := initial.db.QueryRowContext(settleCtx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &log, &checkpointed); err != nil {
+				return nil, fmt.Errorf("fixture WAL checkpoint did not finish: %w", err)
+			}
+			if busy == 0 {
+				break
+			}
+			select {
+			case <-settleCtx.Done():
+				return nil, fmt.Errorf("fixture WAL checkpoint did not finish: %w", settleCtx.Err())
+			case <-time.After(50 * time.Millisecond):
 			}
 		}
 		initial.Close()
@@ -1140,7 +1163,7 @@ func seedRouteSweepApp(ctx context.Context, a *App, viewers []perfharness.Viewer
 	if scale.PluginItems > 0 {
 		// Serve the seeded plugin library, its collection view and its
 		// Home facet rows, as the matrix gate does.
-		if err := publishPerfPluginShelfFixture(ctx, a, dir, viewers); err != nil {
+		if err := publishPerfPluginShelfFixture(ctx, a, dir, viewers, factor); err != nil {
 			return fmt.Errorf("publishing the plugin shelf fixture: %w", err)
 		}
 	}
@@ -1421,4 +1444,15 @@ func routeSweepSkips() map[perfharness.MatrixRouteKey]string {
 		skips[perfharness.MatrixRouteKey{Surface: "vela", Method: "*", Pattern: path}] = "requires a resolved media asset or playback session"
 	}
 	return skips
+}
+
+// routeSweepRefreshStatistics is the statistics step of store.Maintain
+// without its integrity check, which reads the whole fixture.
+func routeSweepRefreshStatistics(ctx context.Context, db *sql.DB) error {
+	if store.DialectOf(db) == store.Postgres {
+		_, err := db.ExecContext(ctx, `ANALYZE`)
+		return err
+	}
+	_, err := store.RefreshStatistics(ctx, db)
+	return err
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,7 +25,16 @@ func routeSweepPGFixtureURL(t *testing.T, name string) string {
 	if err != nil || u.Host == "" || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
 		t.Fatalf("%s must be a PostgreSQL URL", PerfGatePGEnv)
 	}
-	u.Path, u.RawPath = "/ether_gate_"+name+"_fixture", ""
+	// A shared local server can hold several workers' fixtures. A suffix of
+	// lowercase letters and digits keeps each worker's pair apart.
+	suffix := os.Getenv("ETHER_ROUTE_SWEEP_PG_FIXTURE_SUFFIX")
+	if strings.Trim(suffix, "abcdefghijklmnopqrstuvwxyz0123456789") != "" {
+		t.Fatal("ETHER_ROUTE_SWEEP_PG_FIXTURE_SUFFIX must be lowercase letters and digits")
+	}
+	if suffix != "" {
+		suffix = "_" + suffix
+	}
+	u.Path, u.RawPath = "/ether_gate_"+name+"_fixture"+suffix, ""
 	query := u.Query()
 	query.Set("search_path", "public")
 	u.RawQuery = query.Encode()

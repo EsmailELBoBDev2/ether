@@ -404,7 +404,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 		specs = append(specs, cw)
 	}
 	incomplete := false
-	if ra, err := s.recentlyAddedHub(ctx, pr, sec, visibleCount); err == nil {
+	if ra, err := s.recentlyAddedHub(ctx, pr, sec, visibleCount, s.recentlyAddedHomeSkip(ctx, pr, pc, sectionName)); err == nil {
 		if ra.ID != "" {
 			specs = append(specs, ra)
 		}
@@ -1043,7 +1043,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		// Designer Home uses shared recommendation candidates. The library's
 		// native Recently Added shelf belongs to its Recommended tab.
 		if !composed && isVideoSection(sec) {
-			if ra, err := s.recentlyAddedHub(secCtx, pr, sec, count); err == nil && ra.ID != "" {
+			if ra, err := s.recentlyAddedHub(secCtx, pr, sec, count, nil); err == nil && ra.ID != "" {
 				specs = append(specs, ra)
 			}
 		}

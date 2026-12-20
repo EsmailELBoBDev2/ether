@@ -1070,12 +1070,17 @@ func (s *Server) continueHub(ctx context.Context, pr *Request, v cwVariant, sec 
 	return hs
 }
 
-func (s *Server) recentlyAddedHub(ctx context.Context, pr *Request, sec Section, count int) (hubSpec, error) {
+// recentlyAddedHub builds a section's Recently Added shelf of count titles.
+// skip holds titles the page leaves out (those its viewer's Home already
+// shows); they are removed before the shelf takes its count.
+func (s *Server) recentlyAddedHub(ctx context.Context, pr *Request, sec Section, count int, skip map[frontend.RatingKey]bool) (hubSpec, error) {
 	var (
 		items []frontend.Title
 		more  bool
 		err   error
 	)
+	shelf := count
+	count += len(skip)
 	ctx = s.withSectionVisibilityScope(ctx, sec, pr.User)
 	_, local := localLibraryScope(ctx)
 	if activity, ok := s.exp().(frontend.LibraryActivity); sec.Mixed && ok {
@@ -1115,6 +1120,12 @@ func (s *Server) recentlyAddedHub(ctx context.Context, pr *Request, sec Section,
 		})
 		if err != nil {
 			return hubSpec{}, err
+		}
+	}
+	if len(skip) > 0 {
+		items = slices.DeleteFunc(items, func(title frontend.Title) bool { return skip[title.Key] })
+		if len(items) > shelf {
+			items, more = items[:shelf], true
 		}
 	}
 	id := strconv.Itoa(sec.ID)
@@ -2056,7 +2067,7 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 	case strings.HasPrefix(native, "movie.recentlyadded.") || strings.HasPrefix(native, "tv.recentlyadded."):
 		if sec, ok := s.sectionFromHubID(ctx, native); ok && s.canSeeSectionCtx(ctx, pr.User, sec.ID) {
 			ctx = s.withSectionVisibilityScope(ctx, sec, pr.User)
-			if hs, err := s.recentlyAddedHub(ctx, pr, sec, count); err == nil {
+			if hs, err := s.recentlyAddedHub(ctx, pr, sec, count, nil); err == nil {
 				return hs, true, nil
 			}
 		}

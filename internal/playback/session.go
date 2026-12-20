@@ -887,10 +887,6 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		ps.SegmentStart = segmentStart(s.title, res.Release, g.src, ps.Info.Duration)
 		ps.Origin = sourceOrigin(g.src, res.Release)
 		ps.SourceIndexer = res.Release.Indexer
-		if r, ok := sharedInner(g.src).(core.SessionSourceReporter); ok {
-			fetched, cached := r.SessionSourceBytes(s.id)
-			ps.SourceServedBytes, ps.SourceCachedBytes = fetched+cached, cached
-		}
 	}
 	if s.adapterDuration > 0 && (ps.Info.Duration <= 0 || ps.Info.Estimated) {
 		ps.Info.Duration, ps.Info.Estimated = s.adapterDuration, false

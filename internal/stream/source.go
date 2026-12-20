@@ -53,10 +53,6 @@ type cursor struct {
 	consumed int64 // sequential bytes this reader has read
 	playNext int64 // playback read-ahead covered up to here
 
-	// tally is the playback session whose reads last moved this cursor; its
-	// read-ahead fetches are counted for that session (session_tally.go).
-	tally atomic.Pointer[sessionTally]
-
 	// Of consumed, bytes whose reads completed, each counted once; spans are
 	// those reads, sorted and disjoint.
 	delivered   int64
@@ -108,8 +104,7 @@ type source struct {
 	playWake        chan struct{}      // coalesced wakeups of the playback read-ahead loop
 	playRunning     bool               // protected by mu
 
-	meter      deliveryMeter  // network delivery for this source (delivery.go)
-	sessions   sessionTallies // per playback session: bytes served and fetched (session_tally.go)
+	meter      deliveryMeter // network delivery for this source (delivery.go)
 	throughput playbackThroughput
 }
 
@@ -387,11 +382,6 @@ func (s *source) readAtOpts(parent context.Context, p []byte, off int64, ahead b
 	defer stop()
 	defer cancel()
 	fo := s.fo
-	tally := s.sessions.of(core.PlaybackReadFrom(parent).PlayID)
-	fo.tally, fo.reader = tally, tally
-	if cur != nil && tally != nil {
-		cur.tally.Store(tally)
-	}
 	if cur != nil && prio == core.PriorityLive && core.UsenetPlaybackDemandFrom(parent).Report != nil {
 		s.observeThroughputRead(parent, cur, afterJump)
 		fo.throughputCursor = cur
@@ -1069,9 +1059,6 @@ func (s *source) scheduleCursor(from, to int64, c *cursor) int64 {
 					return s.repairNeeded(c, inner, innerEnd)
 				}
 				fo.throughputCursor = c
-				if c != nil {
-					fo.tally = c.tally.Load()
-				}
 				fo.onMissing = func() bool {
 					return s.reportReadAheadGap(s.ctx, c, inner, innerEnd)
 				}
@@ -1144,7 +1131,6 @@ func (e *Engine) prefetchRange(ctx context.Context, rel *release, p *plan, relea
 type rangeOpts struct {
 	parallel int            // concurrent fetches
 	meter    *deliveryMeter // when set, accounts the fetches to a playing source
-	tally    *sessionTally  // when set, the playback session the fetches are for
 	// drain: a fetch canceled while it runs is waited out, its cache write
 	// included, before prefetchRangeN returns, so canceled work stays inside
 	// the caller's own limit (the playback read-ahead's slots).
@@ -1171,7 +1157,7 @@ func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, rele
 		return nil
 	}
 	length = end - offset
-	fo := fetchOpts{cacheID: releaseID, noHot: e.cache != nil && releaseID != "", meter: o.meter, tally: o.tally, drain: o.drain}
+	fo := fetchOpts{cacheID: releaseID, noHot: e.cache != nil && releaseID != "", meter: o.meter, drain: o.drain}
 	if err := p.ensure(ctx, verifier{e: e, prio: core.PriorityPrefetch, fo: fo}, volsOf(p.fetchPieces(offset, length))); err != nil {
 		return err
 	}
@@ -1182,14 +1168,6 @@ func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, rele
 	}
 	var jobs []job
 	hc, _ := e.cache.(hasCache)
-	// Articles another listing of the same posting holds on disk are
-	// already covered: readers of this listing find them there. Only a
-	// managed preload, which pins and verifies its own copy, stores them
-	// again.
-	ownCopy := ctx.Value(durablePrefetchKey{}) == true
-	covered := func(pf *postedFile, i int) bool {
-		return fo.noHot && hc != nil && !ownCopy && e.coveredByOtherListing(pf, i, releaseID)
-	}
 	pieces, base := p.fetchPiecesAt(offset, length)
 	for _, pc := range pieces {
 		if err := ctx.Err(); err != nil {
@@ -1201,9 +1179,6 @@ func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, rele
 				continue
 			}
 			if e.hot.has(segKey{rel.digest, pf.cacheSlot(i)}) && !fo.noHot {
-				continue
-			}
-			if covered(pf, i) {
 				continue
 			}
 			jobs = append(jobs, job{pf, i, pc})
@@ -1268,7 +1243,7 @@ func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, rele
 			// reader started may not be on disk yet; prefetch exists to put
 			// it there, so finish that before reporting success.
 			global := j.pf.cacheSlot(j.i)
-			if rctx.Err() == nil && fo.noHot && hc != nil && !hc.Has(releaseID, global) && !covered(j.pf, j.i) &&
+			if rctx.Err() == nil && fo.noHot && hc != nil && !hc.Has(releaseID, global) &&
 				e.beginCacheWrite(rel, releaseID) {
 				defer e.endCacheWrite(rel, releaseID)
 				if perr := e.putSegment(releaseID, global, seg); perr != nil {

@@ -51,7 +51,7 @@ func TestAdaptiveHLSRateAndBandwidth(t *testing.T) {
 	}{{0, 6000, 9000, 12000}, {7200, 5805, 5805, 1451}} {
 		s.adaptiveMaxKbps = tc.cap
 		rp := runPlan{decision: d}
-		s.boundHLSRateLocked(0, &rp)
+		s.boundHLSRateLocked(0, 0, &rp)
 		rate := rp.rate
 		if rate.TargetKbps != tc.target || rate.MaxrateKbps != tc.maxrate || rate.BufsizeKbps != tc.buffer {
 			t.Fatalf("cap=%d: unexpected rate %+v", tc.cap, rate)
@@ -247,4 +247,54 @@ func TestSourceOutputBudgetSurvivesRunRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	check()
+}
+
+// #1741: only the half-second opening cuts are bounded over half a second.
+// A run that starts in them ends with them when the steady window allows a
+// different rate; later runs encode at the steady window's rate. Every
+// segment stays within the rendition's declared peak.
+func TestVelaOpeningWindowOnlyForOpeningRuns(t *testing.T) {
+	for _, fps := range []float64{23.976, 24, 25, 30, 60} {
+		info := ladderInfo(2160, 40000)
+		info.Streams[0].FrameRate = fps
+		d := core.Decision{Kind: core.DecisionTranscode, Container: ContainerFMP4, VideoCodec: "hevc", MaxHeight: 720,
+			AudioCodec: "aac", AudioBitrateKbps: 128, AudioStream: 1, BitrateKbps: 2528}
+		peak := peakKbps(d.BitrateKbps)
+		plan := buildTimeline(time.Minute, 4*time.Second, timelineOptions{steadyMode: ModeTranscode,
+			opening: []time.Duration{500 * time.Millisecond, 500 * time.Millisecond, time.Second}})
+		s := Session{info: info, decision: d, adaptiveHLS: true, velaRungSwitch: true, velaOpening: &core.VelaOpeningPolicy{},
+			proto: core.ProtocolHLS, container: ContainerFMP4, segDur: 4 * time.Second, plan: plan,
+			rungs: []rung{{id: "720p2400k-hevc-hdr10", decision: d, peakKbps: peak}}}
+		if s.velaOpeningEndLocked() != 3 || s.hlsPeakWindowLocked() != 500*time.Millisecond {
+			t.Fatalf("opening end %d, session window %v", s.velaOpeningEndLocked(), s.hlsPeakWindowLocked())
+		}
+		var opening, steady rateControl
+		for seg := range 6 {
+			rp := runPlan{decision: d, planEnd: -1}
+			s.fitRunRateLocked(0, seg, &rp)
+			wantEnd := -1
+			if seg < 3 {
+				wantEnd, opening = 3, rp.rate
+			} else {
+				steady = rp.rate
+			}
+			if rp.planEnd != wantEnd || !keepsVBVFloor(rp.rate, fps) {
+				t.Fatalf("fps=%v seg=%d: planEnd=%d rate=%+v", fps, seg, rp.planEnd, rp.rate)
+			}
+			last := plan.Total()
+			if rp.planEnd > 0 {
+				last = rp.planEnd
+			}
+			for n := seg; n < last; n++ {
+				if got := encodedHLSPeakKbps(info, d, rp.rate, min(plan.Dur(n), 2*time.Second)); got > peak {
+					t.Fatalf("fps=%v run@%d segment %d (%v): rate %+v peaks at %d over the declared %d", fps, seg, n, plan.Dur(n), rp.rate, got, peak)
+				}
+			}
+		}
+		if steady.TargetKbps <= opening.TargetKbps || steady.TargetKbps < 2300 {
+			t.Fatalf("fps=%v: opening %+v steady %+v", fps, opening, steady)
+		}
+		t.Logf("fps=%v declared=%dk opening(0.5s)=%d/%d/%dk steady(2s)=%d/%d/%dk", fps, peak,
+			opening.TargetKbps, opening.MaxrateKbps, opening.BufsizeKbps, steady.TargetKbps, steady.MaxrateKbps, steady.BufsizeKbps)
+	}
 }

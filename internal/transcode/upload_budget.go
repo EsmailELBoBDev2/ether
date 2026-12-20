@@ -227,8 +227,8 @@ func (s *Session) setBudgetCap(capKbps, floorKbps int) (accepted, changed bool, 
 	plansDiffer := func(track, seg int) bool {
 		before := s.trackRatePlanLocked(track, s.decision, oldCap, oldRung, seg)
 		after := s.trackRatePlanLocked(track, s.decision, newCap, targetRung, seg)
-		s.boundHLSRateLocked(track, &before.runPlan)
-		s.boundHLSRateLocked(track, &after.runPlan)
+		s.boundHLSRateLocked(track, seg, &before.runPlan)
+		s.boundHLSRateLocked(track, seg, &after.runPlan)
 		before.budgeted, after.budgeted = false, false
 		before.decision.Reason, after.decision.Reason = "", ""
 		return before.track != after.track || !reflect.DeepEqual(before.runPlan, after.runPlan)

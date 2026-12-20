@@ -11,11 +11,11 @@ import (
 // The manifest peak includes audio and mux overhead; it cannot also be the
 // video's maxrate plus an unrestricted eight-second reservoir. Fit both the
 // nominal video rate and reservoir into the published peak measurement window.
-func (s *Session) boundHLSRateLocked(track int, rp *runPlan) {
+func (s *Session) boundHLSRateLocked(track, seg int, rp *runPlan) {
 	if !s.boundedHLSVideo(rp.decision) || track < 0 || track >= len(s.rungs) {
 		return
 	}
-	window := s.hlsPeakWindowLocked()
+	window := s.hlsRunPeakWindowLocked(seg)
 	floor := s.velaRungSwitch && velaFloorDecision(s.info, rp.decision)
 	adaptive := s.adaptiveHLS && !floor
 	var peak int
@@ -40,6 +40,30 @@ func (s *Session) boundHLSRateLocked(track int, rp *runPlan) {
 	}
 	if floor {
 		rp.rate = velaFloorRate(s.info, rp.decision, rp.rate)
+	}
+}
+
+// fitRunRateLocked fits the rate of a run starting at seg to its rendition's
+// declared peak and the source limit. A run that starts in Vela's short
+// opening needs the half-second window. When the steady window would allow
+// a different rate, the run ends with the opening cuts and the next run
+// encodes the steady segments at their own rate.
+func (s *Session) fitRunRateLocked(track, seg int, rp *runPlan) {
+	planned := *rp
+	fit := func(rp *runPlan, seg int) {
+		s.boundHLSRateLocked(track, seg, rp)
+		if s.sourceLimitKbps > 0 && rp.decision.EncodesVideo(s.info) {
+			rp.rate = boundedHLSRate(s.info, rp.decision, rp.rate, s.sourceLimitKbps, s.hlsRunPeakWindowLocked(seg))
+		}
+	}
+	fit(rp, seg)
+	end := s.velaOpeningEndLocked()
+	if seg >= end || (rp.planEnd >= 0 && rp.planEnd <= end) {
+		return
+	}
+	fit(&planned, end)
+	if planned.rate != rp.rate {
+		rp.planEnd = end
 	}
 }
 

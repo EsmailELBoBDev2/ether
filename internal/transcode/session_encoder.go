@@ -922,10 +922,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	if s.info.Video() != nil && !rp.decision.VideoCopy && s.videoTranscodingOff() {
 		return ErrVideoTranscodingDisabled
 	}
-	s.boundHLSRateLocked(s.wantTrack, &rp)
-	if s.sourceLimitKbps > 0 && rp.decision.EncodesVideo(s.info) {
-		rp.rate = boundedHLSRate(s.info, rp.decision, rp.rate, s.sourceLimitKbps, s.hlsPeakWindowLocked())
-	}
+	s.fitRunRateLocked(s.wantTrack, seg, &rp)
 	plannedRate := rp.rate
 	if warm == nil {
 		s.seekRampSeg = -1
@@ -1186,11 +1183,8 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		spec.Decision.BitrateKbps != rp.decision.BitrateKbps || spec.Rate != plannedRate || s.adaptiveHLS && spec.Rate.MaxrateKbps == 0) {
 		adjusted := rp
 		adjusted.decision, adjusted.rate = spec.Decision, spec.Rate
-		s.boundHLSRateLocked(s.wantTrack, &adjusted)
-		spec.Rate = adjusted.rate
-		if s.sourceLimitKbps > 0 {
-			spec.Rate = boundedHLSRate(s.info, spec.Decision, spec.Rate, s.sourceLimitKbps, s.hlsPeakWindowLocked())
-		}
+		s.fitRunRateLocked(s.wantTrack, seg, &adjusted)
+		spec.Rate, rp.planEnd = adjusted.rate, adjusted.planEnd
 	}
 	var dr *dashRun
 	if s.isDASH() {

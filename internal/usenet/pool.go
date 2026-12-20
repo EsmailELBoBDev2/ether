@@ -589,13 +589,13 @@ func (p *pool) dialConn(ctx context.Context, probe uint64, prio core.Priority, h
 	// Re-check the breaker: another request may have tripped it while we
 	// waited for a slot.
 	if err := p.brk.allow(); err != nil {
-		p.releaseFailedDial()
+		p.releaseFailedDial(false)
 		return nil, err
 	}
-	policy := socketDialPolicy{hedge: hedge, wakeIdle: wakeIdle}
+	policy := socketDialPolicy{hedge: hedge, wakeIdle: wakeIdle, opened: new(atomic.Bool)}
 	if err := p.waitSocket(ctx, policy, false); err != nil {
 		ferr := p.accountDialFailure(ctx, err, probe, hedge, ticket)
-		p.releaseFailedDial()
+		p.releaseFailedDial(false)
 		return nil, ferr
 	}
 	if probe == 0 && !hedge && wakeIdle {
@@ -604,7 +604,7 @@ func (p *pool) dialConn(ctx context.Context, probe uint64, prio core.Priority, h
 	c, err := p.dialHandshake(ctx, "usenet: connection dialed", probe != 0, policy)
 	if err != nil {
 		// Keep this dial in the wave until its refusal is accounted for.
-		defer p.releaseFailedDial()
+		defer p.releaseFailedDial(policy.admitted(err))
 		return nil, p.accountDialFailure(ctx, err, probe, hedge, ticket)
 	}
 	p.dials.Add(1)
@@ -660,7 +660,7 @@ func (p *pool) dialDetachable(ctx context.Context, ticket dialTicket, policy soc
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
-		p.releaseFailedDial()
+		p.releaseFailedDial(false)
 		return nil, ErrPoolClosed
 	}
 	p.wg.Add(1)
@@ -694,6 +694,9 @@ func (p *pool) dialDetachable(ctx context.Context, ticket dialTicket, policy soc
 			}
 			p.live--
 			p.limit.dialing--
+			if policy.admitted(err) {
+				p.noteCloseLocked(1)
+			}
 			p.signalDialLocked()
 			p.mu.Unlock()
 			return
@@ -924,10 +927,17 @@ func (p *pool) waitDialSlotLocked(ctx context.Context, wakeIdle, checkBreaker bo
 	return nil
 }
 
-func (p *pool) releaseFailedDial() {
+// releaseFailedDial drops a failed dial from the pool's counts. A socket the
+// server admitted before the handshake failed (or its caller gave up) becomes
+// a ghost in the same step, so it is never missing from what the server may
+// count.
+func (p *pool) releaseFailedDial(admitted bool) {
 	p.mu.Lock()
 	p.live--
 	p.limit.dialing--
+	if admitted {
+		p.noteCloseLocked(1)
+	}
 	p.signalDialLocked()
 	p.mu.Unlock()
 }
@@ -1744,7 +1754,7 @@ func (p *pool) authProbe() {
 		p.brk.authRecovered()
 		p.log.Info("usenet: provider accepted credentials again; re-enabled")
 
-		go c.Quit()
+		go p.finishClose(c, true)
 	case ctx.Err() != nil:
 		p.brk.authProbeInconclusive(err)
 	case errors.Is(err, ErrAuthFailed):
@@ -1775,13 +1785,20 @@ func (p *pool) dialAuthProbe(ctx context.Context) (*Conn, error) {
 	}
 	p.limit.authDialing++
 	p.mu.Unlock()
-	defer func() {
-		p.mu.Lock()
-		p.limit.authDialing--
-		p.signalDialLocked()
-		p.mu.Unlock()
-	}()
-	return p.dialWithDiagnostics(ctx, "usenet: auth recovery probe dialed", true, socketDialPolicy{})
+	policy := socketDialPolicy{opened: new(atomic.Bool)}
+	c, err := p.dialWithDiagnostics(ctx, "usenet: auth recovery probe dialed", true, policy)
+	p.mu.Lock()
+	p.limit.authDialing--
+	switch {
+	case c != nil:
+		// The caller only closes it: keep it counted until that finishes.
+		p.limit.closing++
+	case policy.admitted(err):
+		p.noteCloseLocked(1)
+	}
+	p.signalDialLocked()
+	p.mu.Unlock()
+	return c, err
 }
 
 // warm opens and authenticates one connection and returns it to the idle pool.

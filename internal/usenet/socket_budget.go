@@ -6,6 +6,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -91,6 +92,16 @@ func socketAdmissionError(err error) bool {
 
 type socketDialPolicy struct {
 	hedge, wakeIdle bool
+	// opened, when set, records that this dial got a socket from the
+	// network: the server has admitted it unless it refuses the greeting.
+	opened *atomic.Bool
+}
+
+// admitted reports whether a dial that failed with err leaves behind a socket
+// the server admitted, and may still count until it tears it down. A
+// capacity refusal is a socket the server turned away.
+func (d socketDialPolicy) admitted(err error) bool {
+	return d.opened != nil && d.opened.Load() && !errors.Is(err, ErrConnectionLimit)
 }
 
 type socketDialPolicyKey struct{}
@@ -105,6 +116,9 @@ func (p *pool) boundedDial(dial func(context.Context, string, string) (net.Conn,
 		if err != nil {
 			p.sockets.release(p.socketOwner, 0)
 			return nil, err
+		}
+		if policy.opened != nil {
+			policy.opened.Store(true)
 		}
 		return &budgetedSocket{Conn: c, release: func() {
 			p.sockets.release(p.socketOwner, p.o.limits.teardownGrace)

@@ -454,6 +454,7 @@ type Catalog struct {
 	// titleIndexSwapWaits is set while a swap waits for another index
 	// build to release the session (IndexBuildReleased).
 	titleIndexSwapWaits atomic.Bool
+	titleIndexReleases  atomic.Uint64
 	clientSortPending   atomic.Bool
 	clientSortOnline    atomic.Bool
 	onStatusChange      func(progressOnly bool)

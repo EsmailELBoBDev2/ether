@@ -95,6 +95,7 @@ func (c *Catalog) swapTitleIndexes(ctx context.Context) error {
 		}
 	}
 	if pg {
+		releases := c.titleIndexReleases.Load()
 		ready, busy, err := store.TryPostgresIndexBuildOrWait(ctx, c.db, func(conn *sql.Conn) error {
 			if !swapped {
 				for _, s := range titleIndexSwaps {
@@ -123,7 +124,9 @@ func (c *Catalog) swapTitleIndexes(ctx context.Context) error {
 			// Another build holds the session: run when it is released
 			// (IndexBuildReleased), not at the next hourly turn, which
 			// could keep meeting builds that run back to back.
-			c.titleIndexSwapWaits.Store(busy)
+			if busy {
+				c.waitForTitleIndexRelease(releases)
+			}
 			return errTitleIndexSwapDeferred
 		}
 	} else {
@@ -162,7 +165,17 @@ func (c *Catalog) deferredSwap(err error) error {
 	if !errors.Is(err, errTitleIndexSwapDeferred) {
 		return err
 	}
-	c.log.Info("catalog: title index swap waits for another index build to finish", "on_release", c.titleIndexSwapWaits.Load())
+	c.log.Info("catalog: title index swap deferred", "err", err)
+	return nil
+}
+
+func (c *Catalog) waitForTitleIndexRelease(releases uint64) <-chan struct{} {
+	c.titleIndexSwapWaits.Store(true)
+	// A release can arrive between the failed lock attempt and this
+	// registration. Check again with the waiter visible to the callback.
+	if c.titleIndexReleases.Load() != releases {
+		return c.resumeTitleIndexSwap()
+	}
 	return nil
 }
 
@@ -171,6 +184,11 @@ func (c *Catalog) deferredSwap(err error) error {
 // or another node of the cluster). The returned channel closes when that
 // swap has run; it is nil when no swap waited.
 func (c *Catalog) IndexBuildReleased() <-chan struct{} {
+	c.titleIndexReleases.Add(1)
+	return c.resumeTitleIndexSwap()
+}
+
+func (c *Catalog) resumeTitleIndexSwap() <-chan struct{} {
 	if !c.titleIndexSwapWaits.CompareAndSwap(true, false) || !c.beginBackground() {
 		return nil
 	}

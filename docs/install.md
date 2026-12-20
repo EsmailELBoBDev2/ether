@@ -258,6 +258,53 @@ server, stop Ether before putting that copy back as `config.json`. Keep the
 existing credential key alongside it. On a cluster node, PostgreSQL remains
 the source of shared settings.
 
+### Intel GPU load in Docker
+
+If the Intel GPU is missing from **System Load** while VAAPI or Quick Sync
+works, the container already has the render device access it needs for
+transcoding. For the load chart, Ether separately looks for the Linux i915
+driver's engine counters under `/sys/bus/event_source/devices` and reads them
+with `perf_event_open`. If Ether cannot read any of those counters for the
+GPU, it leaves that GPU out of System Load. You can keep using hardware
+transcoding with the chart unavailable.
+
+If you want to enable monitoring and your host restricts system-wide
+performance counters, `CAP_PERFMON` (Linux 5.8 and later) is the permission
+intended for this. It can expose host performance data beyond the GPU.
+On a compatible Docker setup, request it with
+`--cap-add=PERFMON` or add the following to your existing Compose service
+and recreate the container. See the [Linux kernel's perf security guide](https://docs.kernel.org/admin-guide/perf-security.html#perf-events-access-control)
+and [Docker's capability options](https://docs.docker.com/engine/containers/run/#runtime-privilege-and-linux-capabilities).
+
+```yaml
+services:
+  ether:
+    cap_add:
+      - PERFMON
+```
+
+- **Check the running Ether process.** When the container starts as root
+  with a nonzero `PUID`, the entrypoint uses `setpriv` to switch users.
+  That switch drops the effective capability granted by `cap_add`.
+  Starting directly as a non-root user with `--user` or Compose `user:`
+  skips that switch. Which capabilities reach Ether still depends on Docker
+  and its runtime. Check `CapEff` in `/proc/<ether-pid>/status` for
+  `CAP_PERFMON` (for example, decode the hexadecimal mask with
+  `capsh --decode=<hex-mask>` where available).
+  `CapBnd` only shows the bounding set. See [Linux capability rules](https://man7.org/linux/man-pages/man7/capabilities.7.html#Effect_of_user_ID_changes_on_capabilities)
+  and [process status fields](https://man7.org/linux/man-pages/man5/proc_pid_status.5.html).
+- **Check Docker's system call filter.** Docker Engine 23.0 added a rule
+  allowing `perf_event_open` with `CAP_PERFMON` in its built-in seccomp profile.
+  Older or custom profiles can still block the call. The i915 counters must
+  also be visible inside the container. See the [Docker Engine 23.0 release
+  notes](https://docs.docker.com/engine/release-notes/23.0/).
+
+On upstream Linux, a host `kernel.perf_event_paranoid` value of `0` or lower
+can allow system-wide counters for users without `CAP_PERFMON`. Lowering it
+widens access across the host, and the container's seccomp filter still
+applies. Keep your existing security settings if you only need hardware
+transcoding. See the [Linux kernel's rules for unprivileged perf access](https://docs.kernel.org/admin-guide/perf-security.html#unprivileged-users).
+
 ### Environment overrides
 
 Ether documents supported overrides individually. Use uppercase words separated

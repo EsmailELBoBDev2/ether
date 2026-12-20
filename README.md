@@ -291,6 +291,9 @@ services:
 
 > **Docker Desktop (Windows and macOS):** Docker Desktop runs containers inside a Linux VM where `network_mode: host` does not publish ports to your computer or LAN. Comment out `network_mode: host` and uncomment `ports: ["32400:32400/tcp"]` (plus `8096:8096/tcp` only if you want the dedicated Jellyfin port instead of `http://HOST:32400/jellyfin`).
 
+If hardware transcoding works but System Load shows no Intel GPU, see
+[Intel GPU load in Docker](docs/install.md#intel-gpu-load-in-docker).
+
 Open **`http://localhost:32400/ether/`** and complete the setup wizard. If Plex already uses 32400, Ether moves to 32450, and the log shows the address.
 
 1. **Choose your language** for the console and default household audio and subtitle tracks.

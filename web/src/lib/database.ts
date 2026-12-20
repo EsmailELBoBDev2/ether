@@ -8,6 +8,8 @@ export interface DatabaseWork {
   tables?: number;
   total?: number;
   rows?: number;
+  /** Chosen in the setup wizard: there is nothing to back up yet, so no backup stage. */
+  firstRun?: boolean;
 }
 
 export type DatabaseAttempt =

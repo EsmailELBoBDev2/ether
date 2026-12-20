@@ -512,8 +512,15 @@ func (a *App) buildAdmin() http.Handler {
 		deps.OwnerReset = reset.serve
 	}
 	cfg := a.cfg.Read()
-	deps.SetupCode = admin.NewSetupCode(a.opts.DataDir, a.log,
-		a.proxyAuth == nil && !cfg.SetupComplete && !cfg.Plex.Claimed && !deps.OwnerConfigured(context.Background()))
+	if carry := a.opts.setupCode; carry != nil && carry.code != nil && a.proxyAuth == nil && !cfg.SetupComplete {
+		deps.SetupCode = carry.code
+	} else {
+		deps.SetupCode = admin.NewSetupCode(a.opts.DataDir, a.log,
+			a.proxyAuth == nil && !cfg.SetupComplete && !cfg.Plex.Claimed && !deps.OwnerConfigured(context.Background()))
+		if carry != nil {
+			carry.code = deps.SetupCode
+		}
+	}
 	if a.streamRT != nil {
 		deps.ConsoleStream = a.streamRT.hub
 	}

@@ -60,11 +60,11 @@ import (
 //     of them, the next refusal is a limit even with ghosts present, so a
 //     limit below the pool's size is learned while sockets keep closing.
 //     Only evidence that the refusals were teardown ends a streak early: a
-//     dial the server accepts with more of our sockets open than the
-//     streak's refusals saw, or a whole wave of overlapping dials the server
-//     accepts without refusing one. A dial accepted at or below the refused
-//     level proves nothing (a real limit accepts that too), so it neither
-//     ends the streak nor clears its pause.
+//     dial the server accepts with more of our sockets open than at any
+//     refusal of the streak. A dial accepted at or below that level proves
+//     nothing (a real limit accepts it too, and a socket closing every
+//     round keeps such dials coming), so it neither ends the streak nor
+//     clears its pause.
 //   - Every normal dial waits out the pause a refusal sets, so rounds are at
 //     least a pause apart, and the pause doubles with each round of the
 //     streak: a server slow to retire a socket gets 0.5 + 1 + 2 + 4 s by
@@ -173,9 +173,6 @@ type connLimit struct {
 	// the server could have been counting at any of them.
 	excusedRounds int
 	excusedLevel  int
-	// A wave is a run of overlapping dials (dialing > 0). One the server
-	// accepted without refusing any of it ends a teardown streak.
-	waveRefused, waveAccepted bool
 
 	// Speculative hedge dial accounting (guarded by pool.mu).
 	hedgeReserved  int       // admitted hedges not yet holding or dialing a socket
@@ -443,13 +440,12 @@ func (p *pool) inheritGhosts(from ...[]*pool) {
 //     teardownRounds rounds in a row, so a limit below its size is learned
 //     after a bounded number of rounds even while sockets keep closing (a
 //     fresh ghost for every round). The streak ends only on evidence that the
-//     server allows more than it refused at (see dialSucceededLocked and
-//     waveDoneLocked), or when a refusal is judged a limit.
+//     server allows more than it refused at (see dialSucceededLocked), or
+//     when a refusal is judged a limit.
 //
 // p.mu must be held.
 func (p *pool) teardownRefusalLocked(round uint64) bool {
 	l := &p.limit
-	l.waveRefused = true
 	if round != l.refusalRound {
 		return l.roundExcused
 	}
@@ -483,18 +479,6 @@ func (p *pool) teardownPauseLocked() time.Duration {
 	return p.o.limits.refusalPause << max(p.limit.excusedRounds-1, 0)
 }
 
-// waveDoneLocked runs when the last of a wave of overlapping dials finishes.
-// A wave the server accepted at least one dial of and refused none of means
-// every socket the pool wanted is open: whatever refused the rounds before
-// it has let go, so a teardown streak ends with it. p.mu must be held.
-func (p *pool) waveDoneLocked() {
-	l := &p.limit
-	if l.waveAccepted && !l.waveRefused {
-		p.endTeardownStreakLocked()
-	}
-	l.waveAccepted, l.waveRefused = false, false
-}
-
 // hedgeRefused handles a capacity refusal on a speculative hedge dial. Unlike
 // primary dials, a hedge refusal never lowers the learned connection limit or
 // trips the breaker; it only pauses further hedge dials briefly.
@@ -503,7 +487,6 @@ func (p *pool) hedgeRefused() {
 	now := time.Now()
 	pause := max(t.refusalPause, t.teardownGrace)
 	p.mu.Lock()
-	p.limit.waveRefused = true
 	p.limit.hedgeDialAfter = later(p.limit.hedgeDialAfter, now.Add(limitJitter(pause, pause*2)))
 	p.mu.Unlock()
 }
@@ -533,7 +516,6 @@ func (p *pool) refused(err error, ticket dialTicket) bool {
 	}
 	p.limitRefusals.Add(1)
 	l := &p.limit
-	l.waveRefused = true
 	p.endTeardownStreakLocked()
 	live := l.dialPeak
 	if stated > 0 {
@@ -666,10 +648,6 @@ func (p *pool) dialSucceededLocked() bool {
 	// would allow too: the streak and its pause stand.
 	if l.excusedRounds > 0 && est+l.closing+others > l.excusedLevel {
 		p.endTeardownStreakLocked()
-	}
-	l.waveAccepted = true
-	if l.dialing == 0 {
-		p.waveDoneLocked()
 	}
 	if l.excusedRounds == 0 {
 		l.dialAfter = time.Time{}

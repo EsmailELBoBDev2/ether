@@ -299,12 +299,11 @@ func TestHandshakeBackoff(t *testing.T) {
 	}
 }
 
-// setDialsLocked puts est established sockets and inflight handshakes on p,
-// starting a new wave of dials when none is in flight. p.mu must be held.
+// setDialsLocked puts est established sockets and inflight handshakes on p.
+// p.mu must be held.
 func setDialsLocked(p *pool, est, inflight int) {
 	if p.limit.dialing == 0 {
 		p.limit.dialPeak = est
-		p.limit.waveAccepted, p.limit.waveRefused = false, false
 	}
 	p.live, p.limit.dialing = est+inflight, inflight
 	p.limit.dialPeak = max(p.limit.dialPeak, est)
@@ -312,8 +311,8 @@ func setDialsLocked(p *pool, est, inflight int) {
 
 // refuseDial refuses one dial reserved with ticket while est sockets are
 // established and others more handshakes are in flight, without opening
-// sockets. Those others stay in flight, in the same wave, until a later call
-// leaves none. It reports whether the refusal was excused as teardown.
+// sockets. Those others stay in flight until a later call leaves none. It
+// reports whether the refusal was excused as teardown.
 func refuseDial(p *pool, ticket dialTicket, est, others int) bool {
 	p.mu.Lock()
 	setDialsLocked(p, est, others+1)
@@ -323,15 +322,12 @@ func refuseDial(p *pool, ticket dialTicket, est, others int) bool {
 	p.mu.Lock()
 	p.live--
 	p.limit.dialing--
-	if p.limit.dialing == 0 {
-		p.waveDoneLocked()
-	}
 	p.mu.Unlock()
 	return p.teardownRefusals.Load() > before
 }
 
 // acceptDial completes one dial, leaving est sockets established and others
-// handshakes still in flight in the same wave.
+// handshakes still in flight.
 func acceptDial(p *pool, est, others int) {
 	p.mu.Lock()
 	setDialsLocked(p, est-1, others+1)
@@ -363,7 +359,7 @@ func teardownPause(p *pool) (pause time.Duration, paused bool) {
 // sockets must reach the pool's size, a round of dials that raced the same
 // teardown spends one excuse however many it refused, a pool excuses at most
 // teardownRounds rounds in a row, only a dial accepted above the refused
-// level (or a whole wave accepted) ends that streak, and a dial the server
+// level ends that streak, and a dial the server
 // accepts retires the closed sockets it could no longer be counting.
 func TestTeardownRefusalNeedsOurSocketsAtTheLimit(t *testing.T) {
 	newPool := func(t *testing.T) *pool {
@@ -471,10 +467,11 @@ func TestTeardownRefusalNeedsOurSocketsAtTheLimit(t *testing.T) {
 			t.Fatalf("a fresh streak starts at pause %v", got)
 		}
 	})
-	t.Run("an accepted wave ends the streak", func(t *testing.T) {
-		// Two closed sockets excuse two rounds; demand then drops and a
-		// wave of redials settles the pool at 4, all accepted. A later,
-		// unrelated refusal starts a new streak at the shortest pause.
+	t.Run("leftover ghosts do not stretch a later pause", func(t *testing.T) {
+		// Two closed sockets excuse two rounds, then the server accepts
+		// more than it refused at and the pool settles at 4 of 6, room
+		// for both closed sockets. A later seek closes another and its
+		// redial is refused: a new streak, at the shortest pause.
 		p := newPool(t)
 		p.noteClose(2)
 		for range 2 {
@@ -482,14 +479,14 @@ func TestTeardownRefusalNeedsOurSocketsAtTheLimit(t *testing.T) {
 				t.Fatal("teardown refusal learned")
 			}
 		}
-		acceptDial(p, 3, 1)
+		acceptDial(p, 5, 0)
 		acceptDial(p, 4, 0)
 		p.noteClose(1)
-		if !refuseDial(p, ticketNow(p), 5, 0) {
+		if !refuseDial(p, ticketNow(p), 4, 0) {
 			t.Fatal("teardown refusal learned")
 		}
 		if got, _ := teardownPause(p); got != p.o.limits.refusalPause {
-			t.Fatalf("an earlier, settled streak stretched the pause to %v", got)
+			t.Fatalf("closed sockets from an earlier streak stretched the pause to %v", got)
 		}
 	})
 	t.Run("accepted dial retires ghosts", func(t *testing.T) {

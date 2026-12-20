@@ -704,9 +704,6 @@ func (p *pool) dialDetachable(ctx context.Context, ticket dialTicket, policy soc
 			if policy.admitted(err) {
 				p.noteCloseLocked(1)
 			}
-			if p.limit.dialing == 0 {
-				p.waveDoneLocked()
-			}
 			p.signalDialLocked()
 			p.mu.Unlock()
 			return
@@ -824,7 +821,6 @@ func (p *pool) reserveDial(ctx context.Context, probe uint64, prio core.Priority
 	}
 	if p.limit.dialing == 0 {
 		p.limit.dialPeak = p.live
-		p.limit.waveAccepted, p.limit.waveRefused = false, false
 	}
 	p.live++
 	p.limit.dialing++
@@ -950,9 +946,6 @@ func (p *pool) releaseFailedDial(admitted bool) {
 	p.limit.dialing--
 	if admitted {
 		p.noteCloseLocked(1)
-	}
-	if p.limit.dialing == 0 {
-		p.waveDoneLocked()
 	}
 	p.signalDialLocked()
 	p.mu.Unlock()

@@ -115,9 +115,12 @@ func testPrefetchShareChangesUnderLoad(t *testing.T) {
 		}
 	}
 	check := func(i int) {
-		st := statsFor(f, provs[i].p.ID)
+		// The stats are read under mu, as the phase switch is made: a
+		// snapshot from before a share change must not settle the new
+		// phase.
 		mu.Lock()
 		defer mu.Unlock()
+		st := statsFor(f, provs[i].p.ID)
 		if learned == "" && (st.LimitRefusals != 0 || st.LimitLearned || st.MaxConnections != provs[i].conns) {
 			learned = fmt.Sprintf("provider %d: %d refusals taken as a limit (%d sockets refused), max connections %d of %d",
 				i, st.LimitRefusals, provs[i].s.Stats().Rejected, st.MaxConnections, provs[i].conns)

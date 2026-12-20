@@ -776,8 +776,12 @@ func TestDatabaseMoveOnlineServesThroughout(t *testing.T) {
 	clients := startMoveClients(h, jellyfinAddress(t, a))
 	w.run()
 	h.startMove()
-	<-copied
 	info := h.waitMove()
+	select {
+	case <-copied:
+	default:
+		t.Fatalf("the move ended before its first chunk: %+v", info.Move)
+	}
 	if info.Move.State != "complete" {
 		t.Fatalf("move: %+v", info.Move)
 	}

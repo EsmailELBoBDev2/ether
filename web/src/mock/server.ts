@@ -8893,7 +8893,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         mockMoveFirstRun = !state.config.setupComplete;
         databaseAttempt = mockMoveFirstRun
           ? { kind: "move", state: "running", stage: "prepare", firstRun: true }
-          : { kind: "move", state: "running", stage: "backup" };
+          : { kind: "move", state: "running", stage: "prepare" };
         return json(databaseAttempt, 202);
       case "POST /database/promote":
         state.clustered = true;

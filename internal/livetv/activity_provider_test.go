@@ -237,7 +237,7 @@ func TestProviderSourceIDCoversMultiInputAndPluginSources(t *testing.T) {
 	}
 }
 
-func TestMergeImportedStreamsBackfillsAuthSourceID(t *testing.T) {
+func TestMergeImportedInputsBackfillsAuthSourceID(t *testing.T) {
 	t.Parallel()
 
 	chID := "ch-plugin"
@@ -260,7 +260,7 @@ func TestMergeImportedStreamsBackfillsAuthSourceID(t *testing.T) {
 		},
 	}
 
-	got := mergeImportedStreams(imported, previous)
+	got := mergeImportedInputs(imported, previous, importedPluginStreams)
 	if len(got) != 3 {
 		t.Fatalf("len = %d, want 3", len(got))
 	}

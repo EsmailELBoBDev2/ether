@@ -18,7 +18,7 @@ import (
 // their channels' inputs, which carry AddonInputPrefix in their ids:
 //
 //   - a refresh replaces them, keeping the owner's enabled flags and any
-//     input the owner added to the channel;
+//     input the owner added to the channel (mergeImportedInputs);
 //   - channels new to the source are matched to guides after the import;
 //   - their URLs and request headers can repeat the add-on's configuration
 //     (often a debrid key), so the owner API never returns them.
@@ -43,28 +43,6 @@ func isAddonInput(id string) bool { return strings.HasPrefix(id, AddonInputPrefi
 // never mint AddonInputPrefix ids, so their inputs stay visible.
 func addonSource(src Source) bool {
 	return src.Kind == legacyStremioKind || strings.HasPrefix(src.Kind, "plugin:")
-}
-
-// mergeAddonStreams refreshes add-on inputs while preserving their owner
-// enablement and separately added inputs.
-func mergeAddonStreams(fresh, previous []StreamSource) []StreamSource {
-	old := make(map[string]StreamSource, len(previous))
-	for _, input := range previous {
-		old[input.ID] = input
-	}
-	out := make([]StreamSource, 0, len(fresh)+len(previous))
-	for _, input := range fresh {
-		if prior, ok := old[input.ID]; ok {
-			input.Enabled = prior.Enabled
-		}
-		out = append(out, input)
-	}
-	for _, input := range previous {
-		if !isAddonInput(input.ID) || input.AutoFrom != "" || input.MergedFrom != "" {
-			out = append(out, input)
-		}
-	}
-	return out
 }
 
 // redactAddonChannels hides add-on input URLs and header values. The owner

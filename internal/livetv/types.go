@@ -250,6 +250,12 @@ type Channel struct {
 
 	PlaylistIdentity *playlistIdentity `json:"playlistIdentity,omitempty"`
 
+	// ImportedInputs are the inputs the source supplied at the last import,
+	// in its order. A refresh compares them with StreamSources to tell the
+	// owner's changes (removed, renamed or reordered inputs) from the
+	// provider's. Empty when the import supplied only the playlist entry.
+	ImportedInputs []importedInput `json:"importedInputs,omitempty"`
+
 	// ProviderLogo is the logo the source (or logo index / guide fallback) gave
 	// this channel at the last import. While CustomLogo is false the channel
 	// follows provider logo updates; an owner edit sets CustomLogo and sticks
@@ -319,6 +325,11 @@ type Source struct {
 	// the last playlist import left out. It is persisted with the source so
 	// the console can report what the import dropped.
 	SkippedVOD int `json:"skippedVod,omitempty"`
+	// KeptChannels names (up to maxKeptChannelNames) the channels whose new
+	// streams the last import could not use; they keep their earlier
+	// streams. KeptChannelCount is how many there were in total.
+	KeptChannels     []string `json:"keptChannels,omitempty"`
+	KeptChannelCount int      `json:"keptChannelCount,omitempty"`
 	// Read-only statistics computed by Sources(); ignored on import.
 	HasPlaylist       bool       `json:"hasPlaylist"`
 	HasGuide          bool       `json:"hasGuide"`

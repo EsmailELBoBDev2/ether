@@ -742,6 +742,7 @@ func (s *Service) saveChannelWithMerges(ctx context.Context, c *Channel, revisio
 	}
 
 	c.Archive = nil
+	c.ImportedInputs = nil
 	numberEdited := false
 	if old.ID != "" && c.Kind == "iptv" && (c.SourceID == "" || c.SourceID == old.SourceID) {
 		if old.ProviderNumber != "" && old.Number == old.ProviderNumber && c.Number == c.ProviderNumber {
@@ -767,6 +768,7 @@ func (s *Service) saveChannelWithMerges(ctx context.Context, c *Channel, revisio
 		}
 		c.ProviderNumber = old.ProviderNumber
 		c.PlaylistIdentity = old.PlaylistIdentity
+		c.ImportedInputs = old.ImportedInputs
 		c.NumberOrigin, c.OwnerNumber = old.NumberOrigin, old.OwnerNumber
 		numberEdited = c.Number != old.Number
 		if numberEdited {

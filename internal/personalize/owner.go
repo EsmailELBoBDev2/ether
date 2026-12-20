@@ -770,7 +770,7 @@ func (e *Engine) Refresh(ctx context.Context, user *core.User) error {
 // Taste returns the viewer's taste profile (from the cached model when
 // there is one).
 func (e *Engine) Taste(ctx context.Context, user *core.User) (*core.TasteProfile, error) {
-	ctx = core.WithCatalogViewer(ctx, user)
+	ctx = withTasteDetail(core.WithCatalogViewer(ctx, user))
 	if user == nil {
 		return nil, fmt.Errorf("personalize: no user")
 	}

@@ -118,6 +118,51 @@ FROM home_published WHERE kind = ? AND scope = ?`, known, kind, scope).Scan(&sta
 	return stamp, nil
 }
 
+// ReadWithDetail reads a document and, in the same statement, a companion
+// kind published with it for the same scope. Each known revision skips a
+// document the caller already holds, and withDetail false skips the
+// companion's document. A missing companion has a zero stamp. detailRead
+// reports whether the companion's document was decoded into detail.
+func ReadWithDetail[T, D any](ctx context.Context, db *sql.DB, kind, detailKind, scope string, known, detailKnown uint64, withDetail bool, dst *T, detail *D) (stamp, detailStamp Stamp, detailRead bool, err error) {
+	rows, err := store.WorkDB(ctx, db).QueryContext(ctx, `
+SELECT kind, revision, fetched_at, CASE
+ WHEN kind = ? THEN CASE WHEN revision = ? THEN '' ELSE document END
+ WHEN ? = 1 AND revision <> ? THEN document ELSE '' END
+FROM home_published WHERE kind IN (?, ?) AND scope = ?`,
+		kind, known, store.BoolInt(withDetail), detailKnown, kind, detailKind, scope)
+	if err != nil {
+		return Stamp{}, Stamp{}, false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var rowKind, document string
+		var revision uint64
+		var at int64
+		if err := rows.Scan(&rowKind, &revision, &at, &document); err != nil {
+			return Stamp{}, Stamp{}, false, err
+		}
+		read := Stamp{Revision: revision, At: time.Unix(0, at)}
+		if rowKind == kind {
+			stamp = read
+			if revision != known && !decode(document, dst) {
+				stamp = Stamp{Invalid: true}
+			}
+			continue
+		}
+		detailStamp = read
+		if document == "" {
+			continue
+		}
+		if detailRead = decode(document, detail); !detailRead {
+			detailStamp = Stamp{Invalid: true}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return Stamp{}, Stamp{}, false, err
+	}
+	return stamp, detailStamp, detailRead, nil
+}
+
 // ReadScopes reads a kind's aggregate row and any number of its partitions in
 // one statement. The stamp describes the aggregate, and is zero when it was
 // never published. Missing partitions are absent from the result. Invalid is

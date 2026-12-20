@@ -169,3 +169,51 @@ func TestCollectionRebuildReleaseWorkGrowsWithMembers(t *testing.T) {
 			small, smallWork, middle, middleWork, large, largeWork)
 	}
 }
+
+func TestMemberPlanDeletesOnlySelectedSparsePositions(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	s := &Service{db: db}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+
+	// Adjacent positions near the upper bound must round-trip as integers.
+	var seed, remove memberPlan
+	for i := 0; i < 2*memberWriteChunk+3; i++ {
+		pos := memberPosMax - 1000 + int64(i)
+		seed.upserts = append(seed.upserts, memberRow{pos: pos, key: core.MovieKey(int64(i + 1)), shared: true})
+		if i%2 == 0 {
+			remove.deletes = append(remove.deletes, pos)
+		}
+	}
+	for _, id := range []int64{71, 72} {
+		if err := s.applyMemberPlan(ctx, tx, id, &seed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.applyMemberPlan(ctx, tx, 71, &remove); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int64{71, 72} {
+		got, err := readMemberRows(ctx, tx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for i, want := range seed.upserts {
+			if id == 71 && i%2 == 0 {
+				continue
+			}
+			if n >= len(got) || got[n] != want {
+				t.Fatalf("collection %d missing expected row %d at position %d", id, n, want.pos)
+			}
+			n++
+		}
+		if len(got) != n {
+			t.Fatalf("collection %d has %d rows, want %d", id, len(got), n)
+		}
+	}
+}

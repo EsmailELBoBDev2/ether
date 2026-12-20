@@ -249,6 +249,9 @@ func cutover(t *testing.T, f *moveFixture, m *OnlineMove) *OnlineMoveReport {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := m.RemoveSourceCapture(ctx); err != nil {
+		t.Fatal(err)
+	}
 	m.Close()
 	return report
 }

@@ -486,7 +486,23 @@ func colPK(t *writerTable, name string) int {
 func (c writerColumn) value(seq int64, changed, small bool) any {
 	decl := strings.ToUpper(c.decl)
 	switch {
-	case strings.Contains(decl, "INT") || strings.Contains(decl, "BOOL"):
+	case strings.Contains(decl, "BOOL"):
+		// A flag holds 0 or 1, in a key too: the other key columns keep
+		// generated rows apart.
+		if c.pk > 0 {
+			return seq & 1
+		}
+		if changed {
+			return int64(0)
+		}
+		return int64(1)
+	case strings.Contains(decl, "TIME") || strings.Contains(decl, "DATE"):
+		// Stored as the driver writes a time.
+		if changed {
+			return time.Unix(seq, 5000).UTC()
+		}
+		return time.Unix(seq, 0).UTC()
+	case strings.Contains(decl, "INT"):
 		if small && c.pk == 0 {
 			if changed {
 				return int64(0)

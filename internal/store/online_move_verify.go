@@ -296,9 +296,10 @@ func (m *OnlineMove) Ready() bool {
 // SQLite any more: the server that served from it has stopped, and m reads
 // it through a pool of its own (UseSource). Cutover replays the rest of the
 // journal, rechecks the keys changed since each table was verified, moves
-// identities past the copied ids and ends the restore on the target, then
-// removes the change capture from SQLite. Its work depends on the changes
-// made since the verification, not on the size of the tables. After it
+// identities past the copied ids and ends the restore on the target. Its
+// work depends on the changes made since the verification, not on the size
+// of the tables. The change capture stays on SQLite for RemoveSourceCapture,
+// after the pause: dropping hundreds of triggers is not pause work. After it
 // returns successfully nothing may write SQLite again: the target is the
 // database, until ConfirmOnlineMove makes that final or AbortOnlineMove
 // empties the target again. On an error the target still holds the move,
@@ -398,14 +399,6 @@ func (m *OnlineMove) Cutover(ctx context.Context) (*OnlineMoveReport, error) {
 		}
 		return 0
 	})
-	// SQLite stays as it was before the move: the capture goes.
-	err = RunBackgroundTx(ctx, m.src, func(tx *sql.Tx) error { return dropCapture(ctx, tx) })
-	stmts += captureTriggerCount(m.tables) + 3
-	if err != nil {
-		// The target is complete; a leftover capture is removed at the next
-		// start on SQLite (RemoveMoveCapture).
-		m.log.Warn("database move: could not remove change capture from SQLite", "err", err)
-	}
 	report.Statements = stmts
 	m.repairs.log("move")
 	m.log.Info("database move: switched", "pause_work", time.Since(start).Round(time.Millisecond),
@@ -516,4 +509,13 @@ func MoveChecksums(ctx context.Context, src, pg *sql.DB) (sqlite, postgres []Onl
 		postgres = append(postgres, post)
 	}
 	return sqlite, postgres, nil
+}
+
+// RemoveSourceCapture returns SQLite to how it was before the move once
+// Cutover has succeeded: the capture's triggers and journal go, a batch per
+// write. It runs after the pause, while the server starts on PostgreSQL;
+// nothing else uses the SQLite file then. A capture it leaves behind is
+// removed at the next start on SQLite (RemoveMoveCapture).
+func (m *OnlineMove) RemoveSourceCapture(ctx context.Context) error {
+	return removeCapture(ctx, m.src)
 }

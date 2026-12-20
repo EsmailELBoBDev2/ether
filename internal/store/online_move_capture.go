@@ -89,66 +89,88 @@ func captureDDL(t *moveTable) []string {
 	return out
 }
 
-func captureTriggerCount(tables []*moveTable) int {
-	n := 0
-	for _, t := range tables {
-		n += 3
-		if len(t.uniques) > 0 {
-			n += 2
-		}
-	}
-	return n
-}
+// captureBatch bounds the schema statements one SQLite write of the
+// capture's install or removal runs. A server has hundreds of tables and
+// three to five triggers each: in one write they held the application's
+// writer for over ten seconds, and its writes failed waiting for it.
+const captureBatch = 48
 
-// installCapture creates the journal and every copied table's triggers in
-// one write. It returns the journal position the copy starts after.
+// installCapture creates the journal, then every copied table's triggers,
+// a few tables per write. Every trigger exists before the copy reads a
+// row; what the triggers record before that is replayed harmlessly (the
+// replay reads each key's current row). It returns the journal position
+// the copy starts after.
 func installCapture(ctx context.Context, db *sql.DB, tables []*moveTable) (int64, error) {
-	var head int64
-	err := RunBackgroundTx(ctx, db, func(tx *sql.Tx) error {
-		if err := dropCapture(ctx, tx); err != nil {
-			return err
+	if err := removeCapture(ctx, db); err != nil {
+		return 0, err
+	}
+	if err := RunBackgroundTx(ctx, db, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `CREATE TABLE `+moveJournal+`(seq INTEGER PRIMARY KEY AUTOINCREMENT, tbl TEXT NOT NULL, k TEXT NOT NULL)`)
+		return err
+	}); err != nil {
+		return 0, err
+	}
+	for start := 0; start < len(tables); {
+		end, statements := start, 0
+		for end < len(tables) && (end == start || statements+len(captureDDL(tables[end])) <= captureBatch) {
+			statements += len(captureDDL(tables[end]))
+			end++
 		}
-		if _, err := tx.ExecContext(ctx, `CREATE TABLE `+moveJournal+`(seq INTEGER PRIMARY KEY AUTOINCREMENT, tbl TEXT NOT NULL, k TEXT NOT NULL)`); err != nil {
-			return err
-		}
-		for _, t := range tables {
-			for _, stmt := range captureDDL(t) {
-				if _, err := tx.ExecContext(ctx, stmt); err != nil {
-					return fmt.Errorf("capture changes to %s: %w", t.name, err)
+		if err := RunBackgroundTx(ctx, db, func(tx *sql.Tx) error {
+			for _, t := range tables[start:end] {
+				for _, stmt := range captureDDL(t) {
+					if _, err := tx.ExecContext(ctx, stmt); err != nil {
+						return fmt.Errorf("capture changes to %s: %w", t.name, err)
+					}
 				}
 			}
+			return nil
+		}); err != nil {
+			return 0, err
 		}
-		return tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq),0) FROM `+moveJournal).Scan(&head)
-	})
+		start = end
+	}
+	var head int64
+	err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq),0) FROM `+moveJournal).Scan(&head)
 	return head, err
 }
 
-// dropCapture removes every capture trigger and the journal.
-func dropCapture(ctx context.Context, tx *sql.Tx) error {
-	rows, err := tx.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'ether\_move\_%' ESCAPE '\'`)
-	if err != nil {
-		return err
-	}
-	var names []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
+// removeCapture drops every capture trigger, a batch per write, and then
+// the journal.
+func removeCapture(ctx context.Context, db *sql.DB) error {
+	for {
+		var names []string
+		err := RunBackgroundTx(ctx, db, func(tx *sql.Tx) error {
+			rows, err := tx.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'ether\_move\_%' ESCAPE '\' LIMIT ?`, captureBatch)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var name string
+				if err := rows.Scan(&name); err != nil {
+					rows.Close()
+					return err
+				}
+				names = append(names, name)
+			}
 			rows.Close()
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			for _, name := range names {
+				if _, err := tx.ExecContext(ctx, `DROP TRIGGER IF EXISTS `+quoteIdent(name)); err != nil {
+					return err
+				}
+			}
+			if len(names) == 0 {
+				_, err = tx.ExecContext(ctx, `DROP TABLE IF EXISTS `+moveJournal)
+			}
+			return err
+		})
+		if err != nil || len(names) == 0 {
 			return err
 		}
-		names = append(names, name)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for _, name := range names {
-		if _, err := tx.ExecContext(ctx, `DROP TRIGGER IF EXISTS `+quoteIdent(name)); err != nil {
-			return err
-		}
-	}
-	_, err = tx.ExecContext(ctx, `DROP TABLE IF EXISTS `+moveJournal)
-	return err
 }
 
 // MoveCaptureInstalled reports whether db (SQLite) still holds an online
@@ -170,7 +192,7 @@ func RemoveMoveCapture(ctx context.Context, db *sql.DB) error {
 	if err != nil || !installed {
 		return err
 	}
-	return RunBackgroundTx(ctx, db, func(tx *sql.Tx) error { return dropCapture(ctx, tx) })
+	return removeCapture(ctx, db)
 }
 
 // captureIntact reports whether every trigger the move installed is still

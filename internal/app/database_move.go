@@ -415,10 +415,10 @@ func (m *databaseMove) switchOnline(ctx context.Context, sw *onlineSwitch) error
 		// The next start on SQLite empties the target (databaseMoveTarget).
 		return m.fail(clusterconfig.SetupError(err))
 	}
-	defer lite.Close()
 	sw.move.UseSource(lite)
 	report, err := sw.move.Cutover(ctx)
 	if err != nil {
+		defer lite.Close()
 		m.log.Error("database move: the switch stopped; Ether keeps using SQLite", "err", err)
 		if cleanup := sw.move.Abort(ctx); cleanup == nil {
 			m.dropTarget()
@@ -427,7 +427,15 @@ func (m *databaseMove) switchOnline(ctx context.Context, sw *onlineSwitch) error
 		}
 		return m.failWith(clusterconfig.MoveError(err), clusterconfig.MoveErrorParams(err))
 	}
-	sw.move.Close()
+	// The capture comes off SQLite after the pause, while the server starts
+	// on PostgreSQL: nothing else uses the file now.
+	go func() {
+		if err := sw.move.RemoveSourceCapture(context.WithoutCancel(ctx)); err != nil {
+			m.log.Warn("database move: could not remove the change capture from SQLite; Ether removes it at its next start on SQLite", "err", err)
+		}
+		sw.move.Close()
+		lite.Close()
+	}()
 	m.log.Info("database move: copy verified", "tables", len(report.Tables), "replayed", report.Replayed,
 		"rechecked", report.Rechecked, "statements", report.Statements, "took", time.Since(start).Round(time.Millisecond))
 	if err := clusterconfig.SwitchToPostgres(m.dir, sw.url, m.savePrevious); err != nil {

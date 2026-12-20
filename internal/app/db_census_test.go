@@ -372,6 +372,11 @@ type idleCensus struct {
 	backend, scale string
 	window         time.Duration
 	origins        []store.CensusOrigin
+	// startUp is what the server did from New to the end of settle, the
+	// online upgrade and every start-up write included. It is reported,
+	// not judged: start-up writes have no reviewed allowances yet.
+	startUp []store.CensusOrigin
+	settle  time.Duration
 }
 
 func (c idleCensus) hours() float64 { return c.window.Hours() }
@@ -384,13 +389,15 @@ func runIdleCensus(t *testing.T, backend string, scale censusScale, settle, wind
 	dir := t.TempDir()
 	owner := prepareCensusDataDir(t, dir, backend, scale, nil)
 	withoutInternet(t)
-	result := idleCensus{backend: backend, scale: scale.name, window: window}
+	result := idleCensus{backend: backend, scale: scale.name, window: window, settle: settle}
 	synctest.Test(t, func(t *testing.T) {
+		census := store.StartCensus()
+		defer census.Stop()
 		s := startIdleServer(t, dir, owner)
 		defer s.stop()
 		s.idle(settle)
-		census := store.StartCensus()
-		defer census.Stop()
+		result.startUp = census.Origins()
+		census.Reset()
 		if during != nil {
 			during(t, s)
 		}
@@ -422,6 +429,9 @@ func TestIdleDatabaseCensus(t *testing.T) {
 	var report bytes.Buffer
 	for _, r := range results {
 		writeCensusTable(&report, r)
+	}
+	for _, r := range results {
+		writeCensusTable(&report, idleCensus{backend: r.backend, scale: r.scale + " start-up (reported, not judged)", window: r.settle, origins: r.startUp})
 	}
 	var failures []string
 	for _, r := range results {
@@ -554,7 +564,7 @@ func textclipSQL(sql string) string {
 // writeCensusTable prints one census: every origin that touched the
 // database, its work over the window, and its statements per minute.
 func writeCensusTable(w *bytes.Buffer, c idleCensus) {
-	fmt.Fprintf(w, "\n### Idle census: %s %s, %s of idle time\n\n", c.backend, c.scale, c.window)
+	fmt.Fprintf(w, "\n### Database census: %s %s, %s\n\n", c.backend, c.scale, c.window)
 	fmt.Fprintln(w, "| Origin | Statements | /min | Reads | Writes | Read tx | Write tx | Rows | Writer turns fg/bg/build | Top statement |")
 	fmt.Fprintln(w, "|---|---:|---:|---:|---:|---:|---:|---:|---|---|")
 	minutes := c.window.Minutes()

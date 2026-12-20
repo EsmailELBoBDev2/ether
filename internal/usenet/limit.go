@@ -53,9 +53,11 @@ import (
 //     carry no new evidence, however many there were. Each round ages every
 //     ghost, and a ghost that has excused ghostRounds rounds is retired, so
 //     a limit below the pool's size is still learned while closes keep
-//     happening. Consecutive excused rounds double the pause before the
-//     next dial, so a server slow to retire a socket gets seconds (0.5 + 1 +
-//     2 + 4 s by default) for the price of a few refused handshakes.
+//     happening. Every normal dial waits out the pause a refusal sets, so
+//     rounds are at least a pause apart, and the pause doubles with the
+//     rounds the oldest ghost has excused: a server slow to retire a socket
+//     gets at least 0.5 + 1 + 2 s by default, for the price of a few refused
+//     handshakes.
 //
 // A server that never lets go of a socket Ether closed is, from then on,
 // holding the pool below its size: nothing distinguishes that from a lower
@@ -152,9 +154,6 @@ type connLimit struct {
 	// (roundExcused).
 	refusalRound uint64
 	roundExcused bool
-	// teardownRounds counts excused rounds since a dial last succeeded; it
-	// doubles the pause before the next dial.
-	teardownRounds int
 
 	// Speculative hedge dial accounting (guarded by pool.mu).
 	hedgeReserved  int       // admitted hedges not yet holding or dialing a socket
@@ -408,10 +407,8 @@ func (p *pool) teardownRefusalLocked(round uint64) bool {
 		ghosts + p.otherPoolSocketsLocked()
 	l.roundExcused = ghosts > 0 && ours >= p.effectiveLocked()
 	if !l.roundExcused {
-		l.teardownRounds = 0
 		return false
 	}
-	l.teardownRounds++
 	keep := l.ghosts[:0]
 	for _, left := range l.ghosts {
 		if left > 1 {
@@ -424,10 +421,14 @@ func (p *pool) teardownRefusalLocked(round uint64) bool {
 }
 
 // teardownPauseLocked is the pause before the next dial after an excused
-// refusal: refusalPause, doubled for each further round without a successful
-// dial. p.mu must be held.
+// refusal: refusalPause, doubled for each further round the oldest ghost has
+// excused. p.mu must be held.
 func (p *pool) teardownPauseLocked() time.Duration {
-	return p.o.limits.refusalPause << min(max(p.limit.teardownRounds-1, 0), ghostRounds-1)
+	excused := 1
+	if len(p.limit.ghosts) > 0 {
+		excused = ghostRounds - p.limit.ghosts[0]
+	}
+	return p.o.limits.refusalPause << max(excused-1, 0)
 }
 
 // hedgeRefused handles a capacity refusal on a speculative hedge dial. Unlike
@@ -591,7 +592,6 @@ func (p *pool) dialSucceededLocked() bool {
 	// free slots are gone. Handshakes still in flight are not certainly
 	// counted, so they retire nothing.
 	p.retireGhostsLocked(p.effectiveLocked() - est)
-	p.limit.teardownRounds = 0
 	if p.limit.cap > 0 {
 		if est > p.limit.cap {
 			top := p.targetLocked()

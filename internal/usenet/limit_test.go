@@ -365,16 +365,20 @@ func TestTeardownRefusalNeedsOurSocketsAtTheLimit(t *testing.T) {
 			}
 		}
 		// Each later round ages the closed socket and doubles the pause
-		// before the next dial.
+		// before the next dial, until the socket has excused its rounds.
 		pause := p.o.limits.refusalPause
-		for round := 2; round <= ghostRounds; round++ {
-			if !refuseDial(p, ticketNow(p), 5, 0) {
+		for round := 1; round <= ghostRounds; round++ {
+			if round > 1 && !refuseDial(p, ticketNow(p), 5, 0) {
 				t.Fatalf("round %d not excused", round)
 			}
 			p.mu.Lock()
 			got := p.teardownPauseLocked()
 			p.mu.Unlock()
-			if want := pause << (round - 1); got != want {
+			want := pause << (round - 1)
+			if round == ghostRounds {
+				want = pause // retired: nothing left to wait for
+			}
+			if got != want {
 				t.Fatalf("round %d: pause %v, want %v", round, got, want)
 			}
 		}

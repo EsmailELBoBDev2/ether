@@ -824,7 +824,7 @@ func (p *pool) reserveDial(ctx context.Context, probe uint64, prio core.Priority
 // across the final checks and reservation. Live callers waiting here take
 // precedence over background and speculative dials.
 func (p *pool) waitForDialLocked(ctx context.Context, probe uint64, prio core.Priority, wakeIdle bool) error {
-	liveWaiter, detachedWaiter, waitedForHandshake := false, false, false
+	liveWaiter, detachedWaiter := false, false
 	setDetachedWaiter := func(want bool) {
 		if detachedWaiter == want {
 			return
@@ -863,14 +863,16 @@ func (p *pool) waitForDialLocked(ctx context.Context, probe uint64, prio core.Pr
 		}
 		blocked := p.handshakesLocked() >= maxPoolHandshakes ||
 			(probe == 0 && prio != core.PriorityLive && p.limit.liveDialWaiters > 0)
+		// A refusal or failed handshake while this dial waited (or since
+		// paceDial let it through) paces it too: every normal dial is
+		// reserved outside a dial pause, so refusal rounds are a pause apart.
 		var delay time.Duration
-		if waitedForHandshake && probe == 0 {
+		if probe == 0 {
 			delay = time.Until(p.limit.dialAfter)
 		}
 		if !tearingDown && !waitingOnDetached && !blocked && delay <= 0 {
 			return nil
 		}
-		waitedForHandshake = waitedForHandshake || blocked
 		if !liveWaiter && prio == core.PriorityLive {
 			liveWaiter = true
 			p.limit.liveDialWaiters++

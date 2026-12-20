@@ -72,6 +72,12 @@ var (
 	errSetupCopyTimeout      = setupNotice(extend.T("Copying data to PostgreSQL took too long. Check for slow storage or another connection blocking writes, then try with a fresh empty database.").Source)
 	errSetupSettings         = setupNotice(extend.T("Ether could not save the cluster settings. Check the Ether logs and the database connection before trying again.").Source)
 	errSetupSave             = setupNotice(extend.T("Ether could not save the PostgreSQL connection in its data folder. Check that the folder is writable and has free space.").Source)
+	errMoveUpgrade           = setupNotice(extend.T("Ether could not finish a database update on SQLite, so the move could not start. Check the Ether logs before trying again.").Source)
+	errMoveUpdated           = setupNotice(extend.T("Ether was updated during the move. Start the move again. It copies everything again.").Source)
+	errMoveDiverged          = setupNotice(extend.T("The copy did not match SQLite when Ether checked it. Check the Ether logs before trying again.").Source)
+	errMoveNoKey             = setupNotice(extend.T("A table in this database cannot be copied while Ether runs. Check the Ether logs before trying again.").Source)
+	errMoveConnection        = setupNotice(extend.T("The connection to PostgreSQL dropped during the move. Check the connection and try again.").Source)
+	errMoveCopy              = setupNotice(extend.T("Ether could not copy your data to PostgreSQL. Check the Ether logs before trying again.").Source)
 	// ErrSetupLocalRead reports unreadable settings or credentials before setup.
 	ErrSetupLocalRead = setupNotice(extend.T("Ether could not read the settings or credential key in its data folder. Check that both files are readable.").Source)
 )
@@ -139,7 +145,7 @@ func setupPostgresError(err, fallback error) error {
 		case "25006":
 			return setupStage(errSetupReadOnly, err)
 		case "22021", "22P05":
-			if fallback == errSetupCopy {
+			if fallback == errSetupCopy || fallback == errMoveCopy {
 				return setupStage(errSetupCopyData, err)
 			}
 		}
@@ -271,6 +277,70 @@ func checkJoin(ctx context.Context, db *sql.DB, tok JoinToken, now time.Time) er
 	}
 	if now.Unix() >= expires {
 		return ErrTokenExpired
+	}
+	return nil
+}
+
+// MoveError is the console's message for an online move that stopped.
+// SQLite kept serving and the target was emptied again, so every message
+// says what to do next and none asks for a new database.
+func MoveError(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	}
+	if value, ok := copyValueError(err); ok {
+		return SetupError(value)
+	}
+	switch {
+	case errors.Is(err, store.ErrMoveUpgradePending):
+		return errMoveUpgrade.Error()
+	case errors.Is(err, store.ErrMoveSchemaChanged), errors.Is(err, store.ErrMoveCaptureLost), errors.Is(err, store.ErrRestoreSchemaChanged):
+		return errMoveUpdated.Error()
+	case errors.Is(err, store.ErrMoveDiverged):
+		return errMoveDiverged.Error()
+	case errors.Is(err, store.ErrMoveNoKey):
+		return errMoveNoKey.Error()
+	case errors.Is(err, store.ErrNotEmpty), errors.Is(err, errSetupBusy), errors.Is(err, errSetupSave):
+		return SetupError(err)
+	}
+	var notice setupNotice
+	if errors.As(err, &notice) {
+		return notice.Error()
+	}
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) && store.IsUnavailable(err) {
+		return errMoveConnection.Error()
+	}
+	return SetupError(setupPostgresError(err, errMoveCopy))
+}
+
+// MoveErrorParams fills the placeholders of MoveError's message, or is nil
+// when it has none.
+func MoveErrorParams(err error) map[string]string {
+	if value, ok := copyValueError(err); ok {
+		return SetupErrorParams(value)
+	}
+	return nil
+}
+
+// SwitchToPostgres points a stopped standalone server's settings at the
+// PostgreSQL database an online move cut over to. beforeSwitch runs first
+// (the move saves the settings it replaces).
+func SwitchToPostgres(dir, databaseURL string, beforeSwitch func() error) error {
+	cfg, err := config.Open(dir)
+	if err != nil {
+		return setupStage(ErrSetupLocalRead, err)
+	}
+	defer cfg.Close()
+	if err := beforeSwitch(); err != nil {
+		return setupStage(errSetupSave, err)
+	}
+	if err := cfg.Update(func(c *config.Config) error {
+		c.Database = config.Database{Driver: config.DatabasePostgres, URL: databaseURL, Mode: config.DatabaseModeStandalone}
+		return nil
+	}); err != nil {
+		return setupStage(errSetupSave, err)
 	}
 	return nil
 }

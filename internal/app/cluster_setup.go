@@ -92,7 +92,7 @@ func serveWithConstructor(ctx context.Context, opts Options, construct func(cont
 	front := newFrontDoor(startup.NewTracker(opts.Version, time.Now), log)
 	defer func() { front.close() }()
 	opts.front = front
-	setup.move = &databaseMove{dir: opts.DataDir, status: databaseMoveStatus{State: "idle"}, tracker: front.tracker, log: log}
+	setup.move = &databaseMove{dir: opts.DataDir, status: databaseMoveStatus{State: "idle"}, tracker: front.tracker, log: log, front: front}
 	if err := setup.move.recoverInterrupted(); err != nil {
 		return err
 	}
@@ -106,6 +106,9 @@ func serveWithConstructor(ctx context.Context, opts Options, construct func(cont
 		a, err := construct(ctx, opts)
 		rc.endAttempt(err == nil)
 		if err != nil {
+			// Clients a database move's switch held get the starting
+			// answer rather than wait for a start that failed.
+			front.release()
 			if setup.move.opening() && ctx.Err() == nil {
 				if err := setup.moveStartupFailed(ctx, front, err); err != nil {
 					return err
@@ -166,7 +169,9 @@ func serveWithConstructor(ctx context.Context, opts Options, construct func(cont
 		portChanged := errors.Is(err, service.ErrRestartRequested) && a.cfg.Get().Server.Port != front.port
 		a.Close()
 		a.shutdown.finish()
-		if setup.move.opening() && ctx.Err() == nil {
+		// An App that stopped for an online move's switch (switchPending)
+		// is not a start that failed: apply cuts over below.
+		if setup.move.opening() && !setup.move.switchPending() && ctx.Err() == nil {
 			if err := setup.moveStartupFailed(ctx, front, err); err != nil {
 				return err
 			}
@@ -176,7 +181,9 @@ func serveWithConstructor(ctx context.Context, opts Options, construct func(cont
 			front.close()
 			front = newFrontDoor(startup.NewTracker(opts.Version, time.Now), log)
 			opts.front = front
-			setup.move.tracker = front.tracker
+			setup.move.mu.Lock()
+			setup.move.tracker, setup.move.front = front.tracker, front
+			setup.move.mu.Unlock()
 			rc = newRecovery(opts.DataDir, front, log)
 			front.recovery.Store(ptr(rc.handler()))
 			continue
@@ -281,15 +288,18 @@ type clusterSetupFailure struct {
 }
 
 func (s *clusterSetup) apply(ctx context.Context, dir string) error {
+	if sw := s.move.takeSwitch(); sw != nil {
+		return s.move.switchOnline(ctx, sw)
+	}
 	s.mu.Lock()
 	req := s.request
 	s.request = nil
-	if req != nil && (req.Mode == "move" || req.Mode == "promote") {
+	if req != nil && req.Mode == "promote" {
 		s.mu.Unlock()
 		if err := s.move.stage("prepare"); err != nil {
 			return s.move.fail(clusterconfig.SetupError(err))
 		}
-		return s.move.apply(ctx, *req, s.progress)
+		return s.move.apply(ctx, *req)
 	}
 	s.state = "applying"
 	s.mu.Unlock()

@@ -229,9 +229,11 @@ func (s *Service) UpsertKind(ctx context.Context, pluginID string, libraryID cor
 	if strings.TrimSpace(pluginID) == "" || strings.TrimSpace(decl.Key) == "" || libraryID <= 0 {
 		return KindRecord{}, errors.New("pluginitems: pluginID, kindKey and libraryID are required")
 	}
-	mu := s.kindLock(pluginID, decl.Key)
-	mu.Lock()
-	defer mu.Unlock()
+	ctx, unlock, err := s.lockKind(ctx, pluginID, decl.Key)
+	if err != nil {
+		return KindRecord{}, err
+	}
+	defer unlock()
 
 	return s.upsertKindLocked(ctx, pluginID, libraryID, decl, replaceContents, false)
 }
@@ -743,9 +745,11 @@ func (s *Service) KindUpsertWithStats(ctx context.Context, pluginID, kindKey str
 // when snapshotPrevious is true) pre-write copies of modified items. Unchanged
 // items with matching content hashes are never snapshotted.
 func (s *Service) KindUpsertWithUndo(ctx context.Context, pluginID, kindKey string, items []core.KindItem, snapshotPrevious bool) (plugins.KindUpsertUndo, error) {
-	mu := s.kindLock(pluginID, kindKey)
-	mu.Lock()
-	defer mu.Unlock()
+	ctx, unlock, err := s.lockKind(ctx, pluginID, kindKey)
+	if err != nil {
+		return plugins.KindUpsertUndo{}, err
+	}
+	defer unlock()
 	stats, undo, err := s.upsertItemsWithUndoLocked(ctx, pluginID, kindKey, items, s.now().Unix(), true, true, true, false, true, snapshotPrevious)
 	return plugins.KindUpsertUndo{
 		Result: plugins.KindUpsertResult{
@@ -776,9 +780,11 @@ func (s *Service) UpsertItemsWithAdded(ctx context.Context, pluginID, kindKey st
 // UpsertItemsWithStats is UpsertItemsWithAdded plus the updated/unchanged
 // split: unchanged items are detected by content hash and not rewritten.
 func (s *Service) UpsertItemsWithStats(ctx context.Context, pluginID, kindKey string, items []core.KindItem) (UpsertStats, error) {
-	mu := s.kindLock(pluginID, kindKey)
-	mu.Lock()
-	defer mu.Unlock()
+	ctx, unlock, err := s.lockKind(ctx, pluginID, kindKey)
+	if err != nil {
+		return UpsertStats{}, err
+	}
+	defer unlock()
 	return s.upsertItemsWithStatsLocked(ctx, pluginID, kindKey, items, s.now().Unix(), true, true, true, false)
 }
 
@@ -819,9 +825,11 @@ func (s *Service) UpsertPinnedItems(ctx context.Context, pluginID, kindKey strin
 // facet/container expansion), pinning them against missed-walk pruning while
 // returning accepted and newly inserted counts.
 func (s *Service) UpsertPinnedItemsWithAdded(ctx context.Context, pluginID, kindKey string, items []core.KindItem) (int, int, error) {
-	mu := s.kindLock(pluginID, kindKey)
-	mu.Lock()
-	defer mu.Unlock()
+	ctx, unlock, err := s.lockKind(ctx, pluginID, kindKey)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer unlock()
 	stats, err := s.upsertItemsWithStatsLocked(ctx, pluginID, kindKey, items, s.now().Unix(), true, true, true, true)
 	return stats.Accepted, stats.Added, err
 }
@@ -830,9 +838,11 @@ func (s *Service) UpsertPinnedItemsWithAdded(ctx context.Context, pluginID, kind
 // sets last_ok only when the complete pass finishes and notifies the planner
 // statistics refresher once items are present.
 func (s *Service) upsertItemsForSync(ctx context.Context, pluginID, kindKey string, items []core.KindItem) (int, error) {
-	mu := s.kindLock(pluginID, kindKey)
-	mu.Lock()
-	defer mu.Unlock()
+	ctx, unlock, err := s.lockKind(ctx, pluginID, kindKey)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	stats, err := s.upsertItemsWithStatsLocked(ctx, pluginID, kindKey, items, s.now().Unix(), true, false, false, false)
 	return stats.Accepted, err
 }
@@ -1415,10 +1425,12 @@ func (s *Service) reindexKindChunked(ctx context.Context, isPG bool, pluginID, k
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		mu := s.kindLock(pluginID, kindKey)
-		mu.Lock()
-		n, nextCursor, done, _, err := s.reindexKindOneChunkLocked(ctx, isPG, hasFieldTally, pluginID, kindKey, fallbackLibID, decl, cursor, active)
-		mu.Unlock()
+		chunkCtx, unlock, err := s.lockKind(ctx, pluginID, kindKey)
+		if err != nil {
+			return err
+		}
+		n, nextCursor, done, _, err := s.reindexKindOneChunkLocked(chunkCtx, isPG, hasFieldTally, pluginID, kindKey, fallbackLibID, decl, cursor, active)
+		unlock()
 		if errors.Is(err, errReindexSuperseded) {
 			return nil
 		}
@@ -1447,14 +1459,16 @@ func (s *Service) repairFormerLeaves(ctx context.Context, isPG bool, pluginID, k
 	if err != nil || !pending {
 		return err
 	}
-	mu := s.kindLock(pluginID, kindKey)
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		mu.Lock()
-		done, err := s.repairFormerLeavesChunk(ctx, isPG, pluginID, kindKey, libraryID, version)
-		mu.Unlock()
+		chunkCtx, unlock, err := s.lockKind(ctx, pluginID, kindKey)
+		if err != nil {
+			return err
+		}
+		done, err := s.repairFormerLeavesChunk(chunkCtx, isPG, pluginID, kindKey, libraryID, version)
+		unlock()
 		if err != nil || done {
 			return err
 		}
@@ -2489,9 +2503,11 @@ func (s *Service) KindDelete(ctx context.Context, pluginID, kindKey string, exte
 // DeleteItems deletes the named externalIDs (and any descendant items) from
 // (pluginID, kindKey), maintaining tallies, FTS, matches and resolutions.
 func (s *Service) DeleteItems(ctx context.Context, pluginID, kindKey string, externalIDs []string) error {
-	mu := s.kindLock(pluginID, kindKey)
-	mu.Lock()
-	defer mu.Unlock()
+	ctx, unlock, err := s.lockKind(ctx, pluginID, kindKey)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	return s.deleteItemsLocked(ctx, pluginID, kindKey, externalIDs, true)
 }
 
@@ -3202,9 +3218,11 @@ func (s *Service) scanSyncState(row rowScanner) (SyncState, error) {
 // sync state and kind registration for one (pluginID, kindKey) (spec §2.5).
 func (s *Service) PurgeKind(ctx context.Context, pluginID, kindKey string) error {
 	s.StopKindSync(pluginID, kindKey)
-	mu := s.kindLock(pluginID, kindKey)
-	mu.Lock()
-	defer mu.Unlock()
+	ctx, unlock, err := s.lockKind(ctx, pluginID, kindKey)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	var libID int64
 	_ = s.db.QueryRowContext(ctx,
@@ -3246,9 +3264,11 @@ func (s *Service) PurgePlugin(ctx context.Context, pluginID string) error {
 		return err
 	}
 	for _, k := range kinds {
-		mu := s.kindLock(pluginID, k.KindKey)
-		mu.Lock()
-		defer mu.Unlock()
+		var unlock func()
+		if ctx, unlock, err = s.lockKind(ctx, pluginID, k.KindKey); err != nil {
+			return err
+		}
+		defer unlock()
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)

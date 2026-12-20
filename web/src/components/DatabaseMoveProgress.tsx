@@ -5,7 +5,7 @@ import type { DatabaseStage, DatabaseWork } from "../lib/database";
 
 const allStages = ["backup", "prepare", "copy", "verify", "restart"] as const;
 
-export function databaseMoveStageLabel(stage: DatabaseStage) {
+export function databaseMoveStageLabel(stage: DatabaseStage, kind: DatabaseWork["kind"] = "promote") {
   switch (stage) {
     case "backup":
       return t("Back up database");
@@ -16,7 +16,8 @@ export function databaseMoveStageLabel(stage: DatabaseStage) {
     case "verify":
       return t("Verify data");
     case "restart":
-      return t("Restart Ether");
+      // A move switches the running server over; joining a cluster restarts it.
+      return kind === "move" ? t("Switch to PostgreSQL") : t("Restart Ether");
   }
 }
 
@@ -47,11 +48,11 @@ export function DatabaseMoveProgress({
   message?: string;
   params?: Record<string, string>;
 }) {
-  const { stage, tables = 0, total = 0, rows = 0 } = work;
-  // A switch from the setup wizard makes no backup (see the move handler).
-  const stages: readonly DatabaseStage[] = firstRun
-    ? allStages.filter((key) => key !== "backup")
-    : allStages;
+  const { kind, stage, tables = 0, total = 0, rows = 0 } = work;
+  // A move copies while Ether keeps serving and makes no backup: SQLite
+  // stays as it was at the switch (see the move handler).
+  const stages: readonly DatabaseStage[] =
+    kind === "move" || firstRun ? allStages.filter((key) => key !== "backup") : allStages;
   const step = stages.indexOf(stage);
   const cleanup = state === "complete" ? databaseMoveCleanup(work) : undefined;
 
@@ -87,7 +88,7 @@ export function DatabaseMoveProgress({
               <span
                 className={i === step && state !== "complete" ? "font-semibold" : "text-fg-muted"}
               >
-                {databaseMoveStageLabel(key)}
+                {databaseMoveStageLabel(key, kind)}
               </span>
               {(i < step || state === "complete") && (
                 <Check className="text-success" size={16} aria-label={t("Done")} />
@@ -100,11 +101,16 @@ export function DatabaseMoveProgress({
                   {t("{done} of {total} tables copied", { done: tables, total })}
                 </span>
               )}
+              {state === "running" && stage === "verify" && key === "verify" && total > 0 && (
+                <span className="tabular-nums text-fg-muted">
+                  {t("{done} of {total} tables checked", { done: tables, total })}
+                </span>
+              )}
             </div>
             {state === "running" && stage === "copy" && key === "copy" && total > 0 && (
               <>
                 <Progress
-                  aria-label={databaseMoveStageLabel(key)}
+                  aria-label={databaseMoveStageLabel(key, kind)}
                   value={(tables / total) * 100}
                   className="h-1.5"
                 />

@@ -53,7 +53,12 @@ type CensusCounts struct {
 	// A client write marked background could hide behind the narrowed
 	// upgrade gate, so any is a failure.
 	RequestBackgroundTurns int64
-	DBTime                 time.Duration
+	// BackgroundHoldWaits counts background writers of this origin that
+	// waited, holding nothing, while an online database move held
+	// background writers (HoldBackgroundWriters). A request's write is
+	// never held.
+	BackgroundHoldWaits int64
+	DBTime              time.Duration
 }
 
 // Transactions is every transaction begun, read or write.
@@ -369,6 +374,14 @@ func censusBackgroundBehindBuild(ctx context.Context) {
 func censusRequestBackgroundTurn(ctx context.Context) {
 	if c := runningCensus(); c != nil {
 		c.update(ctx, func(e *censusEntry) { e.RequestBackgroundTurns++ })
+	}
+}
+
+// censusBackgroundHoldWait counts a background writer that waited for a
+// hold on background writers.
+func censusBackgroundHoldWait(ctx context.Context) {
+	if c := runningCensus(); c != nil {
+		c.update(ctx, func(e *censusEntry) { e.BackgroundHoldWaits++ })
 	}
 }
 

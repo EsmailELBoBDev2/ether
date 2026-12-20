@@ -1298,7 +1298,7 @@ func resetIdentities(ctx context.Context, tx *sql.Tx) error {
 // when selected is non-nil. Table locks serialize ordinary inserts with the
 // MAX/MIN check; sequences themselves are only moved forward. This matters
 // because setval is not rolled back with the surrounding transaction.
-func advanceIdentities(ctx context.Context, tx *sql.Tx, selected map[string]bool) error {
+func advanceIdentities(ctx context.Context, tx queryer, selected map[string]bool) error {
 	rows, err := tx.QueryContext(ctx, `SELECT table_name, column_name FROM information_schema.columns
 		WHERE table_schema=current_schema() AND is_identity='YES' ORDER BY table_name, column_name`)
 	if err != nil {

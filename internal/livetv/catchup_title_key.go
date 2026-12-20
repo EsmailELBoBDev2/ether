@@ -40,7 +40,10 @@ func init() {
 		return backfillCatchUpTitleKeys(ctx, tx)
 	})
 	// A dump from before livetv 30 restores its guide rows without keys.
-	store.RegisterRestore("livetv_title_keys", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+	store.RegisterRestore("livetv_title_keys", func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		if store.RestoreSourceVersion(ctx, "livetv") >= 30 {
+			return nil, nil
+		}
 		return backfillCatchUpTitleKeys, nil
 	})
 }

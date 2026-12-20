@@ -49,7 +49,7 @@ END`,
 	}
 	idle := map[string]string{"a": "b", "b": "a"}[live]
 	idleTable := "catalog_rank_" + idle
-	for _, q := range []string{`DROP TABLE IF EXISTS ` + idleTable, strings.TrimSuffix(rankTableSQL(idle, "INTEGER"), ";")} {
+	for _, q := range []string{`DROP TABLE IF EXISTS ` + idleTable, strings.TrimSuffix(rankTableSQL(idle, "INTEGER", "REAL"), ";")} {
 		if _, err := tx.ExecContext(ctx, q); err != nil {
 			return err
 		}

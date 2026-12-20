@@ -119,14 +119,58 @@ type restoreRun struct {
 	builders *indexBuilders
 	// pendingIndexes are set aside by the running restore hook.
 	pendingIndexes []deferredIndex
+	// checkpoint, when set, makes the restore's ending resumable: an
+	// online move records each finished step (a trigger replay, a restore
+	// hook) in the step's own transaction and skips it after a restart.
+	checkpoint *finishCheckpoint
+	// beforeCommit, when set, runs in each step's transaction just before
+	// it commits (an online move records the copied tables its ending
+	// wrote).
+	beforeCommit func(context.Context, *sql.Tx) error
+	// afterBegin, when set, runs first in each step's new transaction.
+	afterBegin func(context.Context, *sql.Tx) error
+	// lasting begins each transaction free of the caller's cancellation:
+	// the online move's transaction outlives the server that ran its copy
+	// and is ended by Cutover, Abort or Close, not by that server stopping.
+	lasting bool
+}
+
+// finishCheckpoint is the set of finished ending steps and how to record one.
+type finishCheckpoint struct {
+	done map[string]bool
+	mark func(ctx context.Context, tx *sql.Tx, step string) error
+}
+
+// finished reports whether step already ran.
+func (r *restoreRun) finished(step string) bool {
+	return r.checkpoint != nil && r.checkpoint.done[step]
+}
+
+// markFinished records step in the transaction that did its work, so the
+// two commit together.
+func (r *restoreRun) markFinished(ctx context.Context, step string) error {
+	if r.checkpoint == nil {
+		return nil
+	}
+	if err := r.checkpoint.mark(ctx, r.tx, step); err != nil {
+		return err
+	}
+	r.checkpoint.done[step] = true
+	return nil
 }
 
 func (r *restoreRun) begin(ctx context.Context) (*sql.Tx, error) {
 	var err error
+	if r.lasting {
+		ctx = context.WithoutCancel(ctx)
+	}
 	if r.conn != nil {
 		r.tx, err = r.conn.BeginTx(ctx, nil)
 	} else {
 		r.tx, err = r.db.BeginTx(ctx, nil)
+	}
+	if err == nil && r.afterBegin != nil {
+		err = r.afterBegin(ctx, r.tx)
 	}
 	return r.tx, err
 }
@@ -138,6 +182,11 @@ func (r *restoreRun) step(ctx context.Context) (*sql.Tx, error) {
 		return r.tx, nil
 	}
 	tx := r.tx
+	if r.beforeCommit != nil {
+		if err := r.beforeCommit(ctx, tx); err != nil {
+			return nil, err
+		}
+	}
 	r.tx = nil
 	if err := tx.Commit(); err != nil {
 		return nil, err

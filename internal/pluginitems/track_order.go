@@ -43,7 +43,13 @@ DROP TRIGGER IF EXISTS plugin_collection_track_order_sync ON plugin_items;
 CREATE TRIGGER plugin_collection_track_order_sync AFTER INSERT OR UPDATE OF track_order ON plugin_items
 FOR EACH ROW EXECUTE FUNCTION plugin_sync_collection_track_order();
 `))
-	store.RegisterRestore("pluginitems_track_order", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+	store.RegisterRestore("pluginitems_track_order", func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		// A dump from version 58 on carries every item's track order, kept
+		// by the writers and the collection triggers. Only an older dump
+		// needs it computed.
+		if store.RestoreSourceVersion(ctx, "pluginitems") >= version {
+			return nil, nil
+		}
 		return backfillTrackOrder, nil
 	})
 }

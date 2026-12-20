@@ -232,8 +232,9 @@ func preparePostgres(ctx context.Context, db *sql.DB, log *slog.Logger, gate Mig
 	return nil
 }
 
-// checkPostgresServer requires PostgreSQL 14+ and warns when the database
-// collation would order text differently from SQLite's byte order.
+// checkPostgresServer requires PostgreSQL 14+. The database collation does
+// not matter: every comparison and order that must match SQLite's byte order
+// names COLLATE "C" itself, so any collation the owner created works.
 func checkPostgresServer(ctx context.Context, db *sql.DB, log *slog.Logger) error {
 	var num string
 	if err := db.QueryRowContext(ctx, `SHOW server_version_num`).Scan(&num); err != nil {
@@ -243,23 +244,7 @@ func checkPostgresServer(ctx context.Context, db *sql.DB, log *slog.Logger) erro
 	if v < minServerVersion {
 		return fmt.Errorf("store: PostgreSQL %s is too old; Ether requires 14 or newer", num)
 	}
-	var collate string
-	if err := db.QueryRowContext(ctx, `SELECT datcollate FROM pg_database WHERE datname = current_database()`).Scan(&collate); err != nil {
-		log.Warn("store: could not read database collation", "err", err)
-		return nil
-	}
-	if !byteOrderCollation(collate) {
-		log.Warn("store: PostgreSQL database collation is not C; text ordering will differ from standalone servers. Create the database with LC_COLLATE 'C' (or the builtin C.UTF-8 locale).", "collation", collate)
-	}
 	return nil
-}
-
-func byteOrderCollation(c string) bool {
-	switch strings.ToUpper(strings.TrimSpace(c)) {
-	case "C", "POSIX", "C.UTF-8", "C.UTF8":
-		return true
-	}
-	return false
 }
 
 // migratePostgres applies all pending migrations of an upgrade in one

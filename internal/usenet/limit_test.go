@@ -299,20 +299,50 @@ func TestHandshakeBackoff(t *testing.T) {
 	}
 }
 
+// setDialsLocked puts est established sockets and inflight handshakes on p,
+// starting a new wave of dials when none is in flight. p.mu must be held.
+func setDialsLocked(p *pool, est, inflight int) {
+	if p.limit.dialing == 0 {
+		p.limit.dialPeak = est
+		p.limit.waveAccepted, p.limit.waveRefused = false, false
+	}
+	p.live, p.limit.dialing = est+inflight, inflight
+	p.limit.dialPeak = max(p.limit.dialPeak, est)
+}
+
 // refuseDial refuses one dial reserved with ticket while est sockets are
 // established and others more handshakes are in flight, without opening
-// sockets. It reports whether the refusal was excused as teardown.
+// sockets. Those others stay in flight, in the same wave, until a later call
+// leaves none. It reports whether the refusal was excused as teardown.
 func refuseDial(p *pool, ticket dialTicket, est, others int) bool {
 	p.mu.Lock()
-	live, dialing, peak := p.live, p.limit.dialing, p.limit.dialPeak
-	p.live, p.limit.dialing, p.limit.dialPeak = est+others+1, others+1, est
+	setDialsLocked(p, est, others+1)
 	p.mu.Unlock()
 	before := p.teardownRefusals.Load()
 	p.refused(refusal("too many connections"), ticket)
 	p.mu.Lock()
-	p.live, p.limit.dialing, p.limit.dialPeak = live, dialing, peak
+	p.live--
+	p.limit.dialing--
+	if p.limit.dialing == 0 {
+		p.waveDoneLocked()
+	}
 	p.mu.Unlock()
 	return p.teardownRefusals.Load() > before
+}
+
+// acceptDial completes one dial, leaving est sockets established and others
+// handshakes still in flight in the same wave.
+func acceptDial(p *pool, est, others int) {
+	p.mu.Lock()
+	setDialsLocked(p, est-1, others+1)
+	resized := p.dialSucceededLocked()
+	if others == 0 {
+		p.live = 0 // the test pool holds no real sockets
+	}
+	p.mu.Unlock()
+	if resized {
+		p.applySize()
+	}
 }
 
 // ticketNow is the ticket a dial reserved now would carry.
@@ -322,12 +352,19 @@ func ticketNow(p *pool) dialTicket {
 	return dialTicket{widenGeneration: p.limit.widenGeneration, refusalRound: p.limit.refusalRound}
 }
 
+func teardownPause(p *pool) (pause time.Duration, paused bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.teardownPauseLocked(), time.Now().Before(p.limit.dialAfter)
+}
+
 // Whether a refusal is the server still counting a socket Ether closed is
 // decided from counts, never from how long ago the socket closed: our own
 // sockets must reach the pool's size, a round of dials that raced the same
-// teardown spends one excuse however many it refused, each closed socket
-// excuses two rounds, and a dial the server accepts retires the closed
-// sockets it could no longer be counting.
+// teardown spends one excuse however many it refused, a pool excuses at most
+// teardownRounds rounds in a row, only a dial accepted above the refused
+// level (or a whole wave accepted) ends that streak, and a dial the server
+// accepts retires the closed sockets it could no longer be counting.
 func TestTeardownRefusalNeedsOurSocketsAtTheLimit(t *testing.T) {
 	newPool := func(t *testing.T) *pool {
 		s := nntptest.Start(t, nntptest.Options{})
@@ -364,31 +401,95 @@ func TestTeardownRefusalNeedsOurSocketsAtTheLimit(t *testing.T) {
 				t.Fatalf("refusal %d of one wave not excused", i)
 			}
 		}
-		// Each later round ages the closed socket and doubles the pause
-		// before the next dial, until the socket has excused its rounds.
-		pause := p.o.limits.refusalPause
-		for round := 1; round <= ghostRounds; round++ {
+		// Each later round doubles the pause before the next dial.
+		base := p.o.limits.refusalPause
+		for round := 1; round <= teardownRounds; round++ {
 			if round > 1 && !refuseDial(p, ticketNow(p), 5, 0) {
 				t.Fatalf("round %d not excused", round)
 			}
-			p.mu.Lock()
-			got := p.teardownPauseLocked()
-			p.mu.Unlock()
-			want := pause << (round - 1)
-			if round == ghostRounds {
-				want = pause // retired: nothing left to wait for
-			}
-			if got != want {
-				t.Fatalf("round %d: pause %v, want %v", round, got, want)
+			if got, paused := teardownPause(p); got != base<<(round-1) || !paused {
+				t.Fatalf("round %d: pause %v (paused %v), want %v", round, got, paused, base<<(round-1))
 			}
 		}
 		// A server that keeps counting a closed socket holds the pool
 		// below its size: a closed socket must not hide that forever.
 		if refuseDial(p, ticketNow(p), 5, 0) {
-			t.Fatalf("round %d excused", ghostRounds+1)
+			t.Fatalf("round %d excused", teardownRounds+1)
 		}
-		if st := p.stats(); st.TeardownRefusals != int64(ghostRounds+2) || st.LimitRefusals != 1 || st.MaxConnections != 5 {
+		if st := p.stats(); st.TeardownRefusals != int64(teardownRounds+2) || st.LimitRefusals != 1 || st.MaxConnections != 5 {
 			t.Fatalf("rounds: %+v", st)
+		}
+	})
+	t.Run("a close every round does not hide a limit", func(t *testing.T) {
+		// The server allows 5 of the pool's 6. Every round a socket
+		// closes and its redial is accepted at 5, then the sixth dial is
+		// refused: a fresh ghost each time, but the server never accepts
+		// more than it refused at.
+		p := newPool(t)
+		base := p.o.limits.refusalPause
+		for round := 1; ; round++ {
+			p.noteClose(1)
+			acceptDial(p, 5, 1)
+			if round > 1 {
+				if got, paused := teardownPause(p); !paused || got != base<<(round-2) {
+					t.Fatalf("round %d: a redial at the refused level cleared the pause (%v, paused %v)", round, got, paused)
+				}
+			}
+			if !refuseDial(p, ticketNow(p), 5, 0) {
+				if round != teardownRounds+1 {
+					t.Fatalf("learned in round %d, want %d", round, teardownRounds+1)
+				}
+				break
+			}
+			if round > teardownRounds {
+				t.Fatalf("round %d excused", round)
+			}
+		}
+		if st := p.stats(); st.LimitRefusals != 1 || st.MaxConnections != 5 {
+			t.Fatalf("limit not learned: %+v", st)
+		}
+	})
+	t.Run("a dial above the refused level ends the streak", func(t *testing.T) {
+		p := newPool(t)
+		p.noteClose(1)
+		for range 2 {
+			if !refuseDial(p, ticketNow(p), 5, 0) {
+				t.Fatal("teardown refusal learned")
+			}
+		}
+		// The server accepts a sixth socket: it allows more than the 5
+		// it refused at, so those refusals were teardown.
+		acceptDial(p, 6, 0)
+		if _, paused := teardownPause(p); paused {
+			t.Fatal("pause kept after the server accepted more than it refused at")
+		}
+		p.noteClose(1)
+		if !refuseDial(p, ticketNow(p), 5, 0) {
+			t.Fatal("a fresh teardown refusal was learned")
+		}
+		if got, _ := teardownPause(p); got != p.o.limits.refusalPause {
+			t.Fatalf("a fresh streak starts at pause %v", got)
+		}
+	})
+	t.Run("an accepted wave ends the streak", func(t *testing.T) {
+		// Two closed sockets excuse two rounds; demand then drops and a
+		// wave of redials settles the pool at 4, all accepted. A later,
+		// unrelated refusal starts a new streak at the shortest pause.
+		p := newPool(t)
+		p.noteClose(2)
+		for range 2 {
+			if !refuseDial(p, ticketNow(p), 4, 0) {
+				t.Fatal("teardown refusal learned")
+			}
+		}
+		acceptDial(p, 3, 1)
+		acceptDial(p, 4, 0)
+		p.noteClose(1)
+		if !refuseDial(p, ticketNow(p), 5, 0) {
+			t.Fatal("teardown refusal learned")
+		}
+		if got, _ := teardownPause(p); got != p.o.limits.refusalPause {
+			t.Fatalf("an earlier, settled streak stretched the pause to %v", got)
 		}
 	})
 	t.Run("accepted dial retires ghosts", func(t *testing.T) {
@@ -396,11 +497,7 @@ func TestTeardownRefusalNeedsOurSocketsAtTheLimit(t *testing.T) {
 		p.noteClose(1) // 5 established + 1 closed
 		// The server accepts a sixth socket: it was not counting the
 		// closed one, so a refusal at 5 established is a limit.
-		p.mu.Lock()
-		p.live, p.limit.dialing = 6, 1
-		p.dialSucceededLocked()
-		p.live, p.limit.dialing = 0, 0
-		p.mu.Unlock()
+		acceptDial(p, 6, 0)
 		if refuseDial(p, ticketNow(p), 5, 0) {
 			t.Fatal("refusal excused by a socket the server had retired")
 		}
@@ -410,15 +507,42 @@ func TestTeardownRefusalNeedsOurSocketsAtTheLimit(t *testing.T) {
 		p.noteClose(1) // closed while the pool was not full
 		// Two dials accepted at 4 and 5 established: room for the closed
 		// socket both times, so it may still be counted.
-		for est := 4; est <= 5; est++ {
-			p.mu.Lock()
-			p.live, p.limit.dialing = est, 1
-			p.dialSucceededLocked()
-			p.live, p.limit.dialing = 0, 0
-			p.mu.Unlock()
-		}
+		acceptDial(p, 4, 0)
+		acceptDial(p, 5, 0)
 		if !refuseDial(p, ticketNow(p), 5, 0) {
 			t.Fatal("refusal explained by a closed socket was learned")
+		}
+	})
+	t.Run("a replacement pool inherits ghosts", func(t *testing.T) {
+		s := nntptest.Start(t, nntptest.Options{})
+		cfg := s.Provider("p", 6)
+		f := newFetcher(t, []config.UsenetProvider{cfg}, Options{limits: limitTiming{widen: time.Hour}})
+		old := poolFor(t, f, "p")
+		old.noteClose(1)
+		cfg.Connections = 7
+		f.Update([]config.UsenetProvider{cfg})
+		p := poolFor(t, f, "p")
+		if p == old {
+			t.Fatal("pool not replaced")
+		}
+		// A socket of the old pool closes after the replacement exists.
+		b := old.sockets
+		b.mu.Lock()
+		if b.open == nil {
+			b.open = make(map[socketOwner]int)
+		}
+		b.open[old.socketOwner]++
+		b.mu.Unlock()
+		b.release(old.socketOwner, time.Second)
+		// 5 established + 2 closed by the old pool reach 7.
+		if !refuseDial(p, ticketNow(p), 5, 0) {
+			t.Fatal("refusal explained by the old pool's closed sockets was learned")
+		}
+		p.mu.Lock()
+		ghosts := p.limit.ghosts
+		p.mu.Unlock()
+		if ghosts != 2 {
+			t.Fatalf("replacement holds %d ghosts, want 2", ghosts)
 		}
 	})
 }

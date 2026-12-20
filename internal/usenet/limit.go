@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math/rand/v2"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -35,12 +36,16 @@ import (
 //
 // A refusal while the server may still be counting sockets Ether itself
 // closed (a cancelled fetch closes its connection) is not a limit: the dial
-// is retried after a short pause instead. That decision rests on counts,
-// never on how long ago anything happened (see teardownRefusalLocked):
+// is retried after a pause instead. That decision rests on counts, never on
+// how long ago anything happened (see teardownRefusalLocked):
 //
-//   - Every socket the server admitted and Ether closed, including one whose
-//     handshake failed or was cancelled after the server accepted it, stays
-//     a "ghost" the server may still count, until evidence retires it.
+//   - Every socket the server admitted and that was closed, including one
+//     whose handshake failed or was cancelled after the server accepted it,
+//     stays a "ghost" the server may still count, until evidence retires it.
+//     Another pool on the same account (a replacement after a settings
+//     change, or a second provider entry) hands its closed sockets over as
+//     ghosts too, and a replacement inherits the ghosts of the pool it
+//     replaces.
 //   - A refusal is teardown only when the sockets of ours the server could
 //     be counting (established, other handshakes in flight, ghosts) reach
 //     the size the pool runs at. Below that, our own sockets cannot explain
@@ -50,18 +55,24 @@ import (
 //     ghost beyond the pool's free slots.
 //   - A round is one refusal plus every refusal of a dial that was already
 //     in flight when it came back: those dials raced the same teardown and
-//     carry no new evidence, however many there were. Each round ages every
-//     ghost, and a ghost that has excused ghostRounds rounds is retired, so
-//     a limit below the pool's size is still learned while closes keep
-//     happening. Every normal dial waits out the pause a refusal sets, so
-//     rounds are at least a pause apart, and the pause doubles with the
-//     rounds the oldest ghost has excused: a server slow to retire a socket
-//     gets at least 0.5 + 1 + 2 s by default, for the price of a few refused
-//     handshakes.
+//     carry no new evidence, however many there were.
+//   - Excused rounds form a streak, bounded per pool: after teardownRounds
+//     of them, the next refusal is a limit even with ghosts present, so a
+//     limit below the pool's size is learned while sockets keep closing.
+//     Only evidence that the refusals were teardown ends a streak early: a
+//     dial the server accepts with more of our sockets open than the
+//     streak's refusals saw, or a whole wave of overlapping dials the server
+//     accepts without refusing one. A dial accepted at or below the refused
+//     level proves nothing (a real limit accepts that too), so it neither
+//     ends the streak nor clears its pause.
+//   - Every normal dial waits out the pause a refusal sets, so rounds are at
+//     least a pause apart, and the pause doubles with each round of the
+//     streak: a server slow to retire a socket gets 0.5 + 1 + 2 + 4 s by
+//     default, for the price of a few refused handshakes per round.
 //
-// A server that never lets go of a socket Ether closed is, from then on,
+// A server that keeps counting a socket Ether closed is, from then on,
 // holding the pool below its size: nothing distinguishes that from a lower
-// limit except that it outlasts the rounds above.
+// limit except that it outlasts a streak.
 //
 // A learned unknown limit is unlearned by events too: a dial that succeeds
 // with more sockets established than the cap raises the cap to that count,
@@ -69,9 +80,11 @@ import (
 // provider that bans repeat offenders is not probed in a tight loop).
 //
 // Failed handshakes pace the next dial on this pool: refusals by a pause
-// (doubling while a closed socket keeps refusing, as above), other failures
-// exponentially (until the circuit breaker takes over). Dials are never limited in number and never paced before a failure,
-// so parallel cold connections keep first frame fast.
+// (doubling through a teardown streak, as above), other failures
+// exponentially (until the circuit breaker takes over). The pause holds every
+// normal dial, including one already past paceDial that has yet to reserve
+// its slot. Dials are never limited in number and never paced before a
+// failure, so parallel cold connections keep first frame fast.
 //
 // The learned state lives in memory only. A fresh process relearns it with
 // a single refusal, while a persisted cap could strand capacity long after
@@ -144,16 +157,25 @@ type connLimit struct {
 	// a refusal is a limit never depends on them.
 	recentCloses []time.Time
 
-	// Ghosts: sockets Ether closed that the server may still count, oldest
-	// first, each holding the refusal rounds it can still excuse. See
-	// teardownRefusalLocked.
-	ghosts []int
+	// ghosts are sockets the server admitted and that were closed, which it
+	// may still count. See teardownRefusalLocked. closesSeen is the socket
+	// budget's close sequence already taken over from other pools.
+	ghosts     int
+	closesSeen uint64
 	// refusalRound advances with each refusal judged afresh. A dial records
 	// it when reserved; a refusal of a dial reserved in an earlier round
 	// raced the refusal that ended that round, and shares its verdict
 	// (roundExcused).
 	refusalRound uint64
 	roundExcused bool
+	// excusedRounds counts the rounds in a row excused as teardown, at most
+	// teardownRounds; excusedLevel is the most of our sockets, ghosts aside,
+	// the server could have been counting at any of them.
+	excusedRounds int
+	excusedLevel  int
+	// A wave is a run of overlapping dials (dialing > 0). One the server
+	// accepted without refusing any of it ends a teardown streak.
+	waveRefused, waveAccepted bool
 
 	// Speculative hedge dial accounting (guarded by pool.mu).
 	hedgeReserved  int       // admitted hedges not yet holding or dialing a socket
@@ -161,8 +183,9 @@ type connLimit struct {
 	hedgeDialAfter time.Time // no new hedge dial starts before this
 }
 
-// ghostRounds is how many refusal rounds one closed socket can excuse.
-const ghostRounds = 4
+// teardownRounds is how many refusal rounds in a row a pool excuses as
+// teardown before it judges the next one a limit.
+const teardownRounds = 4
 
 // dialTicket is what a dial records when it is reserved, so its refusal can
 // be judged against the state it raced.
@@ -335,31 +358,30 @@ func (p *pool) noteCloseLocked(n int) {
 	maxEntries := max(p.size*2, 256)
 	for range n {
 		if len(l.recentCloses) >= maxEntries {
-			n := copy(l.recentCloses, l.recentCloses[1:])
-			l.recentCloses = l.recentCloses[:n]
+			kept := copy(l.recentCloses, l.recentCloses[1:])
+			l.recentCloses = l.recentCloses[:kept]
 		}
 		l.recentCloses = append(l.recentCloses, now)
-		l.ghosts = append(l.ghosts, ghostRounds)
 	}
-	// More ghosts than the pool's size cannot change a decision: the oldest
-	// are the likeliest to be gone.
-	p.retireGhostsLocked(max(p.targetLocked(), 1))
+	p.addGhostsLocked(n)
 }
 
-// retireGhostsLocked keeps at most keep ghosts, dropping the oldest.
-// p.mu must be held.
+// addGhostsLocked records n more sockets the server may still count. More
+// ghosts than the pool's size cannot change a decision. p.mu must be held.
+func (p *pool) addGhostsLocked(n int) {
+	p.limit.ghosts = min(p.limit.ghosts+n, max(p.targetLocked(), 1))
+}
+
+// retireGhostsLocked keeps at most keep ghosts. p.mu must be held.
 func (p *pool) retireGhostsLocked(keep int) {
-	l := &p.limit
-	keep = max(keep, 0)
-	if drop := len(l.ghosts) - keep; drop > 0 {
-		n := copy(l.ghosts, l.ghosts[drop:])
-		l.ghosts = l.ghosts[:n]
-	}
+	p.limit.ghosts = min(p.limit.ghosts, max(keep, 0))
 }
 
-// otherPoolSocketsLocked counts sockets other pools hold on the same account
-// (an older pool generation still draining): the server counts them too.
-// p.mu must be held; it is taken before the budget's lock, as in waitSocket.
+// otherPoolSocketsLocked counts sockets other pools hold open on the same
+// account (an older pool generation still draining, or another provider
+// entry for the account): the server counts them too. Sockets those pools
+// closed since the last call become this pool's ghosts. p.mu must be held;
+// it is taken before the budget's lock, as in waitSocket.
 func (p *pool) otherPoolSocketsLocked() int {
 	b := p.sockets
 	if b == nil {
@@ -373,7 +395,36 @@ func (p *pool) otherPoolSocketsLocked() int {
 			n += count
 		}
 	}
+	closed := 0
+	for _, c := range b.closed {
+		if c.seq > p.limit.closesSeen && c.owner.pool != p.key && p.socketOwner.sharesCapacity(c.owner) {
+			closed++
+		}
+	}
+	p.limit.closesSeen = b.closeSeq
+	p.addGhostsLocked(closed)
 	return n
+}
+
+// inheritGhosts gives a pool that replaces others on the same account their
+// ghosts: sockets they closed that the server may still count. Sockets they
+// close from now on reach p through the socket budget. Call it before p is
+// in use.
+func (p *pool) inheritGhosts(from ...[]*pool) {
+	n := 0
+	seen := map[*pool]bool{p: true}
+	for _, op := range slices.Concat(from...) {
+		if seen[op] || !p.socketOwner.sharesCapacity(op.socketOwner) {
+			continue
+		}
+		seen[op] = true
+		op.mu.Lock()
+		n += op.limit.ghosts
+		op.mu.Unlock()
+	}
+	p.mu.Lock()
+	p.addGhostsLocked(n)
+	p.mu.Unlock()
 }
 
 // teardownRefusalLocked reports whether a refusal of the dial reserved with
@@ -381,54 +432,67 @@ func (p *pool) otherPoolSocketsLocked() int {
 // and spends the excuse. It decides from counts alone:
 //
 //   - Our sockets the server could be counting: established, other
-//     handshakes in flight (this one excluded), ghosts, sockets still
-//     closing, and other pools' sockets on the account. If they fall short
-//     of the size the pool runs at, a server allowing that size would not
-//     have refused: the refusal is evidence of a lower limit.
+//     handshakes in flight (this one excluded), sockets still closing, other
+//     pools' sockets on the account, and ghosts. If they fall short of the
+//     size the pool runs at, a server allowing that size would not have
+//     refused: the refusal is evidence of a lower limit.
 //   - A refusal of a dial reserved before the last refusal came back is part
-//     of that round and shares its verdict, without aging anything: one
-//     ghost can refuse every dial in flight at once.
-//   - Otherwise the refusal opens a new round, which ages every ghost by one
-//     round. A ghost that has excused its rounds is retired, so a limit
-//     below the pool's size is learned after a bounded number of rounds even
-//     while closes keep happening. Sockets still closing are not aged: the
-//     close has not even finished.
+//     of that round and shares its verdict: one ghost can refuse every dial
+//     in flight at once.
+//   - Otherwise the refusal opens a new round. A pool excuses at most
+//     teardownRounds rounds in a row, so a limit below its size is learned
+//     after a bounded number of rounds even while sockets keep closing (a
+//     fresh ghost for every round). The streak ends only on evidence that the
+//     server allows more than it refused at (see dialSucceededLocked and
+//     waveDoneLocked), or when a refusal is judged a limit.
 //
 // p.mu must be held.
 func (p *pool) teardownRefusalLocked(round uint64) bool {
 	l := &p.limit
+	l.waveRefused = true
 	if round != l.refusalRound {
 		return l.roundExcused
 	}
 	l.refusalRound++
-	ghosts := l.closing + len(l.ghosts)
-	ours := p.live - l.dialing + // established
+	others := p.otherPoolSocketsLocked()
+	// Ghosts aside, the most of our sockets the server could be counting.
+	level := p.live - l.dialing + // established
 		max(l.dialing-1, 0) + l.authDialing + // other handshakes
-		ghosts + p.otherPoolSocketsLocked()
-	l.roundExcused = ghosts > 0 && ours >= p.effectiveLocked()
+		l.closing + others
+	l.roundExcused = l.closing+l.ghosts > 0 &&
+		level+l.ghosts >= p.effectiveLocked() &&
+		l.excusedRounds < teardownRounds
 	if !l.roundExcused {
+		p.endTeardownStreakLocked()
 		return false
 	}
-	keep := l.ghosts[:0]
-	for _, left := range l.ghosts {
-		if left > 1 {
-			keep = append(keep, left-1)
-		}
-	}
-	clear(l.ghosts[len(keep):])
-	l.ghosts = keep
+	l.excusedRounds++
+	l.excusedLevel = max(l.excusedLevel, level)
 	return true
 }
 
+// endTeardownStreakLocked forgets the excused rounds. p.mu must be held.
+func (p *pool) endTeardownStreakLocked() {
+	p.limit.excusedRounds, p.limit.excusedLevel = 0, 0
+}
+
 // teardownPauseLocked is the pause before the next dial after an excused
-// refusal: refusalPause, doubled for each further round the oldest ghost has
-// excused. p.mu must be held.
+// refusal: refusalPause, doubled for each earlier round of the streak.
+// p.mu must be held.
 func (p *pool) teardownPauseLocked() time.Duration {
-	excused := 1
-	if len(p.limit.ghosts) > 0 {
-		excused = ghostRounds - p.limit.ghosts[0]
+	return p.o.limits.refusalPause << max(p.limit.excusedRounds-1, 0)
+}
+
+// waveDoneLocked runs when the last of a wave of overlapping dials finishes.
+// A wave the server accepted at least one dial of and refused none of means
+// every socket the pool wanted is open: whatever refused the rounds before
+// it has let go, so a teardown streak ends with it. p.mu must be held.
+func (p *pool) waveDoneLocked() {
+	l := &p.limit
+	if l.waveAccepted && !l.waveRefused {
+		p.endTeardownStreakLocked()
 	}
-	return p.o.limits.refusalPause << max(excused-1, 0)
+	l.waveAccepted, l.waveRefused = false, false
 }
 
 // hedgeRefused handles a capacity refusal on a speculative hedge dial. Unlike
@@ -439,6 +503,7 @@ func (p *pool) hedgeRefused() {
 	now := time.Now()
 	pause := max(t.refusalPause, t.teardownGrace)
 	p.mu.Lock()
+	p.limit.waveRefused = true
 	p.limit.hedgeDialAfter = later(p.limit.hedgeDialAfter, now.Add(limitJitter(pause, pause*2)))
 	p.mu.Unlock()
 }
@@ -468,6 +533,8 @@ func (p *pool) refused(err error, ticket dialTicket) bool {
 	}
 	p.limitRefusals.Add(1)
 	l := &p.limit
+	l.waveRefused = true
+	p.endTeardownStreakLocked()
 	live := l.dialPeak
 	if stated > 0 {
 		c := limitCeiling(stated)
@@ -581,17 +648,32 @@ func (p *pool) dialSucceeded() {
 // whether applySize should run after releasing p.mu.
 func (p *pool) dialSucceededLocked() bool {
 	resized := false
-	p.limit.dialing--
+	l := &p.limit
+	l.dialing--
 	p.signalDialLocked()
-	p.limit.dialFails = 0
-	p.limit.dialAfter = time.Time{}
-	est := p.live - p.limit.dialing
-	p.limit.dialPeak = max(p.limit.dialPeak, est)
+	l.dialFails = 0
+	est := p.live - l.dialing
+	l.dialPeak = max(l.dialPeak, est)
+	others := p.otherPoolSocketsLocked()
 	// Established sockets plus the ghosts the server still counts never
 	// exceed what it allows. At the size the pool runs at, ghosts beyond the
 	// free slots are gone. Handshakes still in flight are not certainly
 	// counted, so they retire nothing.
 	p.retireGhostsLocked(p.effectiveLocked() - est)
+	// More of our sockets open at once than at any refusal of the streak:
+	// the server allows more than it refused at, so those refusals were
+	// teardown. At or below that level this success is what a real limit
+	// would allow too: the streak and its pause stand.
+	if l.excusedRounds > 0 && est+l.closing+others > l.excusedLevel {
+		p.endTeardownStreakLocked()
+	}
+	l.waveAccepted = true
+	if l.dialing == 0 {
+		p.waveDoneLocked()
+	}
+	if l.excusedRounds == 0 {
+		l.dialAfter = time.Time{}
+	}
 	if p.limit.cap > 0 {
 		if est > p.limit.cap {
 			top := p.targetLocked()

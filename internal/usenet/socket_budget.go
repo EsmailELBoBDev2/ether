@@ -36,6 +36,12 @@ type socketBudget struct {
 	open   map[socketOwner]int
 	wake   chan struct{}
 	recent []socketClose
+	// closed lists the newest sockets released after the server admitted
+	// them, numbered by closeSeq. Pools on the same account take the ones
+	// they did not close as ghosts (see otherPoolSocketsLocked), however
+	// long ago they closed.
+	closed   []closedSocket
+	closeSeq uint64
 
 	bodyMu   sync.Mutex
 	bodyWake chan struct{}
@@ -72,6 +78,15 @@ type socketClose struct {
 	owner socketOwner
 	until time.Time
 }
+
+type closedSocket struct {
+	owner socketOwner
+	seq   uint64
+}
+
+// maxClosedSockets bounds socketBudget.closed. A pool never holds more ghosts
+// than its size, so older closes could not change a decision.
+const maxClosedSockets = 256
 
 func (b *socketBudget) prune(now time.Time) {
 	n := 0
@@ -222,10 +237,16 @@ func (b *socketBudget) release(owner socketOwner, grace time.Duration) {
 	if b.open[owner] == 0 {
 		delete(b.open, owner)
 	}
-	if grace > 0 {
+	if grace > 0 { // a socket was opened, not only reserved
 		now := time.Now()
 		b.prune(now)
 		b.recent = append(b.recent, socketClose{owner, now.Add(grace)})
+		if len(b.closed) >= maxClosedSockets {
+			n := copy(b.closed, b.closed[1:])
+			b.closed = b.closed[:n]
+		}
+		b.closeSeq++
+		b.closed = append(b.closed, closedSocket{owner, b.closeSeq})
 	}
 	b.signalLocked()
 	b.mu.Unlock()

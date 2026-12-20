@@ -123,8 +123,9 @@ type pool struct {
 	bgRedials     atomic.Int64 // connections dialled by the floor janitor
 	redialFails   atomic.Int64 // failed background redials
 	limitRefusals atomic.Int64 // dials refused as over the server's connection limit
-	// teardownRefusals are refusals inside the teardown grace, retried
-	// rather than learned.
+	// teardownRefusals are refusals explained by sockets the server may
+	// still be counting after we closed them (limit.go), retried rather
+	// than learned.
 	teardownRefusals atomic.Int64
 
 	latMu    sync.Mutex
@@ -213,6 +214,11 @@ func newPool(key string, cfg config.UsenetProvider, o *Options, log *slog.Logger
 	}
 	p.sem.reserveLive = true
 	p.sem.onRelease = sockets.signalBodyCapacity
+	// Sockets other pools closed before this one existed reach it only
+	// through inheritGhosts.
+	sockets.mu.Lock()
+	p.limit.closesSeen = sockets.closeSeq
+	sockets.mu.Unlock()
 	p.prefetchFraction = o.PrefetchFraction
 	p.brk.onChange = o.OnStateChange
 	p.brk.hasHealthy = func() bool { return p.establishedCount() > 0 }
@@ -655,7 +661,8 @@ func (p *pool) accountDialFailure(dialCtx context.Context, err error, probe uint
 // dialDetachable finishes an already-started normal NNTP handshake into the
 // pool's idle set if the caller's attempt context expires mid-handshake, so
 // high-RTT setups (TCP + TLS + greeting + AUTHINFO) survive across presses
-// instead of tearing down and re-entering teardown grace on every timeout.
+// instead of tearing down and leaving the server another closed socket to
+// retire on every timeout.
 func (p *pool) dialDetachable(ctx context.Context, ticket dialTicket, policy socketDialPolicy) (*Conn, error) {
 	p.mu.Lock()
 	if p.closed {
@@ -696,6 +703,9 @@ func (p *pool) dialDetachable(ctx context.Context, ticket dialTicket, policy soc
 			p.limit.dialing--
 			if policy.admitted(err) {
 				p.noteCloseLocked(1)
+			}
+			if p.limit.dialing == 0 {
+				p.waveDoneLocked()
 			}
 			p.signalDialLocked()
 			p.mu.Unlock()
@@ -814,6 +824,7 @@ func (p *pool) reserveDial(ctx context.Context, probe uint64, prio core.Priority
 	}
 	if p.limit.dialing == 0 {
 		p.limit.dialPeak = p.live
+		p.limit.waveAccepted, p.limit.waveRefused = false, false
 	}
 	p.live++
 	p.limit.dialing++
@@ -940,6 +951,9 @@ func (p *pool) releaseFailedDial(admitted bool) {
 	if admitted {
 		p.noteCloseLocked(1)
 	}
+	if p.limit.dialing == 0 {
+		p.waveDoneLocked()
+	}
 	p.signalDialLocked()
 	p.mu.Unlock()
 }
@@ -997,7 +1011,7 @@ func (p *pool) put(c *Conn, prio core.Priority) {
 }
 
 // finishClose closes c (with QUIT when quit is true), then decrements closing
-// and starts teardown grace only after the socket has actually closed.
+// and records the socket as a ghost only after it has actually closed.
 func (p *pool) finishClose(c *Conn, quit bool) {
 	if quit {
 		_ = c.Quit()

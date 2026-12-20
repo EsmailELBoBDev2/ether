@@ -346,7 +346,7 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 	// A carried rule choice can still be dropped by normal admission.
 	planReq.Intent.SubtitleSet = manualSubtitle
 	sourceChosenAt := b.deps.Now()
-	b.clearRememberedSDRViewport(&planReq.Intent.Options, ps.Resolution, title, viewer.ID)
+	b.clearRememberedSDRViewport(ctx, &planReq.Intent.Options, ps.Resolution, title, viewer.ID)
 	dec, originalChoice, err := b.admitWithClientCap(ps, &planReq, s.clientCap, func(source *core.PlaySession, req *frontend.PlanRequest) (core.Decision, error) {
 		return b.admitPlanReplacement(source, req, sessionID)
 	})

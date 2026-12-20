@@ -173,7 +173,7 @@ type rememberedPreferenceResolver struct {
 	release string
 }
 
-func (r *rememberedPreferenceResolver) ActiveViewerChoiceRelease(core.ResolveRequest) string {
+func (r *rememberedPreferenceResolver) ActiveViewerChoiceRelease(context.Context, core.ResolveRequest) string {
 	return r.release
 }
 
@@ -253,7 +253,7 @@ func TestEncoderCapacityKeepsPlayingPreference(t *testing.T) {
 	}
 	choices.release = ""
 	pins.set("", "A", true)
-	if !h.m.hasAuthoritativeAutoChoice(preferenceSession(h), "A") || h.m.hasAuthoritativeAutoChoice(preferenceSession(h), "B") {
+	if !h.m.hasAuthoritativeAutoChoice(t.Context(), preferenceSession(h), "A") || h.m.hasAuthoritativeAutoChoice(t.Context(), preferenceSession(h), "B") {
 		t.Fatal("delivery estimate protection does not follow the playing preference")
 	}
 }

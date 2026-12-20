@@ -76,7 +76,7 @@ func (s *Service) withEditionVersions(ctx context.Context, req core.ResolveReque
 			versions = slices.Delete(versions, replace, replace+1)
 			replace--
 		}
-		info, ok := s.probedMediaFor(rel)
+		info, ok := s.probedMediaIn(ctx, rel)
 		if !ok {
 			info = estimateVariantInfo(req.Title, sizedForEpisode(rel), wanted)
 		}

@@ -1418,7 +1418,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		if res != nil && m.rememberedReleaseMatchesTitle(ctx, res.Release, title) && payloadMatchesTitle(res.NZB, title) &&
 			m.ownerPinAllows(session, res.Release.ID) && m.preferenceAllows(session, res.Release.ID, nil) &&
 			(cachedMetadata || m.ownerChoiceCovers(session, res.Release.ID) ||
-				!m.preparedSourceCoolingDown(key, id.variant, res) || auto && m.ResumeInProgress(ctx, u.ID, key)) {
+				!m.preparedSourceCoolingDown(ctx, key, id.variant, res) || auto && m.ResumeInProgress(ctx, u.ID, key)) {
 			fromResume = true
 			if reason == core.PrewarmDetail && !cachedMetadata {
 				// Reusing the remembered source skips Resolve/search. Recover only
@@ -1467,7 +1467,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 				if video := info.Video(); video != nil {
 					file.Info.Height = max(file.Info.Height, core.ResolutionTier(video.Width, video.Height))
 				}
-				if !m.channelSourceAllowed(session, file) {
+				if !m.channelSourceAllowed(ctx, session, file) {
 					return false
 				}
 			}
@@ -1524,7 +1524,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 					var hadTransient bool
 					if !id.exact {
 						pref, _ := m.preferredRelease(session)
-						req, retryReq, hadTransient = m.sourceSelectionExclusions(req, key, pref)
+						req, retryReq, hadTransient = m.sourceSelectionExclusions(ctx, req, key, pref)
 					}
 					res, err = m.deps.Resolver.Resolve(resolveCtx, req)
 					if err != nil && resolveCtx.Err() == nil && hadTransient &&
@@ -1787,7 +1787,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 				if video := generation.infoSnapshot().Video(); video != nil {
 					file.Info.Height = max(file.Info.Height, core.ResolutionTier(video.Width, video.Height))
 				}
-				if !m.channelSourceAllowed(session, file) {
+				if !m.channelSourceAllowed(ctx, session, file) {
 					m.dropGeneration(generation)
 					if cachedMetadata || detailOnly {
 						break
@@ -2131,13 +2131,13 @@ func (m *Manager) nextWarmResolution(ctx context.Context, s *session, tried *[]s
 		return nil, core.ErrNotAvailable
 	}
 	pref, _ := m.preferredRelease(s)
-	req, _, _ := m.sourceSelectionExclusions(core.ResolveRequest{
+	req, _, _ := m.sourceSelectionExclusions(ctx, core.ResolveRequest{
 		Prefer: s.prefer, PreferredOnly: s.exact, Exclude: append(slices.Clone(*tried), s.caps.BroadcastExclude...), ExcludeReleases: audioRejected,
 	}, s.ident.key, pref)
 	exclusions := req.ReleaseExclusions()
 	gate := m.preferenceGate(s, req.Exclude)
 	for i, alt := range alternates {
-		if alt.ID == "" || !m.sourceAllowedByAlwaysUsenet(alt) || !m.ownerPinAllows(s, alt.ID) || gate.blocks(alt.ID) || !m.channelSourceAllowed(s, alt) || m.titleReleaseRejected(ctx, s.ident.key, alt) || m.releaseNamesakeRejected(ctx, s, alt) || exclusions.Match(alt) != core.ReleaseNotExcluded || !m.releaseMatchesTitle(ctx, alt, s.title) {
+		if alt.ID == "" || !m.sourceAllowedByAlwaysUsenet(alt) || !m.ownerPinAllows(s, alt.ID) || gate.blocks(alt.ID) || !m.channelSourceAllowed(ctx, s, alt) || m.titleReleaseRejected(ctx, s.ident.key, alt) || m.releaseNamesakeRejected(ctx, s, alt) || exclusions.Match(alt) != core.ReleaseNotExcluded || !m.releaseMatchesTitle(ctx, alt, s.title) {
 			continue
 		}
 		vk := vault.KeyOf(alt)
@@ -2642,7 +2642,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 			m.mu.Unlock()
 			return nil
 		}
-		if !warmID.exact && e.opening != nil && !e.openingPinned && m.preparedSourceCoolingDownLocked(id.key, prefer, e.opening, now) {
+		if !warmID.exact && e.opening != nil && !e.openingPinned && m.preparedSourceCoolingDownLocked(ctx, id.key, prefer, e.opening, now) {
 			if warmID == id {
 				m.removeWarmLocked(warmID)
 				e.cancelOpening()

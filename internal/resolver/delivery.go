@@ -249,11 +249,11 @@ func mbps(bitsPerSecond float64) string {
 
 // ChannelSourceAllowed applies the hard channel source envelope first.
 // Recent source stalls can reject an encode inside the envelope.
-func (s *Service) ChannelSourceAllowed(r core.Release, caps core.ClientCaps, title *core.Title) bool {
+func (s *Service) ChannelSourceAllowed(ctx context.Context, r core.Release, caps core.ClientCaps, title *core.Title) bool {
 	if caps.BroadcastBitrateKbps <= 0 {
 		return true
 	}
-	if probe, ok := s.probedMediaFor(r); ok {
+	if probe, ok := s.probedMediaIn(ctx, r); ok {
 		r.Info.Stereo3D = releaseparse.StereoLayout(r, "", probe)
 	}
 	if title == nil || title.Runtime <= 0 || !releasepolicy.ChannelSourceAllowed(r, title.Runtime, caps.BroadcastBitrateKbps) {

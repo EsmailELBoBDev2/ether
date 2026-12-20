@@ -699,10 +699,6 @@ func (s *Service) ContentIDForRelease(releaseID string) string {
 	return link.preFetchID
 }
 
-func (s *Service) probedMediaFor(rel core.Release) (core.MediaInfo, bool) {
-	return s.probedMediaIn(context.Background(), rel)
-}
-
 func (s *Service) probedMediaIn(ctx context.Context, rel core.Release) (core.MediaInfo, bool) {
 	if copies, _ := ctx.Value(playingCopyMediaKey{}).(map[string]core.MediaInfo); copies != nil {
 		if info, ok := copies[rel.ID]; ok {
@@ -749,8 +745,10 @@ func (s *Service) withProbePage(ctx context.Context, releases []core.Release) co
 	return page(ctx, pool)
 }
 
-func (s *Service) probedAudioLanguagesFor(rel core.Release) []string {
-	info, ok := s.probedMediaFor(rel)
+// probedAudioLanguagesIn reads a release's probed audio languages through
+// the request's probe pages, like probedMediaIn.
+func (s *Service) probedAudioLanguagesIn(ctx context.Context, rel core.Release) []string {
+	info, ok := s.probedMediaIn(ctx, rel)
 	if !ok {
 		return nil
 	}
@@ -1317,7 +1315,7 @@ func (s *Service) resolveRequest(ctx context.Context, req core.ResolveRequest) (
 		return s.resolve(context.WithValue(core.WithFetchTitle(ctx, req.Title), observationTitleKey{}, req.Title), req, profile, q, dec)
 	}
 	videoOff, _ := s.transcodeSettingsFor(req.Client)
-	key := fmt.Sprintf("%s|pin:%s|vc:%s|vt:%t|link:%d", flightKey(req, profile), s.pinFlightKey(req), s.viewerChoiceFlightKey(req), videoOff, req.ClientDeliveryBudgetKbps)
+	key := fmt.Sprintf("%s|pin:%s|vc:%s|vt:%t|link:%d", flightKey(req, profile), s.pinFlightKey(req), s.viewerChoiceFlightKey(ctx, req), videoOff, req.ClientDeliveryBudgetKbps)
 	if req.Client.NoDeviceFit {
 		key += "/no-device-fit"
 	}
@@ -1563,7 +1561,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		core.IndexerPurpose(ctx) != core.IndexerPurposeDetail && !warming && !core.IsPlaybackProbe(ctx) && !core.KeepWork(ctx) &&
 		!core.IsSpeculative(ctx) && !core.SpeculativeIndexerWork(ctx) && !core.UnattendedIndexerSearch(ctx) &&
 		!core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx) && !channelAvailabilityCheck(ctx) && !core.DiscNavigation(ctx) {
-		key := s.slotAutoSelectionKey(req, profile)
+		key := s.slotAutoSelectionKey(ctx, req, profile)
 		defer func() {
 			if resolved != nil && callerCtx.Err() == nil && (route == nil || !route.compareQuality) {
 				s.rememberSlotAuto(key, resolved, trace.PinStatus == "used", choiceReason != "")
@@ -1845,7 +1843,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		skipIDs[failedPreference] = true
 	}
 	if core.IsAutoVersionSelector(req.Prefer) && !req.PreferredOnly && pin == nil &&
-		s.viewerTitleChoiceForResolve(req, skipIDs) == nil && s.viewerShowChoiceForResolve(req) == nil {
+		s.viewerTitleChoiceForResolve(ctx, req, skipIDs) == nil && s.viewerShowChoiceForResolve(req) == nil {
 		search := s.cachedSearchRequest(t)
 		readLocalFiles := func(ctx context.Context) []core.Release {
 			if !s.mayHaveLocalFileFor(ctx, search) {
@@ -1899,7 +1897,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 
 	effectiveThreeD := releaseparse.EffectiveThreeDMode(profile.ThreeDMode, req.Client)
-	titleVC := s.viewerTitleChoiceForResolve(req, skipIDs)
+	titleVC := s.viewerTitleChoiceForResolve(ctx, req, skipIDs)
 	if titleVC != nil && (streamOnly || !route.allowsExplicit(titleVC.Release) || effectiveThreeD == core.ThreeDRequire ||
 		exclusions.MatchesContent(titleVC.Release)) {
 		titleVC = nil
@@ -2017,7 +2015,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		trace.Err = libErr.Error()
 		return nil, libErr
 	}
-	if hit != nil && (showVC == nil || s.profileMatchesRelease(showVC.Profile, hit.Release)) {
+	if hit != nil && (showVC == nil || s.profileMatchesRelease(ctx, showVC.Profile, hit.Release)) {
 		rememberedVersion = showVC != nil
 		return hit, nil
 	}
@@ -2486,7 +2484,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	// healthy release exists, fall back silently.
 	if showVC != nil && !hasPreferredStereo {
 		showPool := acceptableVariantAudio(clearIdentityVariants(cands))
-		if matched := s.matchShowChoiceCandidates(showVC, showPool, req.Client.Protocol); len(matched) > 0 {
+		if matched := s.matchShowChoiceCandidates(ctx, showVC, showPool, req.Client.Protocol); len(matched) > 0 {
 			if idx, payload, verr := s.validateCandidates(ctx, matched, &trace, 0); verr == nil && idx >= 0 {
 				trace.Winner = matched[idx].rel.ID
 				s.setAvailability(ctx, int64(t.Key), true, s.searchTTL())
@@ -2562,10 +2560,10 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			pool := cands
 			autoReq := req
 			autoReq.Prefer = ""
-			titleVC := s.viewerTitleChoiceForResolve(autoReq, nil)
+			titleVC := s.viewerTitleChoiceForResolve(ctx, autoReq, nil)
 			showVC := s.viewerShowChoiceForResolve(autoReq)
-			auto, _ := s.slotAutoWithSource(autoReq, cands, titleVC, showVC)
-			picks := s.slotPicks(plan, pool, auto, req, titleVC, false)
+			auto, _ := s.slotAutoWithSource(ctx, autoReq, cands, titleVC, showVC)
+			picks := s.slotPicks(ctx, plan, pool, auto, req, titleVC, false)
 			if selected >= 0 && selected < len(picks) && picks[selected].ID != "" {
 				selector, slotRelease = req.Prefer, picks[selected].ID
 				slotAutoFulfilled = !req.PreferredOnly
@@ -4488,7 +4486,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			}
 			continue
 		}
-		if !s.ChannelSourceAllowed(sizedForEpisode(rel), req.Client, t) {
+		if !s.ChannelSourceAllowed(ctx, sizedForEpisode(rel), req.Client, t) {
 			clientRejected = true
 			ct.Rejected, ct.Reason = true, "source exceeds channel delivery budget"
 			if trace != nil {
@@ -5213,7 +5211,7 @@ func scoreReleaseWith(scorer *FormatScorer, rel core.Release, profile core.Quali
 // ceiling — height, HDR policy, imported qualities, maximum size — stay
 // rejected unless the owner has opted in to offering higher versions.
 // Hard client gates and the identity/absolute-size checks always apply.
-func (s *Service) rejectReason(rel core.Release, t *core.Title, sreq core.SearchRequest,
+func (s *Service) rejectReason(ctx context.Context, rel core.Release, t *core.Title, sreq core.SearchRequest,
 	profile core.QualityProfile, rcfg config.Resolver, caps core.ClientCaps, exclude map[string]bool, preferred bool) string {
 	var env rankEnv
 	for id, rejected := range exclude {
@@ -5221,7 +5219,7 @@ func (s *Service) rejectReason(rel core.Release, t *core.Title, sreq core.Search
 			env.exclusions.AddTried(id)
 		}
 	}
-	return s.rejectReasonFor(context.Background(), rel, t, sreq, profile, rcfg, caps, preferred, nil, s.probedAudioLanguagesFor(rel), env, nil)
+	return s.rejectReasonFor(ctx, rel, t, sreq, profile, rcfg, caps, preferred, nil, s.probedAudioLanguagesIn(ctx, rel), env, nil)
 }
 
 func (s *Service) rejectReasonFor(ctx context.Context, rel core.Release, t *core.Title, sreq core.SearchRequest,

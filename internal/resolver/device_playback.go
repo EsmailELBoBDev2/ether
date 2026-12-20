@@ -433,7 +433,7 @@ func (s *Service) includeVideoCopyVersion(ctx context.Context, req core.ResolveR
 				continue
 			}
 			r := c.rel
-			info, ok := s.probedMediaFor(r)
+			info, ok := s.probedMediaIn(ctx, r)
 			if !ok {
 				info = estimateVariantInfo(req.Title, sizedForEpisode(r), wanted)
 			}

@@ -31,6 +31,8 @@ func TestRouteSweepSQLiteEstimate(t *testing.T) {
 		`CREATE INDEX studios_studio ON studios(studio, key)`,
 		`CREATE TABLE files(id INTEGER PRIMARY KEY, imdb TEXT, size INT)`,
 		`CREATE INDEX files_imdb ON files(imdb) WHERE imdb <> ''`,
+		`CREATE TABLE titles(id INTEGER PRIMARY KEY, collection_id INT, v INT)`,
+		`CREATE INDEX titles_collection ON titles(collection_id)`,
 		// 30 items and postings; one viewer has 7 watch rows, the others 3.
 		`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<30)
 		 INSERT INTO items SELECT 'i'||i, i, 1 FROM n`,
@@ -41,6 +43,9 @@ func TestRouteSweepSQLiteEstimate(t *testing.T) {
 		`INSERT INTO studios SELECT released, 's'||released FROM items`,
 		// 20 files have no IMDb ID, which the partial index leaves out.
 		`INSERT INTO files(imdb, size) SELECT CASE WHEN released<=3 THEN 'tt1' WHEN released<=5 THEN 'tt2' ELSE '' END, released FROM items WHERE released<=25`,
+		// 20 titles are in no collection (0), 4 in collection 5, 2 in 6
+		// and 4 have no value at all.
+		`INSERT INTO titles(collection_id, v) SELECT CASE WHEN released<=20 THEN 0 WHEN released<=24 THEN 5 WHEN released<=26 THEN 6 END, released FROM items`,
 		`ANALYZE`,
 	} {
 		if _, err := db.Exec(stmt); err != nil {
@@ -87,6 +92,21 @@ func TestRouteSweepSQLiteEstimate(t *testing.T) {
 		name:  "partial index walk into a sort",
 		query: `SELECT id FROM files INDEXED BY files_imdb WHERE imdb <> '' ORDER BY size`,
 		sort:  5,
+	}, {
+		// No lookup by ID asks for "none" or matches NULL through a
+		// parameter, so those groups never size it.
+		name:  "sort over an equality read past the none value",
+		query: `SELECT t.id FROM titles t WHERE t.collection_id=? ORDER BY t.v`,
+		sort:  4,
+	}, {
+		name:  "join-driven equality read past the none value",
+		query: `SELECT t.id FROM items i CROSS JOIN titles t INDEXED BY titles_collection ON t.collection_id=i.released ORDER BY t.v`,
+		scan:  30, sort: 34,
+	}, {
+		// A statement that names the none value reads its group.
+		name:  "sort over a literal none value",
+		query: `SELECT t.id FROM titles t INDEXED BY titles_collection WHERE t.collection_id=0 ORDER BY t.v`,
+		sort:  20,
 	}, {
 		name:  "sort over unique lookups",
 		query: `SELECT i.item_ref FROM items i WHERE i.item_ref IN (?,?) ORDER BY i.released`,

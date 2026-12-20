@@ -262,6 +262,10 @@ func (p *routeSweepPlans) sqlite(ctx context.Context, db *sql.DB, query string) 
 	var loops []sweepSQLiteLoop
 	var nodes []sweepSQLiteNode
 	sorts := make(map[int]int64)
+	// SQLite sorts only the trailing terms of an ORDER BY whose leading
+	// terms an index already delivers, one run of equal leading values at
+	// a time ("LAST TERM OF" or "RIGHT PART OF ORDER BY").
+	fullSorts := make(map[int]int64)
 	for rows.Next() {
 		var id, parent, unused int
 		var detail string
@@ -270,6 +274,9 @@ func (p *routeSweepPlans) sqlite(ctx context.Context, db *sql.DB, query string) 
 		}
 		if strings.HasPrefix(detail, "USE TEMP B-TREE") {
 			sorts[parent]++
+			if !strings.Contains(detail, " OF ORDER BY") {
+				fullSorts[parent]++
+			}
 			continue
 		}
 		if loop, ok := parseSweepSQLiteLoop(parent, detail); ok {
@@ -309,6 +316,12 @@ func (p *routeSweepPlans) sqlite(ctx context.Context, db *sql.DB, query string) 
 		// which a temporary B-tree then sorts. A rowid or automatic-index
 		// lookup has no named index to size and stays a point read.
 		equalRead := !loop.scan && loop.equal > 0 && loop.index != ""
+		if equalRead && !loop.rangeLookup {
+			// The index delivers the equality's rows in order. Only a
+			// sort that must see every row first holds the whole group,
+			// as a partial sort of an index-ordered read stops with it.
+			sortCount = fullSorts[loop.parent]
+		}
 		if !scan && (sortCount == 0 || !loop.scan && !loop.rangeLookup && !equalRead) {
 			continue
 		}
@@ -349,7 +362,7 @@ func (p *routeSweepPlans) sqlite(ctx context.Context, db *sql.DB, query string) 
 		}
 		if !loop.scan && loop.equal > 0 {
 			// The range reads one value of its leading equality columns.
-			if n, err = p.countPrefix(ctx, db, physical, loop.index, where, loop.equal, n); err != nil {
+			if n, err = p.countPrefix(ctx, db, physical, loop.index, where, query, loop.equal, n); err != nil {
 				return work, err
 			}
 		}
@@ -363,19 +376,23 @@ func (p *routeSweepPlans) sqlite(ctx context.Context, db *sql.DB, query string) 
 // those columns whatever the bound value is, and it still grows when the
 // rows behind one value grow with the library. An index this cannot read
 // column by column (an expression or the rowid) keeps the table's size.
-func (p *routeSweepPlans) countPrefix(ctx context.Context, db *sql.DB, table, index, where string, columns int, whole int64) (int64, error) {
+//
+// An equality never matches NULL, so NULLs in the leading column form no
+// group unless the statement tests that column with IS. Ether stores "none"
+// in an ID column as 0 or ” (a title outside any collection, a
+// server-owned collection, a file with no IMDb ID), and that one value can
+// hold most of the table. A statement reads it only by naming it: such a
+// group counts when the statement compares the leading column to a literal
+// 0 or ”, and otherwise only the values a lookup can ask for do.
+func (p *routeSweepPlans) countPrefix(ctx context.Context, db *sql.DB, table, index, where, query string, columns int, whole int64) (int64, error) {
 	if index == "" {
 		return whole, nil
-	}
-	key := fmt.Sprintf("%s.%s/%d", table, index, columns)
-	if n, ok := p.rows[key]; ok {
-		return n, nil
 	}
 	rows, err := db.QueryContext(ctx, `SELECT cid, name FROM pragma_index_xinfo(?) WHERE key=1 ORDER BY seqno`, index)
 	if err != nil {
 		return 0, err
 	}
-	var names []string
+	var names, raw []string
 	usable := true
 	for rows.Next() && len(names) < columns {
 		var cid int
@@ -388,23 +405,39 @@ func (p *routeSweepPlans) countPrefix(ctx context.Context, db *sql.DB, table, in
 			usable = false
 		}
 		names = append(names, sweepQuoteIdentifier(name.String))
+		raw = append(raw, name.String)
 	}
 	if err := rows.Close(); err != nil {
 		return 0, err
 	}
-	n := whole
-	if usable && len(names) == columns {
-		// NULLs form one group here although an equality never matches
-		// them, which can only make the bound larger.
-		group := strings.Join(names, ",")
-		filter := ""
-		if where != "" {
-			filter = ` WHERE ` + where
-		}
-		if err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(n),0) FROM (SELECT COUNT(*) AS n FROM main.`+
-			sweepQuoteIdentifier(table)+filter+` GROUP BY `+group+`)`).Scan(&n); err != nil {
-			return 0, err
-		}
+	if !usable || len(names) != columns {
+		return whole, nil
+	}
+	lead := regexp.QuoteMeta(raw[0])
+	nulls := regexp.MustCompile(`(?i)\b` + lead + `\s+IS\b`).MatchString(query)
+	none := regexp.MustCompile(`(?i)(\b` + lead + `\s*(=|==|IN\s*\()\s*(0|'')(\W|$))|((^|\W)(0|'')\s*==?\s*(\w+\.)?` + lead + `\b)`).MatchString(query)
+	key := fmt.Sprintf("%s.%s/%d/%v/%v", table, index, columns, nulls, none)
+	if n, ok := p.rows[key]; ok {
+		return n, nil
+	}
+	var filters []string
+	if where != "" {
+		filters = append(filters, "("+where+")")
+	}
+	if !nulls {
+		filters = append(filters, names[0]+" IS NOT NULL")
+	}
+	if !none {
+		filters = append(filters, "CASE typeof("+names[0]+") WHEN 'integer' THEN "+names[0]+"<>0 WHEN 'text' THEN "+names[0]+"<>'' ELSE 1 END")
+	}
+	filter := ""
+	if len(filters) != 0 {
+		filter = " WHERE " + strings.Join(filters, " AND ")
+	}
+	var n int64
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(n),0) FROM (SELECT COUNT(*) AS n FROM main.`+
+		sweepQuoteIdentifier(table)+filter+` GROUP BY `+strings.Join(names, ",")+`)`).Scan(&n); err != nil {
+		return 0, err
 	}
 	p.rows[key] = n
 	return n, nil

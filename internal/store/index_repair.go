@@ -810,9 +810,9 @@ func repairPass(ctx context.Context, db *sql.DB, log *slog.Logger, state *indexR
 // repairPostgresIndexes builds the missing indexes one at a time in the
 // index-build session, checking each again inside the session right before
 // its build. When another builder holds the session (another node, or this
-// one's own index or schema work), the pass stops at once and says it is
-// queued: it never waits for the lock (TryPostgresIndexBuild says why). The
-// release of that session resumes it (NoteIndexBuildReleased).
+// one's own index or schema work), the pass queues until the holder releases
+// the session. Current nodes announce the release. For a legacy opener,
+// the pass waits for PostgreSQL to release the migration lock.
 //
 // An index whose check or build fails, a lock timeout or a deadlock
 // included, is a failure of that index: the pass drops what the failed
@@ -820,14 +820,15 @@ func repairPass(ctx context.Context, db *sql.DB, log *slog.Logger, state *indexR
 // unique one would still refuse duplicates) and goes on to the next.
 func repairPostgresIndexes(ctx context.Context, db *sql.DB, plan indexPlan, state *indexRepairState, missing []ExpectedIndex, log *slog.Logger) error {
 	var failed error
-	for i, ix := range missing {
+	for i := 0; i < len(missing); i++ {
+		ix := missing[i]
 		var building, stale bool
 		began := time.Now()
 		state.trying()
 		if beforeIndexRepairTry != nil {
 			beforeIndexRepairTry(ix.Name)
 		}
-		held, err := tryPostgresIndexBuild(ctx, db, func(conn *sql.Conn) error {
+		held, refused, err := tryPostgresIndexBuildFrom(ctx, db, func(conn *sql.Conn) error {
 			// The session excludes migrations and every other index
 			// builder until the build ends: what this check sees holds
 			// for the build.
@@ -883,7 +884,25 @@ func repairPostgresIndexes(ctx context.Context, db *sql.DB, plan indexPlan, stat
 			// rest is queued behind it.
 			state.update(func(s *IndexRepairStatus) { s.Rebuilding, s.Queued = "", true })
 			log.Info("database: other index or schema work is running; the missing indexes are rebuilt when it is done", "left", len(missing)-i)
-			return failed
+			if refused != sessionTaken {
+				return failed
+			}
+			// A holder that never says when it is done (an older
+			// release's open, a node that crashed) is waited for here;
+			// one that does (a build) makes this return at once.
+			free, err := waitIndexBuildSession(ctx, db)
+			if ctx.Err() != nil {
+				return errors.Join(failed, ctx.Err())
+			}
+			if err != nil {
+				log.Warn("database: could not wait for the index-build session; the missing indexes are rebuilt when it is released", "err", err)
+				return failed
+			}
+			if !free {
+				return failed
+			}
+			// The session was let go: try this index again.
+			i--
 		}
 	}
 	return failed

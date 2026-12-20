@@ -9,10 +9,8 @@ import (
 	"time"
 )
 
-// The missing-index repair on PostgreSQL never waits for the index-build
-// session: a pass that finds it taken stops, queued, and a release of the
-// session resumes it. These tests drive those states with the indexes of
-// this package's own catalog_allocated_child table.
+// These tests drive PostgreSQL index repair using the indexes of
+// catalog_allocated_child and both announced and silent session releases.
 
 const (
 	allocatedShow   = "catalog_allocated_child_show"
@@ -92,6 +90,60 @@ func requireValid(t *testing.T, ctx context.Context, db *sql.DB, name string) {
 	t.Helper()
 	if valid, err := PostgresIndexValid(ctx, db, name); err != nil || !valid {
 		t.Fatalf("%s is not a valid index (%v)", name, err)
+	}
+}
+
+func TestIndexRepairResumesAfterLegacyOpenerRollsBack(t *testing.T) {
+	ctx := t.Context()
+	db := openRepairTest(t, ctx)
+	dropIndexes(t, ctx, db, allocatedShow)
+	opener, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer opener.Rollback()
+	if _, err := opener.ExecContext(ctx, `SELECT pg_advisory_xact_lock(?, hashtext(current_schema()))`, migrationLockKey); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := RepairMissingIndexes(ctx, db, quietLog())
+		done <- err
+	}()
+	// Observe the actual advisory-lock wait before rolling the opener back.
+	// A pass that returns queued would leave no waiter and fails immediately.
+	for {
+		select {
+		case err := <-done:
+			t.Fatalf("repair returned while the legacy opener held the lock: %v, %+v", err, IndexRepair(db))
+		default:
+		}
+		var waiting bool
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted
+			AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+			AND classid=? AND objid=hashtext(current_schema())::oid AND objsubid=2
+		)`, migrationLockKey).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		select {
+		case <-time.After(10 * time.Millisecond):
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	if err := opener.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	requireValid(t, ctx, db, allocatedShow)
+	if status := IndexRepair(db); status.Pending() || status.Queued || status.Failed != "" {
+		t.Fatalf("status after legacy rollback: %+v", status)
 	}
 }
 

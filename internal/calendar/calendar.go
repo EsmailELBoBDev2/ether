@@ -5,12 +5,16 @@
 // derived from what viewers actually follow rather than from a library.
 //
 // The request path reads the local catalogue mirror and watch state only.
-// A background pass (Run) keeps followed shows' current seasons mirrored so
-// their future episodes are known; requests never contact TMDB.
+// The leader (Run) keeps followed shows' current seasons mirrored so their
+// future episodes are known; requests never contact TMDB. Run works only
+// when a followed show's mirror goes stale or something wakes it (a new
+// follow, a calendar being opened, a metadata source change): an idle
+// server's calendar runs no statement.
 package calendar
 
 import (
 	"context"
+	"database/sql"
 	"log/slog"
 	"slices"
 	"sort"
@@ -20,6 +24,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/catalog"
+	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
@@ -31,7 +36,7 @@ type Catalog interface {
 	ScheduledMovies(ctx context.Context, keys []core.RatingKey, from, until time.Time) ([]catalog.ScheduleEntry, error)
 	PopularScheduledMovies(ctx context.Context, from, until time.Time, limit int) ([]catalog.ScheduleEntry, error)
 	CachedGetMany(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error)
-	RefreshSchedule(ctx context.Context, show core.RatingKey) error
+	RefreshSchedule(ctx context.Context, show core.RatingKey) (next time.Time, err error)
 }
 
 // Activity is a viewer's latest watch activity on a show.
@@ -51,6 +56,9 @@ type LookAhead struct {
 // Allowed are required; the rest may be nil.
 type Options struct {
 	Catalog Catalog
+	// DB holds the followed shows and their next checks (calendar_follow).
+	// Without it Run does nothing.
+	DB *sql.DB
 	// Viewers lists the household (active viewers, owner included).
 	Viewers func(context.Context) ([]core.User, error)
 	// Followed lists shows with episodes watched or in progress since a time.
@@ -61,9 +69,6 @@ type Options struct {
 	WatchedPage func(context.Context, map[int64][]core.RatingKey) (map[core.RatingKey][]int64, error)
 	// Watchlisted lists every viewer's watchlisted movies and shows.
 	Watchlisted func(context.Context) (map[int64][]core.RatingKey, error)
-	// WatchlistRevision changes whenever Watchlisted's answer may have; with
-	// it the background pass rereads watchlists only after a change.
-	WatchlistRevision func(context.Context) (string, error)
 	// LookAheads lists the server-wide Look Ahead collections.
 	LookAheads func(context.Context, time.Time, time.Time, int) ([]LookAhead, error)
 	// Allowed applies the owner's content policy for a viewer (rating caps,
@@ -91,18 +96,17 @@ const (
 	cacheTTL = 2 * time.Minute
 	// cacheSize bounds the number of cached calendars.
 	cacheSize = 32
-	// refreshEvery is the background pass interval; refreshBudget bounds
-	// the shows one pass checks (fresh ones cost no TMDB request).
-	refreshEvery  = 30 * time.Minute
+	// refreshBudget bounds the shows one turn of Run checks (fresh ones
+	// cost no TMDB request); more due shows take further turns.
 	refreshBudget = 200
-	// upcomingEvery is how often TMDB's upcoming movie list is mirrored.
+	// upcomingEvery is how stale TMDB's upcoming movie list may be before an
+	// opened calendar asks for it again.
 	upcomingEvery = 6 * time.Hour
-	// followedFullEvery is how often the background pass rereads every
-	// viewer's watch activity; between those it reads only new activity.
-	followedFullEvery = 24 * time.Hour
-	// followedOverlap is how far before the previous pass a pass reads new
-	// activity, for watches saved while that pass ran.
-	followedOverlap = 10 * time.Minute
+	// followRetry is when a show whose refresh failed is tried again.
+	followRetry = 30 * time.Minute
+	// wakeSpacing bounds how often wakes reread the schedule (and are sent
+	// to other nodes) while viewers are active.
+	wakeSpacing = time.Minute
 )
 
 // Service builds calendars and keeps the mirror ready for them.
@@ -114,10 +118,23 @@ type Service struct {
 	cacheGeneration uint64
 	mirror          catalog.CalendarRefreshStatus
 
-	refreshMu    sync.Mutex
-	lastAttempts map[core.RatingKey]time.Time
-	failedShows  map[core.RatingKey]bool
-	followed     followedCache
+	refreshMu   sync.Mutex
+	failedShows map[core.RatingKey]bool
+	upcomingAt  time.Time // leader only, under refreshMu
+
+	wake      chan struct{} // Run's, while it runs
+	wakeMu    sync.Mutex
+	wants     wants
+	sent      time.Time // last wake sent to other nodes
+	sendLater bool      // a wake is held for wakeSpacing
+	inval     *clusterbus.Invalidator
+}
+
+// wants is what the wakes since Run last looked asked for.
+type wants struct {
+	schedule bool // a new follow may be due
+	upcoming bool // a calendar was opened: upcoming movies if stale
+	sources  bool // metadata sources changed: parked shows may refresh
 }
 
 type cached struct {
@@ -138,8 +155,7 @@ func New(o Options) *Service {
 	}
 	return &Service{
 		o: o, cache: map[string]cached{},
-		lastAttempts: make(map[core.RatingKey]time.Time),
-		failedShows:  make(map[core.RatingKey]bool),
+		failedShows: make(map[core.RatingKey]bool),
 	}
 }
 
@@ -255,6 +271,9 @@ const (
 
 // Calendar returns the calendar for q, reusing a recent assembly.
 func (s *Service) Calendar(ctx context.Context, q Query) (*Response, error) {
+	// Being opened is what keeps the mirror current: the leader checks any
+	// newly followed show and upcoming movies (no statement here).
+	s.WakeUpcoming()
 	now := s.o.Now()
 	q = normalize(q, now)
 	key := q.cacheKey()

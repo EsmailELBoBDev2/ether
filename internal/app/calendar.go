@@ -4,6 +4,9 @@ import (
 	"context"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/state"
+
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/calendar"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -16,6 +19,7 @@ import (
 func (a *App) buildCalendar() {
 	a.calendar = calendar.New(calendar.Options{
 		Catalog: a.catalog,
+		DB:      a.db,
 		Viewers: a.users.Users,
 		Followed: func(ctx context.Context, since time.Time) ([]calendar.Activity, error) {
 			acts, err := a.state.FollowedShows(ctx, since)
@@ -28,9 +32,8 @@ func (a *App) buildCalendar() {
 			}
 			return out, nil
 		},
-		WatchedPage:       a.state.CalendarWatched,
-		Watchlisted:       a.watchlist.Watchlisted,
-		WatchlistRevision: a.watchlist.Revision,
+		WatchedPage: a.state.CalendarWatched,
+		Watchlisted: a.watchlist.Watchlisted,
 		LookAheads: func(ctx context.Context, from, until time.Time, tasteLimit int) ([]calendar.LookAhead, error) {
 			las, err := a.collections.LookAheads(ctx, from, until, tasteLimit)
 			if err != nil {
@@ -52,6 +55,18 @@ func (a *App) buildCalendar() {
 		Image:  admin.ImageURL,
 		Logger: a.log.With("component", "calendar"),
 	})
+	// The database records every follow as it is written (calendar_follow);
+	// these only wake the leader, so a new follow is mirrored now rather
+	// than at the next scheduled check.
+	a.closers = append(a.closers, a.state.Subscribe(func(ev state.Event) {
+		switch ev.Kind {
+		case state.EventProgress, state.EventCompleted, state.EventScrobble:
+			if ev.Key.Kind() == core.KindEpisode {
+				a.calendar.Wake()
+			}
+		}
+	}))
+	a.cfg.Subscribe(func(config.Config) { a.calendar.SourcesChanged() })
 }
 
 func (a *App) viewerReleaseCalendar(exp frontend.Experience) frontend.ReleaseCalendar {

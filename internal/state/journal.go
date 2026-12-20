@@ -783,13 +783,16 @@ const (
 )
 
 // CompactSync deletes terminal journal rows and idle locks. A live intent,
-// the newest undelivered row for a viewer and title, is kept.
+// the newest undelivered row for a viewer and title, is kept. Each delete
+// runs only when it has rows to remove, as a background writer turn.
 func (s *State) CompactSync(ctx context.Context, now time.Time) error {
 	cutoff := now.Add(-journalTerminalAge).UnixNano()
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM state_sync_journal
+	if _, err := store.ExecIfAny(ctx, s.db, `SELECT 1 FROM state_sync_journal
+		WHERE (delivered_at<>0 OR superseded<>0 OR dead<>0) AND occurred_at<?`, []any{cutoff}, `DELETE FROM state_sync_journal
 		WHERE (delivered_at<>0 OR superseded<>0 OR dead<>0) AND occurred_at<?`, cutoff); err != nil {
 		return err
 	}
+	ctx = store.MaintenanceWrite(ctx)
 	rows, err := s.db.QueryContext(ctx, `SELECT user_id FROM state_sync_journal
 		WHERE delivered_at<>0 OR superseded<>0 OR dead<>0
 		GROUP BY user_id HAVING COUNT(*)>?`, journalPerUserCap)
@@ -833,7 +836,8 @@ func (s *State) CompactSync(ctx context.Context, now time.Time) error {
 			return err
 		}
 	}
-	_, err = s.db.ExecContext(ctx, `DELETE FROM state_sync_lock WHERE holder='' OR (until_at>0 AND until_at<?)`, now.UnixNano())
+	_, err = store.ExecIfAny(ctx, s.db, `SELECT 1 FROM state_sync_lock WHERE holder='' OR (until_at>0 AND until_at<?)`, []any{now.UnixNano()},
+		`DELETE FROM state_sync_lock WHERE holder='' OR (until_at>0 AND until_at<?)`, now.UnixNano())
 	return err
 }
 

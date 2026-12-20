@@ -795,7 +795,8 @@ func (s *Service) prune(ctx context.Context) error {
 		return err
 	}
 	cutoff := s.now().Add(-Retention).UnixMilli()
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM problem_playback_attempts WHERE at<?`, cutoff); err != nil {
+	if _, err := store.ExecIfAny(ctx, s.db, `SELECT 1 FROM problem_playback_attempts WHERE at<?`, []any{cutoff},
+		`DELETE FROM problem_playback_attempts WHERE at<?`, cutoff); err != nil {
 		return err
 	}
 	if err := s.dropResolvedBefore(ctx, cutoff); err != nil {
@@ -817,8 +818,13 @@ func (s *Service) prune(ctx context.Context) error {
 }
 
 // dropResolvedBefore deletes problems that are not open and were last seen
-// before cutoff, with their timelines and scopes.
+// before cutoff, with their timelines and scopes. With none, the idle case,
+// it takes no writer turn; otherwise it runs as a background turn.
 func (s *Service) dropResolvedBefore(ctx context.Context, cutoff int64) error {
+	if found, err := store.HasWork(ctx, s.db, `SELECT 1 FROM problems WHERE status<>? AND last_seen<?`, StatusOpen, cutoff); err != nil || !found {
+		return err
+	}
+	ctx = store.MaintenanceWrite(ctx)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

@@ -92,6 +92,14 @@ func TestLogicalRestoreMatchesRowByRowWrites(t *testing.T) {
 		}
 	}
 	foldCountersForRestoreTest(t, src)
+	// Restore recomputes time-dependent projections at its own clock.
+	// Compare both paths at the source's horizon, including the horizon
+	// row itself, even if opening the destination takes several seconds.
+	var horizon int64
+	if err := src.QueryRowContext(ctx, "SELECT ts FROM catalog_tally_horizon WHERE id=1").Scan(&horizon); err != nil {
+		t.Fatal(err)
+	}
+	restoreCtx := store.WithRestoreNow(ctx, time.Unix(horizon, 0).UTC())
 	var dump bytes.Buffer
 	if err := store.ExportLogical(ctx, src, &dump); err != nil {
 		t.Fatal(err)
@@ -140,7 +148,7 @@ func TestLogicalRestoreMatchesRowByRowWrites(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := store.ImportLogical(ctx, dst, bytes.NewReader(dump)); err != nil {
+			if err := store.ImportLogical(restoreCtx, dst, bytes.NewReader(dump)); err != nil {
 				t.Fatal(err)
 			}
 			if !sqlite {

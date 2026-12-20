@@ -48,3 +48,39 @@ func TestViewerStatsWakeKeepsSnapshotReadSeparate(t *testing.T) {
 	}
 	t.Fatalf("missing scheduler read and publication: %+v", census.Origins())
 }
+
+func TestPersonalizationWritersKeepSeparateOrigins(t *testing.T) {
+	h := newHarness(t, nil)
+	ctx := t.Context()
+	census := store.StartCensus()
+	defer census.Stop()
+	key := movieKey(1, 3)
+	logServeAt(h, 1, testNow, "home.top10", "home", key)
+	h.flushServes()
+	queue := func() {
+		h.e.rec.record(impression{userID: 1, app: "plex", at: testNow, rows: []servedRow{
+			{hubID: "home.top10", kind: KindTop10, keys: []core.RatingKey{key}},
+		}})
+	}
+	queue()
+	h.e.ObserveDeliveredPlay("worker-test", 1, key, "stremio", testNow.Add(time.Minute))
+	h.e.syncEvents(ctx)
+	for _, want := range []string{"personalize impressions", "personalize serve log", "personalize playback events"} {
+		found := false
+		for _, origin := range census.Origins() {
+			if origin.Origin == want && !origin.Unattributed && origin.Writes > 0 {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("missing writes for %s: %+v", want, census.Origins())
+		}
+	}
+	// Synchronous flushes are different: the caller waits for these writes.
+	queue()
+	request, stats := store.WithQueryStats(ctx)
+	h.e.Flush(request)
+	if stats.Writes() == 0 {
+		t.Fatal("waiting request lost its impression writes")
+	}
+}

@@ -323,18 +323,22 @@ type Broker struct {
 	timelineCancel   context.CancelFunc
 	timelineDone     chan struct{}
 
-	previews             map[string]previewSession
-	shortMediaMu         sync.Mutex
-	shortMedia           map[string]shortMediaDelivery
-	endedPreviews        map[string]endedPreview
-	previewPreparations  map[previewSlot]*previewPreparation
-	previewWG            sync.WaitGroup
-	autoSubtitleWG       sync.WaitGroup
-	autoSubtitleRunning  int
-	sampleLimit          int
-	deps                 BrokerDeps
-	startSlots           chan struct{}
-	shutdownTimeout      time.Duration
+	previews            map[string]previewSession
+	shortMediaMu        sync.Mutex
+	shortMedia          map[string]shortMediaDelivery
+	endedPreviews       map[string]endedPreview
+	previewPreparations map[previewSlot]*previewPreparation
+	previewWG           sync.WaitGroup
+	autoSubtitleWG      sync.WaitGroup
+	autoSubtitleRunning int
+	sampleLimit         int
+	deps                BrokerDeps
+	startSlots          chan struct{}
+	shutdownTimeout     time.Duration
+	// life ends when Close's shutdown ends. Writes that must outlive the
+	// request that started them, but never the broker, are bounded by it.
+	life                 context.Context
+	endLife              context.CancelFunc
 	mu                   sync.Mutex
 	plans                map[string]brokerPlan
 	openingGuidePreviews map[string]*openingGuidePreview
@@ -450,15 +454,17 @@ func NewBroker(d BrokerDeps) (*Broker, error) {
 		go func() { defer close(b.historyDone); b.runSourceHistory(ctx) }()
 	}
 
+	b.life, b.endLife = context.WithCancel(context.Background())
 	if remote, ok := b.deps.DistributedHLS.(neutralControl); ok {
 		if err := remote.BindNeutralControl(b.neutralControl); err != nil {
 			return nil, err
 		}
 	}
 	if d.DB != nil && d.Cluster == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		wal, err := store.SQLiteWAL(ctx, d.DB)
-		cancel()
+		// Wait for the journal mode however long a busy database takes to
+		// answer: it is one pragma, and a broker that gave up after a fixed
+		// time would fail the server's start on a slow disk.
+		wal, err := store.SQLiteWAL(context.Background(), d.DB)
 		if err != nil {
 			b.Close(context.Background())
 			return nil, err
@@ -3166,6 +3172,9 @@ func (b *Broker) Close(ctx context.Context) {
 	// canceled; bound the cleanup so an unresponsive gate cannot block forever.
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), b.shutdownTimeout)
 	defer cancel()
+	if b.endLife != nil {
+		context.AfterFunc(cleanupCtx, b.endLife)
+	}
 	if timelineDone != nil {
 		select {
 		case <-timelineDone:
@@ -3217,6 +3226,14 @@ func (b *Broker) Close(ctx context.Context) {
 	if firstClose && b.cluster != nil {
 		b.cluster.close()
 	}
+}
+
+// lifetime is the broker's own context; see Broker.life.
+func (b *Broker) lifetime() context.Context {
+	if b.life == nil {
+		return context.Background()
+	}
+	return b.life
 }
 
 func queueClose[K comparable, V any](q *store.Outbox[K, V]) func(context.Context) error {

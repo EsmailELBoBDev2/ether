@@ -24,34 +24,45 @@ const titleKeyExpression = `(CASE
 var libraryTitleKey = strings.ReplaceAll(titleKeyExpression, "@", "")
 
 func init() {
-	sql := `
+	// The columns are added before the server listens; the indexes on them
+	// read every release, so vault_library_indexes builds them after it
+	// listens, one at a time.
+	store.Register("vault", 11, `
 ALTER TABLE vault_releases ADD COLUMN library_catalog_key BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE vault_releases ADD COLUMN library_name TEXT NOT NULL DEFAULT '';
-CREATE INDEX vault_library_title ON vault_releases(` + libraryTitleKey + `, last_used, key) WHERE dead=0;
-CREATE INDEX vault_library_members ON vault_releases(` + libraryTitleKey + `, key) WHERE dead=0;
-`
-	for _, sortBy := range []ListSort{SortLastUsed, SortName, SortKind, SortSize, SortAdded, SortUses, SortHealth} {
-		order := libraryOrder(sortBy)
-		sql += "CREATE INDEX vault_library_order_" + strings.ToLower(string(sortBy)) +
-			" ON vault_releases((" + order + "), " + libraryTitleKey + ") WHERE dead=0;\n"
-	}
-	store.Register("vault", 11, sql)
+`)
 	store.Register("vault", 19, "SELECT 1;")
-	store.RegisterDialect("vault", 19, store.Postgres, postgresLibraryOrderIndexes())
+	// A server that built the indexes in vault/11 rebuilds these in the
+	// PostgreSQL shape below; others build that shape once.
+	var drop strings.Builder
+	for _, sortBy := range postgresOrderSorts {
+		drop.WriteString("DROP INDEX IF EXISTS vault_library_order_" + strings.ToLower(string(sortBy)) + ";\n")
+	}
+	store.RegisterDialect("vault", 19, store.Postgres, drop.String())
+	const indexes = "vault_library_indexes"
+	store.Register(indexes, 1, libraryIndexes(store.SQLite))
+	store.RegisterDialect(indexes, 1, store.Postgres, libraryIndexes(store.Postgres))
+	store.RegisterAfterVersion(indexes, 1, "vault", 19)
 }
 
-func postgresLibraryOrderIndexes() string {
-	var sql strings.Builder
-	for _, sortBy := range []ListSort{SortLastUsed, SortKind, SortSize, SortAdded, SortUses, SortHealth} {
-		index := "vault_library_order_" + strings.ToLower(string(sortBy))
-		// The first column is NOT NULL. Distinguish the grouped and release
-		// pathkeys so a release page cannot choose a grouped prefix scan
-		// followed by an incremental sort on the release key.
-		sql.WriteString("DROP INDEX " + index + ";\n")
-		sql.WriteString("CREATE INDEX " + index + " ON vault_releases((" +
-			libraryOrder(sortBy) + ") NULLS FIRST, " + libraryTitleKey + ") WHERE dead=0;\n")
+var postgresOrderSorts = []ListSort{SortLastUsed, SortKind, SortSize, SortAdded, SortUses, SortHealth}
+
+func libraryIndexes(d store.Dialect) string {
+	sql := `CREATE INDEX IF NOT EXISTS vault_library_title ON vault_releases(` + libraryTitleKey + `, last_used, key) WHERE dead=0;
+CREATE INDEX IF NOT EXISTS vault_library_members ON vault_releases(` + libraryTitleKey + `, key) WHERE dead=0;
+`
+	for _, sortBy := range []ListSort{SortLastUsed, SortName, SortKind, SortSize, SortAdded, SortUses, SortHealth} {
+		order := "(" + libraryOrder(sortBy) + ")"
+		if d == store.Postgres && sortBy != SortName {
+			// The first column is NOT NULL. Distinguish the grouped and
+			// release pathkeys so a release page cannot choose a grouped
+			// prefix scan followed by an incremental sort on the release key.
+			order += " NULLS FIRST"
+		}
+		sql += "CREATE INDEX IF NOT EXISTS vault_library_order_" + strings.ToLower(string(sortBy)) +
+			" ON vault_releases(" + order + ", " + libraryTitleKey + ") WHERE dead=0;\n"
 	}
-	return sql.String()
+	return sql
 }
 
 // SetLibraryTitle records a verified playable identity without changing the
@@ -114,7 +125,8 @@ func (v *library) ListLibraryTitles(ctx context.Context, q ListQuery) (ListPageR
 	if sortBy == SortSource && v.libraryReady(ctx, librarySourceBackfill) {
 		return v.listLibraryBySource(ctx, q, cur, limit)
 	}
-	order, innerOrder := libraryOrder(sortBy), libraryOrder(sortBy)
+	order := strings.ReplaceAll(libraryOrder(sortBy), "name_sort", v.nameSortSQL(ctx, "name_sort"))
+	innerOrder := order
 	if sortBy == SortSource {
 		order, innerOrder = librarySourceSort("outer_release.source"), librarySourceSort("inner_release.source")
 	}

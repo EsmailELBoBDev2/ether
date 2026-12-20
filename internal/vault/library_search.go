@@ -192,7 +192,7 @@ func librarySearchGrams(term string) []string {
 // Probe up to eight postings with a capped count. Walking the rarest posting
 // avoids sorting the entire library, even when a query has no exact matches.
 func (v *library) librarySearchCandidates(ctx context.Context, term string) ([]Key, bool, error) {
-	if !v.libraryReady(ctx, librarySearchBackfill) {
+	if !v.libraryReady(ctx, librarySearchBackfill) || !v.libraryReady(ctx, nameSortBackfill) {
 		return v.librarySearchScan(ctx, term)
 	}
 	grams := librarySearchGrams(term)
@@ -240,7 +240,7 @@ func (v *library) librarySearchScan(ctx context.Context, term string) ([]Key, bo
 		lower = "ether_search_lower"
 	}
 	rows, err := v.DB.QueryContext(ctx, `SELECT key FROM vault_releases WHERE dead=0 AND `+
-		store.Contains(d, librarySearchBody("", lower), "?")+` ORDER BY key LIMIT ?`, term, librarySearchLimit+1)
+		store.Contains(d, strings.Replace(librarySearchBody("", lower), "name_sort", v.nameSortSQL(ctx, "name_sort"), 1), "?")+` ORDER BY key LIMIT ?`, term, librarySearchLimit+1)
 	if err != nil {
 		return nil, false, err
 	}
@@ -271,7 +271,7 @@ func (v *library) listLibrarySearch(ctx context.Context, q ListQuery, sortBy Lis
 	if err != nil || len(keys) == 0 {
 		return ListPageResult{}, err
 	}
-	order := libraryOrder(sortBy)
+	order := strings.ReplaceAll(libraryOrder(sortBy), "name_sort", v.nameSortSQL(ctx, "name_sort"))
 	if sortBy == SortSource {
 		order = librarySourceSort("vault_releases.source")
 	}
@@ -291,7 +291,7 @@ func (v *library) listLibrarySearch(ctx context.Context, q ListQuery, sortBy Lis
 	}
 	where, filterArgs := libraryFilters(q)
 	args = append(args, filterArgs...)
-	where += " AND (" + store.Contains(store.DialectOf(v.DB), "name_sort", "?") +
+	where += " AND (" + store.Contains(store.DialectOf(v.DB), v.nameSortSQL(ctx, "name_sort"), "?") +
 		" OR " + store.Contains(store.DialectOf(v.DB), "title_key", "?") +
 		" OR " + store.Contains(store.DialectOf(v.DB), lower+"(library_name)", "?") + ")"
 	args = append(args, term, term, term)

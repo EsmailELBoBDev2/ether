@@ -54,7 +54,16 @@ func init() {
 		}, nil
 	})
 	sqliteTriggers := sqliteSeasonSortTriggers(seasonSortValues(sqliteNow), cols, "", "")
-	store.Register(component, 1, seasonSortBackfill("INTEGER", sqliteNow)+sqliteTriggers)
+	// The dates read every season's episodes, so they are filled after the
+	// server listens, and the indexes on them built after that. Season
+	// sorts compute the dates until then (indexedBrowseSort).
+	store.Register(component, 1, seasonSortColumns("INTEGER")+sqliteTriggers+store.BackfillPending(seasonSortBackfillComponent))
+	store.RegisterRangeBackfill(seasonSortBackfillComponent, component, 1, "catalog_titles", "key", 500,
+		[]string{"UPDATE catalog_titles SET " + seasonSortValues(sqliteNow) + " WHERE $range AND type='season'"},
+		[]string{"UPDATE catalog_titles SET " + seasonSortValues(pgNow) + " WHERE $range AND type='season'"})
+	const indexes = "catalog_season_sort_indexes"
+	store.Register(indexes, 1, strings.ReplaceAll(seasonSortIndexes, "CREATE INDEX ", "CREATE INDEX IF NOT EXISTS "))
+	store.RegisterAfterVersion(indexes, 1, seasonSortBackfillComponent, 1)
 
 	// Version 2 added competing catalogue indexes on staging. Reserve that
 	// version and remove them when upgrading a database that applied it.
@@ -89,7 +98,7 @@ END $$;
 CREATE TRIGGER catalog_season_sort_change AFTER INSERT OR DELETE OR UPDATE OF ` + cols + ` ON catalog_titles
  FOR EACH ROW EXECUTE FUNCTION catalog_season_sort_change();
 `
-	store.RegisterDialect(component, 1, store.Postgres, seasonSortBackfill("BIGINT", pgNow)+pgTriggers)
+	store.RegisterDialect(component, 1, store.Postgres, seasonSortColumns("BIGINT")+pgTriggers+store.BackfillPending(seasonSortBackfillComponent))
 	store.RegisterPostgresApply(component, 1, func(ctx context.Context, tx *sql.Tx) error {
 		// catalog/93's table rewrite fills both columns when it runs in the
 		// same upgrade (pgRewriteSeeds); then only the indexes remain.
@@ -97,9 +106,9 @@ CREATE TRIGGER catalog_season_sort_change AFTER INSERT OR DELETE OR UPDATE OF ` 
 		if err != nil {
 			return err
 		}
-		schema := seasonSortBackfill("BIGINT", pgNow)
+		schema := seasonSortColumns("BIGINT") + store.BackfillPending(seasonSortBackfillComponent)
 		if seeded {
-			schema = seasonSortIndexes
+			schema = ""
 		}
 		_, err = tx.ExecContext(ctx, schema+pgTriggers)
 		return err
@@ -225,11 +234,13 @@ func sqliteSeasonSortTriggers(values, cols, changed, bulkGuard string) string {
 		" AND (OLD.show_key IS NOT NEW.show_key OR OLD.season IS NOT NEW.season OR NEW.type NOT IN ('season','episode')); END;"
 }
 
-func seasonSortBackfill(integer, asOf string) string {
+const seasonSortBackfillComponent = "catalog_season_sort_backfill"
+
+func seasonSortColumns(integer string) string {
 	return `
 ALTER TABLE catalog_titles ADD COLUMN season_added_ts ` + integer + ` NOT NULL DEFAULT 0;
 ALTER TABLE catalog_titles ADD COLUMN season_premiere_ts ` + integer + ` NOT NULL DEFAULT 0;
-` + seasonSortRebuild(asOf) + seasonSortIndexes
+`
 }
 
 // Group the backfill once. On a new index without statistics a correlated

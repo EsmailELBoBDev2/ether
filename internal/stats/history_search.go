@@ -76,7 +76,17 @@ func (f historyFilter) listClause() string {
 }
 
 func (s *Service) historySearch(ctx context.Context, tx *sql.Tx, d store.Dialect, needle string) (historyFilter, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT dimension,label,folded,plays FROM stats_history_labels`)
+	query := `SELECT dimension,label,folded,plays FROM stats_history_labels`
+	if ready, err := store.Applied(ctx, s.db, historyLabelsBackfill, 1); err != nil {
+		return historyFilter{}, err
+	} else if !ready { // An upgrade is still counting the labels.
+		var labels []string
+		for _, dim := range historyDimensions {
+			labels = append(labels, `SELECT '`+dim.name+`' AS dimension,`+dim.expression("")+` AS label,CAST(NULL AS TEXT) AS folded,COUNT(*) AS plays FROM stats_plays GROUP BY 2`)
+		}
+		query = strings.Join(labels, " UNION ALL ")
+	}
+	rows, err := tx.QueryContext(ctx, query)
 	if err != nil {
 		return historyFilter{}, err
 	}

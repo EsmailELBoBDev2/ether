@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/braedonsaunders/ether/internal/store"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/clusterbus"
@@ -112,6 +113,11 @@ func (s *storage) hostAccess(ctx context.Context, id string) (Record, Grants, er
 	var g Grants
 	if err := json.Unmarshal([]byte(raw), &g); err != nil {
 		return Record{}, Grants{}, err
+	}
+	if ready, err := store.Applied(ctx, s.db, publicIPGrantsBackfill, 1); err != nil {
+		return Record{}, Grants{}, err
+	} else if !ready { // An upgrade has not kept this plugin's public IP literals yet.
+		keepDeclaredPublicIPGrants(r.Manifest, &g)
 	}
 
 	s.hostAccessMu.Lock()

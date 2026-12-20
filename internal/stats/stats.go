@@ -111,7 +111,10 @@ CREATE INDEX stats_plays_attempt_user ON stats_plays(user_id,started DESC) WHERE
 	store.Register("stats", 23, `ALTER TABLE stats_plays ADD COLUMN client_protocol TEXT NOT NULL DEFAULT '';`)
 	store.Register("stats", 24, `ALTER TABLE stats_plays ADD COLUMN release_id TEXT NOT NULL DEFAULT '';`)
 	// Older reports could accrue wall-clock time during a failed VOD start.
-	store.Register("stats", 26, `UPDATE stats_plays SET watched_ms=0 WHERE channel_id='' AND start_failed=1 AND pictured=0 AND watched_ms>0;`)
+	// It reads every play, so it runs after the server listens.
+	store.Register("stats", 26, store.BackfillPending("stats_failed_start_time_backfill"))
+	store.RegisterRangeBackfill("stats_failed_start_time_backfill", "stats", 26, "stats_plays", "id", 2000,
+		[]string{`UPDATE stats_plays SET watched_ms=0 WHERE $range AND channel_id='' AND start_failed=1 AND pictured=0 AND watched_ms>0`}, nil)
 	store.Register("stats", 27, `ALTER TABLE stats_plays ADD COLUMN timeline_position BIGINT NOT NULL DEFAULT -1;
 UPDATE stats_plays SET timeline=0 WHERE ended=0;`)
 	store.Register("stats", 28, `ALTER TABLE stats_plays ADD COLUMN screen_width INTEGER NOT NULL DEFAULT 0;

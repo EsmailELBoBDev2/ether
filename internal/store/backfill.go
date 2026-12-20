@@ -191,3 +191,34 @@ func WhenApplied(ctx context.Context, db *sql.DB, component string, version int,
 		}
 	}()
 }
+
+// RegisterRangeBackfill registers a backfill that walks table in the order
+// of its key columns order and runs statements over each range of at most
+// ChunkRows(ceiling) rows. Each "$range" in a statement becomes the range's
+// condition, naming the columns with the table's own name, and takes the
+// range's arguments; the statements may use no other arguments. postgres
+// nil runs the SQLite statements on PostgreSQL too.
+func RegisterRangeBackfill(component, parent string, version int, table, order string, ceiling int, sqlite, postgres []string) {
+	chunk := func(statements []string) BackfillChunk {
+		return func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+			r, err := NextKeyRange(ctx, tx, table, table, order, cursor, ceiling)
+			if err != nil {
+				return "", false, err
+			}
+			for _, statement := range statements {
+				var args []any
+				for range strings.Count(statement, "$range") {
+					args = append(args, r.Args...)
+				}
+				if _, err := tx.ExecContext(ctx, strings.ReplaceAll(statement, "$range", "("+r.Where+")"), args...); err != nil {
+					return "", false, err
+				}
+			}
+			return r.Next, r.Last, nil
+		}
+	}
+	if postgres == nil {
+		postgres = sqlite
+	}
+	RegisterBackfill(component, parent, version, chunk(sqlite), chunk(postgres))
+}

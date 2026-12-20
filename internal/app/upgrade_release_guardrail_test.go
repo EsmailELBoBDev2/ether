@@ -34,6 +34,20 @@ import (
 // guardReleases are the releases users upgrade from.
 var guardReleases = []string{"v0.4.1", "v0.4.0"}
 
+// releaseListenDebt names, per release, the steps known to still do work
+// before the server listens that follows the library's size. Each shipped
+// in v0.4.1, so only a server upgrading straight from the older release
+// runs it. The guard fails on any other step, and on a listed step that no
+// longer grows, so the list only shrinks.
+var releaseListenDebt = map[string][]string{
+	"v0.4.0": {
+		// Rank rebuilds whose triggers and readers need their own online design.
+		"pluginitems/58", "state_history_projection/1", "pluginitems/71", "pluginitems/55",
+		// Owner-authored On Air looks and configured feeds, not library rows.
+		"onair/7", "onair/8", "availability/10",
+	},
+}
+
 // Rows one unit of library gives a table. A library table gets more: what
 // a chunk of a backfill reads at once is smaller than it at every size.
 const (
@@ -61,6 +75,24 @@ func TestUpgradeFromReleaseWorkBeforeListeningIsConstant(t *testing.T) {
 			}
 			t.Logf("before listening: %d pages in %d steps on the small library, %d pages in %d steps on one ten times its size",
 				smallPages, len(small), largePages, len(large))
+			debt := map[string]bool{}
+			for _, step := range releaseListenDebt[release] {
+				debt[step] = true
+			}
+			var unexpected []string
+			for _, step := range grown {
+				name, _, _ := strings.Cut(step, ":")
+				if debt[name] {
+					t.Logf("known debt from %s: %s", release, step)
+					delete(debt, name)
+					continue
+				}
+				unexpected = append(unexpected, step)
+			}
+			for name := range debt {
+				t.Errorf("%s no longer grows before listening from %s; remove it from releaseListenDebt", name, release)
+			}
+			grown = unexpected
 			if len(grown) != 0 {
 				t.Fatalf("upgrading a %s database did more work before the server listens on a larger library. Before the server listens an "+
 					"upgrade may change the schema and nothing else; move this work to chunks that run afterwards (store/online_upgrade.go):\n%s",

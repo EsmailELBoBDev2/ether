@@ -897,7 +897,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	// Legacy episode IndexNumber falls back to stored key order.
 	ratingKeyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && (q.Sort == core.SortKey || q.Sort == core.SortIndex)
 	keyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && (q.Sort == "" || (q.Sort == core.SortPopularity && !q.Desc))
-	seriesOrder := len(q.SortTerms) != 0 && strings.HasPrefix(indexedBrowseSort(q, "e").index, "catalog_episode_show_title")
+	seriesOrder := len(q.SortTerms) != 0 && strings.HasPrefix(c.indexedBrowseSort(ctx, q, "e").index, "catalog_episode_show_title")
 	cursorable := !uncacheable || seriesOrder && !c.storedBrowseUncacheable(q.Filter)
 	if (unplayed || played && (keyOrder || ratingKeyOrder || playedHistory)) && len(q.SortTerms) == 0 && !hasCollectionMembers(q.Filter) && !c.hasLiveCollectionLabels(q.Filter) {
 		// Watch-filtered results stay uncached. Their boundary can be reused
@@ -990,7 +990,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	}
 
 	if len(q.SortTerms) != 0 {
-		if sort := indexedBrowseSort(q, "e"); sort.index != "" && (!ownedLibrarySource(q.Filter) || q.Filter.EpisodeShowKey != 0) && q.Filter.IncludeKeys == nil {
+		if sort := c.indexedBrowseSort(ctx, q, "e"); sort.index != "" && (!ownedLibrarySource(q.Filter) || q.Filter.EpisodeShowKey != 0) && q.Filter.IncludeKeys == nil {
 			where, args, err := c.storedEpisodesProbeWhere(q.Filter)
 			if err != nil {
 				return core.Page{}, err

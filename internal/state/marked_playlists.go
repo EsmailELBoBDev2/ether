@@ -19,7 +19,11 @@ UPDATE state_playlists SET added_at=updated_at
 WHERE added_at=0 AND id IN (SELECT playlist_id FROM state_playlist_markers);
 `
 	store.RegisterAfter("state_marked_playlist_dates", "state")
-	store.Register("state_marked_playlist_dates", 1, backfill)
+	// It reads every marked playlist, so it runs after the server listens.
+	store.Register("state_marked_playlist_dates", 1, store.BackfillPending("state_marked_playlist_dates_backfill"))
+	store.RegisterRangeBackfill("state_marked_playlist_dates_backfill", "state_marked_playlist_dates", 1,
+		"state_playlist_markers", "user_id,marker", 2000, []string{`UPDATE state_playlists SET added_at=updated_at
+WHERE added_at=0 AND id IN (SELECT playlist_id FROM state_playlist_markers WHERE $range)`}, nil)
 	store.RegisterRestore("state_marked_playlist_dates", func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		if store.RestoreSourceVersion(ctx, "state_marked_playlist_dates") >= 1 {
 			return nil, nil

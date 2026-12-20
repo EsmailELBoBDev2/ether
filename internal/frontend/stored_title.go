@@ -103,11 +103,6 @@ type RowFactsLoader interface {
 	LoadRowFacts(context.Context, []Title) []Title
 }
 
-// SearchVisibilityCatalog reports whether a search hit passes catalogue search visibility rules.
-type SearchVisibilityCatalog interface {
-	SearchVisible(*Title) bool
-}
-
 // ScopedSearchVisibilityCatalog reports whether a search hit passes catalogue
 // search visibility rules within ctx's viewer and library scope.
 type ScopedSearchVisibilityCatalog interface {

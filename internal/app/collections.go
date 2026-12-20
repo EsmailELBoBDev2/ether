@@ -95,7 +95,7 @@ func (a *App) collectionPluginMemberAccess(ctx context.Context, user *core.User,
 		return nil, err
 	}
 	for key, view := range views {
-		if !experience.TitleAllowed(a.safety, user, &view.Title) {
+		if !experience.TitleAllowedContext(ctx, a.safety, user, &view.Title) {
 			delete(views, key)
 		}
 	}

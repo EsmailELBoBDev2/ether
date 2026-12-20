@@ -23,10 +23,11 @@ import (
 )
 
 // TestVelaBootstrapCachesHomeOnceLiveGuideWarms covers the end of a Live TV
-// guide warming. While the guide warms, Home reports pending work, so every
-// bootstrap is built fresh, and the Home live revision keeps its cold value.
-// Once the guide is published the revision moves exactly once, Home stops
-// reporting pending work, and the next bootstrap is served from the cache.
+// guide warming. While the guide warms, Home reports pending work and the
+// Home live revision keeps its cold value; the pending Home is built once and
+// served from the cache until the guide is published. Publication rebuilds
+// it once, the revision moves exactly once, Home stops reporting pending
+// work, and the next bootstrap is served from the cache again.
 func TestVelaBootstrapCachesHomeOnceLiveGuideWarms(t *testing.T) {
 	const channelID = "budget-virtual"
 	film := core.Title{Key: core.MovieKey(1), Type: core.TypeMovie, IDs: core.IDs{TMDB: 1}, Title: "Film 001", Year: 2000, Released: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), Runtime: 90 * time.Minute, Genres: []string{"Drama", "Comedy"}, Rating: 8, VoteCount: 1000, Popularity: 50, PosterPath: "/poster1.jpg", BackdropPath: "/backdrop1.jpg"}
@@ -157,8 +158,9 @@ func TestVelaBootstrapCachesHomeOnceLiveGuideWarms(t *testing.T) {
 		return stats.Queries()
 	}
 
-	// While the guide warms, Home reports pending work and is rebuilt on
-	// every read, and its live revision stays at the cold value.
+	// While the guide warms, Home reports pending work, is built once and
+	// then served from the cache, and its live revision stays at the cold
+	// value.
 	cold := revision()
 	if !homePending() {
 		t.Fatal("Home did not report pending work while the guide was warming")
@@ -168,8 +170,8 @@ func TestVelaBootstrapCachesHomeOnceLiveGuideWarms(t *testing.T) {
 	if got := revision(); got != cold {
 		t.Fatalf("Home live revision moved while the guide was warming: %q, then %q", cold, got)
 	}
-	if warming[2] != warming[1] {
-		t.Fatalf("a pending Home was not rebuilt on every read: %d statements, then %d", warming[1], warming[2])
+	if warming[1] >= warming[0] || warming[2] != warming[1] {
+		t.Fatalf("a pending Home was rebuilt before the guide was published: %d statements, then %d, then %d", warming[0], warming[1], warming[2])
 	}
 
 	// Publish the guide. Reading its snapshot joins the warm already in
@@ -180,8 +182,8 @@ func TestVelaBootstrapCachesHomeOnceLiveGuideWarms(t *testing.T) {
 		t.Fatalf("guide was not published: %d programmes, %v", len(programmes), err)
 	}
 
-	// The revision moves once, Home no longer reports pending work, and
-	// after one build the bootstrap is served from the cache.
+	// The revision moves once, Home no longer reports pending work, the
+	// publication rebuilds Home once, and then it is served from the cache.
 	warm := revision()
 	if warm == cold {
 		t.Fatalf("Home live revision did not move once the guide was warm: %q", warm)
@@ -194,8 +196,11 @@ func TestVelaBootstrapCachesHomeOnceLiveGuideWarms(t *testing.T) {
 	if got := revision(); got != warm {
 		t.Fatalf("Home live revision moved again after the guide was warm: %q, then %q", warm, got)
 	}
-	if cached[0] >= built || cached[0] >= warming[2] {
-		t.Fatalf("warm bootstrap was not served from the cache: %d statements after a %d-statement build (%d while warming)", cached[0], built, warming[2])
+	if built <= warming[2] {
+		t.Fatalf("the guide publication did not rebuild Home: %d statements, %d from the cache while warming", built, warming[2])
+	}
+	if cached[0] >= built {
+		t.Fatalf("warm bootstrap was not served from the cache: %d statements after a %d-statement build", cached[0], built)
 	}
 	if cached[1] != cached[0] {
 		t.Fatalf("cached bootstrap is not steady: %d statements, then %d", cached[0], cached[1])

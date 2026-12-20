@@ -208,7 +208,7 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 				return
 			}
 		}
-		if !s.visible(u, t) {
+		if !s.visible(r.Context(), u, t) {
 			http.Error(w, "Title unavailable for viewer", 404)
 			return
 		}

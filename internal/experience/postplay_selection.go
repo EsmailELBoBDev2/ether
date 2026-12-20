@@ -32,7 +32,7 @@ func (s PostPlaySelection) Row(ctx context.Context, viewer *core.User, count int
 	}
 	kept := items[:0:0]
 	for _, item := range items {
-		if s.Visibility.TitleAllowed(viewer, &item) {
+		if s.Visibility.TitleAllowedContext(ctx, viewer, &item) {
 			kept = append(kept, item)
 		}
 	}

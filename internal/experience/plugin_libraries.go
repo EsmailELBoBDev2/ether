@@ -1127,7 +1127,7 @@ func (s *Service) allowedPluginViews(ctx context.Context, v *core.User, views ma
 	type kind struct{ plugin, key string }
 	pending := make(map[kind][]core.RatingKey)
 	for key, piv := range views {
-		if piv.Title.Key == 0 || !TitleAllowed(s.d.Visibility.Policy, v, &piv.Title) {
+		if piv.Title.Key == 0 || !TitleAllowedContext(ctx, s.d.Visibility.Policy, v, &piv.Title) {
 			continue
 		}
 		if v.MaxContentRating != "" && contentrating.EnforceExceeds(contentrating.EffectiveEnforcement(piv.Title.EnforcementRating, piv.Title.ContentRating, piv.Title.Adult, piv.Title.Keywords), v.MaxContentRating) {
@@ -2355,7 +2355,7 @@ func (s *Service) filterPluginTitles(ctx context.Context, v *core.User, items []
 		if v.MaxContentRating != "" && contentrating.EnforceExceeds(contentrating.EffectiveEnforcement(t.EnforcementRating, t.ContentRating, t.Adult, t.Keywords), v.MaxContentRating) {
 			continue
 		}
-		if !TitleAllowed(s.d.Visibility.Policy, v, &t) {
+		if !TitleAllowedContext(ctx, s.d.Visibility.Policy, v, &t) {
 			continue
 		}
 		if q.Watched != nil && (watched[t.Key].ViewCount > 0) != *q.Watched {

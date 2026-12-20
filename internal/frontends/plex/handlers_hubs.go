@@ -243,7 +243,9 @@ func (s *Server) renderHubWithVisibility(ctx context.Context, pr *Request, hs hu
 // hubRender holds the selected page and its wire projection. Keeping these
 // separate lets a screen load the facts for its pages before painting them.
 type hubRender struct {
-	titles           []frontend.Title
+	titles []frontend.Title
+	// localScope is the local library whose policy paints this hub's cards.
+	localScope       *frontend.Filter
 	total            int
 	paint            func(context.Context) model.Hub
 	admit            func(context.Context) hubAdmission
@@ -612,8 +614,12 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		}
 		return mh
 	}
-	return hubRender{titles: page, total: total, admit: admit, paint: paint,
+	render := hubRender{titles: page, total: total, admit: admit, paint: paint,
 		attributeSection: renderSec == nil || renderSec.ID == 0, sharedOrder: opts.sharedOrder, hasState: opts.state != nil}
+	if local {
+		render.localScope = &localScope
+	}
+	return render
 }
 
 // manageHubItems supplies the item identities and watch counts used to
@@ -670,6 +676,9 @@ type hubTitlePage struct {
 	leaves          *hubLeafCounts
 	projectedLeaves map[frontend.RatingKey]frontend.AiredEpisodeTally
 	episodeOrder    *episodeOrderView
+	// homeTallies holds the aired and played episode counts of every show
+	// on a Home screen, read once for all of its hubs.
+	homeTallies *homeEpisodeTallies
 }
 
 func (s *Server) withHubVersionPage(ctx context.Context, pr *Request, titles []frontend.Title) context.Context {
@@ -691,6 +700,32 @@ func (s *Server) paintHubPages(ctx context.Context, pr *Request, pages []hubRend
 	return out
 }
 
+// prepareLocalHubScopes reads local admission once per local library among
+// the pages. A local hub checks its cards under that library's scope, which
+// an admission read for the whole screen does not cover.
+func (s *Server) prepareLocalHubScopes(ctx context.Context, pr *Request, pages []hubRender) context.Context {
+	type scoped struct {
+		scope  frontend.Filter
+		titles []frontend.Title
+	}
+	var groups []scoped
+	for _, page := range pages {
+		if page.localScope == nil || len(page.titles) == 0 {
+			continue
+		}
+		at := slices.IndexFunc(groups, func(g scoped) bool { return reflect.DeepEqual(g.scope, *page.localScope) })
+		if at < 0 {
+			groups = append(groups, scoped{scope: *page.localScope})
+			at = len(groups) - 1
+		}
+		groups[at].titles = append(groups[at].titles, page.titles...)
+	}
+	for _, g := range groups {
+		ctx = s.visibilityCtx(ctx).PrepareScopedLocalMovies(ctx, pr.User, g.scope, g.titles)
+	}
+	return ctx
+}
+
 // prepareHubPages loads read-only rendering facts for all the cards together.
 // Home can still give each painter its own deadline and variant error state.
 func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRender) (context.Context, hubTitlePage) {
@@ -704,6 +739,7 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 	// Resolve admission before loading wire facts, so hidden cards spend no
 	// playback, artwork, or watch-state work.
 	s.admitHubPages(ctx, pr, pages)
+	ctx = s.prepareLocalHubScopes(ctx, pr, pages)
 	var all, attribution, ordered, watch []frontend.Title
 	for _, page := range pages {
 		all = append(all, page.titles...)
@@ -741,6 +777,7 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 		if buildingHomeScreen(ctx) {
 			ctx, batch.spokenCounts = s.homeSpokenFacts(ctx, pr, all)
 			batch.spokenPrepared = true
+			batch.homeTallies = s.prefetchHomeEpisodeTallies(ctx, pr, all)
 		}
 		batch.state = s.stateFor(ctx, pr, watch)
 		if pr.User != nil {
@@ -1066,12 +1103,17 @@ func (s *Server) continueHub(ctx context.Context, pr *Request, v cwVariant, sec 
 	return hs
 }
 
-func (s *Server) recentlyAddedHub(ctx context.Context, pr *Request, sec Section, count int) (hubSpec, error) {
+// recentlyAddedHub builds a section's Recently Added shelf of count titles.
+// skip holds titles the page leaves out (those its viewer's Home already
+// shows); they are removed before the shelf takes its count.
+func (s *Server) recentlyAddedHub(ctx context.Context, pr *Request, sec Section, count int, skip map[frontend.RatingKey]bool) (hubSpec, error) {
 	var (
 		items []frontend.Title
 		more  bool
 		err   error
 	)
+	shelf := count
+	count += len(skip)
 	ctx = s.withSectionVisibilityScope(ctx, sec, pr.User)
 	_, local := localLibraryScope(ctx)
 	if activity, ok := s.exp().(frontend.LibraryActivity); sec.Mixed && ok {
@@ -1111,6 +1153,12 @@ func (s *Server) recentlyAddedHub(ctx context.Context, pr *Request, sec Section,
 		})
 		if err != nil {
 			return hubSpec{}, err
+		}
+	}
+	if len(skip) > 0 {
+		items = slices.DeleteFunc(items, func(title frontend.Title) bool { return skip[title.Key] })
+		if len(items) > shelf {
+			items, more = items[:shelf], true
 		}
 	}
 	id := strconv.Itoa(sec.ID)
@@ -1232,12 +1280,12 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	for _, hub := range hubs {
 		if hub.ID != "home.ondeck" && frontend.HomePurpose(hub) != "continue" && (!filterPromoted || hub.Promoted) {
 			specs = append(specs, hubSpec{Hub: hub})
-			candidates = append(candidates, hub.Items...)
+			candidates = append(candidates, hubCandidates(hub)...)
 		}
 	}
 	for _, hub := range discovery {
 		specs = append(specs, hubSpec{Hub: hub})
-		candidates = append(candidates, hub.Items...)
+		candidates = append(candidates, hubCandidates(hub)...)
 	}
 	for _, spec := range progress {
 		if !spec.membershipChecked {
@@ -1356,6 +1404,15 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		return homeBuild{mc: mc, err: err}
 	}
 	return assemble(paintedRows)
+}
+
+// hubCandidates lists the cards a shelf selects from: its published
+// membership when a preview was cut from it.
+func hubCandidates(hub frontend.Hub) []frontend.Title {
+	if hub.PublishedItems != nil {
+		return hub.PublishedItems
+	}
+	return hub.Items
 }
 
 // Empty recommendation publications are valid. Their next revision
@@ -2043,7 +2100,7 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 	case strings.HasPrefix(native, "movie.recentlyadded.") || strings.HasPrefix(native, "tv.recentlyadded."):
 		if sec, ok := s.sectionFromHubID(ctx, native); ok && s.canSeeSectionCtx(ctx, pr.User, sec.ID) {
 			ctx = s.withSectionVisibilityScope(ctx, sec, pr.User)
-			if hs, err := s.recentlyAddedHub(ctx, pr, sec, count); err == nil {
+			if hs, err := s.recentlyAddedHub(ctx, pr, sec, count, nil); err == nil {
 				return hs, true, nil
 			}
 		}
@@ -2778,8 +2835,6 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 	searchVisible := func(*frontend.Title) bool { return true }
 	if catVis, ok := s.catalog().(frontend.ScopedSearchVisibilityCatalog); ok {
 		searchVisible = func(t *frontend.Title) bool { return catVis.SearchVisibleInScope(ctx, t) }
-	} else if catVis, ok := s.catalog().(frontend.SearchVisibilityCatalog); ok {
-		searchVisible = catVis.SearchVisible
 	}
 	browseVis, _ := s.catalog().(discoveryVisibilityCatalog)
 	libBrowseVis, _ := s.catalog().(frontend.LibraryDiscoveryVisibilityCatalog)

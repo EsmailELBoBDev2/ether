@@ -529,7 +529,7 @@ type Options struct {
 	// Events receives Live TV domain events when non-nil.
 	Events *events.Bus
 	// Allowed applies additional owner title/genre policies to every surface.
-	Allowed func(*core.User, *core.Title) bool
+	Allowed func(context.Context, *core.User, *core.Title) bool
 	// TitlesRestricted reports whether this viewer has rules of their own in
 	// Allowed (blocked genres, keywords or tags, a share filter, custom
 	// catalogue rules) that can hide a title the owner would see. A lineup

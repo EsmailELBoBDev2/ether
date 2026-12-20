@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"sync"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 // Online work is writing whose size follows the data: a derived-table
@@ -64,6 +66,8 @@ type onlineWork struct {
 	running string
 	again   bool
 	serving bool
+	// home names units a home page leaves out while they run.
+	home    map[string]bool
 	wake    chan struct{}
 	changed chan struct{}
 }
@@ -85,8 +89,8 @@ func onlineWorkOf(db *sql.DB) *onlineWork {
 	}
 	w, _ := onlineWorks.LoadOrStore(db, &onlineWork{
 		steps: make(map[string]onlineUnit), failed: make(map[string]int), failure: make(map[string]error),
-		retryAt: make(map[string]time.Time),
-		wake:    make(chan struct{}, 1), changed: make(chan struct{}),
+		retryAt: make(map[string]time.Time), home: make(map[string]bool),
+		wake: make(chan struct{}, 1), changed: make(chan struct{}),
 	})
 	return w.(*onlineWork)
 }
@@ -116,22 +120,47 @@ func RegisterOnlineSource(name string, resume OnlineSource) {
 // already queued keeps its place. A key that is running is queued once more,
 // because the caller may have committed state the running step has passed.
 func SubmitOnlineWork(db *sql.DB, key string, step OnlineStep) {
+	submitOnlineStep(db, key, step, false)
+}
+
+func submitOnlineStep(db *sql.DB, key string, step OnlineStep, home bool) {
 	if step == nil {
 		return
 	}
-	submitOnlineTurn(db, key, func(ctx context.Context, db *sql.DB) (bool, error) {
+	queueOnlineUnit(db, key, func(ctx context.Context, db *sql.DB) (bool, error) {
 		return runOnlineStep(ctx, db, step)
-	})
+	}, home)
+}
+
+// SubmitHomeOnlineWork is SubmitOnlineWork for work a home page leaves out
+// while it runs. When a step finishes the work, or fails, home work settles
+// after the step has ended: pages built while it was pending are rebuilt,
+// with what it wrote or with the reader's own fallback.
+func SubmitHomeOnlineWork(db *sql.DB, key string, step OnlineStep) {
+	submitOnlineStep(db, key, step, true)
+}
+
+// OnlineWorkFailing reports whether the last attempt of the unit named key
+// failed. It reads memory only.
+func OnlineWorkFailing(db *sql.DB, key string) bool {
+	return onlineFailure(db, key) != nil
 }
 
 // submitOnlineTurn is SubmitOnlineWork for a unit that takes its writer turns
 // itself.
 func submitOnlineTurn(db *sql.DB, key string, step onlineUnit) {
+	queueOnlineUnit(db, key, step, false)
+}
+
+func queueOnlineUnit(db *sql.DB, key string, step onlineUnit, home bool) {
 	if db == nil || key == "" || step == nil {
 		return
 	}
 	w := onlineWorkOf(db)
 	w.mu.Lock()
+	if home {
+		w.home[key] = true
+	}
 	switch _, queued := w.steps[key]; {
 	case key == w.running:
 		w.again = true
@@ -300,8 +329,15 @@ func (w *onlineWork) take(now time.Time, ignoreDelay bool) (string, onlineUnit, 
 // finish releases key. Unfinished and failed work goes to the back of the
 // queue, and so does work that was submitted while it ran.
 func (w *onlineWork) finish(key string, done bool, err error) {
+	settle := false
+	defer func() {
+		if settle {
+			core.HomeWorkSettled()
+		}
+	}()
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	settle = w.home[key] && (done || err != nil)
 	w.running = ""
 	switch {
 	case err != nil:
@@ -319,6 +355,7 @@ func (w *onlineWork) finish(key string, done bool, err error) {
 		delete(w.failure, key)
 		delete(w.retryAt, key)
 		delete(w.steps, key)
+		delete(w.home, key)
 	}
 	w.again = false
 	w.changedLocked()

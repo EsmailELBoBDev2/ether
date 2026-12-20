@@ -51,6 +51,11 @@ type mediaHomePage struct {
 	deliver func(*http.Request)
 }
 
+// mediaHomeRowTimeoutKey marks a Home build in which a row read ran out of
+// time. That row is not waiting on deferred work that will settle, so the
+// page is not kept.
+type mediaHomeRowTimeoutKey struct{}
+
 func mediaHomeStamps(f frontend.PageFreshness) (frontend.PageFreshness, frontend.PageFreshness) {
 	soft := frontend.PageFreshness{Images: f.Images, Screens: f.Screens}
 	f.Images, f.Screens = 0, 0
@@ -277,6 +282,8 @@ func (i *instance) buildMediaHome(parent context.Context, r *http.Request, next 
 	defer finish()
 	ctx, expiry := i.host.TrackScopedBrowseExpiry(ctx)
 	ctx = frontend.WithFullHomeWorkPending(frontend.WithHomeSourceReporter(ctx, i.host.ReportHomeSourceFailure), func() { pending.Store(true) })
+	var rowTimedOut atomic.Bool
+	ctx = context.WithValue(ctx, mediaHomeRowTimeoutKey{}, &rowTimedOut)
 	var deliver func(*http.Request)
 	ctx = context.WithValue(ctx, mediaHomeDeliveryKey{}, &deliver)
 	ctx = frontend.WithHomePartial(ctx, func(body []byte) {
@@ -302,6 +309,19 @@ func (i *instance) buildMediaHome(parent context.Context, r *http.Request, next 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if ctx.Err() != nil || w.code == 0 {
+		return
+	}
+	if pending.Load() && w.code == http.StatusOK && !rowTimedOut.Load() {
+		// Only deferred work is missing. Keep the page until some of it
+		// settles (core.HomeWorkSettled): building again before then reads
+		// the same unfinished inputs. Clients still must not store it.
+		expiry.MarkPartial()
+		header := w.header.Clone()
+		header.Set("Cache-Control", "no-store")
+		header.Del("ETag")
+		e.page = &mediaHomePage{header: header, code: w.code, body: w.body.Bytes(), until: until, checks: expiry.Checks(), deliver: deliver}
+		e.partial = nil
+		e.at = time.Now()
 		return
 	}
 	if pending.Load() || w.code >= 500 {
@@ -335,6 +355,9 @@ func readMediaHomeRow[T any](r *http.Request, name string, read func(*http.Reque
 	row := read(r.WithContext(ctx))
 	if ctx.Err() == nil {
 		return row, true
+	}
+	if timedOut, ok := r.Context().Value(mediaHomeRowTimeoutKey{}).(*atomic.Bool); ok {
+		timedOut.Store(true)
 	}
 	frontend.ReportHomeWorkPending(r.Context())
 	var empty T

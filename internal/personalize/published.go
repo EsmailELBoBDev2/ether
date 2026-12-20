@@ -107,12 +107,18 @@ func (e *Engine) installPublishedModel(id int64, previous *userModel, known uint
 	model.user.ID = id
 	model.librarySource = e.libraryCandidateSource()
 	e.mu.Lock()
+	installed := false
 	if current := e.models[id]; current == nil || current.version < model.version {
 		e.models[id] = model
+		installed = true
 	} else {
 		model = current
 	}
 	e.mu.Unlock()
+	if installed {
+		// Another node published it; Home built without it reported it as pending.
+		core.HomeWorkSettled()
+	}
 	return model
 }
 

@@ -149,6 +149,7 @@ type Server struct {
 
 	pluginShelfReadsMu  sync.Mutex
 	pluginShelfReads    map[string]*pluginShelfRead
+	pluginShelfLanded   map[string]pluginShelfLanding
 	pluginShelvesClosed bool
 	pluginShelfLastGood pluginShelfSnapshots
 

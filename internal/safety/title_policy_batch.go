@@ -19,6 +19,14 @@ type titlePolicyBatch struct {
 	tv     labelDecisions
 }
 
+// of reports whether the batch was read for u. A viewer is often loaded
+// again during a request, so the batch matches on the viewer's id; what it
+// read does not depend on anything else of the viewer, and share labels are
+// matched against the viewer's filter when they are used (shareLabel).
+func (p titlePolicyBatch) of(u *core.User) bool {
+	return p.viewer != nil && u != nil && (p.viewer == u || p.viewer.ID == u.ID)
+}
+
 type titlePolicyTags struct {
 	source OwnerTagSource
 	tags   map[core.RatingKey][]string
@@ -95,7 +103,7 @@ func (s *Service) PrepareTitlePolicy(ctx context.Context, u *core.User, titles [
 	policy := s.ForUser(u)
 	share := s.compiledFor(u)
 	tags := len(policy.AllowedTags)+len(policy.ExcludedTags) != 0
-	if previous, ok := ctx.Value(titlePolicyBatchKey{s}).(titlePolicyBatch); ok && previous.viewer == u && previous.covers(titles, tags, share) {
+	if previous, ok := ctx.Value(titlePolicyBatchKey{s}).(titlePolicyBatch); ok && previous.of(u) && previous.covers(titles, tags, share) {
 		return ctx
 	}
 	batch := titlePolicyBatch{viewer: u}
@@ -129,6 +137,11 @@ func (s *Service) PrepareTitlePolicy(ctx context.Context, u *core.User, titles [
 				tv = append(tv, facts)
 			} else {
 				movies = append(movies, facts)
+			}
+			if t.ShowKey != 0 && t.ShowKey != t.Key {
+				// A season or episode is checked with its show, and a show
+				// has no collection of its own.
+				tv = append(tv, labelFacts{key: t.ShowKey})
 			}
 		}
 		batch.movies = s.readLabelDecisions(ctx, share.movies, movies)

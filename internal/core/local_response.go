@@ -7,6 +7,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/frontend/kit/homeepoch"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 )
 
 // ErrDetailPending means a cold catalogue page has no usable snapshot yet.
@@ -275,6 +278,14 @@ func WithHomeWorkPending(ctx context.Context, pending func()) context.Context {
 	return context.WithValue(ctx, homeWorkPendingKey{}, pending)
 }
 
+// HomeWorkObserved reports whether ctx builds a home page that may leave out
+// an input still being prepared, report it pending, and be rebuilt when it
+// is ready.
+func HomeWorkObserved(ctx context.Context) bool {
+	_, ok := ctx.Value(homeWorkPendingKey{}).(func())
+	return ok
+}
+
 func ReportHomeWorkPending(ctx context.Context) {
 	if pending, ok := ctx.Value(homeWorkPendingKey{}).(func()); ok {
 		pending()
@@ -295,3 +306,26 @@ func MenuChoices(ctx context.Context) bool {
 	v, _ := ctx.Value(menuChoicesKey{}).(bool)
 	return v
 }
+
+// HomeWorkEpoch identifies the deferred work finished so far: steps of a
+// background upgrade, published recommendation models, compiled Live TV
+// guides, published plugin kinds. A home page built while some of its
+// inputs were pending stays valid for as long as the epoch it was built
+// under is current: nothing it waited for has finished, so rebuilding it
+// would produce the same page.
+func HomeWorkEpoch() uint64 { return homeepoch.Current() }
+
+// HomeWorkEpochFor is the epoch a page built from ctx is built under: the
+// one its request memo opened under, since a memoized pending input can
+// predate work that settled before the page started assembling.
+func HomeWorkEpochFor(ctx context.Context) uint64 {
+	if epoch, ok := reqmemo.Epoch(ctx); ok {
+		return epoch
+	}
+	return homeepoch.Current()
+}
+
+// HomeWorkSettled records that deferred work a home page may wait for has
+// finished. Pages built while it was pending are rebuilt on their next
+// request. Call it after the result is visible to readers.
+func HomeWorkSettled() { homeepoch.Settled() }

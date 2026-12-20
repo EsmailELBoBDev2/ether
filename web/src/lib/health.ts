@@ -1352,6 +1352,10 @@ export interface NowPlaying {
   releaseId?: string;
   /** Where the release streams from: "Usenet" or a debrid service such as "Real-Debrid". */
   origin: string;
+  /** Media bytes the source has served this session. */
+  sourceServedBytes?: number;
+  /** Of sourceServedBytes, the bytes that came from the cache instead of the origin. */
+  sourceCachedBytes?: number;
   failovers: number;
   /** The client's address, when the server reports it. */
   ip: string;
@@ -1409,6 +1413,17 @@ export function playbackOriginLabel(origin: string): string {
     default:
       return origin;
   }
+}
+
+/** The session's source, with the share of what it has read so far that came
+ * from the cache (stored earlier, or downloaded for another viewer of the same
+ * file) instead of from the source itself. */
+export function playbackSourceLabel(origin: string, servedBytes = 0, cachedBytes = 0): string {
+  const name = playbackOriginLabel(origin);
+  if (!name || servedBytes <= 0 || cachedBytes <= 0) return name;
+  const percent = Math.min(100, Math.round((cachedBytes / servedBytes) * 100));
+  if (percent < 1) return name;
+  return t("{source} · {percent}% from cache", { source: name, percent });
 }
 
 /** Sessions come from playback.Sessions() (Go field names, no JSON tags); accept camelCase too. */
@@ -1524,6 +1539,8 @@ export function normalizeSessions(v: unknown): NowPlaying[] {
         ? str(source.releaseName)
         : str(pick(release, "name", "Name")) || str(pick(s, "release", "Release")),
       origin: source ? str(source.sourceOrigin) : str(pick(s, "origin", "Origin")),
+      sourceServedBytes: num(pick(s, "sourceServedBytes", "SourceServedBytes")),
+      sourceCachedBytes: num(pick(s, "sourceCachedBytes", "SourceCachedBytes")),
       failovers: num(pick(s, "Failovers", "failovers")),
       ip:
         str(pick(s, "ip", "IP", "Ip")) ||

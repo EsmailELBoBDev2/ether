@@ -32,7 +32,7 @@ import {
 } from "../../lib/format";
 import {
   channelLabel,
-  playbackOriginLabel,
+  playbackSourceLabel,
   decisionLabel as liveDecisionLabel,
   type NowPlaying as Stream,
 } from "../../lib/health";
@@ -1049,7 +1049,8 @@ export function PlayDrawer({
               </Detail>
               <Detail label={t("Source switches")}>{String(switches)}</Detail>
               <Detail label={t("Source")}>
-                {playbackOriginLabel(origin) || DASH}
+                {playbackSourceLabel(origin, live?.sourceServedBytes, live?.sourceCachedBytes) ||
+                  DASH}
                 {release ? (
                   <span
                     className="block font-mono text-xs text-fg-muted [overflow-wrap:anywhere]"

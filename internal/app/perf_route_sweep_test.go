@@ -632,16 +632,26 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 		settleCtx, cancel := context.WithTimeout(ctx, routeSweepHangTimeout)
 		defer cancel()
 		database := initial.cfg.Read().Database.URL
-		if err := initial.waitForIdle(settleCtx); err != nil {
-			return nil, fmt.Errorf("waiting for fixture background work: %w", err)
-		}
 		// A running server's maintenance gives a table planner statistics
 		// once its row count is ten times what they record. The seed adds
 		// rows after startup analysed the fixture, so plan the snapshot
 		// with the statistics that maintenance would have installed: not
 		// with a 0-row record for a library the seed just filled.
-		if err := routeSweepRefreshStatistics(settleCtx, initial.db); err != nil {
-			return nil, fmt.Errorf("refreshing the fixture's planner statistics: %w", err)
+		for {
+			if err := initial.waitForIdle(settleCtx); err != nil {
+				return nil, fmt.Errorf("waiting for fixture background work: %w", err)
+			}
+			err := routeSweepRefreshStatistics(settleCtx, initial.db)
+			if err == nil {
+				break
+			}
+			if !errors.Is(err, store.ErrPlannerStatisticsSchemaChanged) || settleCtx.Err() != nil {
+				return nil, fmt.Errorf("refreshing the fixture's planner statistics: %w", err)
+			}
+			// An index can be installed while its scratch analysis runs.
+			// The stale statistics were discarded. Settle again and use the
+			// current schema within the existing setup deadline.
+			t.Logf("restarting fixture planner statistics after schema change: %v", err)
 		}
 		// A truncating checkpoint is busy while a reader still holds a
 		// snapshot, such as a request the seed started that is finishing

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/admin"
@@ -76,6 +77,34 @@ func (a *App) watchesAvailabilityUpgrade() bool {
 
 const availabilityUpgradeBackoff = time.Minute
 
+// availabilityUpgradeState reads where the availability upgrade stands
+// from its markers alone, the same few rows on any library. Evidence not
+// rekeyed yet is read under the generation it was written with: the legacy
+// spelling, or the first result fingerprints where those were written.
+func (a *App) availabilityUpgradeState(ctx context.Context) (availability.FeedUpgradeState, error) {
+	done, err := availability.FeedPolicyMigrated(ctx, a.db)
+	if err != nil {
+		return availability.FeedUpgradeWaitingForPeers, err
+	}
+	if done {
+		if err := a.restoreAvailabilityAddonSources(ctx); err != nil {
+			return availability.FeedUpgradeWaitingForPeers, err
+		}
+		return availability.FeedUpgradeComplete, nil
+	}
+	firstResults, err := availability.FirstResultFingerprintsActive(ctx, a.db)
+	if firstResults {
+		return availability.FeedUpgradeWaitingForFirstResultPeers, err
+	}
+	return availability.FeedUpgradeWaitingForPeers, err
+}
+
+// availabilityRetries reports whether the availability upgrade is left for
+// after the server listens.
+func (a *App) availabilityRetries(state *atomic.Uint32) bool {
+	return !a.opts.fixtureDisableAvailability && availability.FeedUpgradeState(state.Load()) != availability.FeedUpgradeComplete
+}
+
 // The additive schema follows normal startup deferral. The data upgrade
 // waits separately while old full servers still use the shared evidence.
 func (a *App) upgradeAvailabilityFeeds(ctx context.Context, lastUnreadableWarning *time.Time) (availability.FeedUpgradeState, error) {
@@ -134,10 +163,8 @@ func (a *App) upgradeAvailabilityFeeds(ctx context.Context, lastUnreadableWarnin
 		}
 		state = availability.FeedUpgradePolicyPending
 		if unreadable != nil {
-			if !a.watchesAvailabilityUpgrade() {
-				a.log.Warn("Some add-on sources could not be read for the availability upgrade; they will retry on restart", "error", unreadable)
-			} else if time.Since(*lastUnreadableWarning) >= availabilityUpgradeBackoff {
-				a.log.Warn("Some add-on sources could not be read for the availability upgrade", "error", unreadable)
+			if time.Since(*lastUnreadableWarning) >= availabilityUpgradeBackoff {
+				a.log.Warn("Some add-on sources could not be read for the availability upgrade; will retry", "error", unreadable)
 				*lastUnreadableWarning = time.Now()
 			}
 			return nil

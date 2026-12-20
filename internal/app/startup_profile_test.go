@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/pprof"
 	"sort"
 	"strings"
 	"sync"
@@ -124,6 +126,62 @@ func profileStartup(t *testing.T, cache, name string, scale perfharness.Scale) {
 	path := filepath.Join(dir, "ether.db")
 	stopWork := store.AccountSQLiteWork(path)
 	defer stopWork()
+	if out := os.Getenv("ETHER_STARTUP_PROFILE_CPU"); out != "" {
+		f, err := os.Create(out + "-" + name + ".pprof")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := pprof.StartCPUProfile(f); err != nil {
+			t.Fatal(err)
+		}
+		defer pprof.StopCPUProfile()
+	}
+	samples := map[string]int{}
+	stopSampling := make(chan struct{})
+	sampled := make(chan struct{})
+	if os.Getenv("ETHER_STARTUP_PROFILE_WALL") != "" {
+		go func() {
+			defer close(sampled)
+			buf := make([]byte, 64<<20)
+			tick := time.NewTicker(5 * time.Millisecond)
+			defer tick.Stop()
+			for {
+				select {
+				case <-stopSampling:
+					return
+				case <-tick.C:
+				}
+				n := runtime.Stack(buf, true)
+				for _, g := range strings.Split(string(buf[:n]), "\n\n") {
+					if !strings.Contains(g, "app.profileStartup") && !strings.Contains(g, "app.(*App).Run(") {
+						continue
+					}
+					lines := strings.Split(g, "\n")
+					state := lines[0]
+					if i := strings.Index(state, "["); i >= 0 {
+						state = state[i:]
+						if j := strings.Index(state, ","); j >= 0 {
+							state = state[:j] + "]"
+						}
+					}
+					var frames []string
+					for i := 1; i+1 < len(lines) && len(frames) < 6; i += 2 {
+						fn := lines[i]
+						if strings.HasPrefix(fn, "github.com/braedonsaunders/ether/") {
+							if k := strings.LastIndex(fn, "("); k > 0 {
+								fn = fn[:k]
+							}
+							frames = append(frames, strings.TrimPrefix(fn, "github.com/braedonsaunders/ether/internal/"))
+						}
+					}
+					samples[state+" "+strings.Join(frames, " < ")]++
+				}
+			}
+		}()
+	} else {
+		close(sampled)
+	}
 	rec := &phaseRecorder{start: time.Now()}
 	front := newFrontDoor(startup.NewTracker("test", nil), quietLog())
 	server := readNodeFacts(dir, os.Getenv).Server
@@ -146,6 +204,9 @@ func profileStartup(t *testing.T, cache, name string, scale perfharness.Scale) {
 		t.Fatalf("run ended before listening: %v", err)
 	}
 	listening := time.Now()
+	pprof.StopCPUProfile()
+	close(stopSampling)
+	<-sampled
 	work := statementShapes(store.SQLiteWork(path))
 	cancel()
 	<-done
@@ -171,6 +232,14 @@ func profileStartup(t *testing.T, cache, name string, scale perfharness.Scale) {
 			text = text[:220] + " ..."
 		}
 		fmt.Fprintf(&b, "  %8d pages %5d runs  %s\n", work[shape].Pages, work[shape].Runs, text)
+	}
+	keys := make([]string, 0, len(samples))
+	for k := range samples {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool { return samples[keys[i]] > samples[keys[j]] })
+	for _, k := range keys[:min(60, len(keys))] {
+		fmt.Fprintf(&b, "  %5d x 5ms %s\n", samples[k], k)
 	}
 	t.Log("\n" + b.String())
 }

@@ -31,7 +31,80 @@ import (
 // work before the server listens that follows the library's size on
 // PostgreSQL. The guard fails on any other step, and on a listed step that
 // no longer grows, so the list only shrinks.
-var releaseListenDebtPostgres = map[string][]string{}
+var releaseListenDebtPostgres = map[string][]string{
+	// PostgreSQL runs every migration but the deferred index sets
+	// (DeferPostgresIndexes) in the transaction before listening: these
+	// create indexes on and backfill tables with rows there. SQLite runs the
+	// same migrations after listening (store.OnlineUpgrade); PostgreSQL has
+	// no such plan yet.
+	"v0.4.1": {
+		"agent/4", "arr_download/6", "arr_sync/5", "arr_sync/6", "arr_sync/7", "availability/17",
+		"availability_console_reads/1", "availability_retention/5", "availability_retention/6",
+		"availability_retention/7", "catalog/95", "catalog/97", "catalog/98", "catalog_browse_sort/5",
+		"catalog_calendar_dates/3", "catalog_calendar_home/3", "catalog_console_evidence_probe/1",
+		"catalog_console_evidence_probe/2", "catalog_episode_parent_order/1", "catalog_episode_seek/1",
+		"catalog_episode_seek/2", "catalog_episode_seek/3", "catalog_episode_show_sort/3",
+		"catalog_franchise_member_page/1", "catalog_latest_show_episode/1",
+		"catalog_plex_client_cover/1", "catalog_plex_deck_window/1", "catalog_plex_deck_window/2",
+		"catalog_plex_leaves/1", "catalog_plex_release_page/1", "catalog_season_read_index/1",
+		"catalog_short_literal/1", "catalog_snapshot_candidates/1", "collections/34",
+		"collections_addon_imports/4", "collections_release_counts/1", "collections_studio_order/1",
+		"collections_studio_order/2", "emby_plugin_facet_ids/1", "episodeorder_home_positions/1",
+		"favorites/5", "frontend_clients/2", "identity_links/2", "livetv/41", "livetv/42", "livetv/43",
+		"livetv_channel_guid/1", "localmedia/25", "localmedia/26", "localmedia/31", "localmedia/32",
+		"localmedia/33", "localmedia_plex_parts/1", "network_index_rule_keywords/1",
+		"plex_playqueue_client/1", "plex_shelf_generations/3", "plugin_candidate_plex_parts/1",
+		"pluginitems/73", "pluginitems/74", "pluginitems_release_browse/1", "problems/6", "problems/7",
+		"published_collection_seek/1", "resolver/26", "sessions/15", "sessions_play_caps/4",
+		"state_history_lifetime_order/1", "state_lastviewed/2", "state_playlist_items_occurrence/1",
+		"state_playlist_listing/1", "state_playlists_viewer_order/1", "state_plex_deck/1",
+		"state_plex_deck/2", "state_resume_order/2", "state_resume_series_window/1",
+		"state_watch_completed_date/1", "stats/36", "stats/45", "stats_report_rollup/1", "variants/3",
+		"vault/18", "vault/23", "vela_profiles/3",
+	},
+	"v0.4.0": {
+		"agent/4", "arr_download/3", "arr_download/4", "arr_download/6", "arr_sync/5", "arr_sync/6",
+		"arr_sync/7", "auditlog/2", "auth/11", "availability/10", "availability/17",
+		"availability_console_reads/1", "availability_gate/4", "availability_retention/5",
+		"availability_retention/6", "availability_retention/7", "catalog/91", "catalog/92", "catalog/93",
+		"catalog/95", "catalog/97", "catalog/98", "catalog_air_date_lookup/1", "catalog_aired_counts/2",
+		"catalog_browse_shuffle/1", "catalog_browse_sort/1", "catalog_browse_sort/4",
+		"catalog_browse_sort/5", "catalog_bulk/3", "catalog_calendar_dates/1",
+		"catalog_calendar_dates/2", "catalog_calendar_dates/3", "catalog_calendar_home/3",
+		"catalog_console_evidence_probe/1", "catalog_console_evidence_probe/2",
+		"catalog_episode_parent_order/1", "catalog_episode_seek/1", "catalog_episode_seek/2",
+		"catalog_episode_seek/3", "catalog_episode_show_sort/3", "catalog_franchise_member_page/1",
+		"catalog_latest_show_episode/1", "catalog_plex_client_cover/1", "catalog_plex_deck_window/1",
+		"catalog_plex_deck_window/2", "catalog_plex_leaves/1", "catalog_plex_release_page/1",
+		"catalog_season_read_index/1", "catalog_short_literal/1", "catalog_snapshot_candidates/1",
+		"collections/33", "collections/34", "collections_addon_imports/4",
+		"collections_release_counts/1", "collections_removed_refs/1", "collections_studio_order/1",
+		"collections_studio_order/2", "emby_plugin_facet_ids/1", "episodeorder/3", "episodeorder/4",
+		"episodeorder_home_positions/1", "favorites/5", "flows/4", "flows/5", "frontend_clients/2",
+		"identity_links/2", "livetv/33", "livetv/34", "livetv/35", "livetv/37", "livetv/39", "livetv/41",
+		"livetv/42", "livetv/43", "livetv_channel_guid/1", "livetv_dvr/7", "livetv_dvr/8",
+		"livetv_dvr/9", "localmedia/12", "localmedia/13", "localmedia/15", "localmedia/16",
+		"localmedia/20", "localmedia/24", "localmedia/25", "localmedia/26", "localmedia/31",
+		"localmedia/32", "localmedia/33", "localmedia_plex_parts/1", "markers/5",
+		"network_index_rule_keywords/1", "newznab/16", "notify_delivery_claim/1", "onair/8",
+		"personalize/17", "plex/3", "plex_playqueue_client/1", "plex_shelf_generations/3",
+		"plexwatch_pms/8", "plexwatch_pms/9", "plugin_candidate_plex_parts/1", "pluginitems/52",
+		"pluginitems/53", "pluginitems/54", "pluginitems/55", "pluginitems/56", "pluginitems/58",
+		"pluginitems/61", "pluginitems/68", "pluginitems/71", "pluginitems/73", "pluginitems/74",
+		"pluginitems_release_browse/1", "prerolls_conversion/1", "prerolls_frequency/1", "problems/5",
+		"problems/6", "problems/7", "published_collection_seek/1", "resolver/17", "resolver/26",
+		"segcache/4", "sessions/15", "sessions_play_caps/3", "sessions_play_caps/4", "simkl_delivery/1",
+		"simkl_delivery/2", "state/19", "state_history_lifetime_order/1", "state_history_projection/1",
+		"state_lastviewed/2", "state_playlist_items_occurrence/1", "state_playlist_listing/1",
+		"state_playlists_viewer_order/1", "state_plex_deck/1", "state_plex_deck/2",
+		"state_resume_order/2", "state_resume_series_window/1", "state_watch_completed_date/1",
+		"stats/25", "stats/27", "stats/30", "stats/31", "stats/32", "stats/34", "stats/36", "stats/45",
+		"stats_peak_streams/1", "stats_report_rollup/1", "trakt/8", "trakt_title_match/1", "variants/3",
+		"vault/18", "vault/23", "vault/8", "vault_arr_retention/1", "viewer_episode_push_page/1",
+		"watchlist/13", "watchlist/16", "watchlist/17", "watchlist/18", "watchlist_episodes/3",
+		"watchlist_source_snapshot/1", "watchlist_title_match/2", "xtream_vod/2",
+	},
+}
 
 // postgresRowSlack is how many more rows a step may touch on the larger
 // library without following its size: a step that reads a fixed number of
@@ -182,6 +255,8 @@ var guardOverridesPostgres = map[string]map[string]string{
 	// The PostgreSQL shared settings are a document a migration reads.
 	"clusterconfig_shared": {"doc": "'{}'"},
 	"vela_skins":           {"kind": `(CASE i%2 WHEN 0 THEN 'pack' ELSE 'document' END)`},
+	// A kind declares a numeric field its items' facets read.
+	"plugin_kinds": {"decl": `'{"fields":[{"key":"n","type":"number"}]}'`},
 	"sessions_source_offers": {
 		"id": "2147483647+i", "namespace": "'sessions.source-offer'", "item_id": "i",
 		"kind": `(CASE i%2 WHEN 0 THEN 'version' ELSE 'detail' END)`, "revision": `(CASE i%2 WHEN 0 THEN '' ELSE 'r'||i END)`,
@@ -235,7 +310,9 @@ func seedEveryTablePostgres(t *testing.T, url string, scale int) {
 			if took := time.Since(tableBegan); took > 2*time.Second && os.Getenv("ETHER_GUARD_SEED_TIMES") != "" {
 				t.Logf("seed %s: %d rows in %s", table, written, took.Round(time.Millisecond))
 			}
-			if written > 0 || len(columns) == 0 {
+			// No error and no row: a one-row table that already has its
+			// row (guardSeedTablePostgres).
+			if err == nil || len(columns) == 0 {
 				delete(left, table)
 				wrote = wrote || written > 0
 				continue

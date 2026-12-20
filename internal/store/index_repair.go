@@ -803,6 +803,9 @@ func repairPostgresIndexes(ctx context.Context, db *sql.DB, plan indexPlan, stat
 		var building, stale bool
 		began := time.Now()
 		state.trying()
+		if beforeIndexRepairTry != nil {
+			beforeIndexRepairTry(ix.Name)
+		}
 		held, err := tryPostgresIndexBuild(ctx, db, func(conn *sql.Conn) error {
 			// The session excludes migrations and every other index
 			// builder until the build ends: what this check sees holds
@@ -865,9 +868,10 @@ func repairPostgresIndexes(ctx context.Context, db *sql.DB, plan indexPlan, stat
 	return failed
 }
 
-// afterIndexRepairTry, when set (by tests), runs after each try of the
-// index-build session by repairPostgresIndexes.
-var afterIndexRepairTry func(name string)
+// beforeIndexRepairTry and afterIndexRepairTry, when set (by tests), run
+// before and after each try of the index-build session by
+// repairPostgresIndexes.
+var beforeIndexRepairTry, afterIndexRepairTry func(name string)
 
 // dropInvalidPostgresIndex drops name when it is an invalid index, what a
 // failed CREATE INDEX CONCURRENTLY leaves, in the index-build session conn.

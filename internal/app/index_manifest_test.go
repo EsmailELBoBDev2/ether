@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -375,9 +376,10 @@ func sqliteIndexExists(t *testing.T, db *sql.DB, name string) bool {
 // and still rebuild the other missing indexes.
 //
 // On PostgreSQL another builder holds the index-build session meanwhile. The
-// pass stops at once and says it is queued, never that it rebuilds; the
-// queued list follows the live schema (an index another node builds drops
-// out of it); and releasing the session starts the pass that finishes the
+// pass stops at once and says it is queued, never that it rebuilds. A
+// release of the session by another node (store.NoteIndexBuildReleased, as
+// the cluster bus delivers it) resumes the pass, whose list follows the
+// live schema; the holder's own release starts the pass that finishes the
 // work (store.OnIndexBuildReleased), with no wait and no timer.
 func TestIndexRepairChecksEachIndexAgainBeforeItsBuild(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -400,9 +402,11 @@ func TestIndexRepairChecksEachIndexAgainBeforeItsBuild(t *testing.T) {
 	}
 	if store.DialectOf(db) == store.Postgres {
 		passes := make(chan error, 4)
-		store.OnIndexBuildReleased(db, func() {
-			_, err := store.RepairMissingIndexes(ctx, db, quietLog())
-			passes <- err
+		store.OnIndexBuildReleased(db, func(resume bool) {
+			if resume {
+				_, err := store.ResumeIndexRepair(ctx, db, quietLog())
+				passes <- err
+			}
 		})
 		defer store.OnIndexBuildReleased(db, nil)
 		held, release := make(chan struct{}), make(chan struct{})
@@ -431,8 +435,15 @@ func TestIndexRepairChecksEachIndexAgainBeforeItsBuild(t *testing.T) {
 		if status := store.IndexRepair(db); !status.Queued || status.Rebuilding != "" || len(status.Missing) != 3 {
 			t.Fatalf("queued: status %+v", status)
 		}
-		// Another node builds one of them: the queued list follows.
+		// Another node builds one of them and releases its session: the
+		// resumed pass drops it from the list, and is queued again.
 		if _, err := db.ExecContext(ctx, `CREATE INDEX catalog_search_postings_key ON catalog_search_postings(key,gram,tier)`); err != nil {
+			t.Fatal(err)
+		}
+		if !store.NoteIndexBuildReleased(db) {
+			t.Fatal("another node's release does not resume the queued repair")
+		}
+		if _, err := store.ResumeIndexRepair(ctx, db, quietLog()); err != nil {
 			t.Fatal(err)
 		}
 		if status := store.IndexRepair(db); !status.Queued || len(status.Missing) != 2 || slices.Contains(status.Missing, "catalog_search_postings_key") {
@@ -535,4 +546,223 @@ func TestMissingIndexesSeesACopyUnderAnotherName(t *testing.T) {
 			t.Fatal("plugin_item_members_by_member is reported missing beside a copy of it")
 		}
 	}
+}
+
+// TestMissingIndexBuildThatFailsWaitsForTheNextCheck rebuilds a unique
+// index over a table that holds duplicates: its build fails every time. The
+// failure is reported as such, never as queued; on PostgreSQL the invalid
+// index the failed build left is dropped (it would still refuse
+// duplicates); the other missing index is rebuilt; and nothing tries the
+// failed one again until the next database check, which builds it once
+// the duplicates are gone.
+func TestMissingIndexBuildThatFailsWaitsForTheNextCheck(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	db, err := store.OpenMemory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	pg := store.DialectOf(db) == store.Postgres
+	const unique = "variants_ids_pair"
+	for _, name := range []string{unique, "catalog_search_postings_key"} {
+		if _, err := db.ExecContext(ctx, `DROP INDEX `+name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO variants_ids(media_id, rating_key, release_id) VALUES (1, 7, 'r'), (2, 7, 'r')`); err != nil {
+		t.Fatal(err)
+	}
+	present := func(name string) bool {
+		t.Helper()
+		q := `SELECT COUNT(*) FROM sqlite_schema WHERE type='index' AND name=?`
+		if pg {
+			q = `SELECT COUNT(*) FROM pg_class WHERE relname=? AND relnamespace=to_regnamespace(current_schema())`
+		}
+		var n int
+		if err := db.QueryRowContext(ctx, q, name).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n != 0
+	}
+	repair := func() error {
+		t.Helper()
+		_, err := store.RepairMissingIndexes(ctx, db, quietLog())
+		if derr := store.DrainOnlineWork(ctx, db); derr != nil {
+			// SQLite: a failed build is not left on the queue to retry.
+			t.Fatalf("the online work queue kept a failed build: %v", derr)
+		}
+		return err
+	}
+	err = repair()
+	if pg && err == nil {
+		t.Fatal("the failed build was not reported")
+	}
+	status := store.IndexRepair(db)
+	if status.Queued || status.Rebuilding != "" || !slices.Equal(status.Missing, []string{unique}) ||
+		!strings.HasPrefix(status.Failed, unique+": ") {
+		t.Fatalf("after the failed build: status %+v", status)
+	}
+	if present(unique) {
+		t.Fatalf("the failed build of %s left an index behind", unique)
+	}
+	if !present("catalog_search_postings_key") {
+		t.Fatal("the failure held back the other missing index")
+	}
+	if pg {
+		// Nothing is queued: no release of the session resumes anything.
+		if store.NoteIndexBuildReleased(db) {
+			t.Fatal("a release resumes a failed build")
+		}
+		if n, err := store.ResumeIndexRepair(ctx, db, quietLog()); err != nil || n != 0 {
+			t.Fatalf("resume: %d, %v", n, err)
+		}
+		if status := store.IndexRepair(db); !strings.HasPrefix(status.Failed, unique+": ") {
+			t.Fatalf("after a release: status %+v", status)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM variants_ids WHERE media_id=2`); err != nil {
+		t.Fatal(err)
+	}
+	if err := repair(); err != nil {
+		t.Fatal(err)
+	}
+	if !present(unique) {
+		t.Fatalf("the next check did not build %s", unique)
+	}
+	if status := store.IndexRepair(db); status.Pending() || status.Failed != "" || status.Queued {
+		t.Fatalf("after the next check: status %+v", status)
+	}
+}
+
+// TestIndexRepairBuildMeetsAnOpeningNode runs a repair build while another
+// node opens the database, which takes the migration lock the build session
+// holds. A node of this release asks for the lock without waiting in the
+// database, so the build finishes and the open follows it. A node of an
+// older release waits for it inside a statement, whose snapshot the build
+// waits for: PostgreSQL ends one of the two as a deadlock. When it ends the
+// build, that is a failure of the index, never "queued" (no one else holds
+// the session, so no release would ever resume it), and the invalid index
+// the build left is dropped.
+func TestIndexRepairBuildMeetsAnOpeningNode(t *testing.T) {
+	if os.Getenv(store.TestPostgresEnv) == "" {
+		t.Skip("PostgreSQL only")
+	}
+	const name = "catalog_search_postings_key"
+	run := func(t *testing.T, open func(ctx context.Context, db *sql.DB) error, olderRelease bool) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		db, err := store.OpenMemory(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if _, err := db.ExecContext(ctx, `DROP INDEX `+name); err != nil {
+			t.Fatal(err)
+		}
+		var deadlockTimeout time.Duration
+		var setting string
+		if err := db.QueryRowContext(ctx, `SELECT current_setting('deadlock_timeout')`).Scan(&setting); err != nil {
+			t.Fatal(err)
+		}
+		if deadlockTimeout, err = time.ParseDuration(setting); err != nil {
+			t.Fatalf("deadlock_timeout %q: %v", setting, err)
+		}
+		waiting := func(query string) {
+			t.Helper()
+			for {
+				var n int
+				if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_stat_activity
+					WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE ?`, query).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				if n != 0 {
+					return
+				}
+				select {
+				case <-ctx.Done():
+					t.Fatalf("nothing waits running %q", query)
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+		}
+		// A writer keeps the build in its first wait while the node opens.
+		w, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.Rollback()
+		if _, err := w.ExecContext(ctx, `LOCK TABLE catalog_search_postings IN ROW EXCLUSIVE MODE`); err != nil {
+			t.Fatal(err)
+		}
+		repaired := make(chan error, 1)
+		go func() { _, err := store.RepairMissingIndexes(ctx, db, quietLog()); repaired <- err }()
+		waiting("CREATE INDEX CONCURRENTLY " + name + "%")
+		opened := make(chan error, 1)
+		go func() { opened <- open(ctx, db) }()
+		if olderRelease {
+			waiting("SELECT pg_advisory_xact_lock%")
+		}
+		// Past the opener's own deadlock check, so that if the two end up
+		// waiting for each other the build is the one PostgreSQL ends.
+		time.Sleep(2 * deadlockTimeout)
+		select {
+		case err := <-opened:
+			t.Fatalf("the node opened while the build held the migration lock: %v", err)
+		default:
+		}
+		if err := w.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		repairErr := <-repaired
+		openErr := <-opened
+		status := store.IndexRepair(db)
+		if status.Queued {
+			t.Fatalf("the repair says it is queued behind a build that is its own: %+v", status)
+		}
+		valid, err := store.PostgresIndexValid(ctx, db, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !olderRelease {
+			if openErr != nil || repairErr != nil || !valid || status.Pending() {
+				t.Fatalf("open: %v; repair: %v; %s valid: %v; status %+v", openErr, repairErr, name, valid, status)
+			}
+			return
+		}
+		if valid {
+			// The opener was the one ended.
+			t.Logf("PostgreSQL ended the opening node: %v", openErr)
+			if openErr == nil || repairErr != nil || status.Pending() {
+				t.Fatalf("open: %v; repair: %v; status %+v", openErr, repairErr, status)
+			}
+			return
+		}
+		t.Logf("PostgreSQL ended the build: %v", repairErr)
+		if repairErr == nil || !slices.Equal(status.Missing, []string{name}) || !strings.HasPrefix(status.Failed, name+": ") {
+			t.Fatalf("the build was ended: repair %v, status %+v", repairErr, status)
+		}
+		var left bool
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_class WHERE relname=? AND relnamespace=to_regnamespace(current_schema()))`, name).Scan(&left); err != nil {
+			t.Fatal(err)
+		}
+		if left {
+			t.Fatalf("the failed build left an invalid %s", name)
+		}
+	}
+	t.Run("this release", func(t *testing.T) {
+		run(t, store.Migrate, false)
+	})
+	t.Run("an older release", func(t *testing.T) {
+		run(t, func(ctx context.Context, db *sql.DB) error {
+			// What 0.4.1 runs when it opens the database.
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			_, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(1165256818, hashtext(current_schema()))`)
+			return err
+		}, true)
+	})
 }

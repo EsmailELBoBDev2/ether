@@ -391,8 +391,10 @@ func (m *Manager) AuthorizeLiveStreamURL(ctx context.Context, pluginID string, u
 	return m.AuthorizeLivePlaybackURL(ctx, pluginID, u, nil)
 }
 
-// AuthorizeLivePlaybackURL can also use a current source grant for an HTTPS
-// playback destination. Source grants never mark a destination as trusted.
+// AuthorizeLivePlaybackURL can also use a current source grant for an HTTP or
+// HTTPS playback destination. Source grants never mark a destination as
+// trusted: the public-only transport still refuses private, LAN and loopback
+// addresses at DNS and dial time.
 func (m *Manager) AuthorizeLivePlaybackURL(ctx context.Context, pluginID string, u *url.URL, allowCDN func() bool) (context.Context, bool, error) {
 	h := &host{m: m, plugin: pluginID}
 	r, g, err := h.record(ctx)
@@ -436,7 +438,7 @@ func (m *Manager) AuthorizeLivePlaybackURL(ctx context.Context, pluginID string,
 		(operator && g.allowsOperatorURL(u)) {
 		return safefetch.WithTrustedHosts(ctx, trustedFetchHosts(r.Manifest, g)), true, nil
 	}
-	if u.Scheme == "https" && allowCDN != nil && allowCDN() {
+	if (u.Scheme == "https" || u.Scheme == "http") && !IsLocalNetworkHost(u.Hostname()) && allowCDN != nil && allowCDN() {
 		return safefetch.WithTrustedHosts(ctx, nil), true, nil
 	}
 	// The stream response carries the denial. Keep the host suggestions in

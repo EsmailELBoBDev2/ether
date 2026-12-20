@@ -29,6 +29,22 @@ func init() {
 	store.RegisterAfter("availability_season_reveal", "availability")
 	store.Register("availability_season_reveal", 1, `CREATE TABLE availability_season_reveal(season_key INTEGER PRIMARY KEY, checked_at INTEGER NOT NULL);`)
 	store.RegisterDialect("availability_season_reveal", 1, store.Postgres, `CREATE TABLE availability_season_reveal(season_key BIGINT PRIMARY KEY, checked_at BIGINT NOT NULL);`)
+	// A season a viewer opened or played is followed (engaged_at) and keeps
+	// its next scheduled look (next_at, season_revisit.go). Seasons searched
+	// within the follow window before this version count as followed then,
+	// with a look due once their cooldown ends.
+	store.Register("availability_season_reveal", 2, `
+ALTER TABLE availability_season_reveal ADD COLUMN engaged_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE availability_season_reveal ADD COLUMN next_at INTEGER NOT NULL DEFAULT 0;
+UPDATE availability_season_reveal SET engaged_at=checked_at,next_at=checked_at+21600
+ WHERE checked_at>CAST(strftime('%s','now') AS INTEGER)-2592000;
+CREATE INDEX availability_season_reveal_next ON availability_season_reveal(next_at) WHERE next_at>0;`)
+	store.RegisterDialect("availability_season_reveal", 2, store.Postgres, `
+ALTER TABLE availability_season_reveal ADD COLUMN engaged_at BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE availability_season_reveal ADD COLUMN next_at BIGINT NOT NULL DEFAULT 0;
+UPDATE availability_season_reveal SET engaged_at=checked_at,next_at=checked_at+21600
+ WHERE checked_at>CAST(EXTRACT(EPOCH FROM now()) AS BIGINT)-2592000;
+CREATE INDEX availability_season_reveal_next ON availability_season_reveal(next_at) WHERE next_at>0;`)
 }
 
 // RevealTitleSeason resolves a show, season, or episode key to its regular
@@ -114,7 +130,7 @@ func (s *Service) startSeasonReveal(ctx context.Context, seasonKey core.RatingKe
 
 	if !async {
 		defer finish()
-		s.runRevealSeason(ctx, seasonKey)
+		s.runRevealSeason(ctx, seasonKey, revealViewer)
 		return
 	}
 
@@ -130,17 +146,35 @@ func (s *Service) startSeasonReveal(ctx context.Context, seasonKey core.RatingKe
 	go func() {
 		defer s.bg.Done()
 		defer finish()
-		s.runRevealSeason(ctx, seasonKey)
+		s.runRevealSeason(ctx, seasonKey, revealViewer)
 	}()
 }
 
-func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey) {
+// revealMode says who started a season reveal.
+type revealMode int
+
+const (
+	// revealViewer: a viewer opened or played the season. It reuses cached
+	// search answers only, and marks the season followed.
+	revealViewer revealMode = iota
+	// revealFollowUp: a followed season's scheduled look after an episode
+	// aired (season_revisit.go). Its season search goes out live within the
+	// background allowance, and only when an aired episode is still hidden.
+	revealFollowUp
+)
+
+func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey, mode revealMode) {
 	if ctx.Err() != nil {
 		return
 	}
 	now := s.now()
 	episodes, err := s.seasonEpisodes(ctx, seasonKey)
-	if err != nil || len(episodes) == 0 {
+	if err != nil {
+		return
+	}
+	follow := seasonFollowUp{season: seasonKey, mode: mode, at: now, searchFrom: now}
+	defer func() { s.scheduleSeasonFollowUp(ctx, &follow) }()
+	if len(episodes) == 0 {
 		return
 	}
 	playable := s.playableEpisodeReleases(ctx, episodes)
@@ -170,7 +204,13 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey)
 		// lookup: feeds can miss it when their daily page allowance runs out.
 		if !found[ep.Key] && (!released || waitingForBroadcast || airedHidden(ep, now, input)) {
 			unreleased = append(unreleased, ep)
+			follow.wait(ep, input)
 		}
+	}
+	if mode == revealFollowUp && !follow.airedWaiting() {
+		// Only an aired episode the feeds have not shown is worth a live
+		// search. A future one is looked for once it airs.
+		return
 	}
 	if releasedCount == 0 || len(unreleased) == 0 {
 		if releasedCount > 0 && len(unreleased) == 0 {
@@ -182,7 +222,9 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey)
 		}
 		return
 	}
-	if !s.claimSeasonRevealSlot(ctx, seasonKey, now) {
+	claimed, retry := s.claimSeasonRevealSlot(ctx, seasonKey, now)
+	follow.searchFrom = retry
+	if !claimed {
 		return
 	}
 
@@ -256,6 +298,14 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey)
 		),
 	)
 	sctx := rctx
+	seasonCtx := func(ctx context.Context) context.Context { return ctx }
+	if mode == revealFollowUp {
+		// One live season search, admitted request by request through each
+		// indexer's daily background allowance after its reserved head polls.
+		seasonCtx = func(ctx context.Context) context.Context {
+			return core.WithoutOnDemandStreams(core.WithAdmittedBackgroundSearch(s.budgetContext(ctx, titleSearch)))
+		}
+	}
 	if len(cfg.IndexerIDs) > 0 && s.d.Feeds != nil {
 		sources := s.feedSources()
 		if len(sources) > 0 {
@@ -267,6 +317,8 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey)
 			}
 			if len(skip) > 0 {
 				sctx = core.WithIndexerSkip(rctx, skip)
+				base := seasonCtx
+				seasonCtx = func(ctx context.Context) context.Context { return core.WithIndexerSkip(base(ctx), skip) }
 			}
 		}
 	}
@@ -278,6 +330,9 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey)
 	observations := s.storedObservationStates(ctx, candidatesByKey)
 	season := core.Title{Key: seasonKey, ShowKey: showKey, Title: req.Title}
 	searchCtx, searchOp := s.startSpending(sctx, "search", "")
+	if mode == revealFollowUp {
+		searchCtx, searchOp = s.startSpending(seasonCtx(ctx), "search", "")
+	}
 	qctx, cancel := context.WithTimeout(searchCtx, seasonRevealTimeout)
 	releases, err := s.d.Search(qctx, req)
 	cancel()
@@ -500,6 +555,9 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey)
 			_ = s.openGate(ctx, gp, item.ep.Key, item.src.ID, revealTS)
 		}
 	}
+	for _, item := range revealed {
+		follow.found(item.ep.Key)
+	}
 	s.clearVisibility()
 }
 
@@ -641,10 +699,15 @@ func (s *Service) cachedTorrentsForReveal(ctx context.Context, title core.Title,
 	return out, verified, files
 }
 
-func (s *Service) claimSeasonRevealSlot(ctx context.Context, seasonKey core.RatingKey, now time.Time) bool {
+// claimSeasonRevealSlot takes a season search within the season's cooldown
+// and the server-wide hourly cap. retry is the earliest the next search of
+// this season may start: after this one when claimed, otherwise when the
+// cooldown or the hourly cap frees up.
+func (s *Service) claimSeasonRevealSlot(ctx context.Context, seasonKey core.RatingKey, now time.Time) (claimed bool, retry time.Time) {
 	nowTS := now.Unix()
 	cooldownCutoff := now.Add(-seasonRevealCooldown).Unix()
 	hourCutoff := now.Add(-time.Hour).Unix()
+	later := now.Add(seasonRevealCooldown)
 
 	if s.hasSeasonRevealTable {
 		var checkedAt int64
@@ -653,20 +716,21 @@ func (s *Service) claimSeasonRevealSlot(ctx context.Context, seasonKey core.Rati
 			s.revealMu.Lock()
 			s.revealChecked[seasonKey] = time.Unix(checkedAt, 0)
 			s.revealMu.Unlock()
-			return false
+			return false, time.Unix(checkedAt, 0).Add(seasonRevealCooldown)
 		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return false
+			return false, later
 		}
 		var recentRuns int
-		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM availability_season_reveal WHERE checked_at>?`, hourCutoff).Scan(&recentRuns); err == nil && recentRuns >= seasonRevealHourlyMax {
-			return false
+		var oldest sql.NullInt64
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*),MIN(checked_at) FROM availability_season_reveal WHERE checked_at>?`, hourCutoff).Scan(&recentRuns, &oldest); err == nil && recentRuns >= seasonRevealHourlyMax {
+			return false, time.Unix(oldest.Int64, 0).Add(time.Hour)
 		}
 	}
 
 	s.revealMu.Lock()
 	if last := s.revealChecked[seasonKey]; !last.IsZero() && now.Sub(last) < seasonRevealCooldown {
 		s.revealMu.Unlock()
-		return false
+		return false, last.Add(seasonRevealCooldown)
 	}
 	hourAgo := now.Add(-time.Hour)
 	kept := s.revealRuns[:0]
@@ -677,8 +741,9 @@ func (s *Service) claimSeasonRevealSlot(ctx context.Context, seasonKey core.Rati
 	}
 	s.revealRuns = kept
 	if len(s.revealRuns) >= seasonRevealHourlyMax {
+		free := s.revealRuns[0].Add(time.Hour)
 		s.revealMu.Unlock()
-		return false
+		return false, free
 	}
 	s.revealChecked[seasonKey] = now
 	s.revealRuns = append(s.revealRuns, now)
@@ -687,7 +752,7 @@ func (s *Service) claimSeasonRevealSlot(ctx context.Context, seasonKey core.Rati
 	if s.hasSeasonRevealTable {
 		_, _ = s.db.ExecContext(ctx, `INSERT INTO availability_season_reveal(season_key,checked_at) VALUES(?,?) ON CONFLICT(season_key) DO UPDATE SET checked_at=excluded.checked_at`, int64(seasonKey), nowTS)
 	}
-	return true
+	return true, later
 }
 
 func (s *Service) seasonEpisodes(ctx context.Context, seasonKey core.RatingKey) ([]core.Title, error) {
@@ -734,10 +799,4 @@ func (s *Service) latestStartedSeason(ctx context.Context, showKey core.RatingKe
 		}
 	}
 	return 0
-}
-
-// airedHidden reports an episode that has aired but that the playable gate
-// still hides because no release has been verified for it.
-func airedHidden(ep core.Title, now time.Time, input discoverySnapshot) bool {
-	return ep.Season > 0 && ep.Episode > 0 && ep.IsReleased(now) && input.needsEvidence(ep)
 }

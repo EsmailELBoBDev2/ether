@@ -11,9 +11,13 @@ import (
 func init() {
 	const embyDevices = "emby_session_device_ids"
 	store.RegisterAfter(embyDevices, "sessions", "frontend_compact_ids")
-	store.Register(embyDevices, 1, compactids.SeedSQL("emby", "device", `
-SELECT device_id AS ref FROM plex_sessions WHERE device_id IS NOT NULL
-UNION ALL SELECT device_id AS ref FROM sessions_devices`))
+	// Seeding reads every session and device, so it runs after the server
+	// listens. A device not reached yet reports no InternalDeviceId.
+	store.Register(embyDevices, 1, compactids.SeedPending("emby", "device", embyDevices+"_backfill"))
+	compactids.RegisterSeedBackfill(embyDevices+"_backfill", embyDevices, 1, "emby", "device", []compactids.SeedSource{
+		{Table: "plex_sessions", Order: "id", Ref: "r.device_id", Where: "r.device_id IS NOT NULL"},
+		{Table: "sessions_devices", Order: "viewer_id,protocol,device_id", Ref: "r.device_id", Where: "1=1"},
+	})
 
 	store.RegisterAfter("sessions", "plex") // Historical migration identity.
 	store.RegisterAfter("plex_playqueue_client", "plex")

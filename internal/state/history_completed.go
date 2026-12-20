@@ -89,6 +89,12 @@ func (s *State) CompletedCounts(ctx context.Context, userID int64, from, to time
 		return 0, 0, nil
 	}
 	year := from.Year()
+	if ready, err := store.Applied(ctx, s.db, completedYearBackfill, 1); err != nil {
+		return 0, 0, err
+	} else if !ready {
+		err = s.db.QueryRowContext(ctx, completedCountsQuery, userID, from.UnixNano(), to.UnixNano()).Scan(&movies, &shows)
+		return movies, shows, err
+	}
 	if from.Equal(time.Date(year, 1, 1, 0, 0, 0, 0, from.Location())) && to.Equal(from.AddDate(1, 0, 0)) {
 		utc := time.Date(year, 1, 1, 0, 0, 0, 0, time.UTC)
 		utcEnd := utc.AddDate(1, 0, 0)

@@ -1812,7 +1812,8 @@ func (m *Manager) CheckHealth(ctx context.Context, id string) (Health, error) {
 	// A healthy plugin is checked every minute; rewriting the same health
 	// each time is an idle write. Only a change, or a last good check
 	// grown older than healthOKRefresh, is stored.
-	if sameHealth(stored, h) && !stored.LastOK.IsZero() && h.LastOK.Sub(stored.LastOK) < healthOKRefresh {
+	if sameHealth(stored, h) && (h.LastOK.Equal(stored.LastOK) ||
+		(!stored.LastOK.IsZero() && h.LastOK.Sub(stored.LastOK) < healthOKRefresh)) {
 		return stored, nil
 	}
 	if err := m.store.putHealth(ctx, id, h); err != nil {

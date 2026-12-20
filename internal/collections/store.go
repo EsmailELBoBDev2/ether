@@ -413,7 +413,14 @@ func (s *Service) readRowsByIDs(ctx context.Context, ids []int64, skipUnreadable
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+specCols+` FROM collections_specs WHERE id IN (`+source+`)`, encoded)
+	query := `SELECT ` + specCols + ` FROM collections_specs WHERE id IN (` + source + `)`
+	if store.DialectOf(s.db) == store.Postgres {
+		// PostgreSQL cannot see the set's size and hashes the whole table
+		// against it. Probe each requested ID through the primary key.
+		query = `SELECT spec.* FROM (` + source + `) AS requested(id)
+			CROSS JOIN LATERAL (SELECT ` + specCols + ` FROM collections_specs WHERE id=requested.id OFFSET 0) AS spec`
+	}
+	rows, err := s.db.QueryContext(ctx, query, encoded)
 	if err != nil {
 		return nil, err
 	}

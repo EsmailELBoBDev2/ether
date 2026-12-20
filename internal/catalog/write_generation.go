@@ -22,6 +22,20 @@ type catalogueWriteGeneration struct {
 	connected  atomic.Pointer[func() bool]
 	revisionMu sync.Mutex
 	revision   int64
+	// folds wakes the library tally fold (foldLibraryTalliesLoop).
+	folds chan struct{}
+}
+
+// Add moves the stamp after a catalogue write, here or, through the bus,
+// on another node, and wakes the library tally fold: every write a reader
+// must see moves it, and the tallies' deltas come from such writes.
+func (g *catalogueWriteGeneration) Add(delta uint64) uint64 {
+	n := g.Uint64.Add(delta)
+	select {
+	case g.folds <- struct{}{}:
+	default:
+	}
+	return n
 }
 
 func (g *catalogueWriteGeneration) following() bool {

@@ -158,7 +158,7 @@ func TestFranchiseTallyTriggersRebuildCursorAndFilters(t *testing.T) {
 	exec(`DELETE FROM catalog_franchises`)
 	exec(`DELETE FROM catalog_franchise_counts`)
 	exec(`DELETE FROM catalog_franchise_counts_delta`)
-	if err := RebuildLibraryCounts(ctx, db); err != nil {
+	if err := RebuildLibraryCounts(ctx, db, c.now()); err != nil {
 		t.Fatal(err)
 	}
 	if tot, err := c.FranchiseTotal(ctx); err != nil || tot != 2 {

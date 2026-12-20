@@ -24,7 +24,7 @@ import (
 // so they cannot hash: a new vocabulary row, written by this binary or an
 // older one, is appended to catalog_facet_id_queue, and the catalogue's fold
 // loop gives it its identifier (nameQueuedFacets). A lookup that misses also
-// hashes the queue, the last few seconds' new values, so it is exact
+// hashes the queue, the values written since the last fold, so it is exact
 // straight after an ingest. A whole vocabulary (the migration, a restore, a
 // bulk fixture) is named in identifier order, so the index is appended to
 // rather than written at random.
@@ -175,8 +175,8 @@ func (c *Catalog) nameQueuedFacets(ctx context.Context) (int, error) {
 // index pages, and a fixed 500 held the writer for seconds on a small host
 // (#804).
 func (c *Catalog) nameQueueBatch(ctx context.Context, limit int) (named int, err error) {
-	// Read before write: the loop looks every 10 s, and an empty queue
-	// must not take the writer.
+	// Read before write: a write that queued nothing here still wakes
+	// the loop, and an empty queue must not take the writer.
 	var queued bool
 	if err := c.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_facet_id_queue)`).Scan(&queued); err != nil || !queued {
 		return 0, err

@@ -295,17 +295,22 @@ type Catalog struct {
 	searchVis                *libraryfilter.Filter // rules scoped everywhere: explicit search
 	pgSearchReady            atomic.Bool
 	personRankReady          atomic.Bool
-	db                       *sql.DB
-	metadataReadDB           *sql.DB
-	catalogueReadDB          *sql.DB
-	remote                   atomic.Pointer[tmdbRef]
-	configUpdateMu           sync.Mutex // serializes transitions without blocking config readers
-	cfgMu                    sync.RWMutex
-	cfg                      config.Catalog
-	libPolicies              LibraryPolicies
-	cfgVersion               *configVersion
-	log                      *slog.Logger
-	clock                    atomic.Value // func() time.Time
+	// Release staging of the library tallies (tally_pending.go).
+	tallyPendingLiveDone  atomic.Bool
+	tallyPendingReadyDone atomic.Bool
+	tallyPendingHealth    atomic.Pointer[func(string)]
+	tallyPendingProblem   atomic.Pointer[string]
+	db                    *sql.DB
+	metadataReadDB        *sql.DB
+	catalogueReadDB       *sql.DB
+	remote                atomic.Pointer[tmdbRef]
+	configUpdateMu        sync.Mutex // serializes transitions without blocking config readers
+	cfgMu                 sync.RWMutex
+	cfg                   config.Catalog
+	libPolicies           LibraryPolicies
+	cfgVersion            *configVersion
+	log                   *slog.Logger
+	clock                 atomic.Value // func() time.Time
 
 	staleAfter time.Duration
 	listTTL    time.Duration
@@ -385,9 +390,14 @@ type Catalog struct {
 	abortedWrites atomic.Int64
 	// writeRuns are the catalogue write runs in flight; a write that was
 	// aborted waits for the ones it overlapped before it runs again.
-	writeRuns           catalogWriteRuns
-	evidenceGen         atomic.Uint64
-	plannerStatsWake    chan struct{}
+	writeRuns        catalogWriteRuns
+	evidenceGen      atomic.Uint64
+	plannerStatsWake chan struct{}
+	// tallyFoldRuns counts the tally fold's write passes, and
+	// tallyFoldPassed, when a test sets it, runs after every pass of the
+	// fold loop.
+	tallyFoldRuns       atomic.Int64
+	tallyFoldPassed     func()
 	plannerStatsRows    atomic.Uint64
 	sortTitleDemand     chan struct{}
 	sortTitleDemandOnce sync.Once
@@ -715,6 +725,7 @@ func New(db *sql.DB, client TMDB, cfg config.Catalog, log *slog.Logger, opts ...
 		stale = 24 * time.Hour
 	}
 	c := &Catalog{db: db, cfg: cfg, cfgVersion: &configVersion{}, log: log, plannerStatsWake: make(chan struct{}, 1), sortTitleDemand: make(chan struct{}),
+		writeGen:   catalogueWriteGeneration{folds: make(chan struct{}, 1)},
 		staleAfter: stale, listTTL: 15 * time.Minute, yearGap: 100 * time.Millisecond, yearAhead: make(chan core.RatingKey, 256),
 		genres: map[string]map[int]string{}, listCache: map[string]listEntry{},
 		titleCache: map[core.RatingKey]cachedStoredTitle{}, countCache: map[string]cachedCount{},

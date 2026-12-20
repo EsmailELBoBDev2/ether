@@ -1288,7 +1288,7 @@ func perfGatePostgres(t *testing.T, ctx context.Context, dir, name, rawURL strin
 		q.Set("search_path", schema)
 	}
 	u.RawQuery = q.Encode()
-	if err := clusterconfig.Init(ctx, clusterconfig.InitOptions{DataDir: dir, DatabaseURL: u.String()}); err != nil {
+	if err := clusterconfig.Init(store.WithRestoreNow(ctx, perfGateNow()), clusterconfig.InitOptions{DataDir: dir, DatabaseURL: u.String()}); err != nil {
 		t.Fatal(err)
 	}
 	ready = true

@@ -27,6 +27,16 @@ func (c *Catalog) jumpCorrectionInputs(shape tallyShape, f core.Filter) (string,
 		args = append(args, tallyOnlyBudget+1)
 	}
 	cutoff := c.now().Add(-time.Hour).Unix()
+	if shape.staged {
+		// The release cut (tally_pending.go): the pending rows due by now
+		// and the settled titles released within the hour.
+		arms, armArgs := c.pendingArms(shape.types, c.config().ShowUpcomingMovies)
+		for _, arm := range arms {
+			n := strings.Count(arm, "?")
+			add(arm, armArgs[:n]...)
+			armArgs = armArgs[n:]
+		}
+	}
 	for _, typ := range shape.types {
 		gate, hidden := f.MovieGateCutoff, f.HiddenMovieSeq
 		if typ == string(core.TypeShow) {
@@ -36,7 +46,14 @@ func (c *Catalog) jumpCorrectionInputs(shape tallyShape, f core.Filter) (string,
 		if f.GatePolicy != "" && gate != 0 {
 			from = min(from, gate)
 		}
-		add(`SELECT key FROM catalog_titles`+c.indexedBy("catalog_plex_shelf_order")+` WHERE type=? AND released_ts>? ORDER BY released_ts DESC,key`, typ, from)
+		if shape.staged {
+			if from < cutoff {
+				// The gate's evidence window up to the hour pendingArms reads.
+				add(`SELECT key FROM catalog_titles`+c.indexedBy("catalog_plex_shelf_order")+` WHERE type=? AND released_ts>? AND released_ts<=? ORDER BY released_ts DESC,key`, typ, from, cutoff)
+			}
+		} else {
+			add(`SELECT key FROM catalog_titles`+c.indexedBy("catalog_plex_shelf_order")+` WHERE type=? AND released_ts>? ORDER BY released_ts DESC,key`, typ, from)
+		}
 		if hidden != 0 {
 			add(`SELECT rating_key AS key FROM availability_hidden`+c.indexedBy("availability_hidden_toseq")+` WHERE kind=? AND to_seq>? ORDER BY to_seq,rating_key`, typ, hidden)
 		}

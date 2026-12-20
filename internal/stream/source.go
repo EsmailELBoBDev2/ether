@@ -53,6 +53,10 @@ type cursor struct {
 	consumed int64 // sequential bytes this reader has read
 	playNext int64 // playback read-ahead covered up to here
 
+	// tally is the playback session whose reads last moved this cursor; its
+	// read-ahead fetches are counted for that session (session_tally.go).
+	tally atomic.Pointer[sessionTally]
+
 	// Of consumed, bytes whose reads completed, each counted once; spans are
 	// those reads, sorted and disjoint.
 	delivered   int64
@@ -104,7 +108,8 @@ type source struct {
 	playWake        chan struct{}      // coalesced wakeups of the playback read-ahead loop
 	playRunning     bool               // protected by mu
 
-	meter      deliveryMeter // network delivery for this source (delivery.go)
+	meter      deliveryMeter  // network delivery for this source (delivery.go)
+	sessions   sessionTallies // per playback session: bytes served and fetched (session_tally.go)
 	throughput playbackThroughput
 }
 
@@ -385,6 +390,11 @@ func (s *source) readAtOpts(parent context.Context, p []byte, off int64, ahead b
 	defer stop()
 	defer cancel()
 	fo := s.fo
+	tally := s.sessions.of(core.PlaybackReadFrom(parent).PlayID)
+	fo.tally = tally
+	if cur != nil && tally != nil {
+		cur.tally.Store(tally)
+	}
 	if cur != nil && prio == core.PriorityLive && core.UsenetPlaybackDemandFrom(parent).Report != nil {
 		s.observeThroughputRead(parent, cur, afterJump)
 		fo.throughputCursor = cur
@@ -396,6 +406,7 @@ func (s *source) readAtOpts(parent context.Context, p []byte, off int64, ahead b
 		fo.windowRead = windowRead{source: s, cursor: cur, ctx: ctx, offset: off}
 	}
 	n, err := s.read(ctx, want, off, prio, fo)
+	tally.addServed(n)
 	if err != nil {
 		if errors.Is(err, context.Canceled) && s.ctx.Err() != nil {
 			err = ErrClosed
@@ -1062,6 +1073,9 @@ func (s *source) scheduleCursor(from, to int64, c *cursor) int64 {
 					return s.repairNeeded(c, inner, innerEnd)
 				}
 				fo.throughputCursor = c
+				if c != nil {
+					fo.tally = c.tally.Load()
+				}
 				fo.onMissing = func() bool {
 					return s.reportReadAheadGap(s.ctx, c, inner, innerEnd)
 				}
@@ -1134,6 +1148,7 @@ func (e *Engine) prefetchRange(ctx context.Context, rel *release, p *plan, relea
 type rangeOpts struct {
 	parallel int            // concurrent fetches
 	meter    *deliveryMeter // when set, accounts the fetches to a playing source
+	tally    *sessionTally  // when set, the playback session the fetches are for
 	// drain: a fetch canceled while it runs is waited out, its cache write
 	// included, before prefetchRangeN returns, so canceled work stays inside
 	// the caller's own limit (the playback read-ahead's slots).
@@ -1160,7 +1175,7 @@ func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, rele
 		return nil
 	}
 	length = end - offset
-	fo := fetchOpts{cacheID: releaseID, noHot: e.cache != nil && releaseID != "", meter: o.meter, drain: o.drain}
+	fo := fetchOpts{cacheID: releaseID, noHot: e.cache != nil && releaseID != "", meter: o.meter, tally: o.tally, drain: o.drain}
 	if err := p.ensure(ctx, verifier{e: e, prio: core.PriorityPrefetch, fo: fo}, volsOf(p.fetchPieces(offset, length))); err != nil {
 		return err
 	}

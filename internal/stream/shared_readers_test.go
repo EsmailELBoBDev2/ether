@@ -115,4 +115,52 @@ func TestStaggeredViewersOfOnePostingFetchEachArticleOnce(t *testing.T) {
 	if got := f.totalCalls() - afterA; got != 0 {
 		t.Fatalf("viewer B fetched %d articles viewer A had already cached", got)
 	}
+
+	// What the dashboard reports per viewer: A's bytes came from the
+	// providers, all of B's from the cache.
+	served, fetched := a.(core.SessionSourceReporter).SessionSourceBytes("fire-tv")
+	if served != int64(len(episode)) || fetched == 0 {
+		t.Fatalf("viewer A: served %d, fetched %d; want %d served, fetched from providers", served, fetched, len(episode))
+	}
+	served, fetched = b.(core.SessionSourceReporter).SessionSourceBytes("roku")
+	if served != int64(len(episode)) || fetched != 0 {
+		t.Fatalf("viewer B: served %d, fetched %d; want %d served, none fetched", served, fetched, len(episode))
+	}
+}
+
+// The same listing played by two sessions shares one source (playback opens
+// it once per release and NZB). The second viewer, behind the first, reads
+// the first one's articles from the cache, and each session's counts are its
+// own.
+func TestStaggeredSessionsOfOneSourceFetchEachArticleOnce(t *testing.T) {
+	f := newFakeFetcher()
+	episode := mkvBytes(21, 6<<20)
+	doc := post(t, f, 256<<10, postFile{name: "Show.S01E02.1080p.mkv", data: episode})
+	cache, err := segcache.Open(t.TempDir(), 1<<30, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cache.Close() })
+	e := newTestEngine(t, f, cache, Options{HotBufferBytes: 1 << 20})
+	src := openSource(t, e, "release", doc)
+
+	if got := readRanges(t, playbackContext(t, "direct-play"), src, 1<<20); !bytes.Equal(got, episode) {
+		t.Fatal("first viewer got the wrong bytes")
+	}
+	waitPersisted(e)
+	afterFirst := f.totalCalls()
+	if got := readRanges(t, playbackContext(t, "remux"), src, 32<<10); !bytes.Equal(got, episode) {
+		t.Fatal("second viewer got the wrong bytes")
+	}
+	waitPersisted(e)
+	if got, want := f.totalCalls(), len(f.articles); afterFirst != want || got != want {
+		t.Fatalf("providers were asked for %d articles (%d by the first viewer), want %d", got, afterFirst, want)
+	}
+	reporter := src.(core.SessionSourceReporter)
+	if served, fetched := reporter.SessionSourceBytes("direct-play"); served != int64(len(episode)) || fetched == 0 {
+		t.Fatalf("first viewer: served %d, fetched %d", served, fetched)
+	}
+	if served, fetched := reporter.SessionSourceBytes("remux"); served != int64(len(episode)) || fetched != 0 {
+		t.Fatalf("second viewer: served %d, fetched %d; want every byte from the cache", served, fetched)
+	}
 }

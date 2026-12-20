@@ -122,6 +122,7 @@ type fetchOpts struct {
 	onMissing        func() bool           // speculative caller found a gap, before repair
 	cacheID          string                // release ID for the disk cache; "" = don't use it
 	meter            *deliveryMeter        // the source this fetch delivers for; nil = none
+	tally            *sessionTally         // the playback session this fetch is for; nil = none
 	afterJump        bool                  // let a forward jump bypass the stream wait on a raised flight
 	opening          *openingArticle       // bounded descriptor-prefix read of this exact article
 	prefix           *articlePrefix        // a live flight this fetch starts publishes its decoded prefix here
@@ -1070,6 +1071,9 @@ func (e *Engine) bodyPart(ctx context.Context, pf *postedFile, i int, id string,
 		err = pf.validateArticleIdentity(i, data, part)
 	}
 	fo.meter.end(started, len(data), err == nil, prio)
+	if err == nil {
+		fo.tally.addFetched(len(data))
+	}
 	e.noteBodyOutcome(id, err, ctx)
 	if err == nil {
 		e.repairRate.add(int64(len(data)))

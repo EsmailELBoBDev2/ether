@@ -379,6 +379,9 @@ type artworkMetadataJob struct {
 	key     string
 	request frontend.ArtworkRequest
 	image   frontend.Image
+	// evidence carries the viewer's visibility evidence, read once for the
+	// whole batch the job arrived in (warmMetadataVisibility); nil reads its own.
+	evidence context.Context
 }
 
 // result is published before done closes and is immutable afterwards.
@@ -658,7 +661,7 @@ func (q *MetadataQueue) run(ready <-chan artworkMetadataJob, writes chan<- artwo
 		case <-q.ctx.Done():
 			return
 		case job := <-ready:
-			ctx, cancel := context.WithTimeout(q.ctx, 30*time.Second)
+			ctx, cancel := q.jobContext(job)
 			result := q.compute(ctx, job)
 			cancel()
 			if !result.write {
@@ -685,6 +688,20 @@ func (q *MetadataQueue) run(ready <-chan artworkMetadataJob, writes chan<- artwo
 			case writes <- result:
 			}
 		}
+	}
+}
+
+// jobContext bounds one job. A job carrying its batch's visibility evidence
+// keeps those values and the queue's cancellation, not the batch's deadline.
+func (q *MetadataQueue) jobContext(job artworkMetadataJob) (context.Context, context.CancelFunc) {
+	if job.evidence == nil {
+		return context.WithTimeout(q.ctx, 30*time.Second)
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(job.evidence), 30*time.Second)
+	stop := context.AfterFunc(q.ctx, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
 	}
 }
 

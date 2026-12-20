@@ -435,7 +435,7 @@ func (a Source) entriesForPageViewer(ctx context.Context, req frontend.ArtworkRe
 		if frontend.CalendarArtwork(ctx) || pageViewer != nil && s.PrepareTitlePolicy != nil {
 			allowed = frontend.ScheduledTitleAllowed(ctx, s.Visibility.Policy, req.Viewer, title)
 		} else {
-			allowed = experience.TitleAllowed(s.Visibility.Policy, req.Viewer, title)
+			allowed = frontend.TitleAllowedContext(ctx, s.Visibility.Policy, req.Viewer, title)
 		}
 		if allowed {
 			if pageViewer == nil {

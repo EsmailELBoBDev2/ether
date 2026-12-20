@@ -37,6 +37,8 @@ func (q *MetadataQueue) prepareJobs(ready chan<- artworkMetadataJob) {
 				ctx, cancel := context.WithTimeout(q.ctx, 2*time.Second)
 				source.warmMetadataVisibility(ctx, q.active, jobs)
 				cancel()
+				// The jobs keep the evidence their batch read; the batch's
+				// deadline does not travel with it (jobContext).
 			}
 			for _, job := range jobs {
 				select {
@@ -67,11 +69,12 @@ func (q *MetadataQueue) collectVisibilityBatch(jobs []artworkMetadataJob) []artw
 	return jobs
 }
 
+// warmMetadataVisibility reads each viewer's visibility evidence for the
+// batch's titles once and gives it to the viewer's jobs, so hashing an image
+// re-checks its title against the batch instead of reading per title.
 func (a Source) warmMetadataVisibility(ctx context.Context, active func(context.Context, int64) (*core.User, error), jobs []artworkMetadataJob) {
 	vis := a.Visibility
-	// The standard artwork source uses section checks. Custom title scopes
-	// can put different evidence filters in the context for individual titles.
-	if a.Catalog == nil || active == nil || vis.FilterAvailable == nil || vis.TitleScope != nil {
+	if a.Catalog == nil || active == nil {
 		return
 	}
 	keysByViewer := make(map[int64]map[core.RatingKey]struct{})
@@ -90,6 +93,14 @@ func (a Source) warmMetadataVisibility(ctx context.Context, active func(context.
 			keys[req.Item] = struct{}{}
 		}
 	}
+	evidence := make(map[int64]context.Context, len(keysByViewer))
+	defer func() {
+		for i := range jobs {
+			if req := jobs[i].request; req.Viewer != nil {
+				jobs[i].evidence = evidence[req.Viewer.ID]
+			}
+		}
+	}()
 	for id, keys := range keysByViewer {
 		if len(keys) < 2 || ctx.Err() != nil {
 			continue
@@ -105,10 +116,25 @@ func (a Source) warmMetadataVisibility(ctx context.Context, active func(context.
 			}
 		}
 		viewerCtx := core.WithCatalogViewer(ctx, viewer)
-		titles := make([]core.Title, 0, len(keys))
+		candidates := make([]core.Title, 0, len(keys))
 		for key := range keys {
 			title, err := a.title(ctx, key)
-			if err == nil && title != nil && title.Key == key && title.IsReleased(a.now()) && vis.TitleAllowedContext(viewerCtx, viewer, title) {
+			if err == nil && title != nil && title.Key == key {
+				candidates = append(candidates, *title)
+			}
+		}
+		viewerCtx = vis.PrepareTitles(viewerCtx, viewer, candidates)
+		if ctx.Err() == nil {
+			evidence[id] = viewerCtx
+		}
+		// The standard artwork source uses section checks. Custom title scopes
+		// can put different evidence filters in the context for individual titles.
+		if vis.FilterAvailable == nil || vis.TitleScope != nil {
+			continue
+		}
+		titles := make([]core.Title, 0, len(candidates))
+		for i := range candidates {
+			if title := &candidates[i]; title.IsReleased(a.now()) && vis.TitleAllowedContext(viewerCtx, viewer, title) {
 				titles = append(titles, *title)
 			}
 		}

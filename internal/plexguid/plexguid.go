@@ -274,8 +274,8 @@ func resolvableKey(k core.RatingKey) bool {
 // identityVerified is the condition under which a stored mapping may be
 // served. A mapping written under this rule carries an identity record for the
 // same guid. A mapping stored before identity records existed (a legacy row)
-// has no record and keeps serving while repairMappings re-verifies it; once a
-// record exists it must match, so a re-verification that disproves the guid
+// has no record; the read paths withhold it (withheldLegacy) until a use of
+// the title re-verifies it. Once a record exists it must match, so a re-verification that disproves the guid
 // withholds it. Every mapping must still be verified.
 const identityVerified = `(NOT EXISTS (SELECT 1 FROM plexguid_verified v WHERE v.rating_key=m.rating_key LIMIT 1 OFFSET 0) OR EXISTS (SELECT 1 FROM plexguid_verified v WHERE v.rating_key=m.rating_key AND v.guid=m.guid LIMIT 1 OFFSET 0)) AND (NOT EXISTS (SELECT 1 FROM plexguid_identity i WHERE i.rating_key=m.rating_key LIMIT 1 OFFSET 0) OR EXISTS (SELECT 1 FROM plexguid_identity i WHERE i.rating_key=m.rating_key AND i.guid=m.guid LIMIT 1 OFFSET 0))`
 

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -848,7 +849,8 @@ func (s *Service) runPinWorker() {
 		case ref := <-s.pinCh:
 			// PG followers share the writable database with the leader.
 			// Avoid a persistent cache there: another node can recreate a ref.
-			ctx, cancel := context.WithTimeout(s.bgCtx, 5*time.Second)
+			// A viewer opening the item queued the pin.
+			ctx, cancel := context.WithTimeout(perftrace.WithOrigin(s.bgCtx, "plugin item pins"), 5*time.Second)
 			mu := s.kindLock(ref.Plugin(), ref.Kind())
 			mu.Lock()
 			var pinned int

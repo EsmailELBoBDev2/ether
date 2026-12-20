@@ -232,6 +232,40 @@ it("configures, pauses and resumes TheTVDB without discarding the key", async ()
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
+it("turns on TheTVDB with the built-in key without asking for one", async () => {
+  window.history.replaceState(null, "", "/?tvdbBundled=1");
+  try {
+    const { fake } = renderApp("/services");
+    // Off until the owner turns it on: a carried key never switches it on.
+    const setup = await screen.findByRole("button", { name: "Set up TheTVDB" });
+    expect(screen.getByRole("switch", { name: "TheTVDB enabled" })).not.toBeChecked();
+    expect(screen.queryByText(/Please consider adding missing information/)).toBeNull();
+    await waitFor(() => expect(setup).toBeEnabled());
+    fireEvent.click(setup);
+    expect(await screen.findByRole("link", { name: "Manage TheTVDB" })).toBeVisible();
+    // TheTVDB's attribution appears with the source, beside TMDB's.
+    expect(screen.getByRole("link", { name: "TheTVDB" })).toHaveAttribute(
+      "href",
+      "https://thetvdb.com/subscribe",
+    );
+    expect(screen.getByRole("link", { name: "TMDB" })).toHaveAttribute(
+      "href",
+      "https://www.themoviedb.org",
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(calls(fake, "PUT", "/config/catalog").at(-1)?.body).toEqual({
+      tvdbDisabled: false,
+      tvdbBuiltIn: true,
+    });
+    expect(fake.state.config.catalog.tvdbKey).toBe("");
+    fireEvent.click(screen.getByRole("link", { name: "Manage TheTVDB" }));
+    expect(await screen.findByText("Ether includes a key. You can use your own.")).toBeVisible();
+    expect(screen.queryByText("Saving an empty key disconnects this source.")).toBeNull();
+  } finally {
+    window.history.replaceState(null, "", "/");
+  }
+});
+
 it("manages multiple Radarr instances inline, and hides the tab after the last is removed", async () => {
   const { fake } = renderApp("/services");
   fireEvent.click(await screen.findByRole("link", { name: "Manage Radarr" }));

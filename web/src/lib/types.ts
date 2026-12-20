@@ -619,6 +619,7 @@ export interface EtherConfig {
     tmdbDisabled?: boolean;
     tvdbKey: string;
     tvdbDisabled?: boolean;
+    tvdbBuiltIn?: boolean;
     language: string;
     region: string;
     minPopularity: number;

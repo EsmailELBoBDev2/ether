@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -89,14 +91,21 @@ func TestBuildRouteSweepPostgresStaging(t *testing.T) {
 // $ETHER_ROUTE_SWEEP_PG_STAGING set it loads, and consumes, the staging
 // libraries TestBuildRouteSweepPostgresStaging wrote; otherwise it generates
 // them first.
+//
+// The scales load one after the other. Each load first creates the whole
+// schema in one transaction, which holds about 6,900 locks until it commits:
+// within a stock server's lock table (max_locks_per_transaction 64 for some
+// 122 backends), as a user's server is, but not twice at once. CI keeps the
+// stock setting so the fixture proves a fresh install on it.
 func TestBuildRouteSweepPostgresFixtures(t *testing.T) {
 	if os.Getenv("ETHER_ROUTE_SWEEP_BUILD_PG_FIXTURES") != "1" {
 		t.Skip("requires disposable PostgreSQL fixture databases")
 	}
 	staging := os.Getenv(routeSweepPGStagingEnv)
-	for name, scale := range routeSweepPGScales() {
+	scales := routeSweepPGScales()
+	for _, name := range slices.Sorted(maps.Keys(scales)) {
+		scale := scales[name]
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
 			ctx := t.Context()
 			var dir string
 			if staging != "" {

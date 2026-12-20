@@ -499,7 +499,7 @@ func migratePostgresBatch(ctx context.Context, db *sql.DB, log *slog.Logger, gat
 	}
 	steps, chunked := splitPostgresChunkMigrations(pendingFor(ctx))
 	if len(chunked) > 0 {
-		if _, err := tx.ExecContext(ctx, createMigrationProgress); err != nil {
+		if err := ensurePostgresMigrationProgress(ctx, tx); err != nil {
 			return nil, false, err
 		}
 	}

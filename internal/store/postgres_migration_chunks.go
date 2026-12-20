@@ -21,6 +21,17 @@ func init() {
 	RegisterLocalTable(freshInstallMarker)
 }
 
+// Call with the migration lock held. Check the schema where CREATE would
+// put the table, since one later in search_path may belong to another install.
+func ensurePostgresMigrationProgress(ctx context.Context, tx *sql.Tx) error {
+	var exists bool
+	if err := tx.QueryRowContext(ctx, `SELECT to_regclass(quote_ident(current_schema())||'.schema_migration_progress') IS NOT NULL`).Scan(&exists); err != nil || exists {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, createMigrationProgress)
+	return err
+}
+
 // Chunked migrations and their dependents must run after the schema
 // transaction commits. The input is already in dependency order.
 func splitPostgresChunkMigrations(all []migration) (schema, chunked []migration) {

@@ -1158,6 +1158,15 @@ type OriginSource interface {
 	Origin() string
 }
 
+// SessionSourceReporter is implemented by a MediaSource that can tell, for one
+// playback session (PlaybackRead.PlayID), how many article bytes its reads
+// obtained, each article once however often it was re-read: fetched from
+// providers for the session, or from a cache (stored on disk earlier, another
+// listing's copy, or fetched for another viewer of the same file).
+type SessionSourceReporter interface {
+	SessionSourceBytes(playID string) (fetched, cached int64)
+}
+
 // MIMESource is implemented by a MediaSource that knows its declared media
 // MIME type (for example a plugin kind stream declaring audio/flac or
 // application/epub+zip).

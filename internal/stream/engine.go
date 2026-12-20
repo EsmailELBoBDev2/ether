@@ -55,7 +55,12 @@ type Options struct {
 	// DiscLayoutCacheDir persists expensive full RAR member listings used by
 	// disc navigation. Empty disables it.
 	DiscLayoutCacheDir string
-	Repair             config.Repair
+	// FileHomesDir keeps, across restarts, which cached releases hold each
+	// posted file, so another indexer's listing of a posting reads what was
+	// cached before the restart (file_homes_store.go). Empty keeps it in
+	// memory only.
+	FileHomesDir string
+	Repair       config.Repair
 	// HotBufferBytes bounds decoded segments kept in memory across all
 	// sources (default 256 MiB).
 	HotBufferBytes int64
@@ -177,6 +182,8 @@ type Stats struct {
 	CacheHits          int64 // segments served from the disk cache
 	Missing            int64 // articles missing on every provider
 	Coalesced          int64 // requests that joined an in-flight fetch
+	SharedHits         int64 // segments read from another listing's cached copy of the same posting
+	SharedJoins        int64 // requests that joined another listing's in-flight fetch of the same article
 	HotBytes           int64 // bytes currently in the hot buffer
 	OpenReleases       int   // release indexes held
 	ActiveSources      int64
@@ -192,6 +199,17 @@ type Stats struct {
 	Par2ProbesSaved int64
 	Par2Verified    int64
 	Par2Mismatches  int64
+}
+
+// releaseCachedFunc returns the cache's ReleaseCached (segcache has it), or
+// nil when the cache cannot tell.
+func releaseCachedFunc(cache core.SegmentCache) func(string) (bool, bool) {
+	if c, ok := cache.(interface {
+		ReleaseCached(string) (bool, bool)
+	}); ok {
+		return c.ReleaseCached
+	}
+	return nil
 }
 
 // hasCache is optionally implemented by a SegmentCache (segcache does) to
@@ -222,6 +240,7 @@ type Engine struct {
 	opts       Options
 	log        *slog.Logger
 	hot        *hotBuffer
+	homes      *fileHomes    // cache namespaces holding each posted file (shared_homes.go)
 	hedgeDelay time.Duration // bounded live wait on an existing speculative flight
 
 	// testHook, set only by tests, runs at the points named by hookPoint.
@@ -230,22 +249,29 @@ type Engine struct {
 	ctx    context.Context // cancelled by Close; parent of every fetch
 	cancel context.CancelFunc
 
-	mu           sync.Mutex
-	healthMu     sync.RWMutex
-	healthTrace  HealthTrace
-	releases     map[string]*list.Element // digest -> *release
-	relLRU       *list.List
-	flights      map[flightKey]*flight
-	persisting   map[persistKey]*persisting
-	cacheWriters map[string]int
-	persistBytes int64         // decoded bytes charged to active disk writes, guarded by mu
-	persistRoom  chan struct{} // closed when a writer releases its charge, guarded by mu
-	clearingDisk map[string]chan struct{}
-	wg           sync.WaitGroup // fetch and persistence work
-	memoryDone   chan struct{}  // lifetime of the cache trim loop
-	closed       bool
+	mu          sync.Mutex
+	healthMu    sync.RWMutex
+	healthTrace HealthTrace
+	releases    map[string]*list.Element // digest -> *release
+	relLRU      *list.List
+	flights     map[flightKey]*flight
+	// articleFlights indexes flights by article across listings
+	// (article_flights.go).
+	articleFlights map[articleRef][]articleFlight
+	persisting     map[persistKey]*persisting
+	cacheWriters   map[string]int
+	persistBytes   int64         // decoded bytes charged to active disk writes, guarded by mu
+	persistRoom    chan struct{} // closed when a writer releases its charge, guarded by mu
+	clearingDisk   map[string]chan struct{}
+	wg             sync.WaitGroup // fetch and persistence work
+	memoryDone     chan struct{}  // lifetime of the cache trim loop
+	closed         bool
 
 	fetches, fetchedBytes, hotHits, cacheHits, missing, coalesced, active atomic.Int64
+	// sharedHits counts cacheHits read from another listing of the same file.
+	sharedHits atomic.Int64
+	// sharedJoins counts fetches served by another listing's flight.
+	sharedJoins atomic.Int64
 
 	playAhead   atomic.Int64 // time.Duration of playback read-ahead; 0 = off
 	prefixOn    atomic.Bool  // Options.ArticlePrefix, changeable while running
@@ -341,6 +367,7 @@ func New(fetcher core.ArticleFetcher, cache core.SegmentCache, opts Options, log
 		opts:          opts,
 		log:           logger.With("component", "stream"),
 		hot:           newHotBuffer(opts.HotBufferBytes),
+		homes:         newFileHomes(opts.FileHomesDir, releaseCachedFunc(cache), logger.With("component", "stream")),
 		hedgeDelay:    liveHedgeDelay,
 		ctx:           ctx,
 		cancel:        cancel,
@@ -417,6 +444,7 @@ func (e *Engine) Close() error {
 	e.mu.Unlock()
 	e.cancel()
 	e.wg.Wait()
+	e.homes.close()
 	if e.memoryDone != nil {
 		<-e.memoryDone
 	}
@@ -446,6 +474,8 @@ func (e *Engine) Stats() Stats {
 		CacheHits:          e.cacheHits.Load(),
 		Missing:            e.missing.Load(),
 		Coalesced:          e.coalesced.Load(),
+		SharedHits:         e.sharedHits.Load(),
+		SharedJoins:        e.sharedJoins.Load(),
 		HotBytes:           e.hot.usage(),
 		OpenReleases:       n,
 		ActiveSources:      e.active.Load(),

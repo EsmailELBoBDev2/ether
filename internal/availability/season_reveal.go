@@ -47,6 +47,10 @@ CREATE INDEX availability_season_reveal_checked ON availability_season_reveal(ch
 	store.RegisterPostgresChunks("availability_season_reveal", 4, followSearchedSeasons)
 }
 
+// SeasonRevealsIdle covers both the initial title lookup and the cached
+// season check it can start. Scheduled follow-ups are separate work.
+func (s *Service) SeasonRevealsIdle() <-chan struct{} { return s.seasonRevealWork.Idle() }
+
 // RevealTitleSeason resolves a show, season, or episode key to its regular
 // season and looks for already-discovered evidence off the request path.
 func (s *Service) RevealTitleSeason(key core.RatingKey) {
@@ -64,9 +68,11 @@ func (s *Service) RevealTitleSeason(key core.RatingKey) {
 			return
 		}
 		s.bg.Add(1)
+		s.seasonRevealWork.Add()
 		s.visibilityMu.Unlock()
 		go func() {
 			defer s.bg.Done()
+			defer s.seasonRevealWork.Done()
 			var seasonKey core.RatingKey
 			if key.Kind() == core.KindShow {
 				seasonKey = s.latestStartedSeason(s.bgCtx, key)
@@ -141,10 +147,12 @@ func (s *Service) startSeasonReveal(ctx context.Context, seasonKey core.RatingKe
 		return
 	}
 	s.bg.Add(1)
+	s.seasonRevealWork.Add()
 	s.visibilityMu.Unlock()
 
 	go func() {
 		defer s.bg.Done()
+		defer s.seasonRevealWork.Done()
 		defer finish()
 		s.runRevealSeason(ctx, seasonKey, revealViewer)
 	}()

@@ -4017,10 +4017,15 @@ func (s *Service) publishSearchAnswer(ctx context.Context, ls *liveSearch, entry
 
 func (s *Service) storeSearchCacheEntry(entry searchCacheEntry, write *searchWrite) {
 	entry.results = s.stripNativeLocalFiles(entry.results)
-	if entry.incomplete && len(entry.results) == 0 {
+	if !s.publishSearchParts(s.bgCtx, entry.req.ItemKey, entry.results) {
 		return
 	}
-	if !s.publishSearchParts(entry.req.ItemKey, entry.results) {
+	s.storePublishedSearchCacheEntry(entry, write)
+}
+
+// storePublishedSearchCacheEntry installs rows whose Parts are already durable.
+func (s *Service) storePublishedSearchCacheEntry(entry searchCacheEntry, write *searchWrite) {
+	if entry.incomplete && len(entry.results) == 0 {
 		return
 	}
 	key := searchCacheKey(entry.req)

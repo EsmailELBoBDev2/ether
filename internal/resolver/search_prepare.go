@@ -1041,11 +1041,21 @@ func (p *searchPreparation) recoverSearchPanic(operation string, report func(err
 
 func (p *searchPreparation) searchLive(ctx context.Context, indexer core.StreamingIndexer, req core.SearchRequest, ls *liveSearch) ([]core.Release, bool, error) {
 	defer p.reportPreferredDebridHold()
+	autoTap := !p.disabled && core.PlexTapPreparation(ctx) && playbackSearch(ctx) &&
+		core.IsAutoVersionSelector(p.req.Prefer) && !p.req.PreferredOnly
 	var round *sourceRound
-	onArrived := func(batch []core.Release) {
+	onArrived := func(searchCtx context.Context, batch []core.Release) {
 		defer p.recoverSearchPanic("publish arriving sources", nil)
 		batch = p.svc.stripNativeLocalFiles(batch)
 		if len(batch) == 0 {
+			return
+		}
+		if autoTap {
+			// The private Auto slate can be ranked and checked while the
+			// search worker waits to publish the batch's selectable Parts.
+			round.noteRows(batch)
+			p.arrived(batch)
+			ls.publishBatch(searchCtx, p.svc, batch)
 			return
 		}
 		ls.add(p.svc, batch)
@@ -1053,7 +1063,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 		p.arrived(batch)
 	}
 	if p.disabled {
-		r, e := indexer.SearchWith(ctx, req, onArrived)
+		r, e := indexer.SearchWith(ctx, req, func(batch []core.Release) { onArrived(ctx, batch) })
 		return p.svc.stripNativeLocalFiles(filterOutPlaceholders(r)), false, e
 	}
 	// Detach from Play cancel so a first healthy hit can start while the
@@ -1097,7 +1107,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 				done <- answer{err: err}
 			}
 		})
-		r, cutoff, e := p.searchPlaybackSources(searchCtx, indexer, req, onArrived)
+		r, cutoff, e := p.searchPlaybackSources(searchCtx, indexer, req, func(batch []core.Release) { onArrived(searchCtx, batch) })
 		r = p.svc.stripNativeLocalFiles(filterOutPlaceholders(r))
 		var norm []core.Release
 		if e == nil && searchCtx.Err() == nil && !ls.isCanceled() {
@@ -1166,15 +1176,34 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 				ls.markKeepRunning()
 				p.svc.logger().Info(why, "candidates", len(ready), "elapsed", time.Since(p.firstArrival()),
 					"pending_sources", round.recordHandoff())
-				publishMu.Lock()
-				if !finished && (core.SeasonLookupFrom(ctx) == nil || req.Type != core.TypeEpisode || req.Episode <= 0) {
-					batch, _, _, _ := ls.snapshot()
-					p.svc.storeSearchCacheEntry(searchCacheEntry{
-						req: req, results: append(batch, novelReleases(batch, ready)...),
-						private: core.PrivateHashesFrom(searchCtx).Hashes(), incomplete: true,
-					}, ls.write)
+				// Auto can use its private candidates immediately. Cache only
+				// the published snapshot, and leave publication in progress to
+				// the search worker if it is already writing the final answer.
+				locked := publishMu.TryLock()
+				if !locked && !autoTap {
+					publishMu.Lock()
+					locked = true
 				}
-				publishMu.Unlock()
+				if locked && !finished && (core.SeasonLookupFrom(ctx) == nil || req.Type != core.TypeEpisode || req.Episode <= 0) {
+					batch, _, _, _ := ls.snapshot()
+					entry := searchCacheEntry{
+						req: req, results: batch,
+						private: core.PrivateHashesFrom(searchCtx).Hashes(), incomplete: true,
+					}
+					if autoTap {
+						entry.results = p.svc.stripNativeLocalFiles(entry.results)
+						p.svc.storePublishedSearchCacheEntry(entry, ls.write)
+					} else {
+						entry.results = append(batch, novelReleases(batch, ready)...)
+						p.svc.storeSearchCacheEntry(entry, ls.write)
+					}
+				}
+				if locked {
+					publishMu.Unlock()
+				}
+				if autoTap && ctx.Err() != nil {
+					return nil, false, ctx.Err()
+				}
 				p.live = ls
 				p.partial.Store(true)
 				// SearchWith keeps running on bgCtx; the worker defers cancel.

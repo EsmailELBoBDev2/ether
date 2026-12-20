@@ -181,6 +181,14 @@ func (c *Catalog) searchIndexes(ctx context.Context, withTail bool) *titleIndex 
 		tailDone = c.startTailLoad()
 	}
 	ix, titleDone := c.requestSearchIndex()
+	if ix != nil {
+		titleDone = nil
+	}
+	waitSearchLoads(ctx, titleDone, tailDone)
+	return c.searchIx.ix.Load()
+}
+
+func waitSearchLoads(ctx context.Context, titleDone, tailDone <-chan struct{}) {
 	if tailDone != nil {
 		select {
 		case <-tailDone:
@@ -188,12 +196,12 @@ func (c *Catalog) searchIndexes(ctx context.Context, withTail bool) *titleIndex 
 		default:
 		}
 	}
-	if (ix != nil || titleDone == nil) && tailDone == nil {
-		return ix
+	if titleDone == nil && tailDone == nil {
+		return
 	}
 	wait, cancel := context.WithTimeout(ctx, searchIndexFirstWait)
 	defer cancel()
-	if ix == nil && titleDone != nil {
+	if titleDone != nil {
 		select {
 		case <-titleDone:
 		case <-wait.Done():
@@ -206,7 +214,6 @@ func (c *Catalog) searchIndexes(ctx context.Context, withTail bool) *titleIndex 
 			core.SearchPendingFrom(ctx).Mark()
 		}
 	}
-	return c.searchIx.ix.Load()
 }
 
 // requestSearchIndex returns the current snapshot and shares one rebuild

@@ -382,7 +382,7 @@ func (c *Catalog) storedTermMatch(term storedSearchTerm, key string) (string, []
 	return "(" + literal + " OR " + correction + ")", append(args, correctionArgs...), ranges
 }
 
-func (c *Catalog) storedTermArms(ctx context.Context, query searchQuery, kinds string, scoped bool) ([]storedPostingArm, bool, error) {
+func (c *Catalog) storedTermArms(ctx context.Context, query searchQuery, kinds string, scoped, verifyName bool) ([]storedPostingArm, bool, error) {
 	terms := storedSearchTerms(query, scoped)
 	if len(terms) == 0 {
 		return nil, false, nil
@@ -463,7 +463,10 @@ func (c *Catalog) storedTermArms(ctx context.Context, query searchQuery, kinds s
 		}
 	}
 	infix := c.substringFunc()
-	if len(terms) > 1 {
+	// Pickers verify names with the original title scorer after reading the
+	// candidate rows. Its spelling corrections can match a word in another
+	// name even when the literal occurs in the primary title.
+	if verifyName && len(terms) > 1 {
 		var probes []string
 		termsFilter.probe = true
 		for i, term := range terms {
@@ -523,6 +526,10 @@ func (c *Catalog) storedTermArms(ctx context.Context, query searchQuery, kinds s
 }
 
 func (c *Catalog) storedPostingArms(ctx context.Context, query searchQuery, types []core.MediaType, scoped, exactOnly bool) ([]storedPostingArm, error) {
+	return c.titlePostingArms(ctx, query, types, scoped, exactOnly, true)
+}
+
+func (c *Catalog) titlePostingArms(ctx context.Context, query searchQuery, types []core.MediaType, scoped, exactOnly, verifyName bool) ([]storedPostingArm, error) {
 	var kinds []string
 	for _, kind := range []core.MediaType{core.TypeMovie, core.TypeShow, core.TypeSeason, core.TypeEpisode} {
 		if slices.Contains(types, kind) {
@@ -579,7 +586,7 @@ func (c *Catalog) storedPostingArms(ctx context.Context, query searchQuery, type
 		add("n:"+query.yearless.join, postingWordStart, UnmatchedTitleName, storedArmFilter{yearOp: storedYearOther, year: query.year})
 		addPrefix(query.yearless.join, true, false, postingWordStart, UnmatchedTitleName, inYear)
 	}
-	terms, missingPrefix, err := c.storedTermArms(ctx, query, kindSQL, scoped)
+	terms, missingPrefix, err := c.storedTermArms(ctx, query, kindSQL, scoped, verifyName)
 	if err != nil {
 		return nil, err
 	}
@@ -597,7 +604,7 @@ func (c *Catalog) storedPostingArms(ctx context.Context, query searchQuery, type
 			}
 		}
 		if !hasMatch {
-			relaxedArms, _, err := c.storedTermArms(ctx, *relaxed, kindSQL, scoped)
+			relaxedArms, _, err := c.storedTermArms(ctx, *relaxed, kindSQL, scoped, verifyName)
 			if err != nil {
 				return nil, err
 			}

@@ -43,8 +43,17 @@ func PageSnapshot(ctx context.Context) bool {
 }
 
 type memo struct {
-	mu sync.Mutex
-	m  map[string]entry
+	mu      sync.Mutex
+	m       map[string]entry
+	flights map[string]*flight
+}
+
+// flight is a load in progress. Concurrent painters of one response that
+// ask for the same key wait for it instead of reading the row again.
+type flight struct {
+	done chan struct{}
+	v    any
+	ok   bool
 }
 
 // With attaches an empty memo to ctx.
@@ -97,13 +106,42 @@ func Do[T any](ctx context.Context, key string, load func() (T, error)) (T, erro
 		m.mu.Unlock()
 		return e.v.(T), nil
 	}
+	if f := m.flights[key]; f != nil {
+		m.mu.Unlock()
+		select {
+		case <-f.done:
+		case <-ctx.Done():
+			var zero T
+			return zero, ctx.Err()
+		}
+		if f.ok {
+			return f.v.(T), nil
+		}
+		// The shared load failed; this caller reads for itself, as it
+		// would have without company.
+		return load()
+	}
+	f := &flight{done: make(chan struct{})}
+	if m.flights == nil {
+		m.flights = map[string]*flight{}
+	}
+	m.flights[key] = f
 	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		if m.flights[key] == f {
+			delete(m.flights, key)
+		}
+		m.mu.Unlock()
+		close(f.done)
+	}()
 	v, err := load()
 	if err != nil {
 		return v, err
 	}
+	f.v, f.ok = v, true
 	m.mu.Lock()
-	if len(m.m) < 16384 {
+	if m.flights[key] == f && len(m.m) < 16384 {
 		m.m[key] = entry{v: v, at: time.Now()}
 	}
 	m.mu.Unlock()
@@ -143,6 +181,8 @@ func Forget(ctx context.Context, key string) {
 	if m := fromContext(ctx); m != nil {
 		m.mu.Lock()
 		delete(m.m, key)
+		// A load started before the write must not answer later readers.
+		delete(m.flights, key)
 		m.mu.Unlock()
 	}
 }
@@ -154,6 +194,11 @@ func ForgetPrefix(ctx context.Context, prefix string) {
 		for k := range m.m {
 			if strings.HasPrefix(k, prefix) {
 				delete(m.m, k)
+			}
+		}
+		for k := range m.flights {
+			if strings.HasPrefix(k, prefix) {
+				delete(m.flights, k)
 			}
 		}
 		m.mu.Unlock()

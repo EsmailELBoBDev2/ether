@@ -104,6 +104,11 @@ func (a *App) nextBackgroundCompletion() <-chan struct{} {
 		}
 	}
 	if a.availability != nil {
+		// A detail read may still be resolving the season when the
+		// response is sent. Include all of its queries in the measurement.
+		if signal := a.availability.SeasonRevealsIdle(); signal != nil {
+			return signal
+		}
 		if signal := a.availability.GateSeedsIdle(); signal != nil {
 			return signal
 		}

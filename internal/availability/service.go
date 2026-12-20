@@ -125,6 +125,7 @@ type Service struct {
 	revisitWritten       map[core.RatingKey]revisitWrite // guarded by revealMu
 	gateRev              atomic.Uint64
 	gateSeedWork         lifecycle.Activity
+	seasonRevealWork     lifecycle.Activity
 	gateSeeds            map[string]gateSeedState // guarded by visibilityMu
 	lastVerifyPolicy     string
 	carryReview          gateCarryReview // guarded by runMu

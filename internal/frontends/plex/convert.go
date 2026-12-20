@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"hash/fnv"
 	"math"
@@ -1176,16 +1175,6 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			}
 		}
 		pin := s.playIDs.pinned(identityKey, ps != nil || s.trackRestarts.pending(identityKey, s.now()), s.now())
-		if !s.isExpKindKey(t.Key) && singleDetail && !pr.metadataRenderUntil.IsZero() && len(pin.variants) > 0 {
-			// The render budget may only replace a slow menu read with the
-			// menu this client was already issued. Without one, the fallback
-			// would be the client-profile estimate, which presents invented
-			// codecs and channels for a real file (a local file's stored
-			// probe included). The read stays local: no discovery starts.
-			var cancel context.CancelFunc
-			vctx, cancel = context.WithDeadline(vctx, pr.metadataRenderUntil)
-			defer cancel()
-		}
 		var versions []frontend.ReleaseVariant
 		var err error
 		// Queue and batch requests can follow a detail picker. Preserve
@@ -1287,12 +1276,8 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			}
 		}
 		if err != nil {
-			if ctx.Err() == nil && !pr.metadataRenderUntil.IsZero() && errors.Is(err, context.DeadlineExceeded) {
-				versions = pin.variants
-			} else {
-				pr.versionErr = err
-				return nil, "", info
-			}
+			pr.versionErr = err
+			return nil, "", info
 		}
 		// Pinned menus, including a menu reused after a read timeout,
 		// still require the viewer's current permission for release choices.

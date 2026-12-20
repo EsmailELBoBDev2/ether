@@ -1937,9 +1937,9 @@ func (a HomeAssembly[P]) Rows(hubs []core.Hub, includeContinue, promotedOnly, in
 // related rows. Projection gets a fresh window so a cold read can still
 // produce a response. Both phases preserve the established row order.
 // Related rows render as one batch so shelves share their fact reads.
-func AssemblePostPlay[P any](ctx context.Context, selection PostPlaySelection, viewer *core.User, key core.RatingKey, count int, lookupBudget, renderBudget time.Duration,
+func AssemblePostPlay[P any](ctx context.Context, selection PostPlaySelection, viewer *core.User, key core.RatingKey, count int,
 	next func(context.Context) (core.RatingKey, P, bool), picks func(context.Context, PostPlayRow) (P, bool), render func(context.Context, []core.Hub) []P) ([]P, error) {
-	lookupCtx, cancelLookup := core.WithDetailEnrichmentBudget(ctx, lookupBudget)
+	lookupCtx, cancelLookup := core.WithDetailEnrichment(ctx)
 	defer cancelLookup()
 	var reads sync.WaitGroup
 	var prepareRelated func(map[core.RatingKey]bool) ([]core.Hub, error)
@@ -1951,13 +1951,11 @@ func AssemblePostPlay[P any](ctx context.Context, selection PostPlaySelection, v
 
 	var out []P
 	seen := map[core.RatingKey]bool{key: true}
-	nextCtx, cancelNext := context.WithTimeout(lookupCtx, renderBudget)
-	nextKey, nextRow, ok := next(nextCtx)
-	if ok && nextCtx.Err() == nil {
+	nextKey, nextRow, ok := next(lookupCtx)
+	if ok && lookupCtx.Err() == nil {
 		out = append(out, nextRow)
 		seen[nextKey] = true
 	}
-	cancelNext()
 	if selection == nil {
 		return out, nil
 	}
@@ -1969,7 +1967,7 @@ func AssemblePostPlay[P any](ctx context.Context, selection PostPlaySelection, v
 		return out, err
 	}
 
-	renderCtx, cancelRender := core.WithDetailEnrichmentBudget(ctx, renderBudget)
+	renderCtx, cancelRender := core.WithDetailEnrichment(ctx)
 	defer cancelRender()
 	var relatedRows []P
 	var paints sync.WaitGroup

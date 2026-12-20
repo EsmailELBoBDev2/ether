@@ -161,7 +161,12 @@ func (s *Server) variantIDsFor(ctx context.Context, refs []frontend.VariantRef) 
 	return ids, nil
 }
 
-const optionalPlexReadBudget = 250 * time.Millisecond
+// outsideJoinWait bounds a detail render's join of work that reaches
+// outside the server: a probe flight already reading the source, version
+// discovery joining an in-flight indexer search. The page renders without
+// it (estimated tracks, the published menu) and the work finishes behind.
+// Local reads never take a deadline.
+const outsideJoinWait = 250 * time.Millisecond
 
 func (s *Server) renderVariantIDs(ctx context.Context, pr *Request, refs []frontend.VariantRef) (map[frontend.VariantRef]int64, error) {
 	ids, err := s.variantIDsFor(ctx, refs)

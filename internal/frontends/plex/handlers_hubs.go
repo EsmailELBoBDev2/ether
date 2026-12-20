@@ -1862,7 +1862,7 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 		lookupCtx, lookupRequest := ctx, pr
 		cancelLookup := func() {}
 		if optional {
-			lookupCtx, cancelLookup = frontend.WithDetailEnrichmentBudget(ctx, optionalPlexReadBudget)
+			lookupCtx, cancelLookup = frontend.WithDetailEnrichment(ctx)
 			lookupCtx, lookupRequest = withOptionalDetailRequest(lookupCtx, pr)
 		}
 		var hs hubSpec
@@ -1886,7 +1886,7 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 		if ok && ctx.Err() == nil {
 			if optional {
 				var cancelRender context.CancelFunc
-				ctx, cancelRender = frontend.WithDetailEnrichmentBudget(ctx, optionalPlexReadBudget)
+				ctx, cancelRender = frontend.WithDetailEnrichment(ctx)
 				ctx, pr = withOptionalDetailRequest(ctx, pr)
 				defer cancelRender()
 			}
@@ -2375,7 +2375,7 @@ func (s *Server) renderDetailRelated(ctx, lookupParent context.Context, pr *Requ
 	var hubs []frontend.Hub
 	if s.recommender() != nil {
 		lookupCtx := frontend.WithPublishedAvailability(frontend.WithoutDirectLookup(lookupParent))
-		lookupCtx, cancelLookup := frontend.WithDetailEnrichmentBudget(lookupCtx, optionalPlexReadBudget)
+		lookupCtx, cancelLookup := frontend.WithDetailEnrichment(lookupCtx)
 		var err error
 		lookupCtx, lookupRequest := withOptionalDetailRequest(lookupCtx, pr)
 		hubs, err = s.detailRelated(lookupCtx, lookupRequest).Rows(lookupCtx, pr.User, key, count)
@@ -2389,7 +2389,7 @@ func (s *Server) renderDetailRelated(ctx, lookupParent context.Context, pr *Requ
 		return nil
 	}
 	ctx = frontend.WithPublishedAvailability(frontend.WithoutDirectLookup(ctx))
-	renderCtx, cancel := frontend.WithDetailEnrichmentBudget(ctx, optionalPlexReadBudget)
+	renderCtx, cancel := frontend.WithDetailEnrichment(ctx)
 	defer cancel()
 	renderCtx, pr = withOptionalDetailRequest(renderCtx, pr)
 	var out []model.Hub
@@ -2518,10 +2518,6 @@ func (s *Server) pluginEpisodeUpNext(ctx context.Context, pr *Request, key front
 		Context: "hub.tv.upnext", Items: items}, state: s.stateFor(ctx, pr, items)}, true
 }
 
-// Plex fetches post-play in the background at playback start. Allow
-// the local catalogue time to read its published lists on a cold cache.
-const postPlayLookupBudget = 1500 * time.Millisecond
-
 // handlePostplay is /hubs/metadata/{key}/postplay. An episode with a
 // next episode keeps Up Next first; everything else leads with the
 // viewer's personalized hook queue (#30, the same #1 pick prefetch
@@ -2539,7 +2535,7 @@ func (s *Server) handlePostplay(w http.ResponseWriter, r *http.Request) {
 	count := countParam(r, 12)
 	mc := hubContainer()
 	mc.SetSyncProjection(false)
-	mc.Hub, err = frontend.AssemblePostPlay(ctx, s.postPlaySelection(ctx, pr, k, !s.viewerRestricted(pr.User)), pr.User, k, count, postPlayLookupBudget, optionalPlexReadBudget,
+	mc.Hub, err = frontend.AssemblePostPlay(ctx, s.postPlaySelection(ctx, pr, k, !s.viewerRestricted(pr.User)), pr.User, k, count,
 		func(ctx context.Context) (frontend.RatingKey, model.Hub, bool) {
 			ctx, pr := withOptionalDetailRequest(ctx, pr)
 			hub, ok := s.upNextHub(ctx, pr, k)

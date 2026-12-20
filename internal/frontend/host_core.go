@@ -323,10 +323,6 @@ func WithDetailEnrichment(ctx context.Context) (context.Context, context.CancelF
 	return core.WithDetailEnrichment(ctx)
 }
 
-func WithDetailEnrichmentBudget(ctx context.Context, budget time.Duration) (context.Context, context.CancelFunc) {
-	return core.WithDetailEnrichmentBudget(ctx, budget)
-}
-
 // ConfirmMediaRedirect asks the bound source to confirm an advancing
 // report from a player that reads a redirected source directly.
 func ConfirmMediaRedirect(playback Playback, id string, position time.Duration, state string) bool {

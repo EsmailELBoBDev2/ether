@@ -12,7 +12,16 @@ import (
 
 func newPrepareWaitHarness(t *testing.T) *harness {
 	t.Helper()
-	h := newHarness(t, []*fakeRelease{mkv("A", 10000, time.Minute)}, []string{"A"})
+	return newBubbleHarness(t, []*fakeRelease{mkv("A", 10000, time.Minute)}, []string{"A"})
+}
+
+// newBubbleHarness is newHarness for a test running inside synctest.Test.
+// The Manager's deadlines then run on the bubble's clock, which moves only
+// when every goroutine in the bubble is blocked: a deadline expires because
+// the work it bounds is stalled, never because the machine is slow.
+func newBubbleHarness(t *testing.T, rels []*fakeRelease, ids []string, opts ...harnessOpt) *harness {
+	t.Helper()
+	h := newHarness(t, rels, ids, opts...)
 	// A real listener prevents synctest from advancing. Preparation uses
 	// the fake engine directly.
 	if err := h.m.srv.Close(); err != nil {

@@ -2523,6 +2523,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
       outputAudio: "AAC 2.0",
       container: "mpegts",
       BytesServed: 1.4 * 1024 ** 3,
+      sourceServedBytes: 1.4 * 1024 ** 3,
+      sourceCachedBytes: 0.9 * 1024 ** 3,
       BufferedBytes: 92 * 1024 ** 2,
       BufferedUntil: 2250e9,
       SpeedBps: 1.05e6,
@@ -8893,7 +8895,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         mockMoveFirstRun = !state.config.setupComplete;
         databaseAttempt = mockMoveFirstRun
           ? { kind: "move", state: "running", stage: "prepare", firstRun: true }
-          : { kind: "move", state: "running", stage: "backup" };
+          : { kind: "move", state: "running", stage: "prepare" };
         return json(databaseAttempt, 202);
       case "POST /database/promote":
         state.clustered = true;

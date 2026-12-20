@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -112,8 +113,9 @@ COALESCE((SELECT generation FROM viewer_policy_generation WHERE id=1),0)`
 	dest := []any{&rev.Watch.Persisted, &m.Watch, &m.Hidden, &m.Playlists, &m.Watchlist, &m.Favorites, &m.Exclusions, &m.Rules, &rev.Policy}
 	args := []any{id, id, id, id, id, id, id, id}
 	if section != nil {
+		dialect := store.DialectOf(db)
 		for i, media := range []string{"movie", "show"} {
-			query += ",(SELECT generation FROM catalog_section_hub_revision WHERE media='" + media + "'),(SELECT visibility FROM catalog_section_hub_revision WHERE media='" + media + "')"
+			query += "," + catalog.SectionHubRevisionSQL(dialect, media, "generation") + "," + catalog.SectionHubRevisionSQL(dialect, media, "visibility")
 			query += ",COALESCE((SELECT SUM(generation) FROM availability_section_hub_revision WHERE media='" + media + "' AND policy IN ('',?)),0),COALESCE((SELECT SUM(visibility) FROM availability_section_hub_revision WHERE media='" + media + "' AND policy IN ('',?)),0)"
 			args = append(args, section.gatePolicy, section.gatePolicy)
 			dest = append(dest, &section.media[i].Generation, &section.media[i].Visibility, &section.media[i].Admissions, &section.media[i].Revocations)

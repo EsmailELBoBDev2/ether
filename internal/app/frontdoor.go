@@ -75,6 +75,10 @@ type frontDoor struct {
 	consoleBindErr  string
 	consoleOnMain   atomic.Bool
 	listenConsole   func(network, address string) (net.Listener, error)
+
+	// keeper keeps the App's dedicated client ports bound across an
+	// in-place App swap (hold).
+	keeper *listenerKeeper
 }
 
 func newFrontDoor(tracker *startup.Tracker, log *slog.Logger) *frontDoor {
@@ -89,6 +93,7 @@ func newFrontDoorWithProxyAuth(tracker *startup.Tracker, log *slog.Logger, proxy
 		log:         log,
 		errc:        make(chan error, 1),
 		retry:       make(chan struct{}, 1),
+		keeper:      newListenerKeeper(),
 	}
 	f.consoleOnMain.Store(true)
 	f.gate = &startup.Gate{
@@ -389,6 +394,35 @@ func (f *frontDoor) open(mainHandler, consoleHandler http.Handler) {
 		cg.Open(consoleHandler)
 	}
 	f.gate.Open(mainHandler)
+	f.keeper.open()
+}
+
+// hold keeps every client waiting while the App behind the front door is
+// replaced in place (a database move's switch): requests on the main and
+// console ports wait for the next open instead of getting 503, and the
+// App's dedicated client ports stay bound, their new connections queued.
+// open or release ends it.
+func (f *frontDoor) hold() {
+	f.consoleMu.Lock()
+	cg := f.consoleGate
+	f.consoleMu.Unlock()
+	f.gate.Hold()
+	if cg != nil {
+		cg.Hold()
+	}
+	f.keeper.keep()
+}
+
+// release ends a hold without opening.
+func (f *frontDoor) release() {
+	f.consoleMu.Lock()
+	cg := f.consoleGate
+	f.consoleMu.Unlock()
+	f.gate.Release()
+	if cg != nil {
+		cg.Release()
+	}
+	f.keeper.open()
 }
 
 // closeGates drains both the main gate and (when bound) the console gate.
@@ -446,6 +480,7 @@ func (f *frontDoor) close() {
 	if cs != nil {
 		_ = cs.Close()
 	}
+	f.release()
 }
 
 // retryNow wakes a failed start's wait.

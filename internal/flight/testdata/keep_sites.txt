@@ -18,6 +18,8 @@ cardigann.keyedMutex.locks outside Keep refuses login and reauthentication befor
 catalog.Catalog.hydrationChanged outside Keep does not wait for catalogue hydration slots.
 catalog.Catalog.plannerStatsWake outside Keep must not start catalogue background work.
 catalog.Catalog.sortTitleDemand outside Release-name lookups do not request sort-title repair.
+catalog.catalogWriteRuns.live outside A catalogue write whose transaction aborted waits, with no timer and bounded by its context, for the writes that overlapped it to commit or roll back before it retries; Keep reads the catalogue and never waits on another writer.
+catalog.counterFold.wake outside The background fold goroutine waits, with no timer, for a commit notice before it moves queued counter changes; writers only signal it without blocking and readers add the queue themselves, so no request path waits on it.
 catalog.fillState.wake outside Keep must not start catalogue background work.
 catalog.hydration.done outside Only cached title metadata is needed.
 catalog.hydration.published outside Keep does not wait for catalogue metadata publication.

@@ -535,6 +535,9 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 	r.control = newFrontendControl(r.registry, a.cfg)
 	r.control.listeners.ephemeralPorts = a.opts.fixtureEphemeralFrontendPorts
 	r.control.listeners.listen = a.opts.fixtureListen
+	if a.opts.front != nil {
+		r.control.listeners.keep = a.opts.front.keeper
+	}
 	r.control.db = a.db
 	r.control.plexViewer = a.users.PolicyUser
 	r.control.portChanged = func() {

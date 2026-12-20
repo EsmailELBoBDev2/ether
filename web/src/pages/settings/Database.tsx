@@ -93,7 +93,7 @@ export function DatabaseSettings() {
     setError("");
     if (apply) {
       setPhase("progress");
-      setLive({ kind: "move", state: "running", stage: "backup" });
+      setLive({ kind: "move", state: "running", stage: "prepare" });
     }
     try {
       if (apply) {
@@ -112,7 +112,7 @@ export function DatabaseSettings() {
         const data = await databaseApi.status().catch(() => undefined);
         if (data) {
           status.setData(data);
-          if (data.move.state === "failed" && data.move.stage === "backup") setPhase("progress");
+          if (data.move.state === "failed" && data.move.stage === "prepare") setPhase("progress");
         }
       }
     } finally {
@@ -139,7 +139,7 @@ export function DatabaseSettings() {
           stage:
             move.stage === "copy" && move.total
               ? t("Copying {done}/{total}", { done: move.tables ?? 0, total: move.total })
-              : databaseMoveStageLabel(move.stage),
+              : databaseMoveStageLabel(move.stage, move.kind),
         })
       : move?.state === "failed"
         ? move.message
@@ -281,7 +281,9 @@ export function DatabaseSettings() {
             </div>
             <p className="break-all text-sm font-medium">{postgresConnectionLabel(details)}</p>
             <p className="text-sm text-fg-muted">
-              {t("Ether makes a backup first. Playback and background work pause during the move.")}
+              {t(
+                "Ether keeps working while it copies your data. At the end, apps wait a few seconds while Ether switches to PostgreSQL.",
+              )}
             </p>
           </div>
         )}

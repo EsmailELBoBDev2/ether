@@ -283,7 +283,7 @@ var tierUntouchedTables = []string{
 	"network_index_counts", "network_index_facets", "network_index_links", "network_index_members",
 	"network_index_keywords", "network_index_keyword_members", "network_index_keyword_counts", "network_index_keyword_genre_counts", "network_index_keyword_case",
 	"network_index_membership_bulk", "network_index_saved_pending", "network_index_title_dirty", "network_index_title_pending",
-	"network_index_rule_fields", "network_index_rule_facts", "network_index_presence_epoch", "network_index_presence_pending",
+	"network_index_rule_fields", "network_index_rule_facts", "network_index_presence_epoch", "network_index_presence_pending", "network_index_counts_pending", "network_index_keyword_genre_pending",
 	// Startup upgrade markers and cursors do not keep titles.
 	"credentials_upgrades", "schema_migration_progress",
 	// Tier C: caches and derived state, rebuilt on demand.
@@ -353,7 +353,7 @@ var tierUntouchedTables = []string{
 	// Derived indexes of title references in collections_specs, already a touch source.
 	"collections_title_refs", "collections_watch_order",
 	// Release counts refer to collection IDs and timestamps.
-	"collections_release_lock", "collections_release_projection", "collections_release_totals",
+	"collections_release_lock", "collections_release_projection", "collections_release_totals", "collections_release_pending", "collections_release_spec_pending",
 	// Derived FTS index of collection names from collections_specs.
 	"collections_search_ascii", "collections_search_ascii_",
 	"provider_speed_results",

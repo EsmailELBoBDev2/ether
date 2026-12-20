@@ -113,9 +113,10 @@ var upgradeRowWorkAllowed = map[store.Dialect]map[string]string{
 		"watchlist_home_page/1 watchlist_items":             "a watchlist entry",
 	},
 	store.Postgres: {
-		"auth/18 auth_removed_plex_tokens":                         "a Plex sign-in that was removed",
-		"catalog_section_hub_commit/2 catalog_section_hub_pending": "what a transaction that is still open has changed",
-		"episodeorder_home_positions/1 episodeorder_groups":        "an episode order someone saved for a show",
+		"auth/18 auth_removed_plex_tokens":                               "a Plex sign-in that was removed",
+		"catalog_section_hub_commit/2 catalog_section_hub_pending":       "what a transaction that is still open has changed",
+		"catalog_stored_search_lexicon/5 catalog_search_frequency_delta": "search term counts a commit changed that the fold has not moved yet (none before this upgrade)",
+		"episodeorder_home_positions/1 episodeorder_groups":              "an episode order someone saved for a show",
 		"keep/3 keep_jobs": "a job of a kept title",
 		"plex_shelf_generations/3 plex_shelf_generations": "a published Plex shelf",
 		"watchlist_home_page/1 watchlist_items":           "a watchlist entry",

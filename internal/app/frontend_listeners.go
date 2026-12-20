@@ -55,6 +55,8 @@ type frontendListeners struct {
 	// listen, when set, opens dedicated listeners in place of net.Listen
 	// (Options.fixtureListen).
 	listen func(network, address string) (net.Listener, error)
+	// keep, when set, keeps the ports bound across an in-place App swap.
+	keep *listenerKeeper
 }
 type runningFrontend struct {
 	unauthorized            *requestlog.UnauthorizedSummary
@@ -155,10 +157,15 @@ func (m *frontendListeners) start(ctx context.Context, id frontend.Protocol) err
 			spec.Address = "127.0.0.1:0"
 		}
 		var ln net.Listener
+		bind := net.Listen
 		if m.listen != nil {
-			ln, err = listenFrontendWith(id, spec.Address, m.listen)
+			bind = m.listen
+		}
+		if m.keep != nil {
+			address := spec.Address
+			ln, err = m.keep.listen(id, address, func() (net.Listener, error) { return listenFrontendWith(id, address, bind) })
 		} else {
-			ln, err = listenFrontend(id, spec.Address)
+			ln, err = listenFrontendWith(id, spec.Address, bind)
 		}
 		if err != nil {
 			break
@@ -446,12 +453,9 @@ func (m *frontendListeners) close(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// listenFrontend falls back only when a protocol's default port is busy; a
+// listenFrontendWith binds address with listen (net.Listen, or a test
+// fixture's). It falls back only when a protocol's default port is busy; a
 // custom port remains explicit. Plex retains its historical 32450-32459 range.
-func listenFrontend(id frontend.Protocol, address string) (net.Listener, error) {
-	return listenFrontendWith(id, address, net.Listen)
-}
-
 func listenFrontendWith(id frontend.Protocol, address string, listen func(string, string) (net.Listener, error)) (net.Listener, error) {
 	ln, err := listen("tcp", address)
 	if err == nil || !sockerr.IsAddrInUse(err) {

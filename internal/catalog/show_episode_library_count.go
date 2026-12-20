@@ -10,6 +10,7 @@ import (
 
 const episodeLibraryCountTable = "catalog_episode_library_total"
 const episodeParentCountTable = "catalog_episode_library_parent"
+const episodeLibraryPendingTable = "catalog_episode_library_pending"
 const seedEpisodeParents = "INSERT INTO catalog_episode_library_parent SELECT * FROM catalog_episode_library_source"
 const totalEpisodeParents = "UPDATE catalog_episode_library_total SET known=(SELECT COALESCE(SUM(known*included),0) FROM catalog_episode_library_parent) WHERE id=1"
 
@@ -105,13 +106,58 @@ CREATE TRIGGER catalog_episode_library_title_insert_delete AFTER INSERT OR DELET
 CREATE TRIGGER catalog_episode_library_title_update AFTER UPDATE OF `+fields+` ON catalog_titles
  FOR EACH ROW WHEN (`+changed+`) EXECUTE FUNCTION catalog_episode_library_title_change();
 `)
+	// Version 2 (#1729): every catalogue writer that changed a series'
+	// weight updated the one total row from a row trigger and held it to
+	// commit. A season backfill holds it from its first episode, then
+	// waits on the people of its later episodes, which a sync writer holds
+	// while it waits on the total: deadlocks. Writers now append their
+	// change (catalog_episode_library_pending); the fold adds it to the
+	// total after they commit (foldEpisodeLibraryTotal), and readers add
+	// what is queued (episodeLibraryTotalSQL).
+	store.Register(component, 2, "SELECT 1;")
+	store.RegisterDialect(component, 2, store.Postgres, `
+CREATE TABLE catalog_episode_library_pending(known BIGINT NOT NULL);
+CREATE OR REPLACE FUNCTION catalog_episode_library_delta() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE change BIGINT := 0;
+BEGIN
+ IF TG_OP<>'INSERT' THEN change:=change-old.known*old.included; END IF;
+ IF TG_OP<>'DELETE' THEN change:=change+new.known*new.included; END IF;
+ IF change<>0 THEN
+  INSERT INTO catalog_episode_library_pending(known) VALUES(change);
+  PERFORM catalog_queue_commit(current_schema());
+ END IF;
+ RETURN NULL;
+END $$;
+CREATE FUNCTION catalog_fold_episode_library(batch_limit INTEGER) RETURNS INTEGER LANGUAGE plpgsql AS $$
+DECLARE claimed tid[]; change BIGINT;
+BEGIN
+ SELECT ARRAY(SELECT ctid FROM catalog_episode_library_pending LIMIT batch_limit FOR UPDATE SKIP LOCKED) INTO claimed;
+ IF cardinality(claimed)=0 THEN
+  RETURN 0;
+ END IF;
+ WITH taken AS (DELETE FROM catalog_episode_library_pending WHERE ctid=ANY(claimed) RETURNING known)
+ SELECT COALESCE(SUM(known),0) INTO change FROM taken;
+ IF change<>0 THEN
+  UPDATE catalog_episode_library_total SET known=known+change WHERE id=1;
+ END IF;
+ RETURN cardinality(claimed);
+END $$;
+`)
+	store.RegisterAfterVersion(component, 2, "catalog_browse_invalidation", 3)
 	store.RegisterLocalTable(episodeLibraryCountTable)
 	store.RegisterLocalTable(episodeParentCountTable)
+	// The queue is not state: the restore recounts the total from the
+	// parents and empties it.
+	store.RegisterLocalTable(episodeLibraryPendingTable)
+	store.RegisterRestore(episodeLibraryPendingTable, func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		return nil, nil
+	}, episodeLibraryPendingTable)
 	store.RegisterRestore(component, func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
 			if store.RestoreDialect(ctx) == store.Postgres {
 				return store.RebuildPostgresRestoreTables(ctx, tx, []string{episodeParentCountTable},
-					"TRUNCATE catalog_episode_library_parent", seedEpisodeParents, totalEpisodeParents)
+					"TRUNCATE catalog_episode_library_parent", seedEpisodeParents,
+					"DELETE FROM "+episodeLibraryPendingTable, totalEpisodeParents)
 			}
 			return rebuildEpisodeLibraryCount(ctx, tx)
 		}, nil
@@ -172,9 +218,30 @@ func (c *Catalog) episodeLibraryKnown(show core.Filter, where string, args []any
 	if store.DialectOf(c.db) == store.Postgres {
 		parentLookup = " CROSS JOIN LATERAL (SELECT * FROM catalog_episode_library_parent WHERE show_key=u.key LIMIT 1) a"
 	}
-	query := `SELECT known + COALESCE((
+	query := `SELECT ` + episodeLibraryTotalSQL(store.DialectOf(c.db)) + ` + COALESCE((
 		SELECT SUM((CASE WHEN ` + where + ` THEN 1 ELSE 0 END - a.included) * a.known)
 		FROM (SELECT DISTINCT key FROM (` + unsettled + `) candidates) u` + parentLookup + c.episodeCountShowJoin("a") + `
-	),0) FROM catalog_episode_library_total WHERE id=1`
+	),0)`
 	return query, append(append([]any{}, args...), unsettledArgs...), true
+}
+
+// episodeLibraryTotalSQL reads the episode total. On PostgreSQL it adds
+// the changes committed writers queued, in the same statement and so the
+// same snapshot: the fold moving them never changes what readers see.
+func episodeLibraryTotalSQL(dialect store.Dialect) string {
+	if dialect == store.Postgres {
+		return `(SELECT known + (SELECT CAST(COALESCE(SUM(known),0) AS BIGINT) FROM catalog_episode_library_pending)
+			FROM catalog_episode_library_total WHERE id=1)`
+	}
+	return "(SELECT known FROM catalog_episode_library_total WHERE id=1)"
+}
+
+// episodeLibraryFoldBatch bounds the queued changes one fold moves.
+const episodeLibraryFoldBatch = 4096
+
+// foldEpisodeLibraryTotal adds queued episode total changes to the total.
+func foldEpisodeLibraryTotal(ctx context.Context, db *sql.DB) (int, error) {
+	var n int
+	err := db.QueryRowContext(ctx, `SELECT catalog_fold_episode_library(?)`, episodeLibraryFoldBatch).Scan(&n)
+	return n, err
 }

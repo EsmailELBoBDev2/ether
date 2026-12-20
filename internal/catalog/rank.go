@@ -35,13 +35,39 @@ import (
 // picks it up. The idle copy is rebuilt from scratch, so it is never
 // maintained.
 
+// rankFloatPG is rk's type in a PostgreSQL database's copies: the eight
+// bytes SQLite's REAL has.
+const rankFloatPG = "DOUBLE PRECISION"
+
+// rankFloatOf is rk's type in PostgreSQL copy table. A rebuild recreates
+// the idle copy with the live copy's type, so the catalog_rank view's
+// columns never change type: if they did, every pooled connection's
+// prepared read of rk, on every node, would fail once ("cached plan must
+// not change result type"). Converting a REAL database's copies needs
+// those statements dropped first, and a table rewrite; it is not done
+// here.
+func rankFloatOf(ctx context.Context, db *sql.DB, table string) (string, error) {
+	var typ string
+	err := db.QueryRowContext(ctx, `SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid=to_regclass(?) AND attname='rk'`, table).Scan(&typ)
+	if err != nil {
+		return "", fmt.Errorf("catalog: rank copy %s: rk type: %w", table, err)
+	}
+	return strings.ToUpper(typ), nil
+}
+
 const rankColumns = `key, type, browsable, adult, release_known, released_ts, year, language, runtime_sec, status, rk`
 
-func rankTableSQL(side string, bigint string) string {
+// rankTableSQL is a copy's table. float is rk's type: REAL on SQLite is
+// eight bytes, but on PostgreSQL it is four, so PostgreSQL copies use
+// DOUBLE PRECISION (rankFloatPG) and hold the rk SQLite does: a database
+// moved or restored from SQLite matches it. Databases that recorded
+// version 53 when it still said REAL keep their copies; a rebuild
+// recreates a copy with the live copy's type (rankFloatOf).
+func rankTableSQL(side, bigint, float string) string {
 	t := "catalog_rank_" + side
 	return `CREATE TABLE ` + t + ` (key ` + bigint + ` PRIMARY KEY, type TEXT NOT NULL, browsable INTEGER NOT NULL, adult INTEGER NOT NULL,
  release_known INTEGER NOT NULL, released_ts ` + bigint + ` NOT NULL, year INTEGER NOT NULL, language TEXT NOT NULL,
- runtime_sec INTEGER NOT NULL, status TEXT NOT NULL, rk REAL NOT NULL);`
+ runtime_sec INTEGER NOT NULL, status TEXT NOT NULL, rk ` + float + ` NOT NULL);`
 }
 
 // rankIndexSQL is a copy's indexes: popularity order alone and within a
@@ -101,7 +127,7 @@ func rankPending(src string) string {
 const rankWatched = `type, browsable, adult, released_ts, year, language, runtime_sec, status`
 
 func init() {
-	sqlite := rankTableSQL("a", "INTEGER") + rankIndexSQL("a") + rankTableSQL("b", "INTEGER") + rankIndexSQL("b") +
+	sqlite := rankTableSQL("a", "INTEGER", "REAL") + rankIndexSQL("a") + rankTableSQL("b", "INTEGER", "REAL") + rankIndexSQL("b") +
 		`CREATE TABLE catalog_rank_pending (key INTEGER PRIMARY KEY);
 CREATE VIEW catalog_rank AS SELECT ` + rankColumns + ` FROM catalog_rank_a;
 CREATE TRIGGER catalog_rank_insert AFTER INSERT ON catalog_titles WHEN new.type IN ('movie','show') BEGIN
@@ -145,7 +171,7 @@ INSERT INTO catalog_meta(k,v) VALUES('rank_side','a'),('rank_building','') ON CO
    released_ts=excluded.released_ts, year=excluded.year, language=excluded.language, runtime_sec=excluded.runtime_sec, status=excluded.status;
   END IF;`
 	}
-	store.RegisterDialect("catalog", 53, store.Postgres, rankTableSQL("a", "BIGINT")+rankIndexSQL("a")+rankTableSQL("b", "BIGINT")+rankIndexSQL("b")+
+	store.RegisterDialect("catalog", 53, store.Postgres, rankTableSQL("a", "BIGINT", rankFloatPG)+rankIndexSQL("a")+rankTableSQL("b", "BIGINT", rankFloatPG)+rankIndexSQL("b")+
 		`CREATE TABLE catalog_rank_pending (key BIGINT PRIMARY KEY);
 CREATE VIEW catalog_rank AS SELECT `+rankColumns+` FROM catalog_rank_a;
 CREATE FUNCTION catalog_rank_fn() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -281,9 +307,13 @@ func (c *Catalog) rebuildRank(ctx context.Context) (RankRebuild, error) {
 	}
 	idle := map[string]string{"a": "b", "b": "a"}[live]
 	t := "catalog_rank_" + idle
-	bigint := "INTEGER"
+	bigint, float := "INTEGER", "REAL"
 	if pg {
 		bigint = "BIGINT"
+		var err error
+		if float, err = rankFloatOf(ctx, store.WorkDB(ctx, c.db), "catalog_rank_"+live); err != nil {
+			return out, err
+		}
 	}
 	if pg {
 		// One rebuild at a time across a cluster's nodes.
@@ -327,7 +357,7 @@ func (c *Catalog) rebuildRank(ctx context.Context) (RankRebuild, error) {
 		_ = exec(`UPDATE catalog_meta SET v='' WHERE k='rank_building'`)
 		return out, err
 	}
-	if err := exec(`DROP TABLE IF EXISTS `+t, strings.TrimSuffix(rankTableSQL(idle, bigint), ";")); err != nil {
+	if err := exec(`DROP TABLE IF EXISTS `+t, strings.TrimSuffix(rankTableSQL(idle, bigint, float), ";")); err != nil {
 		return abandon(err)
 	}
 	last := int64(-1 << 62)
@@ -418,7 +448,7 @@ func (c *Catalog) rebuildRank(ctx context.Context) (RankRebuild, error) {
 	oldTable := "catalog_rank_" + live
 	var reclaimErr error
 	if !pg {
-		reclaimErr = exec(`DROP TABLE IF EXISTS `+oldTable, strings.TrimSuffix(rankTableSQL(live, bigint), ";"))
+		reclaimErr = exec(`DROP TABLE IF EXISTS `+oldTable, strings.TrimSuffix(rankTableSQL(live, bigint, float), ";"))
 	} else {
 		reclaimErr = exec(append([]string{`SET LOCAL lock_timeout = '2s'`}, append(dropRankIndexesSQL(live), `TRUNCATE `+oldTable)...)...)
 	}

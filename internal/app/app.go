@@ -172,6 +172,10 @@ type Options struct {
 	// fixtureEphemeralFrontendPorts binds each dedicated fixture listener to
 	// an OS-assigned loopback port at startup.
 	fixtureEphemeralFrontendPorts bool
+	// moveChunkRows and moveAfterChunk tune an online database move's copy
+	// (store.OnlineMoveOptions); tests use them to stop a move part way.
+	moveChunkRows  int
+	moveAfterChunk func(ctx context.Context, table string, rows int64) error
 	// fixtureDisableAvailability lets catalog-only fixtures ignore provider availability from startup.
 	fixtureDisableAvailability bool
 	// fixtureDisablePluginScheduler keeps plugin scheduling and marketplace refreshes out of response fixtures.
@@ -1372,6 +1376,9 @@ func (a *App) Run(ctx context.Context) error {
 	front.dbOutage.Store(a.dbOutage)
 	front.open(a.handler, a.consoleHandler)
 	a.markPublicReady()
+	if a.opts.clusterSetup != nil {
+		a.opts.clusterSetup.move.serving(a)
+	}
 	background.run(ctx, "update checks", func(ctx context.Context) { a.runUpdates(ctx) })
 	background.run(ctx, "upgrade work", func(ctx context.Context) { a.runUpgradeWork(ctx) })
 	background.run(ctx, "online work", func(ctx context.Context) { a.serveOnlineWork(ctx) })
@@ -1659,14 +1666,13 @@ func (a *App) housekeeping(ctx context.Context) {
 	receiptTimer := time.NewTicker(5 * time.Second)
 	defer receiptTimer.Stop()
 	var receiptSweep headerMaintenance
-	// The PMS release check is cluster-wide: leader only. Pins and
-	// seen-token flushes are this node's own.
+	// The PMS release check is cluster-wide: leader only. Seen-token
+	// flushes are this node's own. Cache pins are the playback manager's:
+	// its pin loop reconciles at start, when sessions end, and when a
+	// periodic pass would change something.
 	lastCompat := time.Now()
 	if a.cluster.IsLeader() {
 		a.refreshCompatibility(ctx)
-	}
-	if a.playback != nil {
-		_ = a.playback.ReconcilePins(ctx)
 	}
 	for {
 		select {
@@ -1713,9 +1719,6 @@ func (a *App) housekeeping(ctx context.Context) {
 			if a.cluster.IsLeader() && time.Since(lastCompat) > 6*time.Hour {
 				lastCompat = time.Now()
 				a.refreshCompatibility(ctx)
-			}
-			if a.playback != nil {
-				_ = a.playback.ReconcilePins(ctx)
 			}
 			if a.users != nil {
 				_ = a.users.FlushSeen(ctx)

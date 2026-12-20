@@ -141,10 +141,13 @@ func beginRestoreHooks(ctx context.Context, tx *sql.Tx, reportProgress bool) (fu
 			WorkProgress(ctx, "restore_components", 0, len(afters))
 		}
 		for i, after := range afters {
-			if after != nil {
+			if after != nil && !run.finished("hook:"+names[i]) {
 				start := time.Now()
 				if err := after(ctx, run.tx); err != nil {
 					return fmt.Errorf("restore hook %s: %w", names[i], err)
+				}
+				if err := run.markFinished(ctx, "hook:"+names[i]); err != nil {
+					return err
 				}
 				if _, err := run.step(ctx); err != nil {
 					return fmt.Errorf("restore hook %s: %w", names[i], err)
@@ -349,6 +352,16 @@ func suspendTriggers(ctx context.Context, tx *sql.Tx, d Dialect) ([]suspendedTri
 
 // postgresTriggers lists the schema's enabled user triggers, by table.
 func postgresTriggers(ctx context.Context, tx *sql.Tx) ([]suspendedTrigger, error) {
+	return listPostgresTriggers(ctx, tx, false)
+}
+
+// listPostgresTriggers lists the schema's user triggers; disabled too when
+// includeDisabled is set (an online move that resumes finds them disabled).
+func listPostgresTriggers(ctx context.Context, tx *sql.Tx, includeDisabled bool) ([]suspendedTrigger, error) {
+	enabled := " AND t.tgenabled<>'D'"
+	if includeDisabled {
+		enabled = ""
+	}
 	bodies := map[string]string{}
 	rows, err := tx.QueryContext(ctx, `SELECT proname, prosrc FROM pg_proc WHERE pronamespace=current_schema()::regnamespace`)
 	if err != nil {
@@ -369,7 +382,7 @@ func postgresTriggers(ctx context.Context, tx *sql.Tx) ([]suspendedTrigger, erro
 	rows, err = tx.QueryContext(ctx, `SELECT c.relname, t.tgname, quote_ident(n.nspname)||'.'||quote_ident(c.relname),
 			pg_get_triggerdef(t.oid), t.tgenabled::text, (t.tgtype & `+fmt.Sprint(pgTriggerInsert)+`) <> 0, p.proname
 		FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_proc p ON p.oid=t.tgfoid
-		WHERE NOT t.tgisinternal AND t.tgenabled<>'D' AND n.nspname=current_schema()
+		WHERE NOT t.tgisinternal`+enabled+` AND n.nspname=current_schema()
 		ORDER BY c.relname, t.tgname`)
 	if err != nil {
 		return nil, err
@@ -408,7 +421,9 @@ func suspendSQLiteTriggers(ctx context.Context, tx *sql.Tx) ([]suspendedTrigger,
 		t.onInsert = reSQLiteOnInsert.MatchString(t.def)
 		t.writes = map[string]bool{}
 		for _, m := range rePLWrite.FindAllStringSubmatch(t.def, -1) {
-			t.writes[m[1]] = true
+			if writeTarget(m[1]) {
+				t.writes[m[1]] = true
+			}
 		}
 		out = append(out, t)
 	}
@@ -424,6 +439,17 @@ func suspendSQLiteTriggers(ctx context.Context, tx *sql.Tx) ([]suspendedTrigger,
 	return out, nil
 }
 
+// writeTarget reports whether a name rePLWrite captured is a table: the
+// UPDATE of an upsert's DO UPDATE SET, or of a FOR UPDATE row lock, is
+// followed by a keyword, not a table.
+func writeTarget(name string) bool {
+	switch strings.ToUpper(name) {
+	case "SET", "OF", "ON", "NOWAIT", "SKIP":
+		return false
+	}
+	return true
+}
+
 // functionWrites lists the tables fn writes, following calls into other
 // functions of the schema.
 func functionWrites(fn string, bodies map[string]string) map[string]bool {
@@ -434,7 +460,9 @@ func functionWrites(fn string, bodies map[string]string) map[string]bool {
 		body := bodies[queue[0]]
 		queue = queue[1:]
 		for _, m := range rePLWrite.FindAllStringSubmatch(body, -1) {
-			writes[m[1]] = true
+			if writeTarget(m[1]) {
+				writes[m[1]] = true
+			}
 		}
 		for _, m := range rePLCall.FindAllStringSubmatch(body, -1) {
 			if _, ok := bodies[m[1]]; ok && !seen[m[1]] {
@@ -497,9 +525,15 @@ func resumeTriggers(ctx context.Context, run *restoreRun, d Dialect, triggers []
 		return err
 	}
 	for _, table := range tables {
+		if run.finished("replay:" + table) {
+			continue
+		}
 		start := time.Now()
 		if err := replayInserts(ctx, run.tx, d, table, replay[table]); err != nil {
 			return fmt.Errorf("rebuild state derived from %s: %w", table, err)
+		}
+		if err := run.markFinished(ctx, "replay:"+table); err != nil {
+			return err
 		}
 		if _, err := run.step(ctx); err != nil {
 			return err

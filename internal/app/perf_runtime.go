@@ -124,7 +124,8 @@ func runtimeHistogramDelta(prev, cur metrics.Sample) *metrics.Float64Histogram {
 }
 
 // runtimeHistogramQuantile returns the sample count and the upper bound of the
-// bucket holding quantile q (q=1 is the longest sample).
+// bucket holding quantile q (q=1 is the longest sample), rounded up to the
+// microsecond.
 func runtimeHistogramQuantile(h *metrics.Float64Histogram, q float64) (uint64, time.Duration) {
 	if h == nil {
 		return 0, 0
@@ -145,7 +146,10 @@ func runtimeHistogramQuantile(h *metrics.Float64Histogram, q float64) (uint64, t
 			if math.IsInf(bound, 1) {
 				bound = h.Buckets[i]
 			}
-			return total, time.Duration(bound * float64(time.Second)).Round(time.Microsecond)
+			// Round up to the microsecond: the bound stays an upper bound, and
+			// a counted sample below 1 µs (a pause Windows' coarse clock
+			// timed as 0, say) reads 1µs, never 0.
+			return total, time.Duration(math.Ceil(bound*1e6)) * time.Microsecond
 		}
 	}
 	return total, 0

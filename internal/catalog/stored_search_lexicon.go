@@ -187,14 +187,23 @@ func init() {
 		_, err := tx.ExecContext(ctx, postgresLexemeFunctionsNoJIT)
 		return err
 	})
-	// The PostgreSQL delta queue is empty outside a transaction. Restores
-	// rebuild the frequency table directly and must not replay into it.
-	for _, table := range []string{"catalog_search_frequency_delta", "catalog_search_frequency_fold"} {
-		store.RegisterLocalTable(table)
-		store.RegisterRestore(table, func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
-			return nil, nil
-		}, table)
-	}
+	// Version 5 (#1729) folds the deltas after the writer commits, in a
+	// transaction of its own (foldSearchFrequency). Folding at commit
+	// updated shared counter rows inside every writer, so a REPEATABLE READ
+	// sync chunk failed with 40001 at COMMIT whenever another writer had
+	// folded the same grams first. Readers add the committed deltas
+	// (searchFrequencyFrom).
+	store.Register(storedLexiconComponent, 5, "SELECT 1;")
+	store.RegisterDialect(storedLexiconComponent, 5, store.Postgres, postgresSearchFrequencyFoldSQL)
+	store.RegisterAfterVersion(storedLexiconComponent, 5, "catalog_browse_invalidation", 3)
+	// Committed deltas wait for the fold. Restores rebuild the frequency
+	// table from the postings and clear them; they are never replayed.
+	store.RegisterLocalTable("catalog_search_frequency_delta")
+	store.RegisterRestore("catalog_search_frequency_delta", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		return nil, nil
+	}, "catalog_search_frequency_delta")
+	// An older dump may still carry the commit marker table.
+	store.RegisterLocalTable("catalog_search_frequency_fold")
 	// Lexeme IDs order names within a field, including which alternate names
 	// make the search name limit. Carry those IDs and their backfill checkpoint.
 	// The queue and the projections built from the lexemes are local to the DB.
@@ -275,7 +284,8 @@ func rebuildPostgresStoredLexiconRestore(ctx context.Context, tx *sql.Tx) error 
 		CROSS JOIN LATERAL ether_lexeme_signatures(substr(f.gram,3)) AS signatures(term)
 		WHERE f.documents>0 AND substr(f.gram,1,2) COLLATE "C"='v:' AND length(f.gram) BETWEEN 5 AND 22
 		ON CONFLICT(signature,word) DO NOTHING`
-	statements := []string{clearStoredLexiconProjections, pruneRestoredFranchiseLexemes}
+	// Deltas the fold had not moved belong to the replaced catalogue.
+	statements := []string{clearStoredLexiconProjections + "\n\tDELETE FROM catalog_search_frequency_delta;", pruneRestoredFranchiseLexemes}
 	if !carriedProgress {
 		// Fill old dumps and SQLite dumps (which may have had repairs queued).
 		// Existing names keep their IDs through ON CONFLICT DO NOTHING.

@@ -235,7 +235,7 @@ func newContainerExpandHarnessWithEnv(t *testing.T, env *containerExpandEnv, plu
 	t.Cleanup(cancel)
 
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	libs, err := libraries.New(ctx, env.db, libraries.Options{Logger: log})
+	libs, err := libraries.New(ctx, env.db, libraries.Options{Logger: log, Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -137,6 +137,7 @@ type Cache struct {
 	expCond    *sync.Cond
 	expPending map[string][]byte
 	expWriting bool
+	expClosed  bool // Close ran: later metadata writes are dropped
 
 	evictMu       sync.Mutex // serialises passes that free space; taken before floorMu
 	floorMu       sync.Mutex // guards diskFn and floor; taken before mu
@@ -735,6 +736,30 @@ func (c *Cache) ReleaseBytes(releaseID string) int64 {
 	return 0
 }
 
+// ReleaseCached reports, from memory, whether any segment of releaseID is
+// cached. known is false when the answer could be wrong: before a local
+// cache finishes its startup disk accounting, and always for a shared cache,
+// whose index lives in the database (callers on a read path must not query
+// it per release).
+func (c *Cache) ReleaseCached(releaseID string) (cached, known bool) {
+	if c.shared != nil {
+		if fallback := c.shared.localFallback(); fallback != nil {
+			return fallback.ReleaseCached(releaseID)
+		}
+		return false, false
+	}
+	if !c.indexed.Load() {
+		return false, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return false, false
+	}
+	r := c.rels[releaseID]
+	return r != nil && r.bytes > 0, true
+}
+
 const livePlaybackPin = "playback:live"
 
 // ActiveCachedReleases reports candidate releases with cached segments and a
@@ -1052,6 +1077,9 @@ func (c *Cache) Close() error {
 		c.drainPendingUnlinks()
 		c.evictMu.Unlock()
 	}
+	// No metadata write outlives Close, including one a provenance record
+	// already past its closed check queues afterwards.
+	c.closeExperience()
 	if c.pinStop == nil {
 		return nil
 	}
@@ -1060,7 +1088,6 @@ func (c *Cache) Close() error {
 		<-c.pinDone
 		c.pinErr = c.writePinsFile()
 	})
-	c.flushExperience()
 	return c.pinErr
 }
 

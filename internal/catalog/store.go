@@ -1335,20 +1335,22 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, at time.Ti
 	var aliases []sourceAliasWrite
 	var aliasLocks sourceAliasLocks
 	packedKeys := packedWriteKeys(titles)
-	var txOpts *sql.TxOptions
 	const networkBatchMin = 4
 	tryNetworkBatch := anyShows && len(items) >= networkBatchMin
+	// A tracked chunk classifies each write from the rows it read first.
+	// It runs at READ COMMITTED (#1729): on PostgreSQL lockUpsertShows
+	// reserves every key and locks the stored rows before storedKeys reads
+	// them, so no other writer can change a stored row the chunk read, and
+	// a key another writer inserts meanwhile is caught by the upsert itself
+	// (errTitleInsertRaced). REPEATABLE READ also failed the chunk at
+	// COMMIT for any row another writer had committed since it began,
+	// including counters every catalogue writer shares.
 	for _, item := range items {
 		if item.committed != nil {
 			visible = make(map[int64]bool, len(items))
 			outcomes = make([]refreshOutcome, len(items))
 			added = make([]bool, len(items))
 			changed = make([]bool, len(items))
-			// If a concurrent insert or update wins, abort the tracked
-			// chunk rather than classify the write from an older snapshot.
-			if postgres {
-				txOpts = &sql.TxOptions{Isolation: sql.LevelRepeatableRead}
-			}
 			break
 		}
 	}
@@ -1361,7 +1363,7 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, at time.Ti
 			return err
 		}
 	}
-	err := c.runWriteChunkWithOptions(ctx, txOpts, func(ctx context.Context, tx *sql.Tx) error {
+	err := c.runWriteChunk(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if postgres {
 			if err := lockUpsertShows(ctx, tx, items, aliasLocks); err != nil {
 				return err
@@ -1844,6 +1846,33 @@ ON CONFLICT(key) DO UPDATE SET
  catalog_titles.enforcement_rating<>(` + enforcementPrecedence() + `)` + derivedChange + `) AND (catalog_titles.detail=0 OR excluded.detail=1 OR ?=0)`
 }
 
+// errTitleInsertRaced aborts a write that read a key as new when another
+// writer, which does not reserve title keys, inserted it before this
+// write's own insert. The upsert waited for that writer to commit, so the
+// retry reads the row at once.
+var errTitleInsertRaced = errors.New("catalog: another writer inserted the title first")
+
+// insertFreshPostgresTitle runs the upsert of a key storedKeys did not find
+// and proves the row is this write's insert: xmax is 0 only on a row the
+// statement inserted. Everything after it (the outcome, the fresh release
+// names, the skipped rating update) relies on that.
+func insertFreshPostgresTitle(ctx context.Context, tx *sql.Tx, key core.RatingKey, args []any) (sql.Result, error) {
+	var inserted bool
+	err := tx.QueryRowContext(ctx, titleUpsertSQL(true)+` RETURNING xmax::text='0'`, args...).Scan(&inserted)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !inserted {
+		return nil, fmt.Errorf("catalog: upsert %d: %w", key, errTitleInsertRaced)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return insertedRow{}, nil
+}
+
+type insertedRow struct{}
+
+func (insertedRow) LastInsertId() (int64, error) { return 0, nil }
+func (insertedRow) RowsAffected() (int64, error) { return 1, nil }
+
 func upsertOne(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts, now int64) error {
 	if !o.ownerWrite && (t.Key.Kind() == core.KindMovie || t.Key.Kind() == core.KindShow || t.Key.Kind() == core.KindEpisode) && (o.checkIdentity || o.stored == nil || o.stored[int64(t.Key)]) {
 		return upsertProviderTitle(ctx, tx, t, o, now)
@@ -1875,7 +1904,12 @@ func upsertTitleRow(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts,
 	// series and its new episodes), and SQLite compiled one of the two
 	// again for nearly every title.
 	fresh := o.stored != nil && !o.stored[int64(t.Key)]
-	result, err := tx.ExecContext(ctx, titleUpsertSQL(o.postgres), prepared.args...)
+	var result sql.Result
+	if fresh && o.postgres {
+		result, err = insertFreshPostgresTitle(ctx, tx, t.Key, prepared.args)
+	} else {
+		result, err = tx.ExecContext(ctx, titleUpsertSQL(o.postgres), prepared.args...)
+	}
 	if err != nil {
 		return fmt.Errorf("catalog: upsert %d: %w", t.Key, err)
 	}

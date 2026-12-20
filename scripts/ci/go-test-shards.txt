@@ -74,7 +74,13 @@ linux    app-migrations-personalize-viewer  20m      ./internal/app             
 linux    app-3-qr                           20m      ./internal/app                 ^Test[QR]   ^TestRestore
 linux    app-3-restore                      20m      ./internal/app                 ^TestRestore  -
 linux    app-3-sa-sh                        20m      ./internal/app                 ^TestS[A-Ha-h]  -
-linux    app-3-si-sz                        20m      ./internal/app                 ^TestS([^A-Ha-h]|$)  -
+linux    app-3-si-sz                        20m      ./internal/app                 ^TestS([^A-Ha-h]|$)  ^TestStartupBeforeListeningIsConstant$
+# The startup guardrail seeds a library at 1x and 10x on the current schema
+# and starts a server on each. It was still running after 7m34s when S(i-z)
+# hit the 20m cap in run 50616736097; seeding is most of it. The beta 7
+# image of its upgrade sibling cannot stand in for that library: upgrading
+# a copy costs more than seeding it, and gives startup another library.
+linux    app-startup-constant               20m      ./internal/app                 ^TestStartupBeforeListeningIsConstant$  -
 # T-Z took 897 s in run 50543042071; U (TestUnblockNeedsSourceManagement
 # about 210 s) runs on its own.
 linux    app-3-u                            20m      ./internal/app                 ^TestU      ^TestUpgrade

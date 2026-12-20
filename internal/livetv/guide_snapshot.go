@@ -43,6 +43,10 @@ type virtualGuideSnapshot struct {
 type virtualGuideFlight struct {
 	done chan struct{}
 	err  error
+	// The guide state the flight builds for. A caller joins it only if that
+	// state is at least as new as its own (see startChannelPrep).
+	epoch    int64
+	revision uint64
 }
 
 type virtualGuideCache struct {
@@ -323,6 +327,12 @@ func (s *Service) publishVirtualGuideEntry(ctx context.Context, id string, epoch
 	if epoch > s.virtualGuide.epoch {
 		s.virtualGuide.epoch = epoch
 	}
+	if prior := s.virtualGuide.entries[id]; prior != nil && (prior.epoch > epoch || prior.epoch == epoch && prior.revision > published.revision) {
+		// A build for an older guide state finished after a newer one: the
+		// newer snapshot stays.
+		s.virtualGuide.mu.Unlock()
+		return
+	}
 	s.virtualGuide.entries[id] = &published
 	s.virtualGuide.mu.Unlock()
 	s.noteGuideWarmed()
@@ -334,10 +344,13 @@ func (s *Service) publishVirtualGuideEntry(ctx context.Context, id string, epoch
 func (s *Service) startChannelPrep(c Channel, epoch int64, revision uint64, now time.Time, compiled *guideCompileCache, users []core.User) *virtualGuideFlight {
 	lifetime := s.serviceContext()
 	s.virtualGuide.mu.Lock()
-	if f := s.virtualGuide.inflight[c.ID]; f != nil {
+	prior := s.virtualGuide.inflight[c.ID]
+	if prior != nil && (prior.epoch > epoch || prior.epoch == epoch && prior.revision >= revision) {
 		s.virtualGuide.mu.Unlock()
-		return f
+		return prior
 	}
+	// A prep already running for an older guide state cannot satisfy this
+	// one (an invalidation came after it started): build again after it.
 	if lifetime == nil || lifetime.Err() != nil || !s.hasChannels.Load() {
 		s.virtualGuide.mu.Unlock()
 		f := &virtualGuideFlight{done: make(chan struct{}), err: context.Canceled}
@@ -347,7 +360,7 @@ func (s *Service) startChannelPrep(c Channel, epoch int64, revision uint64, now 
 	if s.virtualGuide.inflight == nil {
 		s.virtualGuide.inflight = map[string]*virtualGuideFlight{}
 	}
-	f := &virtualGuideFlight{done: make(chan struct{})}
+	f := &virtualGuideFlight{done: make(chan struct{}), epoch: epoch, revision: revision}
 	s.virtualGuide.inflight[c.ID] = f
 	s.virtualGuide.mu.Unlock()
 
@@ -360,6 +373,14 @@ func (s *Service) startChannelPrep(c Channel, epoch int64, revision uint64, now 
 			close(f.done)
 			s.virtualGuide.mu.Unlock()
 		}()
+		if prior != nil {
+			select {
+			case <-prior.done:
+			case <-lifetime.Done():
+				f.err = lifetime.Err()
+				return
+			}
+		}
 		ctx, cancel := context.WithTimeout(lifetime, virtualGuideRefreshLimit)
 		defer cancel()
 		f.err = s.warmSingleVirtualChannel(ctx, c, epoch, revision, now, compiled, users)
@@ -479,6 +500,9 @@ func (s *Service) buildVirtualGuide(ctx context.Context, demandedOnly bool) erro
 		return err
 	}
 	defer s.virtualGuide.build.release()
+	// Every refresh requested before this build has already advanced the
+	// revision it stamps (guideRevision).
+	revision := s.guideRevision()
 	started := time.Now()
 	var epoch int64
 	if err := s.o.DB.QueryRowContext(ctx, `SELECT generation FROM livetv_channel_epoch WHERE id=1`).Scan(&epoch); err != nil {
@@ -510,7 +534,6 @@ func (s *Service) buildVirtualGuide(ctx context.Context, demandedOnly bool) erro
 		}
 	}
 	s.virtualGuide.mu.Lock()
-	revision := s.virtualGuide.revision
 	s.virtualGuide.epoch = epoch
 	if s.virtualGuide.entries == nil {
 		s.virtualGuide.entries = map[string]*virtualGuideSnapshot{}
@@ -848,6 +871,16 @@ func (s *Service) refreshVirtualGuideIfWarm(ctx context.Context) error {
 func (s *Service) RequestGuideRefresh() {
 	s.invalidateGuide()
 	s.wakeVirtualGuide()
+}
+
+// guideRevision is the snapshot revision a build stamps. RequestGuideRefresh
+// advances it before it returns, so a build that reads it here has applied
+// every refresh requested before it, and no refresh requested before it can
+// advance it later and mark the build's snapshots stale.
+func (s *Service) guideRevision() uint64 {
+	s.virtualGuide.mu.Lock()
+	defer s.virtualGuide.mu.Unlock()
+	return s.virtualGuide.revision
 }
 
 func (s *Service) invalidateGuide() (warm bool) {

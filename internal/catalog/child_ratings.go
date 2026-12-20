@@ -109,8 +109,24 @@ func init() {
 		sqliteRatingPendingAny, repairSQLiteRatingQueueBatch)
 	// The queue holds only changes whose copies have not committed.
 	store.RegisterLocalTable("catalog_rating_pending")
-	store.RegisterRestore(childRatingComponent, func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
-		return migrateChildRatingsTx, nil
+	store.RegisterRestore(childRatingComponent, func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		if store.RestoreSourceVersion(ctx, childRatingComponent) < childRatingVersion {
+			return migrateChildRatingsTx, nil
+		}
+		// The source ranked every title and kept the ranks with its writes,
+		// so the dump carries them. Only a rank marker an older binary left
+		// on another scale means they were ranked differently: one row.
+		return func(ctx context.Context, tx *sql.Tx) error {
+			var marker string
+			err := tx.QueryRowContext(ctx, `SELECT v FROM catalog_meta WHERE k=?`, ratingRankedKey).Scan(&marker)
+			if errors.Is(err, sql.ErrNoRows) || (err == nil && marker == ratingLevels) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			return migrateChildRatingsTx(ctx, tx)
+		}, nil
 	})
 }
 

@@ -3082,6 +3082,7 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 	}
 	progress := importProgress(ctx)
 	src.SkippedVOD = 0
+	src.KeptChannels, src.KeptChannelCount = nil, 0
 	src.PlaylistGuide = false
 	// Account and groups are what this fetch reports; a source body from the
 	// owner API carries stale read-only copies.
@@ -3155,10 +3156,12 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 				return src, err
 			}
 		}
-		stored, err = s.prepareImportedChannels(src, fetched, cs, oldByID)
+		var kept []string
+		stored, kept, err = s.prepareImportedChannels(src, fetched, cs, oldByID)
 		if err != nil {
 			return src, err
 		}
+		src.KeptChannelCount, src.KeptChannels = len(kept), kept[:min(len(kept), maxKeptChannelNames)]
 		if !needsMergeReconcile(stored) && !needsMergeReconcile(old) {
 			ids, encoded, err = encodeImportedChannels(stored)
 			if err != nil {
@@ -3224,10 +3227,12 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 				return src, err
 			}
 		}
-		stored, err = s.prepareImportedChannels(src, fetched, cs, oldByID)
+		var kept []string
+		stored, kept, err = s.prepareImportedChannels(src, fetched, cs, oldByID)
 		if err != nil {
 			return src, err
 		}
+		src.KeptChannelCount, src.KeptChannels = len(kept), kept[:min(len(kept), maxKeptChannelNames)]
 		storage, err = currentGuideStorage(ctx, tx, src.ID)
 		if err != nil {
 			return src, err
@@ -3414,15 +3419,28 @@ func importChannelsByID(source string, channels []Channel) map[string]Channel {
 	return out
 }
 
-func (s *Service) prepareImportedChannels(src Source, fetched Fetched, cs []Channel, oldByID map[string]Channel) ([]Channel, error) {
+// maxKeptChannelNames bounds the channel names an import reports as kept.
+const maxKeptChannelNames = 20
+
+// prepareImportedChannels merges a fetched lineup with the stored channels.
+// A channel whose refreshed inputs are not valid keeps its earlier inputs;
+// kept names those channels so the source can report them.
+func (s *Service) prepareImportedChannels(src Source, fetched Fetched, cs []Channel, oldByID map[string]Channel) (stored []Channel, kept []string, err error) {
 	g := fetched.Guide
-	stored := make([]Channel, 0, len(cs))
+	kind := importedPlaylist
+	switch {
+	case fetched.AddonInputs:
+		kind = importedAddonInputs
+	case strings.HasPrefix(src.Kind, "plugin:"):
+		kind = importedPluginStreams
+	}
+	stored = make([]Channel, 0, len(cs))
 	for _, c := range cs {
 		if !fetched.cachedLineup {
 			c.GuideID = g.canonicalIDs.canonical(c.GuideID)
 			c.ProviderGuideID = c.GuideID
 			if err := s.sealArchive(&c, oldByID[c.ID]); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			c.StreamSources = slices.Clone(c.StreamSources)
 			for i := range c.StreamSources {
@@ -3430,6 +3448,7 @@ func (s *Service) prepareImportedChannels(src Source, fetched Fetched, cs []Chan
 					c.StreamSources[i].setArchive(c.nativeArchive(src.ArchiveTimezone))
 				}
 			}
+			c.ImportedInputs = recordImportedInputs(c)
 		}
 		if previous, ok := oldByID[c.ID]; ok {
 			if fetched.cachedLineup {
@@ -3462,31 +3481,27 @@ func (s *Service) prepareImportedChannels(src Source, fetched Fetched, cs []Chan
 			c.InputMerge = previous.InputMerge
 			c.SuppressedAutoBackups = slices.Clone(previous.SuppressedAutoBackups)
 			c.OwnerStreamSources = previous.OwnerStreamSources
+			keepPrevious := func() {
+				c.StreamSources, c.StreamURL = previous.StreamSources, previous.StreamURL
+				c.Archive, c.ImportedInputs = previous.Archive, previous.ImportedInputs
+			}
 			if fetched.cachedLineup {
 				// A fallback fetch contains no new provider inputs. Use the
 				// latest stored inputs, including edits made during the fetch.
-				c.StreamSources, c.StreamURL = previous.StreamSources, previous.StreamURL
-				c.Archive = previous.Archive
-			} else if fetched.AddonInputs {
-				c.StreamSources = mergeAddonStreams(c.StreamSources, previous.StreamSources)
+				keepPrevious()
 			} else {
-				c.StreamSources = mergeImportedStreams(c, previous)
+				c.StreamSources = mergeImportedInputs(c, previous, kind)
 			}
-			if hasInputMergeRules(c) {
-				// Validate the refreshed native inputs before rebuilding
-				// the bounded projection. The old attachments can now
-				// duplicate a refreshed URL or compete for its slot.
-				native := c
-				native.StreamSources = channelOwnBaseStreams(c)
-				native.Enabled = false
-				if len(native.StreamSources) > 0 {
-					if err := normalizeStreamSources(&native); err != nil {
-						return nil, err
-					}
+			if err := validateImportedInputs(&c); err != nil {
+				if fetched.cachedLineup {
+					return nil, nil, err
 				}
-			} else if len(c.StreamSources) > 0 {
-				if err := normalizeStreamSources(&c); err != nil {
-					return nil, err
+				// One channel's inputs must not hold back the whole source.
+				s.logger().Warn("Live TV channel keeps its earlier streams", "source", src.ID, "channel", c.ID, "name", c.Name, "error", err)
+				kept = append(kept, c.Name)
+				keepPrevious()
+				if err := validateImportedInputs(&c); err != nil {
+					return nil, nil, err
 				}
 			}
 		}
@@ -3504,7 +3519,27 @@ func (s *Service) prepareImportedChannels(src Source, fetched Fetched, cs []Chan
 		}
 		stored = append(stored, c)
 	}
-	return stored, nil
+	return stored, kept, nil
+}
+
+// validateImportedInputs normalizes a refreshed channel's inputs. With input
+// merge rules only the channel's own inputs are checked before the bounded
+// projection is rebuilt: the old attachments can now duplicate a refreshed
+// URL or compete for its slot.
+func validateImportedInputs(c *Channel) error {
+	if hasInputMergeRules(*c) {
+		native := *c
+		native.StreamSources = channelOwnBaseStreams(*c)
+		native.Enabled = false
+		if len(native.StreamSources) == 0 {
+			return nil
+		}
+		return normalizeStreamSources(&native)
+	}
+	if len(c.StreamSources) == 0 {
+		return nil
+	}
+	return normalizeStreamSources(c)
 }
 
 func importArchiveWindows(sourceID string, now time.Time, old, stored []Channel) map[string]int64 {

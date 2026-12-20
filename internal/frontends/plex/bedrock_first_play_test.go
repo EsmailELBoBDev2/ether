@@ -848,6 +848,43 @@ func TestDirectPlayFirstPlayExposesEmbeddedSubtitlesAndSelectsAlwaysOn(t *testin
 			ep1Key := bbE1.Key.String()
 			ep2Key := bbE2.Key.String()
 
+			// Android TV can request a conversion before the decision when
+			// its first Auto row lacks video or names the audio as unknown.
+			// Tracks on a different version or the next episode don't help.
+			checkShieldAuto := func(stage, body string) {
+				t.Helper()
+				var queue struct {
+					Videos []struct {
+						Key   string `xml:"ratingKey,attr"`
+						Media []struct {
+							ID   string `xml:"id,attr"`
+							Body string `xml:",innerxml"`
+						} `xml:"Media"`
+					} `xml:"Video"`
+				}
+				if err := xml.Unmarshal([]byte(body), &queue); err != nil {
+					t.Fatalf("%s: %v", stage, err)
+				}
+				for _, item := range queue.Videos {
+					if item.Key != ep1Key {
+						continue
+					}
+					for _, media := range item.Media {
+						if media.ID != ep1Key {
+							continue
+						}
+						video, audio := streamTagsOfType(media.Body, "1"), audioTags(media.Body)
+						if len(video) != 1 || streamAttr(video[0], "codec") != "hevc" ||
+							len(audio) != 1 || streamAttr(audio[0], "codec") != "eac3" ||
+							streamAttr(audio[0], "languageCode") != "eng" || len(subtitleTags(media.Body)) != 2 {
+							t.Fatalf("%s: expected Auto's HEVC video, English EAC3 and two subtitles: %s", stage, media.Body)
+						}
+						return
+					}
+				}
+				t.Fatalf("%s: missing Auto media for episode %s", stage, ep1Key)
+			}
+
 			checkEmbeddedSubs := func(stage, body string) {
 				t.Helper()
 				subs := subtitleTags(body)
@@ -925,6 +962,10 @@ func TestDirectPlayFirstPlayExposesEmbeddedSubtitlesAndSelectsAlwaysOn(t *testin
 				t.Fatalf("GET /library/metadata ep1 %d: %s", meta1.Code, meta1.Body.String())
 			}
 			checkEmbeddedSubs("GET /library/metadata ep1", meta1.Body.String())
+			if pick != nil {
+				checkShieldAuto("POST /playQueues", pq.Body.String())
+				checkShieldAuto("GET /library/metadata ep1", meta1.Body.String())
+			}
 
 			partHeaders := headerMap(client.headers...)
 			partHeaders["Range"] = "bytes=0-15"

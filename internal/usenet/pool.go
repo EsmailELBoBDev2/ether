@@ -375,10 +375,10 @@ func (p *pool) noteBodyTransfer(c *Conn, wireBytes int64, d time.Duration) {
 // sockets too: those sockets are what failed. A credential lockout refuses
 // every socket.
 func (p *pool) get(ctx context.Context, prio core.Priority) (*Conn, error) {
-	return p.getFor(ctx, prio, nil, nil)
+	return p.getFor(ctx, prio, nil, nil, false)
 }
 
-func (p *pool) getFor(ctx context.Context, prio core.Priority, body *bodyFlight, yield *context.CancelCauseFunc) (_ *Conn, resultErr error) {
+func (p *pool) getFor(ctx context.Context, prio core.Priority, body *bodyFlight, yield *context.CancelCauseFunc, preferFresh bool) (_ *Conn, resultErr error) {
 	if prio == core.PriorityLive {
 		defer func() { p.reportThrottleImpact(ctx, resultErr) }()
 	}
@@ -420,7 +420,7 @@ func (p *pool) getFor(ctx context.Context, prio core.Priority, body *bodyFlight,
 			err = p.bodyBackoff(prio)
 		}
 		if err == nil {
-			c, _, err = p.checkout(ctx, prio)
+			c, _, err = p.checkout(ctx, prio, preferFresh)
 		}
 		if err == nil {
 			c.prefetchYield = yield
@@ -454,14 +454,16 @@ func (p *pool) getFor(ctx context.Context, prio core.Priority, body *bodyFlight,
 
 // checkout uses a slot already held by the caller. The slot remains the
 // caller's responsibility even if checkout fails.
-func (p *pool) checkout(ctx context.Context, prio core.Priority) (*Conn, bool, error) {
+func (p *pool) checkout(ctx context.Context, prio core.Priority, preferFresh bool) (*Conn, bool, error) {
 	for {
 		if err := p.brk.idleAllowed(); err != nil {
 			return nil, false, err
 		}
-		c, err := p.takeIdle()
-		if c != nil || err != nil {
-			return c, false, err
+		if !preferFresh {
+			c, err := p.takeIdle()
+			if c != nil || err != nil {
+				return c, false, err
+			}
 		}
 		if err := p.brk.allow(); err != nil {
 			return nil, false, err
@@ -473,7 +475,12 @@ func (p *pool) checkout(ctx context.Context, prio core.Priority) (*Conn, bool, e
 		if probe != 0 && debuggate.Enabled(ctx, p.log) {
 			p.log.Debug("usenet: breaker admitting recovery probe")
 		}
-		c, err = p.dialConn(ctx, probe, prio, false, true)
+		c, err := p.dialConn(ctx, probe, prio, false, !preferFresh)
+		if preferFresh && errors.Is(err, errAtLimit) {
+			p.brk.releaseProbe(probe)
+			preferFresh = false
+			continue
+		}
 		if errors.Is(err, errIdleAvailable) {
 			p.brk.releaseProbe(probe)
 			if err := ctxErr(ctx); err != nil {
@@ -1436,11 +1443,12 @@ func (p *pool) withConn(ctx context.Context, prio core.Priority, statBatch bool,
 		defer cancel(nil)
 	}
 	var err error
+	preferFresh := false
 	for range attempts {
 		if slot != nil && p.sem.stats().Size == 1 {
 			return errPlaybackCheckDeferred
 		}
-		c, getErr := p.get(ctx, prio)
+		c, getErr := p.getFor(ctx, prio, nil, nil, preferFresh)
 		if getErr != nil {
 			if context.Cause(ctx) == errPrefetchYield {
 				return errPlaybackCheckDeferred
@@ -1474,10 +1482,11 @@ func (p *pool) withConn(ctx context.Context, prio core.Priority, statBatch bool,
 			return nil
 		}
 		if errors.Is(err, errRetryStatSequential) {
-			return errors.Join(errRetryStatSequential, p.failed(err, reused, ctx))
+			return p.failed(err, reused, ctx)
 		}
 		err = p.failed(err, reused, ctx)
-		if ctxErr(ctx) != nil || (!errors.Is(err, errStaleReuse) && !isNetworkError(err)) {
+		preferFresh = errors.Is(err, errStaleReuse)
+		if ctxErr(ctx) != nil || (!preferFresh && !isNetworkError(err)) {
 			return err
 		}
 	}
@@ -1876,7 +1885,7 @@ func (p *pool) warmLocked(ctx context.Context, n int, opportunistic bool) error 
 	ready := make(chan acquired, slots)
 	for i := 0; i < slots; i++ {
 		go func() {
-			c, _, err := p.checkout(ctx, prio)
+			c, _, err := p.checkout(ctx, prio, false)
 			if err != nil {
 				p.sem.Release(prio)
 				ready <- acquired{err: err}
@@ -1981,16 +1990,17 @@ func (p *pool) failed(err error, reused bool, ctx context.Context) error {
 		p.errs.Add(1)
 		switch {
 		case isNetworkError(err):
+			if reused && !isTimeoutError(err) {
+				// A peer can close idle sockets without being unavailable.
+				// Retry with a fresh dial when capacity allows and leave idle
+				// siblings available to other requests.
+				return fmt.Errorf("%w: %w", errStaleReuse, err)
+			}
 			capacity := 0
 			if p.sem != nil {
 				capacity = p.sem.stats().Size
 			}
 			p.brk.commandSocketFailure(err, capacity)
-			if reused && !isTimeoutError(err) {
-				// Only the socket that failed was retired. An idle sibling
-				// can still answer a retry without opening a new connection.
-				return fmt.Errorf("%w: %w", errStaleReuse, err)
-			}
 		case errors.Is(err, ErrServiceUnavailable):
 			p.brk.commandFailure(err)
 		default:

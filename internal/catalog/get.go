@@ -219,6 +219,32 @@ func (c *Catalog) storedTitleRead(ctx context.Context, key core.RatingKey, refre
 	return &st.t, nil
 }
 
+// bareStoredTitle is storedTitle without hydration: the title's own row
+// (identity, type, flags), none of the facts a page shows (credits, genres,
+// aired counts). Background work that needs only that reads one row for
+// any show, however large its cast or episode list.
+func (c *Catalog) bareStoredTitle(ctx context.Context, key core.RatingKey) (*core.Title, error) {
+	key, err := c.ResolveTitleAlias(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if cached, ok := c.storedSnapshot(ctx, key, c.writeGen.Load(), c.minuteBucket()); ok {
+		return &cached.t, nil
+	}
+	var detailAt int64
+	st, err := scanTitle(extraScan{storedTitleRead{ctx: ctx, db: c.metadataReader(ctx), key: key}, []any{&detailAt}})
+	if errors.Is(err, sql.ErrNoRows) {
+		if summary, ok := c.summaryTitle(key); ok {
+			return &summary, nil
+		}
+		return nil, core.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &st.t, nil
+}
+
 // RefreshStoredTitle reads the stored row again and replaces the cached title
 // after a successful read.
 // Portrait bytes use it when a credit changed inside the current cache minute.

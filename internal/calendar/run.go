@@ -8,6 +8,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // Run keeps followed shows' current seasons mirrored, and TMDB's upcoming
@@ -50,6 +51,7 @@ func (s *Service) Refresh(ctx context.Context) {
 
 	attempt := s.o.Now().UTC()
 	outcome := "ok"
+	generation, tracked := s.catalogueGeneration()
 	shows, err := s.followedShows(ctx)
 	if err != nil {
 		s.o.Logger.Warn("calendar: followed shows", "err", err)
@@ -82,7 +84,18 @@ func (s *Service) Refresh(ctx context.Context) {
 		s.Invalidate()
 		return
 	}
-	s.publishRefresh(ctx, attempt, outcome)
+	after, _ := s.catalogueGeneration()
+	s.publishRefresh(ctx, attempt, outcome, !tracked || after != generation)
+}
+
+// catalogueGeneration is the catalogue's write generation, when the catalogue
+// reports one: a pass that leaves it unchanged changed nothing it mirrors.
+func (s *Service) catalogueGeneration() (uint64, bool) {
+	c, ok := s.o.Catalog.(interface{ WriteGeneration() uint64 })
+	if !ok {
+		return 0, false
+	}
+	return c.WriteGeneration(), true
 }
 
 func (s *Service) refreshBatch(shows []core.RatingKey) []core.RatingKey {
@@ -121,7 +134,11 @@ func (s *Service) refreshBatch(shows []core.RatingKey) []core.RatingKey {
 	return batch
 }
 
-func (s *Service) publishRefresh(ctx context.Context, attempt time.Time, outcome string) {
+// publishRefresh publishes a pass's outcome. A pass that changed nothing
+// the mirror holds, with the outcome already published, keeps the shared
+// status as it is: an idle server does not rewrite it every pass. Only this
+// node's copy notes the attempt.
+func (s *Service) publishRefresh(ctx context.Context, attempt time.Time, outcome string, changed bool) {
 	s.mu.Lock()
 	previous := s.mirror.LastSuccess
 	s.mu.Unlock()
@@ -129,20 +146,36 @@ func (s *Service) publishRefresh(ctx context.Context, attempt time.Time, outcome
 	status := catalog.CalendarRefreshStatus{
 		Generation: rand.Text(), LastAttempt: attempt, LastSuccess: previous, Outcome: outcome,
 	}
-	store, shared := s.o.Catalog.(refreshStatusStore)
+	statusStore, shared := s.o.Catalog.(refreshStatusStore)
+	var persisted catalog.CalendarRefreshStatus
+	persistedOK := false
 	if shared {
-		persisted, err := store.CalendarRefreshStatus(ctx)
+		var err error
+		persisted, err = statusStore.CalendarRefreshStatus(ctx)
 		if err != nil {
 			s.o.Logger.Warn("calendar: read previous mirror status", "err", err)
-		} else if persisted.LastSuccess.After(status.LastSuccess) {
-			status.LastSuccess = persisted.LastSuccess
+		} else {
+			persistedOK = true
+			if persisted.LastSuccess.After(status.LastSuccess) {
+				status.LastSuccess = persisted.LastSuccess
+			}
 		}
 	}
 	if outcome == "ok" {
 		status.LastSuccess = s.o.Now().UTC()
 	}
+	if shared && persistedOK && !changed && persisted.Generation != "" && persisted.Outcome == outcome &&
+		(outcome != "ok" || !persisted.LastSuccess.IsZero()) {
+		status.Generation = persisted.Generation
+		s.mu.Lock()
+		if s.mirror.Generation == "" || s.mirror.Generation == persisted.Generation {
+			s.mirror = status
+		}
+		s.mu.Unlock()
+		return
+	}
 	if shared {
-		if err := store.SaveCalendarRefreshStatus(ctx, status); err != nil {
+		if err := statusStore.SaveCalendarRefreshStatus(store.MaintenanceWrite(ctx), status); err != nil {
 			s.o.Logger.Warn("calendar: save mirror status", "err", err)
 			s.Invalidate()
 			return

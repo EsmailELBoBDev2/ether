@@ -396,7 +396,8 @@ func (c *Catalog) RefreshSchedule(ctx context.Context, show core.RatingKey) erro
 		return nil
 	}
 	ctx = context.WithValue(ctx, scheduleRefreshKey{}, true)
-	parent, err := c.storedTitle(ctx, show)
+	// The episode order needs only the show's own row.
+	parent, err := c.bareStoredTitle(ctx, show)
 	if err == nil {
 		effective, err := c.effectiveEpisodeOrder(ctx, parent)
 		if err != nil {

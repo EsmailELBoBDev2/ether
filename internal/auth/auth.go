@@ -1641,6 +1641,64 @@ func (s *Service) BootstrapOwner(ctx context.Context, p config.Plex) error {
 	return s.SetOwner(ctx, acct, p.Token)
 }
 
+// ownerCurrent reports that setOwnerTx would change nothing for a and
+// serverToken but the times it stamps: a is the only owner, with the
+// profile, flags, Plex identity link, server token and plex.tv defaults
+// setOwnerTx gives it, and nothing setOwnerTx removes is there.
+func (s *Service) ownerCurrent(ctx context.Context, a plextv.Account, serverToken string) (bool, error) {
+	if a.ID == 0 {
+		return false, nil
+	}
+	var owners, id, derived, active, enabled, shared int64
+	var uuid, username, title, email, thumb, origin string
+	err := s.db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM auth_users WHERE is_owner=1),
+		id, uuid, username, title, plex_title_derived, email, thumb, active, owner_enabled, plex_shared, origin
+		FROM auth_users WHERE plex_id=? AND is_owner=1`, a.ID).Scan(
+		&owners, &id, &uuid, &username, &title, &derived, &email, &thumb, &active, &enabled, &shared, &origin)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	same := func(incoming, stored string) bool { return incoming == "" || incoming == stored }
+	display := a.DisplayName()
+	if owners != 1 || active != 1 || enabled != 1 || shared != 1 || origin != "owner" ||
+		!same(a.UUID, uuid) || !same(a.Username, username) || !same(display, title) || !same(a.Email, email) || !same(a.Thumb, thumb) ||
+		(display != "" && derived != 0) {
+		return false, nil
+	}
+	var linked int64
+	var linkedDisplay string
+	err = s.db.QueryRowContext(ctx, `SELECT viewer_id, display FROM identity_links WHERE provider='plex' AND subject=?`,
+		strconv.FormatInt(a.ID, 10)).Scan(&linked, &linkedDisplay)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if linked != id || linkedDisplay != display {
+		return false, nil
+	}
+	tokenHash := ""
+	if serverToken != "" {
+		tokenHash = HashToken(serverToken)
+	}
+	var sessions, others, registered int
+	if err := s.db.QueryRowContext(ctx, `SELECT
+		CASE WHEN EXISTS(SELECT 1 FROM auth_sessions WHERE user_id NOT IN (SELECT id FROM auth_users WHERE is_owner=1)) THEN 1 ELSE 0 END,
+		CASE WHEN EXISTS(SELECT 1 FROM auth_tokens WHERE source=? AND token_hash<>?) THEN 1 ELSE 0 END,
+		CASE WHEN EXISTS(SELECT 1 FROM auth_tokens WHERE token_hash=? AND user_id=? AND source=?) THEN 1 ELSE 0 END`,
+		sourceServer, tokenHash, tokenHash, id, sourceServer).Scan(&sessions, &others, &registered); err != nil {
+		return false, err
+	}
+	if sessions != 0 || others != 0 || (tokenHash != "" && registered != 1) {
+		return false, nil
+	}
+	return plexDefaultsCurrent(ctx, s.db, id, a.ID, defaultsFromAccount(a))
+}
+
 // SetOwner implements plextv.UserSync: it makes a the owner and registers
 // serverToken as the owner's token. A unique index admits one owner row, so
 // when another node changes the owner concurrently the losing transaction is
@@ -1649,7 +1707,12 @@ func (s *Service) SetOwner(ctx context.Context, a plextv.Account, serverToken st
 	if a.ID == 0 {
 		return errors.New("auth: owner without plex id")
 	}
-	var err error
+	// Every start sets the owner again, from config and from plex.tv: when
+	// it is already the stored one, nothing is written.
+	current, err := s.ownerCurrent(ctx, a, serverToken)
+	if err != nil || current {
+		return err
+	}
 	for attempt := 0; attempt < 5; attempt++ {
 		if err = s.setOwnerTx(ctx, a, serverToken); err == nil || !isUniqueViolation(err) {
 			break

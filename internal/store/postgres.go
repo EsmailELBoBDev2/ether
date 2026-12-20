@@ -549,6 +549,11 @@ func migratePostgresBatch(ctx context.Context, db *sql.DB, log *slog.Logger, gat
 			stepStart = time.Now()
 		}
 		counted.done++
+		key := m.component + "/" + strconv.Itoa(m.version)
+		meter, err := startPostgresStep(ctx, tx)
+		if err != nil {
+			return nil, false, err
+		}
 		for _, match := range reSeedInsert.FindAllStringSubmatch(m.sqlFor(Postgres), -1) {
 			seeded[match[1]] = true
 			seeded[strings.ToLower(match[1])] = true // PostgreSQL folds unquoted identifiers.
@@ -568,12 +573,22 @@ func migratePostgresBatch(ctx context.Context, db *sql.DB, log *slog.Logger, gat
 		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(component, version) VALUES (?, ?)`, m.component, m.version); err != nil {
 			return nil, false, err
 		}
+		if err := meter.finish(ctx, tx, key); err != nil {
+			return nil, false, err
+		}
 		if debug {
 			log.Debug("store: applied migration", "dialect", "postgres", "component", m.component, "version", m.version, "duration", time.Since(stepStart))
 		}
 	}
 	if len(seeded) > 0 {
+		meter, err := startPostgresStep(ctx, tx)
+		if err != nil {
+			return nil, false, err
+		}
 		if err := advanceIdentities(ctx, tx, seeded); err != nil {
+			return nil, false, err
+		}
+		if err := meter.finish(ctx, tx, "identities"); err != nil {
 			return nil, false, err
 		}
 	}

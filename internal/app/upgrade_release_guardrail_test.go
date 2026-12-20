@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -505,4 +506,49 @@ func TestReleaseBackfillChunks(t *testing.T) {
 	}
 	builds := store.OnlineIndexBuilds(ctx, db)
 	t.Logf("index builds: %d built, %d interrupted, %d promoted past waiting writers", builds.Built, builds.Interrupted, builds.Promoted)
+	// The tables an online upgrade indexes in place, by an idle writer
+	// promoted after 20 passes, and what an index there would hold: the
+	// widest index the table has, built again in a transaction that is
+	// rolled back.
+	refusals, err := store.TableSwapRefusals(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range refusals {
+		held, index := inPlaceIndexHold(t, db, r.Table)
+		t.Logf("| in place %s | %d rows | %s | %s held %s |", r.Table, r.Rows, r.Reason, index, held.Round(time.Millisecond))
+	}
+}
+
+// inPlaceIndexHold builds the widest index of table again under another
+// name, in a transaction it rolls back, and returns how long that took.
+func inPlaceIndexHold(t *testing.T, db *sql.DB, table string) (time.Duration, string) {
+	t.Helper()
+	ctx := context.Background()
+	var name, columns string
+	err := db.QueryRowContext(ctx, `SELECT il.name, (SELECT group_concat(quote(ii.name),',') FROM pragma_index_xinfo(il.name) ii WHERE ii.key=1 AND ii.name IS NOT NULL)
+		FROM pragma_index_list(?) il ORDER BY (SELECT COUNT(*) FROM pragma_index_xinfo(il.name) ii WHERE ii.key=1) DESC LIMIT 1`, table).Scan(&name, &columns)
+	if errors.Is(err, sql.ErrNoRows) || columns == "" {
+		name, columns = "rowid", "rowid"
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	_, err = conn.ExecContext(ctx, `CREATE INDEX guard_in_place_probe ON "`+table+`"(`+strings.ReplaceAll(columns, "'", `"`)+`)`)
+	held := time.Since(began)
+	if _, rerr := conn.ExecContext(ctx, `ROLLBACK`); rerr != nil {
+		t.Fatal(rerr)
+	}
+	if err != nil {
+		t.Fatalf("index %s again: %v", table, err)
+	}
+	return held, name
 }

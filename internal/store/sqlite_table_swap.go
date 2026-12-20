@@ -1316,7 +1316,7 @@ func (g *writeGate) swapWants(ctx context.Context, db *sql.DB, table string, req
 			return
 		}
 		on, _, err := indexBuildTarget(index.DDL)
-		if err != nil || !strings.EqualFold(on, table) {
+		if err != nil || !strings.EqualFold(on, table) || uniqueIndexDDL(index.DDL) {
 			return
 		}
 		seen[key] = true
@@ -1629,4 +1629,68 @@ func dropSwapsHolding(ctx context.Context, tx *sql.Tx, names []string) error {
 		}
 	}
 	return nil
+}
+
+// TableSwapRefusal is a table an online upgrade gives its new indexes in
+// place rather than by a swap, and why (swapEligible).
+type TableSwapRefusal struct {
+	Table, Reason string
+	Rows          int64
+}
+
+// TableSwapRefusals lists every table of db that an online upgrade would
+// index in place, with its rows: reports use it to size what such a build
+// would hold.
+func TableSwapRefusals(ctx context.Context, db *sql.DB) ([]TableSwapRefusal, error) {
+	tables, err := sqliteStrings(ctx, db, `SELECT name FROM pragma_table_list WHERE schema='main' AND type='table'
+		AND name NOT LIKE 'sqlite\_%' ESCAPE '\' ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	var out []TableSwapRefusal
+	for _, table := range tables {
+		if IsTableSwapObject(table) {
+			continue
+		}
+		why, err := swapEligible(ctx, db, table)
+		if err != nil {
+			return nil, err
+		}
+		if why == "" {
+			continue
+		}
+		r := TableSwapRefusal{Table: table, Reason: why}
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+quoteIdent(table)).Scan(&r.Rows); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+func sqliteStrings(ctx context.Context, q queryer, query string, args ...any) ([]string, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+var uniqueIndexStatement = regexp.MustCompile(`(?is)^\s*CREATE\s+UNIQUE\s+INDEX\b`)
+
+// uniqueIndexDDL reports whether ddl creates a unique index. A swap never
+// builds one: its copy takes the table's rows with INSERT OR REPLACE, which
+// would drop a duplicate the index refuses where a build in place fails and
+// says so.
+func uniqueIndexDDL(ddl string) bool {
+	return uniqueIndexStatement.MatchString(ddl)
 }

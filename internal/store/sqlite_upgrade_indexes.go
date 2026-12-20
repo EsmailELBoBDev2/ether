@@ -251,6 +251,11 @@ func buildIndexTurnIf(ctx context.Context, db *sql.DB, index SQLiteIndex, wanted
 				return false, false, err
 			}
 			if exists {
+				if uniqueIndexDDL(index.DDL) {
+					// It is built in place once the swap is done.
+					_, err := gate.swapTurn(ctx, db, table, nil)
+					return false, false, err
+				}
 				done, err := gate.swapTurn(withIndexWanted(ctx, wanted), db, table, &index)
 				return done, false, err
 			}
@@ -267,7 +272,8 @@ func buildIndexTurnIf(ctx context.Context, db *sql.DB, index SQLiteIndex, wanted
 	}
 	turn := ctx
 	if rows > analyzeCopyRows || (gate != nil && gate.swaps.everyTable.Load() && rows > 0) {
-		if gate != nil {
+		// A unique index is built in place (uniqueIndexDDL).
+		if gate != nil && !uniqueIndexDDL(index.DDL) {
 			why, err := gate.swapRefusal(ctx, db, table)
 			if err != nil {
 				return false, false, err

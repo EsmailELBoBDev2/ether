@@ -9,6 +9,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/state"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -113,7 +114,9 @@ func (s *Service) HomeSuccessors(ctx context.Context, viewer *core.User, anchors
 	args = append(args, sourceArgs...)
 	args = append(args, now)
 	args = append(args, sourceArgs...)
-	rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), `
+	// Until the Continue projection is filled after an upgrade, read its
+	// rows from the history (state.ContinueTables).
+	query, err := state.ContinueTables(ctx, s.db, `
 WITH requested(anchor_key,show_key) AS (`+source+`),
 anchors AS (
  SELECT r.anchor_key,r.show_key,COALESCE(regular.season,t.season) AS season,COALESCE(regular.episode,t.episode) AS episode,
@@ -155,7 +158,11 @@ SELECT a.anchor_key,COALESCE(
    AND NOT EXISTS(SELECT 1 FROM episodeorder_positions p WHERE p.group_id=a.group_id
      AND p.aired_season=t.season AND p.aired_episode=t.episode AND (p.provider_id=0 OR t.tmdb_id=0 OR p.provider_id=t.tmdb_id))
   ORDER BY t.season,t.episode LIMIT 1),0)
-FROM anchors a`, args...)
+FROM anchors a`)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), query, args...)
 	if err != nil {
 		return nil, err
 	}

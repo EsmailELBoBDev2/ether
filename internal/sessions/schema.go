@@ -2,8 +2,6 @@
 package sessions
 
 import (
-	"strconv"
-
 	"github.com/braedonsaunders/ether/internal/frontend/compactids"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -160,12 +158,8 @@ CREATE UNIQUE INDEX sessions_active_device ON plex_sessions(user_id,surface,devi
 `)
 
 	// Legacy Plex tracker snapshots have no surface and expire separately.
-	const index = `CREATE INDEX sessions_external_active_updated ON plex_sessions(updated_at)
- WHERE broker_managed=0 AND surface IS NOT NULL AND active=1;`
-	const retire = `UPDATE plex_sessions SET active=0
- WHERE broker_managed=0 AND surface IS NOT NULL AND active=1 AND updated_at < `
-	idleMillis := strconv.FormatInt(externalSessionIdle.Milliseconds(), 10)
-	store.Register("sessions", 15, index+retire+store.ClockMillisSQL(store.SQLite)+" - "+idleMillis+";")
-	store.RegisterDialect("sessions", 15, store.Postgres, index+retire+
-		"CAST(EXTRACT(EPOCH FROM statement_timestamp()) * 1000 AS BIGINT) - "+idleMillis+";")
+	// The index is built after the server listens; the cluster heartbeat
+	// (expireExternal) retires the snapshots that went idle before it.
+	store.Register("sessions", 15, `CREATE INDEX sessions_external_active_updated ON plex_sessions(updated_at)
+ WHERE broker_managed=0 AND surface IS NOT NULL AND active=1;`)
 }

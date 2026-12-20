@@ -688,8 +688,8 @@ func TestPooledStatManyThenBodyAndTimeoutRecovery(t *testing.T) {
 	if err != nil || string(body) != "stream body" {
 		t.Fatalf("BODY after pipeline timeout=%q err=%v", body, err)
 	}
-	if dials := f.Stats()[0].Dials; dials != 2 {
-		t.Fatalf("timed-out pipeline connection should be discarded; dials=%d want 2", dials)
+	if dials := f.Stats()[0].Dials; dials != 3 {
+		t.Fatalf("both failed STAT sockets should be retired before BODY; dials=%d want 3", dials)
 	}
 }
 
@@ -779,40 +779,47 @@ func TestPrefetchStatManyCapsFanoutAndToleratesStalls(t *testing.T) {
 
 	// 2. Verify graceful step-down: one stall is tolerated, two within the
 	// window step 64 -> 16.
-	s2 := nntptest.Start(t, nntptest.Options{})
-	const stepIDsCount = 80
+	// A socket reset can discard unread TCP data. The buffered pipe
+	// preserves replies that were already sent before the simulated drop.
+	s2 := nntptest.Start(t, nntptest.Options{Pipe: true})
+	const stepIDsCount = 4
 	stepIDs := make([]string, stepIDsCount)
 	for i := range stepIDsCount {
 		id := fmt.Sprintf("step-%03d@x", i)
 		stepIDs[i] = id
 		addSeg(t, s2, id, []byte("ok"))
 	}
-	// Drop twice in a 16-deep batch and its retry. Already received
-	// replies are carried forward.
-	var firstDrop, secondDrop atomic.Bool
+	// Drop after valid replies in two separate STAT batches on distinct
+	// sockets. Use short calls so the rest of a large scan cannot recover
+	// the learned ceiling before it is checked here.
+	var drop atomic.Bool
 	s2.SetFault(func(cmd, arg string) nntptest.Fault {
-		if cmd == "STAT" && (arg == "step-010@x" && firstDrop.CompareAndSwap(false, true) ||
-			arg == "step-012@x" && secondDrop.CompareAndSwap(false, true)) {
+		if cmd == "STAT" && arg == stepIDs[1] && drop.CompareAndSwap(true, false) {
 			return nntptest.Fault{Drop: true}
 		}
 		return nntptest.Fault{}
 	})
 	f2 := newFetcher(t, []config.UsenetProvider{s2.Provider("primary", 1)}, Options{
+		DialContext:    s2.Dial,
 		CommandTimeout: 2 * time.Second,
 		FailThreshold:  1,
 		Retries:        0,
 	})
-	got2, err := f2.StatMany(bgCtx, stepIDs)
-	if err != nil {
-		t.Fatalf("StatMany step-down: %v", err)
-	}
-	for _, id := range stepIDs {
-		if !got2[id] {
-			t.Fatalf("missing %s after step-down", id)
+	pool := f2.pools[0]
+	for _, want := range []int{defaultStatPipelineLimit, prefetchStatPipelineLimit} {
+		drop.Store(true)
+		got, err := pool.statMany(bgCtx, stepIDs)
+		if err != nil {
+			t.Fatalf("StatMany step-down: %v", err)
 		}
-	}
-	if limit := f2.pools[0].statLimiter.limit(); limit != 16 {
-		t.Fatalf("statPipeLimit = %d, want 16 after two stalls", limit)
+		for _, id := range stepIDs {
+			if !got[id] {
+				t.Fatalf("missing %s after step-down", id)
+			}
+		}
+		if limit := pool.statLimiter.limit(); limit != want {
+			t.Fatalf("statPipeLimit = %d, want %d", limit, want)
+		}
 	}
 	if st := f2.Stats()[0]; st.State != StateOK {
 		t.Fatalf("step-down should not trip breaker; state=%s lastErr=%q", st.State, st.LastError)

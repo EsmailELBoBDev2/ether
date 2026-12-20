@@ -222,6 +222,7 @@ type Service struct {
 	timelineMu      sync.Mutex
 	timelineCh      chan timelineCmd
 	timelineCancel  context.CancelFunc
+	timelineActive  bool
 	timelineClosed  bool
 	timelineDropped uint64
 	timelineDone    chan struct{}
@@ -419,6 +420,7 @@ func New(db *sql.DB, opts Options) *Service {
 	if err != nil {
 		opts.Logger.Warn("record experience start", "err", err)
 	}
+	svc.startTimelineWriter()
 	return svc
 }
 
@@ -495,7 +497,7 @@ func (s *Service) recordViewing(ctx context.Context, p *core.PlaySession, at tim
 	s.vmu.Lock()
 	r, rowID, v, ok := s.viewings.observe(*p, at, ended, problem, refusal)
 	if rowID != "" && rowID != p.ID {
-		s.aliasTimelineSession(p.ID, rowID)
+		s.aliasTimelineSession(ctx, p.ID, rowID)
 	}
 	if !ok {
 		s.vmu.Unlock()
@@ -900,6 +902,7 @@ AND (restart_closed_at=0 OR (node_id=? AND playback_client_id=?))`
 	}
 	if newlyCompletedID != "" {
 		s.ObserveTimeline(playback.TimelineEvent{
+			Context:   ctx,
 			SessionID: newlyCompletedID,
 			At:        now,
 			Kind:      "completed",

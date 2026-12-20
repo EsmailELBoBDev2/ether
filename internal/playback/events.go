@@ -9,6 +9,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -22,9 +23,9 @@ type Event struct {
 	queryStats    context.Context
 }
 
-// WithQueryStats carries the event producer's database accounting into an observer.
+// WithQueryStats carries the event producer's database accounting and origin into an observer.
 func (ev Event) WithQueryStats(ctx context.Context) context.Context {
-	return store.CarryQueryStats(ctx, ev.queryStats)
+	return store.CarryQueryStats(perftrace.WithOrigin(ctx, perftrace.Origin(ev.queryStats)), ev.queryStats)
 }
 
 type eventBus struct {
@@ -51,7 +52,7 @@ func (m *Manager) emitEvent(kind string, s *session, err error) {
 }
 
 func (m *Manager) emitEventContext(ctx context.Context, kind string, s *session, err error) {
-	ev := Event{Kind: kind, At: m.now(), queryStats: store.CarryQueryStats(context.Background(), ctx)}
+	ev := Event{Kind: kind, At: m.now(), queryStats: store.CarryQueryStats(perftrace.WithOrigin(context.Background(), perftrace.Origin(ctx)), ctx)}
 	if s != nil {
 		ev.Session = s.snapshot(ev.At)
 		ev.Session.PlaybackSource = frontend.PlayingSourceDisplay(ev.Session)
@@ -70,7 +71,7 @@ func (m *Manager) emitEventContext(ctx context.Context, kind string, s *session,
 		}
 	}
 	if kind == "error" && s != nil && ev.Error != "" {
-		m.recordTimeline(s, TimelineEvent{
+		m.recordTimelineContext(ctx, s, TimelineEvent{
 			At:      ev.At,
 			Kind:    "error",
 			Level:   "error",
@@ -175,11 +176,11 @@ func (m *Manager) publishPlaybackAttempt(ctx context.Context, user *core.User, k
 		p.TitleName = displayTitle(title)
 	}
 	if trace := core.PlaybackRequestTrace(ctx); trace != "" {
-		m.recordTimelineByID(p.ID, TimelineEvent{
+		m.recordTimelineByID(ctx, p.ID, TimelineEvent{
 			At: started, Kind: "started", Level: "info", Message: "Playback requested", Detail: trace,
 		})
 	}
-	m.publishEvent(Event{Kind: kind, At: ended, Session: p, Error: reason, ConsoleReason: events.PlaybackConsoleReason(err), queryStats: store.CarryQueryStats(context.Background(), ctx)})
+	m.publishEvent(Event{Kind: kind, At: ended, Session: p, Error: reason, ConsoleReason: events.PlaybackConsoleReason(err), queryStats: store.CarryQueryStats(perftrace.WithOrigin(context.Background(), perftrace.Origin(ctx)), ctx)})
 }
 
 func (f *flight) noteAttempt(ctx context.Context, caps core.ClientCaps, play bool, at time.Time) {

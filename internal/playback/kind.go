@@ -312,7 +312,7 @@ func (m *Manager) openKindCandidateWatched(ctx context.Context, s *session, excl
 	if g != nil {
 		m.dropGeneration(g)
 	}
-	m.noteSlowStartupSource(s, res, timeout)
+	m.noteSlowStartupSource(ctx, s, res, timeout)
 	return nil, res, true, core.ErrPlaybackSourceTimeout
 }
 
@@ -367,7 +367,7 @@ func (m *Manager) openKindInitial(ctx context.Context, s *session, admit func(*g
 	if !s.isKind() {
 		return nil, fmt.Errorf("playback: session %s is not a kind session", s.id)
 	}
-	m.recordTimeline(s, TimelineEvent{
+	m.recordTimelineContext(ctx, s, TimelineEvent{
 		Kind:    "resolve",
 		Level:   "info",
 		Message: "Opening plugin stream",
@@ -416,21 +416,21 @@ func (m *Manager) openKindInitial(ctx context.Context, s *session, admit func(*g
 		}
 		if ctx.Err() == nil {
 			if errors.Is(err, core.ErrPreparing) {
-				m.recordTimeline(s, TimelineEvent{
+				m.recordTimelineContext(ctx, s, TimelineEvent{
 					Kind:    "candidate",
 					Level:   "info",
 					Message: "Plugin stream is still preparing",
 					Detail:  s.kindSourceID,
 				})
 			} else if errors.Is(err, core.ErrJobsBusy) {
-				m.recordTimeline(s, TimelineEvent{
+				m.recordTimelineContext(ctx, s, TimelineEvent{
 					Kind:    "candidate",
 					Level:   "info",
 					Message: "Plugin preparation jobs are all busy",
 					Detail:  core.JobsBusyMessage(err),
 				})
 			} else {
-				m.recordTimeline(s, TimelineEvent{
+				m.recordTimelineContext(ctx, s, TimelineEvent{
 					Kind:    "candidate",
 					Level:   "warn",
 					Failing: true,
@@ -446,7 +446,7 @@ func (m *Manager) openKindInitial(ctx context.Context, s *session, admit func(*g
 		if res.Release.Indexer != "" {
 			message = "Resolved " + releaseLabel(res.Release) + " via " + res.Release.Indexer
 		}
-		m.recordTimeline(s, TimelineEvent{
+		m.recordTimelineContext(ctx, s, TimelineEvent{
 			Kind:    "candidate",
 			Level:   "info",
 			Message: message,

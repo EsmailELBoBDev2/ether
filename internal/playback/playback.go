@@ -1460,7 +1460,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 								refusedSources = make(map[*generation]bool)
 							}
 							refusedSources[g] = true
-							m.recordTimeline(s, TimelineEvent{
+							m.recordTimelineContext(ctx, s, TimelineEvent{
 								Kind:    "candidate",
 								Level:   "info",
 								Message: "Skipped candidate " + timelineReleaseName(g.res.Release),
@@ -1482,8 +1482,8 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 			old := s.id
 			m.mu.Unlock()
 			m.stopReplaced(ctx, promotedReplaced)
-			m.log.Debug("source selection changed; replacing session", "session", old, "prefer", prefer)
-			m.recordTimelineByID(old, TimelineEvent{
+			m.log.DebugContext(ctx, "source selection changed; replacing session", "session", old, "prefer", prefer)
+			m.recordTimelineByID(ctx, old, TimelineEvent{
 				Kind:    "quality",
 				Level:   "info",
 				Message: "Switching playback quality or version",
@@ -1735,8 +1735,9 @@ func (m *Manager) expireAbandonedFlight(fk flightKey, f *flight, gen int) {
 	}
 	g := m.detachSessionLocked(s)
 	m.mu.Unlock()
-	m.log.Debug("abandoned preparation was not claimed; releasing it", "session", s.id, "key", fk.id.key)
-	m.finishSessionStop(context.Background(), s, g)
+	ctx := perftrace.WithOrigin(context.Background(), "abandoned playback preparation")
+	m.log.DebugContext(ctx, "abandoned preparation was not claimed; releasing it", "session", s.id, "key", fk.id.key)
+	m.finishSessionStop(ctx, s, g)
 }
 
 // Keep the result long enough for a feature to follow its trailers.
@@ -1966,9 +1967,10 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 		s.addonPlay = f.addonPlay
 	}
 	s.timelineEnabled = !core.IsBackgroundAnalysis(ctx)
+	timelineCtx := ctx
 	ctx = core.WithLocalStartupWaitObserver(ctx, func(waited time.Duration) {
 		if waited >= startupStallEvidence {
-			m.recordTimeline(s, TimelineEvent{
+			m.recordTimelineContext(timelineCtx, s, TimelineEvent{
 				Kind: "local_disk_wait", Level: "info",
 				Message: fmt.Sprintf("Waited %d s for the disk", waited.Round(time.Second)/time.Second),
 				Detail:  strconv.FormatInt(int64(waited.Round(time.Second)/time.Second), 10),
@@ -2009,7 +2011,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	m.mu.Lock()
 	s.playbackGroup = m.channelGroups[id]
 	m.mu.Unlock()
-	m.recordTimeline(s, TimelineEvent{
+	m.recordTimelineContext(ctx, s, TimelineEvent{
 		At:      s.startedAt,
 		Kind:    "started",
 		Level:   "info",
@@ -2086,7 +2088,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	}
 	if f.reused != nil {
 		if s.offer.SameTier {
-			m.recordTimelineByID(f.reused.ID, versionCopyTimelineEvent())
+			m.recordTimelineByID(ctx, f.reused.ID, versionCopyTimelineEvent())
 		}
 		m.dropGeneration(g)
 		return nil, nil
@@ -3010,7 +3012,7 @@ func (m *Manager) finishSessionStop(ctx context.Context, s *session, g *generati
 	// cluster peers drop the ended stream immediately even if Close blocks.
 	m.reg.pokeContext(ctx)
 	if stopEv, ok := timelineStopEvent(s, m.now()); ok {
-		m.recordTimeline(s, stopEv)
+		m.recordTimelineContext(ctx, s, stopEv)
 	}
 	if !s.discPrewarm {
 		m.emitEventContext(ctx, "stop", s, nil)
@@ -3025,7 +3027,7 @@ func (m *Manager) finishSessionStop(ctx context.Context, s *session, g *generati
 	m.finishPlayTrials(s, g)
 	m.kickPins()
 	if !s.discPrewarm {
-		m.log.Debug("playback session ended", "session", id, "key", s.ident.key, "bytes", s.bytes.Load())
+		m.log.DebugContext(ctx, "playback session ended", "session", id, "key", s.ident.key, "bytes", s.bytes.Load())
 	}
 }
 
@@ -3110,6 +3112,11 @@ func (m *Manager) SetDecision(id string, d core.Decision) {
 
 // SetVelaOpeningDecision also logs the budgets used to admit a Vela opening.
 func (m *Manager) SetVelaOpeningDecision(id string, d core.Decision, opening core.VelaOpeningDecision) {
+	m.SetVelaOpeningDecisionContext(context.Background(), id, d, opening)
+}
+
+// SetVelaOpeningDecisionContext retains the caller for the playback timeline.
+func (m *Manager) SetVelaOpeningDecisionContext(ctx context.Context, id string, d core.Decision, opening core.VelaOpeningDecision) {
 	if d.Kind == "" {
 		return
 	}
@@ -3161,7 +3168,7 @@ func (m *Manager) SetVelaOpeningDecision(id string, d core.Decision, opening cor
 		}
 		s.mu.Unlock()
 		if first {
-			m.log.Info("playback chapters", "session", s.id, "client_id", s.ident.clientID,
+			m.log.InfoContext(ctx, "playback chapters", "session", s.id, "client_id", s.ident.clientID,
 				"chapters", chapters, "source", chapterSource)
 		}
 		if changed {
@@ -3173,9 +3180,9 @@ func (m *Manager) SetVelaOpeningDecision(id string, d core.Decision, opening cor
 			if opening.Reason != "" {
 				attrs = append(attrs, "routeKbps", opening.RouteKbps, "openingReason", opening.Reason)
 			}
-			m.log.Info("playback delivery decision", attrs...)
+			m.log.InfoContext(ctx, "playback delivery decision", attrs...)
 		}
-		m.noteDecisionTimeline(s, d)
+		m.noteDecisionTimeline(ctx, s, d)
 		m.emitEvent("update", s, nil)
 	}
 }
@@ -3317,6 +3324,7 @@ func (m *Manager) janitor() {
 // AbandonedSessionTimeout (~2m), idle sessions past IdleTimeout, and paused
 // sessions past PausedSessionRetention.
 func (m *Manager) expire() {
+	ctx := perftrace.WithOrigin(context.Background(), "playback session expiry")
 	now := m.now()
 	m.mu.Lock()
 	if m.cooldownFailures != nil {
@@ -3335,7 +3343,7 @@ func (m *Manager) expire() {
 			m.releaseAwaySession(s)
 		}
 		if l.Expired {
-			m.log.Debug("session expired", "session", s.id, "liveness", l.State)
+			m.log.DebugContext(ctx, "session expired", "session", s.id, "liveness", l.State)
 			m.mu.Lock()
 			s.mu.Lock()
 			renewed := !s.lastPreroll.IsZero() && !s.lastPreroll.Before(now) &&
@@ -3347,7 +3355,7 @@ func (m *Manager) expire() {
 			}
 			g := m.detachSessionLocked(s)
 			m.mu.Unlock()
-			m.finishSessionStop(context.Background(), s, g)
+			m.finishSessionStop(ctx, s, g)
 		}
 	}
 }

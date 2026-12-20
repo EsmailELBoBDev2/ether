@@ -238,7 +238,7 @@ func (m *Manager) selectAudioFallback(ctx context.Context, s *session, g *genera
 			break
 		}
 	}
-	m.recordTimeline(s, TimelineEvent{Kind: "audio_language_fallback", Level: "info", Message: "Original audio fallback", Detail: detail})
+	m.recordTimelineContext(ctx, s, TimelineEvent{Kind: "audio_language_fallback", Level: "info", Message: "Original audio fallback", Detail: detail})
 }
 
 func matchingFallbackTrack(info core.MediaInfo, kind string, wanted []string) int {

@@ -562,8 +562,8 @@ func (m *Manager) notePreferredOpenFailure(ctx context.Context, s *session, pref
 	s.mu.Unlock()
 	if id, _ := m.preferredRelease(s); !closed && id == releaseID {
 		reason := OwnerError(err)
-		m.log.Info("preferred pin failed to open", "session", s.id, "release", releaseID, "reason", reason)
-		m.recordTimeline(s, TimelineEvent{Kind: "source_selection", Level: "warn", Message: "Preferred pin could not open", Detail: reason})
+		m.log.InfoContext(ctx, "preferred pin failed to open", "session", s.id, "release", releaseID, "reason", reason)
+		m.recordTimelineContext(ctx, s, TimelineEvent{Kind: "source_selection", Level: "warn", Message: "Preferred pin could not open", Detail: reason})
 	}
 	if pins, ok := m.deps.Resolver.(interface {
 		NotePreferredOpenFailure(context.Context, core.ResolveRequest, string, string, bool)

@@ -445,7 +445,7 @@ func (b *Broker) NotePlexEncoder(id string, format frontend.StreamFormat, decisi
 		b.bindings.Put(entry)
 	}
 	b.mu.Unlock()
-	b.recordPlaybackDecision(playID, decision)
+	b.recordPlaybackDecision(context.Background(), playID, decision)
 }
 
 // StopProtocol releases every local session for one mounted surface.

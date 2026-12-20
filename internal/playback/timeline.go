@@ -19,6 +19,8 @@ const maxOwnerErrorRunes = 512
 // TimelineEvent is one structured playback lifecycle milestone emitted for
 // durable per-play timeline storage.
 type TimelineEvent struct {
+	// Context is used by the observer to capture accounting at emission time.
+	Context   context.Context
 	SessionID string
 	At        time.Time
 	Kind      string
@@ -44,8 +46,8 @@ func (c *missingUsenetChecks) note(releaseID string, elapsed time.Duration) {
 	c.checks = append(c.checks, missingUsenetCheck{releaseID, elapsed})
 }
 
-func (m *Manager) recordMissingUsenetCheck(s *session, elapsed time.Duration) {
-	m.recordTimeline(s, TimelineEvent{
+func (m *Manager) recordMissingUsenetCheck(ctx context.Context, s *session, elapsed time.Duration) {
+	m.recordTimelineContext(ctx, s, TimelineEvent{
 		Kind: "usenet_check_missing", Level: "warn",
 		Message: "Usenet source was missing parts",
 		Detail:  fmt.Sprint(elapsed.Milliseconds()),
@@ -56,12 +58,12 @@ func (m *Manager) recordMissingUsenetCheck(s *session, elapsed time.Duration) {
 // before the picture came up.
 const AppStoppedWaiting = core.AppStoppedWaiting
 
-func (m *Manager) recordProviderRefusal(s *session, err error) bool {
+func (m *Manager) recordProviderRefusal(ctx context.Context, s *session, err error) bool {
 	name, retry := debrid.ProviderMediaRefusal(err)
 	if retry.IsZero() {
 		return false
 	}
-	m.recordTimeline(s, TimelineEvent{
+	m.recordTimelineContext(ctx, s, TimelineEvent{
 		Kind: "provider_connection_refused", Level: "warn", Failing: true,
 		Message: OwnerError(err),
 		Detail:  retry.UTC().Format(time.RFC3339) + "|" + logredact.String(name),
@@ -220,20 +222,21 @@ func versionCopyTimelineEvent() TimelineEvent {
 }
 
 func (m *Manager) recordTimeline(s *session, ev TimelineEvent) {
+	m.recordTimelineContext(context.Background(), s, ev)
+}
+
+func (m *Manager) recordTimelineContext(ctx context.Context, s *session, ev TimelineEvent) {
 	if m == nil || m.deps.Timeline == nil || s == nil || !s.timelineEnabled || s.id == "" {
 		return
 	}
-	ev.SessionID = s.id
-	if ev.At.IsZero() {
-		ev.At = m.now()
-	}
-	m.deps.Timeline(ev)
+	m.recordTimelineByID(ctx, s.id, ev)
 }
 
-func (m *Manager) recordTimelineByID(sessionID string, ev TimelineEvent) {
+func (m *Manager) recordTimelineByID(ctx context.Context, sessionID string, ev TimelineEvent) {
 	if m == nil || m.deps.Timeline == nil || sessionID == "" {
 		return
 	}
+	ev.Context = ctx
 	ev.SessionID = sessionID
 	if ev.At.IsZero() {
 		ev.At = m.now()
@@ -394,7 +397,7 @@ func (m *Manager) NoteVelaOpening(id string, r core.HLSRung, reason string) {
 	m.recordTimeline(s, TimelineEvent{Kind: kind, Level: "info", Message: reason, Detail: detail})
 }
 
-func (m *Manager) noteDecisionTimeline(s *session, d core.Decision) {
+func (m *Manager) noteDecisionTimeline(ctx context.Context, s *session, d core.Decision) {
 	if s == nil || !s.timelineEnabled || d.Kind == "" {
 		return
 	}
@@ -417,7 +420,7 @@ func (m *Manager) noteDecisionTimeline(s *session, d core.Decision) {
 	s.mu.Unlock()
 
 	if !prevDecided {
-		m.recordTimeline(s, TimelineEvent{
+		m.recordTimelineContext(ctx, s, TimelineEvent{
 			Kind:    "decision",
 			Level:   "info",
 			Message: timelineDecisionSummary(d),
@@ -440,7 +443,7 @@ func (m *Manager) noteDecisionTimeline(s *session, d core.Decision) {
 		if len(parts) > 0 {
 			msg = "Quality switched to " + strings.Join(parts, " · ")
 		}
-		m.recordTimeline(s, TimelineEvent{
+		m.recordTimelineContext(ctx, s, TimelineEvent{
 			Kind:    "quality",
 			Level:   "info",
 			Message: msg,
@@ -453,7 +456,7 @@ func (m *Manager) noteDecisionTimeline(s *session, d core.Decision) {
 		return
 	}
 	if prevKind != d.Kind || prevReason != d.Reason {
-		m.recordTimeline(s, TimelineEvent{
+		m.recordTimelineContext(ctx, s, TimelineEvent{
 			Kind:    "decision",
 			Level:   "info",
 			Message: timelineDecisionSummary(d),
@@ -610,14 +613,14 @@ func (m *Manager) recordSourceSelection(ctx context.Context, s *session, g *gene
 		}
 	}
 	if name := timelineReleaseName(g.res.Release); name != "" {
-		m.recordTimeline(s, TimelineEvent{
+		m.recordTimelineContext(ctx, s, TimelineEvent{
 			Kind: "picked_release", Level: "info", Message: "Release picked", Detail: name,
 		})
 	}
 	if videoRange == "" {
 		return
 	}
-	m.recordTimeline(s, TimelineEvent{
+	m.recordTimelineContext(ctx, s, TimelineEvent{
 		Kind: "source_selection", Level: "info",
 		Message: "Selected " + videoRange + " source", Detail: reason,
 	})

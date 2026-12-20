@@ -1,0 +1,151 @@
+package collections
+
+import (
+	"database/sql"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/catalog"
+	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+// A rebuild recomputed a collection's release projection for every member
+// row it stored, and each recompute read all of the collection's members:
+// a 2,160-title collection held the SQLite writer for 39.7 s. The
+// collection is now recomputed once per write, so a rebuild of 2,000
+// members costs a few tens of times one of 100, not four hundred times.
+// Work is what the database read (SQLite pages, PostgreSQL rows), never
+// time.
+func TestCollectionRebuildReleaseWorkGrowsWithMembers(t *testing.T) {
+	ctx := t.Context()
+	var db *sql.DB
+	var work func() int64
+	if os.Getenv(store.TestPostgresEnv) != "" {
+		db = store.OpenTest(t)
+		// One session, so its own counters hold the whole rebuild and the
+		// fold after it.
+		db.SetMaxOpenConns(1)
+		if _, err := db.ExecContext(ctx, `SET stats_fetch_consistency = none`); err != nil {
+			t.Fatal(err)
+		}
+		work = func() int64 {
+			var rows int64
+			if _, err := db.ExecContext(ctx, `SELECT pg_stat_force_next_flush()`); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.QueryRowContext(ctx, `SELECT COALESCE(SUM(COALESCE(seq_tup_read,0)+COALESCE(idx_tup_fetch,0)),0)
+				FROM pg_stat_user_tables WHERE schemaname=current_schema()`).Scan(&rows); err != nil {
+				t.Fatal(err)
+			}
+			return rows
+		}
+	} else {
+		path := filepath.Join(t.TempDir(), "ether.db")
+		stop := store.AccountSQLiteWork(path)
+		t.Cleanup(stop)
+		var err error
+		if db, err = store.OpenPath(ctx, path); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		work = func() int64 {
+			var pages int64
+			for _, cost := range store.SQLiteWork(path) {
+				pages += cost.Pages
+			}
+			return pages
+		}
+	}
+	cat, err := catalog.New(db, nil, config.Catalog{}, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	s, err := New(db, cat, slog.Default(), WithNow(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const small, large = 100, 2000
+	// Titles 1..2*large; a rebuild moves every position to another title.
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO catalog_titles(key,type,title,released_ts,browsable) VALUES(?,'movie',?,?,1)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range int64(2 * large) {
+		if _, err := stmt.ExecContext(ctx, int64(core.MovieKey(i+1)), fmt.Sprintf("Title %d", i+1), 1_000_000+i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stmt.Close()
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	rebuild := func(n int) int64 {
+		t.Helper()
+		sp := core.CollectionSpec{Name: fmt.Sprintf("Picks %d", n), MediaType: MediaMovie, Refresh: RefreshDaily,
+			Sources: []core.CollectionSource{{Kind: "titles", Keys: []string{core.MovieKey(1).String()}}}}
+		row, err := s.insertRow(ctx, sp, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Ranked, not in key order: each member is a lookup of its own.
+		keys := func(first int) []core.RatingKey {
+			out := make([]core.RatingKey, n)
+			for i := range out {
+				out[i] = core.MovieKey(int64(first + i*7919%n))
+			}
+			return out
+		}
+		if _, err := s.saveBuild(ctx, row.id, row.rawSpec, row.rawSpec, keys(1), nil, n, nil, "first", now.Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		// A plain directory collection: its projection reads the members.
+		if _, err := db.ExecContext(ctx, `UPDATE collections_specs SET browse_mode=1 WHERE id=?`, row.id); err != nil {
+			t.Fatal(err)
+		}
+		if err := cat.FoldCommittedCounters(ctx); err != nil {
+			t.Fatal(err)
+		}
+		before := work()
+		if _, err := s.saveBuild(ctx, row.id, row.rawSpec, row.rawSpec, keys(n+1), nil, n, nil, "second", now); err != nil {
+			t.Fatal(err)
+		}
+		if err := cat.FoldCommittedCounters(ctx); err != nil {
+			t.Fatal(err)
+		}
+		spent := work() - before
+		// The projection holds the new members' first release.
+		var projected, source sql.NullInt64
+		if err := db.QueryRowContext(ctx, `SELECT (SELECT release_at FROM collections_release_projection WHERE id=?),
+			(SELECT release_at FROM collections_release_source WHERE id=?)`, row.id, row.id).Scan(&projected, &source); err != nil {
+			t.Fatal(err)
+		}
+		if !projected.Valid || projected != source || projected.Int64 != 1_000_000+int64(n) {
+			t.Fatalf("%d members: projection holds %v, source %v, want %d", n, projected, source, 1_000_000+n)
+		}
+		return spent
+	}
+	smallWork, largeWork := rebuild(small), rebuild(large)
+	t.Logf("rebuild work: %d members %d, %d members %d (×%.1f for ×%d members)",
+		small, smallWork, large, largeWork, float64(largeWork)/float64(smallWork), large/small)
+	if smallWork <= 0 {
+		t.Fatal("no work was counted")
+	}
+	// Each member costs a few B-tree descents, which deepen a little as
+	// the collection grows; a refresh per member multiplies by the
+	// collection instead (×20 per member here).
+	if largeWork > 4*int64(large/small)*smallWork {
+		t.Fatalf("a rebuild of %d members read %d, of %d members %d: it grows faster than its members", large, largeWork, small, smallWork)
+	}
+}

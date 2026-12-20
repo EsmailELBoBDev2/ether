@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/store"
@@ -38,14 +39,7 @@ CREATE VIEW collections_release_source AS
   WHERE cm.spec_id=s.id AND t.adult=0
  ) END AS release_at FROM collections_specs s;
 `
-	refresh := func(predicate string) string {
-		return `INSERT INTO collections_release_projection
- SELECT id,owner_user_id,browse_type,release_at FROM collections_release_source WHERE ` + predicate + `
- ON CONFLICT(id) DO UPDATE SET owner_user_id=excluded.owner_user_id,browse_type=excluded.browse_type,release_at=excluded.release_at
- WHERE collections_release_projection.owner_user_id IS DISTINCT FROM excluded.owner_user_id
- OR collections_release_projection.browse_type IS DISTINCT FROM excluded.browse_type
- OR collections_release_projection.release_at IS DISTINCT FROM excluded.release_at;`
-	}
+	refresh := collectionReleaseRefresh
 	// Create the break at the affected timestamp, then shift the suffix.
 	// Keep only breakpoints that still have a collection entering there.
 	delta := func(record, operation string) string {
@@ -186,21 +180,109 @@ BEGIN
 END $$;
 `)
 	store.RegisterAfterVersion(component, 2, "catalog_browse_invalidation", 3)
+
+	// Version 3: a member or title write queues the collection instead of
+	// recomputing it. Each refresh reads every member of its collection,
+	// so a build that stored N members ran N refreshes of N members: 39.7 s
+	// of writer for a 2,160-title build. The queued collections are
+	// refreshed once each: on SQLite in the same transaction just before
+	// it commits (registerSQLiteCollectionReleaseQueue), on PostgreSQL by
+	// the fold after it commits, while readers apply the queue.
+	sqliteQueue := func(spec string) string {
+		return "INSERT INTO collections_release_spec_pending(spec_id) VALUES(" + spec + ")" + sqliteQueueSpecConflict
+	}
+	sqliteQueueMembers := func(key string) string {
+		return "INSERT INTO collections_release_spec_pending(spec_id) SELECT spec_id FROM collections_members WHERE key=" + key +
+			sqliteQueueSpecConflict
+	}
+	sqliteV3 := `
+CREATE TABLE collections_release_spec_pending(spec_id INTEGER PRIMARY KEY);
+DROP TRIGGER collections_release_member_add;
+DROP TRIGGER collections_release_member_remove;
+DROP TRIGGER collections_release_member_change;
+CREATE TRIGGER collections_release_member_add AFTER INSERT ON collections_members BEGIN ` + sqliteQueue("new.spec_id") + ` END;
+CREATE TRIGGER collections_release_member_remove AFTER DELETE ON collections_members BEGIN ` + sqliteQueue("old.spec_id") + ` END;
+CREATE TRIGGER collections_release_member_change AFTER UPDATE OF spec_id,key ON collections_members BEGIN ` +
+		sqliteQueue("old.spec_id") + sqliteQueue("new.spec_id") + ` END;
+`
+	for _, row := range []struct{ table, update, change string }{
+		{"catalog_titles", "type,adult,released_ts", "old.type IS DISTINCT FROM new.type OR old.adult IS DISTINCT FROM new.adult OR old.released_ts IS DISTINCT FROM new.released_ts"},
+		{"catalog_home_release", "checked,earliest_ts", "(old.checked=0) IS DISTINCT FROM (new.checked=0) OR old.earliest_ts IS DISTINCT FROM new.earliest_ts"},
+	} {
+		prefix := "collections_release_" + row.table
+		sqliteV3 += "DROP TRIGGER " + prefix + "_add;\nDROP TRIGGER " + prefix + "_remove;\nDROP TRIGGER " + prefix + "_change;\n"
+		sqliteV3 += "CREATE TRIGGER " + prefix + "_add AFTER INSERT ON " + row.table + " BEGIN " + sqliteQueueMembers("new.key") + " END;\n"
+		sqliteV3 += "CREATE TRIGGER " + prefix + "_remove AFTER DELETE ON " + row.table + " BEGIN " + sqliteQueueMembers("old.key") + " END;\n"
+		sqliteV3 += "CREATE TRIGGER " + prefix + "_change AFTER UPDATE OF " + row.update + " ON " + row.table + " WHEN " + row.change +
+			" BEGIN " + sqliteQueueMembers("new.key") + " END;\n"
+	}
+	store.Register(component, 3, sqliteV3)
+	// Each transaction queues a collection once (the key holds its xid),
+	// and two transactions never wait on each other's entry.
+	const pgQueue = "INSERT INTO collections_release_spec_pending(spec_id,xid) VALUES(%s,txid_current()) ON CONFLICT DO NOTHING;"
+	store.RegisterDialect(component, 3, store.Postgres, `
+CREATE TABLE collections_release_spec_pending(spec_id BIGINT NOT NULL, xid BIGINT NOT NULL, PRIMARY KEY(spec_id,xid));
+CREATE OR REPLACE FUNCTION collections_release_member_refresh() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF TG_OP<>'INSERT' THEN `+fmt.Sprintf(pgQueue, "old.spec_id")+` END IF;
+ IF TG_OP<>'DELETE' THEN `+fmt.Sprintf(pgQueue, "new.spec_id")+` END IF;
+ PERFORM catalog_queue_commit(current_schema());
+ RETURN NULL;
+END $$;
+CREATE OR REPLACE FUNCTION collections_release_fold(batch_limit INTEGER) RETURNS INTEGER LANGUAGE plpgsql AS $$
+DECLARE locked BIGINT; claimed tid[]; claimed_specs tid[]; changed BIGINT[]; specs BIGINT[];
+BEGIN
+ `+lock+`
+ SELECT ARRAY(SELECT ctid FROM collections_release_pending LIMIT batch_limit FOR UPDATE SKIP LOCKED) INTO claimed;
+ SELECT ARRAY(SELECT ctid FROM collections_release_spec_pending LIMIT batch_limit FOR UPDATE SKIP LOCKED) INTO claimed_specs;
+ IF cardinality(claimed)=0 AND cardinality(claimed_specs)=0 THEN
+  RETURN 0;
+ END IF;
+ WITH taken AS (DELETE FROM collections_release_pending WHERE ctid=ANY(claimed) RETURNING key)
+ SELECT array_agg(DISTINCT key) INTO changed FROM taken;
+ WITH taken AS (DELETE FROM collections_release_spec_pending WHERE ctid=ANY(claimed_specs) RETURNING spec_id)
+ SELECT array_agg(DISTINCT spec_id) INTO specs FROM taken;
+ `+refresh("id=ANY(ARRAY(SELECT spec_id FROM collections_members WHERE key=ANY(changed)) || COALESCE(specs,'{}'))")+`
+ RETURN GREATEST(cardinality(claimed),cardinality(claimed_specs));
+END $$;
+`)
+	store.RegisterAfterVersion(component, 3, "catalog_browse_invalidation", 3)
+	registerSQLiteCollectionReleaseQueue()
+
 	store.RegisterLocalTable("collections_release_pending")
+	store.RegisterLocalTable("collections_release_spec_pending")
 	store.RegisterRestore("collections_release_pending", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return nil, nil
-	}, "collections_release_pending")
+	}, "collections_release_pending", "collections_release_spec_pending")
+}
+
+// sqliteQueueSpecConflict rewrites a collection that is already queued, so
+// that a connection's own copy of the queue still records it.
+const sqliteQueueSpecConflict = " ON CONFLICT(spec_id) DO UPDATE SET spec_id=excluded.spec_id;"
+
+// collectionReleaseRefresh recomputes the projection of the collections
+// predicate selects. Each one reads all of its members, so it runs once per
+// collection a write changed, never once per member row (#1729).
+func collectionReleaseRefresh(predicate string) string {
+	return `INSERT INTO collections_release_projection
+ SELECT id,owner_user_id,browse_type,release_at FROM collections_release_source WHERE ` + predicate + `
+ ON CONFLICT(id) DO UPDATE SET owner_user_id=excluded.owner_user_id,browse_type=excluded.browse_type,release_at=excluded.release_at
+ WHERE collections_release_projection.owner_user_id IS DISTINCT FROM excluded.owner_user_id
+ OR collections_release_projection.browse_type IS DISTINCT FROM excluded.browse_type
+ OR collections_release_projection.release_at IS DISTINCT FROM excluded.release_at;`
 }
 
 // collectionReleasePendingSpecs selects the collections whose projection
-// waits on queued title keys (PostgreSQL only). The queue holds the writes
-// of the last few moments, so the join stays small.
-const collectionReleasePendingSpecs = `SELECT cm.spec_id FROM collections_release_pending q JOIN collections_members cm ON cm.key=q.key`
+// waits on queued title keys or member writes (PostgreSQL only). The
+// queues hold the writes of the last few moments, so the join stays small.
+const collectionReleasePendingSpecs = `SELECT cm.spec_id FROM collections_release_pending q JOIN collections_members cm ON cm.key=q.key
+	UNION ALL SELECT spec_id FROM collections_release_spec_pending`
 
 // collectionReleaseFoldBatch bounds the queued keys one fold moves.
 const collectionReleaseFoldBatch = 1024
 
-// foldCollectionReleases refreshes the collections of queued title keys.
+// foldCollectionReleases refreshes the collections of queued title keys
+// and member writes.
 // It reports false when the projection is not installed.
 func foldCollectionReleases(ctx context.Context, db *sql.DB) (int, bool, error) {
 	var installed bool

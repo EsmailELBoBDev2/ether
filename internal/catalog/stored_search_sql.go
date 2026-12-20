@@ -97,10 +97,10 @@ func (c *Catalog) storedPageNameRanks(ctx context.Context, query string, keys []
 	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), `
 		SELECT key,CAST(`+rankData+`->>2 AS INTEGER) FROM (
 			SELECT t.key,ether_stored_title_rank(`+queryArg+`,t.type,CAST(t.year AS INTEGER),CAST(t.popularity AS DOUBLE PRECISION),CAST(t.vote_count AS INTEGER),
-				CASE WHEN f.collection_id IS NOT NULL THEN COALESCE(NULLIF(t.collection_name,''),f.name) ELSE '' END,
+				CASE WHEN t.type='movie' THEN COALESCE((SELECT COALESCE(NULLIF(t.collection_name,''),f.name) FROM catalog_franchises f
+					WHERE f.collection_id=t.collection_id AND f.member_count>=2 LIMIT 1 OFFSET 0),'') ELSE '' END,
 				`+names+`, CAST(? AS INTEGER)) AS rank_data
 			FROM catalog_titles t`+joinNames+`
-			LEFT JOIN catalog_franchises f ON f.collection_id=t.collection_id AND t.type='movie' AND f.member_count>=2
 			WHERE `+where+`
 		) page_lexemes`, args...)
 	if err != nil {

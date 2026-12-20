@@ -224,6 +224,12 @@ func (c *Catalog) storedSpellingMatches(ctx context.Context, word string, edits 
 	return matches, rows.Err()
 }
 
+// franchiseListed admits a franchise posting's collection when it is a
+// listed franchise (two or more members). It is a probe of the
+// collection's row, never a join: a join lets PostgreSQL hash the whole
+// franchise table for a page of postings.
+const franchiseListed = "EXISTS (SELECT 1 FROM catalog_franchises f WHERE f.collection_id=p.key AND f.member_count>=2 LIMIT 1 OFFSET 0)"
+
 func postingExists(gram string, key string) string {
 	return "EXISTS (SELECT 1 FROM catalog_search_postings x WHERE x.key=" + key + " AND x.gram=" + gram + " LIMIT 1 OFFSET 0)"
 }
@@ -670,12 +676,14 @@ func (c *Catalog) renderRankedPostingRanks(arms []storedPostingArm, visible stri
 				join = " JOIN catalog_search_franchise_members member ON member.collection_id=p.key"
 				key, kind = "member.key", "'movie'"
 			} else {
-				join = ordered + "catalog_franchises f ON f.collection_id=p.key AND f.member_count>=2" +
-					ordered + "catalog_titles t ON t.collection_id=p.key"
+				join = ordered + "catalog_titles t ON t.collection_id=p.key"
 				kind = "t.type"
 			}
 		}
 		tailWhere := []string{kind + " IN (" + arm.kinds + ")"}
+		if arm.franchise && !count {
+			tailWhere = append(tailWhere, franchiseListed)
+		}
 		var tailArgs []any
 		if !count && visible == "" {
 			tailWhere = append(tailWhere, "t.adult=0", searchWithoutAlias("t.key"))
@@ -811,12 +819,14 @@ func (c *Catalog) renderImpactPostingRanks(arms []storedPostingArm, visible stri
 				join = " JOIN catalog_search_franchise_members member ON member.collection_id=p.key"
 				key, kind = "member.key", "'movie'"
 			} else {
-				join = ordered + "catalog_franchises f ON f.collection_id=p.key AND f.member_count>=2" +
-					ordered + "catalog_titles t ON t.collection_id=p.key"
+				join = ordered + "catalog_titles t ON t.collection_id=p.key"
 				kind = "t.type"
 			}
 		}
 		tailWhere := []string{kind + " IN (" + arm.kinds + ")"}
+		if arm.franchise && !count {
+			tailWhere = append(tailWhere, franchiseListed)
+		}
 		var tailArgs []any
 		if !count && visible == "" {
 			tailWhere = append(tailWhere, "t.adult=0", searchWithoutAlias("t.key"))

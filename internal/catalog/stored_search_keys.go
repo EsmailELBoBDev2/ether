@@ -764,8 +764,9 @@ func (c *Catalog) renderRankedPostingRanks(arms []storedPostingArm, visible stri
 		if arm.franchise {
 			if count {
 				// Franchise postings address collections. The covering
-				// membership table expands them without another title join.
-				join = " JOIN catalog_search_franchise_members member ON member.collection_id=p.key"
+				// membership table expands them without another title join,
+				// probed by each posting's collection, never scanned.
+				join = ordered + "catalog_search_franchise_members member ON member.collection_id=p.key"
 				key, kind = "member.key", "'movie'"
 			} else {
 				join = ordered + "catalog_titles t ON t.collection_id=p.key"
@@ -907,8 +908,9 @@ func (c *Catalog) renderImpactPostingRanks(arms []storedPostingArm, visible stri
 		if arm.franchise {
 			if count {
 				// Franchise postings address collections. The covering
-				// membership table expands them without another title join.
-				join = " JOIN catalog_search_franchise_members member ON member.collection_id=p.key"
+				// membership table expands them without another title join,
+				// probed by each posting's collection, never scanned.
+				join = ordered + "catalog_search_franchise_members member ON member.collection_id=p.key"
 				key, kind = "member.key", "'movie'"
 			} else {
 				join = ordered + "catalog_titles t ON t.collection_id=p.key"

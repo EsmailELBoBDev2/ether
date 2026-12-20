@@ -606,7 +606,11 @@ func migratePostgresBatch(ctx context.Context, db *sql.DB, log *slog.Logger, gat
 		// sqliteApply is not called on PostgreSQL; pgApply, when bound, runs
 		// instead of the SQL. sqlFor returns the RegisterDialect override when
 		// one exists (auth/4 drops NOT NULL).
-		if m.pgApply != nil {
+		if m.pgIndexReplacementReady != nil {
+			if err := applyPostgresIndexReplacements(ctx, tx, m); err != nil {
+				return nil, false, fmt.Errorf("migration %s/%d: %w", m.component, m.version, err)
+			}
+		} else if m.pgApply != nil {
 			if err := m.pgApply(ctx, tx); err != nil {
 				return nil, false, fmt.Errorf("migration %s/%d: %w", m.component, m.version, err)
 			}

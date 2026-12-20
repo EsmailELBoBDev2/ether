@@ -61,6 +61,8 @@ type migration struct {
 	// pgIndexDrops are the indexes a PostgreSQL migration drops
 	// (RegisterPostgresIndexDrop).
 	pgIndexDrops []string
+	// pgIndexReplacementReady recognises an index already in its new shape.
+	pgIndexReplacementReady func(context.Context, Querier, string) (bool, error)
 }
 
 var (

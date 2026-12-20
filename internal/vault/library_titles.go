@@ -32,37 +32,60 @@ ALTER TABLE vault_releases ADD COLUMN library_catalog_key BIGINT NOT NULL DEFAUL
 ALTER TABLE vault_releases ADD COLUMN library_name TEXT NOT NULL DEFAULT '';
 `)
 	store.Register("vault", 19, "SELECT 1;")
-	// A server that built the indexes in vault/11 rebuilds these in the
-	// PostgreSQL shape below; others build that shape once.
-	var drop strings.Builder
-	for _, sortBy := range postgresOrderSorts {
-		drop.WriteString("DROP INDEX IF EXISTS vault_library_order_" + strings.ToLower(string(sortBy)) + ";\n")
-	}
-	store.RegisterDialect("vault", 19, store.Postgres, drop.String())
 	const indexes = "vault_library_indexes"
 	store.Register(indexes, 1, libraryIndexes(store.SQLite))
 	store.RegisterDialect(indexes, 1, store.Postgres, libraryIndexes(store.Postgres))
 	store.RegisterAfterVersion(indexes, 1, "vault", 19)
-}
 
-var postgresOrderSorts = []ListSort{SortLastUsed, SortKind, SortSize, SortAdded, SortUses, SortHealth}
+	// Some databases built these in vault/11 with PostgreSQL's default null
+	// ordering. Replace those indexes in their owning component, including
+	// when version 1 has already been recorded.
+	var replace strings.Builder
+	for _, sortBy := range []ListSort{SortLastUsed, SortKind, SortSize, SortAdded, SortUses, SortHealth} {
+		name := libraryOrderIndexName(sortBy)
+		replace.WriteString("DROP INDEX IF EXISTS " + name + ";\n")
+		replace.WriteString("CREATE INDEX " + name + " ON " + libraryOrderIndexDefinition(store.Postgres, sortBy) + ";\n")
+	}
+	store.Register(indexes, 2, "SELECT 1;")
+	store.RegisterDialect(indexes, 2, store.Postgres, replace.String())
+	store.RegisterPostgresIndexReplacementCheck(indexes, 2, libraryOrderIndexReady)
+	store.RegisterAfterVersion(indexes, 2, "vault", 19)
+}
 
 func libraryIndexes(d store.Dialect) string {
 	sql := `CREATE INDEX IF NOT EXISTS vault_library_title ON vault_releases(` + libraryTitleKey + `, last_used, key) WHERE dead=0;
 CREATE INDEX IF NOT EXISTS vault_library_members ON vault_releases(` + libraryTitleKey + `, key) WHERE dead=0;
 `
 	for _, sortBy := range []ListSort{SortLastUsed, SortName, SortKind, SortSize, SortAdded, SortUses, SortHealth} {
-		order := "(" + libraryOrder(sortBy) + ")"
-		if d == store.Postgres && sortBy != SortName {
-			// The first column is NOT NULL. Distinguish the grouped and
-			// release pathkeys so a release page cannot choose a grouped
-			// prefix scan followed by an incremental sort on the release key.
-			order += " NULLS FIRST"
-		}
-		sql += "CREATE INDEX IF NOT EXISTS vault_library_order_" + strings.ToLower(string(sortBy)) +
-			" ON vault_releases(" + order + ", " + libraryTitleKey + ") WHERE dead=0;\n"
+		sql += "CREATE INDEX IF NOT EXISTS " + libraryOrderIndexName(sortBy) + " ON " + libraryOrderIndexDefinition(d, sortBy) + ";\n"
 	}
 	return sql
+}
+
+func libraryOrderIndexName(sortBy ListSort) string {
+	return "vault_library_order_" + strings.ToLower(string(sortBy))
+}
+
+func libraryOrderIndexDefinition(d store.Dialect, sortBy ListSort) string {
+	order := "(" + libraryOrder(sortBy) + ")"
+	if d == store.Postgres && sortBy != SortName {
+		// The first column is NOT NULL. Distinguish the grouped and
+		// release pathkeys so a release page cannot choose a grouped
+		// prefix scan followed by an incremental sort on the release key.
+		order += " NULLS FIRST"
+	}
+	return "vault_releases(" + order + ", " + libraryTitleKey + ") WHERE dead=0"
+}
+
+func libraryOrderIndexReady(ctx context.Context, q store.Querier, name string) (bool, error) {
+	var ready bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS (
+ SELECT 1 FROM pg_index
+ WHERE indexrelid=to_regclass(quote_ident(current_schema())||'.'||quote_ident(?)) AND indisvalid
+ AND pg_index_column_has_property(indexrelid, 1, 'asc')
+ AND pg_index_column_has_property(indexrelid, 1, 'nulls_first')
+)`, name).Scan(&ready)
+	return ready, err
 }
 
 // SetLibraryTitle records a verified playable identity without changing the

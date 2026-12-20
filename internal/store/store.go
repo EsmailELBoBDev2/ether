@@ -702,7 +702,8 @@ func openSQLiteWithOptions(ctx context.Context, path string, opts Options) (*sql
 			var after int64
 			err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&after)
 			if err == nil {
-				err = armCaptureAtOpen(ctx, db, resumedCapture, after != receipts)
+				pending := plan != nil && (len(plan.steps) != 0 || len(plan.repairs) != 0)
+				err = armCaptureAtOpen(ctx, db, resumedCapture, after != receipts || pending, plan != nil)
 			}
 			if err != nil {
 				db.Close()

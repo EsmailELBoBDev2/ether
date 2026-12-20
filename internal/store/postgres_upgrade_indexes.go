@@ -109,6 +109,10 @@ func deferredPostgresIndexes(m migration) []upgradeIndex {
 		if m.version != 3 {
 			return nil
 		}
+	case "markers_retention":
+		if m.version != 4 {
+			return nil
+		}
 	case "stats":
 		if m.version != 39 {
 			return nil

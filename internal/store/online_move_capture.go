@@ -82,31 +82,51 @@ func init() {
 CREATE TABLE IF NOT EXISTS ` + moveJournal + ` (seq INTEGER PRIMARY KEY AUTOINCREMENT, tbl TEXT NOT NULL, k TEXT NOT NULL);
 CREATE TABLE ` + moveCaptureTable + ` (id INTEGER PRIMARY KEY CHECK (id = 1), script TEXT NOT NULL, triggers TEXT NOT NULL);`
 	Register("online_move_capture", 1, tables)
-	RegisterSQLiteApply("online_move_capture", 1, func(ctx context.Context, tx *sql.Tx) error {
+	RegisterSQLiteChunks("online_move_capture", 1, func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+		if cursor != "" {
+			return drainLegacyMoveJournal(ctx, tx, cursor)
+		}
 		// Earlier builds captured into the same journal with main-schema
-		// triggers. That move cannot resume after a schema upgrade. Remove
-		// its triggers and receipts so every write is captured only once.
+		// triggers. Remove them before serving writes. The old move cannot
+		// resume, so its journal can be drained after listening.
 		rows, err := tx.QueryContext(ctx, `SELECT name FROM main.sqlite_master WHERE type='trigger' AND name GLOB 'ether_move_*'`)
 		if err != nil {
-			return err
+			return "", false, err
 		}
 		var legacy []string
 		if err := scanRows(rows, 1, func(v []any) error {
 			legacy = append(legacy, asString(v[0]))
 			return nil
 		}); err != nil {
-			return err
+			return "", false, err
 		}
 		for _, name := range legacy {
 			if _, err := tx.ExecContext(ctx, `DROP TRIGGER main.`+quoteIdent(name)); err != nil {
-				return err
+				return "", false, err
 			}
 		}
 		if _, err := tx.ExecContext(ctx, tables); err != nil {
-			return err
+			return "", false, err
 		}
-		return clearJournal(ctx, tx)
+		return backfillStart, false, nil
 	})
+}
+
+func drainLegacyMoveJournal(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+	if cursor == backfillStart {
+		cursor = ""
+	}
+	r, err := NextKeyRange(ctx, tx, moveJournal, "", "seq", cursor, 256)
+	if err != nil {
+		return "", false, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM `+moveJournal+` WHERE `+r.Where, r.Args...); err != nil {
+		return "", false, err
+	}
+	if r.Last {
+		_, err = tx.ExecContext(ctx, `DELETE FROM sqlite_sequence WHERE name=?`, moveJournal)
+	}
+	return r.Next, r.Last, err
 }
 
 // moveCapture is one installation of the capture: the TEMP triggers every
@@ -528,13 +548,17 @@ func clearJournal(ctx context.Context, tx *sql.Tx) error {
 // connections drop their triggers before their next write, idle ones off
 // any caller's path.
 func removeCapture(ctx context.Context, db *sql.DB) error {
+	return disarmCapture(ctx, db, true)
+}
+
+func disarmCapture(ctx context.Context, db *sql.DB, clear bool) error {
 	g := gateOfDB(ctx, db)
 	if g != nil {
 		g.capture.Store(nil)
 	}
 	ctx = withoutCapture(ctx)
 	err := RunBackgroundTx(ctx, db, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM `+moveCaptureTable); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+moveCaptureTable+` WHERE id=1`); err != nil || !clear {
 			return err
 		}
 		return clearJournal(ctx, tx)
@@ -561,15 +585,17 @@ func readMoveCapture(ctx context.Context, q queryer) (*moveCapture, error) {
 // that was running when the server stopped. It runs before the database
 // serves anything. A start that migrated anything, or that leaves upgrade
 // work for after it listens, cannot continue that move (its copy no longer
-// matches the schema), so its record and journal go instead.
-func armCaptureAtOpen(ctx context.Context, db *sql.DB, capture *moveCapture, migrated bool) error {
+// matches the schema). Invalidate its record now. On an online open, the
+// serving move lifecycle will clear the journal when it cleans up or starts
+// the copy again.
+func armCaptureAtOpen(ctx context.Context, db *sql.DB, capture *moveCapture, upgraded, online bool) error {
 	g := gateOfDB(ctx, db)
 	if g == nil {
 		return nil
 	}
-	if migrated || g.online.Load() != nil {
+	if upgraded {
 		storeLog().Info("store: an earlier database move cannot continue after this start's upgrade; SQLite stops recording its changes")
-		return removeCapture(ctx, db)
+		return disarmCapture(ctx, db, !online)
 	}
 	if current := g.capture.Load(); current != nil && current.script == capture.script {
 		// This process has it on already: the move's switch opens SQLite
@@ -609,6 +635,11 @@ func RemoveMoveCapture(ctx context.Context, db *sql.DB) error {
 	if !installed {
 		var leftover int
 		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+moveJournal+`)`).Scan(&leftover); err != nil || leftover == 0 {
+			return err
+		}
+		// The capture migration is already draining the legacy journal in
+		// batches. A new move also waits for that migration to finish.
+		if applied, err := Applied(ctx, db, "online_move_capture", 1); err != nil || !applied {
 			return err
 		}
 	}

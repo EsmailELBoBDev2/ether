@@ -221,10 +221,32 @@ CREATE TRIGGER catalog_title_counters_apply AFTER INSERT OR DELETE
  FOR EACH STATEMENT EXECUTE FUNCTION catalog_title_counters_apply();
 `
 
+// INSERT and DELETE each supply one transition table. UPDATE keeps the
+// two-table trigger, which nets the old and new rows before taking locks.
+const pgOwnerTagCounterDelta = `
+CREATE FUNCTION catalog_owner_tag_counts_delta() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ PERFORM 1 FROM catalog_titles WHERE key IN (SELECT key FROM changed_tags)
+ ORDER BY key FOR SHARE;
+ INSERT INTO catalog_owner_tag_counts(tag, n)
+ SELECT c.tag, COUNT(*) * TG_ARGV[0]::INTEGER FROM changed_tags c
+ WHERE EXISTS (SELECT 1 FROM catalog_titles t WHERE t.key=c.key)
+ GROUP BY c.tag ORDER BY c.tag
+ ON CONFLICT(tag) DO UPDATE SET n=catalog_owner_tag_counts.n+EXCLUDED.n;
+ RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER catalog_owner_tag_counts_tag_insert AFTER INSERT ON catalog_owner_tags
+ REFERENCING NEW TABLE AS changed_tags FOR EACH STATEMENT EXECUTE FUNCTION catalog_owner_tag_counts_delta('1');
+CREATE OR REPLACE TRIGGER catalog_owner_tag_counts_tag_delete AFTER DELETE ON catalog_owner_tags
+ REFERENCING OLD TABLE AS changed_tags FOR EACH STATEMENT EXECUTE FUNCTION catalog_owner_tag_counts_delta('-1');
+`
+
 func init() {
 	store.RegisterAfter(counterKeyOrderComponent, "catalog", "catalog_space", "catalog_owner_tag_counts")
 	store.Register(counterKeyOrderComponent, 1, "SELECT 1;") // SQLite has one writer at a time.
 	store.RegisterDialect(counterKeyOrderComponent, 1, store.Postgres, pgCounterKeyOrder)
+	store.Register(counterKeyOrderComponent, 2, "")
+	store.RegisterDialect(counterKeyOrderComponent, 2, store.Postgres, pgOwnerTagCounterDelta)
 	// A statement applies and removes its own changes before it ends: the
 	// table holds nothing between statements.
 	const changes = "catalog_title_counter_changes"

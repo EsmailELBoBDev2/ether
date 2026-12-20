@@ -273,12 +273,10 @@ func buildIndexTurnIf(ctx context.Context, db *sql.DB, index SQLiteIndex, wanted
 				return false, false, err
 			}
 			if why == "" {
+				// The swap counts the indexes it puts in.
 				done, err := gate.swapTurn(withIndexWanted(ctx, wanted), db, table, &index)
 				if err != nil {
 					return false, false, fmt.Errorf("build index %s: %w", index.Name, err)
-				}
-				if done {
-					gate.indexBuilds.built.Add(1)
 				}
 				return done, false, nil
 			}

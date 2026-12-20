@@ -860,6 +860,9 @@ func (w tableSwap) exchange(ctx context.Context, db *sql.DB, plan swapPlan) erro
 		return true, w.exchangeTx(ctx, tx, plan)
 	})
 	if err == nil {
+		if g := gateOfDB(ctx, db); g != nil {
+			g.indexBuilds.built.Add(int64(len(plan.Built)))
+		}
 		storeLog().Info("store: swapped in a table rebuilt with its new indexes", "table", w.table)
 		submitOnlineTurn(db, swapLeftovers+" "+w.table, w.retireUnit)
 	}

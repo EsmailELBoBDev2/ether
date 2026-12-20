@@ -252,15 +252,19 @@ func TestIncompletePluginShelfServesRowsWithoutPublishingCaches(t *testing.T) {
 				t.Fatalf("recovered %s: status=%d body=%s", path, rr.Code, rr.Body.String())
 			}
 		}
+		// A shelf the complete rows hold is answered from them at once; the
+		// read refreshes behind the answer and a partial or failed read
+		// leaves them in place.
 		partial = true
-		result, stale, err := srv.readPluginShelfRows(t.Context(), pr, Section{ID: 9}, exp, []string{rowID})
-		if err != nil || stale || !result.ScanTruncated {
-			t.Fatalf("partial refresh: truncated=%v stale=%v err=%v", result.ScanTruncated, stale, err)
-		}
-		readErr = frontend.ErrNotAvailable
-		result, stale, err = srv.readPluginShelfRows(t.Context(), pr, Section{ID: 9}, exp, []string{rowID})
-		if err != nil || !stale || len(result.Rows) != 1 || result.Rows[0].Items[0].Title != "Opening Cut" {
-			t.Fatalf("empty timeout with a complete snapshot: rows=%d stale=%v err=%v", len(result.Rows), stale, err)
+		for _, step := range []string{"partial refresh", "failed refresh"} {
+			if step == "failed refresh" {
+				readErr = frontend.ErrNotAvailable
+			}
+			result, stale, err := srv.readPluginShelfRows(t.Context(), pr, Section{ID: 9}, exp, []string{rowID})
+			if err != nil || !stale || len(result.Rows) != 1 || result.Rows[0].Items[0].Title != "Opening Cut" {
+				t.Fatalf("%s behind a complete snapshot: rows=%d stale=%v err=%v", step, len(result.Rows), stale, err)
+			}
+			synctest.Wait()
 		}
 	})
 }

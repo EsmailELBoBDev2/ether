@@ -24,7 +24,6 @@ const (
 	// own deadline and cancels the read when it is the last to leave. A
 	// read that reaches it is a fault and is logged as one.
 	pluginShelfReadHangGuard         = 2 * time.Minute
-	pluginShelfFallbackAfter         = 3 * time.Second
 	pluginShelfLastGoodTTL           = time.Minute
 	pluginShelfLastGoodMaxEntries    = 16
 	pluginShelfLastGoodMaxEntryBytes = 512 << 10
@@ -176,12 +175,6 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 		return frontend.PluginShelfRows{}, false, err
 	}
 	defer s.releasePluginShelfRead(readKey, read)
-	var fallback <-chan time.Time
-	if canFallback {
-		timer := time.NewTimer(pluginShelfFallbackAfter)
-		defer timer.Stop()
-		fallback = timer.C
-	}
 	// A Home screen a client waits for never waits on rows nobody has
 	// published yet. It serves its other rows now; the read runs on and
 	// rebuilds the screen when it lands. Without a source revision the
@@ -202,26 +195,31 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 			return frontend.PluginShelfRows{}, false, nil
 		}
 	}
-	for {
+	// A request for a shelf the published rows still hold is answered from
+	// them at once, as Home is: the read runs on behind it and publishes its
+	// rows for the next request. The answer is not remembered as the shelf's
+	// current cut, since the read may yet replace it.
+	if canFallback {
 		select {
-		case <-ctx.Done():
-			return frontend.PluginShelfRows{}, false, ctx.Err()
-		case <-fallback:
-			fallback = nil
-			if ctx.Err() == nil && valid() {
-				return useSnapshot(), true, nil
-			}
 		case <-read.done:
-			if err := ctx.Err(); err != nil {
-				return frontend.PluginShelfRows{}, false, err
-			}
-			if read.err != nil && fallback != nil && valid() &&
-				pluginShelfErrorStatus(read.err) == http.StatusServiceUnavailable {
-				s.log.Warn("using last plugin shelf rows", "section", sec.ID, "err", read.err)
-				return useSnapshot(), true, nil
-			}
-			return finishedPluginShelfRows(ctx, read)
+		default:
+			s.finishPluginShelfReadDetached(readKey, read, false)
+			return useSnapshot(), true, nil
 		}
+	}
+	select {
+	case <-ctx.Done():
+		return frontend.PluginShelfRows{}, false, ctx.Err()
+	case <-read.done:
+		if err := ctx.Err(); err != nil {
+			return frontend.PluginShelfRows{}, false, err
+		}
+		if read.err != nil && canFallback && valid() &&
+			pluginShelfErrorStatus(read.err) == http.StatusServiceUnavailable {
+			s.log.Warn("using last plugin shelf rows", "section", sec.ID, "err", read.err)
+			return useSnapshot(), true, nil
+		}
+		return finishedPluginShelfRows(ctx, read)
 	}
 }
 

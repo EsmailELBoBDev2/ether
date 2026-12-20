@@ -74,7 +74,8 @@ func (s *Service) VisitSharedCollections(ctx context.Context, user *core.User, t
 
 func (s *Service) visitOwned(ctx context.Context, user *core.User, typ core.MediaType, query string, batchSize int, after core.RatingKey, sharedOnly bool, visit func([]core.Collection) (bool, error)) (bool, error) {
 	batchSize = max(1, batchSize)
-	batchRows := make([]*specRow, 0, batchSize)
+	// A caller listing everything passes an unbounded batch; grow as read.
+	batchRows := make([]*specRow, 0, min(batchSize, maxSpecBatch))
 	flush := func() (bool, error) {
 		if len(batchRows) == 0 {
 			return false, nil

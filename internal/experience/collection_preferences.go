@@ -3,6 +3,7 @@ package experience
 import (
 	"context"
 	"errors"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -61,6 +62,9 @@ func collectionLimit(q frontend.CollectionQuery) int {
 	if q.CountOnly {
 		return 0
 	}
+	if q.All {
+		return math.MaxInt32
+	}
 	return normalizeListLimit(q.Limit)
 }
 
@@ -85,6 +89,11 @@ func (s *Service) Collections(ctx context.Context, viewer *core.Viewer, _ core.D
 	}
 	if q.CountOnly {
 		q.NoTotal, q.After = false, 0
+	}
+	if q.All {
+		// One pass over every collection: no page to seek from, and the
+		// total is the listing's own length.
+		q.NoTotal, q.After, q.Offset, q.Revision = true, 0, 0, ""
 	}
 	mode, revision, err := s.collectionTabState(ctx)
 	if err != nil {
@@ -657,6 +666,10 @@ func (s *Service) visitVisibleOwned(ctx context.Context, v *core.User, typ core.
 		VisitOwned(context.Context, *core.User, core.MediaType, string, int, core.RatingKey, func([]core.Collection) (bool, error)) (bool, error)
 	}); ok {
 		batch := min(normalizeListLimit(q.Limit), 200)
+		if q.All {
+			// Every spec in one read, and one visibility pass for the set.
+			batch = math.MaxInt32
+		}
 		if q.ExistsOnly {
 			// "Is any collection visible?" asks for one, but a viewer who
 			// sees few collections would otherwise be probed one
@@ -729,6 +742,9 @@ func (s *Service) visitPublishedCollections(ctx context.Context, v *core.User, t
 			// The caller applies the offset to the combined owned/franchise
 			// stream. Retain its owned prefix so the crossover stays exact.
 			limit := max(q.Offset, 0) + normalizeListLimit(q.Limit)
+			if q.All {
+				limit = math.MaxInt32
+			}
 			cards, franchises, err := pager.PublishedCollectionPage(ctx, v, typ, scope, q.After, 0, limit, counter)
 			if !errors.Is(err, core.ErrNotAvailable) {
 				*out = append(*out, cards...)
@@ -737,7 +753,11 @@ func (s *Service) visitPublishedCollections(ctx context.Context, v *core.User, t
 		}
 	}
 	limit := normalizeListLimit(q.Limit)
-	return visitor.VisitSharedCollections(ctx, v, typ, strings.ToLower(strings.TrimSpace(q.Query)), min(limit, 100), q.After, func(cols []core.Collection) (bool, error) {
+	batch := min(limit, 100)
+	if q.All {
+		limit, batch = math.MaxInt32, math.MaxInt32
+	}
+	return visitor.VisitSharedCollections(ctx, v, typ, strings.ToLower(strings.TrimSpace(q.Query)), batch, q.After, func(cols []core.Collection) (bool, error) {
 		var counts map[int64]int
 		if counter != nil {
 			var err error
@@ -1414,7 +1434,7 @@ func (s *Service) pageFranchises(ctx context.Context, v *core.User, stored *core
 	triedSmallFilter := base.CollectionMembers != 0
 	var kept []core.Collection
 	if !existsOnly && limit > 0 {
-		kept = make([]core.Collection, 0, limit)
+		kept = make([]core.Collection, 0, min(limit, maxListLimit))
 	}
 	for {
 		var batch []core.Collection

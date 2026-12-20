@@ -29,3 +29,29 @@ export function TitleLink({
     </button>
   );
 }
+
+/** A poster that opens its title in the console's chosen web player; plain without a key. */
+export function PosterLink({
+  ratingKey,
+  children,
+}: {
+  ratingKey?: number | null;
+  children: ReactNode;
+}) {
+  if (!ratingKey || ratingKey <= 0) return <>{children}</>;
+  return (
+    <button
+      type="button"
+      data-title-link
+      title={t("Open the web player")}
+      aria-label={t("Open the web player")}
+      className="shrink-0 cursor-pointer rounded-md transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      onClick={(e) => {
+        e.stopPropagation();
+        void openTitleInWebPlayer(ratingKey);
+      }}
+    >
+      {children}
+    </button>
+  );
+}

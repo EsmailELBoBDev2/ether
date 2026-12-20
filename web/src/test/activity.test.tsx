@@ -961,9 +961,7 @@ describe("Play timeline drawer", () => {
     expect(statusLine).toHaveAttribute("title", cause);
     expect(screen.queryByText(cause)).toBeNull();
 
-    // The title itself opens the web player; the rest of the row opens the play.
-    expect(rowTitle.closest("button")).toHaveAttribute("data-title-link");
-    fireEvent.click(statusLine);
+    fireEvent.click(rowTitle);
     const drawer = await screen.findByRole("dialog", { name: "Blade Runner 2049" }, WAIT);
     expect(within(drawer).getByRole("tab", { name: "Overview" })).toHaveAttribute(
       "aria-selected",

@@ -39,6 +39,7 @@ import { useAsync, useInterval } from "../../lib/hooks";
 import { qualityFallback } from "../../lib/quality-fallback";
 import { useTitle } from "../../lib/titles";
 import { openTitleInWebPlayer } from "../../lib/webPlayer";
+import { PosterLink, TitleLink } from "../../components/TitleLink";
 import { trackLanguageName } from "../viewers/shared";
 import { ToneValue } from "./ExperienceDrawer";
 import { decisionReasonLabel, networkReasonLabel } from "./types";
@@ -515,7 +516,9 @@ export function PlayDrawer({
       open={id != null}
       onClose={onClose}
       size="md"
-      title={displayTitle}
+      title={
+        openableKey ? <TitleLink ratingKey={openableKey}>{displayTitle}</TitleLink> : displayTitle
+      }
       documentTitle={displayTitle}
       description={description}
       footer={
@@ -602,27 +605,29 @@ export function PlayDrawer({
       ) : (
         <div className="space-y-5">
           <div className="flex items-center gap-3">
-            {live ? (
-              <SessionArtwork
-                s={live}
-                poster={media?.poster}
-                posterTitle={displayTitle}
-                className="aspect-[2/3] w-14 shrink-0 rounded-md"
-              />
-            ) : isLivePlay ? (
-              <LiveChannelArtwork
-                channelId={p?.channelId}
-                name={p?.channelName || p?.channelNumber || displayTitle}
-                className="aspect-[2/3] w-14 shrink-0 rounded-md"
-              />
-            ) : (
-              <Artwork
-                src={media?.poster}
-                alt={displayTitle}
-                title={displayTitle}
-                className="aspect-[2/3] w-14 shrink-0 rounded-md"
-              />
-            )}
+            <PosterLink ratingKey={openableKey}>
+              {live ? (
+                <SessionArtwork
+                  s={live}
+                  poster={media?.poster}
+                  posterTitle={displayTitle}
+                  className="aspect-[2/3] w-14 shrink-0 rounded-md"
+                />
+              ) : isLivePlay ? (
+                <LiveChannelArtwork
+                  channelId={p?.channelId}
+                  name={p?.channelName || p?.channelNumber || displayTitle}
+                  className="aspect-[2/3] w-14 shrink-0 rounded-md"
+                />
+              ) : (
+                <Artwork
+                  src={media?.poster}
+                  alt={displayTitle}
+                  title={displayTitle}
+                  className="aspect-[2/3] w-14 shrink-0 rounded-md"
+                />
+              )}
+            </PosterLink>
             <div className="min-w-0 flex-1 space-y-1.5">
               <div className="flex flex-wrap gap-1">
                 {live ? (

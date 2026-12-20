@@ -915,6 +915,11 @@ func (e *Engine) loadFlight(ctx context.Context, fl *flight, pf *postedFile, i i
 			return seg, true, nil
 		}
 	}
+	// A flight settled by another lane while it looked in the cache (its
+	// context canceled, so the lookup missed) asks no provider.
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 	if admit := core.UsenetRead(ctx); admit != nil {
 		if err := admit(ctx); err != nil {
 			return nil, false, err

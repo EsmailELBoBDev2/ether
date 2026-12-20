@@ -273,6 +273,9 @@ type claimOp struct {
 	// gate, when set, may rewrite the statement right before it runs (an
 	// attempt whose earlier statement was lost writes only "unclear").
 	gate func(*claimOp)
+	// existsQuery checks for rows to update using args[1:]. Only the writer
+	// runs it, and only a successful check finding no rows skips the update.
+	existsQuery string
 	// rows, when set, hears how many rows a statement that succeeded
 	// changed, on the writer's goroutine. It must not block.
 	rows func(int64)
@@ -363,6 +366,12 @@ func (w *claimWriter) run() {
 		}
 		if op.gate != nil {
 			op.gate(&op)
+		}
+		if op.existsQuery != "" {
+			var found bool
+			if err := w.db.QueryRowContext(w.ctx, op.existsQuery, op.args[1:]...).Scan(&found); err == nil && !found {
+				op.query = ""
+			}
 		}
 		write := hook == nil || hook(context.WithValue(w.ctx, claimOpKindKey{}, op.kind))
 		var err error
@@ -526,12 +535,7 @@ func (w *claimWriter) writeIfAny(kind, exists, query string, args ...any) {
 	if w == nil {
 		return
 	}
-	w.enqueue(claimOp{kind: kind, query: query, args: args, gate: func(op *claimOp) {
-		var found bool
-		if err := w.db.QueryRowContext(w.ctx, exists, args[1:]...).Scan(&found); err == nil && !found {
-			op.query = ""
-		}
-	}})
+	w.enqueue(claimOp{kind: kind, query: query, args: args, existsQuery: exists})
 }
 
 // Writer counters, logged with the removal shadow's summary.

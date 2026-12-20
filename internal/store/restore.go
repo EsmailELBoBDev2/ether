@@ -147,6 +147,9 @@ func beginRestoreHooks(ctx context.Context, tx *sql.Tx, reportProgress bool) (fu
 				if _, err := run.step(ctx); err != nil {
 					return fmt.Errorf("restore hook %s: %w", names[i], err)
 				}
+				if err := run.buildHookIndexes(); err != nil {
+					return fmt.Errorf("restore hook %s: %w", names[i], err)
+				}
 				restorePhase(ctx, "hook", names[i], start)
 			}
 			if reportProgress {
@@ -218,7 +221,7 @@ func RebuildPostgresRestoreTables(ctx context.Context, tx *sql.Tx, tables []stri
 			local = append(local, table)
 		}
 	}
-	rebuildIndexes, err := deferSecondaryIndexes(ctx, tx, local)
+	rebuildIndexes, err := deferHookIndexes(ctx, tx, local)
 	if err != nil {
 		return err
 	}
@@ -242,7 +245,7 @@ func RebuildPostgresRestoreTables(ctx context.Context, tx *sql.Tx, tables []stri
 
 // WithRestoreIndexesDeferred runs fn, a PostgreSQL restore hook's rewrite
 // of every row of the named tables, with their secondary indexes set aside,
-// and builds each index once over the result in the same transaction.
+// and builds each index once over the result before the next hook runs.
 // Rewriting a million rows of a table with dozens of indexes otherwise
 // inserts a new entry in every index for every row. fn may only read the
 // tables through their primary key and unique indexes.
@@ -250,7 +253,7 @@ func WithRestoreIndexesDeferred(ctx context.Context, tx *sql.Tx, tables []string
 	if _, ok := ctx.Value(restoreTriggersKey{}).([]suspendedTrigger); !ok {
 		return fmt.Errorf("store: deferring indexes requires a PostgreSQL restore transaction")
 	}
-	rebuild, err := deferSecondaryIndexes(ctx, tx, tables)
+	rebuild, err := deferHookIndexes(ctx, tx, tables)
 	if err != nil {
 		return err
 	}

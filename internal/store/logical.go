@@ -771,6 +771,7 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 		}
 		restorePhase(ctx, "identities", "", start)
 		rctx = context.WithValue(rctx, restoreTriggersKey{}, suspended)
+		rctx = context.WithValue(rctx, restoreRunKey{}, run)
 	}
 	rctx = context.WithValue(rctx, restoreTablesKey{}, restored)
 	start = time.Now()

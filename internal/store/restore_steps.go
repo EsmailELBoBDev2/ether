@@ -76,6 +76,8 @@ type restoreRun struct {
 	// builders builds the loaded tables' indexes on other sessions
 	// (restore_indexes.go); nil builds them in the restore's own step.
 	builders *indexBuilders
+	// pendingIndexes are set aside by the running restore hook.
+	pendingIndexes []deferredIndex
 }
 
 func (r *restoreRun) begin(ctx context.Context) (*sql.Tx, error) {

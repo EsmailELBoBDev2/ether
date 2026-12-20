@@ -143,21 +143,32 @@ func TestClusterTimelineWakeAccounting(t *testing.T) {
 			}
 		}
 	}
-	checkWrites := func(stats *store.QueryStats) {
+	checkSync := func(stats *store.QueryStats, wantUpserts, wantReads int64) {
 		t.Helper()
-		var upserts, deletes, other int64
+		var upserts, deletes, reads, other int64
 		for _, stmt := range stats.Statements() {
 			switch sql := strings.TrimSpace(stmt.SQL); {
 			case strings.HasPrefix(sql, "INSERT INTO plex_sessions"):
 				upserts += stmt.Count
 			case strings.HasPrefix(sql, "DELETE FROM plex_sessions"):
 				deletes += stmt.Count
+			case strings.HasPrefix(sql, "SELECT EXISTS(SELECT 1 FROM plex_sessions"):
+				reads += stmt.Count
 			case strings.Contains(sql, "plex_sessions"):
 				other += stmt.Count
 			}
 		}
-		if upserts != 1 || deletes != 2 || other != 0 {
-			t.Fatalf("request session SQL: got %d upserts, %d deletes and %d other statements, want 1, 2 and 0", upserts, deletes, other)
+		if upserts != wantUpserts || deletes != 2 || reads != wantReads || other != 0 {
+			t.Fatalf("request session SQL: got %d upserts, %d deletes, %d existence reads and %d other statements, want %d, 2, %d and 0",
+				upserts, deletes, reads, other, wantUpserts, wantReads)
+		}
+	}
+	checkSharedRows := func(want int) {
+		t.Helper()
+		var count int
+		err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM plex_sessions WHERE node_id=? AND surface IS NULL AND protocol='plex'`, c.self).Scan(&count)
+		if err != nil || count != want {
+			t.Fatalf("shared Plex rows: got %d, want %d, error %v", count, want, err)
 		}
 	}
 
@@ -170,7 +181,7 @@ func TestClusterTimelineWakeAccounting(t *testing.T) {
 	}
 	startWorker()
 	wait(&playing)
-	checkWrites(playingStats)
+	checkSync(playingStats, 1, 0)
 	if otherStats.Queries() != 0 {
 		t.Fatal("coalesced wake took credit for the first request's sync")
 	}
@@ -178,12 +189,15 @@ func TestClusterTimelineWakeAccounting(t *testing.T) {
 	var paused lifecycle.Activity
 	pausedStats := request(http.MethodPost, "paused", 120000, &paused)
 	wait(&paused)
-	checkWrites(pausedStats)
+	checkSync(pausedStats, 1, 0)
+	checkSharedRows(1)
 
-	f.srv.sessions.remove(trackID(ownerUser.ID, "appletv-accounting", "tv"))
-	if _, err := db.ExecContext(t.Context(), `DELETE FROM plex_sessions WHERE node_id=?`, c.self); err != nil {
-		t.Fatal(err)
-	}
+	var stopped lifecycle.Activity
+	stoppedStats := request(http.MethodPost, "stopped", 180000, &stopped)
+	wait(&stopped)
+	checkSync(stoppedStats, 0, 1)
+	checkSharedRows(0)
+
 	census := store.StartCensus()
 	defer census.Stop()
 	select {
@@ -196,7 +210,7 @@ func TestClusterTimelineWakeAccounting(t *testing.T) {
 	var barrier lifecycle.Activity
 	c.pokeContext(perftrace.WithBackgroundWork(t.Context(), &barrier))
 	wait(&barrier)
-	checkWrites(pausedStats)
+	checkSync(stoppedStats, 0, 1)
 	for _, origin := range census.Origins() {
 		if origin.Origin == "plex session reconciliation" {
 			if origin.Reads != 1 || origin.Writes != 0 || origin.Transactions() != 0 {

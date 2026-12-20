@@ -390,7 +390,7 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		if e, ok := s.sessions.removeItem(tid, key); ok {
 			e.offset = offset
 			s.notifyPlaying(e, "stopped")
-			s.cl.poke()
+			s.cl.pokeContext(ctx)
 		} else if s.cl != nil && ps == nil && len(tids) == 0 {
 			// The client switched nodes mid-play: the node serving it ends it.
 			s.cl.forwardStop(r.Context(), tid, offset, key)

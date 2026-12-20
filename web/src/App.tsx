@@ -45,7 +45,6 @@ import {
 } from "lucide-react";
 import {
   forwardRef,
-  lazy,
   Suspense,
   useCallback,
   useEffect,
@@ -69,6 +68,7 @@ import {
 } from "react-router-dom";
 import { AppProvider, useApp } from "./app-context";
 import { useMediaQuery } from "./lib/hooks";
+import { lazyComponent } from "./lib/lazy";
 import { t, tn } from "./i18n";
 import { I18nProvider, LanguagePicker } from "./i18n/react";
 import { Brand, BrandSplash, EtherMark } from "./components/brand";
@@ -116,36 +116,36 @@ import Startup, { DatabaseUnavailable, isStarting } from "./pages/Startup";
 import { studioBackLink } from "./pages/collections/links";
 
 const loadRecommendations = () => import("./pages/recommendations/Recommendations");
-const CollectionsGallery = lazy(() => import("./pages/collections/Gallery"));
-const CollectionTemplates = lazy(() => import("./pages/collections/Templates"));
-const CollectionEditor = lazy(() => import("./pages/collections/Editor"));
-const Recommendations = lazy(loadRecommendations);
-const ViewersList = lazy(() => import("./pages/viewers/ViewersList"));
-const ViewerProfile = lazy(() => import("./pages/viewers/ViewerProfile"));
+const CollectionsGallery = lazyComponent(() => import("./pages/collections/Gallery"));
+const CollectionTemplates = lazyComponent(() => import("./pages/collections/Templates"));
+const CollectionEditor = lazyComponent(() => import("./pages/collections/Editor"));
+const Recommendations = lazyComponent(loadRecommendations);
+const ViewersList = lazyComponent(() => import("./pages/viewers/ViewersList"));
+const ViewerProfile = lazyComponent(() => import("./pages/viewers/ViewerProfile"));
 const settingsPage = <K extends keyof typeof import("./pages/settings/pages")>(name: K) =>
-  lazy(() => import("./pages/settings/pages").then((m) => ({ default: m[name] })));
+  lazyComponent(() => import("./pages/settings/pages").then((m) => ({ default: m[name] })));
 const GeneralPage = settingsPage("GeneralPage");
-const Apps = lazy(() => import("./pages/apps/Apps"));
+const Apps = lazyComponent(() => import("./pages/apps/Apps"));
 const ServicesPage = settingsPage("ServicesPage");
 const MaintenancePage = settingsPage("MaintenancePage");
 const ClusterPage = settingsPage("ClusterPage");
-const Setup = lazy(() => import("./pages/Setup"));
-const Activity = lazy(() => import("./pages/activity/Activity"));
-const Notifications = lazy(() => import("./pages/notifications/Notifications"));
-const Flows = lazy(() => import("./pages/flows/Flows"));
-const LiveTV = lazy(() => import("./pages/livetv/LiveTV"));
-const Calendar = lazy(() => import("./pages/calendar/Calendar"));
-const Libraries = lazy(() => import("./pages/libraries/Libraries"));
-const Metadata = lazy(() => import("./pages/metadata/Metadata"));
-const Sources = lazy(() => import("./pages/sources/Sources"));
-const Releases = lazy(() => import("./pages/releases/Releases"));
-const Cache = lazy(() => import("./pages/cache/Cache"));
-const Playback = lazy(() => import("./pages/playback/Playback"));
-const DeveloperReference = lazy(() => import("./pages/plugins/DeveloperReference"));
-const Plugins = lazy(() => import("./pages/plugins/Plugins"));
-const Studio = lazy(() => import("./pages/plugins/Studio"));
-const PluginPage = lazy(() => import("./viewspec/PluginPage"));
-const Problems = lazy(() => import("./pages/problems/Problems"));
+const Setup = lazyComponent(() => import("./pages/Setup"));
+const Activity = lazyComponent(() => import("./pages/activity/Activity"));
+const Notifications = lazyComponent(() => import("./pages/notifications/Notifications"));
+const Flows = lazyComponent(() => import("./pages/flows/Flows"));
+const LiveTV = lazyComponent(() => import("./pages/livetv/LiveTV"));
+const Calendar = lazyComponent(() => import("./pages/calendar/Calendar"));
+const Libraries = lazyComponent(() => import("./pages/libraries/Libraries"));
+const Metadata = lazyComponent(() => import("./pages/metadata/Metadata"));
+const Sources = lazyComponent(() => import("./pages/sources/Sources"));
+const Releases = lazyComponent(() => import("./pages/releases/Releases"));
+const Cache = lazyComponent(() => import("./pages/cache/Cache"));
+const Playback = lazyComponent(() => import("./pages/playback/Playback"));
+const DeveloperReference = lazyComponent(() => import("./pages/plugins/DeveloperReference"));
+const Plugins = lazyComponent(() => import("./pages/plugins/Plugins"));
+const Studio = lazyComponent(() => import("./pages/plugins/Studio"));
+const PluginPage = lazyComponent(() => import("./viewspec/PluginPage"));
+const Problems = lazyComponent(() => import("./pages/problems/Problems"));
 
 /** react-router links for every AppKit navigation primitive. */
 const RouterAnchor = forwardRef<
@@ -1025,7 +1025,7 @@ function Chrome({ children }: { children: ReactNode }) {
   );
 }
 
-const Me = lazy(() => import("./pages/me/Me"));
+const Me = lazyComponent(() => import("./pages/me/Me"));
 
 function MeScreen() {
   return (

@@ -15,11 +15,12 @@
 import type { AgentMessage } from "@braedonsaunders/appkit-ai/react";
 import { Spinner, buttonVariants, toast } from "@braedonsaunders/appkit-ui";
 import { History, Plug, Plus, Sparkles, Trash2 } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { getLocale, t } from "../../i18n";
 import { useLocale } from "../../i18n/react";
 import { formatDate } from "../../lib/format";
+import { lazyComponent } from "../../lib/lazy";
 import { apiStream, errorMessage } from "../../lib/api";
 import { ActionMenu } from "../ActionMenu";
 import { Drawer } from "../Drawer";
@@ -45,7 +46,7 @@ import { McpPairingDrawer } from "./McpPairing";
 
 // The panel pulls in the AI SDK stream parser and the markdown renderer, so
 // it loads only when the owner opens the drawer.
-const AskEtherPanel = lazy(() => import("./AskEtherPanel"));
+const AskEtherPanel = lazyComponent(() => import("./AskEtherPanel"));
 
 export function AskEther() {
   const location = useLocation();

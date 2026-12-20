@@ -939,6 +939,7 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 		}
 		mc.Metadata = append(mc.Metadata, md)
 	}
+	mc.Metadata = append(mc.Metadata, s.liveStatusSessions(r, pr.User)...)
 	mc.Size = len(mc.Metadata)
 	s.write(w, r, mc)
 }
@@ -959,6 +960,10 @@ func (s *Server) handleTerminate(w http.ResponseWriter, r *http.Request) {
 		reason = "The server owner has ended this stream."
 	}
 	if s.terminateLocal(sid, reason) {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if s.terminateLive(r.Context(), FromContext(r.Context()).User, sid, reason) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}

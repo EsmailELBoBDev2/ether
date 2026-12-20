@@ -1093,6 +1093,31 @@ func (s surfaceLiveTV) ViewingSessions() []*frontend.PlaySession {
 	}
 	return nil
 }
+
+// LiveViewers lists every node's Live TV viewers once, from the same
+// cluster session list as the owner's Now Playing (#1740).
+func (s surfaceLiveTV) LiveViewers(ctx context.Context) []*frontend.PlaySession {
+	if !s.appsOffered() {
+		return nil
+	}
+	var out []*frontend.PlaySession
+	for _, ps := range (ownerPlayback{Playback: s.app.playback, app: s.app}).Sessions(ctx) {
+		if ps != nil && ps.LiveChannel != nil && ps.Archive == nil && !liveProgrammeSource(ps) {
+			out = append(out, ps)
+		}
+	}
+	return out
+}
+
+// EndLiveViewer is the owner's stop for one Live TV viewer, shared with the
+// console and Flows.
+func (s surfaceLiveTV) EndLiveViewer(ctx context.Context, id, reason string) error {
+	if !s.appsOffered() {
+		return core.ErrNotAvailable
+	}
+	return s.app.stopOwnerSessionWithReason(ctx, id, reason)
+}
+
 func (s surfaceLiveTV) NoteClientActivity() {
 	if !s.appsOffered() {
 		return
@@ -1122,6 +1147,7 @@ func (s surfaceLiveTV) LogoKey() []byte {
 var (
 	_ frontend.LiveTV                   = surfaceLiveTV{}
 	_ frontend.LiveTVGroups             = surfaceLiveTV{}
+	_ frontend.LiveTVActivity           = surfaceLiveTV{}
 	_ frontend.LiveTVSearch             = surfaceLiveTV{}
 	_ frontend.LiveGuidePager           = surfaceLiveTV{}
 	_ frontend.LiveGuideChannelResolver = surfaceLiveTV{}

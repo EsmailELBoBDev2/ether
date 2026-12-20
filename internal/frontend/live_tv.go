@@ -350,6 +350,17 @@ type LiveTV interface {
 	LogoKey() []byte
 }
 
+// LiveTVActivity is the owner's view of every Live TV viewer. Viewers come
+// from the shared cluster session list, so a stream on another node, a placed
+// Live TV node included, is listed once. A host without it lists this node's
+// viewers through ViewingSessions.
+type LiveTVActivity interface {
+	LiveViewers(ctx context.Context) []*PlaySession
+	// EndLiveViewer ends a viewer through the owner's stop path, wherever
+	// it plays, with reason shown on the client.
+	EndLiveViewer(ctx context.Context, id, reason string) error
+}
+
 // LiveTVLogoContext optionally binds a channel or guide logo fetch to the
 // exact configured source origin that supplied that URL.
 type LiveTVLogoContext interface {

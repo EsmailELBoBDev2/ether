@@ -3682,7 +3682,7 @@ func (s *Server) handleTranscodeStop(w http.ResponseWriter, r *http.Request) {
 		if s.svc().liveTV != nil && pr.User != nil && id != "" {
 			if liveID, le, ok := s.liveManifests.lookup(id); ok && le.userID == pr.User.ID && (s.liveTVEnabled() || s.isCatchUpSession(pr.User, liveID)) {
 				s.liveManifests.dropByID(liveID)
-				_ = s.svc().liveTV.Stop(r.Context(), liveID, pr.User)
+				_ = s.stopLiveSession(r.Context(), liveID, pr)
 				w.WriteHeader(http.StatusOK)
 				return
 			}

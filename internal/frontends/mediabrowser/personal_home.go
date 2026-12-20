@@ -122,14 +122,14 @@ type personalCredit struct {
 }
 
 type personalIdentityCache struct {
-	mu           sync.Mutex
-	items        map[string]personalIdentitySlot
-	saved        map[string][]personalShelf
-	loaded       map[string]personalIdentitySlot
-	inflight     map[string]chan struct{}
+	mu       sync.Mutex
+	items    map[string]personalIdentitySlot
+	saved    map[string][]personalShelf
+	loaded   map[string]personalIdentitySlot
+	inflight map[string]chan struct{}
 	// abandoned marks loads a reader stopped waiting for and answered
 	// without; their completion is a settle event for that answer.
-	abandoned map[string]bool
+	abandoned    map[string]bool
 	pending      []personalCredit
 	issueTimer   *time.Timer
 	creditsReady chan struct{}

@@ -29,8 +29,8 @@ type Expiry struct {
 	partial              bool
 	// epoch is the home-work epoch when tracking began. A partial response
 	// stays valid while it is current (core.HomeWorkEpoch).
-	epoch uint64
-	checks               Checks
+	epoch  uint64
+	checks Checks
 }
 
 func Track(ctx context.Context, probe func(context.Context) (time.Time, error)) (context.Context, *Expiry) {

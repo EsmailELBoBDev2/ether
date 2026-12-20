@@ -100,9 +100,9 @@ func (c *Catalog) searchCreditRanks(ctx context.Context, query string, types []c
 			ROW_NUMBER() OVER (PARTITION BY key ORDER BY tier DESC,person_rank) AS pick
 		FROM credit_roles
 	), credit_ranks AS (
-		SELECT w.key, CAST(0 AS INTEGER) AS name_rank,w.tier,w.ceiling,
-			w.base+w.scale*w.weight*(` + lead + `)-w.person_rank*w.penalty AS score
-		FROM credit_winners w JOIN catalog_titles t ON t.key=w.key WHERE w.pick=1
+		SELECT winner.key, CAST(0 AS INTEGER) AS name_rank,winner.tier,winner.ceiling,
+			winner.base+winner.scale*winner.weight*(` + lead + `)-winner.person_rank*winner.penalty AS score
+		FROM credit_winners winner JOIN catalog_titles t ON t.key=winner.key WHERE winner.pick=1
 	)`
 	return sql, args, year, nil
 }

@@ -670,6 +670,47 @@ type hubTitlePage struct {
 	leaves          *hubLeafCounts
 	projectedLeaves map[frontend.RatingKey]frontend.AiredEpisodeTally
 	episodeOrder    *episodeOrderView
+	// searchGUIDs collects the search results still without a verified
+	// Plex GUID across all painted hubs, so the response re-reads them
+	// once instead of once per hub.
+	searchGUIDs *searchGUIDRefresh
+}
+
+type searchGUIDRefresh struct {
+	mu   sync.Mutex
+	keys []frontend.RatingKey
+}
+
+func (r *searchGUIDRefresh) add(keys []frontend.RatingKey) {
+	r.mu.Lock()
+	r.keys = append(r.keys, keys...)
+	r.mu.Unlock()
+}
+
+// refreshSearchGUIDs picks up proofs the identity worker published while the
+// hubs were rendered: one read for every hub of the response.
+func (s *Server) refreshSearchGUIDs(ctx context.Context, refresh *searchGUIDRefresh, hubs []model.Hub) {
+	guidSrc := s.libraryGUIDs()
+	if refresh == nil || guidSrc == nil || len(refresh.keys) == 0 || ctx.Err() != nil {
+		return
+	}
+	verified := guidSrc.CachedMany(ctx, refresh.keys)
+	if len(verified) == 0 {
+		return
+	}
+	byKey := make(map[string]string, len(verified))
+	for key, guid := range verified {
+		if guid != "" {
+			byKey[key.String()] = guid
+		}
+	}
+	for h := range hubs {
+		for i := range hubs[h].Metadata {
+			if guid := byKey[hubs[h].Metadata[i].RatingKey]; guid != "" {
+				hubs[h].Metadata[i].GUID = guid
+			}
+		}
+	}
 }
 
 func (s *Server) withHubVersionPage(ctx context.Context, pr *Request, titles []frontend.Title) context.Context {
@@ -683,11 +724,14 @@ func (s *Server) withHubVersionPage(ctx context.Context, pr *Request, titles []f
 // continuation receipts have already been cut using their own row policy.
 func (s *Server) paintHubPages(ctx context.Context, pr *Request, pages []hubRender) []model.Hub {
 	ctx, batch := s.prepareHubPages(ctx, pr, pages)
+	batch.searchGUIDs = &searchGUIDRefresh{}
+	ctx = context.WithValue(ctx, hubTitlePageKey{}, batch)
 	out := make([]model.Hub, 0, len(pages))
 	for _, page := range pages {
 		out = append(out, page.paint(ctx))
 	}
 	s.finishSlotPage(ctx, pr, batch.slots)
+	s.refreshSearchGUIDs(ctx, batch.searchGUIDs, out)
 	return out
 }
 

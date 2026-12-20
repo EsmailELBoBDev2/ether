@@ -2478,7 +2478,9 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 	readCtx := ctx
 	readIdentity := func() {
 		if guidSrc != nil {
-			if batched && !o.searchIdentity {
+			// A search hub uses the page's proofs too: its late proofs are
+			// re-read once for the whole response (refreshSearchGUIDs).
+			if batched && (!o.searchIdentity || batch.searchGUIDs != nil) {
 				guids = batch.guids
 			} else {
 				guids = guidSrc.CachedMany(readCtx, lookup)
@@ -2486,7 +2488,7 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 		}
 		credits = s.readPlexCredits(readCtx, lookup, guids, o.detail && !o.storedOnly)
 	}
-	readMeta := func() { meta = s.readPlexMeta(readCtx, lookup, o.searchIdentity) }
+	readMeta := func() { meta = s.readPlexMeta(readCtx, lookup, o.searchIdentity && batch.searchGUIDs == nil) }
 	parallel := !batched && !o.searchIdentity && len(ts) > 1
 	if parallel {
 		reads.Go(readIdentity)
@@ -2601,7 +2603,9 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 	}
 	// Pick up any proofs the background identity worker has already
 	// published. A cold identity keeps its local GUID until then.
-	if len(missingSearchGUIDs) > 0 && ctx.Err() == nil {
+	if len(missingSearchGUIDs) > 0 && batched && batch.searchGUIDs != nil {
+		batch.searchGUIDs.add(missingSearchGUIDs)
+	} else if len(missingSearchGUIDs) > 0 && ctx.Err() == nil {
 		if verified := guidSrc.CachedMany(ctx, missingSearchGUIDs); len(verified) > 0 {
 			for i := range out {
 				if guid := verified[ts[i].Key]; guid != "" {

@@ -738,9 +738,11 @@ func (g *generator) titles(s Scale) error {
 		id := int64(i)
 		key := core.ShowKey(id)
 		title := g.name(i)
-		if s.HasSharedCatalogue() && i%8 == 1 {
-			// The gate searches for Star. Stock successful series search
-			// pages at both sizes while the term's match set still grows.
+		if (s.HasSharedCatalogue() || sweep) && i%8 == 1 {
+			// The gate and the route sweep search for Star. Stock successful
+			// series search pages at both sizes while the term's match set
+			// still grows. Without this the small sweep fixture holds no
+			// Star series and only the large one renders a series hub.
 			title = fixtureWords[0] + " " + title
 		}
 		rel := g.released()

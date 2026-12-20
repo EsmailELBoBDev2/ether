@@ -300,43 +300,60 @@ SELECT COUNT(*) FROM moved`, limit).Scan(&n); err != nil {
 	return n, tx.Commit()
 }
 
-// tallyFoldEvery spaces the background folds. Pending deltas only lengthen
-// reads, so the interval bounds a read's extra rows to the writes of a few
-// seconds.
-const tallyFoldEvery = 10 * time.Second
-
+// foldLibraryTalliesLoop folds the tallies' deltas and names new facet
+// values when a catalogue write wakes it (catalogueWriteGeneration.Add),
+// and settles the pending set at the next pending release
+// (tally_pending.go). There is no ticker: an idle server never polls.
+// Deltas a write left unfolded only lengthen reads, which add them.
 func (c *Catalog) foldLibraryTalliesLoop(ctx context.Context) {
-	ticker := time.NewTicker(tallyFoldEvery)
-	defer ticker.Stop()
-	// release fires at the next pending release (tally_pending.go). The
-	// first pass settles whatever came due while the server was down.
+	// The first pass folds and settles what an earlier process left.
 	release := time.NewTimer(0)
+	release.Stop()
 	defer release.Stop()
-	due := true
-	for {
+	fold := func() int64 {
+		c.tallyFoldRuns.Add(1)
 		moved, err := c.foldLibraryTallies(ctx)
 		if err != nil && ctx.Err() == nil {
 			c.log.Warn("catalog: fold library totals", "err", err)
 		}
+		return moved
+	}
+	wrote, due := true, true
+	for {
+		var moved int64
+		if wrote {
+			moved = fold()
+		}
 		if due || moved > 0 {
 			// A fold moved writes, which may have marked titles pending or
-			// left stragglers; or a release came due.
-			if _, next, err := c.settleTallyPending(ctx); err != nil {
+			// left stragglers; or a release came due. Settling gives the
+			// released titles' rows back as deltas, folded at once.
+			settled, next, err := c.settleTallyPending(ctx)
+			if err != nil {
 				if ctx.Err() == nil {
 					c.log.Warn("catalog: settle released titles in library totals", "err", err)
 				}
 			} else {
 				armReleaseTimer(release, c.now(), next)
 			}
-			due = false
+			if settled > 0 {
+				fold()
+			}
 		}
-		if _, err := c.nameQueuedFacets(ctx); err != nil && ctx.Err() == nil {
-			c.log.Warn("catalog: name new studios and people", "err", err)
+		if wrote {
+			if _, err := c.nameQueuedFacets(ctx); err != nil && ctx.Err() == nil {
+				c.log.Warn("catalog: name new studios and people", "err", err)
+			}
 		}
+		if hook := c.tallyFoldPassed; hook != nil {
+			hook()
+		}
+		wrote, due = false, false
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-c.writeGen.folds:
+			wrote = true
 		case <-release.C:
 			due = true
 		}

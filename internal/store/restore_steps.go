@@ -127,6 +127,8 @@ type restoreRun struct {
 	// it commits (an online move records the copied tables its ending
 	// wrote).
 	beforeCommit func(context.Context, *sql.Tx) error
+	// afterBegin, when set, runs first in each step's new transaction.
+	afterBegin func(context.Context, *sql.Tx) error
 	// lasting begins each transaction free of the caller's cancellation:
 	// the online move's transaction outlives the server that ran its copy
 	// and is ended by Cutover, Abort or Close, not by that server stopping.
@@ -166,6 +168,9 @@ func (r *restoreRun) begin(ctx context.Context) (*sql.Tx, error) {
 		r.tx, err = r.conn.BeginTx(ctx, nil)
 	} else {
 		r.tx, err = r.db.BeginTx(ctx, nil)
+	}
+	if err == nil && r.afterBegin != nil {
+		err = r.afterBegin(ctx, r.tx)
 	}
 	return r.tx, err
 }

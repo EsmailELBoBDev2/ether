@@ -421,7 +421,9 @@ func suspendSQLiteTriggers(ctx context.Context, tx *sql.Tx) ([]suspendedTrigger,
 		t.onInsert = reSQLiteOnInsert.MatchString(t.def)
 		t.writes = map[string]bool{}
 		for _, m := range rePLWrite.FindAllStringSubmatch(t.def, -1) {
-			t.writes[m[1]] = true
+			if writeTarget(m[1]) {
+				t.writes[m[1]] = true
+			}
 		}
 		out = append(out, t)
 	}
@@ -437,6 +439,17 @@ func suspendSQLiteTriggers(ctx context.Context, tx *sql.Tx) ([]suspendedTrigger,
 	return out, nil
 }
 
+// writeTarget reports whether a name rePLWrite captured is a table: the
+// UPDATE of an upsert's DO UPDATE SET, or of a FOR UPDATE row lock, is
+// followed by a keyword, not a table.
+func writeTarget(name string) bool {
+	switch strings.ToUpper(name) {
+	case "SET", "OF", "ON", "NOWAIT", "SKIP":
+		return false
+	}
+	return true
+}
+
 // functionWrites lists the tables fn writes, following calls into other
 // functions of the schema.
 func functionWrites(fn string, bodies map[string]string) map[string]bool {
@@ -447,7 +460,9 @@ func functionWrites(fn string, bodies map[string]string) map[string]bool {
 		body := bodies[queue[0]]
 		queue = queue[1:]
 		for _, m := range rePLWrite.FindAllStringSubmatch(body, -1) {
-			writes[m[1]] = true
+			if writeTarget(m[1]) {
+				writes[m[1]] = true
+			}
 		}
 		for _, m := range rePLCall.FindAllStringSubmatch(body, -1) {
 			if _, ok := bodies[m[1]]; ok && !seen[m[1]] {

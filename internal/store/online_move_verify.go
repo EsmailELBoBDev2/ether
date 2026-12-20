@@ -392,6 +392,15 @@ func (m *OnlineMove) Cutover(ctx context.Context) (*OnlineMoveReport, error) {
 	if err := tx.QueryRowContext(ctx, `SELECT state FROM `+logicalRestoreState+` WHERE id=1`).Scan(&restore); err != nil {
 		return nil, err
 	}
+	// The triggers that wrote only copied tables come on with the switch
+	// (splitTriggers): a fixed number, set by the schema.
+	_, atCutover := m.splitTriggers()
+	for _, t := range atCutover {
+		stmts++
+		if err := t.resume(ctx, tx, Postgres); err != nil {
+			return nil, err
+		}
+	}
 	if err := finishRestore(ctx, tx); err != nil {
 		return nil, err
 	}
@@ -553,7 +562,12 @@ func MoveChecksums(ctx context.Context, src, pg *sql.DB) (sqlite, postgres []Onl
 // nothing else uses the SQLite file then. A capture it leaves behind is
 // removed at the next start on SQLite (RemoveMoveCapture).
 func (m *OnlineMove) RemoveSourceCapture(ctx context.Context) error {
-	return removeCapture(ctx, m.src)
+	start := time.Now()
+	if err := removeCapture(ctx, m.src); err != nil {
+		return err
+	}
+	m.log.Info("database move: SQLite stopped recording changes", "took", time.Since(start).Round(time.Millisecond))
+	return nil
 }
 
 // rowDiff names the columns where two converted rows differ, with both

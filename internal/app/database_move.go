@@ -438,6 +438,9 @@ func (m *databaseMove) switchPending() bool {
 
 // takeSwitch returns the move whose copy is ready, once.
 func (m *databaseMove) takeSwitch() *onlineSwitch {
+	if m == nil {
+		return nil
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	sw := m.switching
@@ -453,6 +456,9 @@ func (m *databaseMove) takeSwitch() *onlineSwitch {
 // SQLite and empties the target again.
 func (m *databaseMove) switchOnline(ctx context.Context, sw *onlineSwitch) error {
 	start := time.Now()
+	// The App that served from SQLite has stopped, its background work
+	// with it; the hold the move took on that work would hold this open.
+	sw.move.ReleaseBackgroundWriters()
 	// Clients wait through this open, so it does nothing that grows with
 	// the library: no statistics seeding, and a migration check still
 	// pending stays for the next start on SQLite (the server opens so too).

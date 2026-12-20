@@ -289,6 +289,9 @@ type moveClients struct {
 	mu       sync.Mutex
 	failures []string
 	slowest  time.Duration
+	// slowURL and slowAt are the slowest request's target and start.
+	slowURL string
+	slowAt  time.Time
 }
 
 func startMoveClients(h *moveHarness, jellyfin string) *moveClients {
@@ -326,7 +329,9 @@ func startMoveClients(h *moveHarness, jellyfin string) *moveClients {
 				took := time.Since(start)
 				c.total.Add(1)
 				c.mu.Lock()
-				c.slowest = max(c.slowest, took)
+				if took > c.slowest {
+					c.slowest, c.slowURL, c.slowAt = took, target.url, start
+				}
 				if err != nil {
 					c.failures = append(c.failures, fmt.Sprintf("%s: %v", target.url, err))
 				} else if resp.StatusCode >= 300 {
@@ -352,7 +357,28 @@ func (c *moveClients) halt(t *testing.T) {
 	if len(c.failures) > 0 {
 		t.Errorf("%d of %d requests failed, first: %v", len(c.failures), c.total.Load(), c.failures[:min(10, len(c.failures))])
 	}
-	t.Logf("%d requests, 0 failed; slowest %s", c.total.Load(), c.slowest.Round(time.Millisecond))
+	t.Logf("%d requests, 0 failed; slowest %s (%s, started %s)", c.total.Load(), c.slowest.Round(time.Millisecond), c.slowURL, c.slowAt.Format("15:04:05.000"))
+}
+
+// logSwitch logs the server's lines that time a switch, for the pause the
+// clients saw: the cutover, the stop and the PostgreSQL server's start.
+func logSwitch(t *testing.T, logs string) {
+	t.Helper()
+	after := false
+	for _, line := range strings.Split(logs, "\n") {
+		switch {
+		case strings.Contains(line, `msg="database move: switched"`), strings.Contains(line, `msg="Ether listening"`),
+			strings.Contains(line, `msg="database move: PostgreSQL triggers`), strings.Contains(line, `msg="database move: the ending wrote`),
+			strings.Contains(line, `msg="database move: SQLite`), strings.Contains(line, `msg="database move stopped`),
+			strings.Contains(line, `msg="Ether is starting`):
+		case strings.Contains(line, `msg="database move: copy verified"`):
+			after = true
+		case after && strings.Contains(line, `msg="startup phase"`):
+		default:
+			continue
+		}
+		t.Log(strings.TrimSpace(line))
+	}
 }
 
 func jellyfinAddress(t *testing.T, a *App) string {
@@ -779,6 +805,10 @@ func compareFrozen(t *testing.T, dir, target, logs string) int {
 	var rows int64
 	for i := range mine {
 		if owned[mine[i].Table] {
+			// PostgreSQL's own ending keeps these; shown, not failed.
+			if mine[i] != theirs[i] {
+				t.Logf("owned %s differs: SQLite %d rows (checksum %x), PostgreSQL %d rows (checksum %x)", mine[i].Table, mine[i].Rows, mine[i].Checksum, theirs[i].Rows, theirs[i].Checksum)
+			}
 			continue
 		}
 		if mine[i] != theirs[i] {
@@ -850,6 +880,7 @@ func TestDatabaseMoveOnlineServesThroughout(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	clients.halt(t)
+	logSwitch(t, h.logs.String())
 	tables := <-compared
 	all, inserted, updated, deleted := w.summary()
 	t.Logf("during the move the writer changed %d tables: inserts in %d, updates in %d, deletes in %d (%d rounds); its writes waited for the move's hold %d times",
@@ -912,6 +943,7 @@ func TestDatabaseMoveOnlineResumesAfterRestart(t *testing.T) {
 	}
 	h.waitApp()
 	clients.halt(t)
+	logSwitch(t, h.logs.String())
 	if !strings.Contains(h.logs.String(), "database move: resuming the copy") {
 		t.Fatal("the move started over instead of resuming")
 	}
@@ -977,4 +1009,5 @@ func TestDatabaseMoveOnlineFailureKeepsSQLite(t *testing.T) {
 	}
 	h.waitApp()
 	clients.halt(t)
+	logSwitch(t, h.logs.String())
 }

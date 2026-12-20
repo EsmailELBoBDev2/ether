@@ -229,6 +229,9 @@ type OnlineMove struct {
 	waiting     bool
 	// watch follows the backlog after the copy (watchBacklog).
 	watch backlogWatch
+	// writesAtBegin is tableWrites as the ending's current transaction
+	// began (ownedBaseline).
+	writesAtBegin map[string]int64
 	// refusals is PostgreSQL's latest reason for refusing a row, by table.
 	refusals map[string]string
 }
@@ -291,6 +294,12 @@ func (m *OnlineMove) stalled(ctx context.Context, lag int64, why string) {
 	}
 	m.progress(OnlineMoveProgress{Stage: "verify", Tables: len(m.tables), Total: len(m.tables), Lag: lag, Waiting: true})
 }
+
+// ReleaseBackgroundWriters ends the move's hold on SQLite's background
+// writers. The switch calls it once the server that served from SQLite has
+// stopped: nothing is left to hold, and the hold belongs to the file, so
+// it would hold the switch's own open too.
+func (m *OnlineMove) ReleaseBackgroundWriters() { m.releaseBackground() }
 
 // releaseBackground ends the hold stalled took.
 func (m *OnlineMove) releaseBackground() {
@@ -619,10 +628,12 @@ func (m *OnlineMove) start(ctx context.Context) error {
 	m.setTriggers(triggers)
 	// Capture starts before the first row is read: every change after this
 	// point is in the journal.
+	captureStart := time.Now()
 	head, err := installCapture(ctx, m.src, m.tables)
 	if err != nil {
 		return fmt.Errorf("store: record changes during the move: %w", err)
 	}
+	m.log.Info("database move: SQLite records its changes", "tables", len(m.tables), "took", time.Since(captureStart).Round(time.Millisecond))
 	m.phase, m.applied = movePhaseCopy, head
 	if _, err := m.tx().ExecContext(ctx, `INSERT INTO `+moveStateTable+`(id, phase, applied, migrations) VALUES (1, ?, ?, ?)`, m.phase, head, string(migrations)); err != nil {
 		return err
@@ -633,7 +644,26 @@ func (m *OnlineMove) start(ctx context.Context) error {
 
 func (m *OnlineMove) setTriggers(triggers []suspendedTrigger) {
 	m.triggers = triggers
-	for _, t := range triggers {
+	live, _ := m.splitTriggers()
+	var reasons []string
+	for _, t := range live {
+		var copied, other []string
+		for w := range t.writes {
+			if m.byName[w] != nil {
+				copied = append(copied, w)
+			} else {
+				other = append(other, w)
+			}
+		}
+		if len(copied) > 0 {
+			slices.Sort(copied)
+			slices.Sort(other)
+			why := "on " + t.table
+			if m.byName[t.table] != nil {
+				why += ", also writes " + strings.Join(other, ",")
+			}
+			reasons = append(reasons, t.name+" ("+why+") writes "+strings.Join(copied, ","))
+		}
 		for w := range t.writes {
 			if mt := m.byName[w]; mt != nil {
 				// After the finish PostgreSQL's own triggers maintain it,
@@ -643,6 +673,36 @@ func (m *OnlineMove) setTriggers(triggers []suspendedTrigger) {
 			}
 		}
 	}
+	if len(reasons) > 0 {
+		m.log.Info("database move: PostgreSQL triggers that stay on from the ending keep these copied tables", "triggers", strings.Join(reasons, "; "))
+	}
+}
+
+// splitTriggers parts the target's suspended triggers into those the
+// finish turns back on and those the cutover does. Until the cutover,
+// PostgreSQL's triggers are needed only for tables the copy does not carry:
+// nothing else keeps those current. A trigger on a copied table that
+// writes nothing but copied tables would compute again, in its own order,
+// rows SQLite's triggers already wrote and the journal brings over (Xtream
+// ids numbered from PostgreSQL's counter, say, where clients hold SQLite's
+// numbers). It stays off until the cutover, and the tables it writes stay
+// plain copies, checked row for row.
+func (m *OnlineMove) splitTriggers() (live, atCutover []suspendedTrigger) {
+	for _, t := range m.triggers {
+		copiedOnly := len(t.writes) > 0 && m.byName[t.table] != nil
+		for w := range t.writes {
+			if m.byName[w] == nil {
+				copiedOnly = false
+				break
+			}
+		}
+		if copiedOnly {
+			atCutover = append(atCutover, t)
+		} else {
+			live = append(live, t)
+		}
+	}
+	return live, atCutover
 }
 
 // loadTriggers rebuilds the suspended trigger list a resumed move recorded.
@@ -1231,8 +1291,11 @@ func (m *OnlineMove) finish(ctx context.Context) error {
 	if _, err := m.step(ctx); err != nil {
 		return err
 	}
-	m.run.beforeCommit = m.recordOwned
-	defer func() { m.run.beforeCommit = nil }()
+	if err := m.ownedBaseline(ctx, m.tx()); err != nil {
+		return err
+	}
+	m.run.afterBegin, m.run.beforeCommit = m.ownedBaseline, m.recordOwned
+	defer func() { m.run.afterBegin, m.run.beforeCommit = nil, nil }()
 	after, err := beginRestoreHooks(rctx, m.tx(), false)
 	if err != nil {
 		return err
@@ -1241,7 +1304,8 @@ func (m *OnlineMove) finish(ctx context.Context) error {
 	for _, t := range m.tables {
 		restored[t.name] = true
 	}
-	if err := resumeTriggers(ctx, m.run, Postgres, m.triggers, restored); err != nil {
+	live, _ := m.splitTriggers()
+	if err := resumeTriggers(ctx, m.run, Postgres, live, restored); err != nil {
 		return err
 	}
 	if err := resetIdentities(ctx, m.tx()); err != nil {
@@ -1250,7 +1314,9 @@ func (m *OnlineMove) finish(ctx context.Context) error {
 	if _, err := m.step(ctx); err != nil {
 		return err
 	}
-	rctx = context.WithValue(rctx, restoreTriggersKey{}, m.triggers)
+	// Hooks suspend and resume the live triggers around their rebuilds;
+	// the ones the cutover turns on stay off.
+	rctx = context.WithValue(rctx, restoreTriggersKey{}, live)
 	rctx = context.WithValue(rctx, restoreRunKey{}, m.run)
 	rctx = context.WithValue(rctx, restoreTablesKey{}, restored)
 	if err := after(rctx, m.run); err != nil {
@@ -1264,24 +1330,50 @@ func (m *OnlineMove) finish(ctx context.Context) error {
 	return m.setPhase(ctx, movePhaseReady)
 }
 
+// tableWrites is the row changes this backend counts per table, from
+// PostgreSQL's per-transaction statistics. Those hold the backend's pending
+// counts, which can include earlier transactions not yet flushed to the
+// shared statistics, so a transaction's own writes are the growth from its
+// start (ownedBaseline) to its commit (recordOwned).
+func tableWrites(ctx context.Context, tx *sql.Tx) (map[string]int64, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT relname, n_tup_ins+n_tup_upd+n_tup_del FROM pg_stat_xact_user_tables
+		WHERE schemaname=current_schema() AND n_tup_ins+n_tup_upd+n_tup_del>0`)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int64{}
+	err = scanRows(rows, 2, func(v []any) error {
+		n, _ := v[1].(int64)
+		out[asString(v[0])] = n
+		return nil
+	})
+	return out, err
+}
+
+// ownedBaseline records the counts tableWrites reports as tx begins.
+func (m *OnlineMove) ownedBaseline(ctx context.Context, tx *sql.Tx) error {
+	var err error
+	m.writesAtBegin, err = tableWrites(ctx, tx)
+	return err
+}
+
 // recordOwned marks the copied tables tx wrote as owned, in tx. PostgreSQL
 // counts a transaction's row changes per table, triggers' included.
 func (m *OnlineMove) recordOwned(ctx context.Context, tx *sql.Tx) error {
-	rows, err := tx.QueryContext(ctx, `SELECT relname FROM pg_stat_xact_user_tables
-		WHERE schemaname=current_schema() AND n_tup_ins+n_tup_upd+n_tup_del>0`)
+	now, err := tableWrites(ctx, tx)
 	if err != nil {
 		return err
 	}
 	var wrote []string
-	err = scanRows(rows, 1, func(v []any) error {
-		if t := m.byName[asString(v[0])]; t != nil && !t.owned {
+	for name, n := range now {
+		if t := m.byName[name]; t != nil && !t.owned && n > m.writesAtBegin[name] {
 			wrote = append(wrote, t.name)
 		}
-		return nil
-	})
-	if err != nil || len(wrote) == 0 {
-		return err
 	}
+	if len(wrote) == 0 {
+		return nil
+	}
+	slices.Sort(wrote)
 	if _, err := tx.ExecContext(ctx, `UPDATE `+moveTablesTable+` SET owned=true WHERE name IN (`+Placeholders(len(wrote))+`)`, anyStrings(wrote)...); err != nil {
 		return err
 	}

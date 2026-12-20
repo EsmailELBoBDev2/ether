@@ -513,7 +513,7 @@ func (m *OnlineMove) writeRows(ctx context.Context, tx *sql.Tx, t *moveTable, ro
 				if !retryable(err) {
 					return nil, fmt.Errorf("write %s: %w", t.name, err)
 				}
-				m.noteRefusal(t.name, err)
+				m.noteRefusal(t.name, r.key, err)
 				if _, err := m.exec(ctx, tx, `ROLLBACK TO SAVEPOINT ether_move_row`); err != nil {
 					return nil, err
 				}
@@ -533,11 +533,11 @@ func (m *OnlineMove) writeRows(ctx context.Context, tx *sql.Tx, t *moveTable, ro
 
 // noteRefusal keeps PostgreSQL's latest reason for refusing a row of
 // table, for the error of a cutover that cannot place it.
-func (m *OnlineMove) noteRefusal(table string, err error) {
+func (m *OnlineMove) noteRefusal(table, key string, err error) {
 	if m.refusals == nil {
 		m.refusals = map[string]string{}
 	}
-	m.refusals[table] = err.Error()
+	m.refusals[table] = "row " + key + ": " + err.Error()
 }
 
 // refusedSummary names the tables with rows in the retry set, how many,
@@ -586,7 +586,7 @@ func (m *OnlineMove) deleteKeys(ctx context.Context, tx *sql.Tx, t *moveTable, k
 			if !retryable(err) {
 				return nil, fmt.Errorf("delete from %s: %w", t.name, err)
 			}
-			m.noteRefusal(t.name, err)
+			m.noteRefusal(t.name, part[0], err)
 			if _, err := m.exec(ctx, tx, `ROLLBACK TO SAVEPOINT ether_move_batch`); err != nil {
 				return nil, err
 			}
@@ -984,18 +984,23 @@ func (m *OnlineMove) replayRound(ctx context.Context, limit int) (int, error) {
 			deletes[t.name] = gone
 		}
 		// A refused row usually waited on a change later in the same round
-		// (a unique value freed by another row's update or delete): try it
-		// once more before it waits for the next round.
+		// (a unique value freed by another row's update or delete), and
+		// that change may wait on a third: try the refused rows again while
+		// each pass places some, so a chain of such changes settles in one
+		// round whatever order the rows come in.
 		for _, t := range group {
-			if len(refused[t.name]) == 0 {
-				continue
-			}
-			again := make([]moveRow, 0, len(refused[t.name]))
-			for _, k := range refused[t.name] {
-				again = append(again, current[t.name][k])
-			}
-			if refused[t.name], err = m.writeRows(ctx, tx, t, again); err != nil {
-				return 0, err
+			for len(refused[t.name]) > 0 {
+				before := len(refused[t.name])
+				again := make([]moveRow, 0, before)
+				for _, k := range refused[t.name] {
+					again = append(again, current[t.name][k])
+				}
+				if refused[t.name], err = m.writeRows(ctx, tx, t, again); err != nil {
+					return 0, err
+				}
+				if len(refused[t.name]) == before {
+					break
+				}
 			}
 		}
 		for _, t := range group {

@@ -491,7 +491,9 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 			includeRelated := metadataOptionOn(q.Get("includeRelated"))
 			if includeRelated {
 				// Start from a separate request copy before rendering can change pr.
-				relatedCtx, cancel := frontend.WithDetailEnrichment(reqmemo.With(ctx))
+				// The shelves share the request's memo: a fresh one here read the
+				// viewer, plugin kinds and other request rows a second time.
+				relatedCtx, cancel := frontend.WithDetailEnrichment(ctx)
 				relatedCtx, relatedRequest := withOptionalDetailRequest(relatedCtx, pr)
 				result := make(chan *model.Related, 1)
 				relatedResult = result
@@ -984,9 +986,8 @@ func (s *Server) detailRelatedBlock(ctx, lookupCtx context.Context, pr *Request,
 }
 
 func (s *Server) projectDetailBlocks(ctx, optionalCtx context.Context, pr *Request, t *frontend.Title, md *model.Metadata, memo showEpisodes, children, onDeck, related, extras bool, extraTypes string) {
-	extrasCtx := optionalCtx
 	if extras {
-		ex := s.projectDetailExtras(extrasCtx, pr, t, extraTypes, false)
+		ex := s.projectDetailExtras(optionalCtx, pr, t, extraTypes, false)
 		md.Extras = ex
 		if len(ex.Metadata) > 0 {
 			md.PrimaryExtraKey = "/library/metadata/" + ex.Metadata[0].RatingKey
@@ -1030,7 +1031,7 @@ func (s *Server) projectDetailBlocks(ctx, optionalCtx context.Context, pr *Reque
 			renderCtx, renderRequest := withOptionalDetailRequest(ctx, pr)
 			if items := s.renderTitles(renderCtx, renderRequest, []frontend.Title{*ep}, renderOpts{media: true, state: st}); len(items) > 0 {
 				if extras {
-					items[0].Extras = s.projectDetailExtras(extrasCtx, pr, ep, extraTypes, frontend.ColdDetail(optionalCtx, t.Key))
+					items[0].Extras = s.projectDetailExtras(optionalCtx, pr, ep, extraTypes, frontend.ColdDetail(optionalCtx, t.Key))
 				}
 				md.OnDeck = &model.OnDeck{Metadata: items[0]}
 			}

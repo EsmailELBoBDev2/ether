@@ -622,7 +622,7 @@ func seedPerfScale(t *testing.T, ctx context.Context, dir, name string, scale pe
 		// modified). Bump the cache version when the fixture contents change.
 		fixtureName := fmt.Sprintf("gate-v9-%s-%d.db", perfGateNow().Format(time.DateOnly), scale.Rows())
 		if sweep {
-			fixtureName = fmt.Sprintf("route-sweep-v12-%s-%+v.db", perfGateNow().Format(time.DateOnly), scale)
+			fixtureName = fmt.Sprintf("route-sweep-v14-%s-%+v.db", perfGateNow().Format(time.DateOnly), scale)
 		} else if scale.HasSharedCatalogue() {
 			fixtureName = fmt.Sprintf("gate-paired-v8-%s-%+v.db", perfGateNow().Format(time.DateOnly), scale)
 		}

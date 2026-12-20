@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -57,7 +58,6 @@ func (s *Receipts) issueBatchAttempt(ctx context.Context, viewer *core.User, dev
 		return nil, viewerpolicy.ErrChanged
 	}
 	snapshots := make([]string, len(subjects))
-	encoded := make(map[*core.NeutralImpression]string)
 	for i, subject := range subjects {
 		if subject.Kind == "" || subject.ID == "" {
 			return nil, ErrReceipt
@@ -66,16 +66,15 @@ func (s *Receipts) issueBatchAttempt(ctx context.Context, viewer *core.User, dev
 			if !snapshotMatches(subject, imp) || len(imp.Items) > 1000 || len(imp.Entries) > 1000 || len(imp.Placement) > 128 || len(imp.ViewID) > 512 || len(imp.RowID) > 512 || len(imp.Kind) > 512 || len(imp.Title) > 2048 {
 				return nil, ErrReceipt
 			}
-			value, ok := encoded[imp]
-			if !ok {
-				b, err := json.Marshal(imp)
-				if err != nil || len(b) > 32768 {
-					return nil, ErrReceipt
-				}
-				value = string(b)
-				encoded[imp] = value
+			sealed := *imp
+			if subject.Kind != "row" {
+				sealed = entryImpression(subject, imp)
 			}
-			snapshots[i] = value
+			b, err := json.Marshal(sealed)
+			if err != nil || len(b) > 32768 {
+				return nil, ErrReceipt
+			}
+			snapshots[i] = string(b)
 		}
 	}
 	active, err := bootstrapActive(ctx, s.opts.Active, viewer.ID)
@@ -506,4 +505,27 @@ func (s *Receipts) receiptsLive(ctx context.Context, viewer int64, device string
 	var count int
 	err = s.opts.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM experience_receipts WHERE viewer_id=? AND device_id=? AND protocol=? AND expires>? AND hash IN (`+source+`)`, viewer, device, string(protocol), s.opts.Now().Unix(), string(b)).Scan(&count)
 	return count+verified == len(tokens), err
+}
+
+// entryImpression is the snapshot a card's receipt carries: its row's
+// context and that one entry at its place in the row. Only the row's own
+// receipt holds every entry. Redeeming a card checks and records just that
+// card (RowInteractionPolicy.Allowed, RecordNeutralEntryImpression), and
+// sealing the whole row into each of its cards made a page's receipts grow
+// with the square of its row length. The caller has matched subject to imp.
+func entryImpression(subject ReceiptSubject, imp *core.NeutralImpression) core.NeutralImpression {
+	out := *imp
+	out.Entries, out.Items, out.EntryOffset = nil, nil, 0
+	for n, entry := range imp.Entries {
+		if entry.Kind != subject.Kind || subject.ID != imp.RowID+"/"+entry.Kind+"/"+entry.ID {
+			continue
+		}
+		out.Entries = []core.NeutralEntryRef{entry}
+		out.EntryOffset = imp.EntryOffset + n
+		if key, err := core.ParseRatingKey(entry.ID); err == nil && slices.Contains(imp.Items, key) {
+			out.Items = []core.RatingKey{key}
+		}
+		break
+	}
+	return out
 }

@@ -27,10 +27,13 @@ func TestPostPlayAndRelatedFilterBeforeDedupeAndLimit(t *testing.T) {
 	v := Visibility{
 		GetTitle: func(context.Context, core.RatingKey) (*core.Title, error) { return &core.Title{Adult: true}, nil },
 		FilterAvailable: func(_ context.Context, ts []core.Title) []core.Title {
-			if ts[0].Key == 2 {
-				return nil
+			out := ts[:0:0]
+			for _, t := range ts {
+				if t.Key != 2 {
+					out = append(out, t)
+				}
 			}
-			return ts
+			return out
 		},
 	}
 	seen := map[core.RatingKey]bool{}

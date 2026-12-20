@@ -1937,9 +1937,10 @@ func (a HomeAssembly[P]) Rows(hubs []core.Hub, includeContinue, promotedOnly, in
 	return out, served
 }
 
-// AssemblePostPlay shares a lookup window across next-up, picks, and
-// related rows. Projection gets a fresh window so a cold read can still
-// produce a response. Both phases preserve the established row order.
+// AssemblePostPlay looks up next-up, picks, and related rows from local
+// snapshots, then projects them. Neither phase has a clock: every row the
+// selection finds is projected, so the response is the same however long
+// the reads take. Both phases preserve the established row order.
 // Related rows render as one batch so shelves share their fact reads.
 func AssemblePostPlay[P any](ctx context.Context, selection PostPlaySelection, viewer *core.User, key core.RatingKey, count int,
 	next func(context.Context) (core.RatingKey, P, bool), picks func(context.Context, PostPlayRow) (P, bool), render func(context.Context, []core.Hub) []P) ([]P, error) {

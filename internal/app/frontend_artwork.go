@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -323,8 +324,34 @@ func (p pluginArtworkTitles) StoredShowArtworkParents(ctx context.Context, keys 
 	return catalog.StoredShowArtworkParents(ctx, keys)
 }
 
+// pluginArtworkTitlePageKey carries the plugin titles a page already read in
+// one batch. A key the batch read but may not show maps to nil.
+type pluginArtworkTitlePageKey struct{}
+
+func withPluginArtworkTitlePage(ctx context.Context, titles map[core.RatingKey]*core.Title) context.Context {
+	if len(titles) == 0 {
+		return ctx
+	}
+	if prior, ok := ctx.Value(pluginArtworkTitlePageKey{}).(map[core.RatingKey]*core.Title); ok {
+		merged := make(map[core.RatingKey]*core.Title, len(prior)+len(titles))
+		maps.Copy(merged, prior)
+		maps.Copy(merged, titles)
+		titles = merged
+	}
+	return context.WithValue(ctx, pluginArtworkTitlePageKey{}, titles)
+}
+
 func (p pluginArtworkTitles) StoredTitle(ctx context.Context, key core.RatingKey) (*core.Title, error) {
 	if key.IsPluginKey() {
+		if page, ok := ctx.Value(pluginArtworkTitlePageKey{}).(map[core.RatingKey]*core.Title); ok {
+			if t, read := page[key]; read {
+				if t == nil {
+					return nil, core.ErrNotFound
+				}
+				title := *t
+				return &title, nil
+			}
+		}
 		if p.app == nil || p.app.pluginsRT == nil || p.app.pluginsRT.kindCatalog == nil {
 			return nil, core.ErrNotFound
 		}

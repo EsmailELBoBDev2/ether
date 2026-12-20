@@ -1288,8 +1288,8 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			pr.versionErr = err
 			return nil, "", info
 		}
-		// Pinned menus, including a menu reused after a read timeout,
-		// still require the viewer's current permission for release choices.
+		// Pinned menus still require the viewer's current permission for
+		// release choices.
 		if _, ok := source.(frontend.ReleaseChoiceSource); ok && !s.canChooseRelease(pr.User) {
 			versions = slices.DeleteFunc(versions, func(v frontend.ReleaseVariant) bool {
 				return isReleaseChoice(v.ID)

@@ -8,7 +8,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
@@ -165,45 +164,26 @@ func (e *Engine) rankPostPlay(ctx context.Context, user *core.User, justWatched,
 			}
 		}
 	}
-	// Leave time for optional watch state and final ranking after the
-	// independent stored-list reads have joined.
-	listCtx := ctx
-	cancelLists := func() {}
-	if deadline, ok := ctx.Deadline(); ok {
-		listCtx, cancelLists = context.WithDeadline(ctx, deadline.Add(-min(150*time.Millisecond, time.Until(deadline)/4)))
-	}
+	// The stored lists are read one after another on the request's own
+	// context. Run together, each filled the page's title snapshot with the
+	// titles it read first, so which reads the other skipped depended on
+	// scheduling. In order, the later reads reuse exactly what the earlier
+	// ones filled.
 	var src *core.Title
 	var collection, matches, recommendations []core.Title
 	var sourceErr, collectionErr, matchesErr error
-	var reads sync.WaitGroup
-	reads.Go(func() {
-		if stored, ok := e.catalog.(interface {
-			PostPlayMatches(context.Context, *core.User, core.RatingKey) ([]core.Title, []core.Title, error)
-		}); ok {
-			matches, recommendations, matchesErr = stored.PostPlayMatches(listCtx, user, tk)
-		} else if stored, ok := e.catalog.(interface {
-			DetailMatches(context.Context, *core.User, core.RatingKey) ([]core.Title, []core.Title, error)
-		}); ok {
-			matches, recommendations, matchesErr = stored.DetailMatches(listCtx, user, tk)
-		} else {
-			matches, matchesErr = e.catalog.Similar(listCtx, tk, 40)
-		}
-	})
-	reads.Go(func() {
-		if stored, ok := e.catalog.(interface {
-			PostPlayTitle(context.Context, core.RatingKey) (*core.Title, error)
-		}); ok {
-			src, sourceErr = stored.PostPlayTitle(listCtx, tk)
-		} else {
-			src, sourceErr = recommend.RelatedTitle(listCtx, e.catalog, tk)
-		}
-		if sourceErr != nil || src == nil || src.CollectionID == 0 {
-			return
-		}
+	if stored, ok := e.catalog.(interface {
+		PostPlayTitle(context.Context, core.RatingKey) (*core.Title, error)
+	}); ok {
+		src, sourceErr = stored.PostPlayTitle(ctx, tk)
+	} else {
+		src, sourceErr = recommend.RelatedTitle(ctx, e.catalog, tk)
+	}
+	if sourceErr == nil && src != nil && src.CollectionID != 0 {
 		if stored, ok := e.catalog.(interface {
 			ReleasedDetailCollection(context.Context, *core.User, int64) ([]core.Title, error)
 		}); ok {
-			collection, collectionErr = stored.ReleasedDetailCollection(listCtx, user, src.CollectionID)
+			collection, collectionErr = stored.ReleasedDetailCollection(ctx, user, src.CollectionID)
 			// Published membership can omit the watched title. Its release
 			// date still anchors the next entry among the published parts.
 			if len(collection) > 0 {
@@ -216,11 +196,20 @@ func (e *Engine) rankPostPlay(ctx context.Context, user *core.User, justWatched,
 				})
 			}
 		} else {
-			_, collection, collectionErr = e.catalog.Collection(listCtx, src.CollectionID)
+			_, collection, collectionErr = e.catalog.Collection(ctx, src.CollectionID)
 		}
-	})
-	reads.Wait()
-	cancelLists()
+	}
+	if stored, ok := e.catalog.(interface {
+		PostPlayMatches(context.Context, *core.User, core.RatingKey) ([]core.Title, []core.Title, error)
+	}); ok {
+		matches, recommendations, matchesErr = stored.PostPlayMatches(ctx, user, tk)
+	} else if stored, ok := e.catalog.(interface {
+		DetailMatches(context.Context, *core.User, core.RatingKey) ([]core.Title, []core.Title, error)
+	}); ok {
+		matches, recommendations, matchesErr = stored.DetailMatches(ctx, user, tk)
+	} else {
+		matches, matchesErr = e.catalog.Similar(ctx, tk, 40)
+	}
 	if matchesErr != nil || sourceErr != nil || collectionErr != nil && !errors.Is(collectionErr, core.ErrNotFound) {
 		core.ReportIncompleteDetailRows(ctx)
 	}
@@ -257,13 +246,7 @@ func (e *Engine) rankPostPlay(ctx context.Context, user *core.User, justWatched,
 		for k := range pool {
 			keys = append(keys, k)
 		}
-		budget := 100 * time.Millisecond
-		if deadline, ok := ctx.Deadline(); ok {
-			budget = min(budget, time.Until(deadline)/2)
-		}
-		stateCtx, cancel := context.WithTimeout(ctx, budget)
-		got, err := e.state.GetMany(stateCtx, user.ID, keys)
-		cancel()
+		got, err := e.state.GetMany(ctx, user.ID, keys)
 		if err == nil {
 			statuses = got
 		} else {

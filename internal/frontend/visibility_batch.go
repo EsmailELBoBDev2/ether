@@ -306,3 +306,63 @@ func (v Visibility) VisibleTitleMask(ctx context.Context, viewer *core.User, tit
 	}
 	return visible
 }
+
+// VisibilityDecisions holds a request's discovery decisions: every context
+// of one GET or HEAD shares one (it lives in the request memo), so a title a
+// page already decided costs no read when a card, grant or row validation
+// checks it again. Work outside a request (the artwork metadata queue's
+// batches) attaches one explicitly with WithVisibilityDecisions. A cached
+// response revalidates with the current request's decisions.
+//
+// The policy owns the contents: Set returns the policy's own decision set
+// for a key that must name everything the decisions depend on (the policy
+// and its revision).
+type VisibilityDecisions struct {
+	mu   sync.Mutex
+	sets map[any]any
+}
+
+type visibilityDecisionsKey struct{}
+
+// visibilityDecisionsMemo names the request memo entry that holds a
+// request's decisions.
+const visibilityDecisionsMemo = "frontend:visibility-decisions"
+
+// WithVisibilityDecisions lets checks under ctx record and reuse decisions
+// in d instead of the request's own.
+func WithVisibilityDecisions(ctx context.Context, d *VisibilityDecisions) context.Context {
+	if d == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, visibilityDecisionsKey{}, d)
+}
+
+// VisibilityDecisionsFrom returns the decisions attached to ctx, else the
+// request's (every GET and HEAD has a request memo), else nil.
+func VisibilityDecisionsFrom(ctx context.Context) *VisibilityDecisions {
+	if d, ok := ctx.Value(visibilityDecisionsKey{}).(*VisibilityDecisions); ok {
+		return d
+	}
+	if !reqmemo.Active(ctx) {
+		return nil
+	}
+	d, _ := reqmemo.Do(ctx, visibilityDecisionsMemo, func() (*VisibilityDecisions, error) {
+		return &VisibilityDecisions{}, nil
+	})
+	return d
+}
+
+// Set returns the decision set stored under key, adding the one init makes.
+func (d *VisibilityDecisions) Set(key any, init func() any) any {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if set, ok := d.sets[key]; ok {
+		return set
+	}
+	if d.sets == nil {
+		d.sets = make(map[any]any)
+	}
+	set := init()
+	d.sets[key] = set
+	return set
+}

@@ -1334,7 +1334,8 @@ func (s *surfaceExperience) ListRowViews(ctx context.Context, req frontend.RowVi
 
 // BeginBootstrapRead is used only by Vela's outer before/after revision fence.
 func (s *surfaceExperience) BeginBootstrapRead(ctx context.Context, viewer *frontend.Viewer, revision frontend.HomeRevision) context.Context {
-	return experience.WithBootstrapProof(frontend.WithSearchMemo(ctx), viewer.ID, revision.Policy)
+	ctx = catalog.WithFreshPageTitleSnapshots(frontend.WithSearchMemo(ctx))
+	return experience.WithBootstrapProof(ctx, viewer.ID, revision.Policy)
 }
 
 func (s *surfaceExperience) ResolveRowViews(ctx context.Context, reqs []frontend.RowViewPageRequest) ([]frontend.RowViewPage, error) {
@@ -1506,6 +1507,31 @@ func (s *surfaceExperience) ItemArtworkPage(ctx context.Context, viewer *core.Vi
 				return nil, err
 			}
 			ctx = prepared
+			// A playlist cover comes from its first members. Read the add-on
+			// members among them in one batch, as their own cards are read,
+			// instead of one full item view per member and artwork kind.
+			var pluginMembers []core.RatingKey
+			for _, key := range candidates {
+				if key.IsPluginKey() {
+					pluginMembers = append(pluginMembers, key)
+				}
+			}
+			if len(pluginMembers) > 0 && s.pluginLibs != nil {
+				pivs, err := s.pluginLibs.ItemsMany(core.WithNoContainerExpand(ctx), pluginMembers)
+				if err == nil {
+					titles := make(map[core.RatingKey]*core.Title, len(pluginMembers))
+					for _, key := range pluginMembers {
+						titles[key] = nil
+						if piv, ok := pivs[key]; ok {
+							title := piv.Title
+							titles[key] = &title
+						}
+					}
+					ctx = withPluginArtworkTitlePage(ctx, titles)
+				} else if ctxErr := ctx.Err(); ctxErr != nil {
+					return nil, ctxErr
+				}
+			}
 			if s.preloadArtworkTitles != nil {
 				for _, key := range candidates {
 					parent := key.Parent()

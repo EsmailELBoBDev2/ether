@@ -492,18 +492,19 @@ func TestRelatedHubsOmitSectionAndPromoted(t *testing.T) {
 	}
 }
 
-// failingRelatedSlots never answers a version read for alien, and its
-// release set is never published: the read behind it never returns.
+// failingRelatedSlots has no published version set for alien. A foreground
+// version read would fail, so the test can distinguish the two read paths.
 type failingRelatedSlots struct {
 	*fakeVariantResolver
 	calls, published atomic.Int32
 }
 
-func (s *failingRelatedSlots) VersionSlots(ctx context.Context, req core.ResolveRequest, _ int, _ bool) ([]core.ReleaseVariant, error) {
+var errRelatedSlots = errors.New("related version source unavailable")
+
+func (s *failingRelatedSlots) VersionSlots(_ context.Context, req core.ResolveRequest, _ int, _ bool) ([]core.ReleaseVariant, error) {
 	if req.Title.Key == alien.Key {
 		s.calls.Add(1)
-		<-ctx.Done()
-		return nil, ctx.Err()
+		return nil, errRelatedSlots
 	}
 	return nil, nil
 }
@@ -516,7 +517,7 @@ func (s *failingRelatedSlots) PublishedVersionSlots(_ context.Context, req core.
 	return nil, true
 }
 
-func TestRelatedVersionTimeoutKeepsTitleDetailAndHealthyShelf(t *testing.T) {
+func TestRelatedUnpublishedVersionsKeepTitleDetailAndBothShelves(t *testing.T) {
 	f := newFixture()
 	defer f.srv.Close()
 	f.srv.recommender().(*fakeRecommender).related = []core.Hub{

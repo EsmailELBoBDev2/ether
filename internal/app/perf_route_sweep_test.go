@@ -273,10 +273,188 @@ func seedRouteSweep(ctx context.Context, db *sql.DB, scale perfharness.Scale) er
 		) t WHERE u.is_owner=1`, at, at-45*86400, scale.SweepFactor); err != nil {
 		return err
 	}
+	if err := pinRouteSweepProbes(ctx, tx, at); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	if err := checkRouteSweepDetailFixture(ctx, db); err != nil {
+		return err
+	}
 	return checkRouteSweepFixture(ctx, db, scale)
+}
+
+// The sweep compares the same probe pages at both sizes. The generator deals
+// credits from a deck whose favourites gain titles as the library grows, so
+// the anchor movie's and the first show's people, and the episodes airing
+// in the Upcoming window, would otherwise differ between the two libraries.
+const (
+	routeSweepPinnedPerson  = 2000000001 // first pinned person; one block per probe
+	routeSweepPinnedMovies  = 12         // movies after the anchor in each pinned filmography
+	routeSweepPinnedShows   = 2          // common shows in each pinned filmography
+	routeSweepUpcomingShows = 2          // common shows with an episode in the Upcoming window
+	routeSweepUnwatchedShow = 110        // a common show the measured viewer has not started at either size
+	routeSweepPagePerson    = 2000000019 // first person pinned into the people pages
+	routeSweepPageCredits   = 200        // movies per page person: more than any generated person at 10x
+)
+
+// routeSweepPagePeople are named to sort into the first, second and third
+// 40-person round of an unfiltered people page at both sizes.
+var routeSweepPagePeople = []string{"Aaa Sweep Star", "Eee Sweep Series", "Hhh Sweep Series"}
+
+func pinRouteSweepProbes(ctx context.Context, tx *sql.Tx, at int64) error {
+	var showProbe int64
+	if err := tx.QueryRowContext(ctx, `SELECT key FROM catalog_titles WHERE type='show' ORDER BY sort_title, key LIMIT 1`).Scan(&showProbe); err != nil {
+		return fmt.Errorf("route sweep show probe: %w", err)
+	}
+	anchor := int64(core.MovieKey(perfharness.SweepAnchorMovie))
+	type credit struct{ kind, name string }
+	probes := []struct {
+		key     int64
+		credits []credit
+	}{
+		{anchor, []credit{{"director", "Sweep Director"}, {"writer", "Sweep Writer"}, {"writer", "Sweep Story Writer"},
+			{"crew", "Sweep Producer"}, {"crew", "Sweep Editor"}, {"cast", "Sweep Lead"}, {"cast", "Sweep Co-Star"},
+			{"cast", "Sweep Support"}, {"cast", "Sweep Villain"}, {"cast", "Sweep Friend"}, {"cast", "Sweep Neighbour"},
+			{"cast", "Sweep Cameo"}}},
+		{showProbe, []credit{{"cast", "Sweep Series Lead"}, {"cast", "Sweep Series Co-Star"}, {"cast", "Sweep Series Support"},
+			{"cast", "Sweep Series Guest"}, {"writer", "Sweep Series Writer"}, {"crew", "Sweep Series Producer"}}},
+	}
+	// Each pinned person's filmography: the probe, the movies after the
+	// anchor and the first common shows, all present at both sizes.
+	filmography := make([]int64, 0, routeSweepPinnedMovies+routeSweepPinnedShows)
+	for n := 1; n <= routeSweepPinnedMovies; n++ {
+		filmography = append(filmography, int64(core.MovieKey(perfharness.SweepAnchorMovie+int64(n))))
+	}
+	for n := 1; n <= routeSweepPinnedShows; n++ {
+		filmography = append(filmography, int64(core.ShowKey(int64(n))))
+	}
+	person := int64(routeSweepPinnedPerson)
+	for _, probe := range probes {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM catalog_credits WHERE key=? AND person_tmdb<>2000000000`, probe.key); err != nil {
+			return err
+		}
+		for ord, c := range probe.credits {
+			for _, key := range append([]int64{probe.key}, filmography...) {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_credits(key,person_tmdb,name,role,kind,ord,thumb)
+					VALUES (?,?,?,?,?,?,'/p.jpg') ON CONFLICT DO NOTHING`, key, person, c.name, c.name, c.kind, ord); err != nil {
+					return err
+				}
+			}
+			person++
+		}
+	}
+	// "Closer to Your Taste" and "Under 105 Minutes" shelves come from the
+	// viewer's model, whose candidates grow with the library. Give both
+	// probes their own keywords and three genres no other title has, so no
+	// candidate outside their pinned filmography is similar enough at either
+	// size, and keep the anchor under the runtime that offers shorter picks.
+	for _, probe := range probes {
+		motif := "sweep anchor motif"
+		if probe.key == showProbe {
+			motif = "sweep series motif"
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM catalog_keywords WHERE key=?`, probe.key); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_keywords(key,keyword) VALUES (?,?)`, probe.key, motif); err != nil {
+			return err
+		}
+		// The generated genres would make shows that exist only in the larger
+		// library similar enough for the anchor's post-play.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM catalog_genres WHERE key=?`, probe.key); err != nil {
+			return err
+		}
+		for _, genre := range []string{"Sweep Noir", "Sweep Satire", "Sweep Western"} {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_genres(key,genre) VALUES (?,?) ON CONFLICT DO NOTHING`, probe.key, genre); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE catalog_titles SET runtime_sec=7140 WHERE key=?`, anchor); err != nil {
+		return err
+	}
+	// The episode probe belongs to the first show, which has no stored
+	// recommendations, so its post-play fell back to the viewer's model and
+	// picked titles only the larger library has. Give it twelve movies from
+	// the anchor's block the measured viewer has not watched at either size.
+	var recs []string
+	for _, n := range []int64{114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 126, 127} {
+		recs = append(recs, core.MovieKey(n).String())
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_crowd(key,fetched_at,pages,recs) VALUES (?,?,1,?)
+		ON CONFLICT(key) DO UPDATE SET fetched_at=excluded.fetched_at, pages=excluded.pages, recs=excluded.recs`,
+		int64(core.ShowKey(1)), at, strings.Join(recs, ",")); err != nil {
+		return err
+	}
+	// A detail page reads aired seasons and series evidence once when its
+	// shelves hold a show. The anchor's recommendations are all movies, so
+	// add a common show the viewer has not started: its related shelf then
+	// holds a show at both sizes.
+	unwatched := core.ShowKey(routeSweepUnwatchedShow).String()
+	if _, err := tx.ExecContext(ctx, `UPDATE catalog_crowd SET recs=recs || ',' || ? WHERE key=?`, unwatched, anchor); err != nil {
+		return err
+	}
+	// An unfiltered people page checks the 500 most credited people in name
+	// order, 40 per round, and reads series evidence in a round whose proof
+	// credits include a show. Which generated people those rounds hold
+	// differs by size, so pin one person into each round: credited on that
+	// show (more popular than their movies) and on more movies than any
+	// generated person has at 10x.
+	for i, name := range routeSweepPagePeople {
+		person := int64(routeSweepPagePerson + i)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_credits(key,person_tmdb,name,role,kind,ord,thumb)
+			VALUES (?,?,?,?,'cast',?,'/p.jpg')`, int64(core.ShowKey(routeSweepUnwatchedShow)), person, name, name, i); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_credits(key,person_tmdb,name,role,kind,ord,thumb)
+			SELECT key,?,?,?,'cast',?,'/p.jpg' FROM (
+				SELECT key FROM catalog_titles
+				WHERE type='movie' AND sort_title NOT LIKE 'zzzz%' AND key NOT BETWEEN ? AND ?
+				ORDER BY popularity, key LIMIT ?
+			) m`, person, name, name, i, anchor, int64(core.MovieKey(perfharness.SweepAnchorMovie+95)), routeSweepPageCredits); err != nil {
+			return err
+		}
+	}
+	// Upcoming lists episodes released since yesterday that have aired. Give
+	// the first common shows' final episode an air date a few hours ago.
+	for n := 1; n <= routeSweepUpcomingShows; n++ {
+		if _, err := tx.ExecContext(ctx, `UPDATE catalog_titles SET released_ts=?
+			WHERE key=(SELECT key FROM catalog_titles WHERE show_key=? AND type='episode' ORDER BY season DESC, episode DESC LIMIT 1)`,
+			at-6*3600, int64(core.ShowKey(int64(n)))); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Check the pinned detail and people probes independently of the household.
+// These rows must have the same shape before and after a fixture copy.
+func checkRouteSweepDetailFixture(ctx context.Context, db *sql.DB) error {
+	for _, axis := range []struct {
+		name, query string
+		want        int
+	}{
+		{"pinned probe credits", "SELECT COUNT(*) FROM catalog_credits WHERE person_tmdb BETWEEN 2000000001 AND 2000000018", 18 * (1 + routeSweepPinnedMovies + routeSweepPinnedShows)},
+		{"anchor credits", "SELECT COUNT(*) FROM catalog_credits WHERE key=1000000000000101", 13},
+		{"episode probe recommendations", "SELECT COUNT(*) FROM catalog_crowd WHERE key=2000000000000001 AND recs LIKE '1000000000000114,%'", 1},
+		{"probe-only genres", "SELECT COUNT(*) FROM catalog_genres WHERE genre IN ('Sweep Noir','Sweep Satire','Sweep Western')", 6},
+		{"anchor genres", "SELECT COUNT(*) FROM catalog_genres WHERE key=1000000000000101", 3},
+		{"anchor recommends the unwatched show", "SELECT COUNT(*) FROM catalog_crowd WHERE key=1000000000000101 AND recs LIKE '%,2000000000000110'", 1},
+		{"unwatched show history", `SELECT COUNT(*) FROM state_history h JOIN auth_users u ON u.id=h.user_id
+			WHERE u.is_owner=1 AND h.rating_key BETWEEN 4000000000000000+110*10000000 AND 4000000000000000+111*10000000-1`, 0},
+		{"people page credits", "SELECT COUNT(*) FROM catalog_credits WHERE person_tmdb BETWEEN 2000000019 AND 2000000021", len(routeSweepPagePeople) * (1 + routeSweepPageCredits)},
+	} {
+		var got int
+		if err := db.QueryRowContext(ctx, axis.query).Scan(&got); err != nil {
+			return fmt.Errorf("route fixture %s: %w", axis.name, err)
+		}
+		if got != axis.want {
+			return fmt.Errorf("route fixture %s: got %d, want %d", axis.name, got, axis.want)
+		}
+	}
+	return nil
 }
 
 func checkRouteSweepFixture(ctx context.Context, db *sql.DB, scale perfharness.Scale) error {
@@ -661,6 +839,10 @@ func newRouteSweepWorker(ctx context.Context, opts Options, replica routeSweepRe
 			// availability is checked every 30 seconds in the same way.
 			current.livetv.ExpireSourceCache()
 			current.livetv.ExpireAppAvailability()
+			// Setup requests can hydrate the whole small page by chance.
+			// Measure every cold route from the same empty title cache, as
+			// the gate's cold Home samples do.
+			current.catalog.ClearTitleSnapshots()
 		},
 		IssueWebCode: func(ctx context.Context, viewerID int64) (string, error) {
 			grants, err := identity.NewGrants(current.db, current.users, time.Hour, nil, current.cfg)
@@ -1446,6 +1628,9 @@ func seedRouteSweepApp(ctx context.Context, a *App, viewers []perfharness.Viewer
 	if err := a.state.Scrobble(ctx, viewer.ID, core.MovieKey(perfharness.SweepAnchorMovie)); err != nil {
 		return fmt.Errorf("recording sweep history: %w", err)
 	}
+	if err := seedRouteSweepVelaHome(ctx, a, viewer, factor); err != nil {
+		return fmt.Errorf("seeding the owner's Vela Home: %w", err)
+	}
 	if err := a.livetv.SaveOwnerGroups(ctx, []livetv.OwnerGroup{{
 		ID: "matrix-sports", Name: "Matrix sports",
 		Groups: []livetv.OwnerGroupSource{{SourceID: "matrix-guide", Name: "Sports"}},
@@ -1570,6 +1755,92 @@ func seedRouteSweepLocalFiles(ctx context.Context, a *App, dir string) error {
 		return fmt.Errorf("local files fixture matched %d of %d files", matched, len(proposals))
 	}
 	return store.DrainOnlineWork(ctx, a.db)
+}
+
+// seedRouteSweepVelaHome gives the owner's Home the content a real server's
+// Home carries besides recommendation rows: playlists that hold plugin music
+// tracks and catalogue titles, plugin tracks and films in progress, and
+// favourite Live TV channels. Their number grows with the sweep factor, so a
+// Home that loads anything once per card, playlist or channel shows up as
+// statement growth between the two sizes.
+func seedRouteSweepVelaHome(ctx context.Context, a *App, viewer perfharness.Viewer, factor int) error {
+	factor = max(factor, 1)
+	var tracks []core.RatingKey
+	rows, err := a.db.QueryContext(ctx, `SELECT seq FROM plugin_items WHERE level='track' AND seq>0 ORDER BY seq LIMIT ?`, 6*factor)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var seq int64
+		if err := rows.Scan(&seq); err != nil {
+			rows.Close()
+			return err
+		}
+		tracks = append(tracks, core.PluginKey(seq))
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	if len(tracks) < 6*factor {
+		return fmt.Errorf("the sweep has %d plugin tracks, need %d", len(tracks), 6*factor)
+	}
+	// Two playlists at 1x and eleven at 10x. Every other one mixes three
+	// tracks with a film; the rest hold only tracks, four per scale step,
+	// with no stored poster, so Home draws their cover from the tracks as it
+	// does for a music listener's own playlists. One playlist is still empty.
+	playlists := 1 + factor
+	for n := range playlists {
+		var items []core.RatingKey
+		if n%2 == 0 {
+			items = append(items, core.MovieKey(perfharness.SweepAnchorMovie+int64(n)+1))
+			for k := range 3 {
+				items = append(items, tracks[(n*3+k)%len(tracks)])
+			}
+		} else {
+			for k := range 4 * factor {
+				items = append(items, tracks[(n+k)%len(tracks)])
+			}
+		}
+		if _, err := a.state.Create(ctx, viewer.ID, fmt.Sprintf("Sweep mix %02d", n+1), items); err != nil {
+			return err
+		}
+	}
+	if _, err := a.state.Create(ctx, viewer.ID, "Sweep mix empty", nil); err != nil {
+		return err
+	}
+	// Tracks and films in progress: three of each at 1x, thirty at 10x.
+	for n := range 3 * factor {
+		if err := a.state.Progress(ctx, viewer.ID, tracks[len(tracks)-1-n], time.Minute, 4*time.Minute, "paused"); err != nil {
+			return err
+		}
+		if err := a.state.Progress(ctx, viewer.ID, core.MovieKey(perfharness.SweepAnchorMovie+int64(100+n)), 20*time.Minute, 2*time.Hour, "paused"); err != nil {
+			return err
+		}
+	}
+	if a.livetv == nil || a.favorites == nil {
+		return nil
+	}
+	owner, err := a.users.PolicyUser(ctx, viewer.ID)
+	if err != nil || owner == nil {
+		return errors.Join(err, errors.New("the sweep owner is missing"))
+	}
+	var channels []string
+	rows, err = a.db.QueryContext(ctx, `SELECT id FROM livetv_channels ORDER BY id LIMIT ?`, 2*factor)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		channels = append(channels, id)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	return a.favorites.SyncPlexChannels(ctx, owner, channels)
 }
 
 // publishRouteSweepPluginShelves publishes every viewer's shelf policy for

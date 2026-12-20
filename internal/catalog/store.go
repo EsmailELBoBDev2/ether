@@ -223,6 +223,24 @@ func (c *Catalog) readStoredBatch(ctx context.Context, keys []core.RatingKey) (m
 	if len(missing) == 0 {
 		return out, nil
 	}
+	if fresh, _ := ctx.Value(freshPageTitleSnapshotsKey{}).(bool); snapshot != nil && !fresh {
+		// A response takes the shared cache only when it holds the whole
+		// batch, so a batch costs one read or none whatever earlier requests
+		// happened to hydrate. Pinned titles stay for the rest of the response.
+		if cached, ok := c.cachedStoredBatch(missing, gen, minute); ok {
+			snapshot.mu.Lock()
+			for key, st := range cached {
+				if _, seen := snapshot.titles[key]; !seen {
+					pinned := st
+					pinned.t = cloneTitle(st.t)
+					snapshot.titles[key] = pinned
+				}
+				out[key] = st
+			}
+			snapshot.mu.Unlock()
+			return out, nil
+		}
+	}
 	query := keyedTitleRows(c.db, qualifiedTitleCols("t")+",t.detail_at", "", "")
 	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), query, ratingKeyJSON(missing))
 	if err != nil {

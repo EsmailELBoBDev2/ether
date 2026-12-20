@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // PreloadStored caches what loadByKey would read, detail time included, so a
@@ -50,6 +52,70 @@ func TestPreloadStoredMatchesLoadByKey(t *testing.T) {
 		if !reflect.DeepEqual(got.t, want[k].t) || !got.detailAt.Equal(want[k].detailAt) || got.detail != want[k].detail {
 			t.Fatalf("%v preloaded %+v, loaded %+v", k, got, want[k])
 		}
+	}
+}
+
+func TestFreshPageTitleSnapshotsIgnoreConcurrentCacheFills(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	c.FreezeCacheMinute()
+	ctx := t.Context()
+	keys := []core.RatingKey{core.MovieKey(1), core.MovieKey(2)}
+	for _, key := range keys {
+		title := core.Title{Key: key, Type: core.TypeMovie, Title: "Film", Released: c.now().AddDate(-1, 0, 0)}
+		if err := c.upsert(ctx, title, upsertOpts{browsable: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readPage := func() int64 {
+		t.Helper()
+		page, stats := store.WithQueryStats(WithFreshPageTitleSnapshots(ctx))
+		if got, err := c.readStoredBatch(page, keys); err != nil || len(got) != len(keys) {
+			t.Fatalf("fresh page titles = %v, %v", got, err)
+		}
+		count := stats.Queries()
+		if got, err := c.readStoredBatch(page, keys[:1]); err != nil || len(got) != 1 || stats.Queries() != count {
+			t.Fatalf("page subset = %v, %v, statements = %d after %d", got, err, stats.Queries(), count)
+		}
+		return count
+	}
+
+	c.ClearTitleSnapshots()
+	cold := readPage()
+	c.ClearTitleSnapshots()
+	c.PreloadStored(ctx, keys)
+	if warm := readPage(); cold == 0 || warm != cold {
+		t.Fatalf("fresh page statements: cold %d, after another reader warmed the cache %d", cold, warm)
+	}
+}
+
+func TestPageMembershipPointsReuseBatchDecisions(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	movie, show := core.MovieKey(1), core.ShowKey(2)
+	for _, title := range []core.Title{
+		{Key: movie, Type: core.TypeMovie, Title: "Film"},
+		{Key: show, Type: core.TypeShow, Title: "Series"},
+	} {
+		if err := c.upsert(t.Context(), title, upsertOpts{browsable: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, stats := store.WithQueryStats(reqmemo.WithPageSnapshot(t.Context()))
+	f := core.Filter{Type: core.TypeMovie}
+	members, err := c.TitlesInFilter(ctx, f, []core.RatingKey{movie, show, movie})
+	if err != nil || !members[movie] || members[show] || len(members) != 1 {
+		t.Fatalf("movie membership = %v, %v", members, err)
+	}
+	before := stats.Queries()
+	for _, key := range []core.RatingKey{show, movie} {
+		if got, err := c.TitleInFilter(ctx, f, key); err != nil || got != members[key] {
+			t.Fatalf("point membership for %s = %v, %v, want %v", key, got, err, members[key])
+		}
+	}
+	if before == 0 || stats.Queries() != before {
+		t.Fatalf("point membership statements = %d after %d", stats.Queries(), before)
+	}
+	if got, err := c.TitleInFilter(ctx, core.Filter{Type: core.TypeShow}, show); err != nil || !got || stats.Queries() <= before {
+		t.Fatalf("different filter reused prior membership: %v, %v, statements=%d", got, err, stats.Queries())
 	}
 }
 

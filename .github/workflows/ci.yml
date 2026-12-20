@@ -744,7 +744,9 @@ jobs:
           # Playback spends much of the package budget migrating a fresh
           # PostgreSQL schema per fixture. Keep the 20-minute cap per shard.
           # A-O hit that cap in run 50543042071 after 19m56s in run
-          # 50531520518; it runs as three shards of similar length.
+          # 50531520518; it runs as three shards of similar length. P-Z
+          # took 19m31s in run 50585084679 and hit the cap in run
+          # 50606010216, so P runs apart from Q-Z.
           - package: playback
             shard: playback-a-c
             run: '^(Test[A-C]|Fuzz|Example)'
@@ -755,8 +757,11 @@ jobs:
             shard: playback-g-o
             run: '^Test[G-O]'
           - package: playback
-            shard: playback-p-z
-            run: '^Test[^A-O]'
+            shard: playback-p
+            run: '^TestP'
+          - package: playback
+            shard: playback-q-z
+            run: '^Test[^A-P]'
           # The node-local long-tail index on shared PostgreSQL: a node with no
           # index yet falls back without errors; each node builds its own.
           # Include the upcoming-movie browse guards for fractional popularity.

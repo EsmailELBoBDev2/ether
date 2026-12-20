@@ -313,6 +313,9 @@ func (m *frontendListeners) sharedHandlerOn(path string, listener frontend.Proto
 	}
 	if instance, ok := m.registry.Instance(chosen); ok {
 		if listener != "" {
+			if matcher, ok := instance.(frontend.DedicatedSharedRouteMatcher); ok && !matcher.MatchesDedicatedSharedRoute(path) {
+				return nil
+			}
 			// Dedicated client URLs are rooted at this origin.
 			matchedPrefix = ""
 		}

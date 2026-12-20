@@ -324,7 +324,17 @@ func TestDiscSessionHTTP(t *testing.T) {
 	if w := request("GET", fragmentURL, "", ""); w.Code != 200 || w.Body.String() != "fragment" {
 		t.Fatalf("signed fragment: %d %s", w.Code, w.Body)
 	}
-	if w := request("GET", "/sessions/media/"+s.ID+"/invalid/disc/fragment.m4s", "", ""); w.Code != 404 {
+	badGrant := "/sessions/media/" + s.ID + "/invalid/disc/fragment.m4s"
+	matcher := inst.(frontend.DedicatedSharedRouteMatcher)
+	for _, path := range []string{streamURL, fragmentURL, badGrant} {
+		if !matcher.MatchesDedicatedSharedRoute(path) {
+			t.Fatalf("Vela did not claim its disc session route: %s", path)
+		}
+	}
+	if matcher.MatchesDedicatedSharedRoute("/sessions/media/unknown/invalid/disc/fragment.m4s") {
+		t.Fatal("Vela claimed a disc route for an unknown session")
+	}
+	if w := request("GET", badGrant, "", ""); w.Code != 404 {
 		t.Fatalf("invalid media grant: %d %s", w.Code, w.Body)
 	}
 	if w := request("GET", asset, "", ""); w.Code != 200 || w.Body.String() != "test-atlas" {

@@ -233,7 +233,7 @@ func TestCatalogueMembershipReplacementBatchesChangedNetworkLinks(t *testing.T) 
 		}
 		return n
 	}
-	const generation = "SELECT generation FROM network_index_presence_epoch WHERE id=1"
+	const generation = "SELECT generation FROM network_index_presence_generation WHERE id=1"
 	const links = "SELECT COUNT(*) FROM network_index_keyword_members WHERE scope=?"
 	const linksFor = links + " AND key=?"
 	const savedGenres = "SELECT COALESCE(SUM(titles),0) FROM network_index_keyword_genre_counts WHERE scope=? AND keyword='underwater' AND genre='animation'"

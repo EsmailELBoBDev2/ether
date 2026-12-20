@@ -8,7 +8,9 @@ import (
 	"sync/atomic"
 
 	"github.com/braedonsaunders/ether/internal/clusterbus"
+	"github.com/braedonsaunders/ether/internal/frontend/compactids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
+	"github.com/braedonsaunders/ether/internal/networkindex"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
@@ -117,6 +119,9 @@ func (c *Catalog) counterFolds() []counterFold {
 		{name: "section hub revisions", run: installed(foldSectionHubRevisions), batch: sectionHubFoldBatch},
 		{name: "search term counts", run: installed(foldSearchFrequency), batch: searchFrequencyFoldBatch},
 		{name: "collection release counts", run: foldCollectionReleases, batch: collectionReleaseFoldBatch},
+		{name: "episode library total", run: installed(foldEpisodeLibraryTotal), batch: episodeLibraryFoldBatch},
+		{name: "network presence epoch", run: networkindex.FoldPresenceMarkers, batch: networkindex.PresenceFoldBatch},
+		{name: "Emby facet numbers", run: compactids.FoldEmbyFacets, batch: compactids.EmbyFacetFoldBatch},
 	}
 	for i := range folds {
 		folds[i].wake = make(chan struct{}, 1)

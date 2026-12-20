@@ -363,8 +363,9 @@ func teardownPause(p *pool) (pause time.Duration, paused bool) {
 // decided from counts, never from how long ago the socket closed: our own
 // sockets must reach the pool's size, a round of dials that raced the same
 // teardown spends one excuse however many it refused, a pool excuses at most
-// teardownRounds rounds in a row, only a dial accepted above the refused
-// level ends that streak, and a dial the server
+// teardownRounds rounds in a row, only a dial accepted above a round's
+// level (or a pool turned over without a refusal) ends that streak, and a
+// dial the server
 // accepts retires the closed sockets it could no longer be counting.
 func TestTeardownRefusalNeedsOurSocketsAtTheLimit(t *testing.T) {
 	newPool := func(t *testing.T) *pool {
@@ -511,6 +512,34 @@ func TestTeardownRefusalNeedsOurSocketsAtTheLimit(t *testing.T) {
 		}
 		if got, _ := teardownPause(p); got != p.o.limits.refusalPause {
 			t.Fatalf("closed sockets from an earlier streak stretched the pause to %v", got)
+		}
+	})
+	t.Run("a pool turned over without a refusal ends the streak", func(t *testing.T) {
+		// Two rounds refused at 5, then demand falls: the pool runs at 4
+		// and redials its whole size, one socket at a time, with no
+		// refusal. A later refusal starts a new streak.
+		p := newPool(t)
+		p.noteClose(1)
+		for range 2 {
+			if !refuseDial(p, ticketNow(p), 5, 0) {
+				t.Fatal("teardown refusal learned")
+			}
+		}
+		for i := range 6 {
+			if _, paused := teardownPause(p); !paused {
+				t.Fatalf("streak ended after %d dials accepted below the refused level", i)
+			}
+			acceptDial(p, 4, 0)
+		}
+		if _, paused := teardownPause(p); paused {
+			t.Fatal("streak kept after the pool turned over without a refusal")
+		}
+		p.noteClose(1)
+		if !refuseDial(p, ticketNow(p), 5, 0) {
+			t.Fatal("teardown refusal learned")
+		}
+		if got, _ := teardownPause(p); got != p.o.limits.refusalPause {
+			t.Fatalf("a settled streak stretched the pause to %v", got)
 		}
 	})
 	t.Run("accepted dial retires ghosts", func(t *testing.T) {

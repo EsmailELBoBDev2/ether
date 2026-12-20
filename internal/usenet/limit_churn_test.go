@@ -38,13 +38,15 @@ func testLowerLimitLearnedUnderSocketChurn(t *testing.T) {
 		// A seek's article takes longer than abandonedBodyStatusWait to
 		// answer, so the canceled request drops its socket.
 		seekDelay = abandonedBodyStatusWait + 100*time.Millisecond
-		// The pool learns 5 within one streak of refusals: teardownRounds
-		// rounds excused, at doubling pauses of 0.5 s and up, then a
-		// limit. Learning may take two streaks: right after the server
-		// lowers its limit the pool still holds more sockets than it now
-		// allows, so the first cap it learns can lie between 5 and 8.
-		maxLearn   = 25 * time.Second
-		maxRefused = 2 * (teardownRounds + 1) * (size - limit)
+		// A streak of refusals is teardownRounds rounds excused, at
+		// pauses of 0.5, 1, 2 and 4 s plus jitter, then a limit. Right
+		// after the server lowers its limit the pool still holds more
+		// sockets than it now allows, so the first caps it learns can lie
+		// between 5 and 8: up to three streaks. A round refuses about the
+		// dials beyond the limit, so the refused handshakes are bounded
+		// by that many per round.
+		maxLearn   = 40 * time.Second
+		maxRefused = 3 * (teardownRounds + 1) * (size - limit)
 	)
 	s := nntptest.Start(t, nntptest.Options{Pipe: true, MaxConns: size, Latency: latency})
 	for n := range ids {

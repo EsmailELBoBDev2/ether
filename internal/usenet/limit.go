@@ -59,15 +59,20 @@ import (
 //   - Excused rounds form a streak, bounded per pool: after teardownRounds
 //     of them, the next refusal is a limit even with ghosts present, so a
 //     limit below the pool's size is learned while sockets keep closing.
-//     Only evidence that the refusals were teardown ends a streak early: a
-//     dial reserved after a refusal that the server accepts with more of
-//     our sockets open than it had admitted at any refusal of the streak
-//     (dials that raced a refusal and were accepted count as admitted at
-//     it). The dials it refused are demand, so once the server lets go of
-//     what it was tearing down the pool rises above that level. A dial
-//     accepted at or below it proves nothing (a real limit accepts it too,
-//     and a socket closing every round keeps such dials coming), so it
-//     neither ends the streak nor clears its pause.
+//     A round leaves the streak once a dial reserved after it is accepted
+//     with more of our sockets open than the server had admitted at that
+//     refusal (dials that raced the refusal and were accepted count as
+//     admitted at it): the server allows more than it refused at, so that
+//     refusal was teardown. A dial accepted at or below that level proves
+//     nothing (a real limit accepts it too, and a socket closing every
+//     round keeps such dials coming), so it neither explains the round nor
+//     clears its pause. The whole streak ends once the pool has accepted
+//     as many dials as its size with no refusal in between: demand fell
+//     below the refused level and the pool turned over every socket it can
+//     hold without a refusal. At a real limit below the size that never
+//     happens while demand exceeds it: every normal dial waits out the
+//     pause and then they dial together, so the dials beyond the limit are
+//     refused in every wave.
 //   - Every normal dial waits out the pause a refusal sets, so rounds are at
 //     least a pause apart, and the pause doubles with each round of the
 //     streak: a server slow to retire a socket gets 0.5 + 1 + 2 + 4 s by
@@ -173,7 +178,10 @@ type connLimit struct {
 	roundExcused bool
 	// excused lists the rounds excused as teardown that nothing has
 	// explained yet, at most teardownRounds (see dialSucceededLocked).
-	excused []excusedRound
+	// acceptedSinceRefusal counts dials reserved after the last refusal
+	// that the server accepted, with no refusal since.
+	excused              []excusedRound
+	acceptedSinceRefusal int
 
 	// Speculative hedge dial accounting (guarded by pool.mu).
 	hedgeReserved  int       // admitted hedges not yet holding or dialing a socket
@@ -448,13 +456,15 @@ func (p *pool) inheritGhosts(from ...[]*pool) {
 //   - Otherwise the refusal opens a new round. A pool excuses at most
 //     teardownRounds rounds in a row, so a limit below its size is learned
 //     after a bounded number of rounds even while sockets keep closing (a
-//     fresh ghost for every round). The streak ends only on evidence that the
-//     server allows more than it refused at (see dialSucceededLocked), or
-//     when a refusal is judged a limit.
+//     fresh ghost for every round). Rounds leave the streak only on
+//     evidence that the server allows more than it refused at (see
+//     dialSucceededLocked), and the streak ends when a refusal is judged a
+//     limit.
 //
 // p.mu must be held.
 func (p *pool) teardownRefusalLocked(round uint64) bool {
 	l := &p.limit
+	l.acceptedSinceRefusal = 0
 	if round != l.refusalRound {
 		return l.roundExcused
 	}
@@ -496,6 +506,7 @@ func (p *pool) hedgeRefused() {
 	now := time.Now()
 	pause := max(t.refusalPause, t.teardownGrace)
 	p.mu.Lock()
+	p.limit.acceptedSinceRefusal = 0
 	p.limit.hedgeDialAfter = later(p.limit.hedgeDialAfter, now.Add(limitJitter(pause, pause*2)))
 	p.mu.Unlock()
 }
@@ -525,6 +536,7 @@ func (p *pool) refused(err error, ticket dialTicket) bool {
 	}
 	p.limitRefusals.Add(1)
 	l := &p.limit
+	l.acceptedSinceRefusal = 0
 	p.endTeardownStreakLocked()
 	live := l.dialPeak
 	if stated > 0 {
@@ -670,6 +682,17 @@ func (p *pool) dialSucceededLocked(ticket dialTicket) bool {
 		kept = append(kept, r)
 	}
 	l.excused = kept
+	// A pool that has accepted as many fresh dials as its size without a
+	// refusal has turned over every socket it can hold: whatever refused
+	// the rounds before is behind it. At a real limit below the size the
+	// dials beyond it keep being refused (every normal dial waits out the
+	// pause, then they dial together), so this never ends that streak.
+	if ticket.refusalRound == l.refusalRound {
+		l.acceptedSinceRefusal++
+		if l.acceptedSinceRefusal >= p.effectiveLocked() {
+			p.endTeardownStreakLocked()
+		}
+	}
 	if len(l.excused) == 0 {
 		l.dialAfter = time.Time{}
 	}

@@ -67,6 +67,7 @@ type pipeBuffer struct {
 	eof        bool          // the writing end closed: reads drain, then EOF
 	readerGone bool          // the reading end closed: writes fail
 	wake       chan struct{} // closed and replaced on every change
+	writerDone chan struct{} // closed when the writing end closes
 }
 
 func (b *pipeBuffer) changedLocked() {
@@ -95,7 +96,7 @@ type pipeConn struct {
 }
 
 func newPipe(addr string) (client, server *pipeConn) {
-	up, down := &pipeBuffer{}, &pipeBuffer{}
+	up, down := &pipeBuffer{writerDone: make(chan struct{})}, &pipeBuffer{writerDone: make(chan struct{})}
 	client = &pipeConn{in: down, out: up, local: "client", remote: pipeAddr(addr), done: make(chan struct{})}
 	server = &pipeConn{in: up, out: down, local: pipeAddr(addr), remote: "client", done: make(chan struct{})}
 	return client, server
@@ -179,6 +180,7 @@ func (c *pipeConn) Close() error {
 	c.mu.Unlock()
 	c.out.mu.Lock()
 	c.out.eof = true
+	close(c.out.writerDone)
 	c.out.changedLocked()
 	c.out.mu.Unlock()
 	c.in.mu.Lock()
@@ -187,6 +189,16 @@ func (c *pipeConn) Close() error {
 	c.in.changedLocked()
 	c.in.mu.Unlock()
 	return nil
+}
+
+// peerGone is closed when the other end closes.
+func (c *pipeConn) peerGone() <-chan struct{} { return c.in.writerDone }
+
+// peerClosed reports whether the other end has closed.
+func (c *pipeConn) peerClosed() bool {
+	c.in.mu.Lock()
+	defer c.in.mu.Unlock()
+	return c.in.eof
 }
 
 func (c *pipeConn) LocalAddr() net.Addr  { return c.local }

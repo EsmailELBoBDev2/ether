@@ -75,6 +75,8 @@ type Options struct {
 	Addr string
 	// Pipe serves in-memory connections made with Dial (or Dialer) instead
 	// of listening, so the server can run inside a testing/synctest bubble.
+	// A client close ends a reply delay (Latency, Fault.Delay) at once, as a
+	// real server sees the client's FIN; TeardownDelay then runs from there.
 	// Not with TLS.
 	Pipe   bool
 	Logger *slog.Logger
@@ -109,10 +111,13 @@ type FaultFunc func(cmd, arg string) Fault
 
 // Stats are counters for assertions.
 type Stats struct {
-	Accepted      int // connections accepted (including rejected ones)
-	Rejected      int // turned away by MaxConns
-	Active        int // currently open, including closed ones still in teardown (TeardownDelay/TeardownGate)
-	Serving       int // currently open and being served: Active less those in teardown
+	Accepted int // connections accepted (including rejected ones)
+	Rejected int // turned away by MaxConns
+	Active   int // currently open, including closed ones still in teardown (TeardownDelay/TeardownGate)
+	// Serving counts open connections whose client is still connected:
+	// Active less those in teardown and, in Pipe mode, less those the
+	// client has closed that the server has not read to the end yet.
+	Serving       int
 	MaxActive     int // high-water mark of concurrently open connections
 	AuthFailures  int
 	Commands      map[string]int // by verb
@@ -290,7 +295,11 @@ func (s *Server) Stats() Stats {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := s.stats
-	st.Serving = len(s.conns)
+	for c := range s.conns {
+		if pc, ok := c.(*pipeConn); !ok || !pc.peerClosed() {
+			st.Serving++
+		}
+	}
 	st.Commands = make(map[string]int, len(s.stats.Commands))
 	for k, v := range s.stats.Commands {
 		st.Commands[k] = v
@@ -606,6 +615,28 @@ func (s *Server) waitTeardown(delay time.Duration, gate chan<- func()) {
 	}
 }
 
+// wait sleeps for d before a reply. A pipe connection the client closes
+// meanwhile ends it at once, as a real server sees the client's FIN while
+// it works: wait then reports false and the connection is torn down. Over
+// TCP the close is seen only when the reply is written.
+func (s *Server) wait(c net.Conn, d time.Duration) bool {
+	pc, ok := c.(*pipeConn)
+	if !ok {
+		time.Sleep(d)
+		return true
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-pc.peerGone():
+		return false
+	case <-s.stop:
+		return false
+	}
+}
+
 func (s *Server) reply(w *bufio.Writer, code int, text string) {
 	fmt.Fprintf(w, "%d %s\r\n", code, text)
 }
@@ -628,8 +659,8 @@ func (s *Server) command(w *bufio.Writer, r *bufio.Reader, c net.Conn, sess *ses
 	if fault != nil {
 		f = fault(verb, faultArg)
 	}
-	if d := latency + f.Delay; d > 0 {
-		time.Sleep(d)
+	if d := latency + f.Delay; d > 0 && !s.wait(c, d) {
+		return false
 	}
 
 	if f.Drop {

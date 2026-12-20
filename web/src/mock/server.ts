@@ -2881,9 +2881,18 @@ export function createFakeServer(opts: FakeOptions = {}) {
             message:
               "The connection to PostgreSQL dropped while copying. Check the connection and use a fresh empty database to try again.",
           }
-        : opts.databaseMove === "success"
-          ? { kind: "move", state: "complete", stage: "restart" }
-          : { state: "idle" };
+        : opts.databaseMove === "value"
+          ? {
+              kind: "move",
+              state: "failed",
+              stage: "copy",
+              message:
+                "PostgreSQL could not store a value from the {table} table ({column} column, {row}). Your server is still running on SQLite and nothing was changed. Report this message on GitHub so the next update can move it, then try again with a fresh empty database.",
+              params: { table: "problem_playback_attempts", column: "id", row: 'id="a81f…"' },
+            }
+          : opts.databaseMove === "success"
+            ? { kind: "move", state: "complete", stage: "restart" }
+            : { state: "idle" };
   let mockMoveStarted = 0;
   let clusterSetupState = opts.clusterSetupFailed ? "failed" : "idle";
   let nodePaused = false;

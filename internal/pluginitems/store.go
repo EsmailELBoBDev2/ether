@@ -484,13 +484,10 @@ func (s *Service) unchangedKind(ctx context.Context, pluginID string, libraryID 
 	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM plugin_sync_state WHERE plugin_id = ? AND kind_key = ?)`, pluginID, decl.Key).Scan(&synced); err != nil || !synced {
 		return KindRecord{}, false, err
 	}
-	revision, err := readCatalogueRevision(ctx, s.db)
-	if err != nil {
-		return KindRecord{}, false, err
-	}
-	rec := KindRecord{PluginID: pluginID, KindKey: decl.Key, LibraryID: libraryID, Decl: decl, DeclHash: declHash, SchemaVersion: schemaVer}
-	s.cacheKindRecord(rec, revision.schema)
-	return rec, true, nil
+	// Nothing is cached here: the first read caches the record against the
+	// revision it reads anyway, so a repeated registration reads no
+	// catalogue revision.
+	return KindRecord{PluginID: pluginID, KindKey: decl.Key, LibraryID: libraryID, Decl: decl, DeclHash: declHash, SchemaVersion: schemaVer}, true, nil
 }
 
 // indexShapeChanged reports whether the parts of a kind declaration that

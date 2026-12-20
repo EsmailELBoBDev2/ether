@@ -555,6 +555,94 @@ func TestQueuePlayIntentSharesProbeDeadline(t *testing.T) {
 	}
 }
 
+type shieldQueueReplacementPlayback struct {
+	*fakePlayback
+	active       bool
+	sharedJoinAt time.Time
+	probes       int
+}
+
+func (*shieldQueueReplacementPlayback) WarmProbeInfo(*core.User, core.ClientCaps, core.RatingKey) (core.MediaInfo, bool) {
+	return postPlayProbe, true
+}
+
+func (p *shieldQueueReplacementPlayback) HasActivePrepare(*core.User, core.RatingKey, core.ClientCaps) bool {
+	return p.active
+}
+
+func (p *shieldQueueReplacementPlayback) ProbePlexPlayHeaders(ctx context.Context, user *core.User, key core.RatingKey, caps core.ClientCaps, version string, schedule bool) error {
+	p.probes++
+	if !core.QueuePlayProbe(ctx) || version != "" || schedule {
+		return core.ErrPrepareSlow
+	}
+	p.sharedJoinAt, _ = ctx.Deadline()
+	info := core.CloneMediaInfo(postPlayProbe)
+	info.Streams[0].Codec = "hevc"
+	info.Streams[1].Language = "jpn"
+	info.Streams[2].Language = "fre"
+	p.mu.Lock()
+	p.sessions["replacement-1663"] = &core.PlaySession{
+		ID: "replacement-1663", UserID: user.ID, ClientID: caps.ClientID, Key: key, Info: info,
+		Resolution: &core.Resolution{Release: core.Release{ID: "replacement", Name: "Fjord.Harbor.1080p.HEVC"}},
+	}
+	p.mu.Unlock()
+	return nil
+}
+
+func TestShieldQueueWithCachedTracksJoinsActiveDecision(t *testing.T) {
+	f := newFixture()
+	defer f.srv.Close()
+	pb := &shieldQueueReplacementPlayback{fakePlayback: f.playback}
+	f.srv.setPlayback(pb)
+	f.srv.setVariants(&listSlotVariants{byKey: map[core.RatingKey][]core.ReleaseVariant{
+		fightClub.Key: {{ID: core.KindAutoVersionID, Auto: true, Info: postPlayProbe,
+			Release: core.Release{ID: "lead", Name: "Fjord.Harbor.1080p.H264"}}},
+	}})
+	const clientID = "shield-replacement-1663"
+	headers := map[string]string{
+		"Accept": "application/json", "X-Plex-Product": "Plex for Android (TV)",
+		"X-Plex-Platform": "Android", "X-Plex-Device": "SHIELD Android TV", "X-Plex-Client-Identifier": clientID,
+	}
+	path := "/library/metadata/" + fightClub.Key.String()
+	uri := url.QueryEscape("server://" + f.srv.identity().MachineIdentifier + "/com.plexapp.plugins.library" + path)
+	post := f.request(t, http.MethodPost, "/playQueues?type=video&uri="+uri, headers)
+	if post.Code != http.StatusOK || pb.probes != 0 {
+		t.Fatalf("POST with verified tracks and no active decision: status=%d probes=%d", post.Code, pb.probes)
+	}
+	if video, audio, subs := trackFacts(t, decodeSectionItemsRaw(t, post.Body.Bytes())[fightClub.Key.String()]); video != "h264" || audio != "eng" || subs != 1 {
+		t.Fatalf("initial Auto tracks: video=%q audio=%q subtitles=%d, want h264, English and one subtitle", video, audio, subs)
+	}
+	queue := decodeJSON(t, post)
+	itemID := int64(queue["playQueueSelectedItemID"].(float64))
+	key := queueProbeKey{ownerUser.ID, clientID, itemID}
+	deadline, ok := f.srv.queueProbeWaits.items.Get(key)
+	if !ok {
+		t.Fatal("queue creation did not store the shared deadline")
+	}
+	pb.active = true
+	queuePath := fmt.Sprintf("/playQueues/%.0f?own=1", queue["playQueueID"])
+	get := f.request(t, http.MethodGet, queuePath, headers)
+	if get.Code != http.StatusOK || pb.probes != 1 || !pb.sharedJoinAt.Equal(deadline) {
+		t.Fatalf("queue reread: status=%d probes=%d joined until %v, want one join until %v", get.Code, pb.probes, pb.sharedJoinAt, deadline)
+	}
+	media, part := firstRawMediaAndPart(t, decodeSectionItemsRaw(t, get.Body.Bytes())[fightClub.Key.String()])
+	if media["id"] != float64(fightClub.Key) || media["selected"] != true || part["selected"] != true {
+		t.Fatalf("queue reread did not select the Auto Media and Part: %s", get.Body.String())
+	}
+	tracks, _ := part["Stream"].([]any)
+	want := []struct{ codec, language string }{{"hevc", ""}, {"eac3", "jpn"}, {"srt", "fra"}}
+	if len(tracks) != len(want) {
+		t.Fatalf("selected Auto Part has extra or missing tracks: %+v", tracks)
+	}
+	for i, expected := range want {
+		track := tracks[i].(map[string]any)
+		language, _ := track["languageCode"].(string)
+		if track["streamType"] != float64(i+1) || track["codec"] != expected.codec || language != expected.language {
+			t.Fatalf("selected Auto track %d = %+v, want %+v", i+1, track, expected)
+		}
+	}
+}
+
 // blockedAutoPick holds the first episode's playback Auto pick after discovery.
 type blockedAutoPick struct {
 	core.Resolver
@@ -760,6 +848,43 @@ func TestDirectPlayFirstPlayExposesEmbeddedSubtitlesAndSelectsAlwaysOn(t *testin
 			ep1Key := bbE1.Key.String()
 			ep2Key := bbE2.Key.String()
 
+			// Android TV can request a conversion before the decision when
+			// its first Auto row lacks video or names the audio as unknown.
+			// Tracks on a different version or the next episode don't help.
+			checkShieldAuto := func(stage, body string) {
+				t.Helper()
+				var queue struct {
+					Videos []struct {
+						Key   string `xml:"ratingKey,attr"`
+						Media []struct {
+							ID   string `xml:"id,attr"`
+							Body string `xml:",innerxml"`
+						} `xml:"Media"`
+					} `xml:"Video"`
+				}
+				if err := xml.Unmarshal([]byte(body), &queue); err != nil {
+					t.Fatalf("%s: %v", stage, err)
+				}
+				for _, item := range queue.Videos {
+					if item.Key != ep1Key {
+						continue
+					}
+					for _, media := range item.Media {
+						if media.ID != ep1Key {
+							continue
+						}
+						video, audio := streamTagsOfType(media.Body, "1"), audioTags(media.Body)
+						if len(video) != 1 || streamAttr(video[0], "codec") != "hevc" ||
+							len(audio) != 1 || streamAttr(audio[0], "codec") != "eac3" ||
+							streamAttr(audio[0], "languageCode") != "eng" || len(subtitleTags(media.Body)) != 2 {
+							t.Fatalf("%s: expected Auto's HEVC video, English EAC3 and two subtitles: %s", stage, media.Body)
+						}
+						return
+					}
+				}
+				t.Fatalf("%s: missing Auto media for episode %s", stage, ep1Key)
+			}
+
 			checkEmbeddedSubs := func(stage, body string) {
 				t.Helper()
 				subs := subtitleTags(body)
@@ -837,6 +962,10 @@ func TestDirectPlayFirstPlayExposesEmbeddedSubtitlesAndSelectsAlwaysOn(t *testin
 				t.Fatalf("GET /library/metadata ep1 %d: %s", meta1.Code, meta1.Body.String())
 			}
 			checkEmbeddedSubs("GET /library/metadata ep1", meta1.Body.String())
+			if pick != nil {
+				checkShieldAuto("POST /playQueues", pq.Body.String())
+				checkShieldAuto("GET /library/metadata ep1", meta1.Body.String())
+			}
 
 			partHeaders := headerMap(client.headers...)
 			partHeaders["Range"] = "bytes=0-15"

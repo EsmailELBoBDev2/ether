@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -40,12 +41,19 @@ func holdIndexBuild(t *testing.T, ctx context.Context, db *sql.DB) (release func
 	t.Helper()
 	held, free, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 	go func() {
-		_, err := TryPostgresIndexBuild(ctx, db, func(*sql.Conn) error {
-			close(held)
-			<-free
-			return nil
-		})
-		done <- err
+		for {
+			ok, err := TryPostgresIndexBuild(ctx, db, func(*sql.Conn) error {
+				close(held)
+				<-free
+				return nil
+			})
+			if ok || err != nil || ctx.Err() != nil {
+				done <- errors.Join(err, ctx.Err())
+				return
+			}
+			// A build of another test schema holds the database-wide lock.
+			time.Sleep(10 * time.Millisecond)
+		}
 	}()
 	select {
 	case <-held:

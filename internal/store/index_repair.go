@@ -727,11 +727,15 @@ func runIndexRepair(ctx context.Context, db *sql.DB, log *slog.Logger, state *in
 	}
 	var errs error
 	for {
+		state.mu.Lock()
 		if !resumed {
-			state.mu.Lock()
 			state.failed = nil
-			state.mu.Unlock()
 		}
+		// Only a release heard during this pass makes it run again; a pass
+		// that fails before it tries the session (an unreachable database)
+		// keeps whatever it said and waits for the next.
+		state.tried = state.released
+		state.mu.Unlock()
 		n, err := repairPass(ctx, db, log, state, resumed)
 		errs = errors.Join(errs, err)
 		state.mu.Lock()

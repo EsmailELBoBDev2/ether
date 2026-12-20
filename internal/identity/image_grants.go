@@ -639,7 +639,11 @@ func (s *ImageGrantService) writeAuthorizedImage(w http.ResponseWriter, r *http.
 		data, err = s.requestOptions.ClientResume.ReadResumeArtwork(ctx, viewer, item, img)
 		contentType = "image/jpeg"
 	} else if s.artwork != nil {
-		data, contentType, err = s.artwork.Read(core.WithLiveApp(ctx, string(s.surface)), grantedArtworkRequest(viewer, device, item, channel, img), img, transform)
+		req := grantedArtworkRequest(viewer, device, item, channel, img)
+		data, contentType, err = s.artwork.Read(core.WithLiveApp(ctx, string(s.surface)), req, img, transform)
+		if served, ok := s.artwork.(frontend.ArtworkServed); ok && err == nil {
+			served.ObserveArtwork(ctx, req, img)
+		}
 	} else {
 		data, contentType, err = s.images.Get(ctx, img.Path, width)
 		cache, _ := s.images.(kitimages.VariantCache)

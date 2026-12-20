@@ -734,7 +734,7 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 		}
 	}
 	if ultraBlurType(t.Type) {
-		m.UltraBlurColors = s.ultraBlurFor(t.Key, t.BackdropPath, t.ItemRef.Plugin())
+		m.UltraBlurColors = s.ultraBlurFor(t.Key, t.BackdropPath, t.ItemRef.Plugin(), o.opened)
 	}
 
 	withMedia := o.media

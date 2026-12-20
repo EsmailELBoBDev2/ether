@@ -244,7 +244,7 @@ var tierUntouchedTables = []string{
 	// releases are re-found by search, so the vault never pins a title.
 	"vault_",
 	// Artwork data and its retention markers do not pin catalogue metadata.
-	"artwork_budget", "artwork_entries", "artwork_home_titles", "artwork_packs",
+	"artwork_budget", "artwork_entries", "artwork_packs",
 	// Connected media servers: settings, a revision counter, and the hide set
 	// rebuilt from each server's snapshot on sync. A hidden key only filters
 	// a title that is present, so none of them pins one.

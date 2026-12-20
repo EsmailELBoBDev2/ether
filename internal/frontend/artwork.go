@@ -51,6 +51,13 @@ type Artwork interface {
 	ImageURLFunc() ImageURLFunc
 }
 
+// ArtworkServed is told that a client was served an image's bytes. Work
+// derived from an image (its BlurHash, ThumbHash and size) starts there,
+// never from a listing that only describes it.
+type ArtworkServed interface {
+	ObserveArtwork(context.Context, ArtworkRequest, Image)
+}
+
 // ValidArtworkPath exposes the shared, pure artwork filename contract.
 func ValidArtworkPath(path string) bool { return core.ValidArtworkPath(path) }
 

@@ -937,12 +937,14 @@ func (a Source) pluginEntries(ctx context.Context, req frontend.ArtworkRequest) 
 
 // Warm schedules the cache-only variant source for a visible row or grid item.
 func (a Source) Warm(title core.Title, device core.Device) {
-	if a.Palettes != nil && ultraBlurType(title.Type) && title.BackdropPath != "" {
-		_ = a.Palettes.Lookup(title.Key, title.BackdropPath)
-	}
 	if a.Variants != nil {
 		_, _ = a.Variants(&title, device.Language)
 	}
+}
+
+// ObserveArtwork records that a client was served img (MetadataQueue.Observe).
+func (a Source) ObserveArtwork(ctx context.Context, req frontend.ArtworkRequest, img frontend.Image) {
+	a.meta.Observe(ctx, req, img)
 }
 
 // BindMetadata keeps the queue so fixture ingest can store hashes before a page is served.
@@ -965,7 +967,11 @@ func (a *Source) StoreMetadata(ctx context.Context, viewer *core.User, titles []
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			_, _, _ = a.List(ctx, frontend.ArtworkRequest{Viewer: viewer, Item: title.Key})
+			req := frontend.ArtworkRequest{Viewer: viewer, Item: title.Key}
+			images, _, _ := a.List(ctx, req)
+			for _, img := range images {
+				a.meta.Observe(ctx, req, img)
+			}
 		}
 		if err := a.meta.WaitIdle(ctx); err != nil {
 			return err
@@ -1018,7 +1024,9 @@ func (a Source) ListPage(ctx context.Context, viewer *core.Viewer, device core.D
 	}
 
 	ctx = a.WithOwnerArtworkPage(ctx, catalogTitles)
-	if frontend.CalendarArtwork(ctx) && a.Palettes != nil && frontend.ArtworkKindWanted(ctx, frontend.ImageBackdrop) {
+	if a.Palettes != nil && frontend.ArtworkKindWanted(ctx, frontend.ImageBackdrop) {
+		// Known colours for the whole page in one read; a listing never
+		// computes missing ones.
 		ctx = a.Palettes.withStoredPalettePage(ctx, catalogTitles)
 	}
 

@@ -20,7 +20,9 @@ import (
 func (a Source) Read(ctx context.Context, req frontend.ArtworkRequest, img frontend.Image, transform frontend.ArtworkTransform) ([]byte, string, error) {
 	ctx = kitimages.TrackCachePolicy(ctx)
 	ctx = artwork.WithArtworkRole(ctx, img.Kind)
-	if a.Keep != nil && req.Viewer != nil && req.Item != 0 && a.Keep(ctx, req.Item) {
+	// The hashing worker reads an image a client was just served; the keep
+	// decision was made for that read.
+	if a.Keep != nil && req.Viewer != nil && req.Item != 0 && !metadataRead(ctx) && a.Keep(ctx, req.Item) {
 		ctx = artwork.WithKeptArtwork(ctx)
 	}
 	viewerLang := req.Device.Language

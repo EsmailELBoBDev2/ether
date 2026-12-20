@@ -309,6 +309,14 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 		return
 	}
 	path, defWidth, err := s.artPath(r.Context(), key, element, catalog)
+	if err == nil && path != "" && (element == "art" || element == "background") {
+		// A client loading the backdrop shows its UltraBlur colours next:
+		// compute them now if they are not known (the title read is the
+		// one artPath made).
+		if t, terr := catalog.StoredTitle(r.Context(), key); terr == nil && t != nil && t.Key == key && ultraBlurType(t.Type) {
+			s.ultraBlurFor(key, t.BackdropPath, t.ItemRef.Plugin(), true)
+		}
+	}
 	if raw != "" || err != nil || path == "" {
 		t, _, e := s.lookupPlaceholder(r.Context(), FromContext(r.Context()), key, raw)
 		if e != nil && raw == "" {

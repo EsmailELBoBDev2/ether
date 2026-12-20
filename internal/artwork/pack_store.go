@@ -39,6 +39,9 @@ CREATE INDEX artwork_entries_digest ON artwork_entries(node,digest,kept);
 CREATE TABLE artwork_home_titles (key BIGINT PRIMARY KEY);
 CREATE TABLE artwork_budget (node TEXT PRIMARY KEY, bytes BIGINT NOT NULL);
 `)
+	// Home membership is held in memory (app keepArtwork): a Home read
+	// writes nothing.
+	store.Register("artwork_vault", 2, `DROP TABLE artwork_home_titles;`)
 }
 
 type ArtworkStorage struct {

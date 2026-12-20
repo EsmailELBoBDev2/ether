@@ -6,29 +6,37 @@
 // a memo to every GET and HEAD request; a helper that reads through Do asks
 // the database once per key per request. Without a memo (a background job,
 // a write request) Do just loads.
+//
+// A memo lives as long as the response it serves and never expires on a
+// clock: every read of one response sees the same value. A response that
+// turns into a stream (an event stream or a socket: the handler flushes or
+// takes over the connection, see Writer) ends its memo at that moment, so
+// what it reads while it runs is read fresh, and so does the end of the
+// response (End) for work it left running. A handler that waits and reads
+// again inside one response (a poll loop) reads through Detach.
 package reqmemo
 
 import (
+	"bufio"
 	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
 	"strings"
 	"sync"
-	"time"
 )
 
-// ttl bounds how long a value serves a long-lived request (an event
-// stream), which must not read stale rows for its whole life.
-const ttl = 2 * time.Second
-
 type entry struct {
-	v  any
-	at time.Time
+	v any
 }
 
 type memoKey struct{}
 type pageSnapshotKey struct{}
 
-// WithPageSnapshot retains memoized values through a bounded page render,
-// including deferred painters. Ordinary request memos still expire on streams.
+// WithPageSnapshot marks a bounded page render: its concurrent painters share
+// one load of a key (Snapshot), and helpers that read differently for a page
+// (PageSnapshot) do so.
 func WithPageSnapshot(ctx context.Context) context.Context {
 	if !Active(ctx) {
 		ctx = With(ctx)
@@ -46,6 +54,9 @@ type memo struct {
 	mu      sync.Mutex
 	m       map[string]entry
 	flights map[string]*flight
+	// ended is set when the response became a stream: from then on every
+	// read loads.
+	ended bool
 }
 
 // flight is a load in progress. Concurrent painters of one response that
@@ -72,6 +83,35 @@ func fromContext(ctx context.Context) *memo {
 	return m
 }
 
+// Detach returns ctx without its memo, for a loop inside one response that
+// waits for something to change and reads it again. A memo attached later
+// (With) is a new, empty one.
+func Detach(ctx context.Context) context.Context {
+	if fromContext(ctx) == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, memoKey{}, (*memo)(nil))
+}
+
+// End ends the memo of ctx when its response is complete: work the response
+// left running in the background (with its context) reads fresh from then
+// on.
+func End(ctx context.Context) {
+	if m := fromContext(ctx); m != nil {
+		m.end()
+	}
+}
+
+// end drops every value and stops m remembering: the response it served is
+// now a stream.
+func (m *memo) end() {
+	m.mu.Lock()
+	m.ended = true
+	clear(m.m)
+	clear(m.flights)
+	m.mu.Unlock()
+}
+
 // Active reports whether ctx carries a memo: a read request.
 func Active(ctx context.Context) bool {
 	m := fromContext(ctx)
@@ -87,7 +127,7 @@ func Lookup[T any](ctx context.Context, key string) (T, bool) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if e, ok := m.m[key]; ok && (PageSnapshot(ctx) || time.Since(e.at) < ttl) {
+	if e, ok := m.m[key]; ok {
 		return e.v.(T), true
 	}
 	return zero, false
@@ -102,7 +142,11 @@ func Do[T any](ctx context.Context, key string, load func() (T, error)) (T, erro
 		return load()
 	}
 	m.mu.Lock()
-	if e, ok := m.m[key]; ok && (PageSnapshot(ctx) || time.Since(e.at) < ttl) {
+	if m.ended {
+		m.mu.Unlock()
+		return load()
+	}
+	if e, ok := m.m[key]; ok {
 		m.mu.Unlock()
 		return e.v.(T), nil
 	}
@@ -141,8 +185,8 @@ func Do[T any](ctx context.Context, key string, load func() (T, error)) (T, erro
 	}
 	f.v, f.ok = v, true
 	m.mu.Lock()
-	if m.flights[key] == f && len(m.m) < 16384 {
-		m.m[key] = entry{v: v, at: time.Now()}
+	if m.flights[key] == f && !m.ended && len(m.m) < 16384 {
+		m.m[key] = entry{v: v}
 	}
 	m.mu.Unlock()
 	return v, nil
@@ -157,13 +201,17 @@ func Snapshot[T any](ctx context.Context, key string, load func() (T, error)) (T
 	}
 	snapshotKey := key + ":snapshot"
 	m.mu.Lock()
+	if m.ended {
+		m.mu.Unlock()
+		return load()
+	}
 	var once func() (T, error)
 	if cached, ok := m.m[snapshotKey]; ok {
 		once = cached.v.(func() (T, error))
 	} else {
 		once = sync.OnceValues(load)
 		if len(m.m) < 16384 {
-			m.m[snapshotKey] = entry{v: once, at: time.Now()}
+			m.m[snapshotKey] = entry{v: once}
 		}
 	}
 	m.mu.Unlock()
@@ -204,3 +252,58 @@ func ForgetPrefix(ctx context.Context, prefix string) {
 		m.mu.Unlock()
 	}
 }
+
+// Writer returns w for a request whose context carries a memo: a handler
+// that flushes it or takes over its connection turns the response into a
+// stream, and the memo ends before the first byte goes out. Without a memo w
+// is returned as it is.
+func Writer(ctx context.Context, w http.ResponseWriter) http.ResponseWriter {
+	m := fromContext(ctx)
+	if m == nil {
+		return w
+	}
+	return &streamWriter{ResponseWriter: w, m: m}
+}
+
+type streamWriter struct {
+	http.ResponseWriter
+	m *memo
+}
+
+// Unwrap lets http.ResponseController reach the writer below.
+func (w *streamWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *streamWriter) Flush() {
+	w.m.end()
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+		return
+	}
+	_ = http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w *streamWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	w.m.end()
+	if h, ok := w.ResponseWriter.(http.Hijacker); ok {
+		return h.Hijack()
+	}
+	return http.NewResponseController(w.ResponseWriter).Hijack()
+}
+
+// ReadFrom keeps the connection's own copy path (sendfile) for file bodies.
+func (w *streamWriter) ReadFrom(r io.Reader) (int64, error) {
+	if rf, ok := w.ResponseWriter.(io.ReaderFrom); ok {
+		return rf.ReadFrom(r)
+	}
+	return io.Copy(writerOnly{w.ResponseWriter}, r)
+}
+
+func (w *streamWriter) Push(target string, opts *http.PushOptions) error {
+	if p, ok := w.ResponseWriter.(http.Pusher); ok {
+		return p.Push(target, opts)
+	}
+	return errors.ErrUnsupported
+}
+
+// writerOnly hides ReadFrom so io.Copy does not call back into it.
+type writerOnly struct{ io.Writer }

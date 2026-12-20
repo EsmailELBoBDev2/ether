@@ -224,6 +224,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		}
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			ctx = reqmemo.With(ctx)
+			w = reqmemo.Writer(ctx, w)
 		}
 		start := time.Now()
 		var outcome catalogueOutcome
@@ -262,6 +263,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		poolBefore := poolWaitTime(p.db)
 		readerBefore := poolWaitTime(p.catalogueReadDB)
 		next.ServeHTTP(w, r.WithContext(ctx))
+		reqmemo.End(ctx)
 		elapsed := time.Since(start)
 		workElapsed := max(0, elapsed-details.IntentionalWait)
 		waits := stats.WaitTimes()

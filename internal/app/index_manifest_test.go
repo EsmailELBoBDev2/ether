@@ -18,6 +18,40 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+// sampleIndex is the manifest index the repair tests drop, copy and
+// rebuild: a plain, non-unique index of a core catalogue table, the same on
+// both backends. A manifest change that removes it changes only this line.
+var sampleIndex = repairSample{name: "catalog_credits_person_kind", table: "catalog_credits", columns: []string{"person_tmdb", "kind", "key"}}
+
+type repairSample struct {
+	name, table string
+	columns     []string // at least three
+}
+
+// create builds the index as the schema does.
+func (s repairSample) create() string {
+	return "CREATE INDEX " + s.name + " ON " + s.table + "(" + strings.Join(s.columns, ",") + ")"
+}
+
+// copyPostgres is the same index under another name, written the way
+// PostgreSQL may show it: a quoted column and an explicit ASC.
+func (s repairSample) copyPostgres(name string) string {
+	c := s.columns
+	return "CREATE INDEX " + name + " ON " + s.table + ` USING btree ("` + c[0] + `", ` + c[1] + " ASC, " + strings.Join(c[2:], ", ") + ")"
+}
+
+// copySQLite is the same index under another name, with other spacing.
+func (s repairSample) copySQLite(name string) string {
+	c := s.columns
+	return "CREATE INDEX " + name + " ON " + s.table + " ( " + c[0] + " , " + strings.Join(c[1:], ", ") + " )"
+}
+
+// otherColumns is an index of the same columns in another order.
+func (s repairSample) otherColumns(name string) string {
+	c := append([]string{s.columns[1], s.columns[0]}, s.columns[2:]...)
+	return "CREATE INDEX " + name + " ON " + s.table + " (" + strings.Join(c, ", ") + ")"
+}
+
 // TestIndexManifests keeps internal/store's index manifests equal to the
 // indexes a freshly migrated database has, with every component of the
 // server registered (this package imports them all). The SQLite run checks
@@ -93,7 +127,7 @@ func TestMissingIndexesRebuilt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dropped := []string{"catalog_search_postings_key", "catalog_franchises_count", "catalog_titles_show"}
+	dropped := []string{sampleIndex.name, "catalog_franchises_count", "catalog_titles_show"}
 	for _, name := range dropped {
 		if _, err := db.ExecContext(ctx, `DROP INDEX `+name); err != nil {
 			t.Fatal(err)
@@ -170,12 +204,12 @@ func TestMissingIndexesRebuiltOnAServerDatabase(t *testing.T) {
 		t.Fatalf("fresh server database reports missing indexes %v, %v", missing, err)
 	}
 	before := indexCount(t, db, "catalog_titles")
-	if _, err := db.ExecContext(ctx, `DROP INDEX catalog_search_postings_key`); err != nil {
+	if _, err := db.ExecContext(ctx, `DROP INDEX `+sampleIndex.name); err != nil {
 		t.Fatal(err)
 	}
 	missing, err := store.MissingIndexes(ctx, db)
-	if err != nil || len(missing) != 1 || missing[0].Name != "catalog_search_postings_key" {
-		t.Fatalf("after dropping catalog_search_postings_key: missing %v, %v", missing, err)
+	if err != nil || len(missing) != 1 || missing[0].Name != sampleIndex.name {
+		t.Fatalf("after dropping %s: missing %v, %v", sampleIndex.name, missing, err)
 	}
 	if n, err := store.RepairMissingIndexes(ctx, db, quietLog()); err != nil || n != 1 {
 		t.Fatalf("repair: %d, %v", n, err)
@@ -183,8 +217,8 @@ func TestMissingIndexesRebuiltOnAServerDatabase(t *testing.T) {
 	if err := store.DrainOnlineWork(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	if !sqliteIndexExists(t, db, "catalog_search_postings_key") {
-		t.Fatal("catalog_search_postings_key was not rebuilt")
+	if !sqliteIndexExists(t, db, sampleIndex.name) {
+		t.Fatal(sampleIndex.name + " was not rebuilt")
 	}
 	// The client sort indexes live under their online names: the legacy
 	// names in the manifest are the same indexes, and none is built twice.
@@ -395,7 +429,7 @@ func TestIndexRepairChecksEachIndexAgainBeforeItsBuild(t *testing.T) {
 	}
 	defer db.Close()
 	const replaced = "catalog_titles_type_browse_year"
-	for _, name := range []string{replaced, "catalog_search_postings_key"} {
+	for _, name := range []string{replaced, sampleIndex.name} {
 		if _, err := db.ExecContext(ctx, `DROP INDEX `+name); err != nil {
 			t.Fatal(err)
 		}
@@ -442,7 +476,7 @@ func TestIndexRepairChecksEachIndexAgainBeforeItsBuild(t *testing.T) {
 		}
 		// Another node builds one of them and releases its session: the
 		// resumed pass drops it from the list, and is queued again.
-		if _, err := db.ExecContext(ctx, `CREATE INDEX catalog_search_postings_key ON catalog_search_postings(key,gram,tier)`); err != nil {
+		if _, err := db.ExecContext(ctx, sampleIndex.create()); err != nil {
 			t.Fatal(err)
 		}
 		if !store.NoteIndexBuildReleased(db) {
@@ -451,8 +485,8 @@ func TestIndexRepairChecksEachIndexAgainBeforeItsBuild(t *testing.T) {
 		if _, err := store.ResumeIndexRepair(ctx, db, quietLog()); err != nil {
 			t.Fatal(err)
 		}
-		if status := store.IndexRepair(db); !status.Queued || len(status.Missing) != 2 || slices.Contains(status.Missing, "catalog_search_postings_key") {
-			t.Fatalf("after another node built catalog_search_postings_key: status %+v", status)
+		if status := store.IndexRepair(db); !status.Queued || len(status.Missing) != 2 || slices.Contains(status.Missing, sampleIndex.name) {
+			t.Fatalf("after another node built %s: status %+v", sampleIndex.name, status)
 		}
 		swap()
 		close(release)
@@ -492,8 +526,8 @@ func TestIndexRepairChecksEachIndexAgainBeforeItsBuild(t *testing.T) {
 	if names[replaced] {
 		t.Fatalf("the repair rebuilt %s after the swap was recorded", replaced)
 	}
-	if !names["catalog_search_postings_key"] {
-		t.Fatal("the repair did not rebuild catalog_search_postings_key")
+	if !names[sampleIndex.name] {
+		t.Fatal("the repair did not rebuild " + sampleIndex.name)
 	}
 	if status := store.IndexRepair(db); status.Pending() || status.Failed != "" || status.Rebuilding != "" || status.Queued {
 		t.Fatalf("repair status %+v", status)
@@ -527,19 +561,19 @@ func TestMissingIndexesSeesACopyUnderAnotherName(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	exec(`DROP INDEX catalog_search_postings_key`)
+	exec(`DROP INDEX ` + sampleIndex.name)
 	if pg {
-		exec(`CREATE INDEX postings_copy ON catalog_search_postings USING btree ("key", gram ASC, tier)`)
+		exec(sampleIndex.copyPostgres("sample_copy"))
 	} else {
-		exec(`CREATE INDEX postings_copy ON catalog_search_postings ( key , gram, tier )`)
+		exec(sampleIndex.copySQLite("sample_copy"))
 	}
-	if reported("catalog_search_postings_key") {
-		t.Fatal("catalog_search_postings_key is reported missing beside a copy of it")
+	if reported(sampleIndex.name) {
+		t.Fatal(sampleIndex.name + " is reported missing beside a copy of it")
 	}
-	exec(`DROP INDEX postings_copy`)
-	exec(`CREATE INDEX postings_other ON catalog_search_postings (gram, key, tier)`)
-	if !reported("catalog_search_postings_key") {
-		t.Fatal("an index of other columns counts as catalog_search_postings_key")
+	exec(`DROP INDEX sample_copy`)
+	exec(sampleIndex.otherColumns("sample_other"))
+	if !reported(sampleIndex.name) {
+		t.Fatal("an index of other columns counts as " + sampleIndex.name)
 	}
 	if pg {
 		// Registered in the component's words, not PostgreSQL's.
@@ -572,7 +606,7 @@ func TestMissingIndexBuildThatFailsWaitsForTheNextCheck(t *testing.T) {
 	defer db.Close()
 	pg := store.DialectOf(db) == store.Postgres
 	const unique = "variants_ids_pair"
-	for _, name := range []string{unique, "catalog_search_postings_key"} {
+	for _, name := range []string{unique, sampleIndex.name} {
 		if _, err := db.ExecContext(ctx, `DROP INDEX `+name); err != nil {
 			t.Fatal(err)
 		}
@@ -613,7 +647,7 @@ func TestMissingIndexBuildThatFailsWaitsForTheNextCheck(t *testing.T) {
 	if present(unique) {
 		t.Fatalf("the failed build of %s left an index behind", unique)
 	}
-	if !present("catalog_search_postings_key") {
+	if !present(sampleIndex.name) {
 		t.Fatal("the failure held back the other missing index")
 	}
 	if pg {
@@ -663,7 +697,7 @@ func TestIndexRepairBuildMeetsAnOpeningNode(t *testing.T) {
 	if os.Getenv(store.TestPostgresEnv) == "" {
 		t.Skip("PostgreSQL only")
 	}
-	const name = "catalog_search_postings_key"
+	name := sampleIndex.name
 	run := func(t *testing.T, open func(ctx context.Context, db *sql.DB) error, olderRelease bool) {
 		// No wall-clock budget: building the database and its indexes takes as
 		// long as the machine needs. Each wait below ends on its event; a real
@@ -709,7 +743,7 @@ func TestIndexRepairBuildMeetsAnOpeningNode(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer w.Rollback()
-		if _, err := w.ExecContext(ctx, `LOCK TABLE catalog_search_postings IN ROW EXCLUSIVE MODE`); err != nil {
+		if _, err := w.ExecContext(ctx, `LOCK TABLE `+sampleIndex.table+` IN ROW EXCLUSIVE MODE`); err != nil {
 			t.Fatal(err)
 		}
 		// As the server does: a release that finds the pass queued resumes
@@ -828,7 +862,7 @@ func TestServerStartRepairsMissingIndexesOnSQLite(t *testing.T) {
 	ctx := t.Context()
 	db := upgradedServerDatabase(t)
 	defer db.Close()
-	if _, err := db.ExecContext(ctx, `DROP INDEX catalog_search_postings_key`); err != nil {
+	if _, err := db.ExecContext(ctx, `DROP INDEX `+sampleIndex.name); err != nil {
 		t.Fatal(err)
 	}
 	cat, err := catalog.New(db, nil, config.Catalog{}, quietLog())
@@ -857,8 +891,8 @@ func TestServerStartRepairsMissingIndexesOnSQLite(t *testing.T) {
 	if err := store.DrainOnlineWork(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	if !sqliteIndexExists(t, db, "catalog_search_postings_key") {
-		t.Fatalf("the start did not rebuild catalog_search_postings_key; status %+v", store.IndexRepair(db))
+	if !sqliteIndexExists(t, db, sampleIndex.name) {
+		t.Fatalf("the start did not rebuild %s; status %+v", sampleIndex.name, store.IndexRepair(db))
 	}
 	if status := store.IndexRepair(db); status.Pending() || status.Failed != "" {
 		t.Fatalf("status %+v", status)
@@ -883,7 +917,7 @@ func TestIndexBuildReleaseOfAnotherNodeResumesTheRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	const name = "catalog_search_postings_key"
+	name := sampleIndex.name
 	if _, err := db.ExecContext(ctx, `DROP INDEX `+name); err != nil {
 		t.Fatal(err)
 	}

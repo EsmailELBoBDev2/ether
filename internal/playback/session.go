@@ -124,6 +124,7 @@ type generation struct {
 	earlyIndexes     *earlyWarms
 	needTrailer      bool
 	needTrackProbe   bool
+	trackProbeDone   chan struct{} // under mu, closed when refreshed tracks are available or the read failed
 	arrStoredMedia   bool
 	needOpeningWarm  bool
 	warmTrackProbe   context.Context

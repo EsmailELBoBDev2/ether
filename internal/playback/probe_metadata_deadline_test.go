@@ -767,3 +767,59 @@ func TestPlexQueueCompletesPartialTrackList(t *testing.T) {
 		}
 	})
 }
+
+// The player can request metadata after Prepare registered the session but
+// before its one existing background track scan has finished.
+func TestPlexQueueJoinsAcceptedSessionTrackProbe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		started, release := make(chan struct{}), make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		h := newBubbleHarness(t, []*fakeRelease{mkv("partial", 20<<20, time.Minute)}, []string{"partial"}, withNativeProbe(func(ctx context.Context, src core.MediaSource) (*core.MediaInfo, error) {
+			info := nativeInfo(src)
+			switch calls.Add(1) {
+			case 1:
+				info.StreamListIncomplete = true
+			case 2:
+				close(started)
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				info.Streams[1].Language = "jpn"
+				info.Streams = append(info.Streams, core.StreamInfo{Index: 2, Type: "subtitle", Codec: "subrip", Language: "eng"})
+			default:
+				return nil, errors.New("duplicate probe")
+			}
+			return info, nil
+		}, nil))
+		caps := defaultCaps("accepted-tv")
+		caps.Product, caps.Protocol = "Plex for Android (TV)", "plex"
+		ctx, cancel := context.WithTimeout(core.WithQueuePlayProbe(core.WithExplicitPlay(t.Context())), 8*time.Second)
+		defer cancel()
+		session, err := h.m.Prepare(ctx, owner, movieKey, caps)
+		if err != nil || !session.Info.StreamListIncomplete {
+			t.Fatalf("expected an accepted partial probe: %v", err)
+		}
+		select {
+		case <-started:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		short, stop := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer stop()
+		if err := h.m.ProbePlexPlayHeaders(short, owner, movieKey, caps, "", false); err == nil || short.Err() == nil {
+			t.Fatalf("partial session treated as ready: %v", err)
+		}
+		go func() { time.Sleep(time.Second); unblock() }()
+		if err := h.m.ProbePlexPlayHeaders(ctx, owner, movieKey, caps, "", true); err != nil {
+			t.Fatal(err)
+		}
+		got, ok := h.m.SessionFor(owner.ID, caps.ClientID, movieKey)
+		if !ok || got.ID != session.ID || got.Info.StreamListIncomplete || len(got.Info.Streams) != 3 || got.Info.Streams[1].Language != "jpn" || calls.Load() != 2 {
+			t.Fatalf("session after completion: %+v probes=%d", got, calls.Load())
+		}
+	})
+}

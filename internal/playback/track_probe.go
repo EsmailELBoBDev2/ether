@@ -2,6 +2,7 @@ package playback
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -78,10 +79,16 @@ func (m *Manager) startTrackProbe(parent context.Context, g *generation) {
 	g.fills.Add(1)
 	m.wg.Add(1)
 	m.mu.Unlock()
+	done := make(chan struct{})
+	g.mu.Lock()
+	g.trackProbeDone = done
+	g.mu.Unlock()
 	go func() {
 		defer g.release()
 		defer m.wg.Done()
 		defer g.fills.Done()
+		notify := sync.OnceFunc(func() { close(done) })
+		defer notify()
 		ctx, cancel := context.WithTimeout(parent, m.opts.ProbeTimeout)
 		defer cancel()
 		if core.IsWarmExtras(ctx) {
@@ -126,6 +133,35 @@ func (m *Manager) startTrackProbe(parent context.Context, g *generation) {
 		}
 		g.info = core.CloneMediaInfo(*info)
 		g.mu.Unlock()
+		notify() // Metadata readers need the snapshot, not a database write.
 		m.persistReleaseProbe(ctx, g.res.Release, g.res.NZB, *info)
 	}()
+}
+
+// waitPlexTracks joins only the accepted file's existing track read. Neither a
+// queue timeout nor a disconnected metadata client cancels that shared work.
+func (s *session) waitPlexTracks(ctx context.Context) error {
+	g := s.current()
+	if g == nil {
+		return core.ErrPrepareSlow
+	}
+	g.mu.Lock()
+	done := g.trackProbeDone
+	g.mu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if s.current() != g {
+		return core.ErrPrepareSlow
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.retired || g.info.Estimated || g.info.ExternalProbe || g.info.StreamListIncomplete || !g.info.HasPlayableMedia() {
+		return core.ErrPrepareSlow
+	}
+	return nil
 }

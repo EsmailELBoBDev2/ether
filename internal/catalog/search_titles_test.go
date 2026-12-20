@@ -486,14 +486,20 @@ func TestShortLiteralMigrationRepairsPendingTitles(t *testing.T) {
 
 func TestColdTitlePickerMatchesTitleIndex(t *testing.T) {
 	c, ctx := coldSpellTestCatalog(t)
+	// PostgreSQL builds its stored search indexes after startup. Complete
+	// that work while keeping the in-memory title snapshot cold.
+	c.RunPostgresStoredLexicon(t.Context())
+	if !c.StoredSearchReady(ctx) {
+		t.Fatal("stored search is still pending after the fixture upgrade")
+	}
 	ctx = core.WithLocalResponse(core.WithExplicitSearch(ctx))
 	queries := []string{"star", "star wars", "starwars", "new hope star wars", "the gilded", "the guilded age", "the gildd age", "matirx", "amelie", "Amelie Poulain", "spider man", "shogun", "freiren", "The Guilded Age 2022", "up", "1917", "unknown"}
 	got := make(map[string][]string)
 	for _, q := range queries {
 		got[q] = searchTitles(t, c, WithTitlePicker(ctx), q)
-	}
-	if c.searchIndexBuilding() || c.searchIx.ix.Load() != nil {
-		t.Fatal("a title picker started a catalogue-wide search snapshot")
+		if c.searchIndexBuilding() || c.searchIx.ix.Load() != nil {
+			t.Fatalf("title picker %q started a catalogue-wide search snapshot", q)
+		}
 	}
 	waitSearchIndex(t, c, ctx)
 	for _, q := range queries {

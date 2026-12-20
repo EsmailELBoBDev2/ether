@@ -29,12 +29,109 @@ type decodeKey struct {
 	operation, variant                   string
 }
 
+// sourceDecodeKey is the capability a source needs. Stored facts from an
+// index (Radarr/Sonarr report codec and bit depth, never the profile or pixel
+// format) are completed from codec and depth, so they share the verdict of an
+// ffprobed source of the same format. See completeDecodeKey.
 func sourceDecodeKey(hw core.HWAccel, v *core.StreamInfo) decodeKey {
+	k, _ := completeDecodeKey(rawSourceDecodeKey(hw, v))
+	return k
+}
+
+// rawSourceDecodeKey keeps exactly the facts the source carries.
+func rawSourceDecodeKey(hw core.HWAccel, v *core.StreamInfo) decodeKey {
 	device := hw.Device
 	if hw.Name == AccelVAAPI && device == "" {
 		device = DefaultVAAPIDevice
 	}
 	return decodeKey{accel: hw.Name, device: device, codec: strings.ToLower(v.Codec), profile: strings.ToLower(v.Profile), pixel: strings.ToLower(v.PixelFormat), depth: v.BitDepth}
+}
+
+// sourceChromaAssumed reports a source whose chroma subsampling is unknown and
+// whose decode capability is therefore admitted as 4:2:0.
+func sourceChromaAssumed(hw core.HWAccel, v *core.StreamInfo) bool {
+	if v == nil {
+		return false
+	}
+	_, assumed := completeDecodeKey(rawSourceDecodeKey(hw, v))
+	return assumed
+}
+
+// completeDecodeKey fills a missing profile or pixel format from codec and bit
+// depth, choosing the 4:2:0 sample that decodeSample can reproduce:
+//
+//	h264  8-bit → High,      yuv420p      10-bit → High 10, yuv420p10le
+//	hevc  8-bit → Main,      yuv420p      10-bit → Main 10, yuv420p10le
+//	vp9   8-bit → Profile 0, yuv420p      10-bit → Profile 2, yuv420p10le
+//	av1   8/10  → Main
+//	mpeg2 8-bit → Main,      yuv420p
+//
+// Each of these profiles is a superset of the lower 4:2:0 profiles of its
+// codec, so a decoder that passes the sample decodes them too. A known profile
+// with an unknown pixel format is exact, because every sampled profile is
+// 4:2:0. With both unknown, chroma is assumed to be 4:2:0 (assumed=true): a
+// 4:2:2 or 4:4:4 source then fails hardware decoder setup, which the session
+// detects before any output and retries in software (see
+// Manager.rememberUnsupportedSource). Unknown depth, 12-bit, other codecs and
+// MPEG-4 Part 2 (whose hardware support is too uneven to infer) are left as
+// they are, which keeps software decode.
+func completeDecodeKey(k decodeKey) (out decodeKey, assumed bool) {
+	if k.profile != "" && k.pixel != "" {
+		return k, false
+	}
+	codec := NormalizeCodec(k.codec)
+	depth := k.depth
+	if depth == 0 {
+		switch k.pixel {
+		case "yuv420p", "nv12", "yuvj420p":
+			depth = 8
+		case "yuv420p10le", "p010le":
+			depth = 10
+		}
+	}
+	var profile string
+	switch {
+	case depth != 8 && depth != 10:
+		return k, false
+	case codec == "h264" && depth == 8:
+		profile = "high"
+	case codec == "h264":
+		profile = "high 10"
+	case codec == "hevc" && depth == 8:
+		profile = "main"
+	case codec == "hevc":
+		profile = "main 10"
+	case codec == "vp9" && depth == 8:
+		profile = "profile 0"
+	case codec == "vp9":
+		profile = "profile 2"
+	case codec == "av1":
+		profile = "main"
+	case codec == "mpeg2video" && depth == 8:
+		profile = "main"
+	default:
+		return k, false
+	}
+	pixel := "yuv420p"
+	if depth == 10 {
+		pixel = "yuv420p10le"
+	}
+	out = k
+	out.codec, out.depth = codec, depth
+	switch {
+	case k.pixel == "" && k.profile == "":
+		out.profile, out.pixel, assumed = profile, pixel, true
+	case k.pixel == "":
+		out.pixel = pixel
+	default:
+		out.profile = profile
+	}
+	// Admit only a combination decodeSample reproduces, for example never a
+	// 4:2:2 pixel format or a High 4:2:2 profile.
+	if enc, _, _ := decodeSample(out); enc == "" {
+		return k, false
+	}
+	return out, assumed
 }
 
 func (s runSpec) canGPUDecode() bool {
@@ -205,7 +302,9 @@ const unsupportedDecodeReason = "The graphics hardware does not support this vid
 // must not erase that information. Reconsider it after a bounded interval.
 func (f features) rememberUnsupportedDecode(hw core.HWAccel, v *core.StreamInfo) {
 	c, ok := f.decode.(*decodeProbeCache)
-	if !ok || v == nil || v.Codec == "" {
+	// A source admitted on assumed 4:2:0 chroma says nothing about the
+	// format verdict other sources share; its release is remembered instead.
+	if !ok || v == nil || v.Codec == "" || sourceChromaAssumed(hw, v) {
 		return
 	}
 	k := sourceDecodeKey(hw, v)
@@ -696,6 +795,13 @@ func decodeInitFailure(stderr string, spec runSpec) bool {
 		}
 	}
 	return false
+}
+
+// sourceDecodeRefused reports a decoder that rejected the source format, as
+// opposed to a device that could not be opened.
+func sourceDecodeRefused(stderr string) bool {
+	return unsupportedHardwareDecode(stderr) ||
+		!(hardwareInitCheck{device: true}).failed(stderr) && strings.Contains(strings.ToLower(stderr), "failed setup for format")
 }
 
 // Match decoder capability diagnostics, rather than generic setup, filter,

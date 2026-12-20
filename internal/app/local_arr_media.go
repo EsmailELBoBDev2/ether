@@ -41,6 +41,11 @@ func localArrFile(connection, url string, file collections.ArrFile, minutes int)
 		if h > 0 {
 			video.Width, video.Height = w, h
 		}
+		// Radarr and Sonarr report codec and bit depth but neither the
+		// profile nor the pixel format (chroma). Both stay unknown here
+		// rather than guessed: clients see only what the file is known to
+		// be, and hardware decode completes them from codec and depth when
+		// it chooses a decoder.
 		video.Codec = arrCodec(media.VideoCodec)
 		video.BitDepth = media.VideoBitDepth
 		setArrHDR(&video, media.VideoDynamicRangeType+" "+media.VideoDynamicRange)

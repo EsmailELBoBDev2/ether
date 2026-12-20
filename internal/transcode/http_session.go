@@ -942,7 +942,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			hardwareFailed = true
 		} else if streamFailed && procErr != nil && hwDecode && unsupportedHardwareDecode(diagnostics) {
-			spec.Features.rememberUnsupportedDecode(spec.Accel, spec.Info.Video())
+			s.m.rememberUnsupportedSource(spec, s.req.ReleaseID)
 			s.softwareDecode = true
 			s.m.emitTranscodeFallback(s.id, spec.Accel.Name, "software_decode", unsupportedDecodeReason)
 			hardwareFailed = true

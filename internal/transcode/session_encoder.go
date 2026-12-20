@@ -1821,7 +1821,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	if s.info.Video() != nil {
 		startLog.Info("ffmpeg started", "segment", seg, "at", spec.Start, "track", r.track, "kind", spec.Decision.Kind,
 			"videoCopy", spec.Decision.VideoCopy, "audioCopy", spec.Decision.AudioCopy, "hw", r.hw, "accel", spec.Accel.Name, "encoder", encoder,
-			"softwareDecode", spec.SoftwareDecode || (!r.rtx && !spec.Decision.VideoCopy && !hasHardwareDecode(args)),
+			"softwareDecode", resolvedSoftwareDecode(spec, args, r.rtx),
 			"target_kbps", spec.Rate.TargetKbps, "maxrate_kbps", spec.Rate.MaxrateKbps, "vbv_kbits", spec.Rate.BufsizeKbps,
 			"prepare_ms", launchStarted.Sub(runRequested).Milliseconds(), "gpu_wait_ms", hardwareWait.Milliseconds(),
 			"launch_ms", (launchTime - hardwareWait).Milliseconds())

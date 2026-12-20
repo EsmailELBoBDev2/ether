@@ -997,7 +997,7 @@ func (s *Session) finish(r *run) {
 		return
 	}
 	if err != nil && !r.stalled && r.decodeCorruption != nil && unsupportedHardwareDecode(stderr) {
-		r.spec.Features.rememberUnsupportedDecode(r.spec.Accel, r.spec.Info.Video())
+		s.m.rememberUnsupportedSource(r.spec, r.releaseID)
 		if !s.measuredArchive || r.produced == 0 {
 			s.softwareDecode = true
 			s.releaseContinuationLocked()
@@ -1089,6 +1089,10 @@ func (s *Session) finish(r *run) {
 		s.softwareDecode = true
 		if caps := r.spec.Features.decode; caps != nil {
 			caps.reject(r.spec.Accel, r.spec.Info.Video())
+		}
+		// A device that failed to open says nothing about the source.
+		if sourceChromaAssumed(r.spec.Accel, r.spec.Info.Video()) && sourceDecodeRefused(r.stderr.String()) {
+			s.m.rememberUnsupportedSource(r.spec, r.releaseID)
 		}
 		s.log.Warn("hardware decode failed; retrying with software decode and hardware encode", "hwaccel", r.spec.Accel.Name)
 		s.emitTranscodeFallback(r.spec.Accel.Name, "software_decode", "hardware decode init failed; retrying with software decode")

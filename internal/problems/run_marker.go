@@ -55,7 +55,6 @@ func (s *Service) StopRequested() {
 
 func (s *Service) startRunMarker(ctx context.Context) {
 	marker := &runMarker{Boot: hostBootID(ctx), Version: s.opts.Version, Started: s.now().UTC()}
-	marker.Installation = s.opts.Installation
 	if data, err := os.ReadFile(s.opts.RunMarker); err == nil {
 		var previous runMarker
 		switch {
@@ -65,6 +64,9 @@ func (s *Service) startRunMarker(ctx context.Context) {
 			incident := crashOccurrence("", previous.Version)
 			switch {
 			case !previous.Stopping.IsZero():
+				if previous.Installation == "" {
+					previous.Installation = s.opts.Installation
+				}
 				incident = forcedStopOccurrence(&previous, marker)
 			case previous.Boot != marker.Boot:
 				incident.Type = TypeHostRestarted
@@ -97,6 +99,7 @@ func (s *Service) startRunMarker(ctx context.Context) {
 			s.Report(ctx, incident)
 		}
 	}
+	marker.Installation = s.opts.Installation
 	s.markerMu.Lock()
 	defer s.markerMu.Unlock()
 	s.marker = marker
@@ -157,12 +160,8 @@ func forcedStopOccurrence(previous, current *runMarker) Occurrence {
 		o.Facts["cause"] = forcedStopHost
 		o.Text = "The computer restarted before Ether finished closing"
 	}
-	installation := previous.Installation
-	if installation == "" {
-		installation = current.Installation
-	}
-	if installation != "" {
-		o.Facts["installation"] = installation
+	if previous.Installation != "" {
+		o.Facts["installation"] = previous.Installation
 	}
 	return o
 }

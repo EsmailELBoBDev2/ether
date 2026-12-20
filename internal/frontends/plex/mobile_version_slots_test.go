@@ -11,12 +11,14 @@ package plex
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -480,4 +482,166 @@ func TestPlexMobilePlaysLocalArrFileAndEachListedPick(t *testing.T) {
 		}
 		playEach(t, x, "arr-warm-pick", want)
 	})
+}
+
+type iosFailedPickIndexer struct {
+	localArrIndexer
+	afterMenu    atomic.Bool
+	liveSearches atomic.Int32
+	known        []core.Release
+}
+
+func (i *iosFailedPickIndexer) Search(ctx context.Context, _ core.SearchRequest) ([]core.Release, error) {
+	if !i.afterMenu.Load() {
+		return i.releases, nil
+	}
+	if !core.CachedIndexerSearch(ctx) {
+		i.liveSearches.Add(1)
+		return nil, errors.New("unexpected live discovery after opening the listed copy")
+	}
+	core.NoteSearchIncomplete(ctx)
+	return i.known, nil
+}
+
+func TestPlexIOSFailedTierDecisionUsesKnownCopiesAndKeepsAutoLocal(t *testing.T) {
+	const slot = core.VersionSelectorPrefix + "eyJrIjoidGllciIsImgiOjEwODAsIm4iOjF9"
+	local := mobileSlotRelease("uhd-local", "Fjord.Harbor.1999.2160p.WEB-DL.DDP5.1.H.265-LOCAL.mkv", 22)
+	local.ID, local.GUID, local.Indexer, local.Protocol = "local:"+local.ID, "local-file:1706-ios", "Local files", "direct"
+	local.TitleIDs, local.TitleIDsEchoed = fightClub.IDs, true
+	higherRanked := mobileSlotRelease("ios-hd-remux", "Fjord.Harbor.1999.1080p.BluRay.REMUX.AVC.DDP5.1-FIRST", 15)
+	listed := mobileSlotRelease("ios-hd-listed", "Fjord.Harbor.1999.1080p.WEB-DL.DDP5.1.H.265-LISTED", 6)
+	replacement := mobileSlotRelease("ios-hd-copy", "Fjord.Harbor.1999.1080p.WEB-DL.DDP5.1.H.265-OTHER", 7)
+	lower := mobileSlotRelease("ios-720p", "Fjord.Harbor.1999.720p.WEB-DL.AAC2.0.H.264-LOWER", 3)
+	higherRanked.Info.Languages, listed.Info.Languages, replacement.Info.Languages = []string{"en"}, []string{"en"}, []string{"en"}
+
+	for _, tc := range []struct {
+		name        string
+		known       []core.Release
+		wantRelease string
+		wantCode    int
+	}{
+		{"no equivalent copy", []core.Release{lower}, "", codeGeneralError},
+		{"known equivalent copy", []core.Release{lower, replacement}, replacement.ID, codeConversionOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Defaults(t.TempDir())
+			cfg.Quality.DefaultAway, cfg.Quality.Rules = "", nil
+			cfg.Resolver.AlternativesPerResolution = true
+			cfg.Cache.DisableSpeculation = true
+			cfg.Cache.DetailWarmup = "off"
+			idx := &iosFailedPickIndexer{
+				localArrIndexer: localArrIndexer{issue94Indexer: issue94Indexer{[]core.Release{higherRanked, listed}}, local: local},
+				known:           tc.known,
+			}
+			rs := resolver.New(idx, nil, nil, cfg, resolver.Options{Now: func() time.Time {
+				if idx.afterMenu.Load() {
+					return fixedNow.Add(2 * cfg.Resolver.SearchCacheTTL.D())
+				}
+				return fixedNow
+			}})
+			t.Cleanup(func() { rs.Close() })
+			f := newFixture(func(d *testServerDeps) {
+				setDepsConfig(d, func() config.Config { return cfg })
+				d.DisableEnrichment = true
+			})
+			t.Cleanup(func() { f.srv.Close() })
+			var failedOpens atomic.Int32
+			var pickedID string
+			engine := issue94Engine{openError: func(id string) error {
+				if idx.afterMenu.Load() && id == pickedID {
+					failedOpens.Add(1)
+					return core.ErrArticleMissing
+				}
+				return nil
+			}}
+			tr := &issue94Transcoder{newFakeTranscoder(core.Decision{})}
+			mgr, err := playback.New(playback.Deps{Catalog: f.catalog, Resolver: rs, Engine: engine, Transcoder: tr,
+				SelectProfile: func(c core.ClientCaps, u *core.User, _ string) core.QualityProfile { return rs.ProfileFor(c, u) },
+				NativeProbe: func(_ context.Context, source core.MediaSource) (*core.MediaInfo, error) {
+					info := mobileSlotProbe(strings.TrimPrefix(source.ReleaseID(), "local:"))
+					if source.ReleaseID() == lower.ID {
+						info.Streams[0].Width, info.Streams[0].Height = 1280, 720
+					}
+					return info, nil
+				},
+			}, cfg, playback.Options{DataDir: t.TempDir(), SessionSurface: func(string) string { return "" }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { mgr.Close() })
+			rs.SetProbedMedia(mgr.CachedReleaseProbe)
+			f.srv.setPlayback(mgr)
+			f.srv.setTranscoder(tr)
+			f.srv.setVariants(plezySlotVariants{rs, mgr})
+
+			title := fightClub
+			done := rs.RefillSearchCache(&title)
+			if done == nil {
+				t.Fatal("menu discovery did not start")
+			}
+			<-done
+			key := title.Key
+			path := "/library/metadata/" + key.String()
+			const client = "ios-1706"
+			headers := []string{"X-Plex-Product", "Plex for iOS", "X-Plex-Platform", "iOS", "X-Plex-Device", "iPhone",
+				"X-Plex-Client-Identifier", client, "X-Plex-Session-Identifier", "ios-1706-playback"}
+			menu := f.get(t, path+"?checkFiles=1", headers...)
+			var body struct {
+				Media []mobileSlotMedia `xml:"Video>Media"`
+			}
+			if err := xml.Unmarshal(menu.Body.Bytes(), &body); err != nil || menu.Code != http.StatusOK {
+				t.Fatalf("version menu HTTP %d: %v\n%s", menu.Code, err, menu.Body.String())
+			}
+			ik := playIdentityKey{userID: ownerUser.ID, clientID: client, key: key}
+			issued := issuedVersions(t, f.srv, ik, body.Media)
+			pick := -1
+			for j, v := range issued {
+				if v.ID == slot {
+					pick, pickedID = j, v.Release.ID
+					break
+				}
+			}
+			if pick < 1 || (pickedID != listed.ID && pickedID != higherRanked.ID) || body.Media[pick].Resolution != "1080" {
+				t.Fatalf("expected a filled 1080p tier, got %+v", issued)
+			}
+			// The iOS client still has the menu after the resolver cache expires.
+			idx.afterMenu.Store(true)
+			decide := func(index int, session string, wantCode int) {
+				t.Helper()
+				q := url.Values{"path": {path}, "mediaIndex": {strconv.Itoa(index)}, "session": {session},
+					"protocol": {"hls"}, "directPlay": {"0"}, "directStream": {"0"},
+					"videoResolution": {"1280x720"}, "maxVideoBitrate": {"2000"}}
+				rec := f.get(t, "/video/:/transcode/universal/decision?"+q.Encode(), headers...)
+				if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), fmt.Sprintf(`generalDecisionCode="%d"`, wantCode)) {
+					t.Fatalf("Media[%d] decision HTTP %d\n%s", index, rec.Code, rec.Body.String())
+				}
+				if wantCode == codeGeneralError && !strings.Contains(rec.Body.String(), "Pick another version.") {
+					t.Fatalf("expected the picked-version failure, got %s", rec.Body.String())
+				}
+			}
+			assertAdmitted := func(session, wantRelease string) {
+				t.Helper()
+				entry, ok := f.srv.transcodes.get(session)
+				if !ok || entry.requested.sourceRelease != wantRelease || entry.decision.VideoCopy ||
+					entry.decision.MaxHeight != 720 || entry.decision.BitrateKbps <= 0 || entry.decision.BitrateKbps > 2000 {
+					t.Fatalf("expected %s encoded at up to 720p / 2 Mbps, got %+v", wantRelease, entry)
+				}
+			}
+
+			decide(pick, "ios-picked", tc.wantCode)
+			if n := failedOpens.Load(); n != 1 {
+				t.Fatalf("opened the missing listed copy %d times, want one", n)
+			}
+			if n := idx.liveSearches.Load(); n != 0 {
+				t.Fatalf("decision started %d live searches after the listed copy failed", n)
+			}
+			if tc.wantRelease != "" {
+				assertAdmitted("ios-picked", tc.wantRelease)
+			} else if _, playID := f.srv.playIDs.admitted(ik); playID != "" {
+				t.Fatalf("failed pick admitted playback %q", playID)
+			}
+			decide(0, "ios-auto", codeConversionOK)
+			assertAdmitted("ios-auto", local.ID)
+		})
+	}
 }

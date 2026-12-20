@@ -649,9 +649,39 @@ func (s *Service) notifyAvailabilityChanged(id core.LibraryID) {
 	}
 }
 
+// unchangedOfflineRoot checks the current binding and observation in one read.
+// A matching report has no state to commit. All changes still go through the
+// locked status update, which checks the binding and epoch again.
+func (s *Service) unchangedOfflineRoot(ctx context.Context, root Root, st RootStatus, epoch int64) (bool, error) {
+	const binding = ` WHERE r.id=? AND r.path=? AND r.binding_generation=? AND r.binding_pending=0 AND ` + activeRootSQL
+	query := `SELECT EXISTS (SELECT 1 FROM local_roots r` + binding + `
+		AND r.online=0 AND r.offline_reason=? AND r.scan_interrupted=1 AND (?=0 OR r.scan_epoch=?))`
+	args := []any{root.ID, root.Path, root.generation, st.Reason, b2i(epoch != 0), epoch}
+	if s.nodeID != "" {
+		// Inherited state cannot replace this node's own observation. Offline
+		// reports can also carry forward the root's unreliable directory times.
+		query = `SELECT EXISTS (SELECT 1 FROM local_roots r` + RootNodeJoinSQL + binding + `
+			AND nr.online=0 AND nr.offline_reason=? AND nr.scan_interrupted=1 AND (?=0 OR nr.scan_epoch=?)
+			AND (nr.dir_times_unreliable=1 OR (r.dir_times_unreliable=0 AND ?=0)))`
+		args = []any{s.nodeID, root.ID, root.Path, root.generation, st.Reason, b2i(epoch != 0), epoch, b2i(st.DirTimesUnreliable)}
+	}
+	var unchanged bool
+	err := s.db.QueryRowContext(ctx, query, args...).Scan(&unchanged)
+	return unchanged, err
+}
+
 // applyRootStatus starts a new epoch on the first validated online report.
 // Subsequent reports are fenced by both the binding and the current epoch.
 func (s *Service) applyRootStatus(ctx context.Context, root Root, st RootStatus, start bool, epoch int64) (int64, error) {
+	if !st.Online && !start {
+		unchanged, err := s.unchangedOfflineRoot(ctx, root, st, epoch)
+		if err != nil {
+			return 0, err
+		}
+		if unchanged {
+			return epoch, nil
+		}
+	}
 	if s.nodeID != "" {
 		return s.applyNodeRootStatus(ctx, root, st, start, epoch)
 	}

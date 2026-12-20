@@ -159,40 +159,72 @@ func (s *Service) recordPluginRefresh(row *specRow, retryNeeded bool) (firstFail
 	return firstFailure
 }
 
-// dueScan is when the refresh pass outside the maintenance window next has
-// a collection to build. A pass that builds nothing records the earliest
-// time one of the collections it read falls due; until then a pass reads
-// only the rebuild queue, so an idle server does not read every collection
-// every pass. A collection change (forgetRowMemo, invalidateMany, a remote
-// hint) resets it.
+// dueScan keeps each collection's next deadline in display order. Reaching
+// one deadline only requires reading the rows that are due. Local changes
+// and cluster hints reset it. The tab revision also catches imports that
+// write through a separate transaction.
 type dueScan struct {
-	next  time.Time
-	known bool
-	// generation counts resets, so a pass that read its collections before
-	// a change does not record a schedule after it.
+	deadlines   []collectionDeadline
+	next        time.Time
+	checked     time.Time
+	revision    string
+	kinds       uint64
+	maintenance bool
+	// A pass that read its collections before an invalidation must not
+	// replace the schedule after it.
 	generation uint64
+}
+
+type collectionDeadline struct {
+	id int64
+	at time.Time
 }
 
 // scanBuildKey marks a build the refresh pass runs itself (see runDue).
 type scanBuildKey struct{}
 
 func (d *dueScan) resetLocked() {
-	d.next, d.known = time.Time{}, false
-	d.generation++
+	*d = dueScan{generation: d.generation + 1}
 }
 
-func (s *Service) scanNotDue() (bool, uint64) {
+func (s *Service) recordScan(scan dueScan) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.scan.known && s.now().Before(s.scan.next), s.scan.generation
-}
-
-func (s *Service) recordScan(generation uint64, next time.Time) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.scan.generation == generation {
-		s.scan.next, s.scan.known = next, true
+	if s.scan.generation == scan.generation {
+		s.scan = scan
 	}
+}
+
+func (s *Service) scheduledRows(ctx context.Context, now time.Time, scan dueScan, queued map[int64]bool, full bool) ([]collectionDeadline, map[int64]*specRow, error) {
+	if !full {
+		ids := make([]int64, 0, len(queued))
+		queuedInScan := 0
+		for _, deadline := range scan.deadlines {
+			if queued[deadline.id] {
+				queuedInScan++
+			} else if now.Before(deadline.at) {
+				continue
+			}
+			ids = append(ids, deadline.id)
+		}
+		if queuedInScan == len(queued) {
+			byID, err := s.readRowsByIDs(ctx, ids, true)
+			return scan.deadlines, byID, err
+		}
+		// A queued row can be absent from the schedule (for example a
+		// seasonal collection). Read the full order for this explicit work.
+	}
+	rows, err := s.loadRows(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	deadlines := make([]collectionDeadline, 0, len(rows))
+	byID := make(map[int64]*specRow, len(rows))
+	for _, row := range rows {
+		deadlines = append(deadlines, collectionDeadline{id: row.id})
+		byID[row.id] = row
+	}
+	return deadlines, byID, nil
 }
 
 func (s *Service) runDue(ctx context.Context, maintenance bool, spacing time.Duration) int {
@@ -204,25 +236,30 @@ func (s *Service) runDue(ctx context.Context, maintenance bool, spacing time.Dur
 	if err != nil {
 		s.log.Warn("collections: read rebuild queue", "err", err)
 	}
-	notDue, scanGeneration := s.scanNotDue()
-	if !maintenance && err == nil && len(queued) == 0 && notDue {
+	queueOK := err == nil
+	s.mu.Lock()
+	scan := s.scan
+	s.mu.Unlock()
+	now := s.now()
+	kinds := s.kindRegistry().revision()
+	_, revision, revisionErr := s.CollectionTabState(ctx)
+	full := !queueOK || revisionErr != nil || revision != scan.revision ||
+		scan.checked.IsZero() || now.Before(scan.checked) || maintenance != scan.maintenance || kinds != scan.kinds
+	if !full && len(queued) == 0 && (len(scan.deadlines) == 0 || now.Before(scan.next)) {
 		return 0
 	}
-	rows, err := s.loadRows(ctx)
+	deadlines, rows, err := s.scheduledRows(ctx, now, scan, queued, full)
 	if err != nil {
 		s.log.Warn("collections: scheduler", "err", err)
 		return 0
 	}
-	// next is the earliest time a collection read here falls due, while
-	// nothing is due now (scheduled stays false).
-	var next time.Time
-	scheduled := false
-	noteDue := func(at time.Time) {
-		if !scheduled || at.Before(next) {
-			next, scheduled = at, true
+	next := dueScan{checked: now, revision: revision, kinds: kinds, maintenance: maintenance, generation: scan.generation}
+	noteDue := func(id int64, at time.Time) {
+		if len(next.deadlines) == 0 || at.Before(next.next) {
+			next.next = at
 		}
+		next.deadlines = append(next.deadlines, collectionDeadline{id: id, at: at})
 	}
-	dueNow := false
 	perAddonLimit := s.maxPluginBuildsPerTick
 	if perAddonLimit <= 0 {
 		perAddonLimit = defaultMaxPluginBuildsPerTick
@@ -230,31 +267,40 @@ func (s *Service) runDue(ctx context.Context, maintenance bool, spacing time.Dur
 	addonBuilds := map[string]int{}
 	built := 0
 	attempted := false
-	for _, row := range rows {
+	for _, deadline := range deadlines {
 		if ctx.Err() != nil {
 			break
 		}
+		row := rows[deadline.id]
+		if row == nil {
+			if !queued[deadline.id] && now.Before(deadline.at) {
+				noteDue(deadline.id, deadline.at)
+			}
+			continue
+		}
 		if !row.builtin && row.owner > 0 && len(row.spec.Sources) == 1 && row.spec.Sources[0].Kind == "titles" && len(row.spec.Sources[0].Keys) == 0 {
 			if maintenance {
-				_ = s.deleteRow(ctx, row.id)
+				if err := s.deleteRow(ctx, row.id); err != nil {
+					noteDue(row.id, time.Time{})
+				}
 			}
 			continue
 		}
 		forced := queued[row.id]
 		if !forced && (row.seasonal() || !s.due(row)) {
 			if at, ok := s.dueAt(row); ok && !row.seasonal() {
-				noteDue(at)
+				noteDue(row.id, at)
 			}
 			continue
 		}
 		addonID := pluginAddonID(row.spec)
 		if addonID != "" && addonBuilds[addonID] >= perAddonLimit {
-			dueNow = true
+			noteDue(row.id, time.Time{})
 			continue
 		}
 		if addonID != "" {
 			if retry, waiting := s.pluginRefreshRetry(row); waiting {
-				noteDue(retry)
+				noteDue(row.id, retry)
 				continue
 			}
 		}
@@ -273,7 +319,7 @@ func (s *Service) runDue(ctx context.Context, maintenance bool, spacing time.Dur
 			addonBuilds[addonID]++
 		}
 		if err != nil {
-			dueNow = true // retried next pass
+			noteDue(row.id, time.Time{})
 			if addonID == "" && ctx.Err() == nil {
 				s.log.Warn("collections: refresh failed", "collection", row.spec.Name, "err", err)
 			}
@@ -285,24 +331,24 @@ func (s *Service) runDue(ctx context.Context, maintenance bool, spacing time.Dur
 			}
 		}
 		if ms == nil {
-			dueNow = true
+			noteDue(row.id, time.Time{})
 		} else {
 			rebuilt := *row
-			rebuilt.lastBuilt, rebuilt.buildHash = s.now(), ms.hash
+			rebuilt.lastBuilt, rebuilt.buildHash = ms.builtAt, ms.hash
+			if ms.unchanged {
+				rebuilt.lastBuilt = ms.loadedAt
+			}
 			rebuilt.partialBuild = ms.partialBuild
-			if at, ok := s.dueAt(&rebuilt); ok {
-				noteDue(at)
+			if at, ok := s.dueAt(&rebuilt); ok && !row.seasonal() {
+				noteDue(row.id, at)
+			}
+			if !ms.unchanged {
+				built++
 			}
 		}
-		built++
 	}
-	if !maintenance && !dueNow && ctx.Err() == nil {
-		if !scheduled {
-			// Nothing here is ever built on a schedule: only a change
-			// (which resets the scan) can make one due.
-			next = s.now().Add(100 * 365 * 24 * time.Hour)
-		}
-		s.recordScan(scanGeneration, next)
+	if queueOK && revisionErr == nil && ctx.Err() == nil {
+		s.recordScan(next)
 	}
 	return built
 }

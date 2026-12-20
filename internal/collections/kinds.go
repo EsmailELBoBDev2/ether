@@ -214,9 +214,10 @@ func (g *Gather) Discover(kind string, q url.Values, what string) {
 // KindRegistry is the set of source kinds a Service can validate and run.
 // Safe for concurrent use; plugins register kinds at runtime.
 type KindRegistry struct {
-	mu    sync.RWMutex
-	kinds map[string]SourceKind
-	order []string
+	mu         sync.RWMutex
+	kinds      map[string]SourceKind
+	order      []string
+	generation uint64
 }
 
 // NewKindRegistry returns a registry holding the built-in kinds.
@@ -242,6 +243,7 @@ func (r *KindRegistry) Register(k SourceKind) error {
 	}
 	r.kinds[k.ID()] = k
 	r.order = append(r.order, k.ID())
+	r.generation++
 	return nil
 }
 
@@ -260,6 +262,15 @@ func (r *KindRegistry) Unregister(id string) {
 		}
 	}
 	r.order = out
+	r.generation++
+}
+
+// revision lets the scheduler discard deadlines calculated with a
+// different set of source-specific refresh intervals.
+func (r *KindRegistry) revision() uint64 {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.generation
 }
 
 // Lookup returns the kind with id, if registered.

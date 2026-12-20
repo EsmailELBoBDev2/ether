@@ -68,10 +68,7 @@ const (
 	bgLookupTimeout   = 10 * time.Second
 	childrenPageSize  = 50
 	maxChildrenItems  = 2500
-	priorityQueueSize = 256
 )
-
-var repairTickInterval = time.Second
 
 type Options struct {
 	HTTP *http.Client
@@ -105,16 +102,10 @@ type Service struct {
 	mu      sync.Mutex
 	idle    *sync.Cond
 	pending map[core.RatingKey]bool
-	// force marks queued keys whose cached mapping must be re-verified rather
-	// than served from the hot-path cache: the repair worker's rows.
-	force map[core.RatingKey]bool
-	jobs  chan core.RatingKey
-	// priority is a bounded, deduped queue of keys a read path found withheld
-	// as a legacy namesake. repairMappings drains it before advancing its scan
-	// cursor so those rows are re-verified within seconds; a full queue drops
-	// the request and the background scan eventually reaches the row.
-	priority      chan core.RatingKey
-	prioQueued    map[core.RatingKey]bool
+	// force marks queued keys whose stored mapping must be re-verified rather
+	// than served from the hot-path cache (see requestRepair).
+	force         map[core.RatingKey]bool
+	jobs          chan core.RatingKey
 	flights       map[core.RatingKey]*resolveFlight
 	creditFlights map[creditRevision]*creditFlight
 	creditFails   map[core.RatingKey]creditFailure
@@ -146,20 +137,16 @@ func New(db *sql.DB, o Options) *Service {
 		o:          o,
 		ctx:        ctx,
 		cancel:     cancel,
-		pending:    map[core.RatingKey]bool{},
-		force:      map[core.RatingKey]bool{},
-		prioQueued: map[core.RatingKey]bool{},
+		pending: map[core.RatingKey]bool{},
+		force:   map[core.RatingKey]bool{},
 	}
 	s.idle = sync.NewCond(&s.mu)
 	if o.Background {
 		s.jobs = make(chan core.RatingKey, bgQueueSize)
-		s.priority = make(chan core.RatingKey, priorityQueueSize)
 		for i := 0; i < bgWorkers; i++ {
 			s.wg.Add(1)
 			go s.worker()
 		}
-		s.wg.Add(1)
-		go s.repairMappings()
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
@@ -203,7 +190,8 @@ func (s *Service) Wait() {
 }
 
 // Schedule queues keys for asynchronous plex:// GUID resolution when
-// Background is enabled. Safe to call on hot render paths.
+// Background is enabled. Callers pass only titles a client actually opened;
+// listing or browsing a title never resolves it.
 func (s *Service) Schedule(keys ...core.RatingKey) {
 	if s == nil || s.jobs == nil || s.ctx.Err() != nil {
 		return
@@ -251,153 +239,6 @@ func (s *Service) worker() {
 					_, _ = s.Resolve(rctx, k)
 				}
 			}()
-		}
-	}
-}
-
-// repairMappings re-verifies identities encountered by consumers first, and
-// runs a bounded, paced keyset pass over pre-rule-2 mappings (and children
-// lacking parentage) left behind by upgrades. Once a full pass finds no rows
-// needing repair it stops scanning and sleeps on priority requests alone.
-func (s *Service) repairMappings() {
-	defer s.wg.Done()
-	interval := repairTickInterval
-	if interval <= 0 {
-		interval = time.Second
-	}
-	queries := [3]string{
-		`SELECT m.rating_key FROM plexguid_mappings m WHERE m.rating_key>? AND m.guid<>'' AND NOT EXISTS (SELECT 1 FROM plexguid_identity i WHERE i.rating_key=m.rating_key AND i.guid=m.guid) ORDER BY m.rating_key LIMIT 1`,
-		`SELECT m.rating_key FROM plexguid_mappings m WHERE m.rating_key>? AND m.rating_key>=3000000000000000 AND m.rating_key<5000000000000000 AND m.guid<>'' AND NOT EXISTS (SELECT 1 FROM plexguid_parentage p WHERE p.rating_key=m.rating_key) ORDER BY m.rating_key LIMIT 1`,
-		`SELECT m.rating_key FROM plexguid_mappings m JOIN plexguid_identity i ON i.rating_key=m.rating_key AND i.guid=m.guid WHERE m.rating_key>? AND i.credits_rule<>2 AND m.guid<>'' ORDER BY m.rating_key LIMIT 1`,
-	}
-	var after [3]int64
-	var foundInPass [3]bool
-	var done [3]bool
-	var turn int
-	sleep := func(d time.Duration) bool {
-		timer := time.NewTimer(d)
-		defer timer.Stop()
-		select {
-		case <-s.ctx.Done():
-			return false
-		case <-timer.C:
-			return true
-		}
-	}
-	drainPriority := func() (handled, ok bool) {
-		select {
-		case <-s.ctx.Done():
-			return false, false
-		case k := <-s.priority:
-			s.mu.Lock()
-			delete(s.prioQueued, k)
-			s.mu.Unlock()
-			if s.o.Token != nil && s.o.Token() != "" {
-				s.queueRepair(k)
-			}
-			return true, true
-		default:
-			return false, true
-		}
-	}
-	allDone := func() bool { return done[0] && done[1] && done[2] }
-	nextQueue := func(from int) (int, int64, bool) {
-		for i := 0; i < len(queries); i++ {
-			q := (from + i) % len(queries)
-			if done[q] {
-				continue
-			}
-			var key int64
-			err := s.db.QueryRowContext(s.ctx, queries[q], after[q]).Scan(&key)
-			if err == nil {
-				foundInPass[q] = true
-				return q, key, true
-			}
-			if err == sql.ErrNoRows {
-				if !foundInPass[q] {
-					done[q] = true
-				} else {
-					after[q] = 0
-					foundInPass[q] = false
-				}
-				continue
-			}
-			// A query error is not a reason to advance or finish the cursor.
-			return -1, 0, false
-		}
-		return -1, 0, false
-	}
-	for {
-		if allDone() {
-			// Every stored row is at the current rule; sleep until a consumer
-			// enqueues a priority key or the service closes.
-			select {
-			case <-s.ctx.Done():
-				return
-			case k := <-s.priority:
-				s.mu.Lock()
-				delete(s.prioQueued, k)
-				s.mu.Unlock()
-				if s.o.Token != nil && s.o.Token() != "" {
-					s.queueRepair(k)
-				}
-			}
-			if !sleep(interval) {
-				return
-			}
-			continue
-		}
-		if handled, ok := drainPriority(); !ok {
-			return
-		} else if handled {
-			if !sleep(interval) {
-				return
-			}
-			continue
-		}
-		if s.o.Token == nil || s.o.Token() == "" {
-			timer := time.NewTimer(min(10*time.Second, interval*10))
-			select {
-			case <-s.ctx.Done():
-				timer.Stop()
-				return
-			case k := <-s.priority:
-				timer.Stop()
-				s.mu.Lock()
-				delete(s.prioQueued, k)
-				s.mu.Unlock()
-			case <-timer.C:
-			}
-			continue
-		}
-		queue, key, ok := nextQueue(turn)
-		if !ok {
-			if allDone() {
-				continue
-			}
-			if !sleep(min(time.Minute, interval*60)) {
-				return
-			}
-			continue
-		}
-		turn = (queue + 1) % len(queries)
-		k := core.RatingKey(key)
-		if !resolvableKey(k) {
-			after[queue] = key
-			continue
-		}
-		if s.queueRepair(k) {
-			after[queue] = key
-		} else {
-			s.mu.Lock()
-			alreadyPending := s.pending[k]
-			s.mu.Unlock()
-			if alreadyPending {
-				after[queue] = key
-			}
-		}
-		if !sleep(interval) {
-			return
 		}
 	}
 }
@@ -471,7 +312,9 @@ func (s *Service) unprovenMapping(ctx context.Context, k core.RatingKey) bool {
 	return unproven
 }
 
-// withheldLegacy withholds every identity not proved under the current rule.
+// withheldLegacy reports whether k's stored guid is not proved under the
+// current rule. A caller that is acting on this one title (a client sent its
+// guid) asks for its re-verification; the row is withheld until then.
 func (s *Service) withheldLegacy(ctx context.Context, k core.RatingKey) bool {
 	if s == nil {
 		return false
@@ -479,47 +322,23 @@ func (s *Service) withheldLegacy(ctx context.Context, k core.RatingKey) bool {
 	if !s.unprovenMapping(ctx, k) {
 		return false
 	}
-	s.enqueuePriority(k)
+	s.requestRepair(k)
 	return true
 }
 
-// recheckStaleCredits enqueues k for priority re-verification when its stored
-// identity record predates the credit check. The row keeps serving (the read
-// path cannot fetch the canonical record), but it is checked soon rather than
-// at the background scan's pace. One indexed primary-key read.
-func (s *Service) recheckStaleCredits(ctx context.Context, k core.RatingKey) {
-	if s == nil || s.priority == nil {
+// requestRepair re-verifies k's stored mapping in the background. Only a use
+// of that one title asks for it: a client that sent its guid or opened it.
+// Reads that list titles never do, and nothing walks the stored mappings; a
+// mapping that is not proved under the current rule is withheld until a use
+// re-verifies it. A full queue drops the request; the next use asks again.
+func (s *Service) requestRepair(k core.RatingKey) {
+	if s == nil || s.jobs == nil || s.ctx.Err() != nil {
 		return
 	}
-	var stale bool
-	_ = s.db.QueryRowContext(ctx, `SELECT `+staleCreditsRule+` FROM plexguid_mappings m WHERE m.rating_key=?`, int64(k)).Scan(&stale)
-	if stale {
-		s.enqueuePriority(k)
-	}
-}
-
-// enqueuePriority queues bounded, deduplicated lazy repairs. A later read retries a full queue.
-func (s *Service) enqueuePriority(k core.RatingKey) {
-	if s == nil || s.priority == nil || s.ctx.Err() != nil {
+	if s.o.Token == nil || s.o.Token() == "" {
 		return
 	}
-	if !resolvableKey(k) {
-		return
-	}
-	s.mu.Lock()
-	if s.prioQueued[k] {
-		s.mu.Unlock()
-		return
-	}
-	s.prioQueued[k] = true
-	s.mu.Unlock()
-	select {
-	case s.priority <- k:
-	default:
-		s.mu.Lock()
-		delete(s.prioQueued, k)
-		s.mu.Unlock()
-	}
+	s.queueRepair(k)
 }
 
 // queueRepair marks k for forced re-verification and sends it to a worker. It
@@ -545,17 +364,9 @@ func (s *Service) queueRepair(k core.RatingKey) bool {
 	}
 }
 
-// Cached returns only current proofs and queues older ones without network I/O.
+// Cached returns k's current proof, or "" without network I/O. It is a read:
+// an older or unproved mapping is withheld, never queued for repair.
 func (s *Service) Cached(ctx context.Context, k core.RatingKey) string {
-	return s.cached(ctx, k, true)
-}
-
-// PeekCached reads the current verified mapping without queuing a refresh.
-func (s *Service) PeekCached(ctx context.Context, k core.RatingKey) string {
-	return s.cached(ctx, k, false)
-}
-
-func (s *Service) cached(ctx context.Context, k core.RatingKey, queueRefresh bool) string {
 	var guid string
 	var hasIdentity, staleCredits, collision bool
 	_ = s.db.QueryRowContext(ctx, `SELECT m.guid, `+identityExists+`, `+staleCreditsRule+`, `+childGUIDCollision+` FROM plexguid_mappings m WHERE m.rating_key=? AND m.checked_at>? AND `+identityVerified, int64(k), time.Now().Add(-cacheTTL).Unix()).Scan(&guid, &hasIdentity, &staleCredits, &collision)
@@ -563,26 +374,14 @@ func (s *Service) cached(ctx context.Context, k core.RatingKey, queueRefresh boo
 		return ""
 	}
 	if !hasIdentity || staleCredits || collision {
-		if queueRefresh {
-			s.enqueuePriority(k)
-		}
 		return ""
 	}
 	return guid
 }
 
-// CachedMany batch-loads cached non-empty plex:// GUIDs for keys without
-// network activity.
+// CachedMany batch-loads the current proofs Cached returns, in one read,
+// without network activity or queued work.
 func (s *Service) CachedMany(ctx context.Context, keys []core.RatingKey) map[core.RatingKey]string {
-	return s.cachedMany(ctx, keys, true)
-}
-
-// PeekCachedMany reads the same verified mappings as PeekCached in batches.
-func (s *Service) PeekCachedMany(ctx context.Context, keys []core.RatingKey) map[core.RatingKey]string {
-	return s.cachedMany(ctx, keys, false)
-}
-
-func (s *Service) cachedMany(ctx context.Context, keys []core.RatingKey, queueRefresh bool) map[core.RatingKey]string {
 	if s == nil || s.db == nil || len(keys) == 0 {
 		return nil
 	}
@@ -629,11 +428,8 @@ func (s *Service) cachedMany(ctx context.Context, keys []core.RatingKey, queueRe
 	}
 	_ = rows.Close()
 	for _, c := range cands {
-		// Old proofs must be re-verified before being exposed.
+		// Old proofs must be re-verified (on use) before being exposed.
 		if !c.hasIdentity || c.staleCredits || c.collision {
-			if queueRefresh {
-				s.enqueuePriority(c.key)
-			}
 			continue
 		}
 		out[c.key] = c.guid
@@ -646,16 +442,10 @@ func (s *Service) freshCached(ctx context.Context, k core.RatingKey) (string, bo
 	var at int64
 	var hasIdentity, staleCredits bool
 	if e := s.db.QueryRowContext(ctx, `SELECT m.guid,m.checked_at, `+identityExists+`, `+staleCreditsRule+` FROM plexguid_mappings m WHERE m.rating_key=? AND (m.guid='' OR (`+identityVerified+` AND NOT `+childGUIDCollision+`)) AND (`+verifiedKeyKind+` NOT IN (3,4) OR m.guid='' OR EXISTS (SELECT 1 FROM plexguid_parentage p WHERE p.rating_key=m.rating_key))`, int64(k)).Scan(&cached, &at, &hasIdentity, &staleCredits); e == nil && time.Since(time.Unix(at, 0)) < recheckInterval {
-		// An unproven row on a namesake title is not fresh: it is withheld
-		// until re-verified, which either proves the guid or drops it.
+		// An unproven row is not fresh: the caller resolves it now, which
+		// either proves the guid or drops it.
 		if cached != "" && (!hasIdentity || staleCredits) {
-			s.enqueuePriority(k)
 			return "", false
-		}
-		// A served row whose identity predates the credit check is re-verified
-		// soon but stays fresh: the read path cannot fetch the record itself.
-		if cached != "" && staleCredits {
-			s.enqueuePriority(k)
 		}
 		return cached, true
 	}
@@ -1435,6 +1225,11 @@ func (s *Service) resolveMovieOrShow(ctx context.Context, k core.RatingKey, kind
 
 func (s *Service) matchMovieOrShow(ctx context.Context, k core.RatingKey, kind string, li localIdentity, q url.Values, wantIDs ...string) (identityRecord, string, error) {
 	items, err := s.getItems(ctx, "/library/metadata/matches", q)
+	if errors.Is(err, core.ErrNotFound) {
+		// No match is an answer: the caller stores it, so the title is not
+		// looked up again until the recheck interval passes.
+		return identityRecord{}, "", nil
+	}
 	if err != nil {
 		return identityRecord{}, "", err
 	}

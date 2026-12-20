@@ -268,7 +268,8 @@ function TimelineStep({
                   <dd
                     className={cn(
                       "min-w-0 break-words text-fg",
-                      TECHNICAL_DETAIL.has(key) && "whitespace-pre-wrap font-mono text-[11px] leading-snug",
+                      TECHNICAL_DETAIL.has(key) &&
+                        "whitespace-pre-wrap font-mono text-[11px] leading-snug",
                     )}
                   >
                     {unknownDevice

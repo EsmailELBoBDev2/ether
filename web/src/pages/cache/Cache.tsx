@@ -2224,9 +2224,7 @@ function PreloadViewerChoice({
                 disabled={disabled}
                 checked={value.includes(v.id)}
                 onChange={(e) =>
-                  onChange(
-                    e.target.checked ? [...value, v.id] : value.filter((id) => id !== v.id),
-                  )
+                  onChange(e.target.checked ? [...value, v.id] : value.filter((id) => id !== v.id))
                 }
               />
               <span className="min-w-0 break-words">{viewerName(v)}</span>

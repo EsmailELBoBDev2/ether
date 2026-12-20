@@ -5,7 +5,10 @@ import type { DatabaseStage, DatabaseWork } from "../lib/database";
 
 const allStages = ["backup", "prepare", "copy", "verify", "restart"] as const;
 
-export function databaseMoveStageLabel(stage: DatabaseStage, kind: DatabaseWork["kind"] = "promote") {
+export function databaseMoveStageLabel(
+  stage: DatabaseStage,
+  kind: DatabaseWork["kind"] = "promote",
+) {
   switch (stage) {
     case "backup":
       return t("Back up database");

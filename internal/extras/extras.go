@@ -398,6 +398,18 @@ func (s *Service) listRequest(ctx context.Context, parent *core.Title, lang stri
 	return listRequest{cacheKey: cacheKey, discoverHex: discoverHex, iso: iso, discoverOn: discoverOn, cmdOn: cmdOn, clientOnly: clientOnly}
 }
 
+// PendingList returns a completion signal for one active list fetch, or
+// nil if none is active. Recheck after each completion for concurrent fills.
+// A list can be visible in memory before its database write finishes.
+func (s *Service) PendingList() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, flight := range s.listFlights {
+		return flight.done
+	}
+	return nil
+}
+
 // List returns the extras for a title in client preference order.
 func (s *Service) List(ctx context.Context, parent *core.Title, lang string, opts ...ListOption) ([]Extra, error) {
 	req := s.listRequest(ctx, parent, lang, slices.Contains(opts, IncludeClientYouTube), nil)

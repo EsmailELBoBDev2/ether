@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -98,6 +99,12 @@ func (p DownloadQueuePersistence) snapshot() ([]byte, error) {
 // Save writes the queue snapshot only when it differs from the one the
 // database holds: waking the writer for unchanged state writes nothing.
 func (p DownloadQueuePersistence) Save() error {
+	return p.save(perftrace.WithOrigin(context.Background(), "plex downloads"))
+}
+
+// save is Save under ctx's census origin; ctx's cancellation does not stop
+// it, so the last change still lands while the server closes.
+func (p DownloadQueuePersistence) save(ctx context.Context) error {
 	if p.DB == nil {
 		return nil
 	}
@@ -111,7 +118,7 @@ func (p DownloadQueuePersistence) Save() error {
 	if st.storedKnown && bytes.Equal(st.stored, data) {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if _, err = p.DB.ExecContext(ctx, `INSERT INTO plex_downloads(server_id,snapshot) VALUES(?,?) ON CONFLICT(server_id) DO UPDATE SET snapshot=excluded.snapshot WHERE plex_downloads.snapshot<>excluded.snapshot`, p.StorageID(), string(data)); err != nil {
 		return err
@@ -205,7 +212,7 @@ func (p DownloadQueuePersistence) Run(ctx context.Context) {
 			return
 		case <-timer.C:
 		}
-		if err := p.Save(); err != nil {
+		if err := p.save(ctx); err != nil {
 			p.Log.Warn("persist downloads", "err", err)
 		}
 	}

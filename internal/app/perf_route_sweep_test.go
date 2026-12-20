@@ -135,6 +135,10 @@ func TestRouteScalingSweep(t *testing.T) {
 	reportRouteSweep(t, path, s, l)
 }
 
+// routeSweepHousehold is the number of users, owner included, at both sweep
+// sizes.
+const routeSweepHousehold = 30
+
 func routeSweepScales(mode string) (perfharness.Scale, perfharness.Scale) {
 	target := perfharness.LargeScale
 	switch {
@@ -150,7 +154,12 @@ func routeSweepScales(mode string) (perfharness.Scale, perfharness.Scale) {
 	episodesPerShow := small.SeasonsPerShow * small.EpisodesPerSeason
 	openedShows := (6_100 + episodesPerShow - 1) / episodesPerShow
 	small.Shows = max(small.Shows, openedShows)
-	small.Viewers, small.SweepFactor = 2, 1
+	// The household is configuration, not library: the same users (and
+	// their grants and settings) at both sizes, so a read of a users or
+	// grants table cannot look like growth. Activity still grows with the
+	// sweep factor (sweepViewerShare). Thirty users keep a per-viewer loop
+	// above the per-item limit (perfharness.SweepLoopLimit).
+	small.Viewers, small.SweepFactor = routeSweepHousehold-1, 1
 	small.HistoryPerViewer /= 10
 	small.InProgressPerViewer /= 10
 	if target.EpisodeShows > 0 {
@@ -161,8 +170,6 @@ func routeSweepScales(mode string) (perfharness.Scale, perfharness.Scale) {
 	large.Shows *= 10
 	large.EpisodeShows *= 10
 	large.PluginItems *= 10
-	// Scale includes the owner in its total even though Viewers excludes it.
-	large.Viewers = (small.Viewers+1)*10 - 1
 	large.SweepFactor = 10
 	return small, large
 }

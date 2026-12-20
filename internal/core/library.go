@@ -57,6 +57,15 @@ func LocalCatalogueSource(id LibraryID) string {
 	return LocalCatalogueSourcePrefix + strconv.FormatInt(int64(id), 10)
 }
 
+// A local membership row also carries its title's type and date added, in
+// date order per library (internal/localmix). Readers walk that order once
+// the migration LocalCatalogueLatestComponent/LocalCatalogueLatestVersion,
+// its online backfill, is recorded.
+const (
+	LocalCatalogueLatestComponent = "local_catalogue_latest"
+	LocalCatalogueLatestVersion   = 3
+)
+
 const FolderSourcePrefix = "folder:"
 const TypeHomeVideo MediaType = "home-video"
 

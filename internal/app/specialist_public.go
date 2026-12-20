@@ -101,6 +101,7 @@ func (a *App) runPublicRole(ctx context.Context) error {
 	if a.cfg.Get().Server.NodeRoles.Has(config.RoleServer) {
 		if a.registrar != nil {
 			a.registrar.ListenerReady()
+			background.start(func() { a.refreshPlexOwner(ctx) })
 		}
 		background.start(func() { a.runRegistrarAsLeader(ctx) })
 		background.start(func() { a.registrar.RunPortMapping(ctx) })

@@ -115,7 +115,7 @@ func TrackUpgradeWork(db *sql.DB) (finished func()) {
 }
 
 // recordedMigrations is every migration db has a receipt for.
-func recordedMigrations(ctx context.Context, db *sql.DB) (map[migrationVersion]bool, error) {
+func recordedMigrations(ctx context.Context, db Querier) (map[migrationVersion]bool, error) {
 	rows, err := db.QueryContext(ctx, `SELECT component, version FROM schema_migrations`)
 	if err != nil {
 		return nil, err

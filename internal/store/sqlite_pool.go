@@ -88,6 +88,8 @@ func (c *sqlitePoolConnector) open(ctx context.Context) (*sqliteConn, error) {
 			return nil, sc.gate.observeIO(err)
 		}
 	}
+	// The pragmas and the session reload the schema.
+	sc.settleWork()
 	return sc, nil
 }
 

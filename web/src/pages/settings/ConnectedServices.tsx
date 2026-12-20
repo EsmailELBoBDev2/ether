@@ -36,7 +36,7 @@ import { localized, t, tn } from "../../i18n";
 import { api, apiFetch, ApiError, errorMessage, type TestFn } from "../../lib/api";
 import { useAsync, useInterval } from "../../lib/hooks";
 import type { EtherConfig, LLMHealth } from "../../lib/types";
-import { MetadataCatalogue } from "./MetadataCatalogue";
+import { MetadataAttribution, MetadataCatalogue } from "./MetadataCatalogue";
 import {
   builtinMetadataSources,
   metadataSourcesOverview,
@@ -721,7 +721,9 @@ export function ConnectedServices({
       tvdb?.keySource === "environment" ||
       (!!stored &&
         stored.catalog?.tvdbDisabled !== true &&
-        (tvdb?.keySource === "built-in" || secretConfigured(stored.catalog?.tvdbKey))),
+        (secretConfigured(stored.catalog?.tvdbKey) ||
+          !!tvdb?.hasDefault ||
+          (!!tvdb?.bundled && stored.catalog?.tvdbBuiltIn === true))),
     ratings: ratings.data?.enabled,
     posterflow: posterFlowEnabled,
     ...arr.enabled,
@@ -1127,18 +1129,25 @@ export function ConnectedServices({
         storedKey={String(stored?.catalog?.[provider.key] ?? "")}
         bundled={metadata?.keySource === "built-in"}
         hasDefault={metadata?.hasDefault}
+        builtInAvailable={!!metadata?.bundled}
         fromEnvironment={metadata?.keySource === "environment"}
         customEndpoint={metadataEndpoints?.[source]}
         enabled={!!enabled[source]}
         onSetEnabled={async (on) => {
-          await saveMetadata(source === "tmdb" ? { tmdbDisabled: !on } : { tvdbDisabled: !on });
+          await saveMetadata(
+            source === "tmdb"
+              ? { tmdbDisabled: !on }
+              : { tvdbDisabled: !on, ...(on && tvdb?.bundled ? { tvdbBuiltIn: true } : {}) },
+          );
           if (!on && manage) navigate("/services/overview");
         }}
         locked={locked || busyId !== null || sources.loading}
         onSave={(key) =>
           saveMetadata({
             [provider.key]: key,
-            ...(source === "tmdb" ? { tmdbDisabled: false } : { tvdbDisabled: false }),
+            ...(source === "tmdb"
+              ? { tmdbDisabled: false }
+              : { tvdbDisabled: false, ...(tvdb?.bundled ? { tvdbBuiltIn: true } : {}) }),
           })
         }
         manage={manage}
@@ -1293,6 +1302,9 @@ export function ConnectedServices({
                   posterCards={posterCards}
                   posterSavedNote={posterSavedNote}
                   metadataCards={metadataCards}
+                  metadataAttribution={
+                    <MetadataAttribution tmdb={!!enabled.tmdb} tvdb={!!enabled.tvdb} />
+                  }
                   metadataEndpoints={metadataEndpoints}
                   onRatingsSetup={toggleRatings}
                   onPlexSetup={setupPlex}
@@ -1685,6 +1697,7 @@ function ServiceOverview({
   posterCards,
   posterSavedNote,
   metadataCards,
+  metadataAttribution,
   metadataEndpoints,
   onRatingsSetup,
   onPlexSetup,
@@ -1701,6 +1714,7 @@ function ServiceOverview({
   arrCards: ReactNode;
   ownerPosters: ReactNode;
   metadataCards: ReactNode;
+  metadataAttribution: ReactNode;
   metadataEndpoints?: MetadataEndpoints;
   onRatingsSetup: (next: boolean) => void;
   onPlexSetup: (configured: boolean) => void;
@@ -1764,6 +1778,7 @@ function ServiceOverview({
                 })}
               </p>
             ) : null}
+            {metadataAttribution}
           </div>
         }
       >

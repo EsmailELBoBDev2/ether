@@ -26,7 +26,8 @@ if ($Phase -in @("All", "Stage")) {
     " -X github.com/braedonsaunders/ether/internal/updater.Version=$Version" +
     " -X github.com/braedonsaunders/ether/internal/updater.Commit=$env:COMMIT" +
     " -X github.com/braedonsaunders/ether/internal/updater.PublicKeyB64=$env:ETHER_UPDATE_PUBLIC_KEY" +
-    " -X github.com/braedonsaunders/ether/internal/tmdb.BundledKey=$env:ETHER_TMDB_BUNDLED_KEY"
+    " -X github.com/braedonsaunders/ether/internal/tmdb.BundledKey=$env:ETHER_TMDB_BUNDLED_KEY" +
+    " -X github.com/braedonsaunders/ether/internal/tvdb.BundledKey=$env:ETHER_TVDB_BUNDLED_KEY"
 
   Write-Host "==> building web console (embedded by go:embed)"
   if (-not $env:NODE_OPTIONS) { $env:NODE_OPTIONS = "--max-old-space-size=4096" }

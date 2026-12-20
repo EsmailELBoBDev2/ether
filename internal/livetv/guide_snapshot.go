@@ -21,7 +21,6 @@ const (
 	virtualGuideRefreshEvery = 30 * time.Second
 	virtualGuideRefreshLimit = time.Minute
 	virtualGuideIdleWindow   = 15 * time.Minute
-	virtualGuideColdWait     = 5 * time.Second
 )
 
 // errVirtualGuidePreparing marks cold virtual or personal guide snapshots as a
@@ -50,6 +49,7 @@ type virtualGuideCache struct {
 	epoch          int64
 	revision       uint64
 	lastDemand     time.Time
+	ratingBounds   *scheduleRatingBounds
 	channelDemand  map[string]time.Time
 	timelineDemand map[string]time.Time
 	timeline       map[string]*virtualGuideSnapshot
@@ -608,10 +608,6 @@ func (s *Service) allowedOnNow(ctx context.Context, u *core.User, c Channel, p *
 
 type virtualGuideContextKey struct{}
 
-// virtualTuneGuideKey lets tune use its startup deadline for a cold snapshot.
-// Guide browsing retains its short cold-cache response budget.
-type virtualTuneGuideKey struct{}
-
 func entryCoversNow(entry *virtualGuideSnapshot, c Channel, epoch int64, revision uint64, now time.Time) bool {
 	if entry == nil || entry.epoch != epoch || entry.revision != revision {
 		return false
@@ -632,14 +628,10 @@ func (s *Service) prepareVirtualChannels(ctx context.Context, missing []Channel,
 		flights = append(flights, s.startChannelPrep(c, epoch, revision, now, compiled, nil))
 	}
 
-	wait := virtualGuideColdWait
-	if tuning, _ := ctx.Value(virtualTuneGuideKey{}).(bool); tuning {
-		if deadline, ok := ctx.Deadline(); ok {
-			wait = time.Until(deadline)
-		}
-	}
-	waitTimer := s.newTimer(wait)
-	defer waitTimer.Stop()
+	// Callers here need the schedule itself (guide reads, export, tune), so
+	// they wait for the build they depend on, bounded only by their own
+	// context. Listings and lineup checks never come here: they read the warm
+	// snapshots through withWarmVirtual and never wait.
 	for _, f := range flights {
 		finishWait := perftrace.StartIntentionalWait(ctx)
 		select {
@@ -648,9 +640,6 @@ func (s *Service) prepareVirtualChannels(ctx context.Context, missing []Channel,
 			if f.err != nil {
 				return errVirtualGuidePreparing
 			}
-		case <-waitTimer.C:
-			finishWait()
-			return errVirtualGuidePreparing
 		case <-ctx.Done():
 			finishWait()
 			return ctx.Err()
@@ -671,10 +660,11 @@ func (s *Service) prepareVirtualChannels(ctx context.Context, missing []Channel,
 	return nil
 }
 
-// withOnNowVirtual returns immediately with whichever virtual channel snapshots
-// are already warm and starts background warming for any cold ones. Home's
-// "On Now" shelf must never stall or fail while virtual schedules compile.
-func (s *Service) withOnNowVirtual(ctx context.Context, cs []Channel) (context.Context, map[string]bool, error) {
+// withWarmVirtual returns immediately with whichever virtual channel snapshots
+// are already warm and starts background warming for any cold ones. Lineups,
+// channel listings and Home's "On Now" shelf need at most the current
+// programme, so they must never stall or fail while virtual schedules compile.
+func (s *Service) withWarmVirtual(ctx context.Context, cs []Channel) (context.Context, map[string]bool, error) {
 	hasVirtual := false
 	for _, c := range cs {
 		if c.Kind == "virtual" && c.Enabled {

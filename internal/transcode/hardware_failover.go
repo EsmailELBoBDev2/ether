@@ -47,6 +47,18 @@ func (f *hardwareFailover) rejectFor(m *Manager, hw core.HWAccel, reason string)
 	}
 }
 
+// rejectEncoderFailure takes a failed encoder route out of this session. A
+// device fault also records the route as unhealthy for every session. A run
+// stopped by its own rate control showed no device fault: other sessions and
+// later runs keep the GPU, without a recovery cooldown.
+func (f *hardwareFailover) rejectEncoderFailure(m *Manager, spec runSpec, stderr, reason string) {
+	if rateControlFailure(spec, stderr) {
+		f.reject(spec.Accel, "hardware encoder could not keep to this video's bitrate limit")
+		return
+	}
+	f.rejectFor(m, spec.Accel, reason)
+}
+
 func (f *hardwareFailover) emit(m *Manager, session string, preferred, selected core.HWAccel, encoder string) {
 	from, reason := f.from, f.reason
 	f.from, f.reason = core.HWAccel{}, ""
@@ -110,7 +122,14 @@ func logVAAPIHDRRun(log *slog.Logger, spec runSpec, encoder string, args []strin
 		rc = args[i+1]
 	}
 	log.Info("Using VAAPI video processing", "encoder", encoder, "outputRange", pic.outRange,
-		"rateControl", rc, "gpuToneMap", method, "softwareDecode", spec.SoftwareDecode, "reason", reason)
+		"rateControl", rc, "gpuToneMap", method, "softwareDecode", resolvedSoftwareDecode(spec, args, false), "reason", reason)
+}
+
+// resolvedSoftwareDecode is the decode path the built command actually takes.
+// spec.SoftwareDecode only records a forced software decode; an unadmitted
+// source format also decodes in software without setting it.
+func resolvedSoftwareDecode(spec runSpec, args []string, rtx bool) bool {
+	return spec.SoftwareDecode || (!rtx && !spec.Decision.VideoCopy && !hasHardwareDecode(args))
 }
 
 func hardwareDisplayName(hw core.HWAccel) string {

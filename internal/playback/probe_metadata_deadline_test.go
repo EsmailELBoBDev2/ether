@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -32,28 +33,31 @@ func TestProbeMetadataWaitsUntilCallerDeadline(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			h, _, release := gatedProbeHarness(t)
-			caps := defaultCaps("android")
-			budgets := captureWarmProbeBudget(h, nil)
-			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-			defer cancel()
-			done := make(chan error, 1)
-			go func() { done <- h.m.ProbeMetadata(ctx, owner, movieKey, caps) }()
-			if budget := waitWarmProbeBudget(t, budgets, done); budget <= tc.probeAt {
-				t.Fatalf("caller wait budget = %s, must allow probe at %s", budget, tc.probeAt)
-			}
-			release()
-			select {
-			case err := <-done:
-				if err != nil {
-					t.Fatalf("probe landing inside the deadline returned %v", err)
+			synctest.Test(t, func(t *testing.T) {
+				h, _, release := gatedProbeHarness(t)
+				h.serveInBubble()
+				caps := defaultCaps("android")
+				budgets := captureWarmProbeBudget(h, nil)
+				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { done <- h.m.ProbeMetadata(ctx, owner, movieKey, caps) }()
+				if budget := waitWarmProbeBudget(t, budgets, done); budget <= tc.probeAt {
+					t.Fatalf("caller wait budget = %s, must allow probe at %s", budget, tc.probeAt)
 				}
-			case <-ctx.Done():
-				t.Fatal("probe did not complete inside the caller deadline")
-			}
-			if info, ok := h.m.WarmProbeInfo(owner, caps, movieKey); !ok || info.Estimated || len(info.Streams) == 0 {
-				t.Fatalf("probed tracks not adopted: ok=%v info=%+v", ok, info)
-			}
+				release()
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Fatalf("probe landing inside the deadline returned %v", err)
+					}
+				case <-ctx.Done():
+					t.Fatal("probe did not complete inside the caller deadline")
+				}
+				if info, ok := h.m.WarmProbeInfo(owner, caps, movieKey); !ok || info.Estimated || len(info.Streams) == 0 {
+					t.Fatalf("probed tracks not adopted: ok=%v info=%+v", ok, info)
+				}
+			})
 		})
 	}
 }
@@ -313,143 +317,149 @@ func (r *playProbeGatingResolver) Resolve(ctx context.Context, req core.ResolveR
 
 func TestProbePlayMetadataIgnoresLocalResponseWarmMissAndSpeculationOff(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"}, withPlaybackDB)
-	caps := defaultCaps("plezy-tv")
-	id := identity{userID: owner.ID, clientID: caps.ClientID, key: movieKey, surface: h.m.playbackSurface(string(caps.Protocol))}
+	synctest.Test(t, func(t *testing.T) {
+		h := newBubbleHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"}, withPlaybackDB)
+		caps := defaultCaps("plezy-tv")
+		id := identity{userID: owner.ID, clientID: caps.ClientID, key: movieKey, surface: h.m.playbackSurface(string(caps.Protocol))}
 
-	// Populate a warmMiss from a failed speculative detail warm-up.
-	gating := &playProbeGatingResolver{Resolver: h.resolver, rejectSpec: true}
-	h.m.deps.Resolver = gating
-	if !h.m.Prewarm(context.Background(), owner, movieKey, caps, core.PrewarmOptions{Reason: core.PrewarmDetail, PlayIntent: true}) {
-		t.Fatal("initial speculative prewarm skipped")
-	}
-	waitWarmGone(t, h, id)
+		// Populate a warmMiss from a failed speculative detail warm-up.
+		gating := &playProbeGatingResolver{Resolver: h.resolver, rejectSpec: true}
+		h.m.deps.Resolver = gating
+		if !h.m.Prewarm(context.Background(), owner, movieKey, caps, core.PrewarmOptions{Reason: core.PrewarmDetail, PlayIntent: true}) {
+			t.Fatal("initial speculative prewarm skipped")
+		}
+		waitWarmGone(t, h, id)
 
-	// Turn off speculation/detail warm-up and pass LocalResponse, matching a
-	// detail handler with warm-ups disabled and a cached negative.
-	cfg := h.m.config()
-	cfg.Cache.DisableSpeculation = true
-	cfg.Cache.DetailWarmup = "off"
-	h.m.SetConfig(cfg)
+		// Turn off speculation/detail warm-up and pass LocalResponse, matching a
+		// detail handler with warm-ups disabled and a cached negative.
+		cfg := h.m.config()
+		cfg.Cache.DisableSpeculation = true
+		cfg.Cache.DetailWarmup = "off"
+		h.m.SetConfig(cfg)
 
-	ctx, cancel := context.WithTimeout(core.WithLocalResponse(context.Background()), 12*time.Second)
-	defer cancel()
-	if err := h.m.ProbePlayMetadata(ctx, owner, movieKey, caps); err != nil {
-		t.Fatalf("ProbePlayMetadata failed: %v", err)
-	}
-	if gating.lastSpec || gating.lastPurp != core.IndexerPurposePlayback {
-		t.Fatalf("play probe ran with speculative=%v purpose=%q, want false/%q", gating.lastSpec, gating.lastPurp, core.IndexerPurposePlayback)
-	}
-	if info, ok := h.m.WarmProbeInfo(owner, caps, movieKey); !ok || info.Estimated || len(info.Streams) == 0 {
-		t.Fatalf("WarmProbeInfo missing probed streams: ok=%v info=%+v", ok, info)
-	}
-	// The following Prepare must adopt the same warm entry without re-resolving or re-probing.
-	if _, err := h.m.Prepare(context.Background(), owner, movieKey, caps); err != nil {
-		t.Fatalf("Prepare after ProbePlayMetadata: %v", err)
-	}
-	if r, p := counts(h); r != 1 || p != 1 {
-		t.Fatalf("Prepare repeated work after ProbePlayMetadata: resolves=%d probes=%d", r, p)
-	}
+		ctx, cancel := context.WithTimeout(core.WithLocalResponse(context.Background()), 12*time.Second)
+		defer cancel()
+		if err := h.m.ProbePlayMetadata(ctx, owner, movieKey, caps); err != nil {
+			t.Fatalf("ProbePlayMetadata failed: %v", err)
+		}
+		if gating.lastSpec || gating.lastPurp != core.IndexerPurposePlayback {
+			t.Fatalf("play probe ran with speculative=%v purpose=%q, want false/%q", gating.lastSpec, gating.lastPurp, core.IndexerPurposePlayback)
+		}
+		if info, ok := h.m.WarmProbeInfo(owner, caps, movieKey); !ok || info.Estimated || len(info.Streams) == 0 {
+			t.Fatalf("WarmProbeInfo missing probed streams: ok=%v info=%+v", ok, info)
+		}
+		// The following Prepare must adopt the same warm entry without re-resolving or re-probing.
+		if _, err := h.m.Prepare(context.Background(), owner, movieKey, caps); err != nil {
+			t.Fatalf("Prepare after ProbePlayMetadata: %v", err)
+		}
+		if r, p := counts(h); r != 1 || p != 1 {
+			t.Fatalf("Prepare repeated work after ProbePlayMetadata: resolves=%d probes=%d", r, p)
+		}
+	})
 }
 
 func TestProbePlayMetadataJoinsInFlightAndRetriesSpeculativeFailure(t *testing.T) {
 	t.Run("joins-and-promotes-inflight", func(t *testing.T) {
 		t.Parallel()
-		h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"}, withPlaybackDB)
-		gate := make(chan struct{})
-		entered := make(chan struct{}, 1)
-		gating := &playProbeGatingResolver{Resolver: h.resolver, gate: gate, entered: entered}
-		h.m.deps.Resolver = gating
-		caps := defaultCaps("plezy-join")
+		synctest.Test(t, func(t *testing.T) {
+			h := newBubbleHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"}, withPlaybackDB)
+			gate := make(chan struct{})
+			entered := make(chan struct{}, 1)
+			gating := &playProbeGatingResolver{Resolver: h.resolver, gate: gate, entered: entered}
+			h.m.deps.Resolver = gating
+			caps := defaultCaps("plezy-join")
 
-		if !h.m.Prewarm(context.Background(), owner, movieKey, caps, core.PrewarmOptions{Reason: core.PrewarmDetail, PlayIntent: true}) {
-			t.Fatal("speculative prewarm skipped")
-		}
-		<-entered
-
-		done := make(chan error, 1)
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-			defer cancel()
-			done <- h.m.ProbePlayMetadata(ctx, owner, movieKey, caps)
-		}()
-
-		// Wait until ProbePlayMetadata promotes the in-flight entry before releasing Resolve.
-		id := identity{userID: owner.ID, clientID: caps.ClientID, key: movieKey, surface: h.m.playbackSurface(string(caps.Protocol))}
-		deadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(deadline) {
-			h.m.mu.Lock()
-			e := h.m.warm[id]
-			h.m.mu.Unlock()
-			if e != nil && e.isPromoted() {
-				break
+			if !h.m.Prewarm(context.Background(), owner, movieKey, caps, core.PrewarmOptions{Reason: core.PrewarmDetail, PlayIntent: true}) {
+				t.Fatal("speculative prewarm skipped")
 			}
-			time.Sleep(5 * time.Millisecond)
-		}
-		close(gate)
+			<-entered
 
-		if err := <-done; err != nil {
-			t.Fatalf("ProbePlayMetadata join failed: %v", err)
-		}
-		if r, p := counts(h); r != 1 || p != 1 {
-			t.Fatalf("joined flight repeated work: resolves=%d probes=%d", r, p)
-		}
+			done := make(chan error, 1)
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+				defer cancel()
+				done <- h.m.ProbePlayMetadata(ctx, owner, movieKey, caps)
+			}()
+
+			// Wait until ProbePlayMetadata promotes the in-flight entry before releasing Resolve.
+			id := identity{userID: owner.ID, clientID: caps.ClientID, key: movieKey, surface: h.m.playbackSurface(string(caps.Protocol))}
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				h.m.mu.Lock()
+				e := h.m.warm[id]
+				h.m.mu.Unlock()
+				if e != nil && e.isPromoted() {
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			close(gate)
+
+			if err := <-done; err != nil {
+				t.Fatalf("ProbePlayMetadata join failed: %v", err)
+			}
+			if r, p := counts(h); r != 1 || p != 1 {
+				t.Fatalf("joined flight repeated work: resolves=%d probes=%d", r, p)
+			}
+		})
 	})
 
 	t.Run("retries-after-speculative-failure", func(t *testing.T) {
 		t.Parallel()
-		h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"}, withPlaybackDB)
-		specGate := make(chan struct{})
-		specEntered := make(chan struct{}, 1)
-		// First resolve (speculative) blocks until Play joins, then fails;
-		// the foreground retry must run and succeed.
-		h.m.deps.Resolver = &playProbeFuncResolver{
-			Resolver: h.resolver,
-			fn: func(ctx context.Context, req core.ResolveRequest) (*core.Resolution, error) {
-				if core.IndexerPurpose(ctx) == core.IndexerPurposeWarmup {
-					select {
-					case specEntered <- struct{}{}:
-					default:
+		synctest.Test(t, func(t *testing.T) {
+			h := newBubbleHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"}, withPlaybackDB)
+			specGate := make(chan struct{})
+			specEntered := make(chan struct{}, 1)
+			// First resolve (speculative) blocks until Play joins, then fails;
+			// the foreground retry must run and succeed.
+			h.m.deps.Resolver = &playProbeFuncResolver{
+				Resolver: h.resolver,
+				fn: func(ctx context.Context, req core.ResolveRequest) (*core.Resolution, error) {
+					if core.IndexerPurpose(ctx) == core.IndexerPurposeWarmup {
+						select {
+						case specEntered <- struct{}{}:
+						default:
+						}
+						<-specGate
+						return nil, core.ErrForegroundOnly
 					}
-					<-specGate
-					return nil, core.ErrForegroundOnly
-				}
-				return h.resolver.Resolve(ctx, req)
-			},
-		}
-		caps := defaultCaps("plezy-retry")
-
-		if !h.m.Prewarm(context.Background(), owner, movieKey, caps, core.PrewarmOptions{Reason: core.PrewarmDetail, PlayIntent: true}) {
-			t.Fatal("speculative prewarm skipped")
-		}
-		<-specEntered
-
-		done := make(chan error, 1)
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-			defer cancel()
-			done <- h.m.ProbePlayMetadata(ctx, owner, movieKey, caps)
-		}()
-
-		id := identity{userID: owner.ID, clientID: caps.ClientID, key: movieKey, surface: h.m.playbackSurface(string(caps.Protocol))}
-		deadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(deadline) {
-			h.m.mu.Lock()
-			e := h.m.warm[id]
-			h.m.mu.Unlock()
-			if e != nil && e.isPromoted() {
-				break
+					return h.resolver.Resolve(ctx, req)
+				},
 			}
-			time.Sleep(5 * time.Millisecond)
-		}
-		close(specGate)
+			caps := defaultCaps("plezy-retry")
 
-		if err := <-done; err != nil {
-			t.Fatalf("ProbePlayMetadata retry failed: %v", err)
-		}
-		if info, ok := h.m.WarmProbeInfo(owner, caps, movieKey); !ok || info.Estimated || len(info.Streams) == 0 {
-			t.Fatalf("retry did not publish probed tracks: ok=%v info=%+v", ok, info)
-		}
+			if !h.m.Prewarm(context.Background(), owner, movieKey, caps, core.PrewarmOptions{Reason: core.PrewarmDetail, PlayIntent: true}) {
+				t.Fatal("speculative prewarm skipped")
+			}
+			<-specEntered
+
+			done := make(chan error, 1)
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+				defer cancel()
+				done <- h.m.ProbePlayMetadata(ctx, owner, movieKey, caps)
+			}()
+
+			id := identity{userID: owner.ID, clientID: caps.ClientID, key: movieKey, surface: h.m.playbackSurface(string(caps.Protocol))}
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				h.m.mu.Lock()
+				e := h.m.warm[id]
+				h.m.mu.Unlock()
+				if e != nil && e.isPromoted() {
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			close(specGate)
+
+			if err := <-done; err != nil {
+				t.Fatalf("ProbePlayMetadata retry failed: %v", err)
+			}
+			if info, ok := h.m.WarmProbeInfo(owner, caps, movieKey); !ok || info.Estimated || len(info.Streams) == 0 {
+				t.Fatalf("retry did not publish probed tracks: ok=%v info=%+v", ok, info)
+			}
+		})
 	})
 }
 

@@ -243,6 +243,12 @@ func (a *App) optionalStartup(ctx context.Context, id, name string, err error) {
 	if err != nil {
 		a.log.Warn("Optional feature unavailable", "feature", name, "err", err)
 	}
+	// Recording the outcome reads and may write the problem list. During
+	// startup that waits until the server listens.
+	a.listening.afterListening(func() { a.recordOptionalStartup(context.WithoutCancel(ctx), id, name, err) })
+}
+
+func (a *App) recordOptionalStartup(ctx context.Context, id, name string, err error) {
 	svc := a.problemsService()
 	if svc == nil {
 		return

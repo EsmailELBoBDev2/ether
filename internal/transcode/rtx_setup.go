@@ -47,12 +47,17 @@ func (m *Manager) startRTXSetup(goos string) {
 		gpu:     func(ctx context.Context) error { return checkRTXGPU(ctx, m.runner) },
 		install: newRTXInstaller(m.opts.runtimeDir, m.runner).ensure}
 	w.resolve = resolver.resolve
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	// A deferred manager starts this after New, so Close may have run.
+	if m.closed || m.rtxSetup != nil {
+		cancel()
+		return
+	}
 	m.rtxSetup = w
 	m.wg.Add(1)
 	go m.runRTXSetup(w)
-	m.mu.Lock()
 	w.changedLocked()
-	m.mu.Unlock()
 }
 
 func (m *Manager) runRTXSetup(w *rtxSetupWorker) {

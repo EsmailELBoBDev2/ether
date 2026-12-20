@@ -159,7 +159,10 @@ type Channel struct {
 	DVRMinutes           int             `json:"dvrMinutes,omitempty"`
 	Personal             *PersonalRecipe `json:"personal,omitempty"`
 	personalViewer       *core.User
-	Screens              *ChannelScreens `json:"screens,omitempty"`
+	// scheduleBound, set on a check copy while the schedule builds, is the
+	// rating bound that stands in for the unknown programme airing now.
+	scheduleBound *string
+	Screens       *ChannelScreens `json:"screens,omitempty"`
 
 	Look *ChannelLook `json:"look,omitempty"`
 	// clipDuration is supplied on a channel copy; scheduling performs no I/O.
@@ -527,6 +530,13 @@ type Options struct {
 	Events *events.Bus
 	// Allowed applies additional owner title/genre policies to every surface.
 	Allowed func(*core.User, *core.Title) bool
+	// TitlesRestricted reports whether this viewer has rules of their own in
+	// Allowed (blocked genres, keywords or tags, a share filter, custom
+	// catalogue rules) that can hide a title the owner would see. A lineup
+	// hides a channel whose programme is not known yet from such a viewer.
+	// When nil, every viewer except the owner counts as restricted whenever
+	// Allowed is set.
+	TitlesRestricted func(*core.User) bool
 	// Warm resolves/primes a title without opening a viewer stream.
 	Warm func(context.Context, core.RatingKey, time.Duration) error
 	// Availability is the resolver's cached playability. Known-unavailable

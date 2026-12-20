@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -55,7 +56,7 @@ func RegisterSQLiteDeferredIndexes(component string, indexes []SQLiteIndex) {
 	panic("store: invalid deferred SQLite index registration for " + component)
 }
 
-func sqliteIndexesReady(ctx context.Context, db *sql.DB, indexes []SQLiteIndex) (bool, error) {
+func sqliteIndexesReady(ctx context.Context, db Querier, indexes []SQLiteIndex) (bool, error) {
 	names := make([]any, 0, len(indexes))
 	for _, index := range indexes {
 		names = append(names, index.Name)
@@ -177,19 +178,23 @@ func OnlineIndexBuilds(ctx context.Context, db *sql.DB) IndexBuilds {
 	return IndexBuilds{Built: gate.indexBuilds.built.Load(), Interrupted: gate.indexBuilds.interrupted.Load()}
 }
 
+// buildableIndex is a CREATE INDEX an index build turn runs: a plain or a
+// unique index, the same statement onlineCreateIndex reads otherwise.
+var buildableIndex = regexp.MustCompile(`(?is)^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(IF\s+NOT\s+EXISTS\s+)?"?([A-Za-z_][A-Za-z_0-9]*)"?\s+(ON\s.+)$`)
+
 // indexBuildTarget is the table an index statement builds on and the shape
 // of what it reads there (indexShape).
 func indexBuildTarget(ddl string) (table, shape string, err error) {
 	pieces := sqlStatements(ddl)
 	if len(pieces) == 1 {
-		if match := onlineCreateIndex.FindStringSubmatch(pieces[0]); match != nil {
+		if match := buildableIndex.FindStringSubmatch(pieces[0]); match != nil {
 			shape = indexShape(match[3])
 			if table = indexTable(shape); table != "" {
 				return table, shape, nil
 			}
 		}
 	}
-	return "", "", fmt.Errorf("store: %.80q is not a plain CREATE INDEX", ddl)
+	return "", "", fmt.Errorf("store: %.80q is not a single CREATE INDEX", ddl)
 }
 
 // buildIndexTurn builds one index and its statistics in one writer turn that
@@ -197,34 +202,53 @@ func indexBuildTarget(ddl string) (table, shape string, err error) {
 // holding nothing, and its turn waits until no foreground writer does. It
 // logs one line per index built.
 func buildIndexTurn(ctx context.Context, db *sql.DB, index SQLiteIndex) error {
+	_, err := buildIndexTurnIf(ctx, db, index, nil)
+	return err
+}
+
+// buildIndexTurnIf is buildIndexTurn for an index that is built only while
+// wanted says so. wanted is asked before the table is read, with db, and
+// again inside the writer turn, with its transaction, right before the
+// build: nothing can change the schema between that answer and the build.
+// built reports whether this turn built the index.
+func buildIndexTurnIf(ctx context.Context, db *sql.DB, index SQLiteIndex, wanted func(context.Context, Querier) (bool, error)) (built bool, err error) {
 	table, shape, err := indexBuildTarget(index.DDL)
 	if err != nil {
-		return err
+		return false, err
 	}
 	exists, err := sqliteIndexExists(ctx, db, index.Name)
 	if err != nil || exists {
-		return err
+		return false, err
+	}
+	if wanted != nil {
+		if ok, err := wanted(ctx, db); err != nil || !ok {
+			return false, err
+		}
 	}
 	var rows int64
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM `+quoteIdent(table)+` LIMIT ?)`, analyzeCopyRows+1).Scan(&rows); err != nil {
-		return fmt.Errorf("count %s: %w", table, err)
+		return false, fmt.Errorf("count %s: %w", table, err)
 	}
 	turn := ctx
 	if rows > analyzeCopyRows {
 		if rows, err = preReadIndexTable(ctx, db, table, shape); err != nil {
-			return fmt.Errorf("read %s before building %s: %w", table, index.Name, err)
+			return false, fmt.Errorf("read %s before building %s: %w", table, index.Name, err)
 		}
 		turn = withSQLiteIdleWriter(ctx)
 	}
 	gate := gateOfDB(ctx, db)
 	var held time.Duration
-	var built bool
 	_, err = runOnlineStep(turn, db, func(ctx context.Context, tx *sql.Tx) (bool, error) {
 		began := time.Now()
 		defer func() { held = time.Since(began) }()
 		// The schema may have changed while the turn waited.
 		if exists, err := sqliteIndexExists(ctx, tx, index.Name); err != nil || exists {
 			return true, err
+		}
+		if wanted != nil {
+			if ok, err := wanted(ctx, tx); err != nil || !ok {
+				return true, err
+			}
 		}
 		// Writers that queue behind the build wait for it rather than
 		// failing at the usual ten seconds.
@@ -244,12 +268,12 @@ func buildIndexTurn(ctx context.Context, db *sql.DB, index SQLiteIndex) error {
 		}
 	}
 	if err != nil {
-		return fmt.Errorf("build index %s: %w", index.Name, err)
+		return false, fmt.Errorf("build index %s: %w", index.Name, err)
 	}
 	if built {
 		storeLog().Info("store: built an index", "table", table, "index", index.Name, "rows", rows, "held", held.Round(time.Millisecond))
 	}
-	return nil
+	return built, nil
 }
 
 // createIndexAnalyzedTx is CreateIndexAnalyzed inside the caller's

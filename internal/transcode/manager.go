@@ -58,6 +58,7 @@ type options struct {
 	renderDevices                     func() []string
 	gpuVendor                         func(string) string
 	detectHW                          bool
+	deferDetection                    bool
 	hardwareOnly                      bool
 	idleTimeout                       time.Duration
 	segmentTimeout                    time.Duration
@@ -172,6 +173,14 @@ func WithRunner(r Runner) Option { return func(o *options) { o.runner = r } }
 
 // WithoutHWDetection skips the startup hardware probe and encodes on CPU.
 func WithoutHWDetection() Option { return func(o *options) { o.detectHW = false } }
+
+// WithDeferredDetection makes New run no FFmpeg at all: it only finds the
+// executables. The FFmpeg feature, hardware and RTX probes start when the
+// owner calls StartHardwareDetection (a server does once it listens), or on
+// the first use that needs their result, whichever comes first. Work that
+// needs the result (an encode, a decision that is not Direct Play) waits for
+// the probe; status readers and Direct Play never do.
+func WithDeferredDetection() Option { return func(o *options) { o.deferDetection = true } }
 
 // WithHardwareOnly requires video-encoding runs on this manager to use a
 // hardware video encoder and never fall back to software (libx264/libx265).
@@ -307,13 +316,21 @@ func (m *Manager) stageExternalSubtitle(dir string, info core.MediaInfo, source 
 
 // Manager runs ffmpeg for Ether. It implements core.Transcoder.
 type Manager struct {
-	replayOpenings  replayOpenings
-	openingSpeeds   openingSpeeds
-	encodeSpeedsMu  sync.Mutex
-	encodeSpeeds    *lru.Cache[encodeSpeedKey, encodeSpeedSample]
-	state           atomic.Pointer[hardwareState]
-	detecting       atomic.Bool
-	hwDetect        *hwDetectWorker
+	replayOpenings replayOpenings
+	openingSpeeds  openingSpeeds
+	encodeSpeedsMu sync.Mutex
+	encodeSpeeds   *lru.Cache[encodeSpeedKey, encodeSpeedSample]
+	state          atomic.Pointer[hardwareState]
+	detecting      atomic.Bool
+	hwDetect       *hwDetectWorker
+	// hwReady closes once the first hardware detection has published its
+	// result (or failed for good, or the manager closed). With deferred
+	// detection, hwStart starts it once and rtxGOOS is kept for the RTX
+	// setup that starts with it.
+	hwReady         chan struct{}
+	hwReadyOnce     sync.Once
+	hwStart         sync.Once
+	rtxGOOS         string
 	retired         []*hardwareState
 	textCues        textCueStore
 	slotChanged     chan struct{}
@@ -423,24 +440,40 @@ func New(cfg config.Transcode, logger *slog.Logger, opts ...Option) (*Manager, e
 	if m.tempDir == "" {
 		m.tempDir = filepath.Join(os.TempDir(), "ether-transcode")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	st, err := m.detectHardware(ctx, cfg, nil, true, false)
-	if err != nil {
-		return nil, err
-	}
-	m.state.Store(st)
-	m.syncHardwareHealth()
-	m.cleanStale()
-	m.primeHardwareDecode(st, nil, cfg, false)
-	m.wg.Add(1)
-	go m.reaper()
-	m.startHWDetectWorker()
+	m.hwReady = make(chan struct{})
 	f := defaultFinder()
 	if o.finder != nil {
 		f = *o.finder
 	}
-	if !cfg.VideoEncodeBlocked() {
+	m.rtxGOOS = f.goos
+	var st *hardwareState
+	if o.deferDetection {
+		// Only the executables are found here, on disk. Everything that
+		// runs FFmpeg waits for StartHardwareDetection or a first use.
+		var err error
+		if st, err = m.pendingHardware(f, cfg); err != nil {
+			return nil, err
+		}
+		m.detecting.Store(true)
+	} else {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		var err error
+		if st, err = m.detectHardware(ctx, cfg, nil, true, false); err != nil {
+			return nil, err
+		}
+		m.markHardwareReady()
+	}
+	m.state.Store(st)
+	m.syncHardwareHealth()
+	m.cleanStale()
+	if !st.pending {
+		m.primeHardwareDecode(st, nil, cfg, false)
+	}
+	m.wg.Add(1)
+	go m.reaper()
+	m.startHWDetectWorker()
+	if !o.deferDetection && !cfg.VideoEncodeBlocked() {
 		m.startRTXSetup(f.goos)
 	}
 	return m, nil
@@ -541,13 +574,13 @@ func cleanStaleDownloads(dir string) {
 }
 
 // Version is the ffmpeg version string.
-func (m *Manager) Version() string { return m.hardware().version }
+func (m *Manager) Version() string { return m.currentHardware().version }
 
 // FFmpegPath is the ffmpeg executable in use.
-func (m *Manager) FFmpegPath() string { return m.hardware().ffmpeg }
+func (m *Manager) FFmpegPath() string { return m.currentHardware().ffmpeg }
 
 // FFprobePath is the ffprobe executable in use.
-func (m *Manager) FFprobePath() string { return m.hardware().ffprobe }
+func (m *Manager) FFprobePath() string { return m.currentHardware().ffprobe }
 
 // Capability is the owner-visible transcoder health card: which colour and
 // tone-map paths were probed, plus the latest graph failure.
@@ -576,7 +609,7 @@ func (m *Manager) Capability() Capability {
 	m.mu.Lock()
 	playback := m.graphErr
 	m.mu.Unlock()
-	st := m.hardware()
+	st := m.currentHardware()
 	testing := m.detecting.Load()
 	var hwToneMap *bool
 	if st.hw.Name != "" && st.hw.Name != AccelNone {
@@ -707,9 +740,16 @@ func (m *Manager) ToneMapsDolbyVisionProfile5() bool {
 	return m != nil && m.hardware().feat.hasFilter("tonemapx")
 }
 
-// HWAccel implements core.Transcoder.
+// HWAccel implements core.Transcoder. Before the first detection of a
+// deferred manager it waits for it; status readers use CurrentHWAccel.
 func (m *Manager) HWAccel() core.HWAccel {
 	return cloneHWAccel(m.hardware().hw)
+}
+
+// CurrentHWAccel is the selected hardware as it stands, without waiting for
+// a detection in progress: none until the first one has finished.
+func (m *Manager) CurrentHWAccel() core.HWAccel {
+	return cloneHWAccel(m.currentHardware().hw)
 }
 
 func cloneHWAccel(src core.HWAccel) core.HWAccel {
@@ -745,7 +785,7 @@ func cloneHWAccel(src core.HWAccel) core.HWAccel {
 // HardwareDevices returns the probed encoder inventory in preference order.
 func (m *Manager) HardwareDevices() []core.HWAccel {
 	var devices []core.HWAccel
-	for _, st := range m.hardware().devices() {
+	for _, st := range m.currentHardware().devices() {
 		if st.hw.Name != "" && st.hw.Name != AccelNone {
 			devices = append(devices, cloneHWAccel(st.hw))
 		}
@@ -840,7 +880,7 @@ func (m *Manager) policyFor(st *hardwareState) Policy {
 // VideoTranscodingOff reports whether video re-encoding is disabled for movies
 // and shows, or there is no usable local video encoder.
 func (m *Manager) VideoTranscodingOff() bool {
-	return m.videoTranscodingOffFor(m.hardware())
+	return m.videoTranscodingOffFor(m.currentHardware())
 }
 
 func (m *Manager) videoTranscodingOffFor(st *hardwareState) bool {
@@ -855,7 +895,7 @@ func (m *Manager) videoTranscodingOffFor(st *hardwareState) bool {
 // Probe implements core.Transcoder.
 func (m *Manager) Probe(ctx context.Context, inputURL string) (*core.MediaInfo, error) {
 	start := time.Now()
-	info, err := probe(ctx, m.runner, m.hardware().ffprobe, inputURL)
+	info, err := probe(ctx, m.runner, m.currentHardware().ffprobe, inputURL)
 	if err != nil {
 		return nil, err
 	}
@@ -876,6 +916,13 @@ func videoOffForRequest(cfg config.Transcode, req core.HLSRequest) bool {
 
 // Decide implements core.Transcoder.
 func (m *Manager) Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions) core.Decision {
+	if st := m.currentHardware(); st.pending {
+		// Direct Play uses nothing the hardware probe finds, so it never
+		// waits for it. Any other decision does.
+		if d := m.decideFor(st, info, caps, opts); d.Kind == core.DecisionDirectPlay {
+			return d
+		}
+	}
 	return m.decideFor(m.hardware(), info, caps, opts)
 }
 
@@ -2436,7 +2483,7 @@ func (m *Manager) reaper() {
 			return
 		case <-t.C:
 			m.reapIdle(m.now())
-			if cache, ok := m.hardware().feat.decode.(*decodeProbeCache); ok {
+			if cache, ok := m.currentHardware().feat.decode.(*decodeProbeCache); ok {
 				cache.retryExpired()
 			}
 			m.closeRetiredHardwareIfIdle()
@@ -2617,7 +2664,7 @@ func (m *Manager) Close() error {
 func (m *Manager) drainShutdownWorkers(done chan struct{}, legacyHTTP []*httpSession, retired []*hardwareState) {
 	defer close(done)
 	var workers sync.WaitGroup
-	if st := m.hardware(); st != nil && st != emptyHardwareState {
+	if st := m.currentHardware(); st != nil && st != emptyHardwareState {
 		workers.Go(st.close)
 	}
 	for _, old := range retired {
@@ -2820,7 +2867,7 @@ func (m *Manager) streamSubtitle(ctx context.Context, args []string, w io.Writer
 func (m *Manager) runSubtitleStream(ctx context.Context, args []string, w io.Writer, stderr *tailWriter) error {
 	ctx, cancel := context.WithTimeout(ctx, maxProcessLifetime)
 	defer cancel()
-	if err := m.runner.Run(ctx, Command{Path: m.hardware().ffmpeg, Args: args, Stdout: w, Stderr: stderr}); err != nil {
+	if err := m.runner.Run(ctx, Command{Path: m.currentHardware().ffmpeg, Args: args, Stdout: w, Stderr: stderr}); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -2849,7 +2896,7 @@ func (m *Manager) extractSubtitle(ctx context.Context, inputURL string, streamIn
 	if core.IsSubtitleRead(ctx) {
 		args = append([]string{"-xerror"}, args...)
 	}
-	err := m.runner.Run(ctx, Command{Path: m.hardware().ffmpeg, Args: args, Stdout: w, Stderr: &stderr})
+	err := m.runner.Run(ctx, Command{Path: m.currentHardware().ffmpeg, Args: args, Stdout: w, Stderr: &stderr})
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()

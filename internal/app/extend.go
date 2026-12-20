@@ -53,13 +53,16 @@ func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) error {
 		// Installed add-ons join the runtime indexer list after the plugin
 		// manager starts. Include them before publishing availability.
 		a.reapplyAddonIndexers()
-		state, err := a.upgradeAvailabilityFeeds(ctx, &lastUnreadableWarning)
+		// Only the upgrade markers are read here. Rekeying the stored
+		// evidence runs after the server listens; until then the service
+		// reads the evidence under the generation it was written with.
+		state, err := a.availabilityUpgradeState(ctx)
 		if err != nil {
-			if !a.watchesAvailabilityUpgrade() || ctx.Err() != nil {
+			if ctx.Err() != nil {
 				step()
 				return fmt.Errorf("availability upgrade: %w", err)
 			}
-			a.log.Warn("Could not start the availability upgrade; will retry", "error", err)
+			a.log.Warn("Could not read the availability upgrade state; will retry", "error", err)
 		}
 		upgradeState.Store(uint32(state))
 	}
@@ -82,41 +85,44 @@ func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) error {
 		stopMigration()
 		migration.Wait()
 	})
-	if a.watchesAvailabilityUpgrade() && availability.FeedUpgradeState(upgradeState.Load()) != availability.FeedUpgradeComplete {
+	if a.availabilityRetries(&upgradeState) {
 		migration.start(func() {
+			// The upgrade writes the evidence of every source: it waits
+			// until the server listens, then runs at once.
+			if !a.listening.wait(migrationCtx) {
+				return
+			}
 			retryInterval := func(state availability.FeedUpgradeState) time.Duration {
 				if state == availability.FeedUpgradePolicyPending {
 					return availabilityUpgradeBackoff
 				}
 				return time.Second
 			}
-			ticker := time.NewTicker(retryInterval(availability.FeedUpgradeState(upgradeState.Load())))
-			defer ticker.Stop()
 			var lastWarning time.Time
+			timer := time.NewTimer(0)
+			defer timer.Stop()
 			for {
 				select {
 				case <-migrationCtx.Done():
 					return
-				case <-ticker.C:
-					state, err := a.upgradeAvailabilityFeeds(migrationCtx, &lastUnreadableWarning)
-					if err != nil {
-						if migrationCtx.Err() == nil && time.Since(lastWarning) >= availabilityUpgradeBackoff {
-							a.log.Warn("Could not finish the availability upgrade; will retry", "error", err)
-							lastWarning = time.Now()
-						}
-						continue
-					}
-					previous := upgradeState.Swap(uint32(state))
-					if previous != uint32(state) {
-						if a.availability != nil {
-							a.availability.InvalidateTitleMatches()
-						}
-						ticker.Reset(retryInterval(state))
-					}
-					if state == availability.FeedUpgradeComplete {
-						return
-					}
+				case <-timer.C:
 				}
+				state, err := a.upgradeAvailabilityFeeds(migrationCtx, &lastUnreadableWarning)
+				if err != nil {
+					if migrationCtx.Err() == nil && time.Since(lastWarning) >= availabilityUpgradeBackoff {
+						a.log.Warn("Could not finish the availability upgrade; will retry", "error", err)
+						lastWarning = time.Now()
+					}
+					timer.Reset(retryInterval(availability.FeedUpgradeState(upgradeState.Load())))
+					continue
+				}
+				if previous := upgradeState.Swap(uint32(state)); previous != uint32(state) && a.availability != nil {
+					a.availability.InvalidateTitleMatches()
+				}
+				if state == availability.FeedUpgradeComplete {
+					return
+				}
+				timer.Reset(retryInterval(state))
 			}
 		})
 	}

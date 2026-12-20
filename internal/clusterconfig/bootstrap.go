@@ -163,6 +163,9 @@ func Init(ctx context.Context, o InitOptions) error {
 			if store.IsUnavailable(err) {
 				return setupStage(errSetupCopyConnection, err)
 			}
+			if valueErr, ok := copyValueError(err); ok {
+				return valueErr
+			}
 			return setupPostgresError(err, errSetupCopy)
 		}
 		log.Info("cluster init: copied the local database to PostgreSQL")

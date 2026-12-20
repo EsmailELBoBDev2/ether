@@ -280,3 +280,18 @@ func ReportHomeWorkPending(ctx context.Context) {
 		pending()
 	}
 }
+
+type menuChoicesKey struct{}
+
+// WithMenuChoices marks a release-choice read for a positional (Plex)
+// version list: only the title's release set and the always-listed releases
+// are wanted, in the list's stable order, without ranking every release.
+func WithMenuChoices(ctx context.Context) context.Context {
+	return context.WithValue(ctx, menuChoicesKey{}, true)
+}
+
+// MenuChoices reports a release-choice read for a positional version list.
+func MenuChoices(ctx context.Context) bool {
+	v, _ := ctx.Value(menuChoicesKey{}).(bool)
+	return v
+}

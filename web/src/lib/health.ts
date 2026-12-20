@@ -978,7 +978,7 @@ export function transcodeHealth(v: unknown): HealthItem | null {
  */
 export function databaseHealth(v: unknown, now = new Date()): HealthItem | null {
   if (!isPlainObject(v)) return null;
-  const item = databaseState(v, now);
+  const item = withIndexRepair(databaseState(v, now), v);
   const upgrade = isPlainObject(v.upgrade) ? v.upgrade : null;
   if (!upgrade) return item;
   const steps = num(upgrade.steps);
@@ -1057,6 +1057,71 @@ function upgradeActivityLabel(activity: string): string {
     default:
       return "";
   }
+}
+
+/**
+ * While Ether rebuilds database indexes of its own that went missing (an
+ * owner may have dropped them as unused), the line says which one, or that
+ * the rebuild waits for other index or schema work on the database. A build
+ * that failed is a warning: Ether tries it again at the next database check
+ * (the scheduled one, or Check again on the Database page), on either
+ * engine. A clustered server shows no Check again and only the leader runs
+ * the scheduled check, so its line says that instead. Neither replaces a
+ * line that reports a problem of its own.
+ */
+function withIndexRepair(item: HealthItem | null, v: Record<string, unknown>): HealthItem | null {
+  const repair = isPlainObject(v.indexRepair) ? v.indexRepair : null;
+  if (!repair || (item && RANK[item.level] >= RANK.warn)) return item;
+  const missing = num(repair.missing);
+  const name = str(repair.rebuilding);
+  const failed = str(repair.failed);
+  const base = {
+    id: "database" as const,
+    label: t("Database"),
+    href: item?.href ?? "/maintenance/database",
+  };
+  const state = item ? [item.summary, ...item.details].filter(Boolean) : [];
+  if (failed)
+    return {
+      ...base,
+      level: "warn",
+      statusLabel: t("Could not rebuild a missing index"),
+      summary:
+        v.clustered === true
+          ? t(
+              "Ether could not rebuild a missing database index. The cluster leader tries again at its next scheduled database check. Everything keeps working meanwhile.",
+            )
+          : t(
+              "Ether could not rebuild a missing database index. It tries again at the next database check, or when you choose Check again on the Database page. Everything keeps working meanwhile.",
+            ),
+      details: [failed, ...state],
+      note: t("If this does not clear up, report it with the details shown here."),
+    };
+  if (!name && repair.queued === true)
+    return {
+      ...base,
+      level: "ok",
+      statusLabel: t("Waiting to rebuild missing indexes"),
+      summary: tn(
+        missing,
+        "{count} database index is missing. Ether waits for other index or schema work on the database to finish before rebuilding it, and the next database check tries again too. Some things may be slower until then.",
+        "{count} database indexes are missing. Ether waits for other index or schema work on the database to finish before rebuilding them, and the next database check tries again too. Some things may be slower until then.",
+      ),
+      details: state,
+    };
+  return {
+    ...base,
+    level: "ok",
+    statusLabel: name
+      ? t("Rebuilding a missing index ({name})", { name })
+      : t("Rebuilding missing indexes"),
+    summary: tn(
+      missing,
+      "{count} database index was missing. Ether is rebuilding it in the background, and some things may be slower until it finishes.",
+      "{count} database indexes were missing. Ether is rebuilding them in the background, and some things may be slower until it finishes.",
+    ),
+    details: state,
+  };
 }
 
 function databaseState(v: Record<string, unknown>, now: Date): HealthItem | null {

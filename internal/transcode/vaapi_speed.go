@@ -133,7 +133,7 @@ func (c *vaapiSpeedCache) state() *hardwareState {
 		return c.hw
 	}
 	if c != nil {
-		return c.m.hardware()
+		return c.m.currentHardware()
 	}
 	return emptyHardwareState
 }
@@ -1073,7 +1073,7 @@ func (c *vaapiSpeedCache) withFactors(d VAAPIToneDecision) VAAPIToneDecision {
 }
 
 func (m *Manager) VAAPIToneDecision() *VAAPIToneDecision {
-	st := m.hardware()
+	st := m.currentHardware()
 	if st.vaapiSpeed == nil {
 		return nil
 	}

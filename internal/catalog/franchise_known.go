@@ -75,26 +75,41 @@ func franchiseKnownPostgres() string {
 	nameVal := `COALESCE(NULLIF(NEW.collection_name,''), (SELECT name FROM catalog_collections WHERE tmdb_id=NEW.collection_id), '')`
 	const columns = `type, browsable, adult, collection_id, collection_name, released_ts, release_known`
 	changed := pgDistinct(`(` + franchiseMember("old") + `) IS NOT (` + franchiseMember("new") + `) OR old.collection_id IS NOT new.collection_id OR old.collection_name IS NOT new.collection_name OR old.release_known IS NOT new.release_known`)
+	// The row trigger only records contributions. A move between two
+	// franchises takes both counter rows in the statement trigger's key
+	// order, even when another writer moves in the opposite direction.
 	return `
+ALTER TABLE catalog_title_counter_changes ADD COLUMN IF NOT EXISTS known_d BIGINT NOT NULL DEFAULT 0;
 CREATE OR REPLACE FUNCTION catalog_franchises_fn() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF TG_OP IN ('UPDATE','DELETE') AND ` + franchiseMember("OLD") + ` THEN
-  UPDATE catalog_franchises SET member_count=member_count-1, known_count=known_count-` + franchiseKnown("OLD") + ` WHERE collection_id=OLD.collection_id;
-  DELETE FROM catalog_franchises WHERE collection_id=OLD.collection_id AND member_count<=0;
+  INSERT INTO catalog_title_counter_changes(xid, collection_id, d, known_d)
+  VALUES (txid_current(), OLD.collection_id, -1, -(` + franchiseKnown("OLD") + `));
+  PERFORM catalog_title_counter_noted();
  END IF;
  IF TG_OP IN ('INSERT','UPDATE') AND ` + franchiseMember("NEW") + ` THEN
-  INSERT INTO catalog_franchises(collection_id,name,member_count,known_count)
-  VALUES (NEW.collection_id,` + nameVal + `,1,` + franchiseKnown("NEW") + `)
-  ON CONFLICT(collection_id) DO UPDATE SET
-   member_count=catalog_franchises.member_count+1,
-   known_count=catalog_franchises.known_count+EXCLUDED.known_count,
-   name=CASE WHEN EXCLUDED.name<>'' THEN EXCLUDED.name ELSE catalog_franchises.name END;
+  INSERT INTO catalog_title_counter_changes(xid, collection_id, name, d, known_d)
+  VALUES (txid_current(), NEW.collection_id, ` + nameVal + `, 1, ` + franchiseKnown("NEW") + `);
+  PERFORM catalog_title_counter_noted();
  END IF;
  RETURN NULL;
 END $$;
 DROP TRIGGER catalog_franchises_update ON catalog_titles;
 CREATE TRIGGER catalog_franchises_update AFTER UPDATE OF ` + columns + ` ON catalog_titles
  FOR EACH ROW WHEN (` + changed + `) EXECUTE FUNCTION catalog_franchises_fn();
+CREATE OR REPLACE FUNCTION catalog_title_counters_apply() RETURNS trigger LANGUAGE plpgsql AS $$` + pgTitleCountersApplyStart + `
+ INSERT INTO catalog_franchises(collection_id, name, member_count, known_count)
+ SELECT collection_id, COALESCE((array_agg(name ORDER BY id DESC) FILTER (WHERE d>0 AND name<>''))[1], ''), SUM(d), SUM(known_d)
+ FROM catalog_title_counter_changes WHERE xid=me AND collection_id IS NOT NULL
+ GROUP BY collection_id ORDER BY collection_id
+ ON CONFLICT(collection_id) DO UPDATE SET member_count=catalog_franchises.member_count+EXCLUDED.member_count,
+  known_count=catalog_franchises.known_count+EXCLUDED.known_count,
+  name=CASE WHEN EXCLUDED.name<>'' THEN EXCLUDED.name ELSE catalog_franchises.name END
+ WHERE EXCLUDED.member_count<>0 OR EXCLUDED.known_count<>0 OR (EXCLUDED.name<>'' AND EXCLUDED.name<>catalog_franchises.name);` + pgTitleCountersApplyFinish + `
+DROP TRIGGER catalog_title_counters_apply ON catalog_titles;
+CREATE TRIGGER catalog_title_counters_apply AFTER INSERT OR DELETE
+ OR UPDATE OF key, ` + columns + ` ON catalog_titles
+ FOR EACH STATEMENT EXECUTE FUNCTION catalog_title_counters_apply();
 `
 }
 
@@ -170,6 +185,7 @@ SELECT COUNT(*) FROM moved`, limit).Scan(&n); err != nil {
 func init() {
 	// The pending set's delta rows (tally_pending.go) are in the count.
 	store.RegisterAfter(franchiseKnownComponent, "catalog", tallyPendingComponent)
+	store.RegisterAfterVersion(franchiseKnownComponent, franchiseKnownVersion, counterKeyOrderComponent, 1)
 	store.Register(franchiseKnownComponent, franchiseKnownVersion, "")
 	chunk := func(pg bool) func(context.Context, *sql.Tx, string) (string, bool, error) {
 		return func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
@@ -186,6 +202,9 @@ func init() {
 	}
 	store.RegisterSQLiteChunks(franchiseKnownComponent, franchiseKnownVersion, chunk(false))
 	store.RegisterPostgresChunks(franchiseKnownComponent, franchiseKnownVersion, chunk(true))
+	// Existing databases may already have version 1's direct row writers.
+	store.Register(franchiseKnownComponent, 2, "")
+	store.RegisterDialect(franchiseKnownComponent, 2, store.Postgres, franchiseKnownPostgres())
 }
 
 // franchiseKnownBackfill recounts one page of franchises. The triggers keep

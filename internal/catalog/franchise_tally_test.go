@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
@@ -11,6 +12,81 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
+
+func TestPostgresFranchiseMovesApplyCountsInKeyOrder(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	if store.DialectOf(c.db) != store.Postgres {
+		t.Skip("PostgreSQL statement counter ordering")
+	}
+	ctx := t.Context()
+	horizon := horizonOf(t, c)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := c.db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+	}
+	future, old, settled, unknown := core.MovieKey(101), core.MovieKey(102), core.MovieKey(103), core.MovieKey(104)
+	exec(`INSERT INTO catalog_titles(key,type,title,sort_title,browsable,released_ts,collection_id) VALUES
+ ( ?,'movie','Future','Future',1,?,10), ( ?,'movie','Old','Old',1,?,10),
+ ( ?,'movie','Settled','Settled',1,?,20), ( ?,'movie','Unknown','Unknown',1,0,20)`,
+		future, horizon+86400, old, horizon-86400, settled, horizon-86400, unknown)
+
+	// Record the actual order in which the counter rows change. The
+	// installed-function guard also requires the upsert to acquire new
+	// and existing keys in this order, including zero-net moves.
+	exec(`CREATE TABLE franchise_counter_trace (
+ seq BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, collection_id BIGINT NOT NULL);
+ CREATE FUNCTION trace_franchise_counter() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN
+  INSERT INTO franchise_counter_trace(collection_id) VALUES(NEW.collection_id);
+  RETURN NULL;
+ END $$;
+ CREATE TRIGGER trace_franchise_counter AFTER INSERT OR UPDATE ON catalog_franchises
+ FOR EACH ROW EXECUTE FUNCTION trace_franchise_counter()`)
+	assert := func(order []int64, members, known [2]int) {
+		t.Helper()
+		rows, err := c.db.QueryContext(ctx, `SELECT collection_id FROM franchise_counter_trace ORDER BY seq`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []int64
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				t.Fatal(err)
+			}
+			got = append(got, id)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, order) {
+			t.Fatalf("counter writes %v, want %v", got, order)
+		}
+		exec("DELETE FROM franchise_counter_trace")
+		for i, id := range []int64{10, 20} {
+			var n, k int
+			err := c.db.QueryRowContext(ctx, `SELECT f.member_count, f.known_count+COALESCE((
+ SELECT SUM(d) FROM catalog_franchise_known_delta d WHERE d.collection_id=f.collection_id),0)
+ FROM catalog_franchises f WHERE f.collection_id=?`, id).Scan(&n, &k)
+			if err != nil || n != members[i] || k != known[i] {
+				t.Fatalf("franchise %d members=%d known=%d (%v), want %d/%d", id, n, k, err, members[i], known[i])
+			}
+		}
+	}
+
+	exec("UPDATE catalog_titles SET collection_id=20 WHERE key=?", future)
+	assert([]int64{10, 20}, [2]int{1, 3}, [2]int{1, 1})
+	exec("UPDATE catalog_titles SET collection_id=10 WHERE key=?", settled)
+	assert([]int64{10, 20}, [2]int{2, 2}, [2]int{2, 0})
+	exec(`UPDATE catalog_titles SET collection_id=CASE WHEN key=? THEN 20 ELSE 10 END WHERE key IN (?,?)`, settled, settled, unknown)
+	assert([]int64{10, 20}, [2]int{2, 2}, [2]int{1, 1})
+	exec("UPDATE catalog_titles SET released_ts=? WHERE key=?", horizon-86400, unknown)
+	assert([]int64{10}, [2]int{2, 2}, [2]int{2, 1})
+}
 
 func TestFranchiseTallyTriggersRebuildCursorAndFilters(t *testing.T) {
 	ctx := context.Background()

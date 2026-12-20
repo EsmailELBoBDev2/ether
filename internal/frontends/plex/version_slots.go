@@ -221,6 +221,19 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			}
 		}
 	}
+	// Auto plays the release a completed warm-up opened (a detail open, a
+	// Play tap or the next-episode warm-up), which can differ from the lead
+	// the cached menu names. Auto describes that file with its probed
+	// streams; a Plex app that reads the other release's unprobed estimate
+	// finds no video and an unknown audio track and asks for a transcode.
+	warmAuto := warmRelease != "" && len(versions) > 0 && versions[0].Auto &&
+		(versions[0].Release.ID != warmRelease || detailTrackRank(versions[0].Info) < detailTracksVerified)
+	if warmAuto && versions[0].Release.ID != warmRelease {
+		if j := slices.IndexFunc(versions, func(v frontend.ReleaseVariant) bool { return v.Release.ID == warmRelease }); j > 0 {
+			versions = slices.Clone(versions)
+			versions[0].Release = versions[j].Release
+		}
+	}
 	var (
 		resumedInfo     = resumed.info
 		resumedRel      = resumed.rel
@@ -306,7 +319,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		} else if detailTrackRank(info) == detailTracksVerified && len(versions) > 0 {
 			auto := versions[0]
 			placeholder := auto.Release.ID == "" || strings.HasPrefix(auto.Release.ID, frontend.VersionSelectorPrefix)
-			if (placeholder || auto.Release.ID == warmRelease) && detailTrackRank(auto.Info) < detailTracksVerified {
+			if warmAuto || (placeholder || auto.Release.ID == warmRelease) && detailTrackRank(auto.Info) < detailTracksVerified {
 				infoTarget = int64(t.Key)
 			}
 		}

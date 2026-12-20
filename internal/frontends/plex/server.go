@@ -242,6 +242,7 @@ type Server struct {
 	sourceEnded       sourceEnded
 	companion         *companionRelay
 	liveManifests     liveManifestRefetches
+	liveReports       liveReports
 	extraPlay         *extraPlayStore
 	subtitleOffers    subtitleOffers
 	subtitlePicks     subtitlePicks
@@ -1353,6 +1354,7 @@ func (s *Server) janitor() {
 			s.playbackOwners.Expire(now, 2*time.Hour)
 			s.extraPlay.expire(now, 2*time.Hour)
 			s.expireTerminations(now, terminationTTL)
+			s.expireLiveReports(now)
 			s.refreshDecisionArms(now)
 			s.starts.Expire(now)
 			expired := s.expirePlaybackActivities(now, 3*time.Minute)

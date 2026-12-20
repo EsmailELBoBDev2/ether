@@ -248,7 +248,7 @@ func (s *Server) registerLiveTVRoutes(r chi.Router) {
 	get("/livetv/sessions", s.handleLiveSessions)
 	get("/livetv/sessions/{session}", s.handleLiveSession)
 	r.Delete("/livetv/sessions/{session}", guard(func(w http.ResponseWriter, r *http.Request) {
-		err := s.svc().liveTV.Stop(r.Context(), chi.URLParam(r, "session"), FromContext(r.Context()).User)
+		err := s.stopLiveSession(r.Context(), chi.URLParam(r, "session"), FromContext(r.Context()))
 		if err != nil {
 			s.writeErr(w, r, err)
 			return
@@ -1163,6 +1163,7 @@ func (s *Server) handleLiveTune(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("live tune ready", "channel", info.Channel.Name, "session", info.ID, "client", pr.ClientID, "product", pr.Product, "analyzed", info.MediaInfo != nil)
+	s.noteLiveTimeline(info.ID, pr, "buffering", 0)
 	s.writeLiveSubscription(w, r, info)
 }
 func (s *Server) handleLiveSessions(w http.ResponseWriter, r *http.Request) {
@@ -1470,7 +1471,7 @@ func (s *Server) handleLiveSubscriptionStop(w http.ResponseWriter, r *http.Reque
 	}
 	info, err := s.liveSubscriptionSession(r, chi.URLParam(r, "subscription"))
 	if err == nil {
-		err = s.svc().liveTV.Stop(r.Context(), info.ID, FromContext(r.Context()).User)
+		err = s.stopLiveSession(r.Context(), info.ID, FromContext(r.Context()))
 	}
 	if err != nil {
 		s.writeErr(w, r, err)
@@ -1500,7 +1501,7 @@ func (s *Server) handleLiveOperationStop(w http.ResponseWriter, r *http.Request)
 		s.handleDVROperation(w, r)
 		return
 	}
-	err := s.svc().liveTV.Stop(r.Context(), chi.URLParam(r, "operation"), FromContext(r.Context()).User)
+	err := s.stopLiveSession(r.Context(), chi.URLParam(r, "operation"), FromContext(r.Context()))
 	if err != nil {
 		s.writeErr(w, r, err)
 		return

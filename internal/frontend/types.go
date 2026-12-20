@@ -112,6 +112,12 @@ func PausedSessionAway(state string, lastActionAt, now time.Time) bool {
 	return core.PausedSessionAway(state, lastActionAt, now)
 }
 
+// SessionVisible reports whether ps belongs in protocol session lists.
+func SessionVisible(ps *PlaySession) bool { return core.SessionVisible(ps) }
+
+// SessionPaused reports whether ps is explicitly paused (and not yet away).
+func SessionPaused(ps *PlaySession) bool { return core.SessionPaused(ps) }
+
 // ViewerReportIsAction distinguishes a viewer control action or advancing playhead from a paused heartbeat.
 func ViewerReportIsAction(prevState string, hasPrevPos bool, prevPos time.Duration, newState string, newPos time.Duration, explicitAction bool) bool {
 	return core.ViewerReportIsAction(prevState, hasPrevPos, prevPos, newState, newPos, explicitAction)

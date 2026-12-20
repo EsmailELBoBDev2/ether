@@ -65,6 +65,7 @@ const (
 type perfObserver struct {
 	log                 *slog.Logger
 	db, catalogueReadDB *sql.DB
+	runtime             runtimeFacts
 
 	mu       sync.Mutex
 	lastWarn map[string]time.Time
@@ -579,6 +580,7 @@ func (p *perfObserver) budget(surface string, r *http.Request, contentType strin
 		}
 		attrs = append(attrs, "top"+string(rune('1'+i)), summarizeStatement(st))
 	}
+	attrs = append(attrs, p.runtime.read(time.Now())...)
 	if failed {
 		p.log.Warn("request unavailable", attrs...)
 	} else {

@@ -122,7 +122,8 @@ func TestPerfObserverTracesAndLogsChattyRequests(t *testing.T) {
 		t.Fatalf("statement breakdown = %+v", recs[0].Statements)
 	}
 	out := logs.String()
-	if !strings.Contains(out, "request over performance budget") || !strings.Contains(out, "route=/chatty") || strings.Contains(out, "route=/quiet") {
+	if !strings.Contains(out, "request over performance budget") || !strings.Contains(out, "route=/chatty") || strings.Contains(out, "route=/quiet") ||
+		!strings.Contains(out, "go_goroutines=") || !strings.Contains(out, "go_sched_latency_p99=") {
 		t.Fatalf("budget log = %s", out)
 	}
 	if strings.Contains(out, "secret") {

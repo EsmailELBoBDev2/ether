@@ -13,13 +13,12 @@ import (
 )
 
 const (
-	sweepWriteVerdict     = "write on read"
-	sweepCountVerdict     = "statement count differs"
-	sweepScanVerdict      = "estimated scan rows grow"
-	sweepScanPagesVerdict = "estimated scan pages grow" // PostgreSQL judges full scans by pages
-	sweepSortVerdict      = "estimated temporary sort input grows"
-	maxSweepFingerprints  = 25
-	maxSweepSQLBytes      = 300
+	sweepWriteVerdict    = "write on read"
+	sweepCountVerdict    = "statement count differs"
+	sweepScanVerdict     = "estimated scan rows grow"
+	sweepSortVerdict     = "estimated temporary sort input grows"
+	maxSweepFingerprints = 25
+	maxSweepSQLBytes     = 300
 )
 
 var sweepReportCredentials = regexp.MustCompile(`(?i)((?:X-Plex-Token|X-Emby-Token|api_key|apikey|access_token|token|password)=)[^&|[:space:]]+`)
@@ -48,7 +47,6 @@ type sweepFingerprintDiff struct {
 	SQL         string          `json:"sql"`
 	Count       *sweepScalePair `json:"count,omitempty"`
 	ScanRows    *sweepScalePair `json:"scan_rows,omitempty"`
-	ScanPages   *sweepScalePair `json:"scan_pages,omitempty"`
 	SortRows    *sweepScalePair `json:"sort_rows,omitempty"`
 	WriteCalls  *sweepScalePair `json:"write_calls,omitempty"`
 }
@@ -72,9 +70,8 @@ func newSweepFailure(key SweepKey, shape string, issues []string, small, large S
 	}
 	write := slices.Contains(issues, sweepWriteVerdict)
 	scan := slices.Contains(issues, sweepScanVerdict)
-	scanPages := slices.Contains(issues, sweepScanPagesVerdict)
 	sort := slices.Contains(issues, sweepSortVerdict)
-	if !write && !scan && !scanPages && !sort && !slices.Contains(issues, sweepCountVerdict) {
+	if !write && !scan && !sort && !slices.Contains(issues, sweepCountVerdict) {
 		return failure
 	}
 	if write && max(small.Trace.WriteTransactions, large.Trace.WriteTransactions) > 0 {
@@ -98,17 +95,13 @@ func newSweepFailure(key SweepKey, shape string, issues []string, small, large S
 		if scan && l.ScanRows > s.ScanRows {
 			diff.ScanRows = &sweepScalePair{s.ScanRows, l.ScanRows}
 		}
-		if scanPages && l.ScanPages > s.ScanPages {
-			diff.ScanPages = &sweepScalePair{s.ScanPages, l.ScanPages}
-			diff.ScanRows = &sweepScalePair{s.ScanRows, l.ScanRows}
-		}
 		if sort && l.SortRows > s.SortRows {
 			diff.SortRows = &sweepScalePair{s.SortRows, l.SortRows}
 		}
 		if write && (s.Write || l.Write) {
 			diff.WriteCalls = &sweepScalePair{s.Count, l.Count}
 		}
-		if diff.Count == nil && diff.ScanRows == nil && diff.ScanPages == nil && diff.SortRows == nil && diff.WriteCalls == nil {
+		if diff.Count == nil && diff.ScanRows == nil && diff.SortRows == nil && diff.WriteCalls == nil {
 			continue
 		}
 		id := sha256.Sum256([]byte(sql))
@@ -124,7 +117,7 @@ func newSweepFailure(key SweepKey, shape string, issues []string, small, large S
 		switch {
 		case d.WriteCalls != nil:
 			return 0
-		case d.ScanRows != nil || d.ScanPages != nil || d.SortRows != nil:
+		case d.ScanRows != nil || d.SortRows != nil:
 			return 1
 		default:
 			return 2
@@ -147,7 +140,7 @@ func (failure SweepFailure) writeStatements(w io.Writer) {
 			label string
 			pair  *sweepScalePair
 		}{
-			{"calls", diff.Count}, {"est. scan rows", diff.ScanRows}, {"est. scan pages", diff.ScanPages},
+			{"calls", diff.Count}, {"est. scan rows", diff.ScanRows},
 			{"est. sort rows", diff.SortRows}, {"write calls", diff.WriteCalls},
 		} {
 			if metric.pair != nil {

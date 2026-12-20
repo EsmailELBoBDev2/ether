@@ -47,7 +47,7 @@ var sweepSimpleLimit = regexp.MustCompile(`(?i)^\s*SELECT\s+[\w.*,\s]+\s+FROM\s+
 
 func (p *routeSweepPlans) measure(ctx context.Context, statements []store.StatementStat) (perfharness.SweepWork, error) {
 	dialect := store.DialectOf(p.db)
-	total := perfharness.SweepWork{Paged: dialect == store.Postgres}
+	var total perfharness.SweepWork
 	fingerprints := make([]string, len(statements))
 	if len(statements) != 0 {
 		total.Statements = make(map[string]perfharness.SweepStatementWork)
@@ -97,17 +97,10 @@ func (p *routeSweepPlans) measure(ctx context.Context, statements []store.Statem
 			scanRows = min(scanRows, statement.Rows)
 		}
 		total.ScanRows += scanRows
-		scanPages := work.ScanPages * statement.Count
-		if sweepSimpleLimit.MatchString(query) {
-			// Each returned row comes from at most one page.
-			scanPages = min(scanPages, statement.Rows)
-		}
-		total.ScanPages += scanPages
 		sortRows := work.SortRows * statement.Count
 		total.SortRows += sortRows
 		entry := total.Statements[fingerprints[i]]
 		entry.ScanRows += scanRows
-		entry.ScanPages += scanPages
 		entry.SortRows += sortRows
 		total.Statements[fingerprints[i]] = entry
 	}
@@ -344,11 +337,12 @@ func (p *routeSweepPlans) countPrefix(ctx context.Context, db *sql.DB, table, in
 }
 
 type sweepPostgresNode struct {
-	Type     string              `json:"Node Type"`
-	Schema   string              `json:"Schema"`
-	Relation string              `json:"Relation Name"`
-	Rows     int64               `json:"Plan Rows"`
-	Children []sweepPostgresNode `json:"Plans"`
+	Type      string              `json:"Node Type"`
+	Schema    string              `json:"Schema"`
+	Relation  string              `json:"Relation Name"`
+	Rows      int64               `json:"Plan Rows"`
+	IndexCond string              `json:"Index Cond"`
+	Children  []sweepPostgresNode `json:"Plans"`
 }
 
 // PostgreSQL 14 does not have EXPLAIN (GENERIC_PLAN). Force a generic plan
@@ -360,9 +354,8 @@ func (p *routeSweepPlans) postgres(ctx context.Context, db *sql.DB, query string
 	if err != nil {
 		return perfharness.SweepWork{}, err
 	}
-	work := perfharness.SweepWork{Paged: true}
-	err = p.postgresScans(ctx, db, plan, &work)
-	return work, err
+	n, err := p.postgresScanRows(ctx, db, plan, false)
+	return perfharness.SweepWork{ScanRows: n}, err
 }
 
 func sweepPostgresPlan(ctx context.Context, db *sql.DB, query string) (sweepPostgresNode, error) {
@@ -382,6 +375,15 @@ func sweepPostgresPlan(ctx context.Context, db *sql.DB, query string) (sweepPost
 		}
 		defer tx.Rollback(ctx)
 		if _, err := tx.Exec(ctx, "SET LOCAL plan_cache_mode = force_generic_plan"); err != nil {
+			return err
+		}
+		// PostgreSQL reads a table of a page or two (auth_users at 3 or 30
+		// viewers, identity_grants at 18 or 75 rows) sequentially even for a
+		// primary-key lookup, because that costs less, and switches to the
+		// index as the table grows. Planning with sequential scans disabled
+		// shows the plan the table's size cannot change: a sequential scan
+		// that remains has no index that could serve it.
+		if _, err := tx.Exec(ctx, "SET LOCAL enable_seqscan = off"); err != nil {
 			return err
 		}
 
@@ -418,50 +420,43 @@ func sweepPostgresPlan(ctx context.Context, db *sql.DB, query string) (sweepPost
 	return plans[0].Plan, nil
 }
 
-// postgresScans adds each sequential scan's rows and pages. A sequential scan
-// reads every page of its relation, so its pages are the work it does: a
-// point read the planner serves from a one-page table stays one page however
-// many rows the page holds, and a scan whose table grows reads more pages.
-// Rows are kept for the report.
-func (p *routeSweepPlans) postgresScans(ctx context.Context, db *sql.DB, plan sweepPostgresNode, work *perfharness.SweepWork) error {
-	if plan.Type == "Seq Scan" {
-		rows := plan.Rows
+// postgresScanRows sizes the plan's whole-relation reads: each sequential
+// scan, and each index scan with no index condition, which walks the whole
+// index unless a LIMIT above it stops the walk early. The plan is made with
+// sequential scans disabled, so a sequential scan that remains is one no
+// index can replace, and a lookup whose condition no longer fits an index
+// shows as a full index walk instead.
+func (p *routeSweepPlans) postgresScanRows(ctx context.Context, db *sql.DB, plan sweepPostgresNode, limited bool) (int64, error) {
+	var total int64
+	walk := (plan.Type == "Index Scan" || plan.Type == "Index Only Scan") && plan.IndexCond == "" && !limited
+	if plan.Type == "Seq Scan" || walk {
+		total = plan.Rows
 		if plan.Schema != "" && plan.Relation != "" {
 			// Plan Rows is after filtering and can also be stale. Size
 			// the underlying relation to catch scans masked by either.
-			relation := sweepQuoteIdentifier(plan.Schema) + "." + sweepQuoteIdentifier(plan.Relation)
-			n, err := p.countTable(ctx, db, relation)
+			n, err := p.countTable(ctx, db, sweepQuoteIdentifier(plan.Schema)+"."+sweepQuoteIdentifier(plan.Relation))
 			if err != nil {
-				return err
+				return 0, err
 			}
-			rows = max(rows, n)
-			pages, err := p.countPages(ctx, db, relation)
-			if err != nil {
-				return err
-			}
-			work.ScanPages += pages
+			total = max(total, n)
 		}
-		work.ScanRows += rows
+	}
+	// A LIMIT stops the nodes that stream rows to it, as SQLite's estimate
+	// does not count an index walk either. A node that reads all its input
+	// first (a sort, an aggregate, a hash) ends that.
+	switch plan.Type {
+	case "Limit":
+		limited = true
+	case "Result", "Subquery Scan", "Append", "Merge Append", "Gather", "Gather Merge", "Nested Loop", "Unique":
+	default:
+		limited = false
 	}
 	for _, child := range plan.Children {
-		if err := p.postgresScans(ctx, db, child, work); err != nil {
-			return err
+		n, err := p.postgresScanRows(ctx, db, child, limited)
+		if err != nil {
+			return 0, err
 		}
+		total += n
 	}
-	return nil
-}
-
-// countPages is the relation's size in pages, which a sequential scan reads
-// in full.
-func (p *routeSweepPlans) countPages(ctx context.Context, db *sql.DB, qualified string) (int64, error) {
-	key := "pages:" + qualified
-	if n, ok := p.rows[key]; ok {
-		return n, nil
-	}
-	var n int64
-	if err := db.QueryRowContext(ctx, `SELECT pg_relation_size($1::regclass) / current_setting('block_size')::bigint`, qualified).Scan(&n); err != nil {
-		return 0, err
-	}
-	p.rows[key] = n
-	return n, nil
+	return total, nil
 }

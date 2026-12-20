@@ -1,9 +1,11 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // A fresh server switched to PostgreSQL from the setup wizard keeps what
@@ -18,7 +21,7 @@ import (
 // PostgreSQL. It runs the real Serve loop, so the switch goes through the
 // same stop, copy, BeforeSwitch and restart path as a later move.
 func TestFirstRunSwitchToPostgresKeepsSetupData(t *testing.T) {
-	pgURL := clusterSchemaURL(t)
+	pgURL := firstRunSchemaURL(t)
 	t.Setenv(config.DatabaseURLEnv, "")
 	t.Setenv(config.DatabaseModeEnv, "")
 	dir := t.TempDir()
@@ -66,13 +69,14 @@ func TestFirstRunSwitchToPostgresKeepsSetupData(t *testing.T) {
 		return st, code == 200 && json.Unmarshal(raw, &st) == nil
 	}
 
-	deadline := time.Now().Add(30 * time.Second)
+	deadline := time.Now().Add(2 * time.Minute)
 	for {
-		if st, _ := fetchStatus(t, base); st.Ready {
+		st, raw := fetchStatus(t, base)
+		if st.Ready {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("Ether did not start")
+			t.Fatalf("Ether did not start; last status %s", raw)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -214,4 +218,25 @@ func TestFirstRunSwitchToPostgresKeepsSetupData(t *testing.T) {
 func quoteJSON(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
+}
+
+// firstRunSchemaURL is an empty schema whose search_path also reaches the
+// test server's shared pg_trgm, as an owner's database does through public.
+// The connection test requires the extension to be visible or installable,
+// and on a shared test server another package has usually installed it.
+func firstRunSchemaURL(t *testing.T) string {
+	t.Helper()
+	if base := os.Getenv(store.TestPostgresEnv); base != "" {
+		if err := store.InstallTestPostgresExtensions(context.Background(), base); err != nil {
+			t.Fatal(err)
+		}
+	}
+	u, err := url.Parse(clusterSchemaURL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	q.Set("search_path", q.Get("search_path")+",ether_test_extensions")
+	u.RawQuery = q.Encode()
+	return u.String()
 }

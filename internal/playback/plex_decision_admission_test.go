@@ -68,6 +68,9 @@ func TestPlexDecisionPreparationReservesOneClusterSlotAtomically(t *testing.T) {
 	a, b, _ := twoNodes(t, func(h *harness, o *Options) {
 		h.cfg.Server.MaxStreams = 1
 		o.PrepareTimeout = 10 * time.Second
+		// Exercise the two request transactions without a concurrent
+		// periodic status refresh. Session-change kicks still run.
+		o.SessionHeartbeat = time.Hour
 		h.testEngine = &heldDecisionSourceEngine{Engine: h.engine, open: open}
 	})
 	type result struct {
@@ -118,8 +121,10 @@ func TestPlexDecisionPreparationReservesOneClusterSlotAtomically(t *testing.T) {
 		t.Fatalf("request did not make exactly one stream claim: %+v", winner.trace.Statements())
 	}
 	eventually(t, "pending claim becomes the prepared session", func() bool {
+		var count int
 		var kind string
-		return a.db.QueryRowContext(t.Context(), "SELECT kind FROM playback_live_sessions").Scan(&kind) == nil && kind == unitSession
+		return a.db.QueryRowContext(t.Context(), "SELECT COUNT(*), COALESCE(MIN(kind), '') FROM playback_live_sessions").
+			Scan(&count, &kind) == nil && count == 1 && kind == unitSession
 	})
 	winner.manager.Stop(winner.session.ID)
 	eventually(t, "prepared session releases its cluster claim", func() bool {

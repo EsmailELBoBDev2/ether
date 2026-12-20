@@ -29,15 +29,36 @@ type hardwareState struct {
 	feat                    features
 	vaapiSpeed              *vaapiSpeedCache
 	videoEncoderUnavailable bool
-	alternatives            []*hardwareState
-	liveSpeedIdentity       *hardwareState // shared by copies retaining this device snapshot
+	// pending marks the state of a deferred manager before its first
+	// detection: executables only, nothing probed.
+	pending           bool
+	alternatives      []*hardwareState
+	liveSpeedIdentity *hardwareState // shared by copies retaining this device snapshot
 }
 
 var emptyHardwareState = &hardwareState{
 	hw: core.HWAccel{Name: AccelNone},
 }
 
+// hardware is the detected state for work that depends on it: it waits for
+// the first detection of a manager built WithDeferredDetection, starting it
+// if nothing has yet. The wait ends when that detection publishes, fails or
+// the manager closes; a detection that never finished leaves the CPU state.
 func (m *Manager) hardware() *hardwareState {
+	st := m.currentHardware()
+	if st.pending {
+		m.StartHardwareDetection()
+		<-m.hwReady
+		st = m.currentHardware()
+	}
+	return st
+}
+
+// currentHardware is the state as it stands, without waiting for a
+// detection: the executables are known from the start, the probed
+// features and devices only once the first detection has published.
+// Status readers and anything that only runs the executables use it.
+func (m *Manager) currentHardware() *hardwareState {
 	if m == nil {
 		return emptyHardwareState
 	}
@@ -45,6 +66,62 @@ func (m *Manager) hardware() *hardwareState {
 		return st
 	}
 	return emptyHardwareState
+}
+
+// pendingHardware is the state of a manager whose first detection has not
+// run: the executables found on disk and nothing probed.
+func (m *Manager) pendingHardware(f finder, cfg config.Transcode) (*hardwareState, error) {
+	ffmpeg, ffprobe, err := f.discover(cfg.FFmpegPath, cfg.FFprobePath)
+	if err != nil {
+		return nil, err
+	}
+	doviTool, _ := f.find("dovi_tool", "", filepath.Dir(ffmpeg))
+	return &hardwareState{
+		ffmpeg:   ffmpeg,
+		ffprobe:  ffprobe,
+		doviTool: doviTool,
+		hw:       core.HWAccel{Name: AccelNone},
+		pending:  true,
+	}, nil
+}
+
+// StartHardwareDetection starts the first FFmpeg and hardware detection of
+// a manager built WithDeferredDetection, and the RTX Video setup that waits
+// for it. Later calls, and calls on any other manager, do nothing.
+func (m *Manager) StartHardwareDetection() {
+	if m == nil || !m.opts.deferDetection {
+		return
+	}
+	m.hwStart.Do(func() {
+		m.mu.Lock()
+		cfg := m.cfg
+		// A settings change may already have scheduled the first one.
+		if m.hwDetect != nil && m.hwDetect.epoch == 0 {
+			m.scheduleHWDetectLocked(false)
+		}
+		m.mu.Unlock()
+		if !cfg.VideoEncodeBlocked() {
+			m.startRTXSetup(m.rtxGOOS)
+		}
+	})
+}
+
+// HardwareDetected reports whether the first hardware detection has
+// finished, so work that needs its result will not wait.
+func (m *Manager) HardwareDetected() bool {
+	if m == nil || m.hwReady == nil {
+		return true
+	}
+	select {
+	case <-m.hwReady:
+		return true
+	default:
+		return false
+	}
+}
+
+func (m *Manager) markHardwareReady() {
+	m.hwReadyOnce.Do(func() { close(m.hwReady) })
 }
 
 func (st *hardwareState) devices() []*hardwareState {
@@ -166,6 +243,8 @@ func (m *Manager) scheduleHWDetectLocked(forceDecode bool) bool {
 func (m *Manager) runHWDetect(w *hwDetectWorker) {
 	defer m.wg.Done()
 	defer close(w.done)
+	// Nothing waits for a detection that can no longer run.
+	defer m.markHardwareReady()
 	for {
 		select {
 		case <-w.ctx.Done():
@@ -191,7 +270,7 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 		w.attempt = cancel
 		m.mu.Unlock()
 
-		prev := m.hardware()
+		prev := m.currentHardware()
 		next, err := m.detectHardware(ctx, cfg, prev, false, forceDecode)
 		canceled := ctx.Err() != nil
 		cancel()
@@ -211,6 +290,9 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 			}
 			m.mu.Unlock()
 			if notify {
+				// The latest request failed: work stops waiting and runs
+				// with the state as it stands.
+				m.markHardwareReady()
 				m.notifyChange()
 			}
 			continue
@@ -250,11 +332,15 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 			continue
 		}
 
+		m.markHardwareReady()
 		if previews := m.seekPreviews.Load(); previews != nil && next.ffmpeg != "" {
 			previews.SetFFmpeg(next.ffmpeg)
 		}
 		for _, old := range toClose {
 			old.closeExcept(next)
+		}
+		if prev.pending {
+			prev = nil
 		}
 		m.primeHardwareDecode(next, prev, cfg, forceDecode)
 		for _, device := range next.devices() {
@@ -275,7 +361,7 @@ func (m *Manager) closeRetiredHardwareIfIdle() {
 		m.mu.Unlock()
 		return
 	}
-	cur := m.hardware()
+	cur := m.currentHardware()
 	toClose := m.retired
 	m.retired = nil
 	m.mu.Unlock()
@@ -336,6 +422,7 @@ func (m *Manager) failedLiveDetectionState(prev *hardwareState, err error) *hard
 		}
 	}
 	cp := *prev
+	cp.pending = false
 	cp.detectErr = msg
 	if cp.hw.Name == "" || cp.hw.Name == AccelNone {
 		cp.reason = msg
@@ -344,6 +431,13 @@ func (m *Manager) failedLiveDetectionState(prev *hardwareState, err error) *hard
 }
 
 func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev *hardwareState, initial, forceDecode bool) (*hardwareState, error) {
+	// The first detection of a deferred manager: nothing probed to carry
+	// over, and a failure keeps the executables it found.
+	first := initial
+	failed := prev
+	if prev != nil && prev.pending {
+		first, prev = true, nil
+	}
 	f := defaultFinder()
 	if m.opts.finder != nil {
 		f = *m.opts.finder
@@ -353,21 +447,21 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 		if initial {
 			return nil, err
 		}
-		return m.failedLiveDetectionState(prev, err), nil
+		return m.failedLiveDetectionState(failed, err), nil
 	}
 	version, err := toolVersion(ctx, m.runner, ffmpeg)
 	if err != nil {
 		if initial || ctx.Err() != nil {
 			return nil, err
 		}
-		return m.failedLiveDetectionState(prev, err), nil
+		return m.failedLiveDetectionState(failed, err), nil
 	}
 	feat, err := probeFeatures(ctx, m.runner, ffmpeg, !cfg.VideoEncodeBlocked())
 	if err != nil {
 		if initial || ctx.Err() != nil {
 			return nil, err
 		}
-		return m.failedLiveDetectionState(prev, err), nil
+		return m.failedLiveDetectionState(failed, err), nil
 	}
 	feat.goos = f.goos
 	// FFmpeg build identity: detects the patched segment-clock encoder, independent of client frontend.
@@ -404,7 +498,7 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 		hw, reason = detector.detectDevices(ctx, mode, cfg.VAAPIDevice, feat, &inventory)
 	} else {
 		reason = hardwareProbingSkipped
-		if initial {
+		if first {
 			m.rtx.mu.Lock()
 			m.rtx.support = core.VideoEnhancementSupport{SetupState: "off", Backend: rtxBackend, Reason: hardwareProbingSkipped}
 			m.rtx.mu.Unlock()
@@ -438,7 +532,7 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 		if initial {
 			return nil, fmt.Errorf("transcode: temp dir: %w", err)
 		}
-		return m.failedLiveDetectionState(prev, err), nil
+		return m.failedLiveDetectionState(failed, err), nil
 	}
 
 	if len(inventory) == 0 {

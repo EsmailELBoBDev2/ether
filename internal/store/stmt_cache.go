@@ -78,7 +78,9 @@ func (d *stmtDriver) open(name string) (*sqliteConn, error) {
 		}
 		gate.openedFile(file)
 	}
-	return &sqliteConn{inner: inner, free: map[string][]driver.Stmt{}, gate: gate}, nil
+	conn := &sqliteConn{inner: inner, free: map[string][]driver.Stmt{}, gate: gate}
+	conn.settleWork()
+	return conn, nil
 }
 
 // ownedSQLiteConnector opens connections that are their own database.

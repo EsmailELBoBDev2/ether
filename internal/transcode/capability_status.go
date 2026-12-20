@@ -34,7 +34,7 @@ var main10DecodeSample = core.StreamInfo{Codec: "hevc", Profile: "Main 10", Pixe
 // HardwareVerdicts includes codecs encountered during playback and a baseline
 // Main10 verdict even on a server that has not yet played HDR.
 func (m *Manager) HardwareVerdicts() []HardwareVerdict {
-	st := m.hardware()
+	st := m.currentHardware()
 	c := m.decodeStatusCacheFor(st)
 	if c == nil {
 		return nil

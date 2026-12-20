@@ -174,6 +174,9 @@ type Options struct {
 	fixtureDisableAvailability bool
 	// fixtureDisablePluginScheduler keeps plugin scheduling and marketplace refreshes out of response fixtures.
 	fixtureDisablePluginScheduler bool
+	// fixtureBeforeListening runs as the server starts listening, before
+	// anything held for that moment is released (startup guardrail).
+	fixtureBeforeListening func()
 	// fixtureDisablePluginWriteChunkBudget lets catalogue fixture writes use
 	// the test context without the bulk writer's per-transaction timer.
 	fixtureDisablePluginWriteChunkBudget bool
@@ -1479,6 +1482,7 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	if a.registrar != nil {
 		a.registrar.ListenerReady()
+		background.start(func() { a.refreshPlexOwner(ctx) })
 	}
 	// Start plex.tv publication and connectivity checks only after the
 	// front-end sections are registered and the listener gate is open, so

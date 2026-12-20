@@ -98,19 +98,21 @@ func (s *Server) unboundPartSelector(ctx context.Context, pr *Request, key front
 	ik := s.playIdentityFor(pr, key)
 	match := func(versions []frontend.ReleaseVariant) string {
 		for _, v := range versions {
-			selector := versionIdentity(v)
-			if !v.Auto && unboundVariantPartID(frontend.VariantRef{Key: key, ReleaseID: selector}) == id {
-				return selector
+			ref := versionPartIdentity(v)
+			if !v.Auto && unboundVariantPartID(frontend.VariantRef{Key: key, ReleaseID: ref}) == id {
+				return ref
 			}
 		}
 		return ""
 	}
 	selector := match(s.playIDs.pinned(ik, s.trackRestarts.pending(ik, now), now).variants)
-	if selector != "" || !s.isExpKindKey(key) {
+	if selector != "" {
 		return selector
 	}
-	// A hosted folder's file identities can be reproduced from its indexed
-	// item even on a node that did not render the menu.
+	// A row's Part id names its file (versionPartIdentity), and the menu is
+	// a function of the title's release set, so the ids can be reproduced
+	// locally after a restart, or on a node that did not render the menu,
+	// for every kind of item.
 	source, ok := s.svc().variants.(frontend.VersionSlots)
 	if !ok {
 		return ""
@@ -120,13 +122,16 @@ func (s *Server) unboundPartSelector(ctx context.Context, pr *Request, key front
 		return ""
 	}
 	ctx = frontend.WithColdDetail(frontend.WithLocalResponse(ctx), key)
-	versions, err := source.VersionSlots(ctx, frontend.ResolveRequest{
-		Title: title, User: pr.User, Client: s.clientCapsForKey(pr, key),
-	}, frontend.MaxVariants, true)
+	req := frontend.ResolveRequest{Title: title, User: pr.User, Client: s.clientCapsForKey(pr, key)}
+	versions, err := source.VersionSlots(ctx, req, frontend.MaxVariants, true)
 	if err != nil {
 		return ""
 	}
-	return match(versions)
+	if selector = match(versions); selector != "" || s.isExpKindKey(key) {
+		return selector
+	}
+	// An exact-release row of the same list.
+	return match(s.appendReleaseChoices(ctx, pr, title, req, versions))
 }
 
 func (s *Server) logMissingVersionPart(ctx context.Context, key frontend.RatingKey, id int64) {
@@ -695,6 +700,13 @@ func partIDFromPath(p string) (int64, bool) {
 // identifies its explicit release even when the positional list is gone.
 func (s *Server) resolveVariantSelection(ctx context.Context, pr *Request, p *playRequest) string {
 	if p.requestedPart != 0 || p.partReleaseID != "" {
+		if pr.User != nil {
+			// A Part keyed by its file names the configured row that lists
+			// that file in the issued list: open it as that row's slot.
+			if row, ok := s.issuedVersion(s.playIdentityFor(pr, p.key), p.partReleaseID); ok && versionIdentity(row) != p.partReleaseID {
+				return row.ID
+			}
+		}
 		return p.partReleaseID
 	}
 	if p.mediaIndex <= 0 || pr.User == nil {
@@ -909,7 +921,7 @@ func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playReques
 			p.variantRelease, p.mediaID = bound.variantRelease, bound.mediaID
 			if p.mediaID == 0 {
 				var err error
-				p.mediaID, err = s.admittedMedia(ctx, p)
+				p.mediaID, err = s.admittedMedia(ctx, pr, p)
 				if err != nil {
 					return nil, err
 				}
@@ -947,6 +959,12 @@ func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playReques
 				// Catalogue positions need a list the client already saw.
 				// Keep any issued menu so a later lookup cannot remap its indices.
 				if !issued && (s.isExpKindKey(p.key) || p.requestedPart != 0 || p.mediaIndex == 0) {
+					// The plan is the detail snapshot (or the menu's certain
+					// rows): the same layout and positions the detail list
+					// opens with. Exact-release rows follow those rows and
+					// are not needed to read this request (Auto, or a Part
+					// that names its own file), so the play path ranks
+					// nothing: its work does not grow with the release count.
 					s.playIDs.issueConfiguredSlots(ik, orderPlexVersionMenu(plan), s.now())
 				}
 			}
@@ -983,7 +1001,7 @@ func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playReques
 	s.log.Debug("playback version selection", "key", p.key, "session", p.sessionID,
 		"mediaIndex", p.mediaIndex, "partID", p.requestedPart, "auto", frontend.IsAutoVersionSelector(p.variantRelease))
 	s.logVariantChoice(pr, p)
-	mediaID, err := s.admittedMedia(ctx, p)
+	mediaID, err := s.admittedMedia(ctx, pr, p)
 	if err != nil {
 		s.endFailedVersionFlow(ctx, pr, p)
 		return nil, err
@@ -1017,14 +1035,17 @@ func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playReques
 
 // issuedVersion reads the offer that gave this client's logical slot its
 // label and stream list. A cold slot can be issued before it has a release.
+// A file's release that keys a configured row's Part (versionPartIdentity)
+// finds that row, so the Part opens as the row's slot.
 func (s *Server) issuedVersion(ik playIdentityKey, selector string) (frontend.ReleaseVariant, bool) {
 	now := s.now()
-	for _, v := range s.playIDs.pinned(ik, s.trackRestarts.pending(ik, now), now).variants {
+	versions := s.playIDs.pinned(ik, s.trackRestarts.pending(ik, now), now).variants
+	for _, v := range versions {
 		if versionIdentity(v) == selector {
 			return v, true
 		}
 	}
-	return frontend.ReleaseVariant{}, false
+	return filePartRow(versions, selector)
 }
 
 func versionSourceUnavailable(err error) bool {
@@ -1096,9 +1117,12 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 	ik := s.playIdentityFor(pr, key)
 	slot := frontend.IsExplicitVersionSlotSelector(selector)
 	offer, issued := s.issuedVersion(ik, selector)
-	if slot && !issued && !s.isExpKindKey(key) {
-		// A bare Part ID can arrive at a node that did not render the menu.
-		// Recheck the logical slot for this viewer against the current menu.
+	// A Part keyed by a file (versionPartIdentity) can name a configured row.
+	filePart := !slot && selector != "" && !frontend.IsAutoVersionSelector(selector)
+	if (slot || filePart) && !issued && !s.isExpKindKey(key) {
+		// A bare Part ID can arrive at a node that did not render the menu,
+		// or after a restart. Recheck the logical slot, or the row that
+		// lists this file, for this viewer against the current menu.
 		if source, ok := s.svc().variants.(frontend.VersionSlots); ok {
 			if title, err := s.metadataTitle(ctx, pr, key); err == nil && title != nil {
 				req := frontend.ResolveRequest{Title: title, User: pr.User, Client: caps}
@@ -1110,9 +1134,18 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 							break
 						}
 					}
+					if !issued && filePart {
+						offer, issued = filePartRow(versions, selector)
+					}
 				}
 			}
 		}
+	}
+	if issued && filePart && versionIdentity(offer) != selector {
+		// The configured row still lists this Part's file: open it as that
+		// row's slot. A row that now lists another file is not this Part's
+		// row; the Part then opens its own file below.
+		selector, slot = offer.ID, true
 	}
 	release := frontend.ExactVersionRelease(selector, offer)
 	restart, pinned := s.restartRelease(ik, selector)
@@ -1203,7 +1236,7 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 
 // admittedMedia is the Media id a prepared request plays: the Part it
 // addressed, the Play Version it picked by position, or Auto.
-func (s *Server) admittedMedia(ctx context.Context, p *playRequest) (int64, error) {
+func (s *Server) admittedMedia(ctx context.Context, pr *Request, p *playRequest) (int64, error) {
 	if p.requestedPart != 0 {
 		if isUnboundVariantPart(p.requestedPart) && p.partReleaseID != "" {
 			return p.requestedPart, nil
@@ -1217,6 +1250,13 @@ func (s *Server) admittedMedia(ctx context.Context, p *playRequest) (int64, erro
 	}
 	if p.variantRelease != "" && p.mediaIndex > 0 && s.variantIDs != nil {
 		ref := frontend.VariantRef{Key: p.key, ReleaseID: p.variantRelease}
+		if pr != nil && pr.User != nil {
+			// The Media id the issued row was listed with: a configured
+			// row is keyed by its file (versionPartIdentity).
+			if row, ok := s.issuedVersion(s.playIdentityFor(pr, p.key), p.variantRelease); ok {
+				ref.ReleaseID = versionPartIdentity(row)
+			}
+		}
 		ids, err := s.variantIDsFor(ctx, []frontend.VariantRef{ref})
 		return ids[ref], err
 	}

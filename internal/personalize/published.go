@@ -56,15 +56,38 @@ func (e *Engine) loadPublishedModel(ctx context.Context, id int64) (*userModel, 
 	e.mu.Lock()
 	previous := e.models[id]
 	e.mu.Unlock()
-	var known uint64
+	var known, detailKnown uint64
 	if previous != nil {
 		known = previous.version
+		if previous.tasteComplete {
+			detailKnown = previous.version
+		}
 	}
+	wantDetail := id > 0 && wantsTasteDetail(ctx)
 	var output outputModel
-	stamp, err := homepublish.Read(ctx, e.opts.DB, modelOutputKind, modelOutputScope(id), known, &output)
+	var detail outputTasteDetail
+	stamp, detailStamp, detailRead, err := homepublish.ReadWithDetail(ctx, e.opts.DB, modelOutputKind, tasteDetailOutputKind,
+		modelOutputScope(id), known, detailKnown, wantDetail, &output, &detail)
 	if err != nil {
 		return previous, err
 	}
+	model := e.installPublishedModel(id, previous, known, stamp, &output)
+	if wantDetail && model != nil && model.taste != nil && !model.tasteComplete && !model.publishedInputAt.IsZero() &&
+		(detailRead || detailStamp.Revision != model.version) {
+		taste := e.completeTaste(id, model, detailStamp, &detail)
+		_, _ = reqmemo.Do(ctx, tasteDetailMemoKey(e, id, model.version), func() (*Taste, error) { return taste, nil })
+		e.mu.Lock()
+		if current := e.models[id]; current != nil && current.version == model.version {
+			model = current
+		}
+		e.mu.Unlock()
+	}
+	return model, nil
+}
+
+// installPublishedModel keeps the newest of the published and the
+// installed model.
+func (e *Engine) installPublishedModel(id int64, previous *userModel, known uint64, stamp homepublish.Stamp, output *outputModel) *userModel {
 	invalid := stamp.Invalid || stamp.Revision != known && stamp.Revision != 0 && output.Taste.Affinities == nil
 	if (stamp.Revision == 0 || invalid) && previous != nil && !previous.publishedInputAt.IsZero() {
 		e.mu.Lock()
@@ -74,12 +97,12 @@ func (e *Engine) loadPublishedModel(ctx context.Context, id int64) (*userModel, 
 		}
 		replacement := e.models[id]
 		e.mu.Unlock()
-		return replacement, nil
+		return replacement
 	}
 	if stamp.Revision == known || stamp.Revision == 0 || invalid {
-		return previous, nil
+		return previous
 	}
-	model := decodeOutputModel(&output)
+	model := decodeOutputModel(output)
 	model.version, model.publishedInputAt = stamp.Revision, stamp.At
 	model.user.ID = id
 	model.librarySource = e.libraryCandidateSource()
@@ -90,11 +113,11 @@ func (e *Engine) loadPublishedModel(ctx context.Context, id int64) (*userModel, 
 		model = current
 	}
 	e.mu.Unlock()
-	return model, nil
+	return model
 }
 
 func (e *Engine) readPublishedModel(ctx context.Context, id int64) {
-	_, err := reqmemo.Do(ctx, fmt.Sprintf("personalize:published:%p:%d", e, id), func() (*userModel, error) {
+	_, err := reqmemo.Do(ctx, fmt.Sprintf("personalize:published:%p:%d:%t", e, id, id > 0 && wantsTasteDetail(ctx)), func() (*userModel, error) {
 		return e.loadPublishedModel(ctx, id)
 	})
 	if err != nil && ctx.Err() == nil {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -125,18 +126,20 @@ func TestSurfaceVersionUsesMatchingWarmProbe(t *testing.T) {
 }
 
 func TestWaitWarmProbeWaitsForInFlightDetailWarmup(t *testing.T) {
-	h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"})
-	h.resolver.mu.Lock()
-	h.resolver.delay = 80 * time.Millisecond
-	h.resolver.mu.Unlock()
-	caps := defaultCaps("client")
-	if !h.m.Prewarm(context.Background(), owner, movieKey, caps, core.PrewarmOptions{Reason: core.PrewarmDetail}) {
-		t.Fatal("detail prewarm skipped")
-	}
-	info, ok := h.m.WaitWarmProbe(context.Background(), owner, caps, movieKey, time.Second)
-	if !ok || info.Estimated || len(info.Streams) == 0 {
-		t.Fatalf("WaitWarmProbe did not return probed streams: ok=%v info=%+v", ok, info)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newBubbleHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"})
+		h.resolver.mu.Lock()
+		h.resolver.delay = 80 * time.Millisecond
+		h.resolver.mu.Unlock()
+		caps := defaultCaps("client")
+		if !h.m.Prewarm(context.Background(), owner, movieKey, caps, core.PrewarmOptions{Reason: core.PrewarmDetail}) {
+			t.Fatal("detail prewarm skipped")
+		}
+		info, ok := h.m.WaitWarmProbe(context.Background(), owner, caps, movieKey, time.Second)
+		if !ok || info.Estimated || len(info.Streams) == 0 {
+			t.Fatalf("WaitWarmProbe did not return probed streams: ok=%v info=%+v", ok, info)
+		}
+	})
 }
 
 func TestCachePolicyCanDisableSpeculation(t *testing.T) {
@@ -230,37 +233,39 @@ func (e *holdPrefetch) Prefetch(ctx context.Context, _ string, _ []byte, _, _ in
 }
 
 func TestPrepareDoesNotWaitForUsenetOpeningPrefetch(t *testing.T) {
-	h := newHarness(t, []*fakeRelease{mkv("r1", 2<<20, time.Minute)}, []string{"r1"})
-	h.resolver.candidates[0].Protocol = core.ProtocolUsenet
-	hold := make(chan struct{})
-	h.m.deps.Engine = &holdPrefetch{Engine: &contextEngine{Engine: h.engine}, hold: hold}
-	t.Cleanup(func() { close(hold) })
-	if !h.m.Prewarm(context.Background(), owner, movieKey, defaultCaps("client"), core.PrewarmOptions{Reason: core.PrewarmDetail}) {
-		t.Fatal("warm skipped")
-	}
-	h.m.mu.Lock()
-	e := h.m.warm[identity{userID: owner.ID, clientID: "client", key: movieKey}]
-	h.m.mu.Unlock()
-	if e == nil {
-		t.Fatal("no warm entry")
-	}
-	select {
-	case <-e.done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("probe did not publish")
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	ps, err := h.m.Prepare(ctx, owner, movieKey, defaultCaps("client"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ps.Resolution == nil || ps.Resolution.Release.ID != "r1" {
-		t.Fatalf("prepare %+v", ps)
-	}
-	if resolves, probes := counts(h); resolves != 1 || probes != 1 || h.engine.openCount() != 1 {
-		t.Fatalf("Play repeated warm work: resolves=%d probes=%d opens=%d", resolves, probes, h.engine.openCount())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newBubbleHarness(t, []*fakeRelease{mkv("r1", 2<<20, time.Minute)}, []string{"r1"})
+		h.resolver.candidates[0].Protocol = core.ProtocolUsenet
+		hold := make(chan struct{})
+		h.m.deps.Engine = &holdPrefetch{Engine: &contextEngine{Engine: h.engine}, hold: hold}
+		t.Cleanup(func() { close(hold) })
+		if !h.m.Prewarm(context.Background(), owner, movieKey, defaultCaps("client"), core.PrewarmOptions{Reason: core.PrewarmDetail}) {
+			t.Fatal("warm skipped")
+		}
+		h.m.mu.Lock()
+		e := h.m.warm[identity{userID: owner.ID, clientID: "client", key: movieKey}]
+		h.m.mu.Unlock()
+		if e == nil {
+			t.Fatal("no warm entry")
+		}
+		select {
+		case <-e.done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("probe did not publish")
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		ps, err := h.m.Prepare(ctx, owner, movieKey, defaultCaps("client"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ps.Resolution == nil || ps.Resolution.Release.ID != "r1" {
+			t.Fatalf("prepare %+v", ps)
+		}
+		if resolves, probes := counts(h); resolves != 1 || probes != 1 || h.engine.openCount() != 1 {
+			t.Fatalf("Play repeated warm work: resolves=%d probes=%d opens=%d", resolves, probes, h.engine.openCount())
+		}
+	})
 }
 
 type lateWarmOpenEngine struct {
@@ -279,42 +284,44 @@ func (e *lateWarmOpenEngine) Open(ctx context.Context, id string, nzb []byte) (c
 }
 
 func TestExplicitPlayOpensWhileWarmOpenIsBlocked(t *testing.T) {
-	h := newHarness(t, []*fakeRelease{mkv("r1", 2<<20, time.Minute)}, []string{"r1"})
-	engine := &lateWarmOpenEngine{Engine: h.engine, started: make(chan struct{})}
-	h.m.deps.Engine = engine
-	caps := defaultCaps("client")
-	caps.Protocol = "plex"
-	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
-	defer cancel()
-	if !h.m.Prewarm(ctx, owner, movieKey, caps, core.PrewarmOptions{Reason: core.PrewarmDetail}) {
-		t.Fatal("detail warm skipped")
-	}
-	select {
-	case <-engine.started:
-	case <-ctx.Done():
-		t.Fatal("warm-up never opened")
-	}
-	id := identity{userID: owner.ID, clientID: caps.ClientID, key: movieKey, surface: h.m.playbackSurface(string(caps.Protocol))}
-	h.m.mu.Lock()
-	warm := h.m.warm[id]
-	h.m.mu.Unlock()
-	if warm == nil {
-		t.Fatal("warm-up disappeared before Play")
-	}
-	ps, err := h.m.Prepare(core.WithExplicitPlay(ctx), owner, movieKey, caps)
-	if err != nil || ps == nil || ps.Resolution == nil || ps.Resolution.Release.ID != "r1" {
-		t.Fatalf("Play = %+v, %v", ps, err)
-	}
-	select {
-	case <-warm.finished:
-	case <-ctx.Done():
-		t.Fatal("Play did not retire the losing warm-up")
-	}
-	h.engine.mu.Lock()
-	defer h.engine.mu.Unlock()
-	if sources := h.engine.sources; len(sources) != 2 || sources[0].closed.Load() || !sources[1].closed.Load() {
-		t.Fatalf("expected one live Play source and one closed late warm source, got %d sources", len(sources))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newBubbleHarness(t, []*fakeRelease{mkv("r1", 2<<20, time.Minute)}, []string{"r1"})
+		engine := &lateWarmOpenEngine{Engine: h.engine, started: make(chan struct{})}
+		h.m.deps.Engine = engine
+		caps := defaultCaps("client")
+		caps.Protocol = "plex"
+		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+		defer cancel()
+		if !h.m.Prewarm(ctx, owner, movieKey, caps, core.PrewarmOptions{Reason: core.PrewarmDetail}) {
+			t.Fatal("detail warm skipped")
+		}
+		select {
+		case <-engine.started:
+		case <-ctx.Done():
+			t.Fatal("warm-up never opened")
+		}
+		id := identity{userID: owner.ID, clientID: caps.ClientID, key: movieKey, surface: h.m.playbackSurface(string(caps.Protocol))}
+		h.m.mu.Lock()
+		warm := h.m.warm[id]
+		h.m.mu.Unlock()
+		if warm == nil {
+			t.Fatal("warm-up disappeared before Play")
+		}
+		ps, err := h.m.Prepare(core.WithExplicitPlay(ctx), owner, movieKey, caps)
+		if err != nil || ps == nil || ps.Resolution == nil || ps.Resolution.Release.ID != "r1" {
+			t.Fatalf("Play = %+v, %v", ps, err)
+		}
+		select {
+		case <-warm.finished:
+		case <-ctx.Done():
+			t.Fatal("Play did not retire the losing warm-up")
+		}
+		h.engine.mu.Lock()
+		defer h.engine.mu.Unlock()
+		if sources := h.engine.sources; len(sources) != 2 || sources[0].closed.Load() || !sources[1].closed.Load() {
+			t.Fatalf("expected one live Play source and one closed late warm source, got %d sources", len(sources))
+		}
+	})
 }
 
 func TestWaitWarmProbeStopsAtTheCallerBudget(t *testing.T) {
@@ -354,45 +361,47 @@ func TestBrowsePrewarmOpensWithoutPrefetch(t *testing.T) {
 func TestMetadataProbeWithoutPrefetchOrPlaybackSession(t *testing.T) {
 	for _, active := range []bool{false, true} {
 		t.Run(fmt.Sprint(active), func(t *testing.T) {
-			h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"}, withNativeProbe(func(ctx context.Context, src core.MediaSource) (*core.MediaInfo, error) {
-				if _, err := src.ReadAt(make([]byte, 64), 0); err != nil {
-					return nil, err
+			synctest.Test(t, func(t *testing.T) {
+				h := newBubbleHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"}, withNativeProbe(func(ctx context.Context, src core.MediaSource) (*core.MediaInfo, error) {
+					if _, err := src.ReadAt(make([]byte, 64), 0); err != nil {
+						return nil, err
+					}
+					info := nativeInfo(src)
+					info.Duration = 90 * time.Minute
+					info.Streams = append(info.Streams, core.StreamInfo{Index: 2, Type: "subtitle", Codec: "subrip", Language: "en"}, core.StreamInfo{Index: 3, Type: "subtitle", Codec: "hdmv_pgs_subtitle", Language: "en"})
+					return info, nil
+				}, nil))
+				caps := defaultCaps("shield")
+				if active {
+					if _, err := h.m.Prepare(context.Background(), owner, movie2, defaultCaps("other")); err != nil {
+						t.Fatal(err)
+					}
 				}
-				info := nativeInfo(src)
-				info.Duration = 90 * time.Minute
-				info.Streams = append(info.Streams, core.StreamInfo{Index: 2, Type: "subtitle", Codec: "subrip", Language: "en"}, core.StreamInfo{Index: 3, Type: "subtitle", Codec: "hdmv_pgs_subtitle", Language: "en"})
-				return info, nil
-			}, nil))
-			caps := defaultCaps("shield")
-			if active {
-				if _, err := h.m.Prepare(context.Background(), owner, movie2, defaultCaps("other")); err != nil {
+				before := len(h.m.Sessions())
+				if err := h.m.ProbeMetadata(context.Background(), owner, movieKey, caps); err != nil {
 					t.Fatal(err)
 				}
-			}
-			before := len(h.m.Sessions())
-			if err := h.m.ProbeMetadata(context.Background(), owner, movieKey, caps); err != nil {
-				t.Fatal(err)
-			}
-			if info, ok := h.m.WarmProbeInfo(owner, caps, movieKey); !ok || info.Estimated || len(info.Streams) != 4 {
-				t.Fatalf("missing exact pre-play facts: %v %+v", ok, info)
-			}
-			if len(h.m.Sessions()) != before {
-				t.Fatal("metadata created session")
-			}
-			h.engine.mu.Lock()
-			n := len(h.engine.prefetch)
-			h.engine.mu.Unlock()
-			if n != 0 {
-				t.Fatalf("metadata prefetched video: %d", n)
-			}
-			resolves, probes := counts(h)
-			if err := h.m.ProbeMetadata(context.Background(), owner, movieKey, caps); err != nil {
-				t.Fatal(err)
-			}
-			r, p := counts(h)
-			if r != resolves || p != probes {
-				t.Fatal("repeated metadata repeated probe")
-			}
+				if info, ok := h.m.WarmProbeInfo(owner, caps, movieKey); !ok || info.Estimated || len(info.Streams) != 4 {
+					t.Fatalf("missing exact pre-play facts: %v %+v", ok, info)
+				}
+				if len(h.m.Sessions()) != before {
+					t.Fatal("metadata created session")
+				}
+				h.engine.mu.Lock()
+				n := len(h.engine.prefetch)
+				h.engine.mu.Unlock()
+				if n != 0 {
+					t.Fatalf("metadata prefetched video: %d", n)
+				}
+				resolves, probes := counts(h)
+				if err := h.m.ProbeMetadata(context.Background(), owner, movieKey, caps); err != nil {
+					t.Fatal(err)
+				}
+				r, p := counts(h)
+				if r != resolves || p != probes {
+					t.Fatal("repeated metadata repeated probe")
+				}
+			})
 		})
 	}
 }

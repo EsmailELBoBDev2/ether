@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/gob"
 	"encoding/json"
 	"reflect"
@@ -245,7 +246,16 @@ func (s *Service) retainDetailAuto(req core.ResolveRequest, previous, next []cor
 
 // retainDetailMenu keeps a transiently smaller ranking from taking away
 // choices that were already published for this viewer and device.
+//
+// A positional (Plex) menu keeps no earlier menu or Auto. A Plex app names a
+// version by its position and Media id, and a read that computes the menu
+// itself (a cold detail read, a restart) must list exactly what a read of
+// this snapshot lists. A retained menu was filled from an earlier search and
+// ranking, so the two reads would list different files under one id.
 func (s *Service) retainDetailMenu(req core.ResolveRequest, previous, next []core.ReleaseVariant) []core.ReleaseVariant {
+	if positionalMenu(req) {
+		return next
+	}
 	if len(next) < len(previous) && slices.ContainsFunc(previous, func(v core.ReleaseVariant) bool {
 		return v.Release.ID != "" && !strings.HasPrefix(v.Release.ID, core.VersionSelectorPrefix)
 	}) {
@@ -283,7 +293,17 @@ func (s *Service) retainDetailMenu(req core.ResolveRequest, previous, next []cor
 	return s.retainDetailAuto(req, previous, next)
 }
 
+// detailSearchExpiry stamps a detail snapshot with what it was built from.
+// A snapshot is current while the stamp is unchanged. For most menus that is
+// the cached search's expiry. A positional (Plex) menu is built from the
+// title's release set (positional_menu.go), so its stamp is the set's
+// revision and whether the set is known: a probe, a health verdict or the
+// search cache expiring does not change its rows, and does not make a read
+// rebuild them.
 func (s *Service) detailSearchExpiry(req core.ResolveRequest) time.Time {
+	if positionalMenu(req) && req.Title != nil {
+		return s.positionalStamp(req)
+	}
 	if entry, ok := s.searchEntry(searchCacheKey(s.titleSearchRequest(req.Title))); ok && entry.completeForVersionSlots() {
 		return entry.expires
 	}
@@ -322,7 +342,9 @@ func (s *Service) cacheDetailVariantsAt(key [32]byte, req core.ResolveRequest, v
 	// A worker still owns its flight. Publish the synchronous result into
 	// its entry so other readers can use it while that flight finishes.
 	if current := s.detailVariants[key]; current != nil && (current != entry || current.until != until) {
-		if len(current.variants) >= len(versions) {
+		// A positional menu is a function of its inputs: this result is
+		// what the worker computed too, whatever its length.
+		if len(current.variants) >= len(versions) && !positionalMenu(req) {
 			return cloneDetailVariants(current.variants)
 		}
 	}
@@ -379,7 +401,9 @@ func (s *Service) cachedSlotMenu(req core.ResolveRequest, limit int) []core.Rele
 	searchExpires := s.detailSearchExpiry(req)
 	s.bgMu.Lock()
 	defer s.bgMu.Unlock()
-	if entry := s.detailVariants[key]; entry != nil && now.Before(entry.until) && entry.searchExpires.Equal(searchExpires) {
+	if entry := s.detailVariants[key]; entry != nil && (now.Before(entry.until) || positionalMenu(req)) && entry.searchExpires.Equal(searchExpires) {
+		// A positional snapshot lists the rows of its stamp's release set
+		// whatever its age; only its labels and readiness age.
 		return cloneDetailVariants(entry.variants)
 	}
 	return nil
@@ -472,6 +496,35 @@ func (s *Service) detailVariantRead(req core.ResolveRequest, limit int, key [32]
 	return stale, false, nil
 }
 
+// positionalStamp is detailSearchExpiry for a positional menu.
+func (s *Service) positionalStamp(req core.ResolveRequest) time.Time {
+	_, revision, known := s.releaseSetFor(context.Background(), req.Title.Key)
+	if !known {
+		entry, ok := s.searchEntry(searchCacheKey(s.titleSearchRequest(req.Title)))
+		known = ok && entry.completeForVersionSlots()
+	}
+	// The stamp names the set's revision, whether it is known and the
+	// invalidations so far (detailGeneration): the inputs a positional
+	// list is built from that change without a search.
+	var b [17]byte
+	binary.LittleEndian.PutUint64(b[:8], revision)
+	binary.LittleEndian.PutUint64(b[8:16], s.detailGeneration.Load())
+	if known {
+		b[16] = 1
+	}
+	sum := sha256.Sum256(b[:])
+	return time.Unix(0, int64(binary.LittleEndian.Uint64(sum[:8])>>1))
+}
+
+// detailSnapshotCurrent reports a snapshot built from the same inputs as
+// stamp, fresh or not.
+func (s *Service) detailSnapshotCurrent(key [32]byte, stamp time.Time) bool {
+	s.bgMu.Lock()
+	defer s.bgMu.Unlock()
+	entry := s.detailVariants[key]
+	return entry != nil && len(entry.variants) > 0 && entry.searchExpires.Equal(stamp)
+}
+
 func cloneDetailVariants(in []core.ReleaseVariant) []core.ReleaseVariant {
 	if in == nil {
 		return nil
@@ -508,6 +561,8 @@ func (s *Service) InvalidateDetailVariants() {
 	if s == nil {
 		return
 	}
+	s.descriptorPools.reset()
+	s.detailGeneration.Add(1)
 	s.bgMu.Lock()
 	clear(s.versionRankings)
 	for k, v := range s.detailVariants {

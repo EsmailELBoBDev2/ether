@@ -200,12 +200,12 @@ func cloneGuideMap(in map[string]string) map[string]string {
 }
 
 // kidStreams lists what kidID is watching now.
-func (a *App) kidStreams(kidID int64) []myKidStream {
+func (a *App) kidStreams(ctx context.Context, kidID int64) []myKidStream {
 	out := []myKidStream{}
 	if a.playback == nil {
 		return out
 	}
-	for _, s := range (ownerPlayback{Playback: a.playback, app: a}).Sessions() {
+	for _, s := range (ownerPlayback{Playback: a.playback, app: a}).Sessions(ctx) {
 		if s == nil || s.UserID != kidID || !core.SessionVisible(s) {
 			continue
 		}
@@ -237,7 +237,7 @@ func (m myKidsPortal) Kids(ctx context.Context, parentID int64) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		row := myKid{ID: id, Name: viewerDisplayName(kid), Age: safety.NormalizeKidsAge(p.KidsAge), Rating: contentrating.LevelOf(kid.MaxContentRating).Key(), Playing: a.kidStreams(id)}
+		row := myKid{ID: id, Name: viewerDisplayName(kid), Age: safety.NormalizeKidsAge(p.KidsAge), Rating: contentrating.LevelOf(kid.MaxContentRating).Key(), Playing: a.kidStreams(ctx, id)}
 		if watch, err := a.safety.WatchStatus(ctx, id, p, time.Now()); err == nil {
 			row.Watch = &watch
 		}

@@ -1194,6 +1194,18 @@ func (s *Service) Run(ctx context.Context) {
 	}
 
 	run := func() {
+		cfg, err := s.settings(ctx)
+		if err != nil {
+			s.o.Logger.Warn("watchlist sync failed", "err", err)
+			return
+		}
+		if !cfg.Enabled {
+			// Nothing syncs or checks; only Trakt writes queued earlier
+			// are still delivered. The pass is not recorded: there is no
+			// schedule to resume.
+			s.retryDueTraktWrites(ctx)
+			return
+		}
 		defer s.recordPass(ctx)
 		var us []core.User
 		if s.o.Users != nil {
@@ -1272,7 +1284,7 @@ func (s *Service) recordPass(ctx context.Context) {
 	if ctx.Err() != nil {
 		return // interrupted (leadership lost): let the next leader redo it
 	}
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO watchlist_meta(k,v) VALUES('last_pass',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`,
+	if _, err := s.db.ExecContext(store.MaintenanceWrite(ctx), `INSERT INTO watchlist_meta(k,v) VALUES('last_pass',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`,
 		strconv.FormatInt(s.o.Now().UnixMilli(), 10)); err != nil {
 		s.o.Logger.Warn("watchlist: record pass failed", "err", err)
 	}

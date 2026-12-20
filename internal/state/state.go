@@ -30,6 +30,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/jackc/pgx/v5/pgconn"
+	"golang.org/x/sync/singleflight"
 )
 
 func init() {
@@ -238,6 +239,7 @@ type State struct {
 	hiddenMu          sync.Mutex
 	hiddenGeneration  atomic.Uint64
 	hiddenCache       *lru.Cache[int64, hiddenRecordings]
+	hiddenLoads       singleflight.Group
 	hiddenInvalidator *clusterbus.Invalidator
 	hiddenTTL         time.Duration
 	db                *sql.DB

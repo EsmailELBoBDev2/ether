@@ -42,6 +42,16 @@ func TestCommitWorkQueuesKeepTitleUpsertInStmtCache(t *testing.T) {
 		{"temp", "catalog_search_queued"},
 		{"temp", "catalog_rating_queued"},
 		{"temp", "catalog_rating_due"},
+		{"main", "catalog_season_sort_pending"},
+		{"temp", "catalog_season_sort_pending_queued"},
+		{"main", "catalog_show_added_pending"},
+		{"temp", "catalog_show_added_pending_queued"},
+		{"main", "catalog_episode_show_sort_pending"},
+		{"temp", "catalog_episode_show_sort_pending_queued"},
+		{"main", "network_index_title_pending"},
+		{"temp", "network_index_title_pending_queued"},
+		{"main", "local_plex_parts_title_pending"},
+		{"temp", "local_plex_parts_title_pending_queued"},
 	} {
 		var found bool
 		if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+table.schema+`.sqlite_schema WHERE type='table' AND name=?)`,
@@ -56,14 +66,15 @@ func TestCommitWorkQueuesKeepTitleUpsertInStmtCache(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The server measured the upsert at 1,868 KiB with the maintenance in
-	// the trigger bodies and 1,672 KiB without. This test binary links
-	// fewer of the packages that add triggers (those that build on the
-	// catalogue cannot link into its tests) and measures about 1,400 KiB,
-	// so it keeps half a mebibyte free: what the server's upsert has left
-	// for a title's other statements is then about a quarter. The air-date
-	// UPDATE alone is 550 KiB, and is prepared only for a row it changes.
-	const headroom = 512 << 10
+	// The server measured the upsert at 1,868 KiB with the search and
+	// rating maintenance in the trigger bodies and 1,662 KiB without. With
+	// the season and series dates, the episodes' series sort title, the
+	// network memberships, the mixed-library ranks and the local file Parts
+	// queued as well (title_queues.go and its siblings) it measures 1,056
+	// KiB, and this test binary 1,060 KiB. Keeping 896 KiB free holds the
+	// upsert near half the cache: a title's other statements, the air-date
+	// UPDATE among them, stay prepared beside it from chunk to chunk.
+	const headroom = 896 << 10
 	size, err := store.SQLitePreparedBytes(ctx, db, titleUpsertSQL(false))
 	if err != nil {
 		t.Fatal(err)

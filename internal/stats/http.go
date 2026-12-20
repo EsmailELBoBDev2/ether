@@ -199,7 +199,7 @@ func (s *Service) infrastructureSnapshot(ctx context.Context, kind string) (infr
 	if s.db.QueryRowContext(ctx, `SELECT payload,at FROM stats_snapshots WHERE kind=?`, kind).Scan(&raw, &at) != nil || !json.Valid([]byte(raw)) {
 		return infrastructureSnapshot{}, false
 	}
-	return infrastructureSnapshot{Data: json.RawMessage(raw), At: at}, true
+	return infrastructureSnapshot{Data: json.RawMessage(raw), At: s.sampledAt(kind, raw, at)}, true
 }
 
 // ProviderSnapshot returns the Usenet sample shown in Sources usage.

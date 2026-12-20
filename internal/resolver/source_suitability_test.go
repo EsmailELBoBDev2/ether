@@ -73,7 +73,7 @@ func TestFeedAndPlaybackRejectForeignDub(t *testing.T) {
 	title.Language = "en"
 	r := rel("dub", "The.Signal.1999.1080p.WEB-DL.[Ukr.Dub]", 4000)
 	r.Info = core.ReleaseInfo{Title: "The Signal", Source: core.SourceWEBDL, Height: 1080} // old persisted parsing
-	if s.DiscoveryCandidate(title, r) == "" {
+	if s.DiscoveryCandidate(t.Context(), title, r) == "" {
 		t.Fatal("discovery accepted explicit foreign dub")
 	}
 	_, reason, err := s.FeedCandidate(t.Context(), title, r)

@@ -262,10 +262,12 @@ func byteOrderCollation(c string) bool {
 	return false
 }
 
-// migratePostgres applies all pending migrations in one transaction holding
-// a transaction-scoped advisory lock, so concurrently starting nodes
-// migrate exactly once and a failed migration leaves nothing half-applied.
-// gate, when set, is consulted under the lock before anything is applied.
+// migratePostgres applies all pending migrations of an upgrade in one
+// transaction holding a transaction-scoped advisory lock, so concurrently
+// starting nodes migrate exactly once and a failed upgrade leaves nothing
+// half-applied; a fresh install commits in batches, each under the same
+// lock (freshInstallBatchSteps). gate, when set, is consulted under the lock
+// before anything is applied.
 func migratePostgres(ctx context.Context, db *sql.DB, gate MigrationGate, progress func(Progress)) error {
 	return migratePostgresWithLog(ctx, db, nil, gate, progress)
 }
@@ -389,13 +391,78 @@ const (
 	migrationLockMaxPause   = time.Second
 )
 
+// A fresh install commits in batches. Creating Ether's whole schema in one
+// transaction held a lock on every table, index, sequence and function it
+// created until commit: 6,909 objects in 1,273 migrations at v0.4.2, with
+// the server's whole lock table, shared by every session, some 7,800
+// entries on a stock server (max_locks_per_transaction 64 for 122
+// backends). A server that also serves other applications could not
+// install Ether, and two installs at once failed with "out of shared
+// memory".
+//
+// A batch applies freshInstallBatchSteps migrations. A migration's locks are
+// its DDL, the same whatever the data, so a batch holds a bounded number:
+// about 2,000 objects at most, well inside a stock lock table
+// (TestPostgresFreshInstallBatchesStayInsideAStockLockTable). Each batch
+// commits its migrations with their ledger rows, as an upgrade does. The
+// table schema_fresh_install marks an install that has not finished: the
+// next start continues it in batches from the last committed migration.
+// Nothing opens the database before the ledger is complete, which is the
+// rule every upgrade follows. An upgrade, which has a ledger already, stays
+// one transaction, so a failed upgrade still leaves the schema as it was.
+const freshInstallBatchSteps = 200
+
+// freshInstallMarker exists, empty, while a fresh install is unfinished.
+const freshInstallMarker = "schema_fresh_install"
+
+// FreshInstallProbe lets a test watch, or interrupt, a PostgreSQL fresh
+// install (WithFreshInstallProbe).
+type FreshInstallProbe struct {
+	// BatchSteps replaces freshInstallBatchSteps; a negative value installs
+	// in one transaction.
+	BatchSteps int
+	// Committed runs after each batch commits, with the number of objects
+	// the batch held locked when it committed. An error ends the install
+	// there, as a crash after that commit would.
+	Committed func(objects int) error
+}
+
+type freshInstallProbeKey struct{}
+
+// WithFreshInstallProbe sets a probe on the PostgreSQL migrations opened
+// with ctx.
+func WithFreshInstallProbe(ctx context.Context, probe *FreshInstallProbe) context.Context {
+	return context.WithValue(ctx, freshInstallProbeKey{}, probe)
+}
+
+// migrationProgress counts the migrations of one open across its batches.
+type migrationProgress struct{ done, total int }
+
 func migratePostgresWithLog(ctx context.Context, db *sql.DB, log *slog.Logger, gate MigrationGate, progress func(Progress)) error {
 	if log == nil {
 		log = storeLog()
 	}
+	probe, _ := ctx.Value(freshInstallProbeKey{}).(*FreshInstallProbe)
+	var counted migrationProgress
+	for {
+		chunked, finished, err := migratePostgresBatch(ctx, db, log, gate, progress, probe, &counted)
+		if err != nil {
+			return err
+		}
+		if finished {
+			return finishPostgresChunkMigrations(ctx, db, gate, chunked)
+		}
+	}
+}
+
+// migratePostgresBatch applies, in one transaction, every pending migration
+// of an upgrade, or the next batch of a fresh install. finished reports
+// that no migration is left for another batch.
+func migratePostgresBatch(ctx context.Context, db *sql.DB, log *slog.Logger, gate MigrationGate, progress func(Progress),
+	probe *FreshInstallProbe, counted *migrationProgress) (chunked []migration, finished bool, err error) {
 	tx, release, err := beginPostgresMigration(ctx, db, log)
 	if err != nil {
-		return err
+		return nil, false, err
 	}
 	defer func() {
 		_ = tx.Rollback()
@@ -406,25 +473,31 @@ func migratePostgresWithLog(ctx context.Context, db *sql.DB, log *slog.Logger, g
 		indexBuildReleased(db)
 	}()
 	if _, err := tx.ExecContext(ctx, TranslateDDL(createMigrationsTable)); err != nil {
-		return err
+		return nil, false, err
 	}
 	applied := map[string]bool{}
 	rows, err := tx.QueryContext(ctx, `SELECT component, version FROM schema_migrations`)
 	if err != nil {
-		return err
+		return nil, false, err
 	}
 	for rows.Next() {
 		var c string
 		var v int
 		if err := rows.Scan(&c, &v); err != nil {
 			rows.Close()
-			return err
+			return nil, false, err
 		}
 		applied[c+"/"+strconv.Itoa(v)] = true
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return err
+		return nil, false, err
+	}
+	installing := len(applied) == 0
+	if !installing {
+		if err := tx.QueryRowContext(ctx, `SELECT to_regclass(quote_ident(current_schema())||'.`+freshInstallMarker+`') IS NOT NULL`).Scan(&installing); err != nil {
+			return nil, false, err
+		}
 	}
 	if gate != nil {
 		var pending []string
@@ -435,47 +508,62 @@ func migratePostgresWithLog(ctx context.Context, db *sql.DB, log *slog.Logger, g
 		}
 		if len(pending) > 0 {
 			if err := gate(ctx, tx, pending); err != nil {
-				return err
+				return nil, false, err
 			}
 		}
 	}
 	steps, chunked := splitPostgresChunkMigrations(pendingFor(ctx))
 	if len(chunked) > 0 {
 		if _, err := tx.ExecContext(ctx, createMigrationProgress); err != nil {
-			return err
+			return nil, false, err
 		}
 	}
 	deferIndexes, _ := ctx.Value(deferPostgresIndexesKey{}).(bool)
-	if deferIndexes && len(applied) != 0 {
+	if deferIndexes && !installing {
 		// Fresh schemas have no populated tables to index.
 		steps = slices.DeleteFunc(steps, func(m migration) bool { return len(deferredPostgresIndexes(m)) != 0 })
 		chunked = nil
 	}
-	seeded := map[string]bool{}
-	total, done := 0, 0
+	var pending []migration
 	for _, m := range steps {
 		if !applied[m.component+"/"+strconv.Itoa(m.version)] {
-			total++
+			pending = append(pending, m)
 		}
 	}
-	if total > 0 {
+	if counted.total == 0 {
+		counted.total = len(pending)
+	}
+	limit := len(pending)
+	if installing {
+		batch := freshInstallBatchSteps
+		if probe != nil && probe.BatchSteps != 0 {
+			batch = probe.BatchSteps
+		}
+		if batch > 0 {
+			limit = min(limit, batch)
+		}
+		if len(applied) == 0 && len(pending) > limit {
+			if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS `+freshInstallMarker+` (started BIGINT)`); err != nil {
+				return nil, false, err
+			}
+		}
+	}
+	finished = limit == len(pending)
+	if len(pending) > 0 {
 		if err := tunePostgresUpgrade(ctx, tx); err != nil {
-			return err
+			return nil, false, err
 		}
 	}
-	for _, m := range steps {
-		key := m.component + "/" + strconv.Itoa(m.version)
-		if applied[key] {
-			continue
-		}
-		report(progress, Progress{Stage: StageMigrate, Name: fmt.Sprintf("%s/%d", m.component, m.version), Done: done, Total: total})
+	seeded := map[string]bool{}
+	for _, m := range pending[:limit] {
+		report(progress, Progress{Stage: StageMigrate, Name: fmt.Sprintf("%s/%d", m.component, m.version), Done: counted.done, Total: counted.total})
 		debug := debuggate.Enabled(ctx, log)
 		var stepStart time.Time
 		if debug {
-			log.Debug("store: applying migration", "dialect", "postgres", "component", m.component, "version", m.version, "step", done+1, "total", total)
+			log.Debug("store: applying migration", "dialect", "postgres", "component", m.component, "version", m.version, "step", counted.done+1, "total", counted.total)
 			stepStart = time.Now()
 		}
-		done++
+		counted.done++
 		for _, match := range reSeedInsert.FindAllStringSubmatch(m.sqlFor(Postgres), -1) {
 			seeded[match[1]] = true
 			seeded[strings.ToLower(match[1])] = true // PostgreSQL folds unquoted identifiers.
@@ -487,28 +575,45 @@ func migratePostgresWithLog(ctx context.Context, db *sql.DB, log *slog.Logger, g
 		// one exists (auth/4 drops NOT NULL).
 		if m.pgApply != nil {
 			if err := m.pgApply(ctx, tx); err != nil {
-				return fmt.Errorf("migration %s/%d: %w", m.component, m.version, err)
+				return nil, false, fmt.Errorf("migration %s/%d: %w", m.component, m.version, err)
 			}
 		} else if _, err := tx.ExecContext(ctx, m.sqlFor(Postgres)); err != nil {
-			return fmt.Errorf("migration %s/%d: %w", m.component, m.version, err)
+			return nil, false, fmt.Errorf("migration %s/%d: %w", m.component, m.version, err)
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(component, version) VALUES (?, ?)`, m.component, m.version); err != nil {
-			return err
+			return nil, false, err
 		}
-		applied[key] = true
 		if debug {
 			log.Debug("store: applied migration", "dialect", "postgres", "component", m.component, "version", m.version, "duration", time.Since(stepStart))
 		}
 	}
 	if len(seeded) > 0 {
 		if err := advanceIdentities(ctx, tx, seeded); err != nil {
-			return err
+			return nil, false, err
+		}
+	}
+	if installing && finished {
+		if _, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS `+freshInstallMarker); err != nil {
+			return nil, false, err
+		}
+	}
+	objects := 0
+	if probe != nil && probe.Committed != nil {
+		// What the batch holds now, it holds until it commits.
+		if err := tx.QueryRowContext(ctx, `SELECT count(DISTINCT format('%s|%s|%s|%s|%s|%s|%s|%s|%s|%s', locktype, database, relation, page, tuple,
+			virtualxid, transactionid, classid, objid, objsubid)) FROM pg_locks WHERE pid=pg_backend_pid() AND NOT fastpath`).Scan(&objects); err != nil {
+			return nil, false, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return nil, false, err
 	}
-	return finishPostgresChunkMigrations(ctx, db, gate, chunked)
+	if probe != nil && probe.Committed != nil {
+		if err := probe.Committed(objects); err != nil {
+			return nil, false, err
+		}
+	}
+	return chunked, finished, nil
 }
 
 // tunePostgresUpgrade asks the server to check the client connection during

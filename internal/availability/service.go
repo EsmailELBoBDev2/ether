@@ -1286,7 +1286,14 @@ func (s *Service) candidates(ctx context.Context, key core.RatingKey, id string,
 		args = append(args, feed.ID, feed.Generation)
 	}
 	args = append(args, limit)
-	rows, err := s.db.QueryContext(ctx, `SELECT a.payload FROM availability_releases a WHERE `+filter+` AND (`+strings.Join(allowed, " OR ")+`) ORDER BY a.verified_at DESC,a.last_seen DESC LIMIT ?`, args...)
+	order := `a.verified_at DESC,a.last_seen DESC`
+	if versions {
+		// The bounded set must not rotate when a recheck refreshes
+		// verified_at or a search refreshes last_seen: the oldest saved
+		// copies stay in it, and the id breaks every tie.
+		order = `a.first_seen,a.id,a.source_id`
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT a.payload FROM availability_releases a WHERE `+filter+` AND (`+strings.Join(allowed, " OR ")+`) ORDER BY `+order+` LIMIT ?`, args...)
 	if err != nil {
 		return nil
 	}

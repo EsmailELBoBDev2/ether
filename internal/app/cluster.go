@@ -202,7 +202,7 @@ func (a *App) nodeCaps() cluster.Caps {
 		caps.VideoTranscoding = "off"
 	}
 	if a.transcoder != nil {
-		caps.Transcode, caps.HWAccel = true, a.transcoder.HWAccel().Name
+		caps.Transcode, caps.HWAccel = true, a.transcoder.CurrentHWAccel().Name
 		caps.HardwareDevices = a.transcoder.HardwareDevices()
 		caps.HardwareEncoderWorking = a.transcoder.WorkingHardwareEncoder()
 	}
@@ -324,12 +324,13 @@ func (a *App) watchMembers(ctx context.Context, epoch int64) {
 	defer t.Stop()
 	statusTick := time.NewTicker(2 * time.Second)
 	defer statusTick.Stop()
+	var snapshot remoteSnapshot
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-statusTick.C:
-			a.writeRemoteSnapshot(ctx, epoch)
+			a.writeRemoteSnapshot(ctx, epoch, &snapshot)
 			continue
 		case <-t.C:
 		case <-poke:

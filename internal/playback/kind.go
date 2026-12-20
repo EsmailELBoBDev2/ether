@@ -81,7 +81,7 @@ func (m *Manager) prepareKind(ctx context.Context, user *core.User, in core.Kind
 		g := s.current()
 		fits := (!fullProbe || g == nil || !g.pluginAudioHeader) && m.sessionFitsSelection(ctx, s, caps, prefer, exact)
 		if fits && prefer == "" {
-			if g := s.current(); g != nil && !m.rememberedChoiceAllows(s, g.releaseID()) {
+			if g := s.current(); g != nil && !m.rememberedChoiceAllows(ctx, s, g.releaseID()) {
 				fits = false
 			}
 		}

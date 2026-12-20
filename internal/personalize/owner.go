@@ -770,7 +770,7 @@ func (e *Engine) Refresh(ctx context.Context, user *core.User) error {
 // Taste returns the viewer's taste profile (from the cached model when
 // there is one).
 func (e *Engine) Taste(ctx context.Context, user *core.User) (*core.TasteProfile, error) {
-	ctx = core.WithCatalogViewer(ctx, user)
+	ctx = withTasteDetail(core.WithCatalogViewer(ctx, user))
 	if user == nil {
 		return nil, fmt.Errorf("personalize: no user")
 	}
@@ -1024,21 +1024,22 @@ const viewerStatsOutputKind = "viewer-stats-v1"
 // ViewerStats reads the last published aggregates by viewer. On first use,
 // the scheduler refreshes missing or stale statistics off the request path.
 func (e *Engine) ViewerStats(ctx context.Context, userIDs []int64) (map[int64]core.ViewerStats, error) {
+	scopes := make([]string, len(userIDs))
+	for i, id := range userIDs {
+		scopes[i] = modelOutputScope(id)
+	}
+	// One statement reads the aggregate stamp and every requested viewer, so
+	// a list of viewers costs the same number of queries at any size.
 	var present bool
-	stamp, err := homepublish.Read(ctx, e.opts.DB, viewerStatsOutputKind, "", 0, &present)
+	stamp, published, err := homepublish.ReadScopes[bool, core.ViewerStats](ctx, e.opts.DB, viewerStatsOutputKind, scopes, &present)
 	if err != nil {
 		return nil, err
 	}
 	stale := !present || e.now().Sub(stamp.At) >= e.opts.RefreshEvery
 	repair := stamp.Invalid
 	out := make(map[int64]core.ViewerStats, len(userIDs))
-	for _, id := range userIDs {
-		var stats core.ViewerStats
-		scoped, err := homepublish.Read(ctx, e.opts.DB, viewerStatsOutputKind, modelOutputScope(id), 0, &stats)
-		if err != nil {
-			return nil, err
-		}
-		repair = repair || scoped.Invalid
+	for i, id := range userIDs {
+		stats := published[scopes[i]]
 		stats.UserID = id
 		out[id] = stats
 	}

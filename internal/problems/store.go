@@ -272,6 +272,29 @@ func (s *Service) get(ctx context.Context, q interface {
 // latest returns the newest problem for type and subject that is open, or
 // was resolved, however long ago: a problem that comes back reopens and
 // counts the return. Muted problems are never recorded into.
+// OpenWith reports whether a problem of typ for subjectID is open and already
+// records every one of facts. A condition checked at each start (an optional
+// feature that is still unavailable for the same reason) is then unchanged,
+// and reporting it again would only rewrite the open problem.
+func (s *Service) OpenWith(ctx context.Context, typ, subjectID string, facts map[string]string) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, nil
+	}
+	r, err := scanRecord(s.db.QueryRowContext(ctx, `SELECT `+recordColumns+` FROM problems WHERE type=? AND subject_id=? AND status=? ORDER BY last_seen DESC LIMIT 1`, typ, subjectID, StatusOpen))
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for k, v := range facts {
+		if r.Facts[k] != v {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 func (s *Service) latest(ctx context.Context, tx *sql.Tx, typ, subjectID string) (*record, error) {
 	r, err := scanRecord(tx.QueryRowContext(ctx, `SELECT `+recordColumns+` FROM problems WHERE type=? AND subject_id=? AND status=? ORDER BY last_seen DESC LIMIT 1`, typ, subjectID, StatusOpen))
 	if err == nil {
@@ -772,7 +795,8 @@ func (s *Service) prune(ctx context.Context) error {
 		return err
 	}
 	cutoff := s.now().Add(-Retention).UnixMilli()
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM problem_playback_attempts WHERE at<?`, cutoff); err != nil {
+	if _, err := store.ExecIfAny(ctx, s.db, `SELECT 1 FROM problem_playback_attempts WHERE at<?`, []any{cutoff},
+		`DELETE FROM problem_playback_attempts WHERE at<?`, cutoff); err != nil {
 		return err
 	}
 	if err := s.dropResolvedBefore(ctx, cutoff); err != nil {
@@ -794,8 +818,13 @@ func (s *Service) prune(ctx context.Context) error {
 }
 
 // dropResolvedBefore deletes problems that are not open and were last seen
-// before cutoff, with their timelines and scopes.
+// before cutoff, with their timelines and scopes. With none, the idle case,
+// it takes no writer turn; otherwise it runs as a background turn.
 func (s *Service) dropResolvedBefore(ctx context.Context, cutoff int64) error {
+	if found, err := store.HasWork(ctx, s.db, `SELECT 1 FROM problems WHERE status<>? AND last_seen<?`, StatusOpen, cutoff); err != nil || !found {
+		return err
+	}
+	ctx = store.MaintenanceWrite(ctx)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

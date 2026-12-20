@@ -98,6 +98,8 @@ func (s *Server) routesWithWildcardObserver(observe func(string)) chi.Router {
 				perftrace.Route(r, r.Method, pattern)
 				if memo && !reqmemo.Active(r.Context()) {
 					r = r.WithContext(reqmemo.With(r.Context()))
+					w = reqmemo.Writer(r.Context(), w)
+					defer reqmemo.End(r.Context())
 				}
 				perftrace.CataloguePhase(r.Context(), "handler")
 				if !s.serveShelfGeneration(w, r) {

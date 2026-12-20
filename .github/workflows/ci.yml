@@ -744,7 +744,9 @@ jobs:
           # Playback spends much of the package budget migrating a fresh
           # PostgreSQL schema per fixture. Keep the 20-minute cap per shard.
           # A-O hit that cap in run 50543042071 after 19m56s in run
-          # 50531520518; it runs as three shards of similar length.
+          # 50531520518; it runs as three shards of similar length. P-Z
+          # took 19m31s in run 50585084679 and hit the cap in run
+          # 50606010216, so P runs apart from Q-Z.
           - package: playback
             shard: playback-a-c
             run: '^(Test[A-C]|Fuzz|Example)'
@@ -755,8 +757,11 @@ jobs:
             shard: playback-g-o
             run: '^Test[G-O]'
           - package: playback
-            shard: playback-p-z
-            run: '^Test[^A-O]'
+            shard: playback-p
+            run: '^TestP'
+          - package: playback
+            shard: playback-q-z
+            run: '^Test[^A-P]'
           # The node-local long-tail index on shared PostgreSQL: a node with no
           # index yet falls back without errors; each node builds its own.
           # Include the upcoming-movie browse guards for fractional popularity.
@@ -978,6 +983,9 @@ jobs:
         run: |
           mkdir -p "$ETHER_ROUTE_SWEEP_PG_STAGING"
           bash scripts/ci/checks.sh run go test ./internal/app -run '^TestBuildRouteSweepPostgresStaging$' -count=1 -timeout 30m -v
+      # One after the other, on the stock server settings users run: each
+      # load creates the schema in one transaction (~6,900 locks), and two
+      # at once overflow the default lock table.
       - name: Load both libraries into PostgreSQL
         if: steps.cache.outputs.cache-hit != 'true'
         env:
@@ -1143,6 +1151,9 @@ jobs:
           ETHER_PERF_GATE: "1"
           ETHER_PERF_GATE_REPORT: ${{ runner.temp }}/perf-gate.md
           ETHER_PERF_GATE_KEEP: ${{ runner.temp }}/perf-gate-private
+          # Goroutine stacks name every ancestor, so the gate traces work a
+          # request started to that request even after its starter exits.
+          GODEBUG: tracebackancestors=16
         shell: bash
         run: bash scripts/ci/checks.sh run go test ./internal/app -run '^TestPerformanceGate$' -count=1 -timeout 60m -v
       - name: Publish the gate report

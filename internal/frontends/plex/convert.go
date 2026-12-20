@@ -1223,9 +1223,9 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 				}) {
 				// File-check detail requests can hold earlier Media indices.
 				// Refresh unfilled selectors and readiness in place for every
-				// client, and append slots the refill has since published.
-				// Existing rows keep their identities and positions; a frozen
-				// (playing) menu above is never extended.
+				// client. Existing rows keep their identities and positions,
+				// and no row the app was not shown is added: the issued list
+				// stays the one list until it expires.
 				latest, err := source.VersionSlots(vctx, req, frontend.MaxVariants, true)
 				if err == nil {
 					versions = slices.Clone(versions)
@@ -1241,14 +1241,6 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 							}
 						}
 					}
-					for _, next := range latest {
-						if next.Auto || slices.ContainsFunc(versions, func(v frontend.ReleaseVariant) bool {
-							return versionIdentity(v) == versionIdentity(next)
-						}) {
-							continue
-						}
-						versions = append(versions, next)
-					}
 				}
 			}
 			if singleDetail && withVariants && !pin.frozen && !stoppedMenu && ps == nil &&
@@ -1260,7 +1252,7 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 				// issued rows and order.
 				merged := s.appendReleaseChoices(vctx, pr, t, req, versions)
 				if len(merged) != len(versions) {
-					versions = orderPlexVersionMenu(merged)
+					versions = orderAppendedPlexVersions(merged, len(pin.variants))
 				} else if slices.ContainsFunc(merged, func(v frontend.ReleaseVariant) bool { return isReleaseChoice(v.ID) }) {
 					versions = merged
 				} else if pr.detailRefillRequested {
@@ -2484,7 +2476,9 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 	readCtx := ctx
 	readIdentity := func() {
 		if guidSrc != nil {
-			if batched && !o.searchIdentity {
+			// A search hub uses the page's proofs too when the page was
+			// read for the whole response.
+			if batched && (!o.searchIdentity || batch.searchShared) {
 				guids = batch.guids
 			} else {
 				guids = guidSrc.CachedMany(readCtx, lookup)
@@ -2492,7 +2486,7 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 		}
 		credits = s.readPlexCredits(readCtx, lookup, guids, o.detail && !o.storedOnly)
 	}
-	readMeta := func() { meta = s.readPlexMeta(readCtx, lookup, o.searchIdentity) }
+	readMeta := func() { meta = s.readPlexMeta(readCtx, lookup, o.searchIdentity && !batch.searchShared) }
 	parallel := !batched && !o.searchIdentity && len(ts) > 1
 	if parallel {
 		reads.Go(readIdentity)

@@ -1,6 +1,8 @@
 package store
 
 import (
+	"context"
+	"database/sql/driver"
 	"sync"
 	"sync/atomic"
 
@@ -63,6 +65,26 @@ func SQLiteWork(path string) map[string]SQLiteStatementWork {
 		out[query] = cost
 	}
 	return out
+}
+
+// settleWork leaves a new connection's schema out of the work of its first
+// statement while any accounting runs: every connection reads the whole
+// schema once, which says nothing about the statement that happens to come
+// first.
+func (c *sqliteConn) settleWork() {
+	if c.gate == nil || sqliteWorkAccounts.Load() == 0 || c.gate.work.Load() == nil {
+		return
+	}
+	status, ok := c.inner.(sqlite.DBStatus)
+	q, qok := c.inner.(driver.QueryerContext)
+	if !ok || !qok {
+		return
+	}
+	if rows, err := q.QueryContext(context.Background(), "SELECT 1 FROM main.sqlite_schema LIMIT 1", nil); err == nil {
+		_ = rows.Close()
+	}
+	_, _, _ = status.Status(sqlite.DBStatusCacheHit, true)
+	_, _, _ = status.Status(sqlite.DBStatusCacheMiss, true)
 }
 
 // accountWork adds the pages this connection read since its last statement

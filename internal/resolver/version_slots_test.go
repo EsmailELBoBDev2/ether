@@ -287,7 +287,7 @@ func TestRecentAutoPreviewDoesNotReplacePlayedRelease(t *testing.T) {
 	if got := svc.presentResolvedAuto(ctx, req, versions); got[0].Release.ID != older.ID {
 		t.Fatalf("detail Auto = %s, want recent pick %s", got[0].Release.ID, older.ID)
 	}
-	if got := svc.selectedSlotAuto(rankedReq, dec.profile, ranked); got.ID != older.ID {
+	if got := svc.selectedSlotAuto(t.Context(), rankedReq, dec.profile, ranked); got.ID != older.ID {
 		t.Fatalf("detail Auto candidate = %s, want recent pick %s", got.ID, older.ID)
 	}
 
@@ -295,7 +295,7 @@ func TestRecentAutoPreviewDoesNotReplacePlayedRelease(t *testing.T) {
 	if got := svc.presentResolvedAuto(ctx, req, versions); got[0].Release.ID != playing.ID || got[0].Label != autoLabel(playing) {
 		t.Fatalf("played Auto = %s (%q), want %s (%q)", got[0].Release.ID, got[0].Label, playing.ID, autoLabel(playing))
 	}
-	if got := svc.selectedSlotAuto(rankedReq, dec.profile, ranked); got.ID != "" {
+	if got := svc.selectedSlotAuto(t.Context(), rankedReq, dec.profile, ranked); got.ID != "" {
 		t.Fatalf("recent Auto candidate %s overrides the played-source slot rules", got.ID)
 	}
 }
@@ -540,8 +540,16 @@ func TestPickedTierSlotFailsOverWithinTierAndStepsDownNeverUp(t *testing.T) {
 					t.Fatalf("explicit 4K = %+v, %v; want uhd1", higher, err)
 				}
 				req.Prefer = versionSlot{Kind: "tier", Height: 1080, Source: "remux"}.id()
-				if wrong, err := svc.Resolve(ctx, req); wrong != nil || !errors.Is(err, core.ErrNotAvailable) {
-					t.Fatalf("unavailable Remux = %+v, %v; want ErrNotAvailable", wrong, err)
+				// A Plex row names its file (the menu's Remux, bound from the
+				// cached search as an issued list binds it), so a failed pick
+				// reports that version as unavailable; elsewhere the slot
+				// finds no copy.
+				want := core.ErrNotAvailable
+				if protocol == "plex" {
+					want = core.ErrVersionUnavailable
+				}
+				if wrong, err := svc.Resolve(ctx, req); wrong != nil || !errors.Is(err, want) {
+					t.Fatalf("unavailable Remux = %+v, %v; want %v", wrong, err, want)
 				}
 			})
 		}
@@ -808,7 +816,7 @@ func TestDetailAutoKeepsAnOfferedCopyUntilReplacementIsPlayable(t *testing.T) {
 	req.PlayedRelease, req.PlayedReleaseRecord = played.ID, &played
 	req.ResumePlayback = true
 	resumeMenu := []core.ReleaseVariant{candidate}
-	svc.presentResumeAuto(req, resumeMenu)
+	svc.presentResumeAuto(t.Context(), req, resumeMenu)
 	if resumeMenu[0].Release.ID != played.ID || resumeMenu[0].AutoSelectionReason != core.AutoResumeSource {
 		t.Fatalf("an in-progress viewer was shown a different release: %+v", resumeMenu[0])
 	}

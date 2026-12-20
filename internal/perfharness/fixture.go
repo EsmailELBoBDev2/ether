@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/compactids"
 	"github.com/braedonsaunders/ether/internal/namematch"
 	"github.com/braedonsaunders/ether/internal/personalize"
+	"github.com/braedonsaunders/ether/internal/pluginitems"
 )
 
 // Scale sizes a synthetic library. Every title is browsable, detailed and
@@ -203,6 +204,12 @@ func generate(ctx context.Context, db *sql.DB, s Scale, now time.Time, live, pos
 	if s.PluginItems > 0 {
 		if err := seedPluginLibrary(ctx, db, s.PluginItems, live, postgresStaging); err != nil {
 			return fmt.Errorf("plugin library: %w", err)
+		}
+		// With its indexes and triggers back, write the search projection
+		// and mark the index current, as a restore does, so the first start
+		// does not rebuild the whole library behind the measurements.
+		if err := pluginitems.BuildFixtureProjections(ctx, db); err != nil {
+			return fmt.Errorf("plugin search projection: %w", err)
 		}
 	}
 	if _, err := db.ExecContext(ctx, `ANALYZE`); err != nil {
@@ -696,8 +703,16 @@ func (g *generator) titles(s Scale) error {
 					first, pool = pool+1, max(1, g.franchises-pool)
 				}
 			}
-			if sweep && i <= commonMovies {
-				pool = max(1, commonMovies/40)
+			if sweep {
+				// A larger library holds more franchises, not larger
+				// ones: the movies past the common library fill
+				// franchises of their own, so every common franchise
+				// keeps its members at each gate scale.
+				common := max(1, commonMovies/40)
+				first, pool = 1, common
+				if i > commonMovies {
+					first, pool = common+1, max(1, g.franchises-common)
+				}
 			}
 			franchise = first + g.rng.IntN(pool)
 			collection = g.franchiseName(franchise)
@@ -741,9 +756,11 @@ func (g *generator) titles(s Scale) error {
 		id := int64(i)
 		key := core.ShowKey(id)
 		title := g.name(i)
-		if s.HasSharedCatalogue() && i%8 == 1 {
-			// The gate searches for Star. Stock successful series search
-			// pages at both sizes while the term's match set still grows.
+		if (s.HasSharedCatalogue() || sweep) && i%8 == 1 {
+			// The gate and the route sweep search for Star. Stock successful
+			// series search pages at both sizes while the term's match set
+			// still grows. Without this the small sweep fixture holds no
+			// Star series and only the large one renders a series hub.
 			title = fixtureWords[0] + " " + title
 		}
 		rel := g.released()

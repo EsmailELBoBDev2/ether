@@ -194,7 +194,7 @@ func (c *Catalog) readStoredFrequencyTotal(ctx context.Context, arms []storedPos
 			continue
 		}
 		future = append(future, "SELECT (SELECT p.tier FROM catalog_search_postings p WHERE p.key=t.key AND p.gram=?) AS tier "+
-			"FROM catalog_titles t WHERE t.type="+kind+" AND t.adult=0 AND t.release_known=1 AND t.released_ts>?")
+			"FROM catalog_titles t"+c.indexedBy("catalog_search_root_release_scope")+" WHERE t.type="+kind+" AND t.adult=0 AND t.release_known=1 AND t.released_ts>?")
 		args = append(args, coverage, nowUnix)
 	}
 	futureSQL := "SELECT 0 AS total,0 AS exact,0 AS named"

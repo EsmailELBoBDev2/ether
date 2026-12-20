@@ -153,9 +153,13 @@ func (s *Service) SetPool(ctx context.Context, scope string, role config.NodeRol
 	if !valid(scope) || !validRole(role) || capacity < 0 {
 		return ErrInvalid
 	}
+	// The runtime reconciles every second: an unchanged budget is only read.
+	if same, err := s.poolUnchanged(ctx, scope, role, capacity); err == nil && same {
+		return nil
+	}
 	return s.transaction(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var used int64
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(units),0) FROM (SELECT scope,units FROM placement_claims UNION ALL SELECT scope,units FROM placement_displaced_claims) charged WHERE scope=?`, scope).Scan(&used); err != nil {
+		if err := tx.QueryRowContext(ctx, poolUsed, scope).Scan(&used); err != nil {
 			return err
 		}
 		if used > capacity {
@@ -172,6 +176,43 @@ func (s *Service) SetPool(ctx context.Context, scope string, role config.NodeRol
 		_, err = tx.ExecContext(ctx, `INSERT INTO placement_pools(scope,role,capacity) VALUES(?,?,?) ON CONFLICT(scope) DO UPDATE SET role=excluded.role,capacity=excluded.capacity`, scope, string(role), capacity)
 		return err
 	})
+}
+
+const poolUsed = `SELECT COALESCE(SUM(units),0) FROM (SELECT scope,units FROM placement_claims UNION ALL SELECT scope,units FROM placement_displaced_claims) charged WHERE scope=?`
+
+// poolUnchanged reports, without a transaction, that SetPool would rewrite
+// the stored row as it is.
+func (s *Service) poolUnchanged(ctx context.Context, scope string, role config.NodeRole, capacity int64) (bool, error) {
+	var oldRole string
+	var oldCapacity int64
+	if err := s.db.QueryRowContext(ctx, `SELECT role,capacity FROM placement_pools WHERE scope=?`, scope).Scan(&oldRole, &oldCapacity); err != nil {
+		return false, err
+	}
+	if oldRole != string(role) || oldCapacity != capacity {
+		return false, nil
+	}
+	var used int64
+	if err := s.db.QueryRowContext(ctx, poolUsed, scope).Scan(&used); err != nil {
+		return false, err
+	}
+	return used <= capacity, nil
+}
+
+// targetUnchanged reports, without a transaction, that SetTarget would
+// rewrite the stored row as it is, or that the boot was removed.
+func (s *Service) targetUnchanged(ctx context.Context, target Target, roles, scopes string) (bool, error) {
+	var removed int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM placement_removed_targets WHERE node=? AND boot=?`, target.NodeID, target.Boot).Scan(&removed); err != nil {
+		return false, err
+	}
+	if removed != 0 {
+		return false, ErrFenced
+	}
+	var boot, oldRoles, oldScopes string
+	if err := s.db.QueryRowContext(ctx, `SELECT boot,roles,scopes FROM placement_targets WHERE node=?`, target.NodeID).Scan(&boot, &oldRoles, &oldScopes); err != nil {
+		return false, err
+	}
+	return boot == target.Boot && oldRoles == roles && oldScopes == scopes, nil
 }
 
 // SetTarget persists the currently admitted boot and explicit enabled roles.
@@ -202,6 +243,13 @@ func (s *Service) SetTarget(ctx context.Context, target Target, roles config.Nod
 	}
 	data, _ := json.Marshal(roles)
 	scopeData, _ := json.Marshal(policy)
+	same, err := s.targetUnchanged(ctx, target, string(data), string(scopeData))
+	if errors.Is(err, ErrFenced) {
+		return err
+	}
+	if err == nil && same {
+		return nil
+	}
 	return s.transaction(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var removed int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM placement_removed_targets WHERE node=? AND boot=?`, target.NodeID, target.Boot).Scan(&removed); err != nil {

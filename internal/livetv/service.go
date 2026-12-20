@@ -29,6 +29,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/lru"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/transcode"
@@ -51,7 +52,10 @@ type Service struct {
 	searchVirtualSnapshots                    map[string]virtualSearchIndexedSnapshot
 	searchMu                                  sync.Mutex
 	searchBuilding, searchReady, searchClosed bool
-	searchDone                                chan struct{}
+	// searchBuilt: the on-demand build (personal and virtual schedules, and
+	// the imported guide's backfill when it had none) finished.
+	searchBuilt bool
+	searchDone  chan struct{}
 
 	pluginStreamClient *http.Client
 	pluginStreamOpen   singleflight.Group
@@ -222,7 +226,7 @@ func New(o Options) (*Service, error) {
 	}
 	pluginClient := (&safefetch.Guard{}).Client(o.HTTPClient)
 	o.HTTPClient = sourceHTTPClient(o.HTTPClient)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := liveTVContext()
 	var exists bool
 	if err := o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1)`).Scan(&exists); err != nil {
 		cancel()
@@ -385,7 +389,7 @@ func (s *Service) ReconcileEnabled() {
 		if !workAllowed {
 			// Passive guide reads can still fetch immutable snapshots from the owner.
 			s.ctxMu.Lock()
-			s.ctx, s.cancel = context.WithCancel(context.Background())
+			s.ctx, s.cancel = liveTVContext()
 			s.ctxMu.Unlock()
 		}
 		return
@@ -395,7 +399,7 @@ func (s *Service) ReconcileEnabled() {
 	// replacement context.
 	s.ctxMu.Lock()
 	if s.ctx.Err() != nil {
-		s.ctx, s.cancel = context.WithCancel(context.Background())
+		s.ctx, s.cancel = liveTVContext()
 	}
 	s.ctxMu.Unlock()
 	s.broadcasts.mu.Lock()
@@ -1754,19 +1758,11 @@ func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs
 			positions = append(positions, i)
 		}
 	}
-	// Jellyfin channel listings are paged by clients such as Roku. Return
-	// available channels while cold virtual schedules prepare in the background.
-	var ready map[string]bool
-	var current map[int]Programme
-	var err error
-	if logos == nil && core.LiveApp(ctx) == "jellyfin" {
-		ctx, ready, err = s.withOnNowVirtual(ctx, guided)
-		if err == nil {
-			current, err = s.readProgrammesAt(ctx, guided, now, ready)
-		}
-	} else {
-		current, err = s.programmesAt(ctx, guided, now)
-	}
+	// A lineup needs no schedule, only the programme airing now where a policy
+	// reads it. Never wait for a cold virtual schedule here; its build starts
+	// in the background and the channel is decided from durable state by
+	// unknownProgrammeHides and coldCheck.
+	current, cold, err := s.currentProgrammes(ctx, guided, now)
 	if err != nil {
 		return nil, err
 	}
@@ -1780,9 +1776,10 @@ func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs
 	}
 	out := []Channel{}
 	for i, c := range cs {
-		if !audience[i] || (ready != nil && c.Kind == "virtual" && !ready[c.ID]) {
+		if !audience[i] || s.unknownProgrammeHides(u, c, cold) {
 			continue
 		}
+		check := coldCheck(c, cold)
 		var programme *Programme
 		if p, ok := airing[i]; ok {
 			programme = &p
@@ -1792,18 +1789,18 @@ func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs
 			// Vela can offer a PIN prompt using just the channel ID. Its guide
 			// and artwork still use the normal programme visibility checks.
 			listCtx := context.WithValue(ctx, channelPINKey{}, channelPINGrant{channel: c.ID, wholeChannel: true})
-			if s.allowedProgrammeWithLookup(listCtx, u, c, programme, lookup) {
+			if s.allowedProgrammeWithLookup(listCtx, u, check, programme, lookup) {
 				out = append(out, Channel{ID: c.ID, Number: c.Number, Name: c.Name, Kind: c.Kind, PINLocked: true})
 			}
 			continue
 		}
 		if logos != nil {
-			logos[c.ID] = s.allowedProgrammeWithLookup(ctx, u, c, programme, lookup)
+			logos[c.ID] = s.allowedProgrammeWithLookup(ctx, u, check, programme, lookup)
 			if !rated && c.Kind != "virtual" {
 				programme = nil
 			}
 		}
-		if s.allowedProgrammeWithLookup(ctx, u, c, programme, lookup) {
+		if s.allowedProgrammeWithLookup(ctx, u, check, programme, lookup) {
 			c.Health = s.sweepState(c)
 			c.StreamURL = ""
 			c.redactArchiveSource()
@@ -1956,7 +1953,7 @@ func (s *Service) PermittedChannels(ctx context.Context, u *core.User, ids []str
 	if len(channels) == 0 {
 		return out, nil
 	}
-	programmes, err := s.programmesAt(ctx, channels, s.o.Now())
+	programmes, cold, err := s.currentProgrammes(ctx, channels, s.o.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -1965,11 +1962,14 @@ func (s *Service) PermittedChannels(ctx context.Context, u *core.User, ids []str
 		return nil, err
 	}
 	for i, channel := range channels {
+		if s.unknownProgrammeHides(u, channel, cold) {
+			continue
+		}
 		var current *Programme
 		if p, ok := programmes[i]; ok {
 			current = &p
 		}
-		if s.allowedProgrammeWithLookup(ctx, u, channel, current, policy.lookup(channel)) {
+		if s.allowedProgrammeWithLookup(ctx, u, coldCheck(channel, cold), current, policy.lookup(channel)) {
 			channel.StreamURL = ""
 			channel.redactArchiveSource()
 			channel.StreamSources = nil
@@ -2090,6 +2090,54 @@ func (s *Service) programmesAt(ctx context.Context, cs []Channel, at time.Time) 
 		}
 	}
 	return s.readProgrammesAt(ctx, cs, at, nil)
+}
+
+// currentProgrammes is programmesAt for lineup and permission checks: it
+// reads warm virtual snapshots and never waits for a cold one. A channel whose
+// schedule is still building has no current programme in the result; cold
+// maps it to its schedule rating bound, read from durable state.
+func (s *Service) currentProgrammes(ctx context.Context, cs []Channel, at time.Time) (map[int]Programme, map[string]string, error) {
+	ctx, ready, err := s.withWarmVirtual(ctx, cs)
+	if err != nil {
+		return nil, nil, err
+	}
+	cold, err := s.coldScheduleBounds(ctx, cs, ready)
+	if err != nil {
+		return nil, nil, err
+	}
+	current, err := s.readProgrammesAt(ctx, cs, at, ready)
+	return current, cold, err
+}
+
+// coldCheck returns the copy of c that programme checks read while its
+// schedule builds: a rating limit then reads the channel's schedule rating
+// bound, so the answer is the same cold or warm whenever every programme the
+// channel can air is inside the limit.
+func coldCheck(c Channel, cold map[string]string) Channel {
+	if bound, ok := cold[c.ID]; ok {
+		c.scheduleBound = &bound
+	}
+	return c
+}
+
+// unknownProgrammeHides covers the restrictions that need the programme airing
+// now itself rather than its rating. While a virtual channel's schedule is
+// building that programme is unknown, so the channel stays hidden from a
+// viewer any such restriction could hide it from: a library limit, their own
+// title rules, or a PIN on some of the channel's titles. A rating limit reads
+// the schedule rating bound instead (see coldCheck). Viewers with none of
+// these see it at once.
+func (s *Service) unknownProgrammeHides(u *core.User, c Channel, cold map[string]string) bool {
+	if _, ok := cold[c.ID]; !ok {
+		return false
+	}
+	if u == nil || len(c.PINLockedTitles) > 0 || len(u.AllowedLibraries) > 0 || u.PlexRestricted {
+		return true
+	}
+	if s.o.TitlesRestricted != nil {
+		return s.o.TitlesRestricted(u)
+	}
+	return s.o.Allowed != nil && !u.IsOwner
 }
 
 // readProgrammesAt reads existing snapshots and indexed guide rows. A non-nil
@@ -2270,7 +2318,6 @@ func channelFromSummary(c ChannelSummary) Channel {
 }
 
 func (s *Service) guide(ctx context.Context, u *core.User, from, until time.Time, ids []string) ([]Programme, error) {
-	// One channel-existence read serves the whole guide.
 	if !s.Enabled() {
 		return nil, nil
 	}
@@ -2361,6 +2408,20 @@ func (s *Service) ExportGuide(ctx context.Context, u *core.User, from, until tim
 	ctx, err = s.withExportPersonalGuide(ctx, u, all, personalFrom, personalUntil)
 	if err != nil {
 		return nil, nil, err
+	}
+	// The export carries every schedule, so it waits for the viewer's virtual
+	// schedules here; the lineup filter then decides them from the programme
+	// airing now, exactly as it does once they are warm.
+	var exported []Channel
+	for _, c := range all {
+		if c.Kind == "virtual" && s.audienceAllowed(ctx, u, c) {
+			exported = append(exported, c)
+		}
+	}
+	if len(exported) > 0 {
+		if ctx, err = s.withVirtualGuide(ctx, exported); err != nil {
+			return nil, nil, err
+		}
 	}
 	allowed, err := s.filterLineup(ctx, u, pol, all, logos, false)
 	if err != nil {
@@ -2661,7 +2722,7 @@ func (s *Service) onNow(ctx context.Context, u *core.User, now, until time.Time,
 		}
 		start = end
 		var readyVirtual map[string]bool
-		ctx, readyVirtual, err = s.withOnNowVirtual(ctx, chunk)
+		ctx, readyVirtual, err = s.withWarmVirtual(ctx, chunk)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -3863,6 +3924,12 @@ func (s *Service) hasBroadcastOutput(channel string) bool {
 
 // serviceContext snapshots the current worker lifetime. Requests can read it
 // while the lifetime controller starts or restarts workers.
+// liveTVContext is the context of a Live TV lifetime: its loops' database
+// work is named "live tv" (perftrace.WithOrigin).
+func liveTVContext() (context.Context, context.CancelFunc) {
+	return context.WithCancel(perftrace.WithOrigin(context.Background(), "live tv"))
+}
+
 func (s *Service) serviceContext() context.Context {
 	s.ctxMu.RLock()
 	ctx := s.ctx

@@ -232,6 +232,38 @@ func (s *Service) deliverTraktWrite(ctx context.Context, writer traktWriter, uid
 	return linked, true, errors.Join(err, releaseErr)
 }
 
+// retryDueTraktWrites retries the manual Trakt writes that are due, for
+// the viewers that have any: a pass with watchlist sync off reads nothing
+// per viewer.
+func (s *Service) retryDueTraktWrites(ctx context.Context) {
+	if _, ok := s.o.Trakt.(traktWriter); !ok {
+		return
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT user_id FROM watchlist_trakt_writes WHERE source=? AND lease_until<=? ORDER BY user_id`, manualWrite, s.o.Now().Unix())
+	if err != nil {
+		s.o.Logger.Warn("watchlist could not read pending Trakt writes", "err", err)
+		return
+	}
+	var users []int64
+	for rows.Next() {
+		var uid int64
+		if err = rows.Scan(&uid); err != nil {
+			break
+		}
+		users = append(users, uid)
+	}
+	if err = errors.Join(err, rows.Err(), rows.Close()); err != nil {
+		s.o.Logger.Warn("watchlist could not read pending Trakt writes", "err", err)
+		return
+	}
+	for _, uid := range users {
+		if ctx.Err() != nil {
+			return
+		}
+		s.retryTraktWrites(ctx, uid, manualWrite)
+	}
+}
+
 func (s *Service) retryTraktWrites(ctx context.Context, uid int64, source string) {
 	writer, ok := s.o.Trakt.(traktWriter)
 	if !ok {

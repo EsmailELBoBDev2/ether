@@ -598,12 +598,10 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 	}
 	if c.Kind == "virtual" {
 		// Cold guide preparation and source startup share the first-playlist
-		// budget. A tune immediately after restart may need more than the
-		// five seconds allowed to an ordinary guide request.
+		// deadline: a tune waits for the schedule it is about to play.
 		var cancelStartup context.CancelFunc
 		ctx, cancelStartup = context.WithTimeout(ctx, 20*time.Second)
 		defer cancelStartup()
-		ctx = context.WithValue(ctx, virtualTuneGuideKey{}, true)
 	}
 	c = s.personalChannel(ctx, c, u)
 	ps, err := s.programmes(ctx, c, s.o.Now(), s.o.Now().Add(time.Second))

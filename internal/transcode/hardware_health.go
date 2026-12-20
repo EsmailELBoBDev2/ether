@@ -103,7 +103,7 @@ func (m *Manager) workingHardwareEncoder() bool {
 	if m == nil {
 		return false
 	}
-	st := m.hardware()
+	st := m.currentHardware()
 	if st == nil || st.detectErr != "" {
 		return false
 	}

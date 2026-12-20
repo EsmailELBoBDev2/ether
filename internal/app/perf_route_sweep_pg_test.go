@@ -4,9 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,7 +28,16 @@ func routeSweepPGFixtureURL(t *testing.T, name string) string {
 	if err != nil || u.Host == "" || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
 		t.Fatalf("%s must be a PostgreSQL URL", PerfGatePGEnv)
 	}
-	u.Path, u.RawPath = "/ether_gate_"+name+"_fixture", ""
+	// A shared local server can hold several workers' fixtures. A suffix of
+	// lowercase letters and digits keeps each worker's pair apart.
+	suffix := os.Getenv("ETHER_ROUTE_SWEEP_PG_FIXTURE_SUFFIX")
+	if strings.Trim(suffix, "abcdefghijklmnopqrstuvwxyz0123456789") != "" {
+		t.Fatal("ETHER_ROUTE_SWEEP_PG_FIXTURE_SUFFIX must be lowercase letters and digits")
+	}
+	if suffix != "" {
+		suffix = "_" + suffix
+	}
+	u.Path, u.RawPath = "/ether_gate_"+name+"_fixture"+suffix, ""
 	query := u.Query()
 	query.Set("search_path", "public")
 	u.RawQuery = query.Encode()
@@ -89,14 +101,21 @@ func TestBuildRouteSweepPostgresStaging(t *testing.T) {
 // $ETHER_ROUTE_SWEEP_PG_STAGING set it loads, and consumes, the staging
 // libraries TestBuildRouteSweepPostgresStaging wrote; otherwise it generates
 // them first.
+//
+// The scales load one after the other. Each load first creates the whole
+// schema in one transaction, which holds about 6,900 locks until it commits:
+// within a stock server's lock table (max_locks_per_transaction 64 for some
+// 122 backends), as a user's server is, but not twice at once. CI keeps the
+// stock setting so the fixture proves a fresh install on it.
 func TestBuildRouteSweepPostgresFixtures(t *testing.T) {
 	if os.Getenv("ETHER_ROUTE_SWEEP_BUILD_PG_FIXTURES") != "1" {
 		t.Skip("requires disposable PostgreSQL fixture databases")
 	}
 	staging := os.Getenv(routeSweepPGStagingEnv)
-	for name, scale := range routeSweepPGScales() {
+	scales := routeSweepPGScales()
+	for _, name := range slices.Sorted(maps.Keys(scales)) {
+		scale := scales[name]
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
 			ctx := t.Context()
 			var dir string
 			if staging != "" {

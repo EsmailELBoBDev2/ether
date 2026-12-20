@@ -348,6 +348,15 @@ func (c *Catalog) strictViewer(id int64, restricted bool) bool {
 	return c.hasCustomViewerRules(id)
 }
 
+// StrictViewer reports a viewer whose own catalogue rules (a custom rule set,
+// a rating cap or section limits) can hide a title the owner would see.
+func (c *Catalog) StrictViewer(u *core.User) bool {
+	if u == nil {
+		return true
+	}
+	return c.strictViewer(u.ID, userRestricted(u))
+}
+
 func userRestricted(u *core.User) bool {
 	return u != nil && (u.MaxContentRating != "" || len(u.AllowedLibraries) > 0)
 }

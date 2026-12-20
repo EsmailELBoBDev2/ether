@@ -581,10 +581,11 @@ func (s *Service) broadcastDASHWindow(ss *session, lease *broadcastLease, segmen
 		windowSec = 1800
 	} else {
 		windowSec = max(minBufSec*3, int(math.Ceil(policy.PlaylistWindow().Seconds())))
-		if s.broadcastTimeshift(lease) > 0 && len(segments) != 0 {
-			last := segments[len(segments)-1]
-			windowSec = max(windowSec, int(math.Ceil(last.Start.Add(last.Duration).Sub(segments[0].Start).Seconds())))
-		}
+	}
+	if s.broadcastTimeshift(lease) > 0 && len(segments) != 0 {
+		// A rewind window publishes every segment it keeps.
+		last := segments[len(segments)-1]
+		windowSec = max(windowSec, int(math.Ceil(last.Start.Add(last.Duration).Sub(segments[0].Start).Seconds())))
 	}
 	return minBufSec, windowSec, delaySec
 }

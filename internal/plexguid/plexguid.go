@@ -21,6 +21,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/egress"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/plexprovider"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -102,6 +103,8 @@ type Service struct {
 	mu      sync.Mutex
 	idle    *sync.Cond
 	pending map[core.RatingKey]bool
+	// idleSignal is open while a key is pending (Idle).
+	idleSignal chan struct{}
 	// force marks queued keys whose stored mapping must be re-verified rather
 	// than served from the hot-path cache (see requestRepair).
 	force         map[core.RatingKey]bool
@@ -209,6 +212,7 @@ func (s *Service) Schedule(keys ...core.RatingKey) {
 			continue
 		}
 		s.pending[k] = true
+		s.busyLocked()
 		s.mu.Unlock()
 		select {
 		case s.jobs <- k:
@@ -227,7 +231,7 @@ func (s *Service) worker() {
 		case k := <-s.jobs:
 			func() {
 				defer s.done(k)
-				rctx, cancel := context.WithTimeout(s.ctx, bgLookupTimeout)
+				rctx, cancel := context.WithTimeout(perftrace.WithOrigin(s.ctx, "plexguid resolve"), bgLookupTimeout)
 				defer cancel()
 				s.mu.Lock()
 				forced := s.force[k]
@@ -249,8 +253,30 @@ func (s *Service) done(k core.RatingKey) {
 	delete(s.force, k)
 	if len(s.pending) == 0 {
 		s.idle.Broadcast()
+		if s.idleSignal != nil {
+			close(s.idleSignal)
+			s.idleSignal = nil
+		}
 	}
 	s.mu.Unlock()
+}
+
+// busyLocked opens the idle signal for a newly pending key; s.mu is held.
+func (s *Service) busyLocked() {
+	if s.idleSignal == nil {
+		s.idleSignal = make(chan struct{})
+	}
+}
+
+// Idle returns nil when no GUID resolution is queued or running, or a
+// signal closed when the last one finishes.
+func (s *Service) Idle() <-chan struct{} {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.idleSignal
 }
 
 var validGUID = regexp.MustCompile(`^plex://(movie|show|season|episode)/[a-f0-9]{24}$`)
@@ -353,6 +379,7 @@ func (s *Service) queueRepair(k core.RatingKey) bool {
 		return false
 	}
 	s.pending[k] = true
+	s.busyLocked()
 	s.force[k] = true
 	s.mu.Unlock()
 	select {

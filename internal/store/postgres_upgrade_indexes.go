@@ -48,7 +48,7 @@ func deferredPostgresIndexes(m migration) []upgradeIndex {
 			return nil
 		}
 	case "catalog_client_sort", "catalog_scoped_search", "catalog_latest_movie", "catalog_discovery_episode_seek",
-		"catalog_order_coordinate_seek", "catalog_person_credit_order", "catalog_search_identity",
+		"catalog_order_coordinate_seek", "catalog_person_credit_order", "catalog_search_identity", "catalog_search_rank_order",
 		"state_completed_home_window", "livetv_home_guide_indexes", "state_playlist_home",
 		"plugin_shelf_projection_seek", "plugin_projected_text_seek":
 		if m.version != 1 {
@@ -56,6 +56,10 @@ func deferredPostgresIndexes(m migration) []upgradeIndex {
 		}
 	case "catalog_union_added_order", "plugin_library_browse_order":
 		if m.version != 1 && m.version != 2 {
+			return nil
+		}
+	case "local_catalogue_latest":
+		if m.version != 2 {
 			return nil
 		}
 	case "localmedia":
@@ -270,6 +274,7 @@ func finishDeferredPostgresIndexes(ctx context.Context, conn *sql.Conn, gate Mig
 		if building != nil {
 			building(index)
 		}
+		holdCensusIndexBuild(ctx, index.name)
 		if err := BuildPostgresIndex(ctx, conn, upgradeIndexName(index.name), index.definition); err != nil {
 			return err
 		}

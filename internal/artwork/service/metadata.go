@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"image"
 	"strconv"
@@ -19,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 	"github.com/braedonsaunders/ether/internal/lru"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -49,7 +49,9 @@ type MetadataQueue struct {
 	mu             sync.Mutex
 	cache          map[string]artworkMetadata
 	pending        map[string]*artworkMetadataCompletion
-	retry          *lru.Cache[string, artworkMetadataRetry] // guarded by mu
+	// idle is open while metadata is pending (Idle).
+	idle  chan struct{}
+	retry *lru.Cache[string, artworkMetadataRetry] // guarded by mu
 	// touches carries keys whose used_at is a day old (see touch).
 	touches chan string
 	// persist reports whether an item's metadata may be written; nil
@@ -213,12 +215,11 @@ func (q *MetadataQueue) Preload(ctx context.Context, items []artworkMetadataLook
 		for i, m := range dbMisses {
 			keys[i] = m.key
 		}
-		payload, _ := json.Marshal(keys)
-		keySource := "SELECT value FROM json_each(?)"
-		if store.DialectOf(q.db) == store.Postgres {
-			keySource = "SELECT value FROM json_array_elements_text(CAST(? AS JSON))"
+		query, payload, err := store.TextKeyLookup(store.DialectOf(q.db), keys, "artwork_image_metadata", "image_key", "image_key,width,height,blurhash,thumbhash,used_at")
+		var rows *sql.Rows
+		if err == nil {
+			rows, err = q.db.QueryContext(loadCtx, query, payload)
 		}
-		rows, err := q.db.QueryContext(loadCtx, `SELECT image_key,width,height,blurhash,thumbhash,used_at FROM artwork_image_metadata WHERE image_key IN (`+keySource+`)`, string(payload))
 		// Keep the batch authoritative for this page even if its read expires.
 		// Retrying each cold key separately turns a busy database into one
 		// timeout per image. A later page can retry the batch.
@@ -391,6 +392,7 @@ type artworkMetadataCompletion struct {
 }
 
 func NewMetadataQueue(ctx context.Context, db *sql.DB, active func(context.Context, int64) (*core.User, error), read func(context.Context, frontend.ArtworkRequest, frontend.Image, frontend.ArtworkTransform) ([]byte, string, error)) *MetadataQueue {
+	ctx = perftrace.WithOrigin(ctx, "artwork metadata")
 	q := &MetadataQueue{ctx: ctx, db: db, active: active, read: read, jobs: make(chan artworkMetadataJob, 128), cache: map[string]artworkMetadata{}, pending: map[string]*artworkMetadataCompletion{}, retry: lru.New(lru.Options[string, artworkMetadataRetry]{MaxEntries: metadataCacheMax}), touches: make(chan string, 2048),
 		memory: lru.New(lru.Options[string, artworkMetadata]{MaxEntries: memoryMetadataEntries})}
 	ready := make(chan artworkMetadataJob)
@@ -611,6 +613,9 @@ func (q *MetadataQueue) enqueue(req frontend.ArtworkRequest, img frontend.Image,
 	select {
 	case q.jobs <- artworkMetadataJob{key: key, request: req, image: img}:
 		q.pending[key] = pending
+		if q.idle == nil {
+			q.idle = make(chan struct{})
+		}
 		return pending, artworkMetadata{}
 	default:
 		return nil, artworkMetadata{}
@@ -728,6 +733,21 @@ func (q *MetadataQueue) complete(result artworkMetadataResult) {
 	pending.result = result.metadata
 	close(pending.done)
 	delete(q.pending, key)
+	if len(q.pending) == 0 && q.idle != nil {
+		close(q.idle)
+		q.idle = nil
+	}
+}
+
+// Idle returns nil when no image's metadata is queued or being computed,
+// or a signal closed when the last one completes.
+func (q *MetadataQueue) Idle() <-chan struct{} {
+	if q == nil {
+		return nil
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.idle
 }
 
 func (q *MetadataQueue) load(ctx context.Context, key string) (artworkMetadata, error) {

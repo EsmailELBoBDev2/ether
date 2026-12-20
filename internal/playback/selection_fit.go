@@ -49,7 +49,7 @@ func (m *Manager) sessionFitsSelection(ctx context.Context, s *session, caps cor
 	if caps.Protocol == "vela" && !exact && isAutoVersionSelector(prefer) {
 		if selection, _ := core.PlaybackSourceDecision(ctx); selection.Options.SDRViewportMaxWidth >= 2 &&
 			selection.Options.SDRViewportMaxHeight >= 2 && !m.ownerChoiceCovers(s, g.releaseID()) &&
-			!m.rememberedChoiceAllows(s, g.releaseID()) {
+			!m.rememberedChoiceAllows(ctx, s, g.releaseID()) {
 			return false
 		}
 	}

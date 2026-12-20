@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
@@ -313,8 +312,8 @@ func (c *Catalog) StoredEpisodeTitles(ctx context.Context, show core.RatingKey) 
 
 func (c *Catalog) storedEpisodeTitles(ctx context.Context, show core.RatingKey) (map[core.RatingKey][]string, error) {
 	const maxTitles = 8192
-	ctx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
-	defer cancel()
+	// Every arm reads from the show's episodes: alternate titles are probed
+	// by episode key, never scanned and matched to the episodes.
 	rows, err := c.db.QueryContext(ctx, `WITH episodes AS (
 		SELECT key, title, original_title, english_title FROM catalog_titles`+c.indexedBy("catalog_titles_show")+`
 		WHERE show_key=? AND type='episode' LIMIT ?
@@ -322,7 +321,7 @@ func (c *Catalog) storedEpisodeTitles(ctx context.Context, show core.RatingKey) 
 	SELECT key, title FROM episodes
 	UNION ALL SELECT key, original_title FROM episodes WHERE original_title<>''
 	UNION ALL SELECT key, english_title FROM episodes WHERE english_title<>''
-	UNION ALL SELECT e.key, a.title FROM episodes e JOIN catalog_alt_titles a ON a.key=e.key
+	UNION ALL SELECT e.key, a.title FROM episodes e`+c.orderedJoin()+`catalog_alt_titles a ON a.key=e.key
 	UNION ALL SELECT episode_key, title FROM catalog_order_episodes WHERE show_key=? AND title<>''
 	LIMIT ?`, show, maxTitles+1, show, maxTitles+1)
 	if err != nil {

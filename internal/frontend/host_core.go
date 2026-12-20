@@ -242,6 +242,12 @@ func WithSearchCandidates(ctx context.Context, c *SearchCandidates) context.Cont
 	return core.WithSearchCandidates(ctx, c)
 }
 
+// SearchCandidatesFrom returns the request-scoped search candidate set, nil
+// when the search has none.
+func SearchCandidatesFrom(ctx context.Context) *SearchCandidates {
+	return core.SearchCandidatesFrom(ctx)
+}
+
 // WithSearchListFacts marks a search rendered as list items.
 func WithSearchListFacts(ctx context.Context) context.Context {
 	return core.WithSearchListFacts(ctx)
@@ -301,6 +307,12 @@ func WithoutDirectLookup(ctx context.Context) context.Context {
 
 // ErrBedtime carries the next playback admission time.
 type ErrBedtime = core.ErrBedtime
+
+// WithMenuChoices marks a release-choice read for a positional version
+// list (core.WithMenuChoices).
+func WithMenuChoices(ctx context.Context) context.Context {
+	return core.WithMenuChoices(ctx)
+}
 
 // WithLocalResponse requests an answer from local snapshots and caches,
 // without searches or source opens.

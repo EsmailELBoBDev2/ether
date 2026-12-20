@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/datafs"
 	"github.com/braedonsaunders/ether/internal/handles/capability"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -1045,7 +1046,7 @@ func (p *payloadStore) scheduleRecovery() {
 	done := make(chan struct{})
 	p.recoveryDone = done
 	p.active++
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(perftrace.WithOrigin(context.Background(), "playback payload recovery"), 10*time.Second)
 	p.recoveryCancel = cancel
 	p.mu.Unlock()
 	go func() {

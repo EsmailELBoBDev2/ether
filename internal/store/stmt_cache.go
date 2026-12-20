@@ -78,7 +78,9 @@ func (d *stmtDriver) open(name string) (*sqliteConn, error) {
 		}
 		gate.openedFile(file)
 	}
-	return &sqliteConn{inner: inner, free: map[string][]driver.Stmt{}, gate: gate}, nil
+	conn := &sqliteConn{inner: inner, free: map[string][]driver.Stmt{}, gate: gate}
+	conn.settleWork()
+	return conn, nil
 }
 
 // ownedSQLiteConnector opens connections that are their own database.
@@ -535,9 +537,11 @@ func (c *stmtConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.T
 	}
 	err = conn.observeIO(err)
 	if err == nil && !opts.ReadOnly {
-		if rec := recorderFrom(ctx); rec != nil {
+		if rec := withCensus(ctx, recorderFrom(ctx)); rec != nil {
 			rec.beganWrite()
 		}
+	} else if err == nil {
+		censusBeganRead(ctx)
 	}
 	if err != nil {
 		if gated {
@@ -800,7 +804,7 @@ func (s stmtHold) execute(ctx context.Context, args []driver.NamedValue) (driver
 }
 
 func (s stmtHold) execRecorded(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
-	rec := recorderFrom(ctx)
+	rec := withCensus(ctx, statementRecorder(ctx, s.conn.gate.lineageDomain()))
 	signal := slowSignalsEnabled(ctx)
 	if rec == nil && !signal {
 		return s.exec(ctx, args)
@@ -872,7 +876,7 @@ func (s stmtHold) rows(ctx context.Context, args []driver.NamedValue) (_ driver.
 }
 
 func (s stmtHold) queryRows(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
-	rec := recorderFrom(ctx)
+	rec := withCensus(ctx, statementRecorder(ctx, s.conn.gate.lineageDomain()))
 	signal := slowSignalsEnabled(ctx)
 	if rec == nil && !signal {
 		return s.run(ctx, args)

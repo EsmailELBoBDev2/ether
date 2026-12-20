@@ -534,6 +534,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 	})
 	r.control = newFrontendControl(r.registry, a.cfg)
 	r.control.listeners.ephemeralPorts = a.opts.fixtureEphemeralFrontendPorts
+	r.control.listeners.listen = a.opts.fixtureListen
 	r.control.db = a.db
 	r.control.plexViewer = a.users.PolicyUser
 	r.control.portChanged = func() {
@@ -552,13 +553,16 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 	r.control.listeners.sqliteReadGate = a.sqliteReadGate
 	r.control.listeners.trustedProxies = a.trustedProxyPrefixes
 	r.control.listeners.discovery = newSharedDiscovery(r.ctx)
+	if a.opts.fixtureListenPacket != nil {
+		r.control.listeners.discovery.listen = a.opts.fixtureListenPacket
+	}
 	r.control.listeners.discoveryEndpoint = r.discoveryEndpoint
 	r.control.clientCount = a.frontendClients.count
-	r.control.streamCounts = func(context.Context) (map[frontend.Protocol]int, bool) {
+	r.control.streamCounts = func(ctx context.Context) (map[frontend.Protocol]int, bool) {
 		if a.playback == nil {
 			return nil, false
 		}
-		return countFrontendStreams((ownerPlayback{Playback: a.playback, app: a}).Sessions()), true
+		return countFrontendStreams((ownerPlayback{Playback: a.playback, app: a}).Sessions(ctx)), true
 	}
 	r.control.sharedStatus = r.sharedStatus
 	r.plex = plex.NewFrontend()
@@ -766,7 +770,7 @@ func (r *frontendRuntime) plexStatus(ctx context.Context) frontend.Status {
 	if snapshot, ok := ctx.Value(frontendStreamCountsKey{}).(frontendStreamCounts); ok {
 		st.LiveStreams, st.LiveStreamsKnown = snapshot.counts["plex"], snapshot.known
 	} else if r.app.playback != nil {
-		st.LiveStreams = countFrontendStreams((ownerPlayback{Playback: r.app.playback, app: r.app}).Sessions())["plex"]
+		st.LiveStreams = countFrontendStreams((ownerPlayback{Playback: r.app.playback, app: r.app}).Sessions(ctx))["plex"]
 	}
 	return st
 }
@@ -839,6 +843,11 @@ func (r *frontendRuntime) syncDiscoveryLocked() {
 		return
 	}
 	_, enabled := r.registry.Instance("plex")
+	if r.app.opts.fixtureFakeClock {
+		// GDM answers on UDP sockets, which would stop a fake clock. It
+		// never touches the database.
+		enabled = false
+	}
 	if enabled && !r.gdmRunning {
 		if r.discovery == nil {
 			r.discovery = r.newDiscovery()

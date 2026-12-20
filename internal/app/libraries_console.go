@@ -608,9 +608,11 @@ func (a *App) titlesInLibrary(ctx context.Context, lib core.Library, keys []core
 // libraryRecommendationMembers implements personalize.Options.LibraryMembers:
 // catalogue, collection, and library-scoped built-in libraries scope their
 // section rows to their own titles, checked with the same indexed membership
-// SQL as the All browse. Unscoped built-in and plugin libraries stay unscoped.
-// The revision is the library's UpdatedAt, so editing its sources, rules or
-// collection invalidates cached section assemblies.
+// SQL as the All browse. A collection of plugin items is checked against its
+// plugin items, which the catalogue filter cannot read. Unscoped built-in and
+// plugin libraries stay unscoped. The revision is the library's UpdatedAt, so
+// editing its sources, rules or collection invalidates cached section
+// assemblies.
 func (a *App) libraryRecommendationMembers(ctx context.Context, id core.LibraryID, keys []core.RatingKey) (map[core.RatingKey]bool, int64, bool, error) {
 	if a.libraries == nil {
 		return nil, 0, false, nil
@@ -627,6 +629,10 @@ func (a *App) libraryRecommendationMembers(ctx context.Context, id core.LibraryI
 	}
 	if lib.Source == core.LibraryCollection && lib.CollectionID <= 0 {
 		return map[core.RatingKey]bool{}, lib.UpdatedAt.UnixNano(), true, nil
+	}
+	if lib.IsPluginBacked() {
+		members, err := a.pluginTitlesInLibrary(ctx, lib, keys, true)
+		return members, lib.UpdatedAt.UnixNano(), true, err
 	}
 	if core.IsBuiltinLibrary(lib.ID) && !core.HasLibraryScopedRules(lib.Rules) {
 		return nil, 0, false, nil

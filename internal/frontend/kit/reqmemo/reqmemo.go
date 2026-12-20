@@ -22,10 +22,6 @@ const ttl = 2 * time.Second
 type entry struct {
 	v  any
 	at time.Time
-	// point marks Do's load in flight. Its caller's context (and deadline)
-	// is not the page's, so a page render that joins it and sees it fail
-	// makes its own attempt.
-	point bool
 }
 
 type memoKey struct{}
@@ -89,45 +85,21 @@ func Lookup[T any](ctx context.Context, key string) (T, bool) {
 }
 
 // Do returns the memoized value for key, or loads, remembers and returns it.
-// Concurrent callers, and a page render's Snapshot, share one load. A failed
-// load is not remembered. Callers must not change a returned value that other
-// callers share (copy slices and maps before changing them).
+// A failed load is not remembered. Callers must not change a returned value
+// that other callers share (copy slices and maps before changing them).
 func Do[T any](ctx context.Context, key string, load func() (T, error)) (T, error) {
 	m := fromContext(ctx)
 	if m == nil {
 		return load()
 	}
-	fresh := func(e entry) bool { return PageSnapshot(ctx) || time.Since(e.at) < ttl }
-	flightKey := key + snapshotSuffix
 	m.mu.Lock()
-	if e, ok := m.m[key]; ok && fresh(e) {
+	if e, ok := m.m[key]; ok && (PageSnapshot(ctx) || time.Since(e.at) < ttl) {
 		m.mu.Unlock()
 		return e.v.(T), nil
 	}
-	var once func() (T, error)
-	e, joined := m.m[flightKey]
-	if joined && fresh(e) {
-		once = e.v.(func() (T, error))
-	} else {
-		joined = false
-		once = sync.OnceValues(load)
-		if len(m.m) < 16384 {
-			m.m[flightKey] = entry{v: once, at: time.Now(), point: true}
-		}
-	}
 	m.mu.Unlock()
-	v, err := once()
+	v, err := load()
 	if err != nil {
-		m.mu.Lock()
-		if !joined {
-			delete(m.m, flightKey)
-		}
-		m.mu.Unlock()
-		if joined {
-			// Another caller's load failed (its own deadline, say); this
-			// caller still gets its own attempt.
-			return load()
-		}
 		return v, err
 	}
 	m.mu.Lock()
@@ -145,22 +117,11 @@ func Snapshot[T any](ctx context.Context, key string, load func() (T, error)) (T
 	if m == nil || !PageSnapshot(ctx) {
 		return Do(ctx, key, load)
 	}
-	snapshotKey := key + snapshotSuffix
+	snapshotKey := key + ":snapshot"
 	m.mu.Lock()
 	var once func() (T, error)
 	if cached, ok := m.m[snapshotKey]; ok {
 		once = cached.v.(func() (T, error))
-		if cached.point {
-			m.mu.Unlock()
-			if v, err := once(); err == nil {
-				return v, nil
-			}
-			return load()
-		}
-	} else if e, ok := m.m[key]; ok {
-		// The request already read this key outside the page render.
-		m.mu.Unlock()
-		return e.v.(T), nil
 	} else {
 		once = sync.OnceValues(load)
 		if len(m.m) < 16384 {
@@ -171,20 +132,17 @@ func Snapshot[T any](ctx context.Context, key string, load func() (T, error)) (T
 	return once()
 }
 
-// snapshotSuffix keys a load in flight (or a page render's finished load),
-// which Do and Snapshot share so one request reads a key once.
-const snapshotSuffix = ":snapshot"
-
 // ForgetSnapshot drops the point read and the coalesced page read for key.
-func ForgetSnapshot(ctx context.Context, key string) { Forget(ctx, key) }
+func ForgetSnapshot(ctx context.Context, key string) {
+	Forget(ctx, key)
+	Forget(ctx, key+":snapshot")
+}
 
-// Forget drops key and any shared load of it, for a request that writes what
-// it read.
+// Forget drops key, for a request that writes what it read.
 func Forget(ctx context.Context, key string) {
 	if m := fromContext(ctx); m != nil {
 		m.mu.Lock()
 		delete(m.m, key)
-		delete(m.m, key+snapshotSuffix)
 		m.mu.Unlock()
 	}
 }

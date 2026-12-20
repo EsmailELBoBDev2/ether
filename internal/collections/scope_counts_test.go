@@ -27,7 +27,7 @@ func TestScopedCollectionTotalFollowsWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := collections.New(db, cat, slog.Default(), collections.WithIndexTTL(0), collections.WithLiveTTL(0)); err != nil {
+	if _, err := collections.New(db, cat, slog.Default(), collections.WithLiveTTL(0)); err != nil {
 		t.Fatal(err)
 	}
 	past := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -144,7 +144,7 @@ func TestScopedCollectionTotalFollowsSeriesAiring(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := collections.New(db, cat, slog.Default(), collections.WithIndexTTL(0), collections.WithLiveTTL(0)); err != nil {
+	if _, err := collections.New(db, cat, slog.Default(), collections.WithLiveTTL(0)); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()

@@ -299,7 +299,11 @@ func movieRuntimeVariesByEdition(r core.Release) bool {
 	}
 }
 
-const minMovieRuntimePercent = 70
+const minimumRuntimeSlack = 8 * time.Minute
+
+func minimumMovieRuntime(expected time.Duration) time.Duration {
+	return expected - max(minimumRuntimeSlack, expected*30/100)
+}
 
 func releaseRuntimeMismatch(t *core.Title, r core.Release, filename string, probed time.Duration, slotMismatch bool) bool {
 	if slotMismatch {
@@ -321,14 +325,14 @@ func releaseRuntimeMismatch(t *core.Title, r core.Release, filename string, prob
 		// A markedly short file can be the wrong movie even when its name
 		// promises an extended cut. A longer named cut has no catalogue
 		// upper bound because the catalogue gives only one runtime.
-		if probed < expected*minMovieRuntimePercent/100 {
+		if probed < minimumMovieRuntime(expected) {
 			return true
 		}
 		if movieRuntimeVariesByEdition(r) {
 			return false
 		}
 	}
-	slack := math.Max((8 * time.Minute).Seconds(), 0.35*expected.Seconds())
+	slack := math.Max(minimumRuntimeSlack.Seconds(), 0.35*expected.Seconds())
 	return math.Abs(probed.Seconds()-expected.Seconds()) > slack
 }
 
@@ -550,7 +554,7 @@ func runtimeConsensusEligible(t *core.Title, r core.Release, filename string, pr
 	}
 	if t.Type == core.TypeMovie {
 		// A severely short movie cannot become a fallback by consensus.
-		minDur = max(minDur, t.Runtime*minMovieRuntimePercent/100)
+		minDur = max(minDur, minimumMovieRuntime(t.Runtime))
 	}
 	if probed < minDur || probed > 3*t.Runtime {
 		return false

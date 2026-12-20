@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15,7 +16,7 @@ func twoTowersTitle() *core.Title {
 	return &core.Title{
 		Key: core.MovieKey(121), Type: core.TypeMovie, Title: "The Lord of the Rings: The Two Towers",
 		IDs: core.IDs{TMDB: 121, IMDB: "tt0167261"}, Year: 2002,
-		AlternativeTitles: []string{"The Two Towers", "LOTR: The Two Towers", "Le Seigneur des anneaux : Les Deux Tours"},
+		AlternativeTitles: []string{"The Two Towers", "LOTR", "LOTR: The Two Towers", "Le Seigneur des anneaux : Les Deux Tours"},
 	}
 }
 
@@ -26,6 +27,7 @@ func TestMovieReleaseTitleWithReportedID(t *testing.T) {
 		{"full title", "", twoTowersPrimary, ""},
 		{"subtitle alias", "", "The.Two.Towers.2002.1080p.BluRay", ""},
 		{"initialism alias", "", "L.O.T.R.The.Two.Towers.2002.1080p.BluRay", ""},
+		{"standalone catalogue alias", "", "LOTR.2002.1080p.BluRay", ""},
 		{"translated alias", "", "Le.Seigneur.des.anneaux.Les.Deux.Tours.2002.1080p.BluRay", ""},
 		{"stylised title", "", "The.Lord.Of.The.Rings-.The.Two.Towers.2002.br.remux.multi.avc-pir8", ""},
 		{"original title", "", "Der.Herr.der.Ringe.Die.zwei.Türme.2002.1080p.BluRay", ""},
@@ -69,7 +71,31 @@ func TestTwoTowersResolverAndFailoverRejectRing(t *testing.T) {
 		wrong[i] = withParsed(wrong[i])
 		wrong[i].TitleIDs = title.IDs
 	}
-	idx := &fakeIndexer{releases: append(slices.Clone(wrong), primary, theatrical, backup)}
+	// The other recognizable titles from the same decision. The support
+	// record withheld the names of two candidates, so there is no title to replay for those.
+	otherNames := []string{
+		"The.Lord.Of.The.Rings.The.Two.Towers.2002.Theatrical.2160p.UHD.BluRay.REMUX.HDR.DV.HEVC.Atmos-TRiToN-AsRequested",
+		"The.Lord.of.the.Rings.The.Two.Towers.2002.EXTENDED.4K.HDR.DV.2160p.BDRemux.Ita.Eng.x265-NAHOM",
+		"The.Lord.of.the.Rings.The.Two.Towers.2002.THEATRICAL.4K.HDR.DV.2160p.BDRemux.Ita.Eng.x265-NAHOM",
+		"The.Lord.of.the.Rings.The.Two.Towers.2002.UHD.BluRay.2160p.TrueHD.Atmos.7.1.DV.HEVC.REMUX-FraMeSToR",
+		"The.Lord.of.the.Rings.The.Two.Towers.2002.THEATRICAL.4K.HDR.2160p.BDRemux.Ita.Eng.x265-NAHOM",
+		"The.Lord.of.the.Rings.The.Two.Towers.2002.Extended.UHD.BluRay.2160p.TrueHD.Atmos.7.1.HEVC.REMUX-FraMeSToR-AsRequested",
+		"The Lord of the Rings The Two Towers 2002-Remastered Theatrical Edition-1080p BluRay REMUX AVC TrueHD Atmos 7.1-ARTiCUN0",
+		"The.Lord.of.the.Rings.The.Two.Towers.2002.Remastered.Extended.Edition.1080p.BluRay.REMUX.AVC.TrueHD.Atmos.7.1-ARTiCUN0",
+		"The.Lord.of.the.Rings.The.Two.Towers.2002.Extended.Remaster.BluRay.1080p.TrueHD.Atmos.7.1.AVC.REMUX-FraMeSToR",
+		"The.Lord.of.the.Rings.The.Two.Towers.2002.Theatrical.PROPER.BluRay.1080p.TrueHD.Atmos.7.1.VC-1.HYBRID.REMUX-FraMeSToR",
+		"The.Lord.of.the.Rings.The.Two.Towers.2002.Theatrical.Cut.BluRay.1080p.DTS-HD.MA.6.1.VC-1.REMUX-FraMeSToR-AsRequested",
+		"The.Lord.of.the.Rings.The.Two.Towers.2002.Extended.Edition.2160p.UHD.BluRay.TrueHD7.1.Atmos.DV.HDR.x265-HiDt",
+		"The Lord of the Rings The Two Towers 2002 Extended Edition 2160p UHD BluRay TrueHD 7.1 Atmos DV HDR x265-HiDt",
+		"The.Lord.Of.The.Rings.The.Two.Towers.2002.EXTENDED.NORDiC.2160p.DV.HDR.UHD-BluRay.x265.TrueHD.Atmos.7.1-SAXWIO",
+		"The.Lord.of.the.Rings.The.Two.Towers.2002.Extended.Edition.2160p.UHD.BluRay.TrueHD.7.1.Atmos.DV.HDR.x265-HiDt",
+		"The.Lord.of.the.Rings.The.Two.Towers.2002.Extended.Cut.REPACK.UHD.BluRay.2160p.DDP7.1.DV.HDR.x265-BHDStudio",
+	}
+	releases := append(slices.Clone(wrong), primary, theatrical, backup)
+	for i, name := range otherNames {
+		releases = append(releases, rel("two-towers-"+strconv.Itoa(i), name, 16000))
+	}
+	idx := &fakeIndexer{releases: releases}
 	svc := New(idx, fakeHealth{}, store.OpenTest(t), testCfg(), Options{})
 	defer svc.Close()
 	req := core.ResolveRequest{Title: title, Client: webCaps()}
@@ -86,8 +112,8 @@ func TestTwoTowersResolverAndFailoverRejectRing(t *testing.T) {
 	// Playback alternates consume this list and the same populated search cache.
 	retained := &core.Resolution{Release: theatrical, Alternates: append(slices.Clone(wrong), backup)}
 	alts := svc.PlaybackAlternates(t.Context(), req, svc.ProfileFor(req.Client, req.User), retained)
-	if len(alts) != 1 || alts[0].ID != "backup" {
-		t.Fatalf("alternate list = %+v, want only the theatrical backup", alts)
+	if slices.ContainsFunc(alts, isWrong) || !slices.ContainsFunc(alts, func(r core.Release) bool { return r.ID == "backup" }) {
+		t.Fatalf("alternate list = %+v, want the theatrical backup and no Ring releases", alts)
 	}
 	// Fast failover and standby can open retained alternates without reranking.
 	// The playback open boundary calls this same resolver check before opening.

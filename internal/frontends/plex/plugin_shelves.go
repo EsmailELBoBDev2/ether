@@ -18,8 +18,13 @@ import (
 )
 
 const (
-	pluginShelfReadTimeout           = 12 * time.Second
-	pluginShelfFallbackAfter         = 3 * time.Second
+	pluginShelfReadTimeout   = 12 * time.Second
+	pluginShelfFallbackAfter = 3 * time.Second
+	// pluginShelfHomeWait bounds how long a Home screen waits, from the start
+	// of a shared read, for plugin rows nobody has published yet. A cold
+	// start or a busy database can make that read run to its timeout; the
+	// screen serves its other rows instead and is rebuilt when it finishes.
+	pluginShelfHomeWait              = time.Second
 	pluginShelfLastGoodTTL           = time.Minute
 	pluginShelfLastGoodMaxEntries    = 16
 	pluginShelfLastGoodMaxEntryBytes = 512 << 10
@@ -60,9 +65,13 @@ func (c *pluginShelfSnapshots) store(key string, snapshot pluginShelfSnapshot) {
 }
 
 type pluginShelfRead struct {
-	done     chan struct{}
-	cancel   context.CancelFunc
-	waiters  int
+	done    chan struct{}
+	cancel  context.CancelFunc
+	started time.Time
+	waiters int
+	// homeKept records that a Home screen stopped waiting and holds the
+	// read until it finishes (keepPluginShelfReadForHome).
+	homeKept bool
 	result   frontend.PluginShelfRows
 	err      error
 	until    time.Time
@@ -162,10 +171,27 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 		defer timer.Stop()
 		fallback = timer.C
 	}
+	// A Home screen a client waits for serves its other rows rather than
+	// wait out a slow first read. Without a source revision the read's
+	// result is never shared, so the screen would never get the rows.
+	var homeWait <-chan time.Time
+	if known && clientHomeBuild(ctx) {
+		timer := time.NewTimer(max(0, pluginShelfHomeWait-time.Since(read.started)))
+		defer timer.Stop()
+		homeWait = timer.C
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return frontend.PluginShelfRows{}, false, ctx.Err()
+		case <-homeWait:
+			homeWait = nil
+			if valid() {
+				return useSnapshot(), true, nil
+			}
+			s.keepPluginShelfReadForHome(readKey, read)
+			frontend.ReportHomeWorkPending(ctx)
+			return frontend.PluginShelfRows{}, false, nil
 		case <-fallback:
 			fallback = nil
 			if ctx.Err() == nil && valid() {
@@ -209,7 +235,7 @@ func (s *Server) startPluginShelfRead(ctx context.Context, key string, load func
 		return read, nil
 	}
 	work, cancel := context.WithTimeout(frontend.DetachQueryStats(context.WithoutCancel(ctx)), pluginShelfReadTimeout)
-	read := &pluginShelfRead{done: make(chan struct{}), cancel: cancel, waiters: 1}
+	read := &pluginShelfRead{done: make(chan struct{}), cancel: cancel, started: time.Now(), waiters: 1}
 	if s.pluginShelfReads == nil {
 		s.pluginShelfReads = make(map[string]*pluginShelfRead)
 	}
@@ -235,6 +261,33 @@ func (s *Server) startPluginShelfRead(ctx context.Context, key string, load func
 		s.pluginShelfReadsMu.Unlock()
 	}()
 	return read, nil
+}
+
+// keepPluginShelfReadForHome lets a read a Home screen stopped waiting for
+// run to its end, then settles Home work so the screen served without its
+// rows is rebuilt from the published rows. A failed or timed-out read
+// settles too: the next build starts a fresh read instead of keeping the
+// partial screen forever.
+func (s *Server) keepPluginShelfReadForHome(key string, read *pluginShelfRead) {
+	s.pluginShelfReadsMu.Lock()
+	defer s.pluginShelfReadsMu.Unlock()
+	if read.homeKept || s.pluginShelvesClosed {
+		return
+	}
+	read.homeKept = true
+	held := s.pluginShelfReads[key] == read
+	if held {
+		read.waiters++
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		<-read.done
+		if held {
+			s.releasePluginShelfRead(key, read)
+		}
+		frontend.HomeWorkSettled()
+	}()
 }
 
 func (s *Server) releasePluginShelfRead(key string, read *pluginShelfRead) {

@@ -426,3 +426,63 @@ func TestPluginShelfUsesRecentRowsDuringSlowRead(t *testing.T) {
 		}
 	})
 }
+
+// A cold start has no published plugin rows and its first read can be slow.
+// Home answers with its other rows and is rebuilt once that read finishes;
+// it neither waits out the read's timeout nor fails with it.
+func TestColdPluginShelfReadDoesNotHoldHome(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		movie := frontend.Title{Key: frontend.MovieKey(100), Type: frontend.TypeMovie, Title: "Healthy Movie", Year: 2025}
+		base := testServerDeps{
+			Catalog: &fakeCatalog{titles: map[frontend.RatingKey]frontend.Title{movie.Key: movie}},
+			Recommender: &multiLibraryRecommender{
+				bySection: map[int][]frontend.Hub{
+					1: {{ID: "movie.featured", Title: "Healthy Movies", Type: frontend.TypeMovie, Items: []frontend.Title{movie}, Promoted: true}},
+				},
+			},
+		}
+		release := make(chan struct{})
+		var reads atomic.Int32
+		exp := &revisionedPluginShelfExperience{pluginShelfTestExperience: &pluginShelfTestExperience{
+			kindVideoHubExperience: &kindVideoHubExperience{Experience: base.experienceService()},
+			read: func(ctx context.Context, _ *frontend.Viewer, _ frontend.Device, _, _ string) ([]frontend.Row, error) {
+				reads.Add(1)
+				select {
+				case <-release:
+					return []frontend.Row{{ID: "plugin:9:shelf:featured", Title: "Featured", Items: kindClipItems()}}, nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			},
+		}}
+		srv := newTestServer(testServerDeps{Experience: exp})
+		defer srv.Close()
+		serve := func(path string) *httptest.ResponseRecorder {
+			rr := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			srv.handlePromotedHubs(rr, req.WithContext(withRequest(req.Context(), &Request{User: &ownerUser, Format: model.JSON})))
+			return rr
+		}
+		paths := []string{"/hubs/promoted?contentDirectoryID=1,9", "/hubs/promoted?contentDirectoryID=9"}
+		for _, path := range paths {
+			start := time.Now()
+			rr := serve(path)
+			if waited := time.Since(start); rr.Code != http.StatusOK || waited > pluginShelfHomeWait || strings.Contains(rr.Body.String(), "Opening Cut") {
+				t.Fatalf("%s during a cold plugin read: status=%d waited=%v body=%s", path, rr.Code, waited, rr.Body.String())
+			}
+		}
+		if rr := serve(paths[0]); !strings.Contains(rr.Body.String(), "Healthy Movie") {
+			t.Fatalf("Home without plugin rows: %s", rr.Body.String())
+		}
+		if n := reads.Load(); n != 1 {
+			t.Errorf("plugin rows read %d times while pending, want the one shared read", n)
+		}
+		close(release)
+		synctest.Wait()
+		for _, path := range paths {
+			if rr := serve(path); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "Opening Cut") {
+				t.Fatalf("%s after the read finished: status=%d body=%s", path, rr.Code, rr.Body.String())
+			}
+		}
+	})
+}

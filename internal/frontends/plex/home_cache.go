@@ -316,6 +316,15 @@ func buildingHomeScreen(ctx context.Context) bool {
 	return ok
 }
 
+type homeRefreshKey struct{}
+
+// clientHomeBuild reports a Home screen built while a client waits. A
+// background refresh keeps serving the stored screen, so it can wait for
+// slow inputs instead of storing a partial one over it.
+func clientHomeBuild(ctx context.Context) bool {
+	return buildingHomeScreen(ctx) && ctx.Value(homeRefreshKey{}) == nil
+}
+
 // A plugin sync invalidates screens whose contents came from plugin items.
 func markHomePluginRead(ctx context.Context) {
 	if read, ok := ctx.Value(homePluginReadKey{}).(*atomic.Bool); ok {
@@ -669,7 +678,7 @@ func (s *Server) refreshHome(key string) {
 		}
 		c.mu.Unlock()
 	}()
-	ctx, cancel := context.WithCancel(s.ctx)
+	ctx, cancel := context.WithCancel(context.WithValue(s.ctx, homeRefreshKey{}, true))
 	defer cancel()
 	prc.wideCardOverlays = s.wideCardOverlaysAvailable()
 	ctx = frontend.WithSectionHubScope(withRequest(ctx, &prc), e.scope)

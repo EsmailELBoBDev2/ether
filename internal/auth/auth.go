@@ -40,6 +40,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/flight"
 	_ "github.com/braedonsaunders/ether/internal/identity/schema"
 	"github.com/braedonsaunders/ether/internal/plextv"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -583,7 +584,7 @@ func HashToken(token string) string {
 const userCols = `id, COALESCE(plex_id, 0), uuid, username, COALESCE(NULLIF(profile_name, ''),title), email, CASE WHEN profile_photo_tag<>'' THEN '/ether/api/profile-photo/' || id || '/' || profile_photo_tag ELSE thumb END, is_owner, is_home, restricted, active, origin,
 	plex_sections, stream_limit, max_content_rating,
 	subtitle_languages, audio_languages,
-	allowed_libraries, last_seen_at, CASE WHEN created_at>0 THEN created_at ELSE COALESCE((SELECT MIN(event_time) FROM (SELECT verified_at AS event_time FROM identity_links WHERE viewer_id=auth_users.id AND verified_at>0 UNION ALL SELECT created_at AS event_time FROM auth_tokens WHERE user_id=auth_users.id AND created_at>0 UNION ALL SELECT last_seen_at AS event_time WHERE last_seen_at>0) AS known_times),0) END, updated_at, COALESCE(owner_enabled, 1), COALESCE(plex_shared, 1), plex_id, COALESCE(hidden, 0), profile_name,
+	allowed_libraries, last_seen_at, CASE WHEN created_at>0 THEN created_at ELSE 0 END, updated_at, COALESCE(owner_enabled, 1), COALESCE(plex_shared, 1), plex_id, COALESCE(hidden, 0), profile_name,
 	CASE WHEN inherits_languages=1 AND audio_languages='[]' AND subtitle_languages='[]'
 		AND NOT EXISTS (SELECT 1 FROM trackprefs_rules WHERE user_id=auth_users.id)
 		THEN (SELECT languages FROM auth_language_defaults) END,
@@ -1467,7 +1468,7 @@ func (s *Service) touch(id int64, at time.Time) {
 		store.QueueBookkeeping(s.db, store.BookkeepingKey{Kind: "plex viewer activity", ID: strconv.FormatInt(id, 10)}, store.BookkeepingWrite{
 			ObservedAt: at.UnixNano(),
 			Apply: func(ctx context.Context, tx *sql.Tx) error {
-				_, err := tx.ExecContext(ctx, `UPDATE auth_users SET last_seen_at=? WHERE id=? AND last_seen_at<?`, at.Unix(), id, at.Unix())
+				_, err := tx.ExecContext(ctx, `UPDATE auth_users SET last_seen_at=?, created_at=CASE WHEN created_at>0 THEN created_at ELSE ? END WHERE id=? AND last_seen_at<?`, at.Unix(), at.Unix(), id, at.Unix())
 				return err
 			},
 			Committed: func() { s.noteSeen(id, at) },
@@ -1502,7 +1503,8 @@ func (s *Service) FlushSeen(ctx context.Context) error {
 		}
 		values := strings.TrimSuffix(strings.Repeat("(CAST(? AS BIGINT),CAST(? AS BIGINT)),", len(chunk)), ",")
 		if _, err := s.db.ExecContext(ctx, `WITH observed(id, seen_at) AS (VALUES `+values+`)
-UPDATE auth_users SET last_seen_at=observed.seen_at FROM observed
+UPDATE auth_users SET last_seen_at=observed.seen_at,
+ created_at=CASE WHEN auth_users.created_at>0 THEN auth_users.created_at ELSE observed.seen_at END FROM observed
 WHERE auth_users.id=observed.id AND auth_users.last_seen_at<observed.seen_at`, args...); err != nil {
 			// Authentication may have added newer observations since the drain.
 			s.seenMu.Lock()
@@ -2072,8 +2074,11 @@ func (s *Service) ActiveUser(ctx context.Context, id int64) (*core.User, error) 
 }
 
 // PolicyUser reads durable membership and restrictions without the process cache.
+// A read request reads each viewer once; every caller gets its own copy.
 func (s *Service) PolicyUser(ctx context.Context, id int64) (*core.User, error) {
-	r, err := scanRow(store.CatalogueReader(ctx, s.db).QueryRowContext(ctx, `SELECT `+userCols+` FROM auth_users WHERE id=?`, id))
+	r, err := reqmemo.Do(ctx, fmt.Sprintf("auth:policy-user:%p:%d", s, id), func() (*row, error) {
+		return scanRow(store.CatalogueReader(ctx, s.db).QueryRowContext(ctx, `SELECT `+userCols+` FROM auth_users WHERE id=?`, id))
+	})
 	if err != nil {
 		return nil, err
 	}

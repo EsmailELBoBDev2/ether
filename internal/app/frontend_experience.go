@@ -20,6 +20,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/vela"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/personalize"
 	"github.com/braedonsaunders/ether/internal/plugins/adapters"
 	"github.com/braedonsaunders/ether/internal/resolver"
@@ -2024,12 +2025,17 @@ func (s *surfaceExperience) readRows(ctx context.Context, req frontend.RowReques
 		slot.busy = true
 		s.rowCache[key] = slot
 		rows := cloneHomeRows(slot.rows)
+		request := ctx
+		done := perftrace.BeginBackgroundWork(request)
 		if !s.background.Start(func(ctx context.Context) {
+			defer done()
+			ctx = frontend.CarryQueryStats(ctx, request)
 			if project != nil {
 				ctx = frontend.WithRowSnapshotProjection(ctx, projection, project)
 			}
 			s.refreshRows(ctx, key, gen, req, issue)
 		}) {
+			done()
 			slot.busy = false
 			s.rowCache[key] = slot
 		}

@@ -17,7 +17,89 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
+	"github.com/braedonsaunders/ether/internal/lifecycle"
+	"github.com/braedonsaunders/ether/internal/perftrace"
+	"github.com/braedonsaunders/ether/internal/store"
 )
+
+type creditTestExperience struct {
+	frontendtest.Experience
+	issue func(context.Context, frontend.RowRequest, []frontend.Row) ([]frontend.Row, error)
+}
+
+func (e creditTestExperience) IssueRowReceipts(ctx context.Context, req frontend.RowRequest, rows []frontend.Row) ([]frontend.Row, error) {
+	return e.issue(ctx, req, rows)
+}
+
+func TestPersonalDeliveryKeepsDeferredSQLOnItsRequest(t *testing.T) {
+	type requestValue struct{}
+	db := store.OpenTest(t)
+	read := func(ctx context.Context) error {
+		if ctx.Value(requestValue{}) != nil {
+			t.Error("delivery inherited request-local values")
+		}
+		var one int
+		return db.QueryRowContext(ctx, "SELECT 1").Scan(&one)
+	}
+	exp := creditTestExperience{
+		Experience: frontendtest.Experience{ReportRowInteractionFunc: func(ctx context.Context, _ frontend.RowInteraction) error {
+			return read(ctx)
+		}},
+		issue: func(ctx context.Context, _ frontend.RowRequest, rows []frontend.Row) ([]frontend.Row, error) {
+			if err := read(ctx); err != nil {
+				return nil, err
+			}
+			for n := range rows {
+				rows[n].Handle = rows[n].ID
+			}
+			return rows, nil
+		},
+	}
+	life, cancel := context.WithCancel(t.Context())
+	i := &instance{life: life, cancel: cancel, protocol: "emby", host: frontend.Host{Experience: exp}}
+	t.Cleanup(func() { _ = i.Close(context.Background()) })
+
+	request := func() (*http.Request, *store.QueryStats, *lifecycle.Activity) {
+		work := &lifecycle.Activity{}
+		ctx, cancel := context.WithCancel(context.WithValue(t.Context(), requestValue{}, true))
+		ctx, stats := store.WithQueryStats(perftrace.WithBackgroundWork(ctx, work))
+		r := httptest.NewRequest(http.MethodGet, "/Movies/Recommendations", nil).WithContext(ctx)
+		r.Header.Set("X-Emby-Device-Id", "tv")
+		cancel()
+		return r, stats, work
+	}
+	viewer := &frontend.Viewer{ID: 1}
+	titles := []frontend.Title{{Key: core.MovieKey(1), Type: frontend.TypeMovie}}
+	first, firstStats, firstWork := request()
+	second, secondStats, secondWork := request()
+	for _, delivery := range []struct {
+		request    *http.Request
+		id, handle string
+	}{
+		{first, "one", ""},
+		{first, "two", ""},
+		{second, "three", ""},
+		{second, "four", "existing-receipt"},
+	} {
+		i.notePersonalDelivery(delivery.request, viewer, personalShelf{
+			placement: frontend.PlacementLibrary, viewID: "1",
+			row: frontend.Row{ID: delivery.id, Handle: delivery.handle},
+		}, titles)
+	}
+
+	for _, activity := range []*lifecycle.Activity{firstWork, secondWork} {
+		if idle := activity.Idle(); idle != nil {
+			select {
+			case <-idle:
+			case <-time.After(5 * time.Second):
+				t.Fatal("delivery did not settle")
+			}
+		}
+	}
+	if firstStats.Queries() != 3 || secondStats.Queries() != 3 {
+		t.Fatalf("request query counts = %d, %d; want 3 each", firstStats.Queries(), secondStats.Queries())
+	}
+}
 
 func TestHomePlaylistViewAdvertisesPlaylistCollectionType(t *testing.T) {
 	for _, dialect := range []string{"jellyfin", "emby"} {

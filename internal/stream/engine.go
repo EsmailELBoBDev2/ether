@@ -442,6 +442,7 @@ func (e *Engine) Close() error {
 	e.mu.Unlock()
 	e.cancel()
 	e.wg.Wait()
+	e.homes.close()
 	if e.memoryDone != nil {
 		<-e.memoryDone
 	}

@@ -166,9 +166,6 @@ func newSource(e *Engine, rel *release, p *plan, releaseID string) *source {
 	s.meter.owner = s
 	s.fo.meter = &s.meter
 	s.bulk.fo = s.fo
-	if e.cache != nil {
-		e.homes.register(rel, releaseID)
-	}
 	e.sources.Store(s, struct{}{})
 	return s
 }

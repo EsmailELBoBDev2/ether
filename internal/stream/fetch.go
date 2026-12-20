@@ -942,6 +942,7 @@ func (e *Engine) loadFlight(ctx context.Context, fl *flight, pf *postedFile, i i
 		data, part, err := e.bodyPart(ctx, pf, i, id, prio, fo)
 		if err == nil {
 			seg, err := e.normalize(pf, i, data, part)
+			seg.tag(id)
 			return seg, false, err
 		}
 		if prio == core.PriorityLive && fl != nil {
@@ -967,6 +968,7 @@ func (e *Engine) loadFlight(ctx context.Context, fl *flight, pf *postedFile, i i
 					data, part, err = e.bodyPart(ctx, pf, i, id, prio, fo)
 					if err == nil {
 						seg, nerr := e.normalize(pf, i, data, part)
+						seg.tag(id)
 						return seg, false, nerr
 					}
 					if !bw.IsProviderBackoff(err) {
@@ -1133,6 +1135,7 @@ func (e *Engine) loadAlternate(ctx context.Context, pf *postedFile, i int, prio 
 			continue
 		}
 		seg, err := e.normalize(pf, i, data, part)
+		seg.tag(alt)
 		if err != nil || !pf.fitsSlot(i, seg) {
 			if debuggate.Enabled(ctx, e.log) {
 				e.log.Debug("repost article does not match its part", "part", i+1, "outcome", logredact.ErrorKind(err))
@@ -1255,10 +1258,14 @@ func (e *Engine) normalize(pf *postedFile, i int, data []byte, part core.Article
 // position in the posted file without the article.
 //
 //	"ETS4" | begin u64 | fileSize u64 | total u32 | nameLen u16 | flags u8 | name | data
+//	"ETS6" | begin u64 | fileSize u64 | total u32 | nameLen u16 | flags u8 | article u64 | name | data
 //
 // Multi-article repaired spans use ETS5 so older binaries ignore those entries.
+// ETS6 adds the article tag (segData.article) of the message the bytes came
+// from; older binaries ignore those entries too.
 const (
 	segMagic            = "ETS4"
+	taggedSegMagic      = "ETS6"
 	repairedSegMagic    = "ETS5"
 	oldSegMagic         = "ETS2"
 	oldRepairedSegMagic = "ETS3"
@@ -1268,7 +1275,16 @@ func encodeSegment(s *segData) []byte {
 	return append(appendSegmentHeader(make([]byte, 0, segmentHeaderSize(s)+len(s.data)), s), s.data...)
 }
 
-func segmentHeaderSize(s *segData) int { return 4 + 8 + 8 + 4 + 2 + 1 + min(len(s.name), 1024) }
+func segmentHeaderSize(s *segData) int {
+	n := 4 + 8 + 8 + 4 + 2 + 1 + min(len(s.name), 1024)
+	if s.tagged() {
+		n += 8
+	}
+	return n
+}
+
+// tagged reports whether s is written with its article tag.
+func (s *segData) tagged() bool { return s.article != 0 && !s.repairedSpan }
 
 // appendSegmentHeader appends everything that precedes the data.
 func appendSegmentHeader(b []byte, s *segData) []byte {
@@ -1287,12 +1303,18 @@ func appendSegmentHeader(b []byte, s *segData) []byte {
 	if s.untrustedMeta {
 		flags |= 4
 	}
+	if s.tagged() {
+		magic = taggedSegMagic
+	}
 	b = append(b, magic...)
 	b = binary.LittleEndian.AppendUint64(b, uint64(s.begin))
 	b = binary.LittleEndian.AppendUint64(b, uint64(s.fileSize))
 	b = binary.LittleEndian.AppendUint32(b, uint32(s.total))
 	b = binary.LittleEndian.AppendUint16(b, uint16(len(name)))
 	b = append(b, flags)
+	if s.tagged() {
+		b = binary.LittleEndian.AppendUint64(b, s.article)
+	}
 	return append(b, name...)
 }
 
@@ -1383,9 +1405,13 @@ func decodeSegment(b []byte) (*segData, bool) {
 		return nil, false
 	}
 	hasUntrustedFlag := false
+	head := 27
 	switch string(b[:4]) {
 	case segMagic, repairedSegMagic:
 		hasUntrustedFlag = true
+	case taggedSegMagic:
+		hasUntrustedFlag = true
+		head += 8
 	case oldSegMagic, oldRepairedSegMagic:
 	default:
 		return nil, false
@@ -1394,10 +1420,17 @@ func decodeSegment(b []byte) (*segData, bool) {
 	size := int64(binary.LittleEndian.Uint64(b[12:]))
 	total := int(binary.LittleEndian.Uint32(b[20:]))
 	nl := int(binary.LittleEndian.Uint16(b[24:]))
-	if begin < 0 || size < 0 || 27+nl > len(b) || begin >= math.MaxInt64-int64(len(b)-(27+nl)) {
+	if begin < 0 || size < 0 || head+nl > len(b) || begin >= math.MaxInt64-int64(len(b)-(head+nl)) {
 		return nil, false
 	}
-	return &segData{begin: begin, fileSize: size, total: total, name: string(b[27 : 27+nl]), data: b[27+nl:], rangeExact: b[26]&1 != 0, repairedSpan: b[26]&2 != 0, untrustedMeta: hasUntrustedFlag && b[26]&4 != 0}, true
+	seg := &segData{begin: begin, fileSize: size, total: total, name: string(b[head : head+nl]), data: b[head+nl:], rangeExact: b[26]&1 != 0, repairedSpan: b[26]&2 != 0, untrustedMeta: hasUntrustedFlag && b[26]&4 != 0}
+	if head > 27 {
+		if seg.repairedSpan {
+			return nil, false
+		}
+		seg.article = binary.LittleEndian.Uint64(b[27:])
+	}
+	return seg, true
 }
 
 // readFile fills p from posted file pf at off, fetching the covering

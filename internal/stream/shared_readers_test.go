@@ -4,7 +4,12 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"math"
+	"os"
+	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -242,13 +247,15 @@ func TestAnotherListingReadsWhatWasCachedBeforeARestart(t *testing.T) {
 				if want := (len(episode) + 256<<10 - 1) / (256 << 10); fetched != want {
 					t.Fatalf("viewer B fetched %d articles, want all %d: nothing was cached", fetched, want)
 				}
+				// A home of an evicted release is dropped when a lookup
+				// misses it (and when the log is compacted).
+				id, _ := b.(*source).plan.vols[0].identity()
 				after.homes.mu.Lock()
-				defer after.homes.mu.Unlock()
-				for _, list := range after.homes.homes.All() {
-					for _, home := range list {
-						if home.cacheID == "indexer-one-release" {
-							t.Fatal("kept a home of an evicted release")
-						}
+				list, _ := after.homes.homes.Peek(id)
+				after.homes.mu.Unlock()
+				for _, home := range list {
+					if home.cacheID == "indexer-one-release" {
+						t.Fatal("kept a home of an evicted release")
 					}
 				}
 			}
@@ -341,5 +348,117 @@ func TestSimultaneousViewersOfTwoListingsShareOneFetch(t *testing.T) {
 	}
 	if _, fetched := b.(core.SessionSourceReporter).SessionSourceBytes("roku"); fetched != 0 {
 		t.Fatalf("viewer B is charged %d fetched bytes for a shared article", fetched)
+	}
+}
+
+// sharedTestEngine is newTestEngine without the live hedge: a live read
+// waits for a read-ahead flight already fetching its article however slow
+// the machine is, so provider fetch counts are exact.
+func sharedTestEngine(t testing.TB, f core.ArticleFetcher, cache core.SegmentCache, opts Options) *Engine {
+	t.Helper()
+	e := newTestEngine(t, f, cache, opts)
+	e.hedgeDelay = math.MaxInt64
+	return e
+}
+
+// A file home that names the wrong place (a stale or damaged entry) points
+// file X at a same-sized file Y's cached articles. Every such hit must be a
+// miss: X's reader gets X's bytes, fetched from the providers.
+func TestWrongFileHomeIsAMissNotAnotherFilesBytes(t *testing.T) {
+	f := newFakeFetcher()
+	x := mkvBytes(61, 3<<20)
+	y := mkvBytes(62, 3<<20)
+	docX := post(t, f, 256<<10, postFile{name: "Movie.X.mkv", data: x})
+	docY := post(t, f, 256<<10, postFile{name: "Movie.Y.mkv", data: y})
+	cache, err := segcache.Open(t.TempDir(), 1<<30, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cache.Close() })
+	e := sharedTestEngine(t, f, cache, Options{HotBufferBytes: 1 << 20})
+	b := openSource(t, e, "Y", docY)
+	if got := readRanges(t, playbackContext(t, "y"), b, 1<<20); !bytes.Equal(got, y) {
+		t.Fatal("Y read the wrong bytes")
+	}
+	waitPersisted(e)
+	a := openSource(t, e, "X", docX)
+	pfX := a.(*source).rel.files[0]
+	pfY := b.(*source).rel.files[0]
+	id, _ := pfX.identity()
+	wrong := fileHome{cacheID: "Y", segBase: pfY.segBase}
+	e.homes.mu.Lock()
+	e.homes.homes.Add(id, []fileHome{wrong})
+	e.homes.mu.Unlock()
+
+	if got := readRanges(t, playbackContext(t, "x"), a, 1<<20); !bytes.Equal(got, x) {
+		t.Fatalf("X read bytes that are not file X (shared hits %d)", e.sharedHits.Load())
+	}
+	if n := e.sharedHits.Load(); n != 0 {
+		t.Fatalf("%d hits from another file's articles", n)
+	}
+	e.homes.mu.Lock()
+	list, _ := e.homes.homes.Peek(id)
+	e.homes.mu.Unlock()
+	if slices.Contains(list, wrong) {
+		t.Fatal("the wrong home is still tried")
+	}
+}
+
+// Two writers' lines spliced into one ("H1 12" + "34 \"relB\"") still look
+// like a line. Its CRC rejects it, and after a restart over a log holding it
+// the file reads its own bytes.
+func TestSplicedFileHomeLineIsRejected(t *testing.T) {
+	var x, y fileIdentity
+	x[0], y[0] = 1, 2
+	l1 := string(appendHomeLine(nil, storedHome{x, fileHome{cacheID: "relA", segBase: 12}}))
+	l2 := string(appendHomeLine(nil, storedHome{y, fileHome{cacheID: "relB", segBase: 34}}))
+	for _, line := range []string{l1, l2} {
+		if _, ok := parseHomeLine(strings.TrimSuffix(line, "\n")); !ok {
+			t.Fatalf("rejected a whole line %q", line)
+		}
+	}
+	spliced := l1[:strings.Index(l1, " 12 ")+3] + l2[strings.Index(l2, " 34 ")+3:]
+	if r, ok := parseHomeLine(strings.TrimSuffix(spliced, "\n")); ok {
+		t.Fatalf("accepted the spliced line %q as %x → %+v", spliced, r.id[:1], r.home)
+	}
+
+	// End to end: a log line, CRC and all, naming file Y's place as file
+	// X's home is still only a miss.
+	f := newFakeFetcher()
+	xData := mkvBytes(63, 3<<20)
+	yData := mkvBytes(64, 3<<20)
+	docX := post(t, f, 256<<10, postFile{name: "Movie.X.mkv", data: xData})
+	docY := post(t, f, 256<<10, postFile{name: "Movie.Y.mkv", data: yData})
+	dir, homes := t.TempDir(), t.TempDir()
+	opts := Options{HotBufferBytes: 1 << 20, FileHomesDir: homes}
+	cache, err := segcache.Open(dir, 1<<30, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cache.Close() })
+	e := sharedTestEngine(t, f, cache, opts)
+	b := openSource(t, e, "Y", docY)
+	if got := readRanges(t, playbackContext(t, "y"), b, 1<<20); !bytes.Equal(got, yData) {
+		t.Fatal("Y read the wrong bytes")
+	}
+	waitPersisted(e)
+	rel, err := e.acquire(docX, "X")
+	if err != nil {
+		t.Fatal(err)
+	}
+	xID, _ := rel.files[0].identity()
+	e.release(rel)
+	line := appendHomeLine(nil, storedHome{xID, fileHome{cacheID: "Y", segBase: b.(*source).rel.files[0].segBase}})
+	if err := os.WriteFile(filepath.Join(homes, homeLogName), line, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	after := sharedTestEngine(t, f, cache, opts)
+	a := openSource(t, after, "X", docX)
+	if got := readRanges(t, playbackContext(t, "x"), a, 1<<20); !bytes.Equal(got, xData) {
+		t.Fatal("X read bytes that are not file X")
+	}
+	if n := after.sharedHits.Load(); n != 0 {
+		t.Fatalf("%d hits from another file's articles", n)
 	}
 }

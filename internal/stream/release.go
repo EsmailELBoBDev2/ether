@@ -142,12 +142,8 @@ func (r *release) ensurePlan(ctx context.Context, prio core.Priority, cacheID st
 // reading its archive layout. Health checks can inspect its articles while
 // planning continues. The callback must not block or call back into planning.
 func (r *release) ensurePlanWithCandidate(ctx context.Context, prio core.Priority, cacheID string, ready func([]*postedFile)) (*plan, error) {
-	if r.e != nil && r.e.cache != nil && !core.IsBackgroundCheck(ctx) && ctx.Value(healthWorkKey{}) != true {
-		// Opening reads headers too: let them find another listing's copy.
-		// Health checks of releases nobody plays would only crowd out the
-		// files being watched.
-		r.e.homes.register(r, cacheID)
-	}
+	// Opening reads headers too: let them find another listing's copy.
+	r.e.registerHomes(ctx, r, cacheID)
 	select {
 	case r.planGate <- struct{}{}:
 	case <-ctx.Done():

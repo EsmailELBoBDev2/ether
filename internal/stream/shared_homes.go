@@ -21,9 +21,16 @@ import (
 // file, the cache namespace and slot base it reads and writes under (a file
 // home). Before a fetch, a miss in the reader's own namespace tries the other
 // homes of the same file, so each article is fetched from providers once
-// while any listing of it is cached. Nothing is copied: the bytes stay where
-// they were written, and every hit is checked against the reader's own slot
-// exactly like an ordinary cache hit.
+// while any listing of it is cached.
+//
+// A hit is used only if its article tag (segData.article) names one of the
+// reader's own messages for that slot and its yEnc position fits the slot,
+// so a stale or wrong home is an ordinary miss, never wrong bytes.
+//
+// Reading a shared hit copies nothing, but read-ahead and preloading store
+// what they read under their own release ID (so a preload completes on its
+// own terms): a posting watched from two listings can take its size twice
+// on disk, while its articles are still fetched once.
 
 const (
 	// maxFileHomes bounds the files remembered (a release has one to a few
@@ -32,6 +39,10 @@ const (
 	maxFileHomes = 16384
 	// maxHomesPerFile bounds the listings tried per miss.
 	maxHomesPerFile = 4
+	// maxHomeMisses drops a home after this many misses in a row when the
+	// cache cannot say from memory whether its release is gone (a shared
+	// cache, or a local one still counting itself at startup).
+	maxHomeMisses = 32
 )
 
 type fileIdentity [sha256.Size]byte
@@ -48,9 +59,16 @@ type fileHomes struct {
 	// store keeps the homes across restarts (file_homes_store.go); nil
 	// keeps them in memory only.
 	store *homeStore
-	// cached reports whether the disk cache still holds a release; nil
-	// never prunes on it.
+	// cached reports from memory whether the disk cache still holds a
+	// release; nil never prunes on it.
 	cached func(cacheID string) (cached, known bool)
+	// misses counts each home's misses in a row (guarded by mu).
+	misses map[homeKey]int
+}
+
+type homeKey struct {
+	id   fileIdentity
+	home fileHome
 }
 
 func newFileHomes(dir string, cached func(string) (bool, bool), log *slog.Logger) *fileHomes {
@@ -59,18 +77,60 @@ func newFileHomes(dir string, cached func(string) (bool, bool), log *slog.Logger
 		cached: cached,
 	}
 	if dir != "" {
-		h.store = &homeStore{dir: dir, log: log}
+		h.store = newHomeStore(dir, log)
 	}
 	return h
 }
 
+// close waits for a running log compaction.
+func (h *fileHomes) close() {
+	if h != nil && h.store != nil {
+		h.store.close()
+	}
+}
+
 // evicted reports that the disk cache certainly no longer holds cacheID.
 func (h *fileHomes) evicted(cacheID string) bool {
+	_, gone := h.releaseGone(cacheID)
+	return gone
+}
+
+func (h *fileHomes) releaseGone(cacheID string) (known, gone bool) {
 	if h.cached == nil {
-		return false
+		return false, false
 	}
 	cached, known := h.cached(cacheID)
-	return known && !cached
+	return known, known && !cached
+}
+
+// missed notes that home held no copy of a slot of file id, and drops the
+// home once it is certainly or very probably gone.
+func (h *fileHomes) missed(id fileIdentity, home fileHome) {
+	known, gone := h.releaseGone(home.cacheID)
+	if known && !gone {
+		return // the release is cached, just not this slot
+	}
+	h.mu.Lock()
+	k := homeKey{id, home}
+	if !gone {
+		if h.misses == nil || len(h.misses) >= maxFileHomes {
+			h.misses = map[homeKey]int{}
+		}
+		h.misses[k]++
+		gone = h.misses[k] >= maxHomeMisses
+	}
+	if gone {
+		delete(h.misses, k)
+		h.dropLocked(id, home)
+	}
+	h.mu.Unlock()
+}
+
+// found resets home's misses.
+func (h *fileHomes) found(id fileIdentity, home fileHome) {
+	h.mu.Lock()
+	delete(h.misses, homeKey{id, home})
+	h.mu.Unlock()
 }
 
 // identity hashes the file's listed message-IDs in part order. It is
@@ -99,6 +159,51 @@ func (pf *postedFile) identity() (fileIdentity, bool) {
 	return pf.ident, pf.identOK
 }
 
+// articleTag names the content of one article: the first 8 bytes of the
+// SHA-256 of its message-ID, never 0.
+func articleTag(msgID string) uint64 {
+	if msgID == "" {
+		return 0
+	}
+	sum := sha256.Sum256([]byte(msgID))
+	return max(1, binary.LittleEndian.Uint64(sum[:8]))
+}
+
+// tag records the message seg was decoded from. seg may be nil.
+func (seg *segData) tag(msgID string) {
+	if seg != nil {
+		seg.article = articleTag(msgID)
+	}
+}
+
+// sharesSlot reports whether another listing's copy can stand in for listed
+// slot i of pf: it must be the content of one of pf's own messages for the
+// slot (the listed article or a repost), and its position must come from
+// the article itself and agree with everything pf already knows.
+func (pf *postedFile) sharesSlot(i int, seg *segData) bool {
+	if seg == nil || seg.article == 0 || seg.repairedSpan || !seg.rangeExact || seg.untrustedMeta {
+		return false
+	}
+	match := seg.article == articleTag(pf.msgID(i))
+	for _, alt := range pf.alternates(i) {
+		match = match || seg.article == articleTag(alt)
+	}
+	return match && pf.fitsSlot(i, seg) && pf.acceptCachedSegment(i, seg)
+}
+
+// registerHomes records where a playback open of rel reads and writes its
+// files. Health checks and probes of releases nobody plays would only crowd
+// out the files being watched, and a pass-through cache keeps nothing.
+func (e *Engine) registerHomes(ctx context.Context, rel *release, cacheID string) {
+	if e == nil || e.cache == nil || core.IsBackgroundCheck(ctx) || ctx.Value(healthWorkKey{}) == true || ctx.Value(probeOpenKey{}) == true {
+		return
+	}
+	if pt, ok := e.cache.(interface{ PassThrough() bool }); ok && pt.PassThrough() {
+		return
+	}
+	e.homes.register(rel, cacheID)
+}
+
 // register records that cacheID holds rel's files at their slot bases.
 func (h *fileHomes) register(rel *release, cacheID string) {
 	if h == nil || cacheID == "" {
@@ -115,11 +220,13 @@ func (h *fileHomes) register(rel *release, cacheID string) {
 		}
 		home := fileHome{cacheID: cacheID, segBase: pf.segBase}
 		h.mu.Lock()
-		list, _ := h.homes.Get(id)
+		list, _ := h.homes.Get(id) // also makes the file the most recent
 		if !slices.Contains(list, home) {
 			added = append(added, storedHome{id, home})
 		}
-		h.homes.Add(id, withHome(list, home))
+		if len(list) == 0 || list[0] != home {
+			h.homes.Add(id, withHome(list, home))
+		}
 		h.mu.Unlock()
 	}
 	if len(added) > 0 && h.store != nil {
@@ -142,7 +249,13 @@ func withHome(list []fileHome, home fileHome) []fileHome {
 // drop forgets one home of a file.
 func (h *fileHomes) drop(id fileIdentity, home fileHome) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	delete(h.misses, homeKey{id, home})
+	h.dropLocked(id, home)
+	h.mu.Unlock()
+}
+
+// dropLocked forgets one home of a file. h.mu must be held.
+func (h *fileHomes) dropLocked(id fileIdentity, home fileHome) {
 	list, ok := h.homes.Peek(id)
 	if !ok {
 		return
@@ -190,25 +303,27 @@ func (e *Engine) sharedFileSegment(ctx context.Context, cacheID string, pf *post
 	if len(homes) == 0 {
 		return nil, false
 	}
+	id, _ := pf.identity()
 	hc, _ := e.cache.(hasCache)
 	for _, home := range homes {
 		slot := home.segBase + i
 		if hc != nil && !hc.Has(home.cacheID, slot) {
-			if e.homes.evicted(home.cacheID) {
-				if id, ok := pf.identity(); ok {
-					e.homes.drop(id, home)
-				}
-			}
+			e.homes.missed(id, home)
 			continue
 		}
 		b, ok := core.GetCachedSegment(ctx, e.cache, home.cacheID, slot)
 		if !ok {
+			e.homes.missed(id, home)
 			continue
 		}
 		seg, ok := decodeSegment(b)
-		if !ok || seg.repairedSpan || !pf.acceptCachedSegment(i, seg) {
+		if !ok || !pf.sharesSlot(i, seg) {
+			// A wrong home (or one holding copies without article tags):
+			// an ordinary miss, and not tried again.
+			e.homes.drop(id, home)
 			continue
 		}
+		e.homes.found(id, home)
 		e.sharedHits.Add(1)
 		return seg, true
 	}

@@ -578,6 +578,8 @@ func (e *Engine) repairArticle(parent context.Context, r *release, pf *postedFil
 	}
 	seg := &segData{data: data, begin: begin, fileSize: file.Length, total: pf.numSlots(), name: pf.Name(), rangeExact: first == last, repairedSpan: first != last}
 	if first == last {
+		// PAR2 verified these as the listed article's bytes.
+		seg.tag(pf.msgID(first))
 		pf.learn(slot, begin, end, file.Length, pf.numSlots())
 	}
 	for j := first; j <= last; j++ {

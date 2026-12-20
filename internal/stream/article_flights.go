@@ -80,6 +80,7 @@ func (e *Engine) joinListingFlight(ctx context.Context, rel *release, pf *posted
 	if !ok {
 		return nil, false, nil
 	}
+	prio = min(max(prio, core.PriorityLive), core.PriorityPrefetch)
 	key := segKey{rel.digest, pf.cacheSlot(i)}
 	e.mu.Lock()
 	if e.closed || len(e.articleFlights[ref]) == 0 || e.hot.has(key) {
@@ -115,7 +116,12 @@ func (e *Engine) joinListingFlight(ctx context.Context, rel *release, pf *posted
 	if live {
 		fl.liveWaiters++
 	}
+	// The joiner sees the shared flight's bytes arrive exactly as a joiner
+	// of its own listing's flight does, so a startup stall watchdog does not
+	// mistake a slow shared article for a dead release.
+	stopWatching := fl.transfer.Watch(ctx)
 	e.mu.Unlock()
+	defer stopWatching()
 	defer func() {
 		e.mu.Lock()
 		if live {
@@ -125,10 +131,16 @@ func (e *Engine) joinListingFlight(ctx context.Context, rel *release, pf *posted
 			}
 		}
 		fl.waiters--
-		if fl.waiters == 0 {
+		last := fl.waiters == 0
+		if last {
 			fl.cancel(nil)
 		}
 		e.mu.Unlock()
+		// A health call owns its canceled work through termination, as in
+		// segmentOnce.
+		if last && ctx.Err() != nil && ctx.Value(healthWorkKey{}) == true {
+			<-fl.done
+		}
 	}()
 	var bound <-chan time.Time
 	if lane > prio {
@@ -165,7 +177,7 @@ func (e *Engine) joinListingFlight(ctx context.Context, rel *release, pf *posted
 	e.mu.Lock()
 	seg, err = fl.seg, fl.err
 	e.mu.Unlock()
-	if err != nil || seg == nil || seg.repairedSpan || !pf.acceptCachedSegment(i, seg) {
+	if err != nil || !pf.sharesSlot(i, seg) {
 		return nil, false, nil
 	}
 	if !fo.noHot {

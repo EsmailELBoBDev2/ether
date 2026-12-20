@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"path/filepath"
 	"testing"
+	"time"
 )
 
 func captureTestTables() []*moveTable {
@@ -220,5 +222,72 @@ CREATE TABLE cap_b(k TEXT PRIMARY KEY, name TEXT UNIQUE, n INTEGER)`); err != ni
 	}
 	if got := journalKeys(t, db); len(got) != 1 || got[0] != "cap_a:5" {
 		t.Fatalf("journal after the restart: %v", got)
+	}
+}
+
+// Legacy capture must be disabled before clients write. Its old journal
+// drains only after listening, including when a restart interrupts cleanup.
+func TestMoveCaptureLegacyJournalResumesAfterListening(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	legacy, err := Open(WithMigrationCeiling(ctx, map[string]int{"online_move_capture": 0}), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { legacy.Close() })
+	if _, err := legacy.ExecContext(ctx, `CREATE TABLE cap_a(id INTEGER PRIMARY KEY);
+CREATE TABLE ether_move_journal(seq INTEGER PRIMARY KEY AUTOINCREMENT, tbl TEXT NOT NULL, k TEXT NOT NULL);
+CREATE TRIGGER ether_move_i_cap_a AFTER INSERT ON cap_a BEGIN
+ INSERT INTO ether_move_journal(tbl,k) VALUES('cap_a',quote(NEW.id));
+END;
+WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<700)
+INSERT INTO cap_a SELECT i FROM n;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "ether.db")
+	db := mustOpenOnline(t, path)
+	write := func(id int) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, "INSERT INTO cap_a VALUES(?)", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(701)
+	if err := RemoveMoveCapture(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(journalKeys(t, db)); n != 700 {
+		t.Fatalf("before serving, journal has %d entries, want the original 700", n)
+	}
+	resumeOnline(t, db)
+	for len(journalKeys(t, db)) == 700 {
+		if key, err := onlineTurn(db, time.Now()); err != nil || key == "" {
+			t.Fatalf("first drain turn %q: %v", key, err)
+		}
+	}
+	remaining := len(journalKeys(t, db))
+	if remaining < 700-256 {
+		t.Fatalf("first turn left %d journal entries, drained more than one batch", remaining)
+	}
+	wantApplied(t, db, "online_move_capture", 1, false)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db = mustOpenOnline(t, path)
+	write(702)
+	if n := len(journalKeys(t, db)); n != remaining {
+		t.Fatalf("restart changed journal size from %d to %d", remaining, n)
+	}
+	resumeOnline(t, db)
+	drainOnline(t, db, nil)
+	wantApplied(t, db, "online_move_capture", 1, true)
+	if n := len(journalKeys(t, db)); n != 0 {
+		t.Fatalf("cleanup left %d journal entries", n)
+	}
+	if n := onlineCount(t, db, "SELECT COUNT(*) FROM cap_a"); n != 702 {
+		t.Fatalf("got %d client writes, want 702", n)
 	}
 }

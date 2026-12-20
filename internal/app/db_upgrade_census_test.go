@@ -1,0 +1,277 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/catalog"
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+// The upgrade interaction gate.
+//
+// Beta 8's flows ticker was a background writer the writer gate took for a
+// client: every second it took the writer ahead of the online upgrade's
+// 1.35 s CREATE INDEX and cancelled it. This test makes the route sweep's
+// library an upgrade that still has to build the client sort indexes,
+// holds the first build open inside its writer turn (store.HoldIndexBuilds,
+// not a sleep) while the server idles, and then fails if anything took or
+// waited for the writer as a client, or if the build was cancelled or
+// passed over. One viewer request is then served while the build still
+// holds the writer, and the build finishes once it is let go.
+
+// pendingClientSortIndexes makes db an upgrade from a release without the
+// client sort indexes: none of them built and their migration unrecorded.
+// The server then builds them as online upgrade work.
+func pendingClientSortIndexes(t *testing.T) func(*sql.DB) {
+	return func(db *sql.DB) {
+		t.Helper()
+		ctx := t.Context()
+		list := `SELECT name FROM sqlite_master WHERE type='index' AND name GLOB 'catalog_client_sort_*'`
+		drop := "DROP INDEX IF EXISTS "
+		if store.DialectOf(db) == store.Postgres {
+			list = `SELECT indexname FROM pg_indexes WHERE schemaname=current_schema() AND indexname LIKE 'catalog\_client\_sort\_%'`
+		}
+		rows, err := db.QueryContext(ctx, list)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				t.Fatal(err)
+			}
+			names = append(names, name)
+		}
+		if err := rows.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if len(names) == 0 {
+			t.Fatal("the fixture has no client sort indexes to take away")
+		}
+		for _, name := range names {
+			if _, err := db.ExecContext(ctx, drop+name); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE component=?`, catalog.ClientSortMigration); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// clientSortBuilt reports whether the server finished the upgrade's client
+// sort indexes.
+func clientSortBuilt(ctx context.Context, db *sql.DB) (bool, error) {
+	if store.DialectOf(db) == store.Postgres {
+		var done bool
+		err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE component=? AND version=1)`, catalog.ClientSortMigration).Scan(&done)
+		return done, err
+	}
+	return store.DeferredSQLiteIndexesReady(ctx, db, catalog.ClientSortMigration)
+}
+
+// heldIndexBuild holds the first online index build open until release.
+type heldIndexBuild struct {
+	once    sync.Once
+	held    chan string
+	release chan struct{}
+}
+
+// holdFirstIndexBuild makes the first index build of this process wait,
+// inside its writer turn on SQLite, until the returned hold is released.
+// Call it inside the bubble: its channels must be the bubble's.
+func holdFirstIndexBuild(t *testing.T) *heldIndexBuild {
+	h := &heldIndexBuild{held: make(chan string, 1), release: make(chan struct{})}
+	restore := store.HoldIndexBuilds(func(ctx context.Context, index string) {
+		first := false
+		h.once.Do(func() { first = true })
+		if !first {
+			return
+		}
+		h.held <- index
+		select {
+		case <-h.release:
+		case <-ctx.Done():
+		}
+	})
+	t.Cleanup(restore)
+	return h
+}
+
+// upgradeCensus is what an idle server did while an online index build held
+// on.
+type upgradeCensus struct {
+	backend, scale string
+	index          string
+	window         time.Duration
+	origins        []store.CensusOrigin
+	builds         store.IndexBuilds
+	viewerStatus   int
+	viewerErr      error
+	stillHeld      bool
+	finished       bool
+	failed         []string
+}
+
+// runUpgradeCensus boots the server on a copy of the fixture at scale made
+// an upgrade (pendingClientSortIndexes), waits for the first index build to
+// hold, counts the idle server's database work for window while it holds,
+// serves one viewer request, and lets the build finish.
+func runUpgradeCensus(t *testing.T, backend string, scale censusScale, settle, window time.Duration, during func(t *testing.T, s *idleServer)) upgradeCensus {
+	t.Helper()
+	dir := t.TempDir()
+	owner := prepareCensusDataDir(t, dir, backend, scale, pendingClientSortIndexes(t))
+	withoutInternet(t)
+	result := upgradeCensus{backend: backend, scale: scale.name}
+	synctest.Test(t, func(t *testing.T) {
+		hold := holdFirstIndexBuild(t)
+		s := startIdleServer(t, dir, owner)
+		defer s.stop()
+		released := false
+		defer func() {
+			if !released {
+				close(hold.release)
+			}
+		}()
+		// Start-up settles and the upgrade work reaches its first build.
+		for deadline := time.Now().Add(settle); result.index == "" && time.Now().Before(deadline); {
+			select {
+			case result.index = <-hold.held:
+			default:
+				s.idle(time.Minute)
+			}
+		}
+		if result.index == "" {
+			t.Fatalf("no online index build began in %s of start-up", settle)
+		}
+		census := store.StartCensus()
+		defer census.Stop()
+		if during != nil {
+			during(t, s)
+		}
+		started := time.Now()
+		s.idle(window)
+		result.window = time.Since(started)
+		// A viewer while the build still holds the writer.
+		status, body, err := s.get("/library/sections")
+		result.viewerStatus, result.viewerErr = status, err
+		if err == nil && status != 200 {
+			result.viewerErr = fmt.Errorf("status %d: %.200s", status, body)
+		}
+		select {
+		case <-hold.release:
+		default:
+			result.stillHeld = true
+		}
+		census.Stop()
+		result.origins = census.Origins()
+		// Let the build go: the upgrade finishes.
+		close(hold.release)
+		released = true
+		for deadline := time.Now().Add(settle); !result.finished && time.Now().Before(deadline); {
+			s.idle(time.Minute)
+			done, err := clientSortBuilt(t.Context(), s.a.db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result.finished = done
+		}
+		result.failed = store.UpgradeProgress(t.Context(), s.a.db).Failed
+		result.builds = store.OnlineIndexBuilds(t.Context(), s.a.db)
+	})
+	return result
+}
+
+// upgradeCensusFailures is every rule the run broke, each naming the
+// origin that broke it.
+func upgradeCensusFailures(c upgradeCensus) []string {
+	at := c.backend + " " + c.scale
+	var failures []string
+	for _, o := range c.origins {
+		switch {
+		case strings.HasPrefix(o.Origin, "http"):
+			// The viewer's request: a client may write and wait.
+		case o.Unattributed && o.Statements+o.Transactions() > 0:
+			failures = append(failures, fmt.Sprintf("%s: %d statements during the build from work that names no origin: %s%s", at, o.Statements, o.Origin, censusTopSQL(o)))
+		default:
+			failures = append(failures, censusAllowanceFailures(at+" during the build", o, c.window)...)
+		}
+		switch {
+		case strings.HasPrefix(o.Origin, "http"), o.Unattributed:
+		case o.ForegroundTurns > 0:
+			failures = append(failures, fmt.Sprintf("%s: background origin %q took %d writer turns as a client while %s was building: it would go ahead of the build%s", at, o.Origin, o.ForegroundTurns, c.index, censusTopSQL(o)))
+		}
+		if o.QueuedBehindIndexBuild > 0 && !strings.HasPrefix(o.Origin, "http") {
+			failures = append(failures, fmt.Sprintf("%s: background origin %q waited %d times for the writer as a client behind %s%s", at, o.Origin, o.QueuedBehindIndexBuild, c.index, censusTopSQL(o)))
+		}
+		if o.PassedOverIndexBuild > 0 {
+			failures = append(failures, fmt.Sprintf("%s: origin %q took the writer ahead of the waiting build %d times", at, o.Origin, o.PassedOverIndexBuild))
+		}
+	}
+	if c.builds.Interrupted > 0 || c.builds.PassedOver > 0 {
+		failures = append(failures, fmt.Sprintf("%s: the online index builds were interrupted %d times and passed over %d times", at, c.builds.Interrupted, c.builds.PassedOver))
+	}
+	if c.viewerErr != nil {
+		failures = append(failures, fmt.Sprintf("%s: a viewer was not served while %s was building: %v", at, c.index, c.viewerErr))
+	}
+	if !c.stillHeld {
+		failures = append(failures, fmt.Sprintf("%s: the build of %s had ended before the viewer's request", at, c.index))
+	}
+	if !c.finished {
+		failures = append(failures, fmt.Sprintf("%s: the client sort indexes were not built once the hold was released (failed: %v)", at, c.failed))
+	}
+	if len(c.failed) != 0 {
+		failures = append(failures, fmt.Sprintf("%s: the online upgrade failed: %v", at, c.failed))
+	}
+	return failures
+}
+
+func writeUpgradeCensus(w *bytes.Buffer, c upgradeCensus) {
+	writeCensusTable(w, idleCensus{backend: c.backend, scale: c.scale + " while " + c.index + " builds", window: c.window, origins: c.origins})
+	fmt.Fprintf(w, "\nIndex builds: %d built, %d interrupted, %d passed over. Viewer request during the build: %d (%v). Upgrade finished after release: %v.\n",
+		c.builds.Built, c.builds.Interrupted, c.builds.PassedOver, c.viewerStatus, c.viewerErr, c.finished)
+}
+
+// TestUpgradeIndexBuildAtIdle is the upgrade interaction gate: while an
+// online index build holds the writer on an idle server, nothing in the
+// background takes or waits for the writer as a client, the build is never
+// cancelled or passed over, a viewer is served, and the build finishes.
+func TestUpgradeIndexBuildAtIdle(t *testing.T) {
+	backend := censusBackend(t)
+	settle := censusMinutes(t, dbCensusSettleEnv, 10)
+	window := censusMinutes(t, dbCensusWindowEnv, 60)
+	var report bytes.Buffer
+	var failures []string
+	for _, scale := range censusScales[:1] {
+		t.Run(scale.name, func(t *testing.T) {
+			c := runUpgradeCensus(t, backend, scale, settle, window, nil)
+			writeUpgradeCensus(&report, c)
+			failures = append(failures, upgradeCensusFailures(c)...)
+		})
+	}
+	writeCensusFailures(&report, failures)
+	t.Log("\n" + report.String())
+	if path := os.Getenv(dbCensusReportEnv); path != "" {
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err == nil {
+			_, err = f.Write(report.Bytes())
+			f.Close()
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	for _, f := range failures {
+		t.Error(f)
+	}
+}

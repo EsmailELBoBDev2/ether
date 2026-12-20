@@ -162,7 +162,7 @@ func prepareCensusDataDir(t *testing.T, dir string, backend string, scale census
 	if backend == "postgres" {
 		// Copy the prepared library into a database of its own, as the
 		// performance gate does, and run it as a single server.
-		t.Cleanup(perfGatePostgres(t, ctx, dir, "census_"+scale.name, os.Getenv(PerfGatePGEnv), true))
+		t.Cleanup(perfGatePostgres(t, store.WithDisposablePostgresCopy(ctx), dir, "census_"+scale.name, os.Getenv(PerfGatePGEnv), true))
 		cfg, err := config.Open(dir)
 		if err != nil {
 			t.Fatal(err)
@@ -253,9 +253,14 @@ func mintCensusOwner(t *testing.T, databaseURL string, change func(*sql.DB)) per
 func withoutInternet(t *testing.T) {
 	t.Helper()
 	previous := net.DefaultResolver
-	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
+	refuse := &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
 		return nil, errors.New("the idle census server has no internet")
 	}}
+	// The resolver reads the system's configuration once per process and
+	// keeps a channel with it: made inside a bubble, a later bubble could
+	// not use it. Read it here, outside any.
+	_, _ = refuse.LookupHost(context.Background(), "census.invalid")
+	net.DefaultResolver = refuse
 	t.Cleanup(func() { net.DefaultResolver = previous })
 }
 
@@ -267,6 +272,7 @@ type idleServer struct {
 	front  *frontDoor
 	owner  perfharness.Viewer
 	log    *lockedBuffer
+	ctx    context.Context // ends when the server stops
 	cancel context.CancelFunc
 	done   chan error
 }
@@ -315,9 +321,8 @@ func startIdleServer(t *testing.T, dir string, owner perfharness.Viewer) *idleSe
 		t.Fatal(err)
 	}
 	s.a = a
-	ctx, cancel := context.WithCancel(t.Context())
-	s.cancel = cancel
-	go func() { s.done <- a.Run(ctx) }()
+	s.ctx, s.cancel = context.WithCancel(t.Context())
+	go func() { s.done <- a.Run(s.ctx) }()
 	return s
 }
 
@@ -372,8 +377,9 @@ type idleCensus struct {
 func (c idleCensus) hours() float64 { return c.window.Hours() }
 
 // runIdleCensus boots the server on a copy of the fixture at scale, lets it
-// settle, and counts what it does to the database while nobody asks.
-func runIdleCensus(t *testing.T, backend string, scale censusScale, settle, window time.Duration) idleCensus {
+// settle, and counts what it does to the database while nobody asks. during,
+// if set, runs as the count begins.
+func runIdleCensus(t *testing.T, backend string, scale censusScale, settle, window time.Duration, during func(t *testing.T, s *idleServer)) idleCensus {
 	t.Helper()
 	dir := t.TempDir()
 	owner := prepareCensusDataDir(t, dir, backend, scale, nil)
@@ -385,6 +391,9 @@ func runIdleCensus(t *testing.T, backend string, scale censusScale, settle, wind
 		s.idle(settle)
 		census := store.StartCensus()
 		defer census.Stop()
+		if during != nil {
+			during(t, s)
+		}
 		started := time.Now()
 		s.idle(window)
 		result.window = time.Since(started)
@@ -404,7 +413,7 @@ func TestIdleDatabaseCensus(t *testing.T) {
 	var results []idleCensus
 	for _, scale := range censusScales {
 		ok := t.Run(scale.name, func(t *testing.T) {
-			results = append(results, runIdleCensus(t, backend, scale, settle, window))
+			results = append(results, runIdleCensus(t, backend, scale, settle, window, nil))
 		})
 		if !ok {
 			return
@@ -448,23 +457,7 @@ func idleCensusFailures(c idleCensus) []string {
 				at, o.Statements, o.Origin, censusTopSQL(o)))
 			continue
 		}
-		allow, allowed := censusAllowanceFor(o.Origin)
-		turns := o.ForegroundTurns + o.BackgroundTurns + o.IndexBuildTurns
-		check := func(what string, got, perHour int64) {
-			bound := int64(float64(perHour) * c.hours())
-			if got > bound {
-				failures = append(failures, fmt.Sprintf("%s: origin %q: %d %s in %s idle (allowed %d)%s", at, o.Origin, got, what, c.window, bound, censusTopSQL(o)))
-			}
-		}
-		if allowed {
-			check("transactions begun", o.Transactions(), allow.transactions)
-			check("write statements", o.Writes, allow.writes)
-			check("SQLite writer turns", turns, allow.turns)
-		} else {
-			check("transactions begun", o.Transactions(), 0)
-			check("write statements", o.Writes, 0)
-			check("SQLite writer turns", turns, 0)
-		}
+		failures = append(failures, censusAllowanceFailures(at, o, c.window)...)
 		if o.ForegroundTurns > 0 && !strings.HasPrefix(o.Origin, "http") {
 			failures = append(failures, fmt.Sprintf("%s: origin %q took %d foreground writer turns: background work queues as a client and goes ahead of online upgrade work", at, o.Origin, o.ForegroundTurns))
 		}
@@ -472,6 +465,24 @@ func idleCensusFailures(c idleCensus) []string {
 			failures = append(failures, fmt.Sprintf("%s: origin %q queued %d times behind an online index build and took the turn ahead of one %d times", at, o.Origin, o.QueuedBehindIndexBuild, o.PassedOverIndexBuild))
 		}
 	}
+	return failures
+}
+
+// censusAllowanceFailures fails background work that begins transactions,
+// writes or takes writer turns beyond its allowance over window: none
+// without an entry in idleCensusAllowlist.
+func censusAllowanceFailures(at string, o store.CensusOrigin, window time.Duration) []string {
+	allow, _ := censusAllowanceFor(o.Origin)
+	var failures []string
+	check := func(what string, got, perHour int64) {
+		bound := int64(float64(perHour) * window.Hours())
+		if got > bound {
+			failures = append(failures, fmt.Sprintf("%s: origin %q: %d %s in %s idle (allowed %d)%s", at, o.Origin, got, what, window, bound, censusTopSQL(o)))
+		}
+	}
+	check("transactions begun", o.Transactions(), allow.transactions)
+	check("write statements", o.Writes, allow.writes)
+	check("SQLite writer turns", o.ForegroundTurns+o.BackgroundTurns+o.IndexBuildTurns, allow.turns)
 	return failures
 }
 

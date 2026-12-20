@@ -11,6 +11,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/perftrace"
 )
 
 // Outbox defaults.
@@ -464,7 +466,7 @@ func (ob *Outbox[K, V]) loop() {
 			timer.Stop()
 			timer = nil
 		}
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(perftrace.WithOrigin(context.Background(), "outbox: "+ob.o.Name))
 		go func() {
 			select {
 			case <-ob.abort:

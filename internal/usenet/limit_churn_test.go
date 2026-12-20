@@ -1,6 +1,7 @@
 package usenet
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"strings"
@@ -155,5 +156,205 @@ func testLowerLimitLearnedUnderSocketChurn(t *testing.T) {
 	}
 	if learned > maxLearn || refused > maxRefused {
 		t.Fatalf("learned after %v with %d handshakes refused; want within %v and %d", learned, refused, maxLearn, maxRefused)
+	}
+}
+
+// A server slow to let go of a socket Ether dropped keeps counting it after
+// it sees the close. With seeks dropping sockets back to back it is holding
+// a few at any moment, so the capacity it admits for this account really is
+// lower than its limit, and a pool that learns that lower capacity is right
+// to, as long as:
+//
+//   - a learned cap is never below the connections the server is actually
+//     serving us, by its own count;
+//   - refused handshakes stay bounded (no hammering);
+//   - once the seeks stop, the cap widens back to the configured size
+//     through the normal widening steps;
+//   - viewers' reads keep completing with the right bytes.
+//
+// Telling this apart from a real limit would need the server's own socket
+// count, which a client never sees, so whether a cap is learned depends on
+// how the redials happen to interleave with the teardowns. Every assertion
+// here holds either way; none requires a cap. What the seeks must do is make
+// the server refuse redials at all.
+//
+// Runs in a synctest bubble on an in-memory server: every interval passes on
+// the fake clock, and every check is a condition, never a wall-clock window.
+func TestConnectionCapUnderSlowTeardownChurnRecovers(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		teardown time.Duration
+	}{
+		// The server holds a few dropped sockets at any moment: their
+		// refusals are retried as teardown.
+		{"0.4s teardown", 400 * time.Millisecond},
+		// It holds enough of them long enough that a streak of refused
+		// redials can outlast the teardown excuse and a cap is learned.
+		{"3s teardown", 3 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { testConnectionCapUnderSlowTeardownChurn(t, tc.teardown) })
+		})
+	}
+}
+
+func testConnectionCapUnderSlowTeardownChurn(t *testing.T, teardown time.Duration) {
+	const (
+		size    = 8
+		seekers = 4
+		readers = 6
+		latency = 15 * time.Millisecond
+		ids     = 32
+		// A seek's article takes longer than abandonedBodyStatusWait to
+		// answer, so the canceled request drops its socket.
+		seekDelay = abandonedBodyStatusWait + 100*time.Millisecond
+		churnFor  = 30 * time.Second
+		// A learned cap widens one connection per step: 5 s at first,
+		// doubling up to this while a widened level is refused again.
+		widenMax = 20 * time.Second
+		// How often the pool and the server are compared, at moments when
+		// every goroutine in the bubble is blocked, so their counts agree.
+		sampleEvery = 5 * time.Millisecond
+	)
+	s := nntptest.Start(t, nntptest.Options{Pipe: true, MaxConns: size, Latency: latency, TeardownDelay: teardown})
+	for n := range ids {
+		addSeg(t, s, fmt.Sprintf("a%d@x", n), []byte(fmt.Sprintf("article %d", n)))
+	}
+	for n := range seekers * 4 {
+		addSeg(t, s, fmt.Sprintf("s%d@x", n), []byte(fmt.Sprintf("seek %d", n)))
+	}
+	prov := s.Provider("p", size)
+	f := newFetcher(t, []config.UsenetProvider{prov}, Options{
+		DialContext: nntptest.Dialer(s),
+		limits:      limitTiming{widenMax: widenMax},
+	})
+	p := poolFor(t, f, prov.ID)
+	refusalPause := p.o.limits.refusalPause
+
+	var started sync.Map // seek article id -> chan struct{}
+	s.SetFault(func(cmd, arg string) nntptest.Fault {
+		if cmd != "BODY" || !strings.HasPrefix(arg, "s") {
+			return nntptest.Fault{}
+		}
+		if ch, ok := started.LoadAndDelete(arg); ok {
+			close(ch.(chan struct{}))
+		}
+		return nntptest.Fault{Delay: seekDelay}
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	seekCtx, stopSeeks := context.WithCancel(ctx)
+	defer stopSeeks()
+	var (
+		wg      sync.WaitGroup
+		next    atomic.Int64
+		reads   atomic.Int64
+		readErr atomic.Value
+		capLow  atomic.Value // string: first cap found below what the server served
+		ghosts  atomic.Int64 // most dropped sockets the server held at once
+	)
+	for range readers {
+		wg.Go(func() {
+			for ctx.Err() == nil {
+				n := next.Add(1) % ids
+				body, err := f.Body(ctx, fmt.Sprintf("a%d@x", n), nil, core.PriorityLive)
+				switch {
+				case ctx.Err() != nil:
+				case err != nil:
+					readErr.Store(err)
+					time.Sleep(latency) // let the fake clock move
+				case !bytes.Equal(body, []byte(fmt.Sprintf("article %d", n))):
+					readErr.Store(fmt.Errorf("article %d: read %q", n, body))
+				default:
+					reads.Add(1)
+				}
+			}
+		})
+	}
+	for k := range seekers {
+		wg.Go(func() {
+			for n := 0; seekCtx.Err() == nil; n++ {
+				id := fmt.Sprintf("s%d@x", k*4+n%4)
+				ch := make(chan struct{})
+				started.Store(id, ch)
+				sctx, scancel := context.WithCancel(seekCtx)
+				fetched := make(chan struct{})
+				go func() {
+					defer close(fetched)
+					_, _ = f.Body(sctx, id, nil, core.PriorityPrefetch)
+				}()
+				select {
+				case <-ch:
+				case <-fetched:
+				case <-seekCtx.Done():
+				}
+				scancel()
+				<-fetched
+				started.Delete(id)
+				time.Sleep(latency) // never spin, even when every seek fails
+			}
+		})
+	}
+	// The server serves our established sockets, handshakes still in
+	// flight (they raise a cap when they complete) and sockets still
+	// closing: a cap must cover the established ones.
+	wg.Go(func() {
+		for ctx.Err() == nil {
+			time.Sleep(sampleEvery)
+			synctest.Wait()
+			p.mu.Lock()
+			size, limited := p.effectiveLocked(), p.limitedLocked()
+			pending := p.limit.dialing + p.limit.closing
+			p.mu.Unlock()
+			ss := s.Stats()
+			if held := int64(ss.Active - ss.Serving); held > ghosts.Load() {
+				ghosts.Store(held)
+			}
+			if served := ss.Serving - pending; limited && size < served && capLow.Load() == nil {
+				capLow.Store(fmt.Sprintf("cap %d below the %d established sockets the server was serving (%d closed ones it still held)",
+					size, served, ss.Active-ss.Serving))
+			}
+		}
+	})
+
+	start := time.Now()
+	time.Sleep(churnFor)
+	stopSeeks()
+	churned := statsFor(f, prov.ID)
+	refused := s.Stats().Rejected
+	churnEnd := time.Now()
+	// Each step is at most widenMax (plus jitter), and the cap can be as
+	// low as one connection.
+	recoverBy := churnEnd.Add(size * widenMax * 9 / 8)
+	for statsFor(f, prov.ID).MaxConnections != size {
+		if time.Now().After(recoverBy) {
+			t.Fatalf("cap %d of %d did not widen back within %v of the seeks stopping",
+				statsFor(f, prov.ID).MaxConnections, size, recoverBy.Sub(churnEnd))
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	recovered := time.Since(churnEnd)
+	cancel()
+	wg.Wait()
+
+	t.Logf("%v of seeks: server held up to %d dropped sockets, %d handshakes refused, %d refusals retried as teardown, %d taken as a limit; cap back to %d after %v",
+		churnEnd.Sub(start), ghosts.Load(), refused, churned.TeardownRefusals, churned.LimitRefusals, size, recovered)
+	if refused == 0 {
+		t.Fatal("no handshake was refused: the server never held a dropped socket at the limit, so the seeks proved nothing")
+	}
+	if msg, _ := capLow.Load().(string); msg != "" {
+		t.Fatal(msg)
+	}
+	// Refusal rounds are at least a refusal pause apart, and each refuses
+	// the dials in flight, at most the pool's size.
+	if bound := int(churnFor/refusalPause) * size; refused > bound {
+		t.Fatalf("%d handshakes refused in %v, want at most %d", refused, churnFor, bound)
+	}
+	if err, _ := readErr.Load().(error); err != nil {
+		t.Fatalf("a viewer's read failed: %v", err)
+	}
+	if reads.Load() == 0 {
+		t.Fatal("no viewer read was served")
 	}
 }

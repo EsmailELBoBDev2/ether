@@ -35,29 +35,10 @@ import (
 // clock, and every check runs on an event, a command reaching a server.
 // Nothing depends on how fast the machine running it is.
 func TestPrefetchShareChangesUnderLoadRespectConnectionLimits(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) { testPrefetchShareChangesUnderLoad(t, false) })
+	synctest.Test(t, testPrefetchShareChangesUnderLoad)
 }
 
-// The same load against servers slow to let go: each keeps a dropped socket
-// counted for two refusal pauses after it sees the close, so with the seeks
-// dropping sockets back to back it is holding two or three at any moment. The
-// capacity a server admits for this account then really is lower than its
-// limit, and a pool that learns that lower capacity is right to, as long as:
-//
-//   - a learned cap is never below the connections the server was actually
-//     serving, by its own count, when the pool learned it;
-//   - refused handshakes stay bounded (no hammering);
-//   - once the seeks stop, the cap widens back to the configured size
-//     through the normal widening steps;
-//   - viewers' reads keep completing with the right bytes.
-//
-// A cap is not required here, only allowed: whether a pool runs into the
-// lower capacity depends on how demand and the dropped sockets line up.
-func TestConnectionCapUnderExtremeSeekChurnRecovers(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) { testPrefetchShareChangesUnderLoad(t, true) })
-}
-
-func testPrefetchShareChangesUnderLoad(t *testing.T, extreme bool) {
+func testPrefetchShareChangesUnderLoad(t *testing.T) {
 	const (
 		latency = 15 * time.Millisecond
 		ids     = 64
@@ -77,22 +58,12 @@ func testPrefetchShareChangesUnderLoad(t *testing.T, extreme bool) {
 		settledCommands = 600
 		// A phase that never settles fails here, on the fake clock.
 		phaseLimit = time.Minute
-		// A learned cap widens one connection per step, 5 s at first and
-		// doubling up to this while a widened level is refused again.
-		widenMax = 20 * time.Second
-		// How often the extreme run samples the pools and servers, at
-		// moments when every goroutine in the bubble is blocked.
-		sampleEvery = 5 * time.Millisecond
+		// A server tears a closed socket down within a round trip of
+		// seeing the client's close (as real NNTP servers do on FIN):
+		// redials already in flight are refused, and the retries after
+		// the pause find it gone.
+		teardown = latency
 	)
-	// A server tears a closed socket down within a round trip of seeing
-	// the client's close: redials already in flight are refused, and the
-	// retries after the pause find it gone. In the extreme run it keeps
-	// each socket for two refusal pauses, so with sockets dropped this
-	// often it is always holding a few.
-	teardown := latency
-	if extreme {
-		teardown = 2 * refusalPause
-	}
 	type prov struct {
 		s     *nntptest.Server
 		p     config.UsenetProvider
@@ -118,20 +89,17 @@ func testPrefetchShareChangesUnderLoad(t *testing.T, extreme bool) {
 	f := newFetcher(t, providers, Options{
 		PrefetchFraction: share(50).PrefetchFraction(),
 		DialContext:      nntptest.Dialer(provs[0].s, provs[1].s),
-		limits:           limitTiming{refusalPause: refusalPause, widenMax: widenMax},
+		limits:           limitTiming{refusalPause: refusalPause},
 	})
-	start := time.Now()
 
 	// One phase per share setting. Background work on a provider has
 	// settled once a check finds it within the new share: the slots it held
 	// before the change have been released. From then on every check must
-	// find it within the share. A learned cap changes the share's slot
-	// count too, so background work settles again after one.
+	// find it within the share.
 	type phase struct {
 		percent     int
 		frac        float64
 		settled     []bool
-		size        []int // connections each provider ran at when it settled
 		commands    []int // checks since settling
 		maxPrefetch []int
 		over        string // first check that found background work over the share
@@ -146,8 +114,7 @@ func testPrefetchShareChangesUnderLoad(t *testing.T, extreme bool) {
 	newPhase := func(percent int) *phase {
 		return &phase{
 			percent: percent, frac: share(percent).PrefetchFraction(),
-			settled: make([]bool, len(provs)), size: make([]int, len(provs)),
-			commands: make([]int, len(provs)), maxPrefetch: make([]int, len(provs)),
+			settled: make([]bool, len(provs)), commands: make([]int, len(provs)), maxPrefetch: make([]int, len(provs)),
 			done: make(chan struct{}),
 		}
 	}
@@ -158,7 +125,7 @@ func testPrefetchShareChangesUnderLoad(t *testing.T, extreme bool) {
 		mu.Lock()
 		defer mu.Unlock()
 		st := statsFor(f, provs[i].p.ID)
-		if !extreme && learned == "" && (st.LimitRefusals != 0 || st.LimitLearned || st.MaxConnections != provs[i].conns) {
+		if learned == "" && (st.LimitRefusals != 0 || st.LimitLearned || st.MaxConnections != provs[i].conns) {
 			learned = fmt.Sprintf("provider %d: %d refusals taken as a limit (%d sockets refused), max connections %d of %d",
 				i, st.LimitRefusals, provs[i].s.Stats().Rejected, st.MaxConnections, provs[i].conns)
 		}
@@ -167,14 +134,11 @@ func testPrefetchShareChangesUnderLoad(t *testing.T, extreme bool) {
 			return
 		}
 		limit := max(1, int(float64(st.MaxConnections)*ph.frac))
-		if ph.settled[i] && st.MaxConnections != ph.size[i] {
-			ph.settled[i] = false
-		}
 		if !ph.settled[i] {
 			if st.PrefetchActive > limit {
 				return
 			}
-			ph.settled[i], ph.size[i] = true, st.MaxConnections
+			ph.settled[i] = true
 		}
 		if st.PrefetchActive > limit && ph.over == "" {
 			ph.over = fmt.Sprintf("provider %d holds %d prefetch slots, cap %d", i, st.PrefetchActive, limit)
@@ -212,40 +176,15 @@ func testPrefetchShareChangesUnderLoad(t *testing.T, extreme bool) {
 		})
 	}
 
-	// In the extreme run, a learned cap must cover what the server was
-	// serving when it was learned. Sampled when every goroutine in the
-	// bubble is blocked, so the server's count and the pool's agree: the
-	// server serves our established sockets, handshakes still in flight
-	// (they raise the cap when they complete) and sockets still closing.
-	var capLow atomic.Value // string: first cap found below what the server served
-	sample := func() {
-		for i, pr := range provs {
-			p := poolFor(t, f, pr.p.ID)
-			p.mu.Lock()
-			size, limited := p.effectiveLocked(), p.limitedLocked()
-			pending := p.limit.dialing + p.limit.closing
-			p.mu.Unlock()
-			ss := pr.s.Stats()
-			if served := ss.Serving - pending; limited && size < served && capLow.Load() == nil {
-				capLow.Store(fmt.Sprintf("provider %d: cap %d below the %d established sockets the server was serving (%d ghosts it still held)",
-					i, size, served, ss.Active-ss.Serving))
-			}
-		}
-	}
-
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	seekCtx, stopSeeks := context.WithCancel(ctx)
-	defer stopSeeks()
-	prefetchCtx, stopPrefetch := context.WithCancel(ctx)
-	defer stopPrefetch()
 	var (
 		wg       sync.WaitGroup
 		next     atomic.Int64
 		liveDone atomic.Int64
 		liveErr  atomic.Value
 	)
-	load := func(ctx context.Context, prio core.Priority) {
+	load := func(prio core.Priority) {
 		defer wg.Done()
 		for ctx.Err() == nil {
 			n := next.Add(1) % ids
@@ -265,20 +204,20 @@ func testPrefetchShareChangesUnderLoad(t *testing.T, extreme bool) {
 	}
 	for range 32 {
 		wg.Add(1)
-		go load(prefetchCtx, core.PriorityPrefetch)
+		go load(core.PriorityPrefetch)
 	}
 	for range 3 {
 		wg.Add(1)
-		go load(ctx, core.PriorityLive)
+		go load(core.PriorityLive)
 	}
 	var canceled atomic.Int64
 	seek := func(k int) {
 		defer wg.Done()
-		for n := 0; seekCtx.Err() == nil; n++ {
+		for n := 0; ctx.Err() == nil; n++ {
 			id := fmt.Sprintf("s%d@x", k*4+n%4)
 			ch := make(chan struct{})
 			started.Store(id, ch)
-			sctx, scancel := context.WithCancel(seekCtx)
+			sctx, scancel := context.WithCancel(ctx)
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
@@ -288,7 +227,7 @@ func testPrefetchShareChangesUnderLoad(t *testing.T, extreme bool) {
 			case <-ch:
 				canceled.Add(1)
 			case <-done:
-			case <-seekCtx.Done():
+			case <-ctx.Done():
 			}
 			scancel()
 			<-done
@@ -298,15 +237,6 @@ func testPrefetchShareChangesUnderLoad(t *testing.T, extreme bool) {
 	for k := range seekers {
 		wg.Add(1)
 		go seek(k)
-	}
-	if extreme {
-		wg.Go(func() {
-			for ctx.Err() == nil {
-				time.Sleep(sampleEvery)
-				synctest.Wait()
-				sample()
-			}
-		})
 	}
 
 	var results []*phase
@@ -332,70 +262,31 @@ func testPrefetchShareChangesUnderLoad(t *testing.T, extreme bool) {
 		}
 		results = append(results, ph)
 	}
+	cancel()
+	wg.Wait()
+
 	mu.Lock()
 	cur = nil
 	first := learned
 	mu.Unlock()
-
-	// The seeks stop: no more dropped sockets. Viewers keep reading, and
-	// every provider returns to its configured size by widening.
-	stopSeeks()
-	stopPrefetch()
-	churnEnd := time.Now()
-	var refusedInChurn []int
-	for _, pr := range provs {
-		refusedInChurn = append(refusedInChurn, pr.s.Stats().Rejected)
-	}
-	recoverBy := churnEnd.Add(time.Duration(provs[0].conns) * widenMax)
-	for {
-		recovered := true
-		for _, pr := range provs {
-			if statsFor(f, pr.p.ID).MaxConnections != pr.conns {
-				recovered = false
-			}
-		}
-		if recovered {
-			break
-		}
-		if time.Now().After(recoverBy) {
-			for i, pr := range provs {
-				st := statsFor(f, pr.p.ID)
-				t.Logf("provider %d: max connections %d of %d", i, st.MaxConnections, pr.conns)
-			}
-			t.Fatalf("a learned cap did not widen back within %v of the seeks stopping", recoverBy.Sub(churnEnd))
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	recovered := time.Since(churnEnd)
-	cancel()
-	wg.Wait()
-
 	if first != "" {
 		t.Fatal(first)
 	}
-	if msg, _ := capLow.Load().(string); msg != "" {
-		t.Fatal(msg)
-	}
-	churn := churnEnd.Sub(start)
+	// Refusals of redials after a canceled request are server teardown: the
+	// pool retries them and keeps its configured size.
 	var teardowns int64
 	for i, pr := range provs {
 		st := statsFor(f, pr.p.ID)
+		if st.LimitRefusals != 0 || st.LimitLearned || st.MaxConnections != pr.conns {
+			t.Fatalf("provider %d: %d refusals taken as a limit (%d sockets refused), max connections %d of %d",
+				i, st.LimitRefusals, pr.s.Stats().Rejected, st.MaxConnections, pr.conns)
+		}
 		ss := pr.s.Stats()
 		if ss.MaxActive > pr.conns {
 			t.Fatalf("provider %d: %d sockets at most, limit %d", i, ss.MaxActive, pr.conns)
 		}
-		t.Logf("provider %d: %d sockets opened, %d redials refused during teardown, retried; %d refusals taken as a limit; %d handshakes refused in %v",
-			i, ss.Accepted, st.TeardownRefusals, st.LimitRefusals, refusedInChurn[i], churn.Round(time.Millisecond))
-		// Each refusal round is a pause apart and refuses at most the
-		// dials in flight, a pool's size: no more than one pool's worth
-		// of refused handshakes per refusal pause.
-		if bound := int(churn/refusalPause) * pr.conns / 4; refusedInChurn[i] > bound {
-			t.Fatalf("provider %d: %d handshakes refused in %v, want at most %d", i, refusedInChurn[i], churn, bound)
-		}
+		t.Logf("provider %d: %d sockets opened, %d redials refused during teardown, retried", i, ss.Accepted, st.TeardownRefusals)
 		teardowns += st.TeardownRefusals
-	}
-	if extreme {
-		t.Logf("caps back to the configured size %v after the seeks stopped", recovered.Round(time.Millisecond))
 	}
 	if teardowns == 0 {
 		t.Fatal("no redial was refused during teardown; the seeks proved nothing")
@@ -415,9 +306,8 @@ func testPrefetchShareChangesUnderLoad(t *testing.T, extreme bool) {
 		t.Logf("share %d%%: max prefetch slots %v, viewer reads %d", r.percent, r.maxPrefetch, r.live)
 	}
 	// The cap moved both ways: 25% holds the first provider to 2 of 8
-	// (checked above), while 90% admits more than 50% did (4 of 8). A
-	// learned cap moves the slot counts too, so only without one.
-	if low, high := results[0].maxPrefetch[0], results[2].maxPrefetch[0]; !extreme && high <= low {
+	// (checked above), while 90% admits more than 50% did (4 of 8).
+	if low, high := results[0].maxPrefetch[0], results[2].maxPrefetch[0]; high <= low {
 		t.Fatalf("raising the share to 90%% admitted %d prefetch slots, no more than %d at 50%%", high, low)
 	}
 }

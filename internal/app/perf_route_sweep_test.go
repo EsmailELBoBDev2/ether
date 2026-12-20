@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,6 +35,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/diagnostics"
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/livetv"
+	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/perfharness"
 	"github.com/braedonsaunders/ether/internal/personalize"
 	"github.com/braedonsaunders/ether/internal/plugins"
@@ -1132,6 +1134,9 @@ func seedRouteSweepApp(ctx context.Context, a *App, viewers []perfharness.Viewer
 	if err := installPerfMatrixMediaBrowserMusic(ctx, a, viewer, factor); err != nil {
 		return err
 	}
+	if err := seedRouteSweepLocalFiles(ctx, a, dir); err != nil {
+		return fmt.Errorf("seeding the sweep's local files library: %w", err)
+	}
 	if scale.PluginItems > 0 {
 		// Serve the seeded plugin library, its collection view and its
 		// Home facet rows, as the matrix gate does.
@@ -1155,6 +1160,123 @@ func seedRouteSweepApp(ctx context.Context, a *App, viewers []perfharness.Viewer
 		return err
 	}
 	return a.registrar.RefreshOwner(ctx)
+}
+
+// Local files scale with the library: one owned movie in every 250 and every
+// episode of one show in every 64, the same share at each size.
+const (
+	routeSweepLocalMovieStride = 250
+	routeSweepLocalShowStride  = 64
+)
+
+// seedRouteSweepLocalFiles adds a Local folders library whose files the
+// scanner has already matched, through the same apply paths a scan uses.
+// One owned movie in five releases after the fixture's clock: the library
+// admits it from its file although catalogue discovery still hides it.
+// Every local read checks membership and policy for its keys
+// (catalog.matchTitleKeys), which the catalogue-only fixture never ran.
+func seedRouteSweepLocalFiles(ctx context.Context, a *App, dir string) error {
+	svc := a.localMediaService()
+	if svc == nil {
+		return fmt.Errorf("local files are unavailable")
+	}
+	lib, err := a.libraries.CreateLocalFolders(ctx, "Sweep local files", core.Presentations{})
+	if err != nil {
+		return err
+	}
+	folder := filepath.Join(dir, "sweep-local-files")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		return err
+	}
+	root, err := svc.CreateRoot(ctx, lib.ID, folder)
+	if err != nil {
+		return err
+	}
+	if err := svc.ApplyRootStatus(ctx, localmedia.RootStatus{RootID: strconv.FormatInt(root.ID, 10), Online: true, Device: "route-sweep"}); err != nil {
+		return err
+	}
+	at := perfGateNow()
+	var changes []localmedia.Change
+	var proposals []localmedia.Proposal
+	add := func(rel string, proposal localmedia.Proposal) {
+		changes = append(changes, localmedia.Change{Op: localmedia.OpAdded, Entry: localmedia.Entry{
+			RelPath: rel, Size: 1 << 30, ModTime: at.Add(-48 * time.Hour), Kind: localmedia.KindVideo,
+		}})
+		proposal.RelPath, proposal.Confidence, proposal.Source = rel, 1, "arr"
+		proposals = append(proposals, proposal)
+	}
+	rows, err := a.db.QueryContext(ctx, `SELECT key, tmdb_id, title, year FROM catalog_titles
+		WHERE type='movie' AND adult=0 AND tmdb_id%?=0 AND (key<? OR key>?) ORDER BY key`,
+		routeSweepLocalMovieStride, int64(core.MovieKey(perfharness.SweepAnchorMovie)), int64(core.MovieKey(perfharness.SweepAnchorMovie+95)))
+	if err != nil {
+		return err
+	}
+	var unreleased []int64
+	for n := 0; rows.Next(); n++ {
+		var key, tmdb int64
+		var title string
+		var year int
+		if err := rows.Scan(&key, &tmdb, &title, &year); err != nil {
+			rows.Close()
+			return err
+		}
+		if n%5 == 0 {
+			unreleased = append(unreleased, key)
+		}
+		add(fmt.Sprintf("Movies/%s (%d)/%s (%d).mkv", title, year, title, year), localmedia.Proposal{
+			Kind: "movie", Candidates: []localmedia.Candidate{{TMDB: tmdb, Title: title, Year: year, Kind: "movie"}},
+		})
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	rows, err = a.db.QueryContext(ctx, `SELECT s.tmdb_id, s.title, e.season, e.episode FROM catalog_titles s
+		JOIN catalog_titles e ON e.show_key=s.key AND e.type='episode'
+		WHERE s.type='show' AND s.tmdb_id%?=0 ORDER BY s.key, e.season, e.episode`, routeSweepLocalShowStride)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var tmdb int64
+		var title string
+		var season, episode int
+		if err := rows.Scan(&tmdb, &title, &season, &episode); err != nil {
+			rows.Close()
+			return err
+		}
+		add(fmt.Sprintf("Shows/%s/Season %02d/%s S%02dE%02d.mkv", title, season, title, season, episode), localmedia.Proposal{
+			Kind: "episode", Candidates: []localmedia.Candidate{{TMDB: tmdb, Title: title, Kind: "episode"}},
+			Season: season, Episodes: []int{episode},
+		})
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if len(unreleased) == 0 || len(proposals) == len(unreleased) {
+		return fmt.Errorf("local files fixture found %d files", len(proposals))
+	}
+	// The owned, unreleased movies: discovery hides them from catalogue
+	// browsing until they release.
+	for _, key := range unreleased {
+		if _, err := a.db.ExecContext(ctx, `UPDATE catalog_titles SET released_ts=?, primary_released_ts=? WHERE key=?`,
+			at.Add(30*24*time.Hour).Unix(), at.Add(30*24*time.Hour).Unix(), key); err != nil {
+			return err
+		}
+	}
+	if err := svc.ApplyChanges(ctx, root.ID, changes); err != nil {
+		return err
+	}
+	if err := svc.ApplyProposals(ctx, root.ID, proposals); err != nil {
+		return err
+	}
+	var matched int
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM local_files WHERE root_id=? AND match_state='matched'`, root.ID).Scan(&matched); err != nil {
+		return err
+	}
+	if matched != len(proposals) {
+		return fmt.Errorf("local files fixture matched %d of %d files", matched, len(proposals))
+	}
+	return store.DrainOnlineWork(ctx, a.db)
 }
 
 // publishRouteSweepPluginShelves publishes every viewer's shelf policy for

@@ -1033,6 +1033,9 @@ func publishPerfPluginShelfFixture(ctx context.Context, a *App, dir string, view
 			return err
 		}
 		if viewer == nil || !viewer.AllowsLibrary(lib.ID) {
+			if entry.Restricted {
+				continue // A restricted viewer's library grants are its own.
+			}
 			return fmt.Errorf("fixture viewer %d cannot open plugin library %d", entry.ID, lib.ID)
 		}
 		policy := a.pluginShelfViewerPolicy(viewer)

@@ -76,6 +76,12 @@ type requestOutcome struct {
 	failure                string
 }
 
+// Fixed verdicts for a 2xx response the step did not accept.
+const (
+	sweepColdHomeIncomplete = "cold Home did not complete"
+	sweepProtocolRejected   = "protocol rejected the request"
+)
+
 func (r Result) outcome() requestOutcome {
 	if r.Skipped != "" && r.Err == "" {
 		return requestOutcome{}
@@ -403,9 +409,9 @@ func (r *Runner) doAt(ctx context.Context, phase string, c Client, s *session, s
 		res.retryAfter = true
 	}
 	if st.ColdHome && resp.Header.Get("X-Ether-Home-Partial") == "1" {
-		res.Err = "cold Home did not complete"
+		res.Err = sweepColdHomeIncomplete
 	} else if st.Accept != nil && !st.Accept(buf) {
-		res.Err = "protocol rejected the request"
+		res.Err = sweepProtocolRejected
 	}
 	if bodyComplete {
 		res.BodySHA = fmt.Sprintf("%x", sha256.Sum256(buf))

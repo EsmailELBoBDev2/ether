@@ -365,6 +365,11 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 							// The outcome may contain arbitrary response data. Keep
 							// the shared report limited to status and error category.
 							sample.Issue = fmt.Sprintf("request failed (HTTP %d)", res.Status)
+							switch res.Err {
+							case sweepColdHomeIncomplete, sweepProtocolRejected:
+								// The harness's own fixed verdicts carry no response data.
+								sample.Issue += ": " + res.Err
+							}
 						}
 						switch {
 						case record.Unsettled:

@@ -138,6 +138,35 @@ func (m *OnlineMove) verifyTable(ctx context.Context, t *moveTable) error {
 		return m.markVerified(ctx, t, s0, count, sum)
 	}
 	var batch []string
+	// Rows SQLite deleted after S0 are missing there and expected: the
+	// journal names them. Writers keep deleting while this pass scans, so
+	// those are set aside as the journal shows them, and only rows it does
+	// not explain count toward the cap that bounds what is held here.
+	changedSince, through := map[string]bool{}, s0
+	explain := func() error {
+		var head int64
+		if err := m.src.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq),0) FROM `+moveJournal).Scan(&head); err != nil {
+			return err
+		}
+		if head > through {
+			changed, err := m.journalKeys(ctx, m.src, t.name, through, head)
+			if err != nil {
+				return err
+			}
+			for k := range changed {
+				changedSince[k] = true
+			}
+			through = head
+		}
+		kept := missing[:0]
+		for _, k := range missing {
+			if !changedSince[k] && !waiting[k] {
+				kept = append(kept, k)
+			}
+		}
+		missing = kept
+		return nil
+	}
 	check := func() error {
 		if len(batch) == 0 {
 			return nil
@@ -153,7 +182,12 @@ func (m *OnlineMove) verifyTable(ctx context.Context, t *moveTable) error {
 		}
 		batch = batch[:0]
 		if len(missing) > verifyMaxMissing {
-			return fmt.Errorf("%w: PostgreSQL holds more than %d rows SQLite does not", ErrMoveDiverged, verifyMaxMissing)
+			if err := explain(); err != nil {
+				return err
+			}
+			if len(missing) > verifyMaxMissing {
+				return fmt.Errorf("%w: PostgreSQL holds more than %d rows SQLite does not, and SQLite recorded no change to them", ErrMoveDiverged, verifyMaxMissing)
+			}
 		}
 		return nil
 	}
@@ -227,14 +261,11 @@ func (m *OnlineMove) verifyTable(ctx context.Context, t *moveTable) error {
 		}
 	}
 	if len(missing) > 0 {
-		changed, err := m.journalKeys(ctx, m.src, t.name, s0, 0)
-		if err != nil {
+		if err := explain(); err != nil {
 			return err
 		}
-		for _, k := range missing {
-			if !changed[k] && !waiting[k] {
-				return fmt.Errorf("%w: PostgreSQL holds row %s that SQLite does not", ErrMoveDiverged, k)
-			}
+		if len(missing) > 0 {
+			return fmt.Errorf("%w: PostgreSQL holds row %s that SQLite does not", ErrMoveDiverged, missing[0])
 		}
 	}
 	return m.markVerified(ctx, t, s0, count, sum)

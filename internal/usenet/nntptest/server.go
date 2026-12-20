@@ -72,7 +72,11 @@ type Options struct {
 	// LineLength for yEnc encoding (0 = 128).
 	LineLength int
 	// Addr to listen on (default "127.0.0.1:0").
-	Addr   string
+	Addr string
+	// Pipe serves in-memory connections made with Dial (or Dialer) instead
+	// of listening, so the server can run inside a testing/synctest bubble.
+	// Not with TLS.
+	Pipe   bool
 	Logger *slog.Logger
 }
 
@@ -120,6 +124,7 @@ type Stats struct {
 // Server is a fake NNTP server.
 type Server struct {
 	ln        net.Listener
+	pipeAddr  string // with Options.Pipe
 	tlsConfig *tls.Config
 	clientTLS *tls.Config
 	log       *slog.Logger
@@ -167,6 +172,13 @@ func NewServer(opts Options) (*Server, error) {
 		conns:    make(map[net.Conn]struct{}),
 		stats:    Stats{Commands: map[string]int{}, BodyRequests: map[string]int{}},
 	}
+	if opts.Pipe {
+		if opts.TLS {
+			return nil, errors.New("nntptest: Pipe does not serve TLS")
+		}
+		s.pipeAddr = fmt.Sprintf("nntptest-%d.pipe:119", pipeSeq.Add(1))
+		return s, nil
+	}
 	ln, err := net.Listen("tcp", opts.Addr)
 	if err != nil {
 		return nil, err
@@ -186,8 +198,16 @@ func NewServer(opts Options) (*Server, error) {
 	return s, nil
 }
 
+// pipeSeq names pipe servers apart.
+var pipeSeq atomic.Int64
+
 // Addr is "host:port".
-func (s *Server) Addr() string { return s.ln.Addr().String() }
+func (s *Server) Addr() string {
+	if s.ln == nil {
+		return s.pipeAddr
+	}
+	return s.ln.Addr().String()
+}
 
 // Host is the listening IP.
 func (s *Server) Host() string {
@@ -426,7 +446,9 @@ func (s *Server) Close() {
 	}
 	s.closed = true
 	close(s.stop)
-	s.ln.Close()
+	if s.ln != nil {
+		s.ln.Close()
+	}
 	for c := range s.conns {
 		c.Close()
 	}
@@ -450,39 +472,49 @@ func (s *Server) serve() {
 			}
 			continue
 		}
-		s.mu.Lock()
-		if s.closed {
-			s.mu.Unlock()
-			c.Close()
+		if !s.admit(c) {
 			return
 		}
-		s.stats.Accepted++
-		if s.opts.MaxConns > 0 && s.stats.Active >= s.opts.MaxConns {
-			s.stats.Rejected++
-			code, text := s.opts.RefuseCode, s.opts.RefuseText
-			if code == 0 {
-				code = 502
-			}
-			if text == "" {
-				text = "too many connections"
-			}
-			s.mu.Unlock()
-			s.wg.Add(1)
-			go func() {
-				defer s.wg.Done()
-				_ = c.SetDeadline(time.Now().Add(2 * time.Second))
-				_, _ = fmt.Fprintf(c, "%d %s\r\n", code, text)
-				c.Close()
-			}()
-			continue
-		}
-		s.stats.Active++
-		s.stats.MaxActive = max(s.stats.MaxActive, s.stats.Active)
-		s.conns[c] = struct{}{}
-		s.wg.Add(1)
-		s.mu.Unlock()
-		go s.handle(c)
 	}
+}
+
+// admit counts an accepted connection against MaxConns and serves it, or
+// refuses it with the configured greeting. It reports false once the server
+// is closed.
+func (s *Server) admit(c net.Conn) bool {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		c.Close()
+		return false
+	}
+	s.stats.Accepted++
+	if s.opts.MaxConns > 0 && s.stats.Active >= s.opts.MaxConns {
+		s.stats.Rejected++
+		code, text := s.opts.RefuseCode, s.opts.RefuseText
+		if code == 0 {
+			code = 502
+		}
+		if text == "" {
+			text = "too many connections"
+		}
+		s.mu.Unlock()
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+			_, _ = fmt.Fprintf(c, "%d %s\r\n", code, text)
+			c.Close()
+		}()
+		return true
+	}
+	s.stats.Active++
+	s.stats.MaxActive = max(s.stats.MaxActive, s.stats.Active)
+	s.conns[c] = struct{}{}
+	s.wg.Add(1)
+	s.mu.Unlock()
+	go s.handle(c)
+	return true
 }
 
 type session struct {

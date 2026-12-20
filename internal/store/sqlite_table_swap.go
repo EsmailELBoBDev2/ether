@@ -35,7 +35,8 @@ import (
 // 4 is done. An offline upgrade drops what an unfinished swap left and
 // applies the migration as written. The swap never edits sqlite_schema.
 
-// swapBatch is how many rows one copy or retire turn moves.
+// swapBatch is the most rows one copy or retire turn moves; ChunkRows
+// paces it.
 const swapBatch = 5000
 
 var indexSwaps = map[migrationVersion]bool{} // guarded by regMu
@@ -385,7 +386,7 @@ func (w tableSwap) copyOrSwap(ctx context.Context, db *sql.DB, m migration) erro
 		from := quoteIdent(w.table)
 		var last sql.NullString
 		err = tx.QueryRowContext(ctx, `SELECT json_array(`+strings.Join(keys, ",")+`) FROM `+from+after+
-			` ORDER BY `+strings.Join(keys, ",")+` LIMIT 1 OFFSET ?`, append(args, swapBatch-1)...).Scan(&last)
+			` ORDER BY `+strings.Join(keys, ",")+` LIMIT 1 OFFSET ?`, append(args, ChunkRows(ctx, swapBatch)-1)...).Scan(&last)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return false, err
 		}
@@ -620,11 +621,12 @@ func retireBatch(ctx context.Context, db *sql.DB, table string) error {
 			}
 			key = strings.Join(keys, ",")
 		}
-		res, err := tx.ExecContext(ctx, `DELETE FROM `+from+` WHERE (`+key+`) IN (SELECT `+key+` FROM `+from+` LIMIT ?)`, swapBatch)
+		batch := ChunkRows(ctx, swapBatch)
+		res, err := tx.ExecContext(ctx, `DELETE FROM `+from+` WHERE (`+key+`) IN (SELECT `+key+` FROM `+from+` LIMIT ?)`, batch)
 		if err != nil {
 			return false, err
 		}
-		if n, err := res.RowsAffected(); err != nil || n == swapBatch {
+		if n, err := res.RowsAffected(); err != nil || n == int64(batch) {
 			return false, err
 		}
 		var left bool

@@ -106,13 +106,18 @@ func (v *library) ListLibraryTitles(ctx context.Context, q ListQuery) (ListPageR
 	if strings.TrimSpace(q.Q) != "" {
 		return v.listLibrarySearch(ctx, q, sortBy, cur, limit)
 	}
-	if sortBy == SortLastUsed && q.Kind == "" && q.Health == nil {
+	// Until an upgrade's backfill has filled the title tables, titles are
+	// grouped from the releases themselves, as below.
+	if sortBy == SortLastUsed && q.Kind == "" && q.Health == nil && v.libraryReady(ctx, libraryCountsBackfill) {
 		return v.listRecentLibraryTitles(ctx, cur, q.Desc, limit)
 	}
-	if sortBy == SortSource {
+	if sortBy == SortSource && v.libraryReady(ctx, librarySourceBackfill) {
 		return v.listLibraryBySource(ctx, q, cur, limit)
 	}
-	order := libraryOrder(sortBy)
+	order, innerOrder := libraryOrder(sortBy), libraryOrder(sortBy)
+	if sortBy == SortSource {
+		order, innerOrder = librarySourceSort("outer_release.source"), librarySourceSort("inner_release.source")
+	}
 	where, filterArgs := libraryFilters(q)
 	dir, cmp := "ASC", ">"
 	if q.Desc {
@@ -132,8 +137,8 @@ func (v *library) ListLibraryTitles(ctx context.Context, q ListQuery) (ListPageR
 	args = append(args, limit+1)
 	query := "SELECT " + columns + ", title_group, sort_value, library_name FROM (SELECT " + columns + ", library_name, " +
 		libraryTitleKey + " AS " + groupAlias + ", " + order + " AS sort_value FROM vault_releases outer_release WHERE " +
-		where + " AND key=(SELECT key FROM vault_releases WHERE " + where + " AND " + libraryTitleKey +
-		"=" + strings.ReplaceAll(titleKeyExpression, "@", "outer_release.") + " ORDER BY " + order + " " + dir + ", key " + dir + " LIMIT 1)) grouped" +
+		where + " AND key=(SELECT key FROM vault_releases inner_release WHERE " + where + " AND " + libraryTitleKey +
+		"=" + strings.ReplaceAll(titleKeyExpression, "@", "outer_release.") + " ORDER BY " + innerOrder + " " + dir + ", key " + dir + " LIMIT 1)) grouped" +
 		" WHERE 1=1" + cursor + " ORDER BY sort_value " + groupOrder + ", title_group " + dir + " LIMIT ?"
 	return v.queryLibraryTitles(ctx, q, sortBy, limit, query, args...)
 }

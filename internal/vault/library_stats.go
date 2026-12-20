@@ -41,7 +41,6 @@ INSERT INTO vault_library_stats SELECT 1, (SELECT count(*) FROM vault_library_co
    AND ` + libraryTitleKey + `=vault_library_counts.title_key);
 `
 	}
-	rebuildCounts := insertCounts + refresh("vault_library_counts.title_key")
 	oldKey := strings.ReplaceAll(titleKeyExpression, "@", "old.")
 	newKey := strings.ReplaceAll(titleKeyExpression, "@", "new.")
 	remove := `
@@ -69,7 +68,10 @@ INSERT INTO vault_library_stats SELECT 1, (SELECT count(*) FROM vault_library_co
 	unchanged := `old.dead=new.dead AND old.len=new.len AND old.avoided=new.avoided AND old.last_used=new.last_used
  AND old.searches_avoided=new.searches_avoided AND ` + oldKey + `=` + newKey
 
-	store.Register("vault", 12, schema+rebuildCounts+rebuildStats+`
+	// The counts and the totals are filled after the server listens
+	// (library_backfill.go). Until then the totals row does not exist, so the
+	// triggers below leave it alone, and the backfill keeps its own.
+	store.Register("vault", 12, schema+libraryStatsBackfillSchema(store.SQLite)+`
 CREATE TRIGGER vault_library_stats_insert AFTER INSERT ON vault_releases
 BEGIN`+add+`END;
 CREATE TRIGGER vault_library_stats_delete AFTER DELETE ON vault_releases
@@ -91,10 +93,10 @@ BEGIN
 END;
 $$;
 `
-	store.RegisterDialect("vault", 12, store.Postgres, schema+rebuildCounts+rebuildStats+postgresFunction+`
+	store.RegisterDialect("vault", 12, store.Postgres, schema+postgresFunction+`
 CREATE TRIGGER vault_library_stats_change AFTER INSERT OR UPDATE OR DELETE ON vault_releases
  FOR EACH ROW EXECUTE FUNCTION vault_update_library_stats();
-`)
+`+libraryStatsBackfillSchema(store.Postgres))
 	// PostgreSQL runs row triggers after the whole statement, so a title whose
 	// releases all leave it at once has none left while its count is still
 	// falling. Replace the function on servers that already ran vault/12.

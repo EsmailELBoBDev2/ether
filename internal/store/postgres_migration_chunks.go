@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 )
 
@@ -90,7 +91,9 @@ func runPostgresMigrationChunk(ctx context.Context, conn *sql.Conn, m migration)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
-	next, done, err := m.pgChunk(ctx, tx, cursor)
+	pace := postgresChunkPace(m)
+	started := time.Now()
+	next, done, err := m.pgChunk(withChunkPace(ctx, pace), tx, cursor)
 	if err != nil {
 		return false, err
 	}
@@ -103,5 +106,16 @@ func runPostgresMigrationChunk(ctx context.Context, conn *sql.Conn, m migration)
 			return false, err
 		}
 	}
-	return done, tx.Commit()
+	err = tx.Commit()
+	pace.observe(time.Since(started))
+	return done, err
+}
+
+// postgresChunkPaces paces each PostgreSQL backfill for as long as the
+// process runs (ChunkRows).
+var postgresChunkPaces sync.Map // migrationVersion -> *chunkPace
+
+func postgresChunkPace(m migration) *chunkPace {
+	pace, _ := postgresChunkPaces.LoadOrStore(migrationVersion{m.component, m.version}, &chunkPace{})
+	return pace.(*chunkPace)
 }

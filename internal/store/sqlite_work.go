@@ -2,8 +2,8 @@ package store
 
 import (
 	"context"
-	"database/sql/driver"
 	"database/sql"
+	"database/sql/driver"
 	"sync"
 	"sync/atomic"
 
@@ -32,7 +32,7 @@ type sqliteWork struct {
 	// step names what the open is doing now (a migration, "statistics"),
 	// and steps sums the statements of each.
 	step  string
-	steps map[string]SQLiteStatementWork
+	steps map[string]map[string]SQLiteStatementWork
 }
 
 // sqliteWorkOpen is the step of work done outside any named step.
@@ -49,7 +49,7 @@ func AccountSQLiteWork(path string) (stop func()) {
 	if gate == nil {
 		return func() {}
 	}
-	gate.work.Store(&sqliteWork{statements: map[string]SQLiteStatementWork{}, steps: map[string]SQLiteStatementWork{}, step: sqliteWorkOpen})
+	gate.work.Store(&sqliteWork{statements: map[string]SQLiteStatementWork{}, steps: map[string]map[string]SQLiteStatementWork{}, step: sqliteWorkOpen})
 	sqliteWorkAccounts.Add(1)
 	var once sync.Once
 	return func() { once.Do(func() { sqliteWorkAccounts.Add(-1) }) }
@@ -155,11 +155,11 @@ func (c *sqliteConn) loadSchema() {
 	})
 }
 
-// SQLiteStepWork returns what each step of opening the database file at
-// path has cost since AccountSQLiteWork: each migration by its name
-// (component/version), "statistics" for planner statistics, and "open" for
-// everything else.
-func SQLiteStepWork(path string) map[string]SQLiteStatementWork {
+// SQLiteStepWork returns what each statement has cost on the database file
+// at path since AccountSQLiteWork, by the step of opening it that ran it:
+// each migration by its name (component/version), "statistics" for planner
+// statistics, and "open" for everything else.
+func SQLiteStepWork(path string) map[string]map[string]SQLiteStatementWork {
 	gate := gateFor(sqliteFileURI(path))
 	if gate == nil {
 		return nil
@@ -170,9 +170,12 @@ func SQLiteStepWork(path string) map[string]SQLiteStatementWork {
 	}
 	work.mu.Lock()
 	defer work.mu.Unlock()
-	out := make(map[string]SQLiteStatementWork, len(work.steps))
-	for step, cost := range work.steps {
-		out[step] = cost
+	out := make(map[string]map[string]SQLiteStatementWork, len(work.steps))
+	for step, statements := range work.steps {
+		out[step] = make(map[string]SQLiteStatementWork, len(statements))
+		for query, cost := range statements {
+			out[step][query] = cost
+		}
 	}
 	return out
 }
@@ -237,14 +240,18 @@ func (c *sqliteConn) accountWork(query string) {
 	pages += c.carried
 	c.carried = 0
 	work.mu.Lock()
-	pages := int64(hit) + int64(miss)
 	cost := work.statements[query]
 	cost.Runs++
 	cost.Pages += pages
 	work.statements[query] = cost
 	step := work.steps[work.step]
-	step.Runs++
-	step.Pages += pages
-	work.steps[work.step] = step
+	if step == nil {
+		step = map[string]SQLiteStatementWork{}
+		work.steps[work.step] = step
+	}
+	cost = step[query]
+	cost.Runs++
+	cost.Pages += pages
+	step[query] = cost
 	work.mu.Unlock()
 }

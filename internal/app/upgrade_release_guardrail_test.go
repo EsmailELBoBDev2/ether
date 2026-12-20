@@ -1,0 +1,437 @@
+package app
+
+import (
+	"compress/gzip"
+	"context"
+	"database/sql"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+// The upgrade guardrail, from the releases users run.
+//
+// TestUpgradeWorkBeforeListeningIsConstant starts from beta 7. A server
+// still on v0.4.1 or v0.4.0 upgrades through every migration since, and the
+// owner's production copy (v0.4.1, 686,804 titles) answered 503 for 112
+// seconds while migrations that beta 7 had already applied ran before the
+// server listened. These tests start from the database each release's own
+// code created (testdata/release-sqlite, written by generate.sh from the
+// release's tag), fill every table it has at one size and at ten times that
+// size, open it as a server does and require every step before listening —
+// each migration, its statistics, and the rest of the open — to do the same
+// work at both sizes: the same statements, the same number of runs, and
+// pages that do not follow the size of the library.
+
+// guardReleases are the releases users upgrade from.
+var guardReleases = []string{"v0.4.1", "v0.4.0"}
+
+// Rows one unit of library gives a table. A library table gets more: what
+// a chunk of a backfill reads at once is smaller than it at every size.
+const (
+	guardTableRows   = 300
+	guardLibraryRows = 1500
+)
+
+// guardLibraryTables grow with the library and hold most of its rows on a
+// real server.
+var guardLibraryTables = regexp.MustCompile(`^(catalog_titles|catalog_credits|catalog_people|catalog_genres|catalog_keywords|catalog_studios|catalog_countries|catalog_collections?|catalog_networks?|vault_releases|vault_aliases|vault_members|vault_files|resolver_history|availability_.*|network_index_.*|plugin_items|plugin_item_fields|state_.*|debrid_.*|emby_.*|plex_.*)$`)
+
+func TestUpgradeFromReleaseWorkBeforeListeningIsConstant(t *testing.T) {
+	for _, release := range guardReleases {
+		t.Run(release, func(t *testing.T) {
+			t.Parallel()
+			small := releaseWorkBeforeListening(t, release, 1)
+			large := releaseWorkBeforeListening(t, release, 10)
+			grown := stepWorkGrowth(small, large)
+			var smallPages, largePages int64
+			for _, statements := range small {
+				smallPages += totalPages(statements)
+			}
+			for _, statements := range large {
+				largePages += totalPages(statements)
+			}
+			t.Logf("before listening: %d pages in %d steps on the small library, %d pages in %d steps on one ten times its size",
+				smallPages, len(small), largePages, len(large))
+			if len(grown) != 0 {
+				t.Fatalf("upgrading a %s database did more work before the server listens on a larger library. Before the server listens an "+
+					"upgrade may change the schema and nothing else; move this work to chunks that run afterwards (store/online_upgrade.go):\n%s",
+					release, strings.Join(grown, "\n"))
+			}
+		})
+	}
+}
+
+// releaseWorkBeforeListening upgrades the release's database, holding scale
+// units of library, as a server does, and returns what each step of the
+// open cost, statement by statement.
+func releaseWorkBeforeListening(t *testing.T, release string, scale int) map[string]map[string]store.SQLiteStatementWork {
+	t.Helper()
+	dir := releaseLibrary(t, release, scale)
+	path := filepath.Join(dir, "ether.db")
+	stop := store.AccountSQLiteWork(path)
+	defer stop()
+	db := openAsServer(t, dir)
+	defer db.Close()
+	steps := store.SQLiteStepWork(path)
+	if len(steps) == 0 {
+		t.Fatalf("size %d: no work was counted while the database opened", scale)
+	}
+	shaped := make(map[string]map[string]store.SQLiteStatementWork, len(steps))
+	for step, statements := range steps {
+		shaped[step] = statementShapes(statements)
+	}
+	if err := store.FinishUpgradeSnapshot(context.Background(), db); err != nil {
+		t.Fatal(err)
+	}
+	return shaped
+}
+
+// stepWorkGrowth lists the steps whose work followed the size of the
+// library, the largest growth first, each with the statements that grew.
+func stepWorkGrowth(small, large map[string]map[string]store.SQLiteStatementWork) []string {
+	type grownStep struct {
+		name         string
+		small, large store.SQLiteStatementWork
+		statements   []string
+	}
+	sum := func(statements map[string]store.SQLiteStatementWork) store.SQLiteStatementWork {
+		var total store.SQLiteStatementWork
+		for _, cost := range statements {
+			total.Runs += cost.Runs
+			total.Pages += cost.Pages
+		}
+		return total
+	}
+	var grown []grownStep
+	for name, statements := range large {
+		before := small[name]
+		g := grownStep{name: name, small: sum(before), large: sum(statements)}
+		if !workFollowsSize(g.small, g.large) {
+			continue
+		}
+		g.statements = upgradeWorkGrowth(before, statements)
+		if len(g.statements) > 4 {
+			g.statements = append(g.statements[:4], fmt.Sprintf("... and %d more", len(g.statements)-4))
+		}
+		grown = append(grown, g)
+	}
+	sort.Slice(grown, func(i, j int) bool {
+		a, b := grown[i].large.Pages-grown[i].small.Pages, grown[j].large.Pages-grown[j].small.Pages
+		if a != b {
+			return a > b
+		}
+		return grown[i].name < grown[j].name
+	})
+	out := make([]string, 0, len(grown))
+	for _, g := range grown {
+		out = append(out, fmt.Sprintf("%s: pages %d -> %d, runs %d -> %d\n\t%s", g.name, g.small.Pages, g.large.Pages,
+			g.small.Runs, g.large.Runs, strings.Join(g.statements, "\n\t")))
+	}
+	return out
+}
+
+// releaseLibrary creates the database the release's own code created, with
+// scale units of library in every table, and returns a data directory with
+// nothing else in it.
+func releaseLibrary(t *testing.T, release string, scale int) string {
+	t.Helper()
+	built := releaseDatabase(t, release)
+	path := filepath.Join(built, "ether.db")
+	seedEveryTable(t, path, scale)
+	if keep := os.Getenv("ETHER_GUARD_KEEP"); keep != "" {
+		// For a look at the fixture: ETHER_GUARD_KEEP=<dir>.
+		image, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(keep, fmt.Sprintf("%s-%dx.db", release, scale)), image, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return copyDatabase(t, built)
+}
+
+// releaseDatabase writes the release's new database into a directory of its
+// own.
+func releaseDatabase(t *testing.T, release string) string {
+	t.Helper()
+	f, err := os.Open(filepath.Join("testdata", "release-sqlite", release+".db.gz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	unzip, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	image, err := io.ReadAll(unzip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ether.db"), image, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// guardColumn is a column the seed writes.
+type guardColumn struct {
+	name     string
+	affinity byte // 'i' integer, 'r' real, 't' text, 'b' blob
+	key      bool // in the primary key or a unique index
+	fallback bool // has a default the seed can leave to the table
+}
+
+// seedEveryTable writes rows into every table of the database at path:
+// rowsFor(table) times scale of them, the same first rows at every scale.
+// Values are a function of the row's number, so tables join on it: the
+// fifth row of every table names 5 in each of its numbers and keys. A
+// column with a default keeps it, unless it is part of a key. The triggers
+// of the release run, as they do when a server writes. Planner statistics
+// are taken at the end, as a server keeps them.
+func seedEveryTable(t *testing.T, path string, scale int) {
+	t.Helper()
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(0)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	tables := guardStrings(t, db, `SELECT name FROM sqlite_schema WHERE type='table' AND sql NOT LIKE 'CREATE VIRTUAL%'
+		AND name NOT LIKE 'sqlite\_%' ESCAPE '\' AND name NOT IN ('schema_migrations','schema_migration_progress') ORDER BY name`)
+	virtual := guardStrings(t, db, `SELECT name FROM sqlite_schema WHERE type='table' AND sql LIKE 'CREATE VIRTUAL%'`)
+	shadow := func(table string) bool {
+		for _, v := range virtual {
+			if strings.HasPrefix(table, v+"_") {
+				return true
+			}
+		}
+		return false
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var empty []string
+	for _, table := range tables {
+		if shadow(table) {
+			continue
+		}
+		columns := guardColumns(t, tx, table)
+		if len(columns) == 0 {
+			continue
+		}
+		rows := guardTableRows
+		if guardLibraryTables.MatchString(table) {
+			rows = guardLibraryRows
+		}
+		if guardSeedTable(t, tx, table, columns, rows*scale) == 0 {
+			empty = append(empty, table)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	if scale == 1 && testing.Verbose() && len(empty) != 0 {
+		t.Logf("the seed could not write %d tables: %s", len(empty), strings.Join(empty, ", "))
+	}
+	if _, err := db.ExecContext(ctx, `PRAGMA analysis_limit=0; ANALYZE; PRAGMA wal_checkpoint(TRUNCATE);`); err != nil {
+		t.Fatalf("analyse: %v", err)
+	}
+}
+
+func guardColumns(t *testing.T, tx *sql.Tx, table string) []guardColumn {
+	t.Helper()
+	rows, err := tx.Query(`SELECT name, UPPER(type), "notnull", dflt_value IS NOT NULL, pk, hidden FROM pragma_table_xinfo(?)`, table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var columns []guardColumn
+	for rows.Next() {
+		var name, kind string
+		var notNull, hasDefault bool
+		var pk, hidden int
+		if err := rows.Scan(&name, &kind, &notNull, &hasDefault, &pk, &hidden); err != nil {
+			t.Fatal(err)
+		}
+		if hidden != 0 {
+			continue // generated
+		}
+		c := guardColumn{name: name, key: pk > 0, fallback: hasDefault}
+		switch {
+		case strings.Contains(kind, "INT"), strings.Contains(kind, "BOOL"):
+			c.affinity = 'i'
+		case strings.Contains(kind, "CHAR"), strings.Contains(kind, "TEXT"), strings.Contains(kind, "CLOB"):
+			c.affinity = 't'
+		case strings.Contains(kind, "BLOB"):
+			c.affinity = 'b'
+		case strings.Contains(kind, "REAL"), strings.Contains(kind, "FLOA"), strings.Contains(kind, "DOUB"):
+			c.affinity = 'r'
+		case kind == "":
+			c.affinity = 't'
+		default:
+			c.affinity = 'i'
+		}
+		columns = append(columns, c)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	unique := guardStrings(t, tx, `SELECT DISTINCT c.name FROM pragma_index_list(?) i, pragma_index_info(i.name) c WHERE i."unique"=1 AND c.name IS NOT NULL`, table)
+	for i := range columns {
+		if slices.Contains(unique, columns[i].name) {
+			columns[i].key = true
+		}
+	}
+	return columns
+}
+
+// guardJSONColumn names a text column that holds a document.
+var guardJSONColumn = regexp.MustCompile(`(?i)(json|^data$|fields|payload|spec|^meta|attrs|settings|^config|^raw|^extra|^body|_doc$|document|^info$|details|snapshot|^rules$|^tabs$|hints)`)
+
+// guardRatingKey is the rating key of row i: a movie, a show, a season and
+// an episode in turn, so every table that names titles names the same ones
+// in the same rows, and a key's kind is what the catalogue would hold.
+const guardRatingKey = `(CASE i%4 WHEN 0 THEN 1000000000000000+i WHEN 1 THEN 2000000000000000+i
+	WHEN 2 THEN 3000000000000000+i*10000+1 ELSE 4000000000000000+i*10000000+10001 END)`
+
+// guardKeyColumn names an integer column that holds a rating key.
+var guardKeyColumn = regexp.MustCompile(`^(key|rating_key|item_key|title_key|parent_key|canonical_key|catalog_key|library_catalog_key|member_key)$`)
+
+// guardOverrides are values a migration reads that the generic seed would
+// not give it: the kinds of titles and releases, the evidence a backfill
+// joins on.
+var guardOverrides = map[string]map[string]string{
+	"catalog_titles": {
+		"type":     `(CASE i%4 WHEN 0 THEN 'movie' WHEN 1 THEN 'show' WHEN 2 THEN 'season' ELSE 'episode' END)`,
+		"show_key": `(CASE WHEN i%4=0 THEN 0 ELSE 2000000000000000+i END)`,
+		"adult":    "0",
+	},
+	"vault_releases": {
+		"kind": `(CASE i%2 WHEN 0 THEN 'usenet' ELSE 'torrent' END)`,
+	},
+	"resolver_history": {
+		"release_id": "printf('k%07d',i)",
+	},
+	"state_history": {"completed": "1"},
+	"state_watch":   {"view_count": "1"},
+}
+
+// guardSeedTable writes rows rows into table and reports how many it kept.
+// A row the table refuses (a check) is left out; when a trigger refuses the
+// statement, it is tried again with plainer values, then left out.
+func guardSeedTable(t *testing.T, tx *sql.Tx, table string, columns []guardColumn, rows int) int {
+	t.Helper()
+	ctx := context.Background()
+	for _, plain := range []bool{false, true} {
+		var names, values []string
+		for _, c := range columns {
+			override, overridden := guardOverrides[table][c.name]
+			if c.fallback && !c.key && !overridden {
+				continue
+			}
+			names = append(names, `"`+c.name+`"`)
+			switch {
+			case overridden:
+				values = append(values, override)
+			case c.affinity == 'i' && guardKeyColumn.MatchString(c.name):
+				values = append(values, guardRatingKey)
+			default:
+				values = append(values, guardSeedValue(c, plain))
+			}
+		}
+		query := `INSERT OR IGNORE INTO "` + table + `"(` + strings.Join(names, ",") + `)
+			WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?) SELECT ` + strings.Join(values, ",") + ` FROM n`
+		if len(names) == 0 {
+			// Every column has a default: one row of defaults.
+			query = `INSERT OR IGNORE INTO "` + table + `" DEFAULT VALUES`
+		}
+		if _, err := tx.ExecContext(ctx, `SAVEPOINT seed`); err != nil {
+			t.Fatal(err)
+		}
+		var written int64
+		result, err := tx.ExecContext(ctx, query, rows)
+		if err == nil {
+			written, err = result.RowsAffected()
+		}
+		if err == nil && written > 0 {
+			if _, err := tx.ExecContext(ctx, `RELEASE seed`); err != nil {
+				t.Fatal(err)
+			}
+			return int(written)
+		}
+		if _, err := tx.ExecContext(ctx, `ROLLBACK TO seed; RELEASE seed`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return 0
+}
+
+// guardSeedValue is the SQL for column c's value in row i. Plain values are
+// what a check most often allows: small numbers and empty text.
+func guardSeedValue(c guardColumn, plain bool) string {
+	switch c.affinity {
+	case 'i':
+		if plain && !c.key {
+			return "i%2"
+		}
+		return "i"
+	case 'r':
+		return "i*1.0"
+	case 'b':
+		return "CAST(printf('b%07d',i) AS BLOB)"
+	}
+	if !c.key && guardJSONColumn.MatchString(c.name) {
+		return "'{}'"
+	}
+	if plain && !c.key {
+		return "''"
+	}
+	return "printf('k%07d',i)"
+}
+
+type guardQuerier interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+}
+
+func guardStrings(t *testing.T, db guardQuerier, query string, args ...any) []string {
+	t.Helper()
+	rows, err := db.Query(query, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, s)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestGuardFixtureKeep(t *testing.T) {
+	if os.Getenv("ETHER_GUARD_KEEP") == "" {
+		t.Skip("ETHER_GUARD_KEEP is not set")
+	}
+	releaseLibrary(t, "v0.4.1", 1)
+	releaseLibrary(t, "v0.4.1", 10)
+}

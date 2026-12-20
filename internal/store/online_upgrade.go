@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"weak"
 )
 
@@ -102,6 +103,8 @@ type onlineStep struct {
 	swap    string
 	chunks  int
 	maxRows int64
+	// pace sets how many rows each chunk or swap turn takes (ChunkRows).
+	pace chunkPace
 	// ran is the statement of an index-only migration that the last turn
 	// ran. The schema must show it done by the next turn.
 	ran string
@@ -855,7 +858,9 @@ func (p *onlineUpgrade) chunk(ctx context.Context, tx *sql.Tx, s *onlineStep) (p
 	if _, err := tx.ExecContext(ctx, `SAVEPOINT online_chunk`); err != nil {
 		return false, err
 	}
-	_, err = migrateSQLiteChunkTx(context.WithValue(ctx, onlineIndexKey{}, true), tx, s.m, true)
+	started := time.Now()
+	_, err = migrateSQLiteChunkTx(withChunkPace(context.WithValue(ctx, onlineIndexKey{}, true), &s.pace), tx, s.m, true)
+	s.pace.observe(time.Since(started))
 	var want *indexWanted
 	if errors.As(err, &want) {
 		if _, err := tx.ExecContext(ctx, `ROLLBACK TO online_chunk`); err != nil {
@@ -992,7 +997,9 @@ func (p *onlineUpgrade) indexTurn(ctx context.Context, db *sql.DB, s *onlineStep
 	// (sqlite_table_swap.go). Its turns come first; once it is swapped and
 	// the old table is gone, the schema shows every statement done.
 	if table := swapTarget(s.m, s.ops); table != "" {
-		handled, err := p.swapTurn(ctx, db, s, table)
+		started := time.Now()
+		handled, err := p.swapTurn(withChunkPace(ctx, &s.pace), db, s, table)
+		s.pace.observe(time.Since(started))
 		p.mu.Lock()
 		if handled {
 			s.swap = table
@@ -1193,6 +1200,9 @@ type OnlineBackfill struct {
 	Chunks   int
 	MaxRows  int64
 	Finished bool
+	// MaxHold is the longest one chunk took, for a report: it depends on
+	// the machine, so no test holds a backfill to it.
+	MaxHold time.Duration
 }
 
 // OnlineBackfills lists the backfills of db's online upgrade in plan order.
@@ -1206,7 +1216,7 @@ func OnlineBackfills(ctx context.Context, db *sql.DB) []OnlineBackfill {
 	var out []OnlineBackfill
 	for _, s := range p.steps {
 		if s.kind == onlineBackfill {
-			out = append(out, OnlineBackfill{Migration: migrationName(s.m), Chunks: s.chunks, MaxRows: s.maxRows, Finished: s.finished})
+			out = append(out, OnlineBackfill{Migration: migrationName(s.m), Chunks: s.chunks, MaxRows: s.maxRows, Finished: s.finished, MaxHold: s.pace.held()})
 		}
 	}
 	return out

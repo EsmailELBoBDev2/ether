@@ -1924,6 +1924,15 @@ func (v *library) Purge(ctx context.Context, k Key) error {
 }
 func (v *library) Stats(ctx context.Context) (Stats, error) {
 	s := Stats{CapBytes: v.capBytes()}
+	if !v.libraryReady(ctx, libraryCountsBackfill) {
+		// The totals are still being counted after an upgrade: count the
+		// releases, as v0.4.1 did.
+		e := v.DB.QueryRowContext(ctx, `SELECT count(CASE WHEN dead=0 THEN 1 END),COALESCE(sum(CASE WHEN dead=0 THEN len ELSE 0 END),0),
+			COALESCE(sum(avoided),0),COALESCE(sum(searches_avoided),0),count(DISTINCT CASE WHEN dead=0 THEN `+libraryTitleKey+` END)
+			FROM vault_releases WHERE NOT (`+pluginNZBKeyFilter+`)`).
+			Scan(&s.Releases, &s.Bytes, &s.GrabsAvoided, &s.SearchesAvoided, &s.Titles)
+		return s, e
+	}
 	// The overview tracks the main vault quota. A title shared with an
 	// indexer record still belongs in these totals.
 	e := v.DB.QueryRowContext(ctx, `WITH plugin_groups AS (

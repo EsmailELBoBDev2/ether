@@ -660,6 +660,13 @@ func (s *Service) awaitBroadcastStart(ctx context.Context, ss *session, lease *b
 		return core.ErrNotAvailable
 	}
 	end := latest.Start.Add(latest.Duration)
+	ss.mu.Lock()
+	user := ss.user
+	ss.mu.Unlock()
+	ctx, err = s.readBroadcastPolicy(ctx, ss, &user, !lease.reusedRendition)
+	if err != nil {
+		return err
+	}
 	segments, err := s.broadcastPlaylistWindow(ctx, ss, index, s.broadcastWindowStart(lease, end), end)
 	if err != nil {
 		return err

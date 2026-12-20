@@ -413,6 +413,30 @@ func HoldBackgroundWriters(ctx context.Context, db *sql.DB) (release func()) {
 	return g.holdBackground()
 }
 
+// BackgroundSection readies a bounded run of background writes made while
+// holding a lock that client work also takes (pluginitems' per-kind
+// mutex). Call it before taking the lock: it waits, holding nothing, while
+// background writers are held, and returns a context whose writes pass a
+// hold that begins later. A held writer parked inside such a lock would
+// park every client waiting on the lock until the hold ends; a section is
+// one bounded unit, so a hold that begins during it still drains what it
+// holds once the section ends. A context not marked
+// WithSQLiteBackgroundWriter, or a database without a write gate, comes
+// back unchanged.
+func BackgroundSection(ctx context.Context, db *sql.DB) (context.Context, error) {
+	if !SQLiteBackgroundWriter(ctx) || ctx.Value(backgroundHoldExemptKey{}) != nil {
+		return ctx, nil
+	}
+	g := gateOfDB(ctx, db)
+	if g == nil {
+		return ctx, nil
+	}
+	if err := g.waitBackgroundHold(ctx); err != nil {
+		return ctx, err
+	}
+	return passBackgroundHold(ctx), nil
+}
+
 // BackgroundHoldWaits counts the background writers of db that waited for
 // a hold (HoldBackgroundWriters) so far.
 func BackgroundHoldWaits(ctx context.Context, db *sql.DB) int64 {

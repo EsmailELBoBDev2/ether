@@ -885,10 +885,16 @@ func (s *Service) runPinWorker() {
 			// PG followers share the writable database with the leader.
 			// Avoid a persistent cache there: another node can recreate a ref.
 			ctx, cancel := context.WithTimeout(s.bgCtx, 5*time.Second)
-			mu := s.kindLock(ref.Plugin(), ref.Kind())
-			mu.Lock()
+			ctx, unlock, err := s.lockKind(ctx, ref.Plugin(), ref.Kind())
+			if err != nil {
+				cancel()
+				s.pinMu.Lock()
+				delete(s.pinPending, ref)
+				s.pinMu.Unlock()
+				continue
+			}
 			var pinned int
-			err := s.db.QueryRowContext(ctx,
+			err = s.db.QueryRowContext(ctx,
 				`UPDATE plugin_items SET pinned = 1 WHERE item_ref = ? AND pinned = 0 RETURNING pinned`,
 				string(ref)).Scan(&pinned)
 			if store.DialectOf(s.db) == store.SQLite {
@@ -904,7 +910,7 @@ func (s *Service) runPinWorker() {
 			s.pinMu.Lock()
 			delete(s.pinPending, ref)
 			s.pinMu.Unlock()
-			mu.Unlock()
+			unlock()
 		}
 	}
 }
@@ -978,6 +984,20 @@ func (s *Service) KindBackends() plugins.KindBackends {
 		KindItemsByID:   s.KindItemsByID,
 		KindItemCount:   s.PluginItemCount,
 	}
+}
+
+// lockKind takes the kind's mutex for ctx's work and returns the context
+// to run it with. Background work first waits out a hold on background
+// writers (store.BackgroundSection), so a hold never parks it while it
+// holds the mutex that client work (a pin, a facet expansion) waits on.
+func (s *Service) lockKind(ctx context.Context, pluginID, kindKey string) (context.Context, func(), error) {
+	ctx, err := store.BackgroundSection(ctx, s.db)
+	if err != nil {
+		return ctx, nil, err
+	}
+	mu := s.kindLock(pluginID, kindKey)
+	mu.Lock()
+	return ctx, mu.Unlock, nil
 }
 
 func (s *Service) kindLock(pluginID, kindKey string) *sync.Mutex {

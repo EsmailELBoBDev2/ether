@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -85,6 +86,7 @@ type releaseSetState struct {
 	// loading names the sets a background read is filling (fillReleaseSets).
 	loading map[core.RatingKey]bool
 	filling bool
+	reads   lifecycle.Activity
 }
 
 var releaseSetRevisions atomic.Uint64
@@ -235,7 +237,10 @@ func (s *Service) ReleaseSetPublished(t *core.Title) bool {
 		s.relSets.loading[t.Key] = true
 	}
 	start := !s.relSets.filling
-	s.relSets.filling = true
+	if start {
+		s.relSets.filling = true
+		s.relSets.reads.Add()
+	}
 	s.relSets.mu.Unlock()
 	if start {
 		s.bgMu.Lock()
@@ -248,6 +253,7 @@ func (s *Service) ReleaseSetPublished(t *core.Title) bool {
 			s.relSets.mu.Lock()
 			s.relSets.loading, s.relSets.filling = nil, false
 			s.relSets.mu.Unlock()
+			s.relSets.reads.Done()
 		} else {
 			go s.fillReleaseSets()
 		}
@@ -255,10 +261,17 @@ func (s *Service) ReleaseSetPublished(t *core.Title) bool {
 	return false
 }
 
+// ReleaseSetReadsIdle signals when the outstanding list-card reads finish.
+// A caller rendering a list never waits for these reads.
+func (s *Service) ReleaseSetReadsIdle() <-chan struct{} {
+	return s.relSets.reads.Idle()
+}
+
 // fillReleaseSets reads the sets ReleaseSetPublished found missing, a
 // batch of titles per statement, until none is waiting.
 func (s *Service) fillReleaseSets() {
 	defer s.bgWG.Done()
+	defer s.relSets.reads.Done()
 	for {
 		s.relSets.mu.Lock()
 		keys := make([]core.RatingKey, 0, min(len(s.relSets.loading), releaseSetFillBatch))

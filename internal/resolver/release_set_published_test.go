@@ -23,14 +23,36 @@ func TestReleaseSetPublishedReadsMissingSetsBehind(t *testing.T) {
 	}
 	svc := New(&fakeIndexer{}, fakeHealth{}, db, testCfg(), Options{})
 	defer svc.Close()
+	// Hold the only connection so both list cards have a pending read.
+	db.SetMaxOpenConns(1)
+	conn, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
 	for _, key := range []core.RatingKey{stored, empty} {
 		if svc.ReleaseSetPublished(&core.Title{Key: key}) {
 			t.Fatalf("set %v reported published before it was read", key)
 		}
 	}
+	idle := svc.ReleaseSetReadsIdle()
+	if idle == nil {
+		t.Fatal("pending release set reads reported idle")
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-idle:
+	case <-time.After(10 * time.Second):
+		t.Fatal("release set reads did not drain")
+	}
+	if svc.ReleaseSetReadsIdle() != nil {
+		t.Fatal("completed release set reads still active")
+	}
 	for _, key := range []core.RatingKey{stored, empty} {
-		for !svc.ReleaseSetPublished(&core.Title{Key: key}) {
-			time.Sleep(time.Millisecond)
+		if !svc.ReleaseSetPublished(&core.Title{Key: key}) {
+			t.Fatalf("set %v missing after reads drained", key)
 		}
 	}
 	members, _, known := svc.releaseSetFor(context.Background(), stored)

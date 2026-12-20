@@ -567,6 +567,10 @@ func (a *claimAttempt) cleanupDueLocked() int64 {
 	return a.ackedAt.Add(claimCleanupWindow).UnixMilli()
 }
 
+// Only an explicit rejection of the add rules out sharing. Older refused
+// claims and unresolved duplicates carry no such evidence.
+const claimNoAdd = `{"answer":"rejected"}`
+
 // fail completes the row from a failed add request: refused when the
 // provider answered, unclear when no answer arrived.
 func (a *claimAttempt) fail(err error) {
@@ -580,12 +584,16 @@ func (a *claimAttempt) fail(err error) {
 	}
 	a.answered = true
 	a.state = claimRefused
+	evidence := ""
 	if errors.Is(err, ErrTransport) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		a.state = claimUnclear
+	} else if (a.status/100 == 2 || a.status/100 == 4 && a.status != 408 && a.status != 429) &&
+		!errors.Is(err, errDuplicateTorrent) && (keepRefused(err) || errors.Is(err, core.ErrReleaseRejected)) {
+		evidence = claimNoAdd
 	}
 	state := a.state
 	a.mu.Unlock()
-	a.write("fail", `UPDATE debrid_claims SET state=?, revision=revision+1 WHERE claim_id=?`, nil, state, a.id)
+	a.write("fail", `UPDATE debrid_claims SET state=?, evidence=?, revision=revision+1 WHERE claim_id=?`, nil, state, evidence, a.id)
 }
 
 // notAdded completes the row from an answer that says the call added
@@ -681,9 +689,8 @@ func todayWord(veto string, removed bool) string {
 // are known, and the caller treats it as done; Keep work may wait
 // keepClaimWait first. In a cluster, and with Keep's protection installed,
 // the delete is recorded and checked again after its record committed:
-// off the caller (deferred), or, for a caller that yields to Play, on its
-// own goroutine, waiting for the claim's writes as long as the caller
-// does.
+// off the caller for Play and work it can join. Other callers yielding
+// to Play may record the decision themselves and wait for claim writes.
 func removeProviderItem(ctx context.Context, att *claimAttempt, reason claimReason, id string, enabled bool, mayRemove func(context.Context, string) bool, remove func(context.Context, string) error) (removalSnapshot, error) {
 	snap := snapshotRemoval(ctx, att, reason, id)
 	switch {

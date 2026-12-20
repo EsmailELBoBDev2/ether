@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/lane"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -415,7 +416,7 @@ func (a *claimAttempt) markRemoving(ctx context.Context) bool {
 // protection installed: another node's claims are not in memory and
 // Keep's records are never read on a Play's path, so the delete is
 // deferred, recorded and checked again off the caller. With the
-// protection installed a caller that yields to Play (recordsHere) records
+// protection installed a non-joinable caller yielding to Play records
 // and decides it on its own goroutine instead, through the same steps: it
 // may wait, and a deferred delete at its priority would be refused while
 // the account is busy.
@@ -428,9 +429,9 @@ func (a *claimAttempt) mustRecord() bool {
 	return !a.deferred && !a.inline
 }
 
-// recordsHere chooses, once, a decision recorded on its caller's goroutine:
-// Keep's protection is installed and the caller yields to Play. The choice
-// is final: such a decision is never deferred.
+// recordsHere decides whether to record the removal on the caller.
+// A Play can join a preparation even after cleanup starts, so both
+// must leave the protection check to deferred cleanup.
 func (a *claimAttempt) recordsHere(ctx context.Context) bool {
 	if a == nil {
 		return false
@@ -438,7 +439,8 @@ func (a *claimAttempt) recordsHere(ctx context.Context) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !a.inline && !a.deferred && a.scope.svc.keepProtection() != nil && yieldsToPlay(ctx) {
-		a.inline = true
+		l := laneOf(ctx).Lane
+		a.inline = l != lane.Play && l != lane.Prepare
 	}
 	return a.inline
 }
@@ -463,7 +465,24 @@ func (a *claimAttempt) recheck(ctx context.Context, id string, mayRemove func(co
 	if !recorded {
 		return true
 	}
-	return !a.othersCommitted(ctx, id) && !a.adoptionRecorded(ctx, id) && (mayRemove == nil || mayRemove(ctx, id)) && !a.keepProtects(ctx, id)
+	// Retry only an unreadable protection answer, before any delete
+	// leaves. Recheck the other conditions under the same intent.
+	for _, delay := range [...]time.Duration{0, 25 * time.Millisecond, 50 * time.Millisecond} {
+		if delay > 0 && sleep(ctx, delay) != nil {
+			return false
+		}
+		if ctx.Err() != nil || a.isTaken() || a.othersCommitted(ctx, id) || a.adoptionRecorded(ctx, id) || mayRemove != nil && !mayRemove(ctx, id) {
+			return false
+		}
+		held, err := a.keepProtects(ctx, id)
+		if held || err == nil {
+			return !held
+		}
+	}
+	if l := a.scope.svc.log; l != nil {
+		l.Warn("debrid: item kept on the account (Keep protection unreadable)", "provider", a.scope.providerID, "item", id)
+	}
+	return false
 }
 
 // adoptionRecorded reports, from what is committed, that an acquisition on
@@ -606,12 +625,13 @@ func (a *claimAttempt) othersCommitted(ctx context.Context, id string) bool {
 
 // othersCommittedQuery is two lookups, each served by one index of
 // debrid_claims, that stop at their first match. The hash lookup takes
-// any kind: an add not answered yet names no item.
+// any kind: an add not answered yet names no item. Only a definite
+// rejection of the add clears the hash, never an exact item match.
 const othersCommittedQuery = `SELECT CASE WHEN EXISTS (SELECT 1 FROM debrid_claims WHERE account_fp=? AND item_kind=? AND item_id=? AND claim_id<>?)
- OR EXISTS (SELECT 1 FROM debrid_claims WHERE account_fp=? AND info_hash=? AND sent_at>=? AND claim_id<>?) THEN 1 ELSE 0 END`
+ OR EXISTS (SELECT 1 FROM debrid_claims WHERE account_fp=? AND info_hash=? AND sent_at>=? AND claim_id<>? AND NOT (state='refused' AND evidence=?)) THEN 1 ELSE 0 END`
 
 func othersCommittedArgs(account, claim, kind, item, hash string, since int64) []any {
-	return []any{account, kind, item, claim, account, strings.ToLower(hash), since, claim}
+	return []any{account, kind, item, claim, account, strings.ToLower(hash), since, claim, claimNoAdd}
 }
 
 // claimCleanup is what one startup cleanup reads from the Service, taken

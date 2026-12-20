@@ -1065,7 +1065,9 @@ function upgradeActivityLabel(activity: string): string {
  * the rebuild waits for other index or schema work on the database. A build
  * that failed is a warning: Ether tries it again at the next database check
  * (the scheduled one, or Check again on the Database page), on either
- * engine. Neither replaces a line that reports a problem of its own.
+ * engine. A clustered server shows no Check again and only the leader runs
+ * the scheduled check, so its line says that instead. Neither replaces a
+ * line that reports a problem of its own.
  */
 function withIndexRepair(item: HealthItem | null, v: Record<string, unknown>): HealthItem | null {
   const repair = isPlainObject(v.indexRepair) ? v.indexRepair : null;
@@ -1084,9 +1086,14 @@ function withIndexRepair(item: HealthItem | null, v: Record<string, unknown>): H
       ...base,
       level: "warn",
       statusLabel: t("Could not rebuild a missing index"),
-      summary: t(
-        "Ether could not rebuild a missing database index. It tries again at the next database check, or when you choose Check again on the Database page. Everything keeps working meanwhile.",
-      ),
+      summary:
+        v.clustered === true
+          ? t(
+              "Ether could not rebuild a missing database index. The cluster leader tries again at its next scheduled database check. Everything keeps working meanwhile.",
+            )
+          : t(
+              "Ether could not rebuild a missing database index. It tries again at the next database check, or when you choose Check again on the Database page. Everything keeps working meanwhile.",
+            ),
       details: [failed, ...state],
       note: t("If this does not clear up, report it with the details shown here."),
     };

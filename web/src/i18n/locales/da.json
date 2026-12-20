@@ -4152,6 +4152,7 @@
   "m_08abbba7564641": "Beskriv bevægelsen, typografien eller layoutet for dette øjeblik. Forhåndsvisningen opdateres live.",
   "m_08abd2f623e58b": "Det er en hjemmevideo",
   "m_08abf7875b514a": "Opdater definitioner",
+  "m_08ac93a646b175": "Ether kunne ikke genopbygge et manglende databaseindeks. Klyngens ledernode prøver igen ved sin næste planlagte databasekontrol. Alt fungerer stadig i mellemtiden.",
   "m_08ade52b6318e6": "1920 × 1080 · Direkte tv",
   "m_08ae1bf3e72b02": "Logniveau",
   "m_08ae560ab97c53": "Til Plex: {reason}",

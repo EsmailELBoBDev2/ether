@@ -4312,6 +4312,7 @@
   "m_08abbba7564641": "Popište pohyb, typografii nebo rozvržení pro tento okamžik. Náhled se živě aktualizuje.",
   "m_08abd2f623e58b": "Je to domácí video",
   "m_08abf7875b514a": "Aktualizovat definice",
+  "m_08ac93a646b175": "Ether nemohl obnovit chybějící databázový index. Vedoucí uzel clusteru to zkusí znovu při své příští plánované kontrole databáze. Mezitím vše dál funguje.",
   "m_08ade52b6318e6": "1920 × 1080 · Živé vysílání",
   "m_08ae1bf3e72b02": "Úroveň protokolu",
   "m_08ae560ab97c53": "Do Plexu: {reason}",

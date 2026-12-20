@@ -4312,6 +4312,7 @@
   "m_08abbba7564641": "Opisz ruch, typografię lub układ dla tego momentu. Podgląd aktualizuje się na żywo.",
   "m_08abd2f623e58b": "To nagranie domowe",
   "m_08abf7875b514a": "Aktualizuj definicje",
+  "m_08ac93a646b175": "Ether nie mógł odbudować brakującego indeksu bazy danych. Węzeł wiodący klastra spróbuje ponownie przy swoim następnym zaplanowanym sprawdzaniu bazy danych. W tym czasie wszystko działa dalej.",
   "m_08ade52b6318e6": "1920 × 1080 · Telewizja na żywo",
   "m_08ae1bf3e72b02": "Poziom logów",
   "m_08ae560ab97c53": "Do Plex: {reason}",

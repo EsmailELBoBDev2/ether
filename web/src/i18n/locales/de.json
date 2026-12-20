@@ -4152,6 +4152,7 @@
   "m_08abbba7564641": "Beschreiben Sie Bewegung, Typografie oder Layout für diesen Moment. Die Vorschau aktualisiert sich live.",
   "m_08abd2f623e58b": "Ist ein Heimvideo",
   "m_08abf7875b514a": "Definitionen aktualisieren",
+  "m_08ac93a646b175": "Ether konnte einen fehlenden Datenbankindex nicht neu erstellen. Der führende Clusterknoten versucht es bei seiner nächsten geplanten Datenbankprüfung erneut. Bis dahin funktioniert alles weiter.",
   "m_08ade52b6318e6": "1920 × 1080 · Live-Fernsehen",
   "m_08ae1bf3e72b02": "Loglevel",
   "m_08ae560ab97c53": "An Plex: {reason}",

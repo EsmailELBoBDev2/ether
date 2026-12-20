@@ -4152,6 +4152,7 @@
   "m_08abbba7564641": "Beskriv rörelsen, typografin eller layouten du vill ha för det här ögonblicket. Förhandsvisningen uppdateras direkt.",
   "m_08abd2f623e58b": "Det är en hemvideo",
   "m_08abf7875b514a": "Uppdatera definitioner",
+  "m_08ac93a646b175": "Ether kunde inte återskapa ett saknat databasindex. Klustrets ledarnod försöker igen vid sin nästa schemalagda databaskontroll. Allt fortsätter att fungera under tiden.",
   "m_08ade52b6318e6": "1920 × 1080 · Direktsänd TV",
   "m_08ae1bf3e72b02": "Loggnivå",
   "m_08ae560ab97c53": "Till Plex: {reason}",

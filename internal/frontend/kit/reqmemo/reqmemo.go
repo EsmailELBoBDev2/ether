@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/frontend/kit/homeepoch"
 )
 
 // ttl bounds how long a value serves a long-lived request (an event
@@ -45,6 +47,9 @@ func PageSnapshot(ctx context.Context) bool {
 type memo struct {
 	mu sync.Mutex
 	m  map[string]entry
+	// epoch is the home-work epoch when the memo opened. Every value it
+	// holds was read at or after it.
+	epoch uint64
 }
 
 // With attaches an empty memo to ctx.
@@ -52,7 +57,18 @@ func With(ctx context.Context) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return context.WithValue(ctx, memoKey{}, &memo{m: map[string]entry{}})
+	return context.WithValue(ctx, memoKey{}, &memo{m: map[string]entry{}, epoch: homeepoch.Current()})
+}
+
+// Epoch returns the home-work epoch the memo on ctx opened under. A page
+// built from memoized reads is built under that epoch, not a later one
+// reached while it was assembling.
+func Epoch(ctx context.Context) (uint64, bool) {
+	m := fromContext(ctx)
+	if m == nil {
+		return 0, false
+	}
+	return m.epoch, true
 }
 
 func fromContext(ctx context.Context) *memo {

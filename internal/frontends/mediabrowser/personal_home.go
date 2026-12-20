@@ -270,7 +270,7 @@ func (i *instance) fillPersonalShelvesLocked(key string, gen personalHomeStamp, 
 		loaded := func() []personalShelf {
 			defer finishBuild()
 			var pending atomic.Bool
-			epoch := frontend.HomeWorkEpoch()
+			epoch := frontend.HomeWorkEpochFor(ctx)
 			shelves := i.loadPersonalShelves(frontend.WithFullHomeWorkPending(ctx, func() { pending.Store(true) }), &viewer, dev)
 			if ctx.Err() != nil || i.policyGeneration(ctx) != gen.policy {
 				return nil

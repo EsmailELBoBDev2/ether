@@ -34,7 +34,7 @@ type Expiry struct {
 }
 
 func Track(ctx context.Context, probe func(context.Context) (time.Time, error)) (context.Context, *Expiry) {
-	e := &Expiry{probe: probe, epoch: core.HomeWorkEpoch()}
+	e := &Expiry{probe: probe, epoch: core.HomeWorkEpochFor(ctx)}
 	return context.WithValue(ctx, key{}, e), e
 }
 

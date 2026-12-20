@@ -7,6 +7,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/frontend/kit/homeepoch"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 )
 
 // ErrDetailPending means a cold catalogue page has no usable snapshot yet.
@@ -289,18 +292,25 @@ func ReportHomeWorkPending(ctx context.Context) {
 	}
 }
 
-// homeWorkEpoch counts completions of deferred work that a home page can
-// have reported as pending: a step of a background upgrade, a published
-// recommendation model, a compiled Live TV guide, a published plugin kind.
-var homeWorkEpoch atomic.Uint64
+// HomeWorkEpoch identifies the deferred work finished so far: steps of a
+// background upgrade, published recommendation models, compiled Live TV
+// guides, published plugin kinds. A home page built while some of its
+// inputs were pending stays valid for as long as the epoch it was built
+// under is current: nothing it waited for has finished, so rebuilding it
+// would produce the same page.
+func HomeWorkEpoch() uint64 { return homeepoch.Current() }
 
-// HomeWorkEpoch identifies the deferred work finished so far. A home page
-// built while some of its inputs were pending stays valid for as long as
-// the epoch it was built under is current: nothing it waited for has
-// finished, so rebuilding it would produce the same page.
-func HomeWorkEpoch() uint64 { return homeWorkEpoch.Load() }
+// HomeWorkEpochFor is the epoch a page built from ctx is built under: the
+// one its request memo opened under, since a memoized pending input can
+// predate work that settled before the page started assembling.
+func HomeWorkEpochFor(ctx context.Context) uint64 {
+	if epoch, ok := reqmemo.Epoch(ctx); ok {
+		return epoch
+	}
+	return homeepoch.Current()
+}
 
 // HomeWorkSettled records that deferred work a home page may wait for has
 // finished. Pages built while it was pending are rebuilt on their next
 // request. Call it after the result is visible to readers.
-func HomeWorkSettled() { homeWorkEpoch.Add(1) }
+func HomeWorkSettled() { homeepoch.Settled() }

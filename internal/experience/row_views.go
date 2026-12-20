@@ -257,7 +257,7 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 		// or policy revision; replace it instead of rejecting a fresh visit.
 		req.Refresh = errors.Is(err, ErrRowViewStale)
 	}
-	epoch := frontend.HomeWorkEpoch()
+	epoch := frontend.HomeWorkEpochFor(ctx)
 	var homePending atomic.Bool
 	buildCtx := frontend.WithHomeWorkPending(ctx, func() {
 		homePending.Store(true)

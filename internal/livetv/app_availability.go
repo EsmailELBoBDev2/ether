@@ -298,6 +298,7 @@ func (s *Service) updateAppAvailability(key appAudience, entry *appAvailabilityE
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	settled = entry.guideWait || entry.checked.IsZero()
+	published := entry.availability
 	entry.check = nil
 	check.err = err
 	defer close(check.done)
@@ -325,6 +326,15 @@ func (s *Service) updateAppAvailability(key appAudience, entry *appAvailabilityE
 	if entry.guideWait || err == nil || homeReady {
 		entry.checked = time.Now()
 	}
+	// Any check that changes what Home reads also settles it: a Home visit
+	// built from the previous selection reported it as pending, and is
+	// otherwise reused against the revision this check just moved.
+	settled = settled || homeInputsChanged(published, entry.availability)
+}
+
+func homeInputsChanged(before, after appAvailability) bool {
+	return before.visible != after.visible || before.homeReady != after.homeReady ||
+		before.homeRevision != after.homeRevision || before.liveRowsRevision != after.liveRowsRevision
 }
 
 func (s *Service) runAppAvailability() {

@@ -164,3 +164,94 @@ func TestStaggeredSessionsOfOneSourceFetchEachArticleOnce(t *testing.T) {
 		t.Fatalf("second viewer: served %d, fetched %d; want every byte from the cache", served, fetched)
 	}
 }
+
+// After a restart, another indexer's listing of a posting still reads what
+// the first listing cached before it: the file homes are kept beside the
+// cache and read on the first lookup. Homes of a release the cache evicted
+// are dropped instead.
+func TestAnotherListingReadsWhatWasCachedBeforeARestart(t *testing.T) {
+	for _, evicted := range []bool{false, true} {
+		name := "cached"
+		if evicted {
+			name = "evicted"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newFakeFetcher()
+			episode := mkvBytes(31, 6<<20)
+			video := postFile{name: "Show.S01E03.1080p.mkv", data: episode}
+			nfo := postFile{name: "Show.S01E03.1080p.nfo", data: randBytes(32, 300<<10)}
+			first := post(t, f, 256<<10, video, nfo)
+			second := post(t, f, 256<<10, nfo, video)
+			dir, homes := t.TempDir(), t.TempDir()
+			opts := Options{HotBufferBytes: 1 << 20, FileHomesDir: homes}
+
+			cache, err := segcache.Open(dir, 1<<30, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := New(f, cache, opts, nil)
+			a, err := before.Open(t.Context(), "indexer-one-release", first)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := readRanges(t, playbackContext(t, "fire-tv"), a, 1<<20); !bytes.Equal(got, episode) {
+				t.Fatal("viewer A got the wrong bytes")
+			}
+			waitPersisted(before)
+			_ = a.Close()
+			_ = before.Close()
+			if evicted {
+				if err := cache.Remove("indexer-one-release"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_ = cache.Close()
+
+			// Restart: a new cache and engine over the same directories.
+			cache, err = segcache.Open(dir, 1<<30, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = cache.Close() })
+			if err := cache.Account(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			after := newTestEngine(t, f, cache, opts)
+			if after.homes.store.loaded {
+				t.Fatal("file homes were read at startup")
+			}
+			doc, err := nzb.Parse(first)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fetched := f.totalCalls()
+			b, err := after.OpenRecordAlias(t.Context(), "indexer-two-release", "vault:posting", &vault.Record{NZB: doc}, second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer b.Close()
+			if got := readRanges(t, playbackContext(t, "roku"), b, 32<<10); !bytes.Equal(got, episode) {
+				t.Fatal("viewer B got the wrong bytes")
+			}
+			waitPersisted(after)
+			fetched = f.totalCalls() - fetched
+			if !evicted && fetched != 0 {
+				t.Fatalf("viewer B fetched %d articles cached before the restart", fetched)
+			}
+			if evicted {
+				if want := (len(episode) + 256<<10 - 1) / (256 << 10); fetched != want {
+					t.Fatalf("viewer B fetched %d articles, want all %d: nothing was cached", fetched, want)
+				}
+				after.homes.mu.Lock()
+				defer after.homes.mu.Unlock()
+				for _, list := range after.homes.homes.All() {
+					for _, home := range list {
+						if home.cacheID == "indexer-one-release" {
+							t.Fatal("kept a home of an evicted release")
+						}
+					}
+				}
+			}
+		})
+	}
+}

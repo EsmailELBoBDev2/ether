@@ -69,6 +69,7 @@ func (a *App) vaultStreamOptions(cfg config.Config) stream.Options {
 		cacheDir = a.cache.Directory()
 	}
 	o.DiscLayoutCacheDir = filepath.Join(cacheDir, "disc-menus")
+	o.FileHomesDir = filepath.Join(cacheDir, "file-homes")
 	o.WantLayout = func(id string) bool { return strings.HasPrefix(id, vaultStreamPrefix) }
 	o.OnLayout = func(id string, l vault.Layout) {
 		if k, ok := strings.CutPrefix(id, vaultStreamPrefix); ok && a.vault != nil {

@@ -55,7 +55,12 @@ type Options struct {
 	// DiscLayoutCacheDir persists expensive full RAR member listings used by
 	// disc navigation. Empty disables it.
 	DiscLayoutCacheDir string
-	Repair             config.Repair
+	// FileHomesDir keeps, across restarts, which cached releases hold each
+	// posted file, so another indexer's listing of a posting reads what was
+	// cached before the restart (file_homes_store.go). Empty keeps it in
+	// memory only.
+	FileHomesDir string
+	Repair       config.Repair
 	// HotBufferBytes bounds decoded segments kept in memory across all
 	// sources (default 256 MiB).
 	HotBufferBytes int64
@@ -192,6 +197,17 @@ type Stats struct {
 	Par2ProbesSaved int64
 	Par2Verified    int64
 	Par2Mismatches  int64
+}
+
+// releaseCachedFunc returns the cache's ReleaseCached (segcache has it), or
+// nil when the cache cannot tell.
+func releaseCachedFunc(cache core.SegmentCache) func(string) (bool, bool) {
+	if c, ok := cache.(interface {
+		ReleaseCached(string) (bool, bool)
+	}); ok {
+		return c.ReleaseCached
+	}
+	return nil
 }
 
 // hasCache is optionally implemented by a SegmentCache (segcache does) to
@@ -344,7 +360,7 @@ func New(fetcher core.ArticleFetcher, cache core.SegmentCache, opts Options, log
 		opts:          opts,
 		log:           logger.With("component", "stream"),
 		hot:           newHotBuffer(opts.HotBufferBytes),
-		homes:         newFileHomes(),
+		homes:         newFileHomes(opts.FileHomesDir, releaseCachedFunc(cache), logger.With("component", "stream")),
 		hedgeDelay:    liveHedgeDelay,
 		ctx:           ctx,
 		cancel:        cancel,

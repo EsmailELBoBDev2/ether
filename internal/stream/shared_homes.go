@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"log/slog"
+	"slices"
 	"sync"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -42,10 +44,33 @@ type fileHome struct {
 type fileHomes struct {
 	mu    sync.Mutex
 	homes *lru.Cache[fileIdentity, []fileHome]
+
+	// store keeps the homes across restarts (file_homes_store.go); nil
+	// keeps them in memory only.
+	store *homeStore
+	// cached reports whether the disk cache still holds a release; nil
+	// never prunes on it.
+	cached func(cacheID string) (cached, known bool)
 }
 
-func newFileHomes() *fileHomes {
-	return &fileHomes{homes: lru.New(lru.Options[fileIdentity, []fileHome]{MaxEntries: maxFileHomes})}
+func newFileHomes(dir string, cached func(string) (bool, bool), log *slog.Logger) *fileHomes {
+	h := &fileHomes{
+		homes:  lru.New(lru.Options[fileIdentity, []fileHome]{MaxEntries: maxFileHomes}),
+		cached: cached,
+	}
+	if dir != "" {
+		h.store = &homeStore{dir: dir, log: log}
+	}
+	return h
+}
+
+// evicted reports that the disk cache certainly no longer holds cacheID.
+func (h *fileHomes) evicted(cacheID string) bool {
+	if h.cached == nil {
+		return false
+	}
+	cached, known := h.cached(cacheID)
+	return known && !cached
 }
 
 // identity hashes the file's listed message-IDs in part order. It is
@@ -79,6 +104,7 @@ func (h *fileHomes) register(rel *release, cacheID string) {
 	if h == nil || cacheID == "" {
 		return
 	}
+	var added []storedHome
 	for _, pf := range rel.files {
 		if pf == nil {
 			continue
@@ -90,15 +116,42 @@ func (h *fileHomes) register(rel *release, cacheID string) {
 		home := fileHome{cacheID: cacheID, segBase: pf.segBase}
 		h.mu.Lock()
 		list, _ := h.homes.Get(id)
-		next := make([]fileHome, 0, min(len(list)+1, maxHomesPerFile))
-		next = append(next, home)
-		for _, other := range list {
-			if other != home && len(next) < maxHomesPerFile {
-				next = append(next, other)
-			}
+		if !slices.Contains(list, home) {
+			added = append(added, storedHome{id, home})
 		}
-		h.homes.Add(id, next)
+		h.homes.Add(id, withHome(list, home))
 		h.mu.Unlock()
+	}
+	if len(added) > 0 && h.store != nil {
+		h.store.append(added, h)
+	}
+}
+
+// withHome returns list with home first, bounded to maxHomesPerFile.
+func withHome(list []fileHome, home fileHome) []fileHome {
+	next := make([]fileHome, 0, min(len(list)+1, maxHomesPerFile))
+	next = append(next, home)
+	for _, other := range list {
+		if other != home && len(next) < maxHomesPerFile {
+			next = append(next, other)
+		}
+	}
+	return next
+}
+
+// drop forgets one home of a file.
+func (h *fileHomes) drop(id fileIdentity, home fileHome) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	list, ok := h.homes.Peek(id)
+	if !ok {
+		return
+	}
+	next := slices.DeleteFunc(slices.Clone(list), func(other fileHome) bool { return other == home })
+	if len(next) == 0 {
+		h.homes.Remove(id)
+	} else {
+		h.homes.Add(id, next)
 	}
 }
 
@@ -110,6 +163,9 @@ func (h *fileHomes) others(pf *postedFile, cacheID string) []fileHome {
 	id, ok := pf.identity()
 	if !ok {
 		return nil
+	}
+	if h.store != nil {
+		h.store.load(h) // lazily, on the first lookup
 	}
 	h.mu.Lock()
 	list, _ := h.homes.Get(id) // a file being read stays remembered
@@ -138,6 +194,11 @@ func (e *Engine) sharedFileSegment(ctx context.Context, cacheID string, pf *post
 	for _, home := range homes {
 		slot := home.segBase + i
 		if hc != nil && !hc.Has(home.cacheID, slot) {
+			if e.homes.evicted(home.cacheID) {
+				if id, ok := pf.identity(); ok {
+					e.homes.drop(id, home)
+				}
+			}
 			continue
 		}
 		b, ok := core.GetCachedSegment(ctx, e.cache, home.cacheID, slot)

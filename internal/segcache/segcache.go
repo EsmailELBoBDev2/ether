@@ -735,6 +735,30 @@ func (c *Cache) ReleaseBytes(releaseID string) int64 {
 	return 0
 }
 
+// ReleaseCached reports whether any segment of releaseID is cached. known is
+// false while the answer could still be wrong: before a local cache finishes
+// its startup disk accounting, and for a shared cache that reports nothing
+// cached (its index read may have failed).
+func (c *Cache) ReleaseCached(releaseID string) (cached, known bool) {
+	if c.shared != nil {
+		if fallback := c.shared.localFallback(); fallback != nil {
+			return fallback.ReleaseCached(releaseID)
+		}
+		cached = c.shared.releaseBytes(releaseID) > 0
+		return cached, cached
+	}
+	if !c.indexed.Load() {
+		return false, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return false, false
+	}
+	r := c.rels[releaseID]
+	return r != nil && r.bytes > 0, true
+}
+
 const livePlaybackPin = "playback:live"
 
 // ActiveCachedReleases reports candidate releases with cached segments and a

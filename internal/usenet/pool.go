@@ -1067,9 +1067,7 @@ func (p *pool) discard(c *Conn) {
 	p.finishClose(c, false)
 }
 
-// discardIdle closes every idle connection. Used when a reused connection
-// turns out to have been dropped by the server: its idle siblings are very
-// likely dead too, and redialling lazily is cheaper than failing on each.
+// discardIdle closes every idle connection before an authentication probe.
 func (p *pool) discardIdle() {
 	p.mu.Lock()
 	idle := p.idle
@@ -1082,6 +1080,30 @@ func (p *pool) discardIdle() {
 	}
 	if len(idle) > 0 {
 		p.maintainFloor()
+	}
+}
+
+// discardClosedIdle checks idle siblings after a reused connection fails.
+// Each sibling needs independent evidence of a peer close. Keep the idle
+// order and leave checked-out connections to their owners.
+func (p *pool) discardClosedIdle() {
+	p.mu.Lock()
+	var closed []*Conn
+	keep := p.idle[:0]
+	for _, c := range p.idle {
+		if c.idlePeerClosed() {
+			closed = append(closed, c)
+		} else {
+			keep = append(keep, c)
+		}
+	}
+	clear(p.idle[len(keep):])
+	p.idle = keep
+	p.live -= len(closed)
+	p.limit.closing += len(closed)
+	p.mu.Unlock()
+	for _, c := range closed {
+		p.finishClose(c, false)
 	}
 }
 
@@ -1992,8 +2014,8 @@ func (p *pool) failed(err error, reused bool, ctx context.Context) error {
 		case isNetworkError(err):
 			if reused && !isTimeoutError(err) {
 				// A peer can close idle sockets without being unavailable.
-				// Retry with a fresh dial when capacity allows and leave idle
-				// siblings available to other requests.
+				// Retire confirmed closes before the fresh retry checks capacity.
+				p.discardClosedIdle()
 				return fmt.Errorf("%w: %w", errStaleReuse, err)
 			}
 			capacity := 0

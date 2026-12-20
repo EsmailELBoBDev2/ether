@@ -1563,17 +1563,9 @@ func (i *instance) requestCapabilitiesFor(r *http.Request, v *frontend.Viewer, p
 		live = i.liveTVAvailable(r.Context(), v)
 	}
 	c := i.capabilitiesForLive(live)
-	// Discovery clients use a short timeout. Give optional metadata reads a
-	// shared budget so they cannot use up that window under database load.
-	metadataCtx := r.Context()
-	if v == nil {
-		var cancel context.CancelFunc
-		metadataCtx, cancel = context.WithTimeout(metadataCtx, time.Second)
-		defer cancel()
-	}
 	settings, _ := i.velaSettings()
-	c["features"].(object)["playlistImport"] = i.playlistImportFeature(metadataCtx, settings)
-	c["defaultSkinId"] = i.appearanceDocumentWithContext(metadataCtx).skinID
+	c["features"].(object)["playlistImport"] = i.playlistImportFeature(r.Context(), settings)
+	c["defaultSkinId"] = i.appearanceDocumentWithContext(r.Context()).skinID
 	canSignIn := true
 	if v != nil {
 		access, _ := authhdr.Bearer(r.Header.Get("Authorization"))

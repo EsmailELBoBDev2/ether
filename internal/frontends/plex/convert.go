@@ -3042,15 +3042,9 @@ func (s *Server) watchStates(ctx context.Context, pr *Request, keys []frontend.R
 	}
 	start := time.Now()
 	st, err := reqmemo.Do(ctx, fmt.Sprintf("plex:state:%d:%v", pr.User.ID, keys), func() (map[frontend.RatingKey]frontend.WatchStatus, error) {
-		readCtx, cancel := episodeBrowseReadContext(ctx, pr)
-		defer cancel()
-		if deadline, ok := readCtx.Deadline(); ok && ctx.Value(postPlayProjectionKey{}) == true {
-			var cancelState context.CancelFunc
-			readCtx, cancelState = context.WithTimeout(readCtx, time.Until(deadline)/4)
-			defer cancelState()
-		}
-		// GetMany reads every key in one JSON-bound statement per source.
-		return s.state().GetMany(readCtx, pr.User.ID, keys)
+		// GetMany reads every key in one JSON-bound statement per source,
+		// on the request's own context: watch state is never cut short.
+		return s.state().GetMany(ctx, pr.User.ID, keys)
 	})
 	if err != nil {
 		s.warnEnrichment(ctx, pr, "load watch state", start, err)

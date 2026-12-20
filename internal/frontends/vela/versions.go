@@ -252,8 +252,6 @@ func (i *instance) attachActivePlaybackVersion(ctx context.Context, v *frontend.
 		caps.ClientID = frontend.PlaybackClientID("vela", dev.ID)
 	}
 	scope := frontend.VersionScope{Viewer: v, Device: dev, Protocol: "vela", Caps: caps}
-	ctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
-	defer cancel()
 	handles := i.issueVersionHandles(ctx, scope, item, []frontend.ReleaseVariant{variant})
 	if handle := handles[active.release.ID]; handle != "" {
 		plan["selectedVersionId"], plan["playingVersionId"] = handle, handle

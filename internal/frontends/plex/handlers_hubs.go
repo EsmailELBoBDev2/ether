@@ -2515,8 +2515,6 @@ func (s *Server) pluginEpisodeUpNext(ctx context.Context, pr *Request, key front
 // the local catalogue time to read its published lists on a cold cache.
 const postPlayLookupBudget = 1500 * time.Millisecond
 
-type postPlayProjectionKey struct{}
-
 // handlePostplay is /hubs/metadata/{key}/postplay. An episode with a
 // next episode keeps Up Next first; everything else leads with the
 // viewer's personalized hook queue (#30, the same #1 pick prefetch
@@ -2524,7 +2522,7 @@ type postPlayProjectionKey struct{}
 // old behaviour: Up Next, then related.
 func (s *Server) handlePostplay(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(s.exp().NoProviderWait(r.Context()))
-	ctx := context.WithValue(r.Context(), postPlayProjectionKey{}, true)
+	ctx := r.Context()
 	pr := FromContext(ctx)
 	k, err := frontend.ParseRatingKey(chi.URLParam(r, "key"))
 	if err != nil || !s.relatedSourceVisible(ctx, pr, k) {

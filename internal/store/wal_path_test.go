@@ -16,17 +16,19 @@ import (
 func TestWALMeasuredWhereSQLiteWritesIt(t *testing.T) {
 	ctx := context.Background()
 	parent := t.TempDir()
-	if err := os.Mkdir(filepath.Join(parent, "data"), 0o700); err != nil {
-		t.Fatal(err)
+	for _, dir := range []string{"relative", "linked"} {
+		if err := os.Mkdir(filepath.Join(parent, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	dirs := map[string]func(t *testing.T) string{
 		"relative directory": func(t *testing.T) string {
 			t.Chdir(parent)
-			return "data"
+			return "relative"
 		},
 		"symbolically linked directory": func(t *testing.T) string {
 			link := filepath.Join(parent, "link")
-			if err := os.Symlink(filepath.Join(parent, "data"), link); err != nil {
+			if err := os.Symlink(filepath.Join(parent, "linked"), link); err != nil {
 				// Windows lets only an administrator, or developer mode,
 				// make one; the relative directory runs everywhere.
 				t.Skipf("no symbolic link here: %v", err)
@@ -44,8 +46,6 @@ func TestWALMeasuredWhereSQLiteWritesIt(t *testing.T) {
 			t.Cleanup(func() {
 				db.Close()
 				awaitReclaimerExit(gate)
-				os.RemoveAll(filepath.Join(parent, "data"))
-				os.Mkdir(filepath.Join(parent, "data"), 0o700)
 			})
 			if gate == nil {
 				t.Fatal("database file has no writer gate")
@@ -106,6 +106,10 @@ func TestUnmeasuredWALHoldsChunksUntilTruncated(t *testing.T) {
 	real := gate.walPath()
 	bad := real + "\x00"
 	gate.walFile.Store(&bad)
+	var pageSize int64
+	if err := db.QueryRowContext(ctx, `PRAGMA page_size`).Scan(&pageSize); err != nil {
+		t.Fatal(err)
+	}
 	var largest int64
 	for i := 1; i <= 4; i++ {
 		if err := holdChunk(ctx, db); err != nil {
@@ -120,9 +124,9 @@ func TestUnmeasuredWALHoldsChunksUntilTruncated(t *testing.T) {
 		}
 		largest = max(largest, size)
 	}
-	// One chunk writes 32 pages of 3000 bytes in a 4 KiB page WAL, and a
-	// few more for the table's interior pages.
-	if bound := int64(48 * (4096 + 24)); largest > bound {
+	// One chunk writes 32 rows of 3000 bytes, a page each, and a few more
+	// pages for the table's interior.
+	if bound := 48 * (pageSize + 24); largest > bound {
 		t.Fatalf("the WAL %s reached %d bytes, more than one chunk (%d)", real, largest, bound)
 	}
 }

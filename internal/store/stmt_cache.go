@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -61,6 +62,21 @@ func (d *stmtDriver) open(name string) (*sqliteConn, error) {
 	inner, err := d.inner.Open(name)
 	if err != nil {
 		return nil, gate.observeIO(err)
+	}
+	if gate != nil {
+		// The gate measures the WAL of the file SQLite opened, which only
+		// the connection can name (wal_path.go).
+		q, ok := inner.(driver.QueryerContext)
+		if !ok {
+			_ = inner.Close()
+			return nil, fmt.Errorf("store: SQLite connection %T cannot name its database file", inner)
+		}
+		file, err := sqliteMainFile(context.Background(), q)
+		if err != nil {
+			_ = inner.Close()
+			return nil, fmt.Errorf("store: name the database file: %w", gate.observeIO(err))
+		}
+		gate.openedFile(file)
 	}
 	return &sqliteConn{inner: inner, free: map[string][]driver.Stmt{}, gate: gate}, nil
 }

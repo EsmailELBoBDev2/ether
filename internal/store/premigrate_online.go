@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"modernc.org/sqlite"
+
+	"github.com/braedonsaunders/ether/internal/livestat"
 )
 
 // The fenced pre-migrate snapshot.
@@ -132,7 +134,7 @@ func (f *fencedSnapshot) copy(ctx context.Context, tmp string) error {
 	defer conn.Close()
 	want := strings.TrimSuffix(strings.TrimPrefix(f.mark, snapshotCopying), "\n")
 	unchanged := func() error {
-		st, err := os.Stat(f.path)
+		st, err := livestat.Stat(f.path)
 		if err != nil {
 			return err
 		}
@@ -218,7 +220,7 @@ func finishFencedSnapshot(ctx context.Context, gate *writeGate, db *sql.DB, mark
 	_ = os.Remove(tmp)
 	// A volume without room for a second copy gives up the snapshot of an
 	// earlier upgrade first, as a copy made before listening always has.
-	if st, statErr := os.Stat(f.path); statErr == nil && snapshotVolumeShort(tmp, st.Size()) {
+	if st, statErr := livestat.Stat(f.path); statErr == nil && snapshotVolumeShort(tmp, st.Size()) {
 		_ = os.Remove(dst)
 		_ = os.RemoveAll(dst + PreMigrateFilesSuffix)
 	}

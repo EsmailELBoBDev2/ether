@@ -126,6 +126,13 @@ func TestInterruptedPostgresRestoreRetry(t *testing.T) {
 		t.Fatalf("after a failed import: %v; want the restore undone", err)
 	}
 	compareShapes(t, "after a failed import", schemaShape(t, dst), before)
+	// Moving to PostgreSQL may be retried on a database a failed copy left.
+	if empty, err := store.EmptyEtherSchema(ctx, dst); err != nil || !empty {
+		t.Fatalf("after a failed import the target reads as empty=%v, %v; want reusable", empty, err)
+	}
+	if empty, err := store.EmptyEtherSchema(ctx, clean); err != nil || empty {
+		t.Fatalf("a restored database reads as empty=%v, %v", empty, err)
+	}
 
 	stop := store.SimulateRestoreCrash(t)
 	if err := store.ImportLogical(ctx, dst, bytes.NewReader(truncated)); err == nil {

@@ -67,6 +67,7 @@ var (
 	errSetupMigration        = setupNotice(extend.T("Ether could not prepare the PostgreSQL database. Check the PostgreSQL logs for the failed update before trying again.").Source)
 	errSetupMigrationTimeout = setupNotice(extend.T("Preparing PostgreSQL took too long. Close other connections that are blocking changes to the database, then try again.").Source)
 	errSetupSource           = setupNotice(extend.T("Ether could not open its SQLite database to copy your data. Check the data folder and the Ether logs.").Source)
+	errSetupCopyUpdated      = setupNotice(extend.T("Ether was updated after an earlier copy into this database stopped. Choose a new, empty database.").Source)
 	errSetupCopy             = setupNotice(extend.T("Ether could not copy your data to PostgreSQL. Check the Ether logs, then use a fresh empty database to try again.").Source)
 	errSetupCopyTimeout      = setupNotice(extend.T("Copying data to PostgreSQL took too long. Check for slow storage or another connection blocking writes, then try with a fresh empty database.").Source)
 	errSetupSettings         = setupNotice(extend.T("Ether could not save the cluster settings. Check the Ether logs and the database connection before trying again.").Source)
@@ -158,7 +159,11 @@ func checkDestination(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	if tables != 0 {
-		return setupNotice(extend.T("This database schema already contains data. Choose an empty database or join its existing cluster.").Source)
+		// An earlier move or setup that failed leaves Ether's empty tables
+		// behind; copying into them again is safe.
+		if empty, err := store.EmptyEtherSchema(ctx, db); err != nil || !empty {
+			return setupNotice(extend.T("This database schema already contains data. Choose an empty database or join its existing cluster.").Source)
+		}
 	}
 	return checkCreatePermissions(ctx, db)
 }

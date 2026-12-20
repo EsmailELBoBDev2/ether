@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -26,6 +28,25 @@ import (
 //   - a later restore into it, such as the next start retrying a backup
 //     import, first returns it to its pre-restore state (resetRestore).
 //
+// A restore that returns an error after its first step resets the target
+// at once (undoFailedRestore), so a damaged dump or a backup this server
+// cannot read leaves the database as it was, as a single transaction did.
+// Only a crash or a lost connection leaves the record behind.
+//
+// The reset replays rows recorded under the schema the restore began with.
+// The record keeps the applied migrations; when Ether was updated since,
+// the reset is refused (ErrRestoreSchemaChanged) rather than replayed into
+// a different schema.
+//
+// What excludes other writers: the schema's restore lock (lockRestore)
+// serializes restores and resets; the record stops every server start on
+// the database, and startup holds its maintenance gate while it restores;
+// a move's target is a new database. The table locks a single transaction
+// held from the emptiness check to commit are gone: on PostgreSQL they were
+// the lock-table exhaustion this design avoids. Restore hooks that must
+// exclude a live writer for the whole restore hold its advisory lock for
+// the session (LockRestoreKey).
+//
 // SQLite restores keep one transaction; its single writer has no lock table.
 
 const (
@@ -43,16 +64,35 @@ func init() {
 
 // ErrRestoreUnfinished means a PostgreSQL database holds a logical restore
 // that stopped before it finished.
-var ErrRestoreUnfinished = errors.New("store: an earlier restore into this database did not finish")
+var ErrRestoreUnfinished = errors.New("store: an earlier restore into this database did not finish; restore the backup again, or use a new, empty database")
 
-// RestoreUnfinished reports whether db holds an unfinished logical restore.
-// The server must not run on such a database: restore the backup again (or
-// copy the database again) to finish it, or use a new, empty database.
-func RestoreUnfinished(ctx context.Context, db *sql.DB) (bool, error) {
+// ErrRestoreSchemaChanged means a PostgreSQL database holds a logical
+// restore that stopped before Ether was updated: its database updates ran
+// on the partly restored tables, and the rows recorded to undo the restore
+// no longer fit them. Only a new, empty database can take the backup.
+var ErrRestoreSchemaChanged = errors.New("store: Ether was updated after this restore stopped; restore the backup into a new, empty database")
+
+// CheckRestoreFinished returns ErrRestoreUnfinished when db holds a logical
+// restore that stopped part way, or ErrRestoreSchemaChanged when Ether was
+// also updated since. The server must not run on such a database: restore
+// the backup again (or copy the database again) to finish it, or use a
+// new, empty database.
+func CheckRestoreFinished(ctx context.Context, db *sql.DB) error {
 	if DialectOf(db) != Postgres {
-		return false, nil
+		return nil
 	}
-	return restoreMarked(ctx, db)
+	marked, err := restoreMarked(ctx, db)
+	if err != nil || !marked {
+		return err
+	}
+	state, err := readRestoreState(ctx, db)
+	if err != nil {
+		return err
+	}
+	if err := state.sameSchema(ctx, db); err != nil {
+		return err
+	}
+	return ErrRestoreUnfinished
 }
 
 func restoreMarked(ctx context.Context, q queryer) (bool, error) {
@@ -120,18 +160,109 @@ func (r *restoreRun) lockRestore(ctx context.Context) (func(), error) {
 		return nil, errors.New("store: another restore into this database is running")
 	}
 	return func() {
-		// A session whose unlock fails is discarded, which drops the lock.
-		if _, err := r.conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(?, hashtext(current_schema()))`, restoreLockKey); err != nil {
+		// This releases the locks restore hooks held for the whole restore
+		// (LockRestoreKey) too. A session whose unlock fails is discarded,
+		// which drops its locks.
+		if _, err := r.conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock_all()`); err != nil {
 			_ = r.conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
 	}, nil
 }
 
+type restoreSessionKey struct{}
+
+// LockRestoreKey is LockKey for a restore hook that must exclude key's other
+// holders for the whole restore. A PostgreSQL restore commits in steps,
+// which ends a transaction lock at the first commit, so there it holds the
+// lock on the restore's session until the restore ends.
+func LockRestoreKey(ctx context.Context, d Dialect, tx *sql.Tx, key string) error {
+	if run, _ := ctx.Value(restoreSessionKey{}).(*restoreRun); run != nil && run.split && d == Postgres && tx == run.tx {
+		_, err := tx.ExecContext(ctx, `SELECT pg_advisory_lock(CAST(? AS BIGINT))`, lockHash(key))
+		return err
+	}
+	return LockKey(ctx, d, tx, key)
+}
+
+// undoFailedRestore resets a target whose restore returned cause after
+// its first step committed, on a new transaction: an error that is not a
+// crash leaves the database as it was before the restore. The restore's
+// lock is still held. If the reset cannot run, the record stays and the
+// next restore into the database resets it.
+func undoFailedRestore(ctx context.Context, run *restoreRun, cause error) error {
+	ctx = context.WithoutCancel(ctx)
+	run.rollback()
+	run.tx = nil
+	run.pendingIndexes = nil
+	run.builders = nil // closed by now; the reset builds on this session
+	err := func() error {
+		if _, err := run.begin(ctx); err != nil {
+			return err
+		}
+		marked, err := restoreMarked(ctx, run.tx)
+		if err != nil || !marked {
+			return err // !marked: the final commit went through after all
+		}
+		return resetRestore(ctx, run)
+	}()
+	if err != nil {
+		return fmt.Errorf("%w (the database still holds the unfinished restore: %v)", cause, err)
+	}
+	return cause
+}
+
 // restoreState is what a reset needs to return the target to its state
 // before the restore began.
 type restoreState struct {
-	Triggers []restoreStateTrigger `json:"triggers"`
-	Seeds    []restoreSeed         `json:"seeds"`
+	// Migrations are the target's applied migrations ("component/version")
+	// when the restore began: the schema the seeds were recorded under.
+	Migrations []string              `json:"migrations"`
+	Triggers   []restoreStateTrigger `json:"triggers"`
+	Seeds      []restoreSeed         `json:"seeds"`
+}
+
+func readRestoreState(ctx context.Context, q queryer) (restoreState, error) {
+	var raw string
+	var state restoreState
+	if err := q.QueryRowContext(ctx, `SELECT state FROM `+logicalRestoreState+` WHERE id=1`).Scan(&raw); err != nil {
+		return state, fmt.Errorf("read unfinished restore: %w", err)
+	}
+	if err := json.Unmarshal([]byte(raw), &state); err != nil {
+		return state, fmt.Errorf("read unfinished restore: %w", err)
+	}
+	return state, nil
+}
+
+// sameSchema returns ErrRestoreSchemaChanged unless the database's applied
+// migrations are those the restore began with.
+func (s restoreState) sameSchema(ctx context.Context, q queryer) error {
+	now, err := migrationList(ctx, q)
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(now, s.Migrations) {
+		return ErrRestoreSchemaChanged
+	}
+	return nil
+}
+
+// migrationList is every applied migration as "component/version", sorted.
+func migrationList(ctx context.Context, q queryer) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT component, version FROM schema_migrations`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var c string
+		var v int
+		if err := rows.Scan(&c, &v); err != nil {
+			return nil, err
+		}
+		out = append(out, c+"/"+strconv.Itoa(v))
+	}
+	slices.Sort(out)
+	return out, rows.Err()
 }
 
 type restoreStateTrigger struct {
@@ -223,7 +354,11 @@ func snapshotRows(ctx context.Context, tx *sql.Tx, occupied []string) ([]restore
 // markRestore records the restore with the target's earlier rows and the
 // triggers it is about to suspend.
 func markRestore(ctx context.Context, tx *sql.Tx, seeds []restoreSeed, triggers []suspendedTrigger) error {
-	state := restoreState{Seeds: seeds, Triggers: stateTriggers(triggers)}
+	migrations, err := migrationList(ctx, tx)
+	if err != nil {
+		return err
+	}
+	state := restoreState{Migrations: migrations, Seeds: seeds, Triggers: stateTriggers(triggers)}
 	data, err := json.Marshal(state)
 	if err != nil {
 		return err
@@ -253,15 +388,16 @@ func finishRestore(ctx context.Context, tx *sql.Tx) error {
 // state before that restore: every table emptied, the recorded rows put
 // back with triggers off (they are the complete earlier state, derived rows
 // included), any index it set aside built again, then the recorded triggers
-// re-enabled as they were.
+// re-enabled as they were. It refuses a database Ether's updates changed
+// since the restore began (ErrRestoreSchemaChanged): the recorded rows,
+// triggers and indexes belong to the earlier schema.
 func resetRestore(ctx context.Context, run *restoreRun) error {
-	var raw string
-	if err := run.tx.QueryRowContext(ctx, `SELECT state FROM `+logicalRestoreState+` WHERE id=1`).Scan(&raw); err != nil {
-		return fmt.Errorf("read unfinished restore: %w", err)
+	state, err := readRestoreState(ctx, run.tx)
+	if err != nil {
+		return err
 	}
-	var state restoreState
-	if err := json.Unmarshal([]byte(raw), &state); err != nil {
-		return fmt.Errorf("read unfinished restore: %w", err)
+	if err := state.sameSchema(ctx, run.tx); err != nil {
+		return err
 	}
 	WorkProgress(ctx, "restore_reset", 0, 0)
 	// The earlier attempt may have stopped with any of its triggers off or
@@ -359,4 +495,37 @@ func serverColumnNames(ctx context.Context, tx *sql.Tx, table string) ([]string,
 	}
 	defer rows.Close()
 	return rows.Columns()
+}
+
+// EmptyEtherSchema reports whether db's schema holds an Ether database with
+// no data of its own: migrated, with rows only in the tables Ether's
+// updates seed, or holding a restore that stopped part way, which the next
+// restore undoes before it checks the same. A copy that fails leaves its
+// target like this, so moving to PostgreSQL can be retried on it.
+func EmptyEtherSchema(ctx context.Context, db *sql.DB) (bool, error) {
+	if DialectOf(db) != Postgres {
+		return false, nil
+	}
+	var migrated bool
+	if err := db.QueryRowContext(ctx, `SELECT to_regclass(quote_ident(current_schema())||'.schema_migrations') IS NOT NULL`).Scan(&migrated); err != nil || !migrated {
+		return false, err
+	}
+	if marked, err := restoreMarked(ctx, db); err != nil || marked {
+		return marked, err
+	}
+	tables, err := listLogicalTables(ctx, db, Postgres, true)
+	if err != nil {
+		return false, err
+	}
+	seeded := seededTables()
+	for _, table := range tables {
+		if seeded[table] {
+			continue
+		}
+		var rows bool
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM `+quoteIdent(table)+`)`).Scan(&rows); err != nil || rows {
+			return false, err
+		}
+	}
+	return true, nil
 }

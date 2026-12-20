@@ -382,15 +382,18 @@ func encodeValue(v any, kind string) any {
 var ErrNotEmpty = errors.New("store: restore target database is not empty")
 
 // ImportLogical loads a logical dump into db, which must be migrated and
-// hold no rows in any table the dump contains. It runs in one transaction.
-// The target's triggers are suspended while rows are written; see
-// restore.go.
+// hold no rows in any table the dump contains. On SQLite it runs in one
+// transaction; on PostgreSQL it commits in steps behind a record that keeps
+// the server off the database until the last step, and an error resets the
+// target to its state before the restore (restore_steps.go). The target's
+// triggers are suspended while rows are written; see restore.go.
 func ImportLogical(ctx context.Context, db *sql.DB, r io.Reader) error {
 	return importLogical(ctx, db, r, "", nil)
 }
 
-// ImportLogicalOnce records a pending dump's SHA-256 in the same transaction
-// as its rows. A retry with that digest succeeds without importing again.
+// ImportLogicalOnce records a pending dump's SHA-256 in the transaction that
+// finishes the restore: the only one on SQLite, the last step on
+// PostgreSQL. A retry with that digest succeeds without importing again.
 func ImportLogicalOnce(ctx context.Context, db *sql.DB, r io.Reader, digest string) error {
 	return importLogical(ctx, db, r, digest, nil)
 }
@@ -489,7 +492,7 @@ func WithDisposablePostgresCopy(ctx context.Context) context.Context {
 	return context.WithValue(ctx, disposablePostgresCopyKey{}, true)
 }
 
-func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, move *logicalCopy) error {
+func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, move *logicalCopy) (result error) {
 	d := DialectOf(db)
 	var dec *logicalDecoder
 	var fixture *sqliteFixtureCopy
@@ -642,6 +645,9 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 	}
 	rctx := context.WithValue(withRestoreDialect(ctx, d), restoreMigrationsKey{}, versions)
 	rctx = context.WithValue(rctx, restoreSourceDialectKey{}, sourceDialect)
+	if run.split {
+		rctx = context.WithValue(rctx, restoreSessionKey{}, run)
+	}
 	start := time.Now()
 	finish, err := beginRestoreHooks(rctx, tx, move == nil)
 	if err != nil {
@@ -663,6 +669,14 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 		if _, err := run.step(ctx); err != nil {
 			return err
 		}
+		// From here an error resets the target before the restore lock is
+		// released (deferred earlier, so it runs later) and after the index
+		// builders stop (deferred below, so they stop first).
+		defer func() {
+			if result != nil {
+				result = undoFailedRestore(ctx, run, result)
+			}
+		}()
 		if err := disableEach(ctx, run, suspended); err != nil {
 			return err
 		}

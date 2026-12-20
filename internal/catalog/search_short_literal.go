@@ -110,9 +110,14 @@ $$$fn$, current_schema()); END $qualify$;`
 }
 
 // literalPrefixGramsASCII computes the same lexemes for ASCII text without a
-// per-character subquery: a SQL function with a FROM clause cannot be
-// inlined, and evaluating it for every title made the two short-search
-// indexes most of a large restore's index build. In the hex of an ASCII
+// per-character subquery. That subquery (a set of rows per character,
+// aggregated again) evaluated for every title made the two short-search
+// indexes most of a large restore's index build; three string functions over
+// the whole title cost far less. Neither version is inlined into the index
+// expression (a STRICT SQL function whose body is not strict, as this CASE
+// is not, never is): the saving is the per-character work, and
+// ether_search_lower runs three times per call, which a body without FROM
+// cannot share. In the hex of an ASCII
 // string every character is two digits, so "a" tokens are each pair, and
 // "b" tokens are the four-digit windows from the first and second
 // character on, the last character standing alone. Lexeme order and

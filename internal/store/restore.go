@@ -247,8 +247,15 @@ func RebuildPostgresRestoreTables(ctx context.Context, tx *sql.Tx, tables []stri
 // of every row of the named tables, with their secondary indexes set aside,
 // and builds each index once over the result before the next hook runs.
 // Rewriting a million rows of a table with dozens of indexes otherwise
-// inserts a new entry in every index for every row. fn may only read the
-// tables through their primary key and unique indexes.
+// inserts a new entry in every index for every row.
+//
+// fn may only read the tables through their primary key and unique
+// indexes, the ones left in place: a read that needs a set-aside index
+// scans the whole table, once per call, which makes a chunked rewrite
+// quadratic. This is enforced. fn runs with sequential scans priced out
+// (enable_seqscan off), so the planner takes any usable index, and a
+// sequential scan of one of the tables during fn, which remains only when
+// no index serves the read, fails the restore.
 func WithRestoreIndexesDeferred(ctx context.Context, tx *sql.Tx, tables []string, fn func() error) error {
 	if _, ok := ctx.Value(restoreTriggersKey{}).([]suspendedTrigger); !ok {
 		return fmt.Errorf("store: deferring indexes requires a PostgreSQL restore transaction")
@@ -257,10 +264,54 @@ func WithRestoreIndexesDeferred(ctx context.Context, tx *sql.Tx, tables []string
 	if err != nil {
 		return err
 	}
+	before, err := seqScans(ctx, tx, tables)
+	if err != nil {
+		return err
+	}
+	var seqscan string
+	if err := tx.QueryRowContext(ctx, `SELECT current_setting('enable_seqscan'), set_config('enable_seqscan','off',true)`).Scan(&seqscan, new(string)); err != nil {
+		return err
+	}
 	if err := fn(); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, `SELECT set_config('enable_seqscan',?,true)`, seqscan); err != nil {
+		return err
+	}
+	after, err := seqScans(ctx, tx, tables)
+	if err != nil {
+		return err
+	}
+	for _, table := range tables {
+		if after[table] > before[table] {
+			return fmt.Errorf("store: a restore hook read %s without one of the indexes it keeps during the rewrite (primary key or unique)", table)
+		}
+	}
 	return rebuild()
+}
+
+// seqScans counts the sequential scans of each table in this transaction.
+func seqScans(ctx context.Context, tx *sql.Tx, tables []string) (map[string]int64, error) {
+	args := make([]any, len(tables))
+	for i, table := range tables {
+		args[i] = table
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT relname, COALESCE(seq_scan,0) FROM pg_stat_xact_user_tables
+		WHERE schemaname=current_schema() AND relname IN (`+Placeholders(len(tables))+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var table string
+		var n int64
+		if err := rows.Scan(&table, &n); err != nil {
+			return nil, err
+		}
+		out[table] = n
+	}
+	return out, rows.Err()
 }
 
 // PostgreSQL pg_trigger.tgtype bit for INSERT.

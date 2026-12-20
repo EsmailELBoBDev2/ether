@@ -291,6 +291,10 @@ func (a *App) importRestoredDump(ctx context.Context) error {
 	imported, err := backup.ImportPending(ctx, a.db, a.opts.DataDir)
 	a.tracker.Work("", 0, 0)
 	if err != nil {
+		if code := unfinishedRestoreCode(store.CheckRestoreFinished(ctx, a.db)); code != "" {
+			// The import stopped and could not undo itself.
+			return startFail(code, fmt.Errorf("database: %w", err))
+		}
 		return startFail(startup.FailRestore, fmt.Errorf("database: %w", err))
 	}
 	if err := a.refuseUnfinishedRestore(ctx); err != nil {
@@ -309,14 +313,26 @@ func (a *App) importRestoredDump(ctx context.Context) error {
 // refuseUnfinishedRestore stops the start on a PostgreSQL database whose
 // restore or copy stopped part way: its tables hold only some of the rows.
 func (a *App) refuseUnfinishedRestore(ctx context.Context) error {
-	unfinished, err := store.RestoreUnfinished(ctx, a.db)
+	err := store.CheckRestoreFinished(ctx, a.db)
+	if code := unfinishedRestoreCode(err); code != "" {
+		return startFail(code, err)
+	}
 	if err != nil {
 		return startFail(startup.FailRestore, fmt.Errorf("database: %w", err))
 	}
-	if unfinished {
-		return startFail(startup.FailRestore, fmt.Errorf("database: %w; restore the backup again, or use a new, empty database", store.ErrRestoreUnfinished))
-	}
 	return nil
+}
+
+// unfinishedRestoreCode is the failure code for store.CheckRestoreFinished's
+// refusals, or "" for any other result.
+func unfinishedRestoreCode(err error) string {
+	switch {
+	case errors.Is(err, store.ErrRestoreSchemaChanged):
+		return startup.FailRestoreUnfinishedUpdated
+	case errors.Is(err, store.ErrRestoreUnfinished):
+		return startup.FailRestoreUnfinished
+	}
+	return ""
 }
 
 // restoreCheckpoint is store.CheckpointFull; tests replace it.

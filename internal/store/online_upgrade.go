@@ -435,6 +435,19 @@ func applySQLiteMigration(ctx context.Context, tx *sql.Tx, m migration) error {
 		if err := dropSwapsHolding(ctx, tx, createdIndexNames(m)); err != nil {
 			return err
 		}
+		if split, ok := sqliteSplitOf(m); ok {
+			// An online open began it: only its indexes are left.
+			begun, err := sqliteSplitBegunFor(ctx, tx, m)
+			if err != nil {
+				return err
+			}
+			if begun {
+				if err := finishSQLiteSplitInline(ctx, tx, m, split); err != nil {
+					return err
+				}
+				return recordSQLiteMigration(ctx, tx, m)
+			}
+		}
 		resumed := false
 		if ops != nil {
 			if resumed, err = partlyApplied(ctx, tx, ops); err != nil {
@@ -465,6 +478,12 @@ func applySQLiteMigration(ctx context.Context, tx *sql.Tx, m migration) error {
 	if err != nil {
 		return err
 	}
+	return recordSQLiteMigration(ctx, tx, m)
+}
+
+// recordSQLiteMigration records m in tx, and gives its new indexes their
+// planner statistics.
+func recordSQLiteMigration(ctx context.Context, tx *sql.Tx, m migration) error {
 	if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(component, version) VALUES (?, ?)`,
 		m.component, m.version); err != nil {
 		return err
@@ -573,8 +592,22 @@ func tableChanges(script string) []tableChange {
 // a table that a later migration drops could never be built once the table
 // is gone, and a later DROP INDEX of one of their indexes would fail, or run
 // before the index exists and leave it to be built afterwards.
-func keepsItsPlace(ops []onlineIndexOp, later []migration) bool {
-	for _, follower := range later {
+//
+// A later index-only migration that is itself built after listening, and
+// waits for m's (its component was registered after m's, or is m's), runs
+// after m's indexes there too: it is no reason for m to keep its place.
+func keepsItsPlace(m migration, ops []onlineIndexOp, later []migration) bool {
+	return keepsItsPlaceAmong(m, ops, later, map[migrationVersion]bool{})
+}
+
+// keepsItsPlaceAmong is keepsItsPlace with what it found of each follower
+// it already asked about (online), so a run of index-only migrations is
+// read once.
+func keepsItsPlaceAmong(m migration, ops []onlineIndexOp, later []migration, online map[migrationVersion]bool) bool {
+	for i, follower := range later {
+		if followsOnline(m, later[i:], online) {
+			continue
+		}
 		script := follower.sqliteNames()
 		for _, op := range ops {
 			if mentionsIdentifier(script, op.name) {
@@ -595,6 +628,21 @@ func keepsItsPlace(ops []onlineIndexOp, later []migration) bool {
 	return false
 }
 
+// followsOnline reports whether later[0] is an index-only migration that an
+// online upgrade builds after listening, after m's step: its component is
+// m's or was registered after it, so its step waits for m's (admit).
+func followsOnline(m migration, later []migration, online map[migrationVersion]bool) bool {
+	f := later[0]
+	key := migrationVersion{f.component, f.version}
+	if decided, ok := online[key]; ok {
+		return decided
+	}
+	ops := onlineIndexOps(f)
+	decided := ops != nil && dependencyClosure(f.component)[m.component] && !keepsItsPlaceAmong(f, ops, later[1:], online)
+	online[key] = decided
+	return decided
+}
+
 // admit decides, while the database opens, whether m is finished after the
 // server listens. later holds the pending migrations that follow it. It
 // reports true when the caller has nothing more to do for m now.
@@ -609,7 +657,16 @@ func (p *onlineUpgrade) admit(ctx context.Context, db *sql.DB, m migration, late
 		}
 	}
 	step := &onlineStep{m: m, needs: needs}
-	switch ops := onlineIndexOps(m); {
+	ops := onlineIndexOps(m)
+	split, splits := sqliteSplitOf(m)
+	begun := false
+	if splits {
+		var err error
+		if begun, err = sqliteSplitBegunFor(ctx, db, m); err != nil {
+			return false, err
+		}
+	}
+	switch {
 	case m.sqliteChunk != nil:
 		if _, err := db.ExecContext(ctx, createMigrationProgress); err != nil {
 			return false, err
@@ -640,13 +697,27 @@ func (p *onlineUpgrade) admit(ctx context.Context, db *sql.DB, m migration, late
 		// away what they are built on, was written to run after them. Keep
 		// the order by applying this one now; the guardrail test fails it if
 		// the table holds rows.
-		if !blocked && keepsItsPlace(ops, later) {
+		if !blocked && keepsItsPlace(m, ops, later) {
 			return false, nil
 		}
 		// Whatever its statements find when their turn comes is found then,
 		// after the server listens: a deferred migration never stops the
 		// server from starting.
 		step.kind, step.ops = onlineIndexes, ops
+	case begun:
+		// A restart: the part before listening ran (sqlite_online_split.go).
+		step.kind, step.ops = onlineIndexes, split.ops
+	case splits && !blocked:
+		if keepsItsPlace(m, split.ops, later) {
+			return false, nil
+		}
+		if needs, err := sqliteSplitRowsNeedIndexes(ctx, db, split); err != nil || needs {
+			return false, err
+		}
+		if err := beginSQLiteSplit(ctx, db, m, split); err != nil {
+			return false, err
+		}
+		step.kind, step.ops = onlineIndexes, split.ops
 	case blocked:
 		step.kind = onlineHeld
 	default:

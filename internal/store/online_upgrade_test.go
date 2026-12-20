@@ -1103,3 +1103,55 @@ func TestOnlineBackfillThatFailsAfterListening(t *testing.T) {
 		}
 	}
 }
+
+// An index-only migration whose index a later index-only migration of the
+// same component replaces is built after listening too: the replacement's
+// step waits for it, so the later DROP INDEX still finds the index there.
+func TestOnlineIndexMigrationBeforeItsReplacementIsBuiltAfterListening(t *testing.T) {
+	ctx := context.Background()
+	onlineTestRegistry(t)
+	Register("onlinereplace", 1, `CREATE TABLE onlinereplace_items(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, rank INTEGER NOT NULL);`)
+	const seed = `INSERT INTO onlinereplace_items(id,kind,rank) VALUES (1,'a',1),(2,'b',2)`
+	path, twin := releasedDatabase(t, seed), releasedDatabase(t, seed)
+	Register("onlinereplace", 2, `CREATE INDEX onlinereplace_kind ON onlinereplace_items(kind);`)
+	Register("onlinereplace", 3, `DROP INDEX onlinereplace_kind; CREATE INDEX onlinereplace_kind_rank ON onlinereplace_items(kind, rank);`)
+
+	since := KnownMigrations()
+	since["onlinereplace"] = 1
+	for _, script := range MigrationScripts(since) {
+		if script.Component == "onlinereplace" && script.Version > 1 && !script.IndexOnly {
+			t.Errorf("MigrationScripts has onlinereplace/%d as applied before listening", script.Version)
+		}
+	}
+
+	db := mustOpenOnline(t, path)
+	if status := OnlineUpgrade(ctx, db); status.Steps != 2 || status.Done != 0 {
+		t.Fatalf("after the open the upgrade is %+v, want both migrations left for afterwards", status)
+	}
+	wantApplied(t, db, "onlinereplace", 2, false)
+	wantApplied(t, db, "onlinereplace", 3, false)
+	if err := FinishOnlineUpgrade(ctx, db); err != nil {
+		t.Fatalf("finish the upgrade: %v", err)
+	}
+	wantApplied(t, db, "onlinereplace", 2, true)
+	wantApplied(t, db, "onlinereplace", 3, true)
+	if got := indexSQL(t, db, "onlinereplace_kind"); got != "" {
+		t.Errorf("the replaced index is still there: %s", got)
+	}
+	got := indexSQL(t, db, "onlinereplace_kind_rank")
+	if !strings.Contains(got, "(kind, rank)") {
+		t.Errorf("the replacement is %q", got)
+	}
+
+	offline, err := openSQLiteWithOptions(ctx, twin, Options{Logger: quietOnlineLog()})
+	if err != nil {
+		t.Fatalf("offline upgrade: %v", err)
+	}
+	defer offline.Close()
+	if want := indexSQL(t, offline, "onlinereplace_kind_rank"); keptIndexShape(t, got) != keptIndexShape(t, want) {
+		t.Errorf("the replacement is %q after the upgrade as a server and %q after an offline one", got, want)
+	}
+	if left := indexSQL(t, offline, "onlinereplace_kind"); left != "" {
+		t.Errorf("the offline upgrade kept the replaced index: %s", left)
+	}
+}

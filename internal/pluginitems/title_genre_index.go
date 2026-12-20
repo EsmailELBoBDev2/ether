@@ -104,9 +104,14 @@ END;`)
 		if err != nil {
 			return cursor, false, err
 		}
+		// A chunk folds at most rows genres and reads at most eight times
+		// as many: where unfolded genres are dense the first bound ends it,
+		// where they are sparse the second.
+		rows := store.ChunkRows(ctx, 512)
 		var last sql.NullInt64
-		if err := tx.QueryRowContext(ctx, "SELECT MAX(rowid) FROM (SELECT rowid FROM plugin_title_genres WHERE rowid>? ORDER BY rowid LIMIT ?)",
-			after, store.ChunkRows(ctx, 4096)).Scan(&last); err != nil {
+		if err := tx.QueryRowContext(ctx, `WITH w AS (SELECT rowid,genre,genre_fold FROM plugin_title_genres WHERE rowid>? ORDER BY rowid LIMIT ?)
+SELECT COALESCE((SELECT rowid FROM w WHERE genre_fold IS NULL AND `+nonASCII+` ORDER BY rowid LIMIT 1 OFFSET ?),(SELECT MAX(rowid) FROM w))`,
+			after, 8*rows, rows-1).Scan(&last); err != nil {
 			return cursor, false, err
 		}
 		if !last.Valid {

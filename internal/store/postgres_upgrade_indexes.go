@@ -50,7 +50,8 @@ func deferredPostgresIndexes(m migration) []upgradeIndex {
 	case "catalog_client_sort", "catalog_scoped_search", "catalog_latest_movie", "catalog_discovery_episode_seek",
 		"catalog_order_coordinate_seek", "catalog_person_credit_order", "catalog_search_identity", "catalog_search_rank_order",
 		"state_completed_home_window", "livetv_home_guide_indexes", "state_playlist_home",
-		"plugin_shelf_projection_seek", "plugin_projected_text_seek":
+		"plugin_shelf_projection_seek", "plugin_projected_text_seek",
+		"debrid_vault_health_index", "pluginitems_viewer_rating_index", "vault_library_indexes", "vault_list_indexes":
 		if m.version != 1 {
 			return nil
 		}

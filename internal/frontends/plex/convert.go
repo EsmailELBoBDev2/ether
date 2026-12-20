@@ -1762,7 +1762,19 @@ func (s *Server) metadataStreams(t *frontend.Title, ik playIdentityKey, id int64
 		tracks, _ := s.issuedStreamsWithSourcesMode(t.Key, ik, id, info, sel, pr.User, estimatedAudioOmit, pr)
 		return tracks
 	}
+	// A mapped mobile version can already name its audio language on
+	// the detail page. Preserve that label as a release hint only. It
+	// must never become a selectable track in the player above.
 	autoAction := androidAuto && catalogueDetail
+	if autoAction && releaseAudio {
+		selected := sel.audio
+		if !sel.audioSet || selected < 0 || selected >= len(info.Streams) || info.Streams[selected].Type != "audio" {
+			selected = pickAudio(info, s.audioLanguages(pr.User))
+		}
+		if selected >= 0 && selected < len(info.Streams) && languageCode3(info.Streams[selected].Language) != "" {
+			autoAction = false
+		}
+	}
 	if autoAction {
 		releaseAudio = false
 	}

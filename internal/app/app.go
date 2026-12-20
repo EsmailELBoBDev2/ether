@@ -1664,14 +1664,13 @@ func (a *App) housekeeping(ctx context.Context) {
 	receiptTimer := time.NewTicker(5 * time.Second)
 	defer receiptTimer.Stop()
 	var receiptSweep headerMaintenance
-	// The PMS release check is cluster-wide: leader only. Pins and
-	// seen-token flushes are this node's own.
+	// The PMS release check is cluster-wide: leader only. Seen-token
+	// flushes are this node's own. Cache pins are the playback manager's:
+	// its pin loop reconciles at start, when sessions end, and when a
+	// periodic pass would change something.
 	lastCompat := time.Now()
 	if a.cluster.IsLeader() {
 		a.refreshCompatibility(ctx)
-	}
-	if a.playback != nil {
-		_ = a.playback.ReconcilePins(ctx)
 	}
 	for {
 		select {
@@ -1718,9 +1717,6 @@ func (a *App) housekeeping(ctx context.Context) {
 			if a.cluster.IsLeader() && time.Since(lastCompat) > 6*time.Hour {
 				lastCompat = time.Now()
 				a.refreshCompatibility(ctx)
-			}
-			if a.playback != nil {
-				_ = a.playback.ReconcilePins(ctx)
 			}
 			if a.users != nil {
 				_ = a.users.FlushSeen(ctx)

@@ -58,7 +58,10 @@ func init() {
 		return func(ctx context.Context, tx *sql.Tx) error {
 			return backfillLocalParts(ctx, tx, store.RestoreDialect(ctx))
 		}, nil
-	})
+		// The dump carries the published Parts, and this hook publishes them
+		// for a dump without them; replaying the title queue's triggers
+		// would match every restored title against local files again.
+	}, localPartsTitleQueue)
 }
 
 func backfillLocalParts(ctx context.Context, tx *sql.Tx, dialect store.Dialect) error {

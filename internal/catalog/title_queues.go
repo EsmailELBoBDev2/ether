@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"database/sql"
 
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -69,6 +70,16 @@ func init() {
 	for _, w := range []store.SQLiteKeyWork{seasonSortWork, showAddedWork, episodeShowSortWork} {
 		store.RegisterLocalTable(w.Queue)
 	}
+	// The dump carries catalog_titles with the series dates and sort titles
+	// already derived, as the trigger bodies this work replaced kept them
+	// (writes to catalog_titles itself are never replayed). Claim the
+	// queues so a restore does not replay the triggers that fill them and
+	// derive every restored title again at commit. The season queue is
+	// shared with PostgreSQL's season fold, whose hook claims it
+	// (season_sort_store.go).
+	store.RegisterRestore("catalog_title_queues", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		return nil, nil
+	}, showAddedQueue, episodeShowSortQueue)
 }
 
 var (

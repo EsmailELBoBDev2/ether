@@ -453,12 +453,9 @@ func (m *frontendListeners) close(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// listenFrontend falls back only when a protocol's default port is busy; a
+// listenFrontendWith binds address with listen (net.Listen, or a test
+// fixture's). It falls back only when a protocol's default port is busy; a
 // custom port remains explicit. Plex retains its historical 32450-32459 range.
-func listenFrontend(id frontend.Protocol, address string) (net.Listener, error) {
-	return listenFrontendWith(id, address, net.Listen)
-}
-
 func listenFrontendWith(id frontend.Protocol, address string, listen func(string, string) (net.Listener, error)) (net.Listener, error) {
 	ln, err := listen("tcp", address)
 	if err == nil || !sockerr.IsAddrInUse(err) {

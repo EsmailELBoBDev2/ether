@@ -490,7 +490,7 @@ func TestGuideWindowRefreshPreservesAccountHealth(t *testing.T) {
 	if _, err := s.o.DB.ExecContext(ctx, `UPDATE livetv_sources SET data='{"id":"provider","account":{"status":"Expired"}}' WHERE id='provider'`); err != nil {
 		t.Fatal(err)
 	}
-	now := time.Unix(0, clock.Add(int64(authCacheTTL)))
+	now := time.Unix(0, clock.Add(int64(time.Minute)))
 	rev := s.healthRev.Load()
 	if _, err := s.loadGuideWindowSources(ctx, channels, now); err != nil {
 		t.Fatal(err)

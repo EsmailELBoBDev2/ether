@@ -788,13 +788,13 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 		}
 		if err != nil {
 			s.stop(ss.info.ID, u, false)
-			return SessionInfo{}, s.wrapProviderConnectionCap(c.SourceID, err)
+			return SessionInfo{}, s.wrapProviderConnectionCap(ctx, c.SourceID, err)
 		}
 	} else {
 		err = switchTx.retryEncoder(ctx, func() error { return s.startIPTVSession(ctx, ss, nil) })
 		if err != nil {
 			s.stop(ss.info.ID, u, false)
-			return SessionInfo{}, s.wrapProviderConnectionCap(c.SourceID, err)
+			return SessionInfo{}, s.wrapProviderConnectionCap(ctx, c.SourceID, err)
 		}
 	}
 	ss.mu.Lock()
@@ -1512,7 +1512,7 @@ func (s *Service) startIPTVSource(ctx context.Context, ss *session, sniffBudget,
 		}
 		_, stopStart := armStartBudget(nil)
 		stopStart()
-		ss.owned = s.acquirePassthrough(ss)
+		ss.owned = s.acquirePassthrough(ctx, ss)
 		s.sessionLog(ss).Info("live playback path selected", "path", "hls_passthrough", "analyzed", ss.info.MediaInfo != nil)
 		return nil
 	}
@@ -1954,7 +1954,7 @@ func (s *Service) providerConnectionCapError(sourceID string, maxConns, inUse in
 	}
 }
 
-func (s *Service) wrapProviderConnectionCap(sourceID string, err error) error {
+func (s *Service) wrapProviderConnectionCap(ctx context.Context, sourceID string, err error) error {
 	if err == nil || !errors.Is(err, ErrProviderBusy) {
 		return err
 	}
@@ -1962,7 +1962,7 @@ func (s *Service) wrapProviderConnectionCap(sourceID string, err error) error {
 	if errors.As(err, &existing) {
 		return err
 	}
-	maxConns := s.sourceConnectionLimit(sourceID)
+	maxConns := s.sourceConnectionLimit(ctx, sourceID)
 	inUse := s.sourceConnectionsInUse(sourceID)
 	return s.providerConnectionCapError(sourceID, maxConns, inUse, err)
 }

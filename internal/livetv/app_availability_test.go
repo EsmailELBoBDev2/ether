@@ -28,7 +28,7 @@ func TestAppAvailabilityOffersLiveTVUntilViewerCheckCompletes(t *testing.T) {
 	unblock := make(chan struct{})
 	release := sync.OnceFunc(func() { close(unblock) })
 	defer release()
-	s.appAvailability.work <- func() { <-unblock }
+	s.appAvailability.enqueue(func() { <-unblock })
 	if visible, archiveDays := s.AppAvailability(ctx, viewer); !visible || archiveDays != 0 {
 		t.Fatalf("cold availability = %v, %d archive days", visible, archiveDays)
 	}
@@ -69,7 +69,7 @@ func TestHomeOnNowUsesPreparedSelection(t *testing.T) {
 		t.Helper()
 		s.HomeOnNowRevision(ctx, viewer)
 		checked := make(chan struct{})
-		s.appAvailability.work <- func() { close(checked) }
+		s.appAvailability.enqueue(func() { close(checked) })
 		<-checked
 	}
 	read := func() []Channel {

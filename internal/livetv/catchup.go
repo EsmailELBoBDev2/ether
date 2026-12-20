@@ -518,7 +518,7 @@ func (c *catchUpSession) openRange(s *Service, ss *session) core.ArchiveRangeOpe
 
 func (s *Service) catchUpSourceError(ctx context.Context, source string, err error) error {
 	if errors.Is(err, ErrProviderBusy) {
-		return s.wrapProviderConnectionCap(source, err)
+		return s.wrapProviderConnectionCap(ctx, source, err)
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()

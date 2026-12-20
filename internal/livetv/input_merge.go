@@ -922,6 +922,9 @@ func (s *Service) SetSourceOrder(ctx context.Context, ids []string) ([]Source, e
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	for i := range ordered {
+		s.forgetSourceAuth(ordered[i].ID)
+	}
 	if anyChanged || channelsChanged {
 		for _, cid := range invalidated {
 			s.invalidate(cid, "")

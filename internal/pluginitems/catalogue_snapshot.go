@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"math/rand/v2"
+	"sync"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -30,6 +31,33 @@ type catalogueSnapshot struct {
 	service  *Service
 	tx       *sql.Tx
 	revision catalogueRevision
+	applied  sync.Map // migrationReceipt -> bool, valid for this read transaction only
+}
+
+type migrationReceipt struct {
+	component string
+	version   int
+}
+
+// A snapshot can hold the only SQLite connection. Read migration receipts
+// through that transaction so a projection and its readiness always agree.
+// Both positive and negative results are stable for the life of this snapshot.
+func (s *Service) catalogueApplied(ctx context.Context, component string, version int) (bool, error) {
+	snapshot := s.snapshot(ctx)
+	if snapshot == nil {
+		return store.Applied(ctx, s.db, component, version)
+	}
+	key := migrationReceipt{component, version}
+	if ready, ok := snapshot.applied.Load(key); ok {
+		return ready.(bool), nil
+	}
+	var ready bool
+	err := snapshot.tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE component=? AND version=?)`, component, version).Scan(&ready)
+	if err != nil {
+		return false, err
+	}
+	snapshot.applied.Store(key, ready)
+	return ready, nil
 }
 
 type catalogueSnapshotKey struct{}
@@ -79,7 +107,7 @@ func (s *Service) beginCatalogueRead(ctx context.Context) (context.Context, func
 		_ = tx.Rollback()
 		return ctx, nil, err
 	}
-	return context.WithValue(ctx, catalogueSnapshotKey{}, &catalogueSnapshot{s, tx, rev}), func() { _ = tx.Rollback() }, nil
+	return context.WithValue(ctx, catalogueSnapshotKey{}, &catalogueSnapshot{service: s, tx: tx, revision: rev}), func() { _ = tx.Rollback() }, nil
 }
 
 // CommittedCatalogueRevision supplies the committed data identity for external

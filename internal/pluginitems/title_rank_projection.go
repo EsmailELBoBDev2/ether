@@ -33,7 +33,7 @@ func init() {
 
 // TitleProjectionReady says every stored item carries its browse projection.
 func (s *Service) TitleProjectionReady(ctx context.Context) bool {
-	ready, err := store.Applied(ctx, s.db, titleRankProjectionBackfill, 1)
+	ready, err := s.catalogueApplied(ctx, titleRankProjectionBackfill, 1)
 	return err == nil && ready
 }
 

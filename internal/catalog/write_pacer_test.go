@@ -24,18 +24,20 @@ func TestChunkPacerSizesChunksToTheHoldTarget(t *testing.T) {
 		t.Fatalf("at 65 ms a row the chunk is %d rows, want 1", got)
 	}
 	// A fast database converges on the target.
+	const fast = 4 * time.Millisecond
+	want := int(chunkHoldTarget / fast)
 	for range chunkPacerWindow {
-		p.observe(10, 10*time.Millisecond)
+		p.observe(10, 10*fast)
 	}
-	if got := p.rows(64); got != int(chunkHoldTarget/time.Millisecond) {
-		t.Fatalf("at 1 ms a row the chunk is %d rows, want about %d", got, int(chunkHoldTarget/time.Millisecond))
+	if got := p.rows(64); got != want {
+		t.Fatalf("at %s a row the chunk is %d rows, want %d", fast, got, want)
 	}
-	if got := p.rows(16); got != 16 {
+	if got := p.rows(want / 2); got != want/2 {
 		t.Fatalf("the limit caps the chunk: got %d", got)
 	}
 	// One chunk that met a disk stall does not shrink the next.
 	p.observe(10, 10*time.Second)
-	if got := p.rows(64); got != int(chunkHoldTarget/time.Millisecond) {
+	if got := p.rows(64); got != want {
 		t.Fatalf("after one stalled chunk the chunk is %d rows", got)
 	}
 	// Nothing measured leaves the estimate alone.

@@ -242,6 +242,11 @@ func (s *Service) upsertKindLocked(ctx context.Context, pluginID string, library
 		return KindRecord{}, err
 	}
 	declHash := decl.DeclHash()
+	if !rebuilt {
+		if rec, ok, err := s.unchangedKind(ctx, pluginID, libraryID, decl, string(declJSON), declHash); err != nil || ok {
+			return rec, err
+		}
+	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -444,6 +449,48 @@ func (s *Service) upsertKindLocked(ctx context.Context, pluginID string, library
 		s.startKindReindex(pluginID, decl.Key, libraryID, decl)
 	}
 	return rec, nil
+}
+
+// unchangedKind answers a registration that repeats the stored one with no
+// work pending. Every start registers each declared kind again; the same
+// declaration must not rewrite its row, begin a write transaction or advance
+// the catalogue revision (which would also throw away every cache keyed by
+// it). Anything else, including a first registration, takes the locked path.
+func (s *Service) unchangedKind(ctx context.Context, pluginID string, libraryID core.LibraryID, decl plugins.MediaKindMeta, declJSON, declHash string) (KindRecord, bool, error) {
+	var (
+		libID, schemaVer, ftsVer int64
+		raw, hash                string
+	)
+	err := s.db.QueryRowContext(ctx, `SELECT library_id, decl, decl_hash, schema_version, fts_version FROM plugin_kinds WHERE plugin_id = ? AND kind_key = ?`,
+		pluginID, decl.Key).Scan(&libID, &raw, &hash, &schemaVer, &ftsVer)
+	if errors.Is(err, sql.ErrNoRows) {
+		return KindRecord{}, false, nil
+	}
+	if err != nil {
+		return KindRecord{}, false, err
+	}
+	if core.LibraryID(libID) != libraryID || hash != declHash || raw != declJSON || ftsVer < currentFTSVersion {
+		return KindRecord{}, false, nil
+	}
+	pending, err := readKindRebuild(ctx, s.db, pluginID, decl.Key)
+	if err != nil || pending != "" {
+		return KindRecord{}, false, err
+	}
+	leaves, err := hasPendingParentLeaves(ctx, s.db, pluginID, decl.Key)
+	if err != nil || leaves {
+		return KindRecord{}, false, err
+	}
+	var synced bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM plugin_sync_state WHERE plugin_id = ? AND kind_key = ?)`, pluginID, decl.Key).Scan(&synced); err != nil || !synced {
+		return KindRecord{}, false, err
+	}
+	revision, err := readCatalogueRevision(ctx, s.db)
+	if err != nil {
+		return KindRecord{}, false, err
+	}
+	rec := KindRecord{PluginID: pluginID, KindKey: decl.Key, LibraryID: libraryID, Decl: decl, DeclHash: declHash, SchemaVersion: schemaVer}
+	s.cacheKindRecord(rec, revision.schema)
+	return rec, true, nil
 }
 
 // indexShapeChanged reports whether the parts of a kind declaration that

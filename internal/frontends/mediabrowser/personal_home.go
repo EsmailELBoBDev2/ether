@@ -187,6 +187,12 @@ func (i *instance) personalShelvesWithWait(r *http.Request, v *frontend.Viewer, 
 	if dev.ID == "" {
 		return nil
 	}
+	if p, ok := i.callerPrincipal(r); ok && p.viewer.ID != v.ID {
+		// An owner reading another viewer's record gets that viewer's
+		// saved list. Shelves are built for the device that shows them,
+		// so building them for the owner's device here would be wasted.
+		return i.savedPersonalShelves(r, v.ID, cfg)
+	}
 	key := personalCacheKey(string(i.protocol), v, dev, cfg)
 	gen := i.personalHomeGeneration(r.Context(), v.ID)
 	i.personal.mu.Lock()
@@ -499,6 +505,81 @@ func (i *instance) PreparePersonalHomes(ctx context.Context) {
 	for _, user := range users {
 		i.readPersonalIdentities(ctx, user.ID, cfg)
 	}
+}
+
+// savedPersonalShelves is a viewer's last saved list, read from a page batch
+// when the request prepared one.
+func (i *instance) savedPersonalShelves(r *http.Request, viewerID int64, cfg personalHomeConfig) []personalShelf {
+	i.personal.mu.Lock()
+	saved := i.personal.saved[personalSavedKey(string(i.protocol), viewerID, cfg)]
+	i.personal.mu.Unlock()
+	if len(saved) == 0 {
+		page, ok := r.Context().Value(personalHomePageKey{}).(personalHomePage)
+		if ok && page.cfg == cfg && page.read[viewerID] {
+			return nil
+		}
+		saved = i.readPersonalIdentities(r.Context(), viewerID, cfg)
+	}
+	return cloneShelves(saved)
+}
+
+type personalHomePageKey struct{}
+
+// personalHomePage lists the viewers whose saved lists a page read in one
+// statement. The lists themselves are in personal.saved.
+type personalHomePage struct {
+	cfg  personalHomeConfig
+	read map[int64]bool
+}
+
+type personalHomeBatch interface {
+	LoadPersonalHomes(ctx context.Context, protocol string, viewerIDs []int64, config string) (map[int64][]byte, error)
+}
+
+// withSavedPersonalHomes reads the saved lists of a page of viewers at once,
+// so listing viewers costs the same number of queries for any page size.
+func (i *instance) withSavedPersonalHomes(ctx context.Context, viewerIDs []int64) context.Context {
+	batch, ok := i.host.PersonalHomes.(personalHomeBatch)
+	if !ok || i.host.Experience == nil || len(viewerIDs) == 0 {
+		return ctx
+	}
+	cfg := i.personalConfig()
+	missing := make([]int64, 0, len(viewerIDs))
+	i.personal.mu.Lock()
+	for _, id := range viewerIDs {
+		if len(i.personal.saved[personalSavedKey(string(i.protocol), id, cfg)]) == 0 {
+			missing = append(missing, id)
+		}
+	}
+	i.personal.mu.Unlock()
+	if len(missing) == 0 {
+		return ctx
+	}
+	bodies, err := batch.LoadPersonalHomes(ctx, string(i.protocol), missing, personalConfigKey(cfg))
+	if err != nil {
+		return ctx
+	}
+	page := personalHomePage{cfg: cfg, read: make(map[int64]bool, len(missing))}
+	i.personal.mu.Lock()
+	defer i.personal.mu.Unlock()
+	if i.personal.saved == nil {
+		i.personal.saved = map[string][]personalShelf{}
+	}
+	for _, id := range missing {
+		page.read[id] = true
+		if len(bodies[id]) == 0 {
+			continue
+		}
+		shelves, err := decodeShelves(bodies[id])
+		if err != nil || len(shelves) == 0 {
+			continue
+		}
+		key := personalSavedKey(string(i.protocol), id, cfg)
+		if len(i.personal.saved[key]) == 0 {
+			i.personal.saved[key] = shelves
+		}
+	}
+	return context.WithValue(ctx, personalHomePageKey{}, page)
 }
 
 func (i *instance) readPersonalIdentities(ctx context.Context, viewerID int64, cfg personalHomeConfig) []personalShelf {

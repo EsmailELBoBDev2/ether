@@ -667,6 +667,9 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 			return err
 		}
 		tx = run.tx
+		if run.builders = startIndexBuilders(ctx, db); run.builders != nil {
+			defer run.builders.close()
+		}
 	} else if suspended, err = suspendTriggers(ctx, tx, d); err != nil {
 		return err
 	}
@@ -722,6 +725,13 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 		total += n
 		if move != nil {
 			move.emit(tables, 0, false)
+		}
+	}
+	if run.builders != nil {
+		// Trigger replays and restore hooks read the tables through their
+		// indexes, and resuming a trigger waits for a build on its table.
+		if err := run.builders.wait(); err != nil {
+			return err
 		}
 	}
 	if move != nil {
@@ -840,10 +850,10 @@ func restoreTable(ctx context.Context, run *restoreRun, d Dialect, head *logical
 	if _, err := tx.ExecContext(ctx, `DELETE FROM `+quoteIdent(head.Table)); err != nil {
 		return 0, err
 	}
-	var rebuildIndexes func() error
+	var indexes []deferredIndex
 	if run.split {
 		// Build the secondary indexes once over the loaded rows.
-		if rebuildIndexes, err = deferSecondaryIndexes(ctx, tx, []string{head.Table}); err != nil {
+		if indexes, err = setAsideIndexes(ctx, tx, head.Table); err != nil {
 			return 0, err
 		}
 	}
@@ -862,9 +872,11 @@ func restoreTable(ctx context.Context, run *restoreRun, d Dialect, head *logical
 		return n, err
 	}
 	restorePhase(ctx, "rows", head.Table, start)
-	if rebuildIndexes != nil {
-		if err := rebuildIndexes(); err != nil {
-			return n, err
+	if run.builders == nil {
+		for _, ix := range indexes {
+			if err := buildRecordedIndex(ctx, tx, ix); err != nil {
+				return n, err
+			}
 		}
 	}
 	if move != nil {
@@ -878,6 +890,14 @@ func restoreTable(ctx context.Context, run *restoreRun, d Dialect, head *logical
 	}
 	if !run.split {
 		return n, nil
+	}
+	if run.builders != nil && len(indexes) > 0 {
+		// The builders see the rows once they commit, and analyze the
+		// table after its last index.
+		if _, err := run.step(ctx); err != nil {
+			return n, err
+		}
+		return n, run.builders.add(head.Table, indexes)
 	}
 	// The target was empty. Collect stats now so trigger replays and
 	// restore hooks plan against the load.
@@ -1058,51 +1078,20 @@ func importRows(ctx context.Context, tx *sql.Tx, dec *logicalDecoder, head *logi
 // the same transaction. Constraint, unique and replica identity indexes stay
 // in place.
 func deferSecondaryIndexes(ctx context.Context, tx *sql.Tx, tables []string) (func() error, error) {
-	if len(tables) == 0 {
-		return func() error { return nil }, nil
-	}
-	args := make([]any, len(tables))
-	for i, table := range tables {
-		args[i] = table
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT t.relname, x.relname, pg_get_indexdef(x.oid)
-		FROM pg_index i
-		JOIN pg_class x ON x.oid=i.indexrelid
-		JOIN pg_class t ON t.oid=i.indrelid
-		JOIN pg_namespace n ON n.oid=t.relnamespace
-		WHERE n.nspname=current_schema() AND t.relkind='r' AND x.relkind='i'
-		  AND i.indisvalid AND NOT (i.indisunique OR i.indisexclusion OR i.indisreplident OR i.indisclustered)
-		  AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid=x.oid)
-		  AND NOT EXISTS (SELECT 1 FROM pg_inherits p WHERE p.inhrelid=x.oid)
-		  AND t.relname IN (`+Placeholders(len(tables))+`)
-		ORDER BY t.relname, x.relname`, args...)
+	indexes, err := secondaryIndexes(ctx, tx, tables)
 	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	type index struct{ name, definition string }
-	var indexes []index
-	for rows.Next() {
-		var table string
-		var ix index
-		if err := rows.Scan(&table, &ix.name, &ix.definition); err != nil {
-			return nil, err
-		}
-		indexes = append(indexes, ix)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	for _, ix := range indexes {
 		if _, err := tx.ExecContext(ctx, "DROP INDEX "+quoteIdent(ix.name)); err != nil {
-			return nil, fmt.Errorf("set aside fixture index %s: %w", ix.name, err)
+			return nil, fmt.Errorf("set aside index %s: %w", ix.name, err)
 		}
 	}
 	return func() error {
 		for _, ix := range indexes {
 			start := time.Now()
 			if _, err := tx.ExecContext(ctx, ix.definition); err != nil {
-				return fmt.Errorf("rebuild fixture index %s: %w", ix.name, err)
+				return fmt.Errorf("rebuild index %s: %w", ix.name, err)
 			}
 			restorePhase(ctx, "index", ix.name, start)
 		}

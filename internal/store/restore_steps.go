@@ -73,6 +73,9 @@ type restoreRun struct {
 	conn  *sql.Conn
 	tx    *sql.Tx
 	split bool
+	// builders builds the loaded tables' indexes on other sessions
+	// (restore_indexes.go); nil builds them in the restore's own step.
+	builders *indexBuilders
 }
 
 func (r *restoreRun) begin(ctx context.Context) (*sql.Tx, error) {
@@ -154,7 +157,7 @@ func (t restoreStateTrigger) trigger() suspendedTrigger {
 }
 
 // schemaTables lists every base table in the schema except the migration
-// ledger and the restore record.
+// ledger and the restore records.
 func schemaTables(ctx context.Context, q queryer) ([]string, error) {
 	rows, err := q.QueryContext(ctx, `SELECT c.relname FROM pg_class c
 		WHERE c.relnamespace=current_schema()::regnamespace AND c.relkind IN ('r','p') AND NOT c.relispartition
@@ -169,7 +172,7 @@ func schemaTables(ctx context.Context, q queryer) ([]string, error) {
 		if err := rows.Scan(&name); err != nil {
 			return nil, err
 		}
-		if name != "schema_migrations" && name != logicalRestoreState {
+		if name != "schema_migrations" && name != logicalRestoreState && name != logicalRestoreIndexes {
 			out = append(out, name)
 		}
 	}
@@ -223,7 +226,8 @@ func markRestore(ctx context.Context, tx *sql.Tx, seeds []restoreSeed, triggers 
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS `+logicalRestoreState+` (id INTEGER PRIMARY KEY CHECK (id=1), state TEXT NOT NULL)`); err != nil {
+	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS `+logicalRestoreState+` (id INTEGER PRIMARY KEY CHECK (id=1), state TEXT NOT NULL);
+		CREATE TABLE IF NOT EXISTS `+logicalRestoreIndexes+` (name TEXT PRIMARY KEY, definition TEXT NOT NULL)`); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO `+logicalRestoreState+`(id,state) VALUES (1,?)`, string(data))
@@ -246,7 +250,8 @@ func finishRestore(ctx context.Context, tx *sql.Tx) error {
 // resetRestore returns a database holding an unfinished restore to its
 // state before that restore: every table emptied, the recorded rows put
 // back with triggers off (they are the complete earlier state, derived rows
-// included), then the recorded triggers re-enabled as they were.
+// included), any index it set aside built again, then the recorded triggers
+// re-enabled as they were.
 func resetRestore(ctx context.Context, run *restoreRun) error {
 	var raw string
 	if err := run.tx.QueryRowContext(ctx, `SELECT state FROM `+logicalRestoreState+` WHERE id=1`).Scan(&raw); err != nil {
@@ -300,6 +305,13 @@ func resetRestore(ctx context.Context, run *restoreRun) error {
 			SELECT `+list+` FROM json_populate_recordset(NULL::`+quoteIdent(seed.Table)+`, CAST(? AS json))`, string(seed.Rows)); err != nil {
 			return fmt.Errorf("put back %s: %w", seed.Table, err)
 		}
+	}
+	if _, err := run.step(ctx); err != nil {
+		return err
+	}
+	// Indexes the earlier attempt set aside and never built.
+	if err := rebuildRecordedIndexes(ctx, run.tx); err != nil {
+		return err
 	}
 	if _, err := run.step(ctx); err != nil {
 		return err

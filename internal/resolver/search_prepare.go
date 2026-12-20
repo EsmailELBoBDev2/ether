@@ -1109,7 +1109,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 		})
 		r, cutoff, e := p.searchPlaybackSources(searchCtx, indexer, req, func(batch []core.Release) { onArrived(searchCtx, batch) })
 		r = p.svc.stripNativeLocalFiles(filterOutPlaceholders(r))
-		var norm []core.Release
+		var norm, published []core.Release
 		if e == nil && searchCtx.Err() == nil && !ls.isCanceled() {
 			norm = p.svc.normalizeSearchResults(req, r)
 		}
@@ -1122,14 +1122,14 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 				if incomplete && cutoff {
 					scope = p.shareKey
 				}
-				p.svc.publishSearchAnswer(ctx, ls, searchCacheEntry{
+				published = p.svc.publishSearchAnswer(ctx, ls, searchCacheEntry{
 					req: req, results: norm, private: core.PrivateHashesFrom(searchCtx).Hashes(),
 					incomplete: incomplete, incompleteScope: scope, gapUntil: gapUntil,
 				})
 			}
 			finished = true
 		}()
-		p.svc.finishLiveSearch(ls, norm)
+		p.svc.finishLiveSearch(ls, published)
 		done <- answer{r, e}
 		sent = true
 		if searchCtx.Err() == nil && !ls.isCanceled() {
@@ -1250,16 +1250,16 @@ func (p *searchPreparation) searchShared(ctx context.Context, indexer core.Index
 		})
 		r, e := indexer.Search(searchCtx, req)
 		r = p.svc.stripNativeLocalFiles(filterOutPlaceholders(r))
-		var norm []core.Release
+		var published []core.Release
 		if e == nil && searchCtx.Err() == nil && !ls.isCanceled() {
-			norm = p.svc.normalizeSearchResults(req, r)
+			norm := p.svc.normalizeSearchResults(req, r)
 			incomplete, gapUntil := p.svc.searchCoverage(coverage, norm)
-			p.svc.publishSearchAnswer(ctx, ls, searchCacheEntry{
+			published = p.svc.publishSearchAnswer(ctx, ls, searchCacheEntry{
 				req: req, results: norm, private: core.PrivateHashesFrom(searchCtx).Hashes(),
 				incomplete: incomplete, gapUntil: gapUntil,
 			})
 		}
-		p.svc.finishLiveSearch(ls, norm)
+		p.svc.finishLiveSearch(ls, published)
 		done <- answer{r, e}
 	}()
 	select {
@@ -1297,7 +1297,7 @@ func (p *searchPreparation) waitForPlaySearch(ctx context.Context, ls *liveSearc
 			return nil, err
 		}
 		ls.mu.Lock()
-		rev, done, changed, answer := ls.rev, ls.done, ls.changed, ls.answer
+		rev, done, changed, answer := ls.rev, ls.done, ls.changed, ls.playAnswer
 		round := ls.sourceRound
 		var results []core.Release
 		if rev != seen {

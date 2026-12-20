@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -74,14 +75,17 @@ func TestPublishSearchPartsBesideABackgroundWriter(t *testing.T) {
 	})
 }
 
-func TestPlexAutoTapHandsOffWhileSearchPartsWaitForWriter(t *testing.T) {
-	var db *sql.DB
+func openSearchPartsTestDB(t *testing.T) *sql.DB {
+	t.Helper()
 	if os.Getenv(store.TestPostgresEnv) != "" {
-		db = store.OpenTest(t)
-	} else {
-		// A disk-backed WAL fixture lets the lookup read beside a writer.
-		db = openTestDB(t)
+		return store.OpenTest(t)
 	}
+	// A disk-backed WAL fixture lets the lookup read beside a writer.
+	return openTestDB(t)
+}
+
+func TestPlexAutoTapHandsOffWhileSearchPartsWaitForWriter(t *testing.T) {
+	db := openSearchPartsTestDB(t)
 	row := rel("cold-source", "Severance.S01E01.1080p.WEB-DL.DD5.1.H264-GROUP", 3000)
 	idx := &gatedStreamIndexer{
 		batch1: []core.Release{row}, batch1Sent: make(chan struct{}), releaseSlow: closedDone,
@@ -154,5 +158,119 @@ func TestPlexAutoTapHandsOffWhileSearchPartsWaitForWriter(t *testing.T) {
 	part := partids.EncodeRelease(id, true)
 	if key, release, ok := partids.LookupRelease(guard, db, part); !ok || key != title.Key || release != partids.ReleaseChoicePrefix+row.ID {
 		t.Fatalf("Part %d resolved to key=%v release=%q present=%v", part, key, release, ok)
+	}
+}
+
+type finalAnswerIndexer struct{ fakeIndexer }
+
+func (i *finalAnswerIndexer) SearchWith(ctx context.Context, req core.SearchRequest, _ func([]core.Release)) ([]core.Release, error) {
+	return i.Search(ctx, req)
+}
+
+func TestFailedFinalPartsStayPrivateToAutoPlayback(t *testing.T) {
+	db := openSearchPartsTestDB(t)
+	ctx, cancel := context.WithTimeout(core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback), 8*time.Second)
+	defer cancel()
+	// Fail only the final release's insert. The earlier batch remains durable
+	// and gives the version subscriber a snapshot before the search finishes.
+	stmt := `CREATE TRIGGER reject_final_part BEFORE INSERT ON plex_release_parts
+		WHEN NEW.release_id = 'failed-final' BEGIN SELECT RAISE(ABORT, 'test Part failure'); END`
+	if store.DialectOf(db) == store.Postgres {
+		stmt = `ALTER TABLE plex_release_parts ADD CHECK (release_id <> 'failed-final')`
+	}
+	if _, err := db.ExecContext(ctx, stmt); err != nil {
+		t.Fatal(err)
+	}
+	committed := rel("committed-batch", "The.Signal.1999.720p.BluRay.x264-GROUP", 3000)
+	failed := rel("failed-final", "The.Signal.1999.1080p.BluRay.x264-GROUP", 6000)
+	idx := &finalAnswerIndexer{fakeIndexer{releases: []core.Release{committed, failed}}}
+	cfg := testCfg()
+	s := New(idx, fakeHealth{}, db, cfg, Options{})
+	t.Cleanup(func() { _ = s.Close() })
+	title, caps := matrixTitle(), webCaps()
+	search := s.titleSearchRequest(title)
+	req := core.ResolveRequest{Title: title, Client: caps}
+	prep := newSearchPreparation(ctx, s, req, search, SelectProfile(cfg.Quality, caps, nil), "", false)
+	defer prep.close()
+	prep.shareSearch = true
+	ls, _ := s.startLiveSearch(search, true, prep.shareKey, true)
+	defer s.finishLiveSearch(ls, nil)
+	if follower, joined := s.startLiveSearch(search, true, prep.shareKey, true); !joined || follower != ls {
+		t.Fatal("matching Auto follower did not join")
+	}
+	ls.add(s, []core.Release{committed})
+	firstSnapshot := make(chan struct{}, 1)
+	type watchResult struct {
+		err       error
+		sawFailed bool
+	}
+	watched := make(chan watchResult, 1)
+	go func() {
+		var result watchResult
+		result.err = s.WatchVersionSlots(ctx, req, core.MaxVariants, nil, func(offers []core.ReleaseVariant) {
+			result.sawFailed = result.sawFailed || slices.ContainsFunc(offers, func(offer core.ReleaseVariant) bool {
+				return offer.Release.ID == failed.ID
+			})
+			select {
+			case firstSnapshot <- struct{}{}:
+			default:
+			}
+		})
+		watched <- result
+	}()
+	select {
+	case <-firstSnapshot:
+	case result := <-watched:
+		t.Fatalf("subscriber exited before observing the live search: %v", result.err)
+	case <-ctx.Done():
+		t.Fatalf("subscriber did not attach: %v", ctx.Err())
+	}
+	searchCtx := context.WithValue(context.WithValue(ctx, liveSearchContextKey{}, ls), searchPreparationKey{}, prep)
+	rows, _, err := s.searchCached(searchCtx, search, false)
+	if err != nil || len(rows) != 2 || rows[1].ID != failed.ID {
+		t.Fatalf("Auto leader lost the final candidate: rows=%v err=%v", rows, err)
+	}
+	answer, err := prep.waitForPlaySearch(ctx, ls)
+	if err != nil || answer == nil || len(answer.results) != 2 || answer.results[1].ID != failed.ID {
+		t.Fatalf("Auto follower lost the final candidate: answer=%+v err=%v", answer, err)
+	}
+	if rows, _, done, _ := ls.snapshot(); !done || len(rows) != 1 || rows[0].ID != committed.ID {
+		t.Fatalf("final public snapshot: rows=%v done=%v", rows, done)
+	}
+	if _, cached := s.searchEntryFor(search); cached {
+		t.Fatal("failed final publication reached the shared cache")
+	}
+	missing, err := partids.Unpublished(ctx, db, title.Key, []string{committed.ID, failed.ID})
+	if err != nil || !slices.Equal(missing, []string{failed.ID}) {
+		t.Fatalf("unpublished Parts = %v, err=%v", missing, err)
+	}
+	select {
+	case result := <-watched:
+		if result.err != nil || result.sawFailed {
+			t.Fatalf("subscriber result: %+v", result)
+		}
+	case <-ctx.Done():
+		t.Fatalf("subscriber did not complete: %v", ctx.Err())
+	}
+}
+
+func TestSeasonDerivedFinalAnswerStaysWithLookup(t *testing.T) {
+	db := openSearchPartsTestDB(t)
+	row := rel("season-derived", "Taskmaster.S03E05.1080p.WEB-DL.H264-GROUP", 3000)
+	s := New(&fakeIndexer{releases: []core.Release{row}}, nil, db, testCfg(), Options{})
+	t.Cleanup(func() { _ = s.Close() })
+	title := refillEpisode(5)
+	search := s.titleSearchRequest(title)
+	ls := s.beginLiveSearch(search)
+	ctx := core.WithSeasonLookup(context.WithValue(t.Context(), liveSearchContextKey{}, ls))
+	rows, _, err := s.searchCached(ctx, search, false)
+	if err != nil || len(rows) != 1 || rows[0].ID != row.ID {
+		t.Fatalf("season lookup lost its episode candidate: rows=%v err=%v", rows, err)
+	}
+	if rows, _, done, _ := ls.snapshot(); !done || len(rows) != 0 {
+		t.Fatalf("final public snapshot from a season lookup: rows=%v done=%v", rows, done)
+	}
+	if _, cached := s.searchEntryFor(search); cached {
+		t.Fatal("season result entered the per-episode search cache")
 	}
 }

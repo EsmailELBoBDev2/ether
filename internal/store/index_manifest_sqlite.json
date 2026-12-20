@@ -474,6 +474,8 @@
 {"name":"libraries_local_mixed_member","table":"libraries_catalogue_members","def":"ON libraries_catalogue_members(key,source_id)\n\t\tWHERE source_id LIKE 'local:%'"},
 {"name":"local_catalogue_added_asc","table":"libraries_catalogue_members","def":"ON libraries_catalogue_members\n\t(source_id, (local_added_at IS NULL), local_added_at ASC, key) WHERE source_id LIKE 'local:%'"},
 {"name":"local_catalogue_added_desc","table":"libraries_catalogue_members","def":"ON libraries_catalogue_members\n\t(source_id, (local_added_at IS NULL), local_added_at DESC, key) WHERE source_id LIKE 'local:%'"},
+{"name":"local_catalogue_latest","table":"libraries_catalogue_members","def":"ON libraries_catalogue_members(source_id,title_type,title_added_ts DESC,key) WHERE source_id LIKE 'local:%'"},
+{"name":"local_catalogue_member_key","table":"libraries_catalogue_members","def":"ON libraries_catalogue_members(key) WHERE source_id LIKE 'local:%'"},
 {"name":"live_event_reveals_viewer_time","table":"live_event_reveals","def":"ON live_event_reveals(viewer_id, revealed_at)"},
 {"name":"livetv_catchup_watch_guide","table":"livetv_catchup_watch","def":"ON livetv_catchup_watch(guide_source, guide_id, start_ms)"},
 {"name":"livetv_catchup_watch_resume","table":"livetv_catchup_watch","def":"ON livetv_catchup_watch(user_id, last_viewed_ms DESC, programme_id DESC) WHERE offset_ms\u003e0"},

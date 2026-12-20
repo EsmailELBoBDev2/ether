@@ -397,13 +397,16 @@ type App struct {
 	load          *sysload.Sampler // machine load for the Overview
 	playback      *playback.Manager
 	// pinUpkeepWake wakes the preferred pin upkeep schedule.
-	pinUpkeepWake       pinUpkeepWake
-	uploadBudget        *uploadbudget.Manager
-	tracePlayback       bool // ETHER_TRACE_PLAYBACK, set in buildPlayback
-	prefetch            *prefetch.Prefetcher
-	cachefill           *cachefill.Manager
-	plextv              *plextv.Client
-	plexGUID            *plexguid.Service
+	pinUpkeepWake pinUpkeepWake
+	uploadBudget  *uploadbudget.Manager
+	tracePlayback bool // ETHER_TRACE_PLAYBACK, set in buildPlayback
+	prefetch      *prefetch.Prefetcher
+	cachefill     *cachefill.Manager
+	plextv        *plextv.Client
+	plexGUID      *plexguid.Service
+	// artworkIdle reports the shared artwork queues' pending work, for
+	// waitForIdle.
+	artworkIdle         []func() <-chan struct{}
 	plexMeta            *plexmeta.Service
 	plexWatch           *plexwatch.Service
 	plexServers         *plexwatch.Servers

@@ -367,12 +367,14 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 		t.Fatal("MCP read tool inventory is empty")
 	}
 	var closeWorkers []func()
+	stats := &routeSweepSetupStats{}
 	defer func() {
 		for _, closeWorker := range closeWorkers {
 			closeWorker()
 		}
+		// Each App's background work is counted when it closes.
+		t.Logf("route sweep background work:%s", stats.backgroundTable())
 	}()
-	stats := &routeSweepSetupStats{}
 	setup := func() ([]perfharness.SweepWorker, error) {
 		start := time.Now()
 		defer func() { stats.workersReady.Store(int64(time.Since(start))) }()
@@ -517,8 +519,11 @@ func newRouteSweepWorker(ctx context.Context, opts Options, restore func() (rout
 		}
 		active.Handler().ServeHTTP(w, r)
 	}))
+	var domain string
 	closeApp := func() {
 		if current != nil {
+			current.perf.waitTraces()
+			stats.background(true, store.LineageBackground(domain))
 			stopApp()
 			server.CloseClientConnections()
 			serving.Lock()
@@ -586,6 +591,11 @@ func newRouteSweepWorker(ctx context.Context, opts Options, restore func() (rout
 			if err := a.waitForIdle(settleCtx); err != nil {
 				return fmt.Errorf("waiting for cold fixture startup: %w", err)
 			}
+			var err error
+			if domain, err = store.LineageDomain(settleCtx, a.db); err != nil {
+				return fmt.Errorf("naming the cold fixture's database: %w", err)
+			}
+			stats.background(false, store.LineageBackground(domain))
 			// Startup work can populate different catalogue entries at each
 			// scale. Start the measured cold route with a fresh read generation.
 			a.catalog.CatalogueSourcesChanged()
@@ -655,7 +665,11 @@ func routeSweepUnattributed(statements []store.StatementStat) error {
 		}
 		sites[site] = true
 	}
-	return fmt.Errorf("unattributed database work during the request: %d statements no request started and no origin names, at %s", total, strings.Join(slices.Sorted(maps.Keys(sites)), ", "))
+	hint := ""
+	if !store.TracebackAncestors() {
+		hint = " (run with GODEBUG=tracebackancestors=16 to trace work whose starting goroutine has exited)"
+	}
+	return fmt.Errorf("unattributed database work during the request: %d statements no request started and no origin names, at %s%s", total, strings.Join(slices.Sorted(maps.Keys(sites)), ", "), hint)
 }
 
 func copyRouteSweepFiles(src, dst string) error {
@@ -706,6 +720,72 @@ type routeSweepSetupStats struct {
 	workersReady                             atomic.Int64
 	colds, reused, cloned, copied, recreated atomic.Int64
 	restoreNanos, coldNanos                  atomic.Int64
+
+	// Background work by origin, from App start until its startup work is
+	// idle, and from then until the App closes.
+	mu                 sync.Mutex
+	startup, serving   map[string]*routeSweepBackground
+	startups, closings int64
+}
+
+type routeSweepBackground struct {
+	named            bool
+	apps, statements int64
+	most             int64
+}
+
+// background adds one App's background work in phase.
+func (s *routeSweepSetupStats) background(serving bool, work []store.BackgroundWork) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := &s.startup
+	if serving {
+		m = &s.serving
+		s.closings++
+	} else {
+		s.startups++
+	}
+	if *m == nil {
+		*m = map[string]*routeSweepBackground{}
+	}
+	for _, w := range work {
+		key := w.Origin
+		if !w.Named {
+			key = "unnamed at " + w.Origin
+		}
+		b := (*m)[key]
+		if b == nil {
+			b = &routeSweepBackground{named: w.Named}
+			(*m)[key] = b
+		}
+		b.apps++
+		b.statements += w.Statements
+		b.most = max(b.most, w.Statements)
+	}
+}
+
+// backgroundTable reports each origin's background statements per App.
+func (s *routeSweepSetupStats) backgroundTable() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var b strings.Builder
+	for _, phase := range []struct {
+		name string
+		m    map[string]*routeSweepBackground
+		apps int64
+	}{{"from App start until startup work is idle", s.startup, s.startups}, {"while serving the sweep", s.serving, s.closings}} {
+		fmt.Fprintf(&b, "\nbackground statements %s (%d Apps):\n| Origin | Apps that ran it | Statements | Mean per App | Most in one App |\n|---|---:|---:|---:|---:|\n", phase.name, phase.apps)
+		keys := slices.SortedFunc(maps.Keys(phase.m), func(x, y string) int { return cmp.Compare(phase.m[y].statements, phase.m[x].statements) })
+		for _, key := range keys {
+			w := phase.m[key]
+			mean := int64(0)
+			if phase.apps > 0 {
+				mean = w.statements / phase.apps
+			}
+			fmt.Fprintf(&b, "| %s | %d | %d | %d | %d |\n", key, w.apps, w.statements, mean, w.most)
+		}
+	}
+	return b.String()
 }
 
 func (s *routeSweepSetupStats) restored(how routeSweepRestore, d time.Duration) {

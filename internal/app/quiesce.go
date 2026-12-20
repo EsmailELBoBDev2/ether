@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // quiesce bounds the wait for callers that need to report a stalled worker.
@@ -76,6 +78,21 @@ func (a *App) nextBackgroundCompletion() <-chan struct{} {
 	}
 	if a.personalize != nil {
 		if signal := a.personalize.BackgroundIdle(); signal != nil {
+			return signal
+		}
+	}
+	if a.db != nil {
+		// Replaceable observations (last seen, Home artwork membership,
+		// artwork metadata) are written a moment after the request.
+		if signal := store.BookkeepingIdle(a.db); signal != nil {
+			return signal
+		}
+	}
+	if signal := a.plexGUID.Idle(); signal != nil {
+		return signal
+	}
+	for _, idle := range a.artworkIdle {
+		if signal := idle(); signal != nil {
 			return signal
 		}
 	}

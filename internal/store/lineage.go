@@ -2,11 +2,15 @@ package store
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
+	"os"
 	"runtime"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -42,6 +46,8 @@ type requestLineage struct {
 	// belongs to; nil records one that belongs to no bound request.
 	goroutines map[uint64]*lineageBinding
 	bindings   map[*lineageBinding]struct{}
+	// background counts statements no request ran, by database and origin.
+	background map[backgroundKey]*BackgroundWork
 }
 
 type lineageBinding struct {
@@ -61,7 +67,20 @@ func TrackRequestLineage(on bool) {
 		activeLineage.Store(nil)
 		return
 	}
-	activeLineage.CompareAndSwap(nil, &requestLineage{goroutines: map[uint64]*lineageBinding{}, bindings: map[*lineageBinding]struct{}{}})
+	activeLineage.CompareAndSwap(nil, &requestLineage{goroutines: map[uint64]*lineageBinding{}, bindings: map[*lineageBinding]struct{}{}, background: map[backgroundKey]*BackgroundWork{}})
+}
+
+// TracebackAncestors reports whether the process started with
+// GODEBUG=tracebackancestors, under which a goroutine's stack names every
+// ancestor. Without it, work whose starting goroutine has exited before it
+// ran a statement cannot be traced to its request.
+func TracebackAncestors() bool {
+	for _, setting := range strings.Split(os.Getenv("GODEBUG"), ",") {
+		if n, ok := strings.CutPrefix(strings.TrimSpace(setting), "tracebackancestors="); ok && n != "0" {
+			return true
+		}
+	}
+	return false
 }
 
 // RequestLineageTracked reports whether lineage tracking is on.
@@ -150,29 +169,57 @@ func lineageRecorder() recorder {
 }
 
 // statementRecorder is the recorder for a statement on the database domain
-// names: its context's, its lineage's, or, when it has neither and no origin
-// names it, the unattributed recorder of the requests in flight there.
+// names: its context's, or its lineage's. A statement with neither is
+// background work: counted by origin for the domain (LineageBackground) and,
+// when no origin names it, noted as unattributed in every request in flight
+// there.
 func statementRecorder(ctx context.Context, domain string) recorder {
 	if rec := recorderFrom(ctx); rec != nil {
 		return rec
 	}
 	l := activeLineage.Load()
-	if l == nil || ctx != nil && perftrace.Origin(ctx) != "" {
+	if l == nil {
+		return nil
+	}
+	origin := ""
+	if ctx != nil {
+		origin = perftrace.Origin(ctx)
+	}
+	return &backgroundRecorder{lineage: l, domain: domain, origin: origin}
+}
+
+// BackgroundWork is the background statements one origin ran on a database
+// while lineage was tracked. Unnamed work is keyed by its call site.
+type BackgroundWork struct {
+	Origin     string
+	Named      bool
+	Statements int64
+	Rows       int64
+}
+
+type backgroundKey struct {
+	domain, origin string
+	named          bool
+}
+
+// LineageBackground returns and resets the background work counted on the
+// database domain names.
+func LineageBackground(domain string) []BackgroundWork {
+	l := activeLineage.Load()
+	if l == nil {
 		return nil
 	}
 	l.mu.Lock()
-	bound := false
-	for b := range l.bindings {
-		if b.domain == domain {
-			bound = true
-			break
+	defer l.mu.Unlock()
+	var out []BackgroundWork
+	for key, work := range l.background {
+		if key.domain == domain {
+			out = append(out, *work)
+			delete(l.background, key)
 		}
 	}
-	l.mu.Unlock()
-	if !bound {
-		return nil
-	}
-	return &unattributedRecorder{lineage: l, domain: domain}
+	slices.SortFunc(out, func(a, b BackgroundWork) int { return cmp.Compare(b.Statements, a.Statements) })
+	return out
 }
 
 // LineageDomain names the database db opens for request lineage.
@@ -205,29 +252,33 @@ func (l *requestLineage) resolve() *lineageBinding {
 	if !bound {
 		return nil
 	}
-	id, parent := currentGoroutine()
+	id, ancestors := currentGoroutine()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if b, ok := l.goroutines[id]; ok {
 		return b
 	}
-	if b, ok := l.goroutines[parent]; ok {
-		l.goroutines[id] = b
-		return b
-	}
-	// The parent has not run a statement yet. Walk the ancestry through
-	// every live goroutine; an ancestor that has exited ends the walk.
-	parents := allGoroutineParents()
+	// With GODEBUG=tracebackancestors the stack names every ancestor, live
+	// or not. Without it, only the parent is named; walk on through the
+	// live goroutines, where an ancestor that has exited ends the walk.
 	chain := []uint64{id}
 	var found *lineageBinding
-	for g := parent; g != 0; g = parents[g] {
+	resolved := false
+	for _, g := range ancestors {
 		if b, ok := l.goroutines[g]; ok {
-			found = b
+			found, resolved = b, true
 			break
 		}
 		chain = append(chain, g)
-		if len(chain) > 64 {
-			break
+	}
+	if !resolved && len(ancestors) == 1 {
+		parents := allGoroutineParents()
+		for g := parents[ancestors[0]]; g != 0 && len(chain) <= 64; g = parents[g] {
+			if b, ok := l.goroutines[g]; ok {
+				found = b
+				break
+			}
+			chain = append(chain, g)
 		}
 	}
 	for _, g := range chain {
@@ -250,19 +301,33 @@ func (r *detachedRecorder) addSQLCounts(reads, writes, transactions int64) {
 func (r *detachedRecorder) waited(d time.Duration) { r.binding.rec.waited(d) }
 func (r *detachedRecorder) beganWrite()            { r.binding.rec.beganWrite() }
 
-// unattributedRecorder notes a statement in every request in flight on its
-// database.
-type unattributedRecorder struct {
+// backgroundRecorder counts a background statement by origin and, when no
+// origin names it, notes it in every request in flight on its database.
+type backgroundRecorder struct {
 	lineage *requestLineage
 	domain  string
+	origin  string
 }
 
-func (r *unattributedRecorder) record(query string, rows int64, d time.Duration) {
+func (r *backgroundRecorder) record(query string, rows int64, d time.Duration) {
+	key := backgroundKey{domain: r.domain, origin: r.origin, named: r.origin != ""}
+	if !key.named {
+		key.origin, _, _ = strings.Cut(callSite(), " < ")
+	}
 	r.lineage.mu.Lock()
-	bindings := make([]*lineageBinding, 0, len(r.lineage.bindings))
-	for b := range r.lineage.bindings {
-		if b.domain == r.domain {
-			bindings = append(bindings, b)
+	work := r.lineage.background[key]
+	if work == nil {
+		work = &BackgroundWork{Origin: key.origin, Named: key.named}
+		r.lineage.background[key] = work
+	}
+	work.Statements++
+	work.Rows += rows
+	var bindings []*lineageBinding
+	if !key.named {
+		for b := range r.lineage.bindings {
+			if b.domain == r.domain {
+				bindings = append(bindings, b)
+			}
 		}
 	}
 	r.lineage.mu.Unlock()
@@ -270,44 +335,69 @@ func (r *unattributedRecorder) record(query string, rows int64, d time.Duration)
 		b.note(b.unattributed, query, rows, d)
 	}
 }
-func (r *unattributedRecorder) addSQLCounts(int64, int64, int64) {}
-func (r *unattributedRecorder) waited(time.Duration)             {}
-func (r *unattributedRecorder) beganWrite()                      {}
+func (r *backgroundRecorder) addSQLCounts(int64, int64, int64) {}
+func (r *backgroundRecorder) waited(time.Duration)             {}
+func (r *backgroundRecorder) beganWrite()                      {}
 
-var goroutineHeader = []byte("goroutine ")
-var createdIn = []byte(" in goroutine ")
+var (
+	goroutineHeader = []byte("goroutine ")
+	createdIn       = []byte(" in goroutine ")
+	originatingFrom = []byte("[originating from goroutine ")
+)
 
-// currentGoroutine returns the calling goroutine's ID and the ID of the
-// goroutine that started it (0 when the runtime does not say).
-func currentGoroutine() (id, parent uint64) {
-	buf := make([]byte, 64<<10)
+// currentGoroutine returns the calling goroutine's ID and its ancestors',
+// nearest first: the goroutine that started it and, under
+// GODEBUG=tracebackancestors, the ones that started that one in turn.
+func currentGoroutine() (id uint64, ancestors []uint64) {
+	held := stackBuffers.Get().(*[]byte)
+	defer stackBuffers.Put(held)
 	for {
-		n := runtime.Stack(buf, false)
-		if n < len(buf) {
-			buf = buf[:n]
-			break
+		buf := *held
+		if n := runtime.Stack(buf, false); n < len(buf) {
+			return parseGoroutine(buf[:n])
 		}
-		buf = make([]byte, 2*len(buf))
+		*held = make([]byte, 2*len(buf))
 	}
-	return parseGoroutine(buf)
 }
 
-// parseGoroutine reads one goroutine's ID and its creator's from its stack.
-func parseGoroutine(stack []byte) (id, parent uint64) {
+var stackBuffers = sync.Pool{New: func() any { buf := make([]byte, 8<<10); return &buf }}
+
+// parseGoroutine reads one goroutine's ID and its ancestors' from its stack.
+func parseGoroutine(stack []byte) (id uint64, ancestors []uint64) {
 	if rest, ok := bytes.CutPrefix(stack, goroutineHeader); ok {
 		if end := bytes.IndexByte(rest, ' '); end > 0 {
 			id, _ = strconv.ParseUint(string(rest[:end]), 10, 64)
 		}
 	}
-	if i := bytes.LastIndex(stack, createdIn); i >= 0 {
-		rest := stack[i+len(createdIn):]
-		end := bytes.IndexByte(rest, '\n')
-		if end < 0 {
-			end = len(rest)
-		}
-		parent, _ = strconv.ParseUint(string(bytes.TrimSpace(rest[:end])), 10, 64)
+	own := stack
+	if i := bytes.Index(stack, originatingFrom); i >= 0 {
+		own = stack[:i]
 	}
-	return id, parent
+	if i := bytes.LastIndex(own, createdIn); i >= 0 {
+		if parent := leadingNumber(own[i+len(createdIn):]); parent != 0 {
+			ancestors = append(ancestors, parent)
+		}
+	}
+	for rest := stack; ; {
+		i := bytes.Index(rest, originatingFrom)
+		if i < 0 {
+			break
+		}
+		rest = rest[i+len(originatingFrom):]
+		if g := leadingNumber(rest); g != 0 && !slices.Contains(ancestors, g) {
+			ancestors = append(ancestors, g)
+		}
+	}
+	return id, ancestors
+}
+
+func leadingNumber(b []byte) uint64 {
+	end := 0
+	for end < len(b) && b[end] >= '0' && b[end] <= '9' {
+		end++
+	}
+	n, _ := strconv.ParseUint(string(b[:end]), 10, 64)
+	return n
 }
 
 // allGoroutineParents maps every live goroutine to the goroutine that
@@ -324,8 +414,8 @@ func allGoroutineParents() map[uint64]uint64 {
 	}
 	out := map[uint64]uint64{}
 	for _, stack := range bytes.Split(buf, []byte("\n\n")) {
-		if id, parent := parseGoroutine(stack); id != 0 {
-			out[id] = parent
+		if id, ancestors := parseGoroutine(stack); id != 0 && len(ancestors) != 0 {
+			out[id] = ancestors[0]
 		}
 	}
 	return out

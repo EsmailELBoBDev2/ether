@@ -15,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/plugins"
 )
 
@@ -37,7 +38,8 @@ func (a *App) newSharedArtwork(ctx context.Context) (*artworkservice.Source, fun
 		images = artworkservice.NewRemoteCache(128<<20, egress.Client(egress.CapMetadata, 20*time.Second))
 	}
 	var workers sync.WaitGroup
-	queue := artworkservice.NewQueue(ctx, &workers, 2, 512)
+	queue := artworkservice.NewQueue(perftrace.WithOrigin(ctx, "artwork palettes"), &workers, 2, 512)
+	a.artworkIdle = append(a.artworkIdle, queue.Idle)
 	collections := a.discoveryPersonal.ReviewCollections(a.collections)
 	var collectionArt artworkservice.CollectionArt
 	if art, ok := collections.(artworkservice.CollectionArt); ok {
@@ -208,6 +210,7 @@ func (a *App) newSharedArtwork(ctx context.Context) (*artworkservice.Source, fun
 		})
 		palettes.PersistFor(persists)
 	}
+	a.artworkIdle = append(a.artworkIdle, metadata.Idle)
 	source.Metadata = metadata.Get
 	source.BindMetadata(metadata)
 	return source, func() { variants.Wait(); pluginVariants.Wait(); metadata.Wait(); workers.Wait() }

@@ -235,25 +235,71 @@ func gateSequence(cs []perfharness.Client, quick bool) []perfharness.Client {
 }
 
 // restrictedListings is the Plex Apple TV client's whole-library listing
-// steps under its own name, for the restricted viewer's pass.
+// steps, and every client's Home, under the client's own name with
+// " restricted", for the restricted viewer's pass. A Home client keeps the
+// steps that discover the handles its Home requests need.
 func restrictedListings(cs []perfharness.Client) []perfharness.Client {
+	var out []perfharness.Client
 	for _, c := range cs {
-		if c.Name != "plex-appletv" {
+		keep := restrictedSteps[c.Name]
+		if keep == nil {
 			continue
 		}
-		c.Name = "plex-appletv restricted"
+		last := -1
+		for n, st := range c.Steps {
+			if keep[st.Name] {
+				last = n
+			}
+		}
 		var steps []perfharness.Step
-		for _, st := range c.Steps {
-			switch st.Name {
-			case "/library/sections", "shows allLeaves p1", "shows allLeaves deep", "shows all type=4 p1", "shows all type=3 p1",
-				"plugin Home cold Home", "plugin Recommended cold Home", "plugin collection Recommended cold Home":
+		for n, st := range c.Steps {
+			if keep[st.Name] || st.Discover != nil && n < last {
 				steps = append(steps, st)
 			}
 		}
+		if len(steps) == 0 {
+			continue
+		}
+		c.Name += " restricted"
 		c.Steps = steps
-		return []perfharness.Client{c}
+		out = append(out, c)
 	}
-	return nil
+	return out
+}
+
+// restrictedListingSteps are the whole-library listings whose first page
+// must hold titles for the restricted viewer.
+var restrictedListingSteps = map[string]bool{
+	"shows allLeaves p1": true, "shows all type=4 p1": true, "shows all type=3 p1": true,
+	"plugin Home cold Home": true, "plugin Recommended cold Home": true, "plugin collection Recommended cold Home": true,
+}
+
+// restrictedSteps is what the restricted viewer replays per client: the
+// listings above, and every Home request: a rating cap and a share filter
+// apply to each row Home builds.
+var restrictedSteps = map[string]map[string]bool{
+	"plex-appletv": {
+		"/library/sections": true, "shows allLeaves deep": true,
+		"shows allLeaves p1": true, "shows all type=4 p1": true, "shows all type=3 p1": true,
+		"plugin Home cold Home": true, "plugin Recommended cold Home": true, "plugin collection Recommended cold Home": true,
+		"/hubs cold Home": true, "/hubs": true, "/hubs/promoted cold Home": true, "/hubs/promoted": true,
+		"/hubs/promoted bare cold Home": true, "/hubs/promoted bare": true,
+		"/hubs/continueWatching": true, "/library/onDeck": true,
+	},
+	"vela": {"bootstrap": true, "library shows rows": true},
+	"infuse-jellyfin": {
+		"/UserViews cold Home": true, "/UserItems/Resume cold Home": true, "/UserItems/Resume": true,
+		"/Shows/NextUp cold Home": true, "/Shows/NextUp": true,
+		"/Items/Latest movies cold Home": true, "/Items/Latest movies": true,
+		"/Items/Latest shows cold Home": true, "/Items/Latest shows": true,
+		"/Movies/Recommendations cold Home": true,
+	},
+	"emby-sdk": {
+		"/Users/{id}/Views cold Home": true, "/Users/{id}/Items/Resume cold Home": true, "/Users/{id}/Items/Resume": true,
+		"/Shows/NextUp cold Home": true, "/Shows/NextUp": true,
+		"/Users/{id}/Items/Latest cold Home": true, "/Users/{id}/Items/Latest": true, "favorites cold Home": true,
+	},
+	"silo-appletv": {"home/sections": true},
 }
 
 // perfAppStarted, when set, learns each scale's App (the gate's own proof).
@@ -944,8 +990,12 @@ WHERE v.viewer_id=? AND v.view_id=v.library_id`, user.ID).Scan(&admitted); err !
 		r.Sequential(ctx, "cold", viewers[perfharness.RestrictedViewer:perfharness.RestrictedViewer+1], restricted)
 		r.Sequential(ctx, "warm", viewers[perfharness.RestrictedViewer:perfharness.RestrictedViewer+1], restricted)
 		cs = append(cs, restricted...)
+		names := map[string]bool{}
+		for _, c := range restricted {
+			names[c.Name] = true
+		}
 		for _, res := range r.Results() {
-			if res.Client != restricted[0].Name {
+			if !names[res.Client] {
 				continue
 			}
 			t.Logf("%s: restricted %s: %d, %d bytes", name, res.Step, res.Status, res.Bytes)
@@ -954,7 +1004,7 @@ WHERE v.viewer_id=? AND v.view_id=v.library_id`, user.ID).Scan(&admitted); err !
 			}
 			// Page 1 of each listing must hold titles: an empty container
 			// would pass the scale comparison without measuring anything.
-			if res.Step != "/library/sections" && !strings.HasSuffix(res.Step, "deep") && res.Bytes < 4096 {
+			if restrictedListingSteps[res.Step] && res.Bytes < 4096 {
 				t.Errorf("%s: restricted viewer %s listed nothing (%d bytes)", name, res.Step, res.Bytes)
 			}
 		}

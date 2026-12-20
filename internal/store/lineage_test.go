@@ -2,7 +2,10 @@ package store
 
 import (
 	"context"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 
@@ -14,6 +17,15 @@ import (
 // no statement. Work nobody started and nothing names is unattributed, and
 // work a named loop runs is neither.
 func TestRequestLineageAttributesDetachedWork(t *testing.T) {
+	if !TracebackAncestors() {
+		// The runtime reads GODEBUG only at start: run again with it.
+		cmd := exec.Command(os.Args[0], "-test.run=^TestRequestLineageAttributesDetachedWork$", "-test.count=1")
+		cmd.Env = append(os.Environ(), "GODEBUG=tracebackancestors=16")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("with GODEBUG=tracebackancestors: %v\n%s", err, out)
+		}
+		return
+	}
 	ctx := context.Background()
 	db, err := OpenPath(ctx, filepath.Join(t.TempDir(), "lineage.db"))
 	if err != nil {
@@ -79,6 +91,23 @@ func TestRequestLineageAttributesDetachedWork(t *testing.T) {
 			inner.Wait()
 		})
 		wg.Wait()
+		// A grandchild whose parent exits before it runs a statement: only
+		// GODEBUG=tracebackancestors still names its request.
+		orphaned := make(chan struct{})
+		go func() {
+			go func() {
+				defer close(orphaned)
+				_, ancestors := currentGoroutine()
+				for {
+					if _, live := allGoroutineParents()[ancestors[0]]; !live {
+						break
+					}
+					runtime.Gosched()
+				}
+				query(context.Background(), `SELECT 8`)
+			}()
+		}()
+		<-orphaned
 		for _, sql := range []string{`SELECT 5`, `SELECT 6`} {
 			loopWork <- sql
 			<-loopAck
@@ -93,7 +122,7 @@ func TestRequestLineageAttributesDetachedWork(t *testing.T) {
 	for _, st := range stats.Statements() {
 		counts[st.SQL] = st.Count
 	}
-	for _, sql := range []string{`SELECT 1`, `SELECT 2`, `SELECT 3`, `SELECT 4`} {
+	for _, sql := range []string{`SELECT 1`, `SELECT 2`, `SELECT 3`, `SELECT 4`, `SELECT 8`} {
 		if counts[sql] != 1 {
 			t.Errorf("%s: recorded %d times in the request, want 1 (%v)", sql, counts[sql], counts)
 		}
@@ -107,8 +136,8 @@ func TestRequestLineageAttributesDetachedWork(t *testing.T) {
 	for _, st := range lineage.Detached {
 		detached[st.SQL] = true
 	}
-	if len(detached) != 3 || !detached[`SELECT 2`] || !detached[`SELECT 3`] || !detached[`SELECT 4`] {
-		t.Errorf("detached %v, want SELECT 2, 3 and 4", detached)
+	if len(detached) != 4 || !detached[`SELECT 2`] || !detached[`SELECT 3`] || !detached[`SELECT 4`] || !detached[`SELECT 8`] {
+		t.Errorf("detached %v, want SELECT 2, 3, 4 and 8", detached)
 	}
 	unattributed := map[string]bool{}
 	for _, st := range lineage.Unattributed {
@@ -116,6 +145,20 @@ func TestRequestLineageAttributesDetachedWork(t *testing.T) {
 	}
 	if len(unattributed) != 2 || !unattributed[`SELECT 5`] || !unattributed[`SELECT 6`] {
 		t.Errorf("unattributed %v, want SELECT 5 and 6", unattributed)
+	}
+
+	// Background work is counted by origin, on its own database only.
+	byOrigin := map[string]int64{}
+	unnamed := int64(0)
+	for _, w := range LineageBackground(domain) {
+		if w.Named {
+			byOrigin[w.Origin] += w.Statements
+		} else {
+			unnamed += w.Statements
+		}
+	}
+	if byOrigin["named loop"] != 2 || unnamed != 2 {
+		t.Errorf("background work %v and %d unnamed, want 2 from the named loop and 2 unnamed", byOrigin, unnamed)
 	}
 
 	// Once released, the same goroutines' work is no request's.

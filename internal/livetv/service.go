@@ -2252,7 +2252,8 @@ func channelFromSummary(c ChannelSummary) Channel {
 }
 
 func (s *Service) guide(ctx context.Context, u *core.User, from, until time.Time, ids []string) ([]Programme, error) {
-	if !s.Enabled() {
+	// The probe keeps the caller's statistics and origin, not its deadline.
+	if !s.enabled(context.WithoutCancel(ctx)) {
 		return nil, nil
 	}
 	if !until.After(from) || until.Sub(from) > frontend.MaxLiveGuideSpan {

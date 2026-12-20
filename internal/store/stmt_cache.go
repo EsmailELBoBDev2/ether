@@ -807,13 +807,14 @@ func (s stmtHold) execRecorded(ctx context.Context, args []driver.NamedValue) (d
 	if rec == nil && !signal {
 		return s.exec(ctx, args)
 	}
-	noteStatementArgs(rec, s.query, args)
+	site := statementSite(rec)
+	noteStatementArgs(rec, s.query, site, args)
 	start := time.Now()
 	open := trackStatement(rec, s.query, start)
 	res, err := s.exec(ctx, args)
 	d := time.Since(start)
 	if rec != nil {
-		finishStatement(rec, open, s.query, 0, d)
+		finishStatement(rec, open, s.query, site, 0, d)
 		rec.addSQLCounts(statementCounts(s.query, false))
 	}
 	if signal {
@@ -880,7 +881,8 @@ func (s stmtHold) queryRows(ctx context.Context, args []driver.NamedValue) (driv
 	if rec == nil && !signal {
 		return s.run(ctx, args)
 	}
-	noteStatementArgs(rec, s.query, args)
+	site := statementSite(rec)
+	noteStatementArgs(rec, s.query, site, args)
 	start := time.Now()
 	open := trackStatement(rec, s.query, start)
 	rows, err := s.run(ctx, args)
@@ -891,10 +893,10 @@ func (s stmtHold) queryRows(ctx context.Context, args []driver.NamedValue) (driv
 	if rec != nil {
 		rec.addSQLCounts(statementCounts(s.query, false))
 		if err != nil {
-			finishStatement(rec, open, s.query, 0, d)
+			finishStatement(rec, open, s.query, site, 0, d)
 			return nil, err
 		}
-		return countRows(rows, rec, s.query, d, open), nil
+		return countRows(rows, rec, s.query, site, d, open), nil
 	}
 	return rows, err
 }

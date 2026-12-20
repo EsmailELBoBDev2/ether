@@ -173,13 +173,14 @@ func measurePGExec(ctx context.Context, domain, query string, args []driver.Name
 	rec := withCensus(ctx, statementRecorder(ctx, domain))
 	signal := slowSignalsEnabled(ctx)
 	if rec != nil || signal {
-		noteStatementArgs(rec, query, args)
+		site := statementSite(rec)
+		noteStatementArgs(rec, query, site, args)
 		start := time.Now()
 		open := trackStatement(rec, query, start)
 		defer func() {
 			d := time.Since(start)
 			if rec != nil {
-				finishStatement(rec, open, query, 0, d)
+				finishStatement(rec, open, query, site, 0, d)
 				rec.addSQLCounts(statementCounts(query, true))
 			}
 			if signal {
@@ -202,7 +203,8 @@ func measurePGQuery(ctx context.Context, domain, query string, args []driver.Nam
 	if rec == nil && !signal {
 		return run()
 	}
-	noteStatementArgs(rec, query, args)
+	site := statementSite(rec)
+	noteStatementArgs(rec, query, site, args)
 	start := time.Now()
 	open := trackStatement(rec, query, start)
 	rows, err := run()
@@ -215,10 +217,10 @@ func measurePGQuery(ctx context.Context, domain, query string, args []driver.Nam
 	}
 	rec.addSQLCounts(statementCounts(query, true))
 	if err != nil {
-		finishStatement(rec, open, query, 0, d)
+		finishStatement(rec, open, query, site, 0, d)
 		return nil, err
 	}
-	return countRows(rows, rec, query, d, open), nil
+	return countRows(rows, rec, query, site, d, open), nil
 }
 
 func (c *pgConn) Ping(ctx context.Context) error { return c.inner.Ping(ctx) }

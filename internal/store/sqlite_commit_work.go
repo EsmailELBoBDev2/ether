@@ -489,7 +489,7 @@ func (p *workProbes) ran(query string, spent time.Duration, found bool) {
 
 // recordWorkProbe counts a probe as the one-row read it is.
 func recordWorkProbe(rec recorder, query string, spent time.Duration) {
-	rec.record(query, 1, spent)
+	rec.record(query, "", 1, spent)
 	rec.addSQLCounts(statementCounts(query, false))
 }
 

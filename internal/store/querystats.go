@@ -174,7 +174,9 @@ func QueryStatsFrom(ctx context.Context) *QueryStats {
 
 // recorder is what a driver records into: a QueryStats, or a chain of nested measurements.
 type recorder interface {
-	record(query string, rows int64, d time.Duration)
+	// record counts one finished statement. site is where it was issued,
+	// set only while call sites are captured.
+	record(query, site string, rows int64, d time.Duration)
 	addSQLCounts(reads, writes, transactions int64)
 	waited(d time.Duration)
 	beganWrite()
@@ -185,9 +187,9 @@ type chainedStats struct {
 	outer recorder
 }
 
-func (c *chainedStats) record(q string, rows int64, d time.Duration) {
-	c.inner.record(q, rows, d)
-	c.outer.record(q, rows, d)
+func (c *chainedStats) record(q, site string, rows int64, d time.Duration) {
+	c.inner.record(q, site, rows, d)
+	c.outer.record(q, site, rows, d)
 }
 
 func (c *chainedStats) beganWrite() { c.inner.beganWrite(); c.outer.beganWrite() }
@@ -268,11 +270,11 @@ const storePackage = "github.com/braedonsaunders/ether/internal/store."
 // counted in the totals; only the breakdown stops growing.
 const maxTrackedStatements = 256
 
-func (s *QueryStats) record(query string, rows int64, d time.Duration) {
-	s.recordStatement(query, rows, d, nil)
+func (s *QueryStats) record(query, site string, rows int64, d time.Duration) {
+	s.recordStatement(query, site, rows, d, nil)
 }
 
-func (s *QueryStats) recordStatement(query string, rows int64, d time.Duration, open *openStatement) {
+func (s *QueryStats) recordStatement(query, site string, rows int64, d time.Duration, open *openStatement) {
 	s.queries.Add(1)
 	s.rows.Add(rows)
 	for max := s.maxRows.Load(); rows > max && !s.maxRows.CompareAndSwap(max, rows); max = s.maxRows.Load() {
@@ -283,7 +285,7 @@ func (s *QueryStats) recordStatement(query string, rows int64, d time.Duration, 
 	if s.trackLongest.Load() && d > s.longest.Time {
 		s.longest = StatementStat{SQL: query, Time: d}
 	}
-	if st := s.statementLocked(query); st != nil {
+	if st := s.statementLocked(query, site); st != nil {
 		st.Count++
 		st.Rows += rows
 		st.Time += d
@@ -291,21 +293,35 @@ func (s *QueryStats) recordStatement(query string, rows int64, d time.Duration, 
 	s.mu.Unlock()
 }
 
-// statementLocked returns query's entry, adding it while the breakdown has
-// room. s.mu must be held.
-func (s *QueryStats) statementLocked(query string) *StatementStat {
-	st := s.stmts[query]
+// statementLocked returns the entry for query issued at site, adding it
+// while the breakdown has room. Each call site has its own entry, so a
+// statement two code paths share is counted where each ran it. s.mu must
+// be held.
+func (s *QueryStats) statementLocked(query, site string) *StatementStat {
+	key := query
+	if site != "" {
+		key += "\x00" + site
+	}
+	st := s.stmts[key]
 	if st == nil && (len(s.stmts) < maxTrackedStatements || s.trackAll.Load()) {
 		if s.stmts == nil {
 			s.stmts = make(map[string]*StatementStat)
 		}
-		st = &StatementStat{SQL: query}
-		if captureSites.Load() {
-			st.Site = callSite()
-		}
-		s.stmts[query] = st
+		st = &StatementStat{SQL: query, Site: site}
+		s.stmts[key] = st
 	}
 	return st
+}
+
+// statementSite names where a statement is being issued, while call sites
+// are captured for rec. Callers take it when the statement starts: rows are
+// often closed in a deferred call or by another function, whose stack would
+// name the wrong site.
+func statementSite(rec recorder) string {
+	if rec == nil || !captureSites.Load() {
+		return ""
+	}
+	return callSite()
 }
 
 var captureArgs atomic.Bool
@@ -321,7 +337,7 @@ const maxCapturedArgs = 64
 
 // noteStatementArgs records the arguments a statement is about to run with
 // into every QueryStats rec reaches.
-func noteStatementArgs(rec recorder, query string, args []driver.NamedValue) {
+func noteStatementArgs(rec recorder, query, site string, args []driver.NamedValue) {
 	if rec == nil || !captureArgs.Load() {
 		return
 	}
@@ -332,26 +348,26 @@ func noteStatementArgs(rec recorder, query string, args []driver.NamedValue) {
 		}
 		values[i] = arg.Value
 	}
-	noteArgs(rec, query, values)
+	noteArgs(rec, query, site, values)
 }
 
-func noteArgs(rec recorder, query string, values []any) {
+func noteArgs(rec recorder, query, site string, values []any) {
 	switch r := rec.(type) {
 	case *censusRecorder:
 		if r.inner != nil {
-			noteArgs(r.inner, query, values)
+			noteArgs(r.inner, query, site, values)
 		}
 	case *QueryStats:
 		r.mu.Lock()
-		if st := r.statementLocked(query); st != nil && len(st.Args) < maxCapturedArgs {
+		if st := r.statementLocked(query, site); st != nil && len(st.Args) < maxCapturedArgs {
 			st.Args = append(st.Args, values)
 		}
 		r.mu.Unlock()
 	case *chainedStats:
-		noteArgs(r.inner, query, values)
-		noteArgs(r.outer, query, values)
+		noteArgs(r.inner, query, site, values)
+		noteArgs(r.outer, query, site, values)
 	case *detachedRecorder:
-		noteArgs(r.binding.rec, query, values)
+		noteArgs(r.binding.rec, query, site, values)
 	}
 }
 
@@ -528,25 +544,25 @@ func (s *openStatement) pause(spent time.Duration, rows int64) {
 	}
 }
 
-func finishStatement(rec recorder, open *openStatement, query string, rows int64, d time.Duration) {
+func finishStatement(rec recorder, open *openStatement, query, site string, rows int64, d time.Duration) {
 	if rec = unwrapCensus(rec, query, rows, d, true); rec == nil {
 		return
 	}
 	if open == nil {
-		rec.record(query, rows, d)
+		rec.record(query, site, rows, d)
 		return
 	}
 	switch r := rec.(type) {
 	case *QueryStats:
-		r.recordStatement(query, rows, d, open)
+		r.recordStatement(query, site, rows, d, open)
 	case *chainedStats:
-		r.inner.recordStatement(query, rows, d, open)
-		finishStatement(r.outer, open, query, rows, d)
+		r.inner.recordStatement(query, site, rows, d, open)
+		finishStatement(r.outer, open, query, site, rows, d)
 	case *detachedRecorder:
-		finishStatement(r.binding.rec, open, query, rows, d)
+		finishStatement(r.binding.rec, open, query, site, rows, d)
 		r.binding.note(r.binding.detached, query, rows, d)
 	default:
-		rec.record(query, rows, d)
+		rec.record(query, site, rows, d)
 	}
 }
 
@@ -556,6 +572,7 @@ type countedRows struct {
 	rowsExtras
 	rec   recorder
 	query string
+	site  string
 	n     int64
 	spent time.Duration
 	done  bool
@@ -604,7 +621,7 @@ func (r *countedRows) finish() {
 		return
 	}
 	r.done = true
-	finishStatement(r.rec, r.open, r.query, r.n, r.spent)
+	finishStatement(r.rec, r.open, r.query, r.site, r.n, r.spent)
 }
 
 // rowsExtras wraps driver rows keeping every optional column and result-set
@@ -666,7 +683,7 @@ func (r rowsExtras) ColumnTypePrecisionScale(i int) (precision, scale int64, ok 
 
 // countRows wraps rows for rec, starting from the time already spent
 // executing the query.
-func countRows(rows driver.Rows, rec recorder, query string, spent time.Duration, open *openStatement) driver.Rows {
+func countRows(rows driver.Rows, rec recorder, query, site string, spent time.Duration, open *openStatement) driver.Rows {
 	open.pause(spent, 0)
-	return &countedRows{rowsExtras: rowsExtras{rows}, rec: rec, query: query, spent: spent, open: open}
+	return &countedRows{rowsExtras: rowsExtras{rows}, rec: rec, query: query, site: site, spent: spent, open: open}
 }

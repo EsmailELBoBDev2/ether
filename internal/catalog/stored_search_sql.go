@@ -131,8 +131,15 @@ func (c *Catalog) storedLexemeRanks(ctx context.Context, query string, types []c
 // transferring the lexicon rows used to score them.
 func (c *Catalog) readStoredLexemeRanks(ctx context.Context, query string, types []core.MediaType, minimum core.TitleNameRank, limit int) ([]core.TitleSearchKey, error) {
 	source, err := c.storedLexemeRanks(ctx, query, types, minimum == ExactTitleName)
-	if err != nil || source.sql == "" {
+	if err != nil {
 		return nil, err
+	}
+	return c.readLexemeRankSource(ctx, source, minimum, limit)
+}
+
+func (c *Catalog) readLexemeRankSource(ctx context.Context, source storedLexemeRankSource, minimum core.TitleNameRank, limit int) ([]core.TitleSearchKey, error) {
+	if source.sql == "" {
+		return nil, nil
 	}
 	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), "SELECT key,name_rank,score FROM ("+source.sql+
 		") matches WHERE name_rank>=? ORDER BY name_rank DESC,score DESC,key LIMIT ?", append(source.args, int(minimum), limit)...)

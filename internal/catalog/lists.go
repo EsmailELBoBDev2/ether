@@ -538,7 +538,11 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	searchScope, scoped := searchLibraryScope(ctx)
 	leadingOnly := scoped && scopedLeadingOnly(query)
 	var ix *titleIndex
-	if !leadingOnly {
+	picker := ctx.Value(titlePickerKey{}) != nil && !scoped && !localLibrary && !core.ScopedSearch(ctx) &&
+		!wantSeason && !wantEpisode && (wantMovie || wantTV) && !joinedTitleSeparator.MatchString(query) && c.StoredSearchReady(ctx)
+	if picker {
+		waitSearchLoads(ctx, nil, c.startTailLoad())
+	} else if !leadingOnly {
 		ix = c.searchIndexes(ctx, wantMovie || wantTV)
 		if ix == nil && c.searchIndexBuilding() {
 			// Just after startup the index is still being built: the literal
@@ -720,12 +724,18 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	// Mixed searches reserve separate root and child windows even before the
 	// lexicon is published. Popular episode matches cannot crowd out a series.
 	mixed := cand != nil && (wantMovie || wantTV) && (wantSeason || wantEpisode)
-	if !scoped && (ix != nil || mixed) && (wantMovie || wantTV) {
+	if !scoped && (ix != nil || picker || mixed) && (wantMovie || wantTV) {
 		var local []core.Title
 		var err error
 		var scores map[core.RatingKey]float64
 		var exact map[core.RatingKey]string
-		if ix != nil {
+		if picker {
+			var keys []core.RatingKey
+			keys, scores, exact, err = c.titlePickerRanks(ctx, sq, wantMovie, wantTV, limit)
+			if err == nil {
+				local, err = c.searchCandidateRows(ctx, keys, skipRelease, cand != nil)
+			}
+		} else if ix != nil {
 			doneLexicon := core.MeasureSearch(ctx, "title_lexicon")
 			// With no other title source and no title-name promotion, the
 			// index score and affinity completely determine root ordering.
@@ -743,7 +753,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 				names = matchName
 			}
 			candidateWindow := limit
-			keys, indexScores, exactNames, requiresTitleRows := c.searchKeyRanks(sq, wantMovie, wantTV, candidateWindow,
+			keys, indexScores, exactNames, requiresTitleRows := c.searchIx.searchKeyRanks(sq, wantMovie, wantTV, candidateWindow,
 				localLibrary || core.ScopedSearch(ctx), names)
 			scores, exact = indexScores, exactNames
 			doneLexicon()
@@ -764,7 +774,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 				local, err = c.searchCandidateRows(ctx, keys, skipRelease, cand != nil)
 			}
 		}
-		if ix == nil || (err == nil && len(local) == 0 && year > 0) {
+		if (ix == nil && !picker) || (err == nil && len(local) == 0 && year > 0) {
 			// A year retry must still find an admitted title when the
 			// popularity-ranked lexicon cut held only future titles.
 			var roots []string
@@ -798,7 +808,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			return finish(out)
 		}
 	}
-	if !scoped && (ix == nil || wantSeason || wantEpisode) {
+	if !scoped && !picker && (ix == nil || wantSeason || wantEpisode) {
 		var children []string
 		if wantSeason {
 			children = append(children, "'season'")
@@ -904,10 +914,14 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		doneTail := core.MeasureSearch(ctx, "tail_lexicon")
 		hits, scores := c.searchTail(sq, wantMovie, wantTV, limit)
 		doneTail()
+		inLibrary, err := c.searchMembership(ctx, picker, len(hits), func(i int) core.RatingKey { return hits[i].Title.Key })
+		if err != nil {
+			return nil, err
+		}
 		tail := make([]core.Title, 0, len(hits))
 		for _, e := range hits {
 			t := e.Title
-			if seen[t.Key] || c.inLibrary(t.Key) || (!unfiltered && !e.DateUnknown && !t.IsReleased(c.now())) {
+			if seen[t.Key] || inLibrary(t.Key) || (!unfiltered && !e.DateUnknown && !t.IsReleased(c.now())) {
 				continue
 			}
 			tail = append(tail, t)
@@ -1095,12 +1109,17 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	if deferredLocal {
 		loaded = c.reloadSearchRows
 	}
-	for _, t := range loaded(ctx, remote) {
+	reloaded := loaded(ctx, remote)
+	inLibrary, err := c.searchMembership(ctx, picker, len(reloaded), func(i int) core.RatingKey { return reloaded[i].Key })
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range reloaded {
 		if t.SearchScore = scoreSearchText(sq, &t); t.SearchScore == 0 {
 			// TMDB matched a name the catalogue does not hold.
 			t.SearchScore = searchRemoteOnly + popularityPrior(t.Popularity, t.VoteCount)
 		}
-		if !c.inLibrary(t.Key) {
+		if !inLibrary(t.Key) {
 			t.SearchScore = outsideScore(t.SearchScore)
 		}
 		if tailKeys[t.Key] {

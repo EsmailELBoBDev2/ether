@@ -97,6 +97,13 @@ func TestSpellDistanceLeavesShortWordsAndNumbers(t *testing.T) {
 
 func spellTestCatalog(t *testing.T) (*Catalog, context.Context) {
 	t.Helper()
+	c, ctx := coldSpellTestCatalog(t)
+	waitSearchIndex(t, c, ctx)
+	return c, ctx
+}
+
+func coldSpellTestCatalog(t *testing.T) (*Catalog, context.Context) {
+	t.Helper()
 	c := newChunkTestCatalog(t)
 	ctx := context.Background()
 	c.SetNow(func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) })
@@ -121,7 +128,6 @@ func spellTestCatalog(t *testing.T) (*Catalog, context.Context) {
 	if err := c.upsertMany(ctx, titles, upsertOpts{browsable: true}); err != nil {
 		t.Fatal(err)
 	}
-	waitSearchIndex(t, c, ctx)
 	return c, ctx
 }
 
@@ -475,5 +481,25 @@ func TestShortLiteralMigrationRepairsPendingTitles(t *testing.T) {
 	}
 	if indexed != 1 || pending != 0 {
 		t.Fatalf("indexed=%d pending=%d, want 1 and 0", indexed, pending)
+	}
+}
+
+func TestColdTitlePickerMatchesTitleIndex(t *testing.T) {
+	c, ctx := coldSpellTestCatalog(t)
+	ctx = core.WithLocalResponse(core.WithExplicitSearch(ctx))
+	queries := []string{"star", "star wars", "starwars", "new hope star wars", "the gilded", "the guilded age", "the gildd age", "matirx", "amelie", "Amelie Poulain", "spider man", "shogun", "freiren", "The Guilded Age 2022", "up", "1917", "unknown"}
+	got := make(map[string][]string)
+	for _, q := range queries {
+		got[q] = searchTitles(t, c, WithTitlePicker(ctx), q)
+	}
+	if c.searchIndexBuilding() || c.searchIx.ix.Load() != nil {
+		t.Fatal("a title picker started a catalogue-wide search snapshot")
+	}
+	waitSearchIndex(t, c, ctx)
+	for _, q := range queries {
+		want := searchTitles(t, c, ctx, q)
+		if !slices.Equal(got[q], want) {
+			t.Errorf("picker %q = %v, title index = %v", q, got[q], want)
+		}
 	}
 }

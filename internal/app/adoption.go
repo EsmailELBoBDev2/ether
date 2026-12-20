@@ -12,6 +12,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/mediaservers"
 	"github.com/braedonsaunders/ether/internal/migrate"
 	"github.com/braedonsaunders/ether/internal/onair"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 )
 
 func (a *App) buildAdoption() {
@@ -51,6 +52,13 @@ func (a *App) buildAdoption() {
 type backgroundGroup struct{ sync.WaitGroup }
 
 func (g *backgroundGroup) start(fn func()) { g.Add(1); go func() { defer g.Done(); fn() }() }
+
+// run starts fn with ctx named origin (perftrace.WithOrigin): the database
+// census counts what the loop does to the database under that name.
+func (g *backgroundGroup) run(ctx context.Context, origin string, fn func(context.Context)) {
+	ctx = perftrace.WithOrigin(ctx, origin)
+	g.start(func() { fn(ctx) })
+}
 
 func adoptionHandlers(a *App, m map[string]http.Handler) {
 	m["adoption/migration"] = a.migration.Handler()

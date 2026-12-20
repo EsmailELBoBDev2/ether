@@ -132,7 +132,11 @@ var upgradeCodedReviewed = map[store.Dialect]map[string]string{
 		"catalog_child_rating_projection/2": "drops and creates triggers",
 		"catalog_child_rating_projection/3": "creates an empty queue table, and drops and creates triggers",
 		"catalog_stored_search_lexicon/2":   "creates triggers",
+		"catalog_write_projections/7":       "creates three empty queue tables, and drops and creates triggers",
+		"localmedia_mixed/5":                "creates an empty queue table, and drops and creates triggers",
 		"localmedia_plex_parts/2":           "replaces a view",
+		"localmedia_plex_parts/4":           "creates an empty queue table, reads whether one trigger exists (sqlite_schema), and drops and creates two triggers",
+		"network_index/3":                   "creates an empty queue table, and drops and creates triggers",
 		"pluginitems/88":                    "adds a column to plugin_kinds",
 	},
 	store.Postgres: {

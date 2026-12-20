@@ -142,7 +142,7 @@ func streamArchiveChunk(dialect store.Dialect) store.BackfillChunk {
 		if err := store.LockKey(ctx, dialect, tx, channelWriterLockKey); err != nil {
 			return "", false, err
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT data FROM livetv_channels WHERE id>? ORDER BY id LIMIT ?`, after, store.ChunkRows(ctx, 200))
+		rows, err := tx.QueryContext(ctx, `SELECT id,data FROM livetv_channels WHERE id>? ORDER BY id LIMIT ?`, after, store.ChunkRows(ctx, 200))
 		if err != nil {
 			return "", false, err
 		}
@@ -200,8 +200,14 @@ func derivedStreamArchives(ctx context.Context, db *sql.DB, q store.Querier, lis
 func deriveStoredArchives(ctx context.Context, q store.Querier, page []Channel) ([]*Channel, error) {
 	byID := make(map[string]Channel, len(page))
 	var missing []any
+	hasIPTV := false
 	for _, ch := range page {
 		byID[ch.ID] = ch
+		hasIPTV = hasIPTV || ch.Kind == "iptv"
+	}
+	out := make([]*Channel, len(page))
+	if !hasIPTV {
+		return out, nil
 	}
 	wanted := map[string]bool{}
 	for _, ch := range page {
@@ -222,7 +228,7 @@ func deriveStoredArchives(ctx context.Context, q store.Querier, page []Channel) 
 		}
 	}
 	for part := range slices.Chunk(missing, 500) {
-		rows, err := store.QueryRead(ctx, q, `SELECT data FROM livetv_channels WHERE id IN (`+store.Placeholders(len(part))+`)`, part...)
+		rows, err := store.QueryRead(ctx, q, `SELECT id,data FROM livetv_channels WHERE id IN (`+store.Placeholders(len(part))+`)`, part...)
 		if err != nil {
 			return nil, err
 		}
@@ -256,7 +262,6 @@ func deriveStoredArchives(ctx context.Context, q store.Querier, page []Channel) 
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	out := make([]*Channel, len(page))
 	for i, ch := range page {
 		if derived, ok := deriveInputArchives(ch, byID, zones); ok {
 			out[i] = &derived

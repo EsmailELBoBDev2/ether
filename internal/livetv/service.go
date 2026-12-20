@@ -795,7 +795,7 @@ type queryer interface {
 // channels reads every channel in number order straight from db (a
 // transaction sees its own writes). Request paths use allChannels.
 func channels(ctx context.Context, db store.Querier) ([]Channel, error) {
-	rows, err := store.QueryRead(ctx, db, `SELECT data FROM livetv_channels ORDER BY id`)
+	rows, err := store.QueryRead(ctx, db, `SELECT id,data FROM livetv_channels ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}

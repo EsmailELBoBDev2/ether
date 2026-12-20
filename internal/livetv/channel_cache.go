@@ -203,6 +203,8 @@ func sortChannels(cs []Channel) {
 	copy(cs, sorted)
 }
 
+// decodeChannelRows reads id,data. The table key controls paging, donor
+// lookups and writes even when the JSON has a missing or stale copy of it.
 func decodeChannelRows(rows interface {
 	Close() error
 	Next() bool
@@ -212,14 +214,16 @@ func decodeChannelRows(rows interface {
 	defer rows.Close()
 	out := []Channel{}
 	for rows.Next() {
+		var id string
 		var b []byte
 		var c Channel
-		if err := rows.Scan(&b); err != nil {
+		if err := rows.Scan(&id, &b); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(b, &c); err != nil {
 			return nil, err
 		}
+		c.ID = id
 		out = append(out, c)
 	}
 	return out, rows.Err()

@@ -237,15 +237,15 @@ func seedEveryTable(t *testing.T, path string, scale int) {
 		if guardLibraryTables.MatchString(table) {
 			rows = guardLibraryRows
 		}
-		if guardSeedTable(t, tx, table, columns, rows*scale) == 0 {
-			empty = append(empty, table)
+		if written, err := guardSeedTable(t, tx, table, columns, rows*scale); written == 0 {
+			empty = append(empty, fmt.Sprintf("%s (%v)", table, err))
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	if scale == 1 && testing.Verbose() && len(empty) != 0 {
-		t.Logf("the seed could not write %d tables: %s", len(empty), strings.Join(empty, ", "))
+		t.Logf("the seed could not write %d tables: %s", len(empty), strings.Join(empty, "; "))
 	}
 	if _, err := db.ExecContext(ctx, `PRAGMA analysis_limit=0; ANALYZE; PRAGMA wal_checkpoint(TRUNCATE);`); err != nil {
 		t.Fatalf("analyse: %v", err)
@@ -300,7 +300,7 @@ func guardColumns(t *testing.T, tx *sql.Tx, table string) []guardColumn {
 }
 
 // guardJSONColumn names a text column that holds a document.
-var guardJSONColumn = regexp.MustCompile(`(?i)(json|^data$|fields|payload|spec|^meta|attrs|settings|^config|^raw|^extra|^body|_doc$|document|^info$|details|snapshot|^rules$|^tabs$|hints)`)
+var guardJSONColumn = regexp.MustCompile(`(?i)(json|^data$|fields|payload|spec|^meta|attrs|settings|^config|^raw|^extra|^body|_doc$|document|^info$|details|snapshot|^rules$|^tabs$|hints|^files$)`)
 
 // guardRatingKey is the rating key of row i: a movie, a show, a season and
 // an episode in turn, so every table that names titles names the same ones
@@ -333,9 +333,10 @@ var guardOverrides = map[string]map[string]string{
 // guardSeedTable writes rows rows into table and reports how many it kept.
 // A row the table refuses (a check) is left out; when a trigger refuses the
 // statement, it is tried again with plainer values, then left out.
-func guardSeedTable(t *testing.T, tx *sql.Tx, table string, columns []guardColumn, rows int) int {
+func guardSeedTable(t *testing.T, tx *sql.Tx, table string, columns []guardColumn, rows int) (int, error) {
 	t.Helper()
 	ctx := context.Background()
+	var failed error
 	for _, plain := range []bool{false, true} {
 		var names, values []string
 		for _, c := range columns {
@@ -371,13 +372,14 @@ func guardSeedTable(t *testing.T, tx *sql.Tx, table string, columns []guardColum
 			if _, err := tx.ExecContext(ctx, `RELEASE seed`); err != nil {
 				t.Fatal(err)
 			}
-			return int(written)
+			return int(written), nil
 		}
+		failed = err
 		if _, err := tx.ExecContext(ctx, `ROLLBACK TO seed; RELEASE seed`); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return 0
+	return 0, failed
 }
 
 // guardSeedValue is the SQL for column c's value in row i. Plain values are

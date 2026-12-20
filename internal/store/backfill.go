@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -80,4 +82,84 @@ func RegisterBackfill(component, parent string, version int, sqlite, postgres Ba
 	}
 	RegisterSQLiteChunks(component, 1, wrap(sqlite))
 	RegisterPostgresChunks(component, 1, wrap(postgres))
+}
+
+// KeyRange is the next range of a backfill that walks a table in the order
+// of its key.
+type KeyRange struct {
+	// Where matches the range's rows; Args are its arguments.
+	Where string
+	Args  []any
+	// Next is the cursor after the range; Last says the range runs to the
+	// end of the table.
+	Next string
+	Last bool
+}
+
+// NextKeyRange reads the range of table that follows cursor ("" at the
+// start) and holds at most ChunkRows(ctx, ceiling) rows, in the order of the
+// key columns order ("source_id,key"). Where names the columns with alias.
+// order must be the table's primary key, or another unique key with an
+// index, so that the range is found without reading what precedes it.
+func NextKeyRange(ctx context.Context, tx *sql.Tx, table, alias, order, cursor string, ceiling int) (KeyRange, error) {
+	columns := strings.Split(order, ",")
+	qualified := make([]string, len(columns))
+	for i, column := range columns {
+		qualified[i] = column
+		if alias != "" {
+			qualified[i] = alias + "." + column
+		}
+	}
+	tuple := func(names []string) string { return "(" + strings.Join(names, ",") + ")" }
+	marks := "(" + strings.TrimSuffix(strings.Repeat("?,", len(columns)), ",") + ")"
+	var low []any
+	if cursor != "" {
+		decoder := json.NewDecoder(strings.NewReader(cursor))
+		decoder.UseNumber()
+		if err := decoder.Decode(&low); err != nil || len(low) != len(columns) {
+			return KeyRange{}, fmt.Errorf("store: bad backfill cursor %q for %s", cursor, table)
+		}
+		for i, v := range low {
+			if n, ok := v.(json.Number); ok {
+				if whole, err := n.Int64(); err == nil {
+					low[i] = whole
+				} else if real, err := n.Float64(); err == nil {
+					low[i] = real
+				}
+			}
+		}
+	}
+	var r KeyRange
+	after := "1=1"
+	if low != nil {
+		after = tuple(columns) + ">" + marks
+	}
+	high := make([]any, len(columns))
+	targets := make([]any, len(columns))
+	for i := range high {
+		targets[i] = &high[i]
+	}
+	err := tx.QueryRowContext(ctx, "SELECT "+order+" FROM "+table+" WHERE "+after+" ORDER BY "+order+" LIMIT 1 OFFSET ?",
+		append(append([]any(nil), low...), ChunkRows(ctx, ceiling)-1)...).Scan(targets...)
+	r.Last = errors.Is(err, sql.ErrNoRows)
+	if err != nil && !r.Last {
+		return KeyRange{}, err
+	}
+	r.Where, r.Args = "1=1", nil
+	if low != nil {
+		r.Where, r.Args = tuple(qualified)+">"+marks, low
+	}
+	if r.Last {
+		return r, nil
+	}
+	for i, v := range high {
+		if b, ok := v.([]byte); ok {
+			high[i] = string(b)
+		}
+	}
+	r.Where += " AND " + tuple(qualified) + "<=" + marks
+	r.Args = append(append([]any(nil), r.Args...), high...)
+	next, err := json.Marshal(high)
+	r.Next = string(next)
+	return r, err
 }

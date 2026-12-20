@@ -3,9 +3,6 @@ package networkindex
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
-	"errors"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -59,121 +56,53 @@ func Ready(ctx context.Context, db *sql.DB) bool {
 // memberChunk inserts the member rows of the next range of catalogue keys.
 func memberChunk(d store.Dialect) store.BackfillChunk {
 	return func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
-		var low int64 = -1 << 63
-		if cursor != "" {
-			parsed, err := strconv.ParseInt(cursor, 10, 64)
-			if err != nil {
-				return "", false, err
-			}
-			low = parsed
-		}
-		var high int64
-		err := tx.QueryRowContext(ctx, "SELECT key FROM catalog_titles WHERE key>? ORDER BY key LIMIT 1 OFFSET ?",
-			low, store.ChunkRows(ctx, backfillTitles)-1).Scan(&high)
-		last := errors.Is(err, sql.ErrNoRows)
-		if err != nil && !last {
+		r, err := store.NextKeyRange(ctx, tx, "catalog_titles", "t", "key", cursor, backfillTitles)
+		if err != nil {
 			return "", false, err
-		}
-		where, args := "t.key>?", []any{low}
-		if !last {
-			where, args = where+" AND t.key<=?", append(args, high)
 		}
 		if d == store.Postgres {
 			// The member triggers lock a show's title row before they write
 			// its members. Hold the range's rows the same way, so no write
 			// slips between what this chunk reads and what it inserts.
-			if _, err := tx.ExecContext(ctx, "SELECT 1 FROM catalog_titles t WHERE "+where+
-				" AND t.type='show' ORDER BY t.key FOR SHARE", args...); err != nil {
+			if _, err := tx.ExecContext(ctx, "SELECT 1 FROM catalog_titles t WHERE "+r.Where+
+				" AND t.type='show' ORDER BY t.key FOR SHARE", r.Args...); err != nil {
 				return "", false, err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, projection+memberRowsMatching(studioJoin, where, "")+memberIgnore,
-			append(append(append([]any(nil), args...), args...), args...)...); err != nil {
+		if _, err := tx.ExecContext(ctx, projection+memberRowsMatching(studioJoin, r.Where, "")+memberIgnore,
+			append(append(append([]any(nil), r.Args...), r.Args...), r.Args...)...); err != nil {
 			return "", false, err
 		}
-		if last {
-			return "", true, nil
-		}
-		return strconv.FormatInt(high, 10), false, nil
+		return r.Next, r.Last, nil
 	}
 }
 
 // registerScopeBackfill registers the backfill of the links of one scope,
-// which reads table in the order of its primary key, order.
+// which reads table m in the order of its primary key, order. insert reads
+// the rows of m that match $range.
 func registerScopeBackfill(component, name, table, order, insert string) {
 	backfills.Lock()
 	backfills.components = append(backfills.components, component)
 	backfills.Unlock()
-	columns := strings.Split(order, ",")
 	chunk := func(d store.Dialect) store.BackfillChunk {
 		return func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
-			var low []any
-			if cursor != "" {
-				if err := decodeCursor(cursor, &low); err != nil || len(low) != len(columns) {
-					return "", false, errors.Join(errors.New("networkindex: bad backfill cursor "+cursor), err)
-				}
-			}
-			tuple := "(" + order + ")"
-			marks := "(" + strings.TrimSuffix(strings.Repeat("?,", len(columns)), ",") + ")"
-			where, args := "1=1", []any(nil)
-			if low != nil {
-				where, args = tuple+">"+marks, low
-			}
-			high := make([]any, len(columns))
-			targets := make([]any, len(columns))
-			for i := range high {
-				targets[i] = &high[i]
-			}
-			err := tx.QueryRowContext(ctx, "SELECT "+order+" FROM "+table+" WHERE "+where+" ORDER BY "+order+" LIMIT 1 OFFSET ?",
-				append(append([]any(nil), args...), store.ChunkRows(ctx, backfillLinks)-1)...).Scan(targets...)
-			last := errors.Is(err, sql.ErrNoRows)
-			if err != nil && !last {
+			r, err := store.NextKeyRange(ctx, tx, table, "m", order, cursor, backfillLinks)
+			if err != nil {
 				return "", false, err
-			}
-			if !last {
-				for i, v := range high {
-					if b, ok := v.([]byte); ok {
-						high[i] = string(b)
-					}
-				}
-				where, args = where+" AND "+tuple+"<="+marks, append(args, high...)
 			}
 			if d == store.Postgres {
 				// The scope's triggers write a link when its row changes.
 				// Hold the range's rows so none changes between what this
 				// chunk reads and what it inserts.
-				if _, err := tx.ExecContext(ctx, "SELECT 1 FROM "+table+" WHERE "+where+" ORDER BY "+order+" FOR SHARE", args...); err != nil {
+				if _, err := tx.ExecContext(ctx, "SELECT 1 FROM "+table+" m WHERE "+r.Where+" ORDER BY "+order+" FOR SHARE", r.Args...); err != nil {
 					return "", false, err
 				}
 			}
-			if _, err := tx.ExecContext(ctx, strings.Replace(insert, "$range", where, 1), args...); err != nil {
+			if _, err := tx.ExecContext(ctx, strings.Replace(insert, "$range", r.Where, 1), r.Args...); err != nil {
 				return "", false, err
 			}
-			if last {
-				return "", true, nil
-			}
-			next, err := json.Marshal(high)
-			return string(next), false, err
+			return r.Next, r.Last, nil
 		}
 	}
 	store.RegisterBackfill(component, name, 1, chunk(store.SQLite), chunk(store.Postgres))
-}
-
-// decodeCursor reads a cursor of key values, keeping whole numbers whole.
-func decodeCursor(cursor string, values *[]any) error {
-	decoder := json.NewDecoder(strings.NewReader(cursor))
-	decoder.UseNumber()
-	if err := decoder.Decode(values); err != nil {
-		return err
-	}
-	for i, v := range *values {
-		if n, ok := v.(json.Number); ok {
-			if whole, err := n.Int64(); err == nil {
-				(*values)[i] = whole
-			} else if real, err := n.Float64(); err == nil {
-				(*values)[i] = real
-			}
-		}
-	}
-	return nil
 }

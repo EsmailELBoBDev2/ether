@@ -52,7 +52,7 @@ CREATE INDEX catalog_title_short_search ON catalog_titles USING gin(ether_litera
 CREATE INDEX catalog_alt_short_search ON catalog_alt_titles USING gin(ether_literal_prefix_grams(title));`)
 	store.Register("catalog_short_literal", 5, "SELECT 1;")
 	store.RegisterDialect("catalog_short_literal", 5, store.Postgres,
-		literalPrefixGramsByChar("CREATE OR REPLACE", "ether_literal_prefix_grams_chars")+literalPrefixGramsASCII)
+		literalPrefixGramsByChar("CREATE OR REPLACE", "ether_literal_prefix_grams_chars", " OFFSET 0")+literalPrefixGramsASCII)
 	store.Register("catalog_short_literal", 4, "")
 	store.RegisterSQLiteChunks("catalog_short_literal", 4, func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
 		if cursor != "" {
@@ -93,18 +93,23 @@ END;`); err != nil {
 // in the schema it is created in. Qualified names keep the function inlinable,
 // which SET search_path would not.
 func literalPrefixGramsFunction(create string) string {
-	return literalPrefixGramsByChar(create, "ether_literal_prefix_grams")
+	return literalPrefixGramsByChar(create, "ether_literal_prefix_grams", "")
 }
 
 // literalPrefixGramsByChar is the original definition, one character at a
 // time. Version 5 keeps it, under its own name, for text with multibyte
-// characters only.
-func literalPrefixGramsByChar(create, name string) string {
+// characters only, and fences the folded text with OFFSET 0. Without the
+// fence the planner pulls the subquery up and folds the title again for
+// every reference in every character's row, which made a 56-character
+// title with an accent take 82 ms and a 1,000-character one 70 s. The fence
+// changes when the text is folded, not what any row holds, so the lexemes
+// and positions are the ones the indexes were built with.
+func literalPrefixGramsByChar(create, name, fence string) string {
 	return `DO $qualify$ BEGIN EXECUTE format($fn$` + create + ` FUNCTION ` + name + `(text) RETURNS tsvector
 LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
  SELECT to_tsvector('simple', COALESCE(string_agg(
   'a' || %1$I.ether_search_key(substr(folded, i, 1)) || ' b' || %1$I.ether_search_key(substr(folded, i, 2)), ' '), ''))
- FROM (SELECT %1$I.ether_search_lower($1) AS folded) name
+ FROM (SELECT %1$I.ether_search_lower($1) AS folded` + fence + `) name
  CROSS JOIN LATERAL generate_series(1, char_length(folded)) AS n(i)
 $$$fn$, current_schema()); END $qualify$;`
 }
@@ -115,9 +120,12 @@ $$$fn$, current_schema()); END $qualify$;`
 // indexes most of a large restore's index build; three string functions over
 // the whole title cost far less. Neither version is inlined into the index
 // expression (a STRICT SQL function whose body is not strict, as this CASE
-// is not, never is): the saving is the per-character work, and
-// ether_search_lower runs three times per call, which a body without FROM
-// cannot share. In the hex of an ASCII
+// is not, never is), and each call pays for every ether_search_lower in its
+// body, which inlines that function's 3 KB of case pairs: 0.19 ms a
+// reference on PostgreSQL 16, whatever the title. For ASCII text
+// ether_search_lower is exactly its first branch, the translate of A-Z
+// below, so the fast path writes that instead (0.55 ms a call with three
+// references, 0.01 ms without). In the hex of an ASCII
 // string every character is two digits, so "a" tokens are each pair, and
 // "b" tokens are the four-digit windows from the first and second
 // character on, the last character standing alone. Lexeme order and
@@ -126,9 +134,9 @@ $$$fn$, current_schema()); END $qualify$;`
 const literalPrefixGramsASCII = `DO $qualify$ BEGIN EXECUTE format($fn$CREATE OR REPLACE FUNCTION ether_literal_prefix_grams(text) RETURNS tsvector
 LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
  SELECT CASE WHEN octet_length($1)=char_length($1) THEN to_tsvector('simple',
-  regexp_replace(encode(convert_to(%1$I.ether_search_lower($1),'UTF8'),'hex'),'(..)',E'a\\1 ','g') ||
-  regexp_replace(encode(convert_to(%1$I.ether_search_lower($1),'UTF8'),'hex'),'(..)(..)?',E'b\\1\\2 ','g') ||
-  regexp_replace(substr(encode(convert_to(%1$I.ether_search_lower($1),'UTF8'),'hex'),3),'(..)(..)?',E'b\\1\\2 ','g'))
+  regexp_replace(encode(convert_to(translate($1,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz'),'UTF8'),'hex'),'(..)',E'a\\1 ','g') ||
+  regexp_replace(encode(convert_to(translate($1,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz'),'UTF8'),'hex'),'(..)(..)?',E'b\\1\\2 ','g') ||
+  regexp_replace(substr(encode(convert_to(translate($1,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz'),'UTF8'),'hex'),3),'(..)(..)?',E'b\\1\\2 ','g'))
  ELSE %1$I.ether_literal_prefix_grams_chars($1) END
 $$$fn$, current_schema()); END $qualify$;`
 

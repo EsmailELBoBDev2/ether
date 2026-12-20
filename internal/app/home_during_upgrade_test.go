@@ -11,6 +11,10 @@ import (
 // checks the viewer, the policy and the listing revisions.
 const homeCachedStatements = 30
 
+// homeAdmissionReads bounds Local folders admission reads for one screen:
+// a few per library scope, never one per card.
+const homeAdmissionReads = 16
+
 // TestHomeDuringUpgradeIsConstantAndCached opens a beta 7 library at two
 // sizes as a server does, so the upgrade work that follows the size of the
 // data is still pending, and reads every client's Home before any of it
@@ -75,6 +79,9 @@ func TestHomeDuringUpgradeIsConstantAndCached(t *testing.T) {
 		}
 		if l.cold.rows > s.cold.rows+s.cold.rows/5+50 {
 			t.Errorf("%s: cold Home rows grew with the library: %d at 1×, %d at 10×", path, s.cold.rows, l.cold.rows)
+		}
+		if s.admission > homeAdmissionReads || l.admission > homeAdmissionReads {
+			t.Errorf("%s: Local folders admission is read per card: %d statements at 1×, %d at 10×", path, s.admission, l.admission)
 		}
 		if l.admission > s.admission {
 			t.Errorf("%s: Local folders admission is read per card: %d statements at 1×, %d at 10×", path, s.admission, l.admission)

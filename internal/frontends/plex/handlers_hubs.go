@@ -243,7 +243,9 @@ func (s *Server) renderHubWithVisibility(ctx context.Context, pr *Request, hs hu
 // hubRender holds the selected page and its wire projection. Keeping these
 // separate lets a screen load the facts for its pages before painting them.
 type hubRender struct {
-	titles           []frontend.Title
+	titles []frontend.Title
+	// localScope is the local library whose policy paints this hub's cards.
+	localScope       *frontend.Filter
 	total            int
 	paint            func(context.Context) model.Hub
 	admit            func(context.Context) hubAdmission
@@ -612,8 +614,12 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		}
 		return mh
 	}
-	return hubRender{titles: page, total: total, admit: admit, paint: paint,
+	render := hubRender{titles: page, total: total, admit: admit, paint: paint,
 		attributeSection: renderSec == nil || renderSec.ID == 0, sharedOrder: opts.sharedOrder, hasState: opts.state != nil}
+	if local {
+		render.localScope = &localScope
+	}
+	return render
 }
 
 // manageHubItems supplies the item identities and watch counts used to
@@ -694,6 +700,32 @@ func (s *Server) paintHubPages(ctx context.Context, pr *Request, pages []hubRend
 	return out
 }
 
+// prepareLocalHubScopes reads local admission once per local library among
+// the pages. A local hub checks its cards under that library's scope, which
+// an admission read for the whole screen does not cover.
+func (s *Server) prepareLocalHubScopes(ctx context.Context, pr *Request, pages []hubRender) context.Context {
+	type scoped struct {
+		scope  frontend.Filter
+		titles []frontend.Title
+	}
+	var groups []scoped
+	for _, page := range pages {
+		if page.localScope == nil || len(page.titles) == 0 {
+			continue
+		}
+		at := slices.IndexFunc(groups, func(g scoped) bool { return reflect.DeepEqual(g.scope, *page.localScope) })
+		if at < 0 {
+			groups = append(groups, scoped{scope: *page.localScope})
+			at = len(groups) - 1
+		}
+		groups[at].titles = append(groups[at].titles, page.titles...)
+	}
+	for _, g := range groups {
+		ctx = s.visibilityCtx(ctx).PrepareScopedLocalMovies(ctx, pr.User, g.scope, g.titles)
+	}
+	return ctx
+}
+
 // prepareHubPages loads read-only rendering facts for all the cards together.
 // Home can still give each painter its own deadline and variant error state.
 func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRender) (context.Context, hubTitlePage) {
@@ -707,6 +739,7 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 	// Resolve admission before loading wire facts, so hidden cards spend no
 	// playback, artwork, or watch-state work.
 	s.admitHubPages(ctx, pr, pages)
+	ctx = s.prepareLocalHubScopes(ctx, pr, pages)
 	var all, attribution, ordered, watch []frontend.Title
 	for _, page := range pages {
 		all = append(all, page.titles...)

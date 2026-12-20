@@ -21,12 +21,21 @@ type LocalMovieReader interface {
 
 type localMovieAdmissionKey struct{}
 
+// localMovieAdmissions holds a request's local movie admission, one entry
+// per library scope: a screen of rows from several libraries reads each
+// library's admission once.
+type localMovieAdmissions []localMovieAdmission
+
 type localMovieAdmission struct {
 	viewer  *core.User
 	scope   core.Filter
 	scoped  bool
 	checked map[core.RatingKey]bool
 	titles  map[core.RatingKey]core.Title
+}
+
+func (a localMovieAdmission) covers(viewer *core.User, scope core.Filter, scoped bool) bool {
+	return a.viewer == viewer && scoped == a.scoped && (!scoped || reflect.DeepEqual(scope, a.scope))
 }
 
 // LocalMovieAllowed checks the same file-backed admission as local detail.
@@ -42,19 +51,21 @@ func (v Visibility) readLocalMovieAdmission(ctx context.Context, viewer *core.Us
 	if v.LocalMovies == nil || viewer == nil || len(keys) == 0 {
 		return nil
 	}
-	if batch, ok := ctx.Value(localMovieAdmissionKey{}).(localMovieAdmission); ok && batch.viewer == viewer {
-		scope, scoped := core.LibraryVisibilityScope(ctx)
-		if scoped == batch.scoped && (!scoped || reflect.DeepEqual(scope, batch.scope)) {
-			covered := true
-			for _, key := range keys {
-				if !batch.checked[key] {
-					covered = false
-					break
-				}
+	scope, scoped := core.LibraryVisibilityScope(ctx)
+	batches, _ := ctx.Value(localMovieAdmissionKey{}).(localMovieAdmissions)
+	for _, batch := range batches {
+		if !batch.covers(viewer, scope, scoped) {
+			continue
+		}
+		covered := true
+		for _, key := range keys {
+			if !batch.checked[key] {
+				covered = false
+				break
 			}
-			if covered {
-				return batch.titles
-			}
+		}
+		if covered {
+			return batch.titles
 		}
 	}
 	local, err := v.LocalMovies(ctx, viewer, keys)
@@ -64,20 +75,22 @@ func (v Visibility) readLocalMovieAdmission(ctx context.Context, viewer *core.Us
 	return local
 }
 
-// PrepareLocalMovies reads the local-library admission of every movie in
-// titles with one read per local movie library, so the point checks that
-// follow (Visible, Playable, RowTitle) answer from memory. Without it each
-// movie card costs a membership query per local movie library. Keys a batch
-// in ctx already covers for the same viewer and scope are not read again.
+// PrepareLocalMovies reads local admission for titles once, under the
+// library scope on ctx. Admission already read under other scopes stays on
+// the returned context.
 func (v Visibility) PrepareLocalMovies(ctx context.Context, viewer *core.User, titles []core.Title) context.Context {
 	if v.LocalMovies == nil || viewer == nil || len(titles) == 0 {
 		return ctx
 	}
 	scope, scoped := core.LibraryVisibilityScope(ctx)
+	batches, _ := ctx.Value(localMovieAdmissionKey{}).(localMovieAdmissions)
+	at := -1
 	var prior localMovieAdmission
-	if batch, ok := ctx.Value(localMovieAdmissionKey{}).(localMovieAdmission); ok && batch.viewer == viewer &&
-		scoped == batch.scoped && (!scoped || reflect.DeepEqual(scope, batch.scope)) {
-		prior = batch
+	for i, batch := range batches {
+		if batch.covers(viewer, scope, scoped) {
+			at, prior = i, batch
+			break
+		}
 	}
 	checked := make(map[core.RatingKey]bool, len(prior.checked)+len(titles))
 	maps.Copy(checked, prior.checked)
@@ -96,7 +109,26 @@ func (v Visibility) PrepareLocalMovies(ctx context.Context, viewer *core.User, t
 	admitted := make(map[core.RatingKey]core.Title, len(prior.titles)+len(local))
 	maps.Copy(admitted, prior.titles)
 	maps.Copy(admitted, local)
-	return context.WithValue(ctx, localMovieAdmissionKey{}, localMovieAdmission{viewer: viewer, scope: scope, scoped: scoped, checked: checked, titles: admitted})
+	entry := localMovieAdmission{viewer: viewer, scope: scope, scoped: scoped, checked: checked, titles: admitted}
+	next := make(localMovieAdmissions, 0, len(batches)+1)
+	next = append(next, batches...)
+	if at >= 0 {
+		next[at] = entry
+	} else {
+		next = append(next, entry)
+	}
+	return context.WithValue(ctx, localMovieAdmissionKey{}, next)
+}
+
+// PrepareScopedLocalMovies reads local admission for titles a page shows
+// under scope (one local library's rows) and keeps it on ctx without
+// changing ctx's own scope.
+func (v Visibility) PrepareScopedLocalMovies(ctx context.Context, viewer *core.User, scope core.Filter, titles []core.Title) context.Context {
+	scoped := v.PrepareLocalMovies(core.WithLibraryVisibilityScope(ctx, scope), viewer, titles)
+	if batches, ok := scoped.Value(localMovieAdmissionKey{}).(localMovieAdmissions); ok {
+		return context.WithValue(ctx, localMovieAdmissionKey{}, batches)
+	}
+	return ctx
 }
 
 // PrepareTitles batches visibility evidence for point checks under one policy.

@@ -175,12 +175,17 @@ func newHomeUpgradeFixture(t *testing.T, scale int, buildModels bool) *homeUpgra
 		t.Fatalf("vela sign-in: %d %s", signIn.Code, signIn.Body.String())
 	}
 	plex := http.Header{"Accept": {"application/json"}, "X-Plex-Token": {creds[0].PlexToken}, "X-Plex-Client-Identifier": {"probe-client"}, "X-Plex-Product": {"Plex Web"}}
+	appleTV := plex.Clone()
+	appleTV.Set("X-Plex-Product", "Plex for Apple TV")
+	appleTV.Set("X-Plex-Platform", "tvOS")
+	appleTV.Set("X-Plex-Device", "Apple TV")
 	vela := http.Header{"Authorization": {"Bearer " + velaAuth.AccessToken}, "X-Vela-Device-Id": {"probe-device"}}
 	emby := http.Header{"Accept": {"application/json"}, "X-Emby-Token": {jfAuth.AccessToken}, "X-Emby-Device-Id": {"probe-device"}}
 	uid := jfAuth.User.Id
 	f.routes = []homeUpgradeRoute{
 		{"plex", "/hubs/promoted", a.Handler(), plex},
 		{"plex", "/hubs", a.Handler(), plex},
+		{"plex-appletv", "/hubs/promoted?contentDirectoryID=1,2&pinnedContentDirectoryID=1,2&includeMeta=1&excludeFields=summary&count=12&includeExternalMetadata=1&includeRecentChannels=1", a.Handler(), appleTV},
 		{"plex", "/hubs/sections/1?count=12&includeMeta=1&excludeFields=summary&includeLibraryPlaylists=1", a.Handler(), plex},
 		{"plex", "/hubs/sections/2?count=12&includeMeta=1&excludeFields=summary", a.Handler(), plex},
 		{"vela", "/vela/v0/bootstrap", a.Handler(), vela},

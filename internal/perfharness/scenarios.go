@@ -867,7 +867,23 @@ func vela() Client {
 	}
 }
 
-var stremioMetaID = regexp.MustCompile(`"id"\s*:\s*"((?:tmdb:|tt)[^"]+)"`)
+func discoverStremioCatalogID(variable, typ string) func(map[string]string, []byte) {
+	return func(vars map[string]string, body []byte) {
+		delete(vars, variable)
+		var catalog struct {
+			Metas []struct{ ID, Type string }
+		}
+		if json.Unmarshal(body, &catalog) != nil {
+			return
+		}
+		for _, meta := range catalog.Metas {
+			if meta.Type == typ && meta.ID != "" {
+				vars[variable] = url.PathEscape(meta.ID)
+				return
+			}
+		}
+	}
+}
 
 func stremio() Client {
 	return Client{Name: "stremio", Surface: "stremio", Prefix: "/stremio/{stremio}", Headers: func(*session) http.Header {
@@ -876,10 +892,10 @@ func stremio() Client {
 		return h
 	}, Steps: append([]Step{
 		{Name: "manifest", Class: classStatic, Path: "/manifest.json"},
-		{Name: "catalog movies", Class: classBrowse, Path: "/catalog/movie/ether-movies.json", Discover: discoverRegexp("movieMeta", stremioMetaID)},
+		{Name: "catalog movies", Class: classBrowse, Path: "/catalog/movie/ether-movies.json", Discover: discoverStremioCatalogID("movieMeta", "movie")},
 		{Name: "catalog movies skip=1000", Class: classBrowse, Path: "/catalog/movie/ether-movies/skip=1000.json"},
 		{Name: "catalog movies genre", Class: classBrowse, Path: "/catalog/movie/ether-movies/genre=Action.json"},
-		{Name: "catalog series", Class: classBrowse, Path: "/catalog/series/ether-series.json", Discover: discoverRegexp("seriesMeta", stremioMetaID)},
+		{Name: "catalog series", Class: classBrowse, Path: "/catalog/series/ether-series.json", Discover: discoverStremioCatalogID("seriesMeta", "series")},
 		{Name: "catalog continue", Class: classHome, Path: "/catalog/movie/ether-continue.json"},
 		{Name: "catalog recent", Class: classHome, Path: "/catalog/movie/ether-recent.json"},
 		{Name: "catalog recommendations", Class: classHome, Path: "/catalog/movie/ether-recommendations.json"},

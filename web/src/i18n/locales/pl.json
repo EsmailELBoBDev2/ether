@@ -4281,6 +4281,7 @@
   "m_08969a242845b9": "Prowlarr",
   "m_0896a526529265": "Wysyłaj alerty o dostępności na kanały skonfigurowane w sekcji {notifications}.",
   "m_0896de214b53be": "Nie udało się zapisać reguł widoczności",
+  "m_0897cb9d8c2c83": "Teraz niedostępne",
   "m_08986e6654b5b1": "Brak pasującego wydania",
   "m_0899807e53200e": {
     "few": "{count} wywołania API dzisiaj · Bez limitu",
@@ -9735,6 +9736,12 @@
   "m_1367557c3df623": "Kolejność Ethera",
   "m_13678ae8368f4d": "Ramka premiery",
   "m_136941a5645282": "email discord webhook push alerts e-mail powiadomienia alerty",
+  "m_136a46416fa720": {
+    "one": "{count} inny przekaz",
+    "few": "{count} inne przekazy",
+    "many": "{count} innych przekazów",
+    "other": "{count} innego przekazu"
+  },
   "m_136b33665ff706": "Minimalna liczba głosów",
   "m_136b93545fa54c": "Nazwa kanału osobistego",
   "m_136bbdc3876213": "Przytnij koniec",
@@ -10073,6 +10080,7 @@
   "m_141c93412ec4e1": "Komedie",
   "m_141d7606aabe3f": "Pobierz plik OpenAPI",
   "m_141e0cb0231135": "Żaden Flow nie pasuje",
+  "m_141e18a684f324": "Zgodność {percent}%",
   "m_141fd4741dc6bf": "Po znalezieniu nowszej wersji zweryfikowanej wtyczki Ether instaluje ją bez pytania, o ile nie wymaga nowych uprawnień. Jeśli wersja wymaga szerszego dostępu lub wtyczka nie jest zweryfikowana, Ether czeka na zatwierdzenie.",
   "m_142038ed129eeb": "Użyj ustawienia źródła ({mode})",
   "m_1420c4fb35551e": "Ile czasu Ether ma czekać na zakończenie polecenia, zanim pominie zwiastun.",
@@ -10307,6 +10315,7 @@
   "m_14a7e82320adce": "Nowa oprawa…",
   "m_14a8469b53d722": "Nieznalezione artykuły: {count}",
   "m_14a9006bec8541": "Miesiąc kalendarzowy, dla limitów planu",
+  "m_14a93cdb358982": "Dodatek",
   "m_14a95e6dcec81f": "Znaczniki indekserów",
   "m_14ab74d89e2826": {
     "few": "{count} źródła sprawne",

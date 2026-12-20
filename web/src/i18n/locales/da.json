@@ -4123,6 +4123,7 @@
   "m_08969a242845b9": "Prowlarr",
   "m_0896a526529265": "Send tilgængelighedsbeskeder til de kanaler, du har sat op under {notifications}.",
   "m_0896de214b53be": "Synlighedsreglerne kunne ikke gemmes",
+  "m_0897cb9d8c2c83": "Ikke tilgængelig lige nu",
   "m_08986e6654b5b1": "Ingen matchende udgivelse",
   "m_0899807e53200e": {
     "one": "{count} API-kald i dag · Ubegrænset",
@@ -9345,6 +9346,10 @@
   "m_1367557c3df623": "Ethers rækkefølge",
   "m_13678ae8368f4d": "Udgivelsesramme",
   "m_136941a5645282": "e-mail discord webhook push advarsler notifikationer email alerts",
+  "m_136a46416fa720": {
+    "one": "{count} andet feed",
+    "other": "{count} andre feeds"
+  },
   "m_136b33665ff706": "Mindste antal stemmer",
   "m_136b93545fa54c": "Navn på personlig kanal",
   "m_136bbdc3876213": "Beskær slutning",
@@ -9671,6 +9676,7 @@
   "m_141c93412ec4e1": "Komedier",
   "m_141d7606aabe3f": "Hent OpenAPI-filen",
   "m_141e0cb0231135": "Ingen flows matcher",
+  "m_141e18a684f324": "{percent} % match",
   "m_141fd4741dc6bf": "Når Ether finder en nyere version af et verificeret plugin, installerer det den uden at spørge, hvis den ikke kræver nye tilladelser. Hvis versionen ønsker mere adgang, eller pluginet ikke er verificeret, venter Ether på godkendelse.",
   "m_142038ed129eeb": "Brug kildens indstilling ({mode})",
   "m_1420c4fb35551e": "Hvor længe der ventes på kommandoen til at finde direkte links, før en trailer opgives.",
@@ -9899,6 +9905,7 @@
   "m_14a7e82320adce": "Nyt udseende…",
   "m_14a8469b53d722": "Artikler ikke fundet: {count}",
   "m_14a9006bec8541": "Kalendermåned, til abonnementsgrænser",
+  "m_14a93cdb358982": "Tilføjelse",
   "m_14a95e6dcec81f": "Indexer-tags",
   "m_14ab74d89e2826": {
     "one": "{count} kilde sund",

@@ -4123,6 +4123,7 @@
   "m_08969a242845b9": "Prowlarr",
   "m_0896a526529265": "Send tilgjengelighetsvarsler til kanalene du har konfigurert under {notifications}.",
   "m_0896de214b53be": "Kunne ikke lagre synlighetsreglene",
+  "m_0897cb9d8c2c83": "Ikke tilgjengelig akkurat nå",
   "m_08986e6654b5b1": "Ingen passende utgivelse",
   "m_0899807e53200e": {
     "one": "{count} API-treff i dag · Ubegrenset",
@@ -9345,6 +9346,10 @@
   "m_1367557c3df623": "Ethers rekkefølge",
   "m_13678ae8368f4d": "Utgivelsesramme",
   "m_136941a5645282": "e-post discord webhook push varsler",
+  "m_136a46416fa720": {
+    "one": "{count} annen strøm",
+    "other": "{count} andre strømmer"
+  },
   "m_136b33665ff706": "Minimum antall stemmer",
   "m_136b93545fa54c": "Navn på personlig kanal",
   "m_136bbdc3876213": "Beskjær slutt",
@@ -9671,6 +9676,7 @@
   "m_141c93412ec4e1": "Komedier",
   "m_141d7606aabe3f": "Last ned OpenAPI-filen",
   "m_141e0cb0231135": "Ingen flows samsvarer",
+  "m_141e18a684f324": "{percent} % treff",
   "m_141fd4741dc6bf": "Når Ether finner en nyere versjon av et verifisert programtillegg, installeres den automatisk hvis den ikke ber om nye tillatelser. Hvis den trenger mer tilgang, eller programtillegget ikke er verifisert, venter Ether på godkjenning.",
   "m_142038ed129eeb": "Bruk kildens innstilling ({mode})",
   "m_1420c4fb35551e": "Hvor lenge Ether venter på kommandoen for å finne direktelenker før det gir opp en trailer.",
@@ -9899,6 +9905,7 @@
   "m_14a7e82320adce": "Nytt utseende…",
   "m_14a8469b53d722": "Artikler som ikke ble funnet: {count}",
   "m_14a9006bec8541": "Kalendermåned, for abonnementsgrenser",
+  "m_14a93cdb358982": "Tillegg",
   "m_14a95e6dcec81f": "Indekserertagger",
   "m_14ab74d89e2826": {
     "one": "{count} kilde frisk",

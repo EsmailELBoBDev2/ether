@@ -61,6 +61,47 @@ type pluginLiveEventSummary struct {
 	Ranking     []core.LiveEventRankRow    `json:"ranking,omitempty"`
 	Venue       string                     `json:"venue,omitempty"`
 	WatchCount  int                        `json:"watchCount"`
+	// Watch lists where the event can be watched. It never carries stream
+	// URLs or logos.
+	Watch []pluginLiveWatchTarget `json:"watch,omitempty"`
+}
+
+type pluginLiveWatchTarget struct {
+	Kind       string                  `json:"kind"`
+	ChannelID  string                  `json:"channelId,omitempty"`
+	Name       string                  `json:"name"`
+	Number     string                  `json:"number,omitempty"`
+	Live       bool                    `json:"live"`
+	Confidence float64                 `json:"confidence,omitempty"`
+	Available  bool                    `json:"available"`
+	SourceName string                  `json:"sourceName,omitempty"`
+	Alternates []pluginLiveWatchTarget `json:"alternates,omitempty"`
+}
+
+func pluginLiveWatchTargets(targets []core.WatchTarget, sources map[string]string) []pluginLiveWatchTarget {
+	if len(targets) == 0 {
+		return nil
+	}
+	out := make([]pluginLiveWatchTarget, 0, len(targets))
+	for _, t := range targets {
+		out = append(out, pluginLiveWatchTarget{
+			Kind: t.Kind, ChannelID: t.ChannelID, Name: t.Name, Number: t.Number,
+			Live: t.Live, Confidence: t.Confidence, Available: t.IsAvailable(),
+			SourceName: sources[t.ChannelID],
+			Alternates: pluginLiveWatchTargets(t.Alternates, sources),
+		})
+	}
+	return out
+}
+
+func watchTargetChannelIDs(targets []core.WatchTarget, ids []string) []string {
+	for _, t := range targets {
+		if t.ChannelID != "" {
+			ids = append(ids, t.ChannelID)
+		}
+		ids = watchTargetChannelIDs(t.Alternates, ids)
+	}
+	return ids
 }
 
 type pluginLiveEventsOverview struct {
@@ -430,16 +471,29 @@ func (a *App) buildPluginLiveEventsOverview(ctx context.Context, rec plugins.Rec
 		}
 	}
 
+	watchFor := func(ev core.LiveEvent) []core.WatchTarget {
+		if matched := watchByID[ev.ID]; len(matched) > len(ev.Watch) {
+			return matched
+		}
+		return ev.Watch
+	}
+	var channelIDs []string
+	for _, ev := range shown {
+		channelIDs = watchTargetChannelIDs(watchFor(ev), channelIDs)
+	}
+	var sourceNames map[string]string
+	if a.livetv != nil && len(channelIDs) > 0 {
+		sourceNames = a.livetv.ChannelSourceNames(channelIDs)
+	}
+
 	eventsOut := make([]pluginLiveEventSummary, 0, len(shown))
 	for _, ev := range shown {
 		comps := ev.Competitors
 		if comps == nil {
 			comps = []core.LiveEventCompetitor{}
 		}
-		wc := len(ev.Watch)
-		if matched := len(watchByID[ev.ID]); matched > wc {
-			wc = matched
-		}
+		watch := watchFor(ev)
+		wc := len(watch)
 		eventsOut = append(eventsOut, pluginLiveEventSummary{
 			ID:          ev.ID,
 			Feed:        ev.Feed,
@@ -451,6 +505,7 @@ func (a *App) buildPluginLiveEventsOverview(ctx context.Context, rec plugins.Rec
 			Ranking:     ev.Ranking,
 			Venue:       ev.Venue,
 			WatchCount:  wc,
+			Watch:       pluginLiveWatchTargets(watch, sourceNames),
 		})
 	}
 

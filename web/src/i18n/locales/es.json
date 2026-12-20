@@ -4202,6 +4202,7 @@
   "m_08969a242845b9": "Prowlarr",
   "m_0896a526529265": "Envía avisos de disponibilidad a los canales configurados en {notifications}.",
   "m_0896de214b53be": "No se pudieron guardar las reglas de visibilidad",
+  "m_0897cb9d8c2c83": "No disponible ahora",
   "m_08986e6654b5b1": "Sin lanzamiento compatible",
   "m_0899807e53200e": {
     "many": "{count} de llamadas a la API hoy · Ilimitado",
@@ -9539,6 +9540,11 @@
   "m_1367557c3df623": "Orden de Ether",
   "m_13678ae8368f4d": "Marco de estreno",
   "m_136941a5645282": "correo electrónico email discord webhook push alertas notificaciones alerts",
+  "m_136a46416fa720": {
+    "one": "{count} emisión más",
+    "many": "{count} emisiones más",
+    "other": "{count} emisiones más"
+  },
   "m_136b33665ff706": "Votos mínimos",
   "m_136b93545fa54c": "Nombre del canal personal",
   "m_136bbdc3876213": "Recortar final",
@@ -9871,6 +9877,7 @@
   "m_141c93412ec4e1": "Comedias",
   "m_141d7606aabe3f": "Descargar archivo OpenAPI",
   "m_141e0cb0231135": "Ningún Flow coincide",
+  "m_141e18a684f324": "{percent} % de coincidencia",
   "m_141fd4741dc6bf": "Si Ether encuentra una versión nueva de una extensión verificada, la instala automáticamente si no pide permisos nuevos. Si necesita más acceso o la extensión no está verificada, Ether espera a que la apruebes.",
   "m_142038ed129eeb": "Usar el ajuste de la fuente ({mode})",
   "m_1420c4fb35551e": "Cuánto espera Ether al comando antes de pasar por alto un avance.",
@@ -10102,6 +10109,7 @@
   "m_14a7e82320adce": "Nuevo estilo…",
   "m_14a8469b53d722": "Artículos no encontrados: {count}",
   "m_14a9006bec8541": "Mes natural, para los límites del plan",
+  "m_14a93cdb358982": "Complemento",
   "m_14a95e6dcec81f": "Etiquetas de indexadores",
   "m_14ab74d89e2826": {
     "many": "{count} de fuentes correctas",

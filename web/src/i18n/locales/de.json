@@ -4123,6 +4123,7 @@
   "m_08969a242845b9": "Prowlarr",
   "m_0896a526529265": "Sende Verfügbarkeitsmeldungen an die Kanäle, die du unter {notifications} eingerichtet hast.",
   "m_0896de214b53be": "Sichtbarkeitsregeln konnten nicht gespeichert werden",
+  "m_0897cb9d8c2c83": "Gerade nicht verfügbar",
   "m_08986e6654b5b1": "Kein passendes Release",
   "m_0899807e53200e": {
     "one": "{count} API-Aufruf heute · Unbegrenzt",
@@ -9345,6 +9346,10 @@
   "m_1367557c3df623": "Ethers Reihenfolge",
   "m_13678ae8368f4d": "Veröffentlichungsrahmen",
   "m_136941a5645282": "E-Mail discord webhook Push Benachrichtigungen Warnungen email alerts",
+  "m_136a46416fa720": {
+    "one": "{count} weiterer Feed",
+    "other": "{count} weitere Feeds"
+  },
   "m_136b33665ff706": "Minimale Stimmenzahl",
   "m_136b93545fa54c": "Name des persönlichen Kanals",
   "m_136bbdc3876213": "Ende kürzen",
@@ -9671,6 +9676,7 @@
   "m_141c93412ec4e1": "Komödien",
   "m_141d7606aabe3f": "OpenAPI-Datei herunterladen",
   "m_141e0cb0231135": "Keine Flows gefunden",
+  "m_141e18a684f324": "{percent} % Übereinstimmung",
   "m_141fd4741dc6bf": "Findet Ether eine neuere Version eines verifizierten Plugins, installiert es sie automatisch, wenn sie keine neuen Berechtigungen verlangt. Mit zusätzlichen Berechtigungen oder ohne Verifizierung wartet Ether auf Ihre Zustimmung.",
   "m_142038ed129eeb": "Einstellung der Quelle verwenden ({mode})",
   "m_1420c4fb35551e": "Wartezeit, bevor Ether die Suche nach einer Trailer-Adresse beendet.",
@@ -9899,6 +9905,7 @@
   "m_14a7e82320adce": "Neuer Look…",
   "m_14a8469b53d722": "Nicht gefundene Artikel: {count}",
   "m_14a9006bec8541": "Kalendermonat, für Tarifgrenzen",
+  "m_14a93cdb358982": "Add-on",
   "m_14a95e6dcec81f": "Indexer-Tags",
   "m_14ab74d89e2826": {
     "one": "{count} Quelle gesund",

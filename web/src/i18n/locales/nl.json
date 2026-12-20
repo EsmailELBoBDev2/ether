@@ -4123,6 +4123,7 @@
   "m_08969a242845b9": "Prowlarr",
   "m_0896a526529265": "Stuur beschikbaarheidsmeldingen naar de kanalen die je hebt ingesteld onder {notifications}.",
   "m_0896de214b53be": "Zichtbaarheidsregels konden niet worden opgeslagen",
+  "m_0897cb9d8c2c83": "Nu niet beschikbaar",
   "m_08986e6654b5b1": "Geen passende release",
   "m_0899807e53200e": {
     "one": "{count} API-aanroep vandaag · Onbeperkt",
@@ -9345,6 +9346,10 @@
   "m_1367557c3df623": "Volgorde van Ether",
   "m_13678ae8368f4d": "Uitgavekader",
   "m_136941a5645282": "e-mail discord webhook push meldingen",
+  "m_136a46416fa720": {
+    "one": "{count} andere feed",
+    "other": "{count} andere feeds"
+  },
   "m_136b33665ff706": "Minimaal aantal stemmen",
   "m_136b93545fa54c": "Naam van persoonlijk kanaal",
   "m_136bbdc3876213": "Einde inkorten",
@@ -9671,6 +9676,7 @@
   "m_141c93412ec4e1": "Komedies",
   "m_141d7606aabe3f": "OpenAPI-bestand downloaden",
   "m_141e0cb0231135": "Geen passende Flows",
+  "m_141e18a684f324": "{percent}% overeenkomst",
   "m_141fd4741dc6bf": "Als Ether een nieuwere versie van een geverifieerde plug-in vindt, installeert het die zonder te vragen zolang er geen nieuwe rechten nodig zijn. Bij extra toegang of een ongeverifieerde plug-in wacht Ether op je goedkeuring.",
   "m_142038ed129eeb": "Instelling van de bron gebruiken ({mode})",
   "m_1420c4fb35551e": "Hoelang Ether op de opdracht voor directe links wacht voordat het een trailer opgeeft.",
@@ -9899,6 +9905,7 @@
   "m_14a7e82320adce": "Nieuwe vormgeving…",
   "m_14a8469b53d722": "Artikelen niet gevonden: {count}",
   "m_14a9006bec8541": "Kalendermaand, voor abonnementslimieten",
+  "m_14a93cdb358982": "Add-on",
   "m_14a95e6dcec81f": "Indexertags",
   "m_14ab74d89e2826": {
     "one": "{count} bron in orde",

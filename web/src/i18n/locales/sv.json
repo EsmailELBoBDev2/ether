@@ -4123,6 +4123,7 @@
   "m_08969a242845b9": "Prowlarr",
   "m_0896a526529265": "Skicka tillgänglighetsaviseringar till kanalerna du har ställt in under {notifications}.",
   "m_0896de214b53be": "Det gick inte att spara synlighetsreglerna",
+  "m_0897cb9d8c2c83": "Inte tillgänglig just nu",
   "m_08986e6654b5b1": "Ingen matchande release",
   "m_0899807e53200e": {
     "one": "{count} API-anrop i dag · Obegränsat",
@@ -9345,6 +9346,10 @@
   "m_1367557c3df623": "Ethers ordning",
   "m_13678ae8368f4d": "Utgivningsram",
   "m_136941a5645282": "e-post discord webhook push aviseringar",
+  "m_136a46416fa720": {
+    "one": "{count} annat flöde",
+    "other": "{count} andra flöden"
+  },
   "m_136b33665ff706": "Lägsta antal röster",
   "m_136b93545fa54c": "Namn på personlig kanal",
   "m_136bbdc3876213": "Trimma slutet",
@@ -9671,6 +9676,7 @@
   "m_141c93412ec4e1": "Komedier",
   "m_141d7606aabe3f": "Ladda ner OpenAPI-filen",
   "m_141e0cb0231135": "Inga Flows matchar",
+  "m_141e18a684f324": "{percent} % matchning",
   "m_141fd4741dc6bf": "När Ether hittar en nyare version av ett verifierat insticksprogram installeras den automatiskt om inga nya behörigheter behövs. Om versionen begär mer åtkomst eller om programmet inte är verifierat väntar Ether på ditt godkännande.",
   "m_142038ed129eeb": "Använd källans inställning ({mode})",
   "m_1420c4fb35551e": "Hur länge Ether väntar på kommandot innan trailern hoppas över.",
@@ -9899,6 +9905,7 @@
   "m_14a7e82320adce": "Nytt utseende…",
   "m_14a8469b53d722": "Artiklar som inte hittades: {count}",
   "m_14a9006bec8541": "Kalendermånad, för abonnemangsgränser",
+  "m_14a93cdb358982": "Tillägg",
   "m_14a95e6dcec81f": "Indexerartaggar",
   "m_14ab74d89e2826": {
     "one": "{count} källa fungerar",

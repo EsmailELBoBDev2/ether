@@ -16,7 +16,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
-	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -311,7 +310,7 @@ const (
 
 // compareMenuCuts puts the standard cut first and the other cuts by name.
 func compareMenuCuts(a, b string) int {
-	if sa, sb := a == releaseparse.DefaultVersionEdition, b == releaseparse.DefaultVersionEdition; sa != sb {
+	if sa, sb := a == quality.StandardEdition, b == quality.StandardEdition; sa != sb {
 		if sa {
 			return -1
 		}

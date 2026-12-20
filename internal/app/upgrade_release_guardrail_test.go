@@ -494,4 +494,15 @@ func TestReleaseBackfillChunks(t *testing.T) {
 		}
 		t.Logf("| %s | %d | %d | %s |", b.Migration, b.Chunks, b.MaxRows, b.MaxHold.Round(time.Millisecond))
 	}
+	// The indexes built on large tables, by table swap (#1744): turns that
+	// copied or retired rows, the most rows one moved against its pace, and
+	// the longest hold.
+	for _, s := range store.OnlineTableSwaps(ctx, db) {
+		if s.Over != 0 {
+			t.Errorf("%d turns of the %s swap moved more rows than their pace allowed", s.Over, s.Table)
+		}
+		t.Logf("| swap %s | %d | %d of %d | %s | restarts %d |", s.Table, s.Turns, s.MaxRows, s.MaxLimit, s.MaxHold.Round(time.Millisecond), s.Restarts)
+	}
+	builds := store.OnlineIndexBuilds(ctx, db)
+	t.Logf("index builds: %d built, %d interrupted, %d promoted past waiting writers", builds.Built, builds.Interrupted, builds.Promoted)
 }

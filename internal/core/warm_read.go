@@ -48,6 +48,16 @@ func (w *WarmReadWindow) Observe(off int64) {
 	}
 }
 
+// Offset returns the latest observed Range offset, or zero before any Range.
+func (w *WarmReadWindow) Offset() int64 {
+	if w == nil {
+		return 0
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.floor
+}
+
 // WarmReadContext gives each background GET its own cancellation, leaving
 // ranges at or beyond the playhead running. Future stale runs are refused too.
 func WarmReadContext(ctx context.Context, end int64) (context.Context, context.CancelFunc) {

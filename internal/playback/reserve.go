@@ -58,6 +58,9 @@ type reserveState struct {
 	generation *generation
 	running    bool
 	cancel     context.CancelFunc
+	ctx        context.Context
+	next       int64
+	planned    time.Duration
 }
 
 func (r *reserveState) stop() {
@@ -66,6 +69,8 @@ func (r *reserveState) stop() {
 		r.cancel()
 	}
 	r.cancel = nil
+	r.ctx = nil
+	r.next, r.planned = 0, 0
 	r.generation = nil
 	r.running = false
 	r.from, r.until = 0, 0
@@ -126,7 +131,7 @@ func (m *Manager) maintainReserve(s *session, position time.Duration, state stri
 	reserve := min(m.swapLatency.target(), cfg.PlaybackReadAhead())
 	tm := g.timeMapSnapshot()
 	source, playbackPrefetch := g.src.(interface {
-		PrefetchPlaybackRange(context.Context, int64, int64) error
+		PrefetchPlaybackRange(context.Context, *core.WarmReadWindow, int64, int64) (int64, error)
 	})
 	deadline := 45 * time.Second
 	media := replacementBps(g, 0)
@@ -137,7 +142,8 @@ func (m *Manager) maintainReserve(s *session, position time.Duration, state stri
 		if !active {
 			return
 		}
-		maxBytes, deadline = sourceReserveBudget(maxBytes, media, evidence.sourceRate())
+		reserve = cfg.PlaybackReadAhead()
+		maxBytes = sourceReserveBytes(maxBytes, reserve, media, evidence.sourceRate())
 	} else {
 		s.speedMu.Lock()
 		rate, known := s.speed.rate(m.now())
@@ -148,7 +154,7 @@ func (m *Manager) maintainReserve(s *session, position time.Duration, state stri
 	}
 	lo := tm.WarmOffsetAt(position)
 	if playbackPrefetch {
-		lo = tm.OffsetAt(position)
+		lo = max(tm.OffsetAt(position), g.warmReads.Offset())
 	}
 	// A small configured reserve must still reach the current position.
 	if current := tm.OffsetAt(position); current-lo >= maxBytes {
@@ -156,6 +162,12 @@ func (m *Manager) maintainReserve(s *session, position time.Duration, state stri
 	}
 	wantedUntil := min(info.Duration, position+reserve)
 	hi := tm.OffsetAt(min(info.Duration, wantedUntil+4*time.Second))
+	if adaptiveReserve {
+		// Size ahead of the bytes the client is asking for, even when its
+		// own buffer puts those requests ahead of the reported playhead.
+		wantedUntil = min(info.Duration, max(position, tm.TimeAt(lo))+reserve)
+		hi = tm.OffsetAt(wantedUntil)
+	}
 	n := min(max(0, hi-lo), maxBytes)
 	until := min(wantedUntil, tm.TimeAt(lo+n))
 	if n <= 0 || until <= position {
@@ -171,27 +183,46 @@ func (m *Manager) maintainReserve(s *session, position time.Duration, state stri
 	if adaptiveReserve {
 		from = r.from
 		refill = min(refill, (r.until-r.from)/2)
+		if r.generation == g && position >= from && position < r.planned && r.running {
+			r.mu.Unlock()
+			return
+		}
 	}
 	if r.generation == g && position >= from && position < r.until &&
 		(r.running || position+refill <= r.until) {
 		r.mu.Unlock()
 		return
 	}
+	var ctx context.Context
+	var cancel context.CancelFunc
+	parent := core.WithReadOrigin(g.ctx, "playback.reserve", "resume")
+	if adaptiveReserve {
+		ctx, cancel = context.WithCancel(parent)
+		if r.generation == g && position >= from && r.next > lo && r.next < lo+n {
+			n -= r.next - lo
+			lo = r.next
+		} else {
+			r.from, r.until, r.next = position, position, lo
+		}
+	} else {
+		ctx, cancel = context.WithTimeout(core.WithWarmReadWindow(parent, g.warmReads), deadline)
+		r.from, r.until = position, until
+	}
 	if r.cancel != nil {
 		r.cancel()
 	}
-	ctx, cancel := context.WithTimeout(core.WithWarmReadWindow(core.WithReadOrigin(g.ctx, "playback.reserve", "resume"), g.warmReads), deadline)
 	r.generation = g
-	r.from, r.until = position, until
 	r.running = true
-	r.cancel = cancel
+	r.ctx, r.cancel, r.planned = ctx, cancel, until
 	r.mu.Unlock()
 	if !g.acquire() {
 		cancel()
 		r.mu.Lock()
-		if r.generation == g && r.until == until {
+		if r.ctx == ctx {
 			r.running = false
-			r.until = position
+			if !adaptiveReserve {
+				r.until = position
+			}
 		}
 		r.mu.Unlock()
 		return
@@ -202,9 +233,11 @@ func (m *Manager) maintainReserve(s *session, position time.Duration, state stri
 		cancel()
 		g.release()
 		r.mu.Lock()
-		if r.generation == g && r.until == until {
+		if r.ctx == ctx {
 			r.running = false
-			r.until = position
+			if !adaptiveReserve {
+				r.until = position
+			}
 		}
 		r.mu.Unlock()
 		return
@@ -222,17 +255,23 @@ func (m *Manager) maintainReserve(s *session, position time.Duration, state stri
 		m.log.Debug("source reserve planned", "session", s.id, "position", position, "offset", lo, "bytes", n, "indexPoints", len(tm.Points), "estimatedOffset", tm.OffsetAt(position))
 		started := time.Now()
 		var err error
+		next := lo
 		if playbackPrefetch {
-			err = source.PrefetchPlaybackRange(ctx, lo, n)
+			next, err = source.PrefetchPlaybackRange(ctx, g.warmReads, lo, n)
+			if adaptiveReserve && err != nil && ctx.Err() == nil && next < lo+n && core.SourceRetryAt(err).IsZero() {
+				next, err = source.PrefetchPlaybackRange(ctx, g.warmReads, next, lo+n-next)
+			}
 		} else {
 			err = m.deps.Engine.Prefetch(ctx, g.releaseID(), g.res.NZB, lo, n)
 		}
 		m.log.Debug("source reserve finished", "session", s.id, "release", g.releaseID(), "position", position,
 			"bytes", n, "prefetch_ms", time.Since(started).Milliseconds(), "ok", err == nil)
 		r.mu.Lock()
-		if r.generation == g && r.until == until {
+		if r.ctx == ctx {
 			r.running = false
-			if err != nil {
+			if adaptiveReserve {
+				r.next, r.until = next, min(until, tm.TimeAt(next))
+			} else if err != nil {
 				r.until = position
 			}
 		}
@@ -240,18 +279,17 @@ func (m *Manager) maintainReserve(s *session, position time.Duration, state stri
 	}()
 }
 
-// sourceReserveBudget gives a cold source a small initial reserve, then sizes
-// later work for both the file's input bitrate and recent network delivery.
-func sourceReserveBudget(limit int64, media, rate float64) (int64, time.Duration) {
-	const deadline = 18 * time.Second
-	if rate <= 0 {
-		return min(limit, 8<<20), deadline
+// A source keeping up can fill the configured window. On a slower source,
+// bound the work to the bytes it can deliver over that same span.
+func sourceReserveBytes(limit int64, target time.Duration, media, rate float64) int64 {
+	bps := media
+	if rate > 0 && (bps <= 0 || rate < bps) {
+		bps = rate
 	}
-	bytes := rate * deadline.Seconds() * downFailoverHeadroom
-	if media > 0 {
-		bytes = min(bytes, media*deadline.Seconds())
+	if bps <= 0 {
+		return limit
 	}
-	return min(limit, int64(bytes)), deadline
+	return int64(min(float64(limit), max(1, bps*target.Seconds())))
 }
 
 // Prepare one replacement while the current encoder and delivered buffer keep

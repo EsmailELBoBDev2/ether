@@ -961,15 +961,24 @@ type blockFlight struct {
 	prefix       []byte // incomplete block available after a cancelled warm run
 	err          error
 	mode         fetchMode
-	end          int64        // exclusive registered run bound for cancellation
-	first        int64        // run start; urgent readers steal later blocks of a prefetch run
-	demand       *atomic.Bool // shared by the run: a viewer joined its queued range
+	end          int64         // exclusive registered run bound for cancellation
+	first        int64         // run start
+	reserveNext  *atomic.Int64 // next unpublished block of a playback reserve
+	demand       *atomic.Bool  // shared by the run: a viewer joined its queued range
 	capWait      *capWaitRecord
 	stopBatch    context.CancelFunc // retires a long speculative run for disjoint demand
 	stopWarm     context.CancelFunc // shared by a speculative warm run
 	encoderWarm  *warmTransfer      // shared by a planned encoder range
 	tailPrefetch bool               // bounded EOF index prefetch: join instead of stealing
 	unattended   bool               // a viewer must retry independently if this run is throttled
+}
+
+// behind reports whether demand would have to wait for earlier blocks.
+func (fl *blockFlight) behind(idx int64) bool {
+	if fl.reserveNext != nil {
+		return fl.reserveNext.Load() < idx
+	}
+	return fl.first < idx
 }
 
 // warmTransfer bounds the time a viewer waits without block progress.
@@ -1869,14 +1878,12 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 			fl, initial = initial, nil
 		}
 		if fl != nil && fl == current && mode == fetchUrgent && fl.mode == fetchPrefetch &&
-			fl.stopBatch != nil && fl.first < idx && callerUrgent(ctx) {
+			fl.stopBatch != nil && fl.behind(idx) && callerUrgent(ctx) {
 			f.retireBatchLocked(fl)
 			fl = nil
 		}
-		if fl != nil && fl == current && mode == fetchUrgent && fl.mode == fetchPrefetch && fl.stopBatch == nil && fl.first < idx && !fl.tailPrefetch && fl.encoderWarm == nil {
-			// Playback read-ahead is joined even at a later block: stealing
-			// its tail duplicates bytes and strands its warm connection.
-			// A prefetch run started earlier in the file has
+		if fl != nil && fl == current && mode == fetchUrgent && fl.mode == fetchPrefetch && fl.stopBatch == nil && fl.behind(idx) && !fl.tailPrefetch && fl.encoderWarm == nil {
+			// // A prefetch run started earlier in the file has
 			// claimed this block but has not reached it. Waiting would
 			// fill sequentially up to the offset. Steal this block and
 			// the unread tail so the urgent GET can cover a full window.
@@ -2052,10 +2059,15 @@ func (f *remoteFile) startRunRecording(ctx context.Context, idx, n int64, mode f
 	ctx = core.WithSourceProgress(ctx, &core.SourceProgress{Received: transfer.Receive})
 	var stopWarm context.CancelFunc
 	var encoderWarm *warmTransfer
+	var reserveNext *atomic.Int64
+	if mode == fetchPrefetch && core.SourceReadOrigin(ctx).Component == "playback.reserve" {
+		reserveNext = new(atomic.Int64)
+		reserveNext.Store(idx)
+	}
 	if mode == fetchPrefetch && core.IsEncoderWarm(ctx) {
 		warmCtx, stop := context.WithCancel(ctx)
 		encoderWarm = &warmTransfer{ctx: warmCtx, stop: stop, started: time.Now()}
-	} else if mode == fetchPrefetch && (core.HasWarmReadWindow(ctx) || core.IsSubtitleRead(ctx)) {
+	} else if mode == fetchPrefetch && reserveNext == nil && (core.HasWarmReadWindow(ctx) || core.IsSubtitleRead(ctx)) {
 		ctx, stopWarm = context.WithCancel(ctx)
 	}
 	tailPrefetch := mode == fetchPrefetch && isTailPrefetch(ctx)
@@ -2064,7 +2076,7 @@ func (f *remoteFile) startRunRecording(ctx context.Context, idx, n int64, mode f
 		if i > idx && f.presentLocked(i) {
 			break
 		}
-		fl := &blockFlight{transfer: transfer, done: make(chan struct{}), mode: mode, first: idx, demand: demand, capWait: capWait, stopWarm: stopWarm, stopBatch: stopBatch, encoderWarm: encoderWarm, tailPrefetch: tailPrefetch, unattended: unattended}
+		fl := &blockFlight{transfer: transfer, done: make(chan struct{}), mode: mode, first: idx, reserveNext: reserveNext, demand: demand, capWait: capWait, stopWarm: stopWarm, stopBatch: stopBatch, encoderWarm: encoderWarm, tailPrefetch: tailPrefetch, unattended: unattended}
 		f.flights[i] = fl
 		fls = append(fls, fl)
 		if record != nil {
@@ -2609,6 +2621,9 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 			// Warmed blocks must outlive the read that requested them,
 			// even when the in-memory window is under pressure.
 			f.diskPut(idx, buf)
+			if next := fls[i].reserveNext; next != nil {
+				next.Store(idx + 1)
+			}
 			f.finish(idx, fls[i], mode)
 		} else {
 			f.finish(idx, fls[i], mode)
@@ -4638,7 +4653,7 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 		present := f.presentLocked(first)
 		fl := f.flights[first]
 		f.bmu.Unlock()
-		if foreground && (seek || sideRead) && fl != nil && fl.stopBatch != nil && fl.first < first {
+		if foreground && (seek || sideRead) && fl != nil && fl.stopBatch != nil && fl.behind(first) {
 			f.bmu.Lock()
 			f.retireBatchLocked(fl)
 			present, fl = f.presentLocked(first), f.flights[first]

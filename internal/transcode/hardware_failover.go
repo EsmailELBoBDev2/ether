@@ -53,7 +53,7 @@ func (f *hardwareFailover) rejectFor(m *Manager, hw core.HWAccel, reason string)
 // later runs keep the GPU, without a recovery cooldown.
 func (f *hardwareFailover) rejectEncoderFailure(m *Manager, spec runSpec, stderr, reason string) {
 	if rateControlFailure(spec, stderr) {
-		f.reject(spec.Accel, reason+" (rate control)")
+		f.reject(spec.Accel, "hardware encoder could not keep to this video's bitrate limit")
 		return
 	}
 	f.rejectFor(m, spec.Accel, reason)

@@ -48,8 +48,9 @@ type Continue struct {
 	GetTitles           func(context.Context, []core.RatingKey) []core.Title
 	SectionAllowed      func(*core.User, core.MediaType) bool
 	OnError             func(error)
-	FavoriteShows       func(context.Context, *core.User) (map[core.RatingKey]bool, error)
-	// FavoriteShowsFor checks only the already-visible candidate series.
+	// FavoriteShowsFor reports which candidate series are the viewer's
+	// favourites. It is asked only about the series of this response's
+	// candidates, so it never reads the whole favourites list.
 	FavoriteShowsFor func(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]bool, error)
 	// Unrestricted is a trusted policy capability; nil fails closed. It is
 	// supplied only when the catalogue and policy authorize the legacy path.
@@ -787,10 +788,6 @@ func (c Continue) finishCandidates(ctx context.Context, viewer *core.User, t cor
 			}
 		}
 		if favorites, err := c.FavoriteShowsFor(ctx, viewer, keys); err == nil {
-			PrioritizeFavoriteShows(titles, favorites)
-		}
-	} else if t != core.TypeMovie && c.FavoriteShows != nil {
-		if favorites, err := c.FavoriteShows(ctx, viewer); err == nil {
 			PrioritizeFavoriteShows(titles, favorites)
 		}
 	}

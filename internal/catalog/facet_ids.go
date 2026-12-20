@@ -288,7 +288,9 @@ func (c *Catalog) HasNamedFacet(ctx context.Context, kind, name string) (bool, e
 	var query string
 	switch kind {
 	case "genre":
-		query = `SELECT EXISTS(SELECT 1 FROM catalog_genres WHERE genre=?)`
+		// Ordering the first match by key lets the (genre, key) index
+		// supply it directly, even for a common genre in a generic plan.
+		query = `SELECT COALESCE((SELECT TRUE FROM catalog_genres WHERE genre=? ORDER BY key LIMIT 1), FALSE)`
 	case "studio":
 		query = `SELECT EXISTS(SELECT 1 FROM catalog_studio_names WHERE studio=? AND titles>0)`
 	default:

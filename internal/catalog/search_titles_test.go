@@ -398,6 +398,46 @@ func TestShortChildLookupFollowsVisibilityAndKeepsLiteralMatch(t *testing.T) {
 	}
 }
 
+func TestShortChildIndexKeepsAlternateTitlesAndRankOrder(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	ctx := t.Context()
+	for _, stmt := range []string{
+		`INSERT INTO catalog_titles(key,type,title,original_title,popularity,adult) VALUES
+		 (1,'episode','Harbor','Azure',5,0), (2,'episode','Harbor','',10,0),
+		 (3,'episode','Harbor','',10,0), (4,'season','Harbor','',20,0),
+		 (5,'episode','Harbor','',30,1), (6,'episode','Harbor','',30,0),
+		 (7,'movie','Harbor','',30,0)`,
+		`INSERT INTO catalog_alt_titles(key,title) VALUES
+		 (1,'Quartz'), (1,'Quartz Wren'), (4,'Quartz'),
+		 (5,'Quartz'), (6,'Quartz'), (7,'Quartz')`,
+		`INSERT INTO catalog_identity_alias(old_key,canonical_key) VALUES (6,2)`,
+	} {
+		if _, err := c.db.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ix, err := c.buildShortChildIndex(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		query    string
+		seasons  bool
+		episodes bool
+		want     []core.RatingKey
+	}{
+		{"Ha", false, true, []core.RatingKey{2, 3, 1}},
+		{"Az", false, true, []core.RatingKey{1}},
+		{"Qu", false, true, []core.RatingKey{1}},
+		{"Wr", false, true, []core.RatingKey{1}},
+		{"Qu", true, true, []core.RatingKey{4, 1}},
+	} {
+		if got, usable := ix.candidates(tc.query, tc.seasons, tc.episodes); !usable || !slices.Equal(got, tc.want) {
+			t.Errorf("%q (seasons=%t, episodes=%t): got %v (usable=%t), want %v", tc.query, tc.seasons, tc.episodes, got, usable, tc.want)
+		}
+	}
+}
+
 func TestShortHeadsKeepRankedCandidates(t *testing.T) {
 	ix := testTail(t).ix
 	queries := []string{"b", "bl", "l", "cl", "c", "z"}

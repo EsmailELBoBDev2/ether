@@ -593,7 +593,8 @@ describe("Metadata poster studio", () => {
   it("opens Recommendations at /recommendations", async () => {
     renderAppWith("/recommendations", () => undefined);
     expect(await screen.findByRole("heading", { name: "Home Screens" }, WAIT)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Home Screens" })).toHaveAttribute(
+    // The sidebar links load separately from the page itself.
+    expect(await screen.findByRole("link", { name: "Home Screens" }, WAIT)).toHaveAttribute(
       "href",
       "/recommendations",
     );

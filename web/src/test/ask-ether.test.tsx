@@ -89,9 +89,19 @@ describe("Ask Ether", () => {
 
     expect(await within(dialog).findByText("Approval needed")).toBeInTheDocument();
     expect(within(dialog).getByText("Blocklist a release")).toBeInTheDocument();
-    await user.click(within(dialog).getByRole("button", { name: "Approve" }));
-
-    expect(await within(dialog).findByText(/That release is blocklisted/)).toBeInTheDocument();
+    // The follow-up reply arrives on timers (the mock's reply delay, then the
+    // panel's poll of a running turn), so run them on a fake clock. The row is
+    // remounted when the durable transcript is adopted: re-query each step.
+    // Only timeouts are faked; a faked animation frame would be dropped when
+    // real timers return and strand the next test's drawer animations.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Approve" }));
+    await settleUi(
+      () => {
+        expect(within(dialog).getByText(/That release is blocklisted/)).toBeInTheDocument();
+      },
+      { fakeMs: 10_000 },
+    );
     const decisions = calls(fake, "POST", "/agent/approvals/");
     expect(decisions).toHaveLength(1);
     expect(decisions[0]!.body).toMatchObject({ decision: "approved" });

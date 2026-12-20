@@ -159,7 +159,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 			return nil, err
 		}
 		searchExpires := s.detailSearchExpiry(req)
-		versions, fresh, err := s.detailVariantRead(req, limit, key, searchExpires)
+		versions, fresh, err := s.detailVariantRead(ctx, req, limit, key, searchExpires)
 		if err != nil {
 			return versions, err
 		}

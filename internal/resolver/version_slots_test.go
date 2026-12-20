@@ -12,6 +12,8 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/lifecycle"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -424,6 +426,79 @@ func TestVersionSlotsExplicitNonAutoPlayStaysInOwnSlot(t *testing.T) {
 	}
 	if res, err := svc.Resolve(ctx, req); err != nil || res == nil || res.Release.ID != "rel-1080" {
 		t.Fatalf("Resolve(Auto) after remembered 4K = %+v, %v; want rel-1080", res, err)
+	}
+}
+
+type detailReadIndexer struct {
+	*fakeIndexer
+	block func(context.Context)
+}
+
+func (i *detailReadIndexer) NativeLocalFileReleases(ctx context.Context, _ core.SearchRequest) []core.Release {
+	i.block(ctx)
+	return nil
+}
+
+func TestDetailVariantRefreshSignalsCompletion(t *testing.T) {
+	for _, protocol := range []core.Protocol{"vela", "plex"} {
+		t.Run(string(protocol), func(t *testing.T) {
+			started := make(chan struct{}, 1)
+			release := make(chan struct{})
+			block := func(ctx context.Context) {
+				if core.LocalResponse(ctx) {
+					return
+				}
+				select {
+				case started <- struct{}{}:
+				default:
+				}
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			}
+			indexer := &detailReadIndexer{fakeIndexer: &fakeIndexer{}, block: block}
+			opts := Options{}
+			if protocol == "plex" {
+				indexer.block = func(context.Context) {}
+				opts.SavedVersionCandidates = func(ctx context.Context, _ *core.Title) []core.Release {
+					block(ctx)
+					return nil
+				}
+			}
+			svc := New(indexer, fakeHealth{}, nil, testCfg(), opts)
+			defer svc.Close()
+			var work lifecycle.Activity
+			ctx, cancel := context.WithTimeout(perftrace.WithBackgroundWork(core.WithLocalResponse(t.Context()), &work), 5*time.Second)
+			defer cancel()
+			req := core.ResolveRequest{Title: matrixTitle(), Client: appleTVCaps()}
+			req.Client.Protocol = protocol
+			if _, err := svc.VersionSlots(ctx, req, core.MaxVariants, true); err != nil {
+				t.Fatal(err)
+			}
+			cancel()
+			select {
+			case <-started:
+			case <-time.After(3 * time.Second):
+				t.Fatal("version refresh did not reach the background read")
+			}
+			idle := work.Idle()
+			if idle == nil {
+				t.Fatal("blocked version refresh reported idle")
+			}
+			close(release)
+			select {
+			case <-idle:
+			case <-time.After(6 * time.Second):
+				t.Fatal("version refresh did not drain")
+			}
+			svc.bgMu.Lock()
+			active := svc.detailVariantWorkers
+			svc.bgMu.Unlock()
+			if active != 0 {
+				t.Fatalf("completion signaled with %d active workers", active)
+			}
+		})
 	}
 }
 

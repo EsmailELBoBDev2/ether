@@ -9573,6 +9573,7 @@
     "one": "Een afspeelregel hield {name} {count} keer tegen.",
     "other": "Een afspeelregel hield {name} {count} keer tegen."
   },
+  "m_13efd981100350": "Sommige zenders zijn niet bijgewerkt",
   "m_13f084dd5ec346": "Telegram",
   "m_13f14bbfc670da": "2010s",
   "m_13f18f570d960b": "Regels exporteren",
@@ -9778,6 +9779,10 @@
   "m_14642381c69fd5": "Van hoeveel dagen kijkgeschiedenis de rij leert.",
   "m_146441e3b28881": "{viewer} op {device}",
   "m_1464a151ebae01": "0 schakelt automatische back-ups uit.",
+  "m_1464a5d14565f0": {
+    "one": "Bij de laatste vernieuwing konden de nieuwe streams voor {names} niet worden gebruikt. De zender speelt nog steeds de eerdere streams af.",
+    "other": "Bij de laatste vernieuwing konden de nieuwe streams voor {count} zenders niet worden gebruikt: {names}. Ze spelen nog steeds hun eerdere streams af."
+  },
   "m_1464cb1baed281": "Koppel deze server aan je Plex-account om Plex-webhooks te gebruiken.",
   "m_1465570cc145ad": "De laatste controle kon niet worden voltooid.",
   "m_146568fdbdf29e": "Opslaan en opnieuw importeren",
@@ -14065,6 +14070,7 @@
   "m_1d5c68f71b884a": "Kanaal aangemaakt",
   "m_1d5d13df688453": "Nu live · Trending",
   "m_1d5dbd5a81c213": "Geen modellen gevonden. Typ een model-ID.",
+  "m_1d5e33a4467dee": "Niet bijgewerkte zenders",
   "m_1d5fc6f377511b": "Kijkers aanmaken bij eerste aanmelding",
   "m_1d60538c722ef0": "Rapporteer bevestigde resultaten aan de dienst",
   "m_1d612f622c37e5": "Zelfs met de ruimte die Ether kan vrijmaken, is deze schijf {percent}% vol. Verplaats oude back-ups of opnamen om ruimte te maken voor de database en logboeken.",

@@ -9573,6 +9573,7 @@
     "one": "En avspillingsregel hindret {name} i å se {count} gang.",
     "other": "En avspillingsregel hindret {name} i å se {count} ganger."
   },
+  "m_13efd981100350": "Noen kanaler ble ikke oppdatert",
   "m_13f084dd5ec346": "Telegram",
   "m_13f14bbfc670da": "2010s",
   "m_13f18f570d960b": "Eksporter regler",
@@ -9778,6 +9779,10 @@
   "m_14642381c69fd5": "Hvor mange dager med seerhistorikk hyllen lærer av.",
   "m_146441e3b28881": "{viewer} på {device}",
   "m_1464a151ebae01": "0 slår av automatiske sikkerhetskopier.",
+  "m_1464a5d14565f0": {
+    "one": "Den siste oppdateringen kunne ikke bruke de nye strømmene for {names}. Kanalen spiller fortsatt av de tidligere strømmene sine.",
+    "other": "Den siste oppdateringen kunne ikke bruke de nye strømmene for {count} kanaler: {names}. De spiller fortsatt av de tidligere strømmene sine."
+  },
   "m_1464cb1baed281": "Knytt denne serveren til Plex-kontoen din for å bruke Plex-webhooks.",
   "m_1465570cc145ad": "Den siste kontrollen kunne ikke fullføres.",
   "m_146568fdbdf29e": "Lagre og importer på nytt",
@@ -14065,6 +14070,7 @@
   "m_1d5c68f71b884a": "Kanalen er opprettet",
   "m_1d5d13df688453": "Direkte nå · Trender",
   "m_1d5dbd5a81c213": "Fant ingen modeller. Skriv inn en modell-ID.",
+  "m_1d5e33a4467dee": "Kanaler som ikke ble oppdatert",
   "m_1d5fc6f377511b": "Opprett seere ved første innlogging",
   "m_1d60538c722ef0": "Rapporter bekreftede resultater til tjenesten",
   "m_1d612f622c37e5": "Selv når plassen Ether kan frigjøre er regnet med, er disken {percent} % full. Flytt gamle sikkerhetskopier eller opptak for å gi plass til databasen og loggene.",

@@ -9573,6 +9573,7 @@
     "one": "Toistosääntö esti käyttäjää {name} katsomasta {count} kerran.",
     "other": "Toistosääntö esti käyttäjää {name} katsomasta {count} kertaa."
   },
+  "m_13efd981100350": "Joitakin kanavia ei päivitetty",
   "m_13f084dd5ec346": "Telegram",
   "m_13f14bbfc670da": "2010s",
   "m_13f18f570d960b": "Vie säännöt",
@@ -9778,6 +9779,10 @@
   "m_14642381c69fd5": "Kuinka monen päivän katseluhistoriasta hylly oppii.",
   "m_146441e3b28881": "{viewer} laitteella {device}",
   "m_1464a151ebae01": "0 poistaa automaattiset varmuuskopiot käytöstä.",
+  "m_1464a5d14565f0": {
+    "one": "Viimeisin päivitys ei voinut käyttää kanavan {names} uusia striimejä. Kanava toistaa edelleen aiempia striimejään.",
+    "other": "Viimeisin päivitys ei voinut käyttää {count} kanavan uusia striimejä: {names}. Ne toistavat edelleen aiempia striimejään."
+  },
   "m_1464cb1baed281": "Liitä tämä palvelin Plex-tiliisi, jotta voit käyttää Plex-webhookeja.",
   "m_1465570cc145ad": "Viimeisintä tarkistusta ei voitu viedä loppuun.",
   "m_146568fdbdf29e": "Tallenna ja tuo uudelleen",
@@ -14065,6 +14070,7 @@
   "m_1d5c68f71b884a": "Kanava luotu",
   "m_1d5d13df688453": "Suorana nyt · Nousussa",
   "m_1d5dbd5a81c213": "Malleja ei löytynyt. Kirjoita mallin tunnus.",
+  "m_1d5e33a4467dee": "Päivittämättömät kanavat",
   "m_1d5fc6f377511b": "Luo katsoja ensimmäisellä kirjautumisella",
   "m_1d60538c722ef0": "Ilmoita vahvistetut tulokset palvelulle",
   "m_1d612f622c37e5": "Asema on {percent} % täynnä, vaikka Etherin vapautettavissa oleva tila otetaan huomioon. Siirrä vanhoja varmuuskopioita tai tallenteita, jotta tietokannalle ja lokeille jää tilaa.",

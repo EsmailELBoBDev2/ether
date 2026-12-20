@@ -9771,6 +9771,7 @@
     "one": "Una regla de reproducción impidió ver a {name} {count} vez.",
     "other": "Una regla de reproducción impidió ver a {name} {count} veces."
   },
+  "m_13efd981100350": "Algunos canales no se actualizaron",
   "m_13f084dd5ec346": "Telegram",
   "m_13f14bbfc670da": "2010s",
   "m_13f18f570d960b": "Exportar reglas",
@@ -9980,6 +9981,11 @@
   "m_14642381c69fd5": "Días del historial que se tienen en cuenta al elegir títulos para descargar por adelantado.",
   "m_146441e3b28881": "{viewer} en {device}",
   "m_1464a151ebae01": "0 desactiva las copias de seguridad automáticas.",
+  "m_1464a5d14565f0": {
+    "one": "La última actualización no pudo usar las nuevas emisiones de {names}. Sigue reproduciendo sus emisiones anteriores.",
+    "many": "La última actualización no pudo usar las nuevas emisiones de {count} canales: {names}. Siguen reproduciendo sus emisiones anteriores.",
+    "other": "La última actualización no pudo usar las nuevas emisiones de {count} canales: {names}. Siguen reproduciendo sus emisiones anteriores."
+  },
   "m_1464cb1baed281": "Vincula este servidor a tu cuenta de Plex para usar webhooks.",
   "m_1465570cc145ad": "La última comprobación no pudo terminar.",
   "m_146568fdbdf29e": "Guardar y reimportar",
@@ -14340,6 +14346,7 @@
   "m_1d5c68f71b884a": "Canal creado",
   "m_1d5d13df688453": "Ahora en directo · Tendencias",
   "m_1d5dbd5a81c213": "No se encontraron modelos. Escribe un ID de modelo.",
+  "m_1d5e33a4467dee": "Canales sin actualizar",
   "m_1d5fc6f377511b": "Crear espectadores al iniciar sesión por primera vez",
   "m_1d60538c722ef0": "Informar al servicio de los resultados confirmados",
   "m_1d612f622c37e5": "Incluso contando el espacio que Ether puede liberar, esta unidad está al {percent} % de su capacidad. Mueve copias de seguridad antiguas o grabaciones para hacer sitio a la base de datos y los registros.",

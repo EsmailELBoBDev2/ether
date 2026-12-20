@@ -9971,6 +9971,7 @@
     "one": "Pravidlo přehrávání zabránilo {name} ve sledování {count}krát.",
     "other": "Pravidlo přehrávání zabránilo {name} ve sledování {count}krát."
   },
+  "m_13efd981100350": "Některé kanály nebyly aktualizovány",
   "m_13f084dd5ec346": "Telegram",
   "m_13f14bbfc670da": "2010s",
   "m_13f18f570d960b": "Exportovat pravidla",
@@ -10184,6 +10185,12 @@
   "m_14642381c69fd5": "Kolik dní historie sledování ovlivní výběr v této nabídce.",
   "m_146441e3b28881": "{viewer} na {device}",
   "m_1464a151ebae01": "0 automatické zálohy vypne.",
+  "m_1464a5d14565f0": {
+    "one": "Poslední obnovení nemohlo použít nové streamy pro {names}. Kanál dál přehrává své dřívější streamy.",
+    "few": "Poslední obnovení nemohlo použít nové streamy pro {count} kanály: {names}. Dál přehrávají své dřívější streamy.",
+    "many": "Poslední obnovení nemohlo použít nové streamy pro {count} kanálu: {names}. Dál přehrávají své dřívější streamy.",
+    "other": "Poslední obnovení nemohlo použít nové streamy pro {count} kanálů: {names}. Dál přehrávají své dřívější streamy."
+  },
   "m_1464cb1baed281": "Chcete-li používat webhooky Plex, připojte tento server ke svému účtu.",
   "m_1465570cc145ad": "Poslední kontrolu se nepodařilo dokončit.",
   "m_146568fdbdf29e": "Uložit a importovat znovu",
@@ -14626,6 +14633,7 @@
   "m_1d5c68f71b884a": "Kanál vytvořen",
   "m_1d5d13df688453": "Právě běží · Sledované",
   "m_1d5dbd5a81c213": "Nenalezeny žádné modely. Napište ID modelu.",
+  "m_1d5e33a4467dee": "Neaktualizované kanály",
   "m_1d5fc6f377511b": "Vytvořit diváka při prvním přihlášení",
   "m_1d60538c722ef0": "Hlásit službě potvrzené výsledky",
   "m_1d612f622c37e5": "Po započtení souborů, které Ether může odstranit, je disk zaplněný z {percent} %. Přesuňte staré zálohy nebo nahrávky, abyste uvolnili místo pro databázi a protokoly.",

@@ -9573,6 +9573,7 @@
     "one": "En uppspelningsregel hindrade {name} från att titta {count} gång.",
     "other": "En uppspelningsregel hindrade {name} från att titta {count} gånger."
   },
+  "m_13efd981100350": "Vissa kanaler uppdaterades inte",
   "m_13f084dd5ec346": "Telegram",
   "m_13f14bbfc670da": "2010s",
   "m_13f18f570d960b": "Exportera regler",
@@ -9778,6 +9779,10 @@
   "m_14642381c69fd5": "Hur många dagars visningshistorik hyllan utgår från.",
   "m_146441e3b28881": "{viewer} på {device}",
   "m_1464a151ebae01": "0 stänger av automatiska säkerhetskopior.",
+  "m_1464a5d14565f0": {
+    "one": "Den senaste uppdateringen kunde inte använda de nya strömmarna för {names}. Kanalen spelar fortfarande upp sina tidigare strömmar.",
+    "other": "Den senaste uppdateringen kunde inte använda de nya strömmarna för {count} kanaler: {names}. De spelar fortfarande upp sina tidigare strömmar."
+  },
   "m_1464cb1baed281": "Koppla den här servern till ditt Plex-konto för att använda Plex-webhooks.",
   "m_1465570cc145ad": "Den senaste kontrollen kunde inte slutföras.",
   "m_146568fdbdf29e": "Spara och importera igen",
@@ -14065,6 +14070,7 @@
   "m_1d5c68f71b884a": "Kanalen skapades",
   "m_1d5d13df688453": "Direkt nu · Trendande",
   "m_1d5dbd5a81c213": "Inga modeller hittades. Skriv ett modell-ID.",
+  "m_1d5e33a4467dee": "Kanaler som inte uppdaterades",
   "m_1d5fc6f377511b": "Skapa tittare vid första inloggningen",
   "m_1d60538c722ef0": "Rapportera bekräftade resultat till tjänsten",
   "m_1d612f622c37e5": "Även om filerna som Ether kan rensa räknas bort är enheten {percent} % full. Flytta gamla säkerhetskopior eller inspelningar för att ge plats åt databasen och loggarna.",

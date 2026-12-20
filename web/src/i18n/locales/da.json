@@ -9573,6 +9573,7 @@
     "one": "En afspilningsregel forhindrede {name} i at se {count} gang.",
     "other": "En afspilningsregel forhindrede {name} i at se {count} gange."
   },
+  "m_13efd981100350": "Nogle kanaler blev ikke opdateret",
   "m_13f084dd5ec346": "Telegram",
   "m_13f14bbfc670da": "2010s",
   "m_13f18f570d960b": "Eksportér regler",
@@ -9778,6 +9779,10 @@
   "m_14642381c69fd5": "Hvor mange dages seerhistorik hylden lærer af.",
   "m_146441e3b28881": "{viewer} på {device}",
   "m_1464a151ebae01": "0 slår automatiske backups fra.",
+  "m_1464a5d14565f0": {
+    "one": "Den seneste opdatering kunne ikke bruge de nye streams til {names}. Kanalen afspiller stadig sine tidligere streams.",
+    "other": "Den seneste opdatering kunne ikke bruge de nye streams til {count} kanaler: {names}. De afspiller stadig deres tidligere streams."
+  },
   "m_1464cb1baed281": "Knyt denne server til din Plex-konto for at bruge Plex-webhooks.",
   "m_1465570cc145ad": "Den seneste kontrol kunne ikke gøres færdig.",
   "m_146568fdbdf29e": "Gem og importer igen",
@@ -14065,6 +14070,7 @@
   "m_1d5c68f71b884a": "Kanal oprettet",
   "m_1d5d13df688453": "Live nu · Trender",
   "m_1d5dbd5a81c213": "Ingen modeller fundet. Skriv et model-ID.",
+  "m_1d5e33a4467dee": "Kanaler, der ikke blev opdateret",
   "m_1d5fc6f377511b": "Opret seere ved første login",
   "m_1d60538c722ef0": "Rapportér bekræftede resultater til tjenesten",
   "m_1d612f622c37e5": "Når der er taget højde for filer, Ether kan fjerne, er drevet {percent} % fyldt. Flyt gamle sikkerhedskopier eller optagelser for at gøre plads til databasen og logfilerne.",

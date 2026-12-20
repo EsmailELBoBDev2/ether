@@ -171,6 +171,27 @@ CREATE OR REPLACE TRIGGER catalog_season_sort_delete AFTER DELETE ON catalog_tit
 DROP TRIGGER IF EXISTS catalog_season_sort_fold ON catalog_season_sort_fold;
 CREATE CONSTRAINT TRIGGER catalog_season_sort_fold AFTER INSERT ON catalog_season_sort_fold
  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION catalog_season_sort_fold();`)
+	// The fold's UPDATE joined catalog_titles to a subquery over itself.
+	// PostgreSQL planned that join against every catalog_titles index at
+	// each commit that touched a season or episode (40–260 ms to plan, under
+	// 1 ms to run). One UPDATE over the season rows plans in a few ms.
+	store.Register(component, 5, "SELECT 1;")
+	store.RegisterDialect(component, 5, store.Postgres, `
+CREATE OR REPLACE FUNCTION catalog_season_sort_fold() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE seasons BIGINT[];
+BEGIN
+ DELETE FROM catalog_season_sort_fold WHERE xid=NEW.xid;
+ EXECUTE $q$WITH q AS (DELETE FROM catalog_season_sort_pending RETURNING show_key,season)
+  SELECT array_agg(s.key ORDER BY s.key) FROM catalog_titles s
+  WHERE s.type='season' AND (s.show_key,s.season) IN (SELECT DISTINCT show_key,season FROM q)$q$ INTO seasons;
+ IF seasons IS NULL THEN RETURN NULL; END IF;
+ -- Lock in key order, as the row trigger did, so concurrent commits
+ -- refreshing the same seasons cannot deadlock.
+ EXECUTE $q$SELECT count(*) FROM (SELECT 1 FROM catalog_titles WHERE key=ANY($1) ORDER BY key FOR NO KEY UPDATE) l$q$ USING seasons;
+ EXECUTE $q$UPDATE catalog_titles SET season_added_ts=`+added+`, season_premiere_ts=`+premiere+`
+  WHERE key=ANY($1) AND (season_added_ts,season_premiere_ts) IS DISTINCT FROM (`+added+`,`+premiere+`)$q$ USING seasons;
+ RETURN NULL;
+END $$;`)
 	// The queue is empty outside a transaction; restores rebuild season
 	// sort values with the titles and must not replay into it.
 	for _, table := range []string{"catalog_season_sort_pending", "catalog_season_sort_fold"} {

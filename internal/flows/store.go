@@ -937,6 +937,22 @@ func (s *SQLStore) ClaimDueRuns(ctx context.Context, owner string, now time.Time
 	leaseUntilMS := timeToMS(leaseUntil)
 	scanLimit := min(limit*4, 512)
 
+	// Read before write: an idle runtime finds nothing due and never takes
+	// the writer (an idle write turn is what an online upgrade waits behind).
+	var probe int
+	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM flows_runs
+		 WHERE status IN ('pending', 'running', 'waiting') AND (
+		       (status = 'pending' AND wake_at_ms <= ?)
+		    OR (status = 'waiting' AND ((wake_at_ms > 0 AND wake_at_ms <= ?) OR (deadline_at_ms > 0 AND deadline_at_ms <= ?)))
+		    OR (status = 'running' AND lease_until_ms <= ?)
+		 ) LIMIT 1`, nowMS, nowMS, nowMS, nowMS).Scan(&probe)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -1398,6 +1414,23 @@ func (s *SQLStore) ExpireWaiters(ctx context.Context, now time.Time, limit int) 
 		limit = 64
 	}
 	nowMS := timeToMS(now)
+
+	// Read before write, as in ClaimDueRuns: the write transaction opens
+	// only when a waiter has timed out or a timed-out wait needs repair.
+	var probe int
+	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM flows_waiters
+		 WHERE status = 'waiting' AND timeout_at_ms <= ?
+		 UNION ALL
+		 SELECT 1 FROM flows_runs r WHERE r.status='waiting' AND r.wake_at_ms=0
+		   AND NOT EXISTS (SELECT 1 FROM flows_waiters w WHERE w.run_id=r.id AND w.status='waiting')
+		   AND EXISTS (SELECT 1 FROM flows_waiters w WHERE w.run_id=r.id AND w.status='timed_out')
+		 LIMIT 1`, nowMS).Scan(&probe)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -2006,6 +2039,31 @@ func syncFlowSchedulesTx(ctx context.Context, tx *sql.Tx, f Flow, now time.Time,
 		}
 	}
 	return nil
+}
+
+// NextDueAt reports the earliest stored time after now at which the runtime
+// has work: a delayed or waiting run's wake or deadline, a running run's
+// lease expiry, a waiter's timeout, or an enabled schedule's next run. Zero
+// means nothing is scheduled; the runtime then sleeps until a wake. Work due
+// at or before now is not reported: it is run by the sweep that read this,
+// or waits for the wake its blocker sends (a finished run, a cancel).
+// It only reads.
+func (s *SQLStore) NextDueAt(ctx context.Context, now time.Time) (time.Time, error) {
+	nowMS := timeToMS(now)
+	var next sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `SELECT MIN(t) FROM (
+		  SELECT MIN(wake_at_ms) AS t FROM flows_runs WHERE status = 'pending' AND wake_at_ms > ?
+		  UNION ALL SELECT MIN(wake_at_ms) FROM flows_runs WHERE status = 'waiting' AND wake_at_ms > ?
+		  UNION ALL SELECT MIN(deadline_at_ms) FROM flows_runs WHERE status = 'waiting' AND deadline_at_ms > 0 AND deadline_at_ms > ?
+		  UNION ALL SELECT MIN(lease_until_ms) FROM flows_runs WHERE status = 'running' AND lease_until_ms > ?
+		  UNION ALL SELECT MIN(timeout_at_ms) FROM flows_waiters WHERE status = 'waiting' AND timeout_at_ms > ?
+		  UNION ALL SELECT MIN(s.next_run_ms) FROM flows_schedules s JOIN flows_definitions d ON d.id = s.flow_id
+		            WHERE d.enabled = 1 AND s.next_run_ms > ?
+		) due`, nowMS, nowMS, nowMS, nowMS, nowMS, nowMS).Scan(&next)
+	if err != nil || !next.Valid {
+		return time.Time{}, err
+	}
+	return msToTime(next.Int64), nil
 }
 
 // ListDueSchedules returns enabled schedule entries whose next_run_ms <= now.

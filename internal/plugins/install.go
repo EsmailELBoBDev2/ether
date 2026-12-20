@@ -1801,6 +1801,7 @@ func (m *Manager) CheckHealth(ctx context.Context, id string) (Health, error) {
 	if err != nil {
 		return Health{}, err
 	}
+	stored := h
 	switch out.Status {
 	case "attention", "error":
 		h.Status, h.Reason = out.Status, out.Reason
@@ -1808,10 +1809,28 @@ func (m *Manager) CheckHealth(ctx context.Context, id string) (Health, error) {
 		okUnlessSkipping(&h)
 		h.LastOK = m.now()
 	}
+	// A healthy plugin is checked every minute; rewriting the same health
+	// each time is an idle write. Only a change, or a last good check
+	// grown older than healthOKRefresh, is stored.
+	if sameHealth(stored, h) && !stored.LastOK.IsZero() && h.LastOK.Sub(stored.LastOK) < healthOKRefresh {
+		return stored, nil
+	}
 	if err := m.store.putHealth(ctx, id, h); err != nil {
 		return Health{}, err
 	}
 	return h, nil
+}
+
+// healthOKRefresh is how stale the stored time of a plugin's last good
+// health check may grow while nothing else about its health changes.
+const healthOKRefresh = 15 * time.Minute
+
+// sameHealth reports whether a and b differ at most in LastOK.
+func sameHealth(a, b Health) bool {
+	a.LastOK, b.LastOK = time.Time{}, time.Time{}
+	ra, errA := json.Marshal(a)
+	rb, errB := json.Marshal(b)
+	return errA == nil && errB == nil && bytes.Equal(ra, rb)
 }
 
 // StremioInstallID is the record id of a plain Stremio add-on installed

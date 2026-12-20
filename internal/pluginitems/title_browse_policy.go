@@ -63,7 +63,7 @@ func (s *Service) ProjectedListingVisibility(ctx context.Context, rank TitleRank
 	isPG := dialect == store.Postgres
 	// An upgrade fills the facts after the server listens. Apply the
 	// equivalent projected policy until every fact is indexed.
-	rank.IndexedGenreFacts, _ = store.Applied(ctx, s.db, projectedTextSeek, 1)
+	rank.IndexedGenreFacts, _ = s.catalogueApplied(ctx, projectedTextSeek, 1)
 	rank.TitleGenresIndexed = s.titleGenresIndexed(ctx)
 	// Use the collection-card level mapping for listings of non-video kinds.
 	rank.CollectionCard = true

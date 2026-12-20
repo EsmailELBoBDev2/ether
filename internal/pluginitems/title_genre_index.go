@@ -345,6 +345,6 @@ func insertProjectedTextFacts(pg bool, from string) string {
 
 // titleGenresIndexed says plugin_title_genres holds every item's genres.
 func (s *Service) titleGenresIndexed(ctx context.Context) bool {
-	indexed, err := store.Applied(ctx, s.db, titleGenreBackfill, 1)
+	indexed, err := s.catalogueApplied(ctx, titleGenreBackfill, 1)
 	return err == nil && indexed
 }

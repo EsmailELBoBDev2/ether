@@ -424,7 +424,7 @@ func (a *App) maintenancePass(ctx context.Context, quietest *int) error {
 		if !manual && row.NextRun == nil {
 			continue
 		}
-		if !manual && row.LastRun == nil && !row.due.Before(now) {
+		if !manual && task.needsWindow() && row.LastRun == nil && !row.due.Before(now) {
 			// Record when we first see the task due so skipped windows
 			// accumulate even if playback spans a restart.
 			if err := a.saveMaintenance(ctx, task.id, time.Time{}, now, "", nil); err != nil {
@@ -555,7 +555,7 @@ func (a *App) performMaintenance(ctx context.Context, now time.Time, task mainte
 		a.log.Info("maintenance task finished", "task", task.id, "took", time.Since(now))
 	}
 	c.mu.Lock()
-	if nothingDue && req == nil && row.Failure == "" && row.LastRun != nil {
+	if nothingDue && req == nil && row.Failure == "" && (row.LastRun != nil || !task.needsWindow()) {
 		if c.quiet == nil {
 			c.quiet = make(map[string]quietMaintenance)
 		}

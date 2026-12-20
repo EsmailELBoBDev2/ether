@@ -725,6 +725,21 @@ type memberSave struct {
 	changePos   int64
 }
 
+// An empty evaluation has no member rows, identities, promotions or journal
+// position to publish. Verify the saved report and rows in one read before
+// treating the deadline as checked without advancing the persisted build.
+func (s *Service) storedEmptyBuildMatches(ctx context.Context, row *specRow, warnings []string) bool {
+	var same bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM collections_specs s
+		WHERE s.id=? AND s.spec_json=? AND s.last_built_at=? AND s.changed_at=? AND s.build_hash=?
+		  AND s.item_count=0 AND s.warnings_json=? AND s.partial_build=0 AND s.members_plain=1
+		  AND s.change_epoch=0 AND s.change_pos=0 AND s.member_count=0 AND s.change_spec=?
+		  AND NOT EXISTS(SELECT 1 FROM collections_members m WHERE m.spec_id=s.id)
+		  AND NOT EXISTS(SELECT 1 FROM collections_plugin_members p WHERE p.spec_id=s.id))`,
+		row.id, row.rawSpec, row.lastBuilt.Unix(), row.changedAt.Unix(), row.buildHash, jsonStrings(warnings), specDigest(row.rawSpec)).Scan(&same)
+	return err == nil && same
+}
+
 func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, resolved string, keys []core.RatingKey, unshared map[core.RatingKey]bool, itemCount int, warnings []string, hash string, at time.Time, incomplete, partial bool, save memberSave) (time.Time, []string, error) {
 	wj, _ := json.Marshal(warnings)
 	if warnings == nil {

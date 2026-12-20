@@ -1,10 +1,12 @@
 package app
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func TestMaintenanceSchedule(t *testing.T) {
@@ -33,6 +35,43 @@ func TestMaintenanceSchedule(t *testing.T) {
 	check(1, 1, false, false)
 	now = now.Add(10 * time.Minute)
 	check(1, 1, true, false)
+}
+
+func TestFirstQuietCollectionPassKeepsOnlyInMemorySchedule(t *testing.T) {
+	ctx := t.Context()
+	cfg, err := config.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cfg.Close()
+	db, err := store.OpenMemory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	task := maintenanceTask{id: collectionRefreshTask, interval: 15 * time.Minute, run: func(context.Context) error {
+		return errNothingDue
+	}}
+	now := time.Date(2026, 12, 3, 17, 0, 0, 0, time.Local)
+	for range 2 {
+		a := &App{db: db, cfg: cfg}
+		rows, err := a.maintenanceRows(ctx, []maintenanceTask{task}, now)
+		if err != nil || len(rows) != 1 || rows[0].LastRun != nil {
+			t.Fatalf("startup maintenance rows = %+v, %v", rows, err)
+		}
+		if err := a.performMaintenance(ctx, now, task, rows[0], nil, 0); err != nil {
+			t.Fatal(err)
+		}
+		rows, err = a.maintenanceRows(ctx, []maintenanceTask{task}, now)
+		if want := now.Add(task.interval); err != nil || len(rows) != 1 || !rows[0].due.Equal(want) {
+			t.Fatalf("quiet collection pass did not schedule %s: %+v, %v", want, rows, err)
+		}
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM maintenance_task WHERE id=?`, task.id).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("quiet collection passes stored %d schedule rows, %v", count, err)
+	}
 }
 
 func TestMaintenanceOvernight(t *testing.T) {

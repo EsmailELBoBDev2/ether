@@ -123,8 +123,7 @@ type Service struct {
 	members       map[int64]*memberSet
 	failed        map[buildKey]time.Time
 	pluginRetries map[int64]pluginRefreshRetry
-	// scan schedules the refresh pass outside the maintenance window (see
-	// runDue): any collection change here or on another node resets it.
+	// scan keeps the next scheduled refresh of each collection.
 	scan            dueScan
 	providerRefresh map[string]time.Time
 	flights         flight.Group[buildKey, *buildFlightResult]
@@ -383,6 +382,7 @@ type memberSet struct {
 	loadedAt     time.Time
 	partialBuild bool
 	deferredKeys bool // a scheduled delta published the build without reading the full member list
+	unchanged    bool // a scheduled evaluation confirmed the existing empty build
 }
 
 // has reports membership; the lookup set is built once per member set.
@@ -807,44 +807,45 @@ func (s *Service) storeBuild(ctx context.Context, pb *pendingBuild) (*memberSet,
 			return nil, err
 		}
 	}
-	s.mu.Lock()
-	var prevKeys []core.RatingKey
-	if existing := s.members[row.id]; existing != nil {
-		prevKeys = existing.keys
-	}
-	s.mu.Unlock()
-	if prevKeys == nil && !row.lastBuilt.IsZero() {
-		if loaded, _, err := s.loadMembers(ctx, row.id); err == nil {
-			prevKeys = loaded
+	unchanged := ctx.Value(scanBuildKey{}) != nil && !freshLists(ctx) && resolved == row.rawSpec &&
+		!row.lastBuilt.IsZero() && !row.partialBuild && !res.incomplete && res.partialList == "" &&
+		len(res.keys) == 0 && res.itemCount() == 0 && res.hash == row.buildHash && res.changeEpoch == 0 && res.changePos == 0 &&
+		s.storedEmptyBuildMatches(ctx, row, res.warnings)
+	changedAt := row.changedAt
+	var itemRefs []string
+	var addedCount, removedCount int
+	if unchanged {
+		at = row.lastBuilt
+	} else {
+		prevKeys := s.previousBuildKeys(ctx, row)
+		addedCount, removedCount = diffCollectionKeys(prevKeys, res.keys)
+		var err error
+		changedAt, itemRefs, err = s.saveBuildWithRefs(ctx, row.id, row.rawSpec, resolved, res.keys, res.unshared, res.itemCount(), res.warnings, res.hash, at, res.incomplete, res.partialList != "", memberSave{sortKeys: res.sortKeys, changeEpoch: res.changeEpoch, changePos: res.changePos})
+		if err != nil {
+			if errors.Is(err, errIncompleteBuild) && pluginAddonID(row.spec) == "" {
+				s.log.Warn("collections: kept the saved build", "id", row.publicID(), "warnings", res.warnings)
+			}
+			return nil, err
 		}
-	}
-	addedCount, removedCount := diffCollectionKeys(prevKeys, res.keys)
-	sourceKind := ""
-	if len(row.spec.Sources) > 0 {
-		sourceKind = row.spec.Sources[0].Kind
-	}
-
-	changedAt, itemRefs, err := s.saveBuildWithRefs(ctx, row.id, row.rawSpec, resolved, res.keys, res.unshared, res.itemCount(), res.warnings, res.hash, at, res.incomplete, res.partialList != "", memberSave{sortKeys: res.sortKeys, changeEpoch: res.changeEpoch, changePos: res.changePos})
-	if err != nil {
-		if errors.Is(err, errIncompleteBuild) && pluginAddonID(row.spec) == "" {
-			s.log.Warn("collections: kept the saved build", "id", row.publicID(), "warnings", res.warnings)
+		if res.changePos > 0 {
+			s.advanceDeltaConsumer(ctx, res.changeEpoch)
 		}
-		return nil, err
+		s.promoteMembers(ctx, res.keys)
 	}
-	if res.changePos > 0 {
-		s.advanceDeltaConsumer(ctx, res.changeEpoch)
-	}
-	s.promoteMembers(ctx, res.keys)
 	took := time.Since(started)
 	s.log.Debug("collections: built", "id", row.publicID(), "name", row.spec.Name, "items", res.itemCount(),
 		"warnings", len(res.warnings), "took", took.Round(time.Millisecond))
 	ms := &memberSet{keys: res.keys, itemRefs: itemRefs, personal: res.personal, personalX: res.personalX, unshared: res.unshared, spec: row.spec,
-		builtAt: at, changedAt: changedAt, hash: res.hash, loadedAt: s.now(), partialBuild: res.partialList != ""}
+		builtAt: at, changedAt: changedAt, hash: res.hash, loadedAt: s.now(), partialBuild: res.partialList != "", unchanged: unchanged}
 	changed := row.buildHash != res.hash
 	if changed {
 		s.notifyBuilt()
 	}
 	if fn := s.onRebuilt.Load(); fn != nil && *fn != nil {
+		sourceKind := ""
+		if len(row.spec.Sources) > 0 {
+			sourceKind = row.spec.Sources[0].Kind
+		}
 		(*fn)(RebuildEvent{
 			CollectionID:   row.publicID(),
 			CollectionName: row.spec.Name,
@@ -856,6 +857,19 @@ func (s *Service) storeBuild(ctx context.Context, pb *pendingBuild) (*memberSet,
 		})
 	}
 	return ms, nil
+}
+
+func (s *Service) previousBuildKeys(ctx context.Context, row *specRow) []core.RatingKey {
+	s.mu.Lock()
+	var keys []core.RatingKey
+	if existing := s.members[row.id]; existing != nil {
+		keys = existing.keys
+	}
+	s.mu.Unlock()
+	if keys == nil && !row.lastBuilt.IsZero() {
+		keys, _, _ = s.loadMembers(ctx, row.id)
+	}
+	return keys
 }
 
 func diffCollectionKeys(prev, next []core.RatingKey) (added, removed int) {

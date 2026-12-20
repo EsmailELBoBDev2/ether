@@ -689,13 +689,14 @@ func (r *blockedAutoPick) Resolve(ctx context.Context, req core.ResolveRequest) 
 
 type queueSubtitleJoinObserver struct {
 	*playback.Manager
-	joining chan struct{}
+	joining chan time.Time
 }
 
 func (p *queueSubtitleJoinObserver) ProbePlexPlayHeaders(ctx context.Context, user *core.User, key core.RatingKey, caps core.ClientCaps, version string, schedule bool) error {
 	if key == bbE1.Key && !schedule && core.QueuePlayProbe(ctx) {
+		deadline, _ := ctx.Deadline()
 		select {
-		case p.joining <- struct{}{}:
+		case p.joining <- deadline:
 		default:
 		}
 	}
@@ -879,7 +880,7 @@ func TestDirectPlayFirstPlayExposesEmbeddedSubtitlesAndSelectsAlwaysOn(t *testin
 			var player core.Playback = mgr
 			var observer *queueSubtitleJoinObserver
 			if pick != nil {
-				observer = &queueSubtitleJoinObserver{Manager: mgr, joining: make(chan struct{}, 1)}
+				observer = &queueSubtitleJoinObserver{Manager: mgr, joining: make(chan time.Time, 1)}
 				player = observer
 			}
 			f.srv.setPlayback(player)
@@ -959,6 +960,7 @@ func TestDirectPlayFirstPlayExposesEmbeddedSubtitlesAndSelectsAlwaysOn(t *testin
 			if pick == nil {
 				pq = f.request(t, http.MethodPost, queuePath, headerMap(client.headers...))
 			} else {
+				started := time.Now()
 				queueDone := make(chan *httptest.ResponseRecorder, 1)
 				go func() {
 					queueDone <- f.request(t, http.MethodPost, queuePath, headerMap(client.headers...))
@@ -975,8 +977,11 @@ func TestDirectPlayFirstPlayExposesEmbeddedSubtitlesAndSelectsAlwaysOn(t *testin
 					metaDone <- f.get(t, metadataPath, client.headers...)
 				}()
 				select {
-				case <-observer.joining:
+				case deadline := <-observer.joining:
 					close(pick.release)
+					if deadline.Before(started.Add(core.PlexTapPreparationTimeout)) {
+						t.Errorf("metadata loses the selected probe before it finishes: budget %v, want at least %v", deadline.Sub(started), core.PlexTapPreparationTimeout)
+					}
 					meta1 = <-metaDone
 					pq = <-queueDone
 				case early := <-metaDone:

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"testing"
 	"time"
 
@@ -45,6 +46,10 @@ func stockRouteSweepRestrictedMovie(ctx context.Context, a *App, now time.Time) 
 func TestRouteSweepStremioRestrictedFixtureAccess(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
+	database := store.Options{DataDir: dir}
+	if os.Getenv(store.TestPostgresEnv) != "" {
+		database.URL = clusterSchemaURL(t)
+	}
 	cfg, err := config.Open(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -54,6 +59,9 @@ func TestRouteSweepStremioRestrictedFixtureAccess(t *testing.T) {
 		c.Frontends = map[string]config.Frontend{"stremio": {Enabled: true}}
 		c.Transcode.FFmpegPath = "/not-installed/ffmpeg"
 		c.Server.BindAddress = "127.0.0.1"
+		if database.URL != "" {
+			c.Database = config.Database{Driver: config.DatabasePostgres, URL: database.URL, Mode: config.DatabaseModeCluster}
+		}
 		return nil
 	})
 	cfg.Close()
@@ -61,7 +69,7 @@ func TestRouteSweepStremioRestrictedFixtureAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Load the fixture share through the auth service's normal startup path.
-	db, err := store.Open(ctx, dir)
+	db, dialect, err := store.OpenWith(ctx, database)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,6 +89,10 @@ func TestRouteSweepStremioRestrictedFixtureAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(a.Close)
+	if got := store.DialectOf(a.db); got != dialect {
+		t.Fatalf("restricted Stremio fixture backend = %s, want %s", got, dialect)
+	}
+	t.Logf("restricted Stremio fixture backend: %s", dialect)
 	a.frontends.start(ctx, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 32450})
 	const firstMovie = perfharness.SweepAnchorMovie
 	for n, rating := range []string{"PG", "PG", "R"} {

@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -94,7 +95,7 @@ func (c *Catalog) swapTitleIndexes(ctx context.Context) error {
 		}
 	}
 	if pg {
-		ready, err := store.TryPostgresIndexBuild(ctx, c.db, func(conn *sql.Conn) error {
+		ready, busy, err := store.TryPostgresIndexBuildOrWait(ctx, c.db, func(conn *sql.Conn) error {
 			if !swapped {
 				for _, s := range titleIndexSwaps {
 					if s.replacement == "" {
@@ -119,7 +120,11 @@ func (c *Catalog) swapTitleIndexes(ctx context.Context) error {
 			return err
 		}
 		if !ready {
-			return fmt.Errorf("catalog: title index swap deferred due to a database lock")
+			// Another build holds the session: run when it is released
+			// (IndexBuildReleased), not at the next hourly turn, which
+			// could keep meeting builds that run back to back.
+			c.titleIndexSwapWaits.Store(busy)
+			return errTitleIndexSwapDeferred
 		}
 	} else {
 		if !swapped {
@@ -146,6 +151,40 @@ func (c *Catalog) swapTitleIndexes(ctx context.Context) error {
 	c.titleIndexOldsGone.Store(true)
 	c.log.Info("catalog: popularity left the title indexes", "took", time.Since(started).Round(time.Millisecond), "replaced", strings.Join(swapNames(), ","))
 	return nil
+}
+
+// errTitleIndexSwapDeferred is a swap that did not run for another index
+// build, or met a lock: it is not a failure, the swap runs again.
+var errTitleIndexSwapDeferred = errors.New("catalog: title index swap deferred due to a database lock")
+
+// deferredSwap is err without a deferred swap, which is logged instead.
+func (c *Catalog) deferredSwap(err error) error {
+	if !errors.Is(err, errTitleIndexSwapDeferred) {
+		return err
+	}
+	c.log.Info("catalog: title index swap waits for another index build to finish", "on_release", c.titleIndexSwapWaits.Load())
+	return nil
+}
+
+// IndexBuildReleased runs a title index swap that found the index-build
+// session held, now that its holder released it (store.OnIndexBuildReleased,
+// or another node of the cluster). The returned channel closes when that
+// swap has run; it is nil when no swap waited.
+func (c *Catalog) IndexBuildReleased() <-chan struct{} {
+	if !c.titleIndexSwapWaits.CompareAndSwap(true, false) || !c.beginBackground() {
+		return nil
+	}
+	ran := make(chan struct{})
+	go func() {
+		defer close(ran)
+		defer c.background.Done()
+		ctx, cancel := c.shutdownContext(context.Background())
+		defer cancel()
+		if err := c.deferredSwap(c.swapTitleIndexes(ctx)); err != nil && ctx.Err() == nil {
+			c.log.Warn("catalog: replace popularity indexes", "err", err)
+		}
+	}()
+	return ran
 }
 
 // recordTitleIndexSwap records that the replacements are built; queries

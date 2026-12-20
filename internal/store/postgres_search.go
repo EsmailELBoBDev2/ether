@@ -128,6 +128,19 @@ func TryPostgresIndexBuild(ctx context.Context, db *sql.DB, build func(*sql.Conn
 	return held && err == nil, err
 }
 
+// TryPostgresIndexBuildOrWait is TryPostgresIndexBuild that also reports
+// busy: another builder held the session, so build did not run. Its caller
+// runs again when the session is released (OnIndexBuildReleased) instead
+// of at its next turn. A lock conflict of build itself is not busy: the
+// release that follows it is the caller's own.
+func TryPostgresIndexBuildOrWait(ctx context.Context, db *sql.DB, build func(*sql.Conn) error) (done, busy bool, err error) {
+	held, err := tryPostgresIndexBuild(ctx, db, build)
+	if postgresLockConflict(err) {
+		return false, false, nil
+	}
+	return held && err == nil, !held && err == nil, err
+}
+
 // postgresLockConflict reports a lock timeout (55P03) or a deadlock (40P01).
 func postgresLockConflict(err error) bool {
 	var pgErr *pgconn.PgError

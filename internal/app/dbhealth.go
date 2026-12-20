@@ -138,6 +138,7 @@ func (a *App) watchIndexBuildReleases() (stop func()) {
 		if store.NoteIndexBuildReleased(a.db) {
 			a.resumeIndexRepair()
 		}
+		a.catalogIndexBuildReleased()
 	}
 	announce := func() {
 		if a.cluster == nil || !a.clustered() {
@@ -153,6 +154,7 @@ func (a *App) watchIndexBuildReleases() (stop func()) {
 		if resume {
 			a.resumeIndexRepair()
 		}
+		a.catalogIndexBuildReleased()
 		announce()
 	})
 	stops := []func(){func() { store.OnIndexBuildReleased(a.db, nil) }}
@@ -429,4 +431,12 @@ func (a *App) startDatabaseMonitor(ctx context.Context, rawURL string) error {
 		}
 	}()
 	return nil
+}
+
+// catalogIndexBuildReleased runs the catalogue's index work that waited for
+// the index-build session (catalog.IndexBuildReleased).
+func (a *App) catalogIndexBuildReleased() {
+	if a.catalog != nil {
+		a.catalog.IndexBuildReleased()
+	}
 }

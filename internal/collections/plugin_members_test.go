@@ -247,7 +247,6 @@ func setupWithPlugins(t *testing.T) (*sql.DB, *collections.Service, *fakePluginC
 		db,
 		cat,
 		slog.Default(),
-		collections.WithIndexTTL(0),
 		collections.WithLiveTTL(0),
 		collections.WithPluginCatalog(pc),
 		collections.WithLibrarySections(sections),

@@ -147,7 +147,7 @@ func (s *Service) completeCollectionHeaders(ctx context.Context, rows []*specRow
 	var coldIDs []int64
 	var remaining []*specRow
 	var remainingIndexes []int
-	useHeads := allowHeads && (core.PublishedCollectionReads(ctx) || s.idx.current() == nil) && s.plainMemberViewer(user)
+	useHeads := allowHeads && s.plainMemberViewer(user)
 	for i, row := range rows {
 		if useHeads && s.plainPersistedMembers(row) {
 			coldIDs = append(coldIDs, row.id)

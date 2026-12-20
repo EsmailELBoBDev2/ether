@@ -43,7 +43,6 @@ func TestLiveCollectionColdRestartServesPersistedMembersOnRefreshError(t *testin
 	tmdbProxy := newToggleTMDB(t, base.tmdb.srv.URL)
 	svc, err := collections.New(sqlDB, base.cat, nil,
 		collections.WithTMDB(tmdbProxy),
-		collections.WithIndexTTL(0),
 		collections.WithLiveTTL(0),
 	)
 	if err != nil {
@@ -64,7 +63,6 @@ func TestLiveCollectionColdRestartServesPersistedMembersOnRefreshError(t *testin
 	tmdbProxy.failing.Store(true)
 	cold, err := collections.New(sqlDB, base.cat, nil,
 		collections.WithTMDB(tmdbProxy),
-		collections.WithIndexTTL(0),
 		collections.WithLiveTTL(0),
 	)
 	if err != nil {
@@ -93,7 +91,6 @@ func TestUpdateSpecNonMembershipEditPreservesBuild(t *testing.T) {
 	tmdbProxy := newToggleTMDB(t, base.tmdb.srv.URL)
 	svc, err := collections.New(sqlDB, base.cat, nil,
 		collections.WithTMDB(tmdbProxy),
-		collections.WithIndexTTL(0),
 	)
 	if err != nil {
 		t.Fatal(err)

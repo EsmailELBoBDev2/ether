@@ -278,4 +278,5 @@ func seedExportGuide(t *testing.T, a *App, now time.Time, count int) {
 	if err = tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
+	a.livetv.LineupWritten(ctx) // channels written in SQL, outside the service
 }

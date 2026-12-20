@@ -695,11 +695,20 @@ var errIncompleteBuild = upstreamError{core.ErrSourceUnavailable}
 
 // saveBuild persists a build's members and report.
 func (s *Service) saveBuild(ctx context.Context, id int64, expected, resolved string, keys []core.RatingKey, unshared map[core.RatingKey]bool, itemCount int, warnings []string, hash string, at time.Time) (time.Time, error) {
-	changedAt, _, err := s.saveBuildWithRefs(ctx, id, expected, resolved, keys, unshared, itemCount, warnings, hash, at, false, false)
+	changedAt, _, err := s.saveBuildWithRefs(ctx, id, expected, resolved, keys, unshared, itemCount, warnings, hash, at, false, false, memberSave{})
 	return changedAt, err
 }
 
-func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, resolved string, keys []core.RatingKey, unshared map[core.RatingKey]bool, itemCount int, warnings []string, hash string, at time.Time, incomplete, partial bool) (time.Time, []string, error) {
+// memberSave is what a build stores for its deltas (delta.go): each
+// member's sort key, and the change journal position the build read the
+// catalogue at (0: the build cannot be kept by deltas).
+type memberSave struct {
+	sortKeys    map[core.RatingKey]string
+	changeEpoch int64
+	changePos   int64
+}
+
+func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, resolved string, keys []core.RatingKey, unshared map[core.RatingKey]bool, itemCount int, warnings []string, hash string, at time.Time, incomplete, partial bool, save memberSave) (time.Time, []string, error) {
 	wj, _ := json.Marshal(warnings)
 	if warnings == nil {
 		wj = []byte("[]")
@@ -743,16 +752,24 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 		}
 		return time.Time{}, nil, errBuildSuperseded
 	}
-	same := false
-	if expected == resolved && len(pluginIDs) == 0 {
-		if same, err = sameCatalogueMembers(ctx, tx, id, keys, unshared); err != nil {
+	old, err := readMemberRows(ctx, tx, id)
+	if err != nil {
+		return time.Time{}, nil, err
+	}
+	// Members that keep their order keep their rows; the rest are placed
+	// between them (member_positions.go).
+	plan := planMembers(old, keys, unshared, save.sortKeys)
+	report := buildReport{hash: hash, at: at, itemCount: itemCount, warnings: wj, partial: partial, changeEpoch: save.changeEpoch, changePos: save.changePos, memberCount: len(keys), changeSpec: specDigest(resolved)}
+	if plan.empty() && expected == resolved && len(pluginIDs) == 0 {
+		var plugin bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM collections_plugin_members WHERE spec_id=?)`, id).Scan(&plugin); err != nil {
 			return time.Time{}, nil, err
 		}
-	}
-	if same {
-		// A refresh that found the same titles in the same order rewrites
-		// nothing but the build report below.
-		return s.finishBuild(ctx, tx, id, hash, at, itemCount, wj, partial, nil, nil)
+		if !plugin {
+			// A refresh that found the same titles in the same order rewrites
+			// nothing but the build report below.
+			return s.finishBuild(ctx, tx, id, report, nil, nil)
+		}
 	}
 	prior, err := readPluginShelfMembers(ctx, tx, id)
 	if err != nil {
@@ -767,18 +784,11 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 			}
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM collections_members WHERE spec_id=? AND (pos<0 OR pos>=?)`, id, len(keys)); err != nil {
+	// Unchanged rows are not rewritten: rewriting them would invalidate
+	// every policy snapshot on each scheduled refresh.
+	if err := applyMemberPlan(ctx, tx, id, plan); err != nil {
 		return time.Time{}, nil, err
 	}
-	// Keep identical positions intact. Deleting and reinserting them would
-	// invalidate every policy snapshot on each scheduled refresh.
-	stmt, err := tx.PrepareContext(ctx, `INSERT INTO collections_members(spec_id,pos,key,shared) VALUES(?,?,?,?)
-		ON CONFLICT(spec_id,pos) DO UPDATE SET key=excluded.key,shared=excluded.shared
-		WHERE collections_members.key<>excluded.key OR collections_members.shared<>excluded.shared`)
-	if err != nil {
-		return time.Time{}, nil, err
-	}
-	defer stmt.Close()
 	if _, err := tx.ExecContext(ctx, `DELETE FROM collections_plugin_members WHERE spec_id=?`, id); err != nil {
 		return time.Time{}, nil, err
 	}
@@ -790,9 +800,6 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 	}
 	for i, k := range keys {
 		shared := store.BoolInt(!unshared[k])
-		if _, err := stmt.ExecContext(ctx, id, i, int64(k), shared); err != nil {
-			return time.Time{}, nil, err
-		}
 		if pid, ok := pluginIDs[k]; ok {
 			ref := string(pid.ItemRef)
 			token := ref
@@ -815,7 +822,7 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 			itemRefs[i] = token
 			if _, err := tx.ExecContext(ctx, `INSERT INTO collections_plugin_members
 				(spec_id,pos,shared,plugin_id,kind_key,item_ref,token,part_pos,part_title) VALUES(?,?,?,?,?,?,?,?,?)`,
-				id, i, shared, pid.PluginID, pid.KindKey, ref, token, partPos, strings.ToLower(pid.PartTitle)); err != nil {
+				id, plan.positions[i], shared, pid.PluginID, pid.KindKey, ref, token, partPos, strings.ToLower(pid.PartTitle)); err != nil {
 				return time.Time{}, nil, err
 			}
 		}
@@ -834,15 +841,30 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 			return time.Time{}, nil, err
 		}
 	}
-	return s.finishBuild(ctx, tx, id, hash, at, itemCount, wj, partial, changed, itemRefs)
+	return s.finishBuild(ctx, tx, id, report, changed, itemRefs)
+}
+
+// buildReport is the build report a build stores with its members.
+type buildReport struct {
+	hash        string
+	at          time.Time
+	itemCount   int
+	warnings    []byte
+	partial     bool
+	changeEpoch int64
+	changePos   int64
+	memberCount int
+	// changeSpec names the spec the build evaluated (specDigest): a delta
+	// applies only to a build of the spec as it stands.
+	changeSpec string
 }
 
 // finishBuild records the build report and commits a build's transaction.
-func (s *Service) finishBuild(ctx context.Context, tx *sql.Tx, id int64, hash string, at time.Time, itemCount int, wj []byte, partial bool, changed []core.RatingKey, itemRefs []string) (time.Time, []string, error) {
+func (s *Service) finishBuild(ctx context.Context, tx *sql.Tx, id int64, r buildReport, changed []core.RatingKey, itemRefs []string) (time.Time, []string, error) {
 	var changedAt int64
 	if err := tx.QueryRowContext(ctx, `UPDATE collections_specs SET changed_at=CASE WHEN build_hash<>? THEN ? ELSE changed_at END,
-		last_built_at=?, item_count=?, warnings_json=?, build_hash=?, partial_build=? WHERE id=? RETURNING changed_at`,
-		hash, at.Unix(), at.Unix(), itemCount, string(wj), hash, store.BoolInt(partial), id).Scan(&changedAt); err != nil {
+		last_built_at=?, item_count=?, warnings_json=?, build_hash=?, partial_build=?, change_epoch=?, change_pos=?, member_count=?, change_spec=? WHERE id=? RETURNING changed_at`,
+		r.hash, r.at.Unix(), r.at.Unix(), r.itemCount, string(r.warnings), r.hash, store.BoolInt(r.partial), r.changeEpoch, r.changePos, r.memberCount, r.changeSpec, id).Scan(&changedAt); err != nil {
 		return time.Time{}, nil, err
 	}
 	if err := store.MaintainPluginShelves(ctx, tx, store.DialectOf(s.db), changed...); err != nil {
@@ -853,39 +875,6 @@ func (s *Service) finishBuild(ctx context.Context, tx *sql.Tx, id int64, hash st
 	}
 	s.forgetRowMemo(ctx)
 	return unixStamp(changedAt), itemRefs, nil
-}
-
-// sameCatalogueMembers reports whether a build of catalogue titles only
-// stores exactly what the collection holds: the same keys at the same
-// positions, shared the same way, and no plugin members.
-func sameCatalogueMembers(ctx context.Context, tx *sql.Tx, id int64, keys []core.RatingKey, unshared map[core.RatingKey]bool) (bool, error) {
-	for _, k := range keys {
-		if k.IsPluginKey() {
-			return false, nil
-		}
-	}
-	var plugin bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM collections_plugin_members WHERE spec_id=?)`, id).Scan(&plugin); err != nil || plugin {
-		return false, err
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT pos,key,shared FROM collections_members WHERE spec_id=? ORDER BY pos`, id)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	n := 0
-	for rows.Next() {
-		var pos, key int64
-		var shared int
-		if err := rows.Scan(&pos, &key, &shared); err != nil {
-			return false, err
-		}
-		if pos != int64(n) || n >= len(keys) || key != int64(keys[n]) || (shared != 0) == unshared[keys[n]] {
-			return false, rows.Err()
-		}
-		n++
-	}
-	return n == len(keys), rows.Err()
 }
 
 func (s *Service) loadMembers(ctx context.Context, id int64) ([]core.RatingKey, map[core.RatingKey]bool, error) {

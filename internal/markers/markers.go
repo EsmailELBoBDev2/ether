@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -106,6 +107,25 @@ type Service struct {
 
 	logMu  sync.Mutex
 	logged map[markerLogKey]struct{}
+
+	// sourceGate reports whether a plugin source may answer; nil allows all.
+	sourceGate atomic.Pointer[func(string) bool]
+}
+
+// SetSourceGate installs the check for plugin sources that are no longer
+// active: their cached results are not served, whether or not their rows
+// have been deleted yet.
+func (s *Service) SetSourceGate(allowed func(source string) bool) {
+	if allowed == nil {
+		s.sourceGate.Store(nil)
+		return
+	}
+	s.sourceGate.Store(&allowed)
+}
+
+func (s *Service) sourceAllowed(source string) bool {
+	gate := s.sourceGate.Load()
+	return gate == nil || (*gate)(source)
 }
 
 func New(o Options) *Service {

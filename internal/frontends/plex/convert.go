@@ -39,8 +39,9 @@ type renderOpts struct {
 	detailEpisodes bool
 	// guids adds the external Guid children (related hubs, like PMS).
 	guids bool
-	// searchIdentity gives the leading search results a chance to carry the
-	// canonical Plex GUID in the same response.
+	// searchIdentity renders search results: their stored Plex identities
+	// and overlays are read for the results themselves, not taken from the
+	// hub page's shared batch.
 	searchIdentity bool
 	localAdded     map[frontend.RatingKey]int64
 	sharedOrder    bool
@@ -55,6 +56,11 @@ type renderOpts struct {
 	// storedOnly renders from stored catalogue rows only without scheduling
 	// background TMDB detail, show-children, or Plex GUID refreshes.
 	storedOnly bool
+	// opened marks the title a client opened (its detail page). Only an
+	// opened title's missing plex:// identity is resolved: listing,
+	// searching or browsing a title reads stored identities and queues no
+	// work.
+	opened bool
 	// availabilityInSQL is set for a catalogue page that already applied
 	// the same availability snapshot before counting and pagination.
 	availabilityInSQL bool
@@ -728,7 +734,10 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 		}
 	}
 	if ultraBlurType(t.Type) {
-		m.UltraBlurColors = s.ultraBlurFor(t.Key, t.BackdropPath, t.ItemRef.Plugin())
+		// The title a client opens or plays uses its colours: missing ones
+		// are computed then. Listings show only known colours.
+		use := o.opened || o.session || (o.playbackResponse && !o.listRender)
+		m.UltraBlurColors = s.ultraBlurFor(t.Key, t.BackdropPath, t.ItemRef.Plugin(), use)
 	}
 
 	withMedia := o.media
@@ -2470,9 +2479,9 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 	readCtx := ctx
 	readIdentity := func() {
 		if guidSrc != nil {
-			// A search hub uses the page's proofs too: its late proofs are
-			// re-read once for the whole response (refreshSearchGUIDs).
-			if batched && (!o.searchIdentity || batch.searchGUIDs != nil) {
+			// A search hub uses the page's proofs too when the page was
+			// read for the whole response.
+			if batched && (!o.searchIdentity || batch.searchShared) {
 				guids = batch.guids
 			} else {
 				guids = guidSrc.CachedMany(readCtx, lookup)
@@ -2480,7 +2489,7 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 		}
 		credits = s.readPlexCredits(readCtx, lookup, guids, o.detail && !o.storedOnly)
 	}
-	readMeta := func() { meta = s.readPlexMeta(readCtx, lookup, o.searchIdentity && batch.searchGUIDs == nil) }
+	readMeta := func() { meta = s.readPlexMeta(readCtx, lookup, o.searchIdentity && !batch.searchShared) }
 	parallel := !batched && !o.searchIdentity && len(ts) > 1
 	if parallel {
 		reads.Go(readIdentity)
@@ -2529,7 +2538,6 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 	ctx = s.attachPlexMeta(ctx, lookup, guids, !o.storedOnly, meta)
 	ctx = context.WithValue(ctx, plexCreditsCtxKey{}, credits)
 	var missingGUIDs []frontend.RatingKey
-	var missingSearchGUIDs []frontend.RatingKey
 	var order episodeOrderView
 	if !o.storedOnly {
 		if o.sharedOrder && batch.episodeOrder != nil {
@@ -2556,11 +2564,8 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 				if !virtualPlexSeason(&ts[i]) {
 					m.GUID = guid
 				}
-			} else {
+			} else if o.opened {
 				missingGUIDs = append(missingGUIDs, k)
-				if o.searchIdentity && (k.Kind() == frontend.KindMovie || k.Kind() == frontend.KindShow) {
-					missingSearchGUIDs = append(missingSearchGUIDs, k)
-				}
 			}
 			switch ts[i].Type {
 			case frontend.TypeSeason:
@@ -2584,7 +2589,7 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 	if !batched {
 		s.finishSlotPage(ctx, pr, o.slotPage)
 	}
-	if guidSrc != nil && len(missingGUIDs) > 0 && !o.storedOnly {
+	if len(missingGUIDs) > 0 && !o.storedOnly {
 		guidSrc.Schedule(missingGUIDs...)
 	}
 	if !o.detail && !o.skipLeafCounts {
@@ -2592,19 +2597,6 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 			ctx = context.WithValue(ctx, homeLeafOrderKey{}, order)
 		}
 		s.applyListLeafCountsOpts(ctx, pr, out, ts, o.storedOnly)
-	}
-	// Pick up any proofs the background identity worker has already
-	// published. A cold identity keeps its local GUID until then.
-	if len(missingSearchGUIDs) > 0 && batched && batch.searchGUIDs != nil {
-		batch.searchGUIDs.add(missingSearchGUIDs)
-	} else if len(missingSearchGUIDs) > 0 && ctx.Err() == nil {
-		if verified := guidSrc.CachedMany(ctx, missingSearchGUIDs); len(verified) > 0 {
-			for i := range out {
-				if guid := verified[ts[i].Key]; guid != "" {
-					out[i].GUID = guid
-				}
-			}
-		}
 	}
 	return out
 }

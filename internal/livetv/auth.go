@@ -8,12 +8,15 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/core"
+	"golang.org/x/sync/singleflight"
 )
 
 // redactedSecret is what the owner API shows in place of a stored secret.
@@ -673,18 +676,12 @@ type authCache struct {
 	mu  sync.Mutex
 	gen uint64
 	m   map[string]authEntry
-	// loading coalesces concurrent misses for one source: a request and a
-	// background check that find the same entry expired read it once.
-	loading map[string]*sourceLoad
-}
-
-// sourceLoad is one in-flight read of a source. Readers that arrive while it
-// runs, in the same cache generation, wait for it instead of reading again.
-type sourceLoad struct {
-	gen   uint64
-	done  chan struct{}
-	entry authEntry
-	err   error
+	// loads shares one source read among callers that miss together (a
+	// listing and the viewer availability check it starts), keyed by source
+	// and generation so a read from before a mutation is never joined.
+	loads singleflight.Group
+	// bus tells other cluster nodes which sources changed; nil standalone.
+	bus atomic.Pointer[clusterbus.Invalidator]
 }
 
 type authEntry struct {
@@ -709,30 +706,66 @@ type authEntry struct {
 	disabled bool
 }
 
-const authCacheTTL = 30 * time.Second
+// The source cache holds each source's settings until a write changes them.
+// It has no expiry: every write to a cached setting in livetv_sources calls
+// forgetSourceAuth or setSourceEntry after its commit, and both tell the
+// other cluster nodes (SetBus), which drop their copy. A cluster resync drops
+// every source. Refresh errors and secret re-sealing change nothing the
+// cache holds.
 
 func (s *Service) forgetSourceAuth(id string) {
+	s.dropSourceCache([]string{id}, false)
+	s.notifySourceCacheChanged(id)
+}
+
+func (s *Service) notifySourceCacheChanged(id string) {
+	s.authCache.bus.Load().Notify(id)
+}
+
+// SetBus connects the cluster bus that keeps the source cache and Enabled in
+// step with writes made by other nodes (nil disconnects). A standalone server never
+// calls it.
+func (s *Service) SetBus(bus clusterbus.Bus) {
+	var iv *clusterbus.Invalidator
+	if bus != nil {
+		iv = clusterbus.NewInvalidator(bus, "livetv-sources", s.o.Logger, func(_ context.Context, ids []string, all bool) {
+			s.dropSourceCache(ids, all)
+		})
+	}
+	s.authCache.bus.Swap(iv).Close()
+	var lineup *clusterbus.Invalidator
+	if bus != nil {
+		// Another node's channel commit can turn Live TV on or off here.
+		lineup = clusterbus.NewInvalidator(bus, "livetv-lineup", s.o.Logger, func(ctx context.Context, _ []string, _ bool) {
+			s.LineupWritten(ctx)
+		})
+	}
+	s.lineupBus.Swap(lineup).Close()
+}
+
+// dropSourceCache drops cached source settings: the listed sources, or every
+// source when all is true. The next read of each loads it from the database.
+func (s *Service) dropSourceCache(ids []string, all bool) {
 	c := &s.authCache
 	c.mu.Lock()
 	c.gen++
-	delete(c.m, id)
+	if all {
+		clear(c.m)
+	} else {
+		for _, id := range ids {
+			delete(c.m, id)
+		}
+	}
 	c.mu.Unlock()
 	s.bumpHealthRevision()
 }
 
-// ExpireSourceCache expires every cached source's settings, as the TTL
-// would, so the next read of each source loads it from the database.
+// ExpireSourceCache drops every cached source's settings, so the next read
+// of each source loads it from the database.
 func (s *Service) ExpireSourceCache() {
-	if s == nil {
-		return
+	if s != nil {
+		s.dropSourceCache(nil, true)
 	}
-	c := &s.authCache
-	c.mu.Lock()
-	for id, e := range c.m {
-		e.at = time.Time{}
-		c.m[id] = e
-	}
-	c.mu.Unlock()
 }
 
 func (s *Service) setSourceEntry(id string, e authEntry) {
@@ -745,6 +778,7 @@ func (s *Service) setSourceEntry(id string, e authEntry) {
 	c.m[id] = e
 	c.mu.Unlock()
 	s.bumpHealthRevision()
+	s.notifySourceCacheChanged(id)
 }
 
 func (s *Service) sourceAuth(ctx context.Context, id string) (*SourceAuth, error) {
@@ -754,8 +788,8 @@ func (s *Service) sourceAuth(ctx context.Context, id string) (*SourceAuth, error
 
 // sourceConnectionLimit is how many connections the source's provider
 // allows at once (an Xtream panel's max_connections); 0 means no limit.
-func (s *Service) sourceConnectionLimit(id string) int {
-	e, err := s.sourceEntry(s.serviceContext(), id)
+func (s *Service) sourceConnectionLimit(ctx context.Context, id string) int {
+	e, err := s.sourceEntry(ctx, id)
 	if err != nil {
 		return 0
 	}
@@ -797,73 +831,61 @@ func (s *Service) sourceEntry(ctx context.Context, id string) (authEntry, error)
 		return entry, nil
 	}
 	c := &s.authCache
-	joined := false
 	c.mu.Lock()
-	for {
-		e, ok := c.m[id]
-		if ok && s.o.Now().Sub(e.at) < authCacheTTL {
-			c.mu.Unlock()
-			return enabledSourceEntry(e)
-		}
-		load := c.loading[id]
-		if load == nil || load.gen != c.gen || joined {
-			break
-		}
-		// Join the read already under way. If it fails (its caller's
-		// context ended, say), make our own attempt rather than share
-		// an error that was never ours.
-		c.mu.Unlock()
-		select {
-		case <-load.done:
-		case <-ctx.Done():
-			return authEntry{}, ctx.Err()
-		}
-		if load.err == nil {
-			return enabledSourceEntry(load.entry)
-		}
-		joined = true
-		c.mu.Lock()
-	}
+	e, ok := c.m[id]
 	gen := c.gen
-	load := &sourceLoad{gen: gen, done: make(chan struct{})}
-	if !joined {
-		if c.loading == nil {
-			c.loading = map[string]*sourceLoad{}
-		}
-		c.loading[id] = load
-	}
 	c.mu.Unlock()
-	load.entry, load.err = s.loadSourceEntry(ctx, id, gen)
-	if !joined {
-		c.mu.Lock()
-		if c.loading[id] == load {
-			delete(c.loading, id)
+	if ok {
+		if e.disabled {
+			return authEntry{}, core.ErrNotAvailable
 		}
-		c.mu.Unlock()
+		return e, nil
 	}
-	close(load.done)
-	if load.err != nil {
-		return authEntry{}, load.err
-	}
-	return enabledSourceEntry(load.entry)
-}
-
-func (s *Service) loadSourceEntry(ctx context.Context, id string, gen uint64) (authEntry, error) {
-	src, err := s.storedSourceByID(ctx, id)
-	if errors.Is(err, core.ErrNotFound) {
-		src, err = Source{}, nil
-	}
+	e, err := s.loadSourceEntry(ctx, id, gen)
 	if err != nil {
 		return authEntry{}, err
 	}
-	return s.cacheSourceEntry(id, gen, authEntryFromSource(src, s.o.Now())), nil
-}
-
-func enabledSourceEntry(e authEntry) (authEntry, error) {
 	if e.disabled {
 		return authEntry{}, core.ErrNotAvailable
 	}
 	return e, nil
+}
+
+// loadSourceEntry reads one source's settings into the cache. Callers that
+// miss at the same time share one read; one whose own context is still live
+// reads again if the shared read was cancelled.
+func (s *Service) loadSourceEntry(ctx context.Context, id string, gen uint64) (authEntry, error) {
+	load := func(ctx context.Context) (authEntry, error) {
+		// A caller that missed while another's read was finishing starts
+		// its own flight after that read cached the entry: use it.
+		c := &s.authCache
+		c.mu.Lock()
+		e, ok := c.m[id]
+		same := c.gen == gen
+		c.mu.Unlock()
+		if ok && same {
+			return e, nil
+		}
+		src, err := s.storedSourceByID(ctx, id)
+		if errors.Is(err, core.ErrNotFound) {
+			src, err = Source{}, nil
+		}
+		if err != nil {
+			return authEntry{}, err
+		}
+		return s.cacheSourceEntry(id, gen, authEntryFromSource(src, s.o.Now())), nil
+	}
+	ch := s.authCache.loads.DoChan(id+"\x00"+strconv.FormatUint(gen, 10), func() (any, error) { return load(ctx) })
+	select {
+	case r := <-ch:
+		if r.Err != nil && ctx.Err() == nil && (errors.Is(r.Err, context.Canceled) || errors.Is(r.Err, context.DeadlineExceeded)) {
+			return load(ctx)
+		}
+		e, _ := r.Val.(authEntry)
+		return e, r.Err
+	case <-ctx.Done():
+		return authEntry{}, ctx.Err()
+	}
 }
 
 // cacheSourceEntry is shared by the individual and bulk source loaders.
@@ -871,13 +893,10 @@ func (s *Service) cacheSourceEntry(id string, gen uint64, e authEntry) authEntry
 	c := &s.authCache
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	prev, exists := c.m[id]
-	if exists && e.at.Sub(prev.at) < authCacheTTL {
-		return prev
-	}
 	if c.gen != gen {
 		return e
 	}
+	prev, exists := c.m[id]
 	if c.m == nil {
 		c.m = map[string]authEntry{}
 	}

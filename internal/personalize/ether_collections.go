@@ -25,6 +25,19 @@ type etherCollections interface {
 	FilterEtherRow(context.Context, core.CollectionSpec, *core.User, time.Time, []core.Title) ([]core.Title, error)
 }
 
+// etherRowSnapshots batches EnsureEtherRow's reads (collections
+// WithEtherRowSnapshot).
+type etherRowSnapshots interface {
+	WithEtherRowSnapshot(context.Context) context.Context
+}
+
+func withEtherRowSnapshot(ctx context.Context, cs etherCollections) context.Context {
+	if snap, ok := cs.(etherRowSnapshots); ok {
+		return snap.WithEtherRowSnapshot(ctx)
+	}
+	return ctx
+}
+
 type rawEtherRowsKey struct{}
 
 func editableEtherSource(kind string) bool {
@@ -49,9 +62,12 @@ func etherRowCollectionID(kind string) string {
 // InitializeEtherCollections installs the shipped title sources before the
 // console registers their descriptors.
 func (e *Engine) InitializeEtherCollections(ctx context.Context) error {
-	if _, ok := e.opts.Collections.(etherCollections); !ok {
+	cs, ok := e.opts.Collections.(etherCollections)
+	if !ok {
 		return nil
 	}
+	// One read of the saved rows; an unchanged row writes nothing.
+	ctx = withEtherRowSnapshot(ctx, cs)
 	for _, info := range e.SourceInfos() {
 		if err := e.registerEtherCollection(ctx, info); err != nil {
 			return err
@@ -151,11 +167,16 @@ func (e *Engine) EnsurePluginShelfCollections(ctx context.Context) error {
 	if !ok {
 		return nil
 	}
+	snapshot := false
 	for _, lib := range e.pageLibraries(ctx) {
 		if lib.PluginID == "" {
 			continue
 		}
 		for _, shelf := range lib.Shelves {
+			if !snapshot {
+				// One read of the saved rows; an unchanged shelf writes nothing.
+				ctx, snapshot = withEtherRowSnapshot(ctx, cs), true
+			}
 			id := shelfCollectionID(lib.PluginID, shelf.Value)
 			src := core.CollectionSource{Kind: etherSourcePrefix + SourceShelf, List: lib.PluginID, Params: map[string]string{"shelf": shelf.Value}}
 			if err := cs.EnsureEtherRow(ctx, id, shelf.Label, src, "", shelfCollectionID("", shelf.Value)); err != nil {

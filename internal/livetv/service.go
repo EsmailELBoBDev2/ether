@@ -22,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/artwork"
+	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -79,6 +80,7 @@ type Service struct {
 	lifetimeDone           chan struct{}
 	lifetimeWake           chan struct{}
 	hasChannels            atomic.Bool
+	lineupBus              atomic.Pointer[clusterbus.Invalidator] // tells other nodes the lineup changed (SetBus)
 	lifecycleMu            sync.Mutex
 	running                bool
 	workWasAllowed         bool
@@ -265,7 +267,7 @@ func New(o Options) (*Service, error) {
 	s.broadcasts.onAcquire = s.wakeMaintenance
 	s.broadcasts.reclaimViewers = s.reclaimAbandonedBroadcastViewers
 	s.virtualGuide.wake = make(chan struct{}, 1)
-	s.appAvailability = appAvailabilityCache{entries: make(map[appAudience]*appAvailabilityEntry), work: make(chan func(), 32)}
+	s.appAvailability = appAvailabilityCache{entries: make(map[appAudience]*appAvailabilityEntry), wake: make(chan struct{}, 1)}
 	s.appAvailabilityContext, s.appAvailabilityCancel = context.WithCancel(context.Background())
 	s.appAvailabilityDone = make(chan struct{})
 	go s.runAppAvailability()
@@ -295,14 +297,28 @@ func New(o Options) (*Service, error) {
 	return s, nil
 }
 
-// Enabled is shared by protocol surfaces and all background work admission.
-// An indexed existence probe also sees channels committed by another cluster node.
-// It never decodes a lineup or scans the media library. Changes wake the sleeping
-// lifetime controller; workers never wait for themselves to drain.
+// Enabled is shared by protocol surfaces and all background work admission:
+// whether Live TV has any channel. It reads no database: the answer is kept
+// in step by enabled, which runs when the lineup changes here or on another
+// cluster node. Changes wake the sleeping lifetime controller; workers never
+// wait for themselves to drain.
 func (s *Service) Enabled() bool {
-	return s.enabled(context.Background())
+	return s.hasChannels.Load()
 }
 
+// LineupWritten re-reads whether Live TV has channels after livetv_channels
+// was written outside this service: by another cluster node (SetBus), or by
+// SQL that bypassed it. The service's own commits do this themselves.
+func (s *Service) LineupWritten(ctx context.Context) {
+	if s != nil {
+		s.enabled(ctx)
+	}
+}
+
+// enabled reads whether any channel exists and updates Enabled, waking the
+// lifetime controller when it changed. New reads it once; after that it runs
+// only when the lineup changed: after a commit on this node (bumpLineup) and
+// when another cluster node reports one (SetBus).
 func (s *Service) enabled(ctx context.Context) bool {
 	var exists bool
 	if err := s.o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1)`).Scan(&exists); err != nil {
@@ -1427,7 +1443,10 @@ func (s *Service) LineupChanged() time.Time {
 }
 
 func (s *Service) bumpLineup() {
-	s.Enabled() // reconcile channel existence after every committed lineup change
+	// Reconcile channel existence after every committed lineup change, here
+	// and on the other cluster nodes.
+	s.enabled(context.Background())
+	s.lineupBus.Load().Notify("lineup")
 	s.wakeVirtualGuide()
 	select {
 	case s.graphicsWake <- struct{}{}:
@@ -2305,8 +2324,7 @@ func channelFromSummary(c ChannelSummary) Channel {
 }
 
 func (s *Service) guide(ctx context.Context, u *core.User, from, until time.Time, ids []string) ([]Programme, error) {
-	// The probe keeps the caller's statistics and origin, not its deadline.
-	if !s.enabled(context.WithoutCancel(ctx)) {
+	if !s.Enabled() {
 		return nil, nil
 	}
 	if !until.After(from) || until.Sub(from) > frontend.MaxLiveGuideSpan {

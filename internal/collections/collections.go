@@ -69,7 +69,6 @@ type Service struct {
 	upserter TitleUpserter
 	api      *tmdbAPI
 	names    *nameResolver
-	idx      *index
 	web      *webClient
 	bases    ExternalBases
 	anime    animeIDCache
@@ -149,7 +148,6 @@ type options struct {
 	tmdb       TMDB
 	httpClient *http.Client
 	userAgent  string
-	indexTTL   time.Duration
 	bases      *ExternalBases
 }
 
@@ -224,8 +222,7 @@ func New(db *sql.DB, cat core.Catalog, log *slog.Logger, opts ...Option) (*Servi
 	}
 	s := &Service{db: db, cat: cat, log: log, now: time.Now, kinds: NewKindRegistry(),
 		liveTTL: 2 * time.Minute, tick: time.Minute, buildBudget: 20 * time.Second, maxPluginBuildsPerTick: defaultMaxPluginBuildsPerTick,
-		members: map[int64]*memberSet{}, failed: map[buildKey]time.Time{}, personal: map[string]personalEntry{}, airGate: make(chan struct{}, 1), remoteGate: make(chan struct{}, 2),
-		opts: options{indexTTL: 2 * time.Minute}}
+		members: map[int64]*memberSet{}, failed: map[buildKey]time.Time{}, personal: map[string]personalEntry{}, airGate: make(chan struct{}, 1), remoteGate: make(chan struct{}, 2)}
 	for _, fn := range opts {
 		fn(s)
 	}
@@ -235,11 +232,6 @@ func New(db *sql.DB, cat core.Catalog, log *slog.Logger, opts ...Option) (*Servi
 	s.api = newTMDBAPI(s.opts.tmdb, s.now)
 	s.names = newNameResolver(db, s.api, s.now)
 	s.mirror = catalog.NewMirror(db, s.now)
-	s.idx = newIndex(db, s.now, s.opts.indexTTL)
-	s.idx.background = s.background
-	if g, ok := cat.(interface{ WriteGeneration() uint64 }); ok {
-		s.idx.gen = g.WriteGeneration
-	}
 	ua := s.opts.userAgent
 	if ua == "" {
 		ua = httpclient.UserAgent()
@@ -389,6 +381,7 @@ type memberSet struct {
 	hash         string
 	loadedAt     time.Time
 	partialBuild bool
+	deferredKeys bool // a scheduled delta published the build without reading the full member list
 }
 
 // has reports membership; the lookup set is built once per member set.
@@ -413,24 +406,8 @@ func (s *Service) Contains(ctx context.Context, id string, key core.RatingKey) b
 		return false
 	}
 	if facet, ok := localFacetSpec(row.spec); ok {
-		snap := s.idx.ready()
-		if snap == nil {
-			return false
-		}
-		e := snap.entries[key]
-		if e == nil {
-			return false
-		}
-		typ, rest, _ := strings.Cut(facet, "|")
-		field, value, _ := strings.Cut(rest, "|")
-		if string(e.typ) != typ {
-			return false
-		}
-		values := e.genresLC
-		if field == "studio" {
-			values = e.studiosLC
-		}
-		return slices.Contains(values, value)
+		has, err := s.facetHas(ctx, facet, key)
+		return err == nil && has
 	}
 	ms, err := s.membersFor(ctx, row, false)
 	if err != nil || ms == nil {
@@ -512,18 +489,13 @@ func (s *Service) membersFor(ctx context.Context, row *specRow, wait bool) (*mem
 
 func (s *Service) membersForRaw(ctx context.Context, row *specRow, wait bool) (*memberSet, error) {
 	if key, ok := localFacetSpec(row.spec); ok {
-		snap := s.idx.ready()
-		if snap == nil {
-			if !wait {
-				return nil, errNotBuilt
-			}
-			var err error
-			if snap, err = s.idx.get(ctx); err != nil {
-				return nil, err
-			}
+		// A facet's members are read from the catalogue's facet index;
+		// there is nothing to build first.
+		keys, err := s.facetMembers(ctx, key)
+		if err != nil {
+			return nil, err
 		}
-		keys := append([]core.RatingKey(nil), snap.facetKeys(key)...)
-		return s.newMemberSet(row.spec, keys, nil, snap.builtAt, row.changedAt, "local-facet"), nil
+		return s.newMemberSet(row.spec, keys, nil, s.now(), row.changedAt, "local-facet"), nil
 	}
 	ms := s.cached(row.id)
 	published := core.PublishedCollectionReads(ctx)
@@ -679,6 +651,14 @@ func (s *Service) buildWithViewerAirBudget(ctx context.Context, row *specRow, vi
 			return nil, err
 		}
 		if !fresh || result.fresh {
+			if err == nil && result.members.deferredKeys && ctx.Value(scanBuildKey{}) == nil {
+				keys, _, err := s.loadMembers(ctx, row.id)
+				if err != nil {
+					return nil, err
+				}
+				ms := result.members
+				return s.newMemberSet(row.spec, keys, nil, ms.builtAt, ms.changedAt, ms.hash), nil
+			}
 			return result.members, err
 		}
 		// A completed evaluation can resolve a source and rewrite the spec.
@@ -708,7 +688,11 @@ func (s *Service) noteBuild(row *specRow, bk buildKey, ms *memberSet, err error,
 	}
 	s.mu.Lock()
 	if err == nil {
-		s.members[row.id] = ms
+		if ms.deferredKeys {
+			delete(s.members, row.id)
+		} else {
+			s.members[row.id] = ms
+		}
 		delete(s.failed, bk)
 	} else if !errors.Is(err, context.Canceled) && !(viewerAirBuild && errors.Is(err, context.DeadlineExceeded)) {
 		s.failed[bk] = s.now()
@@ -717,6 +701,20 @@ func (s *Service) noteBuild(row *specRow, bk buildKey, ms *memberSet, err error,
 }
 
 func (s *Service) buildNow(ctx context.Context, row *specRow, viewerAirBuild bool) (*memberSet, error) {
+	// A refresh keeps a catalogue build from what changed since (delta.go).
+	// A forced rebuild evaluates in full.
+	if !freshLists(ctx) {
+		d, err := s.refreshDelta(ctx, row)
+		if err == nil {
+			return s.deltaMembers(ctx, row, d)
+		}
+		if errors.Is(err, errBuildSuperseded) {
+			return nil, err
+		}
+		if !errors.Is(err, errNoDelta) {
+			s.log.Debug("collections: delta refresh failed; evaluating in full", "id", row.publicID(), "err", err)
+		}
+	}
 	pb, err := s.evaluateBuild(ctx, row, viewerAirBuild, nil)
 	if err != nil {
 		return nil, err
@@ -790,7 +788,13 @@ func (s *Service) evaluateBuild(ctx context.Context, row *specRow, viewerAirBuil
 			resolved = js
 		}
 	}
-	return &pendingBuild{row: row, res: res, resolved: resolved, started: started, at: s.now().UTC().Truncate(time.Second), writes: writes}, nil
+	at := s.now().UTC().Truncate(time.Second)
+	if res.changePos > 0 {
+		// Moving date rules were evaluated at this instant. A release
+		// that crosses an edge before the build commits still needs a delta.
+		at = res.builtAt.UTC().Truncate(time.Second)
+	}
+	return &pendingBuild{row: row, res: res, resolved: resolved, started: started, at: at, writes: writes}, nil
 }
 
 // storeBuild stores an evaluated build: first what a read request's
@@ -819,12 +823,15 @@ func (s *Service) storeBuild(ctx context.Context, pb *pendingBuild) (*memberSet,
 		sourceKind = row.spec.Sources[0].Kind
 	}
 
-	changedAt, itemRefs, err := s.saveBuildWithRefs(ctx, row.id, row.rawSpec, resolved, res.keys, res.unshared, res.itemCount(), res.warnings, res.hash, at, res.incomplete, res.partialList != "")
+	changedAt, itemRefs, err := s.saveBuildWithRefs(ctx, row.id, row.rawSpec, resolved, res.keys, res.unshared, res.itemCount(), res.warnings, res.hash, at, res.incomplete, res.partialList != "", memberSave{sortKeys: res.sortKeys, changeEpoch: res.changeEpoch, changePos: res.changePos})
 	if err != nil {
 		if errors.Is(err, errIncompleteBuild) && pluginAddonID(row.spec) == "" {
 			s.log.Warn("collections: kept the saved build", "id", row.publicID(), "warnings", res.warnings)
 		}
 		return nil, err
+	}
+	if res.changePos > 0 {
+		s.advanceDeltaConsumer(ctx, res.changeEpoch)
 	}
 	s.promoteMembers(ctx, res.keys)
 	took := time.Since(started)
@@ -1130,30 +1137,6 @@ func (s *Service) collectionWithArt(ctx context.Context, row *specRow, t core.Me
 	}
 	if row.spec.Artwork.Mode == "" || row.spec.Artwork.Mode == "auto" {
 		applyNetworkArtwork(&c, s.networkCollectionArtwork(ctx, row.spec))
-	}
-	if snap := s.idx.current(); snap != nil {
-		for _, k := range keys {
-			e := snap.entries[k]
-			if e == nil {
-				continue
-			}
-			if c.Type == "" {
-				if kind := e.effectiveKind(); kind != "" {
-					c.Type = kind
-				} else {
-					c.Type = e.typ
-				}
-			}
-			if c.PosterPath == "" && e.poster != "" {
-				c.PosterPath = e.poster
-			}
-			if c.BackdropPath == "" && e.backdrop != "" {
-				c.BackdropPath = e.backdrop
-			}
-			if c.PosterPath != "" && c.BackdropPath != "" {
-				break
-			}
-		}
 	}
 	if (c.PosterPath == "" || c.BackdropPath == "" || c.Type == "") && len(keys) > 0 {
 		head := keys[:min(len(keys), 4)]

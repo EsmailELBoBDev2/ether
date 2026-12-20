@@ -71,7 +71,11 @@ type appAvailability struct {
 type appAvailabilityCache struct {
 	mu      sync.Mutex
 	entries map[appAudience]*appAvailabilityEntry
-	work    chan func()
+	// queue holds checks for the worker, in the order requests found them
+	// due. It never refuses one: each entry has at most one check, and the
+	// entries are capped at appAvailabilityLimit, so it stays that small.
+	queue []func()
+	wake  chan struct{} // capacity 1: the worker has queued checks
 	// active counts checks queued or running, for AppAvailabilityIdle.
 	active lifecycle.Activity
 	// guidesWarmed counts published guide snapshots: the event a selection
@@ -179,7 +183,7 @@ func (s *Service) readAppAvailability(ctx context.Context, u *core.User, key app
 	inputs, err := reqmemo.Do(ctx, fmt.Sprintf("livetv-app-revision:%p", s), func() (appAvailabilityInputs, error) {
 		var in appAvailabilityInputs
 		// The cheap existence probe detects the first channel committed by a peer.
-		in.available = s.hasChannels.Load() || s.enabled(ctx)
+		in.available = s.Enabled()
 		if !in.available {
 			return in, ctx.Err()
 		}
@@ -229,19 +233,45 @@ func (s *Service) readAppAvailability(ctx context.Context, u *core.User, key app
 		// found it due started it: its statements are that request's.
 		requester := ctx
 		cache.active.Add()
-		select {
-		case cache.work <- func() {
+		cache.enqueueLocked(func() {
 			defer cache.active.Done()
 			s.updateAppAvailability(requester, key, entry, check, &viewer)
-		}:
-			entry.check = check
-			cache.entries[key] = entry
-		default:
-			cache.active.Done()
-			return entry.availability, nil, core.ErrPreparing
-		}
+		})
+		entry.check = check
+		cache.entries[key] = entry
 	}
 	return entry.availability, entry.check, nil
+}
+
+// enqueueLocked hands a check to the worker; the caller holds c.mu.
+func (c *appAvailabilityCache) enqueueLocked(work func()) {
+	c.queue = append(c.queue, work)
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (c *appAvailabilityCache) enqueue(work func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.enqueueLocked(work)
+}
+
+// next takes the oldest queued check, or nil when none is queued.
+func (c *appAvailabilityCache) next() func() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.queue) == 0 {
+		return nil
+	}
+	work := c.queue[0]
+	c.queue[0] = nil
+	c.queue = c.queue[1:]
+	if len(c.queue) == 0 {
+		c.queue = nil
+	}
+	return work
 }
 
 func (s *Service) updateAppAvailability(requester context.Context, key appAudience, entry *appAvailabilityEntry, check *appAvailabilityCheck, u *core.User) {
@@ -361,8 +391,10 @@ func (s *Service) runAppAvailability() {
 		select {
 		case <-s.appAvailabilityContext.Done():
 			return
-		case work := <-s.appAvailability.work:
-			work()
+		case <-s.appAvailability.wake:
+			for work := s.appAvailability.next(); work != nil; work = s.appAvailability.next() {
+				work()
+			}
 		}
 	}
 }

@@ -163,31 +163,52 @@ func SubmitDeferredIndexes(db *sql.DB, component string, ready func(context.Cont
 }
 
 // IndexBuilds counts the index builds of this process's online work on one
-// database file: Built committed an index, Interrupted ended without one
-// because something took the build's turn away. The design keeps
-// Interrupted at zero; it is counted so that a test can say so.
+// database: Built committed an index, Interrupted ended without one because
+// something took the build's turn away (SQLite) or the build failed while
+// the server ran (PostgreSQL). The design keeps Interrupted at zero; it is
+// counted so that a test can say so.
 type IndexBuilds struct {
 	Built, Interrupted int64
 	// Promoted counts the builds that waited for idlePromoteAfter foreground
 	// writers and then went ahead of the next one.
 	Promoted int64
-	// PassedOver counts the times a waiting build's turn went to a
-	// foreground writer that was waiting too.
+	// PassedOver counts the times a waiting build gave way to a client: on
+	// SQLite its turn went to a foreground writer that was waiting too, on
+	// PostgreSQL a lock someone else held stopped it (a lock timeout or a
+	// deadlock) and it was put off.
 	PassedOver int64
+	// Deferred counts, on PostgreSQL, the times the build was put off
+	// because another session held the build lock: another node builds, or
+	// an open waits for it. SQLite has no such wait.
+	Deferred int64
 }
 
 type indexBuildCounts struct {
-	built, interrupted, passedOver, promoted atomic.Int64
+	built, interrupted, passedOver, promoted, deferred atomic.Int64
 }
 
-// OnlineIndexBuilds reports db's index builds since its file was first
-// opened by this process. It is zero for PostgreSQL and in-memory databases.
+func (c *indexBuildCounts) counts() IndexBuilds {
+	return IndexBuilds{
+		Built:       c.built.Load(),
+		Interrupted: c.interrupted.Load(),
+		PassedOver:  c.passedOver.Load(),
+		Promoted:    c.promoted.Load(),
+		Deferred:    c.deferred.Load(),
+	}
+}
+
+// OnlineIndexBuilds reports db's index builds since this process first
+// opened it: its file's on SQLite, RunDeferredPostgresIndexes's on
+// PostgreSQL. It is zero for in-memory databases.
 func OnlineIndexBuilds(ctx context.Context, db *sql.DB) IndexBuilds {
+	if DialectOf(db) == Postgres {
+		return upgradeTallyOf(db).pgBuilds.counts()
+	}
 	gate := gateOfDB(ctx, db)
 	if gate == nil {
 		return IndexBuilds{}
 	}
-	return IndexBuilds{Built: gate.indexBuilds.built.Load(), Interrupted: gate.indexBuilds.interrupted.Load(), PassedOver: gate.indexBuilds.passedOver.Load(), Promoted: gate.indexBuilds.promoted.Load()}
+	return gate.indexBuilds.counts()
 }
 
 // buildableIndex is a CREATE INDEX an index build turn runs: a plain or a

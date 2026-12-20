@@ -21,7 +21,7 @@ func TestPaletteWritesOnlyStoredTitles(t *testing.T) {
 	stored := core.MovieKey(1)
 	c.PersistFor(func(_ context.Context, key core.RatingKey) bool { return key == stored })
 	for _, key := range []core.RatingKey{stored, core.MovieKey(2)} {
-		c.Lookup(key, "/b.jpg")
+		c.Request(key, "/b.jpg")
 		if c.Lookup(key, "/b.jpg") == nil {
 			t.Fatalf("%v: colours not kept in memory", key)
 		}

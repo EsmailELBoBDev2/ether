@@ -51,7 +51,8 @@ func deferredPostgresIndexes(m migration) []upgradeIndex {
 		"catalog_order_coordinate_seek", "catalog_person_credit_order", "catalog_search_identity", "catalog_search_rank_order",
 		"state_completed_home_window", "livetv_home_guide_indexes", "state_playlist_home",
 		"plugin_shelf_projection_seek", "plugin_projected_text_seek",
-		"debrid_vault_health_index", "pluginitems_viewer_rating_index", "vault_library_indexes", "vault_list_indexes":
+		"debrid_vault_health_index", "pluginitems_viewer_rating_index", "vault_library_indexes", "vault_list_indexes",
+		"catalog_rule_rating", "collections_air_window":
 		if m.version != 1 {
 			return nil
 		}
@@ -59,7 +60,7 @@ func deferredPostgresIndexes(m migration) []upgradeIndex {
 		if m.version != 1 && m.version != 2 {
 			return nil
 		}
-	case "local_catalogue_latest":
+	case "local_catalogue_latest", "collections_member_sort":
 		if m.version != 2 {
 			return nil
 		}
@@ -200,10 +201,20 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 				break
 			}
 			if err == nil {
-				var finished bool
-				finished, err = TryPostgresIndexBuild(ctx, db, func(conn *sql.Conn) error {
-					return finishDeferredPostgresIndexes(ctx, conn, gate, m, indexes, split, building)
+				var held bool
+				held, err = tryPostgresIndexBuild(ctx, db, func(conn *sql.Conn) error {
+					return finishDeferredPostgresIndexes(ctx, conn, gate, m, indexes, split, building, &tally.pgBuilds)
 				})
+				// Count the build attempt's outcomes: a lock
+				// conflict puts the build off as no failure.
+				finished := held && err == nil
+				switch {
+				case postgresLockConflict(err):
+					tally.pgBuilds.passedOver.Add(1)
+					err = nil
+				case !held && err == nil:
+					tally.pgBuilds.deferred.Add(1)
+				}
 				if finished {
 					break
 				}
@@ -242,11 +253,12 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 }
 
 // building, when set, hears each index before it is built or dropped, and
-// a zero upgradeIndex once they are.
+// a zero upgradeIndex once they are. builds, when set, counts the indexes
+// built and the builds that failed while ctx was live.
 //
 // split says m is a split migration (postgres_online_split.go) whose part
 // before listening has run: its indexes are what is left.
-func finishDeferredPostgresIndexes(ctx context.Context, conn *sql.Conn, gate MigrationGate, m migration, indexes []upgradeIndex, split bool, building func(index upgradeIndex)) error {
+func finishDeferredPostgresIndexes(ctx context.Context, conn *sql.Conn, gate MigrationGate, m migration, indexes []upgradeIndex, split bool, building func(index upgradeIndex), builds *indexBuildCounts) error {
 	var applied bool
 	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE component=? AND version=?)`,
 		m.component, m.version).Scan(&applied); err != nil || applied {
@@ -294,7 +306,13 @@ func finishDeferredPostgresIndexes(ctx context.Context, conn *sql.Conn, gate Mig
 		}
 		holdCensusIndexBuild(ctx, index.name)
 		if err := BuildPostgresIndex(ctx, conn, upgradeIndexName(index.name), index.definition); err != nil {
+			if builds != nil && ctx.Err() == nil {
+				builds.interrupted.Add(1)
+			}
 			return err
+		}
+		if builds != nil {
+			builds.built.Add(1)
 		}
 		built = append(built, index)
 	}

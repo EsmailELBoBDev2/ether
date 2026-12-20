@@ -4,9 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -15,9 +13,7 @@ import (
 // sources expired at once. Each expired source is read once between them,
 // on every cold run, however the two goroutines interleave.
 func TestSourceEntryReadsEachExpiredSourceOnce(t *testing.T) {
-	// Real time plus an offset each cold run moves past the cache lifetime.
-	var offset atomic.Int64
-	s := testService(t, Options{Now: func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }})
+	s := testService(t, Options{})
 	ctx := t.Context()
 	var ids []string
 	for i := range 4 {
@@ -28,7 +24,7 @@ func TestSourceEntryReadsEachExpiredSourceOnce(t *testing.T) {
 		ids = append(ids, src.ID)
 	}
 	for run := range 20 {
-		offset.Add(int64(authCacheTTL + time.Second))
+		s.ExpireSourceCache()
 		requestCtx, request := store.WithQueryStats(ctx)
 		checkCtx, check := store.WithQueryStats(context.WithoutCancel(ctx))
 		start := make(chan struct{})
@@ -52,48 +48,39 @@ func TestSourceEntryReadsEachExpiredSourceOnce(t *testing.T) {
 	}
 }
 
-// A reader that joined a load which then failed makes its own attempt; one
-// that joined a load which succeeded reads nothing itself.
+// A reader whose concurrent read was cancelled (its caller's context ended)
+// makes its own attempt instead of sharing that error: whether it joined the
+// cancelled read or ran after it, it reads the source once and gets it.
 func TestSourceEntryJoinerOfFailedLoadReadsItself(t *testing.T) {
 	s := testService(t, Options{})
 	ctx := t.Context()
 	if _, err := s.ImportSource(ctx, Source{ID: "src", Name: "IPTV", Playlist: m3uFixture("a=A")}); err != nil {
 		t.Fatal(err)
 	}
-	for _, failed := range []bool{true, false} {
-		c := &s.authCache
-		c.mu.Lock()
-		delete(c.m, "src")
-		load := &sourceLoad{gen: c.gen, done: make(chan struct{}), entry: authEntry{name: "from the leader"}}
-		if failed {
-			load.err = context.Canceled
-		}
-		if c.loading == nil {
-			c.loading = map[string]*sourceLoad{}
-		}
-		c.loading["src"] = load
-		c.mu.Unlock()
-
+	for run := range 20 {
+		s.ExpireSourceCache()
+		leaderCtx, cancel := context.WithCancel(ctx)
+		cancel()
 		joinCtx, joiner := store.WithQueryStats(ctx)
-		got := make(chan authEntry, 1)
-		go func() {
-			e, err := s.sourceEntry(joinCtx, "src")
-			if err != nil {
-				t.Error(err)
-			}
-			got <- e
-		}()
-		// The joiner waits on the load; nothing it does depends on how long.
-		close(load.done)
-		e := <-got
-		c.mu.Lock()
-		delete(c.loading, "src")
-		c.mu.Unlock()
-		if failed && (joiner.Queries() != 1 || e.name == "from the leader") {
-			t.Fatalf("after a failed load the joiner read %d rows and got %q", joiner.Queries(), e.name)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			<-start
+			_, _ = s.sourceEntry(leaderCtx, "src")
+		})
+		var e authEntry
+		var err error
+		wg.Go(func() {
+			<-start
+			e, err = s.sourceEntry(joinCtx, "src")
+		})
+		close(start)
+		wg.Wait()
+		if err != nil {
+			t.Fatalf("run %d: %v", run, err)
 		}
-		if !failed && (joiner.Queries() != 0 || e.name != "from the leader") {
-			t.Fatalf("after a shared load the joiner read %d rows and got %q", joiner.Queries(), e.name)
+		if joiner.Queries() != 1 || e.name != "IPTV" {
+			t.Fatalf("run %d: after a cancelled read the reader read %d rows and got %q", run, joiner.Queries(), e.name)
 		}
 	}
 }

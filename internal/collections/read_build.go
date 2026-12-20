@@ -53,11 +53,9 @@ func (s *Service) storeDeferred(ctx context.Context, d *deferredWrites, builtAt 
 	titles, air := d.titles, d.air
 	d.mu.Unlock()
 	if len(titles) > 0 {
-		stored, err := s.storeJoined(ctx, titles, builtAt)
-		if err != nil {
+		if _, err := s.storeJoined(ctx, titles, builtAt); err != nil {
 			return err
 		}
-		s.indexJoined(stored, builtAt)
 	}
 	for k, r := range air {
 		if err := s.storeAirRecord(ctx, k, r); err != nil {
@@ -122,24 +120,6 @@ func (s *Service) storeJoined(ctx context.Context, titles []core.Title, now time
 		return loaded, nil
 	}
 	return titles, nil
-}
-
-// indexJoined adds stored released titles to the catalogue index and
-// returns the future ones, which the index leaves out.
-func (s *Service) indexJoined(titles []core.Title, now time.Time) (future []core.Title) {
-	var released []core.Title
-	for _, t := range titles {
-		if t.IsReleased(now) {
-			released = append(released, t)
-		} else {
-			future = append(future, t)
-		}
-	}
-	s.idx.add(released, now)
-	if len(titles) > 0 {
-		s.notify("index")
-	}
-	return future
 }
 
 // readBuild answers a read request that meets a never-built collection

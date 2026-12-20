@@ -380,6 +380,9 @@ type artworkMetadataJob struct {
 	key     string
 	request frontend.ArtworkRequest
 	image   frontend.Image
+	// evidence carries the viewer's visibility evidence, read once for the
+	// whole batch the job arrived in (warmMetadataVisibility); nil reads its own.
+	evidence context.Context
 }
 
 // result is published before done closes and is immutable afterwards.
@@ -445,7 +448,9 @@ func (q *MetadataQueue) Get(ctx context.Context, req frontend.ArtworkRequest, im
 	if stored.complete() || frontend.StoredArtwork(ctx) {
 		return img
 	}
-	pending, ready := q.enqueue(req, img, key)
+	// A listing never starts hashing: it waits briefly only for a hash a
+	// client's own image read already started (Observe).
+	pending, ready := q.inflight(key)
 	if ready.complete() {
 		return applyArtworkMetadata(img, ready)
 	}
@@ -468,6 +473,42 @@ func (q *MetadataQueue) Get(ctx context.Context, req frontend.ArtworkRequest, im
 	case <-timer.C:
 	}
 	return img
+}
+
+// Observe is told when a client was served img: it is the one use that
+// hashes an image, so a listing never computes metadata for artwork nobody
+// loaded. A stored or already computed result queues nothing.
+func (q *MetadataQueue) Observe(ctx context.Context, req frontend.ArtworkRequest, img frontend.Image) {
+	if q == nil || q.db == nil || q.active == nil || q.read == nil || req.Viewer == nil || q.ctx.Err() != nil || metadataRead(ctx) {
+		return
+	}
+	key := artworkMetadataKey(req, img)
+	if stored, _ := q.stored(ctx, req, key); stored.complete() {
+		return
+	}
+	q.enqueue(req, img, key)
+}
+
+// inflight returns a hash that is computed or being computed for key,
+// starting none.
+func (q *MetadataQueue) inflight(key string) (*artworkMetadataCompletion, artworkMetadata) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if cached := q.cache[key]; cached.complete() {
+		return nil, cached
+	}
+	if held, ok := q.memory.Get(key); ok && held.complete() {
+		return nil, held
+	}
+	return q.pending[key], artworkMetadata{}
+}
+
+type metadataReadKey struct{}
+
+// metadataRead marks the hashing worker's own image read: it is not a
+// client's use of the image (Observe) and needs no keep decision (Source.Read).
+func metadataRead(ctx context.Context) bool {
+	return ctx.Value(metadataReadKey{}) != nil
 }
 
 func applyArtworkMetadata(img frontend.Image, metadata artworkMetadata) frontend.Image {
@@ -625,7 +666,7 @@ func (q *MetadataQueue) run(ready <-chan artworkMetadataJob, writes chan<- artwo
 		case <-q.ctx.Done():
 			return
 		case job := <-ready:
-			ctx, cancel := context.WithTimeout(q.ctx, 30*time.Second)
+			ctx, cancel := q.jobContext(job)
 			result := q.compute(ctx, job)
 			cancel()
 			if !result.write {
@@ -652,6 +693,20 @@ func (q *MetadataQueue) run(ready <-chan artworkMetadataJob, writes chan<- artwo
 			case writes <- result:
 			}
 		}
+	}
+}
+
+// jobContext bounds one job. A job carrying its batch's visibility evidence
+// keeps those values and the queue's cancellation, not the batch's deadline.
+func (q *MetadataQueue) jobContext(job artworkMetadataJob) (context.Context, context.CancelFunc) {
+	if job.evidence == nil {
+		return context.WithTimeout(q.ctx, 30*time.Second)
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(job.evidence), 30*time.Second)
+	stop := context.AfterFunc(q.ctx, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
 	}
 }
 
@@ -756,7 +811,7 @@ func (q *MetadataQueue) compute(ctx context.Context, job artworkMetadataJob) art
 }
 
 func (q *MetadataQueue) hashImage(ctx context.Context, job artworkMetadataJob) (artworkMetadata, error) {
-	ctx = kitimages.TrackCachePolicy(ctx)
+	ctx = kitimages.TrackCachePolicy(context.WithValue(ctx, metadataReadKey{}, true))
 	data, _, err := q.read(ctx, job.request, job.image, frontend.ArtworkTransform{})
 	if err != nil {
 		return artworkMetadata{}, err

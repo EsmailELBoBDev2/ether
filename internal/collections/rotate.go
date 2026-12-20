@@ -222,7 +222,6 @@ func (s *Service) runDue(ctx context.Context, maintenance bool, spacing time.Dur
 		}
 	}
 	dueNow := false
-	indexInvalidated := false
 	perAddonLimit := s.maxPluginBuildsPerTick
 	if perAddonLimit <= 0 {
 		perAddonLimit = defaultMaxPluginBuildsPerTick
@@ -262,10 +261,6 @@ func (s *Service) runDue(ctx context.Context, maintenance bool, spacing time.Dur
 			break
 		}
 		attempted = true
-		if forced && !indexInvalidated {
-			s.invalidateBuildIndex()
-			indexInvalidated = true
-		}
 		// The pass's own build does not reset the scan it is recording.
 		bctx, cancel := context.WithTimeout(context.WithValue(ctx, scanBuildKey{}, true), 5*time.Minute)
 		if forced {

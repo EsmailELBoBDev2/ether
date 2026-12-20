@@ -257,13 +257,27 @@ func New(ctx context.Context, db *sql.DB, o Options) (*Service, error) {
 		showSpecials = value
 	}
 	s := &Service{showSpecialsDefault: showSpecials, compileCataloguePolicy: o.CompileCataloguePolicy, compilePluginPolicy: o.CompilePluginPolicy, db: db, log: o.Logger.With("component", "libraries"), now: o.Now}
-	if err := s.seedBuiltins(ctx); err != nil {
-		return nil, fmt.Errorf("libraries: seed builtins: %w", err)
-	}
-	if err := s.convertPredicates(ctx); err != nil {
+	// Both one-time steps are decided by one plain read, so a database that
+	// has done them opens no transaction for them on later starts.
+	seeded, converted, err := s.startupDone(ctx)
+	if err != nil {
 		return nil, err
 	}
+	if !seeded {
+		if err := s.seedBuiltins(ctx); err != nil {
+			return nil, fmt.Errorf("libraries: seed builtins: %w", err)
+		}
+	}
+	if !converted {
+		if err := s.convertPredicates(ctx); err != nil {
+			return nil, err
+		}
+	}
 	libs, err := s.listDB(ctx)
+	if err != nil {
+		return nil, err
+	}
+	unsaved, err := s.unsavedSources(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -271,12 +285,57 @@ func New(ctx context.Context, db *sql.DB, o Options) (*Service, error) {
 		if lib.RulesBroken {
 			s.log.Warn("broken library rules", "library_id", lib.ID, "name", lib.Name)
 		}
+		if !unsaved[lib.ID] {
+			continue
+		}
 		data, _ := json.Marshal(lib.Sources)
 		if _, err = s.db.ExecContext(ctx, `UPDATE libraries SET sources=? WHERE id=? AND sources='[]'`, string(data), int64(lib.ID)); err != nil {
 			return nil, err
 		}
 	}
 	return s, nil
+}
+
+// startupDone reports whether the built-in libraries were seeded and the
+// old predicates converted. Either step re-checks inside its transaction.
+func (s *Service) startupDone(ctx context.Context) (seeded, converted bool, err error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT k, v FROM libraries_state WHERE k IN ('defaults_seeded','visible-rules-upgrade')`)
+	if err != nil {
+		return false, false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return false, false, err
+		}
+		switch k {
+		case "defaults_seeded":
+			seeded = true
+		case "visible-rules-upgrade":
+			converted = v == "1"
+		}
+	}
+	return seeded, converted, rows.Err()
+}
+
+// unsavedSources lists the libraries whose stored sources are still empty,
+// so their resolved sources are saved once.
+func (s *Service) unsavedSources(ctx context.Context) (map[core.LibraryID]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM libraries WHERE sources='[]'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[core.LibraryID]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[core.LibraryID(id)] = true
+	}
+	return out, rows.Err()
 }
 
 // Generation changes on every library mutation; it feeds

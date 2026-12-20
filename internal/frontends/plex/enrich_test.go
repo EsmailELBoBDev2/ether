@@ -187,6 +187,53 @@ func TestUltraBlurComputedLazilyAndPersisted(t *testing.T) {
 	}
 }
 
+// TestListingComputesNoUltraBlur: a listing shows only colours already
+// known. Listing a never-focused title fetches no backdrop and stores no
+// colours, however often it is listed; its first backdrop load computes
+// them, and the next listing carries them.
+func TestListingComputesNoUltraBlur(t *testing.T) {
+	db, err := store.OpenMemory(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	f := newFixture()
+	f.srv.Close()
+	d := f.srv.currentTestDeps()
+	d.DB = db
+	f.srv = newTestServer(d)
+	defer f.srv.Close()
+	stored := func() int {
+		t.Helper()
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM plex_ultrablur WHERE key = ?`, int64(fightClub.Key)).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for range 2 {
+		rec := f.get(t, "/library/sections/1/all", jsonAccept...)
+		f.srv.waitBackground()
+		if strings.Contains(rec.Body.String(), "UltraBlurColors") {
+			t.Fatalf("a listing showed colours nobody computed: %s", rec.Body.String())
+		}
+	}
+	if n := f.art.count("/t/p/w300/backdrop550.jpg"); n != 0 {
+		t.Fatalf("listing fetched the backdrop %d times", n)
+	}
+	if n := stored(); n != 0 {
+		t.Fatalf("listing stored %d colour rows", n)
+	}
+	f.loadBackdrops(t, fightClub.Key)
+	if n := stored(); n != 1 {
+		t.Fatalf("after the backdrop load: %d colour rows, want 1", n)
+	}
+	rec := f.get(t, "/library/sections/1/all", jsonAccept...)
+	if !strings.Contains(rec.Body.String(), "UltraBlurColors") {
+		t.Fatalf("listing after the backdrop load has no colours: %s", rec.Body.String())
+	}
+}
+
 // blockingCDN never answers until the request's context ends.
 type blockingCDN struct{ started chan struct{} }
 

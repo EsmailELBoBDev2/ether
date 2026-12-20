@@ -27,8 +27,9 @@ import (
 // known_count plus its unfolded delta rows. The tally fold moves them
 // (foldFranchiseKnown), and a read re-checks the franchises they name.
 const (
-	franchiseKnownComponent = "catalog_franchise_known"
-	franchiseKnownVersion   = 1
+	franchiseKnownComponent      = "catalog_franchise_known"
+	franchiseKnownVersion        = 1
+	franchiseKnownOrderedVersion = 2
 )
 
 func franchiseKnown(alias string) string {
@@ -186,6 +187,10 @@ func init() {
 	// The pending set's delta rows (tally_pending.go) are in the count.
 	store.RegisterAfter(franchiseKnownComponent, "catalog", tallyPendingComponent)
 	store.RegisterAfterVersion(franchiseKnownComponent, franchiseKnownVersion, counterKeyOrderComponent, 1)
+	// A migration ceiling excludes versions individually. Version 2 cannot
+	// replace the writer until the counter queue exists, even if version 1
+	// was also excluded by that ceiling.
+	store.RegisterAfterVersion(franchiseKnownComponent, franchiseKnownOrderedVersion, counterKeyOrderComponent, 1)
 	store.Register(franchiseKnownComponent, franchiseKnownVersion, "")
 	chunk := func(pg bool) func(context.Context, *sql.Tx, string) (string, bool, error) {
 		return func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
@@ -203,8 +208,8 @@ func init() {
 	store.RegisterSQLiteChunks(franchiseKnownComponent, franchiseKnownVersion, chunk(false))
 	store.RegisterPostgresChunks(franchiseKnownComponent, franchiseKnownVersion, chunk(true))
 	// Existing databases may already have version 1's direct row writers.
-	store.Register(franchiseKnownComponent, 2, "")
-	store.RegisterDialect(franchiseKnownComponent, 2, store.Postgres, franchiseKnownPostgres())
+	store.Register(franchiseKnownComponent, franchiseKnownOrderedVersion, "")
+	store.RegisterDialect(franchiseKnownComponent, franchiseKnownOrderedVersion, store.Postgres, franchiseKnownPostgres())
 }
 
 // franchiseKnownBackfill recounts one page of franchises. The triggers keep

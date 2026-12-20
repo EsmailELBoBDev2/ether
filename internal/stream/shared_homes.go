@@ -25,9 +25,9 @@ import (
 
 const (
 	// maxFileHomes bounds the files remembered (a release has one to a few
-	// hundred). Recently opened files stay; an evicted file only loses
-	// cross-listing hits.
-	maxFileHomes = 4096
+	// hundred; an entry is about 150 bytes). Files opened or read recently
+	// stay; an evicted file only loses cross-listing hits.
+	maxFileHomes = 16384
 	// maxHomesPerFile bounds the listings tried per miss.
 	maxHomesPerFile = 4
 )
@@ -112,7 +112,7 @@ func (h *fileHomes) others(pf *postedFile, cacheID string) []fileHome {
 		return nil
 	}
 	h.mu.Lock()
-	list, _ := h.homes.Peek(id)
+	list, _ := h.homes.Get(id) // a file being read stays remembered
 	h.mu.Unlock()
 	out := make([]fileHome, 0, len(list))
 	for _, home := range list {

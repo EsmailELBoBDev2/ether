@@ -200,7 +200,7 @@ func catalogLanguageDisplayName(code string) string {
 // entry, using precomputed tallies or bounded index lookups so large libraries
 // never scan catalog_titles.
 func (c *Catalog) HasStudioData(ctx context.Context, f core.Filter) bool {
-	where, args, err := c.browseWhere(f)
+	where, args, err := c.browseWhere(ctx, f)
 	if err != nil {
 		return false
 	}

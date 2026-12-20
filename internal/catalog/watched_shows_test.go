@@ -235,7 +235,7 @@ func TestBrowseUnwatchedShowsUseEpisodeLeaves(t *testing.T) {
 	// Verify SQLite query plan materializes the watched-shows subquery once
 	// instead of correlating an episode walk per show.
 	if store.DialectOf(c.db) == store.SQLite {
-		where, args, err := c.browseWhere(core.Filter{
+		where, args, err := c.browseWhere(ctx, core.Filter{
 			Type:  core.TypeShow,
 			Group: &core.FilterGroup{UserID: 7, Unwatched: &unwatchedTrue},
 		})

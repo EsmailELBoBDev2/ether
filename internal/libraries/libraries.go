@@ -214,7 +214,7 @@ type PluginLibraryDecl struct {
 
 // Options configures the Service.
 type Options struct {
-	CompileCataloguePolicy func([]core.LibraryExclusion, string) (*libraryfilter.Filter, error)
+	CompileCataloguePolicy func(context.Context, []core.LibraryExclusion, string) (*libraryfilter.Filter, error)
 	CompilePluginPolicy    func(context.Context, core.LibraryID, []core.LibraryExclusion, string) (*libraryfilter.Filter, error)
 	Logger                 *slog.Logger
 	Now                    func() time.Time
@@ -224,7 +224,7 @@ type Options struct {
 // a table that holds one row per library, never per item, so no call
 // scales with library size.
 type Service struct {
-	compileCataloguePolicy func([]core.LibraryExclusion, string) (*libraryfilter.Filter, error)
+	compileCataloguePolicy func(context.Context, []core.LibraryExclusion, string) (*libraryfilter.Filter, error)
 	compilePluginPolicy    func(context.Context, core.LibraryID, []core.LibraryExclusion, string) (*libraryfilter.Filter, error)
 	db                     *sql.DB
 	log                    *slog.Logger
@@ -412,17 +412,17 @@ func nextID(ctx context.Context, tx *sql.Tx) (core.LibraryID, error) {
 
 // compileCatalogueRules uses the exact bound serving compiler when wired by
 // the app. Standalone stores can still validate the portable rule language.
-func (s *Service) compileCatalogueRules(rules []core.LibraryExclusion, fallback string) (*libraryfilter.Filter, error) {
+func (s *Service) compileCatalogueRules(ctx context.Context, rules []core.LibraryExclusion, fallback string) (*libraryfilter.Filter, error) {
 	var (
 		f   *libraryfilter.Filter
 		err error
 	)
 	if s.compileCataloguePolicy != nil {
-		f, err = s.compileCataloguePolicy(rules, fallback)
+		f, err = s.compileCataloguePolicy(ctx, rules, fallback)
 	} else {
 		f, err = libraryfilter.CompilePolicy(rules, fallback)
 	}
-	if debuggate.Enabled(context.Background(), s.log) {
+	if debuggate.Enabled(ctx, s.log) {
 		s.log.Debug("libraries: compiled catalogue rules", "rules", len(rules), "outcome", logredact.ErrorKind(err))
 	}
 	return f, err

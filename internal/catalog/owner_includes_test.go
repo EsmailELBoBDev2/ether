@@ -348,14 +348,14 @@ func TestOwnerIncludesPostgresDDLAndBrowsePlan(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	whereBefore, _, err := c.browseWhere(core.Filter{Type: core.TypeMovie, LocalOnly: true})
+	whereBefore, _, err := c.browseWhere(ctx, core.Filter{Type: core.TypeMovie, LocalOnly: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.IncludeTitle(ctx, movie.Key); err != nil {
 		t.Fatal(err)
 	}
-	whereAfter, _, err := c.browseWhere(core.Filter{Type: core.TypeMovie, LocalOnly: true})
+	whereAfter, _, err := c.browseWhere(ctx, core.Filter{Type: core.TypeMovie, LocalOnly: true})
 	if err != nil {
 		t.Fatal(err)
 	}

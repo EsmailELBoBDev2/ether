@@ -69,7 +69,7 @@ func TestColdSectionListingPlans(t *testing.T) {
 			}
 		}
 		f := core.Filter{Type: core.TypeMovie, ManualLibraryID: 1, IncludeKeys: []core.RatingKey{1, 2, 3}}
-		where, args, err := c.browseWhere(f)
+		where, args, err := c.browseWhere(ctx, f)
 		if err != nil {
 			t.Fatal(err)
 		}

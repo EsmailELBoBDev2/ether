@@ -206,7 +206,7 @@ func scanAirKeys(rows interface {
 func (c *Catalog) LatestGroupedBrowse(ctx context.Context, f core.Filter, limit int) ([]core.Title, error) {
 	now := c.now().Unix()
 	f.KnownAddedDate = false // An aired episode is the date source for this feed.
-	conditions, rootArgs, err := c.browseConditions(f, true, browseAllTiers, c.config(), now, false, f.IncludeKeys != nil, nil)
+	conditions, rootArgs, err := c.browseConditions(ctx, f, true, browseAllTiers, c.config(), now, false, f.IncludeKeys != nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -215,7 +215,7 @@ func (c *Catalog) LatestGroupedBrowse(ctx context.Context, f core.Filter, limit 
 		conditions = append(conditions, gate)
 		rootArgs = append(rootArgs, gateArgs...)
 	}
-	rules, ruleArgs := c.browseViewerRules(f)
+	rules, ruleArgs := c.browseViewerRules(ctx, f)
 	conditions = append(conditions, rules...)
 	rootArgs = append(rootArgs, ruleArgs...)
 	leaf := "x.type='episode' AND x.adult=0 AND x.release_known=1 AND x.released_ts<=?"

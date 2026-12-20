@@ -30,12 +30,12 @@ func (c *Catalog) trackBrowseGate(ctx context.Context, f core.Filter, now int64)
 	withoutEvidence := f
 	withoutEvidence.GatePolicy = withoutGateEvidence
 	cfg := c.config()
-	actual, args, err := c.browseWhereTier(f, false, browseAllTiers, cfg, now)
+	actual, args, err := c.browseWhereTier(ctx, f, false, browseAllTiers, cfg, now)
 	if err != nil {
 		expiry.RequireAvailabilityFallback()
 		return
 	}
-	absent, absentArgs, err := c.browseWhereTier(withoutEvidence, false, browseAllTiers, cfg, now)
+	absent, absentArgs, err := c.browseWhereTier(ctx, withoutEvidence, false, browseAllTiers, cfg, now)
 	if err != nil {
 		expiry.RequireAvailabilityFallback()
 		return

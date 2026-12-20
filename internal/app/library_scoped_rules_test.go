@@ -147,7 +147,7 @@ func checkLibraryScopedHideRules(t *testing.T, membership bool) {
 		}
 		for _, op := range []string{"is", "isNot"} {
 			showRules[1].Rules[0] = core.CollectionRule{Field: core.RuleFieldLibrary, Op: op, Value: value}
-			policy, err := a.catalog.CompileLibraryRules(showRules, "show")
+			policy, err := a.catalog.CompileLibraryRules(context.Background(), showRules, "show")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -172,7 +172,7 @@ func checkLibraryScopedHideRules(t *testing.T, membership bool) {
 					tv := core.Filter{Type: core.TypeShow}
 					canonical := home == "canonical"
 					if canonical {
-						if err := a.catalog.SetLibraryPolicies(catalog.LibraryPolicies{ShowRules: rules}); err != nil {
+						if err := a.catalog.SetLibraryPolicies(context.Background(), catalog.LibraryPolicies{ShowRules: rules}); err != nil {
 							t.Fatal(err)
 						}
 					} else {
@@ -210,7 +210,7 @@ func checkLibraryScopedHideRules(t *testing.T, membership bool) {
 					if err != nil || slices.ContainsFunc(hits, func(title core.Title) bool { return title.Key == narutoKey }) != searchable {
 						t.Errorf("global search: %+v, %v", hits, err)
 					}
-					if err := a.catalog.SetLibraryPolicies(catalog.LibraryPolicies{}); err != nil {
+					if err := a.catalog.SetLibraryPolicies(context.Background(), catalog.LibraryPolicies{}); err != nil {
 						t.Fatal(err)
 					}
 				})
@@ -533,7 +533,7 @@ func checkLibraryScopedHideRules(t *testing.T, membership bool) {
 		return
 	}
 	showRules[1].Scope = core.VisibilityEverywhere
-	if err := a.catalog.SetLibraryPolicies(catalog.LibraryPolicies{ShowRules: showRules}); err != nil {
+	if err := a.catalog.SetLibraryPolicies(context.Background(), catalog.LibraryPolicies{ShowRules: showRules}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := exp.Item(ctx, frontend.ItemRequest{Viewer: owner, Key: narutoKey}); err != nil {
@@ -632,7 +632,7 @@ func checkLibraryScopedHideRules(t *testing.T, membership bool) {
 			{Field: "genre", Op: "in", Value: json.RawMessage(`["Drama"]`)},
 		},
 	}}
-	if err := a.catalog.SetLibraryPolicies(catalog.LibraryPolicies{ShowRules: mixedOrRules}); err != nil {
+	if err := a.catalog.SetLibraryPolicies(context.Background(), catalog.LibraryPolicies{ShowRules: mixedOrRules}); err != nil {
 		t.Fatal(err)
 	}
 	arrFilter := core.Filter{Type: core.TypeShow, CatalogueSources: []string{"arr:test-sonarr"}}
@@ -669,7 +669,7 @@ func checkLibraryScopedHideRules(t *testing.T, membership bool) {
 	}
 
 	// Viewer AllowedLibraries, hidden Arr libraries, and cancelled context are enforced.
-	if err := a.catalog.SetLibraryPolicies(catalog.LibraryPolicies{ShowRules: showRules}); err != nil {
+	if err := a.catalog.SetLibraryPolicies(context.Background(), catalog.LibraryPolicies{ShowRules: showRules}); err != nil {
 		t.Fatal(err)
 	}
 	limitedUser := &core.User{ID: 99, Username: "restricted", AllowedLibraries: []core.LibraryID{core.LibraryShows}}

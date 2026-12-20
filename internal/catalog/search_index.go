@@ -311,7 +311,7 @@ func (c *Catalog) MatchLibraryPeople(ctx context.Context, f core.Filter, terms [
 	if err := c.ensureCatalogueSources(ctx, f); err != nil {
 		return nil, err
 	}
-	where, args, err := c.browseWhere(c.viewerPaging(ctx, f))
+	where, args, err := c.browseWhere(ctx, c.viewerPaging(ctx, f))
 	if err != nil {
 		return nil, err
 	}

@@ -53,7 +53,7 @@ func (l localPersonalAdapter) BrowseMixedTitleRank(ctx context.Context, viewer *
 	if err != nil {
 		return core.Page{}, true, err
 	}
-	if !active.IsOwner || active.MaxContentRating != "" || !l.app.catalog.AllowsLocalTitleRanks(q.Filter, active.ID) {
+	if !active.IsOwner || active.MaxContentRating != "" || !l.app.catalog.AllowsLocalTitleRanks(ctx, q.Filter, active.ID) {
 		return core.Page{}, false, nil
 	}
 	if l.app.safety != nil {

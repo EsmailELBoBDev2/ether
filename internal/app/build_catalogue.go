@@ -38,7 +38,7 @@ func (a *App) refreshLibraryPolicies(ctx context.Context) error {
 	if a == nil || a.catalog == nil {
 		return nil
 	}
-	if err := a.catalog.SetLibraryPolicies(a.loadLibraryPolicies(ctx)); err != nil {
+	if err := a.catalog.SetLibraryPolicies(ctx, a.loadLibraryPolicies(ctx)); err != nil {
 		return err
 	}
 	if a.db != nil {

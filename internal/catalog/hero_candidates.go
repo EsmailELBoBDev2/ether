@@ -24,7 +24,7 @@ func (c *Catalog) HeroCandidates(ctx context.Context, filter core.Filter, limit 
 	}
 	limit = min(limit, 6)
 	filter = c.viewerPaging(ctx, filter)
-	where, args, err := c.browseWhere(filter)
+	where, args, err := c.browseWhere(ctx, filter)
 	if err != nil {
 		return nil, err
 	}

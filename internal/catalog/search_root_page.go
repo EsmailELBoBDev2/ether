@@ -50,7 +50,7 @@ func (c *Catalog) searchRootAdmission(ctx context.Context, filters []core.Filter
 		f.SearchRestricted = core.CatalogViewerRestricted(ctx)
 		switch f.Type {
 		case core.TypeEpisode, core.TypeSeason:
-			condition, values, err := c.searchChildAdmission(f, rankedKey)
+			condition, values, err := c.searchChildAdmission(ctx, f, rankedKey)
 			if err != nil {
 				return err
 			}
@@ -66,7 +66,7 @@ func (c *Catalog) searchRootAdmission(ctx context.Context, filters []core.Filter
 			f.Credits = nil
 			f.Person = 0
 		}
-		where, values, err := c.browseWhereForCandidates(f, false, browseAllTiers, cfg, now, false, true)
+		where, values, err := c.browseWhereForCandidates(ctx, f, false, browseAllTiers, cfg, now, false, true)
 		if err != nil {
 			return err
 		}
@@ -160,7 +160,7 @@ func (c *Catalog) searchRootAdmission(ctx context.Context, filters []core.Filter
 // source membership and child watch-state compiler as episode/season browse,
 // compiled as correlated point probes (LIMIT 1 OFFSET 0) against the child key
 // and its parent show_key.
-func (c *Catalog) searchChildAdmission(f core.Filter, rankedKey string) (string, []any, error) {
+func (c *Catalog) searchChildAdmission(ctx context.Context, f core.Filter, rankedKey string) (string, []any, error) {
 	if f.ChildVisibility == nil {
 		policy := f
 		f.ChildVisibility = &policy
@@ -170,10 +170,10 @@ func (c *Catalog) searchChildAdmission(f core.Filter, rankedKey string) (string,
 	var args []any
 	var err error
 	if f.Type == core.TypeEpisode {
-		where, args, err = c.storedEpisodesProbeWhere(f)
+		where, args, err = c.storedEpisodesProbeWhere(ctx, f)
 	} else {
 		alias = "s"
-		where, args, err = c.storedSeasonsWhere(f, true)
+		where, args, err = c.storedSeasonsWhere(ctx, f, true)
 	}
 	if err != nil {
 		return "", nil, err
@@ -545,7 +545,7 @@ func (c *Catalog) storedSearchScored(ctx context.Context, order core.SearchPageO
 	if store.DialectOf(c.db) == store.Postgres {
 		minimum = "LEAST"
 	}
-	sortNumber, sortSecondary, sortTitle, sortTitleSecondary, sortArgs, err := c.searchOrderProjection(order, now)
+	sortNumber, sortSecondary, sortTitle, sortTitleSecondary, sortArgs, err := c.searchOrderProjection(ctx, order, now)
 	if err != nil {
 		return "", nil, err
 	}

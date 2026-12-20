@@ -154,7 +154,7 @@ func TestLibraryScopedTallyTotalsAndFacets(t *testing.T) {
 	}
 
 	// Verify tallyTotal directly succeeds (indexed tally path, not full scan).
-	where, args, err := c.browseWhere(scopedFilter)
+	where, args, err := c.browseWhere(ctx, scopedFilter)
 	if err != nil {
 		t.Fatal(err)
 	}

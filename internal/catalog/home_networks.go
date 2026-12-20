@@ -161,12 +161,12 @@ func (c *Catalog) networkPlan(ctx context.Context, filter core.Filter, now int64
 	rest.HiddenMovieSeq, rest.HiddenEpisodeSeq = 0, 0
 	rest.DigitalDiscovery, rest.DigitalDateEvidence, rest.HomeReleaseOffsetDays = false, false, 0
 	clearGateFields(&rest)
-	policy := c.libraryViewerPolicy(f, f.CatalogViewerID, false)
+	policy := c.libraryViewerPolicy(ctx, f, f.CatalogViewerID, false)
 	passive := policy == nil || policy.Passive()
 	gate, _ := c.showGateSQL("t", f, now)
 	pinned := false
 	if c.playbackPins.Load() != nil {
-		pins := c.pinSnapshot()
+		pins := c.pinSnapshot(ctx)
 		pinned = len(pins.shows)+len(pins.keys) > 0
 	}
 	arr := arrLibrarySource(f)
@@ -176,7 +176,7 @@ func (c *Catalog) networkPlan(ctx context.Context, filter core.Filter, now int64
 		return p, nil
 	}
 	var err error
-	p.where, p.params, err = c.browseWhereForCandidates(f, false, browseAllTiers, c.config(), now, false, true)
+	p.where, p.params, err = c.browseWhereForCandidates(ctx, f, false, browseAllTiers, c.config(), now, false, true)
 	if err != nil {
 		return p, err
 	}
@@ -185,7 +185,7 @@ func (c *Catalog) networkPlan(ctx context.Context, filter core.Filter, now int64
 		p.params = append(p.params, args...)
 	}
 	p.indexedBy = c.indexedBy
-	p.seeks, err = c.networkSeeks(f, p.dialect)
+	p.seeks, err = c.networkSeeks(ctx, f, p.dialect)
 	if p.cacheableKeyword() {
 		p.cachePolicy = networkPresencePolicy{
 			Viewer: f.CatalogViewerID, Revision: f.CatalogRuleRevision,
@@ -290,7 +290,7 @@ func (p networkReadPlan) policyMembers(alias, name string) (string, string, []an
 	return "(" + strings.Join(queries, " UNION ALL ") + ") m", "1=1", args
 }
 
-func (c *Catalog) networkSeeks(f core.Filter, dialect store.Dialect) ([]libraryfilter.NetworkFacetSeek, error) {
+func (c *Catalog) networkSeeks(ctx context.Context, f core.Filter, dialect store.Dialect) ([]libraryfilter.NetworkFacetSeek, error) {
 	var seeks []libraryfilter.NetworkFacetSeek
 	for _, group := range []struct {
 		rules    []core.LibraryExclusion
@@ -299,11 +299,11 @@ func (c *Catalog) networkSeeks(f core.Filter, dialect store.Dialect) ([]libraryf
 		if group.fallback != "hide" {
 			continue
 		}
-		policy, err := c.compileLibraryRulesModeForViewer(group.rules, group.fallback, false, f.CatalogViewerID)
+		policy, err := c.compileLibraryRulesModeForViewer(ctx, group.rules, group.fallback, false, f.CatalogViewerID)
 		if err != nil {
 			return nil, err
 		}
-		covered := c.libraryBrowsePolicy(f, policy).ForDialect(dialect).NetworkFacetSeeks()
+		covered := c.libraryBrowsePolicy(ctx, f, policy).ForDialect(dialect).NetworkFacetSeeks()
 		switch {
 		case covered == nil || len(covered) > 64:
 			continue

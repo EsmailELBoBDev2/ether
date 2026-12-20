@@ -531,7 +531,7 @@ func (c *Catalog) tallyTotal(ctx context.Context, f core.Filter, where string, a
 		// watch rows, never a walk of the library.
 		all := f
 		all.Group = nil
-		allWhere, allArgs, err := c.browseWhere(all)
+		allWhere, allArgs, err := c.browseWhere(ctx, all)
 		if err != nil {
 			return 0, false, err
 		}
@@ -551,13 +551,13 @@ func (c *Catalog) tallyTotal(ctx context.Context, f core.Filter, where string, a
 		base.ExtraRules = nil
 		base.ExtraFallback = ""
 		if _, ok := c.tallyShape(base); ok {
-			extra, err := c.compileLibraryRulesModeForViewer(f.ExtraRules, f.ExtraFallback, false, f.CatalogViewerID)
+			extra, err := c.compileLibraryRulesModeForViewer(ctx, f.ExtraRules, f.ExtraFallback, false, f.CatalogViewerID)
 			if err != nil {
 				return 0, false, err
 			}
 			extra = extra.ForDialect(store.DialectOf(c.db))
 			if keySQL, keyArgs, ok := extra.SQLHiddenKeys(f.Type); ok {
-				baseWhere, baseArgs, err := c.browseWhere(base)
+				baseWhere, baseArgs, err := c.browseWhere(ctx, base)
 				if err != nil {
 					return 0, false, err
 				}

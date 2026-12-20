@@ -132,7 +132,7 @@ func rebuildEpisodeLibraryCount(ctx context.Context, tx *sql.Tx) error {
 // episodeLibraryKnown uses the published total for the plain parent filter.
 // Series that could disagree with the tally are read by release date,
 // stored first airing, explicit keys or the viewer's hidden-set index.
-func (c *Catalog) episodeLibraryKnown(show core.Filter, where string, args []any) (string, []any, bool) {
+func (c *Catalog) episodeLibraryKnown(ctx context.Context, show core.Filter, where string, args []any) (string, []any, bool) {
 	shapeFilter := show
 	shapeFilter.GateShowAired = false
 	shapeFilter.StepAsideProtocol, shapeFilter.StepAsideRevision = "", 0
@@ -158,7 +158,7 @@ func (c *Catalog) episodeLibraryKnown(show core.Filter, where string, args []any
 		}
 	}
 	if c.playbackPins.Load() != nil {
-		pins := c.pinSnapshot()
+		pins := c.pinSnapshot(ctx)
 		if len(pins.keys) > 0 {
 			unsettled += " UNION ALL SELECT key FROM catalog_titles WHERE key IN (" + joinInts(pins.keys) + ")"
 		}

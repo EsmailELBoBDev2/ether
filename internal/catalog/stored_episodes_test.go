@@ -324,12 +324,12 @@ func TestCollectionBrowseSortAddedAndScopedEpisodes(t *testing.T) {
 	// Query plans for collection shows and episodes must drive from
 	// collections_members rather than scanning the full catalogue.
 	showFrom, showFilter, showFromArgs := c.collectionBrowseScope(core.Filter{Type: core.TypeShow, KnownAddedDate: true, CollectionMembers: 7})
-	showWhere, showArgs, err := c.browseWhere(showFilter)
+	showWhere, showArgs, err := c.browseWhere(ctx, showFilter)
 	if err != nil {
 		t.Fatal(err)
 	}
 	epFrom, epFilter, epFromArgs := c.storedEpisodePageScope(core.Filter{Type: core.TypeEpisode, KnownAddedDate: true, CollectionMembers: 7})
-	epWhere, epArgs, err := c.storedEpisodesWhere(epFilter)
+	epWhere, epArgs, err := c.storedEpisodesWhere(ctx, epFilter)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -464,12 +464,12 @@ func TestBrowseStoredChildrenRespectLibraryScoping(t *testing.T) {
 			var args []any
 			var err error
 			if tt.kind == core.TypeEpisode {
-				where, args, err = c.storedEpisodesProbeWhere(q.Filter)
+				where, args, err = c.storedEpisodesProbeWhere(ctx, q.Filter)
 				alias = "e"
 				query = `SELECT ` + prefixedCols(alias) + ` FROM catalog_titles e WHERE e.key>? AND e.key<? AND ` + where + ` ORDER BY e.key LIMIT ?`
 				args = append([]any{episodeKeyStart, c.storedEpisodeKeyEnd()}, args...)
 			} else {
-				where, args, err = c.storedSeasonsWhere(q.Filter, false)
+				where, args, err = c.storedSeasonsWhere(ctx, q.Filter, false)
 				alias = "s"
 				query = `SELECT ` + prefixedCols(alias) + ` FROM ` + c.storedSeasonParentJoin(q.Filter) + ` WHERE s.key>? AND s.key<? AND ` + where + ` ORDER BY s.key ASC LIMIT ?`
 				args = append([]any{seasonKeyStart, seasonKeyEnd}, args...)

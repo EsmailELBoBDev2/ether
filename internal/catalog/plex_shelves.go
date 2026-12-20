@@ -66,10 +66,10 @@ func (c *Catalog) RecentPage(ctx context.Context, q core.BrowseQuery, kinds []co
 		var where string
 		var a []any
 		if kind == core.TypeEpisode {
-			where, a, err = c.storedEpisodesProbeWhere(f)
+			where, a, err = c.storedEpisodesProbeWhere(ctx, f)
 			branches = append(branches, `SELECT key,stamp FROM (SELECT e.key AS key,e.released_ts AS stamp FROM catalog_titles e`+c.arrIndexHint(f)+` WHERE `+where+` ORDER BY e.released_ts DESC,e.key ASC LIMIT ?) recent_ep`)
 		} else {
-			where, a, err = c.browseWhere(f)
+			where, a, err = c.browseWhere(ctx, f)
 			branches = append(branches, `SELECT key,stamp FROM (SELECT t.key AS key,t.released_ts AS stamp FROM catalog_titles t`+c.arrIndexHint(f)+` WHERE `+where+` ORDER BY t.released_ts DESC,t.key ASC LIMIT ?) recent_title`)
 		}
 		if err != nil {
@@ -116,7 +116,7 @@ func (c *Catalog) OnDeckPageSince(ctx context.Context, uid int64, offset, limit 
 	}
 	movie.Type = core.TypeMovie
 	movie = c.viewerPaging(ctx, movie)
-	mw, ma, err := c.browseWhere(movie)
+	mw, ma, err := c.browseWhere(ctx, movie)
 	if err != nil {
 		return core.WatchPage{}, err
 	}
@@ -127,7 +127,7 @@ func (c *Catalog) OnDeckPageSince(ctx context.Context, uid int64, offset, limit 
 	}
 	episode.Type = core.TypeEpisode
 	episode = c.viewerPaging(ctx, episode)
-	ew, ea, err := c.storedEpisodesWhere(episode)
+	ew, ea, err := c.storedEpisodesWhere(ctx, episode)
 	if err != nil {
 		return core.WatchPage{}, err
 	}

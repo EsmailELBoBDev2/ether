@@ -82,7 +82,7 @@ func (a *App) buildDiscovery() {
 			if err != nil {
 				return "", nil, err
 			}
-			return a.catalog.HomeMembershipWhere(libraryScopeFilter(lib, core.Filter{}))
+			return a.catalog.HomeMembershipWhere(ctx, libraryScopeFilter(lib, core.Filter{}))
 		},
 		HomeScopes: func(ctx context.Context, viewer *core.User, row core.Row) []watchlist.RowScope {
 			if a.personalize == nil {

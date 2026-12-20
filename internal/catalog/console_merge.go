@@ -40,7 +40,7 @@ func (c *Catalog) consoleMergedKeys(ctx context.Context, where string, args []an
 		for _, s := range specs {
 			columns = append(columns, browseSortColumn("t", typ, s.Sort))
 		}
-		typedWhere, typedArgs, err := c.browseWhere(typed)
+		typedWhere, typedArgs, err := c.browseWhere(ctx, typed)
 		if err != nil {
 			return nil, err
 		}

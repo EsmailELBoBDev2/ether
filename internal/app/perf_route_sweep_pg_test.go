@@ -153,6 +153,9 @@ func TestBuildRouteSweepPostgresFixtures(t *testing.T) {
 				t.Fatalf("analyzing built PostgreSQL fixture: %v", err)
 			}
 			t.Logf("%s: analyzed PostgreSQL in %s", name, time.Since(start).Round(time.Millisecond))
+			if err := checkRouteSweepDetailFixture(ctx, db); err != nil {
+				t.Fatal(err)
+			}
 		})
 	}
 }

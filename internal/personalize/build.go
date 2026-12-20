@@ -1307,6 +1307,7 @@ func (e *Engine) clearOwnerRows() {
 	}
 	e.layoutVer++
 	e.ownerVer++
+	e.ownerServed = false
 	e.mu.Unlock()
 	e.memoMu.Lock()
 	e.memo = map[memoKey]*memoEntry{}
@@ -1339,6 +1340,7 @@ func (e *Engine) clearViewerOwnerRows(viewerID int64) {
 	}
 	e.layoutVer++
 	e.ownerVer++
+	e.ownerServed = false
 }
 
 func (e *Engine) ownerViewerScope(user *core.User, pl *pagePlan) (prefix, viewerScope string) {
@@ -1404,6 +1406,7 @@ func (s ownerSources) key(id string) string {
 // any page, then rows the same page published for an earlier placed set,
 // while this placed set is loading.
 func (e *Engine) standInOwnerRowsLocked(prefix, day, prevDay, viewerScope string, placed []string, sources ownerSources) ([]core.CollectionRow, time.Time) {
+	e.ownerServed = true
 	byID := make(map[string]core.CollectionRow, len(placed))
 	atByID := make(map[string]time.Time, len(placed))
 	missing := make(map[string]bool, len(placed))
@@ -1780,7 +1783,19 @@ func (e *Engine) fetchOwnerRows(key string, sources ownerSources, user *core.Use
 		}
 	}
 	e.trimOwnerRowsLocked(key, sources, placed)
-	e.ownerVer++
+	e.ownerChangedLocked()
+}
+
+// ownerChangedLocked moves the owner-row version after new rows land in
+// memory, so screens and memo entries built from the old rows are rebuilt.
+// Rows no page has read since the version last moved cannot be in any of
+// them: a cold start loading the durable publication would otherwise
+// invalidate the very Home visit that loaded it. Caller holds e.mu.
+func (e *Engine) ownerChangedLocked() {
+	if e.ownerServed {
+		e.ownerVer++
+		e.ownerServed = false
+	}
 }
 
 func (e *Engine) publishOwnerRowLocked(key string, sources ownerSources, day string, attempt uint64, ent *ownerEntry, res fetchedOwnerRow) {

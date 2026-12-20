@@ -271,7 +271,7 @@ func (e *Engine) installPublishedOwner(ent *ownerEntry, output outputOwnerRows, 
 			install(sources.key(id), ownerGoodEntry{gone: true, lastAttempt: stamp.At, day: output.Day, nextRetry: ent.nextRetry})
 		}
 	}
-	e.ownerVer++
+	e.ownerChangedLocked()
 }
 
 func (e *Engine) refreshOwnerPublication(key, durableKey string, sources ownerSources, user *core.User, hc core.HubContext, ent *ownerEntry, placed []string) {

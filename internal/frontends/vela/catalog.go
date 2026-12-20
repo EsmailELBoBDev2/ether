@@ -1093,7 +1093,9 @@ func (i *instance) prepareRowCards(r *http.Request, v *frontend.Viewer, token st
 	var pageTitles, wideTitles []frontend.Title
 	var collections, withLogo []frontend.Collection
 	var playlists []frontend.Playlist
+	var channels []string
 	seenTitles := map[frontend.RatingKey]bool{}
+	seenChannels := map[string]bool{}
 	for _, row := range rows {
 		if row.Layout.Present.Surface != nil {
 			continue
@@ -1121,6 +1123,9 @@ func (i *instance) prepareRowCards(r *http.Request, v *frontend.Viewer, token st
 				cols = append(cols, *entry.Collection)
 			case entry.Kind == frontend.RowEntryPlaylist && entry.Playlist != nil:
 				playlists = append(playlists, *entry.Playlist)
+			case entry.LiveChannel != nil && !seenChannels[entry.LiveChannel.ID]:
+				seenChannels[entry.LiveChannel.ID] = true
+				channels = append(channels, entry.LiveChannel.ID)
 			}
 		}
 		if slices.ContainsFunc(cols, collectionNeedsLogo) {
@@ -1138,6 +1143,18 @@ func (i *instance) prepareRowCards(r *http.Request, v *frontend.Viewer, token st
 		cards[title.Key] = converted[n]
 	}
 	r = r.WithContext(context.WithValue(r.Context(), homeTitlesKey{}, cards))
+	if batch, ok := i.host.ImageGrants.(frontend.ChannelArtworkGrantBatch); ok && len(channels) > 0 {
+		// Authorize every channel card of the page at once. Each logo or
+		// programme image grant then reads the prepared channel instead of
+		// loading the channel, its policy and its programme on its own.
+		// A channel card without artwork still shows, as before, so a failed
+		// batch only leaves each grant to its own check.
+		if prepared, err := batch.PrepareChannelArtwork(r.Context(), token, channels); err == nil {
+			r = r.WithContext(prepared)
+		} else if ctxErr := r.Context().Err(); ctxErr != nil {
+			return r, ctxErr
+		}
+	}
 	var art rowCards
 	if _, canBatch := i.host.ImageGrants.(frontend.ImagePageSigner); canBatch {
 		art.wide, err = i.titleArtworkBatch(withWideCardArtwork(r, true), v, token, wideTitles)

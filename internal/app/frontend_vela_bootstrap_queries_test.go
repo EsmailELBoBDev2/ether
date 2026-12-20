@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,6 +113,7 @@ func testVelaBootstrapBoundedQueries(t *testing.T, guideWarming bool) {
 		base     int
 	}{{160, false, 0}, {1600, false, 160}, {160, true, 0}, {1600, true, 160}}
 	measured := map[string]int64{}
+	measuredStatements := map[string]map[string]int64{}
 	seeded := 0
 	for _, size := range sizes {
 		count := size.count
@@ -248,10 +251,30 @@ func testVelaBootstrapBoundedQueries(t *testing.T, guideWarming bool) {
 					t.Fatalf("unbounded bootstrap at %d titles: queries=%d", count, queries)
 				}
 				key := shape + "/" + headers.name
+				statements := map[string]int64{}
+				for _, st := range stats.Statements() {
+					statements[st.SQL] += st.Count
+				}
 				if size.base == 0 {
 					measured[key] = queries
+					measuredStatements[key] = statements
 				} else if base, ok := measured[key]; ok && queries > base {
-					t.Fatalf("bootstrap statements grow with the catalogue: %d at %d titles, %d at %d", base, size.base, queries, count)
+					// Name the statements whose count moved, so a failure
+					// that does not reproduce locally still says which read
+					// it was.
+					var moved []string
+					for query, n := range statements {
+						if was := measuredStatements[key][query]; was != n {
+							moved = append(moved, fmt.Sprintf("%d -> %d: %.300s", was, n, query))
+						}
+					}
+					for query, was := range measuredStatements[key] {
+						if _, ok := statements[query]; !ok {
+							moved = append(moved, fmt.Sprintf("%d -> 0: %.300s", was, query))
+						}
+					}
+					slices.Sort(moved)
+					t.Fatalf("bootstrap statements grow with the catalogue: %d at %d titles, %d at %d; moved:\n%s", base, size.base, queries, count, strings.Join(moved, "\n"))
 				}
 			})
 		}

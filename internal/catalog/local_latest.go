@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"database/sql"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -39,22 +40,59 @@ func (c *Catalog) localLatestSource(ctx context.Context, q core.BrowseQuery) str
 // titles only), so the walk starts there instead of reading through the
 // library's upcoming titles first.
 func (c *Catalog) browseLocalLatestPage(ctx context.Context, source string, typ core.MediaType, notAfter int64, where string, args []any, offset, limit int) ([]core.Title, error) {
-	from := "libraries_catalogue_members m" + c.indexedBy("local_catalogue_latest") + " CROSS JOIN catalog_titles t ON t.key=m.key"
-	if store.DialectOf(c.db) == store.Postgres {
-		from = `libraries_catalogue_members m CROSS JOIN LATERAL
-			(SELECT * FROM catalog_titles WHERE key=m.key OFFSET 0) t`
-	}
 	pageArgs := []any{source, string(typ)}
 	bound := " AND m.title_added_ts IS NOT NULL"
 	if notAfter != 0 {
 		bound = " AND m.title_added_ts<=?"
 		pageArgs = append(pageArgs, notAfter)
 	}
-	page := `SELECT m.key AS page_key, m.title_added_ts AS page_added FROM ` + from + `
+	pageArgs = append(append(pageArgs, args...), limit, offset)
+	filter := `
 		WHERE m.source_id=? AND m.source_id LIKE 'local:%' AND m.title_type=?` + bound + ` AND (` + where + `)
 		ORDER BY m.title_added_ts DESC, m.key ASC LIMIT ? OFFSET ?`
-	query := `SELECT ` + prefixedCols("result") + ` FROM (` + page + `) p
+	if store.DialectOf(c.db) != store.Postgres {
+		from := "libraries_catalogue_members m" + c.indexedBy("local_catalogue_latest") + " CROSS JOIN catalog_titles t ON t.key=m.key"
+		page := `SELECT m.key AS page_key, m.title_added_ts AS page_added FROM ` + from + filter
+		query := `SELECT ` + prefixedCols("result") + ` FROM (` + page + `) p
 		JOIN catalog_titles result ON result.key=p.page_key ORDER BY p.page_added DESC, p.page_key ASC`
-	pageArgs = append(append(pageArgs, args...), limit, offset)
-	return c.queryPagedTitles(ctx, query, pageArgs...)
+		return c.queryPagedTitles(ctx, query, pageArgs...)
+	}
+	// PostgreSQL may still sort the whole library when its statistics make
+	// the predicates look selective: an unwatched page's anti-join against
+	// the viewer's history is estimated to leave a row or two, so a sort
+	// looks cheaper than the ordered walk, and the page then reads every
+	// member. Disallow the sort for this one read, as releaseKeys does, so
+	// the walk follows the index and stops at LIMIT; then read the page's
+	// titles by key.
+	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "SET LOCAL enable_sort = off"); err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT m.key FROM libraries_catalogue_members m CROSS JOIN LATERAL
+		(SELECT * FROM catalog_titles WHERE key=m.key OFFSET 0) t`+filter, pageArgs...)
+	if err != nil {
+		return nil, err
+	}
+	var keys []core.RatingKey
+	for rows.Next() {
+		var key core.RatingKey
+		if err := rows.Scan(&key); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Rollback(); err != nil {
+		return nil, err
+	}
+	return c.titlesInKeyOrder(ctx, keys)
 }

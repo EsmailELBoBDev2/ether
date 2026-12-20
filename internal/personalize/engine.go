@@ -299,6 +299,9 @@ type Engine struct {
 	rowKinds      *RowKindRegistry
 	layoutVer     uint64
 	ownerVer      uint64
+	// ownerServed records that a page read owner rows since ownerVer last
+	// moved (see ownerChangedLocked).
+	ownerServed   bool
 	ownerAttempt  uint64
 	ownerProgress uint64
 	owner         map[string]*ownerEntry

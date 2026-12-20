@@ -232,8 +232,9 @@ func TestBrowseUnwatchedShowsUseEpisodeLeaves(t *testing.T) {
 		t.Fatalf("expected show with newly aired episode to return to Unwatched: total=%d items=%v", afterAir.Total, keySet(afterAir.Items))
 	}
 
-	// Verify SQLite query plan materializes the watched-shows subquery once
-	// instead of correlating an episode walk per show.
+	// The page walks its own order and probes each show it reaches: the
+	// show's own episode range and watch row first, so it never gathers or
+	// sorts the viewer's whole history, and never scans the library.
 	if store.DialectOf(c.db) == store.SQLite {
 		where, args, err := c.browseWhere(ctx, core.Filter{
 			Type:  core.TypeShow,
@@ -258,11 +259,11 @@ func TestBrowseUnwatchedShowsUseEpisodeLeaves(t *testing.T) {
 			plan.WriteByte('\n')
 		}
 		planStr := plan.String()
-		if !strings.Contains(planStr, "LIST SUBQUERY") {
-			t.Fatalf("expected watched shows to materialize as a one-shot LIST SUBQUERY, got:\n%s", planStr)
+		if strings.Contains(planStr, "TEMP B-TREE") {
+			t.Fatalf("unwatched shows page sorts or deduplicates watch history:\n%s", planStr)
 		}
-		if strings.Contains(planStr, "CORRELATED LIST SUBQUERY") {
-			t.Fatalf("watched shows must not correlate per outer show row, got:\n%s", planStr)
+		if !strings.Contains(planStr, "SEARCH w USING INDEX state_watch_completed_key (user_id=? AND rating_key>? AND rating_key<?)") {
+			t.Fatalf("unwatched shows page must probe each show's own episode range:\n%s", planStr)
 		}
 		if strings.Contains(planStr, "SCAN catalog_titles") || strings.Contains(planStr, "SCAN e") {
 			t.Fatalf("unexpected full table scan in unwatched shows plan:\n%s", planStr)

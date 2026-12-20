@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -172,7 +173,10 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	// An export page holds partial titles (ListRows) and is read once per
 	// export: it neither serves from nor fills the page cache.
 	listRows := q.ListRows != nil && q.Sort == core.SortKey
-	pageCacheable := cacheable && !liveLabels && !listRows && len(q.SortTerms) == 0
+	// A page read while series counts are deferred (DeferSearchShowCounts)
+	// lacks them until the caller completes the page; it never fills the cache.
+	deferredCounts := ctx.Value(searchShowCountsKey{}) != nil
+	pageCacheable := cacheable && !liveLabels && !listRows && len(q.SortTerms) == 0 && !deferredCounts
 	// A ranking window (core.WithRankingCandidates) reads its titles
 	// partial and caches that page apart, under rkey; a full page serves it.
 	var rank *rankProjection
@@ -950,23 +954,57 @@ func flagInt(b bool) int {
 // (viewer, date windows, rule preview, availability keys) left zero so
 // membership is a property of the saved filter alone, not of who is asking.
 func (c *Catalog) TitleInFilter(ctx context.Context, f core.Filter, key core.RatingKey) (bool, error) {
-	load := func() (bool, error) {
-		members, err := c.TitlesInFilter(ctx, f, []core.RatingKey{key})
-		return members[key], err
-	}
-	if !reqmemo.PageSnapshot(ctx) {
-		return load()
-	}
-	return reqmemo.Snapshot(ctx, fmt.Sprintf("catalog:membership:%p:%d:%s", c, key, core.BrowseFilterKey(membershipFilter(f))), load)
+	members, err := c.TitlesInFilter(ctx, f, []core.RatingKey{key})
+	return members[key], err
+}
+
+type pageTitleMembership struct {
+	mu      sync.Mutex
+	checked map[core.RatingKey]bool
 }
 
 // TitlesInFilter checks a batch of candidate keys in one indexed query.
-// The result holds exactly the keys that are members.
+// A page's batch and its later point checks share positive and negative
+// results for the same catalog snapshot and membership filter.
 func (c *Catalog) TitlesInFilter(ctx context.Context, f core.Filter, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
 	out := make(map[core.RatingKey]bool, len(keys))
-	if len(keys) > 0 {
+	if len(keys) == 0 {
+		return out, nil
+	}
+	f = membershipFilter(f)
+	if !reqmemo.PageSnapshot(ctx) {
 		if err := c.readTitleMembership(ctx, f, keys, out); err != nil {
 			return nil, err
+		}
+		return out, nil
+	}
+	id := fmt.Sprintf("catalog:membership:%p:%p:%d:%s", c, c.sqliteCatalogueReader(ctx), c.WriteGeneration(), core.BrowseFilterKey(f))
+	memo, err := reqmemo.Do(ctx, id, func() (*pageTitleMembership, error) {
+		return &pageTitleMembership{checked: make(map[core.RatingKey]bool)}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	memo.mu.Lock()
+	defer memo.mu.Unlock()
+	var missing []core.RatingKey
+	seen := make(map[core.RatingKey]bool, len(keys))
+	for _, key := range keys {
+		if member, checked := memo.checked[key]; checked {
+			if member {
+				out[key] = true
+			}
+		} else if !seen[key] {
+			missing = append(missing, key)
+			seen[key] = true
+		}
+	}
+	if len(missing) != 0 {
+		if err := c.readTitleMembership(ctx, f, missing, out); err != nil {
+			return nil, err
+		}
+		for _, key := range missing {
+			memo.checked[key] = out[key]
 		}
 	}
 	return out, nil
@@ -1013,7 +1051,6 @@ func membershipFilter(f core.Filter) core.Filter {
 }
 
 func (c *Catalog) readTitleMembership(ctx context.Context, f core.Filter, keys []core.RatingKey, out map[core.RatingKey]bool) error {
-	f = membershipFilter(f)
 	where, args, err := c.browseWhereForCandidates(ctx, f, true, browseAllTiers, c.config(), c.now().Unix(), false, true)
 	if err != nil {
 		return err

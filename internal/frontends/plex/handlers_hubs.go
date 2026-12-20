@@ -910,7 +910,9 @@ func (s *Server) preloadHubRows(ctx context.Context, pr *Request, hubs []fronten
 	if !reqmemo.Active(ctx) {
 		ctx = reqmemo.With(ctx)
 	}
-	if pre, ok := s.catalog().(frontend.StoredTitlePreloader); ok && len(hubs) > 1 {
+	// Read every shelf's stored titles in one batch, however many shelves
+	// the page has, so a single-shelf page costs what a multi-shelf one does.
+	if pre, ok := s.catalog().(frontend.StoredTitlePreloader); ok {
 		var keys []frontend.RatingKey
 		for _, h := range hubs {
 			for _, t := range h.Items {
@@ -919,7 +921,7 @@ func (s *Server) preloadHubRows(ctx context.Context, pr *Request, hubs []fronten
 				}
 			}
 		}
-		if len(keys) > 1 {
+		if len(keys) > 0 {
 			pre.PreloadStored(ctx, keys)
 		}
 	}
@@ -974,7 +976,7 @@ func (s *Server) renderHubs(ctx context.Context, pr *Request, hubs []frontend.Hu
 		}
 		refStart, finishStart := len(slots.refs), len(slots.finish)
 		row := page.paint(ctx)
-		var rowErr error
+		rowErr := ctx.Err()
 		if err := pr.versionErr; err != nil {
 			pr.versionErr = nil
 			s.warnRelatedRender(ctx, err)

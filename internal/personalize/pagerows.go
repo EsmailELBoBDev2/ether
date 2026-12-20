@@ -63,12 +63,20 @@ func (e *Engine) metadataRowAvailable(kind string, typ core.MediaType) bool {
 
 // pageRows builds the page's derived rows for this viewer. owner holds the
 // placed collections and lists, m the viewer's model rows.
-func (e *Engine) pageRows(ctx context.Context, pl *pagePlan, m *userModel, owner []*candRow, user *core.User, section core.MediaType, scopedLibrary ...core.LibraryID) []*candRow {
+func (e *Engine) pageRows(ctx context.Context, pl *pagePlan, m *userModel, owner []*candRow, user *core.User, section core.MediaType, scopedLibrary ...core.LibraryID) (out []*candRow) {
 	if pl == nil {
 		return nil
 	}
-	var out []*candRow
 	plugin := e.pluginRowsMemo(user)
+	// Recently Added rows browse each library on its own. Their series'
+	// episode and season counts are read once for the whole page, after
+	// every such row is built, instead of once for each library that brings
+	// a series the request has not counted yet.
+	addedCtx, completeAddedCounts := e.deferShowCounts(ctx)
+	var addedRows []*candRow
+	defer func() {
+		out = e.completeShowCounts(completeAddedCounts, out, addedRows)
+	}()
 	// Scoped Plex Home already supplies the plugin library's own painted
 	// rows. A bare Home or the Designer preview needs their placed picks
 	// from the same candidate producer.
@@ -94,7 +102,9 @@ func (e *Engine) pageRows(ctx context.Context, pl *pagePlan, m *userModel, owner
 			if len(scopedLibrary) > 0 {
 				library = scopedLibrary[0]
 			}
-			out = append(out, e.homeRecentlyAdded(ctx, pl, r, user, library, plugin)...)
+			rows := e.homeRecentlyAdded(ctx, addedCtx, pl, r, user, library, plugin)
+			addedRows = append(addedRows, rows...)
+			out = append(out, rows...)
 			continue
 		}
 		fill := row
@@ -171,10 +181,12 @@ func (e *Engine) pageRows(ctx context.Context, pl *pagePlan, m *userModel, owner
 }
 
 // homeRecentlyAdded uses each eligible library's own newest titles.
-func (e *Engine) homeRecentlyAdded(ctx context.Context, pl *pagePlan, r *rule, user *core.User, library core.LibraryID, plugin func(context.Context, core.LibraryID) []core.HomeRow) []*candRow {
+// browseCtx defers series counts to the page's shared pass (pageRows).
+func (e *Engine) homeRecentlyAdded(ctx, browseCtx context.Context, pl *pagePlan, r *rule, user *core.User, library core.LibraryID, plugin func(context.Context, core.LibraryID) []core.HomeRow) []*candRow {
 	base := &pageRowBase{kind: KindRecentlyAdded, keepOrder: true}
 	title := e.sourceTitle(base.kind)
 	ctx = core.WithLocalResponse(core.WithCatalogViewer(ctx, user))
+	browseCtx = core.WithLocalResponse(core.WithCatalogViewer(browseCtx, user))
 	libs := pl.scopeLibraries(r.row, user, e.sourceNeeds(base.kind))
 	if r.row.Scope.PerLibrary {
 		libs = libs[:min(len(libs), core.MaxRowsPerLibraryRow)]
@@ -194,9 +206,9 @@ func (e *Engine) homeRecentlyAdded(ctx context.Context, pl *pagePlan, r *rule, u
 			var page core.Page
 			var err error
 			if e.opts.BrowsePageLibrary != nil {
-				page, err = e.opts.BrowsePageLibrary(ctx, lib.ID, q)
+				page, err = e.opts.BrowsePageLibrary(browseCtx, lib.ID, q)
 			} else {
-				page, err = e.catalog.Browse(ctx, q)
+				page, err = e.catalog.Browse(browseCtx, q)
 			}
 			if err == nil {
 				for _, item := range page.Items {
@@ -695,6 +707,44 @@ func (e *Engine) HomeTitleScopes(ctx context.Context, viewer *core.User, row cor
 	out := make([]HomeTitleScope, 0, len(libs))
 	for _, lib := range libs {
 		out = append(out, HomeTitleScope{Library: lib.ID, Name: lib.Name, Filter: filter([]core.PageLibrary{lib})})
+	}
+	return out
+}
+
+type showCountDeferral interface {
+	DeferSearchShowCounts(context.Context) (context.Context, func([]core.Title) error)
+}
+
+// deferShowCounts lets several browses share one series count read.
+func (e *Engine) deferShowCounts(ctx context.Context) (context.Context, func([]core.Title) error) {
+	if catalog, ok := e.catalog.(showCountDeferral); ok {
+		return catalog.DeferSearchShowCounts(ctx)
+	}
+	return ctx, nil
+}
+
+// completeShowCounts fills the deferred counts of the given rows' titles in
+// one read. If that read fails the rows are left out, as a failed browse
+// leaves its row out.
+func (e *Engine) completeShowCounts(complete func([]core.Title) error, out, rows []*candRow) []*candRow {
+	if complete == nil || len(rows) == 0 {
+		return out
+	}
+	var titles []core.Title
+	for _, row := range rows {
+		for _, item := range row.items {
+			titles = append(titles, item.t)
+		}
+	}
+	if err := complete(titles); err != nil {
+		return slices.DeleteFunc(out, func(row *candRow) bool { return slices.Contains(rows, row) })
+	}
+	n := 0
+	for _, row := range rows {
+		for i := range row.items {
+			row.items[i].t = titles[n]
+			n++
+		}
 	}
 	return out
 }

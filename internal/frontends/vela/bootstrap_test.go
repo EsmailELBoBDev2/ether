@@ -76,6 +76,16 @@ func (f *idleBootstrapExperience) ResolveRowViews(ctx context.Context, reqs []fr
 
 type idleBootstrapImages struct{ frontend.ImageGrants }
 
+type restrictedBootstrapIdentity struct{ identityFake }
+
+func (restrictedBootstrapIdentity) ResolveDevice(context.Context, string, frontend.Device) (*frontend.Viewer, time.Time, error) {
+	return &frontend.Viewer{ID: 1, Username: "viewer", MaxContentRating: "PG-13"}, time.Now().Add(time.Hour), nil
+}
+
+func (restrictedBootstrapIdentity) GrantScopeCurrent(context.Context, string, frontend.Device) (*frontend.Viewer, error) {
+	return &frontend.Viewer{ID: 1, Username: "viewer", MaxContentRating: "PG-13"}, nil
+}
+
 func TestBootstrapWireEntryExpiresAtBrowseBoundary(t *testing.T) {
 	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
 	release := now.Add(10 * time.Second)
@@ -300,7 +310,7 @@ func TestVelaBootstrapRevalidatesCachedRowIDs(t *testing.T) {
 func TestVelaIdleBootstrap(t *testing.T) {
 	db := store.OpenTest(t)
 	active := func(_ context.Context, id int64) (*core.User, error) {
-		return &core.User{ID: id, Username: "viewer"}, nil
+		return &core.User{ID: id, Username: "viewer", MaxContentRating: "PG-13"}, nil
 	}
 	receipts, err := experience.NewReceipts(experience.ReceiptOptions{DB: db, TTL: 30 * time.Minute, MaxPerDevice: 100, Active: active,
 		Allowed: func(context.Context, *core.User, core.Device, core.Protocol, experience.ReceiptSubject) bool {
@@ -357,7 +367,7 @@ func TestVelaIdleBootstrap(t *testing.T) {
 	var publishedViews []frontend.View
 	source.ViewsFunc = func(context.Context, *frontend.Viewer) ([]frontend.View, error) { return publishedViews, nil }
 	mounted, err := (Frontend{DB: db, ReplayKey: make([]byte, 32)}).Mount(context.Background(), frontend.Host{
-		Identity: identityFake{}, Experience: source, Sessions: frontendtest.Sessions{}, ImageGrants: idleBootstrapImages{},
+		Identity: restrictedBootstrapIdentity{}, Experience: source, Sessions: frontendtest.Sessions{}, ImageGrants: idleBootstrapImages{},
 		PageFreshness: func() frontend.PageFreshness {
 			freshness.KindSync++
 			if churnLayout {
@@ -395,6 +405,16 @@ func TestVelaIdleBootstrap(t *testing.T) {
 	}
 	if warm.Writes() != 0 {
 		t.Fatalf("idle writes=%d", warm.Writes())
+	}
+	reads := source.revisionReads
+	head := httptest.NewRequest(http.MethodHead, "/vela/v0/bootstrap", nil)
+	head.Header.Set("Authorization", "Bearer token")
+	head.Header.Set("X-Vela-Device-Id", "device")
+	response := httptest.NewRecorder()
+	mounted.Handler().ServeHTTP(response, head)
+	if response.Code != http.StatusOK || response.Header().Get("ETag") == "" || source.revisionReads-reads != 1 {
+		t.Fatalf("restricted warm HEAD status=%d ETag=%q revision reads=%d, want a cached response",
+			response.Code, response.Header().Get("ETag"), source.revisionReads-reads)
 	}
 	// Wire-grant refresh must also reuse live page receipts rather than fill
 	// the device quota. The response can carry newly sealed image/cursor grants.

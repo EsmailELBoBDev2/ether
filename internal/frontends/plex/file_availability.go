@@ -77,10 +77,13 @@ func (s *Server) projectFileAvailability(r *http.Request, mc *model.MediaContain
 		// source. Keep the explicit single-Part check for other clients.
 		checkCtx = frontend.WithLocalResponse(checkCtx)
 	}
-	// A live check reaches the source and keeps the configured bound; a
-	// stored-verdict read (LocalResponse) is local and is never cut short.
-	ctx, cancel := context.WithCancel(checkCtx)
-	if !frontend.LocalResponse(checkCtx) {
+	// Stored verdicts follow the request's cancellation. A live check
+	// reaches the source and keeps the configured timeout.
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if frontend.LocalResponse(checkCtx) {
+		ctx, cancel = context.WithCancel(checkCtx)
+	} else {
 		ctx, cancel = context.WithTimeout(checkCtx, s.cfg().Plex.FileCheckTimeoutOrDefault())
 	}
 	defer cancel()

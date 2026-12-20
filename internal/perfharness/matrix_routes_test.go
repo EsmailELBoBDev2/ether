@@ -1,11 +1,65 @@
 package perfharness
 
 import (
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/conform"
 )
+
+func TestRouteSweepRegisteredConsoleCatalogSearchColdAndWarm(t *testing.T) {
+	const path = "/ether/api/catalog/search"
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery != "q=star&limit=20" || r.Header.Get("X-Ether-Admin-Token") != "test-owner" {
+			t.Errorf("unexpected console search query or authorization: %s", r.URL.RawQuery)
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte(`{"results":[{"key":"1"}]}`))
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	address, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(address.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewer := Viewer{ID: 1, Username: "owner", PlexToken: "test-owner"}
+	runner := NewRunner(port, true, []Viewer{viewer})
+	client := console()
+	runner.SetMatrixRoutes(MatrixRoutes{"console": {{Method: http.MethodPost, Pattern: path}}})
+	key := MatrixRouteKey{Surface: "console", Method: http.MethodPost, Pattern: path}
+	if !sweepReadRegistration(key) || sweepReadRegistration(MatrixRouteKey{Surface: "console", Method: http.MethodPost, Pattern: "/ether/api/catalog/browse"}) {
+		t.Fatal("expected only the named console search POST to be a registered read")
+	}
+	session := runner.session(viewer, client)
+	request := sweepRequest{key: key, client: client, step: runner.sweepStep(client, session, key, "/catalog/search")}
+	if phases := request.phases(); !slices.Equal(phases, []string{"cold", "warm"}) {
+		t.Fatalf("console search phases = %v", phases)
+	}
+	for _, phase := range request.phases() {
+		result := runner.do(t.Context(), "sweep-"+phase, client, session, request.step)
+		if result.Status != http.StatusOK || result.Err != "" || result.Step != "catalog search" ||
+			request.registration(result) != key || !sweepRegistrationMatches(key, "POST /api/catalog/search") {
+			t.Fatalf("%s console search = %+v", phase, result)
+		}
+	}
+	keyCold := request.sampleKey("cold")
+	sample := SweepSample{Status: http.StatusOK, Trace: TraceRecord{Writes: 1}}
+	failures := CompareRouteSweep(io.Discard, SweepResults{keyCold: sample}, SweepResults{keyCold: sample})
+	if len(failures) != 1 || !slices.Contains(failures[0].Verdicts, sweepWriteVerdict) {
+		t.Fatalf("unexpected console search writes did not fail: %+v", failures)
+	}
+}
 
 func TestMatrixRoutePrefersExactMountedLeaf(t *testing.T) {
 	runner := &Runner{http: &http.Client{}}

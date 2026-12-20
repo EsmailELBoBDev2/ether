@@ -204,10 +204,10 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal, restricted View
 				methods = []string{http.MethodGet, http.MethodHead}
 			}
 			for _, method := range methods {
-				if method != http.MethodGet && method != http.MethodHead {
+				key := MatrixRouteKey{client.Surface, method, entry.Pattern}
+				if !sweepReadRegistration(key) {
 					continue
 				}
-				key := MatrixRouteKey{client.Surface, method, entry.Pattern}
 				if entry.Method != method && explicit[key] {
 					continue
 				}
@@ -495,6 +495,12 @@ func addSweepConsoleRootAliases(inventory MatrixRoutes) MatrixRoutes {
 	out := maps.Clone(inventory)
 	out["console"] = console
 	return out
+}
+
+func sweepReadRegistration(key MatrixRouteKey) bool {
+	// The console title picker posts a bounded read to a single registration.
+	return key.Method == http.MethodGet || key.Method == http.MethodHead ||
+		key == (MatrixRouteKey{Surface: "console", Method: http.MethodPost, Pattern: "/ether/api/catalog/search"})
 }
 
 func (r *Runner) sweepStep(client Client, s *session, key MatrixRouteKey, relative string) Step {
@@ -902,7 +908,7 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
 		if l.Issue != "" {
 			issues = append(issues, "large: "+l.Issue)
 		}
-		if (key.Method == http.MethodGet || key.Method == http.MethodHead || key.Surface == "mcp") && !sweepPlexGETAction(key) &&
+		if (sweepReadRegistration(key.MatrixRouteKey) || key.Surface == "mcp") && !sweepPlexGETAction(key) &&
 			max(writes(s), writes(l)) > 0 && !sweepPlexAdmission(key, s, l) {
 			issues = append(issues, sweepWriteVerdict)
 		}

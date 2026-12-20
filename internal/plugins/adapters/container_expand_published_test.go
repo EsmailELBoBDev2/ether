@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/plugins"
@@ -56,7 +57,11 @@ func TestPublishedAlbumChildrenNeverWaitOnRefresh(t *testing.T) {
 		return opened{titles, stats.Queries(), stats.Writes(), yields, pending.Fields()}
 	}
 	scale := func(t *testing.T, albums, tracks int) (opened, opened) {
-		h := newContainerExpandHarness(t, fmt.Sprintf("community.example.i1566.x%d", albums), 24, nil)
+		// One instant for the whole run: a slow seed of the larger library
+		// must not age out the library list the harness already read, or
+		// that open alone would reload it.
+		at := time.Now()
+		h := newContainerExpandHarness(t, fmt.Sprintf("community.example.i1566.x%d", albums), 24, func() time.Time { return at })
 		ctx := context.Background()
 		seed := []core.KindItem{{ID: "ar", Level: "artist", Title: "Artist"}}
 		for a := range albums {

@@ -170,3 +170,29 @@ func TestInterruptedPostgresRestoreRefusedAfterUpdate(t *testing.T) {
 	}
 	compareShapes(t, "refused retry", schemaShape(t, dst), partial)
 }
+
+// A database updated by a build whose migration component the code later
+// retired (title_match, split into per-package components) still restores
+// and moves; one with a component no release has is refused as coming from
+// a different build, not a newer Ether.
+func TestLogicalRestoreRetiredAndForeignComponents(t *testing.T) {
+	ctx := context.Background()
+	dump := func(component string) []byte {
+		src := store.OpenTest(t)
+		if _, err := src.ExecContext(ctx, `INSERT INTO schema_migrations(component,version) VALUES(?,1)`, component); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		if err := store.ExportLogical(ctx, src, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Bytes()
+	}
+	if err := store.ImportLogical(ctx, store.OpenTest(t), bytes.NewReader(dump("title_match"))); err != nil {
+		t.Fatalf("backup with the retired title_match component: %v", err)
+	}
+	err := store.ImportLogical(ctx, store.OpenTest(t), bytes.NewReader(dump("zz_other_build")))
+	if err == nil || !strings.Contains(err.Error(), "different build of Ether") || strings.Contains(err.Error(), "newer Ether") {
+		t.Fatalf("backup with an unknown component: %v", err)
+	}
+}

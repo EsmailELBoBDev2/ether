@@ -378,6 +378,30 @@ func encodeValue(v any, kind string) any {
 	}
 }
 
+// checkBackupMigrations refuses a backup whose schema this server cannot
+// hold: one updated past this server, or by a build of Ether that ran
+// database updates this one never had. A component the code retired is
+// skipped; its successors carry its work.
+func checkBackupMigrations(backup, have map[string]int) error {
+	known := KnownMigrations()
+	components := make([]string, 0, len(backup))
+	for c := range backup {
+		components = append(components, c)
+	}
+	slices.Sort(components)
+	for _, c := range components {
+		v := backup[c]
+		if have[c] >= v || retiredComponent(c, known) {
+			continue
+		}
+		if known[c] == 0 {
+			return fmt.Errorf("store: the backup comes from a different build of Ether: it has database updates (%s version %d) that this build doesn't have; restore it with the build that made it, or with a release that includes them", c, v)
+		}
+		return fmt.Errorf("store: backup has %s schema version %d but this server has %d; restore with a newer Ether", c, v, have[c])
+	}
+	return nil
+}
+
 // ErrNotEmpty means a logical restore target already holds data.
 var ErrNotEmpty = errors.New("store: restore target database is not empty")
 
@@ -517,10 +541,8 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 	if err != nil {
 		return err
 	}
-	for c, v := range versions {
-		if have[c] < v {
-			return fmt.Errorf("store: backup has %s schema version %d but this server has %d; restore with a newer Ether", c, v, have[c])
-		}
+	if err := checkBackupMigrations(versions, have); err != nil {
+		return err
 	}
 	// PostgreSQL restores commit in steps on one session; see
 	// restore_steps.go. SQLite restores in one transaction.

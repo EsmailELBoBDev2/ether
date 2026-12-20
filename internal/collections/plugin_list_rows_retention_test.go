@@ -326,3 +326,45 @@ func TestPluginListRowFailedReadKeepsTitles(t *testing.T) {
 		}
 	}
 }
+
+type deadlinePluginListKind struct {
+	scriptedPluginListKind
+	deadline time.Time
+}
+
+func (k *deadlinePluginListKind) Gather(g *Gather) {
+	k.deadline, _ = g.Ctx.Deadline()
+	k.scriptedPluginListKind.Gather(g)
+}
+
+// An add-on read stops at AddonListReadTimeout and keeps what it read. The row
+// refresh around it must outlast that limit, or it ends first and the partial
+// read is lost as "context deadline exceeded" (#1566).
+func TestPluginListRowOutlastsAddonRead(t *testing.T) {
+	ctx := context.Background()
+	db := store.OpenTest(t)
+	cat, err := catalog.New(db, nil, config.Catalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cat.Close)
+	svc, err := New(db, cat, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kind := &deadlinePluginListKind{scriptedPluginListKind: scriptedPluginListKind{id: "plugin:addon.test/catalog-slow", label: "Slow list"}}
+	if err := svc.RegisterSourceKind(kind); err != nil {
+		t.Fatal(err)
+	}
+	rowID := core.PluginListRowID(kind.ID(), nil)
+	c := svc.listRowCache()
+	c.mu.Lock()
+	c.entries[rowID] = &listRowEntry{building: true}
+	c.mu.Unlock()
+	before := time.Now()
+	svc.readPluginList(ctx, rowID, svc.pluginListSpec(kind, kind.ID(), nil))
+	// The deadline is set after before, so this holds however slow the machine is.
+	if kind.deadline.IsZero() || kind.deadline.Sub(before) < AddonListReadTimeout+30*time.Second {
+		t.Fatalf("row refresh deadline %s after start, want at least the add-on read limit plus time to keep it", kind.deadline.Sub(before))
+	}
+}

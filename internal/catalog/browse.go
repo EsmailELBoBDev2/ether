@@ -539,10 +539,32 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	if smallTitleWalkPage(q, limit) && slices.Contains(conditions, browsableTitlePredicate) {
 		titleHint = c.indexedBy(titleBrowseIndex)
 	}
+	latestSource := ""
+	if studioSource == "" && !indexedRelease {
+		latestSource = c.localLatestSource(ctx, q)
+	}
 	switch {
 	case studioSource != "":
 		query := "SELECT " + prefixedCols("t") + countFrom + " ORDER BY " + order + browseKeyOrder("t", q) + " LIMIT ? OFFSET ?"
 		if items, err = c.queryPagedTitles(ctx, query, append(countArgs, limit, offset)...); err != nil {
+			return core.Page{}, err
+		}
+	case latestSource != "":
+		// The library's membership supplies the order; the predicates
+		// apply to each candidate as the walk reaches it.
+		latestConds, latestArgs, err := c.browseConditions(q.Filter, false, browseAllTiers, cfg, nowTS, true, q.Filter.IncludeKeys != nil, resolvedStudios)
+		if err != nil {
+			return core.Page{}, err
+		}
+		latestWhere := strings.Join(latestConds, " AND ")
+		if resolvedStudios == nil {
+			latestWhere = c.studioProbe(ctx, latestWhere, q.Filter)
+		}
+		var notAfter int64
+		if q.Filter.KnownAddedDate && q.Filter.Type == core.TypeMovie {
+			notAfter = nowTS
+		}
+		if items, err = c.browseLocalLatestPage(ctx, latestSource, q.Filter.Type, notAfter, latestWhere, latestArgs, offset, limit); err != nil {
 			return core.Page{}, err
 		}
 	case q.Sort == core.SortReleased && !indexedRelease:

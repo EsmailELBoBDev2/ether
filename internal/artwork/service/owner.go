@@ -387,7 +387,7 @@ func (a Source) selectedOwnerPath(ctx context.Context, key core.RatingKey, kind 
 	}
 	if kind == frontend.ImagePoster && a.Assets != nil && a.AssetFolder != nil && key.IsTitleKey() {
 		if t, err := a.title(ctx, key); err == nil {
-			return a.Assets.Path(a.AssetFolder(), t)
+			return a.Assets.Path(ctx, a.AssetFolder(), t)
 		}
 	}
 	return ""

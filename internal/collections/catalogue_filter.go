@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -17,9 +18,9 @@ import (
 // still applied to every title read (rule.match), so a filter only has to
 // be a superset; it is exact when it admits exactly the titles that match.
 //
-// A rule the catalogue tables cannot answer (a watch provider, a title
-// search, a content rating, air dates…) admits every title; it is
-// "unbounded". Under match "all" the other rules still bound the read; under
+// A rule the catalogue tables cannot answer without a set resolved first
+// (a watch provider, a title search, air dates) admits every title when
+// that set is missing; it is "unbounded". Under match "all" the other rules still bound the read; under
 // match "any" one unbounded rule reads the whole catalogue.
 type catalogueFilter struct {
 	where string
@@ -249,12 +250,60 @@ func tagFilter(d store.Dialect, r *rule) catalogueFilter {
 			w, a := store.FoldInSQL(d, "t.language", []string{tag})
 			conds = append(conds, catalogueFilter{where: w, args: a, exact: true, bounded: true})
 		default:
-			// contentRating reads the enforcement rating, which can come
-			// from keywords; it is applied to the titles read.
-			return admitAll
+			return ratingFilter(r)
 		}
 	}
 	return setFilter(r.op, conds)
+}
+
+// ratingFilter reads a content rating rule's levels from the columns
+// viewer visibility enforces. A title's level is its enforcement rating's
+// (stored as the canonical "G" … "NC-17", or "XXX" for uncertified adult),
+// else its displayed rating's, whose level is content_rating_rank, else
+// "XXX" when its keywords say adult, else unrated. Which levels the rule
+// accepts is asked of the rule itself.
+//
+// Superset where the columns cannot say: an enforcement rating that is not
+// canonical, and a displayed rating the rank does not place (rank 0), are
+// read and the rule decides; so are titles with neither rating when the
+// rule accepts unrated or "XXX" titles, since adult keywords decide those.
+func ratingFilter(r *rule) catalogueFilter {
+	accepts := func(enforcement string) bool {
+		return r.matchTags(&entry{erating: enforcement})
+	}
+	canonical := []any{}
+	var levels, ranks []any
+	for l := contentrating.AllAges; l <= contentrating.Adult; l++ {
+		canonical = append(canonical, l.Key())
+		if accepts(l.Key()) {
+			levels = append(levels, l.Key())
+			ranks = append(ranks, int(l))
+		}
+	}
+	xxx, unrated := accepts(contentrating.UncertifiedAdult), accepts("")
+	var parts []string
+	var args []any
+	if len(levels) > 0 {
+		parts = append(parts, "t.enforcement_rating IN ("+store.Placeholders(len(levels))+")")
+		args = append(args, levels...)
+	}
+	if xxx {
+		parts = append(parts, "t.enforcement_rating=?")
+		args = append(args, contentrating.UncertifiedAdult)
+	}
+	parts = append(parts, "t.enforcement_rating NOT IN ("+store.Placeholders(len(canonical)+2)+")")
+	args = append(args, canonical...)
+	args = append(args, contentrating.UncertifiedAdult, "")
+	display := []string{"(t.content_rating_rank=0 AND t.content_rating<>'')"}
+	if len(ranks) > 0 {
+		display = append(display, "t.content_rating_rank IN ("+store.Placeholders(len(ranks))+")")
+	}
+	if xxx || unrated {
+		display = append(display, "t.content_rating=''")
+	}
+	parts = append(parts, "(t.enforcement_rating='' AND ("+strings.Join(display, " OR ")+"))")
+	args = append(args, ranks...)
+	return catalogueFilter{where: strings.Join(parts, " OR "), args: args, bounded: true}
 }
 
 // countrySpellings lists every stored spelling (lower-cased) that

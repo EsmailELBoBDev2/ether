@@ -13,6 +13,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -35,11 +36,10 @@ import (
 // unboundedTemplates are the templates whose filter still reads the whole
 // catalogue (or a share of it that grows with it), with the reason.
 var unboundedTemplates = map[string]string{
-	"contentRating in nc-17":       "a rule's rating level is the enforcement rating parsed in Go, which the stored rank does not bound",
-	"any: genre western | nc-17":   "match any with an unbounded rule reads every title",
 	"titleText search, unresolved": "without the title search's keys resolved before the read",
 	"watchProvider, unresolved":    "without the provider's titles resolved before the read",
 	"latestEpisode, unresolved":    "without the air-date matches resolved before the read",
+	"any: genre western | search":  "match any with an unbounded rule reads every title",
 }
 
 type parityTemplate struct {
@@ -87,6 +87,13 @@ func parityTemplates() []parityTemplate {
 		one("language isNot en", pr("language", "isNot", []string{"en"})),
 		one("contentRating in nc-17", pr("contentRating", "in", []string{"NC-17"})),
 		one("contentRating gte r", pr("contentRating", "gte", []string{"R"})),
+		one("contentRating lte pg", pr("contentRating", "lte", []string{"PG"})),
+		one("contentRating in pg-13", pr("contentRating", "in", []string{"PG-13"})),
+		one("contentRating in nr", pr("contentRating", "in", []string{"NR"})),
+		one("contentRating in tv-ma|g", pr("contentRating", "in", []string{"TV-MA", "G"})),
+		one("contentRating notIn r", pr("contentRating", "notIn", []string{"R"})),
+		one("contentRating is pg+r", pr("contentRating", "is", []string{"PG", "R"})),
+		one("contentRating in unknown label", pr("contentRating", "in", []string{"Banana"})),
 		one("keyword in time travel", pr("keyword", "in", []any{ref("name", "time travel")})),
 		one("keyword is Time Travel+novel", pr("keyword", "is", []any{ref("name", "Time Travel"), ref("name", "based on novel")})),
 		one("keyword in é-volution", pr("keyword", "in", []any{ref("name", "É-VOLUTION")})),
@@ -143,6 +150,7 @@ func parityTemplates() []parityTemplate {
 		{name: "any: genre western | person 900001", match: MatchAny, rules: []core.CollectionRule{pr("genre", "is", []string{"Western"}), pr("person", "in", []any{ref("id", 900001, "role", "director")})}},
 		{name: "any: genre western | content r", match: MatchAny, rules: []core.CollectionRule{pr("genre", "is", []string{"Western"}), pr("contentRating", "gte", []string{"R"})}},
 		{name: "any: genre western | nc-17", match: MatchAny, rules: []core.CollectionRule{pr("genre", "is", []string{"Western"}), pr("contentRating", "in", []string{"NC-17"})}},
+		{name: "any: genre western | search", match: MatchAny, rules: []core.CollectionRule{pr("genre", "is", []string{"Western"}), pr("titleText", "is", "Saga")}},
 		{name: "exclude: western minus iceland", match: MatchAll, rules: []core.CollectionRule{pr("genre", "is", []string{"Western"})}, exclude: []core.CollectionRule{pr("country", "in", []string{"IS"})}},
 		{name: "exclude: western minus content r", match: MatchAll, rules: []core.CollectionRule{pr("genre", "is", []string{"Western"})}, exclude: []core.CollectionRule{pr("contentRating", "gte", []string{"R"})}},
 	}
@@ -158,7 +166,8 @@ var parityRare = []int{3, 17, 42}
 // the rare ones go to parityRare only.
 func seedParityCatalogue(t *testing.T, ctx context.Context, cat *catalog.Catalog, clock *time.Time, now time.Time, n int) {
 	t.Helper()
-	certs := []string{"G", "PG", "PG-13", "R", "TV-MA", "", "TV-14", "15"}
+	certs := []string{"G", "PG", "PG-13", "R", "TV-MA", "", "TV-14", "15", "gb/15", "FSK 16", "Approved", "X", "MA15+", "NR", ""}
+	adultKeyword := contentrating.StrongAdultKeywords()[0]
 	countries := []string{"United States of America", "US", "Sweden", "SE", "France"}
 	langs := []string{"en", "fr", "ja", "en", "es"}
 	studios := []string{"Warner Bros.", "Universal", "A24"}
@@ -187,6 +196,19 @@ func seedParityCatalogue(t *testing.T, ctx context.Context, cat *catalog.Catalog
 		x.Studios = []string{studios[i%len(studios)]}
 		if i%3 == 0 {
 			x.Keywords = []string{"based on novel"}
+		}
+		switch {
+		case i%7 == 0:
+			x.EnforcementRating = "R"
+		case i%11 == 0:
+			x.EnforcementRating = contentrating.UncertifiedAdult
+		case i%13 == 0:
+			x.EnforcementRating = "pg-13" // not canonical
+		case i%19 == 0:
+			x.EnforcementRating = "G"
+		}
+		if x.ContentRating == "" && i%4 == 1 {
+			x.Keywords = append(x.Keywords, adultKeyword)
 		}
 		for p := range 3 {
 			x.Cast = append(x.Cast, core.Person{TMDB: int64(1 + (i+p)%50)})

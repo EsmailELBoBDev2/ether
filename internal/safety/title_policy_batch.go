@@ -3,10 +3,12 @@ package safety
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
-	"strings"
+	"sync"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -150,59 +152,101 @@ func (s *Service) PrepareTitlePolicy(ctx context.Context, u *core.User, titles [
 	return context.WithValue(ctx, titlePolicyBatchKey{s}, batch)
 }
 
+// requestLabelDecisions keeps one request's label verdicts per share
+// filter, so the page's sections, rows and admission checks read each title
+// once rather than once per caller.
+type requestLabelDecisions struct {
+	mu    sync.Mutex
+	known map[labelFacts]bool
+}
+
 func (s *Service) readLabelDecisions(ctx context.Context, f compiledFilter, titles []labelFacts) labelDecisions {
 	if len(titles) == 0 || len(f.allowLabels)+len(f.denyLabels) == 0 {
 		return labelDecisions{}
 	}
 	result := labelDecisions{allowLabels: f.allowLabels, denyLabels: f.denyLabels, known: make(map[labelFacts]bool, len(titles))}
-	predicate, predicateArgs := s.taggedLabelPredicate(f)
-	query := "WITH facts(name,title_key,show_key) AS ("
-	var args []any
-	if len(titles) <= 100 {
-		values := strings.TrimSuffix(strings.Repeat("(CAST(? AS TEXT),CAST(? AS BIGINT),CAST(? AS BIGINT)),", len(titles)), ",")
-		query += "VALUES " + values
-		for _, facts := range titles {
-			args = append(args, facts.name, int64(facts.key), int64(facts.parent))
-		}
-	} else {
-		seen := make(map[labelFacts]bool, len(titles))
-		var input [][3]any
-		for _, facts := range titles {
-			if !seen[facts] {
-				seen[facts] = true
-				input = append(input, [3]any{facts.name, int64(facts.key), int64(facts.parent)})
-			}
-		}
-		encoded, _ := json.Marshal(input)
-		args = append(args, string(encoded))
-		if store.DialectOf(s.db) == store.Postgres {
-			query += `SELECT value->>0,CAST(value->>1 AS BIGINT),CAST(value->>2 AS BIGINT) FROM json_array_elements(CAST(? AS JSON))`
-		} else {
-			query += `SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]') FROM json_each(?)`
-		}
+	var memo *requestLabelDecisions
+	if reqmemo.Active(ctx) {
+		key := fmt.Sprintf("safety:label-decisions:%p:%t:%q:%q", s, s.ownerCollectionLabels, f.allowLabels, f.denyLabels)
+		memo, _ = reqmemo.Do(ctx, key, func() (*requestLabelDecisions, error) {
+			return &requestLabelDecisions{known: make(map[labelFacts]bool)}, nil
+		})
 	}
-	args = append(args, predicateArgs...)
-	err := func() error {
-		rows, err := s.db.QueryContext(ctx, query+") SELECT name,title_key,show_key,"+predicate+" FROM facts", args...)
-		if err != nil {
-			return err
+	var missing []labelFacts
+	seen := make(map[labelFacts]bool, len(titles))
+	if memo != nil {
+		memo.mu.Lock()
+		defer memo.mu.Unlock()
+	}
+	for _, facts := range titles {
+		if seen[facts] {
+			continue
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var facts labelFacts
-			var passes bool
-			if err := rows.Scan(&facts.name, &facts.key, &facts.parent, &passes); err != nil {
-				return err
+		seen[facts] = true
+		if memo != nil {
+			if passes, ok := memo.known[facts]; ok {
+				result.known[facts] = passes
+				continue
 			}
-			result.known[facts] = passes
 		}
-		return rows.Err()
-	}()
+		missing = append(missing, facts)
+	}
+	result.complete = true
+	if len(missing) == 0 {
+		return result
+	}
+	read, err := s.queryLabelDecisions(ctx, f, missing)
 	if err != nil {
-		for _, facts := range titles {
+		for _, facts := range missing {
 			result.known[facts] = false
 		}
+		result.complete = false
+		return result
 	}
-	result.complete = err == nil
+	for _, facts := range missing {
+		passes, ok := read[facts]
+		if !ok {
+			continue
+		}
+		result.known[facts] = passes
+		if memo != nil && len(memo.known) < 1<<14 {
+			memo.known[facts] = passes
+		}
+	}
 	return result
+}
+
+// queryLabelDecisions evaluates the share filter's label predicate for each
+// distinct fact in one statement. One JSON array binds every page size to
+// the same statement text, so the plan does not vary with the page.
+func (s *Service) queryLabelDecisions(ctx context.Context, f compiledFilter, facts []labelFacts) (map[labelFacts]bool, error) {
+	predicate, predicateArgs := s.taggedLabelPredicate(f)
+	query := "WITH facts(name,title_key,show_key) AS ("
+	input := make([][3]any, 0, len(facts))
+	for _, fact := range facts {
+		input = append(input, [3]any{fact.name, int64(fact.key), int64(fact.parent)})
+	}
+	encoded, _ := json.Marshal(input)
+	args := []any{string(encoded)}
+	if store.DialectOf(s.db) == store.Postgres {
+		query += `SELECT value->>0,CAST(value->>1 AS BIGINT),CAST(value->>2 AS BIGINT) FROM json_array_elements(CAST(? AS JSON))`
+	} else {
+		query += `SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]') FROM json_each(?)`
+	}
+	args = append(args, predicateArgs...)
+	rows, err := s.db.QueryContext(ctx, query+") SELECT name,title_key,show_key,"+predicate+" FROM facts", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[labelFacts]bool, len(facts))
+	for rows.Next() {
+		var fact labelFacts
+		var passes bool
+		if err := rows.Scan(&fact.name, &fact.key, &fact.parent, &passes); err != nil {
+			return nil, err
+		}
+		out[fact] = passes
+	}
+	return out, rows.Err()
 }

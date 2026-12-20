@@ -17,6 +17,7 @@ const (
 	sweepCountVerdict    = "statement count differs"
 	sweepScanVerdict     = "estimated scan rows grow"
 	sweepSortVerdict     = "estimated temporary sort input grows"
+	sweepStepsVerdict    = "measured read steps grow"
 	maxSweepFingerprints = 25
 	maxSweepSQLBytes     = 300
 )
@@ -48,6 +49,7 @@ type sweepFingerprintDiff struct {
 	Count       *sweepScalePair `json:"count,omitempty"`
 	ScanRows    *sweepScalePair `json:"scan_rows,omitempty"`
 	SortRows    *sweepScalePair `json:"sort_rows,omitempty"`
+	ReadSteps   *sweepScalePair `json:"read_steps,omitempty"`
 	WriteCalls  *sweepScalePair `json:"write_calls,omitempty"`
 }
 
@@ -71,7 +73,8 @@ func newSweepFailure(key SweepKey, shape string, issues []string, small, large S
 	write := slices.Contains(issues, sweepWriteVerdict)
 	scan := slices.Contains(issues, sweepScanVerdict)
 	sort := slices.Contains(issues, sweepSortVerdict)
-	if !write && !scan && !sort && !slices.Contains(issues, sweepCountVerdict) {
+	steps := slices.Contains(issues, sweepStepsVerdict)
+	if !write && !scan && !sort && !steps && !slices.Contains(issues, sweepCountVerdict) {
 		return failure
 	}
 	if write && max(small.Trace.WriteTransactions, large.Trace.WriteTransactions) > 0 {
@@ -98,10 +101,13 @@ func newSweepFailure(key SweepKey, shape string, issues []string, small, large S
 		if sort && l.SortRows > s.SortRows {
 			diff.SortRows = &sweepScalePair{s.SortRows, l.SortRows}
 		}
+		if steps && l.ReadSteps > s.ReadSteps {
+			diff.ReadSteps = &sweepScalePair{s.ReadSteps, l.ReadSteps}
+		}
 		if write && (s.Write || l.Write) {
 			diff.WriteCalls = &sweepScalePair{s.Count, l.Count}
 		}
-		if diff.Count == nil && diff.ScanRows == nil && diff.SortRows == nil && diff.WriteCalls == nil {
+		if diff.Count == nil && diff.ScanRows == nil && diff.SortRows == nil && diff.ReadSteps == nil && diff.WriteCalls == nil {
 			continue
 		}
 		id := sha256.Sum256([]byte(sql))
@@ -117,7 +123,7 @@ func newSweepFailure(key SweepKey, shape string, issues []string, small, large S
 		switch {
 		case d.WriteCalls != nil:
 			return 0
-		case d.ScanRows != nil || d.SortRows != nil:
+		case d.ScanRows != nil || d.SortRows != nil || d.ReadSteps != nil:
 			return 1
 		default:
 			return 2
@@ -141,7 +147,7 @@ func (failure SweepFailure) writeStatements(w io.Writer) {
 			pair  *sweepScalePair
 		}{
 			{"calls", diff.Count}, {"est. scan rows", diff.ScanRows},
-			{"est. sort rows", diff.SortRows}, {"write calls", diff.WriteCalls},
+			{"est. sort rows", diff.SortRows}, {"read steps", diff.ReadSteps}, {"write calls", diff.WriteCalls},
 		} {
 			if metric.pair != nil {
 				fmt.Fprintf(w, " | %s %d/%d", metric.label, metric.pair.Small, metric.pair.Large)

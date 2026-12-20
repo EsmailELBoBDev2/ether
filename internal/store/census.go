@@ -278,12 +278,12 @@ func withCensus(ctx context.Context, inner recorder) recorder {
 	return &censusRecorder{census: c, entry: e, site: site, inner: inner}
 }
 
-func (r *censusRecorder) record(query string, rows int64, d time.Duration) {
+func (r *censusRecorder) record(query, site string, rows int64, d time.Duration) {
 	r.census.mu.Lock()
 	r.entry.statement(query, r.site, rows, d)
 	r.census.mu.Unlock()
 	if r.inner != nil {
-		r.inner.record(query, rows, d)
+		r.inner.record(query, site, rows, d)
 	}
 }
 

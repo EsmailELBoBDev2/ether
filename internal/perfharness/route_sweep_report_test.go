@@ -2,6 +2,8 @@ package perfharness
 
 import (
 	"fmt"
+	"io"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -53,5 +55,63 @@ func TestRouteSweepFingerprintEvidence(t *testing.T) {
 	}
 	if diff := failure.FingerprintDiffs[0]; diff.SQL != "select removed" || diff.Count == nil || *diff.Count != (sweepScalePair{Small: 1}) {
 		t.Errorf("wrong count difference: %+v", diff)
+	}
+}
+
+func TestRouteSweepItemLoops(t *testing.T) {
+	key := SweepKey{MatrixRouteKey: MatrixRouteKey{Surface: "plex", Method: "GET", Pattern: "/hubs"}, Phase: "warm"}
+	sample := func(arguments int) SweepResults {
+		return SweepResults{key: {Status: 200, Work: SweepWork{Statements: map[string]SweepStatementWork{
+			"select * from releases where title = ?": {Count: int64(arguments), Arguments: arguments, Site: "internal/a.go:1 < internal/b.go:2"},
+		}}}}
+	}
+	// The same per-item loop at both scales grows nothing; the loop itself fails.
+	failures := CompareRouteSweep(io.Discard, sample(SweepLoopLimit+1), sample(SweepLoopLimit+1))
+	if len(failures) != 1 || len(failures[0].Verdicts) != 2 || !strings.Contains(failures[0].Verdicts[0], "small: "+sweepLoopVerdict) ||
+		!strings.Contains(failures[0].Verdicts[0], "with 9 different arguments at internal/a.go:1 < internal/b.go:2") {
+		t.Fatalf("per-item loop was not reported: %+v", failures)
+	}
+	if failures := CompareRouteSweep(io.Discard, sample(SweepLoopLimit), sample(SweepLoopLimit)); len(failures) != 0 {
+		t.Fatalf("a statement within the limit failed: %+v", failures)
+	}
+}
+
+func TestRouteSweepReadsPerOutputRow(t *testing.T) {
+	key := SweepKey{MatrixRouteKey: MatrixRouteKey{Surface: "stremio", Method: "GET", Pattern: "/stremio/{stremio}/manifest.json"}, Phase: "warm"}
+	sample := func(steps, output int64) SweepResults {
+		return SweepResults{key: {Status: 200, OutputRows: output, Work: SweepWork{ReadSteps: steps, ScanRows: steps}}}
+	}
+	for _, tc := range []struct {
+		name         string
+		small, large SweepResults
+		fail         bool
+	}{
+		{"a full listing reads the same per entry", sample(1_000, 10), sample(10_000, 100), false},
+		{"each entry of a full listing reads more", sample(1_000, 10), sample(20_000, 100), true},
+		{"a page reads more", sample(1_000, 24), sample(1_001, 24), true},
+		{"a shorter response reads more", sample(1_000, 24), sample(1_001, 12), true},
+		{"reads stay flat", sample(1_000, 24), sample(1_000, 24), false},
+	} {
+		failures := CompareRouteSweep(io.Discard, tc.small, tc.large)
+		if got := len(failures) != 0; got != tc.fail {
+			t.Errorf("%s: failed=%v, want %v: %+v", tc.name, got, tc.fail, failures)
+		}
+		if tc.fail && (!slices.Contains(failures[0].Verdicts, sweepStepsVerdict) || !slices.Contains(failures[0].Verdicts, sweepScanVerdict)) {
+			t.Errorf("%s: verdicts %q", tc.name, failures[0].Verdicts)
+		}
+	}
+}
+
+func TestResponseOutputRows(t *testing.T) {
+	for body, want := range map[string]int64{
+		`{"id":"x","catalogs":[{"id":"a","extra":[1,2]},{"id":"b"},{"id":"c"}]}`:                            3,
+		`{"MediaContainer":{"Hub":[{"Metadata":[{},{},{},{}]},{"Metadata":[{}]}]}}`:                         4,
+		`<MediaContainer size="3"><Directory/><Directory><Genre/></Directory><Directory/></MediaContainer>`: 3,
+		`[]`:       0,
+		`not json`: 0,
+	} {
+		if got := responseOutputRows([]byte(body)); got != want {
+			t.Errorf("responseOutputRows(%s) = %d, want %d", body, got, want)
+		}
 	}
 }

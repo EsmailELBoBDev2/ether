@@ -62,6 +62,10 @@ func TestRouteScalingSweep(t *testing.T) {
 	if shard.total > 1 && path == "" {
 		t.Fatal("ETHER_ROUTE_SWEEP_REPORT is required for a sharded sweep")
 	}
+	// Each read runs again on the planning clone with its own arguments to
+	// measure the rows it read (routeSweepPlans.readSteps).
+	store.CaptureStatementArgs(true)
+	defer store.CaptureStatementArgs(false)
 	if (os.Getenv(routeSweepSQLiteFixturesEnv) == "") != (os.Getenv(routeSweepSQLiteFixtureDigestEnv) == "") {
 		t.Fatalf("%s and %s must be set together for a SQLite artifact replay", routeSweepSQLiteFixturesEnv, routeSweepSQLiteFixtureDigestEnv)
 	}
@@ -77,8 +81,8 @@ func TestRouteScalingSweep(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer partial.Close()
-		fmt.Fprintln(partial, "| Scale | Surface | Client | Request | Scenario | Cache | Statements | Writes | Write transactions | SQL rows | Est. scan rows | Est. SQLite sort rows | DB time | Status | Issue |")
-		fmt.Fprintln(partial, "|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|")
+		fmt.Fprintln(partial, "| Scale | Surface | Client | Request | Scenario | Cache | Statements | Writes | Write transactions | SQL rows | Est. scan rows | Est. SQLite sort rows | Read steps | DB time | Status | Issue |")
+		fmt.Fprintln(partial, "|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
 	}
 	workerCount := routeSweepWorkerCount(t, shard)
 	var reportMu sync.Mutex
@@ -99,10 +103,10 @@ func TestRouteScalingSweep(t *testing.T) {
 			defer reportMu.Unlock()
 			rec := sample.Trace
 			note := strings.ReplaceAll(strings.Join(strings.Fields(sample.Issue+" "+sample.Skip), " "), "|", "\\|")
-			if _, err := fmt.Fprintf(partial, "| %s | %s | %s | %s %s | %s | %s | %d | %d | %d | %d | %d | %d | %s | %d | %s |\n",
+			if _, err := fmt.Fprintf(partial, "| %s | %s | %s | %s %s | %s | %s | %d | %d | %d | %d | %d | %d | %d | %s | %d | %s |\n",
 				name, key.Surface, key.Client, key.Method, strings.ReplaceAll(key.Pattern, "|", "\\|"),
 				strings.ReplaceAll(sample.Shape, "|", "\\|"), key.Phase,
-				rec.Queries, rec.Writes, rec.WriteTransactions, rec.Rows, sample.Work.ScanRows, sample.Work.SortRows, rec.DBTime, sample.Status, note); err != nil {
+				rec.Queries, rec.Writes, rec.WriteTransactions, rec.Rows, sample.Work.ScanRows, sample.Work.SortRows, sample.Work.ReadSteps, rec.DBTime, sample.Status, note); err != nil {
 				t.Error(err)
 			}
 		}
@@ -131,6 +135,10 @@ func TestRouteScalingSweep(t *testing.T) {
 	reportRouteSweep(t, path, s, l)
 }
 
+// routeSweepHousehold is the number of users, owner included, at both sweep
+// sizes.
+const routeSweepHousehold = 30
+
 func routeSweepScales(mode string) (perfharness.Scale, perfharness.Scale) {
 	target := perfharness.LargeScale
 	switch {
@@ -146,7 +154,12 @@ func routeSweepScales(mode string) (perfharness.Scale, perfharness.Scale) {
 	episodesPerShow := small.SeasonsPerShow * small.EpisodesPerSeason
 	openedShows := (6_100 + episodesPerShow - 1) / episodesPerShow
 	small.Shows = max(small.Shows, openedShows)
-	small.Viewers, small.SweepFactor = 2, 1
+	// The household is configuration, not library: the same users (and
+	// their grants and settings) at both sizes, so a read of a users or
+	// grants table cannot look like growth. Activity still grows with the
+	// sweep factor (sweepViewerShare). Thirty users keep a per-viewer loop
+	// above the per-item limit (perfharness.SweepLoopLimit).
+	small.Viewers, small.SweepFactor = routeSweepHousehold-1, 1
 	small.HistoryPerViewer /= 10
 	small.InProgressPerViewer /= 10
 	if target.EpisodeShows > 0 {
@@ -157,8 +170,6 @@ func routeSweepScales(mode string) (perfharness.Scale, perfharness.Scale) {
 	large.Shows *= 10
 	large.EpisodeShows *= 10
 	large.PluginItems *= 10
-	// Scale includes the owner in its total even though Viewers excludes it.
-	large.Viewers = (small.Viewers+1)*10 - 1
 	large.SweepFactor = 10
 	return small, large
 }
@@ -335,7 +346,7 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 	runner.SetRequestTime(perfGateNow())
 	runner.SetTimeout(routeSweepHangTimeout)
 	surfaces := map[string]bool{
-		"plex": true, "jellyfin": true, "emby": true, "vela": true, "console": true,
+		"plex": true, "jellyfin": true, "emby": true, "vela": true, "console": true, "stremio": true,
 	}
 	inventory := perfMatrixInventory(t, initial, surfaces, nil, true)
 	checkReplicaRoutes := func(a *App) error {

@@ -291,8 +291,8 @@ func (l *requestLineage) resolve() *lineageBinding {
 // statement as detached work.
 type detachedRecorder struct{ binding *lineageBinding }
 
-func (r *detachedRecorder) record(query string, rows int64, d time.Duration) {
-	r.binding.rec.record(query, rows, d)
+func (r *detachedRecorder) record(query, site string, rows int64, d time.Duration) {
+	r.binding.rec.record(query, site, rows, d)
 	r.binding.note(r.binding.detached, query, rows, d)
 }
 func (r *detachedRecorder) addSQLCounts(reads, writes, transactions int64) {
@@ -309,10 +309,13 @@ type backgroundRecorder struct {
 	origin  string
 }
 
-func (r *backgroundRecorder) record(query string, rows int64, d time.Duration) {
+func (r *backgroundRecorder) record(query, site string, rows int64, d time.Duration) {
 	key := backgroundKey{domain: r.domain, origin: r.origin, named: r.origin != ""}
 	if !key.named {
-		key.origin, _, _ = strings.Cut(callSite(), " < ")
+		if site == "" {
+			site = callSite()
+		}
+		key.origin, _, _ = strings.Cut(site, " < ")
 	}
 	r.lineage.mu.Lock()
 	work := r.lineage.background[key]

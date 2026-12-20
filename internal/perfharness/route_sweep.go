@@ -25,21 +25,38 @@ type SweepSample struct {
 	Skip   string
 	Shape  string
 	Status int
+	// OutputRows is the length of the longest list the response returned
+	// (responseOutputRows).
+	OutputRows int64 `json:",omitempty"`
 }
 
 // SweepWork describes work the plan can do before returning SQL rows.
 type SweepWork struct {
-	ScanRows   int64
-	SortRows   int64
+	ScanRows int64
+	SortRows int64
+	// ReadSteps is the work the request's reads did with the arguments
+	// they ran with: the virtual machine instructions SQLite executed
+	// re-running each on the planning clone. It counts every row any loop
+	// visited, so it grows with a per-row subquery or a range that reads
+	// more of a growing library, which the plan's shape alone cannot show.
+	// On PostgreSQL it is the rows the reads' scans read and discarded,
+	// from EXPLAIN ANALYZE with the same arguments on the planning copy.
+	ReadSteps  int64
 	Statements map[string]SweepStatementWork `json:",omitempty"`
 }
 
 // SweepStatementWork combines executions of the same normalized SQL.
 type SweepStatementWork struct {
-	Count    int64
-	ScanRows int64
-	SortRows int64
-	Write    bool
+	Count     int64
+	ScanRows  int64
+	SortRows  int64
+	ReadSteps int64
+	Write     bool
+	// Arguments counts the different argument sets the statement ran with
+	// in the request, among the executions whose arguments were kept.
+	Arguments int `json:",omitempty"`
+	// Site is where the statement ran most often.
+	Site string `json:",omitempty"`
 }
 
 type SweepKey struct {
@@ -108,7 +125,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal, restricted View
 	}
 	r.SetMatrixRoutes(matching)
 	clients := MatrixClients(true, false)
-	primary := map[string]string{"plex": "plex-appletv", "jellyfin": "infuse-jellyfin", "emby": "emby-sdk", "vela": "vela", "console": "console"}
+	primary := map[string]string{"plex": "plex-appletv", "jellyfin": "infuse-jellyfin", "emby": "emby-sdk", "vela": "vela", "console": "console", "stremio": "stremio"}
 	corpus, err := sweepCorpora(profileDir, clients)
 	if err != nil {
 		return nil, err
@@ -233,9 +250,10 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal, restricted View
 	}
 	if restricted.ID != 0 {
 		// A restricted viewer's Home runs policy checks the owner's never
-		// does. Replay every Home request as that viewer too.
+		// does. Replay every Home request, and every read of a surface that
+		// is all per-viewer catalogue, as that viewer too.
 		for _, request := range slices.Clone(requests) {
-			if request.skip == "" && sweepHomeRequest(request) {
+			if request.skip == "" && sweepRestrictedRequest(request) {
 				request.variant, request.restricted = true, true
 				requests = append(requests, request)
 			}
@@ -389,7 +407,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal, restricted View
 							worker.BeforeCold()
 						}
 						res := r.doAt(ctx, "sweep-"+phase, request.client, s, step, worker.Port)
-						sample.Status = res.Status
+						sample.Status, sample.OutputRows = res.Status, res.OutputRows
 						record, work, workErr := worker.Trace(res.Tag)
 						sample.Work = work
 						if res.Skipped != "" {
@@ -792,7 +810,9 @@ func sweepRegistrationMatches(key MatrixRouteKey, registration string) bool {
 		if root, ok := strings.CutSuffix(pattern, "/{$}"); ok && root == key.Pattern {
 			pattern = root
 		}
-	case "jellyfin", "emby":
+	case "jellyfin", "emby", "stremio":
+		// Mounted under the surface's prefix; the handler records its own
+		// pattern without it.
 		pattern = "/" + key.Surface + pattern
 	}
 	return pattern == key.Pattern && (method == key.Method || method == "*" ||
@@ -852,15 +872,29 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
 		if (key.Method == http.MethodGet || key.Method == http.MethodHead || key.Surface == "mcp") && !sweepPlexGETAction(key) && max(writes(s), writes(l)) > 0 {
 			issues = append(issues, sweepWriteVerdict)
 		}
+		for _, scale := range []struct {
+			name   string
+			sample SweepSample
+			ok     bool
+		}{{"small", s, sok}, {"large", l, lok}} {
+			if scale.ok && scale.sample.Skip == "" {
+				if loops := sweepItemLoops(scale.sample.Work); loops != "" {
+					issues = append(issues, scale.name+": "+sweepLoopVerdict+": "+loops)
+				}
+			}
+		}
 		if sok && lok && s.Skip == "" && l.Skip == "" && s.Issue == "" && l.Issue == "" {
 			if s.Trace.Queries != l.Trace.Queries {
 				issues = append(issues, sweepCountVerdict)
 			}
-			if l.Work.ScanRows > s.Work.ScanRows {
+			if sweepReadsGrow(s.Work.ScanRows, l.Work.ScanRows, s.OutputRows, l.OutputRows) {
 				issues = append(issues, sweepScanVerdict)
 			}
 			if l.Work.SortRows > s.Work.SortRows {
 				issues = append(issues, sweepSortVerdict)
+			}
+			if sweepReadsGrow(s.Work.ReadSteps, l.Work.ReadSteps, s.OutputRows, l.OutputRows) {
+				issues = append(issues, sweepStepsVerdict)
 			}
 		}
 		verdict := "ok"
@@ -886,8 +920,8 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
 	})
 	fmt.Fprintln(w, "### Route scaling sweep")
 	fmt.Fprintln(w, "The PMS-style reference estimates statement counts for a batched implementation and is for review.")
-	fmt.Fprintln(w, "| Surface | Client | Request | Scenario | Cache | HTTP S/L | Statements S/L | Writes S/L | Write transactions S/L | SQL rows S/L | Est. scan rows S/L | Est. SQLite sort rows S/L | DB time S/L | PMS-style reference | Verdict |")
-	fmt.Fprintln(w, "|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|")
+	fmt.Fprintln(w, "| Surface | Client | Request | Scenario | Cache | HTTP S/L | Statements S/L | Writes S/L | Write transactions S/L | SQL rows S/L | Est. scan rows S/L | Est. SQLite sort rows S/L | Read steps S/L | Output rows S/L | DB time S/L | PMS-style reference | Verdict |")
+	fmt.Fprintln(w, "|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|")
 	failures := make([]SweepFailure, 0)
 	for _, row := range rows {
 		a, b := row.s.Trace, row.l.Trace
@@ -895,11 +929,11 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
 		if shape == "" {
 			shape = row.l.Shape
 		}
-		fmt.Fprintf(w, "| %s | %s | %s %s | %s | %s | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %s / %s | %s | %s |\n",
+		fmt.Fprintf(w, "| %s | %s | %s %s | %s | %s | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %s / %s | %s | %s |\n",
 			row.key.Surface, sweepReportText(row.key.Client), row.key.Method, sweepReportText(row.key.Pattern), sweepReportText(shape), row.key.Phase,
 			row.s.Status, row.l.Status, a.Queries, b.Queries, a.Writes, b.Writes, a.WriteTransactions, b.WriteTransactions, a.Rows, b.Rows,
-			row.s.Work.ScanRows, row.l.Work.ScanRows, row.s.Work.SortRows, row.l.Work.SortRows,
-			a.DBTime.Round(time.Microsecond), b.DBTime.Round(time.Microsecond),
+			row.s.Work.ScanRows, row.l.Work.ScanRows, row.s.Work.SortRows, row.l.Work.SortRows, row.s.Work.ReadSteps, row.l.Work.ReadSteps,
+			row.s.OutputRows, row.l.OutputRows, a.DBTime.Round(time.Microsecond), b.DBTime.Round(time.Microsecond),
 			sweepPMSComparison(row.key, a, b), sweepReportText(row.why))
 		if len(row.issues) != 0 {
 			failure := newSweepFailure(row.key, shape, row.issues, row.s, row.l)

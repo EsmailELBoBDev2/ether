@@ -620,19 +620,11 @@ func TestReleaseBackfillChunks(t *testing.T) {
 	}
 }
 
-// inPlaceIndexHold builds the widest index of table again under another
-// name, in a transaction it rolls back, and returns how long that took.
+// inPlaceIndexHold times the probe in a transaction that it rolls back.
 func inPlaceIndexHold(t *testing.T, db *sql.DB, table string) (time.Duration, string) {
 	t.Helper()
 	ctx := context.Background()
-	var name, columns string
-	err := db.QueryRowContext(ctx, `SELECT il.name, (SELECT group_concat(quote(ii.name),',') FROM pragma_index_xinfo(il.name) ii WHERE ii.key=1 AND ii.name IS NOT NULL)
-		FROM pragma_index_list(?) il ORDER BY (SELECT COUNT(*) FROM pragma_index_xinfo(il.name) ii WHERE ii.key=1) DESC LIMIT 1`, table).Scan(&name, &columns)
-	if errors.Is(err, sql.ErrNoRows) || columns == "" {
-		name, columns = "rowid", "rowid"
-	} else if err != nil {
-		t.Fatal(err)
-	}
+	name, statement := inPlaceIndexProbe(t, db, table)
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -642,7 +634,7 @@ func inPlaceIndexHold(t *testing.T, db *sql.DB, table string) (time.Duration, st
 		t.Fatal(err)
 	}
 	began := time.Now()
-	_, err = conn.ExecContext(ctx, `CREATE INDEX guard_in_place_probe ON "`+table+`"(`+strings.ReplaceAll(columns, "'", `"`)+`)`)
+	_, err = conn.ExecContext(ctx, statement)
 	held := time.Since(began)
 	if _, rerr := conn.ExecContext(ctx, `ROLLBACK`); rerr != nil {
 		t.Fatal(rerr)
@@ -651,4 +643,75 @@ func inPlaceIndexHold(t *testing.T, db *sql.DB, table string) (time.Duration, st
 		t.Fatalf("index %s again: %v", table, err)
 	}
 	return held, name
+}
+
+// SQLite stores explicit index definitions without IF NOT EXISTS. Replace
+// just the index name, preserving expressions, collations and predicates.
+var guardIndexHead = regexp.MustCompile(`(?is)^(CREATE\s+(?:UNIQUE\s+)?INDEX\s+)(?:"(?:[^"]|"")*"|'(?:[^']|'')*'|\[[^]]+\]|` + "`[^`]*`" + `|\S+)\s+ON\s+`)
+
+func inPlaceIndexProbe(t *testing.T, db *sql.DB, table string) (name, statement string) {
+	t.Helper()
+	const probe = "guard_in_place_probe"
+	ctx := t.Context()
+	var ddl sql.NullString
+	err := db.QueryRowContext(ctx, `SELECT il.name, s.sql FROM pragma_index_list(?) il
+		LEFT JOIN sqlite_schema s ON s.type='index' AND s.name=il.name
+		ORDER BY (SELECT COUNT(*) FROM pragma_index_xinfo(il.name) ii WHERE ii.key=1) DESC, il.name LIMIT 1`, table).Scan(&name, &ddl)
+	var columns string
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		// SQLite cannot index the implicit rowid. Prefer a declared
+		// INTEGER PRIMARY KEY alias, otherwise a real stored column.
+		var column string
+		if err := db.QueryRowContext(ctx, `SELECT name FROM pragma_table_xinfo(?) WHERE hidden=0 ORDER BY pk>0 DESC,cid LIMIT 1`, table).Scan(&column); err != nil {
+			t.Fatalf("probe column for %s: %v", table, err)
+		}
+		name, columns = "column "+column, quoteUpgradeName(column)
+	case err != nil:
+		t.Fatal(err)
+	case ddl.Valid:
+		if !guardIndexHead.MatchString(ddl.String) {
+			t.Fatalf("unrecognized index definition: %s", ddl.String)
+		}
+		return name, guardIndexHead.ReplaceAllString(ddl.String, "${1}"+probe+" ON ")
+	default:
+		// PRIMARY KEY and UNIQUE constraints have no stored CREATE INDEX.
+		if err := db.QueryRowContext(ctx, `SELECT group_concat(term, ',') FROM (
+			SELECT printf('"%w" COLLATE "%w" %s', name, coll, CASE WHEN "desc" THEN 'DESC' ELSE 'ASC' END) AS term
+			FROM pragma_index_xinfo(?) WHERE key=1 ORDER BY seqno)`, name).Scan(&columns); err != nil {
+			t.Fatalf("probe keys for %s: %v", name, err)
+		}
+		return name, "CREATE UNIQUE INDEX " + probe + " ON " + quoteUpgradeName(table) + "(" + columns + ")"
+	}
+	return name, "CREATE INDEX " + probe + " ON " + quoteUpgradeName(table) + "(" + columns + ")"
+}
+
+func TestInPlaceIndexHoldRebuildsStoredKeys(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	const expr = ` ON channels(lower(name),length(name) DESC) WHERE enabled=1`
+	if _, err := db.Exec(`CREATE TABLE channels(id TEXT PRIMARY KEY, name TEXT, enabled INTEGER);
+		INSERT INTO channels VALUES ('a','Foo',1),('b','foo',0);
+		CREATE UNIQUE INDEX "channel names"` + expr + `;
+		CREATE TABLE pairs("first key" TEXT COLLATE NOCASE, second INTEGER, UNIQUE("first key",second DESC));
+		CREATE TABLE plain(id INTEGER PRIMARY KEY, data TEXT);`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ table, want string }{
+		{"channels", "CREATE UNIQUE INDEX guard_in_place_probe" + expr},
+		{"pairs", `CREATE UNIQUE INDEX guard_in_place_probe ON "pairs"("first key" COLLATE "NOCASE" ASC,"second" COLLATE "BINARY" DESC)`},
+		{"plain", `CREATE INDEX guard_in_place_probe ON "plain"("id")`},
+	} {
+		if _, got := inPlaceIndexProbe(t, db, tc.table); got != tc.want {
+			t.Fatalf("%s: got %q, want %q", tc.table, got, tc.want)
+		}
+		inPlaceIndexHold(t, db, tc.table)
+		if sqliteIndexExists(t, db, "guard_in_place_probe") {
+			t.Fatal("probe survived rollback")
+		}
+	}
 }

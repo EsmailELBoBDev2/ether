@@ -381,6 +381,7 @@ type memberSet struct {
 	hash         string
 	loadedAt     time.Time
 	partialBuild bool
+	deferredKeys bool // a scheduled delta published the build without reading the full member list
 }
 
 // has reports membership; the lookup set is built once per member set.
@@ -650,6 +651,14 @@ func (s *Service) buildWithViewerAirBudget(ctx context.Context, row *specRow, vi
 			return nil, err
 		}
 		if !fresh || result.fresh {
+			if err == nil && result.members.deferredKeys && ctx.Value(scanBuildKey{}) == nil {
+				keys, _, err := s.loadMembers(ctx, row.id)
+				if err != nil {
+					return nil, err
+				}
+				ms := result.members
+				return s.newMemberSet(row.spec, keys, nil, ms.builtAt, ms.changedAt, ms.hash), nil
+			}
 			return result.members, err
 		}
 		// A completed evaluation can resolve a source and rewrite the spec.
@@ -679,7 +688,11 @@ func (s *Service) noteBuild(row *specRow, bk buildKey, ms *memberSet, err error,
 	}
 	s.mu.Lock()
 	if err == nil {
-		s.members[row.id] = ms
+		if ms.deferredKeys {
+			delete(s.members, row.id)
+		} else {
+			s.members[row.id] = ms
+		}
 		delete(s.failed, bk)
 	} else if !errors.Is(err, context.Canceled) && !(viewerAirBuild && errors.Is(err, context.DeadlineExceeded)) {
 		s.failed[bk] = s.now()
@@ -688,6 +701,20 @@ func (s *Service) noteBuild(row *specRow, bk buildKey, ms *memberSet, err error,
 }
 
 func (s *Service) buildNow(ctx context.Context, row *specRow, viewerAirBuild bool) (*memberSet, error) {
+	// A refresh keeps a catalogue build from what changed since (delta.go).
+	// A forced rebuild evaluates in full.
+	if !freshLists(ctx) {
+		d, err := s.refreshDelta(ctx, row)
+		if err == nil {
+			return s.deltaMembers(ctx, row, d)
+		}
+		if errors.Is(err, errBuildSuperseded) {
+			return nil, err
+		}
+		if !errors.Is(err, errNoDelta) {
+			s.log.Debug("collections: delta refresh failed; evaluating in full", "id", row.publicID(), "err", err)
+		}
+	}
 	pb, err := s.evaluateBuild(ctx, row, viewerAirBuild, nil)
 	if err != nil {
 		return nil, err
@@ -761,7 +788,13 @@ func (s *Service) evaluateBuild(ctx context.Context, row *specRow, viewerAirBuil
 			resolved = js
 		}
 	}
-	return &pendingBuild{row: row, res: res, resolved: resolved, started: started, at: s.now().UTC().Truncate(time.Second), writes: writes}, nil
+	at := s.now().UTC().Truncate(time.Second)
+	if res.changePos > 0 {
+		// Moving date rules were evaluated at this instant. A release
+		// that crosses an edge before the build commits still needs a delta.
+		at = res.builtAt.UTC().Truncate(time.Second)
+	}
+	return &pendingBuild{row: row, res: res, resolved: resolved, started: started, at: at, writes: writes}, nil
 }
 
 // storeBuild stores an evaluated build: first what a read request's
@@ -790,12 +823,15 @@ func (s *Service) storeBuild(ctx context.Context, pb *pendingBuild) (*memberSet,
 		sourceKind = row.spec.Sources[0].Kind
 	}
 
-	changedAt, itemRefs, err := s.saveBuildWithRefs(ctx, row.id, row.rawSpec, resolved, res.keys, res.unshared, res.itemCount(), res.warnings, res.hash, at, res.incomplete, res.partialList != "")
+	changedAt, itemRefs, err := s.saveBuildWithRefs(ctx, row.id, row.rawSpec, resolved, res.keys, res.unshared, res.itemCount(), res.warnings, res.hash, at, res.incomplete, res.partialList != "", memberSave{sortKeys: res.sortKeys, changeEpoch: res.changeEpoch, changePos: res.changePos})
 	if err != nil {
 		if errors.Is(err, errIncompleteBuild) && pluginAddonID(row.spec) == "" {
 			s.log.Warn("collections: kept the saved build", "id", row.publicID(), "warnings", res.warnings)
 		}
 		return nil, err
+	}
+	if res.changePos > 0 {
+		s.advanceDeltaConsumer(ctx, res.changeEpoch)
 	}
 	s.promoteMembers(ctx, res.keys)
 	took := time.Since(started)

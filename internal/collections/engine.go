@@ -48,6 +48,11 @@ type buildResult struct {
 	builtAt  time.Time
 	hash     string
 	resolved core.CollectionSpec // spec with labels resolved to ids
+	// For a build deltas can keep (delta.go): the change journal position
+	// it read the catalogue at, and each member's sort key.
+	changeEpoch int64
+	changePos   int64
+	sortKeys    map[core.RatingKey]string
 }
 
 // itemCount is what the owner sees: matches capped by the limit.
@@ -66,6 +71,10 @@ type evalOptions struct {
 	persist       bool
 	prior         []core.RatingKey
 	boundAirFetch bool
+	// only, for a delta (delta.go), restricts the catalogue to these titles.
+	only []core.RatingKey
+	// now, when set, is the evaluation's time.
+	now time.Time
 }
 
 // cand is a candidate title with the rules a source already guarantees.
@@ -92,6 +101,9 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 		return nil, err
 	}
 	res := &buildResult{spec: sp, builtAt: s.now()}
+	if !opt.now.IsZero() {
+		res.builtAt = opt.now
+	}
 	warn := func(format string, args ...any) { res.warnings = append(res.warnings, fmt.Sprintf(format, args...)) }
 	lookupFailed := func(format string, args ...any) {
 		res.incomplete = true
@@ -245,7 +257,20 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 		}
 		named = append(named, opt.prior...)
 		anyPersonal := sp.Match == MatchAny && len(res.personal) > 0
-		snap, err = s.ruleSnapshot(ctx, sp, rules, excludes, ec, hasCatalog, anyPersonal, named, res.builtAt)
+		if opt.only != nil {
+			snap, err = s.onlySnapshot(ctx, opt.only, res.builtAt)
+		} else {
+			if opt.persist && hasCatalog && s.deltaCapable(ctx, sp) {
+				// Deltas keep this build from the catalogue's changes after
+				// the position read before the catalogue is. Without one,
+				// the next refresh reads in full.
+				if res.changeEpoch, res.changePos, err = s.deltaPosition(ctx); err != nil {
+					s.log.Debug("collections: the change journal is not available", "err", err)
+					res.changeEpoch, res.changePos = 0, 0
+				}
+			}
+			snap, err = s.ruleSnapshot(ctx, sp, rules, excludes, ec, hasCatalog, anyPersonal, named, res.builtAt)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("collections: catalogue read: %w", err)
 		}
@@ -494,6 +519,16 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 	}
 	sortCands(kept, sp.Sort, sp.SortDesc, randomSeed(opt.seed, sp, ec.now))
 	res.total = len(kept)
+	if res.changePos > 0 && len(kept) >= maxMembers {
+		// A capped build leaves matches out, which a delta cannot see.
+		res.changeEpoch, res.changePos = 0, 0
+	}
+	if res.changePos > 0 || opt.only != nil {
+		res.sortKeys = make(map[core.RatingKey]string, len(kept))
+		for _, c := range kept {
+			res.sortKeys[c.e.key] = memberSortKey(sp.Sort, sp.SortDesc, c.e)
+		}
+	}
 	if anyPersonal {
 		// Unshared members are only candidates for per-viewer rules: the
 		// count and the cap belong to titles meeting a shared rule, which

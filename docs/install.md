@@ -291,7 +291,7 @@ services:
   and its runtime. Check `CapEff` in `/proc/<ether-pid>/status` for
   `CAP_PERFMON` (for example, decode the hexadecimal mask with
   `capsh --decode=<hex-mask>` where available).
-  `CapBnd` only shows the bounding set. See [Linux capability rules](https://man7.org/linux/man-pages/man7/capabilities.7.html#Effect_of_user_ID_changes_on_capabilities)
+  `CapBnd` only shows the bounding set. See [Linux capability rules](https://man7.org/linux/man-pages/man7/capabilities.7.html#DESCRIPTION)
   and [process status fields](https://man7.org/linux/man-pages/man5/proc_pid_status.5.html).
 - **Check Docker's system call filter.** Docker Engine 23.0 added a rule
   allowing `perf_event_open` with `CAP_PERFMON` in its built-in seccomp profile.

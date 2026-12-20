@@ -222,7 +222,7 @@ func beginPostgresSplit(ctx context.Context, tx *sql.Tx, m migration, split post
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, createMigrationProgress); err != nil {
+	if err := ensurePostgresMigrationProgress(ctx, tx); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO schema_migration_progress(component,version,cursor) VALUES(?,?,?)

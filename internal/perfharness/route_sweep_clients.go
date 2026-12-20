@@ -68,6 +68,12 @@ func sweepHomeRequest(request sweepRequest) bool {
 func (r *Runner) sweepRestrictedSession(ctx context.Context, viewer Viewer, client Client, owner *session) (*session, error) {
 	s := r.session(viewer, client)
 	for k, v := range owner.vars {
+		if client.Surface == "stremio" {
+			switch k {
+			case "movieMeta", "seriesMeta", "stremioPoster", "stremioTicket":
+				continue // Restricted discovery must supply its own titles and grants.
+			}
+		}
 		if _, own := s.vars[k]; !own {
 			s.vars[k] = v
 		}

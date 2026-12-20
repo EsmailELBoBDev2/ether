@@ -1642,11 +1642,16 @@ func seedRouteSweepMCP(ctx context.Context, a *App, viewers []perfharness.Viewer
 
 func seedRouteSweepApp(ctx context.Context, a *App, viewers []perfharness.Viewer, dir string, scale perfharness.Scale) error {
 	viewer, factor := viewers[0], scale.SweepFactor
+	if err := stockRouteSweepRestrictedMovie(ctx, a, perfGateNow()); err != nil {
+		return err
+	}
 	var poster bytes.Buffer
 	if err := jpeg.Encode(&poster, image.NewRGBA(image.Rect(0, 0, 10, 16)), nil); err != nil {
 		return err
 	}
-	for _, key := range []string{"original/p.jpg", "w500/p.jpg", "w185/p.jpg", "original/b.jpg"} {
+	// Stremio and Vela use the shared poster reader's w780 working
+	// master. Reuse the stock pixels so both read it offline.
+	for _, key := range []string{"original/p.jpg", "w780/p.jpg", "w500/p.jpg", "w185/p.jpg", "original/b.jpg"} {
 		if _, _, err := a.images.GetLoaded(ctx, key, func(context.Context) ([]byte, string, error) {
 			return poster.Bytes(), "image/jpeg", nil
 		}); err != nil {

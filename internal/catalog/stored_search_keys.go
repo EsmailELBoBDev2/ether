@@ -588,8 +588,9 @@ func storedPostingDriver(arm storedPostingArm) string {
 //     storedPostingCompleteRead postings, the page reads all of them and
 //     ranks them by exact live score.
 //   - A longer list is walked in its stored order (impact band, then tier
-//     and key) and stops at the prefix-th admitted title. A range walks the
-//     short-prefix list that contains it and probes the range by key.
+//     and key) for a fixed window of admitted titles (the same bound), which
+//     is then ranked by exact live score. A range walks the short-prefix
+//     list that contains it and probes the range by key.
 //
 // One bounded probe picks the branch, so the statement shape never depends
 // on the data.
@@ -691,10 +692,15 @@ func (c *Catalog) renderStoredPostingRanks(arms []storedPostingArm, visible stri
 		if arm.franchise {
 			order += ",t.key"
 		}
-		walk := columns + " FROM catalog_search_postings p" + join + " WHERE " + walkWhere + " AND " + tailSQL + order + " LIMIT ?"
+		// Read a fixed window in stored order, then rank it by exact live
+		// score: titles that share the boundary band (or, in a coverage
+		// list, a better tier in a lower band) are ordered by score, not by
+		// key, while the read stays bounded by the window.
+		walk := "SELECT key,name_rank,score FROM (" + columns + ",t.popularity AS walk_popularity FROM catalog_search_postings p" + join +
+			" WHERE " + walkWhere + " AND " + tailSQL + order + " LIMIT ?) AS posting_order ORDER BY score DESC,walk_popularity DESC,key LIMIT ?"
 		args = append(args, walkArgs...)
 		args = append(args, tailArgs...)
-		args = append(args, prefix)
+		args = append(args, read, prefix)
 		args = append(args, probeBind...)
 		args = append(args, read+1, read)
 		chunks = append(chunks, "SELECT * FROM ("+walk+") AS posting_walk WHERE "+probe+">?")

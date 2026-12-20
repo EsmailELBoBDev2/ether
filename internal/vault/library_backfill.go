@@ -43,6 +43,11 @@ const (
 )
 
 func init() {
+	// The ranges by title read the title index, which vault_library_indexes
+	// builds after the server listens.
+	for _, backfill := range []string{libraryCountsBackfill, librarySourceBackfill, librarySearchBackfill} {
+		store.RegisterAfterVersion(backfill, 1, "vault_library_indexes", 1)
+	}
 	store.RegisterBackfill(libraryCountsBackfill, "vault", 12,
 		func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
 			return backfillLibraryCounts(ctx, tx, store.SQLite, cursor)

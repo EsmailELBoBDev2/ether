@@ -31,16 +31,23 @@ INSERT INTO vault_library_stats SELECT 1, (SELECT count(*) FROM vault_library_co
  count(CASE WHEN dead=0 THEN 1 END), COALESCE(sum(CASE WHEN dead=0 THEN len ELSE 0 END),0),
  COALESCE(sum(avoided),0), COALESCE(sum(searches_avoided),0) FROM vault_releases;
 `
-	refresh := func(key string) string {
+	refreshWhen := func(key, gate string) string {
 		return `
  UPDATE vault_library_counts SET (last_used,latest_release)=(
   SELECT last_used,key FROM vault_releases WHERE dead=0
    AND ` + libraryTitleKey + `=vault_library_counts.title_key ORDER BY last_used DESC,key DESC LIMIT 1
- ) WHERE releases>0 AND title_key=` + key + `
+ ) WHERE releases>0 AND title_key=` + key + gate + `
   AND EXISTS (SELECT 1 FROM vault_releases WHERE dead=0
    AND ` + libraryTitleKey + `=vault_library_counts.title_key);
 `
 	}
+	refresh := func(key string) string { return refreshWhen(key, "") }
+	// The lookup by title reads every release until vault_library_indexes
+	// builds the title index after the server listens. The triggers skip
+	// it until then; the counts backfill, which runs after that index, sets
+	// every title's latest release.
+	const sqliteIndexed = " AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='index' AND name='vault_library_title')"
+	const postgresIndexed = " AND to_regclass('vault_library_title') IS NOT NULL"
 	oldKey := strings.ReplaceAll(titleKeyExpression, "@", "old.")
 	newKey := strings.ReplaceAll(titleKeyExpression, "@", "new.")
 	remove := `
@@ -53,7 +60,7 @@ INSERT INTO vault_library_stats SELECT 1, (SELECT count(*) FROM vault_library_co
  bytes=bytes-CASE WHEN old.dead=0 THEN old.len ELSE 0 END,
  grabs=grabs-old.avoided, searches=searches-old.searches_avoided WHERE id=1;
  DELETE FROM vault_library_counts WHERE title_key=` + oldKey + ` AND releases=0;
-` + refresh(oldKey)
+` + refreshWhen(oldKey, "$indexed")
 	add := `
  INSERT INTO vault_library_counts(title_key,releases) SELECT ` + newKey + `, 1 WHERE new.dead=0
  ON CONFLICT(title_key) DO UPDATE SET releases=vault_library_counts.releases+1;
@@ -64,20 +71,22 @@ INSERT INTO vault_library_stats SELECT 1, (SELECT count(*) FROM vault_library_co
  releases=releases+CASE WHEN new.dead=0 THEN 1 ELSE 0 END,
  bytes=bytes+CASE WHEN new.dead=0 THEN new.len ELSE 0 END,
  grabs=grabs+new.avoided, searches=searches+new.searches_avoided WHERE id=1;
-` + refresh(newKey)
+` + refreshWhen(newKey, "$indexed")
 	unchanged := `old.dead=new.dead AND old.len=new.len AND old.avoided=new.avoided AND old.last_used=new.last_used
  AND old.searches_avoided=new.searches_avoided AND ` + oldKey + `=` + newKey
 
 	// The counts and the totals are filled after the server listens
 	// (library_backfill.go). Until then the totals row does not exist, so the
 	// triggers below leave it alone, and the backfill keeps its own.
+	sqliteAdd, sqliteRemove := strings.ReplaceAll(add, "$indexed", sqliteIndexed), strings.ReplaceAll(remove, "$indexed", sqliteIndexed)
+	add, remove = strings.ReplaceAll(add, "$indexed", postgresIndexed), strings.ReplaceAll(remove, "$indexed", postgresIndexed)
 	store.Register("vault", 12, schema+libraryStatsBackfillSchema(store.SQLite)+`
 CREATE TRIGGER vault_library_stats_insert AFTER INSERT ON vault_releases
-BEGIN`+add+`END;
+BEGIN`+sqliteAdd+`END;
 CREATE TRIGGER vault_library_stats_delete AFTER DELETE ON vault_releases
-BEGIN`+remove+`END;
+BEGIN`+sqliteRemove+`END;
 CREATE TRIGGER vault_library_stats_update AFTER UPDATE ON vault_releases
-WHEN NOT (`+unchanged+`) BEGIN`+remove+add+`END;
+WHEN NOT (`+unchanged+`) BEGIN`+sqliteRemove+sqliteAdd+`END;
 `)
 	postgresFunction := `
 CREATE OR REPLACE FUNCTION vault_update_library_stats() RETURNS trigger LANGUAGE plpgsql AS $$

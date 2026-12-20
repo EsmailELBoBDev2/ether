@@ -33,6 +33,9 @@ CREATE TABLE resolver_library_bind (
 		func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
 			return bindLibraryTitles(ctx, tx, store.Postgres, cursor)
 		})
+	// Binding a release changes its title, which the vault's triggers look
+	// up by the title index; vault_library_indexes builds it after listening.
+	store.RegisterAfterVersion(libraryTitleBackfill, 1, "vault_library_indexes", 1)
 	store.RegisterLocalTable("resolver_library_bind")
 }
 

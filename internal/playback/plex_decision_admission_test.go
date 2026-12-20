@@ -1,0 +1,134 @@
+package playback
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+func TestPlexDecisionPreparationWritesOnlyForNewEnforcedAdmission(t *testing.T) {
+	for _, limit := range []int{0, 1} {
+		name := "limits disabled"
+		if limit > 0 {
+			name = "limits enforced"
+		}
+		t.Run(name, func(t *testing.T) {
+			a, _, _ := twoNodes(t, func(h *harness, _ *Options) {
+				h.cfg.Server.MaxStreams = limit
+				h.cfg.Server.DefaultStreamLimit = limit
+			})
+			caps := defaultCaps("plex-tv")
+			caps.Protocol = "plex"
+			prepare := func(wantWrites int64) *core.PlaySession {
+				t.Helper()
+				ctx, trace := store.WithQueryStats(core.WithExplicitPlay(t.Context()))
+				// This is the source preparation API called by universal decision GET.
+				ps, err := a.m.PrepareWithin(ctx, 0, owner, movieKey, caps, "", false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := trace.Writes(); got != wantWrites {
+					t.Fatalf("preparation writes = %d, want %d; statements: %+v", got, wantWrites, trace.Statements())
+				}
+				if wantWrites == 0 && trace.WriteTransactions() != 0 {
+					t.Fatalf("zero-write preparation began %d write transactions", trace.WriteTransactions())
+				}
+				return ps
+			}
+			fresh := prepare(int64(limit))
+			reused := prepare(0)
+			if reused.ID != fresh.ID || !reused.PreparedOnly {
+				t.Fatalf("repeat decision did not reuse the prepared source: first=%s second=%s prepared=%t", fresh.ID, reused.ID, reused.PreparedOnly)
+			}
+		})
+	}
+}
+
+type heldDecisionSourceEngine struct {
+	core.Engine
+	open <-chan struct{}
+}
+
+func (e *heldDecisionSourceEngine) Open(ctx context.Context, id string, nzb []byte) (core.MediaSource, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-e.open:
+		return e.Engine.Open(ctx, id, nzb)
+	}
+}
+
+func TestPlexDecisionPreparationReservesOneClusterSlotAtomically(t *testing.T) {
+	open := make(chan struct{})
+	a, b, _ := twoNodes(t, func(h *harness, o *Options) {
+		h.cfg.Server.MaxStreams = 1
+		o.PrepareTimeout = 10 * time.Second
+		h.testEngine = &heldDecisionSourceEngine{Engine: h.engine, open: open}
+	})
+	type result struct {
+		manager *Manager
+		session *core.PlaySession
+		err     error
+		trace   *store.QueryStats
+	}
+	begin := make(chan struct{})
+	results := make(chan result, 2)
+	ctx, cancel := context.WithTimeout(core.WithExplicitPlay(t.Context()), 8*time.Second)
+	defer cancel()
+	for i, m := range []*Manager{a.m, b.m} {
+		caps := defaultCaps([]string{"plex-tv", "plex-phone"}[i])
+		caps.Protocol = "plex"
+		go func() {
+			req, trace := store.WithQueryStats(ctx)
+			<-begin
+			ps, err := m.PrepareWithin(req, 0, owner, movieKey, caps, "", false)
+			results <- result{m, ps, err, trace}
+		}()
+	}
+	close(begin)
+
+	denied := <-results
+	if !errors.Is(denied.err, core.ErrStreamLimit) || denied.session != nil || denied.trace.Writes() != 0 {
+		t.Fatalf("competing decision = %v, %v, writes=%d, want stream-limit denial without mutation",
+			denied.session, denied.err, denied.trace.Writes())
+	}
+	var pending int
+	if err := a.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM playback_live_sessions WHERE kind=?", unitPending).Scan(&pending); err != nil || pending != 1 {
+		t.Fatalf("pending stream claims = %d, %v, want 1", pending, err)
+	}
+
+	close(open)
+	winner := <-results
+	if winner.err != nil || winner.session == nil || winner.trace.Writes() != 1 || winner.trace.WriteTransactions() != 1 {
+		t.Fatalf("winning decision = %v, %v, writes=%d, transactions=%d",
+			winner.session, winner.err, winner.trace.Writes(), winner.trace.WriteTransactions())
+	}
+	var claimWrites int64
+	for _, stmt := range winner.trace.Statements() {
+		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(stmt.SQL)), "INSERT INTO PLAYBACK_LIVE_SESSIONS(") {
+			claimWrites += stmt.Count
+		}
+	}
+	if claimWrites != 1 {
+		t.Fatalf("request did not make exactly one stream claim: %+v", winner.trace.Statements())
+	}
+	eventually(t, "pending claim becomes the prepared session", func() bool {
+		var kind string
+		return a.db.QueryRowContext(t.Context(), "SELECT kind FROM playback_live_sessions").Scan(&kind) == nil && kind == unitSession
+	})
+	winner.manager.Stop(winner.session.ID)
+	eventually(t, "prepared session releases its cluster claim", func() bool {
+		var remaining int
+		return a.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM playback_live_sessions").Scan(&remaining) == nil && remaining == 0
+	})
+	caps := defaultCaps("plex-retry")
+	caps.Protocol = "plex"
+	if _, err := denied.manager.PrepareWithin(ctx, 0, owner, movieKey, caps, "", false); err != nil {
+		t.Fatalf("previously denied node could not play after cleanup: %v", err)
+	}
+}

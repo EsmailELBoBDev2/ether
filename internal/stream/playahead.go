@@ -467,8 +467,12 @@ func (s *source) playAheadRun() (again bool, err error) {
 }
 
 func (s *source) playAheadFetchOpts(ctx context.Context, c *cursor, parallel int) rangeOpts {
+	var tally *sessionTally
+	if c != nil {
+		tally = c.tally.Load()
+	}
 	return rangeOpts{
-		parallel: parallel, meter: &s.meter, drain: true, failFast: true,
+		parallel: parallel, meter: &s.meter, tally: tally, drain: true, failFast: true,
 		missing: func(begin, end int64) bool { return s.reportReadAheadGap(ctx, c, begin, end) },
 	}
 }

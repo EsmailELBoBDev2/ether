@@ -52,6 +52,14 @@ func newOwnedCollectionSelection(db *sql.DB, now time.Time, owner int64, typ cor
 	args := []any{owner, typ, typ, now.Unix()}
 	if scope == "" {
 		witness = `EXISTS(SELECT 1 FROM collections_release_projection p WHERE p.id=s.id AND p.release_at<=?)`
+		if store.DialectOf(db) == store.Postgres {
+			// A collection with a queued member write is read from its
+			// source until the fold refreshes its projection.
+			witness = `(CASE WHEN s.id IN (` + collectionReleasePendingSpecs + `)
+				THEN EXISTS(SELECT 1 FROM collections_release_source r WHERE r.id=s.id AND r.release_at<=?)
+				ELSE EXISTS(SELECT 1 FROM collections_release_projection p WHERE p.id=s.id AND p.release_at<=?) END)`
+			args = append(args, now.Unix())
+		}
 	} else {
 		args = append(args, now.Unix())
 	}
@@ -102,13 +110,27 @@ func (s *OwnedCollectionSelection) Page(ctx context.Context, visibleExceptions [
 		}
 		// Exception IDs are selected from outside the ordinary witness.
 		// Their serving-time visibility was already established by the caller.
-		err := s.db.QueryRowContext(ctx, `WITH owners(id) AS (SELECT CAST(0 AS BIGINT) UNION SELECT CAST(? AS BIGINT)),
+		query := `WITH owners(id) AS (SELECT CAST(0 AS BIGINT) UNION SELECT CAST(? AS BIGINT)),
 			types(kind) AS (SELECT CAST(? AS TEXT) UNION SELECT CAST(? AS TEXT))
 			SELECT COALESCE(SUM((SELECT total FROM collections_release_totals r
 			WHERE r.owner_user_id=owners.id AND r.browse_type=types.kind AND r.release_at<=?
 			ORDER BY r.release_at DESC LIMIT 1)),0)
-			FROM owners CROSS JOIN types`, s.owner, typ, mixed, s.now).Scan(&total)
-		if err != nil {
+			FROM owners CROSS JOIN types`
+		args := []any{s.owner, typ, mixed, s.now}
+		if store.DialectOf(s.db) == store.Postgres {
+			// The cumulative counts lack collections whose member writes
+			// are still queued. Replace their projected entry with the one
+			// their source gives now, in the same snapshot; owner and type
+			// are never queued.
+			query = `SELECT (` + query + `)+(SELECT COALESCE(SUM(
+				CASE WHEN r.release_at<=? THEN 1 ELSE 0 END-CASE WHEN p.release_at<=? THEN 1 ELSE 0 END),0)
+				FROM (SELECT DISTINCT spec_id FROM (` + collectionReleasePendingSpecs + `) queued) d
+				JOIN collections_release_source r ON r.id=d.spec_id
+				LEFT JOIN collections_release_projection p ON p.id=d.spec_id
+				WHERE r.owner_user_id IN (0,?) AND (?='*' OR r.browse_type IN (?,?)))`
+			args = append(args, s.now, s.now, s.owner, typ, typ, mixed)
+		}
+		if err := s.db.QueryRowContext(ctx, query, args...).Scan(&total); err != nil {
 			return nil, 0, err
 		}
 		total += len(visibleExceptions)

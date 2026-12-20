@@ -214,7 +214,7 @@ func (c *Catalog) storedPostingFrequencies(ctx context.Context, grams []string) 
 		args[i] = gram
 	}
 	rows, err := store.QueryRead(ctx, c.metadataReader(ctx),
-		"SELECT gram,documents FROM catalog_search_frequency WHERE gram IN ("+placeholders(len(args))+")", args...)
+		"SELECT gram,documents FROM "+searchFrequencyFrom(store.DialectOf(c.db), "")+" WHERE gram IN ("+placeholders(len(args))+")", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -233,16 +233,17 @@ func (c *Catalog) storedPostingFrequencies(ctx context.Context, grams []string) 
 func (c *Catalog) resolveLexiconTermFrequencies(ctx context.Context, terms []storedSearchTerm) error {
 	var branches []string
 	var args []any
+	frequency := searchFrequencyFrom(store.DialectOf(c.db), "")
 	for i := range terms {
 		if !terms[i].lexiconPrefix {
 			continue
 		}
 		branches = append(branches, "SELECT CAST(? AS INTEGER) AS idx,"+
-			"COALESCE((SELECT documents FROM catalog_search_frequency WHERE gram=?),0) AS exact_docs,"+
+			"COALESCE((SELECT documents FROM "+frequency+" WHERE gram=?),0) AS exact_docs,"+
 			"COALESCE(SUM(documents),0) AS suffix_docs,"+
 			"COUNT(*) AS suffix_words,"+
 			"COALESCE(MIN(gram),'') AS single_gram "+
-			"FROM catalog_search_frequency WHERE gram>? AND gram<? AND documents>0")
+			"FROM "+frequency+" WHERE gram>? AND gram<? AND documents>0")
 		args = append(args, i, terms[i].gramLo, terms[i].gramLo, terms[i].gramHi)
 	}
 	if len(branches) == 0 {
@@ -294,6 +295,25 @@ func (c *Catalog) storedSpellingMatches(ctx context.Context, word string, edits 
 		WHERE w.word<>?
 	)
 	SELECT word,documents FROM near WHERE edits<=? ORDER BY edits,documents DESC,word LIMIT ?`
+	if store.DialectOf(c.db) == store.Postgres {
+		// The fold adds a new word's signatures after its writer commits.
+		// Until then the word is matched from the committed deltas, and every
+		// word's count includes them, so a word whose last title went away
+		// is not suggested.
+		marks := placeholders(len(signatures))
+		query = `WITH words AS MATERIALIZED (
+		SELECT word FROM catalog_search_spellings WHERE signature IN (` + marks + `)
+		UNION SELECT substr(d.gram,3) FROM catalog_search_frequency_delta d
+		WHERE d.gram>='v:' AND d.gram<'v;' AND length(d.gram) BETWEEN 5 AND 22
+		 AND EXISTS(SELECT 1 FROM ether_lexeme_signatures(substr(d.gram,3)) AS s(term) WHERE s.term IN (` + marks + `))
+	), near AS MATERIALIZED (
+		SELECT w.word,f.documents,ether_rank_distance(?,w.word,?) AS edits
+		FROM words w CROSS JOIN LATERAL (SELECT documents FROM ` + searchFrequencyFrom(store.Postgres, "") + ` WHERE gram='v:'||w.word OFFSET 0) f
+		WHERE w.word<>? AND f.documents>0
+	)
+	SELECT word,documents FROM near WHERE edits<=? ORDER BY edits,documents DESC,word LIMIT ?`
+		args = append(args, args...)
+	}
 	args = append(args, word, edits, word, edits, searchNearPerWord)
 	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), query, args...)
 	if err != nil {

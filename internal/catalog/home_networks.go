@@ -12,6 +12,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
+	"github.com/braedonsaunders/ether/internal/networkindex"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -431,7 +432,7 @@ func (p networkReadPlan) bucketWitness(alias, name string) (string, []any) {
 	}
 	args = append(append(slices.Clone(witnessArgs), args...), witnessArgs...)
 	witness += " ORDER BY m.released_ts,m.key LIMIT 1)"
-	return "SELECT " + witness + " FROM network_index_counts b WHERE " + dims +
+	return "SELECT " + witness + " FROM " + networkindex.CountTotals + " b WHERE " + dims +
 		" AND " + witness + " IS NOT NULL LIMIT 1", args
 }
 
@@ -467,7 +468,7 @@ func (c *Catalog) HomeNetworkWindow(ctx context.Context, filters []core.Filter, 
 				dims += " AND b.eligible=1"
 			}
 			bucketQueries = append(bucketQueries, "SELECT b.scope,b.studio,b.eligible,b.rating_rank,"+
-				strconv.Itoa(i)+" FROM network_index_counts b WHERE b.titles>0 AND "+dims)
+				strconv.Itoa(i)+" FROM "+networkindex.CountTotals+" b WHERE b.titles>0 AND "+dims)
 			bucketArgs = append(bucketArgs, args)
 		}
 	}

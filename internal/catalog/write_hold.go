@@ -57,6 +57,8 @@ func (c *Catalog) retryCatalogWrite(ctx context.Context, write func(context.Cont
 		if !catalogTransactionAborted(err) || ctx.Err() != nil || attempt == catalogWriteAttempts {
 			return err
 		}
+		c.abortedWrites.Add(1)
+		c.log.Debug("catalog: write aborted, retrying", "attempt", attempt, "err", err)
 	}
 }
 

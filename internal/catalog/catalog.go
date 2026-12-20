@@ -377,6 +377,10 @@ type Catalog struct {
 
 	// High-speed in-memory read caches, invalidated atomically on writes.
 	writeGen            catalogueWriteGeneration
+	// abortedWrites counts catalogue transactions PostgreSQL aborted and
+	// retryCatalogWrite ran again (a deadlock, a serialization failure or
+	// a raced insert).
+	abortedWrites atomic.Int64
 	evidenceGen         atomic.Uint64
 	plannerStatsWake    chan struct{}
 	plannerStatsRows    atomic.Uint64

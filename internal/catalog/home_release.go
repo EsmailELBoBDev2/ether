@@ -304,6 +304,9 @@ func (c *Catalog) checkExactSearchMovieHomeRelease(ctx context.Context, q search
 // own commit like any detail refresh: the release gate reads the stored
 // dates, and a slow local commit must not hide a released movie.
 func (c *Catalog) hydrateSearchMovieDetails(ctx context.Context, key string, id int64) error {
+	if providerAwaited(ctx) {
+		return c.awaitSearchMovieDetails(ctx, key, id)
+	}
 	budget, ok := ctx.Value(waitBudgetKey{}).(*waitBudget)
 	if !ok {
 		return c.hydrate(ctx, key, searchRemoteWait, func(ctx context.Context) error {
@@ -339,6 +342,57 @@ func (c *Catalog) hydrateSearchMovieDetails(ctx context.Context, key string, id 
 	case <-timer.C:
 		budget.remaining.Add(-int64(allowance))
 		return errHydrating
+	}
+}
+
+// awaitSearchMovieDetails is the release check for a search whose response
+// waits for the provider (providerAwaited). TMDB's answer is bounded by the
+// provider request allowance, as every search lookup is; once TMDB has
+// answered, the check waits for the title's commit however long the server
+// takes, because the release gate reads the stored dates.
+func (c *Catalog) awaitSearchMovieDetails(ctx context.Context, key string, id int64) error {
+	answered := make(chan struct{})
+	var once sync.Once
+	h := c.startHydration(ctx, key, true, nil, func(ctx context.Context) (any, error) {
+		return nil, c.fetchMovieDetailsThen(ctx, id, func() { once.Do(func() { close(answered) }) })
+	})
+	if h == nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return errHydrating
+	}
+	finished := func() error {
+		select {
+		case <-h.published:
+			return nil
+		case <-h.done:
+			if h.isPublished() {
+				return nil
+			}
+			return h.err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	// A joined refresh started elsewhere never reports its TMDB answer;
+	// the provider allowance then bounds the whole wait.
+	provider := time.NewTimer(explicitTMDBSearchWait)
+	defer provider.Stop()
+	select {
+	case <-answered:
+		return finished()
+	case <-h.published:
+		return nil
+	case <-h.done:
+		if h.isPublished() {
+			return nil
+		}
+		return h.err
+	case <-provider.C:
+		return errHydrating
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 

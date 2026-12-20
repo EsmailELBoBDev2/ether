@@ -522,15 +522,26 @@ func perHour(n int64, hours float64) int64 {
 	return int64(float64(n)/hours + 0.5)
 }
 
+// censusTopSQL lists an origin's three most frequent statements, and every
+// statement that writes or begins a transaction.
 func censusTopSQL(o store.CensusOrigin) string {
 	var b strings.Builder
 	for i, st := range o.SQL {
-		if i == 3 {
-			break
+		if i >= 3 && !censusWriteSQL(st.SQL) {
+			continue
 		}
 		fmt.Fprintf(&b, "\n    %d× %s\n      at %s", st.Count, textclipSQL(st.SQL), st.Site)
 	}
 	return b.String()
+}
+
+func censusWriteSQL(sql string) bool {
+	verb, _, _ := strings.Cut(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(sql), "WITH")), " ")
+	switch strings.ToUpper(verb) {
+	case "INSERT", "UPDATE", "DELETE", "REPLACE", "BEGIN":
+		return true
+	}
+	return strings.Contains(strings.ToUpper(sql), " DELETE FROM ") || strings.Contains(strings.ToUpper(sql), " UPDATE ")
 }
 
 func textclipSQL(sql string) string {

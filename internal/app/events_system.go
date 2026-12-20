@@ -502,8 +502,15 @@ func (a *App) onWatchlistAvailable(ctx context.Context, userID int64, key core.R
 	name, mt, year := a.lookupTitleInfo(ctx, key)
 	watchedBy := 1
 	if a.db != nil && key != 0 {
+		// user_id 0 holds the server-wide friends feed, not a viewer.
 		var n int
-		if err := a.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT user_id) FROM watchlist_items WHERE rating_key=?`, int64(key)).Scan(&n); err == nil && n > 0 {
+		err := a.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT user_id) FROM watchlist_items WHERE item_key=? AND user_id<>0`, int64(key)).Scan(&n)
+		switch {
+		case err != nil:
+			if a.log != nil {
+				a.log.Warn("watchlist availability: count viewers", "title", key.String(), "err", err)
+			}
+		case n > 0:
 			watchedBy = n
 		}
 	}

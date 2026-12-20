@@ -786,9 +786,17 @@ const (
 // the newest undelivered row for a viewer and title, is kept.
 func (s *State) CompactSync(ctx context.Context, now time.Time) error {
 	cutoff := now.Add(-journalTerminalAge).UnixNano()
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM state_sync_journal
-		WHERE (delivered_at<>0 OR superseded<>0 OR dead<>0) AND occurred_at<?`, cutoff); err != nil {
+	// Read before write: an idle journal has nothing old to delete.
+	var old bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM state_sync_journal
+		WHERE (delivered_at<>0 OR superseded<>0 OR dead<>0) AND occurred_at<?)`, cutoff).Scan(&old); err != nil {
 		return err
+	}
+	if old {
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM state_sync_journal
+		WHERE (delivered_at<>0 OR superseded<>0 OR dead<>0) AND occurred_at<?`, cutoff); err != nil {
+			return err
+		}
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT user_id FROM state_sync_journal
 		WHERE delivered_at<>0 OR superseded<>0 OR dead<>0

@@ -797,7 +797,7 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 	}
 	// Unchanged rows are not rewritten: rewriting them would invalidate
 	// every policy snapshot on each scheduled refresh.
-	if err := applyMemberPlan(ctx, tx, id, plan); err != nil {
+	if err := s.applyMemberPlan(ctx, tx, id, plan); err != nil {
 		return time.Time{}, nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM collections_plugin_members WHERE spec_id=?`, id); err != nil {

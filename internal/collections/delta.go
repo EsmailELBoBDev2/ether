@@ -460,7 +460,7 @@ func (s *Service) storeDelta(ctx context.Context, row *specRow, st *deltaState, 
 			j++
 		}
 		run := place[i:j]
-		if err := placeMembers(ctx, tx, row.id, before, after, run, matched.sortKeys); err != nil {
+		if err := s.placeMembers(ctx, tx, row.id, before, after, run, matched.sortKeys); err != nil {
 			return nil, err
 		}
 		prev := core.RatingKey(0)
@@ -523,7 +523,7 @@ func memberNeighbour(ctx context.Context, tx *sql.Tx, id int64, sortKey string, 
 // placeMembers stores run between before and after (either may be nil, at
 // an end). Without room between them, the members around them are spread
 // out over a window that widens until it has room.
-func placeMembers(ctx context.Context, tx *sql.Tx, id int64, before, after *memberRow, run []core.RatingKey, sortKeys map[core.RatingKey]string) error {
+func (s *Service) placeMembers(ctx context.Context, tx *sql.Tx, id int64, before, after *memberRow, run []core.RatingKey, sortKeys map[core.RatingKey]string) error {
 	for width := 0; ; width = max(8, width*2) {
 		var left, right []memberRow
 		lo, hi := int64(-1), memberPosMax
@@ -572,7 +572,7 @@ func placeMembers(ctx context.Context, tx *sql.Tx, id int64, before, after *memb
 			r.pos = pos[i]
 			plan.upserts = append(plan.upserts, r)
 		}
-		return applyMemberPlan(ctx, tx, id, plan)
+		return s.applyMemberPlan(ctx, tx, id, plan)
 	}
 }
 

@@ -244,19 +244,17 @@ func longestIncreasing(seq []int) []bool {
 	return out
 }
 
-// memberWriteChunk bounds the rows one member write binds.
+// memberWriteChunk bounds the rows one member upsert binds.
 const memberWriteChunk = 200
 
 // applyMemberPlan writes plan in tx: the deletes, then the rows.
-func applyMemberPlan(ctx context.Context, tx *sql.Tx, id int64, plan *memberPlan) error {
-	for start := 0; start < len(plan.deletes); start += memberWriteChunk {
-		part := plan.deletes[start:min(start+memberWriteChunk, len(plan.deletes))]
-		args := make([]any, 0, len(part)+1)
-		args = append(args, id)
-		for _, p := range part {
-			args = append(args, p)
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM collections_members WHERE spec_id=? AND pos IN (`+store.Placeholders(len(part))+`)`, args...); err != nil {
+func (s *Service) applyMemberPlan(ctx context.Context, tx *sql.Tx, id int64, plan *memberPlan) error {
+	// PostgreSQL can scan every position of this collection for a batch
+	// of deletes. Bind the whole set once so a rebuild never repeats
+	// that scan per chunk. Positions can use all 62 bits.
+	if len(plan.deletes) != 0 {
+		positions, arg := store.IntegerKeyRows(store.DialectOf(s.db), plan.deletes)
+		if _, err := tx.ExecContext(ctx, `DELETE FROM collections_members WHERE spec_id=? AND pos IN (`+positions+`)`, id, arg); err != nil {
 			return err
 		}
 	}

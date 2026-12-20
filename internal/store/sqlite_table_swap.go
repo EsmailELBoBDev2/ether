@@ -893,6 +893,10 @@ func (w tableSwap) exchangeTx(ctx context.Context, tx *sql.Tx, plan swapPlan) (e
 		return err
 	}
 	var dependents []schemaObject
+	// SQLite drops a view's INSTEAD OF triggers along with the view.
+	// The query lists views first, so we can save even triggers whose
+	// bodies never name the swapped table and restore them after the view.
+	views := make(map[string]bool)
 	lower := strings.ToLower(w.table)
 	for rows.Next() {
 		var o schemaObject
@@ -901,8 +905,11 @@ func (w tableSwap) exchangeTx(ctx context.Context, tx *sql.Tx, plan swapPlan) (e
 			rows.Close()
 			return err
 		}
-		if strings.EqualFold(on, w.table) || mentionsIdentifier(strings.ToLower(o.sql), lower) {
+		if strings.EqualFold(on, w.table) || views[strings.ToLower(on)] || mentionsIdentifier(strings.ToLower(o.sql), lower) {
 			dependents = append(dependents, o)
+			if o.kind == "view" {
+				views[strings.ToLower(o.name)] = true
+			}
 		}
 	}
 	rows.Close()

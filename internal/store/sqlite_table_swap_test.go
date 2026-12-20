@@ -33,6 +33,9 @@ func swapRankRegistry(t *testing.T) string {
 				ON CONFLICT(key, person) DO NOTHING;
 		END;
 		CREATE VIEW swaprank_view AS SELECT r.person, r.key AS canonical_key FROM swaprank r;
+		CREATE TRIGGER swaprank_view_insert INSTEAD OF INSERT ON swaprank_view BEGIN
+			INSERT INTO swaprank_credits(key, person) VALUES(new.canonical_key, new.person);
+		END;
 		CREATE TABLE swaprank_shadow(key INTEGER NOT NULL, person INTEGER NOT NULL, type TEXT NOT NULL, pop REAL NOT NULL, PRIMARY KEY(key, person));`)
 	path := releasedDatabase(t, fmt.Sprintf(`
 		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<%d)
@@ -289,6 +292,12 @@ func TestOnlineIndexSwapRebuildsLargeTable(t *testing.T) {
 	}
 	if onlineCount(t, db, `SELECT COUNT(*) FROM swaprank WHERE key=7 AND person=777`) != 1 {
 		t.Error("the trigger on the other table no longer writes the table")
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO swaprank_view(canonical_key, person) VALUES(8, 778)`); err != nil {
+		t.Fatal(err)
+	}
+	if onlineCount(t, db, `SELECT COUNT(*) FROM swaprank WHERE key=8 AND person=778`) != 1 {
+		t.Error("the view lost its INSTEAD OF trigger during the swap")
 	}
 	if a, b := onlineCount(t, db, `SELECT COUNT(*) FROM swaprank_view`), onlineCount(t, db, `SELECT COUNT(*) FROM swaprank`); a != b {
 		t.Errorf("the view reads %d rows of the table's %d", a, b)

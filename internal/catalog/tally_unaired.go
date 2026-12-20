@@ -53,9 +53,10 @@ import (
 // the server listens. Until it is recorded, gated reads correct over every
 // series not yet aired, as before (tallyUnairedReady).
 const (
-	tallyUnairedComponent = "catalog_tally_unaired"
-	tallyUnairedWriters   = 1
-	tallyUnairedBackfill  = 2
+	tallyUnairedComponent   = "catalog_tally_unaired"
+	tallyUnairedWriters     = 1
+	tallyUnairedBackfill    = 2
+	tallyUnairedKeyedAiring = 4 // version 3 installs pending title work
 	// tallyUnairedNever is due for a series without an airing fact.
 	tallyUnairedNever int64 = math.MaxInt64
 	// tallyUnairedType and episodeUnairedType are the tally types the
@@ -303,11 +304,7 @@ CREATE TRIGGER catalog_tally_unaired_title_update AFTER UPDATE OF ` + tallyUnair
 WHEN NEW.type='show' AND (` + tallyUnairedChanged + `) AND ` + newQualifies + ` BEGIN
  INSERT INTO catalog_tally_unaired_change(key,due,removing) VALUES(NEW.key,` + unairedDue(newAired) + `,0);
 END;
-CREATE TRIGGER catalog_tally_unaired_aired_insert AFTER INSERT ON catalog_show_aired BEGIN ` + sqliteUnairedRestage("NEW.key", "NEW.aired_at") + ` END;
-CREATE TRIGGER catalog_tally_unaired_aired_update AFTER UPDATE OF aired_at ON catalog_show_aired WHEN OLD.aired_at IS NOT NEW.aired_at
- BEGIN ` + sqliteUnairedRestage("NEW.key", "NEW.aired_at") + ` END;
-CREATE TRIGGER catalog_tally_unaired_aired_delete AFTER DELETE ON catalog_show_aired BEGIN ` + sqliteUnairedRestage("OLD.key", "NULL") + ` END;
-CREATE TRIGGER catalog_tally_unaired_parent_insert AFTER INSERT ON catalog_episode_library_parent
+` + sqliteUnairedAiredTriggers() + `CREATE TRIGGER catalog_tally_unaired_parent_insert AFTER INSERT ON catalog_episode_library_parent
 WHEN NEW.known*NEW.included<>0 AND EXISTS (SELECT 1 FROM catalog_tally_unaired WHERE key=NEW.show_key) BEGIN
  INSERT INTO catalog_browse_tally_delta(type,genre,rating_rank,d) VALUES('` + episodeUnairedType + `','',0,NEW.known*NEW.included);
 END;
@@ -319,6 +316,29 @@ CREATE TRIGGER catalog_tally_unaired_parent_update AFTER UPDATE ON catalog_episo
 WHEN OLD.known*OLD.included<>NEW.known*NEW.included AND EXISTS (SELECT 1 FROM catalog_tally_unaired WHERE key=NEW.show_key) BEGIN
  INSERT INTO catalog_browse_tally_delta(type,genre,rating_rank,d) VALUES('` + episodeUnairedType + `','',0,NEW.known*NEW.included-OLD.known*OLD.included);
 END;` + pairs
+}
+
+func sqliteUnairedAiredTriggers() string {
+	return `CREATE TRIGGER catalog_tally_unaired_aired_insert AFTER INSERT ON catalog_show_aired BEGIN ` + sqliteUnairedRestage("NEW.key", "NEW.aired_at") + ` END;
+CREATE TRIGGER catalog_tally_unaired_aired_update AFTER UPDATE OF aired_at ON catalog_show_aired WHEN OLD.aired_at IS NOT NEW.aired_at
+ BEGIN ` + sqliteUnairedRestage("NEW.key", "NEW.aired_at") + ` END;
+CREATE TRIGGER catalog_tally_unaired_aired_delete AFTER DELETE ON catalog_show_aired BEGIN ` + sqliteUnairedRestage("OLD.key", "NULL") + ` END;
+`
+}
+
+// Each trigger has exactly one show key. Without statistics, SQLite can
+// walk a type or year index to satisfy GROUP BY for each show. Keep the
+// title lookup on its INTEGER PRIMARY KEY and the facet joins behind it.
+// Multi-key offline tally passes keep their own plans.
+func sqliteKeyedAiringTriggers() string {
+	rewrite := strings.NewReplacer(
+		"FROM catalog_titles t JOIN ", "FROM catalog_titles t NOT INDEXED CROSS JOIN ",
+		"FROM catalog_titles t WHERE ", "FROM catalog_titles t NOT INDEXED WHERE ",
+	)
+	return `DROP TRIGGER IF EXISTS catalog_tally_unaired_aired_insert;
+DROP TRIGGER IF EXISTS catalog_tally_unaired_aired_update;
+DROP TRIGGER IF EXISTS catalog_tally_unaired_aired_delete;
+` + rewrite.Replace(sqliteUnairedAiredTriggers())
 }
 
 // sqliteUnairedRestage restages the series key from its title row, with
@@ -428,6 +448,8 @@ func init() {
 	store.Register(tallyUnairedComponent, tallyUnairedBackfill, "")
 	store.RegisterSQLiteChunks(tallyUnairedComponent, tallyUnairedBackfill, markUnairedChunks(store.SQLite))
 	store.RegisterPostgresChunks(tallyUnairedComponent, tallyUnairedBackfill, markUnairedChunks(store.Postgres))
+	store.Register(tallyUnairedComponent, tallyUnairedKeyedAiring, sqliteKeyedAiringTriggers())
+	store.RegisterDialect(tallyUnairedComponent, tallyUnairedKeyedAiring, store.Postgres, "SELECT 1;")
 	store.RegisterLocalTable("catalog_tally_unaired")
 	store.RegisterLocalTable("catalog_tally_unaired_pending")
 	store.RegisterLocalTable(episodeParentQueue)

@@ -122,15 +122,21 @@ func joinLabelPredicate(predicate, match string, deny bool) string {
 }
 
 // OwnerTagMatchSQL probes the owner-tag index. With no key expressions it
-// reports whether any of the labels is in use as a tag.
+// reports whether any of the labels is in use as a tag: one seek per label
+// into catalog_owner_tags_value (tag,key), ordered by that index, so no
+// planner reads the tags in table order looking for a label nobody uses.
 func OwnerTagMatchSQL(keys []string, labels []string) (string, []any) {
-	where := "ot.tag IN (?" + strings.Repeat(",?", len(labels)-1) + ")"
 	var args []any
-	if len(keys) > 0 {
-		where += " AND ot.key IN (" + strings.Join(keys, ",") + ")"
-	}
 	for _, label := range labels {
 		args = append(args, strings.ToLower(strings.TrimSpace(label)))
 	}
+	if len(keys) == 0 {
+		probes := make([]string, len(labels))
+		for i := range labels {
+			probes[i] = "EXISTS (SELECT 1 FROM catalog_owner_tags ot WHERE ot.tag=? ORDER BY ot.tag,ot.key LIMIT 1 OFFSET 0)"
+		}
+		return "(" + strings.Join(probes, " OR ") + ")", args
+	}
+	where := "ot.tag IN (?" + strings.Repeat(",?", len(labels)-1) + ") AND ot.key IN (" + strings.Join(keys, ",") + ")"
 	return "EXISTS (SELECT 1 FROM catalog_owner_tags ot WHERE " + where + " LIMIT 1 OFFSET 0)", args
 }

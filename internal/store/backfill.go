@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Backfills of a migration that installs a derived structure.
@@ -162,4 +163,31 @@ func NextKeyRange(ctx context.Context, tx *sql.Tx, table, alias, order, cursor s
 	next, err := json.Marshal(high)
 	r.Next = string(next)
 	return r, err
+}
+
+// WhenApplied calls done once component/version is recorded on db, looking
+// again with a growing pause until ctx ends. A service that keeps what a
+// backfill changes in memory reloads it this way when the backfill
+// finishes after the server listens.
+func WhenApplied(ctx context.Context, db *sql.DB, component string, version int, done func(context.Context)) {
+	if ready, err := Applied(ctx, db, component, version); err == nil && ready {
+		return
+	}
+	go func() {
+		wait := time.Second
+		for {
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			if ready, err := Applied(ctx, db, component, version); err == nil && ready {
+				done(ctx)
+				return
+			}
+			wait = min(wait*2, 30*time.Second)
+		}
+	}()
 }

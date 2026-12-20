@@ -42,17 +42,21 @@ ARG TARGETOS TARGETARCH
 ARG VERSION=dev
 ARG COMMIT=
 ARG ETHER_UPDATE_PUBLIC_KEY=
-# Optional private-build fallback: docker build --secret id=ETHER_TMDB_BUNDLED_KEY,env=ETHER_TMDB_BUNDLED_KEY .
-# BuildKit keeps the input out of image metadata; the resulting binary embeds it.
+# Optional private-build fallback: docker build --secret id=ETHER_TMDB_BUNDLED_KEY,env=ETHER_TMDB_BUNDLED_KEY \
+#   --secret id=ETHER_TVDB_BUNDLED_KEY,env=ETHER_TVDB_BUNDLED_KEY .
+# BuildKit keeps the inputs out of image metadata; the resulting binary embeds them.
 RUN --mount=type=secret,id=ETHER_TMDB_BUNDLED_KEY \
+    --mount=type=secret,id=ETHER_TVDB_BUNDLED_KEY \
     ETHER_TMDB_BUNDLED_KEY="$(cat /run/secrets/ETHER_TMDB_BUNDLED_KEY 2>/dev/null || true)" && \
+    ETHER_TVDB_BUNDLED_KEY="$(cat /run/secrets/ETHER_TVDB_BUNDLED_KEY 2>/dev/null || true)" && \
     CGO_ENABLED=0 GOEXPERIMENT=simd GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
       -trimpath \
       -ldflags "-s -w \
         -X github.com/braedonsaunders/ether/internal/updater.Version=${VERSION} \
         -X github.com/braedonsaunders/ether/internal/updater.Commit=${COMMIT} \
         -X github.com/braedonsaunders/ether/internal/updater.PublicKeyB64=${ETHER_UPDATE_PUBLIC_KEY} \
-        -X github.com/braedonsaunders/ether/internal/tmdb.BundledKey=${ETHER_TMDB_BUNDLED_KEY}" \
+        -X github.com/braedonsaunders/ether/internal/tmdb.BundledKey=${ETHER_TMDB_BUNDLED_KEY} \
+        -X github.com/braedonsaunders/ether/internal/tvdb.BundledKey=${ETHER_TVDB_BUNDLED_KEY}" \
       -o /out/ether ./cmd/ether
 
 # ---- build the sandboxed BD-J runtime on the target architecture -----------

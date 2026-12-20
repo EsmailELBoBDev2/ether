@@ -134,9 +134,8 @@ func (a *App) buildCatalogue(ctx context.Context, cfg config.Config) error {
 		a.catalog.Close()
 	}))
 	a.metadataSources = a.catalog.MetadataSources() // Catalog registers the TMDB adapter.
-	a.metadataSources.Register(tvdb.NewSwitchableSource(filepath.Join(a.opts.DataDir, "cache", "tvdb"), func() (string, string, bool) {
-		cfg := a.cfg.Read().Catalog
-		return cfg.TVDBKey, cfg.Language, !cfg.TVDBDisabled
+	a.metadataSources.Register(tvdb.NewCatalogSource(filepath.Join(a.opts.DataDir, "cache", "tvdb"), func() config.Catalog {
+		return a.cfg.Read().Catalog
 	}))
 	a.catalog.SetEpisodeOrderDefault(a.libraryEpisodeOrder)
 	a.catalog.SetEpisodeOrderBatchDefault(a.libraryEpisodeOrders)

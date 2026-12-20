@@ -220,7 +220,16 @@ type Options struct {
 	// lock is Serve's hold on the data directory, kept across starts; nil
 	// when an App is run on its own, which then takes it itself.
 	lock *instanceLock
+	// setupCode carries the first-run setup code across the Apps Serve
+	// starts in one process; nil when an App is run on its own.
+	setupCode *setupCodeCarry
 }
+
+// setupCodeCarry keeps one first-run setup code for the whole process. A
+// database switch from the setup wizard replaces the App in place, and a
+// browser admitted by the code must stay admitted, exactly as without the
+// restart: a new code could not be redeemed once Plex is claimed.
+type setupCodeCarry struct{ code *admin.SetupCode }
 
 // App is a running Ether server.
 type App struct {

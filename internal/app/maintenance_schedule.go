@@ -166,6 +166,11 @@ func (a *App) maintainDatabase(ctx context.Context) error {
 	case err == nil && store.DialectOf(a.db) != store.Postgres:
 		a.recordIntegrity(store.Integrity{OK: true, Checked: time.Now().UTC()})
 	}
+	if err == nil {
+		// Indexes the database lacks, such as ones an owner dropped as
+		// unused, are rebuilt after the pass.
+		a.repairMissingIndexes()
+	}
 	return err
 }
 

@@ -206,11 +206,15 @@ describe("Collection Studio editor", () => {
     fireEvent.click(await screen.findByRole("menuitem", { name: "Rating" }));
     const value = await screen.findByLabelText("Rule 1 value");
     expect(screen.getByLabelText("Rule 2 value")).toHaveValue(100);
+    // Wait for the preview of the new rules themselves (the page's first preview
+    // has a rating rule too), so no debounced preview is still due below.
     await waitFor(
       () =>
         expect(
-          previewBodies(fake).some((s) =>
-            hasRule(s, (r) => r.field === "rating" && r.op === "gte" && r.value === 7),
+          previewBodies(fake).some(
+            (s) =>
+              hasRule(s, (r) => r.field === "rating" && r.op === "gte" && r.value === 7) &&
+              hasRule(s, (r) => r.field === "votes" && r.value === 100),
           ),
         ).toBe(true),
       WAIT,

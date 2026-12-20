@@ -11,8 +11,11 @@ run_go_test_shard() {
     local os=$1 shard=$2 line found=0
     local -a rows fields command packages
     # Read the whole table first: a test must not read the rest of it from
-    # its standard input.
-    mapfile -t rows < "$go_test_shards_table"
+    # its standard input. No mapfile: macOS runners run bash 3.2.
+    rows=()
+    while IFS= read -r line || [[ -n $line ]]; do
+        rows+=("$line")
+    done < "$go_test_shards_table"
     for line in "${rows[@]}"; do
         read -ra fields <<< "$line"
         if (( ${#fields[@]} == 0 )) || [[ ${fields[0]} == \#* ]]; then

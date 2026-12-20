@@ -171,3 +171,32 @@ func (h schemaHistory) column(table, col string, server map[string]bool) (name s
 	}
 	return "", false
 }
+
+var retiredComponents = map[string][]string{}
+
+// RegisterRetiredComponent records a migration component the code no
+// longer registers, and the components that took its work over. A backup
+// that recorded it still restores: its rows are covered by the successors'
+// migrations, which this server has.
+func RegisterRetiredComponent(component string, successors ...string) {
+	retiredMu.Lock()
+	defer retiredMu.Unlock()
+	retiredComponents[component] = successors
+}
+
+// retiredComponent reports whether component was retired in favour of
+// components this server registers.
+func retiredComponent(component string, known map[string]int) bool {
+	retiredMu.Lock()
+	successors, ok := retiredComponents[component]
+	retiredMu.Unlock()
+	if !ok {
+		return false
+	}
+	for _, s := range successors {
+		if known[s] == 0 {
+			return false
+		}
+	}
+	return true
+}

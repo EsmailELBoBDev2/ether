@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 )
 
 // A logical restore writes rows that the source database already holds in
@@ -112,7 +113,7 @@ func RegisterRestore(component string, hook RestoreHook, maintains ...string) {
 }
 
 // beginRestoreHooks runs every hook's first half and returns the second.
-func beginRestoreHooks(ctx context.Context, tx *sql.Tx, reportProgress bool) (func(context.Context, *sql.Tx) error, error) {
+func beginRestoreHooks(ctx context.Context, tx *sql.Tx, reportProgress bool) (func(context.Context, *restoreRun) error, error) {
 	regMu.Lock()
 	names := make([]string, 0, len(restoreHooks))
 	for name := range restoreHooks {
@@ -132,15 +133,24 @@ func beginRestoreHooks(ctx context.Context, tx *sql.Tx, reportProgress bool) (fu
 		}
 		afters[i] = after
 	}
-	return func(ctx context.Context, tx *sql.Tx) error {
+	// On PostgreSQL each hook commits on its own (restore_steps.go).
+	return func(ctx context.Context, run *restoreRun) error {
 		if reportProgress {
 			WorkProgress(ctx, "restore_components", 0, len(afters))
 		}
 		for i, after := range afters {
 			if after != nil {
-				if err := after(ctx, tx); err != nil {
+				start := time.Now()
+				if err := after(ctx, run.tx); err != nil {
 					return fmt.Errorf("restore hook %s: %w", names[i], err)
 				}
+				if _, err := run.step(ctx); err != nil {
+					return fmt.Errorf("restore hook %s: %w", names[i], err)
+				}
+				if err := run.buildHookIndexes(); err != nil {
+					return fmt.Errorf("restore hook %s: %w", names[i], err)
+				}
+				restorePhase(ctx, "hook", names[i], start)
 			}
 			if reportProgress {
 				WorkProgress(ctx, "restore_components", i+1, len(afters))
@@ -202,33 +212,28 @@ func RebuildPostgresRestoreTables(ctx context.Context, tx *sql.Tx, tables []stri
 			disabled = append(disabled, t)
 		}
 	}
-	// These local tables receive no COPY rows. Set their secondary indexes
-	// aside here so the fixture's derived rows get the same bulk treatment.
-	var rebuildIndexes func() error
-	if ctx.Value(disposablePostgresCopyKey{}) == true {
-		var local []string
-		for _, table := range tables {
-			if omitLogicalTable(table, true) {
-				local = append(local, table)
-			}
-		}
-		if len(local) > 0 {
-			var err error
-			rebuildIndexes, err = deferFixtureIndexes(ctx, tx, local)
-			if err != nil {
-				return err
-			}
+	// These local tables receive no restored rows. Set their secondary
+	// indexes aside so the rebuilt rows get the same bulk treatment as
+	// restored tables: each index is built once over the finished table.
+	var local []string
+	for _, table := range tables {
+		if omitLogicalTable(table, true) {
+			local = append(local, table)
 		}
 	}
+	rebuildIndexes, err := deferHookIndexes(ctx, tx, local)
+	if err != nil {
+		return err
+	}
 	for _, stmt := range statements {
+		start := time.Now()
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return err
 		}
+		restorePhase(ctx, "hook_statement", stmt, start)
 	}
-	if rebuildIndexes != nil {
-		if err := rebuildIndexes(); err != nil {
-			return err
-		}
+	if err := rebuildIndexes(); err != nil {
+		return err
 	}
 	for _, t := range disabled {
 		if err := t.resume(ctx, tx, Postgres); err != nil {
@@ -236,6 +241,77 @@ func RebuildPostgresRestoreTables(ctx context.Context, tx *sql.Tx, tables []stri
 		}
 	}
 	return nil
+}
+
+// WithRestoreIndexesDeferred runs fn, a PostgreSQL restore hook's rewrite
+// of every row of the named tables, with their secondary indexes set aside,
+// and builds each index once over the result before the next hook runs.
+// Rewriting a million rows of a table with dozens of indexes otherwise
+// inserts a new entry in every index for every row.
+//
+// fn may only read the tables through their primary key and unique
+// indexes, the ones left in place: a read that needs a set-aside index
+// scans the whole table, once per call, which makes a chunked rewrite
+// quadratic. This is enforced. fn runs with sequential scans priced out
+// (enable_seqscan off), so the planner takes any usable index, and a
+// sequential scan of one of the tables during fn, which remains only when
+// no index serves the read, fails the restore.
+func WithRestoreIndexesDeferred(ctx context.Context, tx *sql.Tx, tables []string, fn func() error) error {
+	if _, ok := ctx.Value(restoreTriggersKey{}).([]suspendedTrigger); !ok {
+		return fmt.Errorf("store: deferring indexes requires a PostgreSQL restore transaction")
+	}
+	rebuild, err := deferHookIndexes(ctx, tx, tables)
+	if err != nil {
+		return err
+	}
+	before, err := seqScans(ctx, tx, tables)
+	if err != nil {
+		return err
+	}
+	var seqscan string
+	if err := tx.QueryRowContext(ctx, `SELECT current_setting('enable_seqscan'), set_config('enable_seqscan','off',true)`).Scan(&seqscan, new(string)); err != nil {
+		return err
+	}
+	if err := fn(); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT set_config('enable_seqscan',?,true)`, seqscan); err != nil {
+		return err
+	}
+	after, err := seqScans(ctx, tx, tables)
+	if err != nil {
+		return err
+	}
+	for _, table := range tables {
+		if after[table] > before[table] {
+			return fmt.Errorf("store: a restore hook read %s without one of the indexes it keeps during the rewrite (primary key or unique)", table)
+		}
+	}
+	return rebuild()
+}
+
+// seqScans counts the sequential scans of each table in this transaction.
+func seqScans(ctx context.Context, tx *sql.Tx, tables []string) (map[string]int64, error) {
+	args := make([]any, len(tables))
+	for i, table := range tables {
+		args[i] = table
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT relname, COALESCE(seq_scan,0) FROM pg_stat_xact_user_tables
+		WHERE schemaname=current_schema() AND relname IN (`+Placeholders(len(tables))+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var table string
+		var n int64
+		if err := rows.Scan(&table, &n); err != nil {
+			return nil, err
+		}
+		out[table] = n
+	}
+	return out, rows.Err()
 }
 
 // PostgreSQL pg_trigger.tgtype bit for INSERT.
@@ -257,6 +333,20 @@ func suspendTriggers(ctx context.Context, tx *sql.Tx, d Dialect) ([]suspendedTri
 	if d != Postgres {
 		return suspendSQLiteTriggers(ctx, tx)
 	}
+	out, err := postgresTriggers(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range out {
+		if err := t.disablePostgres(ctx, tx); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// postgresTriggers lists the schema's enabled user triggers, by table.
+func postgresTriggers(ctx context.Context, tx *sql.Tx) ([]suspendedTrigger, error) {
 	bodies := map[string]string{}
 	rows, err := tx.QueryContext(ctx, `SELECT proname, prosrc FROM pg_proc WHERE pronamespace=current_schema()::regnamespace`)
 	if err != nil {
@@ -296,11 +386,6 @@ func suspendTriggers(ctx context.Context, tx *sql.Tx, d Dialect) ([]suspendedTri
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
-	}
-	for _, t := range out {
-		if err := t.disablePostgres(ctx, tx); err != nil {
-			return nil, err
-		}
 	}
 	return out, nil
 }
@@ -363,7 +448,8 @@ func functionWrites(fn string, bodies map[string]string) map[string]bool {
 // did not carry (on SQLite that includes every full-text index, which dumps
 // leave out) over the restored rows of the table they watch, then puts every
 // suspended trigger back as it was.
-func resumeTriggers(ctx context.Context, tx *sql.Tx, d Dialect, triggers []suspendedTrigger, restored map[string]bool) error {
+func resumeTriggers(ctx context.Context, run *restoreRun, d Dialect, triggers []suspendedTrigger, restored map[string]bool) error {
+	tx := run.tx
 	query := `SELECT name FROM sqlite_master WHERE type='table'`
 	if d == Postgres {
 		query = `SELECT table_name FROM information_schema.tables WHERE table_schema=current_schema() AND table_type='BASE TABLE'`
@@ -405,26 +491,44 @@ func resumeTriggers(ctx context.Context, tx *sql.Tx, d Dialect, triggers []suspe
 	}
 	// Rows a replay writes into a table the dump lacks are new writes, so
 	// that table's own triggers are live for them first.
-	for _, t := range triggers {
-		if absent[t.table] {
-			if err := t.resume(ctx, tx, d); err != nil {
-				return err
-			}
-		}
+	if err := resumeEach(ctx, run, d, triggers, func(t suspendedTrigger) bool { return absent[t.table] }); err != nil {
+		return err
 	}
 	for _, table := range tables {
-		if err := replayInserts(ctx, tx, d, table, replay[table]); err != nil {
+		start := time.Now()
+		if err := replayInserts(ctx, run.tx, d, table, replay[table]); err != nil {
 			return fmt.Errorf("rebuild state derived from %s: %w", table, err)
 		}
+		if _, err := run.step(ctx); err != nil {
+			return err
+		}
+		restorePhase(ctx, "replay", table, start)
 	}
+	return resumeEach(ctx, run, d, triggers, func(t suspendedTrigger) bool { return !absent[t.table] })
+}
+
+// resumeEach puts back the selected triggers in their original order, a few
+// tables per step.
+func resumeEach(ctx context.Context, run *restoreRun, d Dialect, triggers []suspendedTrigger, selected func(suspendedTrigger) bool) error {
+	tables, last := 0, ""
 	for _, t := range triggers {
-		if !absent[t.table] {
-			if err := t.resume(ctx, tx, d); err != nil {
-				return err
+		if !selected(t) {
+			continue
+		}
+		if t.table != last {
+			last = t.table
+			if tables++; tables%restoreStepTables == 0 {
+				if _, err := run.step(ctx); err != nil {
+					return err
+				}
 			}
 		}
+		if err := t.resume(ctx, run.tx, d); err != nil {
+			return err
+		}
 	}
-	return nil
+	_, err := run.step(ctx)
+	return err
 }
 
 func maintained(table string) bool {

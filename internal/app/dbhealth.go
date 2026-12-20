@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/cluster"
@@ -45,6 +47,131 @@ type databaseHealth struct {
 	// Upgrade is set while an upgrade is finishing after the server started
 	// listening. The server answers every request meanwhile.
 	Upgrade *databaseUpgrade `json:"upgrade,omitempty"`
+	// IndexRepair is set while Ether rebuilds indexes of its own that the
+	// database lacks (repairMissingIndexes).
+	IndexRepair *databaseIndexRepair `json:"indexRepair,omitempty"`
+}
+
+// databaseIndexRepair names the indexes being rebuilt: Missing is how many
+// are left, Rebuilding the one being built now ("" between builds), Queued
+// set when the rebuild found other index or schema work holding the
+// database's index-build session (PostgreSQL builds one index at a time,
+// perhaps on another node) and waits for its release, Failed "name: cause"
+// of an index whose build failed, which the next database check tries
+// again.
+type databaseIndexRepair struct {
+	Missing    int    `json:"missing"`
+	Rebuilding string `json:"rebuilding,omitempty"`
+	Queued     bool   `json:"queued,omitempty"`
+	Failed     string `json:"failed,omitempty"`
+}
+
+func (a *App) databaseIndexRepair() *databaseIndexRepair {
+	// Memory only: the passes keep it current.
+	status := store.IndexRepair(a.db)
+	if !status.Pending() {
+		return nil
+	}
+	return &databaseIndexRepair{Missing: len(status.Missing), Rebuilding: status.Rebuilding, Queued: status.Queued, Failed: status.Failed}
+}
+
+// repairMissingIndexes rebuilds, as background work, the indexes Ether
+// expects that the database lacks, such as ones an owner dropped as unused
+// (store.RepairMissingIndexes). Nothing runs it on a timer: it runs once the
+// upgrade work after start is done, in the database maintenance task and in
+// the owner's database check. A call while a pass runs makes that pass run
+// once more.
+func (a *App) repairMissingIndexes() {
+	a.runIndexRepair(store.RepairMissingIndexes)
+}
+
+// resumeIndexRepair runs the repair pass that stopped queued behind another
+// holder of the index-build session, if one did (store.ResumeIndexRepair).
+func (a *App) resumeIndexRepair() {
+	a.runIndexRepair(store.ResumeIndexRepair)
+}
+
+func (a *App) runIndexRepair(pass func(context.Context, *sql.DB, *slog.Logger) (int, error)) {
+	if a.db == nil {
+		return
+	}
+	a.background.Start(func(ctx context.Context) {
+		n, err := pass(ctx, a.db, a.log.With("component", "database"))
+		if err != nil && ctx.Err() == nil {
+			a.log.Warn("database: could not rebuild every missing index", "err", err)
+		}
+		if n != 0 || err != nil {
+			a.publishDashboard()
+		}
+	})
+}
+
+// indexBuildReleasedTopic tells the nodes of a cluster that one of them
+// released the index-build session of their database. The payload is the
+// sender's node ID.
+const indexBuildReleasedTopic = "database:index-build-released"
+
+// watchIndexBuildReleases resumes a queued missing-index repair each time
+// the index-build session is released: by this node
+// (store.OnIndexBuildReleased), or by another node of the cluster, which
+// says so on the cluster bus. A holder that is in the middle of an upgrade
+// to a newer release tells too, so this node resumes with its own view of
+// the schema, whatever the holder's. After the bus reconnects, releases may
+// have been missed: that counts as one. A node whose repair failed to build
+// an index resumes too, so an index the leader's maintenance has built
+// since leaves its list (store.ResumeIndexRepair).
+//
+// It also tells the cluster once when it starts: this node's open held the
+// migration lock, which is the index-build session's lock too, and while
+// it waited for it, builders of other nodes handed the session back to it
+// (store.TryPostgresIndexBuild). Neither says so where it happens: the open
+// runs before the bus. The returned func stops it.
+func (a *App) watchIndexBuildReleases() (stop func()) {
+	if a.db == nil {
+		return func() {}
+	}
+	self := ""
+	if a.cluster != nil {
+		self = a.cluster.Self().ID
+	}
+	released := func() {
+		if store.NoteIndexBuildReleased(a.db) {
+			a.resumeIndexRepair()
+		}
+	}
+	announce := func() {
+		if a.cluster == nil || !a.clustered() {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := a.cluster.Publish(ctx, indexBuildReleasedTopic, []byte(self)); err != nil {
+			a.log.Debug("database: could not tell the cluster the index-build session is free", "err", err)
+		}
+	}
+	store.OnIndexBuildReleased(a.db, func(resume bool) {
+		if resume {
+			a.resumeIndexRepair()
+		}
+		announce()
+	})
+	stops := []func(){func() { store.OnIndexBuildReleased(a.db, nil) }}
+	if a.cluster != nil {
+		stops = append(stops,
+			a.cluster.Subscribe(indexBuildReleasedTopic, func(sender []byte) {
+				// This node's own releases are noted where they happen.
+				if string(sender) != self {
+					released()
+				}
+			}),
+			a.cluster.Subscribe(cluster.TopicResync, func([]byte) { released() }))
+		go announce()
+	}
+	return func() {
+		for _, stop := range stops {
+			stop()
+		}
+	}
 }
 
 // databaseUpgrade is how far the part of an upgrade that finishes after the
@@ -100,7 +227,7 @@ func (a *App) databaseUpgrade() *databaseUpgrade {
 
 func (a *App) databaseHealth() databaseHealth {
 	if a.dbAvail == nil {
-		h := databaseHealth{Engine: "sqlite", State: "ok", Reachable: true, Integrity: a.integrity.Load(), Check: a.databaseCheckState(), SQLite: a.sqliteHealth(), Upgrade: a.databaseUpgrade()}
+		h := databaseHealth{Engine: "sqlite", State: "ok", Reachable: true, Integrity: a.integrity.Load(), Check: a.databaseCheckState(), SQLite: a.sqliteHealth(), Upgrade: a.databaseUpgrade(), IndexRepair: a.databaseIndexRepair()}
 		if h.SQLite != nil {
 			h.State, h.Reachable = h.SQLite.State, h.SQLite.State == "ok"
 		}
@@ -109,7 +236,7 @@ func (a *App) databaseHealth() databaseHealth {
 		}
 		return h
 	}
-	h := databaseHealth{Engine: "postgres", Clustered: a.clustered(), Check: a.databaseCheckState(), Upgrade: a.databaseUpgrade()}
+	h := databaseHealth{Engine: "postgres", Clustered: a.clustered(), Check: a.databaseCheckState(), Upgrade: a.databaseUpgrade(), IndexRepair: a.databaseIndexRepair()}
 	av := a.dbAvail.State()
 	h.Reachable, h.LastError = av.Reachable, av.LastError
 	if !av.DownSince.IsZero() {
@@ -228,6 +355,10 @@ func (a *App) runDatabaseCheck(ctx context.Context) {
 		return
 	}
 	a.recordIntegrity(res)
+	if res.OK {
+		// The owner's check also looks for indexes the database lacks.
+		a.repairMissingIndexes()
+	}
 }
 
 // databaseCheckState is the Check of the database status.

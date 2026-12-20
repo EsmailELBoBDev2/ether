@@ -735,12 +735,16 @@ type Catalog struct {
 	TMDBKey           string                  `json:"tmdbKey"`      // owner override
 	TMDBDisabled      bool                    `json:"tmdbDisabled"` // explicit opt-out, including the bundled key
 	TVDBDisabled      bool                    `json:"tvdbDisabled,omitempty"`
-	Language          string                  `json:"language"` // TMDB language, e.g. "en-US"
-	Region            string                  `json:"region"`
-	MinPopularity     float64                 `json:"minPopularity"`
-	MinVotes          int                     `json:"minVotes"`
-	IncludeAdult      bool                    `json:"includeAdult"`
-	RefreshInterval   Duration                `json:"refreshInterval"`
+	// TVDBBuiltIn records that the owner turned TheTVDB on with the key Ether
+	// ships. A build's key only makes TheTVDB available: it never turns the
+	// source on, so it never changes a server's provider or episode order.
+	TVDBBuiltIn     bool     `json:"tvdbBuiltIn,omitempty"`
+	Language        string   `json:"language"` // TMDB language, e.g. "en-US"
+	Region          string   `json:"region"`
+	MinPopularity   float64  `json:"minPopularity"`
+	MinVotes        int      `json:"minVotes"`
+	IncludeAdult    bool     `json:"includeAdult"`
+	RefreshInterval Duration `json:"refreshInterval"`
 }
 
 // The library's floor when the owner turns "Hide obscure titles" off

@@ -247,10 +247,12 @@ func rebuildPostgresStoredLexiconRestore(ctx context.Context, tx *sql.Tx) error 
 		SELECT t.key,t.collection_id FROM catalog_titles t
 		WHERE t.type COLLATE "C"='movie' AND t.adult=0 AND t.collection_id>0
 		ON CONFLICT(key) DO UPDATE SET collection_id=excluded.collection_id`
+	// Insert in primary key order: millions of postings in hash order touch
+	// random leaves of the key index, which no longer fit in memory.
 	titlePostingsSQL := "INSERT INTO catalog_search_postings(gram,key,tier,kind,year,undated,band) " +
-		storedPostingsProjectedSQL("", false, true) + " ON CONFLICT(gram,key) DO NOTHING"
+		storedPostingsProjectedSQL("", false, true) + " ORDER BY 1,2 ON CONFLICT(gram,key) DO NOTHING"
 	franchisePostingsSQL := "INSERT INTO catalog_search_postings(gram,key,tier,kind,year,undated,band) " +
-		storedPostingsProjectedSQL("", true, true) + " ON CONFLICT(gram,key) DO NOTHING"
+		storedPostingsProjectedSQL("", true, true) + " ORDER BY 1,2 ON CONFLICT(gram,key) DO NOTHING"
 	frequencySQL := `INSERT INTO catalog_search_frequency(gram,documents,movies,shows,seasons,episodes,undated_movies,undated_shows)
 		SELECT gram,COUNT(*),
 		 COALESCE(SUM(CASE WHEN kind COLLATE "C"='movie' THEN 1 ELSE 0 END),0),
@@ -270,7 +272,7 @@ func rebuildPostgresStoredLexiconRestore(ctx context.Context, tx *sql.Tx) error 
 	if !carriedProgress {
 		// Fill old dumps and SQLite dumps (which may have had repairs queued).
 		// Existing names keep their IDs through ON CONFLICT DO NOTHING.
-		statements = append(statements, lexemeInsertSQL("1=1", "1=1", postgresLexemeCollation))
+		statements = append(statements, insertMissingLexemeRows(lexemeRows("1=1", "1=1"), postgresLexemeCollation))
 	} else {
 		statements = append(statements, insertLexemeRows(franchiseLexemeRows("1=1"), postgresLexemeCollation))
 	}
@@ -659,21 +661,24 @@ func (c *Catalog) finishPostgresStoredLexicon(ctx context.Context) (bool, error)
 		return pending == 0 && err == nil, err
 	}
 	return store.TryPostgresIndexBuild(ctx, db, func(conn *sql.Conn) error {
-		if err := store.BuildPostgresIndex(ctx, conn, "catalog_lexeme_key_fields", "catalog_search_lexemes(key,field,id)"); err != nil {
-			return err
-		}
-		if err := store.BuildPostgresIndex(ctx, conn, "catalog_lexeme_key_words", "catalog_search_lexemes(key,field,words)"); err != nil {
-			return err
-		}
-		if err := store.BuildPostgresIndex(ctx, conn, "catalog_search_root_release_scope", "catalog_titles(type,adult,release_known,released_ts,key)"); err != nil {
-			return err
-		}
-		if err := store.BuildPostgresIndex(ctx, conn, "catalog_search_title_admission", postgresStoredSearchAdmissionIndexDef); err != nil {
-			return err
+		for _, ix := range postgresLexiconFinishIndexes {
+			if err := store.BuildPostgresIndex(ctx, conn, ix.name, ix.def); err != nil {
+				return err
+			}
 		}
 		_, err := conn.ExecContext(ctx, "UPDATE catalog_search_lexicon_progress SET pending=0 WHERE id=1 AND pending=2")
 		return err
 	})
+}
+
+// postgresLexiconFinishIndexes are the indexes finishPostgresStoredLexicon
+// builds once the backfill is done: a name, and the definition after ON.
+// index_rules.go registers them for store.RepairMissingIndexes.
+var postgresLexiconFinishIndexes = []struct{ name, def string }{
+	{"catalog_lexeme_key_fields", "catalog_search_lexemes(key,field,id)"},
+	{"catalog_lexeme_key_words", "catalog_search_lexemes(key,field,words)"},
+	{"catalog_search_root_release_scope", "catalog_titles(type,adult,release_known,released_ts,key)"},
+	{"catalog_search_title_admission", postgresStoredSearchAdmissionIndexDef},
 }
 
 // postgresLexemeAlphabet spells out Unicode classes because PostgreSQL's

@@ -18,6 +18,8 @@ type upgradeIndex struct {
 	definition string
 	replace    bool
 	optional   bool
+	// drop removes the index (RegisterPostgresIndexDrop) instead.
+	drop bool
 }
 
 // deferredPostgresPoll is how often RunDeferredPostgresIndexes looks again at
@@ -32,6 +34,13 @@ var dropUpgradeIndexDDL = regexp.MustCompile(`(?i)^DROP INDEX IF EXISTS ([a-z_][
 func deferredPostgresIndexes(m migration) []upgradeIndex {
 	if m.pgTrigram != nil {
 		return []upgradeIndex{*m.pgTrigram}
+	}
+	if len(m.pgIndexDrops) != 0 {
+		drops := make([]upgradeIndex, len(m.pgIndexDrops))
+		for i, name := range m.pgIndexDrops {
+			drops[i] = upgradeIndex{name: name, drop: true}
+		}
+		return drops
 	}
 	switch m.component {
 	case "catalog":
@@ -148,14 +157,19 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 		switch {
 		case m.pgChunk != nil:
 			step.Activity = UpgradeBackfill
+		case len(indexes) != 0 && indexes[0].drop:
+			step.Activity = UpgradeIndexDrop
 		case len(indexes) != 0:
 			step.Activity = UpgradeIndex
 		}
 		tally.step.Store(&step)
-		building := func(index string) {
+		building := func(index upgradeIndex) {
 			at := step
-			if index != "" {
-				at.Activity, at.Index = UpgradeIndex, index
+			if index.name != "" {
+				at.Activity, at.Index = UpgradeIndex, index.name
+				if index.drop {
+					at.Activity = UpgradeIndexDrop
+				}
 			}
 			tally.step.Store(&at)
 		}
@@ -208,9 +222,9 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 	}
 }
 
-// building, when set, hears the name of each index before it is built, and
-// "" once the indexes are built.
-func finishDeferredPostgresIndexes(ctx context.Context, conn *sql.Conn, gate MigrationGate, m migration, indexes []upgradeIndex, building func(index string)) error {
+// building, when set, hears each index before it is built or dropped, and
+// a zero upgradeIndex once they are.
+func finishDeferredPostgresIndexes(ctx context.Context, conn *sql.Conn, gate MigrationGate, m migration, indexes []upgradeIndex, building func(index upgradeIndex)) error {
 	var applied bool
 	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE component=? AND version=?)`,
 		m.component, m.version).Scan(&applied); err != nil || applied {
@@ -222,7 +236,18 @@ func finishDeferredPostgresIndexes(ctx context.Context, conn *sql.Conn, gate Mig
 		}
 	}
 	var built []upgradeIndex
+	dropped := false
 	for _, index := range indexes {
+		if index.drop {
+			if building != nil {
+				building(index)
+			}
+			if err := DropPostgresIndex(ctx, conn, index.name); err != nil {
+				return err
+			}
+			dropped = true
+			continue
+		}
 		if index.optional {
 			valid, err := PostgresIndexValid(ctx, conn, index.name)
 			if err != nil {
@@ -243,7 +268,7 @@ func finishDeferredPostgresIndexes(ctx context.Context, conn *sql.Conn, gate Mig
 			index.definition = strings.ReplaceAll(index.definition, "%1$s", opclass)
 		}
 		if building != nil {
-			building(index.name)
+			building(index)
 		}
 		holdIndexBuild(ctx, index.name)
 		if err := BuildPostgresIndex(ctx, conn, upgradeIndexName(index.name), index.definition); err != nil {
@@ -251,8 +276,8 @@ func finishDeferredPostgresIndexes(ctx context.Context, conn *sql.Conn, gate Mig
 		}
 		built = append(built, index)
 	}
-	if building != nil && len(built) != 0 {
-		building("")
+	if building != nil && (len(built) != 0 || dropped) {
+		building(upgradeIndex{})
 	}
 	if m.pgChunk != nil {
 		if err := runPostgresMigrationChunks(ctx, conn, m); err != nil {

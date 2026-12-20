@@ -63,7 +63,19 @@ INSERT INTO plugin_catalogue_revision (id, revision) VALUES (1, 0) ON CONFLICT(i
 	// Repair them as part of the restore write, before the service opens.
 	store.RegisterRestore("pluginitems_search", func(ctx context.Context, tx *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
-			if err := repairPluginProjectionsTx(ctx, tx, store.RestoreDialect(ctx) == store.Postgres); err != nil {
+			repair := func() error {
+				return repairPluginProjectionsTx(ctx, tx, store.RestoreDialect(ctx) == store.Postgres)
+			}
+			if store.RestoreDialect(ctx) == store.Postgres {
+				// A dump never carries search_tsv, so every item is rewritten.
+				// The repair reads items by reference and external id only.
+				repair = func() error {
+					return store.WithRestoreIndexesDeferred(ctx, tx, []string{"plugin_items"}, func() error {
+						return repairPluginProjectionsTx(ctx, tx, true)
+					})
+				}
+			}
+			if err := repair(); err != nil {
 				return err
 			}
 			pluginItemsRestoreGen.Add(1)

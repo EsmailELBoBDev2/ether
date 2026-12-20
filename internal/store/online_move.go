@@ -1013,10 +1013,31 @@ func (m *OnlineMove) finish(ctx context.Context) error {
 			return err
 		}
 	}
+	start := time.Now()
+	// The trigger replays and the hooks plan their set-based rebuilds
+	// against the copied tables: collect their statistics first, as a
+	// logical restore does after each table's load.
+	if !m.run.finished("analyze") {
+		for _, t := range m.tables {
+			if _, err := m.tx().ExecContext(ctx, "ANALYZE "+quoteIdent(t.name)); err != nil {
+				return fmt.Errorf("analyze %s: %w", t.name, err)
+			}
+			if (t.order+1)%restoreStepTables == 0 {
+				if _, err := m.step(ctx); err != nil {
+					return err
+				}
+			}
+		}
+		if err := m.run.markFinished(ctx, "analyze"); err != nil {
+			return err
+		}
+		if _, err := m.step(ctx); err != nil {
+			return err
+		}
+	}
 	rctx := context.WithValue(withRestoreDialect(ctx, Postgres), restoreMigrationsKey{}, m.versions)
 	rctx = context.WithValue(rctx, restoreSourceDialectKey{}, SQLite)
 	rctx = context.WithValue(rctx, restoreSessionKey{}, m.run)
-	start := time.Now()
 	after, err := beginRestoreHooks(rctx, m.tx(), false)
 	if err != nil {
 		return err
@@ -1040,18 +1061,49 @@ func (m *OnlineMove) finish(ctx context.Context) error {
 	if err := after(rctx, m.run); err != nil {
 		return err
 	}
-	for _, t := range m.tables {
-		if _, err := m.tx().ExecContext(ctx, "ANALYZE "+quoteIdent(t.name)); err != nil {
-			return fmt.Errorf("analyze %s: %w", t.name, err)
+	// The tables the hooks and replays built.
+	if err := m.analyzeLocal(ctx); err != nil {
+		return err
+	}
+	m.log.Info("database move: copy finished", "took", time.Since(start).Round(time.Millisecond))
+	return m.setPhase(ctx, movePhaseReady)
+}
+
+// analyzeLocal collects statistics for the tables the copy does not carry,
+// which the restore hooks and trigger replays filled.
+func (m *OnlineMove) analyzeLocal(ctx context.Context) error {
+	rows, err := m.tx().QueryContext(ctx, `SELECT table_name FROM information_schema.tables
+		WHERE table_schema=current_schema() AND table_type='BASE TABLE' ORDER BY table_name`)
+	if err != nil {
+		return err
+	}
+	var local []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return err
 		}
-		if (t.order+1)%restoreStepTables == 0 {
+		if m.byName[name] == nil {
+			local = append(local, name)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i, name := range local {
+		if _, err := m.tx().ExecContext(ctx, "ANALYZE "+quoteIdent(name)); err != nil {
+			return fmt.Errorf("analyze %s: %w", name, err)
+		}
+		if (i+1)%restoreStepTables == 0 {
 			if _, err := m.step(ctx); err != nil {
 				return err
 			}
 		}
 	}
-	m.log.Info("database move: copy finished", "took", time.Since(start).Round(time.Millisecond))
-	return m.setPhase(ctx, movePhaseReady)
+	_, err = m.step(ctx)
+	return err
 }
 
 func (m *OnlineMove) setPhase(ctx context.Context, phase string) error {

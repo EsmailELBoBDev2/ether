@@ -382,6 +382,12 @@ func init() {
 func TestOnlineMoveResumesInsideItsEnding(t *testing.T) {
 	f := newMoveFixture(t, 800)
 	ctx := context.Background()
+	// A receipt of a component this build no longer registers (the app's
+	// retired title_match) stays behind on SQLite: the target keeps its own
+	// receipts, so startup on PostgreSQL migrates nothing again.
+	if _, err := f.src.ExecContext(ctx, `INSERT INTO schema_migrations(component,version) VALUES('title_match',1)`); err != nil {
+		t.Fatal(err)
+	}
 	w := startMoveWriter(f.src, 800)
 	runs := map[string]int{}
 	moveEndingProbe = func(name string) error {
@@ -416,6 +422,13 @@ func TestOnlineMoveResumesInsideItsEnding(t *testing.T) {
 	w.halt(t)
 	cutover(t, f, m)
 	compareMoveContents(t, f.src, f.pg)
+	var orphans int
+	if err := f.pg.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE component='title_match'`).Scan(&orphans); err != nil || orphans != 0 {
+		t.Fatalf("retired receipt on PostgreSQL: %d %v", orphans, err)
+	}
+	if err := Migrate(ctx, f.pg); err != nil {
+		t.Fatalf("startup migrations after the move: %v", err)
+	}
 }
 
 func TestOnlineMoveAbortLeavesSQLiteAndAnEmptyTarget(t *testing.T) {

@@ -3,9 +3,8 @@ package localmix
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
-	"math"
+	"strconv"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -41,9 +40,10 @@ const (
 	latestComponent = core.LocalCatalogueLatestComponent
 	latestIndexes   = 2
 	latestBackfill  = core.LocalCatalogueLatestVersion
-	// latestPage is how many membership rows one backfill turn copies.
-	latestPage = 2000
 )
+
+// latestPage is how many membership rows one backfill turn copies.
+var latestPage = 2000
 
 const latestColumns = `
 ALTER TABLE libraries_catalogue_members ADD COLUMN title_type TEXT;
@@ -130,17 +130,11 @@ func init() {
 	})
 }
 
-type latestCursor struct {
-	Source string `json:"source"`
-	Key    int64  `json:"key"`
-}
-
-// The local sources sort between these bounds, so the backfill reads the
-// membership primary key from the first local row to the last.
-const (
-	latestLocalFirst = "local:"
-	latestLocalEnd   = "local;"
-)
+// The backfill walks local membership in key order, through the key index
+// version 2 builds. A page ends at a key, so a title that belongs to several
+// libraries is copied for all of them in one turn. The cursor is the last
+// key copied.
+const latestFirstCursor = "start"
 
 // latestCopy copies every title's facts to its local memberships in the
 // range where (an empty where copies all of them).
@@ -163,23 +157,22 @@ func latestChunk(dialect store.Dialect) func(context.Context, *sql.Tx, string) (
 			if dialect == store.Postgres {
 				ddl = postgresLatestTriggers()
 			}
-			if _, err := tx.ExecContext(ctx, ddl); err != nil {
-				return "", false, err
+			_, err := tx.ExecContext(ctx, ddl)
+			return latestFirstCursor, false, err
+		}
+		after, bounds := "", []any(nil)
+		if cursor != latestFirstCursor {
+			at, err := strconv.ParseInt(cursor, 10, 64)
+			if err != nil {
+				return cursor, false, err
 			}
-			next, err := json.Marshal(latestCursor{Source: latestLocalFirst, Key: math.MinInt64})
-			return string(next), false, err
+			after, bounds = " AND key>?", []any{at}
 		}
-		var at latestCursor
-		if err := json.Unmarshal([]byte(cursor), &at); err != nil {
-			return cursor, false, err
-		}
-		const after = "source_id>=? AND source_id<? AND (source_id>? OR (source_id=? AND key>?))"
-		bounds := []any{latestLocalFirst, latestLocalEnd, at.Source, at.Source, at.Key}
-		page := "SELECT source_id,key FROM libraries_catalogue_members WHERE " + after
-		var last latestCursor
-		err := tx.QueryRowContext(ctx, page+" ORDER BY source_id,key LIMIT 1 OFFSET ?", append(bounds[:len(bounds):len(bounds)], latestPage-1)...).Scan(&last.Source, &last.Key)
+		page := "SELECT key FROM libraries_catalogue_members WHERE source_id LIKE 'local:%'" + after
+		var last int64
+		err := tx.QueryRowContext(ctx, page+" ORDER BY key LIMIT 1 OFFSET ?", append(bounds[:len(bounds):len(bounds)], latestPage-1)...).Scan(&last)
 		if errors.Is(err, sql.ErrNoRows) {
-			err = tx.QueryRowContext(ctx, page+" ORDER BY source_id DESC,key DESC LIMIT 1", bounds...).Scan(&last.Source, &last.Key)
+			err = tx.QueryRowContext(ctx, page+" ORDER BY key DESC LIMIT 1", bounds...).Scan(&last)
 		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return cursor, true, nil
@@ -187,12 +180,9 @@ func latestChunk(dialect store.Dialect) func(context.Context, *sql.Tx, string) (
 		if err != nil {
 			return cursor, false, err
 		}
-		upTo := "(source_id<? OR (source_id=? AND key<=?))"
-		args := append(bounds[:len(bounds):len(bounds)], last.Source, last.Source, last.Key)
-		if _, err := tx.ExecContext(ctx, latestCopy(after+" AND "+upTo), args...); err != nil {
+		if _, err := tx.ExecContext(ctx, latestCopy("key<=?"+after), append([]any{last}, bounds...)...); err != nil {
 			return cursor, false, err
 		}
-		next, err := json.Marshal(last)
-		return string(next), false, err
+		return strconv.FormatInt(last, 10), false, nil
 	}
 }

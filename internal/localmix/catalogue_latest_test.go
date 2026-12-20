@@ -1,13 +1,14 @@
-package catalog
+package localmix
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
-	_ "github.com/braedonsaunders/ether/internal/localmix"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -16,7 +17,7 @@ import (
 func TestLocalLatestPageFollowsTitleWrites(t *testing.T) {
 	db := store.OpenTest(t)
 	ctx := t.Context()
-	c, err := New(db, nil, config.Catalog{}, nil)
+	c, err := catalog.New(db, nil, config.Catalog{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,12 +56,14 @@ func TestLocalLatestPageFollowsTitleWrites(t *testing.T) {
 	check := func(typ core.MediaType, offset, limit int, want ...core.RatingKey) {
 		t.Helper()
 		q := core.BrowseQuery{Filter: core.Filter{CatalogueSources: []string{"local:10"}, Type: typ}, Sort: core.SortAdded, Desc: true, Offset: offset, Limit: limit}
-		if c.localLatestSource(ctx, q) == "" {
-			t.Fatal("the latest page does not walk the membership projection")
-		}
-		page, err := c.Browse(ctx, q)
+		statsCtx, stats := store.WithQueryStats(ctx)
+		stats.TrackAllStatements()
+		page, err := c.Browse(statsCtx, q)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(stats.Statements(), func(s store.StatementStat) bool { return strings.Contains(s.SQL, "m.title_added_ts DESC") }) {
+			t.Fatal("the latest page does not walk the membership projection")
 		}
 		var got []core.RatingKey
 		for _, title := range page.Items {
@@ -95,5 +98,61 @@ func TestLocalLatestPageFollowsTitleWrites(t *testing.T) {
 	var copied int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM libraries_catalogue_members WHERE source_id NOT LIKE 'local:%' AND title_type IS NOT NULL`).Scan(&copied); err != nil || copied != 0 {
 		t.Fatalf("non-local rows with copies: %d, %v", copied, err)
+	}
+}
+
+// The backfill copies every local membership row a page at a time, and
+// leaves other sources' rows alone.
+func TestLocalLatestBackfillPages(t *testing.T) {
+	db := store.OpenTest(t)
+	ctx := t.Context()
+	c, err := catalog.New(db, nil, config.Catalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for n := int64(1); n <= 7; n++ {
+		key := core.MovieKey(n)
+		if err := c.UpsertTitle(ctx, core.Title{Key: key, Type: core.TypeMovie, Title: key.String(), Released: time.Unix(n*1000, 0)}, false); err != nil {
+			t.Fatal(err)
+		}
+		for _, source := range []string{"local:1", "local:2", "iptv:1"} {
+			if _, err := db.ExecContext(ctx, `INSERT INTO libraries_catalogue_members(source_id,key) VALUES (?,?)`, source, int64(key)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// As the rows stood before the projection.
+	if _, err := db.ExecContext(ctx, `UPDATE libraries_catalogue_members SET title_type=NULL, title_added_ts=NULL`); err != nil {
+		t.Fatal(err)
+	}
+	defer func(page int) { latestPage = page }(latestPage)
+	latestPage = 3
+	chunk := latestChunk(store.DialectOf(db))
+	at, turns := latestFirstCursor, 0
+	for done := false; !done; turns++ {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if at, done, err = chunk(ctx, tx, at); err != nil {
+			tx.Rollback()
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Seven keys of two local rows each, in pages of three rows widened to
+	// whole keys (two keys a page), then the turn that finds none.
+	if turns != 5 {
+		t.Fatalf("backfill took %d turns", turns)
+	}
+	var wrong, other int
+	if err := db.QueryRowContext(ctx, `SELECT
+		COUNT(CASE WHEN m.source_id LIKE 'local:%' AND (COALESCE(m.title_type,'')<>'movie' OR COALESCE(m.title_added_ts,-1)<>t.released_ts) THEN 1 END),
+		COUNT(CASE WHEN m.source_id NOT LIKE 'local:%' AND m.title_type IS NOT NULL THEN 1 END)
+		FROM libraries_catalogue_members m JOIN catalog_titles t ON t.key=m.key`).Scan(&wrong, &other); err != nil || wrong != 0 || other != 0 {
+		t.Fatalf("%d local rows not copied, %d other rows copied: %v", wrong, other, err)
 	}
 }

@@ -206,9 +206,55 @@ func olderReleasesMatchOffline(t *testing.T, swapped bool) {
 			}
 			assertSameSchema(t, clientSortAsOffline(upgradedSchema(t, online)), upgradedSchema(t, offline))
 			assertSameBackfilledRows(t, online, offline)
+			if swapped {
+				assertRepairBuildsBySwap(t, online)
+			}
 			assertIndexRepairCompletes(t, online)
 			assertIndexRepairCompletes(t, offline)
 		})
+	}
+}
+
+// assertRepairBuildsBySwap drops an index of catalog_titles and a unique
+// index of another table that has rows, and requires the missing-index
+// repair to give catalog_titles its index back by a table swap and to build
+// the unique one in place: a swap's copy would keep one row of each
+// duplicate a unique index refuses.
+func assertRepairBuildsBySwap(t *testing.T, db *sql.DB) {
+	t.Helper()
+	ctx := context.Background()
+	plain := queryLines(t, db, `SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='catalog_titles' AND sql IS NOT NULL AND sql NOT LIKE 'CREATE UNIQUE%' ORDER BY name LIMIT 1`)
+	var unique, uniqueTable string
+	for _, line := range strings.Split(queryLines(t, db, `SELECT name||' '||tbl_name FROM sqlite_schema WHERE type='index' AND sql LIKE 'CREATE UNIQUE INDEX%' AND tbl_name<>'catalog_titles' ORDER BY tbl_name, name`), "\n") {
+		name, table, _ := strings.Cut(line, " ")
+		if name != "" && queryLines(t, db, `SELECT EXISTS(SELECT 1 FROM "`+table+`")`) == "1" {
+			unique, uniqueTable = name, table
+			break
+		}
+	}
+	if plain == "" || unique == "" {
+		t.Fatalf("no index to drop: %q on catalog_titles, %q on a table with rows", plain, unique)
+	}
+	turns := func(table string) int {
+		for _, swap := range store.OnlineTableSwaps(ctx, db) {
+			if swap.Table == table {
+				return swap.Turns
+			}
+		}
+		return 0
+	}
+	titles, other := turns("catalog_titles"), turns(uniqueTable)
+	for _, name := range []string{plain, unique} {
+		if _, err := db.ExecContext(ctx, `DROP INDEX "`+name+`"`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertIndexRepairCompletes(t, db)
+	if turns("catalog_titles") == titles {
+		t.Errorf("the repair built %s without swapping catalog_titles", plain)
+	}
+	if turns(uniqueTable) != other {
+		t.Errorf("the repair swapped %s for the unique index %s", uniqueTable, unique)
 	}
 }
 

@@ -179,6 +179,13 @@ var guardOverridesPostgres = map[string]map[string]string{
 	"resolver_history": {"release_id": `'k'||lpad(i::text,7,'0')`},
 	"state_history":    {"completed": "1"},
 	"state_watch":      {"view_count": "1"},
+	// The PostgreSQL shared settings are a document a migration reads.
+	"clusterconfig_shared": {"doc": "'{}'"},
+	"vela_skins":           {"kind": `(CASE i%2 WHEN 0 THEN 'pack' ELSE 'document' END)`},
+	"sessions_source_offers": {
+		"id": "2147483647+i", "namespace": "'sessions.source-offer'", "item_id": "i",
+		"kind": `(CASE i%2 WHEN 0 THEN 'version' ELSE 'detail' END)`, "revision": `(CASE i%2 WHEN 0 THEN '' ELSE 'r'||i END)`,
+	},
 }
 
 // seedEveryTablePostgres is seedEveryTable on PostgreSQL: rowsFor(table)
@@ -250,8 +257,11 @@ func seedEveryTablePostgres(t *testing.T, url string, scale int) {
 		sort.Strings(empty)
 		t.Logf("the seed could not write %d tables: %s", len(empty), strings.Join(empty, "; "))
 	}
-	if _, err := db.ExecContext(ctx, `ANALYZE`); err != nil {
-		t.Fatalf("analyse: %v", err)
+	// Only this schema's tables: ANALYZE alone takes every schema's.
+	for _, table := range guardPostgresStrings(t, db, `SELECT tablename FROM pg_tables WHERE schemaname=current_schema() ORDER BY tablename`) {
+		if _, err := db.ExecContext(ctx, fmt.Sprintf(`ANALYZE %q`, table)); err != nil {
+			t.Fatalf("analyse %s: %v", table, err)
+		}
 	}
 }
 
@@ -308,7 +318,8 @@ func guardSeedTablePostgres(t *testing.T, tx *sql.Tx, table string, columns []gu
 			names = append(names, `"`+c.name+`"`)
 			values = append(values, "("+value+")::"+c.typ)
 		}
-		query := fmt.Sprintf(`INSERT INTO %q(%s) SELECT %s FROM generate_series(1::bigint, %d) AS g(i) ON CONFLICT DO NOTHING`,
+		// OVERRIDING SYSTEM VALUE writes a GENERATED ALWAYS identity.
+		query := fmt.Sprintf(`INSERT INTO %q(%s) OVERRIDING SYSTEM VALUE SELECT %s FROM generate_series(1::bigint, %d) AS g(i) ON CONFLICT DO NOTHING`,
 			table, strings.Join(names, ","), strings.Join(values, ","), rows)
 		if len(names) == 0 {
 			query = fmt.Sprintf(`INSERT INTO %q DEFAULT VALUES ON CONFLICT DO NOTHING`, table)
@@ -321,7 +332,9 @@ func guardSeedTablePostgres(t *testing.T, tx *sql.Tx, table string, columns []gu
 		if err == nil {
 			written, err = result.RowsAffected()
 		}
-		if err == nil && written > 0 {
+		// A one-row table the release's migrations filled already keeps
+		// its row.
+		if err == nil && (written > 0 || attempt == 2) {
 			if _, err := tx.ExecContext(ctx, `RELEASE SAVEPOINT seed`); err != nil {
 				t.Fatal(err)
 			}
@@ -375,6 +388,9 @@ func guardSeedValuePostgres(c guardPostgresColumn, plain bool) string {
 		}
 		if c.typ == "tsvector" {
 			return "''"
+		}
+		if c.typ == "xid8" {
+			return "i::text"
 		}
 	}
 	if !c.key && guardJSONColumn.MatchString(c.name) {

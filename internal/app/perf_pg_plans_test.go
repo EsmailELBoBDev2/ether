@@ -358,7 +358,7 @@ func TestPostgresHotPlans(t *testing.T) {
 			}
 		}
 	}
-	plansCheckCatalog598(t, stmts, fullMirrorPlans)
+	plansCheckCatalog598(t, pg, stmts, fullMirrorPlans)
 	covered := map[string]bool{}
 	for _, e := range stmts {
 		for site := range e.sites {
@@ -373,7 +373,7 @@ func TestPostgresHotPlans(t *testing.T) {
 // scan or whole-table hash on catalog_titles) for the three #598 paths:
 // restricted artwork lookup, episode release join and count, and metadata
 // detail batch. It checks plans only — never query counts or timings.
-func plansCheckCatalog598(t *testing.T, stmts map[string]*planTracedStmt, plans map[string][]string) {
+func plansCheckCatalog598(t *testing.T, pg *sql.DB, stmts map[string]*planTracedStmt, plans map[string][]string) {
 	t.Helper()
 	tracedSteps := map[string]bool{}
 	for _, e := range stmts {
@@ -394,9 +394,30 @@ func plansCheckCatalog598(t *testing.T, stmts map[string]*planTracedStmt, plans 
 		}
 	}
 
-	hasShowKeyProbe := func(joined string) bool {
-		return plansShowKeyProbe.MatchString(joined) &&
-			(strings.Contains(joined, "catalog_titles_pkey") || strings.Contains(joined, "catalog_titles_type_key_page"))
+	// The planner can choose any covering index. Check its physical first
+	// column and tie the equality to the parent scan in this term.
+	rows, err := pg.QueryContext(t.Context(), `SELECT idx.relname FROM pg_catalog.pg_index i
+ JOIN pg_catalog.pg_class idx ON idx.oid=i.indexrelid
+ JOIN pg_catalog.pg_am am ON am.oid=idx.relam
+ JOIN pg_catalog.pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=i.indkey[0]
+ WHERE i.indrelid='catalog_titles'::regclass AND am.amname='btree' AND a.attname='key'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	keyIndexes := map[string]bool{}
+	for rows.Next() {
+		var index string
+		if err := rows.Scan(&index); err != nil {
+			t.Fatal(err)
+		}
+		keyIndexes[index] = true
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	hasShowKeyProbe := func(plan string) bool {
+		return plansParentKeySeek(plan, keyIndexes)
 	}
 
 	var artworkChecked, episodeCountChecked, episodeJoinChecked, batchTitlesChecked int
@@ -500,8 +521,38 @@ var (
 	plansCountTerms          = regexp.MustCompile(`(?m)^  InitPlan .*$`)
 	plansEpisodeCountRange   = regexp.MustCompile(`\(SELECT COUNT\(\*\) FROM catalog_titles e\s+WHERE e\.release_known=1 AND e\.released_ts>\?`)
 	plansEpisodeReleaseRange = regexp.MustCompile(`(?m)^.*(?:Index(?: Only)? Scan using|Bitmap Index Scan on) catalog_titles_episode_(?:release|recent)\b.*\n\s+Index Cond: .*\breleased_ts > \$`)
-	plansShowKeyProbe        = regexp.MustCompile(`\bkey = e(?:_\d+)?\.show_key\b`)
+	plansShowKeyProbe        = regexp.MustCompile(`(?m)^[ \t]*(?:->[ \t]+)?Index(?: Only)? Scan using (\w+) on catalog_titles episode_parent(?:_\d+)?[ \t].*\n[ \t]+Index Cond: \((?:episode_parent(?:_\d+)?\.)?key = e(?:_\d+)?\.show_key\)$`)
 )
+
+func plansParentKeySeek(plan string, keyIndexes map[string]bool) bool {
+	for _, match := range plansShowKeyProbe.FindAllStringSubmatch(plan, -1) {
+		if keyIndexes[match[1]] {
+			return true
+		}
+	}
+	return false
+}
+
+func TestPlansParentKeySeek(t *testing.T) {
+	indexes := map[string]bool{"covering": true}
+	const scan = "  ->  Index Scan using covering on catalog_titles episode_parent  (cost=0.3..8.32 rows=1 width=1147)"
+	const cond = "\n        Index Cond: (key = e.show_key)"
+	for _, plan := range []string{scan + cond, strings.Replace(scan, "Index Scan", "Index Only Scan", 1) + cond} {
+		if !plansParentKeySeek(plan, indexes) {
+			t.Errorf("missed a keyed parent lookup: %s", plan)
+		}
+	}
+	for _, plan := range []string{
+		strings.Replace(scan, "covering", "rating_first", 1) + cond,
+		strings.Replace(scan, "episode_parent", "e", 1) + cond,
+		scan + "\n        Filter: (key = e.show_key)",
+		scan + "\n        ->  Index Scan using other on another_table" + cond,
+	} {
+		if plansParentKeySeek(plan, indexes) {
+			t.Errorf("accepted unrelated scan or condition: %s", plan)
+		}
+	}
+}
 
 func keysOf(m map[string]bool) string {
 	out := make([]string, 0, len(m))

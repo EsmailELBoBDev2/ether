@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/cluster"
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/hoststat"
 	"github.com/braedonsaunders/ether/internal/placement"
@@ -100,6 +101,17 @@ func (a *App) nodeDiagnostics() *cluster.Diagnostics {
 	d := &cluster.Diagnostics{SampledAt: time.Now().UTC(), ReadyExisting: p.ready.Load(), AcceptingNew: a.privateAdmissionReady(), Draining: a.nodeDraining()}
 	if loss := p.readinessLoss.Load(); loss != nil {
 		d.ReadinessReason = string(loss.reason)
+	}
+	// Placement can leave a healthy Live TV specialist idle. Keep this
+	// independent of readiness so a failure is visible even while idle.
+	if p.settings.Roles.Has(config.RoleLiveTV) && a.cfg != nil && a.cluster != nil {
+		selected := a.cfg.Get().LiveTV.NodeID
+		switch {
+		case selected == "":
+			d.Inactive, d.InactiveReason = true, "liveTVServerNodes"
+		case selected != a.cluster.Self().ID:
+			d.Inactive, d.InactiveReason = true, "liveTVOtherNode"
+		}
 	}
 	a.addClockDiagnostics(d)
 	if p.settings.Roles.Has("transcode") && !p.settings.Roles.FullServer() {

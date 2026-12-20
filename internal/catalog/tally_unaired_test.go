@@ -138,7 +138,11 @@ func TestTallyUnairedAiringDoesNotWaitForTitleWriter(t *testing.T) {
 	if _, err := airing.ExecContext(ctx, "SET LOCAL lock_timeout='2s'"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := airing.ExecContext(ctx, "UPDATE catalog_show_aired SET aired_at=? WHERE key=?", earlier, key); err != nil {
+	// A released season changes both the listing's evidence and the
+	// deferred summary. An episode insert would first lock the parent
+	// to copy its sort title, before reaching the trigger under test.
+	if _, err := airing.ExecContext(ctx, `INSERT INTO catalog_titles(key,type,title,sort_title,show_key,season,released_ts,browsable)
+ VALUES(?,'season','Season','Season',?,1,?,1)`, core.SeasonKey(1, 1), key, earlier); err != nil {
 		t.Fatal(err)
 	}
 	if err := airing.Commit(); err != nil {
@@ -155,6 +159,10 @@ func TestTallyUnairedAiringDoesNotWaitForTitleWriter(t *testing.T) {
 		where, args, err := c.browseWhere(ctx, f)
 		if err != nil {
 			t.Fatal(err)
+		}
+		var listed int
+		if err := c.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM catalog_titles t WHERE "+where, args...).Scan(&listed); err != nil || listed != 1 {
+			t.Fatalf("listed shows=%d, err=%v, want 1", listed, err)
 		}
 		if n, ok, err := c.tallyTotal(ctx, f, where, args); err != nil || !ok || n != 1 {
 			t.Fatalf("gated shows=%d, tally=%v, err=%v, want 1", n, ok, err)

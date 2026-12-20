@@ -498,5 +498,11 @@ func (a *App) sessionLocalMovie(ctx context.Context, viewer *core.User, key core
 type sessionSafetyPolicy struct{ app *App }
 
 func (p sessionSafetyPolicy) Allowed(v *core.User, t *core.Title) bool {
-	return p.app.safety.PolicyAllowed(v, t)
+	return p.AllowedInContext(context.Background(), v, t)
+}
+
+// AllowedInContext is Allowed on the caller's context, which
+// frontend.TitleAllowedContext prefers.
+func (p sessionSafetyPolicy) AllowedInContext(ctx context.Context, v *core.User, t *core.Title) bool {
+	return p.app.safety.PolicyAllowedContext(ctx, v, t)
 }

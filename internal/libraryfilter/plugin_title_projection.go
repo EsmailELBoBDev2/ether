@@ -1,6 +1,7 @@
 package libraryfilter
 
 import (
+	"context"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -154,7 +155,7 @@ func (c condition) projectedSQL(typ core.MediaType, p PluginTitleProjection, d s
 		col := map[string]string{"contentRating": "content_rating_rank", "year": "year", "rating": "rating", "votes": "vote_count", "popularity": "popularity", "runtime": "runtime_sec"}[c.field]
 		return strings.ReplaceAll(match, "t."+col, number), args
 	}
-	return ruleBit(c.matches(&core.Title{Type: typ})) + "=1", nil
+	return ruleBit(c.matches(context.Background(), &core.Title{Type: typ})) + "=1", nil
 }
 
 // PluginShelfStatic is a candidate superset for the full viewer policy.

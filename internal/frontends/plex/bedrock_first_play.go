@@ -189,7 +189,7 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 	}
 	versionTail := playIntentVersionWait
 	if plexAndroidClient(pr) {
-		versionTail = optionalPlexReadBudget
+		versionTail = outsideJoinWait
 	}
 	s.runPlayIntentProbes(probeCtx, pr, t, autoProbe, playIntentProbeWait, versionTail)
 	return true
@@ -223,7 +223,7 @@ func (s *Server) joinActivePrepare(ctx context.Context, pr *Request, t *frontend
 	if !obs.HasActivePrepare(pr.User, t.Key, caps) {
 		return false
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, optionalPlexReadBudget)
+	probeCtx, cancel := context.WithTimeout(ctx, outsideJoinWait)
 	defer cancel()
 	switch prober := s.playback().(type) {
 	case plexPlayHeaderProber:

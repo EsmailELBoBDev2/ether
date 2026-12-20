@@ -61,7 +61,7 @@ SELECT 'plex',key FROM catalog_titles WHERE type='movie' AND tmdb_id%9=0`)
 	}
 	reference := func(viewer context.Context, q core.BrowseQuery) ([]row, []any) {
 		t.Helper()
-		where, args, err := c.browseWhereTier(c.viewerPaging(viewer, q.Filter), false, browseAllTiers, c.config(), now.Unix())
+		where, args, err := c.browseWhereTier(ctx, c.viewerPaging(viewer, q.Filter), false, browseAllTiers, c.config(), now.Unix())
 		if err != nil {
 			t.Fatal(err)
 		}

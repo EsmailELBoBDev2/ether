@@ -82,6 +82,9 @@ func (set *releaseSet) unwritten() bool {
 type releaseSetState struct {
 	mu   sync.Mutex
 	sets map[core.RatingKey]*releaseSet
+	// loading names the sets a background read is filling (fillReleaseSets).
+	loading map[core.RatingKey]bool
+	filling bool
 }
 
 var releaseSetRevisions atomic.Uint64
@@ -154,9 +157,30 @@ func (s *Service) keepReleaseSetLocked(key core.RatingKey, set *releaseSet) {
 	s.relSets.sets[key] = set
 }
 
+func newReleaseSet() *releaseSet {
+	return &releaseSet{index: map[string]int{}, revision: releaseSetRevisions.Add(1)}
+}
+
+// addStored appends one stored row, in the stored order, up to the bound.
+func (set *releaseSet) addStored(member string, batch int, data string) {
+	if len(set.members) >= maxReleaseSetMembers {
+		return
+	}
+	var rel core.Release
+	if json.Unmarshal([]byte(data), &rel) != nil || rel.ID == "" {
+		return
+	}
+	if _, dup := set.index[member]; dup {
+		return
+	}
+	set.index[member] = len(set.members)
+	set.members = append(set.members, releaseSetMember{key: member, batch: batch, rel: rel})
+	set.batches = max(set.batches, batch)
+}
+
 // loadReleaseSet reads a title's stored set. nil means the read failed.
 func (s *Service) loadReleaseSet(ctx context.Context, key core.RatingKey) *releaseSet {
-	set := &releaseSet{index: map[string]int{}, revision: releaseSetRevisions.Add(1)}
+	set := newReleaseSet()
 	if s.db == nil {
 		return set
 	}
@@ -172,22 +196,139 @@ func (s *Service) loadReleaseSet(ctx context.Context, key core.RatingKey) *relea
 		if rows.Scan(&member, &batch, &data) != nil {
 			return nil
 		}
-		var rel core.Release
-		if json.Unmarshal([]byte(data), &rel) != nil || rel.ID == "" {
-			continue
-		}
-		if _, dup := set.index[member]; dup {
-			continue
-		}
-		set.index[member] = len(set.members)
-		set.members = append(set.members, releaseSetMember{key: member, batch: batch, rel: rel})
-		set.batches = max(set.batches, batch)
+		set.addStored(member, batch, data)
 	}
 	if rows.Err() != nil {
 		return nil
 	}
 	set.persisted = len(set.members)
 	return set
+}
+
+// releaseSetFillBatch bounds the titles one background set read covers.
+const releaseSetFillBatch = 100
+
+// ReleaseSetPublished reports whether this process holds the title's
+// release set (known, or known to be empty), without any I/O. A list card
+// lists versions only from a held set. A set not held is read behind the
+// caller, with the other titles waiting for theirs, so a later list has it.
+func (s *Service) ReleaseSetPublished(t *core.Title) bool {
+	if s == nil || t == nil || t.Key == 0 {
+		return true
+	}
+	if kind := t.Key.Kind(); kind != core.KindMovie && kind != core.KindEpisode {
+		// The resolver lists no indexer versions for other kinds.
+		return true
+	}
+	if s.db == nil {
+		return true
+	}
+	s.relSets.mu.Lock()
+	if s.relSets.sets[t.Key] != nil {
+		s.relSets.mu.Unlock()
+		return true
+	}
+	if s.relSets.loading == nil {
+		s.relSets.loading = make(map[core.RatingKey]bool)
+	}
+	if len(s.relSets.loading) < maxReleaseSetTitles {
+		s.relSets.loading[t.Key] = true
+	}
+	start := !s.relSets.filling
+	s.relSets.filling = true
+	s.relSets.mu.Unlock()
+	if start {
+		s.bgMu.Lock()
+		closed := s.bgClosed || s.bgCtx == nil
+		if !closed {
+			s.bgWG.Add(1)
+		}
+		s.bgMu.Unlock()
+		if closed {
+			s.relSets.mu.Lock()
+			s.relSets.loading, s.relSets.filling = nil, false
+			s.relSets.mu.Unlock()
+		} else {
+			go s.fillReleaseSets()
+		}
+	}
+	return false
+}
+
+// fillReleaseSets reads the sets ReleaseSetPublished found missing, a
+// batch of titles per statement, until none is waiting.
+func (s *Service) fillReleaseSets() {
+	defer s.bgWG.Done()
+	for {
+		s.relSets.mu.Lock()
+		keys := make([]core.RatingKey, 0, min(len(s.relSets.loading), releaseSetFillBatch))
+		for key := range s.relSets.loading {
+			if len(keys) == releaseSetFillBatch {
+				break
+			}
+			keys = append(keys, key)
+		}
+		if len(keys) == 0 || s.bgCtx.Err() != nil {
+			s.relSets.loading = nil
+			s.relSets.filling = false
+			s.relSets.mu.Unlock()
+			return
+		}
+		s.relSets.mu.Unlock()
+		sets := s.loadReleaseSets(s.bgCtx, keys)
+		s.relSets.mu.Lock()
+		for _, key := range keys {
+			delete(s.relSets.loading, key)
+			// A search completed while the rows were read keeps its set.
+			if set := sets[key]; set != nil && s.relSets.sets[key] == nil {
+				s.keepReleaseSetLocked(key, set)
+			}
+		}
+		s.relSets.mu.Unlock()
+		if sets == nil {
+			// The read failed: later lists ask again.
+			s.relSets.mu.Lock()
+			s.relSets.loading = nil
+			s.relSets.filling = false
+			s.relSets.mu.Unlock()
+			return
+		}
+	}
+}
+
+// loadReleaseSets reads several titles' stored sets in one statement. Every
+// key gets a set (empty when nothing is stored). nil means the read failed.
+func (s *Service) loadReleaseSets(ctx context.Context, keys []core.RatingKey) map[core.RatingKey]*releaseSet {
+	out := make(map[core.RatingKey]*releaseSet, len(keys))
+	args := make([]any, len(keys))
+	for i, key := range keys {
+		out[key] = newReleaseSet()
+		args[i] = int64(key)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT rating_key,member,batch,release_json FROM resolver_release_set
+		WHERE rating_key IN (`+store.Placeholders(len(keys))+`) ORDER BY rating_key,batch,seq,member`, args...)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key int64
+		var member, data string
+		var batch int
+		if rows.Scan(&key, &member, &batch, &data) != nil {
+			return nil
+		}
+		if set := out[core.RatingKey(key)]; set != nil {
+			set.addStored(member, batch, data)
+		}
+	}
+	if rows.Err() != nil {
+		return nil
+	}
+	for _, set := range out {
+		set.persisted = len(set.members)
+	}
+	return out
 }
 
 // unionReleaseSet adds a completed search's releases to the title's set.

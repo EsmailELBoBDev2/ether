@@ -213,7 +213,7 @@ func TestEpisodeReleasePlansAndParity(t *testing.T) {
 				t.Fatalf("RecentPage len=%d total=%d wantTotal>%d", len(recent.Items), recent.Total, wantTotal)
 			}
 
-			probeWhere, probeArgs, err := c.storedEpisodesProbeWhere(tc.filter)
+			probeWhere, probeArgs, err := c.storedEpisodesProbeWhere(ctx, tc.filter)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -226,7 +226,7 @@ func TestEpisodeReleasePlansAndParity(t *testing.T) {
 			assertEpisodeReleasePlan(t, isPG, recentPlan, true)
 
 			showFilter, _ := splitStoredFilter(tc.filter, core.KindEpisode)
-			showWhere, showArgs, err := c.browseWhere(showFilter)
+			showWhere, showArgs, err := c.browseWhere(ctx, showFilter)
 			if err != nil {
 				t.Fatal(err)
 			}

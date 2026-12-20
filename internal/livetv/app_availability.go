@@ -87,6 +87,8 @@ type appAvailabilityCache struct {
 // that was waiting on a guide is checked again on its next read.
 func (s *Service) noteGuideWarmed() {
 	s.appAvailability.guidesWarmed.Add(1)
+	// Home built while this guide was warming reported it as pending.
+	core.HomeWorkSettled()
 }
 
 // AppAvailability uses the same channel selection as the guide. A bounded
@@ -329,8 +331,18 @@ func (s *Service) updateAppAvailability(requester context.Context, key appAudien
 	// under a request that is still building Home.
 	partial := homePartial.Load() || livePartial.Load()
 	cache := &s.appAvailability
+	// Home built before this check reported it as pending work. Once the
+	// result is published, that Home can be built from it.
+	var settled bool
+	defer func() {
+		if settled {
+			core.HomeWorkSettled()
+		}
+	}()
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
+	settled = entry.guideWait || entry.checked.IsZero()
+	published := entry.availability
 	entry.check = nil
 	check.err = err
 	defer close(check.done)
@@ -358,6 +370,15 @@ func (s *Service) updateAppAvailability(requester context.Context, key appAudien
 	if entry.guideWait || err == nil || homeReady {
 		entry.checked = time.Now()
 	}
+	// Any check that changes what Home reads also settles it: a Home visit
+	// built from the previous selection reported it as pending, and is
+	// otherwise reused against the revision this check just moved.
+	settled = settled || homeInputsChanged(published, entry.availability)
+}
+
+func homeInputsChanged(before, after appAvailability) bool {
+	return before.visible != after.visible || before.homeReady != after.homeReady ||
+		before.homeRevision != after.homeRevision || before.liveRowsRevision != after.liveRowsRevision
 }
 
 // AppAvailabilityIdle returns nil when no availability check is queued or

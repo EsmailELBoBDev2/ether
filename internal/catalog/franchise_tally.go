@@ -429,10 +429,10 @@ func (c *Catalog) HasActiveViewerRules(viewerID int64) bool {
 // non-adult movie that is visible under f (matching Catalog.Browse's viewer
 // rules, digital release mode, safety, rating caps, availability gates and
 // library scope, excluding unreleased upcoming titles).
-func (c *Catalog) franchiseMemberWhere(f core.Filter) (string, []any, error) {
+func (c *Catalog) franchiseMemberWhere(ctx context.Context, f core.Filter) (string, []any, error) {
 	f.Type = core.TypeMovie
 	f.LocalOnly = true
-	where, args, err := c.browseWhere(f)
+	where, args, err := c.browseWhere(ctx, f)
 	if err != nil {
 		return "", nil, err
 	}
@@ -452,7 +452,7 @@ func (c *Catalog) FranchiseVisibleCounts(ctx context.Context, f core.Filter, col
 	if len(collectionIDs) == 0 {
 		return nil, nil
 	}
-	where, baseArgs, err := c.franchiseMemberWhere(f)
+	where, baseArgs, err := c.franchiseMemberWhere(ctx, f)
 	if err != nil {
 		return nil, err
 	}
@@ -485,7 +485,7 @@ func (c *Catalog) FranchiseVisibleKeys(ctx context.Context, f core.Filter, colle
 	if len(collectionIDs) == 0 {
 		return nil, nil
 	}
-	where, baseArgs, err := c.franchiseMemberWhere(f)
+	where, baseArgs, err := c.franchiseMemberWhere(ctx, f)
 	if err != nil {
 		return nil, err
 	}
@@ -531,7 +531,7 @@ func (c *Catalog) FranchisesInSmallFilterAfter(ctx context.Context, f core.Filte
 	if offset < 0 {
 		offset = 0
 	}
-	where, baseArgs, err := c.franchiseMemberWhere(f)
+	where, baseArgs, err := c.franchiseMemberWhere(ctx, f)
 	if err != nil {
 		return nil, false, false, err
 	}
@@ -635,7 +635,7 @@ func (c *Catalog) FranchiseFallbackArt(ctx context.Context, f core.Filter, colle
 	if len(collectionIDs) == 0 {
 		return nil, nil
 	}
-	where, baseArgs, err := c.franchiseMemberWhere(f)
+	where, baseArgs, err := c.franchiseMemberWhere(ctx, f)
 	if err != nil {
 		return nil, err
 	}
@@ -778,7 +778,7 @@ func (c *Catalog) HasVisibleFranchise(ctx context.Context, filters []core.Filter
 	clauses := make([]string, 0, len(filters))
 	var args []any
 	for _, filter := range filters {
-		where, binds, err := c.franchiseMemberWhere(filter)
+		where, binds, err := c.franchiseMemberWhere(ctx, filter)
 		if err != nil {
 			return false, err
 		}
@@ -800,7 +800,7 @@ func (c *Catalog) HasVisibleFranchise(ctx context.Context, filters []core.Filter
 // proving each qualifying bucket with an indexed member EXISTS. It counts
 // members only for the rows it returns.
 func (c *Catalog) FranchiseFilteredPage(ctx context.Context, f core.Filter, offset, limit, afterCount, afterID int, exactTotal bool) ([]core.Collection, int, error) {
-	memberWhere, args, err := c.franchiseMemberWhere(f)
+	memberWhere, args, err := c.franchiseMemberWhere(ctx, f)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -871,7 +871,7 @@ func (c *Catalog) FranchiseItemWindow(ctx context.Context, id int64, filters []c
 	if id <= 0 || len(filters) == 0 || limit <= 0 {
 		return nil, nil
 	}
-	where, args, err := c.franchiseItemPredicate(id, filters)
+	where, args, err := c.franchiseItemPredicate(ctx, id, filters)
 	if err != nil {
 		return nil, err
 	}
@@ -881,7 +881,7 @@ func (c *Catalog) FranchiseItemWindow(ctx context.Context, id int64, filters []c
 
 // FranchiseItemPage uses the same admission test for the total and the page.
 func (c *Catalog) FranchiseItemPage(ctx context.Context, id int64, filters []core.Filter, offset, limit int) (core.Page, error) {
-	where, args, err := c.franchiseItemPredicate(id, filters)
+	where, args, err := c.franchiseItemPredicate(ctx, id, filters)
 	if err != nil {
 		return core.Page{}, err
 	}
@@ -897,11 +897,11 @@ func (c *Catalog) FranchiseItemPage(ctx context.Context, id int64, filters []cor
 	return page, err
 }
 
-func (c *Catalog) franchiseItemPredicate(id int64, filters []core.Filter) (string, []any, error) {
+func (c *Catalog) franchiseItemPredicate(ctx context.Context, id int64, filters []core.Filter) (string, []any, error) {
 	clauses := make([]string, 0, len(filters))
 	args := []any{id}
 	for _, filter := range filters {
-		where, binds, err := c.franchiseMemberWhere(filter)
+		where, binds, err := c.franchiseMemberWhere(ctx, filter)
 		if err != nil {
 			return "", nil, err
 		}

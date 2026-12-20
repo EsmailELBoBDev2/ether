@@ -578,6 +578,9 @@ type Collection struct {
 	CreatedAt           time.Time `json:"-"`
 	GeneratedPoster     bool      `json:"-"`
 	NetworkFallbackLogo string    `json:"-"`
+	// SharedCatalogueMembers means serving can only narrow the published
+	// shared catalogue membership.
+	SharedCatalogueMembers bool `json:"-"`
 }
 
 // OwnedCollectionLister lists the collections the owner made or can browse,

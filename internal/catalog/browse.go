@@ -227,7 +227,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	if err != nil {
 		return core.Page{}, err
 	}
-	conditions, args, err := c.browseConditions(q.Filter, false, browseAllTiers, cfg, nowTS, false, q.Filter.IncludeKeys != nil, resolvedStudios)
+	conditions, args, err := c.browseConditions(ctx, q.Filter, false, browseAllTiers, cfg, nowTS, false, q.Filter.IncludeKeys != nil, resolvedStudios)
 	if err != nil {
 		return core.Page{}, err
 	}
@@ -314,7 +314,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	if len(q.SortTerms) != 0 {
 		var items []core.Title
 		if source := localAddedSortSource(q); source != "" {
-			pageConds, pageArgs, whereErr := c.browseConditions(q.Filter, false, browseAllTiers, cfg, nowTS, true, q.Filter.IncludeKeys != nil, resolvedStudios)
+			pageConds, pageArgs, whereErr := c.browseConditions(ctx, q.Filter, false, browseAllTiers, cfg, nowTS, true, q.Filter.IncludeKeys != nil, resolvedStudios)
 			if whereErr != nil {
 				return core.Page{}, whereErr
 			}
@@ -385,7 +385,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		}
 		from, scoped, fromArgs := c.collectionBrowseScope(q.Filter)
 		if len(fromArgs) != 0 {
-			conditions, args, err = c.browseConditions(scoped, false, browseAllTiers, cfg, nowTS, false, scoped.IncludeKeys != nil, resolvedStudios)
+			conditions, args, err = c.browseConditions(ctx, scoped, false, browseAllTiers, cfg, nowTS, false, scoped.IncludeKeys != nil, resolvedStudios)
 			if err != nil {
 				return core.Page{}, err
 			}
@@ -552,7 +552,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	case latestSource != "":
 		// The library's membership supplies the order; the predicates
 		// apply to each candidate as the walk reaches it.
-		latestConds, latestArgs, err := c.browseConditions(q.Filter, false, browseAllTiers, cfg, nowTS, true, q.Filter.IncludeKeys != nil, resolvedStudios)
+		latestConds, latestArgs, err := c.browseConditions(ctx, q.Filter, false, browseAllTiers, cfg, nowTS, true, q.Filter.IncludeKeys != nil, resolvedStudios)
 		if err != nil {
 			return core.Page{}, err
 		}
@@ -625,7 +625,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 			return core.Page{}, err
 		}
 	case len(resolvedStudios) > 0 && (q.Sort == core.SortTitle || q.Sort == core.SortContentRating):
-		query, args, err := c.rareStudioPageSQL(q, cfg, nowTS, resolvedStudios)
+		query, args, err := c.rareStudioPageSQL(ctx, q, cfg, nowTS, resolvedStudios)
 		if err != nil {
 			return core.Page{}, err
 		}
@@ -759,10 +759,10 @@ func browseSecondaryOrder(alias string, typ core.MediaType, specs []core.SortSpe
 // rareStudioPageSQL starts from exact studio postings. The lateral LIMIT keeps
 // the title lookup parameterized by each distinct key, so PostgreSQL sorts the
 // matches after the lookups instead of walking a catalogue-wide order index.
-func (c *Catalog) rareStudioPageSQL(q core.BrowseQuery, cfg config.Catalog, nowTS int64, names []any) (string, []any, error) {
+func (c *Catalog) rareStudioPageSQL(ctx context.Context, q core.BrowseQuery, cfg config.Catalog, nowTS int64, names []any) (string, []any, error) {
 	f := q.Filter
 	f.Studio, f.Studios = "", nil // The source already applies the positive any-of filter.
-	conditions, args, err := c.browseConditions(f, false, browseAllTiers, cfg, nowTS, false, f.IncludeKeys != nil, nil)
+	conditions, args, err := c.browseConditions(ctx, f, false, browseAllTiers, cfg, nowTS, false, f.IncludeKeys != nil, nil)
 	if err != nil {
 		return "", nil, err
 	}
@@ -1014,7 +1014,7 @@ func membershipFilter(f core.Filter) core.Filter {
 
 func (c *Catalog) readTitleMembership(ctx context.Context, f core.Filter, keys []core.RatingKey, out map[core.RatingKey]bool) error {
 	f = membershipFilter(f)
-	where, args, err := c.browseWhereForCandidates(f, true, browseAllTiers, c.config(), c.now().Unix(), false, true)
+	where, args, err := c.browseWhereForCandidates(ctx, f, true, browseAllTiers, c.config(), c.now().Unix(), false, true)
 	if err != nil {
 		return err
 	}
@@ -1033,13 +1033,13 @@ func (c *Catalog) readTitleMembership(ctx context.Context, f core.Filter, keys [
 	return rows.Err()
 }
 
-func (c *Catalog) browseWhere(f core.Filter) (string, []any, error) {
-	return c.browseWhereMode(f, false)
+func (c *Catalog) browseWhere(ctx context.Context, f core.Filter) (string, []any, error) {
+	return c.browseWhereMode(ctx, f, false)
 }
 
 // Membership evaluates saved predicates independently of presentation/release gates.
-func (c *Catalog) browseWhereMode(f core.Filter, membershipOnly bool) (string, []any, error) {
-	return c.browseWhereTier(f, membershipOnly, browseAllTiers, c.config(), c.now().Unix())
+func (c *Catalog) browseWhereMode(ctx context.Context, f core.Filter, membershipOnly bool) (string, []any, error) {
+	return c.browseWhereTier(ctx, f, membershipOnly, browseAllTiers, c.config(), c.now().Unix())
 }
 
 type browseTier uint8
@@ -1050,16 +1050,16 @@ const (
 	browseUpcomingOutsideMirror
 )
 
-func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64) (string, []any, error) {
-	return c.browseWhereTierWithMembership(f, membershipOnly, tier, cfg, nowTS, false)
+func (c *Catalog) browseWhereTier(ctx context.Context, f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64) (string, []any, error) {
+	return c.browseWhereTierWithMembership(ctx, f, membershipOnly, tier, cfg, nowTS, false)
 }
 
-func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64, joinedLocalMembership bool) (string, []any, error) {
-	return c.browseWhereForCandidates(f, membershipOnly, tier, cfg, nowTS, joinedLocalMembership, f.IncludeKeys != nil)
+func (c *Catalog) browseWhereTierWithMembership(ctx context.Context, f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64, joinedLocalMembership bool) (string, []any, error) {
+	return c.browseWhereForCandidates(ctx, f, membershipOnly, tier, cfg, nowTS, joinedLocalMembership, f.IncludeKeys != nil)
 }
 
-func (c *Catalog) browseWhereForCandidates(f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64, joinedLocalMembership, probeMembership bool) (string, []any, error) {
-	conditions, args, err := c.browseConditions(f, membershipOnly, tier, cfg, nowTS, joinedLocalMembership, probeMembership, nil)
+func (c *Catalog) browseWhereForCandidates(ctx context.Context, f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64, joinedLocalMembership, probeMembership bool) (string, []any, error) {
+	conditions, args, err := c.browseConditions(ctx, f, membershipOnly, tier, cfg, nowTS, joinedLocalMembership, probeMembership, nil)
 	return strings.Join(conditions, " AND "), args, err
 }
 
@@ -1067,7 +1067,7 @@ func countryExistsSQL(n int, limit string) string {
 	return `EXISTS (SELECT 1 FROM catalog_countries co WHERE co.key=t.key AND co.country IN (` + placeholders(n) + `)` + limit + `)`
 }
 
-func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64, joinedLocalMembership, probeMembership bool, resolvedStudios []any) ([]string, []any, error) {
+func (c *Catalog) browseConditions(ctx context.Context, f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64, joinedLocalMembership, probeMembership bool, resolvedStudios []any) ([]string, []any, error) {
 	f.MovieFilter, f.EpisodeFilter = nil, nil
 	// Positive metadata flags retain their source meaning; absence is unknown.
 	if f.Anime {
@@ -1148,13 +1148,13 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		if !f.SearchVisibility && tier != browseMirrored && cfg.ShowUpcomingMovies && f.RuleVisibility == "" && (f.Type == "" || f.Type == core.TypeMovie) {
 			upcoming := "t.type='movie' AND t.release_known=1 AND t.released_ts>? AND ((CAST(? AS DOUBLE PRECISION)<=0 AND ?<=0) OR (CAST(? AS DOUBLE PRECISION)>0 AND t.popularity>=?) OR (?>0 AND t.vote_count>=?))"
 			if tier == browseUpcomingOutsideMirror {
-				conds = append(conds, "NOT "+c.orPlaybackPin("t", browsableTitlePredicate), upcoming)
+				conds = append(conds, "NOT "+c.orPlaybackPin(ctx, "t", browsableTitlePredicate), upcoming)
 			} else {
-				conds = append(conds, c.orPlaybackPin("t", "(t.browsable=1 OR ("+upcoming+"))"))
+				conds = append(conds, c.orPlaybackPin(ctx, "t", "(t.browsable=1 OR ("+upcoming+"))"))
 			}
 			args = append(args, nowTS, cfg.MinPopularity, cfg.MinVotes, cfg.MinPopularity, cfg.MinPopularity, cfg.MinVotes, cfg.MinVotes)
 		} else if !f.SearchVisibility {
-			conds = append(conds, c.orPlaybackPin("t", browsableTitlePredicate))
+			conds = append(conds, c.orPlaybackPin(ctx, "t", browsableTitlePredicate))
 		}
 		conds = append(conds, "t.adult=0")
 		// queryTitles keeps released titles, plus explicitly enabled upcoming
@@ -1164,14 +1164,14 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		// the int. Compare the flag numerically with an int argument instead.
 		if f.SearchVisibility {
 			released, values := c.searchRootReleaseSQL("t")
-			conds = append(conds, c.orPlaybackPin("t", released))
+			conds = append(conds, c.orPlaybackPin(ctx, "t", released))
 			args = append(args, values...)
 		} else {
-			conds = append(conds, c.orPlaybackPin("t", "(t.release_known=1 AND (t.released_ts<=? OR (t.type='movie' AND ?<>0)))"))
+			conds = append(conds, c.orPlaybackPin(ctx, "t", "(t.release_known=1 AND (t.released_ts<=? OR (t.type='movie' AND ?<>0)))"))
 			args = append(args, nowTS, flagInt(cfg.ShowUpcomingMovies))
 		}
 		if gc, ga := c.browseGateConds(f, nowTS); len(gc) > 0 {
-			gate, ga := c.gateWithPlaybackPins("t", "("+strings.Join(gc, " AND ")+")", f, nowTS, ga)
+			gate, ga := c.gateWithPlaybackPins(ctx, "t", "("+strings.Join(gc, " AND ")+")", f, nowTS, ga)
 			conds = append(conds, gate)
 			args = append(args, ga...)
 		}
@@ -1184,14 +1184,14 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 			{"movie", f.HiddenMovieSeq}, {"show", f.HiddenShowSeq},
 		} {
 			if hidden.seq != 0 {
-				conds = append(conds, c.orPlaybackPin("t", "NOT EXISTS (SELECT 1 FROM availability_hidden ah WHERE ah.kind=? AND ah.from_seq<=? AND ah.to_seq>? AND ah.rating_key=t.key"+probeLimit+")"))
+				conds = append(conds, c.orPlaybackPin(ctx, "t", "NOT EXISTS (SELECT 1 FROM availability_hidden ah WHERE ah.kind=? AND ah.from_seq<=? AND ah.to_seq>? AND ah.rating_key=t.key"+probeLimit+")"))
 				args = append(args, hidden.kind, hidden.seq, hidden.seq)
 			}
 		}
 		// Facets query children directly rather than through storedEpisodesWhere.
 		// They inherit their show's decision and episodes apply their own too.
 		if (f.Type == core.TypeEpisode || f.Type == core.TypeSeason) && f.HiddenShowSeq != 0 {
-			conds = append(conds, c.orPlaybackPin("t", "NOT EXISTS (SELECT 1 FROM availability_hidden ah WHERE ah.kind='show' AND ah.from_seq<=? AND ah.to_seq>? AND ah.rating_key=t.show_key"+probeLimit+")"))
+			conds = append(conds, c.orPlaybackPin(ctx, "t", "NOT EXISTS (SELECT 1 FROM availability_hidden ah WHERE ah.kind='show' AND ah.from_seq<=? AND ah.to_seq>? AND ah.rating_key=t.show_key"+probeLimit+")"))
 			args = append(args, f.HiddenShowSeq, f.HiddenShowSeq)
 		}
 		if f.Type == core.TypeEpisode && f.HiddenEpisodeSeq != 0 {
@@ -1203,7 +1203,7 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 					args = append(args, key)
 				}
 			}
-			conds = append(conds, c.orPlaybackPin("t", clause))
+			conds = append(conds, c.orPlaybackPin(ctx, "t", clause))
 		}
 	}
 	iptvOnly := len(f.CatalogueSources) > 0 && !slices.ContainsFunc(f.CatalogueSources, func(source string) bool {
@@ -1264,18 +1264,18 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 	}
 	if f.RuleVisibility != "" {
 		if f.ApplyCanonicalInPreview {
-			if policy := c.libraryViewerPolicy(f, f.CatalogViewerID, false); policy != nil {
+			if policy := c.libraryViewerPolicy(ctx, f, f.CatalogViewerID, false); policy != nil {
 				clause, a := c.policySQLShownMode(f, policy, probeMembership)
 				conds = append(conds, clause)
 				args = append(args, a...)
 			}
 		}
 		if f.RuleVisibility != "all" {
-			policy, err := c.compileLibraryRulesModeForViewer(f.PreviewRules, f.PreviewFallback, false, f.CatalogViewerID)
+			policy, err := c.compileLibraryRulesModeForViewer(ctx, f.PreviewRules, f.PreviewFallback, false, f.CatalogViewerID)
 			if err != nil {
 				return nil, nil, err
 			}
-			previewPol := c.libraryBrowsePolicy(f, policy).ForDialect(store.DialectOf(c.db))
+			previewPol := c.libraryBrowsePolicy(ctx, f, policy).ForDialect(store.DialectOf(c.db))
 			if probeMembership {
 				previewPol = previewPol.ForProbe()
 			}
@@ -1287,16 +1287,16 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 			args = append(args, values...)
 		}
 	} else if !membershipOnly && !f.CatalogCandidates {
-		rules, ruleArgs := c.browseViewerRulesMode(f, probeMembership)
+		rules, ruleArgs := c.browseViewerRulesMode(ctx, f, probeMembership)
 		conds = append(conds, rules...)
 		args = append(args, ruleArgs...)
 	}
 	if len(f.ExtraRules) > 0 || f.ExtraFallback != "" {
-		extra, err := c.compileLibraryRulesModeForViewer(f.ExtraRules, f.ExtraFallback, membershipOnly, f.CatalogViewerID)
+		extra, err := c.compileLibraryRulesModeForViewer(ctx, f.ExtraRules, f.ExtraFallback, membershipOnly, f.CatalogViewerID)
 		if err != nil {
 			return nil, nil, err
 		}
-		extra = c.libraryBrowsePolicy(f, extra)
+		extra = c.libraryBrowsePolicy(ctx, f, extra)
 		if !extra.Passive() {
 			extraPol := extra.ForDialect(store.DialectOf(c.db))
 			if probeMembership {
@@ -1308,11 +1308,11 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		}
 	}
 	if len(f.TabRules) > 0 || f.TabFallback != "" {
-		tabPolicy, err := c.compileLibraryRulesModeForViewer(f.TabRules, f.TabFallback, membershipOnly, f.CatalogViewerID)
+		tabPolicy, err := c.compileLibraryRulesModeForViewer(ctx, f.TabRules, f.TabFallback, membershipOnly, f.CatalogViewerID)
 		if err != nil {
 			return nil, nil, err
 		}
-		tabPolicy = c.libraryBrowsePolicy(f, tabPolicy)
+		tabPolicy = c.libraryBrowsePolicy(ctx, f, tabPolicy)
 		if !tabPolicy.Passive() {
 			tabPol := tabPolicy.ForDialect(store.DialectOf(c.db))
 			if probeMembership {
@@ -1335,7 +1335,7 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 			gateSQL = "(" + strings.Join(iptvMatches, " OR ") + " OR (" + gateSQL + "))"
 			args = append(args, iptvMatchArgs...)
 		}
-		conds = append(conds, c.orPlaybackPin("t", gateSQL))
+		conds = append(conds, c.orPlaybackPin(ctx, "t", gateSQL))
 		args = append(args, homeReleaseCutoff(c.now()), homeReleaseDeadline(c.now(), cfg.HomeReleaseOffsetDays))
 	}
 	if !owned && !iptvOnly && f.DigitalDiscovery && f.HiddenMovieSeq == 0 {
@@ -1348,7 +1348,7 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		if len(iptvMatches) > 0 {
 			digital += " OR " + strings.Join(iptvMatches, " OR ")
 		}
-		conds = append(conds, c.orPlaybackPin("t", "(t.type<>'movie' OR t.manual_type<>'' OR (t.key>=? AND t.key<?) OR (t.release_known=1 AND t.released_ts>? AND ?<>0) OR ("+digital+"))"))
+		conds = append(conds, c.orPlaybackPin(ctx, "t", "(t.type<>'movie' OR t.manual_type<>'' OR (t.key>=? AND t.key<?) OR (t.release_known=1 AND t.released_ts>? AND ?<>0) OR ("+digital+"))"))
 		args = append(args, int64(core.LocalKey(0)), int64(core.LocalKey(0))+1000000000000000, nowTS, flagInt(c.config().ShowUpcomingMovies))
 		args = append(args, digitalArgs...)
 		for _, key := range f.AvailabilityKeepKeys {
@@ -1847,14 +1847,14 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		// selective range on catalog_titles_type_browse_count and sorted the
 		// whole type for every sorted page instead of walking its sort index.
 		if cfg.ShowUpcomingMovies {
-			conds = append(conds, c.orPlaybackPin("t", "t.release_known=1 AND (t.type='movie' OR +t.released_ts<=?)"))
+			conds = append(conds, c.orPlaybackPin(ctx, "t", "t.release_known=1 AND (t.type='movie' OR +t.released_ts<=?)"))
 		} else {
-			conds = append(conds, c.orPlaybackPin("t", "t.release_known=1 AND +t.released_ts<=?"))
+			conds = append(conds, c.orPlaybackPin(ctx, "t", "t.release_known=1 AND +t.released_ts<=?"))
 		}
 		args = append(args, nowTS)
 	}
 	if f.Group != nil {
-		clause, values, err := c.compileBrowseGroup(f.Group, "t", 0, f.Type)
+		clause, values, err := c.compileBrowseGroup(ctx, f.Group, "t", 0, f.Type)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1864,12 +1864,12 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 	return conds, args, nil
 }
 
-func (c *Catalog) browseViewerRules(f core.Filter) ([]string, []any) {
-	return c.browseViewerRulesMode(f, false)
+func (c *Catalog) browseViewerRules(ctx context.Context, f core.Filter) ([]string, []any) {
+	return c.browseViewerRulesMode(ctx, f, false)
 }
 
-func (c *Catalog) browseViewerRulesMode(f core.Filter, probe bool) ([]string, []any) {
-	policy := c.libraryViewerPolicy(f, f.CatalogViewerID, f.SearchVisibility)
+func (c *Catalog) browseViewerRulesMode(ctx context.Context, f core.Filter, probe bool) ([]string, []any) {
+	policy := c.libraryViewerPolicy(ctx, f, f.CatalogViewerID, f.SearchVisibility)
 	if policy == nil {
 		return nil, nil
 	}
@@ -2064,10 +2064,10 @@ func (c *Catalog) matchTitleKeys(ctx context.Context, db *sql.DB, f core.Filter)
 	switch {
 	case localLibrarySource(f) != "" && f.Type == core.TypeEpisode:
 		query = "SELECT e.key FROM catalog_titles e JOIN catalog_titles t ON t.key=e.show_key WHERE "
-		where, args, err = c.storedEpisodesWhere(f)
+		where, args, err = c.storedEpisodesWhere(ctx, f)
 	case localLibrarySource(f) != "" && f.Type == core.TypeSeason:
 		query = "SELECT s.key FROM catalog_titles s WHERE "
-		where, args, err = c.storedSeasonsWhere(f, true)
+		where, args, err = c.storedSeasonsWhere(ctx, f, true)
 	default:
 		if store.DialectOf(c.db) == store.SQLite {
 			// This path always has an explicit key set. In particular,
@@ -2075,7 +2075,7 @@ func (c *Catalog) matchTitleKeys(ctx context.Context, db *sql.DB, f core.Filter)
 			// read a type or library range before checking membership.
 			query = "SELECT t.key FROM catalog_titles t NOT INDEXED WHERE "
 		}
-		where, args, err = c.browseWhere(f)
+		where, args, err = c.browseWhere(ctx, f)
 	}
 	if err != nil {
 		return nil, err
@@ -2130,7 +2130,7 @@ func (c *Catalog) FacetFilter(ctx context.Context, f core.Filter, facet string) 
 		return append([]core.FacetValue(nil), ent.vals...), nil
 	}
 	if core.IndexedFacetReads(ctx) {
-		base, args, err := c.browseWhere(f)
+		base, args, err := c.browseWhere(ctx, f)
 		if err != nil {
 			return nil, err
 		}
@@ -2191,16 +2191,16 @@ func (c *Catalog) FacetFilter(ctx context.Context, f core.Filter, facet string) 
 }
 
 // storedChildJumpSQL uses the same SQL membership as stored child browse.
-func (c *Catalog) storedChildJumpSQL(f core.Filter) (string, []any, error) {
+func (c *Catalog) storedChildJumpSQL(ctx context.Context, f core.Filter) (string, []any, error) {
 	alias := "e"
 	var where string
 	var args []any
 	var err error
 	if f.Type == core.TypeSeason {
 		alias = "s"
-		where, args, err = c.storedSeasonsWhere(f, false)
+		where, args, err = c.storedSeasonsWhere(ctx, f, false)
 	} else {
-		where, args, err = c.storedEpisodesProbeWhere(f)
+		where, args, err = c.storedEpisodesProbeWhere(ctx, f)
 	}
 	if err != nil {
 		return "", nil, err
@@ -2290,12 +2290,12 @@ func (c *Catalog) countFacet(ctx context.Context, f core.Filter, facet string) (
 	var tallied []core.FacetValue
 	if facet == "firstCharacter" && (f.Type == core.TypeSeason || f.Type == core.TypeEpisode) {
 		var err error
-		q, args, err = c.storedChildJumpSQL(f)
+		q, args, err = c.storedChildJumpSQL(ctx, f)
 		if err != nil {
 			return nil, err
 		}
 	} else {
-		base, values, err := c.browseWhere(f)
+		base, values, err := c.browseWhere(ctx, f)
 		if err != nil {
 			return nil, err
 		}

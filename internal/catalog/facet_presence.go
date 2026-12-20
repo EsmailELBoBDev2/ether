@@ -211,7 +211,7 @@ func (c *Catalog) FacetPage(ctx context.Context, f core.Filter, facet string, of
 	if empty {
 		return []core.FacetValue{}, 0, true, nil
 	}
-	where, args, err := c.browseWhere(f)
+	where, args, err := c.browseWhere(ctx, f)
 	if err != nil {
 		return nil, 0, false, err
 	}

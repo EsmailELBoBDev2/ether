@@ -74,7 +74,8 @@ func (s *Service) VisitSharedCollections(ctx context.Context, user *core.User, t
 
 func (s *Service) visitOwned(ctx context.Context, user *core.User, typ core.MediaType, query string, batchSize int, after core.RatingKey, sharedOnly bool, visit func([]core.Collection) (bool, error)) (bool, error) {
 	batchSize = max(1, batchSize)
-	batchRows := make([]*specRow, 0, batchSize)
+	// A caller listing everything passes an unbounded batch; grow as read.
+	batchRows := make([]*specRow, 0, min(batchSize, maxSpecBatch))
 	flush := func() (bool, error) {
 		if len(batchRows) == 0 {
 			return false, nil
@@ -103,6 +104,8 @@ func (s *Service) visitOwned(ctx context.Context, user *core.User, typ core.Medi
 			cols, err = s.collectionHeaders(ctx, batchRows, user, typ)
 		}
 		batchRows = batchRows[:0]
+		// Each later batch doubles, as the spec reads do (visitCollectionSpecs).
+		batchSize = max(batchSize, min(batchSize*2, maxSpecBatch))
 		if err != nil {
 			return false, err
 		}
@@ -147,16 +150,22 @@ func (s *Service) completeCollectionHeaders(ctx context.Context, rows []*specRow
 	var coldIDs []int64
 	var remaining []*specRow
 	var remainingIndexes []int
+	countOnly := core.RequestedCollectionListOptions(ctx).CountOnly
+	published := core.PublishedCollectionReads(ctx)
 	useHeads := allowHeads && s.plainMemberViewer(user)
 	for i, row := range rows {
-		if useHeads && s.plainPersistedMembers(row) {
+		if (useHeads || published && countOnly && row.sharedCatalogueMembers()) && s.plainPersistedMembers(row) {
 			coldIDs = append(coldIDs, row.id)
 		} else {
 			remaining = append(remaining, row)
 			remainingIndexes = append(remainingIndexes, i)
 		}
 	}
-	heads, err := s.mirror.CollectionMemberHeads(ctx, coldIDs, 4, false)
+	headLimit := 4
+	if countOnly {
+		headLimit = 0
+	}
+	heads, err := s.mirror.CollectionMemberHeads(ctx, coldIDs, headLimit, false)
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +191,7 @@ func (s *Service) completeCollectionHeaders(ctx context.Context, rows []*specRow
 		}
 	}
 	var art map[core.RatingKey]core.Title
-	if !core.RequestedCollectionListOptions(ctx).CountOnly {
+	if !countOnly {
 		var artKeys []core.RatingKey
 		artSeen := make(map[core.RatingKey]bool)
 		for i, row := range rows {

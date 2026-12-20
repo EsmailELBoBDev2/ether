@@ -329,10 +329,6 @@ func WithDetailEnrichment(ctx context.Context) (context.Context, context.CancelF
 	return core.WithDetailEnrichment(ctx)
 }
 
-func WithDetailEnrichmentBudget(ctx context.Context, budget time.Duration) (context.Context, context.CancelFunc) {
-	return core.WithDetailEnrichmentBudget(ctx, budget)
-}
-
 // ConfirmMediaRedirect asks the bound source to confirm an advancing
 // report from a player that reads a redirected source directly.
 func ConfirmMediaRedirect(playback Playback, id string, position time.Duration, state string) bool {
@@ -534,8 +530,23 @@ func WithHomeWorkPending(ctx context.Context, pending func()) context.Context {
 	return core.WithHomeWorkPending(ctx, pending)
 }
 
-// ReportHomeWorkPending marks the home page being built as incomplete, so it
-// is served uncached and rebuilt rather than stored.
+// HomeWorkEpoch identifies the deferred work finished so far (see
+// core.HomeWorkEpoch). A page built while an input was pending stays valid
+// while it is current.
+func HomeWorkEpoch() uint64 { return core.HomeWorkEpoch() }
+
+// HomeWorkEpochFor is the epoch a page built from ctx is built under
+// (core.HomeWorkEpochFor). Capture it before building a page that may be
+// kept while pending.
+func HomeWorkEpochFor(ctx context.Context) uint64 { return core.HomeWorkEpochFor(ctx) }
+
+// HomeWorkSettled records that deferred work a home page may have reported
+// as pending has finished (core.HomeWorkSettled).
+func HomeWorkSettled() { core.HomeWorkSettled() }
+
+// ReportHomeWorkPending marks the home page being built as incomplete. A
+// cache keeps such a page only while HomeWorkEpoch is the one it was built
+// under, and rebuilds it once pending work finishes.
 func ReportHomeWorkPending(ctx context.Context) {
 	core.ReportHomeWorkPending(ctx)
 }

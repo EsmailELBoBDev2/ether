@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"sync"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
@@ -78,14 +77,12 @@ func (s *Server) projectFileAvailability(r *http.Request, mc *model.MediaContain
 		// source. Keep the explicit single-Part check for other clients.
 		checkCtx = frontend.WithLocalResponse(checkCtx)
 	}
-	budget := s.cfg().Plex.FileCheckTimeoutOrDefault()
-	if frontend.LocalResponse(checkCtx) {
-		budget = min(budget, optionalPlexReadBudget)
-		if pr != nil && !pr.metadataRenderUntil.IsZero() {
-			budget = min(budget, time.Until(pr.metadataRenderUntil))
-		}
+	// A live check reaches the source and keeps the configured bound; a
+	// stored-verdict read (LocalResponse) is local and is never cut short.
+	ctx, cancel := context.WithCancel(checkCtx)
+	if !frontend.LocalResponse(checkCtx) {
+		ctx, cancel = context.WithTimeout(checkCtx, s.cfg().Plex.FileCheckTimeoutOrDefault())
 	}
-	ctx, cancel := context.WithTimeout(checkCtx, budget)
 	defer cancel()
 	caps := s.clientCaps(pr)
 	verdicts := make([]*bool, len(order)) // nil: no verdict

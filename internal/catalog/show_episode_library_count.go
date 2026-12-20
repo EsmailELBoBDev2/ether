@@ -256,7 +256,7 @@ func (c *Catalog) episodeLibraryKnown(ctx context.Context, show core.Filter, whe
 		}
 	}
 	if c.playbackPins.Load() != nil {
-		pins := c.pinSnapshot()
+		pins := c.pinSnapshot(ctx)
 		if len(pins.keys) > 0 {
 			unsettled += " UNION ALL SELECT key FROM catalog_titles WHERE key IN (" + joinInts(pins.keys) + ")"
 		}

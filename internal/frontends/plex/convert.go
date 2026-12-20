@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"hash/fnv"
 	"math"
@@ -1185,16 +1184,6 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			}
 		}
 		pin := s.playIDs.pinned(identityKey, ps != nil || s.trackRestarts.pending(identityKey, s.now()), s.now())
-		if !s.isExpKindKey(t.Key) && singleDetail && !pr.metadataRenderUntil.IsZero() && len(pin.variants) > 0 {
-			// The render budget may only replace a slow menu read with the
-			// menu this client was already issued. Without one, the fallback
-			// would be the client-profile estimate, which presents invented
-			// codecs and channels for a real file (a local file's stored
-			// probe included). The read stays local: no discovery starts.
-			var cancel context.CancelFunc
-			vctx, cancel = context.WithDeadline(vctx, pr.metadataRenderUntil)
-			defer cancel()
-		}
 		var versions []frontend.ReleaseVariant
 		var err error
 		// Queue and batch requests can follow a detail picker. Preserve
@@ -1207,7 +1196,12 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			pin.lastRelease == resumed.rel.ID
 		reuseMenu := withStreams && pin.configured && len(pin.variants) > 0 &&
 			(stoppedMenu || keepMenu && (!req.ResumePlayback || pin.frozen))
-		if reuseMenu {
+		published, _ := source.(frontend.PublishedVersionSlots)
+		if published != nil && publishedCardVersions(ctx) && !singleDetail && !batchDetail {
+			// A related card: the published set only, never a wait.
+			versions, _ = published.PublishedVersionSlots(vctx, req, frontend.MaxVariants)
+			versions = orderPlexVersionMenu(versions)
+		} else if reuseMenu {
 			versions = pin.variants
 			if singleDetail && withVariants && pin.frozen && len(versions) == 1 && versions[0].Auto &&
 				s.webVideoEncodeDisabled(pr, caps) && !s.isExpKindKey(t.Key) {
@@ -1291,12 +1285,8 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			}
 		}
 		if err != nil {
-			if ctx.Err() == nil && !pr.metadataRenderUntil.IsZero() && errors.Is(err, context.DeadlineExceeded) {
-				versions = pin.variants
-			} else {
-				pr.versionErr = err
-				return nil, "", info
-			}
+			pr.versionErr = err
+			return nil, "", info
 		}
 		// Pinned menus, including a menu reused after a read timeout,
 		// still require the viewer's current permission for release choices.
@@ -2433,6 +2423,11 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 		vis = *o.vis
 	}
 	ctx = s.withSeriesRows(ctx, pr.User, ts)
+	// Admission and every row's Playable check (resumed tracks) start with
+	// local-library admission: read it for the page's movies at once. A
+	// section's Visibility has no local reader of its own, but Playable
+	// checks through the request's, so read with that one.
+	ctx = s.visibilityCtx(ctx).PrepareLocalMovies(ctx, pr.User, ts)
 	if !o.membershipChecked {
 		ts = s.openableTitlesWith(ctx, vis, pr.User, ts, o.availabilityInSQL || shelfContainsAll(ctx, ts))
 	}
@@ -3025,15 +3020,9 @@ func (s *Server) watchStates(ctx context.Context, pr *Request, keys []frontend.R
 	}
 	start := time.Now()
 	st, err := reqmemo.Do(ctx, fmt.Sprintf("plex:state:%d:%v", pr.User.ID, keys), func() (map[frontend.RatingKey]frontend.WatchStatus, error) {
-		readCtx, cancel := episodeBrowseReadContext(ctx, pr)
-		defer cancel()
-		if deadline, ok := readCtx.Deadline(); ok && ctx.Value(postPlayProjectionKey{}) == true {
-			var cancelState context.CancelFunc
-			readCtx, cancelState = context.WithTimeout(readCtx, time.Until(deadline)/4)
-			defer cancelState()
-		}
-		// GetMany reads every key in one JSON-bound statement per source.
-		return s.state().GetMany(readCtx, pr.User.ID, keys)
+		// GetMany reads every key in one JSON-bound statement per source,
+		// on the request's own context: watch state is never cut short.
+		return s.state().GetMany(ctx, pr.User.ID, keys)
 	})
 	if err != nil {
 		s.warnEnrichment(ctx, pr, "load watch state", start, err)

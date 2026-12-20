@@ -520,6 +520,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 		Started:                 a.listening.channel(),
 		DisableWriteChunkBudget: a.opts.fixtureDisablePluginWriteChunkBudget,
 		OnPushCatalogueWrite:    a.publishPluginShelfAdmissionOnFirstPush,
+		PublishShelves:          a.publishUnpublishedPluginShelves,
 		Now:                     a.fixtureClock(),
 
 		Caller:            mgr,
@@ -1079,7 +1080,7 @@ func (a *App) pluginPlayableTitle(ctx context.Context, kindCatalog *adapters.Kin
 	if err != nil {
 		return nil, core.ErrNotFound
 	}
-	if !a.pluginLibraryGrantsItem(ctx, kindCatalog, u, piv) || !a.pluginTitlePolicyAllows(u, &piv.Title) {
+	if !a.pluginLibraryGrantsItem(ctx, kindCatalog, u, piv) || !a.pluginTitlePolicyAllows(ctx, u, &piv.Title) {
 		return nil, core.ErrNotFound
 	}
 	t := piv.Title
@@ -1104,7 +1105,7 @@ func (a *App) pluginPlayableViews(ctx context.Context, kindCatalog *adapters.Kin
 		return allowed
 	}
 	for key, granted := range a.pluginLibraryGrants(ctx, kindCatalog, u, views) {
-		if view := views[key]; granted && a.pluginTitlePolicyAllows(u, &view.Title) {
+		if view := views[key]; granted && a.pluginTitlePolicyAllows(ctx, u, &view.Title) {
 			allowed[key] = true
 		}
 	}
@@ -1113,11 +1114,11 @@ func (a *App) pluginPlayableViews(ctx context.Context, kindCatalog *adapters.Kin
 
 // pluginTitlePolicyAllows applies the viewer's rating limit and safety
 // policy to a plugin item the viewer's libraries already grant.
-func (a *App) pluginTitlePolicyAllows(u *core.User, title *core.Title) bool {
+func (a *App) pluginTitlePolicyAllows(ctx context.Context, u *core.User, title *core.Title) bool {
 	if u.MaxContentRating != "" && title.ContentRating != "" && contentrating.Exceeds(title.ContentRating, u.MaxContentRating) {
 		return false
 	}
-	return experience.TitleAllowed(a.safety, u, title)
+	return experience.TitleAllowedContext(ctx, a.safety, u, title)
 }
 
 // pluginLibraryGrantsItem applies app publication and library membership to

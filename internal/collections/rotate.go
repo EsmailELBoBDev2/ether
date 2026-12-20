@@ -198,6 +198,7 @@ func (s *Service) recordScan(generation uint64, next time.Time) {
 func (s *Service) runDue(ctx context.Context, maintenance bool, spacing time.Duration) int {
 	if maintenance {
 		s.repairMemberTiers(ctx)
+		s.recordMembersPlain(ctx)
 	}
 	queued, err := s.queuedRebuilds(ctx)
 	if err != nil {

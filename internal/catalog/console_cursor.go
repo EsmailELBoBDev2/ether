@@ -74,7 +74,7 @@ func (c *Catalog) consoleCursorPage(ctx context.Context, q core.BrowseQuery) (co
 	for _, typ := range types {
 		typed := q.Filter
 		typed.Type = typ
-		where, args, err := c.browseWhere(typed)
+		where, args, err := c.browseWhere(ctx, typed)
 		if err != nil {
 			return core.Page{}, err
 		}

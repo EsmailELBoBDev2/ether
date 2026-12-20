@@ -68,7 +68,6 @@ type Request struct {
 	detailTracksKnown     bool
 	detailTracksExternal  bool
 	detailWaitUntil       time.Time // shared Android TV detail probe/version wait budget
-	metadataRenderUntil   time.Time // shared budget for optional single-item metadata reads
 
 	versionDiscoveryOnPlay bool
 	playbackMetadata       bool // metadata refresh during an admitted Play or queue
@@ -156,7 +155,6 @@ func optionalDetailRequest(ctx context.Context, pr *Request) (context.Context, *
 func withOptionalDetailRequest(ctx context.Context, pr *Request) (context.Context, *Request) {
 	copy := *pr
 	copy.versionErr = nil
-	copy.metadataRenderUntil = time.Time{}
 	copy.detailWaitUntil = time.Time{}
 	copy.episodeBrowsePartial = false
 	copy.enrichmentOptional = true

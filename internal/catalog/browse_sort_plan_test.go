@@ -35,9 +35,9 @@ func TestSectionBrowseSortQueryPlan(t *testing.T) {
 			var args []any
 			var err error
 			if tc.typ == core.TypeSeason {
-				predicate, args, err = c.storedSeasonsWhere(q.Filter, false)
+				predicate, args, err = c.storedSeasonsWhere(ctx, q.Filter, false)
 			} else {
-				predicate, args, err = c.storedEpisodesWhere(q.Filter)
+				predicate, args, err = c.storedEpisodesWhere(ctx, q.Filter)
 			}
 			if err != nil {
 				t.Fatal(err)

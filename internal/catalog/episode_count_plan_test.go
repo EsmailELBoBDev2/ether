@@ -57,7 +57,7 @@ func TestRestrictedEpisodeCountMatchesChildProbe(t *testing.T) {
 		{Type: core.TypeShow, ChildVisibility: &policy, ExcludeKeys: []core.RatingKey{core.EpisodeKey(1, 1, 1)}},
 		{Type: core.TypeShow, ChildVisibility: &policy, IncludeKeys: []core.RatingKey{core.EpisodeKey(1, 1, 1), core.EpisodeKey(1, 1, 3)}},
 	} {
-		where, args, err := c.storedEpisodesProbeWhere(c.viewerPaging(ctx, f))
+		where, args, err := c.storedEpisodesProbeWhere(ctx, c.viewerPaging(ctx, f))
 		if err != nil {
 			t.Fatal(err)
 		}

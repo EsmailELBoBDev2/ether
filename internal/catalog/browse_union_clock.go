@@ -137,7 +137,7 @@ func (c *Catalog) titleUnionClock(ctx context.Context, filters []core.Filter, cf
 	return clock
 }
 
-func (c *Catalog) addBrowseEvidenceBoundaries(b *titleUnionBoundaries, f core.Filter, cfg config.Catalog, scopeAt, now int64) error {
+func (c *Catalog) addBrowseEvidenceBoundaries(ctx context.Context, b *titleUnionBoundaries, f core.Filter, cfg config.Catalog, scopeAt, now int64) error {
 	if f.Playable == "no" || f.DebridCached == "no" {
 		return nil
 	}
@@ -154,7 +154,7 @@ func (c *Catalog) addBrowseEvidenceBoundaries(b *titleUnionBoundaries, f core.Fi
 	scope := f
 	scope.Playable, scope.DebridCached = "", ""
 	scope.Qualities, scope.EvidenceResolutions, scope.EvidenceHDR, scope.EvidenceAudioLanguages = nil, nil, nil, nil
-	where, args, err := c.browseWhereTier(scope, false, browseAllTiers, cfg, scopeAt)
+	where, args, err := c.browseWhereTier(ctx, scope, false, browseAllTiers, cfg, scopeAt)
 	if err != nil {
 		return err
 	}

@@ -77,5 +77,5 @@ func (c *Catalog) collectionMemberPredicate(ctx context.Context, f core.Filter) 
 	if err := c.ensureCatalogueSources(ctx, f); err != nil {
 		return "", nil, err
 	}
-	return c.browseWhere(c.viewerPaging(ctx, normalizeConsoleFilter(f)))
+	return c.browseWhere(ctx, c.viewerPaging(ctx, normalizeConsoleFilter(f)))
 }

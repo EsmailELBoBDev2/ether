@@ -55,7 +55,7 @@ func (c *Catalog) LeafPage(ctx context.Context, parent core.Title, f core.Filter
 	}
 	f.Type, f.EpisodeShowKey = core.TypeEpisode, show
 	f = c.viewerPaging(ctx, f)
-	where, args, err := c.storedEpisodesWhere(f)
+	where, args, err := c.storedEpisodesWhere(ctx, f)
 	if err != nil {
 		return core.Page{}, true, err
 	}

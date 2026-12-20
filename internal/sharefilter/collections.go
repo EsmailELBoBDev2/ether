@@ -48,6 +48,29 @@ func OwnerCollectionMatchSQL(d store.Dialect, keySQL string, labels []string) (s
 		AND cs.owner_user_id=0 AND cs.builtin=0 AND ` + match + " LIMIT 1 OFFSET 0)", args
 }
 
+// OwnerCollectionProbeSQL is OwnerCollectionMatchSQL for a bounded set of
+// keys, such as one page of titles: each key is one lookup in the member
+// key index, against the owner collections the labels name (an
+// uncorrelated list, read once per statement). Its cost follows the page,
+// not the size of the named collections, which the IN list of
+// OwnerCollectionMatchSQL reads in full.
+//
+// The unary + keeps cm.spec_id out of index selection, so the primary key
+// (spec_id, pos) cannot drive the probe through every member of the named
+// collections; the member key index (collections_member_lookup) is the
+// only index left. No INDEXED BY: that is a prepare error when the index
+// is missing, and a share verdict must not depend on another component's
+// index existing (an error denies the title).
+func OwnerCollectionProbeSQL(d store.Dialect, keySQL string, labels []string) (string, []any) {
+	if d == store.Postgres {
+		return OwnerCollectionMatchSQL(d, keySQL, labels)
+	}
+	match, args := collectionMatchSQL(d, "json_extract(cs.spec_json, '$.name')", labels)
+	return "EXISTS (SELECT 1 FROM collections_members cm WHERE cm.key=(" + keySQL +
+		") AND cm.shared=1 AND +cm.spec_id IN (SELECT cs.id FROM collections_specs cs WHERE cs.owner_user_id=0 AND cs.builtin=0 AND " +
+		match + ") LIMIT 1 OFFSET 0)", args
+}
+
 func collectionMatchSQL(d store.Dialect, name string, labels []string) (string, []any) {
 	folded := make([]string, len(labels))
 	for i, label := range labels {
@@ -59,6 +82,17 @@ func collectionMatchSQL(d store.Dialect, name string, labels []string) (string, 
 // CollectionLabelPredicateSQL preserves matching against TMDB collection names
 // and adds owner collection membership when keySQL is available.
 func CollectionLabelPredicateSQL(d store.Dialect, name, keySQL string, labels []string, deny bool, tagKeys ...string) (string, []any) {
+	return collectionLabelPredicateSQL(d, name, keySQL, labels, deny, OwnerCollectionMatchSQL, tagKeys...)
+}
+
+// CollectionLabelProbeSQL is CollectionLabelPredicateSQL for a bounded set
+// of rows: owner collection membership is probed per key
+// (OwnerCollectionProbeSQL).
+func CollectionLabelProbeSQL(d store.Dialect, name, keySQL string, labels []string, deny bool, tagKeys ...string) (string, []any) {
+	return collectionLabelPredicateSQL(d, name, keySQL, labels, deny, OwnerCollectionProbeSQL, tagKeys...)
+}
+
+func collectionLabelPredicateSQL(d store.Dialect, name, keySQL string, labels []string, deny bool, owner func(store.Dialect, string, []string) (string, []any), tagKeys ...string) (string, []any) {
 	match, args := collectionMatchSQL(d, name, labels)
 	fallback := "TRIM(" + name + ")=''"
 	var tagMatch string
@@ -80,7 +114,7 @@ func CollectionLabelPredicateSQL(d store.Dialect, name, keySQL string, labels []
 		args = append(args, tagArgs...)
 	}
 	if keySQL != "" {
-		ownerMatch, ownerArgs := OwnerCollectionMatchSQL(d, keySQL, labels)
+		ownerMatch, ownerArgs := owner(d, keySQL, labels)
 		predicate = joinLabelPredicate(predicate, ownerMatch, deny)
 		args = append(args, ownerArgs...)
 	}
@@ -95,15 +129,21 @@ func joinLabelPredicate(predicate, match string, deny bool) string {
 }
 
 // OwnerTagMatchSQL probes the owner-tag index. With no key expressions it
-// reports whether any of the labels is in use as a tag.
+// reports whether any of the labels is in use as a tag: one seek per label
+// into catalog_owner_tags_value (tag,key), ordered by that index, so no
+// planner reads the tags in table order looking for a label nobody uses.
 func OwnerTagMatchSQL(keys []string, labels []string) (string, []any) {
-	where := "ot.tag IN (?" + strings.Repeat(",?", len(labels)-1) + ")"
 	var args []any
-	if len(keys) > 0 {
-		where += " AND ot.key IN (" + strings.Join(keys, ",") + ")"
-	}
 	for _, label := range labels {
 		args = append(args, strings.ToLower(strings.TrimSpace(label)))
 	}
+	if len(keys) == 0 {
+		probes := make([]string, len(labels))
+		for i := range labels {
+			probes[i] = "EXISTS (SELECT 1 FROM catalog_owner_tags ot WHERE ot.tag=? ORDER BY ot.tag,ot.key LIMIT 1 OFFSET 0)"
+		}
+		return "(" + strings.Join(probes, " OR ") + ")", args
+	}
+	where := "ot.tag IN (?" + strings.Repeat(",?", len(labels)-1) + ") AND ot.key IN (" + strings.Join(keys, ",") + ")"
 	return "EXISTS (SELECT 1 FROM catalog_owner_tags ot WHERE " + where + " LIMIT 1 OFFSET 0)", args
 }

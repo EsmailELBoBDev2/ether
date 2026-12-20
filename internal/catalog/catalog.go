@@ -255,6 +255,9 @@ type Catalog struct {
 	networkPresenceMemo   networkPresenceCache
 	playbackPins          atomic.Pointer[func(core.RatingKey) bool]
 	pinVisibility         atomic.Pointer[pinVisibility]
+	// pinLoad lets one reader reload pinVisibility; readers that missed
+	// together take its result instead of each reading resolver_pins.
+	pinLoad               sync.Mutex
 	pinGen                atomic.Uint64
 	catalogueSourceLoader func(context.Context, []string) error
 	// animeTitleIDs maps an anime database id pasted into search to its
@@ -631,9 +634,9 @@ func (c *Catalog) LibraryPolicies() LibraryPolicies {
 }
 
 // SetLibraryPolicies compiles and installs new canonical library policies.
-func (c *Catalog) SetLibraryPolicies(p LibraryPolicies) error {
+func (c *Catalog) SetLibraryPolicies(ctx context.Context, p LibraryPolicies) error {
 	p = cloneLibraryPolicies(p)
-	f, err := c.compileLibraryPolicies(p)
+	f, err := c.compileLibraryPolicies(ctx, p)
 	if err != nil {
 		return err
 	}
@@ -647,7 +650,7 @@ func (c *Catalog) SetLibraryPolicies(p LibraryPolicies) error {
 	c.cfgVersion = &configVersion{}
 	c.writeGen.Add(1)
 	c.cfgMu.Unlock()
-	if err := c.recompileViewerRules(p); err != nil {
+	if err := c.recompileViewerRules(ctx, p); err != nil {
 		c.log.Error("catalog: recompile viewer rules", "err", err)
 	}
 	c.listMu.Lock()
@@ -748,20 +751,20 @@ func New(db *sql.DB, client TMDB, cfg config.Catalog, log *slog.Logger, opts ...
 	for _, fn := range opts {
 		fn(c)
 	}
-	visibility := c.compileStoredLibraryPolicies(c.libPolicies)
-	c.visibility = visibility
-	c.searchVis = visibility.ForSearch()
-	if err := c.reloadViewerRules(context.Background()); err != nil {
-		return nil, err
-	}
-	if err := c.reloadOwnerIncludes(context.Background()); err != nil {
-		return nil, err
-	}
-	c.loadTierHints(context.Background())
 	ctx := c.startupContext
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	visibility := c.compileStoredLibraryPolicies(ctx, c.libPolicies)
+	c.visibility = visibility
+	c.searchVis = visibility.ForSearch()
+	if err := c.reloadViewerRules(ctx); err != nil {
+		return nil, err
+	}
+	if err := c.reloadOwnerIncludes(ctx); err != nil {
+		return nil, err
+	}
+	c.loadTierHints(ctx)
 	if err := c.rankRatings(ctx); err != nil {
 		return nil, err
 	}

@@ -436,7 +436,7 @@ func (a *App) continueSelector(ctx context.Context, viewer *core.User, libraries
 		return experience.SameDayUnavailable(ctx, title, now(), filter, source)
 	}
 	c := experience.Continue{State: a.state, Now: now, FavoriteShowsFor: a.favoriteShowsFor, GetTitles: getTitles, PrefetchTitles: prefetch, Grandchildren: grandchildren, NextEpisode: a.catalog.NextStoredEpisode, NextEpisodes: nextEpisodes, Visible: visibility.Visible, Listed: visibility.Listed,
-		SameDayUnavailable: unavailable, PrepareVisibility: visibility.PrepareTitleScope,
+		SameDayUnavailable: unavailable, PrepareVisibility: visibility.PrepareTitles,
 		PrepareAvailability: func(ctx context.Context, titles []core.Title) func(*core.Title) bool {
 			return experience.BatchSameDayUnavailable(ctx, titles, filter, func(title *core.Title) bool {
 				return unavailable(ctx, title)

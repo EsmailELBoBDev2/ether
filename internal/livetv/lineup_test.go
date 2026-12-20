@@ -432,7 +432,7 @@ func TestAllowedChannelsSkipsColdVirtualGuide(t *testing.T) {
 			ctx := core.WithLiveApp(t.Context(), app)
 			s := testService(t, Options{
 				Now:              func() time.Time { return guideTestNow },
-				Allowed:          func(*core.User, *core.Title) bool { return true },
+				Allowed:          func(context.Context, *core.User, *core.Title) bool { return true },
 				TitlesRestricted: func(u *core.User) bool { return u.ID == filteredID },
 			})
 			list := func(u *core.User) map[string]bool {

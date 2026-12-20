@@ -57,7 +57,7 @@ func (p RowEntryPolicy) PrepareRows(ctx context.Context, u *core.User, rows []fr
 	byKey := map[core.RatingKey][][]*core.Title{}
 	var batches [][]core.Title
 	var scopedTitles []core.Title
-	var policyTitles []core.Title
+	var policyTitles, movieTitles []core.Title
 	evidence, prepareEvidence := p.Visibility.Policy.(frontend.VisibilityEvidencePreparer)
 	prepareEvidence = prepareEvidence && core.PublishedAvailability(ctx)
 	scoped := p.Visibility.PrepareTitleScope != nil && frontend.LibraryRestricted(u)
@@ -84,6 +84,9 @@ func (p RowEntryPolicy) PrepareRows(ctx context.Context, u *core.User, rows []fr
 		for _, e := range row.Entries {
 			switch e.Kind {
 			case frontend.RowEntryTitle:
+				if e.Title != nil && e.Title.Key.Kind() == core.KindMovie {
+					movieTitles = append(movieTitles, *e.Title)
+				}
 				if prepareEvidence && e.Title != nil {
 					policyTitles = append(policyTitles, *e.Title)
 				}
@@ -125,6 +128,9 @@ func (p RowEntryPolicy) PrepareRows(ctx context.Context, u *core.User, rows []fr
 			}
 		}
 	}
+	// Every title check below starts with local-library admission. Read it
+	// for all the movies of the pass at once.
+	ctx = p.Visibility.PrepareLocalMovies(ctx, u, movieTitles)
 	if scoped {
 		ctx = p.Visibility.PrepareTitleScope(ctx, u, scopedTitles)
 	}

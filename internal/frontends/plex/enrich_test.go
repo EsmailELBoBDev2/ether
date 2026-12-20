@@ -492,9 +492,11 @@ func TestRelatedHubsOmitSectionAndPromoted(t *testing.T) {
 	}
 }
 
+// failingRelatedSlots never answers a version read for alien, and its
+// release set is never published: the read behind it never returns.
 type failingRelatedSlots struct {
 	*fakeVariantResolver
-	calls atomic.Int32
+	calls, published atomic.Int32
 }
 
 func (s *failingRelatedSlots) VersionSlots(ctx context.Context, req core.ResolveRequest, _ int, _ bool) ([]core.ReleaseVariant, error) {
@@ -504,6 +506,14 @@ func (s *failingRelatedSlots) VersionSlots(ctx context.Context, req core.Resolve
 		return nil, ctx.Err()
 	}
 	return nil, nil
+}
+
+func (s *failingRelatedSlots) PublishedVersionSlots(_ context.Context, req core.ResolveRequest, _ int) ([]core.ReleaseVariant, bool) {
+	if req.Title.Key == alien.Key {
+		s.published.Add(1)
+		return nil, false
+	}
+	return nil, true
 }
 
 func TestRelatedVersionTimeoutKeepsTitleDetailAndHealthyShelf(t *testing.T) {
@@ -516,13 +526,21 @@ func TestRelatedVersionTimeoutKeepsTitleDetailAndHealthyShelf(t *testing.T) {
 	slots := &failingRelatedSlots{fakeVariantResolver: &fakeVariantResolver{}}
 	f.srv.setVariants(slots)
 
+	// Related shelves never wait on a title's versions: the shelf whose set
+	// is not published yet is listed without versions, next to the other.
 	rec := f.get(t, "/library/metadata/"+fightClub.Key.String()+"?includeRelated=1")
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), fightClub.Title) || slots.calls.Load() != 1 {
-		t.Fatalf("title detail status=%d related slot calls=%d body=%s", rec.Code, slots.calls.Load(), rec.Body.String())
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), fightClub.Title) ||
+		slots.calls.Load() != 0 || slots.published.Load() == 0 {
+		t.Fatalf("title detail status=%d version reads=%d published reads=%d body=%s", rec.Code, slots.calls.Load(), slots.published.Load(), rec.Body.String())
 	}
-	if body := rec.Body.String(); !strings.Contains(body, `hubIdentifier="movie.recommendations"`) ||
-		strings.Contains(body, `hubIdentifier="movie.similar"`) {
-		t.Fatalf("expected only the healthy related shelf: %s", body)
+	body := rec.Body.String()
+	for _, hub := range []string{`hubIdentifier="movie.similar"`, `hubIdentifier="movie.recommendations"`} {
+		if !strings.Contains(body, hub) {
+			t.Fatalf("every related shelf must be listed, missing %s: %s", hub, body)
+		}
+	}
+	if !strings.Contains(body, alien.Title) {
+		t.Fatalf("the unpublished title's card is missing: %s", body)
 	}
 }
 

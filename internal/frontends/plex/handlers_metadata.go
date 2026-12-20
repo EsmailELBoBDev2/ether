@@ -491,8 +491,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 			includeRelated := metadataOptionOn(q.Get("includeRelated"))
 			if includeRelated {
 				// Start from a separate request copy before rendering can change pr.
-				// Lookup and render each have their own cap inside this shared window.
-				relatedCtx, cancel := frontend.WithDetailEnrichmentBudget(reqmemo.With(ctx), 330*time.Millisecond)
+				relatedCtx, cancel := frontend.WithDetailEnrichment(reqmemo.With(ctx))
 				relatedCtx, relatedRequest := withOptionalDetailRequest(relatedCtx, pr)
 				result := make(chan *model.Related, 1)
 				relatedResult = result
@@ -501,7 +500,6 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 					result <- s.detailRelatedBlock(relatedCtx, relatedCtx, relatedRequest, t)
 				}()
 			}
-			pr.metadataRenderUntil = time.Now().Add(optionalPlexReadBudget)
 			detailCtx := ctx
 			if r.Method == http.MethodGet && !pr.playbackMetadata && pr.playIntentVersionKey != t.Key {
 				detailCtx = frontend.WithTitleTrackDetail(ctx, t.Key)
@@ -846,7 +844,7 @@ func (s *Server) handleMetadataBatch(ctx context.Context, w http.ResponseWriter,
 	if pending {
 		markDetailPending(w, mc)
 	}
-	optionalCtx, cancel := frontend.WithDetailEnrichmentBudget(ctx, optionalPlexReadBudget)
+	optionalCtx, cancel := frontend.WithDetailEnrichment(ctx)
 	defer cancel()
 	for _, slot := range slots {
 		if !slot.isTitle {
@@ -987,11 +985,6 @@ func (s *Server) detailRelatedBlock(ctx, lookupCtx context.Context, pr *Request,
 
 func (s *Server) projectDetailBlocks(ctx, optionalCtx context.Context, pr *Request, t *frontend.Title, md *model.Metadata, memo showEpisodes, children, onDeck, related, extras bool, extraTypes string) {
 	extrasCtx := optionalCtx
-	if extras && !pr.metadataRenderUntil.IsZero() {
-		var cancel context.CancelFunc
-		extrasCtx, cancel = context.WithDeadline(optionalCtx, pr.metadataRenderUntil)
-		defer cancel()
-	}
 	if extras {
 		ex := s.projectDetailExtras(extrasCtx, pr, t, extraTypes, false)
 		md.Extras = ex

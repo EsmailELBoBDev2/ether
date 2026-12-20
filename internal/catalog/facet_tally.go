@@ -173,7 +173,7 @@ func (c *Catalog) facetFromTallyMatching(ctx context.Context, f core.Filter, fac
 		base.ExtraRules = nil
 		base.ExtraFallback = ""
 		if _, ok := c.tallyShape(base); ok {
-			extra, err := c.compileLibraryRulesModeForViewer(f.ExtraRules, f.ExtraFallback, false, f.CatalogViewerID)
+			extra, err := c.compileLibraryRulesModeForViewer(ctx, f.ExtraRules, f.ExtraFallback, false, f.CatalogViewerID)
 			if err != nil {
 				return nil, false, err
 			}
@@ -182,7 +182,7 @@ func (c *Catalog) facetFromTallyMatching(ctx context.Context, f core.Filter, fac
 			if !ok {
 				return nil, false, nil
 			}
-			baseWhere, baseArgs, err := c.browseWhere(base)
+			baseWhere, baseArgs, err := c.browseWhere(ctx, base)
 			if err != nil {
 				return nil, false, err
 			}

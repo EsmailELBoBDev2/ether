@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -722,6 +724,27 @@ func TestInProgressQueryBudget(t *testing.T) {
 	t.Logf("InProgress queries=%d rows=%d", stats.Queries(), stats.Rows())
 	if stats.Queries() > 5 {
 		t.Fatalf("InProgress used %d queries, want a small fixed budget (<=5)", stats.Queries())
+	}
+
+	// A page render reads the window once; every shelf's prefix matches its
+	// own read, buffered updates included.
+	pageCtx, pageStats := store.WithQueryStats(reqmemo.WithPageSnapshot(ctx))
+	for _, limit := range []int{1, 50, 200, 1} {
+		want, err := s.InProgress(ctx, 1, limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := pageStats.Queries()
+		got, err := s.InProgress(pageCtx, 1, limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("page InProgress(%d) = %+v, want %+v", limit, got, want)
+		}
+		if limit != 1 && pageStats.Queries() != before {
+			t.Fatalf("page InProgress(%d) read the window again", limit)
+		}
 	}
 }
 

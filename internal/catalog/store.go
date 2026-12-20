@@ -165,8 +165,33 @@ func (c *Catalog) readStoredTitle(ctx context.Context, key core.RatingKey, requi
 // included) for this generation and minute. A list of episodes checks
 // every episode's series; later Get and CachedGet calls then hit the cache.
 // Titles already cached, missing or unreadable are left to loadByKey.
+//
+// Within a request it also reads, in one batch, the episode orders the
+// titles' series project with, so each later Get projects from the request
+// memo instead of reading its own series order (readShowOrders).
 func (c *Catalog) PreloadStored(ctx context.Context, keys []core.RatingKey) {
-	_, _ = c.readStoredBatch(ctx, keys)
+	stored, _ := c.readStoredBatch(ctx, keys)
+	if len(stored) == 0 || !reqmemo.Active(ctx) || ctx.Value(resolvingEpisodeDefault{}) != nil || !c.canProjectAlternateOrders() {
+		return
+	}
+	shows := make([]core.RatingKey, 0, len(stored))
+	for _, st := range stored {
+		switch t := st.t; {
+		case t.Type == core.TypeShow:
+			shows = append(shows, t.Key)
+		case t.Type == core.TypeSeason || t.Type == core.TypeEpisode:
+			show := t.ShowKey
+			if show == 0 && t.Type == core.TypeEpisode && t.Key.Kind() == core.KindEpisode && !t.Key.Allocated() {
+				show = t.Key.Parent().Parent()
+			}
+			if show != 0 {
+				shows = append(shows, show)
+			}
+		}
+	}
+	if len(shows) > 0 {
+		_, _ = c.readShowOrders(ctx, shows)
+	}
 }
 
 // readStoredBatch returns the batch directly. The shared snapshot is an

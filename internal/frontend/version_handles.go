@@ -135,6 +135,15 @@ type VersionSlots interface {
 	VersionSlots(context.Context, core.ResolveRequest, int, bool) ([]core.ReleaseVariant, error)
 }
 
+// PublishedVersionSlots lists a related card's versions from what is
+// already published: the title's release set as this process holds it.
+// It never waits on a search or on reading a set it does not hold. ok is
+// false when the set is not held yet: the card lists no versions, and the
+// set is read behind the response so a later list has it.
+type PublishedVersionSlots interface {
+	PublishedVersionSlots(context.Context, core.ResolveRequest, int) (versions []core.ReleaseVariant, ok bool)
+}
+
 // StoredKindMedia supplies verified facts for an already-known local source.
 // This lookup must never resolve the item or start a probe.
 type StoredKindMedia interface {

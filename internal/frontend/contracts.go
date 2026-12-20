@@ -1126,6 +1126,13 @@ type CollectionQuery struct {
 	IndexedOnly bool
 	// ExistsOnly stops after the first visible collection; Total is then 0 or 1.
 	ExistsOnly bool
+	// All lists every visible collection in one pass, ignoring Limit:
+	// collection specs are read together and visibility is evaluated once
+	// for the whole set, so the statements do not grow with the number of
+	// collections. For listings a client reads in full (a Stremio manifest).
+	All bool
+	// NamesOnly omits artwork hydration when clients only need collection identities and names.
+	NamesOnly bool
 	// NoTotal skips computing an exact total when the caller pages by cursor
 	// or limit+1 (e.g. Vela's continuation token).
 	NoTotal bool

@@ -156,7 +156,7 @@ func (c *Catalog) seekYearKeys(ctx context.Context, q core.BrowseQuery, where st
 // regular episodes are watched (matching Browse).
 func (c *Catalog) CountWatched(ctx context.Context, f core.Filter, userID int64) (int, error) {
 	f = c.viewerPaging(ctx, f)
-	where, args, err := c.browseWhere(f)
+	where, args, err := c.browseWhere(ctx, f)
 	if err != nil {
 		return 0, err
 	}

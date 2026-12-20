@@ -19,6 +19,10 @@ import (
 
 func init() {
 	store.Register("collections", 35, `ALTER TABLE collections_specs ADD COLUMN partial_build INTEGER NOT NULL DEFAULT 0;`)
+	// members_plain is 1 when every stored member is a shared catalogue
+	// title (no per-viewer unshared picks, no plugin items), 0 when not,
+	// and -1 until a build or the maintenance backfill records it.
+	store.Register("collections", 37, `ALTER TABLE collections_specs ADD COLUMN members_plain INTEGER NOT NULL DEFAULT -1;`)
 	store.Register("collections", 34, `CREATE INDEX collections_specs_owner ON collections_specs(owner_user_id);`)
 	store.Register("collections_studio_order", 1, `CREATE INDEX collections_specs_studio_order ON collections_specs(builtin,id);`)
 	store.Register("collections_studio_order", 2, `CREATE INDEX collections_specs_snapshot_order ON collections_specs(builtin DESC,id);`)
@@ -117,6 +121,7 @@ type specRow struct {
 	partialBuild bool
 	buildHash    string
 	changedAt    time.Time // last build whose members differed from the one before
+	membersPlain int       // members_plain: 1 yes, 0 no, -1 not yet recorded
 }
 
 func (r *specRow) key() core.RatingKey { return core.SmartKey(r.id) }
@@ -162,7 +167,8 @@ func (r *specRow) view() core.CollectionSpec {
 }
 
 const specColsBeforePartialBuild = `id,slug,builtin,owner_user_id,spec_json,created_at,updated_at,last_built_at,item_count,warnings_json,build_hash,changed_at`
-const specCols = specColsBeforePartialBuild + `,partial_build`
+const specColsBeforeMembersPlain = specColsBeforePartialBuild + `,partial_build`
+const specCols = specColsBeforeMembersPlain + `,members_plain`
 
 func scanSpecRow(sc interface{ Scan(...any) error }, extra ...any) (*specRow, error) {
 	var r specRow
@@ -170,7 +176,7 @@ func scanSpecRow(sc interface{ Scan(...any) error }, extra ...any) (*specRow, er
 	var specJSON, warnJSON string
 	var created, updated, built, changed int64
 	dest := []any{&r.id, &r.slug, &builtin, &r.owner, &specJSON, &created, &updated, &built,
-		&r.itemCount, &warnJSON, &r.buildHash, &changed, &partial}
+		&r.itemCount, &warnJSON, &r.buildHash, &changed, &partial, &r.membersPlain}
 	if err := sc.Scan(append(dest, extra...)...); err != nil {
 		return nil, err
 	}
@@ -759,7 +765,12 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 	// Members that keep their order keep their rows; the rest are placed
 	// between them (member_positions.go).
 	plan := planMembers(old, keys, unshared, save.sortKeys)
-	report := buildReport{hash: hash, at: at, itemCount: itemCount, warnings: wj, partial: partial, changeEpoch: save.changeEpoch, changePos: save.changePos, memberCount: len(keys), changeSpec: specDigest(resolved)}
+	report := buildReport{
+		hash: hash, at: at, itemCount: itemCount, warnings: wj,
+		partial: partial, membersPlain: plainMembers(keys, unshared),
+		changeEpoch: save.changeEpoch, changePos: save.changePos,
+		memberCount: len(keys), changeSpec: specDigest(resolved),
+	}
 	if plan.empty() && expected == resolved && len(pluginIDs) == 0 {
 		var plugin bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM collections_plugin_members WHERE spec_id=?)`, id).Scan(&plugin); err != nil {
@@ -846,14 +857,15 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 
 // buildReport is the build report a build stores with its members.
 type buildReport struct {
-	hash        string
-	at          time.Time
-	itemCount   int
-	warnings    []byte
-	partial     bool
-	changeEpoch int64
-	changePos   int64
-	memberCount int
+	hash         string
+	at           time.Time
+	itemCount    int
+	warnings     []byte
+	partial      bool
+	membersPlain bool
+	changeEpoch  int64
+	changePos    int64
+	memberCount  int
 	// changeSpec names the spec the build evaluated (specDigest): a delta
 	// applies only to a build of the spec as it stands.
 	changeSpec string
@@ -863,8 +875,10 @@ type buildReport struct {
 func (s *Service) finishBuild(ctx context.Context, tx *sql.Tx, id int64, r buildReport, changed []core.RatingKey, itemRefs []string) (time.Time, []string, error) {
 	var changedAt int64
 	if err := tx.QueryRowContext(ctx, `UPDATE collections_specs SET changed_at=CASE WHEN build_hash<>? THEN ? ELSE changed_at END,
-		last_built_at=?, item_count=?, warnings_json=?, build_hash=?, partial_build=?, change_epoch=?, change_pos=?, member_count=?, change_spec=? WHERE id=? RETURNING changed_at`,
-		r.hash, r.at.Unix(), r.at.Unix(), r.itemCount, string(r.warnings), r.hash, store.BoolInt(r.partial), r.changeEpoch, r.changePos, r.memberCount, r.changeSpec, id).Scan(&changedAt); err != nil {
+		last_built_at=?, item_count=?, warnings_json=?, build_hash=?, partial_build=?, members_plain=?,
+		change_epoch=?, change_pos=?, member_count=?, change_spec=? WHERE id=? RETURNING changed_at`,
+		r.hash, r.at.Unix(), r.at.Unix(), r.itemCount, string(r.warnings), r.hash, store.BoolInt(r.partial), store.BoolInt(r.membersPlain),
+		r.changeEpoch, r.changePos, r.memberCount, r.changeSpec, id).Scan(&changedAt); err != nil {
 		return time.Time{}, nil, err
 	}
 	if err := store.MaintainPluginShelves(ctx, tx, store.DialectOf(s.db), changed...); err != nil {

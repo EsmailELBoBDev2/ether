@@ -42,10 +42,10 @@ func TestLibrarySectionMapsEpisodesToShows(t *testing.T) {
 		t.Fatalf("episode library %d %v", id, ok)
 	}
 	v := BindVisibility(nil, nil, nil, nil, libraries)
-	if !v.TitleAllowed(&core.User{AllowedLibraries: []core.LibraryID{2}}, &core.Title{Type: core.TypeShow}) {
+	if !v.TitleAllowedContext(context.Background(), &core.User{AllowedLibraries: []core.LibraryID{2}}, &core.Title{Type: core.TypeShow}) {
 		t.Fatal("show library hidden")
 	}
-	if v.TitleAllowed(&core.User{AllowedLibraries: []core.LibraryID{2}}, &core.Title{Type: core.TypeMovie}) {
+	if v.TitleAllowedContext(context.Background(), &core.User{AllowedLibraries: []core.LibraryID{2}}, &core.Title{Type: core.TypeMovie}) {
 		t.Fatal("movie library visible")
 	}
 }

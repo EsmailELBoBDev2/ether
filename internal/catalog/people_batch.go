@@ -82,7 +82,7 @@ func (c *Catalog) personCredits(ctx context.Context, persons []int64, types []co
 		cols = qualifiedTitleCols("t") + ", "
 		if filter, ok := GateFilterFrom(ctx); ok && filter.Type == core.TypeShow {
 			if proofs := c.searchShowEvidence(ctx, filter, c.writeGen.Load()); proofs != nil {
-				if predicate, values := c.publishedShowCondition("t", filter); predicate != "" {
+				if predicate, values := c.publishedShowCondition(ctx, "t", filter); predicate != "" {
 					showProofs, gateArgs = proofs, values
 					cols += "CASE WHEN t.type='show' THEN (" + predicate + ") END, "
 				}
@@ -275,7 +275,7 @@ func (c *Catalog) peopleVisibilityFromRows(ctx context.Context, items []core.Tit
 			continue
 		}
 		upcoming := cfg.ShowUpcomingMovies && t.Type == core.TypeMovie && !t.Released.IsZero() && t.Released.After(now)
-		if t.Adult || (!upcoming && !t.IsReleased(now)) || (!c.isTitleOrShowOwnerIncluded(t) && filter.Hidden(t)) || (!upcoming && digital && !c.homeVisibleAt(releases, t, now, cfg.HomeReleaseOffsetDays)) || (t.Type == core.TypeSeason && !listableSeason(t, now)) {
+		if t.Adult || (!upcoming && !t.IsReleased(now)) || (!c.isTitleOrShowOwnerIncluded(t) && filter.Hidden(ctx, t)) || (!upcoming && digital && !c.homeVisibleAt(releases, t, now, cfg.HomeReleaseOffsetDays)) || (t.Type == core.TypeSeason && !listableSeason(t, now)) {
 			continue
 		}
 		out[t.Key] = *t

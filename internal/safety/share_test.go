@@ -51,7 +51,7 @@ func TestPlexSharePrunesByType(t *testing.T) {
 	if !experience.ViewerRestricted(s, u) {
 		t.Fatal("visibility restricted")
 	}
-	if experience.TitleAllowed(s, u, r) || !experience.TitleAllowed(s, u, pg) {
+	if experience.TitleAllowedContext(context.Background(), s, u, r) || !experience.TitleAllowedContext(context.Background(), s, u, pg) {
 		t.Fatal("browse/search/hubs prune")
 	}
 }

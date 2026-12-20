@@ -93,18 +93,18 @@ func (c *Catalog) countStoredEpisodesBySeries(ctx context.Context, f core.Filter
 	clearGateFields(&rest)
 	rest.HiddenEpisodeSeq, rest.AvailabilityKeepKeys = 0, nil
 	rest.StepAsideProtocol, rest.StepAsideSessionKeys = "", nil
-	if conds, _ := c.childFilterConds("e", rest, nil); len(conds) > 0 {
+	if conds, _ := c.childFilterConds(ctx, "e", rest, nil); len(conds) > 0 {
 		return 0, false, nil
 	}
 	if f.Group != nil && !f.Group.ParentOnly {
 		return 0, false, nil
 	}
-	where, args, err := c.browseWhere(show)
+	where, args, err := c.browseWhere(ctx, show)
 	if err != nil {
 		return 0, false, err
 	}
 	if f.Group != nil {
-		clause, vals, err := c.compileBrowseGroup(f.Group, "t", 0, core.TypeShow)
+		clause, vals, err := c.compileBrowseGroup(ctx, f.Group, "t", 0, core.TypeShow)
 		if err != nil {
 			return 0, false, err
 		}
@@ -186,7 +186,7 @@ func (c *Catalog) countStoredEpisodesBySeries(ctx context.Context, f core.Filter
 	// histogram already includes aired pins, so add only unknown and
 	// unaired pins, still subject to the same parent and child policy.
 	if c.playbackPins.Load() != nil {
-		if pins := c.pinSnapshot().keys; len(pins) > 0 {
+		if pins := c.pinSnapshot(ctx).keys; len(pins) > 0 {
 			q := `SELECT COUNT(*) FROM catalog_titles e WHERE e.key IN (` + joinInts(pins) +
 				`) AND (e.release_known<>1 OR e.released_ts>?)` + stored + episodes
 			vals := append([]any{now}, episodeArgs...)
@@ -205,7 +205,7 @@ func (c *Catalog) countStoredEpisodesBySeries(ctx context.Context, f core.Filter
 		vals := []any{f.EpisodeGateCutoff, min(gateNowTS(f, now), now)}
 		vals = append(vals, gateArgs...)
 		q := releaseCount(f.EpisodeGateCutoff) + ` AND e.released_ts<=?
-		AND NOT ` + c.orPlaybackPin("e", gate) + stored + episodes
+		AND NOT ` + c.orPlaybackPin(ctx, "e", gate) + stored + episodes
 		vals = append(vals, episodeArgs...)
 		if len(childExclude) > 0 {
 			exclude, keys := c.keyMembership("e.key", true, childExclude)
@@ -220,7 +220,7 @@ func (c *Catalog) countStoredEpisodesBySeries(ctx context.Context, f core.Filter
 		vals := []any{f.HiddenEpisodeSeq, f.HiddenEpisodeSeq, now}
 		q := `SELECT COUNT(*) FROM availability_hidden ah JOIN catalog_titles e ON e.key=ah.rating_key
 		WHERE ah.kind='episode' AND ah.from_seq<=? AND ah.to_seq>? AND e.release_known=1 AND e.released_ts<=?` + stored + episodes +
-			" AND NOT " + c.orPlaybackPin("e", "(1=0)")
+			" AND NOT " + c.orPlaybackPin(ctx, "e", "(1=0)")
 		vals = append(vals, episodeArgs...)
 		if gate != "" {
 			q += " AND " + gate
@@ -236,7 +236,7 @@ func (c *Catalog) countStoredEpisodesBySeries(ctx context.Context, f core.Filter
 		subtract(q, vals...)
 	}
 	if f.StepAsideProtocol != "" && len(f.StepAsideSessionKeys) > 0 {
-		where, args, err := c.storedEpisodesProbeWhere(f)
+		where, args, err := c.storedEpisodesProbeWhere(ctx, f)
 		if err != nil {
 			return 0, false, err
 		}

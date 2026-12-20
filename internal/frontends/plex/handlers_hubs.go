@@ -243,7 +243,9 @@ func (s *Server) renderHubWithVisibility(ctx context.Context, pr *Request, hs hu
 // hubRender holds the selected page and its wire projection. Keeping these
 // separate lets a screen load the facts for its pages before painting them.
 type hubRender struct {
-	titles           []frontend.Title
+	titles []frontend.Title
+	// localScope is the local library whose policy paints this hub's cards.
+	localScope       *frontend.Filter
 	total            int
 	paint            func(context.Context) model.Hub
 	admit            func(context.Context) hubAdmission
@@ -476,7 +478,7 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 	var admit func(context.Context) hubAdmission
 	if batchSnapshot {
 		admit = func(work context.Context) hubAdmission {
-			memberCtx := withStoredPolicy(withPageReadValues(work, ctx))
+			memberCtx := withStoredPolicy(withRatingBatchOf(withPageReadValues(work, ctx), work, page))
 			admissionCtx, candidates, finish := s.prepareOpenableTitles(memberCtx, vis, pr.User, page)
 			alreadyAvailable := shelfContainsAll(memberCtx, page)
 			return hubAdmission{ctx: admissionCtx, vis: vis, titles: candidates, available: alreadyAvailable, apply: func(available []frontend.Title) []frontend.Title {
@@ -612,8 +614,12 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		}
 		return mh
 	}
-	return hubRender{titles: page, total: total, admit: admit, paint: paint,
+	render := hubRender{titles: page, total: total, admit: admit, paint: paint,
 		attributeSection: renderSec == nil || renderSec.ID == 0, sharedOrder: opts.sharedOrder, hasState: opts.state != nil}
+	if local {
+		render.localScope = &localScope
+	}
+	return render
 }
 
 // manageHubItems supplies the item identities and watch counts used to
@@ -674,6 +680,9 @@ type hubTitlePage struct {
 	// results take the page's stored Plex identities and metadata, read once
 	// for every hub, instead of a read per hub.
 	searchShared bool
+	// homeTallies holds the aired and played episode counts of every show
+	// on a Home screen, read once for all of its hubs.
+	homeTallies *homeEpisodeTallies
 }
 
 func (s *Server) withHubVersionPage(ctx context.Context, pr *Request, titles []frontend.Title) context.Context {
@@ -697,6 +706,32 @@ func (s *Server) paintHubPages(ctx context.Context, pr *Request, pages []hubRend
 	return out
 }
 
+// prepareLocalHubScopes reads local admission once per local library among
+// the pages. A local hub checks its cards under that library's scope, which
+// an admission read for the whole screen does not cover.
+func (s *Server) prepareLocalHubScopes(ctx context.Context, pr *Request, pages []hubRender) context.Context {
+	type scoped struct {
+		scope  frontend.Filter
+		titles []frontend.Title
+	}
+	var groups []scoped
+	for _, page := range pages {
+		if page.localScope == nil || len(page.titles) == 0 {
+			continue
+		}
+		at := slices.IndexFunc(groups, func(g scoped) bool { return reflect.DeepEqual(g.scope, *page.localScope) })
+		if at < 0 {
+			groups = append(groups, scoped{scope: *page.localScope})
+			at = len(groups) - 1
+		}
+		groups[at].titles = append(groups[at].titles, page.titles...)
+	}
+	for _, g := range groups {
+		ctx = s.visibilityCtx(ctx).PrepareScopedLocalMovies(ctx, pr.User, g.scope, g.titles)
+	}
+	return ctx
+}
+
 // prepareHubPages loads read-only rendering facts for all the cards together.
 // Home can still give each painter its own deadline and variant error state.
 func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRender) (context.Context, hubTitlePage) {
@@ -710,6 +745,7 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 	// Resolve admission before loading wire facts, so hidden cards spend no
 	// playback, artwork, or watch-state work.
 	s.admitHubPages(ctx, pr, pages)
+	ctx = s.prepareLocalHubScopes(ctx, pr, pages)
 	var all, attribution, ordered, watch []frontend.Title
 	for _, page := range pages {
 		all = append(all, page.titles...)
@@ -747,6 +783,7 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 		if buildingHomeScreen(ctx) {
 			ctx, batch.spokenCounts = s.homeSpokenFacts(ctx, pr, all)
 			batch.spokenPrepared = true
+			batch.homeTallies = s.prefetchHomeEpisodeTallies(ctx, pr, all)
 		}
 		batch.state = s.stateFor(ctx, pr, watch)
 		if pr.User != nil {
@@ -797,6 +834,15 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 // the request's scope. Scoped local pages and saved memberships have their
 // own policy and take the usual renderTitles path.
 func (s *Server) admitHubPages(ctx context.Context, pr *Request, pages []hubRender) {
+	// One rating batch for every page's titles: each page's admission
+	// finds it covering its own titles instead of reading its own.
+	var pageTitles []frontend.Title
+	for _, page := range pages {
+		if page.admit != nil {
+			pageTitles = append(pageTitles, page.titles...)
+		}
+	}
+	ctx = s.withRatingBatch(ctx, pr.User, pageTitles)
 	var admissions []struct {
 		hubAdmission
 		index int
@@ -888,7 +934,22 @@ func (s *Server) preloadHubRows(ctx context.Context, pr *Request, hubs []fronten
 	return ctx
 }
 
+// publishedCardVersionsKey marks related shelves: their cards list
+// versions from published release sets only (frontend.PublishedVersionSlots).
+type publishedCardVersionsKey struct{}
+
+func publishedCardVersions(ctx context.Context) bool {
+	on, _ := ctx.Value(publishedCardVersionsKey{}).(bool)
+	return on
+}
+
 func (s *Server) renderHubs(ctx context.Context, pr *Request, hubs []frontend.Hub, hc hubCtx) []model.Hub {
+	if hc.related != 0 {
+		// A related shelf never waits on a title's versions: a card lists
+		// them from the title's published release set, and a card whose
+		// set is not held yet lists none while the set is read behind.
+		ctx = context.WithValue(ctx, publishedCardVersionsKey{}, true)
+	}
 	ctx = s.preloadHubRows(ctx, pr, hubs, hc.related != 0)
 	pages := make([]hubRender, 0, len(hubs))
 	for _, h := range hubs {
@@ -912,16 +973,8 @@ func (s *Server) renderHubs(ctx context.Context, pr *Request, hubs []frontend.Hu
 			break
 		}
 		refStart, finishStart := len(slots.refs), len(slots.finish)
-		// A stalled version read on one shelf must leave time to paint its
-		// siblings and finish the version IDs of already painted shelves.
-		budget := optionalPlexReadBudget / 2
-		if deadline, ok := ctx.Deadline(); ok {
-			budget = min(budget, time.Until(deadline)/2)
-		}
-		rowCtx, cancel := context.WithTimeout(ctx, budget)
-		row := page.paint(rowCtx)
-		rowErr := rowCtx.Err()
-		cancel()
+		row := page.paint(ctx)
+		var rowErr error
 		if err := pr.versionErr; err != nil {
 			pr.versionErr = nil
 			s.warnRelatedRender(ctx, err)
@@ -1072,12 +1125,17 @@ func (s *Server) continueHub(ctx context.Context, pr *Request, v cwVariant, sec 
 	return hs
 }
 
-func (s *Server) recentlyAddedHub(ctx context.Context, pr *Request, sec Section, count int) (hubSpec, error) {
+// recentlyAddedHub builds a section's Recently Added shelf of count titles.
+// skip holds titles the page leaves out (those its viewer's Home already
+// shows); they are removed before the shelf takes its count.
+func (s *Server) recentlyAddedHub(ctx context.Context, pr *Request, sec Section, count int, skip map[frontend.RatingKey]bool) (hubSpec, error) {
 	var (
 		items []frontend.Title
 		more  bool
 		err   error
 	)
+	shelf := count
+	count += len(skip)
 	ctx = s.withSectionVisibilityScope(ctx, sec, pr.User)
 	_, local := localLibraryScope(ctx)
 	if activity, ok := s.exp().(frontend.LibraryActivity); sec.Mixed && ok {
@@ -1117,6 +1175,12 @@ func (s *Server) recentlyAddedHub(ctx context.Context, pr *Request, sec Section,
 		})
 		if err != nil {
 			return hubSpec{}, err
+		}
+	}
+	if len(skip) > 0 {
+		items = slices.DeleteFunc(items, func(title frontend.Title) bool { return skip[title.Key] })
+		if len(items) > shelf {
+			items, more = items[:shelf], true
 		}
 	}
 	id := strconv.Itoa(sec.ID)
@@ -1238,12 +1302,12 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	for _, hub := range hubs {
 		if hub.ID != "home.ondeck" && frontend.HomePurpose(hub) != "continue" && (!filterPromoted || hub.Promoted) {
 			specs = append(specs, hubSpec{Hub: hub})
-			candidates = append(candidates, hub.Items...)
+			candidates = append(candidates, hubCandidates(hub)...)
 		}
 	}
 	for _, hub := range discovery {
 		specs = append(specs, hubSpec{Hub: hub})
-		candidates = append(candidates, hub.Items...)
+		candidates = append(candidates, hubCandidates(hub)...)
 	}
 	for _, spec := range progress {
 		if !spec.membershipChecked {
@@ -1362,6 +1426,15 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		return homeBuild{mc: mc, err: err}
 	}
 	return assemble(paintedRows)
+}
+
+// hubCandidates lists the cards a shelf selects from: its published
+// membership when a preview was cut from it.
+func hubCandidates(hub frontend.Hub) []frontend.Title {
+	if hub.PublishedItems != nil {
+		return hub.PublishedItems
+	}
+	return hub.Items
 }
 
 // Empty recommendation publications are valid. Their next revision
@@ -1804,7 +1877,7 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 		lookupCtx, lookupRequest := ctx, pr
 		cancelLookup := func() {}
 		if optional {
-			lookupCtx, cancelLookup = frontend.WithDetailEnrichmentBudget(ctx, optionalPlexReadBudget)
+			lookupCtx, cancelLookup = frontend.WithDetailEnrichment(ctx)
 			lookupCtx, lookupRequest = withOptionalDetailRequest(lookupCtx, pr)
 		}
 		var hs hubSpec
@@ -1828,7 +1901,7 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 		if ok && ctx.Err() == nil {
 			if optional {
 				var cancelRender context.CancelFunc
-				ctx, cancelRender = frontend.WithDetailEnrichmentBudget(ctx, optionalPlexReadBudget)
+				ctx, cancelRender = frontend.WithDetailEnrichment(ctx)
 				ctx, pr = withOptionalDetailRequest(ctx, pr)
 				defer cancelRender()
 			}
@@ -2049,7 +2122,7 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 	case strings.HasPrefix(native, "movie.recentlyadded.") || strings.HasPrefix(native, "tv.recentlyadded."):
 		if sec, ok := s.sectionFromHubID(ctx, native); ok && s.canSeeSectionCtx(ctx, pr.User, sec.ID) {
 			ctx = s.withSectionVisibilityScope(ctx, sec, pr.User)
-			if hs, err := s.recentlyAddedHub(ctx, pr, sec, count); err == nil {
+			if hs, err := s.recentlyAddedHub(ctx, pr, sec, count, nil); err == nil {
 				return hs, true, nil
 			}
 		}
@@ -2317,7 +2390,7 @@ func (s *Server) renderDetailRelated(ctx, lookupParent context.Context, pr *Requ
 	var hubs []frontend.Hub
 	if s.recommender() != nil {
 		lookupCtx := frontend.WithPublishedAvailability(frontend.WithoutDirectLookup(lookupParent))
-		lookupCtx, cancelLookup := frontend.WithDetailEnrichmentBudget(lookupCtx, optionalPlexReadBudget)
+		lookupCtx, cancelLookup := frontend.WithDetailEnrichment(lookupCtx)
 		var err error
 		lookupCtx, lookupRequest := withOptionalDetailRequest(lookupCtx, pr)
 		hubs, err = s.detailRelated(lookupCtx, lookupRequest).Rows(lookupCtx, pr.User, key, count)
@@ -2331,7 +2404,7 @@ func (s *Server) renderDetailRelated(ctx, lookupParent context.Context, pr *Requ
 		return nil
 	}
 	ctx = frontend.WithPublishedAvailability(frontend.WithoutDirectLookup(ctx))
-	renderCtx, cancel := frontend.WithDetailEnrichmentBudget(ctx, optionalPlexReadBudget)
+	renderCtx, cancel := frontend.WithDetailEnrichment(ctx)
 	defer cancel()
 	renderCtx, pr = withOptionalDetailRequest(renderCtx, pr)
 	var out []model.Hub
@@ -2460,12 +2533,6 @@ func (s *Server) pluginEpisodeUpNext(ctx context.Context, pr *Request, key front
 		Context: "hub.tv.upnext", Items: items}, state: s.stateFor(ctx, pr, items)}, true
 }
 
-// Plex fetches post-play in the background at playback start. Allow
-// the local catalogue time to read its published lists on a cold cache.
-const postPlayLookupBudget = 1500 * time.Millisecond
-
-type postPlayProjectionKey struct{}
-
 // handlePostplay is /hubs/metadata/{key}/postplay. An episode with a
 // next episode keeps Up Next first; everything else leads with the
 // viewer's personalized hook queue (#30, the same #1 pick prefetch
@@ -2473,7 +2540,7 @@ type postPlayProjectionKey struct{}
 // old behaviour: Up Next, then related.
 func (s *Server) handlePostplay(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(s.exp().NoProviderWait(r.Context()))
-	ctx := context.WithValue(r.Context(), postPlayProjectionKey{}, true)
+	ctx := r.Context()
 	pr := FromContext(ctx)
 	k, err := frontend.ParseRatingKey(chi.URLParam(r, "key"))
 	if err != nil || !s.relatedSourceVisible(ctx, pr, k) {
@@ -2483,7 +2550,7 @@ func (s *Server) handlePostplay(w http.ResponseWriter, r *http.Request) {
 	count := countParam(r, 12)
 	mc := hubContainer()
 	mc.SetSyncProjection(false)
-	mc.Hub, err = frontend.AssemblePostPlay(ctx, s.postPlaySelection(ctx, pr, k, !s.viewerRestricted(pr.User)), pr.User, k, count, postPlayLookupBudget, optionalPlexReadBudget,
+	mc.Hub, err = frontend.AssemblePostPlay(ctx, s.postPlaySelection(ctx, pr, k, !s.viewerRestricted(pr.User)), pr.User, k, count,
 		func(ctx context.Context) (frontend.RatingKey, model.Hub, bool) {
 			ctx, pr := withOptionalDetailRequest(ctx, pr)
 			hub, ok := s.upNextHub(ctx, pr, k)
@@ -2784,8 +2851,6 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 	searchVisible := func(*frontend.Title) bool { return true }
 	if catVis, ok := s.catalog().(frontend.ScopedSearchVisibilityCatalog); ok {
 		searchVisible = func(t *frontend.Title) bool { return catVis.SearchVisibleInScope(ctx, t) }
-	} else if catVis, ok := s.catalog().(frontend.SearchVisibilityCatalog); ok {
-		searchVisible = catVis.SearchVisible
 	}
 	browseVis, _ := s.catalog().(discoveryVisibilityCatalog)
 	libBrowseVis, _ := s.catalog().(frontend.LibraryDiscoveryVisibilityCatalog)

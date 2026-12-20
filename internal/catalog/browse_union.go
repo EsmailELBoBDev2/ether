@@ -58,7 +58,7 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 			}
 			filterKeys = append(filterKeys, key)
 		}
-		where, values, err := c.browseWhereTier(f, false, browseAllTiers, cfg, now.Unix())
+		where, values, err := c.browseWhereTier(ctx, f, false, browseAllTiers, cfg, now.Unix())
 		if err != nil {
 			return core.Page{}, err
 		}

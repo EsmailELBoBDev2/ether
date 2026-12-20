@@ -136,11 +136,11 @@ func (c *Catalog) titlePageKeys(ctx context.Context, where string, args []any, q
 		// The title index needs a single browsable value to emit title order.
 		// Read the mirrored page in index order, seek the separate future
 		// range by release date, and merge just the requested prefixes.
-		mirror, mirrorArgs, err := c.browseWhereTier(q.Filter, false, browseMirrored, cfg, nowTS)
+		mirror, mirrorArgs, err := c.browseWhereTier(ctx, q.Filter, false, browseMirrored, cfg, nowTS)
 		if err != nil {
 			return nil, err
 		}
-		upcoming, upcomingArgs, err := c.browseWhereTier(q.Filter, false, browseUpcomingOutsideMirror, cfg, nowTS)
+		upcoming, upcomingArgs, err := c.browseWhereTier(ctx, q.Filter, false, browseUpcomingOutsideMirror, cfg, nowTS)
 		if err != nil {
 			return nil, err
 		}

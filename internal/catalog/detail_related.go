@@ -337,7 +337,7 @@ func (c *Catalog) DetailPersonWorks(ctx context.Context, people []int64, maxRati
 		f := c.viewerPaging(ctx, core.Filter{Person: person, MaxContentRating: maxRating})
 		c.ensureBrowseCredits(ctx, f)
 		f.Person = 0 // The credited keys drive the query below.
-		where, filterArgs, err := c.browseWhere(f)
+		where, filterArgs, err := c.browseWhere(ctx, f)
 		if err != nil {
 			return nil, err
 		}

@@ -19,7 +19,7 @@ func (c *Catalog) canUseStoredFrequency(ctx context.Context, filters []core.Filt
 	}
 	cfg, now := c.config(), c.now().Unix()
 	release, _ := c.searchRootReleaseSQL("t")
-	if c.orPlaybackPin("t", release) != release {
+	if c.orPlaybackPin(ctx, "t", release) != release {
 		// Playback pins can temporarily admit an undated or future
 		// title. Let the shared exact count apply that overlay.
 		return nil, false, nil
@@ -38,14 +38,14 @@ func (c *Catalog) canUseStoredFrequency(ctx context.Context, filters []core.Filt
 		f = c.viewerPaging(ctx, f)
 		f.SearchVisibility = true
 		if !f.CatalogCandidates {
-			if policy := c.libraryViewerPolicy(f, f.CatalogViewerID, true); !policy.Passive() {
+			if policy := c.libraryViewerPolicy(ctx, f, f.CatalogViewerID, true); !policy.Passive() {
 				return nil, false, nil
 			}
 			// Leave the proven pass-through rule out of the predicate
 			// comparison below. The actual page still compiles it.
 			f.CatalogCandidates = true
 		}
-		conditions, _, err := c.browseConditions(f, false, browseAllTiers, cfg, now, false, true, nil)
+		conditions, _, err := c.browseConditions(ctx, f, false, browseAllTiers, cfg, now, false, true, nil)
 		if err != nil {
 			return nil, false, err
 		}

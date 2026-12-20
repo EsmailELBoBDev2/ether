@@ -148,7 +148,7 @@ type Options struct {
 	RenderConcurrency         int
 	PlaybackBusy              func() bool
 	Images                    ImageSource
-	Allowed                   func(*core.User, *core.Title) bool
+	Allowed                   func(context.Context, *core.User, *core.Title) bool
 	Facts                     func(context.Context, *core.User, *core.Title) Facts
 	FactsFor                  func(context.Context, *core.User, *core.Title, bool, bool) Facts
 	ReleaseEvidence           func(context.Context, []core.Title) (map[core.RatingKey]bool, map[core.RatingKey]bool)
@@ -1238,7 +1238,7 @@ func (s *Service) Logo(ctx context.Context, t *core.Title) ([]byte, string, erro
 	return s.metadataImage(ctx, t, t.LogoPath, 500)
 }
 
-func (s *Service) visible(u *core.User, t *core.Title) bool {
+func (s *Service) visible(ctx context.Context, u *core.User, t *core.Title) bool {
 	if t == nil || t.Adult {
 		return false
 	}
@@ -1260,5 +1260,5 @@ func (s *Service) visible(u *core.User, t *core.Title) bool {
 			}
 		}
 	}
-	return s.o.Allowed == nil || s.o.Allowed(u, t)
+	return s.o.Allowed == nil || s.o.Allowed(ctx, u, t)
 }

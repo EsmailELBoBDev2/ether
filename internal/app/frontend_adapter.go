@@ -392,7 +392,7 @@ func (a *App) adapterKindVisibleIDs(ctx context.Context, pluginID, kindKey strin
 	allowed := make(map[string]bool, len(loaded))
 	for _, it := range loaded {
 		t := pluginitems.Project(it, rec.Decl, lib.Present)
-		if a.safety.PolicyAllowed(viewer, &t) {
+		if a.safety.PolicyAllowedContext(ctx, viewer, &t) {
 			allowed[it.ID] = true
 		}
 	}
@@ -530,7 +530,7 @@ func (a *App) adapterKindBrowse() func(ctx context.Context, pluginID string, vie
 				filtered := make([]core.KindItem, 0, len(outItems))
 				for _, it := range outItems {
 					t := pluginitems.Project(it, kindRec.Decl, lib.Present)
-					if a.safety.PolicyAllowed(viewer, &t) {
+					if a.safety.PolicyAllowedContext(ctx, viewer, &t) {
 						filtered = append(filtered, it)
 					}
 				}
@@ -613,7 +613,7 @@ func (a *App) adapterKindBrowse() func(ctx context.Context, pluginID string, vie
 			}
 			for _, it := range page.Items {
 				t := pluginitems.Project(it, kindRec.Decl, lib.Present)
-				if a.safety.PolicyAllowed(viewer, &t) {
+				if a.safety.PolicyAllowedContext(ctx, viewer, &t) {
 					kept = append(kept, it)
 				}
 			}

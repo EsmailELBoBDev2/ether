@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 	"weak"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 // Online upgrades.
@@ -801,6 +803,8 @@ func (p *onlineUpgrade) finish(s *onlineStep) {
 	if already {
 		return
 	}
+	// Reads that waited on this step can now use what it built.
+	core.HomeWorkSettled()
 	p.log.Info("store: finished an upgrade step in the background", "migration", name, "remaining", left)
 }
 

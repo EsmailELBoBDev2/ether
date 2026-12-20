@@ -191,7 +191,7 @@ func TestBrowseTallyTotalsMatchPages(t *testing.T) {
 			setTestPolicies(t, c, cfg.Exclusions, cfg.VisibilityDefault)
 			for fi, f := range filters {
 				ff := c.viewerPaging(ctx, f)
-				where, args, err := c.browseWhere(ff)
+				where, args, err := c.browseWhere(ctx, ff)
 				if err != nil {
 					t.Fatal(err)
 				}

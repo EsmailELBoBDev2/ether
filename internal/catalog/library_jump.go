@@ -18,7 +18,7 @@ func (c *Catalog) jumpShape(f core.Filter) (tallyShape, bool) {
 		len(f.ExcludeKeys)+len(f.AvailabilityKeepKeys) <= tallyOnlyBudget
 }
 
-func (c *Catalog) jumpCorrectionInputs(shape tallyShape, f core.Filter) (string, []any, bool) {
+func (c *Catalog) jumpCorrectionInputs(ctx context.Context, shape tallyShape, f core.Filter) (string, []any, bool) {
 	var sources []string
 	var args []any
 	add := func(query string, params ...any) {
@@ -63,7 +63,7 @@ func (c *Catalog) jumpCorrectionInputs(shape tallyShape, f core.Filter) (string,
 	}
 	keys := append(append([]core.RatingKey{}, f.ExcludeKeys...), f.AvailabilityKeepKeys...)
 	if c.playbackPins.Load() != nil {
-		pins := c.pinSnapshot()
+		pins := c.pinSnapshot(ctx)
 		if len(keys)+len(pins.keys)+len(pins.shows) > tallyOnlyBudget {
 			return "", nil, false
 		}
@@ -136,11 +136,11 @@ func (c *Catalog) jumpTally(ctx context.Context, f core.Filter) ([]core.FacetVal
 	if !ok || shape.first != nil {
 		return []core.FacetValue{}, false, nil
 	}
-	inputs, args, ok := c.jumpCorrectionInputs(shape, f)
+	inputs, args, ok := c.jumpCorrectionInputs(ctx, shape, f)
 	if !ok {
 		return []core.FacetValue{}, false, nil
 	}
-	where, whereArgs, err := c.browseWhere(f)
+	where, whereArgs, err := c.browseWhere(ctx, f)
 	if err != nil {
 		return nil, false, err
 	}
@@ -171,11 +171,11 @@ func (c *Catalog) browseJumpPage(ctx context.Context, q core.BrowseQuery) (core.
 	if !ok || q.Sort != core.SortTitle || q.Desc || q.SortLastViewed || q.AfterKey != 0 || len(q.SecondarySorts) != 0 || q.Offset < 0 || q.Offset > 10000 || q.Limit < 1 || q.Limit > 100 {
 		return core.Page{}, core.ErrNotAvailable
 	}
-	inputs, args, ok := c.jumpCorrectionInputs(shape, q.Filter)
+	inputs, args, ok := c.jumpCorrectionInputs(ctx, shape, q.Filter)
 	if !ok {
 		return core.Page{}, core.ErrNotAvailable
 	}
-	where, whereArgs, err := c.browseWhere(q.Filter)
+	where, whereArgs, err := c.browseWhere(ctx, q.Filter)
 	if err != nil {
 		return core.Page{}, err
 	}

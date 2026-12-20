@@ -1464,10 +1464,11 @@ func (e *Engine) hubHiddenTitles(ctx context.Context, viewer *core.User, row *ca
 			return nil, err
 		}
 	}
+	allowed := e.policyFor(ctx, viewer, pool)
 	hidden := make(map[core.RatingKey]bool)
 	for i := range pool {
 		t := &pool[i]
-		if scoped && !members[t.Key] || (e.opts.FilterAvailable != nil && !available[t.Key]) || (e.opts.Allowed != nil && !e.opts.Allowed(viewer, t)) {
+		if scoped && !members[t.Key] || (e.opts.FilterAvailable != nil && !available[t.Key]) || (allowed != nil && !allowed(t)) {
 			hidden[t.Key] = true
 		}
 	}

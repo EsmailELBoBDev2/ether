@@ -625,6 +625,10 @@ func (s *Service) buildBrowsePlan(
 				if err := loadAdmission(); err != nil {
 					return browseQueryPlan{}, err
 				}
+				if admission.building {
+					core.ReportHomeWorkPending(ctx)
+					return browseQueryPlan{empty: true, viewerID: viewerID}, nil
+				}
 				if admission.served && len(admission.cells) == 0 {
 					return browseQueryPlan{empty: true, viewerID: viewerID}, nil
 				}
@@ -792,6 +796,10 @@ func (s *Service) buildBrowsePlan(
 		popularity := positiveRankField(isPG, []string{"popularity", "fans", "listeners"}, false)
 		if err := loadAdmission(); err != nil {
 			return browseQueryPlan{}, err
+		}
+		if admission.building {
+			core.ReportHomeWorkPending(ctx)
+			return browseQueryPlan{empty: true, viewerID: viewerID}, nil
 		}
 		if admission.served && len(admission.cells) == 0 {
 			return browseQueryPlan{empty: true, viewerID: viewerID}, nil

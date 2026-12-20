@@ -242,6 +242,12 @@ func WithSearchCandidates(ctx context.Context, c *SearchCandidates) context.Cont
 	return core.WithSearchCandidates(ctx, c)
 }
 
+// SearchCandidatesFrom returns the request-scoped search candidate set, nil
+// when the search has none.
+func SearchCandidatesFrom(ctx context.Context) *SearchCandidates {
+	return core.SearchCandidatesFrom(ctx)
+}
+
 // WithSearchListFacts marks a search rendered as list items.
 func WithSearchListFacts(ctx context.Context) context.Context {
 	return core.WithSearchListFacts(ctx)

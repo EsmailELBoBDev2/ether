@@ -3138,7 +3138,13 @@ func (s *Server) hubSearchCandidates(ctx context.Context, u *frontend.User) (con
 // hubReasoned loads only the entries each hub can use, including its More
 // witness. All hubs share the same title batch. A missing title leaves
 // room for the next reasoned result in that hub.
-func (s *Server) hubReasoned(ctx context.Context, people peopleSearchResult, defs []searchHubDef, allowed map[frontend.MediaType]bool, byType map[frontend.MediaType][]frontend.Title, limit int) map[frontend.MediaType][]reasonedTitle {
+//
+// When the search reads its hubs' list facts as one batch (candidates, see
+// hubSearchCandidates), the people rows join that batch instead: they are
+// rows the people search already read and admitted under the stored policy
+// (PersonCreditTitles, visibleCreditTitles), so none is missing, and the
+// hubs read the same statements whether or not people matched.
+func (s *Server) hubReasoned(ctx context.Context, people peopleSearchResult, defs []searchHubDef, allowed map[frontend.MediaType]bool, byType map[frontend.MediaType][]frontend.Title, limit int, candidates *frontend.SearchCandidates) map[frontend.MediaType][]reasonedTitle {
 	type lane struct {
 		typ        frontend.MediaType
 		candidates []reasonedTitle
@@ -3167,6 +3173,20 @@ func (s *Server) hubReasoned(ctx context.Context, people peopleSearchResult, def
 		} else if want := limit - len(byType[typ]) + 1; want > 0 && len(candidates) > 0 {
 			lanes = append(lanes, lane{typ: typ, candidates: candidates, want: want})
 		}
+	}
+	if candidates != nil {
+		var keys []frontend.RatingKey
+		for _, lane := range lanes {
+			page := lane.candidates[:min(lane.want, len(lane.candidates))]
+			for _, rt := range page {
+				if !rt.title.Key.IsPluginKey() {
+					keys = append(keys, rt.title.Key)
+				}
+			}
+			out[lane.typ] = append(out[lane.typ], page...)
+		}
+		candidates.MarkPartial(keys)
+		return out
 	}
 	for len(lanes) > 0 {
 		var keys []frontend.RatingKey
@@ -3720,7 +3740,11 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 	if reader, ok := s.catalog().(frontend.SearchShowCountsCatalog); ok && listDetails != nil && !local && len(localSearchSections(ctx)) == 0 {
 		detailCtx, completeShowCounts = reader.DeferSearchShowCounts(ctx)
 	}
-	reasonedPages := s.hubReasoned(detailCtx, people, defs, allowed, byType, limit)
+	var reasonedRows *frontend.SearchCandidates
+	if listDetails != nil {
+		reasonedRows = frontend.SearchCandidatesFrom(searchCtx)
+	}
+	reasonedPages := s.hubReasoned(detailCtx, people, defs, allowed, byType, limit, reasonedRows)
 	for _, hd := range defs {
 		top := 0.0
 		hubMediaType := frontend.MediaType(hd.typ)

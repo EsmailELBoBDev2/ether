@@ -74,6 +74,31 @@ func TestOwnerCollectionMatchSQLiteListOncePerStatement(t *testing.T) {
 	if !strings.Contains(plan, "LIST SUBQUERY") || strings.Contains(plan, "CORRELATED") {
 		t.Fatalf("owner collection labels must be one uncorrelated list per statement, got:\n%s", plan)
 	}
+
+	// The page-bounded probe matches the same keys, one member-key lookup
+	// each, against an uncorrelated list of the named owner collections.
+	probe, probeArgs := OwnerCollectionProbeSQL(store.SQLite, "titles.key", labels)
+	rows, err = db.QueryContext(ctx, "SELECT titles.key, "+probe+", "+pred+" FROM titles ORDER BY titles.key", append(append([]any(nil), probeArgs...), args...)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var key sql.NullInt64
+		var got, want bool
+		if err := rows.Scan(&key, &got, &want); err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("key %v: probe %v, list match %v", key, got, want)
+		}
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	plan = explainPlan(t, ctx, db, "SELECT titles.key FROM titles WHERE "+probe, probeArgs...)
+	if !strings.Contains(plan, "USING INDEX collections_members_title (key=?)") || !strings.Contains(plan, "LIST SUBQUERY") {
+		t.Fatalf("owner collection probe must look up each key in the member key index, got:\n%s", plan)
+	}
 }
 
 func explainPlan(t *testing.T, ctx context.Context, db *sql.DB, query string, args ...any) string {

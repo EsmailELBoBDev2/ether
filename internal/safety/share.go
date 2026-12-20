@@ -240,7 +240,7 @@ func (s *Service) labelCompiledPasses(ctx context.Context, t *core.Title, f comp
 		if (allow && !part.deny) || len(part.labels) == 0 {
 			continue
 		}
-		pred, bind := sharefilter.OwnerCollectionMatchSQL(store.DialectOf(s.db), "CAST(? AS BIGINT)", part.labels)
+		pred, bind := sharefilter.OwnerCollectionProbeSQL(store.DialectOf(s.db), "CAST(? AS BIGINT)", part.labels)
 		if part.deny {
 			pred = "NOT " + pred
 		}
@@ -267,7 +267,7 @@ func (s *Service) taggedLabelPredicate(f compiledFilter) (string, []any) {
 		if len(part.labels) == 0 {
 			continue
 		}
-		pred, bind := sharefilter.CollectionLabelPredicateSQL(store.DialectOf(s.db), "facts.name", keySQL, part.labels, part.deny, "facts.title_key", "facts.show_key")
+		pred, bind := sharefilter.CollectionLabelProbeSQL(store.DialectOf(s.db), "facts.name", keySQL, part.labels, part.deny, "facts.title_key", "facts.show_key")
 		predicates = append(predicates, pred)
 		args = append(args, bind...)
 	}

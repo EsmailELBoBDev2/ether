@@ -701,14 +701,20 @@ func TestMetadataReleaseTitleBackgroundWarmPersistsAcrossRestart(t *testing.T) {
 
 	// Simulate server restart: new Service on the same DB must accept locally
 	// with zero TMDB calls while keeping every safety rule intact.
+	var restartLookups atomic.Int32
 	s2 := New(&fakeIndexer{releases: []core.Release{alias}}, fakeHealth{}, db, cfg, Options{
 		Now: clock.now,
 		ReleaseTitleIDs: func(context.Context, core.MediaType, string) (core.IDs, error) {
-			t.Fatal("unexpected TMDB call after restart; durable alias should match locally")
-			return core.IDs{}, nil
+			restartLookups.Add(1)
+			return core.IDs{}, errors.New("unexpected TMDB lookup after restart")
 		},
 	})
-	defer s2.Close()
+	defer func() {
+		_ = s2.Close()
+		if calls := restartLookups.Load(); calls != 0 {
+			t.Errorf("TMDB lookups after restart = %d, want zero for the durable alias", calls)
+		}
+	}()
 
 	res2, err := s2.Resolve(t.Context(), core.ResolveRequest{Title: title, Client: webCaps()})
 	if err != nil {

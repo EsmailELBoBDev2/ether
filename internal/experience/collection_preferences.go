@@ -656,7 +656,14 @@ func (s *Service) visitVisibleOwned(ctx context.Context, v *core.User, typ core.
 	if visitor, ok := s.d.Collections.(interface {
 		VisitOwned(context.Context, *core.User, core.MediaType, string, int, core.RatingKey, func([]core.Collection) (bool, error)) (bool, error)
 	}); ok {
-		includeFranchises, err = visitor.VisitOwned(ctx, v, typ, strings.ToLower(strings.TrimSpace(q.Query)), min(normalizeListLimit(q.Limit), 200), q.After, visit)
+		batch := min(normalizeListLimit(q.Limit), 200)
+		if q.ExistsOnly {
+			// "Is any collection visible?" asks for one, but a viewer who
+			// sees few collections would otherwise be probed one
+			// collection at a time. A page-sized batch answers in one pass.
+			batch = 100
+		}
+		includeFranchises, err = visitor.VisitOwned(ctx, v, typ, strings.ToLower(strings.TrimSpace(q.Query)), batch, q.After, visit)
 	} else {
 		err = core.ErrNotAvailable
 	}

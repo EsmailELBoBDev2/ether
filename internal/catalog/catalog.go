@@ -247,16 +247,19 @@ type tmdbRef struct{ client TMDB }
 
 // Catalog implements core.Catalog.
 type Catalog struct {
-	dashboardTallies      dashboardTallies // guarded by cacheMu
-	tallySnapshot         tallySnapshot    // guarded by cacheMu
-	localMediaNodeID      string
-	ownerCollectionLabels bool
-	libraryMembership     libraryMembershipCache
-	networkPresenceMemo   networkPresenceCache
-	playbackPins          atomic.Pointer[func(core.RatingKey) bool]
-	pinVisibility         atomic.Pointer[pinVisibility]
-	pinGen                atomic.Uint64
-	catalogueSourceLoader func(context.Context, []string) error
+	// summaryPacer and seasonPacer size the background chunks of summary
+	// and season rows on SQLite (write_hold.go).
+	summaryPacer, seasonPacer chunkPacer
+	dashboardTallies          dashboardTallies // guarded by cacheMu
+	tallySnapshot             tallySnapshot    // guarded by cacheMu
+	localMediaNodeID          string
+	ownerCollectionLabels     bool
+	libraryMembership         libraryMembershipCache
+	networkPresenceMemo       networkPresenceCache
+	playbackPins              atomic.Pointer[func(core.RatingKey) bool]
+	pinVisibility             atomic.Pointer[pinVisibility]
+	pinGen                    atomic.Uint64
+	catalogueSourceLoader     func(context.Context, []string) error
 	// animeTitleIDs maps an anime database id pasted into search to its
 	// title. Nil without the anime id mapping.
 	animeTitleIDs         atomic.Pointer[func(db string, id int64) (core.IDs, core.MediaType, bool)]

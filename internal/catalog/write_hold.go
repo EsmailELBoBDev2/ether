@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"math/rand/v2"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/store"
@@ -99,6 +100,11 @@ func (c *Catalog) tryWriteChunk(ctx context.Context, opts *sql.TxOptions, write 
 	if err != nil {
 		return err
 	}
+	// BeginTx took SQLite's writer: from here to the commit is the hold.
+	if m, _ := ctx.Value(holdMeterKey{}).(*holdMeter); m != nil {
+		start := time.Now()
+		defer func() { m.held += time.Since(start) }()
+	}
 	defer tx.Rollback()
 	if err := write(ctx, tx); err != nil {
 		return err
@@ -106,16 +112,92 @@ func (c *Catalog) tryWriteChunk(ctx context.Context, opts *sql.TxOptions, write 
 	return tx.Commit()
 }
 
-func (c *Catalog) writeSummaryChunks(ctx context.Context, count int, write func(start, end int) error) error {
-	for start := 0; start < count; start += summaryWriteRows {
-		if count > 1 {
+// writeSummaryChunks writes count rows in chunks, each its own
+// transaction, waiting for the WAL's budget before each.
+func (c *Catalog) writeSummaryChunks(ctx context.Context, count int, write func(ctx context.Context, start, end int) error) error {
+	return c.writePacedChunks(ctx, &c.summaryPacer, summaryWriteRows, count, true, write)
+}
+
+// writePacedChunks writes count rows in chunks of at most limit rows. A
+// background writer's chunks on SQLite are sized by p to hold the writer
+// for about chunkHoldTarget each (see chunkPacer). A foreground writer's
+// (a viewer waits for them) and PostgreSQL's, which locks rows and not
+// the database, have limit rows.
+func (c *Catalog) writePacedChunks(ctx context.Context, p *chunkPacer, limit, count int, waitWAL bool, write func(ctx context.Context, start, end int) error) error {
+	paced := store.DialectOf(c.db) == store.SQLite && store.SQLiteBackgroundWriter(ctx)
+	for start := 0; start < count; {
+		if waitWAL && count > 1 {
 			if err := store.WaitWALBudget(ctx, c.db); err != nil {
 				return err
 			}
 		}
-		if err := write(start, min(start+summaryWriteRows, count)); err != nil {
+		n := limit
+		wctx := ctx
+		var m *holdMeter
+		if paced {
+			n = p.rows(limit)
+			m = &holdMeter{}
+			wctx = context.WithValue(ctx, holdMeterKey{}, m)
+		}
+		end := min(start+n, count)
+		if err := write(wctx, start, end); err != nil {
 			return err
 		}
+		if m != nil {
+			p.observe(end-start, m.held)
+		}
+		start = end
 	}
 	return nil
 }
+
+// chunkHoldTarget is how long one background catalogue chunk holds
+// SQLite's only writer. A viewer's write (a Play saving its release's Parts)
+// that arrives meanwhile goes next, so it waits at most about this long
+// behind a sync (#1730).
+const chunkHoldTarget = 40 * time.Millisecond
+
+// chunkPacerStartRows is the size of a pacer's first chunk, before it has
+// measured a hold.
+const chunkPacerStartRows = 8
+
+// chunkPacer sizes a kind of chunk so that its transaction holds SQLite's
+// writer for about chunkHoldTarget, whatever a row costs on this database
+// and disk. A row's cost varies a hundredfold between a small catalogue
+// on an SSD and a full TMDB mirror on a busy NAS, so a fixed row count
+// held the writer for 4 s per chunk on the second (#1730). The pacer keeps
+// a moving average of the hold per row from every chunk it sized.
+type chunkPacer struct {
+	mu     sync.Mutex
+	perRow time.Duration
+}
+
+func (p *chunkPacer) rows(limit int) int {
+	p.mu.Lock()
+	per := p.perRow
+	p.mu.Unlock()
+	if per <= 0 {
+		return max(1, min(limit, chunkPacerStartRows))
+	}
+	return max(1, min(limit, int(chunkHoldTarget/per)))
+}
+
+func (p *chunkPacer) observe(rows int, held time.Duration) {
+	if rows <= 0 || held <= 0 {
+		return
+	}
+	per := held / time.Duration(rows)
+	p.mu.Lock()
+	if p.perRow <= 0 {
+		p.perRow = per
+	} else {
+		p.perRow = (3*p.perRow + per) / 4
+	}
+	p.mu.Unlock()
+}
+
+// holdMeter sums the writer holds of the chunk transactions run with it in
+// their context.
+type holdMeter struct{ held time.Duration }
+
+type holdMeterKey struct{}

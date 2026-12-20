@@ -67,7 +67,7 @@ func probeForeground(ctx context.Context, db *sql.DB, phase string) (stop func()
 	wg.Go(func() {
 		t := time.NewTicker(250 * time.Millisecond)
 		defer t.Stop()
-		key := core.RatingKey(900_000_001)
+		key := core.MovieKey(900_000_001)
 		for i := 0; ; i++ {
 			select {
 			case <-done:

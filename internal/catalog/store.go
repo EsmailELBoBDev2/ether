@@ -1272,7 +1272,7 @@ func (c *Catalog) upsertSummaryChunks(ctx context.Context, items []upsertItem, a
 	if len(items) == 0 {
 		return c.upsertItems(ctx, nil, after...)
 	}
-	return c.writeSummaryChunks(ctx, len(items), func(start, end int) error {
+	return c.writeSummaryChunks(ctx, len(items), func(ctx context.Context, start, end int) error {
 		var then []func(context.Context, *sql.Tx) error
 		if end == len(items) {
 			then = after

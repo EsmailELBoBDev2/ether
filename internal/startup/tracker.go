@@ -43,8 +43,14 @@ const (
 	FailMigration           = "migration_failed"
 	FailCredentialKey       = "credential_key"
 	FailRestore             = "restore_failed" // originals could not be put back
-	FailConfig              = "config"
-	FailUnknown             = "unknown"
+	// A restore into the PostgreSQL database stopped part way; restoring
+	// the backup again finishes it.
+	FailRestoreUnfinished = "restore_unfinished"
+	// As FailRestoreUnfinished, and Ether was updated since: only a new,
+	// empty database can take the backup.
+	FailRestoreUnfinishedUpdated = "restore_unfinished_updated"
+	FailConfig                   = "config"
+	FailUnknown                  = "unknown"
 )
 
 // Database names the database a server is opening, without credentials.

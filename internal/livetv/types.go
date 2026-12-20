@@ -527,6 +527,13 @@ type Options struct {
 	Events *events.Bus
 	// Allowed applies additional owner title/genre policies to every surface.
 	Allowed func(*core.User, *core.Title) bool
+	// TitlesRestricted reports whether this viewer has rules of their own in
+	// Allowed (blocked genres, keywords or tags, a share filter, custom
+	// catalogue rules) that can hide a title the owner would see. A lineup
+	// hides a channel whose programme is not known yet from such a viewer.
+	// When nil, every viewer except the owner counts as restricted whenever
+	// Allowed is set.
+	TitlesRestricted func(*core.User) bool
 	// Warm resolves/primes a title without opening a viewer stream.
 	Warm func(context.Context, core.RatingKey, time.Duration) error
 	// Availability is the resolver's cached playability. Known-unavailable

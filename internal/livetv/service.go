@@ -1736,11 +1736,9 @@ func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs
 		}
 	}
 	// A lineup needs no schedule, only the programme airing now where a policy
-	// reads it. Never wait for a cold virtual schedule here: decide that
-	// channel from what is known (its own rating and PIN settings), which a
-	// rating limit treats as an unknown rating, while the schedule builds in
-	// the background.
-	current, err := s.currentProgrammes(ctx, guided, now)
+	// reads it. Never wait for a cold virtual schedule here; its build starts
+	// in the background and the channel is decided by unknownProgrammeHides.
+	current, ready, err := s.currentProgrammes(ctx, guided, now)
 	if err != nil {
 		return nil, err
 	}
@@ -1754,7 +1752,7 @@ func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs
 	}
 	out := []Channel{}
 	for i, c := range cs {
-		if !audience[i] {
+		if !audience[i] || s.unknownProgrammeHides(u, pol, c, ready) {
 			continue
 		}
 		var programme *Programme
@@ -1913,7 +1911,7 @@ func (s *Service) PermittedChannels(ctx context.Context, u *core.User, ids []str
 	if u == nil || len(ids) == 0 {
 		return out, nil
 	}
-	ctx, _, err := s.withPolicy(core.WithCatalogViewer(ctx, u), u)
+	ctx, pol, err := s.withPolicy(core.WithCatalogViewer(ctx, u), u)
 	if err != nil {
 		return nil, err
 	}
@@ -1930,7 +1928,7 @@ func (s *Service) PermittedChannels(ctx context.Context, u *core.User, ids []str
 	if len(channels) == 0 {
 		return out, nil
 	}
-	programmes, err := s.currentProgrammes(ctx, channels, s.o.Now())
+	programmes, ready, err := s.currentProgrammes(ctx, channels, s.o.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -1939,6 +1937,9 @@ func (s *Service) PermittedChannels(ctx context.Context, u *core.User, ids []str
 		return nil, err
 	}
 	for i, channel := range channels {
+		if s.unknownProgrammeHides(u, pol, channel, ready) {
+			continue
+		}
 		var current *Programme
 		if p, ok := programmes[i]; ok {
 			current = &p
@@ -2068,13 +2069,35 @@ func (s *Service) programmesAt(ctx context.Context, cs []Channel, at time.Time) 
 
 // currentProgrammes is programmesAt for lineup and permission checks: it
 // reads warm virtual snapshots and never waits for a cold one. A channel whose
-// schedule is still building has no current programme in the result.
-func (s *Service) currentProgrammes(ctx context.Context, cs []Channel, at time.Time) (map[int]Programme, error) {
+// schedule is still building has no current programme in the result and is
+// absent from ready (nil when cs holds no enabled virtual channel).
+func (s *Service) currentProgrammes(ctx context.Context, cs []Channel, at time.Time) (map[int]Programme, map[string]bool, error) {
 	ctx, ready, err := s.withWarmVirtual(ctx, cs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return s.readProgrammesAt(ctx, cs, at, ready)
+	current, err := s.readProgrammesAt(ctx, cs, at, ready)
+	return current, ready, err
+}
+
+// unknownProgrammeHides applies the unknown-rating rule to every restriction
+// that reads the programme airing now. While a virtual channel's schedule is
+// building that programme is unknown, so the channel stays hidden from a
+// viewer any such restriction could hide it from: a rating limit, a library
+// limit, their own title rules, or a PIN on some of the channel's titles.
+// Viewers with none of these see it at once.
+func (s *Service) unknownProgrammeHides(u *core.User, pol Policy, c Channel, ready map[string]bool) bool {
+	if ready == nil || c.Kind != "virtual" || !c.Enabled || ready[c.ID] {
+		return false
+	}
+	if u == nil || len(c.PINLockedTitles) > 0 || len(u.AllowedLibraries) > 0 || u.PlexRestricted ||
+		strings.TrimSpace(u.MaxContentRating) != "" || strings.TrimSpace(pol.MaxRating) != "" {
+		return true
+	}
+	if s.o.TitlesRestricted != nil {
+		return s.o.TitlesRestricted(u)
+	}
+	return s.o.Allowed != nil && !u.IsOwner
 }
 
 // readProgrammesAt reads existing snapshots and indexed guide rows. A non-nil

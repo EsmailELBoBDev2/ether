@@ -205,6 +205,10 @@ var tierUntouchedTables = []string{
 	// text, so delivering them never reads the catalogue row.
 	"favorite_episode_outbox",
 	"maintenance_task", // Maintenance task scheduling and status.
+	// The move record describes TEMP triggers. The journal's row keys locate
+	// writes and deletes for replay, including deletes of catalogue rows.
+	"ether_move_capture", "ether_move_journal",
+	"markers_cache_reset", // Singleton flag for the marker cache format backfill.
 	// Sealed playback reservations name a session and generation, never a title.
 	"clusterplayback_unpublished",
 	// Receipt claims are durable until expiry to enforce at-most-once

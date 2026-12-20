@@ -19,10 +19,13 @@ CREATE INDEX markers_breaks_observed_updated ON markers_breaks_observed(updated_
 	store.Register("markers_retention", 1, `CREATE INDEX markers_refresh_queue_played ON markers_refresh_queue(last_played);`)
 	// Marker plugins are asked on playback only. Older nodes still use the queue.
 	store.Register("markers_retention", 2, `SELECT 1;`)
-	// Repair databases that already ran the original version 2.
+	// Restore the table at open for older writers, even when the original
+	// version 2 dropped it. An existing queue keeps all its rows.
 	store.Register("markers_retention", 3, `
-CREATE TABLE IF NOT EXISTS markers_refresh_queue(rating_key INTEGER NOT NULL,runtime_ms INTEGER NOT NULL,last_played INTEGER NOT NULL,PRIMARY KEY(rating_key,runtime_ms));
-CREATE INDEX IF NOT EXISTS markers_refresh_queue_played ON markers_refresh_queue(last_played);`)
+CREATE TABLE IF NOT EXISTS markers_refresh_queue(rating_key INTEGER NOT NULL,runtime_ms INTEGER NOT NULL,last_played INTEGER NOT NULL,PRIMARY KEY(rating_key,runtime_ms));`)
+	// Build a missing index after listening, including on databases that
+	// already recorded version 3. Legacy queries can run while it builds.
+	store.Register("markers_retention", 4, `CREATE INDEX IF NOT EXISTS markers_refresh_queue_played ON markers_refresh_queue(last_played);`)
 }
 
 const (

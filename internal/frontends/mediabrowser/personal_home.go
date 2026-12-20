@@ -825,11 +825,59 @@ func (i *instance) loadedPersonalShelves(ctx context.Context, v *frontend.Viewer
 }
 
 // layoutPersonalShelves reads the shelves that define a client's Home layout:
-// the folder list and Emby's HomeSections. Clients keep that list, so it
-// waits for the shared build to finish rather than answering without the
-// owner's rows. The request context still bounds the wait.
+// the folder list and Emby's HomeSections. Clients keep that list, so a
+// viewer without one waits for the shared build to finish rather than
+// answering without the owner's rows. The request context still bounds the
+// wait. A viewer with a list from an earlier build is answered with it
+// while a newer build runs.
 func (i *instance) layoutPersonalShelves(ctx context.Context, v *frontend.Viewer, dev frontend.Device) []personalShelf {
+	if shelves, ok := i.previousPersonalShelves(ctx, v, dev); ok {
+		return shelves
+	}
 	return i.loadedPersonalShelvesWithin(ctx, v, dev, 0)
+}
+
+// previousPersonalShelves is the viewer's last shelf list, current or from
+// an earlier build in this process or on disk. When it is not current it
+// starts a build and reports the answer partial, so a cached page that used
+// it is built again once that build is published.
+func (i *instance) previousPersonalShelves(ctx context.Context, v *frontend.Viewer, dev frontend.Device) ([]personalShelf, bool) {
+	cfg := i.personalConfig()
+	if v == nil || i.host.Experience == nil || dev.ID == "" {
+		return nil, false
+	}
+	key := personalCacheKey(string(i.protocol), v, dev, cfg)
+	gen := i.personalHomeGeneration(ctx, v.ID)
+	savedKey := personalSavedKey(string(i.protocol), v.ID, cfg)
+	i.personal.mu.Lock()
+	slot, ok := i.personal.items[key]
+	if ok && slot.gen == gen && time.Since(slot.at) < personalIdentityTTL {
+		i.personal.mu.Unlock()
+		return cloneShelves(slot.shelves), true
+	}
+	saved := i.personal.saved[savedKey]
+	i.personal.mu.Unlock()
+	if !ok && len(saved) == 0 {
+		if saved = i.readPersonalIdentities(ctx, v.ID, cfg); len(saved) == 0 {
+			return nil, false
+		}
+	}
+	i.personal.mu.Lock()
+	if !i.personalLoadPendingLocked(key, gen) {
+		i.fillPersonalShelvesLocked(key, gen, cfg, v, dev)
+	}
+	if i.personal.inflight[key] != nil {
+		if i.personal.abandoned == nil {
+			i.personal.abandoned = map[string]bool{}
+		}
+		i.personal.abandoned[key] = true
+	}
+	i.personal.mu.Unlock()
+	frontend.ReportHomeWorkPending(ctx)
+	if ok {
+		return cloneShelves(slot.shelves), true
+	}
+	return cloneShelves(saved), true
 }
 
 // loadedPersonalShelvesWithin waits up to wait for an unfinished build, or

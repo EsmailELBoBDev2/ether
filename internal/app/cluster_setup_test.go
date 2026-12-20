@@ -62,7 +62,13 @@ func setupTestAppWith(t *testing.T, complete bool, opts Options) *App {
 
 func setupTestAppConfigured(t *testing.T, complete bool, opts Options, configure func(*config.Config)) *App {
 	t.Helper()
-	dir := t.TempDir()
+	return setupTestAppIn(t, t.TempDir(), complete, opts, configure)
+}
+
+// setupTestAppIn opens the data directory dir, which may already hold a
+// database, as setupTestAppConfigured opens a new one.
+func setupTestAppIn(t *testing.T, dir string, complete bool, opts Options, configure func(*config.Config)) *App {
+	t.Helper()
 	cfg, err := config.Open(dir)
 	if err != nil {
 		t.Fatal(err)

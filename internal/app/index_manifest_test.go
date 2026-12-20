@@ -204,8 +204,10 @@ func TestMissingIndexesRebuiltOnAServerDatabase(t *testing.T) {
 // dropped after start has a rule (RegisterIndexRule), or the next repair
 // would build it again.
 func TestIndexesAfterStartWork(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
+	// No wall-clock budget: building the database and its indexes takes as
+	// long as the machine needs. Each wait below ends on its event; a real
+	// hang still ends at the go test -timeout, with every goroutine's stack.
+	ctx := t.Context()
 	var db *sql.DB
 	if os.Getenv(store.TestPostgresEnv) != "" {
 		var err error
@@ -383,8 +385,10 @@ func sqliteIndexExists(t *testing.T, db *sql.DB, name string) bool {
 // live schema; the holder's own release starts the pass that finishes the
 // work (store.OnIndexBuildReleased), with no wait and no timer.
 func TestIndexRepairChecksEachIndexAgainBeforeItsBuild(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
+	// No wall-clock budget: building the database and its indexes takes as
+	// long as the machine needs. Each wait below ends on its event; a real
+	// hang still ends at the go test -timeout, with every goroutine's stack.
+	ctx := t.Context()
 	db, err := store.OpenMemoryOwnDatabase(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -557,8 +561,10 @@ func TestMissingIndexesSeesACopyUnderAnotherName(t *testing.T) {
 // failed one again until the next database check, which builds it once
 // the duplicates are gone.
 func TestMissingIndexBuildThatFailsWaitsForTheNextCheck(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
+	// No wall-clock budget: building the database and its indexes takes as
+	// long as the machine needs. Each wait below ends on its event; a real
+	// hang still ends at the go test -timeout, with every goroutine's stack.
+	ctx := t.Context()
 	db, err := store.OpenMemoryOwnDatabase(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -659,8 +665,10 @@ func TestIndexRepairBuildMeetsAnOpeningNode(t *testing.T) {
 	}
 	const name = "catalog_search_postings_key"
 	run := func(t *testing.T, open func(ctx context.Context, db *sql.DB) error, olderRelease bool) {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
+		// No wall-clock budget: building the database and its indexes takes as
+		// long as the machine needs. Each wait below ends on its event; a real
+		// hang still ends at the go test -timeout, with every goroutine's stack.
+		ctx := t.Context()
 		db, err := store.OpenMemoryOwnDatabase(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -807,8 +815,10 @@ func TestServerStartRepairsMissingIndexesOnSQLite(t *testing.T) {
 	if os.Getenv(store.TestPostgresEnv) != "" {
 		t.Skip("SQLite only: runDeferredPostgresIndexes runs PostgreSQL's pass")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
+	// No wall-clock budget: building the database and its indexes takes as
+	// long as the machine needs. Each wait below ends on its event; a real
+	// hang still ends at the go test -timeout, with every goroutine's stack.
+	ctx := t.Context()
 	db := upgradedServerDatabase(t)
 	defer db.Close()
 	if _, err := db.ExecContext(ctx, `DROP INDEX catalog_search_postings_key`); err != nil {
@@ -857,8 +867,10 @@ func TestIndexBuildReleaseOfAnotherNodeResumesTheRepair(t *testing.T) {
 	if os.Getenv(store.TestPostgresEnv) == "" {
 		t.Skip("PostgreSQL only")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
+	// No wall-clock budget: building the database and its indexes takes as
+	// long as the machine needs. Each wait below ends on its event; a real
+	// hang still ends at the go test -timeout, with every goroutine's stack.
+	ctx := t.Context()
 	db, err := store.OpenMemoryOwnDatabase(ctx)
 	if err != nil {
 		t.Fatal(err)

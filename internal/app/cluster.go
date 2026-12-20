@@ -202,7 +202,7 @@ func (a *App) nodeCaps() cluster.Caps {
 		caps.VideoTranscoding = "off"
 	}
 	if a.transcoder != nil {
-		caps.Transcode, caps.HWAccel = true, a.transcoder.HWAccel().Name
+		caps.Transcode, caps.HWAccel = true, a.transcoder.CurrentHWAccel().Name
 		caps.HardwareDevices = a.transcoder.HardwareDevices()
 		caps.HardwareEncoderWorking = a.transcoder.WorkingHardwareEncoder()
 	}

@@ -158,7 +158,12 @@ func (a *App) addFullServerTranscodeDiagnostics(d *cluster.Diagnostics) {
 		remote := rc.RemoteEncodingCount()
 		d.RemoteTranscodes = &remote
 	}
-	d.Codecs = append([]string(nil), tc.HWAccel().Encoders...)
+	hw := tc.HWAccel
+	// Node status never waits for a hardware detection in progress.
+	if current, ok := tc.(interface{ CurrentHWAccel() core.HWAccel }); ok {
+		hw = current.CurrentHWAccel
+	}
+	d.Codecs = append([]string(nil), hw().Encoders...)
 }
 
 func (a *App) addSourceDiagnostics(d *cluster.Diagnostics) {

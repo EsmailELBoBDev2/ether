@@ -256,7 +256,7 @@ func buildIndexTurnIf(ctx context.Context, db *sql.DB, index SQLiteIndex, wanted
 		// Writers that queue behind the build wait for it rather than
 		// failing at the usual ten seconds.
 		gate.extendHeld(time.Now().Add(maintenanceHold))
-		holdIndexBuild(ctx, index.Name)
+		pauseIndexBuild(ctx, index.Name)
 		if err := createIndexAnalyzedTx(ctx, tx, index); err != nil {
 			return false, err
 		}

@@ -388,7 +388,7 @@ func HoldIndexBuilds(hold func(ctx context.Context, index string)) (restore func
 	return func() { indexBuildHold.CompareAndSwap(&hold, nil) }
 }
 
-func holdIndexBuild(ctx context.Context, index string) {
+func pauseIndexBuild(ctx context.Context, index string) {
 	if hold := indexBuildHold.Load(); hold != nil {
 		(*hold)(ctx, index)
 	}

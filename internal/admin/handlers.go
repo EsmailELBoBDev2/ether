@@ -85,7 +85,7 @@ func SetupStatus(cfg config.Config) (steps []SetupStep, complete bool) {
 		{ID: "indexers", Title: "Indexers", Complete: enabledIndexers > 0, Required: true,
 			Detail: fmt.Sprintf("%d enabled", enabledIndexers)},
 		{ID: "cache", Title: "Cache folder and disk budget", Complete: cacheDone, Required: cacheRequired, Detail: cfg.Cache.Dir},
-		{ID: "catalog", Title: "Metadata sources", Complete: tmdb.ResolveKey(cfg.Catalog) != "" || ((!cfg.Catalog.TVDBDisabled || tvdb.EnvKey() != "") && tvdb.ResolveKey(cfg.Catalog.TVDBKey) != "")},
+		{ID: "catalog", Title: "Metadata sources", Complete: tmdb.ResolveKey(cfg.Catalog) != "" || tvdb.Enabled(cfg.Catalog)},
 		{ID: "optional", Title: "Optional integrations", Complete: true, Required: false,
 			Detail: "Trakt, OpenSubtitles, LLM, cam policy"},
 	}
@@ -723,7 +723,7 @@ func (h *Handler) handleTestTVDB(w http.ResponseWriter, r *http.Request) {
 	// An empty or placeholder key tests the effective key, which may come
 	// from ETHER_TVDB_API_KEY.
 	if isRedacted(key) || strings.TrimSpace(key) == "" {
-		key, operator = tvdb.ResolveCredential(h.deps.Config.Get().Catalog.TVDBKey)
+		key, operator = tvdb.CandidateCredential(h.deps.Config.Get().Catalog)
 	}
 	h.runTest(w, r, func(ctx context.Context) error {
 		if operator {

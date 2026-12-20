@@ -43,7 +43,7 @@ const (
 )
 
 // runners maps an os of the table to the runner label of the matrix.
-var runners = map[string]string{"linux": "ubuntu-latest", "windows": "windows-latest"}
+var runners = map[string]string{"linux": "ubuntu-latest", "windows": "windows-latest", "darwin": "macos-latest"}
 
 // pattern is one -run or -skip pattern, split into its slash-separated
 // elements as go test splits it.
@@ -323,13 +323,16 @@ func readMatrix(path string) (map[string]bool, error) {
 	return pairs, nil
 }
 
-// goEnv selects files as the shards' runners do; the race detector needs cgo.
+// goEnv selects files as the shards' runners do: the race detector needs
+// cgo, and the macOS runners are arm64 and test the headless tray build.
 func goEnv(osName string) []string {
-	env := append(os.Environ(), "GOOS="+osName, "GOARCH=amd64")
-	if osName == "linux" {
-		env = append(env, "CGO_ENABLED=1")
+	switch osName {
+	case "linux":
+		return append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=1")
+	case "darwin":
+		return append(os.Environ(), "GOOS=darwin", "GOARCH=arm64", "CGO_ENABLED=0")
 	}
-	return env
+	return append(os.Environ(), "GOOS="+osName, "GOARCH=amd64")
 }
 
 func buildTags(osName string) []string {
@@ -351,7 +354,7 @@ func importPaths(osName string, patterns []string) ([]string, error) {
 }
 
 // listTests returns the tests, fuzz targets and examples go test runs in
-// pkg on osName.
+// pkg on osName; none for a package without test files.
 func listTests(osName, pkg string) ([]string, error) {
 	args := append([]string{"list"}, buildTags(osName)...)
 	args = append(args, "-f", `{{.Dir}}{{range .TestGoFiles}} {{.}}{{end}}{{range .XTestGoFiles}} {{.}}{{end}}`, pkg)
@@ -388,9 +391,9 @@ func listTests(osName, pkg string) ([]string, error) {
 			}
 		}
 	}
-	if len(names) == 0 {
-		return nil, fmt.Errorf("%s has no tests on %s", pkg, osName)
-	}
+	// A package without tests (a helper package under a split tree such as
+	// ./internal/livetv/...) has nothing to place. A line that selects no
+	// test at all is still reported.
 	slices.Sort(names)
 	return slices.Compact(names), nil
 }

@@ -23,7 +23,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -56,6 +58,9 @@ type migration struct {
 	pgApply       func(context.Context, *sql.Tx) error
 	pgChunk       func(context.Context, *sql.Tx, string) (string, bool, error)
 	pgTrigram     *upgradeIndex
+	// pgIndexDrops are the indexes a PostgreSQL migration drops
+	// (RegisterPostgresIndexDrop).
+	pgIndexDrops []string
 }
 
 var (
@@ -220,6 +225,38 @@ func RegisterPostgresApply(component string, version int, apply func(context.Con
 	}
 	panic("store: RegisterPostgresApply " + component + "/" + strconv.Itoa(version) + " is not registered")
 }
+
+// RegisterPostgresIndexDrop registers a migration that drops indexes on
+// PostgreSQL and changes nothing on SQLite. A server that upgrades a
+// populated database drops them after it listens, with DROP INDEX
+// CONCURRENTLY in the index-build session (RunDeferredPostgresIndexes), so
+// no request waits on the drop; a fresh schema drops them while it is
+// created. Only an index nothing pins by name, such as a duplicate of
+// another, may be dropped this way.
+func RegisterPostgresIndexDrop(component string, version int, names ...string) {
+	if len(names) == 0 {
+		panic("store: RegisterPostgresIndexDrop requires an index")
+	}
+	drops := make([]string, len(names))
+	for i, name := range names {
+		if !postgresIndexIdent.MatchString(name) {
+			panic("store: RegisterPostgresIndexDrop: invalid index name " + name)
+		}
+		drops[i] = "DROP INDEX IF EXISTS " + name + ";"
+	}
+	Register(component, version, `SELECT 1;`)
+	RegisterDialect(component, version, Postgres, strings.Join(drops, "\n"))
+	regMu.Lock()
+	defer regMu.Unlock()
+	for i := range migrations {
+		if migrations[i].component == component && migrations[i].version == version {
+			migrations[i].pgIndexDrops = slices.Clone(names)
+			return
+		}
+	}
+}
+
+var postgresIndexIdent = regexp.MustCompile(`^[a-z_][a-z_0-9]*$`)
 
 // RegisterPostgresConcurrentTrigramIndex builds an optional pg_trgm index
 // after schema and data migrations, with a qualified operator class.
@@ -1046,8 +1083,10 @@ type RetryOptions struct {
 // cannot be reached (refused, timed out, shutting down), with backoff,
 // until it opens or ctx ends. It gives up at once on errors retrying cannot
 // fix: an invalid URL, failed authentication, a database that does not
-// exist, an unsupported server or a failing migration. SQLite is opened
-// once, as by OpenWith.
+// exist, an unsupported server or a failing migration. A deadlock (40P01)
+// is retried too: PostgreSQL rolled the open's transaction back, and the
+// work it deadlocked with (an index build of another node, say) ends. SQLite
+// is opened once, as by OpenWith.
 func OpenWithRetry(ctx context.Context, o Options, r RetryOptions) (*sql.DB, Dialect, error) {
 	if r.MinBackoff <= 0 {
 		r.MinBackoff = time.Second
@@ -1058,7 +1097,7 @@ func OpenWithRetry(ctx context.Context, o Options, r RetryOptions) (*sql.DB, Dia
 	wait := r.MinBackoff
 	for attempt := 1; ; attempt++ {
 		db, d, err := OpenWith(ctx, o)
-		retry := IsUnavailable(err) || errors.Is(err, ErrMigrationDeferred)
+		retry := IsUnavailable(err) || errors.Is(err, ErrMigrationDeferred) || postgresDeadlock(err)
 		if err == nil || d != Postgres || IsPermanent(err) || !retry {
 			return db, d, err
 		}

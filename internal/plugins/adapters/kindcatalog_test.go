@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -858,6 +859,50 @@ func TestSetupGatingOfflineBrowseRolesAndRemovePurge(t *testing.T) {
 	}
 	if _, err := h.resolver.KeyForRef(ctx, h.users[1], core.NewItemRef("field", "recordings", "nope")); !errors.Is(err, core.ErrNotFound) {
 		t.Fatalf("KeyForRef for an unknown ref: %v", err)
+	}
+
+	// A Stremio catalog page maps every card in one batch: one viewer check
+	// for the page, never one per card, and statements that do not grow
+	// with the number of cards.
+	var batches [][]core.RatingKey
+	paged := adapters.NewKindResolver(adapters.KindResolverDeps{
+		Manager: h.mgr, Libraries: h.libs, Items: h.items, Blobs: h.blobs, Catalog: h.catalog,
+		Authorize: func(context.Context, *core.Viewer, core.RatingKey) error {
+			t.Error("RefsForKeys authorized one card at a time")
+			return nil
+		},
+		AuthorizeViews: func(_ context.Context, _ *core.Viewer, views map[core.RatingKey]experience.PluginItemView) (map[core.RatingKey]bool, error) {
+			batches = append(batches, slices.Collect(maps.Keys(views)))
+			allowed := map[core.RatingKey]bool{}
+			for key := range views {
+				allowed[key] = key != track2Key
+			}
+			return allowed, nil
+		},
+	})
+	t.Cleanup(paged.Close)
+	pageStatements := func(keys ...core.RatingKey) (map[core.RatingKey]core.ItemRef, int64) {
+		measured, stats := store.WithQueryStats(ctx)
+		refs, err := paged.RefsForKeys(measured, h.users[1], keys)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return refs, stats.Queries()
+	}
+	unknown := core.PluginKey(999_999)
+	one, oneStatements := pageStatements(albumKey, unknown)
+	all, allStatements := pageStatements(albumKey, track1Key, track2Key, unknown)
+	if len(one) != 1 || len(all) != 2 || all[albumKey] != one[albumKey] || all[track1Key] != trackRef {
+		t.Fatalf("batched RefsForKeys: one %+v, all %+v", one, all)
+	}
+	if _, refused := all[track2Key]; refused {
+		t.Fatal("batched RefsForKeys returned a card the viewer check refused")
+	}
+	if len(batches) != 2 || len(batches[0]) != 1 || len(batches[1]) != 3 {
+		t.Fatalf("viewer checks per page: %v, want one per page", batches)
+	}
+	if allStatements > oneStatements {
+		t.Fatalf("RefsForKeys ran %d statements for four cards and %d for two", allStatements, oneStatements)
 	}
 
 	// RolesOff and SetEnabled(false) hide without deleting items.

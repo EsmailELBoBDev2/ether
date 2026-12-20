@@ -4,7 +4,8 @@
 #
 #   os  shard  timeout  packages  run  skip
 #
-# os is linux (go test -race) or windows (no race detector). packages is a
+# os is linux (go test -race), windows or darwin (no race detector; darwin
+# runs with CGO_ENABLED=0, the headless tray). packages is a
 # comma-separated list of package patterns. run and skip are go test's -run
 # and -skip patterns, or - for none; they hold no spaces. A shard may have
 # several lines; each runs as its own go test command. A timeout of custom
@@ -108,8 +109,12 @@ linux    catalog-large                      custom   ./internal/catalog         
 
 # internal/livetv, Linux: its broadcast tests run real ffmpeg; under -race
 # the package alone took 35 minutes in run 50543042071 while the migrated
-# test image was rebuilt per migration ceiling (one image per set now).
-linux    livetv                             35m      ./internal/livetv/...          -           -
+# test image was rebuilt per migration ceiling (one image per set now), and
+# still 1991 s of its 35m cap in run 50558006478: three runners, split by
+# name as the PostgreSQL livetv shards are.
+linux    livetv-a-d                         35m      ./internal/livetv/...          ^(Test[A-D]|Fuzz|Example)  -
+linux    livetv-e-l                         35m      ./internal/livetv/...          ^Test[E-L]  -
+linux    livetv-m-z                         35m      ./internal/livetv/...          ^Test[^A-L]  -
 
 # internal/pluginitems, Linux. The large SQLite fixtures used the
 # package's whole budget: M-Z hit the cap in runs 50495855140 and
@@ -150,3 +155,17 @@ windows  app-q-z                            25m      ./internal/app/...         
 windows  transcode-playback                 25m      ./internal/transcode/...,./internal/playback/...  -  -
 windows  app-migrations                     25m      ./internal/app                 ^TestPrismUpgradeCandidateMigrationFailures$  -
 windows  app-upgrade                        25m      ./internal/app                 ^Test(Upgrade|Online)  -
+
+# macOS, without the race detector. The whole module on one runner hit
+# go test's 25m cap in internal/app in runs 50543042071 and 50558006478:
+# internal/app splits as on Windows, with the older-release upgrades on a
+# runner of their own. The packages no line lists run in the workflow's
+# rest and rest-n-z shards (ci.yml).
+darwin   app-a-f                            25m      ./internal/app/...             ^Test[A-F]  -
+darwin   app-g-p                            25m      ./internal/app/...             ^Test[G-P]  ^TestPrismUpgradeCandidateMigrationFailures$|^TestOnline
+darwin   app-q-z                            25m      ./internal/app/...             -           ^Test[A-P]|^TestUpgrade
+darwin   app-migrations                     25m      ./internal/app                 ^TestPrismUpgradeCandidateMigrationFailures$  -
+darwin   app-upgrade                        25m      ./internal/app                 ^Test(Upgrade|Online)  ^TestOnlineUpgradeFromOlderReleasesMatchesOffline$
+darwin   app-upgrade-older                  25m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesMatchesOffline$  -
+darwin   transcode-playback                 25m      ./internal/transcode/...,./internal/playback/...,./internal/usenet/...  -  -
+darwin   catalog-livetv                     25m      ./internal/catalog/...,./internal/livetv/...  -  -

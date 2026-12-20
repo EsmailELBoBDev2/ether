@@ -194,6 +194,9 @@ func generate(ctx context.Context, db *sql.DB, s Scale, now time.Time, live, pos
 		}
 		g.recordSearchWrites, g.searchWrites = false, nil
 	}
+	if err := g.hiddenShows(); err != nil {
+		return fmt.Errorf("hidden shows: %w", err)
+	}
 	if err := g.fixtureViewers(s); err != nil {
 		return fmt.Errorf("viewers: %w", err)
 	}
@@ -994,6 +997,30 @@ func (g *generator) ratings() error {
 		return err
 	}
 	return nil
+}
+
+// hiddenShowEvery is the share of shows the owner labels "Hidden", the label
+// RestrictedViewer's television share filter excludes. It scales with the
+// library, as the plugin library's "Featured Clips" share does.
+const hiddenShowEvery = 125
+
+// hiddenShows labels every hiddenShowEvery-th show, and at least one, with
+// the owner tag the restricted share filter excludes. Owner tags keep their
+// triggers on, as when the owner tags titles in the console.
+func (g *generator) hiddenShows() error {
+	if len(g.shows) == 0 {
+		return nil
+	}
+	var values []string
+	var args []any
+	for i := hiddenShowEvery - 1; i < len(g.shows); i += hiddenShowEvery {
+		values, args = append(values, "(?,'hidden')"), append(args, int64(g.shows[i]))
+	}
+	if len(values) == 0 {
+		values, args = append(values, "(?,'hidden')"), append(args, int64(g.shows[len(g.shows)-1]))
+	}
+	_, err := g.db.ExecContext(g.ctx, `INSERT INTO catalog_owner_tags(key,tag) VALUES `+strings.Join(values, ","), args...)
+	return err
 }
 
 // RestrictedViewer is the fixture viewer with a rating cap and a plex.tv

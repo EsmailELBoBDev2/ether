@@ -304,3 +304,18 @@ func HomeWorkEpoch() uint64 { return homeWorkEpoch.Load() }
 // finished. Pages built while it was pending are rebuilt on their next
 // request. Call it after the result is visible to readers.
 func HomeWorkSettled() { homeWorkEpoch.Add(1) }
+
+type menuChoicesKey struct{}
+
+// WithMenuChoices marks a release-choice read for a positional (Plex)
+// version list: only the title's release set and the always-listed releases
+// are wanted, in the list's stable order, without ranking every release.
+func WithMenuChoices(ctx context.Context) context.Context {
+	return context.WithValue(ctx, menuChoicesKey{}, true)
+}
+
+// MenuChoices reports a release-choice read for a positional version list.
+func MenuChoices(ctx context.Context) bool {
+	v, _ := ctx.Value(menuChoicesKey{}).(bool)
+	return v
+}

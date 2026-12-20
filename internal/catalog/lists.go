@@ -221,9 +221,10 @@ func (c *Catalog) searchWithOpts(ctx context.Context, query string, types []core
 	}
 	coldCtx := ctx
 	if core.ColdSearch(ctx) && c.TMDBConfigured() {
-		// Share the allowance across provider search, an exact release
-		// check and any retry for a trailing year.
-		coldCtx = WithReadWaitBudget(core.WithoutLocalResponse(ctx), 75*time.Millisecond)
+		// A cold search with nothing local to show waits for the provider's
+		// answer: its search, an exact release check and any retry for a
+		// trailing year. Each provider request keeps its own allowance.
+		coldCtx = withAwaitedProvider(core.WithoutLocalResponse(ctx))
 	} else if core.ExplicitSearch(ctx) && !c.TMDBConfigured() {
 		// A query with a trailing year can take two passes. Both share
 		// the same provider allowance.
@@ -617,7 +618,9 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		language := c.config().Language
 		key := fmt.Sprintf("explicit-title:%t%t:%s:%q", wantMovie, wantTV, language, strings.ToLower(query))
 		go func() {
-			items, started := c.cachedExplicitTMDBSearch(ctx, key, 250*time.Millisecond, func(work context.Context) ([]core.Title, error) {
+			// Without a confident local answer the response waits for
+			// this lookup below, so it runs to TMDB's own answer.
+			items, started := c.awaitExplicitTMDBSearch(ctx, key, func(work context.Context) ([]core.Title, error) {
 				return c.fetchTitleSearch(work, query, wantMovie, wantTV, limit, 1)
 			})
 			ch <- discoveryResult{items, started}
@@ -969,15 +972,19 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			}
 		}
 	} else if explicitTMDB && tmdbReady {
-		wait := time.Duration(0)
-		if !tailAnswered && !slices.ContainsFunc(out, func(t core.Title) bool { return t.SearchScore >= searchConfident }) {
-			wait = explicitTMDBSearchWait
-		}
-		if wait > 0 || !core.SearchLocalOnly(ctx) {
+		// Without a confident local answer the response holds for TMDB's
+		// answer; with one, TMDB runs detached for the next search.
+		wait := !tailAnswered && !slices.ContainsFunc(out, func(t core.Title) bool { return t.SearchScore >= searchConfident })
+		if wait || !core.SearchLocalOnly(ctx) {
 			key := fmt.Sprintf("explicit-title:%s:%s:%q", kinds, language, strings.ToLower(query))
-			remote, tmdbLookupStarted = c.cachedExplicitTMDBSearch(ctx, key, wait, func(work context.Context) ([]core.Title, error) {
+			fetch := func(work context.Context) ([]core.Title, error) {
 				return c.fetchTitleSearch(work, query, wantMovie, wantTV, limit, 1)
-			})
+			}
+			if wait {
+				remote, tmdbLookupStarted = c.awaitExplicitTMDBSearch(ctx, key, fetch)
+			} else {
+				remote, tmdbLookupStarted = c.cachedExplicitTMDBSearch(ctx, key, 0, fetch)
+			}
 		}
 	}
 	if core.SearchLocalOnly(ctx) {
@@ -1055,7 +1062,19 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		// summaries in memory, never stored, so the mirror cannot.
 		providerHits, ok := c.remoteSearches.get(searchKey, c.now())
 		if !ok {
-			got, err := c.hydrateValue(providerCtx, searchKey, wait, fetch)
+			var got any
+			var err error
+			if wait > 0 && providerAwaited(providerCtx) {
+				// Nothing local answers this cold search: hold the response
+				// for the provider, bounded by its request allowance.
+				got, err = c.awaitHydrationValue(providerCtx, searchKey, func(work context.Context) (any, error) {
+					work, cancel := context.WithTimeout(work, explicitTMDBSearchWait)
+					defer cancel()
+					return fetch(work)
+				})
+			} else {
+				got, err = c.hydrateValue(providerCtx, searchKey, wait, fetch)
+			}
 			if err != nil {
 				if len(sources) > 0 && errors.Is(err, errHydrating) && c.refreshing(searchKey) {
 					core.SearchPendingFrom(ctx).Mark()

@@ -60,9 +60,14 @@ func (c *Catalog) loadTitleIndexState(ctx context.Context) {
 	}
 }
 
-// swapTitleIndexes builds the replacements and drops the old indexes. It
-// is idempotent: each step is IF [NOT] EXISTS, and a PostgreSQL build a
-// crash left INVALID is dropped and built again.
+// swapTitleIndexes builds the replacements, records the swap, and drops the
+// old indexes. It is idempotent: each step is IF [NOT] EXISTS, and a
+// PostgreSQL build a crash left INVALID is dropped and built again.
+//
+// The swap is recorded before the first old index is dropped. From then on
+// store.RepairMissingIndexes no longer expects the old ones (index_rules.go),
+// so it never rebuilds one this drops. A crash between the record and the
+// drops leaves old indexes behind; the next call finds and drops them.
 func (c *Catalog) swapTitleIndexes(ctx context.Context) error {
 	c.schemaWorkMu.Lock()
 	defer c.schemaWorkMu.Unlock()
@@ -71,24 +76,41 @@ func (c *Catalog) swapTitleIndexes(ctx context.Context) error {
 	if c.tierSchemaPending(ctx) {
 		return nil
 	}
-	if c.titleIndexesSwapped.Load() || !c.rankReady.Load() {
+	if c.titleIndexOldsGone.Load() || !c.rankReady.Load() {
 		return nil
 	}
 	pg := store.DialectOf(c.db) == store.Postgres
 	started := time.Now()
+	swapped := c.titleIndexesSwapped.Load()
+	if swapped {
+		// Recorded earlier: only old indexes a crash left may remain.
+		left, err := c.titleIndexOldsLeft(ctx)
+		if err != nil {
+			return err
+		}
+		if !left {
+			c.titleIndexOldsGone.Store(true)
+			return nil
+		}
+	}
 	if pg {
 		ready, err := store.TryPostgresIndexBuild(ctx, c.db, func(conn *sql.Conn) error {
-			for _, s := range titleIndexSwaps {
-				if s.replacement == "" {
-					continue
+			if !swapped {
+				for _, s := range titleIndexSwaps {
+					if s.replacement == "" {
+						continue
+					}
+					if err := store.BuildPostgresIndex(ctx, conn, s.replacement, `catalog_titles`+s.def); err != nil {
+						return err
+					}
 				}
-				if err := store.BuildPostgresIndex(ctx, conn, s.replacement, `catalog_titles`+s.def); err != nil {
+				if err := c.recordTitleIndexSwap(ctx); err != nil {
 					return err
 				}
 			}
 			for _, s := range titleIndexSwaps {
-				if _, err := conn.ExecContext(ctx, `DROP INDEX CONCURRENTLY IF EXISTS `+s.old); err != nil {
-					return fmt.Errorf("catalog: drop %s: %w", s.old, err)
+				if err := store.DropPostgresIndex(ctx, conn, s.old); err != nil {
+					return fmt.Errorf("catalog: %w", err)
 				}
 			}
 			return nil
@@ -100,32 +122,58 @@ func (c *Catalog) swapTitleIndexes(ctx context.Context) error {
 			return fmt.Errorf("catalog: title index swap deferred due to a database lock")
 		}
 	} else {
-		for _, s := range titleIndexSwaps {
-			if s.replacement == "" {
-				continue
+		if !swapped {
+			for _, s := range titleIndexSwaps {
+				if s.replacement == "" {
+					continue
+				}
+				// Publish the replacement and its statistics together so per-show
+				// queries do not pick a type-leading index without statistics.
+				if err := store.CreateIndexAnalyzed(ctx, c.db, s.replacement, `CREATE INDEX IF NOT EXISTS `+s.replacement+` ON catalog_titles`+s.def); err != nil {
+					return fmt.Errorf("catalog: build %s: %w", s.replacement, err)
+				}
 			}
-			// Publish the replacement and its statistics together so per-show
-			// queries do not pick a type-leading index without statistics.
-			if err := store.CreateIndexAnalyzed(ctx, c.db, s.replacement, `CREATE INDEX IF NOT EXISTS `+s.replacement+` ON catalog_titles`+s.def); err != nil {
-				return fmt.Errorf("catalog: build %s: %w", s.replacement, err)
+			if err := c.recordTitleIndexSwap(ctx); err != nil {
+				return err
 			}
 		}
-	}
-	// Queries name the replacements from here on.
-	c.titleIndexesSwapped.Store(true)
-	c.writeGen.Add(1)
-	if !pg {
 		for _, s := range titleIndexSwaps {
 			if _, err := c.db.ExecContext(ctx, `DROP INDEX IF EXISTS `+s.old); err != nil {
 				return fmt.Errorf("catalog: drop %s: %w", s.old, err)
 			}
 		}
 	}
+	c.titleIndexOldsGone.Store(true)
+	c.log.Info("catalog: popularity left the title indexes", "took", time.Since(started).Round(time.Millisecond), "replaced", strings.Join(swapNames(), ","))
+	return nil
+}
+
+// recordTitleIndexSwap records that the replacements are built; queries
+// name them from here on.
+func (c *Catalog) recordTitleIndexSwap(ctx context.Context) error {
 	if _, err := c.db.ExecContext(ctx, `INSERT INTO catalog_meta(k,v) VALUES('title_indexes_swapped',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, fmt.Sprint(c.now().Unix())); err != nil {
 		return err
 	}
-	c.log.Info("catalog: popularity left the title indexes", "took", time.Since(started).Round(time.Millisecond), "replaced", strings.Join(swapNames(), ","))
+	c.titleIndexesSwapped.Store(true)
+	c.writeGen.Add(1)
 	return nil
+}
+
+// titleIndexOldsLeft reports whether any index the swap drops is still in
+// the schema. It reads the system catalog only.
+func (c *Catalog) titleIndexOldsLeft(ctx context.Context) (bool, error) {
+	names := swapNames()
+	args := make([]any, len(names))
+	for i, name := range names {
+		args[i] = name
+	}
+	query := `SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='index' AND name IN (` + store.Placeholders(len(args)) + `))`
+	if store.DialectOf(c.db) == store.Postgres {
+		query = `SELECT EXISTS(SELECT 1 FROM pg_class WHERE relkind='i' AND relnamespace=to_regnamespace(current_schema()) AND relname IN (` + store.Placeholders(len(args)) + `))`
+	}
+	var left bool
+	err := c.db.QueryRowContext(ctx, query, args...).Scan(&left)
+	return left, err
 }
 
 func swapNames() []string {

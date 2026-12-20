@@ -224,7 +224,8 @@ function SetupReadyInner({ initialConfig = null, metadataAvailable }: SetupReady
     metadataAvailable ??
     Boolean(
       (!cfg?.catalog?.tmdbDisabled && cfg?.catalog?.tmdbKey?.trim()) ||
-      cfg?.catalog?.tvdbKey?.trim(),
+      cfg?.catalog?.tvdbKey?.trim() ||
+      (!cfg?.catalog?.tvdbDisabled && cfg?.catalog?.tvdbBuiltIn),
     );
 
   const pills: { label: string; to: string }[] = [];

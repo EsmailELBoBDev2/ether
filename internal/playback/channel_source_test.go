@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -52,20 +53,22 @@ func TestChannelColdAdmission(t *testing.T) {
 		}
 	})
 	t.Run("deadline cancels channel flight without player grace", func(t *testing.T) {
-		h := newHarness(t, []*fakeRelease{mkv("A", 100_000, 100*time.Second)}, []string{"A"})
-		r := &deadlineChannelResolver{Resolver: h.resolver, canceled: make(chan struct{})}
-		h.m.deps.Resolver = r
-		caps := defaultCaps("cold-source")
-		caps.BroadcastBitrateKbps = 6000
-		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-		defer cancel()
-		if _, err := h.m.PrepareChannel(ctx, owner, movieKey, caps, "broadcast-cold-source"); err == nil || !strings.Contains(err.Error(), "deadline") {
-			t.Fatalf("prepare err=%v", err)
-		}
-		select {
-		case <-r.canceled:
-		case <-time.After(time.Second):
-			t.Fatal("channel flight survived deadline under player grace")
-		}
+		synctest.Test(t, func(t *testing.T) {
+			h := newBubbleHarness(t, []*fakeRelease{mkv("A", 100_000, 100*time.Second)}, []string{"A"})
+			r := &deadlineChannelResolver{Resolver: h.resolver, canceled: make(chan struct{})}
+			h.m.deps.Resolver = r
+			caps := defaultCaps("cold-source")
+			caps.BroadcastBitrateKbps = 6000
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+			if _, err := h.m.PrepareChannel(ctx, owner, movieKey, caps, "broadcast-cold-source"); err == nil || !strings.Contains(err.Error(), "deadline") {
+				t.Fatalf("prepare err=%v", err)
+			}
+			select {
+			case <-r.canceled:
+			case <-time.After(time.Second):
+				t.Fatal("channel flight survived deadline under player grace")
+			}
+		})
 	})
 }

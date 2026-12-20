@@ -104,9 +104,12 @@ func TestLogicalRestoreMatchesRowByRowWrites(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !sqlite {
+				// The restore commits in steps, and each step that writes the
+				// catalogue queues its own marker; at least one must publish
+				// the restored rows, whose triggers the bulk load suspended.
 				var pending int
-				if err := dst.QueryRowContext(ctx, "SELECT COUNT(*) FROM catalog_commit_pending").Scan(&pending); err != nil || pending != beforePending+1 {
-					t.Fatalf("restore changed queued catalogue commits from %d to %d, want one addition: %v", beforePending, pending, err)
+				if err := dst.QueryRowContext(ctx, "SELECT COUNT(*) FROM catalog_commit_pending").Scan(&pending); err != nil || pending <= beforePending {
+					t.Fatalf("restore changed queued catalogue commits from %d to %d, want an addition: %v", beforePending, pending, err)
 				}
 			}
 			got := tableContents(t, dst)

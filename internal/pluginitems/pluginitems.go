@@ -63,7 +63,19 @@ INSERT INTO plugin_catalogue_revision (id, revision) VALUES (1, 0) ON CONFLICT(i
 	// Repair them as part of the restore write, before the service opens.
 	store.RegisterRestore("pluginitems_search", func(ctx context.Context, tx *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
-			if err := repairPluginProjectionsTx(ctx, tx, store.RestoreDialect(ctx) == store.Postgres); err != nil {
+			repair := func() error {
+				return repairPluginProjectionsTx(ctx, tx, store.RestoreDialect(ctx) == store.Postgres)
+			}
+			if store.RestoreDialect(ctx) == store.Postgres {
+				// A dump never carries search_tsv, so every item is rewritten.
+				// The repair reads items by reference and external id only.
+				repair = func() error {
+					return store.WithRestoreIndexesDeferred(ctx, tx, []string{"plugin_items"}, func() error {
+						return repairPluginProjectionsTx(ctx, tx, true)
+					})
+				}
+			}
+			if err := repair(); err != nil {
 				return err
 			}
 			pluginItemsRestoreGen.Add(1)
@@ -543,6 +555,10 @@ type Options struct {
 	// DisableWriteChunkBudget lets fixtures use the caller's context for
 	// SQLite writes when they are exercising behavior outside the write budget.
 	DisableWriteChunkBudget bool
+	// Started, when set, holds the backfills that read every playlist
+	// (the playlist order, and its PostgreSQL index) until it closes: a
+	// server closes it once it listens.
+	Started <-chan struct{}
 }
 
 // SyncEvent describes a plugin library sync lifecycle transition.
@@ -695,12 +711,35 @@ func New(ctx context.Context, db *sql.DB, o Options) (*Service, error) {
 	}
 	s.stats = newStatsRefresher(ctx, db, s.log, s.now, s.leader)
 	go s.runPinWorker()
+	started := func() bool {
+		if o.Started == nil {
+			return true
+		}
+		select {
+		case <-o.Started:
+			return true
+		case <-s.bgCtx.Done():
+			return false
+		}
+	}
 	if store.DialectOf(db) == store.Postgres {
 		s.playlistIndexDone = make(chan struct{})
-		go s.runPlaylistIndexWorker()
+		go func() {
+			if !started() {
+				close(s.playlistIndexDone)
+				return
+			}
+			s.runPlaylistIndexWorker()
+		}()
 	}
 	s.playlistOrderDone = make(chan struct{})
-	go s.backfillPlaylistOrder()
+	go func() {
+		if !started() {
+			close(s.playlistOrderDone)
+			return
+		}
+		s.backfillPlaylistOrder()
+	}()
 	return s, nil
 }
 

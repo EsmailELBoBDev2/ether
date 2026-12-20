@@ -50,6 +50,9 @@ INSERT INTO catalog_short_bootstrap SELECT 1, -9223372036854775808 WHERE EXISTS 
 	store.RegisterDialect("catalog_short_literal", 1, store.Postgres, literalPrefixGramsFunction("CREATE")+`
 CREATE INDEX catalog_title_short_search ON catalog_titles USING gin(ether_literal_prefix_grams(title), ether_literal_prefix_grams(original_title));
 CREATE INDEX catalog_alt_short_search ON catalog_alt_titles USING gin(ether_literal_prefix_grams(title));`)
+	store.Register("catalog_short_literal", 5, "SELECT 1;")
+	store.RegisterDialect("catalog_short_literal", 5, store.Postgres,
+		literalPrefixGramsByChar("CREATE OR REPLACE", "ether_literal_prefix_grams_chars")+literalPrefixGramsASCII)
 	store.Register("catalog_short_literal", 4, "")
 	store.RegisterSQLiteChunks("catalog_short_literal", 4, func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
 		if cursor != "" {
@@ -90,7 +93,14 @@ END;`); err != nil {
 // in the schema it is created in. Qualified names keep the function inlinable,
 // which SET search_path would not.
 func literalPrefixGramsFunction(create string) string {
-	return `DO $qualify$ BEGIN EXECUTE format($fn$` + create + ` FUNCTION ether_literal_prefix_grams(text) RETURNS tsvector
+	return literalPrefixGramsByChar(create, "ether_literal_prefix_grams")
+}
+
+// literalPrefixGramsByChar is the original definition, one character at a
+// time. Version 5 keeps it, under its own name, for text with multibyte
+// characters only.
+func literalPrefixGramsByChar(create, name string) string {
+	return `DO $qualify$ BEGIN EXECUTE format($fn$` + create + ` FUNCTION ` + name + `(text) RETURNS tsvector
 LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
  SELECT to_tsvector('simple', COALESCE(string_agg(
   'a' || %1$I.ether_search_key(substr(folded, i, 1)) || ' b' || %1$I.ether_search_key(substr(folded, i, 2)), ' '), ''))
@@ -98,6 +108,29 @@ LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
  CROSS JOIN LATERAL generate_series(1, char_length(folded)) AS n(i)
 $$$fn$, current_schema()); END $qualify$;`
 }
+
+// literalPrefixGramsASCII computes the same lexemes for ASCII text without a
+// per-character subquery. That subquery (a set of rows per character,
+// aggregated again) evaluated for every title made the two short-search
+// indexes most of a large restore's index build; three string functions over
+// the whole title cost far less. Neither version is inlined into the index
+// expression (a STRICT SQL function whose body is not strict, as this CASE
+// is not, never is): the saving is the per-character work, and
+// ether_search_lower runs three times per call, which a body without FROM
+// cannot share. In the hex of an ASCII
+// string every character is two digits, so "a" tokens are each pair, and
+// "b" tokens are the four-digit windows from the first and second
+// character on, the last character standing alone. Lexeme order and
+// positions differ, which a GIN index and the single-lexeme query ignore.
+// Text with any multibyte character keeps the character-by-character path.
+const literalPrefixGramsASCII = `DO $qualify$ BEGIN EXECUTE format($fn$CREATE OR REPLACE FUNCTION ether_literal_prefix_grams(text) RETURNS tsvector
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
+ SELECT CASE WHEN octet_length($1)=char_length($1) THEN to_tsvector('simple',
+  regexp_replace(encode(convert_to(%1$I.ether_search_lower($1),'UTF8'),'hex'),'(..)',E'a\\1 ','g') ||
+  regexp_replace(encode(convert_to(%1$I.ether_search_lower($1),'UTF8'),'hex'),'(..)(..)?',E'b\\1\\2 ','g') ||
+  regexp_replace(substr(encode(convert_to(%1$I.ether_search_lower($1),'UTF8'),'hex'),3),'(..)(..)?',E'b\\1\\2 ','g'))
+ ELSE %1$I.ether_literal_prefix_grams_chars($1) END
+$$$fn$, current_schema()); END $qualify$;`
 
 // SQLite schema objects only use built-ins so stock sqlite3 can write both tables.
 const sqliteShortLiteralTriggers = `

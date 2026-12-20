@@ -16,8 +16,9 @@ import (
 // It finishes what an upgrade left for after listening: the copy of the
 // database from before the upgrade (backfills wait for it), then it hands the
 // client sort indexes to the online work queue once the catalogue can take
-// them, reports the end of the online upgrade, and runs the integrity check
-// once the server is quiet. Every backfill and index build is online work
+// them, reports the end of the online upgrade, rebuilds the indexes the
+// database lacks once nothing of the upgrade is left (on every start), and
+// runs the integrity check once the server is quiet. Every backfill and index build is online work
 // (serveOnlineWork): none of it waits for a quiet server, and no client
 // interrupts it.
 func (a *App) runUpgradeWork(ctx context.Context) {
@@ -28,13 +29,17 @@ func (a *App) runUpgradeWork(ctx context.Context) {
 	if store.UpgradeSnapshotPending(ctx, a.db) {
 		// Reading the file competes with nothing a client waits for, and
 		// the rest of the upgrade cannot start before it is done.
-		if err := store.FinishUpgradeSnapshot(ctx, a.db); err != nil {
+		// A copy that cannot be written is given up and logged, and the
+		// upgrade goes on without it: so does the rest of this work, the
+		// start's missing-index pass included. Only a server that is
+		// stopping leaves it for the next start.
+		if err := store.FinishUpgradeSnapshot(ctx, a.db); err != nil && ctx.Err() != nil {
 			return
 		}
 	}
 	upgrading := store.OnlineUpgrade(ctx, a.db).Pending()
 	scan := store.MigrationScanPending(path)
-	sortQueued := false
+	sortQueued, repaired := false, false
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	idle := 0
@@ -52,6 +57,13 @@ func (a *App) runUpgradeWork(ctx context.Context) {
 		if sortPending && !sortQueued && a.catalog.TierMigrationDone(ctx) {
 			a.catalog.QueueClientSortIndexes()
 			sortQueued = true
+		}
+		if !repaired && !upgrading && !sortPending {
+			// The schema is the one this release describes: the indexes
+			// the database should have and lacks are rebuilt, on every
+			// start, as on PostgreSQL (runDeferredPostgresIndexes).
+			repaired = true
+			a.repairMissingIndexes()
 		}
 		if !upgrading && !sortPending && !scan {
 			return

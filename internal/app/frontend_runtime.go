@@ -554,11 +554,11 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 	r.control.listeners.discovery = newSharedDiscovery(r.ctx)
 	r.control.listeners.discoveryEndpoint = r.discoveryEndpoint
 	r.control.clientCount = a.frontendClients.count
-	r.control.streamCounts = func(context.Context) (map[frontend.Protocol]int, bool) {
+	r.control.streamCounts = func(ctx context.Context) (map[frontend.Protocol]int, bool) {
 		if a.playback == nil {
 			return nil, false
 		}
-		return countFrontendStreams((ownerPlayback{Playback: a.playback, app: a}).Sessions()), true
+		return countFrontendStreams((ownerPlayback{Playback: a.playback, app: a}).Sessions(ctx)), true
 	}
 	r.control.sharedStatus = r.sharedStatus
 	r.plex = plex.NewFrontend()
@@ -766,7 +766,7 @@ func (r *frontendRuntime) plexStatus(ctx context.Context) frontend.Status {
 	if snapshot, ok := ctx.Value(frontendStreamCountsKey{}).(frontendStreamCounts); ok {
 		st.LiveStreams, st.LiveStreamsKnown = snapshot.counts["plex"], snapshot.known
 	} else if r.app.playback != nil {
-		st.LiveStreams = countFrontendStreams((ownerPlayback{Playback: r.app.playback, app: r.app}).Sessions())["plex"]
+		st.LiveStreams = countFrontendStreams((ownerPlayback{Playback: r.app.playback, app: r.app}).Sessions(ctx))["plex"]
 	}
 	return st
 }

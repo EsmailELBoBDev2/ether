@@ -75,6 +75,7 @@
   "catalog.showUpcomingMovies",
   "catalog.tmdbDisabled",
   "catalog.tmdbKey",
+  "catalog.tvdbBuiltIn",
   "catalog.tvdbDisabled",
   "catalog.tvdbKey",
   "catalog.visibilityDefault",

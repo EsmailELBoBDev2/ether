@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math/rand/v2"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/store"
@@ -27,37 +28,54 @@ func (c *Catalog) runWriteChunkWithOptions(ctx context.Context, opts *sql.TxOpti
 	})
 }
 
+// catalogWriteAttempts is how many times a catalogue write runs when
+// PostgreSQL rolls it back for a deadlock or a serialization failure (or the
+// alias lock scope moved under it), the first run included.
+const catalogWriteAttempts = 8
+
+// catalogRetryBackoff is the wait before the second run. It doubles before
+// each further run, up to catalogRetryBackoffMax.
+const (
+	catalogRetryBackoff    = 50 * time.Millisecond
+	catalogRetryBackoffMax = 2 * time.Second
+)
+
 // A deadlock or serialization failure aborts the transaction. Retry only
 // those definite rollbacks since the outcome of a connection failure during
 // commit may be unknown.
+//
+// Every run has the caller's context and nothing else: a retry is bounded by
+// its number of runs, never by a clock. A clock (this used to be ten seconds
+// for every retry of a chunk together) turned a write that had become slow,
+// such as a title upsert whose trigger lost its index, into "context deadline
+// exceeded" and hid why it was slow.
 func (c *Catalog) retryCatalogWrite(ctx context.Context, write func(context.Context) error) error {
 	if store.DialectOf(c.db) != store.Postgres {
 		return write(ctx)
 	}
-	err := write(ctx)
-	if !catalogTransactionAborted(err) {
-		return err
-	}
-	// Bound retry time for callers without their own deadline. The first
-	// attempt retains the caller's budget, including long bulk imports.
-	retry, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	retryErr := store.RetryWrite(retry, 10*time.Second, func(attempt context.Context) error {
-		for {
-			err = write(attempt)
-			if !errors.Is(err, errAliasLockScopeChanged) || attempt.Err() != nil {
-				break
-			}
-		}
-		if catalogTransactionAborted(err) {
+	delay := catalogRetryBackoff
+	var err error
+	for run := 1; ; run++ {
+		err = write(ctx)
+		if !catalogTransactionAborted(err) || run == catalogWriteAttempts || ctx.Err() != nil {
 			return err
 		}
-		return nil
-	})
-	if retryErr != nil && ctx.Err() != nil {
-		return ctx.Err()
+		if errors.Is(err, errAliasLockScopeChanged) {
+			// The transaction saw new alias candidates. Running it again at
+			// once takes their locks too; nothing is contended.
+			continue
+		}
+		// Jitter keeps two writers that aborted each other from meeting
+		// again on the same schedule.
+		timer := time.NewTimer(delay/2 + rand.N(delay/2+1))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return err
+		case <-timer.C:
+		}
+		delay = min(2*delay, catalogRetryBackoffMax)
 	}
-	return err
 }
 
 func catalogTransactionAborted(err error) bool {

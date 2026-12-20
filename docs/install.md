@@ -17,7 +17,7 @@ The automatic-update manifest is signed separately with Ether's release key.
 
 If you already have an Ether executable, run it and open
 <http://localhost:32400/ether/>. The setup wizard walks you through app selection,
-owner-account setup,
+owner-account setup, the database choice,
 provider and indexer configuration, and cache settings. A standalone executable
 needs access to FFmpeg and FFprobe for media processing.
 
@@ -31,7 +31,8 @@ The ready-made Torrentio source looks titles up on torrentio.strem.fun. To keep 
 
 After any install, open the web UI and finish the setup wizard. Choose your
 apps, sign in with Plex if selected or create a local Ether owner
-account (password at least 12 characters), add your sources and indexers, and pick a cache folder. Jellyfin,
+account (password at least 12 characters), choose where Ether keeps its data,
+add your sources and indexers, and pick a cache folder. Jellyfin,
 Emby, and Silo do not require a Plex account or a separate Plex Media Server.
 Review the
 [client support notes](user-guide.md#jellyfin-and-emby-apps) for integration limits.
@@ -862,8 +863,24 @@ the Cluster page.
 
 ### Using PostgreSQL on one machine
 
-In **Maintenance › Database**, check the current database and choose **Move to
-PostgreSQL** to move a SQLite installation. Provide an empty database on
+**Choosing it during setup.** The setup wizard's **Database** step comes
+right after the owner account. **Built-in (recommended)** keeps the SQLite
+database in the data folder and needs nothing else. Choose **PostgreSQL** if
+you expect a very large library or plan a cluster later. Enter the same
+connection details as for a cluster (host, port, database, user, password and
+encryption) and choose **Test connection**. The test checks the version
+(PostgreSQL 14 or later), that the schema is empty, and that the user can
+create tables and use `pg_trgm`. **Move to PostgreSQL** then runs the same
+move as below, minus the backup: setup has not written anything a backup would
+protect yet, and the SQLite file stays in the data folder. Ether copies the
+owner account and the choices made so far, restarts on PostgreSQL within
+seconds, and the wizard continues where it was. If the switch fails, Ether
+stays on SQLite and the step says what to fix. A server started with
+`ETHER_DATABASE_URL` shows that database as set by the environment and has
+nothing to choose. After setup, use **Maintenance › Database** instead.
+
+**Moving later.** In **Maintenance › Database**, check the current database
+and choose **Move to PostgreSQL** to move a SQLite installation. Provide an empty database on
 PostgreSQL 14 or later and test the connection. Once playback is idle, Ether
 makes a backup, stops background work, copies and checks the data, and
 restarts on PostgreSQL. It keeps the original SQLite file and the backup. If

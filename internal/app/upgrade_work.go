@@ -38,6 +38,9 @@ func (a *App) runUpgradeWork(ctx context.Context) {
 		}
 	}
 	upgrading := store.OnlineUpgrade(ctx, a.db).Pending()
+	if !upgrading && a.availability != nil {
+		a.availability.WakeSeasonRevisits()
+	}
 	scan := store.MigrationScanPending(path)
 	sortQueued, repaired := false, false
 	ticker := time.NewTicker(time.Second)
@@ -52,6 +55,9 @@ func (a *App) runUpgradeWork(ctx context.Context) {
 			// New tables and indexes are planned with real statistics from
 			// the next maintenance pass rather than from defaults.
 			a.catalog.WakePlannerStats()
+			if a.availability != nil {
+				a.availability.WakeSeasonRevisits()
+			}
 		}
 		sortPending := a.catalog.ClientSortPending()
 		if sortPending && !sortQueued && a.catalog.TierMigrationDone(ctx) {

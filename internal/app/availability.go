@@ -83,11 +83,12 @@ func (a *App) buildAvailability(upgradeState func() availability.FeedUpgradeStat
 			}))
 		}
 		if reportSeasonRevisit != nil {
-			a.closers = append(a.closers, a.cluster.Subscribe(seasonRevisitTopic, func([]byte) {
+			wake := func([]byte) {
 				if a.cluster.IsLeader() {
 					s.WakeSeasonRevisits()
 				}
-			}))
+			}
+			a.closers = append(a.closers, a.cluster.Subscribe(seasonRevisitTopic, wake), a.cluster.Subscribe(config.ResyncTopic, wake))
 		}
 	}
 	return err

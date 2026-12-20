@@ -538,7 +538,9 @@ func (s *Service) noteDiscoveryDemand() {
 }
 
 func (s *Service) Run(ctx context.Context) {
-	s.startSeasonRevisits(ctx)
+	if done := s.startSeasonRevisits(ctx); done != nil {
+		defer func() { <-done }()
+	}
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {

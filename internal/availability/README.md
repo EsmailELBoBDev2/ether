@@ -59,13 +59,15 @@ look (`next_at`): the air time of its next episode still hidden for want of a
 playable release, or, while an aired one is still hidden, when the season's
 6-hour cooldown or the server-wide cap of 20 season searches an hour next
 allows a search, until 4 days after that episode aired. The leader arms one
-timer at the earliest `next_at` and wakes only then or when a reveal moves it;
-with nothing followed it arms none. A look sends nothing when the feeds have
+timer at the earliest `next_at`. A new schedule, a settings change or an
+online upgrade can wake it to read that timestamp again. With nothing
+scheduled it arms no timer. A look sends nothing when the feeds have
 already opened the episode. Otherwise it sends one live season search
 (`core.WithAdmittedBackgroundSearch`), admitted request by request through each
 indexer's daily background allowance after its reserved head polls, and only
 the primary query. This covers an episode a busy indexer posted inside a feed
-gap the day's page allowance could not reach.
+gap the day's page allowance could not reach. A newly discovered release can
+open the gate after passing the existing metered availability checks.
 
 Once a title's gate (`availability_gate`, keyed by `(policy, rating_key)`) opens
 under a policy fingerprint, it **never closes**: `Invalidate` retracts that

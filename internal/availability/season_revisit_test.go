@@ -37,6 +37,7 @@ type followFixture struct {
 	feed      core.ReleaseFeed
 	svc       *Service
 	searchFn  func(context.Context, core.SearchRequest) ([]core.Release, error)
+	verifyFn  func(context.Context, core.Title, core.Release) error
 	mu        sync.Mutex
 	posted    bool
 	live      int // searches that could send indexer requests
@@ -99,14 +100,18 @@ func newFollowFixture(t *testing.T, feedID string) *followFixture {
 
 func (x *followFixture) start() {
 	x.t.Helper()
-	svc, err := New(Deps{
-		DB: x.db, Config: func() config.Config { return x.cfg }, Feeds: &fakeFeeds{sources: []core.ReleaseFeed{x.feed}}, Catalog: x.cat,
-		Validator: selectiveValidator{r: x.res, verify: func(ep core.Title, r core.Release) error {
+	verify := x.verifyFn
+	if verify == nil {
+		verify = func(_ context.Context, ep core.Title, r core.Release) error {
 			if ep.Key == x.e2.Key && r.ID == "stt-e02" {
 				return nil
 			}
 			return core.ErrArticleMissing
-		}},
+		}
+	}
+	svc, err := New(Deps{
+		DB: x.db, Config: func() config.Config { return x.cfg }, Feeds: &fakeFeeds{sources: []core.ReleaseFeed{x.feed}}, Catalog: x.cat,
+		Validator: followValidator{Service: x.res, verify: verify},
 		// The same adapter the server wraps its indexer search in.
 		Search: IndexerSearch(func(ctx context.Context, req core.SearchRequest) ([]core.Release, error) { return x.searchFn(ctx, req) }),
 		Now:    func() time.Time { return x.now },
@@ -116,6 +121,15 @@ func (x *followFixture) start() {
 	}
 	x.svc = svc
 	x.t.Cleanup(svc.Close)
+}
+
+type followValidator struct {
+	*resolver.Service
+	verify func(context.Context, core.Title, core.Release) error
+}
+
+func (v followValidator) VerifyFeedCandidate(ctx context.Context, title *core.Title, release core.Release) error {
+	return v.verify(ctx, *title, release)
 }
 
 func (x *followFixture) counts() (live, cached int) {
@@ -298,6 +312,35 @@ func TestFollowedSeasonRespectsHourlyCap(t *testing.T) {
 	}
 }
 
+func TestSeasonRevealSlotIsSharedAcrossServices(t *testing.T) {
+	x := newFollowFixture(t, "feed")
+	x.start()
+	other := &Service{db: x.db}
+	var wg sync.WaitGroup
+	claims := make(chan bool, seasonRevealHourlyMax+4)
+	for i := range cap(claims) {
+		svc := x.svc
+		if i%2 == 1 {
+			svc = other
+		}
+		wg.Go(func() {
+			ok, _ := svc.claimStoredSeasonRevealSlot(x.ctx, core.SeasonKey(int64(900+i), 1), x.now)
+			claims <- ok
+		})
+	}
+	wg.Wait()
+	close(claims)
+	count := 0
+	for ok := range claims {
+		if ok {
+			count++
+		}
+	}
+	if count != seasonRevealHourlyMax {
+		t.Fatalf("two services claimed %d slots, want %d", count, seasonRevealHourlyMax)
+	}
+}
+
 // A season stops being followed 30 days after a viewer last opened it.
 func TestFollowLapses(t *testing.T) {
 	x := newFollowFixture(t, "feed")
@@ -310,8 +353,8 @@ func TestFollowLapses(t *testing.T) {
 	if next := x.pass(); !next.IsZero() {
 		t.Fatalf("a lapsed follow still scheduled a look at %v", next)
 	}
-	if live, _ := x.counts(); live != 1 {
-		t.Fatalf("live searches = %d, want the one look that found the follow lapsed", live)
+	if live, _ := x.counts(); live != 0 {
+		t.Fatalf("live searches after the follow lapsed = %d, want 0", live)
 	}
 }
 
@@ -322,20 +365,34 @@ func TestFollowLapses(t *testing.T) {
 func TestFollowedSeasonLiveSearchSpendsIndexerAllowance(t *testing.T) {
 	var mu sync.Mutex
 	hits := map[string]int{}
+	posted := false
 	caps, err := os.ReadFile("../newznab/testdata/caps.xml")
 	if err != nil {
 		t.Fatal(err)
 	}
+	tv, err := os.ReadFile("../newznab/testdata/tv.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		mu.Lock()
-		hits[q.Get("t")]++
-		mu.Unlock()
-		if q.Get("t") == "caps" {
-			fmt.Fprint(w, string(caps))
-			return
+		kind := r.URL.Query().Get("t")
+		if r.URL.Path == "/nzb" {
+			kind = "grab"
 		}
-		fmt.Fprint(w, `<?xml version="1.0"?><rss version="2.0"><channel></channel></rss>`)
+		mu.Lock()
+		hits[kind]++
+		hasRelease := posted
+		mu.Unlock()
+		switch {
+		case kind == "caps":
+			fmt.Fprint(w, string(caps))
+		case kind == "grab":
+			fmt.Fprint(w, `<?xml version="1.0"?><nzb><file/></nzb>`)
+		case hasRelease:
+			fmt.Fprint(w, strings.NewReplacer("Boundary.Bay.S01E01", "Small.Town.Test.S01E02", "{{BASE}}", "http://"+r.Host).Replace(string(tv)))
+		default:
+			fmt.Fprint(w, `<?xml version="1.0"?><rss version="2.0"><channel></channel></rss>`)
+		}
 	}))
 	defer server.Close()
 	searchHits := func() int {
@@ -343,16 +400,19 @@ func TestFollowedSeasonLiveSearchSpendsIndexerAllowance(t *testing.T) {
 		defer mu.Unlock()
 		n := 0
 		for k, v := range hits {
-			if k != "caps" {
+			if k != "caps" && k != "grab" {
 				n += v
 			}
 		}
 		return n
 	}
-	client := newznab.New(config.Indexer{ID: "idx1", Name: "NZB", URL: server.URL, APIKey: "secret", Enabled: true, DailyLimit: 1000}, nil, newznab.Options{})
-
 	x := newFollowFixture(t, "idx1")
+	client := newznab.New(config.Indexer{ID: "idx1", Name: "NZB", URL: server.URL, APIKey: "secret", Enabled: true, DailyLimit: 1000}, nil, newznab.Options{Now: func() time.Time { return x.now }})
 	x.searchFn = client.Search
+	x.verifyFn = func(ctx context.Context, _ core.Title, r core.Release) error {
+		_, err := client.FetchNZB(ctx, r)
+		return err
+	}
 	x.start()
 	used := func() int64 {
 		var n int64
@@ -374,19 +434,39 @@ func TestFollowedSeasonLiveSearchSpendsIndexerAllowance(t *testing.T) {
 		t.Fatalf("indexer allowance charged %d, want the search (and at most its caps read)", u)
 	}
 
-	// Fill the allowance: the next look is refused before any request.
+	// Spend everything except the head polls: a look may not use that room.
 	before := searchHits()
+	x.now = x.now.Add(seasonRevealCooldown)
 	day := x.now.UTC().Format("2006-01-02")
-	if _, err := x.db.ExecContext(x.ctx, `UPDATE availability_budget SET used=1000 WHERE resource=? AND day=?`, indexerBucket("idx1"), day); err != nil {
+	budgets := x.svc.budgets()
+	headRoom, err := x.svc.headPollsLeft(x.ctx, budgets, []core.ReleaseFeed{x.feed})
+	if err != nil || headRoom <= 0 {
+		t.Fatalf("head poll reserve = %d, err %v", headRoom, err)
+	}
+	limit := int64(budgets.IndexerAllowance(x.feed.DailyLimit))
+	if _, err := x.db.ExecContext(x.ctx, `UPDATE availability_budget SET used=? WHERE resource=? AND day=?`, limit-headRoom, indexerBucket("idx1"), day); err != nil {
 		t.Fatal(err)
 	}
-	x.now = x.now.Add(seasonRevealCooldown)
 	x.pass()
 	if n := searchHits(); n != before {
 		t.Fatalf("a spent allowance still sent %d requests", n-before)
 	}
 	if !strings.Contains(fmt.Sprint(hits), "tvsearch") {
 		t.Fatalf("the season search was not a TV search: %v", hits)
+	}
+
+	// Once the allowance resets, an uncached NZB can pass verification.
+	mu.Lock()
+	posted = true
+	mu.Unlock()
+	x.now = x.now.Add(seasonRevealCooldown)
+	x.pass()
+	if !x.gateOpen(x.e2) || hits["grab"] != 1 || searchHits() != before+1 {
+		t.Fatalf("fresh NZB did not open the gate with one search and one grab: %v", hits)
+	}
+	var checks int
+	if err := x.db.QueryRowContext(x.ctx, `SELECT used FROM availability_budget WHERE resource='checks'`).Scan(&checks); err != nil || checks != 1 {
+		t.Fatalf("verification checks charged = %d, want 1: %v", checks, err)
 	}
 }
 

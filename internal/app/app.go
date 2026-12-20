@@ -1183,6 +1183,9 @@ func (a *App) applyConfig(c config.Config) {
 	a.subtitles.UpdateProviders(c.Subtitles.Providers)
 	// Re-publish section titles when Movies / TV Shows library names change.
 	a.publishLibrarySections()
+	if a.availability != nil {
+		a.availability.WakeSeasonRevisits()
+	}
 	a.registrar.Trigger()
 	a.publishDashboard()
 }

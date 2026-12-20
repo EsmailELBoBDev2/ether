@@ -226,21 +226,24 @@ func (s *Service) reportSeasonRevisit() {
 
 // startSeasonRevisits runs the follow timer while ctx (the leader's term)
 // and the service last.
-func (s *Service) startSeasonRevisits(ctx context.Context) {
+func (s *Service) startSeasonRevisits(ctx context.Context) <-chan struct{} {
 	if s.d.Search == nil || !s.hasSeasonRevealTable {
-		return
+		return nil
 	}
 	s.visibilityMu.Lock()
 	defer s.visibilityMu.Unlock()
 	if s.closed {
-		return
+		return nil
 	}
+	done := make(chan struct{})
 	s.bg.Go(func() {
+		defer close(done)
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		defer context.AfterFunc(s.bgCtx, cancel)()
 		s.runSeasonRevisits(ctx)
 	})
+	return done
 }
 
 // runSeasonRevisits looks at the due seasons, then sleeps until the next
@@ -300,15 +303,20 @@ func (s *Service) seasonRevisitPass(ctx context.Context) time.Time {
 		// Lease the look first: a look that ends without rescheduling
 		// (cancelled, or a failed read) comes back after the cooldown
 		// instead of at once. The reveal stores the real next look.
-		res, err := s.db.ExecContext(ctx, `UPDATE availability_season_reveal SET next_at=? WHERE season_key=? AND next_at=?`,
-			now.Add(seasonRevealCooldown).Unix(), d.key, d.next)
+		var nextAt int64
+		err := s.db.QueryRowContext(ctx, `UPDATE availability_season_reveal
+ SET next_at=CASE WHEN engaged_at>=? THEN ? ELSE 0 END
+ WHERE season_key=? AND next_at=? RETURNING next_at`,
+			now.Add(-seasonFollowWindow).Unix(), now.Add(seasonRevealCooldown).Unix(), d.key, d.next).Scan(&nextAt)
+		if err == sql.ErrNoRows {
+			continue // a reveal moved it meanwhile
+		}
 		if err != nil {
 			return time.Time{}
 		}
-		if n, err := res.RowsAffected(); err != nil || n != 1 {
-			continue // a reveal moved it meanwhile
+		if nextAt > 0 {
+			s.followUpSeason(ctx, core.RatingKey(d.key))
 		}
-		s.followUpSeason(ctx, core.RatingKey(d.key))
 	}
 	var next sql.NullInt64
 	if err := s.db.QueryRowContext(ctx, `SELECT MIN(next_at) FROM availability_season_reveal WHERE next_at>0`).Scan(&next); err != nil || !next.Valid {

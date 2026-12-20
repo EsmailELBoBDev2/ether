@@ -37,7 +37,9 @@ ALTER TABLE availability_season_reveal ADD COLUMN next_at INTEGER NOT NULL DEFAU
 	store.RegisterDialect("availability_season_reveal", 2, store.Postgres, `
 ALTER TABLE availability_season_reveal ADD COLUMN engaged_at BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE availability_season_reveal ADD COLUMN next_at BIGINT NOT NULL DEFAULT 0;`)
-	store.Register("availability_season_reveal", 3, `CREATE INDEX availability_season_reveal_next ON availability_season_reveal(next_at) WHERE next_at>0;`)
+	store.Register("availability_season_reveal", 3, `
+CREATE INDEX availability_season_reveal_next ON availability_season_reveal(next_at) WHERE next_at>0;
+CREATE INDEX availability_season_reveal_checked ON availability_season_reveal(checked_at) WHERE checked_at>0;`)
 	// Seasons searched within the follow window before then count as
 	// followed from that search, with a look due once its cooldown ends.
 	store.Register("availability_season_reveal", 4, "")
@@ -297,12 +299,16 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey,
 	)
 	sctx := rctx
 	seasonCtx := func(ctx context.Context) context.Context { return ctx }
+	verifyContext := func(ctx context.Context) context.Context { return ctx }
 	if mode == revealFollowUp {
 		// One live season search, admitted request by request through each
 		// indexer's daily background allowance after its reserved head polls.
 		seasonCtx = func(ctx context.Context) context.Context {
 			return core.WithoutOnDemandStreams(core.WithAdmittedBackgroundSearch(s.budgetContext(ctx, titleSearch)))
 		}
+		// A newly discovered NZB needs the normal metered availability
+		// verification path. A viewer warmup can only read a kept NZB.
+		verifyContext = func(ctx context.Context) context.Context { return s.budgetContext(ctx, verifyCheck) }
 	}
 	if len(cfg.IndexerIDs) > 0 && s.d.Feeds != nil {
 		sources := s.feedSources()
@@ -327,10 +333,11 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey,
 	}
 	observations := s.storedObservationStates(ctx, candidatesByKey)
 	season := core.Title{Key: seasonKey, ShowKey: showKey, Title: req.Title}
-	searchCtx, searchOp := s.startSpending(sctx, "search", "")
+	searchCtx := sctx
 	if mode == revealFollowUp {
-		searchCtx, searchOp = s.startSpending(seasonCtx(ctx), "search", "")
+		searchCtx = seasonCtx(ctx)
 	}
+	searchCtx, searchOp := s.startSpending(searchCtx, "search", "")
 	qctx, cancel := context.WithTimeout(searchCtx, seasonRevealTimeout)
 	releases, err := s.d.Search(qctx, req)
 	cancel()
@@ -344,7 +351,7 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey,
 		}
 	}
 
-	kept, verifiedHashes, cachedFiles := s.cachedTorrentsForReveal(rctx, season, releases)
+	kept, verifiedHashes, cachedFiles := s.cachedTorrentsForReveal(verifyContext(rctx), season, releases)
 
 	type packState struct {
 		checked bool
@@ -360,7 +367,7 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey,
 		if st, ok := packs[key]; ok && st.checked {
 			return st.match, st.known
 		}
-		opCtx, op := s.startSpending(rctx, "check", raw.Indexer)
+		opCtx, op := s.startSpending(verifyContext(rctx), "check", raw.Indexer)
 		pctx, stop := context.WithTimeout(opCtx, 15*time.Second)
 		match, known := s.d.PackFiles(pctx, raw)
 		stop()
@@ -459,10 +466,25 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey,
 			if top.Protocol != core.ProtocolHTTP {
 				checksUsed++
 			}
-			opCtx, op := s.startSpending(rctx, "check", top.Indexer)
+			checkDay := ""
+			if mode == revealFollowUp && top.Protocol != core.ProtocolHTTP {
+				var err error
+				checkDay, err = s.spendPaced(ctx, "checks", 1, int64(cfg.Checks))
+				if err != nil {
+					return nil
+				}
+			}
+			opCtx, op := s.startSpending(verifyContext(rctx), "check", top.Indexer)
 			hctx, stop := context.WithTimeout(opCtx, 20*time.Second)
 			verr := s.d.Validator.VerifyFeedCandidate(hctx, &ep, top)
 			stop()
+			if checkDay != "" {
+				if ctx.Err() != nil || errors.Is(verr, core.ErrBudgetExhausted) {
+					s.refundDay(ctx, checkDay, "checks", 1)
+				} else {
+					op.add("check", "", 1)
+				}
+			}
 			s.finishSpending(ctx, op, []spendingAnswer{{target: spendingTarget{title: ep, releaseName: top.Name}, result: spendingResult(verr)}})
 			if ctx.Err() != nil {
 				return nil
@@ -520,7 +542,7 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey,
 				found[j].Info = releaseparse.Parse(found[j].Name)
 			}
 		}
-		ekept, ehashes, efiles := s.cachedTorrentsForReveal(rctx, ep, found)
+		ekept, ehashes, efiles := s.cachedTorrentsForReveal(verifyContext(rctx), ep, found)
 		if chosen := evaluate(ep, ekept, ehashes, efiles); chosen != nil {
 			revealed = append(revealed, *chosen)
 		}
@@ -702,29 +724,17 @@ func (s *Service) cachedTorrentsForReveal(ctx context.Context, title core.Title,
 // this season may start: after this one when claimed, otherwise when the
 // cooldown or the hourly cap frees up.
 func (s *Service) claimSeasonRevealSlot(ctx context.Context, seasonKey core.RatingKey, now time.Time) (claimed bool, retry time.Time) {
-	nowTS := now.Unix()
-	cooldownCutoff := now.Add(-seasonRevealCooldown).Unix()
-	hourCutoff := now.Add(-time.Hour).Unix()
-	later := now.Add(seasonRevealCooldown)
-
 	if s.hasSeasonRevealTable {
-		var checkedAt int64
-		err := s.db.QueryRowContext(ctx, `SELECT checked_at FROM availability_season_reveal WHERE season_key=?`, int64(seasonKey)).Scan(&checkedAt)
-		if err == nil && checkedAt > cooldownCutoff {
+		claimed, retry = s.claimStoredSeasonRevealSlot(ctx, seasonKey, now)
+		if claimed {
 			s.revealMu.Lock()
-			s.revealChecked[seasonKey] = time.Unix(checkedAt, 0)
+			s.revealChecked[seasonKey] = now
 			s.revealMu.Unlock()
-			return false, time.Unix(checkedAt, 0).Add(seasonRevealCooldown)
-		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return false, later
 		}
-		var recentRuns int
-		var oldest sql.NullInt64
-		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*),MIN(checked_at) FROM availability_season_reveal WHERE checked_at>?`, hourCutoff).Scan(&recentRuns, &oldest); err == nil && recentRuns >= seasonRevealHourlyMax {
-			return false, time.Unix(oldest.Int64, 0).Add(time.Hour)
-		}
+		return claimed, retry
 	}
 
+	later := now.Add(seasonRevealCooldown)
 	s.revealMu.Lock()
 	if last := s.revealChecked[seasonKey]; !last.IsZero() && now.Sub(last) < seasonRevealCooldown {
 		s.revealMu.Unlock()
@@ -747,10 +757,40 @@ func (s *Service) claimSeasonRevealSlot(ctx context.Context, seasonKey core.Rati
 	s.revealRuns = append(s.revealRuns, now)
 	s.revealMu.Unlock()
 
-	if s.hasSeasonRevealTable {
-		_, _ = s.db.ExecContext(ctx, `INSERT INTO availability_season_reveal(season_key,checked_at) VALUES(?,?) ON CONFLICT(season_key) DO UPDATE SET checked_at=excluded.checked_at`, int64(seasonKey), nowTS)
-	}
 	return true, later
+}
+
+// Record the slot before searching, under the shared cap used by every node.
+func (s *Service) claimStoredSeasonRevealSlot(ctx context.Context, seasonKey core.RatingKey, now time.Time) (bool, time.Time) {
+	later := now.Add(seasonRevealCooldown)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, later
+	}
+	defer tx.Rollback()
+	if err := store.LockKey(ctx, store.DialectOf(s.db), tx, "availability:season-reveal"); err != nil {
+		return false, later
+	}
+	var checkedAt int64
+	err = tx.QueryRowContext(ctx, `SELECT checked_at FROM availability_season_reveal WHERE season_key=?`, int64(seasonKey)).Scan(&checkedAt)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, later
+	}
+	if checkedAt > now.Add(-seasonRevealCooldown).Unix() {
+		return false, time.Unix(checkedAt, 0).Add(seasonRevealCooldown)
+	}
+	err = tx.QueryRowContext(ctx, `SELECT checked_at FROM availability_season_reveal
+ WHERE checked_at>0 AND checked_at>? ORDER BY checked_at DESC LIMIT 1 OFFSET ?`,
+		now.Add(-time.Hour).Unix(), seasonRevealHourlyMax-1).Scan(&checkedAt)
+	if err == nil {
+		return false, time.Unix(checkedAt, 0).Add(time.Hour)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, later
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO availability_season_reveal(season_key,checked_at)
+ VALUES(?,?) ON CONFLICT(season_key) DO UPDATE SET checked_at=excluded.checked_at`, int64(seasonKey), now.Unix())
+	return err == nil && tx.Commit() == nil, later
 }
 
 func (s *Service) seasonEpisodes(ctx context.Context, seasonKey core.RatingKey) ([]core.Title, error) {

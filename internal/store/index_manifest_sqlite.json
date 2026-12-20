@@ -40,6 +40,7 @@
 {"name":"availability_releases_verified_seed","table":"availability_releases","def":"ON availability_releases(rating_key,last_seen DESC) WHERE state='verified'"},
 {"name":"availability_title","table":"availability_releases","def":"ON availability_releases(rating_key,verified_at)"},
 {"name":"availability_title_attempt","table":"availability_releases","def":"ON availability_releases(rating_key,last_attempt_at,check_at,first_seen,attempts)\n WHERE last_attempt_at\u003e0 OR attempts\u003e0 OR check_at\u003e0"},
+{"name":"availability_season_reveal_checked","table":"availability_season_reveal","def":"ON availability_season_reveal(checked_at) WHERE checked_at\u003e0"},
 {"name":"availability_season_reveal_next","table":"availability_season_reveal","def":"ON availability_season_reveal(next_at) WHERE next_at\u003e0"},
 {"name":"availability_spending_age","table":"availability_spending","def":"ON availability_spending(started)"},
 {"name":"availability_spending_show","table":"availability_spending","def":"ON availability_spending(show_key,started DESC,id DESC)"},

@@ -3,6 +3,8 @@ package availability
 import (
 	"context"
 	"database/sql"
+	"math"
+	"strconv"
 
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -31,17 +33,27 @@ func init() {
 // the server listens, does nothing.
 func retireTitleChecks(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
 	if cursor == "" {
-		return "rows", false, nil
+		return strconv.FormatInt(math.MinInt64, 10), false, nil
 	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM availability_title_checks WHERE rating_key IN (SELECT rating_key FROM availability_title_checks LIMIT ?)`, titleChecksRetirePage)
+	if cursor == "drop" {
+		_, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS availability_title_checks`)
+		return cursor, err == nil, err
+	}
+	after, err := strconv.ParseInt(cursor, 10, 64)
 	if err != nil {
 		return cursor, false, err
 	}
-	if n, err := res.RowsAffected(); err != nil || n > 0 {
+	var last sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(rating_key) FROM (
+		SELECT rating_key FROM availability_title_checks WHERE rating_key>? ORDER BY rating_key LIMIT ?
+	) page`, after, titleChecksRetirePage).Scan(&last); err != nil {
 		return cursor, false, err
 	}
-	if _, err := tx.ExecContext(ctx, `DROP TABLE availability_title_checks`); err != nil {
-		return cursor, false, err
+	if !last.Valid {
+		// Persist the drop phase before dropping the table. PostgreSQL can
+		// restart between committing the drop and recording the migration.
+		return "drop", false, nil
 	}
-	return cursor, true, nil
+	_, err = tx.ExecContext(ctx, `DELETE FROM availability_title_checks WHERE rating_key>? AND rating_key<=?`, after, last.Int64)
+	return strconv.FormatInt(last.Int64, 10), false, err
 }

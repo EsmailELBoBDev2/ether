@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -218,5 +219,96 @@ func TestCatalogueSyncAndEpisodeBackfillDoNotDeadlock(t *testing.T) {
 	}
 	if unnumbered != 0 || queued != 0 {
 		t.Fatalf("after the folds: %d facet names without an Emby number, %d changes still queued", unnumbered, queued)
+	}
+}
+
+// The cycle of the #1729 report, step by step: a backfill stores an
+// episode (the episode total changes) and then a guest star's credit; a
+// sync has just stored a credit for the same person and then stores an
+// episode of another series. With the total updated in place, each waits
+// on the row the other holds and PostgreSQL aborts one of them (40P01).
+// The writers now only queue the total's change, so the sync commits and
+// the backfill takes the person after it.
+func TestEpisodeTotalTakesNoLockWritersWaitOn(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	if store.DialectOf(db) != store.Postgres {
+		t.Skip("SQLite admits one writer at a time")
+	}
+	c, err := New(db, nil, config.Catalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second := core.ShowKey(1), core.ShowKey(2)
+	if _, err := db.ExecContext(ctx, `INSERT INTO catalog_titles(key,type,title,released_ts,browsable) VALUES(?,'show','One',100,1),(?,'show','Two',100,1)`,
+		int64(first), int64(second)); err != nil {
+		t.Fatal(err)
+	}
+	begin := func() *sql.Tx {
+		t.Helper()
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { tx.Rollback() })
+		return tx
+	}
+	episode := func(tx *sql.Tx, show core.RatingKey, tmdb int64) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO catalog_titles(key,type,title,released_ts,show_key,season,episode) VALUES(?,'episode','Pilot',200,?,1,1)`,
+			int64(core.EpisodeKey(tmdb, 1, 1)), int64(show))
+		return err
+	}
+	const credit = `INSERT INTO catalog_credits(key,person_tmdb,name) VALUES(?,77,'Guest Star')`
+	backfill, sync := begin(), begin()
+	var backfillPID int
+	if err := backfill.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&backfillPID); err != nil {
+		t.Fatal(err)
+	}
+	if err := episode(backfill, first, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sync.ExecContext(ctx, credit, int64(core.MovieKey(5))); err != nil {
+		t.Fatal(err)
+	}
+	backfillDone := make(chan error, 1)
+	go func() {
+		_, err := backfill.ExecContext(ctx, credit, int64(core.EpisodeKey(1, 1, 1)))
+		if err == nil {
+			err = backfill.Commit()
+		}
+		backfillDone <- err
+	}()
+	for {
+		var waiting bool
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid=? AND NOT granted)`, backfillPID).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		select {
+		case err := <-backfillDone:
+			t.Fatalf("the backfill took the person while the sync held it: %v", err)
+		default:
+		}
+	}
+	syncErr := episode(sync, second, 2)
+	if syncErr == nil {
+		syncErr = sync.Commit()
+	}
+	if err := <-backfillDone; err != nil || syncErr != nil {
+		t.Fatalf("backfill: %v; sync: %v", err, syncErr)
+	}
+	for _, stage := range []string{"before the fold", "after the fold"} {
+		var total int64
+		if err := db.QueryRowContext(ctx, `SELECT `+episodeLibraryTotalSQL(store.Postgres)).Scan(&total); err != nil {
+			t.Fatal(err)
+		}
+		if total != 2 {
+			t.Fatalf("%s: the episode total reads %d, want 2", stage, total)
+		}
+		if err := c.FoldCommittedCounters(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

@@ -32,8 +32,11 @@ type SweepSample struct {
 
 // SweepWork describes work the plan can do before returning SQL rows.
 type SweepWork struct {
-	ScanRows int64
-	SortRows int64
+	// PendingStreamClaim records the evidence for a single cluster admission.
+	// No SQL arguments or session data are retained here.
+	PendingStreamClaim bool `json:",omitempty"`
+	ScanRows           int64
+	SortRows           int64
 	// ReadSteps is the work the request's reads did with the arguments
 	// they ran with: the virtual machine instructions SQLite executed
 	// re-running each on the planning clone. It counts every row any loop
@@ -847,6 +850,22 @@ func sweepPlexGETAction(key SweepKey) bool {
 	return false
 }
 
+// A decision starts playback preparation. With an enforced cluster limit
+// a new preparation has to reserve one slot while the admission lock is held.
+// Require the same action at both sizes. An extra write or transaction, HEAD,
+// an unrecognised statement or missing evidence still fails the read check.
+func sweepPlexAdmission(key SweepKey, small, large SweepSample) bool {
+	path, _, _ := strings.Cut(key.Pattern, "?")
+	if key.Surface != "plex" || key.Method != http.MethodGet || path != "/video/:/transcode/universal/decision" {
+		return false
+	}
+	claim := func(s SweepSample) bool {
+		return s.Status == http.StatusOK && s.Work.PendingStreamClaim &&
+			s.Trace.Writes == 1 && s.Trace.WriteTransactions == 1
+	}
+	return claim(small) && claim(large)
+}
+
 // CompareRouteSweep reports every registration and ranks failing requests by
 // writes, read growth, scan growth, then large-library DB time.
 func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
@@ -883,7 +902,8 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
 		if l.Issue != "" {
 			issues = append(issues, "large: "+l.Issue)
 		}
-		if (key.Method == http.MethodGet || key.Method == http.MethodHead || key.Surface == "mcp") && !sweepPlexGETAction(key) && max(writes(s), writes(l)) > 0 {
+		if (key.Method == http.MethodGet || key.Method == http.MethodHead || key.Surface == "mcp") && !sweepPlexGETAction(key) &&
+			max(writes(s), writes(l)) > 0 && !sweepPlexAdmission(key, s, l) {
 			issues = append(issues, sweepWriteVerdict)
 		}
 		for _, scale := range []struct {
@@ -916,6 +936,8 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
 			verdict = "FAIL: " + strings.Join(issues, "; ")
 		} else if s.Skip != "" {
 			verdict = "skip: " + s.Skip
+		} else if sweepPlexAdmission(key, s, l) {
+			verdict = "ok (one pending stream reservation at each size)"
 		}
 		rows = append(rows, row{key, s, l, verdict, issues})
 	}

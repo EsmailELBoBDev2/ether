@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -118,7 +119,7 @@ func testProgramChangeSplice(t *testing.T, demuxed bool) {
 			fetchMu.Lock()
 			fetched = append(fetched, filepath.Base(r.URL.Path))
 			fetchMu.Unlock()
-			http.ServeFile(w, r, filepath.Join(dir, filepath.Base(r.URL.Path)))
+			serveFixtureFile(w, r, filepath.Join(dir, filepath.Base(r.URL.Path)))
 			return
 		}
 		last := min(len(segs)-1, 5+int(time.Since(start)/(2*time.Second)))
@@ -252,4 +253,17 @@ func avc1Size(b []byte) (int, int) {
 	}
 	p := b[i+4:]
 	return int(p[24])<<8 | int(p[25]), int(p[26])<<8 | int(p[27])
+}
+
+// serveFixtureFile serves a fixture file from memory. http.ServeFile hands
+// the body to sendfile(2), which a sandboxed test run (an agent's Seatbelt
+// profile on macOS) cuts off after the 512 bytes it sniffed: every segment then
+// arrives truncated and ffprobe spends its whole live budget retrying.
+func serveFixtureFile(w http.ResponseWriter, r *http.Request, path string) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	http.ServeContent(w, r, filepath.Base(path), time.Time{}, bytes.NewReader(data))
 }

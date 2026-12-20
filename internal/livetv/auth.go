@@ -673,6 +673,18 @@ type authCache struct {
 	mu  sync.Mutex
 	gen uint64
 	m   map[string]authEntry
+	// loading coalesces concurrent misses for one source: a request and a
+	// background check that find the same entry expired read it once.
+	loading map[string]*sourceLoad
+}
+
+// sourceLoad is one in-flight read of a source. Readers that arrive while it
+// runs, in the same cache generation, wait for it instead of reading again.
+type sourceLoad struct {
+	gen   uint64
+	done  chan struct{}
+	entry authEntry
+	err   error
 }
 
 type authEntry struct {
@@ -770,16 +782,58 @@ func (s *Service) sourceEntry(ctx context.Context, id string) (authEntry, error)
 		return entry, nil
 	}
 	c := &s.authCache
+	joined := false
 	c.mu.Lock()
-	e, ok := c.m[id]
-	gen := c.gen
-	c.mu.Unlock()
-	if ok && s.o.Now().Sub(e.at) < authCacheTTL {
-		if e.disabled {
-			return authEntry{}, core.ErrNotAvailable
+	for {
+		e, ok := c.m[id]
+		if ok && s.o.Now().Sub(e.at) < authCacheTTL {
+			c.mu.Unlock()
+			return enabledSourceEntry(e)
 		}
-		return e, nil
+		load := c.loading[id]
+		if load == nil || load.gen != c.gen || joined {
+			break
+		}
+		// Join the read already under way. If it fails (its caller's
+		// context ended, say), make our own attempt rather than share
+		// an error that was never ours.
+		c.mu.Unlock()
+		select {
+		case <-load.done:
+		case <-ctx.Done():
+			return authEntry{}, ctx.Err()
+		}
+		if load.err == nil {
+			return enabledSourceEntry(load.entry)
+		}
+		joined = true
+		c.mu.Lock()
 	}
+	gen := c.gen
+	load := &sourceLoad{gen: gen, done: make(chan struct{})}
+	if !joined {
+		if c.loading == nil {
+			c.loading = map[string]*sourceLoad{}
+		}
+		c.loading[id] = load
+	}
+	c.mu.Unlock()
+	load.entry, load.err = s.loadSourceEntry(ctx, id, gen)
+	if !joined {
+		c.mu.Lock()
+		if c.loading[id] == load {
+			delete(c.loading, id)
+		}
+		c.mu.Unlock()
+	}
+	close(load.done)
+	if load.err != nil {
+		return authEntry{}, load.err
+	}
+	return enabledSourceEntry(load.entry)
+}
+
+func (s *Service) loadSourceEntry(ctx context.Context, id string, gen uint64) (authEntry, error) {
 	src, err := s.storedSourceByID(ctx, id)
 	if errors.Is(err, core.ErrNotFound) {
 		src, err = Source{}, nil
@@ -787,7 +841,10 @@ func (s *Service) sourceEntry(ctx context.Context, id string) (authEntry, error)
 	if err != nil {
 		return authEntry{}, err
 	}
-	e = s.cacheSourceEntry(id, gen, authEntryFromSource(src, s.o.Now()))
+	return s.cacheSourceEntry(id, gen, authEntryFromSource(src, s.o.Now())), nil
+}
+
+func enabledSourceEntry(e authEntry) (authEntry, error) {
 	if e.disabled {
 		return authEntry{}, core.ErrNotAvailable
 	}

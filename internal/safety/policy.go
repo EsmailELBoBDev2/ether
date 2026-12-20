@@ -587,6 +587,29 @@ func (s *Service) PolicyAllowedContext(ctx context.Context, u *core.User, t *cor
 	return s.sharePassesCompiled(t, compiled)
 }
 
+// RestrictsTitles reports whether PolicyAllowed can hide from u a title it
+// shows an unrestricted viewer: a rating limit, blocked genres or keywords,
+// owner-tag lists, or a share filter on ratings or labels.
+func (s *Service) RestrictsTitles(u *core.User) bool {
+	if u == nil {
+		return true
+	}
+	if strings.TrimSpace(u.MaxContentRating) != "" {
+		return true
+	}
+	p := s.ForUser(u)
+	if len(p.BlockedGenres) > 0 || len(p.BlockedKeywords) > 0 || len(p.AllowedTags) > 0 || len(p.ExcludedTags) > 0 {
+		return true
+	}
+	share := s.compiledFor(u)
+	for _, f := range []compiledFilter{share.movies, share.tv} {
+		if f.hasRatingRestriction() || len(f.allowLabels) > 0 || len(f.denyLabels) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // AllowedWithPolicy evaluates caller-owned policy facts. The caller must
 // separately enforce the catalog visibility gate and durable policy fence.
 func AllowedWithPolicy(u *core.User, t *core.Title, p Policy) bool {

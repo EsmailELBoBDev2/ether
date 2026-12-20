@@ -31,6 +31,7 @@ type idleBootstrapExperience struct {
 	frontendtest.Experience
 	*experience.RowViewService
 	db            *sql.DB
+	validate      func()
 	staleBackfill bool
 	revisionReads int
 	churn         int
@@ -42,6 +43,13 @@ type idleBootstrapExperience struct {
 	playheadSeq  int
 	listing      string
 	listingChurn bool
+}
+
+func (f *idleBootstrapExperience) ValidateRowViews(ctx context.Context, reqs []frontend.RowViewPageRequest) error {
+	if f.validate != nil {
+		f.validate()
+	}
+	return f.RowViewService.ValidateRowViews(ctx, reqs)
 }
 
 func (f *idleBootstrapExperience) HomeRevision(ctx context.Context, _ *frontend.Viewer) (frontend.HomeRevision, bool, error) {
@@ -407,15 +415,27 @@ func TestVelaIdleBootstrap(t *testing.T) {
 		t.Fatalf("idle writes=%d", warm.Writes())
 	}
 	reads := source.revisionReads
+	validations := 0
+	source.validate = func() { validations++ }
 	head := httptest.NewRequest(http.MethodHead, "/vela/v0/bootstrap", nil)
 	head.Header.Set("Authorization", "Bearer token")
 	head.Header.Set("X-Vela-Device-Id", "device")
 	response := httptest.NewRecorder()
 	mounted.Handler().ServeHTTP(response, head)
-	if response.Code != http.StatusOK || response.Header().Get("ETag") == "" || source.revisionReads-reads != 1 {
-		t.Fatalf("restricted warm HEAD status=%d ETag=%q revision reads=%d, want a cached response",
-			response.Code, response.Header().Get("ETag"), source.revisionReads-reads)
+	if response.Code != http.StatusOK || response.Header().Get("ETag") == "" || source.revisionReads-reads != 1 || validations == 0 {
+		t.Fatalf("restricted warm HEAD status=%d ETag=%q revision reads=%d row validations=%d, want a revalidated cache hit",
+			response.Code, response.Header().Get("ETag"), source.revisionReads-reads, validations)
 	}
+	conditional := head.Clone(head.Context())
+	conditional.Header.Set("If-None-Match", response.Header().Get("ETag"))
+	reads, validations = source.revisionReads, 0
+	notModified := httptest.NewRecorder()
+	mounted.Handler().ServeHTTP(notModified, conditional)
+	if notModified.Code != http.StatusNotModified || source.revisionReads-reads != 1 || validations == 0 {
+		t.Fatalf("conditional HEAD status=%d revision reads=%d row validations=%d, want a revalidated 304",
+			notModified.Code, source.revisionReads-reads, validations)
+	}
+	source.validate = nil
 	// Wire-grant refresh must also reuse live page receipts rather than fill
 	// the device quota. The response can carry newly sealed image/cursor grants.
 	inst.bootstrapMu.Lock()
@@ -464,6 +484,20 @@ func TestVelaIdleBootstrap(t *testing.T) {
 		mounted.Handler().ServeHTTP(changed, request)
 		if changed.Code != http.StatusOK || changed.Header().Get("ETag") == tag || builds != 4 {
 			t.Fatalf("changed ranked rows status=%d ETag=%q builds=%d", changed.Code, changed.Header().Get("ETag"), builds)
+		}
+	})
+	t.Run("availability changes during HEAD validation", func(t *testing.T) {
+		reads := source.revisionReads
+		// The wire was eligible at lookup. A publication during row
+		// validation still requires a fresh assembly.
+		source.validate = func() {
+			source.validate = nil
+			freshness.Availability++
+		}
+		w := httptest.NewRecorder()
+		mounted.Handler().ServeHTTP(w, head)
+		if w.Code != http.StatusOK || source.revisionReads-reads < 2 {
+			t.Fatalf("HEAD reused wire across availability change: status=%d revision reads=%d", w.Code, source.revisionReads-reads)
 		}
 	})
 	// Layout churn exhausts assembly retries. The previous visit is still

@@ -2,8 +2,11 @@ package app
 
 import (
 	"context"
+	"fmt"
+	"slices"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 )
 
 // favoriteShowsFor reports which of the given series are the viewer's
@@ -15,5 +18,14 @@ func (a *App) favoriteShowsFor(ctx context.Context, viewer *core.User, shows []c
 	if a.favorites == nil || viewer == nil || len(shows) == 0 {
 		return map[core.RatingKey]bool{}, nil
 	}
-	return a.favorites.TitleMembership(ctx, viewer.ID, shows)
+	if !reqmemo.PageSnapshot(ctx) {
+		return a.favorites.TitleMembership(ctx, viewer.ID, shows)
+	}
+	keys := slices.Clone(shows)
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+	key := fmt.Sprintf("favorites:show-membership:%p:%d:%v", a.favorites, viewer.ID, keys)
+	return reqmemo.Snapshot(ctx, key, func() (map[core.RatingKey]bool, error) {
+		return a.favorites.TitleMembership(ctx, viewer.ID, keys)
+	})
 }

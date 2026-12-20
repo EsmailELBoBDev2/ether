@@ -219,13 +219,30 @@ func (p RowInteractionPolicy) PrepareBatch(ctx context.Context, u *core.User, su
 			}
 		}
 	}
-	if len(scopedKeys) > 0 {
-		titles, _ := p.GetScopeTitles(core.WithCatalogViewer(ctx, u), scopedKeys)
+	evidence, prepareEvidence := p.Visibility.Policy.(frontend.VisibilityEvidencePreparer)
+	prepareEvidence = prepareEvidence && p.GetScopeTitles != nil && len(entriesByView) > 1
+	prefetchKeys := scopedKeys
+	if prepareEvidence && !scoped {
+		for _, keys := range entriesByView {
+			for key := range keys {
+				prefetchKeys = append(prefetchKeys, key)
+			}
+		}
+	}
+	if len(prefetchKeys) > 0 {
+		titles, _ := p.GetScopeTitles(core.WithCatalogViewer(ctx, u), prefetchKeys)
 		items := make([]core.Title, 0, len(titles))
 		for _, title := range titles {
 			items = append(items, title)
 		}
-		ctx = p.Visibility.PrepareTitleScope(ctx, u, items)
+		if scoped {
+			ctx = p.Visibility.PrepareTitleScope(ctx, u, items)
+		}
+		if prepareEvidence {
+			// Each view uses the page's title evidence and checks membership
+			// using its own library scope.
+			ctx = evidence.PrepareVisibilityEvidence(ctx, u, items)
+		}
 	}
 	pf := rowInteractionPrefetch{viewer: u}
 	if len(pluginKeys) > 0 {

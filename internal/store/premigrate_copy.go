@@ -71,12 +71,14 @@ func copyCheckpointedSnapshot(ctx context.Context, db *sql.DB, path, tmp string,
 	if _, err := conn.ExecContext(ctx, `BEGIN EXCLUSIVE`); err != nil {
 		return "", "", err
 	}
-	wal, err := os.Stat(path + "-wal")
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-	case err != nil:
+	var seq int
+	var name, file string
+	if err := conn.QueryRowContext(ctx, `PRAGMA database_list`).Scan(&seq, &name, &file); err != nil {
 		return "", "", err
-	case wal.Size() != 0:
+	}
+	if size, err := measureWAL(walFileOf(file)); err != nil {
+		return "", "", err
+	} else if size != 0 {
 		return "", "", errors.New("WAL is no longer empty after checkpoint")
 	}
 

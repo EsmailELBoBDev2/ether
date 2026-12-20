@@ -29,11 +29,17 @@ linux    app-1-de                           20m      ./internal/app             
 linux    app-1-f                            20m      ./internal/app                 ^TestF      -
 linux    app-2-gi                           20m      ./internal/app                 ^Test[G-I]  -
 linux    app-2-jl                           20m      ./internal/app                 ^Test[J-L]  -
-linux    app-2-mo                           20m      ./internal/app                 ^Test[M-O]  ^TestOnline
+# M-O took 839 s of its 20m cap in run 50543042071: two runners, split
+# by measured time (TestMigrateArrFileReleases alone is about 200 s).
+linux    app-2-ma-o                         20m      ./internal/app                 ^(TestM[^i-z]|Test[NO])  ^TestOnline
+linux    app-2-mi-mz                        20m      ./internal/app                 ^TestM[i-z]  -
 
 # The upgrade guardrails seed a library at two scales and replay the
 # upgrade on each. With them, M-O hit the 20m cap in run 50495855140.
-linux    app-upgrade                        20m      ./internal/app                 ^Test(Upgrade|Online)  ^TestUpgradeWorkBeforeListeningIsConstant$|^TestOnlineUpgradeFromOlderReleasesMatchesOffline$
+# The bounded-backfill guard is over half of this shard (910 s in run
+# 50543042071); it runs on a runner of its own.
+linux    app-upgrade                        20m      ./internal/app                 ^Test(Upgrade|Online)  ^TestUpgradeWorkBeforeListeningIsConstant$|^TestOnlineUpgradeFromOlderReleasesMatchesOffline$|^TestOnlineBackfillChunksAreBounded$
+linux    app-upgrade-backfill               20m      ./internal/app                 ^TestOnlineBackfillChunksAreBounded$  -
 # One test that seeds and upgrades a library at 1x and 10x: 760-1010 s
 # under -race, and 20m in run 50524023763. It cannot be split further.
 linux    app-upgrade-constant               30m      ./internal/app                 ^TestUpgradeWorkBeforeListeningIsConstant$  -
@@ -45,7 +51,10 @@ linux    app-upgrade-older-v0251            20m      ./internal/app             
 linux    app-upgrade-older-v030             20m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesMatchesOffline$/^v0\.3\.0$   -
 linux    app-upgrade-older                  20m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesMatchesOffline$  ^TestOnlineUpgradeFromOlderReleasesMatchesOffline$/^v0\.(2\.48|2\.51|3\.0)$
 
-linux    app-p                              20m      ./internal/app                 ^TestP      ^TestPrism|^TestPlexSectionAllQueryBudget$
+# P took 989 s in run 50543042071 (TestPremiereVisibilityBeforePagination-
+# AndSearch alone about 200 s): two runners.
+linux    app-p-a-l                          20m      ./internal/app                 ^TestP[^m-z]  ^TestPlexSectionAllQueryBudget$
+linux    app-p-m-z                          20m      ./internal/app                 ^TestP[m-z]  ^TestPrism
 # About 1100 of the P shard's 1800 local race seconds (run 49731431347).
 linux    app-p-section-budget               20m      ./internal/app                 ^TestPlexSectionAllQueryBudget$  -
 # The Prism acceptance tests took 730-1050 s and then hit the 20m cap in
@@ -65,7 +74,10 @@ linux    app-3-qr                           20m      ./internal/app             
 linux    app-3-restore                      20m      ./internal/app                 ^TestRestore  -
 linux    app-3-sa-sh                        20m      ./internal/app                 ^TestS[A-Ha-h]  -
 linux    app-3-si-sz                        20m      ./internal/app                 ^TestS([^A-Ha-h]|$)  -
-linux    app-3-tz                           20m      ./internal/app                 ^Test[^A-S]  ^TestUpgrade
+# T-Z took 897 s in run 50543042071; U (TestUnblockNeedsSourceManagement
+# about 210 s) runs on its own.
+linux    app-3-u                            20m      ./internal/app                 ^TestU      ^TestUpgrade
+linux    app-3-tz                           20m      ./internal/app                 ^Test[^A-SU]  -
 
 # internal/transcode, Linux. The non-Matroska integration shard hit the
 # 20m cap in run 49102723825.
@@ -86,14 +98,17 @@ linux    plex-q-z                           20m      ./internal/frontends/plex/.
 # internal/catalog, Linux. catalog-large prepares a search snapshot first
 # (ci.yml): its non-race snapshot writer and the race run of the large
 # catalogue tests.
-linux    catalog-a-h                        20m      ./internal/catalog             ^Test[A-H]  Large
+# A-H took 859 s in run 50543042071: two runners.
+linux    catalog-a-c                        20m      ./internal/catalog             ^Test[A-C]  Large
+linux    catalog-d-h                        20m      ./internal/catalog             ^Test[D-H]  Large
 linux    catalog-i-r                        20m      ./internal/catalog             ^Test[I-R]  Large|^TestPlexOnDeckWindowMatchesWholeHistory$
 linux    catalog-s-z                        20m      ./internal/catalog             -           ^Test[A-R]|Large|^TestSearch(QualityGate|GateWriteSnapshot)$
 linux    catalog-plex-history               20m      ./internal/catalog             ^TestPlexOnDeckWindowMatchesWholeHistory$  -
 linux    catalog-large                      custom   ./internal/catalog             Large|^TestSearchQualityGate$|^TestSearchGateWriteSnapshot$  -
 
 # internal/livetv, Linux: its broadcast tests run real ffmpeg; under -race
-# the package alone takes about 17 minutes.
+# the package alone took 35 minutes in run 50543042071 while the migrated
+# test image was rebuilt per migration ceiling (one image per set now).
 linux    livetv                             35m      ./internal/livetv/...          -           -
 
 # internal/pluginitems, Linux. The large SQLite fixtures used the
@@ -103,11 +118,21 @@ linux    livetv                             35m      ./internal/livetv/...      
 # guards run by file: the write guardrails, the read guards and the guards
 # of collection views and declared shelves.
 linux    pluginitems-a-l                    20m      ./internal/pluginitems         ^(Test[A-L]|Fuzz|Example)  -
-linux    pluginitems-m-z                    20m      ./internal/pluginitems         ^Test[^A-L]  ^TestShelf|^TestTabSearchScale35k$
+linux    pluginitems-m-p                    20m      ./internal/pluginitems         ^Test[M-P]  -
+linux    pluginitems-q-z                    20m      ./internal/pluginitems         ^Test[^A-P]  ^TestShelf|^TestTabSearchScale35k$
 linux    pluginitems-shelf                  20m      ./internal/pluginitems         ^TestShelf  ^TestShelfFacetWalkMatchesExactPredicate$|^TestShelfAdmission(MatchesExactPredicate|CollectionReadPlan|SelectiveFacetReadBound|CollectionFacetReadBound|DeclaredShelvesMatchExactPredicate|LabelBandsMatchExactPredicate|ViewerHistoryMatchesExactPredicate)$
 linux    pluginitems-shelf-read             20m      ./internal/pluginitems         ^TestShelfAdmission(MatchesExactPredicate|CollectionReadPlan|SelectiveFacetReadBound)$  -
 linux    pluginitems-shelf-view             20m      ./internal/pluginitems         ^TestShelfAdmission(CollectionFacetReadBound|DeclaredShelvesMatchExactPredicate|LabelBandsMatchExactPredicate|ViewerHistoryMatchesExactPredicate)$  -
-linux    pluginitems-scale                  20m      ./internal/pluginitems         ^(TestShelfFacetWalkMatchesExactPredicate|TestTabSearchScale35k)$  -
+# The two scale tests took 980 s together in run 50543042071 (M-Z 827 s):
+# a runner each, and M-Z in two.
+linux    pluginitems-facet-walk             20m      ./internal/pluginitems         ^TestShelfFacetWalkMatchesExactPredicate$  -
+linux    pluginitems-tab-search             20m      ./internal/pluginitems         ^TestTabSearchScale35k$  -
+
+# internal/resolver, Linux: 941 s of the protocols shard's 20m cap in run
+# 50543042071. It leaves that shard for two of its own, split by measured
+# time (the pin migration and upgrade-binding tests are 70-80 s each).
+linux    resolver-a-o                       20m      ./internal/resolver/...        ^(Test[A-O]|Fuzz|Example)  -
+linux    resolver-p-z                       20m      ./internal/resolver/...        ^Test[^A-O]  -
 
 # internal/plugins/adapters, Linux: 880-1200 s on a shared runner (run
 # 49945779203 timed out). Its TestK* half and the rest take about half each.

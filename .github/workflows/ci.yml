@@ -176,9 +176,13 @@ jobs:
           - os: ubuntu-latest
             shard: app-2-jl
           - os: ubuntu-latest
-            shard: app-2-mo
+            shard: app-2-ma-o
+          - os: ubuntu-latest
+            shard: app-2-mi-mz
           - os: ubuntu-latest
             shard: app-upgrade
+          - os: ubuntu-latest
+            shard: app-upgrade-backfill
           - os: ubuntu-latest
             shard: app-upgrade-constant
           - os: ubuntu-latest
@@ -190,7 +194,9 @@ jobs:
           - os: ubuntu-latest
             shard: app-upgrade-older
           - os: ubuntu-latest
-            shard: app-p
+            shard: app-p-a-l
+          - os: ubuntu-latest
+            shard: app-p-m-z
           - os: ubuntu-latest
             shard: app-p-section-budget
           - os: ubuntu-latest
@@ -214,6 +220,8 @@ jobs:
           - os: ubuntu-latest
             shard: app-3-si-sz
           - os: ubuntu-latest
+            shard: app-3-u
+          - os: ubuntu-latest
             shard: app-3-tz
           - os: ubuntu-latest
             shard: transcode-matroska
@@ -232,7 +240,9 @@ jobs:
           - os: ubuntu-latest
             shard: plex-q-z
           - os: ubuntu-latest
-            shard: catalog-a-h
+            shard: catalog-a-c
+          - os: ubuntu-latest
+            shard: catalog-d-h
           - os: ubuntu-latest
             shard: catalog-i-r
           - os: ubuntu-latest
@@ -243,6 +253,10 @@ jobs:
             shard: catalog-large
           - os: ubuntu-latest
             shard: protocols
+          - os: ubuntu-latest
+            shard: resolver-a-o
+          - os: ubuntu-latest
+            shard: resolver-p-z
           - os: ubuntu-latest
             shard: livetv
           - os: ubuntu-latest
@@ -256,7 +270,9 @@ jobs:
           - os: ubuntu-latest
             shard: pluginitems-a-l
           - os: ubuntu-latest
-            shard: pluginitems-m-z
+            shard: pluginitems-m-p
+          - os: ubuntu-latest
+            shard: pluginitems-q-z
           - os: ubuntu-latest
             shard: pluginitems-shelf
           - os: ubuntu-latest
@@ -264,7 +280,9 @@ jobs:
           - os: ubuntu-latest
             shard: pluginitems-shelf-view
           - os: ubuntu-latest
-            shard: pluginitems-scale
+            shard: pluginitems-facet-walk
+          - os: ubuntu-latest
+            shard: pluginitems-tab-search
           - os: ubuntu-latest
             shard: rest-n-z
           - os: windows-latest
@@ -478,9 +496,10 @@ jobs:
               fi
               ;;
             protocols)
-              # internal/frontends/plex has shards of its own (plex-*).
+              # internal/frontends/plex and internal/resolver have shards of
+              # their own (plex-*, resolver-*).
               # shellcheck disable=SC2016 # $ is a regex anchor
-              pkgs=$(go list ./internal/frontends/... ./internal/resolver/... ./internal/debrid/... | grep -vE '/ether/internal/frontends/plex($|/)')
+              pkgs=$(go list ./internal/frontends/... ./internal/debrid/... | grep -vE '/ether/internal/frontends/plex($|/)')
               # shellcheck disable=SC2086 # one argument per package
               run_ci_check go test -race -timeout 20m $pkgs
               ;;
@@ -655,17 +674,29 @@ jobs:
             run: '^TestTabSearchScale35k$'
           # Live TV combines real broadcast runs with fresh PostgreSQL schemas
           # for database fixtures. Give each half its own package budget.
+          # A-L took 1032 s of the cap in run 50543042071.
           - package: livetv
-            shard: livetv-a-l
-            run: '^(Test[A-L]|Fuzz|Example)'
+            shard: livetv-a-d
+            run: '^(Test[A-D]|Fuzz|Example)'
+          - package: livetv
+            shard: livetv-e-l
+            run: '^Test[E-L]'
           - package: livetv
             shard: livetv-m-z
             run: '^Test[^A-L]'
           # Playback spends much of the package budget migrating a fresh
           # PostgreSQL schema per fixture. Keep the 20-minute cap per shard.
+          # A-O hit that cap in run 50543042071 after 19m56s in run
+          # 50531520518; it runs as three shards of similar length.
           - package: playback
-            shard: playback-a-o
-            run: '^(Test[A-O]|Fuzz|Example)'
+            shard: playback-a-c
+            run: '^(Test[A-C]|Fuzz|Example)'
+          - package: playback
+            shard: playback-d-f
+            run: '^Test[D-F]'
+          - package: playback
+            shard: playback-g-o
+            run: '^Test[G-O]'
           - package: playback
             shard: playback-p-z
             run: '^Test[^A-O]'
@@ -681,12 +712,19 @@ jobs:
             run: '^TestManual(TitleIdentityRestores|TitleLockSurvivesProviderRefresh|ShowEpisodeKeysRestore|EpisodeLockSurvivesProviderRefresh)$'
           # Plex conformance and request-budget fixtures create fresh schemas.
           # Keep the full suite within the package timeout by splitting it.
+          # A-F took 1125 s and G-P 841 s of the cap in run 50543042071.
           - package: frontends/plex
-            shard: plex-a-f
-            run: '^(Test[A-F]|Fuzz|Example)'
+            shard: plex-a-c
+            run: '^(Test[A-C]|Fuzz|Example)'
           - package: frontends/plex
-            shard: plex-g-p
-            run: '^Test[G-P]'
+            shard: plex-d-f
+            run: '^Test[D-F]'
+          - package: frontends/plex
+            shard: plex-g-l
+            run: '^Test[G-L]'
+          - package: frontends/plex
+            shard: plex-m-p
+            run: '^Test[M-P]'
           - package: frontends/plex
             shard: plex-q-z
             run: '^Test[^A-P]'

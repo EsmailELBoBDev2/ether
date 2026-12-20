@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -14,6 +13,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/livestat"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -124,7 +124,7 @@ func RunSyncBench(ctx context.Context, db *sql.DB, cfg SyncBenchConfig) ([]SyncB
 				t := time.NewTicker(200 * time.Millisecond)
 				defer t.Stop()
 				for {
-					if st, err := os.Stat(cfg.Path + "-wal"); err == nil && st.Size() > peak.Load() {
+					if st, err := livestat.Stat(cfg.Path + "-wal"); err == nil && st.Size() > peak.Load() {
 						peak.Store(st.Size())
 					}
 					select {

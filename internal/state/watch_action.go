@@ -9,6 +9,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 type watchActionKind string
@@ -30,6 +31,7 @@ type progressWrite struct {
 	membershipSeq    uint64
 	before           *progressWrite
 	origin           Origin
+	queryStats       context.Context // queued manual marks keep their original accounting
 	skipResume       bool
 	discAuthored     bool
 	publishLocalMark bool
@@ -468,6 +470,9 @@ func (s *State) applyWatchChainLocked(ctx context.Context, k progressKey, w prog
 		var change rowChange
 		switch action.kind {
 		case watchScrobble, watchUnscrobble:
+			if action.queryStats != nil {
+				actx = store.CarryQueryStats(store.DetachQueryStats(actx), action.queryStats)
+			}
 			actx = context.WithValue(actx, historyScrobbleKey{}, action.kind == watchScrobble)
 			change = s.markChange(actx, k.user, action)
 		default:

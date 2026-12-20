@@ -137,7 +137,7 @@ func (a *App) wireSystemEvents() {
 		a.stats.Dashboard().SetOnDeviceRegistered(a.onStatsDeviceRegistered)
 	}
 	if a.state != nil {
-		a.closers = append(a.closers, a.state.Subscribe(a.onStateEvent))
+		a.closers = append(a.closers, a.state.SubscribeWithReadContext(context.Background(), a.onStateEvent))
 	}
 	if a.playback != nil {
 		a.closers = append(a.closers, a.playback.Subscribe(a.onPlaybackEventForAuth))
@@ -694,18 +694,18 @@ func (a *App) onSafetyPolicyUpdated(userID int64, p safety.Policy) {
 	}, events.WithSource("safety"))
 }
 
-func (a *App) onStateEvent(ev state.Event) {
+func (a *App) onStateEvent(ctx context.Context, ev state.Event) {
 	if a == nil || a.eventBus == nil || ev.UserID <= 0 || ev.Key == 0 {
 		return
 	}
 	switch ev.Kind {
 	case state.EventCompleted, state.EventScrobble, state.EventUnscrobble, state.EventProgress:
-		a.publishViewerWatchEvent(ev)
+		a.publishViewerWatchEvent(ctx, ev)
 	case state.EventRated:
 		if ev.Imported || ev.Account {
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		username := a.lookupUsername(ctx, ev.UserID)
 		titleName, _, _ := a.lookupTitleInfo(ctx, ev.Key)

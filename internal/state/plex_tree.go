@@ -33,6 +33,10 @@ func (s *State) writePlexTree(ctx context.Context, user int64, keys []core.Ratin
 	if err != nil {
 		return err
 	}
+	queryStats := store.CarryQueryStats(context.Background(), ctx)
+	for i := range events {
+		events[i].queryStats = queryStats
+	}
 	s.publishWatchEvents(ctx, events, true)
 	return nil
 }

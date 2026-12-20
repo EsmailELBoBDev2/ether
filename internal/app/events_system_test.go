@@ -146,10 +146,10 @@ func TestSystemEventsViewerAndAuthDomains(t *testing.T) {
 	a.onAuthViewerEvent(auth.ViewerEvent{Kind: "merged", FromViewerID: 9, IntoViewerID: 7, Actor: "owner"})
 	a.onAuthViewerEvent(auth.ViewerEvent{Kind: "grant_revoked", ViewerID: 7, Reason: "sign_out", Actor: "owner"})
 	a.onSafetyPolicyUpdated(7, safety.Policy{RemoteDisabled: true, MaxBitrateKbps: 8000, BlockedGenres: []string{"Horror"}, Bedtime: &core.Bedtime{Time: "22:00", WakeTime: "07:00"}})
-	a.onStateEvent(state.Event{Kind: state.EventScrobble, UserID: 7, Key: core.MovieKey(603), Completed: true})
-	a.onStateEvent(state.Event{Kind: state.EventRated, UserID: 7, Key: core.MovieKey(603), Rating: 9.0})
+	a.onStateEvent(t.Context(), state.Event{Kind: state.EventScrobble, UserID: 7, Key: core.MovieKey(603), Completed: true})
+	a.onStateEvent(t.Context(), state.Event{Kind: state.EventRated, UserID: 7, Key: core.MovieKey(603), Rating: 9.0})
 	// Imported watch history must NOT fire viewer.watch.scrobbled.
-	a.onStateEvent(state.Event{Kind: state.EventScrobble, UserID: 7, Key: core.MovieKey(604), Imported: true})
+	a.onStateEvent(t.Context(), state.Event{Kind: state.EventScrobble, UserID: 7, Key: core.MovieKey(604), Imported: true})
 
 	// Auth login, device registration (dedup), new IP detection, token expired, cert renewed.
 	a.emitLoginSucceeded(7, "alex", "password", "Vela", "tvOS", "192.168.1.10")

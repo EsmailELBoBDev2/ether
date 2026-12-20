@@ -55,38 +55,32 @@ func (m *OnlineMove) verifyAll(ctx context.Context, only func(*moveTable) bool) 
 	return nil
 }
 
-// journalKeys is the canonical keys of table recorded after after, up to
-// through (everything when through is 0).
-func (m *OnlineMove) journalKeys(ctx context.Context, q queryer, table string, after, through int64) (map[string]bool, error) {
-	query := `SELECT seq, tbl, k FROM ` + moveJournal + ` WHERE seq > ? AND tbl=?`
-	args := []any{after, table}
-	if through > 0 {
-		query += ` AND seq <= ?`
-		args = append(args, through)
-	}
-	rows, err := q.QueryContext(ctx, query, args...)
+// journalKeys adds to into the canonical keys of table recorded after
+// after, up to through, and returns how many journal entries it read.
+func (m *OnlineMove) journalKeys(ctx context.Context, q queryer, table string, after, through int64, into map[string]bool) (int64, error) {
+	rows, err := q.QueryContext(ctx, `SELECT k FROM `+moveJournal+` WHERE seq > ? AND seq <= ? AND tbl=?`, after, through, table)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	defer rows.Close()
 	t := m.byName[table]
-	out := map[string]bool{}
+	var read int64
 	for rows.Next() {
-		var seq int64
-		var tbl, raw string
-		if err := rows.Scan(&seq, &tbl, &raw); err != nil {
-			return nil, err
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return read, err
 		}
+		read++
 		vals, err := parseKey(raw)
 		if err != nil {
-			return nil, err
+			return read, err
 		}
 		if err := t.convertKey(vals); err != nil {
-			return nil, err
+			return read, err
 		}
-		out[formatKey(vals)] = true
+		into[formatKey(vals)] = true
 	}
-	return out, rows.Err()
+	return read, rows.Err()
 }
 
 const verifyMaxMissing = 10000
@@ -100,7 +94,7 @@ func (m *OnlineMove) verifyTable(ctx context.Context, t *moveTable) error {
 	if err != nil {
 		return err
 	}
-	m.watchBacklog(ctx, lag, m.phase == movePhaseCopy, "backlog while checking "+t.name)
+	m.watchBacklog(ctx, lag, false, 0, "backlog while checking "+t.name)
 	s0 := m.applied
 	tx := m.tx()
 	if err := m.nullKeys(ctx, t); err != nil {
@@ -142,21 +136,34 @@ func (m *OnlineMove) verifyTable(ctx context.Context, t *moveTable) error {
 	// journal names them. Writers keep deleting while this pass scans, so
 	// those are set aside as the journal shows them, and only rows it does
 	// not explain count toward the cap that bounds what is held here.
+	// changedSince is every key the journal names in (s0, through]; both
+	// passes extend it, so each journal entry is read once per table.
 	changedSince, through := map[string]bool{}, s0
-	explain := func() error {
-		var head int64
-		if err := m.src.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq),0) FROM `+moveJournal).Scan(&head); err != nil {
+	changedThrough := func(head int64) error {
+		if head <= through {
+			return nil
+		}
+		n, err := m.journalKeys(ctx, m.src, t.name, through, head, changedSince)
+		if err != nil {
 			return err
 		}
-		if head > through {
-			changed, err := m.journalKeys(ctx, m.src, t.name, through, head)
-			if err != nil {
-				return err
-			}
-			for k := range changed {
-				changedSince[k] = true
-			}
-			through = head
+		if m.verifyJournalRead != nil {
+			m.verifyJournalRead(t.name, through, head, n)
+		}
+		through = head
+		return nil
+	}
+	observe := func() (int64, error) {
+		var head int64
+		if err := m.src.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq),0) FROM `+moveJournal).Scan(&head); err != nil {
+			return 0, err
+		}
+		m.watchBacklog(ctx, head-m.applied, false, 0, "backlog while checking "+t.name)
+		return head, nil
+	}
+	explain := func(head int64) error {
+		if err := changedThrough(head); err != nil {
+			return err
 		}
 		kept := missing[:0]
 		for _, k := range missing {
@@ -181,8 +188,12 @@ func (m *OnlineMove) verifyTable(ctx context.Context, t *moveTable) error {
 			}
 		}
 		batch = batch[:0]
+		head, err := observe()
+		if err != nil {
+			return err
+		}
 		if len(missing) > verifyMaxMissing {
-			if err := explain(); err != nil {
+			if err := explain(head); err != nil {
 				return err
 			}
 			if len(missing) > verifyMaxMissing {
@@ -207,14 +218,24 @@ func (m *OnlineMove) verifyTable(ctx context.Context, t *moveTable) error {
 	if err != nil {
 		return err
 	}
-	// SQLite to PostgreSQL.
-	cursor := ""
-	for {
+	// SQLite to PostgreSQL, up to the last key it holds now. Rows past it
+	// were written after S0, so the journal names them and they are
+	// replayed and rechecked like any later change; without the bound
+	// the pass would chase rows as fast as a writer adds them, as the
+	// copy would.
+	end, err := m.lastKey(ctx, t)
+	if err != nil {
+		return err
+	}
+	for cursor := ""; end != ""; {
+		if m.beforeVerifyChunk != nil {
+			m.beforeVerifyChunk(t.name)
+		}
 		src, err := m.src.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 		if err != nil {
 			return err
 		}
-		raw, last, err := m.readChunk(ctx, src, t, cursor, "", m.o.ChunkRows)
+		raw, last, err := m.readChunk(ctx, src, t, cursor, end, m.o.ChunkRows)
 		var head int64
 		if err == nil {
 			err = src.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq),0) FROM `+moveJournal).Scan(&head)
@@ -226,6 +247,10 @@ func (m *OnlineMove) verifyTable(ctx context.Context, t *moveTable) error {
 		if len(raw) == 0 {
 			break
 		}
+		// The pass replays nothing, so what writers add meanwhile waits in
+		// the journal: past the cap, background writers wait too, as they
+		// do for the copy.
+		m.watchBacklog(ctx, head-m.applied, false, 0, "backlog while checking "+t.name)
 		keys := make([]string, len(raw))
 		mine := make(map[string]moveRow, len(raw))
 		for i, v := range raw {
@@ -240,28 +265,29 @@ func (m *OnlineMove) verifyTable(ctx context.Context, t *moveTable) error {
 		if err != nil {
 			return err
 		}
-		var changed map[string]bool
 		for _, k := range keys {
 			if r, ok := theirs[k]; (ok && r.hash == mine[k].hash) || waiting[k] {
 				continue
 			}
-			if changed == nil {
-				if changed, err = m.journalKeys(ctx, m.src, t.name, s0, head); err != nil {
-					return err
-				}
+			if err := changedThrough(head); err != nil {
+				return err
 			}
-			if !changed[k] {
+			if !changedSince[k] {
 				r, ok := theirs[k]
 				return fmt.Errorf("%w: row %s differs (%s)", ErrMoveDiverged, k, t.rowDiff(mine[k], r, ok))
 			}
 		}
 		cursor = last
-		if len(raw) < m.o.ChunkRows {
+		if len(raw) < m.o.ChunkRows || cursor == end {
 			break
 		}
 	}
 	if len(missing) > 0 {
-		if err := explain(); err != nil {
+		head, err := observe()
+		if err != nil {
+			return err
+		}
+		if err := explain(head); err != nil {
 			return err
 		}
 		if len(missing) > 0 {
@@ -507,23 +533,82 @@ func (m *OnlineMove) recheck(ctx context.Context) (int, error) {
 		if t == nil || t.owned {
 			continue
 		}
-		mine, err := m.fetch(ctx, src, t, list, true)
+		_, mismatch, err := m.matchRecheck(ctx, src, t, list)
 		if err != nil {
 			return 0, err
 		}
-		theirs, err := m.fetch(ctx, m.tx(), t, list, false)
-		if err != nil {
-			return 0, err
-		}
-		for _, k := range list {
-			a, inSQLite := mine[k]
-			b, inPG := theirs[k]
-			if inSQLite != inPG || (inSQLite && a.hash != b.hash) {
-				return 0, fmt.Errorf("%w: %s row %s differs after the last changes", ErrMoveDiverged, table, k)
-			}
+		if mismatch != "" {
+			return 0, fmt.Errorf("%w: %s row %s differs after the last changes", ErrMoveDiverged, table, mismatch)
 		}
 	}
 	return n, nil
+}
+
+// recheckWhileServing clears the keys that agree in each small snapshot.
+// Replaying a later change to a cleared key queues it again in the same
+// transaction as that change. Keys that disagree stay queued.
+func (m *OnlineMove) recheckWhileServing(ctx context.Context) (int, error) {
+	var table, key string
+	cleared := 0
+	for {
+		rows, err := m.tx().QueryContext(ctx, `SELECT tbl, k FROM `+moveKeysTable+
+			` WHERE kind='recheck' AND (tbl,k)>(?,?) ORDER BY tbl,k LIMIT ?`, table, key, m.o.ChunkRows)
+		if err != nil {
+			return cleared, err
+		}
+		keys := map[string][]string{}
+		n := 0
+		if err := scanRows(rows, 2, func(v []any) error {
+			table, key = asString(v[0]), asString(v[1])
+			keys[table] = append(keys[table], key)
+			n++
+			return nil
+		}); err != nil {
+			return cleared, err
+		}
+		for name, list := range keys {
+			matching := list
+			if t := m.byName[name]; t != nil && !t.owned {
+				// Each fetch is one query per key batch. Newer source writes
+				// are still in the journal, regardless of which batch sees them.
+				matching, _, err = m.matchRecheck(ctx, m.src, t, list)
+				if err != nil {
+					return cleared, err
+				}
+			}
+			if err := m.removeKeys(ctx, m.tx(), "recheck", name, matching); err != nil {
+				return cleared, err
+			}
+			cleared += len(matching)
+		}
+		if n < m.o.ChunkRows {
+			return cleared, nil
+		}
+		if _, err := m.step(ctx); err != nil {
+			return cleared, err
+		}
+	}
+}
+
+func (m *OnlineMove) matchRecheck(ctx context.Context, src queryer, t *moveTable, keys []string) (matching []string, mismatch string, err error) {
+	mine, err := m.fetch(ctx, src, t, keys, true)
+	if err != nil {
+		return nil, "", err
+	}
+	theirs, err := m.fetch(ctx, m.tx(), t, keys, false)
+	if err != nil {
+		return nil, "", err
+	}
+	for _, k := range keys {
+		a, inSQLite := mine[k]
+		b, inPG := theirs[k]
+		if inSQLite == inPG && (!inSQLite || a.hash == b.hash) {
+			matching = append(matching, k)
+		} else if mismatch == "" {
+			mismatch = k
+		}
+	}
+	return matching, mismatch, nil
 }
 
 // MoveChecksums reads every table a move copies, on both sides, and

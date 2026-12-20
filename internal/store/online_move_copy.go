@@ -740,7 +740,7 @@ func (m *OnlineMove) copyTable(ctx context.Context, t *moveTable, done int) erro
 		if err != nil {
 			return err
 		}
-		m.watchBacklog(ctx, lag, true, "backlog while copying "+t.name)
+		m.watchBacklog(ctx, lag, true, min(m.o.ReplayRows, m.o.BacklogCap), "backlog while copying "+t.name)
 		if len(raw) < m.o.ChunkRows {
 			break
 		}
@@ -861,6 +861,13 @@ func (m *OnlineMove) replay(ctx context.Context, limit int) (int, error) {
 		total += n
 		if err != nil || limit > 0 || n == 0 || m.applied >= head {
 			return total, err
+		}
+		if m.stmts == nil {
+			lag, err := m.lag(ctx)
+			if err != nil {
+				return total, err
+			}
+			m.watchBacklog(ctx, lag, true, m.o.CutoverLag, "backlog while replaying recorded changes")
 		}
 	}
 }

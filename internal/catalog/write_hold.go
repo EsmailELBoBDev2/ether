@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -76,6 +77,8 @@ func untilWritten(ctx context.Context) context.Context {
 // queued behind a long one; the caller's context still bounds the whole
 // write.
 func (c *Catalog) retryCatalogWrite(ctx context.Context, write func(context.Context) error) error {
+	ctx, release := withoutProviderBudget(ctx)
+	defer release()
 	if store.DialectOf(c.db) != store.Postgres {
 		return write(ctx)
 	}
@@ -201,4 +204,38 @@ func (c *Catalog) writeSummaryChunks(ctx context.Context, count int, write func(
 		}
 	}
 	return nil
+}
+
+// providerBudgetKey holds the context a provider budget was set on
+// (withProviderBudget).
+type providerBudgetKey struct{}
+
+// withProviderBudget bounds the provider requests of work under ctx by d:
+// a TMDB fetch that hangs ends there. Its catalogue writes do not inherit
+// that deadline (withoutProviderBudget): a write that starts commits, or
+// ends with ctx itself, so a slow write shows as slow instead of as a
+// timeout that throws away what the fetch brought. ctx's own cancellation
+// (shutdown, an owner's cancel) still ends both.
+func withProviderBudget(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	timed, cancel := context.WithTimeout(ctx, d)
+	return context.WithValue(timed, providerBudgetKey{}, ctx), cancel
+}
+
+// withoutProviderBudget is ctx for a catalogue write: the values of ctx,
+// the cancellation of the context its provider budget was set on, and no
+// budget deadline. Without a provider budget it is ctx.
+func withoutProviderBudget(ctx context.Context) (context.Context, context.CancelFunc) {
+	parent, ok := ctx.Value(providerBudgetKey{}).(context.Context)
+	if !ok || parent == nil {
+		return ctx, func() {}
+	}
+	write, cancel := context.WithCancel(context.WithValue(context.WithoutCancel(ctx), providerBudgetKey{}, nil))
+	stop := context.AfterFunc(parent, cancel)
+	if parent.Err() != nil {
+		cancel() // AfterFunc's call runs in a goroutine of its own
+	}
+	return write, func() {
+		stop()
+		cancel()
+	}
 }

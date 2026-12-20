@@ -34,3 +34,21 @@ func TestSyncWriteRetriesEveryAbort(t *testing.T) {
 		t.Fatalf("sync write: %v with %d aborts left", err, left)
 	}
 }
+
+// A provider budget ends the fetch, never the catalogue write that stores
+// what it fetched; the context the budget was set on still ends both.
+func TestProviderBudgetLeavesCatalogueWrites(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	parent, cancelParent := context.WithCancel(t.Context())
+	defer cancelParent()
+	spent, stop := withProviderBudget(parent, 0)
+	defer stop()
+	<-spent.Done()
+	if err := c.retryCatalogWrite(spent, func(ctx context.Context) error { return ctx.Err() }); err != nil {
+		t.Fatalf("write under a spent provider budget: %v", err)
+	}
+	cancelParent()
+	if err := c.retryCatalogWrite(spent, func(ctx context.Context) error { return ctx.Err() }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("write after its parent ended: %v, want canceled", err)
+	}
+}

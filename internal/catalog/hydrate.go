@@ -276,7 +276,16 @@ func (c *Catalog) startHydration(ctx context.Context, refreshKey string, block b
 		bg, cancel = c.publicationContext(ctx)
 		bg = context.WithValue(bg, hydrationPublicationKey{}, h)
 	} else {
-		bg, cancel = context.WithTimeout(bg, hydrateBudget)
+		// The budget bounds the provider requests; the refresh's catalogue
+		// writes run to their commit (withProviderBudget), ended only by
+		// shutdown.
+		life, stopLife := c.shutdownContext(bg)
+		var stopBudget context.CancelFunc
+		bg, stopBudget = withProviderBudget(life, hydrateBudget)
+		cancel = func() {
+			stopBudget()
+			stopLife()
+		}
 	}
 	if !block || noReadWait(ctx) {
 		// Nobody waits for this refresh, so its catalogue writes take their

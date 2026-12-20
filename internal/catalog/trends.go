@@ -90,7 +90,7 @@ func (c *Catalog) refreshTrend(ctx context.Context, name string, typ core.MediaT
 			return trendSnapshot{}, nil
 		}
 		parent := ctx
-		ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+		ctx, cancel := withProviderBudget(ctx, 90*time.Second)
 		defer cancel()
 		items, err := c.fetchList(ctx, name, typ, trendPoolSize)
 		if errors.Is(err, tmdb.ErrNoKey) {
@@ -115,7 +115,7 @@ func (c *Catalog) refreshTrend(ctx context.Context, name string, typ core.MediaT
 			return old, err
 		}
 		at := c.now()
-		_, err = c.db.ExecContext(ctx, `INSERT INTO catalog_trends(name,media_type,items,fetched_at,attempted_at,failed) VALUES(?,?,?,?,?,0) ON CONFLICT(name,media_type) DO UPDATE SET items=excluded.items,fetched_at=excluded.fetched_at,attempted_at=excluded.attempted_at,failed=0`, name, string(typ), string(raw), at.Unix(), at.Unix())
+		_, err = c.db.ExecContext(parent, `INSERT INTO catalog_trends(name,media_type,items,fetched_at,attempted_at,failed) VALUES(?,?,?,?,?,0) ON CONFLICT(name,media_type) DO UPDATE SET items=excluded.items,fetched_at=excluded.fetched_at,attempted_at=excluded.attempted_at,failed=0`, name, string(typ), string(raw), at.Unix(), at.Unix())
 		if err != nil {
 			return old, err
 		}

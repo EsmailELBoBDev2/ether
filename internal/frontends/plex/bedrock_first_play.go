@@ -34,8 +34,18 @@ const (
 	coldTVQueuePlayProbeWait = time.Second
 )
 
-func usesSharedSubtitleProbe(pr *Request) bool {
-	return plexMobileOrTVBedrockClient(pr) && !plexFireTV(pr) && !googleTVStreamer(pr)
+func (s *Server) usesSharedSubtitleProbe(pr *Request) bool {
+	if !plexMobileOrTVBedrockClient(pr) || plexFireTV(pr) {
+		return false
+	}
+	if googleTVStreamer(pr) {
+		// The Streamer builds its menus from the queue and metadata before
+		// /decision sends the playback profile. Only the shared header probe
+		// can hand off its pick for validation under the eventual play caps.
+		_, ok := s.playback().(plexPlayHeaderProber)
+		return ok
+	}
+	return true
 }
 
 func plexFireTV(pr *Request) bool {
@@ -126,7 +136,8 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 		return true
 	}
 	_, _, exact := s.mediaInfoWithSource(ctx, pr, t)
-	if !exact && googleTVStreamer(pr) && (play == nil || pr.ProfileExtra == "") {
+	sharedTracks := s.usesSharedSubtitleProbe(pr)
+	if !exact && !sharedTracks && googleTVStreamer(pr) && (play == nil || pr.ProfileExtra == "") {
 		return s.joinActivePrepare(ctx, pr, t)
 	}
 	caps := s.clientCapsForKey(pr, t.Key)
@@ -152,11 +163,10 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 		caps = preferFireTVSource(caps)
 	}
 	wait := queuePlayProbeWait
-	sharedTracks := usesSharedSubtitleProbe(pr)
 	if !sharedTracks && plexMobileOrTVBedrockClient(pr) {
 		wait = playIntentProbeWait
 	}
-	if !exact && (plexFireTV(pr) || googleTVStreamer(pr)) {
+	if !exact && !sharedTracks && (plexFireTV(pr) || googleTVStreamer(pr)) {
 		wait = coldTVQueuePlayProbeWait
 	}
 	deadline := s.queueProbeWaits.deadline(queueProbeKey{pr.User.ID, pr.ClientID, itemID}, time.Now(), wait)
@@ -263,7 +273,7 @@ func (s *Server) playIntentFirstPlay(ctx, reqCtx context.Context, pr *Request, t
 	if reqCtx == nil {
 		reqCtx = ctx
 	}
-	sharedTracks := usesSharedSubtitleProbe(pr)
+	sharedTracks := s.usesSharedSubtitleProbe(pr)
 	if !sharedTracks && s.joinActivePrepare(reqCtx, pr, t) {
 		return true
 	}

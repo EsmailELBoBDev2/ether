@@ -593,6 +593,10 @@ func TestShieldQueueWithCachedTracksJoinsActiveDecision(t *testing.T) {
 	checkAndroidQueueReplacement(t, "Plex for Android (TV)", "SHIELD Android TV")
 }
 
+func TestGoogleTVQueueWithCachedTracksJoinsActiveDecision(t *testing.T) {
+	checkAndroidQueueReplacement(t, "Plex for Android (TV)", "Google TV Streamer")
+}
+
 func TestMobileQueueWithCachedTracksJoinsActiveDecision(t *testing.T) {
 	checkAndroidQueueReplacement(t, "Plex for Android (Mobile)", "SM-F956U")
 }
@@ -728,6 +732,19 @@ func TestDirectPlayFirstPlayExposesEmbeddedSubtitlesAndSelectsAlwaysOn(t *testin
 			},
 		},
 		{
+			// The Streamer omits the profile on its queue and reads metadata
+			// before /decision. Both responses feed its first track menu.
+			name: "plex-for-android-tv-streamer",
+			headers: []string{
+				"X-Plex-Product", "Plex for Android (TV)",
+				"X-Plex-Platform", "Android",
+				"X-Plex-Device", "Google TV Streamer",
+				"X-Plex-Model", "kirkwood",
+				"X-Plex-Client-Identifier", "plex-streamer-1663",
+				"X-Plex-Session-Identifier", "sess-streamer-1663",
+			},
+		},
+		{
 			name: "plex-for-android-tv-shield",
 			headers: []string{
 				"X-Plex-Product", "Plex for Android (TV)",
@@ -812,7 +829,7 @@ func TestDirectPlayFirstPlayExposesEmbeddedSubtitlesAndSelectsAlwaysOn(t *testin
 			}
 			var sourceResolver core.Resolver = rs
 			var pick *blockedAutoPick
-			if client.name == "plex-for-android-tv-shield" {
+			if client.name == "plex-for-android-tv-shield" || client.name == "plex-for-android-tv-streamer" {
 				pick = &blockedAutoPick{Resolver: rs, ready: make(chan struct{}), release: make(chan struct{})}
 				sourceResolver = pick
 			}

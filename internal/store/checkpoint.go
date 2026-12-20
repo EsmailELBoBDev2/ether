@@ -6,11 +6,9 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/livestat"
 	"github.com/braedonsaunders/ether/internal/schedule"
 )
 
@@ -167,16 +165,11 @@ func CheckpointBulkWrite(ctx context.Context, db *sql.DB) error {
 	return err
 }
 
+// walLargerThan reports whether db's WAL is over limit. A WAL that cannot
+// be measured is an error, never within limit.
 func walLargerThan(ctx context.Context, db *sql.DB, limit int64) (bool, error) {
-	path, err := sqlitePath(ctx, db)
-	if err != nil || path == "" {
-		return false, err
-	}
-	st, err := livestat.Stat(path + "-wal")
-	if os.IsNotExist(err) {
-		return false, nil
-	}
-	return err == nil && st.Size() > limit, err
+	size, err := WALSize(ctx, db)
+	return err == nil && size > limit, err
 }
 
 // walOverBudget also checks active frames: backfilled pages remain in the WAL
@@ -265,7 +258,11 @@ func tryReclaimWAL(ctx context.Context, conn *sql.Conn, version int64) (bool, er
 		return false, err
 	}
 	busy, _, _, err := walCheckpoint(context.WithValue(ctx, checkpointFenceKey{}, gate), conn, "TRUNCATE")
-	return err == nil && busy == 0, err
+	if err != nil || busy != 0 {
+		return false, err
+	}
+	gate.truncatedWAL()
+	return true, nil
 }
 
 // TruncateWAL runs a TRUNCATE checkpoint when the WAL file is larger than
@@ -278,14 +275,9 @@ func TruncateWAL(ctx context.Context, db *sql.DB, wait time.Duration) (bool, err
 	if db == nil || DialectOf(db) == Postgres {
 		return false, nil
 	}
-	var seq int
-	var name, path string
-	if err := db.QueryRowContext(ctx, `PRAGMA database_list`).Scan(&seq, &name, &path); err != nil || path == "" {
+	large, err := walLargerThan(ctx, db, journalSizeLimit)
+	if err != nil || !large {
 		return false, err
-	}
-	st, err := livestat.Stat(path + "-wal")
-	if err != nil || st.Size() <= journalSizeLimit {
-		return false, nil
 	}
 	conn, err := db.Conn(ctx)
 	if err != nil {

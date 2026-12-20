@@ -4,12 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"path/filepath"
 	"strings"
 	"time"
 	"weak"
-
-	"github.com/braedonsaunders/ether/internal/livestat"
 )
 
 // The WAL budget of chunk writers.
@@ -140,27 +137,58 @@ type walHold struct {
 	failed  bool // a failed attempt has been logged
 }
 
-// walPathOf is the WAL of the database file at path. SQLite names the WAL
-// after the file it opened, symbolic links resolved.
-func walPathOf(path string) string {
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		path = real
+// walPath is the WAL of the file SQLite opened on this gate, "" until a
+// connection has opened it.
+func (g *writeGate) walPath() string {
+	if g == nil {
+		return ""
 	}
-	return path + "-wal"
+	if wal := g.walFile.Load(); wal != nil {
+		return *wal
+	}
+	return ""
 }
 
-// walSize is the size of the WAL file, 0 when there is none. It asks the
-// open file (livestat): on Windows a stat by path reads the directory entry,
-// which says 0 bytes for as long as SQLite holds the WAL open.
-func (g *writeGate) walSize() int64 {
-	if g == nil || g.walPath == "" {
-		return 0
+// openedFile records the file a connection of this gate opened, as SQLite
+// names it (sqliteMainFile). Every connection does, so the WAL measured is
+// always the one SQLite writes.
+func (g *writeGate) openedFile(file string) {
+	if g == nil || file == "" {
+		return
 	}
-	size, err := livestat.Size(g.walPath)
-	if err != nil {
-		return 0
+	wal := walFileOf(file)
+	if current := g.walFile.Load(); current == nil || *current != wal {
+		g.walFile.Store(&wal)
 	}
-	return size
+}
+
+// errWALUnnamed is the measure of a gate on which no connection has opened
+// the file yet.
+var errWALUnnamed = errors.New("store: no connection has opened the database, so its write-ahead log has no name yet")
+
+// walSize is the size of the WAL file (measureWAL): 0 when there is none,
+// an error when it is there and cannot be measured. A WAL that cannot be
+// measured is over budget: chunk turns stop until it is truncated.
+func (g *writeGate) walSize() (int64, error) {
+	if g == nil {
+		return 0, nil
+	}
+	wal := g.walPath()
+	if wal == "" {
+		return 0, errWALUnnamed
+	}
+	if measure := g.walMeasure.Load(); measure != nil {
+		return (*measure)(wal)
+	}
+	return measureWAL(wal)
+}
+
+// truncatedWAL tells the end of the holder's turn that the turn truncated
+// the WAL, which is then empty whether or not it can be measured.
+func (g *writeGate) truncatedWAL() {
+	g.mu.Lock()
+	g.walTruncated = true
+	g.mu.Unlock()
 }
 
 // reclaimableLocked reports whether this process can truncate the WAL at
@@ -174,14 +202,16 @@ func (g *writeGate) reclaimableLocked() bool {
 // settleWALLocked applies the WAL size measured at the end of a turn. A
 // chunk that left the WAL over its budget begins a hold. Any turn that finds
 // it within budget again, or finds that nothing here could truncate it, ends
-// one. report, when not nil, logs the change once mu is released.
-func (g *writeGate) settleWALLocked(size int64, chunk bool) (report func()) {
-	over := size > g.walBudget.Load() && g.reclaimableLocked()
+// one. A WAL that could not be measured (sizeErr) is over its budget: the
+// hold that follows ends with a truncate, which leaves it empty. report,
+// when not nil, logs the change once mu is released.
+func (g *writeGate) settleWALLocked(size int64, sizeErr error, chunk bool) (report func()) {
+	over := (sizeErr != nil || size > g.walBudget.Load()) && g.reclaimableLocked()
 	switch {
 	case over && chunk && g.walHold == nil:
-		return g.beginHoldLocked(size)
+		return g.beginHoldLocked(size, sizeErr)
 	case !over && g.walHold != nil:
-		return g.endHoldLocked(size)
+		return g.endHoldLocked(size, sizeErr)
 	}
 	return nil
 }
@@ -189,7 +219,7 @@ func (g *writeGate) settleWALLocked(size int64, chunk bool) (report func()) {
 // beginHoldLocked holds chunk turns and starts the reclaimer. A chunk that
 // already queues for a turn leaves the queue to wait for the WAL instead: it
 // gives back its admission slot on the way (RunChunkTx).
-func (g *writeGate) beginHoldLocked(size int64) (report func()) {
+func (g *writeGate) beginHoldLocked(size int64, sizeErr error) (report func()) {
 	g.walHolds++
 	hold := &walHold{done: make(chan struct{}), seq: g.walHolds, began: time.Now(), events: g.walEvents.Load(), settled: -1}
 	g.walHold = hold
@@ -211,12 +241,12 @@ func (g *writeGate) beginHoldLocked(size int64) (report func()) {
 	budget := g.walBudget.Load()
 	return func() {
 		storeLog().Info("store: the write-ahead log is over its budget; background chunk writers wait until it is truncated",
-			"wal", g.walPath, "hold", hold.seq, "wal_bytes", size, "budget_bytes", budget, "writers", queued)
+			"wal", g.walPath(), "hold", hold.seq, "wal_bytes", walLogValue(size, sizeErr), "budget_bytes", budget, "writers", queued)
 	}
 }
 
 // endHoldLocked lets chunk turns start again.
-func (g *writeGate) endHoldLocked(size int64) (report func()) {
+func (g *writeGate) endHoldLocked(size int64, sizeErr error) (report func()) {
 	hold := g.walHold
 	g.walHold = nil
 	g.walHolding.Store(false)
@@ -225,7 +255,7 @@ func (g *writeGate) endHoldLocked(size int64) (report func()) {
 	events := g.walEvents.Load() - hold.events
 	return func() {
 		storeLog().Info("store: background chunk writers resumed",
-			"wal", g.walPath, "hold", hold.seq, "wal_bytes", size, "writers", writers, "duration", time.Since(hold.began),
+			"wal", g.walPath(), "hold", hold.seq, "wal_bytes", walLogValue(size, sizeErr), "writers", writers, "duration", time.Since(hold.began),
 			"attempts", attempts, "events", events)
 	}
 }
@@ -234,11 +264,11 @@ func (g *writeGate) endHoldLocked(size int64) (report func()) {
 // within budget, or found that it cannot truncate it. A hold that has ended
 // already, or a later one, is left alone.
 func (g *writeGate) endHold(hold *walHold) {
-	size := g.walSize()
+	size, sizeErr := g.walSize()
 	g.mu.Lock()
 	var report func()
 	if g.walHold == hold {
-		report = g.endHoldLocked(size)
+		report = g.endHoldLocked(size, sizeErr)
 	}
 	g.mu.Unlock()
 	if report != nil {
@@ -344,7 +374,7 @@ func (g *writeGate) attempted(hold *walHold, seen int64, err error) {
 	g.mu.Unlock()
 	if first {
 		storeLog().Warn("store: could not truncate the write-ahead log; background chunk writers keep waiting and the next try follows the next writer or reader",
-			"wal", g.walPath, "hold", hold.seq, "wal_bytes", g.walSize(), "err", err)
+			"wal", g.walPath(), "hold", hold.seq, "wal_bytes", walLogValue(g.walSize()), "err", err)
 	}
 	// Last, so that a settled attempt has nothing left to do or to say.
 	g.mu.Lock()
@@ -356,9 +386,11 @@ func (g *writeGate) attempted(hold *walHold, seen int64, err error) {
 // then truncate under the writer fence. A reader on an older snapshot, a
 // writer's turn or another checkpoint stops it without waiting.
 func (g *writeGate) reclaimOnce(ctx context.Context, hold *walHold) error {
-	if g.walSize() <= g.walBudget.Load() {
+	if size, err := g.walSize(); err == nil && size <= g.walBudget.Load() {
 		// Truncated by someone else (the runtime checkpointer, another
-		// process), or the file is gone.
+		// process), or the file is gone. A WAL that cannot be measured
+		// is truncated below, which tells the end of the fence's turn
+		// that it is empty.
 		g.endHold(hold)
 		return nil
 	}

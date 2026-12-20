@@ -33,13 +33,13 @@ func TestBackgroundChunksKeepWALWithinBudget(t *testing.T) {
 	}
 	defer db.Close()
 	gate := gateOfDB(ctx, db)
-	if gate == nil || gate.walPath == "" {
-		t.Fatal("database file has no writer gate")
+	if gate == nil || gate.walPath() == "" {
+		t.Fatalf("database file has no writer gate, or no WAL name (%q)", gate.walPath())
 	}
 	// After the deferred close: a hold the last chunk began ends here.
 	t.Cleanup(func() { awaitReclaimerExit(gate) })
 	gate.walBudget.Store(budget)
-	walSize := gate.walSize
+	walSize := func() int64 { return measuredWAL(t, gate) }
 	var pageSize int64
 	if err := db.QueryRowContext(ctx, `PRAGMA page_size`).Scan(&pageSize); err != nil {
 		t.Fatal(err)
@@ -156,7 +156,7 @@ func TestBackgroundChunksKeepWALWithinBudget(t *testing.T) {
 	for i := 0; walHoldOf(gate) == nil; i++ {
 		size := walSize()
 		if i > 0 && size <= last {
-			t.Fatalf("the WAL measures %d bytes after chunk %d, %d before it: its size is not measured", size, i, last)
+			t.Fatalf("the WAL %s measures %d bytes after chunk %d, %d before it: its size is not measured", gate.walPath(), size, i, last)
 		}
 		if size > budget {
 			t.Fatalf("WAL of %d bytes after %d chunks, over its %d-byte budget, and background turns are not held", size, i, budget)
@@ -200,6 +200,17 @@ func TestBackgroundChunksKeepWALWithinBudget(t *testing.T) {
 	if peak > bound {
 		t.Errorf("WAL reached %d bytes; budget %d plus one chunk is %d", peak, budget, bound)
 	}
+}
+
+// measuredWAL is the size of gate's WAL. A measure that fails fails the
+// test with the WAL's name and the error; it is safe in any goroutine.
+func measuredWAL(t testing.TB, gate *writeGate) int64 {
+	t.Helper()
+	size, err := gate.walSize()
+	if err != nil {
+		t.Errorf("the WAL %q is not measured: %v", gate.walPath(), err)
+	}
+	return size
 }
 
 // walHoldOf is closed when the gate's hold on chunk turns ends, nil when
@@ -246,7 +257,7 @@ func awaitHold(t *testing.T, g *writeGate, waiting int) {
 	t.Helper()
 	hold := walHoldOf(g)
 	if hold == nil {
-		t.Fatalf("chunk turns are not held, with a WAL of %d bytes and a %d-byte budget", g.walSize(), g.walBudget.Load())
+		t.Fatalf("chunk turns are not held, with a WAL of %d bytes and a %d-byte budget", measuredWAL(t, g), g.walBudget.Load())
 	}
 	for {
 		if held, n, settled := holdState(g); held && n == waiting && settled {
@@ -318,7 +329,7 @@ func holdChunk(ctx context.Context, db *sql.DB) error {
 func holdBehind(t *testing.T, db *sql.DB, gate *writeGate) {
 	t.Helper()
 	budget := gate.walBudget.Load()
-	last := gate.walSize()
+	last := measuredWAL(t, gate)
 	for i := 1; ; i++ {
 		if err := holdChunk(context.Background(), db); err != nil {
 			t.Fatal(err)
@@ -326,9 +337,9 @@ func holdBehind(t *testing.T, db *sql.DB, gate *writeGate) {
 		if held, _, _ := holdState(gate); held {
 			return
 		}
-		size := gate.walSize()
+		size := measuredWAL(t, gate)
 		if size <= last {
-			t.Fatalf("the WAL measures %d bytes after chunk %d, %d before it: its size is not measured", size, i, last)
+			t.Fatalf("the WAL %s measures %d bytes after chunk %d, %d before it: its size is not measured", gate.walPath(), size, i, last)
 		}
 		if size > budget {
 			t.Fatalf("chunk %d left a WAL of %d bytes, over the %d-byte budget, and chunk turns are not held", i, size, budget)
@@ -457,8 +468,8 @@ func TestWALHoldNeverUnderSnapshotFence(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if size := gate.walSize(); size <= holdBudget {
-			t.Fatalf("WAL of %d bytes is within the %d-byte budget; the test proves nothing", size, holdBudget)
+		if size := measuredWAL(t, gate); size <= holdBudget {
+			t.Fatalf("WAL %s of %d bytes is within the %d-byte budget; the test proves nothing", gate.walPath(), size, holdBudget)
 		}
 		if n := holdCount(gate); n != 0 {
 			t.Fatalf("%d holds began under the fence", n)
@@ -478,8 +489,8 @@ func TestWALHoldNeverUnderSnapshotFence(t *testing.T) {
 		if !UpgradeSnapshotPending(ctx, db) {
 			t.Skip("the filesystem cloned the database file; the upgrade was not fenced")
 		}
-		if size := gate.walSize(); size <= holdBudget {
-			t.Fatalf("WAL of %d bytes is within the %d-byte budget; the test proves nothing", size, holdBudget)
+		if size := measuredWAL(t, gate); size <= holdBudget {
+			t.Fatalf("WAL %s of %d bytes is within the %d-byte budget; the test proves nothing", gate.walPath(), size, holdBudget)
 		}
 		if n := holdCount(gate); n != 0 {
 			t.Fatalf("%d holds began during the open", n)
@@ -508,8 +519,8 @@ func TestWALHoldNeverUnderSnapshotFence(t *testing.T) {
 		if err := first.Close(); err != nil {
 			t.Fatal(err)
 		}
-		if size := gate.walSize(); size <= holdBudget {
-			t.Fatalf("WAL of %d bytes is within the %d-byte budget; the test proves nothing", size, holdBudget)
+		if size := measuredWAL(t, gate); size <= holdBudget {
+			t.Fatalf("WAL %s of %d bytes is within the %d-byte budget; the test proves nothing", gate.walPath(), size, holdBudget)
 		}
 		db, err := openAsServer(ctx, dir, true)
 		if err != nil {
@@ -553,8 +564,8 @@ func TestWALHoldNeverInOpenOrMaintenance(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if size := gate.walSize(); size <= holdBudget {
-			t.Fatalf("WAL of %d bytes is within the %d-byte budget; the test proves nothing", size, holdBudget)
+		if size := measuredWAL(t, gate); size <= holdBudget {
+			t.Fatalf("WAL %s of %d bytes is within the %d-byte budget; the test proves nothing", gate.walPath(), size, holdBudget)
 		}
 		if n := holdCount(gate); n != 0 {
 			t.Fatalf("%d holds began in maintenance mode", n)
@@ -666,8 +677,8 @@ func TestWALHoldKeepsNoAdmissionSlot(t *testing.T) {
 		if err := <-first; err != nil {
 			t.Fatal(err)
 		}
-		if size := gate.walSize(); size <= holdBudget {
-			t.Fatalf("the first chunk left a WAL of %d bytes, within the %d-byte budget: its size is not measured", size, holdBudget)
+		if size := measuredWAL(t, gate); size <= holdBudget {
+			t.Fatalf("the first chunk left a WAL %s of %d bytes, within the %d-byte budget: its size is not measured", gate.walPath(), size, holdBudget)
 		}
 		awaitHold(t, gate, 1)
 		gate.mu.Lock()
@@ -772,7 +783,7 @@ func (h *walLogCount) count(gate *writeGate, prefix string) int {
 	defer h.mu.Unlock()
 	n := 0
 	for _, rec := range h.recs {
-		if rec.wal == gate.walPath && strings.HasPrefix(rec.msg, prefix) {
+		if rec.wal == gate.walPath() && strings.HasPrefix(rec.msg, prefix) {
 			n++
 		}
 	}

@@ -159,7 +159,10 @@ type Channel struct {
 	DVRMinutes           int             `json:"dvrMinutes,omitempty"`
 	Personal             *PersonalRecipe `json:"personal,omitempty"`
 	personalViewer       *core.User
-	Screens              *ChannelScreens `json:"screens,omitempty"`
+	// scheduleBound, set on a check copy while the schedule builds, is the
+	// rating bound that stands in for the unknown programme airing now.
+	scheduleBound *string
+	Screens       *ChannelScreens `json:"screens,omitempty"`
 
 	Look *ChannelLook `json:"look,omitempty"`
 	// clipDuration is supplied on a channel copy; scheduling performs no I/O.

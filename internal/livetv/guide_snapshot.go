@@ -49,6 +49,7 @@ type virtualGuideCache struct {
 	epoch          int64
 	revision       uint64
 	lastDemand     time.Time
+	ratingBounds   *scheduleRatingBounds
 	channelDemand  map[string]time.Time
 	timelineDemand map[string]time.Time
 	timeline       map[string]*virtualGuideSnapshot

@@ -408,18 +408,22 @@ func TestChannelPageOffMatchesDisabled(t *testing.T) {
 // list) asks for the lineup. The lineup never waits for it. Until the schedule
 // shows what is airing, the channel is hidden from every viewer a restriction
 // could hide it from (rating, library, their own title rules, a PIN on some
-// of its titles) and shown at once to everyone else. The build starts either
-// way.
+// of its titles) and shown at once to everyone else. A rating limit reads the
+// channel's schedule rating bound from its saved programming instead, so a
+// viewer whose limit admits every title the channel can air sees it cold and
+// warm alike. The build starts either way.
 func TestAllowedChannelsSkipsColdVirtualGuide(t *testing.T) {
 	const (
 		openID     = 8
 		ratedID    = 7
 		libraryID  = 9
 		filteredID = 10
+		boundID    = 11
 	)
 	viewers := map[string]*core.User{
 		"unrestricted":     {ID: openID},
 		"rating limit":     {ID: ratedID, MaxContentRating: "G"},
+		"limit admits all": {ID: boundID, MaxContentRating: "PG"},
 		"library limit":    {ID: libraryID, AllowedLibraries: []core.LibraryID{core.LibraryShows}},
 		"adult title rule": {ID: filteredID},
 	}
@@ -497,7 +501,7 @@ func TestAllowedChannelsSkipsColdVirtualGuide(t *testing.T) {
 				if got[pinned.ID] {
 					t.Fatalf("%s: cold channel with PIN-locked titles listed: %v", name, got)
 				}
-				if want := name == "unrestricted"; got[virtual.ID] != want {
+				if want := name == "unrestricted" || name == "limit admits all"; got[virtual.ID] != want {
 					t.Fatalf("%s: cold virtual channel listed = %v, want %v", name, got[virtual.ID], want)
 				}
 				permitted, err := s.PermittedChannels(ctx, u, []string{virtual.ID, pinned.ID})
@@ -507,7 +511,7 @@ func TestAllowedChannelsSkipsColdVirtualGuide(t *testing.T) {
 				if _, ok := permitted[pinned.ID]; ok {
 					t.Fatalf("%s: cold PIN-locked channel permitted", name)
 				}
-				if _, ok := permitted[virtual.ID]; ok != (name == "unrestricted") {
+				if _, ok := permitted[virtual.ID]; ok != (name == "unrestricted" || name == "limit admits all") {
 					t.Fatalf("%s: cold virtual channel permitted = %v", name, ok)
 				}
 			}
@@ -525,7 +529,7 @@ func TestAllowedChannelsSkipsColdVirtualGuide(t *testing.T) {
 			if err := s.refreshVirtualGuide(ctx); err != nil {
 				t.Fatal(err)
 			}
-			for _, name := range []string{"unrestricted", "library limit", "adult title rule"} {
+			for _, name := range []string{"unrestricted", "limit admits all", "library limit", "adult title rule"} {
 				if got := list(viewers[name]); !got[virtual.ID] || !got[pinned.ID] {
 					t.Fatalf("%s: warm lineup %v", name, got)
 				}

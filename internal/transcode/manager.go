@@ -340,6 +340,10 @@ type Manager struct {
 	onChangeHooks   []func()
 	hwGate          *hardwareCapacity
 	hwFailed        map[hardwareRoute]time.Time
+	// qsvModeFailed holds Quick Sync rate controls whose encode failed on a
+	// device during playback (qsv.go). Guarded by qsvModeMu.
+	qsvModeMu     sync.Mutex
+	qsvModeFailed map[qsvModeFailure]bool
 	hwLastWorking   bool
 	hwWorkingKnown  bool
 	hwCooldownTimer *time.Timer

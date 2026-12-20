@@ -614,7 +614,7 @@ func skipHardwareCooldown(s runSpec, stderr string) bool {
 	if (hardwareInitCheck{device: true}).failed(stderr) {
 		return false
 	}
-	return safeHardwareParameterRetry(s, stderr) || rateControlFailure(s, stderr) || !looksLikeEncoderFailure(stderr, s)
+	return safeHardwareParameterRetry(s, stderr) || rateControlFailure(s, stderr) || qsvEncodeFailed(s, stderr) || !looksLikeEncoderFailure(stderr, s)
 }
 
 // rateControlFailure reports an encode that the encoder's own rate control

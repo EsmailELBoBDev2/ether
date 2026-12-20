@@ -1066,6 +1066,9 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			if retry := s.qsvRetries[routeFor(st.hw)]; spec.Decision.VideoCodec == retry.codec && spec.Rate.Quality == retry.quality {
 				spec.QSVMode = retry.mode
 			}
+			if mode := s.m.qsvModeFor(*spec); mode != "" {
+				spec.QSVMode = mode
+			}
 			// This short encode only primes a copy session. Keep its UHD Main10
 			// input off Radeon VCN even if it arrives before any competing run.
 			if rp.mode == ModeFastStart && s.decision.VideoCopy && !spec.Decision.VideoCopy &&

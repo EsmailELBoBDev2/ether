@@ -49,11 +49,17 @@ func (f *hardwareFailover) rejectFor(m *Manager, hw core.HWAccel, reason string)
 
 // rejectEncoderFailure takes a failed encoder route out of this session. A
 // device fault also records the route as unhealthy for every session. A run
-// stopped by its own rate control showed no device fault: other sessions and
-// later runs keep the GPU, without a recovery cooldown.
+// stopped by its own rate control, or an Intel encode that failed after the
+// device opened (MFX_ERR_DEVICE_FAILED, qsvEncodeFailed), showed no device
+// fault: other sessions and later runs keep the GPU, without a recovery
+// cooldown.
 func (f *hardwareFailover) rejectEncoderFailure(m *Manager, spec runSpec, stderr, reason string) {
 	if rateControlFailure(spec, stderr) {
 		f.reject(spec.Accel, "hardware encoder could not keep to this video's bitrate limit")
+		return
+	}
+	if qsvEncodeFailed(spec, stderr) {
+		f.reject(spec.Accel, "hardware encoder could not convert this video")
 		return
 	}
 	f.rejectFor(m, spec.Accel, reason)

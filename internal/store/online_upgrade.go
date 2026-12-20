@@ -445,6 +445,7 @@ func applySQLiteMigration(ctx context.Context, tx *sql.Tx, m migration) error {
 		return err
 	}
 	WorkProgress(ctx, "statistics", 0, 0)
+	defer accountPart(ctx, "statistics")()
 	if err := analyseNewIndexes(ctx, tx); err != nil {
 		return fmt.Errorf("statistics: %w", err)
 	}

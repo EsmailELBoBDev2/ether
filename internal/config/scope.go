@@ -146,6 +146,7 @@ var mixedSections = map[string]map[string]Scope{
 		"preloadContent":           Local,
 		"preloadHouseholdWeight":   Local,
 		"preloadHouseholdScope":    Local,
+		"preloadHouseholdViewers":  Local,
 		"preloadEpisodesAhead":     Local,
 		"preloadHistoryDays":       Local,
 		"retentionDays":            Local,

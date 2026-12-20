@@ -592,6 +592,7 @@ export interface EtherConfig {
     preloadContent?: string;
     preloadHouseholdWeight?: number;
     preloadHouseholdScope?: string;
+    preloadHouseholdViewers?: number[];
     preloadEpisodesAhead?: number;
     preloadHistoryDays?: number;
     mode?: string;

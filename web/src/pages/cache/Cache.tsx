@@ -24,6 +24,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { useInlineConfigError } from "../../components/ConfigProblems";
 import { MoreOptions } from "../../components/ConfigSection";
+import { useViewers, viewerName } from "../../components/pickers";
 import { Drawer } from "../../components/Drawer";
 import { ResponsiveActions } from "../../components/ResponsiveActions";
 import { RestartButton } from "../../components/RestartDrawer";
@@ -1339,10 +1340,18 @@ export default function Cache() {
                         options={[
                           { value: "home", label: t("Owner & Plex Home members") },
                           { value: "all", label: t("All active shared viewers") },
+                          { value: "viewers", label: t("Specific viewers") },
                         ]}
                       />
                     }
                   />
+                  {draft.preloadHouseholdScope === "viewers" && (
+                    <PreloadViewerChoice
+                      disabled={!shelfEnabled}
+                      value={draft.preloadHouseholdViewers ?? []}
+                      onChange={(ids) => patch({ preloadHouseholdViewers: ids })}
+                    />
+                  )}
                   {draft.preloadContent !== "movies" && (
                     <SettingsRow
                       setting="episode-window-per-show"
@@ -2180,5 +2189,51 @@ export default function Cache() {
         )}
       </Drawer>
     </Workspace>
+  );
+}
+
+/** Chooses the viewers whose history guides the preload shelf. */
+function PreloadViewerChoice({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: number[];
+  onChange: (ids: number[]) => void;
+  disabled: boolean;
+}) {
+  const { viewers } = useViewers();
+  const active = (viewers ?? []).filter((v) => v.accessStatus !== "inactive");
+  return (
+    <SettingsRow
+      setting="learn-from-viewers"
+      title={t("Viewers to learn from")}
+      description={t(
+        "Only these viewers' watching guides the shelf. Inactive viewers are skipped.",
+      )}
+      control={
+        <div
+          role="group"
+          aria-label={t("Viewers to learn from")}
+          className="grid max-h-56 gap-1 overflow-y-auto text-sm sm:min-w-48"
+        >
+          {active.map((v) => (
+            <label key={v.id} className="flex items-center gap-2 max-md:min-h-10">
+              <input
+                type="checkbox"
+                disabled={disabled}
+                checked={value.includes(v.id)}
+                onChange={(e) =>
+                  onChange(
+                    e.target.checked ? [...value, v.id] : value.filter((id) => id !== v.id),
+                  )
+                }
+              />
+              <span className="min-w-0 break-words">{viewerName(v)}</span>
+            </label>
+          ))}
+        </div>
+      }
+    />
   );
 }

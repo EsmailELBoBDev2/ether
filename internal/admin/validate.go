@@ -965,8 +965,14 @@ func (v *validator) cache(section string, c config.Cache) {
 	if m := c.PlaybackReadAheadMinutes; m != nil && (*m < 0 || *m > config.MaxPlaybackReadAheadMinutes) {
 		v.add(section+".playbackReadAheadMinutes", "must be between 0 and %d minutes", config.MaxPlaybackReadAheadMinutes)
 	}
-	if s := c.PreloadHouseholdScope; s != "" && s != "home" && s != "all" {
-		v.add(section+".preloadHouseholdScope", "must be home or all")
+	if s := c.PreloadHouseholdScope; s != "" && s != "home" && s != "all" && s != "viewers" {
+		v.add(section+".preloadHouseholdScope", "must be home, all or viewers")
+	}
+	if c.PreloadHouseholdScope == "viewers" && c.PreloadEnabled && len(c.PreloadHouseholdViewers) == 0 {
+		v.add(section+".preloadHouseholdViewers", "choose at least one viewer")
+	}
+	if len(c.PreloadHouseholdViewers) > 64 {
+		v.add(section+".preloadHouseholdViewers", "choose at most 64 viewers")
 	}
 	if n := c.PreloadEpisodesAhead; n < 0 || n > 24 {
 		v.add(section+".preloadEpisodesAhead", "must be between 0 and 24 (0 uses 3)")

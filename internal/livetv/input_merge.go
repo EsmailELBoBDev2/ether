@@ -187,7 +187,7 @@ func (s *Service) previewMergeIndex(ctx context.Context) (*inputMergeIndex, erro
 			return cached, nil
 		}
 
-		cs, err := s.chanSnap.read(ctx, s.o.DB, rev)
+		cs, err := s.chanSnap.read(ctx, s.o.DB, rev, s.o.DB)
 		if err != nil {
 			return nil, err
 		}

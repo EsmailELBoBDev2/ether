@@ -818,6 +818,12 @@ func (s *Service) Channel(ctx context.Context, id string) (Channel, error) {
 	if err == nil {
 		err = json.Unmarshal(b, &c)
 	}
+	if err == nil {
+		var derived []Channel
+		if derived, err = derivedStreamArchives(ctx, s.o.DB, s.o.DB, []Channel{c}); err == nil {
+			c = derived[0]
+		}
+	}
 	return c, err
 }
 func itemFromTitle(t core.Title) Item { return ItemFromTitle(t) }

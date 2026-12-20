@@ -36,8 +36,12 @@ type databaseMoveStatus struct {
 	// Params fills the message's {placeholders} (a table and row name).
 	Params map[string]string `json:"params,omitempty"`
 	Tables int               `json:"tables,omitempty"`
-	Total  int               `json:"total,omitempty"`
-	Rows   int64             `json:"rows,omitempty"`
+	// Cleaned counts text values the copy changed because PostgreSQL
+	// cannot store them; Merged counts rows that then equalled another row.
+	Cleaned int64 `json:"cleaned,omitempty"`
+	Merged  int64 `json:"merged,omitempty"`
+	Total   int   `json:"total,omitempty"`
+	Rows    int64 `json:"rows,omitempty"`
 }
 
 type databaseMove struct {
@@ -89,6 +93,9 @@ func (m *databaseMove) progress(p store.CopyProgress) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.status.Tables, m.status.Total, m.status.Rows = p.Tables, p.Total, p.Rows
+	if p.Verifying {
+		m.status.Cleaned, m.status.Merged = p.Cleaned, p.Merged
+	}
 	m.publish()
 }
 

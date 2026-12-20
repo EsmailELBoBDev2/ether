@@ -10,6 +10,7 @@ import { ArrowRight, Database } from "lucide-react";
 import { useState } from "react";
 import {
   DatabaseMoveProgress,
+  databaseMoveCleanup,
   databaseMoveStageLabel,
 } from "../../components/DatabaseMoveProgress";
 import { Drawer } from "../../components/Drawer";
@@ -167,7 +168,9 @@ export function DatabaseSettings() {
         ? move.message
           ? t("Last move failed: {reason}", { reason: t(move.message, move.params) })
           : t("Last move failed")
-        : undefined;
+        : move?.state === "complete"
+          ? databaseMoveCleanup(move)
+          : undefined;
 
   return (
     <div className="space-y-6">

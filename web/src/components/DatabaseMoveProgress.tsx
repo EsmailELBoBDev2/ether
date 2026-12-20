@@ -20,15 +20,35 @@ export function databaseMoveStageLabel(stage: DatabaseStage) {
   }
 }
 
+/** One line naming what a finished move had to clean, if anything. */
+export function databaseMoveCleanup({ cleaned = 0, merged = 0 }: DatabaseWork) {
+  const parts = [];
+  if (cleaned > 0)
+    parts.push(
+      t("Text values cleaned of characters PostgreSQL cannot store: {count}", { count: cleaned }),
+    );
+  if (merged > 0)
+    parts.push(
+      t("Rows merged because they matched another row after cleaning: {count}", {
+        count: merged,
+      }),
+    );
+  return parts.length ? parts.join(" · ") : undefined;
+}
+
 export function DatabaseMoveProgress({
-  stage,
-  tables = 0,
-  total = 0,
-  rows = 0,
   state = "running",
   message,
-}: DatabaseWork & { state?: "running" | "complete" | "failed"; message?: string }) {
+  params,
+  ...work
+}: DatabaseWork & {
+  state?: "running" | "complete" | "failed";
+  message?: string;
+  params?: Record<string, string>;
+}) {
+  const { stage, tables = 0, total = 0, rows = 0 } = work;
   const step = stages.indexOf(stage);
+  const cleanup = state === "complete" ? databaseMoveCleanup(work) : undefined;
 
   return (
     <div className="divide-y divide-border" aria-live="polite">
@@ -37,15 +57,18 @@ export function DatabaseMoveProgress({
           <CircleAlert className="mt-0.5 shrink-0 text-danger" size={16} aria-hidden />
           <div className="min-w-0 space-y-1">
             <p className="font-medium text-danger">{t("The database move stopped")}</p>
-            {message && <p className="break-words text-fg-muted">{t(message)}</p>}
+            {message && <p className="break-words text-fg-muted">{t(message, params)}</p>}
             <p className="text-fg-muted">{t("Ether is still using SQLite. Your data is safe.")}</p>
           </div>
         </div>
       )}
       {state === "complete" && (
-        <div className="flex items-center gap-3 px-4 py-4 text-sm font-medium sm:px-6">
-          <Check className="shrink-0 text-success" size={16} aria-hidden />
-          {t("Ether now uses PostgreSQL.")}
+        <div className="flex items-start gap-3 px-4 py-4 text-sm sm:px-6">
+          <Check className="mt-0.5 shrink-0 text-success" size={16} aria-hidden />
+          <div className="min-w-0 space-y-1">
+            <p className="font-medium">{t("Ether now uses PostgreSQL.")}</p>
+            {cleanup && <p className="break-words text-fg-muted">{cleanup}</p>}
+          </div>
         </div>
       )}
       <ol className="divide-y divide-border">

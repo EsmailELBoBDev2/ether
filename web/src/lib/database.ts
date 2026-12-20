@@ -8,6 +8,10 @@ export interface DatabaseWork {
   tables?: number;
   total?: number;
   rows?: number;
+  /** Text values the move cleaned because PostgreSQL cannot store them. */
+  cleaned?: number;
+  /** Rows the move merged because they matched another row after cleaning. */
+  merged?: number;
 }
 
 export type DatabaseAttempt =

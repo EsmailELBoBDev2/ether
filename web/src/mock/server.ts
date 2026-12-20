@@ -2862,7 +2862,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
   const moveTableTotal = 547;
   const moveCopyStarts = 1200;
   const moveVerifyStarts = 4300;
-  let standalonePostgres = opts.databaseMove === "success" || opts.databaseMove === "standalone";
+  let standalonePostgres =
+    opts.databaseMove === "success" ||
+    opts.databaseMove === "cleaned" ||
+    opts.databaseMove === "standalone";
   let databaseAttempt: DatabaseAttempt =
     opts.databaseMove === "progress"
       ? {
@@ -2892,7 +2895,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
             }
           : opts.databaseMove === "success"
             ? { kind: "move", state: "complete", stage: "restart" }
-            : { state: "idle" };
+            : opts.databaseMove === "cleaned"
+              ? { kind: "move", state: "complete", stage: "restart", cleaned: 3, merged: 1 }
+              : { state: "idle" };
   let mockMoveStarted = 0;
   let clusterSetupState = opts.clusterSetupFailed ? "failed" : "idle";
   let nodePaused = false;

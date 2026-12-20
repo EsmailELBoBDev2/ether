@@ -741,6 +741,7 @@ func newJSInstance(ctx context.Context, source string, lim *Limits, hot bool, lo
 			in, err = nil, &Error{Status: StatusError, Message: fmt.Sprintf("create JS instance: %v", r), Trap: true}
 		}
 	}()
+	ensureQJS()
 	swap := newSwapCtx()
 	initCtx, cancel := context.WithTimeout(ctx, lim.Deadline)
 	defer cancel()

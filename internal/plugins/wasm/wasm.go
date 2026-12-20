@@ -1315,7 +1315,8 @@ func NewEngine(logger *slog.Logger) *Engine {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	ensureQJS()
+	// QuickJS compiles on the first JavaScript instance (newJSInstance),
+	// not here: building an engine runs no plugin and compiles nothing.
 	return &Engine{logger: logger, raw: map[uint32]*rawRuntime{}}
 }
 

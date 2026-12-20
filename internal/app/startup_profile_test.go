@@ -154,7 +154,7 @@ func profileStartup(t *testing.T, cache, name string, scale perfharness.Scale) {
 				}
 				n := runtime.Stack(buf, true)
 				for _, g := range strings.Split(string(buf[:n]), "\n\n") {
-					if !strings.Contains(g, "app.profileStartup") && !strings.Contains(g, "app.(*App).Run(") {
+					if !strings.Contains(g, "app.New(") && !strings.Contains(g, "app.(*App).Run(") {
 						continue
 					}
 					lines := strings.Split(g, "\n")
@@ -165,8 +165,23 @@ func profileStartup(t *testing.T, cache, name string, scale perfharness.Scale) {
 							state = state[:j] + "]"
 						}
 					}
+					seen := map[string]bool{}
+					for i := 1; i+1 < len(lines); i += 2 {
+						fn := lines[i]
+						if !strings.HasPrefix(fn, "github.com/braedonsaunders/ether/") {
+							continue
+						}
+						if k := strings.LastIndex(fn, "("); k > 0 {
+							fn = fn[:k]
+						}
+						fn = strings.TrimPrefix(fn, "github.com/braedonsaunders/ether/internal/")
+						if !seen[fn] {
+							seen[fn] = true
+							samples["incl "+fn]++
+						}
+					}
 					var frames []string
-					for i := 1; i+1 < len(lines) && len(frames) < 6; i += 2 {
+					for i := 1; i+1 < len(lines) && len(frames) < 4; i += 2 {
 						fn := lines[i]
 						if strings.HasPrefix(fn, "github.com/braedonsaunders/ether/") {
 							if k := strings.LastIndex(fn, "("); k > 0 {
@@ -175,7 +190,7 @@ func profileStartup(t *testing.T, cache, name string, scale perfharness.Scale) {
 							frames = append(frames, strings.TrimPrefix(fn, "github.com/braedonsaunders/ether/internal/"))
 						}
 					}
-					samples[state+" "+strings.Join(frames, " < ")]++
+					samples["leaf "+state+" "+strings.Join(frames, " < ")]++
 				}
 			}
 		}()
@@ -238,7 +253,7 @@ func profileStartup(t *testing.T, cache, name string, scale perfharness.Scale) {
 		keys = append(keys, k)
 	}
 	sort.Slice(keys, func(i, j int) bool { return samples[keys[i]] > samples[keys[j]] })
-	for _, k := range keys[:min(60, len(keys))] {
+	for _, k := range keys[:min(150, len(keys))] {
 		fmt.Fprintf(&b, "  %5d x 5ms %s\n", samples[k], k)
 	}
 	t.Log("\n" + b.String())

@@ -1470,6 +1470,7 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	if a.registrar != nil {
 		a.registrar.ListenerReady()
+		background.start(func() { a.refreshPlexOwner(ctx) })
 	}
 	// Start plex.tv publication and connectivity checks only after the
 	// front-end sections are registered and the listener gate is open, so

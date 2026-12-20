@@ -77,18 +77,23 @@ func (a *App) startCacheSnapshotRefresh(snapshot *cacheSnapshot, includeFiles bo
 	done := make(chan struct{})
 	snapshot.refreshDone = done
 	if !a.background.Start(func(ctx context.Context) {
+		var payload *cacheSnapshotPayload
+		defer func() {
+			snapshots.mu.Lock()
+			if payload != nil && ctx.Err() == nil && snapshots.generation == generation {
+				snapshot.published = payload
+			}
+			snapshot.refreshDone = nil
+			close(done)
+			snapshots.mu.Unlock()
+		}()
 		body, err := a.buildCacheSnapshot(ctx, includeFiles)
 		if err != nil {
 			a.log.Warn("cache: could not encode console snapshot", "err", err)
+			return
 		}
 
-		snapshots.mu.Lock()
-		if err == nil && ctx.Err() == nil && snapshots.generation == generation {
-			snapshot.published = &cacheSnapshotPayload{body: body, completed: time.Now(), generation: generation}
-		}
-		snapshot.refreshDone = nil
-		close(done)
-		snapshots.mu.Unlock()
+		payload = &cacheSnapshotPayload{body: body, completed: time.Now(), generation: generation}
 	}) {
 		snapshot.refreshDone = nil
 		close(done)

@@ -1982,6 +1982,15 @@ func (c *Cache) indexDisk(ctx context.Context) error {
 	if c.indexed.Load() {
 		return nil
 	}
+	info, err := os.Lstat(c.dataDir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	// The configured cache root may also contain unrelated files. Follow
+	// only the layout written by releaseDirRel, without following a data symlink.
+	if info != nil && !info.IsDir() {
+		return nil
+	}
 	var scanErr error
 	var walk func(string, int)
 	walk = func(dir string, depth int) {
@@ -1997,11 +2006,12 @@ func (c *Cache) indexDisk(ctx context.Context) error {
 		var history experience
 		if depth == 2 {
 			stored, err := readReleaseMeta(dir)
-			if err == nil && filepath.Join(c.dataDir, releaseDirRel(stored)) == dir {
-				id = stored
-				if b, err := os.ReadFile(filepath.Join(dir, "experience.json")); err == nil {
-					_ = json.Unmarshal(b, &history)
-				}
+			if err != nil || filepath.Join(c.dataDir, releaseDirRel(stored)) != dir {
+				return
+			}
+			id = stored
+			if b, err := os.ReadFile(filepath.Join(dir, "experience.json")); err == nil {
+				_ = json.Unmarshal(b, &history)
 			}
 		}
 		for {
@@ -2011,14 +2021,19 @@ func (c *Cache) indexDisk(ctx context.Context) error {
 					return
 				}
 				path := filepath.Join(dir, de.Name())
-				if strings.HasSuffix(de.Name(), tmpExt) && !de.IsDir() {
+				if id != "" && strings.HasSuffix(de.Name(), tmpExt) && !de.IsDir() {
 					if info, err := de.Info(); err == nil && time.Since(info.ModTime()) > time.Hour {
 						_ = os.Remove(path)
 					}
 					continue
 				}
 				if depth < 2 && de.IsDir() {
-					walk(path, depth+1)
+					name := de.Name()
+					shard := depth == 0 && len(name) == 2 && strings.Trim(name, "0123456789abcdef") == ""
+					release := depth == 1 && validFile(name) && strings.HasPrefix(name, filepath.Base(dir))
+					if shard || release {
+						walk(path, depth+1)
+					}
 					continue
 				}
 				if id == "" || !de.Type().IsRegular() {

@@ -1143,13 +1143,21 @@ func TestIndexDiskIgnoresFilesOutsideSegmentDirectory(t *testing.T) {
 	if err := c.Close(); err != nil {
 		t.Fatal(err)
 	}
-	unrelated := filepath.Join(dir, "unrelated"+tmpExt)
-	if err := os.WriteFile(unrelated, []byte("keep"), 0600); err != nil {
-		t.Fatal(err)
-	}
 	old := time.Now().Add(-2 * time.Hour)
-	if err := os.Chtimes(unrelated, old, old); err != nil {
-		t.Fatal(err)
+	unrelated := []string{
+		filepath.Join(dir, "unrelated"+tmpExt),
+		filepath.Join(dir, dataDirName, "documents", "unrelated"+tmpExt),
+	}
+	for _, path := range unrelated {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("keep"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
 	}
 	reopened, err := Open(dir, 0, nil)
 	if err != nil {
@@ -1162,7 +1170,9 @@ func TestIndexDiskIgnoresFilesOutsideSegmentDirectory(t *testing.T) {
 	if used, _ := reopened.Usage(); used != int64(len("cached")) {
 		t.Fatalf("usage = %d", used)
 	}
-	if data, err := os.ReadFile(unrelated); err != nil || string(data) != "keep" {
-		t.Fatalf("unrelated file: %q %v", data, err)
+	for _, path := range unrelated {
+		if data, err := os.ReadFile(path); err != nil || string(data) != "keep" {
+			t.Fatalf("unrelated file %q: %q %v", path, data, err)
+		}
 	}
 }

@@ -257,8 +257,10 @@ func (s *Server) startPluginShelfRead(ctx context.Context, key string, load func
 	}
 	s.pluginShelfReads[key] = read
 	s.wg.Add(1)
+	s.pluginShelfWork.Add()
 	go func() {
 		defer s.wg.Done()
+		defer s.pluginShelfWork.Done()
 		defer cancel()
 		if s.ctx != nil {
 			stop := context.AfterFunc(s.ctx, cancel)
@@ -309,8 +311,10 @@ func (s *Server) finishPluginShelfReadDetached(key string, read *pluginShelfRead
 		read.waiters++
 	}
 	s.wg.Add(1)
+	s.pluginShelfWork.Add()
 	go func() {
 		defer s.wg.Done()
+		defer s.pluginShelfWork.Done()
 		<-read.done
 		if held {
 			s.releasePluginShelfRead(key, read)

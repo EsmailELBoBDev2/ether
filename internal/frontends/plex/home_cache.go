@@ -819,8 +819,10 @@ func (s *Server) backgroundSignals() []<-chan struct{} {
 		guide = s.liveGuideDay.ready
 	}
 	s.liveGuideDay.mu.Unlock()
+	// A detached shelf may publish rows and queue another Home build.
+	shelf := s.pluginShelfWork.Idle()
 	if c := s.homeCache(); c != nil {
-		return []<-chan struct{}{guide, c.activity.Idle()}
+		return []<-chan struct{}{guide, shelf, c.activity.Idle()}
 	}
-	return []<-chan struct{}{guide}
+	return []<-chan struct{}{guide, shelf}
 }

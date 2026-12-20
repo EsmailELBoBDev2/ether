@@ -22,6 +22,7 @@ import (
 	"golang.org/x/text/language"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/activity"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/flight"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/lru"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/plextimeline"
@@ -147,6 +148,7 @@ type Server struct {
 	titlesPtr           atomic.Pointer[titleCache]
 	homePtr             atomic.Pointer[homeCache]
 
+	pluginShelfWork     activity.Tracker
 	pluginShelfReadsMu  sync.Mutex
 	pluginShelfReads    map[string]*pluginShelfRead
 	pluginShelfLanded   map[string]pluginShelfLanding

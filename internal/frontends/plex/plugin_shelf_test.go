@@ -515,8 +515,17 @@ func TestColdPluginShelfReadDoesNotHoldHome(t *testing.T) {
 		if n := reads.Load(); n != 1 {
 			t.Errorf("plugin rows read %d times while pending, want the one shared read", n)
 		}
+		idle := srv.pluginShelfWork.Idle()
+		if idle == nil || !slices.Contains(srv.backgroundSignals(), idle) {
+			t.Fatal("pending plugin shelf missing from background work")
+		}
 		close(release)
 		synctest.Wait()
+		select {
+		case <-idle:
+		default:
+			t.Fatal("plugin shelf work still pending after publication")
+		}
 		for _, path := range paths {
 			if rr := serve(path); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "Opening Cut") {
 				t.Fatalf("%s after the read finished: status=%d body=%s", path, rr.Code, rr.Body.String())

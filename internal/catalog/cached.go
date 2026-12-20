@@ -774,20 +774,17 @@ func (c *Catalog) cachedGetMany(ctx context.Context, keys []core.RatingKey, reus
 		if err := c.hydrateSlice(ctx, items); err != nil {
 			return nil, err
 		}
-		// Remember every row read, not only the admitted ones: a snapshot
-		// hit applies the caller's visibility again, and a hidden candidate
-		// would otherwise be read from the database on every request.
-		read := make([]storedTitle, 0, len(items))
+		admitted := make([]storedTitle, 0, len(items))
 		for i := range items {
-			st := *stored[i]
-			st.t = items[i]
-			read = append(read, st)
 			if visible(&items[i]) || projected && (items[i].Type == core.TypeEpisode || items[i].Type == core.TypeSeason) {
 				out[items[i].Key] = items[i]
+				st := *stored[i]
+				st.t = items[i]
+				admitted = append(admitted, st)
 			}
 		}
 		if reuse {
-			c.rememberStoredSnapshot(ctx, gen, minute, read)
+			c.rememberStoredSnapshot(ctx, gen, minute, admitted)
 		}
 	}
 	return out, nil

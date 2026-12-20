@@ -40,8 +40,9 @@ func init() {
 			sql += sqliteKeywordFoldSchema() + membershipBatchSchema +
 				"CREATE INDEX catalog_keywords_network_nonascii ON catalog_keywords(key,keyword) WHERE keyword GLOB '" + store.SQLiteNonASCIIGlob + "';"
 		}
-		return sql + projection + memberRows("", "") + ";" +
-			backfillCounts + ";" + facetMembers("network_index_members m", "LOWER")
+		// The members, and all that follows from them, are filled after
+		// the server listens (backfill.go).
+		return sql + store.BackfillPending(membersBackfill)
 	}
 	store.Register(component, 1, initial(store.SQLite)+sqliteTitleDirtyTriggers()+sqliteMemberTriggers()+sqliteFacetTriggers()+sqliteKeywordTriggers()+sqliteKeywordPresenceTriggers()+ruleFactTriggers(store.SQLite)+presenceTitleTriggers(store.SQLite)+"INSERT INTO network_index_keywords VALUES('anime');")
 	store.RegisterDialect(component, 1, store.Postgres,

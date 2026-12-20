@@ -864,14 +864,23 @@ func (s *Service) forgetSourceResults(ctx context.Context) {
 	s.mu.Unlock()
 	s.usenetVerdicts.Clear()
 	if s.db != nil {
-		if _, err := s.db.ExecContext(ctx, `DELETE FROM resolver_availability WHERE available = 0`); err != nil {
+		if err := s.clearSourceRows(ctx, "resolver_availability WHERE available = 0"); err != nil {
 			s.log.Warn("forget unavailable titles", "err", err)
 		}
-		if _, err := s.db.ExecContext(ctx, `DELETE FROM resolver_failed_grabs`); err != nil {
+		if err := s.clearSourceRows(ctx, "resolver_failed_grabs"); err != nil {
 			s.log.Warn("forget failed grabs", "err", err)
 		}
 	}
 	s.log.Info("sources changed: cleared cached searches and unavailable titles")
+}
+
+func (s *Service) clearSourceRows(ctx context.Context, from string) error {
+	var found bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+from+`)`).Scan(&found); err != nil || !found {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM `+from)
+	return err
 }
 
 // VODCatalogChanged is called when an IPTV provider's VOD catalogue changed.

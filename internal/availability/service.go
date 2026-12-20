@@ -169,8 +169,10 @@ func New(d Deps) (*Service, error) {
 	// Grandfather the existing catalogue once. The boundary stays fixed so
 	// an episode covered by this policy never becomes visible by ageing out.
 	cutoff := initialEpisodeGateCutoff(s.now()).Unix()
-	_, _ = d.DB.Exec(`INSERT INTO availability_episode_gate(id,cutoff_ts) VALUES(1,?) ON CONFLICT(id) DO NOTHING`, cutoff)
-	_ = d.DB.QueryRow(`SELECT cutoff_ts FROM availability_episode_gate WHERE id=1`).Scan(&cutoff)
+	if err := d.DB.QueryRow(`SELECT cutoff_ts FROM availability_episode_gate WHERE id=1`).Scan(&cutoff); errors.Is(err, sql.ErrNoRows) {
+		_, _ = d.DB.Exec(`INSERT INTO availability_episode_gate(id,cutoff_ts) VALUES(1,?) ON CONFLICT(id) DO NOTHING`, cutoff)
+		_ = d.DB.QueryRow(`SELECT cutoff_ts FROM availability_episode_gate WHERE id=1`).Scan(&cutoff)
+	}
 	s.episodeGateCutoff = time.Unix(cutoff, 0)
 	s.bgCtx, s.bgStop = context.WithCancel(context.Background())
 	s.verdictCtx, s.verdictStop = context.WithCancel(context.Background())

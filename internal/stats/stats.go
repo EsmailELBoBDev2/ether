@@ -399,13 +399,23 @@ func New(db *sql.DB, opts Options) *Service {
 		})
 	}
 	svc.restartAt = opts.Now()
-	if _, err := db.Exec(`UPDATE stats_plays SET ended=updated,
+	var unfinished bool
+	err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM stats_plays WHERE ended=0 AND node_id=?)`, opts.NodeID).Scan(&unfinished)
+	if err == nil && unfinished {
+		_, err = db.Exec(`UPDATE stats_plays SET ended=updated,
 		restart_closed_at=CASE WHEN channel_id='' AND pictured=1 AND error='' AND completed=0 THEN CAST(? AS BIGINT) ELSE 0 END
-		WHERE ended=0 AND node_id=?`, svc.restartAt.UnixMilli(), opts.NodeID); err != nil {
+		WHERE ended=0 AND node_id=?`, svc.restartAt.UnixMilli(), opts.NodeID)
+	}
+	if err != nil {
 		opts.Logger.Warn("close prior playback stats", "err", err)
 	}
 	// The first start with experience accounting dates "measured from".
-	if _, err := db.Exec(`INSERT INTO stats_snapshots(kind,payload,at) VALUES(?,'{}',?) ON CONFLICT(kind) DO NOTHING`, measuredSinceKind, opts.Now().Unix()); err != nil {
+	var measured bool
+	err = db.QueryRow(`SELECT EXISTS(SELECT 1 FROM stats_snapshots WHERE kind=?)`, measuredSinceKind).Scan(&measured)
+	if err == nil && !measured {
+		_, err = db.Exec(`INSERT INTO stats_snapshots(kind,payload,at) VALUES(?,'{}',?) ON CONFLICT(kind) DO NOTHING`, measuredSinceKind, opts.Now().Unix())
+	}
+	if err != nil {
 		opts.Logger.Warn("record experience start", "err", err)
 	}
 	return svc

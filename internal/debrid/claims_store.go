@@ -508,12 +508,30 @@ func (w *claimWriter) markStale(installID, nodeID string, start time.Time) {
 		return // nothing tells this run's rows from another's
 	}
 	if installID != "" {
-		w.write("stale", `UPDATE debrid_claims SET state=?, revision=revision+1 WHERE state=? AND install_id=? AND sent_at<?`,
+		w.writeIfAny("stale", `SELECT EXISTS(SELECT 1 FROM debrid_claims WHERE state=? AND install_id=? AND sent_at<?)`,
+			`UPDATE debrid_claims SET state=?, revision=revision+1 WHERE state=? AND install_id=? AND sent_at<?`,
 			claimUnclear, claimSent, installID, start.UnixMilli())
 		return
 	}
-	w.write("stale", `UPDATE debrid_claims SET state=?, revision=revision+1 WHERE state=? AND install_id='' AND node_id=? AND sent_at<?`,
+	w.writeIfAny("stale", `SELECT EXISTS(SELECT 1 FROM debrid_claims WHERE state=? AND install_id='' AND node_id=? AND sent_at<?)`,
+		`UPDATE debrid_claims SET state=?, revision=revision+1 WHERE state=? AND install_id='' AND node_id=? AND sent_at<?`,
 		claimUnclear, claimSent, nodeID, start.UnixMilli())
+}
+
+// writeIfAny queues an update whose first argument is the value it sets;
+// right before it runs, exists (taking the remaining arguments) decides
+// whether any row would change, so a start with nothing stale writes
+// nothing. A failed check runs the update.
+func (w *claimWriter) writeIfAny(kind, exists, query string, args ...any) {
+	if w == nil {
+		return
+	}
+	w.enqueue(claimOp{kind: kind, query: query, args: args, gate: func(op *claimOp) {
+		var found bool
+		if err := w.db.QueryRowContext(w.ctx, exists, args[1:]...).Scan(&found); err == nil && !found {
+			op.query = ""
+		}
+	}})
 }
 
 // Writer counters, logged with the removal shadow's summary.

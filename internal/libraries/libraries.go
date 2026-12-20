@@ -289,6 +289,9 @@ func New(ctx context.Context, db *sql.DB, o Options) (*Service, error) {
 			continue
 		}
 		data, _ := json.Marshal(lib.Sources)
+		if string(data) == "[]" || string(data) == "null" {
+			continue
+		}
 		if _, err = s.db.ExecContext(ctx, `UPDATE libraries SET sources=? WHERE id=? AND sources='[]'`, string(data), int64(lib.ID)); err != nil {
 			return nil, err
 		}
@@ -371,6 +374,15 @@ func (s *Service) changed() {
 }
 
 func (s *Service) seedBuiltins(ctx context.Context) error {
+	// Seeding is recorded once; a database that has the marker is done.
+	var seeded bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM libraries_state WHERE k='defaults_seeded')`).Scan(&seeded)
+	if err != nil {
+		return err
+	}
+	if seeded {
+		return nil
+	}
 	now := s.now().Unix()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

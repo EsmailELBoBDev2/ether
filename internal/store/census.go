@@ -282,7 +282,8 @@ func (e *censusEntry) statement(query, site string, rows int64, d time.Duration)
 	e.DBTime += d
 	st := e.sql[query]
 	if st == nil {
-		if len(e.sql) >= maxCensusStatements {
+		// Keep writes even when a read-heavy origin fills the display limit.
+		if len(e.sql) >= maxCensusStatements && !MutatesSQL(query, true) {
 			return
 		}
 		if e.sql == nil {

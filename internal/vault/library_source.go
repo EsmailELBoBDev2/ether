@@ -241,14 +241,14 @@ func librarySourceNameChanges(ctx context.Context, q interface {
 }
 
 func (v *library) applyLibrarySourceNames(ctx context.Context, tx *sql.Tx, names map[string]string) error {
-	changed, err := librarySourceNameChanges(ctx, tx, names)
-	if err != nil || len(changed) == 0 {
-		return err
-	}
 	if store.DialectOf(v.DB) == store.Postgres {
 		if _, err := tx.ExecContext(ctx, "SELECT id FROM vault_library_stats WHERE id=1 FOR UPDATE"); err != nil {
 			return err
 		}
+	}
+	changed, err := librarySourceNameChanges(ctx, tx, names)
+	if err != nil || len(changed) == 0 {
+		return err
 	}
 	for id, key := range changed {
 		if key == "" {

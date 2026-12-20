@@ -116,6 +116,10 @@ func (s *Service) DeletePlugin(ctx context.Context, source string) error {
 	if s.o.DB == nil {
 		return nil
 	}
+	var cached bool
+	if err := s.o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM markers_plugin_cache WHERE source=?)`, source).Scan(&cached); err != nil || !cached {
+		return err
+	}
 	_, err := s.o.DB.ExecContext(ctx, `DELETE FROM markers_plugin_cache WHERE source=?`, source)
 	return err
 }

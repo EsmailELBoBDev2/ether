@@ -29,73 +29,90 @@ func (e *pluginShelfTestExperience) PluginLibraryRows(ctx context.Context, v *fr
 }
 
 func TestPluginShelfReadFailureIsRetryable(t *testing.T) {
-	movie := frontend.Title{Key: frontend.MovieKey(100), Type: frontend.TypeMovie, Title: "Healthy Movie", Year: 2025}
-	base := testServerDeps{
-		Catalog: &fakeCatalog{titles: map[frontend.RatingKey]frontend.Title{movie.Key: movie}},
-		Recommender: &multiLibraryRecommender{
+	synctest.Test(t, func(t *testing.T) {
+		movie := frontend.Title{Key: frontend.MovieKey(100), Type: frontend.TypeMovie, Title: "Healthy Movie", Year: 2025}
+		base := testServerDeps{
+			Catalog: &fakeCatalog{titles: map[frontend.RatingKey]frontend.Title{movie.Key: movie}},
+			Recommender: &multiLibraryRecommender{
 
-			bySection: map[int][]frontend.Hub{
-				1: {{ID: "movie.featured", Title: "Healthy Movies", Type: frontend.TypeMovie, Items: []frontend.Title{movie}, Promoted: true}},
+				bySection: map[int][]frontend.Hub{
+					1: {{ID: "movie.featured", Title: "Healthy Movies", Type: frontend.TypeMovie, Items: []frontend.Title{movie}, Promoted: true}},
+				},
 			},
-		},
-	}
-	var readErr error
-	exp := &revisionedPluginShelfExperience{pluginShelfTestExperience: &pluginShelfTestExperience{
-		kindVideoHubExperience: &kindVideoHubExperience{Experience: base.experienceService()},
-		read: func(context.Context, *frontend.Viewer, frontend.Device, string, string) ([]frontend.Row, error) {
-			if readErr != nil {
-				return nil, fmt.Errorf("read plugin row: %w", readErr)
-			}
-			return []frontend.Row{{ID: "plugin:9:shelf:featured", Title: "Featured", Items: kindClipItems()}}, nil
-		},
-	}}
-	srv := newTestServer(testServerDeps{Experience: exp})
-	defer srv.Close()
-	serve := func(path string) *httptest.ResponseRecorder {
-		rr := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		ctx := withRequest(req.Context(), &Request{User: &ownerUser, Format: model.JSON})
-		rctx := chi.NewRouteContext()
-		rctx.URLParams.Add("section", "9")
-		req = req.WithContext(context.WithValue(ctx, chi.RouteCtxKey, rctx))
-		switch req.URL.Path {
-		case "/hubs/sections/9":
-			srv.handleSectionHubs(rr, req)
-		case "/hubs/items":
-			srv.handleHubItems(rr, req)
-		default:
-			srv.handlePromotedHubs(rr, req)
 		}
-		return rr
-	}
-	for _, tc := range []struct {
-		err        error
-		status     int
-		retryAfter string
-	}{
-		{frontend.ErrNotAvailable, http.StatusServiceUnavailable, "1"},
-		{frontend.ErrNotFound, http.StatusNotFound, ""},
-		{frontend.ErrForbidden, http.StatusForbidden, ""},
-		{frontend.ErrUnauthorized, http.StatusUnauthorized, ""},
-	} {
-		readErr = tc.err
-		for _, path := range []string{"/hubs/sections/9", "/hubs/items?identifier=plugin:9:shelf:featured&contentDirectoryID=9", "/hubs/promoted?contentDirectoryID=9"} {
-			rr := serve(path)
-			if rr.Code != tc.status || rr.Header().Get("Retry-After") != tc.retryAfter {
-				t.Errorf("%s, %v: status = %d, headers = %v", path, tc.err, rr.Code, rr.Header())
+		var readErr error
+		exp := &revisionedPluginShelfExperience{pluginShelfTestExperience: &pluginShelfTestExperience{
+			kindVideoHubExperience: &kindVideoHubExperience{Experience: base.experienceService()},
+			read: func(context.Context, *frontend.Viewer, frontend.Device, string, string) ([]frontend.Row, error) {
+				if readErr != nil {
+					return nil, fmt.Errorf("read plugin row: %w", readErr)
+				}
+				return []frontend.Row{{ID: "plugin:9:shelf:featured", Title: "Featured", Items: kindClipItems()}}, nil
+			},
+		}}
+		srv := newTestServer(testServerDeps{Experience: exp})
+		defer srv.Close()
+		serveOnce := func(path string) *httptest.ResponseRecorder {
+			rr := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			ctx := withRequest(req.Context(), &Request{User: &ownerUser, Format: model.JSON})
+			rctx := chi.NewRouteContext()
+			rctx.URLParams.Add("section", "9")
+			req = req.WithContext(context.WithValue(ctx, chi.RouteCtxKey, rctx))
+			switch req.URL.Path {
+			case "/hubs/sections/9":
+				srv.handleSectionHubs(rr, req)
+			case "/hubs/items":
+				srv.handleHubItems(rr, req)
+			default:
+				srv.handlePromotedHubs(rr, req)
+			}
+			return rr
+		}
+		// Home never waits on the read: it answers without the plugin rows
+		// and reports the read's outcome once the read has landed.
+		serve := func(path string) *httptest.ResponseRecorder {
+			if strings.HasPrefix(path, "/hubs/items") {
+				return serveOnce(path)
+			}
+			if rr := serveOnce(path); rr.Code != http.StatusOK || rr.Header().Get("X-Ether-Home-Partial") == "" {
+				t.Fatalf("%s before the read landed: status=%d headers=%v", path, rr.Code, rr.Header())
+			}
+			synctest.Wait()
+			return serveOnce(path)
+		}
+		for _, tc := range []struct {
+			err        error
+			status     int
+			retryAfter string
+		}{
+			{frontend.ErrNotAvailable, http.StatusServiceUnavailable, "1"},
+			{frontend.ErrNotFound, http.StatusNotFound, ""},
+			{frontend.ErrForbidden, http.StatusForbidden, ""},
+			{frontend.ErrUnauthorized, http.StatusUnauthorized, ""},
+		} {
+			readErr = tc.err
+			exp.revision = tc.err.Error()
+			for _, path := range []string{"/hubs/sections/9", "/hubs/items?identifier=plugin:9:shelf:featured&contentDirectoryID=9", "/hubs/promoted?contentDirectoryID=9"} {
+				rr := serve(path)
+				if rr.Code != tc.status || rr.Header().Get("Retry-After") != tc.retryAfter {
+					t.Errorf("%s, %v: status = %d, headers = %v", path, tc.err, rr.Code, rr.Header())
+				}
 			}
 		}
-	}
 
-	readErr = frontend.ErrNotAvailable
-	const combined = "/hubs/promoted?contentDirectoryID=1,9"
-	if rr := serve(combined); rr.Code != http.StatusOK || rr.Header().Get("Retry-After") != "" || !strings.Contains(rr.Body.String(), "Healthy Movie") {
-		t.Fatalf("combined Home: status=%d headers=%v body=%s", rr.Code, rr.Header(), rr.Body.String())
-	}
-	readErr = nil
-	if rr := serve(combined); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "Opening Cut") {
-		t.Fatalf("combined Home after recovery: status=%d body=%s", rr.Code, rr.Body.String())
-	}
+		readErr = frontend.ErrNotAvailable
+		exp.revision = "combined"
+		const combined = "/hubs/promoted?contentDirectoryID=1,9"
+		if rr := serve(combined); rr.Code != http.StatusOK || rr.Header().Get("Retry-After") != "" || !strings.Contains(rr.Body.String(), "Healthy Movie") {
+			t.Fatalf("combined Home: status=%d headers=%v body=%s", rr.Code, rr.Header(), rr.Body.String())
+		}
+		readErr = nil
+		exp.revision = "recovered"
+		if rr := serve(combined); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "Opening Cut") {
+			t.Fatalf("combined Home after recovery: status=%d body=%s", rr.Code, rr.Body.String())
+		}
+	})
 }
 
 func TestPluginShelfReadsShareWorkAndCancelIndependently(t *testing.T) {
@@ -157,86 +174,95 @@ func (e *revisionedPluginShelfExperience) HomeRevision(context.Context, *fronten
 }
 
 func TestIncompletePluginShelfServesRowsWithoutPublishingCaches(t *testing.T) {
-	const rowID = "plugin:9:shelf:featured"
-	base := testServerDeps{Catalog: &fakeCatalog{}}
-	partial := true
-	var readErr error
-	exp := &revisionedPluginShelfExperience{pluginShelfTestExperience: &pluginShelfTestExperience{
-		kindVideoHubExperience: &kindVideoHubExperience{Experience: base.experienceService()},
-		read: func(context.Context, *frontend.Viewer, frontend.Device, string, string) ([]frontend.Row, error) {
-			if readErr != nil {
-				return nil, readErr
+	synctest.Test(t, func(t *testing.T) {
+		const rowID = "plugin:9:shelf:featured"
+		base := testServerDeps{Catalog: &fakeCatalog{}}
+		partial := true
+		var readErr error
+		exp := &revisionedPluginShelfExperience{pluginShelfTestExperience: &pluginShelfTestExperience{
+			kindVideoHubExperience: &kindVideoHubExperience{Experience: base.experienceService()},
+			read: func(context.Context, *frontend.Viewer, frontend.Device, string, string) ([]frontend.Row, error) {
+				if readErr != nil {
+					return nil, readErr
+				}
+				items := kindClipItems()
+				if partial {
+					items[0].Title = "Partial Cut"
+					items = items[:1]
+				}
+				return []frontend.Row{{ID: rowID, Title: "Featured", Items: items, ScanTruncated: partial}}, nil
+			},
+		}}
+		base.Experience = exp
+		srv := newTestServer(base)
+		defer srv.Close()
+		pr := &Request{User: &ownerUser, Format: model.JSON}
+		section := func(path string) *httptest.ResponseRecorder {
+			rr := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			route := chi.NewRouteContext()
+			route.URLParams.Add("section", "9")
+			ctx := withRequest(context.WithValue(req.Context(), chi.RouteCtxKey, route), pr)
+			if req.URL.Path == "/hubs/sections/9" {
+				srv.handleSectionHubs(rr, req.WithContext(ctx))
+			} else {
+				srv.handlePromotedHubs(rr, req.WithContext(ctx))
 			}
-			items := kindClipItems()
-			if partial {
-				items[0].Title = "Partial Cut"
-				items = items[:1]
+			return rr
+		}
+		items := func() *httptest.ResponseRecorder {
+			rr := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/hubs/items?identifier="+rowID+"&contentDirectoryID=9", nil)
+			srv.handleHubItems(rr, req.WithContext(withRequest(req.Context(), pr)))
+			return rr
+		}
+		paths := []string{"/hubs/sections/9", "/hubs/promoted?contentDirectoryID=1,9"}
+		for _, path := range paths {
+			// Home never waits on the read; the rebuild after it lands
+			// serves its rows.
+			_ = section(path)
+			synctest.Wait()
+			if rr := section(path); rr.Code != http.StatusOK || rr.Header().Get("Cache-Control") != "no-store" || !strings.Contains(rr.Body.String(), "Partial Cut") {
+				t.Fatalf("partial %s: status=%d headers=%v body=%s", path, rr.Code, rr.Header(), rr.Body.String())
 			}
-			return []frontend.Row{{ID: rowID, Title: "Featured", Items: items, ScanTruncated: partial}}, nil
-		},
-	}}
-	base.Experience = exp
-	srv := newTestServer(base)
-	defer srv.Close()
-	pr := &Request{User: &ownerUser, Format: model.JSON}
-	section := func(path string) *httptest.ResponseRecorder {
-		rr := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		route := chi.NewRouteContext()
-		route.URLParams.Add("section", "9")
-		ctx := withRequest(context.WithValue(req.Context(), chi.RouteCtxKey, route), pr)
-		if req.URL.Path == "/hubs/sections/9" {
-			srv.handleSectionHubs(rr, req.WithContext(ctx))
-		} else {
-			srv.handlePromotedHubs(rr, req.WithContext(ctx))
 		}
-		return rr
-	}
-	items := func() *httptest.ResponseRecorder {
-		rr := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/hubs/items?identifier="+rowID+"&contentDirectoryID=9", nil)
-		srv.handleHubItems(rr, req.WithContext(withRequest(req.Context(), pr)))
-		return rr
-	}
-	paths := []string{"/hubs/sections/9", "/hubs/promoted?contentDirectoryID=1,9"}
-	for _, path := range paths {
-		if rr := section(path); rr.Code != http.StatusOK || rr.Header().Get("Cache-Control") != "no-store" || !strings.Contains(rr.Body.String(), "Partial Cut") {
-			t.Fatalf("partial %s: status=%d headers=%v body=%s", path, rr.Code, rr.Header(), rr.Body.String())
+		if rr := items(); rr.Code != http.StatusOK || rr.Header().Get("Cache-Control") != "no-store" || !strings.Contains(rr.Body.String(), "Partial Cut") {
+			t.Fatalf("partial continuation: status=%d headers=%v body=%s", rr.Code, rr.Header(), rr.Body.String())
 		}
-	}
-	if rr := items(); rr.Code != http.StatusOK || rr.Header().Get("Cache-Control") != "no-store" || !strings.Contains(rr.Body.String(), "Partial Cut") {
-		t.Fatalf("partial continuation: status=%d headers=%v body=%s", rr.Code, rr.Header(), rr.Body.String())
-	}
-	srv.emittedHubMu.Lock()
-	remembered := len(srv.emittedHubs)
-	srv.emittedHubMu.Unlock()
-	srv.shelfMu.Lock()
-	cuts, generations := len(srv.shelfCuts), len(srv.shelfGenerations)
-	srv.shelfMu.Unlock()
-	if remembered != 0 || cuts != 0 || generations != 0 {
-		t.Fatalf("partial shelf published %d hubs, %d cuts, %d generations", remembered, cuts, generations)
-	}
+		srv.emittedHubMu.Lock()
+		remembered := len(srv.emittedHubs)
+		srv.emittedHubMu.Unlock()
+		srv.shelfMu.Lock()
+		cuts, generations := len(srv.shelfCuts), len(srv.shelfGenerations)
+		srv.shelfMu.Unlock()
+		if remembered != 0 || cuts != 0 || generations != 0 {
+			t.Fatalf("partial shelf published %d hubs, %d cuts, %d generations", remembered, cuts, generations)
+		}
 
-	readErr = frontend.ErrNotAvailable
-	if rr := items(); rr.Code != http.StatusServiceUnavailable || rr.Header().Get("Retry-After") == "" {
-		t.Fatalf("empty timeout with no complete snapshot: status=%d headers=%v", rr.Code, rr.Header())
-	}
-	partial, readErr = false, nil
-	for _, path := range paths {
-		if rr := section(path); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "Opening Cut") {
-			t.Fatalf("recovered %s: status=%d body=%s", path, rr.Code, rr.Body.String())
+		readErr = frontend.ErrNotAvailable
+		if rr := items(); rr.Code != http.StatusServiceUnavailable || rr.Header().Get("Retry-After") == "" {
+			t.Fatalf("empty timeout with no complete snapshot: status=%d headers=%v", rr.Code, rr.Header())
 		}
-	}
-	partial = true
-	result, stale, err := srv.readPluginShelfRows(t.Context(), pr, Section{ID: 9}, exp, []string{rowID})
-	if err != nil || stale || !result.ScanTruncated {
-		t.Fatalf("partial refresh: truncated=%v stale=%v err=%v", result.ScanTruncated, stale, err)
-	}
-	readErr = frontend.ErrNotAvailable
-	result, stale, err = srv.readPluginShelfRows(t.Context(), pr, Section{ID: 9}, exp, []string{rowID})
-	if err != nil || !stale || len(result.Rows) != 1 || result.Rows[0].Items[0].Title != "Opening Cut" {
-		t.Fatalf("empty timeout with a complete snapshot: rows=%d stale=%v err=%v", len(result.Rows), stale, err)
-	}
+		partial, readErr = false, nil
+		exp.revision = "recovered"
+		for _, path := range paths {
+			_ = section(path)
+			synctest.Wait()
+			if rr := section(path); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "Opening Cut") {
+				t.Fatalf("recovered %s: status=%d body=%s", path, rr.Code, rr.Body.String())
+			}
+		}
+		partial = true
+		result, stale, err := srv.readPluginShelfRows(t.Context(), pr, Section{ID: 9}, exp, []string{rowID})
+		if err != nil || stale || !result.ScanTruncated {
+			t.Fatalf("partial refresh: truncated=%v stale=%v err=%v", result.ScanTruncated, stale, err)
+		}
+		readErr = frontend.ErrNotAvailable
+		result, stale, err = srv.readPluginShelfRows(t.Context(), pr, Section{ID: 9}, exp, []string{rowID})
+		if err != nil || !stale || len(result.Rows) != 1 || result.Rows[0].Items[0].Title != "Opening Cut" {
+			t.Fatalf("empty timeout with a complete snapshot: rows=%d stale=%v err=%v", len(result.Rows), stale, err)
+		}
+	})
 }
 
 func TestPluginShelfReadsDoNotRejectAColdLibraryAtCapacity(t *testing.T) {
@@ -428,8 +454,8 @@ func TestPluginShelfUsesRecentRowsDuringSlowRead(t *testing.T) {
 }
 
 // A cold start has no published plugin rows and its first read can be slow.
-// Home answers with its other rows and is rebuilt once that read finishes;
-// it neither waits out the read's timeout nor fails with it.
+// Home never waits on that read: it answers at once with its other rows and
+// is rebuilt with the plugin rows once the read lands.
 func TestColdPluginShelfReadDoesNotHoldHome(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		movie := frontend.Title{Key: frontend.MovieKey(100), Type: frontend.TypeMovie, Title: "Healthy Movie", Year: 2025}
@@ -457,6 +483,10 @@ func TestColdPluginShelfReadDoesNotHoldHome(t *testing.T) {
 		}}
 		srv := newTestServer(testServerDeps{Experience: exp})
 		defer srv.Close()
+		fresh := frontend.PageFreshness{Config: 1, Layout: 1, KindSync: 1}
+		srv.mutateHost(func(host *frontend.Host) {
+			host.PageFreshness = func() frontend.PageFreshness { return fresh }
+		})
 		serve := func(path string) *httptest.ResponseRecorder {
 			rr := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodGet, path, nil)
@@ -467,7 +497,8 @@ func TestColdPluginShelfReadDoesNotHoldHome(t *testing.T) {
 		for _, path := range paths {
 			start := time.Now()
 			rr := serve(path)
-			if waited := time.Since(start); rr.Code != http.StatusOK || waited > pluginShelfHomeWait || strings.Contains(rr.Body.String(), "Opening Cut") {
+			// The read never finishes on its own: any wait would block here.
+			if waited := time.Since(start); rr.Code != http.StatusOK || waited != 0 || strings.Contains(rr.Body.String(), "Opening Cut") {
 				t.Fatalf("%s during a cold plugin read: status=%d waited=%v body=%s", path, rr.Code, waited, rr.Body.String())
 			}
 		}

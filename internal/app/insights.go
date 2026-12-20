@@ -14,7 +14,7 @@ import (
 )
 
 func (a *App) buildInsights() {
-	a.notifications = notify.New(a.db, notify.Options{Sealer: a.cfg, Providers: a.fetcher.Stats, CacheUsage: a.cache.Usage, NodeID: a.clusterNodeID(), Logger: a.log.With("component", "notifications")})
+	a.notifications = notify.New(a.db, notify.Options{Sealer: a.cfg, Providers: a.fetcher.Stats, CacheUsage: a.cache.Usage, NodeID: a.clusterNodeID(), Bus: a.cluster, Logger: a.log.With("component", "notifications")})
 	// Per-node Dashboard rings: a clustered client reads the node it reached.
 	a.hostResources = hoststat.NewResources(hoststat.Options{})
 	ownerSession := func(id string) (*core.PlaySession, bool) {

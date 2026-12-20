@@ -85,6 +85,66 @@ func (c *sqliteConn) settleWork() {
 	}
 	_, _, _ = status.Status(sqlite.DBStatusCacheHit, true)
 	_, _, _ = status.Status(sqlite.DBStatusCacheMiss, true)
+	c.carried = 0
+}
+
+// accounting reports whether pages read on this connection are counted.
+func (c *sqliteConn) accounting() bool {
+	return c.gate != nil && sqliteWorkAccounts.Load() != 0 && c.gate.work.Load() != nil
+}
+
+// readWork returns the pages this connection has read since the counters
+// were last read, and clears them.
+func (c *sqliteConn) readWork() (int64, bool) {
+	status, ok := c.inner.(sqlite.DBStatus)
+	if !ok {
+		return 0, false
+	}
+	hit, _, hitErr := status.Status(sqlite.DBStatusCacheHit, true)
+	miss, _, missErr := status.Status(sqlite.DBStatusCacheMiss, true)
+	if hitErr != nil || missErr != nil {
+		return 0, false
+	}
+	return int64(hit) + int64(miss), true
+}
+
+// uncounted runs fn with what it reads left out of the accounting. What the
+// connection read before fn, and has not been counted yet, stays with the
+// next statement to finish, as it would without fn.
+func (c *sqliteConn) uncounted(fn func()) {
+	if !c.accounting() {
+		fn()
+		return
+	}
+	before, ok := c.readWork()
+	fn()
+	if !ok {
+		return
+	}
+	_, _ = c.readWork()
+	c.carried += before
+}
+
+// loadSchema brings the connection's copy of the schema up to date before a
+// statement while accounting runs, and leaves that out of the count. A
+// schema change on another connection (a table or index created, or an
+// online upgrade's build) makes every other connection read the whole
+// schema again, a few hundred pages however large the library is, and
+// otherwise whichever statement next ran on each connection was charged for
+// it: which one that is depends on timing.
+func (c *sqliteConn) loadSchema() {
+	if !c.accounting() {
+		return
+	}
+	q, ok := c.inner.(driver.QueryerContext)
+	if !ok {
+		return
+	}
+	c.uncounted(func() {
+		if rows, err := q.QueryContext(context.Background(), "SELECT 1 FROM main.sqlite_schema LIMIT 1", nil); err == nil {
+			_ = rows.Close()
+		}
+	})
 }
 
 // accountWork adds the pages this connection read since its last statement
@@ -95,19 +155,19 @@ func (c *sqliteConn) accountWork(query string) {
 		return
 	}
 	work := c.gate.work.Load()
-	status, ok := c.inner.(sqlite.DBStatus)
-	if work == nil || !ok {
+	if work == nil {
 		return
 	}
-	hit, _, hitErr := status.Status(sqlite.DBStatusCacheHit, true)
-	miss, _, missErr := status.Status(sqlite.DBStatusCacheMiss, true)
-	if hitErr != nil || missErr != nil {
+	pages, ok := c.readWork()
+	if !ok {
 		return
 	}
+	pages += c.carried
+	c.carried = 0
 	work.mu.Lock()
 	cost := work.statements[query]
 	cost.Runs++
-	cost.Pages += int64(hit) + int64(miss)
+	cost.Pages += pages
 	work.statements[query] = cost
 	work.mu.Unlock()
 }

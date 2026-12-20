@@ -147,7 +147,7 @@ type sqliteConn struct {
 	// back. Its next holder finalizes them: until then nothing else may
 	// touch the native handle, which SQLite opens without its own mutex.
 	lateMu  sync.Mutex
-	late    []driver.Stmt
+	late    []lateStmt
 	hasLate atomic.Bool
 	shut    bool
 	// work is the commit work whose setup has run on this connection, and
@@ -156,6 +156,9 @@ type sqliteConn struct {
 	work    []*SQLiteCommitWork
 	watched []string
 	probe   [1]driver.Value
+	// carried is what the connection read before work left out of the
+	// accounting (sqlite_work.go), for the next statement to finish.
+	carried int64
 }
 
 // stmtConn is one database/sql checkout of a SQLite connection.
@@ -291,6 +294,9 @@ func (c *stmtConn) PrepareContext(ctx context.Context, query string) (driver.Stm
 }
 
 func (c *sqliteConn) prepare(ctx context.Context, owner *stmtConn, query string, kind statementKind) (driver.Stmt, error) {
+	if sqliteWorkAccounts.Load() != 0 {
+		c.loadSchema()
+	}
 	c.mu.Lock()
 	if n := len(c.free[query]); n > 0 {
 		stmt := c.free[query][n-1]
@@ -577,7 +583,9 @@ func (c *sqliteConn) resetSession(ctx context.Context) error {
 		}
 	}
 	if !c.readOnlyPool && !c.sessionReady {
-		c.setupSession(ctx)
+		// Setup reads the same schema on every connection, which says
+		// nothing about the statement that runs after it.
+		c.uncounted(func() { c.setupSession(ctx) })
 	}
 	return nil
 }
@@ -674,12 +682,18 @@ func (c *sqliteConn) close() error {
 	return c.closeNative()
 }
 
+// lateStmt is a statement closed after its checkout, and its text.
+type lateStmt struct {
+	stmt  driver.Stmt
+	query string
+}
+
 // closeLater leaves stmt for the connection's next holder to finalize.
-func (c *sqliteConn) closeLater(stmt driver.Stmt) {
+func (c *sqliteConn) closeLater(stmt driver.Stmt, query string) {
 	c.lateMu.Lock()
 	// Closing the connection finalized every statement prepared on it.
 	if !c.shut {
-		c.late = append(c.late, stmt)
+		c.late = append(c.late, lateStmt{stmt: stmt, query: query})
 		c.hasLate.Store(true)
 	}
 	c.lateMu.Unlock()
@@ -696,8 +710,13 @@ func (c *sqliteConn) closeLate() {
 	c.late = nil
 	c.hasLate.Store(false)
 	c.lateMu.Unlock()
-	for _, stmt := range late {
-		_ = stmt.Close()
+	// What the statements read is still uncounted: their checkout gave the
+	// connection back before they finished.
+	if len(late) > 0 && sqliteWorkAccounts.Load() != 0 {
+		c.accountWork(late[0].query)
+	}
+	for _, l := range late {
+		_ = l.stmt.Close()
 	}
 }
 
@@ -707,8 +726,8 @@ func (c *sqliteConn) closeNative() error {
 	c.late, c.shut = nil, true
 	c.hasLate.Store(false)
 	c.lateMu.Unlock()
-	for _, stmt := range late {
-		_ = stmt.Close()
+	for _, l := range late {
+		_ = l.stmt.Close()
 	}
 	c.mu.Lock()
 	for _, list := range c.free {
@@ -750,7 +769,7 @@ func (s stmtHold) Close() error {
 		// The checkout has closed and its connection may be running another
 		// checkout's statement (a statement prepared on a pinned connection
 		// and closed after it). Its next holder finalizes this one.
-		s.conn.closeLater(s.inner)
+		s.conn.closeLater(s.inner, s.query)
 		return nil
 	}
 	if s.transient {

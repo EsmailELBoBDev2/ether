@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // pinLive protects a release served by a live session. Pins are
@@ -95,7 +96,8 @@ func (m *Manager) pinLoop() {
 func (m *Manager) reconcileAndLog() {
 	ctx, cancel := context.WithTimeout(m.ctx, time.Minute)
 	defer cancel()
-	if err := m.ReconcilePins(ctx); err != nil && m.ctx.Err() == nil {
+	// Pin maintenance queues behind requests and online upgrade work.
+	if err := m.ReconcilePins(store.WithBackgroundDB(ctx)); err != nil && m.ctx.Err() == nil {
 		m.log.Warn("pin reconcile failed", "err", err)
 	}
 }

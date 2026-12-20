@@ -222,7 +222,7 @@ type Engine struct {
 	opts       Options
 	log        *slog.Logger
 	hot        *hotBuffer
-	homes      *fileHomes // cache namespaces holding each posted file (shared_homes.go)
+	homes      *fileHomes    // cache namespaces holding each posted file (shared_homes.go)
 	hedgeDelay time.Duration // bounded live wait on an existing speculative flight
 
 	// testHook, set only by tests, runs at the points named by hookPoint.

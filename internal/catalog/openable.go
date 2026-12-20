@@ -46,6 +46,12 @@ func (c *Catalog) pinSnapshot() *pinVisibility {
 	if p := c.pinVisibility.Load(); p != nil && p.gen == gen && time.Since(p.at) < 30*time.Second {
 		return p
 	}
+	c.pinLoad.Lock()
+	defer c.pinLoad.Unlock()
+	gen = c.pinGen.Load()
+	if p := c.pinVisibility.Load(); p != nil && p.gen == gen && time.Since(p.at) < 30*time.Second {
+		return p
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	rows, err := c.db.QueryContext(ctx, `SELECT rp.rating_key, COALESCE(ct.type,''), COALESCE(ct.show_key,0), COALESCE(ct.season,0), COALESCE(ct.adult,0)

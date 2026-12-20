@@ -31,6 +31,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/agent/tools"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/diagnostics"
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/perfharness"
@@ -323,7 +324,7 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := seedRouteSweepApp(ctx, initial, viewers[0], scale.SweepFactor); err != nil {
+	if err := seedRouteSweepApp(ctx, initial, viewers, opts.DataDir, scale); err != nil {
 		t.Fatal(err)
 	}
 	port := server.Listener.Addr().(*net.TCPAddr).Port
@@ -442,7 +443,7 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 			if err != nil {
 				return nil, err
 			}
-			worker, closeWorker := newRouteSweepWorker(ctx, workerOpts, restore, plans, checkReplicaRoutes, sqliteSetup, stats)
+			worker, closeWorker := newRouteSweepWorker(ctx, workerOpts, restore, plans, checkReplicaRoutes, sqliteSetup, stats, scale.PluginItems > 0)
 			workers = append(workers, worker)
 			closeWorkers = append(closeWorkers, closeWorker)
 		}
@@ -471,7 +472,7 @@ func withRouteSweepSetup(ctx context.Context, slot chan struct{}, setup func() e
 	return setup()
 }
 
-func newRouteSweepWorker(ctx context.Context, opts Options, restore func() (routeSweepRestore, error), plans *routeSweepPlans, checkRoutes func(*App) error, sqliteSetup chan struct{}, stats *routeSweepSetupStats) (perfharness.SweepWorker, func()) {
+func newRouteSweepWorker(ctx context.Context, opts Options, restore func() (routeSweepRestore, error), plans *routeSweepPlans, checkRoutes func(*App) error, sqliteSetup chan struct{}, stats *routeSweepSetupStats, pluginShelf bool) (perfharness.SweepWorker, func()) {
 	var serving sync.RWMutex
 	var active, current *App
 	var stopApp context.CancelFunc
@@ -519,6 +520,14 @@ func newRouteSweepWorker(ctx context.Context, opts Options, restore func() (rout
 				a, err = New(appCtx, opts)
 				if err != nil {
 					return fmt.Errorf("starting cold fixture: %w", err)
+				}
+				if pluginShelf {
+					// The seeded plugin library is a host kind, which each
+					// App registers in memory, as the matrix gate does.
+					if _, err := registerPerfPluginShelfFixture(appCtx, a, opts.DataDir); err != nil {
+						a.Close()
+						return fmt.Errorf("registering the plugin shelf fixture: %w", err)
+					}
 				}
 				return nil
 			}); err != nil {
@@ -1048,6 +1057,16 @@ func seedRouteSweepMCP(ctx context.Context, a *App, viewers []perfharness.Viewer
 		return nil, err
 	}
 
+	// A device-sent support capture for the owner, read back by its report ID.
+	diagnostic, err := a.support.RecordClient(ctx, diagnostics.ClientSubmission{
+		DeviceKey: "vela:route-sweep", ViewerID: viewers[0].ID, ViewerName: viewers[0].Username,
+		Credential: "route-sweep-credential",
+		Body:       []byte(`{"generation":1,"category":"playback","note":"Route sweep fixture","app":{"version":"0.4.2","platform":"android"},"device":{"model":"Fixture device"}}`),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("seeding sweep client diagnostics: %w", err)
+	}
+
 	ranker, err := studio.Scaffold(studio.ScaffoldRequest{ID: "community.example.matrixranker", Name: "Fixture ranker"})
 	if err != nil {
 		return nil, err
@@ -1070,6 +1089,7 @@ func seedRouteSweepMCP(ctx context.Context, a *App, viewers []perfharness.Viewer
 		"arr_options":                {"connection": "route-sweep"},
 		"plugin_health":              {"pluginId": sportsID},
 		"plugin_shadow_report":       {"plugin": sportsID, "limit": 10},
+		"client_diagnostics":         {"reportId": diagnostic.ReportID},
 	}
 	out := make(map[string]json.RawMessage, len(args))
 	for tool, input := range args {
@@ -1082,7 +1102,8 @@ func seedRouteSweepMCP(ctx context.Context, a *App, viewers []perfharness.Viewer
 	return out, nil
 }
 
-func seedRouteSweepApp(ctx context.Context, a *App, viewer perfharness.Viewer, factor int) error {
+func seedRouteSweepApp(ctx context.Context, a *App, viewers []perfharness.Viewer, dir string, scale perfharness.Scale) error {
+	viewer, factor := viewers[0], scale.SweepFactor
 	var poster bytes.Buffer
 	if err := jpeg.Encode(&poster, image.NewRGBA(image.Rect(0, 0, 10, 16)), nil); err != nil {
 		return err
@@ -1110,6 +1131,13 @@ func seedRouteSweepApp(ctx context.Context, a *App, viewer perfharness.Viewer, f
 	}
 	if err := installPerfMatrixMediaBrowserMusic(ctx, a, viewer, factor); err != nil {
 		return err
+	}
+	if scale.PluginItems > 0 {
+		// Serve the seeded plugin library, its collection view and its
+		// Home facet rows, as the matrix gate does.
+		if err := publishPerfPluginShelfFixture(ctx, a, dir, viewers); err != nil {
+			return fmt.Errorf("publishing the plugin shelf fixture: %w", err)
+		}
 	}
 	if err := publishRouteSweepPluginShelves(ctx, a); err != nil {
 		return err

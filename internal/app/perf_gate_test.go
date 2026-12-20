@@ -696,41 +696,8 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 	defer a.Close()
 	if !sweep && scale.PluginItems > 0 {
 		shelves := time.Now()
-		adapter := a.pluginsRT.kindCatalog
-		lib, err := perfharness.PublishPluginShelfFixture(ctx, adapter, dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !adapter.IsPluginLibraryActive(ctx, lib) {
-			t.Fatalf("%s: plugin shelf fixture library %d is inactive", name, lib.ID)
-		}
-		collection, err := seedPerfPluginShelfCollection(ctx, a, lib, viewers[0].ID, scale.PluginItems)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, entry := range viewers {
-			viewer, err := a.users.PolicyUser(ctx, entry.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if viewer == nil || !viewer.AllowsLibrary(lib.ID) {
-				t.Fatalf("%s: fixture viewer %d cannot open plugin library %d", name, entry.ID, lib.ID)
-			}
-			policy := a.pluginShelfViewerPolicy(viewer)
-			for _, view := range []core.Library{lib, collection} {
-				if err := adapter.PublishViewerShelfAdmission(ctx, view, viewer.ID, policy); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
-		// Publication registers the policies and queues the index build. The
-		// gate never calls Run, so nothing serves online work: run it here, in
-		// the same bounded steps the server runs after it listens.
-		if err := store.DrainOnlineWork(ctx, a.db); err != nil {
-			t.Fatal(err)
-		}
-		if err := placePerfPluginHomeFacets(ctx, a, lib); err != nil {
-			t.Fatal(err)
+		if err := publishPerfPluginShelfFixture(ctx, a, dir, viewers); err != nil {
+			t.Fatalf("%s: %v", name, err)
 		}
 		t.Logf("%s: published the plugin shelf fixture for %d viewers in %s", name, len(viewers), time.Since(shelves).Round(time.Millisecond))
 	}
@@ -1041,6 +1008,61 @@ WHERE v.viewer_id=? AND v.view_id=v.library_id`, user.ID).Scan(&admitted); err !
 // The promoted endpoint serves the Home page, whose default catalogue
 // suggestions do not place a plugin library's facet shelves. Place the
 // fixture's eligible facet producers through the same page save as Designer.
+// publishPerfPluginShelfFixture registers the seeded plugin library as a
+// host kind, adds its collection view, publishes every viewer's shelves and
+// places its facet rows on Home. The host kind lives in memory: an App
+// started later on the same database registers it again with
+// registerPerfPluginShelfFixture.
+func publishPerfPluginShelfFixture(ctx context.Context, a *App, dir string, viewers []perfharness.Viewer) error {
+	lib, err := registerPerfPluginShelfFixture(ctx, a, dir)
+	if err != nil {
+		return err
+	}
+	var items int
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM plugin_items WHERE library_id=?`, lib.ID).Scan(&items); err != nil {
+		return err
+	}
+	collection, err := seedPerfPluginShelfCollection(ctx, a, lib, viewers[0].ID, items)
+	if err != nil {
+		return err
+	}
+	adapter := a.pluginsRT.kindCatalog
+	for _, entry := range viewers {
+		viewer, err := a.users.PolicyUser(ctx, entry.ID)
+		if err != nil {
+			return err
+		}
+		if viewer == nil || !viewer.AllowsLibrary(lib.ID) {
+			return fmt.Errorf("fixture viewer %d cannot open plugin library %d", entry.ID, lib.ID)
+		}
+		policy := a.pluginShelfViewerPolicy(viewer)
+		for _, view := range []core.Library{lib, collection} {
+			if err := adapter.PublishViewerShelfAdmission(ctx, view, viewer.ID, policy); err != nil {
+				return err
+			}
+		}
+	}
+	// Publication registers the policies and queues the index build. The
+	// gate never calls Run, so nothing serves online work: run it here, in
+	// the same bounded steps the server runs after it listens.
+	if err := store.DrainOnlineWork(ctx, a.db); err != nil {
+		return err
+	}
+	return placePerfPluginHomeFacets(ctx, a, lib)
+}
+
+func registerPerfPluginShelfFixture(ctx context.Context, a *App, dir string) (core.Library, error) {
+	adapter := a.pluginsRT.kindCatalog
+	lib, err := perfharness.PublishPluginShelfFixture(ctx, adapter, dir)
+	if err != nil {
+		return core.Library{}, err
+	}
+	if !adapter.IsPluginLibraryActive(ctx, lib) {
+		return core.Library{}, fmt.Errorf("plugin shelf fixture library %d is inactive", lib.ID)
+	}
+	return lib, nil
+}
+
 func placePerfPluginHomeFacets(ctx context.Context, a *App, lib core.Library) error {
 	page, _ := a.personalize.Page(ctx, core.PageHome)
 	var rows []core.Row

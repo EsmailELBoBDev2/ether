@@ -799,3 +799,50 @@ func onlineSchemaSQL(t *testing.T, db *sql.DB, kind, name string) string {
 	}
 	return statement
 }
+
+// A new unique index on a large table is built in place, never by a swap:
+// the copy would keep one row of each duplicate the index refuses. With
+// duplicates the build fails and every row stays.
+func TestUniqueIndexIsBuiltInPlace(t *testing.T) {
+	ctx := context.Background()
+	onlineTestRegistry(t)
+	Register("swapuniq", 1, `CREATE TABLE swapuniq(id INTEGER PRIMARY KEY, code TEXT NOT NULL, year INTEGER NOT NULL);`)
+	path := releasedDatabase(t, `
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<25000)
+		INSERT INTO swapuniq(id, code, year) SELECT i, 'c'||(CASE WHEN i%5000=0 THEN 1 ELSE i END), 1950+i%70 FROM n;`)
+	db := mustOpenOnline(t, path)
+	SwapEveryTable(ctx, db)
+	index := SQLiteIndex{Name: "swapuniq_code", DDL: `CREATE UNIQUE INDEX swapuniq_code ON swapuniq(code)`}
+	build := func() error {
+		for range 100 {
+			done, _, err := buildIndexTurnIf(ctx, db, index, nil)
+			if err != nil || done {
+				return err
+			}
+		}
+		t.Fatal("the build did not finish in 100 turns")
+		return nil
+	}
+	if err := build(); err == nil {
+		t.Fatal("a unique index over duplicates was built")
+	}
+	if n := onlineCount(t, db, `SELECT COUNT(*) FROM swapuniq`); n != 25000 {
+		t.Fatalf("the failed build left %d of 25000 rows", n)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE swapuniq SET code='c'||id WHERE id%5000=0`); err != nil {
+		t.Fatal(err)
+	}
+	if err := build(); err != nil {
+		t.Fatalf("build the unique index: %v", err)
+	}
+	if indexSQL(t, db, "swapuniq_code") == "" {
+		t.Fatal("the unique index is not there")
+	}
+	for _, st := range OnlineTableSwaps(ctx, db) {
+		if st.Table == "swapuniq" {
+			t.Errorf("the unique index was built by a swap of %d turns", st.Turns)
+		}
+	}
+	wantNoSwapLeft(t, db, "swapuniq")
+	wantIntegrity(t, db)
+}

@@ -215,51 +215,33 @@ func olderReleasesMatchOffline(t *testing.T, swapped bool) {
 	}
 }
 
-// assertRepairBuildsBySwap drops an index of catalog_titles and a unique
-// index of another table that has rows, and requires the missing-index
-// repair to give catalog_titles its index back by a table swap and to build
-// the unique one in place: a swap's copy would keep one row of each
-// duplicate a unique index refuses.
+// assertRepairBuildsBySwap drops an index of catalog_titles and requires
+// the missing-index repair to give it back by a table swap. (A unique index
+// is built in place instead: store TestUniqueIndexIsBuiltInPlace.)
 func assertRepairBuildsBySwap(t *testing.T, db *sql.DB) {
 	t.Helper()
 	ctx := context.Background()
 	// queryLines ends each value with "|".
 	plain := strings.TrimSuffix(strings.TrimSpace(queryLines(t, db, `SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='catalog_titles' AND sql IS NOT NULL AND sql NOT LIKE 'CREATE UNIQUE%' ORDER BY name LIMIT 1`)), "|")
-	var unique, uniqueTable string
-	for _, line := range strings.Split(queryLines(t, db, `SELECT name, tbl_name FROM sqlite_schema WHERE type='index' AND sql LIKE 'CREATE UNIQUE INDEX%' AND tbl_name<>'catalog_titles' ORDER BY tbl_name, name`), "\n") {
-		fields := strings.Split(line, "|")
-		if len(fields) < 2 {
-			continue
-		}
-		if queryLines(t, db, `SELECT EXISTS(SELECT 1 FROM "`+fields[1]+`")`) == "1|\n" {
-			unique, uniqueTable = fields[0], fields[1]
-			break
+	if plain == "" {
+		t.Fatal("catalog_titles has no index to drop")
+	}
+	turns := 0
+	for _, swap := range store.OnlineTableSwaps(ctx, db) {
+		if swap.Table == "catalog_titles" {
+			turns = swap.Turns
 		}
 	}
-	if plain == "" || unique == "" {
-		t.Fatalf("no index to drop: %q on catalog_titles, %q on a table with rows", plain, unique)
-	}
-	turns := func(table string) int {
-		for _, swap := range store.OnlineTableSwaps(ctx, db) {
-			if swap.Table == table {
-				return swap.Turns
-			}
-		}
-		return 0
-	}
-	titles, other := turns("catalog_titles"), turns(uniqueTable)
-	for _, name := range []string{plain, unique} {
-		if _, err := db.ExecContext(ctx, `DROP INDEX "`+name+`"`); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := db.ExecContext(ctx, `DROP INDEX "`+plain+`"`); err != nil {
+		t.Fatal(err)
 	}
 	assertIndexRepairCompletes(t, db)
-	if turns("catalog_titles") == titles {
-		t.Errorf("the repair built %s without swapping catalog_titles", plain)
+	for _, swap := range store.OnlineTableSwaps(ctx, db) {
+		if swap.Table == "catalog_titles" && swap.Turns > turns {
+			return
+		}
 	}
-	if turns(uniqueTable) != other {
-		t.Errorf("the repair swapped %s for the unique index %s", uniqueTable, unique)
-	}
+	t.Errorf("the repair built %s without swapping catalog_titles", plain)
 }
 
 func TestOnlineUpgradeFromOlderReleasesMatchesOfflinePostgres(t *testing.T) {

@@ -45,9 +45,8 @@ var releaseListenDebt = map[string][]string{
 	"v0.4.0": {
 		// Rank rebuilds whose triggers and readers need their own online design.
 		"pluginitems/58", "state_history_projection/1", "pluginitems/71", "pluginitems/55",
-		// Owner-authored On Air looks, configured feeds and the root folders
-		// of configured *arr connections, not library rows.
-		"onair/7", "onair/8", "availability/10", "arr_sync/4",
+		// Owner-authored On Air looks and configured feeds, not library rows.
+		"onair/7", "onair/8",
 	},
 }
 

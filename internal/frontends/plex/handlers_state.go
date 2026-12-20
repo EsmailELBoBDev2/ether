@@ -465,7 +465,7 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 			s.notifyPlaying(e, state)
 		}
 		if changed {
-			s.cl.poke() // share starts and state changes now; positions ride the heartbeat
+			s.cl.pokeContext(ctx) // share starts and state changes now; positions ride the heartbeat
 		}
 	}
 	timelineWatchAttrs(mc, watchResult)

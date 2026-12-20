@@ -766,3 +766,55 @@ func TestIndexRepairBuildMeetsAnOpeningNode(t *testing.T) {
 		}, true)
 	})
 }
+
+// TestServerStartRepairsMissingIndexesOnSQLite runs the upgrade work a
+// SQLite server does after it listens, on a database whose client sort
+// indexes are still to be built (every 0.4.1 server's first start of this
+// release) and that lacks an index. The repair runs once the upgrade work
+// is done and the schema is the one this release describes: it compares
+// for real and rebuilds the index at that start, not at the next day's
+// maintenance.
+func TestServerStartRepairsMissingIndexesOnSQLite(t *testing.T) {
+	if os.Getenv(store.TestPostgresEnv) != "" {
+		t.Skip("SQLite only: runDeferredPostgresIndexes runs PostgreSQL's pass")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	db := upgradedServerDatabase(t)
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, `DROP INDEX catalog_search_postings_key`); err != nil {
+		t.Fatal(err)
+	}
+	cat, err := catalog.New(db, nil, config.Catalog{}, quietLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cat.Close()
+	if !cat.ClientSortPending() {
+		t.Fatal("the client sort indexes are not pending: the test does not start where a 0.4.1 server does")
+	}
+	serve, stop := context.WithCancel(ctx)
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		store.ServeOnlineWork(serve, db, nil)
+	}()
+	defer func() { stop(); <-served }()
+	a := &App{db: db, catalog: cat, log: quietLog(), opts: Options{DataDir: t.TempDir()}}
+	work := make(chan struct{})
+	go func() {
+		defer close(work)
+		a.runUpgradeWork(ctx)
+	}()
+	<-work
+	<-a.background.Idle()
+	if err := store.DrainOnlineWork(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if !sqliteIndexExists(t, db, "catalog_search_postings_key") {
+		t.Fatalf("the start did not rebuild catalog_search_postings_key; status %+v", store.IndexRepair(db))
+	}
+	if status := store.IndexRepair(db); status.Pending() || status.Failed != "" {
+		t.Fatalf("status %+v", status)
+	}
+}

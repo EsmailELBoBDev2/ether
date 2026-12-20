@@ -283,6 +283,24 @@ func (m *Manager) broadcastSlotMismatch(ctx context.Context, t *core.Title, res 
 	return err == nil && count >= 4 && int64(highest)*100 <= int64(count)*55
 }
 
+// movieRuntimeVariesByEdition identifies cuts whose duration can legitimately
+// exceed the catalogue's single runtime.
+func movieRuntimeVariesByEdition(r core.Release) bool {
+	edition := r.Info.Edition
+	if edition == "" {
+		edition = releaseparse.Parse(r.Name).Edition
+	}
+	switch releaseparse.VersionEditionLabel(edition) {
+	case "Extended", "Director's Cut", "Final Cut", "Ultimate Edition", "Special Edition",
+		"Uncut", "Unrated", "IMAX", "International Cut", "European Cut", "American Cut", "Assembly Cut", "Workprint":
+		return true
+	default:
+		return false
+	}
+}
+
+const minMovieRuntimePercent = 70
+
 func releaseRuntimeMismatch(t *core.Title, r core.Release, filename string, probed time.Duration, slotMismatch bool) bool {
 	if slotMismatch {
 		return true
@@ -296,6 +314,17 @@ func releaseRuntimeMismatch(t *core.Title, r core.Release, filename string, prob
 			return true
 		}
 		if !namesakeTitleConflict(t, r) && implicitDoubleEpisode(t, r, filename, probed) {
+			return false
+		}
+	}
+	if t.Type == core.TypeMovie {
+		// A markedly short file can be the wrong movie even when its name
+		// promises an extended cut. A longer named cut has no catalogue
+		// upper bound because the catalogue gives only one runtime.
+		if probed < expected*minMovieRuntimePercent/100 {
+			return true
+		}
+		if movieRuntimeVariesByEdition(r) {
 			return false
 		}
 	}
@@ -519,8 +548,9 @@ func runtimeConsensusEligible(t *core.Title, r core.Release, filename string, pr
 		shortFloor := max(15*time.Minute, time.Duration(0.35*float64(t.Runtime)))
 		minDur = min(legacyFloor, shortFloor)
 	}
-	if t.Type == core.TypeMovie && t.Runtime >= 30*time.Minute && minDur < 15*time.Minute {
-		minDur = 15 * time.Minute
+	if t.Type == core.TypeMovie {
+		// A severely short movie cannot become a fallback by consensus.
+		minDur = max(minDur, t.Runtime*minMovieRuntimePercent/100)
 	}
 	if probed < minDur || probed > 3*t.Runtime {
 		return false

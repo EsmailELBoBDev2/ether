@@ -41,6 +41,8 @@ CREATE TABLE resolver_release_titles (
 );
 CREATE INDEX resolver_release_titles_expires ON resolver_release_titles(expires_at);
 CREATE INDEX resolver_release_titles_updated ON resolver_release_titles(updated_at);`)
+	// Older movie verdicts could come from a fuzzy provider search hit.
+	store.Register("resolver", 28, `DELETE FROM resolver_release_titles WHERE media_type = 'movie';`)
 }
 
 type releaseTitleKey struct {

@@ -3702,7 +3702,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 	ctx, private := core.WithPrivateHashes(ctx)
 	key := searchCacheKey(req)
 	ls, _ := ctx.Value(liveSearchContextKey{}).(*liveSearch)
-	finishLive := func(results []core.Release) { s.finishLiveSearch(ls, results) }
+	finishLive := func(published []core.Release) { s.finishLiveSearch(ls, published) }
 	early, _ := ctx.Value(searchPreparationKey{}).(*searchPreparation)
 	write, refill := ctx.Value(refillSearchContextKey{}).(*searchWrite)
 	if refill && ctx.Err() != nil {
@@ -3726,7 +3726,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		} else if !entry.gapUntil.IsZero() {
 			core.NoteSearchGap(ctx, entry.gapUntil)
 		}
-		finishLive(cached)
+		finishLive(nil)
 		return cached
 	}
 	usableCache := func(entry searchCacheEntry, ok bool) bool {
@@ -3914,11 +3914,11 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 	}
 	if !liveOwnedByBg {
 		incomplete, gapUntil := s.searchCoverage(coverage, results)
-		s.publishSearchAnswer(searchCtx, ls, searchCacheEntry{
+		published := s.publishSearchAnswer(searchCtx, ls, searchCacheEntry{
 			req: req, results: results, private: private.Hashes(),
 			incomplete: partial || incomplete || ctx.Err() != nil, gapUntil: gapUntil,
 		})
-		finishLive(results)
+		finishLive(published)
 	}
 	return results, false, nil
 }
@@ -3996,31 +3996,45 @@ func (s *Service) searchCoverage(coverage *core.SearchCoverage, results []core.R
 	return coverage.Incomplete(), time.Time{}
 }
 
-// publishSearchAnswer records the shared fleet answer before waking followers.
-func (s *Service) publishSearchAnswer(ctx context.Context, ls *liveSearch, entry searchCacheEntry) {
-	// Play callers can reuse the shared answer. A picker refill must confirm
-	// an empty answer against its own query before removing configured slots.
+// publishSearchAnswer returns final rows safe for public live subscribers.
+// Matching Auto playback followers can still use the search answer if Parts
+// publication fails because playback checks the source itself.
+func (s *Service) publishSearchAnswer(ctx context.Context, ls *liveSearch, entry searchCacheEntry) []core.Release {
+	// A picker refill must confirm an empty shared answer against its own
+	// query before removing configured slots.
 	entry.sharedSearch = ls.sharePlay
 	if core.CompleteDetailSearch(ctx) {
 		entry.pageGather = core.SearchGatherFrom(ctx)
 	}
-	// A drawer's episode search can include rows derived from a season
-	// answer. Keep those results out of the per-episode cache.
-	if core.SeasonLookupFrom(ctx) == nil || entry.req.Type != core.TypeEpisode || entry.req.Episode <= 0 {
-		s.storeSearchCacheEntry(entry, ls.write)
+	if core.SeasonLookupFrom(ctx) != nil && entry.req.Type == core.TypeEpisode && entry.req.Episode > 0 {
+		// Season-derived episode results are returned to the drawer without
+		// publishing its final answer to the per-episode cache or live feed.
+		return nil
 	}
-	entry.results = slices.Clone(entry.results)
-	ls.mu.Lock()
-	ls.answer = &entry
-	ls.mu.Unlock()
+	published := s.storeSearchCacheEntry(entry, ls.write)
+	if ls.sharePlay {
+		private := entry
+		private.results = slices.Clone(entry.results)
+		ls.mu.Lock()
+		ls.playAnswer = &private
+		ls.mu.Unlock()
+	}
+	return published
 }
 
-func (s *Service) storeSearchCacheEntry(entry searchCacheEntry, write *searchWrite) {
+// storeSearchCacheEntry returns the rows whose Parts are ready for readers.
+func (s *Service) storeSearchCacheEntry(entry searchCacheEntry, write *searchWrite) []core.Release {
 	entry.results = s.stripNativeLocalFiles(entry.results)
-	if entry.incomplete && len(entry.results) == 0 {
-		return
+	if !s.publishSearchParts(s.bgCtx, entry.req.ItemKey, entry.results) {
+		return nil
 	}
-	if !s.publishSearchParts(entry.req.ItemKey, entry.results) {
+	s.storePublishedSearchCacheEntry(entry, write)
+	return entry.results
+}
+
+// storePublishedSearchCacheEntry installs rows whose Parts are already durable.
+func (s *Service) storePublishedSearchCacheEntry(entry searchCacheEntry, write *searchWrite) {
+	if entry.incomplete && len(entry.results) == 0 {
 		return
 	}
 	key := searchCacheKey(entry.req)

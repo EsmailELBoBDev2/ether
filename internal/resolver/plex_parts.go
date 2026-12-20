@@ -13,14 +13,11 @@ import (
 // before exposing the answer to detail readers. Availability observation is
 // asynchronous and intentionally skips some otherwise selectable releases.
 //
-// A viewer is waiting on this: the answer's releases stay out of the search
-// cache, and so out of pre-play metadata, until it succeeds (#1730). Most
-// answers repeat releases that are already published, so it reads first and
-// takes the writer only for the new ones. That write is a foreground writer:
-// it goes ahead of background chunks at the write gate and keeps its place
-// in the queue for up to partsPublishWait instead of failing at the gate's
-// busy wait.
-func (s *Service) publishSearchParts(key core.RatingKey, results []core.Release) bool {
+// Releases stay out of the search cache and pre-play offers until this
+// succeeds (#1730). Most answers repeat releases that are already published,
+// so it reads first and takes the writer only for the new ones. The write
+// goes ahead of background chunks and can wait up to partsPublishWait.
+func (s *Service) publishSearchParts(ctx context.Context, key core.RatingKey, results []core.Release) bool {
 	if s.db == nil || !key.Valid() || len(results) == 0 {
 		return true
 	}
@@ -30,7 +27,7 @@ func (s *Service) publishSearchParts(key core.RatingKey, results []core.Release)
 			ids = append(ids, release.ID)
 		}
 	}
-	ctx, cancel := context.WithTimeout(s.bgCtx, partsPublishWait)
+	ctx, cancel := context.WithTimeout(ctx, partsPublishWait)
 	defer cancel()
 	missing, err := partids.Unpublished(ctx, s.db, key, ids)
 	if err == nil && len(missing) > 0 {

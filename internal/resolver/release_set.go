@@ -65,7 +65,18 @@ type releaseSet struct {
 	index    map[string]int
 	batches  int
 	revision uint64
-	pending  int
+	// persisted counts the members (a prefix) the database holds; queued
+	// marks a write job in the bookkeeping queue. A set with members still
+	// to write is never dropped from memory, and each write job writes
+	// every member not yet stored, so a write that fails or is displaced
+	// is completed by the next one.
+	persisted int
+	queued    bool
+}
+
+// unwritten reports members the database does not hold yet.
+func (set *releaseSet) unwritten() bool {
+	return set.persisted < len(set.members) || set.queued
 }
 
 type releaseSetState struct {
@@ -132,7 +143,7 @@ func (s *Service) keepReleaseSetLocked(key core.RatingKey, set *releaseSet) {
 	}
 	if len(s.relSets.sets) >= maxReleaseSetTitles {
 		for k, v := range s.relSets.sets {
-			if v.pending == 0 {
+			if !v.unwritten() {
 				delete(s.relSets.sets, k)
 				if len(s.relSets.sets) < maxReleaseSetTitles/2 {
 					break
@@ -175,6 +186,7 @@ func (s *Service) loadReleaseSet(ctx context.Context, key core.RatingKey) *relea
 	if rows.Err() != nil {
 		return nil
 	}
+	set.persisted = len(set.members)
 	return set
 }
 
@@ -182,39 +194,50 @@ func (s *Service) loadReleaseSet(ctx context.Context, key core.RatingKey) *relea
 // The set in memory changes at once; the rows are written in the
 // background (the bookkeeping queue), never on the caller's statement path.
 func (s *Service) unionReleaseSet(key core.RatingKey, results []core.Release) {
+	s.queueReleaseSetWrite(s.addToReleaseSet(key, results, s.preloadReleaseSet(key, results)))
+}
+
+// preloadReleaseSet reads the title's stored set when this process does
+// not hold it, so addToReleaseSet adds to what earlier searches stored
+// without a database read. nil: nothing to load, or the read failed.
+func (s *Service) preloadReleaseSet(key core.RatingKey, results []core.Release) *releaseSet {
 	if s == nil || key == 0 || len(results) == 0 {
-		return
+		return nil
 	}
 	s.relSets.mu.Lock()
-	set := s.relSets.sets[key]
+	held := s.relSets.sets[key] != nil
 	s.relSets.mu.Unlock()
+	if held {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return s.loadReleaseSet(ctx, key)
+}
+
+// addToReleaseSet adds results to the title's set in memory, without any
+// I/O (the caller may hold the search cache's lock, so the set changes
+// before the completed search is visible). loaded is the stored set
+// preloadReleaseSet read, used when this process does not hold it. The
+// returned key, when non-zero, has members to write: queueReleaseSetWrite.
+func (s *Service) addToReleaseSet(key core.RatingKey, results []core.Release, loaded *releaseSet) core.RatingKey {
+	if s == nil || key == 0 || len(results) == 0 {
+		return 0
+	}
+	s.relSets.mu.Lock()
+	defer s.relSets.mu.Unlock()
+	set := s.relSets.sets[key]
 	if set == nil {
-		// Read what earlier searches stored before adding to it. This is a
-		// read; the write below is queued.
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		loaded := s.loadReleaseSet(ctx, key)
-		cancel()
 		if loaded == nil {
 			// The stored rows could not be read: adding to an empty set
 			// here would put these releases ahead of the stored ones.
-			return
+			return 0
 		}
-		s.relSets.mu.Lock()
-		if set = s.relSets.sets[key]; set == nil {
-			set = loaded
-			s.keepReleaseSetLocked(key, set)
-		}
-		s.relSets.mu.Unlock()
+		set = loaded
+		s.keepReleaseSetLocked(key, set)
 	}
-	type row struct {
-		member string
-		batch  int
-		seq    int
-		data   []byte
-	}
-	var write []row
-	s.relSets.mu.Lock()
 	batch := set.batches + 1
+	added := false
 	for _, r := range results {
 		if len(set.members) >= maxReleaseSetMembers {
 			break
@@ -226,51 +249,108 @@ func (s *Service) unionReleaseSet(key core.RatingKey, results []core.Release) {
 		if _, ok := set.index[member]; ok {
 			continue
 		}
-		stored, data, ok := storedReleaseSetDescriptor(r)
+		stored, _, ok := storedReleaseSetDescriptor(r)
 		if !ok {
 			continue
 		}
 		full := r
 		set.index[member] = len(set.members)
-		write = append(write, row{member: member, batch: batch, seq: len(set.members), data: data})
 		set.members = append(set.members, releaseSetMember{key: member, batch: batch, rel: stored, full: &full})
+		added = true
 	}
-	if len(write) == 0 {
-		s.relSets.mu.Unlock()
-		return
+	if !added {
+		if set.persisted < len(set.members) && !set.queued {
+			// An earlier write did not finish: retry it.
+			return key
+		}
+		return 0
 	}
 	set.batches = batch
 	set.revision = releaseSetRevisions.Add(1)
-	set.pending++
-	s.relSets.mu.Unlock()
-	done := func() {
-		s.relSets.mu.Lock()
-		set.pending--
-		s.relSets.mu.Unlock()
-	}
-	if s.db == nil {
-		done()
+	return key
+}
+
+// queueReleaseSetWrite queues one write of every member of the title's set
+// the database does not hold yet. At most one write per title is queued; it
+// reads the members when it runs, so it also writes members added after it
+// was queued. The job is never displaced from the queue.
+func (s *Service) queueReleaseSetWrite(key core.RatingKey) {
+	if key == 0 {
 		return
 	}
-	s.queueBookkeeping(bookkeepingJob{choice: true, write: func(ctx context.Context) error {
-		tx, err := s.db.BeginTx(ctx, nil)
-		if err != nil {
-			return err
+	s.relSets.mu.Lock()
+	set := s.relSets.sets[key]
+	if set == nil || set.queued || set.persisted >= len(set.members) {
+		s.relSets.mu.Unlock()
+		return
+	}
+	if s.db == nil {
+		set.persisted = len(set.members)
+		s.relSets.mu.Unlock()
+		return
+	}
+	set.queued = true
+	s.relSets.mu.Unlock()
+	s.queueBookkeeping(bookkeepingJob{choice: true, keep: true, write: func(ctx context.Context) error {
+		type row struct {
+			member     string
+			batch, seq int
+			data       []byte
 		}
-		for _, r := range write {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO resolver_release_set(rating_key,member,batch,seq,release_json)
-				VALUES (?,?,?,?,?) ON CONFLICT(rating_key,member) DO NOTHING`,
-				int64(key), r.member, r.batch, r.seq, string(r.data)); err != nil {
-				_ = tx.Rollback()
-				return err
+		s.relSets.mu.Lock()
+		if s.relSets.sets[key] != set {
+			// The owner's Forget cleared the set while this was queued.
+			s.relSets.mu.Unlock()
+			return nil
+		}
+		set.queued = false
+		from, to := set.persisted, len(set.members)
+		rows := make([]row, 0, to-from)
+		for i := from; i < to; i++ {
+			m := set.members[i]
+			_, data, ok := storedReleaseSetDescriptor(m.rel)
+			if !ok {
+				continue
 			}
+			rows = append(rows, row{member: m.key, batch: m.batch, seq: i, data: data})
 		}
-		if err = tx.Commit(); err == nil {
-			done()
+		s.relSets.mu.Unlock()
+		err := s.writeReleaseSetRows(ctx, key, func(exec func(member string, batch, seq int, data []byte) error) error {
+			for _, r := range rows {
+				if err := exec(r.member, r.batch, r.seq, r.data); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		s.relSets.mu.Lock()
+		if err == nil && s.relSets.sets[key] == set && set.persisted >= from {
+			set.persisted = max(set.persisted, to)
+		}
+		s.relSets.mu.Unlock()
+		if err == nil {
 			s.notify("relset:" + strconv.FormatInt(int64(key), 10))
 		}
 		return err
 	}})
+}
+
+func (s *Service) writeReleaseSetRows(ctx context.Context, key core.RatingKey, each func(exec func(member string, batch, seq int, data []byte) error) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	err = each(func(member string, batch, seq int, data []byte) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO resolver_release_set(rating_key,member,batch,seq,release_json)
+			VALUES (?,?,?,?,?) ON CONFLICT(rating_key,member) DO NOTHING`,
+			int64(key), member, batch, seq, string(data))
+		return err
+	})
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return tx.Commit()
 }
 
 // forgetReleaseSet clears a title's set (the owner's Forget).
@@ -293,7 +373,7 @@ func (s *Service) forgetReleaseSet(ctx context.Context, key core.RatingKey) erro
 func (s *Service) dropReleaseSet(key core.RatingKey) {
 	s.relSets.mu.Lock()
 	defer s.relSets.mu.Unlock()
-	if set := s.relSets.sets[key]; set != nil && set.pending == 0 {
+	if set := s.relSets.sets[key]; set != nil && !set.unwritten() {
 		delete(s.relSets.sets, key)
 	}
 }

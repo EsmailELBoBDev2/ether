@@ -4000,6 +4000,16 @@ func (s *Service) storeSearchCacheEntry(entry searchCacheEntry, write *searchWri
 		return
 	}
 	key := searchCacheKey(entry.req)
+	// A completed search adds what it found to the title's release set
+	// before any reader can see the entry as complete; the stored set is
+	// read first, outside the lock.
+	addToSet := !entry.incomplete && entry.completeForVersionSlots() && !entry.req.ReleaseAliasesOnly
+	var loadedSet *releaseSet
+	if addToSet {
+		loadedSet = s.preloadReleaseSet(entry.req.ItemKey, entry.results)
+	}
+	var setWrite core.RatingKey
+	defer func() { s.queueReleaseSetWrite(setWrite) }()
 	s.mu.Lock()
 	if write != nil && write.forgotten {
 		s.mu.Unlock()
@@ -4041,13 +4051,11 @@ func (s *Service) storeSearchCacheEntry(entry searchCacheEntry, write *searchWri
 		entry.private = unionHashes(entry.private, old.private)
 	}
 	entry.expires, entry.refreshed = now.Add(ttl), now
+	if addToSet {
+		setWrite = s.addToReleaseSet(entry.req.ItemKey, entry.results, loadedSet)
+	}
 	s.searchCache[key] = entry
 	s.mu.Unlock()
-	if !entry.incomplete && entry.completeForVersionSlots() && !entry.req.ReleaseAliasesOnly {
-		// A completed search adds what it found to the title's release
-		// set before any reader can see the entry as complete.
-		s.unionReleaseSet(entry.req.ItemKey, entry.results)
-	}
 	s.notifyLiveWaiters(key)
 	s.RefreshDetailVariants()
 }

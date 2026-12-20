@@ -72,7 +72,7 @@ func (s *Service) applyRemote(ctx context.Context, hints []string, all bool) {
 		s.mu.Unlock()
 		s.relSets.mu.Lock()
 		for k, v := range s.relSets.sets {
-			if v.pending == 0 {
+			if !v.unwritten() {
 				delete(s.relSets.sets, k)
 			}
 		}

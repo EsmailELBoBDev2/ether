@@ -68,12 +68,33 @@ func (p *routeSweepPlans) measure(ctx context.Context, statements []store.Statem
 		total.Statements = make(map[string]perfharness.SweepStatementWork)
 	}
 	writes := make([]bool, len(statements))
+	arguments := make(map[string]map[string]bool)
+	siteCounts := make(map[string]int64)
 	for i, statement := range statements {
 		fingerprint, write := store.FingerprintStatement(statement.SQL, dialect)
 		fingerprints[i], writes[i] = fingerprint, write
 		entry := total.Statements[fingerprint]
 		entry.Count += statement.Count
 		entry.Write = entry.Write || write
+		// A statement that runs once per item on a page runs with a
+		// different argument set each time.
+		seen := arguments[fingerprint]
+		if seen == nil {
+			seen = make(map[string]bool)
+			arguments[fingerprint] = seen
+		}
+		for _, args := range statement.Args {
+			key, err := sweepStepsKey("", args)
+			if err != nil {
+				return total, err
+			}
+			seen[key] = true
+		}
+		entry.Arguments = len(seen)
+		if statement.Site != "" && statement.Count > siteCounts[fingerprint] {
+			siteCounts[fingerprint] = statement.Count
+			entry.Site = statement.Site
+		}
 		total.Statements[fingerprint] = entry
 	}
 

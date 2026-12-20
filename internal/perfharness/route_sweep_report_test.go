@@ -2,6 +2,7 @@ package perfharness
 
 import (
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 )
@@ -53,5 +54,23 @@ func TestRouteSweepFingerprintEvidence(t *testing.T) {
 	}
 	if diff := failure.FingerprintDiffs[0]; diff.SQL != "select removed" || diff.Count == nil || *diff.Count != (sweepScalePair{Small: 1}) {
 		t.Errorf("wrong count difference: %+v", diff)
+	}
+}
+
+func TestRouteSweepItemLoops(t *testing.T) {
+	key := SweepKey{MatrixRouteKey: MatrixRouteKey{Surface: "plex", Method: "GET", Pattern: "/hubs"}, Phase: "warm"}
+	sample := func(arguments int) SweepResults {
+		return SweepResults{key: {Status: 200, Work: SweepWork{Statements: map[string]SweepStatementWork{
+			"select * from releases where title = ?": {Count: int64(arguments), Arguments: arguments, Site: "internal/a.go:1 < internal/b.go:2"},
+		}}}}
+	}
+	// The same per-item loop at both scales grows nothing; the loop itself fails.
+	failures := CompareRouteSweep(io.Discard, sample(SweepLoopLimit+1), sample(SweepLoopLimit+1))
+	if len(failures) != 1 || len(failures[0].Verdicts) != 2 || !strings.Contains(failures[0].Verdicts[0], "small: "+sweepLoopVerdict) ||
+		!strings.Contains(failures[0].Verdicts[0], "with 9 different arguments at internal/a.go:1 < internal/b.go:2") {
+		t.Fatalf("per-item loop was not reported: %+v", failures)
+	}
+	if failures := CompareRouteSweep(io.Discard, sample(SweepLoopLimit), sample(SweepLoopLimit)); len(failures) != 0 {
+		t.Fatalf("a statement within the limit failed: %+v", failures)
 	}
 }

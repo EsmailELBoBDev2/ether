@@ -49,6 +49,11 @@ type SweepStatementWork struct {
 	SortRows  int64
 	ReadSteps int64
 	Write     bool
+	// Arguments counts the different argument sets the statement ran with
+	// in the request, among the executions whose arguments were kept.
+	Arguments int `json:",omitempty"`
+	// Site is where the statement ran most often.
+	Site string `json:",omitempty"`
 }
 
 type SweepKey struct {
@@ -860,6 +865,17 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
 		}
 		if (key.Method == http.MethodGet || key.Method == http.MethodHead || key.Surface == "mcp") && !sweepPlexGETAction(key) && max(writes(s), writes(l)) > 0 {
 			issues = append(issues, sweepWriteVerdict)
+		}
+		for _, scale := range []struct {
+			name   string
+			sample SweepSample
+			ok     bool
+		}{{"small", s, sok}, {"large", l, lok}} {
+			if scale.ok && scale.sample.Skip == "" {
+				if loops := sweepItemLoops(scale.sample.Work); loops != "" {
+					issues = append(issues, scale.name+": "+sweepLoopVerdict+": "+loops)
+				}
+			}
 		}
 		if sok && lok && s.Skip == "" && l.Skip == "" && s.Issue == "" && l.Issue == "" {
 			if s.Trace.Queries != l.Trace.Queries {

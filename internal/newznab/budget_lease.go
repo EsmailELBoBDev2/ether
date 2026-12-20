@@ -19,6 +19,11 @@ const defaultBudgetLeaseTimeout = config.MaxIndexerTimeoutSeconds * time.Second
 func reapBudgetLeases(ctx context.Context, db *sql.DB, now time.Time) error {
 	// The matching provisional charges are excluded from completed usage.
 	// Dropping an expired lease is enough to stop it holding capacity.
+	// Look first: most runs find nothing expired and should not write.
+	var expired bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM newznab_budget_leases WHERE expires_at<=?)`, now.UnixNano()).Scan(&expired); err != nil || !expired {
+		return err
+	}
 	_, err := db.ExecContext(ctx, `DELETE FROM newznab_budget_leases WHERE expires_at<=?`, now.UnixNano())
 	return err
 }

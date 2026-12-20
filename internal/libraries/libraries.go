@@ -267,11 +267,21 @@ func New(ctx context.Context, db *sql.DB, o Options) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	unsaved, err := s.librariesWithoutSources(ctx)
+	if err != nil {
+		return nil, err
+	}
 	for _, lib := range libs {
 		if lib.RulesBroken {
 			s.log.Warn("broken library rules", "library_id", lib.ID, "name", lib.Name)
 		}
+		if !unsaved[lib.ID] {
+			continue
+		}
 		data, _ := json.Marshal(lib.Sources)
+		if string(data) == "[]" || string(data) == "null" {
+			continue
+		}
 		if _, err = s.db.ExecContext(ctx, `UPDATE libraries SET sources=? WHERE id=? AND sources='[]'`, string(data), int64(lib.ID)); err != nil {
 			return nil, err
 		}
@@ -311,7 +321,35 @@ func (s *Service) changed() {
 	}
 }
 
+// librariesWithoutSources returns the libraries whose sources were never
+// saved, so start-up writes the derived sources once and then never again.
+func (s *Service) librariesWithoutSources(ctx context.Context) (map[core.LibraryID]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM libraries WHERE sources='[]'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[core.LibraryID]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[core.LibraryID(id)] = true
+	}
+	return out, rows.Err()
+}
+
 func (s *Service) seedBuiltins(ctx context.Context) error {
+	// Seeding is recorded once; a database that has the marker is done.
+	var seeded bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM libraries_state WHERE k='defaults_seeded')`).Scan(&seeded)
+	if err != nil {
+		return err
+	}
+	if seeded {
+		return nil
+	}
 	now := s.now().Unix()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

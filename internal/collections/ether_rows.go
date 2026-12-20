@@ -109,6 +109,18 @@ func (s *Service) EnsureEtherRow(ctx context.Context, id, title string, src core
 		return err
 	}
 	key := etherRowStableID(id)
+	// A row already saved with this template is done: every start ensures
+	// every row, so the usual case needs just a read.
+	var savedSlug, savedDefault string
+	err = s.db.QueryRowContext(ctx, `SELECT s.slug,COALESCE(m.v,'')
+FROM collections_specs s LEFT JOIN collections_meta m ON m.k=?
+WHERE s.id=?`, "default:"+id, key).Scan(&savedSlug, &savedDefault)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err == nil && savedSlug == id && savedDefault == raw {
+		return nil
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

@@ -181,40 +181,20 @@ CREATE TRIGGER vault_library_source_update AFTER UPDATE ON vault_releases
 // SetLibrarySourceNames runs on source configuration writes. Renames only
 // rebuild titles that have releases from the changed sources.
 func (v *library) SetLibrarySourceNames(ctx context.Context, names map[string]string) error {
-	names = maps.Clone(names)
+	// Every start and configuration save applies the names; unchanged ones
+	// take no write transaction.
+	if changed, err := librarySourceNameChanges(ctx, v.DB, names); err != nil || len(changed) == 0 {
+		return err
+	}
 	return v.write(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, "SELECT source,sort_key FROM vault_library_source_names")
-		if err != nil {
-			return err
-		}
-		changed := make(map[string]string)
-		for rows.Next() {
-			var id, previous string
-			if err := rows.Scan(&id, &previous); err != nil {
-				rows.Close()
-				return err
-			}
-			if next := strings.ToLower(strings.TrimSpace(names[id])); next != previous {
-				changed[id] = next
-			}
-			delete(names, id)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		for id, name := range names {
-			if key := strings.ToLower(strings.TrimSpace(name)); key != "" {
-				changed[id] = key
-			}
-		}
-		if len(changed) == 0 {
-			return nil
-		}
 		if store.DialectOf(v.DB) == store.Postgres {
 			if _, err := tx.ExecContext(ctx, "SELECT id FROM vault_library_stats WHERE id=1 FOR UPDATE"); err != nil {
 				return err
 			}
+		}
+		changed, err := librarySourceNameChanges(ctx, tx, names)
+		if err != nil || len(changed) == 0 {
+			return err
 		}
 		for id, key := range changed {
 			if key == "" {
@@ -259,4 +239,37 @@ func (v *library) listLibraryBySource(ctx context.Context, q ListQuery, cur *lis
 		librarySourceTable + " WHERE " + where + " ORDER BY " + order + " LIMIT ?) s " +
 		"JOIN vault_releases r ON r.key=s.release_key ORDER BY " + order
 	return v.queryLibraryTitles(ctx, q, SortSource, limit, query, append(args, limit+1)...)
+}
+
+// librarySourceNameChanges returns the sort keys that differ from the
+// stored ones: "" removes a source's name.
+func librarySourceNameChanges(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, names map[string]string) (map[string]string, error) {
+	names = maps.Clone(names)
+	rows, err := q.QueryContext(ctx, "SELECT source,sort_key FROM vault_library_source_names")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	changed := make(map[string]string)
+	for rows.Next() {
+		var id, previous string
+		if err := rows.Scan(&id, &previous); err != nil {
+			return nil, err
+		}
+		if next := strings.ToLower(strings.TrimSpace(names[id])); next != previous {
+			changed[id] = next
+		}
+		delete(names, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for id, name := range names {
+		if key := strings.ToLower(strings.TrimSpace(name)); key != "" {
+			changed[id] = key
+		}
+	}
+	return changed, nil
 }

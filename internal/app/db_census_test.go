@@ -410,6 +410,52 @@ func runIdleCensus(t *testing.T, backend string, scale censusScale, settle, wind
 	return result
 }
 
+func TestSecondStartDatabaseCensus(t *testing.T) {
+	backend := censusBackend(t)
+	settle := censusMinutes(t, dbCensusSettleEnv, 10)
+	for _, scale := range censusScales {
+		t.Run(scale.name, func(t *testing.T) {
+			dir := t.TempDir()
+			owner := prepareCensusDataDir(t, dir, backend, scale, nil)
+			withoutInternet(t)
+			synctest.Test(t, func(t *testing.T) {
+				first := startIdleServer(t, dir, owner)
+				first.idle(settle)
+				first.stop()
+				census := store.StartCensus()
+				defer census.Stop()
+				second := startIdleServer(t, dir, owner)
+				defer second.stop()
+				second.idle(settle)
+				census.Stop()
+				var writes int64
+				for _, origin := range census.Origins() {
+					for _, statement := range origin.SQL {
+						if store.MutatesSQL(statement.SQL, backend == "postgres") && !secondStartProcessWrite(statement.SQL) {
+							writes += statement.Count
+							t.Logf("%s issued %d × %s (%s)", origin.Origin, statement.Count, statement.SQL, statement.Site)
+						}
+					}
+				}
+				if writes != 0 {
+					t.Fatalf("%s %s second start issued %d extra writes", backend, scale.name, writes)
+				}
+				t.Logf("%s %s second start issued no extra writes", backend, scale.name)
+			})
+		})
+	}
+}
+
+// These operations belong to opening a fresh process. Each process gets a
+// new payload owner and a device ID range that survives a crash. The schema
+// probe's IF NOT EXISTS leaves an already-present table intact.
+func secondStartProcessWrite(query string) bool {
+	return strings.HasPrefix(query, "CREATE TABLE IF NOT EXISTS schema_migrations ") ||
+		strings.HasPrefix(query, "DELETE FROM playback_payload_incarnations WHERE domain=? AND incarnation=?") ||
+		strings.HasPrefix(query, "INSERT INTO playback_payload_incarnations(domain,incarnation,witness_slot)") ||
+		strings.HasPrefix(query, "UPDATE stats_device_registry_counter SET next_id=MAX(next_id,")
+}
+
 // TestIdleDatabaseCensus is the gate: an idle server writes nothing, begins
 // no transaction, attributes every statement to its origin, and reads no
 // more at 10x the library than at 1x.

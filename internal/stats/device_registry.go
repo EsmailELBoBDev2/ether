@@ -298,7 +298,11 @@ func (r *deviceRegistry) seedHistory() error {
 		return errors.New("device ID space exhausted")
 	}
 	floor++
-	_, err = r.db.ExecContext(ctx, `UPDATE stats_device_registry_counter SET next_id=? WHERE id=1 AND next_id<?`, floor, floor)
+	var needsSeed bool
+	err = r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM stats_device_registry_counter WHERE id=1 AND next_id<?)`, floor).Scan(&needsSeed)
+	if err == nil && needsSeed {
+		_, err = r.db.ExecContext(ctx, `UPDATE stats_device_registry_counter SET next_id=? WHERE id=1 AND next_id<?`, floor, floor)
+	}
 	if err == nil {
 		r.seeded = true
 	}

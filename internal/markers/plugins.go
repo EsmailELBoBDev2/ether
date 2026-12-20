@@ -113,6 +113,10 @@ func (s *Service) DeletePlugin(ctx context.Context, source string) error {
 	if s.o.DB == nil {
 		return nil
 	}
+	var cached bool
+	if err := s.o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM markers_plugin_cache WHERE source=?)`, source).Scan(&cached); err != nil || !cached {
+		return err
+	}
 	_, err := s.o.DB.ExecContext(ctx, `DELETE FROM markers_plugin_cache WHERE source=?`, source)
 	return err
 }
@@ -151,9 +155,16 @@ func (s *Service) RefreshTargets(ctx context.Context) ([]RefreshTarget, error) {
 		return nil, nil
 	}
 	cutoff := s.o.Now().Add(-30 * 24 * time.Hour).Unix()
-	_, err := s.o.DB.ExecContext(ctx, `DELETE FROM markers_refresh_queue WHERE last_played<?`, cutoff)
-	if err != nil {
+	// Drop stale targets only when there are some, so a pass that finds
+	// none writes nothing.
+	var stale bool
+	if err := s.o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM markers_refresh_queue WHERE last_played<?)`, cutoff).Scan(&stale); err != nil {
 		return nil, err
+	}
+	if stale {
+		if _, err := s.o.DB.ExecContext(ctx, `DELETE FROM markers_refresh_queue WHERE last_played<?`, cutoff); err != nil {
+			return nil, err
+		}
 	}
 	rows, err := s.o.DB.QueryContext(ctx, `SELECT rating_key,runtime_ms,last_played FROM markers_refresh_queue ORDER BY last_played DESC LIMIT 500`)
 	if err != nil {

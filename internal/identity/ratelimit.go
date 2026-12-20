@@ -460,13 +460,21 @@ func (l *LoginLimiter) Cleanup(ctx context.Context, limit int) (int64, error) {
 	}
 	gen := l.writes.Load()
 	cutoff := l.now().UnixMilli() - l.window.Milliseconds()
-	r, err := l.db.ExecContext(ctx, `DELETE FROM identity_rate_buckets WHERE namespace=? AND window_start<=? AND bucket_key IN (SELECT bucket_key FROM identity_rate_buckets WHERE namespace=? AND window_start<=? ORDER BY window_start,bucket_key LIMIT ?)`, l.namespace, cutoff, l.namespace, cutoff, limit)
-	if err != nil {
+	var n int64
+	// Delete only when something has expired, so an idle pass never writes.
+	var expired bool
+	if err := l.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_rate_buckets WHERE namespace=? AND window_start<=?)`, l.namespace, cutoff).Scan(&expired); err != nil {
 		return 0, err
 	}
-	n, err := r.RowsAffected()
-	if err != nil || n >= int64(limit) {
-		return n, err
+	if expired {
+		r, err := l.db.ExecContext(ctx, `DELETE FROM identity_rate_buckets WHERE namespace=? AND window_start<=? AND bucket_key IN (SELECT bucket_key FROM identity_rate_buckets WHERE namespace=? AND window_start<=? ORDER BY window_start,bucket_key LIMIT ?)`, l.namespace, cutoff, l.namespace, cutoff, limit)
+		if err != nil {
+			return 0, err
+		}
+		n, err = r.RowsAffected()
+		if err != nil || n >= int64(limit) {
+			return n, err
+		}
 	}
 	var left bool
 	if err := l.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_rate_buckets WHERE namespace=?)`, l.namespace).Scan(&left); err != nil {

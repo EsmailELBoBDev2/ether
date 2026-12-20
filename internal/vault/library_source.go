@@ -179,63 +179,95 @@ CREATE TRIGGER vault_library_source_update AFTER UPDATE ON vault_releases
 }
 
 // SetLibrarySourceNames runs on source configuration writes. Renames only
-// rebuild titles that have releases from the changed sources.
+// rebuild titles that have releases from the changed sources. Names this
+// process already applied cost no statement, and unchanged names are found
+// with one read outside a write transaction.
 func (v *library) SetLibrarySourceNames(ctx context.Context, names map[string]string) error {
 	names = maps.Clone(names)
-	return v.write(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, "SELECT source,sort_key FROM vault_library_source_names")
+	v.sourceNamesMu.Lock()
+	defer v.sourceNamesMu.Unlock()
+	if v.sourceNames != nil && maps.Equal(v.sourceNames, names) {
+		return nil
+	}
+	changed, err := librarySourceNameChanges(ctx, v.DB, names)
+	if err != nil {
+		return err
+	}
+	if len(changed) > 0 {
+		err = v.write(ctx, func(tx *sql.Tx) error { return v.applyLibrarySourceNames(ctx, tx, names) })
+	}
+	if err == nil {
+		v.sourceNames = names
+		if v.sourceNames == nil {
+			v.sourceNames = map[string]string{}
+		}
+	}
+	return err
+}
+
+// librarySourceNameChanges returns the stored sort keys names changes: a
+// source's new key, or "" for a source no longer named.
+func librarySourceNameChanges(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, names map[string]string) (map[string]string, error) {
+	names = maps.Clone(names)
+	rows, err := q.QueryContext(ctx, "SELECT source,sort_key FROM vault_library_source_names")
+	if err != nil {
+		return nil, err
+	}
+	changed := make(map[string]string)
+	for rows.Next() {
+		var id, previous string
+		if err := rows.Scan(&id, &previous); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if next := strings.ToLower(strings.TrimSpace(names[id])); next != previous {
+			changed[id] = next
+		}
+		delete(names, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for id, name := range names {
+		if key := strings.ToLower(strings.TrimSpace(name)); key != "" {
+			changed[id] = key
+		}
+	}
+	return changed, nil
+}
+
+func (v *library) applyLibrarySourceNames(ctx context.Context, tx *sql.Tx, names map[string]string) error {
+	changed, err := librarySourceNameChanges(ctx, tx, names)
+	if err != nil || len(changed) == 0 {
+		return err
+	}
+	if store.DialectOf(v.DB) == store.Postgres {
+		if _, err := tx.ExecContext(ctx, "SELECT id FROM vault_library_stats WHERE id=1 FOR UPDATE"); err != nil {
+			return err
+		}
+	}
+	for id, key := range changed {
+		if key == "" {
+			_, err = tx.ExecContext(ctx, "DELETE FROM vault_library_source_names WHERE source=?", id)
+		} else {
+			_, err = tx.ExecContext(ctx, `INSERT INTO vault_library_source_names(source,sort_key) VALUES(?,?)
+ ON CONFLICT(source) DO UPDATE SET sort_key=excluded.sort_key`, id, key)
+		}
 		if err != nil {
 			return err
 		}
-		changed := make(map[string]string)
-		for rows.Next() {
-			var id, previous string
-			if err := rows.Scan(&id, &previous); err != nil {
-				rows.Close()
-				return err
-			}
-			if next := strings.ToLower(strings.TrimSpace(names[id])); next != previous {
-				changed[id] = next
-			}
-			delete(names, id)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
+		groups := "(SELECT " + libraryTitleKey + " FROM vault_releases WHERE source=? AND dead=0)"
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+librarySourceTable+" WHERE title_group IN "+groups, id); err != nil {
 			return err
 		}
-		for id, name := range names {
-			if key := strings.ToLower(strings.TrimSpace(name)); key != "" {
-				changed[id] = key
-			}
+		if _, err := tx.ExecContext(ctx, librarySourceRebuild(" AND "+libraryTitleKey+" IN "+groups), id); err != nil {
+			return err
 		}
-		if len(changed) == 0 {
-			return nil
-		}
-		if store.DialectOf(v.DB) == store.Postgres {
-			if _, err := tx.ExecContext(ctx, "SELECT id FROM vault_library_stats WHERE id=1 FOR UPDATE"); err != nil {
-				return err
-			}
-		}
-		for id, key := range changed {
-			if key == "" {
-				_, err = tx.ExecContext(ctx, "DELETE FROM vault_library_source_names WHERE source=?", id)
-			} else {
-				_, err = tx.ExecContext(ctx, `INSERT INTO vault_library_source_names(source,sort_key) VALUES(?,?)
- ON CONFLICT(source) DO UPDATE SET sort_key=excluded.sort_key`, id, key)
-			}
-			if err != nil {
-				return err
-			}
-			groups := "(SELECT " + libraryTitleKey + " FROM vault_releases WHERE source=? AND dead=0)"
-			if _, err := tx.ExecContext(ctx, "DELETE FROM "+librarySourceTable+" WHERE title_group IN "+groups, id); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, librarySourceRebuild(" AND "+libraryTitleKey+" IN "+groups), id); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	}
+	return nil
 }
 
 func (v *library) listLibraryBySource(ctx context.Context, q ListQuery, cur *listCursor, limit int) (ListPageResult, error) {

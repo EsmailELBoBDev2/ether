@@ -107,6 +107,7 @@ func writeSyncBenchHolds(w io.Writer, phases []SyncBenchPhase) {
 	fmt.Fprintln(w, "|---|---|---:|---:|---:|---:|")
 	ms := func(d time.Duration) string { return fmt.Sprintf("%.1f ms", float64(d.Microseconds())/1000) }
 	for _, p := range phases {
+		fmt.Fprintf(w, "| %s | wall %s, DB time %s, statement prepare %s | | | | |\n", p.Name, p.Wall.Round(time.Millisecond), p.DBTime.Round(time.Millisecond), p.Prepare.Round(time.Millisecond))
 		for _, h := range p.Holds {
 			fmt.Fprintf(w, "| %s | hold: %s | %d | %s | %s | %s |\n", p.Name, h.Holder, h.Holds, ms(h.P50), ms(h.P95), ms(h.Max))
 		}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"time"
 
@@ -155,7 +156,7 @@ func (c *Catalog) writePacedChunks(ctx context.Context, p *chunkPacer, limit, co
 // SQLite's only writer. A viewer's write (a Play saving its release's Parts)
 // that arrives meanwhile goes next, so it waits at most about this long
 // behind a sync (#1730).
-const chunkHoldTarget = 40 * time.Millisecond
+const chunkHoldTarget = 50 * time.Millisecond
 
 // chunkPacerStartRows is the size of a pacer's first chunk, before it has
 // measured a hold.
@@ -164,21 +165,30 @@ const chunkPacerStartRows = 8
 // chunkPacer sizes a kind of chunk so that its transaction holds SQLite's
 // writer for about chunkHoldTarget, whatever a row costs on this database
 // and disk. A row's cost varies a hundredfold between a small catalogue
-// on an SSD and a full TMDB mirror on a busy NAS, so a fixed row count
-// held the writer for 4 s per chunk on the second (#1730). The pacer keeps
-// a moving average of the hold per row from every chunk it sized.
+// on an SSD and a large one on a busy NAS, so a fixed row count held the
+// writer for 4 s per chunk on the second (#1730). The pacer takes the
+// median hold per row of the last chunks it sized: one chunk that met a
+// disk stall does not shrink the next ones to a row.
 type chunkPacer struct {
 	mu     sync.Mutex
-	perRow time.Duration
+	perRow [chunkPacerWindow]time.Duration
+	n      int
 }
+
+const chunkPacerWindow = 9
 
 func (p *chunkPacer) rows(limit int) int {
 	p.mu.Lock()
-	per := p.perRow
+	var recent []time.Duration
+	for _, d := range p.perRow[:min(p.n, chunkPacerWindow)] {
+		recent = append(recent, d)
+	}
 	p.mu.Unlock()
-	if per <= 0 {
+	if len(recent) == 0 {
 		return max(1, min(limit, chunkPacerStartRows))
 	}
+	slices.Sort(recent)
+	per := max(recent[len(recent)/2], time.Microsecond)
 	return max(1, min(limit, int(chunkHoldTarget/per)))
 }
 
@@ -186,13 +196,9 @@ func (p *chunkPacer) observe(rows int, held time.Duration) {
 	if rows <= 0 || held <= 0 {
 		return
 	}
-	per := held / time.Duration(rows)
 	p.mu.Lock()
-	if p.perRow <= 0 {
-		p.perRow = per
-	} else {
-		p.perRow = (3*p.perRow + per) / 4
-	}
+	p.perRow[p.n%chunkPacerWindow] = held / time.Duration(rows)
+	p.n++
 	p.mu.Unlock()
 }
 

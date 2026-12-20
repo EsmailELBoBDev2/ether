@@ -47,6 +47,9 @@ type SyncBenchConfig struct {
 	Log  *slog.Logger
 	// Progress, if set, gets a line per phase as it starts.
 	Progress func(string)
+	// ListOnly runs the list phases only: a catalogue sync beside a
+	// server's requests (etherperf real -background-sync).
+	ListOnly bool
 }
 
 // SyncBenchPhase is one phase's measurement.
@@ -74,6 +77,8 @@ type SyncBenchPhase struct {
 	// foreground write probe that ran alongside the phase.
 	Holds      []HoldPercentiles `json:"holds,omitempty"`
 	Foreground *ForegroundProbe  `json:"foreground,omitempty"`
+	// Prepare is time spent preparing statements (statement cache misses).
+	Prepare time.Duration `json:"prepare"`
 	// Top is the phase's most expensive statements.
 	Top []store.StatementStat `json:"top,omitempty"`
 	// Detail operations are counted individually. List sync is one bulk call
@@ -175,6 +180,7 @@ func RunSyncBench(ctx context.Context, db *sql.DB, cfg SyncBenchConfig) ([]SyncB
 			p.DBBound = float64(completed) / bound.Seconds()
 		}
 		p.DBTime, p.Statements, p.LockWait = stats.DBTime(), stats.Queries(), stats.LockWait()
+		p.Prepare = stats.WaitTimes().StatementPrepare
 		if top := stats.Statements(); len(top) > 0 {
 			p.Top = top[:min(len(top), 15)]
 		}
@@ -213,6 +219,9 @@ func RunSyncBench(ctx context.Context, db *sql.DB, cfg SyncBenchConfig) ([]SyncB
 	c.SetTMDB(moved)
 	if err := add(measure("list refresh", universe, moved, syncList)); err != nil {
 		return phases, err
+	}
+	if cfg.ListOnly {
+		return phases, nil
 	}
 	c.SetTMDB(u)
 	keys := make([]core.RatingKey, 0, cfg.Details)

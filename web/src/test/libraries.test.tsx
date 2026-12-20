@@ -255,8 +255,11 @@ describe("Libraries workspace", () => {
     expect(screen.queryByRole("button", { name: "Add to Watchlist" })).toBeNull();
     fireEvent.click(within(selection).getByRole("menuitem", { name: "Add to collection" }));
 
+    // The menu opens at once and lists collections once they load.
     const menu = await screen.findByRole("menu", { name: "Add to collection" });
-    expect(within(menu).getByRole("menuitem", { name: "My Watch Picks" })).toBeInTheDocument();
+    expect(
+      await within(menu).findByRole("menuitem", { name: "My Watch Picks" }),
+    ).toBeInTheDocument();
     expect(within(menu).getByRole("menuitem", { name: "New collection" })).toBeInTheDocument();
     expect(within(menu).queryByRole("menuitem", { name: "Edge of Your Seat" })).toBeNull();
 

@@ -29,17 +29,33 @@ type SweepSample struct {
 
 // SweepWork describes work the plan can do before returning SQL rows.
 type SweepWork struct {
-	ScanRows   int64
+	ScanRows int64
+	// ScanPages is the pages full scans read. PostgreSQL plans a point read
+	// of a one-page table as a sequential scan; it reads one page whatever
+	// the table's row count, so PostgreSQL scan growth is judged in pages.
+	// Paged reports that the estimate measured pages (PostgreSQL).
+	ScanPages  int64
+	Paged      bool
 	SortRows   int64
 	Statements map[string]SweepStatementWork `json:",omitempty"`
 }
 
+// ScanGrows reports whether large reads more than small: pages where the
+// estimate measured them, rows otherwise.
+func (small SweepWork) ScanGrows(large SweepWork) bool {
+	if small.Paged || large.Paged {
+		return large.ScanPages > small.ScanPages
+	}
+	return large.ScanRows > small.ScanRows
+}
+
 // SweepStatementWork combines executions of the same normalized SQL.
 type SweepStatementWork struct {
-	Count    int64
-	ScanRows int64
-	SortRows int64
-	Write    bool
+	Count     int64
+	ScanRows  int64
+	ScanPages int64
+	SortRows  int64
+	Write     bool
 }
 
 type SweepKey struct {
@@ -69,8 +85,12 @@ func sweepMethod(step Step) string {
 // SweepWorker owns an HTTP listener, a private database clone and its trace
 // collector. Routes within each worker are measured sequentially.
 type SweepWorker struct {
-	Port         int
-	Cold         func(reuseStatic bool) error
+	Port int
+	Cold func(reuseStatic bool) error
+	// BeforeCold runs immediately before each measured cold request, after
+	// its setup requests. It expires caches that keep data for a span of
+	// wall-clock time, which setup at one scale would otherwise leave warm.
+	BeforeCold   func()
 	IssueWebCode func(context.Context, int64) (string, error)
 	Trace        func(string) (TraceRecord, SweepWork, error)
 }
@@ -355,6 +375,9 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 					} else if request.skip == "" && pathOK {
 						step := sweepFixtureContract(request.step)
 						step.Name = request.key.Method + " " + request.key.Pattern
+						if phase == "cold" && worker.BeforeCold != nil {
+							worker.BeforeCold()
+						}
 						res := r.doAt(ctx, "sweep-"+phase, request.client, s, step, worker.Port)
 						sample.Status = res.Status
 						record, work, workErr := worker.Trace(res.Tag)
@@ -823,8 +846,12 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
 			if s.Trace.Queries != l.Trace.Queries {
 				issues = append(issues, sweepCountVerdict)
 			}
-			if l.Work.ScanRows > s.Work.ScanRows {
-				issues = append(issues, sweepScanVerdict)
+			if s.Work.ScanGrows(l.Work) {
+				if s.Work.Paged || l.Work.Paged {
+					issues = append(issues, sweepScanPagesVerdict)
+				} else {
+					issues = append(issues, sweepScanVerdict)
+				}
 			}
 			if l.Work.SortRows > s.Work.SortRows {
 				issues = append(issues, sweepSortVerdict)
@@ -862,10 +889,14 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
 		if shape == "" {
 			shape = row.l.Shape
 		}
-		fmt.Fprintf(w, "| %s | %s | %s %s | %s | %s | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %s / %s | %s | %s |\n",
+		scan := fmt.Sprintf("%d/%d", row.s.Work.ScanRows, row.l.Work.ScanRows)
+		if row.s.Work.Paged || row.l.Work.Paged {
+			scan += fmt.Sprintf(" (%d/%d pages)", row.s.Work.ScanPages, row.l.Work.ScanPages)
+		}
+		fmt.Fprintf(w, "| %s | %s | %s %s | %s | %s | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %s | %d/%d | %s / %s | %s | %s |\n",
 			row.key.Surface, sweepReportText(row.key.Client), row.key.Method, sweepReportText(row.key.Pattern), sweepReportText(shape), row.key.Phase,
 			row.s.Status, row.l.Status, a.Queries, b.Queries, a.Writes, b.Writes, a.WriteTransactions, b.WriteTransactions, a.Rows, b.Rows,
-			row.s.Work.ScanRows, row.l.Work.ScanRows, row.s.Work.SortRows, row.l.Work.SortRows,
+			scan, row.s.Work.SortRows, row.l.Work.SortRows,
 			a.DBTime.Round(time.Microsecond), b.DBTime.Round(time.Microsecond),
 			sweepPMSComparison(row.key, a, b), sweepReportText(row.why))
 		if len(row.issues) != 0 {

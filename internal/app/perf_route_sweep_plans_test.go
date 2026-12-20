@@ -47,7 +47,7 @@ var sweepSimpleLimit = regexp.MustCompile(`(?i)^\s*SELECT\s+[\w.*,\s]+\s+FROM\s+
 
 func (p *routeSweepPlans) measure(ctx context.Context, statements []store.StatementStat) (perfharness.SweepWork, error) {
 	dialect := store.DialectOf(p.db)
-	var total perfharness.SweepWork
+	total := perfharness.SweepWork{Paged: dialect == store.Postgres}
 	fingerprints := make([]string, len(statements))
 	if len(statements) != 0 {
 		total.Statements = make(map[string]perfharness.SweepStatementWork)
@@ -97,10 +97,17 @@ func (p *routeSweepPlans) measure(ctx context.Context, statements []store.Statem
 			scanRows = min(scanRows, statement.Rows)
 		}
 		total.ScanRows += scanRows
+		scanPages := work.ScanPages * statement.Count
+		if sweepSimpleLimit.MatchString(query) {
+			// Each returned row comes from at most one page.
+			scanPages = min(scanPages, statement.Rows)
+		}
+		total.ScanPages += scanPages
 		sortRows := work.SortRows * statement.Count
 		total.SortRows += sortRows
 		entry := total.Statements[fingerprints[i]]
 		entry.ScanRows += scanRows
+		entry.ScanPages += scanPages
 		entry.SortRows += sortRows
 		total.Statements[fingerprints[i]] = entry
 	}
@@ -176,11 +183,12 @@ func parseSweepSQLiteLoop(parent int, detail string) (sweepSQLiteLoop, bool) {
 
 // The pinned modernc driver exposes DBStatus but has no statement status API.
 // EQP supplies the loop shape, and counts from the fixture give a full scan's
-// size. Temporary B-trees fed by whole scans or index ranges use the input
-// size as a conservative estimate: the whole table, or for a range that
-// follows an equality on the index's leading columns, the most rows any one
-// value of those columns has in the fixture. A sort over point lookups alone
-// contributes no estimated unbounded work.
+// size. Temporary B-trees fed by whole scans, index ranges or index
+// equalities use the input size as a conservative estimate: the whole table,
+// or for an equality on the index's leading columns (with or without a range
+// after it), the most rows any one value of those columns has in the
+// fixture. A sort over rowid lookups contributes no estimated work, and one
+// over a unique index's lookups contributes one row.
 //
 // A loop is sized from the table its plan reads. A named index identifies its
 // table exactly. A loop that reads a sibling CO-ROUTINE or MATERIALIZE of the
@@ -240,7 +248,11 @@ func (p *routeSweepPlans) sqlite(ctx context.Context, db *sql.DB, query string) 
 	for _, loop := range loops {
 		scan := loop.scan && !loop.indexed
 		sortCount := sorts[loop.parent]
-		if !scan && (sortCount == 0 || !loop.scan && !loop.rangeLookup) {
+		// An equality on a named index reads every row of one key value,
+		// which a temporary B-tree then sorts. A rowid or automatic-index
+		// lookup has no named index to size and stays a point read.
+		equalRead := !loop.scan && loop.equal > 0 && loop.index != ""
+		if !scan && (sortCount == 0 || !loop.scan && !loop.rangeLookup && !equalRead) {
 			continue
 		}
 		var physical string
@@ -348,8 +360,9 @@ func (p *routeSweepPlans) postgres(ctx context.Context, db *sql.DB, query string
 	if err != nil {
 		return perfharness.SweepWork{}, err
 	}
-	n, err := p.postgresScanRows(ctx, db, plan)
-	return perfharness.SweepWork{ScanRows: n}, err
+	work := perfharness.SweepWork{Paged: true}
+	err = p.postgresScans(ctx, db, plan, &work)
+	return work, err
 }
 
 func sweepPostgresPlan(ctx context.Context, db *sql.DB, query string) (sweepPostgresNode, error) {
@@ -405,26 +418,50 @@ func sweepPostgresPlan(ctx context.Context, db *sql.DB, query string) (sweepPost
 	return plans[0].Plan, nil
 }
 
-func (p *routeSweepPlans) postgresScanRows(ctx context.Context, db *sql.DB, plan sweepPostgresNode) (int64, error) {
-	var total int64
+// postgresScans adds each sequential scan's rows and pages. A sequential scan
+// reads every page of its relation, so its pages are the work it does: a
+// point read the planner serves from a one-page table stays one page however
+// many rows the page holds, and a scan whose table grows reads more pages.
+// Rows are kept for the report.
+func (p *routeSweepPlans) postgresScans(ctx context.Context, db *sql.DB, plan sweepPostgresNode, work *perfharness.SweepWork) error {
 	if plan.Type == "Seq Scan" {
-		total = plan.Rows
+		rows := plan.Rows
 		if plan.Schema != "" && plan.Relation != "" {
 			// Plan Rows is after filtering and can also be stale. Size
 			// the underlying relation to catch scans masked by either.
-			n, err := p.countTable(ctx, db, sweepQuoteIdentifier(plan.Schema)+"."+sweepQuoteIdentifier(plan.Relation))
+			relation := sweepQuoteIdentifier(plan.Schema) + "." + sweepQuoteIdentifier(plan.Relation)
+			n, err := p.countTable(ctx, db, relation)
 			if err != nil {
-				return 0, err
+				return err
 			}
-			total = max(total, n)
+			rows = max(rows, n)
+			pages, err := p.countPages(ctx, db, relation)
+			if err != nil {
+				return err
+			}
+			work.ScanPages += pages
 		}
+		work.ScanRows += rows
 	}
 	for _, child := range plan.Children {
-		n, err := p.postgresScanRows(ctx, db, child)
-		if err != nil {
-			return 0, err
+		if err := p.postgresScans(ctx, db, child, work); err != nil {
+			return err
 		}
-		total += n
 	}
-	return total, nil
+	return nil
+}
+
+// countPages is the relation's size in pages, which a sequential scan reads
+// in full.
+func (p *routeSweepPlans) countPages(ctx context.Context, db *sql.DB, qualified string) (int64, error) {
+	key := "pages:" + qualified
+	if n, ok := p.rows[key]; ok {
+		return n, nil
+	}
+	var n int64
+	if err := db.QueryRowContext(ctx, `SELECT pg_relation_size($1::regclass) / current_setting('block_size')::bigint`, qualified).Scan(&n); err != nil {
+		return 0, err
+	}
+	p.rows[key] = n
+	return n, nil
 }

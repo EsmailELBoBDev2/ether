@@ -68,6 +68,16 @@ func TestRouteSweepSQLiteEstimate(t *testing.T) {
 		query: `SELECT w.rating_key FROM watch w WHERE w.user_id=? AND w.rating_key>? AND w.rating_key<? ORDER BY w.v`,
 		sort:  7,
 	}, {
+		// F3: an equality on a non-unique index reads one key's rows, and a
+		// sort over them grows with that key's rows.
+		name:  "sort over an equality read",
+		query: `SELECT w.rating_key FROM watch w WHERE w.user_id=? ORDER BY w.v`,
+		sort:  7,
+	}, {
+		name:  "sort over unique lookups",
+		query: `SELECT i.item_ref FROM items i WHERE i.item_ref IN (?,?) ORDER BY i.released`,
+		sort:  1,
+	}, {
 		name:  "range with no equality",
 		query: `SELECT w.rating_key FROM watch w WHERE w.rating_key>? ORDER BY w.v`,
 		scan:  13, sort: 13,

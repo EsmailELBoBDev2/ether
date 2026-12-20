@@ -192,7 +192,7 @@ func (m *Manager) promotePreparedLocked(id, variantID identity, prep *session, r
 	return replaced
 }
 
-func (m *Manager) stopReplaced(replaced []string) {
+func (m *Manager) stopReplaced(ctx context.Context, replaced []string) {
 	seen := make(map[string]struct{}, len(replaced))
 	for _, old := range replaced {
 		if old == "" {
@@ -202,6 +202,6 @@ func (m *Manager) stopReplaced(replaced []string) {
 			continue
 		}
 		seen[old] = struct{}{}
-		m.Stop(old)
+		m.stop(ctx, old)
 	}
 }

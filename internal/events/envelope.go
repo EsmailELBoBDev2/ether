@@ -9,6 +9,7 @@ package events
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/jsonvalue"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 const (
@@ -44,6 +46,21 @@ type Envelope struct {
 	Correlation Correlation     `json:"correlation,omitempty"`
 	Meta        EnvelopeMeta    `json:"meta,omitempty"`
 	Payload     json.RawMessage `json:"payload"`
+
+	playbackQueryStats context.Context
+}
+
+// WithPlaybackQueryStats preserves in-process SQL accounting for playback
+// failure notifications. The context carries only the query recorder.
+func WithPlaybackQueryStats(ctx context.Context) EnvelopeOption {
+	stats := store.CarryQueryStats(context.Background(), ctx)
+	return func(ev *Envelope) { ev.playbackQueryStats = stats }
+}
+
+// CarryPlaybackQueryStats uses the playback publisher's recorder with the
+// subscriber's own context and deadline.
+func (e Envelope) CarryPlaybackQueryStats(ctx context.Context) context.Context {
+	return store.CarryQueryStats(ctx, e.playbackQueryStats)
 }
 
 func (e Envelope) clone() Envelope {

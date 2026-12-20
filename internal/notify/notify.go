@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/faillog"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -696,7 +697,7 @@ func (s *Service) ObservePlayback(ev playback.Event) {
 	if ev.Error != "" {
 		e.Message = ev.Error
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(ev.WithQueryStats(context.Background()), 3*time.Second)
 	defer cancel()
 	if err := s.Emit(ctx, e); err != nil {
 		s.opts.Logger.Warn("enqueue notification", "err", err)
@@ -717,7 +718,7 @@ func (s *Service) TitleAvailable(ctx context.Context, title string) error {
 // opens no write transaction. The 30 s health sample reads this process's
 // provider and cache counters only; it writes when an alert is raised.
 func (s *Service) Run(ctx context.Context) {
-	ctx = store.WithBackgroundDB(ctx)
+	ctx = store.WithBackgroundDB(perftrace.WithOrigin(ctx, "notification delivery"))
 	if s.opts.Bus != nil {
 		defer s.opts.Bus.Subscribe(TopicWake, func([]byte) { s.poke() })()
 		defer s.opts.Bus.Subscribe(cluster.TopicResync, func([]byte) { s.poke() })()

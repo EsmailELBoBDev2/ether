@@ -265,6 +265,7 @@ func (s *Service) effectiveTranscodeNodeID(p *core.PlaySession) string {
 
 // playSnapshot freezes the row's cumulative state at one observation.
 type playSnapshot struct {
+	deviceQueryStats                      context.Context
 	p                                     core.PlaySession
 	at                                    time.Time
 	version                               uint64
@@ -423,7 +424,7 @@ func New(db *sql.DB, opts Options) *Service {
 
 // ObservePlayback is suitable for playback.Manager.Subscribe.
 func (s *Service) ObservePlayback(ev playback.Event) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(ev.WithQueryStats(context.Background()), 3*time.Second)
 	defer cancel()
 	ctx = context.WithValue(ctx, queuePlayObservation{}, true)
 	if ev.Session == nil {
@@ -501,7 +502,7 @@ func (s *Service) recordViewing(ctx context.Context, p *core.PlaySession, at tim
 		return nil
 	}
 	if s.playObservations != nil && ctx.Value(queuePlayObservation{}) != nil {
-		err := s.enqueuePlayObservation(rowID, r, v)
+		err := s.enqueuePlayObservation(ctx, rowID, r, v)
 		s.vmu.Unlock()
 		return err
 	}
@@ -509,7 +510,7 @@ func (s *Service) recordViewing(ctx context.Context, p *core.PlaySession, at tim
 	s.vmu.Unlock()
 	err := s.persistViewing(ctx, r, rowID, v, turn)
 	if s.playObservations != nil && ctx.Value(samplePlayObservation{}) != nil && store.IsRetryableWrite(err) {
-		return s.enqueuePlayObservation(rowID, r, v)
+		return s.enqueuePlayObservation(ctx, rowID, r, v)
 	}
 	return err
 }
@@ -600,7 +601,7 @@ func (s *Service) queueObservation(write func(context.Context) error) error {
 
 func (s *Service) writePlayRecord(ctx context.Context, r playSnapshot) error {
 	if s.playObservations != nil && ctx.Value(queuePlayObservation{}) != nil {
-		return s.enqueuePlayObservation(r.p.ID, r, nil)
+		return s.enqueuePlayObservation(ctx, r.p.ID, r, nil)
 	}
 	if s.plays != nil {
 		_, err := s.plays.Write(ctx, r.p.ID, r)
@@ -609,7 +610,12 @@ func (s *Service) writePlayRecord(ctx context.Context, r playSnapshot) error {
 	return s.record(ctx, r)
 }
 
-func (s *Service) enqueuePlayObservation(rowID string, r playSnapshot, v *viewing) error {
+func (s *Service) enqueuePlayObservation(ctx context.Context, rowID string, r playSnapshot, v *viewing) error {
+	// Shared ID allocation is a synchronous dependency of the write. Keep
+	// its originating accounting across the play observation queue.
+	if s.dash.registry != nil && s.dash.registry.localWrites == nil {
+		r.deviceQueryStats = store.CarryQueryStats(context.Background(), ctx)
+	}
 	if !s.playObservations.Enqueue(rowID, queuedPlay{snapshot: r, viewing: v}) {
 		return errors.New("stats: play observation queue closed")
 	}
@@ -692,7 +698,11 @@ func (s *Service) record(ctx context.Context, r playSnapshot) error {
 	}
 	var registered Device
 	if clientID != "" {
-		registered = s.dash.SeeDevice(clientID, device, p.Client.Platform)
+		deviceCtx := ctx
+		if r.deviceQueryStats != nil {
+			deviceCtx = store.CarryQueryStats(ctx, r.deviceQueryStats)
+		}
+		registered = s.dash.seeDeviceContext(deviceCtx, clientID, device, p.Client.Platform)
 	}
 	q := r.measure
 	watchedMS := r.watchedMS

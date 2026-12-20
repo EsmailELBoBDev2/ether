@@ -9,6 +9,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // Event contains a playback snapshot; subscribers must not retain live Sources.
@@ -18,7 +19,14 @@ type Event struct {
 	At            time.Time
 	Error         string
 	ConsoleReason string
+	queryStats    context.Context
 }
+
+// WithQueryStats carries the event producer's database accounting into an observer.
+func (ev Event) WithQueryStats(ctx context.Context) context.Context {
+	return store.CarryQueryStats(ctx, ev.queryStats)
+}
+
 type eventBus struct {
 	mu   sync.RWMutex
 	next int
@@ -39,7 +47,11 @@ func (m *Manager) Subscribe(fn func(Event)) func() {
 	return func() { m.events.mu.Lock(); delete(m.events.subs, id); m.events.mu.Unlock() }
 }
 func (m *Manager) emitEvent(kind string, s *session, err error) {
-	ev := Event{Kind: kind, At: m.now()}
+	m.emitEventContext(context.Background(), kind, s, err)
+}
+
+func (m *Manager) emitEventContext(ctx context.Context, kind string, s *session, err error) {
+	ev := Event{Kind: kind, At: m.now(), queryStats: store.CarryQueryStats(context.Background(), ctx)}
 	if s != nil {
 		ev.Session = s.snapshot(ev.At)
 		ev.Session.PlaybackSource = frontend.PlayingSourceDisplay(ev.Session)
@@ -73,7 +85,7 @@ func (m *Manager) emitEvent(kind string, s *session, err error) {
 	case "stop":
 		m.emitSessionStopped(s, ev.Session)
 	case "error":
-		m.emitSessionFailed(s, ev.Session, "playback", err)
+		m.emitSessionFailedContext(ctx, s, ev.Session, "playback", err)
 	}
 	m.publishEvent(ev)
 }
@@ -167,7 +179,7 @@ func (m *Manager) publishPlaybackAttempt(ctx context.Context, user *core.User, k
 			At: started, Kind: "started", Level: "info", Message: "Playback requested", Detail: trace,
 		})
 	}
-	m.publishEvent(Event{Kind: kind, At: ended, Session: p, Error: reason, ConsoleReason: events.PlaybackConsoleReason(err)})
+	m.publishEvent(Event{Kind: kind, At: ended, Session: p, Error: reason, ConsoleReason: events.PlaybackConsoleReason(err), queryStats: store.CarryQueryStats(context.Background(), ctx)})
 }
 
 func (f *flight) noteAttempt(ctx context.Context, caps core.ClientCaps, play bool, at time.Time) {

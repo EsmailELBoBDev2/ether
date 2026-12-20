@@ -25,6 +25,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/schedule"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // Hints is what prefetch needs from playback; *playback.Manager implements it.
@@ -342,6 +343,11 @@ func (p *Prefetcher) Stats() Stats {
 // never blocks: past Cache.NextEpisodeAt of an episode it queues the next
 // episode's prefetch (once per user and episode).
 func (p *Prefetcher) OnTimeline(user *core.User, key core.RatingKey, offset, duration time.Duration, state string) {
+	p.OnTimelineContext(context.Background(), user, key, offset, duration, state)
+}
+
+// OnTimelineContext credits the reported stop or pause for the resume warming it queues.
+func (p *Prefetcher) OnTimelineContext(ctx context.Context, user *core.User, key core.RatingKey, offset, duration time.Duration, state string) {
 	if user != nil && state == "stopped" {
 		p.dropPostPlaySession(user.ID, key)
 	}
@@ -351,12 +357,15 @@ func (p *Prefetcher) OnTimeline(user *core.User, key core.RatingKey, offset, dur
 	// Resume warming reuses the played source; permanent failure may replace it.
 	if user != nil && offset > 0 && p.deps.Hints != nil && p.config().KeepInProgressWarm && state != "playing" && state != "buffering" && (key.Kind() == core.KindMovie || key.Kind() == core.KindEpisode) {
 		u := *user
+		stats := store.CarryQueryStats(context.Background(), ctx)
 		p.enqueue(job{
 			id:       fmt.Sprintf("resume:%d:%d:%d:%s", u.ID, key, offset/(25*time.Second), state),
 			kind:     "resume",
 			titleKey: key,
 			ttl:      25 * time.Second,
-			run:      func(ctx context.Context) error { return p.warmResume(ctx, u.ID, key, offset, duration) },
+			run: func(ctx context.Context) error {
+				return p.warmResume(store.CarryQueryStats(ctx, stats), u.ID, key, offset, duration)
+			},
 		})
 	}
 	// Post-play hook queue (#30): movies and finales pre-buffer their

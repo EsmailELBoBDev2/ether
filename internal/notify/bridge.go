@@ -177,7 +177,7 @@ func StartBusBridge(ctx context.Context, svc *Service, bus *events.Bus, opts Bri
 			b.skipped.Add(1)
 			return
 		}
-		emitCtx, cancel := context.WithTimeout(hctx, timeout)
+		emitCtx, cancel := context.WithTimeout(env.CarryPlaybackQueryStats(hctx), timeout)
 		defer cancel()
 		if err := svc.Emit(emitCtx, ev); err != nil {
 			b.errCount.Add(1)

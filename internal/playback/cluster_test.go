@@ -346,3 +346,23 @@ func TestInvalidateTitleReachesEveryNode(t *testing.T) {
 	hub.Resync("b")
 	eventually(t, "resync clears", func() bool { return count(b) == 0 })
 }
+
+func TestClusterRegistryWakeKeepsCallerQueryStats(t *testing.T) {
+	h := newHarness(t, nil, nil, func(_ *harness, o *Options) {
+		o.SessionHeartbeat = time.Hour
+	})
+	db := store.OpenTest(t)
+	r := newRegistry(h.m, db, clusterbus.NewHub().Node("release-test"))
+	r.start()
+	defer r.close()
+	ctx := t.Context()
+	if _, err := db.ExecContext(ctx, `INSERT INTO playback_live_sessions (id,node_id,user_id,kind,updated_at)
+		VALUES (?,?,?,?,?)`, "pending-test", r.self, 1, unitPending, h.m.now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	request, queries := store.WithQueryStats(ctx)
+	r.pokeContext(request)
+	eventually(t, "registry wake credited to the caller", func() bool {
+		return queries.Queries() == 3
+	})
+}

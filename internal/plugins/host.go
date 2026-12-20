@@ -380,11 +380,18 @@ func (m *Manager) ArtworkNetworkPolicy(ctx context.Context, pluginID, artworkURL
 
 type liveStreamNetworkError struct {
 	Host string
+	// SourceGrant is set when the owner can allow this public host for the
+	// Live TV source alone, with its Playback CDN domains.
+	SourceGrant bool
 }
 
 func (e *liveStreamNetworkError) BlockedHost() string { return e.Host }
 func (e *liveStreamNetworkError) Error() string       { return ErrPermissionDenied.Error() }
 func (e *liveStreamNetworkError) Unwrap() error       { return ErrPermissionDenied }
+
+// PlaybackCDNGrantable reports that the source's Playback CDN domains, not
+// the plugin's approved addresses, are where the owner allows this host.
+func (e *liveStreamNetworkError) PlaybackCDNGrantable() bool { return e.SourceGrant }
 
 // AuthorizeLiveStreamURL checks the plugin grants without source-specific playback grants.
 func (m *Manager) AuthorizeLiveStreamURL(ctx context.Context, pluginID string, u *url.URL) (context.Context, bool, error) {
@@ -438,8 +445,15 @@ func (m *Manager) AuthorizeLivePlaybackURL(ctx context.Context, pluginID string,
 		(operator && g.allowsOperatorURL(u)) {
 		return safefetch.WithTrustedHosts(ctx, trustedFetchHosts(r.Manifest, g)), true, nil
 	}
-	if (u.Scheme == "https" || u.Scheme == "http") && !IsLocalNetworkHost(u.Hostname()) && allowCDN != nil && allowCDN() {
-		return safefetch.WithTrustedHosts(ctx, nil), true, nil
+	if (u.Scheme == "https" || u.Scheme == "http") && !IsLocalNetworkHost(u.Hostname()) && allowCDN != nil {
+		if allowCDN() {
+			return safefetch.WithTrustedHosts(ctx, nil), true, nil
+		}
+		// A public playback host belongs in the source's Playback CDN
+		// domains, so it is not offered as an approved address for the
+		// whole plugin.
+		blocked.SourceGrant = true
+		return ctx, false, blocked
 	}
 	// The stream response carries the denial. Keep the host suggestions in
 	// memory without updating plugin health from a playback fetch.

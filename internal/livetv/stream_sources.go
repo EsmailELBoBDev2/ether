@@ -820,10 +820,12 @@ func (p streamURLPolicy) authorizeURL(ctx context.Context, u *url.URL) (context.
 			return ctx, false, err
 		}
 		var blocked interface{ BlockedHost() string }
+		var grantable interface{ PlaybackCDNGrantable() bool }
 		detail := Diagnose("stream_destination", errStreamDestination)
 		if errors.As(err, &blocked) {
 			detail.BlockedHost = blocked.BlockedHost()
 		}
+		detail.PlaybackCDN = errors.As(err, &grantable) && grantable.PlaybackCDNGrantable()
 		return ctx, false, detail
 	}
 	return authorized, guarded, nil

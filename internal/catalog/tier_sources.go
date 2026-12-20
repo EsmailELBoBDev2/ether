@@ -154,7 +154,6 @@ var tierTouchSources = []touchSource{
 	{table: "sessions_delivery_authority", column: "item_id"},
 	{table: "sessions_source_offers", column: "item_id"},
 	{table: "variants_ids", column: "rating_key"},
-	{table: "markers_refresh_queue", column: "rating_key"},
 
 	// Opaque stores: scanned.
 	{table: "plugins_kv", column: "value", form: touchScan},

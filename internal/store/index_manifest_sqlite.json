@@ -572,7 +572,6 @@
 {"name":"markers_breaks_observed_updated","table":"markers_breaks_observed","def":"ON markers_breaks_observed(updated_at)"},
 {"name":"markers_cache_expires","table":"markers_cache","def":"ON markers_cache(expires_at)"},
 {"name":"markers_plugin_cache_expires","table":"markers_plugin_cache","def":"ON markers_plugin_cache(expires_at)"},
-{"name":"markers_refresh_queue_played","table":"markers_refresh_queue","def":"ON markers_refresh_queue(last_played)"},
 {"name":"mcp_oauth_clients_created","table":"mcp_oauth_clients","def":"ON mcp_oauth_clients(created)"},
 {"name":"mcp_oauth_codes_expires","table":"mcp_oauth_codes","def":"ON mcp_oauth_codes(expires)"},
 {"name":"mcp_oauth_requests_expires","table":"mcp_oauth_requests","def":"ON mcp_oauth_requests(expires)"},

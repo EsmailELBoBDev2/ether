@@ -15,21 +15,6 @@ func newPrepareWaitHarness(t *testing.T) *harness {
 	return newBubbleHarness(t, []*fakeRelease{mkv("A", 10000, time.Minute)}, []string{"A"})
 }
 
-// newBubbleHarness is newHarness for a test running inside synctest.Test.
-// The Manager's deadlines then run on the bubble's clock, which moves only
-// when every goroutine in the bubble is blocked: a deadline expires because
-// the work it bounds is stalled, never because the machine is slow.
-func newBubbleHarness(t *testing.T, rels []*fakeRelease, ids []string, opts ...harnessOpt) *harness {
-	t.Helper()
-	h := newHarness(t, rels, ids, opts...)
-	// A real listener prevents synctest from advancing. Preparation uses
-	// the fake engine directly.
-	if err := h.m.srv.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return h
-}
-
 // A WebDAV read waits a bounded time on a cold preparation (ErrPrepareSlow)
 // while the shared flight keeps running. The retry joins or reuses it; a caller
 // without a bound still waits for completion.

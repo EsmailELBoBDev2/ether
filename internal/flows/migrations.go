@@ -59,6 +59,10 @@ UPDATE flows_runs AS r SET deadline_at_ms=r.started_at_ms+1000*(
 	store.RegisterDialect("flows", 5, store.Postgres, deadlineSchema+backfillDeadline("CAST(f.limits_json::json->>'maxRunDurationSec' AS BIGINT)", "least"))
 
 	store.Register("flows", 6, `ALTER TABLE flows_runs ADD COLUMN execution_json TEXT NOT NULL DEFAULT '';`)
+	// PostgreSQL: flows_run_steps_run is the same index as the UNIQUE (run_id, seq) constraint index; every write
+	// to the table kept both. PostgreSQL takes no index hints, so it goes,
+	// concurrently and after the server listens on a populated database.
+	store.RegisterPostgresIndexDrop("flows", 7, "flows_run_steps_run")
 }
 
 // Restore preserves each run's enqueue position. Resume issuing positions

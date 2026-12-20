@@ -1107,7 +1107,7 @@ func (m *Manager) reserve(ctx context.Context, user *core.User, caps core.Client
 	}
 	// A source joining this node's own channel group adds no unit.
 	if group != "" && children > 0 {
-		m.reg.poke()
+		m.reg.pokeContext(ctx)
 		return nil
 	}
 	claim := unitRow{id: pending.ID, user: id.userID, client: clusterClientID(id), grp: group, kind: unitPending, data: sharedSnapshot(&pending), started: pending.StartedAt.UnixMilli()}
@@ -1115,7 +1115,7 @@ func (m *Manager) reserve(ctx context.Context, user *core.User, caps core.Client
 		m.mu.Lock()
 		m.unreserveLocked(id)
 		m.mu.Unlock()
-		m.reg.poke()
+		m.reg.pokeContext(ctx)
 		if errors.Is(err, core.ErrStreamLimit) {
 			lim, active := userLimit, userN
 			if lim <= 0 {
@@ -1371,7 +1371,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 					}
 					if userLimit > 0 && userN >= userLimit {
 						m.mu.Unlock()
-						m.stopReplaced(promotedReplaced)
+						m.stopReplaced(ctx, promotedReplaced)
 						m.emitConcurrencyExceeded(user, caps, key, userLimit, userN)
 						err := &core.ViewerStreamLimitError{Viewer: userLabel(user), InUse: userN, Limit: userLimit}
 						if recordRefusal && !preroll {
@@ -1381,7 +1381,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 					}
 					if serverLimit > 0 && total >= serverLimit {
 						m.mu.Unlock()
-						m.stopReplaced(promotedReplaced)
+						m.stopReplaced(ctx, promotedReplaced)
 						m.emitConcurrencyExceeded(user, caps, key, serverLimit, total)
 						err := &core.ServerStreamLimitError{Limit: serverLimit}
 						if automaticUsenet {
@@ -1450,7 +1450,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 					s.mu.Unlock()
 				}
 				m.mu.Unlock()
-				m.stopReplaced(promotedReplaced)
+				m.stopReplaced(ctx, promotedReplaced)
 				// Track preferences and profile negotiation may take locks or
 				// read storage. Check warm sources outside the manager lock.
 				if selection.CheckVideoCopy != nil {
@@ -1476,12 +1476,12 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 					s.exp.noteRequest(arrived)
 					s.mu.Unlock()
 				}
-				m.reg.poke()
+				m.reg.pokeContext(ctx)
 				return m.snapshotForAdmission(ctx, s, caps, prepareStarted, wait)
 			}
 			old := s.id
 			m.mu.Unlock()
-			m.stopReplaced(promotedReplaced)
+			m.stopReplaced(ctx, promotedReplaced)
 			m.log.Debug("source selection changed; replacing session", "session", old, "prefer", prefer)
 			m.recordTimelineByID(old, TimelineEvent{
 				Kind:    "quality",
@@ -1489,7 +1489,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 				Message: "Switching playback quality or version",
 				Detail:  timelineStartDetail(ctx, caps, prefer),
 			})
-			m.Stop(old)
+			m.stop(ctx, old)
 			continue
 		}
 		break
@@ -1639,8 +1639,8 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 			replaced := m.promotePreparedLocked(id, f.sess.ident, f.sess, caps.Protocol != "plex")
 			f.sess.claimed = true
 			m.mu.Unlock()
-			m.stopReplaced(replaced)
-			m.reg.poke()
+			m.stopReplaced(ctx, replaced)
+			m.reg.pokeContext(ctx)
 		}
 		if play {
 			f.sess.mu.Lock()
@@ -1736,7 +1736,7 @@ func (m *Manager) expireAbandonedFlight(fk flightKey, f *flight, gen int) {
 	g := m.detachSessionLocked(s)
 	m.mu.Unlock()
 	m.log.Debug("abandoned preparation was not claimed; releasing it", "session", s.id, "key", fk.id.key)
-	m.finishSessionStop(s, g)
+	m.finishSessionStop(context.Background(), s, g)
 }
 
 // Keep the result long enough for a feature to follow its trailers.
@@ -1876,7 +1876,7 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 				m.notePlaybackAttempt(attemptCtx, user, fk.id.key, f.title, caps, attemptAt, m.now(), err)
 			}
 		}
-		m.emitEvent("error", errSess, err)
+		m.emitEventContext(ctx, "error", errSess, err)
 	}
 }
 
@@ -1921,7 +1921,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	registered := false
 	defer func() {
 		if reserved && !registered {
-			m.releaseReservation(id)
+			m.releaseReservation(ctx, id)
 		}
 	}()
 
@@ -2153,9 +2153,9 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 
 	for _, old := range replaced {
 		log.Debug("client switched titles; replacing session", "old", old)
-		m.Stop(old)
+		m.stop(ctx, old)
 	}
-	m.reg.poke()
+	m.reg.pokeContext(ctx)
 	ginfo := g.infoSnapshot()
 	if s.caps.ForcedOverrideApplied {
 		log.Debug("forced device override replaced a runtime declaration", "device", s.caps.Device, "product", s.caps.Product)
@@ -2169,7 +2169,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 		}
 		log.Debug("playback session started", "release", g.res.Release.Name,
 			"container", ginfo.Container, "size", g.src.Size(), "duration", ginfo.Duration, "estimated", ginfo.Estimated)
-		m.emitEvent("start", s, nil)
+		m.emitEventContext(ctx, "start", s, nil)
 	}
 	m.watchStagedHealth(s, g)
 	return s, nil
@@ -2951,6 +2951,10 @@ func (m *Manager) KeepPrerollAlive(id string) bool {
 // Stop ends a session: its source is closed once reads finish, its live
 // pin is dropped and its HLS session, if any, is stopped.
 func (m *Manager) Stop(id string) {
+	m.stop(context.Background(), id)
+}
+
+func (m *Manager) stop(ctx context.Context, id string) {
 	m.mu.Lock()
 	s := m.sessions[id]
 	if s == nil {
@@ -2959,7 +2963,7 @@ func (m *Manager) Stop(id string) {
 	}
 	g := m.detachSessionLocked(s)
 	m.mu.Unlock()
-	m.finishSessionStop(s, g)
+	m.finishSessionStop(ctx, s, g)
 }
 
 // Caller holds m.mu; no I/O or backend cleanup occurs here.
@@ -2989,7 +2993,7 @@ func (m *Manager) detachSessionLocked(s *session) *generation {
 	return g
 }
 
-func (m *Manager) finishSessionStop(s *session, g *generation) {
+func (m *Manager) finishSessionStop(ctx context.Context, s *session, g *generation) {
 	id := s.id
 	s.mu.Lock()
 	delivered := s.startupMediaDeliveredLocked()
@@ -3004,12 +3008,12 @@ func (m *Manager) finishSessionStop(s *session, g *generation) {
 	s.reserve.stop()
 	// Announce detach before source/transcoder cleanup so open consoles and
 	// cluster peers drop the ended stream immediately even if Close blocks.
-	m.reg.poke()
+	m.reg.pokeContext(ctx)
 	if stopEv, ok := timelineStopEvent(s, m.now()); ok {
 		m.recordTimeline(s, stopEv)
 	}
 	if !s.discPrewarm {
-		m.emitEvent("stop", s, nil)
+		m.emitEventContext(ctx, "stop", s, nil)
 	}
 	if g != nil {
 		g.retire()
@@ -3343,7 +3347,7 @@ func (m *Manager) expire() {
 			}
 			g := m.detachSessionLocked(s)
 			m.mu.Unlock()
-			m.finishSessionStop(s, g)
+			m.finishSessionStop(context.Background(), s, g)
 		}
 	}
 }

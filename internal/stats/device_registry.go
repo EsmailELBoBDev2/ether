@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -30,9 +31,10 @@ INSERT INTO stats_device_registry(id,client_identifier,name,platform,created_at)
 }
 
 type deviceRequest struct {
-	device   Device
-	allocate bool
-	done     chan deviceResult
+	device     Device
+	allocate   bool
+	done       chan deviceResult
+	queryStats context.Context
 }
 type deviceResult struct {
 	device Device
@@ -133,13 +135,16 @@ func (r *deviceRegistry) runObservations() {
 		}
 	}
 }
-func (r *deviceRegistry) allocate(device Device) (Device, error) {
+func (r *deviceRegistry) allocate(parent context.Context, device Device) (Device, error) {
 	r.start()
 	done := make(chan deviceResult, 1)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+	attribution := perftrace.WithOrigin(context.Background(), perftrace.Origin(parent))
+	request := deviceRequest{device: device, allocate: true, done: done,
+		queryStats: store.CarryQueryStats(attribution, parent)}
 	select {
-	case r.requests <- deviceRequest{device: device, allocate: true, done: done}:
+	case r.requests <- request:
 	case <-r.stop:
 		return Device{}, errors.New("device registry closed")
 	case <-ctx.Done():
@@ -228,7 +233,9 @@ func (r *deviceRegistry) apply(batch []deviceRequest) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	seedErr := r.seedHistory()
-	tx, err := r.db.BeginTx(ctx, nil)
+	// The batch has one transaction. Keep each device statement with its
+	// own caller, and charge the transaction to the first queued operation.
+	tx, err := r.db.BeginTx(batch[0].statementContext(ctx), nil)
 	if seedErr != nil {
 		if tx != nil {
 			_ = tx.Rollback()
@@ -240,13 +247,14 @@ func (r *deviceRegistry) apply(batch []deviceRequest) {
 	if err == nil {
 		for i, request := range batch {
 			d := request.device
+			requestCtx := request.statementContext(ctx)
 			if request.allocate {
 				// Reserve under the database row lock. A repeated client can burn a number,
 				// but a number acknowledged to a caller is never returned to the allocator.
 				var id int64
-				err = tx.QueryRowContext(ctx, `UPDATE stats_device_registry_counter SET next_id=next_id+1 WHERE id=1 RETURNING next_id-1`).Scan(&id)
+				err = tx.QueryRowContext(requestCtx, `UPDATE stats_device_registry_counter SET next_id=next_id+1 WHERE id=1 RETURNING next_id-1`).Scan(&id)
 				if err == nil {
-					err = tx.QueryRowContext(ctx, `INSERT INTO stats_device_registry(id,client_identifier,name,platform,created_at) SELECT ?,?,?,?,?
+					err = tx.QueryRowContext(requestCtx, `INSERT INTO stats_device_registry(id,client_identifier,name,platform,created_at) SELECT ?,?,?,?,?
 WHERE EXISTS (SELECT 1 FROM stats_device_registry WHERE client_identifier=?)
    OR (SELECT COUNT(*) FROM stats_device_registry) < ?
 ON CONFLICT(client_identifier) DO UPDATE SET name=CASE WHEN excluded.name<>'' THEN excluded.name ELSE stats_device_registry.name END,platform=CASE WHEN excluded.platform<>'' THEN excluded.platform ELSE stats_device_registry.platform END RETURNING id,client_identifier,name,platform,created_at`, id, d.ClientIdentifier, d.Name, d.Platform, d.CreatedAt, d.ClientIdentifier, maxDevices).Scan(&d.ID, &d.ClientIdentifier, &d.Name, &d.Platform, &d.CreatedAt)
@@ -255,7 +263,7 @@ ON CONFLICT(client_identifier) DO UPDATE SET name=CASE WHEN excluded.name<>'' TH
 					}
 				}
 			} else {
-				_, err = tx.ExecContext(ctx, `UPDATE stats_device_registry SET name=?,platform=?,created_at=CASE WHEN created_at=0 THEN ? ELSE created_at END WHERE id=?`, d.Name, d.Platform, d.CreatedAt, d.ID)
+				_, err = tx.ExecContext(requestCtx, `UPDATE stats_device_registry SET name=?,platform=?,created_at=CASE WHEN created_at=0 THEN ? ELSE created_at END WHERE id=?`, d.Name, d.Platform, d.CreatedAt, d.ID)
 			}
 			results[i] = d
 			if err != nil {
@@ -276,6 +284,16 @@ ON CONFLICT(client_identifier) DO UPDATE SET name=CASE WHEN excluded.name<>'' TH
 	if err != nil {
 		r.log.Warn("persist device registry", "err", err)
 	}
+}
+
+func (r deviceRequest) statementContext(ctx context.Context) context.Context {
+	if r.queryStats == nil {
+		return ctx
+	}
+	if origin := perftrace.Origin(r.queryStats); origin != "" {
+		ctx = perftrace.WithOrigin(ctx, origin)
+	}
+	return store.CarryQueryStats(ctx, r.queryStats)
 }
 
 // Older history has no client identifier, so its IDs cannot be reconstructed.

@@ -83,7 +83,7 @@ func TestDeviceRegistrySeedsHistoricalHighWater(t *testing.T) {
 	if _, err = r.load(); err != nil {
 		t.Fatal(err)
 	}
-	dev, err := r.allocate(Device{ClientIdentifier: "new", CreatedAt: time.Now().Unix()})
+	dev, err := r.allocate(t.Context(), Device{ClientIdentifier: "new", CreatedAt: time.Now().Unix()})
 	if err != nil || dev.ID <= 83 {
 		t.Fatalf("historical collision: %v %v", dev, err)
 	}
@@ -145,7 +145,43 @@ func TestDeviceRegistryCapsLegacyRowsAndNewAllocations(t *testing.T) {
 	}
 	// A second registry may have stale in-memory capacity. Its allocator
 	// must also refuse to create a durable row.
-	if got, err := svc.dash.registry.allocate(Device{ClientIdentifier: "unknown"}); err != nil || got.ID != 1 {
+	if got, err := svc.dash.registry.allocate(t.Context(), Device{ClientIdentifier: "unknown"}); err != nil || got.ID != 1 {
 		t.Fatalf("registry allocation = %v, %v, want anonymous", got, err)
+	}
+}
+
+func TestDeviceRegistryWorkerKeepsAllocationQueryStats(t *testing.T) {
+	db := store.OpenTest(t)
+	svc := New(db, Options{})
+	defer svc.Close(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
+	ctx, queries := store.WithQueryStats(ctx)
+	cancel() // Accepted allocations have the registry's own deadline.
+	device := svc.dash.seeDeviceContext(ctx, "first-play", "Player", "Emby")
+	if device.ID <= 1 {
+		t.Fatalf("device = %+v, want a durable ID", device)
+	}
+	if got := queries.Queries(); got != 2 {
+		t.Fatalf("allocation SQL counted on caller = %d, want 2", got)
+	}
+}
+
+func TestDeviceRegistryBatchKeepsEachAllocationWithItsCaller(t *testing.T) {
+	r := newDeviceRegistry(store.OpenTest(t), slog.Default())
+	if _, err := r.load(); err != nil {
+		t.Fatal(err)
+	}
+	first, firstStats := store.WithQueryStats(t.Context())
+	second, secondStats := store.WithQueryStats(t.Context())
+	batch := []deviceRequest{
+		{device: Device{ClientIdentifier: "first"}, allocate: true, done: make(chan deviceResult, 1), queryStats: first},
+		{device: Device{ClientIdentifier: "second"}, allocate: true, done: make(chan deviceResult, 1), queryStats: second},
+	}
+	r.apply(batch)
+	for i, stats := range []*store.QueryStats{firstStats, secondStats} {
+		result := <-batch[i].done
+		if result.err != nil || result.device.ID <= 1 || stats.Queries() != 2 {
+			t.Fatalf("allocation %d: device=%+v err=%v queries=%d", i, result.device, result.err, stats.Queries())
+		}
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/faillog"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -93,7 +94,7 @@ type registry struct {
 	self     string
 	log      *slog.Logger
 
-	kick chan struct{}
+	kick chan context.Context
 	stop chan struct{}
 	done chan struct{}
 
@@ -117,7 +118,7 @@ type unitRow struct {
 
 func newRegistry(m *Manager, db *sql.DB, node clusterbus.Node) *registry {
 	return &registry{m: m, db: db, d: store.DialectOf(db), node: node, self: node.NodeID(), log: m.log,
-		kick: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{}),
+		kick: make(chan context.Context, 1), stop: make(chan struct{}), done: make(chan struct{}),
 		syncFail: faillog.New(m.log, "playback: cluster session registry: heartbeat sessions")}
 }
 
@@ -145,11 +146,16 @@ func (r *registry) close() {
 
 // poke schedules a sync soon (sessions changed).
 func (r *registry) poke() {
+	r.pokeContext(context.Background())
+}
+
+// Keep the first coalesced wake's recorder and let the worker own its deadline.
+func (r *registry) pokeContext(ctx context.Context) {
 	if r == nil {
 		return
 	}
 	select {
-	case r.kick <- struct{}{}:
+	case r.kick <- store.CarryQueryStats(context.Background(), ctx):
 	default:
 	}
 }
@@ -158,14 +164,17 @@ func (r *registry) loop() {
 	defer close(r.done)
 	t := time.NewTicker(r.m.opts.SessionHeartbeat)
 	defer t.Stop()
+	maintenance := perftrace.WithOrigin(context.Background(), "playback registry reconciliation")
 	for {
+		base := maintenance
 		select {
 		case <-r.stop:
 			return
 		case <-t.C:
-		case <-r.kick:
+		case request := <-r.kick:
+			base = store.CarryQueryStats(base, request)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(base, 15*time.Second)
 		// Shutdown must not wait out this sync. stop cancels it; the loop
 		// then observes the closed stop channel and exits.
 		go func() {
@@ -496,13 +505,13 @@ func remoteUsenetCount(rows []unitRow, id identity) int {
 func (r *registry) admit(ctx context.Context, user *core.User, id identity, claim unitRow, localUser, localTotal, userLimit, serverLimit int) error {
 	if userLimit <= 0 && serverLimit <= 0 {
 		// Nothing to enforce; still record the claim for status pages.
-		r.poke()
+		r.pokeContext(ctx)
 		return nil
 	}
 	if r.m.deps.Availability.Down() {
 		// Known outage: fail open at once rather than wait on the database.
 		r.warn("cluster-wide stream limit check skipped (database unreachable); admitting", errors.New("database unreachable"))
-		r.poke()
+		r.pokeContext(ctx)
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, admitTimeout)

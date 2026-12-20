@@ -388,7 +388,7 @@ func (p *pool) getFor(ctx context.Context, prio core.Priority, body *bodyFlight,
 	if yield == nil {
 		yield, _ = ctx.Value(commandYieldKey{}).(*context.CancelCauseFunc)
 	}
-	for try := 0; ; try++ {
+	for try := 0; ; {
 		if err := p.brk.idleAllowed(); err != nil {
 			return nil, err
 		}
@@ -433,15 +433,22 @@ func (p *pool) getFor(ctx context.Context, prio core.Priority, body *bodyFlight,
 			body.hasSlot.Store(false)
 		}
 		p.sem.Release(prio)
+		if isTeardownRefusal(err) {
+			// The server still counts sockets we closed: wait out the
+			// teardown pause. That is not a failed try. Excused rounds are
+			// bounded, so a server that keeps refusing soon gives a refusal
+			// that is not excused, and that one counts.
+			continue
+		}
 		if !errors.Is(err, errAtLimit) || try >= 3 {
 			if errors.Is(err, errAtLimit) {
 				p.limitUnusable(err, 0)
 			}
 			return nil, err
 		}
-		// The pool just shrank to what the server allows, or the server is
-		// still tearing down a socket we closed: wait for a slot (and the
-		// dial pause) instead of failing.
+		// The pool just shrank to what the server allows: wait for a slot
+		// (and the dial pause) instead of failing.
+		try++
 	}
 }
 
@@ -488,18 +495,30 @@ func (p *pool) checkout(ctx context.Context, prio core.Priority) (*Conn, bool, e
 // because the server had not yet released a socket Ether just closed.
 var errAtLimit = errors.New("usenet: provider connection limit reached")
 
-type atLimitError struct{ err error }
+type atLimitError struct {
+	err error
+	// teardown: the server still counts sockets we closed (see
+	// refusalTeardown). Waiting it out is not a failed try.
+	teardown bool
+}
 
 func (e atLimitError) Error() string        { return fmt.Sprintf("%v: %v", errAtLimit, e.err) }
 func (e atLimitError) Unwrap() error        { return e.err }
 func (e atLimitError) Is(target error) bool { return target == errAtLimit }
+
+// isTeardownRefusal reports whether err is a refusal excused as the server
+// still tearing down sockets we closed.
+func isTeardownRefusal(err error) bool {
+	var al atLimitError
+	return errors.As(err, &al) && al.teardown
+}
 
 // limitUnusable records a server capacity refusal that left this pool with no
 // established connections at all (for example, another client holds every slot
 // on the account), so health reflects that the provider cannot serve traffic.
 func (p *pool) limitUnusable(err error, probe uint64) {
 	var al atLimitError
-	if !errors.As(err, &al) || p.establishedCount() > 0 {
+	if !errors.As(err, &al) || al.teardown || p.establishedCount() > 0 {
 		return
 	}
 	p.errs.Add(1)
@@ -639,23 +658,31 @@ func (p *pool) accountDialFailure(dialCtx context.Context, err error, probe uint
 		p.errs.Add(1)
 		d := p.brk.authFailureProbe(probe, err)
 		p.log.Error("usenet: provider rejected credentials; disabled until a login probe succeeds or its settings change", "outcome", logredact.ErrorKind(err), "retry_in", d)
-	case errors.Is(err, ErrConnectionLimit) && p.refused(err, ticket):
-		// The server is up and serving our other connections (the
-		// account is at its real connection limit, now learned), or it
-		// is still tearing down a socket we closed. Either way keep the
-		// provider in rotation.
-		p.brk.noteError(err)
-		return atLimitError{err: err}
-	default:
-		p.errs.Add(1)
-		p.dialFailed()
-		if d := p.brk.connFailureProbe(probe, err); d > 0 {
-			p.log.Warn("usenet: connect failed; backing off", "outcome", logredact.ErrorKind(err), "backoff", d)
-		} else {
-			p.log.Warn("usenet: connect failed", "outcome", logredact.ErrorKind(err))
+	case errors.Is(err, ErrConnectionLimit):
+		if kind := p.refused(err, ticket); kind != refusalFailed {
+			// The server is up and serving our other connections (the
+			// account is at its real connection limit, now learned), or
+			// it is still tearing down a socket we closed. Either way
+			// keep the provider in rotation.
+			p.brk.noteError(err)
+			return atLimitError{err: err, teardown: kind == refusalTeardown}
 		}
+		p.connectFailed(probe, err)
+	default:
+		p.connectFailed(probe, err)
 	}
 	return err
+}
+
+// connectFailed counts a failed handshake against the provider.
+func (p *pool) connectFailed(probe uint64, err error) {
+	p.errs.Add(1)
+	p.dialFailed()
+	if d := p.brk.connFailureProbe(probe, err); d > 0 {
+		p.log.Warn("usenet: connect failed; backing off", "outcome", logredact.ErrorKind(err), "backoff", d)
+	} else {
+		p.log.Warn("usenet: connect failed", "outcome", logredact.ErrorKind(err))
+	}
 }
 
 // dialDetachable finishes an already-started normal NNTP handshake into the
@@ -1177,7 +1204,11 @@ func (p *pool) warmLoop() {
 			}
 			p.redialFails.Add(1)
 			p.mu.Lock()
-			p.warmFails++
+			// A refusal excused as our own teardown is not a failure: it
+			// waits on the warm backoff but leaves the count alone.
+			if !isTeardownRefusal(err) {
+				p.warmFails++
+			}
 			fails := p.warmFails
 			p.warmNext = time.Now().Add(p.warmBackoff(fails))
 			p.mu.Unlock()

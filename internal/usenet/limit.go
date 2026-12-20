@@ -77,6 +77,11 @@ import (
 //     least a pause apart, and the pause doubles with each round of the
 //     streak: a server slow to retire a socket gets 0.5 + 1 + 2 + 4 s by
 //     default, for the price of a few refused handshakes per round.
+//   - An excused refusal is not the provider failing. A read waits it out
+//     without spending one of its tries, and it never opens the provider's
+//     breaker, even with none of our sockets open. Only a refusal that is
+//     not excused counts, and the bounded streak makes sure one comes if the
+//     server keeps refusing.
 //
 // A server that keeps counting a socket Ether closed is, from then on,
 // holding the pool below its size: nothing distinguishes that from a lower
@@ -511,12 +516,27 @@ func (p *pool) hedgeRefused() {
 	p.mu.Unlock()
 }
 
+// refusalKind is how refused handled a capacity refusal.
+type refusalKind int
+
+const (
+	// refusalFailed: not a refusal to wait out (an IP lock); the caller
+	// counts it as a failed handshake.
+	refusalFailed refusalKind = iota
+	// refusalLimit: the account is at its connection limit, now learned.
+	refusalLimit
+	// refusalTeardown: the server still counts sockets we closed. The
+	// caller waits out the pause; it is not a failed try and never
+	// reaches the provider's breaker.
+	refusalTeardown
+)
+
 // refused handles a dial the server turned away as over its connection
 // limit. It reports whether the caller should wait for a slot and retry
-// rather than count the provider as failing.
-func (p *pool) refused(err error, ticket dialTicket) bool {
+// (and why) rather than count the provider as failing.
+func (p *pool) refused(err error, ticket dialTicket) refusalKind {
 	if isIPLimitErr(err) {
-		return false
+		return refusalFailed
 	}
 	t := &p.o.limits
 	now := time.Now()
@@ -532,7 +552,7 @@ func (p *pool) refused(err error, ticket dialTicket) bool {
 		if debuggate.Enabled(context.Background(), p.log) {
 			p.log.Debug("usenet: connection refused while the server tears down a closed one; retrying", "outcome", logredact.ErrorKind(err))
 		}
-		return true
+		return refusalTeardown
 	}
 	p.limitRefusals.Add(1)
 	l := &p.limit
@@ -575,7 +595,10 @@ func (p *pool) refused(err error, ticket dialTicket) bool {
 	// A capacity response proves the account is full even when every usable
 	// socket is still completing its handshake. Scheduling those completions
 	// must not turn the same response into a provider/credential failure.
-	return live > 0 || errors.Is(err, ErrConnectionLimit) || stated > 0
+	if live > 0 || errors.Is(err, ErrConnectionLimit) || stated > 0 {
+		return refusalLimit
+	}
+	return refusalFailed
 }
 
 // widenLocked steps an unknown-limit cap up by one after a success, at most

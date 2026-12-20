@@ -176,29 +176,41 @@ func testLowerLimitLearnedUnderSocketChurn(t *testing.T) {
 // count, which a client never sees, so whether a cap is learned depends on
 // how the redials happen to interleave with the teardowns. Every assertion
 // here holds either way; none requires a cap. What the seeks must do is make
-// the server refuse redials at all. (With the dropped sockets this server
-// holds, the refusals are explained by later accepted dials and no cap is
-// learned. A server that holds every slot with dropped sockets for seconds
-// can also fail a viewer's read: with no socket established, four refused
-// tries end the read and open the provider's breaker.)
+// the server refuse redials at all.
+//
+// A refusal excused as our own teardown is not the provider failing: a
+// viewer's read waits it out, even when the server holds every slot with
+// sockets we dropped and none of ours is open.
 //
 // Runs in a synctest bubble on an in-memory server: every interval passes on
 // the fake clock, and every check is a condition, never a wall-clock window.
 func TestConnectionCapUnderSlowTeardownChurnRecovers(t *testing.T) {
-	synctest.Test(t, testConnectionCapUnderSlowTeardownChurn)
+	for _, tc := range []struct {
+		name     string
+		teardown time.Duration
+	}{
+		// The server holds two to four dropped sockets at any moment:
+		// later accepted dials explain the refusals, and no cap is learned.
+		{"0.4s teardown", 400 * time.Millisecond},
+		// It holds up to every slot for seconds: a streak of refusals can
+		// outlast the teardown excuse, and a cap is learned.
+		{"3s teardown", 3 * time.Second},
+		{"4s teardown", 4 * time.Second},
+		{"8s teardown", 8 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { testConnectionCapUnderSlowTeardownChurn(t, tc.teardown) })
+		})
+	}
 }
 
-func testConnectionCapUnderSlowTeardownChurn(t *testing.T) {
+func testConnectionCapUnderSlowTeardownChurn(t *testing.T, teardown time.Duration) {
 	const (
 		size    = 8
 		seekers = 4
 		readers = 6
-		// The server tears a dropped socket down this long after it sees
-		// the close. With four seekers it holds two to four of them at
-		// any moment.
-		teardown = 400 * time.Millisecond
-		latency  = 15 * time.Millisecond
-		ids      = 32
+		latency = 15 * time.Millisecond
+		ids     = 32
 		// A seek's article takes longer than abandonedBodyStatusWait to
 		// answer, so the canceled request drops its socket.
 		seekDelay = abandonedBodyStatusWait + 100*time.Millisecond

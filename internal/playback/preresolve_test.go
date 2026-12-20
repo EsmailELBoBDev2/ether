@@ -728,3 +728,37 @@ func TestWarmEntryHeadFailureKeepsOwnerPin(t *testing.T) {
 		t.Fatalf("warm failure marked the pinned release bad: %s", reason)
 	}
 }
+
+// The next-episode warm-up resolves with the caps of the episode playing.
+// A Play of the next episode that allows more than those (the app asked for
+// a reduced conversion of the last episode) selects as a manual start does;
+// the same caps take the prepared release.
+func TestNextEpisodeWarmTakenOnlyUnderItsSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		play     func(core.ClientCaps) core.ClientCaps
+		resolves bool
+	}{
+		{"same caps", func(c core.ClientCaps) core.ClientCaps { return c }, false},
+		{"narrower caps", func(c core.ClientCaps) core.ClientCaps { c.MaxHeight = 480; return c }, false},
+		{"wider caps", func(c core.ClientCaps) core.ClientCaps { c.MaxHeight = 1080; return c }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"})
+			warmCaps := defaultCaps("client")
+			warmCaps.MaxHeight = 720
+			ctx := core.WithNextEpisodePreparation(context.Background(), movieKey-1, nil)
+			if !h.m.Prewarm(ctx, owner, movieKey, warmCaps, core.PrewarmOptions{Reason: core.PrewarmNextEpisode, DuringPlayback: true, PrefetchBytes: 48 << 20}) {
+				t.Fatal("next-episode warm skipped")
+			}
+			waitWarm(t, h, owner.ID, "client", movieKey)
+			resolves0, _ := counts(h)
+			if _, err := h.m.Prepare(context.Background(), owner, movieKey, tc.play(warmCaps)); err != nil {
+				t.Fatal(err)
+			}
+			if resolves, _ := counts(h); (resolves != resolves0) != tc.resolves {
+				t.Fatalf("Play resolved %d times after the warm-up, want fresh selection %v", resolves-resolves0, tc.resolves)
+			}
+		})
+	}
+}

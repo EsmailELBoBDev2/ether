@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -1019,6 +1020,39 @@ func FilterOutSurroundAudio(codecs []string) []string {
 		}
 	}
 	return kept
+}
+
+// Widens reports whether c allows something prev did not: a raised bitrate
+// or resolution limit, video conversion allowed again, HDR or Dolby Vision
+// turned on, another original-playback choice or another video codec. A
+// release picked under prev may then be lower than what c would select.
+func (c ClientCaps) Widens(prev ClientCaps) bool {
+	if prev.NoVideoTranscode && !c.NoVideoTranscode {
+		return true
+	}
+	if prev.MaxBitrateKbps > 0 && (c.MaxBitrateKbps == 0 || c.MaxBitrateKbps > prev.MaxBitrateKbps) {
+		return true
+	}
+	if prev.MaxHeight > 0 && (c.MaxHeight == 0 || c.MaxHeight > prev.MaxHeight) {
+		return true
+	}
+	if (c.HDR10 && !prev.HDR10) || (c.DolbyVision && !prev.DolbyVision) {
+		return true
+	}
+	if c.OriginalPlayback.Valid() && !reflect.DeepEqual(c.OriginalPlayback, prev.OriginalPlayback) {
+		return true
+	}
+	if len(prev.VideoCodecs) > 0 {
+		if len(c.VideoCodecs) == 0 {
+			return true
+		}
+		for _, codec := range c.VideoCodecs {
+			if !prev.SupportsVideo(codec) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // DeliveryVideoCodecs returns the containerized output decoder set.

@@ -2553,6 +2553,19 @@ func warmSelectionMatches(e *warmEntry, profile core.QualityProfile, caps core.C
 		e.caps.HDR10 == caps.HDR10 && e.caps.DolbyVision == caps.DolbyVision
 }
 
+// warmSelectionWidened reports whether a Play's profile or device caps allow
+// a better pick than the ones a warm-up selected with.
+func warmSelectionWidened(e *warmEntry, profile core.QualityProfile, caps core.ClientCaps) bool {
+	w, prev := e.profileObj, e.caps
+	if prev.UploadBudgetCapKbps > 0 || caps.UploadBudgetCapKbps > 0 {
+		// The shared upload budget moves with other streams, not the device.
+		prev.MaxBitrateKbps, caps.MaxBitrateKbps = 0, 0
+	}
+	return caps.Widens(prev) ||
+		w.MaxHeight > 0 && (profile.MaxHeight == 0 || profile.MaxHeight > w.MaxHeight) ||
+		profile.AllowHDR && !w.AllowHDR || profile.AllowDolbyVision && !w.AllowDolbyVision
+}
+
 // compatibleWarmLocked shares an opening that already has play intent.
 // Speculative detail warms stay scoped to their original client. A promoted
 // probe may still provide finished facts with different decoder caps.
@@ -2623,6 +2636,17 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 		return nil
 	}
 	sameSelection := warmSelectionMatches(e, profile, caps)
+	if e.nextEpisode && !sameSelection && warmSelectionWidened(e, profile, caps) {
+		// The next-episode warm-up chose its release with the caps of the
+		// episode that was playing. This Play allows more (the app asked
+		// for a reduced conversion of that episode and direct play of this
+		// one), so it selects as a start from the episode list does.
+		if warmID == id {
+			m.removeWarmLocked(warmID)
+		}
+		m.mu.Unlock()
+		return nil
+	}
 	if caps.Protocol == "jellyfin" && core.IsPlaybackDelivery(ctx) && !e.playProbe && !sameSelection {
 		m.mu.Unlock()
 		return nil

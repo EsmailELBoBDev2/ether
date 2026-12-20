@@ -37,7 +37,7 @@ func (c *Catalog) upsertSummaryBatch(ctx context.Context, titles []core.Title, b
 	titles = append([]core.Title(nil), titles...)
 	sort.SliceStable(titles, func(i, j int) bool { return titles[i].Key < titles[j].Key })
 	postgres := store.DialectOf(c.db) == store.Postgres
-	write := func(ctx context.Context, start, end int) error {
+	write := func(start, end int) error {
 		now := c.now().Unix()
 		items := make([]upsertItem, end-start)
 		for i, t := range titles[start:end] {

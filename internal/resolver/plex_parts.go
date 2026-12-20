@@ -43,10 +43,10 @@ func (s *Service) publishSearchParts(key core.RatingKey, results []core.Release)
 	return true
 }
 
-// partsPublishWait bounds a Parts publish. A background catalogue chunk
-// holds the gate for about 50 ms and a foreground writer goes
-// ahead of the next one, so this is reached only when another process holds
-// the database or the disk stalls.
+// partsPublishWait bounds a Parts publish. A foreground writer goes ahead
+// of the next background catalogue chunk, which holds the writer for a few
+// tens of milliseconds, so no normal run comes near it: it is reached only
+// when another process holds the database or the disk stalls.
 const partsPublishWait = 10 * time.Second
 
 func init() {

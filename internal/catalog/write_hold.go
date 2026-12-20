@@ -14,10 +14,17 @@ import (
 
 const (
 	summaryWriteRows = 64
-	detailWriteRows  = 2
-	seasonWriteRows  = 8
-	tallyWriteRows   = 2000
-	facetWriteRows   = 100
+	// backgroundSummaryRows is a background writer's summary chunk on
+	// SQLite. Each chunk holds the database's only writer, and a viewer's
+	// write (a Play saving its release's Parts) waits for the chunk in
+	// progress (#1730). The rows are a fixed count, so a chunk's statements
+	// keep one shape and stay prepared, and the cost of a row shows in the
+	// sweep instead of being hidden by a chunk that shrinks to fit a time.
+	backgroundSummaryRows = 16
+	detailWriteRows       = 2
+	seasonWriteRows       = 8
+	tallyWriteRows        = 2000
+	facetWriteRows        = 100
 )
 
 func (c *Catalog) runWriteChunk(ctx context.Context, write func(context.Context, *sql.Tx) error) error {
@@ -101,11 +108,6 @@ func (c *Catalog) tryWriteChunk(ctx context.Context, opts *sql.TxOptions, write 
 	if err != nil {
 		return err
 	}
-	// BeginTx took SQLite's writer: from here to the commit is the hold.
-	if m, _ := ctx.Value(holdMeterKey{}).(*holdMeter); m != nil {
-		start := time.Now()
-		defer func() { m.held += time.Since(start) }()
-	}
 	defer tx.Rollback()
 	if err := write(ctx, tx); err != nil {
 		return err
@@ -113,97 +115,20 @@ func (c *Catalog) tryWriteChunk(ctx context.Context, opts *sql.TxOptions, write 
 	return tx.Commit()
 }
 
-// writeSummaryChunks writes count rows in chunks, each its own
-// transaction, waiting for the WAL's budget before each.
-func (c *Catalog) writeSummaryChunks(ctx context.Context, count int, write func(ctx context.Context, start, end int) error) error {
-	return c.writePacedChunks(ctx, &c.summaryPacer, summaryWriteRows, count, true, write)
-}
-
-// writePacedChunks writes count rows in chunks of at most limit rows. A
-// background writer's chunks on SQLite are sized by p to hold the writer
-// for about chunkHoldTarget each (see chunkPacer). A foreground writer's
-// (a viewer waits for them) and PostgreSQL's, which locks rows and not
-// the database, have limit rows.
-func (c *Catalog) writePacedChunks(ctx context.Context, p *chunkPacer, limit, count int, waitWAL bool, write func(ctx context.Context, start, end int) error) error {
-	paced := store.DialectOf(c.db) == store.SQLite && store.SQLiteBackgroundWriter(ctx)
-	for start := 0; start < count; {
-		if waitWAL && count > 1 {
+func (c *Catalog) writeSummaryChunks(ctx context.Context, count int, write func(start, end int) error) error {
+	rows := summaryWriteRows
+	if store.SQLiteBackgroundWriter(ctx) && store.DialectOf(c.db) == store.SQLite {
+		rows = backgroundSummaryRows
+	}
+	for start := 0; start < count; start += rows {
+		if count > 1 {
 			if err := store.WaitWALBudget(ctx, c.db); err != nil {
 				return err
 			}
 		}
-		n := limit
-		wctx := ctx
-		var m *holdMeter
-		if paced {
-			n = p.rows(limit)
-			m = &holdMeter{}
-			wctx = context.WithValue(ctx, holdMeterKey{}, m)
-		}
-		end := min(start+n, count)
-		if err := write(wctx, start, end); err != nil {
+		if err := write(start, min(start+rows, count)); err != nil {
 			return err
 		}
-		if m != nil {
-			p.observe(end-start, m.held)
-		}
-		start = end
 	}
 	return nil
 }
-
-// chunkHoldTarget is how long one background catalogue chunk holds
-// SQLite's only writer. A viewer's write (a Play saving its release's Parts)
-// that arrives meanwhile goes next, so it waits at most about this long
-// behind a sync (#1730).
-const chunkHoldTarget = 50 * time.Millisecond
-
-// chunkPacerStartRows is the size of a pacer's first chunk, before it has
-// measured a hold.
-const chunkPacerStartRows = 8
-
-// chunkPacer sizes a kind of chunk so that its transaction holds SQLite's
-// writer for about chunkHoldTarget, whatever a row costs on this database
-// and disk. A row's cost varies a hundredfold between a small catalogue
-// on an SSD and a large one on a busy NAS, so a fixed row count held the
-// writer for 4 s per chunk on the second (#1730). The pacer takes the
-// median hold per row of the last chunks it sized: one chunk that met a
-// disk stall does not shrink the next ones to a row.
-type chunkPacer struct {
-	mu     sync.Mutex
-	perRow [chunkPacerWindow]time.Duration
-	n      int
-}
-
-const chunkPacerWindow = 9
-
-func (p *chunkPacer) rows(limit int) int {
-	p.mu.Lock()
-	var recent []time.Duration
-	for _, d := range p.perRow[:min(p.n, chunkPacerWindow)] {
-		recent = append(recent, d)
-	}
-	p.mu.Unlock()
-	if len(recent) == 0 {
-		return max(1, min(limit, chunkPacerStartRows))
-	}
-	slices.Sort(recent)
-	per := max(recent[len(recent)/2], time.Microsecond)
-	return max(1, min(limit, int(chunkHoldTarget/per)))
-}
-
-func (p *chunkPacer) observe(rows int, held time.Duration) {
-	if rows <= 0 || held <= 0 {
-		return
-	}
-	p.mu.Lock()
-	p.perRow[p.n%chunkPacerWindow] = held / time.Duration(rows)
-	p.n++
-	p.mu.Unlock()
-}
-
-// holdMeter sums the writer holds of the chunk transactions run with it in
-// their context.
-type holdMeter struct{ held time.Duration }
-
-type holdMeterKey struct{}

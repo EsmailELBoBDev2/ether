@@ -247,10 +247,6 @@ type tmdbRef struct{ client TMDB }
 
 // Catalog implements core.Catalog.
 type Catalog struct {
-	// summaryPacer and seasonPacer size the background chunks of summary
-	// and season rows on SQLite (write_hold.go).
-	summaryPacer, seasonPacer chunkPacer
-
 	dashboardTallies      dashboardTallies // guarded by cacheMu
 	tallySnapshot         tallySnapshot    // guarded by cacheMu
 	localMediaNodeID      string

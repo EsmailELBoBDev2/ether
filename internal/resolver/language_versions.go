@@ -68,10 +68,16 @@ func untaggedLanguageCandidate(rel core.Release, probed []string) bool {
 // pool even when ranking marked its audio unaccepted, so the language
 // entry can be the best such copy. Auto's own pool order is unchanged.
 func (s *Service) menuAudioCandidates(ranked []candidate, langs []string, t *core.Title) []candidate {
+	original := titleOriginalLanguage(t)
+	return s.menuAudioCandidatesWith(ranked, langs, t, func(r core.Release) []string { return s.releaseAudioLanguages(r, original) })
+}
+
+// menuAudioCandidatesWith is menuAudioCandidates with the audio languages
+// langsOf reads (a positional menu reads the descriptor's only).
+func (s *Service) menuAudioCandidatesWith(ranked []candidate, langs []string, t *core.Title, langsOf func(core.Release) []string) []candidate {
 	if len(langs) == 0 {
 		return acceptableVariantAudio(ranked)
 	}
-	original := titleOriginalLanguage(t)
 	for _, c := range ranked {
 		if c.langOK {
 			out := make([]candidate, 0, len(ranked))
@@ -81,7 +87,7 @@ func (s *Service) menuAudioCandidates(ranked []candidate, langs []string, t *cor
 					continue
 				}
 				for _, lang := range langs {
-					if languageCovered(s.releaseAudioLanguages(candidate.rel, original), lang) {
+					if languageCovered(langsOf(candidate.rel), lang) {
 						out = append(out, candidate)
 						break
 					}

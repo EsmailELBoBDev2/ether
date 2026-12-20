@@ -91,6 +91,8 @@ func (r *usenetRouting) retry(ctx context.Context, err error) bool {
 }
 
 func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile core.QualityProfile, q config.Quality, dec profileDecision) (*core.Resolution, error) {
+	// A positional (Plex) row's file is bound once for every pass.
+	ctx = s.positionalSlotOffer(ctx, req)
 	cfg := s.resolverCfg()
 	if !usenetFirstConfigured(cfg) || (!cfg.SourceAlwaysFirst && !core.IsAutoVersionSelector(req.Prefer) && req.Prefer != core.MoreVersionsSelector) {
 		return s.resolvePass(ctx, req, profile, q, dec, nil)

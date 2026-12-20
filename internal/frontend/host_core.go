@@ -302,6 +302,12 @@ func WithoutDirectLookup(ctx context.Context) context.Context {
 // ErrBedtime carries the next playback admission time.
 type ErrBedtime = core.ErrBedtime
 
+// WithMenuChoices marks a release-choice read for a positional version
+// list (core.WithMenuChoices).
+func WithMenuChoices(ctx context.Context) context.Context {
+	return core.WithMenuChoices(ctx)
+}
+
 // WithLocalResponse requests an answer from local snapshots and caches,
 // without searches or source opens.
 func WithLocalResponse(ctx context.Context) context.Context {

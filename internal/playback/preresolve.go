@@ -1268,6 +1268,11 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 	}
 	e := &warmEntry{nextEpisode: previous != 0, offset: opts.StartOffset, profileKey: profileKey(profileObj), profileObj: profileObj, caps: caps, done: make(chan struct{}), finished: make(chan struct{}), opened: make(chan struct{}), sourced: make(chan struct{}), foreground: fg, play: markPlay, playProbe: playProbe, plexTap: tap, promoted: promoted, openingPrefetch: prefetchBytes > 0, started: now, expires: now.Add(preResolveTTL)}
 	if tap {
+		// Keep the service lifetime independent of any one HTTP request, but
+		// let the selected file's header reader use the queue's remaining time.
+		if deadline, ok := requestCtx.Deadline(); ok && core.QueuePlayProbe(requestCtx) {
+			warmParent = context.WithValue(warmParent, queueTrackDeadline{}, deadline)
+		}
 		e.missingUsenet = &missingUsenetChecks{}
 		e.tapHeaders = &plexTapHeaders{payloads: make(map[string]tapHeaderPayload), changed: make(chan struct{})}
 	}
@@ -2409,6 +2414,11 @@ func (m *Manager) findWarmEntryLocked(ctx context.Context, user *core.User, caps
 		if e := m.warm[identity{userID: user.ID, clientID: caps.ClientID, key: key}]; e != nil && now.Before(e.expires) {
 			return e
 		}
+	}
+	// A profile match alone cannot identify the file in this Plex queue.
+	// Another device's tap or an explicit pick can have different tracks.
+	if caps.Protocol == "plex" {
+		return nil
 	}
 	if m.deps.SelectProfile == nil {
 		return nil

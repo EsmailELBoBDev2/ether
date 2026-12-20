@@ -31,8 +31,10 @@ func (m *Manager) startMatroskaTrackRead(ctx context.Context, g *generation, src
 	return result
 }
 
-// A slow header read may use the FFprobe window, with at most this much
-// additional time when FFprobe needs help identifying the subtitle streams.
+// Only a Plex player building its first track menu supplies this deadline.
+// Other reads keep the short grace period after FFprobe.
+type queueTrackDeadline struct{}
+
 const matroskaTrackReadGrace = 25 * time.Millisecond
 
 func awaitMatroskaTracks(ctx context.Context, result <-chan []core.StreamInfo) []core.StreamInfo {
@@ -44,7 +46,11 @@ func awaitMatroskaTracks(ctx context.Context, result <-chan []core.StreamInfo) [
 		return tracks
 	default:
 	}
-	timer := time.NewTimer(matroskaTrackReadGrace)
+	grace := matroskaTrackReadGrace
+	if deadline, ok := ctx.Value(queueTrackDeadline{}).(time.Time); ok {
+		grace = time.Until(deadline)
+	}
+	timer := time.NewTimer(grace)
 	defer timer.Stop()
 	select {
 	case tracks := <-result:

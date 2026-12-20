@@ -590,6 +590,15 @@ func (p *shieldQueueReplacementPlayback) ProbePlexPlayHeaders(ctx context.Contex
 }
 
 func TestShieldQueueWithCachedTracksJoinsActiveDecision(t *testing.T) {
+	checkAndroidQueueReplacement(t, "Plex for Android (TV)", "SHIELD Android TV")
+}
+
+func TestMobileQueueWithCachedTracksJoinsActiveDecision(t *testing.T) {
+	checkAndroidQueueReplacement(t, "Plex for Android (Mobile)", "SM-F956U")
+}
+
+func checkAndroidQueueReplacement(t *testing.T, product, device string) {
+	t.Helper()
 	f := newFixture()
 	defer f.srv.Close()
 	pb := &shieldQueueReplacementPlayback{fakePlayback: f.playback}
@@ -600,8 +609,8 @@ func TestShieldQueueWithCachedTracksJoinsActiveDecision(t *testing.T) {
 	}})
 	const clientID = "shield-replacement-1663"
 	headers := map[string]string{
-		"Accept": "application/json", "X-Plex-Product": "Plex for Android (TV)",
-		"X-Plex-Platform": "Android", "X-Plex-Device": "SHIELD Android TV", "X-Plex-Client-Identifier": clientID,
+		"Accept": "application/json", "X-Plex-Product": product,
+		"X-Plex-Platform": "Android", "X-Plex-Device": device, "X-Plex-Client-Identifier": clientID,
 	}
 	path := "/library/metadata/" + fightClub.Key.String()
 	uri := url.QueryEscape("server://" + f.srv.identity().MachineIdentifier + "/com.plexapp.plugins.library" + path)
@@ -1163,5 +1172,60 @@ func TestMetadataReadDuringActivePrepareJoinsProbedSubtitles(t *testing.T) {
 	}
 	if idx.playSearches.Load() != 1 || probes.Load() != 1 {
 		t.Fatalf("active Prepare join repeated work: searches=%d probes=%d, want 1/1", idx.playSearches.Load(), probes.Load())
+	}
+}
+
+// Pair the probe with the actual Auto release as playback.Manager does.
+// A probe without a release ID cannot safely replace a concrete menu row.
+type coldAndroidAutoPlayback struct{ *shieldMetadataPlayback }
+
+func (p *coldAndroidAutoPlayback) WarmProbeRelease(*core.User, core.ClientCaps, core.RatingKey) (core.MediaInfo, string, bool) {
+	return p.facts, "lead", p.ready
+}
+
+func TestAndroidColdAudioStaysOutOfFirstPlayPicker(t *testing.T) {
+	for _, product := range []string{"Plex for Android (TV)", "Plex for Android (Mobile)"} {
+		t.Run(product, func(t *testing.T) {
+			f := newFixture()
+			defer f.srv.Close()
+			estimate := issue624PlaceholderInfo()
+			pb := &shieldMetadataPlayback{Playback: f.playback, facts: estimate, err: core.ErrPrepareSlow}
+			f.srv.setPlayback(&coldAndroidAutoPlayback{pb})
+			f.srv.setVariants(&listSlotVariants{byKey: map[core.RatingKey][]core.ReleaseVariant{
+				fightClub.Key: {{ID: core.KindAutoVersionID, Auto: true, Release: core.Release{ID: "lead", Name: "Fjord.Harbor.1080p.H264"}, Info: estimate}},
+			}})
+			headers := map[string]string{"Accept": "application/json", "X-Plex-Product": product, "X-Plex-Platform": "Android", "X-Plex-Client-Identifier": "cold-player"}
+			path := "/library/metadata/" + fightClub.Key.String()
+			read := func(method, target string) map[string]any {
+				t.Helper()
+				r := f.request(t, method, target, headers)
+				if r.Code != http.StatusOK {
+					t.Fatalf("%s: %d %s", target, r.Code, r.Body.String())
+				}
+				return decodeSectionItemsRaw(t, r.Body.Bytes())[fightClub.Key.String()]
+			}
+			_, part := firstRawMediaAndPart(t, read(http.MethodGet, path))
+			streams, _ := part["Stream"].([]any)
+			if len(streams) != 2 || streams[1].(map[string]any)["displayTitle"] != "Auto" || streams[1].(map[string]any)["languageCode"] != nil {
+				t.Fatalf("cold detail claimed a track: %+v", streams)
+			}
+			uri := url.QueryEscape("server://" + f.srv.identity().MachineIdentifier + "/com.plexapp.plugins.library" + path)
+			for _, item := range []map[string]any{read(http.MethodPost, "/playQueues?type=video&uri="+uri), read(http.MethodGet, path)} {
+				_, part := firstRawMediaAndPart(t, item)
+				rows, _ := part["Stream"].([]any)
+				for _, row := range rows {
+					if row.(map[string]any)["streamType"] == float64(2) {
+						t.Fatalf("estimated audio in player picker: %+v", row)
+					}
+				}
+			}
+			pb.facts = core.CloneMediaInfo(postPlayProbe)
+			pb.facts.Streams[1].Language = "jpn"
+			pb.ready = true
+			pb.err = nil
+			if video, audio, subs := trackFacts(t, read(http.MethodGet, path)); video != "h264" || audio != "jpn" || subs != 1 {
+				t.Fatalf("completed read: %q %q %d", video, audio, subs)
+			}
+		})
 	}
 }

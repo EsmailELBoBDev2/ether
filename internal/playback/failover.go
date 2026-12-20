@@ -2959,6 +2959,19 @@ func (m *Manager) probeMedia(ctx context.Context, g *generation, src core.MediaS
 			tracks = m.startMatroskaTrackRead(trackCtx, g, src)
 		}
 		transcode.CompleteMatroskaSubtitleTracks(info, awaitMatroskaTracks(ctx, tracks))
+	} else if err == nil && tracks != nil && info != nil && info.Container == "mkv" && !info.Estimated &&
+		slices.ContainsFunc(info.Streams, func(st core.StreamInfo) bool {
+			return st.Type == "audio" && !st.External && st.Language == ""
+		}) {
+		// FFprobe can list the subtitles but miss a BCP 47 audio tag.
+		// A missing optional header must not invalidate a complete probe.
+		if header := awaitMatroskaTracks(ctx, tracks); len(header) > 0 {
+			supplemented := *info
+			transcode.CompleteMatroskaSubtitleTracks(&supplemented, header)
+			if !supplemented.StreamListIncomplete {
+				info = &supplemented
+			}
+		}
 	}
 	return info, "ffprobe", err
 }

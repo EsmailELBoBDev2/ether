@@ -785,8 +785,8 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	}
 
 	// Event sources (SPEC §5.7): playback, watch state and notifications.
-	publish := func(ev plugins.Event) {
-		pctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	publish := func(ctx context.Context, ev plugins.Event) {
+		pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		mgr.Publish(pctx, ev)
 	}
@@ -814,7 +814,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 					"kind": ev.Kind, "ratingKey": int64(ev.Session.Key),
 				})
 			}
-			publish(plugins.Event{Name: name, At: ev.At, ViewerID: viewer, Payload: payload})
+			publish(context.Background(), plugins.Event{Name: name, At: ev.At, ViewerID: viewer, Payload: payload})
 		})
 	}
 	stopState := func() {}
@@ -838,7 +838,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 				return
 			}
 			payload, _ := json.Marshal(map[string]any{"ratingKey": int64(ev.Key), "completed": ev.Completed})
-			publish(plugins.Event{Name: name, At: ev.At, ViewerID: ev.UserID, Payload: payload})
+			publish(ev.WithQueryStats(context.Background()), plugins.Event{Name: name, At: ev.At, ViewerID: ev.UserID, Payload: payload})
 		})
 	}
 	stopNotify := func() {}
@@ -851,7 +851,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 			if ev.Kind == "title.available" {
 				payload, _ = json.Marshal(map[string]any{"title": ev.Title, "message": ev.Message})
 			}
-			publish(plugins.Event{Name: plugins.NormalizeNotify(ev.Kind), At: ev.At, Payload: payload})
+			publish(context.Background(), plugins.Event{Name: plugins.NormalizeNotify(ev.Kind), At: ev.At, Payload: payload})
 		})
 	}
 

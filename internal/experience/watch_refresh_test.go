@@ -24,7 +24,7 @@ func TestWatchRefreshAfterCompletionAndAutoplayStop(t *testing.T) {
 	first, next := core.EpisodeKey(40290, 16, 3), core.EpisodeKey(40290, 16, 4)
 	const user = int64(7)
 	var notifications []core.WatchStatus
-	unsubscribe := subscribeWatchRefresh(watch, func(u int64, k core.RatingKey) {
+	unsubscribe := subscribeWatchRefresh(ctx, watch, func(ctx context.Context, u int64, k core.RatingKey) {
 		if u != user {
 			t.Fatalf("wrong user %d", u)
 		}
@@ -86,7 +86,7 @@ func TestWatchRefreshUnmountWaitsForExecutingCallback(t *testing.T) {
 	releaseCallback := func() { releaseOnce.Do(func() { close(release) }) }
 	defer releaseCallback()
 	var calls atomic.Int32
-	unsub := subscribeWatchRefresh(watch, func(int64, core.RatingKey) { calls.Add(1); close(entered); <-release }, false)
+	unsub := subscribeWatchRefresh(ctx, watch, func(context.Context, int64, core.RatingKey) { calls.Add(1); close(entered); <-release }, false)
 	updateDone := make(chan error, 1)
 	go func() {
 		updateDone <- watch.Scrobble(state.WithOrigin(ctx, state.Origin{Surface: "jellyfin"}), 1, core.MovieKey(9))
@@ -128,7 +128,7 @@ func TestAccountImportRefreshesWithoutHistoryChurn(t *testing.T) {
 	defer func() { _ = watch.Close(ctx) }()
 	const user = int64(7)
 	var keys []core.RatingKey
-	unsubscribe := subscribeWatchRefresh(watch, func(_ int64, k core.RatingKey) {
+	unsubscribe := subscribeWatchRefresh(ctx, watch, func(_ context.Context, _ int64, k core.RatingKey) {
 		keys = append(keys, k)
 	}, false)
 	defer unsubscribe()

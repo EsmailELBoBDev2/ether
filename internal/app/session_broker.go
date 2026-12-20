@@ -337,7 +337,7 @@ func subscribeSessionState(watch *state.State, events *sessions.EventBus, onErro
 		if ev.Kind == state.EventPlayback || ev.Kind == state.EventProgress && ev.Completed {
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(ev.WithQueryStats(context.Background()), 5*time.Second)
 		defer cancel()
 		event := frontend.Event{Type: "UserDataChanged", ViewerID: ev.UserID, Item: ev.Key, OriginProtocol: ev.Origin.Surface, OriginSessionID: ev.Origin.SessionID, OriginClientID: ev.Origin.ClientID}
 		switch ev.Kind {

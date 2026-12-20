@@ -27,6 +27,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/lru"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -183,6 +184,14 @@ type Event struct {
 	// completion is reported by its own event, not as a cleared resume.
 	ResumeSet bool
 	Resume    time.Duration
+
+	queryStats context.Context
+}
+
+// WithQueryStats carries a watch mark's SQL accounting into an asynchronous
+// observer without inheriting its request deadline, viewer or read snapshot.
+func (ev Event) WithQueryStats(ctx context.Context) context.Context {
+	return store.CarryQueryStats(ctx, ev.queryStats)
 }
 
 // Origin identifies the surface and client that made a watch-state change.
@@ -486,10 +495,13 @@ const (
 type subItem struct {
 	ev      Event
 	barrier chan struct{}
+	readCtx context.Context
+	done    func()
 }
 
 type subscription struct {
 	watchInvalidations bool
+	readContext        context.Context
 	mu                 sync.Mutex
 	cond               *sync.Cond
 	queue              []subItem
@@ -543,31 +555,32 @@ func (sub *subscription) evictOldestDisposableLocked(onlyNoisy bool) bool {
 	return true
 }
 
-func (sub *subscription) enqueue(ev Event) (dropped uint64, evictedOrRejected bool) {
+func (sub *subscription) enqueue(item subItem) (dropped uint64, evictedOrRejected, queued bool) {
+	ev := item.ev
 	sub.mu.Lock()
 	defer sub.mu.Unlock()
 	if sub.closed || sub.aborted {
-		return 0, false
+		return 0, false, false
 	}
 	qlen := len(sub.queue) - sub.head
 	if isDisposableProgress(ev) {
 		if ev.State != "paused" {
 			if qlen >= subscriberProgressLimit {
 				sub.dropped++
-				return sub.dropped, true
+				return sub.dropped, true, false
 			}
 		} else if qlen >= subscriberQueueSoftLimit {
 			if !sub.evictOldestDisposableLocked(true) {
 				sub.dropped++
-				return sub.dropped, true
+				return sub.dropped, true, false
 			}
 			evictedOrRejected = true
 			dropped = sub.dropped
 		}
-		sub.queue = append(sub.queue, subItem{ev: ev})
+		sub.queue = append(sub.queue, item)
 		sub.disposable++
 		sub.cond.Signal()
-		return dropped, evictedOrRejected
+		return dropped, evictedOrRejected, true
 	}
 	// Durable and lifecycle-critical events (completions, stops, scrobbles,
 	// ratings, account/imported events) evict disposable progress first and
@@ -581,11 +594,11 @@ func (sub *subscription) enqueue(ev Event) (dropped uint64, evictedOrRejected bo
 	}
 	if qlen >= subscriberDurableLimit {
 		sub.dropped++
-		return sub.dropped, true
+		return sub.dropped, true, false
 	}
-	sub.queue = append(sub.queue, subItem{ev: ev})
+	sub.queue = append(sub.queue, item)
 	sub.cond.Signal()
-	return dropped, evictedOrRejected
+	return dropped, evictedOrRejected, true
 }
 
 func (sub *subscription) enqueueBarrier() chan struct{} {
@@ -625,6 +638,9 @@ func (sub *subscription) next() (subItem, bool) {
 			if sub.queue[i].barrier != nil {
 				close(sub.queue[i].barrier)
 			}
+			if done := sub.queue[i].done; done != nil {
+				done()
+			}
 		}
 		sub.queue = nil
 		sub.head = 0
@@ -659,17 +675,23 @@ func (sub *subscription) next() (subItem, bool) {
 // for each subscriber. Under backpressure, disposable mid-playback progress
 // updates are shed before durable and lifecycle events.
 func (s *State) Subscribe(fn func(Event)) func() {
-	return s.subscribe(fn, false)
+	return s.subscribe(nil, func(_ context.Context, ev Event) { fn(ev) }, false)
+}
+
+// SubscribeWithReadContext gives a committed event consumer a fresh read memo
+// per write batch, based on the consumer's own lifetime.
+func (s *State) SubscribeWithReadContext(ctx context.Context, fn func(context.Context, Event)) func() {
+	return s.subscribe(ctx, fn, false)
 }
 
 // SubscribeWatchInvalidations delivers accepted local watch marks immediately
 // and committed events for other updates. The other subscribers retain their
 // commit-only contract for journaling, webhooks and integrations.
 func (s *State) SubscribeWatchInvalidations(fn func(Event)) func() {
-	return s.subscribe(fn, true)
+	return s.subscribe(nil, func(_ context.Context, ev Event) { fn(ev) }, true)
 }
 
-func (s *State) subscribe(fn func(Event), watchInvalidations bool) func() {
+func (s *State) subscribe(ctx context.Context, fn func(context.Context, Event), watchInvalidations bool) func() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -679,6 +701,7 @@ func (s *State) subscribe(fn func(Event), watchInvalidations bool) func() {
 	s.next++
 	sub := newSubscription()
 	sub.watchInvalidations = watchInvalidations
+	sub.readContext = ctx
 	s.subs[id] = sub
 	go func() {
 		defer func() {
@@ -697,12 +720,15 @@ func (s *State) subscribe(fn func(Event), watchInvalidations bool) func() {
 				continue
 			}
 			func() {
+				if item.done != nil {
+					defer item.done()
+				}
 				defer func() {
 					if r := recover(); r != nil {
 						s.log.Warn("state subscriber panicked", "recover", r, "kind", item.ev.Kind)
 					}
 				}()
-				fn(item.ev)
+				fn(item.readCtx, item.ev)
 			}()
 		}
 	}()
@@ -718,18 +744,44 @@ func (s *State) subscribe(fn func(Event), watchInvalidations bool) func() {
 }
 
 func (s *State) emit(ev Event) {
-	s.dispatchWatchEvent(ev, false)
+	s.dispatchWatchEvents(nil, []Event{ev}, false)
 }
 
-func (s *State) dispatchWatchEvent(ev Event, accepted bool) {
+func (s *State) dispatchWatchEvents(request context.Context, events []Event, accepted bool) {
+	if len(events) == 0 {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id, sub := range s.subs {
-		if (accepted && !sub.watchInvalidations) || (!accepted && sub.watchInvalidations && ev.localMarkPublished) {
+		if accepted && !sub.watchInvalidations {
 			continue
 		}
-		if dropped, pressured := sub.enqueue(ev); pressured && (dropped == 1 || dropped%1024 == 0) {
-			s.log.Warn("state subscriber queue under pressure", "subscriber", id, "dropped", dropped, "kind", ev.Kind)
+		var readCtx, previousStats context.Context
+		for _, ev := range events {
+			if !accepted && sub.watchInvalidations && ev.localMarkPublished {
+				continue
+			}
+			item := subItem{ev: ev, readCtx: sub.readContext}
+			if sub.readContext != nil && (ev.Kind == EventScrobble || ev.Kind == EventUnscrobble) {
+				if readCtx == nil || previousStats != ev.queryStats {
+					readCtx = ev.WithQueryStats(reqmemo.With(sub.readContext))
+					previousStats = ev.queryStats
+				}
+				item.readCtx = readCtx
+				// Manual marks are durable queue entries, so they can only
+				// be rejected at admission or released by subscriber abort.
+				if request != nil {
+					item.done = perftrace.BeginBackgroundWork(request)
+				}
+			}
+			dropped, pressured, queued := sub.enqueue(item)
+			if !queued && item.done != nil {
+				item.done()
+			}
+			if pressured && (dropped == 1 || dropped%1024 == 0) {
+				s.log.Warn("state subscriber queue under pressure", "subscriber", id, "dropped", dropped, "kind", ev.Kind)
+			}
 		}
 	}
 }
@@ -1134,8 +1186,12 @@ func (s *State) writeRowsLocked(ctx context.Context, userID int64, keys []core.R
 	if events != nil {
 		s.gen.Add(1)
 	}
+	queryStats := store.CarryQueryStats(context.Background(), ctx)
 	for i := range events {
 		events[i].Origin = originFrom(ctx)
+		if events[i].Kind == EventScrobble || events[i].Kind == EventUnscrobble {
+			events[i].queryStats = queryStats
+		}
 	}
 	return events, nil
 }
@@ -1145,9 +1201,7 @@ func (s *State) publishWatchEvents(ctx context.Context, events []Event, deferAcc
 		*deferred = append(*deferred, events...)
 		return
 	}
-	for _, ev := range events {
-		s.emit(ev)
-	}
+	s.dispatchWatchEvents(ctx, events, false)
 }
 
 func retryWatchUpdate(err error) bool {
@@ -1459,12 +1513,14 @@ func (s *State) queueWatchMark(ctx context.Context, userID int64, key core.Ratin
 	if played {
 		kind = watchScrobble
 	}
-	write := progressWrite{at: s.now().UTC(), origin: originFrom(ctx), publishLocalMark: true}
+	write := progressWrite{at: s.now().UTC(), origin: originFrom(ctx), publishLocalMark: true,
+		queryStats: store.CarryQueryStats(context.Background(), ctx)}
 	accepted, err := s.pending.put(progressKey{userID, key}, pendingWrite{kind: kind, progress: write})
 	if err == nil && accepted {
 		ev := watchMarkEvent(userID, key, write.at, played)
 		ev.Origin = write.origin
-		s.dispatchWatchEvent(ev, true)
+		ev.queryStats = write.queryStats
+		s.dispatchWatchEvents(ctx, []Event{ev}, true)
 	}
 	return err
 }

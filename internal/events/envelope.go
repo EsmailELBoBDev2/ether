@@ -47,20 +47,25 @@ type Envelope struct {
 	Meta        EnvelopeMeta    `json:"meta,omitempty"`
 	Payload     json.RawMessage `json:"payload"`
 
-	playbackQueryStats context.Context
+	queryStats context.Context
 }
 
-// WithPlaybackQueryStats preserves in-process SQL accounting for playback
-// failure notifications. The context carries only the query recorder.
-func WithPlaybackQueryStats(ctx context.Context) EnvelopeOption {
+// WithQueryStats preserves in-process SQL accounting across event delivery.
+func WithQueryStats(ctx context.Context) EnvelopeOption {
 	stats := store.CarryQueryStats(context.Background(), ctx)
-	return func(ev *Envelope) { ev.playbackQueryStats = stats }
+	return func(ev *Envelope) { ev.queryStats = stats }
 }
 
-// CarryPlaybackQueryStats uses the playback publisher's recorder with the
+// CarryQueryStats uses the publisher's recorder with the
 // subscriber's own context and deadline.
+func (e Envelope) CarryQueryStats(ctx context.Context) context.Context {
+	return store.CarryQueryStats(ctx, e.queryStats)
+}
+
+func WithPlaybackQueryStats(ctx context.Context) EnvelopeOption { return WithQueryStats(ctx) }
+
 func (e Envelope) CarryPlaybackQueryStats(ctx context.Context) context.Context {
-	return store.CarryQueryStats(ctx, e.playbackQueryStats)
+	return e.CarryQueryStats(ctx)
 }
 
 func (e Envelope) clone() Envelope {

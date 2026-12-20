@@ -150,7 +150,7 @@ func (m *Manager) HandleBusEvent(ctx context.Context, env events.Envelope) {
 	if len(payload) == 0 {
 		payload = json.RawMessage(`{}`)
 	}
-	m.fanOutEvent(ctx, env.Type, names, Event{
+	m.fanOutEvent(env.CarryQueryStats(ctx), env.Type, names, Event{
 		ID:       id,
 		Name:     env.Type,
 		At:       at,

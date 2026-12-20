@@ -18,10 +18,14 @@ const LegacyCreatedAt = `COALESCE((SELECT MIN(event_time) FROM (
 
 // LegacyCreatedComponent and LegacyCreatedVersion name the migration that
 // stores LegacyCreatedAt on every account. Until it is applied, a reader of
-// created_at derives it for an account that has none.
+// created_at derives it for an account that has none. It is a component of
+// its own because its fill runs after the server listens: on PostgreSQL a
+// chunked migration moves every component registered after its own out of
+// the upgrade's transaction, and viewer_policy is registered after
+// identity_links.
 const (
-	LegacyCreatedComponent = "identity_links"
-	LegacyCreatedVersion   = 3
+	LegacyCreatedComponent = "auth_legacy_created"
+	LegacyCreatedVersion   = 1
 )
 
 // legacyCreatedBatch is how many accounts one chunk of the fill reads.
@@ -47,7 +51,8 @@ CREATE INDEX identity_links_viewer ON identity_links(viewer_id);
 	// earliest known event once, so reading a viewer never derives it. The
 	// fill runs in chunks after the server listens; until it is applied,
 	// readers derive the time for an account still without one, and a
-	// last-seen write stores it.
+	// last-seen write stores it. Nothing is registered after it.
+	store.RegisterAfter(LegacyCreatedComponent, "auth", "identity_links")
 	store.Register(LegacyCreatedComponent, LegacyCreatedVersion, "")
 	store.RegisterSQLiteChunks(LegacyCreatedComponent, LegacyCreatedVersion, fillLegacyCreated)
 	store.RegisterPostgresChunks(LegacyCreatedComponent, LegacyCreatedVersion, fillLegacyCreated)

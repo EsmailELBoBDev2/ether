@@ -30,13 +30,13 @@ func TestViewerTimestampsReflectStoredValues(t *testing.T) {
 	}
 }
 
-// Until identity_links/3 has filled an old account's creation time, reads
+// Until auth_legacy_created/1 has filled an old account's creation time, reads
 // derive it, and a visit stores the earliest earlier event, not its own time.
 func TestLegacyCreatedAtBeforeTheFillFinishes(t *testing.T) {
 	ctx := context.Background()
 	db := store.OpenTest(t)
 	for _, q := range []string{
-		`DELETE FROM schema_migrations WHERE component='identity_links' AND version=3`,
+		`DELETE FROM schema_migrations WHERE component='auth_legacy_created' AND version=1`,
 		`INSERT INTO auth_users(id,plex_id,created_at,updated_at,last_seen_at) VALUES(9,9,0,0,8000)`,
 		`INSERT INTO auth_tokens(token_hash,user_id,source,created_at) VALUES('legacy',9,'plex',5000)`,
 	} {

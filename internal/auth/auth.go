@@ -581,7 +581,7 @@ func HashToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// userColumns are the columns scanRow reads. Until identity_links/3 has
+// userColumns are the columns scanRow reads. Until auth_legacy_created/1 has
 // stored every old account's creation time, an account without one derives
 // it; afterwards created_at is read as stored.
 func userColumns(ctx context.Context, db *sql.DB) string {

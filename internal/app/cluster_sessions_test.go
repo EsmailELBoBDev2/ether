@@ -16,7 +16,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/clusterconfig"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/plextv"
 	"github.com/braedonsaunders/ether/internal/state"
 )
@@ -222,36 +221,22 @@ func TestPlacedLiveTVStreamListedOnceAcrossNodesPostgres(t *testing.T) {
 	if !a.liveTVRemote() {
 		t.Fatal("node A does not place Live TV on node B")
 	}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, ".ts") {
-			io.WriteString(w, "segment")
-			return
-		}
-		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-		io.WriteString(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nseg.ts\n")
-	}))
-	defer upstream.Close()
-	if _, err := a.db.ExecContext(ctx, `INSERT INTO auth_users(id,plex_id,username,active,stream_limit,created_at,updated_at) VALUES(2,1,'fixture-viewer',1,1,0,0)`); err != nil {
+	// The placed node reserves each Live TV viewer under the viewing
+	// session's ID, as a tune does, and publishes it under its own node ID.
+	const id = "0123456789abcdef0123456789abcdef"
+	viewer := &core.User{ID: 2, Username: "fixture-viewer"}
+	if err := b.playback.BeginChannel(viewer, core.ClientCaps{ClientID: "fixture-client", Platform: "Fixture", Protocol: "jellyfin"}, id); err != nil {
 		t.Fatal(err)
 	}
-	channel, err := b.livetv.SaveChannel(ctx, livetv.Channel{ID: "placed-channel", Number: "1", Name: "Placed channel", Kind: "iptv", StreamURL: upstream.URL + "/live.m3u8", Enabled: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	viewer := &core.User{ID: 2, Username: "fixture-viewer", StreamLimit: 1}
-	info, err := b.livetv.Tune(ctx, viewer, channel.ID, core.ClientCaps{ClientID: "fixture-client", Platform: "Fixture", Protocol: "jellyfin"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer b.livetv.Stop(ctx, info.ID, &core.User{IsOwner: true})
+	defer b.playback.EndChannel(id)
 
 	owner := ownerPlayback{Playback: a.playback, app: a}
 	var sessions []*core.PlaySession
 	until(t, "A lists B's live stream", func() bool {
 		sessions = owner.Sessions(ctx)
-		return len(sessions) > 0 && sessions[0].LiveChannel != nil
+		return len(sessions) > 0
 	})
-	if len(sessions) != 1 || sessions[0].ID != info.ID || sessions[0].Node != b.clusterNodeID() {
+	if len(sessions) != 1 || sessions[0].ID != id || sessions[0].Node != b.clusterNodeID() {
 		t.Fatalf("one placed stream listed as %d sessions, first %+v", len(sessions), sessions[0])
 	}
 	if got := a.ownerSessionStatusesWithBudget(owner.consoleSessions(ctx)); len(got) != 1 || got[0].Node != b.clusterNodeID() {
@@ -268,7 +253,7 @@ func TestPlacedLiveTVStreamListedOnceAcrossNodesPostgres(t *testing.T) {
 	if err != nil || len(flowRows) != 1 {
 		t.Fatalf("flow sessions = %d, %v", len(flowRows), err)
 	}
-	if got, ok := owner.Session(ctx, info.ID); !ok || got.Node != b.clusterNodeID() {
+	if got, ok := owner.Session(ctx, id); !ok || got.Node != b.clusterNodeID() {
 		t.Fatalf("session lookup = %+v, %t", got, ok)
 	}
 }

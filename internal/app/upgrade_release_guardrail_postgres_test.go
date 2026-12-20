@@ -201,6 +201,11 @@ var guardOverridesPostgres = map[string]map[string]string{
 	"resolver_history": {"release_id": `'k'||lpad(i::text,7,'0')`},
 	"state_history":    {"completed": "1"},
 	"state_watch":      {"view_count": "1"},
+	"stats_plays": {
+		"started":    "i*3600",
+		"attempt_ms": "(CASE WHEN i%10=0 THEN i END)",
+		"id":         `(CASE WHEN i%10=0 THEN 'refusal-' ELSE 'k' END)||lpad(i::text,7,'0')`,
+	},
 	// The PostgreSQL shared settings are a document a migration reads.
 	"clusterconfig_shared": {"doc": "'{}'"},
 	"vela_skins":           {"kind": `(CASE i%2 WHEN 0 THEN 'pack' ELSE 'document' END)`},

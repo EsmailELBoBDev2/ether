@@ -447,6 +447,17 @@ func applySQLiteMigration(ctx context.Context, tx *sql.Tx, m migration) error {
 					break
 				}
 			}
+		} else if sqliteWorkAccounts.Load() != 0 {
+			// Work accounting counts a call to the driver, so a script run
+			// whole would hide the rows one statement reads behind the
+			// schema pages its triggers and tables read
+			// (TestUpgradeFromReleaseWorkBeforeListeningIsConstant). The
+			// statements run one by one, in order, in the same transaction.
+			for _, statement := range topLevelStatements(m.sqlFor(SQLite)) {
+				if _, err = tx.ExecContext(ctx, statement); err != nil {
+					break
+				}
+			}
 		} else {
 			_, err = tx.ExecContext(ctx, m.sqlFor(SQLite))
 		}

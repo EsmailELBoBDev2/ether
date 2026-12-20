@@ -37,16 +37,31 @@ import (
 var guardReleases = []string{"v0.4.1", "v0.4.0"}
 
 // releaseListenDebt names, per release, the steps known to still do work
-// before the server listens that follows the library's size. Each shipped
-// in v0.4.1, so only a server upgrading straight from the older release
-// runs it. The guard fails on any other step, and on a listed step that no
-// longer grows, so the list only shrinks.
+// before the server listens that follows the library's size. The guard
+// fails on any other step, and on a listed step that no longer grows, so
+// the list only shrinks.
 var releaseListenDebt = map[string][]string{
+	// Found when each statement came to be counted on its own: until then a
+	// migration's schema pages hid its backfill's growth in the step's sum.
+	"v0.4.1": {
+		"arr_download/6", "catalog_plex_deck_window/1", "collections_release_counts/1",
+		"emby_plugin_facet_ids/1", "localmedia/26", "localmedia/31", "localmedia_plex_parts/1",
+		"network_index_rule_keywords/1", "pluginitems/74", "resolver/26", "stats/43",
+		"stats_source_play_rollup/1",
+	},
 	"v0.4.0": {
 		// Rank rebuilds whose triggers and readers need their own online design.
 		"pluginitems/58", "state_history_projection/1", "pluginitems/71", "pluginitems/55",
 		// Owner-authored On Air looks and configured feeds, not library rows.
 		"onair/7", "onair/8",
+		// Found when each statement came to be counted on its own.
+		"arr_download/3", "arr_download/4", "arr_download/6", "arr_sync/4", "auth/11", "availability/10",
+		"availability_gate/4", "catalog/93", "catalog_bulk/3", "catalog_plex_deck_window/1",
+		"collections_release_counts/1", "emby_plugin_facet_ids/1", "flows/5", "livetv/37",
+		"livetv_dvr/9", "localmedia/15", "localmedia/26", "localmedia/31", "localmedia_plex_parts/1",
+		"network_index_rule_keywords/1", "plex/3", "plexwatch_pms/8", "plexwatch_pms/9",
+		"pluginitems/61", "pluginitems/69", "pluginitems/74", "resolver/26", "stats/27", "stats/43",
+		"stats_source_play_rollup/1", "vault/8", "watchlist/18",
 	},
 }
 
@@ -149,10 +164,15 @@ func stepWorkGrowth(small, large map[string]map[string]store.SQLiteStatementWork
 	for name, statements := range large {
 		before := small[name]
 		g := grownStep{name: name, small: sum(before), large: sum(statements)}
-		if !workFollowsSize(g.small, g.large) {
+		// Each statement is held to the rule on its own as well: a
+		// migration's tables and triggers read a thousand schema pages at
+		// any size, which would hide a backfill's growth in the step's sum.
+		// (store.AccountSQLiteWork has a migration run its statements one by
+		// one, so each is counted apart.)
+		g.statements = upgradeWorkGrowth(before, statements)
+		if !workFollowsSize(g.small, g.large) && len(g.statements) == 0 {
 			continue
 		}
-		g.statements = upgradeWorkGrowth(before, statements)
 		if len(g.statements) > 4 {
 			g.statements = append(g.statements[:4], fmt.Sprintf("... and %d more", len(g.statements)-4))
 		}
@@ -362,6 +382,14 @@ var guardOverrides = map[string]map[string]string{
 	},
 	"state_history": {"completed": "1"},
 	"state_watch":   {"view_count": "1"},
+	// A play an hour, so the history spans more days the larger the
+	// library, and a rollup by day writes more rows as it grows. Most plays
+	// are History (no attempt time); every tenth is a refused attempt.
+	"stats_plays": {
+		"started":    "i*3600",
+		"attempt_ms": "(CASE WHEN i%10=0 THEN i END)",
+		"id":         "(CASE WHEN i%10=0 THEN printf('refusal-%07d',i) ELSE printf('k%07d',i) END)",
+	},
 }
 
 // guardSeedTable writes rows rows into table and reports how many it kept.

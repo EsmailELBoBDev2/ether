@@ -70,6 +70,12 @@ type SyncBenchPhase struct {
 	WALPerTitle     float64              `json:"walPerTitle,omitempty"`
 	PeakWAL         int64                `json:"peakWal,omitempty"`
 	Gate            store.WriteGateHolds `json:"gate"`
+	// Holds is each writer's holds of the write gate; Foreground is the
+	// foreground write probe that ran alongside the phase.
+	Holds      []HoldPercentiles `json:"holds,omitempty"`
+	Foreground *ForegroundProbe  `json:"foreground,omitempty"`
+	// Top is the phase's most expensive statements.
+	Top []store.StatementStat `json:"top,omitempty"`
 	// Detail operations are counted individually. List sync is one bulk call
 	// and does not expose per-title outcomes, so its Operations is absent.
 	Operations *SyncBenchOperations `json:"operations,omitempty"`
@@ -141,13 +147,20 @@ func RunSyncBench(ctx context.Context, db *sql.DB, cfg SyncBenchConfig) ([]SyncB
 		}
 		written0 := processBytesWritten()
 		store.ResetWriteGateHolds()
+		store.RecordWriteGateHoldSamples(true)
+		stopProbe := probeForeground(ctx, db, name)
 		tmdb0 := tmdb.fetchNanos.Load()
 		qctx, stats := store.WithQueryStats(ctx)
+		stats.TrackAllStatements()
 		start := time.Now()
 		operations, err := run(qctx)
 		p.Operations = operations
 		c.WaitRefreshes()
 		p.Wall = time.Since(start)
+		probe := stopProbe()
+		p.Foreground = &probe
+		p.Holds = holdPercentiles(store.WriteGateHoldSamples())
+		store.RecordWriteGateHoldSamples(false)
 		stopSample()
 		sampled.Wait()
 		p.TMDB = time.Duration(tmdb.fetchNanos.Load() - tmdb0)
@@ -162,6 +175,9 @@ func RunSyncBench(ctx context.Context, db *sql.DB, cfg SyncBenchConfig) ([]SyncB
 			p.DBBound = float64(completed) / bound.Seconds()
 		}
 		p.DBTime, p.Statements, p.LockWait = stats.DBTime(), stats.Queries(), stats.LockWait()
+		if top := stats.Statements(); len(top) > 0 {
+			p.Top = top[:min(len(top), 15)]
+		}
 		p.DBPerTitle = p.DBTime / time.Duration(max(titles, 1))
 		p.StmtsTitle = float64(p.Statements) / float64(max(titles, 1))
 		if w := processBytesWritten(); w > 0 && written0 >= 0 {
@@ -244,4 +260,5 @@ func WriteSyncBench(w io.Writer, phases []SyncBenchPhase) {
 			fmt.Fprintf(w, "%s error: %s\n", p.Name, p.Error)
 		}
 	}
+	writeSyncBenchHolds(w, phases)
 }

@@ -12,8 +12,16 @@ import (
 )
 
 func TestPostgresLibraryOrderIndexUpgrade(t *testing.T) {
-	for _, mode := range []string{"offline", "online"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, mode := range []struct {
+		name           string
+		online, resume bool
+	}{
+		{name: "offline"},
+		{name: "online", online: true},
+		{name: "resume_offline", resume: true},
+		{name: "resume_online", online: true, resume: true},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
 			url, ok := store.NewTestPostgresTarget(t)
 			if !ok {
 				t.Skip("PostgreSQL test target is unavailable")
@@ -48,9 +56,43 @@ func TestPostgresLibraryOrderIndexUpgrade(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			db := open(ctx, mode == "online")
+			checkReceipt := func(db *sql.DB, want int) {
+				t.Helper()
+				applied, err := store.AppliedMigrations(ctx, db)
+				if err != nil || applied[component] != want {
+					t.Fatalf("%s version = %d, want %d (%v)", component, applied[component], want, err)
+				}
+			}
+			if mode.resume {
+				interrupted := open(ctx, true)
+				t.Cleanup(func() { interrupted.Close() })
+				func() {
+					build, cancel := context.WithCancel(ctx)
+					defer cancel()
+					// The legacy index is built first. Interrupt the next build
+					// while the replacement still has its temporary name.
+					defer store.HoldIndexBuilds(func(_ context.Context, index string) {
+						if index == missing {
+							cancel()
+						}
+					})()
+					store.RunDeferredPostgresIndexes(build, interrupted, nil, slog.Default())
+					if build.Err() != context.Canceled {
+						t.Fatal("replacement did not reach the intended interruption")
+					}
+				}()
+				checkReceipt(interrupted, 1)
+				if oid(interrupted, legacy) != legacyOID || oid(interrupted, missing) != 0 {
+					t.Fatal("interruption changed the published indexes")
+				}
+				if err := interrupted.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			db := open(ctx, mode.online)
 			defer db.Close()
-			if mode == "online" {
+			if mode.online {
 				if oid(db, legacy) != legacyOID || oid(db, missing) != 0 {
 					t.Fatal("opening the database changed the indexes before readiness")
 				}
@@ -75,9 +117,13 @@ func TestPostgresLibraryOrderIndexUpgrade(t *testing.T) {
 			if oid(db, legacy) == legacyOID || oid(db, current) != currentOID {
 				t.Fatal("upgrade should replace the legacy index and retain the current index")
 			}
-			applied, err := store.AppliedMigrations(ctx, db)
-			if err != nil || applied[component] != 2 {
-				t.Fatalf("%s version = %d, error = %v", component, applied[component], err)
+			checkReceipt(db, 2)
+			if mode.resume {
+				var temporary int
+				if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_indexes
+ WHERE schemaname=current_schema() AND left(indexname,14)='ether_upgrade_'`).Scan(&temporary); err != nil || temporary != 0 {
+					t.Fatalf("temporary indexes after resume = %d, want 0 (%v)", temporary, err)
+				}
 			}
 		})
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/compactids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/networkindex"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
@@ -89,6 +90,8 @@ func (c *Catalog) FollowCatalogueChanges(bus clusterbus.Bus, connected func() bo
 	}
 	var folds sync.WaitGroup
 	if postgres {
+		// Only the independent post-commit workers get background names.
+		// Synchronous readers and explicit folds retain the caller's origin.
 		go c.foldCommitMarkers(ctx, catalogueWake, policyWake, done)
 		for _, fold := range counterFolds {
 			folds.Go(func() { c.runCounterFold(ctx, fold) })
@@ -149,6 +152,7 @@ func (c *Catalog) counterFolds() []counterFold {
 // folds only when a writer's commit (here or, through the bus, on another
 // node) wakes it. There is no timer: an idle server never polls.
 func (c *Catalog) runCounterFold(ctx context.Context, fold counterFold) {
+	ctx = perftrace.WithOrigin(ctx, "catalog fold "+fold.name)
 	db := store.BackgroundDB(c.db)
 	drain := func() bool {
 		for ctx.Err() == nil {
@@ -260,6 +264,7 @@ SELECT COALESCE((SELECT n FROM bumped),0)`
 // fold only on its matching commit signal.
 func (c *Catalog) foldCommitMarkers(ctx context.Context, catalogueWake, policyWake <-chan struct{}, done chan<- struct{}) {
 	defer close(done)
+	ctx = perftrace.WithOrigin(ctx, "catalog commit markers")
 	const batchLimit = 512
 	db := store.BackgroundDB(c.db)
 	fold := func(message string, batch func() (int, error)) {

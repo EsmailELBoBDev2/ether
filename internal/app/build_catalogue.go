@@ -12,6 +12,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/cluster"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/tmdb"
 	"github.com/braedonsaunders/ether/internal/tvdb"
@@ -154,6 +155,6 @@ func (a *App) tmdbLibraryDemand() catalog.TMDBDemand {
 	if a.libraries == nil {
 		return catalog.TMDBDemand{Movies: true, Shows: true}
 	}
-	movies, shows := a.libraries.TMDBDemand(context.Background())
+	movies, shows := a.libraries.TMDBDemand(perftrace.WithOrigin(context.Background(), "tmdb library demand"))
 	return catalog.TMDBDemand{Movies: movies, Shows: shows}
 }

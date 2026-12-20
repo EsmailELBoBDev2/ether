@@ -27,6 +27,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/plextimeline"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/requestlog"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 )
 
 // DefaultPMSVersion is reported when Identity.Version is empty. Clients gate
@@ -295,7 +296,9 @@ func NewServer(d Deps) *Server {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 20 * time.Second}
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	// The server's own work (the janitor, its queues) is named for the
+	// database census; a request's work carries the request's name.
+	ctx, cancel := context.WithCancel(perftrace.WithOrigin(context.Background(), "plex server"))
 	rt, ok := host.Sessions.(frontend.SessionRuntime)
 	if !ok || rt == nil {
 		panic("plex: Host.Sessions (implementing frontend.SessionRuntime) is required")

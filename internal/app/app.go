@@ -71,6 +71,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/onair"
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/overlays"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/personalize"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/plexguid"
@@ -115,6 +116,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/veladist"
 	"github.com/braedonsaunders/ether/internal/watchlist"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -179,6 +181,22 @@ type Options struct {
 	fixtureDisablePluginWriteChunkBudget bool
 	// fixtureStartupSubtitleWait overrides the broker's foreground wait in tests.
 	fixtureStartupSubtitleWait time.Duration
+	// fixtureListen, when set, opens the server's internal listeners in
+	// place of net.Listen, so a test can run the whole server on a fake
+	// clock (testing/synctest), where a socket wait would stop time.
+	fixtureListen func(network, address string) (net.Listener, error)
+	// fixtureDial, when set, is how the server reaches its own listeners
+	// (the watchdog's probe) when fixtureListen opened them.
+	fixtureDial func(ctx context.Context, network, address string) (net.Conn, error)
+	// fixtureFakeClock runs Run inside a synctest bubble: it leaves out the
+	// two process-wide shadow loggers (lane and debrid claims), whose
+	// channels exist before any bubble, and the Plex GDM responder, whose
+	// UDP sockets cannot be faked: either would stop the bubble's clock.
+	// None of them touches the database.
+	fixtureFakeClock bool
+	// fixtureListenPacket, when set, opens the shared LAN discovery socket
+	// in place of a UDP socket.
+	fixtureListenPacket func() (net.PacketConn, error)
 	// FlowActions optionally injects a Flows action registry; nil creates an
 	// empty registry ready for dynamic built-in and plugin action registration.
 	FlowActions flows.ActionRegistry
@@ -1202,7 +1220,7 @@ func (a *App) Run(ctx context.Context) error {
 		workerDone := make(chan struct{})
 		go func() {
 			defer close(workerDone)
-			a.runBadReleaseCleanups(workerCtx)
+			a.runBadReleaseCleanups(perftrace.WithOrigin(workerCtx, "bad release cleanups"))
 		}()
 		defer func() {
 			a.stopStep("bad release cleanups", startup.StopWork{Kind: "jobs"}, func() {
@@ -1342,30 +1360,34 @@ func (a *App) Run(ctx context.Context) error {
 	front.dbOutage.Store(a.dbOutage)
 	front.open(a.handler, a.consoleHandler)
 	a.markPublicReady()
-	background.start(func() { a.runUpdates(ctx) })
-	background.start(func() { a.runUpgradeWork(ctx) })
-	background.start(func() { a.serveOnlineWork(ctx) })
+	background.run(ctx, "update checks", func(ctx context.Context) { a.runUpdates(ctx) })
+	background.run(ctx, "upgrade work", func(ctx context.Context) { a.runUpgradeWork(ctx) })
+	background.run(ctx, "online work", func(ctx context.Context) { a.serveOnlineWork(ctx) })
 	a.catalog.WarmSearch(ctx)
 	defer a.serving.Store(false)
 	uiURL := fmt.Sprintf("http://localhost:%d/ether/", front.activeConsolePort())
 	a.log.Info("Ether listening", "addr", addr.String(), "ui", uiURL,
 		"version", a.opts.Version, "spike", a.spikeLibrary != nil)
-	background.start(func() { lane.Run(ctx, a.log.With("component", "lane")) })
-	background.start(func() { debrid.RunClaimShadow(ctx, a.log.With("component", "debrid")) })
-	background.start(func() { a.warmPlaybackPolicy(ctx) })
-	background.start(func() { a.catalog.RunSortTitleRepair(ctx) })
-	background.start(func() { a.repairSourceAliases(ctx) })
-	background.start(func() { a.cluster.RunAsLeader(ctx, "restoring watch state", a.restoreFreshWatchState) })
-	background.start(func() { a.playback.FinishStartup(ctx) })
-	background.start(func() { a.importLegacyMediaFiles(ctx) })
-	background.start(func() { a.startLocalFiles(ctx) })
+	if !a.opts.fixtureFakeClock {
+		background.run(ctx, "lane", func(ctx context.Context) { lane.Run(ctx, a.log.With("component", "lane")) })
+		background.run(ctx, "debrid claim shadow", func(ctx context.Context) { debrid.RunClaimShadow(ctx, a.log.With("component", "debrid")) })
+	}
+	background.run(ctx, "warm playback policy", func(ctx context.Context) { a.warmPlaybackPolicy(ctx) })
+	background.run(ctx, "catalog sort title repair", func(ctx context.Context) { a.catalog.RunSortTitleRepair(ctx) })
+	background.run(ctx, "repair source aliases", func(ctx context.Context) { a.repairSourceAliases(ctx) })
+	background.run(ctx, "restoring watch state", func(ctx context.Context) {
+		a.cluster.RunAsLeader(ctx, "restoring watch state", a.restoreFreshWatchState)
+	})
+	background.run(ctx, "playback finish startup", func(ctx context.Context) { a.playback.FinishStartup(ctx) })
+	background.run(ctx, "import legacy media files", func(ctx context.Context) { a.importLegacyMediaFiles(ctx) })
+	background.run(ctx, "local files", func(ctx context.Context) { a.startLocalFiles(ctx) })
 
-	background.start(func() { a.runNodeControl(ctx) })
-	background.start(func() { a.refreshHomeNetworks(ctx) })
-	background.start(func() { a.ensureVelaInstalled(ctx) })
-	background.start(func() { a.watchConsoleSessions(ctx) })
+	background.run(ctx, "node control", func(ctx context.Context) { a.runNodeControl(ctx) })
+	background.run(ctx, "refresh home networks", func(ctx context.Context) { a.refreshHomeNetworks(ctx) })
+	background.run(ctx, "ensure vela installed", func(ctx context.Context) { a.ensureVelaInstalled(ctx) })
+	background.run(ctx, "watch console sessions", func(ctx context.Context) { a.watchConsoleSessions(ctx) })
 	if a.uploadBudget != nil {
-		background.start(func() { a.uploadBudget.Run(ctx) })
+		background.run(ctx, "upload budget", func(ctx context.Context) { a.uploadBudget.Run(ctx) })
 	}
 
 	// Singleton work runs only on the cluster leader (always, standalone).
@@ -1374,105 +1396,109 @@ func (a *App) Run(ctx context.Context) error {
 	// Tracked like every other background loop, so Run returns (and the
 	// caller closes the database) only after they have stopped.
 	// Every node that serves search keeps its own long-tail index.
-	background.start(func() { a.catalog.RunTail(ctx) })
-	background.start(func() { a.catalog.RunPostgresSearchIndexes(ctx) })
-	background.start(func() { a.runDeferredPostgresIndexes(ctx) })
-	background.start(func() { vault.RunPostgresSearchIndexes(ctx, a.db, a.log) })
+	background.run(ctx, "search tail index", func(ctx context.Context) { a.catalog.RunTail(ctx) })
+	background.run(ctx, "catalog postgres search indexes", func(ctx context.Context) { a.catalog.RunPostgresSearchIndexes(ctx) })
+	background.run(ctx, "deferred postgres indexes", func(ctx context.Context) { a.runDeferredPostgresIndexes(ctx) })
+	background.run(ctx, "vault postgres search indexes", func(ctx context.Context) { vault.RunPostgresSearchIndexes(ctx, a.db, a.log) })
 	if parityRunCatalogueWorkers() {
-		background.start(func() { a.cluster.RunAsLeader(ctx, "catalogue sync", a.catalog.RunFeatureWorkers) })
+		background.run(ctx, "catalogue sync", func(ctx context.Context) { a.cluster.RunAsLeader(ctx, "catalogue sync", a.catalog.RunFeatureWorkers) })
 	}
 	if a.availability != nil {
-		background.start(func() { a.cluster.RunAsLeader(ctx, "release availability", a.availability.Run) })
+		background.run(ctx, "release availability", func(ctx context.Context) { a.cluster.RunAsLeader(ctx, "release availability", a.availability.Run) })
 	}
-	background.start(func() { a.trakt.Start(ctx) })
+	background.run(ctx, "trakt", func(ctx context.Context) { a.trakt.Start(ctx) })
 	if a.plexWatch != nil {
-		background.start(func() { a.plexWatch.Run(ctx) })
-		background.start(func() { a.cluster.RunAsLeader(ctx, "plex watch imports", a.plexWatch.RunImports) })
+		background.run(ctx, "plex watch sessions", func(ctx context.Context) { a.plexWatch.Run(ctx) })
+		background.run(ctx, "plex watch imports", func(ctx context.Context) { a.cluster.RunAsLeader(ctx, "plex watch imports", a.plexWatch.RunImports) })
 	}
 	if a.mediaServers != nil {
 		var refreshPlex func(context.Context)
 		if a.plexServers != nil {
 			refreshPlex = a.plexServers.RefreshHeldReachability
 		}
-		background.start(func() { a.mediaServers.Poll(ctx, refreshPlex) })
-		background.start(func() { a.cluster.RunAsLeader(ctx, "media server sync", a.mediaServers.Run) })
-		background.start(func() {
+		background.run(ctx, "media servers poll", func(ctx context.Context) { a.mediaServers.Poll(ctx, refreshPlex) })
+		background.run(ctx, "media server sync", func(ctx context.Context) { a.cluster.RunAsLeader(ctx, "media server sync", a.mediaServers.Run) })
+		background.run(ctx, "media server index", func(ctx context.Context) {
 			a.cluster.RunAsLeader(ctx, "media server index", func(ctx context.Context) { a.mediaServers.RunIndex(ctx, a.plexStepAsideHeld) })
 		})
 	}
 	if a.plexServers != nil {
-		background.start(func() { a.cluster.RunAsLeader(ctx, "plex media server sync", a.plexServers.Run) })
+		background.run(ctx, "plex media server sync", func(ctx context.Context) { a.cluster.RunAsLeader(ctx, "plex media server sync", a.plexServers.Run) })
 	}
-	background.start(func() {
+	background.run(ctx, "simkl delivery", func(ctx context.Context) {
 		a.cluster.RunAsLeader(ctx, "simkl delivery", func(ctx context.Context) {
 			simkl.RunDelivery(ctx, a.simklService, a.simklEnabled, a.log.With("component", "simkl"))
 		})
 	})
-	background.start(func() {
+	background.run(ctx, "simkl imports", func(ctx context.Context) {
 		a.cluster.RunAsLeader(ctx, "simkl imports", func(ctx context.Context) {
 			simkl.RunImports(ctx, a.simklService, a.simklEnabled, a.log.With("component", "simkl"))
 		})
 	})
-	background.start(func() {
+	background.run(ctx, "mdblist delivery", func(ctx context.Context) {
 		a.cluster.RunAsLeader(ctx, "mdblist delivery", func(ctx context.Context) {
 			mdblist.RunDelivery(ctx, a.mdblistService, func() bool { return a.cfg.Get().MDBList.Enabled }, a.log.With("component", "mdblist"))
 		})
 	})
-	background.start(func() { a.load.Run(ctx) })
-	background.start(func() { a.cache.RunAccounting(ctx) })
+	background.run(ctx, "load sampler", func(ctx context.Context) { a.load.Run(ctx) })
+	background.run(ctx, "cache accounting", func(ctx context.Context) { a.cache.RunAccounting(ctx) })
 	if a.cachefill != nil && a.cfg.OperatorPolicy().Allows(operatorpolicy.PersistentCache) {
-		background.start(func() { a.cachefill.Run(ctx) })
+		background.run(ctx, "cachefill", func(ctx context.Context) { a.cachefill.Run(ctx) })
 	}
 
-	background.start(func() { a.housekeeping(ctx) })
-	background.start(func() { a.checkpointWAL(ctx) })
+	background.run(ctx, "housekeeping", func(ctx context.Context) { a.housekeeping(ctx) })
+	background.run(ctx, "wal checkpoints", func(ctx context.Context) { a.checkpointWAL(ctx) })
 	if a.catalog != nil {
-		background.start(func() { a.catalog.RunPlannerStats(ctx) })
+		background.run(ctx, "catalog planner stats", func(ctx context.Context) { a.catalog.RunPlannerStats(ctx) })
 	}
-	background.start(func() { a.cluster.RunAsLeader(ctx, "scheduled maintenance", a.runMaintenance) })
-	background.start(func() { a.cluster.RunAsLeader(ctx, "poll limiter maintenance", a.maintainPollBuckets) })
-	background.start(func() { a.stats.Run(ctx) })
+	background.run(ctx, "scheduled maintenance", func(ctx context.Context) { a.cluster.RunAsLeader(ctx, "scheduled maintenance", a.runMaintenance) })
+	background.run(ctx, "poll limiter maintenance", func(ctx context.Context) {
+		a.cluster.RunAsLeader(ctx, "poll limiter maintenance", a.maintainPollBuckets)
+	})
+	background.run(ctx, "stats sampler", func(ctx context.Context) { a.stats.Run(ctx) })
 	if a.hostResources != nil {
-		background.start(func() { a.hostResources.Run(ctx) })
+		background.run(ctx, "host resources", func(ctx context.Context) { a.hostResources.Run(ctx) })
 	}
-	background.start(func() { a.cluster.RunAsLeader(ctx, "notification delivery", a.notifications.Run) })
-	background.start(func() { a.cluster.RunAsLeader(ctx, "favorite episode alerts", a.runFavoriteEpisodeAlerts) })
-	background.start(func() { a.cluster.RunAsLeader(ctx, "viewer push delivery", a.runViewerPush) })
-	background.start(func() { a.cluster.RunAsLeader(ctx, "quality profile sync", a.runQualitySync) })
+	background.run(ctx, "notification delivery", func(ctx context.Context) { a.cluster.RunAsLeader(ctx, "notification delivery", a.notifications.Run) })
+	background.run(ctx, "favorite episode alerts", func(ctx context.Context) {
+		a.cluster.RunAsLeader(ctx, "favorite episode alerts", a.runFavoriteEpisodeAlerts)
+	})
+	background.run(ctx, "viewer push delivery", func(ctx context.Context) { a.cluster.RunAsLeader(ctx, "viewer push delivery", a.runViewerPush) })
+	background.run(ctx, "quality profile sync", func(ctx context.Context) { a.cluster.RunAsLeader(ctx, "quality profile sync", a.runQualitySync) })
 	// Any settings change, here or on another node, may switch the preferred
 	// pin upkeep on or end a pass's hold.
 	a.cfg.Subscribe(func(config.Config) { a.pinUpkeepWake.poke() })
-	background.start(func() { a.cluster.RunAsLeader(ctx, "preferred pin upkeep", a.runPinUpkeep) })
+	background.run(ctx, "preferred pin upkeep", func(ctx context.Context) { a.cluster.RunAsLeader(ctx, "preferred pin upkeep", a.runPinUpkeep) })
 	if a.clustered() {
-		background.start(func() { a.sampleHealth(ctx) })
+		background.run(ctx, "sample health", func(ctx context.Context) { a.sampleHealth(ctx) })
 	}
 	if parityRunCatalogueWorkers() {
-		background.start(func() { a.cluster.RunAsLeader(ctx, "watchlist sync", a.watchlist.Run) })
-		background.start(func() { a.watchlist.RunAddedChecks(ctx) })
-		background.start(func() { a.cluster.RunAsLeader(ctx, "release calendar", a.calendar.Run) })
+		background.run(ctx, "watchlist sync", func(ctx context.Context) { a.cluster.RunAsLeader(ctx, "watchlist sync", a.watchlist.Run) })
+		background.run(ctx, "watchlist added checks", func(ctx context.Context) { a.watchlist.RunAddedChecks(ctx) })
+		background.run(ctx, "release calendar", func(ctx context.Context) { a.cluster.RunAsLeader(ctx, "release calendar", a.calendar.Run) })
 	}
-	background.start(func() { a.ratings.RunQueue(ctx) })
+	background.run(ctx, "ratings queue", func(ctx context.Context) { a.ratings.RunQueue(ctx) })
 	if a.prerolls != nil {
-		background.start(func() { a.prerolls.Run(ctx) })
+		background.run(ctx, "prerolls", func(ctx context.Context) { a.prerolls.Run(ctx) })
 	}
-	background.start(func() { a.discoveryFeatures.Run(ctx) })
-	background.start(func() { a.runClusterSync(ctx) })
-	background.start(func() { a.runBudgets(ctx) })
+	background.run(ctx, "discovery features", func(ctx context.Context) { a.discoveryFeatures.Run(ctx) })
+	background.run(ctx, "cluster sync", func(ctx context.Context) { a.runClusterSync(ctx) })
+	background.run(ctx, "budget windows", func(ctx context.Context) { a.runBudgets(ctx) })
 	arrRoots := &arrReportedRoots{
 		wake:      make(chan struct{}, 1),
 		requested: make(map[string]bool),
 	}
 	a.arrReportedRoots.Store(arrRoots)
 	a.cfg.Subscribe(func(config.Config) { arrRoots.signal() })
-	background.start(func() { a.runArrReportedRoots(ctx, arrRoots) })
-	background.start(func() { a.cluster.RunAsLeader(ctx, "Library catalogue sync", a.runCatalogueSync) })
-	background.start(func() { a.cluster.RunAsLeader(ctx, "prowlarr indexer sync", a.runProwlarrSync) })
-	background.start(func() { a.runEgress(ctx) })
-	background.start(func() { a.runSystemEvents(ctx) })
-	background.start(func() { a.runFlows(ctx) })
-	background.start(func() { a.runLiveEvents(ctx) })
+	background.run(ctx, "arr reported roots", func(ctx context.Context) { a.runArrReportedRoots(ctx, arrRoots) })
+	background.run(ctx, "library catalogue sync", func(ctx context.Context) { a.cluster.RunAsLeader(ctx, "Library catalogue sync", a.runCatalogueSync) })
+	background.run(ctx, "prowlarr indexer sync", func(ctx context.Context) { a.cluster.RunAsLeader(ctx, "prowlarr indexer sync", a.runProwlarrSync) })
+	background.run(ctx, "egress", func(ctx context.Context) { a.runEgress(ctx) })
+	background.run(ctx, "system events", func(ctx context.Context) { a.runSystemEvents(ctx) })
+	background.run(ctx, "flows", func(ctx context.Context) { a.runFlows(ctx) })
+	background.run(ctx, "live events", func(ctx context.Context) { a.runLiveEvents(ctx) })
 	// Every node enforces viewers' time limits on its own streams.
-	background.start(func() { a.runViewerLimits(ctx) })
+	background.run(ctx, "viewer limits", func(ctx context.Context) { a.runViewerLimits(ctx) })
 
 	if next := startupNextStep(cfg, uiURL); next != "" {
 		a.log.Info(next)
@@ -1486,10 +1512,10 @@ func (a *App) Run(ctx context.Context) error {
 	// connectivity probe never races a closed listener.
 	if parityRunRegistrar() {
 		if a.clustered() {
-			background.start(func() { a.runRegistrarAsLeader(ctx) })
-			background.start(func() { a.registrar.RunPortMapping(ctx) })
-			background.start(func() { a.registrar.RunCertTrust(ctx) })
-			background.start(func() { a.runNodeReachability(ctx) })
+			background.run(ctx, "plex.tv registrar", func(ctx context.Context) { a.runRegistrarAsLeader(ctx) })
+			background.run(ctx, "registrar port mapping", func(ctx context.Context) { a.registrar.RunPortMapping(ctx) })
+			background.run(ctx, "registrar cert trust", func(ctx context.Context) { a.registrar.RunCertTrust(ctx) })
+			background.run(ctx, "node reachability", func(ctx context.Context) { a.runNodeReachability(ctx) })
 		} else if err := a.registrar.Start(ctx); err != nil {
 			a.log.Warn("plex.tv registrar", "err", err)
 		}
@@ -1498,8 +1524,11 @@ func (a *App) Run(ctx context.Context) error {
 	a.notifyLifecycle("server.started", "Ether is online", cfg.Server.FriendlyName+" is ready for connections.")
 	// Hang watchdog: restart via the supervisor if we stop answering.
 	watchdogErr := make(chan error, 1)
-	background.start(func() {
+	background.run(ctx, "watchdog", func(ctx context.Context) {
 		watchdog := newWatchdog(probeURL(addr), a.log.With("component", "watchdog"))
+		if a.opts.fixtureDial != nil {
+			watchdog.probe = httpProbeDial(probeURL(addr), watchdogProbeTimeout, a.opts.fixtureDial)
+		}
 		probe := watchdog.probe
 		watchdog.probe = func(ctx context.Context) error {
 			if err := probe(ctx); err != nil {

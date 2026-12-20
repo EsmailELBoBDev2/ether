@@ -145,11 +145,11 @@ func (a *App) wireProblems() {
 	// The node ID is fixed by now; read it here so the background report
 	// never reads cluster state concurrently with later changes.
 	cacheIssueID := "cache-folder-" + a.cacheNodeID()
-	a.background.Start(func(ctx context.Context) { a.reportCacheStartupIssue(ctx, svc, cacheIssueID) })
-	a.background.Start(func(ctx context.Context) { a.checkDatabaseFolder(ctx, svc) })
+	a.background.Start(originated("cache folder check", func(ctx context.Context) { a.reportCacheStartupIssue(ctx, svc, cacheIssueID) }))
+	a.background.Start(originated("database folder check", func(ctx context.Context) { a.checkDatabaseFolder(ctx, svc) }))
 	// The monitor runs until shutdown, so finite background work can drain
 	// while it waits for the next scan.
-	a.workers.Start(func(ctx context.Context) { a.watchLibrarySources(ctx, svc) })
+	a.workers.Start(originated("library source watch", func(ctx context.Context) { a.watchLibrarySources(ctx, svc) }))
 	a.closers = append(a.closers, svc.Close)
 	if a.playback != nil {
 		a.closers = append(a.closers, a.playback.Subscribe(a.observeProblemStart))

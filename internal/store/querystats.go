@@ -406,6 +406,9 @@ type openStatement struct {
 }
 
 func trackStatement(rec recorder, query string, start time.Time) *openStatement {
+	if census, ok := rec.(*censusRecorder); ok {
+		rec = census.inner
+	}
 	var open *openStatement
 	for rec != nil {
 		var s *QueryStats
@@ -458,6 +461,9 @@ func (s *openStatement) pause(spent time.Duration, rows int64) {
 }
 
 func finishStatement(rec recorder, open *openStatement, query string, rows int64, d time.Duration) {
+	if rec = unwrapCensus(rec, query, rows, d, true); rec == nil {
+		return
+	}
 	if open == nil {
 		rec.record(query, rows, d)
 		return

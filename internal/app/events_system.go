@@ -162,7 +162,7 @@ func (a *App) runSystemEvents(ctx context.Context) {
 	a.ensureSystemEvents()
 	a.seedClusterMembership(ctx)
 	a.observeReachabilityChange()
-	a.checkDiskSpace()
+	a.checkDiskSpace(ctx)
 
 	diskTick := time.NewTicker(time.Minute)
 	defer diskTick.Stop()
@@ -177,7 +177,7 @@ func (a *App) runSystemEvents(ctx context.Context) {
 			a.observeClusterMembership(ctx)
 			a.observeReachabilityChange()
 		case <-diskTick.C:
-			a.checkDiskSpace()
+			a.checkDiskSpace(ctx)
 		}
 	}
 }

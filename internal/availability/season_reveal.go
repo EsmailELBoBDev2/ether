@@ -30,21 +30,19 @@ func init() {
 	store.Register("availability_season_reveal", 1, `CREATE TABLE availability_season_reveal(season_key INTEGER PRIMARY KEY, checked_at INTEGER NOT NULL);`)
 	store.RegisterDialect("availability_season_reveal", 1, store.Postgres, `CREATE TABLE availability_season_reveal(season_key BIGINT PRIMARY KEY, checked_at BIGINT NOT NULL);`)
 	// A season a viewer opened or played is followed (engaged_at) and keeps
-	// its next scheduled look (next_at, season_revisit.go). Seasons searched
-	// within the follow window before this version count as followed then,
-	// with a look due once their cooldown ends.
+	// its next scheduled look (next_at, season_revisit.go).
 	store.Register("availability_season_reveal", 2, `
 ALTER TABLE availability_season_reveal ADD COLUMN engaged_at INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE availability_season_reveal ADD COLUMN next_at INTEGER NOT NULL DEFAULT 0;
-UPDATE availability_season_reveal SET engaged_at=checked_at,next_at=checked_at+21600
- WHERE checked_at>CAST(strftime('%s','now') AS INTEGER)-2592000;
-CREATE INDEX availability_season_reveal_next ON availability_season_reveal(next_at) WHERE next_at>0;`)
+ALTER TABLE availability_season_reveal ADD COLUMN next_at INTEGER NOT NULL DEFAULT 0;`)
 	store.RegisterDialect("availability_season_reveal", 2, store.Postgres, `
 ALTER TABLE availability_season_reveal ADD COLUMN engaged_at BIGINT NOT NULL DEFAULT 0;
-ALTER TABLE availability_season_reveal ADD COLUMN next_at BIGINT NOT NULL DEFAULT 0;
-UPDATE availability_season_reveal SET engaged_at=checked_at,next_at=checked_at+21600
- WHERE checked_at>CAST(EXTRACT(EPOCH FROM now()) AS BIGINT)-2592000;
-CREATE INDEX availability_season_reveal_next ON availability_season_reveal(next_at) WHERE next_at>0;`)
+ALTER TABLE availability_season_reveal ADD COLUMN next_at BIGINT NOT NULL DEFAULT 0;`)
+	store.Register("availability_season_reveal", 3, `CREATE INDEX availability_season_reveal_next ON availability_season_reveal(next_at) WHERE next_at>0;`)
+	// Seasons searched within the follow window before then count as
+	// followed from that search, with a look due once its cooldown ends.
+	store.Register("availability_season_reveal", 4, "")
+	store.RegisterSQLiteChunks("availability_season_reveal", 4, followSearchedSeasons)
+	store.RegisterPostgresChunks("availability_season_reveal", 4, followSearchedSeasons)
 }
 
 // RevealTitleSeason resolves a show, season, or episode key to its regular

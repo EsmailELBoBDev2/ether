@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"strconv"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -338,4 +339,34 @@ func (s *Service) followUpSeason(ctx context.Context, season core.RatingKey) {
 		s.revealMu.Unlock()
 	}()
 	s.runRevealSeason(ctx, season, revealFollowUp)
+}
+
+const followBackfillPage = 500
+
+// followSearchedSeasons pages through the seasons searched before follows
+// were stored, by season key. The first call, which an online upgrade makes
+// before the server listens, does nothing.
+func followSearchedSeasons(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+	if cursor == "" {
+		return "0", false, nil
+	}
+	after, err := strconv.ParseInt(cursor, 10, 64)
+	if err != nil {
+		return cursor, false, err
+	}
+	var last sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(season_key) FROM (SELECT season_key FROM availability_season_reveal
+ WHERE season_key>? ORDER BY season_key LIMIT ?) page`, after, followBackfillPage).Scan(&last); err != nil {
+		return cursor, false, err
+	}
+	if !last.Valid {
+		return cursor, true, nil
+	}
+	since := time.Now().Add(-seasonFollowWindow).Unix()
+	if _, err := tx.ExecContext(ctx, `UPDATE availability_season_reveal SET engaged_at=checked_at,next_at=checked_at+?
+ WHERE season_key>? AND season_key<=? AND engaged_at=0 AND next_at=0 AND checked_at>?`,
+		int64(seasonRevealCooldown/time.Second), after, last.Int64, since); err != nil {
+		return cursor, false, err
+	}
+	return strconv.FormatInt(last.Int64, 10), false, nil
 }

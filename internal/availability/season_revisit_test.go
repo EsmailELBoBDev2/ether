@@ -389,3 +389,46 @@ func TestFollowedSeasonLiveSearchSpendsIndexerAllowance(t *testing.T) {
 		t.Fatalf("the season search was not a TV search: %v", hits)
 	}
 }
+
+// Seasons searched before follows were stored count as followed from that
+// search, with a look due after its cooldown; older ones are left alone.
+func TestFollowBackfillPagesThroughSearchedSeasons(t *testing.T) {
+	db := store.OpenTest(t)
+	ctx := context.Background()
+	now := time.Now()
+	recent, old := core.SeasonKey(10, 1), core.SeasonKey(11, 1)
+	if _, err := db.ExecContext(ctx, `INSERT INTO availability_season_reveal(season_key,checked_at) VALUES(?,?),(?,?)`,
+		int64(recent), now.Add(-time.Hour).Unix(), int64(old), now.Add(-seasonFollowWindow-time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	cursor := ""
+	for range 10 {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		next, done, err := followSearchedSeasons(ctx, tx, cursor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if done {
+			break
+		}
+		cursor = next
+	}
+	read := func(key core.RatingKey) (engaged, next int64) {
+		if err := db.QueryRowContext(ctx, `SELECT engaged_at,next_at FROM availability_season_reveal WHERE season_key=?`, int64(key)).Scan(&engaged, &next); err != nil {
+			t.Fatal(err)
+		}
+		return engaged, next
+	}
+	if engaged, next := read(recent); engaged != now.Add(-time.Hour).Unix() || next != now.Add(-time.Hour+seasonRevealCooldown).Unix() {
+		t.Fatalf("recent season engaged=%d next=%d", engaged, next)
+	}
+	if engaged, next := read(old); engaged != 0 || next != 0 {
+		t.Fatalf("lapsed season engaged=%d next=%d", engaged, next)
+	}
+}

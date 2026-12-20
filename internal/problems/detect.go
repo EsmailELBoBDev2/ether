@@ -215,6 +215,9 @@ func (s *Service) Report(ctx context.Context, o Occurrence) {
 	for try := 0; try < 3 && uniqueViolation(err) && ctx.Err() == nil; try++ {
 		opened, reopened, r, seq, err = s.record(ctx, o)
 	}
+	if err == nil {
+		s.noteRecoverable(r)
+	}
 	s.recordMu.Unlock()
 	if err != nil {
 		if ctx.Err() == nil {
@@ -468,6 +471,10 @@ func (s *Service) recover(ctx context.Context, rc Recovery, at time.Time) {
 
 func (s *Service) recoverSubject(ctx context.Context, rc Recovery, at time.Time) (*record, error) {
 	k := key(rc.Type, rc.SubjectID)
+	if !s.recoveryOpen(ctx, rc.Type, k) {
+		s.savePending(k, transition(s.pending[k], nil, Occurrence{}, at).pending)
+		return nil, nil
+	}
 	var id string
 	query := `SELECT id FROM problems WHERE type=? AND subject_id=? AND status=? LIMIT 1`
 	if isThrottle(rc.Type) {
@@ -477,6 +484,9 @@ ORDER BY CASE WHEN status='open' THEN 0 ELSE 1 END, last_seen DESC LIMIT 1`
 	}
 	err := s.db.QueryRowContext(ctx, query, rc.Type, rc.SubjectID, StatusOpen).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
+		if s.recoverable != nil {
+			delete(s.recoverable, k)
+		}
 		s.savePending(k, transition(s.pending[k], nil, Occurrence{}, at).pending)
 		return nil, nil
 	}
@@ -568,6 +578,7 @@ func (s *Service) changeStatusAt(ctx context.Context, id, status, by, kind, text
 	if by == "auto" {
 		s.savePending(k, decision.pending)
 	}
+	s.noteRecoverable(r)
 	return r, nil
 }
 

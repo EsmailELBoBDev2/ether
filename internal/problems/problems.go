@@ -260,12 +260,15 @@ type Service struct {
 	badgeAt atomic.Int64
 	// recordMu serializes occurrences so two sources never open the same
 	// problem twice.
-	recordMu  sync.Mutex
-	snapshots chan snapshotJob
-	stop      context.CancelFunc
-	wg        sync.WaitGroup
-	started   bool
-	sub       *events.Subscription
+	recordMu sync.Mutex
+	// recoverable holds the open subjects of the recovery snapshot kinds,
+	// read once on the first recovery (recover_snapshot.go); recordMu.
+	recoverable map[string]bool
+	snapshots   chan snapshotJob
+	stop        context.CancelFunc
+	wg          sync.WaitGroup
+	started     bool
+	sub         *events.Subscription
 
 	// markerMu guards the run marker and the stop request it records.
 	markerMu sync.Mutex

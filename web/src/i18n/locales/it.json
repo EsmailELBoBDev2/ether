@@ -4206,6 +4206,7 @@
   "m_08969a242845b9": "Prowlarr",
   "m_0896a526529265": "Invia gli avvisi di disponibilità ai canali configurati in {notifications}.",
   "m_0896de214b53be": "Impossibile salvare le regole di visibilità",
+  "m_0897cb9d8c2c83": "Non disponibile al momento",
   "m_08986e6654b5b1": "Nessuna release corrispondente",
   "m_0899807e53200e": {
     "many": "{count} di chiamate API oggi · Illimitato",
@@ -5449,6 +5450,7 @@
   "m_0b123edd92e6d6": "L'ultimo controllo di connettività di plex.tv ha segnalato il server non raggiungibile.",
   "m_0b127c86de2246": "Fusione",
   "m_0b1282bb927605": "In attesa che Ether si riconnetta…",
+  "m_0b12d65523d9c0": "Per la riproduzione da questa sorgente, tramite HTTP o HTTPS. Usa nomi di dominio o *. per i sottodomini. Separa le voci con virgole.",
   "m_0b13525c68664c": "Indice di film e serie",
   "m_0b13dc7f240be2": "Scegli dalla libreria un file del tipo corretto.",
   "m_0b14af5e7ce77d": "Nessuna riproduzione recente",
@@ -6075,7 +6077,6 @@
   "m_0c7f88046b8948": "Tutti i crediti",
   "m_0c80f61b732d11": "Cache su disco",
   "m_0c80f7495340c5": "Nascondi anche questa riga",
-  "m_0c8238cfa61567": "Per la riproduzione HTTPS di questa fonte. Usa nomi di dominio oppure *. per i sottodomini. Separa le voci con virgole.",
   "m_0c823bbecb1380": "Le date delle festività mobili (Pasqua, Ramadan, Diwali…) vengono calcolate ogni anno.",
   "m_0c837c66658625": "È uno tra",
   "m_0c83a240cc97d8": "Saga Aliena",
@@ -9551,6 +9552,11 @@
   "m_1367557c3df623": "Ordine di Ether",
   "m_13678ae8368f4d": "Cornice di uscita",
   "m_136941a5645282": "email discord webhook push avvisi notifiche",
+  "m_136a46416fa720": {
+    "one": "{count} altro feed",
+    "many": "{count} altri feed",
+    "other": "{count} altri feed"
+  },
   "m_136b33665ff706": "Voti minimi",
   "m_136b93545fa54c": "Nome del canale personale",
   "m_136bbdc3876213": "Taglia fine",
@@ -9883,6 +9889,7 @@
   "m_141c93412ec4e1": "Commedie",
   "m_141d7606aabe3f": "Scarica il file OpenAPI",
   "m_141e0cb0231135": "Nessun flow corrisponde",
+  "m_141e18a684f324": "Corrispondenza al {percent}%",
   "m_141fd4741dc6bf": "Quando Ether trova una nuova versione di un’estensione verificata, la installa senza chiedere se non richiede nuovi permessi. Se la nuova versione chiede più accesso oppure l’estensione non è verificata, aspetta la tua approvazione.",
   "m_142038ed129eeb": "Usa l’impostazione della fonte ({mode})",
   "m_1420c4fb35551e": "Tempo massimo che Ether aspetta per trovare l’indirizzo di un trailer.",
@@ -10114,6 +10121,7 @@
   "m_14a7e82320adce": "Nuovo stile…",
   "m_14a8469b53d722": "Articoli non trovati: {count}",
   "m_14a9006bec8541": "Mese di calendario, per i limiti del piano",
+  "m_14a93cdb358982": "Componente aggiuntivo",
   "m_14a95e6dcec81f": "Tag degli indexer",
   "m_14ab74d89e2826": {
     "many": "{count} di fonti integre",

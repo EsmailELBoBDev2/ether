@@ -4285,6 +4285,7 @@
   "m_08969a242845b9": "Prowlarr",
   "m_0896a526529265": "Odesílejte upozornění na dostupnost do kanálů nastavených v sekci {notifications}.",
   "m_0896de214b53be": "Pravidla viditelnosti se nepodařilo uložit",
+  "m_0897cb9d8c2c83": "Momentálně nedostupné",
   "m_08986e6654b5b1": "Žádné odpovídající vydání",
   "m_0899807e53200e": {
     "few": "{count} volání API dnes · Neomezeno",
@@ -5561,6 +5562,7 @@
   "m_0b123edd92e6d6": "Poslední kontrola připojení od plex.tv hlásí, že server není dosažitelný.",
   "m_0b127c86de2246": "Prolnutí",
   "m_0b1282bb927605": "Čeká se na opětovné připojení Etheru…",
+  "m_0b12d65523d9c0": "Pro přehrávání z tohoto zdroje přes HTTP nebo HTTPS. Použijte názvy domén nebo *. pro subdomény. Položky oddělte čárkami.",
   "m_0b13525c68664c": "Index filmů a seriálů",
   "m_0b13dc7f240be2": "Vyberte v knihovně soubor správného typu.",
   "m_0b14af5e7ce77d": "Žádná nedávná přehrávání",
@@ -6197,7 +6199,6 @@
   "m_0c7f88046b8948": "Všichni tvůrci",
   "m_0c80f61b732d11": "Disková mezipaměť",
   "m_0c80f7495340c5": "Skrýt i tento řádek",
-  "m_0c8238cfa61567": "Pro přehrávání tohoto zdroje přes HTTPS. Zadejte názvy domén nebo použijte *. pro subdomény. Položky oddělte čárkami.",
   "m_0c823bbecb1380": "Pohyblivé svátky (Velikonoce, ramadán, Diwali…) se počítají pro každý rok zvlášť.",
   "m_0c837c66658625": "Je jedním z",
   "m_0c83a240cc97d8": "Sága o mimozemšťanech",
@@ -9747,6 +9748,12 @@
   "m_1367557c3df623": "Pořadí podle Etheru",
   "m_13678ae8368f4d": "Rámeček vydání",
   "m_136941a5645282": "e-mail discord webhook push upozornění oznámení email alerts",
+  "m_136a46416fa720": {
+    "one": "{count} další zdroj",
+    "few": "{count} další zdroje",
+    "many": "{count} dalšího zdroje",
+    "other": "{count} dalších zdrojů"
+  },
   "m_136b33665ff706": "Minimální počet hlasů",
   "m_136b93545fa54c": "Název osobního kanálu",
   "m_136bbdc3876213": "Oříznout konec",
@@ -10085,6 +10092,7 @@
   "m_141c93412ec4e1": "Komedie",
   "m_141d7606aabe3f": "Stáhnout soubor OpenAPI",
   "m_141e0cb0231135": "Žádné flow neodpovídá",
+  "m_141e18a684f324": "Shoda {percent} %",
   "m_141fd4741dc6bf": "Když Ether najde novější ověřený doplněk, který nepožaduje nová oprávnění, nainstaluje ho automaticky. Pokud potřebuje širší přístup nebo není ověřený, počká na vaše schválení.",
   "m_142038ed129eeb": "Použít nastavení zdroje ({mode})",
   "m_1420c4fb35551e": "Jak dlouho čekat na příkaz pro zpracování odkazu, než se vyhledávání upoutávky ukončí.",
@@ -10319,6 +10327,7 @@
   "m_14a7e82320adce": "Nový vzhled…",
   "m_14a8469b53d722": "Nenalezené články: {count}",
   "m_14a9006bec8541": "Kalendářní měsíc, pro limity tarifu",
+  "m_14a93cdb358982": "Doplněk",
   "m_14a95e6dcec81f": "Štítky indexerů",
   "m_14ab74d89e2826": {
     "few": "{count} zdroje v pořádku",

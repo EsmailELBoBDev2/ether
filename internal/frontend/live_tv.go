@@ -300,7 +300,10 @@ type LiveTVSessionInfo struct {
 
 // LiveTVTuneDiagnosis is a structured classification of a Live TV tune or playback error.
 type LiveTVTuneDiagnosis struct {
-	BlockedHost    string
+	BlockedHost string
+	// PlaybackCDN marks a block the owner fixes in the source's Playback
+	// CDN domains. Only owner-facing text uses it.
+	PlaybackCDN    bool
 	Code           string
 	Stage          string
 	UpstreamStatus int

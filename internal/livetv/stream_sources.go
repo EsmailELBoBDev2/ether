@@ -810,17 +810,22 @@ func (p streamURLPolicy) authorizeURL(ctx context.Context, u *url.URL) (context.
 		return ctx, false, errStreamDestination
 	}
 	authorized, guarded, err := p.authorize(ctx, p.pluginID, u, func() bool {
-		return u.Scheme == "https" && p.allowCDN != nil && p.allowCDN(ctx, u.Hostname())
+		// The owner's Playback CDN domains cover http:// and https:// alike;
+		// the grant only lifts the plugin's host list, never the public-only
+		// transport (private, LAN and loopback stay blocked).
+		return p.allowCDN != nil && p.allowCDN(ctx, u.Hostname())
 	})
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return ctx, false, err
 		}
 		var blocked interface{ BlockedHost() string }
+		var grantable interface{ PlaybackCDNGrantable() bool }
 		detail := Diagnose("stream_destination", errStreamDestination)
 		if errors.As(err, &blocked) {
 			detail.BlockedHost = blocked.BlockedHost()
 		}
+		detail.PlaybackCDN = errors.As(err, &grantable) && grantable.PlaybackCDNGrantable()
 		return ctx, false, detail
 	}
 	return authorized, guarded, nil

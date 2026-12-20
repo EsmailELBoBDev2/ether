@@ -267,6 +267,13 @@ func TestPluginLiveEventsConsoleEndpoint(t *testing.T) {
 	if populated.Events[0].ID != "community.example.live:main:ev-live" || populated.Events[0].WatchCount != 1 {
 		t.Fatalf("first event = %+v, want ev-live with watchCount=1", populated.Events[0])
 	}
+	if w := populated.Events[0].Watch; len(w) != 1 || w[0].Kind != "channel" || w[0].ChannelID != "ch-net1" ||
+		w[0].Name != "NET1 HD" || w[0].Number != "10" || !w[0].Available {
+		t.Fatalf("watch targets = %+v, want NET1 HD (10)", w)
+	}
+	if raw, _ := json.Marshal(populated.Events[0]); strings.Contains(string(raw), "example.invalid") {
+		t.Fatalf("watch targets leaked a stream URL: %s", raw)
+	}
 	if len(populated.Feeds) != 1 || len(populated.Feeds[0].Leagues) != 2 || populated.Feeds[0].EntityTotal != 4 {
 		t.Fatalf("feed summary = %+v, want 2 leagues and 4 entities", populated.Feeds)
 	}

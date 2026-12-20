@@ -19,6 +19,7 @@ func init() {
 			d := Diagnose(stage, err)
 			return frontend.LiveTVTuneDiagnosis{
 				BlockedHost:    d.BlockedHost,
+				PlaybackCDN:    d.PlaybackCDN,
 				Code:           d.Code,
 				Stage:          d.Stage,
 				UpstreamStatus: d.UpstreamStatus,

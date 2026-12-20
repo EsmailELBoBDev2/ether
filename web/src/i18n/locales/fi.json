@@ -4127,6 +4127,7 @@
   "m_08969a242845b9": "Prowlarr",
   "m_0896a526529265": "Lähetä saatavuusilmoitukset kohdassa {notifications} määrittämiisi kanaviin.",
   "m_0896de214b53be": "Näkyvyyssääntöjä ei voitu tallentaa",
+  "m_0897cb9d8c2c83": "Ei käytettävissä juuri nyt",
   "m_08986e6654b5b1": "Ei sopivaa julkaisua",
   "m_0899807e53200e": {
     "one": "{count} API-osuma tänään · Rajaton",
@@ -5339,6 +5340,7 @@
   "m_0b123edd92e6d6": "plex.tv:n viimeisin yhteystarkistus ilmoitti, ettei palvelimeen saada yhteyttä.",
   "m_0b127c86de2246": "Sekoitus",
   "m_0b1282bb927605": "Odotetaan Etherin yhdistyvän uudelleen…",
+  "m_0b12d65523d9c0": "Tämän lähteen toistoon HTTP:n tai HTTPS:n kautta. Käytä verkkotunnuksia tai *. aliverkkotunnuksille. Erota merkinnät pilkuilla.",
   "m_0b13525c68664c": "Elokuvien ja sarjojen indeksi",
   "m_0b13dc7f240be2": "Valitse kirjastosta oikeantyyppinen tiedosto.",
   "m_0b14af5e7ce77d": "Ei viimeaikaisia toistoja",
@@ -5955,7 +5957,6 @@
   "m_0c7f88046b8948": "Kaikki tekijät",
   "m_0c80f61b732d11": "Levyvälimuisti",
   "m_0c80f7495340c5": "Piilota myös tämä rivi",
-  "m_0c8238cfa61567": "Tämän lähteen HTTPS-toistoa varten. Käytä verkkotunnuksia tai aliverkkotunnuksille merkintää *.. Erota merkinnät pilkuilla.",
   "m_0c823bbecb1380": "Vaihtuvat juhlapäivät (pääsiäinen, ramadan, diwali…) lasketaan vuosittain.",
   "m_0c837c66658625": "On jokin näistä",
   "m_0c83a240cc97d8": "Alien Saaga",
@@ -9357,6 +9358,10 @@
   "m_1367557c3df623": "Etherin järjestys",
   "m_13678ae8368f4d": "Julkaisukehys",
   "m_136941a5645282": "sähköposti discord webhook push hälytykset ilmoitukset email alerts",
+  "m_136a46416fa720": {
+    "one": "{count} muu lähetys",
+    "other": "{count} muuta lähetystä"
+  },
   "m_136b33665ff706": "Vähimmäisäänimäärä",
   "m_136b93545fa54c": "Henkilökohtaisen kanavan nimi",
   "m_136bbdc3876213": "Rajaa loppua",
@@ -9683,6 +9688,7 @@
   "m_141c93412ec4e1": "Komediat",
   "m_141d7606aabe3f": "Lataa OpenAPI-tiedosto",
   "m_141e0cb0231135": "Yhtään Flow'ta ei löydy",
+  "m_141e18a684f324": "{percent} %:n vastaavuus",
   "m_141fd4741dc6bf": "Kun varmennetusta lisäosasta löytyy uudempi versio, Ether asentaa sen kysymättä, jos se ei tarvitse uusia oikeuksia. Jos uusi versio haluaa lisää käyttöoikeuksia tai lisäosaa ei ole varmennettu, Ether odottaa hyväksyntääsi.",
   "m_142038ed129eeb": "Käytä lähteen asetusta ({mode})",
   "m_1420c4fb35551e": "Kuinka kauan odotetaan linkin selvityskomennon vastausta ennen trailerin hylkäämistä.",
@@ -9911,6 +9917,7 @@
   "m_14a7e82320adce": "Uusi ulkoasu…",
   "m_14a8469b53d722": "Puuttuvia artikkeleita: {count}",
   "m_14a9006bec8541": "Kalenterikuukausi, tilausrajoja varten",
+  "m_14a93cdb358982": "Lisäosa",
   "m_14a95e6dcec81f": "Indeksoijien tunnisteet",
   "m_14ab74d89e2826": {
     "one": "{count} lähde kunnossa",

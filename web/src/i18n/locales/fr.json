@@ -4206,6 +4206,7 @@
   "m_08969a242845b9": "Prowlarr",
   "m_0896a526529265": "Envoyez les alertes de disponibilité aux canaux configurés dans {notifications}.",
   "m_0896de214b53be": "Impossible d’enregistrer les règles de visibilité",
+  "m_0897cb9d8c2c83": "Indisponible pour le moment",
   "m_08986e6654b5b1": "Aucune release correspondante",
   "m_0899807e53200e": {
     "many": "{count} d’appels API aujourd’hui · Illimité",
@@ -5449,6 +5450,7 @@
   "m_0b123edd92e6d6": "Le dernier contrôle de connectivité de plex.tv a indiqué que le serveur était injoignable.",
   "m_0b127c86de2246": "Fusion",
   "m_0b1282bb927605": "En attente de la reconnexion d’Ether…",
+  "m_0b12d65523d9c0": "Pour la lecture depuis cette source, en HTTP ou HTTPS. Utilisez des noms de domaine ou *. pour les sous-domaines. Séparez les entrées par des virgules.",
   "m_0b13525c68664c": "Index des films et séries",
   "m_0b13dc7f240be2": "Choisissez un fichier du bon type dans la bibliothèque.",
   "m_0b14af5e7ce77d": "Aucune lecture récente",
@@ -6075,7 +6077,6 @@
   "m_0c7f88046b8948": "Tous les crédits",
   "m_0c80f61b732d11": "Cache disque",
   "m_0c80f7495340c5": "Masquer aussi cette rangée",
-  "m_0c8238cfa61567": "Pour la lecture HTTPS de cette source. Indiquez des noms de domaine ou utilisez *. pour les sous-domaines. Séparez les entrées par des virgules.",
   "m_0c823bbecb1380": "Les dates des fêtes mobiles (Pâques, Ramadan, Diwali…) sont calculées chaque année.",
   "m_0c837c66658625": "Est l’une des valeurs",
   "m_0c83a240cc97d8": "Saga extraterrestre",
@@ -9551,6 +9552,11 @@
   "m_1367557c3df623": "Ordre d’Ether",
   "m_13678ae8368f4d": "Cadre de sortie",
   "m_136941a5645282": "e-mail discord webhook push alertes notifications",
+  "m_136a46416fa720": {
+    "one": "{count} autre flux",
+    "many": "{count} autres flux",
+    "other": "{count} autres flux"
+  },
   "m_136b33665ff706": "Nombre minimal de votes",
   "m_136b93545fa54c": "Nom de la chaîne personnelle",
   "m_136bbdc3876213": "Rogner la fin",
@@ -9883,6 +9889,7 @@
   "m_141c93412ec4e1": "Comédies",
   "m_141d7606aabe3f": "Télécharger le fichier OpenAPI",
   "m_141e0cb0231135": "Aucun Flow ne correspond",
+  "m_141e18a684f324": "Correspondance à {percent} %",
   "m_141fd4741dc6bf": "Quand une version plus récente d’une extension vérifiée est disponible, Ether l’installe sans demander de confirmation si elle ne demande pas de nouvelles autorisations. Si elle demande plus d’accès ou si l’extension n’est pas vérifiée, Ether attend votre accord.",
   "m_142038ed129eeb": "Utiliser le réglage de la source ({mode})",
   "m_1420c4fb35551e": "Temps d’attente maximal avant de renoncer à trouver l’adresse d’une bande-annonce.",
@@ -10114,6 +10121,7 @@
   "m_14a7e82320adce": "Nouvel habillage…",
   "m_14a8469b53d722": "Articles introuvables : {count}",
   "m_14a9006bec8541": "Mois civil, pour les limites de l’abonnement",
+  "m_14a93cdb358982": "Extension",
   "m_14a95e6dcec81f": "Étiquettes d’indexeur",
   "m_14ab74d89e2826": {
     "many": "{count} de sources en bonne santé",

@@ -4127,6 +4127,7 @@
   "m_08969a242845b9": "Prowlarr",
   "m_0896a526529265": "Skicka tillgänglighetsaviseringar till kanalerna du har ställt in under {notifications}.",
   "m_0896de214b53be": "Det gick inte att spara synlighetsreglerna",
+  "m_0897cb9d8c2c83": "Inte tillgänglig just nu",
   "m_08986e6654b5b1": "Ingen matchande release",
   "m_0899807e53200e": {
     "one": "{count} API-anrop i dag · Obegränsat",
@@ -5339,6 +5340,7 @@
   "m_0b123edd92e6d6": "plex.tv:s senaste anslutningskontroll rapporterade att servern inte kan nås.",
   "m_0b127c86de2246": "Blandning",
   "m_0b1282bb927605": "Väntar på att Ether ska återansluta…",
+  "m_0b12d65523d9c0": "För uppspelning från den här källan via HTTP eller HTTPS. Använd domännamn eller *. för underdomäner. Separera poster med kommatecken.",
   "m_0b13525c68664c": "Film- och serieindex",
   "m_0b13dc7f240be2": "Välj en fil av rätt typ från biblioteket.",
   "m_0b14af5e7ce77d": "Inga senaste uppspelningar",
@@ -5955,7 +5957,6 @@
   "m_0c7f88046b8948": "Alla medverkande",
   "m_0c80f61b732d11": "Diskcache",
   "m_0c80f7495340c5": "Dölj även den här raden",
-  "m_0c8238cfa61567": "För HTTPS-uppspelning från den här källan. Ange domännamn eller använd *. för underdomäner. Avgränsa posterna med kommatecken.",
   "m_0c823bbecb1380": "Datum för rörliga högtider (påsk, ramadan, Diwali…) räknas ut varje år.",
   "m_0c837c66658625": "Är en av",
   "m_0c83a240cc97d8": "Alien Saga",
@@ -9357,6 +9358,10 @@
   "m_1367557c3df623": "Ethers ordning",
   "m_13678ae8368f4d": "Utgivningsram",
   "m_136941a5645282": "e-post discord webhook push aviseringar",
+  "m_136a46416fa720": {
+    "one": "{count} annat flöde",
+    "other": "{count} andra flöden"
+  },
   "m_136b33665ff706": "Lägsta antal röster",
   "m_136b93545fa54c": "Namn på personlig kanal",
   "m_136bbdc3876213": "Trimma slutet",
@@ -9683,6 +9688,7 @@
   "m_141c93412ec4e1": "Komedier",
   "m_141d7606aabe3f": "Ladda ner OpenAPI-filen",
   "m_141e0cb0231135": "Inga Flows matchar",
+  "m_141e18a684f324": "{percent} % matchning",
   "m_141fd4741dc6bf": "När Ether hittar en nyare version av ett verifierat insticksprogram installeras den automatiskt om inga nya behörigheter behövs. Om versionen begär mer åtkomst eller om programmet inte är verifierat väntar Ether på ditt godkännande.",
   "m_142038ed129eeb": "Använd källans inställning ({mode})",
   "m_1420c4fb35551e": "Hur länge Ether väntar på kommandot innan trailern hoppas över.",
@@ -9911,6 +9917,7 @@
   "m_14a7e82320adce": "Nytt utseende…",
   "m_14a8469b53d722": "Artiklar som inte hittades: {count}",
   "m_14a9006bec8541": "Kalendermånad, för abonnemangsgränser",
+  "m_14a93cdb358982": "Tillägg",
   "m_14a95e6dcec81f": "Indexerartaggar",
   "m_14ab74d89e2826": {
     "one": "{count} källa fungerar",

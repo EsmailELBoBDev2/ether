@@ -4127,6 +4127,7 @@
   "m_08969a242845b9": "Prowlarr",
   "m_0896a526529265": "Sende Verfügbarkeitsmeldungen an die Kanäle, die du unter {notifications} eingerichtet hast.",
   "m_0896de214b53be": "Sichtbarkeitsregeln konnten nicht gespeichert werden",
+  "m_0897cb9d8c2c83": "Gerade nicht verfügbar",
   "m_08986e6654b5b1": "Kein passendes Release",
   "m_0899807e53200e": {
     "one": "{count} API-Aufruf heute · Unbegrenzt",
@@ -5339,6 +5340,7 @@
   "m_0b123edd92e6d6": "Die letzte Erreichbarkeitsprüfung von plex.tv hat den Server als nicht erreichbar gemeldet.",
   "m_0b127c86de2246": "Mischmodus",
   "m_0b1282bb927605": "Warten, bis Ether sich wieder verbindet…",
+  "m_0b12d65523d9c0": "Für die Wiedergabe aus dieser Quelle über HTTP oder HTTPS. Verwende Domainnamen oder *. für Subdomains. Trenne Einträge mit Kommas.",
   "m_0b13525c68664c": "Film- und Serienindex",
   "m_0b13dc7f240be2": "Wähle in der Bibliothek eine Datei des passenden Typs aus.",
   "m_0b14af5e7ce77d": "Keine letzten Wiedergaben",
@@ -5955,7 +5957,6 @@
   "m_0c7f88046b8948": "Alle Mitwirkenden",
   "m_0c80f61b732d11": "Festplatten-Cache",
   "m_0c80f7495340c5": "Diese Zeile ebenfalls ausblenden",
-  "m_0c8238cfa61567": "Für die HTTPS-Wiedergabe dieser Quelle. Verwende Domainnamen oder *. für Subdomains. Trenne Einträge durch Kommas.",
   "m_0c823bbecb1380": "Die Termine beweglicher Feiertage (Ostern, Ramadan, Diwali …) werden jedes Jahr berechnet.",
   "m_0c837c66658625": "Ist einer von",
   "m_0c83a240cc97d8": "Alien-Saga",
@@ -9357,6 +9358,10 @@
   "m_1367557c3df623": "Ethers Reihenfolge",
   "m_13678ae8368f4d": "Veröffentlichungsrahmen",
   "m_136941a5645282": "E-Mail discord webhook Push Benachrichtigungen Warnungen email alerts",
+  "m_136a46416fa720": {
+    "one": "{count} weiterer Feed",
+    "other": "{count} weitere Feeds"
+  },
   "m_136b33665ff706": "Minimale Stimmenzahl",
   "m_136b93545fa54c": "Name des persönlichen Kanals",
   "m_136bbdc3876213": "Ende kürzen",
@@ -9683,6 +9688,7 @@
   "m_141c93412ec4e1": "Komödien",
   "m_141d7606aabe3f": "OpenAPI-Datei herunterladen",
   "m_141e0cb0231135": "Keine Flows gefunden",
+  "m_141e18a684f324": "{percent} % Übereinstimmung",
   "m_141fd4741dc6bf": "Findet Ether eine neuere Version eines verifizierten Plugins, installiert es sie automatisch, wenn sie keine neuen Berechtigungen verlangt. Mit zusätzlichen Berechtigungen oder ohne Verifizierung wartet Ether auf Ihre Zustimmung.",
   "m_142038ed129eeb": "Einstellung der Quelle verwenden ({mode})",
   "m_1420c4fb35551e": "Wartezeit, bevor Ether die Suche nach einer Trailer-Adresse beendet.",
@@ -9911,6 +9917,7 @@
   "m_14a7e82320adce": "Neuer Look…",
   "m_14a8469b53d722": "Nicht gefundene Artikel: {count}",
   "m_14a9006bec8541": "Kalendermonat, für Tarifgrenzen",
+  "m_14a93cdb358982": "Add-on",
   "m_14a95e6dcec81f": "Indexer-Tags",
   "m_14ab74d89e2826": {
     "one": "{count} Quelle gesund",

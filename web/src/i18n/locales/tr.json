@@ -4127,6 +4127,7 @@
   "m_08969a242845b9": "Prowlarr",
   "m_0896a526529265": "İzlenebilirlik uyarılarını {notifications} bölümünde ayarladığınız kanallara gönderin.",
   "m_0896de214b53be": "Görünürlük kuralları kaydedilemedi",
+  "m_0897cb9d8c2c83": "Şu anda kullanılamıyor",
   "m_08986e6654b5b1": "Eşleşen sürüm yok",
   "m_0899807e53200e": {
     "one": "Bugün {count} API çağrısı · Sınırsız",
@@ -5339,6 +5340,7 @@
   "m_0b123edd92e6d6": "plex.tv'nin son bağlantı denetimi sunucuya ulaşılamadığını bildirdi.",
   "m_0b127c86de2246": "Karıştırma",
   "m_0b1282bb927605": "Ether'in yeniden bağlanması bekleniyor…",
+  "m_0b12d65523d9c0": "Bu kaynaktan HTTP veya HTTPS üzerinden oynatma için. Alan adlarını veya alt alan adları için *. kullanın. Girdileri virgülle ayırın.",
   "m_0b13525c68664c": "Film ve dizi dizini",
   "m_0b13dc7f240be2": "Kitaplıktan doğru türde bir dosya seçin.",
   "m_0b14af5e7ce77d": "Yakın zamanda oynatma yok",
@@ -5949,7 +5951,6 @@
   "m_0c7f88046b8948": "Tüm katkılar",
   "m_0c80f61b732d11": "Disk önbelleği",
   "m_0c80f7495340c5": "Bu satırı da gizle",
-  "m_0c8238cfa61567": "Bu kaynağı HTTPS üzerinden oynatmak içindir. Alan adlarını yazın veya alt alan adları için *. kullanın. Girdileri virgülle ayırın.",
   "m_0c823bbecb1380": "Tarihi değişen bayramların (Paskalya, Ramazan, Diwali…) tarihleri her yıl hesaplanır.",
   "m_0c837c66658625": "Şunlardan biri",
   "m_0c83a240cc97d8": "Uzaylı Efsanesi",
@@ -9348,6 +9349,10 @@
   "m_1367557c3df623": "Ether’in sırası",
   "m_13678ae8368f4d": "Yayın çerçevesi",
   "m_136941a5645282": "e-posta discord webhook anlık bildirim uyarılar",
+  "m_136a46416fa720": {
+    "one": "{count} başka yayın",
+    "other": "{count} başka yayın"
+  },
   "m_136b33665ff706": "Minimum oy",
   "m_136b93545fa54c": "Kişisel kanal adı",
   "m_136bbdc3876213": "Bitişi kırp",
@@ -9674,6 +9679,7 @@
   "m_141c93412ec4e1": "Komedi filmleri",
   "m_141d7606aabe3f": "OpenAPI dosyasını indir",
   "m_141e0cb0231135": "Eşleşen Flow yok",
+  "m_141e18a684f324": "%{percent} eşleşme",
   "m_141fd4741dc6bf": "Ether, doğrulanmış bir eklentinin daha yeni sürümünü bulduğunda ek izin gerekmiyorsa sormadan yükler. Yeni sürüm daha fazla erişim isterse veya eklenti doğrulanmamışsa Ether onayınızı bekler.",
   "m_142038ed129eeb": "Kaynağın ayarını kullan ({mode})",
   "m_1420c4fb35551e": "Fragmandan vazgeçmeden önce adres bulma komutunun ne kadar bekleneceği.",
@@ -9902,6 +9908,7 @@
   "m_14a7e82320adce": "Yeni görünüm…",
   "m_14a8469b53d722": "Bulunamayan makale: {count}",
   "m_14a9006bec8541": "Takvim ayı, plan limitleri için",
+  "m_14a93cdb358982": "Eklenti",
   "m_14a95e6dcec81f": "İndeksleyici etiketleri",
   "m_14ab74d89e2826": {
     "one": "{count} kaynak sağlıklı",

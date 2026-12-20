@@ -4130,6 +4130,7 @@
   "m_08969a242845b9": "Prowlarr",
   "m_0896a526529265": "Send availability alerts to the channels you set up in {notifications}.",
   "m_0896de214b53be": "Could not save visibility rules",
+  "m_0897cb9d8c2c83": "Unavailable right now",
   "m_08986e6654b5b1": "No matching release",
   "m_0899807e53200e": {
     "one": "{count} API hit today · Unlimited",
@@ -5343,6 +5344,7 @@
   "m_0b123edd92e6d6": "plex.tv's last connectivity check reported the server unreachable.",
   "m_0b127c86de2246": "Blend",
   "m_0b1282bb927605": "Waiting for Ether to reconnect…",
+  "m_0b12d65523d9c0": "For playback on this source, over HTTP or HTTPS. Use domain names or *. for subdomains. Separate entries with commas.",
   "m_0b13525c68664c": "Movies & shows index",
   "m_0b13dc7f240be2": "Choose a file of the right type from the Library.",
   "m_0b14af5e7ce77d": "No recent plays",
@@ -5959,7 +5961,6 @@
   "m_0c7f88046b8948": "Every credit",
   "m_0c80f61b732d11": "Disk cache",
   "m_0c80f7495340c5": "Hide this row too",
-  "m_0c8238cfa61567": "For HTTPS playback on this source. Use domain names or *. for subdomains. Separate entries with commas.",
   "m_0c823bbecb1380": "Moving dates (Easter, Ramadan, Diwali…) are worked out every year.",
   "m_0c837c66658625": "Is one of",
   "m_0c83a240cc97d8": "Alien Saga",
@@ -9364,6 +9365,10 @@
   "m_1367557c3df623": "Ether’s order",
   "m_13678ae8368f4d": "Release frame",
   "m_136941a5645282": "email discord webhook push alerts",
+  "m_136a46416fa720": {
+    "one": "{count} other feed",
+    "other": "{count} other feeds"
+  },
   "m_136b33665ff706": "Minimum votes",
   "m_136b93545fa54c": "Personal channel name",
   "m_136bbdc3876213": "Trim end",
@@ -9690,6 +9695,7 @@
   "m_141c93412ec4e1": "Comedy Movies",
   "m_141d7606aabe3f": "Download OpenAPI file",
   "m_141e0cb0231135": "No flows match",
+  "m_141e18a684f324": "{percent}% match",
   "m_141fd4741dc6bf": "When a newer version of a verified plugin is found, Ether installs it without asking, as long as it asks for no new permissions. If the new version wants more access, or the plugin is not verified, it waits for you to approve.",
   "m_142038ed129eeb": "Use source setting ({mode})",
   "m_1420c4fb35551e": "How long to wait for the resolver command before giving up on a trailer.",
@@ -9918,6 +9924,7 @@
   "m_14a7e82320adce": "New style…",
   "m_14a8469b53d722": "Article misses: {count}",
   "m_14a9006bec8541": "Calendar month, for plan limits",
+  "m_14a93cdb358982": "Add-on",
   "m_14a95e6dcec81f": "Indexer tags",
   "m_14ab74d89e2826": {
     "one": "{count} source healthy",

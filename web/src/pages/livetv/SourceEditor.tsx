@@ -1548,7 +1548,7 @@ function PlaybackDomains({ sourceId }: { sourceId: string }) {
       label={t("Playback CDN domains")}
       htmlFor="src-playback-cdn"
       hint={t(
-        "For HTTPS playback on this source. Use domain names or *. for subdomains. Separate entries with commas.",
+        "For playback on this source, over HTTP or HTTPS. Use domain names or *. for subdomains. Separate entries with commas.",
       )}
     >
       <div className="flex items-center gap-2">

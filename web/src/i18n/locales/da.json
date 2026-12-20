@@ -4127,6 +4127,7 @@
   "m_08969a242845b9": "Prowlarr",
   "m_0896a526529265": "Send tilgængelighedsbeskeder til de kanaler, du har sat op under {notifications}.",
   "m_0896de214b53be": "Synlighedsreglerne kunne ikke gemmes",
+  "m_0897cb9d8c2c83": "Ikke tilgængelig lige nu",
   "m_08986e6654b5b1": "Ingen matchende udgivelse",
   "m_0899807e53200e": {
     "one": "{count} API-kald i dag · Ubegrænset",
@@ -5339,6 +5340,7 @@
   "m_0b123edd92e6d6": "plex.tv's seneste forbindelsestjek rapporterede, at serveren ikke kan nås.",
   "m_0b127c86de2246": "Blanding",
   "m_0b1282bb927605": "Venter på, at Ether genopretter forbindelsen…",
+  "m_0b12d65523d9c0": "Til afspilning fra denne kilde via HTTP eller HTTPS. Brug domænenavne eller *. til underdomæner. Adskil poster med kommaer.",
   "m_0b13525c68664c": "Film- og serieindeks",
   "m_0b13dc7f240be2": "Vælg en fil af den rigtige type fra biblioteket.",
   "m_0b14af5e7ce77d": "Ingen seneste afspilninger",
@@ -5955,7 +5957,6 @@
   "m_0c7f88046b8948": "Alle medvirkende",
   "m_0c80f61b732d11": "Diskcache",
   "m_0c80f7495340c5": "Skjul også denne række",
-  "m_0c8238cfa61567": "Til HTTPS-afspilning fra denne kilde. Brug domænenavne eller *. for underdomæner. Adskil poster med kommaer.",
   "m_0c823bbecb1380": "Datoer, der varierer (påske, ramadan, diwali …), beregnes hvert år.",
   "m_0c837c66658625": "Er en af",
   "m_0c83a240cc97d8": "Alien Saga",
@@ -9357,6 +9358,10 @@
   "m_1367557c3df623": "Ethers rækkefølge",
   "m_13678ae8368f4d": "Udgivelsesramme",
   "m_136941a5645282": "e-mail discord webhook push advarsler notifikationer email alerts",
+  "m_136a46416fa720": {
+    "one": "{count} andet feed",
+    "other": "{count} andre feeds"
+  },
   "m_136b33665ff706": "Mindste antal stemmer",
   "m_136b93545fa54c": "Navn på personlig kanal",
   "m_136bbdc3876213": "Beskær slutning",
@@ -9683,6 +9688,7 @@
   "m_141c93412ec4e1": "Komedier",
   "m_141d7606aabe3f": "Hent OpenAPI-filen",
   "m_141e0cb0231135": "Ingen flows matcher",
+  "m_141e18a684f324": "{percent} % match",
   "m_141fd4741dc6bf": "Når Ether finder en nyere version af et verificeret plugin, installerer det den uden at spørge, hvis den ikke kræver nye tilladelser. Hvis versionen ønsker mere adgang, eller pluginet ikke er verificeret, venter Ether på godkendelse.",
   "m_142038ed129eeb": "Brug kildens indstilling ({mode})",
   "m_1420c4fb35551e": "Hvor længe der ventes på kommandoen til at finde direkte links, før en trailer opgives.",
@@ -9911,6 +9917,7 @@
   "m_14a7e82320adce": "Nyt udseende…",
   "m_14a8469b53d722": "Artikler ikke fundet: {count}",
   "m_14a9006bec8541": "Kalendermåned, til abonnementsgrænser",
+  "m_14a93cdb358982": "Tilføjelse",
   "m_14a95e6dcec81f": "Indexer-tags",
   "m_14ab74d89e2826": {
     "one": "{count} kilde sund",

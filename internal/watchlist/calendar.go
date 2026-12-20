@@ -59,4 +59,3 @@ func ListedTitleKeys(ctx context.Context, db *sql.DB) ([]core.RatingKey, error) 
 	}
 	return keys, rows.Err()
 }
-

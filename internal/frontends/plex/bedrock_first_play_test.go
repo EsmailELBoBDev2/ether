@@ -1226,11 +1226,19 @@ func (p *fireTVHeaderPlayback) ProbePlexPlayHeaders(ctx context.Context, u *core
 }
 
 func TestAndroidColdAudioStaysOutOfFirstPlayPicker(t *testing.T) {
-	for _, product := range []string{"Plex for Android (TV)", "Plex for Android (Mobile)", "Plex for Amazon FireTV"} {
-		t.Run(product, func(t *testing.T) {
+	for _, tc := range []struct{ product, language string }{
+		{"Plex for Android (TV)", ""},
+		{"Plex for Android (Mobile)", ""},
+		{"Plex for Android (Mobile)", "en"},
+		{"Plex for Android (Mobile)", "und"},
+		{"Plex for Amazon FireTV", ""},
+	} {
+		t.Run(strings.TrimSpace(tc.product+" "+tc.language), func(t *testing.T) {
 			f := newFixture()
 			defer f.srv.Close()
+			product := tc.product
 			estimate := issue624PlaceholderInfo()
+			estimate.Streams[1].Language = tc.language
 			pb := &shieldMetadataPlayback{Playback: f.playback, facts: estimate, err: core.ErrPrepareSlow}
 			cold := &coldAndroidAutoPlayback{pb}
 			if product == "Plex for Amazon FireTV" {
@@ -1253,7 +1261,11 @@ func TestAndroidColdAudioStaysOutOfFirstPlayPicker(t *testing.T) {
 			}
 			_, part := firstRawMediaAndPart(t, read(http.MethodGet, path))
 			streams, _ := part["Stream"].([]any)
-			if len(streams) != 2 || streams[1].(map[string]any)["displayTitle"] != "Auto" || streams[1].(map[string]any)["languageCode"] != nil {
+			if tc.language == "en" {
+				if len(streams) != 2 || streams[1].(map[string]any)["languageCode"] != "eng" {
+					t.Fatalf("mapped detail lost its release language: %+v", streams)
+				}
+			} else if len(streams) != 2 || streams[1].(map[string]any)["displayTitle"] != "Auto" || streams[1].(map[string]any)["languageCode"] != nil {
 				t.Fatalf("cold detail claimed a track: %+v", streams)
 			}
 			uri := url.QueryEscape("server://" + f.srv.identity().MachineIdentifier + "/com.plexapp.plugins.library" + path)

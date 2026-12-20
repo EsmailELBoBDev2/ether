@@ -584,6 +584,7 @@ var catalog = map[string]spec{
 		headline:    fixed(def("system.database_move_waiting.headline", "Database move is waiting for heavy background work")),
 		summary:     fixed(def("system.database_move_waiting.summary", "Ether is copying your data to PostgreSQL and keeps working on SQLite meanwhile. The database is changing faster than the copy can catch up, so the switch waits until that slows down.")),
 		alreadyDone: []template{def("system.database_move_waiting.done.held", "Paused background work until the switch")},
+		fixes:       []fixSpec{link(def("system.database_move_waiting.fix.progress", "See the move's progress"), "/maintenance/database")},
 	},
 	TypeDiskLow: {severity: Critical,
 		headline: diskHeadline,

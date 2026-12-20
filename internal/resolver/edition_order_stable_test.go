@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -17,7 +16,10 @@ import (
 // behind Auto must therefore name the same file whatever Auto presents: the
 // ranked winner, the viewer's remembered pick, the copy that last played on
 // Auto, the release being resumed, or the winner after a restart. A pick made
-// on any of those lists must still open the file it named.
+// on any of those lists must still open the file it named. A read before the
+// search completes (after a restart, or once the search entry expired) lists
+// a position only as the same row, filled with the same file or waiting as a
+// placeholder.
 func TestPlexEditionMenuOrderIsStableAcrossAutoChanges(t *testing.T) {
 	for _, tc := range []plexMenuCase{
 		{
@@ -40,8 +42,9 @@ func TestPlexEditionMenuOrderIsStableAcrossAutoChanges(t *testing.T) {
 			min: 1,
 		},
 		{
-			// A fresh search finds releases nobody verified yet. They may
-			// move Auto, but never a configured row.
+			// A fresh search finds releases nobody verified yet. They fill
+			// rows as the saved copies do: the rows come from the title's
+			// release set, never from which copies happen to be saved.
 			name: "search finds more than the saved copies",
 			rels: []core.Release{
 				rel("saved-a", "The.Signal.1999.2160p.UHD.BluRay.x265.DTS-HD.MA.5.1-GRP", 40000),
@@ -136,7 +139,7 @@ func checkPlexMenuStable(t *testing.T, tc plexMenuCase) {
 			t.Fatalf("VersionSlots = %+v, %v", vs, err)
 		}
 		// The Plex frontend orders every configured menu this way.
-		return quality.OrderedVersionMenu(vs)
+		return vs
 	}
 	menu := func(svc *Service, req core.ResolveRequest) []core.ReleaseVariant {
 		t.Helper()
@@ -167,9 +170,6 @@ func checkPlexMenuStable(t *testing.T, tc plexMenuCase) {
 		t.Fatalf("first menu %v: want at least %d rows after Auto", want, tc.min)
 	}
 	for _, v := range first[1:] {
-		if len(tc.saved) > 0 && !slices.Contains(tc.saved, v.Release.ID) && !quality.MenuAnchorRow(v) {
-			t.Fatalf("row %s names %s, which only a fresh search found: %v", v.ID, v.Release.ID, want)
-		}
 		if cut, ok := tc.cuts[v.Release.ID]; ok && v.MenuEdition != cut {
 			t.Fatalf("row %s is labelled %q, want %q: %v", v.Release.ID, v.MenuEdition, cut, want)
 		}
@@ -203,35 +203,36 @@ func checkPlexMenuStable(t *testing.T, tc plexMenuCase) {
 	for _, r := range rels {
 		files[r.ID] = r
 	}
-	// The configured rows are built from the saved copies, so their anchor
-	// is the saved winner; Auto may present a release only the search
-	// found. Every position of the first list names the same row and file
-	// on every later list. While Auto presents another file than the
-	// anchor, the anchor keeps its own row after all of them.
-	anchor := first[0].Release.ID
-	if quality.MenuAnchorRow(first[len(first)-1]) {
-		anchor = first[len(first)-1].Release.ID
-		want = want[:len(want)-1]
-	}
+	// Every position of the first list names the same row and file on every
+	// later list that knows the release set, whatever Auto presents.
 	same := func(state string, got []core.ReleaseVariant) {
 		t.Helper()
-		g := rows(got)
-		extra := len(g) - len(want)
-		if extra < 0 || !slices.Equal(g[:len(want)], want) {
-			t.Fatalf("%s: the menu listed\n%v\nfirst\n%v", state, g, want)
-		}
-		moved := got[0].Release.ID != anchor
-		if moved && (extra != 1 || got[len(got)-1].Release.ID != anchor || !quality.MenuAnchorRow(got[len(got)-1])) || !moved && extra != 0 {
-			t.Fatalf("%s (Auto %s): want the anchor %s listed last only while Auto shows another file:\n%v",
-				state, got[0].Release.ID, anchor, g)
+		if g := rows(got); !slices.Equal(g, want) {
+			t.Fatalf("%s (Auto %s): the menu listed\n%v\nfirst\n%v", state, got[0].Release.ID, g, want)
 		}
 	}
+	// A read before the search completes lists each position as the same
+	// row: the same file, or a placeholder until the search fills it.
+	coldSame := func(state string, got []core.ReleaseVariant) {
+		t.Helper()
+		checkColdRows(t, state, plexRows(got), plexRows(first))
+	}
 
+	if len(tc.saved) > 0 {
+		// Which copies are saved does not decide the rows: a title nobody
+		// played or verified lists the same rows, filled from its search.
+		fresh := New(&fakeIndexer{releases: rels}, fakeHealth{}, db, cfg, Options{})
+		t.Cleanup(func() { _ = fresh.Close() })
+		if _, err := fresh.Resolve(ctx, base); err != nil {
+			t.Fatalf("prime resolve: %v", err)
+		}
+		same("nothing saved", menu(fresh, base))
+	}
 	svc := newService(true)
 	same("a second read", menu(svc, base))
 	same("a cold detail read", menuIn(svc, cold, base))
 	// A restart empties the search cache: the first detail read is cold.
-	same("a restart, cold read with an empty search cache", menuIn(newService(false), cold, base))
+	coldSame("a restart, cold read with an empty search cache", menuIn(newService(false), cold, base))
 	same("a restart, then a search", menu(newService(true), base))
 
 	// A remembered pick of every row: Auto shows the pick, no row moves,
@@ -239,6 +240,9 @@ func checkPlexMenuStable(t *testing.T, tc plexMenuCase) {
 	picks := slices.Clone(first[1:])
 	picks = append(picks, core.ReleaseVariant{ID: outsider.ID, Release: outsider})
 	for i, picked := range picks {
+		if picked.Release.ID == "" || core.IsExplicitVersionSlotSelector(picked.Release.ID) {
+			continue // a placeholder: nothing to pick
+		}
 		svc := newService(true)
 		if err := svc.RecordViewerChoice(ctx, user.ID, base.Title, picked.ID, picked.Release, nil); err != nil {
 			t.Fatal(err)
@@ -248,7 +252,7 @@ func checkPlexMenuStable(t *testing.T, tc plexMenuCase) {
 			t.Fatalf("after picking row %d Auto shows %s, want the remembered %s", i+1, got[0].Release.ID, picked.Release.ID)
 		}
 		same(fmt.Sprintf("remembered %d (%s)", i+1, picked.Release.ID), got)
-		same(fmt.Sprintf("remembered %d (%s), restart with an empty search cache", i+1, picked.Release.ID), menuIn(newService(false), cold, base))
+		coldSame(fmt.Sprintf("remembered %d (%s), restart with an empty search cache", i+1, picked.Release.ID), menuIn(newService(false), cold, base))
 		for _, row := range got[1:] {
 			opens(svc, base, row)
 		}
@@ -289,7 +293,7 @@ func checkPlexMenuStable(t *testing.T, tc plexMenuCase) {
 		for _, row := range got[1:] {
 			opens(svc, base, row)
 		}
-		same("resuming "+file.ID+" after a restart", menuIn(newService(false), cold, resume))
+		coldSame("resuming "+file.ID+" after a restart", menuIn(newService(false), cold, resume))
 	}
 }
 
@@ -337,11 +341,13 @@ func TestReleaseChoicesMarkChosenReleasesAlwaysListed(t *testing.T) {
 }
 
 // A Plex detail read lists the same rows, with the same selectors and files,
-// whether it reads the worker's snapshot (warm), computes the menu itself
-// (cold detail), or runs after a restart with an empty search cache. The lab
-// saw the same Media id name different releases between those reads: a cold
-// read ranked only the saved copies, a warm one the whole search. The rows
-// are built from the saved copies in both; the search only adds exact rows.
+// whether it reads the worker's snapshot (warm) or computes the menu itself
+// (cold detail). After a restart the search cache is empty: until the search
+// completes, a read lists each position as the same row, with the same file
+// or as a placeholder, never another file. The lab saw the same Media id name
+// different releases between those reads: a cold read ranked only the saved
+// copies, a warm one the whole search. The rows now come from the title's
+// release set only, so the saved copies cannot change them.
 func TestPlexMenuIsTheSameColdAndWarm(t *testing.T) {
 	ctx := context.Background()
 	rels := []core.Release{
@@ -371,59 +377,42 @@ func TestPlexMenuIsTheSameColdAndWarm(t *testing.T) {
 	}
 	local := core.WithLocalResponse(ctx)
 	cold := core.WithColdDetail(local, req.Title.Key)
-	// configured lists every row but Auto, the exact rows and the anchor
-	// row: the rows a kept mediaIndex names.
-	configured := func(svc *Service, ctx context.Context) []string {
+	read := func(svc *Service, ctx context.Context) []plexRow {
 		t.Helper()
-		vs, err := svc.VersionSlots(ctx, req, core.MaxVariants, true)
-		if err != nil || len(vs) == 0 || !vs[0].Auto {
-			t.Fatalf("VersionSlots = %+v, %v", vs, err)
-		}
-		var out []string
-		for i, v := range quality.OrderedVersionMenu(vs) {
-			if i == 0 || quality.MenuAnchorRow(v) {
-				continue
-			}
-			if !slices.ContainsFunc(saved, func(r core.Release) bool { return r.ID == v.Release.ID }) {
-				t.Fatalf("row %s names %s, which only the search found", v.ID, v.Release.ID)
-			}
-			out = append(out, fmt.Sprintf("%d:%s|%s", i, v.ID, v.Release.ID))
-		}
-		return out
+		return plexRows(mustSlots(t, svc, ctx, req))
 	}
 
-	// A restart: the search cache is empty, and the first read is cold.
-	restarted := newService(false)
-	if _, ok := restarted.searchEntry(searchCacheKey(restarted.titleSearchRequest(req.Title))); ok {
-		t.Fatal("a restarted service must start with an empty search cache")
-	}
-	want := configured(restarted, cold)
-	if len(want) < 2 {
-		t.Fatalf("cold rows %v: want at least two rows from the saved copies", want)
-	}
 	svc := newService(true)
-	for name, got := range map[string][]string{
-		"warm read":          configured(svc, ctx),
-		"warm snapshot read": configured(svc, local),
-		"warm cold detail":   configured(svc, cold),
-		"second restart":     configured(newService(false), cold),
+	want := read(svc, ctx)
+	if len(want) < 2 {
+		t.Fatalf("warm rows %v: want at least two rows", want)
+	}
+	for name, got := range map[string][]plexRow{
+		"warm snapshot read":       read(svc, local),
+		"warm cold detail":         read(svc, cold),
+		"a restart, then a search": read(newService(true), ctx),
+		"a restart, a cold read":   nil,
+		"a second restart, a cold": nil,
 	} {
-		if !slices.Equal(got, want) {
-			t.Fatalf("%s listed\n%v\nafter a restart\n%v", name, got, want)
+		if got == nil {
+			restarted := newService(false)
+			if _, ok := restarted.searchEntry(searchCacheKey(restarted.titleSearchRequest(req.Title))); ok {
+				t.Fatal("a restarted service must start with an empty search cache")
+			}
+			checkColdRows(t, name, read(restarted, cold), want)
+			continue
 		}
+		checkSameRows(t, name, got, want)
 	}
 
 	// A remembered pick moves Auto only.
-	first := quality.OrderedVersionMenu(mustSlots(t, svc, ctx, req))
+	first := mustSlots(t, svc, ctx, req)
 	if err := svc.RecordViewerChoice(ctx, user.ID, req.Title, first[1].ID, first[1].Release, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := configured(svc, ctx); !slices.Equal(got, want) {
-		t.Fatalf("with a remembered pick the rows were\n%v\nbefore\n%v", got, want)
-	}
-	if got := configured(svc, cold); !slices.Equal(got, want) {
-		t.Fatalf("with a remembered pick the cold rows were\n%v\nbefore\n%v", got, want)
-	}
+	checkSameRows(t, "with a remembered pick", read(svc, ctx), want)
+	checkSameRows(t, "with a remembered pick, a cold detail read", read(svc, cold), want)
+	checkColdRows(t, "with a remembered pick, a restart", read(newService(false), cold), want)
 }
 
 func mustSlots(t *testing.T, svc *Service, ctx context.Context, req core.ResolveRequest) []core.ReleaseVariant {

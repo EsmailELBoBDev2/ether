@@ -14,7 +14,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
 )
 
 type testReleaseChoices struct {
@@ -247,43 +246,49 @@ func exactChoice(id string, size int64, availability core.VersionAvailability) c
 		Release: core.Release{ID: id, Name: id, Size: size, Info: core.ReleaseInfo{Height: 2160}}}
 }
 
+// ranked gives each choice its place in the title's stable order (MenuRank)
+// and marks the release set known, as the resolver does once the search
+// completed.
+func ranked(choices ...core.ReleaseVariant) []core.ReleaseVariant {
+	out := slices.Clone(choices)
+	for i := range out {
+		out[i].MenuRank, out[i].MenuKnown = i+1, true
+	}
+	return out
+}
+
 // An exact pick at position k stays at k after it plays and Auto presents
-// it: its row does not fold into Auto, no other row moves, and the file Auto
-// showed before (the menu's anchor) keeps a row of its own after all others.
+// it: its row does not fold into Auto and no row moves. The file Auto showed
+// before keeps its own exact row, as it had all along.
 func TestPlexExactPickKeepsItsPositionWhenItBecomesAuto(t *testing.T) {
 	const alt = core.VersionSelectorPrefix + "eyJrIjoiYWx0ZXJuYXRpdmUifQ"
-	anchor := exactChoice("anchor", 9000, core.VersionCached)
+	first := exactChoice("first", 9000, core.VersionCached)
 	other := exactChoice("alt-file", 8000, core.VersionFetch)
-	choices := []core.ReleaseVariant{anchor, exactChoice("b", 7000, core.VersionFetch),
-		exactChoice("c", 6000, core.VersionFetch), exactChoice("d", 5000, core.VersionFetch), exactChoice("e", 4000, core.VersionFetch)}
-	render := func(auto core.Release, remembered bool, vs []core.ReleaseVariant, choices []core.ReleaseVariant) []core.ReleaseVariant {
-		rows := append([]core.ReleaseVariant{{ID: core.KindAutoVersionID, Auto: true, Remembered: remembered,
-			Release: auto, MenuAnchor: anchor.Release.ID, Availability: core.VersionFetch}}, vs...)
+	choices := ranked(first, exactChoice("b", 7000, core.VersionFetch),
+		exactChoice("c", 6000, core.VersionFetch), exactChoice("d", 5000, core.VersionFetch), exactChoice("e", 4000, core.VersionFetch))
+	render := func(auto core.Release, remembered bool, choices []core.ReleaseVariant) []core.ReleaseVariant {
+		rows := []core.ReleaseVariant{{ID: core.KindAutoVersionID, Auto: true, Remembered: remembered, Release: auto, Availability: core.VersionFetch},
+			{ID: alt, Release: other.Release, Availability: other.Availability}}
 		return orderPlexVersionMenu(mergePlexReleaseChoices(rows, choices, &Request{}, false))
 	}
-	configured := []core.ReleaseVariant{{ID: alt, Release: other.Release, Availability: other.Availability}}
-	before := render(anchor.Release, false, configured, choices)
+	before := render(first.Release, false, choices)
 	k := slices.IndexFunc(before, func(v core.ReleaseVariant) bool { return v.Release.ID == "b" })
-	if k <= 0 || !isReleaseChoice(before[k].ID) || slices.ContainsFunc(before[1:], func(v core.ReleaseVariant) bool { return v.Release.ID == anchor.Release.ID }) {
-		t.Fatalf("before the pick: want b as an exact row and the anchor served by Auto, got %+v", before)
+	if k <= 0 || !isReleaseChoice(before[k].ID) || !slices.ContainsFunc(before[1:], func(v core.ReleaseVariant) bool { return v.Release.ID == first.Release.ID }) {
+		t.Fatalf("before the pick: want b and Auto's file listed as exact rows, got %+v", before)
 	}
 
 	// b played: the resolver now presents it on Auto (remembered, and so
-	// always listed), and lists the anchor on its own row.
+	// always listed). Nothing else changed.
 	picked := slices.Clone(choices)
 	picked[1].AlwaysListed = true
-	anchorRow := core.ReleaseVariant{ID: anchor.Release.ID, Release: anchor.Release, MenuAnchor: anchor.Release.ID, Availability: core.VersionCached}
-	after := render(picked[1].Release, true, append(slices.Clone(configured), anchorRow), picked)
-	if len(after) != len(before)+1 {
+	after := render(picked[1].Release, true, picked)
+	if len(after) != len(before) {
 		t.Fatalf("after the pick listed %d rows, before %d: %+v", len(after), len(before), after)
 	}
 	for i := 1; i < len(before); i++ {
 		if after[i].ID != before[i].ID || after[i].Release.ID != before[i].Release.ID {
 			t.Fatalf("position %d was %s (%s), now %s (%s)", i, before[i].ID, before[i].Release.ID, after[i].ID, after[i].Release.ID)
 		}
-	}
-	if last := after[len(after)-1]; last.Release.ID != anchor.Release.ID || isReleaseChoice(last.ID) {
-		t.Fatalf("the anchor's row %+v: want it last, on its own row", last)
 	}
 }
 
@@ -294,12 +299,13 @@ func TestPlexRememberedExactReleaseSurvivesPinAndReadyCopies(t *testing.T) {
 	pin.AlwaysListed = true
 	remembered := exactChoice("remembered", 1000, core.VersionFetch)
 	remembered.AlwaysListed = true
-	choices := []core.ReleaseVariant{
+	// The pin leads the stable order; the remembered release ranks last.
+	choices := ranked(pin,
 		exactChoice("ready-1", 8000, core.VersionCached), exactChoice("ready-2", 7000, core.VersionCached),
 		exactChoice("ready-3", 6000, core.VersionCached), exactChoice("ready-4", 5000, core.VersionCached),
-		pin, remembered,
-	}
-	versions := []core.ReleaseVariant{{ID: core.KindAutoVersionID, Auto: true, Pinned: true, Release: pin.Release, MenuAnchor: pin.Release.ID}}
+		remembered,
+	)
+	versions := []core.ReleaseVariant{{ID: core.KindAutoVersionID, Auto: true, Pinned: true, Release: pin.Release}}
 	out := orderPlexVersionMenu(mergePlexReleaseChoices(versions, choices, &Request{}, false))
 	if !slices.ContainsFunc(out, func(v core.ReleaseVariant) bool { return v.Release.ID == "remembered" && isReleaseChoice(v.ID) }) {
 		t.Fatalf("the remembered release is not listed: %+v", out)
@@ -333,12 +339,12 @@ func TestOrderAppendedPlexVersionsKeepsIssuedRows(t *testing.T) {
 }
 
 // A readier copy of a listed file (a vault or cached copy under another
-// release id) lends the row its readiness. The anchor row keeps its id, so it
-// is still the anchor row and still last; a configured row keeps the Media
-// and Part ids it was issued with. No position names another file.
+// release id) lends the row its readiness. A row named by its release (an
+// edition row) keeps its id; a configured row keeps the Media and Part ids it
+// was issued with. No position names another file.
 func TestPlexReadierCopyKeepsRowIdentities(t *testing.T) {
 	const alt = core.VersionSelectorPrefix + "eyJrIjoiYWx0ZXJuYXRpdmUifQ"
-	anchor := exactChoice("anchor", 9000, core.VersionFetch)
+	edition := exactChoice("edition", 9000, core.VersionFetch)
 	auto := exactChoice("b", 7000, core.VersionFetch)
 	other := exactChoice("c", 8000, core.VersionFetch)
 	copyOf := func(v core.ReleaseVariant, id string) core.ReleaseVariant {
@@ -348,14 +354,14 @@ func TestPlexReadierCopyKeepsRowIdentities(t *testing.T) {
 	}
 	render := func(choices []core.ReleaseVariant) []core.ReleaseVariant {
 		rows := []core.ReleaseVariant{
-			{ID: core.KindAutoVersionID, Auto: true, Remembered: true, Release: auto.Release, MenuAnchor: anchor.Release.ID, Availability: core.VersionFetch},
+			{ID: core.KindAutoVersionID, Auto: true, Remembered: true, Release: auto.Release, Availability: core.VersionFetch},
 			{ID: alt, Release: other.Release, Availability: core.VersionFetch},
-			{ID: anchor.Release.ID, Release: anchor.Release, MenuAnchor: anchor.Release.ID, Availability: core.VersionFetch},
+			{ID: edition.Release.ID, Release: edition.Release, Availability: core.VersionFetch},
 		}
 		return orderPlexVersionMenu(mergePlexReleaseChoices(rows, choices, &Request{}, false))
 	}
-	before := render([]core.ReleaseVariant{auto, exactChoice("d", 5000, core.VersionFetch)})
-	after := render([]core.ReleaseVariant{copyOf(anchor, "anchor-vault"), copyOf(other, "c-cached"), auto, exactChoice("d", 5000, core.VersionFetch)})
+	before := render(ranked(edition, auto, other, exactChoice("d", 5000, core.VersionFetch)))
+	after := render(ranked(edition, copyOf(edition, "edition-vault"), auto, other, copyOf(other, "c-cached"), exactChoice("d", 5000, core.VersionFetch)))
 	if len(after) != len(before) {
 		t.Fatalf("a readier copy changed the row count: before %+v after %+v", before, after)
 	}
@@ -365,11 +371,11 @@ func TestPlexReadierCopyKeepsRowIdentities(t *testing.T) {
 				before[i].ID, versionPartIdentity(before[i]), after[i].ID, versionPartIdentity(after[i]))
 		}
 	}
-	last := after[len(after)-1]
-	if !quality.MenuAnchorRow(last) || last.ID != anchor.Release.ID || last.Release.ID != anchor.Release.ID || last.Availability != core.VersionCached {
-		t.Fatalf("the anchor row %+v: want it last, keeping its id and release, with the copy's readiness", last)
+	at := slices.IndexFunc(after, func(v core.ReleaseVariant) bool { return v.ID == edition.Release.ID })
+	if at < 0 || after[at].Release.ID != edition.Release.ID || after[at].Availability != core.VersionCached {
+		t.Fatalf("the edition row %+v: want it keeping its id and release, with the copy's readiness", after)
 	}
-	at := slices.IndexFunc(after, func(v core.ReleaseVariant) bool { return v.ID == alt })
+	at = slices.IndexFunc(after, func(v core.ReleaseVariant) bool { return v.ID == alt })
 	if at < 0 || after[at].Release.ID != "c-cached" || versionPartIdentity(after[at]) != "c" {
 		t.Fatalf("the configured row %+v: want the ready copy, keyed by the file it was issued for", after[at])
 	}
@@ -435,8 +441,8 @@ func (v *resumeMenu) LookupReleaseChoice(_ context.Context, _ core.RatingKey, id
 // Plex Web resumes a title on the Media index it kept when that Media is
 // fully described, and otherwise picks the highest-bitrate fully described
 // Media. A viewer who picked exact row k (release B) and watched it must
-// resume on B: Auto then presents B, and row k (the same file) is described
-// as fully as Auto, while the anchor A (a larger file) keeps its row last.
+// resume on B: Auto then presents B, row k (the same file) is described as
+// fully as Auto, and A (a larger file, Auto before) keeps its own row.
 func TestPlexWebResumesAnExactPickOnItsOwnRow(t *testing.T) {
 	f, _ := newVariantPlaybackFixture(t)
 	const alt = core.VersionSelectorPrefix + "eyJrIjoiYWx0ZXJuYXRpdmUifQ"
@@ -451,7 +457,7 @@ func TestPlexWebResumesAnExactPickOnItsOwnRow(t *testing.T) {
 	probed.Estimated = false
 	autoOn := func(rel core.ReleaseVariant) core.ReleaseVariant {
 		a := rel
-		a.ID, a.Auto, a.Label, a.MenuAnchor, a.Info = core.KindAutoVersionID, true, "Auto", anchor.Release.ID, probed
+		a.ID, a.Auto, a.Label, a.Info = core.KindAutoVersionID, true, "Auto", probed
 		return a
 	}
 	configured := other
@@ -463,7 +469,7 @@ func TestPlexWebResumesAnExactPickOnItsOwnRow(t *testing.T) {
 		return c
 	}
 	menu := &resumeMenu{testEditions: testEditions{src: f.resolver}}
-	menu.choices = []core.ReleaseVariant{exact(anchor), exact(picked), exact(extra)}
+	menu.choices = ranked(exact(anchor), exact(picked), exact(extra))
 	menu.plan = func() []core.ReleaseVariant { return []core.ReleaseVariant{autoOn(anchor), configured} }
 	f.srv.setVariants(menu)
 	f.srv.setTestPolicy(testReleaseChoicePolicy{})
@@ -515,22 +521,19 @@ func TestPlexWebResumesAnExactPickOnItsOwnRow(t *testing.T) {
 	}
 	keptMedia := before[k].id
 
-	// B played past the threshold: the resolver presents it on Auto, keeps it
-	// listed, and lists the anchor on its own row at the end.
-	pickedChoice := exact(picked)
-	pickedChoice.AlwaysListed = true
-	menu.choices = []core.ReleaseVariant{exact(anchor), pickedChoice, exact(extra)}
-	anchorRow := anchor
-	anchorRow.MenuAnchor, anchorRow.Info.Estimated = anchor.Release.ID, false
+	// B played past the threshold: the resolver presents it on Auto and
+	// keeps it listed. The rows do not change.
+	menu.choices = ranked(exact(anchor), exact(picked), exact(extra))
+	menu.choices[1].AlwaysListed = true
 	menu.plan = func() []core.ReleaseVariant {
 		a := autoOn(picked)
 		a.Remembered = true
-		return []core.ReleaseVariant{a, configured, anchorRow}
+		return []core.ReleaseVariant{a, configured}
 	}
 	f.srv.playIDs = newPlayIdentities() // a new page load: no issued list to reuse
 	after := read()
 	issued = f.srv.playIDs.pinned(ik, false, f.srv.now()).variants
-	if len(after) != len(issued) || k >= len(after) || after[k].id != keptMedia || issued[k].Release.ID != picked.Release.ID {
+	if len(after) != len(before) || len(after) != len(issued) || k >= len(after) || after[k].id != keptMedia || issued[k].Release.ID != picked.Release.ID {
 		t.Fatalf("row %d no longer names B with Media %d: %+v", k, keptMedia, issued)
 	}
 	// Plex Web's choice: the kept index if it is fully described, else the
@@ -550,7 +553,7 @@ func TestPlexWebResumesAnExactPickOnItsOwnRow(t *testing.T) {
 	if got := choose(after, k); got != k || issued[got].Release.ID != picked.Release.ID {
 		t.Fatalf("Plex Web resumes Media %d (%s), want row %d (B): %+v", got, issued[max(got, 0)].Release.ID, k, after)
 	}
-	if last := issued[len(issued)-1]; !quality.MenuAnchorRow(last) || last.Release.ID != anchor.Release.ID {
-		t.Fatalf("the anchor row %+v: want it last", last)
+	if !slices.ContainsFunc(issued[1:], func(v core.ReleaseVariant) bool { return v.Release.ID == anchor.Release.ID }) {
+		t.Fatalf("A lost its row: %+v", issued)
 	}
 }

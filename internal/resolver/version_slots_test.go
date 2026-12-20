@@ -540,8 +540,16 @@ func TestPickedTierSlotFailsOverWithinTierAndStepsDownNeverUp(t *testing.T) {
 					t.Fatalf("explicit 4K = %+v, %v; want uhd1", higher, err)
 				}
 				req.Prefer = versionSlot{Kind: "tier", Height: 1080, Source: "remux"}.id()
-				if wrong, err := svc.Resolve(ctx, req); wrong != nil || !errors.Is(err, core.ErrNotAvailable) {
-					t.Fatalf("unavailable Remux = %+v, %v; want ErrNotAvailable", wrong, err)
+				// A Plex row names its file (the menu's Remux, bound from the
+				// cached search as an issued list binds it), so a failed pick
+				// reports that version as unavailable; elsewhere the slot
+				// finds no copy.
+				want := core.ErrNotAvailable
+				if protocol == "plex" {
+					want = core.ErrVersionUnavailable
+				}
+				if wrong, err := svc.Resolve(ctx, req); wrong != nil || !errors.Is(err, want) {
+					t.Fatalf("unavailable Remux = %+v, %v; want %v", wrong, err, want)
 				}
 			})
 		}

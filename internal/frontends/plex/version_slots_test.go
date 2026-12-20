@@ -17,7 +17,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/resolver"
 )
@@ -386,9 +385,9 @@ func TestPlexWatchVersionStarBlazersMenuAndSelectionAcrossClients(t *testing.T) 
 					cfg.Cache.DisableSpeculation = true
 					cfg.Cache.DetailWarmup = "off"
 
-					// Every copy here is saved (verified, or the vault's): Plex
-					// configured rows are filled from saved copies only, so a
-					// cold read lists what a warm one does.
+					// Every copy here is saved (verified, or the vault's). Plex
+					// rows come from the title's release set (the completed
+					// search), never from which copies are saved.
 					saved := func(context.Context, *core.Title) []core.Release { return slices.Clone(scenario.releases) }
 					rs := resolver.New(&plezyMultiReleaseIndexer{releases: scenario.releases}, nil, nil, cfg, resolver.Options{SavedVersionCandidates: saved})
 					defer rs.Close()
@@ -470,12 +469,12 @@ func TestPlexWatchVersionStarBlazersMenuAndSelectionAcrossClients(t *testing.T) 
 							t.Fatalf("Media[0] title = %q, want %q: %+v", detail.Media[0].Title, wantAuto, detail.Media)
 						}
 					}
-					// Exact-release rows (and the anchor's own row) follow every
-					// configured row, so they never move one.
+					// Exact-release rows follow every configured row, so they
+					// never move one.
 					issued := f.srv.playIDs.pinned(playIdentityKey{userID: ownerUser.ID, clientID: clientID, key: bbE1.Key}, false, f.srv.now()).variants
 					configuredEnd := len(detail.Media)
 					for configuredEnd > 1 && configuredEnd <= len(issued) &&
-						(isReleaseChoice(issued[configuredEnd-1].ID) || quality.MenuAnchorRow(issued[configuredEnd-1])) {
+						isReleaseChoice(issued[configuredEnd-1].ID) {
 						configuredEnd--
 					}
 					for i := 1; i < configuredEnd; i++ {

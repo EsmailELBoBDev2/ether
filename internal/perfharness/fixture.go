@@ -313,9 +313,9 @@ func rebuildDerived(ctx context.Context, db *sql.DB, now time.Time, embyFacetRef
 	}
 	// The library totals, the dashboard tally and the per-series ratings.
 	if postgresStaging {
-		return catalog.RebuildPostgresStagingCounts(ctx, db)
+		return catalog.RebuildPostgresStagingCounts(ctx, db, now)
 	}
-	return catalog.RebuildLibraryCounts(ctx, db)
+	return catalog.RebuildLibraryCounts(ctx, db, now)
 }
 
 func rebuildEmbyFacetIDs(ctx context.Context, db *sql.DB, refs []string) error {

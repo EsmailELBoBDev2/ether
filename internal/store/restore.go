@@ -52,6 +52,23 @@ func RestoreDialect(ctx context.Context) Dialect {
 	return SQLite
 }
 
+type restoreNowKey struct{}
+
+// WithRestoreNow sets the clock a restore's hooks stage time-dependent state
+// against, for a copy made on a fixed clock (the performance fixtures).
+// Without it, RestoreNow is the wall clock.
+func WithRestoreNow(ctx context.Context, now time.Time) context.Context {
+	return context.WithValue(ctx, restoreNowKey{}, now)
+}
+
+// RestoreNow reports the restore's clock inside a RestoreHook.
+func RestoreNow(ctx context.Context) time.Time {
+	if now, ok := ctx.Value(restoreNowKey{}).(time.Time); ok {
+		return now
+	}
+	return time.Now()
+}
+
 type restoreMigrationsKey struct{}
 type restoreTriggersKey struct{}
 type restoreTablesKey struct{}

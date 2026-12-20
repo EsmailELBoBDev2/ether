@@ -130,7 +130,7 @@ func TestBuildRouteSweepPostgresFixtures(t *testing.T) {
 
 			start := time.Now()
 			databaseURL := routeSweepPGFixtureURL(t, name)
-			err := clusterconfig.Init(store.WithDisposablePostgresCopy(ctx), clusterconfig.InitOptions{
+			err := clusterconfig.Init(store.WithRestoreNow(store.WithDisposablePostgresCopy(ctx), perfGateNow()), clusterconfig.InitOptions{
 				DataDir: dir, DatabaseURL: databaseURL, RequireEmpty: true,
 			})
 			if err != nil {

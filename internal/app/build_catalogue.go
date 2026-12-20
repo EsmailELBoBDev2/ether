@@ -116,6 +116,14 @@ func (a *App) buildCatalogue(ctx context.Context, cfg config.Config) error {
 	if a.catalog, err = catalog.New(a.db, a.tmdb, cfg.Catalog, log.With("component", "catalog"), opts...); err != nil {
 		return fmt.Errorf("catalog: %w", err)
 	}
+	a.catalog.SetTallyPendingHealth(func(problem string) {
+		if problem == "" {
+			a.observeSystemHealth("library_totals", "ok", "library totals are up to date with releases")
+			return
+		}
+		a.log.Warn("catalog: "+problem, "component", "library_totals")
+		a.observeSystemHealth("library_totals", "degraded", problem)
+	})
 	if a.opts.front != nil {
 		// A server refreshes no metadata before it listens; nowListening
 		// lifts the hold. Reads meanwhile are served from what is stored.

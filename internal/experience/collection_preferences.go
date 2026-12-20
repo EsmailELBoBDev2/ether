@@ -579,12 +579,15 @@ func (s *Service) viewCollectionsPageFirst(ctx context.Context, v *core.User, ty
 		}
 	}
 	var ownedVisible []core.Collection
-	if !q.AuthoredOnly && !q.Order.Mode.Valid() && q.NoTotal && !q.ExistsOnly && q.After.Kind() == core.KindSmart && !q.After.IsEphemeral() {
+	if !q.Order.Mode.Valid() && q.NoTotal && !q.ExistsOnly && q.After.Kind() == core.KindSmart && !q.After.IsEphemeral() {
+		// Continue from the previous page's last owned collection instead
+		// of walking every earlier one again. Authored-only listings end
+		// with the owned collections.
 		seek := q
 		seek.Offset = 0
 		found, err := s.visitVisibleOwned(ctx, v, typ, stored, seek, make(map[core.RatingKey]bool), &ownedVisible)
 		if err == nil {
-			if !found || typ != core.TypeMovie {
+			if !found || typ != core.TypeMovie || q.AuthoredOnly {
 				return frontend.CollectionPage{Items: ownedVisible[:min(len(ownedVisible), collectionLimit(q))], Total: q.Offset + len(ownedVisible)}, true, nil
 			}
 			page, handled, err := s.combineOwnedAndFranchises(ctx, v, stored, ownedVisible, seek)

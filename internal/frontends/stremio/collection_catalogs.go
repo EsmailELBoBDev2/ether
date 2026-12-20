@@ -64,6 +64,10 @@ func (i *instance) readCollectionCatalogs(r *http.Request, viewer *frontend.View
 		if len(page.Items) < limit || query.Offset > page.Total {
 			return catalogs, nil
 		}
+		// The next page continues after this page's last collection, so
+		// each page reads its own collections rather than every earlier
+		// page again.
+		query.After = page.Items[len(page.Items)-1].Key
 		query.Revision = page.Revision
 	}
 }

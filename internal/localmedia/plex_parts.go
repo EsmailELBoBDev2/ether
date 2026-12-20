@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"strconv"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/partids"
@@ -32,12 +33,14 @@ func init() {
 			if _, err := tx.ExecContext(ctx, schema); err != nil {
 				return err
 			}
-			// Populate release IDs before installing the per-file trigger.
-			// Publish catalogue matches once for the whole initial import.
-			if err := backfillLocalParts(ctx, tx, dialect); err != nil {
+			// The files already there are published after the server
+			// listens (localPartsBackfill). Until a chunk reaches a file
+			// it has no stored Part, as before this migration.
+			if err := installCataloguePartPublication(ctx, tx, dialect); err != nil {
 				return err
 			}
-			return installCataloguePartPublication(ctx, tx, dialect)
+			_, err := tx.ExecContext(ctx, store.BackfillPending(localPartsBackfill))
+			return err
 		}
 		upgradeView := func(ctx context.Context, tx *sql.Tx) error {
 			return replaceCataloguePartTargets(ctx, tx, dialect)
@@ -51,6 +54,7 @@ func init() {
 			store.RegisterSQLiteApply(component, 2, upgradeView)
 		}
 	}
+	store.RegisterBackfill(localPartsBackfill, component, 1, localPartsChunk(store.SQLite), localPartsChunk(store.Postgres))
 	store.RegisterRestore(component, func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		if store.RestoreSourceVersion(ctx, component) > 0 {
 			return nil, nil
@@ -62,6 +66,35 @@ func init() {
 		// for a dump without them; replaying the title queue's triggers
 		// would match every restored title against local files again.
 	}, localPartsTitleQueue)
+}
+
+const localPartsBackfill = "localmedia_plex_parts_backfill"
+
+// localPartsChunk publishes the next files a server held when it installed
+// local_file_plex_releases. The cursor is the last file ID published.
+func localPartsChunk(dialect store.Dialect) store.BackfillChunk {
+	return func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+		var after int64
+		if cursor != "" {
+			var err error
+			if after, err = strconv.ParseInt(cursor, 10, 64); err != nil {
+				return "", false, err
+			}
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT f.id FROM local_files f WHERE f.id>? AND `+localPartCandidates+`
+			ORDER BY f.id LIMIT ?`, after, KindVideo, KindDisc, KindStrm, store.ChunkRows(ctx, 200))
+		if err != nil {
+			return "", false, err
+		}
+		ids, err := collectFileIDs(rows)
+		if err != nil || len(ids) == 0 {
+			return cursor, err == nil, err
+		}
+		if err := publishLocalParts(ctx, tx, dialect, ids); err != nil {
+			return "", false, err
+		}
+		return strconv.FormatInt(ids[len(ids)-1], 10), false, nil
+	}
 }
 
 func backfillLocalParts(ctx context.Context, tx *sql.Tx, dialect store.Dialect) error {

@@ -25,8 +25,23 @@ const (
 )
 
 func init() {
-	store.Register("resolver", 21, "SELECT 1;")
-	store.RegisterApply("resolver", 21, compactStoredHistory)
+	// Compaction reads every trace, so it runs after the server listens;
+	// DecodeHistoryTrace reads both forms meanwhile.
+	store.Register("resolver", 21, store.BackfillPending(historyCompactBackfill))
+	store.RegisterBackfill(historyCompactBackfill, "resolver", 21, compactHistoryChunk, compactHistoryChunk)
+}
+
+const historyCompactBackfill = "resolver_history_compact_backfill"
+
+func compactHistoryChunk(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+	r, err := store.NextKeyRange(ctx, tx, "resolver_history", "resolver_history", "id", cursor, 256)
+	if err != nil {
+		return "", false, err
+	}
+	if err := compactHistoryRange(ctx, tx, r.Where, r.Args); err != nil {
+		return "", false, err
+	}
+	return r.Next, r.Last, nil
 }
 
 // DecodeHistoryTrace reads the same persisted trace for history, support
@@ -142,64 +157,54 @@ func packHistoryTrace(raw []byte, tr Trace) string {
 	return store.PackJSONText(raw, historyTraceLimit, historyDecodedLimit)
 }
 
-func compactStoredHistory(ctx context.Context, tx *sql.Tx) error {
-	// Scan only the history table. SQLite can evaluate octet_length from
-	// the record header. Batch the qualifying reads, then release the
-	// cursor before updating the same pages on the transaction's connection.
-	update, err := tx.PrepareContext(ctx, `UPDATE resolver_history SET trace=? WHERE id=?`)
+// compactHistoryRange packs the oversized traces of the history rows that
+// match where.
+func compactHistoryRange(ctx context.Context, tx *sql.Tx, where string, args []any) error {
+	// SQLite can evaluate octet_length from the record header. Read the
+	// qualifying rows, then release the cursor before updating the same
+	// pages on the transaction's connection.
+	type traceRow struct {
+		id  int64
+		raw string
+	}
+	var batch []traceRow
+	rows, err := tx.QueryContext(ctx, `SELECT id, trace FROM resolver_history
+		WHERE `+where+` AND octet_length(trace)>? ORDER BY id`, append(append([]any(nil), args...), historyTraceLimit)...)
 	if err != nil {
 		return err
 	}
-	defer update.Close()
-
-	var after int64 = -1 << 63
-	for {
-		type traceRow struct {
-			id  int64
-			raw string
-		}
-		var batch []traceRow
-		rows, err := tx.QueryContext(ctx, `SELECT id, trace FROM resolver_history
-			WHERE id>? AND octet_length(trace)>? ORDER BY id LIMIT 16`, after, historyTraceLimit)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var row traceRow
-			if err := rows.Scan(&row.id, &row.raw); err != nil {
-				_ = rows.Close()
-				return err
-			}
-			batch = append(batch, row)
-		}
-		if err := rows.Err(); err != nil {
+	for rows.Next() {
+		var row traceRow
+		if err := rows.Scan(&row.id, &row.raw); err != nil {
 			_ = rows.Close()
 			return err
 		}
-		if err := rows.Close(); err != nil {
+		batch = append(batch, row)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, row := range batch {
+		raw := []byte(row.raw)
+		packed := store.PackJSONText(raw, historyTraceLimit, historyDecodedLimit)
+		if packed == "" {
+			var tr Trace
+			if unmarshalHistoryTrace(raw, &tr) == nil {
+				packed = packHistoryTrace(nil, tr)
+			}
+		}
+		if packed == "" {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE resolver_history SET trace=? WHERE id=?`, packed, row.id); err != nil {
 			return err
 		}
-		if len(batch) == 0 {
-			return nil
-		}
-		after = batch[len(batch)-1].id
-		for _, row := range batch {
-			raw := []byte(row.raw)
-			packed := store.PackJSONText(raw, historyTraceLimit, historyDecodedLimit)
-			if packed == "" {
-				var tr Trace
-				if unmarshalHistoryTrace(raw, &tr) == nil {
-					packed = packHistoryTrace(nil, tr)
-				}
-			}
-			if packed == "" {
-				continue
-			}
-			if _, err := update.ExecContext(ctx, packed, row.id); err != nil {
-				return err
-			}
-		}
 	}
+	return nil
 }
 
 // HistoryRecord is one persisted resolution outcome.

@@ -18,7 +18,9 @@ import (
 
 // HomeNetworkPresence batches visible membership checks across all aliases.
 func (c *Catalog) HomeNetworkPresence(ctx context.Context, filters []core.Filter, names []string) (map[string]core.RatingKey, error) {
-	if len(filters) == 0 || len(names) == 0 {
+	// Until the index is filled after an upgrade, Home shows no network rows,
+	// as the release before it did, rather than rows missing titles.
+	if len(filters) == 0 || len(names) == 0 || !networkindex.Ready(ctx, c.db) {
 		return nil, nil
 	}
 	now := c.now().Unix()
@@ -449,7 +451,7 @@ type networkWindowBucket struct {
 // and aliases. A bucket contains each title at most once, so its first limit
 // distinct titles suffice for the final deduplicated top limit.
 func (c *Catalog) HomeNetworkWindow(ctx context.Context, filters []core.Filter, names []string, limit int) ([]core.Title, error) {
-	if len(filters) == 0 || len(names) == 0 || limit <= 0 {
+	if len(filters) == 0 || len(names) == 0 || limit <= 0 || !networkindex.Ready(ctx, c.db) {
 		return nil, nil
 	}
 	now := c.now().Unix()

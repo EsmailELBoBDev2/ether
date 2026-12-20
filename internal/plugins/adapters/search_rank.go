@@ -17,7 +17,8 @@ import (
 // live matches of a kind whose search does not expand people or containers.
 func (c *KindCatalog) StoredPluginSearchRanks(ctx context.Context, lib core.Library, query string, q frontend.ItemQuery,
 	viewer libraryfilter.PluginTitlePolicy) (core.StoredPluginSearchRank, []core.Title, bool, error) {
-	if !storedPluginSearchFilter(q.Filter) {
+	if !storedPluginSearchFilter(q.Filter) || !c.items.TitleProjectionReady(ctx) {
+		// An upgrade still projecting stored items searches them live.
 		return core.StoredPluginSearchRank{}, nil, false, nil
 	}
 	if len(q.Filter.Credits) > 0 {

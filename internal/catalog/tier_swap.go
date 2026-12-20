@@ -715,7 +715,10 @@ func (c *Catalog) tierSwap(ctx context.Context, p *TierMigration) error {
 			return err
 		}
 		drops = append(drops, `DROP TRIGGER "`+t.name+`"`)
-		if !strings.HasPrefix(t.name, "catalog_tier_capture_") && !strings.HasPrefix(t.name, tierTempIndex) {
+		// An online upgrade's table swap of catalog_titles mirrors the old
+		// table; without its triggers it sees the table replaced and starts
+		// over from the new one.
+		if !strings.HasPrefix(t.name, "catalog_tier_capture_") && !strings.HasPrefix(t.name, tierTempIndex) && !store.IsTableSwapTrigger(t.name) {
 			saved = append(saved, t)
 		}
 	}

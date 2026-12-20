@@ -84,7 +84,7 @@ func (s *Service) channelSnapshot(ctx context.Context) ([]Channel, *channelSnaps
 		return nil, nil, err
 	}
 	c := &s.chanSnap
-	list, err := c.read(ctx, reader, gen)
+	list, err := c.read(ctx, reader, gen, s.o.DB)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -107,7 +107,9 @@ func (c *channelSnapshot) atGeneration(gen int64) []Channel {
 	return nil
 }
 
-func (c *channelSnapshot) read(ctx context.Context, db store.Querier, gen int64) ([]Channel, error) {
+// primary answers whether the inputs' archives are stored yet
+// (derivedStreamArchives).
+func (c *channelSnapshot) read(ctx context.Context, db store.Querier, gen int64, primary *sql.DB) ([]Channel, error) {
 	if list := c.atGeneration(gen); list != nil {
 		return list, nil
 	}
@@ -122,6 +124,9 @@ func (c *channelSnapshot) read(ctx context.Context, db store.Querier, gen int64)
 	// proceed while the database is busy. The epoch precedes the row read.
 	loaded, err := channels(ctx, db)
 	if err != nil {
+		return nil, err
+	}
+	if loaded, err = derivedStreamArchives(ctx, primary, db, loaded); err != nil {
 		return nil, err
 	}
 	byID := make(map[string]int, len(loaded))

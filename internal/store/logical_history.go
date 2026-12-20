@@ -66,7 +66,8 @@ func omitLogicalTable(table string, liveCopy bool) bool {
 	retiredMu.Lock()
 	defer retiredMu.Unlock()
 	table = strings.ToLower(table)
-	return localTables[table] || (!liveCopy && backupOnlyOmit[table])
+	// An online upgrade's copy of a table is rebuilt from the table itself.
+	return localTables[table] || (!liveCopy && backupOnlyOmit[table]) || IsTableSwapObject(table)
 }
 
 // RegisterRetiredColumn records a column a migration drops in a way the

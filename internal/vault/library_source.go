@@ -96,7 +96,8 @@ CREATE INDEX vault_library_source_seek ON vault_library_source_titles
 	rebuildPrevious := librarySourceRebuild(" AND "+libraryTitleKey+"="+oldKey+" AND "+oldKey+"<>"+newKey) + ";"
 	changed := `old.dead<>new.dead OR old.kind<>new.kind OR old.health<>new.health
  OR old.source<>new.source OR ` + oldKey + "<>" + newKey
-	store.Register("vault", 13, schema+librarySourceRebuild("")+`;
+	// The titles are filled after the server listens (library_backfill.go).
+	store.Register("vault", 13, schema+store.BackfillPending(librarySourceBackfill)+`
 CREATE TRIGGER vault_library_source_insert AFTER INSERT ON vault_releases WHEN new.dead=0
 BEGIN `+refresh+` END;
 CREATE TRIGGER vault_library_source_delete AFTER DELETE ON vault_releases WHEN old.dead=0
@@ -104,7 +105,7 @@ BEGIN `+remove+rebuildOld+` END;
 CREATE TRIGGER vault_library_source_update AFTER UPDATE ON vault_releases WHEN `+changed+`
 BEGIN `+remove+rebuildPrevious+refresh+` END;
 `)
-	store.RegisterDialect("vault", 13, store.Postgres, schema+librarySourceRebuild("")+`;
+	store.RegisterDialect("vault", 13, store.Postgres, schema+store.BackfillPending(librarySourceBackfill)+`
 CREATE FUNCTION vault_refresh_library_source() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF TG_OP='UPDATE' THEN

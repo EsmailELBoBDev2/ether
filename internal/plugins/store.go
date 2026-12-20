@@ -33,8 +33,10 @@ func init() {
 	store.Register("plugins", 16, `ALTER TABLE plugins_installed ADD COLUMN marketplace_id TEXT NOT NULL DEFAULT '';
  ALTER TABLE plugins_installed ADD COLUMN update_marketplace_id TEXT NOT NULL DEFAULT '';`)
 	store.Register("plugins", 15, `ALTER TABLE plugins_installed ADD COLUMN package_revision TEXT NOT NULL DEFAULT '';`)
-	store.Register("plugins", 14, "")
-	store.RegisterApply("plugins", 14, migrateDeclaredPublicIPGrants)
+	// It reads every installed plugin, so it runs after the server listens;
+	// host access applies the same rule to a plugin not reached yet.
+	store.Register("plugins", 14, store.BackfillPending(publicIPGrantsBackfill))
+	store.RegisterBackfill(publicIPGrantsBackfill, "plugins", 14, publicIPGrantsChunk, publicIPGrantsChunk)
 	store.Register("plugins", 13, `ALTER TABLE plugins_calls ADD COLUMN failure_json TEXT NOT NULL DEFAULT '';`)
 	store.Register("plugins", 12, `ALTER TABLE plugins_installed ADD COLUMN replace_libraries INTEGER NOT NULL DEFAULT 0;`)
 	// v11: per-plugin KV usage, kept with every KV write, so a put checks

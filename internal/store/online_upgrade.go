@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"weak"
 )
 
@@ -102,6 +103,8 @@ type onlineStep struct {
 	swap    string
 	chunks  int
 	maxRows int64
+	// pace sets how many rows each chunk or swap turn takes (ChunkRows).
+	pace chunkPace
 	// ran is the statement of an index-only migration that the last turn
 	// ran. The schema must show it done by the next turn.
 	ran string
@@ -233,9 +236,18 @@ func onlineIndexOps(m migration) []onlineIndexOp {
 	return ops
 }
 
+// SQLiteIndexExists reports whether the index is in tx's schema on the table
+// it was written for (sqliteIndexExists).
+func SQLiteIndexExists(ctx context.Context, tx *sql.Tx, name string) (bool, error) {
+	return sqliteIndexExists(ctx, tx, name)
+}
+
+// sqliteIndexExists reports whether the index is in the schema on the table
+// it was written for. An index on a table swap's copy is not there yet: the
+// copy holds the name until the swap puts it in (sqlite_table_swap.go).
 func sqliteIndexExists(ctx context.Context, q queryer, name string) (bool, error) {
 	var exists bool
-	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='index' AND name=?)`, name).Scan(&exists)
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='index' AND name=? AND tbl_name NOT LIKE '%\_swap' ESCAPE '\')`, name).Scan(&exists)
 	return exists, err
 }
 
@@ -354,9 +366,11 @@ func indexOpsDone(ctx context.Context, q queryer, ops []onlineIndexOp) ([]bool, 
 	for i, op := range ops {
 		names[i] = op.name
 	}
-	// SQLite compares the names of indexes without regard to case.
+	// SQLite compares the names of indexes without regard to case. A table
+	// swap's copy holds what it builds until the swap is in
+	// (sqliteIndexExists).
 	rows, err := q.QueryContext(ctx, `SELECT name, COALESCE(sql,'') FROM main.sqlite_schema
-		WHERE type='index' AND name COLLATE NOCASE IN (`+Placeholders(len(names))+`)`, names...)
+		WHERE type='index' AND name COLLATE NOCASE IN (`+Placeholders(len(names))+`) AND tbl_name NOT LIKE '%\_swap' ESCAPE '\'`, names...)
 	if err != nil {
 		return nil, err
 	}
@@ -416,10 +430,23 @@ func applySQLiteMigration(ctx context.Context, tx *sql.Tx, m migration) error {
 		err = m.sqliteApply(ctx, tx)
 	} else {
 		ops := onlineIndexOps(m)
-		// What an unfinished online swap of the table left goes first; the
-		// migration then applies as written.
-		if err := dropUnfinishedSwap(ctx, tx, m); err != nil {
+		// An unfinished online swap that holds a name the migration
+		// creates goes first; the migration then applies as written.
+		if err := dropSwapsHolding(ctx, tx, createdIndexNames(m)); err != nil {
 			return err
+		}
+		if split, ok := sqliteSplitOf(m); ok {
+			// An online open began it: only its indexes are left.
+			begun, err := sqliteSplitBegunFor(ctx, tx, m)
+			if err != nil {
+				return err
+			}
+			if begun {
+				if err := finishSQLiteSplitInline(ctx, tx, m, split); err != nil {
+					return err
+				}
+				return recordSQLiteMigration(ctx, tx, m)
+			}
 		}
 		resumed := false
 		if ops != nil {
@@ -433,6 +460,17 @@ func applySQLiteMigration(ctx context.Context, tx *sql.Tx, m migration) error {
 					break
 				}
 			}
+		} else if sqliteWorkAccounts.Load() != 0 {
+			// Work accounting counts a call to the driver, so a script run
+			// whole would hide the rows one statement reads behind the
+			// schema pages its triggers and tables read
+			// (TestUpgradeFromReleaseWorkBeforeListeningIsConstant). The
+			// statements run one by one, in order, in the same transaction.
+			for _, statement := range topLevelStatements(m.sqlFor(SQLite)) {
+				if _, err = tx.ExecContext(ctx, statement); err != nil {
+					break
+				}
+			}
 		} else {
 			_, err = tx.ExecContext(ctx, m.sqlFor(SQLite))
 		}
@@ -440,11 +478,18 @@ func applySQLiteMigration(ctx context.Context, tx *sql.Tx, m migration) error {
 	if err != nil {
 		return err
 	}
+	return recordSQLiteMigration(ctx, tx, m)
+}
+
+// recordSQLiteMigration records m in tx, and gives its new indexes their
+// planner statistics.
+func recordSQLiteMigration(ctx context.Context, tx *sql.Tx, m migration) error {
 	if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(component, version) VALUES (?, ?)`,
 		m.component, m.version); err != nil {
 		return err
 	}
 	WorkProgress(ctx, "statistics", 0, 0)
+	defer accountPart(ctx, "statistics")()
 	if err := analyseNewIndexes(ctx, tx); err != nil {
 		return fmt.Errorf("statistics: %w", err)
 	}
@@ -547,8 +592,22 @@ func tableChanges(script string) []tableChange {
 // a table that a later migration drops could never be built once the table
 // is gone, and a later DROP INDEX of one of their indexes would fail, or run
 // before the index exists and leave it to be built afterwards.
-func keepsItsPlace(ops []onlineIndexOp, later []migration) bool {
-	for _, follower := range later {
+//
+// A later index-only migration that is itself built after listening, and
+// waits for m's (its component was registered after m's, or is m's), runs
+// after m's indexes there too: it is no reason for m to keep its place.
+func keepsItsPlace(m migration, ops []onlineIndexOp, later []migration) bool {
+	return keepsItsPlaceAmong(m, ops, later, map[migrationVersion]bool{})
+}
+
+// keepsItsPlaceAmong is keepsItsPlace with what it found of each follower
+// it already asked about (online), so a run of index-only migrations is
+// read once.
+func keepsItsPlaceAmong(m migration, ops []onlineIndexOp, later []migration, online map[migrationVersion]bool) bool {
+	for i, follower := range later {
+		if followsOnline(m, later[i:], online) {
+			continue
+		}
 		script := follower.sqliteNames()
 		for _, op := range ops {
 			if mentionsIdentifier(script, op.name) {
@@ -569,6 +628,21 @@ func keepsItsPlace(ops []onlineIndexOp, later []migration) bool {
 	return false
 }
 
+// followsOnline reports whether later[0] is an index-only migration that an
+// online upgrade builds after listening, after m's step: its component is
+// m's or was registered after it, so its step waits for m's (admit).
+func followsOnline(m migration, later []migration, online map[migrationVersion]bool) bool {
+	f := later[0]
+	key := migrationVersion{f.component, f.version}
+	if decided, ok := online[key]; ok {
+		return decided
+	}
+	ops := onlineIndexOps(f)
+	decided := ops != nil && dependencyClosure(f.component)[m.component] && !keepsItsPlaceAmong(f, ops, later[1:], online)
+	online[key] = decided
+	return decided
+}
+
 // admit decides, while the database opens, whether m is finished after the
 // server listens. later holds the pending migrations that follow it. It
 // reports true when the caller has nothing more to do for m now.
@@ -583,7 +657,16 @@ func (p *onlineUpgrade) admit(ctx context.Context, db *sql.DB, m migration, late
 		}
 	}
 	step := &onlineStep{m: m, needs: needs}
-	switch ops := onlineIndexOps(m); {
+	ops := onlineIndexOps(m)
+	split, splits := sqliteSplitOf(m)
+	begun := false
+	if splits {
+		var err error
+		if begun, err = sqliteSplitBegunFor(ctx, db, m); err != nil {
+			return false, err
+		}
+	}
+	switch {
 	case m.sqliteChunk != nil:
 		if _, err := db.ExecContext(ctx, createMigrationProgress); err != nil {
 			return false, err
@@ -614,13 +697,27 @@ func (p *onlineUpgrade) admit(ctx context.Context, db *sql.DB, m migration, late
 		// away what they are built on, was written to run after them. Keep
 		// the order by applying this one now; the guardrail test fails it if
 		// the table holds rows.
-		if !blocked && keepsItsPlace(ops, later) {
+		if !blocked && keepsItsPlace(m, ops, later) {
 			return false, nil
 		}
 		// Whatever its statements find when their turn comes is found then,
 		// after the server listens: a deferred migration never stops the
 		// server from starting.
 		step.kind, step.ops = onlineIndexes, ops
+	case begun:
+		// A restart: the part before listening ran (sqlite_online_split.go).
+		step.kind, step.ops = onlineIndexes, split.ops
+	case splits && !blocked:
+		if keepsItsPlace(m, split.ops, later) {
+			return false, nil
+		}
+		if needs, err := sqliteSplitRowsNeedIndexes(ctx, db, split); err != nil || needs {
+			return false, err
+		}
+		if err := beginSQLiteSplit(ctx, db, m, split); err != nil {
+			return false, err
+		}
+		step.kind, step.ops = onlineIndexes, split.ops
 	case blocked:
 		step.kind = onlineHeld
 	default:
@@ -854,7 +951,9 @@ func (p *onlineUpgrade) chunk(ctx context.Context, tx *sql.Tx, s *onlineStep) (p
 	if _, err := tx.ExecContext(ctx, `SAVEPOINT online_chunk`); err != nil {
 		return false, err
 	}
-	_, err = migrateSQLiteChunkTx(context.WithValue(ctx, onlineIndexKey{}, true), tx, s.m, true)
+	started := time.Now()
+	_, err = migrateSQLiteChunkTx(withChunkPace(context.WithValue(ctx, onlineIndexKey{}, true), &s.pace), tx, s.m, true)
+	s.pace.observe(time.Since(started))
 	var want *indexWanted
 	if errors.As(err, &want) {
 		if _, err := tx.ExecContext(ctx, `ROLLBACK TO online_chunk`); err != nil {
@@ -972,7 +1071,8 @@ func writeInterrupted(err error) bool {
 // buildWanted builds the index a backfill of s asked for, in a turn of its
 // own, and lets the backfill continue at its next turn.
 func (p *onlineUpgrade) buildWanted(ctx context.Context, db *sql.DB, s *onlineStep, wanted SQLiteIndex) error {
-	if err := buildIndexTurn(ctx, db, wanted); err != nil {
+	built, err := buildIndexTurn(ctx, db, wanted)
+	if err != nil || !built {
 		return err
 	}
 	p.mu.Lock()
@@ -987,27 +1087,22 @@ func (p *onlineUpgrade) buildWanted(ctx context.Context, db *sql.DB, s *onlineSt
 // continue from what the database holds, and no statement runs once an index
 // that is not the migration's has one of its names.
 func (p *onlineUpgrade) indexTurn(ctx context.Context, db *sql.DB, s *onlineStep) (bool, error) {
-	// A large table registered for it is rebuilt beside itself instead
-	// (sqlite_table_swap.go). Its turns come first; once it is swapped and
-	// the old table is gone, the schema shows every statement done.
-	if table := swapTarget(s.m, s.ops); table != "" {
-		handled, err := p.swapTurn(ctx, db, s, table)
-		p.mu.Lock()
-		if handled {
-			s.swap = table
-		} else {
-			s.swap = ""
-		}
-		p.mu.Unlock()
-		if handled || err != nil {
-			return false, err
-		}
-	}
 	done, err := indexOpsDone(ctx, db, s.ops)
 	if err != nil {
 		return false, err
 	}
-	next := slices.Index(done, false)
+	// Indexes are built before any is dropped: a swap of the table drops
+	// what the step drops with the same copy (swapWants).
+	next := -1
+	for i, op := range s.ops {
+		if !done[i] && !op.drop {
+			next = i
+			break
+		}
+	}
+	if next < 0 {
+		next = slices.Index(done, false)
+	}
 	if next < 0 {
 		if err := recordIndexStep(ctx, db, s); err != nil {
 			return false, err
@@ -1020,7 +1115,7 @@ func (p *onlineUpgrade) indexTurn(ctx context.Context, db *sql.DB, s *onlineStep
 	op := s.ops[next]
 	p.mu.Lock()
 	repeated := s.ran == op.name
-	s.ran, s.op = "", &op
+	s.ran, s.op, s.swap = "", &op, ""
 	p.mu.Unlock()
 	if repeated {
 		// The statement ran and the schema does not show it. Running it
@@ -1033,14 +1128,25 @@ func (p *onlineUpgrade) indexTurn(ctx context.Context, db *sql.DB, s *onlineStep
 			_, err := tx.ExecContext(ctx, op.sql)
 			return true, err
 		})
-	} else {
-		err = buildIndexTurn(ctx, db, SQLiteIndex{Name: op.name, DDL: op.sql})
+		if err != nil {
+			return false, err
+		}
+		p.mu.Lock()
+		s.ran = op.name
+		p.mu.Unlock()
+		return false, nil
 	}
+	built, err := buildIndexTurn(withChunkPace(ctx, &s.pace), db, SQLiteIndex{Name: op.name, DDL: op.sql})
 	if err != nil {
 		return false, err
 	}
 	p.mu.Lock()
-	s.ran = op.name
+	if built {
+		s.ran = op.name
+	} else {
+		// A turn of the swap that rebuilds the table with the index.
+		s.swap = op.table
+	}
 	p.mu.Unlock()
 	return false, nil
 }
@@ -1126,7 +1232,15 @@ type OnlineUpgradeStatus struct {
 	// as long as the server runs; one leaves the list when an attempt of it
 	// succeeds.
 	Failed []string
+	// Stalled is how long the upgrade has gone without a turn of its work
+	// that succeeded, once that is longer than upgradeStallAfter: failures
+	// in a row, or work that never gets a turn. Zero while it moves.
+	Stalled time.Duration
 }
+
+// upgradeStallAfter is how long the online upgrade may go without progress
+// before OnlineUpgrade says it is stalled.
+const upgradeStallAfter = 10 * time.Minute
 
 // Pending reports whether background upgrade work remains. A migration that
 // failed remains: PostgreSQL may list one it could not count among the steps.
@@ -1181,6 +1295,11 @@ func OnlineUpgrade(ctx context.Context, db *sql.DB) OnlineUpgradeStatus {
 			status.Failed = append(status.Failed, strings.TrimPrefix(err.Error(), "migration "))
 		}
 	}
+	if status.Pending() && !status.Snapshot {
+		if idle := onlineIdle(db, time.Now()); idle > upgradeStallAfter {
+			status.Stalled = idle
+		}
+	}
 	return status
 }
 
@@ -1192,6 +1311,9 @@ type OnlineBackfill struct {
 	Chunks   int
 	MaxRows  int64
 	Finished bool
+	// MaxHold is the longest one chunk took, for a report: it depends on
+	// the machine, so no test holds a backfill to it.
+	MaxHold time.Duration
 }
 
 // OnlineBackfills lists the backfills of db's online upgrade in plan order.
@@ -1205,7 +1327,7 @@ func OnlineBackfills(ctx context.Context, db *sql.DB) []OnlineBackfill {
 	var out []OnlineBackfill
 	for _, s := range p.steps {
 		if s.kind == onlineBackfill {
-			out = append(out, OnlineBackfill{Migration: migrationName(s.m), Chunks: s.chunks, MaxRows: s.maxRows, Finished: s.finished})
+			out = append(out, OnlineBackfill{Migration: migrationName(s.m), Chunks: s.chunks, MaxRows: s.maxRows, Finished: s.finished, MaxHold: s.pace.held()})
 		}
 	}
 	return out

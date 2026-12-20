@@ -50,7 +50,8 @@ func deferredPostgresIndexes(m migration) []upgradeIndex {
 	case "catalog_client_sort", "catalog_scoped_search", "catalog_latest_movie", "catalog_discovery_episode_seek",
 		"catalog_order_coordinate_seek", "catalog_person_credit_order", "catalog_search_identity", "catalog_search_rank_order",
 		"state_completed_home_window", "livetv_home_guide_indexes", "state_playlist_home",
-		"plugin_shelf_projection_seek", "plugin_projected_text_seek":
+		"plugin_shelf_projection_seek", "plugin_projected_text_seek",
+		"debrid_vault_health_index", "pluginitems_viewer_rating_index", "vault_library_indexes", "vault_list_indexes":
 		if m.version != 1 {
 			return nil
 		}
@@ -124,6 +125,8 @@ func deferredPostgresIndexes(m migration) []upgradeIndex {
 // none after it starts before it is. Each failure is logged, and
 // UpgradeProgress lists the migration (Failed) until it is finished.
 func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate MigrationGate, log *slog.Logger) {
+	// Clients write while these run: chunks give way to them.
+	ctx = withOnlineChunks(ctx)
 	db := BackgroundDB(primary)
 	tally := upgradeTallyOf(primary)
 	// An online open leaves out every migration of a chunked component and
@@ -131,19 +134,30 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 	// backfill or an index of their own. A plain migration among them (a
 	// trigger change that follows a backfill) is applied here in its turn;
 	// it used to be skipped and was never recorded on an upgraded database.
-	_, chunked := splitPostgresChunkMigrations(pendingFor(ctx))
+	all := pendingFor(ctx)
+	_, chunked := splitPostgresChunkMigrations(all)
 	late := make(map[migrationVersion]bool, len(chunked))
 	for _, m := range chunked {
 		late[migrationVersion{m.component, m.version}] = true
 	}
+	recorded, recordedErr := recordedMigrations(ctx, db)
+	// The open split these the same way (postgres_online_split.go): the
+	// split is read from the registry alone.
+	splits := postgresSplitPlan(all)
 	deferred := func(m migration) ([]upgradeIndex, bool) {
+		key := migrationVersion{m.component, m.version}
 		indexes := deferredPostgresIndexes(m)
-		return indexes, len(indexes) != 0 || m.pgChunk != nil || late[migrationVersion{m.component, m.version}]
+		if len(indexes) == 0 && !late[key] {
+			if split, ok := splits[key]; ok {
+				return split.indexes, true
+			}
+		}
+		return indexes, len(indexes) != 0 || m.pgChunk != nil || late[key]
 	}
 	// One read tells the console how many of them this start has to see
 	// finished (UpgradeProgress). The work does not depend on it.
 	counted := map[migrationVersion]func(){}
-	if recorded, err := recordedMigrations(ctx, db); err == nil {
+	if recordedErr == nil {
 		for _, m := range pendingFor(ctx) {
 			key := migrationVersion{m.component, m.version}
 			if _, ok := deferred(m); ok && !recorded[key] {
@@ -151,11 +165,12 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 			}
 		}
 	}
-	for _, m := range pendingFor(ctx) {
+	for _, m := range all {
 		indexes, ok := deferred(m)
 		if !ok {
 			continue
 		}
+		_, split := splits[migrationVersion{m.component, m.version}]
 		failures := 0 // of this migration, in a row
 		step := UpgradeStep{Migration: fmt.Sprintf("%s/%d", m.component, m.version), Activity: UpgradeMigration}
 		switch {
@@ -187,7 +202,7 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 			if err == nil {
 				var finished bool
 				finished, err = TryPostgresIndexBuild(ctx, db, func(conn *sql.Conn) error {
-					return finishDeferredPostgresIndexes(ctx, conn, gate, m, indexes, building)
+					return finishDeferredPostgresIndexes(ctx, conn, gate, m, indexes, split, building)
 				})
 				if finished {
 					break
@@ -228,7 +243,10 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 
 // building, when set, hears each index before it is built or dropped, and
 // a zero upgradeIndex once they are.
-func finishDeferredPostgresIndexes(ctx context.Context, conn *sql.Conn, gate MigrationGate, m migration, indexes []upgradeIndex, building func(index upgradeIndex)) error {
+//
+// split says m is a split migration (postgres_online_split.go) whose part
+// before listening has run: its indexes are what is left.
+func finishDeferredPostgresIndexes(ctx context.Context, conn *sql.Conn, gate MigrationGate, m migration, indexes []upgradeIndex, split bool, building func(index upgradeIndex)) error {
 	var applied bool
 	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE component=? AND version=?)`,
 		m.component, m.version).Scan(&applied); err != nil || applied {
@@ -293,7 +311,7 @@ func finishDeferredPostgresIndexes(ctx context.Context, conn *sql.Conn, gate Mig
 		return err
 	}
 	defer tx.Rollback()
-	if m.pgChunk != nil {
+	if m.pgChunk != nil || split {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM schema_migration_progress WHERE component=? AND version=?", m.component, m.version); err != nil {
 			return err
 		}

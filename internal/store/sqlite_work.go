@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"sync"
 	"sync/atomic"
@@ -28,7 +29,14 @@ type SQLiteStatementWork struct {
 type sqliteWork struct {
 	mu         sync.Mutex
 	statements map[string]SQLiteStatementWork
+	// step names what the open is doing now (a migration, "statistics"),
+	// and steps sums the statements of each.
+	step  string
+	steps map[string]map[string]SQLiteStatementWork
 }
+
+// sqliteWorkOpen is the step of work done outside any named step.
+const sqliteWorkOpen = "open"
 
 var sqliteWorkAccounts atomic.Int32
 
@@ -41,7 +49,7 @@ func AccountSQLiteWork(path string) (stop func()) {
 	if gate == nil {
 		return func() {}
 	}
-	gate.work.Store(&sqliteWork{statements: map[string]SQLiteStatementWork{}})
+	gate.work.Store(&sqliteWork{statements: map[string]SQLiteStatementWork{}, steps: map[string]map[string]SQLiteStatementWork{}, step: sqliteWorkOpen})
 	sqliteWorkAccounts.Add(1)
 	var once sync.Once
 	return func() { once.Do(func() { sqliteWorkAccounts.Add(-1) }) }
@@ -147,6 +155,73 @@ func (c *sqliteConn) loadSchema() {
 	})
 }
 
+// SQLiteStepWork returns what each statement has cost on the database file
+// at path since AccountSQLiteWork, by the step of opening it that ran it:
+// each migration by its name (component/version), "statistics" for planner
+// statistics, and "open" for everything else.
+func SQLiteStepWork(path string) map[string]map[string]SQLiteStatementWork {
+	gate := gateFor(sqliteFileURI(path))
+	if gate == nil {
+		return nil
+	}
+	work := gate.work.Load()
+	if work == nil {
+		return nil
+	}
+	work.mu.Lock()
+	defer work.mu.Unlock()
+	out := make(map[string]map[string]SQLiteStatementWork, len(work.steps))
+	for step, statements := range work.steps {
+		out[step] = make(map[string]SQLiteStatementWork, len(statements))
+		for query, cost := range statements {
+			out[step][query] = cost
+		}
+	}
+	return out
+}
+
+type sqliteWorkKey struct{}
+
+// accountStep names the step the statements that follow belong to, until
+// the returned function restores the one before. The returned context lets
+// the step name a part of itself (accountPart).
+func accountStep(ctx context.Context, db *sql.DB, step string) (context.Context, func()) {
+	gate := gateOfDB(ctx, db)
+	if gate == nil {
+		return ctx, func() {}
+	}
+	work := gate.work.Load()
+	if work == nil {
+		return ctx, func() {}
+	}
+	return context.WithValue(ctx, sqliteWorkKey{}, work), work.name(step)
+}
+
+// accountPart names a part of the step ctx accounts for: "resolver/23
+// statistics".
+func accountPart(ctx context.Context, part string) func() {
+	work, _ := ctx.Value(sqliteWorkKey{}).(*sqliteWork)
+	if work == nil {
+		return func() {}
+	}
+	work.mu.Lock()
+	step := work.step
+	work.mu.Unlock()
+	return work.name(step + " " + part)
+}
+
+func (w *sqliteWork) name(step string) func() {
+	w.mu.Lock()
+	before := w.step
+	w.step = step
+	w.mu.Unlock()
+	return func() {
+		w.mu.Lock()
+		w.step = before
+		w.mu.Unlock()
+	}
+}
+
 // accountWork adds the pages this connection read since its last statement
 // finished. database/sql serialises a connection, so the counters are read
 // between statements.
@@ -169,5 +244,14 @@ func (c *sqliteConn) accountWork(query string) {
 	cost.Runs++
 	cost.Pages += pages
 	work.statements[query] = cost
+	step := work.steps[work.step]
+	if step == nil {
+		step = map[string]SQLiteStatementWork{}
+		work.steps[work.step] = step
+	}
+	cost = step[query]
+	cost.Runs++
+	cost.Pages += pages
+	step[query] = cost
 	work.mu.Unlock()
 }

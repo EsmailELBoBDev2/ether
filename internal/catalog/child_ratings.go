@@ -365,7 +365,7 @@ func migrateChildRatingChunk(ctx context.Context, tx *sql.Tx, cursor string) (st
 		after = append(after, key)
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT key,type,content_rating,enforcement_rating,content_rating_rank
- FROM catalog_titles`+where+` ORDER BY key LIMIT ?`, append(after, ratingRankBatchSize)...)
+ FROM catalog_titles`+where+` ORDER BY key LIMIT ?`, append(after, store.ChunkRows(ctx, ratingRankBatchSize))...)
 	if err != nil {
 		return cursor, false, err
 	}

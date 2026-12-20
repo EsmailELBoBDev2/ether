@@ -199,9 +199,7 @@ var tierUntouchedTables = []string{
 	"catalog_title_short_", "catalog_alt_short_", "catalog_short_bootstrap", // Derived short-search index and repair state.
 	"catalog_person_search_fold", // Unicode mapping, independent of titles.
 	"catalog_person_title_rank",  // Derived from titles and credits by triggers.
-	// Its rebuild beside itself during an online upgrade (store.RegisterSQLiteIndexSwap).
-	"catalog_person_title_rank_swap", "catalog_person_title_rank_retired",
-	"arr_downloaded_", // Rebuilt from arr_titles, which already pins the parent keys.
+	"arr_downloaded_",            // Rebuilt from arr_titles, which already pins the parent keys.
 	// Pending favourite-episode alert totals carry their own show and episode
 	// text, so delivering them never reads the catalogue row.
 	"favorite_episode_outbox",
@@ -393,10 +391,11 @@ var tierUntouchedTables = []string{
 	// repeats its rating keys, so it does not independently pin titles.
 	"stats_report_viewer_hours", "stats_report_title_hours", "stats_report_breakdown_minutes",
 	"stats_report_edges", "stats_report_edge_hours", "stats_source_play_hours",
-	"stats_history_labels",   // Activity search labels are derived from stats_plays, which already pins titles.
-	"stats_live_home",        // Live watch totals keyed by channel ID.
-	"stats_history_daily",    // Per-user daily play totals; no title references.
-	"section_hub_membership", // Per-source membership generations; no title references.
+	"stats_history_labels",      // Activity search labels are derived from stats_plays, which already pins titles.
+	"stats_history_labels_fill", // The label backfill's watermark row; no title references.
+	"stats_live_home",           // Live watch totals keyed by channel ID.
+	"stats_history_daily",       // Per-user daily play totals; no title references.
+	"section_hub_membership",    // Per-source membership generations; no title references.
 	"stats_newsletter_", "stats_provider_days", "stats_play_timeline", "plugins_artifacts", "plugins_calls", "plugins_catalogue_",
 	"plugins_remote_hashes", "plugins_remote_hash_budget", "plugins_hash_cache", "plugins_kv_usage", "plugins_event_log", "plugins_grants", "plugins_health", "plugins_installed", "plugins_logs",
 	"plugins_proposals", "season_viewer_prefs", "plugins_settings", "plugins_derived_secrets", "agent_approvals", "agent_audit", "agent_secret_requests",
@@ -675,6 +674,10 @@ func TierUnclassifiedTables(ctx context.Context, db *sql.DB) ([]string, error) {
 }
 
 func tierDeclaredUntouched(name string) bool {
+	// An online upgrade's copy of a table it rebuilds, and what it retires.
+	if store.IsTableSwapObject(name) {
+		return true
+	}
 	for _, u := range tierUntouchedTables {
 		if name == u || (strings.HasSuffix(u, "_") && strings.HasPrefix(name, u)) {
 			return true

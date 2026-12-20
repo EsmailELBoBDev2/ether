@@ -226,15 +226,20 @@ ALTER TABLE local_roots ADD COLUMN skipped_link_target_count BIGINT NOT NULL DEF
 	const dirDiskPath = `ALTER TABLE local_dirs ADD COLUMN disk_relpath TEXT NOT NULL DEFAULT '';`
 	store.Register("localmedia", 30, dirDiskPath)
 	store.RegisterDialect("localmedia", 30, store.Postgres, dirDiskPath)
-	const contentIdentity = `
+	contentIdentity := `
 ALTER TABLE local_files ADD COLUMN content_sample TEXT NOT NULL DEFAULT '';
 CREATE INDEX local_files_content_sample ON local_files(root_id, kind, size, content_sample)
 	WHERE content_sample<>'';
 ALTER TABLE local_dirs ADD COLUMN sample_backfill INTEGER NOT NULL DEFAULT 1;
-UPDATE local_files SET manual=1 WHERE manual=0 AND match_source IN ('owner','manual');
-`
+` + store.BackfillPending(ownerMatchBackfill)
 	store.Register("localmedia", 31, contentIdentity)
 	store.RegisterDialect("localmedia", 31, store.Postgres, contentIdentity)
+	// Owner matches of older releases are marked manual after the server
+	// listens, a range of files at a time. Every reader of manual=0 also
+	// leaves out owner and manual match sources, so a file not yet marked
+	// is already treated as manual.
+	store.RegisterRangeBackfill(ownerMatchBackfill, "localmedia", 31, "local_files", "id", 2000,
+		[]string{`UPDATE local_files SET manual=1 WHERE manual=0 AND match_source IN ('owner','manual') AND $range`}, nil)
 	const versionIdentity = `
 ALTER TABLE local_files ADD COLUMN identity_mtime BIGINT;
 ALTER TABLE local_files ADD COLUMN identity_volume BIGINT;
@@ -548,3 +553,5 @@ CREATE TABLE local_personal (
 );
 CREATE INDEX local_personal_title ON local_personal(title);
 `
+
+const ownerMatchBackfill = "localmedia_owner_match_backfill"

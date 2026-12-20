@@ -94,7 +94,12 @@ CREATE TRIGGER collections_release_member_change AFTER UPDATE OF spec_id,key ON 
 		sqlite += "CREATE TRIGGER " + prefix + "_remove AFTER DELETE ON " + row.table + " BEGIN " + refresh(memberRefresh("old.key")) + " END;\n"
 		sqlite += "CREATE TRIGGER " + prefix + "_change AFTER UPDATE OF " + row.update + " ON " + row.table + " WHEN " + row.change + " BEGIN " + refresh(memberRefresh("new.key")) + " END;\n"
 	}
-	store.Register(component, 1, sqlite+refresh("true"))
+	// Projecting a collection reads its members, so the collections already
+	// there are projected after the server listens, a range at a time;
+	// OwnedCollectionSelection reads the members until then.
+	pending := store.BackfillPending(collectionReleaseBackfill)
+	store.Register(component, 1, sqlite+pending)
+	projectRange := refresh("id IN (SELECT id FROM collections_specs WHERE $range)")
 	const lock = "SELECT id INTO locked FROM collections_release_lock WHERE id=1 FOR UPDATE;"
 	pg := `
 LOCK TABLE catalog_titles, catalog_home_release, collections_specs, collections_members IN SHARE ROW EXCLUSIVE MODE;
@@ -142,7 +147,12 @@ CREATE TRIGGER collections_release_catalog_title AFTER INSERT OR DELETE OR UPDAT
 CREATE TRIGGER collections_release_catalog_home AFTER INSERT OR DELETE OR UPDATE OF checked,earliest_ts ON catalog_home_release
  FOR EACH ROW EXECUTE FUNCTION collections_release_catalog_refresh();
 `
-	store.RegisterDialect(component, 1, store.Postgres, pg+refresh("true"))
+	store.RegisterDialect(component, 1, store.Postgres, pg+pending)
+	store.RegisterRangeBackfill(collectionReleaseBackfill, component, 1, "collections_specs", "id", collectionReleaseChunk,
+		[]string{projectRange},
+		// The projection's triggers take the lock row before they refresh a
+		// collection; so does a chunk, so each sees what the other wrote.
+		[]string{"SELECT id FROM collections_release_lock WHERE id=1 FOR UPDATE", projectRange})
 
 	// Version 2 (#1729): a title or release write queues the key instead
 	// of taking collections_release_lock from a catalog_titles row trigger.
@@ -293,6 +303,14 @@ func foldCollectionReleases(ctx context.Context, db *sql.DB) (int, bool, error) 
 	err := db.QueryRowContext(ctx, `SELECT collections_release_fold(?)`, collectionReleaseFoldBatch).Scan(&n)
 	return n, true, err
 }
+
+// collectionReleaseBackfill projects the collections a server held when it
+// installed the projection.
+const collectionReleaseBackfill = "collections_release_counts_backfill"
+
+// collectionReleaseChunk is the most collections a chunk projects. Each
+// projected collection shifts the later breakpoints of its owner's totals.
+const collectionReleaseChunk = 500
 
 // collectionReleaseTotalsSQL builds what the projection's delta triggers
 // keep: for each owner and media type, and for the owner's '*' row, a

@@ -105,12 +105,14 @@ func TestUpgradeWorkBeforeListeningIsConstant(t *testing.T) {
 // slower for it.
 var upgradeRowWorkAllowed = map[store.Dialect]map[string]string{
 	store.SQLite: {
+		// A unique index follows the order backfill after the server listens.
+		"agent_message_order_index/1 agent_messages":        "a message of the owner's assistant",
+		"agent_message_order_index/1 agent_messages_thread": "a message of the owner's assistant (its index)",
 		"auth/18 auth_removed_plex_tokens":                  "a Plex sign-in that was removed",
 		"episodeorder_home_positions/1 episodeorder_groups": "an episode order someone saved for a show",
-		"keep/3 keep_jobs":                                  "a job of a kept title",
-		"keep/3 keep_jobs_due":                              "a job of a kept title (its index)",
-		"plex_shelf_generations/3 plex_shelf_generations":   "a published Plex shelf",
-		"watchlist_home_page/1 watchlist_items":             "a watchlist entry",
+		"keep/3 keep_jobs":                                "a job of a kept title",
+		"keep/3 keep_jobs_due":                            "a job of a kept title (its index)",
+		"plex_shelf_generations/3 plex_shelf_generations": "a published Plex shelf",
 	},
 	store.Postgres: {
 		"auth/18 auth_removed_plex_tokens":                               "a Plex sign-in that was removed",
@@ -119,7 +121,6 @@ var upgradeRowWorkAllowed = map[store.Dialect]map[string]string{
 		"episodeorder_home_positions/1 episodeorder_groups":              "an episode order someone saved for a show",
 		"keep/3 keep_jobs": "a job of a kept title",
 		"plex_shelf_generations/3 plex_shelf_generations": "a published Plex shelf",
-		"watchlist_home_page/1 watchlist_items":           "a watchlist entry",
 	},
 }
 
@@ -279,6 +280,15 @@ func TestOnlineBackfillChunksAreBounded(t *testing.T) {
 }
 
 func TestOnlineUpgradeMatchesOfflineUpgrade(t *testing.T) {
+	onlineUpgradeMatchesOffline(t, false)
+}
+
+// The same with every index given by a table swap (store.SwapEveryTable).
+func TestOnlineUpgradeBySwapsMatchesOfflineUpgrade(t *testing.T) {
+	onlineUpgradeMatchesOffline(t, true)
+}
+
+func onlineUpgradeMatchesOffline(t *testing.T, swapped bool) {
 	ctx := context.Background()
 	onlineDir := beta7Library(t, 1)
 	offlineDir := copyDatabase(t, onlineDir)
@@ -287,6 +297,10 @@ func TestOnlineUpgradeMatchesOfflineUpgrade(t *testing.T) {
 	defer online.Close()
 	if !store.OnlineUpgrade(ctx, online).Pending() {
 		t.Fatal("the upgrade left nothing for after listening; the fixture no longer exercises it")
+	}
+	if swapped {
+		store.SwapEveryTable(ctx, online)
+		defer wantTablesSwapped(t, online)
 	}
 	if err := store.FinishOnlineUpgrade(ctx, online); err != nil {
 		t.Fatalf("finish the online upgrade: %v", err)

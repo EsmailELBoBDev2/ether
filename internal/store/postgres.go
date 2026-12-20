@@ -504,10 +504,30 @@ func migratePostgresBatch(ctx context.Context, db *sql.DB, log *slog.Logger, gat
 		}
 	}
 	deferIndexes, _ := ctx.Value(deferPostgresIndexesKey{}).(bool)
-	if deferIndexes && !installing {
-		// Fresh schemas have no populated tables to index.
+	// Fresh schemas have no populated tables to index.
+	online := deferIndexes && !installing
+	if online {
 		steps = slices.DeleteFunc(steps, func(m migration) bool { return len(deferredPostgresIndexes(m)) != 0 })
 		chunked = nil
+	}
+	// A migration an online open splits (postgres_online_split.go) runs its
+	// part before listening here and leaves its index work for after; an
+	// offline open finishes one an online open began.
+	begun, err := postgresSplitsBegun(ctx, tx)
+	if err != nil {
+		return nil, false, err
+	}
+	var splits map[migrationVersion]postgresSplit
+	if online || len(begun) != 0 {
+		splits = postgresSplitPlan(pendingFor(ctx))
+	}
+	splitOf := func(m migration) (postgresSplit, bool) {
+		key := migrationVersion{m.component, m.version}
+		if !online && !begun[key] {
+			return postgresSplit{}, false
+		}
+		split, ok := splits[key]
+		return split, ok
 	}
 	var pending []migration
 	for _, m := range steps {
@@ -549,9 +569,37 @@ func migratePostgresBatch(ctx context.Context, db *sql.DB, log *slog.Logger, gat
 			stepStart = time.Now()
 		}
 		counted.done++
+		key := m.component + "/" + strconv.Itoa(m.version)
+		meter, err := startPostgresStep(ctx, tx)
+		if err != nil {
+			return nil, false, err
+		}
 		for _, match := range reSeedInsert.FindAllStringSubmatch(m.sqlFor(Postgres), -1) {
 			seeded[match[1]] = true
 			seeded[strings.ToLower(match[1])] = true // PostgreSQL folds unquoted identifiers.
+		}
+		if split, ok := splitOf(m); ok {
+			mv := migrationVersion{m.component, m.version}
+			if online {
+				// Recorded once RunDeferredPostgresIndexes has done the index
+				// work.
+				if !begun[mv] {
+					if err := beginPostgresSplit(ctx, tx, m, split); err != nil {
+						return nil, false, fmt.Errorf("migration %s/%d: %w", m.component, m.version, err)
+					}
+				}
+			} else {
+				if err := finishPostgresSplitInline(ctx, tx, m, split); err != nil {
+					return nil, false, fmt.Errorf("migration %s/%d: %w", m.component, m.version, err)
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(component, version) VALUES (?, ?)`, m.component, m.version); err != nil {
+					return nil, false, err
+				}
+			}
+			if err := meter.finish(ctx, tx, key); err != nil {
+				return nil, false, err
+			}
+			continue
 		}
 		// No arguments: pgx sends this over the simple query protocol, which
 		// accepts several ;-separated statements in one round trip.
@@ -568,12 +616,22 @@ func migratePostgresBatch(ctx context.Context, db *sql.DB, log *slog.Logger, gat
 		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(component, version) VALUES (?, ?)`, m.component, m.version); err != nil {
 			return nil, false, err
 		}
+		if err := meter.finish(ctx, tx, key); err != nil {
+			return nil, false, err
+		}
 		if debug {
 			log.Debug("store: applied migration", "dialect", "postgres", "component", m.component, "version", m.version, "duration", time.Since(stepStart))
 		}
 	}
 	if len(seeded) > 0 {
+		meter, err := startPostgresStep(ctx, tx)
+		if err != nil {
+			return nil, false, err
+		}
 		if err := advanceIdentities(ctx, tx, seeded); err != nil {
+			return nil, false, err
+		}
+		if err := meter.finish(ctx, tx, "identities"); err != nil {
 			return nil, false, err
 		}
 	}

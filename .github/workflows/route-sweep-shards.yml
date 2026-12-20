@@ -245,7 +245,7 @@ jobs:
           wait "$small" || status=1
           wait "$large" || status=1
           exit "$status"
-      - name: Census the idle server at both library sizes
+      - name: Census idle and online upgrade database activity
         env:
           BACKEND: ${{ inputs.backend }}
           ETHER_PERF_GATE_PG: ${{ inputs.backend == 'postgres' && 'postgres://ether:ether@127.0.0.1:5432/ether?sslmode=disable' || '' }}
@@ -254,7 +254,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/db-census"
           export ETHER_DB_CENSUS_REPORT="$RUNNER_TEMP/db-census/db-census-$BACKEND.md"
           bash scripts/ci/checks.sh run go test ./internal/app \
-            -run '^(TestIdleDatabaseCensus|TestUpgradeIndexBuildAtIdle|TestDatabaseCensusCatchesABackgroundWriter)$' \
+            -run '^(TestIdleDatabaseCensus|TestUpgradeIndexBuildAtIdle|TestUpgradeBackfillWhileWriting|TestDatabaseCensusCatchesABackgroundWriter)$' \
             -count=1 -timeout 50m -v
       - name: Retain the census
         if: always()

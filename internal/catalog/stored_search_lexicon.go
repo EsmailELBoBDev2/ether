@@ -341,7 +341,7 @@ func (c *Catalog) installSQLiteStoredLexiconChunk(ctx context.Context, tx *sql.T
 			return "", false, err
 		}
 	}
-	done, err := c.fillStoredLexiconBatch(ctx, tx, store.SQLite, storedLexiconBatch)
+	done, err := c.fillStoredLexiconBatch(ctx, tx, store.SQLite, store.ChunkRows(ctx, storedLexiconBatch))
 	if err != nil || done {
 		return "", done, err
 	}
@@ -666,7 +666,7 @@ func (c *Catalog) fillPostgresStoredLexicon(ctx context.Context) (bool, error) {
 	if err := store.LockKey(ctx, store.Postgres, tx, storedLexiconComponent); err != nil {
 		return false, err
 	}
-	done, err := c.fillStoredLexiconBatch(ctx, tx, store.Postgres, storedLexiconBatch)
+	done, err := c.fillStoredLexiconBatch(ctx, tx, store.Postgres, store.ChunkRows(ctx, storedLexiconBatch))
 	if err != nil {
 		return false, err
 	}

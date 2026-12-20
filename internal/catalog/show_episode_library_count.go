@@ -65,10 +65,8 @@ CREATE TRIGGER catalog_episode_library_title_delete AFTER DELETE ON catalog_titl
 CREATE TRIGGER catalog_episode_library_title_update AFTER UPDATE OF `+fields+` ON catalog_titles
  WHEN (old.type IN ('episode','show') OR new.type IN ('episode','show')) AND (`+changed+`) BEGIN `+
 		refresh("show_key IN (CASE WHEN old.type='show' THEN old.key ELSE old.show_key END,CASE WHEN new.type='show' THEN new.key ELSE new.show_key END)")+` END;
-`+refresh("true"))
-	store.RegisterDialect(component, 1, store.Postgres, `
-LOCK TABLE catalog_titles,catalog_show_episodes IN SHARE ROW EXCLUSIVE MODE;
-`+schema+seedEpisodeParents+";"+totalEpisodeParents+";"+`
+`+store.BackfillPending(episodeLibraryCountBackfill))
+	store.RegisterDialect(component, 1, store.Postgres, schema+store.BackfillPending(episodeLibraryCountBackfill)+`
 CREATE FUNCTION catalog_episode_library_delta() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF TG_OP='INSERT' THEN
@@ -106,6 +104,9 @@ CREATE TRIGGER catalog_episode_library_title_insert_delete AFTER INSERT OR DELET
 CREATE TRIGGER catalog_episode_library_title_update AFTER UPDATE OF `+fields+` ON catalog_titles
  FOR EACH ROW WHEN (`+changed+`) EXECUTE FUNCTION catalog_episode_library_title_change();
 `)
+	// The summary reads every series, so it is filled after the server
+	// listens; until then the count sums catalog_show_episodes directly.
+	store.RegisterBackfill(episodeLibraryCountBackfill, component, 1, episodeLibraryCountChunk(false), episodeLibraryCountChunk(true))
 	// Version 2 (#1729): every catalogue writer that changed a series'
 	// weight updated the one total row from a row trigger and held it to
 	// commit. A season backfill holds it from its first episode, then
@@ -164,6 +165,43 @@ END $$;
 	}, episodeLibraryCountTable, episodeParentCountTable)
 }
 
+const episodeLibraryCountBackfill = "catalog_episode_library_count_backfill"
+
+// episodeLibraryCountRows is the most series one chunk summarizes.
+const episodeLibraryCountRows = 2000
+
+func episodeLibraryCountChunk(pg bool) store.BackfillChunk {
+	return func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+		r, err := store.NextKeyRange(ctx, tx, "catalog_show_episodes", "a", "show_key", cursor, episodeLibraryCountRows)
+		if err != nil {
+			return "", false, err
+		}
+		if pg {
+			// Every parent row a trigger wrote is current: a change to a
+			// series refreshes its parent after the change. A chunk only
+			// adds the parents its range is missing (DO NOTHING), so a
+			// trigger's row always wins. The one change it could miss is a
+			// series' weight row deleted between this chunk's read and its
+			// insert, which would leave a parent behind; holding the range's
+			// weight rows makes such a delete wait for the chunk, and
+			// nothing else.
+			if _, err := tx.ExecContext(ctx, "SELECT 1 FROM catalog_show_episodes a WHERE "+r.Where+
+				" ORDER BY a.show_key FOR SHARE", r.Args...); err != nil {
+				return "", false, err
+			}
+		}
+		// Each new parent reaches the total through the parent triggers: on
+		// PostgreSQL the delta queue and its fold (version 2).
+		_, err = tx.ExecContext(ctx, `INSERT INTO catalog_episode_library_parent SELECT show_key,known,first_air,included
+ FROM catalog_episode_library_source a WHERE `+r.Where+`
+ ON CONFLICT(show_key) DO NOTHING`, r.Args...)
+		if err != nil {
+			return "", false, err
+		}
+		return r.Next, r.Last, nil
+	}
+}
+
 func rebuildEpisodeLibraryCount(ctx context.Context, tx *sql.Tx) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM catalog_episode_library_parent"); err != nil {
 		return err
@@ -178,7 +216,10 @@ func rebuildEpisodeLibraryCount(ctx context.Context, tx *sql.Tx) error {
 // episodeLibraryKnown uses the published total for the plain parent filter.
 // Series that could disagree with the tally are read by release date,
 // stored first airing, explicit keys or the viewer's hidden-set index.
-func (c *Catalog) episodeLibraryKnown(show core.Filter, where string, args []any) (string, []any, bool) {
+func (c *Catalog) episodeLibraryKnown(ctx context.Context, show core.Filter, where string, args []any) (string, []any, bool) {
+	if ready, err := store.Applied(ctx, c.db, episodeLibraryCountBackfill, 1); err != nil || !ready {
+		return "", nil, false
+	}
 	shapeFilter := show
 	shapeFilter.GateShowAired = false
 	shapeFilter.StepAsideProtocol, shapeFilter.StepAsideRevision = "", 0

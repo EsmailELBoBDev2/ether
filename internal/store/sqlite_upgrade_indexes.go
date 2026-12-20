@@ -62,7 +62,7 @@ func sqliteIndexesReady(ctx context.Context, db Querier, indexes []SQLiteIndex) 
 		names = append(names, index.Name)
 	}
 	var count int
-	err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM main.sqlite_schema WHERE type='index' AND name IN (`+Placeholders(len(names))+`)`, names...).Scan(&count)
+	err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM main.sqlite_schema WHERE type='index' AND name IN (`+Placeholders(len(names))+`) AND tbl_name NOT LIKE '%\_swap' ESCAPE '\'`, names...).Scan(&count)
 	return count == len(names), err
 }
 
@@ -122,7 +122,7 @@ func ApplyDeferredIndex(ctx context.Context, db *sql.DB, component string) error
 		if err != nil || !ok {
 			return err
 		}
-		if err := buildIndexTurn(ctx, db, index); err != nil {
+		if _, err := buildIndexTurn(ctx, db, index); err != nil {
 			return err
 		}
 	}
@@ -134,6 +134,11 @@ func ApplyDeferredIndex(ctx context.Context, db *sql.DB, component string) error
 // building, and the caller submits it again once it would say yes. built runs
 // once every index is there. It never blocks and never builds in the caller.
 func SubmitDeferredIndexes(db *sql.DB, component string, ready func(context.Context) bool, built func(context.Context) error) {
+	// A swap of one of the set's tables builds the set's other indexes on
+	// it in the same copy (swapWants).
+	if gate := gateOfDB(context.Background(), db); gate != nil {
+		gate.noteDeferredSet(component, ready)
+	}
 	submitOnlineTurn(db, "deferred indexes "+component, func(ctx context.Context, db *sql.DB) (bool, error) {
 		if ready != nil && !ready(ctx) {
 			return true, nil
@@ -152,7 +157,8 @@ func SubmitDeferredIndexes(db *sql.DB, component string, ready func(context.Cont
 			}
 			return true, nil
 		}
-		return false, buildIndexTurn(ctx, db, index)
+		_, err = buildIndexTurn(ctx, db, index)
+		return false, err
 	})
 }
 
@@ -162,13 +168,16 @@ func SubmitDeferredIndexes(db *sql.DB, component string, ready func(context.Cont
 // Interrupted at zero; it is counted so that a test can say so.
 type IndexBuilds struct {
 	Built, Interrupted int64
+	// Promoted counts the builds that waited for idlePromoteAfter foreground
+	// writers and then went ahead of the next one.
+	Promoted int64
 	// PassedOver counts the times a waiting build's turn went to a
 	// foreground writer that was waiting too.
 	PassedOver int64
 }
 
 type indexBuildCounts struct {
-	built, interrupted, passedOver atomic.Int64
+	built, interrupted, passedOver, promoted atomic.Int64
 }
 
 // OnlineIndexBuilds reports db's index builds since its file was first
@@ -178,7 +187,7 @@ func OnlineIndexBuilds(ctx context.Context, db *sql.DB) IndexBuilds {
 	if gate == nil {
 		return IndexBuilds{}
 	}
-	return IndexBuilds{Built: gate.indexBuilds.built.Load(), Interrupted: gate.indexBuilds.interrupted.Load(), PassedOver: gate.indexBuilds.passedOver.Load()}
+	return IndexBuilds{Built: gate.indexBuilds.built.Load(), Interrupted: gate.indexBuilds.interrupted.Load(), PassedOver: gate.indexBuilds.passedOver.Load(), Promoted: gate.indexBuilds.promoted.Load()}
 }
 
 // buildableIndex is a CREATE INDEX an index build turn runs: a plain or a
@@ -200,47 +209,95 @@ func indexBuildTarget(ddl string) (table, shape string, err error) {
 	return "", "", fmt.Errorf("store: %.80q is not a single CREATE INDEX", ddl)
 }
 
-// buildIndexTurn builds one index and its statistics in one writer turn that
-// nothing interrupts but the end of ctx. A large table is read first,
-// holding nothing, and its turn waits until no foreground writer does. It
-// logs one line per index built.
-func buildIndexTurn(ctx context.Context, db *sql.DB, index SQLiteIndex) error {
-	_, err := buildIndexTurnIf(ctx, db, index, nil)
-	return err
+// buildIndexTurn takes one writer turn toward index and reports done once
+// the index exists. Nothing interrupts a turn but the end of ctx.
+//
+// On a table larger than analyzeCopyRows an online server gives the table
+// its new indexes by rebuilding it beside itself (sqlite_table_swap.go), a
+// bounded turn at a time; done stays false until the swap is in. A table
+// that cannot be swapped is read first, holding nothing, and built in one
+// turn that waits until no foreground writer does, for at most
+// idlePromoteAfter of them (write_gate.go). Each index built in place logs
+// one line.
+func buildIndexTurn(ctx context.Context, db *sql.DB, index SQLiteIndex) (bool, error) {
+	done, _, err := buildIndexTurnIf(ctx, db, index, nil)
+	return done, err
 }
 
 // buildIndexTurnIf is buildIndexTurn for an index that is built only while
 // wanted says so. wanted is asked before the table is read, with db, and
-// again inside the writer turn, with its transaction, right before the
-// build: nothing can change the schema between that answer and the build.
-// built reports whether this turn built the index.
-func buildIndexTurnIf(ctx context.Context, db *sql.DB, index SQLiteIndex, wanted func(context.Context, Querier) (bool, error)) (built bool, err error) {
+// again inside the writer turn that builds the index or begins the swap
+// that will, with its transaction: nothing can change the schema between
+// that answer and the build. done reports that the index is there or no
+// longer wanted; built, that this turn built it in place (a swap logs its
+// own exchange).
+func buildIndexTurnIf(ctx context.Context, db *sql.DB, index SQLiteIndex, wanted func(context.Context, Querier) (bool, error)) (done, built bool, err error) {
 	table, shape, err := indexBuildTarget(index.DDL)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	exists, err := sqliteIndexExists(ctx, db, index.Name)
 	if err != nil || exists {
-		return false, err
+		return exists, false, err
+	}
+	gate := gateOfDB(ctx, db)
+	if gate != nil {
+		// A swap under way, and the table it retired, are finished first,
+		// whatever they build.
+		w := newTableSwap(table)
+		for _, part := range []string{w.swap, w.retired} {
+			exists, err := sqliteTableExists(ctx, db, part)
+			if err != nil {
+				return false, false, err
+			}
+			if exists {
+				if uniqueIndexDDL(index.DDL) {
+					// It is built in place once the swap is done.
+					_, err := gate.swapTurn(ctx, db, table, nil)
+					return false, false, err
+				}
+				done, err := gate.swapTurn(withIndexWanted(ctx, wanted), db, table, &index)
+				return done, false, err
+			}
+		}
 	}
 	if wanted != nil {
 		if ok, err := wanted(ctx, db); err != nil || !ok {
-			return false, err
+			return err == nil, false, err
 		}
 	}
 	var rows int64
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM `+quoteIdent(table)+` LIMIT ?)`, analyzeCopyRows+1).Scan(&rows); err != nil {
-		return false, fmt.Errorf("count %s: %w", table, err)
+		return false, false, fmt.Errorf("count %s: %w", table, err)
 	}
 	turn := ctx
-	if rows > analyzeCopyRows {
+	if rows > analyzeCopyRows || (gate != nil && gate.swaps.everyTable.Load() && rows > 0) {
+		// A unique index is built in place (uniqueIndexDDL).
+		if gate != nil && !uniqueIndexDDL(index.DDL) {
+			why, err := gate.swapRefusal(ctx, db, table)
+			if err != nil {
+				return false, false, err
+			}
+			if why == "" {
+				// The swap counts the indexes it puts in.
+				done, err := gate.swapTurn(withIndexWanted(ctx, wanted), db, table, &index)
+				if err != nil {
+					return false, false, fmt.Errorf("build index %s: %w", index.Name, err)
+				}
+				return done, false, nil
+			}
+			gate.warnInPlace(table, why)
+		}
 		if rows, err = preReadIndexTable(ctx, db, table, shape); err != nil {
-			return false, fmt.Errorf("read %s before building %s: %w", table, index.Name, err)
+			return false, false, fmt.Errorf("read %s before building %s: %w", table, index.Name, err)
 		}
 		turn = withSQLiteIdleWriter(ctx)
 	}
-	gate := gateOfDB(ctx, db)
 	var held time.Duration
+	var promoted int64
+	if gate != nil {
+		promoted = gate.indexBuilds.promoted.Load()
+	}
 	_, err = runOnlineStep(turn, db, func(ctx context.Context, tx *sql.Tx) (bool, error) {
 		began := time.Now()
 		defer func() { held = time.Since(began) }()
@@ -272,12 +329,16 @@ func buildIndexTurnIf(ctx context.Context, db *sql.DB, index SQLiteIndex, wanted
 		}
 	}
 	if err != nil {
-		return false, fmt.Errorf("build index %s: %w", index.Name, err)
+		return false, false, fmt.Errorf("build index %s: %w", index.Name, err)
 	}
 	if built {
 		storeLog().Info("store: built an index", "table", table, "index", index.Name, "rows", rows, "held", held.Round(time.Millisecond))
+		if gate != nil && gate.indexBuilds.promoted.Load() != promoted {
+			storeLog().Warn("store: an index build waited for a quiet moment that did not come; it went ahead of the writers waiting",
+				"table", table, "index", index.Name, "passed_over", idlePromoteAfter, "held", held.Round(time.Millisecond))
+		}
 	}
-	return built, nil
+	return true, built, nil
 }
 
 // createIndexAnalyzedTx is CreateIndexAnalyzed inside the caller's
@@ -379,4 +440,14 @@ func scanCount(count *int64, n int) []any {
 		dest = append(dest, new(any))
 	}
 	return dest
+}
+
+// SwapEveryTable makes db's online upgrade give every table that has rows
+// its new indexes by a table swap, whatever its size: tests prove the swap
+// reproduces the offline upgrade on databases too small to need one. It
+// changes what turns db's own online work takes, and nothing else.
+func SwapEveryTable(ctx context.Context, db *sql.DB) {
+	if g := gateOfDB(ctx, db); g != nil {
+		g.swaps.everyTable.Store(true)
+	}
 }

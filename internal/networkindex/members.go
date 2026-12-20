@@ -19,14 +19,23 @@ func memberRows(key, studio string) string {
 }
 
 func memberRowsFrom(from, key, studio string) string {
+	if key != "" {
+		key = "t.key=" + key
+	}
+	return memberRowsMatching(from, key, studio)
+}
+
+// memberRowsMatching is memberRowsFrom for the titles that match a condition
+// on t, "" for every title. Each of its three parts repeats the condition.
+func memberRowsMatching(from, match, studio string) string {
 	if studio == "" {
 		studio = "s.studio"
 	} else {
 		from = " FROM catalog_titles t"
 	}
 	where := " WHERE " + networkTitle + " AND " + studio + "<>''"
-	if key != "" {
-		where += " AND t.key=" + key
+	if match != "" {
+		where += " AND " + match
 	}
 	fields := ",LOWER(" + studio + ")," + memberData
 	return "SELECT CASE WHEN t.manual_type='' THEN 'nonmanual' ELSE 'manual-all' END" + fields + from + where +

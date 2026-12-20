@@ -130,7 +130,7 @@ func (c *Catalog) countStoredEpisodesBySeries(ctx context.Context, f core.Filter
 		bind = append(histArgs, args...)
 	}
 	if len(vis) == 0 && f.Group == nil {
-		if query, args, ok := c.episodeLibraryKnown(show, where, args); ok {
+		if query, args, ok := c.episodeLibraryKnown(ctx, show, where, args); ok {
 			known, bind = query, args
 		}
 	}

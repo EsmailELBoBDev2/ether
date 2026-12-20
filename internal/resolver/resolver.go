@@ -667,6 +667,13 @@ func New(indexer core.Indexer, health core.HealthChecker, db *sql.DB, cfg config
 	s.con.init(opts)
 	s.initSeaDex(opts)
 	s.loadPersisted(context.Background())
+	if s.db != nil {
+		// An upgrade reconsiders legacy runtime rejections after the server
+		// listens; reload what it changed once it is done.
+		store.WhenApplied(s.bgCtx, s.db, runtimeRejectionsBackfill, 1, func(ctx context.Context) {
+			s.applyRemote(ctx, nil, true)
+		})
+	}
 	s.queueChapterRefresh()
 	return s
 }

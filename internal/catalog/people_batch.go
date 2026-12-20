@@ -95,9 +95,17 @@ func (c *Catalog) personCredits(ctx context.Context, persons []int64, types []co
 	// one JSON array, and the rank row gives each key's popularity exactly.
 	person := "CAST(pj.value AS BIGINT)"
 	top, topArgs := personTopCreditsSQL(person, nil, types, limit)
+	rankJoin := "catalog_person_title_rank k ON k.key=kj.value AND k.person_tmdb=pj.value"
+	if !c.personRankComplete(ctx) {
+		// Until the rank table is filled after an upgrade, the credits
+		// themselves give each person's titles, and the title its
+		// popularity (personCreditKeysQuery).
+		top, topArgs = personCreditWalkSQL(person, nil, types, limit)
+		rankJoin = "catalog_titles k ON k.key=kj.value"
+	}
 	from := ` FROM json_each(?) AS pj
 		CROSS JOIN json_each((SELECT json_group_array(key) FROM (` + top + `) AS top)) AS kj
-		CROSS JOIN catalog_person_title_rank k ON k.key=kj.value AND k.person_tmdb=pj.value`
+		CROSS JOIN ` + rankJoin
 	// SQLite's CROSS JOIN keeps this join order; PostgreSQL takes no ON
 	// with CROSS JOIN, and plans the inner joins from the person's keys.
 	inner := "CROSS JOIN"

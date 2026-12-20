@@ -218,6 +218,14 @@ func (c *Catalog) storedSuccessorWindows(ctx context.Context, windows [][]any, u
 			ORDER BY e.season,e.episode LIMIT 8
 		) candidates
 	) END, '[]') FROM anchors a CROSS JOIN clock`
+	// Until the Continue projection is filled after an upgrade, read its
+	// rows from the history (WithContinueTables).
+	if c.continueTables != nil {
+		var err error
+		if query, err = c.continueTables(ctx, c.db, query); err != nil {
+			return nil, err
+		}
+	}
 	rows, err := c.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err

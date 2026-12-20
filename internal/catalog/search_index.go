@@ -398,14 +398,7 @@ func (c *Catalog) PersonCreditKeys(ctx context.Context, person int64, types []co
 	if person <= 0 || limit <= 0 || len(types) == 0 {
 		return nil, nil
 	}
-	q, args := personCreditKeysSQL(person, types, limit)
-	if store.DialectOf(c.db) == store.Postgres && !c.personRankReady.Load() {
-		in, values := personTypeArgs(person, types)
-		q = `SELECT DISTINCT t.key,t.popularity FROM catalog_credits cr JOIN catalog_titles t ON t.key=cr.key
-			WHERE cr.person_tmdb=? AND t.adult=0 AND ` + searchWithoutAlias("t.key") + ` AND t.type IN (` + in + `)
-			ORDER BY t.popularity DESC,t.key LIMIT ?`
-		args = append(values, limit)
-	}
+	q, args := c.personCreditKeysQuery(ctx, person, types, limit)
 	rows, err := c.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -495,6 +488,43 @@ func (c *Catalog) PersonFormKeys(ctx context.Context, person int64, types []core
 		out = append(out, core.RatingKey(key))
 	}
 	return out, rows.Err()
+}
+
+// personCreditKeysQuery is personCreditKeysSQL, or until the rank table is
+// complete after an upgrade (RunPostgresPersonTitleRank on PostgreSQL,
+// catalog_person_title_rank_backfill on SQLite), the credit walk it replaced.
+func (c *Catalog) personCreditKeysQuery(ctx context.Context, person int64, types []core.MediaType, limit int) (string, []any) {
+	if c.personRankComplete(ctx) {
+		return personCreditKeysSQL(person, types, limit)
+	}
+	return personCreditWalkSQL("?", []any{person}, types, limit)
+}
+
+// personCreditWalkSQL is personTopCreditsSQL read from the credits and the
+// titles, for while the rank table is not complete.
+func personCreditWalkSQL(person string, personArgs []any, types []core.MediaType, limit int) (string, []any) {
+	in := strings.TrimSuffix(strings.Repeat("?,", len(types)), ",")
+	args := append([]any{}, personArgs...)
+	for _, t := range types {
+		args = append(args, string(t))
+	}
+	return `SELECT DISTINCT t.key,t.popularity FROM catalog_credits cr JOIN catalog_titles t ON t.key=cr.key
+		WHERE cr.person_tmdb=` + person + ` AND t.adult=0 AND ` + searchWithoutAlias("t.key") + ` AND t.type IN (` + in + `)
+		ORDER BY t.popularity DESC,t.key LIMIT ?`, append(args, limit)
+}
+
+func (c *Catalog) personRankComplete(ctx context.Context) bool {
+	if store.DialectOf(c.db) == store.Postgres {
+		return c.personRankReady.Load()
+	}
+	if c.personRankReady.Load() {
+		return true
+	}
+	applied, err := store.Applied(ctx, c.db, personTitleRankComponent, 1)
+	if err == nil && applied {
+		c.personRankReady.Store(true)
+	}
+	return err == nil && applied
 }
 
 func personTypeArgs(person int64, types []core.MediaType) (string, []any) {

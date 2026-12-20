@@ -4,7 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -35,7 +42,6 @@ func swapRankRegistry(t *testing.T) string {
 	Register("swaprank", 2, `
 		CREATE INDEX swaprank_order ON swaprank(person, type, pop DESC, key);
 		DROP INDEX swaprank_top;`)
-	RegisterSQLiteIndexSwap("swaprank", 2)
 	return path
 }
 
@@ -65,16 +71,143 @@ func swapRankWrite(t *testing.T, db *sql.DB, n int) {
 	}
 }
 
-func wantSwapRankEqualsShadow(t *testing.T, db *sql.DB) {
+// wantSameRows requires that table and shadow hold the same rows.
+func wantSameRows(t *testing.T, db *sql.DB, table, shadow, columns string) {
 	t.Helper()
 	for _, query := range []string{
-		`SELECT COUNT(*) FROM (SELECT * FROM swaprank EXCEPT SELECT * FROM swaprank_shadow)`,
-		`SELECT COUNT(*) FROM (SELECT * FROM swaprank_shadow EXCEPT SELECT * FROM swaprank)`,
+		`SELECT COUNT(*) FROM (SELECT ` + columns + ` FROM ` + table + ` EXCEPT SELECT ` + columns + ` FROM ` + shadow + `)`,
+		`SELECT COUNT(*) FROM (SELECT ` + columns + ` FROM ` + shadow + ` EXCEPT SELECT ` + columns + ` FROM ` + table + `)`,
 	} {
 		if n := onlineCount(t, db, query); n != 0 {
-			t.Errorf("the table and what clients wrote differ by %d rows (%s)", n, query)
+			t.Errorf("%s and what clients wrote differ by %d rows (%s)", table, n, query)
 		}
 	}
+}
+
+// drainOnline runs every turn of db's online work that is due, calling after
+// once after each, and returns how many turns ran.
+func drainOnline(t *testing.T, db *sql.DB, after func(turn int)) int {
+	t.Helper()
+	turns := 0
+	for {
+		key, err := onlineTurn(db, time.Now())
+		if err != nil {
+			t.Fatalf("%s: %v", key, err)
+		}
+		if key == "" {
+			return turns
+		}
+		turns++
+		if after != nil {
+			after(turns)
+		}
+	}
+}
+
+func resumeOnline(t *testing.T, db *sql.DB) {
+	t.Helper()
+	if !resumeOnlineSources(context.Background(), db, func(name string, err error) { t.Errorf("resume %s: %v", name, err) }) {
+		t.Fatal("the upgrade was not resumed")
+	}
+}
+
+// swapSchema is every object of db's schema but SQLite's own, by type and
+// name, with its statement.
+func swapSchema(t *testing.T, db *sql.DB) map[string]string {
+	t.Helper()
+	rows, err := db.QueryContext(context.Background(), `SELECT type, name, COALESCE(sql,'') FROM sqlite_schema WHERE name NOT LIKE 'sqlite\_%' ESCAPE '\'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var kind, name, statement string
+		if err := rows.Scan(&kind, &name, &statement); err != nil {
+			t.Fatal(err)
+		}
+		// Online work keeps its cursors there; an offline upgrade has none.
+		if kind+" "+name != "table schema_migration_progress" {
+			out[kind+" "+name] = statement
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// wantSchemaOfOffline requires that db's schema is what an offline upgrade
+// of the same released database gives.
+func wantSchemaOfOffline(t *testing.T, db *sql.DB, released string) {
+	t.Helper()
+	offline, err := openSQLiteWithOptions(context.Background(), released, Options{Logger: quietOnlineLog()})
+	if err != nil {
+		t.Fatalf("offline upgrade: %v", err)
+	}
+	defer offline.Close()
+	online, want := swapSchema(t, db), swapSchema(t, offline)
+	for _, name := range slices.Sorted(maps.Keys(want)) {
+		if got, ok := online[name]; !ok {
+			t.Errorf("the online upgrade did not create %s", name)
+		} else if got != want[name] {
+			t.Errorf("%s differs:\nonline  %s\noffline %s", name, got, want[name])
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(online)) {
+		if _, ok := want[name]; !ok {
+			t.Errorf("the online upgrade left %s behind", name)
+		}
+	}
+}
+
+// copyReleased copies a closed released database for an offline upgrade.
+func copyReleased(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "offline.db")
+	if err := os.WriteFile(out, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func wantIntegrity(t *testing.T, db *sql.DB) {
+	t.Helper()
+	var result string
+	if err := db.QueryRowContext(context.Background(), `PRAGMA integrity_check`).Scan(&result); err != nil || result != "ok" {
+		t.Errorf("integrity check: %q %v", result, err)
+	}
+}
+
+func wantNoSwapLeft(t *testing.T, db *sql.DB, table string) {
+	t.Helper()
+	w := newTableSwap(table)
+	for _, name := range []string{w.swap, w.retired, w.state} {
+		if tableExists(t, db, name) {
+			t.Errorf("%s is left", name)
+		}
+	}
+	if n := onlineCount(t, db, `SELECT COUNT(*) FROM sqlite_schema WHERE type='trigger' AND name IN (?,?,?)`, w.triggers[0], w.triggers[1], w.triggers[2]); n != 0 {
+		t.Errorf("%d triggers of the swap are left", n)
+	}
+	if n := onlineCount(t, db, `SELECT COUNT(*) FROM sqlite_stat1 WHERE tbl IN (?,?)`, w.swap, w.retired); n != 0 {
+		t.Errorf("%d statistics rows of the swap tables are left", n)
+	}
+}
+
+func swapStatsOf(t *testing.T, db *sql.DB, table string) TableSwapStats {
+	t.Helper()
+	for _, st := range OnlineTableSwaps(context.Background(), db) {
+		if st.Table == table {
+			return st
+		}
+	}
+	t.Fatalf("%s was not swapped", table)
+	return TableSwapStats{}
 }
 
 // The table is rebuilt beside itself in bounded turns while clients write,
@@ -83,26 +216,23 @@ func wantSwapRankEqualsShadow(t *testing.T, db *sql.DB) {
 func TestOnlineIndexSwapRebuildsLargeTable(t *testing.T) {
 	ctx := context.Background()
 	path := swapRankRegistry(t)
-	viewSQL := ""
+	released := copyReleased(t, path)
 
 	db, err := openOnline(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	viewSQL = onlineSchemaSQL(t, db, "view", "swaprank_view")
+	viewSQL := onlineSchemaSQL(t, db, "view", "swaprank_view")
 	triggerSQL := onlineSchemaSQL(t, db, "trigger", "swaprank_credit_insert")
 	if status := OnlineUpgrade(ctx, db); status.Steps != 1 {
 		t.Fatalf("after the open the upgrade is %+v, want the index migration left", status)
 	}
-	report := func(name string, err error) { t.Errorf("resume %s: %v", name, err) }
-	if !resumeOnlineSources(ctx, db, report) {
-		t.Fatal("the upgrade was not resumed")
-	}
+	resumeOnline(t, db)
 	// A few turns, a client write after each, then the server stops.
-	turns, writes := 0, 0
-	for ; turns < 3; turns++ {
+	writes := 0
+	for turn := range 3 {
 		if key, err := onlineTurn(db, time.Now()); key == "" || err != nil {
-			t.Fatalf("turn %d ran %q: %v", turns, key, err)
+			t.Fatalf("turn %d ran %q: %v", turn, key, err)
 		}
 		writes++
 		swapRankWrite(t, db, writes)
@@ -115,21 +245,11 @@ func TestOnlineIndexSwapRebuildsLargeTable(t *testing.T) {
 	}
 
 	db = mustOpenOnline(t, path)
-	if !resumeOnlineSources(ctx, db, report) {
-		t.Fatal("the upgrade was not resumed after the restart")
-	}
-	for {
-		key, err := onlineTurn(db, time.Now())
-		if err != nil {
-			t.Fatalf("%s: %v", key, err)
-		}
-		if key == "" {
-			break
-		}
-		turns++
+	resumeOnline(t, db)
+	drainOnline(t, db, func(int) {
 		writes++
 		swapRankWrite(t, db, writes)
-	}
+	})
 	if status := OnlineUpgrade(ctx, db); status.Pending() || status.Done != 1 {
 		t.Fatalf("the upgrade ended at %+v", status)
 	}
@@ -137,28 +257,25 @@ func TestOnlineIndexSwapRebuildsLargeTable(t *testing.T) {
 	if begun(t, db, "swaprank", 2) {
 		t.Error("the finished migration is still marked as begun")
 	}
-	// Copied and retired a batch per turn, never the table in one.
-	if min := 2 * swapRankRows / swapBatch; turns < min {
-		t.Errorf("the swap took %d turns, want at least %d", turns, min)
+	// Copied and retired in bounded turns, never the table in one.
+	st := swapStatsOf(t, db, "swaprank")
+	if st.Over != 0 || st.MaxRows > swapBatch {
+		t.Errorf("a turn moved %d rows (%d over their pace)", st.MaxRows, st.Over)
 	}
-	if builds := OnlineIndexBuilds(ctx, db); builds.Built != 0 || builds.Interrupted != 0 {
+	if min := swapRankRows / swapBatch; st.Turns < min {
+		t.Errorf("the swap took %d turns after the restart, want at least %d", st.Turns, min)
+	}
+	if builds := OnlineIndexBuilds(ctx, db); builds.Interrupted != 0 || builds.Promoted != 0 {
 		t.Errorf("the swapped table was also indexed in place: %+v", builds)
 	}
-	wantSwapRankEqualsShadow(t, db)
-	if got := indexSQL(t, db, "swaprank_order"); !strings.Contains(got, "swaprank") || keptIndexShape(t, got) != "on swaprank ( person , type , pop desc , key )" {
+	wantSameRows(t, db, "swaprank", "swaprank_shadow", "*")
+	if got := indexSQL(t, db, "swaprank_order"); keptIndexShape(t, got) != "on swaprank ( person , type , pop desc , key )" {
 		t.Errorf("swaprank_order is %q", got)
 	}
 	if got := indexSQL(t, db, "swaprank_top"); got != "" {
 		t.Errorf("the dropped index is still there: %s", got)
 	}
-	for _, name := range []string{"swaprank_swap", "swaprank_retired"} {
-		if tableExists(t, db, name) {
-			t.Errorf("%s is left", name)
-		}
-	}
-	if n := onlineCount(t, db, `SELECT COUNT(*) FROM sqlite_schema WHERE type='trigger' AND name GLOB 'swaprank_swap_*'`); n != 0 {
-		t.Errorf("%d triggers of the swap are left", n)
-	}
+	wantNoSwapLeft(t, db, "swaprank")
 	// The trigger on the other table and the view read the new table, as
 	// they were written.
 	if got := onlineSchemaSQL(t, db, "view", "swaprank_view"); got != viewSQL {
@@ -183,12 +300,8 @@ func TestOnlineIndexSwapRebuildsLargeTable(t *testing.T) {
 	} else if rows, _, _ := strings.Cut(stat, " "); rows == "" || rows == "0" {
 		t.Errorf("swaprank_order has statistics %q", stat)
 	}
-	if n := onlineCount(t, db, `SELECT COUNT(*) FROM sqlite_stat1 WHERE tbl IN ('swaprank_swap','swaprank_retired')`); n != 0 {
-		t.Errorf("%d statistics rows of the swap tables are left", n)
-	}
-	if err := db.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&stat); err != nil || stat != "ok" {
-		t.Errorf("integrity check: %q %v", stat, err)
-	}
+	wantIntegrity(t, db)
+	wantSchemaOfOffline(t, db, released)
 }
 
 // An offline upgrade finishes a swap the server left half done by dropping
@@ -200,9 +313,7 @@ func TestOnlineIndexSwapIsFinishedOffline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !resumeOnlineSources(ctx, db, func(name string, err error) { t.Errorf("resume %s: %v", name, err) }) {
-		t.Fatal("the upgrade was not resumed")
-	}
+	resumeOnline(t, db)
 	for range 3 {
 		if key, err := onlineTurn(db, time.Now()); key == "" || err != nil {
 			t.Fatalf("turn ran %q: %v", key, err)
@@ -222,18 +333,462 @@ func TestOnlineIndexSwapIsFinishedOffline(t *testing.T) {
 	}
 	defer db.Close()
 	wantApplied(t, db, "swaprank", 2, true)
-	wantSwapRankEqualsShadow(t, db)
-	if got := indexSQL(t, db, "swaprank_order"); got == "" {
-		t.Error("swaprank_order was not built")
+	wantSameRows(t, db, "swaprank", "swaprank_shadow", "*")
+	if got := indexSQL(t, db, "swaprank_order"); !strings.Contains(got, " ON swaprank") {
+		t.Errorf("swaprank_order is %q", got)
 	}
-	for _, name := range []string{"swaprank_swap", "swaprank_retired"} {
-		if tableExists(t, db, name) {
-			t.Errorf("%s is left", name)
+	wantNoSwapLeft(t, db, "swaprank")
+	wantIntegrity(t, db)
+}
+
+const swapSteadyRows = 30_000
+
+// swapSteadyRegistry registers a large rowid table with what a swap has to
+// carry over: AUTOINCREMENT, a UNIQUE constraint a REPLACE resolves, a kept
+// named index, a trigger of its own and a view; and a migration that gives
+// it a new index. The shadow is written the same way by every client write.
+func swapSteadyRegistry(t *testing.T) string {
+	t.Helper()
+	onlineTestRegistry(t)
+	Register("swapsteady", 1, `
+		CREATE TABLE "swapsteady"(id INTEGER PRIMARY KEY AUTOINCREMENT, ext TEXT NOT NULL UNIQUE, grp INTEGER NOT NULL, score REAL NOT NULL, note TEXT);
+		CREATE INDEX swapsteady_grp ON swapsteady(grp, score DESC);
+		CREATE TABLE swapsteady_log(id INTEGER NOT NULL, score REAL NOT NULL);
+		CREATE TRIGGER swapsteady_scored AFTER UPDATE OF score ON swapsteady BEGIN
+			INSERT INTO swapsteady_log(id, score) VALUES(new.id, new.score);
+		END;
+		CREATE VIEW swapsteady_best AS SELECT grp, MAX(score) AS best, COUNT(*) AS n FROM swapsteady GROUP BY grp;
+		CREATE TABLE swapsteady_shadow(id INTEGER PRIMARY KEY, ext TEXT NOT NULL UNIQUE, grp INTEGER NOT NULL, score REAL NOT NULL, note TEXT);`)
+	path := releasedDatabase(t, fmt.Sprintf(`
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<%d)
+		INSERT INTO swapsteady(ext, grp, score, note) SELECT 'x'||i, i%%97, (i*37)%%1000/10.0, CASE i%%3 WHEN 0 THEN NULL ELSE 'n'||(i%%50) END FROM n;
+		INSERT INTO swapsteady_shadow SELECT * FROM swapsteady;
+		ANALYZE;`, swapSteadyRows))
+	Register("swapsteady", 2, `CREATE INDEX swapsteady_note ON swapsteady(note, grp);`)
+	return path
+}
+
+// swapSteadyWrite is one client transaction: an insert, a score update, a
+// delete and a REPLACE that removes the row holding an ext, each written
+// to the shadow the same way.
+func swapSteadyWrite(ctx context.Context, db *sql.DB, n int) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `INSERT INTO swapsteady(ext, grp, score, note) VALUES(?, ?, 1.5, 'new')`, fmt.Sprintf("w%d", n), n%97)
+	if err != nil {
+		return err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return err
+	}
+	victim := n*7919%swapSteadyRows + 1
+	replaced := fmt.Sprintf("x%d", (n*104729)%swapSteadyRows+1)
+	for _, step := range []struct {
+		query string
+		args  []any
+	}{
+		{`INSERT INTO swapsteady_shadow(id, ext, grp, score, note) VALUES(?, ?, ?, 1.5, 'new')`, []any{id, fmt.Sprintf("w%d", n), n % 97}},
+		{`UPDATE swapsteady SET score=score+1 WHERE id=?`, []any{victim}},
+		{`UPDATE swapsteady_shadow SET score=score+1 WHERE id=?`, []any{victim}},
+		{`DELETE FROM swapsteady WHERE id=?`, []any{victim + 11}},
+		{`DELETE FROM swapsteady_shadow WHERE id=?`, []any{victim + 11}},
+	} {
+		if _, err := tx.ExecContext(ctx, step.query, step.args...); err != nil {
+			return err
 		}
 	}
-	if n := onlineCount(t, db, `SELECT COUNT(*) FROM sqlite_schema WHERE type='trigger' AND name GLOB 'swaprank_swap_*'`); n != 0 {
-		t.Errorf("%d triggers of the swap are left", n)
+	res, err = tx.ExecContext(ctx, `INSERT OR REPLACE INTO swapsteady(ext, grp, score, note) VALUES(?, 5, 9.5, NULL)`, replaced)
+	if err != nil {
+		return err
 	}
+	if id, err = res.LastInsertId(); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO swapsteady_shadow(id, ext, grp, score, note) VALUES(?, ?, 5, 9.5, NULL)`, id, replaced); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// steadyWriter writes client transactions back to back until stopped.
+type steadyWriter struct {
+	stop   chan struct{}
+	done   sync.WaitGroup
+	writes atomic.Int64
+	err    atomic.Pointer[error]
+}
+
+func startSteadyWriter(db *sql.DB, from int) *steadyWriter {
+	w := &steadyWriter{stop: make(chan struct{})}
+	w.done.Add(1)
+	go func() {
+		defer w.done.Done()
+		for n := from; ; n++ {
+			select {
+			case <-w.stop:
+				return
+			default:
+			}
+			if err := swapSteadyWrite(context.Background(), db, n); err != nil {
+				w.err.Store(&err)
+				return
+			}
+			w.writes.Add(1)
+		}
+	}()
+	return w
+}
+
+func (w *steadyWriter) halt(t *testing.T) int64 {
+	t.Helper()
+	close(w.stop)
+	w.done.Wait()
+	if err := w.err.Load(); err != nil {
+		t.Fatalf("client write: %v", *err)
+	}
+	return w.writes.Load()
+}
+
+// swapCursor is the copy's cursor and whether the copy is complete; ok is
+// false while no swap of table is under way.
+func swapCursor(t *testing.T, db *sql.DB, table string) (cursor int64, copied, ok bool) {
+	t.Helper()
+	w := newTableSwap(table)
+	if !tableExists(t, db, w.state) {
+		return 0, false, false
+	}
+	var text string
+	if err := db.QueryRowContext(context.Background(), `SELECT cursor, copied FROM `+quoteIdent(w.state)).Scan(&text, &copied); err != nil {
+		t.Fatal(err)
+	}
+	if text != "" {
+		var err error
+		if cursor, err = strconv.ParseInt(text, 10, 64); err != nil {
+			t.Fatalf("cursor %q: %v", text, err)
+		}
+	}
+	return cursor, copied, true
+}
+
+// monotonicCursor follows a swap's cursor across turns: it never moves
+// back, and it moves on every copy turn until the copy is complete.
+type monotonicCursor struct {
+	t       *testing.T
+	db      *sql.DB
+	table   string
+	last    int64
+	seen    bool
+	copied  bool
+	turns   int
+	stalled int
+}
+
+func (m *monotonicCursor) check(int) {
+	m.t.Helper()
+	cursor, copied, ok := swapCursor(m.t, m.db, m.table)
+	if !ok {
+		return
+	}
+	if m.seen && cursor < m.last {
+		m.t.Errorf("the copy's cursor moved back from %d to %d", m.last, cursor)
+	}
+	if m.seen && !m.copied && !copied && cursor == m.last {
+		m.stalled++
+	}
+	m.last, m.seen, m.copied = cursor, true, copied
+	m.turns++
+}
+
+// #1744: a steady writer never starves the swap. Every copy turn moves the
+// cursor forward by at most its paced chunk while clients write back to
+// back, the swap completes, and the table ends with the rows the clients
+// wrote and the schema an offline upgrade gives.
+func TestIndexSwapCompletesUnderSteadyWriter(t *testing.T) {
+	ctx := context.Background()
+	path := swapSteadyRegistry(t)
+	released := copyReleased(t, path)
+	db := mustOpenOnline(t, path)
+	triggerSQL := onlineSchemaSQL(t, db, "trigger", "swapsteady_scored")
+	viewSQL := onlineSchemaSQL(t, db, "view", "swapsteady_best")
+	resumeOnline(t, db)
+
+	writer := startSteadyWriter(db, 1)
+	cursor := &monotonicCursor{t: t, db: db, table: "swapsteady"}
+	var writesAtCopy []int64
+	turns := drainOnline(t, db, func(turn int) {
+		cursor.check(turn)
+		writesAtCopy = append(writesAtCopy, writer.writes.Load())
+	})
+	writes := writer.halt(t)
+
+	if status := OnlineUpgrade(ctx, db); status.Pending() || status.Done != 1 {
+		t.Fatalf("the upgrade ended at %+v after %d turns", status, turns)
+	}
+	wantApplied(t, db, "swapsteady", 2, true)
+	if !cursor.copied {
+		t.Error("no turn saw the copy complete")
+	}
+	if cursor.stalled != 0 {
+		t.Errorf("%d copy turns did not move the cursor", cursor.stalled)
+	}
+	// Clients wrote while the copy ran, not only before or after it.
+	if len(writesAtCopy) < 2 || writesAtCopy[len(writesAtCopy)-1] == writesAtCopy[0] {
+		t.Errorf("the writer wrote %v across the swap's turns", writesAtCopy)
+	}
+	st := swapStatsOf(t, db, "swapsteady")
+	if st.Over != 0 || st.MaxRows > swapBatch || st.MaxLimit > swapBatch {
+		t.Errorf("a turn moved %d rows of a pace of at most %d (%d over)", st.MaxRows, st.MaxLimit, st.Over)
+	}
+	if min := swapSteadyRows / swapBatch; st.Turns < min {
+		t.Errorf("the swap took %d turns, want at least %d", st.Turns, min)
+	}
+	t.Logf("%d client transactions; %d swap turns of at most %d rows, longest hold %v", writes, st.Turns, st.MaxRows, st.MaxHold)
+
+	const columns = "id, ext, grp, score, note"
+	wantSameRows(t, db, "swapsteady", "swapsteady_shadow", columns)
+	wantNoSwapLeft(t, db, "swapsteady")
+	wantIntegrity(t, db)
+	wantSchemaOfOffline(t, db, released)
+	// AUTOINCREMENT carried its sequence: a new row's id is past every id
+	// the table ever held.
+	var seq, maxID int64
+	if err := db.QueryRowContext(ctx, `SELECT seq FROM sqlite_sequence WHERE name='swapsteady'`).Scan(&seq); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT MAX(id) FROM swapsteady_shadow`).Scan(&maxID); err != nil {
+		t.Fatal(err)
+	}
+	if seq < maxID {
+		t.Errorf("sqlite_sequence is %d, below the largest id %d", seq, maxID)
+	}
+	if n := onlineCount(t, db, `SELECT COUNT(*) FROM sqlite_sequence WHERE name GLOB 'swapsteady_swap*'`); n != 0 {
+		t.Errorf("%d sequences of the swap tables are left", n)
+	}
+	// Its own trigger, its view and the kept index came through as written.
+	if got := onlineSchemaSQL(t, db, "trigger", "swapsteady_scored"); got != triggerSQL {
+		t.Errorf("the trigger is now %q, was %q", got, triggerSQL)
+	}
+	if got := onlineSchemaSQL(t, db, "view", "swapsteady_best"); got != viewSQL {
+		t.Errorf("the view is now %q, was %q", got, viewSQL)
+	}
+	before := onlineCount(t, db, `SELECT COUNT(*) FROM swapsteady_log`)
+	if _, err := db.ExecContext(ctx, `UPDATE swapsteady SET score=score+1 WHERE id=(SELECT MIN(id) FROM swapsteady)`); err != nil {
+		t.Fatal(err)
+	}
+	if after := onlineCount(t, db, `SELECT COUNT(*) FROM swapsteady_log`); after != before+1 {
+		t.Errorf("the table's trigger logged %d rows for one update", after-before)
+	}
+	if a, b := onlineCount(t, db, `SELECT SUM(n) FROM swapsteady_best`), onlineCount(t, db, `SELECT COUNT(*) FROM swapsteady`); a != b {
+		t.Errorf("the view reads %d rows of the table's %d", a, b)
+	}
+	for _, name := range []string{"swapsteady_grp", "swapsteady_note"} {
+		var stat string
+		if err := db.QueryRowContext(ctx, `SELECT stat FROM sqlite_stat1 WHERE tbl='swapsteady' AND idx=?`, name).Scan(&stat); err != nil {
+			t.Errorf("%s has no statistics: %v", name, err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO swapsteady(ext, grp, score) VALUES('x1', 1, 1)`); err == nil {
+		t.Error("the UNIQUE constraint on ext did not come through")
+	}
+}
+
+// A server killed in the middle of the copy, its WAL and connections left
+// as they were, continues the copy from its cursor when it starts again.
+func TestIndexSwapResumesAfterKillMidCopy(t *testing.T) {
+	ctx := context.Background()
+	path := swapSteadyRegistry(t)
+	released := copyReleased(t, path)
+
+	killed, err := openOnline(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The process dies, so nothing of this handle runs again; its
+	// connections close at the end of the test as the kernel would.
+	t.Cleanup(func() { killed.Close() })
+	resumeOnline(t, killed)
+	var cursor int64
+	n := 0
+	for {
+		if key, err := onlineTurn(killed, time.Now()); key == "" || err != nil {
+			t.Fatalf("the swap ended before the kill (%q, %v)", key, err)
+		}
+		n++
+		if err := swapSteadyWrite(ctx, killed, n); err != nil {
+			t.Fatal(err)
+		}
+		var copied, ok bool
+		if cursor, copied, ok = swapCursor(t, killed, "swapsteady"); ok && cursor > 0 && !copied {
+			break
+		}
+	}
+	copiedRows := onlineCount(t, killed, `SELECT COUNT(*) FROM swapsteady_swap`)
+
+	db := mustOpenOnline(t, path)
+	if got := onlineCount(t, db, `SELECT COUNT(*) FROM swapsteady_swap`); got != copiedRows {
+		t.Fatalf("the copy holds %d rows after the restart, %d before", got, copiedRows)
+	}
+	if got, _, ok := swapCursor(t, db, "swapsteady"); !ok || got != cursor {
+		t.Fatalf("the cursor is %d after the restart, %d before", got, cursor)
+	}
+	resumeOnline(t, db)
+	follow := &monotonicCursor{t: t, db: db, table: "swapsteady", last: cursor, seen: true}
+	writes := n
+	drainOnline(t, db, func(turn int) {
+		follow.check(turn)
+		writes++
+		if err := swapSteadyWrite(ctx, db, writes); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if status := OnlineUpgrade(ctx, db); status.Pending() || status.Done != 1 {
+		t.Fatalf("the upgrade ended at %+v", status)
+	}
+	if follow.stalled != 0 {
+		t.Errorf("%d copy turns after the restart did not move the cursor", follow.stalled)
+	}
+	// The copy continued from its cursor: follow saw it start there and
+	// never move back, as it would for a copy begun again.
+	if follow.turns == 0 {
+		t.Error("no copy turn ran after the restart")
+	}
+	wantApplied(t, db, "swapsteady", 2, true)
+	wantSameRows(t, db, "swapsteady", "swapsteady_shadow", "id, ext, grp, score, note")
+	wantNoSwapLeft(t, db, "swapsteady")
+	wantIntegrity(t, db)
+	wantSchemaOfOffline(t, db, released)
+}
+
+// A table replaced while a swap copies it (the catalogue's tier swap moves
+// catalog_titles' triggers to its replacement and leaves the mirror ones
+// behind) is copied again from the replacement, not swapped back.
+func TestIndexSwapStartsOverWhenTheTableIsReplaced(t *testing.T) {
+	ctx := context.Background()
+	path := swapSteadyRegistry(t)
+	db := mustOpenOnline(t, path)
+	resumeOnline(t, db)
+	for {
+		if key, err := onlineTurn(db, time.Now()); key == "" || err != nil {
+			t.Fatalf("the swap ended before the replacement (%q, %v)", key, err)
+		}
+		if cursor, _, ok := swapCursor(t, db, "swapsteady"); ok && cursor > 0 {
+			break
+		}
+	}
+	// Replace the table by a copy without a quarter of its rows, as a tier
+	// swap does: the same definition (a rename writes the name quoted, as
+	// the table's was) and indexes, the triggers moved but the swap's own.
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	create := onlineSchemaSQL(t, db, "table", "swapsteady")
+	triggerSQL := onlineSchemaSQL(t, db, "trigger", "swapsteady_scored")
+	indexes := []string{onlineSchemaSQL(t, db, "index", "swapsteady_grp")}
+	for _, statement := range []string{
+		`PRAGMA legacy_alter_table=ON`,
+		`BEGIN IMMEDIATE`,
+		strings.Replace(create, `"swapsteady"`, "swapsteady_keep", 1),
+		`INSERT INTO swapsteady_keep SELECT * FROM swapsteady WHERE id%4<>1`,
+		`DELETE FROM swapsteady_shadow WHERE id%4=1`,
+		`ALTER TABLE swapsteady RENAME TO swapsteady_old`,
+		`ALTER TABLE swapsteady_keep RENAME TO swapsteady`,
+		`DROP TABLE swapsteady_old`,
+		indexes[0],
+		triggerSQL,
+		`COMMIT`,
+		`PRAGMA legacy_alter_table=OFF`,
+	} {
+		if _, err := conn.ExecContext(ctx, statement); err != nil {
+			t.Fatalf("%.60s: %v", statement, err)
+		}
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := onlineSchemaSQL(t, db, "table", "swapsteady"); got != create {
+		t.Fatalf("the replacement's definition is %q, the table's was %q", got, create)
+	}
+	drainOnline(t, db, nil)
+	if status := OnlineUpgrade(ctx, db); status.Pending() {
+		t.Fatalf("the upgrade ended at %+v", status)
+	}
+	wantSameRows(t, db, "swapsteady", "swapsteady_shadow", "id, ext, grp, score, note")
+	if got := indexSQL(t, db, "swapsteady_note"); !strings.Contains(got, " ON swapsteady(") {
+		t.Errorf("swapsteady_note is %q", got)
+	}
+	wantNoSwapLeft(t, db, "swapsteady")
+	wantIntegrity(t, db)
+}
+
+// A table that an FTS5 table indexes as its external content is swapped
+// like any other: the FTS table names it and its rowids, which the swap
+// keeps, and its triggers come back. The full-text index still matches the
+// table, and a search finds what the table holds.
+func TestIndexSwapKeepsExternalContentFTS(t *testing.T) {
+	ctx := context.Background()
+	onlineTestRegistry(t)
+	Register("swapfts", 1, `
+		CREATE TABLE swapfts(id INTEGER PRIMARY KEY, title TEXT NOT NULL, year INTEGER NOT NULL);
+		CREATE VIRTUAL TABLE swapfts_fts USING fts5(title, content='swapfts', content_rowid='id');
+		CREATE TRIGGER swapfts_ai AFTER INSERT ON swapfts BEGIN
+			INSERT INTO swapfts_fts(rowid, title) VALUES (new.id, new.title);
+		END;
+		CREATE TRIGGER swapfts_ad AFTER DELETE ON swapfts BEGIN
+			INSERT INTO swapfts_fts(swapfts_fts, rowid, title) VALUES ('delete', old.id, old.title);
+		END;
+		CREATE TRIGGER swapfts_au AFTER UPDATE OF title ON swapfts BEGIN
+			INSERT INTO swapfts_fts(swapfts_fts, rowid, title) VALUES ('delete', old.id, old.title);
+			INSERT INTO swapfts_fts(rowid, title) VALUES (new.id, new.title);
+		END;`)
+	path := releasedDatabase(t, `
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<25000)
+		INSERT INTO swapfts(id, title, year) SELECT i, 'title '||i||CASE i%7 WHEN 0 THEN ' harbour' ELSE ' meadow' END, 1950+i%70 FROM n;`)
+	Register("swapfts", 2, `CREATE INDEX swapfts_year ON swapfts(year, title);`)
+	released := copyReleased(t, path)
+
+	db := mustOpenOnline(t, path)
+	resumeOnline(t, db)
+	write := 0
+	drainOnline(t, db, func(int) {
+		write++
+		for _, statement := range []string{
+			fmt.Sprintf(`INSERT INTO swapfts(title, year) VALUES('late %d harbour', 2024)`, write),
+			fmt.Sprintf(`UPDATE swapfts SET title='renamed %d harbour' WHERE id=%d`, write, write*311%25000+1),
+			fmt.Sprintf(`DELETE FROM swapfts WHERE id=%d`, write*733%25000+1),
+		} {
+			if _, err := db.ExecContext(ctx, statement); err != nil {
+				t.Fatalf("client write: %v", err)
+			}
+		}
+	})
+	if status := OnlineUpgrade(ctx, db); status.Pending() {
+		t.Fatalf("the upgrade ended at %+v", status)
+	}
+	st := swapStatsOf(t, db, "swapfts")
+	if st.Turns == 0 {
+		t.Fatal("the table was not swapped")
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO swapfts_fts(swapfts_fts, rank) VALUES('integrity-check', 1)`); err != nil {
+		t.Errorf("the full-text index no longer matches the table: %v", err)
+	}
+	if a, b := onlineCount(t, db, `SELECT COUNT(*) FROM swapfts_fts WHERE swapfts_fts MATCH 'harbour'`), onlineCount(t, db, `SELECT COUNT(*) FROM swapfts WHERE title LIKE '%harbour%'`); a != b {
+		t.Errorf("a search finds %d rows of the table's %d", a, b)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO swapfts(title, year) VALUES('after the swap', 2025)`); err != nil {
+		t.Fatal(err)
+	}
+	if n := onlineCount(t, db, `SELECT COUNT(*) FROM swapfts_fts WHERE swapfts_fts MATCH 'after'`); n != 1 {
+		t.Errorf("a row written after the swap is found %d times", n)
+	}
+	wantNoSwapLeft(t, db, "swapfts")
+	wantIntegrity(t, db)
+	wantSchemaOfOffline(t, db, released)
 }
 
 func onlineSchemaSQL(t *testing.T, db *sql.DB, kind, name string) string {
@@ -243,4 +798,51 @@ func onlineSchemaSQL(t *testing.T, db *sql.DB, kind, name string) string {
 		t.Fatalf("%s %s: %v", kind, name, err)
 	}
 	return statement
+}
+
+// A new unique index on a large table is built in place, never by a swap:
+// the copy would keep one row of each duplicate the index refuses. With
+// duplicates the build fails and every row stays.
+func TestUniqueIndexIsBuiltInPlace(t *testing.T) {
+	ctx := context.Background()
+	onlineTestRegistry(t)
+	Register("swapuniq", 1, `CREATE TABLE swapuniq(id INTEGER PRIMARY KEY, code TEXT NOT NULL, year INTEGER NOT NULL);`)
+	path := releasedDatabase(t, `
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<25000)
+		INSERT INTO swapuniq(id, code, year) SELECT i, 'c'||(CASE WHEN i%5000=0 THEN 1 ELSE i END), 1950+i%70 FROM n;`)
+	db := mustOpenOnline(t, path)
+	SwapEveryTable(ctx, db)
+	index := SQLiteIndex{Name: "swapuniq_code", DDL: `CREATE UNIQUE INDEX swapuniq_code ON swapuniq(code)`}
+	build := func() error {
+		for range 100 {
+			done, _, err := buildIndexTurnIf(ctx, db, index, nil)
+			if err != nil || done {
+				return err
+			}
+		}
+		t.Fatal("the build did not finish in 100 turns")
+		return nil
+	}
+	if err := build(); err == nil {
+		t.Fatal("a unique index over duplicates was built")
+	}
+	if n := onlineCount(t, db, `SELECT COUNT(*) FROM swapuniq`); n != 25000 {
+		t.Fatalf("the failed build left %d of 25000 rows", n)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE swapuniq SET code='c'||id WHERE id%5000=0`); err != nil {
+		t.Fatal(err)
+	}
+	if err := build(); err != nil {
+		t.Fatalf("build the unique index: %v", err)
+	}
+	if indexSQL(t, db, "swapuniq_code") == "" {
+		t.Fatal("the unique index is not there")
+	}
+	for _, st := range OnlineTableSwaps(ctx, db) {
+		if st.Table == "swapuniq" {
+			t.Errorf("the unique index was built by a swap of %d turns", st.Turns)
+		}
+	}
+	wantNoSwapLeft(t, db, "swapuniq")
+	wantIntegrity(t, db)
 }

@@ -136,6 +136,18 @@ func olderReleases() []olderRelease {
 }
 
 func TestOnlineUpgradeFromOlderReleasesMatchesOffline(t *testing.T) {
+	olderReleasesMatchOffline(t, false)
+}
+
+// The same, with every index the online upgrade builds on a table that has
+// rows given to it by a table swap (store.SwapEveryTable): the swapped
+// tables, catalog_titles among them, end with the offline upgrade's
+// definition, indexes, triggers and the views that read them, and its rows.
+func TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline(t *testing.T) {
+	olderReleasesMatchOffline(t, true)
+}
+
+func olderReleasesMatchOffline(t *testing.T, swapped bool) {
 	for _, release := range olderReleases() {
 		if release.sqlite == nil {
 			continue
@@ -157,6 +169,9 @@ func TestOnlineUpgradeFromOlderReleasesMatchesOffline(t *testing.T) {
 			if !store.OnlineUpgrade(ctx, online).Pending() {
 				t.Fatal("the upgrade left nothing for after listening; the fixture no longer exercises the online plan")
 			}
+			if swapped {
+				store.SwapEveryTable(ctx, online)
+			}
 			if err := store.FinishOnlineUpgrade(ctx, online); err != nil {
 				t.Fatalf("finish the online upgrade: %v", err)
 			}
@@ -167,6 +182,14 @@ func TestOnlineUpgradeFromOlderReleasesMatchesOffline(t *testing.T) {
 			// under names of their own (catalog.BuildClientSortIndexes).
 			if err := store.ApplyDeferredIndex(ctx, online, catalog.ClientSortMigration); err != nil {
 				t.Fatalf("build the client sort indexes: %v", err)
+			}
+			// What that pass swapped is retired by online work, as a
+			// server's queue runs it.
+			if err := store.DrainOnlineWork(ctx, online); err != nil {
+				t.Fatalf("retire what the client sort indexes swapped: %v", err)
+			}
+			if swapped {
+				wantTablesSwapped(t, online, "catalog_titles")
 			}
 
 			options := serverStoreOptions(false)
@@ -183,10 +206,42 @@ func TestOnlineUpgradeFromOlderReleasesMatchesOffline(t *testing.T) {
 			}
 			assertSameSchema(t, clientSortAsOffline(upgradedSchema(t, online)), upgradedSchema(t, offline))
 			assertSameBackfilledRows(t, online, offline)
+			if swapped {
+				assertRepairBuildsBySwap(t, online)
+			}
 			assertIndexRepairCompletes(t, online)
 			assertIndexRepairCompletes(t, offline)
 		})
 	}
+}
+
+// assertRepairBuildsBySwap drops an index of catalog_titles and requires
+// the missing-index repair to give it back by a table swap. (A unique index
+// is built in place instead: store TestUniqueIndexIsBuiltInPlace.)
+func assertRepairBuildsBySwap(t *testing.T, db *sql.DB) {
+	t.Helper()
+	ctx := context.Background()
+	// queryLines ends each value with "|".
+	plain := strings.TrimSuffix(strings.TrimSpace(queryLines(t, db, `SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='catalog_titles' AND sql IS NOT NULL AND sql NOT LIKE 'CREATE UNIQUE%' ORDER BY name LIMIT 1`)), "|")
+	if plain == "" {
+		t.Fatal("catalog_titles has no index to drop")
+	}
+	turns := 0
+	for _, swap := range store.OnlineTableSwaps(ctx, db) {
+		if swap.Table == "catalog_titles" {
+			turns = swap.Turns
+		}
+	}
+	if _, err := db.ExecContext(ctx, `DROP INDEX "`+plain+`"`); err != nil {
+		t.Fatal(err)
+	}
+	assertIndexRepairCompletes(t, db)
+	for _, swap := range store.OnlineTableSwaps(ctx, db) {
+		if swap.Table == "catalog_titles" && swap.Turns > turns {
+			return
+		}
+	}
+	t.Errorf("the repair built %s without swapping catalog_titles", plain)
 }
 
 func TestOnlineUpgradeFromOlderReleasesMatchesOfflinePostgres(t *testing.T) {
@@ -200,9 +255,10 @@ func TestOnlineUpgradeFromOlderReleasesMatchesOfflinePostgres(t *testing.T) {
 		}
 		t.Run(release.name, func(t *testing.T) {
 			ctx := context.Background()
-			onlineURL, offlineURL := postgresSchemaURL(t, dsn), postgresSchemaURL(t, dsn)
+			onlineURL, offlineURL, resumedURL := postgresSchemaURL(t, dsn), postgresSchemaURL(t, dsn), postgresSchemaURL(t, dsn)
 			release.postgres(t, onlineURL)
 			release.postgres(t, offlineURL)
+			release.postgres(t, resumedURL)
 
 			// A server opens with the optional indexes and the chunked
 			// migrations left out, and finishes them after it listens.
@@ -233,8 +289,23 @@ func TestOnlineUpgradeFromOlderReleasesMatchesOfflinePostgres(t *testing.T) {
 			}
 			defer offline.Close()
 
+			// A server that stops before it finishes leaves the split
+			// migrations begun (store/postgres_online_split.go); an offline
+			// open finishes them.
+			begun, _, err := store.OpenWith(ctx, store.Options{URL: resumedURL, Logger: quietLog(), DeferPostgresIndexes: true})
+			if err != nil {
+				t.Fatalf("online open: %v", err)
+			}
+			begun.Close()
+			resumed, _, err := store.OpenWith(ctx, store.Options{URL: resumedURL, Logger: quietLog()})
+			if err != nil {
+				t.Fatalf("offline open after an online one: %v", err)
+			}
+			defer resumed.Close()
+
 			assertSameReceipts(t, online, offline)
-			for _, db := range []*sql.DB{online, offline} {
+			assertSameReceipts(t, resumed, offline)
+			for _, db := range []*sql.DB{online, offline, resumed} {
 				var progress sql.NullString
 				if err := db.QueryRowContext(ctx, `SELECT to_regclass('schema_migration_progress')::text`).Scan(&progress); err != nil {
 					t.Fatal(err)
@@ -247,6 +318,7 @@ func TestOnlineUpgradeFromOlderReleasesMatchesOfflinePostgres(t *testing.T) {
 				}
 			}
 			assertSameSchema(t, postgresUpgradedSchema(t, online), postgresUpgradedSchema(t, offline))
+			assertSameSchema(t, postgresUpgradedSchema(t, resumed), postgresUpgradedSchema(t, offline))
 			assertIndexRepairCompletes(t, online)
 			assertIndexRepairCompletes(t, offline)
 		})
@@ -738,5 +810,24 @@ func assertIndexRepairCompletes(t *testing.T, db *sql.DB) {
 	}
 	if status := store.IndexRepair(db); status.Pending() || status.Failed != "" {
 		t.Errorf("repair status %+v", status)
+	}
+}
+
+// wantTablesSwapped requires that db's online upgrade swapped each of want,
+// and logs every table it swapped.
+func wantTablesSwapped(t *testing.T, db *sql.DB, want ...string) {
+	t.Helper()
+	var names []string
+	for _, swap := range store.OnlineTableSwaps(context.Background(), db) {
+		names = append(names, swap.Table)
+		if swap.Over > 0 {
+			t.Errorf("%d turns of the %s swap moved more rows than their pace allowed", swap.Over, swap.Table)
+		}
+	}
+	t.Logf("swapped: %s", strings.Join(names, " "))
+	for _, table := range want {
+		if !slices.Contains(names, table) {
+			t.Errorf("the online upgrade did not swap %s", table)
+		}
 	}
 }

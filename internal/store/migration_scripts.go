@@ -18,7 +18,9 @@ type MigrationScript struct {
 
 	// Statements is the SQLite script split at its top-level semicolons,
 	// with every trigger kept whole. It runs in one transaction before the
-	// server listens, unless one of the three fields below is set.
+	// server listens, unless one of the three fields below is set. Of a
+	// migration an online open splits, it is the statements other than the
+	// plain indexes built after listening (sqlite_online_split.go).
 	Statements []string
 	// Chunked migrations run in chunks, and only the first of them before
 	// the server listens.
@@ -79,7 +81,12 @@ func MigrationScripts(since map[string]int) []MigrationScript {
 			// (admit).
 			left = left[1:]
 			ops := onlineIndexOps(m)
-			script.IndexOnly = len(ops) != 0 && !keepsItsPlace(ops, left)
+			script.IndexOnly = len(ops) != 0 && !keepsItsPlace(m, ops, left)
+			// A split migration runs only its other statements before
+			// listening (sqlite_online_split.go).
+			if split, ok := sqliteSplitOf(m); ok && !keepsItsPlace(m, split.ops, left) {
+				script.Statements = split.schema
+			}
 		}
 		out = append(out, script)
 	}

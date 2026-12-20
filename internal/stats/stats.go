@@ -51,10 +51,9 @@ CREATE INDEX stats_recovered_cancels_by_start ON stats_plays(started) WHERE reco
 		AND error='' AND (attempt_outcome='' OR attempt_outcome LIKE '%"state":"succeeded"%');`)
 	// Earlier versions inferred stalls from every pictured play with zero
 	// progress. Keep legacy stalls with recorded buffering evidence.
-	store.Register("stats", 38, `UPDATE stats_plays SET error='',start_failed=0,
-		attempt_outcome='{"state":"succeeded","stage":"playback"}'
-		WHERE error='`+stalledPictureReason+`' AND attempt_outcome LIKE '%"code":"`+stalledPictureCode+`"%'
-		AND buffer_ms<3000;`)
+	// It reads every play, so it runs after the server listens.
+	store.Register("stats", 38, store.BackfillPending(legacyStallsBackfill))
+	store.RegisterBackfill(legacyStallsBackfill, "stats", 38, legacyStallsChunk, legacyStallsChunk)
 	store.Register("stats", 35, `ALTER TABLE stats_plays ADD COLUMN transcode_node_id TEXT NOT NULL DEFAULT '';`)
 	store.Register("stats", 1, `
 CREATE TABLE stats_plays (id TEXT PRIMARY KEY,user_id INTEGER NOT NULL,rating_key INTEGER NOT NULL,username TEXT NOT NULL,title TEXT NOT NULL,platform TEXT NOT NULL,device TEXT NOT NULL,decision TEXT NOT NULL,started INTEGER NOT NULL,updated INTEGER NOT NULL,ended INTEGER NOT NULL DEFAULT 0,bytes INTEGER NOT NULL DEFAULT 0,watched_ms INTEGER NOT NULL DEFAULT 0,duration_ms INTEGER NOT NULL DEFAULT 0,completed INTEGER NOT NULL DEFAULT 0,failovers INTEGER NOT NULL DEFAULT 0,error TEXT NOT NULL DEFAULT '',timeline INTEGER NOT NULL DEFAULT 0,timeline_state TEXT NOT NULL DEFAULT '');
@@ -112,7 +111,10 @@ CREATE INDEX stats_plays_attempt_user ON stats_plays(user_id,started DESC) WHERE
 	store.Register("stats", 23, `ALTER TABLE stats_plays ADD COLUMN client_protocol TEXT NOT NULL DEFAULT '';`)
 	store.Register("stats", 24, `ALTER TABLE stats_plays ADD COLUMN release_id TEXT NOT NULL DEFAULT '';`)
 	// Older reports could accrue wall-clock time during a failed VOD start.
-	store.Register("stats", 26, `UPDATE stats_plays SET watched_ms=0 WHERE channel_id='' AND start_failed=1 AND pictured=0 AND watched_ms>0;`)
+	// It reads every play, so it runs after the server listens.
+	store.Register("stats", 26, store.BackfillPending("stats_failed_start_time_backfill"))
+	store.RegisterRangeBackfill("stats_failed_start_time_backfill", "stats", 26, "stats_plays", "id", 2000,
+		[]string{`UPDATE stats_plays SET watched_ms=0 WHERE $range AND channel_id='' AND start_failed=1 AND pictured=0 AND watched_ms>0`}, nil)
 	store.Register("stats", 27, `ALTER TABLE stats_plays ADD COLUMN timeline_position BIGINT NOT NULL DEFAULT -1;
 UPDATE stats_plays SET timeline=0 WHERE ended=0;`)
 	store.Register("stats", 28, `ALTER TABLE stats_plays ADD COLUMN screen_width INTEGER NOT NULL DEFAULT 0;
@@ -1260,6 +1262,16 @@ func (s *Service) readHistory(ctx context.Context, since, until time.Time, user 
 	// Resolving labels, reading rows, and counting totals must see the same
 	// plays, including concurrent writes and viewer renames.
 	d := store.DialectOf(s.db)
+	// Ask before the snapshot opens, so that a receipt seen here is in it
+	// (and the question takes no second connection while tx holds one).
+	daily, err := store.Applied(ctx, s.db, historyDailyBackfill, 1)
+	if err != nil {
+		return page, fmt.Errorf("read history totals: %w", err)
+	}
+	labels, err := store.Applied(ctx, s.db, historyLabelsBackfill, 1)
+	if err != nil {
+		return page, fmt.Errorf("read history labels: %w", err)
+	}
 	opts := &sql.TxOptions{ReadOnly: true}
 	if d == store.Postgres {
 		opts.Isolation = sql.LevelRepeatableRead
@@ -1276,7 +1288,7 @@ func (s *Service) readHistory(ctx context.Context, since, until time.Time, user 
 		if needle == "" || strings.ContainsRune(needle, 0) {
 			return historyPage{Rows: []Play{}}, nil
 		}
-		filter, err = s.historySearch(ctx, tx, d, needle)
+		filter, err = s.historySearch(ctx, tx, d, needle, labels)
 		if err != nil {
 			return page, fmt.Errorf("read history labels: %w", err)
 		}
@@ -1295,7 +1307,7 @@ func (s *Service) readHistory(ctx context.Context, since, until time.Time, user 
 		page.Rows = mergeHistory(page.Rows, visible, limit)
 	}
 	if withTotals {
-		page.Totals, err = readHistoryTotals(ctx, tx, d, since, until, user, filter)
+		page.Totals, err = readHistoryTotals(ctx, tx, d, since, until, user, filter, daily)
 		if err == nil && len(visible) > 0 {
 			err = addPendingHistoryTotals(ctx, tx, &page.Totals, listWhere, listArgs, visible)
 		}
@@ -1306,12 +1318,14 @@ func (s *Service) readHistory(ctx context.Context, since, until time.Time, user 
 	return page, nil
 }
 
-func readHistoryTotals(ctx context.Context, tx *sql.Tx, d store.Dialect, since, until time.Time, user int64, filter historyFilter) (historyTotals, error) {
+// daily says the daily totals hold every play (historyDailyBackfill); until
+// they do, the totals are read from the plays.
+func readHistoryTotals(ctx context.Context, tx *sql.Tx, d store.Dialect, since, until time.Time, user int64, filter historyFilter, daily bool) (historyTotals, error) {
 	var totals historyTotals
 	var groups string
 	var groupArgs []any
 	if filter.clause == "" || filter.complementDimension != "" {
-		groups, groupArgs = historyDailyGroups(d, since, until, user)
+		groups, groupArgs = historyDailyGroups(d, since, until, user, daily)
 	}
 	if filter.clause != "" {
 		where, args := historyWindow(since, until, user)
@@ -1340,16 +1354,16 @@ func readHistoryTotals(ctx context.Context, tx *sql.Tx, d store.Dialect, since, 
 	return totals, err
 }
 
-func historyDailyGroups(d store.Dialect, since, until time.Time, user int64) (string, []any) {
+func historyDailyGroups(d store.Dialect, since, until time.Time, user int64, daily bool) (string, []any) {
 	const day = historyDaySeconds * time.Second
 	first := since.UTC().Truncate(day)
 	if first.Unix() < since.Unix() {
 		first = first.Add(day)
 	}
 	end := until.UTC().Truncate(day)
-	if !first.Before(end) {
-		// No whole UTC day fits. Read the window once even if both ends fall
-		// on the same day.
+	if !first.Before(end) || !daily {
+		// No whole UTC day fits, or the daily totals are still being filled.
+		// Read the window once even if both ends fall on the same day.
 		where, args := historyWindow(since, until, user)
 		return historyViewerGroups(d, where, "", true), append(args, args...)
 	}
@@ -1761,4 +1775,22 @@ func (s *Service) dailyKinds(ctx context.Context, out *Summary, where string, ar
 		out.DailyKinds = append(out.DailyKinds, d)
 	}
 	return rows.Err()
+}
+
+const legacyStallsBackfill = "stats_legacy_stalls_backfill"
+
+func legacyStallsChunk(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+	r, err := store.NextKeyRange(ctx, tx, "stats_plays", "p", "id", cursor, 2000)
+	if err != nil {
+		return "", false, err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE stats_plays SET error='',start_failed=0,
+		attempt_outcome='{"state":"succeeded","stage":"playback"}'
+		WHERE id IN (SELECT p.id FROM stats_plays p WHERE `+r.Where+`)
+		AND error='`+stalledPictureReason+`' AND attempt_outcome LIKE '%"code":"`+stalledPictureCode+`"%'
+		AND buffer_ms<3000`, r.Args...)
+	if err != nil {
+		return "", false, err
+	}
+	return r.Next, r.Last, nil
 }

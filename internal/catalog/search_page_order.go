@@ -17,7 +17,10 @@ func (c *Catalog) searchOrderProjection(order core.SearchPageOrder, now time.Tim
 	case core.SortTitle:
 		title = "t.sort_title"
 		if order.SeriesTitleSort {
-			title = `CASE WHEN t.type='episode' THEN COALESCE(NULLIF(t.episode_show_sort_title,''),t.sort_title)
+			// An upgrade copies the series titles after the server listens;
+			// an episode not reached yet reads its series row.
+			title = `CASE WHEN t.type='episode' THEN COALESCE(NULLIF(t.episode_show_sort_title,''),
+				NULLIF((SELECT s.sort_title FROM catalog_titles s WHERE s.key=t.show_key AND s.type='show'),''),t.sort_title)
 				ELSE t.sort_title END`
 		}
 		if order.EpisodeTitleTieBreak {

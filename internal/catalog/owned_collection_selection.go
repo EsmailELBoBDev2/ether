@@ -18,8 +18,11 @@ type OwnedCollectionSelection struct {
 	base, witness string
 	args          []any
 	scoped        bool
-	now, owner    int64
-	typ           core.MediaType
+	// counted says the release totals hold every collection
+	// (collectionReleaseBackfill); until then the page counts its rows.
+	counted    bool
+	now, owner int64
+	typ        core.MediaType
 }
 
 func (s *OwnedCollectionSelection) order(ctx context.Context) string {
@@ -50,7 +53,10 @@ func newOwnedCollectionSelection(db *sql.DB, now time.Time, owner int64, typ cor
 		WHERE cm.spec_id=s.id AND t.adult=0 AND ` + collectionMemberReleasedSQL + ` LIMIT 1 OFFSET 0
 	)`
 	args := []any{owner, typ, typ, now.Unix()}
-	if scope == "" {
+	// An upgrade fills the projection after the server listens; until it
+	// has, the witness reads the members, as a scoped selection does.
+	projected, _ := store.Applied(context.Background(), db, collectionReleaseBackfill, 1)
+	if scope == "" && projected {
 		witness = `EXISTS(SELECT 1 FROM collections_release_projection p WHERE p.id=s.id AND p.release_at<=?)`
 		if store.DialectOf(db) == store.Postgres {
 			// A collection with a queued member write is read from its
@@ -71,7 +77,8 @@ func newOwnedCollectionSelection(db *sql.DB, now time.Time, owner int64, typ cor
 		args = append(args, scopeArgs...)
 		witness += ")"
 	}
-	return &OwnedCollectionSelection{db: db, base: base, witness: witness, args: args, scoped: scope != "", now: now.Unix(), owner: owner, typ: typ}
+	return &OwnedCollectionSelection{db: db, base: base, witness: witness, args: args, scoped: scope != "", counted: scope == "" && projected,
+		now: now.Unix(), owner: owner, typ: typ}
 }
 
 func (s *OwnedCollectionSelection) ExceptionIDs(ctx context.Context) ([]int64, error) {
@@ -99,7 +106,7 @@ func (s *OwnedCollectionSelection) Page(ctx context.Context, visibleExceptions [
 	}
 	where += ")"
 	var total int
-	if s.scoped {
+	if !s.counted {
 		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*)`+where, s.args...).Scan(&total); err != nil {
 			return nil, 0, err
 		}

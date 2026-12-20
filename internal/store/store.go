@@ -696,9 +696,11 @@ func openSQLiteWithOptions(ctx context.Context, path string, opts Options) (*sql
 	// Routine refreshes of existing statistics wait for maintenance.
 	if !opts.DeferPlannerStats {
 		WorkProgress(ctx, "optimizing", 0, 0)
+		_, restoreStep := accountStep(ctx, db, "statistics")
 		if _, err := refreshStatistics(ctx, db, true); err != nil {
 			log.Warn("store: could not refresh planner statistics", "err", err)
 		}
+		restoreStep()
 	}
 	if path != ":memory:" {
 		if err := db.PingContext(ctx); err != nil {
@@ -916,43 +918,12 @@ func migrateSQLitePlan(ctx context.Context, db *sql.DB, log *slog.Logger, progre
 		} else if done {
 			continue
 		}
-		if plan != nil {
-			handled, err := plan.admit(ctx, db, m, pending[i+1:])
-			if err != nil {
-				return fmt.Errorf("migration %s/%d: %w", m.component, m.version, err)
-			}
-			if handled {
-				continue
-			}
-		}
-		report(progress, Progress{Stage: StageMigrate, Name: fmt.Sprintf("%s/%d", m.component, m.version), Done: i, Total: len(pending)})
-		debug := debuggate.Enabled(ctx, log)
-		var stepStart time.Time
-		if debug {
-			log.Debug("store: applying migration", "dialect", "sqlite", "component", m.component, "version", m.version, "step", i+1, "total", len(pending))
-			stepStart = time.Now()
-		}
-		gate.extendMaintenance(time.Now().Add(maintenanceHold))
-		if m.sqliteChunk != nil {
-			if err := migrateSQLiteChunks(ctx, db, m); err != nil {
-				return fmt.Errorf("migration %s/%d: %w", m.component, m.version, err)
-			}
-			continue
-		}
-		tx, err := db.BeginTx(ctx, nil)
-		if err != nil {
+		stepCtx, restoreStep := accountStep(ctx, db, migrationName(m))
+		if err := applySQLiteStep(stepCtx, db, log, progress, gate, plan, m, i, pending); err != nil {
+			restoreStep()
 			return err
 		}
-		if err := applySQLiteMigration(ctx, tx, m); err != nil {
-			tx.Rollback()
-			return fmt.Errorf("migration %s/%d: %w", m.component, m.version, err)
-		}
-		if err := tx.Commit(); err != nil {
-			return err
-		}
-		if debug {
-			log.Debug("store: applied migration", "dialect", "sqlite", "component", m.component, "version", m.version, "duration", time.Since(stepStart))
-		}
+		restoreStep()
 	}
 	for _, m := range steps {
 		if m.sqliteRepair == nil {
@@ -965,7 +936,10 @@ func migrateSQLitePlan(ctx context.Context, db *sql.DB, log *slog.Logger, progre
 			after := plan.stepFor(m)
 			queued := after != nil
 			if !queued {
-				if err := db.QueryRowContext(ctx, m.sqliteRepair.pendingSQL).Scan(&queued); err != nil {
+				_, restoreStep := accountStep(ctx, db, migrationName(m)+" repair")
+				err := db.QueryRowContext(ctx, m.sqliteRepair.pendingSQL).Scan(&queued)
+				restoreStep()
+				if err != nil {
 					return fmt.Errorf("migration %s/%d repair: %w", m.component, m.version, err)
 				}
 			}
@@ -977,6 +951,48 @@ func migrateSQLitePlan(ctx context.Context, db *sql.DB, log *slog.Logger, progre
 		if err := migrateSQLiteRepair(ctx, db, m.sqliteRepair); err != nil {
 			return fmt.Errorf("migration %s/%d repair: %w", m.component, m.version, err)
 		}
+	}
+	return nil
+}
+
+// applySQLiteStep applies pending[i], or leaves it to plan.
+func applySQLiteStep(ctx context.Context, db *sql.DB, log *slog.Logger, progress func(Progress), gate *writeGate, plan *onlineUpgrade, m migration, i int, pending []migration) error {
+	if plan != nil {
+		handled, err := plan.admit(ctx, db, m, pending[i+1:])
+		if err != nil {
+			return fmt.Errorf("migration %s/%d: %w", m.component, m.version, err)
+		}
+		if handled {
+			return nil
+		}
+	}
+	report(progress, Progress{Stage: StageMigrate, Name: fmt.Sprintf("%s/%d", m.component, m.version), Done: i, Total: len(pending)})
+	debug := debuggate.Enabled(ctx, log)
+	var stepStart time.Time
+	if debug {
+		log.Debug("store: applying migration", "dialect", "sqlite", "component", m.component, "version", m.version, "step", i+1, "total", len(pending))
+		stepStart = time.Now()
+	}
+	gate.extendMaintenance(time.Now().Add(maintenanceHold))
+	if m.sqliteChunk != nil {
+		if err := migrateSQLiteChunks(ctx, db, m); err != nil {
+			return fmt.Errorf("migration %s/%d: %w", m.component, m.version, err)
+		}
+		return nil
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	if err := applySQLiteMigration(ctx, tx, m); err != nil {
+		tx.Rollback()
+		return fmt.Errorf("migration %s/%d: %w", m.component, m.version, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if debug {
+		log.Debug("store: applied migration", "dialect", "sqlite", "component", m.component, "version", m.version, "duration", time.Since(stepStart))
 	}
 	return nil
 }

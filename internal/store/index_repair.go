@@ -927,7 +927,7 @@ func sqliteIndexRepairTurn(plan indexPlan, state *indexRepairState, ix ExpectedI
 		}
 		began := time.Now()
 		state.update(func(s *IndexRepairStatus) { s.Rebuilding = ix.Name })
-		built, err := buildIndexTurnIf(ctx, db, SQLiteIndex{Name: ix.Name, DDL: create + quoteIdent(ix.Name) + ` ` + ix.Def}, wanted)
+		done, built, err := buildIndexTurnIf(ctx, db, SQLiteIndex{Name: ix.Name, DDL: create + quoteIdent(ix.Name) + ` ` + ix.Def}, wanted)
 		if err != nil {
 			state.update(func(s *IndexRepairStatus) { s.Rebuilding = "" })
 			if errors.Is(err, context.Canceled) || writeInterrupted(err) {
@@ -940,6 +940,12 @@ func sqliteIndexRepairTurn(plan indexPlan, state *indexRepairState, ix ExpectedI
 			state.fail(ix.Name, err)
 			log.Warn("database: could not rebuild a missing index; the next database check tries again", "index", ix.Name, "err", err)
 			return true, nil
+		}
+		if !done {
+			// A large table gets the index by a swap, a turn at a time
+			// (sqlite_table_swap.go), or a swap of the table under way
+			// finishes first: the unit takes the next turn.
+			return false, nil
 		}
 		if stale {
 			// The schema is being upgraded: this unit leaves it alone, and

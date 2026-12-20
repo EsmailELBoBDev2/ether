@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -242,6 +243,10 @@ func TestHomeUpgradeProbe(t *testing.T) {
 		t.Run(fmt.Sprint(scale), func(t *testing.T) {
 			store.CaptureCallSites(true)
 			defer store.CaptureCallSites(false)
+			if depth, _ := strconv.Atoi(os.Getenv("PROBE_DEPTH")); depth > 0 {
+				store.SetCallSiteDepth(depth)
+				defer store.SetCallSiteDepth(1)
+			}
 			f := newHomeUpgradeFixture(t, scale, os.Getenv("PROBE_WORKERS") != "")
 			ctx := context.Background()
 			t.Logf("scale %d upgrade: %+v", scale, store.OnlineUpgrade(ctx, f.a.db))
@@ -260,6 +265,15 @@ func TestHomeUpgradeProbe(t *testing.T) {
 						sites := map[string]string{}
 						for _, x := range m.statements {
 							sites[strings.Join(strings.Fields(x.SQL), " ")] += fmt.Sprintf(" %s x%d", x.Site, x.Count)
+						}
+						if want := os.Getenv("PROBE_GREP"); want != "" {
+							for _, x := range m.statements {
+								for _, w := range strings.Split(want, ",") {
+									if strings.HasPrefix(x.Site, w) {
+										t.Logf("     GREP x%d rows=%d %s", x.Count, x.Rows, x.Site)
+									}
+								}
+							}
 						}
 						if os.Getenv("PROBE_ADMISSION") != "" {
 							for _, x := range m.statements {

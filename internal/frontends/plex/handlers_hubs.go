@@ -670,6 +670,9 @@ type hubTitlePage struct {
 	leaves          *hubLeafCounts
 	projectedLeaves map[frontend.RatingKey]frontend.AiredEpisodeTally
 	episodeOrder    *episodeOrderView
+	// homeTallies holds the aired and played episode counts of every show
+	// on a Home screen, read once for all of its hubs.
+	homeTallies *homeEpisodeTallies
 }
 
 func (s *Server) withHubVersionPage(ctx context.Context, pr *Request, titles []frontend.Title) context.Context {
@@ -741,6 +744,7 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 		if buildingHomeScreen(ctx) {
 			ctx, batch.spokenCounts = s.homeSpokenFacts(ctx, pr, all)
 			batch.spokenPrepared = true
+			batch.homeTallies = s.prefetchHomeEpisodeTallies(ctx, pr, all)
 		}
 		batch.state = s.stateFor(ctx, pr, watch)
 		if pr.User != nil {
@@ -1232,12 +1236,12 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	for _, hub := range hubs {
 		if hub.ID != "home.ondeck" && frontend.HomePurpose(hub) != "continue" && (!filterPromoted || hub.Promoted) {
 			specs = append(specs, hubSpec{Hub: hub})
-			candidates = append(candidates, hub.Items...)
+			candidates = append(candidates, hubCandidates(hub)...)
 		}
 	}
 	for _, hub := range discovery {
 		specs = append(specs, hubSpec{Hub: hub})
-		candidates = append(candidates, hub.Items...)
+		candidates = append(candidates, hubCandidates(hub)...)
 	}
 	for _, spec := range progress {
 		if !spec.membershipChecked {
@@ -1356,6 +1360,15 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		return homeBuild{mc: mc, err: err}
 	}
 	return assemble(paintedRows)
+}
+
+// hubCandidates lists the cards a shelf selects from: its published
+// membership when a preview was cut from it.
+func hubCandidates(hub frontend.Hub) []frontend.Title {
+	if hub.PublishedItems != nil {
+		return hub.PublishedItems
+	}
+	return hub.Items
 }
 
 // Empty recommendation publications are valid. Their next revision

@@ -612,6 +612,9 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 			_, err := a.pluginPlayableTitle(ctx, kindCatalog, viewer, key)
 			return err
 		},
+		AuthorizeMany: func(ctx context.Context, viewer *core.Viewer, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
+			return a.pluginPlayableKeys(ctx, kindCatalog, viewer, keys)
+		},
 		ProbeCache:  a.playback,
 		ProbeStream: probeStream,
 		FFmpegPath: func() string {
@@ -1073,17 +1076,45 @@ func (a *App) pluginPlayableTitle(ctx context.Context, kindCatalog *adapters.Kin
 	if err != nil {
 		return nil, core.ErrNotFound
 	}
-	if !a.pluginLibraryGrantsItem(ctx, kindCatalog, u, piv) {
-		return nil, core.ErrNotFound
-	}
-	if u.MaxContentRating != "" && piv.Title.ContentRating != "" && contentrating.Exceeds(piv.Title.ContentRating, u.MaxContentRating) {
-		return nil, core.ErrNotFound
-	}
-	if !experience.TitleAllowed(a.safety, u, &piv.Title) {
+	if !a.pluginLibraryGrantsItem(ctx, kindCatalog, u, piv) || !a.pluginTitlePolicyAllows(u, &piv.Title) {
 		return nil, core.ErrNotFound
 	}
 	t := piv.Title
 	return &t, nil
+}
+
+// pluginPlayableKeys is pluginPlayableTitle for a page of keys: the viewer's
+// policy, the items and their library grants are each read once for the
+// page, so a listing's statements do not grow with its card count. Unknown
+// and refused keys are absent from the result.
+func (a *App) pluginPlayableKeys(ctx context.Context, kindCatalog *adapters.KindCatalog, viewer *core.Viewer, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
+	allowed := make(map[core.RatingKey]bool, len(keys))
+	if viewer == nil || viewer.ID <= 0 || a.users == nil || kindCatalog == nil || len(keys) == 0 {
+		return allowed, nil
+	}
+	u, err := a.users.PolicyUser(ctx, viewer.ID)
+	if err != nil || u == nil {
+		return allowed, nil
+	}
+	pivs, err := kindCatalog.ItemsMany(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
+	for key, granted := range a.pluginLibraryGrants(ctx, kindCatalog, u, pivs) {
+		if piv := pivs[key]; granted && a.pluginTitlePolicyAllows(u, &piv.Title) {
+			allowed[key] = true
+		}
+	}
+	return allowed, nil
+}
+
+// pluginTitlePolicyAllows applies the viewer's rating limit and safety
+// policy to a plugin item the viewer's libraries already grant.
+func (a *App) pluginTitlePolicyAllows(u *core.User, title *core.Title) bool {
+	if u.MaxContentRating != "" && title.ContentRating != "" && contentrating.Exceeds(title.ContentRating, u.MaxContentRating) {
+		return false
+	}
+	return experience.TitleAllowed(a.safety, u, title)
 }
 
 // pluginLibraryGrantsItem applies app publication and library membership to

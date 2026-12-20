@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/keep"
@@ -106,8 +108,12 @@ func (p *pass) send(ctx context.Context, j keep.Job, a debrid.KeepInventory, rel
 	defer cancel()
 	var row keep.Dispatch
 	private := rel.Private || core.PrivateHashSeen(rel.InfoHash)
-	q := debrid.KeepAdd{Purpose: debrid.KeepPurposeNew, Release: rel, Download: p.Download && !private, Sends: j.Adds}
+	canDownload := func() bool { return !private && p.Download != nil && p.Download() }
+	q := debrid.KeepAdd{Purpose: debrid.KeepPurposeNew, Release: rel, Download: canDownload(), Sends: j.Adds}
 	q.Authorize = func(ctx context.Context, req debrid.KeepDispatch) error {
+		if !req.CachedOnly && !canDownload() {
+			return keep.ErrStale
+		}
 		if req.CredentialFP != a.CredentialFP || !current(p.accounts) {
 			return keep.ErrStale
 		}
@@ -129,22 +135,71 @@ func (p *pass) send(ctx context.Context, j keep.Job, a debrid.KeepInventory, rel
 		return err
 	}
 	q.AuthorizeSelect = func(ctx context.Context, sel debrid.KeepSelection) error {
-		// A renewal may have advanced the revision since the step started.
-		live, err := p.Store.Job(ctx, j.ID)
-		if err != nil {
-			return err
-		}
-		if live.OwnerNode != j.OwnerNode || !current(p.accounts) {
-			return keep.ErrStale
-		}
-		if err = p.Store.CheckLease(ctx, live); err != nil {
-			return err
-		}
-		_, err = p.Store.BindSelection(ctx, row.ID, sel.ItemID, sel.FileIDs)
-		return err
+		return p.bindSelection(ctx, j, row.ID, sel)
 	}
 	receipt, err := p.Add(ctx, a.ProviderID, q)
 	return receipt, row, err
+}
+
+func (p *pass) bindSelection(ctx context.Context, j keep.Job, id string, sel debrid.KeepSelection) error {
+	// A renewal may have advanced the revision since the step started.
+	live, err := p.Store.Job(ctx, j.ID)
+	if err != nil {
+		return err
+	}
+	if live.OwnerNode != j.OwnerNode || !current(p.accounts) {
+		return keep.ErrStale
+	}
+	if err = p.Store.CheckLease(ctx, live); err != nil {
+		return err
+	}
+	_, err = p.Store.BindSelection(ctx, id, sel.ItemID, sel.FileIDs)
+	return err
+}
+
+func (p *pass) resume(ctx context.Context, j keep.Job, d keep.Dispatch) runner.Result {
+	r := runner.Result{Coverage: j.Coverage}
+	stop := func(reason string) runner.Result {
+		slog.Warn("keep: selection stopped", "dispatch", d.ID, "reason", reason)
+		if !runner.IsPermanent(r.Err) {
+			r.Verdict = runner.Unverified
+		}
+		return r
+	}
+	switch {
+	case d.InstallID != p.InstallID:
+		return stop("another installation")
+	case d.ProviderKind != config.DebridRealDebrid:
+		return stop("unsupported provider")
+	case d.SelectCount >= keep.MaxSelections:
+		return stop("selections spent")
+	}
+	rel := core.Release{Protocol: core.ProtocolTorrent, ID: d.ReleaseID, Name: d.ReleaseName, InfoHash: d.ContentKey}
+	if d.Target != "" {
+		if err := json.Unmarshal([]byte(d.Target), &rel.Target); err != nil || rel.Target == nil {
+			r.Err = runner.Permanent(errors.New("keep: invalid stored file target"))
+			return stop("invalid stored file target")
+		}
+	}
+	var sent bool
+	r.Err = p.ResumeSelection(ctx, d.ProviderID, debrid.KeepResume{Sent: &sent,
+		ClaimID: d.ClaimID, CredentialFP: d.CredentialFP, ItemID: d.ItemID, SelectCount: d.SelectCount, Release: rel,
+		AuthorizeSelect: func(ctx context.Context, sel debrid.KeepSelection) error {
+			return p.bindSelection(ctx, j, d.ID, sel)
+		},
+	})
+	if sent && p.loaded {
+		p.changed(d.AccountFP)
+	}
+	if reason := debrid.KeepSelectionStop(r.Err); reason != "" {
+		return stop(reason)
+	}
+	if r.Err == nil {
+		r.Verdict = runner.Downloading
+	} else if errors.Is(r.Err, debrid.ErrTransport) && (j.Outcome != keep.JobWaiting || j.WaitingSince.IsZero()) {
+		slog.Warn("keep: retrying selection", "dispatch", d.ID, "reason", "provider transport failure")
+	}
+	return r
 }
 
 func (p *pass) answer(ctx context.Context, j keep.Job, t *core.Title, a debrid.KeepInventory, rel core.Release, dispatchID string, rc debrid.KeepReceipt, now time.Time, r *runner.Result) {

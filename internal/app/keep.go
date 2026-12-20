@@ -21,8 +21,9 @@ func (a *App) initKeep(installID string) {
 			return match.Sources{
 				Title: a.catalog.Get, Search: a.resolver.SearchForKeep, Vault: a.vault,
 				Inventories: a.debrid.KeepInventories, Add: a.debrid.AcquireForKeep,
-				Claim: a.debrid.ReadKeepClaim, RemovalStarted: a.debrid.RemovalStarted,
-				InstallID: installID, Download: !a.cfg.Read().Debrid.CachedOnly,
+				ResumeSelection: a.debrid.ResumeKeepSelection,
+				Claim:           a.debrid.ReadKeepClaim, RemovalStarted: a.debrid.RemovalStarted,
+				InstallID: installID, Download: func() bool { return !a.cfg.Read().Debrid.CachedOnly },
 			}.LeaderPass(leader)
 		},
 	}
@@ -57,7 +58,7 @@ func (a *App) keepProtected(ctx context.Context, item debrid.KeepRemoval) (bool,
 func (a *App) keepReconcile() *runner.Reconcile {
 	s := a.debrid
 	return &runner.Reconcile{Removals: s.RecoverKeepRemovals, Evidence: match.ReconcileSources{
-		Configured: s.KeepAccountConfigured, Observe: s.ObserveKeepAccounts,
+		CanResume: s.CanResumeKeepSelection, Configured: s.KeepAccountConfigured, Observe: s.ObserveKeepAccounts,
 		Lookup: s.LookupKeepItem, Claim: s.ReadKeepClaim, Clock: a.keepRunner.Store.DatabaseTime,
 	}.Pass}
 }

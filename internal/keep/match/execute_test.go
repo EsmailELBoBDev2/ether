@@ -1,8 +1,10 @@
 package match
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -575,10 +577,29 @@ func TestExecuteAdoption(t *testing.T) {
 	}
 }
 
+func TestExecuteDownloadRevoked(t *testing.T) {
+	ctx := t.Context()
+	s, j := execution(t)
+	allowed := true
+	s.Download = func() bool { return allowed }
+	s.Add = func(ctx context.Context, id string, q debrid.KeepAdd) (debrid.KeepReceipt, error) {
+		if !q.Download {
+			t.Fatal("expected an uncached request")
+		}
+		allowed = false
+		return debrid.KeepReceipt{Outcome: debrid.KeepUnsent}, authorize(ctx, id, q)
+	}
+	r := s.NewPass().Run(ctx, j)
+	rows := must(s.Store.TitleDispatches(ctx, j.KeepID, j.TitleKey))
+	if allowed || !errors.Is(r.Err, keep.ErrStale) || r.Verdict != runner.Retry || len(rows) != 0 || r.Settle != nil {
+		t.Fatal(r, rows)
+	}
+}
+
 func TestExecuteFreshChoice(t *testing.T) {
 	ctx := t.Context()
 	s, j := execution(t)
-	s.Download = true
+	s.Download = func() bool { return true }
 	calls := 0
 	s.Search = func(context.Context, *core.Title, string) ([]core.Release, error) {
 		rows := rankedRows(2)
@@ -714,5 +735,131 @@ func TestExecuteRefresh(t *testing.T) {
 	}
 	if listed != [3]int{1, 1, 1} || refreshed != [3]int{1, 1, 0} || details != [3]int{2, 2, 1} {
 		t.Fatal(listed, refreshed, details)
+	}
+}
+
+func TestExecuteResume(t *testing.T) {
+	for _, name := range []string{"own", "retry", "foreign", "spent"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			s, j := execution(t)
+			if name == "retry" {
+				j = leaseJob(t, s, must(s.Store.SupersedeJob(ctx, j, keep.JobRetry)))
+			}
+			s.Add = func(ctx context.Context, id string, q debrid.KeepAdd) (debrid.KeepReceipt, error) {
+				check(t, authorize(ctx, id, q))
+				check(t, q.AuthorizeSelect(ctx, debrid.KeepSelection{ItemID: "item", FileIDs: []string{"old"}}))
+				return debrid.KeepReceipt{Sent: true, Outcome: debrid.KeepInterrupted, ItemID: "item", ClaimID: "claim", Origin: "created", Proof: "strong"}, nil
+			}
+			j = leaseJob(t, s, settle(t, s, j, s.NewPass().Run(ctx, j)))
+			row := must(s.Store.TitleDispatches(ctx, j.KeepID, j.TitleKey))[0]
+			if name == "spent" {
+				must(s.Store.BindSelection(ctx, row.ID, "item", []string{"old"}))
+			}
+			if name == "foreign" {
+				s.InstallID = "other"
+			}
+			a := s.Inventories(ctx)[0]
+			a.Items = map[string][]debrid.KeepItem{row.ContentKey: {{ID: "item", Pending: true}}}
+			s.Inventories = func(context.Context) []debrid.KeepInventory { return []debrid.KeepInventory{a} }
+			called := false
+			s.ResumeSelection = func(ctx context.Context, id string, q debrid.KeepResume) error {
+				called = true
+				if id != row.ProviderID || q.ItemID != row.ItemID || q.ClaimID != row.ClaimID || q.SelectCount != 1 || q.Release.Target == nil || q.Release.Target.Episode != 2 || q.Release.InfoHash != row.ContentKey || q.CredentialFP != row.CredentialFP {
+					t.Fatal(q)
+				}
+				return q.AuthorizeSelect(ctx, debrid.KeepSelection{ItemID: "item", FileIDs: []string{"new"}})
+			}
+			r := s.NewPass().Run(ctx, j)
+			d := must(s.Store.TitleDispatches(ctx, j.KeepID, j.TitleKey))[0]
+			if called != (name == "own" || name == "retry") || r.Settle != nil || !called && r.Verdict != runner.Unverified || called && r.Verdict != runner.Downloading || called && (d.SelectCount != 2 || d.Selected[0] != "new") {
+				t.Fatalf("called %v, result %+v, row %+v", called, r, d)
+			}
+		})
+	}
+}
+
+func TestResumeWait(t *testing.T) {
+	for _, name := range []string{"unsupported", "off", "malformed", "cooldown", "transport", "sent", "refused after send"} {
+		t.Run(name, func(t *testing.T) {
+			s, j := execution(t)
+			p := s.newPass()
+			a := s.Inventories(t.Context())[0]
+			a.Refresh = func(context.Context) debrid.KeepInventory { return a }
+			other := a
+			other.Fingerprint = "other"
+			p.loaded = true
+			p.accounts = []debrid.KeepInventory{a, other}
+			d := keep.Dispatch{ID: "dispatch", ProviderKind: a.Kind, ProviderID: a.ProviderID, AccountFP: a.Fingerprint, InstallID: s.InstallID, ItemID: "item"}
+			if name == "unsupported" {
+				d.ProviderKind = "torbox"
+			}
+			if name == "malformed" {
+				d.Target = "{"
+			}
+			until := executionTime.Add(time.Hour)
+			p.ResumeSelection = func(_ context.Context, _ string, q debrid.KeepResume) error {
+				*q.Sent = name == "sent" || name == "refused after send"
+				switch name {
+				case "off":
+					return debrid.ErrKeepAddsOff
+				case "cooldown":
+					return &core.SourceCooldownError{Until: until}
+				case "transport":
+					return debrid.ErrTransport
+				case "sent":
+					return nil
+				case "refused after send":
+					return debrid.ErrBlockedFile
+				}
+				t.Fatal("unexpected selection")
+				return nil
+			}
+			r := p.resume(t.Context(), j, d)
+			if !p.loaded || p.reload["other"] || p.reload[a.Fingerprint] != (name == "sent" || name == "refused after send") {
+				t.Errorf("inventory reset: %v %v", p.loaded, p.reload)
+			}
+			switch name {
+			case "sent":
+				if r.Verdict != runner.Downloading {
+					t.Fatal(r)
+				}
+			case "malformed":
+				if !runner.IsPermanent(r.Err) {
+					t.Fatal(r)
+				}
+			case "transport", "cooldown":
+				if r.Verdict != runner.Retry || r.Err == nil || name == "cooldown" && !core.SourceRetryAt(r.Err).Equal(until) {
+					t.Fatal(r)
+				}
+			default:
+				if r.Verdict != runner.Unverified {
+					t.Fatal(r)
+				}
+			}
+		})
+	}
+}
+
+func TestResumeTransportReportedOnEntry(t *testing.T) {
+	s, j := execution(t)
+	p := s.newPass()
+	p.ResumeSelection = func(context.Context, string, debrid.KeepResume) error {
+		return errors.Join(debrid.ErrTransport, errors.New("private detail"))
+	}
+	d := keep.Dispatch{ID: "dispatch", ProviderKind: "realdebrid", InstallID: s.InstallID}
+	var log bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	defer slog.SetDefault(old)
+	j.WaitingSince = executionTime
+	for _, outcome := range []keep.JobOutcome{keep.JobDownloading, keep.JobWaiting} {
+		j.Outcome = outcome
+		if r := p.resume(t.Context(), j, d); r.Verdict != runner.Retry || !errors.Is(r.Err, debrid.ErrTransport) {
+			t.Fatal(r)
+		}
+		if bytes.Count(log.Bytes(), []byte("provider transport failure")) != 1 || bytes.Contains(log.Bytes(), []byte("private detail")) {
+			t.Fatalf("previous outcome %s: %s", outcome, log.String())
+		}
 	}
 }

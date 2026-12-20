@@ -92,6 +92,12 @@ func MenuEdition(rel core.Release) string {
 	return releaseparse.VersionEditionLabel(rel.Info.Edition)
 }
 
+// AutoVersionLabel names the automatic choice before the file is known.
+func AutoVersionLabel(language string) string {
+	source := extend.T("Auto").Source
+	return (&rowtext.Message{Source: source}).Render(rowtext.Locale(language), source)
+}
+
 // ReadyVersionLabel renders the localized "Ready" status word for a locale.
 func ReadyVersionLabel(language string) string {
 	locale := rowtext.Locale(language)

@@ -195,7 +195,11 @@ func TestCatalogueDetailPlaceholderAndSavedProbe(t *testing.T) {
 								t.Fatalf("detail missing placeholder video and audio: %+v", tracks)
 							}
 							audio := tracks[1].(map[string]any)
-							if audio["streamType"] != float64(2) || audio["languageCode"] != nil || audio["displayTitle"] != "Unknown" {
+							want := "Unknown"
+							if client.platform == "Android" {
+								want = "Auto"
+							}
+							if audio["streamType"] != float64(2) || audio["languageCode"] != nil || audio["displayTitle"] != want {
 								t.Fatalf("detail audio placeholder: %+v", audio)
 							}
 							continue

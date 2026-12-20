@@ -3,7 +3,9 @@ package playback
 import (
 	"context"
 	"errors"
+	"io"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -709,4 +711,115 @@ func TestProbePlayMetadataJoinsActivePrepareFlight(t *testing.T) {
 	if r, p := counts(h); r != 1 || p != 1 {
 		t.Fatalf("ProbePlayMetadata repeated work alongside Prepare: resolves=%d probes=%d, want 1/1", r, p)
 	}
+}
+
+// The first container read can identify video before the track table arrives.
+// A queue is a metadata-only warmup, so it must not rely on the seek-index
+// or opening-prefetch workers to finish the track list.
+func TestPlexQueueCompletesPartialTrackList(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		started, release := make(chan struct{}), make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		rel := mkv("slow-tracks", 20<<20, time.Minute)
+		h := newBubbleHarness(t, []*fakeRelease{rel}, []string{rel.ID})
+		h.m.deps.Transcoder = trackReadProbeFixture{Transcoder: h.tr, src: &fakeSource{rel: rel}, headerStarted: started}
+		h.m.deps.ReadMatroskaTracks = func(ctx context.Context, _ io.ReaderAt, _ int64) []core.StreamInfo {
+			if calls.Add(1) == 1 {
+				close(started)
+			}
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil
+			}
+			return []core.StreamInfo{{Index: 0, Type: "video"}, {Index: 1, Type: "audio", Language: "jpn"}, {Index: 2, Type: "subtitle", Codec: "subrip", Language: "eng"}}
+		}
+		caps := defaultCaps("partial-tv")
+		caps.Protocol, caps.Product = "plex", "Plex for Android (TV)"
+		ctx, cancel := context.WithTimeout(core.WithQueuePlayProbe(core.WithExplicitPlay(t.Context())), 8*time.Second)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- h.m.ProbePlexPlayHeaders(ctx, owner, movieKey, caps, "", true) }()
+		select {
+		case <-started:
+		case err := <-done:
+			t.Fatalf("first queue returned before enumerating the tracks: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		short, stop := context.WithTimeout(ctx, 150*time.Millisecond)
+		defer stop()
+		if err := h.m.ProbePlexPlayHeaders(short, owner, movieKey, caps, "", false); err == nil || short.Err() == nil {
+			t.Fatalf("concurrent metadata must wait only to its own deadline: %v", err)
+		}
+		if _, ok := h.m.WarmProbeInfo(owner, caps, movieKey); ok {
+			t.Fatal("partial track list exposed")
+		}
+		unblock()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		info, id, ok := h.m.WarmProbeRelease(owner, caps, movieKey)
+		if !ok || id != "slow-tracks" || info.Estimated || info.StreamListIncomplete || len(info.Streams) != 3 || info.Streams[1].Language != "jpn" || info.Streams[2].Type != "subtitle" || calls.Load() != 1 {
+			t.Fatalf("queue result %q after %d probes: %+v", id, calls.Load(), info.Streams)
+		}
+	})
+}
+
+// The player can request metadata after Prepare registered the session but
+// before its one existing background track scan has finished.
+func TestPlexQueueJoinsAcceptedSessionTrackProbe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		started, release := make(chan struct{}), make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		h := newBubbleHarness(t, []*fakeRelease{mkv("partial", 20<<20, time.Minute)}, []string{"partial"}, withNativeProbe(func(ctx context.Context, src core.MediaSource) (*core.MediaInfo, error) {
+			info := nativeInfo(src)
+			switch calls.Add(1) {
+			case 1:
+				info.StreamListIncomplete = true
+			case 2:
+				close(started)
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				info.Streams[1].Language = "jpn"
+				info.Streams = append(info.Streams, core.StreamInfo{Index: 2, Type: "subtitle", Codec: "subrip", Language: "eng"})
+			default:
+				return nil, errors.New("duplicate probe")
+			}
+			return info, nil
+		}, nil))
+		caps := defaultCaps("accepted-tv")
+		caps.Product, caps.Protocol = "Plex for Android (TV)", "plex"
+		ctx, cancel := context.WithTimeout(core.WithQueuePlayProbe(core.WithExplicitPlay(t.Context())), 8*time.Second)
+		defer cancel()
+		session, err := h.m.Prepare(ctx, owner, movieKey, caps)
+		if err != nil || !session.Info.StreamListIncomplete {
+			t.Fatalf("expected an accepted partial probe: %v", err)
+		}
+		select {
+		case <-started:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		short, stop := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer stop()
+		if err := h.m.ProbePlexPlayHeaders(short, owner, movieKey, caps, "", false); err == nil || short.Err() == nil {
+			t.Fatalf("partial session treated as ready: %v", err)
+		}
+		go func() { time.Sleep(time.Second); unblock() }()
+		if err := h.m.ProbePlexPlayHeaders(ctx, owner, movieKey, caps, "", true); err != nil {
+			t.Fatal(err)
+		}
+		got, ok := h.m.SessionFor(owner.ID, caps.ClientID, movieKey)
+		if !ok || got.ID != session.ID || got.Info.StreamListIncomplete || len(got.Info.Streams) != 3 || got.Info.Streams[1].Language != "jpn" || calls.Load() != 2 {
+			t.Fatalf("session after completion: %+v probes=%d", got, calls.Load())
+		}
+	})
 }

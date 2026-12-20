@@ -762,3 +762,29 @@ func TestNextEpisodeWarmTakenOnlyUnderItsSelection(t *testing.T) {
 		})
 	}
 }
+
+func TestPlexAutoDoesNotBorrowAnotherPlayersTracks(t *testing.T) {
+	now := time.Now()
+	profile := core.QualityProfile{}
+	m := &Manager{now: func() time.Time { return now }, deps: Deps{SelectProfile: func(core.ClientCaps, *core.User, string) core.QualityProfile { return profile }}}
+	caps := defaultCaps("fold")
+	caps.Protocol = "plex"
+	done := make(chan struct{})
+	close(done)
+	entry := &warmEntry{expires: now.Add(time.Minute), profileKey: profileKey(profile), done: done, probe: &probeCache{releaseID: "dub", info: core.MediaInfo{Streams: []core.StreamInfo{{Type: "audio", Language: "eng"}}}}}
+	id := identity{userID: owner.ID, clientID: caps.ClientID, key: movieKey, surface: "plex"}
+	for _, other := range []identity{
+		{userID: owner.ID, clientID: "tv", key: movieKey, surface: "plex"},
+		{userID: owner.ID, clientID: caps.ClientID, key: movieKey, surface: "plex", variant: "dub", exact: true},
+		{userID: owner.ID, clientID: caps.ClientID, key: movieKey, surface: "jellyfin"},
+	} {
+		m.warm = map[identity]*warmEntry{other: entry}
+		if _, _, ok := m.WarmProbeRelease(owner, caps, movieKey); ok {
+			t.Fatalf("borrowed tracks from %+v", other)
+		}
+		m.warm[id] = entry
+		if _, release, ok := m.WarmProbeRelease(owner, caps, movieKey); !ok || release != "dub" {
+			t.Fatal("lost the player's own tracks")
+		}
+	}
+}

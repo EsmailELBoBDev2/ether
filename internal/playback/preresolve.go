@@ -480,24 +480,7 @@ func (m *Manager) ProbePlexPlayHeaders(ctx context.Context, user *core.User, key
 	if user == nil || caps.ClientID == "" {
 		return core.ErrPrepareSlow
 	}
-	if schedule {
-		m.prewarm(ctx, user, key, caps, core.PrewarmOptions{
-			Reason: core.PrewarmDetail, PlayIntent: true, MetadataOnly: true, ExactVersion: exactVersion,
-		}, true, true, nil)
-	}
-
-	id := identity{userID: user.ID, clientID: caps.ClientID, key: key, surface: m.playbackSurface(string(caps.Protocol)), variant: exactVersion, exact: exactVersion != ""}
-	m.mu.Lock()
-	flight := m.activeFlightLocked(id)
-	entry := m.warm[id]
-	if entry != nil && !m.now().Before(entry.expires) {
-		entry = nil
-	}
 	sharedTracks := core.QueuePlayProbe(ctx)
-	sharedAuto := sharedTracks && exactVersion == ""
-	tap := entry != nil && entry.plexTap
-	m.mu.Unlock()
-
 	// Queue creation already supplies the client's play deadline. Keep
 	// that allowance when waiting for its accepted source.
 	if _, bounded := ctx.Deadline(); (!schedule && !sharedTracks) || !bounded {
@@ -505,6 +488,39 @@ func (m *Manager) ProbePlexPlayHeaders(ctx context.Context, user *core.User, key
 		ctx, cancel = context.WithTimeout(ctx, maxPlayProbeMetadataWait)
 		defer cancel()
 	}
+	id := identity{userID: user.ID, clientID: caps.ClientID, key: key, surface: m.playbackSurface(string(caps.Protocol)), variant: exactVersion, exact: exactVersion != ""}
+	sharedAuto := sharedTracks && exactVersion == ""
+	if sharedAuto {
+		m.mu.Lock()
+		active := m.byIdent[id]
+		replacing := m.activeFlightLocked(id) != nil
+		m.mu.Unlock()
+		if active != nil && !replacing {
+			if g := active.current(); g != nil {
+				g.mu.Lock()
+				pending := g.info.StreamListIncomplete && g.trackProbeDone != nil
+				g.mu.Unlock()
+				if pending {
+					return active.waitPlexTracks(ctx)
+				}
+			}
+		}
+	}
+	if schedule {
+		m.prewarm(ctx, user, key, caps, core.PrewarmOptions{
+			Reason: core.PrewarmDetail, PlayIntent: true, MetadataOnly: true, ExactVersion: exactVersion,
+		}, true, true, nil)
+	}
+
+	m.mu.Lock()
+	flight := m.activeFlightLocked(id)
+	entry := m.warm[id]
+	if entry != nil && !m.now().Before(entry.expires) {
+		entry = nil
+	}
+	tap := entry != nil && entry.plexTap
+	m.mu.Unlock()
+
 	if entry != nil && (!sharedAuto || flight == nil) {
 		if entry.tapHeaders != nil || (sharedTracks && tap) {
 			// The lead's early header read is useful inside preparation.
@@ -548,10 +564,7 @@ func (m *Manager) ProbePlexPlayHeaders(ctx context.Context, user *core.User, key
 			}
 			if sharedAuto {
 				if flight.err == nil && flight.sess != nil {
-					info := flight.sess.snapshot(m.now()).Info
-					if !info.Estimated && !info.StreamListIncomplete && info.HasPlayableMedia() {
-						return nil
-					}
+					return flight.sess.waitPlexTracks(ctx)
 				}
 				return core.ErrPrepareSlow
 			}
@@ -1268,6 +1281,11 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 	}
 	e := &warmEntry{nextEpisode: previous != 0, offset: opts.StartOffset, profileKey: profileKey(profileObj), profileObj: profileObj, caps: caps, done: make(chan struct{}), finished: make(chan struct{}), opened: make(chan struct{}), sourced: make(chan struct{}), foreground: fg, play: markPlay, playProbe: playProbe, plexTap: tap, promoted: promoted, openingPrefetch: prefetchBytes > 0, started: now, expires: now.Add(preResolveTTL)}
 	if tap {
+		// Keep the service lifetime independent of any one HTTP request, but
+		// let the selected file's header reader use the queue's remaining time.
+		if deadline, ok := requestCtx.Deadline(); ok && core.QueuePlayProbe(requestCtx) {
+			warmParent = context.WithValue(warmParent, queueTrackDeadline{}, deadline)
+		}
 		e.missingUsenet = &missingUsenetChecks{}
 		e.tapHeaders = &plexTapHeaders{payloads: make(map[string]tapHeaderPayload), changed: make(chan struct{})}
 	}
@@ -2409,6 +2427,11 @@ func (m *Manager) findWarmEntryLocked(ctx context.Context, user *core.User, caps
 		if e := m.warm[identity{userID: user.ID, clientID: caps.ClientID, key: key}]; e != nil && now.Before(e.expires) {
 			return e
 		}
+	}
+	// A profile match alone cannot identify the file in this Plex queue.
+	// Another device's tap or an explicit pick can have different tracks.
+	if caps.Protocol == "plex" {
+		return nil
 	}
 	if m.deps.SelectProfile == nil {
 		return nil

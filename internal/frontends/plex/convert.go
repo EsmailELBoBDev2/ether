@@ -1049,7 +1049,7 @@ func (s *Server) sessionDisplayInfo(ctx context.Context, pr *Request, t *fronten
 
 func (s *Server) mediaInfoWithSource(ctx context.Context, pr *Request, t *frontend.Title) (frontend.MediaInfo, *frontend.PlaySession, bool) {
 	info, ps, _, probed := s.mediaInfoWithResumed(ctx, pr, t)
-	return info, ps, probed
+	return info, ps, probed && !info.StreamListIncomplete && !info.ExternalProbe && info.HasPlayableMedia()
 }
 
 func (s *Server) mediaInfoFor(ctx context.Context, pr *Request, t *frontend.Title) (frontend.MediaInfo, *frontend.PlaySession) {
@@ -1753,7 +1753,20 @@ func catalogueDetailEstimate(t *frontend.Title, info frontend.MediaInfo, claim f
 }
 
 func (s *Server) metadataStreams(t *frontend.Title, ik playIdentityKey, id int64, info frontend.MediaInfo, sel selection, pr *Request, catalogueDetail bool, firstPlaceholderIndex int, releaseAudio bool) []model.Stream {
-	anonymousAudio := catalogueDetail && (t.Key.Kind() == frontend.KindMovie || t.Key.Kind() == frontend.KindEpisode) &&
+	// Android reuses this row for its first track picker. A release hint
+	// has no selectable stream identity. Keep an Auto action on the detail
+	// page, but never put the synthetic track in a player response.
+	androidAuto := info.Estimated && id == int64(t.Key) && plexAndroidClient(pr) &&
+		(t.Type == frontend.TypeMovie || t.Type == frontend.TypeEpisode)
+	if androidAuto && (pr.playbackMetadata || !catalogueDetail && pr.versionFlowKey == t.Key) {
+		tracks, _ := s.issuedStreamsWithSourcesMode(t.Key, ik, id, info, sel, pr.User, estimatedAudioOmit, pr)
+		return tracks
+	}
+	autoAction := androidAuto && catalogueDetail
+	if autoAction {
+		releaseAudio = false
+	}
+	anonymousAudio := autoAction || catalogueDetail && (t.Key.Kind() == frontend.KindMovie || t.Key.Kind() == frontend.KindEpisode) &&
 		frontend.HideEstimatedAudioTracks(info) && !releaseAudio
 	if !releaseAudio && !anonymousAudio && firstPlaceholderIndex < 0 {
 		return s.issuedStreams(t.Key, ik, id, info, sel, pr.User, pr)
@@ -1785,6 +1798,14 @@ func (s *Server) metadataStreams(t *frontend.Title, ik playIdentityKey, id int64
 		}
 	}
 	projectStreamTitles(out, sources, info, pr, anonymousAudio)
+	if autoAction {
+		for i := range out {
+			if out[i].StreamType == 2 {
+				label := quality.AutoVersionLabel(pr.RowLocale)
+				out[i].DisplayTitle, out[i].ExtendedDisplayTitle = label, label
+			}
+		}
+	}
 	return out
 }
 
@@ -1804,6 +1825,7 @@ type estimatedAudioMode int
 const (
 	estimatedAudioHide estimatedAudioMode = iota
 	estimatedAudioAnonymous
+	estimatedAudioOmit
 	estimatedAudioAll
 	estimatedAudioRelease
 )
@@ -1847,6 +1869,9 @@ func (s *Server) renderStreamsWithMode(key frontend.RatingKey, partID int64, inf
 		audioSelected = pickAudio(info, s.audioLanguages(u))
 	}
 	for i, st := range info.Streams {
+		if mode == estimatedAudioOmit && info.Estimated && st.Type == "audio" {
+			continue
+		}
 		if hideEstimated && st.Type == "audio" {
 			switch mode {
 			case estimatedAudioHide:

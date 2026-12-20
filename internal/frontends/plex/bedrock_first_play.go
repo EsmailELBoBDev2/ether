@@ -186,7 +186,7 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 		default:
 			return false
 		}
-	} else if sharedTracks && plexAndroidTVClient(pr) {
+	} else if sharedTracks && plexAndroidClient(pr) {
 		// Cached tracks can describe a source the decision is replacing.
 		// On a queue reread, join the existing preparation without starting
 		// one from an otherwise complete row.

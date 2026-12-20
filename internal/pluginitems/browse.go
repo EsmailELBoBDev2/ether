@@ -1630,8 +1630,11 @@ func (s *Service) browseTallyProbe(ctx context.Context, q BrowseQuery, parentRef
 					`SELECT EXISTS(SELECT 1 FROM plugin_items WHERE library_id = ? AND parent_ref = ? AND level = ?)`,
 					int64(q.LibraryID), parentRef, pLevels[0]).Scan(&hasAny)
 			} else {
+				// Start at this parent's first entry in plugin_items_parent_seq.
 				probeErr = s.catalogueReader(ctx).QueryRowContext(ctx,
-					`SELECT EXISTS(SELECT 1 FROM plugin_items WHERE library_id = ? AND parent_ref = ?)`,
+					`SELECT COALESCE((
+						SELECT TRUE FROM plugin_items WHERE library_id = ? AND parent_ref = ? ORDER BY seq LIMIT 1
+					), FALSE)`,
 					int64(q.LibraryID), parentRef).Scan(&hasAny)
 			}
 			if probeErr != nil {

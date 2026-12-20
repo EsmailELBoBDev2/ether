@@ -21,12 +21,14 @@ type fixtureHost struct {
 	missingKey bool
 }
 
-// Settings answers settings.get. The embedded plugins.Host is nil, so leaving
-// this out made every settings read a nil dereference that dispatch recovered.
-// On Windows AMX hosts that hardware fault kills the process (golang/go#81238).
+// Settings and Log answer settings.get and log. The embedded plugins.Host is
+// nil, so leaving them out made every call a nil dereference that the runtime
+// recovered. On Windows AMX hosts that hardware fault kills the process
+// (golang/go#81238).
 func (h *fixtureHost) Settings(context.Context) (map[string]any, error) {
 	return map[string]any{}, nil
 }
+func (h *fixtureHost) Log(context.Context, string, string, map[string]any) error { return nil }
 
 func (h *fixtureHost) SecretGet(_ context.Context, name string) (string, error) {
 	if name != "apiKey" {

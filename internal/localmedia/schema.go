@@ -62,7 +62,9 @@ CREATE TABLE local_import_state (
 );
 `
 	store.Register("localmedia", 3, v3)
-	store.RegisterDialect("localmedia", 3, store.Postgres, v3)
+	// PostgreSQL INTEGER is 32-bit: a root id (BIGINT identity), a TMDB id
+	// and Unix seconds (past 2038) need BIGINT, as SQLite's INTEGER is.
+	store.RegisterDialect("localmedia", 3, store.Postgres, store.TranslateDDL(v3))
 	store.Register("localmedia", 4, schemaV4SQLite)
 	store.RegisterDialect("localmedia", 4, store.Postgres, schemaV4Postgres)
 	store.Register("localmedia", 5, personalIndexMigration(store.SQLite))

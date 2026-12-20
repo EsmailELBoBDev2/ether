@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -64,5 +65,68 @@ func TestOpenWaitsForTheCurrentBuildOnly(t *testing.T) {
 	// the instant before the open's marker was in place.
 	if before > 2 {
 		t.Fatalf("the open waited for %d holds of the session, not only the one that held it when it arrived", before)
+	}
+}
+
+// TestOpenThatGivesUpLetsGoOfItsMarker cancels an open while it waits for
+// the session: it returns the cancellation, and its "opener waiting" marker
+// goes with it, so the next builder takes the session instead of handing
+// it back to an open that is no longer there.
+func TestOpenThatGivesUpLetsGoOfItsMarker(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	db, err := OpenMemoryOwnDatabase(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if DialectOf(db) != Postgres {
+		t.Skip("PostgreSQL only: SQLite has no index-build session")
+	}
+	held, free, holder := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		_, err := tryPostgresIndexBuild(ctx, db, func(*sql.Conn) error {
+			close(held)
+			<-free
+			return nil
+		})
+		holder <- err
+	}()
+	<-held
+	opening, giveUp := context.WithCancel(ctx)
+	opened := make(chan error, 1)
+	go func() { opened <- Migrate(opening, db) }()
+	marked := func() bool {
+		t.Helper()
+		var n int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_locks WHERE locktype='advisory' AND granted
+			AND classid::bigint=? AND objsubid=2 AND mode='ShareLock'`, int64(openerWaitingKey)).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n != 0
+	}
+	for !marked() {
+		select {
+		case err := <-opened:
+			t.Fatalf("the open ended while the session was held: %v", err)
+		case <-ctx.Done():
+			t.Fatal("the waiting open never held its marker")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	giveUp()
+	if err := <-opened; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the open that gave up returned %v", err)
+	}
+	close(free)
+	if err := <-holder; err != nil {
+		t.Fatal(err)
+	}
+	if marked() {
+		t.Fatal("the open that gave up still holds its marker")
+	}
+	took, err := tryPostgresIndexBuild(ctx, db, func(*sql.Conn) error { return nil })
+	if err != nil || !took {
+		t.Fatalf("the next builder did not take the session (%v, %v)", took, err)
 	}
 }

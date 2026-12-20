@@ -300,13 +300,13 @@ func migratePostgres(ctx context.Context, db *sql.DB, gate MigrationGate, progre
 // 0.4.1 node fails to start, since its OpenWithRetry does not retry a
 // deadlock (40P01); starting it again, or finishing the rollout, gets past
 // it. No change in this release can reach the older binary.
-func beginPostgresMigration(ctx context.Context, db *sql.DB, log *slog.Logger) (tx *sql.Tx, done func(), err error) {
+func beginPostgresMigration(ctx context.Context, db *sql.DB, log *slog.Logger) (_ *sql.Tx, done func(), err error) {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	marked := false
-	done = func() {
+	release := func() {
 		if marked {
 			unlock, cancel := context.WithTimeout(context.WithoutCancel(ctx), indexBuildUnlockTimeout)
 			_, err := conn.ExecContext(unlock, `SELECT pg_advisory_unlock_shared(?, hashtext(current_schema()))`, openerWaitingKey)
@@ -320,8 +320,7 @@ func beginPostgresMigration(ctx context.Context, db *sql.DB, log *slog.Logger) (
 	}
 	defer func() {
 		if err != nil {
-			done()
-			done = nil
+			release()
 		}
 	}()
 	var since time.Time
@@ -357,7 +356,7 @@ func beginPostgresMigration(ctx context.Context, db *sql.DB, log *slog.Logger) (
 			if !since.IsZero() {
 				log.Info("database: the other schema or index work is done; migrating", "waited", time.Since(since).Round(time.Millisecond))
 			}
-			return tx, done, nil
+			return tx, release, nil
 		}
 		if err := tx.Rollback(); err != nil {
 			return nil, nil, err

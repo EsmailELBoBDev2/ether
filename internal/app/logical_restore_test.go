@@ -91,7 +91,7 @@ func TestLogicalRestoreMatchesRowByRowWrites(t *testing.T) {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
-	foldCountersForRestoreTest(t, src)
+	foldCommittedTestCounters(t, src)
 	// Restore recomputes time-dependent projections at its own clock.
 	// Compare both paths at the source's horizon, including the horizon
 	// row itself, even if opening the destination takes several seconds.
@@ -160,7 +160,7 @@ func TestLogicalRestoreMatchesRowByRowWrites(t *testing.T) {
 					t.Fatalf("restore changed queued catalogue commits from %d to %d, want an addition: %v", beforePending, pending, err)
 				}
 			}
-			foldCountersForRestoreTest(t, dst)
+			foldCommittedTestCounters(t, dst)
 			got := tableContents(t, dst)
 			for table, rows := range want {
 				// The source's new people wait in the facet identifier
@@ -237,7 +237,7 @@ func TestLogicalRestoreMatchesRowByRowWrites(t *testing.T) {
 // Compare settled tables on both sides without ignoring pending counters.
 // The separate pending-backup case below exercises collection restore before
 // the source has settled.
-func foldCountersForRestoreTest(t *testing.T, db *sql.DB) {
+func foldCommittedTestCounters(t *testing.T, db *sql.DB) {
 	t.Helper()
 	if store.DialectOf(db) != store.Postgres {
 		return
@@ -344,7 +344,7 @@ func TestLogicalRestoreCollectionReleasesWithPendingWork(t *testing.T) {
 	}
 	pending := export()
 	if pg {
-		foldCountersForRestoreTest(t, src)
+		foldCommittedTestCounters(t, src)
 	} else {
 		// Ether's next write of this membership claims and folds the
 		// queued work in the same transaction.

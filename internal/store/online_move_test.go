@@ -418,6 +418,13 @@ func TestOnlineMoveResumesInsideItsEnding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	w := startMoveWriter(f.src, 800)
+	stopped := false
+	t.Cleanup(func() {
+		if !stopped {
+			w.halt(t)
+		}
+	})
 	if err := m.Run(ctx); !errors.Is(err, errCrash) {
 		t.Fatalf("Run = %v", err)
 	}
@@ -530,13 +537,6 @@ func TestOnlineMoveAbortLeavesSQLiteAndAnEmptyTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := startMoveWriter(f.src, 800)
-	stopped := false
-	t.Cleanup(func() {
-		if !stopped {
-			w.halt(t)
-		}
-	})
 	if err := m.Run(ctx); !errors.Is(err, errCrash) {
 		t.Fatalf("Run = %v", err)
 	}

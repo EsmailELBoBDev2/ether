@@ -30,6 +30,15 @@ type runtimeQuotaSnapshot struct {
 	Status    placement.QuotaStatus `json:"status"`
 }
 
+// runsNode reports whether the private runtime is the runtime this node
+// actually serves from, so its readiness is the node's readiness. Configured
+// deployments and auto-managed specialists (which never open the full
+// server's public listener) run on it. An auto-managed full server serves
+// from its public listener and only adds an optional private offload runtime.
+func (p *deploymentRuntime) runsNode() bool {
+	return p != nil && (!p.autoManaged || !p.settings.Roles.FullServer())
+}
+
 func (a *App) privateAdmissionReady() bool {
 	p := a.deployment
 	return p != nil && p.ready.Load() && p.quotaOpen.Load() && !a.nodeDraining() && a.privateClockReady()
@@ -48,7 +57,7 @@ func (p *deploymentRuntime) quotaStatus() *placement.QuotaStatus {
 // keeps each metric's original At/State; response time never refreshes its age.
 func (a *App) selfRuntimeSnapshot(self cluster.Node) *selfRuntimeStatus {
 	p := a.deployment
-	if p == nil || p.autoManaged || self.ID == "" || self.Incarnation == "" {
+	if !p.runsNode() || self.ID == "" || self.Incarnation == "" {
 		return nil
 	}
 	st := &selfRuntimeStatus{NodeID: self.ID, Boot: self.Incarnation, RuntimeSampledAt: time.Now().UTC(), Protocol: p.protocol.Load(), Started: p.started.Load(), ReadyExisting: p.ready.Load(), AcceptingNew: a.privateAdmissionReady(), Draining: a.nodeDraining()}
@@ -77,9 +86,12 @@ func (a *App) privateAdmissionReason() string {
 }
 
 // Diagnostics uses local observations only, without membership callbacks.
+// Each node reports the runtime it actually runs: a full server without its
+// own private runtime reports its public listener, every other node (including
+// an auto-managed specialist, which has no public listener) its private one.
 func (a *App) nodeDiagnostics() *cluster.Diagnostics {
 	p := a.deployment
-	if p == nil || p.autoManaged {
+	if !p.runsNode() {
 		if !a.clustered() {
 			return nil
 		}
@@ -211,7 +223,7 @@ func (a *App) addClockDiagnostics(d *cluster.Diagnostics) {
 	}
 	sample := clock.ClockStatus()
 	d.OS = runtime.GOOS
-	bounded := (a.deployment != nil && !a.deployment.autoManaged) || sample.BoundKnown || sample.Bound > 0
+	bounded := a.deployment.runsNode() || sample.BoundKnown || sample.Bound > 0
 	if bounded || !sample.SampledAt.IsZero() {
 		d.Clock = &sample
 	}

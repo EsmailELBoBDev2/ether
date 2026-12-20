@@ -151,6 +151,9 @@ func Init(ctx context.Context, o InitOptions) error {
 			if verifying || errors.Is(err, store.ErrCopyTableMismatch) {
 				return setupStage(errSetupVerify, err)
 			}
+			if errors.Is(err, store.ErrRestoreSchemaChanged) {
+				return setupStage(errSetupCopyUpdated, err)
+			}
 			if errors.Is(err, store.ErrNotEmpty) {
 				return fmt.Errorf("the PostgreSQL database is not empty (%w); create a new, empty database for the cluster", err)
 			}

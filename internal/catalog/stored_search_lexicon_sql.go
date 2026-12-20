@@ -22,13 +22,29 @@ func insertLexemeRows(rows, collation string) string {
 		WHERE name` + collation + `<>'' ON CONFLICT(key,field,name) DO NOTHING;`
 }
 
+// insertMissingLexemeRows is insertLexemeRows for a table that already
+// holds most of the names (a restore of a dump that carries them). It
+// splits only the names the table lacks: splitting every name just for
+// ON CONFLICT to discard it was most of a large restore.
+func insertMissingLexemeRows(rows, collation string) string {
+	return `INSERT INTO catalog_search_lexemes(key,field,name,words)
+		SELECT key,field,name,ether_lexeme_words(name) FROM (` + rows + `) AS names
+		WHERE name` + collation + `<>'' AND NOT EXISTS (SELECT 1 FROM catalog_search_lexemes l
+			WHERE l.key=names.key AND l.field=names.field AND l.name=names.name)
+		ON CONFLICT(key,field,name) DO NOTHING;`
+}
+
 func franchiseLexemeRows(where string) string {
 	return "SELECT f.collection_id AS key,5 AS field,f.name FROM catalog_franchises f WHERE f.member_count>=2 AND (" + where + ")"
 }
 
 func lexemeInsertSQL(titles, alternatives, collation string) string {
+	return insertLexemeRows(lexemeRows(titles, alternatives), collation)
+}
+
+func lexemeRows(titles, alternatives string) string {
 	franchises := franchiseLexemeRows("EXISTS (SELECT 1 FROM catalog_titles t WHERE t.collection_id=f.collection_id AND (" + titles + ") LIMIT 1 OFFSET 0)")
-	return insertLexemeRows(titleLexemeRows(titles)+" UNION ALL "+alternateLexemeRows(alternatives)+" UNION ALL "+franchises, collation)
+	return titleLexemeRows(titles) + " UNION ALL " + alternateLexemeRows(alternatives) + " UNION ALL " + franchises
 }
 
 // Drive all three arms from the batch: catalogue/type statistics must not

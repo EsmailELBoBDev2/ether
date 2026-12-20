@@ -11,7 +11,10 @@ import Setup, {
   connectDevicePath,
   mergeFrontendSelection,
   savedDraft,
+  wizardSteps,
 } from "../pages/Setup";
+import { databaseStepReady } from "../pages/setup/DatabaseStep";
+import { blankPostgresConnection } from "../components/PostgresConnectionForm";
 import type { DiskInfo, Indexer, UsenetProvider } from "../lib/types";
 import { api } from "../lib/api";
 import { calls, renderApp } from "./harness";
@@ -60,6 +63,15 @@ const indexer: Indexer = {
   enabled: true,
   movieCategories: null,
   tvCategories: null,
+};
+
+const canAdvanceBase = {
+  accountReady: true,
+  providers: [],
+  indexers: [],
+  providerTests: {},
+  indexerTests: {},
+  skipped: {},
 };
 
 describe("canAdvance gating", () => {
@@ -170,12 +182,15 @@ describe("savedDraft", () => {
   });
 });
 
-function renderWizard(configure?: (fake: ReturnType<typeof createFakeServer>) => void) {
+function renderWizard(
+  configure?: (fake: ReturnType<typeof createFakeServer>) => void,
+  options?: Parameters<typeof createFakeServer>[0],
+) {
   sessionStorage.removeItem(SETUP_STEP_KEY);
   sessionStorage.removeItem("ether.setup.skipped");
   sessionStorage.removeItem("ether.setup.deferred");
   localStorage.removeItem("ether.locale");
-  const fake = createFakeServer();
+  const fake = createFakeServer(options);
   fake.state.streamDefaults = {
     audioLanguages: [],
     subtitleLanguages: [],
@@ -229,6 +244,18 @@ async function continueLanguage() {
   fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
 }
 
+/** The database step after the account: keep the built-in database. */
+async function continueDatabase() {
+  expect(
+    await screen.findByRole("heading", { name: "Where should Ether keep its data?" }),
+  ).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /Built-in \(recommended\)/ })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
+}
+
 async function selectPlex() {
   await continueLanguage();
   expect(
@@ -252,6 +279,7 @@ describe("setup wizard", () => {
     await selectPlex();
     await screen.findByText(/Signed in as alice/);
     fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
+    await continueDatabase();
     for (const heading of ["Usenet providers", "Indexers and addons"]) {
       await screen.findByRole("heading", { name: heading });
       fireEvent.click(screen.getByLabelText(/Skip the connection test/));
@@ -386,6 +414,7 @@ describe("setup wizard", () => {
     });
     await screen.findByText(/Signed in as alice/);
     fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
+    await continueDatabase();
     for (const heading of ["Usenet providers", "Indexers and addons"]) {
       await screen.findByRole("heading", { name: heading });
       fireEvent.click(screen.getByLabelText(/Skip the connection test/));
@@ -416,6 +445,7 @@ describe("setup wizard", () => {
     await selectPlex();
     await screen.findByText(/Signed in as alice/);
     fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
+    await continueDatabase();
     await screen.findByRole("heading", { name: "Where Ether streams from" });
     expect(calls(fake, "PUT", "/config")[0]?.body).toMatchObject({
       usenet: { providers: [] },
@@ -443,6 +473,7 @@ describe("setup wizard", () => {
     await selectPlex();
     await screen.findByText(/Signed in as alice/);
     fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
+    await continueDatabase();
     await screen.findByRole("heading", { name: "Where Ether streams from" });
     expect(screen.queryByText(/ships none/)).toBeNull();
     expect(screen.queryByRole("link", { name: "What it costs and how to get a key" })).toBeNull();
@@ -496,6 +527,7 @@ describe("setup wizard", () => {
     await selectPlex();
     await screen.findByText(/Signed in as alice/);
     fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
+    await continueDatabase();
     await screen.findByRole("heading", { name: "Where Ether streams from" });
     fireEvent.click(screen.getByLabelText(/Skip the connection test/));
     expect(screen.getByRole("button", { name: "Save and continue" })).toBeDisabled();
@@ -545,6 +577,7 @@ describe("setup wizard", () => {
       await selectPlex();
       await screen.findByText(/Signed in as alice/);
       fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
+      await continueDatabase();
       await screen.findByRole("heading", { name: "Where Ether streams from" });
       if (kind === "indexer") {
         const torrentio = () => screen.getByRole("button", { name: /Torrentio/ });
@@ -632,6 +665,12 @@ describe("setup wizard", () => {
     });
     expect(calls(fake, "PUT", "/config").at(-1)?.body).toMatchObject({
       plex: { token: "••••", claimed: true, ownerUsername: "alice" },
+    });
+    expect(
+      screen.getByRole("heading", { name: "Where should Ether keep its data?" }),
+    ).toBeVisible();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
     });
     expect(screen.getByRole("heading", { name: "Usenet providers" })).toBeInTheDocument();
   });
@@ -771,6 +810,7 @@ describe("setup wizard", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
     await waitFor(() => expect(create).toHaveBeenCalledWith("owner", "secret-pass1"));
+    await continueDatabase();
     expect(
       await screen.findByRole("heading", { name: "Where Ether streams from" }),
     ).toBeInTheDocument();
@@ -783,6 +823,7 @@ describe("setup wizard", () => {
     const next = screen.getByRole("button", { name: "Save and continue" });
     expect(next).toBeEnabled();
     fireEvent.click(next);
+    await continueDatabase();
     expect(await screen.findByRole("heading", { name: "Usenet providers" })).toBeInTheDocument();
     expect(calls(fake, "PUT", "/config")).toHaveLength(3);
     expect(screen.getAllByRole("button", { name: "Save and continue" })[0]).toBeDisabled();
@@ -801,6 +842,7 @@ describe("setup wizard", () => {
     await selectPlex();
     await screen.findByText(/Signed in as alice/);
     fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
+    await continueDatabase();
     await screen.findByRole("heading", { name: "Usenet providers" });
     expect(screen.getByRole("button", { name: "Save and continue" })).toBeDisabled();
     fireEvent.click(screen.getByLabelText(/Skip the connection test/));
@@ -969,7 +1011,7 @@ describe("setup wizard", () => {
     expect(fake.state.streamDefaults?.subtitleMode).toBe("foreign-only");
   });
   it("completes into the SetupReady screen, supports Skip/Escape and reduced motion, and brings back the sidebar on Get started", async () => {
-    sessionStorage.setItem(SETUP_STEP_KEY, "6");
+    sessionStorage.setItem(SETUP_STEP_KEY, "7");
     sessionStorage.setItem("ether.setup.deferred", JSON.stringify(["sources"]));
     renderApp(
       "/setup",
@@ -1019,7 +1061,7 @@ describe("setup wizard", () => {
   });
 
   it("uses environment metadata keys without asking for keys during setup", async () => {
-    sessionStorage.setItem(SETUP_STEP_KEY, "6");
+    sessionStorage.setItem(SETUP_STEP_KEY, "7");
     const fake = renderApp(
       "/setup",
       {
@@ -1051,7 +1093,7 @@ describe("setup wizard", () => {
   });
 
   it("deep-links Choose playback quality from the ready screen to Releases › Profiles", async () => {
-    sessionStorage.setItem(SETUP_STEP_KEY, "6");
+    sessionStorage.setItem(SETUP_STEP_KEY, "7");
     renderApp(
       "/setup",
       { bootstrap: { setupComplete: false, ownerConfigured: true, authenticated: true } },
@@ -1092,6 +1134,7 @@ describe("setup wizard", () => {
       target: { value: "secret-pass1" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
+    await continueDatabase();
     await screen.findByRole("heading", { name: "Where Ether streams from" });
     const account = screen.getByRole("button", { name: /Account/ });
     expect(account).toHaveTextContent("Plex later");
@@ -1116,7 +1159,7 @@ describe("setup wizard", () => {
 
   it("keeps a saved indexer without another test", async () => {
     renderWizard((f) => {
-      sessionStorage.setItem(SETUP_STEP_KEY, "4");
+      sessionStorage.setItem(SETUP_STEP_KEY, "5");
       f.state.config.indexers = [
         {
           id: "t1",
@@ -1143,6 +1186,149 @@ describe("setup wizard", () => {
       target: { value: "https://other.example/manifest.json" },
     });
     expect(screen.getByRole("button", { name: "Save and continue" })).toBeDisabled();
+  });
+});
+
+describe("database step", () => {
+  it("comes after the owner account and before anything that fills the database", () => {
+    expect(wizardSteps(false).map((step) => step.id)).toEqual([
+      "language",
+      "apps",
+      "account",
+      "database",
+      "sources",
+      "indexers",
+      "cache",
+      "catalog",
+    ]);
+  });
+
+  it("needs a passing connection test only when PostgreSQL is chosen", () => {
+    const filled = { ...blankPostgresConnection(), host: "db.lan" };
+    const ready = (patch: Partial<Parameters<typeof databaseStepReady>[0]>) =>
+      databaseStepReady({
+        mode: "choose",
+        choice: "builtin",
+        connection: blankPostgresConnection(),
+        test: { status: "idle" },
+        switching: false,
+        ...patch,
+      });
+    expect(ready({})).toBe(true);
+    expect(ready({ choice: "postgres", connection: filled })).toBe(false);
+    expect(ready({ choice: "postgres", connection: filled, test: { status: "fail" } })).toBe(false);
+    expect(
+      ready({ choice: "postgres", connection: blankPostgresConnection(), test: { status: "ok" } }),
+    ).toBe(false);
+    expect(ready({ choice: "postgres", connection: filled, test: { status: "ok" } })).toBe(true);
+    expect(ready({ switching: true })).toBe(false);
+    expect(ready({ mode: "environment", choice: "postgres" })).toBe(true);
+    expect(ready({ mode: "postgres", choice: "postgres" })).toBe(true);
+    expect(canAdvance("database", { ...canAdvanceBase, databaseReady: false })).toBe(false);
+    expect(canAdvance("database", { ...canAdvanceBase, databaseReady: true })).toBe(true);
+  });
+
+  const atDatabaseStep = (
+    configure?: (fake: ReturnType<typeof createFakeServer>) => void,
+    options?: Parameters<typeof createFakeServer>[0],
+  ) =>
+    renderWizard((f) => {
+      sessionStorage.setItem(SETUP_STEP_KEY, "3");
+      f.state.boot.ownerConfigured = true;
+      configure?.(f);
+    }, options);
+
+  it("keeps the built-in database by default and continues without a switch", async () => {
+    const fake = atDatabaseStep();
+    await continueDatabase();
+    await screen.findByRole("heading", { name: "Where Ether streams from" });
+    expect(calls(fake, "POST", "/database/move")).toHaveLength(0);
+    expect(calls(fake, "POST", "/database/check")).toHaveLength(0);
+  });
+
+  it("tests PostgreSQL, switches without a backup stage, and continues on it", async () => {
+    const fake = atDatabaseStep();
+    await screen.findByRole("heading", { name: "Where should Ether keep its data?" });
+    fireEvent.click(screen.getByRole("button", { name: /PostgreSQL/ }));
+    const next = screen.getByRole("button", { name: "Move to PostgreSQL" });
+    expect(next).toBeDisabled();
+    expect(screen.getByLabelText("Database name")).toHaveValue("ether");
+    expect(screen.getByLabelText("Database user")).toHaveValue("ether");
+    const test = screen.getByRole("button", { name: "Test connection" });
+    expect(test).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText("Database host"), {
+      target: { value: "unreachable.lan" },
+    });
+    fireEvent.click(test);
+    expect(
+      await screen.findByText(/Ether could not reach PostgreSQL\. Check the host, port/),
+    ).toBeInTheDocument();
+    expect(next).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText("Database host"), { target: { value: "db.lan" } });
+    fireEvent.change(screen.getByLabelText("Database password"), { target: { value: "pw" } });
+    expect(screen.queryByText(/Ether could not reach PostgreSQL/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
+    await waitFor(() => expect(next).toBeEnabled());
+    expect(calls(fake, "POST", "/database/check").at(-1)?.body).toEqual({
+      databaseUrl: "postgresql://ether:pw@db.lan:5432/ether?sslmode=verify-full",
+    });
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      fireEvent.click(next);
+      expect(await screen.findByText("Prepare PostgreSQL")).toBeInTheDocument();
+      expect(screen.queryByText("Back up database")).toBeNull();
+      expect(screen.getByRole("button", { name: "Saving…" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
+      expect(calls(fake, "POST", "/database/move")).toHaveLength(1);
+      vi.setSystemTime(Date.now() + 8000);
+      expect(
+        await screen.findByRole("heading", { name: "Where Ether streams from" }, { timeout: 4000 }),
+      ).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByText("Ether now uses PostgreSQL.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Built-in/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Save and continue" })).toBeEnabled();
+  });
+
+  it("shows an environment database as set by the environment, with nothing to choose", async () => {
+    const fake = atDatabaseStep(undefined, { databaseMove: "environment" });
+    await screen.findByRole("heading", { name: "Where should Ether keep its data?" });
+    const url = screen.getByLabelText("ETHER_DATABASE_URL");
+    expect(url).toHaveValue("postgres://ether:xxxxx@db.lan:5432/ether?sslmode=verify-full");
+    expect(url).toHaveAttribute("readonly");
+    expect(screen.getByText("Set by your environment. The password is hidden.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Built-in/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Test connection" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
+    await screen.findByRole("heading", { name: "Where Ether streams from" });
+    expect(calls(fake, "POST", "/database/move")).toHaveLength(0);
+  });
+
+  it("explains a switch that stopped, still on the built-in database", async () => {
+    atDatabaseStep(undefined, { databaseMove: "failure" });
+    expect(await screen.findByText("The database move stopped")).toBeInTheDocument();
+    expect(screen.getByText(/The connection to PostgreSQL dropped while copying/)).toBeVisible();
+    expect(screen.getByText("Ether is still using SQLite. Your data is safe.")).toBeVisible();
+    expect(screen.getByRole("button", { name: /Built-in \(recommended\)/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByRole("button", { name: "Save and continue" })).toBeEnabled();
+  });
+
+  it("is not part of a re-run once setup is finished", async () => {
+    renderWizard((f) => {
+      f.state.config.setupComplete = true;
+    });
+    await continueLanguage();
+    expect(wizardSteps(false).some((step) => step.id === "database")).toBe(true);
+    expect(screen.queryByRole("button", { name: "Database" })).toBeNull();
   });
 });
 

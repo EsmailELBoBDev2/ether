@@ -151,18 +151,90 @@ CREATE TRIGGER collections_release_catalog_home AFTER INSERT OR DELETE OR UPDATE
 	store.RegisterDialect(component, 1, store.Postgres, pg+refresh("true"))
 }
 
+// collectionReleaseTotalsSQL builds what the projection's delta triggers
+// keep: for each owner and media type, and for the owner's '*' row, a
+// breakpoint at each release instant holding how many collections entered
+// at or before it.
+const collectionReleaseTotalsSQL = `INSERT INTO collections_release_totals(owner_user_id,browse_type,release_at,total)
+ SELECT owner_user_id,browse_type,release_at,SUM(SUM(n)) OVER (PARTITION BY owner_user_id,browse_type ORDER BY release_at)
+ FROM (
+  SELECT owner_user_id,browse_type,release_at,COUNT(*) AS n FROM collections_release_projection
+  WHERE release_at IS NOT NULL GROUP BY owner_user_id,browse_type,release_at
+  UNION ALL
+  SELECT owner_user_id,'*',release_at,COUNT(*) FROM collections_release_projection
+  WHERE release_at IS NOT NULL GROUP BY owner_user_id,release_at
+ ) entered GROUP BY owner_user_id,browse_type,release_at`
+
 // rebuildCollectionReleaseProjection is shared with logical restore and the
 // SQLite tier swap, which replaces the catalogue without row-level deletes.
+// It writes the projection and its totals set-wise with the projection's
+// delta triggers off: each of those shifts every later breakpoint, so
+// inserting the projection row by row through them took time quadratic in
+// the number of collections.
 func rebuildCollectionReleaseProjection(ctx context.Context, tx *sql.Tx) error {
-	for _, q := range []string{
+	tables := []string{"collections_release_projection", "collections_release_totals"}
+	statements := []string{
 		"DELETE FROM collections_release_projection",
+		"DELETE FROM collections_release_totals",
 		"INSERT INTO collections_release_projection SELECT id,owner_user_id,browse_type,release_at FROM collections_release_source",
-	} {
-		if _, err := tx.ExecContext(ctx, q); err != nil {
+		collectionReleaseTotalsSQL,
+	}
+	if store.RestoreDialect(ctx) == store.Postgres {
+		return store.RebuildPostgresRestoreTables(ctx, tx, tables, statements...)
+	}
+	return withoutSQLiteTriggers(ctx, tx, tables, func() error {
+		for _, q := range statements {
+			if _, err := tx.ExecContext(ctx, q); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// withoutSQLiteTriggers runs fn with the triggers on tables dropped, then
+// creates them again in their original order inside the same transaction.
+func withoutSQLiteTriggers(ctx context.Context, tx *sql.Tx, tables []string, fn func() error) error {
+	rows, err := tx.QueryContext(ctx, `SELECT name, sql FROM sqlite_master WHERE type='trigger' AND sql IS NOT NULL AND tbl_name IN (`+
+		store.Placeholders(len(tables))+`) ORDER BY rowid`, anySlice(tables)...)
+	if err != nil {
+		return err
+	}
+	var names, defs []string
+	for rows.Next() {
+		var name, def string
+		if err := rows.Scan(&name, &def); err != nil {
+			rows.Close()
+			return err
+		}
+		names, defs = append(names, name), append(defs, def)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, name := range names {
+		if _, err := tx.ExecContext(ctx, `DROP TRIGGER "`+strings.ReplaceAll(name, `"`, `""`)+`"`); err != nil {
+			return err
+		}
+	}
+	if err := fn(); err != nil {
+		return err
+	}
+	for _, def := range defs {
+		if _, err := tx.ExecContext(ctx, def); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func anySlice(values []string) []any {
+	out := make([]any, len(values))
+	for i, v := range values {
+		out[i] = v
+	}
+	return out
 }
 
 func rebuildCollectionReleaseAfterTierSwap(ctx context.Context, tx *sql.Tx) error {

@@ -64,6 +64,7 @@ func Serve(ctx context.Context, opts Options) error {
 func serveWithConstructor(ctx context.Context, opts Options, construct func(context.Context, Options) (*App, error)) error {
 	setup := &clusterSetup{state: "idle", stop: make(chan struct{}, 1)}
 	opts.clusterSetup = setup
+	opts.setupCode = &setupCodeCarry{}
 	if opts.Version == "" {
 		opts.Version = updater.Version
 	}

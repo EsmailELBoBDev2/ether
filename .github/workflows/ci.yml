@@ -152,8 +152,8 @@ jobs:
     name: Go (${{ matrix.os }} / ${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    # macOS runs setup, vet and the whole module serially; run 49731431347
-    # was cancelled at 45 minutes with the u-z packages still to test.
+    # macOS shards keep the longer job budget the single macOS job needed
+    # (run 49731431347 was cancelled at 45 minutes).
     timeout-minutes: ${{ matrix.os == 'macos-latest' && 70 || 45 }}
     env:
       GOEXPERIMENT: simd
@@ -258,7 +258,11 @@ jobs:
           - os: ubuntu-latest
             shard: resolver-p-z
           - os: ubuntu-latest
-            shard: livetv
+            shard: livetv-a-d
+          - os: ubuntu-latest
+            shard: livetv-e-l
+          - os: ubuntu-latest
+            shard: livetv-m-z
           - os: ubuntu-latest
             shard: rest
           - os: ubuntu-latest
@@ -308,7 +312,25 @@ jobs:
           - os: windows-latest
             shard: rest-s-z
           - os: macos-latest
-            shard: all
+            shard: app-a-f
+          - os: macos-latest
+            shard: app-g-p
+          - os: macos-latest
+            shard: app-q-z
+          - os: macos-latest
+            shard: app-migrations
+          - os: macos-latest
+            shard: app-upgrade
+          - os: macos-latest
+            shard: app-upgrade-older
+          - os: macos-latest
+            shard: transcode-playback
+          - os: macos-latest
+            shard: catalog-livetv
+          - os: macos-latest
+            shard: rest
+          - os: macos-latest
+            shard: rest-n-z
     steps:
       - id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -319,14 +341,14 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Cache protocol specs
-        if: matrix.shard == 'protocols' || startsWith(matrix.shard, 'rest') || matrix.shard == 'all'
+        if: matrix.shard == 'protocols' || startsWith(matrix.shard, 'rest')
         id: specs
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ci-specs
           key: protocol-specs-${{ hashFiles('internal/conform/specs/manifest.json') }}
       - name: Stage protocol specs
-        if: matrix.shard == 'protocols' || startsWith(matrix.shard, 'rest') || matrix.shard == 'all'
+        if: matrix.shard == 'protocols' || startsWith(matrix.shard, 'rest')
         shell: bash
         env:
           SPECS_CACHE_HIT: ${{ steps.specs.outputs.cache-hit }}
@@ -407,26 +429,26 @@ jobs:
           show_version ffmpeg
           show_version ffprobe
       - name: Build (CGO_ENABLED=0 — the shipped configuration)
-        if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && (matrix.shard == 'rest' || matrix.shard == 'all') }}
+        if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && (matrix.shard == 'rest') }}
         env:
           CGO_ENABLED: "0"
         shell: bash
         run: bash scripts/ci/checks.sh run go build ./...
       - name: Test yEnc portable SWAR fallback
-        if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && (matrix.shard == 'rest' || matrix.shard == 'all') }}
+        if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && (matrix.shard == 'rest') }}
         env:
           CGO_ENABLED: "0"
           GOEXPERIMENT: ""
         shell: bash
         run: bash scripts/ci/checks.sh run go test ./internal/yenc ./internal/usenet
       - name: Test RapidYenc pure-Go SIMD response path
-        if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && (matrix.shard == 'rest' || matrix.shard == 'all') }}
+        if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && (matrix.shard == 'rest') }}
         env:
           CGO_ENABLED: "0"
         shell: bash
         run: bash scripts/ci/checks.sh run go test -count=1 ./internal/usenet -run '^TestRapid'
       - name: Race-check RapidYenc pure-Go SIMD response path
-        if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && runner.os == 'macOS' && matrix.shard == 'all' }}
+        if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && runner.os == 'macOS' && matrix.shard == 'rest' }}
         env:
           CGO_ENABLED: "0"
           GOEXPERIMENT: simd
@@ -451,20 +473,20 @@ jobs:
           run_ci_check go test -count=1 ./internal/usenet -run '^TestRapid'
           finish_ci_checks
       - name: Verify bundled TMDB linker symbol
-        if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && (matrix.shard == 'rest' || matrix.shard == 'all') }}
+        if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && (matrix.shard == 'rest') }}
         env:
           CGO_ENABLED: "0"
           ETHER_TEST_BUNDLED_KEY: ether-linker-smoke
         shell: bash
         run: bash scripts/ci/checks.sh run go test ./internal/tmdb -run TestBundledKeyLinker -ldflags "-X github.com/braedonsaunders/ether/internal/tmdb.BundledKey=ether-linker-smoke"
       - name: Vet
-        if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && (matrix.shard == 'rest' || matrix.shard == 'all') }}
+        if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && (matrix.shard == 'rest') }}
         env:
           CGO_ENABLED: "0"
         shell: bash
         run: bash scripts/ci/checks.sh run go vet ./...
       - name: Vet tray with CGO (macOS systray build)
-        if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && runner.os == 'macOS' }}
+        if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && runner.os == 'macOS' && matrix.shard == 'rest' }}
         env:
           CGO_ENABLED: "1"
         shell: bash
@@ -566,14 +588,37 @@ jobs:
               ;;
           esac
           finish_ci_checks
-      - name: Test (macOS, headless tray)
+      - name: Test (macOS shard, headless tray)
+        # Same per-package budget as the Windows shards. internal/app alone
+        # hit it in runs 50543042071 and 50558006478 when the whole module
+        # ran on one runner, so it is split like the Windows app shards.
         if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && runner.os == 'macOS' }}
         env:
           CGO_ENABLED: "0"
-        # Same per-package budget as the Windows shards: internal/app alone
-        # runs close to go test's 10m default on hosted macOS runners.
+          SHARD: ${{ matrix.shard }}
         shell: bash
-        run: bash scripts/ci/checks.sh run go test -timeout 25m ./...
+        run: |
+          source scripts/ci/checks.sh
+          source scripts/ci/go-test-shards.sh
+          case "$SHARD" in
+            rest|rest-n-z)
+              # Every package the go-test-shards.txt darwin shards do not run.
+              # shellcheck disable=SC2016 # $ is a regex anchor
+              pkgs=$(go list ./... | grep -vE '/ether/internal/(app|transcode|playback|usenet|catalog|livetv)($|/)')
+              case "$SHARD" in
+                rest)     pkgs=$(printf '%s\n' "$pkgs" | grep -vE '/ether/internal/[n-z]') ;;
+                rest-n-z) pkgs=$(printf '%s\n' "$pkgs" | grep -E '/ether/internal/[n-z]') ;;
+              esac
+              # shellcheck disable=SC2086 # one argument per package
+              run_ci_check go test -timeout 25m $pkgs
+              ;;
+            *)
+              # internal/app and the media, catalogue and Live TV packages:
+              # scripts/ci/go-test-shards.txt.
+              run_go_test_shard darwin "$SHARD"
+              ;;
+          esac
+          finish_ci_checks
       - name: Summarize test failures
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         shell: bash

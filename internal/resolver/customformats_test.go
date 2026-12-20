@@ -131,25 +131,27 @@ func (h controlledHealth) Check(ctx context.Context, nzb []byte) (bool, error) {
 	return true, nil
 }
 func TestHealthRaceCancelsSlowPreferredCandidate(t *testing.T) {
-	cfg := testCfg()
-	cfg.Resolver.HealthRace = 2
-	h := controlledHealth{make(chan struct{}), make(chan struct{})}
-	releases := movieReleases()
-	releases[1].Name = "The.Signal.1999.2160p.UHD.BluRay.REMUX.DV.HEVC.TrueHD.7.1-ALT"
-	releases[1].Size = 35000 << 20
-	svc := New(&fakeIndexer{releases: releases}, h, nil, cfg, Options{})
-	defer svc.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	res, err := svc.Resolve(ctx, core.ResolveRequest{Title: matrixTitle(), Client: appleTVCaps()})
-	if err != nil || res.Release.ID != "hd" {
-		t.Fatalf("race got %+v %v", res, err)
-	}
-	select {
-	case <-h.slowCancelled:
-	default:
-		t.Fatal("slow loser not joined")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		cfg := testCfg()
+		cfg.Resolver.HealthRace = 2
+		h := controlledHealth{make(chan struct{}), make(chan struct{})}
+		releases := movieReleases()
+		releases[1].Name = "The.Signal.1999.2160p.UHD.BluRay.REMUX.DV.HEVC.TrueHD.7.1-ALT"
+		releases[1].Size = 35000 << 20
+		svc := New(&fakeIndexer{releases: releases}, h, nil, cfg, Options{})
+		defer svc.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		res, err := svc.Resolve(ctx, core.ResolveRequest{Title: matrixTitle(), Client: appleTVCaps()})
+		if err != nil || res.Release.ID != "hd" {
+			t.Fatalf("race got %+v %v", res, err)
+		}
+		select {
+		case <-h.slowCancelled:
+		default:
+			t.Fatal("slow loser not joined")
+		}
+	})
 }
 func TestHealthRaceLetsHigherTierFinish(t *testing.T) {
 	for _, healthy := range []bool{true, false} {

@@ -471,8 +471,8 @@ func (p *plexHeaderProbe) wait(ctx context.Context, published <-chan struct{}) e
 	}
 }
 
-// ProbePlexPlayHeaders optionally admits service-owned preparation. The queue
-// can await ranking and the lead's read-only header probe within its deadline.
+// ProbePlexPlayHeaders optionally admits service-owned preparation. Queue
+// reads can wait for the accepted source within their shared deadline.
 func (m *Manager) ProbePlexPlayHeaders(ctx context.Context, user *core.User, key core.RatingKey, caps core.ClientCaps, exactVersion string, schedule bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -494,6 +494,7 @@ func (m *Manager) ProbePlexPlayHeaders(ctx context.Context, user *core.User, key
 		entry = nil
 	}
 	sharedTracks := core.QueuePlayProbe(ctx)
+	sharedAuto := sharedTracks && exactVersion == ""
 	tap := entry != nil && entry.plexTap
 	m.mu.Unlock()
 
@@ -504,7 +505,7 @@ func (m *Manager) ProbePlexPlayHeaders(ctx context.Context, user *core.User, key
 		ctx, cancel = context.WithTimeout(ctx, maxPlayProbeMetadataWait)
 		defer cancel()
 	}
-	if entry != nil {
+	if entry != nil && (!sharedAuto || flight == nil) {
 		if entry.tapHeaders != nil || (sharedTracks && tap) {
 			// The lead's early header read is useful inside preparation.
 			// A queue row must describe the accepted source, which can
@@ -514,11 +515,18 @@ func (m *Manager) ProbePlexPlayHeaders(ctx context.Context, user *core.User, key
 			case <-ctx.Done():
 				return ctx.Err()
 			}
-		} else if err := entry.headers.wait(ctx, entry.done); err == nil {
+		} else if err := entry.headers.wait(ctx, entry.done); err == nil && !sharedAuto {
 			return nil
 		}
 		m.mu.Lock()
 		ready := entry.hasExactProbe()
+		if sharedAuto {
+			// A retained tap can still have valid tracks for a source the
+			// decision has moved past. Use the flight if Play took over
+			// while we were waiting for the tap to publish.
+			flight = m.activeFlightLocked(id)
+			ready = ready && flight == nil && m.warm[id] == entry
+		}
 		m.mu.Unlock()
 		if ready {
 			return nil
@@ -537,6 +545,15 @@ func (m *Manager) ProbePlexPlayHeaders(ctx context.Context, user *core.User, key
 			deadline, _ := ctx.Deadline()
 			if err := waitFlightDone(ctx, flight.done, deadline); err != nil {
 				return err
+			}
+			if sharedAuto {
+				if flight.err == nil && flight.sess != nil {
+					info := flight.sess.snapshot(m.now()).Info
+					if !info.Estimated && !info.StreamListIncomplete && info.HasPlayableMedia() {
+						return nil
+					}
+				}
+				return core.ErrPrepareSlow
 			}
 		} else if err := flight.headers.wait(ctx, flight.done); err != nil {
 			return err

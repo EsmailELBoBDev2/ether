@@ -22,6 +22,97 @@ func slowProbeHarness(t *testing.T, probeAt time.Duration) *harness {
 	return h
 }
 
+func TestPlexSharedAutoProbeWaitsForStartupFailover(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lead := mkv("lead", 20<<20, time.Minute)
+		alternate := mkv("alternate", 20<<20, time.Minute)
+		probingAlternate := make(chan struct{})
+		allowAlternate := make(chan struct{})
+		var entered sync.Once
+		h := newBubbleHarness(t, []*fakeRelease{lead, alternate}, []string{lead.ID, alternate.ID}, withNativeProbe(func(ctx context.Context, src core.MediaSource) (*core.MediaInfo, error) {
+			info := &core.MediaInfo{Container: "mkv", Duration: time.Minute, Size: src.Size(), Streams: []core.StreamInfo{
+				{Index: 0, Type: "video", Codec: "h264", Width: 1920, Height: 1080},
+				{Index: 1, Type: "audio", Codec: "eac3", Channels: 6, Language: "eng"},
+			}}
+			if src.ReleaseID() == alternate.ID {
+				entered.Do(func() { close(probingAlternate) })
+				select {
+				case <-allowAlternate:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				info.Streams[1].Language = "jpn"
+				info.Streams = append(info.Streams, core.StreamInfo{Index: 2, Type: "subtitle", Codec: "subrip", Language: "eng"})
+			}
+			return info, nil
+		}, nil))
+		unblock := sync.OnceFunc(func() { close(allowAlternate) })
+		defer unblock()
+		h.m.deps.FetchNZB = func(_ context.Context, rel core.Release) ([]byte, error) {
+			return []byte("nzb-" + rel.ID), nil
+		}
+		caps := defaultCaps("shield")
+		caps.Protocol, caps.Product = "plex", "Plex for Android (TV)"
+		id := identity{userID: owner.ID, clientID: caps.ClientID, key: movieKey}
+		ctx, cancel := context.WithTimeout(core.WithQueuePlayProbe(core.WithExplicitPlay(t.Context())), 8*time.Second)
+		defer cancel()
+		if err := h.m.ProbePlexPlayHeaders(ctx, owner, movieKey, caps, "", true); err != nil {
+			t.Fatalf("initial queue probe: %v", err)
+		}
+		h.m.mu.Lock()
+		entry := h.m.warm[id]
+		h.m.mu.Unlock()
+		if entry == nil {
+			t.Fatal("initial queue probe left no warm entry")
+		}
+		<-entry.finished
+		// The probe was valid when issued, but Play can no longer open its file.
+		h.engine.mu.Lock()
+		lead.OpenErr = core.ErrArticleMissing
+		h.engine.mu.Unlock()
+		prepared := make(chan error, 1)
+		go func() {
+			_, err := h.m.Prepare(core.WithExplicitPlay(t.Context()), owner, movieKey, caps)
+			prepared <- err
+		}()
+		select {
+		case <-probingAlternate:
+		case err := <-prepared:
+			t.Fatalf("Prepare finished before probing the alternate: %v", err)
+		}
+		if _, release, ok := h.m.WarmProbeRelease(owner, caps, movieKey); !ok || release != lead.ID {
+			t.Fatalf("retained warm release = %q, ready = %t, want %q", release, ok, lead.ID)
+		}
+		short, cancelShort := context.WithTimeout(ctx, time.Second)
+		defer cancelShort()
+		if err := h.m.ProbePlexPlayHeaders(short, owner, movieKey, caps, "", false); !errors.Is(err, core.ErrPrepareSlow) {
+			t.Fatalf("bounded queue read with replacement still pending = %v, want ErrPrepareSlow", err)
+		}
+		joined := make(chan error, 1)
+		go func() { joined <- h.m.ProbePlexPlayHeaders(ctx, owner, movieKey, caps, "", false) }()
+		synctest.Wait()
+		select {
+		case err := <-joined:
+			t.Fatalf("queue read finished before the replacement probe: %v", err)
+		default:
+		}
+		unblock()
+		if err := <-joined; err != nil {
+			t.Fatalf("queue read after replacement probe: %v", err)
+		}
+		if err := <-prepared; err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		ps, ok := h.m.SessionFor(owner.ID, caps.ClientID, movieKey)
+		if !ok || ps.Resolution == nil || ps.Resolution.Release.ID != alternate.ID {
+			t.Fatalf("published session = %+v, want %q", ps, alternate.ID)
+		}
+		if tracks := ps.Info.Streams; ps.Info.Estimated || len(tracks) != 3 || tracks[1].Language != "jpn" || tracks[2].Type != "subtitle" || tracks[2].Language != "eng" {
+			t.Fatalf("replacement tracks = %+v, want Japanese audio and English subtitles", tracks)
+		}
+	})
+}
+
 func TestProbeMetadataWaitsUntilCallerDeadline(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

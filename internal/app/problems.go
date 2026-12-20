@@ -258,10 +258,16 @@ func (a *App) optionalStartup(ctx context.Context, id, name string, err error) {
 	if a.cfg != nil {
 		reason = diagnostics.TextRedactor(supportSecrets(a.cfg.Read()))(reason)
 	}
+	facts := map[string]string{"reason": reason}
+	if open, err := svc.OpenWith(ctx, problems.TypeOptionalStartup, id, facts); err != nil || open {
+		// Still unavailable for the same reason: the open problem says so
+		// already, and a restart is not a new occurrence to write.
+		return
+	}
 	svc.Report(ctx, problems.Occurrence{
 		Type:    problems.TypeOptionalStartup,
 		Subject: problems.Subject{Kind: "integration", ID: id, Name: name},
-		Facts:   map[string]string{"reason": reason},
+		Facts:   facts,
 	})
 }
 

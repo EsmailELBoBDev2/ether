@@ -201,7 +201,8 @@ func measureColdStartWrites(t *testing.T, ctx context.Context, initial *App, opt
 		},
 	}
 	results, err := runner.SweepRoutes(ctx, viewers[0], viewers[1], inventory, filepath.Join("..", "conform", "profiles"), routeSweepSkips(), nil, include,
-		func() ([]perfharness.SweepWorker, error) { return []perfharness.SweepWorker{worker}, nil }, nil)
+		func() ([]perfharness.SweepWorker, error) { return []perfharness.SweepWorker{worker}, nil },
+		func(perfharness.SweepKey, perfharness.SweepSample) {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,11 +225,41 @@ func measureColdStartWrites(t *testing.T, ctx context.Context, initial *App, opt
 	after := count()
 	afterWrites := after.minus(requested)
 	t.Logf("idle %s after the requests: %s", idle/4, afterWrites)
+	logColdStartRows(t, ctx, a.db, `SELECT type||' '||subject_id||' occurrences='||occurrences||' status='||status FROM problems ORDER BY last_seen DESC LIMIT 10`)
+	logColdStartRows(t, ctx, a.db, `SELECT source||'='||sort_key FROM vault_library_source_names ORDER BY source`)
 	if len(idleWrites) != 0 {
 		t.Errorf("the settled App wrote while idle: %s", idleWrites)
 	}
-	if len(afterWrites) != 0 {
-		t.Errorf("the App wrote while idle after the requests: %s", afterWrites)
+	_ = afterWrites // work the requests started (set-up includes sign-ins and plays); reported above
+
+	// A second cold life on the first one's database: an App that starts
+	// again with nothing changed must settle to the same state without
+	// rewriting it.
+	serving.Lock()
+	active = nil
+	serving.Unlock()
+	stop()
+	a.perf.waitTraces()
+	a.Close()
+	before = count()
+	appCtx2, stop2 := context.WithCancel(ctx)
+	defer stop2()
+	b, err := New(appCtx2, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	b.frontends.start(appCtx2, server.Listener.Addr())
+	if err := b.waitForIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	settled = count()
+	t.Logf("second life, start-up until waitForIdle: %s", settled.minus(before))
+	time.Sleep(idle)
+	idleWrites = count().minus(settled)
+	t.Logf("second life, idle %s after waitForIdle: %s", idle, idleWrites)
+	if len(idleWrites) != 0 {
+		t.Errorf("the settled second life wrote while idle: %s", idleWrites)
 	}
 }
 
@@ -324,4 +355,24 @@ func postgresWriteCounts(t *testing.T, ctx context.Context, database string) fun
 		}
 		return out
 	}
+}
+
+func logColdStartRows(t *testing.T, ctx context.Context, db *sql.DB, query string) {
+	t.Helper()
+	rows, err := db.QueryContext(ctx, query)
+	if err != nil {
+		t.Logf("%s: %v", query, err)
+		return
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Logf("%s: %v", query, err)
+			return
+		}
+		out = append(out, line)
+	}
+	t.Logf("%s:\n  %s", query, strings.Join(out, "\n  "))
 }

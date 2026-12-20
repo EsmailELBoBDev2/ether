@@ -856,6 +856,16 @@ func (s *Service) sourceEntry(ctx context.Context, id string) (authEntry, error)
 // reads again if the shared read was cancelled.
 func (s *Service) loadSourceEntry(ctx context.Context, id string, gen uint64) (authEntry, error) {
 	load := func(ctx context.Context) (authEntry, error) {
+		// A caller that missed while another's read was finishing starts
+		// its own flight after that read cached the entry: use it.
+		c := &s.authCache
+		c.mu.Lock()
+		e, ok := c.m[id]
+		same := c.gen == gen
+		c.mu.Unlock()
+		if ok && same {
+			return e, nil
+		}
 		src, err := s.storedSourceByID(ctx, id)
 		if errors.Is(err, core.ErrNotFound) {
 			src, err = Source{}, nil

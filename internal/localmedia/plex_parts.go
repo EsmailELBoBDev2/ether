@@ -377,10 +377,11 @@ func applyLocalPartsTitles(ctx context.Context, conn store.SQLiteWorkConn, high 
 
 func init() {
 	const component = "localmedia_plex_parts"
-	// Version 3 moves the catalog_titles triggers to commit-time work on
-	// SQLite (localPartsTitleWork). DDL only.
-	store.Register(component, 3, "")
-	store.RegisterSQLiteApply(component, 3, func(ctx context.Context, tx *sql.Tx) error {
+	// Version 4 moves the catalog_titles triggers to commit-time work on
+	// SQLite (localPartsTitleWork). DDL only. (Version 3 is PostgreSQL's
+	// title publication, queue/042-pg-tier-migration.)
+	store.Register(component, 4, "")
+	store.RegisterSQLiteApply(component, 4, func(ctx context.Context, tx *sql.Tx) error {
 		// The queue always exists: the startup repair reads it.
 		if _, err := tx.ExecContext(ctx, localPartsTitleWork.Schema()); err != nil {
 			return err
@@ -402,7 +403,7 @@ CREATE TRIGGER local_plex_parts_title_update AFTER UPDATE OF tmdb_id,imdb,tvdb,s
 		return err
 	})
 	pending, repair := store.SQLiteKeyWorkRepair(localPartsTitleWork)
-	store.RegisterSQLiteRepair(component, 3, pending, repair)
+	store.RegisterSQLiteRepair(component, 4, pending, repair)
 	store.RegisterLocalTable(localPartsTitleQueue)
 	localPartsTitleWork.Register()
 }

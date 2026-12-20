@@ -722,8 +722,8 @@ func (s *Service) notifySourceCacheChanged(id string) {
 	s.authCache.bus.Load().Notify(id)
 }
 
-// SetBus connects the cluster bus that keeps the source cache in step with
-// writes made by other nodes (nil disconnects). A standalone server never
+// SetBus connects the cluster bus that keeps the source cache and Enabled in
+// step with writes made by other nodes (nil disconnects). A standalone server never
 // calls it.
 func (s *Service) SetBus(bus clusterbus.Bus) {
 	var iv *clusterbus.Invalidator
@@ -733,6 +733,14 @@ func (s *Service) SetBus(bus clusterbus.Bus) {
 		})
 	}
 	s.authCache.bus.Swap(iv).Close()
+	var lineup *clusterbus.Invalidator
+	if bus != nil {
+		// Another node's channel commit can turn Live TV on or off here.
+		lineup = clusterbus.NewInvalidator(bus, "livetv-lineup", s.o.Logger, func(ctx context.Context, _ []string, _ bool) {
+			s.LineupWritten(ctx)
+		})
+	}
+	s.lineupBus.Swap(lineup).Close()
 }
 
 // dropSourceCache drops cached source settings: the listed sources, or every

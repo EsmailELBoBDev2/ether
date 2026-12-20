@@ -120,6 +120,8 @@ func TestGuideWindowDense128x3h(t *testing.T) {
 	if err = tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
+	// Direct SQL bypasses the lineup commit path; read channel existence as a commit would.
+	s.enabled(ctx)
 	// Reconcile channel existence once after direct SQL fixture setup.
 	if _, err = s.Channels(ctx); err != nil {
 		t.Fatal(err)
@@ -401,6 +403,8 @@ func TestGuideWindowTooDense(t *testing.T) {
 	if err = tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
+	// Direct SQL bypasses the lineup commit path; read channel existence as a commit would.
+	s.enabled(ctx)
 	if _, err = s.Channels(ctx); err != nil {
 		t.Fatal(err)
 	}

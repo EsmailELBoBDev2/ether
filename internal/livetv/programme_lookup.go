@@ -16,8 +16,7 @@ import (
 // ProgrammeByGUID resolves a programme independently of the guide's response
 // cap. Imported airings need only their channel and start time for matching.
 func (s *Service) ProgrammeByGUID(ctx context.Context, viewer *core.User, guid string, from, until time.Time, channelIDs []string) (Programme, error) {
-	ctx = withEnabledRead(ctx)
-	if !s.enabledFor(ctx) {
+	if !s.Enabled() {
 		return Programme{}, core.ErrNotFound
 	}
 	ctx, policy, err := s.withPolicy(ctx, viewer)

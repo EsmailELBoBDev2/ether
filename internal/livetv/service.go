@@ -22,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/artwork"
+	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -75,6 +76,7 @@ type Service struct {
 	lifetimeDone           chan struct{}
 	lifetimeWake           chan struct{}
 	hasChannels            atomic.Bool
+	lineupBus              atomic.Pointer[clusterbus.Invalidator] // tells other nodes the lineup changed (SetBus)
 	lifecycleMu            sync.Mutex
 	running                bool
 	workWasAllowed         bool
@@ -291,44 +293,28 @@ func New(o Options) (*Service, error) {
 	return s, nil
 }
 
-// Enabled is shared by protocol surfaces and all background work admission.
-// An indexed existence probe also sees channels committed by another cluster node.
-// It never decodes a lineup or scans the media library. Changes wake the sleeping
-// lifetime controller; workers never wait for themselves to drain.
+// Enabled is shared by protocol surfaces and all background work admission:
+// whether Live TV has any channel. It reads no database: the answer is kept
+// in step by enabled, which runs when the lineup changes here or on another
+// cluster node. Changes wake the sleeping lifetime controller; workers never
+// wait for themselves to drain.
 func (s *Service) Enabled() bool {
-	return s.enabled(context.Background())
+	return s.hasChannels.Load()
 }
 
-// enabledReadKey memoizes the channel-existence probe for one unit of work
-// (a guide build, a policy-scoped read): every programme it checks shares
-// one read instead of probing once each.
-type enabledReadKey struct{}
-
-type enabledRead struct {
-	once sync.Once
-	ok   bool
-}
-
-// withEnabledRead makes the work ctx carries read whether Live TV has
-// channels at most once.
-func withEnabledRead(ctx context.Context) context.Context {
-	if _, ok := ctx.Value(enabledReadKey{}).(*enabledRead); ok {
-		return ctx
+// LineupWritten re-reads whether Live TV has channels after livetv_channels
+// was written outside this service: by another cluster node (SetBus), or by
+// SQL that bypassed it. The service's own commits do this themselves.
+func (s *Service) LineupWritten(ctx context.Context) {
+	if s != nil {
+		s.enabled(ctx)
 	}
-	return context.WithValue(ctx, enabledReadKey{}, &enabledRead{})
 }
 
-// enabledFor is Enabled for the work ctx carries, read once per unit of work
-// (withEnabledRead). The probe keeps the caller's statistics and origin, not
-// its deadline.
-func (s *Service) enabledFor(ctx context.Context) bool {
-	if r, ok := ctx.Value(enabledReadKey{}).(*enabledRead); ok {
-		r.once.Do(func() { r.ok = s.enabled(context.WithoutCancel(ctx)) })
-		return r.ok
-	}
-	return s.enabled(context.WithoutCancel(ctx))
-}
-
+// enabled reads whether any channel exists and updates Enabled, waking the
+// lifetime controller when it changed. New reads it once; after that it runs
+// only when the lineup changed: after a commit on this node (bumpLineup) and
+// when another cluster node reports one (SetBus).
 func (s *Service) enabled(ctx context.Context) bool {
 	var exists bool
 	if err := s.o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1)`).Scan(&exists); err != nil {
@@ -1447,7 +1433,10 @@ func (s *Service) LineupChanged() time.Time {
 }
 
 func (s *Service) bumpLineup() {
-	s.Enabled() // reconcile channel existence after every committed lineup change
+	// Reconcile channel existence after every committed lineup change, here
+	// and on the other cluster nodes.
+	s.enabled(context.Background())
+	s.lineupBus.Load().Notify("lineup")
 	s.wakeVirtualGuide()
 	select {
 	case s.graphicsWake <- struct{}{}:
@@ -1488,7 +1477,7 @@ func (s *Service) SavePolicy(ctx context.Context, p Policy) error {
 	return err
 }
 func (s *Service) allowed(ctx context.Context, u *core.User, c Channel, p *Programme) bool {
-	return s.enabledFor(ctx) && s.allowedWithCatalog(ctx, u, c, p)
+	return s.Enabled() && s.allowedWithCatalog(ctx, u, c, p)
 }
 
 func (s *Service) allowedWithCatalog(ctx context.Context, u *core.User, c Channel, p *Programme) bool {
@@ -1561,7 +1550,7 @@ func (s *Service) withPolicy(ctx context.Context, u *core.User) (context.Context
 		}
 	}
 	pol.indexChannels()
-	ctx = withEnabledRead(contextWithOwnerGroupIndex(ctx, groupIdx))
+	ctx = contextWithOwnerGroupIndex(ctx, groupIdx)
 	return context.WithValue(ctx, loadedPolicyKey{}, loadedPolicy{id: u.ID, user: u, pol: pol}), pol, nil
 }
 
@@ -1712,8 +1701,7 @@ func (s *Service) AllowedGuideChannels(ctx context.Context, u *core.User, ids []
 }
 
 func (s *Service) allowedChannels(ctx context.Context, u *core.User, ids []string, guide bool) ([]Channel, error) {
-	ctx = withEnabledRead(ctx)
-	if !s.enabledFor(ctx) {
+	if !s.Enabled() {
 		return nil, nil
 	}
 	ctx, pol, err := s.withPolicy(ctx, u)
@@ -1836,8 +1824,7 @@ func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs
 // policy check as AllowedChannels without loading the lineup. Plex tune used
 // the whole list only to find the requested channel.
 func (s *Service) AllowedChannel(ctx context.Context, u *core.User, key string) (Channel, error) {
-	ctx = withEnabledRead(ctx)
-	if !s.enabledFor(ctx) {
+	if !s.Enabled() {
 		return Channel{}, core.ErrNotAvailable
 	}
 	ctx, _, err := s.withPolicy(ctx, u)
@@ -1899,8 +1886,7 @@ func (s *Service) allowedChannelRecord(ctx context.Context, u *core.User, c Chan
 // repeat checks for the same channel without another guide read. Callers that
 // are not looking at a live channel must not call this.
 func (s *Service) ChannelPermitted(ctx context.Context, u *core.User, id string) (bool, error) {
-	ctx = withEnabledRead(ctx)
-	if !s.enabledFor(ctx) {
+	if !s.Enabled() {
 		return false, nil
 	}
 	if u == nil || id == "" {
@@ -2285,8 +2271,7 @@ func channelFromSummary(c ChannelSummary) Channel {
 
 func (s *Service) guide(ctx context.Context, u *core.User, from, until time.Time, ids []string) ([]Programme, error) {
 	// One channel-existence read serves the whole guide.
-	ctx = withEnabledRead(ctx)
-	if !s.enabledFor(ctx) {
+	if !s.Enabled() {
 		return nil, nil
 	}
 	if !until.After(from) || until.Sub(from) > frontend.MaxLiveGuideSpan {
@@ -2347,8 +2332,7 @@ func (s *Service) guide(ctx context.Context, u *core.User, from, until time.Time
 
 // ExportGuide takes one lineup and policy snapshot for the full IPTV export.
 func (s *Service) ExportGuide(ctx context.Context, u *core.User, from, until time.Time, logos map[string]bool) ([]Channel, []Programme, error) {
-	ctx = withEnabledRead(ctx)
-	if !s.enabledFor(ctx) {
+	if !s.Enabled() {
 		return nil, nil, nil
 	}
 	if until.Sub(from) <= time.Second || until.Sub(from) > 7*24*time.Hour {

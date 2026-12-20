@@ -877,7 +877,7 @@ func (s *Service) RefreshGuide(ctx context.Context) error {
 		return err
 	}
 	defer done()
-	if !s.enabled(ctx) {
+	if !s.Enabled() {
 		return ctx.Err()
 	}
 	warm := s.invalidateGuide()
@@ -902,8 +902,7 @@ const (
 )
 
 func (s *Service) ProgrammesSnapshot(ctx context.Context, u *core.User, id string, from, until time.Time, view SnapshotView) ([]Programme, error) {
-	ctx = withEnabledRead(ctx)
-	if !s.enabledFor(ctx) {
+	if !s.Enabled() {
 		return nil, core.ErrNotAvailable
 	}
 	if !until.After(from) || until.Sub(from) > 8*24*time.Hour {

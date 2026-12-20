@@ -131,6 +131,7 @@ func TestWatchCandidatesWindowVisibilityAndStremioEventChannel(t *testing.T) {
 		if _, err := db.ExecContext(ctx, `INSERT INTO livetv_channels(id, data) VALUES(?, ?)`, c.ID, string(b)); err != nil {
 			t.Fatalf("insert channel %s: %v", c.ID, err)
 		}
+		svc.enabled(ctx) // direct SQL: read channel existence as a commit would
 	}
 	saveProg := func(srcID, guideID string, p Programme) {
 		t.Helper()
@@ -328,6 +329,7 @@ func TestWatchCandidatesHealthSignalsAndRevisionInvalidation(t *testing.T) {
 		if _, err := db.ExecContext(ctx, `INSERT INTO livetv_channels(id, data) VALUES(?, ?)`, c.ID, string(b)); err != nil {
 			t.Fatalf("insert channel %s: %v", c.ID, err)
 		}
+		svc.enabled(ctx) // direct SQL: read channel existence as a commit would
 	}
 	saveProg := func(srcID, guideID string, p Programme) {
 		t.Helper()

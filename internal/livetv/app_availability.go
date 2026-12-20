@@ -183,7 +183,7 @@ func (s *Service) readAppAvailability(ctx context.Context, u *core.User, key app
 	inputs, err := reqmemo.Do(ctx, fmt.Sprintf("livetv-app-revision:%p", s), func() (appAvailabilityInputs, error) {
 		var in appAvailabilityInputs
 		// The cheap existence probe detects the first channel committed by a peer.
-		in.available = s.hasChannels.Load() || s.enabled(ctx)
+		in.available = s.Enabled()
 		if !in.available {
 			return in, ctx.Err()
 		}

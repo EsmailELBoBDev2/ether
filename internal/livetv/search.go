@@ -438,7 +438,7 @@ func (h liveTVHost) searchLiveTV(ctx context.Context, viewer *core.Viewer, query
 	if len(plainWords) == 0 || len(query) > 1024 {
 		return out, nil
 	}
-	if !h.s.enabled(ctx) {
+	if !h.s.Enabled() {
 		return out, ctx.Err()
 	}
 	ctx, policy, err := h.s.withPolicy(ctx, viewer)

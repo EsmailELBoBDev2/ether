@@ -345,6 +345,7 @@ func TestLiveSearchRestoreDemand(t *testing.T) {
 	if err := store.ImportLogical(ctx, target.o.DB, bytes.NewReader(dump.Bytes())); err != nil {
 		t.Fatal(err)
 	}
+	target.enabled(ctx) // a restored database is read at the next start
 	guide, err := target.GuideChannels(ctx, "été", "guide", 10)
 	if err != nil || len(guide) != 1 || guide[0].GuideID != "summer.fr" {
 		t.Fatalf("GuideChannels after restore = %+v, %v, want summer.fr", guide, err)

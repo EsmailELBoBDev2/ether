@@ -64,6 +64,8 @@ func TestHomeOnNowUsesPreparedSelection(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
+	// Direct SQL bypasses the lineup commit path; read channel existence as a commit would.
+	s.enabled(ctx)
 	now := s.o.Now()
 	prepare := func() {
 		t.Helper()

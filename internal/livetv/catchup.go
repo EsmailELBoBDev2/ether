@@ -163,8 +163,7 @@ func (s *Service) StartCatchUp(ctx context.Context, u *core.User, req CatchUpReq
 			s.recordCatchUpPlaybackFailure(ctx, view, resultErr)
 		}
 	}()
-	ctx = withEnabledRead(ctx)
-	if !s.enabledFor(ctx) {
+	if !s.Enabled() {
 		return CatchUpInfo{}, core.ErrNotAvailable
 	}
 	if u == nil || s.o.CanPlay != nil && !s.o.CanPlay(u, caps.Remote, now) {

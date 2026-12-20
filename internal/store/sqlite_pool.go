@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -196,9 +197,19 @@ func (p *sqliteConns) take(ctx context.Context, writer bool) (*sqliteConn, error
 		return nil, errSQLiteClosed
 	}
 	if n := len(p.idle); n > 0 {
-		conn := p.idle[n-1]
-		p.idle[n-1] = nil
-		p.idle = p.idle[:n-1]
+		i := n - 1
+		if writer {
+			// While an online move's capture changes, the writer takes a
+			// connection that already has the current one, so it installs
+			// none in its turn (online_move_capture.go).
+			if want := p.gate.currentCapture(); p.idle[i].capture != want {
+				if j := slices.IndexFunc(p.idle, func(c *sqliteConn) bool { return c.capture == want }); j >= 0 {
+					i = j
+				}
+			}
+		}
+		conn := p.idle[i]
+		p.idle = slices.Delete(p.idle, i, i+1)
 		p.mu.Unlock()
 		return p.ready(ctx, conn)
 	}
@@ -217,6 +228,7 @@ func (p *sqliteConns) take(ctx context.Context, writer bool) (*sqliteConn, error
 	p.mu.Unlock()
 
 	start := time.Now()
+	censusPoolWait(ctx)
 	finish := trackQueryWait(ctx, poolAcquire)
 	waited := func() {
 		p.waited.Add(int64(time.Since(start)))
@@ -274,6 +286,7 @@ func (p *sqliteConns) ready(ctx context.Context, conn *sqliteConn) (*sqliteConn,
 func (p *sqliteConns) openOne(ctx context.Context) (*sqliteConn, error) {
 	// A request's trace counts opening a connection as pool acquire, like
 	// waiting for one.
+	censusPoolOpen(ctx)
 	if finish := trackQueryWait(ctx, poolAcquire); finish != nil {
 		defer finish()
 	}
@@ -329,6 +342,10 @@ func (p *sqliteConns) takeBack(conn *sqliteConn, keep bool) error {
 	}
 	conn.idleSince = now
 	p.idle = append(p.idle, conn)
+	if conn.capture != p.gate.currentCapture() {
+		// Off any caller's path, it takes the online move's current capture.
+		defer p.gate.kickCapture()
+	}
 	// The longest idle connections are first. Close those nobody has
 	// needed for sqliteConnIdleTime, as database/sql's idle cleaner did.
 	var quiet []*sqliteConn

@@ -188,6 +188,9 @@ func (c *sqliteConn) setupPlanSession(ctx context.Context) error {
 func (c *sqliteConn) dropSession() {
 	c.sessionReady = false
 	c.work, c.watched = nil, nil
+	// The capture's TEMP triggers went with the TEMP schema: the next
+	// write turn installs them again.
+	c.capture = nil
 }
 
 // queuesWork reports whether a statement outside a transaction can queue

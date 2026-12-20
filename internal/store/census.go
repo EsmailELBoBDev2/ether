@@ -58,7 +58,14 @@ type CensusCounts struct {
 	// background writers (HoldBackgroundWriters). A request's write is
 	// never held.
 	BackgroundHoldWaits int64
-	DBTime              time.Duration
+	// CaptureInstallsInTurn counts the write turns of this origin whose
+	// connection installed an online move's change capture first.
+	CaptureInstallsInTurn int64
+	// PoolWaits, PoolOpens and WriterWaits count the statements of this
+	// origin that found every connection of the read/write pool in use and
+	// waited, that opened a connection, and that waited for the writer.
+	PoolWaits, PoolOpens, WriterWaits int64
+	DBTime                            time.Duration
 }
 
 // Transactions is every transaction begun, read or write.
@@ -374,6 +381,35 @@ func censusBackgroundBehindBuild(ctx context.Context) {
 func censusRequestBackgroundTurn(ctx context.Context) {
 	if c := runningCensus(); c != nil {
 		c.update(ctx, func(e *censusEntry) { e.RequestBackgroundTurns++ })
+	}
+}
+
+// censusCaptureInTurn counts a write turn whose connection installed an
+// online move's capture first.
+func censusCaptureInTurn(ctx context.Context) {
+	if c := runningCensus(); c != nil {
+		c.update(ctx, func(e *censusEntry) { e.CaptureInstallsInTurn++ })
+	}
+}
+
+// censusPoolWait counts a statement that found every connection of a
+// read/write pool in use and waited for one; censusPoolOpen one that opened
+// a connection; censusWriterWait one that waited for the writer's turn.
+func censusPoolWait(ctx context.Context) {
+	if c := runningCensus(); c != nil {
+		c.update(ctx, func(e *censusEntry) { e.PoolWaits++ })
+	}
+}
+
+func censusPoolOpen(ctx context.Context) {
+	if c := runningCensus(); c != nil {
+		c.update(ctx, func(e *censusEntry) { e.PoolOpens++ })
+	}
+}
+
+func censusWriterWait(ctx context.Context) {
+	if c := runningCensus(); c != nil {
+		c.update(ctx, func(e *censusEntry) { e.WriterWaits++ })
 	}
 }
 

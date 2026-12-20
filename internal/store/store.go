@@ -636,6 +636,14 @@ func openSQLiteWithOptions(ctx context.Context, path string, opts Options) (*sql
 			return nil, fmt.Errorf("store: could not enable %s journal mode (got %q)", journalMode, mode)
 		}
 	}
+	// A move that was running when the server stopped records changes
+	// again before anything writes (armCaptureAtOpen). Only a database
+	// that has the record pays for the receipt count.
+	var resumedCapture *moveCapture
+	var receipts int64
+	if path != ":memory:" && existing {
+		resumedCapture, receipts = pendingMoveCapture(ctx, db, log)
+	}
 	if path != ":memory:" {
 		var background *writeGate
 		if backgroundSnapshot {
@@ -688,6 +696,17 @@ func openSQLiteWithOptions(ctx context.Context, path string, opts Options) (*sql
 			return nil, err
 		}
 		warnSchemaAhead(ctx, db, log, path+PreMigrateSuffix)
+		if resumedCapture != nil {
+			var after int64
+			err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&after)
+			if err == nil {
+				err = armCaptureAtOpen(ctx, db, resumedCapture, after != receipts)
+			}
+			if err != nil {
+				db.Close()
+				return nil, fmt.Errorf("store: record changes for the earlier database move: %w", err)
+			}
+		}
 		// Finish the transition from the old numbered snapshot format.
 		// Retiring the current recovery snapshot by age is scheduled upkeep.
 		removeOlderPreMigrate(path + PreMigrateSuffix)

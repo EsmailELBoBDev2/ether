@@ -344,6 +344,45 @@ func TestOnlineMoveConvergesUnderWrites(t *testing.T) {
 
 var errCrash = errors.New("simulated crash")
 
+// A second handle to the SQLite file, opened before the capture goes on
+// (another *sql.DB of this process, as the switch's own handle is), writes
+// through the copy on connections it opened before then. The write gate it
+// shares with the source carries the capture: every row it writes reaches
+// PostgreSQL, and the move's check and the contents match.
+func TestOnlineMoveRecordsASecondHandlesWrites(t *testing.T) {
+	f := newMoveFixture(t, 2000)
+	ctx := context.Background()
+	other, err := Open(ctx, f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { other.Close() })
+	// Open several of its connections now, before the capture.
+	var conns []*sql.Conn
+	for range 4 {
+		c, err := other.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if err := c.QueryRowContext(ctx, `SELECT COUNT(*) FROM move_parent`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		conns = append(conns, c)
+	}
+	for _, c := range conns {
+		c.Close()
+	}
+	w := startMoveWriter(t, other, 2000)
+	m, _ := runMove(t, f, OnlineMoveOptions{ChunkRows: 150})
+	w.halt(t)
+	if w.writes.Load() < 50 {
+		t.Fatalf("only %d writes ran during the move", w.writes.Load())
+	}
+	cutover(t, f, m)
+	compareMoveContents(t, f.src, f.pg)
+}
+
 func TestOnlineMoveResumesAfterCrash(t *testing.T) {
 	f := newMoveFixture(t, 2000)
 	ctx := context.Background()

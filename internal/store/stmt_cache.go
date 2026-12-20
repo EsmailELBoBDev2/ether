@@ -156,6 +156,11 @@ type sqliteConn struct {
 	work    []*SQLiteCommitWork
 	watched []string
 	probe   [1]driver.Value
+	// capture is the online move's change capture this connection holds
+	// as TEMP triggers, and captureTemp its TEMP schema version after it
+	// installed them (online_move_capture.go).
+	capture     *moveCapture
+	captureTemp int64
 }
 
 // stmtConn is one database/sql checkout of a SQLite connection.
@@ -246,6 +251,9 @@ func (c *stmtConn) endTx() {
 	if c.inTx {
 		gate := c.txGate
 		c.inTx, c.txGate = false, nil
+		if c.sqliteConn != nil {
+			c.sqliteConn.checkCapture(context.Background())
+		}
 		gate.release()
 	}
 }
@@ -268,7 +276,18 @@ func (c *stmtConn) admitWrite(ctx context.Context, kind statementKind) (release 
 		gate.release()
 		return nil, err
 	}
-	return gate.release, nil
+	conn := c.sqliteConn
+	if err := conn.ensureCapture(ctx, true); err != nil {
+		gate.release()
+		return nil, err
+	}
+	if conn.capture == nil {
+		return gate.release, nil
+	}
+	return func() {
+		conn.checkCapture(ctx)
+		gate.release()
+	}, nil
 }
 
 func (c *stmtConn) Prepare(query string) (driver.Stmt, error) {
@@ -528,6 +547,12 @@ func (c *stmtConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.T
 		}
 	}
 	conn := c.sqliteConn
+	if gated {
+		if err := conn.ensureCapture(ctx, true); err != nil {
+			gate.release()
+			return nil, err
+		}
+	}
 	var tx driver.Tx
 	var err error
 	if begin, ok := conn.inner.(driver.ConnBeginTx); ok {

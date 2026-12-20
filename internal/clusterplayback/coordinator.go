@@ -652,8 +652,17 @@ func (r *Runtime) Tick(ctx context.Context) error {
 	}
 	r.mu.Unlock()
 	if r.o.ProtocolSealer != nil && r.clockReady() {
-		if _, err := r.o.DB.ExecContext(ctx, `DELETE FROM clusterplayback_neutral_bindings WHERE expires<?`, time.Now().UnixMilli()); err != nil {
+		// Read first: Tick runs every second, and an idle node has no
+		// expired binding to delete.
+		now := time.Now().UnixMilli()
+		var expired bool
+		if err := r.o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM clusterplayback_neutral_bindings WHERE expires<?)`, now).Scan(&expired); err != nil {
 			return err
+		}
+		if expired {
+			if _, err := r.o.DB.ExecContext(ctx, `DELETE FROM clusterplayback_neutral_bindings WHERE expires<?`, now); err != nil {
+				return err
+			}
 		}
 	}
 	var result error

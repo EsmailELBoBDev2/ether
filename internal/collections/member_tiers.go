@@ -153,20 +153,23 @@ func (s *Service) repairMemberTiers(ctx context.Context) {
 	}
 }
 
-// snapshotForServe returns an index snapshot covering keys without blocking
-// built-collection serving on a full-catalogue index rebuild. When the
-// background index is still building (or lacks non-browsable/upcoming/plugin
-// members), only the collection's own missing keys are hydrated by primary key.
+// snapshotForServe returns an index snapshot covering keys. Serving a built
+// collection never needs the catalogue index: it uses the index when one is
+// already built, and otherwise (or for non-browsable, upcoming and plugin
+// members) hydrates only the collection's own keys by primary key. It never
+// starts the index's first build, which reads the whole catalogue: that is
+// for the evaluations that need it (a live row, a build, the Studio).
 func (s *Service) snapshotForServe(ctx context.Context, keys []core.RatingKey, includeFuture bool) (*snapshot, error) {
-	var snap *snapshot
-	if s.idx.checkTTL <= 0 && s.idx.current() != nil {
-		var err error
-		snap, err = s.idx.get(ctx)
-		if err != nil {
-			return nil, err
+	snap := s.idx.current()
+	if snap != nil {
+		if s.idx.checkTTL <= 0 {
+			var err error
+			if snap, err = s.idx.get(ctx); err != nil {
+				return nil, err
+			}
+		} else {
+			s.idx.checkBehind()
 		}
-	} else {
-		snap = s.idx.ready()
 	}
 	if snap == nil {
 		snap = &snapshot{entries: map[core.RatingKey]*entry{}}

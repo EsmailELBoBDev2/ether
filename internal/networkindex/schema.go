@@ -50,6 +50,18 @@ func init() {
 	store.RegisterDialect(component, 2, store.SQLite,
 		"DROP TRIGGER IF EXISTS network_keyword_watch_insert;"+sqliteWatchKeywordInsertTrigger())
 
+	// Version 3 moves the series memberships' catalog_titles triggers to
+	// commit-time work on SQLite (titleMemberWork). DDL only.
+	store.Register(component, 3, "")
+	store.RegisterSQLiteApply(component, 3, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, sqliteTitleMemberQueueTriggers())
+		return err
+	})
+	pending, repair := store.SQLiteKeyWorkRepair(titleMemberWork)
+	store.RegisterSQLiteRepair(component, 3, pending, repair)
+	store.RegisterLocalTable(titleMemberQueue)
+	titleMemberWork.Register()
+
 	store.RegisterLocalTable("network_index_links")
 	store.RegisterLocalTable("network_index_members")
 	store.RegisterLocalTable("network_index_counts")

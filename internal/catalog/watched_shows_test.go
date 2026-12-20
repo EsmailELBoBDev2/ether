@@ -217,6 +217,29 @@ func TestBrowseUnwatchedShowsUseEpisodeLeaves(t *testing.T) {
 		t.Fatalf("mixed unwatched mismatch: total=%d keys=%v", mixUnw.Total, mixGot)
 	}
 
+	// Jellyfin and Emby Latest take this known-date page with no total.
+	latest := core.BrowseQuery{
+		Filter: core.Filter{Type: core.TypeShow, KnownAddedDate: true, Group: &core.FilterGroup{UserID: 7, Unwatched: &unwatchedTrue}},
+		Sort:   core.SortAdded, Desc: true, Limit: 10, NoTotal: true,
+	}
+	checkLatest := func(want ...core.RatingKey) {
+		t.Helper()
+		page, err := c.Browse(ctx, latest)
+		if err != nil {
+			t.Fatalf("browse unwatched latest: %v", err)
+		}
+		got := keySet(page.Items)
+		if len(page.Items) != len(want) {
+			t.Fatalf("unwatched latest keys=%v, want %v", got, want)
+		}
+		for _, key := range want {
+			if !got[key] {
+				t.Fatalf("unwatched latest keys=%v, want %v", got, want)
+			}
+		}
+	}
+	checkLatest(unhydrated, partly, s2Pending)
+
 	// When future E3 of Charlie Done airs, Charlie Done returns to Unwatched
 	// automatically without mutating state_watch.
 	c.SetNow(func() time.Time { return future.Add(time.Hour) })
@@ -231,6 +254,10 @@ func TestBrowseUnwatchedShowsUseEpisodeLeaves(t *testing.T) {
 	if afterAir.Total != 4 || !keySet(afterAir.Items)[done] {
 		t.Fatalf("expected show with newly aired episode to return to Unwatched: total=%d items=%v", afterAir.Total, keySet(afterAir.Items))
 	}
+	checkLatest(unhydrated, partly, done, s2Pending)
+	// A root watch mark still suffices when the show has no stored seasons or episodes.
+	mark(unhydrated, 1)
+	checkLatest(partly, done, s2Pending)
 
 	// The page walks its own order and probes each show it reaches: the
 	// show's own episode range and watch row first, so it never gathers or

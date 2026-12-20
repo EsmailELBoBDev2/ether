@@ -125,15 +125,21 @@ func (c *Catalog) watchedShowRowSQL(alias string, userID int64) (string, []any) 
 	end := `CASE WHEN ` + packed + ` THEN 4000000000000000+(` + key + `-1999999999999999)*10000000 ELSE 5000000000000000 END`
 	aired := `SELECT 1 FROM catalog_titles e WHERE e.show_key=` + key + ` AND e.type='episode' AND e.season>0
 		AND e.adult=0 AND e.release_known=1 AND e.released_ts<=?`
+	// OFFSET 0 keeps PostgreSQL from decorrelating the EXISTS probes into
+	// hashed sets of aired episodes or watch rows from across the catalog.
 	sqlText := `(` + key + `>=2000000000000000 AND ` + key + `<3000000000000000 AND ((EXISTS (
 			SELECT 1 FROM state_watch w WHERE w.user_id=? AND w.view_count>0
 			AND w.rating_key>=` + first + ` AND w.rating_key<` + end + `
 			AND ((w.rating_key-4000000000000000)/10000)%1000>0
-		) AND EXISTS (` + aired + `)) OR (EXISTS (
+			LIMIT 1 OFFSET 0
+		) AND EXISTS (` + aired + ` LIMIT 1 OFFSET 0)) OR (EXISTS (
 			SELECT 1 FROM state_watch w WHERE w.user_id=? AND w.rating_key=` + key + ` AND w.view_count>0
-		) AND NOT EXISTS (` + aired + `)))
+			LIMIT 1 OFFSET 0
+		) AND NOT EXISTS (` + aired + ` LIMIT 1 OFFSET 0)))
 		AND NOT EXISTS (` + aired + ` AND NOT EXISTS (
-			SELECT 1 FROM state_watch w2 WHERE w2.user_id=? AND w2.rating_key=e.key AND w2.view_count>0))
+			SELECT 1 FROM state_watch w2 WHERE w2.user_id=? AND w2.rating_key=e.key AND w2.view_count>0
+			LIMIT 1 OFFSET 0
+		) LIMIT 1 OFFSET 0)
 		AND NOT EXISTS (
 			SELECT 1 FROM catalog_titles sn WHERE sn.show_key=` + key + ` AND sn.type='season' AND sn.season>0
 			AND sn.adult=0 AND sn.child_count>0 AND sn.release_known=1 AND sn.released_ts<=?

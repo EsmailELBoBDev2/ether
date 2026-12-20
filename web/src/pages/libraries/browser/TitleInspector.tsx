@@ -991,8 +991,6 @@ export function useReleaseEvidence(
         const query = includeRejections ? "?includeRejections=1" : "";
         return await apiFetch<{
           code: string;
-          checkedAt?: number;
-          nextCheck?: number;
           rejections?: { release: string; reason: string }[];
         }>(`/availability/title/${encodeURIComponent(titleKey)}${query}`);
       } catch {

@@ -289,7 +289,7 @@ func (c *Catalog) MaintainWithRetry(ctx context.Context, retryAt time.Time) erro
 		_, err := c.RebuildRank(ctx)
 		errs = append(errs, err)
 	}
-	return errors.Join(append(errs, c.swapTitleIndexes(ctx), c.buildDeferredKeywordFoldIndexes(ctx))...)
+	return errors.Join(append(errs, c.deferredSwap(c.swapTitleIndexes(ctx)), c.buildDeferredKeywordFoldIndexes(ctx))...)
 }
 
 func (c *Catalog) refreshInterval() time.Duration {
@@ -386,7 +386,7 @@ func (c *Catalog) reserveSync(ctx context.Context, trigger string) (func(), erro
 func (c *Catalog) runSync(ctx context.Context, nextRetry func(error) time.Time) error {
 	c.fill.batch.Lock()
 	defer c.fill.batch.Unlock()
-	ctx = tmdb.Background(store.WithBackgroundDB(ctx))
+	ctx = untilWritten(tmdb.Background(store.WithBackgroundDB(ctx)))
 	attempt := c.SyncProgress()
 	if attempt.Trigger == "manual" {
 		ctx = context.WithValue(ctx, manualSyncKey{}, true)
@@ -397,32 +397,24 @@ func (c *Catalog) runSync(ctx context.Context, nextRetry func(error) time.Time) 
 		alarm := c.getMeta(ctx, "sync_error")
 		c.setProgress(func(p *SyncProgress) { p.alarmError = alarm })
 	}
-	var err error
-	if attempt.Trigger == "manual" {
-		_, err = store.WorkDB(ctx, c.db).ExecContext(ctx, `DELETE FROM catalog_meta WHERE k='sync_resume'`)
-	}
+	// Every sync, manual ones too, continues the pass an earlier attempt
+	// left unfinished from its last stored batch: a failed attempt keeps
+	// what it read. A pass that finished cleared its resume point, so the
+	// next sync starts a fresh one. Changed settings start one too (the
+	// resume point's fingerprint).
+	resumeCtx, err := c.resumeSync(ctx)
 	if err == nil {
-		var resumeCtx context.Context
-		resumeCtx, err = c.resumeSync(ctx)
-		if err == nil {
-			err = c.syncLocked(resumeCtx, attempt.Trigger == "manual")
-		}
+		err = c.syncLocked(resumeCtx, attempt.Trigger == "manual")
 	}
 	if err == nil {
 		c.setProgress(func(p *SyncProgress) { p.Phase = "saving" })
-		tx, txErr := store.WorkDB(ctx, c.db).BeginTx(ctx, nil)
-		if txErr == nil {
-			_, txErr = tx.ExecContext(ctx, `DELETE FROM catalog_meta WHERE k IN ('sync_resume','sync_error')`)
-			if txErr == nil {
-				_, txErr = tx.ExecContext(ctx, `INSERT INTO catalog_meta(k,v) VALUES('last_sync',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, strconv.FormatInt(c.now().Unix(), 10))
+		err = c.runWriteChunk(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM catalog_meta WHERE k IN ('sync_resume','sync_error')`); err != nil {
+				return err
 			}
-			if txErr == nil {
-				txErr = tx.Commit()
-			} else {
-				_ = tx.Rollback()
-			}
-		}
-		err = txErr
+			_, err := tx.ExecContext(ctx, `INSERT INTO catalog_meta(k,v) VALUES('last_sync',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, strconv.FormatInt(c.now().Unix(), 10))
+			return err
+		})
 	}
 	var retryAt time.Time
 	if nextRetry != nil {

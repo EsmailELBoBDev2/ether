@@ -1272,7 +1272,7 @@ func (c *Catalog) upsertSummaryChunks(ctx context.Context, items []upsertItem, a
 	if len(items) == 0 {
 		return c.upsertItems(ctx, nil, after...)
 	}
-	return c.writeSummaryChunks(ctx, len(items), func(start, end int) error {
+	return c.writeSummaryChunks(ctx, len(items), func(ctx context.Context, start, end int) error {
 		var then []func(context.Context, *sql.Tx) error
 		if end == len(items) {
 			then = after
@@ -2557,8 +2557,10 @@ func (c *Catalog) getMeta(ctx context.Context, k string) string {
 // so it leaves the write generation, which every title, page and count
 // cache is stamped with, alone.
 func (c *Catalog) setMeta(ctx context.Context, k, v string) error {
-	_, err := store.WorkDB(ctx, c.db).ExecContext(ctx, `INSERT INTO catalog_meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v)
-	return err
+	return c.retryCatalogWrite(ctx, func(ctx context.Context) error {
+		_, err := store.WorkDB(ctx, c.db).ExecContext(ctx, `INSERT INTO catalog_meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v)
+		return err
+	})
 }
 
 const (

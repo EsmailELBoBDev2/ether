@@ -459,12 +459,16 @@ type Catalog struct {
 	// titleIndexOldsGone is set once the indexes the swap replaced are
 	// dropped too.
 	titleIndexOldsGone atomic.Bool
-	clientSortPending  atomic.Bool
-	clientSortOnline   atomic.Bool
-	onStatusChange     func(progressOnly bool)
-	onSyncEvent        func(SyncEvent)
-	onTitlesAdded      func([]core.Title)
-	onMetadataError    func(MetadataErrorEvent)
+	// titleIndexSwapWaits is set while a swap waits for another index
+	// build to release the session (IndexBuildReleased).
+	titleIndexSwapWaits atomic.Bool
+	titleIndexReleases  atomic.Uint64
+	clientSortPending   atomic.Bool
+	clientSortOnline    atomic.Bool
+	onStatusChange      func(progressOnly bool)
+	onSyncEvent         func(SyncEvent)
+	onTitlesAdded       func([]core.Title)
+	onMetadataError     func(MetadataErrorEvent)
 }
 
 // SyncEvent describes a catalogue sync lifecycle transition.

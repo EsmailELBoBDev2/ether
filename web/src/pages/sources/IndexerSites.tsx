@@ -422,7 +422,7 @@ export function SitePicker({
           ) : null}
         </div>
         {catalogState === "none" ? (
-          (noSiteList || <p className="text-sm text-fg-muted">{t("Not configured")}</p>)
+          noSiteList || <p className="text-sm text-fg-muted">{t("Not configured")}</p>
         ) : catalogState === "error" ? (
           <MutationError error={catalogError} />
         ) : catalogState === "loading" ? (

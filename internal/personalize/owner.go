@@ -89,13 +89,6 @@ func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubCo
 	observe := core.ObserveSkippedRowTitles(ctx)
 	emptiedByRestrictions := map[string]bool{}
 	if e.opts.Allowed != nil {
-		// Every row's policy evidence is read together.
-		var all []core.Title
-		for i := range p.Rows {
-			all = append(all, p.Rows[i].Items...)
-			all = append(all, p.Rows[i].Hub.Backfill...)
-		}
-		allowed := e.allowedTitles(ctx, user, all)
 		kept := p.Rows[:0]
 		for i := range p.Rows {
 			row := p.Rows[i]
@@ -103,7 +96,7 @@ func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubCo
 			items := make([]core.Title, 0, len(row.Items))
 			reasons := map[core.RatingKey]string{}
 			for _, title := range row.Items {
-				if title.Type == "playlist" || allowed(&title) {
+				if title.Type == "playlist" || e.opts.Allowed(user, &title) {
 					items = append(items, title)
 					if reason, ok := row.ItemReasons[title.Key]; ok {
 						reasons[title.Key] = reason
@@ -115,7 +108,7 @@ func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubCo
 			row.Items = items
 			row.Hub.Items = items
 			row.Hub.Backfill = slices.DeleteFunc(slices.Clone(row.Hub.Backfill), func(title core.Title) bool {
-				return !allowed(&title)
+				return !e.opts.Allowed(user, &title)
 			})
 			row.ItemReasons = reasons
 			if before > 0 && len(items) == 0 && (inLibrary || row.Kind != KindContinue) && row.Kind != KindPlaylists {

@@ -47,6 +47,18 @@ func (f *hardwareFailover) rejectFor(m *Manager, hw core.HWAccel, reason string)
 	}
 }
 
+// rejectEncoderFailure takes a failed encoder route out of this session. A
+// device fault also records the route as unhealthy for every session. A run
+// stopped by its own rate control showed no device fault: other sessions and
+// later runs keep the GPU, without a recovery cooldown.
+func (f *hardwareFailover) rejectEncoderFailure(m *Manager, spec runSpec, stderr, reason string) {
+	if rateControlFailure(spec, stderr) {
+		f.reject(spec.Accel, reason+" (rate control)")
+		return
+	}
+	f.rejectFor(m, spec.Accel, reason)
+}
+
 func (f *hardwareFailover) emit(m *Manager, session string, preferred, selected core.HWAccel, encoder string) {
 	from, reason := f.from, f.reason
 	f.from, f.reason = core.HWAccel{}, ""

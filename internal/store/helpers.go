@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"iter"
 	"slices"
 	"strconv"
@@ -48,6 +49,19 @@ func IntegerKeyRows[T ~int64](dialect Dialect, keys []T) (query, arg string) {
 	data = append(data, ']')
 	if dialect == Postgres {
 		return "SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))", string(data)
+	}
+	return "SELECT value FROM json_each(?)", string(data)
+}
+
+// TextKeyRows binds any number of text keys as one parameter, like
+// IntegerKeyRows.
+func TextKeyRows(dialect Dialect, keys []string) (query, arg string) {
+	if keys == nil {
+		keys = []string{}
+	}
+	data, _ := json.Marshal(keys) // a string slice always encodes
+	if dialect == Postgres {
+		return "SELECT value FROM json_array_elements_text(CAST(? AS JSON))", string(data)
 	}
 	return "SELECT value FROM json_each(?)", string(data)
 }

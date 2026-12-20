@@ -118,6 +118,53 @@ FROM home_published WHERE kind = ? AND scope = ?`, known, kind, scope).Scan(&sta
 	return stamp, nil
 }
 
+// ReadScopes reads a kind's aggregate row and any number of its partitions in
+// one statement. The stamp describes the aggregate, and is zero when it was
+// never published. Missing partitions are absent from the result. Invalid is
+// set when any row that was found cannot be served.
+func ReadScopes[A, V any](ctx context.Context, db *sql.DB, kind string, scopes []string, aggregate *A) (Stamp, map[string]V, error) {
+	wanted, arg := store.TextKeyRows(store.DialectOf(db), append([]string{""}, scopes...))
+	rows, err := store.WorkDB(ctx, db).QueryContext(ctx, `
+SELECT scope, revision, fetched_at, document
+FROM home_published WHERE kind = ? AND scope IN (`+wanted+`)`, kind, arg)
+	if err != nil {
+		return Stamp{}, nil, err
+	}
+	defer rows.Close()
+	var stamp Stamp
+	invalid := false
+	out := make(map[string]V, len(scopes))
+	for rows.Next() {
+		var scope, document string
+		var revision uint64
+		var at int64
+		if err := rows.Scan(&scope, &revision, &at, &document); err != nil {
+			return Stamp{}, nil, err
+		}
+		if scope == "" {
+			var value A
+			if !decode(document, &value) {
+				invalid = true
+				continue
+			}
+			*aggregate = value
+			stamp = Stamp{Revision: revision, At: time.Unix(0, at)}
+			continue
+		}
+		var value V
+		if !decode(document, &value) {
+			invalid = true
+			continue
+		}
+		out[scope] = value
+	}
+	if err := rows.Err(); err != nil {
+		return Stamp{}, nil, err
+	}
+	stamp.Invalid = invalid
+	return stamp, out, nil
+}
+
 // ReadWithScope reads an aggregate and a viewer partition from one revision.
 func ReadWithScope[A, V any](ctx context.Context, db *sql.DB, kind, scope string, aggregate *A, viewer *V) (Stamp, error) {
 	var stamp Stamp

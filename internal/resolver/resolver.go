@@ -2164,6 +2164,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	// picked a specific version, or the owner pinned a release.
 	forceFresh := retry || forgotten
 	pickedSlot := core.IsExplicitVersionSlotSelector(req.Prefer)
+	offerFailed := pickedSlot && req.PreferredOnly && hasExclude && offer.ID != ""
 	if route != nil && route.fallback {
 		// Reuse the search completed by the Usenet pass, if available.
 		forceFresh = false
@@ -2175,7 +2176,6 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		// fan-out waits for the slowest indexer and hid the answer for the
 		// whole start budget (18 s on the lab) before failing anyway; the
 		// viewer gets the plain "can't play right now" answer at once.
-		offerFailed := pickedSlot && req.PreferredOnly && hasExclude && offer.ID != ""
 		forceFresh = forceFresh || (!followingSearch && !offerFailed && s.searchNeedsRefresh(ctx, t, sreq))
 	} else if !forceFresh && !hasExclude && req.Prefer == "" && pin == nil && len(discovered) == 0 && len(library) == 0 && !s.hasRuntimeReprobe(ctx, t.Key) {
 		if e, ok := s.getAvailability(ctx, int64(t.Key)); ok && !e.available {
@@ -2246,7 +2246,15 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 	searchCtx := ctx
 	if pickedSlot || (!req.PreferredOnly && !hasExclude && exactChoice.Release.ID == "") {
-		searchCtx = withSeasonSplit(ctx, wantedAudio(profile, req.User, s.catalogLanguage()), t)
+		searchCtx = withSeasonSplit(searchCtx, wantedAudio(profile, req.User, s.catalogLanguage()), t)
+	}
+	// forceFresh=false still allows a cache miss or incomplete answer to
+	// start a live search. After a listed Plex copy failed to open, check
+	// known equivalents without leaving the player waiting on discovery.
+	knownPlexCopies := req.Client.Protocol == "plex" && offerFailed && exactChoice.SameTier &&
+		exclusions.ID(offer.ID) == core.ReleaseAlreadyTried
+	if knownPlexCopies {
+		searchCtx = core.WithCachedIndexerSearch(searchCtx)
 	}
 	cachedIncomplete := false
 	reusedTitlePage := false
@@ -2281,6 +2289,8 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		}
 		if recheckingProbe {
 			searchCtx = core.WithCachedIndexerSearch(searchCtx)
+		}
+		if recheckingProbe || knownPlexCopies {
 			forceFresh = false
 			sreq.Fresh = false
 		}

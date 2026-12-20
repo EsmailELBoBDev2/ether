@@ -302,15 +302,24 @@ func TestCalendarQueryPlansUseRangeIndexes(t *testing.T) {
 
 	request, stats := store.WithQueryStats(ctx)
 	keys := []core.RatingKey{core.MovieKey(1), core.EpisodeKey(900, 1, 1)}
-	if _, err := c.ArrLibraryDownloadedMany(request, keys); err != nil {
+	err = func() error {
+		store.CaptureStatementArgs(true)
+		defer store.CaptureStatementArgs(false)
+		_, err := c.ArrLibraryDownloadedMany(request, keys)
+		return err
+	}()
+	if err != nil {
 		t.Fatal(err)
 	}
 	statements := stats.Statements()
 	if len(statements) != 1 {
 		t.Fatalf("visibility used %d statements, want 1", len(statements))
 	}
-	_, keyArg := store.IntegerKeyRows(store.DialectOf(db), keys)
-	visibilityPlan := check("calendar source visibility", statements[0].SQL, keyArg)
+	statement := statements[0]
+	if statement.Count != 1 || len(statement.Args) != 1 {
+		t.Fatalf("visibility used %d executions and captured %d argument sets, want one each", statement.Count, len(statement.Args))
+	}
+	visibilityPlan := check("calendar source visibility", statement.SQL, statement.Args[0]...)
 	if isPostgres {
 		if strings.Contains(visibilityPlan, "Seq Scan on catalog_titles t") || !strings.Contains(visibilityPlan, "Index Cond: (key =") {
 			t.Fatalf("Calendar visibility did not seek title keys:\n%s", visibilityPlan)

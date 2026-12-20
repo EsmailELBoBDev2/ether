@@ -22,6 +22,10 @@ func TestPostgresOwnerTagCounterUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
+	applied, err := store.AppliedMigrations(ctx, db)
+	if err != nil || applied[franchiseKnownComponent] != 0 {
+		t.Fatalf("franchise migration at counter ceiling 0 = %d (%v), want neither version applied", applied[franchiseKnownComponent], err)
+	}
 	exec := func(query string) {
 		t.Helper()
 		if _, err := db.ExecContext(ctx, query); err != nil {

@@ -192,20 +192,28 @@ BEGIN
 END $$;
 -- After a catalog_titles statement's row triggers: apply what they noted,
 -- franchises first, then tags, each in key order.
-CREATE FUNCTION catalog_title_counters_apply() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION catalog_title_counters_apply() RETURNS trigger LANGUAGE plpgsql AS $$` + pgTitleCountersApplyStart + `
+ INSERT INTO catalog_franchises(collection_id, name, member_count)
+ SELECT collection_id, COALESCE((array_agg(name ORDER BY id DESC) FILTER (WHERE d>0 AND name<>''))[1], ''), SUM(d)
+ FROM catalog_title_counter_changes WHERE xid=me AND collection_id IS NOT NULL
+ GROUP BY collection_id HAVING SUM(d)<>0 OR bool_or(d>0 AND name<>'') ORDER BY collection_id
+ ON CONFLICT(collection_id) DO UPDATE SET member_count=catalog_franchises.member_count+EXCLUDED.member_count,
+  name=CASE WHEN EXCLUDED.name<>'' THEN EXCLUDED.name ELSE catalog_franchises.name END;` + pgTitleCountersApplyFinish + `
+CREATE TRIGGER catalog_title_counters_apply AFTER INSERT OR DELETE
+ OR UPDATE OF key, type, browsable, adult, collection_id, collection_name ON catalog_titles
+ FOR EACH STATEMENT EXECUTE FUNCTION catalog_title_counters_apply();
+`
+
+const pgTitleCountersApplyStart = `
 DECLARE me BIGINT;
 BEGIN
  IF current_setting('ether.title_counter_changes', true) IS DISTINCT FROM 'on' THEN
   RETURN NULL;
  END IF;
  PERFORM set_config('ether.title_counter_changes', '', true);
- me := txid_current();
- INSERT INTO catalog_franchises(collection_id, name, member_count)
- SELECT collection_id, COALESCE((array_agg(name ORDER BY id DESC) FILTER (WHERE d>0 AND name<>''))[1], ''), SUM(d)
- FROM catalog_title_counter_changes WHERE xid=me AND collection_id IS NOT NULL
- GROUP BY collection_id HAVING SUM(d)<>0 OR bool_or(d>0 AND name<>'') ORDER BY collection_id
- ON CONFLICT(collection_id) DO UPDATE SET member_count=catalog_franchises.member_count+EXCLUDED.member_count,
-  name=CASE WHEN EXCLUDED.name<>'' THEN EXCLUDED.name ELSE catalog_franchises.name END;
+ me := txid_current();`
+
+const pgTitleCountersApplyFinish = `
  DELETE FROM catalog_franchises WHERE collection_id IN (
   SELECT collection_id FROM catalog_title_counter_changes WHERE xid=me AND collection_id IS NOT NULL
  ) AND member_count<=0;
@@ -215,11 +223,7 @@ BEGIN
  ON CONFLICT(tag) DO UPDATE SET n=catalog_owner_tag_counts.n+EXCLUDED.n;
  DELETE FROM catalog_title_counter_changes WHERE xid=me;
  RETURN NULL;
-END $$;
-CREATE TRIGGER catalog_title_counters_apply AFTER INSERT OR DELETE
- OR UPDATE OF key, type, browsable, adult, collection_id, collection_name ON catalog_titles
- FOR EACH STATEMENT EXECUTE FUNCTION catalog_title_counters_apply();
-`
+END $$;`
 
 // INSERT and DELETE each supply one transition table. UPDATE keeps the
 // two-table trigger, which nets the old and new rows before taking locks.

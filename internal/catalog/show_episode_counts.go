@@ -140,18 +140,16 @@ func (c *Catalog) countStoredEpisodesBySeries(ctx context.Context, f core.Filter
 		bind = append(bind, args...)
 	}
 	now := c.now().Unix()
-	// Episodes subtracted below must pass the restriction too. Probing each
-	// candidate episode's show by primary key (with OFFSET 0 so PostgreSQL
-	// never hashes catalog_titles t under generic parameters) keeps unaired
-	// and recent-gate subtractions seeking catalog_titles_episode_release,
-	// while keeping both t and e in scope for childVisibilityConds.
-	probeCond := `t.key=e.show_key AND ` + where
+	// Episodes subtracted below must pass the restriction too. Keep the
+	// show lookup correlated so the unaired and recent-gate subtractions
+	// can seek catalog_titles_episode_release.
+	probeCond := where
 	episodeArgs := append([]any{}, args...)
 	if len(vis) > 0 {
 		probeCond += ` AND ` + strings.Join(vis, " AND ")
 		episodeArgs = append(episodeArgs, visArgs...)
 	}
-	episodes := `EXISTS(SELECT 1 FROM catalog_titles t WHERE ` + probeCond + ` LIMIT 1 OFFSET 0)`
+	episodes := c.storedEpisodeShowProbe(probeCond)
 	// Unaired episodes are few; catalog_titles_episode_release reads only them.
 	const stored = ` AND e.type='episode' AND e.adult=0 AND e.show_key<>0 AND `
 	releaseIndex := "catalog_titles_episode_release"

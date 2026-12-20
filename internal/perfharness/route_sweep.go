@@ -25,6 +25,9 @@ type SweepSample struct {
 	Skip   string
 	Shape  string
 	Status int
+	// OutputRows is the length of the longest list the response returned
+	// (responseOutputRows).
+	OutputRows int64 `json:",omitempty"`
 }
 
 // SweepWork describes work the plan can do before returning SQL rows.
@@ -404,7 +407,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal, restricted View
 							worker.BeforeCold()
 						}
 						res := r.doAt(ctx, "sweep-"+phase, request.client, s, step, worker.Port)
-						sample.Status = res.Status
+						sample.Status, sample.OutputRows = res.Status, res.OutputRows
 						record, work, workErr := worker.Trace(res.Tag)
 						sample.Work = work
 						if res.Skipped != "" {
@@ -884,13 +887,13 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
 			if s.Trace.Queries != l.Trace.Queries {
 				issues = append(issues, sweepCountVerdict)
 			}
-			if l.Work.ScanRows > s.Work.ScanRows {
+			if sweepReadsGrow(s.Work.ScanRows, l.Work.ScanRows, s.OutputRows, l.OutputRows) {
 				issues = append(issues, sweepScanVerdict)
 			}
 			if l.Work.SortRows > s.Work.SortRows {
 				issues = append(issues, sweepSortVerdict)
 			}
-			if l.Work.ReadSteps > s.Work.ReadSteps {
+			if sweepReadsGrow(s.Work.ReadSteps, l.Work.ReadSteps, s.OutputRows, l.OutputRows) {
 				issues = append(issues, sweepStepsVerdict)
 			}
 		}
@@ -917,8 +920,8 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
 	})
 	fmt.Fprintln(w, "### Route scaling sweep")
 	fmt.Fprintln(w, "The PMS-style reference estimates statement counts for a batched implementation and is for review.")
-	fmt.Fprintln(w, "| Surface | Client | Request | Scenario | Cache | HTTP S/L | Statements S/L | Writes S/L | Write transactions S/L | SQL rows S/L | Est. scan rows S/L | Est. SQLite sort rows S/L | Read steps S/L | DB time S/L | PMS-style reference | Verdict |")
-	fmt.Fprintln(w, "|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|")
+	fmt.Fprintln(w, "| Surface | Client | Request | Scenario | Cache | HTTP S/L | Statements S/L | Writes S/L | Write transactions S/L | SQL rows S/L | Est. scan rows S/L | Est. SQLite sort rows S/L | Read steps S/L | Output rows S/L | DB time S/L | PMS-style reference | Verdict |")
+	fmt.Fprintln(w, "|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|")
 	failures := make([]SweepFailure, 0)
 	for _, row := range rows {
 		a, b := row.s.Trace, row.l.Trace
@@ -926,11 +929,11 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
 		if shape == "" {
 			shape = row.l.Shape
 		}
-		fmt.Fprintf(w, "| %s | %s | %s %s | %s | %s | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %s / %s | %s | %s |\n",
+		fmt.Fprintf(w, "| %s | %s | %s %s | %s | %s | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %d/%d | %s / %s | %s | %s |\n",
 			row.key.Surface, sweepReportText(row.key.Client), row.key.Method, sweepReportText(row.key.Pattern), sweepReportText(shape), row.key.Phase,
 			row.s.Status, row.l.Status, a.Queries, b.Queries, a.Writes, b.Writes, a.WriteTransactions, b.WriteTransactions, a.Rows, b.Rows,
 			row.s.Work.ScanRows, row.l.Work.ScanRows, row.s.Work.SortRows, row.l.Work.SortRows, row.s.Work.ReadSteps, row.l.Work.ReadSteps,
-			a.DBTime.Round(time.Microsecond), b.DBTime.Round(time.Microsecond),
+			row.s.OutputRows, row.l.OutputRows, a.DBTime.Round(time.Microsecond), b.DBTime.Round(time.Microsecond),
 			sweepPMSComparison(row.key, a, b), sweepReportText(row.why))
 		if len(row.issues) != 0 {
 			failure := newSweepFailure(row.key, shape, row.issues, row.s, row.l)

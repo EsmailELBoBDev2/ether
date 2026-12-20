@@ -1,0 +1,92 @@
+package perfharness
+
+import (
+	"bytes"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"io"
+)
+
+// responseOutputRows is the length of the longest list in a response: the
+// entries of a JSON array, or the child elements of one XML element. A
+// paged listing returns the same page at both sweep sizes; a full listing
+// (every collection in a manifest, say) returns more entries for the larger
+// library, by design.
+func responseOutputRows(body []byte) int64 {
+	body = bytes.TrimSpace(body)
+	if len(body) == 0 {
+		return 0
+	}
+	switch body[0] {
+	case '{', '[':
+		var doc any
+		if json.Unmarshal(body, &doc) != nil {
+			return 0
+		}
+		return longestJSONList(doc)
+	case '<':
+		return longestXMLList(body)
+	}
+	return 0
+}
+
+func longestJSONList(v any) int64 {
+	var longest int64
+	switch v := v.(type) {
+	case []any:
+		longest = int64(len(v))
+		for _, item := range v {
+			longest = max(longest, longestJSONList(item))
+		}
+	case map[string]any:
+		for _, item := range v {
+			longest = max(longest, longestJSONList(item))
+		}
+	}
+	return longest
+}
+
+func longestXMLList(body []byte) int64 {
+	decoder := xml.NewDecoder(bytes.NewReader(body))
+	decoder.Strict = false
+	var children []int64
+	var longest int64
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				return 0
+			}
+			return longest
+		}
+		switch token.(type) {
+		case xml.StartElement:
+			if n := len(children); n > 0 {
+				children[n-1]++
+				longest = max(longest, children[n-1])
+			}
+			children = append(children, 0)
+		case xml.EndElement:
+			if n := len(children); n > 0 {
+				children = children[:n-1]
+			}
+		}
+	}
+}
+
+// sweepReadsGrow reports whether the larger sweep size read more rows than
+// its output explains. Rows read may grow in proportion to the rows a
+// response returns, so a full listing passes while each entry costs the same
+// reads; the row fails when the reads per output row grow. A response whose
+// output did not grow, a page among them, still fails on any growth.
+func sweepReadsGrow(smallReads, largeReads, smallOutput, largeOutput int64) bool {
+	if largeReads <= smallReads {
+		return false
+	}
+	if smallOutput <= 0 || largeOutput <= smallOutput {
+		return true
+	}
+	// largeReads/largeOutput > smallReads/smallOutput, without division.
+	return largeReads*smallOutput > smallReads*largeOutput
+}

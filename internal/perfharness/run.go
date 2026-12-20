@@ -47,6 +47,8 @@ type Result struct {
 	Skipped        string        `json:"skipped,omitempty"`
 	// RenderedItems counts the titles a listing response rendered, by type.
 	RenderedItems map[string]int `json:"renderedItems,omitempty"`
+	// OutputRows is the longest list a sweep response returned.
+	OutputRows int64 `json:"outputRows,omitempty"`
 	// Set when the runner measures (Measure): the bytes on the wire, the
 	// body's size gzipped at the default level, and the server's CPU time
 	// and block IO while it answered.
@@ -425,6 +427,9 @@ func (r *Runner) doAt(ctx context.Context, phase string, c Client, s *session, s
 	if res.outcome().success() && bodyComplete && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		if st.Class == classBrowse {
 			res.RenderedItems = renderedTitles(buf)
+		}
+		if strings.HasPrefix(res.Phase, "sweep-") {
+			res.OutputRows = responseOutputRows(buf)
 		}
 		if st.Discover != nil {
 			r.mu.Lock()

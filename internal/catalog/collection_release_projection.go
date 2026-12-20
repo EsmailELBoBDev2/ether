@@ -260,6 +260,7 @@ END $$;
 `)
 	store.RegisterAfterVersion(component, 3, "catalog_browse_invalidation", 3)
 	registerSQLiteCollectionReleaseQueue()
+	registerCollectionScope()
 }
 
 // sqliteQueueSpecConflict rewrites a collection that is already queued, so
@@ -278,11 +279,60 @@ func collectionReleaseRefresh(predicate string) string {
  OR collections_release_projection.release_at IS DISTINCT FROM excluded.release_at;`
 }
 
+const (
+	collectionReleaseRemoveSpec = "DELETE FROM collections_release_projection WHERE id=old.id;"
+	collectionReleaseLock       = "SELECT id INTO locked FROM collections_release_lock WHERE id=1 FOR UPDATE;"
+)
+
+type collectionReleaseCatalogRow struct{ table, update, change string }
+
+// collectionReleaseCatalogRows are the catalogue writes that refresh the
+// collections holding the written title. With scope, titles also refresh on
+// the flags the scope projection reads.
+func collectionReleaseCatalogRows(scope bool) []collectionReleaseCatalogRow {
+	title := collectionReleaseCatalogRow{"catalog_titles", "type,adult,released_ts",
+		"old.type IS DISTINCT FROM new.type OR old.adult IS DISTINCT FROM new.adult OR old.released_ts IS DISTINCT FROM new.released_ts"}
+	if scope {
+		title.update = "type,browsable,adult,release_known,released_ts"
+		title.change += " OR old.browsable IS DISTINCT FROM new.browsable OR old.release_known IS DISTINCT FROM new.release_known"
+	}
+	return []collectionReleaseCatalogRow{title,
+		{"catalog_home_release", "checked,earliest_ts", "(old.checked=0) IS DISTINCT FROM (new.checked=0) OR old.earliest_ts IS DISTINCT FROM new.earliest_ts"},
+	}
+}
+
 // collectionReleasePendingSpecs selects the collections whose projection
 // waits on queued title keys or member writes (PostgreSQL only). The
 // queues hold the writes of the last few moments, so the join stays small.
 const collectionReleasePendingSpecs = `SELECT cm.spec_id FROM collections_release_pending q JOIN collections_members cm ON cm.key=q.key
 	UNION ALL SELECT spec_id FROM collections_release_spec_pending`
+
+// collectionReleaseFoldPostgres is the fold of version 3: it takes a batch
+// of queued title keys and collections, then runs refresh once over the
+// collections they reach. The scope projection's versions replace it with
+// one that also refreshes the scope rows (collectionScopeRefreshPostgres).
+func collectionReleaseFoldPostgres(refresh func(predicate string) string) string {
+	return `CREATE OR REPLACE FUNCTION collections_release_fold(batch_limit INTEGER) RETURNS INTEGER LANGUAGE plpgsql AS $$
+DECLARE locked BIGINT; claimed tid[]; claimed_specs tid[]; changed BIGINT[]; specs BIGINT[];
+BEGIN
+ ` + collectionReleaseLock + `
+ SELECT ARRAY(SELECT ctid FROM collections_release_pending LIMIT batch_limit FOR UPDATE SKIP LOCKED) INTO claimed;
+ SELECT ARRAY(SELECT ctid FROM collections_release_spec_pending LIMIT batch_limit FOR UPDATE SKIP LOCKED) INTO claimed_specs;
+ IF cardinality(claimed)=0 AND cardinality(claimed_specs)=0 THEN
+  RETURN 0;
+ END IF;
+ WITH taken AS (DELETE FROM collections_release_pending WHERE ctid=ANY(claimed) RETURNING key)
+ SELECT array_agg(DISTINCT key) INTO changed FROM taken;
+ WITH taken AS (DELETE FROM collections_release_spec_pending WHERE ctid=ANY(claimed_specs) RETURNING spec_id)
+ SELECT array_agg(DISTINCT spec_id) INTO specs FROM taken;
+ ` + refresh(collectionReleaseFoldSpecs) + `
+ RETURN GREATEST(cardinality(claimed),cardinality(claimed_specs));
+END $$;
+`
+}
+
+// collectionReleaseFoldSpecs selects the collections a fold refreshes.
+const collectionReleaseFoldSpecs = "id=ANY(ARRAY(SELECT spec_id FROM collections_members WHERE key=ANY(changed)) || COALESCE(specs,'{}'))"
 
 // collectionReleaseFoldBatch bounds the queued keys one fold moves.
 const collectionReleaseFoldBatch = 1024
@@ -415,5 +465,8 @@ func rebuildCollectionReleaseAfterTierSwap(ctx context.Context, tx *sql.Tx) erro
 	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='collections_release_projection')").Scan(&exists); err != nil || !exists {
 		return err
 	}
-	return rebuildCollectionReleaseProjection(ctx, tx)
+	if err := rebuildCollectionReleaseProjection(ctx, tx); err != nil {
+		return err
+	}
+	return rebuildCollectionScope(ctx, tx)
 }

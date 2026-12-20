@@ -243,13 +243,14 @@ func (c *Catalog) facetFromTallyMatching(ctx context.Context, f core.Filter, fac
 		extraArm = `
  UNION ALL SELECT ` + tf.titleValue + `, -1 FROM catalog_titles t ` + tf.join + ` WHERE t.key IN (` + extraKeySQL + `) AND (` + where + `) AND (` + extraHiddenSQL + `)` + titleMatch
 	}
+	tally, tallyArgs := s.tallyRows(tf.value+` AS value, `, tf.table, dims+tallyMatch, dimArgs)
 	q := cte + `SELECT value, CAST(SUM(n) AS BIGINT) FROM (
- SELECT ` + tf.value + ` AS value, n FROM ` + tf.table + ` WHERE ` + dims + tallyMatch + `
- UNION ALL SELECT ` + tf.value + `, d FROM ` + tf.table + `_delta WHERE ` + dims + tallyMatch + `
- UNION ALL SELECT ` + tf.titleValue + `, (CASE WHEN ` + where + ` THEN 1 ELSE 0 END) - (CASE WHEN ` + member + ` THEN 1 ELSE 0 END) FROM catalog_titles t ` + tf.join + ` WHERE t.key IN (` + unsettled + `)` + titleMatch + extraArm + `
+ ` + tally + `
+ UNION ALL SELECT ` + tf.titleValue + `, (CASE WHEN ` + where + ` THEN 1 ELSE 0 END) - (CASE WHEN ` + member + ` THEN 1 ELSE 0 END)` + s.unairedTerm(member) + ` FROM catalog_titles t ` + tf.join + ` WHERE t.key IN (` + unsettled + `)` + titleMatch + extraArm + `
 ) s GROUP BY value HAVING SUM(n)>0 ` + order
 	all := append([]any{}, valuesArgs...)
-	all = append(append(append(append(append(all, dimArgs...), dimArgs...), args...), memberArgs...), unsettledArgs...)
+	all = append(append(append(append(all, tallyArgs...), args...), memberArgs...), s.unairedArgs(memberArgs)...)
+	all = append(all, unsettledArgs...)
 	if extraKeySQL != "" {
 		all = append(append(append(all, extraKeyArgs...), args...), extraHiddenArgs...)
 	}

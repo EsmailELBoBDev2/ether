@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"database/sql"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -138,6 +139,11 @@ BEGIN
 END $$;
 `)
 	store.RegisterAfterVersion(component, 2, "catalog_browse_invalidation", 3)
+	// The aired tally replaces the first_air correction on both engines.
+	// Record the drop under the owning component so older index repair
+	// code can see that this component's index set has changed.
+	store.RegisterPostgresIndexDrop(component, 3, "catalog_episode_library_parent_air")
+	store.RegisterDialect(component, 3, store.SQLite, "DROP INDEX IF EXISTS catalog_episode_library_parent_air;")
 	store.RegisterLocalTable(episodeLibraryCountTable)
 	store.RegisterLocalTable(episodeParentCountTable)
 	// The queue is not state: the restore recounts the total from the
@@ -220,7 +226,7 @@ func rebuildEpisodeLibraryCount(ctx context.Context, tx *sql.Tx) error {
 
 // episodeLibraryKnown uses the published total for the plain parent filter.
 // Series that could disagree with the tally are read by release date,
-// stored first airing, explicit keys or the viewer's hidden-set index.
+// airing instant, explicit keys or the viewer's hidden-set index.
 func (c *Catalog) episodeLibraryKnown(ctx context.Context, show core.Filter, where string, args []any) (string, []any, bool) {
 	if ready, err := store.Applied(ctx, c.db, episodeLibraryCountBackfill, 1); err != nil || !ready {
 		return "", nil, false
@@ -238,21 +244,27 @@ func (c *Catalog) episodeLibraryKnown(ctx context.Context, show core.Filter, whe
 		unsettled += ` UNION ALL SELECT key FROM media_server_hidden WHERE protocol=? AND key>? AND key<?`
 		unsettledArgs = append(unsettledArgs, show.StepAsideProtocol, showKeyStart, showKeyEnd)
 	}
+	total := episodeLibraryTotalSQL(store.DialectOf(c.db))
+	included := "a.included"
 	if show.GateShowAired && show.ShowGateCutoff != 0 {
-		// A settled series with an aired regular episode always passes the
-		// gate. Recheck the others using the existing summary and evidence.
-		unsettled += ` UNION ALL SELECT show_key FROM catalog_episode_library_parent WHERE known>0 AND included=1 AND first_air IS NULL
-			UNION ALL SELECT show_key FROM catalog_episode_library_parent WHERE known>0 AND included=1 AND first_air>?`
-		unsettledArgs = append(unsettledArgs, gateNowTS(show, c.now().Unix()))
-		if show.GatePolicy == "" {
-			if shape.staged {
-				// Later series are pending (tallyUnsettled has those due).
-				unsettled += ` UNION ALL SELECT key FROM catalog_titles WHERE type='show' AND released_ts>? AND released_ts<=?`
-				unsettledArgs = append(unsettledArgs, show.ShowGateCutoff, c.now().Unix())
-			} else {
-				unsettled += ` UNION ALL SELECT key FROM catalog_titles WHERE type='show' AND released_ts>?`
-				unsettledArgs = append(unsettledArgs, show.ShowGateCutoff)
-			}
+		if ready, err := store.Applied(ctx, c.db, showAiredComponent, showAiredVersion); err != nil || !ready {
+			return "", nil, false
+		}
+		// The "has aired" gate is catalog_show_aired's instant, as for the
+		// series themselves (tallyUnsettled): the series it re-checks are
+		// the same, and once every unaired series is marked their episodes
+		// come off the total (tally_unaired.go), so a marked series counts
+		// none from it.
+		aired := shape
+		aired.airedShows = true
+		aired.unaired = shape.staged && c.tallyUnairedReady(ctx)
+		arms, armArgs := c.airedArms(aired, show)
+		unsettled += ` UNION ALL ` + strings.Join(arms, ` UNION ALL `)
+		unsettledArgs = append(unsettledArgs, armArgs...)
+		if aired.unaired {
+			total = `(` + total + ` - (SELECT CAST(COALESCE(SUM(n),0) AS BIGINT) FROM (SELECT n FROM catalog_browse_tally WHERE type='` + episodeUnairedType + `'
+			UNION ALL SELECT d FROM catalog_browse_tally_delta WHERE type='` + episodeUnairedType + `') unaired))`
+			included = `a.included*(1-(CASE WHEN EXISTS (SELECT 1 FROM catalog_tally_unaired tu WHERE tu.key=a.show_key) THEN 1 ELSE 0 END))`
 		}
 	}
 	if c.playbackPins.Load() != nil {
@@ -270,8 +282,8 @@ func (c *Catalog) episodeLibraryKnown(ctx context.Context, show core.Filter, whe
 	if store.DialectOf(c.db) == store.Postgres {
 		parentLookup = " CROSS JOIN LATERAL (SELECT * FROM catalog_episode_library_parent WHERE show_key=u.key LIMIT 1) a"
 	}
-	query := `SELECT ` + episodeLibraryTotalSQL(store.DialectOf(c.db)) + ` + COALESCE((
-		SELECT SUM((CASE WHEN ` + where + ` THEN 1 ELSE 0 END - a.included) * a.known)
+	query := `SELECT ` + total + ` + COALESCE((
+		SELECT SUM((CASE WHEN ` + where + ` THEN 1 ELSE 0 END - ` + included + `) * a.known)
 		FROM (SELECT DISTINCT key FROM (` + unsettled + `) candidates) u` + parentLookup + c.episodeCountShowJoin("a") + `
 	),0)`
 	return query, append(append([]any{}, args...), unsettledArgs...), true

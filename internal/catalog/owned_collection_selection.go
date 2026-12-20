@@ -23,6 +23,13 @@ type OwnedCollectionSelection struct {
 	counted    bool
 	now, owner int64
 	typ        core.MediaType
+	// scopeTotal answers a scoped total from the maintained scope counts.
+	// ok is false when the scope is not a catalogue tally shape.
+	scopeTotal func(ctx context.Context, witness string, witnessArgs []any, now int64) (total int, ok bool, err error)
+	// scopeCandidates lists, by index, a superset of the scoped
+	// collections whose witness can fail. ok is false when the scope is
+	// not a catalogue tally shape.
+	scopeCandidates func(ctx context.Context, now int64) (query string, args []any, ok bool, err error)
 }
 
 func (s *OwnedCollectionSelection) order(ctx context.Context) string {
@@ -42,7 +49,16 @@ func (c *Catalog) ScopedOwnedCollectionSelection(ctx context.Context, owner int6
 	if err != nil {
 		return nil, err
 	}
-	return newOwnedCollectionSelection(c.db, c.now(), owner, typ, where, args), nil
+	selection := newOwnedCollectionSelection(c.db, c.now(), owner, typ, where, args)
+	// The same filter collectionMemberPredicate compiled.
+	paged := c.viewerPaging(ctx, normalizeConsoleFilter(filter))
+	selection.scopeTotal = func(ctx context.Context, witness string, witnessArgs []any, now int64) (int, bool, error) {
+		return c.collectionScopeTotal(ctx, owner, typ, paged, witness, witnessArgs, now)
+	}
+	selection.scopeCandidates = func(ctx context.Context, now int64) (string, []any, bool, error) {
+		return c.collectionScopeExceptionCandidates(ctx, owner, typ, paged, now)
+	}
+	return selection, nil
 }
 
 func newOwnedCollectionSelection(db *sql.DB, now time.Time, owner int64, typ core.MediaType, scope string, scopeArgs []any) *OwnedCollectionSelection {
@@ -81,16 +97,65 @@ func newOwnedCollectionSelection(db *sql.DB, now time.Time, owner int64, typ cor
 		now: now.Unix(), owner: owner, typ: typ}
 }
 
+// collectionExceptionSpecs lists the collections that are not plain built
+// membership collections, by their partial index.
+const collectionExceptionSpecs = `SELECT id FROM collections_specs WHERE owner_user_id IN (0,?) AND (browse_mode<>1 OR last_built_at=0 OR build_hash='')`
+
+// ExceptionIDs lists the collections the witness cannot prove. Once the
+// scope projection's indexes exist, it reads them from index ranges that
+// follow the exceptions (rule collections, collections no member admits yet,
+// and those holding a title the catalogue tally re-checks), never every
+// collection the viewer can see, and judges only those by the witness.
 func (s *OwnedCollectionSelection) ExceptionIDs(ctx context.Context) ([]int64, error) {
+	indexed, err := store.Applied(ctx, s.db, collectionScopeComponent, collectionScopeAiredVersion)
+	if err != nil {
+		return nil, err
+	}
 	if !s.scoped && core.PublishedCollectionReads(ctx) {
 		// A plain published collection without a released member cannot
 		// contribute a header. An edited collection can still have its prior
 		// membership while its replacement is queued.
-		return s.ids(ctx, s.base+` AND (browse_mode<>1 OR (last_built_at<>0 AND build_hash=''))`+s.order(ctx), s.args[:3])
+		where, args := s.base, s.args[:3]
+		if indexed {
+			where += ` AND s.id IN (` + collectionExceptionSpecs + `)`
+			args = append(append([]any(nil), args...), s.owner)
+		}
+		return s.ids(ctx, where+` AND (browse_mode<>1 OR (last_built_at<>0 AND build_hash=''))`+s.order(ctx), args)
 	}
-	return s.ids(ctx, s.base+` AND NOT `+s.witness+`
+	where, args := s.base, append([]any(nil), s.args[:3]...)
+	var candidates string
+	var candidateArgs []any
+	switch {
+	case !indexed:
+	case s.scoped && s.scopeCandidates != nil:
+		var ok bool
+		candidates, candidateArgs, ok, err = s.scopeCandidates(ctx, s.now)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			candidates = ""
+		}
+	case !s.scoped:
+		// The unscoped witness is the release projection's instant.
+		candidates = collectionExceptionSpecs + `
+			UNION ALL SELECT id FROM collections_release_projection WHERE owner_user_id IN (0,?) AND release_at IS NULL
+			UNION ALL SELECT id FROM collections_release_projection WHERE owner_user_id IN (0,?) AND release_at>?`
+		if store.DialectOf(s.db) == store.Postgres {
+			// The witness reads a queued collection from its source.
+			candidates += `
+			UNION ALL ` + collectionReleasePendingSpecs
+		}
+		candidateArgs = []any{s.owner, s.owner, s.owner, s.now}
+	}
+	if candidates != "" {
+		where += ` AND s.id IN (` + candidates + `)`
+		args = append(args, candidateArgs...)
+	}
+	args = append(args, s.args[3:]...)
+	return s.ids(ctx, where+` AND NOT `+s.witness+`
 		AND (browse_mode<>1 OR last_built_at=0 OR build_hash='' OR
-		     EXISTS(SELECT 1 FROM collections_members cm WHERE cm.spec_id=s.id LIMIT 1 OFFSET 0))`+s.order(ctx), s.args)
+		     EXISTS(SELECT 1 FROM collections_members cm WHERE cm.spec_id=s.id LIMIT 1 OFFSET 0))`+s.order(ctx), args)
 }
 
 func (s *OwnedCollectionSelection) Page(ctx context.Context, visibleExceptions []int64, offset, limit int) ([]int64, int, error) {
@@ -106,7 +171,22 @@ func (s *OwnedCollectionSelection) Page(ctx context.Context, visibleExceptions [
 	}
 	where += ")"
 	var total int
-	if !s.counted {
+	if s.scoped {
+		counted := false
+		if s.scopeTotal != nil {
+			// The base arguments are the owner and the two type binds.
+			n, ok, err := s.scopeTotal(ctx, s.witness, s.args[3:], s.now)
+			if err != nil {
+				return nil, 0, err
+			}
+			total, counted = n+len(visibleExceptions), ok
+		}
+		if !counted {
+			if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*)`+where, s.args...).Scan(&total); err != nil {
+				return nil, 0, err
+			}
+		}
+	} else if !s.counted {
 		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*)`+where, s.args...).Scan(&total); err != nil {
 			return nil, 0, err
 		}

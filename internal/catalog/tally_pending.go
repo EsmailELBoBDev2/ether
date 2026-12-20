@@ -567,13 +567,27 @@ func (c *Catalog) settleTallyPending(ctx context.Context) (settled int, next int
 		return settled, 0, err
 	}
 	c.reportTallyPending(now, earliest)
-	return settled, earliest.Int64, ctx.Err()
+	next = earliest.Int64
+	if c.tallyUnairedLive(ctx) {
+		// The series that aired by now leave the aired stage
+		// (tally_unaired.go); the next airing is a release too.
+		unmarked, aired, err := c.settleUnaired(ctx, d, now)
+		settled += unmarked
+		if err != nil {
+			return settled, 0, err
+		}
+		if aired != 0 && (next == 0 || aired < next) {
+			next = aired
+		}
+	}
+	return settled, next, ctx.Err()
 }
 
 // settlePendingChunk settles up to tallyPendingBatch pending rows due by
 // now after (afterDue, afterKey), skipping on PostgreSQL the titles a
 // writer holds.
 func (c *Catalog) settlePendingChunk(ctx context.Context, d store.Dialect, now, afterDue, afterKey int64) (settled, candidates int, lastDue, lastKey int64, err error) {
+	unairedLive := c.tallyUnairedLive(ctx)
 	tx, err := store.WorkDB(ctx, c.db).BeginTx(ctx, nil)
 	if err != nil {
 		return 0, 0, 0, 0, err
@@ -624,6 +638,12 @@ func (c *Catalog) settlePendingChunk(ctx context.Context, d store.Dialect, now, 
 	}
 	if err := settlePending(ctx, tx, due); err != nil {
 		return 0, 0, 0, 0, err
+	}
+	if unairedLive {
+		// A settled series that has not aired enters the aired stage.
+		if err := markUnaired(ctx, tx, due); err != nil {
+			return 0, 0, 0, 0, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, 0, 0, 0, err

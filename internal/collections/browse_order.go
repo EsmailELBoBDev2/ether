@@ -134,7 +134,7 @@ func browseMode(spec core.CollectionSpec) int {
 	if !spec.BrowseInApps {
 		return 0
 	}
-	if plainCollectionSpec(spec) {
+	if witnessedCollectionSpec(spec) {
 		return 1
 	}
 	return 2

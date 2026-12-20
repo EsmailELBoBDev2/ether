@@ -20,6 +20,38 @@ import (
 	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
 
+func TestLogicalRestoreRebuildsUnairedEpisodeWeight(t *testing.T) {
+	ctx := t.Context()
+	source := store.OpenTest(t)
+	target := store.OpenTest(t)
+	now := time.Now().UTC()
+	key := core.ShowKey(101)
+	if _, err := source.ExecContext(ctx, `INSERT INTO catalog_titles(key,type,title,sort_title,released_ts,browsable)
+ VALUES(?,'show','Series','Series',?,1)`, key, now.Add(-48*time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := source.ExecContext(ctx, `INSERT INTO catalog_titles(key,type,title,sort_title,show_key,season,episode,released_ts,browsable)
+ VALUES(?,'episode','Pilot','Pilot',?,1,1,?,1)`, core.EpisodeKey(101, 1, 1), key, now.Add(time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	var dump bytes.Buffer
+	if err := store.ExportLogical(ctx, source, &dump); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ImportLogical(store.WithRestoreNow(ctx, now), target, &dump); err != nil {
+		t.Fatal(err)
+	}
+	for _, db := range []*sql.DB{source, target} {
+		var due, weight int64
+		if err := db.QueryRowContext(ctx, `SELECT u.due, (SELECT COALESCE(SUM(n),0) FROM (
+ SELECT n FROM catalog_browse_tally WHERE type='episode_unaired'
+ UNION ALL SELECT d FROM catalog_browse_tally_delta WHERE type='episode_unaired') counts)
+ FROM catalog_tally_unaired u WHERE u.key=?`, key).Scan(&due, &weight); err != nil || due != now.Add(time.Hour).Unix() || weight != 1 {
+			t.Fatalf("series marker due=%d, episode weight=%d, err=%v", due, weight, err)
+		}
+	}
+}
+
 // A logical restore must leave exactly the state the source reached through
 // ordinary row-by-row writes, whose triggers maintain derived tables (series
 // episode counts and added dates, person search names, not-interested
@@ -74,6 +106,7 @@ func TestLogicalRestoreMatchesRowByRowWrites(t *testing.T) {
 	for _, table := range []string{
 		"state_completed_year_event", "state_completed_year_title", "state_completed_year_count",
 		"collections_release_lock", "collections_release_projection", "collections_release_totals",
+		"collections_scope_projection", "collections_scope_totals",
 	} {
 		if want[table] == "" {
 			t.Fatalf("fixture did not exercise %s", table)

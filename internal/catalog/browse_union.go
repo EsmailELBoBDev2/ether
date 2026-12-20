@@ -234,7 +234,9 @@ func (c *Catalog) catalogueTitleRank(q core.BrowseQuery, scope string, args []an
 func (c *Catalog) catalogueAddedRanks(q core.BrowseQuery, where string, args []any, filters []core.Filter, now time.Time) []titleUnionSource {
 	// Repair the rank of episodes that aired after the projection cursor,
 	// without recomputing the latest episode for every show in the listing.
-	pending := "SELECT DISTINCT e.show_key FROM catalog_show_added_cursor a CROSS JOIN catalog_titles e" +
+	// NOT IN and the exception list's own DISTINCT drop repeated shows, so
+	// the range is not sorted into a set of its own first.
+	pending := "SELECT e.show_key FROM catalog_show_added_cursor a CROSS JOIN catalog_titles e" +
 		c.indexedBy("catalog_titles_episode_recent") +
 		" WHERE a.id=1 AND e.type='episode' AND e.release_known=1 AND e.show_key<>0 AND e.released_ts>=a.ts AND e.released_ts<=?"
 	var ranks []titleUnionSource
@@ -256,24 +258,35 @@ func (c *Catalog) catalogueAddedRanks(q core.BrowseQuery, where string, args []a
 		plainArgs := append(slices.Clone(args), now.Unix())
 		exceptionValue := "CAST(NULL AS BIGINT)"
 		var exceptionArgs []any
-		extra := " AND t.key IN (SELECT x.key FROM catalog_titles x WHERE x.type='movie' AND x.release_known=0" +
-			" UNION ALL SELECT x.key FROM catalog_titles x WHERE x.type='movie' AND x.released_ts>?)"
+		// The undated and future-dated titles are a short list read from
+		// their own indexes. Start from that list and look each title up by
+		// key: filtering the listing first would walk every title of the type.
+		keys := "SELECT x.key FROM catalog_titles x" + c.indexedBy("catalog_titles_union_movie_unknown_added") +
+			" WHERE x.type='movie' AND x.release_known=0" +
+			" UNION ALL SELECT x.key FROM catalog_titles x" + c.indexedBy("catalog_titles_union_movie_added") +
+			" WHERE x.type='movie' AND x.released_ts>?"
+		keyArgs := []any{now.Unix()}
 		if typ == core.TypeShow {
 			plain += " AND t.key NOT IN (" + pending + ")"
 			plainArgs = append(plainArgs, now.Unix())
 			exceptionValue = c.airAddedProjection()
 			exceptionArgs = airAddedArgs(now)
-			extra = " AND t.key IN (SELECT x.key FROM catalog_titles x WHERE x.type='show' AND x.show_added_ts=0" +
-				" UNION ALL SELECT x.key FROM catalog_titles x WHERE x.type='show' AND x.show_added_ts>?" +
-				" UNION ALL " + pending + ")"
+			showAdded := c.indexedBy("catalog_titles_union_show_added")
+			keys = "SELECT x.key FROM catalog_titles x" + showAdded + " WHERE x.type='show' AND x.show_added_ts=0" +
+				" UNION ALL SELECT x.key FROM catalog_titles x" + showAdded + " WHERE x.type='show' AND x.show_added_ts>?" +
+				" UNION ALL " + pending
+			keyArgs = append(keyArgs, now.Unix())
 		}
-		exceptionArgs = append(append(exceptionArgs, args...), now.Unix())
-		if typ == core.TypeShow {
-			exceptionArgs = append(exceptionArgs, now.Unix())
+		// A title can be in more than one of the lists.
+		join := " CROSS JOIN catalog_titles t ON t.key=exception_keys.key"
+		if store.DialectOf(c.db) == store.Postgres {
+			join = " JOIN catalog_titles t ON t.key=exception_keys.key"
 		}
+		exceptionFrom := " AS sort_value, t.sort_title FROM (SELECT DISTINCT key FROM (" + keys + ") exception_candidates) exception_keys" + join
+		exceptionArgs = append(append(exceptionArgs, keyArgs...), args...)
 		ranks = append(ranks,
 			titleUnionSource{TitleBrowseRank: core.TitleBrowseRank{SQL: plain, Args: plainArgs}},
-			titleUnionSource{TitleBrowseRank: core.TitleBrowseRank{SQL: prefix + exceptionValue + projection + typeWhere + extra, Args: exceptionArgs}},
+			titleUnionSource{TitleBrowseRank: core.TitleBrowseRank{SQL: prefix + exceptionValue + exceptionFrom + typeWhere, Args: exceptionArgs}},
 		)
 	}
 	return ranks

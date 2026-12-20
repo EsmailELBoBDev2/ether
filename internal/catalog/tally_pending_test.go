@@ -93,6 +93,9 @@ func offlineTallyState(t *testing.T, c *Catalog, horizon int64) string {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
+	if err := clearUnairedOffline(ctx, tx, store.DialectOf(c.db)); err != nil {
+		t.Fatal(err)
+	}
 	if err := rebuildBrowseTally(ctx, tx); err != nil {
 		t.Fatal(err)
 	}
@@ -103,6 +106,9 @@ func offlineTallyState(t *testing.T, c *Catalog, horizon int64) string {
 		t.Fatal(err)
 	}
 	if err := rebuildEpisodeLibraryCount(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	if err := stageUnairedOffline(ctx, tx, store.DialectOf(c.db)); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -130,7 +136,7 @@ func checkTotals(t *testing.T, c *Catalog, when string) {
 		{Type: core.TypeMovie, Genres: []string{"G1"}}, {Type: core.TypeShow, Genres: []string{"Drama"}},
 		{Type: core.TypeMovie, Countries: []string{"C0"}}, {Type: core.TypeShow, YearFrom: 1, YearTo: 9999},
 	} {
-		where, args, err := c.browseWhere(f)
+		where, args, err := c.browseWhere(ctx, f)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -253,6 +259,9 @@ func TestTallyPendingBackfillMatchesOffline(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := clearUnairedOffline(ctx, tx, store.DialectOf(c.db)); err != nil {
+		t.Fatal(err)
+	}
 	if err := rebuildBrowseTally(ctx, tx); err != nil {
 		t.Fatal(err)
 	}
@@ -287,6 +296,17 @@ func TestTallyPendingBackfillMatchesOffline(t *testing.T) {
 			break
 		}
 		cursor = next
+	}
+	tx, err = c.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := stageUnairedOffline(ctx, tx, store.DialectOf(c.db)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
 	}
 	if got := tallyState(t, c); got != want {
 		t.Fatalf("online\n%s\noffline\n%s", got, want)

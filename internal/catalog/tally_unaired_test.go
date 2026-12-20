@@ -1,0 +1,174 @@
+package catalog
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+func TestTallyUnairedBackfillAndClock(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	ctx := t.Context()
+	now := time.Unix(horizonOf(t, c), 0).UTC()
+	c.SetNow(func() time.Time { return now })
+	aired := core.ShowKey(1)
+	waiting := core.ShowKey(2)
+	never := core.ShowKey(3)
+	due := now.Add(2 * time.Hour)
+	release := now.Add(-72 * time.Hour)
+	episode := core.EpisodeKey(2, 1, 1)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := c.db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+	}
+	exec("CREATE TABLE IF NOT EXISTS availability_releases(rating_key BIGINT NOT NULL, state TEXT NOT NULL)")
+	for _, show := range []core.RatingKey{aired, waiting, never} {
+		exec(`INSERT INTO catalog_titles(key,type,title,sort_title,released_ts,browsable) VALUES(?,'show','Series','Series',?,1)`, show, release.Unix())
+	}
+	exec(`UPDATE catalog_titles SET last_air_ts=? WHERE key=?`, release.Unix(), aired)
+	exec(`INSERT INTO catalog_titles(key,type,title,sort_title,show_key,season,episode,released_ts,browsable)
+ VALUES(?,'episode','Episode','Episode',?,1,1,?,1)`, episode, waiting, due.Unix())
+
+	// Recreate the committed state after the writer migration, before the
+	// backfill. The old rows already count the release stage.
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for _, q := range unairedKeyRows("SELECT key FROM catalog_tally_unaired", "-1") {
+		if _, err := tx.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM catalog_tally_unaired"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM schema_migrations WHERE component=? AND version=?", tallyUnairedComponent, tallyUnairedBackfill); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(ready bool, wantShows, wantEpisodes int) {
+		t.Helper()
+		f := core.Filter{Type: core.TypeShow, GateShowAired: true, ShowGateCutoff: now.Add(-24 * time.Hour).Unix(), GateNow: now.Unix()}
+		shape, ok := c.tallyShape(f)
+		if !ok || shape.unaired != ready {
+			t.Fatalf("tally shape active=%v, unaired=%v, want %v", ok, shape.unaired, ready)
+		}
+		arms, _ := c.airedArms(shape, f)
+		if got := strings.Contains(strings.Join(arms, " "), "aired_at IS NULL"); got == ready {
+			t.Fatalf("unexpected correction arms: %v", arms)
+		}
+		where, args, err := c.browseWhere(ctx, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, ok, err := c.tallyTotal(ctx, f, where, args)
+		if err != nil || !ok || n != wantShows {
+			t.Fatalf("gated shows=%d, used tally=%v, err=%v, want %d", n, ok, err, wantShows)
+		}
+		query, bind, ok := c.episodeLibraryKnown(ctx, f, where, args)
+		if !ok {
+			t.Fatal("gated episodes did not use the library tally")
+		}
+		if err := c.db.QueryRowContext(ctx, query, bind...).Scan(&n); err != nil || n != wantEpisodes {
+			t.Fatalf("gated episode weight=%d, err=%v, want %d", n, err, wantEpisodes)
+		}
+	}
+	check(false, 1, 0)
+	if err := store.Migrate(ctx, c.db); err != nil {
+		t.Fatal(err)
+	}
+	check(true, 1, 0)
+	if err := RebuildLibraryCounts(ctx, c.db, now); err != nil {
+		t.Fatal(err)
+	}
+	check(true, 1, 0)
+
+	now = due.Add(2 * time.Hour)
+	check(true, 2, 1)
+	if settled, _, err := c.settleTallyPending(ctx); err != nil || settled != 1 {
+		t.Fatalf("settled %d, err=%v, want 1", settled, err)
+	}
+	check(true, 2, 1)
+	exec("DELETE FROM catalog_titles WHERE key=?", episode)
+	check(true, 1, 0)
+}
+
+func TestTallyUnairedAiringDoesNotWaitForTitleWriter(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	ctx := t.Context()
+	if store.DialectOf(c.db) != store.Postgres {
+		t.Skip("PostgreSQL title row locks")
+	}
+	now := time.Unix(horizonOf(t, c), 0).UTC()
+	c.SetNow(func() time.Time { return now })
+	key := core.ShowKey(1)
+	earlier := now.Add(-72 * time.Hour).Unix()
+	if _, err := c.db.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS availability_releases(rating_key BIGINT NOT NULL, state TEXT NOT NULL)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.db.ExecContext(ctx, `INSERT INTO catalog_titles(key,type,title,sort_title,released_ts,browsable)
+ VALUES(?,'show','Series','Series',?,1)`, key, earlier); err != nil {
+		t.Fatal(err)
+	}
+	held, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Rollback()
+	if _, err := held.ExecContext(ctx, `SELECT key FROM catalog_titles WHERE key=? FOR UPDATE`, key); err != nil {
+		t.Fatal(err)
+	}
+	airing, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer airing.Rollback()
+	// A lock timeout aborts a regression instead of waiting for this test's
+	// own transaction. The success condition is the committed queue entry.
+	if _, err := airing.ExecContext(ctx, "SET LOCAL lock_timeout='2s'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := airing.ExecContext(ctx, "UPDATE catalog_show_aired SET aired_at=? WHERE key=?", earlier, key); err != nil {
+		t.Fatal(err)
+	}
+	if err := airing.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	check := func(wantQueue, wantMarker int) {
+		t.Helper()
+		var queue, marker int
+		if err := c.db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM catalog_tally_unaired_pending),
+ (SELECT COUNT(*) FROM catalog_tally_unaired WHERE key=?)`, key).Scan(&queue, &marker); err != nil || queue != wantQueue || marker != wantMarker {
+			t.Fatalf("queue=%d marker=%d err=%v, want %d/%d", queue, marker, err, wantQueue, wantMarker)
+		}
+		f := core.Filter{Type: core.TypeShow, GateShowAired: true, ShowGateCutoff: now.Add(-24 * time.Hour).Unix(), GateNow: now.Unix()}
+		where, args, err := c.browseWhere(ctx, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, ok, err := c.tallyTotal(ctx, f, where, args); err != nil || !ok || n != 1 {
+			t.Fatalf("gated shows=%d, tally=%v, err=%v, want 1", n, ok, err)
+		}
+	}
+	check(1, 1)
+	if n, err := c.foldUnairedRestages(ctx); err != nil || n != 0 {
+		t.Fatalf("fold with held title: %d, %v", n, err)
+	}
+	if err := held.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := c.foldUnairedRestages(ctx); err != nil || n != 1 {
+		t.Fatalf("fold after release: %d, %v", n, err)
+	}
+	check(0, 0)
+}

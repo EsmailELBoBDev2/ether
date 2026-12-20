@@ -131,6 +131,7 @@ var tierPinnedIndexes = func() map[string]bool {
 		"catalog_plex_show_order":                    true,
 		"catalog_titles_show_last_air":               true,
 		"catalog_titles_union_movie_added":           true,
+		"catalog_titles_union_movie_unknown_added":   true,
 		"catalog_titles_union_movie_added_asc":       true,
 		"catalog_titles_union_show_added":            true,
 		"catalog_titles_union_show_added_asc":        true,
@@ -746,6 +747,9 @@ func (c *Catalog) tierSwap(ctx context.Context, p *TierMigration) error {
 		}
 	}
 	tallyBegan := time.Now()
+	if err := clearUnairedOffline(ctx, tx, store.SQLite); err != nil {
+		return err
+	}
 	if err := rebuildBrowseTally(ctx, tx); err != nil {
 		return err
 	}
@@ -766,6 +770,15 @@ func (c *Catalog) tierSwap(ctx context.Context, p *TierMigration) error {
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_show_episodes(show_key,known)
 		SELECT show_key,COUNT(*) FROM catalog_titles e WHERE `+episodeRatingsMember("e")+` GROUP BY show_key`); err != nil {
+		return err
+	}
+	if err := stagePendingOffline(ctx, tx, store.SQLite, c.now().Unix()); err != nil {
+		return err
+	}
+	if err := rebuildEpisodeLibraryCount(ctx, tx); err != nil {
+		return err
+	}
+	if err := rebuildAiredLibraryCounts(ctx, tx, store.SQLite); err != nil {
 		return err
 	}
 	if err := rebuildCollectionReleaseAfterTierSwap(ctx, tx); err != nil {

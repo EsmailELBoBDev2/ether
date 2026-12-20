@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
 const (
@@ -206,10 +207,27 @@ func favoriteAllowedTitleKeys(ctx context.Context, viewer *core.User, keys []cor
 	return FavoriteVisibleTitleKeys(ctx, viewer, candidates, visibility), nil
 }
 
+// prepareFavoriteEvidence has the policy, and the library scope of a
+// library-restricted viewer, read their stored evidence for the titles once,
+// so the check of each title reads none.
+func prepareFavoriteEvidence(ctx context.Context, viewer *core.User, titles []core.Title, visibility Visibility) context.Context {
+	if len(titles) == 0 {
+		return ctx
+	}
+	if preparer, ok := visibility.Policy.(frontend.VisibilityEvidencePreparer); ok {
+		ctx = preparer.PrepareVisibilityEvidence(ctx, viewer, titles)
+	}
+	if visibility.TitleScope != nil && visibility.PrepareTitleScope != nil && frontend.LibraryRestricted(viewer) {
+		ctx = visibility.PrepareTitleScope(ctx, viewer, titles)
+	}
+	return ctx
+}
+
 // FavoriteVisibleTitleKeys checks playback policy and batches discovery
 // evidence for titles sharing the same scope.
 func FavoriteVisibleTitleKeys(ctx context.Context, viewer *core.User, titles []core.Title, visibility Visibility) map[core.RatingKey]bool {
 	allowed := make(map[core.RatingKey]bool, len(titles))
+	ctx = prepareFavoriteEvidence(ctx, viewer, titles, visibility)
 	if visibility.TitleScope != nil {
 		for i := range titles {
 			if visibility.Visible(ctx, viewer, &titles[i]) {

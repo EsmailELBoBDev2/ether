@@ -271,12 +271,18 @@ func (e *Engine) rankPostPlay(ctx context.Context, user *core.User, justWatched,
 		}
 	}
 	allowed := e.allowedFor(user)
+	candidates := make([]core.Title, 0, len(pool)+len(collection))
+	for _, c := range pool {
+		candidates = append(candidates, c.t)
+	}
+	candidates = append(candidates, collection...)
+	policy := e.policyFor(ctx, user, candidates)
 	eligible := func(t *core.Title) bool {
 		return (t.Type == core.TypeMovie || t.Type == core.TypeShow) &&
 			!t.Released.After(now) &&
 			contentrating.Allowed(t.ContentRating, user.MaxContentRating) &&
 			(allowed == nil || allowed(t.Type)) &&
-			(e.opts.Allowed == nil || e.opts.Allowed(user, t))
+			(policy == nil || policy(t))
 	}
 	budget := ts.stopBudgetMinutes(hc, now)
 

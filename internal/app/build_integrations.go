@@ -28,7 +28,7 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 	}
 	a.cachefill, err = cachefill.New(a.cache.Directory(), cachefill.Deps{
 		Shared:            sharedShelf,
-		Allowed:           a.safety.Allowed,
+		Allowed:           a.safety.ScheduledAllowedInContext,
 		WatchlistPosition: a.cacheWatchlistPosition,
 		WatchlistIntents:  a.cacheWatchlistIntents,
 		WatchlistDone:     a.cacheWatchlistDone,

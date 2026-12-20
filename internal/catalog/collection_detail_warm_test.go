@@ -132,7 +132,7 @@ func TestPlexShareLabelsMatchOwnerCollectionMembership(t *testing.T) {
 		if err != nil || (len(page.Items) == 1) != want {
 			t.Fatalf("viewer %d browse: %+v, %v, want visible=%t", u.ID, page, err, want)
 		}
-		if got := policy.PolicyAllowed(u, &title); got != want {
+		if got := policy.PolicyAllowedContext(t.Context(), u, &title); got != want {
 			t.Fatalf("viewer %d title policy=%t, want %t", u.ID, got, want)
 		}
 	}

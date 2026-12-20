@@ -1476,7 +1476,7 @@ func (s *Service) filterForUserWithStatuses(ctx context.Context, keys []core.Rat
 		}
 		if !k.IsPluginKey() && exposure != nil && e != nil {
 			t := e.card()
-			if exposure.Hidden(&t) {
+			if exposure.Hidden(ctx, &t) {
 				continue
 			}
 		}

@@ -435,7 +435,7 @@ func (a Source) entriesForPageViewer(ctx context.Context, req frontend.ArtworkRe
 		if frontend.CalendarArtwork(ctx) || pageViewer != nil && s.PrepareTitlePolicy != nil {
 			allowed = frontend.ScheduledTitleAllowed(ctx, s.Visibility.Policy, req.Viewer, title)
 		} else {
-			allowed = experience.TitleAllowed(s.Visibility.Policy, req.Viewer, title)
+			allowed = experience.TitleAllowedContext(ctx, s.Visibility.Policy, req.Viewer, title)
 		}
 		if allowed {
 			if pageViewer == nil {
@@ -1189,11 +1189,16 @@ func (a Source) collectionPagePosters(ctx context.Context, viewer *core.Viewer, 
 	if err != nil {
 		return nil, err
 	}
+	var all []core.Title
+	for _, key := range keys {
+		all = append(all, candidates[key]...)
+	}
+	ctx = a.Visibility.PrepareTitles(ctx, viewer, all)
 	var titles []core.Title
 	seen := make(map[core.RatingKey]bool)
 	for _, key := range keys {
 		for _, title := range candidates[key] {
-			if !seen[title.Key] && a.Visibility.TitleAllowed(viewer, &title) {
+			if !seen[title.Key] && a.Visibility.TitleAllowedContext(ctx, viewer, &title) {
 				seen[title.Key] = true
 				titles = append(titles, title)
 			}

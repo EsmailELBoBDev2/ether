@@ -151,8 +151,8 @@ func checkLibraryScopedHideRules(t *testing.T, membership bool) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if policy.Hidden(&core.Title{Key: narutoKey, Type: core.TypeShow}) != (op == "is") ||
-				policy.Hidden(&core.Title{Key: bbKey, Type: core.TypeShow}) != (op == "isNot") {
+			if policy.Hidden(context.Background(), &core.Title{Key: narutoKey, Type: core.TypeShow}) != (op == "is") ||
+				policy.Hidden(context.Background(), &core.Title{Key: bbKey, Type: core.TypeShow}) != (op == "isNot") {
 				t.Fatalf("downloaded membership was not applied for %s", op)
 			}
 		}

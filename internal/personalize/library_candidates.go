@@ -414,8 +414,9 @@ func (e *Engine) readLibraryTopRatedType(ctx context.Context, user *core.User, i
 	}
 	var keys []core.RatingKey
 	var titles []core.Title
+	allowed := e.policyFor(ctx, user, rated.Items)
 	for _, title := range rated.Items {
-		if e.opts.Allowed == nil || e.opts.Allowed(user, &title) {
+		if allowed == nil || allowed(&title) {
 			titles = append(titles, title)
 			keys = append(keys, title.Key)
 		}
@@ -540,11 +541,16 @@ func (e *Engine) libraryViewerRows(ctx context.Context, user *core.User, model *
 			return nil, ""
 		}
 	}
+	candidates := make([]core.Title, 0, len(keys))
+	for _, key := range keys {
+		candidates = append(candidates, titles[key])
+	}
+	allowed := e.policyFor(ctx, user, candidates)
 	var blocked []core.RatingKey
 	fits := make(map[core.RatingKey]float64, len(keys))
 	for _, key := range keys {
 		title, status := titles[key], statuses[key]
-		if status.ViewCount != 0 || status.ViewOffset != 0 || e.opts.Allowed != nil && !e.opts.Allowed(user, &title) {
+		if status.ViewCount != 0 || status.ViewOffset != 0 || allowed != nil && !allowed(&title) {
 			blocked = append(blocked, key)
 			continue
 		}

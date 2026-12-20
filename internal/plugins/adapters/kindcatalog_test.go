@@ -145,7 +145,7 @@ func newKindTestHarness(t *testing.T, liveTimeout time.Duration, httpClient *htt
 			if err != nil {
 				return false, err
 			}
-			return !policy.Hidden(&title), nil
+			return !policy.Hidden(context.Background(), &title), nil
 		},
 		Manager:           mgr,
 		Libraries:         libs,

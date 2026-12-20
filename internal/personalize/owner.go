@@ -89,6 +89,12 @@ func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubCo
 	observe := core.ObserveSkippedRowTitles(ctx)
 	emptiedByRestrictions := map[string]bool{}
 	if e.opts.Allowed != nil {
+		var page []core.Title
+		for i := range p.Rows {
+			page = append(page, p.Rows[i].Items...)
+			page = append(page, p.Rows[i].Hub.Backfill...)
+		}
+		allowed := e.policyFor(ctx, user, page)
 		kept := p.Rows[:0]
 		for i := range p.Rows {
 			row := p.Rows[i]
@@ -96,7 +102,7 @@ func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubCo
 			items := make([]core.Title, 0, len(row.Items))
 			reasons := map[core.RatingKey]string{}
 			for _, title := range row.Items {
-				if title.Type == "playlist" || e.opts.Allowed(user, &title) {
+				if title.Type == "playlist" || allowed(&title) {
 					items = append(items, title)
 					if reason, ok := row.ItemReasons[title.Key]; ok {
 						reasons[title.Key] = reason
@@ -108,7 +114,7 @@ func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubCo
 			row.Items = items
 			row.Hub.Items = items
 			row.Hub.Backfill = slices.DeleteFunc(slices.Clone(row.Hub.Backfill), func(title core.Title) bool {
-				return !e.opts.Allowed(user, &title)
+				return !allowed(&title)
 			})
 			row.ItemReasons = reasons
 			if before > 0 && len(items) == 0 && (inLibrary || row.Kind != KindContinue) && row.Kind != KindPlaylists {
@@ -371,6 +377,7 @@ func (e *Engine) absentReason(ctx context.Context, pol *rule, hubID, kind string
 					}
 				}
 				allowed := e.allowedFor(user)
+				policy := e.policyFor(ctx, user, libScoped)
 				restrictedOut := true
 				for _, it := range libScoped {
 					typ := it.Type
@@ -383,7 +390,7 @@ func (e *Engine) absentReason(ctx context.Context, pol *rule, hubID, kind string
 					if user != nil && !contentrating.Allowed(it.ContentRating, user.MaxContentRating) {
 						continue
 					}
-					if e.opts.Allowed != nil && !e.opts.Allowed(user, &it) {
+					if policy != nil && !policy(&it) {
 						continue
 					}
 					restrictedOut = false
@@ -697,8 +704,9 @@ func (e *Engine) recentlyAddedForSection(ctx context.Context, user *core.User, t
 		return nil
 	}
 	out := make([]candItem, 0, len(page.Items))
+	allowed := e.policyFor(ctx, user, page.Items)
 	for _, it := range page.Items {
-		if titleAllowedByRating(&it, user.MaxContentRating) && (e.opts.Allowed == nil || e.opts.Allowed(user, &it)) {
+		if titleAllowedByRating(&it, user.MaxContentRating) && (allowed == nil || allowed(&it)) {
 			out = append(out, candItem{t: it})
 		}
 	}

@@ -1080,7 +1080,7 @@ func (a *App) pluginPlayableTitle(ctx context.Context, kindCatalog *adapters.Kin
 	if u.MaxContentRating != "" && piv.Title.ContentRating != "" && contentrating.Exceeds(piv.Title.ContentRating, u.MaxContentRating) {
 		return nil, core.ErrNotFound
 	}
-	if !experience.TitleAllowed(a.safety, u, &piv.Title) {
+	if !experience.TitleAllowedContext(ctx, a.safety, u, &piv.Title) {
 		return nil, core.ErrNotFound
 	}
 	t := piv.Title

@@ -1616,7 +1616,7 @@ func (s *Service) allowedProgrammeContent(ctx context.Context, u *core.User, c C
 					return false
 				}
 			}
-			if s.o.Allowed != nil && !s.o.Allowed(u, t) {
+			if s.o.Allowed != nil && !s.o.Allowed(ctx, u, t) {
 				return false
 			}
 			return true

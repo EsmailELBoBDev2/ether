@@ -2835,8 +2835,6 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 	searchVisible := func(*frontend.Title) bool { return true }
 	if catVis, ok := s.catalog().(frontend.ScopedSearchVisibilityCatalog); ok {
 		searchVisible = func(t *frontend.Title) bool { return catVis.SearchVisibleInScope(ctx, t) }
-	} else if catVis, ok := s.catalog().(frontend.SearchVisibilityCatalog); ok {
-		searchVisible = catVis.SearchVisible
 	}
 	browseVis, _ := s.catalog().(discoveryVisibilityCatalog)
 	libBrowseVis, _ := s.catalog().(frontend.LibraryDiscoveryVisibilityCatalog)

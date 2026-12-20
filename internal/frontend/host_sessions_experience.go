@@ -39,22 +39,17 @@ type AccessPolicy interface {
 	Allowed(*core.User, *core.Title) bool
 }
 
-// TitleAllowed applies the mandatory content guards and the owner's policy.
-func TitleAllowed(policy AccessPolicy, viewer *core.User, title *core.Title) bool {
-	return TitleAllowedContext(context.Background(), policy, viewer, title)
-}
-
 // ScheduledTitleAllowed applies the direct catalogue and maturity rules for
 // a scheduled item using the caller's batched policy evidence.
 func ScheduledTitleAllowed(ctx context.Context, policy AccessPolicy, viewer *core.User, title *core.Title) bool {
 	if prepared, ok := policy.(interface {
 		ScheduledAllowedInContext(context.Context, *core.User, *core.Title) bool
 	}); ok {
-		return TitleAllowed(titleAccessFunc(func(viewer *core.User, title *core.Title) bool {
+		return TitleAllowedContext(ctx, titleAccessFunc(func(viewer *core.User, title *core.Title) bool {
 			return prepared.ScheduledAllowedInContext(ctx, viewer, title)
 		}), viewer, title)
 	}
-	return TitleAllowed(policy, viewer, title)
+	return TitleAllowedContext(ctx, policy, viewer, title)
 }
 
 type titleAccessFunc func(*core.User, *core.Title) bool
@@ -92,12 +87,12 @@ func PlaybackRatingBlocked(ctx context.Context, viewer *core.User, title *core.T
 	if viewer == nil || viewer.MaxContentRating == "" || title == nil {
 		return false
 	}
-	if !TitleAllowed(nil, viewer, title) && !title.Adult {
+	if !TitleAllowedContext(ctx, nil, viewer, title) && !title.Adult {
 		return true
 	}
 	if title.ShowKey != 0 && get != nil {
 		show, err := get(ctx, title.ShowKey)
-		return err == nil && show != nil && !show.Adult && !TitleAllowed(nil, viewer, show)
+		return err == nil && show != nil && !show.Adult && !TitleAllowedContext(ctx, nil, viewer, show)
 	}
 	return false
 }
@@ -164,10 +159,6 @@ func (v Visibility) FactJudge(ctx context.Context) (func(core.Title) bool, bool)
 		return nil, false
 	}
 	return v.JudgedOnFacts(ctx), true
-}
-
-func (v Visibility) TitleAllowed(viewer *core.User, title *core.Title) bool {
-	return v.TitleAllowedContext(context.Background(), viewer, title)
 }
 
 func (v Visibility) TitleAllowedContext(ctx context.Context, viewer *core.User, title *core.Title) bool {
@@ -350,6 +341,11 @@ func (v Visibility) available(ctx context.Context, viewer *core.User, titles []c
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	titles = v.Listed(ctx, titles)
 	if !core.DiscoveryRulesWaived(ctx) {
+		// The policy reads its stored evidence for the batch once, so the
+		// check of each title below reads none.
+		if preparer, ok := v.Policy.(VisibilityEvidencePreparer); ok && len(titles) != 0 {
+			ctx = preparer.PrepareVisibilityEvidence(ctx, viewer, titles)
+		}
 		var allowed func(*core.User, *core.Title) bool
 		if policy, ok := v.Policy.(interface {
 			DiscoveryAllowed(*core.User, *core.Title) bool
@@ -472,11 +468,6 @@ func (v Visibility) UpcomingItems(ctx context.Context, viewer *core.User, items 
 		out = append(out, title)
 	}
 	return out
-}
-
-// TitlesAllowed filters the title/section guard without discovery filtering.
-func (v Visibility) TitlesAllowed(viewer *core.User, titles []core.Title) []core.Title {
-	return v.TitlesAllowedContext(context.Background(), viewer, titles)
 }
 
 // TitlesAllowedContext filters the title/section guard using ctx.

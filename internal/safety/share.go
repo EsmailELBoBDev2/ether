@@ -3,7 +3,6 @@ package safety
 import (
 	"context"
 	"strings"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -176,7 +175,7 @@ func shareFilterFor(t *core.Title, share compiledShare) compiledFilter {
 	}
 }
 
-func (s *Service) sharePassesCompiled(t *core.Title, f compiledFilter) bool {
+func (s *Service) sharePassesCompiled(ctx context.Context, t *core.Title, f compiledFilter) bool {
 	if t == nil {
 		return true
 	}
@@ -184,7 +183,7 @@ func (s *Service) sharePassesCompiled(t *core.Title, f compiledFilter) bool {
 	if !ratingCompiledPasses(t.ContentRating, enf, f) {
 		return false
 	}
-	return s.labelCompiledPasses(t, f)
+	return s.labelCompiledPasses(ctx, t, f)
 }
 
 func (f compiledFilter) hasRatingRestriction() bool {
@@ -214,12 +213,12 @@ func ratingCompiledPasses(rating, enf string, f compiledFilter) bool {
 	return true
 }
 
-func (s *Service) labelCompiledPasses(t *core.Title, f compiledFilter) bool {
+func (s *Service) labelCompiledPasses(ctx context.Context, t *core.Title, f compiledFilter) bool {
 	if len(f.allowLabels)+len(f.denyLabels) == 0 {
 		return true
 	}
 	if s.ownerTags != nil {
-		return s.taggedLabelPasses(t, f)
+		return s.taggedLabelPasses(ctx, t, f)
 	}
 	if len(f.denyLabels) > 0 && !labelClausePasses(t, shareClause{negate: true, values: f.denyLabels}) {
 		return false
@@ -250,7 +249,7 @@ func (s *Service) labelCompiledPasses(t *core.Title, f compiledFilter) bool {
 		args = append(args, bind...)
 	}
 	var matches bool
-	err := s.db.QueryRowContext(context.Background(), "SELECT "+strings.Join(predicates, " AND "), args...).Scan(&matches)
+	err := s.db.QueryRowContext(ctx, "SELECT "+strings.Join(predicates, " AND "), args...).Scan(&matches)
 	return err == nil && matches
 }
 
@@ -275,10 +274,11 @@ func (s *Service) taggedLabelPredicate(f compiledFilter) (string, []any) {
 	return strings.Join(predicates, " AND "), args
 }
 
-func (s *Service) taggedLabelPasses(t *core.Title, f compiledFilter) bool {
+// taggedLabelPasses reads one title's label decision on the caller's
+// context. Pages that check many titles read them in one batch first
+// (PrepareTitlePolicy), so this runs for point checks only.
+func (s *Service) taggedLabelPasses(ctx context.Context, t *core.Title, f compiledFilter) bool {
 	predicate, args := s.taggedLabelPredicate(f)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
 	args = append(args, t.CollectionName, int64(t.Key), int64(t.ShowKey))
 	var matches bool
 	err := s.db.QueryRowContext(ctx, "SELECT "+predicate+

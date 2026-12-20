@@ -116,7 +116,7 @@ func (a *App) buildIdentity(ctx context.Context, cfg config.Config) error {
 				if err != nil {
 					return false
 				}
-				return a.safety.PolicyAllowed(owner, t)
+				return a.safety.PolicyAllowedContext(ctx, owner, t)
 			})
 		}
 	}

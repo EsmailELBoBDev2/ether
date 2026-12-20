@@ -56,16 +56,11 @@ func (c *Catalog) searchFilter() *libraryfilter.Filter {
 }
 
 // Visible applies every visibility rule, as browsing and recommendations do.
-func (c *Catalog) Visible(t *core.Title) bool {
+func (c *Catalog) Visible(ctx context.Context, t *core.Title) bool {
 	if c.isTitleOrShowOwnerIncluded(t) {
-		return c.visibleWith(nil, t)
+		return c.visibleWithContext(ctx, nil, t)
 	}
-	return c.visibleWith(c.visibilityFilter(), t)
-}
-
-// SearchVisible skips rules limited to browsing, for explicit search results.
-func (c *Catalog) SearchVisible(t *core.Title) bool {
-	return c.SearchVisibleInScope(context.Background(), t)
+	return c.visibleWithContext(ctx, c.visibilityFilter(), t)
 }
 
 // SearchVisibleInScope checks credited titles for ranked section search.
@@ -75,22 +70,18 @@ func (c *Catalog) SearchVisibleInScope(ctx context.Context, t *core.Title) bool 
 		return c.strictOwnedVisible(ctx, policy, c.strictViewer(core.CatalogViewerID(ctx), core.CatalogViewerRestricted(ctx)), t)
 	}
 	if c.isTitleOrShowOwnerIncluded(t) {
-		return c.visibleWith(nil, t)
+		return c.visibleWithContext(ctx, nil, t)
 	}
 	policy := c.searchFilter()
 	if f, ok := core.LibraryVisibilityScope(ctx); ok {
 		policy = c.libraryBrowsePolicy(f, policy)
 	}
-	return c.visibleWith(policy, t)
-}
-
-func (c *Catalog) visibleWith(f *libraryfilter.Filter, t *core.Title) bool {
-	return c.visibleWithContext(context.Background(), f, t)
+	return c.visibleWithContext(ctx, policy, t)
 }
 
 func (c *Catalog) visibleWithContext(ctx context.Context, f *libraryfilter.Filter, t *core.Title) bool {
 	cfg := c.config()
-	return !f.Hidden(t) && (core.DetailCollectionPolicy(ctx) || c.upcomingMovie(t) || cfg.ReleaseMode != config.ModeDigital ||
+	return !f.Hidden(ctx, t) && (core.DetailCollectionPolicy(ctx) || c.upcomingMovie(t) || cfg.ReleaseMode != config.ModeDigital ||
 		c.homeVisibleAt(ctx, t, c.now(), cfg.HomeReleaseOffsetDays))
 }
 
@@ -343,7 +334,7 @@ func (c *Catalog) FilterVisibility(ctx context.Context, ts []core.Title) []core.
 		if !included && strict && !detailed[i] && !f.Decidable(&out[i]) {
 			continue
 		}
-		if (included || !f.Hidden(&out[i])) && (c.upcomingMovie(&out[i]) || !digital || c.homeVisibleAt(ctx, &out[i], now, cfg.HomeReleaseOffsetDays)) {
+		if (included || !f.Hidden(ctx, &out[i])) && (c.upcomingMovie(&out[i]) || !digital || c.homeVisibleAt(ctx, &out[i], now, cfg.HomeReleaseOffsetDays)) {
 			keep = append(keep, out[i])
 		}
 	}
@@ -518,7 +509,7 @@ func (c *Catalog) bindLocalBrowsePolicy(f *libraryfilter.Filter, viewerID int64)
 	return policy
 }
 
-func (c *Catalog) bindCataloguePredicates(f *libraryfilter.Filter, membershipOnly bool, viewerID int64, bindLibrary func(core.LibraryID, string) (string, []any, func(*core.Title) bool)) (*libraryfilter.Filter, error) {
+func (c *Catalog) bindCataloguePredicates(f *libraryfilter.Filter, membershipOnly bool, viewerID int64, bindLibrary func(core.LibraryID, string) (string, []any, func(context.Context, *core.Title) bool)) (*libraryfilter.Filter, error) {
 	return f.BindCatalogue(func(p core.Filter) (string, []any, error) {
 		if p.AnyOwnerTag || len(p.RequireAnyTags) > 0 {
 			predicate, args := ownerTagPredicate(p.RequireAnyTags)
@@ -536,14 +527,15 @@ func (c *Catalog) bindCataloguePredicates(f *libraryfilter.Filter, membershipOnl
 			where = "1=1"
 		}
 		return where, args, err
-	}, func(q string, args []any, t *core.Title) bool {
+	}, func(ctx context.Context, q string, args []any, t *core.Title) bool {
 		if t == nil || t.Key == 0 {
 			return false
 		}
-		// Direct lookup decisions use one indexed point read. Browse, counts and
-		// facets evaluate the complete policy in their existing SQL statement.
+		// Direct lookup decisions use one indexed point read, on the
+		// request's context. Browse, counts and facets evaluate the complete
+		// policy in their existing SQL statement.
 		var count int
-		err := c.db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM catalog_titles t WHERE t.key=? AND (`+q+`)`, append([]any{int64(t.Key)}, args...)...).Scan(&count)
+		err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles t WHERE t.key=? AND (`+q+`)`, append([]any{int64(t.Key)}, args...)...).Scan(&count)
 		return err == nil && count > 0
 	}, bindLibrary)
 }

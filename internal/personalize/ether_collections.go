@@ -459,10 +459,10 @@ func (e *Engine) rawEtherTitles(ctx context.Context, viewer *core.User, src core
 		var out [][]core.Title
 		for _, hub := range hubs {
 			items := hub.Items
-			if e.opts.Allowed != nil {
+			if allowed := e.policyFor(ctx, viewer, items); allowed != nil {
 				filtered := make([]core.Title, 0, len(items))
 				for _, title := range items {
-					if e.opts.Allowed(viewer, &title) {
+					if allowed(&title) {
 						filtered = append(filtered, title)
 					}
 				}

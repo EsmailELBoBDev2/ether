@@ -293,7 +293,7 @@ func (s *Service) latestFromMixedLibrary(ctx context.Context, v *core.User, lib 
 				}
 			}
 			for _, item := range pers {
-				if !TitleAllowed(s.d.Visibility.Policy, v, &item.Title) {
+				if !TitleAllowedContext(ctx, s.d.Visibility.Policy, v, &item.Title) {
 					continue
 				}
 				if filterPlayed && watched[item.Title.Key] != playedOnly {

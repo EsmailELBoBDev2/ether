@@ -78,7 +78,7 @@ func (s *Service) Mutate(ctx context.Context, u *core.User, key core.RatingKey, 
 		if err != nil {
 			return result, fmt.Errorf("%w: %w", errWatchlistLookup, err)
 		}
-		if !s.allowed(u, title) {
+		if !s.allowed(ctx, u, title) {
 			return result, core.ErrNotFound
 		}
 		if source == CatalogWrite && !traktTitle(title) {

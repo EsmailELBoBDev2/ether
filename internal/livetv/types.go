@@ -526,7 +526,7 @@ type Options struct {
 	// Events receives Live TV domain events when non-nil.
 	Events *events.Bus
 	// Allowed applies additional owner title/genre policies to every surface.
-	Allowed func(*core.User, *core.Title) bool
+	Allowed func(context.Context, *core.User, *core.Title) bool
 	// Warm resolves/primes a title without opening a viewer stream.
 	Warm func(context.Context, core.RatingKey, time.Duration) error
 	// Availability is the resolver's cached playability. Known-unavailable

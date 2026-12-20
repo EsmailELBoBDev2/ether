@@ -388,7 +388,7 @@ func (c *Catalog) strictOwnedVisible(ctx context.Context, f *libraryfilter.Filte
 	if strict && c.undecided(ctx, f, t) {
 		return false
 	}
-	return !f.Hidden(t)
+	return !f.Hidden(ctx, t)
 }
 
 func (c *Catalog) VisibleForViewer(u *core.User, t *core.Title) bool {

@@ -276,7 +276,7 @@ func (c *Catalog) peopleVisibilityFromRows(ctx context.Context, items []core.Tit
 			continue
 		}
 		upcoming := cfg.ShowUpcomingMovies && t.Type == core.TypeMovie && !t.Released.IsZero() && t.Released.After(now)
-		if t.Adult || (!upcoming && !t.IsReleased(now)) || (!c.isTitleOrShowOwnerIncluded(t) && filter.Hidden(t)) || (!upcoming && digital && !c.homeVisibleAt(releases, t, now, cfg.HomeReleaseOffsetDays)) || (t.Type == core.TypeSeason && !listableSeason(t, now)) {
+		if t.Adult || (!upcoming && !t.IsReleased(now)) || (!c.isTitleOrShowOwnerIncluded(t) && filter.Hidden(ctx, t)) || (!upcoming && digital && !c.homeVisibleAt(releases, t, now, cfg.HomeReleaseOffsetDays)) || (t.Type == core.TypeSeason && !listableSeason(t, now)) {
 			continue
 		}
 		out[t.Key] = *t

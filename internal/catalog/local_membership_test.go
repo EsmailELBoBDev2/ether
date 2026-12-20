@@ -278,7 +278,7 @@ func TestLocalFoldersCatalogueMembership(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _, matchFn := c.bindLibraryMembership(libID, "is")
-	if !matchFn(movieTitle) {
+	if !matchFn(ctx, movieTitle) {
 		t.Fatalf("expected bindLibraryMembership matchFn true for matched local movie")
 	}
 

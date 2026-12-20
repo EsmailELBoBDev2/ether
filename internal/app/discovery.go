@@ -94,10 +94,11 @@ func (a *App) buildDiscovery() {
 			}
 			return out
 		},
-		Allowed:    a.safety.Allowed,
-		Notifier:   a.notifications,
-		Tokens:     a.discoveryToken,
-		OwnerToken: func(context.Context) (string, error) { return a.cfg.Read().Plex.Token, nil },
+		Allowed:       a.safety.ScheduledAllowedInContext,
+		PreparePolicy: a.safety.PrepareVisibilityEvidence,
+		Notifier:      a.notifications,
+		Tokens:        a.discoveryToken,
+		OwnerToken:    func(context.Context) (string, error) { return a.cfg.Read().Plex.Token, nil },
 		PlexLookup: func(ctx context.Context, guid string) (core.RatingKey, error) {
 			if a.plexGUID == nil {
 				return 0, core.ErrNotFound
@@ -174,7 +175,8 @@ func (a *App) buildDiscovery() {
 		}
 		cancel()
 	}
-	a.discoveryPersonal = personalize.NewDiscovery(a.db, a.catalog, a.state, a.safety.Allowed)
+	a.discoveryPersonal = personalize.NewDiscovery(a.db, a.catalog, a.state, a.safety.ScheduledAllowedInContext)
+	a.discoveryPersonal.PreparePolicy = a.safety.PrepareVisibilityEvidence
 	a.discoveryPersonal.HomeLayout = a.personalize
 	a.discoveryPersonal.NotInterested = a.notInterestedSignals
 	a.discoveryPersonal.AllowedFacts = a.safety.TitleFacts
@@ -188,7 +190,7 @@ func (a *App) buildDiscovery() {
 		deps.Visibility = vis
 		return discoveryLibraryAllowed(experience.BindLibraryTitleScope(vis, deps))(ctx, u, titles)
 	}
-	a.overlays = overlays.New(a.db, overlays.Options{CacheDir: filepath.Join(a.localCacheRoot(), "overlays"), BackgroundDisk: true, PlaybackBusy: func() bool { return a.transcoder.LocalEncodingCount() > 0 }, Images: a.images, PosterSources: a.posterSources, OwnerPosterVersionContext: a.orderedOwnerPosterVersion, Allowed: a.safety.Allowed, Ratings: a.ratings, CatalogueRatings: a.catalog.TMDBConfigured, CatalogRegion: func() string { return a.cfg.Read().Catalog.Region }, FactsFor: a.overlayFacts, PreparePage: a.prepareOverlayPage, CreditsPage: a.catalog.CreditsPage, ReleaseEvidence: a.posterReleaseEvidence, Variants: a.artworkVariants, PluginBadges: a.overlayPluginBadgeSets, Taste: func(ctx context.Context, u *core.User) []string {
+	a.overlays = overlays.New(a.db, overlays.Options{CacheDir: filepath.Join(a.localCacheRoot(), "overlays"), BackgroundDisk: true, PlaybackBusy: func() bool { return a.transcoder.LocalEncodingCount() > 0 }, Images: a.images, PosterSources: a.posterSources, OwnerPosterVersionContext: a.orderedOwnerPosterVersion, Allowed: a.safety.ScheduledAllowedInContext, Ratings: a.ratings, CatalogueRatings: a.catalog.TMDBConfigured, CatalogRegion: func() string { return a.cfg.Read().Catalog.Region }, FactsFor: a.overlayFacts, PreparePage: a.prepareOverlayPage, CreditsPage: a.catalog.CreditsPage, ReleaseEvidence: a.posterReleaseEvidence, Variants: a.artworkVariants, PluginBadges: a.overlayPluginBadgeSets, Taste: func(ctx context.Context, u *core.User) []string {
 		p, err := a.personalize.Taste(ctx, u)
 		if err != nil {
 			return nil

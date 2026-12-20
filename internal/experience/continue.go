@@ -297,7 +297,7 @@ func (c Continue) advanceSeries(ctx context.Context, viewer *core.User, titles [
 			firstTitles = append(firstTitles, *title)
 		}
 	}
-	if c.PrepareVisibility != nil && frontend.LibraryRestricted(viewer) {
+	if c.PrepareVisibility != nil && viewer != nil && !viewer.IsOwner {
 		firstCtx = c.PrepareVisibility(ctx, viewer, firstTitles)
 	}
 	var firstListed map[core.RatingKey]bool
@@ -331,7 +331,7 @@ func (c Continue) advanceSeries(ctx context.Context, viewer *core.User, titles [
 			}
 		}
 		orderedCtx := ctx
-		if c.PrepareVisibility != nil && frontend.LibraryRestricted(viewer) && len(ordered) > 0 {
+		if c.PrepareVisibility != nil && viewer != nil && !viewer.IsOwner && len(ordered) > 0 {
 			orderedCtx = c.PrepareVisibility(ctx, viewer, ordered[:min(continueSuccessorLimit, len(ordered))])
 		}
 		for n := 0; n < continueSuccessorLimit; n++ {

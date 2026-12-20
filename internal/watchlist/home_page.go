@@ -149,7 +149,7 @@ func (s *Service) homeItems(ctx context.Context, viewer *core.User, limit int, r
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Item
+	var read []Item
 	for rows.Next() {
 		var item Item
 		var raw string
@@ -160,14 +160,15 @@ func (s *Service) homeItems(ctx context.Context, viewer *core.User, limit int, r
 		if err := json.Unmarshal([]byte(raw), &item.Title); err != nil {
 			continue
 		}
-		if !s.allowedForSet(viewer, &item.Title) {
-			continue
-		}
 		item.AddedAt = time.Unix(added, 0)
 		if available > 0 {
 			item.AvailableAt = time.Unix(available, 0)
 		}
-		out = append(out, item)
+		read = append(read, item)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// The page's titles are checked against one read of policy evidence.
+	return s.allowedItems(ctx, viewer, read), nil
 }

@@ -128,9 +128,12 @@ type Service struct {
 	ownerCollectionLabels bool
 	catalogBrowseAllowed  func(context.Context, *core.User, *core.Title) bool
 	catalogAllowed        func(context.Context, *core.User, *core.Title) bool // installed once before request serving
-	db                    *sql.DB
-	mu                    sync.RWMutex
-	policies              map[int64]Policy
+	// catalogEvidence reads the stored facts catalogAllowed and
+	// catalogBrowseAllowed check, for a batch of titles at once.
+	catalogEvidence func(context.Context, *core.User, []core.Title) context.Context
+	db              *sql.DB
+	mu              sync.RWMutex
+	policies        map[int64]Policy
 
 	invalMu sync.Mutex
 	inval   *clusterbus.Invalidator // nil on a standalone server
@@ -502,13 +505,27 @@ func (s *Service) SetCatalogPolicy(direct, browse func(*core.User, *core.Title) 
 		}
 		return func(_ context.Context, u *core.User, t *core.Title) bool { return check(u, t) }
 	}
-	s.SetContextCatalogPolicy(wrap(direct), wrap(browse))
+	s.SetContextCatalogPolicy(wrap(direct), wrap(browse), nil)
 }
 
-// SetContextCatalogPolicy installs catalogue checks that can share batch evidence.
-func (s *Service) SetContextCatalogPolicy(direct, browse func(context.Context, *core.User, *core.Title) bool) {
+// SetContextCatalogPolicy installs catalogue checks that can share batch
+// evidence, and evidence, which reads that evidence for a batch of titles.
+func (s *Service) SetContextCatalogPolicy(direct, browse func(context.Context, *core.User, *core.Title) bool, evidence func(context.Context, *core.User, []core.Title) context.Context) {
 	s.catalogAllowed = direct
 	s.catalogBrowseAllowed = browse
+	s.catalogEvidence = evidence
+}
+
+// PrepareVisibilityEvidence reads, once for the batch, everything Allowed,
+// PolicyAllowedContext and the catalogue checks read of these titles: owner
+// tags, share-label decisions and the catalogue's stored visibility facts.
+// A check of one of them on the returned context then reads nothing.
+func (s *Service) PrepareVisibilityEvidence(ctx context.Context, u *core.User, titles []core.Title) context.Context {
+	ctx = s.PrepareTitlePolicy(ctx, u, titles)
+	if s.catalogEvidence != nil && len(titles) != 0 {
+		ctx = s.catalogEvidence(ctx, u, titles)
+	}
+	return ctx
 }
 
 // TitleFacts is what Allowed reads of a title beyond its row for u: the
@@ -536,6 +553,13 @@ func (s *Service) Allowed(u *core.User, t *core.Title) bool {
 	return s.ScheduledAllowedInContext(context.Background(), u, t)
 }
 
+// AllowedInContext is Allowed on the caller's context, so a check reads
+// the batch evidence prepared on it (PrepareVisibilityEvidence) and runs
+// within the request. frontend.TitleAllowedContext prefers it to Allowed.
+func (s *Service) AllowedInContext(ctx context.Context, u *core.User, t *core.Title) bool {
+	return s.ScheduledAllowedInContext(ctx, u, t)
+}
+
 // ScheduledAllowedInContext applies the direct catalogue and safety policy using prepared evidence.
 func (s *Service) ScheduledAllowedInContext(ctx context.Context, u *core.User, t *core.Title) bool {
 	if s.catalogAllowed != nil && !s.catalogAllowed(ctx, u, t) {
@@ -550,12 +574,9 @@ func (s *Service) SetMaxRating(context.Context, *core.User, string) error {
 	return core.ErrUnauthorized
 }
 
-// PolicyAllowed evaluates mandatory safety and share restrictions for u without
-// consulting catalogue visibility rules.
-func (s *Service) PolicyAllowed(u *core.User, t *core.Title) bool {
-	return s.PolicyAllowedContext(context.Background(), u, t)
-}
-
+// PolicyAllowedContext evaluates mandatory safety and share restrictions
+// for u without consulting catalogue visibility rules, on the caller's
+// context.
 func (s *Service) PolicyAllowedContext(ctx context.Context, u *core.User, t *core.Title) bool {
 	if t == nil || t.Adult {
 		return false
@@ -565,7 +586,7 @@ func (s *Service) PolicyAllowedContext(ctx context.Context, u *core.User, t *cor
 	}
 	batch, _ := ctx.Value(titlePolicyBatchKey{s}).(titlePolicyBatch)
 	tags := s.ownerTags
-	if batch.viewer == u && batch.tags != nil {
+	if batch.of(u) && batch.tags != nil {
 		tags = batch.tags
 	}
 	if !AllowedWithPolicyTags(u, t, s.ForUser(u), tags) {
@@ -578,13 +599,13 @@ func (s *Service) PolicyAllowedContext(ctx context.Context, u *core.User, t *cor
 		compiled.maxRating = ""
 		compiled.minRating = ""
 	}
-	if batch.viewer == u {
+	if batch.of(u) {
 		if value, ok := batch.shareLabel(t, compiled); ok {
 			enf := contentrating.EffectiveEnforcement(t.EnforcementRating, t.ContentRating, t.Adult, t.Keywords)
 			return value && ratingCompiledPasses(t.ContentRating, enf, compiled)
 		}
 	}
-	return s.sharePassesCompiled(t, compiled)
+	return s.sharePassesCompiled(ctx, t, compiled)
 }
 
 // AllowedWithPolicy evaluates caller-owned policy facts. The caller must

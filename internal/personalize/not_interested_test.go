@@ -332,7 +332,7 @@ func TestFallbackHubFiltersExcludedAndHiddenTitles(t *testing.T) {
 		o.NotInterested = func(context.Context, *core.User) ([]NotInterestedSignal, error) {
 			return []NotInterestedSignal{{Key: keys[0]}}, nil
 		}
-		o.Allowed = func(_ *core.User, title *core.Title) bool { return title.Key != keys[1] }
+		o.Allowed = func(_ context.Context, _ *core.User, title *core.Title) bool { return title.Key != keys[1] }
 	})
 	row := testRow(KindTop10, "fallback", items(h.cat, keys...))
 	row.keepOrder = true

@@ -305,7 +305,7 @@ func (s surfaceEditions) StoredKindMediaPage(ctx context.Context, viewer *core.V
 		for key, item := range items {
 			rating := item.Title.ContentRating
 			if (user.MaxContentRating != "" && rating != "" && contentrating.Exceeds(rating, user.MaxContentRating)) ||
-				!experience.TitleAllowed(a.safety, user, &item.Title) {
+				!experience.TitleAllowedContext(ctx, a.safety, user, &item.Title) {
 				delete(items, key)
 			}
 		}

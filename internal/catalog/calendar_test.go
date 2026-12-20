@@ -140,8 +140,13 @@ func TestRefreshScheduleMirrorsCurrentAndAnnouncedSeasons(t *testing.T) {
 		t.Fatal(err)
 	}
 	show := core.ShowKey(700)
-	if err := c.RefreshSchedule(ctx, show); err != nil {
+	next, err := c.RefreshSchedule(ctx, show)
+	if err != nil {
 		t.Fatal(err)
+	}
+	// A returning series' newest season is due again in an hour.
+	if want := now.Add(time.Hour); !next.Equal(want) {
+		t.Fatalf("next check %v, want %v", next, want)
 	}
 	// Season 3 is announced but has not premiered, so season 2 is the one airing.
 	if fmt.Sprint(f.fetched) != "[3 2]" {
@@ -154,13 +159,13 @@ func TestRefreshScheduleMirrorsCurrentAndAnnouncedSeasons(t *testing.T) {
 	// Within the hour nothing is refetched.
 	shows, seasons := f.shows, len(f.fetched)
 	now = now.Add(30 * time.Minute)
-	if err := c.RefreshSchedule(ctx, show); err != nil {
+	if _, err := c.RefreshSchedule(ctx, show); err != nil {
 		t.Fatal(err)
 	}
 	if f.shows != shows || len(f.fetched) != seasons {
 		t.Fatalf("fresh refresh fetched: shows %d→%d seasons %d→%d", shows, f.shows, seasons, len(f.fetched))
 	}
-	if err := c.RefreshSchedule(ctx, core.MovieKey(1)); err != nil {
+	if _, err := c.RefreshSchedule(ctx, core.MovieKey(1)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -173,7 +178,7 @@ func TestRefreshScheduleLeavesSettledShowsAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.RefreshSchedule(ctx, core.ShowKey(701)); err != nil {
+	if _, err := c.RefreshSchedule(ctx, core.ShowKey(701)); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.fetched) != 0 {

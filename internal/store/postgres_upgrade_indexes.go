@@ -274,6 +274,7 @@ func finishDeferredPostgresIndexes(ctx context.Context, conn *sql.Conn, gate Mig
 		if building != nil {
 			building(index)
 		}
+		holdCensusIndexBuild(ctx, index.name)
 		if err := BuildPostgresIndex(ctx, conn, upgradeIndexName(index.name), index.definition); err != nil {
 			return err
 		}

@@ -142,9 +142,11 @@ func (c *pgConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx,
 	}
 	tx, err := c.inner.BeginTx(ctx, opts)
 	if err == nil && !opts.ReadOnly {
-		if rec != nil {
+		if rec := withCensus(ctx, rec); rec != nil {
 			rec.beganWrite()
 		}
+	} else if err == nil {
+		censusBeganRead(ctx)
 	}
 	return tx, err
 }
@@ -160,7 +162,7 @@ func (c *pgConn) ExecContext(ctx context.Context, query string, args []driver.Na
 }
 
 func measurePGExec(ctx context.Context, query string, exec func() (driver.Result, error)) (driver.Result, error) {
-	rec := recorderFrom(ctx)
+	rec := withCensus(ctx, recorderFrom(ctx))
 	signal := slowSignalsEnabled(ctx)
 	if rec != nil || signal {
 		start := time.Now()
@@ -186,7 +188,7 @@ func (c *pgConn) QueryContext(ctx context.Context, query string, args []driver.N
 }
 
 func measurePGQuery(ctx context.Context, query string, run func() (driver.Rows, error)) (driver.Rows, error) {
-	rec := recorderFrom(ctx)
+	rec := withCensus(ctx, recorderFrom(ctx))
 	signal := slowSignalsEnabled(ctx)
 	if rec == nil && !signal {
 		return run()

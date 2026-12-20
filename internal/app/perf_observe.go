@@ -22,6 +22,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/braedonsaunders/ether/internal/catalog"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/diagnostics"
 	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/perftrace"
@@ -194,7 +195,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 			spanCtx, span = telemetry.Tracer("ether").Start(parent, "http "+method+" "+surface, trace.WithSpanKind(trace.SpanKindServer))
 			defer span.End()
 		}
-		ctx, stats := store.WithQueryStats(spanCtx)
+		ctx, stats := store.WithQueryStats(perftrace.WithOrigin(spanCtx, "http "+surface))
 		p.mu.Lock()
 		fileTrace := p.encoder != nil
 		tracing := fileTrace
@@ -224,7 +225,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 			perfTestRequest(ctx, r)
 		}
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
-			ctx = reqmemo.With(ctx)
+			ctx = core.WithReadRequest(reqmemo.With(ctx))
 		}
 		start := time.Now()
 		var outcome catalogueOutcome

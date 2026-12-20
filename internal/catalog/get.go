@@ -93,31 +93,35 @@ func (c *Catalog) noteRefreshMiss(key string, err error) {
 }
 
 func (c *Catalog) fresh(st *storedTitle) bool {
+	return c.now().Before(c.freshUntil(st))
+}
+
+// freshUntil is when fresh(st) turns false; zero when it already is false for
+// want of details.
+func (c *Catalog) freshUntil(st *storedTitle) time.Time {
 	// detailAt, not fetchedAt: summary upserts from sync, lists and search
 	// refresh fetchedAt and would otherwise keep popular titles' details
 	// (seasons, credits, release dates) from ever being refetched.
 	if st == nil || !st.detail || st.detailAt.IsZero() {
-		return false
+		return time.Time{}
 	}
 	now := c.now()
 	if st.t.Released.After(now) {
-		return now.Sub(st.detailAt) < min(c.staleAfter, 6*time.Hour)
+		return st.detailAt.Add(min(c.staleAfter, 6*time.Hour))
 	}
-	if now.Sub(st.detailAt) < c.staleAfter {
-		return true
-	}
+	ttl := c.staleAfter
+	settled := !st.t.Released.IsZero() && now.Sub(st.t.Released) > settledReleaseAge
 	switch st.t.Type {
 	case core.TypeMovie:
-		if !st.t.Released.IsZero() && now.Sub(st.t.Released) > settledReleaseAge {
-			return now.Sub(st.detailAt) < settledDetailTTL
+		if settled {
+			ttl = max(ttl, settledDetailTTL)
 		}
 	case core.TypeShow:
-		if (strings.EqualFold(st.t.Status, "Ended") || strings.EqualFold(st.t.Status, "Canceled")) &&
-			!st.t.Released.IsZero() && now.Sub(st.t.Released) > settledReleaseAge {
-			return now.Sub(st.detailAt) < settledDetailTTL
+		if settled && (strings.EqualFold(st.t.Status, "Ended") || strings.EqualFold(st.t.Status, "Canceled")) {
+			ttl = max(ttl, settledDetailTTL)
 		}
 	}
-	return false
+	return st.detailAt.Add(ttl)
 }
 
 // Get returns a title from the mirror, fetching on demand when missing/stale.
@@ -214,6 +218,32 @@ func (c *Catalog) storedTitleRead(ctx context.Context, key core.RatingKey, refre
 				return &summary, nil
 			}
 		}
+		return nil, err
+	}
+	return &st.t, nil
+}
+
+// bareStoredTitle is storedTitle without hydration: the title's own row
+// (identity, type, flags), none of the facts a page shows (credits, genres,
+// aired counts). Background work that needs only that reads one row for
+// any show, however large its cast or episode list.
+func (c *Catalog) bareStoredTitle(ctx context.Context, key core.RatingKey) (*core.Title, error) {
+	key, err := c.ResolveTitleAlias(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if cached, ok := c.storedSnapshot(ctx, key, c.writeGen.Load(), c.minuteBucket()); ok {
+		return &cached.t, nil
+	}
+	var detailAt int64
+	st, err := scanTitle(extraScan{storedTitleRead{ctx: ctx, db: c.metadataReader(ctx), key: key}, []any{&detailAt}})
+	if errors.Is(err, sql.ErrNoRows) {
+		if summary, ok := c.summaryTitle(key); ok {
+			return &summary, nil
+		}
+		return nil, core.ErrNotFound
+	}
+	if err != nil {
 		return nil, err
 	}
 	return &st.t, nil
@@ -466,13 +496,22 @@ func (c *Catalog) storeShowDetails(ctx context.Context, t core.Title, d *tmdb.TV
 // seasonFresh does for its latest season: the show details carry the season
 // list, so a premiere is listed within the hour rather than after staleAfter.
 func (c *Catalog) showFresh(st *storedTitle) bool {
-	if !c.fresh(st) {
-		return false
+	return c.now().Before(c.showFreshUntil(st))
+}
+
+func (c *Catalog) showFreshUntil(st *storedTitle) time.Time {
+	until := c.freshUntil(st)
+	if !until.IsZero() && strings.EqualFold(st.t.Status, "Returning Series") {
+		until = minTime(until, st.detailAt.Add(min(c.staleAfter, activeSeasonTTL)))
 	}
-	if strings.EqualFold(st.t.Status, "Returning Series") {
-		return c.now().Sub(st.detailAt) < min(c.staleAfter, activeSeasonTTL)
+	return until
+}
+
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
 	}
-	return true
+	return a
 }
 
 func (c *Catalog) getShow(ctx context.Context, id int64) (*core.Title, error) {
@@ -637,14 +676,15 @@ func (c *Catalog) getSeason(ctx context.Context, key core.RatingKey) (*core.Titl
 // Returning Series so shows airing multiple times a week (e.g. Sun/Wed/Thu)
 // pick up same-day TMDB episode/air-date additions without waiting 24h.
 func (c *Catalog) seasonFresh(st *storedTitle, show *core.Title) bool {
-	if !c.fresh(st) {
-		return false
+	return c.now().Before(c.seasonFreshUntil(st, show))
+}
+
+func (c *Catalog) seasonFreshUntil(st *storedTitle, show *core.Title) time.Time {
+	until := c.freshUntil(st)
+	if !until.IsZero() && activeSeason(show, st.t.Season) {
+		until = minTime(until, st.detailAt.Add(min(c.staleAfter, activeSeasonTTL)))
 	}
-	if activeSeason(show, st.t.Season) {
-		ttl := min(c.staleAfter, activeSeasonTTL)
-		return c.now().Sub(st.detailAt) < ttl
-	}
-	return true
+	return until
 }
 
 func activeSeason(show *core.Title, season int) bool {

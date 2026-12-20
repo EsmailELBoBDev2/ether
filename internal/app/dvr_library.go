@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/livetv/dvr"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/pluginitems"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/plugins/adapters"
@@ -209,6 +210,7 @@ func (l *dvrLibrary) changed() {
 	l.running = true
 	l.mu.Unlock()
 	accepted := l.a.background.Start(func(parent context.Context) {
+		parent = perftrace.WithOrigin(parent, "recordings library sync")
 		for {
 			ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 			more, err := l.sync(ctx)

@@ -3,7 +3,6 @@ package plex
 import (
 	"fmt"
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/store"
 	"testing"
 )
 
@@ -97,11 +96,7 @@ func TestTimelineBandwidthDecisionLifecycle(t *testing.T) {
 }
 
 func TestTimelineStopDisarmsAcrossNodesAndRetainsSessionLatch(t *testing.T) {
-	db := store.OpenTest(t)
-	a := newFixture(func(d *testServerDeps) { d.DB = db })
-	defer a.srv.Close()
-	b := newFixture(func(d *testServerDeps) { d.DB = db })
-	defer b.srv.Close()
+	a, b, _ := twoServers(t)
 	pr := &Request{User: &ownerUser, ClientID: "player", SessionID: "public-session"}
 	a.srv.armDecision(pr, fightClub.Key)
 	b.srv.armDecision(pr, fightClub.Key)

@@ -143,3 +143,103 @@ func TestOnlineIndexBuildsFinishUnderSteadyForegroundWrites(t *testing.T) {
 		t.Errorf("the upgrade built %d indexes with %d builds interrupted, want 4 and none", builds.Built, builds.Interrupted)
 	}
 }
+
+// The beta 8 livelock (#1717 report on a 3.85 GB library): an idle poller
+// opened an empty write transaction every second (the flows runtime's
+// ClaimDueRuns with no runs), and each one cancelled the online index build
+// on 1.45M rows. Here such a poller opens one empty write transaction after
+// another, with no pause at all, which is harder than once a second: the
+// build still runs to its commit, uninterrupted, and the poller keeps going.
+func TestOnlineIndexBuildFinishesUnderEmptyPollerTransactions(t *testing.T) {
+	ctx := context.Background()
+	onlineTestRegistry(t)
+	const rows = 25_000 // above analyzeCopyRows: read first, then one turn while no client writer waits
+	if rows <= analyzeCopyRows {
+		t.Fatalf("the table has %d rows, not more than %d", rows, analyzeCopyRows)
+	}
+	Register("onlinepoll", 1, `CREATE TABLE onlinepoll_credits(id INTEGER PRIMARY KEY, person INTEGER NOT NULL, rank INTEGER NOT NULL);`)
+	path := releasedDatabase(t, `
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<25000)
+		INSERT INTO onlinepoll_credits(id,person,rank) SELECT i, i%911, i%97 FROM n;`)
+	Register("onlinepoll", 2, `CREATE INDEX onlinepoll_person_rank ON onlinepoll_credits(person, rank);`)
+
+	db := mustOpenOnline(t, path)
+	if status := OnlineUpgrade(ctx, db); status.Steps != 1 || status.Done != 0 {
+		t.Fatalf("after the open the upgrade is %+v, want the index left for after listening", status)
+	}
+
+	stop := make(chan struct{})
+	var polls atomic.Int64
+	var pollErr atomic.Pointer[error]
+	first := make(chan struct{})
+	var poller sync.WaitGroup
+	poller.Add(1)
+	go func() {
+		defer poller.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			// A foreground write transaction that finds nothing to do.
+			err := func() error {
+				tx, err := db.BeginTx(ctx, nil)
+				if err != nil {
+					return err
+				}
+				defer tx.Rollback()
+				var n int
+				return tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM onlinepoll_credits WHERE id<0`).Scan(&n)
+			}()
+			if err != nil {
+				pollErr.Store(&err)
+				return
+			}
+			if polls.Add(1) == 1 {
+				close(first)
+			}
+		}
+	}()
+	<-first
+
+	// The deadline only stops a test that would otherwise hang.
+	serve, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		ServeOnlineWork(serve, db, func(key string, err error) {
+			if serve.Err() == nil {
+				t.Errorf("online work %s failed: %v", key, err)
+			}
+		})
+	}()
+	for OnlineUpgrade(ctx, db).Pending() && serve.Err() == nil {
+		if err := DrainOnlineWork(serve, db); err != nil && serve.Err() == nil {
+			t.Fatalf("drain: %v", err)
+		}
+	}
+	during := polls.Load()
+	close(stop)
+	poller.Wait()
+	cancel()
+	<-served
+
+	if p := pollErr.Load(); p != nil {
+		t.Fatalf("a poller transaction failed during the build: %v", *p)
+	}
+	if during < 2 {
+		t.Errorf("the poller ran %d transactions during the build; the test did not contend", during)
+	}
+	if status := OnlineUpgrade(ctx, db); status.Pending() || len(status.Failed) != 0 {
+		t.Fatalf("the upgrade under the poller ended at %+v", status)
+	}
+	wantApplied(t, db, "onlinepoll", 2, true)
+	if indexSQL(t, db, "onlinepoll_person_rank") == "" {
+		t.Fatal("the index was not built")
+	}
+	if builds := OnlineIndexBuilds(ctx, db); builds.Built != 1 || builds.Interrupted != 0 {
+		t.Errorf("built %d indexes with %d builds interrupted, want 1 and none", builds.Built, builds.Interrupted)
+	}
+}

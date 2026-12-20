@@ -51,6 +51,11 @@ type airRecord struct {
 	failed                                bool
 }
 
+func (s *Service) storeAirRecord(ctx context.Context, k core.RatingKey, r airRecord) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO collections_air_dates(show_key,episode_ts,premiere_ts,fetched_at,attempted_at,failed) VALUES(?,?,?,?,?,?) ON CONFLICT(show_key) DO UPDATE SET episode_ts=excluded.episode_ts,premiere_ts=excluded.premiere_ts,fetched_at=excluded.fetched_at,attempted_at=excluded.attempted_at,failed=excluded.failed`, k, r.episode, r.premiere, r.fetched, r.attempted, r.failed)
+	return err
+}
+
 func (s *Service) hydrateAirDates(ctx context.Context, cs []*cand, mode string, now time.Time, online bool) (int, int, error) {
 	budget, _ := ctx.Value(requestAirBudgetKey{}).(*requestAirBudget)
 	fetchCtx := ctx
@@ -186,7 +191,9 @@ func (s *Service) hydrateAirDates(ctx context.Context, cs []*cand, mode string, 
 			x.r.attempted = now.Unix()
 			x.r.failed = true
 		}
-		if _, err := s.db.ExecContext(ctx, `INSERT INTO collections_air_dates(show_key,episode_ts,premiere_ts,fetched_at,attempted_at,failed) VALUES(?,?,?,?,?,?) ON CONFLICT(show_key) DO UPDATE SET episode_ts=excluded.episode_ts,premiere_ts=excluded.premiere_ts,fetched_at=excluded.fetched_at,attempted_at=excluded.attempted_at,failed=excluded.failed`, x.key, x.r.episode, x.r.premiere, x.r.fetched, x.r.attempted, x.r.failed); err != nil {
+		if d := deferredWritesFrom(ctx); d != nil {
+			d.addAir(x.key, x.r)
+		} else if err := s.storeAirRecord(ctx, x.key, x.r); err != nil {
 			return 0, 0, err
 		}
 		records[x.key] = x.r

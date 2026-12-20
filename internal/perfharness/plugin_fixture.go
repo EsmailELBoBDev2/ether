@@ -60,12 +60,15 @@ func PublishPluginShelfFixture(ctx context.Context, catalog *adapters.KindCatalo
 	})
 }
 
-func fixtureShelfRating(i, size int) int {
-	// Place the eligible rating bands at the far end of Added and Title rows.
+// fixtureShelfRating is clip i's certification and the enforcement level the
+// item store derives from it. The eligible band sits at the far end of the
+// Added and Title rows.
+func fixtureShelfRating(i, size int) (string, int) {
+	certification := "R"
 	if i >= size-max(1, size/125) {
-		return int(contentrating.Parental)
+		certification = "PG"
 	}
-	return int(contentrating.Mature)
+	return certification, int(contentrating.EnforceLevelOf(certification))
 }
 
 func fixtureShelfStudio(i int) string {
@@ -115,7 +118,7 @@ ON CONFLICT(id) DO UPDATE SET next = MAX(next, ?)`,
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO plugin_kinds(plugin_id, kind_key, library_id, decl, decl_hash, schema_version)
 VALUES(?, ?, ?, ?, ?, 1)`,
-		pluginFixturePluginID, pluginFixtureKindKey, pluginFixtureLibraryID, string(declJSON), "fixture"); err != nil {
+		pluginFixturePluginID, pluginFixtureKindKey, pluginFixtureLibraryID, string(declJSON), pluginFixtureDecl().DeclHash()); err != nil {
 		return err
 	}
 
@@ -163,6 +166,9 @@ VALUES(?, ?, ?, ?, ?, 1)`,
 	titles := []string{"Field Clip", "Harbour Clip", "Signal Clip", "Winter Clip", "Glass Clip", "Echo Clip", "Stone Clip", "Iron Clip", "Paper Clip", "Ocean Clip"}
 	genres := []string{"Adventure", "Comedy", "Documentary", "Drama", "History", "Mystery", "Science Fiction", "Thriller"}
 	trackOrder := pluginitems.TrackOrderKey(core.KindItem{}, "")
+	// The newest items carry the numeric length facet. Their stored fields
+	// hold it too, so the declared index agrees with the field rows below.
+	lengthFrom := max(0, n-4000)
 	for i := 0; i < n; i++ {
 		seq := int64(i + 1)
 		extID := fmt.Sprintf("clip-%07d", i)
@@ -175,8 +181,9 @@ VALUES(?, ?, ?, ?, ?, 1)`,
 		if i < n/2 || i >= n-max(1, n/125) && i%2 == 0 {
 			released = 0
 		}
+		certification, ratingLevel := fixtureShelfRating(i, n)
 		if err := g.insert("plugin_items", columns, ref, seq, pluginFixturePluginID, pluginFixtureKindKey, pluginFixtureLibraryID, extID,
-			"clip", title, sortTitle, year, rating, 1, now, now, now, released, fmt.Sprintf(`{"genre":%q,"studio":%q}`, genres[i%len(genres)], fixtureShelfStudio(i)), fixtureShelfRating(i, n), trackOrder); err != nil {
+			"clip", title, sortTitle, year, rating, 1, now, now, now, released, fixtureClipFields(genres[i%len(genres)], certification, fixtureShelfStudio(i), i, lengthFrom), ratingLevel, trackOrder); err != nil {
 			return fmt.Errorf("seed plugin item %d: %w", i, err)
 		}
 	}
@@ -201,7 +208,7 @@ VALUES(?, ?, ?, ?, ?, 1)`,
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_item_fields(item_ref,field,v_int)
 		SELECT item_ref,'length',seq%125+1 FROM plugin_items WHERE library_id=? AND seq>?`,
-		pluginFixtureLibraryID, max(0, n-4000)); err != nil {
+		pluginFixtureLibraryID, lengthFrom); err != nil {
 		return fmt.Errorf("seed plugin numeric facet: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_owner_tags(key,tag)
@@ -239,4 +246,14 @@ ON CONFLICT(library_id, level) DO UPDATE SET n = excluded.n`,
 	}
 
 	return tx.Commit()
+}
+
+// fixtureClipFields is the stored fields document of clip i, which the item
+// store reads its rating level and indexed fields from. The newest items,
+// from lengthFrom on, also carry the length the field rows index.
+func fixtureClipFields(genre, certification, studio string, i, lengthFrom int) string {
+	if i >= lengthFrom {
+		return fmt.Sprintf(`{"contentRating":%q,"genre":%q,"length":%d,"studio":%q}`, certification, genre, (i+1)%125+1, studio)
+	}
+	return fmt.Sprintf(`{"contentRating":%q,"genre":%q,"studio":%q}`, certification, genre, studio)
 }

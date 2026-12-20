@@ -16,6 +16,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/homepublish"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/recommend"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/schedule"
@@ -148,7 +149,7 @@ func (e *Engine) worker(ctx context.Context) {
 				}
 			}
 		case id := <-e.queue:
-			if e.runModelFlight(ctx, id) {
+			if e.runModelFlight(perftrace.WithOrigin(ctx, "personalize model build"), id) {
 				// A busy viewer's follow-up takes its turn behind other viewers.
 				e.enqueueModel(id)
 			}

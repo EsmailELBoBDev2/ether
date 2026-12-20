@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,8 +32,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/agent/tools"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/diagnostics"
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/livetv"
+	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/perfharness"
 	"github.com/braedonsaunders/ether/internal/personalize"
 	"github.com/braedonsaunders/ether/internal/plugins"
@@ -323,7 +326,7 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := seedRouteSweepApp(ctx, initial, viewers[0], scale.SweepFactor); err != nil {
+	if err := seedRouteSweepApp(ctx, initial, viewers, opts.DataDir, scale); err != nil {
 		t.Fatal(err)
 	}
 	port := server.Listener.Addr().(*net.TCPAddr).Port
@@ -364,28 +367,53 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 		t.Fatal("MCP read tool inventory is empty")
 	}
 	var closeWorkers []func()
+	stats := &routeSweepSetupStats{}
 	defer func() {
 		for _, closeWorker := range closeWorkers {
 			closeWorker()
 		}
+		// Each App's background work is counted when it closes.
+		t.Logf("route sweep background work:%s", stats.backgroundTable())
 	}()
-	stats := &routeSweepSetupStats{}
 	setup := func() ([]perfharness.SweepWorker, error) {
 		start := time.Now()
 		defer func() { stats.workersReady.Store(int64(time.Since(start))) }()
 		settleCtx, cancel := context.WithTimeout(ctx, routeSweepHangTimeout)
 		defer cancel()
+		database := initial.cfg.Read().Database.URL
 		if err := initial.waitForIdle(settleCtx); err != nil {
 			return nil, fmt.Errorf("waiting for fixture background work: %w", err)
 		}
-		database := initial.cfg.Read().Database.URL
-		if os.Getenv(PerfGatePGEnv) == "" {
-			var busy, log, checkpointed int
-			if err := initial.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &log, &checkpointed); err != nil {
-				return nil, err
+		// A running server's maintenance gives a table planner statistics
+		// once its row count is ten times what they record. The seed adds
+		// rows after startup analysed the fixture, so plan the snapshot
+		// with the statistics that maintenance would have installed: not
+		// with a 0-row record for a library the seed just filled.
+		if err := routeSweepRefreshStatistics(settleCtx, initial.db); err != nil {
+			return nil, fmt.Errorf("refreshing the fixture's planner statistics: %w", err)
+		}
+		// A truncating checkpoint is busy while a reader still holds a
+		// snapshot, such as a request the seed started that is finishing
+		// after the queues went idle. Wait for the work again and retry; a
+		// checkpoint that never completes fails at the hang timeout.
+		for {
+			if err := initial.waitForIdle(settleCtx); err != nil {
+				return nil, fmt.Errorf("waiting for fixture background work: %w", err)
 			}
-			if busy != 0 {
-				return nil, fmt.Errorf("fixture WAL checkpoint did not finish")
+			if os.Getenv(PerfGatePGEnv) != "" {
+				break
+			}
+			var busy, log, checkpointed int
+			if err := initial.db.QueryRowContext(settleCtx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &log, &checkpointed); err != nil {
+				return nil, fmt.Errorf("fixture WAL checkpoint did not finish: %w", err)
+			}
+			if busy == 0 {
+				break
+			}
+			select {
+			case <-settleCtx.Done():
+				return nil, fmt.Errorf("fixture WAL checkpoint did not finish: %w", settleCtx.Err())
+			case <-time.After(50 * time.Millisecond):
 			}
 		}
 		initial.Close()
@@ -408,6 +436,13 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 		// The SQLite plan reader has the commit work's TEMP queue tables, so
 		// the statements a write runs at commit are planned like any other.
 		var planDB *sql.DB
+		if keep := os.Getenv("ETHER_ROUTE_SWEEP_KEEP_PLAN"); keep != "" && plan.url == "" {
+			// A local run can keep the planning clone, the database every
+			// estimate in the report was read from, to inspect its plans.
+			if err := cloneFile(filepath.Join(planDir, "ether.db"), filepath.Join(keep, fmt.Sprintf("route_x%d.db", scale.SweepFactor))); err != nil {
+				return nil, fmt.Errorf("keeping the planning clone: %w", err)
+			}
+		}
 		if plan.url == "" {
 			planDB, err = store.OpenSQLitePlanReader(filepath.Join(planDir, "ether.db"), 1)
 		} else {
@@ -442,13 +477,13 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 			if err != nil {
 				return nil, err
 			}
-			worker, closeWorker := newRouteSweepWorker(ctx, workerOpts, replica, plans, checkReplicaRoutes, sqliteSetup, stats)
+			worker, closeWorker := newRouteSweepWorker(ctx, workerOpts, replica, plans, checkReplicaRoutes, sqliteSetup, stats, scale.PluginItems > 0)
 			workers = append(workers, worker)
 			closeWorkers = append(closeWorkers, closeWorker)
 		}
 		return workers, nil
 	}
-	results, err := runner.SweepRoutes(ctx, viewers[0], viewers[1], inventory, filepath.Join("..", "conform", "profiles"), routeSweepSkips(), readTools, shard.includes, setup, progress)
+	results, err := runner.SweepRoutes(ctx, viewers[0], viewers[1], viewers[perfharness.RestrictedViewer], inventory, filepath.Join("..", "conform", "profiles"), routeSweepSkips(), readTools, shard.includes, setup, progress)
 	t.Logf("route sweep setup (%d workers): %s", workerCount, stats)
 	if err != nil {
 		t.Error(err)
@@ -471,7 +506,7 @@ func withRouteSweepSetup(ctx context.Context, slot chan struct{}, setup func() e
 	return setup()
 }
 
-func newRouteSweepWorker(ctx context.Context, opts Options, replica routeSweepReplica, plans *routeSweepPlans, checkRoutes func(*App) error, sqliteSetup chan struct{}, stats *routeSweepSetupStats) (perfharness.SweepWorker, func()) {
+func newRouteSweepWorker(ctx context.Context, opts Options, replica routeSweepReplica, plans *routeSweepPlans, checkRoutes func(*App) error, sqliteSetup chan struct{}, stats *routeSweepSetupStats, pluginShelf bool) (perfharness.SweepWorker, func()) {
 	var serving sync.RWMutex
 	var active, current *App
 	var stopApp context.CancelFunc
@@ -493,6 +528,7 @@ func newRouteSweepWorker(ctx context.Context, opts Options, replica routeSweepRe
 		}
 		active.Handler().ServeHTTP(w, r)
 	}))
+	var domain string
 	// endLife ends the watch on the current cold life and reports whether
 	// the next cold App can reuse its database.
 	endLife := func() (bool, error) {
@@ -522,6 +558,8 @@ func newRouteSweepWorker(ctx context.Context, opts Options, replica routeSweepRe
 	}
 	closeApp := func() {
 		if current != nil {
+			current.perf.waitTraces()
+			stats.background(true, store.LineageBackground(domain))
 			stopApp()
 			server.CloseClientConnections()
 			serving.Lock()
@@ -562,6 +600,14 @@ func newRouteSweepWorker(ctx context.Context, opts Options, replica routeSweepRe
 				if err != nil {
 					return fmt.Errorf("starting cold fixture: %w", err)
 				}
+				if pluginShelf {
+					// The seeded plugin library is a host kind, which each
+					// App registers in memory, as the matrix gate does.
+					if _, err := registerPerfPluginShelfFixture(appCtx, a, opts.DataDir); err != nil {
+						a.Close()
+						return fmt.Errorf("registering the plugin shelf fixture: %w", err)
+					}
+				}
 				return nil
 			}); err != nil {
 				stop()
@@ -587,6 +633,10 @@ func newRouteSweepWorker(ctx context.Context, opts Options, replica routeSweepRe
 			if err := a.waitForIdle(settleCtx); err != nil {
 				return fmt.Errorf("waiting for cold fixture startup: %w", err)
 			}
+			if domain, err = store.LineageDomain(settleCtx, a.db); err != nil {
+				return fmt.Errorf("naming the cold fixture's database: %w", err)
+			}
+			stats.background(false, store.LineageBackground(domain))
 			// Startup work can populate different catalogue entries at each
 			// scale. Start the measured cold route with a fresh read generation.
 			a.catalog.CatalogueSourcesChanged()
@@ -596,6 +646,15 @@ func newRouteSweepWorker(ctx context.Context, opts Options, replica routeSweepRe
 			staticClean = reuseStatic
 			stats.coldNanos.Add(int64(time.Since(coldStart)))
 			return nil
+		},
+		BeforeCold: func() {
+			// Live TV keeps source settings for 30 wall-clock seconds.
+			// Startup and setup take longer at the larger scale, so whether
+			// a cold route read a source depended on how long they took.
+			// It reads every source it needs, at both scales. Viewer
+			// availability is checked every 30 seconds in the same way.
+			current.livetv.ExpireSourceCache()
+			current.livetv.ExpireAppAvailability()
 		},
 		IssueWebCode: func(ctx context.Context, viewerID int64) (string, error) {
 			grants, err := identity.NewGrants(current.db, current.users, time.Hour, nil, current.cfg)
@@ -638,6 +697,9 @@ func newRouteSweepWorker(ctx context.Context, opts Options, replica routeSweepRe
 				return trace, perfharness.SweepWork{}, nil
 			}
 			work, err := plans.measure(ctx, rec.Statements)
+			if err == nil && len(rec.Unattributed) != 0 {
+				err = routeSweepUnattributed(rec.Unattributed)
+			}
 			return trace, work, err
 		},
 	}, func() {
@@ -648,6 +710,28 @@ func newRouteSweepWorker(ctx context.Context, opts Options, replica routeSweepRe
 		closeApp()
 		server.Close()
 	}
+}
+
+// routeSweepUnattributed fails a request during which the database ran
+// work that no request started and no origin names: it may be the
+// request's own work, lost from its count. The report names call sites,
+// never SQL text, which can carry literals.
+func routeSweepUnattributed(statements []store.StatementStat) error {
+	var total int64
+	sites := map[string]bool{}
+	for _, st := range statements {
+		total += st.Count
+		site, _, _ := strings.Cut(st.Site, " < ")
+		if site == "" {
+			site = "unknown site"
+		}
+		sites[site] = true
+	}
+	hint := ""
+	if !store.TracebackAncestors() {
+		hint = " (run with GODEBUG=tracebackancestors=16 to trace work whose starting goroutine has exited)"
+	}
+	return fmt.Errorf("unattributed database work during the request: %d statements no request started and no origin names, at %s%s", total, strings.Join(slices.Sorted(maps.Keys(sites)), ", "), hint)
 }
 
 func copyRouteSweepFiles(src, dst string) error {
@@ -699,13 +783,78 @@ type routeSweepSetupStats struct {
 	workersReady                             atomic.Int64
 	colds, reused, cloned, copied, recreated atomic.Int64
 	restoreNanos, coldNanos                  atomic.Int64
-	mu                                       sync.Mutex
+
+	// Background work by origin, from App start until its startup work is
+	// idle, and from then until the App closes.
+	mu                 sync.Mutex
+	startup, serving   map[string]*routeSweepBackground
+	startups, closings int64
 	// Why a cold start could not reuse its database.
 	wrote     map[string]int // a measured request wrote or did not settle
 	setup     int            // a set-up request inside the watch wrote
 	unwatched int            // no measured request ran, so nothing was watched
 	// Lives in which the App changed a table while no traced request wrote.
 	appWrites map[string]int
+}
+
+type routeSweepBackground struct {
+	named            bool
+	apps, statements int64
+	most             int64
+}
+
+// background adds one App's background work in phase.
+func (s *routeSweepSetupStats) background(serving bool, work []store.BackgroundWork) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := &s.startup
+	if serving {
+		m = &s.serving
+		s.closings++
+	} else {
+		s.startups++
+	}
+	if *m == nil {
+		*m = map[string]*routeSweepBackground{}
+	}
+	for _, w := range work {
+		key := w.Origin
+		if !w.Named {
+			key = "unnamed at " + w.Origin
+		}
+		b := (*m)[key]
+		if b == nil {
+			b = &routeSweepBackground{named: w.Named}
+			(*m)[key] = b
+		}
+		b.apps++
+		b.statements += w.Statements
+		b.most = max(b.most, w.Statements)
+	}
+}
+
+// backgroundTable reports each origin's background statements per App.
+func (s *routeSweepSetupStats) backgroundTable() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var b strings.Builder
+	for _, phase := range []struct {
+		name string
+		m    map[string]*routeSweepBackground
+		apps int64
+	}{{"from App start until startup work is idle", s.startup, s.startups}, {"while serving the sweep", s.serving, s.closings}} {
+		fmt.Fprintf(&b, "\nbackground statements %s (%d Apps):\n| Origin | Apps that ran it | Statements | Mean per App | Most in one App |\n|---|---:|---:|---:|---:|\n", phase.name, phase.apps)
+		keys := slices.SortedFunc(maps.Keys(phase.m), func(x, y string) int { return cmp.Compare(phase.m[y].statements, phase.m[x].statements) })
+		for _, key := range keys {
+			w := phase.m[key]
+			mean := int64(0)
+			if phase.apps > 0 {
+				mean = w.statements / phase.apps
+			}
+			fmt.Fprintf(&b, "| %s | %d | %d | %d | %d |\n", key, w.apps, w.statements, mean, w.most)
+		}
+	}
+	return b.String()
 }
 
 func (s *routeSweepSetupStats) restored(how routeSweepRestore, d time.Duration) {
@@ -1199,6 +1348,16 @@ func seedRouteSweepMCP(ctx context.Context, a *App, viewers []perfharness.Viewer
 		return nil, err
 	}
 
+	// A device-sent support capture for the owner, read back by its report ID.
+	diagnostic, err := a.support.RecordClient(ctx, diagnostics.ClientSubmission{
+		DeviceKey: "vela:route-sweep", ViewerID: viewers[0].ID, ViewerName: viewers[0].Username,
+		Credential: "route-sweep-credential",
+		Body:       []byte(`{"generation":1,"category":"playback","note":"Route sweep fixture","app":{"version":"0.4.2","platform":"android"},"device":{"model":"Fixture device"}}`),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("seeding sweep client diagnostics: %w", err)
+	}
+
 	ranker, err := studio.Scaffold(studio.ScaffoldRequest{ID: "community.example.matrixranker", Name: "Fixture ranker"})
 	if err != nil {
 		return nil, err
@@ -1221,6 +1380,7 @@ func seedRouteSweepMCP(ctx context.Context, a *App, viewers []perfharness.Viewer
 		"arr_options":                {"connection": "route-sweep"},
 		"plugin_health":              {"pluginId": sportsID},
 		"plugin_shadow_report":       {"plugin": sportsID, "limit": 10},
+		"client_diagnostics":         {"reportId": diagnostic.ReportID},
 	}
 	out := make(map[string]json.RawMessage, len(args))
 	for tool, input := range args {
@@ -1233,7 +1393,8 @@ func seedRouteSweepMCP(ctx context.Context, a *App, viewers []perfharness.Viewer
 	return out, nil
 }
 
-func seedRouteSweepApp(ctx context.Context, a *App, viewer perfharness.Viewer, factor int) error {
+func seedRouteSweepApp(ctx context.Context, a *App, viewers []perfharness.Viewer, dir string, scale perfharness.Scale) error {
+	viewer, factor := viewers[0], scale.SweepFactor
 	var poster bytes.Buffer
 	if err := jpeg.Encode(&poster, image.NewRGBA(image.Rect(0, 0, 10, 16)), nil); err != nil {
 		return err
@@ -1262,6 +1423,16 @@ func seedRouteSweepApp(ctx context.Context, a *App, viewer perfharness.Viewer, f
 	if err := installPerfMatrixMediaBrowserMusic(ctx, a, viewer, factor); err != nil {
 		return err
 	}
+	if err := seedRouteSweepLocalFiles(ctx, a, dir); err != nil {
+		return fmt.Errorf("seeding the sweep's local files library: %w", err)
+	}
+	if scale.PluginItems > 0 {
+		// Serve the seeded plugin library, its collection view and its
+		// Home facet rows, as the matrix gate does.
+		if err := publishPerfPluginShelfFixture(ctx, a, dir, viewers, factor); err != nil {
+			return fmt.Errorf("publishing the plugin shelf fixture: %w", err)
+		}
+	}
 	if err := publishRouteSweepPluginShelves(ctx, a); err != nil {
 		return err
 	}
@@ -1278,6 +1449,123 @@ func seedRouteSweepApp(ctx context.Context, a *App, viewer perfharness.Viewer, f
 		return err
 	}
 	return a.registrar.RefreshOwner(ctx)
+}
+
+// Local files scale with the library: one owned movie in every 250 and every
+// episode of one show in every 64, the same share at each size.
+const (
+	routeSweepLocalMovieStride = 250
+	routeSweepLocalShowStride  = 64
+)
+
+// seedRouteSweepLocalFiles adds a Local folders library whose files the
+// scanner has already matched, through the same apply paths a scan uses.
+// One owned movie in five releases after the fixture's clock: the library
+// admits it from its file although catalogue discovery still hides it.
+// Every local read checks membership and policy for its keys
+// (catalog.matchTitleKeys), which the catalogue-only fixture never ran.
+func seedRouteSweepLocalFiles(ctx context.Context, a *App, dir string) error {
+	svc := a.localMediaService()
+	if svc == nil {
+		return fmt.Errorf("local files are unavailable")
+	}
+	lib, err := a.libraries.CreateLocalFolders(ctx, "Sweep local files", core.Presentations{})
+	if err != nil {
+		return err
+	}
+	folder := filepath.Join(dir, "sweep-local-files")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		return err
+	}
+	root, err := svc.CreateRoot(ctx, lib.ID, folder)
+	if err != nil {
+		return err
+	}
+	if err := svc.ApplyRootStatus(ctx, localmedia.RootStatus{RootID: strconv.FormatInt(root.ID, 10), Online: true, Device: "route-sweep"}); err != nil {
+		return err
+	}
+	at := perfGateNow()
+	var changes []localmedia.Change
+	var proposals []localmedia.Proposal
+	add := func(rel string, proposal localmedia.Proposal) {
+		changes = append(changes, localmedia.Change{Op: localmedia.OpAdded, Entry: localmedia.Entry{
+			RelPath: rel, Size: 1 << 30, ModTime: at.Add(-48 * time.Hour), Kind: localmedia.KindVideo,
+		}})
+		proposal.RelPath, proposal.Confidence, proposal.Source = rel, 1, "arr"
+		proposals = append(proposals, proposal)
+	}
+	rows, err := a.db.QueryContext(ctx, `SELECT key, tmdb_id, title, year FROM catalog_titles
+		WHERE type='movie' AND adult=0 AND tmdb_id%?=0 AND (key<? OR key>?) ORDER BY key`,
+		routeSweepLocalMovieStride, int64(core.MovieKey(perfharness.SweepAnchorMovie)), int64(core.MovieKey(perfharness.SweepAnchorMovie+95)))
+	if err != nil {
+		return err
+	}
+	var unreleased []int64
+	for n := 0; rows.Next(); n++ {
+		var key, tmdb int64
+		var title string
+		var year int
+		if err := rows.Scan(&key, &tmdb, &title, &year); err != nil {
+			rows.Close()
+			return err
+		}
+		if n%5 == 0 {
+			unreleased = append(unreleased, key)
+		}
+		add(fmt.Sprintf("Movies/%s (%d)/%s (%d).mkv", title, year, title, year), localmedia.Proposal{
+			Kind: "movie", Candidates: []localmedia.Candidate{{TMDB: tmdb, Title: title, Year: year, Kind: "movie"}},
+		})
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	rows, err = a.db.QueryContext(ctx, `SELECT s.tmdb_id, s.title, e.season, e.episode FROM catalog_titles s
+		JOIN catalog_titles e ON e.show_key=s.key AND e.type='episode'
+		WHERE s.type='show' AND s.tmdb_id%?=0 ORDER BY s.key, e.season, e.episode`, routeSweepLocalShowStride)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var tmdb int64
+		var title string
+		var season, episode int
+		if err := rows.Scan(&tmdb, &title, &season, &episode); err != nil {
+			rows.Close()
+			return err
+		}
+		add(fmt.Sprintf("Shows/%s/Season %02d/%s S%02dE%02d.mkv", title, season, title, season, episode), localmedia.Proposal{
+			Kind: "episode", Candidates: []localmedia.Candidate{{TMDB: tmdb, Title: title, Kind: "episode"}},
+			Season: season, Episodes: []int{episode},
+		})
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if len(unreleased) == 0 || len(proposals) == len(unreleased) {
+		return fmt.Errorf("local files fixture found %d files", len(proposals))
+	}
+	// The owned, unreleased movies: discovery hides them from catalogue
+	// browsing until they release.
+	for _, key := range unreleased {
+		if _, err := a.db.ExecContext(ctx, `UPDATE catalog_titles SET released_ts=?, primary_released_ts=? WHERE key=?`,
+			at.Add(30*24*time.Hour).Unix(), at.Add(30*24*time.Hour).Unix(), key); err != nil {
+			return err
+		}
+	}
+	if err := svc.ApplyChanges(ctx, root.ID, changes); err != nil {
+		return err
+	}
+	if err := svc.ApplyProposals(ctx, root.ID, proposals); err != nil {
+		return err
+	}
+	var matched int
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM local_files WHERE root_id=? AND match_state='matched'`, root.ID).Scan(&matched); err != nil {
+		return err
+	}
+	if matched != len(proposals) {
+		return fmt.Errorf("local files fixture matched %d of %d files", matched, len(proposals))
+	}
+	return store.DrainOnlineWork(ctx, a.db)
 }
 
 // publishRouteSweepPluginShelves publishes every viewer's shelf policy for
@@ -1422,4 +1710,15 @@ func routeSweepSkips() map[perfharness.MatrixRouteKey]string {
 		skips[perfharness.MatrixRouteKey{Surface: "vela", Method: "*", Pattern: path}] = "requires a resolved media asset or playback session"
 	}
 	return skips
+}
+
+// routeSweepRefreshStatistics is the statistics step of store.Maintain
+// without its integrity check, which reads the whole fixture.
+func routeSweepRefreshStatistics(ctx context.Context, db *sql.DB) error {
+	if store.DialectOf(db) == store.Postgres {
+		_, err := db.ExecContext(ctx, `ANALYZE`)
+		return err
+	}
+	_, err := store.RefreshStatistics(ctx, db)
+	return err
 }

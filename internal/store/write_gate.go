@@ -36,6 +36,8 @@ import (
 // already run something on it: its connection-local state has to stay with
 // the write, so it waits with that one connection.
 type writeGate struct {
+	// path is the database file the gate belongs to.
+	path string
 	slot chan struct{}
 	// The slot stays reserved during handoff. Waiters of the same
 	// priority run in arrival order.
@@ -239,12 +241,21 @@ func gateFor(dsn string) *writeGate {
 	defer gatesMu.Unlock()
 	g := gates[path]
 	if g == nil {
-		g = &writeGate{slot: make(chan struct{}, 1), bg: make(chan struct{}, backgroundWriters),
+		g = &writeGate{path: path, slot: make(chan struct{}, 1), bg: make(chan struct{}, backgroundWriters),
 			walKick: make(chan struct{}, 1)}
 		g.walBudget.Store(journalSizeLimit)
 		gates[path] = g
 	}
 	return g
+}
+
+// lineageDomain names the gate's database for request lineage
+// (lineage.go). Ungated in-memory databases share the empty name.
+func (g *writeGate) lineageDomain() string {
+	if g == nil {
+		return ""
+	}
+	return "sqlite:" + g.path
 }
 
 // backgroundWriters bounds how many of the batch writers that call

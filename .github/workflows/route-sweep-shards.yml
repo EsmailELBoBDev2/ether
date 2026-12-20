@@ -129,6 +129,9 @@ jobs:
         env:
           ETHER_PERF_GATE_PG: ${{ inputs.backend == 'postgres' && 'postgres://ether:ether@127.0.0.1:5432/ether?sslmode=disable' || '' }}
           MODE: ${{ inputs.backend == 'postgres' && 'large' || 'quick' }}
+          # Goroutine stacks name every ancestor, so the gate traces work a
+          # request started to that request even after its starter exits.
+          GODEBUG: tracebackancestors=16
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/route-sweep"

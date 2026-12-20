@@ -100,7 +100,7 @@ func measureColdStartWrites(t *testing.T, ctx context.Context, initial *App, opt
 	if _, err := seedRouteSweepMCP(ctx, initial, viewers, fixture.URL); err != nil {
 		t.Fatal(err)
 	}
-	if err := seedRouteSweepApp(ctx, initial, viewers[0], scale.SweepFactor); err != nil {
+	if err := seedRouteSweepApp(ctx, initial, viewers, opts.DataDir, scale); err != nil {
 		t.Fatal(err)
 	}
 	surfaces := map[string]bool{"plex": true, "jellyfin": true, "emby": true, "vela": true, "console": true}
@@ -200,7 +200,7 @@ func measureColdStartWrites(t *testing.T, ctx context.Context, initial *App, opt
 			}, perfharness.SweepWork{}, nil
 		},
 	}
-	results, err := runner.SweepRoutes(ctx, viewers[0], viewers[1], inventory, filepath.Join("..", "conform", "profiles"), routeSweepSkips(), nil, include,
+	results, err := runner.SweepRoutes(ctx, viewers[0], viewers[1], viewers[perfharness.RestrictedViewer], inventory, filepath.Join("..", "conform", "profiles"), routeSweepSkips(), nil, include,
 		func() ([]perfharness.SweepWorker, error) { return []perfharness.SweepWorker{worker}, nil },
 		func(perfharness.SweepKey, perfharness.SweepSample) {})
 	if err != nil {

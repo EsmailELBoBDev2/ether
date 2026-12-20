@@ -249,18 +249,20 @@ func sqliteBrowseBatchSQL(entries []browseBatchEntry, active []int) (string, []a
 		if e.col == "released" {
 			ranges = releaseBrowseRanges(plan, browseCursor{}, e.desc)
 		}
-		sortAsc, sortDesc, refDesc := "i."+e.col, "NULL", "NULL"
+		// The page reads plugin_items as i. Name each bounded page arm so
+		// the compound's own columns never read as the table's.
+		sortAsc, sortDesc, refDesc := "arm."+e.col, "NULL", "NULL"
 		if e.desc {
 			sortAsc, sortDesc = "NULL", sortAsc
 			if e.col == "track_order" {
-				refDesc = "i.item_ref"
+				refDesc = "arm.item_ref"
 			}
 		}
 		for ri, span := range ranges {
 			page, pageArgs := plan.pageSQLAndArgs(false, "i.item_ref,i."+e.col, span.where, span.args,
 				browseOrderBy(e.col, e.desc), e.limit+1)
-			arms = append(arms, "SELECT ? AS shelf_idx, i.item_ref, ? AS range_idx, "+sortAsc+
-				" AS sort_asc, "+sortDesc+" AS sort_desc, "+refDesc+" AS ref_desc FROM ("+page+") i")
+			arms = append(arms, "SELECT ? AS shelf_idx, arm.item_ref, ? AS range_idx, "+sortAsc+
+				" AS sort_asc, "+sortDesc+" AS sort_desc, "+refDesc+" AS ref_desc FROM ("+page+") arm")
 			args = append(args, ei, ri)
 			args = append(args, pageArgs...)
 		}

@@ -19,6 +19,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 	"github.com/braedonsaunders/ether/internal/lru"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -49,7 +50,9 @@ type MetadataQueue struct {
 	mu             sync.Mutex
 	cache          map[string]artworkMetadata
 	pending        map[string]*artworkMetadataCompletion
-	retry          *lru.Cache[string, artworkMetadataRetry] // guarded by mu
+	// idle is open while metadata is pending (Idle).
+	idle  chan struct{}
+	retry *lru.Cache[string, artworkMetadataRetry] // guarded by mu
 	// touches carries keys whose used_at is a day old (see touch).
 	touches chan string
 	// persist reports whether an item's metadata may be written; nil
@@ -388,6 +391,7 @@ type artworkMetadataCompletion struct {
 }
 
 func NewMetadataQueue(ctx context.Context, db *sql.DB, active func(context.Context, int64) (*core.User, error), read func(context.Context, frontend.ArtworkRequest, frontend.Image, frontend.ArtworkTransform) ([]byte, string, error)) *MetadataQueue {
+	ctx = perftrace.WithOrigin(ctx, "artwork metadata")
 	q := &MetadataQueue{ctx: ctx, db: db, active: active, read: read, jobs: make(chan artworkMetadataJob, 128), cache: map[string]artworkMetadata{}, pending: map[string]*artworkMetadataCompletion{}, retry: lru.New(lru.Options[string, artworkMetadataRetry]{MaxEntries: metadataCacheMax}), touches: make(chan string, 2048),
 		memory: lru.New(lru.Options[string, artworkMetadata]{MaxEntries: memoryMetadataEntries})}
 	ready := make(chan artworkMetadataJob)
@@ -570,6 +574,9 @@ func (q *MetadataQueue) enqueue(req frontend.ArtworkRequest, img frontend.Image,
 	select {
 	case q.jobs <- artworkMetadataJob{key: key, request: req, image: img}:
 		q.pending[key] = pending
+		if q.idle == nil {
+			q.idle = make(chan struct{})
+		}
 		return pending, artworkMetadata{}
 	default:
 		return nil, artworkMetadata{}
@@ -673,6 +680,21 @@ func (q *MetadataQueue) complete(result artworkMetadataResult) {
 	pending.result = result.metadata
 	close(pending.done)
 	delete(q.pending, key)
+	if len(q.pending) == 0 && q.idle != nil {
+		close(q.idle)
+		q.idle = nil
+	}
+}
+
+// Idle returns nil when no image's metadata is queued or being computed,
+// or a signal closed when the last one completes.
+func (q *MetadataQueue) Idle() <-chan struct{} {
+	if q == nil {
+		return nil
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.idle
 }
 
 func (q *MetadataQueue) load(ctx context.Context, key string) (artworkMetadata, error) {

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"io"
 	"time"
 
@@ -46,10 +47,13 @@ func (d *pgDriver) OpenConnector(name string) (driver.Connector, error) {
 type pgConnector struct {
 	inner   driver.Connector
 	onClose func() error
+	// domain names the database for request lineage (lineage.go).
+	domain string
 }
 
 func newPGConnector(cfg *pgx.ConnConfig, onClose func() error, opts ...stdlib.OptionOpenDB) *pgConnector {
-	return &pgConnector{inner: stdlib.GetConnector(*cfg, opts...), onClose: onClose}
+	domain := fmt.Sprintf("postgres:%s:%d/%s", cfg.Host, cfg.Port, cfg.Database)
+	return &pgConnector{inner: stdlib.GetConnector(*cfg, opts...), onClose: onClose, domain: domain}
 }
 
 var _ io.Closer = (*pgConnector)(nil)
@@ -59,7 +63,7 @@ func (c *pgConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &pgConn{inner: conn.(*stdlib.Conn)}, nil
+	return &pgConn{inner: conn.(*stdlib.Conn), domain: c.domain}, nil
 }
 
 func (c *pgConnector) Driver() driver.Driver { return &pgDriver{} }
@@ -74,7 +78,10 @@ func (c *pgConnector) Close() error {
 }
 
 // pgConn forwards to the pgx stdlib connection, rebinding every query.
-type pgConn struct{ inner *stdlib.Conn }
+type pgConn struct {
+	inner  *stdlib.Conn
+	domain string
+}
 
 var (
 	_ driver.Conn               = (*pgConn)(nil)
@@ -99,22 +106,23 @@ func (c *pgConn) PrepareContext(ctx context.Context, query string) (driver.Stmt,
 	if err != nil {
 		return nil, err
 	}
-	return pgStmt{stmt.(*stdlib.Stmt), query}, nil
+	return pgStmt{stmt.(*stdlib.Stmt), query, c.domain}, nil
 }
 
 type pgStmt struct {
 	*stdlib.Stmt
-	query string
+	query  string
+	domain string
 }
 
 func (s pgStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
-	return measurePGExec(ctx, s.query, func() (driver.Result, error) {
+	return measurePGExec(ctx, s.domain, s.query, func() (driver.Result, error) {
 		return s.Stmt.ExecContext(ctx, args)
 	})
 }
 
 func (s pgStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
-	return measurePGQuery(ctx, s.query, func() (driver.Rows, error) {
+	return measurePGQuery(ctx, s.domain, s.query, func() (driver.Rows, error) {
 		return s.Stmt.QueryContext(ctx, args)
 	})
 }
@@ -152,7 +160,7 @@ func (c *pgConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx,
 }
 
 func (c *pgConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
-	res, err := measurePGExec(ctx, query, func() (driver.Result, error) {
+	res, err := measurePGExec(ctx, c.domain, query, func() (driver.Result, error) {
 		return c.inner.ExecContext(ctx, sharedRebind.get(query), args)
 	})
 	if err != nil {
@@ -161,8 +169,8 @@ func (c *pgConn) ExecContext(ctx context.Context, query string, args []driver.Na
 	return pgResult{res}, nil
 }
 
-func measurePGExec(ctx context.Context, query string, exec func() (driver.Result, error)) (driver.Result, error) {
-	rec := withCensus(ctx, recorderFrom(ctx))
+func measurePGExec(ctx context.Context, domain, query string, exec func() (driver.Result, error)) (driver.Result, error) {
+	rec := withCensus(ctx, statementRecorder(ctx, domain))
 	signal := slowSignalsEnabled(ctx)
 	if rec != nil || signal {
 		start := time.Now()
@@ -182,13 +190,13 @@ func measurePGExec(ctx context.Context, query string, exec func() (driver.Result
 }
 
 func (c *pgConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	return measurePGQuery(ctx, query, func() (driver.Rows, error) {
+	return measurePGQuery(ctx, c.domain, query, func() (driver.Rows, error) {
 		return c.inner.QueryContext(ctx, sharedRebind.get(query), args)
 	})
 }
 
-func measurePGQuery(ctx context.Context, query string, run func() (driver.Rows, error)) (driver.Rows, error) {
-	rec := withCensus(ctx, recorderFrom(ctx))
+func measurePGQuery(ctx context.Context, domain, query string, run func() (driver.Rows, error)) (driver.Rows, error) {
+	rec := withCensus(ctx, statementRecorder(ctx, domain))
 	signal := slowSignalsEnabled(ctx)
 	if rec == nil && !signal {
 		return run()

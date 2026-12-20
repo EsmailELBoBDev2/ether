@@ -57,6 +57,8 @@ type sweepRequest struct {
 	step    Step
 	skip    string
 	variant bool
+	// restricted replays the request as the restricted viewer.
+	restricted bool
 }
 
 func sweepMethod(step Step) string {
@@ -69,15 +71,19 @@ func sweepMethod(step Step) string {
 // SweepWorker owns an HTTP listener, a private database clone and its trace
 // collector. Routes within each worker are measured sequentially.
 type SweepWorker struct {
-	Port         int
-	Cold         func(reuseStatic bool) error
+	Port int
+	Cold func(reuseStatic bool) error
+	// BeforeCold runs immediately before each measured cold request, after
+	// its setup requests. It expires caches that keep data for a span of
+	// wall-clock time, which setup at one scale would otherwise leave warm.
+	BeforeCold   func()
 	IssueWebCode func(context.Context, int64) (string, error)
 	Trace        func(string) (TraceRecord, SweepWork, error)
 }
 
 // SweepRoutes measures registered reads and every client request variant.
 // The route matcher checks which handler actually served each request.
-func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventory MatrixRoutes, profileDir string, skips map[MatrixRouteKey]string, tools []SweepTool, include func(SweepKey) bool, setup func() ([]SweepWorker, error), progress func(SweepKey, SweepSample)) (SweepResults, error) {
+func (r *Runner) SweepRoutes(ctx context.Context, owner, portal, restricted Viewer, inventory MatrixRoutes, profileDir string, skips map[MatrixRouteKey]string, tools []SweepTool, include func(SweepKey) bool, setup func() ([]SweepWorker, error), progress func(SweepKey, SweepSample)) (SweepResults, error) {
 	// The console forwards a slashless extension mount to its exact root.
 	// Keep the slashful registration intact so it never matches a subtree.
 	inventory = addSweepConsoleRootAliases(inventory)
@@ -141,6 +147,13 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 		for _, step := range sweepFixtureSteps(client) {
 			r.do(ctx, "sweep-setup", client, s, step)
 		}
+		var rs *session
+		if restricted.ID != 0 && client.Surface != "console" {
+			var err error
+			if rs, err = r.sweepRestrictedSession(ctx, restricted, client, s); err != nil {
+				return nil, err
+			}
+		}
 		if client.Surface != "console" {
 			client.Steps = append(client.Steps, sweepContractSteps(client)...)
 			requests = append(requests, r.sweepClientRequests(client, s, skips)...)
@@ -150,6 +163,9 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 				}
 				prepared := r.session(owner, captured)
 				maps.Copy(prepared.vars, s.vars)
+				if rs != nil {
+					maps.Copy(r.session(restricted, captured).vars, rs.vars)
+				}
 				requests = append(requests, r.sweepClientRequests(captured, prepared, skips)...)
 			}
 		}
@@ -215,11 +231,21 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 		}
 		requests = append(requests, sweepRequest{key: MatrixRouteKey{"mcp", http.MethodPost, "/ether/mcp tools/call " + tool.Name}, client: mcp, step: step, skip: reason})
 	}
+	if restricted.ID != 0 {
+		// A restricted viewer's Home runs policy checks the owner's never
+		// does. Replay every Home request as that viewer too.
+		for _, request := range slices.Clone(requests) {
+			if request.skip == "" && sweepHomeRequest(request) {
+				request.variant, request.restricted = true, true
+				requests = append(requests, request)
+			}
+		}
+	}
 	slices.SortStableFunc(requests, func(a, b sweepRequest) int {
 		return cmp.Or(cmp.Compare(a.priority(), b.priority()), cmp.Compare(a.key.Surface, b.key.Surface), cmp.Compare(a.key.Pattern, b.key.Pattern), cmp.Compare(a.key.Method, b.key.Method), cmp.Compare(a.variantName(), b.variantName()), cmp.Compare(a.variantID(), b.variantID()))
 	})
 	requests = slices.CompactFunc(requests, func(a, b sweepRequest) bool {
-		return a.key == b.key && a.variant == b.variant && (!a.variant || a.client.Name == b.client.Name && a.variantID() == b.variantID())
+		return a.key == b.key && a.variant == b.variant && a.restricted == b.restricted && (!a.variant || a.client.Name == b.client.Name && a.variantID() == b.variantID())
 	})
 	if include != nil {
 		requests = slices.DeleteFunc(requests, func(request sweepRequest) bool {
@@ -257,7 +283,11 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 					errs[workerID] = err
 					return
 				}
-				prepared := r.session(owner, request.client)
+				viewer := owner
+				if request.restricted {
+					viewer = restricted
+				}
+				prepared := r.session(viewer, request.client)
 				s := &session{Viewer: prepared.Viewer, vars: maps.Clone(prepared.vars)}
 				queue := request.key.Surface == "plex" && (request.key.Pattern == "/playQueues/{pq}" || strings.HasPrefix(request.step.Path, "/playQueues/{") || strings.Contains(request.step.Path, "{playQueueItemID}"))
 				row := request.key.Surface == "vela" && (request.key.Pattern == "/vela/v0/rows/{id}" || strings.HasPrefix(request.step.Path, "/rows/{"))
@@ -355,6 +385,9 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 					} else if request.skip == "" && pathOK {
 						step := sweepFixtureContract(request.step)
 						step.Name = request.key.Method + " " + request.key.Pattern
+						if phase == "cold" && worker.BeforeCold != nil {
+							worker.BeforeCold()
+						}
 						res := r.doAt(ctx, "sweep-"+phase, request.client, s, step, worker.Port)
 						sample.Status = res.Status
 						record, work, workErr := worker.Trace(res.Tag)
@@ -365,6 +398,11 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal Viewer, inventor
 							// The outcome may contain arbitrary response data. Keep
 							// the shared report limited to status and error category.
 							sample.Issue = fmt.Sprintf("request failed (HTTP %d)", res.Status)
+							switch res.Err {
+							case sweepColdHomeIncomplete, sweepProtocolRejected:
+								// The harness's own fixed verdicts carry no response data.
+								sample.Issue += ": " + res.Err
+							}
 						}
 						switch {
 						case record.Unsettled:
@@ -432,6 +470,12 @@ func (r *Runner) sweepStep(client Client, s *session, key MatrixRouteKey, relati
 	// Prefer the real client's request when it can reach this registration.
 	// Its query, headers and body often carry the window or a second fixture ID.
 	for _, step := range client.Steps {
+		// A cold Home step is the matrix's first-paint check, listed before
+		// the client's own request. The sweep supplies cold and warm itself,
+		// as sweepClientRequests does for the clients' rows.
+		if step.ColdHome {
+			continue
+		}
 		method := sweepMethod(step)
 		if step.Stream != 0 || (method != key.Method && !(key.Method == http.MethodHead && method == http.MethodGet)) ||
 			step.ExpectedStatus >= 400 {

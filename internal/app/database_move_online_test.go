@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/plextv"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -212,6 +213,11 @@ func (h *moveHarness) signIn(a *App) {
 	if err := a.cfg.Update(func(c *config.Config) error { c.SetupComplete = true; return nil }); err != nil {
 		h.t.Fatal(err)
 	}
+	// The Plex owner the clients' X-Plex-Token names; it lives in the
+	// database too.
+	if err := a.users.SetOwner(context.Background(), plextv.Account{ID: 42, Username: "move-owner"}, "test-owner"); err != nil {
+		h.t.Fatal(err)
+	}
 }
 
 func (h *moveHarness) owner(method, path, body string) (*http.Response, error) {
@@ -287,7 +293,9 @@ type moveClients struct {
 
 func startMoveClients(h *moveHarness, jellyfin string) *moveClients {
 	c := &moveClients{stop: make(chan struct{})}
-	client := &http.Client{Timeout: 3 * time.Minute}
+	// Every goroutine keeps its connections, so the loop does not use up
+	// local ports.
+	client := &http.Client{Timeout: 3 * time.Minute, Transport: &http.Transport{MaxIdleConnsPerHost: 8}}
 	targets := []struct {
 		url     string
 		headers map[string]string

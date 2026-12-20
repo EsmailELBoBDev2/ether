@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -216,7 +217,8 @@ func (m *OnlineMove) verifyTable(ctx context.Context, t *moveTable) error {
 				}
 			}
 			if !changed[k] {
-				return fmt.Errorf("%w: row %s differs", ErrMoveDiverged, k)
+				r, ok := theirs[k]
+				return fmt.Errorf("%w: row %s differs (%s)", ErrMoveDiverged, k, t.rowDiff(mine[k], r, ok))
 			}
 		}
 		cursor = last
@@ -359,7 +361,7 @@ func (m *OnlineMove) Cutover(ctx context.Context) (*OnlineMoveReport, error) {
 			return nil, err
 		}
 		if retries > 0 {
-			return nil, fmt.Errorf("%w: PostgreSQL refused %d changed rows", ErrMoveDiverged, retries)
+			return nil, fmt.Errorf("%w: PostgreSQL refused %d changed rows: %s", ErrMoveDiverged, retries, m.refusedSummary(ctx))
 		}
 	}
 	stmts++
@@ -552,4 +554,24 @@ func MoveChecksums(ctx context.Context, src, pg *sql.DB) (sqlite, postgres []Onl
 // removed at the next start on SQLite (RemoveMoveCapture).
 func (m *OnlineMove) RemoveSourceCapture(ctx context.Context) error {
 	return removeCapture(ctx, m.src)
+}
+
+// rowDiff names the columns where two converted rows differ, with both
+// values, for the log of a failed check.
+func (t *moveTable) rowDiff(sqlite, pg moveRow, ok bool) string {
+	if !ok {
+		return "missing on PostgreSQL"
+	}
+	var out []string
+	for i := range sqlite.vals {
+		kinds := t.dstKinds[i : i+1]
+		if rowHash(sqlite.vals[i:i+1], kinds) == rowHash(pg.vals[i:i+1], kinds) {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s: SQLite %.80v, PostgreSQL %.80v", t.dstCols[i], sqlite.vals[i], pg.vals[i]))
+		if len(out) == 4 {
+			break
+		}
+	}
+	return strings.Join(out, "; ")
 }

@@ -513,6 +513,7 @@ func (m *OnlineMove) writeRows(ctx context.Context, tx *sql.Tx, t *moveTable, ro
 				if !retryable(err) {
 					return nil, fmt.Errorf("write %s: %w", t.name, err)
 				}
+				m.noteRefusal(t.name, err)
 				if _, err := m.exec(ctx, tx, `ROLLBACK TO SAVEPOINT ether_move_row`); err != nil {
 					return nil, err
 				}
@@ -528,6 +529,39 @@ func (m *OnlineMove) writeRows(ctx context.Context, tx *sql.Tx, t *moveTable, ro
 		}
 	}
 	return refused, nil
+}
+
+// noteRefusal keeps PostgreSQL's latest reason for refusing a row of
+// table, for the error of a cutover that cannot place it.
+func (m *OnlineMove) noteRefusal(table string, err error) {
+	if m.refusals == nil {
+		m.refusals = map[string]string{}
+	}
+	m.refusals[table] = err.Error()
+}
+
+// refusedSummary names the tables with rows in the retry set, how many,
+// and PostgreSQL's latest reason for each.
+func (m *OnlineMove) refusedSummary(ctx context.Context) string {
+	rows, err := m.tx().QueryContext(ctx, `SELECT tbl, COUNT(*) FROM `+moveKeysTable+` WHERE kind='retry' GROUP BY tbl ORDER BY 2 DESC LIMIT 5`)
+	if err != nil {
+		return err.Error()
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var tbl string
+		var n int
+		if err := rows.Scan(&tbl, &n); err != nil {
+			return err.Error()
+		}
+		line := fmt.Sprintf("%s: %d", tbl, n)
+		if why := m.refusals[tbl]; why != "" {
+			line += " (" + why + ")"
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "; ")
 }
 
 // deleteKeys removes rows from PostgreSQL by key; refused keys go to the
@@ -552,6 +586,7 @@ func (m *OnlineMove) deleteKeys(ctx context.Context, tx *sql.Tx, t *moveTable, k
 			if !retryable(err) {
 				return nil, fmt.Errorf("delete from %s: %w", t.name, err)
 			}
+			m.noteRefusal(t.name, err)
 			if _, err := m.exec(ctx, tx, `ROLLBACK TO SAVEPOINT ether_move_batch`); err != nil {
 				return nil, err
 			}

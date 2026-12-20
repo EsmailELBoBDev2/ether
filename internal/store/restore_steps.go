@@ -127,6 +127,10 @@ type restoreRun struct {
 	// it commits (an online move records the copied tables its ending
 	// wrote).
 	beforeCommit func(context.Context, *sql.Tx) error
+	// lasting begins each transaction free of the caller's cancellation:
+	// the online move's transaction outlives the server that ran its copy
+	// and is ended by Cutover, Abort or Close, not by that server stopping.
+	lasting bool
 }
 
 // finishCheckpoint is the set of finished ending steps and how to record one.
@@ -155,6 +159,9 @@ func (r *restoreRun) markFinished(ctx context.Context, step string) error {
 
 func (r *restoreRun) begin(ctx context.Context) (*sql.Tx, error) {
 	var err error
+	if r.lasting {
+		ctx = context.WithoutCancel(ctx)
+	}
 	if r.conn != nil {
 		r.tx, err = r.conn.BeginTx(ctx, nil)
 	} else {

@@ -229,6 +229,8 @@ type OnlineMove struct {
 	waiting     bool
 	// watch follows the backlog after the copy (watchBacklog).
 	watch backlogWatch
+	// refusals is PostgreSQL's latest reason for refusing a row, by table.
+	refusals map[string]string
 }
 
 // backlogWatch is the smallest backlog seen since the last action and how
@@ -350,7 +352,7 @@ func OpenOnlineMove(ctx context.Context, o OnlineMoveOptions) (_ *OnlineMove, er
 	if err != nil {
 		return nil, err
 	}
-	m.run = &restoreRun{db: pg, conn: conn, split: true, checkpoint: &finishCheckpoint{done: map[string]bool{}, mark: markFinishStep}}
+	m.run = &restoreRun{db: pg, conn: conn, split: true, lasting: true, checkpoint: &finishCheckpoint{done: map[string]bool{}, mark: markFinishStep}}
 	if m.unlock, err = m.run.lockRestore(ctx); err != nil {
 		return nil, err
 	}

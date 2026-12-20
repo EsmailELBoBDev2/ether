@@ -453,7 +453,10 @@ func (m *databaseMove) takeSwitch() *onlineSwitch {
 // SQLite and empties the target again.
 func (m *databaseMove) switchOnline(ctx context.Context, sw *onlineSwitch) error {
 	start := time.Now()
-	lite, err := store.Open(ctx, m.dir)
+	// Clients wait through this open, so it does nothing that grows with
+	// the library: no statistics seeding, and a migration check still
+	// pending stays for the next start on SQLite (the server opens so too).
+	lite, _, err := store.OpenWith(ctx, store.Options{DataDir: m.dir, Logger: m.log, DeferPlannerStats: true, DeferMigrationScan: true})
 	if err != nil {
 		sw.move.Close()
 		m.log.Error("database move: could not open SQLite for the switch", "err", err)

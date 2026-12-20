@@ -68,9 +68,9 @@ import (
 // and a completed command steps the cap up by one per widen step (paced so a
 // provider that bans repeat offenders is not probed in a tight loop).
 //
-// Failed handshakes pace the next dial on this pool: refusals by a fixed
-// pause, other failures exponentially (until the circuit breaker takes
-// over). Dials are never limited in number and never paced before a failure,
+// Failed handshakes pace the next dial on this pool: refusals by a pause
+// (doubling while a closed socket keeps refusing, as above), other failures
+// exponentially (until the circuit breaker takes over). Dials are never limited in number and never paced before a failure,
 // so parallel cold connections keep first frame fast.
 //
 // The learned state lives in memory only. A fresh process relearns it with

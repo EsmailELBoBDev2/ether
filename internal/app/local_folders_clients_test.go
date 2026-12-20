@@ -1960,7 +1960,8 @@ func TestLocalFoldersClientsEndToEnd(t *testing.T) {
 	}
 }
 
-func TestPlexFolderLibraryShowAllLeavesAndLeafCountScoped(t *testing.T) {
+func setupSplitEpisodeFolders(t *testing.T) (*App, *core.User, core.Library, core.Library) {
+	t.Helper()
 	a := setupTestApp(t, true)
 	ctx := context.Background()
 	if err := a.users.SetOwner(ctx, plextv.Account{ID: 42, Username: "owner"}, "test-owner"); err != nil {
@@ -2037,6 +2038,17 @@ func TestPlexFolderLibraryShowAllLeavesAndLeafCountScoped(t *testing.T) {
 	attachEpisode(rootB.ID, "Breaking Bad/S01E02.mkv", 1, 2)
 	attachEpisode(rootB.ID, "Breaking Bad/S02E01.mkv", 2, 1)
 	a.publishLibrarySections()
+
+	return a, owner, libA, libB
+}
+
+func TestPlexFolderLibraryShowAllLeavesAndLeafCountScoped(t *testing.T) {
+	a, owner, libA, libB := setupSplitEpisodeFolders(t)
+	ctx := context.Background()
+	showKey := core.ShowKey(1396)
+	s1Key := core.SeasonKey(1396, 1)
+	e11Key := core.EpisodeKey(1396, 1, 1)
+	e12Key := core.EpisodeKey(1396, 1, 2)
 
 	// Mark S01E02 (in Folder B) watched; Folder A must still report viewedLeafCount=0.
 	if err := a.state.ScrobbleMany(ctx, owner.ID, []core.RatingKey{e12Key}); err != nil {
@@ -2152,4 +2164,97 @@ func TestPlexFolderLibraryShowAllLeavesAndLeafCountScoped(t *testing.T) {
 	if len(showLeaves.Metadata) != 1 || showLeaves.Metadata[0].RatingKey != e11Key.String() {
 		t.Fatalf("show allLeaves = %+v, want only S01E01 (%s)", showLeaves.Metadata, e11Key)
 	}
+}
+
+// Moonfin asks at the server root. A favorite in a folder that is no longer
+// shared must not fill a page or contribute to its total, even when another
+// episode of the same show is still visible.
+func TestMoonfinLocalEpisodeFavoritesHTTP(t *testing.T) {
+	a, owner, _, libB := setupSplitEpisodeFolders(t)
+	ctx := t.Context()
+	local, err := identity.NewLocal(a.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewerID, err := local.CreateViewer(ctx, "moonfin", "password-1234")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.users.RefreshViewers(ctx); err != nil {
+		t.Fatal(err)
+	}
+	viewer, err := a.users.ActiveUser(ctx, viewerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewer.AllowedLibraries = []core.LibraryID{libB.ID}
+	if err := a.users.UpdateUser(ctx, *viewer); err != nil {
+		t.Fatal(err)
+	}
+	// Seed existing favorites directly so access changes cannot prune the
+	// test input. Only the owner has favorited the final episode.
+	first, second, last := core.EpisodeKey(1396, 1, 1), core.EpisodeKey(1396, 1, 2), core.EpisodeKey(1396, 2, 1)
+	for id, keys := range map[int64][]core.RatingKey{
+		owner.ID: {last, second},
+		viewerID: {first, second},
+	} {
+		for i, key := range keys {
+			if _, err := a.db.ExecContext(ctx, `INSERT INTO favorites_items(viewer_id,kind,subject_id,role,added_at,sort_order)
+				VALUES(?,'title',?,'episode',1,?)`, id, key.String(), i); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// Both folders remain available to the owner. Remove the built-in
+	// catalogue so it cannot supply a second path to the same episodes.
+	if err := a.libraries.SetHidden(ctx, core.LibraryShows, true); err != nil {
+		t.Fatal(err)
+	}
+	a.publishLibrarySections()
+	inst, err := a.frontends.registry.Mount(ctx, "jellyfin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.frontends.registry.Unmount(ctx, "jellyfin")
+	grants, err := identity.NewGrants(a.db, a.users, time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(id int64, want ...core.RatingKey) {
+		t.Helper()
+		uid, err := ids.GUID(ids.User, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token, err := grants.Issue(ctx, id, nil, "jellyfin", core.Device{ID: uid})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for offset := 0; offset <= len(want); offset++ {
+			path := "/jellyfin/Items?userId=" + uid + "&Recursive=true&Filters=IsFavorite&IncludeItemTypes=Episode&SortBy=SortName&SortOrder=Ascending&StartIndex=" + strconv.Itoa(offset) + "&Limit=1&EnableTotalRecordCount=true&Fields=UserData"
+			r := httptest.NewRequest(http.MethodGet, path, nil)
+			r.Header.Set("Authorization", `MediaBrowser Client="Moonfin", DeviceId="`+uid+`", Token="`+token+`"`)
+			w := httptest.NewRecorder()
+			inst.Handler().ServeHTTP(w, r)
+			var page struct {
+				TotalRecordCount int
+				Items            []struct {
+					ID       string `json:"Id"`
+					UserData struct{ IsFavorite bool }
+				}
+			}
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil || page.TotalRecordCount != len(want) {
+				t.Fatalf("viewer %d offset %d want total %d, got HTTP %d %s", id, offset, len(want), w.Code, w.Body)
+			}
+			if offset == len(want) {
+				if len(page.Items) != 0 {
+					t.Fatalf("viewer %d past end: %+v", id, page)
+				}
+			} else if len(page.Items) != 1 || page.Items[0].ID != ids.RatingKeyGUID(want[offset]) || !page.Items[0].UserData.IsFavorite {
+				t.Fatalf("viewer %d offset %d want favorite %s, got %+v", id, offset, want[offset], page)
+			}
+		}
+	}
+	check(owner.ID, second, last)
+	check(viewerID, second)
 }

@@ -139,7 +139,7 @@ func supportSecrets(cfg config.Config) []string {
 			out = append(out, v)
 		}
 	}
-	for _, key := range []string{tmdb.EnvKey(), tvdb.EnvKey(), tmdb.EnvDefaultKey(), tvdb.EnvDefaultKey()} {
+	for _, key := range []string{tmdb.EnvKey(), tvdb.EnvKey(), tmdb.EnvDefaultKey(), tvdb.EnvDefaultKey(), strings.TrimSpace(tmdb.BundledKey), strings.TrimSpace(tvdb.BundledKey)} {
 		if key != "" {
 			out = append(out, key)
 		}

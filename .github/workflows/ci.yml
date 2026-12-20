@@ -457,6 +457,13 @@ jobs:
           ETHER_TEST_BUNDLED_KEY: ether-linker-smoke
         shell: bash
         run: bash scripts/ci/checks.sh run go test ./internal/tmdb -run TestBundledKeyLinker -ldflags "-X github.com/braedonsaunders/ether/internal/tmdb.BundledKey=ether-linker-smoke"
+      - name: Verify bundled TheTVDB linker symbol
+        if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && (matrix.shard == 'rest' || matrix.shard == 'all') }}
+        env:
+          CGO_ENABLED: "0"
+          ETHER_TEST_BUNDLED_KEY: ether-linker-smoke
+        shell: bash
+        run: bash scripts/ci/checks.sh run go test ./internal/tvdb -run TestBundledKeyLinker -ldflags "-X github.com/braedonsaunders/ether/internal/tvdb.BundledKey=ether-linker-smoke"
       - name: Vet
         if: ${{ !cancelled() && steps.verify-ffmpeg.outcome == 'success' && (matrix.shard == 'rest' || matrix.shard == 'all') }}
         env:

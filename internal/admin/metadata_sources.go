@@ -40,12 +40,13 @@ func (h *Handler) handleMetadataSources(w http.ResponseWriter, _ *http.Request) 
 	}
 	cfg := h.deps.Config.Get().Catalog
 	tmdbKeySource := tmdb.KeySource(cfg)
-	tvdbKeySource := tvdb.KeySource(cfg.TVDBKey)
-	tvdbHasDefault := tvdbKeySource == tvdb.KeySourceBuiltIn ||
-		(tvdbKeySource == tvdb.KeySourceOwner && tvdb.EnvDefaultKey() != "")
+	tvdbKeySource := tvdb.KeySource(cfg)
+	// HasDefault is the operator's deployment default, which keeps TheTVDB
+	// on. The key a build carries is "built-in" too but waits for the owner.
+	tvdbHasDefault := tvdbKeySource != tvdb.KeySourceEnvironment && tvdb.EnvDefaultKey() != ""
 	cards := []metadataSourceCard{
 		{ID: core.MetadataTMDB, Name: "TMDB", KeySource: tmdbKeySource, Enabled: !cfg.TMDBDisabled, Movies: true, Shows: true},
-		{ID: core.MetadataTVDB, Name: "TheTVDB", KeySource: tvdbKeySource, HasDefault: tvdbHasDefault, Enabled: (!cfg.TVDBDisabled || tvdbKeySource == tvdb.KeySourceEnvironment) && tvdbKeySource != tvdb.KeySourceNone, Movies: true, Shows: true},
+		{ID: core.MetadataTVDB, Name: "TheTVDB", KeySource: tvdbKeySource, HasDefault: tvdbHasDefault, Enabled: tvdb.Enabled(cfg), Movies: true, Shows: true},
 	}
 	for i := range cards {
 		if source := registry.Get(cards[i].ID); source != nil {

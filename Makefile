@@ -11,6 +11,7 @@ LDFLAGS := -s -w -buildid= \
 	-X github.com/braedonsaunders/ether/internal/updater.Commit=$(COMMIT) \
 	-X github.com/braedonsaunders/ether/internal/updater.Date=$(DATE) \
 	-X github.com/braedonsaunders/ether/internal/tmdb.BundledKey=$(ETHER_TMDB_BUNDLED_KEY) \
+	-X github.com/braedonsaunders/ether/internal/tvdb.BundledKey=$(ETHER_TVDB_BUNDLED_KEY) \
 	-X github.com/braedonsaunders/ether/internal/updater.PublicKeyB64=$(ETHER_UPDATE_PUBLIC_KEY)
 
 .PHONY: build test lint vet web spike run tray ffmpeg icons release-snapshot keys clean

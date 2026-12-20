@@ -116,13 +116,13 @@ type pgStmt struct {
 }
 
 func (s pgStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
-	return measurePGExec(ctx, s.domain, s.query, func() (driver.Result, error) {
+	return measurePGExec(ctx, s.domain, s.query, args, func() (driver.Result, error) {
 		return s.Stmt.ExecContext(ctx, args)
 	})
 }
 
 func (s pgStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
-	return measurePGQuery(ctx, s.domain, s.query, func() (driver.Rows, error) {
+	return measurePGQuery(ctx, s.domain, s.query, args, func() (driver.Rows, error) {
 		return s.Stmt.QueryContext(ctx, args)
 	})
 }
@@ -160,7 +160,7 @@ func (c *pgConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx,
 }
 
 func (c *pgConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
-	res, err := measurePGExec(ctx, c.domain, query, func() (driver.Result, error) {
+	res, err := measurePGExec(ctx, c.domain, query, args, func() (driver.Result, error) {
 		return c.inner.ExecContext(ctx, sharedRebind.get(query), args)
 	})
 	if err != nil {
@@ -169,10 +169,11 @@ func (c *pgConn) ExecContext(ctx context.Context, query string, args []driver.Na
 	return pgResult{res}, nil
 }
 
-func measurePGExec(ctx context.Context, domain, query string, exec func() (driver.Result, error)) (driver.Result, error) {
+func measurePGExec(ctx context.Context, domain, query string, args []driver.NamedValue, exec func() (driver.Result, error)) (driver.Result, error) {
 	rec := withCensus(ctx, statementRecorder(ctx, domain))
 	signal := slowSignalsEnabled(ctx)
 	if rec != nil || signal {
+		noteStatementArgs(rec, query, args)
 		start := time.Now()
 		open := trackStatement(rec, query, start)
 		defer func() {
@@ -190,17 +191,18 @@ func measurePGExec(ctx context.Context, domain, query string, exec func() (drive
 }
 
 func (c *pgConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	return measurePGQuery(ctx, c.domain, query, func() (driver.Rows, error) {
+	return measurePGQuery(ctx, c.domain, query, args, func() (driver.Rows, error) {
 		return c.inner.QueryContext(ctx, sharedRebind.get(query), args)
 	})
 }
 
-func measurePGQuery(ctx context.Context, domain, query string, run func() (driver.Rows, error)) (driver.Rows, error) {
+func measurePGQuery(ctx context.Context, domain, query string, args []driver.NamedValue, run func() (driver.Rows, error)) (driver.Rows, error) {
 	rec := withCensus(ctx, statementRecorder(ctx, domain))
 	signal := slowSignalsEnabled(ctx)
 	if rec == nil && !signal {
 		return run()
 	}
+	noteStatementArgs(rec, query, args)
 	start := time.Now()
 	open := trackStatement(rec, query, start)
 	rows, err := run()

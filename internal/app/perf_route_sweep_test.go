@@ -62,6 +62,10 @@ func TestRouteScalingSweep(t *testing.T) {
 	if shard.total > 1 && path == "" {
 		t.Fatal("ETHER_ROUTE_SWEEP_REPORT is required for a sharded sweep")
 	}
+	// Each read runs again on the planning clone with its own arguments to
+	// measure the rows it read (routeSweepPlans.readSteps).
+	store.CaptureStatementArgs(true)
+	defer store.CaptureStatementArgs(false)
 	if (os.Getenv(routeSweepSQLiteFixturesEnv) == "") != (os.Getenv(routeSweepSQLiteFixtureDigestEnv) == "") {
 		t.Fatalf("%s and %s must be set together for a SQLite artifact replay", routeSweepSQLiteFixturesEnv, routeSweepSQLiteFixtureDigestEnv)
 	}
@@ -77,8 +81,8 @@ func TestRouteScalingSweep(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer partial.Close()
-		fmt.Fprintln(partial, "| Scale | Surface | Client | Request | Scenario | Cache | Statements | Writes | Write transactions | SQL rows | Est. scan rows | Est. SQLite sort rows | DB time | Status | Issue |")
-		fmt.Fprintln(partial, "|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|")
+		fmt.Fprintln(partial, "| Scale | Surface | Client | Request | Scenario | Cache | Statements | Writes | Write transactions | SQL rows | Est. scan rows | Est. SQLite sort rows | Read steps | DB time | Status | Issue |")
+		fmt.Fprintln(partial, "|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
 	}
 	workerCount := routeSweepWorkerCount(t, shard)
 	var reportMu sync.Mutex
@@ -99,10 +103,10 @@ func TestRouteScalingSweep(t *testing.T) {
 			defer reportMu.Unlock()
 			rec := sample.Trace
 			note := strings.ReplaceAll(strings.Join(strings.Fields(sample.Issue+" "+sample.Skip), " "), "|", "\\|")
-			if _, err := fmt.Fprintf(partial, "| %s | %s | %s | %s %s | %s | %s | %d | %d | %d | %d | %d | %d | %s | %d | %s |\n",
+			if _, err := fmt.Fprintf(partial, "| %s | %s | %s | %s %s | %s | %s | %d | %d | %d | %d | %d | %d | %d | %s | %d | %s |\n",
 				name, key.Surface, key.Client, key.Method, strings.ReplaceAll(key.Pattern, "|", "\\|"),
 				strings.ReplaceAll(sample.Shape, "|", "\\|"), key.Phase,
-				rec.Queries, rec.Writes, rec.WriteTransactions, rec.Rows, sample.Work.ScanRows, sample.Work.SortRows, rec.DBTime, sample.Status, note); err != nil {
+				rec.Queries, rec.Writes, rec.WriteTransactions, rec.Rows, sample.Work.ScanRows, sample.Work.SortRows, sample.Work.ReadSteps, rec.DBTime, sample.Status, note); err != nil {
 				t.Error(err)
 			}
 		}

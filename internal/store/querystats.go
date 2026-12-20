@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -59,6 +60,10 @@ type StatementStat struct {
 	Rows  int64         `json:"rows"`
 	Time  time.Duration `json:"time"`
 	Open  int64         `json:"open,omitempty"`
+	// Args holds the arguments of the statement's first executions, in
+	// order, set only while CaptureStatementArgs is on (the performance
+	// harness re-runs them to measure the rows they read).
+	Args [][]any `json:"-"`
 }
 
 type queryStatsKey struct{}
@@ -278,6 +283,17 @@ func (s *QueryStats) recordStatement(query string, rows int64, d time.Duration, 
 	if s.trackLongest.Load() && d > s.longest.Time {
 		s.longest = StatementStat{SQL: query, Time: d}
 	}
+	if st := s.statementLocked(query); st != nil {
+		st.Count++
+		st.Rows += rows
+		st.Time += d
+	}
+	s.mu.Unlock()
+}
+
+// statementLocked returns query's entry, adding it while the breakdown has
+// room. s.mu must be held.
+func (s *QueryStats) statementLocked(query string) *StatementStat {
 	st := s.stmts[query]
 	if st == nil && (len(s.stmts) < maxTrackedStatements || s.trackAll.Load()) {
 		if s.stmts == nil {
@@ -289,12 +305,54 @@ func (s *QueryStats) recordStatement(query string, rows int64, d time.Duration, 
 		}
 		s.stmts[query] = st
 	}
-	if st != nil {
-		st.Count++
-		st.Rows += rows
-		st.Time += d
+	return st
+}
+
+var captureArgs atomic.Bool
+
+// CaptureStatementArgs makes every statement recorded into a QueryStats keep
+// the arguments of its first executions, so the performance harness can run
+// it again with them. Only the harness turns it on.
+func CaptureStatementArgs(on bool) { captureArgs.Store(on) }
+
+// maxCapturedArgs bounds the argument sets kept per statement. The harness
+// scales what the kept executions read to the statement's count.
+const maxCapturedArgs = 64
+
+// noteStatementArgs records the arguments a statement is about to run with
+// into every QueryStats rec reaches.
+func noteStatementArgs(rec recorder, query string, args []driver.NamedValue) {
+	if rec == nil || !captureArgs.Load() {
+		return
 	}
-	s.mu.Unlock()
+	values := make([]any, len(args))
+	for i, arg := range args {
+		if b, ok := arg.Value.([]byte); ok {
+			arg.Value = slices.Clone(b)
+		}
+		values[i] = arg.Value
+	}
+	noteArgs(rec, query, values)
+}
+
+func noteArgs(rec recorder, query string, values []any) {
+	switch r := rec.(type) {
+	case *censusRecorder:
+		if r.inner != nil {
+			noteArgs(r.inner, query, values)
+		}
+	case *QueryStats:
+		r.mu.Lock()
+		if st := r.statementLocked(query); st != nil && len(st.Args) < maxCapturedArgs {
+			st.Args = append(st.Args, values)
+		}
+		r.mu.Unlock()
+	case *chainedStats:
+		noteArgs(r.inner, query, values)
+		noteArgs(r.outer, query, values)
+	case *detachedRecorder:
+		noteArgs(r.binding.rec, query, values)
+	}
 }
 
 func (s *QueryStats) waited(d time.Duration) { s.lockWait.Add(int64(d)) }
@@ -351,7 +409,9 @@ func (s *QueryStats) Statements() []StatementStat {
 	s.mu.Lock()
 	out := make([]StatementStat, 0, len(s.stmts)+len(s.openStatements))
 	for _, st := range s.stmts {
-		out = append(out, *st)
+		c := *st
+		c.Args = slices.Clone(st.Args)
+		out = append(out, c)
 	}
 	now := time.Now()
 	for st := range s.openStatements {

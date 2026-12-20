@@ -807,6 +807,7 @@ func (s stmtHold) execRecorded(ctx context.Context, args []driver.NamedValue) (d
 	if rec == nil && !signal {
 		return s.exec(ctx, args)
 	}
+	noteStatementArgs(rec, s.query, args)
 	start := time.Now()
 	open := trackStatement(rec, s.query, start)
 	res, err := s.exec(ctx, args)
@@ -879,6 +880,7 @@ func (s stmtHold) queryRows(ctx context.Context, args []driver.NamedValue) (driv
 	if rec == nil && !signal {
 		return s.run(ctx, args)
 	}
+	noteStatementArgs(rec, s.query, args)
 	start := time.Now()
 	open := trackStatement(rec, s.query, start)
 	rows, err := s.run(ctx, args)

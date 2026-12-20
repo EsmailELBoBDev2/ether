@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/perfharness"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // The sweep's SQLite estimate must size each loop from what its plan reads.
@@ -32,6 +33,7 @@ func TestRouteSweepSQLiteEstimate(t *testing.T) {
 		`CREATE TABLE files(id INTEGER PRIMARY KEY, imdb TEXT, size INT)`,
 		`CREATE INDEX files_imdb ON files(imdb) WHERE imdb <> ''`,
 		`CREATE TABLE titles(id INTEGER PRIMARY KEY, collection_id INT, v INT)`,
+		`CREATE TABLE grams(gram TEXT, item_ref TEXT, v INT, PRIMARY KEY(gram, item_ref)) WITHOUT ROWID`,
 		`CREATE INDEX titles_collection ON titles(collection_id)`,
 		// 30 items and postings; one viewer has 7 watch rows, the others 3.
 		`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<30)
@@ -46,6 +48,8 @@ func TestRouteSweepSQLiteEstimate(t *testing.T) {
 		// 20 titles are in no collection (0), 4 in collection 5, 2 in 6
 		// and 4 have no value at all.
 		`INSERT INTO titles(collection_id, v) SELECT CASE WHEN released<=20 THEN 0 WHEN released<=24 THEN 5 WHEN released<=26 THEN 6 END, released FROM items`,
+		// Gram 'a' lists every item, 'b' a third of them.
+		`INSERT INTO grams SELECT 'a', item_ref, released FROM items UNION ALL SELECT 'b', item_ref, released FROM items WHERE released%3=0`,
 		`ANALYZE`,
 	} {
 		if _, err := db.Exec(stmt); err != nil {
@@ -108,6 +112,12 @@ func TestRouteSweepSQLiteEstimate(t *testing.T) {
 		query: `SELECT t.id FROM titles t INDEXED BY titles_collection WHERE t.collection_id=0 ORDER BY t.v`,
 		sort:  20,
 	}, {
+		// A WITHOUT ROWID table's primary key is an index: an equality on
+		// its leading column reads that value's whole list.
+		name:  "sort over an equality read on a WITHOUT ROWID primary key",
+		query: `SELECT g.item_ref FROM grams g WHERE g.gram=? ORDER BY g.v`,
+		sort:  30,
+	}, {
 		name:  "sort over unique lookups",
 		query: `SELECT i.item_ref FROM items i WHERE i.item_ref IN (?,?) ORDER BY i.released`,
 		sort:  1,
@@ -132,7 +142,7 @@ func TestRouteSweepSQLiteEstimate(t *testing.T) {
 		scan: 60, sort: 30,
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
-			work, err := newRouteSweepPlans(db).sqlite(t.Context(), db, tc.query)
+			work, _, err := newRouteSweepPlans(db).sqlite(t.Context(), db, tc.query)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -169,4 +179,57 @@ func sqlParams(query string) int {
 		}
 	}
 	return n
+}
+
+// A read's measured steps follow the rows its own arguments make it read:
+// a range by its bounds, a correlated subquery by its outer rows. A range
+// sized from its whole index without its bounds reads no more than that.
+func TestRouteSweepSQLiteReadSteps(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "steps.db")
+	setup, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE items(item_ref TEXT PRIMARY KEY, released INT)`,
+		`CREATE TABLE grams(gram TEXT, item_ref TEXT, v INT, PRIMARY KEY(gram, item_ref)) WITHOUT ROWID`,
+		`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<400)
+		 INSERT INTO items SELECT 'i'||i, i FROM n`,
+		// 'c' lists 4 items, 'm' every item.
+		`INSERT INTO grams SELECT 'c', item_ref, released FROM items WHERE released<=4
+		 UNION ALL SELECT 'm', item_ref, released FROM items`,
+		`ANALYZE`,
+	} {
+		if _, err := setup.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	if err := setup.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.OpenSQLitePlanReader(path, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	measure := func(query string, args ...any) perfharness.SweepWork {
+		t.Helper()
+		work, err := newRouteSweepPlans(db).measure(t.Context(), []store.StatementStat{{SQL: query, Count: 1, Args: [][]any{args}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return work
+	}
+	const rangeRead = `SELECT g.item_ref FROM grams g WHERE g.gram>? AND g.gram<? ORDER BY g.v`
+	few, all := measure(rangeRead, "b", "d"), measure(rangeRead, "b", "n")
+	if few.ReadSteps == 0 || all.ReadSteps <= few.ReadSteps {
+		t.Errorf("range read steps %d for 4 rows, %d for 404", few.ReadSteps, all.ReadSteps)
+	}
+	if few.SortRows > few.ReadSteps || few.SortRows >= 404 {
+		t.Errorf("a 4-row range is sized as %d sort rows (%d steps)", few.SortRows, few.ReadSteps)
+	}
+	const perRow = `SELECT i.item_ref, (SELECT COUNT(*) FROM grams g WHERE g.gram='m' AND g.item_ref>=i.item_ref) FROM items i WHERE i.released<?`
+	if small, large := measure(perRow, int64(10)), measure(perRow, int64(100)); small.ReadSteps == 0 || large.ReadSteps < 5*small.ReadSteps {
+		t.Errorf("a correlated subquery over 9 then 99 outer rows took %d then %d steps", small.ReadSteps, large.ReadSteps)
+	}
 }

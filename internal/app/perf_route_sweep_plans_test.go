@@ -25,11 +25,21 @@ type routeSweepPlans struct {
 	rows map[string]int64
 	// predicates caches each partial index's WHERE clause by index name.
 	predicates map[string]string
+	// steps caches a read's measured steps by its SQL and arguments.
+	steps map[string]routeSweepSteps
 }
 
 type routeSweepPlanResult struct {
 	work perfharness.SweepWork
-	err  error
+	// ranged is the part of work that range reads contribute. How far a
+	// range reads depends on its bound values, which a plan does not have.
+	ranged perfharness.SweepWork
+	err    error
+}
+
+type routeSweepSteps struct {
+	steps int64
+	err   error
 }
 
 func newRouteSweepPlans(db *sql.DB) *routeSweepPlans {
@@ -38,6 +48,7 @@ func newRouteSweepPlans(db *sql.DB) *routeSweepPlans {
 		work:       make(map[string]routeSweepPlanResult),
 		rows:       make(map[string]int64),
 		predicates: make(map[string]string),
+		steps:      make(map[string]routeSweepSteps),
 	}
 }
 
@@ -55,9 +66,10 @@ func (p *routeSweepPlans) measure(ctx context.Context, statements []store.Statem
 	if len(statements) != 0 {
 		total.Statements = make(map[string]perfharness.SweepStatementWork)
 	}
+	writes := make([]bool, len(statements))
 	for i, statement := range statements {
 		fingerprint, write := store.FingerprintStatement(statement.SQL, dialect)
-		fingerprints[i] = fingerprint
+		fingerprints[i], writes[i] = fingerprint, write
 		entry := total.Statements[fingerprint]
 		entry.Count += statement.Count
 		entry.Write = entry.Write || write
@@ -80,7 +92,7 @@ func (p *routeSweepPlans) measure(ctx context.Context, statements []store.Statem
 			if dialect == store.Postgres {
 				result.work, result.err = p.postgres(ctx, db, query)
 			} else {
-				result.work, result.err = p.sqlite(ctx, db, query)
+				result.work, result.ranged, result.err = p.sqlite(ctx, db, query)
 			}
 			p.work[query] = result
 		}
@@ -94,20 +106,82 @@ func (p *routeSweepPlans) measure(ctx context.Context, statements []store.Statem
 			}
 			return total, fmt.Errorf("scan plan unavailable on %s for statement %x (%T)", store.DialectOf(db), id[:6], result.err)
 		}
-		work := result.work
+		work, ranged := result.work, result.ranged
 		scanRows := work.ScanRows * statement.Count
+		sortRows := work.SortRows * statement.Count
+		var steps int64
+		if dialect == store.SQLite && !writes[i] {
+			var err error
+			if steps, err = p.readSteps(ctx, db, statement); err != nil {
+				return total, err
+			}
+			// Each row a loop visits or a sorter takes costs at least one
+			// instruction, so a range read, sized from its index without
+			// its bounds, read no more rows than the statement's steps.
+			scanRows += min(ranged.ScanRows*statement.Count, steps) - ranged.ScanRows*statement.Count
+			sortRows += min(ranged.SortRows*statement.Count, steps) - ranged.SortRows*statement.Count
+		}
 		if sweepSimpleLimit.MatchString(query) {
 			scanRows = min(scanRows, statement.Rows)
 		}
 		total.ScanRows += scanRows
-		sortRows := work.SortRows * statement.Count
 		total.SortRows += sortRows
+		total.ReadSteps += steps
 		entry := total.Statements[fingerprints[i]]
 		entry.ScanRows += scanRows
 		entry.SortRows += sortRows
+		entry.ReadSteps += steps
 		total.Statements[fingerprints[i]] = entry
 	}
 	return total, nil
+}
+
+// readSteps re-runs a read with the arguments each of its executions in the
+// request was bound to and adds up the instructions SQLite executed. The
+// planning clone holds the fixture as the request found it. A statement
+// that ran more times than the trace kept arguments for is scaled to its
+// count.
+func (p *routeSweepPlans) readSteps(ctx context.Context, db *sql.DB, statement store.StatementStat) (int64, error) {
+	if len(statement.Args) == 0 {
+		if statement.Count == 0 {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("read steps unavailable: no arguments were captured for a statement")
+	}
+	var total int64
+	for _, args := range statement.Args {
+		key, err := sweepStepsKey(statement.SQL, args)
+		if err != nil {
+			return 0, err
+		}
+		result, ok := p.steps[key]
+		if !ok {
+			result.steps, result.err = store.SQLiteStatementSteps(ctx, db, statement.SQL, args)
+			p.steps[key] = result
+		}
+		if result.err != nil {
+			id := sha256.Sum256([]byte(statement.SQL))
+			return 0, fmt.Errorf("read steps unavailable for statement %x: %w", id[:6], result.err)
+		}
+		total += result.steps
+	}
+	if kept := int64(len(statement.Args)); statement.Count > kept {
+		total = total * statement.Count / kept
+	}
+	return total, nil
+}
+
+// sweepStepsKey names a statement and its argument values, types included.
+func sweepStepsKey(query string, args []any) (string, error) {
+	typed := make([][2]any, len(args))
+	for i, arg := range args {
+		typed[i] = [2]any{fmt.Sprintf("%T", arg), arg}
+	}
+	key, err := json.Marshal(typed)
+	if err != nil {
+		return "", err
+	}
+	return query + "\x00" + string(key), nil
 }
 
 func sweepQuoteIdentifier(name string) string {
@@ -200,6 +274,9 @@ type sweepSQLiteLoop struct {
 	// equal is how many leading index columns the loop's constraint fixes
 	// with an equality before its range starts.
 	equal int
+	// primaryKey is a read through a WITHOUT ROWID table's primary key,
+	// which is that table's index but has no name in the plan.
+	primaryKey bool
 }
 
 // sweepSQLiteNode is any other plan line. CO-ROUTINE and MATERIALIZE name
@@ -227,6 +304,7 @@ func parseSweepSQLiteLoop(parent int, detail string) (sweepSQLiteLoop, bool) {
 	if match := sweepSQLiteIndex.FindStringSubmatch(access); match != nil {
 		loop.index = match[1]
 	}
+	loop.primaryKey = strings.HasPrefix(access, "USING PRIMARY KEY ")
 	if match := sweepSQLiteConstraint.FindStringSubmatch(access); match != nil {
 		for _, term := range strings.Split(match[1], " AND ") {
 			if !strings.HasSuffix(term, "=?") || strings.ContainsAny(term, "<>") {
@@ -252,11 +330,11 @@ func parseSweepSQLiteLoop(parent int, detail string) (sweepSQLiteLoop, bool) {
 // same name reads that subquery's bounded output, whose own loops are counted
 // where they appear. Only the remaining loops fall back to the aliases in the
 // statement text, where one name can be both a subquery and a table.
-func (p *routeSweepPlans) sqlite(ctx context.Context, db *sql.DB, query string) (perfharness.SweepWork, error) {
+func (p *routeSweepPlans) sqlite(ctx context.Context, db *sql.DB, query string) (work, ranged perfharness.SweepWork, err error) {
 	_, params := store.Rebind(query)
 	rows, err := db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+query, make([]any, params)...)
 	if err != nil {
-		return perfharness.SweepWork{}, err
+		return work, ranged, err
 	}
 	defer rows.Close()
 	var loops []sweepSQLiteLoop
@@ -270,7 +348,7 @@ func (p *routeSweepPlans) sqlite(ctx context.Context, db *sql.DB, query string) 
 		var id, parent, unused int
 		var detail string
 		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
-			return perfharness.SweepWork{}, err
+			return work, ranged, err
 		}
 		if strings.HasPrefix(detail, "USE TEMP B-TREE") {
 			sorts[parent]++
@@ -286,10 +364,10 @@ func (p *routeSweepPlans) sqlite(ctx context.Context, db *sql.DB, query string) 
 		nodes = append(nodes, sweepSQLiteNode{parent: parent, detail: detail})
 	}
 	if err := rows.Err(); err != nil {
-		return perfharness.SweepWork{}, err
+		return work, ranged, err
 	}
 	if err := rows.Close(); err != nil {
-		return perfharness.SweepWork{}, err
+		return work, ranged, err
 	}
 	transient := make(map[int]map[string]bool)
 	for _, node := range nodes {
@@ -308,8 +386,21 @@ func (p *routeSweepPlans) sqlite(ctx context.Context, db *sql.DB, query string) 
 			aliases[strings.ToLower(match[2])] = match[1]
 		}
 	}
-	var work perfharness.SweepWork
 	for _, loop := range loops {
+		var keyed string
+		if loop.primaryKey && loop.index == "" {
+			// A WITHOUT ROWID table is the B-tree of its primary key, an
+			// index with no entry of its own in the schema.
+			table := loop.name
+			if alias := aliases[strings.ToLower(table)]; alias != "" {
+				table = alias
+			}
+			err := db.QueryRowContext(ctx, `SELECT l.name, m.name FROM main.sqlite_schema m, pragma_index_list(m.name) l
+				WHERE m.type='table' AND m.name=? COLLATE NOCASE AND l.origin='pk'`, table).Scan(&loop.index, &keyed)
+			if err != nil && err != sql.ErrNoRows {
+				return work, ranged, err
+			}
+		}
 		scan := loop.scan && !loop.indexed
 		sortCount := sorts[loop.parent]
 		// An equality on a named index reads every row of one key value,
@@ -328,6 +419,8 @@ func (p *routeSweepPlans) sqlite(ctx context.Context, db *sql.DB, query string) 
 		var physical string
 		var err error
 		switch {
+		case keyed != "":
+			physical = keyed
 		case loop.index != "":
 			err = db.QueryRowContext(ctx, `SELECT tbl_name FROM main.sqlite_schema WHERE type='index' AND name=? COLLATE NOCASE`, loop.index).Scan(&physical)
 		case transient[loop.parent][strings.ToLower(loop.name)]:
@@ -345,17 +438,17 @@ func (p *routeSweepPlans) sqlite(ctx context.Context, db *sql.DB, query string) 
 			continue
 		}
 		if err != nil {
-			return work, err
+			return work, ranged, err
 		}
 		// A partial index holds only the rows its WHERE clause admits, so
 		// a read through it is sized from those rows alone.
 		where, err := p.indexPredicate(ctx, db, loop.index)
 		if err != nil {
-			return work, err
+			return work, ranged, err
 		}
 		n, err := p.countTable(ctx, db, `main.`+sweepQuoteIdentifier(physical), where)
 		if err != nil {
-			return work, err
+			return work, ranged, err
 		}
 		if scan {
 			work.ScanRows += n
@@ -363,12 +456,16 @@ func (p *routeSweepPlans) sqlite(ctx context.Context, db *sql.DB, query string) 
 		if !loop.scan && loop.equal > 0 {
 			// The range reads one value of its leading equality columns.
 			if n, err = p.countPrefix(ctx, db, physical, loop.index, where, query, loop.equal, n); err != nil {
-				return work, err
+				return work, ranged, err
 			}
 		}
 		work.SortRows += n * sortCount
+		if !loop.scan && loop.rangeLookup {
+			// The bounds decide how much of that a range reads.
+			ranged.SortRows += n * sortCount
+		}
 	}
-	return work, nil
+	return work, ranged, nil
 }
 
 // countPrefix returns the most rows any one value of the index's first

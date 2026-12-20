@@ -134,7 +134,11 @@ func (c *Catalog) OnDeckPageSince(ctx context.Context, uid int64, offset, limit 
 	// The viewer's watch rows are partitioned by entity: a movie is its own
 	// key, an episode belongs to its show.
 	entityOf := store.LegacyWatchEntitySQL("w.rating_key")
-	const watchable = `((w.rating_key>=1000000000000000 AND w.rating_key<2000000000000000) OR (w.rating_key>=4000000000000000 AND w.rating_key<5000000000000000)) AND (w.view_offset_ns>0 OR w.view_count>0)`
+	// A movie is its own entity, and the deck keeps a movie only while it
+	// can be resumed (chosen below), so only partly watched movies are
+	// read. A viewer's finished movies, usually most of the history, never
+	// reach the visibility probes.
+	const watchable = `((w.rating_key>=1000000000000000 AND w.rating_key<2000000000000000 AND w.view_offset_ns>0) OR (w.rating_key>=4000000000000000 AND w.rating_key<5000000000000000 AND (w.view_offset_ns>0 OR w.view_count>0)))`
 	// An OFFSET keeps each EXISTS a per-row key probe on PostgreSQL, which
 	// otherwise may hash it: read every browsable movie and every episode
 	// of the catalogue once per request. SQLite probes by key either way and

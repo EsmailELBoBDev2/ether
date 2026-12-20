@@ -301,8 +301,9 @@ func stagePendingOffline(ctx context.Context, tx *sql.Tx, d store.Dialect, horiz
 	if ok, err := tallyPendingTableExists(ctx, tx, d); err != nil || !ok {
 		return err
 	}
-	// The franchises' known counts are recounted from the staged set
-	// (franchise_known.go), so no delta is kept.
+	// The franchise deltas restart as the staged set's: a known count
+	// recounted before this counted the staged members, and one recounted
+	// after it subtracts the deltas (franchise_known.go).
 	stmts := []string{
 		`DELETE FROM catalog_tally_pending`,
 		`DELETE FROM catalog_franchise_known_delta`,
@@ -310,6 +311,7 @@ func stagePendingOffline(ctx context.Context, tx *sql.Tx, d store.Dialect, horiz
 		`INSERT INTO catalog_tally_pending(key,due) SELECT t.key,t.released_ts FROM catalog_titles t WHERE ` + pendingDueSQL("t."),
 	}
 	stmts = append(stmts, tallyKeyRows(`SELECT key FROM catalog_tally_pending`, "-1")...)
+	stmts = append(stmts, franchiseKnownKeys(`SELECT key FROM catalog_tally_pending`, "-1"))
 	stmts = append(stmts, episodeParentRefresh(`show_key IN (SELECT key FROM catalog_tally_pending)`))
 	for _, q := range stmts {
 		if _, err := tx.ExecContext(ctx, q); err != nil {

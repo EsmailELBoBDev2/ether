@@ -536,6 +536,10 @@ type Options struct {
 	OnSyncEvent func(SyncEvent)
 	// OnPushCatalogueWrite publishes host viewer policy after a push mutation commits.
 	OnPushCatalogueWrite func(context.Context, core.LibraryID)
+	// PublishShelves starts publishing the viewer policies of a library whose
+	// shelf index nothing has published yet, and calls done when it has
+	// finished. It reports false when it cannot start.
+	PublishShelves func(library core.LibraryID, done func()) bool
 	// DisableWriteChunkBudget lets fixtures use the caller's context for
 	// SQLite writes when they are exercising behavior outside the write budget.
 	DisableWriteChunkBudget bool
@@ -571,6 +575,9 @@ type Service struct {
 	onAttention       func(ctx context.Context, pluginID, reason string)
 	onSyncEvent       func(SyncEvent)
 	onPushWrite       func(context.Context, core.LibraryID)
+	shelfPublish      func(core.LibraryID, func()) bool
+	shelfPublishMu    sync.Mutex
+	shelfPublished    map[core.LibraryID]bool // false while publishing
 	metadataObserver  atomic.Pointer[func(context.Context, []core.RatingKey)]
 	maxPluginItems    int
 	maxPluginItemsFor func(pluginID string) int
@@ -652,6 +659,7 @@ func New(ctx context.Context, db *sql.DB, o Options) (*Service, error) {
 		onAttention:       o.OnAttention,
 		onSyncEvent:       o.OnSyncEvent,
 		onPushWrite:       o.OnPushCatalogueWrite,
+		shelfPublish:      o.PublishShelves,
 		maxPluginItems:    o.MaxPluginItems,
 		maxPluginItemsFor: o.MaxPluginItemsFor,
 		kindCacheGen:      pluginItemsRestoreGen.Load(),

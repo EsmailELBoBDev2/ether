@@ -275,6 +275,14 @@ func WithHomeWorkPending(ctx context.Context, pending func()) context.Context {
 	return context.WithValue(ctx, homeWorkPendingKey{}, pending)
 }
 
+// HomeWorkObserved reports whether ctx builds a home page that may leave out
+// an input still being prepared, report it pending, and be rebuilt when it
+// is ready.
+func HomeWorkObserved(ctx context.Context) bool {
+	_, ok := ctx.Value(homeWorkPendingKey{}).(func())
+	return ok
+}
+
 func ReportHomeWorkPending(ctx context.Context) {
 	if pending, ok := ctx.Value(homeWorkPendingKey{}).(func()); ok {
 		pending()

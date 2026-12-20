@@ -292,7 +292,10 @@ func (s *Server) startPluginShelfRead(ctx context.Context, key string, load func
 // rows: the read then hands its outcome to the rebuild and settles Home
 // work, so the screen is rebuilt with them. A read stopped before its end
 // settles too: the rebuild starts a fresh read instead of keeping the
-// partial screen forever.
+// partial screen forever. A read that is itself partial settles nothing:
+// the work it reported pending settles when it is done, and the rebuild then
+// reads again. Settling here would rebuild every other pending screen, whose
+// own reads are partial for the same reason, again and again.
 func (s *Server) finishPluginShelfReadDetached(key string, read *pluginShelfRead, settle bool) {
 	s.pluginShelfReadsMu.Lock()
 	defer s.pluginShelfReadsMu.Unlock()
@@ -316,7 +319,7 @@ func (s *Server) finishPluginShelfReadDetached(key string, read *pluginShelfRead
 			s.releasePluginShelfRead(key, read)
 		}
 		s.pluginShelfReadsMu.Lock()
-		settle := read.settleHome
+		settle := read.settleHome && !(read.finished && read.partial)
 		if settle && read.finished {
 			s.landPluginShelfRead(key, read)
 		}

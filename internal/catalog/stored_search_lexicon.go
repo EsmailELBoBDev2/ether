@@ -186,11 +186,8 @@ func init() {
 	// sync chunk failed with 40001 at COMMIT whenever another writer had
 	// folded the same grams first. Readers add the committed deltas
 	// (searchFrequencyFrom).
-	store.Register(storedLexiconComponent, 5, "")
-	store.RegisterPostgresApply(storedLexiconComponent, 5, func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, postgresSearchFrequencyFoldSQL)
-		return err
-	})
+	store.Register(storedLexiconComponent, 5, "SELECT 1;")
+	store.RegisterDialect(storedLexiconComponent, 5, store.Postgres, postgresSearchFrequencyFoldSQL)
 	store.RegisterAfterVersion(storedLexiconComponent, 5, "catalog_browse_invalidation", 3)
 	// Committed deltas wait for the fold. Restores rebuild the frequency
 	// table from the postings and clear them; they are never replayed.

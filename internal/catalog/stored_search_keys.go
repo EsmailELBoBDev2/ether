@@ -220,7 +220,7 @@ func (c *Catalog) storedSpellingMatches(ctx context.Context, word string, edits 
 		 AND EXISTS(SELECT 1 FROM ether_lexeme_signatures(substr(d.gram,3)) AS s(term) WHERE s.term IN (` + marks + `))
 	), near AS MATERIALIZED (
 		SELECT w.word,f.documents,ether_rank_distance(?,w.word,?) AS edits
-		FROM words w CROSS JOIN LATERAL (SELECT documents FROM ` + searchFrequencyFrom(store.Postgres, "") + ` WHERE gram='v:'||w.word) f
+		FROM words w CROSS JOIN LATERAL (SELECT documents FROM ` + searchFrequencyFrom(store.Postgres, "") + ` WHERE gram='v:'||w.word OFFSET 0) f
 		WHERE w.word<>? AND f.documents>0
 	)
 	SELECT word,documents FROM near WHERE edits<=? ORDER BY edits,documents DESC,word LIMIT ?`

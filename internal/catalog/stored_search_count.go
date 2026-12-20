@@ -127,7 +127,16 @@ func (c *Catalog) readStoredFrequencyTotal(ctx context.Context, arms []storedPos
 			extraPreds = append(extraPreds, "("+pred+")")
 			extraArgs = append(extraArgs, bind...)
 		}
-		extra = "EXISTS(SELECT 1 FROM " + searchFrequencyFrom(dialect, "f") + " WHERE (" + strings.Join(extraPreds, " OR ") + ") AND f.documents>0 LIMIT 1 OFFSET 0)"
+		if dialect == store.Postgres {
+			// One probe per arm: an OR of gram ranges over the summed
+			// relation would walk the whole gram index under a filter.
+			for i, pred := range extraPreds {
+				extraPreds[i] = "EXISTS(SELECT 1 FROM " + searchFrequencyFrom(dialect, "f") + " WHERE " + pred + " AND f.documents>0 LIMIT 1 OFFSET 0)"
+			}
+			extra = "(" + strings.Join(extraPreds, " OR ") + ")"
+		} else {
+			extra = "EXISTS(SELECT 1 FROM " + searchFrequencyFrom(dialect, "f") + " WHERE (" + strings.Join(extraPreds, " OR ") + ") AND f.documents>0 LIMIT 1 OFFSET 0)"
+		}
 	}
 
 	// Date counters come from the document frequency. For future dates,

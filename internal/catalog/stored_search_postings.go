@@ -676,8 +676,8 @@ func foldSearchFrequency(ctx context.Context, db *sql.DB) (int, error) {
 // searchFrequencyFrom is the relation a reader takes a gram's counters from,
 // with an optional alias. On PostgreSQL it adds the committed deltas the
 // fold has not moved, in the reader's snapshot. A filter on gram reaches
-// both tables' gram indexes; a join must probe it per gram (a scalar
-// subquery), never join it whole. SQLite folds in the writer, so its
+// both tables' gram indexes; a join must probe it per gram (a LATERAL
+// subquery kept apart with OFFSET 0), never join it whole. SQLite folds in the writer, so its
 // statements are unchanged.
 func searchFrequencyFrom(dialect store.Dialect, alias string) string {
 	if dialect != store.Postgres {

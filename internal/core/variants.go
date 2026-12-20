@@ -72,13 +72,18 @@ type ReleaseVariant struct {
 	// this title: the owner's pin, the viewer's remembered pick or the
 	// release being resumed. A bounded version list always lists it.
 	AlwaysListed bool `json:"-"`
-	// MenuAnchor, on a positional (Plex) menu's Auto row, is the release the
-	// menu's other rows were filled against: the owner's pin, else the
-	// ranked winner. It does not move with the Auto the row presents, so a
-	// bounded list can always keep a row for that file. The anchor's own
-	// row (listed while Auto presents another file) carries it too, and no
-	// other row does.
-	MenuAnchor string `json:"-"`
+	// MenuRank, on an exact-release choice, is the release's place (1-based)
+	// in a positional (Plex) menu's stable order over the title's release
+	// set: facts of the release's descriptor and the viewer's profile only,
+	// never its readiness or history. Zero means the release is not part of
+	// that set (a remembered or resumed release the search no longer lists).
+	MenuRank int `json:"-"`
+	// MenuKnown, on an exact-release choice, reports that the title's
+	// release set was fully known (its search had completed) when the
+	// choices were ranked. A positional menu lists the choices that depend
+	// on that set only then, so a cold read never puts a row where a warm
+	// read lists another.
+	MenuKnown bool `json:"-"`
 	// PartRelease, on a positional (Plex) menu's configured row, is the
 	// release the row's Media and Part ids are keyed by when a readier copy
 	// of the same file has since taken the row's place. The ids keep naming

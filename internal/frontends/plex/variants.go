@@ -106,11 +106,13 @@ func (s *Server) unboundPartSelector(ctx context.Context, pr *Request, key front
 		return ""
 	}
 	selector := match(s.playIDs.pinned(ik, s.trackRestarts.pending(ik, now), now).variants)
-	if selector != "" || !s.isExpKindKey(key) {
+	if selector != "" {
 		return selector
 	}
-	// A hosted folder's file identities can be reproduced from its indexed
-	// item even on a node that did not render the menu.
+	// A row's Part id names its file (versionPartIdentity), and the menu is
+	// a function of the title's release set, so the ids can be reproduced
+	// locally after a restart, or on a node that did not render the menu,
+	// for every kind of item.
 	source, ok := s.svc().variants.(frontend.VersionSlots)
 	if !ok {
 		return ""
@@ -120,13 +122,16 @@ func (s *Server) unboundPartSelector(ctx context.Context, pr *Request, key front
 		return ""
 	}
 	ctx = frontend.WithColdDetail(frontend.WithLocalResponse(ctx), key)
-	versions, err := source.VersionSlots(ctx, frontend.ResolveRequest{
-		Title: title, User: pr.User, Client: s.clientCapsForKey(pr, key),
-	}, frontend.MaxVariants, true)
+	req := frontend.ResolveRequest{Title: title, User: pr.User, Client: s.clientCapsForKey(pr, key)}
+	versions, err := source.VersionSlots(ctx, req, frontend.MaxVariants, true)
 	if err != nil {
 		return ""
 	}
-	return match(versions)
+	if selector = match(versions); selector != "" || s.isExpKindKey(key) {
+		return selector
+	}
+	// An exact-release row of the same list.
+	return match(s.appendReleaseChoices(ctx, pr, title, req, versions))
 }
 
 func (s *Server) logMissingVersionPart(ctx context.Context, key frontend.RatingKey, id int64) {
@@ -954,11 +959,12 @@ func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playReques
 				// Catalogue positions need a list the client already saw.
 				// Keep any issued menu so a later lookup cannot remap its indices.
 				if !issued && (s.isExpKindKey(p.key) || p.requestedPart != 0 || p.mediaIndex == 0) {
-					if !s.isExpKindKey(p.key) {
-						// List the exact rows as the detail list does, so the
-						// anchor row (last of all) takes the same position.
-						plan = s.appendReleaseChoices(vctx, pr, title, frontend.ResolveRequest{Title: title, Client: s.clientCapsForKey(pr, p.key), User: pr.User}, plan)
-					}
+					// The plan is the detail snapshot (or the menu's certain
+					// rows): the same layout and positions the detail list
+					// opens with. Exact-release rows follow those rows and
+					// are not needed to read this request (Auto, or a Part
+					// that names its own file), so the play path ranks
+					// nothing: its work does not grow with the release count.
 					s.playIDs.issueConfiguredSlots(ik, orderPlexVersionMenu(plan), s.now())
 				}
 			}

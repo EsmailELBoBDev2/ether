@@ -33,10 +33,10 @@ func positionalMenu(req core.ResolveRequest) bool {
 // The viewer's profile supplies the first pick. A relaxable profile can fill
 // an edition that the strict profile could not offer.
 //
-// In a positional (Plex) menu Auto is the anchor here, so the anchor's cut is
-// served by Auto. When Auto later presents another file, the anchor keeps a
-// row of its own at the end of the menu (withAnchorRow), so every cut stays
-// listed and no other row moves.
+// In a positional (Plex) menu the lists are in the menu's stable order and
+// Auto is still the anchor here (the first file of that order), so each
+// cut's row is the first file of that cut. Rows are only added, never
+// traded for room: positionalLayout lists them behind the fixed rows.
 func (s *Service) withEditionVersions(ctx context.Context, req core.ResolveRequest, versions []core.ReleaseVariant, strict, pool []candidate, profile core.QualityProfile, wanted []string, searchWarm bool, limit int) []core.ReleaseVariant {
 	if len(versions) == 0 || !versions[0].Auto || limit == 1 || req.Client.Download {
 		return versions
@@ -79,7 +79,7 @@ func (s *Service) withEditionVersions(ctx context.Context, req core.ResolveReque
 	}
 	replace := len(versions) - 1
 	for _, rel := range missing {
-		if limit > 0 && len(versions) >= min(limit, core.MaxVariants) {
+		if limit > 0 && len(versions) >= min(limit, core.MaxVariants) && !positional {
 			// Reserve a choice for each cut within the requested limit,
 			// keeping Auto and the highest-priority ordinary choices.
 			for replace > 0 && versions[replace].EditionSlot {

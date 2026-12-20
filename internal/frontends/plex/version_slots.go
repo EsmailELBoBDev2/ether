@@ -21,21 +21,31 @@ func versionIdentity(v frontend.ReleaseVariant) string {
 	return v.Release.ID
 }
 
-// orderPlexVersionMenu keeps Auto first and orders configured Plex menus by
-// facts of each row's file (quality.OrderedVersionMenu), so a position a Plex
-// app kept names the same version on every request. Exact-release offers
-// follow every configured row: they come and go with the search, and must
-// not move the configured rows. Synthetic test menus without
-// KindAutoVersionID retain their authored order.
-//
-// The anchor row (the file the resolver filled the rows against, listed on
-// its own only while Auto presents another file) comes last of all, so its
-// coming and going moves no other row.
+// orderPlexVersionMenu puts a Plex menu into its one layout. The resolver
+// already lists its rows in that layout (Auto, the fixed tiers, then every
+// other file in its stable order; resolver/positional_menu.go), and the
+// exact-release rows follow in their own stable order. Nothing is sorted by
+// a row's facts, readiness or availability: those change while the title is
+// listed, and a row that moved for them would turn a kept mediaIndex into
+// another version. Only the "More versions" action moves to the end.
+// Synthetic test menus without KindAutoVersionID retain their authored order.
 func orderPlexVersionMenu(versions []frontend.ReleaseVariant) []frontend.ReleaseVariant {
 	if len(versions) <= 1 || versions[0].ID != frontend.KindAutoVersionID {
 		return versions
 	}
-	return quality.OrderedVersionMenuAfter(versions, func(v frontend.ReleaseVariant) bool { return isReleaseChoice(v.ID) })
+	out := make([]frontend.ReleaseVariant, 0, len(versions))
+	var choices, more []frontend.ReleaseVariant
+	for i, v := range versions {
+		switch {
+		case i > 0 && v.ID == frontend.MoreVersionsSelector:
+			more = append(more, v)
+		case i > 0 && isReleaseChoice(v.ID):
+			choices = append(choices, v)
+		default:
+			out = append(out, v)
+		}
+	}
+	return slices.Concat(out, choices, more)
 }
 
 // orderAppendedPlexVersions keeps the first issued rows of a menu a Plex app
@@ -365,6 +375,13 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			v.Release.ID != "" && quality.SameReleaseCopy(v.Release, autoFile)
 	}
 	autoInfo := frontend.MediaInfo{Estimated: true}
+	// autoRate is the rate the Auto Media advertises. Plex Web's plain Play
+	// takes the highest-rate fully described Media when it kept no index;
+	// a row heavier than Auto would win it over the viewer's remembered
+	// pick or Auto. Such a row is a manual offer there: listed and
+	// selectable, never chosen on its own. A pick of it becomes the
+	// remembered pick, which Auto then presents.
+	autoRate := -1
 	for _, v := range versions {
 		id := s.variantMediaID(t, v, ids)
 		// Home can expose an alternate only after its ID has been published.
@@ -445,7 +462,9 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		// A row for Auto's file plays what Auto plays, so it is never a
 		// manual-only offer once that file's facts are known.
 		autoFacts := autoFileRow(v) && !playbackFacts.Estimated && playbackFacts.HasPlayableMedia()
-		manualOffer := listedChoice || (!v.Auto && id != selected && !autoFacts && (coldWebOffer || (appleTV && v.AboveProfileLimit) ||
+		heavierThanAuto := plexWeb && !v.Auto && autoRate >= 0 && !autoFileRow(v) &&
+			plexVersionDisplayMedia(v, t.Runtime).BitrateKbps > autoRate
+		manualOffer := listedChoice || (!v.Auto && id != selected && !autoFacts && (coldWebOffer || heavierThanAuto || (appleTV && v.AboveProfileLimit) ||
 			(!htmlTV && manualOnlyOffer(v, playbackFacts))))
 		mobileManual := mobileAutoOnly && !v.Auto
 		manualOffer = manualOffer || mobileManual
@@ -588,6 +607,9 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			if selectedChapterMedia != nil && !v.Info.Estimated && len(v.Info.Chapters) > 0 {
 				*selectedChapterMedia = v.Info
 			}
+		}
+		if v.Auto {
+			autoRate = m.Bitrate
 		}
 		reserveMediaTitle(&m, usedLabels)
 		applyMediaEdition(&m, label, labelVariant.MenuEdition)

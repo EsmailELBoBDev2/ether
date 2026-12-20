@@ -1217,9 +1217,9 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 				}) {
 				// File-check detail requests can hold earlier Media indices.
 				// Refresh unfilled selectors and readiness in place for every
-				// client, and append slots the refill has since published.
-				// Existing rows keep their identities and positions; a frozen
-				// (playing) menu above is never extended.
+				// client. Existing rows keep their identities and positions,
+				// and no row the app was not shown is added: the issued list
+				// stays the one list until it expires.
 				latest, err := source.VersionSlots(vctx, req, frontend.MaxVariants, true)
 				if err == nil {
 					versions = slices.Clone(versions)
@@ -1234,14 +1234,6 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 								versions[i].Availability = next.Availability
 							}
 						}
-					}
-					for _, next := range latest {
-						if next.Auto || slices.ContainsFunc(versions, func(v frontend.ReleaseVariant) bool {
-							return versionIdentity(v) == versionIdentity(next)
-						}) {
-							continue
-						}
-						versions = append(versions, next)
 					}
 				}
 			}

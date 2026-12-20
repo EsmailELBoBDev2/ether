@@ -708,6 +708,21 @@ func (s *Service) forgetSourceAuth(id string) {
 	s.bumpHealthRevision()
 }
 
+// ExpireSourceCache expires every cached source's settings, as the TTL
+// would, so the next read of each source loads it from the database.
+func (s *Service) ExpireSourceCache() {
+	if s == nil {
+		return
+	}
+	c := &s.authCache
+	c.mu.Lock()
+	for id, e := range c.m {
+		e.at = time.Time{}
+		c.m[id] = e
+	}
+	c.mu.Unlock()
+}
+
 func (s *Service) setSourceEntry(id string, e authEntry) {
 	c := &s.authCache
 	c.mu.Lock()

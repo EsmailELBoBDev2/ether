@@ -589,6 +589,11 @@ func newRouteSweepWorker(ctx context.Context, opts Options, restore func() (rout
 			// Startup work can populate different catalogue entries at each
 			// scale. Start the measured cold route with a fresh read generation.
 			a.catalog.CatalogueSourcesChanged()
+			// Live TV keeps source settings for 30 wall-clock seconds,
+			// and startup takes longer at the larger scale: whether the
+			// cold route reads a source would depend on how long startup
+			// took. It reads every source it needs, at both scales.
+			a.livetv.ExpireSourceCache()
 			serving.Lock()
 			active = a
 			serving.Unlock()

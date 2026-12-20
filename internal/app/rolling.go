@@ -239,6 +239,9 @@ func (a *App) runDeferredPostgresIndexes(ctx context.Context) {
 	// session resumes it, on whichever node it is queued.
 	defer a.watchIndexBuildReleases()()
 	store.RunDeferredPostgresIndexes(ctx, a.db, gate, a.log)
+	if a.availability != nil && ctx.Err() == nil {
+		a.availability.WakeSeasonRevisits()
+	}
 	if a.catalog != nil {
 		a.catalog.RunPostgresPersonTitleRank(ctx)
 		a.catalog.RunPostgresStoredLexicon(ctx)

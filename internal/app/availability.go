@@ -35,13 +35,27 @@ func (a *App) buildAvailability(upgradeState func() availability.FeedUpgradeStat
 			}
 		}
 	}
+	// A followed season's next look scheduled on any node wakes the
+	// leader's follow timer.
+	const seasonRevisitTopic = "availability.season-revisit"
+	var reportSeasonRevisit func(context.Context)
+	if a.clustered() {
+		reportSeasonRevisit = func(ctx context.Context) {
+			if a.cluster.IsLeader() {
+				return
+			}
+			if err := a.cluster.Publish(ctx, seasonRevisitTopic, nil); err != nil && ctx.Err() == nil {
+				a.log.Debug("availability season revisit publish failed", "error", err)
+			}
+		}
+	}
 	s, err := availability.New(availability.Deps{FeedUpgradeState: upgradeState, Clustered: a.clustered(), DB: a.db, Config: a.cfg.Read, ConfigGeneration: a.cfg.Generation, Feeds: a.indexers, Catalog: a.catalog, Validator: a.resolver,
-		CacheCheck: a.debrid.CheckCached, CacheCheckFiles: a.debrid.CheckCachedFiles, CachedRelease: a.debrid.KnownCachedRelease, PackFiles: a.debrid.CachedPackMatcher, Search: func(ctx context.Context, req core.SearchRequest) ([]core.Release, error) {
+		CacheCheck: a.debrid.CheckCached, CacheCheckFiles: a.debrid.CheckCachedFiles, CachedRelease: a.debrid.KnownCachedRelease, PackFiles: a.debrid.CachedPackMatcher, Search: availability.IndexerSearch(func(ctx context.Context, req core.SearchRequest) ([]core.Release, error) {
 			if a.indexers == nil {
 				return nil, nil
 			}
-			return a.indexers.Search(core.WithCachedIndexerSearch(ctx), req)
-		}, Active: func() bool { return len(a.playback.Sessions()) > 0 },
+			return a.indexers.Search(ctx, req)
+		}), Active: func() bool { return len(a.playback.Sessions()) > 0 },
 		VerifyContext: a.playback.AvailabilityVerifyContext,
 		Seal:          func(raw string) (string, error) { return a.cfg.Seal("availability-release", []byte(raw)) },
 		Open: func(raw string) (string, error) {
@@ -50,6 +64,7 @@ func (a *App) buildAvailability(upgradeState func() availability.FeedUpgradeStat
 		},
 		Logger:                a.log.With("component", "availability"),
 		ReportDiscoveryDemand: reportDiscoveryDemand,
+		ReportSeasonRevisit:   reportSeasonRevisit,
 		// Section and home loads can start policy seeding, then read the
 		// published and provisional evidence while the worker runs.
 		Async: true,
@@ -66,6 +81,14 @@ func (a *App) buildAvailability(upgradeState func() availability.FeedUpgradeStat
 					s.RequestDiscoverySeed()
 				}
 			}))
+		}
+		if reportSeasonRevisit != nil {
+			wake := func([]byte) {
+				if a.cluster.IsLeader() {
+					s.WakeSeasonRevisits()
+				}
+			}
+			a.closers = append(a.closers, a.cluster.Subscribe(seasonRevisitTopic, wake), a.cluster.Subscribe(config.ResyncTopic, wake))
 		}
 	}
 	return err

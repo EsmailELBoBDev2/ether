@@ -2,36 +2,12 @@ package availability
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 )
-
-// titleCheck retains the last outcome from databases with older title checks.
-type titleCheck struct {
-	checked       time.Time
-	state, reason string
-}
-
-func (s *Service) readTitleCheck(ctx context.Context, key core.RatingKey, gatePolicy string) (titleCheck, error) {
-	var checked int64
-	var c titleCheck
-	err := s.db.QueryRowContext(ctx, `SELECT checked_at,state,reason FROM availability_title_checks WHERE rating_key=? AND gate_policy=?`, int64(key), gatePolicy).Scan(&checked, &c.state, &c.reason)
-	if errors.Is(err, sql.ErrNoRows) {
-		return titleCheck{}, nil
-	}
-	if err != nil {
-		return titleCheck{}, err
-	}
-	if checked > 0 {
-		c.checked = time.Unix(checked, 0)
-	}
-	return c, nil
-}
 
 func catalogHomeReleaseAdmission(earliest time.Time, offsetDays int) time.Time {
 	if earliest.IsZero() || offsetDays == 0 {

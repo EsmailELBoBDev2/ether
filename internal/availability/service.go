@@ -78,6 +78,9 @@ type Deps struct {
 	ConfigGeneration func() uint64
 	// ReportDiscoveryDemand forwards coalesced viewer demand to the leader.
 	ReportDiscoveryDemand func(context.Context)
+	// ReportSeasonRevisit tells the leader that a followed season's next
+	// look was scheduled on this node (WakeSeasonRevisits there).
+	ReportSeasonRevisit func(context.Context)
 	// Pace is the least time between two background requests to one
 	// indexer (zero: no spacing), keeping feed and verification traffic paced.
 	Pace time.Duration
@@ -118,6 +121,9 @@ type Service struct {
 	revealInFlight       map[core.RatingKey]bool
 	revealChecked        map[core.RatingKey]time.Time
 	revealRuns           []time.Time
+	revisitWake          chan struct{}
+	revisitReady         atomic.Bool
+	revisitWritten       map[core.RatingKey]revisitWrite // guarded by revealMu
 	gateRev              atomic.Uint64
 	gateSeedWork         lifecycle.Activity
 	gateSeeds            map[string]gateSeedState // guarded by visibilityMu
@@ -158,6 +164,7 @@ func New(d Deps) (*Service, error) {
 		log:          d.Logger,
 		verdictQueue: verdictQueue{behind: true},
 		wake:         make(chan struct{}, 1),
+		revisitWake:  make(chan struct{}, 1),
 	}
 	// Grandfather the existing catalogue once. The boundary stays fixed so
 	// an episode covered by this policy never becomes visible by ageing out.
@@ -531,6 +538,9 @@ func (s *Service) noteDiscoveryDemand() {
 }
 
 func (s *Service) Run(ctx context.Context) {
+	if done := s.startSeasonRevisits(ctx); done != nil {
+		defer func() { <-done }()
+	}
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {

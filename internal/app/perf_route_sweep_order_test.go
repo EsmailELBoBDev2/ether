@@ -11,8 +11,9 @@ import (
 )
 
 const (
-	routeSweepReverseEnv    = "ETHER_ROUTE_SWEEP_REVERSE"
-	routeSweepOrderCheckEnv = "ETHER_ROUTE_SWEEP_ORDER_CHECK"
+	routeSweepReverseEnv             = "ETHER_ROUTE_SWEEP_REVERSE"
+	routeSweepOrderCheckEnv          = "ETHER_ROUTE_SWEEP_ORDER_CHECK"
+	routeSweepOrderReverseFixtureEnv = "ETHER_ROUTE_SWEEP_ORDER_REVERSE_PG_FIXTURE_SUFFIX"
 )
 
 // TestRouteSweepColdOrder sweeps the routes ETHER_ROUTE_SWEEP_ORDER_CHECK
@@ -37,6 +38,11 @@ func TestRouteSweepColdOrder(t *testing.T) {
 			"ETHER_ROUTE_SWEEP_ONLY="+only, "ETHER_ROUTE_SWEEP_WORKERS=1",
 			"ETHER_ROUTE_SWEEP_REPORT="+report, "ETHER_PERF_GATE_KEEP=", "ETHER_ROUTE_SWEEP_KEEP_PLAN=",
 			routeSweepReverseEnv+"="+reverse, routeSweepOrderCheckEnv+"=")
+		// A restored PostgreSQL sweep seals its fixture before cloning it.
+		// Start the reversed sweep from a different writable copy when supplied.
+		if suffix := os.Getenv(routeSweepOrderReverseFixtureEnv); reverse == "1" && suffix != "" {
+			cmd.Env = append(cmd.Env, "ETHER_ROUTE_SWEEP_PG_FIXTURE_SUFFIX="+suffix)
+		}
 		out, err := cmd.CombinedOutput()
 		cold, readErr := routeSweepColdStatements(report)
 		if readErr != nil || len(cold) == 0 {

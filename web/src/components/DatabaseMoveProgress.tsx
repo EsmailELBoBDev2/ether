@@ -3,7 +3,7 @@ import { Check, CircleAlert } from "lucide-react";
 import { t } from "../i18n";
 import type { DatabaseStage, DatabaseWork } from "../lib/database";
 
-const stages = ["backup", "prepare", "copy", "verify", "restart"] as const;
+const allStages = ["backup", "prepare", "copy", "verify", "restart"] as const;
 
 export function databaseMoveStageLabel(stage: DatabaseStage) {
   switch (stage) {
@@ -27,7 +27,12 @@ export function DatabaseMoveProgress({
   rows = 0,
   state = "running",
   message,
+  firstRun = false,
 }: DatabaseWork & { state?: "running" | "complete" | "failed"; message?: string }) {
+  // A switch from the setup wizard makes no backup (see the move handler).
+  const stages: readonly DatabaseStage[] = firstRun
+    ? allStages.filter((key) => key !== "backup")
+    : allStages;
   const step = stages.indexOf(stage);
 
   return (

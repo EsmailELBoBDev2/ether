@@ -33,7 +33,8 @@ func (c *Catalog) shutdownContext(ctx context.Context) (context.Context, context
 	lifecycle := c.publicationLifecycle
 	c.backgroundMu.Unlock()
 
-	bg, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	values := context.WithValue(context.WithoutCancel(ctx), providerBudgetKey{}, nil)
+	bg, cancel := context.WithCancel(values)
 	stop := context.AfterFunc(lifecycle, cancel)
 	return bg, func() {
 		stop()

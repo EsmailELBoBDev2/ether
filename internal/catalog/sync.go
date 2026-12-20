@@ -408,19 +408,13 @@ func (c *Catalog) runSync(ctx context.Context, nextRetry func(error) time.Time) 
 	}
 	if err == nil {
 		c.setProgress(func(p *SyncProgress) { p.Phase = "saving" })
-		tx, txErr := store.WorkDB(ctx, c.db).BeginTx(ctx, nil)
-		if txErr == nil {
-			_, txErr = tx.ExecContext(ctx, `DELETE FROM catalog_meta WHERE k IN ('sync_resume','sync_error')`)
-			if txErr == nil {
-				_, txErr = tx.ExecContext(ctx, `INSERT INTO catalog_meta(k,v) VALUES('last_sync',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, strconv.FormatInt(c.now().Unix(), 10))
+		err = c.runWriteChunk(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM catalog_meta WHERE k IN ('sync_resume','sync_error')`); err != nil {
+				return err
 			}
-			if txErr == nil {
-				txErr = tx.Commit()
-			} else {
-				_ = tx.Rollback()
-			}
-		}
-		err = txErr
+			_, err := tx.ExecContext(ctx, `INSERT INTO catalog_meta(k,v) VALUES('last_sync',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, strconv.FormatInt(c.now().Unix(), 10))
+			return err
+		})
 	}
 	var retryAt time.Time
 	if nextRetry != nil {

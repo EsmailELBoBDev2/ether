@@ -110,7 +110,7 @@ func (c *Catalog) retryCatalogWrite(ctx context.Context, write func(context.Cont
 			select {
 			case <-done:
 			case <-ctx.Done():
-				return err
+				return ctx.Err()
 			}
 		}
 	}
@@ -188,7 +188,9 @@ func (c *Catalog) tryWriteChunk(ctx context.Context, opts *sql.TxOptions, write 
 	return tx.Commit()
 }
 
-func (c *Catalog) writeSummaryChunks(ctx context.Context, count int, write func(start, end int) error) error {
+func (c *Catalog) writeSummaryChunks(ctx context.Context, count int, write func(ctx context.Context, start, end int) error) error {
+	ctx, release := withoutProviderBudget(ctx)
+	defer release()
 	rows := summaryWriteRows
 	if store.SQLiteBackgroundWriter(ctx) && store.DialectOf(c.db) == store.SQLite {
 		rows = backgroundSummaryRows
@@ -199,7 +201,7 @@ func (c *Catalog) writeSummaryChunks(ctx context.Context, count int, write func(
 				return err
 			}
 		}
-		if err := write(start, min(start+rows, count)); err != nil {
+		if err := write(ctx, start, min(start+rows, count)); err != nil {
 			return err
 		}
 	}
@@ -217,8 +219,12 @@ type providerBudgetKey struct{}
 // timeout that throws away what the fetch brought. ctx's own cancellation
 // (shutdown, an owner's cancel) still ends both.
 func withProviderBudget(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	parent, _ := ctx.Value(providerBudgetKey{}).(context.Context)
+	if parent == nil {
+		parent = ctx
+	}
 	timed, cancel := context.WithTimeout(ctx, d)
-	return context.WithValue(timed, providerBudgetKey{}, ctx), cancel
+	return context.WithValue(timed, providerBudgetKey{}, parent), cancel
 }
 
 // withoutProviderBudget is ctx for a catalogue write: the values of ctx,

@@ -189,6 +189,10 @@ func TestVoteWalkBesideCatalogueWriters(t *testing.T) {
 	f := &walkTMDB{pages: pages, stored: stored}
 	c.SetTMDB(f)
 	ctx := t.Context()
+	resumed, err := c.resumeSync(untilWritten(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
 	stop := c.FollowCatalogueChanges(nil, nil)
 	defer stop()
 
@@ -256,10 +260,6 @@ func TestVoteWalkBesideCatalogueWriters(t *testing.T) {
 		swapErr = c.swapTitleIndexes(ctx)
 	})
 
-	resumed, err := c.resumeSync(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
 	walkCtx, stats := store.WithQueryStats(resumed)
 	var storedTitles, flushes atomic.Int64
 	var maxPerTitle float64

@@ -1810,6 +1810,8 @@ You can use your own.** and switching it on needs no key. The included key is
 never used until the owner switches TheTVDB on: upgrading never changes which
 metadata source a library uses or its episode order. Clearing your own key
 while TheTVDB is on goes back to the included key.
+Below the catalogue cards, one line credits TMDB and TheTVDB with links to
+their sites, each shown while that source is on, as their terms require.
 When the `ETHER_TVDB_API_KEY` environment variable sets the key, the card is on,
 its key field is read-only, and it can't be switched off from the console;
 unset the variable to manage the key there again.

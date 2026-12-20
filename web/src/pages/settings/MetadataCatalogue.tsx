@@ -9,7 +9,7 @@ import { IntegrationSetupFooter } from "../../components/IntegrationSetupFooter"
 import { IntegrationMark } from "../../components/integration-brands";
 import { MetadataKeyFields } from "../../components/MetadataKeyFields";
 import type { TestState } from "../../components/fields";
-import { t } from "../../i18n";
+import { t, tx } from "../../i18n";
 import {
   builtinMetadataSources,
   type BuiltinMetadataSource,
@@ -279,5 +279,34 @@ export function MetadataCatalogue({
         </Drawer>
       ) : null}
     </>
+  );
+}
+
+const attributionLink = (href: string, name: string) => (
+  <a className="underline" href={href} target="_blank" rel="noreferrer">
+    {name}
+  </a>
+);
+
+/** The attribution TMDB's and TheTVDB's terms ask for, for the sources that are on. */
+export function MetadataAttribution({ tmdb, tvdb }: { tmdb: boolean; tvdb: boolean }) {
+  if (!tmdb && !tvdb) return null;
+  return (
+    <p className="text-xs text-fg-muted">
+      {tmdb
+        ? tx("This product uses the {tmdb} API but is not endorsed or certified by TMDB.", {
+            tmdb: attributionLink("https://www.themoviedb.org", "TMDB"),
+          })
+        : null}
+      {tmdb && tvdb ? " " : null}
+      {tvdb
+        ? tx(
+            "Metadata provided by {tvdb}. Please consider adding missing information or subscribing.",
+            {
+              tvdb: attributionLink("https://thetvdb.com/subscribe", "TheTVDB"),
+            },
+          )
+        : null}
+    </p>
   );
 }

@@ -239,9 +239,19 @@ it("turns on TheTVDB with the built-in key without asking for one", async () => 
     // Off until the owner turns it on: a carried key never switches it on.
     const setup = await screen.findByRole("button", { name: "Set up TheTVDB" });
     expect(screen.getByRole("switch", { name: "TheTVDB enabled" })).not.toBeChecked();
+    expect(screen.queryByText(/Please consider adding missing information/)).toBeNull();
     await waitFor(() => expect(setup).toBeEnabled());
     fireEvent.click(setup);
     expect(await screen.findByRole("link", { name: "Manage TheTVDB" })).toBeVisible();
+    // TheTVDB's attribution appears with the source, beside TMDB's.
+    expect(screen.getByRole("link", { name: "TheTVDB" })).toHaveAttribute(
+      "href",
+      "https://thetvdb.com/subscribe",
+    );
+    expect(screen.getByRole("link", { name: "TMDB" })).toHaveAttribute(
+      "href",
+      "https://www.themoviedb.org",
+    );
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(calls(fake, "PUT", "/config/catalog").at(-1)?.body).toEqual({
       tvdbDisabled: false,

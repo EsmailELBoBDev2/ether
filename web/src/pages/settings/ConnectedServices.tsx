@@ -36,7 +36,7 @@ import { localized, t, tn } from "../../i18n";
 import { api, apiFetch, ApiError, errorMessage, type TestFn } from "../../lib/api";
 import { useAsync, useInterval } from "../../lib/hooks";
 import type { EtherConfig, LLMHealth } from "../../lib/types";
-import { MetadataCatalogue } from "./MetadataCatalogue";
+import { MetadataAttribution, MetadataCatalogue } from "./MetadataCatalogue";
 import {
   builtinMetadataSources,
   metadataSourcesOverview,
@@ -1302,6 +1302,9 @@ export function ConnectedServices({
                   posterCards={posterCards}
                   posterSavedNote={posterSavedNote}
                   metadataCards={metadataCards}
+                  metadataAttribution={
+                    <MetadataAttribution tmdb={!!enabled.tmdb} tvdb={!!enabled.tvdb} />
+                  }
                   metadataEndpoints={metadataEndpoints}
                   onRatingsSetup={toggleRatings}
                   onPlexSetup={setupPlex}
@@ -1694,6 +1697,7 @@ function ServiceOverview({
   posterCards,
   posterSavedNote,
   metadataCards,
+  metadataAttribution,
   metadataEndpoints,
   onRatingsSetup,
   onPlexSetup,
@@ -1710,6 +1714,7 @@ function ServiceOverview({
   arrCards: ReactNode;
   ownerPosters: ReactNode;
   metadataCards: ReactNode;
+  metadataAttribution: ReactNode;
   metadataEndpoints?: MetadataEndpoints;
   onRatingsSetup: (next: boolean) => void;
   onPlexSetup: (configured: boolean) => void;
@@ -1773,6 +1778,7 @@ function ServiceOverview({
                 })}
               </p>
             ) : null}
+            {metadataAttribution}
           </div>
         }
       >

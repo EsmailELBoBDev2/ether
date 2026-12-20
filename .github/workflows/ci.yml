@@ -220,6 +220,8 @@ jobs:
           - os: ubuntu-latest
             shard: app-3-si-sz
           - os: ubuntu-latest
+            shard: app-startup-constant
+          - os: ubuntu-latest
             shard: app-3-u
           - os: ubuntu-latest
             shard: app-3-tz

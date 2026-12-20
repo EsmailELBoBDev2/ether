@@ -7,6 +7,7 @@ import (
 	"hash/fnv"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -19,11 +20,26 @@ import (
 type routeSweepShard struct {
 	index int
 	total int
+	// only narrows a local, unsharded run to matching requests. It is
+	// matched against "surface method pattern client variant".
+	only *regexp.Regexp
 }
 
 func readRouteSweepShard(t *testing.T) routeSweepShard {
 	t.Helper()
 	raw := os.Getenv("ETHER_ROUTE_SWEEP_SHARD")
+	if only := os.Getenv("ETHER_ROUTE_SWEEP_ONLY"); only != "" {
+		// A narrowed run is for local investigation. Its report is not a
+		// shard of the full sweep and must never be merged as one.
+		if raw != "" || os.Getenv("ETHER_ROUTE_SWEEP_MERGE") != "" {
+			t.Fatal("ETHER_ROUTE_SWEEP_ONLY cannot be combined with a sharded or merged sweep")
+		}
+		pattern, err := regexp.Compile(only)
+		if err != nil {
+			t.Fatalf("ETHER_ROUTE_SWEEP_ONLY: %v", err)
+		}
+		return routeSweepShard{total: 1, only: pattern}
+	}
 	if raw == "" {
 		return routeSweepShard{total: 1}
 	}
@@ -57,6 +73,9 @@ func routeSweepWorkerCount(t *testing.T, shard routeSweepShard) int {
 // Split request shapes across runners, keeping cold and warm on the same
 // worker and the same shape on the same shard at both scales.
 func (shard routeSweepShard) includes(key perfharness.SweepKey) bool {
+	if shard.only != nil {
+		return shard.only.MatchString(strings.Join([]string{key.Surface, key.Method, key.Pattern, key.Client, key.Variant}, " "))
+	}
 	if shard.total == 1 {
 		return true
 	}

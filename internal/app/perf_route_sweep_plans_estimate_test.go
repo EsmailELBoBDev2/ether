@@ -1,0 +1,128 @@
+package app
+
+import (
+	"database/sql"
+	"fmt"
+	"path/filepath"
+	"testing"
+
+	"github.com/braedonsaunders/ether/internal/perfharness"
+)
+
+// The sweep's SQLite estimate must size each loop from what its plan reads.
+// A name the statement uses for both a subquery and a table, or a range read
+// behind an equality, must not count a whole table, and every real full scan
+// or growing sort input must still count.
+func TestRouteSweepSQLiteEstimate(t *testing.T) {
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "plan.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	for _, stmt := range []string{
+		`CREATE TABLE items(item_ref TEXT PRIMARY KEY, released INT, level INT)`,
+		`CREATE TABLE posting(library_id INT, cell INT, released INT, item_ref TEXT)`,
+		`CREATE INDEX posting_released ON posting(library_id, cell, released, item_ref)`,
+		`CREATE TABLE watch(user_id INT, rating_key INT, v INT, PRIMARY KEY(user_id, rating_key))`,
+		`CREATE TABLE tally(facet TEXT, value TEXT, n INT)`,
+		`CREATE INDEX tally_value ON tally(facet, value)`,
+		`CREATE TABLE studios(key INT, studio TEXT)`,
+		`CREATE INDEX studios_studio ON studios(studio, key)`,
+		// 30 items and postings; one viewer has 7 watch rows, the others 3.
+		`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<30)
+		 INSERT INTO items SELECT 'i'||i, i, 1 FROM n`,
+		`INSERT INTO posting SELECT 1, 1, released, item_ref FROM items`,
+		`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<7)
+		 INSERT INTO watch SELECT 1, i, i FROM n UNION ALL SELECT 2, i, i FROM n WHERE i<=3 UNION ALL SELECT 3, i, i FROM n WHERE i<=3`,
+		`INSERT INTO tally SELECT 'studio', 's'||released, 1 FROM items`,
+		`INSERT INTO studios SELECT released, 's'||released FROM items`,
+		`ANALYZE`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	arm := func(op string) string {
+		return `SELECT ? AS shelf, i.item_ref FROM (SELECT i.item_ref, i.released FROM posting a
+			INDEXED BY posting_released CROSS JOIN items i ON i.item_ref=a.item_ref
+			WHERE a.library_id=? AND a.cell=? AND a.released` + op + `? ORDER BY a.released DESC LIMIT ?) i`
+	}
+	for _, tc := range []struct {
+		name       string
+		query      string
+		scan, sort int64
+	}{{
+		// F1: each LIMITed arm is a co-routine named i whose inner join also
+		// aliases items as i. The outer sort reads only the co-routines.
+		name:  "subquery alias shared with its table",
+		query: arm(">") + ` UNION ALL ` + arm("<") + ` ORDER BY 1, 2`,
+	}, {
+		// F10: a UNION ALL tally co-routine shares its alias with a table.
+		name: "union co-routine alias shared with a table",
+		query: `SELECT s.key FROM studios s WHERE s.studio=? AND (SELECT SUM(n) FROM
+			(SELECT n FROM tally WHERE facet=? AND value=? UNION ALL SELECT n FROM tally WHERE facet=? AND value=?) s) > ?`,
+	}, {
+		// F9: a range behind an equality reads one viewer's rows.
+		name:  "range after an equality",
+		query: `SELECT w.rating_key FROM watch w WHERE w.user_id=? AND w.rating_key>? AND w.rating_key<? ORDER BY w.v`,
+		sort:  7,
+	}, {
+		name:  "range with no equality",
+		query: `SELECT w.rating_key FROM watch w WHERE w.rating_key>? ORDER BY w.v`,
+		scan:  13, sort: 13,
+	}, {
+		name:  "full scan and sort of an aliased table",
+		query: `SELECT i.item_ref FROM items i ORDER BY i.released`,
+		scan:  30, sort: 30,
+	}, {
+		name:  "full index walk into a sort",
+		query: `SELECT a.item_ref FROM posting a INDEXED BY posting_released GROUP BY a.item_ref ORDER BY a.released`,
+		sort:  60,
+	}, {
+		// A subquery named like a table elsewhere does not hide a real scan
+		// of that table in another scope.
+		name: "table scan beside a subquery of the same name",
+		query: `SELECT x.item_ref FROM (SELECT item_ref FROM items ORDER BY released LIMIT ?) x
+			UNION ALL SELECT x.item_ref FROM items x WHERE x.level+0=?`,
+		scan: 60, sort: 30,
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			work, err := newRouteSweepPlans(db).sqlite(t.Context(), db, tc.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := (perfharness.SweepWork{ScanRows: work.ScanRows, SortRows: work.SortRows}); got.ScanRows != tc.scan || got.SortRows != tc.sort {
+				t.Errorf("scan %d sort %d, want scan %d sort %d\n%s", got.ScanRows, got.SortRows, tc.scan, tc.sort, routeSweepTestPlan(t, db, tc.query))
+			}
+		})
+	}
+}
+
+func routeSweepTestPlan(t *testing.T, db *sql.DB, query string) string {
+	t.Helper()
+	rows, err := db.Query("EXPLAIN QUERY PLAN "+query, make([]any, 16)[:sqlParams(query)]...)
+	if err != nil {
+		return err.Error()
+	}
+	defer rows.Close()
+	var out string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if rows.Scan(&id, &parent, &unused, &detail) == nil {
+			out += fmt.Sprintf("%d %d %s\n", id, parent, detail)
+		}
+	}
+	return out
+}
+
+func sqlParams(query string) int {
+	n := 0
+	for _, r := range query {
+		if r == '?' {
+			n++
+		}
+	}
+	return n
+}

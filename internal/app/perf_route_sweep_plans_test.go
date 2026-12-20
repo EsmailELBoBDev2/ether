@@ -130,16 +130,63 @@ type sweepSQLiteLoop struct {
 	// A full index walk is relevant when it feeds a temporary sort.
 	indexed     bool
 	rangeLookup bool
+	// index is the named index the loop reads, which also names its table.
+	// It is empty for a plain scan, a rowid lookup and an automatic index.
+	index string
+	// equal is how many leading index columns the loop's constraint fixes
+	// with an equality before its range starts.
+	equal int
+}
+
+// sweepSQLiteNode is any other plan line. CO-ROUTINE and MATERIALIZE name
+// a subquery or CTE whose rows a sibling loop of the same name then reads.
+type sweepSQLiteNode struct {
+	parent int
+	detail string
 }
 
 var sweepSQLiteFrom = regexp.MustCompile(`(?i)\b(?:FROM|JOIN)\s+`)
 var sweepSQLiteSource = regexp.MustCompile(`(?i)^(?:main\.)?(\w+)(?:\s+(?:AS\s+)?(\w+))?`)
+var sweepSQLiteIndex = regexp.MustCompile(`\bUSING (?:COVERING )?INDEX (\S+)`)
+var sweepSQLiteConstraint = regexp.MustCompile(`\(([^()]*)\)\s*$`)
+
+func parseSweepSQLiteLoop(parent int, detail string) (sweepSQLiteLoop, bool) {
+	kind, rest, _ := strings.Cut(detail, " ")
+	name, access, _ := strings.Cut(rest, " ")
+	if (kind != "SCAN" && kind != "SEARCH") || name == "" || strings.Contains(access, "VIRTUAL TABLE INDEX") {
+		return sweepSQLiteLoop{}, false
+	}
+	loop := sweepSQLiteLoop{
+		parent: parent, name: name, scan: kind == "SCAN",
+		indexed: strings.Contains(access, " INDEX "), rangeLookup: strings.ContainsAny(access, "<>"),
+	}
+	if match := sweepSQLiteIndex.FindStringSubmatch(access); match != nil {
+		loop.index = match[1]
+	}
+	if match := sweepSQLiteConstraint.FindStringSubmatch(access); match != nil {
+		for _, term := range strings.Split(match[1], " AND ") {
+			if !strings.HasSuffix(term, "=?") || strings.ContainsAny(term, "<>") {
+				break
+			}
+			loop.equal++
+		}
+	}
+	return loop, true
+}
 
 // The pinned modernc driver exposes DBStatus but has no statement status API.
 // EQP supplies the loop shape, and counts from the fixture give a full scan's
 // size. Temporary B-trees fed by whole scans or index ranges use the input
-// table size as a conservative estimate. A sort over point lookups alone
+// size as a conservative estimate: the whole table, or for a range that
+// follows an equality on the index's leading columns, the most rows any one
+// value of those columns has in the fixture. A sort over point lookups alone
 // contributes no estimated unbounded work.
+//
+// A loop is sized from the table its plan reads. A named index identifies its
+// table exactly. A loop that reads a sibling CO-ROUTINE or MATERIALIZE of the
+// same name reads that subquery's bounded output, whose own loops are counted
+// where they appear. Only the remaining loops fall back to the aliases in the
+// statement text, where one name can be both a subquery and a table.
 func (p *routeSweepPlans) sqlite(ctx context.Context, db *sql.DB, query string) (perfharness.SweepWork, error) {
 	_, params := store.Rebind(query)
 	rows, err := db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+query, make([]any, params)...)
@@ -148,6 +195,7 @@ func (p *routeSweepPlans) sqlite(ctx context.Context, db *sql.DB, query string) 
 	}
 	defer rows.Close()
 	var loops []sweepSQLiteLoop
+	var nodes []sweepSQLiteNode
 	sorts := make(map[int]int64)
 	for rows.Next() {
 		var id, parent, unused int
@@ -159,21 +207,28 @@ func (p *routeSweepPlans) sqlite(ctx context.Context, db *sql.DB, query string) 
 			sorts[parent]++
 			continue
 		}
-		kind, rest, _ := strings.Cut(detail, " ")
-		name, access, _ := strings.Cut(rest, " ")
-		if (kind != "SCAN" && kind != "SEARCH") || name == "" || strings.Contains(access, "VIRTUAL TABLE INDEX") {
+		if loop, ok := parseSweepSQLiteLoop(parent, detail); ok {
+			loops = append(loops, loop)
 			continue
 		}
-		loops = append(loops, sweepSQLiteLoop{
-			parent: parent, name: name, scan: kind == "SCAN",
-			indexed: strings.Contains(access, " INDEX "), rangeLookup: strings.ContainsAny(access, "<>"),
-		})
+		nodes = append(nodes, sweepSQLiteNode{parent: parent, detail: detail})
 	}
 	if err := rows.Err(); err != nil {
 		return perfharness.SweepWork{}, err
 	}
 	if err := rows.Close(); err != nil {
 		return perfharness.SweepWork{}, err
+	}
+	transient := make(map[int]map[string]bool)
+	for _, node := range nodes {
+		for _, prefix := range []string{"CO-ROUTINE ", "MATERIALIZE "} {
+			if name, ok := strings.CutPrefix(node.detail, prefix); ok && name != "" {
+				if transient[node.parent] == nil {
+					transient[node.parent] = make(map[string]bool)
+				}
+				transient[node.parent][strings.ToLower(name)] = true
+			}
+		}
 	}
 	aliases := make(map[string]string)
 	for _, from := range sweepSQLiteFrom.FindAllStringIndex(query, -1) {
@@ -188,14 +243,22 @@ func (p *routeSweepPlans) sqlite(ctx context.Context, db *sql.DB, query string) 
 		if !scan && (sortCount == 0 || !loop.scan && !loop.rangeLookup) {
 			continue
 		}
-		table := loop.name
-		// EQP uses aliases for base tables and also reports scans of CTEs and
-		// transient results. Only size physical tables in the fixture.
-		if alias := aliases[strings.ToLower(table)]; alias != "" {
-			table = alias
-		}
 		var physical string
-		err := db.QueryRowContext(ctx, `SELECT name FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE`, table).Scan(&physical)
+		var err error
+		switch {
+		case loop.index != "":
+			err = db.QueryRowContext(ctx, `SELECT tbl_name FROM main.sqlite_schema WHERE type='index' AND name=? COLLATE NOCASE`, loop.index).Scan(&physical)
+		case transient[loop.parent][strings.ToLower(loop.name)]:
+			continue
+		default:
+			// EQP uses aliases for base tables and also reports scans of CTEs
+			// and transient results. Only size physical tables in the fixture.
+			table := loop.name
+			if alias := aliases[strings.ToLower(table)]; alias != "" {
+				table = alias
+			}
+			err = db.QueryRowContext(ctx, `SELECT name FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE`, table).Scan(&physical)
+		}
 		if err == sql.ErrNoRows {
 			continue
 		}
@@ -209,9 +272,63 @@ func (p *routeSweepPlans) sqlite(ctx context.Context, db *sql.DB, query string) 
 		if scan {
 			work.ScanRows += n
 		}
+		if !loop.scan && loop.equal > 0 {
+			// The range reads one value of its leading equality columns.
+			if n, err = p.countPrefix(ctx, db, physical, loop.index, loop.equal, n); err != nil {
+				return work, err
+			}
+		}
 		work.SortRows += n * sortCount
 	}
 	return work, nil
+}
+
+// countPrefix returns the most rows any one value of the index's first
+// columns has in the fixture. That bounds a range read after an equality on
+// those columns whatever the bound value is, and it still grows when the
+// rows behind one value grow with the library. An index this cannot read
+// column by column (an expression or the rowid) keeps the table's size.
+func (p *routeSweepPlans) countPrefix(ctx context.Context, db *sql.DB, table, index string, columns int, whole int64) (int64, error) {
+	if index == "" {
+		return whole, nil
+	}
+	key := fmt.Sprintf("%s.%s/%d", table, index, columns)
+	if n, ok := p.rows[key]; ok {
+		return n, nil
+	}
+	rows, err := db.QueryContext(ctx, `SELECT cid, name FROM pragma_index_xinfo(?) WHERE key=1 ORDER BY seqno`, index)
+	if err != nil {
+		return 0, err
+	}
+	var names []string
+	usable := true
+	for rows.Next() && len(names) < columns {
+		var cid int
+		var name sql.NullString
+		if err := rows.Scan(&cid, &name); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		if cid < 0 || !name.Valid {
+			usable = false
+		}
+		names = append(names, sweepQuoteIdentifier(name.String))
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	n := whole
+	if usable && len(names) == columns {
+		// NULLs form one group here although an equality never matches
+		// them, which can only make the bound larger.
+		group := strings.Join(names, ",")
+		if err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(n),0) FROM (SELECT COUNT(*) AS n FROM main.`+
+			sweepQuoteIdentifier(table)+` GROUP BY `+group+`)`).Scan(&n); err != nil {
+			return 0, err
+		}
+	}
+	p.rows[key] = n
+	return n, nil
 }
 
 type sweepPostgresNode struct {

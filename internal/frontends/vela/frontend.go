@@ -414,6 +414,27 @@ func (i *instance) Listeners() []frontend.ListenerSpec {
 	}
 	return append(specs, shared...)
 }
+
+func (i *instance) MatchesDedicatedSharedRoute(path string) bool {
+	rest, media := strings.CutPrefix(path, "/sessions/media/")
+	if !media {
+		return path == "/vela" || strings.HasPrefix(path, "/vela/")
+	}
+	id, tail, ok := strings.Cut(rest, "/")
+	if !ok || id == "" {
+		return false
+	}
+	// Disc menu streams have their own route and session store.
+	if _, disc := discMediaGrant(tail); disc {
+		return i.discs != nil && i.discs.HasSession(id)
+	}
+	// Choose by session identity before checking the grant or profile. A
+	// denied request for a Vela session stays with the Vela handler.
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.sessions[id] != nil
+}
+
 func (*instance) Discovery() []frontend.Announcer { return nil }
 func (i *instance) Status(context.Context) frontend.Status {
 	return frontend.Status{TargetVersion: "0", Conformance: "unverified", WebPlayerReady: webclient.VelaReady(i.assets)}
@@ -1643,7 +1664,7 @@ func (i *instance) serveMedia(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 	}
-	if grant, resource, found := strings.Cut(tail, "/"); found && strings.HasPrefix(resource, "disc/") {
+	if grant, disc := discMediaGrant(tail); disc {
 		if device, found := i.serveDiscMedia(w, r, id, grant); found {
 			sessionID, clientID = id, device
 		}

@@ -57,6 +57,14 @@ type ListenerSpec struct {
 	// listeners without binding a new port.
 	SharedOnDedicated bool `json:"sharedOnDedicated,omitempty"`
 }
+
+// DedicatedSharedRouteMatcher limits a shared mount on another frontend's
+// dedicated listener to paths the sharing frontend owns. It does not authorize
+// requests; the selected handler still performs all access checks.
+type DedicatedSharedRouteMatcher interface {
+	MatchesDedicatedSharedRoute(path string) bool
+}
+
 type Status struct {
 	WebPlayerReady     bool      `json:"webPlayerReady,omitempty"`
 	Mounted            bool      `json:"mounted"`

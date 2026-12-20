@@ -54,13 +54,20 @@ func OwnerCollectionMatchSQL(d store.Dialect, keySQL string, labels []string) (s
 // uncorrelated list, read once per statement). Its cost follows the page,
 // not the size of the named collections, which the IN list of
 // OwnerCollectionMatchSQL reads in full.
+//
+// The unary + keeps cm.spec_id out of index selection, so the primary key
+// (spec_id, pos) cannot drive the probe through every member of the named
+// collections; the member key index (collections_member_lookup) is the
+// only index left. No INDEXED BY: that is a prepare error when the index
+// is missing, and a share verdict must not depend on another component's
+// index existing (an error denies the title).
 func OwnerCollectionProbeSQL(d store.Dialect, keySQL string, labels []string) (string, []any) {
 	if d == store.Postgres {
 		return OwnerCollectionMatchSQL(d, keySQL, labels)
 	}
 	match, args := collectionMatchSQL(d, "json_extract(cs.spec_json, '$.name')", labels)
-	return "EXISTS (SELECT 1 FROM collections_members cm INDEXED BY collections_members_title WHERE cm.key=(" + keySQL +
-		") AND cm.shared=1 AND cm.spec_id IN (SELECT cs.id FROM collections_specs cs WHERE cs.owner_user_id=0 AND cs.builtin=0 AND " +
+	return "EXISTS (SELECT 1 FROM collections_members cm WHERE cm.key=(" + keySQL +
+		") AND cm.shared=1 AND +cm.spec_id IN (SELECT cs.id FROM collections_specs cs WHERE cs.owner_user_id=0 AND cs.builtin=0 AND " +
 		match + ") LIMIT 1 OFFSET 0)", args
 }
 

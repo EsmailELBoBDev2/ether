@@ -1565,9 +1565,17 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 	if e.opts.Collections == nil || len(placed) == 0 {
 		return nil, 0
 	}
+	requests, scopeKey := e.ownerRowScopes(pl, user)
+	if !wait && core.LiveApp(ctx) == "vela" && core.LocalResponse(ctx) {
+		if rows, complete := e.materializedOwnerRows(ctx, user, section, placed, requests, model); complete {
+			// A materialized collection already has a shared publication and
+			// its own refresh schedule. Publishing a viewer's copy would move
+			// Home's revision while assembling the same saved members.
+			return rows, -1
+		}
+	}
 	prefix, scope := e.ownerScopeKey(user, pl)
 	_, viewerScope := e.ownerViewerScope(user, pl)
-	requests, scopeKey := e.ownerRowScopes(pl, user)
 	scope += scopeKey
 	var revisions map[string]string
 	if source, ok := e.opts.Collections.(interface {
@@ -1680,6 +1688,39 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 		}
 	}
 	return out, version
+}
+
+func (e *Engine) materializedOwnerRows(ctx context.Context, user *core.User, section core.MediaType, placed []string, scopes map[string]core.CollectionRowScopes, model *userModel) ([]*candRow, bool) {
+	reader, ok := e.opts.Collections.(interface {
+		LayoutMaterializedRow(context.Context, *core.User, string) (*core.CollectionRow, bool)
+	})
+	if !ok {
+		return nil, false
+	}
+	var taste *Taste
+	if model != nil {
+		taste = model.taste
+	}
+	var rows []*candRow
+	for _, id := range placed {
+		if strings.HasPrefix(id, seasonalTemplateRef) {
+			return nil, false
+		}
+		read := ctx
+		if scope := scopes[id]; scope.Select != nil {
+			read = core.WithCollectionRowScopes(read, scope)
+		}
+		row, complete := reader.LayoutMaterializedRow(read, user, id)
+		if !complete {
+			return nil, false
+		}
+		if row != nil {
+			if candidate := e.ownerCandidate(*row, section, taste); candidate != nil {
+				rows = append(rows, candidate)
+			}
+		}
+	}
+	return rows, true
 }
 
 func (g ownerGoodEntry) served() (core.CollectionRow, time.Time, bool) {

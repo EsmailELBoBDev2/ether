@@ -3,6 +3,7 @@ package collections
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -69,6 +70,34 @@ func (s *Service) LayoutRow(ctx context.Context, user *core.User, hc core.HubCon
 	if err != nil {
 		return nil, err
 	}
+	return s.layoutStoredRow(ctx, user, row)
+}
+
+// LayoutMaterializedRow serves complete, scheduled membership directly. Live
+// and partial collections still use the placed-row refresh path, which can
+// do source work that a client read cannot do.
+func (s *Service) LayoutMaterializedRow(ctx context.Context, user *core.User, id string) (*core.CollectionRow, bool) {
+	if strings.HasPrefix(id, "plugin:") {
+		return nil, false
+	}
+	row, err := s.rowByID(ctx, id)
+	if errors.Is(err, core.ErrNotFound) {
+		return nil, true
+	}
+	if err != nil || row.spec.Refresh == RefreshLive || row.partialBuild || row.lastBuilt.IsZero() || row.buildHash == "" {
+		return nil, false
+	}
+	if _, dynamic := etherSource(row.spec); dynamic || rowNeedsPluginServing(row.spec) {
+		return nil, false
+	}
+	if !visible(row, user) {
+		return nil, true
+	}
+	out, err := s.layoutStoredRow(core.WithPublishedCollectionReads(core.WithLocalResponse(ctx)), user, row)
+	return out, err == nil
+}
+
+func (s *Service) layoutStoredRow(ctx context.Context, user *core.User, row *specRow) (*core.CollectionRow, error) {
 	if !visible(row, user) {
 		return nil, core.ErrNotFound
 	}

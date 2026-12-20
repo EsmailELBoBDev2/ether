@@ -1003,6 +1003,8 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 				revision, err = experience.ReadPlexHomeRevision(ctx, db, u.ID, pending, policy, sources, collectionID)
 				revision.SectionGateFallback, revision.SectionUsesRules = fallback, usesRules
 				revision.SharedSectionGate = frontend.PostgresDatabase(db)
+			} else if protocol == "vela" {
+				revision, err = experience.ReadVelaHomeRevision(ctx, db, u.ID, pending)
 			} else {
 				var viewerRevision experience.ViewerRevision
 				viewerRevision, err = experience.ReadViewerRevision(ctx, db, u.ID, pending)
@@ -1011,7 +1013,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			if err != nil {
 				return frontend.HomeRevision{}, err
 			}
-			if a.personalize != nil {
+			if a.personalize != nil && (protocol != "vela" || revision.Recommendations == 0) {
 				revision.Recommendations = a.personalize.RecommendationRevisionContext(ctx, u.ID)
 			}
 			if protocol == "plex" || protocol == "vela" {

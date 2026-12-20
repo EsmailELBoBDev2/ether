@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -395,7 +396,17 @@ func (s *Service) rowByID(ctx context.Context, id string) (*specRow, error) {
 
 // rowsByIDs reads multiple spec rows by integer ID in one query per chunk.
 func (s *Service) rowsByIDs(ctx context.Context, ids []int64) (map[int64]*specRow, error) {
-	return s.readRowsByIDs(ctx, ids, false)
+	if !reqmemo.PageSnapshot(ctx) || len(ids) == 0 {
+		return s.readRowsByIDs(ctx, ids, false)
+	}
+	ids = slices.Clone(ids)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	// Membership and card checks on the same page can read the same specs.
+	// Share only the specs, and run each check's own admission on them.
+	return reqmemo.Do(ctx, fmt.Sprintf("collections:specs:%p:%v", s, ids), func() (map[int64]*specRow, error) {
+		return s.readRowsByIDs(ctx, ids, false)
+	})
 }
 
 // collectionIDSet binds collection IDs as one relational set on both stores.

@@ -7,7 +7,53 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/homepublish"
 )
+
+type materializedCollections struct {
+	gatedCollections
+	rowsByViewer map[int64]*core.CollectionRow
+}
+
+func (c *materializedCollections) LayoutMaterializedRow(_ context.Context, u *core.User, id string) (*core.CollectionRow, bool) {
+	row, complete := c.rowsByViewer[u.ID]
+	return row, id == "6" && complete
+}
+
+func TestVelaMaterializedCollectionDoesNotRepublishHome(t *testing.T) {
+	cols := &materializedCollections{}
+	h := newHarness(t, func(o *Options) {
+		o.Collections = cols
+	})
+	cols.rowsByViewer = map[int64]*core.CollectionRow{
+		7: {CollectionID: "6", Hub: core.Hub{
+			ID: "collection.6", Type: core.TypeMovie, Title: "Saved movies",
+			Items: []core.Title{h.cat.titles[movieKey(8, 0)], h.cat.titles[movieKey(8, 1)], h.cat.titles[movieKey(8, 2)]},
+		}},
+		8: nil, // this viewer has no visible members
+	}
+	mustSavePage(t, h.e, rpage(core.PageHome, prow(KindCollectionPrefix+"6", core.PlacementPinned, 1)))
+	ctx := core.WithLocalResponse(core.WithLiveApp(t.Context(), "vela"))
+	before, err := homepublish.Revision(ctx, h.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int64{7, 8} {
+		u := &core.User{ID: id, MaxContentRating: "PG"}
+		plan := h.e.planFor(ctx, id, surfHome)
+		rows, version := h.e.ownerRows(ctx, u, hubContext(testNow, core.DeviceTV), "", plan, false, nil)
+		if version >= 0 || (len(rows) == 1) != (id == 7) {
+			t.Fatalf("viewer %d: rows=%d owner version=%d", id, len(rows), version)
+		}
+	}
+	h.e.mu.Lock()
+	builds := len(h.e.owner)
+	h.e.mu.Unlock()
+	after, err := homepublish.Revision(ctx, h.db)
+	if err != nil || before != after || builds != 0 {
+		t.Fatalf("saved members started a second publication: revision=%d→%d pending=%d err=%v", before, after, builds, err)
+	}
+}
 
 // gatedCollections serves fixed owner rows, but each fetch blocks until the
 // test opens the gate (a cold catalogue index or a slow collection build).

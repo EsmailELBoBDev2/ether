@@ -230,14 +230,16 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 				// viewer revision and grant deadlines still match.
 				hitCtx := r.Context()
 				err := i.validateBootstrapRows(hitCtx, entry.rows, entry.expires)
+				evidence := err == nil && i.bootstrapEntryLive(entry) && entry.checks.Valid(hitCtx)
 				live := i.bootstrapEntryLive(entry)
-				evidence := err == nil && live && entry.checks.Valid(hitCtx)
-				if evidence {
+				fresh := entry.freshness == i.bootstrapFreshness() && screensGeneration == i.screensGeneration()
+				if evidence && live && fresh {
 					varyLanguage(w)
 					cacheWithRevision(w, r, entry.payload, before.Viewer)
 					return
 				}
-				slog.DebugContext(hitCtx, "Vela bootstrap cache revalidation missed", "rows_valid", err == nil, "entry_live", live)
+				slog.DebugContext(hitCtx, "Vela bootstrap cache revalidation missed",
+					"rows_valid", err == nil, "entry_live", live, "evidence_valid", evidence, "freshness_matches", fresh)
 				if err != nil && !retryBootstrap(err) {
 					fail(w, err, r)
 					return

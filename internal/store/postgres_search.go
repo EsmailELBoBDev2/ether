@@ -151,10 +151,22 @@ const indexBuildUnlockTimeout = 5 * time.Second
 // took the session (and so ran build), and build's own error as it is,
 // lock timeouts and deadlocks included. Without the session it returns
 // (false, nil), or the error that kept it from asking for it.
+//
+// While a node's open waits for the migration lock it holds the "opener
+// waiting" marker (beginPostgresMigration), and a builder that takes the
+// session then hands it back at once, as if another held it: the open is
+// owed the session next. That hand-back is not a release: whoever is told
+// would only find the marker again. The open's own end is (indexBuildReleased
+// after the migration, and the server's announcement once it is up).
 func tryPostgresIndexBuild(ctx context.Context, db *sql.DB, build func(*sql.Conn) error) (held bool, err error) {
+	released := false
 	defer func() {
-		// After the session is closed and its locks are released.
-		if held {
+		// After the session is closed and its locks are released. An unlock
+		// that did not finish (a connection that stopped answering) may
+		// leave them held until PostgreSQL notices the session is gone:
+		// nobody is told the session is free, and the next database check
+		// picks up what waits for it.
+		if held && released {
 			indexBuildReleased(db)
 		}
 	}()
@@ -173,13 +185,29 @@ func tryPostgresIndexBuild(ctx context.Context, db *sql.DB, build func(*sql.Conn
 			// lock a cancelled acquisition may have left uncertain.
 			unlock, cancel := context.WithTimeout(context.WithoutCancel(ctx), indexBuildUnlockTimeout)
 			defer cancel()
-			_, _ = conn.ExecContext(unlock, `SELECT pg_advisory_unlock_all()`)
+			_, uerr := conn.ExecContext(unlock, `SELECT pg_advisory_unlock_all()`)
+			released = uerr == nil
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		}()
 	}
 	if err != nil || !acquired {
 		return false, err
 	}
+	// Taking the marker alone means no open waits; it is let go in the same
+	// statement, so a waiting open finds it free at its next try.
+	var openerWaiting bool
+	if err := conn.QueryRowContext(ctx, `SELECT CASE WHEN pg_try_advisory_lock(?, hashtext(current_schema()))
+		THEN NOT pg_advisory_unlock(?, hashtext(current_schema())) ELSE true END`, openerWaitingKey, openerWaitingKey).Scan(&openerWaiting); err != nil || openerWaiting {
+		return false, err
+	}
+	// The database-wide lock is not announced across schemas: a builder
+	// that finds it held by another schema's build stops (queued, for the
+	// repair) and is not told when that build ends, since that schema's
+	// releases go to its own nodes. The next database check picks it up.
+	// Announcing this schema's hand-back here instead would only wake this
+	// schema's other queued builders into the same held lock, each waking
+	// the next, for as long as the other build runs. Several Ether schemas
+	// in one database is rare (ResetSchema, a search_path per server).
 	if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(CAST(? AS BIGINT))`, lockHash("background-index-build")).Scan(&acquired); err != nil || !acquired {
 		return false, err
 	}

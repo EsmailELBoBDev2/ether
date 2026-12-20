@@ -546,7 +546,10 @@ type IndexRepairStatus struct {
 	Queued bool
 	// Failed is "name: cause" of an index of Missing whose build failed.
 	// It is not built again until the next database check (the maintenance
-	// task or the owner's), or until the server starts again.
+	// task or the owner's), or until the server starts again. A release of
+	// the session heard meanwhile compares the list with the live schema
+	// again, so an index another node has built since (in a cluster, the
+	// leader's maintenance) leaves it.
 	Failed string
 }
 
@@ -652,9 +655,10 @@ func indexRepairWork(name string) string { return "rebuild missing index " + nam
 // NoteIndexBuildReleased records that an index-build session of db's
 // schema was released, by this process (TryPostgresIndexBuild notes its
 // own) or by another node of its cluster, and reports whether the missing-
-// index repair stopped queued behind it and should resume now
-// (ResumeIndexRepair). A release during a pass makes that pass run again if
-// it stops queued.
+// index repair should resume now (ResumeIndexRepair): it stopped queued
+// behind that session, or it still lists missing indexes, which the holder
+// may have built. A release during a pass makes that pass run again if it
+// stops queued.
 func NoteIndexBuildReleased(db *sql.DB) (resume bool) {
 	v, ok := indexRepairs.Load(db)
 	if !ok {
@@ -664,7 +668,18 @@ func NoteIndexBuildReleased(db *sql.DB) (resume bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.released++
-	return !s.running && s.status.Queued
+	return !s.running && s.resumable()
+}
+
+// resumable reports whether a released session resumes the repair: it
+// stopped queued, or it lists indexes still missing, which the holder (a
+// build of another node, in a cluster the leader's maintenance) may have
+// built. Those left are only ones whose build failed (a pass that ends
+// otherwise has built or queued the rest), and a resumed pass skips them,
+// so the resume costs one read of the catalog and builds nothing that
+// failed. Callers hold s.mu.
+func (s *indexRepairState) resumable() bool {
+	return s.status.Queued || len(s.status.Missing) != 0
 }
 
 // RepairMissingIndexes finds the expected indexes db lacks and rebuilds
@@ -693,12 +708,14 @@ func RepairMissingIndexes(ctx context.Context, db *sql.DB, log *slog.Logger) (in
 	return runIndexRepair(ctx, db, log, state, false)
 }
 
-// ResumeIndexRepair runs the missing-index repair pass that stopped queued
-// behind another holder of the index-build session, when one did and no
-// pass runs; otherwise it does nothing. The indexes whose build failed are
-// left for the next database check (RepairMissingIndexes), so a build that
-// keeps failing is not repeated each time some builder releases the
-// session.
+// ResumeIndexRepair runs the missing-index repair pass after a release of
+// the index-build session, when the last pass stopped queued behind another
+// holder or still lists missing indexes, and no pass runs; otherwise it does
+// nothing. The resumed pass compares with the live schema again, so the
+// indexes another node built since leave the list. The indexes whose build
+// failed are left for the next database check (RepairMissingIndexes), so a
+// build that keeps failing is not repeated each time some builder releases
+// the session.
 func ResumeIndexRepair(ctx context.Context, db *sql.DB, log *slog.Logger) (int, error) {
 	if db == nil {
 		return 0, nil
@@ -709,7 +726,7 @@ func ResumeIndexRepair(ctx context.Context, db *sql.DB, log *slog.Logger) (int, 
 	}
 	state := v.(*indexRepairState)
 	state.mu.Lock()
-	if state.running || !state.status.Queued {
+	if state.running || !state.resumable() {
 		state.mu.Unlock()
 		return 0, nil
 	}

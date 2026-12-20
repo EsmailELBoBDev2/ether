@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -270,36 +271,87 @@ func migratePostgres(ctx context.Context, db *sql.DB, gate MigrationGate, progre
 }
 
 // beginPostgresMigration begins the migration transaction holding the
-// migration lock. It never waits for the lock inside the database: a
-// statement blocked on it holds a snapshot, and the index-build session
-// that holds the same lock (TryPostgresIndexBuild) runs CREATE INDEX
-// CONCURRENTLY, which waits for every snapshot older than its own. The two
-// would wait for each other until PostgreSQL ended one as a deadlock: the
-// open, which then failed the node's start, or the build. Instead each try
-// is a transaction of its own that asks once and, when the lock is taken,
-// ends before the next: between tries this node holds no snapshot. The wait
-// has no limit; it ends when the holder is done.
-func beginPostgresMigration(ctx context.Context, db *sql.DB, log *slog.Logger) (*sql.Tx, error) {
+// migration lock, on a connection of its own; done returns that connection
+// once the transaction has ended. It never waits for the lock inside the
+// database: a statement blocked on it holds a snapshot, and the index-build
+// session that holds the same lock (TryPostgresIndexBuild) runs CREATE
+// INDEX CONCURRENTLY, which waits for every snapshot older than its own.
+// The two would wait for each other until PostgreSQL ended one as a
+// deadlock: the open, which then failed the node's start, or the build.
+// Instead each try is a transaction of its own that asks once and, when the
+// lock is taken, ends before the next: between tries this node holds no
+// snapshot. The wait has no limit; it ends when the holder is done.
+//
+// Asking without waiting gives the open no place in line, so builders that
+// take the session one after another (a repair pass over several indexes, a
+// release's deferred index migrations, other nodes' queued passes) would
+// each go first. So from its first try until it holds the lock, the open
+// holds the "opener waiting" marker, a shared session-level advisory lock on
+// its idle connection, which holds no snapshot. Every builder looks for it
+// right after it takes the session and, while it is held, hands the session
+// back at once (tryPostgresIndexBuild). The open so waits for the build
+// that holds the session when it arrives, never for a chain of them.
+func beginPostgresMigration(ctx context.Context, db *sql.DB, log *slog.Logger) (tx *sql.Tx, done func(), err error) {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	marked := false
+	done = func() {
+		if marked {
+			unlock, cancel := context.WithTimeout(context.WithoutCancel(ctx), indexBuildUnlockTimeout)
+			_, err := conn.ExecContext(unlock, `SELECT pg_advisory_unlock_shared(?, hashtext(current_schema()))`, openerWaitingKey)
+			cancel()
+			if err != nil {
+				// The session goes, and the marker with it.
+				_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+			}
+		}
+		_ = conn.Close()
+	}
+	defer func() {
+		if err != nil {
+			done()
+			done = nil
+		}
+	}()
 	var since time.Time
 	pause := migrationLockFirstPause
 	for {
-		tx, err := db.BeginTx(ctx, nil)
+		if !marked {
+			// A builder looking for the marker holds it alone for that one
+			// statement; then this asks again at the next try.
+			if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock_shared(?, hashtext(current_schema()))`, openerWaitingKey).Scan(&marked); err != nil {
+				return nil, nil, fmt.Errorf("store: migration lock: %w", err)
+			}
+		}
+		tx, err := conn.BeginTx(ctx, nil)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		var acquired bool
 		if err := tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock(?, hashtext(current_schema()))`, migrationLockKey).Scan(&acquired); err != nil {
 			_ = tx.Rollback()
-			return nil, fmt.Errorf("store: migration lock: %w", err)
+			return nil, nil, fmt.Errorf("store: migration lock: %w", err)
 		}
 		if acquired {
+			if marked {
+				// The migration lock keeps builders out from here on. A
+				// session-level lock is let go at once, whatever becomes of
+				// the transaction.
+				if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_unlock_shared(?, hashtext(current_schema()))`, openerWaitingKey); err != nil {
+					_ = tx.Rollback()
+					return nil, nil, fmt.Errorf("store: migration lock: %w", err)
+				}
+				marked = false
+			}
 			if !since.IsZero() {
 				log.Info("database: the other schema or index work is done; migrating", "waited", time.Since(since).Round(time.Millisecond))
 			}
-			return tx, nil
+			return tx, done, nil
 		}
 		if err := tx.Rollback(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if since.IsZero() {
 			since = time.Now()
@@ -309,12 +361,18 @@ func beginPostgresMigration(ctx context.Context, db *sql.DB, log *slog.Logger) (
 		select {
 		case <-ctx.Done():
 			t.Stop()
-			return nil, ctx.Err()
+			return nil, nil, ctx.Err()
 		case <-t.C:
 		}
 		pause = min(pause*2, migrationLockMaxPause)
 	}
 }
+
+// openerWaitingKey is the first half of the "opener waiting" marker
+// ("Etho"), held shared by each open that waits for the migration lock
+// (beginPostgresMigration); the second half is the schema's hash, as for
+// migrationLockKey.
+const openerWaitingKey int32 = 0x4574686f
 
 // The pause between two tries for the migration lock starts short, since
 // most holders keep it for a moment, and grows to a second.
@@ -327,11 +385,18 @@ func migratePostgresWithLog(ctx context.Context, db *sql.DB, log *slog.Logger, g
 	if log == nil {
 		log = storeLog()
 	}
-	tx, err := beginPostgresMigration(ctx, db, log)
+	tx, release, err := beginPostgresMigration(ctx, db, log)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() {
+		_ = tx.Rollback()
+		release()
+		// The migration lock is the index-build session's lock too: a
+		// builder of this process that found it taken hears that it is
+		// free, as after a build (TryPostgresIndexBuild).
+		indexBuildReleased(db)
+	}()
 	if _, err := tx.ExecContext(ctx, TranslateDDL(createMigrationsTable)); err != nil {
 		return err
 	}

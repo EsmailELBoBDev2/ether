@@ -233,7 +233,7 @@ func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core
 	if rememberedRelease != "" && ps.SourceReleaseID() == rememberedRelease {
 		clearSDRViewport(&req.Intent.Options)
 	}
-	b.clearRememberedSDRViewport(&req.Intent.Options, ps.Resolution, in.Title, v.ID)
+	b.clearRememberedSDRViewport(ctx, &req.Intent.Options, ps.Resolution, in.Title, v.ID)
 	admission := versionAdmission{caps: req.Caps, opts: req.Intent.Options}
 	// A later switch to Auto uses the viewport declared on the original request.
 	admission.opts.SDRViewportMaxWidth = viewportWidth

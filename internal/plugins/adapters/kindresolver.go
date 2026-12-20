@@ -1054,7 +1054,7 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 		for i, e := range entries {
 			rels[i] = e.variant.Release
 		}
-		if idx, _ := r.resolver.MatchViewerChoice(viewer.ID, title, rels); idx >= 0 && !isStereo(entries[idx]) {
+		if idx, _ := r.resolver.MatchViewerChoice(ctx, viewer.ID, title, rels); idx >= 0 && !isStereo(entries[idx]) {
 			autoIdx = idx
 			autoRemembered = true
 		}
@@ -1385,7 +1385,7 @@ func (r *KindResolver) OpenKindExcluding(ctx context.Context, viewer *core.Viewe
 							live = append(live, src)
 							rels = append(rels, playableSourceRelease(src, item.Title))
 						}
-						if idx, _ := r.resolver.MatchViewerChoice(viewer.ID, title, rels); idx >= 0 {
+						if idx, _ := r.resolver.MatchViewerChoice(ctx, viewer.ID, title, rels); idx >= 0 {
 							explicit := kindResolveResult{sources: sources, skipReason: result.skipReason}
 							if media, oerr := r.openSingleSource(ctx, rec, lib, item, partIdx, live[idx], false, explicit); oerr == nil {
 								media.Release.RememberedVersion = true

@@ -262,6 +262,9 @@ func (s surfaceEditions) WithHubVersionPage(ctx context.Context, viewer *core.Vi
 				return local.WithReleasePage(ctx, viewer, requests)
 			})
 		}
+		// Each card ranks its local files and cached streaming releases.
+		// Read their facts once for the page, after the local-file page.
+		ctx = s.app.resolver.WithVersionPage(ctx, viewer, titles)
 	}
 	return ctx
 }

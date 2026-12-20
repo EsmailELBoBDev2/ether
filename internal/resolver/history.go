@@ -614,7 +614,7 @@ func (s *Service) History(ctx context.Context, f HistoryFilter) ([]HistoryRecord
 		if len(all) > f.Limit {
 			all = all[:f.Limit]
 		}
-		s.projectHistoryPayloadSizes(all)
+		s.projectHistoryPayloadSizes(ctx, all)
 		s.markKept(ctx, all)
 		return all, total, nil
 	}
@@ -660,7 +660,7 @@ func (s *Service) History(ctx context.Context, f HistoryFilter) ([]HistoryRecord
 	if err := rows.Err(); err != nil {
 		return nil, 0, err
 	}
-	s.projectHistoryPayloadSizes(out)
+	s.projectHistoryPayloadSizes(ctx, out)
 	s.markKept(ctx, out)
 	return out, total, nil
 }
@@ -680,7 +680,7 @@ func (s *Service) HistoryEntry(ctx context.Context, id int64) (HistoryRecord, er
 					trace.Candidates = slices.Clone(trace.Candidates)
 					page[0].Trace = &trace
 				}
-				s.projectHistoryPayloadSizes(page)
+				s.projectHistoryPayloadSizes(ctx, page)
 				s.markKept(ctx, page)
 				return page[0], nil
 			}
@@ -695,7 +695,7 @@ func (s *Service) HistoryEntry(ctx context.Context, id int64) (HistoryRecord, er
 	}
 	if err == nil {
 		page := []HistoryRecord{h}
-		s.projectHistoryPayloadSizes(page)
+		s.projectHistoryPayloadSizes(ctx, page)
 		s.markKept(ctx, page)
 		h = page[0]
 	}
@@ -720,7 +720,7 @@ func (s *Service) HistorySearch(ctx context.Context, id int64) ([]SearchCandidat
 
 // projectHistoryPayloadSizes refreshes the displayed bytes of existing history
 // rows with matching probe facts. Repeated rows for the same release share a lookup.
-func (s *Service) projectHistoryPayloadSizes(page []HistoryRecord) {
+func (s *Service) projectHistoryPayloadSizes(ctx context.Context, page []HistoryRecord) {
 	type releaseKey struct {
 		title core.RatingKey
 		id    string
@@ -744,7 +744,7 @@ func (s *Service) projectHistoryPayloadSizes(page []HistoryRecord) {
 				}
 			}
 			if rel.ID != "" {
-				if info, ok := s.probedMediaFor(rel); ok {
+				if info, ok := s.probedMediaIn(ctx, rel); ok {
 					size = core.VersionPayloadSize(0, info)
 				}
 			}

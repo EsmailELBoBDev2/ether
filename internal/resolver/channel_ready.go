@@ -33,7 +33,7 @@ func (s *Service) ReadyChannelRelease(ctx context.Context, req core.ResolveReque
 		if pin, _ := s.pinForResolve(req); pin != nil {
 			results = withRelease(results, pin.Release)
 		}
-		if vc := s.viewerTitleChoiceForResolve(req, channelExcludeSet(req.Exclude, req.SetAsideSlow)); vc != nil {
+		if vc := s.viewerTitleChoiceForResolve(ctx, req, channelExcludeSet(req.Exclude, req.SetAsideSlow)); vc != nil {
 			results = withRelease(results, vc.Release)
 		}
 	}
@@ -90,7 +90,7 @@ func (s *Service) readyChannelFromMode(ctx context.Context, req core.ResolveRequ
 	eligible := func(r core.Release, requireVerified bool) bool {
 		if explicitPrefer && r.ID != req.Prefer || exclude[r.ID] || excludedByRelease(req.ExcludeReleases, r) ||
 			r.Size <= 0 || r.Info.FullSeason || s.isBadRelease(r) || s.recentlyFailedRelease(r) ||
-			!s.ChannelSourceAllowed(r, req.Client, req.Title) || publication.Reject(r) != "" {
+			!s.ChannelSourceAllowed(ctx, r, req.Client, req.Title) || publication.Reject(r) != "" {
 			return false
 		}
 		if requireVerified {
@@ -134,7 +134,7 @@ func (s *Service) readyChannelFromMode(ctx context.Context, req core.ResolveRequ
 	}
 
 	// Saved viewer version choices lead ordinary ranking when ready.
-	if vc := s.viewerTitleChoiceForResolve(req, exclude); vc != nil && route.allowsExplicit(vc.Release) {
+	if vc := s.viewerTitleChoiceForResolve(ctx, req, exclude); vc != nil && route.allowsExplicit(vc.Release) {
 		if idx := slices.IndexFunc(results, func(r core.Release) bool { return r.ID == vc.Release.ID }); idx >= 0 && eligible(results[idx], true) &&
 			s.rememberedChoiceRejectReason(results[idx], s.withBroadcastEpisodes(ctx, sreq, results[idx:idx+1]), exclude) == "" {
 			vReq := req

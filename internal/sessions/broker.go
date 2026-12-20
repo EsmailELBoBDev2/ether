@@ -1453,7 +1453,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			}
 		}
 	}
-	b.clearRememberedSDRViewport(&req.Intent.Options, ps.Resolution, title, v.ID)
+	b.clearRememberedSDRViewport(ctx, &req.Intent.Options, ps.Resolution, title, v.ID)
 	admission := versionAdmission{caps: req.Caps, opts: req.Intent.Options}
 	// A later switch to Auto uses the viewport declared on the original request.
 	admission.opts.SDRViewportMaxWidth = viewportWidth

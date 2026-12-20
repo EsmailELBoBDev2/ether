@@ -100,6 +100,12 @@ func (r *VariantIDs) cacheLocked(id int64, entry variantEntry) {
 	r.byPair[entry.ref] = id
 }
 
+// isVariantID reports whether id is in the block VariantHash and
+// nextVariantID assign from.
+func isVariantID(id int64) bool {
+	return id > variantIDBase && id <= variantIDBase+variantIDSpace
+}
+
 func nextVariantID(id int64) int64 {
 	if id >= variantIDBase+variantIDSpace {
 		return variantIDBase + 1
@@ -383,6 +389,12 @@ func (r *VariantIDs) Lookup(id int64) (VariantRef, bool) {
 	}
 	if core.IsConfiguredVersionPartID(id) {
 		return configuredPartRef(r.db, id)
+	}
+	if !isVariantID(id) {
+		// Every registry id is a VariantHash, probed forward within the
+		// variant block. A rating key or other id outside it is never one,
+		// so a Plex metadata batch does not read the registry once per key.
+		return VariantRef{}, false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -810,7 +810,7 @@ func (s stmtHold) execRecorded(ctx context.Context, args []driver.NamedValue) (d
 	site := statementSite(rec)
 	noteStatementArgs(rec, s.query, site, args)
 	start := time.Now()
-	open := trackStatement(rec, s.query, start)
+	open := trackStatement(rec, s.query, site, start)
 	res, err := s.exec(ctx, args)
 	d := time.Since(start)
 	if rec != nil {
@@ -884,7 +884,7 @@ func (s stmtHold) queryRows(ctx context.Context, args []driver.NamedValue) (driv
 	site := statementSite(rec)
 	noteStatementArgs(rec, s.query, site, args)
 	start := time.Now()
-	open := trackStatement(rec, s.query, start)
+	open := trackStatement(rec, s.query, site, start)
 	rows, err := s.run(ctx, args)
 	d := time.Since(start)
 	if signal {

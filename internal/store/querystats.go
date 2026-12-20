@@ -477,13 +477,14 @@ func (s *QueryStats) TrackAllStatements() { s.trackAll.Store(true) }
 
 type openStatement struct {
 	query   string
+	site    string // where it was issued, while call sites are captured
 	mu      sync.Mutex
 	started time.Time // nonzero while inside a driver call
 	spent   time.Duration
 	rows    int64
 }
 
-func trackStatement(rec recorder, query string, start time.Time) *openStatement {
+func trackStatement(rec recorder, query, site string, start time.Time) *openStatement {
 	if census, ok := rec.(*censusRecorder); ok {
 		rec = census.inner
 	}
@@ -506,7 +507,7 @@ func trackStatement(rec recorder, query string, start time.Time) *openStatement 
 			continue
 		}
 		if open == nil {
-			open = &openStatement{query: query, started: start}
+			open = &openStatement{query: query, site: site, started: start}
 		}
 		s.mu.Lock()
 		if s.openStatements == nil {
@@ -525,7 +526,7 @@ func (s *openStatement) snapshot(now time.Time) StatementStat {
 	if !s.started.IsZero() {
 		d += max(0, now.Sub(s.started))
 	}
-	return StatementStat{SQL: s.query, Count: 1, Rows: s.rows, Time: d, Open: 1}
+	return StatementStat{SQL: s.query, Site: s.site, Count: 1, Rows: s.rows, Time: d, Open: 1}
 }
 
 func (s *openStatement) resume(start time.Time) {

@@ -107,7 +107,12 @@ func (p *routeSweepPlans) measure(ctx context.Context, statements []store.Statem
 			continue
 		}
 		if statement.Open != 0 {
-			return total, fmt.Errorf("scan work unavailable: a database statement is still open")
+			id := sha256.Sum256([]byte(query))
+			where := ""
+			if statement.Site != "" {
+				where = " at " + statement.Site
+			}
+			return total, fmt.Errorf("scan work unavailable: a database statement is still open (SQL %x%s)", id[:6], where)
 		}
 		result, cached := p.work[query]
 		if !cached {

@@ -176,7 +176,7 @@ func measurePGExec(ctx context.Context, domain, query string, args []driver.Name
 		site := statementSite(rec)
 		noteStatementArgs(rec, query, site, args)
 		start := time.Now()
-		open := trackStatement(rec, query, start)
+		open := trackStatement(rec, query, site, start)
 		defer func() {
 			d := time.Since(start)
 			if rec != nil {
@@ -206,7 +206,7 @@ func measurePGQuery(ctx context.Context, domain, query string, args []driver.Nam
 	site := statementSite(rec)
 	noteStatementArgs(rec, query, site, args)
 	start := time.Now()
-	open := trackStatement(rec, query, start)
+	open := trackStatement(rec, query, site, start)
 	rows, err := run()
 	d := time.Since(start)
 	if signal {

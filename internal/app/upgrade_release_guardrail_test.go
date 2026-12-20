@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -43,8 +44,9 @@ var releaseListenDebt = map[string][]string{
 	"v0.4.0": {
 		// Rank rebuilds whose triggers and readers need their own online design.
 		"pluginitems/58", "state_history_projection/1", "pluginitems/71", "pluginitems/55",
-		// Owner-authored On Air looks and configured feeds, not library rows.
-		"onair/7", "onair/8", "availability/10",
+		// Owner-authored On Air looks, configured feeds and the root folders
+		// of configured *arr connections, not library rows.
+		"onair/7", "onair/8", "availability/10", "arr_sync/4",
 	},
 }
 
@@ -468,4 +470,28 @@ func TestGuardFixtureKeep(t *testing.T) {
 	}
 	releaseLibrary(t, "v0.4.1", 1)
 	releaseLibrary(t, "v0.4.1", 10)
+}
+
+// TestReleaseBackfillChunks finishes the upgrade of a v0.4.1 database ten
+// times the guard's size and reports, per step that ran after the server
+// listened, its chunks, the most rows one chunk took and its longest hold.
+// Holds depend on the machine, so they are reported, never asserted.
+func TestReleaseBackfillChunks(t *testing.T) {
+	if os.Getenv("ETHER_RELEASE_HOLDS") == "" {
+		t.Skip("ETHER_RELEASE_HOLDS is not set")
+	}
+	ctx := context.Background()
+	db := openAsServer(t, releaseLibrary(t, "v0.4.1", 10))
+	defer db.Close()
+	if err := store.FinishOnlineUpgrade(ctx, db); err != nil {
+		t.Fatalf("finish the upgrade: %v", err)
+	}
+	backfills := store.OnlineBackfills(ctx, db)
+	sort.Slice(backfills, func(i, j int) bool { return backfills[i].MaxHold > backfills[j].MaxHold })
+	for _, b := range backfills {
+		if !b.Finished {
+			t.Errorf("%s did not finish", b.Migration)
+		}
+		t.Logf("| %s | %d | %d | %s |", b.Migration, b.Chunks, b.MaxRows, b.MaxHold.Round(time.Millisecond))
+	}
 }

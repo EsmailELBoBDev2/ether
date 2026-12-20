@@ -168,7 +168,7 @@ func TestUpgradeBackfillWhileWriting(t *testing.T) {
 			client.run(ctx, worker, episode, ready, stop)
 		}()
 	}
-	beforeUpgrade := func() int64 {
+	duringUpgrade := func() int64 {
 		defer func() {
 			close(stop)
 			writers.Wait()
@@ -179,22 +179,10 @@ func TestUpgradeBackfillWhileWriting(t *testing.T) {
 		before := client.writes.Load()
 		if backend == "postgres" {
 			runDeferredPostgres(t, db)
-			return before
-		}
-		serve, cancel := context.WithCancel(ctx)
-		served := make(chan struct{})
-		defer func() {
-			cancel()
-			<-served
-		}()
-		go func() {
-			defer close(served)
-			store.ServeOnlineWork(serve, db, nil)
-		}()
-		if err := store.DrainOnlineWork(ctx, db); err != nil {
+		} else if err := store.FinishOnlineUpgrade(ctx, db); err != nil {
 			t.Fatal(err)
 		}
-		return before
+		return client.writes.Load() - before
 	}()
 	census.Stop()
 
@@ -216,13 +204,16 @@ func TestUpgradeBackfillWhileWriting(t *testing.T) {
 	if n := client.failed.Load(); n > 0 {
 		failures = append(failures, fmt.Sprintf("%d client writes failed during the upgrade: %s", n, strings.Join(client.firstFailures, "; ")))
 	}
-	if client.writes.Load() == beforeUpgrade {
+	if duringUpgrade == 0 {
 		failures = append(failures, "no client wrote during the upgrade")
 	}
 	if failed := store.UpgradeProgress(ctx, db).Failed; len(failed) != 0 {
 		failures = append(failures, fmt.Sprintf("the online upgrade failed: %v", failed))
 	}
-	writeCensusFailures(&report, failures)
+	for _, failure := range failures {
+		fmt.Fprintf(&report, "\n- %s", failure)
+	}
+	fmt.Fprintln(&report)
 	t.Log("\n" + report.String())
 	if path := os.Getenv(dbCensusReportEnv); path != "" {
 		f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)

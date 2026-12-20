@@ -198,7 +198,7 @@ func TestFranchiseFilteredTotalFollowsWrites(t *testing.T) {
 	folded := false
 	check := func(step string) {
 		t.Helper()
-		where, args, err := c.franchiseMemberWhere(filter)
+		where, args, err := c.franchiseMemberWhere(ctx, filter)
 		if err != nil {
 			t.Fatal(err)
 		}

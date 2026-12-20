@@ -22,6 +22,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/speedtest"
+	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/tmdb"
 	"github.com/braedonsaunders/ether/internal/tvdb"
 	"github.com/braedonsaunders/ether/internal/updater"
@@ -267,11 +268,13 @@ func (a *App) supportStorage() (diagnostics.StorageFact, error) {
 		fact.DatabaseBytes = info.Size()
 		fact.DatabaseKnown = true
 	}
-	if info, err := livestat.Stat(filepath.Join(a.opts.DataDir, "ether.db-wal")); err == nil {
-		fact.WALBytes = info.Size()
-		fact.WALKnown = true
-	} else if fact.DatabaseKnown && errors.Is(err, os.ErrNotExist) {
-		fact.WALKnown = true
+	// The WAL that SQLite writes, named by the connection. One that is
+	// there and cannot be measured is unknown, never 0 bytes.
+	if a.db != nil && store.DialectOf(a.db) == store.SQLite {
+		if size, err := store.WALSize(context.Background(), a.db); err == nil {
+			fact.WALBytes = size
+			fact.WALKnown = true
+		}
 	}
 	if free, err := admin.DiskFree(a.opts.DataDir); err == nil {
 		fact.DiskFreeBytes = free

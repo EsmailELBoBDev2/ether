@@ -9,8 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/url"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -77,21 +75,24 @@ type writeGate struct {
 	orphans atomic.Pointer[weak.Pointer[sql.DB]]
 
 	// The WAL budget of chunk writers (see wal_hold.go). holderChunk says
-	// the holder's turn is a chunk's: its end measures the WAL. walPath is
-	// the database file's WAL, empty for a gate with no file. walHold is
+	// the holder's turn is a chunk's: its end measures the WAL. walFile is
+	// the WAL of the file SQLite opened, set by every connection that opens
+	// it (walPath). walTruncated says the holder's turn truncated the WAL,
+	// so its end knows the size without a measure. walHold is
 	// set while chunk turns are held and walHolds counts the holds so far;
 	// walHolding mirrors walHold for callers without mu. walEvents counts
 	// the events that can let a held WAL be truncated and walKick wakes
 	// the reclaimer for one. The reclaimer runs while reclaiming is set.
-	holderChunk bool
-	walPath     string
-	walBudget   atomic.Int64
-	walHold     *walHold
-	walHolds    int
-	walHolding  atomic.Bool
-	walEvents   atomic.Int64
-	walKick     chan struct{}
-	reclaiming  bool
+	holderChunk  bool
+	walFile      atomic.Pointer[string]
+	walTruncated bool
+	walBudget    atomic.Int64
+	walHold      *walHold
+	walHolds     int
+	walHolding   atomic.Bool
+	walEvents    atomic.Int64
+	walKick      chan struct{}
+	reclaiming   bool
 	// indexBuilds counts the index builds of online work (buildIndexTurn).
 	indexBuilds indexBuildCounts
 }
@@ -124,8 +125,9 @@ func (g *writeGate) beginMaintenance(until time.Time) {
 	// No hold on chunk turns in maintenance mode (see wal_hold.go): the
 	// work that holds the gate here checkpoints by itself.
 	var size int64
+	var sizeErr error
 	if g.walHolding.Load() {
-		size = g.walSize()
+		size, sizeErr = g.walSize()
 	}
 	g.mu.Lock()
 	g.maintRefs++
@@ -134,7 +136,7 @@ func (g *writeGate) beginMaintenance(until time.Time) {
 	}
 	var report func()
 	if g.walHold != nil {
-		report = g.endHoldLocked(size)
+		report = g.endHoldLocked(size, sizeErr)
 	}
 	g.mu.Unlock()
 	if report != nil {
@@ -223,33 +225,16 @@ var (
 // DSN names. In-memory databases are private to their connection and
 // ungated.
 func gateFor(dsn string) *writeGate {
-	path, params, _ := strings.Cut(dsn, "?")
-	if uri, ok := strings.CutPrefix(path, "file:"); ok {
-		options, _ := url.ParseQuery(params)
-		if options.Get("mode") == "memory" {
-			return nil
-		}
-		// SQLite decodes the path in a file URI and accepts localhost.
-		if strings.HasPrefix(uri, "//localhost/") {
-			uri = strings.TrimPrefix(uri, "//localhost")
-		}
-		if decoded, err := url.PathUnescape(uri); err == nil {
-			uri = decoded
-		}
-		path = uri
-	}
-	if path == "" || path == ":memory:" {
+	path := sqliteDSNFile(dsn)
+	if path == "" {
 		return nil
-	}
-	if abs, err := filepath.Abs(filepath.FromSlash(path)); err == nil {
-		path = abs
 	}
 	gatesMu.Lock()
 	defer gatesMu.Unlock()
 	g := gates[path]
 	if g == nil {
 		g = &writeGate{slot: make(chan struct{}, 1), bg: make(chan struct{}, backgroundWriters),
-			walPath: walPathOf(path), walKick: make(chan struct{}, 1)}
+			walKick: make(chan struct{}, 1)}
 		g.walBudget.Store(journalSizeLimit)
 		gates[path] = g
 	}
@@ -683,13 +668,19 @@ func (g *writeGate) release() { g.releaseTurn(true) }
 // fenced truncate passes false: its work is never its own event.
 func (g *writeGate) releaseTurn(wake bool) {
 	g.mu.Lock()
-	chunk, holding := g.holderChunk, g.walHold != nil
+	chunk, holding, truncated := g.holderChunk, g.walHold != nil, g.walTruncated
+	g.walTruncated = false
 	g.mu.Unlock()
 	// The holder still has the turn: no writer of this process adds to the
-	// WAL between this measure and the handoff.
+	// WAL between this measure and the handoff. A turn that truncated the
+	// WAL left it empty, which a WAL that cannot be measured needs to know.
 	var size int64
+	var sizeErr error
 	if chunk || holding {
-		size = g.walSize()
+		size, sizeErr = g.walSize()
+		if sizeErr != nil && truncated {
+			size, sizeErr = 0, nil
+		}
 	}
 	g.mu.Lock()
 	label, started := g.holder, g.started
@@ -701,7 +692,7 @@ func (g *writeGate) releaseTurn(wake bool) {
 	g.pausedUntil = time.Time{}
 	var report func()
 	if chunk || holding {
-		report = g.settleWALLocked(size, chunk)
+		report = g.settleWALLocked(size, sizeErr, chunk)
 	}
 	// A hold that this release began needs no event: its reclaimer starts
 	// with an attempt of its own.

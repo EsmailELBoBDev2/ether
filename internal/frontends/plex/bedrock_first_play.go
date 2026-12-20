@@ -34,18 +34,30 @@ const (
 	coldTVQueuePlayProbeWait = time.Second
 )
 
-func (s *Server) usesSharedSubtitleProbe(pr *Request) bool {
-	if !plexMobileOrTVBedrockClient(pr) || plexFireTV(pr) {
+// Fire TV 2026.24.1 uses the queue's audio row in the player even when
+// /decision later returns real tracks. Only use a shared preparation when
+// playback can validate the same pick against the eventual playback profile.
+func (s *Server) androidTrackPicker(pr *Request) bool {
+	if plexAndroidClient(pr) {
+		return true
+	}
+	if pr == nil || !strings.EqualFold(pr.Product, "Plex for Amazon FireTV") {
 		return false
 	}
+	_, ok := s.playback().(plexPlayHeaderProber)
+	return ok
+}
+
+func (s *Server) usesSharedSubtitleProbe(pr *Request) bool {
 	if googleTVStreamer(pr) {
-		// The Streamer builds its menus from the queue and metadata before
-		// /decision sends the playback profile. Only the shared header probe
-		// can hand off its pick for validation under the eventual play caps.
+		// Profile-less queues need a pick that /decision can validate.
 		_, ok := s.playback().(plexPlayHeaderProber)
 		return ok
 	}
-	return true
+	if plexFireTV(pr) {
+		return s.androidTrackPicker(pr)
+	}
+	return plexMobileOrTVBedrockClient(pr)
 }
 
 func plexFireTV(pr *Request) bool {
@@ -196,7 +208,7 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 		default:
 			return false
 		}
-	} else if sharedTracks && plexAndroidClient(pr) {
+	} else if sharedTracks && s.androidTrackPicker(pr) {
 		// Cached tracks can describe a source the decision is replacing.
 		// On a queue reread, join the existing preparation without starting
 		// one from an otherwise complete row.
@@ -209,7 +221,7 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 		}
 	}
 	versionTail := playIntentVersionWait
-	if plexAndroidClient(pr) {
+	if s.androidTrackPicker(pr) {
 		versionTail = outsideJoinWait
 	}
 	s.runPlayIntentProbes(probeCtx, pr, t, autoProbe, playIntentProbeWait, versionTail)

@@ -1756,7 +1756,7 @@ func (s *Server) metadataStreams(t *frontend.Title, ik playIdentityKey, id int64
 	// Android reuses this row for its first track picker. A release hint
 	// has no selectable stream identity. Keep an Auto action on the detail
 	// page, but never put the synthetic track in a player response.
-	androidAuto := info.Estimated && id == int64(t.Key) && plexAndroidClient(pr) &&
+	androidAuto := info.Estimated && id == int64(t.Key) && s.androidTrackPicker(pr) &&
 		(t.Type == frontend.TypeMovie || t.Type == frontend.TypeEpisode)
 	if androidAuto && (pr.playbackMetadata || !catalogueDetail && pr.versionFlowKey == t.Key) {
 		tracks, _ := s.issuedStreamsWithSourcesMode(t.Key, ik, id, info, sel, pr.User, estimatedAudioOmit, pr)
@@ -1772,8 +1772,9 @@ func (s *Server) metadataStreams(t *frontend.Title, ik playIdentityKey, id int64
 		return s.issuedStreams(t.Key, ik, id, info, sel, pr.User, pr)
 	}
 
-	// Keep presentation-only rows out of the aliases used by later playback
-	// responses. Real tracks and existing estimates still keep their IDs.
+	// The Android Auto action is returned as an audioStreamID on Play.
+	// Keep its estimated binding so the selected real track inherits it
+	// even when the first track has the same codec. Exclude display-only hints.
 	mode := estimatedAudioAnonymous
 	if releaseAudio {
 		mode = estimatedAudioRelease
@@ -1784,8 +1785,9 @@ func (s *Server) metadataStreams(t *frontend.Title, ik playIdentityKey, id int64
 		var trackSources, rows []int
 		for i, source := range sources {
 			st := info.Streams[source]
-			if (releaseAudio || anonymousAudio) && st.Type == "audio" ||
-				firstPlaceholderIndex >= 0 && st.Index >= firstPlaceholderIndex && (st.Type == "video" || st.Type == "audio") {
+			synthetic := firstPlaceholderIndex >= 0 && st.Index >= firstPlaceholderIndex
+			if (st.Type == "audio" && !autoAction && (releaseAudio || anonymousAudio || synthetic)) ||
+				(st.Type == "video" && synthetic) {
 				continue
 			}
 			tracks = append(tracks, out[i])

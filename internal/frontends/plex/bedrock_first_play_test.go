@@ -593,6 +593,10 @@ func TestShieldQueueWithCachedTracksJoinsActiveDecision(t *testing.T) {
 	checkAndroidQueueReplacement(t, "Plex for Android (TV)", "SHIELD Android TV")
 }
 
+func TestFireTVQueueWithCachedTracksJoinsActiveDecision(t *testing.T) {
+	checkAndroidQueueReplacement(t, "Plex for Amazon FireTV", "AFTMA08C15")
+}
+
 func TestGoogleTVQueueWithCachedTracksJoinsActiveDecision(t *testing.T) {
 	checkAndroidQueueReplacement(t, "Plex for Android (TV)", "Google TV Streamer")
 }
@@ -732,6 +736,16 @@ func TestDirectPlayFirstPlayExposesEmbeddedSubtitlesAndSelectsAlwaysOn(t *testin
 			},
 		},
 		{
+			name: "plex-for-fire-tv",
+			headers: []string{
+				"X-Plex-Product", "Plex for Amazon FireTV",
+				"X-Plex-Platform", "Android",
+				"X-Plex-Device", "AFTMA08C15",
+				"X-Plex-Client-Identifier", "plex-firetv-1663",
+				"X-Plex-Session-Identifier", "sess-firetv-1663",
+			},
+		},
+		{
 			// The Streamer omits the profile on its queue and reads metadata
 			// before /decision. Both responses feed its first track menu.
 			name: "plex-for-android-tv-streamer",
@@ -829,7 +843,7 @@ func TestDirectPlayFirstPlayExposesEmbeddedSubtitlesAndSelectsAlwaysOn(t *testin
 			}
 			var sourceResolver core.Resolver = rs
 			var pick *blockedAutoPick
-			if client.name == "plex-for-android-tv-shield" || client.name == "plex-for-android-tv-streamer" {
+			if client.name == "plex-for-android-tv-shield" || client.name == "plex-for-android-tv-streamer" || client.name == "plex-for-fire-tv" {
 				pick = &blockedAutoPick{Resolver: rs, ready: make(chan struct{}), release: make(chan struct{})}
 				sourceResolver = pick
 			}
@@ -1200,14 +1214,25 @@ func (p *coldAndroidAutoPlayback) WarmProbeRelease(*core.User, core.ClientCaps, 
 	return p.facts, "lead", p.ready
 }
 
+type fireTVHeaderPlayback struct{ *coldAndroidAutoPlayback }
+
+func (p *fireTVHeaderPlayback) ProbePlexPlayHeaders(ctx context.Context, u *core.User, k core.RatingKey, caps core.ClientCaps, _ string, _ bool) error {
+	return p.ProbeMetadata(ctx, u, k, caps)
+}
+
 func TestAndroidColdAudioStaysOutOfFirstPlayPicker(t *testing.T) {
-	for _, product := range []string{"Plex for Android (TV)", "Plex for Android (Mobile)"} {
+	for _, product := range []string{"Plex for Android (TV)", "Plex for Android (Mobile)", "Plex for Amazon FireTV"} {
 		t.Run(product, func(t *testing.T) {
 			f := newFixture()
 			defer f.srv.Close()
 			estimate := issue624PlaceholderInfo()
 			pb := &shieldMetadataPlayback{Playback: f.playback, facts: estimate, err: core.ErrPrepareSlow}
-			f.srv.setPlayback(&coldAndroidAutoPlayback{pb})
+			cold := &coldAndroidAutoPlayback{pb}
+			if product == "Plex for Amazon FireTV" {
+				f.srv.setPlayback(&fireTVHeaderPlayback{cold})
+			} else {
+				f.srv.setPlayback(cold)
+			}
 			f.srv.setVariants(&listSlotVariants{byKey: map[core.RatingKey][]core.ReleaseVariant{
 				fightClub.Key: {{ID: core.KindAutoVersionID, Auto: true, Release: core.Release{ID: "lead", Name: "Fjord.Harbor.1080p.H264"}, Info: estimate}},
 			}})

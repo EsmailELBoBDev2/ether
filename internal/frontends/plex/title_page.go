@@ -268,7 +268,7 @@ func (s *Server) projectTitlePageFacts(pr *Request, t *frontend.Title, md *model
 		case 2:
 			// Page hints can come from a different ranked release. Keep
 			// Android's Auto choice until a file supplies its tracks.
-			if plexAndroidClient(pr) && (info.Estimated || info.StreamListIncomplete) {
+			if s.androidTrackPicker(pr) && (info.Estimated || info.StreamListIncomplete) {
 				continue
 			}
 			if !audioShown && audio >= 0 && audio < len(info.Streams) && info.Streams[audio].Codec != "" {

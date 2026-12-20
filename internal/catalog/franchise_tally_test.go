@@ -351,7 +351,17 @@ func TestFranchiseFilteredTotalFollowsWrites(t *testing.T) {
 	check("an upcoming movie was deleted")
 	exec(`UPDATE catalog_titles SET released_ts=? WHERE key=?`, released, int64(core.MovieKey(10)))
 	check("an upcoming movie gained a past date")
+
+	// Multiple delta events per franchise must still produce one
+	// correction. Before settling, franchise 80 has due titles and delta
+	// events, while franchise 90 is still represented only by its deltas.
+	movie(12, 80, upcoming)
+	movie(13, 80, upcoming)
+	later := now.Add(96 * time.Hour).Unix()
+	movie(14, 90, later)
+	movie(15, 90, later)
 	now = now.Add(72 * time.Hour)
+	check("due titles overlap the unfolded delta collections")
 	if _, _, err := c.settleTallyPending(ctx); err != nil {
 		t.Fatal(err)
 	}

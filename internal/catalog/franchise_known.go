@@ -309,9 +309,19 @@ func (c *Catalog) franchiseFilteredTotal(ctx context.Context, f core.Filter, mem
 		UNION SELECT collection_id FROM catalog_franchise_known_delta) c
 		CROSS JOIN catalog_franchises f ON f.collection_id=c.collection_id WHERE f.member_count>=2`
 	if store.DialectOf(c.db) == store.Postgres {
-		touched = `(SELECT x.collection_id FROM (` + unsettled + `) u
+		// Only the collection IDs matter here, even when their events sum
+		// to zero. Seek past each ID's entire run in the existing index
+		// instead of reading and deduplicating every queued event.
+		touched = `(WITH RECURSIVE delta_collections(collection_id) AS (
+			(SELECT collection_id FROM catalog_franchise_known_delta ORDER BY collection_id LIMIT 1)
+			UNION ALL
+			SELECT next_delta.collection_id FROM delta_collections prev
+			CROSS JOIN LATERAL (SELECT d.collection_id FROM catalog_franchise_known_delta d
+				WHERE d.collection_id>prev.collection_id ORDER BY d.collection_id LIMIT 1) next_delta
+		)
+		SELECT x.collection_id FROM (` + unsettled + `) u
 		CROSS JOIN LATERAL (SELECT t.collection_id FROM catalog_titles t WHERE t.key=u.key AND t.collection_id>0 OFFSET 0) x
-		UNION SELECT collection_id FROM catalog_franchise_known_delta) c
+		UNION SELECT collection_id FROM delta_collections) c
 		CROSS JOIN LATERAL (SELECT f.collection_id,f.known_count FROM catalog_franchises f
 			WHERE f.collection_id=c.collection_id AND f.member_count>=2 OFFSET 0) f`
 	}

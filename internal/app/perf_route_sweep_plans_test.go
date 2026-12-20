@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"sync"
@@ -110,11 +111,13 @@ func (p *routeSweepPlans) measure(ctx context.Context, statements []store.Statem
 		scanRows := work.ScanRows * statement.Count
 		sortRows := work.SortRows * statement.Count
 		var steps int64
-		if dialect == store.SQLite && !writes[i] {
+		if !writes[i] {
 			var err error
 			if steps, err = p.readSteps(ctx, db, statement); err != nil {
 				return total, err
 			}
+		}
+		if dialect == store.SQLite && !writes[i] {
 			// Each row a loop visits or a sorter takes costs at least one
 			// instruction, so a range read, sized from its index without
 			// its bounds, read no more rows than the statement's steps.
@@ -156,7 +159,11 @@ func (p *routeSweepPlans) readSteps(ctx context.Context, db *sql.DB, statement s
 		}
 		result, ok := p.steps[key]
 		if !ok {
-			result.steps, result.err = store.SQLiteStatementSteps(ctx, db, statement.SQL, args)
+			if store.DialectOf(db) == store.Postgres {
+				result.steps, result.err = sweepPostgresReadRows(ctx, db, statement.SQL, args)
+			} else {
+				result.steps, result.err = store.SQLiteStatementSteps(ctx, db, statement.SQL, args)
+			}
 			p.steps[key] = result
 		}
 		if result.err != nil {
@@ -169,6 +176,58 @@ func (p *routeSweepPlans) readSteps(ctx context.Context, db *sql.DB, statement s
 		total = total * statement.Count / kept
 	}
 	return total, nil
+}
+
+// sweepPostgresReadRows runs a read with its captured arguments under
+// EXPLAIN ANALYZE, in a read-only transaction on the planning copy, and adds
+// up the rows its scans read: the rows each relation and index scan
+// returned and the rows its filters and rechecks discarded, over every loop.
+// It is PostgreSQL's measure of the work the request's own arguments asked
+// for, which a generic plan's estimate cannot give for a range or a list
+// whose bounds are parameters.
+func sweepPostgresReadRows(ctx context.Context, db *sql.DB, query string, args []any) (int64, error) {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var encoded []byte
+	if err := tx.QueryRowContext(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+query, args...).Scan(&encoded); err != nil {
+		return 0, err
+	}
+	var plans []struct{ Plan sweepPostgresAnalyzed }
+	if err := json.Unmarshal(encoded, &plans); err != nil {
+		return 0, err
+	}
+	if len(plans) != 1 {
+		return 0, fmt.Errorf("unexpected PostgreSQL plan")
+	}
+	return plans[0].Plan.readRows(), nil
+}
+
+type sweepPostgresAnalyzed struct {
+	Type          string                  `json:"Node Type"`
+	Rows          float64                 `json:"Actual Rows"`
+	Loops         float64                 `json:"Actual Loops"`
+	FilterRemoved float64                 `json:"Rows Removed by Filter"`
+	RecheckRemove float64                 `json:"Rows Removed by Index Recheck"`
+	Children      []sweepPostgresAnalyzed `json:"Plans"`
+}
+
+func (n sweepPostgresAnalyzed) readRows() int64 {
+	var read float64
+	switch n.Type {
+	case "Seq Scan", "Index Scan", "Index Only Scan", "Bitmap Index Scan", "Tid Scan", "Tid Range Scan", "Sample Scan":
+		read = (n.Rows + n.FilterRemoved + n.RecheckRemove) * n.Loops
+	case "Bitmap Heap Scan":
+		// Its Bitmap Index Scan already counted the entries it fetches.
+		read = (n.FilterRemoved + n.RecheckRemove) * n.Loops
+	}
+	total := int64(math.Round(read))
+	for _, child := range n.Children {
+		total += child.readRows()
+	}
+	return total
 }
 
 // sweepStepsKey names a statement and its argument values, types included.

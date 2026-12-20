@@ -36,6 +36,8 @@ type SweepWork struct {
 	// re-running each on the planning clone. It counts every row any loop
 	// visited, so it grows with a per-row subquery or a range that reads
 	// more of a growing library, which the plan's shape alone cannot show.
+	// On PostgreSQL it is the rows the reads' scans read and discarded,
+	// from EXPLAIN ANALYZE with the same arguments on the planning copy.
 	ReadSteps  int64
 	Statements map[string]SweepStatementWork `json:",omitempty"`
 }

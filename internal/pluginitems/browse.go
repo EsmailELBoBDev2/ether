@@ -536,6 +536,7 @@ func (s *Service) buildBrowsePlan(
 	if q.ShelfPolicy != nil {
 		rank = *q.ShelfPolicy
 		rank.ViewerID = viewerID
+		rank.TitleGenresIndexed = s.titleGenresIndexed(ctx)
 		rank.LibraryPolicy = q.Policy
 		rank.ScopePolicy, rank.CollectionID = q.ScopePolicy, q.CollectionID
 		rank.ProbeGenreByItem = true
@@ -780,7 +781,7 @@ func (s *Service) buildBrowsePlan(
 		if err != nil {
 			return browseQueryPlan{}, err
 		}
-		predicate, args := pluginTitleRequestPredicate(store.DialectOf(s.db), q, rec.Decl)
+		predicate, args := pluginTitleRequestPredicate(store.DialectOf(s.db), q, rec.Decl, s.titleGenresIndexed(ctx))
 		if predicate != "" {
 			bw.WriteString(" AND (" + predicate + ")")
 			baseArgs = append(baseArgs, args...)

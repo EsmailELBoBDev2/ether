@@ -14,6 +14,10 @@ import (
 var titleGenreAliases = []string{"genre", "genres", "tag", "tags"}
 
 const projectedTextBackfill = "plugin_projected_text_backfill"
+
+// titleGenreBackfill indexes the genres of the items a server held when it
+// installed plugin_title_genres.
+const titleGenreBackfill = "plugin_title_genres_backfill"
 const projectedTextSeek = "plugin_projected_text_seek"
 
 func extraTitleGenreFields(decl plugins.MediaKindMeta) []string {
@@ -28,9 +32,9 @@ func init() {
 		"CREATE INDEX plugin_title_genres_ref ON plugin_title_genres(item_ref);\n"
 	const changedItem = "(SELECT NEW.item_ref AS item_ref, NEW.fields AS fields) i"
 	sqliteInsert := insertTitleGenreIndex(false, changedItem)
+	pending := store.BackfillPending(titleGenreBackfill)
 	store.Register("pluginitems", version, tables+
-		"CREATE INDEX plugin_title_genres_ascii ON plugin_title_genres(lower(genre),item_ref);\n"+
-		insertTitleGenreIndex(false, "plugin_items i")+`
+		"CREATE INDEX plugin_title_genres_ascii ON plugin_title_genres(lower(genre),item_ref);\n"+pending+`
 CREATE TRIGGER plugin_title_genres_insert AFTER INSERT ON plugin_items BEGIN
 `+sqliteInsert+` END;
 CREATE TRIGGER plugin_title_genres_update AFTER UPDATE OF fields,item_ref ON plugin_items
@@ -41,8 +45,7 @@ CREATE TRIGGER plugin_title_genres_delete AFTER DELETE ON plugin_items BEGIN
 DELETE FROM plugin_title_genres WHERE item_ref=OLD.item_ref;
 END;`)
 	store.RegisterDialect("pluginitems", version, store.Postgres, tables+
-		"CREATE INDEX plugin_title_genres_fold ON plugin_title_genres(md5(lower(genre)),item_ref);\n"+
-		insertTitleGenreIndex(true, "plugin_items i")+`
+		"CREATE INDEX plugin_title_genres_fold ON plugin_title_genres(md5(lower(genre)),item_ref);\n"+pending+`
 CREATE FUNCTION plugin_sync_title_genres() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
 IF TG_OP='UPDATE' THEN
@@ -61,6 +64,15 @@ END;
 $$;
 CREATE TRIGGER plugin_title_genres_sync AFTER INSERT OR UPDATE OF fields,item_ref OR DELETE ON plugin_items
 FOR EACH ROW EXECUTE FUNCTION plugin_sync_title_genres();`)
+	// The genres of the items already there are indexed after the server
+	// listens, a range of items at a time; readers list an item's genres
+	// from its fields until then (TitleRankPolicy.TitleGenresIndexed).
+	const rangeItems = "(SELECT item_ref,fields FROM plugin_items WHERE $range) i"
+	const clear = "DELETE FROM plugin_title_genres WHERE item_ref IN (SELECT item_ref FROM plugin_items WHERE $range)"
+	store.RegisterRangeBackfill(titleGenreBackfill, "pluginitems", version, "plugin_items", "item_ref", 2000,
+		[]string{clear, insertTitleGenreIndex(false, rangeItems)},
+		// An item written during the chunk lands wholly before or after it.
+		[]string{"LOCK TABLE plugin_items IN SHARE MODE", clear, insertTitleGenreIndex(true, rangeItems)})
 
 	// A persisted expression index using unicode_lower makes even a stock
 	// SQLite integrity_check fail. Index stored folds instead; clients
@@ -157,8 +169,15 @@ func insertTitleGenreIndex(pg bool, from string) string {
 		" WHERE f.key IN " + keys + " AND " + predicate + " AND " + value + "<>'';\n"
 }
 
-func titleGenrePredicate(d store.Dialect, extraFields, genres []string, byItem ...bool) (string, []any) {
+// indexed says plugin_title_genres holds every item's genres
+// (titleGenreBackfill); until it does, the genres are read from the fields.
+func titleGenrePredicate(d store.Dialect, indexed bool, extraFields, genres []string, byItem ...bool) (string, []any) {
 	values := foldProjectionValues(genres)
+	if !indexed {
+		match, args := store.FoldInSQL(d, "g.value", values)
+		fields := append(append([]string(nil), titleGenreAliases...), extraFields...)
+		return "EXISTS (SELECT 1 FROM (" + projectedTextValues(d, fields) + ") g WHERE " + match + ")", args
+	}
 	match, bind := store.FoldShadowInSQL(d, "g.genre", "g.genre_fold", values)
 	if d == store.Postgres {
 		// The hash keeps long labels outside PostgreSQL's btree tuple.
@@ -315,4 +334,10 @@ func insertProjectedTextFacts(pg bool, from string) string {
 	}
 	return "INSERT INTO plugin_projected_text_facts(item_ref,field,value) SELECT DISTINCT i.item_ref,f.key," + value +
 		" FROM " + from + source + " WHERE " + predicate + " AND " + value + "<>'';\n"
+}
+
+// titleGenresIndexed says plugin_title_genres holds every item's genres.
+func (s *Service) titleGenresIndexed(ctx context.Context) bool {
+	indexed, err := store.Applied(ctx, s.db, titleGenreBackfill, 1)
+	return err == nil && indexed
 }

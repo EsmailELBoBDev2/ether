@@ -83,7 +83,7 @@ func (c *KindCatalog) CollectionCardRank(ctx context.Context, lib core.Library, 
 	if err != nil {
 		return "", nil, err
 	}
-	return c.items.CollectionCardRank(pluginTitleRankPolicy(rec, lib, frontend.ItemQuery{}, policy, core.CatalogViewerID(ctx)))
+	return c.items.CollectionCardRank(ctx, pluginTitleRankPolicy(rec, lib, frontend.ItemQuery{}, policy, core.CatalogViewerID(ctx)))
 }
 
 func (c *KindCatalog) CollectionCardLibraryPolicy(ctx context.Context, lib core.Library) (string, []any, error) {

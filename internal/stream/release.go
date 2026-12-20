@@ -142,6 +142,10 @@ func (r *release) ensurePlan(ctx context.Context, prio core.Priority, cacheID st
 // reading its archive layout. Health checks can inspect its articles while
 // planning continues. The callback must not block or call back into planning.
 func (r *release) ensurePlanWithCandidate(ctx context.Context, prio core.Priority, cacheID string, ready func([]*postedFile)) (*plan, error) {
+	if r.e.cache != nil {
+		// Planning reads headers too: let them find another listing's copy.
+		r.e.homes.register(r, cacheID)
+	}
 	select {
 	case r.planGate <- struct{}{}:
 	case <-ctx.Done():

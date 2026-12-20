@@ -222,6 +222,7 @@ type Engine struct {
 	opts       Options
 	log        *slog.Logger
 	hot        *hotBuffer
+	homes      *fileHomes // cache namespaces holding each posted file (shared_homes.go)
 	hedgeDelay time.Duration // bounded live wait on an existing speculative flight
 
 	// testHook, set only by tests, runs at the points named by hookPoint.
@@ -246,6 +247,8 @@ type Engine struct {
 	closed       bool
 
 	fetches, fetchedBytes, hotHits, cacheHits, missing, coalesced, active atomic.Int64
+	// sharedHits counts cacheHits read from another listing of the same file.
+	sharedHits atomic.Int64
 
 	playAhead   atomic.Int64 // time.Duration of playback read-ahead; 0 = off
 	prefixOn    atomic.Bool  // Options.ArticlePrefix, changeable while running
@@ -341,6 +344,7 @@ func New(fetcher core.ArticleFetcher, cache core.SegmentCache, opts Options, log
 		opts:          opts,
 		log:           logger.With("component", "stream"),
 		hot:           newHotBuffer(opts.HotBufferBytes),
+		homes:         newFileHomes(),
 		hedgeDelay:    liveHedgeDelay,
 		ctx:           ctx,
 		cancel:        cancel,

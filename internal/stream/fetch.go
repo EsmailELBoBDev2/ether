@@ -893,6 +893,11 @@ func (e *Engine) loadFlight(ctx context.Context, fl *flight, pf *postedFile, i i
 			e.cacheHits.Add(1)
 			return seg, true, nil
 		}
+		// Another indexer's listing of the same posting may hold it.
+		if seg, ok := e.sharedFileSegment(ctx, fo.cacheID, pf, i); ok {
+			e.cacheHits.Add(1)
+			return seg, true, nil
+		}
 	}
 	if admit := core.UsenetRead(ctx); admit != nil {
 		if err := admit(ctx); err != nil {

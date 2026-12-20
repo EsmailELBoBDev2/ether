@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const createMigrationProgress = `CREATE TABLE IF NOT EXISTS schema_migration_progress (
@@ -72,15 +75,110 @@ func finishPostgresChunkMigrations(ctx context.Context, db *sql.DB, gate Migrati
 }
 
 func runPostgresMigrationChunks(ctx context.Context, conn *sql.Conn, m migration) error {
+	yields := 0
 	for {
-		done, err := runPostgresMigrationChunk(ctx, conn, m)
+		done, err := runPostgresMigrationChunk(ctx, conn, m, yields < postgresChunkStatementYields)
+		if err != nil && postgresChunkYielded(ctx, err) {
+			// The chunk gave way to a client write (postgresChunkLimits):
+			// nothing it wrote stays, and the same range is tried again
+			// shortly, smaller.
+			yields++
+			postgresChunkYields.Add(1)
+			wait := min(time.Duration(yields)*postgresChunkLockWait, time.Second)
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+			continue
+		}
 		if err != nil || done {
 			return err
 		}
+		yields = 0
 	}
 }
 
-func runPostgresMigrationChunk(ctx context.Context, conn *sql.Conn, m migration) (bool, error) {
+// Online chunks give way to client writes.
+//
+// A chunk of an online backfill holds rows (a range of its source, the
+// totals it replaces) while clients write, and a client transaction that
+// already holds one row the chunk needs may go on to wait for one the chunk
+// holds. PostgreSQL breaks such a cycle by failing one side, and it may pick
+// the client. An online chunk therefore never waits long: it waits at most
+// postgresChunkLockWait for any lock (lock_timeout) and runs no statement
+// longer than the server's deadlock_timeout less twice that, so in a cycle
+// it gives up before the client's deadlock check runs (after
+// postgresChunkStatementYields in a row, only the lock wait is bounded). A chunk that gives
+// up (lock_timeout, a statement timeout, a deadlock or a serialization
+// failure it was chosen for) rolls back, is not a failure, and is tried
+// again; the pace takes it as a long chunk, so the next one is smaller.
+
+// postgresChunkStatementYields is how many times in a row a chunk gives way
+// before its statements run unlimited (lock_timeout still holds): a chunk
+// whose rows the pace cannot shrink (it asks ChunkRows for no limit) must
+// still finish on a slow disk.
+const postgresChunkStatementYields = 8
+
+// postgresChunkLockWait is the longest an online chunk waits for a lock.
+const postgresChunkLockWait = 100 * time.Millisecond
+
+// postgresChunkYields counts the chunks that gave way (tests and census).
+var postgresChunkYields atomic.Int64
+
+// PostgresChunkYields reports how many online backfill chunks gave way to
+// client writes since the process started.
+func PostgresChunkYields() int64 { return postgresChunkYields.Load() }
+
+type onlineChunksKey struct{}
+
+// withOnlineChunks marks ctx as running chunks while clients write.
+func withOnlineChunks(ctx context.Context) context.Context {
+	return context.WithValue(ctx, onlineChunksKey{}, true)
+}
+
+func onlineChunks(ctx context.Context) bool {
+	online, _ := ctx.Value(onlineChunksKey{}).(bool)
+	return online
+}
+
+// postgresChunkLimits bounds tx, an online chunk, by lock_timeout and
+// statement_timeout as described above.
+func postgresChunkLimits(ctx context.Context, tx *sql.Tx, timed bool) error {
+	var deadlockMS int64
+	if err := tx.QueryRowContext(ctx, `SELECT CAST(EXTRACT(EPOCH FROM CAST(current_setting('deadlock_timeout') AS interval))*1000 AS BIGINT)`).Scan(&deadlockMS); err != nil {
+		return err
+	}
+	lock := min(postgresChunkLockWait.Milliseconds(), max(deadlockMS/4, 1))
+	statement := max(deadlockMS-2*lock, lock)
+	if !timed {
+		statement = 0 // no limit
+	}
+	_, err := tx.ExecContext(ctx, `SELECT set_config('lock_timeout',?,true), set_config('statement_timeout',?,true)`,
+		fmt.Sprintf("%dms", lock), fmt.Sprintf("%dms", statement))
+	return err
+}
+
+// postgresChunkYielded reports whether an online chunk failed by giving way
+// to a client write rather than by an error of its own.
+func postgresChunkYielded(ctx context.Context, err error) bool {
+	if !onlineChunks(ctx) || ctx.Err() != nil {
+		return false
+	}
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+	switch pgErr.Code {
+	case "55P03", "57014", "40P01", "40001":
+		return true
+	}
+	return false
+}
+
+func runPostgresMigrationChunk(ctx context.Context, conn *sql.Conn, m migration, timed bool) (bool, error) {
 	tx, err := conn.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return false, err
@@ -92,9 +190,17 @@ func runPostgresMigrationChunk(ctx context.Context, conn *sql.Conn, m migration)
 		return false, err
 	}
 	pace := postgresChunkPace(m)
+	if onlineChunks(ctx) {
+		if err := postgresChunkLimits(ctx, tx, timed); err != nil {
+			return false, err
+		}
+	}
 	started := time.Now()
 	next, done, err := m.pgChunk(withChunkPace(ctx, pace), tx, cursor)
 	if err != nil {
+		if postgresChunkYielded(ctx, err) {
+			pace.observe(max(time.Since(started), 2*chunkTarget))
+		}
 		return false, err
 	}
 	if !done {

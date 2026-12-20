@@ -125,6 +125,8 @@ func deferredPostgresIndexes(m migration) []upgradeIndex {
 // none after it starts before it is. Each failure is logged, and
 // UpgradeProgress lists the migration (Failed) until it is finished.
 func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate MigrationGate, log *slog.Logger) {
+	// Clients write while these run: chunks give way to them.
+	ctx = withOnlineChunks(ctx)
 	db := BackgroundDB(primary)
 	tally := upgradeTallyOf(primary)
 	// An online open leaves out every migration of a chunked component and

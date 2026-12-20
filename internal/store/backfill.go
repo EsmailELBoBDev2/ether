@@ -48,24 +48,38 @@ INSERT INTO schema_migration_progress(component,version,cursor) VALUES('` + comp
 }
 
 // BackfillHold is the statement a PostgreSQL trigger function runs first
-// when it keeps a structure a backfill replaces by totals, so a chunk can
-// see every write that adds to what it counts land wholly before or after
-// it without holding the source table. While the backfill is owed, the
-// trigger shares its mark row; HoldBackfill takes that row for update, so a
-// chunk waits for the writes whose triggers ran before it, and writes whose
-// triggers run after wait for the chunk and add to its totals. Once the
-// backfill is done its mark is gone and the trigger holds nothing.
+// when it keeps a structure a backfill replaces by totals, so that a chunk
+// sees every write that adds to what it counts land wholly before or after
+// it without holding the source table.
+//
+// While the backfill is owed (its mark row exists), the trigger takes the
+// backfill's advisory lock shared, to the end of its transaction;
+// HoldBackfill takes it exclusive. A chunk waits for the writes whose
+// triggers ran before it, and writes whose triggers run after wait for the
+// chunk and add to its totals. The lock lives in the lock manager, so many
+// writers sharing it write nothing (no MultiXact), and a writer that holds
+// it already takes it again without waiting. Once the backfill is done the
+// mark is gone and the trigger takes nothing.
+//
+// A chunk holds nothing before it waits for the lock, and a writer that
+// holds it shared never waits for the chunk, so the two cannot wait on each
+// other through it; an online chunk also gives way rather than wait long
+// (postgresChunkLimits).
 func BackfillHold(component string) string {
-	return `PERFORM 1 FROM schema_migration_progress WHERE component='` + component + `' AND version=1 FOR SHARE;
+	return `IF EXISTS(SELECT 1 FROM schema_migration_progress WHERE component='` + component + `' AND version=1) THEN
+ PERFORM pg_advisory_xact_lock_shared(hashtextextended('` + backfillHoldKey(component) + `',0));
+END IF;
 `
 }
 
-// HoldBackfill takes the mark row of the backfill component for the rest of
-// tx (BackfillHold). A chunk calls it before it reads.
+// HoldBackfill takes the backfill component's advisory lock exclusive for
+// the rest of tx (BackfillHold). A chunk calls it before it reads.
 func HoldBackfill(ctx context.Context, tx *sql.Tx, component string) error {
-	_, err := tx.ExecContext(ctx, `SELECT 1 FROM schema_migration_progress WHERE component=? AND version=1 FOR UPDATE`, component)
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(?,0))`, backfillHoldKey(component))
 	return err
 }
+
+func backfillHoldKey(component string) string { return "ether_backfill:" + component }
 
 // BackfillChunk advances a backfill from cursor, "" at its start, by one
 // bounded chunk in tx. It returns the cursor to continue from and whether

@@ -41,11 +41,9 @@ func historyLabelsChunk(pg bool) store.BackfillChunk {
 	return func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
 		if pg {
 			// A play written during the count lands wholly before or after
-			// it: each trigger holds the watermark row while the fill is
-			// not done (historyLabelHold), so the chunk waits for writes
-			// that read it before, and writes after wait and read the
-			// watermark this chunk moves. No table is held.
-			if _, err := tx.ExecContext(ctx, "SELECT 1 FROM stats_history_labels_fill WHERE id=1 FOR UPDATE"); err != nil {
+			// it: the triggers share the backfill's hold while it is owed
+			// (store.BackfillHold), and the chunk takes it. No table is held.
+			if err := store.HoldBackfill(ctx, tx, historyLabelsBackfill); err != nil {
 				return "", false, err
 			}
 		}
@@ -95,13 +93,6 @@ CREATE TRIGGER stats_history_labels_update AFTER UPDATE OF ` + strings.Join(fiel
 WHEN (` + strings.Join(changed, " OR ") + `) AND ` + newCovered + ` BEGIN ` + update.String() + ` END;`
 }
 
-// historyLabelHold holds the fill's watermark row, on PostgreSQL, while
-// the fill is not done, before a trigger reads whether a play is covered.
-// A chunk holds the row for update while it counts, so a play write lands
-// wholly before or after it. Once the fill is done the row never changes
-// and nothing is held.
-const historyLabelHold = `PERFORM 1 FROM stats_history_labels_fill WHERE id=1 AND done=0 FOR SHARE;`
-
 func postgresHistoryLabelTriggers() string {
 	var insert, remove, update strings.Builder
 	var fields, changed []string
@@ -124,9 +115,9 @@ func postgresHistoryLabelTriggers() string {
 		DELETE FROM stats_history_labels WHERE dimension=kind AND label=value AND plays=0;
 		END IF;
 	END $$;
-	CREATE FUNCTION stats_history_labels_insert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ` + historyLabelHold + insert.String() + ` RETURN NULL; END $$;
-	CREATE FUNCTION stats_history_labels_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ` + historyLabelHold + remove.String() + ` RETURN NULL; END $$;
-	CREATE FUNCTION stats_history_labels_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ` + historyLabelHold + `
+	CREATE FUNCTION stats_history_labels_insert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ` + store.BackfillHold(historyLabelsBackfill) + insert.String() + ` RETURN NULL; END $$;
+	CREATE FUNCTION stats_history_labels_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ` + store.BackfillHold(historyLabelsBackfill) + remove.String() + ` RETURN NULL; END $$;
+	CREATE FUNCTION stats_history_labels_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ` + store.BackfillHold(historyLabelsBackfill) + `
 		IF NOT ` + historyLabelCovered("NEW.id") + ` THEN RETURN NULL; END IF;
 		` + update.String() + ` RETURN NULL; END $$;
 	CREATE FUNCTION stats_history_labels_truncate() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN

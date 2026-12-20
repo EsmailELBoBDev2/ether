@@ -61,8 +61,12 @@ func TestPostgresFreshInstallResumesAfterACrashBetweenBatches(t *testing.T) {
 	}
 	defer single.Close()
 
-	if left := queryLines(t, resumed, `SELECT COALESCE(to_regclass('schema_fresh_install')::text,'')`); left != "" {
-		t.Errorf("the finished install left its unfinished mark: %q", left)
+	var left bool
+	if err := resumed.QueryRowContext(ctx, `SELECT to_regclass('schema_fresh_install') IS NOT NULL`).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left {
+		t.Error("the finished install left its unfinished mark, schema_fresh_install")
 	}
 	assertSameReceipts(t, resumed, single)
 	assertSameSchema(t, postgresUpgradedSchema(t, resumed), postgresUpgradedSchema(t, single))

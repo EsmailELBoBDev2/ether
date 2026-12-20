@@ -55,3 +55,28 @@ func TestMemoLivesForTheResponseAndEndsWhenItStreams(t *testing.T) {
 		t.Fatal("a request without a memo got a wrapped writer")
 	}
 }
+
+func TestPointReadAndPageReadShareOneLoad(t *testing.T) {
+	loads := 0
+	load := func() (int, error) { loads++; return 7, nil }
+	ctx := With(context.Background())
+	snap := WithPageSnapshot(ctx)
+	if v, _ := Do(ctx, "k", load); v != 7 {
+		t.Fatal(v)
+	}
+	if v, _ := Snapshot(snap, "k", load); v != 7 || loads != 1 {
+		t.Fatalf("a page read after a point read: value %d, %d loads; want one", v, loads)
+	}
+	if v, _ := Snapshot(snap, "j", load); v != 7 {
+		t.Fatal(v)
+	}
+	if v, _ := Do(ctx, "j", load); v != 7 || loads != 2 {
+		t.Fatalf("a point read after a page read: value %d, %d loads; want two in all", v, loads)
+	}
+	Forget(ctx, "j")
+	_, _ = Do(ctx, "j", load)
+	_, _ = Snapshot(snap, "j", load)
+	if loads != 3 {
+		t.Fatalf("after Forget: %d loads, want one more for both reads", loads)
+	}
+}

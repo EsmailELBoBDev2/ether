@@ -134,7 +134,8 @@ func Lookup[T any](ctx context.Context, key string) (T, bool) {
 }
 
 // Do returns the memoized value for key, or loads, remembers and returns it.
-// A failed load is not remembered. Callers must not change a returned value
+// Concurrent callers, and a page render's Snapshot, share one load. A failed
+// load is not remembered. Callers must not change a returned value
 // that other callers share (copy slices and maps before changing them).
 func Do[T any](ctx context.Context, key string, load func() (T, error)) (T, error) {
 	m := fromContext(ctx)
@@ -149,6 +150,14 @@ func Do[T any](ctx context.Context, key string, load func() (T, error)) (T, erro
 	if e, ok := m.m[key]; ok {
 		m.mu.Unlock()
 		return e.v.(T), nil
+	}
+	if e, ok := m.m[key+snapshotSuffix]; ok {
+		// A page render of this response read (or is reading) the key.
+		m.mu.Unlock()
+		if v, err := e.v.(func() (T, error))(); err == nil {
+			return v, nil
+		}
+		return load()
 	}
 	if f := m.flights[key]; f != nil {
 		m.mu.Unlock()
@@ -199,7 +208,7 @@ func Snapshot[T any](ctx context.Context, key string, load func() (T, error)) (T
 	if m == nil || !PageSnapshot(ctx) {
 		return Do(ctx, key, load)
 	}
-	snapshotKey := key + ":snapshot"
+	snapshotKey := key + snapshotSuffix
 	m.mu.Lock()
 	if m.ended {
 		m.mu.Unlock()
@@ -208,6 +217,24 @@ func Snapshot[T any](ctx context.Context, key string, load func() (T, error)) (T
 	var once func() (T, error)
 	if cached, ok := m.m[snapshotKey]; ok {
 		once = cached.v.(func() (T, error))
+	} else if e, ok := m.m[key]; ok {
+		// The response already read this key outside the page render.
+		m.mu.Unlock()
+		return e.v.(T), nil
+	} else if f := m.flights[key]; f != nil {
+		// A point read of the key is in flight under its caller's context;
+		// if it fails, this render makes its own attempt.
+		m.mu.Unlock()
+		select {
+		case <-f.done:
+		case <-ctx.Done():
+			var zero T
+			return zero, ctx.Err()
+		}
+		if f.ok {
+			return f.v.(T), nil
+		}
+		return load()
 	} else {
 		once = sync.OnceValues(load)
 		if len(m.m) < 16384 {
@@ -218,17 +245,20 @@ func Snapshot[T any](ctx context.Context, key string, load func() (T, error)) (T
 	return once()
 }
 
-// ForgetSnapshot drops the point read and the coalesced page read for key.
-func ForgetSnapshot(ctx context.Context, key string) {
-	Forget(ctx, key)
-	Forget(ctx, key+":snapshot")
-}
+// snapshotSuffix keys a page render's shared load. Do and Snapshot each reuse
+// the other's value, so one response reads a key once.
+const snapshotSuffix = ":snapshot"
 
-// Forget drops key, for a request that writes what it read.
+// ForgetSnapshot drops the point read and the coalesced page read for key.
+func ForgetSnapshot(ctx context.Context, key string) { Forget(ctx, key) }
+
+// Forget drops key and a page render's read of it, for a request that writes
+// what it read.
 func Forget(ctx context.Context, key string) {
 	if m := fromContext(ctx); m != nil {
 		m.mu.Lock()
 		delete(m.m, key)
+		delete(m.m, key+snapshotSuffix)
 		// A load started before the write must not answer later readers.
 		delete(m.flights, key)
 		m.mu.Unlock()

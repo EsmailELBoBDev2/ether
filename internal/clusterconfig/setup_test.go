@@ -89,6 +89,10 @@ func TestSetupErrorNamesTheValueACopyCouldNotStore(t *testing.T) {
 	if err, _ := copyValueError(cause); SetupError(err) != setupValueRowMessage {
 		t.Fatalf("message without a column = %q", SetupError(err))
 	}
+	// A value the move would have to change is named the same way.
+	if err, ok := copyValueError(&store.CopyValueError{Table: "local_files", Column: "season", Row: "id=4", Err: errors.New("3000000000 does not fit a 32-bit whole-number column")}); !ok || SetupErrorParams(err)["column"] != "season" {
+		t.Fatalf("lossy value: %v", err)
+	}
 	// A lock timeout is not the value's fault.
 	cause.Err = &pgconn.PgError{Code: "55P03"}
 	if _, ok := copyValueError(cause); ok {

@@ -98,6 +98,9 @@ type writeGate struct {
 	walEvents    atomic.Int64
 	walKick      chan struct{}
 	reclaiming   bool
+	// walReporter hears of holds a reader keeps going (SetWALHoldReporter).
+	walReporter  atomic.Pointer[func(WALHoldReport)]
+	walLongReads atomic.Int32
 	// indexBuilds counts the index builds of online work (buildIndexTurn).
 	indexBuilds indexBuildCounts
 	// holderIndexBuild says the holder's turn is an online index build's

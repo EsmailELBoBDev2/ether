@@ -24,9 +24,11 @@ import (
 // a long run of them, and the online work queue runs every step with it (a
 // schema backfill, a repair batch, a plugin shelf step). Such a writer stops
 // between chunks holding nothing, so it can wait as long as a reader takes.
+// A bulk writer that waits between its batches (WaitWALBudget) waits for
+// the same hold, and begins one when it finds the WAL over its budget.
 // No other writer is ever held, background ones included (RunBackgroundTx,
 // WithSQLiteBackgroundWriter, WithBackgroundDB): a notification, an audit
-// entry, a guide batch or a title refresh writes a few rows, and it may hold
+// entry, a short guide batch or a title refresh writes a few rows, and it may hold
 // a lock or a slot that a request is waiting for.
 //
 // How. The release that ends a chunk's turn measures the WAL. Over the
@@ -135,6 +137,9 @@ type walHold struct {
 	// tried after everything that has happened, and waits.
 	settled int64
 	failed  bool // a failed attempt has been logged
+	// reported: the hold was reported as kept by a reader
+	// (reportStuckHold), so its end is reported too.
+	reported bool
 }
 
 // walPath is the WAL of the file SQLite opened on this gate, "" until a
@@ -251,13 +256,93 @@ func (g *writeGate) endHoldLocked(size int64, sizeErr error) (report func()) {
 	g.walHold = nil
 	g.walHolding.Store(false)
 	close(hold.done)
-	writers, attempts := hold.writers, hold.attempts
+	writers, attempts, reported := hold.writers, hold.attempts, hold.reported
+	if reported {
+		g.reportWALHold(WALHoldReport{WAL: g.walPath(), Bytes: size, Since: hold.began, Ended: true})
+	}
 	events := g.walEvents.Load() - hold.events
 	return func() {
 		storeLog().Info("store: background chunk writers resumed",
 			"wal", g.walPath(), "hold", hold.seq, "wal_bytes", walLogValue(size, sizeErr), "writers", writers, "duration", time.Since(hold.began),
 			"attempts", attempts, "events", events)
 	}
+}
+
+// holdForBulkWrite measures the WAL for a bulk writer between its batches
+// (WaitWALBudget). Over the budget, and when this process can truncate it,
+// it holds chunk turns as the end of a chunk's turn does; within the
+// budget it ends a hold, as any turn's end does. It reports whether chunk
+// turns are held, which the writer then waits out (awaitWAL).
+func (g *writeGate) holdForBulkWrite() bool {
+	if g == nil || g.poolDB() == nil {
+		// Without an open pool there is nothing to truncate the WAL with.
+		return false
+	}
+	size, sizeErr := g.walSize()
+	g.mu.Lock()
+	report := g.settleWALLocked(size, sizeErr, true)
+	held := g.walHold != nil
+	g.mu.Unlock()
+	if report != nil {
+		report()
+	}
+	return held
+}
+
+// WALHoldReport tells the server that a reader keeps the WAL from being
+// truncated, so background writers wait for it (Ended false), and then
+// that they have started again (Ended true). Such a reader is one this
+// process cannot name: another program, or a connection opened on the file
+// outside the store (announced long reads are not reported).
+type WALHoldReport struct {
+	WAL   string
+	Bytes int64
+	Since time.Time
+	Ended bool
+}
+
+// walHoldReportAfter is how long a hold lasts, its reclaimer refused all the
+// while, before it is reported as kept by a reader. A hold usually ends
+// within the runtime checkpointer's next pass; the report names what keeps
+// one going, and the writers it holds keep waiting either way.
+const walHoldReportAfter = 5 * time.Minute
+
+// SetWALHoldReporter sets the function told about db's WAL holds that a
+// reader keeps going (WALHoldReport). It runs on the store's goroutines and
+// must not block or call back into the store. The returned func removes it.
+// PostgreSQL and in-memory databases never report.
+func SetWALHoldReporter(ctx context.Context, db *sql.DB, fn func(WALHoldReport)) (remove func()) {
+	g := gateOfDB(ctx, db)
+	if g == nil || fn == nil {
+		return func() {}
+	}
+	next := &fn
+	g.walReporter.Store(next)
+	return func() { g.walReporter.CompareAndSwap(next, nil) }
+}
+
+func (g *writeGate) reportWALHold(r WALHoldReport) {
+	if fn := g.walReporter.Load(); fn != nil {
+		(*fn)(r)
+	}
+}
+
+// reportStuckHold reports hold, once, after an attempt to truncate the WAL
+// was refused and the hold has lasted walHoldReportAfter. An announced long
+// read (the integrity check, a backup) is left out: it ends on its own and
+// is shown as what it is.
+func (g *writeGate) reportStuckHold(hold *walHold, size int64, sizeErr error) {
+	g.mu.Lock()
+	if g.walHold != hold || hold.reported || g.walLongReads.Load() > 0 || time.Since(hold.began) < walHoldReportAfter {
+		g.mu.Unlock()
+		return
+	}
+	hold.reported = true
+	started := hold.began
+	g.reportWALHold(WALHoldReport{WAL: g.walPath(), Bytes: size, Since: started})
+	g.mu.Unlock()
+	storeLog().Warn("store: a reader has kept the write-ahead log from being truncated; background writers keep waiting for it",
+		"wal", g.walPath(), "hold", hold.seq, "wal_bytes", walLogValue(size, sizeErr), "since", started)
 }
 
 // endHold ends hold outside a writer's turn: the reclaimer found the WAL
@@ -386,7 +471,8 @@ func (g *writeGate) attempted(hold *walHold, seen int64, err error) {
 // then truncate under the writer fence. A reader on an older snapshot, a
 // writer's turn or another checkpoint stops it without waiting.
 func (g *writeGate) reclaimOnce(ctx context.Context, hold *walHold) error {
-	if size, err := g.walSize(); err == nil && size <= g.walBudget.Load() {
+	size, sizeErr := g.walSize()
+	if sizeErr == nil && size <= g.walBudget.Load() {
 		// Truncated by someone else (the runtime checkpointer, another
 		// process), or the file is gone. A WAL that cannot be measured
 		// is truncated below, which tells the end of the fence's turn
@@ -424,16 +510,24 @@ func (g *writeGate) reclaimOnce(ctx context.Context, hold *walHold) error {
 	if err != nil {
 		return err
 	}
-	if busy == 0 && frames < 0 {
-		// Not in WAL mode: there is no WAL to wait for.
+	if busy == 0 && frames <= 0 {
+		// The WAL has no active frames, even if the file still has space
+		// allocated from an earlier use.
 		g.endHold(hold)
 		return nil
 	}
-	if busy != 0 || copied < frames {
+	if busy != 0 {
+		return nil
+	}
+	if copied < frames {
+		g.reportStuckHold(hold, size, sizeErr)
 		return nil
 	}
 	// The fence's release measures the truncated WAL and ends the hold.
-	_, err = tryReclaimWAL(ctx, conn, version)
+	_, blocked, err := tryReclaimWAL(ctx, conn, version)
+	if blocked {
+		g.reportStuckHold(hold, size, sizeErr)
+	}
 	return err
 }
 

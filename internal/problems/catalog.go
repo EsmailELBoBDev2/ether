@@ -45,6 +45,7 @@ const (
 	TypeCacheFull            = "cache.full"
 	TypeDBSharedFolder       = "system.database_shared_folder"
 	TypeDiskLow              = "system.disk_low"
+	TypeDatabaseReaderHeld   = "system.database_reader_held"
 	TypeNodeLost             = "cluster.node_lost"
 	TypeDatabase             = "cluster.database"
 	TypeFlowFailed           = "flows.failed"
@@ -290,8 +291,8 @@ func problemSummary(r *record) text {
 
 func quietFor(typ string) time.Duration {
 	switch typ {
-	case TypeDiskLow:
-		return 0 // The detector resolves the row once capacity recovers.
+	case TypeDiskLow, TypeDatabaseReaderHeld:
+		return 0 // The detector resolves the row once the condition clears.
 	case TypePlaybackNeverStarted, TypePlaybackFailed, TypePlaybackSlowStart, TypeProviderSaturated:
 		return 3 * time.Hour
 	case TypeBackupFailed, TypeRecorded:
@@ -578,6 +579,10 @@ var catalog = map[string]spec{
 		},
 		alreadyDone: []template{def("system.database_shared_folder.done.safer_settings", "Switched to safer database settings for this folder")},
 		fixes:       []fixSpec{link(def("system.database_shared_folder.fix.guide", "Open the storage setup guide"), "https://github.com/braedonsaunders/ether/blob/main/docs/install.md#docker")},
+	},
+	TypeDatabaseReaderHeld: {severity: Warning,
+		headline: fixed(def("system.database_reader_held.headline", "Something is keeping Ether's database busy")),
+		summary:  fixed(def("system.database_reader_held.summary", "A program is taking a long time to finish reading the database. Library updates will resume when it finishes.")),
 	},
 	TypeDiskLow: {severity: Critical,
 		headline: diskHeadline,

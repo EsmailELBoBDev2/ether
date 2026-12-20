@@ -147,6 +147,7 @@ func (a *App) wireProblems() {
 	cacheIssueID := "cache-folder-" + a.cacheNodeID()
 	a.background.Start(originated("cache folder check", func(ctx context.Context) { a.reportCacheStartupIssue(ctx, svc, cacheIssueID) }))
 	a.background.Start(originated("database folder check", func(ctx context.Context) { a.checkDatabaseFolder(ctx, svc) }))
+	a.watchDatabaseReaders(svc)
 	// The monitor runs until shutdown, so finite background work can drain
 	// while it waits for the next scan.
 	a.workers.Start(originated("library source watch", func(ctx context.Context) { a.watchLibrarySources(ctx, svc) }))
@@ -318,6 +319,52 @@ func (a *App) checkDatabaseFolder(ctx context.Context, svc *problems.Service) {
 		}
 	}
 	svc.Recover(ctx, problems.TypeDBSharedFolder, subjectID, "The shared folder is no longer used for the database")
+}
+
+// watchDatabaseReaders raises a problem while a reader keeps the built-in
+// database's write-ahead log from being truncated, so background writers
+// wait for it (store.SetWALHoldReporter), and resolves it when they start
+// again. One left open by the last run is resolved at start: no hold
+// outlives its process.
+func (a *App) watchDatabaseReaders(svc *problems.Service) {
+	if store.DialectOf(a.db) != store.SQLite {
+		return
+	}
+	const subjectID = "sqlite-database"
+	var latest atomic.Pointer[store.WALHoldReport]
+	changed := make(chan struct{}, 1)
+	remove := store.SetWALHoldReporter(context.Background(), a.db, func(r store.WALHoldReport) {
+		latest.Store(&r)
+		select {
+		case changed <- struct{}{}:
+		default:
+		}
+	})
+	a.closers = append(a.closers, remove)
+	a.workers.Start(originated("database reader watch", func(ctx context.Context) {
+		svc.Recover(ctx, problems.TypeDatabaseReaderHeld, subjectID, "")
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-changed:
+			}
+			r := latest.Load()
+			if r.Ended {
+				svc.Recover(ctx, problems.TypeDatabaseReaderHeld, subjectID, "")
+				continue
+			}
+			svc.Report(ctx, problems.Occurrence{
+				Type:    problems.TypeDatabaseReaderHeld,
+				Subject: problems.Subject{Kind: "database", ID: subjectID, Name: "Ether"},
+				Detail: map[string]string{
+					"wal":      r.WAL,
+					"walBytes": strconv.FormatInt(r.Bytes, 10),
+					"since":    r.Since.UTC().Format(time.RFC3339),
+				},
+			})
+		}
+	}))
 }
 
 // observeProblemStart reports how long a finished Play took to start, and

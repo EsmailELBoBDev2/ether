@@ -235,6 +235,8 @@ export const PROBLEM_TEXT: Record<string, (p: Params) => string> = {
   "problems.server.heartbeat.summary": (p) => t("Ether pings your uptime monitor once a minute and the pings are failing. Your monitor may report Ether as down when it isn't.", p),
   "problems.server.host_restarted.headline": (p) => t("The computer Ether runs on restarted unexpectedly", p),
   "problems.source.rate_limit.summary": (p) => t("{name} asked Ether to slow down. Ether will try this account again at {time}.", p),
+  "problems.system.database_reader_held.headline": (p) => t("Something is keeping Ether's database busy", p),
+  "problems.system.database_reader_held.summary": (p) => t("A program is taking a long time to finish reading the database. Library updates will resume when it finishes.", p),
   "problems.system.database_shared_folder.done.safer_settings": (p) => t("Switched to safer database settings for this folder", p),
   "problems.system.database_shared_folder.fix.guide": (p) => t("Open the storage setup guide", p),
   "problems.system.database_shared_folder.headline": (p) => t("Ether's database is on a shared folder", p),

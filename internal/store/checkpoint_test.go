@@ -2,79 +2,173 @@ package store
 
 import (
 	"context"
-	"errors"
-	"sync/atomic"
+	"runtime"
 	"testing"
-	"time"
 )
 
-// A reader pins old frames even though PASSIVE reports busy=0. Bulk writers
-// wait for it rather than fail, report a typed error only past walWaitMax,
-// and wait for an announced long read before writing at all.
-func TestWALBudgetWaitsForPinnedReader(t *testing.T) {
+// A bulk writer between batches (WaitWALBudget) waits only for a WAL over
+// its budget that this process can truncate, and then only until it has
+// been: it waits on the WAL hold's events, never on a clock, and never
+// gives up. Every wait below is for a state of the gate.
+func TestWALBudgetWaitsOnlyForWhatCanBeTruncated(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(ctx, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if _, err := db.ExecContext(ctx, `CREATE TABLE wal_budget(v BLOB); INSERT INTO wal_budget VALUES (zeroblob(1024))`); err != nil {
-		t.Fatal(err)
-	}
-	reader, err := db.Conn(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reader.Close()
-	if _, err := reader.ExecContext(ctx, `BEGIN`); err != nil {
-		t.Fatal(err)
-	}
-	defer reader.ExecContext(ctx, `ROLLBACK`)
-	var n int
-	if err := reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM wal_budget`).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO wal_budget VALUES (zeroblob(1048576))`); err != nil {
-		t.Fatal(err)
-	}
-	if over, _, err := walOverBudget(ctx, db, 64<<10); err != nil || !over {
-		t.Fatalf("pinned WAL beyond budget not seen: over=%v %v", over, err)
-	}
-	if _, err := reader.ExecContext(ctx, `ROLLBACK`); err != nil {
-		t.Fatal(err)
-	}
-	if over, _, err := walOverBudget(ctx, db, 64<<10); err != nil || over {
-		t.Fatalf("reader released, bulk writer still paused: over=%v %v", over, err)
-	}
-	// An announced long read holds bulk writers until it ends, however
-	// long that is (walWaitMax bounds only readers we do not know of).
-	defer func(d time.Duration) { walWaitMax = d }(walWaitMax)
-	walWaitMax = 50 * time.Millisecond
-	end := BeginLongRead(db, "integrity check")
-	var released atomic.Bool
-	go func() {
-		time.Sleep(150 * time.Millisecond)
-		released.Store(true)
+	t.Run("within budget", func(t *testing.T) {
+		db, gate, _ := openHoldDB(t)
+		if err := WaitWALBudget(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+		if n := holdCount(gate); n != 0 {
+			t.Fatalf("%d holds began for a WAL of %d bytes", n, measuredWAL(t, gate))
+		}
+	})
+	t.Run("empty WAL with a reader", func(t *testing.T) {
+		db, gate, path := openHoldDB(t)
+		if err := CheckpointFull(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+		defer pinOutside(t, path)()
+		defer BeginLongRead(db, "maintenance read")()
+		if size := measuredWAL(t, gate); size != 0 {
+			t.Fatalf("WAL still has %d bytes", size)
+		}
+		if err := WaitWALBudget(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+		if n := holdCount(gate); n != 0 {
+			t.Fatalf("%d holds began for an empty WAL", n)
+		}
+	})
+	// Beta 8 waited 15 minutes here and failed the sync: under the fence
+	// every checkpoint reports busy, so nothing could ever be truncated.
+	t.Run("under the snapshot fence", func(t *testing.T) {
+		db, gate, _ := openHoldDB(t)
+		if _, err := db.ExecContext(ctx, holdRows); err != nil {
+			t.Fatal(err)
+		}
+		gate.snapshot.Store(&fencedSnapshot{})
+		defer gate.snapshot.Store(nil)
+		if size := measuredWAL(t, gate); size <= holdBudget {
+			t.Fatalf("WAL of %d bytes is within the %d-byte budget; the test proves nothing", size, holdBudget)
+		}
+		if err := WaitWALBudget(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+		if n := holdCount(gate); n != 0 {
+			t.Fatalf("%d holds began under the fence", n)
+		}
+	})
+	t.Run("reader in the pool", func(t *testing.T) {
+		db, gate, _ := openHoldDB(t)
+		end := pinSnapshot(t, db)
+		if _, err := db.ExecContext(ctx, holdRows); err != nil {
+			t.Fatal(err)
+		}
+		waited := make(chan error, 1)
+		go func() { waited <- WaitWALBudget(ctx, db) }()
+		awaitBulkWriterHeld(t, gate, waited)
 		end()
-	}()
-	if err := WaitWALBudget(ctx, db); err != nil {
-		t.Fatalf("long read ended, bulk writer still paused: %v", err)
+		if err := <-waited; err != nil {
+			t.Fatal(err)
+		}
+		if size := measuredWAL(t, gate); size > holdBudget {
+			t.Fatalf("the writer went on with a WAL of %d bytes", size)
+		}
+	})
+	t.Run("announced long read", func(t *testing.T) {
+		db, gate, path := openHoldDB(t)
+		endRead := pinOutside(t, path)
+		endLongRead := BeginLongRead(db, "integrity check")
+		if _, err := db.ExecContext(ctx, holdRows); err != nil {
+			t.Fatal(err)
+		}
+		waited := make(chan error, 1)
+		go func() { waited <- WaitWALBudget(ctx, db) }()
+		awaitBulkWriterHeld(t, gate, waited)
+		endRead()
+		// Its connection is outside the pool: the end of the long read
+		// is the event.
+		endLongRead()
+		if err := <-waited; err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("cancelled", func(t *testing.T) {
+		db, gate, _ := openHoldDB(t)
+		end := pinSnapshot(t, db)
+		defer end()
+		if _, err := db.ExecContext(ctx, holdRows); err != nil {
+			t.Fatal(err)
+		}
+		cctx, cancel := context.WithCancel(ctx)
+		waited := make(chan error, 1)
+		go func() { waited <- WaitWALBudget(cctx, db) }()
+		awaitBulkWriterHeld(t, gate, waited)
+		cancel()
+		if err := <-waited; err != context.Canceled {
+			t.Fatalf("cancelled wait returned %v", err)
+		}
+	})
+}
+
+// awaitBulkWriterHeld waits until the bulk writer behind waited has begun a
+// hold and waits for it, and the reclaimer waits for an event. It fails if
+// the writer returns first.
+func awaitBulkWriterHeld(t *testing.T, g *writeGate, waited chan error) {
+	t.Helper()
+	for walHoldOf(g) == nil {
+		select {
+		case err := <-waited:
+			t.Fatalf("the writer went on (%v) with a WAL of %d bytes and a %d-byte budget", err, measuredWAL(t, g), g.walBudget.Load())
+		default:
+		}
+		runtime.Gosched()
 	}
-	if !released.Load() {
-		t.Fatal("bulk writer did not wait for the long read")
-	}
-	// A reader we do not know of is reported once walWaitMax has passed.
-	if _, err := reader.ExecContext(ctx, `BEGIN`); err != nil {
+	awaitHold(t, g, 1)
+}
+
+// A reader nothing here can name that keeps the WAL is reported once the
+// hold has lasted walHoldReportAfter, and the hold's end is reported too.
+// The writer waits throughout and fails nothing.
+func TestWALHoldReportsReaderThatKeepsIt(t *testing.T) {
+	ctx := context.Background()
+	db, gate, path := openHoldDB(t)
+	reports := make(chan WALHoldReport, 4)
+	defer SetWALHoldReporter(ctx, db, func(r WALHoldReport) { reports <- r })()
+	end := pinOutside(t, path)
+	if _, err := db.ExecContext(ctx, holdRows); err != nil {
 		t.Fatal(err)
 	}
-	if err := reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM wal_budget`).Scan(&n); err != nil {
+	waited := make(chan error, 1)
+	go func() { waited <- WaitWALBudget(ctx, db) }()
+	awaitBulkWriterHeld(t, gate, waited)
+	select {
+	case r := <-reports:
+		t.Fatalf("a new hold was reported: %+v", r)
+	default:
+	}
+	// Move the hold's start walHoldReportAfter back: the next refused
+	// attempt, after the runtime checkpointer's pass, reports it.
+	gate.mu.Lock()
+	gate.walHold.began = gate.walHold.began.Add(-walHoldReportAfter)
+	gate.mu.Unlock()
+	if err := checkpointPass(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO wal_budget SELECT zeroblob(1048576) FROM (SELECT 1 UNION ALL SELECT 2) x, (SELECT 1 UNION ALL SELECT 2) y, (SELECT 1 UNION ALL SELECT 2) z, (SELECT 1 UNION ALL SELECT 2) w, (SELECT 1 UNION ALL SELECT 2) v, (SELECT 1 UNION ALL SELECT 2) u, (SELECT 1 UNION ALL SELECT 2) q`); err != nil {
+	r := <-reports
+	if r.Ended || r.Bytes <= holdBudget {
+		t.Fatalf("report %+v", r)
+	}
+	if held, n, _ := holdState(gate); !held || n != 1 {
+		t.Fatalf("after the report: held=%v waiting=%d", held, n)
+	}
+	end()
+	if err := checkpointPass(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	var blocked *WALBlockedError
-	if err := WaitWALBudget(ctx, db); !errors.As(err, &blocked) {
-		t.Fatalf("pinned WAL past journal_size_limit not reported: %v", err)
+	if err := <-waited; err != nil {
+		t.Fatal(err)
+	}
+	if r := <-reports; !r.Ended {
+		t.Fatalf("end of the hold reported as %+v", r)
 	}
 }

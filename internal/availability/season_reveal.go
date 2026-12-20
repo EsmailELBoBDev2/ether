@@ -166,7 +166,9 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey)
 		// is still waiting for a release. Reuse this season's cached check.
 		waitingForBroadcast := released && !cmp.Or(ep.EpisodeAirDate, ep.Released).Before(today) &&
 			input.needsEvidence(ep) && detector != nil && detector.EpisodeDateIdentified(&ep)
-		if !found[ep.Key] && (!released || waitingForBroadcast) {
+		// An aired episode the playable gate still hides needs the same
+		// lookup: feeds can miss it when their daily page allowance runs out.
+		if !found[ep.Key] && (!released || waitingForBroadcast || airedHidden(ep, now, input)) {
 			unreleased = append(unreleased, ep)
 		}
 	}
@@ -732,4 +734,10 @@ func (s *Service) latestStartedSeason(ctx context.Context, showKey core.RatingKe
 		}
 	}
 	return 0
+}
+
+// airedHidden reports an episode that has aired but that the playable gate
+// still hides because no release has been verified for it.
+func airedHidden(ep core.Title, now time.Time, input discoverySnapshot) bool {
+	return ep.Season > 0 && ep.Episode > 0 && ep.IsReleased(now) && input.needsEvidence(ep)
 }

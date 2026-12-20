@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
@@ -54,7 +55,7 @@ func MonitorSQLite(path string) (*SQLiteMonitor, context.CancelFunc) {
 	uri := sqliteReadDSN(path, "250")
 	m := &SQLiteMonitor{gate: gateFor(uri)}
 	ctx, cancel := context.WithCancel(context.Background())
-	go m.run(ctx, path)
+	go m.run(perftrace.WithOrigin(ctx, "sqlite health probe"), path)
 	return m, cancel
 }
 

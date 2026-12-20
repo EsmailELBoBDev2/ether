@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/logredact"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -43,11 +44,11 @@ func (s *Service) Start() {
 	s.wg.Add(2)
 	go func() {
 		defer s.wg.Done()
-		s.snapshotLoop(ctx)
+		s.snapshotLoop(perftrace.WithOrigin(ctx, "problem snapshots"))
 	}()
 	go func() {
 		defer s.wg.Done()
-		s.housekeeping(ctx)
+		s.housekeeping(perftrace.WithOrigin(ctx, "problem housekeeping"))
 	}()
 }
 

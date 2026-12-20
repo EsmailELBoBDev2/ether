@@ -52,6 +52,9 @@ type frontendListeners struct {
 	discovery            *sharedDiscovery
 	discoveryEndpoint    func(context.Context, frontend.Protocol, netip.AddrPort) (string, error)
 	ephemeralPorts       bool
+	// listen, when set, opens dedicated listeners in place of net.Listen
+	// (Options.fixtureListen).
+	listen func(network, address string) (net.Listener, error)
 }
 type runningFrontend struct {
 	unauthorized            *requestlog.UnauthorizedSummary
@@ -152,7 +155,11 @@ func (m *frontendListeners) start(ctx context.Context, id frontend.Protocol) err
 			spec.Address = "127.0.0.1:0"
 		}
 		var ln net.Listener
-		ln, err = listenFrontend(id, spec.Address)
+		if m.listen != nil {
+			ln, err = listenFrontendWith(id, spec.Address, m.listen)
+		} else {
+			ln, err = listenFrontend(id, spec.Address)
+		}
 		if err != nil {
 			break
 		}

@@ -161,10 +161,13 @@ func SubmitDeferredIndexes(db *sql.DB, component string, ready func(context.Cont
 // Interrupted at zero; it is counted so that a test can say so.
 type IndexBuilds struct {
 	Built, Interrupted int64
+	// PassedOver counts the times a waiting build's turn went to a
+	// foreground writer that was waiting too.
+	PassedOver int64
 }
 
 type indexBuildCounts struct {
-	built, interrupted atomic.Int64
+	built, interrupted, passedOver atomic.Int64
 }
 
 // OnlineIndexBuilds reports db's index builds since its file was first
@@ -174,7 +177,7 @@ func OnlineIndexBuilds(ctx context.Context, db *sql.DB) IndexBuilds {
 	if gate == nil {
 		return IndexBuilds{}
 	}
-	return IndexBuilds{Built: gate.indexBuilds.built.Load(), Interrupted: gate.indexBuilds.interrupted.Load()}
+	return IndexBuilds{Built: gate.indexBuilds.built.Load(), Interrupted: gate.indexBuilds.interrupted.Load(), PassedOver: gate.indexBuilds.passedOver.Load()}
 }
 
 // indexBuildTarget is the table an index statement builds on and the shape
@@ -229,6 +232,7 @@ func buildIndexTurn(ctx context.Context, db *sql.DB, index SQLiteIndex) error {
 		// Writers that queue behind the build wait for it rather than
 		// failing at the usual ten seconds.
 		gate.extendHeld(time.Now().Add(maintenanceHold))
+		holdIndexBuild(ctx, index.Name)
 		if err := createIndexAnalyzedTx(ctx, tx, index); err != nil {
 			return false, err
 		}

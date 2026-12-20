@@ -40,6 +40,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/lru"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/telemetry"
 	"github.com/braedonsaunders/ether/internal/vault"
@@ -236,6 +237,9 @@ type Options struct {
 	MaxDownFailovers   int
 	// LoopbackAddr is the source server's listen address (default 127.0.0.1:0).
 	LoopbackAddr string
+	// Listen, when set, opens the source server's listener in place of
+	// net.Listen. Tests that run the server on a fake clock use it.
+	Listen func(network, address string) (net.Listener, error)
 	// SessionHeartbeat is how often a clustered node refreshes its shared
 	// session rows (default 10s); SessionTTL is how long a row counts
 	// without a refresh (default 45s).
@@ -674,7 +678,11 @@ func New(deps Deps, cfg config.Config, opts Options) (*Manager, error) {
 		m.startTitleInvalidation(deps.Cluster)
 	}
 
-	ln, err := net.Listen("tcp", opts.LoopbackAddr)
+	listen := opts.Listen
+	if listen == nil {
+		listen = net.Listen
+	}
+	ln, err := listen("tcp", opts.LoopbackAddr)
 	if err != nil {
 		if m.resume != nil {
 			m.resume.close(context.Background())
@@ -691,7 +699,9 @@ func New(deps Deps, cfg config.Config, opts Options) (*Manager, error) {
 		IdleTimeout:       2 * time.Minute,
 		ErrorLog:          slog.NewLogLogger(m.log.Handler(), slog.LevelDebug),
 	}
-	m.ctx, m.cancel = context.WithCancel(context.Background())
+	// The manager's own loops (janitor, pins, speed checks) and the work
+	// sessions detach onto it are named for the database census.
+	m.ctx, m.cancel = context.WithCancel(perftrace.WithOrigin(context.Background(), "playback"))
 	if m.resume != nil && m.resume.payload.asyncReservations {
 		m.playingResumes = store.NewOutbox(store.OutboxOptions[resumeKey, playingResumeWrite]{
 			SQLiteDB: m.resume.db,

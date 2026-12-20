@@ -28,6 +28,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/lru"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/transcode"
@@ -220,7 +221,7 @@ func New(o Options) (*Service, error) {
 	}
 	pluginClient := (&safefetch.Guard{}).Client(o.HTTPClient)
 	o.HTTPClient = sourceHTTPClient(o.HTTPClient)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := liveTVContext()
 	var exists bool
 	if err := o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1)`).Scan(&exists); err != nil {
 		cancel()
@@ -369,7 +370,7 @@ func (s *Service) ReconcileEnabled() {
 		if !workAllowed {
 			// Passive guide reads can still fetch immutable snapshots from the owner.
 			s.ctxMu.Lock()
-			s.ctx, s.cancel = context.WithCancel(context.Background())
+			s.ctx, s.cancel = liveTVContext()
 			s.ctxMu.Unlock()
 		}
 		return
@@ -379,7 +380,7 @@ func (s *Service) ReconcileEnabled() {
 	// replacement context.
 	s.ctxMu.Lock()
 	if s.ctx.Err() != nil {
-		s.ctx, s.cancel = context.WithCancel(context.Background())
+		s.ctx, s.cancel = liveTVContext()
 	}
 	s.ctxMu.Unlock()
 	s.broadcasts.mu.Lock()
@@ -3843,6 +3844,12 @@ func (s *Service) hasBroadcastOutput(channel string) bool {
 
 // serviceContext snapshots the current worker lifetime. Requests can read it
 // while the lifetime controller starts or restarts workers.
+// liveTVContext is the context of a Live TV lifetime: its loops' database
+// work is named "live tv" (perftrace.WithOrigin).
+func liveTVContext() (context.Context, context.CancelFunc) {
+	return context.WithCancel(perftrace.WithOrigin(context.Background(), "live tv"))
+}
+
 func (s *Service) serviceContext() context.Context {
 	s.ctxMu.RLock()
 	ctx := s.ctx

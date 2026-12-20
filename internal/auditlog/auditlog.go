@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/store"
 	"modernc.org/sqlite/lib"
 )
@@ -269,7 +270,7 @@ func (s *Store) startLocked() {
 	if s.queue == nil {
 		s.queue = make(chan Entry, 2048)
 		s.done = make(chan struct{})
-		ctx, stop := context.WithCancel(context.Background())
+		ctx, stop := context.WithCancel(perftrace.WithOrigin(context.Background(), "audit log"))
 		s.stop = stop
 		go s.writeLoop(ctx, s.queue, s.done)
 	}

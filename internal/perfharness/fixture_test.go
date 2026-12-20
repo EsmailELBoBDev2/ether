@@ -183,6 +183,13 @@ func TestGenerateMatchesLiveTriggers(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { db.Close() })
+		if live {
+			// The migration starts the live horizon from SQLite's clock.
+			// Use the rebuild's clock before inserting any titles.
+			if _, err := db.ExecContext(ctx, `UPDATE catalog_tally_horizon SET ts=? WHERE id=1`, now.Unix()); err != nil {
+				t.Fatalf("set live tally horizon: %v", err)
+			}
+		}
 		if err := generate(ctx, db, s, now, live, false); err != nil {
 			t.Fatal(err)
 		}

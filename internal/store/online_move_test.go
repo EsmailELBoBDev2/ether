@@ -101,10 +101,14 @@ type moveWriter struct {
 	pause sync.Mutex
 	stop  chan struct{}
 	done  chan error
+	join  sync.Once
+	err   error
 }
 
-func startMoveWriter(db *sql.DB, first int64) *moveWriter {
+func startMoveWriter(t *testing.T, db *sql.DB, first int64) *moveWriter {
+	t.Helper()
 	w := &moveWriter{db: db, stop: make(chan struct{}), done: make(chan error, 1)}
+	t.Cleanup(func() { w.halt(t) })
 	w.next.Store(first)
 	go func() {
 		// Background work at full speed, like a catalogue import: it can
@@ -121,9 +125,14 @@ func startMoveWriter(db *sql.DB, first int64) *moveWriter {
 				return
 			default:
 			}
-			w.pause.Lock()
-			err := w.step(ctx, i)
-			w.pause.Unlock()
+			// The checkpoint callback needs pause even when the move has
+			// held background work. Wait for admission before locking it.
+			section, err := BackgroundSection(ctx, db)
+			if err == nil {
+				w.pause.Lock()
+				err = w.step(section, i)
+				w.pause.Unlock()
+			}
 			if err != nil && ctx.Err() != nil {
 				w.done <- nil
 				return
@@ -173,9 +182,12 @@ func (w *moveWriter) step(ctx context.Context, i int) error {
 
 func (w *moveWriter) halt(t *testing.T) {
 	t.Helper()
-	close(w.stop)
-	if err := <-w.done; err != nil {
-		t.Fatal(err)
+	w.join.Do(func() {
+		close(w.stop)
+		w.err = <-w.done
+	})
+	if w.err != nil {
+		t.Fatal(w.err)
 	}
 }
 
@@ -267,7 +279,7 @@ func cutover(t *testing.T, f *moveFixture, m *OnlineMove) *OnlineMoveReport {
 
 func TestOnlineMoveConvergesUnderWrites(t *testing.T) {
 	f := newMoveFixture(t, 3000)
-	w := startMoveWriter(f.src, 3000)
+	w := startMoveWriter(t, f.src, 3000)
 	var walResets atomic.Int64
 	walPath := f.dir + "/ether.db-wal"
 	m, _ := runMove(t, f, OnlineMoveOptions{ChunkRows: 200, ReplayRows: 300, AfterChunk: func(string, int64) error {
@@ -332,10 +344,49 @@ func TestOnlineMoveConvergesUnderWrites(t *testing.T) {
 
 var errCrash = errors.New("simulated crash")
 
+// A second handle to the SQLite file, opened before the capture goes on
+// (another *sql.DB of this process, as the switch's own handle is), writes
+// through the copy on connections it opened before then. The write gate it
+// shares with the source carries the capture: every row it writes reaches
+// PostgreSQL, and the move's check and the contents match.
+func TestOnlineMoveRecordsASecondHandlesWrites(t *testing.T) {
+	f := newMoveFixture(t, 2000)
+	ctx := context.Background()
+	other, err := Open(ctx, f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { other.Close() })
+	// Open several of its connections now, before the capture.
+	var conns []*sql.Conn
+	for range 4 {
+		c, err := other.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if err := c.QueryRowContext(ctx, `SELECT COUNT(*) FROM move_parent`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		conns = append(conns, c)
+	}
+	for _, c := range conns {
+		c.Close()
+	}
+	w := startMoveWriter(t, other, 2000)
+	m, _ := runMove(t, f, OnlineMoveOptions{ChunkRows: 150})
+	w.halt(t)
+	if w.writes.Load() < 50 {
+		t.Fatalf("only %d writes ran during the move", w.writes.Load())
+	}
+	cutover(t, f, m)
+	compareMoveContents(t, f.src, f.pg)
+}
+
 func TestOnlineMoveResumesAfterCrash(t *testing.T) {
 	f := newMoveFixture(t, 2000)
 	ctx := context.Background()
-	w := startMoveWriter(f.src, 2000)
+	w := startMoveWriter(t, f.src, 2000)
 	chunks := 0
 	m, err := OpenOnlineMove(ctx, OnlineMoveOptions{Source: f.src, TargetURL: f.target, ChunkRows: 150, AfterChunk: func(table string, rows int64) error {
 		chunks++
@@ -418,13 +469,7 @@ func TestOnlineMoveResumesInsideItsEnding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := startMoveWriter(f.src, 800)
-	stopped := false
-	t.Cleanup(func() {
-		if !stopped {
-			w.halt(t)
-		}
-	})
+	w := startMoveWriter(t, f.src, 800)
 	if err := m.Run(ctx); !errors.Is(err, errCrash) {
 		t.Fatalf("Run = %v", err)
 	}
@@ -442,7 +487,6 @@ func TestOnlineMoveResumesInsideItsEnding(t *testing.T) {
 	if runs["zz_move_probe_a"] != 1 || runs["zz_move_probe_b"] != 2 {
 		t.Fatalf("hook runs = %v, want the finished hook once and the stopped one again", runs)
 	}
-	stopped = true
 	w.halt(t)
 	cutover(t, f, m)
 	compareMoveContents(t, f.src, f.pg)

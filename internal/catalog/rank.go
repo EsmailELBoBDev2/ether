@@ -39,14 +39,15 @@ import (
 // bytes SQLite's REAL has.
 const rankFloatPG = "DOUBLE PRECISION"
 
-// rankFloatOf is rk's type in PostgreSQL copy table. A rebuild recreates
-// the idle copy with the live copy's type, so the catalog_rank view's
-// columns never change type: if they did, every pooled connection's
-// prepared read of rk, on every node, would fail once ("cached plan must
-// not change result type"). Converting a REAL database's copies needs
-// those statements dropped first, and a table rewrite; it is not done
-// here.
-func rankFloatOf(ctx context.Context, db *sql.DB, table string) (string, error) {
+// A prepared query can survive the view's type change if its returned
+// values and bound cursor parameters have the same type on both copies.
+// Keep the cast in the projection or parameter so the index still sees
+// the bare rank column in the seek and sort.
+const rankByKey = `SELECT CAST(rk AS DOUBLE PRECISION) FROM catalog_rank WHERE key=?`
+
+func rankFloatOf(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, table string) (string, error) {
 	var typ string
 	err := db.QueryRowContext(ctx, `SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid=to_regclass(?) AND attname='rk'`, table).Scan(&typ)
 	if err != nil {
@@ -61,8 +62,7 @@ const rankColumns = `key, type, browsable, adult, release_known, released_ts, ye
 // eight bytes, but on PostgreSQL it is four, so PostgreSQL copies use
 // DOUBLE PRECISION (rankFloatPG) and hold the rk SQLite does: a database
 // moved or restored from SQLite matches it. Databases that recorded
-// version 53 when it still said REAL keep their copies; a rebuild
-// recreates a copy with the live copy's type (rankFloatOf).
+// version 53 when it still said REAL are upgraded by the daily rebuild.
 func rankTableSQL(side, bigint, float string) string {
 	t := "catalog_rank_" + side
 	return `CREATE TABLE ` + t + ` (key ` + bigint + ` PRIMARY KEY, type TEXT NOT NULL, browsable INTEGER NOT NULL, adult INTEGER NOT NULL,
@@ -300,22 +300,11 @@ func (c *Catalog) rebuildRank(ctx context.Context) (RankRebuild, error) {
 		}
 		return tx.Commit()
 	}
-	live := "a"
-	var v string
-	if err := store.WorkDB(ctx, c.db).QueryRowContext(ctx, `SELECT v FROM catalog_meta WHERE k='rank_side'`).Scan(&v); err == nil && v == "b" {
-		live = "b"
-	}
-	idle := map[string]string{"a": "b", "b": "a"}[live]
-	t := "catalog_rank_" + idle
+	var live string
 	bigint, float := "INTEGER", "REAL"
+	widen := false
 	if pg {
-		bigint = "BIGINT"
-		var err error
-		if float, err = rankFloatOf(ctx, store.WorkDB(ctx, c.db), "catalog_rank_"+live); err != nil {
-			return out, err
-		}
-	}
-	if pg {
+		bigint, float = "BIGINT", rankFloatPG
 		// One rebuild at a time across a cluster's nodes.
 		conn, err := store.WorkDB(ctx, c.db).Conn(ctx)
 		if err != nil {
@@ -330,7 +319,17 @@ func (c *Catalog) rebuildRank(ctx context.Context) (RankRebuild, error) {
 			return out, fmt.Errorf("catalog: rank rebuild already running")
 		}
 		defer conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(hashtext('ether:catalog-rank-rebuild'))`)
+		live = liveRankSide(ctx, conn)
+		typ, err := rankFloatOf(ctx, conn, "catalog_rank_"+live)
+		if err != nil {
+			return out, err
+		}
+		widen = typ != rankFloatPG
+	} else {
+		live = liveRankSide(ctx, store.WorkDB(ctx, c.db))
 	}
+	idle := map[string]string{"a": "b", "b": "a"}[live]
+	t := "catalog_rank_" + idle
 	// A database restored before the restore hook pointed the view at the
 	// live copy may still read the idle one: popularity pages read that
 	// emptied copy, and PostgreSQL refuses to drop a table a view depends
@@ -339,7 +338,7 @@ func (c *Catalog) rebuildRank(ctx context.Context) (RankRebuild, error) {
 		return out, fmt.Errorf("catalog: rank rebuild: read view: %w", err)
 	} else if stale {
 		if pg {
-			err = c.swapRankViewPG(ctx, "catalog_rank_"+live, nil)
+			err = c.swapRankViewPG(ctx, live, nil)
 		} else {
 			err = exec(rankViewSQL(live)...)
 		}
@@ -429,7 +428,7 @@ func (c *Catalog) rebuildRank(ctx context.Context) (RankRebuild, error) {
 		if err := exec(catchUp...); err != nil {
 			return abandon(err)
 		}
-		if err := c.swapRankViewPG(ctx, t, append(append([]string{}, catchUp...), finish...)); err != nil {
+		if err := c.swapRankViewPG(ctx, idle, append(append([]string{}, catchUp...), finish...)); err != nil {
 			return abandon(err)
 		}
 		// A writer whose statement began before that commit recorded its
@@ -450,7 +449,12 @@ func (c *Catalog) rebuildRank(ctx context.Context) (RankRebuild, error) {
 	if !pg {
 		reclaimErr = exec(`DROP TABLE IF EXISTS `+oldTable, strings.TrimSuffix(rankTableSQL(live, bigint, float), ";"))
 	} else {
-		reclaimErr = exec(append([]string{`SET LOCAL lock_timeout = '2s'`}, append(dropRankIndexesSQL(live), `TRUNCATE `+oldTable)...)...)
+		reclaim := append([]string{`SET LOCAL lock_timeout = '2s'`}, dropRankIndexesSQL(live)...)
+		reclaim = append(reclaim, `TRUNCATE `+oldTable)
+		if widen {
+			reclaim = append(reclaim, `ALTER TABLE `+oldTable+` ALTER COLUMN rk TYPE `+rankFloatPG)
+		}
+		reclaimErr = exec(reclaim...)
 	}
 	if reclaimErr != nil {
 		c.log.Warn("catalog: retired popularity rank copy kept until the next rebuild", "table", oldTable, "err", reclaimErr)
@@ -513,7 +517,8 @@ func (c *Catalog) loadRankReady(ctx context.Context) {
 	}
 }
 
-func (c *Catalog) swapRankViewPG(ctx context.Context, table string, with []string) error {
+func (c *Catalog) swapRankViewPG(ctx context.Context, side string, with []string) error {
+	table := "catalog_rank_" + side
 	var err error
 	for attempt := 0; attempt < 5; attempt++ {
 		err = func() error {
@@ -522,7 +527,22 @@ func (c *Catalog) swapRankViewPG(ctx context.Context, table string, with []strin
 				return err
 			}
 			defer tx.Rollback()
-			for _, s := range append([]string{`SET LOCAL lock_timeout = '2s'`, `CREATE OR REPLACE VIEW catalog_rank AS SELECT ` + rankColumns + ` FROM ` + table}, with...) {
+			viewType, err := rankFloatOf(ctx, tx, "catalog_rank")
+			if err != nil {
+				return err
+			}
+			copyType, err := rankFloatOf(ctx, tx, table)
+			if err != nil {
+				return err
+			}
+			stmts := []string{`SET LOCAL lock_timeout = '2s'`}
+			if viewType == copyType {
+				stmts = append(stmts, `CREATE OR REPLACE VIEW catalog_rank AS SELECT `+rankColumns+` FROM `+table)
+			} else {
+				// PostgreSQL requires a new view to change a column's type.
+				stmts = append(stmts, rankViewSQL(side)...)
+			}
+			for _, s := range append(stmts, with...) {
 				if _, err := tx.ExecContext(ctx, s); err != nil {
 					return err
 				}

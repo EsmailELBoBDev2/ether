@@ -1198,7 +1198,7 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 	// snapshot, as the popularity walk does.
 	pop := "popularity"
 	if walk && c.rankReady.Load() {
-		pop = "COALESCE((SELECT -r.rk FROM catalog_rank r WHERE r.key=catalog_titles.key), popularity)"
+		pop = "COALESCE((SELECT CAST(-r.rk AS DOUBLE PRECISION) FROM catalog_rank r WHERE r.key=catalog_titles.key), popularity)"
 	}
 	gateWhere := ""
 	var gateArgs []any

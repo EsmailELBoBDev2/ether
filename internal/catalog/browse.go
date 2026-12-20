@@ -2556,7 +2556,7 @@ func (c *Catalog) rankKeysQuery(ctx context.Context, q core.BrowseQuery, where s
 	// deep pages cost what the first one does.
 	if q.AfterKey > 0 {
 		var rk float64
-		if err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), `SELECT rk FROM catalog_rank WHERE key=?`, []any{int64(q.AfterKey)}, &rk); err != nil {
+		if err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), rankByKey, []any{int64(q.AfterKey)}, &rk); err != nil {
 			return "", "", false
 		}
 		op := ">"
@@ -2573,14 +2573,14 @@ func (c *Catalog) rankKeysQuery(ctx context.Context, q core.BrowseQuery, where s
 	// When every column the filter reads is a rank column, the filter runs
 	// on the rank alone (no title row is read until the page's own).
 	if rankOnly(where) && !upcoming {
-		return `SELECT t.key AS page_key, t.rk AS page_rk FROM catalog_rank t WHERE t.type='` + string(typ) + `' AND ` + where +
+		return `SELECT t.key AS page_key, CAST(t.rk AS DOUBLE PRECISION) AS page_rk FROM catalog_rank t WHERE t.type='` + string(typ) + `' AND ` + where +
 			` ORDER BY t.rk ` + dir + `, t.key ASC LIMIT ? OFFSET ?`, dir, true
 	}
 	driver := " AND r.browsable=1"
 	if upcoming || localLibrarySource(q.Filter) != "" {
 		driver = ""
 	}
-	return `SELECT r.key AS page_key, r.rk AS page_rk FROM catalog_rank r` + c.orderedJoin() + `catalog_titles t ON t.key=r.key WHERE r.type='` + string(typ) + `'` + driver + ` AND r.adult=0 AND ` + where +
+	return `SELECT r.key AS page_key, CAST(r.rk AS DOUBLE PRECISION) AS page_rk FROM catalog_rank r` + c.orderedJoin() + `catalog_titles t ON t.key=r.key WHERE r.type='` + string(typ) + `'` + driver + ` AND r.adult=0 AND ` + where +
 		` ORDER BY r.rk ` + dir + `, r.key ASC LIMIT ? OFFSET ?`, dir, true
 }
 

@@ -48,7 +48,7 @@ func (c *Catalog) consoleCursorPage(ctx context.Context, q core.BrowseQuery) (co
 	var after []any
 	if useRank && q.AfterKey != 0 {
 		var rk float64
-		if err := c.db.QueryRowContext(ctx, `SELECT rk FROM catalog_rank WHERE key=?`, int64(q.AfterKey)).Scan(&rk); err != nil {
+		if err := c.db.QueryRowContext(ctx, rankByKey, int64(q.AfterKey)).Scan(&rk); err != nil {
 			return core.Page{}, fmt.Errorf("catalog: cursor title unavailable; restart browsing: %w", err)
 		}
 		after = []any{rk}
@@ -125,7 +125,17 @@ func (c *Catalog) consoleCursorPage(ctx context.Context, q core.BrowseQuery) (co
 			all = append(all, got...)
 			continue
 		}
-		for _, seek := range consoleSeekRanges(columns, specs, after, q.AfterKey) {
+		seeks := consoleSeekRanges(columns, specs, after, q.AfterKey)
+		projection := strings.Join(columns, ",")
+		if useRank {
+			projection = "CAST(" + columns[0] + " AS DOUBLE PRECISION)"
+			if q.AfterKey != 0 {
+				for i := range seeks {
+					seeks[i].predicate = strings.Replace(seeks[i].predicate, "?", "CAST(? AS DOUBLE PRECISION)", 1)
+				}
+			}
+		}
+		for _, seek := range seeks {
 			orderBy := strings.Join(orders, ",") + ",t.key ASC"
 			if !useRank && !ownedLibrarySource(typed) && store.DialectOf(c.db) != store.Postgres && consolePositiveEvidence(typed) && len(specs) == 1 && specs[0].Sort == core.SortPopularity && specs[0].Desc && !c.config().ShowUpcomingMovies && c.indexHint("catalog_titles_console_pop_page") != "" {
 				matches, complete, err := c.consoleEvidencePilot(ctx, typ, where, args, seek, limit)
@@ -142,7 +152,7 @@ func (c *Catalog) consoleCursorPage(ctx context.Context, q core.BrowseQuery) (co
 			sqlArgs := append(append([]any{}, args...), string(typ))
 			sqlArgs = append(sqlArgs, seek.args...)
 			sqlArgs = append(sqlArgs, limit)
-			rows, err := c.db.QueryContext(ctx, `SELECT t.key,`+strings.Join(columns, ",")+` FROM `+from+hint+` WHERE `+where+` AND t.type=?`+seek.predicate+` ORDER BY `+orderBy+` LIMIT ?`, sqlArgs...)
+			rows, err := c.db.QueryContext(ctx, `SELECT t.key,`+projection+` FROM `+from+hint+` WHERE `+where+` AND t.type=?`+seek.predicate+` ORDER BY `+orderBy+` LIMIT ?`, sqlArgs...)
 			if err != nil {
 				return core.Page{}, err
 			}

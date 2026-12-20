@@ -75,6 +75,17 @@ type writeGate struct {
 	// orphans is the pool whose online work drains commit work that a
 	// connection without it left queued (see serveOrphans).
 	orphans atomic.Pointer[weak.Pointer[sql.DB]]
+	// capture is an online move's change capture while it is on: every
+	// connection installs it before it writes (online_move_capture.go).
+	// captureLost says why the last one stopped recording.
+	capture     atomic.Pointer[moveCapture]
+	captureLost atomic.Pointer[string]
+	// converting is set while a goroutine gives idle connections the
+	// current capture; captureAgain asks it for one more pass.
+	converting, captureAgain atomic.Bool
+	// captureInTurn counts connections that installed the capture inside
+	// a write turn, for want of an idle one that had it.
+	captureInTurn atomic.Int64
 
 	// The WAL budget of chunk writers (see wal_hold.go). holderChunk says
 	// the holder's turn is a chunk's: its end measures the WAL. walFile is
@@ -622,6 +633,7 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 		}
 		g.mu.Unlock()
 	}()
+	censusWriterWait(ctx)
 	if finish := trackQueryWait(ctx, writerGate); finish != nil {
 		defer finish()
 	}

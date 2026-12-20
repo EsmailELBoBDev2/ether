@@ -121,6 +121,10 @@ type OnlineMoveOptions struct {
 	// background writers (stalled) rather than let it grow further
 	// (default 50 replay rounds).
 	BacklogCap int
+	// AfterCaptureArmed runs during capture installation, when writes must
+	// record changes and idle connections are about to be converted. Tests
+	// use it to run requests across that boundary.
+	AfterCaptureArmed func()
 	// AfterChunk, when set, runs after each committed copy chunk; an error
 	// stops the move there, as a crash would. Tests use it.
 	AfterChunk func(table string, rows int64) error
@@ -632,7 +636,7 @@ func (m *OnlineMove) start(ctx context.Context) error {
 	// Capture starts before the first row is read: every change after this
 	// point is in the journal.
 	captureStart := time.Now()
-	head, err := installCapture(ctx, m.src, m.tables)
+	head, err := installCapture(ctx, m.src, m.tables, m.o.AfterCaptureArmed)
 	if err != nil {
 		return fmt.Errorf("store: record changes during the move: %w", err)
 	}

@@ -1119,8 +1119,9 @@ func (m *OnlineMove) trim(ctx context.Context) error {
 		// Nothing writes SQLite during the cutover, which drops the journal at its end.
 		return nil
 	}
-	// The move's own writes pass the hold it takes on background writers.
-	ctx = passBackgroundHold(ctx)
+	// The move's own writes pass the hold it takes on background writers,
+	// and write only the journal, which records nothing.
+	ctx = withoutCapture(passBackgroundHold(ctx))
 	for {
 		var n int64
 		err := RunChunkTx(ctx, m.src, func(tx *sql.Tx) error {

@@ -673,10 +673,10 @@ func MoveChecksums(ctx context.Context, src, pg *sql.DB) (sqlite, postgres []Onl
 }
 
 // RemoveSourceCapture returns SQLite to how it was before the move once
-// Cutover has succeeded: the capture's triggers and journal go, a batch per
-// write. It runs after the pause, while the server starts on PostgreSQL;
-// nothing else uses the SQLite file then. A capture it leaves behind is
-// removed at the next start on SQLite (RemoveMoveCapture).
+// Cutover has succeeded: the capture goes off and the journal is emptied.
+// It runs after the pause, while the server starts on PostgreSQL; nothing
+// else uses the SQLite file then. A capture it leaves behind is removed at
+// the next start on SQLite (RemoveMoveCapture).
 func (m *OnlineMove) RemoveSourceCapture(ctx context.Context) error {
 	start := time.Now()
 	if err := removeCapture(ctx, m.src); err != nil {

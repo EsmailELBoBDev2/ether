@@ -959,6 +959,10 @@ export function IndexerList({
               setPicking(false);
               setUploading("add");
             }}
+            onOpenDefinitions={() => {
+              setPicking(false);
+              setParams({ section: "definitions" });
+            }}
           />
         )}
       </Drawer>

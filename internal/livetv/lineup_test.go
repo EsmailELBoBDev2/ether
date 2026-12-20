@@ -472,8 +472,18 @@ func TestAllowedChannelsSkipsColdVirtualGuide(t *testing.T) {
 					iptv = id
 				}
 			}
+			// Listing the lineup above started both channels' builds. Let them
+			// finish before the guide is made cold: one publishing afterwards
+			// would warm its channel again, with a current schedule.
 			flight := &virtualGuideFlight{done: make(chan struct{})}
-			s.virtualGuide.mu.Lock()
+			for {
+				s.waitVirtualGuideInflight()
+				s.virtualGuide.mu.Lock()
+				if len(s.virtualGuide.inflight) == 0 {
+					break
+				}
+				s.virtualGuide.mu.Unlock()
+			}
 			delete(s.virtualGuide.entries, virtual.ID)
 			delete(s.virtualGuide.entries, pinned.ID)
 			s.virtualGuide.inflight = map[string]*virtualGuideFlight{virtual.ID: flight, pinned.ID: flight}

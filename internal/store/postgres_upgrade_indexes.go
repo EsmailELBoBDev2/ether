@@ -29,6 +29,32 @@ const deferredPostgresPoll = 15 * time.Second
 var upgradeIndexDDL = regexp.MustCompile(`(?is)^CREATE INDEX (IF NOT EXISTS )?([a-z_][a-z_0-9]*)\s+ON\s+(.+)$`)
 var dropUpgradeIndexDDL = regexp.MustCompile(`(?i)^DROP INDEX IF EXISTS ([a-z_][a-z_0-9]*)$`)
 
+// RegisterPostgresIndexReplacementCheck marks a PostgreSQL migration of
+// paired drops and creates for concurrent replacement on a live database.
+// Both migration paths retain indexes that ready recognises as current.
+func RegisterPostgresIndexReplacementCheck(component string, version int, ready func(context.Context, Querier, string) (bool, error)) {
+	regMu.Lock()
+	defer regMu.Unlock()
+	for i := range migrations {
+		m := &migrations[i]
+		if m.component != component || m.version != version {
+			continue
+		}
+		indexes := parseDeferredPostgresIndexes(*m)
+		if ready == nil || m.pgIndexReplacementReady != nil || len(indexes) == 0 {
+			break
+		}
+		for _, index := range indexes {
+			if !index.replace || index.optional {
+				panic("store: conditional PostgreSQL replacement requires paired drops and creates")
+			}
+		}
+		m.pgIndexReplacementReady = ready
+		return
+	}
+	panic("store: invalid conditional PostgreSQL index replacement")
+}
+
 // These migrations contain only optional query indexes. PostgreSQL never
 // pins them by name, and subsequent schema migrations work without them.
 func deferredPostgresIndexes(m migration) []upgradeIndex {
@@ -41,6 +67,9 @@ func deferredPostgresIndexes(m migration) []upgradeIndex {
 			drops[i] = upgradeIndex{name: name, drop: true}
 		}
 		return drops
+	}
+	if m.pgIndexReplacementReady != nil {
+		return parseDeferredPostgresIndexes(m)
 	}
 	switch m.component {
 	case "catalog":
@@ -87,6 +116,10 @@ func deferredPostgresIndexes(m migration) []upgradeIndex {
 	default:
 		return nil
 	}
+	return parseDeferredPostgresIndexes(m)
+}
+
+func parseDeferredPostgresIndexes(m migration) []upgradeIndex {
 	if m.pgApply != nil || m.pgChunk != nil {
 		return nil
 	}
@@ -114,6 +147,24 @@ func deferredPostgresIndexes(m migration) []upgradeIndex {
 		return nil
 	}
 	return indexes
+}
+
+func applyPostgresIndexReplacements(ctx context.Context, tx *sql.Tx, m migration) error {
+	for _, index := range deferredPostgresIndexes(m) {
+		ready, err := m.pgIndexReplacementReady(ctx, tx, index.name)
+		if err != nil {
+			return err
+		}
+		if ready {
+			continue
+		}
+		// An offline open can finish a replacement interrupted online.
+		if _, err := tx.ExecContext(ctx, "DROP INDEX IF EXISTS "+index.name+", "+upgradeIndexName(index.name)+";\n"+
+			"CREATE INDEX "+index.name+" ON "+index.definition); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // RunDeferredPostgresIndexes builds indexes after readiness. Temporary names
@@ -282,7 +333,15 @@ func finishDeferredPostgresIndexes(ctx context.Context, conn *sql.Conn, gate Mig
 			dropped = true
 			continue
 		}
-		if index.optional {
+		if m.pgIndexReplacementReady != nil {
+			ready, err := m.pgIndexReplacementReady(ctx, conn, index.name)
+			if err != nil {
+				return err
+			}
+			if ready {
+				continue
+			}
+		} else if index.optional {
 			valid, err := PostgresIndexValid(ctx, conn, index.name)
 			if err != nil {
 				return err

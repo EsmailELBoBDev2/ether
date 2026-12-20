@@ -1412,12 +1412,20 @@ func (c *Catalog) browseConditions(ctx context.Context, f core.Filter, membershi
 			memberKey = "t.show_key"
 		}
 		clause := memberKey + " IN (SELECT lcm.key" + sourceMembers + ")"
-		if localSource != "" && !probeMembership {
-			clause = c.keySubqueryCondition("t.key", "SELECT lcm.key"+sourceMembers)
-		}
-		if probeMembership || arrSource != "" {
-			// Probe the candidate's membership through (source_id, key).
-			clause = "EXISTS (SELECT 1" + sourceMembers + " AND lcm.key=" + memberKey + probeLimit + ")"
+		postgresLocal := localSource != "" && store.DialectOf(c.db) == store.Postgres
+		switch {
+		case probeMembership, postgresLocal && f.Person > 0 && len(f.Credits) == 0:
+			// A key or credit lookup supplies candidates. Keep membership
+			// correlated so PostgreSQL probes (source_id, key) for each title.
+			clause = "EXISTS (SELECT 1" + sourceMembers + " AND lcm.key=" + memberKey + " LIMIT 1 OFFSET 0)"
+		case arrSource != "":
+			clause = "EXISTS (SELECT 1" + sourceMembers + " AND lcm.key=" + memberKey + ")"
+		case postgresLocal:
+			// A general listing needs the source's keys, including titles
+			// outside the browsable mirror. Read them in primary-key order
+			// within this one source and keep the array usable as a title
+			// index condition, including inside a library union.
+			clause = c.keySubqueryCondition(memberKey, "SELECT lcm.key"+sourceMembers+" ORDER BY lcm.key")
 		}
 		if f.ManualLibraryID == 0 && slices.Contains(f.CatalogueSources, string(core.MetadataManual)) {
 			clause = "(" + clause + " OR t.manual_type<>'')"

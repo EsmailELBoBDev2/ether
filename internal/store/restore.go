@@ -93,8 +93,10 @@ func BackupRestore(ctx context.Context) bool {
 }
 
 var (
-	restoreHooks     = map[string]RestoreHook{}
-	restoreMaintains = map[string]bool{}
+	restoreHooks = map[string]RestoreHook{}
+	// restoreMaintains names, for each table, the restore hooks that
+	// maintain it.
+	restoreMaintains = map[string][]string{}
 )
 
 // RegisterRestore adds component's restore hook. Call from init(). The
@@ -108,7 +110,7 @@ func RegisterRestore(component string, hook RestoreHook, maintains ...string) {
 	}
 	restoreHooks[component] = hook
 	for _, table := range maintains {
-		restoreMaintains[table] = true
+		restoreMaintains[table] = append(restoreMaintains[table], component)
 	}
 }
 
@@ -534,7 +536,15 @@ func resumeEach(ctx context.Context, run *restoreRun, d Dialect, triggers []susp
 func maintained(table string) bool {
 	regMu.Lock()
 	defer regMu.Unlock()
-	return restoreMaintains[table]
+	return len(restoreMaintains[table]) > 0
+}
+
+// RestoreMaintainers names the restore hooks that maintain table
+// (RegisterRestore).
+func RestoreMaintainers(table string) []string {
+	regMu.Lock()
+	defer regMu.Unlock()
+	return slices.Clone(restoreMaintains[table])
 }
 
 // replayInserts fires triggers as if table's restored rows were inserted

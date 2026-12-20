@@ -85,7 +85,10 @@ func RegisterMixedPersonalRanks() {
 				}
 				return nil
 			}, nil
-		})
+			// The dump carries the mixed rank rows, and this hook builds them
+			// for a dump without them; replaying the queue's triggers would
+			// rebuild every restored title's rows again at commit.
+		}, localMixedQueue)
 	})
 }
 

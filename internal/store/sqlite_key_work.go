@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -175,11 +176,28 @@ func (w SQLiteKeyWork) Repair(ctx context.Context, tx *sql.Tx) (bool, error) {
 	return taken < SQLiteKeyWorkBatch, w.Run(ctx, SQLiteTxWork(tx))
 }
 
+// sqliteKeyWorkQueues are the durable queues of every registered key work.
+var sqliteKeyWorkQueues []string
+
+// SQLiteKeyWorkQueues returns the durable queue table of every registered
+// SQLiteKeyWork. Each must be maintained by exactly one restore hook
+// (RegisterRestore): a queue is a local table no dump carries, so a restore
+// would otherwise replay the triggers that fill it and redo, at commit, work
+// for every restored row that the dump or a restore hook already did.
+func SQLiteKeyWorkQueues() []string {
+	regMu.Lock()
+	defer regMu.Unlock()
+	return slices.Clone(sqliteKeyWorkQueues)
+}
+
 // Register adds the work to every SQLite writer connection.
 func (w SQLiteKeyWork) Register() {
 	if w.Name == "" || w.Queue == "" || len(w.Columns) == 0 || len(w.Tables) == 0 || w.Apply == nil {
 		panic("store: SQLiteKeyWork requires a name, queue, columns, tables and apply function")
 	}
+	regMu.Lock()
+	sqliteKeyWorkQueues = append(sqliteKeyWorkQueues, w.Queue)
+	regMu.Unlock()
 	RegisterSQLiteCommitWork(SQLiteCommitWork{
 		Name:    w.Name,
 		Setup:   w.setup,

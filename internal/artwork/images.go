@@ -1209,12 +1209,13 @@ func (im *Images) readDiskRaw(key string) ([]byte, time.Time, bool) {
 func (im *Images) readDisk(key string) ([]byte, string, bool) {
 	if im.vault != nil {
 		data, ct, _, ok := im.vaultRead(key)
-		return data, ct, ok
+		return artworkPayload(data), ct, ok
 	}
 	data, _, ok := im.readDiskRaw(key)
 	if !ok {
 		return nil, "", false
 	}
+	data = artworkPayload(data)
 	return data, sniff(data), true
 }
 

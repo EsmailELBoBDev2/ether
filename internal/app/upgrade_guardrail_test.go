@@ -137,6 +137,7 @@ var upgradeCodedReviewed = map[store.Dialect]map[string]string{
 	},
 	store.Postgres: {
 		"arr_library_sources/1":           "reads the Arr connections and the libraries they fill",
+		"catalog_short_literal/5":         "replaces two functions, reads no rows: ether_literal_prefix_grams_chars is the old body renamed, and ether_literal_prefix_grams gains an ASCII path with the same lexemes, so its GIN indexes stay valid (catalog TestShortLiteralGramsMatchOldBody)",
 		"catalog_stored_search_lexicon/1": "creates the search tables, their functions and their triggers",
 		"catalog_stored_search_lexicon/3": "replaces functions and triggers, and creates two empty tables",
 		"catalog_stored_search_lexicon/4": "sets an option on two functions",

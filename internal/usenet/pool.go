@@ -582,7 +582,7 @@ func (p *pool) dialHedge(ctx context.Context) (*Conn, error) {
 func (p *pool) dialConn(ctx context.Context, probe uint64, prio core.Priority, hedge, wakeIdle bool) (*Conn, error) {
 	finishConnect := core.BeginUsenetConnect(ctx)
 	defer finishConnect()
-	widenGeneration, err := p.reserveDial(ctx, probe, prio, hedge, wakeIdle)
+	ticket, err := p.reserveDial(ctx, probe, prio, hedge, wakeIdle)
 	if err != nil {
 		return nil, err
 	}
@@ -594,18 +594,18 @@ func (p *pool) dialConn(ctx context.Context, probe uint64, prio core.Priority, h
 	}
 	policy := socketDialPolicy{hedge: hedge, wakeIdle: wakeIdle}
 	if err := p.waitSocket(ctx, policy, false); err != nil {
-		ferr := p.accountDialFailure(ctx, err, probe, hedge, widenGeneration)
+		ferr := p.accountDialFailure(ctx, err, probe, hedge, ticket)
 		p.releaseFailedDial()
 		return nil, ferr
 	}
 	if probe == 0 && !hedge && wakeIdle {
-		return p.dialDetachable(ctx, widenGeneration, policy)
+		return p.dialDetachable(ctx, ticket, policy)
 	}
 	c, err := p.dialHandshake(ctx, "usenet: connection dialed", probe != 0, policy)
 	if err != nil {
 		// Keep this dial in the wave until its refusal is accounted for.
 		defer p.releaseFailedDial()
-		return nil, p.accountDialFailure(ctx, err, probe, hedge, widenGeneration)
+		return nil, p.accountDialFailure(ctx, err, probe, hedge, ticket)
 	}
 	p.dials.Add(1)
 	p.dialSucceeded()
@@ -613,7 +613,7 @@ func (p *pool) dialConn(ctx context.Context, probe uint64, prio core.Priority, h
 	return c, nil
 }
 
-func (p *pool) accountDialFailure(dialCtx context.Context, err error, probe uint64, hedge bool, widenGeneration uint64) error {
+func (p *pool) accountDialFailure(dialCtx context.Context, err error, probe uint64, hedge bool, ticket dialTicket) error {
 	if refusal := p.recordAccountCooldown(err); refusal != nil {
 		return refusal
 	}
@@ -633,7 +633,7 @@ func (p *pool) accountDialFailure(dialCtx context.Context, err error, probe uint
 		p.errs.Add(1)
 		d := p.brk.authFailureProbe(probe, err)
 		p.log.Error("usenet: provider rejected credentials; disabled until a login probe succeeds or its settings change", "outcome", logredact.ErrorKind(err), "retry_in", d)
-	case errors.Is(err, ErrConnectionLimit) && p.refused(err, widenGeneration):
+	case errors.Is(err, ErrConnectionLimit) && p.refused(err, ticket):
 		// The server is up and serving our other connections (the
 		// account is at its real connection limit, now learned), or it
 		// is still tearing down a socket we closed. Either way keep the
@@ -656,7 +656,7 @@ func (p *pool) accountDialFailure(dialCtx context.Context, err error, probe uint
 // pool's idle set if the caller's attempt context expires mid-handshake, so
 // high-RTT setups (TCP + TLS + greeting + AUTHINFO) survive across presses
 // instead of tearing down and re-entering teardown grace on every timeout.
-func (p *pool) dialDetachable(ctx context.Context, widenGeneration uint64, policy socketDialPolicy) (*Conn, error) {
+func (p *pool) dialDetachable(ctx context.Context, ticket dialTicket, policy socketDialPolicy) (*Conn, error) {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
@@ -685,7 +685,7 @@ func (p *pool) dialDetachable(ctx context.Context, widenGeneration uint64, polic
 
 		c, err := p.dialHandshake(dialCtx, "usenet: connection dialed", false, policy)
 		if err != nil {
-			ferr := p.accountDialFailure(dialCtx, err, 0, false, widenGeneration)
+			ferr := p.accountDialFailure(dialCtx, err, 0, false, ticket)
 			p.mu.Lock()
 			if detached {
 				p.limit.detachedDialing--
@@ -774,12 +774,12 @@ func (p *pool) depositDetachedConn(c *Conn) {
 
 const maxPoolHandshakes = 8
 
-func (p *pool) reserveDial(ctx context.Context, probe uint64, prio core.Priority, hedge, wakeIdle bool) (uint64, error) {
+func (p *pool) reserveDial(ctx context.Context, probe uint64, prio core.Priority, hedge, wakeIdle bool) (dialTicket, error) {
 	// Only a pool whose last handshake failed waits here; cold dials start
 	// at once and in parallel. Speculative hedges never wait on a dial pause.
 	if probe == 0 && !hedge {
 		if err := p.paceDial(ctx); err != nil {
-			return 0, err
+			return dialTicket{}, err
 		}
 	}
 	p.mu.Lock()
@@ -788,7 +788,7 @@ func (p *pool) reserveDial(ctx context.Context, probe uint64, prio core.Priority
 		p.limit.hedgeReserved--
 	}
 	if p.closed {
-		return 0, ErrPoolClosed
+		return dialTicket{}, ErrPoolClosed
 	}
 	// Slots acquired before a concurrent refusal may exceed the newly learned
 	// size. Count pending handshakes under the same lock as the ceiling so
@@ -797,16 +797,16 @@ func (p *pool) reserveDial(ctx context.Context, probe uint64, prio core.Priority
 	// on the server and bail out while any dial pause is active.
 	if hedge {
 		if p.handshakesLocked() >= maxPoolHandshakes || p.limit.liveDialWaiters > 0 {
-			return 0, errHedgeDialSkipped
+			return dialTicket{}, errHedgeDialSkipped
 		}
 		now := time.Now()
 		if now.Before(p.limit.dialAfter) || now.Before(p.limit.hedgeDialAfter) ||
 			p.live+p.closingLocked(now) >= p.effectiveLocked() {
-			return 0, errAtLimit
+			return dialTicket{}, errAtLimit
 		}
 	} else {
 		if err := p.waitForDialLocked(ctx, probe, prio, wakeIdle); err != nil {
-			return 0, err
+			return dialTicket{}, err
 		}
 	}
 	if p.limit.dialing == 0 {
@@ -814,7 +814,7 @@ func (p *pool) reserveDial(ctx context.Context, probe uint64, prio core.Priority
 	}
 	p.live++
 	p.limit.dialing++
-	return p.limit.widenGeneration, nil
+	return dialTicket{widenGeneration: p.limit.widenGeneration, refusalRound: p.limit.refusalRound}, nil
 }
 
 // waitForDialLocked waits for teardown and a handshake slot with p.mu held

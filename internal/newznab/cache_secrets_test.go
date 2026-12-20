@@ -166,7 +166,10 @@ func TestRedactLinkRoundTrip(t *testing.T) {
 	if _, ok := redactLink("bad\x00link", secrets); ok {
 		t.Fatal("NUL accepted")
 	}
-	if _, ok := hydrateLink("x\x00unknown|raw\x00y", secrets); ok {
+	if _, ok := redactLink("bad\uffffmark", secrets); ok {
+		t.Fatal("token mark accepted")
+	}
+	if _, ok := hydrateLink("x\uffffunknown|raw\uffffy", secrets); ok {
 		t.Fatal("unknown token hydrated")
 	}
 }

@@ -101,7 +101,6 @@ func (c *Catalog) PrepareVisibilityEvidence(ctx context.Context, viewer *core.Us
 	if digital {
 		releaseSQL = observedHomeReleaseSQL("t.key")
 	}
-	var scopeArgs []any
 	if owned {
 		ownedSQL = "(t.adult=0 AND (EXISTS " + c.arrDownloadMatchSQL(scope) +
 			" OR " + localLibraryMatchSQL(scope) + "))"

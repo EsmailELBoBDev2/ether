@@ -989,6 +989,11 @@ func earlierRowExpiry(a, b time.Time) time.Time {
 }
 
 func (i *instance) rowsToWire(r *http.Request, v *frontend.Viewer, token string, rows []frontend.Row, view *frontend.View, excludedHeroes []string, hasViews bool, itemLimit int, sources ...map[string]heroSource) ([]object, error) {
+	// The rows were admitted on published availability. Their cards (user
+	// data, artwork) judge the same titles on the same evidence, as
+	// MediaBrowser's row cards do, so a card never reads a title in full
+	// that its row admitted from stored facts.
+	r = r.WithContext(frontend.WithPublishedAvailability(r.Context()))
 	var heroBackdrops map[string]object
 	if len(sources) > 0 {
 		heroBackdrops = make(map[string]object)

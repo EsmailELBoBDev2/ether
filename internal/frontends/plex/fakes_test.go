@@ -1948,6 +1948,16 @@ func storeVerifiedGUID(db *sql.DB, key core.RatingKey, guid string, tmdb int64, 
 	return err
 }
 
+// PublishedVersionSlots treats every set as published unless the source
+// says otherwise, as the app does for a held release set.
+func (t testEditions) PublishedVersionSlots(ctx context.Context, req core.ResolveRequest, max int) ([]core.ReleaseVariant, bool) {
+	if published, ok := t.src.(frontend.PublishedVersionSlots); ok {
+		return published.PublishedVersionSlots(ctx, req, max)
+	}
+	versions, err := t.VersionSlots(ctx, req, max, false)
+	return versions, err == nil
+}
+
 func (t testEditions) VersionSlots(ctx context.Context, req core.ResolveRequest, max int, labels bool) ([]core.ReleaseVariant, error) {
 	if slots, ok := t.src.(frontend.VersionSlots); ok {
 		return slots.VersionSlots(ctx, req, max, labels)

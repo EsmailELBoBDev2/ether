@@ -313,6 +313,20 @@ func (s surfaceEditions) StoredKindMediaPage(ctx context.Context, viewer *core.V
 	})
 }
 
+// PublishedVersionSlots is the list read (labels off) of a title whose
+// release set this process holds. Plugin and local items keep their own
+// list reads, which never call out (VersionSlots).
+func (s surfaceEditions) PublishedVersionSlots(ctx context.Context, req core.ResolveRequest, max int) ([]core.ReleaseVariant, bool) {
+	if s.app == nil {
+		return nil, true
+	}
+	if req.Title != nil && s.app.resolver != nil && !s.app.isKindPlaybackKey(req.Title.Key) && !s.app.resolver.ReleaseSetPublished(req.Title) {
+		return nil, false
+	}
+	versions, err := s.VersionSlots(core.WithLocalResponse(ctx), req, max, false)
+	return versions, err == nil
+}
+
 func (s surfaceEditions) VersionSlots(ctx context.Context, req core.ResolveRequest, max int, labels bool) ([]core.ReleaseVariant, error) {
 	if s.app == nil {
 		return nil, nil

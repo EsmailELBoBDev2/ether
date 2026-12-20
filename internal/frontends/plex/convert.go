@@ -1198,7 +1198,12 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			pin.lastRelease == resumed.rel.ID
 		reuseMenu := withStreams && pin.configured && len(pin.variants) > 0 &&
 			(stoppedMenu || keepMenu && (!req.ResumePlayback || pin.frozen))
-		if reuseMenu {
+		published, _ := source.(frontend.PublishedVersionSlots)
+		if published != nil && publishedCardVersions(ctx) && !singleDetail && !batchDetail {
+			// A related card: the published set only, never a wait.
+			versions, _ = published.PublishedVersionSlots(vctx, req, frontend.MaxVariants)
+			versions = orderPlexVersionMenu(versions)
+		} else if reuseMenu {
 			versions = pin.variants
 			if singleDetail && withVariants && pin.frozen && len(versions) == 1 && versions[0].Auto &&
 				s.webVideoEncodeDisabled(pr, caps) && !s.isExpKindKey(t.Key) {

@@ -919,7 +919,22 @@ func (s *Server) preloadHubRows(ctx context.Context, pr *Request, hubs []fronten
 	return ctx
 }
 
+// publishedCardVersionsKey marks related shelves: their cards list
+// versions from published release sets only (frontend.PublishedVersionSlots).
+type publishedCardVersionsKey struct{}
+
+func publishedCardVersions(ctx context.Context) bool {
+	on, _ := ctx.Value(publishedCardVersionsKey{}).(bool)
+	return on
+}
+
 func (s *Server) renderHubs(ctx context.Context, pr *Request, hubs []frontend.Hub, hc hubCtx) []model.Hub {
+	if hc.related != 0 {
+		// A related shelf never waits on a title's versions: a card lists
+		// them from the title's published release set, and a card whose
+		// set is not held yet lists none while the set is read behind.
+		ctx = context.WithValue(ctx, publishedCardVersionsKey{}, true)
+	}
 	ctx = s.preloadHubRows(ctx, pr, hubs, hc.related != 0)
 	pages := make([]hubRender, 0, len(hubs))
 	for _, h := range hubs {
@@ -943,16 +958,8 @@ func (s *Server) renderHubs(ctx context.Context, pr *Request, hubs []frontend.Hu
 			break
 		}
 		refStart, finishStart := len(slots.refs), len(slots.finish)
-		// A stalled version read on one shelf must leave time to paint its
-		// siblings and finish the version IDs of already painted shelves.
-		budget := optionalPlexReadBudget / 2
-		if deadline, ok := ctx.Deadline(); ok {
-			budget = min(budget, time.Until(deadline)/2)
-		}
-		rowCtx, cancel := context.WithTimeout(ctx, budget)
-		row := page.paint(rowCtx)
-		rowErr := rowCtx.Err()
-		cancel()
+		row := page.paint(ctx)
+		var rowErr error
 		if err := pr.versionErr; err != nil {
 			pr.versionErr = nil
 			s.warnRelatedRender(ctx, err)

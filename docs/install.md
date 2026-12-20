@@ -592,6 +592,31 @@ Matches use home quality and skip the remote bitrate cap and upload budget.
 The setting is per server in a cluster. The owner console, MCP, and
 LAN-only discovery continue to use the server’s own LAN rules.
 
+### The TV is at home but the stream says Remote
+
+Open **Activity**, select the stream and look under **Network**. Compare
+the source address with the TV’s address and your router’s public address.
+Keep the full addresses private. **Direct play** means the player can use
+the original file. It can work over either a local or a remote connection.
+
+If the TV and Ether are on the same network, check which connection the
+app uses. Some apps, including Zuno, can connect through either Plex or
+Jellyfin.
+
+- **Plex** tries the addresses Ether advertises. In Docker bridge mode,
+  check that the list includes the host’s LAN address and published port.
+  A container address might work inside Docker and be unreachable from
+  the TV. For a secure connection, check that the local `plex.direct`
+  name resolves to the host’s LAN address on the TV’s network.
+- **Jellyfin** clients can keep using the server URL saved at sign-in.
+  If that name points to a public proxy, check whether the same name
+  can resolve to a local endpoint at home with a matching certificate.
+
+Start a new stream and check **Network** again. A public source address
+alone cannot tell you whether the router kept traffic inside the house.
+Changing **Home networks** affects playback limits. It does not change
+the route the TV takes to reach Ether.
+
 ### Dedicated ports for Vela and the owner console
 
 If Ether's main port (`32400` by default) is forwarded directly to the internet

@@ -51,10 +51,9 @@ CREATE INDEX stats_recovered_cancels_by_start ON stats_plays(started) WHERE reco
 		AND error='' AND (attempt_outcome='' OR attempt_outcome LIKE '%"state":"succeeded"%');`)
 	// Earlier versions inferred stalls from every pictured play with zero
 	// progress. Keep legacy stalls with recorded buffering evidence.
-	store.Register("stats", 38, `UPDATE stats_plays SET error='',start_failed=0,
-		attempt_outcome='{"state":"succeeded","stage":"playback"}'
-		WHERE error='`+stalledPictureReason+`' AND attempt_outcome LIKE '%"code":"`+stalledPictureCode+`"%'
-		AND buffer_ms<3000;`)
+	// It reads every play, so it runs after the server listens.
+	store.Register("stats", 38, store.BackfillPending(legacyStallsBackfill))
+	store.RegisterBackfill(legacyStallsBackfill, "stats", 38, legacyStallsChunk, legacyStallsChunk)
 	store.Register("stats", 35, `ALTER TABLE stats_plays ADD COLUMN transcode_node_id TEXT NOT NULL DEFAULT '';`)
 	store.Register("stats", 1, `
 CREATE TABLE stats_plays (id TEXT PRIMARY KEY,user_id INTEGER NOT NULL,rating_key INTEGER NOT NULL,username TEXT NOT NULL,title TEXT NOT NULL,platform TEXT NOT NULL,device TEXT NOT NULL,decision TEXT NOT NULL,started INTEGER NOT NULL,updated INTEGER NOT NULL,ended INTEGER NOT NULL DEFAULT 0,bytes INTEGER NOT NULL DEFAULT 0,watched_ms INTEGER NOT NULL DEFAULT 0,duration_ms INTEGER NOT NULL DEFAULT 0,completed INTEGER NOT NULL DEFAULT 0,failovers INTEGER NOT NULL DEFAULT 0,error TEXT NOT NULL DEFAULT '',timeline INTEGER NOT NULL DEFAULT 0,timeline_state TEXT NOT NULL DEFAULT '');
@@ -1761,4 +1760,22 @@ func (s *Service) dailyKinds(ctx context.Context, out *Summary, where string, ar
 		out.DailyKinds = append(out.DailyKinds, d)
 	}
 	return rows.Err()
+}
+
+const legacyStallsBackfill = "stats_legacy_stalls_backfill"
+
+func legacyStallsChunk(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+	r, err := store.NextKeyRange(ctx, tx, "stats_plays", "p", "id", cursor, 2000)
+	if err != nil {
+		return "", false, err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE stats_plays SET error='',start_failed=0,
+		attempt_outcome='{"state":"succeeded","stage":"playback"}'
+		WHERE id IN (SELECT p.id FROM stats_plays p WHERE `+r.Where+`)
+		AND error='`+stalledPictureReason+`' AND attempt_outcome LIKE '%"code":"`+stalledPictureCode+`"%'
+		AND buffer_ms<3000`, r.Args...)
+	if err != nil {
+		return "", false, err
+	}
+	return r.Next, r.Last, nil
 }

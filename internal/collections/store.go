@@ -278,7 +278,7 @@ func (s *Service) loadNameCandidates(ctx context.Context, foldedName string) ([]
 	}
 	rows, err := reqmemo.Do(ctx, fmt.Sprintf("collections-name-candidates:%p:%s", s, foldedName), func() ([]*specRow, error) {
 		predicate := " WHERE (" + unicodeName + " OR LOWER(" + name + ") LIKE ?)"
-		if store.DialectOf(s.db) == store.SQLite {
+		if store.DialectOf(s.db) == store.SQLite && s.nameIndexReady(ctx) {
 			predicate = " WHERE (" + collectionSearchNonASCII("spec_json") + " OR LOWER(" + name + ") LIKE ?)"
 			// The first folded letter/digit starts either the whole folded
 			// name or one of its words. An ASCII FTS token starts there too.
@@ -1099,4 +1099,10 @@ func (s *Service) clearStoredMembersTx(ctx context.Context, tx *sql.Tx, id int64
 		return writer.ReplaceCollectionPicksTx(ctx, tx, id, nil)
 	}
 	return nil
+}
+
+// nameIndexReady says the upgrade has indexed every collection name.
+func (s *Service) nameIndexReady(ctx context.Context) bool {
+	ready, err := store.Applied(ctx, s.db, collectionSearchNamesBackfill, 1)
+	return err == nil && ready
 }

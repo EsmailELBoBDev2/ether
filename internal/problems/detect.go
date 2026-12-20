@@ -61,14 +61,16 @@ func (s *Service) Close() {
 	if stop == nil {
 		return
 	}
+	stop()
 	if sub != nil {
 		sub.Unsubscribe()
 		sub.Wait()
 	}
-	stop()
 	s.wg.Wait()
 	if s.opts.RunMarker != "" {
-		_ = os.Remove(s.opts.RunMarker)
+		if err := os.Remove(s.opts.RunMarker); err != nil && !errors.Is(err, os.ErrNotExist) {
+			s.log.Warn("could not remove the clean shutdown marker", "err", err)
+		}
 	}
 }
 
@@ -792,7 +794,7 @@ func (s *Service) notify(ctx context.Context, kind string, r *record) {
 	}
 	link := "/problems/open"
 	title := "Problem: " + r.Headline
-	message := problemSummary(r).english
+	message := s.problemSummary(r).english
 	if kind == "problem.resolved" {
 		link = "/problems/resolved"
 		title = "Fixed: " + r.Headline
@@ -827,7 +829,7 @@ func (s *Service) Get(ctx context.Context, id string) (*Problem, error) {
 	if strings.HasPrefix(id, "home-source:") {
 		for _, r := range s.sourceProblems() {
 			if r.ID == id {
-				summary := problemSummary(r)
+				summary := s.problemSummary(r)
 				return &Problem{
 					Summary: r.summary(), SummaryText: summary.english, SummaryKey: summary.key, SummaryParams: summary.params,
 					AlreadyDone: []Line{}, Fixes: s.fixesFor(r), Timeline: []TimelineEntry{}, Related: []Summary{},
@@ -872,7 +874,7 @@ func (s *Service) Get(ctx context.Context, id string) (*Problem, error) {
 		return nil, err
 	}
 	sp := displayedSpec(r)
-	summary := problemSummary(r)
+	summary := s.problemSummary(r)
 	if r.Type == TypeRecorded && r.Facts["clientReport"] != "" {
 		sp.alreadyDone = nil
 	}

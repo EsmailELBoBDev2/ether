@@ -6,8 +6,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/braedonsaunders/ether/internal/blobcache"
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/plextv"
 )
@@ -44,7 +47,7 @@ func TestCacheSnapshotExplainsReleasesAndOwnerPin(t *testing.T) {
 		t.Fatalf("pin %d %s", w.Code, w.Body)
 	}
 	w := call("GET", "/ether/api/cache/", "", "")
-	if w.Code == http.StatusServiceUnavailable {
+	if w.Code == http.StatusAccepted {
 		a.cacheSnapshots.mu.Lock()
 		done := a.cacheSnapshots.summary.refreshDone
 		a.cacheSnapshots.mu.Unlock()
@@ -105,5 +108,77 @@ func TestCacheSnapshotExplainsReleasesAndOwnerPin(t *testing.T) {
 		if strings.Contains(w.Body.String(), key) {
 			t.Fatalf("snapshot exposes %s", key)
 		}
+	}
+}
+
+func TestCacheSnapshotPollsWhileVolumeIsBlocked(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			var pgURL string
+			if backend == "postgres" {
+				pgURL = clusterSchemaURL(t)
+			}
+			a := setupTestAppConfigured(t, true, Options{}, func(c *config.Config) {
+				if pgURL != "" {
+					c.Database = config.Database{Driver: config.DatabasePostgres, URL: pgURL}
+				}
+			})
+			started := make(chan struct{})
+			unblock := make(chan struct{})
+			release := sync.OnceFunc(func() { close(unblock) })
+			var checkOnce sync.Once
+			var blockVolume bool
+			files, err := blobcache.Open(t.TempDir(), blobcache.Options{
+				Unified: true, SweepPeriod: -1,
+				CheckVolume: func() error {
+					if blockVolume {
+						checkOnce.Do(func() {
+							close(started)
+							<-unblock
+						})
+					}
+					return nil
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			blockVolume = true
+			original := a.mediaFiles
+			a.mediaFiles = files
+			t.Cleanup(func() {
+				release()
+				a.Close()
+				_ = files.Close()
+				a.mediaFiles = original
+			})
+			poll := func() *httptest.ResponseRecorder {
+				w := httptest.NewRecorder()
+				a.serveCacheSnapshot(w, httptest.NewRequest(http.MethodGet, "/", nil), false)
+				return w
+			}
+			if w := poll(); w.Code != http.StatusAccepted {
+				t.Fatalf("cold poll: %d %s", w.Code, w.Body)
+			}
+			<-started
+			a.cacheSnapshots.mu.Lock()
+			done := a.cacheSnapshots.summary.refreshDone
+			a.cacheSnapshots.mu.Unlock()
+			for range 3 {
+				if w := poll(); w.Code != http.StatusAccepted {
+					t.Fatalf("poll during volume check: %d %s", w.Code, w.Body)
+				}
+			}
+			release()
+			<-done
+			ready := poll()
+			if ready.Code != http.StatusOK {
+				t.Fatalf("ready poll: %d %s", ready.Code, ready.Body)
+			}
+			a.invalidateCacheSnapshots()
+			if w := poll(); w.Code != http.StatusOK || w.Body.String() != ready.Body.String() {
+				t.Fatalf("poll after invalidation: %d %s", w.Code, w.Body)
+			}
+		})
 	}
 }

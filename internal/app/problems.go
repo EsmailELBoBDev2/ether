@@ -27,6 +27,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/problems"
+	"github.com/braedonsaunders/ether/internal/service"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -76,6 +77,7 @@ func (a *App) problemsService() *problems.Service {
 			ResolveLibrarySyncNames: a.problemLibrarySyncNames,
 			RunMarker:               filepath.Join(a.opts.DataDir, "problems.running"),
 			Version:                 a.opts.Version,
+			Installation:            service.DetectRestart().Manager,
 			ActivePlays:             a.problemActivePlays,
 			Logger:                  logger.With("component", "problems"),
 		})

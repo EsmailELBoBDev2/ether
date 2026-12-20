@@ -347,14 +347,16 @@ async function loadCacheSnapshot(path: string, signal: AbortSignal): Promise<Cac
   try {
     while (true) {
       try {
-        return await apiFetch<CacheSnapshot>(path, { signal: requestSignal });
+        const snapshot = await apiFetch<CacheSnapshot | { pending: true }>(path, {
+          signal: requestSignal,
+        });
+        if (!("pending" in snapshot)) return snapshot;
       } catch (error) {
         if (!(error instanceof ApiError) || error.code !== "cache_snapshot_pending") throw error;
-        // A cold server is building its first snapshot. Keep the entire load
-        // within the same deadline, including any retries.
-        await new Promise<void>((resolve) => window.setTimeout(resolve, 1_000));
-        requestSignal.throwIfAborted();
       }
+      // The first snapshot is built in the background.
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 1_000));
+      requestSignal.throwIfAborted();
     }
   } catch (error) {
     if (error instanceof ApiError) {

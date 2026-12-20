@@ -817,7 +817,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		a.log.Info("startup phase", "phase", name, "duration", time.Since(phaseStart))
 		phaseStart = time.Now()
 	}
-	a.closers = append(a.closers, func() { a.db.Close() }, store.TrackBookkeeping(a.db))
+	a.closers = append(a.closers, a.closeDatabase, store.TrackBookkeeping(a.db))
 	if dialect == store.Postgres {
 		if err := a.startDatabaseMonitor(ctx, dbCfg.URL); err != nil {
 			a.Close()
@@ -1597,10 +1597,16 @@ func (a *App) Run(ctx context.Context) error {
 	if a.deployment != nil {
 		a.stopStep("private playback and lease drain", startup.StopWork{Kind: "plays"}, a.drainPrivate)
 	}
+	var stopNotice <-chan struct{}
 	a.stopStep("lifecycle events and leadership handoff", startup.StopWork{Kind: "cluster"}, func() {
 		if runErr == nil {
 			a.emitServerStopping("shutdown")
-			a.notifyLifecycle("server.stopping", "Ether is stopping", "The server is shutting down or restarting.")
+			done := make(chan struct{})
+			stopNotice = done
+			go func() {
+				defer close(done)
+				a.notifyLifecycle("server.stopping", "Ether is stopping", "The server is shutting down or restarting.")
+			}()
 		} else if !errors.Is(runErr, errClusterSetup) {
 			a.emitServerCrashed(runErr.Error(), "runtime")
 		}
@@ -1608,6 +1614,9 @@ func (a *App) Run(ctx context.Context) error {
 	})
 	a.drainHTTP(front, 10*time.Second)
 	a.stopStep("Plex registrar", startup.StopWork{Kind: "clients"}, a.registrar.Stop)
+	if stopNotice != nil {
+		a.stopStep("shutdown notification delivery", startup.StopWork{Kind: "services"}, func() { <-stopNotice })
+	}
 
 	if runErr != nil {
 		return runErr

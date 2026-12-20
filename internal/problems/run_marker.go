@@ -22,9 +22,10 @@ type InterruptedPlay struct {
 }
 
 type runMarker struct {
-	Boot    string
-	Version string `json:",omitempty"`
-	Started time.Time
+	Boot         string
+	Version      string `json:",omitempty"`
+	Installation string `json:",omitempty"`
+	Started      time.Time
 	// Stopping is when this run was asked to stop. A marker left behind with
 	// it set is a stop that was cut short, not a crash.
 	Stopping time.Time `json:",omitzero"`
@@ -63,6 +64,9 @@ func (s *Service) startRunMarker(ctx context.Context) {
 			incident := crashOccurrence("", previous.Version)
 			switch {
 			case !previous.Stopping.IsZero():
+				if previous.Installation == "" {
+					previous.Installation = s.opts.Installation
+				}
 				incident = forcedStopOccurrence(&previous, marker)
 			case previous.Boot != marker.Boot:
 				incident.Type = TypeHostRestarted
@@ -95,6 +99,7 @@ func (s *Service) startRunMarker(ctx context.Context) {
 			s.Report(ctx, incident)
 		}
 	}
+	marker.Installation = s.opts.Installation
 	s.markerMu.Lock()
 	defer s.markerMu.Unlock()
 	s.marker = marker
@@ -154,6 +159,9 @@ func forcedStopOccurrence(previous, current *runMarker) Occurrence {
 	case previous.Boot != current.Boot:
 		o.Facts["cause"] = forcedStopHost
 		o.Text = "The computer restarted before Ether finished closing"
+	}
+	if previous.Installation != "" {
+		o.Facts["installation"] = previous.Installation
 	}
 	return o
 }

@@ -184,8 +184,12 @@ var (
 	forcedStopHeadline      = def("server.forced_stop.headline", "Ether was stopped before it finished closing")
 	forcedStopHeadlineUp    = def("server.forced_stop.headline_update", "Ether was stopped before it finished closing for an update")
 	forcedStopHeadlineHost  = def("server.forced_stop.headline_host", "The computer restarted before Ether finished closing")
-	forcedStopSummary       = def("server.forced_stop.summary", "Ether was asked to stop, then ended before it finished closing. It didn't crash. In Docker, a longer stop_grace_period gives it time to finish.")
-	forcedStopSummaryUp     = def("server.forced_stop.summary_update", "Ether was asked to stop and started again on a new version ({from} to {to}), but was ended before it finished closing. It didn't crash. In Docker, a longer stop_grace_period gives it time to finish.")
+	forcedStopSummary       = def("server.forced_stop.summary", "Ether was asked to stop, then ended before it finished closing.")
+	forcedStopSummaryUp     = def("server.forced_stop.summary_update", "Ether was asked to stop and started again on a new version ({from} to {to}), but was ended before it finished closing.")
+	forcedStopAdviceDocker  = def("server.forced_stop.advice_docker", "Give Ether more time to close in Docker by increasing stop_grace_period.")
+	forcedStopAdviceWindows = def("server.forced_stop.advice_windows", "Before restarting Windows, stop Ether from the tray and wait for it to close.")
+	forcedStopAdviceSystemd = def("server.forced_stop.advice_systemd", "Give the Ether service more time to close by increasing TimeoutStopSec.")
+	forcedStopAdviceMac     = def("server.forced_stop.advice_macos", "Quit Ether and wait for it to finish closing before restarting your Mac.")
 	serverStartedAgain      = def("server.crashed.done.restarted", "Started again")
 	serverCheckUpdates      = def("server.crashed.fix.updates", "Check for updates")
 	crashedHeadlineMany     = defN("server.crashed.headline_repeated", "Ether stopped unexpectedly {count} time", "Ether stopped unexpectedly {count} times")
@@ -277,6 +281,32 @@ func displayedSpec(r *record) spec {
 		return specFor(TypePluginJob)
 	}
 	return specFor(r.Type)
+}
+
+func (s *Service) problemSummary(r *record) text {
+	summary := problemSummary(r)
+	if r.Type != TypeForcedStop {
+		return summary
+	}
+	installation := r.Facts["installation"]
+	if installation == "" {
+		installation = s.opts.Installation
+	}
+	advice, ok := map[string]template{
+		"container":       forcedStopAdviceDocker,
+		"windows-service": forcedStopAdviceWindows,
+		"systemd":         forcedStopAdviceSystemd,
+		"launchd":         forcedStopAdviceMac,
+	}[installation]
+	if !ok {
+		return summary
+	}
+	if summary.params == nil {
+		summary.params = make(map[string]any)
+	}
+	summary.params["adviceKey"] = advice.key
+	summary.english += " " + advice.other
+	return summary
 }
 
 func problemSummary(r *record) text {

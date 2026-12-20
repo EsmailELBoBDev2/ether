@@ -937,12 +937,6 @@ function Gate({ onReady }: { onReady: (animation?: boolean, version?: string) =>
     if (error) onReady();
   }, [boot, error, onReady]);
 
-  const { status } = useServerReconnect({
-    baseline: null,
-    enabled: boot !== null,
-    stopWhenReady: false,
-  });
-  const databaseUnavailable = status?.phase === "waiting_database" && !status.databaseMove;
   const gateTitle: RouteDocumentTitle | null =
     !boot && isStarting(error)
       ? { matched: true, parts: [t("Starting")] }
@@ -956,7 +950,6 @@ function Gate({ onReady }: { onReady: (animation?: boolean, version?: string) =>
   useDocumentBrand(boot?.serverName);
   useRouteDocumentTitle(gateTitle);
 
-  if (boot && databaseUnavailable) return <DatabaseUnavailable host={status.database?.host} />;
   if (!boot && isStarting(error)) return <Startup onReady={() => void loadBoot()} />;
   if (!boot) {
     return (
@@ -975,30 +968,52 @@ function Gate({ onReady }: { onReady: (animation?: boolean, version?: string) =>
     );
   }
   if (boot.setupCodeRequired) {
-    return <SetupCode error={setupCodeError} onReady={loadBoot} />;
+    return (
+      <DatabaseGate>
+        <SetupCode error={setupCodeError} onReady={loadBoot} />
+      </DatabaseGate>
+    );
   }
   if (boot.authRequired && !boot.authenticated && !unlocked) {
     return (
-      <Login
-        boot={boot}
-        onReady={() => {
-          setUnlocked(true);
-          void loadBoot();
-        }}
-      />
+      <DatabaseGate>
+        <Login
+          boot={boot}
+          onReady={() => {
+            setUnlocked(true);
+            void loadBoot();
+          }}
+        />
+      </DatabaseGate>
     );
   }
   return (
-    <AppProvider boot={boot} reloadBoot={loadBoot}>
-      <WebPlayerAvailability enabled={!boot.admins}>
-        <Shell />
-      </WebPlayerAvailability>
-      {(boot.authenticated || !boot.authRequired) && boot.hasSeasons ? <SeasonLayer /> : null}
-      {boot.setupComplete && boot.authenticated && boot.version && boot.version !== "dev" ? (
-        <AutomaticWhatsNew key={boot.version} version={boot.version} />
-      ) : null}
-    </AppProvider>
+    <DatabaseGate>
+      <AppProvider boot={boot} reloadBoot={loadBoot}>
+        <WebPlayerAvailability enabled={!boot.admins}>
+          <Shell />
+        </WebPlayerAvailability>
+        {(boot.authenticated || !boot.authRequired) && boot.hasSeasons ? <SeasonLayer /> : null}
+        {boot.setupComplete && boot.authenticated && boot.version && boot.version !== "dev" ? (
+          <AutomaticWhatsNew key={boot.version} version={boot.version} />
+        ) : null}
+      </AppProvider>
+    </DatabaseGate>
   );
+}
+
+/**
+ * Shows the database-unavailable page while the running server waits for its
+ * database. It follows the server's startup status every second; keeping that
+ * state here, not in Gate, means a poll re-renders only this component, never
+ * the console it wraps. A root re-render every second also restarted any route
+ * change still rendering, so a slow render could hold a navigation back.
+ */
+function DatabaseGate({ children }: { children: ReactNode }) {
+  const { status } = useServerReconnect({ baseline: null, stopWhenReady: false });
+  if (status?.phase === "waiting_database" && !status.databaseMove)
+    return <DatabaseUnavailable host={status.database?.host} />;
+  return children;
 }
 
 /** AppKit's shared dialogs and drawers, labelled in the active language. */

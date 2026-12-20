@@ -15,6 +15,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/remote"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -345,9 +346,9 @@ func (r *Registrar) Start(ctx context.Context) error {
 	done := make(chan struct{})
 	r.done = done
 	loopDone := make(chan struct{})
-	go r.loop(ctx, loopDone)
+	go r.loop(perftrace.WithOrigin(ctx, "plex.tv registrar"), loopDone)
 	presenceDone := make(chan struct{})
-	go func() { defer close(presenceDone); r.runPresence(ctx) }()
+	go func() { defer close(presenceDone); r.runPresence(perftrace.WithOrigin(ctx, "plex.tv presence")) }()
 	go func() { <-loopDone; <-presenceDone; close(done) }()
 	return nil
 }

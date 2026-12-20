@@ -193,7 +193,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 			spanCtx, span = telemetry.Tracer("ether").Start(parent, "http "+method+" "+surface, trace.WithSpanKind(trace.SpanKindServer))
 			defer span.End()
 		}
-		ctx, stats := store.WithQueryStats(spanCtx)
+		ctx, stats := store.WithQueryStats(perftrace.WithOrigin(spanCtx, "http "+surface))
 		p.mu.Lock()
 		fileTrace := p.encoder != nil
 		tracing := fileTrace

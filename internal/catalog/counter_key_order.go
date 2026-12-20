@@ -233,3 +233,16 @@ func init() {
 		return nil, nil
 	}, changes)
 }
+
+// holdCounterRows takes, in one statement and in key order, every row of a
+// key-ordered count table a write is about to change, adding the ones it
+// is about to create with a count of zero (PostgreSQL). ON CONFLICT DO
+// UPDATE locks each row it reaches even when its WHERE skips the update.
+// The statement triggers that then change these rows find them held, so a
+// write that reaches them from several statements (stale rows, renames,
+// then new rows, each in chunks) still takes them in one ordered pass.
+func holdCounterRows(ctx context.Context, tx *sql.Tx, table, key, count, keyType string, keys any) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO `+table+`(`+key+`,`+count+`) SELECT k,0 FROM unnest(?::`+keyType+`[]) AS u(k) ORDER BY k
+ ON CONFLICT(`+key+`) DO UPDATE SET `+count+`=`+table+`.`+count+` WHERE false`, keys)
+	return err
+}

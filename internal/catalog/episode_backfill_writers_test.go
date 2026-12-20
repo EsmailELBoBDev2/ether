@@ -189,6 +189,27 @@ func TestCatalogueSyncAndEpisodeBackfillDoNotDeadlock(t *testing.T) {
 		if read != want || want != shows/2*rounds*(10+4) {
 			t.Fatalf("%s: episode total reads %d, parents hold %d, want %d", stage, read, want, shows/2*rounds*(10+4))
 		}
+		// The counts readers see equal a recount of what they count.
+		for _, check := range []struct{ name, read, want string }{
+			{"network buckets", "SELECT scope,studio,eligible,rating_rank,titles FROM network_index_count_totals",
+				"SELECT scope,studio,eligible,rating_rank,COUNT(*) FROM network_index_members GROUP BY scope,studio,eligible,rating_rank"},
+			{"keyword genres", "SELECT keyword,scope,studio,eligible,rating_rank,genre,titles FROM network_index_keyword_genre_totals",
+				"SELECT keyword,scope,studio,eligible,rating_rank,genre,COUNT(*) FROM (SELECT DISTINCT m.keyword,m.scope,m.studio,m.eligible,m.rating_rank,LOWER(g.genre) AS genre,m.key" +
+					" FROM network_index_keyword_members m JOIN catalog_genres g ON g.key=m.key WHERE g.genre<>'') x GROUP BY keyword,scope,studio,eligible,rating_rank,genre"},
+			{"person credits", "SELECT person_tmdb,credits FROM catalog_person_names",
+				"SELECT person_tmdb,COUNT(*) FROM catalog_credits WHERE person_tmdb>0 GROUP BY person_tmdb"},
+			{"studio titles", "SELECT studio,titles FROM catalog_studio_names", "SELECT studio,COUNT(*) FROM catalog_studios GROUP BY studio"},
+		} {
+			var differ, rows int64
+			if err := db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM ((`+check.read+` EXCEPT `+check.want+`) UNION ALL (`+
+				check.want+` EXCEPT `+check.read+`)) d), (SELECT COUNT(*) FROM (`+check.want+`) w)`).Scan(&differ, &rows); err != nil {
+				t.Fatal(err)
+			}
+			// No keyword is watched here, so it has no genre counts.
+			if differ != 0 || (rows == 0) != (check.name == "keyword genres") {
+				t.Fatalf("%s: %s differ from a recount in %d of %d rows", stage, check.name, differ, rows)
+			}
+		}
 	}
 	presence := func() (generation int64) {
 		t.Helper()
@@ -214,7 +235,8 @@ func TestCatalogueSyncAndEpisodeBackfillDoNotDeadlock(t *testing.T) {
 		 UNION SELECT 'tag:'||keyword FROM catalog_keywords) r
 		 WHERE NOT EXISTS (SELECT 1 FROM frontend_compact_ids i WHERE i.surface='emby' AND i.kind='facet-named' AND i.ref=r.ref)),
 		(SELECT COUNT(*) FROM catalog_episode_library_pending)+(SELECT COUNT(*) FROM network_index_presence_pending)
-		 +(SELECT COUNT(*) FROM emby_facet_pending)`).Scan(&unnumbered, &queued); err != nil {
+		 +(SELECT COUNT(*) FROM emby_facet_pending)+(SELECT COUNT(*) FROM network_index_counts_pending)
+		 +(SELECT COUNT(*) FROM network_index_keyword_genre_pending)+(SELECT COUNT(*) FROM catalog_title_counter_changes)`).Scan(&unnumbered, &queued); err != nil {
 		t.Fatal(err)
 	}
 	if unnumbered != 0 || queued != 0 {

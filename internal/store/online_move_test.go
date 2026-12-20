@@ -344,6 +344,127 @@ func TestOnlineMoveConvergesUnderWrites(t *testing.T) {
 
 var errCrash = errors.New("simulated crash")
 
+func expectMoveTableReport(t *testing.T, report *OnlineMoveReport, table string, rows int64, sum uint64, owned bool) {
+	t.Helper()
+	want := OnlineMoveTableReport{Table: table, Rows: rows, Checksum: sum, Owned: owned}
+	for _, got := range report.Tables {
+		if got.Table == table {
+			if got != want {
+				t.Fatalf("%s report = %+v, want %+v", table, got, want)
+			}
+			return
+		}
+	}
+	t.Fatalf("report is missing %s", table)
+}
+
+func TestOnlineMoveReportsCascadeAcrossReplayAndResume(t *testing.T) {
+	f := newMoveFixture(t, 3)
+	ctx := context.Background()
+	o := OnlineMoveOptions{Source: f.src, TargetURL: f.target, ReplayRows: 1}
+	m, _ := runMove(t, f, o)
+	deleteAfterUpdate := func(id int64) {
+		t.Helper()
+		if _, err := f.src.Exec(`UPDATE move_parent SET v=v+1 WHERE id=?`, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.src.Exec(`DELETE FROM move_parent WHERE id=?`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The first batch contains only the earlier parent update. Its source
+	// lookup sees the later delete, while the child's journal keys still wait.
+	deleteAfterUpdate(1)
+	entries, err := m.readJournal(ctx, f.src, m.applied, 0)
+	if err != nil || len(entries) == 0 || entries[0].table != "move_parent" || entries[0].key != "1" {
+		t.Fatalf("journal after update and cascade = %+v, err = %v", entries, err)
+	}
+	childEntries := 0
+	for _, e := range entries[1:] {
+		if e.table == "move_child" {
+			childEntries++
+		}
+	}
+	if childEntries != 3 {
+		t.Fatalf("journal has %d child entries after the first parent entry, want 3", childEntries)
+	}
+	if n, err := m.replayRound(ctx, 1); err != nil || n != 1 || m.applied != entries[0].seq {
+		t.Fatalf("first replay = %d, applied = %d, err = %v", n, m.applied, err)
+	}
+	var children int
+	if err := f.pg.QueryRow(`SELECT COUNT(*) FROM move_child WHERE pid=1`).Scan(&children); err != nil || children != 0 {
+		t.Fatalf("child rows after the parent-only batch = %d, err = %v", children, err)
+	}
+	m.Close()
+	m, err = OpenOnlineMove(ctx, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.Close)
+	if !m.Ready() || m.applied != entries[0].seq {
+		t.Fatalf("resumed move ready = %v, applied = %d", m.Ready(), m.applied)
+	}
+	deleteAfterUpdate(2)
+	if _, err := f.src.Exec(`UPDATE move_parent SET v=12.5, b=? WHERE id=3`, []byte{0, 239}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.src.Exec(`UPDATE move_child SET val='retained' WHERE pid=3 AND k=?`, "b'q"); err != nil {
+		t.Fatal(err)
+	}
+	report := cutover(t, f, m)
+	compareMoveContents(t, f.src, f.pg)
+	contents := moveContents(t, f.pg)
+	if want := []string{"3|p000003|12.5|00ef"}; !slices.Equal(contents["move_parent"], want) {
+		t.Fatalf("move_parent rows = %v, want %v", contents["move_parent"], want)
+	}
+	if want := []string{"3|a|xxx", "3|b'q|retained", "3|ç|xxx"}; !slices.Equal(contents["move_child"], want) {
+		t.Fatalf("move_child rows = %v, want %v", contents["move_child"], want)
+	}
+	parentSum := rowHash([]any{int64(3), "p000003", 12.5, []byte{0, 239}}, []string{kindInteger, kindText, kindReal, kindBlob})
+	childKinds := []string{kindInteger, kindText, kindText}
+	childSum := rowHash([]any{int64(3), "a", "xxx"}, childKinds) +
+		rowHash([]any{int64(3), "b'q", "retained"}, childKinds) +
+		rowHash([]any{int64(3), "ç", "xxx"}, childKinds)
+	expectMoveTableReport(t, report, "move_parent", 1, parentSum, false)
+	expectMoveTableReport(t, report, "move_child", 3, childSum, false)
+}
+
+func TestOnlineMoveReportsTriggerWrittenRows(t *testing.T) {
+	f := newMoveFixture(t, 2)
+	RegisterLocalTable("move_trigger_audit")
+	if _, err := f.pg.Exec(`
+CREATE TABLE move_trigger_audit(id BIGINT PRIMARY KEY);
+CREATE FUNCTION move_maintain_text() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+	IF TG_OP = 'INSERT' THEN
+		INSERT INTO move_trigger_audit VALUES (NEW.id);
+		UPDATE move_text SET n=n+10 WHERE k='key-'||NEW.id;
+	ELSE
+		DELETE FROM move_text WHERE k='key-'||OLD.id;
+	END IF;
+	RETURN NULL;
+END $$;
+CREATE TRIGGER move_maintain_text_insert AFTER INSERT ON move_parent
+	FOR EACH ROW EXECUTE FUNCTION move_maintain_text();
+CREATE CONSTRAINT TRIGGER move_maintain_text_delete AFTER DELETE ON move_parent
+	DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION move_maintain_text();`); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := runMove(t, f, OnlineMoveOptions{ReplayRows: 1})
+	// The ending fired the insert trigger. The live delete trigger then
+	// removes an owned row whose key SQLite never journals.
+	if _, err := f.src.Exec(`DELETE FROM move_parent WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
+	report := cutover(t, f, m)
+	contents := moveContents(t, f.pg)
+	if want := []string{"key-2|12"}; !slices.Equal(contents["move_text"], want) {
+		t.Fatalf("move_text rows = %v, want %v", contents["move_text"], want)
+	}
+	sum := rowHash([]any{"key-2", int64(12)}, []string{kindText, kindInteger})
+	expectMoveTableReport(t, report, "move_text", 1, sum, true)
+}
+
 // A second handle to the SQLite file, opened before the capture goes on
 // (another *sql.DB of this process, as the switch's own handle is), writes
 // through the copy on connections it opened before then. The write gate it

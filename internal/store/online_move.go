@@ -372,7 +372,9 @@ func OpenOnlineMove(ctx context.Context, o OnlineMoveOptions) (_ *OnlineMove, er
 	if m.unlock, err = m.run.lockRestore(ctx); err != nil {
 		return nil, err
 	}
-	if _, err := conn.ExecContext(ctx, "SET synchronous_commit = off; SET maintenance_work_mem = '256MB'"); err != nil {
+	// Replay serializes PostgreSQL row images as text. Keep floating-point
+	// values round-trippable even if the database changed its default.
+	if _, err := conn.ExecContext(ctx, "SET synchronous_commit = off; SET maintenance_work_mem = '256MB'; SET extra_float_digits = 3"); err != nil {
 		return nil, err
 	}
 	if err := m.checkSchemas(ctx); err != nil {
@@ -389,6 +391,9 @@ func OpenOnlineMove(ctx context.Context, o OnlineMoveOptions) (_ *OnlineMove, er
 		if err := m.start(ctx); err != nil {
 			return nil, err
 		}
+	}
+	if err := m.prepareAccounting(ctx); err != nil {
+		return nil, err
 	}
 	return m, nil
 }
@@ -1335,8 +1340,27 @@ func (m *OnlineMove) finish(ctx context.Context) error {
 	if err := m.analyzeLocal(ctx); err != nil {
 		return err
 	}
+	// Owned tables were checked as copies before the ending. Establish
+	// their report baselines again after the hooks and trigger replays.
+	var owned []string
+	for _, t := range m.tables {
+		if t.owned && t.verified {
+			owned = append(owned, t.name)
+		}
+	}
+	if len(owned) > 0 {
+		if _, err := m.tx().ExecContext(ctx, `UPDATE `+moveTablesTable+` SET verified=false WHERE name IN (`+Placeholders(len(owned))+`)`, anyStrings(owned)...); err != nil {
+			return err
+		}
+	}
+	if err := m.setPhase(ctx, movePhaseReady); err != nil {
+		return err
+	}
+	for _, name := range owned {
+		m.byName[name].verified = false
+	}
 	m.log.Info("database move: copy finished", "took", time.Since(start).Round(time.Millisecond))
-	return m.setPhase(ctx, movePhaseReady)
+	return nil
 }
 
 // tableWrites is the row changes this backend counts per table, from

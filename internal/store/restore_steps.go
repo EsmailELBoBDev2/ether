@@ -456,6 +456,9 @@ func resetRestore(ctx context.Context, run *restoreRun) error {
 	if err := state.sameSchema(ctx, run.tx); err != nil {
 		return err
 	}
+	if err := dropMoveAccounting(ctx, run.tx); err != nil {
+		return err
+	}
 	WorkProgress(ctx, "restore_reset", 0, 0)
 	// The earlier attempt may have stopped with any of its triggers off or
 	// back on. Turn them all off while the rows go back.

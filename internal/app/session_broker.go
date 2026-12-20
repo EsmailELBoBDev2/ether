@@ -252,12 +252,12 @@ func (a *App) newSessionBroker(events *sessions.EventBus) (*sessions.Broker, err
 		ReserveUploadCap:    a.uploadBudget.ReserveNewStream,
 		RecordUploadCap:     a.recordUploadCap,
 		VideoTranscodingOff: func() bool { return a.cfg.Read().Transcode.VideoTranscodingOff() },
-		OnTimeline: func(v *core.Viewer, key core.RatingKey, pos, dur time.Duration, playState string) {
+		OnTimelineContext: func(ctx context.Context, v *core.Viewer, key core.RatingKey, pos, dur time.Duration, playState string) {
 			if playState == "playing" && a.personalize != nil {
 				a.personalize.NotePlayback(v, key)
 			}
 			if a.prefetch != nil {
-				a.prefetch.OnTimeline(v, key, pos, dur, playState)
+				a.prefetch.OnTimelineContext(ctx, v, key, pos, dur, playState)
 			}
 		},
 		Events:              events,

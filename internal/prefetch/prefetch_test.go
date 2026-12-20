@@ -12,6 +12,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/playback"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 type fakeCatalog struct {
@@ -103,6 +104,7 @@ func (e *fakeEngine) got() []call {
 }
 
 type fakeHints struct {
+	onResume   func(context.Context)
 	mu         sync.Mutex
 	points     map[[2]int64]*playback.ResumePoint
 	remembered []core.RatingKey
@@ -111,6 +113,9 @@ type fakeHints struct {
 }
 
 func (h *fakeHints) ResumePoint(ctx context.Context, userID int64, key core.RatingKey) (*playback.ResumePoint, error) {
+	if h.onResume != nil {
+		h.onResume(ctx)
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.points[[2]int64{userID, int64(key)}], nil
@@ -634,5 +639,33 @@ func TestWarmResumeFollowsOwnerPreference(t *testing.T) {
 				t.Fatalf("preference request = %+v", q)
 			}
 		})
+	}
+}
+
+func TestTimelineStopResumeLookupKeepsQueryStats(t *testing.T) {
+	db := store.OpenTest(t)
+	lookup := make(chan error, 1)
+	f := newFixture(t, Options{}, func(f *fixture) {
+		f.hints.onResume = func(ctx context.Context) {
+			var one int
+			lookup <- db.QueryRowContext(ctx, "SELECT 1").Scan(&one)
+		}
+	})
+	cfg := f.p.config()
+	cfg.KeepInProgressWarm = true
+	f.p.SetConfig(cfg)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	ctx, queries := store.WithQueryStats(ctx)
+	cancel()
+	f.p.OnTimelineContext(ctx, user, ep1, time.Second, time.Minute, "stopped")
+	f.wait(t)
+	select {
+	case err := <-lookup:
+		if err != nil || queries.Queries() != 1 {
+			t.Fatalf("resume lookup = %v, request SQL = %d", err, queries.Queries())
+		}
+	default:
+		t.Fatal("timeline stop never looked up the resume point")
 	}
 }

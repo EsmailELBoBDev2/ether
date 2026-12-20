@@ -110,9 +110,7 @@ func (b *Broker) applyTimelineEffects(ctx context.Context, s *brokerSession, v *
 	if t.State == "playing" && t.Position >= core.StartupSuccessProgress && !t.DecoderError && !t.SourceError {
 		b.noteStartupVideoSuccess(ctx, s)
 	}
-	if b.deps.OnTimeline != nil {
-		b.deps.OnTimeline(v, s.public.Item, t.Position, t.Duration, t.State)
-	}
+	b.onTimeline(ctx, v, s.public.Item, t)
 	b.publish(ctx, sessionEvent("SessionUpdated", s.public, &t))
 }
 
@@ -133,4 +131,12 @@ func (b *Broker) applyJellyfinTimeline(s *brokerSession, t frontend.Timeline) bo
 		progress.JellyfinSessionProgress(s.playID, t.Position, t.State, t.Started)
 	}
 	return ok
+}
+
+func (b *Broker) onTimeline(ctx context.Context, viewer *core.Viewer, item core.RatingKey, t frontend.Timeline) {
+	if b.deps.OnTimelineContext != nil {
+		b.deps.OnTimelineContext(ctx, viewer, item, t.Position, t.Duration, t.State)
+	} else if b.deps.OnTimeline != nil {
+		b.deps.OnTimeline(viewer, item, t.Position, t.Duration, t.State)
+	}
 }

@@ -132,6 +132,7 @@ type BrokerDeps struct {
 	// ViewerVideoTranscodingOff is the per-viewer form of VideoTranscodingOff.
 	ViewerVideoTranscodingOff func(*core.Viewer) bool
 	OnTimeline                func(*core.Viewer, core.RatingKey, time.Duration, time.Duration, string)
+	OnTimelineContext         func(context.Context, *core.Viewer, core.RatingKey, time.Duration, time.Duration, string)
 	Events                    *EventBus
 	DomainEvents              *events.Bus
 	OnEventError              func(error)
@@ -410,7 +411,7 @@ type Broker struct {
 }
 
 func NewBroker(d BrokerDeps) (*Broker, error) {
-	if d.Lookup == nil || d.Playback == nil || d.ActiveViewer == nil || d.Events == nil || d.CanPlay == nil || d.BitrateLimit == nil || d.Progress == nil || d.OnTimeline == nil {
+	if d.Lookup == nil || d.Playback == nil || d.ActiveViewer == nil || d.Events == nil || d.CanPlay == nil || d.BitrateLimit == nil || d.Progress == nil || (d.OnTimeline == nil && d.OnTimelineContext == nil) {
 		return nil, errors.New("sessions: missing required dependency")
 	}
 	if d.Now == nil {
@@ -2574,9 +2575,7 @@ func (b *Broker) recordItemTimeline(ctx context.Context, a frontend.SessionAcces
 	} else if progress, ok := b.deps.Playback.(core.PlaybackTimeline); ok {
 		progress.PlaybackProgress(viewer.ID, clientKey(a.Protocol, a.Device), item, t.Position, t.State)
 	}
-	if b.deps.OnTimeline != nil {
-		b.deps.OnTimeline(viewer, item, t.Position, t.Duration, t.State)
-	}
+	b.onTimeline(ctx, viewer, item, t)
 	return nil
 }
 
@@ -2783,9 +2782,7 @@ func (b *Broker) ReportProgress(ctx context.Context, a frontend.SessionAccess, i
 	} else if progress, ok := b.deps.Playback.(core.PlaybackTimeline); ok {
 		progress.PlaybackProgress(viewer.ID, a.Device.ID, item, t.Position, t.State)
 	}
-	if b.deps.OnTimeline != nil {
-		b.deps.OnTimeline(viewer, item, t.Position, t.Duration, t.State)
-	}
+	b.onTimeline(ctx, viewer, item, t)
 	return nil
 }
 func (b *Broker) Stop(ctx context.Context, a frontend.SessionAccess, id string) error {

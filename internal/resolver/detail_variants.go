@@ -14,6 +14,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/clientreg"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
 )
 
@@ -409,7 +410,7 @@ func (s *Service) cachedSlotMenu(req core.ResolveRequest, limit int) []core.Rele
 	return nil
 }
 
-func (s *Service) detailVariantRead(req core.ResolveRequest, limit int, key [32]byte, searchExpires time.Time) ([]core.ReleaseVariant, bool, error) {
+func (s *Service) detailVariantRead(requestCtx context.Context, req core.ResolveRequest, limit int, key [32]byte, searchExpires time.Time) ([]core.ReleaseVariant, bool, error) {
 	now := s.now()
 	s.bgMu.Lock()
 	entry := s.detailVariants[key]
@@ -469,8 +470,12 @@ func (s *Service) detailVariantRead(req core.ResolveRequest, limit int, key [32]
 		s.bgWG.Done()
 		return stale, false, err
 	}
+	// Only the caller that started this refresh owns its completion.
+	// The menu still builds under the resolver's lifetime after a disconnect.
+	finish := perftrace.BeginBackgroundWork(requestCtx)
 	go func() {
 		defer s.bgWG.Done()
+		defer finish()
 		ctx, cancel := context.WithTimeout(s.bgCtx, 5*time.Second)
 		defer cancel()
 		versions, err := s.versionSlots(ctx, owned, limit, true)

@@ -2017,10 +2017,6 @@ func (c *Cache) indexDisk(ctx context.Context) error {
 					}
 					continue
 				}
-				if depth == -1 && de.Name() != dataDirName {
-					continue
-				}
-
 				if depth < 2 && de.IsDir() {
 					walk(path, depth+1)
 					continue
@@ -2049,7 +2045,7 @@ func (c *Cache) indexDisk(ctx context.Context) error {
 			}
 		}
 	}
-	walk(c.dir, -1)
+	walk(c.dataDir, 0)
 	if err := ctx.Err(); err != nil {
 		return err
 	}

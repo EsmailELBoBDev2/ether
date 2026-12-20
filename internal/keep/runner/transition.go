@@ -15,7 +15,7 @@ const (
 	renewEvery = 30 * time.Second
 )
 
-// Verdict is the result of a read-only matching step.
+// Verdict is the result of a Keep step.
 type Verdict uint8
 
 const (
@@ -27,6 +27,8 @@ const (
 	AccountUnreadable
 	Picked
 	Unverified
+	Exhausted
+	Refused // a remembered refusal, without a send
 )
 
 // Permanent marks a step error that only a change or an owner action can
@@ -201,8 +203,9 @@ func resolve(j keep.Job, e event) keep.Job {
 		// bounds the diagnostic log without pruning evidence of ownership.
 		const historyLimit = 256
 		for _, a := range r.Attempts {
-			if len(j.Attempts) >= historyLimit {
-				break
+			// A refusal spends the candidate even when the note log is full.
+			if len(j.Attempts) >= historyLimit && a.Outcome != "refused" {
+				continue
 			}
 			if last[a.ReleaseID] == a.Outcome {
 				continue
@@ -228,13 +231,14 @@ func resolve(j keep.Job, e event) keep.Job {
 			j.ResumeRelease = r.ResumeRelease
 		}
 	}
+	wasDownloading := j.Outcome == keep.JobDownloading
 	prior := j.Reason
 	j.Status, j.Outcome, j.Reason = keep.JobParked, keep.JobWaiting, ""
 	j.RetryAt, j.WaitUntil = time.Time{}, time.Time{}
 	since := j.WaitingSince
 	j.WaitingSince = time.Time{}
 	switch r.Verdict {
-	case Matched, Unreleased, Unverified, AwaitingAdd, Picked, Downloading:
+	case Matched, Unreleased, Unverified, AwaitingAdd, Picked, Downloading, Exhausted:
 		// A verdict states what its search covered; a retry keeps the last.
 		j.Coverage = r.Coverage
 	}
@@ -252,15 +256,28 @@ func resolve(j keep.Job, e event) keep.Job {
 		// Passive wait. A successor or fresh evidence must wake this job.
 		j.Reason = keep.ReasonUnverified
 		j.WaitUntil, j.Park = keep.Passive, keep.ParkEvidence
+	case Exhausted:
+		j.Outcome = keep.JobExhausted
+		if j.Adds >= keep.MaxAdds {
+			j.Status = keep.JobFailed
+		} else {
+			j.WaitUntil = e.now.Add(24 * time.Hour)
+		}
 	case AwaitingAdd, Picked:
 		j.Reason = keep.ReasonAwaitingAdd
 		if r.Verdict == Picked {
 			j.Reason = keep.ReasonPicked
 		}
 		j.WaitUntil = e.now.Add(6 * time.Hour)
+	case Refused:
+		j.WaitUntil = e.now
 	case Downloading:
+		if since.IsZero() || !wasDownloading {
+			since = e.now
+		}
+		j.WaitingSince = since
 		j.Outcome = keep.JobDownloading
-		j.WaitUntil = e.now.Add(keep.DownloadRecheck)
+		j.WaitUntil = e.now.Add(keep.FollowDelay(e.now.Sub(since), e.jitter))
 	default:
 		if r.Verdict == AccountUnreadable {
 			j.Reason = keep.ReasonAccountUnreadable

@@ -372,3 +372,24 @@ func TestNoResultIsDueWhenWritten(t *testing.T) {
 		}
 	}
 }
+
+func TestExhausted(t *testing.T) {
+	now := time.Unix(2000000000, 0)
+	for _, adds := range []int{1, keep.MaxAdds} {
+		j := resolve(keep.Job{Adds: adds}, event{now: now, result: Result{Verdict: Exhausted}})
+		if j.Outcome != keep.JobExhausted || adds == keep.MaxAdds && j.Status != keep.JobFailed || adds < keep.MaxAdds && (j.Status != keep.JobParked || !j.WaitUntil.Equal(now.Add(24*time.Hour))) {
+			t.Error(adds, j)
+		}
+	}
+}
+
+func TestDownloadStreak(t *testing.T) {
+	now := time.Unix(10000, 0)
+	for _, elapsed := range []time.Duration{0, 10 * time.Minute, time.Hour} {
+		j := keep.Job{Outcome: keep.JobDownloading, WaitingSince: now.Add(-elapsed)}
+		got := resolve(j, event{now: now, result: Result{Verdict: Downloading}})
+		if got.WaitingSince != j.WaitingSince || got.WaitUntil.Sub(now) != max(keep.DownloadRecheck, keep.Backoff(elapsed, 0)) {
+			t.Fatal(elapsed, got)
+		}
+	}
+}

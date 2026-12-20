@@ -684,7 +684,7 @@ func (p *pool) meteredBody(ctx context.Context, id string, groups []string, prio
 	if telemetry.Enabled() {
 		waitStart = time.Now()
 	}
-	err := p.withConn(ctx, prio, false, func(ctx context.Context, c *Conn) (err error) {
+	err := p.withConn(ctx, prio, false, 2, func(ctx context.Context, c *Conn) (err error) {
 		var poolWait time.Duration
 		if !waitStart.IsZero() {
 			poolWait = time.Since(waitStart)

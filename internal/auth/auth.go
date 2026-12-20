@@ -1638,20 +1638,15 @@ func (s *Service) BootstrapOwner(ctx context.Context, p config.Plex) error {
 			acct.Username = r.Username
 		}
 	}
-	// Every start runs this with the same config: when the owner it would
-	// set is already the stored one, nothing is written.
-	if current, err := s.ownerCurrent(ctx, acct, p.Token); err != nil || current {
-		return err
-	}
 	return s.SetOwner(ctx, acct, p.Token)
 }
 
 // ownerCurrent reports that setOwnerTx would change nothing for a and
 // serverToken but the times it stamps: a is the only owner, with the
-// profile, flags, Plex identity link and server token setOwnerTx gives it,
-// and nothing setOwnerTx removes is there.
+// profile, flags, Plex identity link, server token and plex.tv defaults
+// setOwnerTx gives it, and nothing setOwnerTx removes is there.
 func (s *Service) ownerCurrent(ctx context.Context, a plextv.Account, serverToken string) (bool, error) {
-	if a.ID == 0 || !defaultsFromAccount(a).empty() {
+	if a.ID == 0 {
 		return false, nil
 	}
 	var owners, id, derived, active, enabled, shared int64
@@ -1698,7 +1693,10 @@ func (s *Service) ownerCurrent(ctx context.Context, a plextv.Account, serverToke
 		sourceServer, tokenHash, tokenHash, id, sourceServer).Scan(&sessions, &others, &registered); err != nil {
 		return false, err
 	}
-	return sessions == 0 && others == 0 && (tokenHash == "" || registered == 1), nil
+	if sessions != 0 || others != 0 || (tokenHash != "" && registered != 1) {
+		return false, nil
+	}
+	return plexDefaultsCurrent(ctx, s.db, id, a.ID, defaultsFromAccount(a))
 }
 
 // SetOwner implements plextv.UserSync: it makes a the owner and registers
@@ -1709,7 +1707,12 @@ func (s *Service) SetOwner(ctx context.Context, a plextv.Account, serverToken st
 	if a.ID == 0 {
 		return errors.New("auth: owner without plex id")
 	}
-	var err error
+	// Every start sets the owner again, from config and from plex.tv: when
+	// it is already the stored one, nothing is written.
+	current, err := s.ownerCurrent(ctx, a, serverToken)
+	if err != nil || current {
+		return err
+	}
 	for attempt := 0; attempt < 5; attempt++ {
 		if err = s.setOwnerTx(ctx, a, serverToken); err == nil || !isUniqueViolation(err) {
 			break

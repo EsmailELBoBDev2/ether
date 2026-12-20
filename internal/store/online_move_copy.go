@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -939,6 +940,12 @@ func (m *OnlineMove) replayRound(ctx context.Context, limit int) (int, error) {
 		}
 	}
 	_ = src.Rollback()
+	accounting := len(pending) > 0 && slices.ContainsFunc(m.tables, func(t *moveTable) bool { return t.verified })
+	if accounting {
+		if _, err := m.exec(ctx, tx, `SET LOCAL ether.online_move_accounting = 'on'`); err != nil {
+			return 0, err
+		}
+	}
 	// Parents first for writes, children first for deletes; after the
 	// finish, tables PostgreSQL's triggers write come last, so their rows
 	// end as SQLite has them.
@@ -960,7 +967,6 @@ func (m *OnlineMove) replayRound(ctx context.Context, limit int) (int, error) {
 		}
 		groups = [][]*moveTable{plain, derived}
 	}
-	befores := map[string]map[string]moveRow{}
 	for _, group := range groups {
 		deletes := map[string][]string{}
 		refused := map[string][]string{}
@@ -975,9 +981,6 @@ func (m *OnlineMove) replayRound(ctx context.Context, limit int) (int, error) {
 				}
 			}
 			deletes[t.name] = gone
-			if befores[t.name], err = m.track(ctx, tx, t, pending[t.name], current[t.name]); err != nil {
-				return 0, err
-			}
 			if refused[t.name], err = m.writeRows(ctx, tx, t, upserts); err != nil {
 				return 0, err
 			}
@@ -1012,24 +1015,28 @@ func (m *OnlineMove) replayRound(ctx context.Context, limit int) (int, error) {
 		}
 		for _, t := range group {
 			all := append(refused[t.name], deletes[t.name]...)
-			m.untrack(t, befores[t.name], current[t.name], all)
 			if err := m.settle(ctx, tx, t, retry[t.name], all); err != nil {
 				return 0, err
 			}
 		}
 	}
-	for _, t := range ordered {
-		if t.verified {
-			keys := make([]string, 0, len(pending[t.name]))
-			for k := range pending[t.name] {
-				keys = append(keys, k)
-			}
-			if err := m.addKeys(ctx, tx, "recheck", t.name, keys); err != nil {
-				return 0, err
-			}
-			if _, err := m.exec(ctx, tx, `UPDATE `+moveTablesTable+` SET cnt=?, sum=? WHERE name=?`, t.count, int64(t.sum), t.name); err != nil {
-				return 0, err
-			}
+	var totals map[*moveTable]moveTotals
+	if accounting {
+		totals, err = m.accountReplay(ctx, tx, pending)
+		if err != nil {
+			return 0, err
+		}
+	}
+	for _, t := range m.tables {
+		if !t.verified || len(pending[t.name]) == 0 {
+			continue
+		}
+		keys := make([]string, 0, len(pending[t.name]))
+		for k := range pending[t.name] {
+			keys = append(keys, k)
+		}
+		if err := m.addKeys(ctx, tx, "recheck", t.name, keys); err != nil {
+			return 0, err
 		}
 	}
 	if applied != m.applied {
@@ -1042,6 +1049,9 @@ func (m *OnlineMove) replayRound(ctx context.Context, limit int) (int, error) {
 	}
 	if _, err := m.step(ctx); err != nil {
 		return 0, err
+	}
+	for t, total := range totals {
+		t.count, t.sum = total.count, total.sum
 	}
 	m.applied = applied
 	if err := m.trim(ctx); err != nil {
@@ -1068,48 +1078,6 @@ func (m *OnlineMove) settle(ctx context.Context, tx *sql.Tx, t *moveTable, retri
 		}
 	}
 	return m.addKeys(ctx, tx, "retry", t.name, refused)
-}
-
-// track keeps a verified table's row count and checksum current across the
-// writes a round is about to make. It returns the rows PostgreSQL had.
-func (m *OnlineMove) track(ctx context.Context, tx *sql.Tx, t *moveTable, keys map[string]bool, now map[string]moveRow) (map[string]moveRow, error) {
-	if !t.verified {
-		return nil, nil
-	}
-	list := make([]string, 0, len(keys))
-	for k := range keys {
-		list = append(list, k)
-	}
-	before, err := m.fetch(ctx, tx, t, list, false)
-	if err != nil {
-		return nil, err
-	}
-	for _, k := range list {
-		t.adjust(before, now, k, 1)
-	}
-	return before, nil
-}
-
-// untrack takes back the change of the keys PostgreSQL refused: they still
-// hold their earlier rows.
-func (m *OnlineMove) untrack(t *moveTable, before, now map[string]moveRow, refused []string) {
-	if !t.verified {
-		return
-	}
-	for _, k := range refused {
-		t.adjust(before, now, k, -1)
-	}
-}
-
-func (t *moveTable) adjust(before, now map[string]moveRow, k string, sign int64) {
-	if r, ok := before[k]; ok {
-		t.count -= sign
-		t.sum -= uint64(sign) * r.hash
-	}
-	if r, ok := now[k]; ok {
-		t.count += sign
-		t.sum += uint64(sign) * r.hash
-	}
 }
 
 // trim removes replayed journal entries from SQLite, a chunk at a time

@@ -29,9 +29,9 @@ import (
 // So when both pass, SQLite and PostgreSQL hold the same rows, except keys
 // changed after S0. Every such key is replayed later and, because the table
 // is now verified, recorded for a recheck at the cutover, where it is
-// compared again once nothing writes SQLite. The row count and checksum taken at S0
-// are kept current by every replay (track), so the cutover reports them
-// without reading the table again.
+// compared again once nothing writes SQLite. Replay accounts for the actual
+// PostgreSQL row changes after S0, so cutover can report the current row
+// count and checksum without reading the table again.
 
 // verifyAll checks every table that is not verified; with only, just the
 // tables it selects.
@@ -306,6 +306,9 @@ func (m *OnlineMove) markVerified(ctx context.Context, t *moveTable, s0, count i
 	if _, err := tx.ExecContext(ctx, `UPDATE `+moveTablesTable+` SET verified=true, base_seq=?, cnt=?, sum=? WHERE name=?`, s0, count, int64(sum), t.name); err != nil {
 		return err
 	}
+	if err := t.installAccounting(ctx, tx); err != nil {
+		return err
+	}
 	if _, err := m.step(ctx); err != nil {
 		return err
 	}
@@ -459,6 +462,10 @@ func (m *OnlineMove) Cutover(ctx context.Context) (*OnlineMoveReport, error) {
 		}
 	}
 	if err := finishRestore(ctx, tx); err != nil {
+		return nil, err
+	}
+	stmts++
+	if err := dropMoveAccounting(ctx, tx); err != nil {
 		return nil, err
 	}
 	stmts++

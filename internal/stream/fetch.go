@@ -127,7 +127,8 @@ type fetchOpts struct {
 	onMissing        func() bool           // speculative caller found a gap, before repair
 	cacheID          string                // release ID for the disk cache; "" = don't use it
 	meter            *deliveryMeter        // the source this fetch delivers for; nil = none
-	tally            *sessionTally         // the playback session this fetch is for; nil = none
+	tally            *sessionTally         // the playback session a provider fetch is for; nil = none
+	reader           *sessionTally         // the playback session whose read this is; counts what it obtains
 	afterJump        bool                  // let a forward jump bypass the stream wait on a raised flight
 	opening          *openingArticle       // bounded descriptor-prefix read of this exact article
 	prefix           *articlePrefix        // a live flight this fetch starts publishes its decoded prefix here
@@ -190,6 +191,9 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 		return nil, false, err
 	}
 	id := pf.msgID(i)
+	// The file's identity indexes the flight under e.mu below; hash the
+	// article list (once per file) before taking the lock.
+	pf.identity()
 
 	key := segKey{rel.digest, pf.cacheSlot(i)}
 	if seg, ok := e.hot.get(key); ok {
@@ -943,6 +947,7 @@ func (e *Engine) loadFlight(ctx context.Context, fl *flight, pf *postedFile, i i
 		if err == nil {
 			seg, err := e.normalize(pf, i, data, part)
 			seg.tag(id)
+			seg.fetchedBy(fo.tally)
 			return seg, false, err
 		}
 		if prio == core.PriorityLive && fl != nil {
@@ -969,6 +974,7 @@ func (e *Engine) loadFlight(ctx context.Context, fl *flight, pf *postedFile, i i
 					if err == nil {
 						seg, nerr := e.normalize(pf, i, data, part)
 						seg.tag(id)
+						seg.fetchedBy(fo.tally)
 						return seg, false, nerr
 					}
 					if !bw.IsProviderBackoff(err) {
@@ -1084,9 +1090,6 @@ func (e *Engine) bodyPart(ctx context.Context, pf *postedFile, i int, id string,
 		err = pf.validateArticleIdentity(i, data, part)
 	}
 	fo.meter.end(started, len(data), err == nil, prio)
-	if err == nil {
-		fo.tally.addFetched(len(data))
-	}
 	e.noteBodyOutcome(id, err, ctx)
 	if err == nil {
 		e.repairRate.add(int64(len(data)))
@@ -1136,6 +1139,7 @@ func (e *Engine) loadAlternate(ctx context.Context, pf *postedFile, i int, prio 
 		}
 		seg, err := e.normalize(pf, i, data, part)
 		seg.tag(alt)
+		seg.fetchedBy(fo.tally)
 		if err != nil || !pf.fitsSlot(i, seg) {
 			if debuggate.Enabled(ctx, e.log) {
 				e.log.Debug("repost article does not match its part", "part", i+1, "outcome", logredact.ErrorKind(err))
@@ -1588,6 +1592,7 @@ func (e *Engine) readFile(ctx context.Context, rel *release, pf *postedFile, p [
 		} else {
 			c = copy(p[n:], seg.data[cur-seg.begin:])
 		}
+		fo.reader.obtained(pf, i, seg, c)
 		n += c
 		cur += int64(c)
 	}

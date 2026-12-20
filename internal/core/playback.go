@@ -531,10 +531,10 @@ type PlaySession struct {
 	// debrid service, such as "Real-Debrid" (additive).
 	Origin        string `json:"origin,omitempty"`
 	SourceIndexer string `json:"sourceIndexer,omitempty"`
-	// SourceServedBytes is the media the source has served this session, and
-	// SourceCachedBytes the part of it that came from the cache rather than
-	// from Origin: stored earlier, or fetched for another viewer of the same
-	// file (core.SessionSourceReporter; additive).
+	// SourceServedBytes is the source data this session's reads obtained,
+	// each article once, and SourceCachedBytes the part of it that came from
+	// the cache rather than from Origin: stored earlier, or fetched for
+	// another viewer of the same file (core.SessionSourceReporter; additive).
 	SourceServedBytes int64 `json:"sourceServedBytes,omitempty"`
 	SourceCachedBytes int64 `json:"sourceCachedBytes,omitempty"`
 	// UsenetSlot is populated by the cluster registry for admission on peers.

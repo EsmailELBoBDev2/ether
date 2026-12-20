@@ -18,6 +18,11 @@ import (
 	"github.com/braedonsaunders/ether/internal/vault"
 )
 
+// sharedPart is the article size of these tests' postings: small, so the
+// tests stay quick under the race detector, with as many articles as a
+// real episode's opening.
+const sharedPart = 64 << 10
+
 // waitPersisted returns once no article is being fetched or written to disk.
 // Each yield lets a pending write finish; nothing here measures time.
 func waitPersisted(e *Engine) {
@@ -68,12 +73,12 @@ func playbackContext(t *testing.T, playID string) context.Context {
 // the providers once, and both viewers must get the exact file.
 func TestStaggeredViewersOfOnePostingFetchEachArticleOnce(t *testing.T) {
 	f := newFakeFetcher()
-	episode := mkvBytes(11, 6<<20)
-	extras := randBytes(12, 300<<10)
+	episode := mkvBytes(11, 24*sharedPart)
+	extras := randBytes(12, 5*sharedPart)
 	video := postFile{name: "Show.S01E01.1080p.mkv", data: episode}
 	nfo := postFile{name: "Show.S01E01.1080p.nfo", data: extras}
-	first := post(t, f, 256<<10, video, nfo)
-	second := post(t, f, 256<<10, nfo, video) // same articles, listed differently
+	first := post(t, f, sharedPart, video, nfo)
+	second := post(t, f, sharedPart, nfo, video) // same articles, listed differently
 	if bytes.Equal(first, second) {
 		t.Fatal("the two listings must differ")
 	}
@@ -84,7 +89,7 @@ func TestStaggeredViewersOfOnePostingFetchEachArticleOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cache.Close() })
-	e := newTestEngine(t, f, cache, Options{HotBufferBytes: 1 << 20})
+	e := sharedTestEngine(t, f, cache, Options{HotBufferBytes: 4 * sharedPart})
 
 	// Viewer A: direct play of the first listing.
 	a, err := e.Open(t.Context(), "indexer-one-release", first)
@@ -92,7 +97,7 @@ func TestStaggeredViewersOfOnePostingFetchEachArticleOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close()
-	if got := readRanges(t, playbackContext(t, "fire-tv"), a, 1<<20); !bytes.Equal(got, episode) {
+	if got := readRanges(t, playbackContext(t, "fire-tv"), a, 4*sharedPart); !bytes.Equal(got, episode) {
 		t.Fatal("viewer A got the wrong bytes")
 	}
 	waitPersisted(e)
@@ -109,7 +114,7 @@ func TestStaggeredViewersOfOnePostingFetchEachArticleOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer b.Close()
-	if got := readRanges(t, playbackContext(t, "roku"), b, 32<<10); !bytes.Equal(got, episode) {
+	if got := readRanges(t, playbackContext(t, "roku"), b, sharedPart/8); !bytes.Equal(got, episode) {
 		t.Fatal("viewer B got the wrong bytes")
 	}
 	waitPersisted(e)
@@ -123,13 +128,13 @@ func TestStaggeredViewersOfOnePostingFetchEachArticleOnce(t *testing.T) {
 
 	// What the dashboard reports per viewer: A's bytes came from the
 	// providers, all of B's from the cache.
-	served, fetched := a.(core.SessionSourceReporter).SessionSourceBytes("fire-tv")
-	if served != int64(len(episode)) || fetched == 0 {
-		t.Fatalf("viewer A: served %d, fetched %d; want %d served, fetched from providers", served, fetched, len(episode))
+	fetched, cached := a.(core.SessionSourceReporter).SessionSourceBytes("fire-tv")
+	if fetched != int64(len(episode)) || cached != 0 {
+		t.Fatalf("viewer A: fetched %d, cached %d; want all %d fetched", fetched, cached, len(episode))
 	}
-	served, fetched = b.(core.SessionSourceReporter).SessionSourceBytes("roku")
-	if served != int64(len(episode)) || fetched != 0 {
-		t.Fatalf("viewer B: served %d, fetched %d; want %d served, none fetched", served, fetched, len(episode))
+	fetched, cached = b.(core.SessionSourceReporter).SessionSourceBytes("roku")
+	if fetched != 0 || cached != int64(len(episode)) {
+		t.Fatalf("viewer B: fetched %d, cached %d; want all %d from the cache", fetched, cached, len(episode))
 	}
 }
 
@@ -139,22 +144,22 @@ func TestStaggeredViewersOfOnePostingFetchEachArticleOnce(t *testing.T) {
 // own.
 func TestStaggeredSessionsOfOneSourceFetchEachArticleOnce(t *testing.T) {
 	f := newFakeFetcher()
-	episode := mkvBytes(21, 6<<20)
-	doc := post(t, f, 256<<10, postFile{name: "Show.S01E02.1080p.mkv", data: episode})
+	episode := mkvBytes(21, 24*sharedPart)
+	doc := post(t, f, sharedPart, postFile{name: "Show.S01E02.1080p.mkv", data: episode})
 	cache, err := segcache.Open(t.TempDir(), 1<<30, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cache.Close() })
-	e := newTestEngine(t, f, cache, Options{HotBufferBytes: 1 << 20})
+	e := sharedTestEngine(t, f, cache, Options{HotBufferBytes: 4 * sharedPart})
 	src := openSource(t, e, "release", doc)
 
-	if got := readRanges(t, playbackContext(t, "direct-play"), src, 1<<20); !bytes.Equal(got, episode) {
+	if got := readRanges(t, playbackContext(t, "direct-play"), src, 4*sharedPart); !bytes.Equal(got, episode) {
 		t.Fatal("first viewer got the wrong bytes")
 	}
 	waitPersisted(e)
 	afterFirst := f.totalCalls()
-	if got := readRanges(t, playbackContext(t, "remux"), src, 32<<10); !bytes.Equal(got, episode) {
+	if got := readRanges(t, playbackContext(t, "remux"), src, sharedPart/8); !bytes.Equal(got, episode) {
 		t.Fatal("second viewer got the wrong bytes")
 	}
 	waitPersisted(e)
@@ -162,11 +167,11 @@ func TestStaggeredSessionsOfOneSourceFetchEachArticleOnce(t *testing.T) {
 		t.Fatalf("providers were asked for %d articles (%d by the first viewer), want %d", got, afterFirst, want)
 	}
 	reporter := src.(core.SessionSourceReporter)
-	if served, fetched := reporter.SessionSourceBytes("direct-play"); served != int64(len(episode)) || fetched == 0 {
-		t.Fatalf("first viewer: served %d, fetched %d", served, fetched)
+	if fetched, cached := reporter.SessionSourceBytes("direct-play"); fetched != int64(len(episode)) || cached != 0 {
+		t.Fatalf("first viewer: fetched %d, cached %d; want all %d fetched", fetched, cached, len(episode))
 	}
-	if served, fetched := reporter.SessionSourceBytes("remux"); served != int64(len(episode)) || fetched != 0 {
-		t.Fatalf("second viewer: served %d, fetched %d; want every byte from the cache", served, fetched)
+	if fetched, cached := reporter.SessionSourceBytes("remux"); fetched != 0 || cached != int64(len(episode)) {
+		t.Fatalf("second viewer: fetched %d, cached %d; want every byte from the cache", fetched, cached)
 	}
 }
 
@@ -182,24 +187,25 @@ func TestAnotherListingReadsWhatWasCachedBeforeARestart(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			f := newFakeFetcher()
-			episode := mkvBytes(31, 6<<20)
+			episode := mkvBytes(31, 24*sharedPart)
 			video := postFile{name: "Show.S01E03.1080p.mkv", data: episode}
-			nfo := postFile{name: "Show.S01E03.1080p.nfo", data: randBytes(32, 300<<10)}
-			first := post(t, f, 256<<10, video, nfo)
-			second := post(t, f, 256<<10, nfo, video)
+			nfo := postFile{name: "Show.S01E03.1080p.nfo", data: randBytes(32, 5*sharedPart)}
+			first := post(t, f, sharedPart, video, nfo)
+			second := post(t, f, sharedPart, nfo, video)
 			dir, homes := t.TempDir(), t.TempDir()
-			opts := Options{HotBufferBytes: 1 << 20, FileHomesDir: homes}
+			opts := Options{HotBufferBytes: 4 * sharedPart, FileHomesDir: homes}
 
 			cache, err := segcache.Open(dir, 1<<30, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			before := New(f, cache, opts, nil)
+			before.hedgeDelay = math.MaxInt64
 			a, err := before.Open(t.Context(), "indexer-one-release", first)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := readRanges(t, playbackContext(t, "fire-tv"), a, 1<<20); !bytes.Equal(got, episode) {
+			if got := readRanges(t, playbackContext(t, "fire-tv"), a, 4*sharedPart); !bytes.Equal(got, episode) {
 				t.Fatal("viewer A got the wrong bytes")
 			}
 			waitPersisted(before)
@@ -221,7 +227,7 @@ func TestAnotherListingReadsWhatWasCachedBeforeARestart(t *testing.T) {
 			if err := cache.Account(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			after := newTestEngine(t, f, cache, opts)
+			after := sharedTestEngine(t, f, cache, opts)
 			if after.homes.store.loaded {
 				t.Fatal("file homes were read at startup")
 			}
@@ -235,7 +241,7 @@ func TestAnotherListingReadsWhatWasCachedBeforeARestart(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer b.Close()
-			if got := readRanges(t, playbackContext(t, "roku"), b, 32<<10); !bytes.Equal(got, episode) {
+			if got := readRanges(t, playbackContext(t, "roku"), b, sharedPart/8); !bytes.Equal(got, episode) {
 				t.Fatal("viewer B got the wrong bytes")
 			}
 			waitPersisted(after)
@@ -244,7 +250,7 @@ func TestAnotherListingReadsWhatWasCachedBeforeARestart(t *testing.T) {
 				t.Fatalf("viewer B fetched %d articles cached before the restart", fetched)
 			}
 			if evicted {
-				if want := (len(episode) + 256<<10 - 1) / (256 << 10); fetched != want {
+				if want := (len(episode) + sharedPart - 1) / sharedPart; fetched != want {
 					t.Fatalf("viewer B fetched %d articles, want all %d: nothing was cached", fetched, want)
 				}
 				// A home of an evicted release is dropped when a lookup
@@ -288,15 +294,15 @@ func (g *gatedFetcher) BodyPart(ctx context.Context, id string, groups []string,
 // the same moment: one provider fetch serves both.
 func TestSimultaneousViewersOfTwoListingsShareOneFetch(t *testing.T) {
 	f := newFakeFetcher()
-	const part = 256 << 10
-	episode := mkvBytes(41, 6<<20)
+	const part = sharedPart
+	episode := mkvBytes(41, 24*sharedPart)
 	video := postFile{name: "Show.S01E04.1080p.mkv", data: episode}
-	nfo := postFile{name: "Show.S01E04.1080p.nfo", data: randBytes(42, 300<<10)}
+	nfo := postFile{name: "Show.S01E04.1080p.nfo", data: randBytes(42, 5*sharedPart)}
 	first := post(t, f, part, video, nfo)
 	second := post(t, f, part, nfo, video)
 	gated := &gatedFetcher{fakeFetcher: f, id: postID(video.name, 10), entered: make(chan struct{}, 2), release: make(chan struct{})}
 	// No disk cache: only the shared flight can save the second fetch.
-	e := newTestEngine(t, gated, nil, Options{})
+	e := sharedTestEngine(t, gated, nil, Options{})
 	a := openSource(t, e, "indexer-one-release", first)
 	b := openSource(t, e, "indexer-two-release", second)
 
@@ -346,8 +352,11 @@ func TestSimultaneousViewersOfTwoListingsShareOneFetch(t *testing.T) {
 	if e.sharedJoins.Load() != 1 {
 		t.Fatalf("shared joins = %d, want 1", e.sharedJoins.Load())
 	}
-	if _, fetched := b.(core.SessionSourceReporter).SessionSourceBytes("roku"); fetched != 0 {
-		t.Fatalf("viewer B is charged %d fetched bytes for a shared article", fetched)
+	if fetched, cached := b.(core.SessionSourceReporter).SessionSourceBytes("roku"); fetched != 0 || cached != part {
+		t.Fatalf("viewer B: fetched %d, cached %d; want the shared article from the cache", fetched, cached)
+	}
+	if fetched, cached := a.(core.SessionSourceReporter).SessionSourceBytes("fire-tv"); fetched != part || cached != 0 {
+		t.Fatalf("viewer A: fetched %d, cached %d; want the article fetched", fetched, cached)
 	}
 }
 
@@ -366,18 +375,18 @@ func sharedTestEngine(t testing.TB, f core.ArticleFetcher, cache core.SegmentCac
 // miss: X's reader gets X's bytes, fetched from the providers.
 func TestWrongFileHomeIsAMissNotAnotherFilesBytes(t *testing.T) {
 	f := newFakeFetcher()
-	x := mkvBytes(61, 3<<20)
-	y := mkvBytes(62, 3<<20)
-	docX := post(t, f, 256<<10, postFile{name: "Movie.X.mkv", data: x})
-	docY := post(t, f, 256<<10, postFile{name: "Movie.Y.mkv", data: y})
+	x := mkvBytes(61, 12*sharedPart)
+	y := mkvBytes(62, 12*sharedPart)
+	docX := post(t, f, sharedPart, postFile{name: "Movie.X.mkv", data: x})
+	docY := post(t, f, sharedPart, postFile{name: "Movie.Y.mkv", data: y})
 	cache, err := segcache.Open(t.TempDir(), 1<<30, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cache.Close() })
-	e := sharedTestEngine(t, f, cache, Options{HotBufferBytes: 1 << 20})
+	e := sharedTestEngine(t, f, cache, Options{HotBufferBytes: 4 * sharedPart})
 	b := openSource(t, e, "Y", docY)
-	if got := readRanges(t, playbackContext(t, "y"), b, 1<<20); !bytes.Equal(got, y) {
+	if got := readRanges(t, playbackContext(t, "y"), b, 4*sharedPart); !bytes.Equal(got, y) {
 		t.Fatal("Y read the wrong bytes")
 	}
 	waitPersisted(e)
@@ -390,7 +399,7 @@ func TestWrongFileHomeIsAMissNotAnotherFilesBytes(t *testing.T) {
 	e.homes.homes.Add(id, []fileHome{wrong})
 	e.homes.mu.Unlock()
 
-	if got := readRanges(t, playbackContext(t, "x"), a, 1<<20); !bytes.Equal(got, x) {
+	if got := readRanges(t, playbackContext(t, "x"), a, 4*sharedPart); !bytes.Equal(got, x) {
 		t.Fatalf("X read bytes that are not file X (shared hits %d)", e.sharedHits.Load())
 	}
 	if n := e.sharedHits.Load(); n != 0 {
@@ -425,12 +434,12 @@ func TestSplicedFileHomeLineIsRejected(t *testing.T) {
 	// End to end: a log line, CRC and all, naming file Y's place as file
 	// X's home is still only a miss.
 	f := newFakeFetcher()
-	xData := mkvBytes(63, 3<<20)
-	yData := mkvBytes(64, 3<<20)
-	docX := post(t, f, 256<<10, postFile{name: "Movie.X.mkv", data: xData})
-	docY := post(t, f, 256<<10, postFile{name: "Movie.Y.mkv", data: yData})
+	xData := mkvBytes(63, 12*sharedPart)
+	yData := mkvBytes(64, 12*sharedPart)
+	docX := post(t, f, sharedPart, postFile{name: "Movie.X.mkv", data: xData})
+	docY := post(t, f, sharedPart, postFile{name: "Movie.Y.mkv", data: yData})
 	dir, homes := t.TempDir(), t.TempDir()
-	opts := Options{HotBufferBytes: 1 << 20, FileHomesDir: homes}
+	opts := Options{HotBufferBytes: 4 * sharedPart, FileHomesDir: homes}
 	cache, err := segcache.Open(dir, 1<<30, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -438,7 +447,7 @@ func TestSplicedFileHomeLineIsRejected(t *testing.T) {
 	t.Cleanup(func() { _ = cache.Close() })
 	e := sharedTestEngine(t, f, cache, opts)
 	b := openSource(t, e, "Y", docY)
-	if got := readRanges(t, playbackContext(t, "y"), b, 1<<20); !bytes.Equal(got, yData) {
+	if got := readRanges(t, playbackContext(t, "y"), b, 4*sharedPart); !bytes.Equal(got, yData) {
 		t.Fatal("Y read the wrong bytes")
 	}
 	waitPersisted(e)
@@ -455,10 +464,61 @@ func TestSplicedFileHomeLineIsRejected(t *testing.T) {
 
 	after := sharedTestEngine(t, f, cache, opts)
 	a := openSource(t, after, "X", docX)
-	if got := readRanges(t, playbackContext(t, "x"), a, 1<<20); !bytes.Equal(got, xData) {
+	if got := readRanges(t, playbackContext(t, "x"), a, 4*sharedPart); !bytes.Equal(got, xData) {
 		t.Fatal("X read bytes that are not file X")
 	}
 	if n := after.sharedHits.Load(); n != 0 {
 		t.Fatalf("%d hits from another file's articles", n)
+	}
+}
+
+// readRangesN reads [0, limit) of src chunk by chunk, as a player does.
+func readRangesN(t *testing.T, ctx context.Context, src core.MediaSource, chunk int, limit int64) []byte {
+	t.Helper()
+	r := src.(core.ContextReaderAt)
+	out := make([]byte, 0, limit)
+	buf := make([]byte, chunk)
+	for off := int64(0); off < limit; {
+		n, err := r.ReadAtContext(ctx, buf[:min(int64(chunk), limit-off)], off)
+		out = append(out, buf[:n]...)
+		off += int64(n)
+		if err != nil {
+			t.Fatalf("read at %d: %v", off, err)
+		}
+	}
+	return out
+}
+
+// A first-ever play by one viewer: nothing was cached and nobody else
+// watched, so none of it is "from cache", however far read-ahead got and
+// although opening fetched the first article before any read. Reading the
+// opening again (a prober, a restarted remux) adds nothing.
+func TestColdPlayReportsNothingFromCache(t *testing.T) {
+	f := newFakeFetcher()
+	episode := mkvBytes(51, 24*sharedPart)
+	doc := post(t, f, sharedPart, postFile{name: "Show.S02E01.1080p.mkv", data: episode})
+	cache, err := segcache.Open(t.TempDir(), 1<<30, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cache.Close() })
+	e := sharedTestEngine(t, f, cache, Options{HotBufferBytes: 4 * sharedPart})
+	src := openSource(t, e, "release", doc)
+	if f.totalCalls() == 0 {
+		t.Fatal("opening fetched nothing; the test needs an article fetched before playback")
+	}
+	ctx := playbackContext(t, "cold")
+	const head = 8 * sharedPart
+	if got := readRangesN(t, ctx, src, sharedPart/4, head); !bytes.Equal(got, episode[:head]) {
+		t.Fatal("wrong bytes")
+	}
+	reporter := src.(core.SessionSourceReporter)
+	fetched, cached := reporter.SessionSourceBytes("cold")
+	if cached != 0 || fetched < head {
+		t.Fatalf("cold play: fetched %d, cached %d; want at least %d fetched, none from the cache", fetched, cached, head)
+	}
+	readRangesN(t, ctx, src, sharedPart/4, head)
+	if f2, c2 := reporter.SessionSourceBytes("cold"); f2 != fetched || c2 != 0 {
+		t.Fatalf("re-reading the opening: fetched %d → %d, cached 0 → %d", fetched, f2, c2)
 	}
 }

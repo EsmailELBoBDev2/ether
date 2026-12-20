@@ -388,7 +388,7 @@ func (s *source) readAtOpts(parent context.Context, p []byte, off int64, ahead b
 	defer cancel()
 	fo := s.fo
 	tally := s.sessions.of(core.PlaybackReadFrom(parent).PlayID)
-	fo.tally = tally
+	fo.tally, fo.reader = tally, tally
 	if cur != nil && tally != nil {
 		cur.tally.Store(tally)
 	}
@@ -403,7 +403,6 @@ func (s *source) readAtOpts(parent context.Context, p []byte, off int64, ahead b
 		fo.windowRead = windowRead{source: s, cursor: cur, ctx: ctx, offset: off}
 	}
 	n, err := s.read(ctx, want, off, prio, fo)
-	tally.addServed(n)
 	if err != nil {
 		if errors.Is(err, context.Canceled) && s.ctx.Err() != nil {
 			err = ErrClosed

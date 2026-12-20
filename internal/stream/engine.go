@@ -182,6 +182,8 @@ type Stats struct {
 	CacheHits          int64 // segments served from the disk cache
 	Missing            int64 // articles missing on every provider
 	Coalesced          int64 // requests that joined an in-flight fetch
+	SharedHits         int64 // segments read from another listing's cached copy of the same posting
+	SharedJoins        int64 // requests that joined another listing's in-flight fetch of the same article
 	HotBytes           int64 // bytes currently in the hot buffer
 	OpenReleases       int   // release indexes held
 	ActiveSources      int64
@@ -472,6 +474,8 @@ func (e *Engine) Stats() Stats {
 		CacheHits:          e.cacheHits.Load(),
 		Missing:            e.missing.Load(),
 		Coalesced:          e.coalesced.Load(),
+		SharedHits:         e.sharedHits.Load(),
+		SharedJoins:        e.sharedJoins.Load(),
 		HotBytes:           e.hot.usage(),
 		OpenReleases:       n,
 		ActiveSources:      e.active.Load(),

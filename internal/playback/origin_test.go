@@ -42,9 +42,9 @@ type tallySrc struct{ fakeOriginless }
 
 func (tallySrc) Origin() string { return "Usenet" }
 
-func (tallySrc) SessionSourceBytes(playID string) (served, fetched int64) {
+func (tallySrc) SessionSourceBytes(playID string) (fetched, cached int64) {
 	if playID == "behind" {
-		return 900, 100
+		return 100, 800
 	}
 	return 0, 0
 }

@@ -36,6 +36,9 @@ type segData struct {
 	// its message-ID), 0 if unknown. Another listing's copy is used only
 	// when its tag names one of the reader's own messages for the slot.
 	article uint64
+	// fetched is set when the bytes were just fetched from providers: for
+	// which playback session, until a session claims them (session_tally.go).
+	fetched *providerFetch
 }
 
 func (s *segData) end() int64 { return s.begin + int64(len(s.data)) }

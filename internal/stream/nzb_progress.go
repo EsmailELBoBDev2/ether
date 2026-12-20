@@ -43,6 +43,7 @@ func (e *Engine) completedOpeningSegment(pf *postedFile, slot int, head *opening
 			seg, err := e.normalize(pf, slot, head.data, head.part)
 			if err == nil {
 				seg.tag(head.id)
+				seg.fetchedBy(nil) // fetched while opening, for no session yet
 				return seg
 			}
 		}

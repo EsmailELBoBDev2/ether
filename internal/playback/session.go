@@ -888,8 +888,8 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		ps.Origin = sourceOrigin(g.src, res.Release)
 		ps.SourceIndexer = res.Release.Indexer
 		if r, ok := sharedInner(g.src).(core.SessionSourceReporter); ok {
-			served, fetched := r.SessionSourceBytes(s.id)
-			ps.SourceServedBytes, ps.SourceCachedBytes = served, max(0, served-fetched)
+			fetched, cached := r.SessionSourceBytes(s.id)
+			ps.SourceServedBytes, ps.SourceCachedBytes = fetched+cached, cached
 		}
 	}
 	if s.adapterDuration > 0 && (ps.Info.Duration <= 0 || ps.Info.Estimated) {

@@ -291,6 +291,15 @@ func migratePostgres(ctx context.Context, db *sql.DB, gate MigrationGate, progre
 // right after it takes the session and, while it is held, hands the session
 // back at once (tryPostgresIndexBuild). The open so waits for the build
 // that holds the session when it arrives, never for a chain of them.
+//
+// Mid-rollout from 0.4.1: a 0.4.1 node still waits for the migration lock
+// inside a statement, and knows no marker. If one restarts during a rolling
+// update while a repair build of this release runs, PostgreSQL ends one of
+// the two as a deadlock. When it ends the build, that is a failure of the
+// index, built again at the next database check. When it ends the open, the
+// 0.4.1 node fails to start, since its OpenWithRetry does not retry a
+// deadlock (40P01); starting it again, or finishing the rollout, gets past
+// it. No change in this release can reach the older binary.
 func beginPostgresMigration(ctx context.Context, db *sql.DB, log *slog.Logger) (tx *sql.Tx, done func(), err error) {
 	conn, err := db.Conn(ctx)
 	if err != nil {

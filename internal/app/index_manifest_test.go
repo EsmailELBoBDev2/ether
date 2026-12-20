@@ -72,7 +72,7 @@ func TestIndexManifests(t *testing.T) {
 // that the repair finds exactly those and rebuilds them as they were.
 func TestMissingIndexesRebuilt(t *testing.T) {
 	ctx := context.Background()
-	db, err := store.OpenMemory(ctx)
+	db, err := store.OpenMemoryOwnDatabase(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +209,7 @@ func TestIndexesAfterStartWork(t *testing.T) {
 	var db *sql.DB
 	if os.Getenv(store.TestPostgresEnv) != "" {
 		var err error
-		if db, err = store.OpenMemory(ctx); err != nil {
+		if db, err = store.OpenMemoryOwnDatabase(ctx); err != nil {
 			t.Fatal(err)
 		}
 	} else {
@@ -385,7 +385,7 @@ func sqliteIndexExists(t *testing.T, db *sql.DB, name string) bool {
 func TestIndexRepairChecksEachIndexAgainBeforeItsBuild(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	db, err := store.OpenMemory(ctx)
+	db, err := store.OpenMemoryOwnDatabase(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -559,7 +559,7 @@ func TestMissingIndexesSeesACopyUnderAnotherName(t *testing.T) {
 func TestMissingIndexBuildThatFailsWaitsForTheNextCheck(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	db, err := store.OpenMemory(ctx)
+	db, err := store.OpenMemoryOwnDatabase(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -611,14 +611,19 @@ func TestMissingIndexBuildThatFailsWaitsForTheNextCheck(t *testing.T) {
 		t.Fatal("the failure held back the other missing index")
 	}
 	if pg {
-		// Nothing is queued: no release of the session resumes anything.
-		if store.NoteIndexBuildReleased(db) {
-			t.Fatal("a release resumes a failed build")
+		// A release of the session compares the list with the live schema
+		// again (another node may have built it) and leaves the failed
+		// build alone: it is still missing, still failed.
+		if !store.NoteIndexBuildReleased(db) {
+			t.Fatal("a release does not compare a list that names a failed index")
 		}
-		if n, err := store.ResumeIndexRepair(ctx, db, quietLog()); err != nil || n != 0 {
+		if n, err := store.ResumeIndexRepair(ctx, db, quietLog()); err != nil || n != 1 {
 			t.Fatalf("resume: %d, %v", n, err)
 		}
-		if status := store.IndexRepair(db); !strings.HasPrefix(status.Failed, unique+": ") {
+		if present(unique) {
+			t.Fatalf("the resumed pass built %s again", unique)
+		}
+		if status := store.IndexRepair(db); !strings.HasPrefix(status.Failed, unique+": ") || !slices.Equal(status.Missing, []string{unique}) {
 			t.Fatalf("after a release: status %+v", status)
 		}
 	}
@@ -639,7 +644,10 @@ func TestMissingIndexBuildThatFailsWaitsForTheNextCheck(t *testing.T) {
 // TestIndexRepairBuildMeetsAnOpeningNode runs a repair build while another
 // node opens the database, which takes the migration lock the build session
 // holds. A node of this release asks for the lock without waiting in the
-// database, so the build finishes and the open follows it. A node of an
+// database, so the build finishes and the open follows it: the open goes
+// before the pass's next index, which stops queued behind it, and the end
+// of the migration resumes the pass (the server's release hook), which
+// builds it. A node of an
 // older release waits for it inside a statement, whose snapshot the build
 // waits for: PostgreSQL ends one of the two as a deadlock. When it ends the
 // build, that is a failure of the index, never "queued" (no one else holds
@@ -653,7 +661,7 @@ func TestIndexRepairBuildMeetsAnOpeningNode(t *testing.T) {
 	run := func(t *testing.T, open func(ctx context.Context, db *sql.DB) error, olderRelease bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		db, err := store.OpenMemory(ctx)
+		db, err := store.OpenMemoryOwnDatabase(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -696,6 +704,16 @@ func TestIndexRepairBuildMeetsAnOpeningNode(t *testing.T) {
 		if _, err := w.ExecContext(ctx, `LOCK TABLE catalog_search_postings IN ROW EXCLUSIVE MODE`); err != nil {
 			t.Fatal(err)
 		}
+		// As the server does: a release that finds the pass queued resumes
+		// it (watchIndexBuildReleases).
+		resumed := make(chan struct{}, 4)
+		store.OnIndexBuildReleased(db, func(resume bool) {
+			if resume {
+				_, _ = store.ResumeIndexRepair(ctx, db, quietLog())
+				resumed <- struct{}{}
+			}
+		})
+		defer store.OnIndexBuildReleased(db, nil)
 		repaired := make(chan error, 1)
 		go func() { _, err := store.RepairMissingIndexes(ctx, db, quietLog()); repaired <- err }()
 		waiting("CREATE INDEX CONCURRENTLY " + name + "%")
@@ -718,6 +736,16 @@ func TestIndexRepairBuildMeetsAnOpeningNode(t *testing.T) {
 		repairErr := <-repaired
 		openErr := <-opened
 		status := store.IndexRepair(db)
+		if !olderRelease && status.Queued && openErr == nil {
+			// Queued behind the open, which went first: the release at the
+			// end of its migration resumes the pass.
+			select {
+			case <-resumed:
+			case <-ctx.Done():
+				t.Fatalf("the end of the open's migration did not resume the pass queued behind it: %+v", status)
+			}
+			status = store.IndexRepair(db)
+		}
 		if status.Queued {
 			t.Fatalf("the repair says it is queued behind a build that is its own: %+v", status)
 		}
@@ -831,7 +859,7 @@ func TestIndexBuildReleaseOfAnotherNodeResumesTheRepair(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	db, err := store.OpenMemory(ctx)
+	db, err := store.OpenMemoryOwnDatabase(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -117,7 +117,15 @@ const indexBuildReleasedTopic = "database:index-build-released"
 // says so on the cluster bus. A holder that is in the middle of an upgrade
 // to a newer release tells too, so this node resumes with its own view of
 // the schema, whatever the holder's. After the bus reconnects, releases may
-// have been missed: that counts as one. The returned func stops it.
+// have been missed: that counts as one. A node whose repair failed to build
+// an index resumes too, so an index the leader's maintenance has built
+// since leaves its list (store.ResumeIndexRepair).
+//
+// It also tells the cluster once when it starts: this node's open held the
+// migration lock, which is the index-build session's lock too, and while
+// it waited for it, builders of other nodes handed the session back to it
+// (store.TryPostgresIndexBuild). Neither says so where it happens: the open
+// runs before the bus. The returned func stops it.
 func (a *App) watchIndexBuildReleases() (stop func()) {
 	if a.db == nil {
 		return func() {}
@@ -131,10 +139,7 @@ func (a *App) watchIndexBuildReleases() (stop func()) {
 			a.resumeIndexRepair()
 		}
 	}
-	store.OnIndexBuildReleased(a.db, func(resume bool) {
-		if resume {
-			a.resumeIndexRepair()
-		}
+	announce := func() {
 		if a.cluster == nil || !a.clustered() {
 			return
 		}
@@ -143,6 +148,12 @@ func (a *App) watchIndexBuildReleases() (stop func()) {
 		if err := a.cluster.Publish(ctx, indexBuildReleasedTopic, []byte(self)); err != nil {
 			a.log.Debug("database: could not tell the cluster the index-build session is free", "err", err)
 		}
+	}
+	store.OnIndexBuildReleased(a.db, func(resume bool) {
+		if resume {
+			a.resumeIndexRepair()
+		}
+		announce()
 	})
 	stops := []func(){func() { store.OnIndexBuildReleased(a.db, nil) }}
 	if a.cluster != nil {
@@ -154,6 +165,7 @@ func (a *App) watchIndexBuildReleases() (stop func()) {
 				}
 			}),
 			a.cluster.Subscribe(cluster.TopicResync, func([]byte) { released() }))
+		go announce()
 	}
 	return func() {
 		for _, stop := range stops {

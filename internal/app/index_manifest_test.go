@@ -795,6 +795,9 @@ func TestIndexRepairBuildMeetsAnOpeningNode(t *testing.T) {
 				status = store.IndexRepair(db)
 			}
 		}
+		// An older release's open says nothing when it is done: the pass
+		// waits for its lock and finishes once it rolls back, whichever of
+		// the two PostgreSQL ended. It never ends queued.
 		if status.Queued {
 			t.Fatalf("the repair says it is queued behind a build that is its own: %+v", status)
 		}
@@ -934,6 +937,9 @@ func TestIndexBuildReleaseOfAnotherNodeResumesTheRepair(t *testing.T) {
 	}
 	defer other.Close()
 	if _, err := other.ExecContext(ctx, `SELECT pg_advisory_lock(1165256818, hashtext(current_schema()))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.ExecContext(ctx, `SELECT pg_advisory_lock(CAST(? AS BIGINT))`, store.LockHash("background-index-build")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.RepairMissingIndexes(ctx, db, quietLog()); err != nil {

@@ -159,6 +159,28 @@ const indexBuildUnlockTimeout = 5 * time.Second
 // would only find the marker again. The open's own end is (indexBuildReleased
 // after the migration, and the server's announcement once it is up).
 func tryPostgresIndexBuild(ctx context.Context, db *sql.DB, build func(*sql.Conn) error) (held bool, err error) {
+	held, _, err = tryPostgresIndexBuildFrom(ctx, db, build)
+	return held, err
+}
+
+// indexBuildRefusal is why tryPostgresIndexBuildFrom did not take the
+// session.
+type indexBuildRefusal int
+
+const (
+	// sessionTaken: another session holds this schema's migration lock.
+	sessionTaken indexBuildRefusal = iota
+	// openerOwed: an open of this release waits for the lock (the "opener
+	// waiting" marker) and announces when it is done.
+	openerOwed
+	// buildElsewhere: a build of another schema holds the database-wide
+	// lock.
+	buildElsewhere
+)
+
+// tryPostgresIndexBuildFrom is tryPostgresIndexBuild, also saying, when it
+// did not take the session, why.
+func tryPostgresIndexBuildFrom(ctx context.Context, db *sql.DB, build func(*sql.Conn) error) (held bool, refused indexBuildRefusal, err error) {
 	released := false
 	defer func() {
 		// After the session is closed and its locks are released. An unlock
@@ -172,7 +194,7 @@ func tryPostgresIndexBuild(ctx context.Context, db *sql.DB, build func(*sql.Conn
 	}()
 	conn, err := BackgroundDB(db).Conn(ctx)
 	if err != nil {
-		return false, err
+		return false, sessionTaken, err
 	}
 	defer conn.Close()
 	var acquired bool
@@ -191,14 +213,14 @@ func tryPostgresIndexBuild(ctx context.Context, db *sql.DB, build func(*sql.Conn
 		}()
 	}
 	if err != nil || !acquired {
-		return false, err
+		return false, sessionTaken, err
 	}
 	// Taking the marker alone means no open waits; it is let go in the same
 	// statement, so a waiting open finds it free at its next try.
 	var openerWaiting bool
 	if err := conn.QueryRowContext(ctx, `SELECT CASE WHEN pg_try_advisory_lock(?, hashtext(current_schema()))
 		THEN NOT pg_advisory_unlock(?, hashtext(current_schema())) ELSE true END`, openerWaitingKey, openerWaitingKey).Scan(&openerWaiting); err != nil || openerWaiting {
-		return false, err
+		return false, openerOwed, err
 	}
 	// The database-wide lock is not announced across schemas: a builder
 	// that finds it held by another schema's build stops (queued, for the
@@ -209,13 +231,67 @@ func tryPostgresIndexBuild(ctx context.Context, db *sql.DB, build func(*sql.Conn
 	// the next, for as long as the other build runs. Several Ether schemas
 	// in one database is rare (ResetSchema, a search_path per server).
 	if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(CAST(? AS BIGINT))`, lockHash("background-index-build")).Scan(&acquired); err != nil || !acquired {
-		return false, err
+		return false, buildElsewhere, err
 	}
 	held = true
 	if _, err := conn.ExecContext(ctx, `SET lock_timeout = '500ms'`); err != nil {
-		return true, err
+		return true, 0, err
 	}
-	return true, build(conn)
+	return true, 0, build(conn)
+}
+
+// waitIndexBuildSession waits until whoever holds this schema's migration
+// lock lets it go, and reports whether it did; it returns at once (false,
+// nil) when a build of this release or 0.4.1 holds the session, or another
+// schema's build the database-wide lock. Those say when they are done. The
+// holder it waits for is a node's open or a build between its two locks:
+// an open of an older release (0.4.1 holds the lock for its whole
+// migration transaction and announces nothing), or a node that crashed,
+// whose session PostgreSQL ends. It then lets the lock go at once and tells
+// (indexBuildReleased), so that the passes of this node and of the others
+// try the session again.
+//
+// The wait is one statement blocked on the lock, which holds a snapshot,
+// and every CREATE INDEX CONCURRENTLY waits for snapshots older than its
+// own: a build running while this waits would wait for it, and PostgreSQL
+// would end one of them as a deadlock. So it first takes the database-wide
+// build lock, which every builder (this release's and 0.4.1's) takes right
+// after the migration lock, and only by trying: no build can start while
+// this waits, and a builder that holds the migration lock without it gives
+// both back at its next statement. Nothing ever waits for the build lock
+// itself, and an open's migration runs no concurrent build, so nothing this
+// waits for waits for it. The session holds nothing else, and is discarded
+// afterwards.
+func waitIndexBuildSession(ctx context.Context, db *sql.DB) (bool, error) {
+	conn, err := BackgroundDB(db).Conn(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer conn.Close()
+	acquired := false
+	defer func() {
+		unlock, cancel := context.WithTimeout(context.WithoutCancel(ctx), indexBuildUnlockTimeout)
+		_, uerr := conn.ExecContext(unlock, `SELECT pg_advisory_unlock_all()`)
+		cancel()
+		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		if acquired && uerr == nil {
+			indexBuildReleased(db)
+		}
+	}()
+	var free bool
+	if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(CAST(? AS BIGINT))`, lockHash("background-index-build")).Scan(&free); err != nil || !free {
+		return false, err
+	}
+	for _, set := range []string{`SET lock_timeout = 0`, `SET statement_timeout = 0`} {
+		if _, err := conn.ExecContext(ctx, set); err != nil {
+			return false, err
+		}
+	}
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock(?, hashtext(current_schema()))`, migrationLockKey); err != nil {
+		return false, err
+	}
+	acquired = true
+	return true, nil
 }
 
 type indexBuildReleasedHook struct {

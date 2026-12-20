@@ -165,7 +165,7 @@ export function DatabaseSettings() {
         })
       : move?.state === "failed"
         ? move.message
-          ? t("Last move failed: {reason}", { reason: t(move.message) })
+          ? t("Last move failed: {reason}", { reason: t(move.message, move.params) })
           : t("Last move failed")
         : undefined;
 

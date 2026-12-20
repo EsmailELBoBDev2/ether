@@ -12,7 +12,12 @@ export interface DatabaseWork {
 
 export type DatabaseAttempt =
   | { state: "idle"; kind?: undefined }
-  | (DatabaseWork & { state: "running" | "failed" | "complete"; message?: string });
+  | (DatabaseWork & {
+      state: "running" | "failed" | "complete";
+      message?: string;
+      /** Fills the message's {placeholders}, such as the table a move could not copy. */
+      params?: Record<string, string>;
+    });
 
 export interface DatabaseInfo {
   engine: "sqlite" | "postgres";

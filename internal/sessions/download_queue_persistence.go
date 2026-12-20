@@ -73,6 +73,7 @@ func (p DownloadQueuePersistence) Retain(path string, ready time.Time) {
 		}
 	}
 }
+
 // snapshot encodes the queue state the database keeps. Queues are ordered by
 // ID so that unchanged state always encodes to the same bytes.
 func (p DownloadQueuePersistence) snapshot() ([]byte, error) {

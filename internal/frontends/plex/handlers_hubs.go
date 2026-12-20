@@ -478,7 +478,7 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 	var admit func(context.Context) hubAdmission
 	if batchSnapshot {
 		admit = func(work context.Context) hubAdmission {
-			memberCtx := withStoredPolicy(withPageReadValues(work, ctx))
+			memberCtx := withStoredPolicy(withRatingBatchOf(withPageReadValues(work, ctx), work, page))
 			admissionCtx, candidates, finish := s.prepareOpenableTitles(memberCtx, vis, pr.User, page)
 			alreadyAvailable := shelfContainsAll(memberCtx, page)
 			return hubAdmission{ctx: admissionCtx, vis: vis, titles: candidates, available: alreadyAvailable, apply: func(available []frontend.Title) []frontend.Title {
@@ -828,6 +828,15 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 // the request's scope. Scoped local pages and saved memberships have their
 // own policy and take the usual renderTitles path.
 func (s *Server) admitHubPages(ctx context.Context, pr *Request, pages []hubRender) {
+	// One rating batch for every page's titles: each page's admission
+	// finds it covering its own titles instead of reading its own.
+	var pageTitles []frontend.Title
+	for _, page := range pages {
+		if page.admit != nil {
+			pageTitles = append(pageTitles, page.titles...)
+		}
+	}
+	ctx = s.withRatingBatch(ctx, pr.User, pageTitles)
 	var admissions []struct {
 		hubAdmission
 		index int

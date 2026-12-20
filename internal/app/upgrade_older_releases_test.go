@@ -183,6 +183,11 @@ func olderReleasesMatchOffline(t *testing.T, swapped bool) {
 			if err := store.ApplyDeferredIndex(ctx, online, catalog.ClientSortMigration); err != nil {
 				t.Fatalf("build the client sort indexes: %v", err)
 			}
+			// What that pass swapped is retired by online work, as a
+			// server's queue runs it.
+			if err := store.DrainOnlineWork(ctx, online); err != nil {
+				t.Fatalf("retire what the client sort indexes swapped: %v", err)
+			}
 			if swapped {
 				wantTablesSwapped(t, online, "catalog_titles")
 			}

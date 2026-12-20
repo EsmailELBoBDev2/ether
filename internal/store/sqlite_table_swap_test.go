@@ -726,6 +726,71 @@ func TestIndexSwapStartsOverWhenTheTableIsReplaced(t *testing.T) {
 	wantIntegrity(t, db)
 }
 
+// A table that an FTS5 table indexes as its external content is swapped
+// like any other: the FTS table names it and its rowids, which the swap
+// keeps, and its triggers come back. The full-text index still matches the
+// table, and a search finds what the table holds.
+func TestIndexSwapKeepsExternalContentFTS(t *testing.T) {
+	ctx := context.Background()
+	onlineTestRegistry(t)
+	Register("swapfts", 1, `
+		CREATE TABLE swapfts(id INTEGER PRIMARY KEY, title TEXT NOT NULL, year INTEGER NOT NULL);
+		CREATE VIRTUAL TABLE swapfts_fts USING fts5(title, content='swapfts', content_rowid='id');
+		CREATE TRIGGER swapfts_ai AFTER INSERT ON swapfts BEGIN
+			INSERT INTO swapfts_fts(rowid, title) VALUES (new.id, new.title);
+		END;
+		CREATE TRIGGER swapfts_ad AFTER DELETE ON swapfts BEGIN
+			INSERT INTO swapfts_fts(swapfts_fts, rowid, title) VALUES ('delete', old.id, old.title);
+		END;
+		CREATE TRIGGER swapfts_au AFTER UPDATE OF title ON swapfts BEGIN
+			INSERT INTO swapfts_fts(swapfts_fts, rowid, title) VALUES ('delete', old.id, old.title);
+			INSERT INTO swapfts_fts(rowid, title) VALUES (new.id, new.title);
+		END;`)
+	path := releasedDatabase(t, `
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<25000)
+		INSERT INTO swapfts(id, title, year) SELECT i, 'title '||i||CASE i%7 WHEN 0 THEN ' harbour' ELSE ' meadow' END, 1950+i%70 FROM n;`)
+	Register("swapfts", 2, `CREATE INDEX swapfts_year ON swapfts(year, title);`)
+	released := copyReleased(t, path)
+
+	db := mustOpenOnline(t, path)
+	resumeOnline(t, db)
+	write := 0
+	drainOnline(t, db, func(int) {
+		write++
+		for _, statement := range []string{
+			fmt.Sprintf(`INSERT INTO swapfts(title, year) VALUES('late %d harbour', 2024)`, write),
+			fmt.Sprintf(`UPDATE swapfts SET title='renamed %d harbour' WHERE id=%d`, write, write*311%25000+1),
+			fmt.Sprintf(`DELETE FROM swapfts WHERE id=%d`, write*733%25000+1),
+		} {
+			if _, err := db.ExecContext(ctx, statement); err != nil {
+				t.Fatalf("client write: %v", err)
+			}
+		}
+	})
+	if status := OnlineUpgrade(ctx, db); status.Pending() {
+		t.Fatalf("the upgrade ended at %+v", status)
+	}
+	st := swapStatsOf(t, db, "swapfts")
+	if st.Turns == 0 {
+		t.Fatal("the table was not swapped")
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO swapfts_fts(swapfts_fts, rank) VALUES('integrity-check', 1)`); err != nil {
+		t.Errorf("the full-text index no longer matches the table: %v", err)
+	}
+	if a, b := onlineCount(t, db, `SELECT COUNT(*) FROM swapfts_fts WHERE swapfts_fts MATCH 'harbour'`), onlineCount(t, db, `SELECT COUNT(*) FROM swapfts WHERE title LIKE '%harbour%'`); a != b {
+		t.Errorf("a search finds %d rows of the table's %d", a, b)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO swapfts(title, year) VALUES('after the swap', 2025)`); err != nil {
+		t.Fatal(err)
+	}
+	if n := onlineCount(t, db, `SELECT COUNT(*) FROM swapfts_fts WHERE swapfts_fts MATCH 'after'`); n != 1 {
+		t.Errorf("a row written after the swap is found %d times", n)
+	}
+	wantNoSwapLeft(t, db, "swapfts")
+	wantIntegrity(t, db)
+	wantSchemaOfOffline(t, db, released)
+}
+
 func onlineSchemaSQL(t *testing.T, db *sql.DB, kind, name string) string {
 	t.Helper()
 	var statement string

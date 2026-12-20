@@ -397,6 +397,11 @@ func swapEligible(ctx context.Context, q queryer, table string) (string, error) 
 			others.Close()
 			return "", err
 		}
+		// A virtual table names it as its content (FTS external content),
+		// by name and rowid: the swap keeps both.
+		if withoutRowid == 0 && createVirtualTable.MatchString(statement) {
+			continue
+		}
 		if mentionsIdentifier(strings.ToLower(statement), lower) {
 			others.Close()
 			return "table " + name + " refers to it", nil
@@ -432,6 +437,8 @@ func swapEligible(ctx context.Context, q queryer, table string) (string, error) 
 	}
 	return "", nil
 }
+
+var createVirtualTable = regexp.MustCompile(`(?i)^\s*CREATE\s+VIRTUAL\s+TABLE\b`)
 
 // swapKeys lists the quoted primary key columns of a WITHOUT ROWID table in
 // key order, nil when one of them is not stored as an integer or text: the
@@ -876,9 +883,9 @@ func (w tableSwap) exchangeTx(ctx context.Context, tx *sql.Tx, plan swapPlan) (e
 	if err != nil {
 		return err
 	}
-	// The renames point every view and trigger that names the table at its
-	// new name, and move the table's own triggers to the retired table.
-	// Each is put back as it was written.
+	// Every view and trigger that names the table, its own triggers among
+	// them, is dropped before the renames and put back as it was written
+	// after them: the renames move nothing but the tables (legacyAlterTable).
 	rows, err := tx.QueryContext(ctx, `SELECT type, name, tbl_name, sql FROM main.sqlite_schema
 		WHERE type IN ('view','trigger') AND sql IS NOT NULL AND name NOT IN (?,?,?) ORDER BY type='trigger', rowid`,
 		w.triggers[0], w.triggers[1], w.triggers[2])
@@ -907,15 +914,12 @@ func (w tableSwap) exchangeTx(ctx context.Context, tx *sql.Tx, plan swapPlan) (e
 		!errors.Is(err, sql.ErrNoRows) && !strings.Contains(err.Error(), "no such table") {
 		return err
 	}
-	var legacy int
-	if err := tx.QueryRowContext(ctx, `PRAGMA legacy_alter_table`).Scan(&legacy); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `PRAGMA legacy_alter_table=OFF`); err != nil {
+	restore, err := legacyAlterTable(ctx, tx)
+	if err != nil {
 		return err
 	}
 	defer func() {
-		if _, rerr := tx.ExecContext(context.WithoutCancel(ctx), fmt.Sprintf(`PRAGMA legacy_alter_table=%d`, legacy)); err == nil {
+		if rerr := restore(); err == nil {
 			err = rerr
 		}
 	}()
@@ -1137,8 +1141,35 @@ func (w tableSwap) dropCopy(ctx context.Context, tx *sql.Tx, retire bool) error 
 		_, err := tx.ExecContext(ctx, `DROP TABLE `+quoteIdent(w.swap))
 		return err
 	}
+	restore, err := legacyAlterTable(ctx, tx)
+	if err != nil {
+		return err
+	}
 	_, err = tx.ExecContext(ctx, `ALTER TABLE `+quoteIdent(w.swap)+` RENAME TO `+quoteIdent(w.retired))
+	if rerr := restore(); err == nil {
+		err = rerr
+	}
 	return err
+}
+
+// legacyAlterTable makes the renames of tx's connection rename the table
+// alone, and returns what puts the setting back. A swap drops and puts back
+// every trigger and view that names the table itself, so SQLite has nothing
+// of the rest of the schema to rewrite. Without it SQLite parses every
+// trigger and view of the schema for each rename and fails on any that names
+// a table not there yet (an older release's schema has such triggers).
+func legacyAlterTable(ctx context.Context, tx *sql.Tx) (restore func() error, err error) {
+	var legacy int
+	if err := tx.QueryRowContext(ctx, `PRAGMA legacy_alter_table`).Scan(&legacy); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `PRAGMA legacy_alter_table=ON`); err != nil {
+		return nil, err
+	}
+	return func() error {
+		_, err := tx.ExecContext(context.WithoutCancel(ctx), fmt.Sprintf(`PRAGMA legacy_alter_table=%d`, legacy))
+		return err
+	}, nil
 }
 
 // retireUnit is the unit of online work that empties and drops the retired

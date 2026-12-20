@@ -173,6 +173,9 @@ type dueScan struct {
 	generation uint64
 }
 
+// scanBuildKey marks a build the refresh pass runs itself (see runDue).
+type scanBuildKey struct{}
+
 func (d *dueScan) resetLocked() {
 	d.next, d.known = time.Time{}, false
 	d.generation++
@@ -263,16 +266,18 @@ func (s *Service) runDue(ctx context.Context, maintenance bool, spacing time.Dur
 			s.invalidateBuildIndex()
 			indexInvalidated = true
 		}
-		bctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		// The pass's own build does not reset the scan it is recording.
+		bctx, cancel := context.WithTimeout(context.WithValue(ctx, scanBuildKey{}, true), 5*time.Minute)
 		if forced {
 			bctx = context.WithValue(bctx, freshListContextKey{}, true)
 		}
-		_, err := s.build(bctx, row)
+		ms, err := s.build(bctx, row)
 		cancel()
 		if addonID != "" {
 			addonBuilds[addonID]++
 		}
 		if err != nil {
+			dueNow = true // retried next pass
 			if addonID == "" && ctx.Err() == nil {
 				s.log.Warn("collections: refresh failed", "collection", row.spec.Name, "err", err)
 			}
@@ -283,9 +288,19 @@ func (s *Service) runDue(ctx context.Context, maintenance bool, spacing time.Dur
 				s.log.Warn("collections: clear queued rebuild", "id", row.publicID(), "err", err)
 			}
 		}
+		if ms == nil {
+			dueNow = true
+		} else {
+			rebuilt := *row
+			rebuilt.lastBuilt, rebuilt.buildHash = s.now(), ms.hash
+			rebuilt.partialBuild = ms.partialBuild
+			if at, ok := s.dueAt(&rebuilt); ok {
+				noteDue(at)
+			}
+		}
 		built++
 	}
-	if !maintenance && !attempted && !dueNow && ctx.Err() == nil {
+	if !maintenance && !dueNow && ctx.Err() == nil {
 		if !scheduled {
 			// Nothing here is ever built on a schedule: only a change
 			// (which resets the scan) can make one due.

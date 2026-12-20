@@ -311,12 +311,20 @@ func (c *Client) decodeCachedPrivate(raw string) ([]core.Release, []string, bool
 
 // PurgeLegacyCache deletes search-cache rows written before cached links
 // were tokenized (they contain indexer API keys) and returns how many it
-// removed. Call it once no node running an older release writes the cache.
+// removed. A peer on an older release can add more rows between starts.
 func (m *Manager) PurgeLegacyCache(ctx context.Context) (int64, error) {
 	if m.db == nil {
 		return 0, nil
 	}
-	res, err := m.db.ExecContext(ctx, `DELETE FROM newznab_cache WHERE results NOT LIKE '{%' AND results NOT LIKE ? AND results<>?`, store.CompressedJSONPrefix+"%", searchCachePartsMarker)
+	const legacyRows = `FROM newznab_cache WHERE results NOT LIKE '{%' AND results NOT LIKE ? AND results<>?`
+	compressed := store.CompressedJSONPrefix + "%"
+	var pending bool
+	if err := m.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 `+legacyRows+`)`, compressed, searchCachePartsMarker).Scan(&pending); err != nil || !pending {
+		return 0, err
+	}
+	// Recheck the predicate in DELETE in case a peer refreshed a row after
+	// the read. Each PostgreSQL startup still checks for newly written rows.
+	res, err := m.db.ExecContext(ctx, `DELETE `+legacyRows, compressed, searchCachePartsMarker)
 	if err != nil {
 		return 0, err
 	}

@@ -1735,19 +1735,12 @@ func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs
 			positions = append(positions, i)
 		}
 	}
-	// Jellyfin channel listings are paged by clients such as Roku. Return
-	// available channels while cold virtual schedules prepare in the background.
-	var ready map[string]bool
-	var current map[int]Programme
-	var err error
-	if logos == nil && core.LiveApp(ctx) == "jellyfin" {
-		ctx, ready, err = s.withOnNowVirtual(ctx, guided)
-		if err == nil {
-			current, err = s.readProgrammesAt(ctx, guided, now, ready)
-		}
-	} else {
-		current, err = s.programmesAt(ctx, guided, now)
-	}
+	// A lineup needs no schedule, only the programme airing now where a policy
+	// reads it. Never wait for a cold virtual schedule here: decide that
+	// channel from what is known (its own rating and PIN settings), which a
+	// rating limit treats as an unknown rating, while the schedule builds in
+	// the background.
+	current, err := s.currentProgrammes(ctx, guided, now)
 	if err != nil {
 		return nil, err
 	}
@@ -1761,7 +1754,7 @@ func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs
 	}
 	out := []Channel{}
 	for i, c := range cs {
-		if !audience[i] || (ready != nil && c.Kind == "virtual" && !ready[c.ID]) {
+		if !audience[i] {
 			continue
 		}
 		var programme *Programme
@@ -1937,7 +1930,7 @@ func (s *Service) PermittedChannels(ctx context.Context, u *core.User, ids []str
 	if len(channels) == 0 {
 		return out, nil
 	}
-	programmes, err := s.programmesAt(ctx, channels, s.o.Now())
+	programmes, err := s.currentProgrammes(ctx, channels, s.o.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -2071,6 +2064,17 @@ func (s *Service) programmesAt(ctx context.Context, cs []Channel, at time.Time) 
 		}
 	}
 	return s.readProgrammesAt(ctx, cs, at, nil)
+}
+
+// currentProgrammes is programmesAt for lineup and permission checks: it
+// reads warm virtual snapshots and never waits for a cold one. A channel whose
+// schedule is still building has no current programme in the result.
+func (s *Service) currentProgrammes(ctx context.Context, cs []Channel, at time.Time) (map[int]Programme, error) {
+	ctx, ready, err := s.withWarmVirtual(ctx, cs)
+	if err != nil {
+		return nil, err
+	}
+	return s.readProgrammesAt(ctx, cs, at, ready)
 }
 
 // readProgrammesAt reads existing snapshots and indexed guide rows. A non-nil
@@ -2341,6 +2345,20 @@ func (s *Service) ExportGuide(ctx context.Context, u *core.User, from, until tim
 	ctx, err = s.withExportPersonalGuide(ctx, u, all, personalFrom, personalUntil)
 	if err != nil {
 		return nil, nil, err
+	}
+	// The export carries every schedule, so it waits for the viewer's virtual
+	// schedules here; the lineup filter then decides them from the programme
+	// airing now, exactly as it does once they are warm.
+	var exported []Channel
+	for _, c := range all {
+		if c.Kind == "virtual" && s.audienceAllowed(ctx, u, c) {
+			exported = append(exported, c)
+		}
+	}
+	if len(exported) > 0 {
+		if ctx, err = s.withVirtualGuide(ctx, exported); err != nil {
+			return nil, nil, err
+		}
 	}
 	allowed, err := s.filterLineup(ctx, u, pol, all, logos, false)
 	if err != nil {
@@ -2641,7 +2659,7 @@ func (s *Service) onNow(ctx context.Context, u *core.User, now, until time.Time,
 		}
 		start = end
 		var readyVirtual map[string]bool
-		ctx, readyVirtual, err = s.withOnNowVirtual(ctx, chunk)
+		ctx, readyVirtual, err = s.withWarmVirtual(ctx, chunk)
 		if err != nil {
 			return nil, nil, err
 		}

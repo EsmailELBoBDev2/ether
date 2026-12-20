@@ -144,7 +144,7 @@ func (s *Service) rankLiveHome(ctx context.Context, u *core.User, channels []Cha
 	}
 	_, groups := s.getOwnerGroupCacheState()
 	for chunk := range slices.Chunk(channels, 96) {
-		chunkCtx, ready, err := s.withOnNowVirtual(ctx, chunk)
+		chunkCtx, ready, err := s.withWarmVirtual(ctx, chunk)
 		if err != nil {
 			return nil, false, err
 		}

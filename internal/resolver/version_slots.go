@@ -711,10 +711,10 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 	// moved. Every Plex read, labelled or not, uses the positional layout.
 	var anchor core.Release
 	positional := positionalMenu(req)
+	var pool positionalPool
 	var autoRemembered bool
 	var autoReason core.AutoSelectionReason
 	var titleVC *ViewerChoice
-	menuPinID := ""
 	ownerPin, hasOwnerPin := s.PinFor(req.Title.Key)
 	if req.Client.Download {
 		hasOwnerPin = false
@@ -731,40 +731,42 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 		if hasOwnerPin {
 			pinID = ownerPin.Release.ID
 		}
-		menuPinID = pinID
-		// all is every release Auto may present: the search, the saved
+		if positional {
+			// A positional (Plex) menu fills its rows from the title's
+			// release set only (positional_menu.go, release_set.go): every
+			// completed search's releases, the owner's pin and local files,
+			// ranked from their descriptors. Saved and verified copies, the
+			// viewer's remembered pick, the resume source, probes and health
+			// never reach it: they move Auto only. Until a search for the
+			// title has completed the set is not known, and Auto is listed
+			// alone. A search still in progress fills the pool only to
+			// choose which files to probe (#715).
+			var live []core.Release
+			if probeCandidates(ctx) && !searchWarm {
+				live = results
+			}
+			pool = s.positionalMenuPool(ctx, req, profile, langVersions, live, searchWarm)
+		}
+		// all is every release Auto may present: the search (for a
+		// positional menu with a known set, the set: it holds every
+		// completed search's releases, bounded), vault copies, the saved
 		// copies, the owner's pin and the viewer's history.
 		all := slices.Clone(results)
+		if positional && pool.known && len(pool.members) > 0 {
+			all = slices.Clone(pool.members)
+			for _, r := range results {
+				if vault.KeyOf(r) != "" {
+					all = withRelease(all, r)
+				}
+			}
+		}
 		for _, r := range saved {
 			all = withRelease(all, r)
 		}
 		if hasOwnerPin {
 			all = withRelease(all, ownerPin.Release)
 		}
-		// A positional (Plex) menu fills its rows from the title's release
-		// set only (positional_menu.go): the completed search, the owner's
-		// pin and local files. Saved and verified copies, the viewer's
-		// remembered pick and the resume source never join it: background
-		// checks and plays change them, and they move Auto only. Until the
-		// search has completed the set is not known, and only the files
-		// that lead its order whatever the search finds (the pin and local
-		// files) fill rows; every other fixed row waits as a placeholder.
 		var evidence []core.Release
-		if positional {
-			setKnown := searchWarm || probeCandidates(ctx)
-			if setKnown {
-				evidence = slices.Clone(results)
-			}
-			if hasOwnerPin {
-				evidence = withRelease(evidence, ownerPin.Release)
-			}
-			evidence = s.menuLocalFiles(ctx, req, evidence)
-			if !setKnown {
-				evidence = slices.DeleteFunc(evidence, func(r core.Release) bool {
-					return !(hasOwnerPin && r.ID == ownerPin.Release.ID) && !isNativeLocalFile(r)
-				})
-			}
-		}
 		if titleVC != nil {
 			all = withRelease(all, titleVC.Release)
 		}
@@ -783,7 +785,12 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 			menuCtx, menuSreq = core.WithLocalResponse(menuCtx), s.titleSearchRequest(req.Title)
 		}
 		var clearCands, strictCands []candidate
-		ranked := len(evidence) > 0
+		ranked := len(evidence) > 0 && !positional
+		if positional {
+			strictCands, strictCandidates, candidates = pool.strict, pool.strict, pool.rows
+			stereoCandidates = pool.stereo
+			anchor = pool.anchor
+		}
 		if ranked {
 			cands, _, err := s.rankCandidatesLocal(menuCtx, req, menuSreq, profile, evidence, nil, pinID, true)
 			ranked = err == nil
@@ -791,10 +798,6 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 				clearCands = clearIdentityVariants(cands)
 				discCandidates = rankDiscCandidates(clearCands, pinID)
 				strictCands = pinFirst(s.menuAudioCandidates(clearCands, langVersions, req.Title), pinID)
-				if positional {
-					clearCands = stableMenuOrder(clearCands, profile, pinID)
-					strictCands = stableMenuOrder(strictCands, profile, pinID)
-				}
 				strictCandidates, candidates = strictCands, strictCands
 				if s.resolverCfg().OfferHigherVersions {
 					if relaxed, ok := relaxedVariantProfile(profile, req.Client); ok {
@@ -802,9 +805,6 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 							clearPool := clearIdentityVariants(pool)
 							discCandidates = append(discCandidates, rankDiscCandidates(clearPool, pinID)...)
 							candidates = pinFirst(s.menuAudioCandidates(clearPool, langVersions, req.Title), pinID)
-							if positional {
-								candidates = stableMenuOrder(candidates, relaxed, pinID)
-							}
 						}
 					}
 				}
@@ -824,11 +824,6 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 			}
 		}
 		if ranked {
-			if positional {
-				anchorReq := req
-				anchorReq.PlayedRelease, anchorReq.PlayedSelector, anchorReq.PlayedReleaseRecord = "", "", nil
-				anchor, _ = s.slotAutoWithSource(anchorReq, s.autoVersionCandidates(req.Client, profile, strictCands), nil, nil)
-			}
 			auto, autoRemembered = s.slotAutoWithSource(req, s.autoVersionCandidates(req.Client, profile, autoStrict), titleVC, showVC)
 			if s.resolverCfg().SameQualityAlternatives > 0 {
 				if selected := s.selectedSlotAuto(req, profile, autoClear); selected.ID != "" {
@@ -856,8 +851,8 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 			}
 		}
 	}
-	stereoCandidates, candidates = splitStereoCandidates(candidates)
 	if !positional {
+		stereoCandidates, candidates = splitStereoCandidates(candidates)
 		anchor = auto
 	}
 	// The remembered pick and an explicitly played slot bind their own slot
@@ -904,6 +899,9 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 		var info core.MediaInfo
 		if !placeholder {
 			r = pick
+			if positional && i != 0 {
+				r = pool.offered(r)
+			}
 			if probed, ok := s.probedMediaFor(r); ok {
 				info = probed
 				if slot.Kind == "language" {
@@ -978,11 +976,10 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 		keepUpperTier := slot.Ordinal == 0 && webCopyOnly && anchorHeight > 0 && slot.Height > anchorHeight
 		unfilledOrdinalTier := labels && req.Client.Protocol == "plex" && slot.Kind == "tier" && slot.Ordinal > 0
 		if positional {
-			// A positional menu always lists its fixed rows, filled or not,
-			// so no other row's position depends on whether one is filled.
-			// Any other row is listed while a file fills it; those rows sit
-			// behind the fixed ones (positionalLayout).
-			if i != 0 && pick.ID == "" && !fixedPositionalSlot(slot) {
+			// A positional menu lists a row only while a file fills it: an
+			// empty row is never listed, so no client can pick one (#1730).
+			// Which rows lead the list is decided by positionalLayout.
+			if i != 0 && pick.ID == "" {
 				continue
 			}
 		} else if i != 0 && pick.ID == "" && ((searchWarm && !keepUpperTier) || unfilledOrdinalTier) {
@@ -1021,7 +1018,7 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 		out = s.appendStereoVersions(ctx, req, out, stereoCandidates, wanted, searchWarm)
 	}
 	if positional && len(out) > 0 && out[0].Auto && len(slots) > 0 {
-		out = positionalLayout(out, stableMenuRanks(profile, menuPinID, strictCandidates, candidates, stereoCandidates))
+		out = positionalLayout(out, pool.ranks, pool.leadingRow)
 		if auto.ID != "" && (auto.ID != anchor.ID || auto.SelectedFileScope() != anchor.SelectedFileScope()) {
 			// Every row was filled from the release set. Auto now shows the
 			// release it presents; a row for that file stays where it is.

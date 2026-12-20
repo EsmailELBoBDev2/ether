@@ -3,9 +3,13 @@ package resolver
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
@@ -174,7 +178,7 @@ func (s *Service) positionalPicks(slots []versionSlot, pool []candidate, anchor 
 			case "distinct":
 				match = anchor.ID != "" && !sameReleaseFile(r, anchor) && !keys[variantKey(r.Info)]
 			case "language":
-				match = languageCovered(s.releaseAudioLanguages(r, original), slot.Language)
+				match = languageCovered(descriptorAudioLanguages(r, original), slot.Language)
 			}
 			if match {
 				out[i] = r
@@ -228,12 +232,12 @@ func fixedPositionalRow(v core.ReleaseVariant) bool {
 }
 
 // positionalLayout puts a positional menu into its one layout: Auto, the
-// fixed rows from the highest resolution down (configured order within a
-// resolution), then every other row by its file's place in the stable order
-// (rows the order does not know keep their relative order, after the ranked
-// ones). Which fixed rows a menu lists depends on the configuration and the
-// device only, so their order never moves a row either.
-func positionalLayout(versions []core.ReleaseVariant, ranks map[string]int) []core.ReleaseVariant {
+// leading rows (positionalPool.leadingRow) from the highest resolution down
+// (configured order within a resolution), then every other row by its
+// file's place in the stable order (rows the order does not know keep their
+// relative order, after the ranked ones). A release joining the set can
+// therefore change only rows behind its own place in that order.
+func positionalLayout(versions []core.ReleaseVariant, ranks map[string]int, leading func(core.ReleaseVariant) bool) []core.ReleaseVariant {
 	if len(versions) == 0 {
 		return versions
 	}
@@ -243,7 +247,7 @@ func positionalLayout(versions []core.ReleaseVariant, ranks map[string]int) []co
 	}
 	var fixed, rest []core.ReleaseVariant
 	for _, v := range versions[start:] {
-		if fixedPositionalRow(v) {
+		if leading(v) {
 			fixed = append(fixed, v)
 		} else {
 			rest = append(rest, v)
@@ -282,4 +286,277 @@ func withProbeCandidates(ctx context.Context) context.Context {
 func probeCandidates(ctx context.Context) bool {
 	on, _ := ctx.Value(probeCandidatesKey{}).(bool)
 	return on
+}
+
+// positionalPool is what a positional menu fills its rows from: the title's
+// release set (release_set.go) with the owner's pin and local files, ranked
+// from descriptors only (rankDescriptors) and put into the stable order.
+// Every Plex read, positionalSlotOffer and resolveVersionSlot use this one
+// pool, so a row names the same file on all of them.
+type positionalPool struct {
+	// strict is the profile's pool; rows is the pool rows are filled from
+	// (the relaxed profile's when higher versions are offered), 3D copies
+	// split out into stereo.
+	strict, rows, stereo []candidate
+	// anchor is the first file of the order (the owner's pin, if any).
+	anchor core.Release
+	// ranks numbers every file by its place in the stable order; batch is
+	// the search that added it to the set (0: the owner's pin or a local
+	// file), and firstBatch the set's first search.
+	ranks      map[string]int
+	batch      map[string]int
+	firstBatch int
+	// known: a search for the title has completed (the set is known).
+	known    bool
+	revision uint64
+	// full maps a member to the release this process's search found
+	// for it, which a row offers.
+	full map[string]core.Release
+	// members is the set, as Auto may present it.
+	members []core.Release
+}
+
+// leadingRow reports a listed row that leads the list (the fixed block):
+// a named resolution row that a file of the set's first search, the owner's
+// pin or a local file can fill. Those rows are filled from the moment the
+// set is known and stay filled (the set only grows), so the block never
+// gains a row in front of one a client was shown. A named resolution row
+// that only a later search could fill is listed by its file's place in the
+// stable order, like any other row, behind the files ahead of it.
+func (p positionalPool) leadingRow(v core.ReleaseVariant) bool {
+	if !fixedPositionalRow(v) {
+		return false
+	}
+	slot, ok := parseVersionSlot(v.ID)
+	if !ok {
+		return false
+	}
+	for _, c := range p.rows {
+		if !p.inFirstBatch(c.rel) {
+			continue
+		}
+		if slot.Kind == "resolution" && slot.matchesResolution(c.rel.Info) ||
+			slot.Kind == "tier" && c.rel.Info.ResolutionTier() == core.ResolutionTier(0, slot.Height) && (slot.Source == "" || sourceClass(c.rel.Info.Source) == slot.Source) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p positionalPool) memberID(r core.Release) string {
+	if _, ok := p.batch[r.ID]; ok {
+		return r.ID
+	}
+	if r.Target != nil && r.Target.PackID != "" {
+		if _, ok := p.batch[r.Target.PackID]; ok {
+			return r.Target.PackID
+		}
+	}
+	return r.ID
+}
+
+// inFirstBatch reports a file the set held after its first search (or the
+// owner's pin or a local file).
+func (p positionalPool) inFirstBatch(r core.Release) bool {
+	b, ok := p.batch[p.memberID(r)]
+	return ok && b <= p.firstBatch
+}
+
+// offered is the release a row offers for a ranked member: the ranked
+// descriptor, with the fields only this process's search knows (a plugin's
+// descriptor reference, merged copies) when it found the release.
+func (p positionalPool) offered(r core.Release) core.Release {
+	full, ok := p.full[p.memberID(r)]
+	if !ok {
+		return r
+	}
+	data, err := json.Marshal(r)
+	if err != nil {
+		return r
+	}
+	full.Target, full.Fallbacks = nil, slices.Clone(full.Fallbacks)
+	if json.Unmarshal(data, &full) != nil {
+		return r
+	}
+	return full
+}
+
+type descriptorPoolCache struct {
+	mu    sync.Mutex
+	pools map[[32]byte]positionalPool
+}
+
+func (c *descriptorPoolCache) get(key [32]byte) (positionalPool, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p, ok := c.pools[key]
+	return p, ok
+}
+
+func (c *descriptorPoolCache) put(key [32]byte, p positionalPool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pools == nil {
+		c.pools = make(map[[32]byte]positionalPool)
+	}
+	if len(c.pools) >= 256 {
+		clear(c.pools)
+	}
+	c.pools[key] = p
+}
+
+func (c *descriptorPoolCache) reset() {
+	c.mu.Lock()
+	clear(c.pools)
+	c.mu.Unlock()
+}
+
+// rankDescriptors ranks releases from their descriptors and the owner's
+// static rules only: the parsed name, the indexer's stated audio, the size,
+// the quality, owner rules evaluated on the descriptor, the owner's blocks.
+// No probe, health, readiness, verification, runtime or title-warm verdict
+// and no plugin or SeaDex score reaches it, and it reads no clock, so the
+// same releases rank the same on every read, on every node, after a restart.
+func (s *Service) rankDescriptors(ctx context.Context, req core.ResolveRequest, profile core.QualityProfile, releases []core.Release, pinID string) ([]candidate, error) {
+	ctx = forVersionMenu(core.WithLocalResponse(ctx))
+	cands, _, err := s.rankCandidatesWith(ctx, req, s.titleSearchRequest(req.Title), profile, releases, nil, pinID, rankEnv{descriptorOnly: true})
+	return cands, err
+}
+
+// descriptorAudioLanguages are a release's audio languages as its
+// descriptor states them (never a probe's).
+func descriptorAudioLanguages(rel core.Release, original string) []string {
+	return estimateAudioLanguages(rel.Info, original, rel.SourceLanguage)
+}
+
+// menuRequest is req as a menu reads it: no pick, exclusion or history.
+func menuRequest(req core.ResolveRequest) core.ResolveRequest {
+	req.Prefer, req.PreferredOnly = "", false
+	req.Exclude, req.ExcludeReleases, req.SetAsideSlow = nil, nil, nil
+	req.PlayedRelease, req.PlayedSelector, req.PlayedReleaseRecord = "", "", nil
+	req.PresentedAudioLanguages = nil
+	req.ResumePlayback = false
+	return req
+}
+
+func (s *Service) positionalPoolKey(key core.RatingKey, revision uint64, req core.ResolveRequest, profile core.QualityProfile, langs []string, pinID string, localFiles []core.Release, higher bool) ([32]byte, bool) {
+	t := req.Title
+	var local []string
+	for _, r := range localFiles {
+		local = append(local, stableFileIdentity(r))
+	}
+	var user any
+	if req.User != nil {
+		user = struct {
+			ID          int64
+			Audio, Subs []string
+		}{req.User.ID, req.User.AudioLanguages, req.User.SubtitleLanguages}
+	}
+	data, err := json.Marshal(struct {
+		Key      core.RatingKey
+		Revision uint64
+		Title    string
+		Lang     string
+		Runtime  any
+		Caps     core.ClientCaps
+		User     any
+		Profile  core.QualityProfile
+		Langs    []string
+		Pin      string
+		Local    []string
+		Higher   bool
+	}{key, revision, searchCacheKey(s.titleSearchRequest(t)), titleOriginalLanguage(t), t.Runtime, req.Client, user, profile, langs, pinID, local, higher})
+	if err != nil {
+		return [32]byte{}, false
+	}
+	return sha256.Sum256(data), true
+}
+
+// positionalMenuPool builds a positional menu's pool, or reads it from the
+// memo: it is a function of the release set's revision, the owner's pin and
+// local files, the configuration and the viewer's profile and device, so a
+// Plex read ranks a title's set once, not on every request. live adds the
+// releases of a search still in progress, only for choosing which files to
+// probe (probeCandidates), never for a list a client sees. searchWarm marks
+// a search that completed in this process (an empty one leaves no members).
+// Until the set is known the pool is empty: the menu lists Auto alone, which
+// every later list starts with.
+func (s *Service) positionalMenuPool(ctx context.Context, req core.ResolveRequest, profile core.QualityProfile, langs []string, live []core.Release, searchWarm bool) positionalPool {
+	t := req.Title
+	req = menuRequest(req)
+	members, revision, hasMembers := s.releaseSetFor(ctx, t.Key)
+	pinID := ""
+	var pinRel core.Release
+	if pin, ok := s.PinFor(t.Key); ok && !req.Client.Download {
+		pinID, pinRel = pin.Release.ID, pin.Release
+	}
+	known := hasMembers || searchWarm || len(live) > 0
+	var local []core.Release
+	if known {
+		local = s.nativeLocalFilesFor(ctx, req)
+	}
+	higher := s.resolverCfg().OfferHigherVersions
+	memo := len(live) == 0
+	var key [32]byte
+	if memo {
+		key, memo = s.positionalPoolKey(t.Key, revision, req, profile, langs, pinID+"\x00"+strconv.FormatBool(known), local, higher)
+		if memo {
+			if p, ok := s.descriptorPools.get(key); ok {
+				return p
+			}
+		}
+	}
+	p := positionalPool{known: known, revision: revision, batch: map[string]int{}, full: map[string]core.Release{}}
+	if known {
+		var evidence []core.Release
+		p.firstBatch = -1
+		for _, m := range members {
+			evidence = append(evidence, m.rel)
+			p.batch[m.rel.ID] = m.batch
+			if m.full != nil {
+				p.full[m.rel.ID] = *m.full
+				p.members = append(p.members, *m.full)
+			} else {
+				p.members = append(p.members, m.rel)
+			}
+			if p.firstBatch < 0 || m.batch < p.firstBatch {
+				p.firstBatch = m.batch
+			}
+		}
+		p.firstBatch = max(p.firstBatch, 0)
+		for _, r := range live {
+			if _, ok := p.batch[r.ID]; !ok {
+				evidence = append(evidence, r)
+				p.batch[r.ID] = p.firstBatch
+			}
+		}
+		if pinID != "" {
+			evidence = withRelease(evidence, pinRel)
+			p.batch[pinID] = 0
+		}
+		for _, r := range local {
+			evidence = withRelease(evidence, r)
+			p.batch[r.ID] = 0
+		}
+		original := titleOriginalLanguage(t)
+		langsOf := func(r core.Release) []string { return descriptorAudioLanguages(r, original) }
+		if cands, err := s.rankDescriptors(ctx, req, profile, evidence, pinID); err == nil {
+			p.strict = stableMenuOrder(pinFirst(s.menuAudioCandidatesWith(clearIdentityVariants(cands), langs, t, langsOf), pinID), profile, pinID)
+		}
+		rows := p.strict
+		if higher {
+			if relaxed, ok := relaxedVariantProfile(profile, req.Client); ok {
+				if cands, err := s.rankDescriptors(ctx, req, relaxed, evidence, pinID); err == nil {
+					rows = stableMenuOrder(pinFirst(s.menuAudioCandidatesWith(clearIdentityVariants(cands), langs, t, langsOf), pinID), relaxed, pinID)
+				}
+			}
+		}
+		p.stereo, p.rows = splitStereoCandidates(rows)
+		p.anchor, _ = s.slotAutoWithSource(req, s.autoVersionCandidates(req.Client, profile, p.strict), nil, nil)
+	}
+	p.ranks = stableMenuRanks(profile, pinID, p.strict, p.rows, p.stereo)
+	if memo {
+		s.descriptorPools.put(key, p)
+	}
+	return p
 }

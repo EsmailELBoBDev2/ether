@@ -463,6 +463,11 @@ type Service struct {
 
 	savedVersionCandidates func(context.Context, *core.Title) []core.Release
 
+	// relSets holds titles' release sets (release_set.go).
+	relSets releaseSetState
+	// descriptorPools memoizes positional menu pools (positional_menu.go).
+	descriptorPools descriptorPoolCache
+
 	// pinRecovery holds the pin reads that failed and wait for the one
 	// recovery in flight (recoverPins).
 	pinRecovery pinRecovery
@@ -3531,15 +3536,20 @@ func (s *Service) searchRescueWithPolicy(ctx context.Context, req core.SearchReq
 	// Merge rescued results into the primary search cache entry so Play
 	// Version (Variants) and subsequent resolves see the full candidate set,
 	// and the rescue's private copies even when it adds no row.
+	var joined []core.Release
 	if pe, ok := s.searchCache[primaryKey]; ok && !pe.forgotten {
 		extra := novelReleases(pe.results, results)
 		if len(extra) > 0 {
 			pe.results = append(append([]core.Release(nil), pe.results...), extra...)
+			if pe.completeForVersionSlots() {
+				joined = extra
+			}
 		}
 		pe.private = unionHashes(pe.private, private)
 		s.searchCache[primaryKey] = pe
 	}
 	s.mu.Unlock()
+	s.unionReleaseSet(req.ItemKey, joined)
 	s.RefreshDetailVariants()
 	return results, "live-complete"
 }
@@ -4027,6 +4037,11 @@ func (s *Service) storeSearchCacheEntry(entry searchCacheEntry, write *searchWri
 	entry.expires, entry.refreshed = now.Add(ttl), now
 	s.searchCache[key] = entry
 	s.mu.Unlock()
+	if !entry.incomplete && entry.completeForVersionSlots() && !entry.req.ReleaseAliasesOnly {
+		// A completed search adds what it found to the title's release
+		// set before any reader can see the entry as complete.
+		s.unionReleaseSet(entry.req.ItemKey, entry.results)
+	}
 	s.notifyLiveWaiters(key)
 	s.RefreshDetailVariants()
 }
@@ -4103,6 +4118,11 @@ type rankEnv struct {
 	allowReleaseTitleSync  bool
 	allowReleaseTitleWarm  bool
 	movieNameConflict      func(core.Release) bool
+	// descriptorOnly ranks from each release's descriptor and the owner's
+	// static rules only (rankDescriptors): no probe, subtitle, health,
+	// verification, runtime or title-warm verdict, no time-dependent fact,
+	// no evidence one release lends another, and no reused ranking.
+	descriptorOnly bool
 }
 
 // audio fills the request's wanted and accepted audio languages.
@@ -4125,7 +4145,9 @@ func (s *Service) rankWith(ctx context.Context, env rankEnv, req core.ResolveReq
 	if only, _ := ctx.Value(streamingVersionKey{}).(bool); only {
 		results = streamingVersionReleases(results)
 	}
-	env.movieNameConflict = s.movieTitleCheck(ctx, req.Title, sreq)
+	if !env.descriptorOnly {
+		env.movieNameConflict = s.movieTitleCheck(ctx, req.Title, sreq)
+	}
 	if !core.LocalResponse(ctx) {
 		s.prepareSeriesYears(ctx, req.Title, sreq, results)
 		s.prepareTitleIDVerifications(ctx, req.Title, sreq, env.lang, results)
@@ -4193,7 +4215,8 @@ func (s *Service) rankRejection(ctx context.Context, env rankEnv, key core.Ratin
 	}
 	old := releaseRejection(rejections, rel)
 	if old.RuntimeRejection != "" {
-		if core.CanReprobeRuntime(ctx, key, old) {
+		if env.descriptorOnly || core.CanReprobeRuntime(ctx, key, old) {
+			// A probe's verdict; admission still applies it.
 			return ""
 		}
 		return old.RuntimeRejection
@@ -4240,7 +4263,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	effectiveThreeD := releaseparse.EffectiveThreeDMode(profile.ThreeDMode, req.Client)
 	var rankKey [32]byte
 	var reuseRanking bool
-	if !env.cacheFit && !req.Client.NoDeviceFit && env.animeIDOnly == nil && effectiveThreeD == core.ThreeDOff && len(results) > 0 && (menu || playbackSearch(ctx) && !channelAvailabilityCheck(ctx) && !core.DiscNavigation(ctx)) {
+	if !env.descriptorOnly && !env.cacheFit && !req.Client.NoDeviceFit && env.animeIDOnly == nil && effectiveThreeD == core.ThreeDOff && len(results) > 0 && (menu || playbackSearch(ctx) && !channelAvailabilityCheck(ctx) && !core.DiscNavigation(ctx)) {
 		rankKey, reuseRanking = s.versionRankingKey(req, sreq, profile, pinID)
 	}
 	if menu && reuseRanking && ctx.Value(usenetRoutingKey{}) == nil {
@@ -4297,9 +4320,12 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		ids[i] = r.ID
 		targeted[i] = withTarget(r, sreq)
 	}
-	verifiedIDs := s.verifiedReleases(ctx, targeted)
+	verifiedIDs := map[string]bool{}
+	if !env.descriptorOnly {
+		verifiedIDs = s.verifiedReleases(ctx, targeted)
+	}
 	var subtitles map[string]bool
-	if rcfg.HardSubtitles != "allow" {
+	if rcfg.HardSubtitles != "allow" && !env.descriptorOnly {
 		subtitleIDs := ids
 		if sreq.Type == core.TypeEpisode {
 			// The candidate loop narrows season packs to episode identities before
@@ -4349,7 +4375,9 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			inputs[i] = rankInput{identityReason: reason}
 			continue
 		}
-		rel = s.applyVerifiedTitleIDsFor(env.keep, rel, t, sreq)
+		if !env.descriptorOnly {
+			rel = s.applyVerifiedTitleIDsFor(env.keep, rel, t, sreq)
+		}
 		candReq, seasonEvidence, seasonTitle := identity.seasonRequest(rel, t, sreq)
 		var anime *animeReleaseIdentity
 		if candReq.AnimeNames() != nil {
@@ -4374,7 +4402,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			in.identityReason = identity.reject(rel, t, candReq)
 			in.identityEv = identity.evidenceAfterCheck(rel, t, candReq, in.identityReason)
 			if in.identityReason == "" {
-				in.metadata = s.checkReleaseIdentity(env.keep, rel, t, candReq, env.animeIDOnly != nil, anime)
+				in.metadata = s.checkReleaseIdentityEnv(env, rel, t, candReq, anime)
 				// A corroborated match keeps a known namesake ambiguous even
 				// when the matching copy fails a playback or profile gate.
 				corroborated = corroborated || namesake && in.identityEv != "" && in.metadata.reason == "" && !in.metadata.idOnly
@@ -4390,9 +4418,11 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		}
 		pool = append(pool, input.rel, results[i])
 	}
-	ctx = s.withProbePage(ctx, pool)
+	if !env.descriptorOnly {
+		ctx = s.withProbePage(ctx, pool)
+	}
 	var playbackHistory slowPlaybackHistory
-	if !env.cacheFit && !req.Client.Download && req.Client.BroadcastBitrateKbps == 0 {
+	if !env.descriptorOnly && !env.cacheFit && !req.Client.Download && req.Client.BroadcastBitrateKbps == 0 {
 		playbackHistory = s.slowPlaybackHistory(ctx, t.Key, targeted, now)
 	}
 	var matched []core.Release
@@ -4413,7 +4443,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		}
 		matched = append(matched, rel)
 		raw := results[i]
-		if !anyProbedAudio && (env.skipPreference == "" || raw.ID != env.skipPreference) {
+		if !env.descriptorOnly && !anyProbedAudio && (env.skipPreference == "" || raw.ID != env.skipPreference) {
 			probe, ok := s.probedMediaIn(ctx, raw)
 			if prepared.releaseID != "" && raw.ID == prepared.releaseID {
 				probe, ok = prepared.info, true
@@ -4425,6 +4455,10 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	isAnime := t.IsAnime()
 	addon := core.SingleOnDemandAddon(matched)
 	inferAddonOrder := addon != "" && !directAccounts
+	if env.descriptorOnly {
+		// Evidence one release lends another changes when the set grows.
+		upscales, inferAddonOrder = upscaleEvidence{}, false
+	}
 	if inferAddonOrder {
 		rc.addonOrder = map[string]bool{addon: true}
 	}
@@ -4471,7 +4505,10 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 				tr = len(trace.Candidates)
 				trace.Candidates = append(trace.Candidates, pinCandidateTrace(rel))
 			}
-			probe, probed := s.probedMediaIn(ctx, rel)
+			probe, probed := core.MediaInfo{}, false
+			if !env.descriptorOnly {
+				probe, probed = s.probedMediaIn(ctx, rel)
+			}
 			cands = append(cands, candidate{rel: rel, media: probe, videoProbed: probed && probe.Video() != nil, trace: tr, verified: verifiedIDs[rel.ID], langOK: true})
 			continue
 		}
@@ -4514,9 +4551,12 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		}
 		preferred := req.Prefer != "" && rel.ID == req.Prefer
 		preferLocal := rel.GrantedLocalFile()
-		probe, probed := s.probedMediaIn(ctx, rel)
-		if prepared.releaseID != "" && rel.ID == prepared.releaseID {
-			probe, probed = prepared.info, true
+		probe, probed := core.MediaInfo{}, false
+		if !env.descriptorOnly {
+			probe, probed = s.probedMediaIn(ctx, rel)
+			if prepared.releaseID != "" && rel.ID == prepared.releaseID {
+				probe, probed = prepared.info, true
+			}
 		}
 		if autoMeasuredHeight && probed && !probe.Estimated {
 			if v := probe.Video(); v != nil {
@@ -4562,8 +4602,9 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		}
 		ruleFallback := policyResult.Fallback
 		unverifiedLangs, audioUnverified := classifyAudioVerification(policy, policyContext, &policyResult, profile, t, langRel)
-		if env.cacheFit && audioUnverified {
-			// Unknown audio can fit. Preserve actual rule fallbacks, while
+		if (env.cacheFit || env.descriptorOnly) && audioUnverified {
+			// Unknown audio can fit; a probe later verifies it, which must
+			// not move a descriptor-ranked release either. Preserve actual rule fallbacks, while
 			// omitting the ordering penalty used to ration normal probes.
 			policyResult.Fallback = ruleFallback
 		}
@@ -4714,7 +4755,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		lowBitrate := belowBitrateFloor(sizedForEpisode(rel), t)
 		upscaled := upscales.isUpscale(rel, isAnime)
 		yearGuessed := seriesYearGuessed(rel, t, sreq)
-		facts := formatFacts{upscaled: upscaled, lowBitrate: lowBitrate, viewerLanguage: langMatch, originalLanguage: titleOriginalLanguage(t), viewerSubs: hasSubs, yearDiffers: yearGuessed, pastRetention: s.pastRetention(rel, now)}
+		facts := formatFacts{upscaled: upscaled, lowBitrate: lowBitrate, viewerLanguage: langMatch, originalLanguage: titleOriginalLanguage(t), viewerSubs: hasSubs, yearDiffers: yearGuessed, pastRetention: !env.descriptorOnly && s.pastRetention(rel, now)}
 		sc, err := s.scoreRelease(rel, profile, req.Client, t, policyResult, facts)
 		if errors.Is(err, errFormatTimeout) {
 			// One (possibly hostile) release name must not fail the whole
@@ -5249,17 +5290,28 @@ func (s *Service) rejectReasonFor(ctx context.Context, rel core.Release, t *core
 	if reason := s.rankRejection(ctx, env, t.Key, rel); reason != "" {
 		return reason
 	}
-	if reason, blocked := s.badReasonRelease(rel); blocked {
-		if reason != "" {
-			return "marked bad: " + reason
+	if env.descriptorOnly {
+		// Only the owner's own marks: automatic ones expire, and health
+		// failures are checked when the release is played.
+		if reason, blocked := s.manualBadRelease(rel); blocked {
+			if reason != "" {
+				return "marked bad: " + reason
+			}
+			return "marked bad"
 		}
-		return "marked bad"
-	}
-	if s.recentlyFailedRelease(rel) {
-		return "source recently failed health check; retrying later"
-	}
-	if !preferred && s.recentlyFailedForTitle(t.Key, rel) {
-		return "source cannot serve this title"
+	} else {
+		if reason, blocked := s.badReasonRelease(rel); blocked {
+			if reason != "" {
+				return "marked bad: " + reason
+			}
+			return "marked bad"
+		}
+		if s.recentlyFailedRelease(rel) {
+			return "source recently failed health check; retrying later"
+		}
+		if !preferred && s.recentlyFailedForTitle(t.Key, rel) {
+			return "source cannot serve this title"
+		}
 	}
 	lowerName := strings.ToLower(rel.Name)
 	for _, term := range rcfg.BlockedTerms {
@@ -5297,7 +5349,7 @@ func (s *Service) rejectReasonFor(ctx context.Context, rel core.Release, t *core
 		}
 	}
 	if identity == nil {
-		check := s.checkReleaseIdentity(env.keep, rel, t, sreq, env.animeIDOnly != nil, nil)
+		check := s.checkReleaseIdentityEnv(env, rel, t, sreq, nil)
 		identity = &check
 	}
 	if env.animeIDOnly != nil {
@@ -5312,6 +5364,19 @@ func (s *Service) rejectReasonFor(ctx context.Context, rel core.Release, t *core
 type releaseIdentityCheck struct {
 	reason string
 	idOnly bool
+}
+
+// checkReleaseIdentityEnv is checkReleaseIdentity for a ranking pass. A
+// descriptor-only pass reads no verdict background work fills in (series
+// year acceptance, title metadata matches): the release's name and the
+// catalogue decide.
+func (s *Service) checkReleaseIdentityEnv(env rankEnv, rel core.Release, t *core.Title, sreq core.SearchRequest, anime *animeReleaseIdentity) releaseIdentityCheck {
+	if !env.descriptorOnly {
+		return s.checkReleaseIdentity(env.keep, rel, t, sreq, env.animeIDOnly != nil, anime)
+	}
+	var check releaseIdentityCheck
+	check.reason = checkIdentityMetadata(rel, t, sreq, s.catalogLanguage(), nil, false, nil, anime)
+	return check
 }
 
 func (s *Service) checkReleaseIdentity(keep bool, rel core.Release, t *core.Title, sreq core.SearchRequest, allowIDOnly bool, anime *animeReleaseIdentity) releaseIdentityCheck {

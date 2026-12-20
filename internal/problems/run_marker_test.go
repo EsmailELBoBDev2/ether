@@ -53,6 +53,8 @@ func startAfter(t *testing.T, version, boot string, previous runMarker) ([]Probl
 
 func TestUncleanStopIsOnlyACrashWithoutAStopRequest(t *testing.T) {
 	const thisBoot = "this-boot"
+	const crashSummary = "The server process ended without a normal shutdown and was started again. Anyone watching at the time was interrupted."
+	const stopSummary = "Ether was asked to stop, then ended before it finished closing."
 	asked := time.Unix(1, 0)
 	for name, tc := range map[string]struct {
 		boot          string
@@ -60,22 +62,37 @@ func TestUncleanStopIsOnlyACrashWithoutAStopRequest(t *testing.T) {
 		typ, severity string
 		headline      string
 		summary       string
+		adviceKey     string
 	}{
-		"killed while running":                       {thisBoot, runMarker{Boot: thisBoot, Version: "1.0.0"}, TypeServerCrashed, Critical, "Ether stopped unexpectedly", ""},
-		"killed while running, then updated":         {thisBoot, runMarker{Boot: thisBoot, Version: "0.9.0"}, TypeServerCrashed, Critical, "Ether stopped unexpectedly", ""},
-		"marker from before stop requests were kept": {thisBoot, runMarker{Boot: thisBoot}, TypeServerCrashed, Critical, "Ether stopped unexpectedly", ""},
-		"host went down while running":               {thisBoot, runMarker{Boot: "another-boot", Version: "1.0.0"}, TypeHostRestarted, Warning, "The computer Ether runs on restarted unexpectedly", ""},
-		"stop cut short":                             {thisBoot, runMarker{Boot: thisBoot, Version: "1.0.0", Stopping: asked}, TypeForcedStop, Info, "Ether was stopped before it finished closing", "It didn't crash"},
-		"stop cut short by an update":                {thisBoot, runMarker{Boot: thisBoot, Version: "0.9.0", Stopping: asked}, TypeForcedStop, Info, "Ether was stopped before it finished closing for an update", "0.9.0 to 1.0.0"},
-		"stop cut short by the host restarting":      {thisBoot, runMarker{Boot: "another-boot", Version: "1.0.0", Stopping: asked}, TypeForcedStop, Info, "The computer restarted before Ether finished closing", "It didn't crash"},
+		"killed while running":                       {thisBoot, runMarker{Boot: thisBoot, Version: "1.0.0"}, TypeServerCrashed, Critical, "Ether stopped unexpectedly", crashSummary, ""},
+		"killed while running, then updated":         {thisBoot, runMarker{Boot: thisBoot, Version: "0.9.0"}, TypeServerCrashed, Critical, "Ether stopped unexpectedly", crashSummary, ""},
+		"marker from before stop requests were kept": {thisBoot, runMarker{Boot: thisBoot}, TypeServerCrashed, Critical, "Ether stopped unexpectedly", crashSummary, ""},
+		"host went down while running":               {thisBoot, runMarker{Boot: "another-boot", Version: "1.0.0"}, TypeHostRestarted, Warning, "The computer Ether runs on restarted unexpectedly", "The computer Ether runs on restarted unexpectedly", ""},
+		"stop cut short":                             {thisBoot, runMarker{Boot: thisBoot, Version: "1.0.0", Stopping: asked}, TypeForcedStop, Info, "Ether was stopped before it finished closing", stopSummary, ""},
+		"stop cut short by an update":                {thisBoot, runMarker{Boot: thisBoot, Version: "0.9.0", Stopping: asked}, TypeForcedStop, Info, "Ether was stopped before it finished closing for an update", "Ether was asked to stop and started again on a new version (0.9.0 to 1.0.0), but was ended before it finished closing.", ""},
+		"stop cut short by the host restarting":      {thisBoot, runMarker{Boot: "another-boot", Version: "1.0.0", Stopping: asked}, TypeForcedStop, Info, "The computer restarted before Ether finished closing", stopSummary, ""},
+		"stop cut short on a Windows service": {
+			boot: thisBoot, previous: runMarker{Boot: "another-boot", Version: "1.0.0", Installation: "windows-service", Stopping: asked},
+			typ: TypeForcedStop, severity: Info, headline: "The computer restarted before Ether finished closing",
+			summary:   stopSummary + " Before restarting Windows, stop Ether from the tray and wait for it to close.",
+			adviceKey: "problems.server.forced_stop.advice_windows",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			found, logs := startAfter(t, "1.0.0", tc.boot, tc.previous)
 			if len(found) != 1 {
 				t.Fatalf("want one problem, got %+v; logs: %s", found, logs)
 			}
-			if p := found[0]; p.Type != tc.typ || p.Severity != tc.severity || p.Headline != tc.headline || !strings.Contains(p.SummaryText, tc.summary) {
-				t.Fatalf("got %s (%s) %q: %q", p.Type, p.Severity, p.Headline, p.SummaryText)
+			p := found[0]
+			if p.Type != tc.typ || p.Severity != tc.severity || p.Headline != tc.headline || p.SummaryText != tc.summary {
+				t.Fatalf("got %s (%s) %q: %q; want %s (%s) %q: %q", p.Type, p.Severity, p.Headline, p.SummaryText, tc.typ, tc.severity, tc.headline, tc.summary)
+			}
+			var wantAdvice any
+			if tc.adviceKey != "" {
+				wantAdvice = tc.adviceKey
+			}
+			if got := p.SummaryParams["adviceKey"]; got != wantAdvice {
+				t.Fatalf("advice key = %v, want %v", got, wantAdvice)
 			}
 		})
 	}

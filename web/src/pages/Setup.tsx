@@ -618,6 +618,9 @@ export default function Setup() {
   const claiming = useRef(false);
 
   const [databaseInfo, setDatabaseInfo] = useState<DatabaseInfo | null>(null);
+  // Decided on the first load of a first run and kept, so finishing setup or
+  // a status read that fails later never shifts the steps under the owner.
+  const [databaseStepShown, setDatabaseStepShown] = useState(false);
   const [databaseChoice, setDatabaseChoice] = useState<DatabaseChoice>("builtin");
   const [databaseConnection, setDatabaseConnection] =
     useState<PostgresConnection>(blankPostgresConnection);
@@ -643,7 +646,9 @@ export default function Setup() {
     ])
       .then(([c, status, list, rules, restore, database]) => {
         if (!current()) return;
-        setDatabaseInfo(database);
+        if (database) setDatabaseInfo(database);
+        // The database is chosen on a first run only; later, Maintenance › Database moves it.
+        setDatabaseStepShown((shown) => shown || (!c.setupComplete && database !== null));
         // A switch running or stopped before this visit shows its progress or its reason.
         if (database?.move.kind === "move" && database.engine === "sqlite") {
           if (database.move.state === "running" || database.move.state === "failed")
@@ -758,13 +763,11 @@ export default function Setup() {
   );
   const plexSelected = Boolean(frontends.plex);
   const showLocalOwner = !plexSelected || plexLater;
-  // The database is chosen on a first run only; later, Maintenance › Database moves it.
-  const firstRun = !(app?.boot.setupComplete || cfg?.setupComplete);
   const steps = wizardSteps(plexSelected && !plexLater).filter(
     (item) =>
       (allowsPersistentCache || item.id !== "cache") &&
       (!startingFresh || item.id !== "account") &&
-      (item.id !== "database" || (firstRun && databaseInfo !== null)),
+      (item.id !== "database" || (databaseStepShown && databaseInfo !== null)),
   );
   const stepId = steps[step]?.id ?? "apps";
   const activeStepTitle =

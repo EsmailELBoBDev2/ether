@@ -53,7 +53,7 @@ func (s *Service) StopRequested() {
 }
 
 func (s *Service) startRunMarker(ctx context.Context) {
-	marker := &runMarker{Boot: hostBootID(ctx), Version: s.opts.Version, Started: s.now().UTC()}
+	marker := &runMarker{Boot: s.opts.BootID(ctx), Version: s.opts.Version, Started: s.now().UTC()}
 	if data, err := os.ReadFile(s.opts.RunMarker); err == nil {
 		var previous runMarker
 		switch {

@@ -1,7 +1,10 @@
 package problems
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,17 +12,18 @@ import (
 	"time"
 )
 
-// startAfter leaves the marker of an earlier run behind, starts Ether on it,
-// and returns the one problem that start reported.
-func startAfter(t *testing.T, version string, previous runMarker) Problem {
+// startAfter leaves the marker of an earlier run behind, starts Ether on a
+// host whose current boot is boot, and returns what that start reported and
+// logged.
+func startAfter(t *testing.T, version, boot string, previous runMarker) ([]Problem, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "problems.running")
-	s, c := newTestService(t, Options{RunMarker: path, Version: version})
-	if previous.Boot == "" {
-		if previous.Boot = hostBootID(t.Context()); previous.Boot == "" {
-			t.Skip("no host boot identity here")
-		}
-	}
+	var logs bytes.Buffer
+	s, c := newTestService(t, Options{
+		RunMarker: path, Version: version,
+		BootID: func(context.Context) string { return boot },
+		Logger: slog.New(slog.NewTextHandler(&logs, nil)),
+	})
 	previous.Started = c.t.Add(-time.Hour)
 	if !previous.Stopping.IsZero() {
 		previous.Stopping = c.t.Add(-10 * time.Second)
@@ -33,36 +37,66 @@ func startAfter(t *testing.T, version string, previous runMarker) Problem {
 	}
 	s.startRunMarker(t.Context())
 	page, err := s.List(t.Context(), Query{})
-	if err != nil || len(page.Items) != 1 {
-		t.Fatalf("want one problem, got %+v, err=%v", page, err)
-	}
-	p, err := s.Get(t.Context(), page.Items[0].ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return *p
+	var found []Problem
+	for _, item := range page.Items {
+		p, err := s.Get(t.Context(), item.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found = append(found, *p)
+	}
+	return found, logs.String()
 }
 
 func TestUncleanStopIsOnlyACrashWithoutAStopRequest(t *testing.T) {
+	const thisBoot = "this-boot"
 	asked := time.Unix(1, 0)
 	for name, tc := range map[string]struct {
+		boot          string
 		previous      runMarker
 		typ, severity string
 		headline      string
 		summary       string
 	}{
-		"killed while running":                       {runMarker{Version: "1.0.0"}, TypeServerCrashed, Critical, "Ether stopped unexpectedly", ""},
-		"killed while running, then updated":         {runMarker{Version: "0.9.0"}, TypeServerCrashed, Critical, "Ether stopped unexpectedly", ""},
-		"marker from before stop requests were kept": {runMarker{}, TypeServerCrashed, Critical, "Ether stopped unexpectedly", ""},
-		"host went down while running":               {runMarker{Boot: "another-boot", Version: "1.0.0"}, TypeHostRestarted, Warning, "The computer Ether runs on restarted unexpectedly", ""},
-		"stop cut short":                             {runMarker{Version: "1.0.0", Stopping: asked}, TypeForcedStop, Info, "Ether was stopped before it finished closing", "It didn't crash"},
-		"stop cut short by an update":                {runMarker{Version: "0.9.0", Stopping: asked}, TypeForcedStop, Info, "Ether was stopped before it finished closing for an update", "0.9.0 to 1.0.0"},
-		"stop cut short by the host restarting":      {runMarker{Boot: "another-boot", Version: "1.0.0", Stopping: asked}, TypeForcedStop, Info, "The computer restarted before Ether finished closing", "It didn't crash"},
+		"killed while running":                       {thisBoot, runMarker{Boot: thisBoot, Version: "1.0.0"}, TypeServerCrashed, Critical, "Ether stopped unexpectedly", ""},
+		"killed while running, then updated":         {thisBoot, runMarker{Boot: thisBoot, Version: "0.9.0"}, TypeServerCrashed, Critical, "Ether stopped unexpectedly", ""},
+		"marker from before stop requests were kept": {thisBoot, runMarker{Boot: thisBoot}, TypeServerCrashed, Critical, "Ether stopped unexpectedly", ""},
+		"host went down while running":               {thisBoot, runMarker{Boot: "another-boot", Version: "1.0.0"}, TypeHostRestarted, Warning, "The computer Ether runs on restarted unexpectedly", ""},
+		"stop cut short":                             {thisBoot, runMarker{Boot: thisBoot, Version: "1.0.0", Stopping: asked}, TypeForcedStop, Info, "Ether was stopped before it finished closing", "It didn't crash"},
+		"stop cut short by an update":                {thisBoot, runMarker{Boot: thisBoot, Version: "0.9.0", Stopping: asked}, TypeForcedStop, Info, "Ether was stopped before it finished closing for an update", "0.9.0 to 1.0.0"},
+		"stop cut short by the host restarting":      {thisBoot, runMarker{Boot: "another-boot", Version: "1.0.0", Stopping: asked}, TypeForcedStop, Info, "The computer restarted before Ether finished closing", "It didn't crash"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			p := startAfter(t, "1.0.0", tc.previous)
-			if p.Type != tc.typ || p.Severity != tc.severity || p.Headline != tc.headline || !strings.Contains(p.SummaryText, tc.summary) {
+			found, logs := startAfter(t, "1.0.0", tc.boot, tc.previous)
+			if len(found) != 1 {
+				t.Fatalf("want one problem, got %+v; logs: %s", found, logs)
+			}
+			if p := found[0]; p.Type != tc.typ || p.Severity != tc.severity || p.Headline != tc.headline || !strings.Contains(p.SummaryText, tc.summary) {
 				t.Fatalf("got %s (%s) %q: %q", p.Type, p.Severity, p.Headline, p.SummaryText)
+			}
+		})
+	}
+}
+
+// Without a boot identity on either side, a crash and a host restart look
+// the same, so the start check says so in the log and raises nothing.
+func TestUncleanStopWithoutABootIdentityRaisesNothing(t *testing.T) {
+	for name, tc := range map[string]struct {
+		boot     string
+		previous runMarker
+	}{
+		"host can't say now":         {"", runMarker{Boot: "earlier-boot", Version: "1.0.0"}},
+		"host couldn't say then":     {"this-boot", runMarker{Version: "1.0.0"}},
+		"host can't say on either":   {"", runMarker{Version: "1.0.0"}},
+		"stop cut short, can't tell": {"", runMarker{Boot: "earlier-boot", Version: "1.0.0", Stopping: time.Unix(1, 0)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			found, logs := startAfter(t, "1.0.0", tc.boot, tc.previous)
+			if len(found) != 0 || !strings.Contains(logs, "its host boot identity is unavailable") {
+				t.Fatalf("want only the warning, got %+v; logs: %s", found, logs)
 			}
 		})
 	}

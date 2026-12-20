@@ -115,7 +115,9 @@ var titleMemberWork = store.SQLiteKeyWork{
 
 var sqliteTitleMemberApply = func() []string {
 	queued := store.SQLiteKeyQueued(titleMemberQueue)
-	from := " FROM " + queued + " q CROSS JOIN catalog_titles t ON t.key=q.key AND q.id<=?1 JOIN catalog_studios s ON s.key=t.key"
+	// NOT INDEXED keeps the rowid lookup of each queued key: the planner
+	// otherwise reads every manually typed title through its index.
+	from := " FROM " + queued + " q CROSS JOIN catalog_titles t NOT INDEXED ON t.key=q.key AND q.id<=?1 JOIN catalog_studios s ON s.key=t.key"
 	return []string{
 		"DELETE FROM network_index_members WHERE key IN (SELECT q.key FROM " + queued + " q WHERE q.id<=?1)",
 		projection + memberRowsFrom(from, "", "") + strings.TrimSuffix(memberIgnore, ";"),

@@ -337,19 +337,43 @@ var localPartsTitleWork = store.SQLiteKeyWork{
 	Queue:   localPartsTitleQueue,
 	Columns: []string{"key"},
 	Tables:  []string{"catalog_titles"},
-	Apply: func(ctx context.Context, conn store.SQLiteWorkConn, high int64) error {
-		_, err := conn.Exec(ctx, sqliteLocalPartsTitleApply, high)
-		return err
-	},
+	Apply:   applyLocalPartsTitles,
 }
 
-var sqliteLocalPartsTitleApply = func() string {
-	queued := "(SELECT q.key FROM " + store.SQLiteKeyQueued(localPartsTitleQueue) + " q WHERE q.id<=?1)"
+// The match runs a key at a time, as the trigger did: SQLite pushes a key
+// into each of the view's eight arms, so each reads the files of that one
+// title by index, but it does not push a list of keys there, and the view
+// would read every local file.
+var (
+	sqliteLocalPartsNext = `SELECT q.id,q.key FROM ` + store.SQLiteKeyQueued(localPartsTitleQueue) + ` q
+		WHERE q.id>?1 AND q.id<=?2 ORDER BY q.id LIMIT 1`
+	sqliteLocalPartsTitleApply = []string{sqliteLocalPartsTitle("rating_key"), sqliteLocalPartsTitle("identity_key")}
+)
+
+// sqliteLocalPartsTitle publishes the Parts whose target (an episode, a
+// movie) or identity (a series, a movie) is the key: one statement each,
+// so that each arm reads the title by key and its files by index.
+func sqliteLocalPartsTitle(column string) string {
 	return `INSERT INTO plex_release_parts(rating_key,release_id)
 		SELECT t.rating_key, r.release_id FROM local_file_plex_targets t
-		JOIN local_file_plex_releases r ON r.file_id=t.file_id WHERE t.rating_key IN ` + queued + ` OR t.identity_key IN ` + queued + `
+		JOIN local_file_plex_releases r ON r.file_id=t.file_id WHERE t.` + column + `=?1
 		ON CONFLICT(rating_key,release_id) DO NOTHING`
-}()
+}
+
+func applyLocalPartsTitles(ctx context.Context, conn store.SQLiteWorkConn, high int64) error {
+	var next [2]int64
+	for id := int64(0); ; id = next[0] {
+		found, err := conn.Ints(ctx, sqliteLocalPartsNext, next[:], id, high)
+		if err != nil || !found {
+			return err
+		}
+		for _, statement := range sqliteLocalPartsTitleApply {
+			if _, err := conn.Exec(ctx, statement, next[1]); err != nil {
+				return err
+			}
+		}
+	}
+}
 
 func init() {
 	const component = "localmedia_plex_parts"

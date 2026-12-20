@@ -82,7 +82,9 @@ WHERE key IN (SELECT s.key FROM ` + store.SQLiteKeyQueued(seasonSortQueue) + ` q
 
 	sqliteShowAddedApply = func() string {
 		date := sqliteShowAddedDate(sqliteProjectionNow)
-		return `UPDATE catalog_titles SET show_added_ts=` + date + `
+		// NOT INDEXED keeps the rowid lookup of each queued key: the
+		// planner otherwise reads every series through a type index.
+		return `UPDATE catalog_titles NOT INDEXED SET show_added_ts=` + date + `
 WHERE type='show' AND key IN (SELECT q.key FROM ` + store.SQLiteKeyQueued(showAddedQueue) + ` q WHERE q.id<=?1) AND show_added_ts IS NOT ` + date
 	}()
 

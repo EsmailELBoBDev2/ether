@@ -483,11 +483,15 @@ func idleCensusFailures(c idleCensus) []string {
 // without an entry in idleCensusAllowlist.
 func censusAllowanceFailures(at string, o store.CensusOrigin, window time.Duration) []string {
 	allow, _ := censusAllowanceFor(o.Origin)
+	reason := ""
+	if allow.reason != "" {
+		reason = ", " + allow.reason
+	}
 	var failures []string
 	check := func(what string, got, perHour int64) {
 		bound := int64(float64(perHour) * window.Hours())
 		if got > bound {
-			failures = append(failures, fmt.Sprintf("%s: origin %q: %d %s in %s idle (allowed %d)%s", at, o.Origin, got, what, window, bound, censusTopSQL(o)))
+			failures = append(failures, fmt.Sprintf("%s: origin %q: %d %s in %s idle (allowed %d%s)%s", at, o.Origin, got, what, window, bound, reason, censusTopSQL(o)))
 		}
 	}
 	check("transactions begun", o.Transactions(), allow.transactions)

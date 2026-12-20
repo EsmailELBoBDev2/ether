@@ -181,6 +181,8 @@ func newHomeUpgradeFixture(t *testing.T, scale int, buildModels bool) *homeUpgra
 	f.routes = []homeUpgradeRoute{
 		{"plex", "/hubs/promoted", a.Handler(), plex},
 		{"plex", "/hubs", a.Handler(), plex},
+		{"plex", "/hubs/sections/1?count=12&includeMeta=1&excludeFields=summary&includeLibraryPlaylists=1", a.Handler(), plex},
+		{"plex", "/hubs/sections/2?count=12&includeMeta=1&excludeFields=summary", a.Handler(), plex},
 		{"vela", "/vela/v0/bootstrap", a.Handler(), vela},
 		{"jellyfin", "/Users/" + uid + "/Views", jf.Handler(), emby},
 		{"jellyfin", "/Users/" + uid + "/Items/Latest?Limit=16", jf.Handler(), emby},

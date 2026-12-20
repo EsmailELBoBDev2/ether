@@ -297,13 +297,3 @@ func (s *Service) dropReleaseSet(key core.RatingKey) {
 		delete(s.relSets.sets, key)
 	}
 }
-
-// releaseSetReleases returns the set's members as a list ranks them, and
-// the releases this process found for them (for the rows it offers).
-func releaseSetReleases(members []releaseSetMember) []core.Release {
-	out := make([]core.Release, 0, len(members))
-	for _, m := range members {
-		out = append(out, m.rel)
-	}
-	return out
-}

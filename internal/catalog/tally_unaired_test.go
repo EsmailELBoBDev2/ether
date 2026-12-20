@@ -180,3 +180,38 @@ func TestTallyUnairedAiringDoesNotWaitForTitleWriter(t *testing.T) {
 	}
 	check(0, 0)
 }
+
+// Before ANALYZE (notably during restore), GROUP BY can make SQLite walk
+// every title of a type for each changed series. Explain the installed
+// trigger statements with a representative NEW/OLD row.
+func TestSQLiteUnairedRestageSeeksOneShow(t *testing.T) {
+	db := store.OpenTest(t)
+	if store.DialectOf(db) != store.SQLite {
+		t.Skip("SQLite airing triggers")
+	}
+	for _, op := range []string{"insert", "update", "delete"} {
+		var ddl string
+		if err := db.QueryRowContext(t.Context(), "SELECT sql FROM sqlite_schema WHERE name=?", "catalog_tally_unaired_aired_"+op).Scan(&ddl); err != nil {
+			t.Fatal(err)
+		}
+		_, body, ok := strings.Cut(ddl, "BEGIN ")
+		if !ok {
+			t.Fatalf("missing trigger body for %s", op)
+		}
+		body = strings.NewReplacer("NEW.key", "123", "OLD.key", "123", "NEW.aired_at", "1234567890").Replace(body)
+		probes := 0
+		for stmt := range strings.SplitSeq(body, ";") {
+			if !strings.Contains(stmt, "FROM catalog_titles t ") {
+				continue
+			}
+			probes++
+			plan := explainQueryPlan(t, db, stmt)
+			if !strings.Contains(plan, "SEARCH t USING INTEGER PRIMARY KEY (rowid=?)") || strings.Contains(plan, "SCAN t ") {
+				t.Errorf("%s: expected a single rowid probe for the changed show:\n%s\n%s", op, stmt, plan)
+			}
+		}
+		if probes != 12 {
+			t.Errorf("%s: checked %d title probes, want six additions and six removals", op, probes)
+		}
+	}
+}

@@ -50,7 +50,10 @@ type Service struct {
 	searchVirtualSnapshots                    map[string]virtualSearchIndexedSnapshot
 	searchMu                                  sync.Mutex
 	searchBuilding, searchReady, searchClosed bool
-	searchDone                                chan struct{}
+	// searchBuilt: the on-demand build (personal and virtual schedules, and
+	// the imported guide's backfill when it had none) finished.
+	searchBuilt bool
+	searchDone  chan struct{}
 
 	pluginStreamClient *http.Client
 	pluginStreamOpen   singleflight.Group

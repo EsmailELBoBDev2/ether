@@ -527,11 +527,16 @@ func (h liveTVHost) searchLiveTV(ctx context.Context, viewer *core.Viewer, query
 		}
 		return re
 	}
-	if err := collectChannelIDs(cq, match); err != nil {
-		return out, err
+	// An incomplete imported index is never read: what it would return
+	// depends on how far its backfill has come. The fallbacks below read
+	// every imported channel instead, and programmes wait for the index.
+	if !out.Partial {
+		if err := collectChannelIDs(cq, match); err != nil {
+			return out, err
+		}
 	}
 	if !pg {
-		if utf8.RuneCountInString(compactQ) >= 3 {
+		if utf8.RuneCountInString(compactQ) >= 3 && !out.Partial {
 			compactSQL := `SELECT id FROM livetv_search_channels_compact WHERE livetv_search_channels_compact MATCH ? ORDER BY rank LIMIT 400`
 			if err := collectChannelIDs(compactSQL, `"`+compactQ+`"`); err != nil {
 				return out, err
@@ -553,34 +558,39 @@ func (h liveTVHost) searchLiveTV(ctx context.Context, viewer *core.Viewer, query
 		}
 	}
 	now := h.s.o.Now()
-	rows, err := h.s.o.DB.QueryContext(ctx, pq, match, now.UnixMilli(), now.Add(7*24*time.Hour).UnixMilli())
-	if err != nil {
-		return out, err
-	}
 	ps := []Programme{}
 	progChannelIDs := []string{}
-	for rows.Next() {
-		var id string
-		var raw []byte
-		if err = rows.Scan(&id, &raw); err != nil {
-			break
+	readProgrammes := func() error {
+		rows, err := h.s.o.DB.QueryContext(ctx, pq, match, now.UnixMilli(), now.Add(7*24*time.Hour).UnixMilli())
+		if err != nil {
+			return err
 		}
-		var p Programme
-		if err = json.Unmarshal(raw, &p); err != nil {
-			break
+		for rows.Next() {
+			var id string
+			var raw []byte
+			if err = rows.Scan(&id, &raw); err != nil {
+				break
+			}
+			var p Programme
+			if err = json.Unmarshal(raw, &p); err != nil {
+				break
+			}
+			p.ChannelID = id
+			p.ID = fmt.Sprintf("%s-%d", id, p.Start.UnixMilli())
+			ps = append(ps, p)
+			progChannelIDs = append(progChannelIDs, id)
 		}
-		p.ChannelID = id
-		p.ID = fmt.Sprintf("%s-%d", id, p.Start.UnixMilli())
-		ps = append(ps, p)
-		progChannelIDs = append(progChannelIDs, id)
+		re := rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		return re
 	}
-	re := rows.Err()
-	rows.Close()
-	if err != nil {
-		return out, err
-	}
-	if re != nil {
-		return out, re
+	if !out.Partial {
+		if err := readProgrammes(); err != nil {
+			return out, err
+		}
 	}
 	viewID := int64(0)
 	if viewer != nil {
@@ -608,7 +618,7 @@ func (h liveTVHost) searchLiveTV(ctx context.Context, viewer *core.Viewer, query
 		ps = append(ps, p)
 		progChannelIDs = append(progChannelIDs, id)
 	}
-	re = vr.Err()
+	re := vr.Err()
 	vr.Close()
 	if e != nil {
 		return out, e
@@ -745,6 +755,14 @@ func consoleProgrammeIdentity(p Programme, programme dvr.Programme, slot string)
 
 // First use asks for preparation and returns immediately; never walk a large
 // lineup in a search request. Backfill yields between small write transactions.
+//
+// Whether a search reads the imported guide's index is decided by the
+// index's recorded state alone (livetv_search_state.ready), read once: a
+// complete index is used from the first request, and an incomplete one (a
+// restored or upgraded guide whose backfill has not finished) is not read
+// at all, so no request reads differently because the build is part-way.
+// Personal and virtual schedules index into their own table in the same
+// background build and never change which statements a search runs.
 func (s *Service) demandSearchIndex(ctx context.Context) error {
 	s.searchDemanded.Store(true)
 	s.searchMu.Lock()
@@ -752,42 +770,45 @@ func (s *Service) demandSearchIndex(ctx context.Context) error {
 	if s.searchClosed {
 		return core.ErrNotAvailable
 	}
-	if s.searchReady {
+	if s.searchBuilt || s.searchBuilding {
 		return nil
 	}
 	if store.DialectOf(s.o.DB) == store.Postgres {
 		// PostgreSQL maintains GIN indexes unconditionally.
-		s.searchReady = true
+		s.searchReady, s.searchBuilt = true, true
 		return nil
 	}
 	var ready int
 	if err := s.o.DB.QueryRowContext(ctx, `SELECT ready FROM livetv_search_state WHERE id=1`).Scan(&ready); err != nil {
 		return err
 	}
-	if !s.searchBuilding {
-		s.searchBuilding = true
-		done := make(chan struct{})
-		s.searchDone = done
-		s.wg.Add(1)
-		s.ctxMu.Lock()
-		workerCtx := s.ctx
-		s.ctxMu.Unlock()
-		go func() {
-			defer s.wg.Done()
-			err := s.buildSearchIndex(workerCtx, ready == 0)
-			s.searchMu.Lock()
-			s.searchBuilding = false
-			s.searchReady = err == nil
-			if s.searchDone == done {
-				s.searchDone = nil
-			}
-			close(done)
-			s.searchMu.Unlock()
-			if err != nil && !errors.Is(err, context.Canceled) {
-				s.o.Logger.Warn("live search index preparation failed", "error", err)
-			}
-		}()
+	if ready == 1 {
+		s.searchReady = true
 	}
+	s.searchBuilding = true
+	done := make(chan struct{})
+	s.searchDone = done
+	s.wg.Add(1)
+	s.ctxMu.Lock()
+	workerCtx := s.ctx
+	s.ctxMu.Unlock()
+	go func() {
+		defer s.wg.Done()
+		err := s.buildSearchIndex(workerCtx, ready == 0)
+		s.searchMu.Lock()
+		s.searchBuilding = false
+		if err == nil {
+			s.searchReady, s.searchBuilt = true, true
+		}
+		if s.searchDone == done {
+			s.searchDone = nil
+		}
+		close(done)
+		s.searchMu.Unlock()
+		if err != nil && !errors.Is(err, context.Canceled) {
+			s.o.Logger.Warn("live search index preparation failed", "error", err)
+		}
+	}()
 	return nil
 }
 

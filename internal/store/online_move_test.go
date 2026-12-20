@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"os"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -404,7 +405,6 @@ func TestOnlineMoveResumesInsideItsEnding(t *testing.T) {
 	if _, err := f.src.ExecContext(ctx, `INSERT INTO schema_migrations(component,version) VALUES('title_match',1)`); err != nil {
 		t.Fatal(err)
 	}
-	w := startMoveWriter(f.src, 800)
 	runs := map[string]int{}
 	moveEndingProbe = func(name string) error {
 		runs[name]++
@@ -418,6 +418,13 @@ func TestOnlineMoveResumesInsideItsEnding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	w := startMoveWriter(f.src, 800)
+	stopped := false
+	t.Cleanup(func() {
+		if !stopped {
+			w.halt(t)
+		}
+	})
 	if err := m.Run(ctx); !errors.Is(err, errCrash) {
 		t.Fatalf("Run = %v", err)
 	}
@@ -435,6 +442,7 @@ func TestOnlineMoveResumesInsideItsEnding(t *testing.T) {
 	if runs["zz_move_probe_a"] != 1 || runs["zz_move_probe_b"] != 2 {
 		t.Fatalf("hook runs = %v, want the finished hook once and the stopped one again", runs)
 	}
+	stopped = true
 	w.halt(t)
 	cutover(t, f, m)
 	compareMoveContents(t, f.src, f.pg)
@@ -445,6 +453,76 @@ func TestOnlineMoveResumesInsideItsEnding(t *testing.T) {
 	if err := Migrate(ctx, f.pg); err != nil {
 		t.Fatalf("startup migrations after the move: %v", err)
 	}
+}
+
+func TestOnlineMoveVerifiesJournalDeltas(t *testing.T) {
+	f := newMoveFixture(t, 90)
+	ctx := context.Background()
+	m, err := OpenOnlineMove(ctx, OnlineMoveOptions{
+		Source: f.src, TargetURL: f.target, ChunkRows: 30, ReplayRows: 8, CutoverRecheck: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.Close)
+
+	// Commit writes before each successive chunk's snapshot. Updating a
+	// row forces a journal lookup and inserting past the original last key
+	// proves the scan does not follow the writer's growing key range.
+	writes := []int{12, 5, 2}
+	chunks := 0
+	m.beforeVerifyChunk = func(table string) {
+		if table != "move_parent" {
+			return
+		}
+		if chunks >= len(writes) {
+			t.Fatal("verification chased rows inserted past the initial last key")
+		}
+		first := chunks*30 + 1
+		if _, err := f.src.Exec(`UPDATE move_parent SET v=v+1 WHERE id>=? AND id<?`, first, first+writes[chunks]-1); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.src.Exec(`INSERT INTO move_parent(id,name) VALUES (?,?)`, 100+chunks, fmt.Sprintf("tail%d", chunks)); err != nil {
+			t.Fatal(err)
+		}
+		chunks++
+	}
+	var reads []int64
+	var last int64
+	m.verifyJournalRead = func(table string, after, through, entries int64) {
+		if table != "move_parent" {
+			return
+		}
+		if len(reads) > 0 && after != last {
+			t.Fatalf("journal scan started at %d, want previous end %d", after, last)
+		}
+		reads, last = append(reads, entries), through
+	}
+	if err := m.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// The UNIQUE name trigger records each update's existing key, and
+	// the AFTER trigger records the update itself. An insert adds one entry.
+	want := []int64{23, 9, 3}
+	if !slices.Equal(reads, want) || chunks != len(writes) {
+		t.Fatalf("verified %d chunks with journal reads %v, want %v", chunks, reads, want)
+	}
+	var retained int
+	if err := f.src.QueryRow(`SELECT COUNT(*) FROM ` + moveJournal).Scan(&retained); err != nil || retained != 0 {
+		t.Fatalf("journal after catch-up retained %d entries: %v", retained, err)
+	}
+	if n, err := m.recheckSize(ctx); err != nil || n > m.o.CutoverRecheck {
+		t.Fatalf("final recheck needs %d keys, want at most %d: %v", n, m.o.CutoverRecheck, err)
+	}
+	if _, err := f.src.Exec(`UPDATE move_parent SET v=v+1 WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
+	report := cutover(t, f, m)
+	if report.Replayed != 2 || report.Rechecked != 1 {
+		t.Fatalf("cutover replayed %d entries and rechecked %d keys, want two entries for one key", report.Replayed, report.Rechecked)
+	}
+	t.Logf("journal reads per chunk: %v; journal entries retained: %d; final delta: %d entries, %d key", reads, retained, report.Replayed, report.Rechecked)
+	compareMoveContents(t, f.src, f.pg)
 }
 
 func TestOnlineMoveAbortLeavesSQLiteAndAnEmptyTarget(t *testing.T) {

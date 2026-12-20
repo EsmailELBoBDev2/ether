@@ -217,7 +217,10 @@ type OnlineMove struct {
 	versions map[string]int
 	phase    string
 	applied  int64
-	builders *indexBuilders
+	// Test probes for the baseline scan and its incremental journal reads.
+	beforeVerifyChunk func(string)
+	verifyJournalRead func(table string, after, through, entries int64)
+	builders          *indexBuilders
 	// repairs counts the text the copy cleaned (move_values.go).
 	repairs *moveRepairs
 	// stmts counts statements while a cutover runs.
@@ -243,20 +246,20 @@ type backlogWatch struct {
 	flat int
 }
 
-// watchBacklog observes the journal backlog. During the copy, which
-// replays only a bounded share per chunk, a backlog past BacklogCap holds
-// the background writers. After the copy, every replay should shrink it:
-// moveStallRounds observations in a row that do not call stalled. A
-// backlog within CutoverLag is never acted on.
-func (m *OnlineMove) watchBacklog(ctx context.Context, lag int64, copying bool, why string) {
-	if lag <= int64(m.o.CutoverLag) {
+// watchBacklog observes the journal backlog. A full backlog holds the
+// background writers. While replay is running, a backlog larger than one
+// replay chunk (or CutoverLag, after the copy) should shrink within
+// moveStallRounds observations. The baseline scan has no replay, so it
+// uses only the cap.
+func (m *OnlineMove) watchBacklog(ctx context.Context, lag int64, replay bool, tolerance int, why string) {
+	if lag <= int64(tolerance) {
 		m.watch = backlogWatch{best: lag}
 		return
 	}
-	if copying {
-		if lag > int64(m.o.BacklogCap) && m.releaseHold == nil {
-			m.stalled(ctx, lag, why)
-		}
+	if lag > int64(m.o.BacklogCap) && m.releaseHold == nil {
+		m.stalled(ctx, lag, why)
+	}
+	if !replay {
 		return
 	}
 	if m.watch.best <= 0 || lag < m.watch.best {
@@ -1134,9 +1137,9 @@ func AbortOnlineMove(ctx context.Context, source *sql.DB, targetURL string, log 
 // Run copies, finishes and verifies, replaying changes as it goes, and
 // returns once the move can cut over: every table copied and verified, and
 // at most CutoverLag journal entries and CutoverRecheck keys left. It can be
-// called again to catch up before a cutover. A final convergence that makes
-// no headway holds SQLite's background writers until the cutover, Abort or
-// Close (stalled).
+// called again to catch up before a cutover. The final handoff holds SQLite's
+// background writers until the cutover, Abort or Close. A move that cannot
+// catch up may take the hold earlier (stalled).
 func (m *OnlineMove) Run(ctx context.Context) (err error) {
 	defer func() {
 		if err != nil {
@@ -1159,30 +1162,47 @@ func (m *OnlineMove) Run(ctx context.Context) (err error) {
 			return err
 		}
 	}
-	for rounds := 1; ; rounds++ {
-		if err := m.verifyAll(ctx, nil); err != nil {
-			return err
-		}
+	if err := m.verifyAll(ctx, nil); err != nil {
+		return err
+	}
+	best, flat := 0, 0
+	for {
 		lag, err := m.catchUp(ctx)
 		if err != nil {
 			return err
 		}
-		recheck, worst, err := m.recheckSize(ctx)
+		recheck, err := m.recheckSize(ctx)
 		if err != nil {
 			return err
 		}
 		if recheck <= m.o.CutoverRecheck {
+			if m.releaseHold == nil {
+				m.releaseHold = HoldBackgroundWriters(ctx, m.src)
+				continue
+			}
 			m.waiting = false
 			m.progress(OnlineMoveProgress{Stage: "verify", Tables: len(m.tables), Total: len(m.tables), Lag: lag})
 			return nil
 		}
-		// Too many keys changed since the check for a constant cutover:
-		// check the table that changed most again.
-		if t := m.byName[worst]; t != nil {
-			t.verified = false
+		// Check replayed keys in chunks while still serving. A later replay
+		// queues any new changes to these keys again.
+		cleared, err := m.recheckWhileServing(ctx)
+		if err != nil {
+			return err
 		}
-		if rounds%moveStallRounds == 0 {
-			m.stalled(ctx, lag, "changed keys "+strconv.Itoa(recheck)+", most in "+worst)
+		if cleared == 0 {
+			if lag, err = m.lag(ctx); err != nil {
+				return err
+			}
+			if lag == 0 {
+				return fmt.Errorf("%w: could not verify changed rows: %s", ErrMoveDiverged, m.refusedSummary(ctx))
+			}
+		}
+		if best == 0 || recheck < best {
+			best, flat = recheck, 0
+		} else if flat++; flat >= moveStallRounds {
+			best, flat = recheck, 0
+			m.stalled(ctx, lag, "changed keys "+strconv.Itoa(recheck))
 		}
 	}
 }
@@ -1203,7 +1223,7 @@ func (m *OnlineMove) catchUp(ctx context.Context) (int64, error) {
 		if lag <= int64(m.o.CutoverLag) || n == 0 {
 			return lag, nil
 		}
-		m.watchBacklog(ctx, lag, false, "backlog")
+		m.watchBacklog(ctx, lag, true, m.o.CutoverLag, "backlog")
 	}
 }
 
@@ -1215,25 +1235,10 @@ func (m *OnlineMove) lag(ctx context.Context) (int64, error) {
 	return max(head-m.applied, 0), err
 }
 
-func (m *OnlineMove) recheckSize(ctx context.Context) (int, string, error) {
-	rows, err := m.tx().QueryContext(ctx, `SELECT tbl, COUNT(*) FROM `+moveKeysTable+` WHERE kind='recheck' GROUP BY tbl ORDER BY 2 DESC`)
-	if err != nil {
-		return 0, "", err
-	}
-	defer rows.Close()
-	total, worst := 0, ""
-	for rows.Next() {
-		var tbl string
-		var n int
-		if err := rows.Scan(&tbl, &n); err != nil {
-			return 0, "", err
-		}
-		if worst == "" {
-			worst = tbl
-		}
-		total += n
-	}
-	return total, worst, rows.Err()
+func (m *OnlineMove) recheckSize(ctx context.Context) (int, error) {
+	var n int
+	err := m.tx().QueryRowContext(ctx, `SELECT COUNT(*) FROM `+moveKeysTable+` WHERE kind='recheck'`).Scan(&n)
+	return n, err
 }
 
 // finish runs the restore's ending over the copied tables: the restore

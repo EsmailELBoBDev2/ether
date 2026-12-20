@@ -36,13 +36,14 @@ import (
 // catalog whose cost is the number of indexes and never the size of the
 // library, once the schema has every migration and no newer release
 // migrated it (schemaCurrent), and compares each index again right before
-// it builds it. Nothing runs it on a timer:
-// the server calls it when an online upgrade finishes, in the database
+// it builds it. Nothing runs it on a timer: the server calls it once its
+// upgrade work after start is done (on every start), in the database
 // maintenance task and in the owner's database check. Each missing or
 // invalid index is rebuilt as online index work: on PostgreSQL with
 // CREATE INDEX CONCURRENTLY in the index-build session
 // (TryPostgresIndexBuild), on SQLite as a unit of the online work queue that
-// takes one writer turn of its own (buildIndexTurn). IndexRepair tells the
+// takes one writer turn of its own (buildIndexTurn). A build that fails is
+// not tried again until the next of those events. IndexRepair tells the
 // console what is being rebuilt.
 
 // ExpectedIndex is one index Ether's schema has.
@@ -535,25 +536,38 @@ type IndexRepairStatus struct {
 	Missing []string
 	// Rebuilding is the index being built now, "" between builds.
 	Rebuilding string
-	// Queued is set when the pass found another index build running
-	// (PostgreSQL builds one index at a time in the whole database, and the
-	// build may be another node's) and stopped. Whoever held the session
-	// starts the next pass when it releases it (OnIndexBuildReleased); a
-	// builder that stops without one, such as a node that crashed, leaves
-	// the next database check to do it. IndexRepair drops the indexes any
-	// node has built since.
+	// Queued is set when the pass found the index-build session taken: by
+	// another index build or schema change, of this node or another
+	// (PostgreSQL builds one index at a time in the whole database), and
+	// stopped. The pass starts again when this node hears that a session
+	// was released (ResumeIndexRepair), from any node of its cluster; a
+	// holder that never says so (an older release, a node that crashed)
+	// leaves the next database check to do it.
 	Queued bool
-	// Failed is "name: cause" of the last build that failed, and clears
-	// when a build of that index succeeds. PostgreSQL tries it again at
-	// the next pass; SQLite's online work queue tries it again by itself.
+	// Failed is "name: cause" of an index of Missing whose build failed.
+	// It is not built again until the next database check (the maintenance
+	// task or the owner's), or until the server starts again.
 	Failed string
 }
 
 type indexRepairState struct {
 	mu     sync.Mutex
 	status IndexRepairStatus
+	// failed holds the cause of each index whose build failed since the
+	// last pass that was asked for (RepairMissingIndexes). A pass that a
+	// released session resumes leaves them alone.
+	failed map[string]string
 	// running is set while a pass of RepairMissingIndexes runs.
 	running bool
+	// again is set when RepairMissingIndexes is called while a pass runs:
+	// the pass runs once more when it ends.
+	again bool
+	// released counts the index-build session releases this node has heard
+	// of (NoteIndexBuildReleased); tried is its value when the pass last
+	// tried to take the session. A pass that stops queued while released
+	// has moved past tried runs again: the session may be free by now, and
+	// whoever released it has already told.
+	released, tried uint64
 }
 
 var indexRepairs sync.Map // *sql.DB -> *indexRepairState
@@ -572,78 +586,62 @@ func (s *indexRepairState) update(change func(*IndexRepairStatus)) {
 // settle records that ix needs nothing more from this pass: it was built,
 // or the check right before its build found it no longer missing.
 func (s *indexRepairState) settle(name string) {
-	s.update(func(st *IndexRepairStatus) {
-		st.Rebuilding = ""
-		st.Queued = false
-		if strings.HasPrefix(st.Failed, name+": ") {
-			st.Failed = ""
-		}
-		st.Missing = slices.DeleteFunc(st.Missing, func(n string) bool { return n == name })
-	})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.status.Rebuilding = ""
+	delete(s.failed, name)
+	s.status.Missing = slices.DeleteFunc(s.status.Missing, func(n string) bool { return n == name })
 }
 
-// IndexRepair is what RepairMissingIndexes is doing for db. It reads memory,
-// and while the repair is queued behind another index build, which indexes
-// of those it found missing are still missing in the schema (one read of
-// pg_index for those names): any node may have built them since.
-func IndexRepair(ctx context.Context, db *sql.DB) IndexRepairStatus {
+// fail records that the build of name failed with err. It stays missing,
+// and no pass builds it again before the next database check.
+func (s *indexRepairState) fail(name string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.status.Rebuilding = ""
+	if s.failed == nil {
+		s.failed = map[string]string{}
+	}
+	s.failed[name] = err.Error()
+}
+
+// skips reports whether a resumed pass leaves name alone: its build failed
+// since the last pass that was asked for.
+func (s *indexRepairState) skips(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, failed := s.failed[name]
+	return failed
+}
+
+// trying notes that the pass is about to try the index-build session.
+func (s *indexRepairState) trying() {
+	s.mu.Lock()
+	s.tried = s.released
+	s.mu.Unlock()
+}
+
+// IndexRepair is what RepairMissingIndexes is doing for db. It reads memory
+// only: whoever changes the indexes the status names (a build of this node
+// or another, a release of the index-build session) starts the pass that
+// updates it.
+func IndexRepair(db *sql.DB) IndexRepairStatus {
 	v, ok := indexRepairs.Load(db)
 	if !ok {
 		return IndexRepairStatus{}
 	}
 	s := v.(*indexRepairState)
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	status := s.status
 	status.Missing = slices.Clone(status.Missing)
-	s.mu.Unlock()
-	if status.Queued && len(status.Missing) != 0 {
-		built, err := postgresValidIndexes(ctx, db, status.Missing)
-		if err == nil && len(built) != 0 {
-			status.Missing = slices.DeleteFunc(status.Missing, func(name string) bool { return built[name] })
-			s.update(func(st *IndexRepairStatus) {
-				if st.Queued {
-					st.Missing = slices.DeleteFunc(st.Missing, func(name string) bool { return built[name] })
-					st.Queued = len(st.Missing) != 0
-				}
-			})
-		}
-		if len(status.Missing) == 0 {
-			status.Queued = false
-		}
-	}
-	if DialectOf(db) != Postgres && status.Failed == "" {
-		for _, name := range status.Missing {
-			if err := onlineFailure(db, indexRepairWork(name)); err != nil && !writeInterrupted(err) {
-				status.Failed = name + ": " + err.Error()
-				break
-			}
+	for _, name := range status.Missing {
+		if cause, ok := s.failed[name]; ok {
+			status.Failed = name + ": " + cause
+			break
 		}
 	}
 	return status
-}
-
-// postgresValidIndexes is the subset of names that are valid indexes of
-// the current schema.
-func postgresValidIndexes(ctx context.Context, db *sql.DB, names []string) (map[string]bool, error) {
-	args := make([]any, len(names))
-	for i, name := range names {
-		args[i] = name
-	}
-	rows, err := db.QueryContext(ctx, `SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
-		WHERE c.relnamespace=to_regnamespace(current_schema()) AND i.indisvalid AND c.relname IN (`+Placeholders(len(args))+`)`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	valid := map[string]bool{}
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
-		}
-		valid[name] = true
-	}
-	return valid, rows.Err()
 }
 
 // Pending reports whether an expected index is missing.
@@ -651,33 +649,109 @@ func (s IndexRepairStatus) Pending() bool { return len(s.Missing) != 0 }
 
 func indexRepairWork(name string) string { return "rebuild missing index " + name }
 
+// NoteIndexBuildReleased records that an index-build session of db's
+// schema was released, by this process (TryPostgresIndexBuild notes its
+// own) or by another node of its cluster, and reports whether the missing-
+// index repair stopped queued behind it and should resume now
+// (ResumeIndexRepair). A release during a pass makes that pass run again if
+// it stops queued.
+func NoteIndexBuildReleased(db *sql.DB) (resume bool) {
+	v, ok := indexRepairs.Load(db)
+	if !ok {
+		return false
+	}
+	s := v.(*indexRepairState)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.released++
+	return !s.running && s.status.Queued
+}
+
 // RepairMissingIndexes finds the expected indexes db lacks and rebuilds
 // them. PostgreSQL builds them here, one at a time; SQLite queues each as a
 // unit of online work (ServeOnlineWork runs it). Each index is checked
 // again right before its build, against the schema and the rules as they
 // are then. It returns how many were missing. A call while a pass runs
-// returns at once: that pass rebuilds them.
+// returns at once, and that pass runs once more when it ends.
+//
+// It is the database check: the indexes whose build failed are tried
+// again.
 func RepairMissingIndexes(ctx context.Context, db *sql.DB, log *slog.Logger) (int, error) {
 	if db == nil {
 		return 0, nil
 	}
-	if log == nil {
-		log = slog.Default()
-	}
 	state := indexRepairOf(db)
 	state.mu.Lock()
 	if state.running {
-		// A pass runs: this call joins it.
+		state.again = true
 		n := len(state.status.Missing)
 		state.mu.Unlock()
 		return n, nil
 	}
 	state.running = true
 	state.mu.Unlock()
-	defer state.update(func(s *IndexRepairStatus) {
-		state.running = false
-		s.Rebuilding = ""
-	})
+	return runIndexRepair(ctx, db, log, state, false)
+}
+
+// ResumeIndexRepair runs the missing-index repair pass that stopped queued
+// behind another holder of the index-build session, when one did and no
+// pass runs; otherwise it does nothing. The indexes whose build failed are
+// left for the next database check (RepairMissingIndexes), so a build that
+// keeps failing is not repeated each time some builder releases the
+// session.
+func ResumeIndexRepair(ctx context.Context, db *sql.DB, log *slog.Logger) (int, error) {
+	if db == nil {
+		return 0, nil
+	}
+	v, ok := indexRepairs.Load(db)
+	if !ok {
+		return 0, nil
+	}
+	state := v.(*indexRepairState)
+	state.mu.Lock()
+	if state.running || !state.status.Queued {
+		state.mu.Unlock()
+		return 0, nil
+	}
+	state.running = true
+	state.mu.Unlock()
+	return runIndexRepair(ctx, db, log, state, true)
+}
+
+// runIndexRepair runs passes until none is owed: one more after a call that
+// arrived during the pass, or after a release heard since the pass last
+// found the session taken.
+func runIndexRepair(ctx context.Context, db *sql.DB, log *slog.Logger, state *indexRepairState, resumed bool) (int, error) {
+	if log == nil {
+		log = slog.Default()
+	}
+	var errs error
+	for {
+		if !resumed {
+			state.mu.Lock()
+			state.failed = nil
+			state.mu.Unlock()
+		}
+		n, err := repairPass(ctx, db, log, state, resumed)
+		errs = errors.Join(errs, err)
+		state.mu.Lock()
+		again := state.again
+		released := state.status.Queued && state.released != state.tried
+		state.again = false
+		state.status.Rebuilding = ""
+		if ctx.Err() != nil || (!again && !released) {
+			state.running = false
+			state.mu.Unlock()
+			return n, errs
+		}
+		state.mu.Unlock()
+		resumed = !again
+	}
+}
+
+// repairPass is one pass of RepairMissingIndexes. A resumed pass leaves the
+// indexes whose build failed alone.
+func repairPass(ctx context.Context, db *sql.DB, log *slog.Logger, state *indexRepairState, resumed bool) (int, error) {
 	plan, err := planIndexes(DialectOf(db))
 	if err != nil {
 		return 0, err
@@ -690,24 +764,23 @@ func RepairMissingIndexes(ctx context.Context, db *sql.DB, log *slog.Logger) (in
 	for i, ix := range missing {
 		names[i] = ix.Name
 	}
-	state.update(func(s *IndexRepairStatus) {
-		s.Missing, s.Rebuilding, s.Queued = names, "", false
-		if len(names) == 0 {
-			s.Failed = ""
-		}
-	})
-	if len(missing) == 0 {
-		return 0, nil
+	state.update(func(s *IndexRepairStatus) { s.Missing, s.Rebuilding, s.Queued = names, "", false })
+	todo := slices.DeleteFunc(slices.Clone(missing), func(ix ExpectedIndex) bool { return resumed && state.skips(ix.Name) })
+	if len(todo) == 0 {
+		return len(missing), nil
 	}
-	listed := names
-	if len(listed) > 20 {
-		listed = append(slices.Clone(listed[:20]), fmt.Sprintf("and %d more", len(names)-20))
+	listed := make([]string, 0, min(len(todo), 21))
+	for _, ix := range todo[:min(len(todo), 20)] {
+		listed = append(listed, ix.Name)
 	}
-	log.Warn("database: rebuilding missing indexes", "count", len(missing), "indexes", strings.Join(listed, ", "))
+	if len(todo) > 20 {
+		listed = append(listed, fmt.Sprintf("and %d more", len(todo)-20))
+	}
+	log.Warn("database: rebuilding missing indexes", "count", len(todo), "indexes", strings.Join(listed, ", "))
 	if plan.d == Postgres {
-		return len(missing), repairPostgresIndexes(ctx, db, plan, state, missing, log)
+		return len(missing), repairPostgresIndexes(ctx, db, plan, state, todo, log)
 	}
-	for _, ix := range missing {
+	for _, ix := range todo {
 		submitOnlineTurn(db, indexRepairWork(ix.Name), sqliteIndexRepairTurn(plan, state, ix, log))
 	}
 	return len(missing), nil
@@ -716,16 +789,21 @@ func RepairMissingIndexes(ctx context.Context, db *sql.DB, log *slog.Logger) (in
 // repairPostgresIndexes builds the missing indexes one at a time in the
 // index-build session, checking each again inside the session right before
 // its build. When another builder holds the session (another node, or this
-// one's own index work), the pass stops at once and says it is queued: it
-// never waits for the lock (TryPostgresIndexBuild says why). The holder
-// starts the next pass when it releases the session.
+// one's own index or schema work), the pass stops at once and says it is
+// queued: it never waits for the lock (TryPostgresIndexBuild says why). The
+// release of that session resumes it (NoteIndexBuildReleased).
+//
+// An index whose check or build fails, a lock timeout or a deadlock
+// included, is a failure of that index: the pass drops what the failed
+// build left (an invalid index, which would still be written to, and for a
+// unique one would still refuse duplicates) and goes on to the next.
 func repairPostgresIndexes(ctx context.Context, db *sql.DB, plan indexPlan, state *indexRepairState, missing []ExpectedIndex, log *slog.Logger) error {
 	var failed error
 	for i, ix := range missing {
 		var building, stale bool
 		began := time.Now()
-		// Its own release starts no pass: this one goes on.
-		built, err := tryPostgresIndexBuild(ctx, db, false, func(conn *sql.Conn) error {
+		state.trying()
+		held, err := tryPostgresIndexBuild(ctx, db, func(conn *sql.Conn) error {
 			// The session excludes migrations and every other index
 			// builder until the build ends: what this check sees holds
 			// for the build.
@@ -744,8 +822,15 @@ func repairPostgresIndexes(ctx context.Context, db *sql.DB, plan indexPlan, stat
 				}
 				def = strings.ReplaceAll(def, postgresTrigramMark, class)
 			}
-			return buildPostgresIndex(ctx, conn, ix.Name, def, ix.Unique)
+			err = buildPostgresIndex(ctx, conn, ix.Name, def, ix.Unique)
+			if err != nil && ctx.Err() == nil {
+				err = errors.Join(err, dropInvalidPostgresIndex(ctx, conn, ix.Name))
+			}
+			return err
 		})
+		if afterIndexRepairTry != nil {
+			afterIndexRepairTry(ix.Name)
+		}
 		if ctx.Err() != nil {
 			state.update(func(s *IndexRepairStatus) { s.Rebuilding = "" })
 			return ctx.Err()
@@ -759,24 +844,45 @@ func repairPostgresIndexes(ctx context.Context, db *sql.DB, plan indexPlan, stat
 			state.update(func(s *IndexRepairStatus) { s.Missing, s.Rebuilding, s.Queued = nil, "", false })
 			return failed
 		case err != nil:
-			// One that fails does not hold back the others.
-			state.update(func(s *IndexRepairStatus) { s.Rebuilding, s.Failed = "", ix.Name+": "+err.Error() })
-			log.Warn("database: could not rebuild a missing index, will retry", "index", ix.Name, "err", err)
-			failed = errors.Join(failed, err)
-		case built:
+			// One that fails does not hold back the others, and is not
+			// built again before the next database check.
+			state.fail(ix.Name, err)
+			log.Warn("database: could not rebuild a missing index; the next database check tries again", "index", ix.Name, "err", err)
+			failed = errors.Join(failed, fmt.Errorf("index %s: %w", ix.Name, err))
+		case held:
 			state.settle(ix.Name)
 			if building {
 				log.Info("database: rebuilt a missing index", "index", ix.Name, "table", ix.Table, "took", time.Since(began).Round(time.Millisecond))
 			}
 		default:
-			// Another builder holds the session, or the build met a lock
-			// it could not wait for. The rest is queued behind it.
+			// Another index build or schema change holds the session. The
+			// rest is queued behind it.
 			state.update(func(s *IndexRepairStatus) { s.Rebuilding, s.Queued = "", true })
-			log.Info("database: another index build is running; the missing indexes are rebuilt when it finishes", "left", len(missing)-i)
+			log.Info("database: other index or schema work is running; the missing indexes are rebuilt when it is done", "left", len(missing)-i)
 			return failed
 		}
 	}
 	return failed
+}
+
+// afterIndexRepairTry, when set (by tests), runs after each try of the
+// index-build session by repairPostgresIndexes.
+var afterIndexRepairTry func(name string)
+
+// dropInvalidPostgresIndex drops name when it is an invalid index, what a
+// failed CREATE INDEX CONCURRENTLY leaves, in the index-build session conn.
+func dropInvalidPostgresIndex(ctx context.Context, conn *sql.Conn, name string) error {
+	var valid sql.NullBool
+	if err := conn.QueryRowContext(ctx, `SELECT (SELECT indisvalid FROM pg_index WHERE indexrelid=to_regclass(`+postgresIndexName+`))`, name).Scan(&valid); err != nil {
+		return fmt.Errorf("check what the failed build left: %w", err)
+	}
+	if !valid.Valid || valid.Bool {
+		return nil
+	}
+	if err := DropPostgresIndex(ctx, conn, name); err != nil {
+		return fmt.Errorf("drop the invalid index the failed build left: %w", err)
+	}
+	return nil
 }
 
 // sqliteIndexRepairTurn is the online work unit that rebuilds ix in one
@@ -800,9 +906,15 @@ func sqliteIndexRepairTurn(plan indexPlan, state *indexRepairState, ix ExpectedI
 		if err != nil {
 			state.update(func(s *IndexRepairStatus) { s.Rebuilding = "" })
 			if errors.Is(err, context.Canceled) || writeInterrupted(err) {
+				// A writer took the turn, or the server is stopping: the
+				// build did not run, and the queue gives it the next turn.
 				return false, err
 			}
-			return false, fmt.Errorf("index %s: %w", ix.Name, err)
+			// The build failed. It is not built again before the next
+			// database check, the same as on PostgreSQL.
+			state.fail(ix.Name, err)
+			log.Warn("database: could not rebuild a missing index; the next database check tries again", "index", ix.Name, "err", err)
+			return true, nil
 		}
 		if stale {
 			// The schema is being upgraded: this unit leaves it alone, and

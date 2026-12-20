@@ -269,18 +269,69 @@ func migratePostgres(ctx context.Context, db *sql.DB, gate MigrationGate, progre
 	return migratePostgresWithLog(ctx, db, nil, gate, progress)
 }
 
+// beginPostgresMigration begins the migration transaction holding the
+// migration lock. It never waits for the lock inside the database: a
+// statement blocked on it holds a snapshot, and the index-build session
+// that holds the same lock (TryPostgresIndexBuild) runs CREATE INDEX
+// CONCURRENTLY, which waits for every snapshot older than its own. The two
+// would wait for each other until PostgreSQL ended one as a deadlock: the
+// open, which then failed the node's start, or the build. Instead each try
+// is a transaction of its own that asks once and, when the lock is taken,
+// ends before the next: between tries this node holds no snapshot. The wait
+// has no limit; it ends when the holder is done.
+func beginPostgresMigration(ctx context.Context, db *sql.DB, log *slog.Logger) (*sql.Tx, error) {
+	var since time.Time
+	pause := migrationLockFirstPause
+	for {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return nil, err
+		}
+		var acquired bool
+		if err := tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock(?, hashtext(current_schema()))`, migrationLockKey).Scan(&acquired); err != nil {
+			_ = tx.Rollback()
+			return nil, fmt.Errorf("store: migration lock: %w", err)
+		}
+		if acquired {
+			if !since.IsZero() {
+				log.Info("database: the other schema or index work is done; migrating", "waited", time.Since(since).Round(time.Millisecond))
+			}
+			return tx, nil
+		}
+		if err := tx.Rollback(); err != nil {
+			return nil, err
+		}
+		if since.IsZero() {
+			since = time.Now()
+			log.Info("database: another node is changing the schema or building an index; waiting for it to finish")
+		}
+		t := time.NewTimer(pause)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return nil, ctx.Err()
+		case <-t.C:
+		}
+		pause = min(pause*2, migrationLockMaxPause)
+	}
+}
+
+// The pause between two tries for the migration lock starts short, since
+// most holders keep it for a moment, and grows to a second.
+const (
+	migrationLockFirstPause = 25 * time.Millisecond
+	migrationLockMaxPause   = time.Second
+)
+
 func migratePostgresWithLog(ctx context.Context, db *sql.DB, log *slog.Logger, gate MigrationGate, progress func(Progress)) error {
 	if log == nil {
 		log = storeLog()
 	}
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := beginPostgresMigration(ctx, db, log)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(?, hashtext(current_schema()))`, migrationLockKey); err != nil {
-		return fmt.Errorf("store: migration lock: %w", err)
-	}
 	if _, err := tx.ExecContext(ctx, TranslateDDL(createMigrationsTable)); err != nil {
 		return err
 	}

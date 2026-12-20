@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -115,18 +116,45 @@ func PostgresIndexValid(ctx context.Context, db Querier, name string) (bool, err
 // It never waits for a session another builder holds: a builder that
 // blocked on the lock would hold a snapshot the holder's concurrent build
 // waits for, and PostgreSQL would end one of them as a deadlock. Instead,
-// once this process releases the session it runs what OnIndexBuildReleased
-// registered for db, so work that found the session taken is picked up by
-// the builder that held it.
+// once this process releases the session it tells what OnIndexBuildReleased
+// registered for db, so work that found the session taken is picked up when
+// the holder is done. A build that hits a lock timeout or a deadlock
+// reports (false, nil): its caller tries again later.
 func TryPostgresIndexBuild(ctx context.Context, db *sql.DB, build func(*sql.Conn) error) (bool, error) {
-	return tryPostgresIndexBuild(ctx, db, true, build)
+	held, err := tryPostgresIndexBuild(ctx, db, build)
+	if postgresLockConflict(err) {
+		return false, nil
+	}
+	return held && err == nil, err
 }
 
-func tryPostgresIndexBuild(ctx context.Context, db *sql.DB, announce bool, build func(*sql.Conn) error) (bool, error) {
-	held := false
+// postgresLockConflict reports a lock timeout (55P03) or a deadlock (40P01).
+func postgresLockConflict(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "40P01")
+}
+
+// postgresDeadlock reports a deadlock (40P01).
+func postgresDeadlock(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "40P01"
+}
+
+// indexBuildUnlockTimeout bounds the release of the index-build session. On
+// a connection that stopped answering (a network partition mid-build) the
+// release would otherwise wait for TCP keepalive, and the server's shutdown
+// waits for the builder. Discarding the session releases the locks too, once
+// PostgreSQL notices it is gone.
+const indexBuildUnlockTimeout = 5 * time.Second
+
+// tryPostgresIndexBuild is TryPostgresIndexBuild reporting held, whether it
+// took the session (and so ran build), and build's own error as it is,
+// lock timeouts and deadlocks included. Without the session it returns
+// (false, nil), or the error that kept it from asking for it.
+func tryPostgresIndexBuild(ctx context.Context, db *sql.DB, build func(*sql.Conn) error) (held bool, err error) {
 	defer func() {
 		// After the session is closed and its locks are released.
-		if held && announce {
+		if held {
 			indexBuildReleased(db)
 		}
 	}()
@@ -138,12 +166,16 @@ func tryPostgresIndexBuild(ctx context.Context, db *sql.DB, announce bool, build
 	var acquired bool
 	err = conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(?, hashtext(current_schema()))`, migrationLockKey).Scan(&acquired)
 	if err != nil || acquired {
-		// Discard the session to release the lock and its lock_timeout setting,
-		// including when cancellation leaves the lock acquisition uncertain.
-		defer conn.Raw(func(any) error { return driver.ErrBadConn })
-		// Release the locks before the session is discarded, so that whoever
-		// is told the session is free finds it free.
-		defer conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock_all()`)
+		defer func() {
+			// Release the locks before the session is discarded, so that
+			// whoever is told the session is free finds it free. Then
+			// discard it, which also drops its lock_timeout setting and any
+			// lock a cancelled acquisition may have left uncertain.
+			unlock, cancel := context.WithTimeout(context.WithoutCancel(ctx), indexBuildUnlockTimeout)
+			defer cancel()
+			_, _ = conn.ExecContext(unlock, `SELECT pg_advisory_unlock_all()`)
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}()
 	}
 	if err != nil || !acquired {
 		return false, err
@@ -153,37 +185,46 @@ func tryPostgresIndexBuild(ctx context.Context, db *sql.DB, announce bool, build
 	}
 	held = true
 	if _, err := conn.ExecContext(ctx, `SET lock_timeout = '500ms'`); err != nil {
-		return false, err
+		return true, err
 	}
-	err = build(conn)
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "40P01") {
-		return false, nil
-	}
-	return err == nil, err
+	return true, build(conn)
 }
 
-var indexBuildReleasedHooks sync.Map // *sql.DB -> func()
+type indexBuildReleasedHook struct {
+	db       *sql.DB
+	released func(resume bool)
+}
+
+var indexBuildReleasedHooks sync.Map // *sql.DB (either pool) -> indexBuildReleasedHook
 
 // OnIndexBuildReleased registers released to run, in its own goroutine, each
 // time this process releases the index-build session of db
-// (TryPostgresIndexBuild) after holding it; nil removes it. The server
-// starts a missing-index repair pass with it: a pass that found the session
-// taken stopped at once, and the builder that held it picks the work up.
-func OnIndexBuildReleased(db *sql.DB, released func()) {
+// (TryPostgresIndexBuild) after holding it; nil removes it. resume is
+// NoteIndexBuildReleased's answer for the release, which this package has
+// already noted: the server starts the queued missing-index repair pass
+// with it (ResumeIndexRepair) and tells the other nodes of its cluster, who
+// note it themselves.
+func OnIndexBuildReleased(db *sql.DB, released func(resume bool)) {
 	for _, pool := range []*sql.DB{db, BackgroundDB(db)} {
 		if released == nil {
 			indexBuildReleasedHooks.Delete(pool)
 		} else {
-			indexBuildReleasedHooks.Store(pool, released)
+			indexBuildReleasedHooks.Store(pool, indexBuildReleasedHook{db, released})
 		}
 	}
 }
 
 func indexBuildReleased(db *sql.DB) {
-	if v, ok := indexBuildReleasedHooks.Load(db); ok {
-		go v.(func())()
+	v, ok := indexBuildReleasedHooks.Load(db)
+	if !ok {
+		NoteIndexBuildReleased(db)
+		return
 	}
+	hook := v.(indexBuildReleasedHook)
+	// Noted before the builder goes on: a repair pass that tries the
+	// session after this point is not told about this release.
+	resume := NoteIndexBuildReleased(hook.db)
+	go hook.released(resume)
 }
 
 // DropPostgresIndex removes index name with DROP INDEX CONCURRENTLY, in the

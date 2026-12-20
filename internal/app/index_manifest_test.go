@@ -122,7 +122,7 @@ func TestMissingIndexesRebuilt(t *testing.T) {
 	if missing, err := store.MissingIndexes(ctx, db); err != nil || len(missing) != 0 {
 		t.Fatalf("after repair: %v, %v", missing, err)
 	}
-	if status := store.IndexRepair(ctx, db); status.Pending() || status.Failed != "" {
+	if status := store.IndexRepair(db); status.Pending() || status.Failed != "" {
 		t.Fatalf("repair status %+v", status)
 	}
 	after, err := store.SchemaIndexManifest(ctx, db)
@@ -189,7 +189,7 @@ func TestMissingIndexesRebuiltOnAServerDatabase(t *testing.T) {
 	if after := indexCount(t, db, "catalog_titles"); after != before {
 		t.Fatalf("catalog_titles had %d indexes, has %d after the repair", before, after)
 	}
-	if status := store.IndexRepair(ctx, db); status.Pending() || status.Failed != "" || status.Rebuilding != "" {
+	if status := store.IndexRepair(db); status.Pending() || status.Failed != "" || status.Rebuilding != "" {
 		t.Fatalf("repair status %+v", status)
 	}
 }
@@ -428,14 +428,14 @@ func TestIndexRepairChecksEachIndexAgainBeforeItsBuild(t *testing.T) {
 		if n, err := store.RepairMissingIndexes(ctx, db, quietLog()); err != nil || n != 3 {
 			t.Fatalf("repair: %d, %v", n, err)
 		}
-		if status := store.IndexRepair(ctx, db); !status.Queued || status.Rebuilding != "" || len(status.Missing) != 3 {
+		if status := store.IndexRepair(db); !status.Queued || status.Rebuilding != "" || len(status.Missing) != 3 {
 			t.Fatalf("queued: status %+v", status)
 		}
 		// Another node builds one of them: the queued list follows.
 		if _, err := db.ExecContext(ctx, `CREATE INDEX catalog_search_postings_key ON catalog_search_postings(key,gram,tier)`); err != nil {
 			t.Fatal(err)
 		}
-		if status := store.IndexRepair(ctx, db); !status.Queued || len(status.Missing) != 2 || slices.Contains(status.Missing, "catalog_search_postings_key") {
+		if status := store.IndexRepair(db); !status.Queued || len(status.Missing) != 2 || slices.Contains(status.Missing, "catalog_search_postings_key") {
 			t.Fatalf("after another node built catalog_search_postings_key: status %+v", status)
 		}
 		swap()
@@ -479,7 +479,7 @@ func TestIndexRepairChecksEachIndexAgainBeforeItsBuild(t *testing.T) {
 	if !names["catalog_search_postings_key"] {
 		t.Fatal("the repair did not rebuild catalog_search_postings_key")
 	}
-	if status := store.IndexRepair(ctx, db); status.Pending() || status.Failed != "" || status.Rebuilding != "" || status.Queued {
+	if status := store.IndexRepair(db); status.Pending() || status.Failed != "" || status.Rebuilding != "" || status.Queued {
 		t.Fatalf("repair status %+v", status)
 	}
 }

@@ -1083,8 +1083,10 @@ type RetryOptions struct {
 // cannot be reached (refused, timed out, shutting down), with backoff,
 // until it opens or ctx ends. It gives up at once on errors retrying cannot
 // fix: an invalid URL, failed authentication, a database that does not
-// exist, an unsupported server or a failing migration. SQLite is opened
-// once, as by OpenWith.
+// exist, an unsupported server or a failing migration. A deadlock (40P01)
+// is retried too: PostgreSQL rolled the open's transaction back, and the
+// work it deadlocked with (an index build of another node, say) ends. SQLite
+// is opened once, as by OpenWith.
 func OpenWithRetry(ctx context.Context, o Options, r RetryOptions) (*sql.DB, Dialect, error) {
 	if r.MinBackoff <= 0 {
 		r.MinBackoff = time.Second
@@ -1095,7 +1097,7 @@ func OpenWithRetry(ctx context.Context, o Options, r RetryOptions) (*sql.DB, Dia
 	wait := r.MinBackoff
 	for attempt := 1; ; attempt++ {
 		db, d, err := OpenWith(ctx, o)
-		retry := IsUnavailable(err) || errors.Is(err, ErrMigrationDeferred)
+		retry := IsUnavailable(err) || errors.Is(err, ErrMigrationDeferred) || postgresDeadlock(err)
 		if err == nil || d != Postgres || IsPermanent(err) || !retry {
 			return db, d, err
 		}

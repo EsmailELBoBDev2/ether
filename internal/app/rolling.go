@@ -234,11 +234,10 @@ func (a *App) runDeferredPostgresIndexes(ctx context.Context) {
 	if a.clustered() {
 		gate = startupMigrationsGate(a.cluster.Self().ID, a.cfg.Get().Database.DeferMigrations, clusterLiveAfter, time.Now)
 	}
-	// A missing-index repair that finds another index build running stops
-	// at once (store.RepairMissingIndexes); whoever held the session starts
-	// the next pass. This node does it each time it releases the session.
-	store.OnIndexBuildReleased(a.db, a.repairMissingIndexes)
-	defer store.OnIndexBuildReleased(a.db, nil)
+	// A missing-index repair that finds the index-build session taken stops
+	// at once, queued (store.RepairMissingIndexes). Each release of the
+	// session resumes it, on whichever node it is queued.
+	defer a.watchIndexBuildReleases()()
 	store.RunDeferredPostgresIndexes(ctx, a.db, gate, a.log)
 	if a.catalog != nil {
 		a.catalog.RunPostgresPersonTitleRank(ctx)

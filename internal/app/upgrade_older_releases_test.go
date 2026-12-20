@@ -736,7 +736,7 @@ func assertIndexRepairCompletes(t *testing.T, db *sql.DB) {
 	for _, ix := range missing {
 		t.Errorf("after a repair the upgraded schema still lacks %s (%s)", ix.Name, ix.Def)
 	}
-	if status := store.IndexRepair(ctx, db); status.Pending() || status.Failed != "" {
+	if status := store.IndexRepair(db); status.Pending() || status.Failed != "" {
 		t.Errorf("repair status %+v", status)
 	}
 }

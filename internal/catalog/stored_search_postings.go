@@ -1,6 +1,8 @@
 package catalog
 
 import (
+	"context"
+	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
 	"fmt"
@@ -8,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/store"
 	"modernc.org/sqlite"
 )
 
@@ -596,4 +599,100 @@ DROP TRIGGER IF EXISTS catalog_search_frequency_fold ON catalog_search_frequency
 CREATE CONSTRAINT TRIGGER catalog_search_frequency_fold AFTER INSERT ON catalog_search_frequency_fold
  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION ether_fold_stored_posting_frequency();
 `
+}
+
+// postgresSearchFrequencyFoldSQL takes the frequency fold out of the
+// writer. The posting statements still append per-gram deltas, and the
+// writer's commit wakes the fold through catalog_queue_commit.
+//
+// Concurrent folds claim disjoint delta rows, and the rows of one gram may
+// land in different folds in any order, so a counter can pass through
+// zero or below before every delta is moved. Spellings therefore follow the
+// sign of the count before and after each fold, and only a row whose count
+// is exactly zero is removed.
+const postgresSearchFrequencyFoldSQL = `
+DROP TRIGGER IF EXISTS catalog_search_frequency_fold ON catalog_search_frequency_fold;
+DROP FUNCTION IF EXISTS ether_fold_stored_posting_frequency();
+DROP TABLE IF EXISTS catalog_search_frequency_fold;
+CREATE INDEX IF NOT EXISTS catalog_search_frequency_delta_gram ON catalog_search_frequency_delta(gram);
+CREATE OR REPLACE FUNCTION ether_queue_stored_posting_frequency() RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+ PERFORM catalog_queue_commit(current_schema());
+END $$;
+CREATE OR REPLACE FUNCTION ether_fold_search_frequency(batch_limit INTEGER) RETURNS INTEGER LANGUAGE plpgsql
+` + postgresLexemeFunctionNoJIT + ` AS $$
+DECLARE claimed tid[]; died TEXT[]; emptied TEXT[];
+BEGIN
+ SELECT ARRAY(SELECT ctid FROM catalog_search_frequency_delta LIMIT batch_limit FOR UPDATE SKIP LOCKED) INTO claimed;
+ IF cardinality(claimed)=0 THEN
+  RETURN 0;
+ END IF;
+ WITH taken AS (DELETE FROM catalog_search_frequency_delta WHERE ctid=ANY(claimed) RETURNING *),
+ summed AS (
+  SELECT gram,SUM(documents) AS documents,SUM(movies) AS movies,SUM(shows) AS shows,SUM(seasons) AS seasons,
+   SUM(episodes) AS episodes,SUM(undated_movies) AS undated_movies,SUM(undated_shows) AS undated_shows
+  FROM taken GROUP BY gram
+ ), applied AS (
+  INSERT INTO catalog_search_frequency AS f(gram,documents,movies,shows,seasons,episodes,undated_movies,undated_shows)
+  SELECT gram,documents,movies,shows,seasons,episodes,undated_movies,undated_shows FROM summed ORDER BY gram
+  ON CONFLICT(gram) DO UPDATE SET documents=f.documents+excluded.documents,
+   movies=f.movies+excluded.movies,shows=f.shows+excluded.shows,
+   seasons=f.seasons+excluded.seasons,episodes=f.episodes+excluded.episodes,
+   undated_movies=f.undated_movies+excluded.undated_movies,undated_shows=f.undated_shows+excluded.undated_shows
+  RETURNING f.gram,f.documents
+ ), moved AS (
+  SELECT applied.gram,applied.documents AS after,applied.documents-summed.documents AS before
+  FROM applied JOIN summed ON summed.gram=applied.gram
+ ), born AS (
+  -- A gram that gains its first document adds its spelling signatures.
+  INSERT INTO catalog_search_spellings(signature,word)
+  SELECT signatures.term,substr(moved.gram,3) FROM moved
+  CROSS JOIN LATERAL ether_lexeme_signatures(substr(moved.gram,3)) AS signatures(term)
+  WHERE moved.after>0 AND moved.before<=0
+   AND substr(moved.gram,1,2)='v:' AND length(moved.gram) BETWEEN 5 AND 22
+  ON CONFLICT(signature,word) DO NOTHING
+ )
+ SELECT array_agg(gram) FILTER (WHERE after<=0 AND before>0),array_agg(gram) FILTER (WHERE after=0)
+ INTO died,emptied FROM moved;
+ IF died IS NOT NULL THEN
+  DELETE FROM catalog_search_spellings WHERE word IN (SELECT substr(g,3) FROM unnest(died) AS g WHERE substr(g,1,2)='v:');
+ END IF;
+ IF emptied IS NOT NULL THEN
+  DELETE FROM catalog_search_frequency WHERE gram=ANY(emptied) AND documents=0;
+ END IF;
+ RETURN cardinality(claimed);
+END $$;
+`
+
+// searchFrequencyFoldBatch bounds the delta rows one fold transaction moves.
+const searchFrequencyFoldBatch = 4096
+
+func foldSearchFrequency(ctx context.Context, db *sql.DB) (int, error) {
+	var n int
+	err := db.QueryRowContext(ctx, `SELECT ether_fold_search_frequency(?)`, searchFrequencyFoldBatch).Scan(&n)
+	return n, err
+}
+
+// searchFrequencyFrom is the relation a reader takes a gram's counters from,
+// with an optional alias. On PostgreSQL it adds the committed deltas the
+// fold has not moved, in the reader's snapshot. A filter on gram reaches
+// both tables' gram indexes; a join must probe it per gram (a scalar
+// subquery), never join it whole. SQLite folds in the writer, so its
+// statements are unchanged.
+func searchFrequencyFrom(dialect store.Dialect, alias string) string {
+	if dialect != store.Postgres {
+		if alias == "" {
+			return "catalog_search_frequency"
+		}
+		return "catalog_search_frequency " + alias
+	}
+	if alias == "" {
+		alias = "frequency"
+	}
+	const columns = "gram,documents,movies,shows,seasons,episodes,undated_movies,undated_shows"
+	sum := func(column string) string { return "CAST(SUM(" + column + ") AS BIGINT) AS " + column }
+	return "(SELECT gram," + sum("documents") + "," + sum("movies") + "," + sum("shows") + "," + sum("seasons") + "," +
+		sum("episodes") + "," + sum("undated_movies") + "," + sum("undated_shows") +
+		" FROM (SELECT " + columns + " FROM catalog_search_frequency UNION ALL SELECT " + columns +
+		" FROM catalog_search_frequency_delta) frequency_parts GROUP BY gram) " + alias
 }

@@ -149,6 +149,67 @@ CREATE TRIGGER collections_release_catalog_home AFTER INSERT OR DELETE OR UPDATE
  FOR EACH ROW EXECUTE FUNCTION collections_release_catalog_refresh();
 `
 	store.RegisterDialect(component, 1, store.Postgres, pg+refresh("true"))
+
+	// Version 2 (#1729): a title or release write queues the key instead
+	// of taking collections_release_lock from a catalog_titles row trigger.
+	// That lock serialised every catalogue writer that touched a collection
+	// member, held to its commit, so a sync chunk waited on a scan until
+	// its retry budget ran out. The fold (foldCollectionReleases) refreshes
+	// the queued members' collections after the writer commits, under the
+	// lock the collection writers still take. Readers apply the queue
+	// (collectionReleasePendingSpecs).
+	store.Register(component, 2, "SELECT 1;")
+	store.RegisterDialect(component, 2, store.Postgres, `
+CREATE TABLE collections_release_pending(key BIGINT NOT NULL);
+CREATE OR REPLACE FUNCTION collections_release_catalog_refresh() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE changed_key BIGINT;
+BEGIN
+ IF TG_OP='DELETE' THEN changed_key:=old.key; ELSE changed_key:=new.key; END IF;
+ IF EXISTS(SELECT 1 FROM collections_members WHERE key=changed_key) THEN
+  INSERT INTO collections_release_pending(key) VALUES(changed_key);
+  PERFORM catalog_queue_commit(current_schema());
+ END IF;
+ RETURN NULL;
+END $$;
+CREATE OR REPLACE FUNCTION collections_release_fold(batch_limit INTEGER) RETURNS INTEGER LANGUAGE plpgsql AS $$
+DECLARE locked BIGINT; claimed tid[]; changed BIGINT[];
+BEGIN
+ `+lock+`
+ SELECT ARRAY(SELECT ctid FROM collections_release_pending LIMIT batch_limit FOR UPDATE SKIP LOCKED) INTO claimed;
+ IF cardinality(claimed)=0 THEN
+  RETURN 0;
+ END IF;
+ WITH taken AS (DELETE FROM collections_release_pending WHERE ctid=ANY(claimed) RETURNING key)
+ SELECT array_agg(DISTINCT key) INTO changed FROM taken;
+ `+refresh("id IN (SELECT spec_id FROM collections_members WHERE key=ANY(changed))")+`
+ RETURN cardinality(claimed);
+END $$;
+`)
+	store.RegisterAfterVersion(component, 2, "catalog_browse_invalidation", 3)
+	store.RegisterLocalTable("collections_release_pending")
+	store.RegisterRestore("collections_release_pending", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		return nil, nil
+	}, "collections_release_pending")
+}
+
+// collectionReleasePendingSpecs selects the collections whose projection
+// waits on queued title keys (PostgreSQL only). The queue holds the writes
+// of the last few moments, so the join stays small.
+const collectionReleasePendingSpecs = `SELECT cm.spec_id FROM collections_release_pending q JOIN collections_members cm ON cm.key=q.key`
+
+// collectionReleaseFoldBatch bounds the queued keys one fold moves.
+const collectionReleaseFoldBatch = 1024
+
+// foldCollectionReleases refreshes the collections of queued title keys.
+// It reports false when the projection is not installed.
+func foldCollectionReleases(ctx context.Context, db *sql.DB) (int, bool, error) {
+	var installed bool
+	if err := db.QueryRowContext(ctx, `SELECT to_regclass('collections_release_pending') IS NOT NULL`).Scan(&installed); err != nil || !installed {
+		return 0, false, err
+	}
+	var n int
+	err := db.QueryRowContext(ctx, `SELECT collections_release_fold(?)`, collectionReleaseFoldBatch).Scan(&n)
+	return n, true, err
 }
 
 // collectionReleaseTotalsSQL builds what the projection's delta triggers

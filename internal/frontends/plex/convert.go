@@ -734,7 +734,10 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 		}
 	}
 	if ultraBlurType(t.Type) {
-		m.UltraBlurColors = s.ultraBlurFor(t.Key, t.BackdropPath, t.ItemRef.Plugin(), o.opened)
+		// The title a client opens or plays uses its colours: missing ones
+		// are computed then. Listings show only known colours.
+		use := o.opened || o.session || (o.playbackResponse && !o.listRender)
+		m.UltraBlurColors = s.ultraBlurFor(t.Key, t.BackdropPath, t.ItemRef.Plugin(), use)
 	}
 
 	withMedia := o.media

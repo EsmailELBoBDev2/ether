@@ -22,7 +22,7 @@ func init() {
 	// members_plain is 1 when every stored member is a shared catalogue
 	// title (no per-viewer unshared picks, no plugin items), 0 when not,
 	// and -1 until a build or the maintenance backfill records it.
-	store.Register("collections", 36, `ALTER TABLE collections_specs ADD COLUMN members_plain INTEGER NOT NULL DEFAULT -1;`)
+	store.Register("collections", 37, `ALTER TABLE collections_specs ADD COLUMN members_plain INTEGER NOT NULL DEFAULT -1;`)
 	store.Register("collections", 34, `CREATE INDEX collections_specs_owner ON collections_specs(owner_user_id);`)
 	store.Register("collections_studio_order", 1, `CREATE INDEX collections_specs_studio_order ON collections_specs(builtin,id);`)
 	store.Register("collections_studio_order", 2, `CREATE INDEX collections_specs_snapshot_order ON collections_specs(builtin DESC,id);`)

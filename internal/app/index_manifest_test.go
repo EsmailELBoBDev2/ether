@@ -714,7 +714,7 @@ func TestIndexRepairBuildMeetsAnOpeningNode(t *testing.T) {
 		}
 		// As the server does: a release that finds the pass queued resumes
 		// it (watchIndexBuildReleases).
-		resumed := make(chan struct{}, 4)
+		resumed := make(chan struct{}, 64)
 		store.OnIndexBuildReleased(db, func(resume bool) {
 			if resume {
 				_, _ = store.ResumeIndexRepair(ctx, db, quietLog())
@@ -744,15 +744,22 @@ func TestIndexRepairBuildMeetsAnOpeningNode(t *testing.T) {
 		repairErr := <-repaired
 		openErr := <-opened
 		status := store.IndexRepair(db)
-		if !olderRelease && status.Queued && openErr == nil {
-			// Queued behind the open, which went first: the release at the
-			// end of its migration resumes the pass.
-			select {
-			case <-resumed:
-			case <-ctx.Done():
-				t.Fatalf("the end of the open's migration did not resume the pass queued behind it: %+v", status)
+		if !olderRelease && openErr == nil {
+			// Queued behind the open, which went first. The open releases
+			// the session at the end of its migration and after each
+			// chunked migration it finishes then, each in a session of its
+			// own (finishPostgresChunkMigrations), and every release
+			// resumes the pass: one that lands between two of them is
+			// queued again, and the next resumes it. Every pass after the
+			// first is such a resume and says when it is done.
+			for status.Queued || (status.Pending() && status.Failed == "") {
+				select {
+				case <-resumed:
+				case <-ctx.Done():
+					t.Fatalf("the repair says it is queued behind a build that is its own: %+v", status)
+				}
+				status = store.IndexRepair(db)
 			}
-			status = store.IndexRepair(db)
 		}
 		if status.Queued {
 			t.Fatalf("the repair says it is queued behind a build that is its own: %+v", status)

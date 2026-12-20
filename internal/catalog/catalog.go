@@ -380,7 +380,10 @@ type Catalog struct {
 	// abortedWrites counts catalogue transactions PostgreSQL aborted and
 	// retryCatalogWrite ran again (a deadlock, a serialization failure or
 	// a raced insert).
-	abortedWrites       atomic.Int64
+	abortedWrites atomic.Int64
+	// writeRuns are the catalogue write runs in flight; a write that was
+	// aborted waits for the ones it overlapped before it runs again.
+	writeRuns           catalogWriteRuns
 	evidenceGen         atomic.Uint64
 	plannerStatsWake    chan struct{}
 	plannerStatsRows    atomic.Uint64

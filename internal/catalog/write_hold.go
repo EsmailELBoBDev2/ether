@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sync"
 
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -27,28 +28,44 @@ func (c *Catalog) runWriteChunkWithOptions(ctx context.Context, opts *sql.TxOpti
 }
 
 // catalogWriteAttempts bounds how often one write is retried after its
-// transaction was aborted. Each abort means another writer got there first
-// and has since finished or holds the rows the retry will wait on.
+// transaction was aborted. Each abort means another writer got there first;
+// the retry runs only once that writer has finished.
 const catalogWriteAttempts = 8
 
 // A deadlock, a serialization failure or a raced insert aborts the
 // transaction. Retry only those definite rollbacks since the outcome of a
 // connection failure during commit may be unknown.
 //
-// A retry starts at once, with no timer and no deadline of its own (#1729):
-// the abort came after this write waited for the other writer, so the
-// other writer has committed (a raced insert, a 40001) or still holds
-// locks the retry then waits on (a deadlock victim). Waiting on that lock
-// is the backoff, and it ends when the other writer does. A fixed budget
-// cancelled healthy writes that were queued behind a long one. The
-// caller's context still bounds the whole write.
+// No timer paces a retry (#1729); an event starts it. The abort means
+// another transaction conflicted with this one. A raced insert or a 40001
+// comes after that transaction committed. A deadlock victim's survivor
+// still holds its locks. So the retry first waits for every catalogue write
+// run of this process that was in flight when this one aborted: each run
+// signals when its transaction has ended. The retry therefore never meets
+// the transaction that aborted it again, and it waits exactly as long as
+// that transaction runs, however long that is. A conflict with another
+// process's transaction is waited out on the rows themselves: the retry
+// blocks on that transaction's locks until it ends. A write nested in
+// another catalogue write runs again at once, since its outer transaction
+// may hold locks a run it would wait for needs. Key-ordered locks keep
+// catalogue writers from deadlocking each other in the first place, so a
+// retry is rare. A fixed time budget cancelled healthy writes that were
+// queued behind a long one; the caller's context still bounds the whole
+// write.
 func (c *Catalog) retryCatalogWrite(ctx context.Context, write func(context.Context) error) error {
 	if store.DialectOf(c.db) != store.Postgres {
 		return write(ctx)
 	}
+	nested := ctx.Value(catalogWriteRunKey{}) != nil
 	var err error
 	for attempt := 1; ; attempt++ {
-		err = write(ctx)
+		run := c.writeRuns.start()
+		err = write(context.WithValue(ctx, catalogWriteRunKey{}, run))
+		var overlapped []<-chan struct{}
+		if catalogTransactionAborted(err) && !errors.Is(err, errAliasLockScopeChanged) && !nested {
+			overlapped = c.writeRuns.others(run)
+		}
+		c.writeRuns.finish(run)
 		if errors.Is(err, errAliasLockScopeChanged) && ctx.Err() == nil {
 			// A wider lock set, not a conflict: it does not use an attempt.
 			attempt--
@@ -58,8 +75,59 @@ func (c *Catalog) retryCatalogWrite(ctx context.Context, write func(context.Cont
 			return err
 		}
 		c.abortedWrites.Add(1)
-		c.log.Debug("catalog: write aborted, retrying", "attempt", attempt, "err", err)
+		c.log.Debug("catalog: write aborted, retrying", "attempt", attempt, "err", err, "waiting_for", len(overlapped))
+		for _, done := range overlapped {
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return err
+			}
+		}
 	}
+}
+
+// catalogWriteRunKey marks the context of a write run (catalogWriteRuns).
+type catalogWriteRunKey struct{}
+
+// catalogWriteRuns tracks the catalogue write runs in flight: one call of a
+// retryCatalogWrite write, which begins and ends its own transaction. A
+// run's channel closes once that transaction has committed or rolled back.
+type catalogWriteRuns struct {
+	mu   sync.Mutex
+	next uint64
+	live map[uint64]chan struct{}
+}
+
+func (r *catalogWriteRuns) start() uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.live == nil {
+		r.live = make(map[uint64]chan struct{})
+	}
+	r.next++
+	r.live[r.next] = make(chan struct{})
+	return r.next
+}
+
+func (r *catalogWriteRuns) finish(run uint64) {
+	r.mu.Lock()
+	done := r.live[run]
+	delete(r.live, run)
+	r.mu.Unlock()
+	close(done)
+}
+
+// others returns the end signals of every run in flight except run.
+func (r *catalogWriteRuns) others(run uint64) []<-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]<-chan struct{}, 0, len(r.live))
+	for id, done := range r.live {
+		if id != run {
+			out = append(out, done)
+		}
+	}
+	return out
 }
 
 func catalogTransactionAborted(err error) bool {

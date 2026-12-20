@@ -147,8 +147,24 @@ const plansFullMirror = 1_300_000
 // household of a few heavy viewers.
 const plansHousehold = 200_000
 
-// plansWatched are the tables a plan must never read whole.
-var plansWatched = regexp.MustCompile(`^(catalog_(titles|credits|genres|keywords|studios|countries|alt_titles|genre_pairs|person_names|people|crowd|home_release|home_release_dates|release_names|studio_names)|state_(watch|history|history_events|history_rank|playlist_items))$`)
+// plansCatalogueTables grow with the library: the catalogue and every table
+// holding a row per title, credit, search posting, plugin item, collection
+// member or local file. The route sweep's 1x and 10x fixtures grow each of
+// them about tenfold.
+var plansCatalogueTables = regexp.MustCompile(`^(catalog_\w+|collections_(members|title_refs|specs|release_projection|release_totals)|network_index_(counts|facets|links|members)|plugin_(items|item_art|item_fields|projected_text_facts|title_genres|facet_number_member)|libraries_catalogue_members|local_(files|file_episodes|file_parts|file_plex_releases)|plex_release_parts|plex_shelf_members|frontend_compact_ids)$`)
+
+// plansFixed are tables of those families whose size does not follow the
+// library or the history: per-facet totals, revisions, progress markers,
+// commit queues and each viewer's few playlists.
+var plansFixed = regexp.MustCompile(`(tally|^catalog_meta|_revision$|_progress$|_pending$|_generations?$|_state$|^catalog_browsable_counts$|^catalog_step_aside_versions$|^catalog_person_search_fold$|^state_playlists$)`)
+
+// plansHistoryTables grow with each viewer's history and lists.
+var plansHistoryTables = regexp.MustCompile(`^(state_\w+|favorites_items|personalize_recommendation_(days|starts|titles))$`)
+
+// plansWatched reports a table a plan must never read whole.
+func plansWatched(table string) bool {
+	return (plansCatalogueTables.MatchString(table) || plansHistoryTables.MatchString(table)) && !plansFixed.MatchString(table)
+}
 
 type planTracedStmt struct {
 	sites map[string]bool
@@ -554,9 +570,10 @@ func plansSeedStatistics(t *testing.T, ctx context.Context, db *sql.DB, s perfha
 		}
 		var factor float64
 		switch {
-		case strings.HasPrefix(table, "catalog_") && !strings.Contains(table, "tally") && !strings.HasPrefix(table, "catalog_meta"):
+		case strings.HasPrefix(table, "catalog_") && !strings.Contains(table, "tally") && !strings.HasPrefix(table, "catalog_meta"),
+			plansCatalogueTables.MatchString(table) && !plansFixed.MatchString(table):
 			factor = catalogue
-		case strings.HasPrefix(table, "state_"):
+		case strings.HasPrefix(table, "state_"), plansHistoryTables.MatchString(table) && !plansFixed.MatchString(table):
 			factor = history
 		default:
 			continue
@@ -673,7 +690,7 @@ func plansIssues(plan []string, atScale bool) []string {
 			inHashed = ""
 		}
 		m := plansNode.FindStringSubmatch(l)
-		if m == nil || !plansWatched.MatchString(m[3]) || plansEmpty[m[3]] {
+		if m == nil || !plansWatched(m[3]) || plansEmpty[m[3]] {
 			continue
 		}
 		node, table := strings.TrimSpace(m[2]), m[3]

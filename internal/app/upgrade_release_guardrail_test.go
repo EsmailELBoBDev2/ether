@@ -46,8 +46,7 @@ var releaseListenDebt = map[string][]string{
 	"v0.4.1": {
 		"arr_download/6", "catalog_plex_deck_window/1", "collections_release_counts/1",
 		"emby_plugin_facet_ids/1", "localmedia/26", "localmedia/31", "localmedia_plex_parts/1",
-		"network_index_rule_keywords/1", "pluginitems/74", "resolver/26", "stats/40", "stats/43",
-		"stats_source_play_rollup/1",
+		"network_index_rule_keywords/1", "pluginitems/74", "resolver/26",
 	},
 	"v0.4.0": {
 		// Rank rebuilds whose triggers and readers need their own online design.
@@ -60,8 +59,8 @@ var releaseListenDebt = map[string][]string{
 		"collections_release_counts/1", "emby_plugin_facet_ids/1", "flows/5", "livetv/37",
 		"livetv_dvr/9", "localmedia/15", "localmedia/26", "localmedia/31", "localmedia_plex_parts/1",
 		"network_index_rule_keywords/1", "plex/3", "plexwatch_pms/8", "plexwatch_pms/9",
-		"pluginitems/61", "pluginitems/69", "pluginitems/74", "resolver/26", "stats/27", "stats/40", "stats/43",
-		"stats_source_play_rollup/1", "vault/8", "watchlist/18",
+		"pluginitems/61", "pluginitems/69", "pluginitems/74", "resolver/26", "stats/27", "vault/8",
+		"watchlist/18",
 	},
 }
 

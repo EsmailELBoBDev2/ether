@@ -2,6 +2,7 @@ package livetv
 
 import (
 	"context"
+	"database/sql"
 	"math"
 	"slices"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/favorites"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
+	"github.com/braedonsaunders/ether/internal/stats"
 )
 
 type homeAiring struct {
@@ -242,8 +244,12 @@ func (s *Service) liveHomeScores(ctx context.Context, viewer int64, now time.Tim
 	genres := make(map[string]float64)
 	trending := make(map[string]float64)
 	hour := now.Unix() / 3600
-	rows, err := s.o.DB.QueryContext(ctx, `SELECT channel_id,genres,hour,watched_ms FROM stats_live_home
-		WHERE user_id=? AND hour BETWEEN ? AND ? AND watched_ms>0`, viewer, hour-30*24+1, hour)
+	hours, args, err := stats.LiveHomeHours(ctx, s.o.DB, hour-30*24+1, hour)
+	var rows *sql.Rows
+	if err == nil {
+		rows, err = s.o.DB.QueryContext(ctx, `SELECT channel_id,genres,hour,watched_ms FROM `+hours+`
+		WHERE user_id=? AND watched_ms>0`, append(args, viewer)...)
+	}
 	if err == nil {
 		for rows.Next() {
 			var channel, tags string
@@ -260,13 +266,16 @@ func (s *Service) liveHomeScores(ctx context.Context, viewer int64, now time.Tim
 		}
 		rows.Close()
 	}
-	rows, err = s.o.DB.QueryContext(ctx, `SELECT channel_id,SUM(watched_ms) FROM (
-        SELECT channel_id,watched_ms FROM stats_live_home WHERE hour BETWEEN ? AND ?
+	hours, args, err = stats.LiveHomeHours(ctx, s.o.DB, hour-7*24+1, hour)
+	if err == nil {
+		rows, err = s.o.DB.QueryContext(ctx, `SELECT channel_id,SUM(watched_ms) FROM (
+        SELECT channel_id,watched_ms FROM `+hours+`
         UNION ALL
         SELECT channel_id,watched_ms FROM stats_plays WHERE started>=? AND started<?
             AND channel_id<>'' AND watched_ms>=30000 AND attempt_ms IS NULL
         ) AS recent GROUP BY channel_id HAVING SUM(watched_ms)>0`,
-		hour-7*24+1, hour, now.Unix()-7*24*3600, (hour-7*24+1)*3600)
+			append(args, now.Unix()-7*24*3600, (hour-7*24+1)*3600)...)
+	}
 	if err == nil {
 		defer rows.Close()
 		for rows.Next() {

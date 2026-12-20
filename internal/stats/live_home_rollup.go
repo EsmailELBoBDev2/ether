@@ -32,11 +32,42 @@ func liveHomeApply(changes string) string {
 		liveHomeGroup + ` ORDER BY user_id,hour,channel_id,genres` + liveHomeConflict
 }
 
+// liveHomeBackfill totals the live plays a server held when it installed
+// stats_live_home (play_rollup_backfill.go). Until it is done the Live TV
+// Home rows total the plays themselves (LiveHomeHours).
+const liveHomeBackfill = "stats_live_home_backfill"
+
+func liveHomeTotals(where string) string {
+	return liveHomeApply(liveHomeContribution("stats_plays", "1") + ` AND ` + where)
+}
+
+// LiveHomeHours is the table of live watch time by viewer, hour, channel
+// and genres from the hour from up to the hour to, both included, as a
+// table expression named hours (user_id, hour, channel_id, genres,
+// watched_ms), with its arguments. Until the backfill is done it totals
+// the plays.
+func LiveHomeHours(ctx context.Context, db *sql.DB, from, to int64) (string, []any, error) {
+	ready, err := store.Applied(ctx, db, liveHomeBackfill, 1)
+	if err != nil {
+		return "", nil, err
+	}
+	if ready {
+		return `(SELECT user_id,hour,channel_id,genres,watched_ms FROM stats_live_home WHERE hour BETWEEN ? AND ?) AS hours`,
+			[]any{from, to}, nil
+	}
+	return `(SELECT user_id,hour,channel_id,genres,SUM(watched_ms) AS watched_ms FROM (` +
+			liveHomeContribution("stats_plays", "1") + ` AND started>=? AND started<?) AS plays` + liveHomeGroup + `) AS hours`,
+		[]any{from * 3600, (to + 1) * 3600}, nil
+}
+
 func init() {
-	backfill := liveHomeApply(liveHomeContribution("stats_plays", "1"))
-	store.Register("stats", 43, liveHomeSchema+backfill+sqliteLiveHome())
-	store.RegisterDialect("stats", 43, store.Postgres,
-		`LOCK TABLE stats_plays IN SHARE ROW EXCLUSIVE MODE;`+liveHomeSchema+backfill+postgresLiveHome())
+	backfill := liveHomeTotals("1=1")
+	pending := store.BackfillPending(liveHomeBackfill)
+	store.Register("stats", 43, liveHomeSchema+sqliteLiveHome()+pending)
+	store.RegisterDialect("stats", 43, store.Postgres, liveHomeSchema+postgresLiveHome()+pending)
+	registerPlayRollupBackfill(liveHomeBackfill, "stats", 43, playRollup{
+		table: "stats_live_home", bucket: "hour", seconds: 3600, total: liveHomeTotals,
+	})
 	store.RegisterDerivedViewerTable("stats_live_home", "Maintained by the live watch rollup on stats_plays")
 	store.RegisterLocalTable("stats_live_home")
 	store.RegisterRestore("stats_live_home", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {

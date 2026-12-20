@@ -1262,6 +1262,16 @@ func (s *Service) readHistory(ctx context.Context, since, until time.Time, user 
 	// Resolving labels, reading rows, and counting totals must see the same
 	// plays, including concurrent writes and viewer renames.
 	d := store.DialectOf(s.db)
+	// Ask before the snapshot opens, so that a receipt seen here is in it
+	// (and the question takes no second connection while tx holds one).
+	daily, err := store.Applied(ctx, s.db, historyDailyBackfill, 1)
+	if err != nil {
+		return page, fmt.Errorf("read history totals: %w", err)
+	}
+	labels, err := store.Applied(ctx, s.db, historyLabelsBackfill, 1)
+	if err != nil {
+		return page, fmt.Errorf("read history labels: %w", err)
+	}
 	opts := &sql.TxOptions{ReadOnly: true}
 	if d == store.Postgres {
 		opts.Isolation = sql.LevelRepeatableRead
@@ -1278,7 +1288,7 @@ func (s *Service) readHistory(ctx context.Context, since, until time.Time, user 
 		if needle == "" || strings.ContainsRune(needle, 0) {
 			return historyPage{Rows: []Play{}}, nil
 		}
-		filter, err = s.historySearch(ctx, tx, d, needle)
+		filter, err = s.historySearch(ctx, tx, d, needle, labels)
 		if err != nil {
 			return page, fmt.Errorf("read history labels: %w", err)
 		}
@@ -1297,7 +1307,7 @@ func (s *Service) readHistory(ctx context.Context, since, until time.Time, user 
 		page.Rows = mergeHistory(page.Rows, visible, limit)
 	}
 	if withTotals {
-		page.Totals, err = readHistoryTotals(ctx, tx, d, since, until, user, filter)
+		page.Totals, err = readHistoryTotals(ctx, tx, d, since, until, user, filter, daily)
 		if err == nil && len(visible) > 0 {
 			err = addPendingHistoryTotals(ctx, tx, &page.Totals, listWhere, listArgs, visible)
 		}
@@ -1308,12 +1318,14 @@ func (s *Service) readHistory(ctx context.Context, since, until time.Time, user 
 	return page, nil
 }
 
-func readHistoryTotals(ctx context.Context, tx *sql.Tx, d store.Dialect, since, until time.Time, user int64, filter historyFilter) (historyTotals, error) {
+// daily says the daily totals hold every play (historyDailyBackfill); until
+// they do, the totals are read from the plays.
+func readHistoryTotals(ctx context.Context, tx *sql.Tx, d store.Dialect, since, until time.Time, user int64, filter historyFilter, daily bool) (historyTotals, error) {
 	var totals historyTotals
 	var groups string
 	var groupArgs []any
 	if filter.clause == "" || filter.complementDimension != "" {
-		groups, groupArgs = historyDailyGroups(d, since, until, user)
+		groups, groupArgs = historyDailyGroups(d, since, until, user, daily)
 	}
 	if filter.clause != "" {
 		where, args := historyWindow(since, until, user)
@@ -1342,16 +1354,16 @@ func readHistoryTotals(ctx context.Context, tx *sql.Tx, d store.Dialect, since, 
 	return totals, err
 }
 
-func historyDailyGroups(d store.Dialect, since, until time.Time, user int64) (string, []any) {
+func historyDailyGroups(d store.Dialect, since, until time.Time, user int64, daily bool) (string, []any) {
 	const day = historyDaySeconds * time.Second
 	first := since.UTC().Truncate(day)
 	if first.Unix() < since.Unix() {
 		first = first.Add(day)
 	}
 	end := until.UTC().Truncate(day)
-	if !first.Before(end) {
-		// No whole UTC day fits. Read the window once even if both ends fall
-		// on the same day.
+	if !first.Before(end) || !daily {
+		// No whole UTC day fits, or the daily totals are still being filled.
+		// Read the window once even if both ends fall on the same day.
 		where, args := historyWindow(since, until, user)
 		return historyViewerGroups(d, where, "", true), append(args, args...)
 	}

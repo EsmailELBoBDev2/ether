@@ -4388,6 +4388,7 @@
   "m_0929d11025eff2": "200 titles.",
   "m_092a74ec064c93": "Bumpers, stings, logos and fonts",
   "m_092a782bcbb664": "Create a bot with BotFather, message it first, then enter its bot token and the destination chat ID. Group chat IDs may be negative.",
+  "m_092aa41f6f762e": "Ether is copying your data to PostgreSQL and keeps working on SQLite meanwhile. The database is changing faster than the copy can catch up, so the switch waits until that slows down.",
   "m_092b014127bbb3": "Synced from Prowlarr",
   "m_092b213bf2afe9": "Trace {n}",
   "m_092d454e6358e6": "Archive total (GiB)",
@@ -6770,6 +6771,7 @@
   "m_0e3e410f6359f9": "Leadership transfer requested",
   "m_0e3f31d2e6567e": "All ages",
   "m_0e3f51b17871c6": "Timed out while downloading. Check the link and try again.",
+  "m_0e4059c27aa9b5": "Paused background work until the switch",
   "m_0e40ab3a430e3c": "Could not read NZBGet settings. Check its address and credentials.",
   "m_0e41ba4c3969f2": "Request timeout (seconds)",
   "m_0e42e429015d1f": "Refresh catalogue metadata",
@@ -12787,6 +12789,7 @@
   "m_1a95b746775fa7": "Inner shadow",
   "m_1a964aa02e1950": "No overview",
   "m_1a9713115a648d": "Ether couldn't reach the database server while starting the restored backup.",
+  "m_1a972ab8a0e900": "Database move is waiting for heavy background work",
   "m_1a97bc0138da3b": {
     "one": "Created {count} collection",
     "other": "Created {count} collections"

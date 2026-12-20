@@ -4471,6 +4471,7 @@
   "m_0929d11025eff2": "200 titres.",
   "m_092a74ec064c93": "Jingles, habillages, logos et polices",
   "m_092a782bcbb664": "Créez un bot avec BotFather, envoyez-lui d’abord un message, puis saisissez son jeton et l’ID de la conversation de destination. Les ID de conversations de groupe peuvent être négatifs.",
+  "m_092aa41f6f762e": "Ether copie vos données vers PostgreSQL et continue de fonctionner sur SQLite pendant ce temps. La base change plus vite que la copie ne peut rattraper, donc le passage attend que cela ralentisse.",
   "m_092b014127bbb3": "Synchronisé depuis Prowlarr",
   "m_092b213bf2afe9": "Trace {n}",
   "m_092d454e6358e6": "Archive totale (GiB)",
@@ -6897,6 +6898,7 @@
   "m_0e3e410f6359f9": "Transfert de leadership demandé",
   "m_0e3f31d2e6567e": "Tous publics",
   "m_0e3f51b17871c6": "Délai dépassé pendant le téléchargement. Vérifiez le lien et réessayez.",
+  "m_0e4059c27aa9b5": "Travail en arrière-plan suspendu jusqu’au passage",
   "m_0e40ab3a430e3c": "Impossible de lire les paramètres de NZBGet. Vérifiez son adresse et vos identifiants.",
   "m_0e41ba4c3969f2": "Délai d'expiration de requête (secondes)",
   "m_0e42e429015d1f": "Actualiser les métadonnées du catalogue",
@@ -13028,6 +13030,7 @@
   "m_1a95b746775fa7": "Ombre intérieure",
   "m_1a964aa02e1950": "Aucun résumé",
   "m_1a9713115a648d": "Ether n'a pas pu joindre le serveur de base de données lors du démarrage de la sauvegarde restaurée.",
+  "m_1a972ab8a0e900": "Le déplacement de la base attend la fin d’un travail lourd en arrière-plan",
   "m_1a97bc0138da3b": {
     "many": "{count} collections créées",
     "one": "{count} collection créée",

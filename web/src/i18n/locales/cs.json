@@ -4557,6 +4557,7 @@
   "m_0929d11025eff2": "200 titulů.",
   "m_092a74ec064c93": "Předěly, znělky, loga a písma",
   "m_092a782bcbb664": "Vytvořte bota pomocí BotFather, nejprve mu napište zprávu a poté zadejte jeho token a ID cílového chatu. ID skupinových chatů mohou být záporná.",
+  "m_092aa41f6f762e": "Ether kopíruje vaše data do PostgreSQL a mezitím dál pracuje se SQLite. Databáze se mění rychleji, než ji kopie stíhá doběhnout, takže přepnutí počká, až se to zpomalí.",
   "m_092b014127bbb3": "Synchronizováno z Prowlarru",
   "m_092b213bf2afe9": "Trasa {n}",
   "m_092d454e6358e6": "Celý archiv (GiB)",
@@ -7033,6 +7034,7 @@
   "m_0e3e410f6359f9": "Předání vedení vyžádáno",
   "m_0e3f31d2e6567e": "Pro všechny",
   "m_0e3f51b17871c6": "Při stahování vypršel časový limit. Zkontrolujte odkaz a zkuste to znovu.",
+  "m_0e4059c27aa9b5": "Práce na pozadí pozastavena do přepnutí",
   "m_0e40ab3a430e3c": "Nastavení NZBGet se nepodařilo načíst. Zkontrolujte adresu a přihlašovací údaje.",
   "m_0e41ba4c3969f2": "Časový limit požadavku (sekundy)",
   "m_0e42e429015d1f": "Obnovit metadata katalogu",
@@ -13295,6 +13297,7 @@
   "m_1a95b746775fa7": "Vnitřní stín",
   "m_1a964aa02e1950": "Bez popisu",
   "m_1a9713115a648d": "Ether se nemohl spojit s databázovým serverem při spouštění obnovené zálohy.",
+  "m_1a972ab8a0e900": "Přesun databáze čeká na náročnou práci na pozadí",
   "m_1a97bc0138da3b": {
     "few": "Vytvořeny {count} kolekce",
     "many": "Vytvořeno {count} kolekcí",

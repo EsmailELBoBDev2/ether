@@ -9,12 +9,12 @@ import (
 	"fmt"
 	"math/big"
 	"os"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 // MoveTestTarget creates an empty schema on the server named by
@@ -106,7 +106,13 @@ func startMoveWriter(db *sql.DB, first int64) *moveWriter {
 	w := &moveWriter{db: db, stop: make(chan struct{}), done: make(chan error, 1)}
 	w.next.Store(first)
 	go func() {
-		ctx := context.Background()
+		// Background work at full speed, like a catalogue import: it can
+		// outpace the replay, and the move holds it for its final
+		// convergence.
+		// halt cancels a write the move holds.
+		ctx, cancel := context.WithCancel(WithSQLiteBackgroundWriter(context.Background()))
+		defer cancel()
+		go func() { <-w.stop; cancel() }()
 		for i := 0; ; i++ {
 			select {
 			case <-w.stop:
@@ -117,13 +123,15 @@ func startMoveWriter(db *sql.DB, first int64) *moveWriter {
 			w.pause.Lock()
 			err := w.step(ctx, i)
 			w.pause.Unlock()
+			if err != nil && ctx.Err() != nil {
+				w.done <- nil
+				return
+			}
 			if err != nil {
 				w.done <- err
 				return
 			}
 			w.writes.Add(1)
-			// A busy server's pace, not a benchmark's: the replay keeps up.
-			time.Sleep(time.Millisecond)
 		}
 	}()
 	return w
@@ -272,6 +280,11 @@ func TestOnlineMoveConvergesUnderWrites(t *testing.T) {
 		if err := f.src.QueryRow(`PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logged, &done); err != nil {
 			return err
 		}
+		if busy != 0 && logged == -1 {
+			// The store's own WAL-budget checkpoint holds the checkpoint
+			// lock; a reader pinning a snapshot reports logged >= 0.
+			return nil
+		}
 		if busy != 0 || logged != done {
 			return fmt.Errorf("WAL pinned between chunks: busy=%d logged=%d checkpointed=%d", busy, logged, done)
 		}
@@ -313,7 +326,7 @@ func TestOnlineMoveConvergesUnderWrites(t *testing.T) {
 	if err := CheckRestoreFinished(context.Background(), f.pg); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("writes during the move: %d; cutover replayed %d, rechecked %d, %d statements", w.writes.Load(), report.Replayed, report.Rechecked, report.Statements)
+	t.Logf("writes during the move: %d (held %d times); cutover replayed %d, rechecked %d, %d statements", w.writes.Load(), BackgroundHoldWaits(context.Background(), f.src), report.Replayed, report.Rechecked, report.Statements)
 }
 
 var errCrash = errors.New("simulated crash")
@@ -577,5 +590,34 @@ func TestOnlineMoveCleansTextAndRefusesUnstorableKeys(t *testing.T) {
 	}
 	if err := m2.Abort(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Holding background writers stops a background write until the hold ends
+// and lets a foreground write through meanwhile.
+func TestHoldBackgroundWritersHoldsOnlyBackgroundWork(t *testing.T) {
+	f := newMoveFixture(t, 10)
+	ctx := context.Background()
+	before := BackgroundHoldWaits(ctx, f.src)
+	release := HoldBackgroundWriters(ctx, f.src)
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.src.ExecContext(WithSQLiteBackgroundWriter(ctx), `UPDATE move_parent SET v=v+1 WHERE id=1`)
+		done <- err
+	}()
+	for BackgroundHoldWaits(ctx, f.src) == before {
+		runtime.Gosched()
+	}
+	if _, err := f.src.ExecContext(ctx, `UPDATE move_parent SET v=v+1 WHERE id=2`); err != nil {
+		t.Fatalf("foreground write during the hold: %v", err)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("background write finished during the hold: %v", err)
+	default:
+	}
+	release()
+	if err := <-done; err != nil {
+		t.Fatalf("background write after the hold: %v", err)
 	}
 }

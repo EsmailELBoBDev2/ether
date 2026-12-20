@@ -123,6 +123,10 @@ type restoreRun struct {
 	// online move records each finished step (a trigger replay, a restore
 	// hook) in the step's own transaction and skips it after a restart.
 	checkpoint *finishCheckpoint
+	// beforeCommit, when set, runs in each step's transaction just before
+	// it commits (an online move records the copied tables its ending
+	// wrote).
+	beforeCommit func(context.Context, *sql.Tx) error
 }
 
 // finishCheckpoint is the set of finished ending steps and how to record one.
@@ -166,6 +170,11 @@ func (r *restoreRun) step(ctx context.Context) (*sql.Tx, error) {
 		return r.tx, nil
 	}
 	tx := r.tx
+	if r.beforeCommit != nil {
+		if err := r.beforeCommit(ctx, tx); err != nil {
+			return nil, err
+		}
+	}
 	r.tx = nil
 	if err := tx.Commit(); err != nil {
 		return nil, err

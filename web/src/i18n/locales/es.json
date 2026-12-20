@@ -4471,6 +4471,7 @@
   "m_0929d11025eff2": "200 títulos.",
   "m_092a74ec064c93": "Cortinillas, sintonías, logotipos y fuentes",
   "m_092a782bcbb664": "Crea un bot con BotFather, envíale primero un mensaje y luego introduce su token y el ID del chat de destino. Los ID de chats de grupo pueden ser negativos.",
+  "m_092aa41f6f762e": "Ether está copiando tus datos a PostgreSQL y mientras tanto sigue trabajando con SQLite. La base de datos cambia más rápido de lo que la copia puede alcanzar, así que el cambio espera hasta que eso se calme.",
   "m_092b014127bbb3": "Sincronizado desde Prowlarr",
   "m_092b213bf2afe9": "Traza {n}",
   "m_092d454e6358e6": "Archivo total (GiB)",
@@ -6897,6 +6898,7 @@
   "m_0e3e410f6359f9": "Transferencia de liderazgo solicitada",
   "m_0e3f31d2e6567e": "Todos los públicos",
   "m_0e3f51b17871c6": "Se agotó el tiempo de descarga. Revisa el enlace e inténtalo de nuevo.",
+  "m_0e4059c27aa9b5": "Trabajo en segundo plano en pausa hasta el cambio",
   "m_0e40ab3a430e3c": "No se pudo leer la configuración de NZBGet. Comprueba la dirección y las credenciales.",
   "m_0e41ba4c3969f2": "Tiempo de espera de solicitud (segundos)",
   "m_0e42e429015d1f": "Actualizar los metadatos del catálogo",
@@ -13028,6 +13030,7 @@
   "m_1a95b746775fa7": "Sombra interior",
   "m_1a964aa02e1950": "Sin descripción",
   "m_1a9713115a648d": "Ether no pudo conectar con el servidor de base de datos al iniciar la copia de seguridad restaurada.",
+  "m_1a972ab8a0e900": "El traslado de la base de datos espera a un trabajo pesado en segundo plano",
   "m_1a97bc0138da3b": {
     "many": "Se crearon {count} colecciones",
     "one": "Se creó {count} colección",

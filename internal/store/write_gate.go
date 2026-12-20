@@ -103,6 +103,12 @@ type writeGate struct {
 	// holderIndexBuild says the holder's turn is an online index build's
 	// (withSQLiteIdleWriter).
 	holderIndexBuild bool
+	// bgHeld, while background writers are held (holdBackground), is
+	// closed when the last hold ends; bgHolds counts the holds and
+	// bgWaits the writers that waited for one.
+	bgHeld  chan struct{}
+	bgHolds int
+	bgWaits atomic.Int64
 }
 
 // queueWaitLocked is how long a new writer waits for the gate: the plain
@@ -339,6 +345,83 @@ func (g *writeGate) admitBackground(ctx context.Context) error {
 
 func (g *writeGate) endBackground() { <-g.bg }
 
+// holdBackground keeps every background writer (one whose context is
+// marked WithSQLiteBackgroundWriter: catalogue syncs, folds, backfills,
+// index builds) from taking a new writer turn until release. Foreground
+// writers, the ones serving clients, are not held. A background
+// transaction that already holds its turn finishes it.
+func (g *writeGate) holdBackground() (release func()) {
+	g.mu.Lock()
+	if g.bgHolds == 0 {
+		g.bgHeld = make(chan struct{})
+	}
+	g.bgHolds++
+	g.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			g.mu.Lock()
+			if g.bgHolds--; g.bgHolds == 0 {
+				close(g.bgHeld)
+				g.bgHeld = nil
+			}
+			g.mu.Unlock()
+		})
+	}
+}
+
+// backgroundHoldExemptKey marks the background writes of the work that
+// took a hold (the online move trimming its journal): they pass it.
+type backgroundHoldExemptKey struct{}
+
+func passBackgroundHold(ctx context.Context) context.Context {
+	return context.WithValue(ctx, backgroundHoldExemptKey{}, true)
+}
+
+// waitBackgroundHold waits while background writers are held, holding
+// nothing.
+func (g *writeGate) waitBackgroundHold(ctx context.Context) error {
+	if ctx.Value(backgroundHoldExemptKey{}) != nil {
+		return nil
+	}
+	g.mu.Lock()
+	held := g.bgHeld
+	g.mu.Unlock()
+	if held == nil {
+		return nil
+	}
+	g.bgWaits.Add(1)
+	censusBackgroundHoldWait(ctx)
+	if finish := trackQueryWait(ctx, backgroundAdmission); finish != nil {
+		defer finish()
+	}
+	select {
+	case <-held:
+		return nil
+	case <-ctx.Done():
+		return writerWaitError(ctx.Err())
+	}
+}
+
+// HoldBackgroundWriters holds db's background writers (holdBackground)
+// until release. On PostgreSQL and in-memory databases it holds nothing.
+func HoldBackgroundWriters(ctx context.Context, db *sql.DB) (release func()) {
+	g := gateOfDB(ctx, db)
+	if g == nil {
+		return func() {}
+	}
+	return g.holdBackground()
+}
+
+// BackgroundHoldWaits counts the background writers of db that waited for
+// a hold (HoldBackgroundWriters) so far.
+func BackgroundHoldWaits(ctx context.Context, db *sql.DB) int64 {
+	if g := gateOfDB(ctx, db); g != nil {
+		return g.bgWaits.Load()
+	}
+	return 0
+}
+
 // ErrWriteGateBusy is the error of a write run under
 // WithoutSQLiteWriterWait while this process's other writer holds the
 // gate: the write did not queue. A write that queued and reached its
@@ -426,13 +509,20 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 	if err := ctx.Err(); err != nil {
 		return writerWaitError(err)
 	}
-	start := time.Now()
 	lowPriority := ctx.Value(sqliteBackgroundWriterKey{}) != nil
-	if lowPriority && QueryStatsFrom(ctx) != nil {
+	switch {
+	case lowPriority && QueryStatsFrom(ctx) != nil:
 		// A request waits on this write: it is a client's, whatever its
-		// context says. The census fails it (see RequestBackgroundTurns).
+		// context says. The census fails it (see RequestBackgroundTurns),
+		// and a hold on background writers does not park it.
 		censusRequestBackgroundTurn(ctx)
+	case lowPriority:
+		if err := g.waitBackgroundHold(ctx); err != nil {
+			return err
+		}
 	}
+	// The wait for a turn starts here: time held by a hold is not queueing.
+	start := time.Now()
 	// Only RunChunkTx marks a chunk. While the WAL is over its budget a
 	// chunk gets no turn and no place in the queue: its caller waits for
 	// the WAL holding nothing (see wal_hold.go).

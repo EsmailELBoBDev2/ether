@@ -32,8 +32,9 @@ import (
 // are kept current by every replay (track), so the cutover reports them
 // without reading the table again.
 
-// verifyAll checks every table that is not verified.
-func (m *OnlineMove) verifyAll(ctx context.Context) error {
+// verifyAll checks every table that is not verified; with only, just the
+// tables it selects.
+func (m *OnlineMove) verifyAll(ctx context.Context, only func(*moveTable) bool) error {
 	done := 0
 	for _, t := range m.tables {
 		if t.verified {
@@ -41,7 +42,7 @@ func (m *OnlineMove) verifyAll(ctx context.Context) error {
 		}
 	}
 	for _, t := range m.tables {
-		if t.verified {
+		if t.verified || (only != nil && !only(t)) {
 			continue
 		}
 		m.progress(OnlineMoveProgress{Stage: "verify", Tables: done, Total: len(m.tables)})
@@ -90,9 +91,15 @@ func (m *OnlineMove) journalKeys(ctx context.Context, q queryer, table string, a
 const verifyMaxMissing = 10000
 
 func (m *OnlineMove) verifyTable(ctx context.Context, t *moveTable) error {
-	if _, err := m.catchUp(ctx); err != nil {
+	// Up to what is recorded now; the check accepts any later change.
+	if _, err := m.replay(ctx, 0); err != nil {
 		return err
 	}
+	lag, err := m.lag(ctx)
+	if err != nil {
+		return err
+	}
+	m.watchBacklog(ctx, lag, m.phase == movePhaseCopy, "backlog while checking "+t.name)
 	s0 := m.applied
 	tx := m.tx()
 	if err := m.nullKeys(ctx, t); err != nil {
@@ -115,6 +122,19 @@ func (m *OnlineMove) verifyTable(ctx context.Context, t *moveTable) error {
 	rows, err = tx.QueryContext(ctx, `SELECT `+quotedList(t.dstCols)+` FROM `+quoteIdent(t.name))
 	if err != nil {
 		return err
+	}
+	if t.owned && m.phase != movePhaseCopy {
+		// After the finish its rows are the hooks' and triggers': counted
+		// for the report, not compared. (Before the finish it is checked
+		// like any table.)
+		if err := scanRows(rows, len(t.dstCols), func(vals []any) error {
+			count++
+			sum += t.row(vals).hash
+			return nil
+		}); err != nil {
+			return err
+		}
+		return m.markVerified(ctx, t, s0, count, sum)
 	}
 	var batch []string
 	check := func() error {
@@ -159,7 +179,7 @@ func (m *OnlineMove) verifyTable(ctx context.Context, t *moveTable) error {
 		if err != nil {
 			return err
 		}
-		raw, last, err := m.readChunk(ctx, src, t, cursor, m.o.ChunkRows)
+		raw, last, err := m.readChunk(ctx, src, t, cursor, "", m.o.ChunkRows)
 		var head int64
 		if err == nil {
 			err = src.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq),0) FROM `+moveJournal).Scan(&head)
@@ -215,7 +235,12 @@ func (m *OnlineMove) verifyTable(ctx context.Context, t *moveTable) error {
 			}
 		}
 	}
-	tx = m.tx()
+	return m.markVerified(ctx, t, s0, count, sum)
+}
+
+// markVerified records t as verified at journal position s0.
+func (m *OnlineMove) markVerified(ctx context.Context, t *moveTable, s0, count int64, sum uint64) error {
+	tx := m.tx()
 	if _, err := tx.ExecContext(ctx, `DELETE FROM `+moveKeysTable+` WHERE kind='recheck' AND tbl=?`, t.name); err != nil {
 		return err
 	}
@@ -312,6 +337,9 @@ func (m *OnlineMove) Cutover(ctx context.Context) (*OnlineMoveReport, error) {
 	stmts := 0
 	m.stmts = &stmts
 	defer func() { m.stmts = nil }()
+	// Background writers held for the final convergence resume once the
+	// cutover ends; on SQLite only if it failed.
+	defer m.releaseBackground()
 	report := &OnlineMoveReport{}
 	var err error
 	if report.Replayed, err = m.replay(ctx, 0); err != nil {
@@ -388,7 +416,7 @@ func (m *OnlineMove) Cutover(ctx context.Context) (*OnlineMoveReport, error) {
 	}
 	stmts++
 	for _, t := range m.tables {
-		report.Tables = append(report.Tables, OnlineMoveTableReport{Table: t.name, Rows: t.count, Checksum: t.sum})
+		report.Tables = append(report.Tables, OnlineMoveTableReport{Table: t.name, Rows: t.count, Checksum: t.sum, Owned: t.owned})
 	}
 	slices.SortFunc(report.Tables, func(a, b OnlineMoveTableReport) int {
 		if a.Table < b.Table {
@@ -434,7 +462,7 @@ func (m *OnlineMove) recheck(ctx context.Context) (int, error) {
 	defer src.Rollback()
 	for table, list := range keys {
 		t := m.byName[table]
-		if t == nil {
+		if t == nil || t.owned {
 			continue
 		}
 		mine, err := m.fetch(ctx, src, t, list, true)
@@ -461,6 +489,9 @@ func (m *OnlineMove) recheck(ctx context.Context) (int, error) {
 // order. Each side is read on its own, with the rows normalized as the
 // move compares them, so equal reports mean equal tables. Tests use it to
 // check a finished move independently of the move's own bookkeeping.
+// Tables a restore hook maintains are left out: on PostgreSQL their rows
+// are the hook's (moveTable.owned). So should be the other tables the
+// move's report marks Owned.
 func MoveChecksums(ctx context.Context, src, pg *sql.DB) (sqlite, postgres []OnlineMoveTableReport, err error) {
 	m := &OnlineMove{src: src, pg: pg, byName: map[string]*moveTable{}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	m.run = &restoreRun{db: pg}
@@ -472,10 +503,13 @@ func MoveChecksums(ctx context.Context, src, pg *sql.DB) (sqlite, postgres []Onl
 		return nil, nil, err
 	}
 	for _, t := range m.tables {
+		if t.owned {
+			continue
+		}
 		lite := OnlineMoveTableReport{Table: t.name}
 		cursor := ""
 		for {
-			raw, last, err := m.readChunk(ctx, src, t, cursor, 1000)
+			raw, last, err := m.readChunk(ctx, src, t, cursor, "", 1000)
 			if err != nil {
 				return nil, nil, fmt.Errorf("%s: %w", t.name, err)
 			}

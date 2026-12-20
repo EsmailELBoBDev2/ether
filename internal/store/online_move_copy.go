@@ -199,6 +199,20 @@ func normalizeKeyValue(v any, kind string) any {
 	return v
 }
 
+// targetKeyArgs turns canonical key values into PostgreSQL arguments: a
+// boolean key column takes text, as writeRows binds it (a canonical key
+// holds a flag as 0 or 1).
+func (t *moveTable) targetKeyArgs(vals []any) []any {
+	for i, p := range t.pk {
+		if i < len(vals) && t.dst[p].boolean {
+			if n, ok := vals[i].(int64); ok {
+				vals[i] = strconv.FormatBool(n != 0)
+			}
+		}
+	}
+	return vals
+}
+
 // keyValues turns a canonical key into query arguments.
 func (t *moveTable) keyValues(key string) ([]any, error) {
 	vals, err := parseKey(key)
@@ -306,15 +320,26 @@ func scanRows(rows *sql.Rows, width int, each func([]any) error) error {
 }
 
 // readChunk reads up to n rows of t after cursor (a canonical SQLite key,
-// "" for the start) in key order, in one short read.
-func (m *OnlineMove) readChunk(ctx context.Context, q queryer, t *moveTable, cursor string, n int) (rows [][]any, last string, err error) {
+// "" for the start) in key order, in one short read, and none past end
+// when end is set.
+func (m *OnlineMove) readChunk(ctx context.Context, q queryer, t *moveTable, cursor, end string, n int) (rows [][]any, last string, err error) {
 	query := `SELECT ` + quotedList(t.srcCols) + ` FROM ` + quoteIdent(t.name)
-	var args []any
-	if cursor != "" {
-		if args, err = t.keyValues(cursor); err != nil {
+	var args, conds []any
+	var where []string
+	for _, b := range []struct{ key, op string }{{cursor, " > "}, {end, " <= "}} {
+		if b.key == "" {
+			continue
+		}
+		vals, err := t.keyValues(b.key)
+		if err != nil {
 			return nil, "", err
 		}
-		query += ` WHERE ` + t.keyList(false) + ` > ` + t.tuple()
+		conds = append(conds, vals...)
+		where = append(where, t.keyList(false)+b.op+t.tuple())
+	}
+	if len(where) > 0 {
+		args = conds
+		query += ` WHERE ` + strings.Join(where, " AND ")
 	}
 	orderBy := make([]string, len(t.pk))
 	for i, p := range t.pk {
@@ -337,6 +362,29 @@ func (m *OnlineMove) readChunk(ctx context.Context, q queryer, t *moveTable, cur
 		key[i] = rows[len(rows)-1][p]
 	}
 	return rows, formatKey(key), nil
+}
+
+// lastKey is the greatest key t holds now, or "" when it is empty.
+func (m *OnlineMove) lastKey(ctx context.Context, t *moveTable) (string, error) {
+	cols := make([]string, len(t.pk))
+	desc := make([]string, len(t.pk))
+	for i, p := range t.pk {
+		cols[i] = quoteIdent(t.srcCols[p])
+		desc[i] = cols[i] + " DESC"
+	}
+	key := make([]any, len(t.pk))
+	ptrs := make([]any, len(t.pk))
+	for i := range key {
+		ptrs[i] = &key[i]
+	}
+	err := m.src.QueryRowContext(ctx, `SELECT `+strings.Join(cols, ",")+` FROM `+quoteIdent(t.name)+` ORDER BY `+strings.Join(desc, ",")+` LIMIT 1`).Scan(ptrs...)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return formatKey(key), nil
 }
 
 // nullKeys reports whether t holds a row with a NULL key column, which a
@@ -418,6 +466,18 @@ func (t *moveTable) batchRows() int {
 	return min(restoreBatchRows, max(1, restoreBatchParams/len(t.dstCols)))
 }
 
+// appendBindArgs appends one row's values as PostgreSQL arguments: a Go
+// bool binds as 0/1 (pgdriver.go), and a boolean column takes text.
+func appendBindArgs(args []any, vals []any) []any {
+	for _, v := range vals {
+		if b, ok := v.(bool); ok {
+			v = strconv.FormatBool(b)
+		}
+		args = append(args, v)
+	}
+	return args
+}
+
 // writeRows upserts rows into PostgreSQL. Rows PostgreSQL refuses for now
 // are returned by key for the retry set; any other error fails.
 func (m *OnlineMove) writeRows(ctx context.Context, tx *sql.Tx, t *moveTable, rows []moveRow) (refused []string, err error) {
@@ -426,13 +486,7 @@ func (m *OnlineMove) writeRows(ctx context.Context, tx *sql.Tx, t *moveTable, ro
 		part := rows[start:min(start+batch, len(rows))]
 		args := make([]any, 0, len(part)*len(t.dstCols))
 		for _, r := range part {
-			for _, v := range r.vals {
-				if b, ok := v.(bool); ok {
-					// A Go bool binds as 0/1 (pgdriver.go); a boolean column takes text.
-					v = strconv.FormatBool(b)
-				}
-				args = append(args, v)
-			}
+			args = appendBindArgs(args, r.vals)
 		}
 		if _, err := m.exec(ctx, tx, `SAVEPOINT ether_move_batch`); err != nil {
 			return nil, err
@@ -455,7 +509,7 @@ func (m *OnlineMove) writeRows(ctx context.Context, tx *sql.Tx, t *moveTable, ro
 			if _, err := m.exec(ctx, tx, `SAVEPOINT ether_move_row`); err != nil {
 				return nil, err
 			}
-			if _, err := m.exec(ctx, tx, one, r.vals...); err != nil {
+			if _, err := m.exec(ctx, tx, one, appendBindArgs(nil, r.vals)...); err != nil {
 				if !retryable(err) {
 					return nil, fmt.Errorf("write %s: %w", t.name, err)
 				}
@@ -489,7 +543,7 @@ func (m *OnlineMove) deleteKeys(ctx context.Context, tx *sql.Tx, t *moveTable, k
 			if err != nil {
 				return nil, err
 			}
-			args = append(args, v...)
+			args = append(args, t.targetKeyArgs(v)...)
 		}
 		if _, err := m.exec(ctx, tx, `SAVEPOINT ether_move_batch`); err != nil {
 			return nil, err
@@ -527,6 +581,9 @@ func (m *OnlineMove) fetch(ctx context.Context, q queryer, t *moveTable, keys []
 			v, err := t.keyValues(k)
 			if err != nil {
 				return nil, err
+			}
+			if !src {
+				v = t.targetKeyArgs(v)
 			}
 			args = append(args, v...)
 		}
@@ -599,8 +656,15 @@ func (m *OnlineMove) copyTable(ctx context.Context, t *moveTable, done int) erro
 		}
 		t.phase, t.cursor, t.rows = tableLoading, "", 0
 	}
+	// Rows past the last key at this point were written after the change
+	// capture began, so the journal carries them; copying only up to it
+	// lets the copy end however fast rows are added.
+	end, err := m.lastKey(ctx, t)
+	if err != nil {
+		return err
+	}
 	for {
-		raw, last, err := m.readChunk(ctx, m.src, t, t.cursor, m.o.ChunkRows)
+		raw, last, err := m.readChunk(ctx, m.src, t, t.cursor, end, m.o.ChunkRows)
 		if err != nil {
 			return err
 		}
@@ -637,6 +701,11 @@ func (m *OnlineMove) copyTable(ctx context.Context, t *moveTable, done int) erro
 		if _, err := m.replay(ctx, m.o.ReplayRows); err != nil {
 			return err
 		}
+		lag, err := m.lag(ctx)
+		if err != nil {
+			return err
+		}
+		m.watchBacklog(ctx, lag, true, "backlog while copying "+t.name)
 		if len(raw) < m.o.ChunkRows {
 			break
 		}
@@ -659,7 +728,7 @@ func (m *OnlineMove) copyTable(ctx context.Context, t *moveTable, done int) erro
 			return err
 		}
 	}
-	_, err := m.step(ctx)
+	_, err = m.step(ctx)
 	return err
 }
 
@@ -743,11 +812,19 @@ func (m *OnlineMove) readJournal(ctx context.Context, q queryer, after int64, li
 // journal is empty when limit is 0) and the retry set. It returns the
 // journal entries applied.
 func (m *OnlineMove) replay(ctx context.Context, limit int) (int, error) {
+	var head int64
+	if limit == 0 {
+		// Everything recorded so far, not what the application writes
+		// meanwhile: a writer as fast as the replay would keep it going.
+		if err := m.src.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq),0) FROM `+moveJournal).Scan(&head); err != nil {
+			return 0, err
+		}
+	}
 	total := 0
 	for {
 		n, err := m.replayRound(ctx, limit)
 		total += n
-		if err != nil || limit > 0 || n == 0 {
+		if err != nil || limit > 0 || n == 0 || m.applied >= head {
 			return total, err
 		}
 	}
@@ -995,6 +1072,8 @@ func (m *OnlineMove) trim(ctx context.Context) error {
 		// Nothing writes SQLite during the cutover, which drops the journal at its end.
 		return nil
 	}
+	// The move's own writes pass the hold it takes on background writers.
+	ctx = passBackgroundHold(ctx)
 	for {
 		var n int64
 		err := RunChunkTx(ctx, m.src, func(tx *sql.Tx) error {

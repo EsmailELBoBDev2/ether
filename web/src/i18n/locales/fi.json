@@ -4385,6 +4385,7 @@
   "m_0929d11025eff2": "200 nimikettä.",
   "m_092a74ec064c93": "Tunnarit, jinglet, logot ja fontit",
   "m_092a782bcbb664": "Luo botti BotFatherilla, lähetä sille ensin viesti ja anna sitten sen botin token ja kohteen keskustelun tunnus. Ryhmäkeskustelujen tunnukset voivat olla negatiivisia.",
+  "m_092aa41f6f762e": "Ether kopioi tietojasi PostgreSQL:ään ja jatkaa sillä välin töitä SQLitellä. Tietokanta muuttuu nopeammin kuin kopio ehtii perässä, joten vaihto odottaa, kunnes tahti hidastuu.",
   "m_092b014127bbb3": "Synkronoitu Prowlarrista",
   "m_092b213bf2afe9": "Jälki {n}",
   "m_092d454e6358e6": "Arkisto yhteensä (GiB)",
@@ -6763,6 +6764,7 @@
   "m_0e3e410f6359f9": "Johtajuuden siirto pyydetty",
   "m_0e3f31d2e6567e": "Kaikille",
   "m_0e3f51b17871c6": "Lataus aikakatkaistiin. Tarkista linkki ja yritä uudelleen.",
+  "m_0e4059c27aa9b5": "Taustatyö keskeytetty vaihtoon asti",
   "m_0e40ab3a430e3c": "NZBGetin asetuksia ei voitu lukea. Tarkista osoite ja kirjautumistiedot.",
   "m_0e41ba4c3969f2": "Pyynnön aikakatkaisu (sekuntia)",
   "m_0e42e429015d1f": "Päivitä luettelon metatiedot",
@@ -12772,6 +12774,7 @@
   "m_1a95b746775fa7": "Sisävarjo",
   "m_1a964aa02e1950": "Ei kuvausta",
   "m_1a9713115a648d": "Ether ei saanut yhteyttä tietokantapalvelimeen palautettua varmuuskopiota käynnistettäessä.",
+  "m_1a972ab8a0e900": "Tietokannan siirto odottaa raskasta taustatyötä",
   "m_1a97bc0138da3b": {
     "one": "Luotiin {count} kokoelma",
     "other": "Luotiin {count} kokoelmaa"

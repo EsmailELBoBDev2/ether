@@ -4471,6 +4471,7 @@
   "m_0929d11025eff2": "200 titoli.",
   "m_092a74ec064c93": "Stacchi, jingle, loghi e font",
   "m_092a782bcbb664": "Crea un bot con BotFather, scrivigli un messaggio per primo, poi inserisci il suo token e l'ID della chat di destinazione. Gli ID delle chat di gruppo possono essere negativi.",
+  "m_092aa41f6f762e": "Ether sta copiando i tuoi dati su PostgreSQL e nel frattempo continua a lavorare su SQLite. Il database cambia più in fretta di quanto la copia riesca a recuperare, quindi il passaggio aspetta che rallenti.",
   "m_092b014127bbb3": "Sincronizzato da Prowlarr",
   "m_092b213bf2afe9": "Traccia {n}",
   "m_092d454e6358e6": "Archivio totale (GiB)",
@@ -6897,6 +6898,7 @@
   "m_0e3e410f6359f9": "Trasferimento leadership richiesto",
   "m_0e3f31d2e6567e": "Per tutti",
   "m_0e3f51b17871c6": "Tempo scaduto durante il download. Controlla il link e riprova.",
+  "m_0e4059c27aa9b5": "Lavoro in background sospeso fino al passaggio",
   "m_0e40ab3a430e3c": "Impossibile leggere le impostazioni di NZBGet. Controlla l’indirizzo e le credenziali.",
   "m_0e41ba4c3969f2": "Timeout richiesta (secondi)",
   "m_0e42e429015d1f": "Aggiorna i metadati del catalogo",
@@ -13032,6 +13034,7 @@
   "m_1a95b746775fa7": "Ombra interna",
   "m_1a964aa02e1950": "Nessuna descrizione",
   "m_1a9713115a648d": "Ether non è riuscito a raggiungere il server del database durante l'avvio del backup ripristinato.",
+  "m_1a972ab8a0e900": "Lo spostamento del database attende un lavoro pesante in background",
   "m_1a97bc0138da3b": {
     "many": "Create {count} collezioni",
     "one": "Creata {count} collezione",

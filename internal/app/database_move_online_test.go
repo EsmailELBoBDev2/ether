@@ -329,7 +329,6 @@ func startMoveClients(h *moveHarness, jellyfin string) *moveClients {
 					_, _ = io.Copy(io.Discard, resp.Body)
 					resp.Body.Close()
 				}
-				time.Sleep(2 * time.Millisecond)
 			}
 		}()
 	}
@@ -412,7 +411,7 @@ func newTableWriter(t *testing.T, db *sql.DB) *tableWriter {
 		}
 	}
 	for _, e := range all {
-		if strings.HasPrefix(e.name, "ether_move") || slices.Contains(virtual, e.name) ||
+		if strings.HasPrefix(e.name, "ether_move") || writerSkips[e.name] || slices.Contains(virtual, e.name) ||
 			slices.ContainsFunc(virtual, func(v string) bool { return strings.HasPrefix(e.name, v+"_") }) {
 			continue
 		}
@@ -471,6 +470,11 @@ func newTableWriter(t *testing.T, db *sql.DB) *tableWriter {
 	}
 	return w
 }
+
+// writerSkips are tables whose generated rows Ether itself cannot read:
+// livetv_owner_groups.data is the owner's channel groups as a JSON array,
+// which the server and PostgreSQL's triggers parse.
+var writerSkips = map[string]bool{"livetv_owner_groups": true}
 
 func colPK(t *writerTable, name string) int {
 	for _, c := range t.cols {
@@ -671,11 +675,18 @@ func (w *tableWriter) seed(t *testing.T, rounds int) {
 	}
 }
 
-// run changes every table in turn until halted or the database closes.
+// run changes every table in turn, as fast as SQLite takes the writes,
+// until halted or the database closes. It writes as background work, like
+// a catalogue import running flat out: such a writer outpaces the replay,
+// and the move must still reach its switch (it holds background writers
+// for its final convergence).
 func (w *tableWriter) run() {
 	go func() {
 		defer close(w.done)
-		ctx := context.Background()
+		// halt cancels a write the move holds.
+		ctx, cancel := context.WithCancel(store.WithSQLiteBackgroundWriter(context.Background()))
+		defer cancel()
+		go func() { <-w.stop; cancel() }()
 		for {
 			for _, t := range w.tables {
 				select {
@@ -688,6 +699,7 @@ func (w *tableWriter) run() {
 						return
 					}
 				}
+				time.Sleep(2 * time.Millisecond)
 			}
 			w.rounds.Add(1)
 		}
@@ -723,8 +735,10 @@ func (w *tableWriter) summary() (tables, inserted, updated, deleted int) {
 func quoteIdentTest(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
 
 // compareFrozen checks the frozen SQLite file against the target, table
-// by table: row counts and content checksums.
-func compareFrozen(t *testing.T, dir, target string) int {
+// by table: row counts and content checksums. Tables the move's ending
+// owns (the "owned" list the switch logs) hold PostgreSQL's rows and are
+// left out.
+func compareFrozen(t *testing.T, dir, target, logs string) int {
 	t.Helper()
 	ctx := context.Background()
 	lite, err := store.OpenSQLiteReader(filepath.Join(dir, "ether.db"), 2)
@@ -741,8 +755,24 @@ func compareFrozen(t *testing.T, dir, target string) int {
 	if err != nil {
 		t.Fatal(err)
 	}
+	owned := map[string]bool{}
+	if i := strings.LastIndex(logs, `msg="database move: copy verified"`); i >= 0 {
+		line := logs[i:]
+		if end := strings.IndexByte(line, '\n'); end >= 0 {
+			line = line[:end]
+		}
+		if _, list, ok := strings.Cut(line, " owned="); ok {
+			list, _, _ = strings.Cut(list, " ")
+			for _, name := range strings.Split(strings.Trim(list, `"`), ",") {
+				owned[name] = name != ""
+			}
+		}
+	}
 	var rows int64
 	for i := range mine {
+		if owned[mine[i].Table] {
+			continue
+		}
 		if mine[i] != theirs[i] {
 			t.Errorf("%s: SQLite %d rows (checksum %x), PostgreSQL %d rows (checksum %x)", mine[i].Table, mine[i].Rows, mine[i].Checksum, theirs[i].Rows, theirs[i].Checksum)
 		}
@@ -779,7 +809,7 @@ func TestDatabaseMoveOnlineServesThroughout(t *testing.T) {
 		// Between the cutover and the PostgreSQL server's start.
 		if n == 1 {
 			w.halt()
-			compared <- compareFrozen(t, h.dir, target)
+			compared <- compareFrozen(t, h.dir, target, h.logs.String())
 		}
 	}
 	h.start()
@@ -807,11 +837,15 @@ func TestDatabaseMoveOnlineServesThroughout(t *testing.T) {
 	if got := jellyfinAddress(t, b); got == "" {
 		t.Fatal("no Jellyfin listener after the move")
 	}
-	time.Sleep(200 * time.Millisecond) // a few more client rounds on PostgreSQL
+	// Twenty more client answers on PostgreSQL.
+	for after := clients.total.Load() + 20; clients.total.Load() < after; {
+		time.Sleep(5 * time.Millisecond)
+	}
 	clients.halt(t)
 	tables := <-compared
 	all, inserted, updated, deleted := w.summary()
-	t.Logf("during the move the writer changed %d tables: inserts in %d, updates in %d, deletes in %d (%d rounds)", all, inserted, updated, deleted, w.rounds.Load())
+	t.Logf("during the move the writer changed %d tables: inserts in %d, updates in %d, deletes in %d (%d rounds); its writes waited for the move's hold %d times",
+		all, inserted, updated, deleted, w.rounds.Load(), store.BackgroundHoldWaits(context.Background(), w.db))
 	if inserted == 0 || updated == 0 || deleted == 0 || tables == 0 {
 		t.Fatal("the move ran without writes")
 	}

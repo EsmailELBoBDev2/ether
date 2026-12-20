@@ -21,6 +21,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/extend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
+	"github.com/braedonsaunders/ether/internal/problems"
 	"github.com/braedonsaunders/ether/internal/startup"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -318,9 +319,22 @@ func (m *databaseMove) serving(a *App) {
 func (m *databaseMove) runOnline(ctx context.Context, a *App, url string) {
 	err := waitForUpgrade(ctx, a.db)
 	var mv *store.OnlineMove
+	waiting := false
+	defer func() {
+		if waiting {
+			m.reportWaiting(a, false)
+		}
+	}()
 	if err == nil {
 		o := store.OnlineMoveOptions{
-			Source: a.db, TargetURL: url, Logger: m.log.With("component", "database-move"), Progress: m.onlineProgress,
+			Source: a.db, TargetURL: url, Logger: m.log.With("component", "database-move"),
+			Progress: func(p store.OnlineMoveProgress) {
+				m.onlineProgress(p)
+				if p.Waiting != waiting {
+					waiting = p.Waiting
+					m.reportWaiting(a, waiting)
+				}
+			},
 			ChunkRows: a.opts.moveChunkRows,
 		}
 		if hook := a.opts.moveAfterChunk; hook != nil {
@@ -372,6 +386,26 @@ func (m *databaseMove) runOnline(ctx context.Context, a *App, url string) {
 	}
 }
 
+// reportWaiting opens the owner's problem while the move cannot catch up
+// with the database's writes, and resolves it once it can or the move ends.
+func (m *databaseMove) reportWaiting(a *App, waiting bool) {
+	svc := a.problemsService()
+	if svc == nil {
+		return
+	}
+	const subjectID = "database-move"
+	ctx := context.WithoutCancel(context.Background())
+	if waiting {
+		svc.Report(ctx, problems.Occurrence{
+			Type:    problems.TypeDatabaseMoveWaiting,
+			Subject: problems.Subject{Kind: "database", ID: subjectID, Name: "PostgreSQL"},
+			Text:    "The database move waits for writes to slow down",
+		})
+		return
+	}
+	svc.Recover(ctx, problems.TypeDatabaseMoveWaiting, subjectID, "The database move caught up")
+}
+
 // waitForUpgrade waits until SQLite has no online upgrade work left: the
 // move copies the finished schema.
 func waitForUpgrade(ctx context.Context, db *sql.DB) error {
@@ -389,6 +423,17 @@ func waitForUpgrade(ctx context.Context, db *sql.DB) error {
 		case <-time.After(5 * time.Second):
 		}
 	}
+}
+
+// switchPending reports whether a move whose copy is ready waits for its
+// switch (takeSwitch).
+func (m *databaseMove) switchPending() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.switching != nil
 }
 
 // takeSwitch returns the move whose copy is ready, once.
@@ -436,7 +481,13 @@ func (m *databaseMove) switchOnline(ctx context.Context, sw *onlineSwitch) error
 		sw.move.Close()
 		lite.Close()
 	}()
-	m.log.Info("database move: copy verified", "tables", len(report.Tables), "replayed", report.Replayed,
+	var owned []string
+	for _, t := range report.Tables {
+		if t.Owned {
+			owned = append(owned, t.Table)
+		}
+	}
+	m.log.Info("database move: copy verified", "tables", len(report.Tables), "owned", strings.Join(owned, ","), "replayed", report.Replayed,
 		"rechecked", report.Rechecked, "statements", report.Statements, "took", time.Since(start).Round(time.Millisecond))
 	if err := clusterconfig.SwitchToPostgres(m.dir, sw.url, m.savePrevious); err != nil {
 		m.log.Error("database move: could not save the PostgreSQL settings", "err", err)

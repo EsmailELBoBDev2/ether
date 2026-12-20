@@ -4385,6 +4385,7 @@
   "m_0929d11025eff2": "200 titels.",
   "m_092a74ec064c93": "Bumpers, jingles, logo’s en lettertypen",
   "m_092a782bcbb664": "Maak een bot aan met BotFather, stuur eerst een bericht naar de bot en voer daarna het bottoken en de chat-ID van de bestemming in. Chat-ID's van groepen kunnen negatief zijn.",
+  "m_092aa41f6f762e": "Ether kopieert je gegevens naar PostgreSQL en blijft intussen op SQLite werken. De database verandert sneller dan de kopie kan bijhouden, dus de overstap wacht tot dat rustiger wordt.",
   "m_092b014127bbb3": "Gesynchroniseerd van Prowlarr",
   "m_092b213bf2afe9": "Trace {n}",
   "m_092d454e6358e6": "Archief totaal (GiB)",
@@ -6763,6 +6764,7 @@
   "m_0e3e410f6359f9": "Leiderschapsoverdracht aangevraagd",
   "m_0e3f31d2e6567e": "Alle leeftijden",
   "m_0e3f51b17871c6": "Time-out tijdens het downloaden. Controleer de link en probeer het opnieuw.",
+  "m_0e4059c27aa9b5": "Achtergrondwerk gepauzeerd tot de overstap",
   "m_0e40ab3a430e3c": "De NZBGet-instellingen konden niet worden gelezen. Controleer het adres en de inloggegevens.",
   "m_0e41ba4c3969f2": "Verzoektime-out (seconden)",
   "m_0e42e429015d1f": "Catalogusmetadata vernieuwen",
@@ -12772,6 +12774,7 @@
   "m_1a95b746775fa7": "Binnenschaduw",
   "m_1a964aa02e1950": "Geen samenvatting",
   "m_1a9713115a648d": "Ether kon de databaseserver niet bereiken bij het starten van de herstelde back-up.",
+  "m_1a972ab8a0e900": "De databaseverhuizing wacht op zwaar achtergrondwerk",
   "m_1a97bc0138da3b": {
     "one": "{count} collectie gemaakt",
     "other": "{count} collecties gemaakt"

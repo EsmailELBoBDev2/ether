@@ -4385,6 +4385,7 @@
   "m_0929d11025eff2": "200 titler.",
   "m_092a74ec064c93": "Vignetter, jingler, logoer og skrifttyper",
   "m_092a782bcbb664": "Opret en bot med BotFather, skriv til den først, og angiv derefter dens bot-token og destinationens chat-id. Gruppechat-id’er kan være negative.",
+  "m_092aa41f6f762e": "Ether kopierer dine data til PostgreSQL og arbejder videre på SQLite imens. Databasen ændrer sig hurtigere, end kopien kan nå at følge med, så skiftet venter, til det bliver roligere.",
   "m_092b014127bbb3": "Synkroniseret fra Prowlarr",
   "m_092b213bf2afe9": "Spor {n}",
   "m_092d454e6358e6": "Arkiv i alt (GiB)",
@@ -6763,6 +6764,7 @@
   "m_0e3e410f6359f9": "Ledelsesoverførsel anmodet",
   "m_0e3f31d2e6567e": "Alle aldre",
   "m_0e3f51b17871c6": "Tidsfristen udløb under download. Tjek linket, og prøv igen.",
+  "m_0e4059c27aa9b5": "Satte baggrundsarbejde på pause indtil skiftet",
   "m_0e40ab3a430e3c": "Kunne ikke læse NZBGet-indstillingerne. Kontrollér adressen og loginoplysningerne.",
   "m_0e41ba4c3969f2": "Timeout for forespørgsel (sekunder)",
   "m_0e42e429015d1f": "Opdatér katalogets metadata",
@@ -12772,6 +12774,7 @@
   "m_1a95b746775fa7": "Indvendig skygge",
   "m_1a964aa02e1950": "Ingen beskrivelse",
   "m_1a9713115a648d": "Ether kunne ikke få kontakt til databaseserveren under opstart af den gendannede sikkerhedskopi.",
+  "m_1a972ab8a0e900": "Databaseflytningen venter på tungt baggrundsarbejde",
   "m_1a97bc0138da3b": {
     "one": "Oprettede {count} samling",
     "other": "Oprettede {count} samlinger"

@@ -4385,6 +4385,7 @@
   "m_0929d11025eff2": "200 titlar.",
   "m_092a74ec064c93": "Vinjetter, jinglar, logotyper och typsnitt",
   "m_092a782bcbb664": "Skapa en bot med BotFather, skriv först till den och ange sedan dess bot-token och mottagarens chatt-ID. Gruppchatt-ID:n kan vara negativa.",
+  "m_092aa41f6f762e": "Ether kopierar dina data till PostgreSQL och fortsätter arbeta på SQLite under tiden. Databasen ändras snabbare än kopian hinner ikapp, så bytet väntar tills det lugnar sig.",
   "m_092b014127bbb3": "Synkad från Prowlarr",
   "m_092b213bf2afe9": "Spår {n}",
   "m_092d454e6358e6": "Arkiv totalt (GiB)",
@@ -6763,6 +6764,7 @@
   "m_0e3e410f6359f9": "Ledarskapsöverföring begärd",
   "m_0e3f31d2e6567e": "Alla åldrar",
   "m_0e3f51b17871c6": "Tidsgränsen överskreds vid nedladdning. Kontrollera länken och försök igen.",
+  "m_0e4059c27aa9b5": "Pausade bakgrundsarbete fram till bytet",
   "m_0e40ab3a430e3c": "Det gick inte att läsa NZBGet-inställningarna. Kontrollera adressen och inloggningsuppgifterna.",
   "m_0e41ba4c3969f2": "Tidsgräns för förfrågan (sekunder)",
   "m_0e42e429015d1f": "Uppdatera katalogens metadata",
@@ -12772,6 +12774,7 @@
   "m_1a95b746775fa7": "Inre skugga",
   "m_1a964aa02e1950": "Ingen beskrivning",
   "m_1a9713115a648d": "Ether kunde inte nå databasservern när den återställda säkerhetskopian startade.",
+  "m_1a972ab8a0e900": "Databasflytten väntar på tungt bakgrundsarbete",
   "m_1a97bc0138da3b": {
     "one": "Skapade {count} samling",
     "other": "Skapade {count} samlingar"

@@ -4385,6 +4385,7 @@
   "m_0929d11025eff2": "200 içerik.",
   "m_092a74ec064c93": "Jenerikler, cıngıllar, logolar ve yazı tipleri",
   "m_092a782bcbb664": "BotFather ile bir bot oluşturun, önce ona mesaj gönderin, ardından bot belirtecini ve hedef sohbet kimliğini girin. Grup sohbeti kimlikleri negatif olabilir.",
+  "m_092aa41f6f762e": "Ether verilerinizi PostgreSQL'e kopyalarken bu sırada SQLite üzerinde çalışmaya devam ediyor. Veritabanı, kopyanın yetişebileceğinden daha hızlı değişiyor, bu yüzden geçiş bu yavaşlayana kadar bekliyor.",
   "m_092b014127bbb3": "Prowlarr kaynağından eşitlendi",
   "m_092b213bf2afe9": "İz {n}",
   "m_092d454e6358e6": "Arşiv toplamı (GiB)",
@@ -6754,6 +6755,7 @@
   "m_0e3e410f6359f9": "Liderlik devri istendi",
   "m_0e3f31d2e6567e": "Genel izleyici",
   "m_0e3f51b17871c6": "İndirme sırasında zaman aşımı oluştu. Bağlantıyı kontrol edip tekrar deneyin.",
+  "m_0e4059c27aa9b5": "Arka plan işleri geçişe kadar duraklatıldı",
   "m_0e40ab3a430e3c": "NZBGet ayarları okunamadı. Adresi ve giriş bilgilerini kontrol edin.",
   "m_0e41ba4c3969f2": "İstek zaman aşımı (saniye)",
   "m_0e42e429015d1f": "Katalog meta verilerini yenile",
@@ -12760,6 +12762,7 @@
   "m_1a95b746775fa7": "İç gölge",
   "m_1a964aa02e1950": "Özet yok",
   "m_1a9713115a648d": "Geri yüklenen yedek başlatılırken Ether veritabanı sunucusuna ulaşamadı.",
+  "m_1a972ab8a0e900": "Veritabanı taşıma işlemi yoğun arka plan işini bekliyor",
   "m_1a97bc0138da3b": {
     "one": "{count} koleksiyon oluşturuldu",
     "other": "{count} koleksiyon oluşturuldu"

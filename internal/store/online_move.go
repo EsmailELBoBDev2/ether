@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -116,6 +117,10 @@ type OnlineMoveOptions struct {
 	// replay and the keys left to recheck when Run reports the move ready
 	// for its cutover (defaults 2000 and 20000).
 	CutoverLag, CutoverRecheck int
+	// BacklogCap is the journal backlog at which the copy holds SQLite's
+	// background writers (stalled) rather than let it grow further
+	// (default 50 replay rounds).
+	BacklogCap int
 	// AfterChunk, when set, runs after each committed copy chunk; an error
 	// stops the move there, as a crash would. Tests use it.
 	AfterChunk func(table string, rows int64) error
@@ -129,6 +134,10 @@ type OnlineMoveProgress struct {
 	Rows          int64
 	// Lag is the journal entries not yet replayed.
 	Lag int64
+	// Waiting says the move cannot catch up: writes outpace the replay
+	// even with background writers held (OnlineMove.stalled). It clears
+	// with the next progress once the move catches up.
+	Waiting bool
 	// Cleaned counts text values the copy changed because PostgreSQL
 	// cannot store them (move_values.go), since this process resumed it.
 	Cleaned int64
@@ -145,11 +154,13 @@ type OnlineMoveReport struct {
 }
 
 // OnlineMoveTableReport is one table's row count and content checksum, the
-// same on both sides.
+// same on both sides, except for a table the move's ending owns
+// (Owned): there they are PostgreSQL's.
 type OnlineMoveTableReport struct {
 	Table    string
 	Rows     int64
 	Checksum uint64
+	Owned    bool
 }
 
 // moveTable is one copied table.
@@ -173,6 +184,14 @@ type moveTable struct {
 	uniques [][]string
 	// triggerWritten: PostgreSQL triggers write this table.
 	triggerWritten bool
+	// owned: from the finish on, this table is not a copy: a restore hook
+	// maintains it (RegisterRestore) or wrote it, or PostgreSQL's triggers
+	// write it. Its rows are then theirs: an epoch a hook moves past the
+	// copied value, a repair a hook makes, rows a trigger derives on its
+	// own schedule or numbers from PostgreSQL's own sequence. The copy and
+	// the replays write it like any table; it is checked before the finish
+	// (Run), and the checks after it leave it out.
+	owned bool
 
 	// persisted state
 	phase    string
@@ -203,6 +222,80 @@ type OnlineMove struct {
 	repairs *moveRepairs
 	// stmts counts statements while a cutover runs.
 	stmts *int
+	// releaseHold ends the hold on SQLite's background writers the move
+	// took (stalled); nil when none is held. waiting says the
+	// move reported that it cannot catch up.
+	releaseHold func()
+	waiting     bool
+	// watch follows the backlog after the copy (watchBacklog).
+	watch backlogWatch
+}
+
+// backlogWatch is the smallest backlog seen since the last action and how
+// many observations since did not beat it.
+type backlogWatch struct {
+	best int64
+	flat int
+}
+
+// watchBacklog observes the journal backlog. During the copy, which
+// replays only a bounded share per chunk, a backlog past BacklogCap holds
+// the background writers. After the copy, every replay should shrink it:
+// moveStallRounds observations in a row that do not call stalled. A
+// backlog within CutoverLag is never acted on.
+func (m *OnlineMove) watchBacklog(ctx context.Context, lag int64, copying bool, why string) {
+	if lag <= int64(m.o.CutoverLag) {
+		m.watch = backlogWatch{best: lag}
+		return
+	}
+	if copying {
+		if lag > int64(m.o.BacklogCap) && m.releaseHold == nil {
+			m.stalled(ctx, lag, why)
+		}
+		return
+	}
+	if m.watch.best <= 0 || lag < m.watch.best {
+		m.watch = backlogWatch{best: lag}
+		return
+	}
+	if m.watch.flat++; m.watch.flat >= moveStallRounds {
+		m.watch = backlogWatch{best: lag}
+		m.stalled(ctx, lag, why)
+	}
+}
+
+// moveStallRounds is how many replay rounds without a smaller backlog, or
+// rechecks of the final convergence, the move tolerates before it acts.
+const moveStallRounds = 3
+
+// stalled runs when the move makes no headway on its backlog (watchBacklog,
+// and rechecks of the final convergence that keep finding changes): the first time
+// it holds SQLite's background writers (catalogue syncs, folds, backfills:
+// work no client waits for) until the switch, so the backlog has to shrink
+// and the pause stays bounded by CutoverLag whatever their pace; after
+// that, writes that still outpace the replay are clients', and the move
+// says it waits.
+func (m *OnlineMove) stalled(ctx context.Context, lag int64, why string) {
+	if m.releaseHold == nil {
+		m.releaseHold = HoldBackgroundWriters(ctx, m.src)
+		m.log.Info("database move: background work changes the database faster than the copy catches up; holding it until the switch",
+			"why", why, "behind", lag)
+		return
+	}
+	if !m.waiting {
+		m.waiting = true
+		m.log.Warn("database move: waiting for writes to slow down; they outpace the copy even with background work held",
+			"why", why, "behind", lag)
+	}
+	m.progress(OnlineMoveProgress{Stage: "verify", Tables: len(m.tables), Total: len(m.tables), Lag: lag, Waiting: true})
+}
+
+// releaseBackground ends the hold stalled took.
+func (m *OnlineMove) releaseBackground() {
+	if m.releaseHold != nil {
+		m.releaseHold()
+		m.releaseHold = nil
+	}
 }
 
 func (m *OnlineMove) progress(p OnlineMoveProgress) {
@@ -227,6 +320,9 @@ func OpenOnlineMove(ctx context.Context, o OnlineMoveOptions) (_ *OnlineMove, er
 	}
 	if o.CutoverRecheck <= 0 {
 		o.CutoverRecheck = 20000
+	}
+	if o.BacklogCap <= 0 {
+		o.BacklogCap = 50 * o.ReplayRows
 	}
 	log := o.Logger
 	if log == nil {
@@ -501,7 +597,8 @@ func (m *OnlineMove) start(ctx context.Context) error {
 	if _, err := tx.ExecContext(ctx, `CREATE TABLE `+moveStateTable+` (id INTEGER PRIMARY KEY CHECK (id=1), phase TEXT NOT NULL, applied BIGINT NOT NULL, migrations TEXT NOT NULL, restore TEXT,
 			finished TEXT NOT NULL DEFAULT '');
 		CREATE TABLE `+moveTablesTable+` (name TEXT PRIMARY KEY, phase TEXT NOT NULL, cursor TEXT, rows BIGINT NOT NULL DEFAULT 0,
-			verified BOOLEAN NOT NULL DEFAULT false, base_seq BIGINT NOT NULL DEFAULT 0, cnt BIGINT NOT NULL DEFAULT 0, sum BIGINT NOT NULL DEFAULT 0);
+			verified BOOLEAN NOT NULL DEFAULT false, base_seq BIGINT NOT NULL DEFAULT 0, cnt BIGINT NOT NULL DEFAULT 0, sum BIGINT NOT NULL DEFAULT 0,
+			owned BOOLEAN NOT NULL DEFAULT false);
 		CREATE TABLE `+moveKeysTable+` (tbl TEXT NOT NULL, k TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KEY (kind, tbl, k))`); err != nil {
 		return err
 	}
@@ -537,7 +634,10 @@ func (m *OnlineMove) setTriggers(triggers []suspendedTrigger) {
 	for _, t := range triggers {
 		for w := range t.writes {
 			if mt := m.byName[w]; mt != nil {
-				mt.triggerWritten = true
+				// After the finish PostgreSQL's own triggers maintain it,
+				// and they need not agree row for row with SQLite's (which
+				// may run later, as commit-time work).
+				mt.triggerWritten, mt.owned = true, true
 			}
 		}
 	}
@@ -567,7 +667,7 @@ func (m *OnlineMove) loadTriggers(ctx context.Context, recorded []restoreStateTr
 }
 
 func (m *OnlineMove) readTableState(ctx context.Context) error {
-	rows, err := m.tx().QueryContext(ctx, `SELECT name, phase, COALESCE(cursor,''), rows, verified, base_seq, cnt, sum FROM `+moveTablesTable)
+	rows, err := m.tx().QueryContext(ctx, `SELECT name, phase, COALESCE(cursor,''), rows, verified, base_seq, cnt, sum, owned FROM `+moveTablesTable)
 	if err != nil {
 		return err
 	}
@@ -576,8 +676,8 @@ func (m *OnlineMove) readTableState(ctx context.Context) error {
 	for rows.Next() {
 		var name, phase, cursor string
 		var n, base, count, sum int64
-		var verified bool
-		if err := rows.Scan(&name, &phase, &cursor, &n, &verified, &base, &count, &sum); err != nil {
+		var verified, owned bool
+		if err := rows.Scan(&name, &phase, &cursor, &n, &verified, &base, &count, &sum, &owned); err != nil {
 			return err
 		}
 		t := m.byName[name]
@@ -585,6 +685,7 @@ func (m *OnlineMove) readTableState(ctx context.Context) error {
 			return fmt.Errorf("%w (table %s)", ErrMoveSchemaChanged, name)
 		}
 		t.phase, t.cursor, t.rows, t.verified, t.baseSeq, t.count, t.sum = phase, cursor, n, verified, base, count, uint64(sum)
+		t.owned = t.owned || owned
 		seen++
 	}
 	if err := rows.Err(); err != nil {
@@ -709,6 +810,7 @@ func (m *OnlineMove) describe(ctx context.Context, name string, order int, histo
 	if t.hashedKey, err = postgresRowKey(ctx, tx, name, want); err != nil {
 		return nil, err
 	}
+	t.owned = maintained(name)
 	if t.uniques, err = sqliteUniqueIndexes(ctx, m.src, name); err != nil {
 		return nil, err
 	}
@@ -850,6 +952,7 @@ func sqliteUniqueIndexes(ctx context.Context, db *sql.DB, table string) ([][]str
 // Close ends the move's sessions. The target and SQLite keep the move's
 // state, so a later OpenOnlineMove resumes it; Abort removes it.
 func (m *OnlineMove) Close() {
+	m.releaseBackground()
 	if m.builders != nil {
 		m.builders.close()
 		m.builders = nil
@@ -877,6 +980,7 @@ func (m *OnlineMove) Close() {
 // the other fails.
 func (m *OnlineMove) Abort(ctx context.Context) error {
 	ctx = context.WithoutCancel(ctx)
+	m.releaseBackground()
 	if m.builders != nil {
 		m.builders.close()
 		m.builders = nil
@@ -968,10 +1072,23 @@ func AbortOnlineMove(ctx context.Context, source *sql.DB, targetURL string, log 
 // Run copies, finishes and verifies, replaying changes as it goes, and
 // returns once the move can cut over: every table copied and verified, and
 // at most CutoverLag journal entries and CutoverRecheck keys left. It can be
-// called again to catch up before a cutover.
-func (m *OnlineMove) Run(ctx context.Context) error {
+// called again to catch up before a cutover. A final convergence that makes
+// no headway holds SQLite's background writers until the cutover, Abort or
+// Close (stalled).
+func (m *OnlineMove) Run(ctx context.Context) (err error) {
+	defer func() {
+		if err != nil {
+			m.releaseBackground()
+		}
+	}()
 	if m.phase == movePhaseCopy {
 		if err := m.copyAll(ctx); err != nil {
+			return err
+		}
+		// The tables the finish hands to hooks and triggers are checked
+		// now, while they are still plain copies: PostgreSQL's triggers
+		// are off until the finish.
+		if err := m.verifyAll(ctx, func(t *moveTable) bool { return t.owned }); err != nil {
 			return err
 		}
 	}
@@ -980,8 +1097,8 @@ func (m *OnlineMove) Run(ctx context.Context) error {
 			return err
 		}
 	}
-	for {
-		if err := m.verifyAll(ctx); err != nil {
+	for rounds := 1; ; rounds++ {
+		if err := m.verifyAll(ctx, nil); err != nil {
 			return err
 		}
 		lag, err := m.catchUp(ctx)
@@ -993,6 +1110,7 @@ func (m *OnlineMove) Run(ctx context.Context) error {
 			return err
 		}
 		if recheck <= m.o.CutoverRecheck {
+			m.waiting = false
 			m.progress(OnlineMoveProgress{Stage: "verify", Tables: len(m.tables), Total: len(m.tables), Lag: lag})
 			return nil
 		}
@@ -1001,11 +1119,15 @@ func (m *OnlineMove) Run(ctx context.Context) error {
 		if t := m.byName[worst]; t != nil {
 			t.verified = false
 		}
+		if rounds%moveStallRounds == 0 {
+			m.stalled(ctx, lag, "changed keys "+strconv.Itoa(recheck)+", most in "+worst)
+		}
 	}
 }
 
 // catchUp replays until at most CutoverLag entries are left, and returns
-// how many are.
+// how many are. A backlog that stops shrinking calls stalled, so the loop
+// always ends: held background writers stop adding to it.
 func (m *OnlineMove) catchUp(ctx context.Context) (int64, error) {
 	for {
 		n, err := m.replay(ctx, m.o.ReplayRows)
@@ -1019,13 +1141,16 @@ func (m *OnlineMove) catchUp(ctx context.Context) (int64, error) {
 		if lag <= int64(m.o.CutoverLag) || n == 0 {
 			return lag, nil
 		}
+		m.watchBacklog(ctx, lag, false, "backlog")
 	}
 }
 
+// lag is how many journal entries are not replayed yet. The journal's seq
+// runs without gaps, so the last seq tells it without counting rows.
 func (m *OnlineMove) lag(ctx context.Context) (int64, error) {
-	var n int64
-	err := m.src.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+moveJournal+` WHERE seq > ?`, m.applied).Scan(&n)
-	return n, err
+	var head int64
+	err := m.src.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM `+moveJournal).Scan(&head)
+	return max(head-m.applied, 0), err
 }
 
 func (m *OnlineMove) recheckSize(ctx context.Context) (int, string, error) {
@@ -1098,6 +1223,14 @@ func (m *OnlineMove) finish(ctx context.Context) error {
 	rctx := context.WithValue(withRestoreDialect(ctx, Postgres), restoreMigrationsKey{}, m.versions)
 	rctx = context.WithValue(rctx, restoreSourceDialectKey{}, SQLite)
 	rctx = context.WithValue(rctx, restoreSessionKey{}, m.run)
+	// From here the hooks and trigger replays write. A copied table they
+	// write is theirs from now on (moveTable.owned), recorded with the
+	// write itself. The replay above commits first: its writes are copies.
+	if _, err := m.step(ctx); err != nil {
+		return err
+	}
+	m.run.beforeCommit = m.recordOwned
+	defer func() { m.run.beforeCommit = nil }()
 	after, err := beginRestoreHooks(rctx, m.tx(), false)
 	if err != nil {
 		return err
@@ -1127,6 +1260,34 @@ func (m *OnlineMove) finish(ctx context.Context) error {
 	}
 	m.log.Info("database move: copy finished", "took", time.Since(start).Round(time.Millisecond))
 	return m.setPhase(ctx, movePhaseReady)
+}
+
+// recordOwned marks the copied tables tx wrote as owned, in tx. PostgreSQL
+// counts a transaction's row changes per table, triggers' included.
+func (m *OnlineMove) recordOwned(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `SELECT relname FROM pg_stat_xact_user_tables
+		WHERE schemaname=current_schema() AND n_tup_ins+n_tup_upd+n_tup_del>0`)
+	if err != nil {
+		return err
+	}
+	var wrote []string
+	err = scanRows(rows, 1, func(v []any) error {
+		if t := m.byName[asString(v[0])]; t != nil && !t.owned {
+			wrote = append(wrote, t.name)
+		}
+		return nil
+	})
+	if err != nil || len(wrote) == 0 {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE `+moveTablesTable+` SET owned=true WHERE name IN (`+Placeholders(len(wrote))+`)`, anyStrings(wrote)...); err != nil {
+		return err
+	}
+	for _, name := range wrote {
+		m.byName[name].owned = true
+	}
+	m.log.Info("database move: the ending wrote copied tables; they are checked no further", "tables", strings.Join(wrote, ","))
+	return nil
 }
 
 // analyzeLocal collects statistics for the tables the copy does not carry,
@@ -1175,4 +1336,12 @@ func (m *OnlineMove) setPhase(ctx context.Context, phase string) error {
 	}
 	m.phase = phase
 	return nil
+}
+
+func anyStrings(values []string) []any {
+	out := make([]any, len(values))
+	for i, v := range values {
+		out[i] = v
+	}
+	return out
 }

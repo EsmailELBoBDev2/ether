@@ -4385,6 +4385,7 @@
   "m_0929d11025eff2": "200 Titel.",
   "m_092a74ec064c93": "Trenner, Jingles, Logos und Schriften",
   "m_092a782bcbb664": "Erstelle einen Bot mit BotFather, schreibe ihm zuerst eine Nachricht und gib dann sein Bot-Token und die Ziel-Chat-ID ein. Gruppen-Chat-IDs können negativ sein.",
+  "m_092aa41f6f762e": "Ether kopiert deine Daten nach PostgreSQL und arbeitet währenddessen weiter mit SQLite. Die Datenbank ändert sich schneller, als die Kopie aufholen kann, daher wartet der Wechsel, bis es ruhiger wird.",
   "m_092b014127bbb3": "Synchronisiert von Prowlarr",
   "m_092b213bf2afe9": "Trace {n}",
   "m_092d454e6358e6": "Archiv insgesamt (GiB)",
@@ -6763,6 +6764,7 @@
   "m_0e3e410f6359f9": "Führungsübergabe angefordert",
   "m_0e3f31d2e6567e": "Alle Altersstufen",
   "m_0e3f51b17871c6": "Zeitüberschreitung beim Herunterladen. Prüfen Sie den Link und versuchen Sie es erneut.",
+  "m_0e4059c27aa9b5": "Hintergrundarbeit bis zum Wechsel pausiert",
   "m_0e40ab3a430e3c": "Die NZBGet-Einstellungen konnten nicht gelesen werden. Prüfe die Adresse und Anmeldedaten.",
   "m_0e41ba4c3969f2": "Anfrage-Timeout (Sekunden)",
   "m_0e42e429015d1f": "Katalog-Metadaten aktualisieren",
@@ -12772,6 +12774,7 @@
   "m_1a95b746775fa7": "Innen­schatten",
   "m_1a964aa02e1950": "Keine Beschreibung",
   "m_1a9713115a648d": "Ether konnte beim Starten der wiederhergestellten Sicherung den Datenbankserver nicht erreichen.",
+  "m_1a972ab8a0e900": "Der Datenbankumzug wartet auf aufwendige Hintergrundarbeit",
   "m_1a97bc0138da3b": {
     "one": "{count} Sammlung erstellt",
     "other": "{count} Sammlungen erstellt"

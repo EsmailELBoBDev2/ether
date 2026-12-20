@@ -169,7 +169,9 @@ func serveWithConstructor(ctx context.Context, opts Options, construct func(cont
 		portChanged := errors.Is(err, service.ErrRestartRequested) && a.cfg.Get().Server.Port != front.port
 		a.Close()
 		a.shutdown.finish()
-		if setup.move.opening() && ctx.Err() == nil {
+		// An App that stopped for an online move's switch (switchPending)
+		// is not a start that failed: apply cuts over below.
+		if setup.move.opening() && !setup.move.switchPending() && ctx.Err() == nil {
 			if err := setup.moveStartupFailed(ctx, front, err); err != nil {
 				return err
 			}

@@ -4557,6 +4557,7 @@
   "m_0929d11025eff2": "200 tytułów.",
   "m_092a74ec064c93": "Przerywniki, dżingle, logo i czcionki",
   "m_092a782bcbb664": "Utwórz bota w BotFather, najpierw napisz do niego, a następnie wpisz jego token i identyfikator docelowego czatu. Identyfikatory czatów grupowych mogą być ujemne.",
+  "m_092aa41f6f762e": "Ether kopiuje Twoje dane do PostgreSQL i w tym czasie nadal pracuje na SQLite. Baza zmienia się szybciej, niż kopia nadąża, więc przełączenie poczeka, aż to zwolni.",
   "m_092b014127bbb3": "Zsynchronizowano z Prowlarr",
   "m_092b213bf2afe9": "Ślad {n}",
   "m_092d454e6358e6": "Całe archiwum (GiB)",
@@ -7033,6 +7034,7 @@
   "m_0e3e410f6359f9": "Zażądano przekazania roli lidera",
   "m_0e3f31d2e6567e": "Bez ograniczeń wiekowych",
   "m_0e3f51b17871c6": "Przekroczono czas oczekiwania podczas pobierania. Sprawdź link i spróbuj ponownie.",
+  "m_0e4059c27aa9b5": "Wstrzymano pracę w tle do przełączenia",
   "m_0e40ab3a430e3c": "Nie można odczytać ustawień NZBGet. Sprawdź adres i dane logowania.",
   "m_0e41ba4c3969f2": "Limit czasu żądania (sekundy)",
   "m_0e42e429015d1f": "Odśwież metadane katalogu",
@@ -13295,6 +13297,7 @@
   "m_1a95b746775fa7": "Cień wewnętrzny",
   "m_1a964aa02e1950": "Brak opisu",
   "m_1a9713115a648d": "Ether nie mógł połączyć się z serwerem bazy danych podczas uruchamiania przywróconej kopii zapasowej.",
+  "m_1a972ab8a0e900": "Przenoszenie bazy danych czeka na ciężką pracę w tle",
   "m_1a97bc0138da3b": {
     "few": "Utworzono {count} kolekcje",
     "many": "Utworzono {count} kolekcji",

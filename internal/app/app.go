@@ -285,9 +285,9 @@ type App struct {
 	personalHomeWrites *store.Outbox[personalHomeKey, personalHomeWrite]
 	personalHomeHashes *lru.Cache[personalHomeKey, personalHomeHash]
 	// homeArtwork holds the titles Home showed (keepArtwork).
-	homeArtwork homeArtworkTitles
-	db                 *sql.DB
-	sqliteMonitor      *store.SQLiteMonitor
+	homeArtwork   homeArtworkTitles
+	db            *sql.DB
+	sqliteMonitor *store.SQLiteMonitor
 	// databaseURL is the cluster database, placed in join tokens
 	// (cluster_settings.go); empty on a standalone server.
 	databaseURL string

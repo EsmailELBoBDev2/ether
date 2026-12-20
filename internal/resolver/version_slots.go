@@ -165,9 +165,11 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		}
 		versions = s.filterCachedLocalVariants(ctx, req, versions)
 		if positionalMenu(req) {
-			if !fresh || len(versions) == 0 {
-				// A Plex app gets its one layout on every read: built here
-				// from the cached search, locally, until the snapshot exists.
+			if len(versions) == 0 || (!fresh && !s.detailSnapshotCurrent(key, searchExpires)) {
+				// A Plex app gets its one layout on every read. A snapshot
+				// of the same release set lists the same rows however old
+				// it is (the worker refreshes its labels in the background);
+				// only a read without one builds the menu here, locally.
 				versions, err = s.positionalLocalMenu(ctx, req, limit, key, searchExpires)
 				if err != nil {
 					return versions, err
@@ -543,10 +545,14 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 	var menuKey [32]byte
 	var keyErr error
 	var searchExpires time.Time
+	positional := positionalMenu(req)
 	if labels {
 		search := s.titleSearchRequest(req.Title)
 		if allowLive {
 			menuKey, keyErr = s.detailVariantKey(req, limit, true)
+			if positional {
+				searchExpires = s.detailSearchExpiry(req)
+			}
 		}
 		key := searchCacheKey(search)
 		entry, ok := s.searchEntry(key)
@@ -562,7 +568,9 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 			results = slices.Clone(entry.results)
 			searchWarm = entry.completeForVersionSlots()
 			if searchWarm {
-				searchExpires = entry.expires
+				if !positional {
+					searchExpires = entry.expires
+				}
 				completeEmpty = len(entry.results) == 0
 			} else {
 				partialLive = true
@@ -579,7 +587,10 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 		}
 	}
 	versions, err := s.versionSlotsWithResults(ctx, req, limit, labels, results, searchWarm)
-	if allowLive && labels && keyErr == nil && err == nil && len(versions) > 0 && !partialLive {
+	// A positional menu is built from the release set, never from a search
+	// in progress: it is as cacheable as any other read.
+	cacheable := !partialLive || positional
+	if allowLive && labels && keyErr == nil && err == nil && len(versions) > 0 && cacheable {
 		versions = s.cacheDetailVariantsAt(menuKey, req, versions, searchExpires)
 		if completeEmpty {
 			// The retained menu may supply a concrete Auto or other releases.
@@ -590,15 +601,16 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 	return versions, partialLive, err
 }
 
-// positionalLocalMenu builds a Plex detail menu locally from the cached
-// search (when it has completed), the owner's local files and vault copies,
-// exactly as the detail worker builds its snapshot. A cold search leaves the
-// release set unknown, and the menu then lists only its certain rows.
-func (s *Service) positionalLocalMenu(ctx context.Context, req core.ResolveRequest, limit int, key [32]byte, searchExpires time.Time) ([]core.ReleaseVariant, error) {
+// positionalLocalMenu builds a Plex detail menu locally, exactly as the
+// detail worker builds its snapshot: rows from the title's release set,
+// Auto from the set, vault copies, saved copies, the pin and the viewer's
+// history. stamp is the set's state the menu is built from
+// (detailSearchExpiry). Before the set is known Auto is listed alone.
+func (s *Service) positionalLocalMenu(ctx context.Context, req core.ResolveRequest, limit int, key [32]byte, stamp time.Time) ([]core.ReleaseVariant, error) {
 	entry, found := s.searchEntry(searchCacheKey(s.titleSearchRequest(req.Title)))
 	searchWarm := found && entry.completeForVersionSlots()
 	var results []core.Release
-	if searchWarm {
+	if found {
 		results = slices.Clone(entry.results)
 	}
 	if !req.Client.Download {
@@ -608,12 +620,7 @@ func (s *Service) positionalLocalMenu(ctx context.Context, req core.ResolveReque
 	if err != nil || len(versions) == 0 {
 		return versions, err
 	}
-	if searchWarm {
-		versions = s.cacheDetailVariantsAt(key, req, versions, searchExpires)
-		if len(entry.results) == 0 {
-			versions = withoutUnfilledVersionSlots(versions)
-		}
-	}
+	versions = s.cacheDetailVariantsAt(key, req, versions, stamp)
 	return s.filterCachedLocalVariants(ctx, req, versions), nil
 }
 
@@ -627,37 +634,43 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 
 // positionalSlotOffer binds a positional (Plex) menu's configured selector
 // to the file the menu lists for it, when the request carries no offer (a
-// Part that reached a node without the issued list, or an older client).
-// The menu is a function of the title's release set (positional_menu.go),
-// so the same rows come from the detail snapshot, or are rebuilt from the
-// cached search: admission opens the file the menu named, exactly as an
-// issued offer would, and fails over to equivalent copies only. Without a
-// completed search the row gets no offer, and admission fills it from the
-// fresh search by the same rule. Resolve runs this once per play, not once
-// per pass.
+// Part that reached a node without the issued list, an older client, or a
+// play after a restart). The menu is a function of the title's release set
+// (positional_menu.go), so the same rows come from the detail snapshot, or
+// are rebuilt from the stored set: admission opens the file the menu named,
+// exactly as an issued offer would, and fails over to equivalent copies
+// only. Without a known set the row gets no offer, and admission fills it
+// from the set its own search builds, by the same rule. Resolve runs this
+// once per play, not once per pass.
 func (s *Service) positionalSlotOffer(ctx context.Context, req core.ResolveRequest) context.Context {
 	if req.Title == nil || !positionalMenu(req) || !core.IsExplicitVersionSlotSelector(req.Prefer) ||
 		core.PlaybackVersionOffer(ctx, req.Prefer).ID != "" {
 		return ctx
 	}
-	menuReq := req
-	menuReq.Prefer, menuReq.PreferredOnly = "", false
-	menuReq.Exclude, menuReq.ExcludeReleases, menuReq.SetAsideSlow = nil, nil, nil
+	menuReq := menuRequest(req)
 	versions := s.cachedSlotMenu(menuReq, core.MaxVariants)
 	if len(versions) == 0 {
-		entry, found := s.searchEntry(searchCacheKey(s.titleSearchRequest(req.Title)))
-		if !found || !entry.completeForVersionSlots() {
+		// The row's file by the menu's own rule, from the memoized pool:
+		// no ranking of the set on the play path.
+		slot, ok := parseVersionSlot(req.Prefer)
+		if !ok {
 			return ctx
 		}
-		results := slices.Clone(entry.results)
-		if !req.Client.Download {
-			results = s.withVaultVersionSources(ctx, req.Title, results)
-		}
-		var err error
-		versions, err = s.versionSlotsWithResults(core.WithLocalResponse(ctx), menuReq, core.MaxVariants, true, results, true)
-		if err != nil {
+		pool, profile, plan, picks := s.positionalRows(ctx, menuReq)
+		if !pool.known {
 			return ctx
 		}
+		i := slices.Index(plan, slot)
+		if i <= 0 || i >= len(picks) || picks[i].ID == "" {
+			return ctx
+		}
+		rel := pool.offered(picks[i])
+		info, ok := s.probedMediaFor(rel)
+		if !ok {
+			info = estimateVariantInfo(req.Title, sizedForEpisode(rel), wantedAudio(profile, req.User, s.catalogLanguage()))
+		}
+		v := core.ReleaseVariant{ID: req.Prefer, Label: slotLabel(slot), Release: rel, Info: info}
+		return core.WithVersionVariantOffer(ctx, req.Prefer, v, core.VersionSlotLanguage(v.ID))
 	}
 	for _, v := range versions {
 		if v.Auto || v.ID != req.Prefer || v.Release.ID == "" || strings.HasPrefix(v.Release.ID, core.VersionSelectorPrefix) {
@@ -666,6 +679,18 @@ func (s *Service) positionalSlotOffer(ctx context.Context, req core.ResolveReque
 		return core.WithVersionVariantOffer(ctx, req.Prefer, v, core.VersionSlotLanguage(v.ID))
 	}
 	return ctx
+}
+
+// positionalRows is a positional menu's configured rows and their files
+// (positionalMenuPicks over positionalMenuPool), as every read lists them.
+func (s *Service) positionalRows(ctx context.Context, req core.ResolveRequest) (positionalPool, core.QualityProfile, []versionSlot, []core.Release) {
+	dec := decideProfile(s.qualityCfg(), req.Client, req.User, titleTarget(req.Title, s.membershipFor(ctx, req.Title)))
+	req.Client = dec.caps
+	langs := s.languageVersionLanguages(dec.profile, req.User)
+	entry, found := s.searchEntry(searchCacheKey(s.titleSearchRequest(req.Title)))
+	pool := s.positionalMenuPool(ctx, req, dec.profile, langs, nil, found && entry.completeForVersionSlots())
+	plan, picks := s.positionalMenuPicks(dec.profile, menuRequest(req), core.MaxVariants, langs, pool.rows, pool.anchor)
+	return pool, dec.profile, plan, picks
 }
 
 func (s *Service) savedPlexVersionSources(ctx context.Context, req core.ResolveRequest) []core.Release {
@@ -1964,9 +1989,9 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 	t := p.req.Title
 	offer := core.PlaybackVersionOfferDetails(ctx, p.origPrefer)
 	shown := offer.Release
-	if shown.ID != "" {
+	{
 		defer func() {
-			if resolveErr != nil && ctx.Err() == nil &&
+			if shown.ID != "" && resolveErr != nil && ctx.Err() == nil &&
 				!errors.Is(resolveErr, errHealthBudget) && !errors.Is(resolveErr, core.ErrForegroundOnly) &&
 				!errors.Is(resolveErr, core.ErrPreparing) && !errors.Is(resolveErr, core.ErrDownloadQueued) &&
 				!errors.Is(resolveErr, core.ErrBudgetExhausted) {
@@ -2033,18 +2058,15 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 		pickReq.PresentedAudioLanguages = nil
 	}
 	slotProfile := p.profile
-	// menuPool (a positional menu) is the pool the menu fills its rows
-	// from: every configured language's audio filter, the relaxed profile
-	// when higher versions are offered, no 3D copies, in the stable order.
-	langs := s.languageVersionLanguages(p.profile, p.req.User)
-	menuPool := func(ranked []candidate, profile core.QualityProfile) []candidate {
-		pool := s.menuAudioCandidates(pinFirst(clearIdentityVariants(ranked), p.pinID), langs, t)
-		_, pool = splitStereoCandidates(stableMenuOrder(pool, profile, p.pinID))
-		return pool
-	}
-	var positionalPool []candidate
+	// A positional menu's rows come from the title's release set ranked
+	// from descriptors (positionalRows), the same pass every read and
+	// positionalSlotOffer use, never from this admission's ranking (which
+	// reads probes and health).
+	var menuRows positionalPool
+	var menuPlan []versionSlot
+	var menuPicks []core.Release
 	if positional {
-		positionalPool = menuPool(p.cands, p.profile)
+		menuRows, _, menuPlan, menuPicks = s.positionalRows(ctx, *p.req)
 	}
 	// A same-quality pick normally stays inside the strict profile with
 	// Auto. The menu ranks it against the Auto row it shows, which can be
@@ -2058,9 +2080,6 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 			slotProfile = relaxed
 			if ranked, _, e := s.rankCandidatesLocal(ctx, autoReq, p.sreq, relaxed, results, p.trace, p.pinID, false); e == nil {
 				pool, fallbackPool = slotCandidates(ranked)
-				if positional {
-					positionalPool = menuPool(ranked, relaxed)
-				}
 			}
 		}
 	}
@@ -2073,10 +2092,7 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 	autoCandidates := cands
 	var auto core.Release
 	if positional {
-		// The anchor as the menu ranks it (positionalSlotOffer binds every
-		// row the menu fills; this rebuilds a row it left unfilled).
-		autoCandidates = stableMenuOrder(s.autoVersionCandidates(autoReq.Client, p.profile,
-			s.menuAudioCandidates(pinFirst(clearIdentityVariants(p.cands), p.pinID), langs, t)), p.profile, p.pinID)
+		auto = menuRows.anchor
 	} else if openAlternative {
 		auto = s.selectedSlotAuto(autoReq, p.profile, p.cands)
 		if auto.ID == "" {
@@ -2096,17 +2112,21 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 			}
 		}
 	}
-	if auto.ID == "" {
+	if auto.ID == "" && !positional {
 		auto, _ = s.slotAutoWithSource(anchorReq, autoCandidates, titleVC, showVC)
 	}
 	var picks []core.Release
 	if positional {
 		// The row's file by the menu's own rule, over the same plan.
-		plan, menuPicks := s.positionalMenuPicks(p.profile, pickReq, core.MaxVariants, langs, positionalPool, auto)
-		if i := slices.Index(plan, p.slot); i >= 0 {
-			p.plan, p.selected, picks = plan, i, menuPicks
+		if i := slices.Index(menuPlan, p.slot); i >= 0 {
+			p.plan, p.selected, picks = menuPlan, i, slices.Clone(menuPicks)
 		} else {
-			picks = s.positionalPicks(p.plan, positionalPool, auto, titleOriginalLanguage(t))
+			picks = s.positionalPicks(p.plan, menuRows.rows, auto, titleOriginalLanguage(t))
+		}
+		for i := range picks {
+			if picks[i].ID != "" {
+				picks[i] = menuRows.offered(picks[i])
+			}
 		}
 	} else {
 		picks = s.slotPicks(p.plan, pool, auto, pickReq, titleVC, false)
@@ -2117,6 +2137,12 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 		if shown.ID != "" {
 			slotPick = shown
 			picks[p.selected] = shown
+		} else if positional && slotPick.ID != "" {
+			// The row names this file: admission opens it or an equivalent
+			// copy, exactly as an issued offer, and never hands the row to
+			// another file the viewer was not shown.
+			shown = slotPick
+			offer = core.VersionOffer{Release: slotPick, Label: slotLabel(p.slot)}
 		} else if openAlternative && sameReleaseFile(slotPick, auto) {
 			slotPick = core.Release{}
 			picks[p.selected] = slotPick

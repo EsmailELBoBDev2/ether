@@ -798,6 +798,7 @@ func (s *Service) UpdateConfig(cfg config.Config) {
 	changed := s.sources != "" && s.sources != key
 	s.sources = key
 	s.cfgMu.Unlock()
+	s.descriptorPools.reset()
 	s.mu.Lock()
 	clear(s.recentAutoSelections)
 	s.mu.Unlock()

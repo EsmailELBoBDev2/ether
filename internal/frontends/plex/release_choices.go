@@ -289,7 +289,7 @@ func (s *Server) appendReleaseChoices(ctx context.Context, pr *Request, t *front
 		return versions
 	}
 	req.Client = s.releaseChoiceCaps(pr, t.Key)
-	choices, err := source.ReleaseChoices(frontend.WithLocalResponse(ctx), req, false)
+	choices, err := source.ReleaseChoices(frontend.WithMenuChoices(frontend.WithLocalResponse(ctx)), req, false)
 	if err != nil {
 		return versions
 	}
@@ -331,6 +331,9 @@ func compareMenuCuts(a, b string) int {
 // never readiness: a copy becoming ready, a play or a background check moves
 // no row. The bounds admit the first members in that order, so a release
 // joining or leaving the set changes only rows behind its own place.
+//
+// A member is listed whatever its readiness or health, so a release that a
+// check rejects for a while never hands its row to the next one.
 //
 // A listing never folds into Auto. Auto moves with the viewer's remembered
 // pick, the last Auto play and the resume source; an exact row that
@@ -384,7 +387,7 @@ func mergePlexReleaseChoices(versions, choices []frontend.ReleaseVariant, pr *Re
 		}
 	}
 	for _, v := range choices {
-		if playableReleaseChoice(v) {
+		if v.Release.ID != "" {
 			cuts[quality.MenuEdition(v.Release)] = true
 		}
 	}
@@ -418,7 +421,11 @@ func mergePlexReleaseChoices(versions, choices []frontend.ReleaseVariant, pr *Re
 	readyWord := releaseChoiceReadyLabel(pr)
 	var refusedReserved []frontend.ReleaseVariant
 	admit := func(v frontend.ReleaseVariant, bounded bool) {
-		if !playableReleaseChoice(v) {
+		// A member of the set is listed whatever its readiness: a release
+		// that a check now rejects keeps its row (playing it fails over to
+		// an equivalent copy, or says it is unavailable), so its position
+		// never passes to the next release.
+		if v.Release.ID == "" || !bounded && !playableReleaseChoice(v) {
 			return
 		}
 		// The first choice from an episode's vault pack carries the pack's ID.

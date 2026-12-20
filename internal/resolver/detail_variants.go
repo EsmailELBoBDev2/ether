@@ -292,7 +292,17 @@ func (s *Service) retainDetailMenu(req core.ResolveRequest, previous, next []cor
 	return s.retainDetailAuto(req, previous, next)
 }
 
+// detailSearchExpiry stamps a detail snapshot with what it was built from.
+// A snapshot is current while the stamp is unchanged. For most menus that is
+// the cached search's expiry. A positional (Plex) menu is built from the
+// title's release set (positional_menu.go), so its stamp is the set's
+// revision and whether the set is known: a probe, a health verdict or the
+// search cache expiring does not change its rows, and does not make a read
+// rebuild them.
 func (s *Service) detailSearchExpiry(req core.ResolveRequest) time.Time {
+	if positionalMenu(req) && req.Title != nil {
+		return s.positionalStamp(req)
+	}
 	if entry, ok := s.searchEntry(searchCacheKey(s.titleSearchRequest(req.Title))); ok && entry.completeForVersionSlots() {
 		return entry.expires
 	}
@@ -390,7 +400,9 @@ func (s *Service) cachedSlotMenu(req core.ResolveRequest, limit int) []core.Rele
 	searchExpires := s.detailSearchExpiry(req)
 	s.bgMu.Lock()
 	defer s.bgMu.Unlock()
-	if entry := s.detailVariants[key]; entry != nil && now.Before(entry.until) && entry.searchExpires.Equal(searchExpires) {
+	if entry := s.detailVariants[key]; entry != nil && (now.Before(entry.until) || positionalMenu(req)) && entry.searchExpires.Equal(searchExpires) {
+		// A positional snapshot lists the rows of its stamp's release set
+		// whatever its age; only its labels and readiness age.
 		return cloneDetailVariants(entry.variants)
 	}
 	return nil
@@ -483,6 +495,29 @@ func (s *Service) detailVariantRead(req core.ResolveRequest, limit int, key [32]
 	return stale, false, nil
 }
 
+// positionalStamp is detailSearchExpiry for a positional menu.
+func (s *Service) positionalStamp(req core.ResolveRequest) time.Time {
+	_, revision, known := s.releaseSetFor(context.Background(), req.Title.Key)
+	if !known {
+		entry, ok := s.searchEntry(searchCacheKey(s.titleSearchRequest(req.Title)))
+		known = ok && entry.completeForVersionSlots()
+	}
+	stamp := int64(revision) << 1
+	if known {
+		stamp |= 1
+	}
+	return time.Unix(0, stamp)
+}
+
+// detailSnapshotCurrent reports a snapshot built from the same inputs as
+// stamp, fresh or not.
+func (s *Service) detailSnapshotCurrent(key [32]byte, stamp time.Time) bool {
+	s.bgMu.Lock()
+	defer s.bgMu.Unlock()
+	entry := s.detailVariants[key]
+	return entry != nil && len(entry.variants) > 0 && entry.searchExpires.Equal(stamp)
+}
+
 func cloneDetailVariants(in []core.ReleaseVariant) []core.ReleaseVariant {
 	if in == nil {
 		return nil
@@ -519,6 +554,7 @@ func (s *Service) InvalidateDetailVariants() {
 	if s == nil {
 		return
 	}
+	s.descriptorPools.reset()
 	s.bgMu.Lock()
 	clear(s.versionRankings)
 	for k, v := range s.detailVariants {

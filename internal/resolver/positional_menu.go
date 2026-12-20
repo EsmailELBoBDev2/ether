@@ -560,3 +560,24 @@ func (s *Service) positionalMenuPool(ctx context.Context, req core.ResolveReques
 	}
 	return p
 }
+
+// ordered is every file of the pool (strict, rows and 3D copies) once, in
+// the stable order.
+func (p positionalPool) ordered() []candidate {
+	var out []candidate
+	seen := map[string]bool{}
+	for _, list := range [][]candidate{p.strict, p.rows, p.stereo} {
+		for _, c := range list {
+			id := stableFileIdentity(c.rel)
+			if c.rel.ID == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			out = append(out, c)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b candidate) int {
+		return cmp.Compare(p.ranks[stableFileIdentity(a.rel)], p.ranks[stableFileIdentity(b.rel)])
+	})
+	return out
+}

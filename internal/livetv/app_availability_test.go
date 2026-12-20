@@ -1,7 +1,9 @@
 package livetv
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"sync"
@@ -39,6 +41,54 @@ func TestAppAvailabilityOffersLiveTVUntilViewerCheckCompletes(t *testing.T) {
 	}
 	if visible, _ := s.AppAvailability(ctx, viewer); visible {
 		t.Fatal("Live TV remained advertised after confirming no visible channels")
+	}
+}
+
+func TestAppAvailabilityShutdownReleasesQueuedChecks(t *testing.T) {
+	// Queue two real reads before scheduling the worker so shutdown always
+	// races outstanding work, independent of scheduler timing.
+	s := &Service{o: Options{DB: store.OpenTest(t)}}
+	s.hasChannels.Store(true)
+	s.appAvailability.entries = make(map[appAudience]*appAvailabilityEntry)
+	s.appAvailability.wake = make(chan struct{}, 1)
+	s.appAvailabilityDone = make(chan struct{})
+	s.appAvailabilityContext, s.appAvailabilityCancel = context.WithCancel(t.Context())
+	defer s.appAvailabilityCancel()
+	ctx := core.WithLiveApp(t.Context(), "vela")
+	var checks []*appAvailabilityCheck
+	for _, id := range []int64{7, 8} {
+		viewer := &core.User{ID: id}
+		_, check, err := s.readAppAvailability(ctx, viewer, availabilityAudience(ctx, viewer))
+		if err != nil || check == nil {
+			t.Fatalf("queue viewer %d: check=%v err=%v", id, check, err)
+		}
+		checks = append(checks, check)
+	}
+	idle := s.AppAvailabilityIdle()
+	if idle == nil {
+		t.Fatal("queued checks did not register activity")
+	}
+	s.appAvailabilityCancel()
+	s.runAppAvailability()
+	select {
+	case <-idle:
+	default:
+		t.Fatal("shutdown left availability busy")
+	}
+	for _, check := range checks {
+		select {
+		case <-check.done:
+			if !errors.Is(check.err, context.Canceled) {
+				t.Fatalf("queued check returned %v", check.err)
+			}
+		default:
+			t.Fatal("shutdown stranded a viewer check")
+		}
+	}
+	viewer := &core.User{ID: 9}
+	_, check, err := s.readAppAvailability(ctx, viewer, availabilityAudience(ctx, viewer))
+	if !errors.Is(err, context.Canceled) || check != nil || s.AppAvailabilityIdle() != nil {
+		t.Fatalf("read after shutdown: check=%v err=%v", check, err)
 	}
 }
 

@@ -205,6 +205,11 @@ func (s *Service) readAppAvailability(ctx context.Context, u *core.User, key app
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 
+	// The worker takes this same lock for its last dequeue. A read that
+	// raced cancellation must not leave work behind after that point.
+	if err := s.appAvailabilityContext.Err(); err != nil {
+		return appAvailability{}, nil, err
+	}
 	entry := cache.entries[key]
 	if entry == nil || entry.revision != revision {
 		if entry != nil && entry.check != nil {
@@ -237,6 +242,14 @@ func (s *Service) readAppAvailability(ctx context.Context, u *core.User, key app
 		cache.active.Add()
 		cache.enqueueLocked(func() {
 			defer cache.active.Done()
+			if err := s.appAvailabilityContext.Err(); err != nil {
+				cache.mu.Lock()
+				entry.check = nil
+				check.err = err
+				close(check.done)
+				cache.mu.Unlock()
+				return
+			}
 			s.updateAppAvailability(requester, key, entry, check, &viewer)
 		})
 		entry.check = check
@@ -408,14 +421,20 @@ func (s *Service) ExpireAppAvailability() {
 
 func (s *Service) runAppAvailability() {
 	defer close(s.appAvailabilityDone)
-	for s.appAvailabilityContext.Err() == nil {
+	for {
+		stopping := false
 		select {
 		case <-s.appAvailabilityContext.Done():
-			return
+			stopping = true
 		case <-s.appAvailability.wake:
-			for work := s.appAvailability.next(); work != nil; work = s.appAvailability.next() {
-				work()
-			}
+		}
+		// Even if cancellation wins the select, each queued check must
+		// signal its waiters and balance its activity count before exit.
+		for work := s.appAvailability.next(); work != nil; work = s.appAvailability.next() {
+			work()
+		}
+		if stopping {
+			return
 		}
 	}
 }

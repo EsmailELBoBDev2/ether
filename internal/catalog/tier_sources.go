@@ -296,6 +296,9 @@ var tierUntouchedTables = []string{
 	"mediabrowser_personal_home", "segcache_", "debrid_", "newznab_", "cardigann_",
 	"home_publish_revision", // Global Home publication and library revision counters hold no title references.
 	"home_published",        // Rebuildable Home, recommendation and provider caches; underlying inputs already keep touched titles.
+	// The release calendar's followed shows are derived by triggers from
+	// state_watch and watchlist_items, which are touch sources themselves.
+	"calendar_follow",
 	// DVR rules, jobs and recordings name channels and guide programmes,
 	// not catalogue titles.
 	"livetv_dvr_",

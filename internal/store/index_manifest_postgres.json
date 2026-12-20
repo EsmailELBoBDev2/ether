@@ -50,6 +50,7 @@
 {"name":"availability_verdicts_age","table":"availability_verdicts","def":"ON availability_verdicts USING btree (evaluated_at)"},
 {"name":"availability_verdicts_release","table":"availability_verdicts","def":"ON availability_verdicts USING btree (release_id)"},
 {"name":"backup_files_created","table":"backup_files","def":"ON backup_files USING btree (created)"},
+{"name":"calendar_follow_next","table":"calendar_follow","def":"ON calendar_follow USING btree (next_check)"},
 {"name":"capability_headers_expiry","table":"capability_headers","def":"ON capability_headers USING btree (namespace, shard, expires)"},
 {"name":"capability_headers_maintenance","table":"capability_headers","def":"ON capability_headers USING btree (namespace, expires, digest)"},
 {"name":"capability_headers_scope","table":"capability_headers","def":"ON capability_headers USING btree (namespace, shard, viewer_id, surface, expires)"},

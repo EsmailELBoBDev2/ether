@@ -340,33 +340,6 @@ func (ix *index) ready() *snapshot {
 	return snap
 }
 
-// readyWithin is ready, waiting up to d for a first build.
-func (ix *index) readyWithin(ctx context.Context, d time.Duration) *snapshot {
-	if snap := ix.current(); snap != nil {
-		if ix.checkTTL > 0 {
-			ix.checkBehind()
-		}
-		return snap
-	}
-	done := make(chan struct{})
-	if !ix.background.Start(func(parent context.Context) {
-		defer close(done)
-		bctx, cancel := context.WithTimeout(parent, 2*time.Minute)
-		defer cancel()
-		_, _ = ix.rebuild(bctx)
-	}) {
-		return ix.current()
-	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-done:
-	case <-timer.C:
-	case <-ctx.Done():
-	}
-	return ix.current()
-}
-
 // fingerprintEvery bounds how long an unchanged write generation alone
 // vouches for the snapshot: writes from another cluster node do not move it.
 const fingerprintEvery = 10 * time.Minute

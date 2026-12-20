@@ -52,10 +52,6 @@ func rowPageKeys(keys []core.RatingKey, mediaType string) ([]core.RatingKey, boo
 	return out, dropped
 }
 
-// homeIndexWait bounds how long a page waits for the catalogue index's
-// first build before it serves a live row from its last build.
-const homeIndexWait = 300 * time.Millisecond
-
 // homeRowWait bounds how long a single collection row may block a page's
 // row assembly before its build finishes in the background.
 const homeRowWait = 500 * time.Millisecond
@@ -77,12 +73,14 @@ func (s *Service) LayoutRow(ctx context.Context, user *core.User, hc core.HubCon
 		return nil, core.ErrNotFound
 	}
 	rctx, rcancel := context.WithTimeout(ctx, homeRowWait)
-	// A live row is evaluated on request, but a page does not wait out the
-	// catalogue index's first build (it reads the whole catalogue): past
-	// homeIndexWait it serves the row's last build until the index is ready.
+	// A live row is evaluated on request against the catalogue index. A
+	// page never waits for the index's first build (it reads the whole
+	// catalogue, and whether it finished in time would depend on the
+	// library's size): until the index is ready the row serves its last
+	// build, and the build runs in the background.
 	live := true
 	if row.spec.Refresh == RefreshLive && !core.PublishedCollectionReads(ctx) {
-		live = s.idx.readyWithin(ctx, homeIndexWait) != nil
+		live = s.idx.ready() != nil
 	}
 	var keys []core.RatingKey
 	_, hasScopes := core.CollectionRowScopesFrom(ctx)

@@ -301,13 +301,6 @@ func withoutTierlessChoices(versions []core.ReleaseVariant) []core.ReleaseVarian
 	})
 }
 
-func withoutUnfilledOrdinalTierSlots(versions []core.ReleaseVariant) []core.ReleaseVariant {
-	return slices.DeleteFunc(versions, func(v core.ReleaseVariant) bool {
-		slot, ok := parseVersionSlot(v.ID)
-		return ok && !v.Auto && slot.Kind == "tier" && slot.Ordinal > 0 && (v.Release.ID == "" || v.Release.ID == v.ID)
-	})
-}
-
 // presentResumeAuto binds the default action to the source playback will
 // reopen. Owner pins and remembered choices still take precedence.
 func (s *Service) presentResumeAuto(req core.ResolveRequest, versions []core.ReleaseVariant) {

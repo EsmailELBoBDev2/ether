@@ -110,11 +110,20 @@ type etheLab struct {
 	db       *sql.DB
 	caps     core.ClientCaps
 	dir      string
+	// resolverDB: the resolver stores to db (newEtheLabWith).
+	resolverDB bool
 }
 
 func newEtheLab(t *testing.T, resumed bool, remembered string, n int) *etheLab {
 	t.Helper()
-	x := &etheLab{dir: t.TempDir()}
+	return newEtheLabWith(t, resumed, remembered, n, false)
+}
+
+// newEtheLabWith is newEtheLab; resolverDB gives the resolver the lab's
+// database, so what it stores (the title's release set) outlives a restart.
+func newEtheLabWith(t *testing.T, resumed bool, remembered string, n int, resolverDB bool) *etheLab {
+	t.Helper()
+	x := &etheLab{dir: t.TempDir(), resolverDB: resolverDB}
 	x.cfg = config.Defaults(x.dir)
 	x.cfg.Resolver.SameQualityAlternatives = n
 	x.cfg.Quality.Default = "lab1080"
@@ -196,7 +205,11 @@ func (x *etheLab) start(t *testing.T) {
 	// Every lab copy is saved (verified). Plex rows come from the title's
 	// search, never from which copies are saved.
 	saved := func(context.Context, *core.Title) []core.Release { return slices.Clone(x.idx.releases) }
-	x.rs = resolver.New(x.idx, nil, nil, x.cfg, resolver.Options{Now: func() time.Time { return fixedNow }, SavedVersionCandidates: saved})
+	var rdb *sql.DB
+	if x.resolverDB {
+		rdb = x.db
+	}
+	x.rs = resolver.New(x.idx, nil, rdb, x.cfg, resolver.Options{Now: func() time.Time { return fixedNow }, SavedVersionCandidates: saved})
 	x.observed = &observedRefillResolver{
 		Service:       x.rs,
 		scheduled:     make(chan (<-chan struct{}), 16),
@@ -499,25 +512,70 @@ func TestResumedDetailRefillFailureKeepsMedia(t *testing.T) {
 // not after the search refills the menu, not between a cold and a warm read,
 // and not across a restart. The lab saw the same ids name different files
 // across those renders (1.7 GB, then 1.8 GB behind one Media id).
+//
+// The indexer is blocked whenever a read must not see a search finish, so
+// every read below is cold or warm by construction, never by timing:
+//   - with the title's release set stored, a read whose search is blocked
+//     (after a restart, or once the cache expired) lists exactly the warm
+//     list, and every Part it issued resolves to its file;
+//   - with no release set yet (the owner's Forget cleared it), a read lists
+//     a prefix of the warm list: Auto, which every later list starts with.
 func TestPlexMediaIDsKeepTheirFileAcrossRefillsAndRestarts(t *testing.T) {
-	x := newEtheLab(t, true, "offline-1", 3)
+	x := newEtheLabWith(t, true, "offline-1", 3, true)
+	block := func() {
+		x.idx.release = make(chan struct{})
+		ch := x.idx.release
+		t.Cleanup(func() {
+			select {
+			case <-ch:
+			default:
+				close(ch)
+			}
+		})
+	}
+	unblock := func() {
+		select {
+		case <-x.idx.release:
+		default:
+			close(x.idx.release)
+		}
+	}
+	// drain waits for every refill the reads scheduled.
+	drain := func() {
+		for {
+			select {
+			case done := <-x.observed.scheduled:
+				waitResumeRefill(t, done)
+			case done := <-x.observed.warmScheduled:
+				waitResumeRefill(t, done)
+			default:
+				return
+			}
+		}
+	}
 	type row struct {
-		media int64
-		part  string
-		file  string
+		media  int64
+		part   string
+		partID int64
+		file   string
 	}
 	ik := playIdentityKey{ownerUser.ID, "client-1", x.title.Key}
 	render := func(label string) []row {
 		t.Helper()
 		media := x.detail(t, label)
 		issued := x.f.srv.playIDs.pinned(ik, false, fixedNow).variants
+		if len(media) == 1 && len(issued) == 0 {
+			// Auto alone: a single version issues no positional list.
+			part := media[0]["Part"].([]any)[0].(map[string]any)
+			return []row{{media: int64(media[0]["id"].(float64)), part: part["key"].(string), partID: int64(part["id"].(float64))}}
+		}
 		if len(issued) != len(media) {
 			t.Fatalf("%s: issued %d rows for %d Media", label, len(issued), len(media))
 		}
 		out := make([]row, len(media))
 		for i, m := range media {
 			part := m["Part"].([]any)[0].(map[string]any)
-			out[i] = row{media: int64(m["id"].(float64)), part: part["key"].(string), file: issued[i].Release.ID}
+			out[i] = row{media: int64(m["id"].(float64)), part: part["key"].(string), partID: int64(part["id"].(float64)), file: issued[i].Release.ID}
 			if i == 0 {
 				continue
 			}
@@ -543,23 +601,65 @@ func TestPlexMediaIDsKeepTheirFileAcrossRefillsAndRestarts(t *testing.T) {
 			files[r.media], parts[r.part] = r.file, r.file
 		}
 	}
-	// After the restart in newEtheLab the search cache is empty: a cold read.
-	cold := render("cold after restart")
-	check("cold after restart", cold)
-	waitResumeRefill(t, x.scheduledRefill(t))
-	warm := render("after the search refill")
-	check("after the search refill", warm)
-	x.restart(t)
-	again := render("cold after a second restart")
-	check("cold after a second restart", again)
-	for _, rows := range [][]row{warm, again} {
-		if len(rows) != len(cold) {
-			t.Fatalf("the list changed length: cold %+v, later %+v", cold, rows)
+	same := func(label string, got, want []row) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatalf("%s: %d rows, want %d\n got %+v\nwant %+v", label, len(got), len(want), got, want)
 		}
-		for i := range cold {
-			if rows[i] != cold[i] {
-				t.Fatalf("position %d was %+v, later %+v", i, cold[i], rows[i])
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("%s: position %d is %+v, want %+v", label, i, got[i], want[i])
 			}
 		}
 	}
+	prefix := func(label string, cold, warm []row) {
+		t.Helper()
+		if len(cold) > len(warm) {
+			t.Fatalf("%s: the cold list is longer than the warm one\ncold %+v\nwarm %+v", label, cold, warm)
+		}
+		for i := 1; i < len(cold); i++ {
+			if cold[i] != warm[i] {
+				t.Fatalf("%s: position %d is %+v cold, %+v warm", label, i, cold[i], warm[i])
+			}
+		}
+	}
+	// The seed play searched and stored the title's release set; the
+	// restart in newEtheLab emptied the search cache. Blocked: a read that
+	// knows the stored set and no search.
+	block()
+	stored := render("after a restart, search blocked")
+	check("after a restart, search blocked", stored)
+	if len(stored) < 2 {
+		t.Fatalf("a restart lost the stored rows: %+v", stored)
+	}
+	unblock()
+	drain()
+	warm := render("after the search refill")
+	check("after the search refill", warm)
+	same("the refill (same releases)", warm, stored)
+	x.restart(t)
+	block()
+	again := render("after a second restart, search blocked")
+	check("after a second restart, search blocked", again)
+	same("a second restart", again, warm)
+	// A Part issued warm, sent with no issued list (a new client), still
+	// opens its file after the restart.
+	for i, r := range warm[1:] {
+		if key, release, ok := x.f.srv.partTitle(r.partID); !ok || key != x.title.Key || strings.TrimPrefix(release, releaseChoicePrefix) != r.file {
+			t.Fatalf("Part %s of position %d resolves to %q after a restart, it named %s", r.part, i+1, release, r.file)
+		}
+	}
+	// No release set at all (the owner forgot the title's search): a
+	// blocked read is cold, and lists a prefix of the warm list.
+	if err := x.rs.Forget(context.Background(), &x.title); err != nil {
+		t.Fatal(err)
+	}
+	cold := render("no release set, search blocked")
+	check("no release set, search blocked", cold)
+	prefix("a cold read", cold, warm)
+	unblock()
+	drain()
+	after := render("the set rebuilt by the search")
+	check("the set rebuilt by the search", after)
+	prefix("a cold read", cold, after)
 }

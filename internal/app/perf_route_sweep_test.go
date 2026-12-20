@@ -434,6 +434,13 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 		// The SQLite plan reader has the commit work's TEMP queue tables, so
 		// the statements a write runs at commit are planned like any other.
 		var planDB *sql.DB
+		if keep := os.Getenv("ETHER_ROUTE_SWEEP_KEEP_PLAN"); keep != "" && planURL == "" {
+			// A local run can keep the planning clone, the database every
+			// estimate in the report was read from, to inspect its plans.
+			if err := cloneFile(filepath.Join(planDir, "ether.db"), filepath.Join(keep, fmt.Sprintf("route_x%d.db", scale.SweepFactor))); err != nil {
+				return nil, fmt.Errorf("keeping the planning clone: %w", err)
+			}
+		}
 		if planURL == "" {
 			planDB, err = store.OpenSQLitePlanReader(filepath.Join(planDir, "ether.db"), 1)
 		} else {

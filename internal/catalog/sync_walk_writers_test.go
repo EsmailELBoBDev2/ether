@@ -188,13 +188,27 @@ func TestVoteWalkBesideCatalogueWriters(t *testing.T) {
 	postgres := store.DialectOf(db) == store.Postgres
 	f := &walkTMDB{pages: pages, stored: stored}
 	c.SetTMDB(f)
-	ctx := t.Context()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	resumed, err := c.resumeSync(untilWritten(ctx))
 	if err != nil {
 		t.Fatal(err)
 	}
 	stop := c.FollowCatalogueChanges(nil, nil)
 	defer stop()
+	if !postgres {
+		// File-backed fixtures reach the WAL budget. Run the same runtime
+		// checkpoint loop that the server uses to release waiting writers.
+		checkpointDone := make(chan struct{})
+		go func() {
+			defer close(checkpointDone)
+			store.RunCheckpointer(ctx, db, nil, func(err error) { t.Error(err) })
+		}()
+		defer func() {
+			cancel()
+			<-checkpointDone
+		}()
+	}
 
 	done := make(chan struct{})
 	var wg sync.WaitGroup
@@ -218,6 +232,10 @@ func TestVoteWalkBesideCatalogueWriters(t *testing.T) {
 	// updates, and of new ones, with the same words and genres.
 	wg.Go(func() {
 		for round := int64(0); running(); round++ {
+			if err := store.WaitWALBudget(ctx, db); err != nil {
+				fail(fmt.Errorf("local page %d admission: %w", round, err))
+				return
+			}
 			var items []upsertItem
 			for i := range int64(8) {
 				id := 1 + (round*8+i)*104729%max(stored, 1)

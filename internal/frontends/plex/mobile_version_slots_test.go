@@ -31,14 +31,19 @@ import (
 )
 
 type mobileSlotMedia struct {
+	Container  string `xml:"container,attr"`
+	VideoCodec string `xml:"videoCodec,attr"`
+	Width      int    `xml:"width,attr"`
+	Height     int    `xml:"height,attr"`
 	ID         int64  `xml:"id,attr"`
 	Title      string `xml:"title,attr"`
 	Resolution string `xml:"videoResolution,attr"`
 	Bitrate    string `xml:"bitrate,attr"`
 	Selected   int    `xml:"selected,attr"`
 	Part       []struct {
-		Key     string `xml:"key,attr"`
-		Bitrate string `xml:"bitrate,attr"`
+		Container string `xml:"container,attr"`
+		Key       string `xml:"key,attr"`
+		Bitrate   string `xml:"bitrate,attr"`
 	} `xml:"Part"`
 }
 
@@ -604,6 +609,39 @@ func TestPlexIOSFailedTierDecisionUsesKnownCopiesAndKeepsAutoLocal(t *testing.T)
 			if pick < 1 || (pickedID != listed.ID && pickedID != higherRanked.ID) || body.Media[pick].Resolution != "1080" {
 				t.Fatalf("expected a filled 1080p tier, got %+v", issued)
 			}
+			// On iOS a plain tap on Play sent the 1080p index for a local
+			// 2160p Auto file. Only Auto should advertise a delivery option.
+			// A manual choice below must still resolve the original slot.
+			if !issued[0].Auto || issued[0].Release.ID != local.ID {
+				t.Fatalf("Auto did not select the local file: %+v", issued[0])
+			}
+			checkMenu := func(media []mobileSlotMedia) {
+				t.Helper()
+				if len(media) != len(body.Media) || media[0].Selected != 1 || media[0].Container == "" {
+					t.Fatalf("missing local Auto or changed menu: %+v", media)
+				}
+				for i, m := range media {
+					if m.ID != body.Media[i].ID || len(m.Part) != 1 || m.Part[0].Key != body.Media[i].Part[0].Key {
+						t.Fatalf("slot %d changed identity: %+v", i, m)
+					}
+					if i > 0 && (m.Container != "" || m.Part[0].Container != "" || m.VideoCodec != "" || m.Width != 0 || m.Height != 0) {
+						t.Fatalf("alternative %d competes with local Auto on Play: %+v", i, m)
+					}
+				}
+				if media[pick].Resolution != "1080" {
+					t.Fatal("1080p picker label lost")
+				}
+			}
+			checkMenu(body.Media)
+			uri := url.QueryEscape("server://" + f.srv.identity().MachineIdentifier + "/com.plexapp.plugins.library" + path)
+			pq := f.request(t, http.MethodPost, "/playQueues?type=video&uri="+uri, headerMap(headers...))
+			var queue struct {
+				Media []mobileSlotMedia `xml:"Video>Media"`
+			}
+			if err := xml.Unmarshal(pq.Body.Bytes(), &queue); err != nil || pq.Code != http.StatusOK {
+				t.Fatalf("queue HTTP %d: %v", pq.Code, err)
+			}
+			checkMenu(queue.Media)
 			// The iOS client still has the menu after the resolver cache expires.
 			idx.afterMenu.Store(true)
 			decide := func(index int, session string, wantCode int) {

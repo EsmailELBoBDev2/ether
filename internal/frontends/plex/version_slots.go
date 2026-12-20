@@ -342,10 +342,15 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	if compactMenu {
 		compactEntries = make([]compactPlexMenuEntry, 0, len(versions))
 	}
-	// A plain Watch uses Android's own Media ranking. Expose only Auto as
-	// a delivery candidate before admission. The picker still gets each
-	// issued ID, Part key, source resolution and known source bitrate.
-	mobileAutoOnly := (mobileDetail || mobileQueue) && (ps == nil && !pin.frozen || ps != nil && ps.PreparedOnly) &&
+	// A plain Play can arrive with exactly the same mediaIndex as an
+	// explicit pick. On iOS this can promote a remote tier over a local
+	// Auto file. Offer the other slots as picker rows before admission, as
+	// on Android Mobile. Keep their IDs, Part keys, source rates and labels.
+	// Never reinterpret an incoming selection or change a resumed choice.
+	iosLocalAuto := streams && pr.versionItemKey == t.Key && plexIOSClient(pr) &&
+		configuredAuto && versions[0].Release.GrantedLocalFile() && !hasResumed &&
+		!versions[0].Remembered && pin.admittedRelease == ""
+	mobileAutoOnly := (mobileDetail || mobileQueue || iosLocalAuto) && (ps == nil && !pin.frozen || ps != nil && ps.PreparedOnly) &&
 		selected == int64(t.Key) && len(versions) > 1 && configuredAuto
 	usedFiles := make(map[string]bool, len(versions))
 	appleTV := plexAppleTVClient(pr)

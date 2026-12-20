@@ -94,7 +94,7 @@ func (s *Service) ScanGuide(ctx context.Context, u *core.User, channels []Channe
 			_, hasStoredTitle := policy.rows[row.Item.Key]
 			if row.policyTag != nil || row.Item.Key != 0 && !hasStoredTitle {
 				allowed = s.allowedProgramme(ctx, u, c, &row.Programme)
-			} else if s.Enabled() {
+			} else if s.enabledFor(ctx) {
 				allowed = s.allowedProgrammeWithLookup(ctx, u, c, &row.Programme, policy.lookup(c))
 			}
 			if allowed {

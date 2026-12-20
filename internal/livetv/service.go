@@ -299,6 +299,36 @@ func (s *Service) Enabled() bool {
 	return s.enabled(context.Background())
 }
 
+// enabledReadKey memoizes the channel-existence probe for one unit of work
+// (a guide build, a policy-scoped read): every programme it checks shares
+// one read instead of probing once each.
+type enabledReadKey struct{}
+
+type enabledRead struct {
+	once sync.Once
+	ok   bool
+}
+
+// withEnabledRead makes the work ctx carries read whether Live TV has
+// channels at most once.
+func withEnabledRead(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(enabledReadKey{}).(*enabledRead); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, enabledReadKey{}, &enabledRead{})
+}
+
+// enabledFor is Enabled for the work ctx carries, read once per unit of work
+// (withEnabledRead). The probe keeps the caller's statistics and origin, not
+// its deadline.
+func (s *Service) enabledFor(ctx context.Context) bool {
+	if r, ok := ctx.Value(enabledReadKey{}).(*enabledRead); ok {
+		r.once.Do(func() { r.ok = s.enabled(context.WithoutCancel(ctx)) })
+		return r.ok
+	}
+	return s.enabled(context.WithoutCancel(ctx))
+}
+
 func (s *Service) enabled(ctx context.Context) bool {
 	var exists bool
 	if err := s.o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1)`).Scan(&exists); err != nil {
@@ -1458,7 +1488,7 @@ func (s *Service) SavePolicy(ctx context.Context, p Policy) error {
 	return err
 }
 func (s *Service) allowed(ctx context.Context, u *core.User, c Channel, p *Programme) bool {
-	return s.Enabled() && s.allowedWithCatalog(ctx, u, c, p)
+	return s.enabledFor(ctx) && s.allowedWithCatalog(ctx, u, c, p)
 }
 
 func (s *Service) allowedWithCatalog(ctx context.Context, u *core.User, c Channel, p *Programme) bool {
@@ -1531,7 +1561,7 @@ func (s *Service) withPolicy(ctx context.Context, u *core.User) (context.Context
 		}
 	}
 	pol.indexChannels()
-	ctx = contextWithOwnerGroupIndex(ctx, groupIdx)
+	ctx = withEnabledRead(contextWithOwnerGroupIndex(ctx, groupIdx))
 	return context.WithValue(ctx, loadedPolicyKey{}, loadedPolicy{id: u.ID, user: u, pol: pol}), pol, nil
 }
 
@@ -1682,7 +1712,8 @@ func (s *Service) AllowedGuideChannels(ctx context.Context, u *core.User, ids []
 }
 
 func (s *Service) allowedChannels(ctx context.Context, u *core.User, ids []string, guide bool) ([]Channel, error) {
-	if !s.Enabled() {
+	ctx = withEnabledRead(ctx)
+	if !s.enabledFor(ctx) {
 		return nil, nil
 	}
 	ctx, pol, err := s.withPolicy(ctx, u)
@@ -1805,7 +1836,8 @@ func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs
 // policy check as AllowedChannels without loading the lineup. Plex tune used
 // the whole list only to find the requested channel.
 func (s *Service) AllowedChannel(ctx context.Context, u *core.User, key string) (Channel, error) {
-	if !s.Enabled() {
+	ctx = withEnabledRead(ctx)
+	if !s.enabledFor(ctx) {
 		return Channel{}, core.ErrNotAvailable
 	}
 	ctx, _, err := s.withPolicy(ctx, u)
@@ -1867,7 +1899,8 @@ func (s *Service) allowedChannelRecord(ctx context.Context, u *core.User, c Chan
 // repeat checks for the same channel without another guide read. Callers that
 // are not looking at a live channel must not call this.
 func (s *Service) ChannelPermitted(ctx context.Context, u *core.User, id string) (bool, error) {
-	if !s.Enabled() {
+	ctx = withEnabledRead(ctx)
+	if !s.enabledFor(ctx) {
 		return false, nil
 	}
 	if u == nil || id == "" {
@@ -2251,7 +2284,9 @@ func channelFromSummary(c ChannelSummary) Channel {
 }
 
 func (s *Service) guide(ctx context.Context, u *core.User, from, until time.Time, ids []string) ([]Programme, error) {
-	if !s.Enabled() {
+	// One channel-existence read serves the whole guide.
+	ctx = withEnabledRead(ctx)
+	if !s.enabledFor(ctx) {
 		return nil, nil
 	}
 	if !until.After(from) || until.Sub(from) > frontend.MaxLiveGuideSpan {
@@ -2312,7 +2347,8 @@ func (s *Service) guide(ctx context.Context, u *core.User, from, until time.Time
 
 // ExportGuide takes one lineup and policy snapshot for the full IPTV export.
 func (s *Service) ExportGuide(ctx context.Context, u *core.User, from, until time.Time, logos map[string]bool) ([]Channel, []Programme, error) {
-	if !s.Enabled() {
+	ctx = withEnabledRead(ctx)
+	if !s.enabledFor(ctx) {
 		return nil, nil, nil
 	}
 	if until.Sub(from) <= time.Second || until.Sub(from) > 7*24*time.Hour {

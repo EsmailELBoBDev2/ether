@@ -858,7 +858,8 @@ const (
 )
 
 func (s *Service) ProgrammesSnapshot(ctx context.Context, u *core.User, id string, from, until time.Time, view SnapshotView) ([]Programme, error) {
-	if !s.Enabled() {
+	ctx = withEnabledRead(ctx)
+	if !s.enabledFor(ctx) {
 		return nil, core.ErrNotAvailable
 	}
 	if !until.After(from) || until.Sub(from) > 8*24*time.Hour {

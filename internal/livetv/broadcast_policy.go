@@ -116,7 +116,7 @@ func (s *Service) broadcastPolicyContext(ctx context.Context, ss *session, u *co
 		ss.broadcastPolicy = cache
 		ss.user = *u
 	}
-	ctx = contextWithOwnerGroupIndex(ctx, groupIdx)
+	ctx = withEnabledRead(contextWithOwnerGroupIndex(ctx, groupIdx))
 	ctx = context.WithValue(ctx, loadedPolicyKey{}, loadedPolicy{id: u.ID, user: u, pol: cache.policy})
 	return context.WithValue(ctx, broadcastPolicyContextKey{}, broadcastPolicyRequest{session: ss, policy: cache}), nil
 }

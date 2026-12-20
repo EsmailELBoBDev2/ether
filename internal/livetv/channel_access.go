@@ -276,7 +276,8 @@ func sortedKeys(m map[string]bool) []string {
 // access. It checks existence in SQL when no group app rule hides the target
 // surface, and otherwise uses the epoch-cached channel summary index.
 func (s *Service) VisibleTo(ctx context.Context, u *core.User) bool {
-	if !s.Enabled() {
+	ctx = withEnabledRead(ctx)
+	if !s.enabledFor(ctx) {
 		return false
 	}
 	if u == nil {

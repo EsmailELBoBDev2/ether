@@ -97,7 +97,7 @@ func TestOwnerActivityHidesPreparedSources(t *testing.T) {
 		"prepared": {ID: "prepared", PreparedOnly: true},
 		"playing":  {ID: "playing"},
 	}}
-	rows := (ownerPlayback{Playback: p, app: &App{}}).Sessions()
+	rows := (ownerPlayback{Playback: p, app: &App{}}).Sessions(context.Background())
 	if len(rows) != 1 || rows[0].ID != "playing" {
 		t.Fatalf("unexpected Activity rows: %+v", rows)
 	}
@@ -233,7 +233,7 @@ func TestOwnerActivityIncludesAndStopsLegacyAndBrokerSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := &App{frontends: &frontendRuntime{registry: reg, broker: broker}}
-	activity := (ownerPlayback{Playback: p, app: a}).Sessions()
+	activity := (ownerPlayback{Playback: p, app: a}).Sessions(context.Background())
 	if len(activity) != 2 {
 		t.Fatalf("activity has %d rows", len(activity))
 	}
@@ -252,7 +252,7 @@ func TestOwnerActivityIncludesAndStopsLegacyAndBrokerSessions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := (ownerPlayback{Playback: p, app: a}).Sessions(); len(got) != 0 {
+	if got := (ownerPlayback{Playback: p, app: a}).Sessions(context.Background()); len(got) != 0 {
 		t.Fatalf("sessions remain: %+v", got)
 	}
 }

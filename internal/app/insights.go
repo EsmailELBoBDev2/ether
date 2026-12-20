@@ -18,7 +18,7 @@ func (a *App) buildInsights() {
 	// Per-node Dashboard rings: a clustered client reads the node it reached.
 	a.hostResources = hoststat.NewResources(hoststat.Options{})
 	ownerSession := func(id string) (*core.PlaySession, bool) {
-		return (ownerPlayback{Playback: a.playback, app: a}).Session(id)
+		return (ownerPlayback{Playback: a.playback, app: a}).Session(context.Background(), id)
 	}
 	nodeNames := &clusterNodeNameCache{}
 	a.stats = stats.New(a.db, stats.Options{AsyncObservations: true, DeliveredVOD: a.personalize.ObserveDeliveredPlay, NodeID: a.clusterNodeID(), NodeName: func(nodeID string) string { return nodeNames.lookup(a, nodeID) }, Now: parityClock(), Availability: a.dbAvail, Playback: a.playback, Session: ownerSession, LocalityReason: a.playbackLocalityReason, LiveSessions: a.placedViewingSessions, OwnsLiveSamples: a.liveTVWorkAllowed, HasRemotePlaybackOwner: func(ctx context.Context, user int64, client string, key core.RatingKey, protocol core.Protocol) (bool, error) {
@@ -153,9 +153,9 @@ func (a *App) observePlayTimeline(ev playback.TimelineEvent) {
 	a.stats.ObserveTimeline(ev)
 }
 
-func (a *App) widgetStatus(context.Context) any {
+func (a *App) widgetStatus(ctx context.Context) any {
 	groups := map[string]bool{}
-	for _, s := range (ownerPlayback{Playback: a.playback, app: a}).Sessions() {
+	for _, s := range (ownerPlayback{Playback: a.playback, app: a}).Sessions(ctx) {
 		id := s.PlaybackGroup
 		if id == "" {
 			id = s.ID

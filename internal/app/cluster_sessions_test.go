@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/clusterconfig"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/plextv"
 	"github.com/braedonsaunders/ether/internal/state"
 )
@@ -194,7 +195,7 @@ func TestClusterOwnerStatusAndLimitsSpanNodesPostgres(t *testing.T) {
 	}
 	var mine []*core.PlaySession
 	until(t, "A lists B's stream", func() bool {
-		mine = (ownerPlayback{Playback: a.playback, app: a}).Sessions()
+		mine = (ownerPlayback{Playback: a.playback, app: a}).Sessions(context.Background())
 		return len(mine) == 1
 	})
 	if mine[0].ID != group || mine[0].Node != b.clusterNodeID() || mine[0].UserID != 9 {
@@ -207,4 +208,67 @@ func TestClusterOwnerStatusAndLimitsSpanNodesPostgres(t *testing.T) {
 	until(t, "slot frees cluster-wide", func() bool {
 		return a.playback.BeginChannel(&core.User{ID: 10}, core.ClientCaps{ClientID: "x"}, "fedcba9876543210fedcba9876543210") == nil
 	})
+}
+
+// A Live TV stream placed on another node is one session on this node,
+// attributed to that node, in every list and count built on the owner's
+// session list (#1740).
+func TestPlacedLiveTVStreamListedOnceAcrossNodesPostgres(t *testing.T) {
+	a, b := twoClusterApps(t)
+	ctx := context.Background()
+	if err := a.cfg.Update(func(c *config.Config) error { c.LiveTV.NodeID = b.clusterNodeID(); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if !a.liveTVRemote() {
+		t.Fatal("node A does not place Live TV on node B")
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".ts") {
+			io.WriteString(w, "segment")
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		io.WriteString(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nseg.ts\n")
+	}))
+	defer upstream.Close()
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO auth_users(id,plex_id,username,active,stream_limit,created_at,updated_at) VALUES(2,1,'fixture-viewer',1,1,0,0)`); err != nil {
+		t.Fatal(err)
+	}
+	channel, err := b.livetv.SaveChannel(ctx, livetv.Channel{ID: "placed-channel", Number: "1", Name: "Placed channel", Kind: "iptv", StreamURL: upstream.URL + "/live.m3u8", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewer := &core.User{ID: 2, Username: "fixture-viewer", StreamLimit: 1}
+	info, err := b.livetv.Tune(ctx, viewer, channel.ID, core.ClientCaps{ClientID: "fixture-client", Platform: "Fixture", Protocol: "jellyfin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.livetv.Stop(ctx, info.ID, &core.User{IsOwner: true})
+
+	owner := ownerPlayback{Playback: a.playback, app: a}
+	var sessions []*core.PlaySession
+	until(t, "A lists B's live stream", func() bool {
+		sessions = owner.Sessions(ctx)
+		return len(sessions) > 0 && sessions[0].LiveChannel != nil
+	})
+	if len(sessions) != 1 || sessions[0].ID != info.ID || sessions[0].Node != b.clusterNodeID() {
+		t.Fatalf("one placed stream listed as %d sessions, first %+v", len(sessions), sessions[0])
+	}
+	if got := a.ownerSessionStatusesWithBudget(owner.consoleSessions(ctx)); len(got) != 1 || got[0].Node != b.clusterNodeID() {
+		t.Fatalf("Now Playing rows = %d", len(got))
+	}
+	total := 0
+	for _, n := range countFrontendStreams(owner.Sessions(ctx)) {
+		total += n
+	}
+	if total != 1 {
+		t.Fatalf("frontend stream count = %d", total)
+	}
+	flowRows, err := appFlowPlayback{app: a}.ListSessions(ctx)
+	if err != nil || len(flowRows) != 1 {
+		t.Fatalf("flow sessions = %d, %v", len(flowRows), err)
+	}
+	if got, ok := owner.Session(ctx, info.ID); !ok || got.Node != b.clusterNodeID() {
+		t.Fatalf("session lookup = %+v, %t", got, ok)
+	}
 }

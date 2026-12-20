@@ -84,7 +84,7 @@ func (p appFlowPlayback) ListSessions(ctx context.Context) ([]actions.ActiveSess
 	if p.app == nil {
 		return nil, nil
 	}
-	raw := ownerPlayback{Playback: p.app.playback, app: p.app}.Sessions()
+	raw := ownerPlayback{Playback: p.app.playback, app: p.app}.Sessions(ctx)
 	out := make([]actions.ActiveSession, 0, len(raw))
 	for _, s := range raw {
 		if s == nil {

@@ -594,14 +594,11 @@ UPDATE plugin_facet_number_count SET search_label='' WHERE kind IN ('rating','al
 	store.RegisterLocalTable("plugin_facet_number_count")
 	store.RegisterLocalTable(numericFacetBlockTable)
 	store.RegisterRestore("plugin_facet_numbers", func(ctx context.Context, tx *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
-		if err := store.LockKey(ctx, store.RestoreDialect(ctx), tx, postgresFacetRebuildLock); err != nil {
+		// Held until the restore ends, across a PostgreSQL restore's steps.
+		if err := store.LockRestoreKey(ctx, store.RestoreDialect(ctx), tx, postgresFacetRebuildLock); err != nil {
 			return nil, err
 		}
-		// A PostgreSQL restore commits each step, which releases the lock.
 		return func(ctx context.Context, tx *sql.Tx) error {
-			if err := store.LockKey(ctx, store.RestoreDialect(ctx), tx, postgresFacetRebuildLock); err != nil {
-				return err
-			}
 			return refillNumericFacets(ctx, tx)
 		}, nil
 	}, "plugin_facet_number_member", "plugin_facet_number_count", numericFacetBlockTable,

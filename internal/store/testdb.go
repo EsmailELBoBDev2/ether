@@ -131,6 +131,17 @@ type TB interface {
 	Cleanup(func())
 }
 
+// SimulateRestoreCrash makes a PostgreSQL logical restore that fails leave
+// its unfinished-restore record behind, as a crash part way would, instead
+// of resetting the target at once. It lasts until stop is called or the
+// test ends; tests using it must not run in parallel with other restores.
+func SimulateRestoreCrash(t TB) (stop func()) {
+	restoreCrashForTest.Store(true)
+	stop = func() { restoreCrashForTest.Store(false) }
+	t.Cleanup(stop)
+	return stop
+}
+
 // OpenTest is OpenMemory for a test: it fails the test on error and closes
 // (on PostgreSQL: drops) the database when the test ends.
 func OpenTest(t TB) *sql.DB {

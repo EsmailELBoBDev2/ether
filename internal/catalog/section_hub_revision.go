@@ -50,10 +50,11 @@ BEGIN PERFORM catalog_queue_section_hub_revision('movie', 0); RETURN NULL; END; 
 
 // sectionHubFoldSQL moves publication out of the writer. The queue keeps a
 // row per change; a writer's commit wakes the fold (catalog_queue_commit).
+// The retired commit marker table stays, inert and empty, so the migration
+// is additive for nodes still on the previous version.
 const sectionHubFoldSQL = `
 DROP TRIGGER IF EXISTS catalog_publish_section_hub_revision ON catalog_section_hub_publish;
 DROP FUNCTION IF EXISTS catalog_publish_section_hub_revision();
-DROP TABLE IF EXISTS catalog_section_hub_publish;
 CREATE OR REPLACE FUNCTION catalog_queue_section_hub_revisions(kind TEXT, changes BIGINT, loss BIGINT) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
  INSERT INTO catalog_section_hub_pending

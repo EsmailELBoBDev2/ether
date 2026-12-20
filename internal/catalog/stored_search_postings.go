@@ -701,11 +701,11 @@ CREATE CONSTRAINT TRIGGER catalog_search_frequency_fold AFTER INSERT ON catalog_
 // land in different folds in any order, so a counter can pass through
 // zero or below before every delta is moved. Spellings therefore follow the
 // sign of the count before and after each fold, and only a row whose count
-// is exactly zero is removed.
+// is exactly zero is removed. The retired fold table stays, inert, so the
+// migration is additive for nodes still on the previous version.
 const postgresSearchFrequencyFoldSQL = `
 DROP TRIGGER IF EXISTS catalog_search_frequency_fold ON catalog_search_frequency_fold;
 DROP FUNCTION IF EXISTS ether_fold_stored_posting_frequency();
-DROP TABLE IF EXISTS catalog_search_frequency_fold;
 CREATE INDEX IF NOT EXISTS catalog_search_frequency_delta_gram ON catalog_search_frequency_delta(gram);
 CREATE OR REPLACE FUNCTION ether_queue_stored_posting_frequency() RETURNS void LANGUAGE plpgsql AS $$
 BEGIN

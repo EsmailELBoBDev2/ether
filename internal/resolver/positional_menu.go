@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -374,13 +375,25 @@ func (p positionalPool) offered(r core.Release) core.Release {
 	if !ok {
 		return r
 	}
+	// r's stored form (its JSON fields), decoded into fresh memory: the
+	// pool's releases are shared by concurrent reads and never written.
 	data, err := json.Marshal(r)
 	if err != nil {
 		return r
 	}
-	full.Target, full.Fallbacks = nil, slices.Clone(full.Fallbacks)
-	if json.Unmarshal(data, &full) != nil {
+	var ranked core.Release
+	if json.Unmarshal(data, &ranked) != nil {
 		return r
+	}
+	full.Target, full.Fallbacks = nil, slices.Clone(full.Fallbacks)
+	out := reflect.ValueOf(&full).Elem()
+	in := reflect.ValueOf(ranked)
+	for i := range out.NumField() {
+		f := out.Type().Field(i)
+		if !f.IsExported() || f.Tag.Get("json") == "-" || in.Field(i).IsZero() {
+			continue
+		}
+		out.Field(i).Set(in.Field(i))
 	}
 	return full
 }

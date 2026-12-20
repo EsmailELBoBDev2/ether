@@ -124,7 +124,7 @@ func (c *Catalog) storedLexemeRanks(ctx context.Context, query string, types []c
 	if err != nil {
 		return storedLexemeRankSource{}, err
 	}
-	return c.renderStoredPostingRanks(arms, "", nil, 0, false).groupTitles(), nil
+	return c.renderStoredPostingRanks(ctx, arms, "", nil, 0, false).groupTitles(), nil
 }
 
 // Compound recognition can use a bounded prefix of exact name keys without

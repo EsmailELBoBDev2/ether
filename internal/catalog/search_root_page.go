@@ -235,7 +235,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 	hasCredits := credits != ""
 	storedArms, _ := ctx.Value(storedLexemeSourceKey{}).([]storedPostingArm)
 	countArms := consolidateSingleTermPostings(parseSearchQuery(query), storedArms)
-	storedSource := c.renderStoredPostingRanks(countArms, "", nil, 0, true)
+	storedSource := c.renderStoredPostingRanks(ctx, countArms, "", nil, 0, true)
 	var postingPolicy string
 	var postingPolicyArgs []any
 	if len(storedArms) > 0 {
@@ -292,7 +292,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 		if bounded && order.Sort == "" && anchor == 0 {
 			window = postingPagePrefix(offset, limit)
 		}
-		prefix, args = rankSQL(c.renderStoredPostingRanks(storedArms, postingPolicy, postingPolicyArgs, window, false))
+		prefix, args = rankSQL(c.renderStoredPostingRanks(ctx, storedArms, postingPolicy, postingPolicyArgs, window, false))
 		nativeAdmitted = credits == "" && episodeParents.sql == "" && len(keys) == 0
 	}
 	nativeJoin := " FROM ranks r JOIN catalog_titles t ON t.key=r.key"
@@ -375,7 +375,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 		if frequency.coverage != "" {
 			// Keep covered keys in the extras: a franchise may supply
 			// stronger name evidence for a title already counted.
-			prefix, args = rankSQL(c.renderStoredPostingRanks(frequency.extras, "", nil, 0, true))
+			prefix, args = rankSQL(c.renderStoredPostingRanks(ctx, frequency.extras, "", nil, 0, true))
 		}
 		countArgs := append(slices.Clone(args), policyArgs...)
 		for _, source := range pluginRanks {
@@ -552,7 +552,13 @@ func (c *Catalog) storedSearchScored(ctx context.Context, order core.SearchPageO
 	if order.Sort == core.SortRandom {
 		sortNumber = fmt.Sprintf("((%s)-%d+%d)%%%d", sortNumber, randomPivot(pivot, order.Desc), shuffleRange, shuffleRange)
 	}
-	scoredSQL := admitted("t.popularity", sortNumber, sortSecondary, sortTitle, sortTitleSecondary, affinitySQL, !nativeAdmitted) + `, scored AS (
+	// Ranked by stored rank, equal native scores are in key order
+	// (renderRankedPostingRanks); credited-only titles keep popularity.
+	popularity := "t.popularity"
+	if len(arms) > 0 && c.storedRankReady(ctx) {
+		popularity = "CASE WHEN r.native_score IS NULL THEN t.popularity ELSE 0 END"
+	}
+	scoredSQL := admitted(popularity, sortNumber, sortSecondary, sortTitle, sortTitleSecondary, affinitySQL, !nativeAdmitted) + `, scored AS (
 			SELECT key,name_rank,popularity,native_score,eligible_credit_score,sort_num,sort_secondary,sort_title,sort_title_secondary,collection_library,
 			native_score+` + nativeAffinity + ` AS native,
 			CASE WHEN eligible_credit_score IS NOT NULL THEN ` + minimum + `(credit_ceiling,

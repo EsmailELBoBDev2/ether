@@ -8,20 +8,12 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/store"
 	"modernc.org/sqlite"
 )
 
+// The posting table differs by database (storedSearchPostingTable).
 const storedSearchPostingSchema = `
-CREATE TABLE IF NOT EXISTS catalog_search_postings (
- gram TEXT NOT NULL,
- key BIGINT NOT NULL,
- tier INTEGER NOT NULL,
- kind TEXT NOT NULL,
- year INTEGER NOT NULL,
- undated INTEGER NOT NULL,
- band INTEGER NOT NULL,
- PRIMARY KEY(gram,key)
-);
 CREATE TABLE IF NOT EXISTS catalog_search_frequency (
  gram TEXT PRIMARY KEY,
  documents BIGINT NOT NULL,
@@ -43,15 +35,70 @@ CREATE TABLE IF NOT EXISTS catalog_search_spellings (
 );
 `
 
-const storedSearchPostingImpact = `
-CREATE INDEX IF NOT EXISTS catalog_search_postings_impact
- ON catalog_search_postings(gram,band DESC,tier,key,kind,year);
+// storedSearchPostingTable is the posting table of a new database.
+//
+// On SQLite the table is clustered in the order a page walks it: a gram's
+// postings by tier, then stored rank (highest first), then key. A walk is a
+// range of the table itself (renderRankedPostingRanks), and the only other
+// index is the unique (key,gram) that writers address a posting by (its
+// conflict target, and every delete and rank change of a title).
+//
+// PostgreSQL keeps a heap with the (gram,key) primary key, the (key,gram)
+// index and the rank index (storedSearchPostingRankIndex).
+func storedSearchPostingTable(dialect store.Dialect) string {
+	if dialect == store.Postgres {
+		return postgresSearchPostingTable + storedSearchPostingKeyIndex + storedSearchPostingRankIndex
+	}
+	return sqliteSearchPostingTable("catalog_search_postings", "catalog_search_postings_entry")
+}
+
+func sqliteSearchPostingTable(table, entry string) string {
+	return `
+CREATE TABLE IF NOT EXISTS ` + table + ` (
+ gram TEXT NOT NULL,
+ tier INTEGER NOT NULL,
+ impact INTEGER NOT NULL,
+ key BIGINT NOT NULL,
+ kind TEXT NOT NULL,
+ year INTEGER NOT NULL,
+ undated INTEGER NOT NULL,
+ band INTEGER NOT NULL,
+ PRIMARY KEY(gram,tier,impact DESC,key)
+) WITHOUT ROWID;
+CREATE UNIQUE INDEX IF NOT EXISTS ` + entry + ` ON ` + table + `(key,gram);
+`
+}
+
+const postgresSearchPostingTable = `
+CREATE TABLE IF NOT EXISTS catalog_search_postings (
+ gram TEXT NOT NULL,
+ key BIGINT NOT NULL,
+ tier INTEGER NOT NULL,
+ kind TEXT NOT NULL,
+ year INTEGER NOT NULL,
+ undated INTEGER NOT NULL,
+ band INTEGER NOT NULL,
+ impact INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(gram,key)
+);
 `
 
+const storedSearchPostingKeyIndex = `
+CREATE INDEX IF NOT EXISTS catalog_search_postings_key ON catalog_search_postings(key,gram,tier);
+`
+
+// storedSearchPostingRankIndex serves the exact page walk on PostgreSQL:
+// each tier of a posting list in stored rank order, and keys in order within
+// one rank. (A SQLite table is clustered in this order.)
+const storedSearchPostingRankIndex = `
+CREATE INDEX IF NOT EXISTS catalog_search_postings_rank
+ ON catalog_search_postings(gram,tier,impact DESC,key,kind,year);
+`
+
+// Spellings are found by signature, and removed by the signatures of the
+// word (no index on the word).
 const storedSearchPostingIndexes = `
 CREATE INDEX IF NOT EXISTS catalog_search_franchise_members_lookup ON catalog_search_franchise_members(collection_id,key);
-CREATE INDEX IF NOT EXISTS catalog_search_postings_key ON catalog_search_postings(key,gram,tier);
-CREATE INDEX IF NOT EXISTS catalog_search_spellings_word ON catalog_search_spellings(word,signature);
 `
 
 // This covering index proves that all rows in a simple root scope have
@@ -82,6 +129,30 @@ func searchImpactBand(alias string) string {
 
 func quantizeSearchImpactBand(popularity float64, votes int) int64 {
 	return int64(math.Floor(100.0*popularityPrior(float64(float32(popularity)), votes) + 1e-9))
+}
+
+// Stored search ranking.
+//
+// A stored posting's score is its tier's base (storedPostingRank) plus its
+// title's stored rank divided by 1000. The stored rank is the popularity and
+// vote prior ([0, 0.10]) quantized to thousandths: an integer from 0 to 100
+// (searchImpactRank). Results are ordered by name rank, then score, then
+// catalogue key, so two titles with the same tier and stored rank are in key
+// order. The stored rank is the ranking definition, not an estimate of a live
+// value: the page is exact against it, and the index on (gram, tier, rank
+// DESC, key) serves it in that order (renderStoredPostingRanks).
+//
+// A posting's stored rank changes only when its title's quantized prior
+// does, in the catalogue write that changes the title (the impact queue on
+// SQLite, ether_refresh_search_impact on PostgreSQL). Franchise postings
+// address a collection and store 0; a franchise member is ranked by its own
+// title's rank, computed by the same function (searchImpactRank).
+func searchImpactRank(alias string) string {
+	return "ether_search_rank(CAST(" + alias + ".popularity AS DOUBLE PRECISION)," + alias + ".vote_count)"
+}
+
+func quantizeSearchImpactRank(popularity float64, votes int) int64 {
+	return int64(math.Floor(1000.0*popularityPrior(float64(float32(popularity)), votes) + 1e-9))
 }
 
 type storedPosting struct {
@@ -251,6 +322,12 @@ func init() {
 			votes, _ := args[1].(int64)
 			return quantizeSearchImpactBand(popularity, int(votes)), nil
 		})
+	sqlite.MustRegisterDeterministicScalarFunction("ether_search_rank", 2,
+		func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			popularity, _ := args[0].(float64)
+			votes, _ := args[1].(int64)
+			return quantizeSearchImpactRank(popularity, int(votes)), nil
+		})
 	sqlite.MustRegisterDeterministicScalarFunction("ether_rank_distance", 3,
 		func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
 			a, _ := args[0].(string)
@@ -290,10 +367,10 @@ func projectStoredPostingsOf(keys, lexemes, join, titleFields string, franchise,
 		collation = postgresLexemeCollation
 	}
 	minTier := "MIN(" + tier + ")"
-	band := searchImpactBand("t")
+	band, rank := searchImpactBand("t"), searchImpactRank("t")
 	if franchise {
 		fields = "n.field=5"
-		join, group, kind, year, undated, band = "", "", "''", "0", "0", "0"
+		join, group, kind, year, undated, band, rank = "", "", "''", "0", "0", "0", "0"
 	}
 	keyFilter := ""
 	if keys != "" {
@@ -310,7 +387,7 @@ func projectStoredPostingsOf(keys, lexemes, join, titleFields string, franchise,
 			"FROM " + lexemes + " WHERE " + keyFilter + fields
 	}
 	return "SELECT " + gram + " AS gram,n.key AS key," + minTier + " AS tier," + kind + " AS kind," + year + " AS year," + undated + " AS undated," +
-		band + " AS band FROM (" + wordSource + ") n" + join +
+		band + " AS band," + rank + " AS impact FROM (" + wordSource + ") n" + join +
 		" " + from + " GROUP BY " + gram + ",n.key" + group
 }
 
@@ -331,11 +408,11 @@ func storedPostingsChanges(index, keys, projected string, franchise, postgres bo
 	// spelling signatures only change when a document joins or leaves a range.
 	deleteSQL := "DELETE FROM catalog_search_postings" + index + " WHERE (key" + keys + ") AND " + scope +
 		" AND (key,gram" + collation + ") NOT IN (SELECT next_postings.key,next_postings.gram" + collation + " FROM (" + projected + ") next_postings)"
-	insertSQL := "INSERT INTO catalog_search_postings(gram,key,tier,kind,year,undated,band) " + projected +
+	insertSQL := "INSERT INTO catalog_search_postings(gram,key,tier,kind,year,undated,band,impact) " + projected +
 		" ORDER BY 1,2 ON CONFLICT(gram,key) DO UPDATE SET tier=excluded.tier,kind=excluded.kind,year=excluded.year,undated=excluded.undated," +
-		"band=excluded.band WHERE " +
-		"(catalog_search_postings.tier,catalog_search_postings.kind,catalog_search_postings.year,catalog_search_postings.undated,catalog_search_postings.band)" +
-		" IS DISTINCT FROM (excluded.tier,excluded.kind,excluded.year,excluded.undated,excluded.band)"
+		"band=excluded.band,impact=excluded.impact WHERE " +
+		"(catalog_search_postings.tier,catalog_search_postings.kind,catalog_search_postings.year,catalog_search_postings.undated,catalog_search_postings.band,catalog_search_postings.impact)" +
+		" IS DISTINCT FROM (excluded.tier,excluded.kind,excluded.year,excluded.undated,excluded.band,excluded.impact)"
 	return deleteSQL, insertSQL
 }
 
@@ -374,7 +451,8 @@ CREATE TRIGGER IF NOT EXISTS catalog_search_postings_delete AFTER DELETE ON cata
   undated_movies=undated_movies-CASE WHEN OLD.kind='movie' THEN OLD.undated ELSE 0 END,
   undated_shows=undated_shows-CASE WHEN OLD.kind='show' THEN OLD.undated ELSE 0 END
  WHERE gram=OLD.gram;
- DELETE FROM catalog_search_spellings WHERE word=substr(OLD.gram,3) AND substr(OLD.gram,1,2)='v:'
+ DELETE FROM catalog_search_spellings WHERE substr(OLD.gram,1,2)='v:' AND length(OLD.gram) BETWEEN 5 AND 22
+ AND signature IN (SELECT value FROM json_each(ether_lexeme_signatures(substr(OLD.gram,3)))) AND word=substr(OLD.gram,3)
  AND (SELECT documents FROM catalog_search_frequency WHERE gram=OLD.gram)=0;
  DELETE FROM catalog_search_frequency WHERE gram=OLD.gram AND documents=0;
 END;
@@ -436,6 +514,10 @@ $$;
 CREATE OR REPLACE FUNCTION ether_search_band(pop DOUBLE PRECISION,votes BIGINT)
 RETURNS INTEGER LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE AS $$
  SELECT CAST(FLOOR(100.0*ether_search_impact(pop,votes)+1e-9) AS INTEGER)
+$$;
+CREATE OR REPLACE FUNCTION ether_search_rank(pop DOUBLE PRECISION,votes BIGINT)
+RETURNS INTEGER LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE AS $$
+ SELECT CAST(FLOOR(1000.0*ether_search_impact(pop,votes)+1e-9) AS INTEGER)
 $$;
 DO $$
 BEGIN
@@ -579,7 +661,11 @@ BEGIN
  )
  SELECT array_agg(gram) INTO emptied FROM applied WHERE documents=0;
  IF emptied IS NOT NULL THEN
-  DELETE FROM catalog_search_spellings WHERE word IN (SELECT substr(g,3) FROM unnest(emptied) AS g WHERE substr(g,1,2)='v:');
+  DELETE FROM catalog_search_spellings s USING (
+   SELECT substr(g,3) AS word,signatures.term FROM unnest(emptied) AS g
+   CROSS JOIN LATERAL ether_lexeme_signatures(substr(g,3)) AS signatures(term)
+   WHERE substr(g,1,2)='v:' AND length(g) BETWEEN 5 AND 22
+  ) gone WHERE s.signature=gone.term AND s.word=gone.word;
   DELETE FROM catalog_search_frequency WHERE gram=ANY(emptied) AND documents=0;
  END IF;
  RETURN NULL;

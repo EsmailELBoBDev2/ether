@@ -88,7 +88,7 @@ ON CONFLICT(key,field,name) DO NOTHING`
 
 func postingSortFactsChanged() string {
 	return "OLD.year<>NEW.year OR " + searchPostingUndated("OLD") + "<>" + searchPostingUndated("NEW") +
-		" OR " + searchImpactBand("OLD") + "<>" + searchImpactBand("NEW")
+		" OR " + searchImpactRank("OLD") + "<>" + searchImpactRank("NEW")
 }
 
 func sqliteLexiconTriggers() string {
@@ -289,7 +289,7 @@ CREATE OR REPLACE TRIGGER catalog_stored_lexicon_franchise AFTER INSERT OR DELET
 
 CREATE OR REPLACE FUNCTION ether_refresh_search_impact() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
- UPDATE catalog_search_postings SET band=` + searchImpactBand("NEW") + `,
+ UPDATE catalog_search_postings SET band=` + searchImpactBand("NEW") + `,impact=` + searchImpactRank("NEW") + `,
  year=NEW.year,undated=` + searchPostingUndated("NEW") + ` WHERE key=NEW.key AND substr(gram,1,2)<>'f:';
  RETURN NULL;
 END $$;

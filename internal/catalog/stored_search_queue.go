@@ -81,11 +81,15 @@ var sqliteSearchQueue = func() (q struct {
 	}
 	// The batch drives each statement: its keys are probed in the lexeme
 	// and posting indexes that lead with the key. A connection rebuilds its
-	// keys without a live catalog, as the fill's SQLite callbacks do; both
-	// indexes are created with their tables and the tier swap leaves them.
+	// keys without a live catalog, as the fill's SQLite callbacks do; the
+	// lexeme index is created with its table and the tier swap leaves it.
+	// The posting index that leads with the key is the only one a key can
+	// be probed in, under either posting table (catalog_search_postings_key
+	// before catalog_search_rank_order, catalog_search_postings_entry after),
+	// so it is not named.
 	c := &Catalog{}
 	lexemes := "catalog_search_lexemes n" + c.indexedBy("sqlite_autoindex_catalog_search_lexemes_1")
-	postings := c.indexedBy("catalog_search_postings_key")
+	postings := ""
 	const searchable = "t.adult=0 AND t.type IN ('movie','show','season','episode')"
 	q.claim = fmt.Sprintf(`SELECT COALESCE(MAX(id),0),COALESCE(SUM(kind='title'),0),
  COALESCE(SUM(kind='franchise'),0),COALESCE(SUM(kind='impact'),0)
@@ -127,10 +131,10 @@ ON CONFLICT(key,field,name) DO NOTHING`
 		projectStoredPostings(queued("franchise"), lexemes, "", true, false), true, false)
 	q.franchises = []string{names, remove, upsert}
 
-	impact := "(SELECT " + searchImpactBand("t") + ",t.year," + searchPostingUndated("t") +
+	impact := "(SELECT " + searchImpactBand("t") + "," + searchImpactRank("t") + ",t.year," + searchPostingUndated("t") +
 		" FROM catalog_titles t WHERE t.key=catalog_search_postings.key)"
-	q.impacts = []string{`UPDATE catalog_search_postings` + postings + ` SET (band,year,undated)=` + impact + `
-WHERE key` + queued("impact") + ` AND substr(gram,1,2)<>'f:' AND (band,year,undated) IS DISTINCT FROM ` + impact + `
+	q.impacts = []string{`UPDATE catalog_search_postings` + postings + ` SET (band,impact,year,undated)=` + impact + `
+WHERE key` + queued("impact") + ` AND substr(gram,1,2)<>'f:' AND (band,impact,year,undated) IS DISTINCT FROM ` + impact + `
 AND EXISTS(SELECT 1 FROM catalog_titles t WHERE t.key=catalog_search_postings.key)`}
 
 	q.done = []string{

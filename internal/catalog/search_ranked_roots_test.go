@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -388,13 +389,13 @@ func TestStoredPostingsCompactFootprintAndDistinctSpellings(t *testing.T) {
 	}
 }
 
-func TestStoredPostingsSkipWithinBandPopularityUpdatesAndCrossBands(t *testing.T) {
+func TestStoredPostingsSkipWithinRankPopularityUpdatesAndCrossRanks(t *testing.T) {
 	c := newChunkTestCatalog(t)
 	ctx := t.Context()
 	released := c.now().Add(-24 * time.Hour)
 	first, second := core.MovieKey(12501), core.MovieKey(12502)
-	if quantizeSearchImpactBand(10, 100) != quantizeSearchImpactBand(15, 100) {
-		t.Fatal("expected popularity 10 and 15 at 100 votes to share a quantized band")
+	if quantizeSearchImpactRank(10, 100) != quantizeSearchImpactRank(10.3, 100) || quantizeSearchImpactRank(10, 100) != quantizeSearchImpactRank(12, 100) {
+		t.Fatal("expected popularity 10, 10.3 and 12 at 100 votes to share a stored rank")
 	}
 	if err := c.upsertMany(ctx, []core.Title{
 		{Key: first, Type: core.TypeMovie, Title: "Supernova", Released: released, Popularity: 10, VoteCount: 100},
@@ -429,9 +430,9 @@ func TestStoredPostingsSkipWithinBandPopularityUpdatesAndCrossBands(t *testing.T
 	if _, err := c.db.ExecContext(ctx, tallySQL); err != nil {
 		t.Fatal(err)
 	}
-	// Within-band daily popularity update must perform zero posting writes while
-	// still flipping the live final tie-break order from catalog_titles.
-	if _, err := c.db.ExecContext(ctx, `UPDATE catalog_titles SET popularity=15 WHERE key=?`, first); err != nil {
+	// A daily popularity update within the stored rank performs zero
+	// posting writes. Titles of one rank are in key order.
+	if _, err := c.db.ExecContext(ctx, `UPDATE catalog_titles SET popularity=10.3 WHERE key=?`, first); err != nil {
 		t.Fatal(err)
 	}
 	var updates int
@@ -439,24 +440,24 @@ func TestStoredPostingsSkipWithinBandPopularityUpdatesAndCrossBands(t *testing.T
 		t.Fatal(err)
 	}
 	if updates != 0 {
-		t.Fatalf("within-band popularity update rewrote %d posting rows, want 0", updates)
+		t.Fatalf("within-rank popularity update rewrote %d posting rows, want 0", updates)
 	}
 	types := []core.MediaType{core.TypeMovie}
 	scope := []core.Filter{{Type: core.TypeMovie}}
 	page, _, err := c.StoredRootSearchPage(core.WithSearchLocalOnly(ctx), "supernova", types, scope, core.SearchPageOrder{}, 0, 10, nil, nil, nil, nil)
 	if err != nil || len(page.Items) != 2 || page.Items[0].Key != first || page.Items[1].Key != second {
-		t.Fatalf("live tie-break after within-band popularity change = %+v, error = %v", page, err)
+		t.Fatalf("key order within one rank = %+v, error = %v", page, err)
 	}
-	// Crossing an impact band updates stored band metadata cleanly.
+	// Crossing a rank (and a band) updates the stored rank and band.
 	if _, err := c.db.ExecContext(ctx, `UPDATE catalog_titles SET vote_count=50000, popularity=250 WHERE key=?`, second); err != nil {
 		t.Fatal(err)
 	}
-	var band int64
-	if err := c.db.QueryRowContext(ctx, `SELECT band FROM catalog_search_postings WHERE key=? AND gram='v:supernova'`, second).Scan(&band); err != nil {
+	var band, rank int64
+	if err := c.db.QueryRowContext(ctx, `SELECT band,impact FROM catalog_search_postings WHERE key=? AND gram='v:supernova'`, second).Scan(&band, &rank); err != nil {
 		t.Fatal(err)
 	}
-	if want := quantizeSearchImpactBand(250, 50000); band != want || updates != 0 && band <= quantizeSearchImpactBand(12, 100) {
-		t.Fatalf("band after crossing = %d, want %d", band, want)
+	if band != quantizeSearchImpactBand(250, 50000) || rank != quantizeSearchImpactRank(250, 50000) {
+		t.Fatalf("band, rank after crossing = %d, %d, want %d, %d", band, rank, quantizeSearchImpactBand(250, 50000), quantizeSearchImpactRank(250, 50000))
 	}
 }
 
@@ -530,7 +531,17 @@ func TestStoredSearchWalksLongPostingListsInImpactOrder(t *testing.T) {
 	if err := c.upsertMany(ctx, titles, upsertOpts{detail: true, browsable: true}); err != nil {
 		t.Fatal(err)
 	}
-	slices.Reverse(popular) // the most popular first
+	// Stored rank first, then key (renderRankedPostingRanks).
+	rank := map[core.RatingKey]int64{}
+	for _, title := range titles {
+		rank[title.Key] = quantizeSearchImpactRank(title.Popularity, title.VoteCount)
+	}
+	slices.SortStableFunc(popular, func(a, b core.RatingKey) int {
+		if rank[a] != rank[b] {
+			return cmp.Compare(rank[b], rank[a])
+		}
+		return cmp.Compare(a, b)
+	})
 	movies := []core.MediaType{core.TypeMovie}
 	page, _, err := c.StoredRootSearchPage(core.WithSearchLocalOnly(ctx), "star", movies, []core.Filter{{Type: core.TypeMovie}}, core.SearchPageOrder{}, 0, len(popular), nil, nil, nil, nil)
 	if err != nil {
@@ -545,5 +556,53 @@ func TestStoredSearchWalksLongPostingListsInImpactOrder(t *testing.T) {
 	}
 	if !slices.Equal(got, popular) {
 		t.Fatalf("page = %v, want the popular matches %v in order", got, popular)
+	}
+}
+
+// A page is exact against the stored rank. A title whose name starts with the
+// word ranks above every title that only contains it, whatever its rank. The
+// best of the titles that contain the word reaches page 1 from behind more
+// than a window of titles in its popularity band with lower keys, and titles
+// of one rank follow in key order.
+func TestStoredSearchRanksBetterTierFromLowerRankBeyondWindow(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	ctx := t.Context()
+	released := c.now().Add(-72 * time.Hour)
+	var titles []core.Title
+	for i := range 3*storedPostingCompleteRead + 3 {
+		titles = append(titles, core.Title{Key: core.MovieKey(int64(30000 + i)), Type: core.TypeMovie,
+			Title: fmt.Sprintf("Over Star %d", i), Released: released, Popularity: 19.5, VoteCount: 40000})
+	}
+	best := core.MovieKey(39998)
+	titles = append(titles, core.Title{Key: best, Type: core.TypeMovie, Title: "Over Star Best", Released: released, Popularity: 273, VoteCount: 40000})
+	unknown := core.MovieKey(39999)
+	titles = append(titles, core.Title{Key: unknown, Type: core.TypeMovie, Title: "Star Gazer", Released: released})
+	// The best title shares the others' band (the previous ranking's
+	// order) with a higher stored rank.
+	if quantizeSearchImpactBand(19.5, 40000) != 9 || quantizeSearchImpactBand(273, 40000) != 9 ||
+		quantizeSearchImpactRank(19.5, 40000) != 90 || quantizeSearchImpactRank(273, 40000) != 99 {
+		t.Fatal("fixture popularity does not give bands 9/9 and ranks 90/99")
+	}
+	if err := c.upsertMany(ctx, titles, upsertOpts{detail: true, browsable: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !c.storedRankReady(ctx) {
+		t.Fatal("a new catalogue ranks by stored rank")
+	}
+	movies := []core.MediaType{core.TypeMovie}
+	page, _, err := c.StoredRootSearchPage(core.WithSearchLocalOnly(ctx), "star", movies, []core.Filter{{Type: core.TypeMovie}}, core.SearchPageOrder{}, 0, 4, nil, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != len(titles) {
+		t.Fatalf("total = %d, want %d", page.Total, len(titles))
+	}
+	var got []core.RatingKey
+	for _, item := range page.Items {
+		got = append(got, item.Key)
+	}
+	want := []core.RatingKey{unknown, best, core.MovieKey(30000), core.MovieKey(30001)}
+	if !slices.Equal(got, want) {
+		t.Fatalf("page = %v, want %v", got, want)
 	}
 }

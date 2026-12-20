@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -469,7 +470,7 @@ func (c *Catalog) storedPostingArms(ctx context.Context, query searchQuery, type
 		if hasMatch {
 			// A vocabulary hit only identifies a possible spelling. Check
 			// for an actual intersection before it can suppress the retry.
-			source := c.renderStoredPostingRanks(terms, "", nil, 1, false)
+			source := c.renderStoredPostingRanks(ctx, terms, "", nil, 1, false)
 			err = c.metadataReader(ctx).QueryRowContext(ctx,
 				"SELECT EXISTS (SELECT 1 FROM ("+source.sql+") AS strict_terms)", source.args...).Scan(&hasMatch)
 			if err != nil {
@@ -579,7 +580,190 @@ func storedPostingDriver(arm storedPostingArm) string {
 	return ""
 }
 
-// renderStoredPostingRanks renders one rank source per posting arm.
+// renderStoredPostingRanks renders one rank source per posting arm: ranked
+// by stored rank once every posting carries it (renderRankedPostingRanks),
+// and as the previous release ranked until then.
+func (c *Catalog) renderStoredPostingRanks(ctx context.Context, arms []storedPostingArm, visible string, visibleArgs []any, prefix int, count bool) storedLexemeRankSource {
+	if c.storedRankReady(ctx) {
+		return c.renderRankedPostingRanks(arms, visible, visibleArgs, prefix, count)
+	}
+	return c.renderImpactPostingRanks(arms, visible, visibleArgs, prefix, count)
+}
+
+// storedPostingBase is each tier's score base in thousandths: the base of
+// storedPostingRank.
+var storedPostingBase = [...]int{1000, 960, 840, 720, 570, 500}
+
+// storedPostingTiers lists the tiers a posting list of gram's namespace can
+// hold (makeStoredPostings).
+func storedPostingTiers(gram string) []int {
+	franchise := strings.HasPrefix(gram, "f:")
+	switch namespace := strings.TrimPrefix(gram, "f:"); {
+	case strings.HasPrefix(namespace, "h:"):
+		return []int{postingNameStart}
+	case strings.HasPrefix(namespace, "n:") && franchise:
+		return []int{postingExact, postingNear}
+	case strings.HasPrefix(namespace, "n:"):
+		return []int{postingExact}
+	case strings.HasPrefix(namespace, "a:"):
+		return []int{postingNear}
+	case strings.HasPrefix(namespace, "u:"):
+		return []int{postingInfix}
+	case strings.HasPrefix(namespace, "v:"), strings.HasPrefix(namespace, "w:"):
+		return []int{postingExact, postingNear, postingNameStart, postingWordStart}
+	}
+	return []int{postingExact, postingNear, postingNameStart, postingWordStart, postingInfix, postingCorrection}
+}
+
+// renderRankedPostingRanks ranks by the stored rank (searchImpactRank): a
+// posting scores its tier's base plus its rank, in thousandths, and equal
+// scores are in key order. A page reads, whatever the catalogue size:
+//   - When the arm's gram (or gram range) holds at most
+//     storedPostingCompleteRead postings, all of them, ranked.
+//   - Otherwise, for each tier the list can hold, the first page of that
+//     tier in (rank DESC, key) order, which is its score order. The page is
+//     the best of those: no title outside them can rank above the page. A
+//     range walks the short-prefix list that holds it and probes the range by
+//     key; a posting's rank is its title's, the same in both lists.
+//   - A franchise list is read whole: its members are ranked by their own
+//     titles' ranks, which no franchise posting holds in order.
+//
+// One bounded probe picks the branch, so the statement shape never depends
+// on the data.
+func (c *Catalog) renderRankedPostingRanks(arms []storedPostingArm, visible string, visibleArgs []any, prefix int, count bool) storedLexemeRankSource {
+	var chunks []string
+	var args []any
+	ordered := c.orderedJoin()
+	for _, arm := range arms {
+		name := fmt.Sprint(arm.nameRank)
+		rank := "p.impact"
+		if arm.franchise {
+			rank = searchImpactRank("t")
+		}
+		base := strconv.Itoa(storedPostingBase[min(arm.tier, len(storedPostingBase)-1)])
+		if arm.coverage {
+			name = "CASE p.tier WHEN 0 THEN 2 WHEN 1 THEN 1 ELSE 0 END"
+			base = "(CASE p.tier WHEN 0 THEN 1000 WHEN 1 THEN 960 WHEN 2 THEN 840 WHEN 3 THEN 720 ELSE 570 END)"
+		}
+		// Integer thousandths divided once: equal sums are equal scores.
+		score := "(" + base + "+" + rank + ")/1000.0"
+		if count {
+			// Only these confidence classes are used by the count.
+			score = "0.5"
+			switch {
+			case arm.coverage:
+				score = "CASE WHEN p.tier<=2 THEN 1.0 ELSE 0.5 END"
+			case arm.tier <= postingNameStart:
+				score = "1.0"
+			}
+		}
+		// The posting list drives every read: catalogue rows are looked up
+		// by key for each posting, never scanned and matched to postings.
+		join, key, kind := ordered+"catalog_titles t ON t.key=p.key", "t.key", "p.kind"
+		if count {
+			join, key = "", "p.key"
+		}
+		if arm.franchise {
+			if count {
+				// Franchise postings address collections. The covering
+				// membership table expands them without another title join.
+				join = " JOIN catalog_search_franchise_members member ON member.collection_id=p.key"
+				key, kind = "member.key", "'movie'"
+			} else {
+				join = ordered + "catalog_franchises f ON f.collection_id=p.key AND f.member_count>=2" +
+					ordered + "catalog_titles t ON t.collection_id=p.key"
+				kind = "t.type"
+			}
+		}
+		tailWhere := []string{kind + " IN (" + arm.kinds + ")"}
+		var tailArgs []any
+		if !count && visible == "" {
+			tailWhere = append(tailWhere, "t.adult=0", searchWithoutAlias("t.key"))
+		}
+		if arm.where != "" {
+			tailWhere = append(tailWhere, arm.where)
+			tailArgs = append(tailArgs, arm.args...)
+		}
+		if visible != "" {
+			tailWhere = append(tailWhere, visible)
+			tailArgs = append(tailArgs, visibleArgs...)
+		}
+		tailSQL := strings.Join(tailWhere, " AND ")
+		columns := "SELECT " + key + " AS key," + name + " AS name_rank," + score + " AS score"
+		gramPred, gramBind := arm.gramWhere("p")
+		if count || prefix <= 0 {
+			args = append(args, gramBind...)
+			args = append(args, tailArgs...)
+			chunks = append(chunks, "SELECT * FROM ("+columns+" FROM catalog_search_postings p"+join+
+				" WHERE "+gramPred+" AND "+tailSQL+") AS posting_range")
+			continue
+		}
+		// A range can match several names for the same title (or
+		// franchise). Spend the prefix on distinct admitted keys, so the
+		// later merge cannot shrink an otherwise full page.
+		group := ""
+		if arm.gramEnd != "" {
+			group = " GROUP BY 1,2,3"
+		}
+		if arm.franchise {
+			args = append(args, gramBind...)
+			args = append(args, tailArgs...)
+			args = append(args, prefix)
+			chunks = append(chunks, "SELECT * FROM ("+columns+" FROM catalog_search_postings p"+join+
+				" WHERE "+gramPred+" AND "+tailSQL+group+" ORDER BY score DESC,key LIMIT ?) AS posting_franchise")
+			continue
+		}
+		probePred, probeBind := arm.gramWhere("c")
+		read := max(storedPostingCompleteRead, prefix)
+		probe := "(SELECT COUNT(*) FROM (SELECT 1 FROM catalog_search_postings c WHERE " + probePred + " LIMIT ?) AS posting_probe)"
+
+		complete := columns + " FROM (SELECT c.gram,c.key FROM catalog_search_postings c WHERE " + probePred +
+			" LIMIT ?) AS posting_hits" + ordered + "catalog_search_postings p ON p.gram=posting_hits.gram AND p.key=posting_hits.key" +
+			join + " WHERE " + tailSQL + group + " ORDER BY score DESC,key LIMIT ?"
+		args = append(args, probeBind...)
+		args = append(args, read)
+		args = append(args, tailArgs...)
+		args = append(args, prefix)
+		args = append(args, probeBind...)
+		args = append(args, read+1, read)
+		chunks = append(chunks, "SELECT * FROM ("+complete+") AS posting_complete WHERE "+probe+"<=?")
+
+		driver := storedPostingDriver(arm)
+		if driver == "" {
+			continue
+		}
+		rangeWhere := ""
+		var rangeArgs []any
+		if arm.gramEnd != "" {
+			rangePred, rangeBind := arm.gramWhere("x")
+			rangeWhere = " AND EXISTS (SELECT 1 FROM catalog_search_postings x WHERE x.key=p.key AND " + rangePred + " LIMIT 1 OFFSET 0)"
+			rangeArgs = rangeBind
+		}
+		var tiers []string
+		for i, tier := range storedPostingTiers(driver) {
+			tiers = append(tiers, "SELECT * FROM ("+columns+" FROM catalog_search_postings p"+join+
+				" WHERE p.gram=? AND p.tier=?"+rangeWhere+" AND "+tailSQL+
+				" ORDER BY p.impact DESC,p.key LIMIT ?) AS tier_walk_"+strconv.Itoa(i))
+			args = append(args, driver, tier)
+			args = append(args, rangeArgs...)
+			args = append(args, tailArgs...)
+			args = append(args, prefix)
+		}
+		walk := "SELECT key,name_rank,score FROM (" + strings.Join(tiers, " UNION ALL ") + ") AS posting_tiers ORDER BY score DESC,key LIMIT ?"
+		args = append(args, prefix)
+		args = append(args, probeBind...)
+		args = append(args, read+1, read)
+		chunks = append(chunks, "SELECT * FROM ("+walk+") AS posting_walk WHERE "+probe+">?")
+	}
+	if len(chunks) == 0 {
+		return storedLexemeRankSource{}
+	}
+	return storedLexemeRankSource{sql: strings.Join(chunks, " UNION ALL "), args: args}
+}
+
+// renderImpactPostingRanks is the ranking before every posting carried its
+// stored rank (storedRankReady): the live popularity prior over a window of
+// the list in stored band order. It renders one rank source per posting arm.
 //
 // Counting (count) and unbounded reads (prefix 0, used by explicit sorts and
 // anchors) read each arm's whole posting list. A page read (prefix > 0) is
@@ -594,7 +778,7 @@ func storedPostingDriver(arm storedPostingArm) string {
 //
 // One bounded probe picks the branch, so the statement shape never depends
 // on the data.
-func (c *Catalog) renderStoredPostingRanks(arms []storedPostingArm, visible string, visibleArgs []any, prefix int, count bool) storedLexemeRankSource {
+func (c *Catalog) renderImpactPostingRanks(arms []storedPostingArm, visible string, visibleArgs []any, prefix int, count bool) storedLexemeRankSource {
 	var chunks []string
 	var args []any
 	ordered := c.orderedJoin()

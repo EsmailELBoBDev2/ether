@@ -89,7 +89,7 @@ CREATE INDEX IF NOT EXISTS catalog_lexeme_key_words ON catalog_search_lexemes(ke
 // The lexicon's SQLite indexes as single statements, for a migration chunk
 // to ask for by name.
 var (
-	sqliteStoredSearchIndexes = sqliteIndexStatements(storedSearchPostingImpact + storedLexiconCovering)
+	sqliteStoredSearchIndexes = sqliteIndexStatements(storedLexiconCovering)
 	sqliteStoredSearchScope   = sqliteIndexStatements(storedSearchScopeIndex)
 )
 
@@ -254,9 +254,9 @@ func rebuildPostgresStoredLexiconRestore(ctx context.Context, tx *sql.Tx) error 
 		SELECT t.key,t.collection_id FROM catalog_titles t
 		WHERE t.type COLLATE "C"='movie' AND t.adult=0 AND t.collection_id>0
 		ON CONFLICT(key) DO UPDATE SET collection_id=excluded.collection_id`
-	titlePostingsSQL := "INSERT INTO catalog_search_postings(gram,key,tier,kind,year,undated,band) " +
+	titlePostingsSQL := "INSERT INTO catalog_search_postings(gram,key,tier,kind,year,undated,band,impact) " +
 		storedPostingsProjectedSQL("", false, true) + " ON CONFLICT(gram,key) DO NOTHING"
-	franchisePostingsSQL := "INSERT INTO catalog_search_postings(gram,key,tier,kind,year,undated,band) " +
+	franchisePostingsSQL := "INSERT INTO catalog_search_postings(gram,key,tier,kind,year,undated,band,impact) " +
 		storedPostingsProjectedSQL("", true, true) + " ON CONFLICT(gram,key) DO NOTHING"
 	frequencySQL := `INSERT INTO catalog_search_frequency(gram,documents,movies,shows,seasons,episodes,undated_movies,undated_shows)
 		SELECT gram,COUNT(*),
@@ -306,8 +306,8 @@ func (c *Catalog) installSQLiteStoredLexiconChunk(ctx context.Context, tx *sql.T
 		// now and kept current by each batch of the fill. Building them
 		// over the filled tables at the end held the writer for as long as
 		// the catalogue is large.
-		if _, err := tx.ExecContext(ctx, storedLexiconSchema+storedSearchPostingSchema+storedSearchPostingIndexes+
-			storedSearchPostingImpact+storedLexiconCovering); err != nil {
+		if _, err := tx.ExecContext(ctx, storedLexiconSchema+storedSearchPostingTable(store.SQLite)+storedSearchPostingSchema+
+			storedSearchPostingIndexes+storedLexiconCovering); err != nil {
 			return "", false, err
 		}
 		return "ready", false, ensureSQLiteStoredLexiconSchema(ctx, tx)
@@ -315,6 +315,11 @@ func (c *Catalog) installSQLiteStoredLexiconChunk(ctx context.Context, tx *sql.T
 	// An interrupted r10 backfill may already have the old schema and
 	// cursor. Replace its triggers before resuming the first unfilled batch.
 	if err := ensureSQLiteStoredLexiconSchema(ctx, tx); err != nil {
+		return "", false, err
+	}
+	// A posting table created before the stored rank lacks its column; the
+	// fill writes it (catalog_search_rank adds it as well, in its turn).
+	if err := addStoredSearchRankColumn(ctx, tx, store.SQLite); err != nil {
 		return "", false, err
 	}
 	// A fill begun by a build that left these indexes for its end resumes
@@ -387,8 +392,8 @@ func installPostgresStoredLexicon(ctx context.Context, tx *sql.Tx) error {
 		"word TEXT", `word TEXT COLLATE "C"`,
 		"words TEXT", `words TEXT COLLATE "C"`,
 		"name TEXT", `name TEXT COLLATE "C"`,
-	).Replace(storedLexiconSchema + storedSearchPostingSchema)
-	_, err := tx.ExecContext(ctx, schema+storedSearchPostingIndexes+storedSearchPostingImpact+postgresLexiconFunctions()+postgresStoredSearchScorer()+postgresStoredPostingFunctions()+postgresLexiconTriggers())
+	).Replace(storedLexiconSchema + postgresSearchPostingTable + storedSearchPostingSchema)
+	_, err := tx.ExecContext(ctx, schema+storedSearchPostingIndexes+storedSearchPostingKeyIndex+storedSearchPostingRankIndex+postgresLexiconFunctions()+postgresStoredSearchScorer()+postgresStoredPostingFunctions()+postgresLexiconTriggers())
 	return err
 }
 
@@ -589,7 +594,7 @@ func (c *Catalog) fillSQLiteStoredLexiconRange(ctx context.Context, tx *sql.Tx, 
 		{franchiseKeys, franchiseKeys, true},
 	} {
 		projected := c.sqliteBoundedPostingsSQL(scope.lexemeKeys, scope.franchise)
-		remove, upsert := storedPostingsChanges(c.indexedBy("catalog_search_postings_key"), scope.postingKeys, projected, scope.franchise, false)
+		remove, upsert := storedPostingsChanges("", scope.postingKeys, projected, scope.franchise, false)
 		if _, err := tx.ExecContext(ctx, remove, last, high, last, high); err != nil {
 			return err
 		}

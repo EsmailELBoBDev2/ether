@@ -43,25 +43,94 @@ var guardReleases = []string{"v0.4.1", "v0.4.0"}
 var releaseListenDebt = map[string][]string{
 	// Found when each statement came to be counted on its own: until then a
 	// migration's schema pages hid its backfill's growth in the step's sum.
-	"v0.4.1": {
-		"arr_download/6", "catalog_plex_deck_window/1", "collections_release_counts/1",
-		"emby_plugin_facet_ids/1", "localmedia/26", "localmedia/31", "localmedia_plex_parts/1",
-		"network_index_rule_keywords/1", "pluginitems/74", "resolver/26",
-	},
+	"v0.4.1": {},
 	"v0.4.0": {
 		// Rank rebuilds whose triggers and readers need their own online design.
 		"pluginitems/58", "state_history_projection/1", "pluginitems/71", "pluginitems/55",
 		// Owner-authored On Air looks and configured feeds, not library rows.
 		"onair/7", "onair/8",
 		// Found when each statement came to be counted on its own.
-		"arr_download/3", "arr_download/4", "arr_download/6", "arr_sync/4", "auth/11", "availability/10",
-		"availability_gate/4", "catalog/93", "catalog_bulk/3", "catalog_plex_deck_window/1",
-		"collections_release_counts/1", "emby_plugin_facet_ids/1", "flows/5", "livetv/37",
-		"livetv_dvr/9", "localmedia/15", "localmedia/26", "localmedia/31", "localmedia_plex_parts/1",
-		"network_index_rule_keywords/1", "plex/3", "plexwatch_pms/8", "plexwatch_pms/9",
-		"pluginitems/61", "pluginitems/69", "pluginitems/74", "resolver/26", "stats/27", "vault/8",
+		"arr_download/3", "arr_download/4", "arr_sync/4", "auth/11", "availability/10", "catalog/93", "catalog_bulk/3", "flows/5", "livetv/37",
+		"livetv_dvr/9", "localmedia/15", "plex/3", "plexwatch_pms/9",
+		"pluginitems/61", "pluginitems/69", "stats/27",
 		"watchlist/18",
 	},
+}
+
+// guardConfigTables hold what an owner configures, not what a library
+// holds; a library ten times the size has as many of them, so the guard
+// seeds them at a fixed size. The label is enforced, not assumed: a
+// statement before listening that names one of them beside a table the
+// guard seeds at the library's size fails (guardConfigJoins), so no later
+// migration hides growth behind it.
+var guardConfigTables = map[string]string{
+	"libraries":                "the owner's libraries",
+	"local_roots":              "the folders the owner added to libraries",
+	"arr_download_connections": "the configured download clients",
+	"sessions_play_caps":       "one declaration per viewer and device",
+}
+
+var (
+	guardIdentifier   = regexp.MustCompile(`[A-Za-z_][A-Za-z_0-9]*`)
+	guardRowStatement = regexp.MustCompile(`(?is)^\s*(INSERT|UPDATE|DELETE|SELECT|WITH|REPLACE)\b`)
+)
+
+// guardScaledTables lists the tables of the release's schema that the guard
+// seeds at the library's size: every table but the configuration ones.
+func guardScaledTables(t *testing.T, release string) map[string]bool {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(releaseDatabase(t, release), "ether.db")+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	scaled := map[string]bool{}
+	for _, table := range guardStrings(t, db, `SELECT name FROM sqlite_schema WHERE type='table'
+		AND name NOT LIKE 'sqlite\_%' ESCAPE '\' AND name NOT IN ('schema_migrations','schema_migration_progress')`) {
+		if _, config := guardConfigTables[table]; !config {
+			scaled[strings.ToLower(table)] = true
+		}
+	}
+	return scaled
+}
+
+// guardConfigJoins says how statement, when it reads or writes rows, names
+// a configuration table beside one the guard seeds at the library's size,
+// or "" when it does not.
+func guardConfigJoins(statement string, scaled map[string]bool) string {
+	if !guardRowStatement.MatchString(statement) {
+		return ""
+	}
+	var config, library []string
+	seen := map[string]bool{}
+	for _, name := range guardIdentifier.FindAllString(statement, -1) {
+		name = strings.ToLower(name)
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		if _, ok := guardConfigTables[name]; ok {
+			config = append(config, name)
+		} else if scaled[name] {
+			library = append(library, name)
+		}
+	}
+	if len(config) == 0 || len(library) == 0 {
+		return ""
+	}
+	sort.Strings(library)
+	return strings.Join(config, ", ") + " with " + strings.Join(library, ", ")
+}
+
+// guardRows is how many rows the seed writes into table at scale.
+func guardRows(table string, scale int) int {
+	if _, ok := guardConfigTables[table]; ok {
+		return guardTableRows
+	}
+	if guardLibraryTables.MatchString(table) {
+		return guardLibraryRows * scale
+	}
+	return guardTableRows * scale
 }
 
 // Rows one unit of library gives a table. A library table gets more: what
@@ -82,6 +151,15 @@ func TestUpgradeFromReleaseWorkBeforeListeningIsConstant(t *testing.T) {
 			small := releaseWorkBeforeListening(t, release, 1)
 			large := releaseWorkBeforeListening(t, release, 10)
 			grown := stepWorkGrowth(small, large)
+			scaled := guardScaledTables(t, release)
+			for _, step := range sortedKeys(large) {
+				for _, statement := range sortedKeys(large[step]) {
+					if joined := guardConfigJoins(statement, scaled); joined != "" {
+						t.Errorf("%s names a configuration table beside the library before listening (%s); "+
+							"its work follows the library, not the configuration:\n\t%s", step, joined, statement)
+					}
+				}
+			}
 			var smallPages, largePages int64
 			for _, statements := range small {
 				smallPages += totalPages(statements)
@@ -286,11 +364,7 @@ func seedEveryTable(t *testing.T, path string, scale int) {
 		if len(columns) == 0 {
 			continue
 		}
-		rows := guardTableRows
-		if guardLibraryTables.MatchString(table) {
-			rows = guardLibraryRows
-		}
-		if written, err := guardSeedTable(t, tx, table, columns, rows*scale); written == 0 {
+		if written, err := guardSeedTable(t, tx, table, columns, guardRows(table, scale)); written == 0 {
 			empty = append(empty, fmt.Sprintf("%s (%v)", table, err))
 		}
 	}

@@ -35,22 +35,15 @@ var releaseListenDebtPostgres = map[string][]string{
 	// Steps that still backfill rows, or build indexes that keep their place
 	// (store/postgres_online_split.go), in the transaction before a
 	// PostgreSQL server listens.
-	"v0.4.1": {
-		"agent/4", "arr_download/6", "collections_release_counts/1", "emby_plugin_facet_ids/1",
-		"episodeorder_home_positions/1", "livetv/43", "localmedia/26", "localmedia/31",
-		"localmedia_plex_parts/1", "network_index_rule_keywords/1", "plugin_candidate_plex_parts/1",
-		"pluginitems/74", "problems/6", "sessions_play_caps/4",
-	},
-	"v0.4.0": {
-		"agent/4", "arr_download/4", "arr_download/6", "auth/11", "availability/10", "catalog/93",
-		"catalog_aired_counts/2", "catalog_bulk/3", "collections/33", "collections_release_counts/1",
-		"collections_removed_refs/1", "emby_plugin_facet_ids/1", "episodeorder_home_positions/1",
-		"livetv/35", "livetv/37", "livetv/39", "livetv/43", "livetv_dvr/7", "livetv_dvr/9",
-		"localmedia/12", "localmedia/15", "localmedia/16", "localmedia/24", "localmedia/26",
-		"localmedia/31", "localmedia_plex_parts/1", "markers/5", "network_index_rule_keywords/1",
-		"newznab/16", "onair/8", "plex/3", "plexwatch_pms/9", "plugin_candidate_plex_parts/1",
-		"pluginitems/55", "pluginitems/58", "pluginitems/61", "pluginitems/71", "pluginitems/74",
-		"problems/5", "problems/6", "sessions_play_caps/3", "sessions_play_caps/4",
+	"v0.4.1": {},
+	"v0.4.0": {"arr_download/4", "auth/11", "availability/10", "catalog/93",
+		"catalog_aired_counts/2", "catalog_bulk/3", "collections/33",
+		"collections_removed_refs/1",
+		"livetv/35", "livetv/37", "livetv/39", "livetv_dvr/7", "livetv_dvr/9",
+		"localmedia/12", "localmedia/15", "localmedia/16", "localmedia/24", "markers/5",
+		"newznab/16", "onair/8", "plex/3", "plexwatch_pms/9",
+		"pluginitems/55", "pluginitems/58", "pluginitems/61", "pluginitems/71",
+		"problems/5",
 		"state_history_projection/1", "stats/27", "stats/37", "stats_report_rollup/1", "watchlist/18",
 	},
 }
@@ -78,6 +71,24 @@ func TestUpgradeFromReleaseWorkBeforeListeningIsConstantPostgres(t *testing.T) {
 			before := map[string]store.PostgresStepWork{}
 			for _, step := range small {
 				before[step.Step] = step
+			}
+			// The configuration label is enforced here too (guardConfigJoins).
+			scaled := guardScaledTables(t, release)
+			scripts := map[string]store.MigrationScript{}
+			for _, script := range store.MigrationScripts(map[string]int{}) {
+				scripts[fmt.Sprintf("%s/%d", script.Component, script.Version)] = script
+			}
+			for _, step := range large {
+				script, ok := scripts[step.Step]
+				if !ok || script.PostgresCoded {
+					continue
+				}
+				for _, statement := range script.Postgres {
+					if joined := guardConfigJoins(statement, scaled); joined != "" {
+						t.Errorf("%s names a configuration table beside the library before listening (%s); "+
+							"its work follows the library, not the configuration:\n\t%s", step.Step, joined, statement)
+					}
+				}
 			}
 			debt := map[string]bool{}
 			for _, step := range releaseListenDebtPostgres[release] {
@@ -255,12 +266,8 @@ func seedEveryTablePostgres(t *testing.T, url string, scale int) {
 				continue
 			}
 			columns := guardPostgresColumns(t, tx, table)
-			rows := guardTableRows
-			if guardLibraryTables.MatchString(table) {
-				rows = guardLibraryRows
-			}
 			tableBegan := time.Now()
-			written, err := guardSeedTablePostgres(t, tx, table, columns, rows*scale)
+			written, err := guardSeedTablePostgres(t, tx, table, columns, guardRows(table, scale))
 			if took := time.Since(tableBegan); took > 2*time.Second && os.Getenv("ETHER_GUARD_SEED_TIMES") != "" {
 				t.Logf("seed %s: %d rows in %s", table, written, took.Round(time.Millisecond))
 			}

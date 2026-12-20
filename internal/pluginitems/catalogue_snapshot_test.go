@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func TestCatalogueSnapshotReadsProjectionReceiptsOnItsOwnConnection(t *testing.T) {
@@ -18,6 +20,7 @@ func TestCatalogueSnapshotReadsProjectionReceiptsOnItsOwnConnection(t *testing.T
 		t.Fatal(err)
 	}
 	defer done()
+	read, stats := store.WithQueryStats(read)
 	if !s.titleGenresIndexed(read) {
 		t.Fatalf("genre projection unavailable in snapshot: %v", ctx.Err())
 	}
@@ -32,4 +35,9 @@ func TestCatalogueSnapshotReadsProjectionReceiptsOnItsOwnConnection(t *testing.T
 			}
 		}
 	}
+	// The five applied receipts and four distinct missing receipts are each read once.
+	if got := stats.Reads(); got != 9 {
+		t.Fatalf("receipt reads = %d, want 9", got)
+	}
+	t.Logf("receipt reads = %d", stats.Reads())
 }

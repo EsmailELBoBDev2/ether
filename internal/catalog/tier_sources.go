@@ -309,6 +309,7 @@ var tierUntouchedTables = []string{
 	"libraries", "libraries_", "plugin_", "plugins_setup", "plugins_schedule_runs",
 	// Id mappings (see above).
 	"frontend_compact_ids", "frontend_compact_id_counters", "silo_source_offer_ids", "frontend_client_families", "frontend_clients_seen",
+	"emby_facet_pending", // Queued genre, studio and keyword names do not pin titles.
 	// Release publication supplies the title and release pair. The assigned
 	// Part ID survives cache refresh and eviction without pinning the title.
 	"plex_release_parts",

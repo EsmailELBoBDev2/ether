@@ -27,10 +27,9 @@ import (
 // reader's own messages for that slot and its yEnc position fits the slot,
 // so a stale or wrong home is an ordinary miss, never wrong bytes.
 //
-// Reading a shared hit copies nothing, but read-ahead and preloading store
-// what they read under their own release ID (so a preload completes on its
-// own terms): a posting watched from two listings can take its size twice
-// on disk, while its articles are still fetched once.
+// Nothing is copied: read-ahead and play-ahead treat an article another
+// listing holds on disk as covered. Only a managed preload, which pins and
+// verifies its own release ID's copy, stores such an article again.
 
 const (
 	// maxFileHomes bounds the files remembered (a release has one to a few
@@ -290,6 +289,22 @@ func (h *fileHomes) others(pf *postedFile, cacheID string) []fileHome {
 		}
 	}
 	return out
+}
+
+// coveredByOtherListing reports whether another listing's home of pf holds
+// listed slot i on disk. It reads no article; a copy that later fails the
+// reader's checks is fetched by the reader as usual.
+func (e *Engine) coveredByOtherListing(pf *postedFile, i int, cacheID string) bool {
+	hc, _ := e.cache.(hasCache)
+	if hc == nil || i < 0 || i >= pf.file.SegmentCount() {
+		return false
+	}
+	for _, home := range e.homes.others(pf, cacheID) {
+		if hc.Has(home.cacheID, home.segBase+i) {
+			return true
+		}
+	}
+	return false
 }
 
 // sharedFileSegment reads listed slot i of pf from another listing's cache

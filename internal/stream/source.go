@@ -1182,6 +1182,14 @@ func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, rele
 	}
 	var jobs []job
 	hc, _ := e.cache.(hasCache)
+	// Articles another listing of the same posting holds on disk are
+	// already covered: readers of this listing find them there. Only a
+	// managed preload, which pins and verifies its own copy, stores them
+	// again.
+	ownCopy := ctx.Value(durablePrefetchKey{}) == true
+	covered := func(pf *postedFile, i int) bool {
+		return fo.noHot && hc != nil && !ownCopy && e.coveredByOtherListing(pf, i, releaseID)
+	}
 	pieces, base := p.fetchPiecesAt(offset, length)
 	for _, pc := range pieces {
 		if err := ctx.Err(); err != nil {
@@ -1193,6 +1201,9 @@ func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, rele
 				continue
 			}
 			if e.hot.has(segKey{rel.digest, pf.cacheSlot(i)}) && !fo.noHot {
+				continue
+			}
+			if covered(pf, i) {
 				continue
 			}
 			jobs = append(jobs, job{pf, i, pc})
@@ -1257,7 +1268,7 @@ func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, rele
 			// reader started may not be on disk yet; prefetch exists to put
 			// it there, so finish that before reporting success.
 			global := j.pf.cacheSlot(j.i)
-			if rctx.Err() == nil && fo.noHot && hc != nil && !hc.Has(releaseID, global) &&
+			if rctx.Err() == nil && fo.noHot && hc != nil && !hc.Has(releaseID, global) && !covered(j.pf, j.i) &&
 				e.beginCacheWrite(rel, releaseID) {
 				defer e.endCacheWrite(rel, releaseID)
 				if perr := e.putSegment(releaseID, global, seg); perr != nil {

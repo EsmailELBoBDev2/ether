@@ -177,6 +177,18 @@ func (e *Engine) joinListingFlight(ctx context.Context, rel *release, pf *posted
 	e.mu.Lock()
 	seg, err = fl.seg, fl.err
 	e.mu.Unlock()
+	if fo.noHot && err == nil {
+		// A cache fill waits for the other listing's copy to reach the
+		// disk, so it can see the article is covered rather than store it
+		// again.
+		select {
+		case <-fl.stored:
+		case <-ctx.Done():
+			return nil, true, ctx.Err()
+		case <-e.ctx.Done():
+			return nil, true, ErrClosed
+		}
+	}
 	if err != nil || !pf.sharesSlot(i, seg) {
 		return nil, false, nil
 	}

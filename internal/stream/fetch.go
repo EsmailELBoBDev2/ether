@@ -947,7 +947,7 @@ func (e *Engine) loadFlight(ctx context.Context, fl *flight, pf *postedFile, i i
 		if err == nil {
 			seg, err := e.normalize(pf, i, data, part)
 			seg.tag(id)
-			seg.fetchedBy(fo.tally)
+			fo.tally.fetchedSlot(pf, i, seg)
 			return seg, false, err
 		}
 		if prio == core.PriorityLive && fl != nil {
@@ -974,7 +974,7 @@ func (e *Engine) loadFlight(ctx context.Context, fl *flight, pf *postedFile, i i
 					if err == nil {
 						seg, nerr := e.normalize(pf, i, data, part)
 						seg.tag(id)
-						seg.fetchedBy(fo.tally)
+						fo.tally.fetchedSlot(pf, i, seg)
 						return seg, false, nerr
 					}
 					if !bw.IsProviderBackoff(err) {
@@ -1139,7 +1139,7 @@ func (e *Engine) loadAlternate(ctx context.Context, pf *postedFile, i int, prio 
 		}
 		seg, err := e.normalize(pf, i, data, part)
 		seg.tag(alt)
-		seg.fetchedBy(fo.tally)
+		fo.tally.fetchedSlot(pf, i, seg)
 		if err != nil || !pf.fitsSlot(i, seg) {
 			if debuggate.Enabled(ctx, e.log) {
 				e.log.Debug("repost article does not match its part", "part", i+1, "outcome", logredact.ErrorKind(err))

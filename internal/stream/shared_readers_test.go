@@ -555,3 +555,88 @@ func TestUnreadFileHomesLogIsCompacted(t *testing.T) {
 		}
 	}
 }
+
+// Viewer A's listing cached the episode. Warming the second listing of the
+// same posting ahead of its viewer (play-ahead, startup warming) finds every
+// article already on disk: it fetches nothing and writes nothing. A managed
+// preload of the second listing still stores and pins its own copy, as its
+// retention checks require.
+func TestSecondListingCacheFillWritesNothingAlreadyCached(t *testing.T) {
+	f := newFakeFetcher()
+	episode := mkvBytes(71, 24*sharedPart)
+	video := postFile{name: "Show.S03E01.1080p.mkv", data: episode}
+	nfo := postFile{name: "Show.S03E01.1080p.nfo", data: randBytes(72, 2*sharedPart)}
+	first := post(t, f, sharedPart, video, nfo)
+	second := post(t, f, sharedPart, nfo, video)
+	cache, err := segcache.Open(t.TempDir(), 1<<30, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cache.Close() })
+	e := sharedTestEngine(t, f, cache, Options{HotBufferBytes: 4 * sharedPart})
+	a := openSource(t, e, "indexer-one-release", first)
+	if got := readRanges(t, playbackContext(t, "a"), a, 4*sharedPart); !bytes.Equal(got, episode) {
+		t.Fatal("A read the wrong bytes")
+	}
+	waitPersisted(e)
+	before := f.totalCalls()
+
+	if err := e.Prefetch(t.Context(), "indexer-two-release", second, 0, int64(len(episode))); err != nil {
+		t.Fatal(err)
+	}
+	waitPersisted(e)
+	if n := f.totalCalls() - before; n != 0 {
+		t.Fatalf("warming the second listing fetched %d articles", n)
+	}
+	if n := cache.ReleaseBytes("indexer-two-release"); n != 0 {
+		t.Fatalf("warming the second listing wrote %d bytes the first listing already holds", n)
+	}
+
+	if err := e.DurablePrefetch(t.Context(), "indexer-two-release", second, 0, int64(len(episode))); err != nil {
+		t.Fatalf("managed preload of the second listing: %v", err)
+	}
+	if n := f.totalCalls() - before; n != 0 {
+		t.Fatalf("the managed preload fetched %d articles", n)
+	}
+	if n := cache.ReleaseBytes("indexer-two-release"); n < int64(len(episode)) {
+		t.Fatalf("the managed preload kept %d bytes of its own, want the whole episode", n)
+	}
+}
+
+// A viewer's play-ahead stores the articles ahead of it on disk only. When
+// the viewer reaches them they were still fetched for it, not "from cache";
+// a second viewer of the same source reading them later gets them from the
+// cache. Nothing is counted before it is read.
+func TestPlayAheadOnDiskCountsAsFetchedForItsViewer(t *testing.T) {
+	f := newFakeFetcher()
+	episode := mkvBytes(81, 24*sharedPart)
+	doc := post(t, f, sharedPart, postFile{name: "Show.S03E02.1080p.mkv", data: episode})
+	cache, err := segcache.Open(t.TempDir(), 1<<30, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cache.Close() })
+	e := sharedTestEngine(t, f, cache, Options{HotBufferBytes: 4 * sharedPart})
+	src := openSource(t, e, "release", doc).(*source)
+	tally := src.sessions.of("viewer")
+	err = e.prefetchRangeN(t.Context(), src.rel, src.plan, src.fo.cacheID, 0, src.Size(), rangeOpts{parallel: 4, tally: tally, drain: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitPersisted(e)
+	if fetched, cached := src.SessionSourceBytes("viewer"); fetched != 0 || cached != 0 {
+		t.Fatalf("before any read: fetched %d, cached %d; want nothing counted", fetched, cached)
+	}
+	if got := readRanges(t, playbackContext(t, "viewer"), src, sharedPart/2); !bytes.Equal(got, episode) {
+		t.Fatal("the viewer read the wrong bytes")
+	}
+	if fetched, cached := src.SessionSourceBytes("viewer"); fetched != int64(len(episode)) || cached != 0 {
+		t.Fatalf("viewer: fetched %d, cached %d; want all %d fetched for it", fetched, cached, len(episode))
+	}
+	if got := readRanges(t, playbackContext(t, "second"), src, sharedPart/2); !bytes.Equal(got, episode) {
+		t.Fatal("the second viewer read the wrong bytes")
+	}
+	if fetched, cached := src.SessionSourceBytes("second"); fetched != 0 || cached != int64(len(episode)) {
+		t.Fatalf("second viewer: fetched %d, cached %d; want all %d from the cache", fetched, cached, len(episode))
+	}
+}

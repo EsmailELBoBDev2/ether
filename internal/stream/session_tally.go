@@ -9,18 +9,64 @@ import (
 // article bytes its reads obtained, each article once however often it is
 // re-read: fetched from providers for this session, or from a cache.
 //
-// A segment fetched from providers remembers the session it was fetched for
-// (segData.fetched: the read, read-ahead or play-ahead of that session)
-// until a session claims it. That session counts it as fetched; any other
-// session counts it as from the cache, as it does disk-cache hits, another
-// listing's copy and a shared fetch it joined. An article fetched for no
-// session (while opening the release, an early opening read, a probe) counts
-// as fetched for the first session that reads it.
+// A session remembers the slots fetched from providers for it (its reads,
+// read-ahead and play-ahead) until it reads them, from memory or from the
+// disk the play-ahead wrote them to; they count as fetched then. Any other
+// session counts those articles as from the cache, as it does disk-cache
+// hits, another listing's copy and a shared fetch it joined. An article
+// fetched for no session (while opening the release, an early opening read,
+// a probe) is marked on the segment (segData.fetched) and counts as fetched
+// for the first session that reads it.
 type sessionTally struct {
 	fetched, cached atomic.Int64
 
-	mu   sync.Mutex
-	seen map[*postedFile][]uint64 // slots counted, per file
+	mu      sync.Mutex
+	seen    map[*postedFile][]uint64 // slots counted, per file
+	pending map[*postedFile][]uint64 // slots fetched for this session, not yet read
+}
+
+// fetchedSlot marks seg, just fetched from providers for slot i of pf, as
+// fetched for t (nil: for no session). It must be called before seg is
+// published.
+func (t *sessionTally) fetchedSlot(pf *postedFile, i int, seg *segData) {
+	if seg == nil {
+		return
+	}
+	seg.fetchedBy(t)
+	if t == nil || i < 0 {
+		return
+	}
+	t.mu.Lock()
+	t.pending = setSlot(t.pending, pf, i, true)
+	t.mu.Unlock()
+}
+
+// setSlot sets (or clears) slot i of pf in bits and reports the map.
+func setSlot(bits map[*postedFile][]uint64, pf *postedFile, i int, on bool) map[*postedFile][]uint64 {
+	if bits == nil {
+		bits = map[*postedFile][]uint64{}
+	}
+	b := bits[pf]
+	w, bit := i/64, uint64(1)<<(i%64)
+	if w >= len(b) {
+		if !on {
+			return bits
+		}
+		b = append(b, make([]uint64, max(w+1, (pf.numSlots()+63)/64)-len(b))...)
+		bits[pf] = b
+	}
+	if on {
+		b[w] |= bit
+	} else {
+		b[w] &^= bit
+	}
+	return bits
+}
+
+func hasSlot(bits map[*postedFile][]uint64, pf *postedFile, i int) bool {
+	b := bits[pf]
+	w := i / 64
+	return w < len(b) && b[w]&(uint64(1)<<(i%64)) != 0
 }
 
 type providerFetch struct {
@@ -51,17 +97,12 @@ func (t *sessionTally) obtained(pf *postedFile, i int, seg *segData, copied int)
 		return
 	}
 	t.mu.Lock()
-	if t.seen == nil {
-		t.seen = map[*postedFile][]uint64{}
+	counted := hasSlot(t.seen, pf, i)
+	t.seen = setSlot(t.seen, pf, i, true)
+	mine := hasSlot(t.pending, pf, i)
+	if mine {
+		t.pending = setSlot(t.pending, pf, i, false)
 	}
-	bits := t.seen[pf]
-	w, bit := i/64, uint64(1)<<(i%64)
-	if w >= len(bits) {
-		bits = append(bits, make([]uint64, max(w+1, (pf.numSlots()+63)/64)-len(bits))...)
-		t.seen[pf] = bits
-	}
-	counted := bits[w]&bit != 0
-	bits[w] |= bit
 	t.mu.Unlock()
 	if counted {
 		return
@@ -70,7 +111,7 @@ func (t *sessionTally) obtained(pf *postedFile, i int, seg *segData, copied int)
 	if seg.repairedSpan {
 		n = int64(copied)
 	}
-	if seg.claim(t) {
+	if seg.claim(t) || mine {
 		t.fetched.Add(n)
 	} else {
 		t.cached.Add(n)

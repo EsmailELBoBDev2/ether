@@ -223,12 +223,16 @@ func olderReleasesMatchOffline(t *testing.T, swapped bool) {
 func assertRepairBuildsBySwap(t *testing.T, db *sql.DB) {
 	t.Helper()
 	ctx := context.Background()
-	plain := queryLines(t, db, `SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='catalog_titles' AND sql IS NOT NULL AND sql NOT LIKE 'CREATE UNIQUE%' ORDER BY name LIMIT 1`)
+	// queryLines ends each value with "|".
+	plain := strings.TrimSuffix(strings.TrimSpace(queryLines(t, db, `SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='catalog_titles' AND sql IS NOT NULL AND sql NOT LIKE 'CREATE UNIQUE%' ORDER BY name LIMIT 1`)), "|")
 	var unique, uniqueTable string
-	for _, line := range strings.Split(queryLines(t, db, `SELECT name||' '||tbl_name FROM sqlite_schema WHERE type='index' AND sql LIKE 'CREATE UNIQUE INDEX%' AND tbl_name<>'catalog_titles' ORDER BY tbl_name, name`), "\n") {
-		name, table, _ := strings.Cut(line, " ")
-		if name != "" && queryLines(t, db, `SELECT EXISTS(SELECT 1 FROM "`+table+`")`) == "1" {
-			unique, uniqueTable = name, table
+	for _, line := range strings.Split(queryLines(t, db, `SELECT name, tbl_name FROM sqlite_schema WHERE type='index' AND sql LIKE 'CREATE UNIQUE INDEX%' AND tbl_name<>'catalog_titles' ORDER BY tbl_name, name`), "\n") {
+		fields := strings.Split(line, "|")
+		if len(fields) < 2 {
+			continue
+		}
+		if queryLines(t, db, `SELECT EXISTS(SELECT 1 FROM "`+fields[1]+`")`) == "1|\n" {
+			unique, uniqueTable = fields[0], fields[1]
 			break
 		}
 	}
@@ -269,9 +273,10 @@ func TestOnlineUpgradeFromOlderReleasesMatchesOfflinePostgres(t *testing.T) {
 		}
 		t.Run(release.name, func(t *testing.T) {
 			ctx := context.Background()
-			onlineURL, offlineURL := postgresSchemaURL(t, dsn), postgresSchemaURL(t, dsn)
+			onlineURL, offlineURL, resumedURL := postgresSchemaURL(t, dsn), postgresSchemaURL(t, dsn), postgresSchemaURL(t, dsn)
 			release.postgres(t, onlineURL)
 			release.postgres(t, offlineURL)
+			release.postgres(t, resumedURL)
 
 			// A server opens with the optional indexes and the chunked
 			// migrations left out, and finishes them after it listens.
@@ -302,8 +307,23 @@ func TestOnlineUpgradeFromOlderReleasesMatchesOfflinePostgres(t *testing.T) {
 			}
 			defer offline.Close()
 
+			// A server that stops before it finishes leaves the split
+			// migrations begun (store/postgres_online_split.go); an offline
+			// open finishes them.
+			begun, _, err := store.OpenWith(ctx, store.Options{URL: resumedURL, Logger: quietLog(), DeferPostgresIndexes: true})
+			if err != nil {
+				t.Fatalf("online open: %v", err)
+			}
+			begun.Close()
+			resumed, _, err := store.OpenWith(ctx, store.Options{URL: resumedURL, Logger: quietLog()})
+			if err != nil {
+				t.Fatalf("offline open after an online one: %v", err)
+			}
+			defer resumed.Close()
+
 			assertSameReceipts(t, online, offline)
-			for _, db := range []*sql.DB{online, offline} {
+			assertSameReceipts(t, resumed, offline)
+			for _, db := range []*sql.DB{online, offline, resumed} {
 				var progress sql.NullString
 				if err := db.QueryRowContext(ctx, `SELECT to_regclass('schema_migration_progress')::text`).Scan(&progress); err != nil {
 					t.Fatal(err)
@@ -316,6 +336,7 @@ func TestOnlineUpgradeFromOlderReleasesMatchesOfflinePostgres(t *testing.T) {
 				}
 			}
 			assertSameSchema(t, postgresUpgradedSchema(t, online), postgresUpgradedSchema(t, offline))
+			assertSameSchema(t, postgresUpgradedSchema(t, resumed), postgresUpgradedSchema(t, offline))
 			assertIndexRepairCompletes(t, online)
 			assertIndexRepairCompletes(t, offline)
 		})

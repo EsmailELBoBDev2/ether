@@ -13,6 +13,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/perftrace"
+	"github.com/braedonsaunders/ether/internal/state"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/tmdb"
 	"github.com/braedonsaunders/ether/internal/tvdb"
@@ -113,6 +114,7 @@ func (a *App) buildCatalogue(ctx context.Context, cfg config.Config) error {
 			// Built and kept only where RunTail runs (nodes that serve search).
 			catalog.WithTailIndex(dir, admin.DiskFree))
 	}
+	opts = append(opts, catalog.WithContinueTables(state.ContinueTables))
 	if a.catalog, err = catalog.New(a.db, a.tmdb, cfg.Catalog, log.With("component", "catalog"), opts...); err != nil {
 		return fmt.Errorf("catalog: %w", err)
 	}

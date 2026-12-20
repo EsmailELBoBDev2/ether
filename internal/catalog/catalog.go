@@ -428,6 +428,9 @@ type Catalog struct {
 	listMirrored map[string]time.Time
 
 	saferRating SaferRatingSQL
+	// continueTables rewrites a query that reads the Continue Watching
+	// projection for the database as it is now (WithContinueTables).
+	continueTables ContinueTables
 
 	// searchIx is the in-memory title search index (search_titles.go).
 	searchIx searchIndexState
@@ -547,6 +550,17 @@ type listEntry struct {
 
 // Option customises a Catalog.
 type Option func(*Catalog)
+
+// ContinueTables returns query, which reads the Continue Watching
+// projection, as it should run on db now. The projection belongs to the
+// state package (state.ContinueTables), which the catalogue does not import.
+type ContinueTables func(ctx context.Context, db *sql.DB, query string) (string, error)
+
+// WithContinueTables gives the catalogue the projection's reader rewrite.
+// Without it a query reads the projection tables as they are.
+func WithContinueTables(f ContinueTables) Option {
+	return func(c *Catalog) { c.continueTables = f }
+}
 
 // WithMetadataReader gives stored metadata reads their own connection pool.
 func WithMetadataReader(db *sql.DB) Option {

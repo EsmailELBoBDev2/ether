@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/state"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -220,10 +219,12 @@ func (c *Catalog) storedSuccessorWindows(ctx context.Context, windows [][]any, u
 		) candidates
 	) END, '[]') FROM anchors a CROSS JOIN clock`
 	// Until the Continue projection is filled after an upgrade, read its
-	// rows from the history (state.ContinueTables).
-	query, err := state.ContinueTables(ctx, c.db, query)
-	if err != nil {
-		return nil, err
+	// rows from the history (WithContinueTables).
+	if c.continueTables != nil {
+		var err error
+		if query, err = c.continueTables(ctx, c.db, query); err != nil {
+			return nil, err
+		}
 	}
 	rows, err := c.db.QueryContext(ctx, query, args...)
 	if err != nil {

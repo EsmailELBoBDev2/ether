@@ -64,9 +64,10 @@ type pluginShelfRead struct {
 	cancel  context.CancelFunc
 	started time.Time
 	waiters int
-	// homeKept records that a Home screen did not wait and holds the read
-	// until it finishes (keepPluginShelfReadForHome).
-	homeKept bool
+	// detached records that a Home screen did not wait and holds the read
+	// until it finishes (finishPluginShelfReadDetached). settleHome asks
+	// that read to settle Home work when it lands.
+	detached, settleHome bool
 	// finished reports a read that ran to its end, not one canceled.
 	finished bool
 	result   frontend.PluginShelfRows
@@ -185,9 +186,13 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 		case <-read.done:
 		default:
 			if valid() {
-				return useSnapshot(), true, nil
+				// The published rows are current. The read still runs to
+				// its end (an owner's visit reaches the library's open
+				// hook) and publishes its rows for the next screen.
+				s.finishPluginShelfReadDetached(readKey, read, false)
+				return useSnapshot(), false, nil
 			}
-			s.keepPluginShelfReadForHome(readKey, read)
+			s.finishPluginShelfReadDetached(readKey, read, true)
 			frontend.ReportHomeWorkPending(ctx)
 			return frontend.PluginShelfRows{}, false, nil
 		}
@@ -273,18 +278,23 @@ func (s *Server) startPluginShelfRead(ctx context.Context, key string, load func
 	return read, nil
 }
 
-// keepPluginShelfReadForHome lets a read a Home screen did not wait for run
-// to its end. It then hands the read's outcome to the rebuild and settles
-// Home work, so the screen served without the rows is rebuilt with them. A
-// read stopped before its end settles too: the rebuild starts a fresh read
-// instead of keeping the partial screen forever.
-func (s *Server) keepPluginShelfReadForHome(key string, read *pluginShelfRead) {
+// finishPluginShelfReadDetached lets a read a Home screen did not wait for
+// run to its end. With settle, the screen was served without the read's
+// rows: the read then hands its outcome to the rebuild and settles Home
+// work, so the screen is rebuilt with them. A read stopped before its end
+// settles too: the rebuild starts a fresh read instead of keeping the
+// partial screen forever.
+func (s *Server) finishPluginShelfReadDetached(key string, read *pluginShelfRead, settle bool) {
 	s.pluginShelfReadsMu.Lock()
 	defer s.pluginShelfReadsMu.Unlock()
-	if read.homeKept || s.pluginShelvesClosed {
+	if s.pluginShelvesClosed {
 		return
 	}
-	read.homeKept = true
+	read.settleHome = read.settleHome || settle
+	if read.detached {
+		return
+	}
+	read.detached = true
 	held := s.pluginShelfReads[key] == read
 	if held {
 		read.waiters++
@@ -297,11 +307,14 @@ func (s *Server) keepPluginShelfReadForHome(key string, read *pluginShelfRead) {
 			s.releasePluginShelfRead(key, read)
 		}
 		s.pluginShelfReadsMu.Lock()
-		if read.finished {
+		settle := read.settleHome
+		if settle && read.finished {
 			s.landPluginShelfRead(key, read)
 		}
 		s.pluginShelfReadsMu.Unlock()
-		frontend.HomeWorkSettled()
+		if settle {
+			frontend.HomeWorkSettled()
+		}
 	}()
 }
 

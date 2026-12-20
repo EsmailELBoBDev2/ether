@@ -515,5 +515,26 @@ func TestColdPluginShelfReadDoesNotHoldHome(t *testing.T) {
 				t.Fatalf("%s after the read finished: status=%d body=%s", path, rr.Code, rr.Body.String())
 			}
 		}
+		// Published rows serve the owner's library visit complete. Its read
+		// still runs for the library's open hook, without holding the page.
+		library := func() *httptest.ResponseRecorder {
+			rr := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/hubs/sections/9", nil)
+			route := chi.NewRouteContext()
+			route.URLParams.Add("section", "9")
+			ctx := withRequest(context.WithValue(req.Context(), chi.RouteCtxKey, route), &Request{User: &ownerUser, Format: model.JSON})
+			srv.handleSectionHubs(rr, req.WithContext(ctx))
+			return rr
+		}
+		release = make(chan struct{})
+		for range 2 {
+			start := time.Now()
+			rr := library()
+			if waited := time.Since(start); rr.Code != http.StatusOK || waited != 0 || rr.Header().Get("X-Ether-Home-Partial") != "" || !strings.Contains(rr.Body.String(), "Opening Cut") {
+				t.Fatalf("owner's library visit with published rows: status=%d waited=%v headers=%v body=%s", rr.Code, waited, rr.Header(), rr.Body.String())
+			}
+		}
+		close(release)
+		synctest.Wait()
 	})
 }

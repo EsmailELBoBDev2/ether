@@ -3,13 +3,18 @@ package catalog
 import (
 	"testing"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func TestVisibilityEvidenceSharesOverlappingPageWindows(t *testing.T) {
-	c := admissionCatalog(t)
+	c, err := New(store.OpenTest(t), nil, config.Catalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
 	first := core.Title{Key: core.MovieKey(1), Type: core.TypeMovie}
 	second := core.Title{Key: core.MovieKey(2), Type: core.TypeMovie}
 	viewer := core.User{ID: 42, MaxContentRating: "PG"}

@@ -21,6 +21,15 @@ import (
 func newBubbleHarness(t *testing.T, rels []*fakeRelease, ids []string, opts ...harnessOpt) *harness {
 	t.Helper()
 	h := newHarness(t, rels, ids, opts...)
+	h.serveInBubble()
+	return h
+}
+
+// serveInBubble moves a harness built inside synctest.Test onto the
+// in-memory loopback described at newBubbleHarness.
+func (h *harness) serveInBubble() {
+	t := h.t
+	t.Helper()
 	if err := h.m.srv.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +55,6 @@ func newBubbleHarness(t *testing.T, rels []*fakeRelease, ids []string, opts ...h
 		_ = srv.Close()
 		<-served
 	})
-	return h
 }
 
 // pipeListener is a net.Listener whose connections are in-memory pipes.

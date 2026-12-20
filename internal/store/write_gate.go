@@ -100,6 +100,12 @@ type writeGate struct {
 	reclaiming   bool
 	// indexBuilds counts the index builds of online work (buildIndexTurn).
 	indexBuilds indexBuildCounts
+	// idlePasses counts the times in a row the waiting index build was
+	// passed over (withSQLiteIdleWriter).
+	idlePasses int
+	// swaps is what the online index swaps of this database share
+	// (sqlite_table_swap.go).
+	swaps swapRegistry
 	// holderIndexBuild says the holder's turn is an online index build's
 	// (withSQLiteIdleWriter).
 	holderIndexBuild bool
@@ -485,6 +491,13 @@ func SQLiteBackgroundWriter(ctx context.Context) bool {
 
 type sqliteIdleWriterKey struct{}
 
+// idlePromoteAfter is how many times in a row a waiting index build gives
+// its turn to a foreground writer. The next turn is the build's: on a
+// server that always has a writer waiting it would never come otherwise
+// (#1744). Only a table that cannot be rebuilt beside itself is built this
+// way (sqlite_table_swap.go).
+const idlePromoteAfter = 20
+
 // withSQLiteIdleWriter marks a background writer that is admitted only while
 // no foreground writer waits: an index build, which holds the writer for its
 // whole statement and is never interrupted. A foreground writer that is
@@ -678,16 +691,25 @@ func (g *writeGate) handoffLocked() {
 		first := g.foreground.Front()
 		if first == nil || first.Value.(writerWaiter).sequence > g.foregroundThrough {
 			// The background's turn. An index build is passed over while
-			// any foreground writer waits; without another background
-			// writer the turn goes to the foreground.
+			// any foreground writer waits, idlePromoteAfter times at most;
+			// without another background writer the turn goes to the
+			// foreground.
 			for e := g.background.Front(); e != nil; e = e.Next() {
-				if !e.Value.(writerWaiter).idle || g.foreground.Len() == 0 {
+				idle := e.Value.(writerWaiter).idle
+				if !idle || g.foreground.Len() == 0 || g.idlePasses >= idlePromoteAfter {
+					if idle {
+						if g.foreground.Len() != 0 {
+							g.indexBuilds.promoted.Add(1)
+						}
+						g.idlePasses = 0
+					}
 					queue, next = &g.background, e
 					g.foregroundThrough = 0
 					break
 				}
 				// An index build gives way to the foreground writer
 				// that waits: count it, and who took the turn.
+				g.idlePasses++
 				g.indexBuilds.passedOver.Add(1)
 				censusPassedOver(g.foreground.Front().Value.(writerWaiter).origin)
 			}

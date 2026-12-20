@@ -64,8 +64,11 @@ type onlineWork struct {
 	running string
 	again   bool
 	serving bool
-	wake    chan struct{}
-	changed chan struct{}
+	// progress is when a turn last succeeded, or when the queue was made:
+	// how long the queue has gone without one says whether it is stuck.
+	progress time.Time
+	wake     chan struct{}
+	changed  chan struct{}
 }
 
 var (
@@ -85,8 +88,8 @@ func onlineWorkOf(db *sql.DB) *onlineWork {
 	}
 	w, _ := onlineWorks.LoadOrStore(db, &onlineWork{
 		steps: make(map[string]onlineUnit), failed: make(map[string]int), failure: make(map[string]error),
-		retryAt: make(map[string]time.Time),
-		wake:    make(chan struct{}, 1), changed: make(chan struct{}),
+		retryAt: make(map[string]time.Time), progress: time.Now(),
+		wake: make(chan struct{}, 1), changed: make(chan struct{}),
 	})
 	return w.(*onlineWork)
 }
@@ -103,6 +106,16 @@ func onlineFailure(db *sql.DB, key string) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.failure[key]
+}
+
+// onlineIdle is how long db's online work queue has gone without a turn
+// that succeeded. The caller knows whether work is owed: an empty queue
+// while it is owed is stuck too.
+func onlineIdle(db *sql.DB, now time.Time) time.Duration {
+	w := onlineWorkOf(db)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return now.Sub(w.progress)
 }
 
 // RegisterOnlineSource adds a source of unfinished work. Call it from init.
@@ -303,6 +316,9 @@ func (w *onlineWork) finish(key string, done bool, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.running = ""
+	if err == nil {
+		w.progress = time.Now()
+	}
 	switch {
 	case err != nil:
 		w.failed[key]++

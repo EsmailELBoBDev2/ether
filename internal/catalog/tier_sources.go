@@ -199,8 +199,6 @@ var tierUntouchedTables = []string{
 	"catalog_title_short_", "catalog_alt_short_", "catalog_short_bootstrap", // Derived short-search index and repair state.
 	"catalog_person_search_fold", // Unicode mapping, independent of titles.
 	"catalog_person_title_rank",  // Derived from titles and credits by triggers.
-	// Its rebuild beside itself during an online upgrade (store.RegisterSQLiteIndexSwap).
-	"catalog_person_title_rank_swap", "catalog_person_title_rank_retired",
 	"arr_downloaded_", // Rebuilt from arr_titles, which already pins the parent keys.
 	// Pending favourite-episode alert totals carry their own show and episode
 	// text, so delivering them never reads the catalogue row.
@@ -675,6 +673,10 @@ func TierUnclassifiedTables(ctx context.Context, db *sql.DB) ([]string, error) {
 }
 
 func tierDeclaredUntouched(name string) bool {
+	// An online upgrade's copy of a table it rebuilds, and what it retires.
+	if store.IsTableSwapObject(name) {
+		return true
+	}
 	for _, u := range tierUntouchedTables {
 		if name == u || (strings.HasSuffix(u, "_") && strings.HasPrefix(name, u)) {
 			return true

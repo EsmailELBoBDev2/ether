@@ -45,8 +45,9 @@ INSERT INTO vault_library_stats SELECT 1, (SELECT count(*) FROM vault_library_co
 	// The lookup by title reads every release until vault_library_indexes
 	// builds the title index after the server listens. The triggers skip
 	// it until then; the counts backfill, which runs after that index, sets
-	// every title's latest release.
-	const sqliteIndexed = " AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='index' AND name='vault_library_title')"
+	// every title's latest release. On a table swap's copy the index is not
+	// there yet (store.SQLiteIndexExists).
+	const sqliteIndexed = " AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='index' AND name='vault_library_title' AND tbl_name='vault_releases')"
 	const postgresIndexed = " AND to_regclass('vault_library_title') IS NOT NULL"
 	oldKey := strings.ReplaceAll(titleKeyExpression, "@", "old.")
 	newKey := strings.ReplaceAll(titleKeyExpression, "@", "new.")

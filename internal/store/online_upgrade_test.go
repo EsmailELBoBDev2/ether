@@ -632,7 +632,7 @@ func TestOnlineIndexBuildIsFinishedOffline(t *testing.T) {
 	// The builder commits each index in a turn of its own. This is the
 	// database it leaves when the server stops after the first.
 	first := onlineIndexOps(migration{component: "onlinetaken", version: 2, sql: onlineTakenIndexes})[0]
-	if err := buildIndexTurn(ctx, db, SQLiteIndex{Name: first.name, DDL: first.sql}); err != nil {
+	if _, err := buildIndexTurn(ctx, db, SQLiteIndex{Name: first.name, DDL: first.sql}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {

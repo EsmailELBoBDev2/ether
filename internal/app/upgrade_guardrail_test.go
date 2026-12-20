@@ -280,6 +280,15 @@ func TestOnlineBackfillChunksAreBounded(t *testing.T) {
 }
 
 func TestOnlineUpgradeMatchesOfflineUpgrade(t *testing.T) {
+	onlineUpgradeMatchesOffline(t, false)
+}
+
+// The same with every index given by a table swap (store.SwapEveryTable).
+func TestOnlineUpgradeBySwapsMatchesOfflineUpgrade(t *testing.T) {
+	onlineUpgradeMatchesOffline(t, true)
+}
+
+func onlineUpgradeMatchesOffline(t *testing.T, swapped bool) {
 	ctx := context.Background()
 	onlineDir := beta7Library(t, 1)
 	offlineDir := copyDatabase(t, onlineDir)
@@ -288,6 +297,10 @@ func TestOnlineUpgradeMatchesOfflineUpgrade(t *testing.T) {
 	defer online.Close()
 	if !store.OnlineUpgrade(ctx, online).Pending() {
 		t.Fatal("the upgrade left nothing for after listening; the fixture no longer exercises it")
+	}
+	if swapped {
+		store.SwapEveryTable(ctx, online)
+		defer wantTablesSwapped(t, online)
 	}
 	if err := store.FinishOnlineUpgrade(ctx, online); err != nil {
 		t.Fatalf("finish the online upgrade: %v", err)

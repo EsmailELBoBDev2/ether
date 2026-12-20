@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sync/atomic"
 	"time"
@@ -43,9 +44,14 @@ func (a *App) runUpgradeWork(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	idle := 0
+	problem := ""
 	for {
+		if upgrading {
+			problem = a.reportUpgradeProblem(problem, upgradeProblem(store.OnlineUpgrade(ctx, a.db), store.OnlineTableSwaps(ctx, a.db)))
+		}
 		if upgrading && !store.OnlineUpgrade(ctx, a.db).Pending() {
 			upgrading = false
+			problem = a.reportUpgradeProblem(problem, "")
 			a.log.Info("database: the upgrade finished in the background", "steps", store.OnlineUpgrade(ctx, a.db).Steps)
 			// The console drops its progress line now rather than at its next poll.
 			a.publishDashboard()
@@ -137,4 +143,35 @@ func (a *App) checkUpgrade(ctx context.Context, path string) (store.Integrity, e
 	}()
 	defer func() { cancel(); <-done }()
 	return store.CheckUpgrade(scan, a.db, path, func() bool { return playing.Load() || a.sqliteReadGate.ClientBusy() })
+}
+
+// upgradeProblem says why the online upgrade is not getting anywhere, "" when
+// it is: no turn of its work has succeeded for a long time (store's
+// upgradeStallAfter), or a table's rebuild keeps starting over because
+// something changes the table under it.
+func upgradeProblem(status store.OnlineUpgradeStatus, swaps []store.TableSwapStats) string {
+	if status.Stalled > 0 {
+		return fmt.Sprintf("the database upgrade has made no progress for %s (%d of %d steps done)", status.Stalled.Round(time.Minute), status.Done, status.Steps)
+	}
+	for _, swap := range swaps {
+		if swap.Restarts >= store.SwapRestartsProblem {
+			return fmt.Sprintf("the database upgrade's rebuild of %s has started over %d times", swap.Table, swap.Restarts)
+		}
+	}
+	return ""
+}
+
+// reportUpgradeProblem logs and raises a problem when it begins or changes,
+// clears it when it ends, and returns the problem now reported.
+func (a *App) reportUpgradeProblem(reported, problem string) string {
+	if problem == reported {
+		return reported
+	}
+	if problem != "" {
+		a.log.Warn("database: "+problem, "component", "database_upgrade")
+		a.observeSystemHealth("database_upgrade", "degraded", problem)
+	} else {
+		a.observeSystemHealth("database_upgrade", "ok", "the database upgrade is making progress")
+	}
+	return problem
 }

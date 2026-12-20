@@ -136,6 +136,18 @@ func olderReleases() []olderRelease {
 }
 
 func TestOnlineUpgradeFromOlderReleasesMatchesOffline(t *testing.T) {
+	olderReleasesMatchOffline(t, false)
+}
+
+// The same, with every index the online upgrade builds on a table that has
+// rows given to it by a table swap (store.SwapEveryTable): the swapped
+// tables, catalog_titles among them, end with the offline upgrade's
+// definition, indexes, triggers and the views that read them, and its rows.
+func TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline(t *testing.T) {
+	olderReleasesMatchOffline(t, true)
+}
+
+func olderReleasesMatchOffline(t *testing.T, swapped bool) {
 	for _, release := range olderReleases() {
 		if release.sqlite == nil {
 			continue
@@ -157,6 +169,9 @@ func TestOnlineUpgradeFromOlderReleasesMatchesOffline(t *testing.T) {
 			if !store.OnlineUpgrade(ctx, online).Pending() {
 				t.Fatal("the upgrade left nothing for after listening; the fixture no longer exercises the online plan")
 			}
+			if swapped {
+				store.SwapEveryTable(ctx, online)
+			}
 			if err := store.FinishOnlineUpgrade(ctx, online); err != nil {
 				t.Fatalf("finish the online upgrade: %v", err)
 			}
@@ -167,6 +182,9 @@ func TestOnlineUpgradeFromOlderReleasesMatchesOffline(t *testing.T) {
 			// under names of their own (catalog.BuildClientSortIndexes).
 			if err := store.ApplyDeferredIndex(ctx, online, catalog.ClientSortMigration); err != nil {
 				t.Fatalf("build the client sort indexes: %v", err)
+			}
+			if swapped {
+				wantTablesSwapped(t, online, "catalog_titles")
 			}
 
 			options := serverStoreOptions(false)
@@ -738,5 +756,24 @@ func assertIndexRepairCompletes(t *testing.T, db *sql.DB) {
 	}
 	if status := store.IndexRepair(db); status.Pending() || status.Failed != "" {
 		t.Errorf("repair status %+v", status)
+	}
+}
+
+// wantTablesSwapped requires that db's online upgrade swapped each of want,
+// and logs every table it swapped.
+func wantTablesSwapped(t *testing.T, db *sql.DB, want ...string) {
+	t.Helper()
+	var names []string
+	for _, swap := range store.OnlineTableSwaps(context.Background(), db) {
+		names = append(names, swap.Table)
+		if swap.Over > 0 {
+			t.Errorf("%d turns of the %s swap moved more rows than their pace allowed", swap.Over, swap.Table)
+		}
+	}
+	t.Logf("swapped: %s", strings.Join(names, " "))
+	for _, table := range want {
+		if !slices.Contains(names, table) {
+			t.Errorf("the online upgrade did not swap %s", table)
+		}
 	}
 }

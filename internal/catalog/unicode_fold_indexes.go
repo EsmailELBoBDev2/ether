@@ -406,8 +406,7 @@ func migrateUnicodeFoldIndex(ctx context.Context, tx *sql.Tx, spec unicodeFoldCo
 // buildUnicodeFoldIndex creates one fold index if it is missing and analyses
 // it when this transaction built it.
 func buildUnicodeFoldIndex(ctx context.Context, tx *sql.Tx, name, ddl string) error {
-	var exists bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='index' AND name=?)`, name).Scan(&exists); err != nil || exists {
+	if exists, err := store.SQLiteIndexExists(ctx, tx, name); err != nil || exists {
 		return err
 	}
 	if err := store.BuildSQLiteMigrationIndex(ctx, tx, store.SQLiteIndex{Name: name, DDL: ddl}); err != nil {

@@ -417,6 +417,11 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 	}
 	start := time.Now()
 	lowPriority := ctx.Value(sqliteBackgroundWriterKey{}) != nil
+	if lowPriority && QueryStatsFrom(ctx) != nil {
+		// A request waits on this write: it is a client's, whatever its
+		// context says. The census fails it (see RequestBackgroundTurns).
+		censusRequestBackgroundTurn(ctx)
+	}
 	// Only RunChunkTx marks a chunk. While the WAL is over its budget a
 	// chunk gets no turn and no place in the queue: its caller waits for
 	// the WAL holding nothing (see wal_hold.go).
@@ -456,10 +461,14 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 	wait := g.queueWaitLocked()
 	behindBuild := g.holderIndexBuild
 	g.mu.Unlock()
-	if behindBuild && !lowPriority {
+	if behindBuild {
 		// A background writer waiting behind the build is the order the
-		// gate wants; only a client queued there is counted.
-		censusQueuedBehindBuild(ctx)
+		// gate wants; it is counted apart from a client queued there.
+		if lowPriority {
+			censusBackgroundBehindBuild(ctx)
+		} else {
+			censusQueuedBehindBuild(ctx)
+		}
 	}
 	defer func() {
 		if err == nil {

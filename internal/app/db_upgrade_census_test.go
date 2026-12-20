@@ -198,6 +198,9 @@ func upgradeCensusFailures(c upgradeCensus) []string {
 	at := c.backend + " " + c.scale
 	var failures []string
 	for _, o := range c.origins {
+		if f := censusRequestBackgroundFailure(at, o); f != "" {
+			failures = append(failures, f)
+		}
 		switch {
 		case strings.HasPrefix(o.Origin, "http"):
 			// The viewer's request: a client may write and wait.
@@ -238,6 +241,18 @@ func upgradeCensusFailures(c upgradeCensus) []string {
 
 func writeUpgradeCensus(w *bytes.Buffer, c upgradeCensus) {
 	writeCensusTable(w, idleCensus{backend: c.backend, scale: c.scale + " while " + c.index + " builds", window: c.window, origins: c.origins})
+	// Background writers may wait behind the build, so the gate does not
+	// fail them; name them so a reader sees what was excluded.
+	var background []string
+	for _, o := range c.origins {
+		if o.BackgroundBehindIndexBuild > 0 {
+			background = append(background, fmt.Sprintf("%s (%d)", o.Origin, o.BackgroundBehindIndexBuild))
+		}
+	}
+	if len(background) == 0 {
+		background = append(background, "none")
+	}
+	fmt.Fprintf(w, "\nCounted as background, allowed to wait behind %s (waits): %s.\n", c.index, strings.Join(background, ", "))
 	fmt.Fprintf(w, "\nIndex builds: %d built, %d interrupted, %d passed over. Viewer request during the build: %d (%v). Upgrade finished after release: %v.\n",
 		c.builds.Built, c.builds.Interrupted, c.builds.PassedOver, c.viewerStatus, c.viewerErr, c.finished)
 }

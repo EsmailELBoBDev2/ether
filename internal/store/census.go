@@ -44,7 +44,16 @@ type CensusCounts struct {
 	// PassedOverIndexBuild counts the times a foreground writer of this
 	// origin took the turn ahead of a waiting index build.
 	QueuedBehindIndexBuild, PassedOverIndexBuild int64
-	DBTime                                       time.Duration
+	// BackgroundBehindIndexBuild counts background writers of this origin
+	// that queued behind an online index build: the order the gate wants,
+	// so the upgrade gate reports them instead of failing them.
+	BackgroundBehindIndexBuild int64
+	// RequestBackgroundTurns counts background writer turns taken by work a
+	// request waits on (its context still carries the request's QueryStats).
+	// A client write marked background could hide behind the narrowed
+	// upgrade gate, so any is a failure.
+	RequestBackgroundTurns int64
+	DBTime                 time.Duration
 }
 
 // Transactions is every transaction begun, read or write.
@@ -344,6 +353,22 @@ func censusTurn(ctx context.Context, background, indexBuild bool) {
 func censusQueuedBehindBuild(ctx context.Context) {
 	if c := runningCensus(); c != nil {
 		c.update(ctx, func(e *censusEntry) { e.QueuedBehindIndexBuild++ })
+	}
+}
+
+// censusBackgroundBehindBuild counts a background writer that queued while
+// an index build held the writer.
+func censusBackgroundBehindBuild(ctx context.Context) {
+	if c := runningCensus(); c != nil {
+		c.update(ctx, func(e *censusEntry) { e.BackgroundBehindIndexBuild++ })
+	}
+}
+
+// censusRequestBackgroundTurn counts a background turn requested by work a
+// request waits on.
+func censusRequestBackgroundTurn(ctx context.Context) {
+	if c := runningCensus(); c != nil {
+		c.update(ctx, func(e *censusEntry) { e.RequestBackgroundTurns++ })
 	}
 }
 

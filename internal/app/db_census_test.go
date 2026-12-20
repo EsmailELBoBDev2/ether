@@ -459,8 +459,11 @@ func idleCensusFailures(c idleCensus) []string {
 	at := c.backend + " " + c.scale
 	for _, o := range c.origins {
 		if o.Statements == 0 && o.Transactions() == 0 && o.ForegroundTurns+o.BackgroundTurns+o.IndexBuildTurns == 0 &&
-			o.QueuedBehindIndexBuild+o.PassedOverIndexBuild == 0 {
+			o.QueuedBehindIndexBuild+o.PassedOverIndexBuild+o.BackgroundBehindIndexBuild+o.RequestBackgroundTurns == 0 {
 			continue
+		}
+		if f := censusRequestBackgroundFailure(at, o); f != "" {
+			failures = append(failures, f)
 		}
 		if o.Unattributed {
 			failures = append(failures, fmt.Sprintf("%s: %d statements at idle from work that names no origin: %s (name the loop with perftrace.WithOrigin where it starts)%s",
@@ -601,6 +604,17 @@ func writeCensusTable(w *bytes.Buffer, c idleCensus) {
 			fmt.Fprintf(w, "- %s:%s\n", o.Origin, censusTopSQL(o))
 		}
 	}
+}
+
+// censusRequestBackgroundFailure fails a background writer turn that a
+// request waits on. The upgrade gate counts only client writers behind an
+// index build; a client write marked background would slip past it.
+func censusRequestBackgroundFailure(at string, o store.CensusOrigin) string {
+	if o.RequestBackgroundTurns == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s: origin %q took %d background writer turns for writes a request waits on: a client's write must not be marked background%s",
+		at, o.Origin, o.RequestBackgroundTurns, censusTopSQL(o))
 }
 
 func writeCensusFailures(w *bytes.Buffer, failures []string) {

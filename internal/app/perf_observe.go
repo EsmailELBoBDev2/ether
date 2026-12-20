@@ -22,6 +22,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/braedonsaunders/ether/internal/catalog"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/diagnostics"
 	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/perftrace"
@@ -223,7 +224,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 			perfTestRequest(ctx, r)
 		}
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
-			ctx = reqmemo.With(ctx)
+			ctx = core.WithReadRequest(reqmemo.With(ctx))
 		}
 		start := time.Now()
 		var outcome catalogueOutcome

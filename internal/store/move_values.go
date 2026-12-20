@@ -36,7 +36,7 @@ import (
 type restoreColumn struct {
 	name      string
 	kind      string
-	intBits   int // 16 or 32 for smaller PostgreSQL integer columns
+	intBits   int  // 16 or 32 for smaller PostgreSQL integer columns
 	single    bool // PostgreSQL real (float4)
 	boolean   bool
 	timestamp bool

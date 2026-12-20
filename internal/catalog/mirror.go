@@ -228,9 +228,9 @@ func (m *Mirror) snapshotRows(ctx context.Context, in string, args []any, items 
 		apply func(*core.Title, string)
 	}{
 		{`SELECT g.key,g.genre FROM catalog_genres g JOIN catalog_titles t ON t.key=g.key WHERE ` + mirrorBrowsableWhere + in + ` ORDER BY g.key,g.genre`, func(t *core.Title, v string) { t.Genres = append(t.Genres, v) }},
-		{`SELECT g.key,g.country FROM catalog_countries g JOIN catalog_titles t ON t.key=g.key WHERE ` + mirrorBrowsableWhere + in, func(t *core.Title, v string) { t.Countries = append(t.Countries, v) }},
-		{`SELECT g.key,g.studio FROM catalog_studios g JOIN catalog_titles t ON t.key=g.key WHERE ` + mirrorBrowsableWhere + in, func(t *core.Title, v string) { t.Studios = append(t.Studios, v) }},
-		{`SELECT g.key,g.keyword FROM catalog_keywords g JOIN catalog_titles t ON t.key=g.key WHERE ` + mirrorBrowsableWhere + in, func(t *core.Title, v string) { t.Keywords = append(t.Keywords, v) }},
+		{`SELECT g.key,g.country FROM catalog_countries g JOIN catalog_titles t ON t.key=g.key WHERE ` + mirrorBrowsableWhere + in + ` ORDER BY g.key,g.country`, func(t *core.Title, v string) { t.Countries = append(t.Countries, v) }},
+		{`SELECT g.key,g.studio FROM catalog_studios g JOIN catalog_titles t ON t.key=g.key WHERE ` + mirrorBrowsableWhere + in + ` ORDER BY g.key,g.studio`, func(t *core.Title, v string) { t.Studios = append(t.Studios, v) }},
+		{`SELECT g.key,g.keyword FROM catalog_keywords g JOIN catalog_titles t ON t.key=g.key WHERE ` + mirrorBrowsableWhere + in + ` ORDER BY g.key,g.keyword`, func(t *core.Title, v string) { t.Keywords = append(t.Keywords, v) }},
 	} {
 		if err := pairs(pair.query, pair.apply); err != nil {
 			return err

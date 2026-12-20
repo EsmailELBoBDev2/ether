@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -84,30 +85,36 @@ func OpenSQLitePlanReader(path string, connections int) (*sql.DB, error) {
 }
 
 // PrimeSQLiteReaders loads the schema and planner statistics before the
-// listener starts. Hold each checkout until all are prepared so the pool
-// opens distinct connections. No catalogue rows are read.
+// listener starts. The connections open side by side and each checkout is
+// held until all are prepared, so the pool opens distinct connections. No
+// catalogue rows are read.
 func PrimeSQLiteReaders(ctx context.Context, db *sql.DB, count int) error {
-	readers := make([]*sql.Conn, 0, count)
-	defer func() {
-		for _, conn := range readers {
+	readers := make([]*sql.Conn, count)
+	errs := make([]error, count)
+	var wg sync.WaitGroup
+	for i := range count {
+		wg.Go(func() {
+			conn, err := db.Conn(ctx)
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			readers[i] = conn
+			stmt, err := conn.PrepareContext(ctx, "SELECT name FROM main.sqlite_schema LIMIT 1")
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			errs[i] = stmt.Close()
+		})
+	}
+	wg.Wait()
+	for _, conn := range readers {
+		if conn != nil {
 			_ = conn.Close()
 		}
-	}()
-	for range count {
-		conn, err := db.Conn(ctx)
-		if err != nil {
-			return err
-		}
-		readers = append(readers, conn)
-		stmt, err := conn.PrepareContext(ctx, "SELECT name FROM main.sqlite_schema LIMIT 1")
-		if err != nil {
-			return err
-		}
-		if err := stmt.Close(); err != nil {
-			return err
-		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (m *SQLiteMonitor) run(ctx context.Context, path string) {

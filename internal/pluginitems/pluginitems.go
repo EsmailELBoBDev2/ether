@@ -539,6 +539,10 @@ type Options struct {
 	// DisableWriteChunkBudget lets fixtures use the caller's context for
 	// SQLite writes when they are exercising behavior outside the write budget.
 	DisableWriteChunkBudget bool
+	// Started, when set, holds the backfills that read every playlist
+	// (the playlist order, and its PostgreSQL index) until it closes: a
+	// server closes it once it listens.
+	Started <-chan struct{}
 }
 
 // SyncEvent describes a plugin library sync lifecycle transition.
@@ -687,12 +691,35 @@ func New(ctx context.Context, db *sql.DB, o Options) (*Service, error) {
 	}
 	s.stats = newStatsRefresher(ctx, db, s.log, s.now, s.leader)
 	go s.runPinWorker()
+	started := func() bool {
+		if o.Started == nil {
+			return true
+		}
+		select {
+		case <-o.Started:
+			return true
+		case <-s.bgCtx.Done():
+			return false
+		}
+	}
 	if store.DialectOf(db) == store.Postgres {
 		s.playlistIndexDone = make(chan struct{})
-		go s.runPlaylistIndexWorker()
+		go func() {
+			if !started() {
+				close(s.playlistIndexDone)
+				return
+			}
+			s.runPlaylistIndexWorker()
+		}()
 	}
 	s.playlistOrderDone = make(chan struct{})
-	go s.backfillPlaylistOrder()
+	go func() {
+		if !started() {
+			close(s.playlistOrderDone)
+			return
+		}
+		s.backfillPlaylistOrder()
+	}()
 	return s, nil
 }
 

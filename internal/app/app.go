@@ -174,6 +174,9 @@ type Options struct {
 	fixtureDisableAvailability bool
 	// fixtureDisablePluginScheduler keeps plugin scheduling and marketplace refreshes out of response fixtures.
 	fixtureDisablePluginScheduler bool
+	// fixtureBeforeListening runs as the server starts listening, before
+	// anything held for that moment is released (startup guardrail).
+	fixtureBeforeListening func()
 	// fixtureDisablePluginWriteChunkBudget lets catalogue fixture writes use
 	// the test context without the bulk writer's per-transaction timer.
 	fixtureDisablePluginWriteChunkBudget bool

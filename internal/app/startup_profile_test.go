@@ -123,11 +123,21 @@ func profileStartup(t *testing.T, cache, name string, scale perfharness.Scale) {
 	}
 	cfg.Close()
 
+	// The first start of a generated library also runs its one-time
+	// upgrades and seeding; the second is a server restarting.
+	for _, label := range []string{"first start", "restart"} {
+		measureStart(t, dir, name+" "+label, scale)
+	}
+}
+
+func measureStart(t *testing.T, dir, name string, scale perfharness.Scale) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	path := filepath.Join(dir, "ether.db")
 	stopWork := store.AccountSQLiteWork(path)
 	defer stopWork()
 	if out := os.Getenv("ETHER_STARTUP_PROFILE_CPU"); out != "" {
-		f, err := os.Create(out + "-" + name + ".pprof")
+		f, err := os.Create(out + "-" + strings.ReplaceAll(name, " ", "-") + ".pprof")
 		if err != nil {
 			t.Fatal(err)
 		}

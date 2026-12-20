@@ -13,6 +13,14 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+// homePositionsBackfill fills episodeorder_positions from the groups a
+// server held when it installed the table.
+const homePositionsBackfill = "episodeorder_home_positions_backfill"
+
+// homePositionsDerived reads the positions from the groups themselves, by
+// whether the database is PostgreSQL.
+var homePositionsDerived map[bool]string
+
 const homePositionsDDL = `
 CREATE TABLE episodeorder_positions (
  group_id TEXT NOT NULL REFERENCES episodeorder_groups(id) ON DELETE CASCADE,
@@ -55,18 +63,30 @@ func init() {
 		return "INSERT INTO episodeorder_positions SELECT " + fields + " FROM " + source +
 			" WHERE aired_episode IS NOT NULL ORDER BY group_id,subgroup,ordinal ON CONFLICT DO NOTHING;"
 	}
+	// The positions of the groups already saved are filled after the server
+	// listens, a range of groups at a time; HomeSuccessors reads them from
+	// the groups until then (homePositions).
+	const groups = "(SELECT id,body FROM episodeorder_groups WHERE $range) src"
 	backfill := func(query string, pg bool) string {
-		return insert(strings.Replace(query, " FROM ", " FROM episodeorder_groups src CROSS JOIN ", 1), pg)
+		return insert(strings.Replace(query, " FROM ", " FROM "+groups+" CROSS JOIN ", 1), pg)
 	}
+	homePositionsDerived = map[bool]string{
+		false: strings.Replace(sqliteExtract("src.id", "src.body"), " FROM ", " FROM episodeorder_groups src CROSS JOIN ", 1),
+		true:  strings.Replace(pgExtract("src.id", "src.body"), " FROM ", " FROM episodeorder_groups src CROSS JOIN ", 1),
+	}
+	const clear = "DELETE FROM episodeorder_positions WHERE group_id IN (SELECT id FROM episodeorder_groups WHERE $range)"
+	pending := store.BackfillPending(homePositionsBackfill)
+	store.RegisterRangeBackfill(homePositionsBackfill, "episodeorder_home_positions", 1, "episodeorder_groups", "id", 500,
+		[]string{clear, backfill(sqliteExtract("src.id", "src.body"), false)},
+		// A group saved during the chunk lands wholly before or after it.
+		[]string{"LOCK TABLE episodeorder_groups IN SHARE MODE", clear, backfill(pgExtract("src.id", "src.body"), true)})
 	sqliteBody := insert(sqliteExtract("NEW.id", "NEW.body"), false)
-	store.RegisterDialect("episodeorder_home_positions", 1, store.SQLite, homePositionsDDL+
-		backfill(sqliteExtract("src.id", "src.body"), false)+
+	store.RegisterDialect("episodeorder_home_positions", 1, store.SQLite, homePositionsDDL+pending+
 		`CREATE TRIGGER episodeorder_positions_insert AFTER INSERT ON episodeorder_groups BEGIN `+sqliteBody+` END;
 CREATE TRIGGER episodeorder_positions_update AFTER UPDATE OF body ON episodeorder_groups WHEN OLD.body<>NEW.body BEGIN
  DELETE FROM episodeorder_positions WHERE group_id=NEW.id; `+sqliteBody+` END;`)
 	pgBody := insert(pgExtract("NEW.id", "NEW.body"), true)
-	store.RegisterDialect("episodeorder_home_positions", 1, store.Postgres, homePositionsDDL+
-		backfill(pgExtract("src.id", "src.body"), true)+
+	store.RegisterDialect("episodeorder_home_positions", 1, store.Postgres, homePositionsDDL+pending+
 		`CREATE FUNCTION rebuild_episodeorder_positions() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  DELETE FROM episodeorder_positions WHERE group_id=NEW.id; `+pgBody+`
@@ -116,8 +136,29 @@ func (s *Service) HomeSuccessors(ctx context.Context, viewer *core.User, anchors
 	args = append(args, sourceArgs...)
 	// Until the Continue projection is filled after an upgrade, read its
 	// rows from the history (state.ContinueTables).
+	positions := ""
+	if ready, err := store.Applied(ctx, s.db, homePositionsBackfill, 1); err != nil {
+		return nil, err
+	} else if !ready {
+		// Read only the groups a preference names.
+		// Read only the groups a preference names, and keep the first of
+		// each episode as the table's keys would.
+		const fields = "group_id,aired_season,aired_episode,provider_id,subgroup,ordinal,name"
+		derived := "(" + homePositionsDerived[false] + ") derived"
+		if store.DialectOf(s.db) == store.Postgres {
+			derived = "(" + homePositionsDerived[true] + ") derived(" + fields + ")"
+		}
+		positions = `episodeorder_positions(` + fields + `) AS (
+SELECT ` + fields + ` FROM (SELECT ` + fields + `,
+ ROW_NUMBER() OVER (PARTITION BY group_id,aired_season,aired_episode ORDER BY subgroup,ordinal) AS by_number,
+ ROW_NUMBER() OVER (PARTITION BY group_id,CASE WHEN provider_id>0 THEN provider_id END ORDER BY subgroup,ordinal) AS by_id
+ FROM ` + derived + `
+ WHERE group_id IN (SELECT group_id FROM episodeorder_preferences) AND aired_episode IS NOT NULL) numbered
+ WHERE by_number=1 AND (provider_id<=0 OR by_id=1)),
+`
+	}
 	query, err := state.ContinueTables(ctx, s.db, `
-WITH requested(anchor_key,show_key) AS (`+source+`),
+WITH `+positions+`requested(anchor_key,show_key) AS (`+source+`),
 anchors AS (
  SELECT r.anchor_key,r.show_key,COALESCE(regular.season,t.season) AS season,COALESCE(regular.episode,t.episode) AS episode,
  CAST(? AS BIGINT) AS viewer,COALESCE(u.group_id,o.group_id,'') AS group_id,

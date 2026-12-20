@@ -88,14 +88,10 @@ func (f *seasonFollowUp) wait(ep core.Title, input discoverySnapshot) {
 
 func (f *seasonFollowUp) found(key core.RatingKey) { delete(f.waiting, key) }
 
-// airedWaiting reports a hidden episode that aired within the revisit window.
-func (f *seasonFollowUp) airedWaiting() bool {
-	for _, aired := range f.waiting {
-		if !aired.After(f.at) && f.at.Sub(aired) <= seasonRevisitWindow {
-			return true
-		}
-	}
-	return false
+// due reports a hidden episode that aired within the revisit window.
+func (f *seasonFollowUp) due(key core.RatingKey) bool {
+	aired, waiting := f.waiting[key]
+	return waiting && !aired.After(f.at) && f.at.Sub(aired) <= seasonRevisitWindow
 }
 
 // next is when the season's next look is due, zero when none is.

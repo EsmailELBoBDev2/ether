@@ -203,11 +203,13 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey,
 		// An aired episode the playable gate still hides needs the same
 		// lookup: feeds can miss it when their daily page allowance runs out.
 		if !found[ep.Key] && (!released || waitingForBroadcast || airedHidden(ep, now, input)) {
-			unreleased = append(unreleased, ep)
 			follow.wait(ep, input)
+			if mode == revealViewer || follow.due(ep.Key) {
+				unreleased = append(unreleased, ep)
+			}
 		}
 	}
-	if mode == revealFollowUp && !follow.airedWaiting() {
+	if mode == revealFollowUp && len(unreleased) == 0 {
 		// Only an aired episode the feeds have not shown is worth a live
 		// search. A future one is looked for once it airs.
 		return

@@ -284,6 +284,17 @@ func TestFollowedSeasonStopsAfterWindow(t *testing.T) {
 	if next := x.nextAt(); next != x.e3.Released.Unix() {
 		t.Fatalf("after the window the next look is %v, want E03's air time", time.Unix(next, 0).UTC())
 	}
+
+	// The next episode can trigger a season search. A result for the old
+	// episode must not spend another verification after its window.
+	x.mu.Lock()
+	x.posted = true
+	x.mu.Unlock()
+	x.now = x.e3.Released
+	x.pass()
+	if after, _ := x.counts(); after != live+1 || x.gateOpen(x.e2) {
+		t.Fatalf("later episode: live searches %d (want %d), expired E02 visible=%v", after, live+1, x.gateOpen(x.e2))
+	}
 }
 
 // The server-wide 20 searches an hour holds a due look until a slot frees.

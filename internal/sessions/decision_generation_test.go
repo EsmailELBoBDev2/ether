@@ -52,3 +52,44 @@ func TestDecisionGenerationAcrossNodes(t *testing.T) {
 		t.Fatal("stop erased the decision-seen latch")
 	}
 }
+
+func TestDecisionArmPublicationLeavesExpiryCleanupToJanitor(t *testing.T) {
+	db := store.OpenTest(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	defer func() { cancel(); wg.Wait() }()
+	now := time.Now()
+	clock := func() time.Time { return now }
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	a := NewDecisionArms(ctx, db, clock, "a", logger, &wg)
+	b := NewDecisionArms(ctx, db, clock, "b", logger, &wg)
+	owner := DecisionOwner{ID: "public-player", UserID: 1, ClientID: "tv", SessionID: "player", Generation: "encoder"}
+	oldOwner := DecisionOwner{ID: "previous-player", UserID: 1, ClientID: "tv", SessionID: "previous", Generation: "previous-encoder"}
+	expired, fresh, probe := core.MovieKey(1), core.MovieKey(2), core.MovieKey(3)
+	a.Arm(oldOwner, expired)
+	now = now.Add(4 * time.Minute)
+
+	a.Arm(owner, fresh)
+	probeOwner := owner
+	probeOwner.Probe = true
+	a.Arm(probeOwner, probe)
+	if !b.Armed(owner, fresh) || b.Armed(oldOwner, expired) || b.Armed(probeOwner, probe) {
+		t.Fatal("GET publication, expiry, or HEAD visibility was incorrect on the peer")
+	}
+
+	count := func(key core.RatingKey) int {
+		t.Helper()
+		var n int
+		if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM plex_decision_arms WHERE title_key=?`, key).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := count(expired); n != 1 {
+		t.Fatalf("expired rows after publication = %d, want 1 pending janitor cleanup", n)
+	}
+	a.Refresh(now)
+	if n := count(expired); n != 0 || !b.Armed(owner, fresh) || !b.Armed(probeOwner, probe) {
+		t.Fatalf("janitor left %d expired rows or failed to refresh peer authorization", n)
+	}
+}

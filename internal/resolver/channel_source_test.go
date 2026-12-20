@@ -23,26 +23,26 @@ func TestChannelSourceAdmission(t *testing.T) {
 	small := rel("small", "The.Signal.1999.1080p.WEB-DL.H.264-GRP", 3000)
 	small.Protocol = core.ProtocolTorrent
 	heavy := rel("remux", "The.Signal.1999.1080p.BluRay.REMUX.H.264-GRP", 39000)
-	if !svc.ChannelSourceAllowed(small, caps, title) || svc.ChannelSourceAllowed(heavy, caps, title) {
+	if !svc.ChannelSourceAllowed(t.Context(), small, caps, title) || svc.ChannelSourceAllowed(t.Context(), heavy, caps, title) {
 		t.Fatal("passive account estimate changed the rendition envelope")
 	}
 	for range 3 {
 		svc.ObserveSourceDelivery(small, 100_000)
 		now = now.Add(3 * time.Second)
 	}
-	if !svc.ChannelSourceAllowed(small, caps, title) {
+	if !svc.ChannelSourceAllowed(t.Context(), small, caps, title) {
 		t.Fatal("demand-limited release reads rejected a broadcast input")
 	}
 	idx.rate = 10_000_000
-	if svc.ChannelSourceAllowed(heavy, caps, title) {
+	if svc.ChannelSourceAllowed(t.Context(), heavy, caps, title) {
 		t.Fatal("measured headroom admitted a forbidden remux")
 	}
 	svc.ObserveSourceStall(small, 100_000)
-	if svc.ChannelSourceAllowed(small, caps, title) {
+	if svc.ChannelSourceAllowed(t.Context(), small, caps, title) {
 		t.Fatal("small source with a recent stall was admitted")
 	}
 	now = now.Add(3 * time.Minute)
-	if !svc.ChannelSourceAllowed(small, caps, title) {
+	if !svc.ChannelSourceAllowed(t.Context(), small, caps, title) {
 		t.Fatal("stale delivery poisoned selection")
 	}
 

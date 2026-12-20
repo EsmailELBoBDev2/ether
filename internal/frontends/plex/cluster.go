@@ -286,6 +286,15 @@ func (c *clusterState) loop() {
 func (c *clusterState) syncSessions(ctx context.Context) error {
 	entries := c.s.sessions.list()
 	now := c.s.now().UnixMilli()
+	if len(entries) == 0 {
+		// Read before write: with no sessions here, the heartbeat only
+		// deletes, and an idle cluster has nothing to delete.
+		var stored bool
+		if err := c.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM plex_sessions WHERE node_id=? AND surface IS NULL AND (protocol IS NULL OR protocol='plex'))
+			OR EXISTS(SELECT 1 FROM plex_sessions WHERE surface IS NULL AND (protocol IS NULL OR protocol='plex') AND updated_at<?)`, c.self, now-(10*time.Minute).Milliseconds()).Scan(&stored); err != nil || !stored {
+			return err
+		}
+	}
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

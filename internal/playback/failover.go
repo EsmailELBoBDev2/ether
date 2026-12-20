@@ -118,7 +118,7 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 			} else if !continuing && core.IsExplicitVersionSlotSelector(res.VersionSelector) {
 				// An explicit non-Auto slot pick stays behind its own version slot
 				// instead of replacing Auto, unless promoted by a remembered choice.
-				if reader, ok := m.deps.Resolver.(viewerChoiceReader); !ok || s.title == nil || reader.ActiveViewerChoiceRelease(core.ResolveRequest{Title: s.title, Client: s.caps, User: &s.user, Prefer: prefer}) != res.Release.ID {
+				if reader, ok := m.deps.Resolver.(viewerChoiceReader); !ok || s.title == nil || reader.ActiveViewerChoiceRelease(ctx, core.ResolveRequest{Title: s.title, Client: s.caps, User: &s.user, Prefer: prefer}) != res.Release.ID {
 					res = nil
 				}
 			}
@@ -144,13 +144,13 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 		takeWarm()
 	}
 	if res != nil {
-		allowed, remembered := m.rememberedChoiceMatch(s, res.Release.ID)
+		allowed, remembered := m.rememberedChoiceMatch(ctx, s, res.Release.ID)
 		if !allowed {
 			return nil, nil, false, nil
 		}
 		if s.caps.Protocol == "vela" && (remembered || res.Release.RememberedVersion) {
 			copy := *res
-			copy.Release.RememberedVersion = remembered || m.RememberedVersionMatches(s.user.ID, s.title, res.Release)
+			copy.Release.RememberedVersion = remembered || m.RememberedVersionMatches(ctx, s.user.ID, s.title, res.Release)
 			res = &copy
 		}
 	}
@@ -175,13 +175,13 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 	}
 	// An eligible preferred release the session has not tried is resolved
 	// before a warm or remembered source.
-	if res != nil && (!m.sourceAllowedByAlwaysUsenet(res.Release) || !m.ownerPinAllows(s, res.Release.ID) || !m.preferenceAllows(s, res.Release.ID, nil) || slices.Contains(s.caps.BroadcastExclude, res.Release.ID) || !m.channelSourceAllowed(s, res.Release) || m.titleReleaseRejected(ctx, s.ident.key, res.Release)) {
+	if res != nil && (!m.sourceAllowedByAlwaysUsenet(res.Release) || !m.ownerPinAllows(s, res.Release.ID) || !m.preferenceAllows(s, res.Release.ID, nil) || slices.Contains(s.caps.BroadcastExclude, res.Release.ID) || !m.channelSourceAllowed(ctx, s, res.Release) || m.titleReleaseRejected(ctx, s.ident.key, res.Release)) {
 		return nil, nil, false, nil
 	}
 	offer := core.PlaybackVersionOffer(ctx, prefer)
 	isSlot := core.IsExplicitVersionSlotSelector(prefer)
 	if res != nil && ((!s.exact && (isSlot || !(continuing && fromResume)) &&
-		!m.ownerChoiceCovers(s, res.Release.ID) && m.preparedSourceCoolingDown(s.ident.key, prefer, res)) ||
+		!m.ownerChoiceCovers(s, res.Release.ID) && m.preparedSourceCoolingDown(ctx, s.ident.key, prefer, res)) ||
 		(isSlot && offer.ID != "" && offer.ID != res.Release.ID)) {
 		return nil, nil, false, nil
 	}
@@ -195,7 +195,7 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 		}
 		return nil, nil, false, nil
 	}
-	if fromResume && res != nil && s.caps.Protocol == "vela" && isAutoVersionSelector(prefer) && !m.hasAuthoritativeAutoChoice(s, res.Release.ID) {
+	if fromResume && res != nil && s.caps.Protocol == "vela" && isAutoVersionSelector(prefer) && !m.hasAuthoritativeAutoChoice(ctx, s, res.Release.ID) {
 		copy := *res
 		copy.AutoSelectionReason = core.AutoResumeSource
 		res = &copy
@@ -389,7 +389,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		(res.ProfileIdentity == "" || res.ProfileIdentity == profileKey(profile))
 	slowPrepared := !replaying && !reusePlexTap && auto && res != nil && !racedWarm && resumeRelease == "" && s.offlineOriginal == nil && !s.caps.Download &&
 		s.caps.BroadcastBitrateKbps == 0 && !core.DiscNavigation(ctx) &&
-		m.rememberedSourceSlow(ctx, s.ident.key, playbackDeliveryRelease(res, nil)) && !m.hasAuthoritativeAutoChoice(s, res.Release.ID)
+		m.rememberedSourceSlow(ctx, s.ident.key, playbackDeliveryRelease(res, nil)) && !m.hasAuthoritativeAutoChoice(ctx, s, res.Release.ID)
 	if slowPrepared {
 		preparedFallback, preparedFacts, preparedResume = res, cached, fromResume
 		setAsideSlowID = res.Release.ID
@@ -418,7 +418,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 				current := m.effectiveResolveUser(ctx, s.user)
 				u = &current
 			}
-			req, _, _ := m.sourceSelectionExclusions(core.ResolveRequest{
+			req, _, _ := m.sourceSelectionExclusions(ctx, core.ResolveRequest{
 				Title: s.title, Client: s.caps, User: u, Prefer: s.prefer, Exclude: preparedTried,
 			}, s.ident.key, "")
 			resolveCtx := releasehealth.WithLookupBudget(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback))
@@ -463,7 +463,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			}
 		} else if ranker, ok := m.deps.Resolver.(interface {
 			BetterPreparedReleases(context.Context, core.ResolveRequest, core.QualityProfile, *core.Resolution, core.MediaInfo) []core.Release
-		}); ok && !m.hasAuthoritativeAutoChoice(s, res.Release.ID) {
+		}); ok && !m.hasAuthoritativeAutoChoice(ctx, s, res.Release.ID) {
 			u := m.effectiveResolveUser(ctx, s.user)
 			req := core.ResolveRequest{Title: s.title, Client: s.caps, User: &u}
 			var facts core.MediaInfo
@@ -557,7 +557,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			if video := info.Video(); video != nil {
 				file.Info.Height = max(file.Info.Height, core.ResolutionTier(video.Width, video.Height))
 			}
-			if !m.channelSourceAllowed(s, file) {
+			if !m.channelSourceAllowed(ctx, s, file) {
 				return false
 			}
 		}
@@ -654,7 +654,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			g.mu.Unlock()
 			m.startGenerationFills(g.ctx, g)
 		}
-		m.recordSourceSelection(s, g, profile, tried)
+		m.recordSourceSelection(ctx, s, g, profile, tried)
 		return g, nil
 	}
 	// adoptFallback plays the held fallback. settled is true only when the
@@ -1166,7 +1166,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 					m.selectAudioFallback(ctx, s, g, wanted[0])
 				}
 			}
-			if !audioOK && m.hasAuthoritativeAutoChoice(s, res.Release.ID) && m.ownerPinAllows(s, res.Release.ID) && m.rememberedChoiceAllows(s, res.Release.ID) {
+			if !audioOK && m.hasAuthoritativeAutoChoice(ctx, s, res.Release.ID) && m.ownerPinAllows(s, res.Release.ID) && m.rememberedChoiceAllows(ctx, s, res.Release.ID) {
 				audioOK = true
 			}
 			if !audioOK && required == "" && !burned && len(wanted) > 0 {
@@ -1616,7 +1616,7 @@ func (m *Manager) nextResolutionWithSetAside(ctx context.Context, s *session, tr
 	if slowSearch {
 		req.ExcludeReleases = append(slices.Clone(req.ExcludeReleases), s.slowSourceExclusions(slowCurrent)...)
 	}
-	req, withoutTransient, hadTransientExclusions := m.sourceSelectionExclusions(req, s.ident.key, pref)
+	req, withoutTransient, hadTransientExclusions := m.sourceSelectionExclusions(ctx, req, s.ident.key, pref)
 	exclusions := req.ReleaseExclusions()
 	fetch := m.deps.FetchNZB
 	if fetch == nil && knownOnly {
@@ -1652,7 +1652,7 @@ func (m *Manager) nextResolutionWithSetAside(ctx context.Context, s *session, tr
 				(cfg.SourceAlwaysFirst || !knownOnly && !exact && isAutoVersionSelector(prefer)) {
 				continue
 			}
-			if alt.ID == "" || m.alternateUnreachable(alt) || !m.ownerPinAllows(s, alt.ID) || gate.blocks(alt.ID) || !m.channelSourceAllowed(s, alt) || m.titleReleaseRejected(ctx, s.ident.key, alt) || m.releaseNamesakeRejected(ctx, s, alt) || exclusions.Match(alt) != core.ReleaseNotExcluded || !m.releaseMatchesTitle(ctx, alt, s.title) {
+			if alt.ID == "" || m.alternateUnreachable(alt) || !m.ownerPinAllows(s, alt.ID) || gate.blocks(alt.ID) || !m.channelSourceAllowed(ctx, s, alt) || m.titleReleaseRejected(ctx, s.ident.key, alt) || m.releaseNamesakeRejected(ctx, s, alt) || exclusions.Match(alt) != core.ReleaseNotExcluded || !m.releaseMatchesTitle(ctx, alt, s.title) {
 				continue
 			}
 			if !budget.available() || (budget == nil && !m.attemptAllowed(fetched)) {
@@ -1970,7 +1970,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		}
 		ctx = core.WithOwnerPinnedRelease(ctx, res.Release.ID)
 	}
-	if !pinned && (slices.Contains(s.caps.BroadcastExclude, res.Release.ID) || !m.channelSourceAllowed(s, res.Release)) {
+	if !pinned && (slices.Contains(s.caps.BroadcastExclude, res.Release.ID) || !m.channelSourceAllowed(ctx, s, res.Release)) {
 		return nil, fmt.Errorf("%w: source exceeds channel delivery budget", core.ErrNotAvailable)
 	}
 	if !pinned && m.titleReleaseRejected(ctx, s.ident.key, res.Release) {
@@ -2145,7 +2145,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		if video := g.infoSnapshot().Video(); video != nil {
 			file.Info.Height = max(file.Info.Height, core.ResolutionTier(video.Width, video.Height))
 		}
-		if !m.channelSourceAllowed(s, file) {
+		if !m.channelSourceAllowed(ctx, s, file) {
 			m.dropGeneration(g)
 			budgetErr := fmt.Errorf("%w: selected file exceeds channel delivery budget", core.ErrNotAvailable)
 			if ctx.Err() == nil {

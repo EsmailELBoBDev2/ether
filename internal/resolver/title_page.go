@@ -45,7 +45,7 @@ func (s *Service) TitlePageCopies(ctx context.Context, req core.ResolveRequest, 
 		rows = withRelease(rows, pin.Release)
 		pinID = pin.Release.ID
 	}
-	choice := s.viewerTitleChoiceForResolve(req, nil)
+	choice := s.viewerTitleChoiceForResolve(ctx, req, nil)
 	if choice != nil {
 		rows = withRelease(rows, choice.Release)
 	}
@@ -59,7 +59,7 @@ func (s *Service) TitlePageCopies(ctx context.Context, req core.ResolveRequest, 
 	if len(ranked) == 0 {
 		return nil
 	}
-	auto, _ := s.slotAutoWithSource(req, ranked, choice, s.viewerShowChoiceForResolve(req))
+	auto, _ := s.slotAutoWithSource(ctx, req, ranked, choice, s.viewerShowChoiceForResolve(req))
 	if auto.ID == "" {
 		return nil
 	}

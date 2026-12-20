@@ -324,7 +324,7 @@ func (v Visibility) Available(ctx context.Context, viewer *core.User, titles []c
 			missing = append(missing, title.Key)
 		}
 	}
-	local := v.readLocalMovieAdmission(ctx, viewer, missing)
+	local, _ := ReadLocalMovieAdmission(ctx, viewer, missing, v.LocalMovies)
 	if len(local) == 0 {
 		return available
 	}
@@ -430,6 +430,7 @@ func (v Visibility) CollectionAllowed(viewer *core.User, c *core.Collection) boo
 func (v Visibility) UpcomingItems(ctx context.Context, viewer *core.User, items []core.Title, now func() time.Time) []core.Title {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	items = v.Listed(ctx, items)
+	ctx = v.PrepareLocalMovies(ctx, viewer, items)
 	nowVal := time.Now()
 	if now != nil {
 		nowVal = now()
@@ -1037,6 +1038,9 @@ type DecisionOwner struct {
 	// Generation identifies a delivery attempt within the public player.
 	// It scopes stale timeline stops; it never authorizes another player.
 	Generation string
+	// Probe marks an arm made by a HEAD: it is kept in memory and never
+	// written by the request (a cluster's Refresh shares it with peers).
+	Probe bool
 }
 
 // VersionFlowKey scopes issued versions to one viewer, client and title.
@@ -2114,7 +2118,7 @@ type ContinueOptions struct {
 	GetTitles           func(context.Context, []core.RatingKey) []core.Title
 	SectionAllowed      func(*core.User, core.MediaType) bool
 	OnError             func(error)
-	FavoriteShows       func(context.Context, *core.User) (map[core.RatingKey]bool, error)
+	FavoriteShowsFor    func(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]bool, error)
 	Unrestricted        func(*core.User) bool
 }
 
@@ -2268,7 +2272,7 @@ type ExperienceServices interface {
 	RecommenderSource() core.Recommender
 	VibeSearchSource() VibeSearcher
 	SearchSources() SearchSources
-	FavoriteShowsFunc() func(context.Context, *core.User) (map[core.RatingKey]bool, error)
+	FavoriteShowsForFunc() func(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]bool, error)
 	FilterAvailableFunc() func(context.Context, []core.Title) []core.Title
 	JudgedOnFactsFunc() func(context.Context) func(core.Title) bool
 	PrioritizeAvailableFunc() func(context.Context, []core.Title) []core.Title
@@ -2688,7 +2692,7 @@ func (noopExperience) PlaylistsSource() Playlists     { return nil }
 func (noopExperience) RecommenderSource() Recommender { return nil }
 func (noopExperience) VibeSearchSource() VibeSearcher { return nil }
 func (noopExperience) SearchSources() SearchSources   { return SearchSources{} }
-func (noopExperience) FavoriteShowsFunc() func(context.Context, *User) (map[RatingKey]bool, error) {
+func (noopExperience) FavoriteShowsForFunc() func(context.Context, *User, []RatingKey) (map[RatingKey]bool, error) {
 	return nil
 }
 func (noopExperience) FilterAvailableFunc() func(context.Context, []Title) []Title {

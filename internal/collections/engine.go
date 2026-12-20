@@ -741,6 +741,14 @@ func (s *Service) join(ctx context.Context, snap *snapshot, titles []core.Title,
 		return overlayPlugins(snap), nil
 	}
 	if !persist {
+		if d := deferredWritesFrom(ctx); d != nil {
+			// A read request stores nothing; the detached saver stores
+			// these titles with the build.
+			if err := s.canStoreJoined(fresh, now); err != nil {
+				return nil, err
+			}
+			d.addTitles(fresh)
+		}
 		keys := make([]core.RatingKey, len(fresh))
 		for i, t := range fresh {
 			keys[i] = t.Key
@@ -771,59 +779,11 @@ func (s *Service) join(ctx context.Context, snap *snapshot, titles []core.Title,
 		}
 		return mergeEntries(snap, entries), nil
 	}
-	if s.upserter == nil {
-		for _, t := range fresh {
-			if !t.Released.IsZero() && t.Released.After(now) {
-				return nil, fmt.Errorf("collections: cannot store upcoming title %s", t.Key)
-			}
-		}
+	fresh, err := s.storeJoined(ctx, fresh, now)
+	if err != nil {
+		return nil, err
 	}
-	if s.upserter != nil {
-		if batch, ok := s.upserter.(interface {
-			UpsertCollectionTitlesAt(context.Context, []core.Title, time.Time) error
-		}); ok {
-			if err := batch.UpsertCollectionTitlesAt(ctx, fresh, now); err != nil {
-				return nil, fmt.Errorf("collections: mirror source batch: %w", err)
-			}
-		} else if batch, ok := s.upserter.(interface {
-			UpsertCollectionTitles(context.Context, []core.Title) error
-		}); ok {
-			if err := batch.UpsertCollectionTitles(ctx, fresh); err != nil {
-				return nil, fmt.Errorf("collections: mirror source batch: %w", err)
-			}
-		} else {
-			for _, t := range fresh {
-				if err := s.upserter.UpsertTitle(ctx, t, t.IsReleased(now)); err != nil {
-					return nil, fmt.Errorf("collections: store title %s: %w", t.Key, err)
-				}
-			}
-		}
-		// Reload so entries carry what the mirror knows (details fetched
-		// earlier, content ratings) on top of the summary.
-		keys := make([]core.RatingKey, len(fresh))
-		for i, t := range fresh {
-			keys[i] = t.Key
-		}
-		loaded, err := mirror.TitlesIncludingFuture(ctx, keys)
-		if err != nil {
-			return nil, fmt.Errorf("collections: reload titles: %w", err)
-		}
-		if len(loaded) > 0 {
-			fresh = loaded
-		}
-	}
-	var released, future []core.Title
-	for _, t := range fresh {
-		if t.IsReleased(now) {
-			released = append(released, t)
-		} else {
-			future = append(future, t)
-		}
-	}
-	s.idx.add(released, now)
-	if len(fresh) > 0 {
-		s.notify("index")
-	}
+	future := s.indexJoined(fresh, now)
 	if cur := s.idx.current(); cur != nil {
 		// Keep evaluation-only entries while preferring the latest index values.
 		// The index excludes future titles, which may have been overlaid by

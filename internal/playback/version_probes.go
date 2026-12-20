@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -424,6 +425,8 @@ func (m *Manager) CachedProbesByKeys(ctx context.Context, keys []string) map[str
 	out := make(map[string]core.MediaInfo)
 	var missing []string
 	seen := make(map[string]bool)
+	generation := releaseProbePublication.generation.Load()
+	page := requestReleaseProbePage(ctx)
 	m.releaseProbeMu.RLock()
 	for _, key := range keys {
 		if seen[key] {
@@ -432,13 +435,18 @@ func (m *Manager) CachedProbesByKeys(ctx context.Context, keys []string) map[str
 		seen[key] = true
 		if info, ok := m.recentReleaseProbeLocked(key); ok {
 			out[key] = core.CloneMediaInfo(info)
+		} else if info, ok := preloadedProbe(ctx, page, key, generation); ok {
+			if len(info.Streams) != 0 {
+				out[key] = core.CloneMediaInfo(info)
+			}
 		} else {
 			missing = append(missing, key)
 		}
 	}
 	m.releaseProbeMu.RUnlock()
 	if len(missing) != 0 && m.deps.DB != nil {
-		probes, _ := m.readReleaseProbeKeys(ctx, missing, releaseProbePublication.generation.Load())
+		probes, _ := m.readReleaseProbeKeys(ctx, missing, generation)
+		page.add(probes, generation)
 		for key, info := range probes {
 			if len(info.Streams) != 0 {
 				out[key] = info
@@ -449,11 +457,8 @@ func (m *Manager) CachedProbesByKeys(ctx context.Context, keys []string) map[str
 }
 
 func (m *Manager) cachedProbeByKeys(ctx context.Context, keys []string) (core.MediaInfo, bool) {
-	batch, _ := ctx.Value(preloadedReleaseProbesKey{}).(preloadedReleaseProbes)
-	var preloaded map[string]core.MediaInfo
-	if batch.generation == releaseProbePublication.generation.Load() {
-		preloaded = batch.facts
-	}
+	generation := releaseProbePublication.generation.Load()
+	page := requestReleaseProbePage(ctx)
 	m.releaseProbeMu.RLock()
 	var fallback core.MediaInfo
 	var missing []string
@@ -465,7 +470,7 @@ func (m *Manager) cachedProbeByKeys(ctx context.Context, keys []string) (core.Me
 			fallback = info
 			break
 		}
-		if info, ok := preloaded[key]; ok {
+		if info, ok := preloadedProbe(ctx, page, key, generation); ok {
 			if len(info.Streams) != 0 {
 				fallback = info
 				break
@@ -477,8 +482,8 @@ func (m *Manager) cachedProbeByKeys(ctx context.Context, keys []string) (core.Me
 	m.releaseProbeMu.RUnlock()
 
 	if len(missing) != 0 && m.deps.DB != nil {
-		generation := releaseProbePublication.generation.Load()
 		probes, err := m.readReleaseProbeKeys(ctx, missing, generation)
+		page.add(probes, generation)
 		if err == nil {
 			for _, key := range missing {
 				if info := probes[key]; len(info.Streams) != 0 {
@@ -644,12 +649,14 @@ func (m *Manager) WithReleaseProbePage(ctx context.Context, pool []core.Release)
 	if !ok {
 		return ctx
 	}
+	// Targets an enclosing page already read are not read again.
+	outer, _ := ctx.Value(preloadedVaultTracksKey{}).(map[vault.TrackTarget]core.MediaInfo)
 	var targets []vault.TrackTarget
 	seen := make(map[vault.TrackTarget]bool)
 	for _, rel := range pool {
 		key, season, episode := vaultTrackTarget(rel, nil, m.deps.ContentIDOf)
 		target := vault.TrackTarget{Key: key, Season: season, Episode: episode}
-		if key != "" && !seen[target] {
+		if _, read := outer[target]; key != "" && !read && !seen[target] {
 			seen[target] = true
 			targets = append(targets, target)
 		}
@@ -664,6 +671,11 @@ func (m *Manager) WithReleaseProbePage(ctx context.Context, pool []core.Release)
 	for _, target := range targets {
 		if _, ok := facts[target]; !ok {
 			facts[target] = core.MediaInfo{}
+		}
+	}
+	for target, info := range outer {
+		if _, ok := facts[target]; !ok {
+			facts[target] = info
 		}
 	}
 	return context.WithValue(ctx, preloadedVaultTracksKey{}, facts)
@@ -694,21 +706,45 @@ func (m *Manager) withPreloadedReleaseProbes(ctx context.Context, pool []core.Re
 			}
 		}
 	}
+	generation := releaseProbePublication.generation.Load()
+	page := requestReleaseProbePage(ctx)
+	outer, _ := ctx.Value(preloadedReleaseProbesKey{}).(preloadedReleaseProbes)
+	if outer.generation != generation {
+		outer = preloadedReleaseProbes{}
+	}
+	// Keys this request already read, on an enclosing page of cards or an
+	// earlier ranking pass, are not read again.
+	read := make(map[string]core.MediaInfo)
 	m.releaseProbeMu.RLock()
 	keys = slices.DeleteFunc(keys, func(key string) bool {
-		_, resident := m.recentReleaseProbeLocked(key)
-		return resident
+		if _, resident := m.recentReleaseProbeLocked(key); resident {
+			return true
+		}
+		if _, ok := outer.facts[key]; ok {
+			return true
+		}
+		if info, ok := page.lookup(key, generation); ok {
+			read[key] = info
+			return true
+		}
+		return false
 	})
 	m.releaseProbeMu.RUnlock()
-	if len(keys) == 0 {
+	if len(keys) == 0 && len(read) == 0 {
 		return ctx
 	}
-	generation := releaseProbePublication.generation.Load()
-	probes, err := m.readReleaseProbeKeys(ctx, keys, generation)
-	if err != nil {
-		return ctx
+	if len(keys) != 0 {
+		probes, err := m.readReleaseProbeKeys(ctx, keys, generation)
+		if err != nil {
+			return ctx
+		}
+		page.add(probes, generation)
+		maps.Copy(read, probes)
 	}
-	return context.WithValue(ctx, preloadedReleaseProbesKey{}, preloadedReleaseProbes{generation: generation, facts: probes})
+	facts := make(map[string]core.MediaInfo, len(outer.facts)+len(read))
+	maps.Copy(facts, outer.facts)
+	maps.Copy(facts, read)
+	return context.WithValue(ctx, preloadedReleaseProbesKey{}, preloadedReleaseProbes{generation: generation, facts: facts})
 }
 
 // readReleaseProbeKeys fills the hot cache with the facts a request needs.

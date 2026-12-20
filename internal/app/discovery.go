@@ -114,7 +114,12 @@ func (a *App) buildDiscovery() {
 			}
 			return a.availability.WatchlistEvidence(ctx, title)
 		},
-		OnAdded:        a.cachefill.WakeIntents,
+		OnAdded: func() {
+			a.cachefill.WakeIntents()
+			if a.calendar != nil {
+				a.calendar.Wake()
+			}
+		},
 		ResumeSchedule: a.clustered(), // a new leader continues the schedule
 		OnAvailable: func(ctx context.Context, userID int64, key core.RatingKey) {
 			warmKey := key

@@ -76,7 +76,7 @@ func (s *Service) ReleaseChoices(ctx context.Context, req core.ResolveRequest, l
 		kept = append(kept, pin.Release)
 		members[pin.Release.ID], pinID = true, pin.Release.ID
 	}
-	if vc := s.viewerTitleChoiceForResolve(req, nil); vc != nil {
+	if vc := s.viewerTitleChoiceForResolve(ctx, req, nil); vc != nil {
 		results = withRelease(results, vc.Release)
 		kept = append(kept, vc.Release)
 	}
@@ -116,7 +116,7 @@ func (s *Service) menuReleaseChoices(ctx context.Context, req core.ResolveReques
 	if pin, ok := s.PinFor(t.Key); ok && !req.Client.Download {
 		kept = append(kept, pin.Release)
 	}
-	if vc := s.viewerTitleChoiceForResolve(req, nil); vc != nil {
+	if vc := s.viewerTitleChoiceForResolve(ctx, req, nil); vc != nil {
 		kept = append(kept, vc.Release)
 	}
 	if played, ok := s.playedReleaseForSlots(req); ok {

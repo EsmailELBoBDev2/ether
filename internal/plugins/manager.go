@@ -1735,13 +1735,18 @@ func (m *Manager) recordOK(ctx context.Context, pluginID string) {
 	}
 	wasDegraded := h.Status == "error" || h.Status == "attention"
 	now := m.now()
+	stored := h
 	okUnlessSkipping(&h)
 	h.LastOK = now
 	// A successful call is recovery: failures must be consecutive to count
 	// toward auto-disable, and the backoff restarts from its base.
 	h.Failures = nil
 	h.NextRetry = time.Time{}
-	_ = m.store.putHealth(ctx, pluginID, h)
+	// Every successful call lands here: store only a change, or a last
+	// good time grown older than healthOKRefresh.
+	if !sameHealth(stored, h) || stored.LastOK.IsZero() || now.Sub(stored.LastOK) >= healthOKRefresh {
+		_ = m.store.putHealth(ctx, pluginID, h)
+	}
 	if m.failing == nil {
 		m.failing = map[string]bool{}
 	}

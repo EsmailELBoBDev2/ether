@@ -145,11 +145,11 @@ func (a *App) wireProblems() {
 	// The node ID is fixed by now; read it here so the background report
 	// never reads cluster state concurrently with later changes.
 	cacheIssueID := "cache-folder-" + a.cacheNodeID()
-	a.background.Start(func(ctx context.Context) { a.reportCacheStartupIssue(ctx, svc, cacheIssueID) })
-	a.background.Start(func(ctx context.Context) { a.checkDatabaseFolder(ctx, svc) })
+	a.background.Start(originated("cache folder check", func(ctx context.Context) { a.reportCacheStartupIssue(ctx, svc, cacheIssueID) }))
+	a.background.Start(originated("database folder check", func(ctx context.Context) { a.checkDatabaseFolder(ctx, svc) }))
 	// The monitor runs until shutdown, so finite background work can drain
 	// while it waits for the next scan.
-	a.workers.Start(func(ctx context.Context) { a.watchLibrarySources(ctx, svc) })
+	a.workers.Start(originated("library source watch", func(ctx context.Context) { a.watchLibrarySources(ctx, svc) }))
 	a.closers = append(a.closers, svc.Close)
 	if a.playback != nil {
 		a.closers = append(a.closers, a.playback.Subscribe(a.observeProblemStart))
@@ -264,10 +264,16 @@ func (a *App) recordOptionalStartup(ctx context.Context, id, name string, err er
 	if a.cfg != nil {
 		reason = diagnostics.TextRedactor(supportSecrets(a.cfg.Read()))(reason)
 	}
+	facts := map[string]string{"reason": reason}
+	if open, err := svc.OpenWith(ctx, problems.TypeOptionalStartup, id, facts); err != nil || open {
+		// Still unavailable for the same reason: the open problem says so
+		// already, and a restart is not a new occurrence to write.
+		return
+	}
 	svc.Report(ctx, problems.Occurrence{
 		Type:    problems.TypeOptionalStartup,
 		Subject: problems.Subject{Kind: "integration", ID: id, Name: name},
-		Facts:   map[string]string{"reason": reason},
+		Facts:   facts,
 	})
 }
 

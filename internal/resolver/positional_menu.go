@@ -575,7 +575,7 @@ func (s *Service) positionalMenuPool(ctx context.Context, req core.ResolveReques
 			}
 		}
 		p.stereo, p.rows = splitStereoCandidates(rows)
-		p.anchor, _ = s.slotAutoWithSource(req, s.autoVersionCandidates(req.Client, profile, p.strict), nil, nil)
+		p.anchor, _ = s.slotAutoWithSource(ctx, req, s.autoVersionCandidates(req.Client, profile, p.strict), nil, nil)
 	}
 	p.ranks = stableMenuRanks(profile, pinID, p.strict, p.rows, p.stereo)
 	if memo {

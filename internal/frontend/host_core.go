@@ -529,6 +529,11 @@ func WithHomeWorkPending(ctx context.Context, pending func()) context.Context {
 // while it is current.
 func HomeWorkEpoch() uint64 { return core.HomeWorkEpoch() }
 
+// HomeWorkEpochFor is the epoch a page built from ctx is built under
+// (core.HomeWorkEpochFor). Capture it before building a page that may be
+// kept while pending.
+func HomeWorkEpochFor(ctx context.Context) uint64 { return core.HomeWorkEpochFor(ctx) }
+
 // HomeWorkSettled records that deferred work a home page may have reported
 // as pending has finished (core.HomeWorkSettled).
 func HomeWorkSettled() { core.HomeWorkSettled() }

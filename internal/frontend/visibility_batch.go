@@ -4,8 +4,11 @@ import (
 	"context"
 	"maps"
 	"reflect"
+	"slices"
+	"sync"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 )
 
 // VisibilityEvidencePreparer is a policy that can read visibility evidence
@@ -21,21 +24,118 @@ type LocalMovieReader interface {
 
 type localMovieAdmissionKey struct{}
 
-// localMovieAdmissions holds a request's local movie admission, one entry
-// per library scope: a screen of rows from several libraries reads each
-// library's admission once.
-type localMovieAdmissions []localMovieAdmission
+// localMovieAdmissionMemo names the request memo entry that holds a GET's
+// local movie admission.
+const localMovieAdmissionMemo = "frontend:local-movie-admission"
+
+// LocalMovieTitlesReader reads local movie admission for a batch of keys
+// under the library scope on ctx.
+type LocalMovieTitlesReader func(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]core.Title, error)
+
+// localMovieAdmissions is a request's local movie admission: every movie
+// key the request has prepared or checked, and, per viewer and library
+// scope, which of them that scope admits. Every context of the request
+// shares it, so a check under a scope the request has not read yet reads
+// every movie the request knows under that scope at once. A request reads
+// admission once per library scope, never once per title.
+type localMovieAdmissions struct {
+	mu      sync.Mutex
+	known   map[int64][]core.RatingKey
+	entries []localMovieAdmission
+}
 
 type localMovieAdmission struct {
-	viewer  *core.User
+	viewer  int64
 	scope   core.Filter
 	scoped  bool
 	checked map[core.RatingKey]bool
 	titles  map[core.RatingKey]core.Title
 }
 
-func (a localMovieAdmission) covers(viewer *core.User, scope core.Filter, scoped bool) bool {
+func (a localMovieAdmission) covers(viewer int64, scope core.Filter, scoped bool) bool {
 	return a.viewer == viewer && scoped == a.scoped && (!scoped || reflect.DeepEqual(scope, a.scope))
+}
+
+// requestLocalMovieAdmissions returns the request's admission. A request
+// memo (every GET has one) holds it for the whole request; otherwise it
+// lives on ctx from the first prepare.
+func requestLocalMovieAdmissions(ctx context.Context) *localMovieAdmissions {
+	if cache, ok := ctx.Value(localMovieAdmissionKey{}).(*localMovieAdmissions); ok {
+		return cache
+	}
+	if !reqmemo.Active(ctx) {
+		return nil
+	}
+	cache, _ := reqmemo.Do(ctx, localMovieAdmissionMemo, func() (*localMovieAdmissions, error) {
+		return &localMovieAdmissions{}, nil
+	})
+	return cache
+}
+
+// entry returns the admission read under scope, adding an empty one.
+func (a *localMovieAdmissions) entry(viewer int64, scope core.Filter, scoped bool) *localMovieAdmission {
+	for i := range a.entries {
+		if a.entries[i].covers(viewer, scope, scoped) {
+			return &a.entries[i]
+		}
+	}
+	a.entries = append(a.entries, localMovieAdmission{viewer: viewer, scope: scope, scoped: scoped,
+		checked: map[core.RatingKey]bool{}, titles: map[core.RatingKey]core.Title{}})
+	return &a.entries[len(a.entries)-1]
+}
+
+// remember adds keys to the request's movies, and returns every movie the
+// request knows that scope has not read yet.
+func (a *localMovieAdmissions) remember(viewer int64, scope core.Filter, scoped bool, keys []core.RatingKey) []core.RatingKey {
+	if a.known == nil {
+		a.known = map[int64][]core.RatingKey{}
+	}
+	known := a.known[viewer]
+	seen := make(map[core.RatingKey]bool, len(known)+len(keys))
+	for _, key := range known {
+		seen[key] = true
+	}
+	for _, key := range keys {
+		if key.Kind() == core.KindMovie && !seen[key] {
+			seen[key] = true
+			known = append(known, key)
+		}
+	}
+	a.known[viewer] = known
+	entry := a.entry(viewer, scope, scoped)
+	var unread []core.RatingKey
+	for _, key := range known {
+		if !entry.checked[key] {
+			unread = append(unread, key)
+		}
+	}
+	return unread
+}
+
+func (a *localMovieAdmissions) store(viewer int64, scope core.Filter, scoped bool, keys []core.RatingKey, local map[core.RatingKey]core.Title) {
+	entry := a.entry(viewer, scope, scoped)
+	for _, key := range keys {
+		entry.checked[key] = true
+	}
+	maps.Copy(entry.titles, local)
+}
+
+// admitted returns which of keys scope admits, when it has read them all.
+func (a *localMovieAdmissions) admitted(viewer int64, scope core.Filter, scoped bool, keys []core.RatingKey) (map[core.RatingKey]core.Title, bool) {
+	entry := a.entry(viewer, scope, scoped)
+	out := make(map[core.RatingKey]core.Title)
+	for _, key := range keys {
+		if key.Kind() != core.KindMovie {
+			continue
+		}
+		if !entry.checked[key] {
+			return nil, false
+		}
+		if title, ok := entry.titles[key]; ok {
+			out[key] = title
+		}
+	}
+	return out, true
 }
 
 // LocalMovieAllowed checks the same file-backed admission as local detail.
@@ -43,81 +143,61 @@ func (v Visibility) LocalMovieAllowed(ctx context.Context, viewer *core.User, ke
 	if v.LocalMovies == nil || key.Kind() != core.KindMovie {
 		return false
 	}
-	_, ok := v.readLocalMovieAdmission(ctx, viewer, []core.RatingKey{key})[key]
+	local, _ := ReadLocalMovieAdmission(ctx, viewer, []core.RatingKey{key}, v.LocalMovies)
+	_, ok := local[key]
 	return ok
 }
 
-func (v Visibility) readLocalMovieAdmission(ctx context.Context, viewer *core.User, keys []core.RatingKey) map[core.RatingKey]core.Title {
-	if v.LocalMovies == nil || viewer == nil || len(keys) == 0 {
-		return nil
+// ReadLocalMovieAdmission returns which of keys the library scope on ctx
+// admits, through the request's admission. A scope's first read covers
+// every movie the request knows, so later checks under it read nothing.
+// Without a request memo or prepared admission it reads keys directly.
+func ReadLocalMovieAdmission(ctx context.Context, viewer *core.User, keys []core.RatingKey, read LocalMovieTitlesReader) (map[core.RatingKey]core.Title, error) {
+	if read == nil || viewer == nil || !slices.ContainsFunc(keys, func(key core.RatingKey) bool { return key.Kind() == core.KindMovie }) {
+		return nil, nil
+	}
+	cache := requestLocalMovieAdmissions(ctx)
+	if cache == nil {
+		return read(ctx, viewer, keys)
 	}
 	scope, scoped := core.LibraryVisibilityScope(ctx)
-	batches, _ := ctx.Value(localMovieAdmissionKey{}).(localMovieAdmissions)
-	for _, batch := range batches {
-		if !batch.covers(viewer, scope, scoped) {
-			continue
-		}
-		covered := true
-		for _, key := range keys {
-			if !batch.checked[key] {
-				covered = false
-				break
-			}
-		}
-		if covered {
-			return batch.titles
-		}
+	cache.mu.Lock()
+	if out, ok := cache.admitted(viewer.ID, scope, scoped, keys); ok {
+		cache.mu.Unlock()
+		return out, nil
 	}
-	local, err := v.LocalMovies(ctx, viewer, keys)
+	unread := cache.remember(viewer.ID, scope, scoped, keys)
+	cache.mu.Unlock()
+	local, err := read(ctx, viewer, unread)
 	if err != nil {
-		return nil
+		// A failed read admits none of these keys, and the next check
+		// reads them again.
+		return nil, err
 	}
-	return local
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	cache.store(viewer.ID, scope, scoped, unread, local)
+	out, _ := cache.admitted(viewer.ID, scope, scoped, keys)
+	return out, nil
 }
 
 // PrepareLocalMovies reads local admission for titles once, under the
-// library scope on ctx. Admission already read under other scopes stays on
-// the returned context.
+// library scope on ctx, and keeps the request's admission on the returned
+// context. Admission already read under other scopes stays on it.
 func (v Visibility) PrepareLocalMovies(ctx context.Context, viewer *core.User, titles []core.Title) context.Context {
-	if v.LocalMovies == nil || viewer == nil || len(titles) == 0 {
+	if v.LocalMovies == nil || viewer == nil {
 		return ctx
 	}
-	scope, scoped := core.LibraryVisibilityScope(ctx)
-	batches, _ := ctx.Value(localMovieAdmissionKey{}).(localMovieAdmissions)
-	at := -1
-	var prior localMovieAdmission
-	for i, batch := range batches {
-		if batch.covers(viewer, scope, scoped) {
-			at, prior = i, batch
-			break
-		}
+	if requestLocalMovieAdmissions(ctx) == nil {
+		ctx = context.WithValue(ctx, localMovieAdmissionKey{}, &localMovieAdmissions{})
 	}
-	checked := make(map[core.RatingKey]bool, len(prior.checked)+len(titles))
-	maps.Copy(checked, prior.checked)
-	var keys []core.RatingKey
+	keys := make([]core.RatingKey, 0, len(titles))
 	for _, title := range titles {
-		if title.Key.Kind() == core.KindMovie && !checked[title.Key] {
-			checked[title.Key] = true
-			keys = append(keys, title.Key)
-		}
-	}
-	if len(keys) == 0 {
-		return ctx
+		keys = append(keys, title.Key)
 	}
 	// A failed read admits none of these keys, as a failed point check does.
-	local, _ := v.LocalMovies(ctx, viewer, keys)
-	admitted := make(map[core.RatingKey]core.Title, len(prior.titles)+len(local))
-	maps.Copy(admitted, prior.titles)
-	maps.Copy(admitted, local)
-	entry := localMovieAdmission{viewer: viewer, scope: scope, scoped: scoped, checked: checked, titles: admitted}
-	next := make(localMovieAdmissions, 0, len(batches)+1)
-	next = append(next, batches...)
-	if at >= 0 {
-		next[at] = entry
-	} else {
-		next = append(next, entry)
-	}
-	return context.WithValue(ctx, localMovieAdmissionKey{}, next)
+	_, _ = ReadLocalMovieAdmission(ctx, viewer, keys, v.LocalMovies)
+	return ctx
 }
 
 // PrepareScopedLocalMovies reads local admission for titles a page shows
@@ -125,8 +205,8 @@ func (v Visibility) PrepareLocalMovies(ctx context.Context, viewer *core.User, t
 // changing ctx's own scope.
 func (v Visibility) PrepareScopedLocalMovies(ctx context.Context, viewer *core.User, scope core.Filter, titles []core.Title) context.Context {
 	scoped := v.PrepareLocalMovies(core.WithLibraryVisibilityScope(ctx, scope), viewer, titles)
-	if batches, ok := scoped.Value(localMovieAdmissionKey{}).(localMovieAdmissions); ok {
-		return context.WithValue(ctx, localMovieAdmissionKey{}, batches)
+	if cache, ok := scoped.Value(localMovieAdmissionKey{}).(*localMovieAdmissions); ok {
+		return context.WithValue(ctx, localMovieAdmissionKey{}, cache)
 	}
 	return ctx
 }

@@ -81,7 +81,7 @@ func (s *Server) sharedHubCandidates(ctx context.Context, pr *Request, section, 
 		}
 
 		var pending atomic.Bool
-		epoch := frontend.HomeWorkEpoch()
+		epoch := frontend.HomeWorkEpochFor(ctx)
 		hubs, err := load(frontend.WithFullHomeWorkPending(ctx, func() { pending.Store(true) }))
 		result := hubCandidateResult{hubs: hubs, pending: pending.Load()}
 		if err == nil && ctx.Err() == nil && len(hubs) > 0 {

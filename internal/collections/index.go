@@ -13,6 +13,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/lifecycle"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 )
 
 // entry is the compact, in-memory form of one browsable movie, show, or plugin item:
@@ -350,6 +351,7 @@ func (ix *index) readyWithin(ctx context.Context, d time.Duration) *snapshot {
 	}
 	done := make(chan struct{})
 	if !ix.background.Start(func(parent context.Context) {
+		parent = perftrace.WithOrigin(parent, "collections index")
 		defer close(done)
 		bctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 		defer cancel()
@@ -395,6 +397,7 @@ func (ix *index) checkBehind() {
 	}
 	ix.mu.Unlock()
 	ix.background.Start(func(parent context.Context) {
+		parent = perftrace.WithOrigin(parent, "collections index")
 		bctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 		defer cancel()
 		fp, err := ix.fingerprint(bctx)
@@ -420,6 +423,7 @@ func (ix *index) buildBehind() {
 		return
 	}
 	ix.background.Start(func(parent context.Context) {
+		parent = perftrace.WithOrigin(parent, "collections index")
 		bctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 		defer cancel()
 		_, _ = ix.rebuild(bctx)

@@ -65,6 +65,11 @@ func init() {
 	store.RegisterLocalTable("network_index_links")
 	store.RegisterLocalTable("network_index_members")
 	store.RegisterLocalTable("network_index_counts")
+	// The hook rebuilds every membership from the restored rows. It also
+	// owns the SQLite membership queue: replaying the title triggers that
+	// fill it would rebuild the restored series' memberships a second time
+	// at commit, and their presence marks would move the epoch past the one
+	// row-by-row writes reach.
 	store.RegisterRestore("network_index_zz_counts", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
 			if store.RestoreDialect(ctx) == store.Postgres {
@@ -78,5 +83,5 @@ func init() {
 			_, err := tx.ExecContext(ctx, projection+memberRows("", ""))
 			return err
 		}, nil
-	}, "network_index_members", "network_index_counts")
+	}, "network_index_members", "network_index_counts", titleMemberQueue)
 }

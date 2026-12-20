@@ -41,6 +41,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/httpclient"
 	"github.com/braedonsaunders/ether/internal/lifecycle"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 var (
@@ -117,15 +118,22 @@ type Service struct {
 	buildBudget            time.Duration
 	maxPluginBuildsPerTick int
 
-	mu              sync.Mutex
-	airGate         chan struct{} // context-aware admission to serialized air-date refreshes
-	remoteGate      chan struct{} // bounds concurrent background remote-list builds
-	members         map[int64]*memberSet
-	failed          map[buildKey]time.Time
-	pluginRetries   map[int64]pluginRefreshRetry
+	mu            sync.Mutex
+	airGate       chan struct{} // context-aware admission to serialized air-date refreshes
+	remoteGate    chan struct{} // bounds concurrent background remote-list builds
+	members       map[int64]*memberSet
+	failed        map[buildKey]time.Time
+	pluginRetries map[int64]pluginRefreshRetry
+	// scan schedules the refresh pass outside the maintenance window (see
+	// runDue): any collection change here or on another node resets it.
+	scan            dueScan
 	providerRefresh map[string]time.Time
 	flights         flight.Group[buildKey, *buildFlightResult]
-	personal        map[string]personalEntry
+	// readFlights shares a read request's read-only evaluation of a
+	// never-built row; unsaved holds it until the detached save lands.
+	readFlights flight.Group[buildKey, *memberSet]
+	unsaved     map[buildKey]*memberSet
+	personal    map[string]personalEntry
 
 	invalMu       sync.Mutex
 	inval         *clusterbus.Invalidator // nil on a standalone server
@@ -458,6 +466,7 @@ func (s *Service) invalidate(id int64) {
 func (s *Service) invalidateMany(ids map[int64]struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.scan.resetLocked()
 	for id := range ids {
 		delete(s.members, id)
 		delete(s.pluginRetries, id)
@@ -589,9 +598,16 @@ func (s *Service) membersForRaw(ctx context.Context, row *specRow, wait bool) (*
 			break
 		}
 	}
+	// Opening a screen never writes. A read request serves the saved
+	// membership while the refresh runs detached. Upcoming builds store each
+	// refreshed title as they fetch it, so they build detached too.
+	read := core.ReadRequest(ctx)
+	if read && (ms != nil || row.spec.ReleaseMode == "upcoming" || row.spec.ReleaseMode == "mixed") {
+		wait = false
+	}
 	if !wait {
 		s.background.Start(func(parent context.Context) {
-			bctx, cancel := context.WithTimeout(parent, 2*time.Minute)
+			bctx, cancel := context.WithTimeout(store.MaintenanceWrite(parent), 2*time.Minute)
 			defer cancel()
 			_, _ = s.build(bctx, row)
 		})
@@ -604,6 +620,10 @@ func (s *Service) membersForRaw(ctx context.Context, row *specRow, wait bool) (*
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, requestAirTimeout)
 		defer cancel()
+	}
+	if read {
+		// A first open evaluates read-only; a detached saver stores it.
+		return s.readBuild(ctx, row, viewerAirBuild)
 	}
 	built, err := s.buildWithViewerAirBudget(ctx, row, viewerAirBuild)
 	if err != nil && ms != nil {
@@ -650,28 +670,10 @@ func (s *Service) buildWithViewerAirBudget(ctx context.Context, row *specRow, vi
 	fresh := freshLists(ctx)
 	for {
 		result, err := s.flights.DoDetached(ctx, bk, func(ctx context.Context) (*buildFlightResult, error) {
-			addon := pluginAddonID(row.spec) != ""
 			ctx, cancel := context.WithTimeout(ctx, evaluationBudget(row.spec))
 			defer cancel()
 			ms, err := s.buildNow(ctx, row, viewerAirBuild)
-			if addon && !errors.Is(err, context.Canceled) {
-				firstFailure := s.recordPluginRefresh(row, err != nil || ms.partialBuild)
-				if err != nil {
-					if firstFailure {
-						s.log.Warn("collections: refresh failed", "collection", row.spec.Name, "err", err)
-					} else {
-						s.log.Debug("collections: refresh retry failed", "collection", row.spec.Name, "err", err)
-					}
-				}
-			}
-			s.mu.Lock()
-			if err == nil {
-				s.members[row.id] = ms
-				delete(s.failed, bk)
-			} else if !errors.Is(err, context.Canceled) && !(viewerAirBuild && errors.Is(err, context.DeadlineExceeded)) {
-				s.failed[bk] = s.now()
-			}
-			s.mu.Unlock()
+			s.noteBuild(row, bk, ms, err, viewerAirBuild)
 			return &buildFlightResult{members: ms, fresh: fresh}, err
 		})
 		if result == nil {
@@ -692,8 +694,57 @@ func (s *Service) buildWithViewerAirBudget(ctx context.Context, row *specRow, vi
 	}
 }
 
+// noteBuild records a build's outcome: the members it stored, or a failure
+// the next read does not retry at once.
+func (s *Service) noteBuild(row *specRow, bk buildKey, ms *memberSet, err error, viewerAirBuild bool) {
+	if pluginAddonID(row.spec) != "" && !errors.Is(err, context.Canceled) {
+		firstFailure := s.recordPluginRefresh(row, err != nil || ms.partialBuild)
+		if err != nil {
+			if firstFailure {
+				s.log.Warn("collections: refresh failed", "collection", row.spec.Name, "err", err)
+			} else {
+				s.log.Debug("collections: refresh retry failed", "collection", row.spec.Name, "err", err)
+			}
+		}
+	}
+	s.mu.Lock()
+	if err == nil {
+		s.members[row.id] = ms
+		delete(s.failed, bk)
+	} else if !errors.Is(err, context.Canceled) && !(viewerAirBuild && errors.Is(err, context.DeadlineExceeded)) {
+		s.failed[bk] = s.now()
+	}
+	s.mu.Unlock()
+}
+
 func (s *Service) buildNow(ctx context.Context, row *specRow, viewerAirBuild bool) (*memberSet, error) {
+	pb, err := s.evaluateBuild(ctx, row, viewerAirBuild, nil)
+	if err != nil {
+		return nil, err
+	}
+	return s.storeBuild(ctx, pb)
+}
+
+// pendingBuild is an evaluated build that is not stored yet.
+type pendingBuild struct {
+	row      *specRow
+	res      *buildResult
+	resolved string
+	started  time.Time
+	at       time.Time
+	// writes holds what a read request's evaluation left for the detached
+	// saver to store; nil when the evaluation stored as it went.
+	writes *deferredWrites
+}
+
+// evaluateBuild evaluates a row. With writes set it stores nothing and
+// records what a build stores along the way in writes instead.
+func (s *Service) evaluateBuild(ctx context.Context, row *specRow, viewerAirBuild bool, writes *deferredWrites) (*pendingBuild, error) {
 	started := time.Now()
+	persist := writes == nil
+	if writes != nil {
+		ctx = withDeferredWrites(ctx, writes)
+	}
 	var prior []core.RatingKey
 	if row.spec.ReleaseMode == "upcoming" || row.spec.ReleaseMode == "mixed" {
 		keys, _, err := s.loadMembers(ctx, row.id)
@@ -714,7 +765,7 @@ func (s *Service) buildNow(ctx context.Context, row *specRow, viewerAirBuild boo
 			}
 		}
 	}
-	res, err := s.evaluate(ctx, row.spec, evalOptions{seed: row.spec.Name, persist: true, prior: prior, boundAirFetch: viewerAirBuild})
+	res, err := s.evaluate(ctx, row.spec, evalOptions{seed: row.spec.Name, persist: persist, prior: prior, boundAirFetch: viewerAirBuild})
 	if err != nil {
 		return nil, err
 	}
@@ -740,6 +791,18 @@ func (s *Service) buildNow(ctx context.Context, row *specRow, viewerAirBuild boo
 			resolved = js
 		}
 	}
+	return &pendingBuild{row: row, res: res, resolved: resolved, started: started, at: s.now().UTC().Truncate(time.Second), writes: writes}, nil
+}
+
+// storeBuild stores an evaluated build: first what a read request's
+// evaluation deferred, then the membership.
+func (s *Service) storeBuild(ctx context.Context, pb *pendingBuild) (*memberSet, error) {
+	row, res, resolved, started, at := pb.row, pb.res, pb.resolved, pb.started, pb.at
+	if pb.writes != nil {
+		if err := s.storeDeferred(ctx, pb.writes, res.builtAt); err != nil {
+			return nil, err
+		}
+	}
 	s.mu.Lock()
 	var prevKeys []core.RatingKey
 	if existing := s.members[row.id]; existing != nil {
@@ -757,7 +820,6 @@ func (s *Service) buildNow(ctx context.Context, row *specRow, viewerAirBuild boo
 		sourceKind = row.spec.Sources[0].Kind
 	}
 
-	at := s.now().UTC().Truncate(time.Second)
 	changedAt, itemRefs, err := s.saveBuildWithRefs(ctx, row.id, row.rawSpec, resolved, res.keys, res.unshared, res.itemCount(), res.warnings, res.hash, at, res.incomplete, res.partialList != "")
 	if err != nil {
 		if errors.Is(err, errIncompleteBuild) && pluginAddonID(row.spec) == "" {
@@ -2057,6 +2119,12 @@ func (s *Service) CreateSmart(ctx context.Context, c core.Collection) (*core.Col
 	if err != nil {
 		return nil, err
 	}
+	// Build on create, so opening it reads a saved build.
+	bctx, cancel := context.WithTimeout(ctx, s.buildBudget)
+	if _, err := s.build(bctx, row); err != nil {
+		s.log.Debug("collections: initial build did not finish", "id", row.publicID(), "err", err)
+	}
+	cancel()
 	out := c
 	out.Key = row.key()
 	out.Kind = "smart"

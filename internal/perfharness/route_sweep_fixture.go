@@ -65,7 +65,7 @@ func sweepFixtureSteps(client Client) []Step {
 		}
 	case "plex":
 		return []Step{
-			{Name: "sweep movie studio", Path: "/library/sections/{movieSection}/studio?type=1", Discover: discoverSweepPlexStudio},
+			{Name: "sweep movie studio", Path: "/library/metadata/" + core.MovieKey(SweepAnchorMovie).String(), Discover: discoverSweepPlexStudio},
 			{Name: "sweep named movie collection",
 				Path: "/library/sections/{movieSection}/collection?title=Fixture+collection+001&X-Plex-Container-Size=1",
 				Discover: func(vars map[string]string, body []byte) {
@@ -92,21 +92,27 @@ func sweepFixtureSteps(client Client) []Step {
 	return nil
 }
 
+// discoverSweepPlexStudio reads the studio from the anchor movie's detail,
+// as a client following a title's studio does. The section's "By Studio"
+// directory is capped to the busiest studios, and at 10x the fixture's
+// studio, whose titles stay the same at both sizes, is not among them.
+// A studio's directory key is its name; percent-encoded spaces work in both
+// the facet path and a query. A miss leaves the parameter unset, so the
+// sweep reports it instead of measuring another studio's escaped name.
 func discoverSweepPlexStudio(vars map[string]string, body []byte) {
+	delete(vars, "studio")
 	var response struct {
 		MediaContainer struct {
-			Directory []struct{ Title, Key string }
+			Metadata []struct {
+				Studio string `json:"studio"`
+			}
 		}
 	}
-	if json.Unmarshal(body, &response) != nil {
+	if json.Unmarshal(body, &response) != nil || len(response.MediaContainer.Metadata) != 1 {
 		return
 	}
-	for _, studio := range response.MediaContainer.Directory {
-		if studio.Title == SweepStudio && studio.Key != "" {
-			// Percent-encoded spaces work in both the facet path and query.
-			vars["studio"] = url.PathEscape(studio.Key)
-			return
-		}
+	if studio := response.MediaContainer.Metadata[0].Studio; studio == SweepStudio {
+		vars["studio"] = url.PathEscape(studio)
 	}
 }
 
@@ -159,8 +165,11 @@ func sweepPlexHubDiscovery() Step {
 		Discover: DiscoverStockedPlexHub}
 }
 
-// DiscoverStockedPlexHub follows the advertised Recently Added movie shelf.
-// Both fixture sizes stock that shelf; arbitrary "more" rows may end at page one.
+// DiscoverStockedPlexHub follows the movie section's newest-titles shelf to
+// its "more" pages: Recently Added, or New Releases when the section's
+// final layout leaves Recently Added out (the sweep fixture's does). Both
+// are fixed shelves, stocked at both sizes, whose pages grow with the
+// library; a data-named shelf (a genre, a person) can differ between sizes.
 func DiscoverStockedPlexHub(vars map[string]string, body []byte) {
 	var response struct {
 		MediaContainer struct {
@@ -174,25 +183,38 @@ func DiscoverStockedPlexHub(vars map[string]string, body []byte) {
 	if json.Unmarshal(body, &response) != nil {
 		return
 	}
+	var more *url.URL
+	rank := 0
 	for _, hub := range response.MediaContainer.Hub {
 		if strings.HasPrefix(hub.ID, "movie.toprated.genre.") {
 			setOnce(vars, "movieGenreHub", url.PathEscape(hub.ID))
 		}
 		id, _, _ := strings.Cut(hub.ID, "@")
-		if id != "movie.recentlyadded."+vars["movieSection"] || !hub.More || !strings.HasPrefix(hub.Key, "/") {
+		shelf := 0
+		switch id {
+		case "movie.recentlyadded." + vars["movieSection"]:
+			shelf = 2
+		case "movie.newreleases":
+			shelf = 1
+		}
+		if shelf <= rank || !hub.More || !strings.HasPrefix(hub.Key, "/") {
 			continue
 		}
 		link, err := url.Parse(hub.Key)
 		if err != nil || link.Host != "" {
 			continue
 		}
-		for _, page := range []struct{ variable, start string }{{"hubMore", "0"}, {"hubMoreP2", "24"}} {
-			query := link.Query()
-			query.Set("X-Plex-Container-Start", page.start)
-			query.Set("X-Plex-Container-Size", "24")
-			link.RawQuery = query.Encode()
-			setOnce(vars, page.variable, link.String())
-		}
+		more, rank = link, shelf
+	}
+	if more == nil {
+		return
+	}
+	for _, page := range []struct{ variable, start string }{{"hubMore", "0"}, {"hubMoreP2", "24"}} {
+		query := more.Query()
+		query.Set("X-Plex-Container-Start", page.start)
+		query.Set("X-Plex-Container-Size", "24")
+		more.RawQuery = query.Encode()
+		setOnce(vars, page.variable, more.String())
 	}
 }
 

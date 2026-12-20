@@ -559,7 +559,7 @@ func timelineReleaseName(r core.Release) string {
 	return logredact.String(name)
 }
 
-func (m *Manager) recordSourceSelection(s *session, g *generation, profile core.QualityProfile, tried []string) {
+func (m *Manager) recordSourceSelection(ctx context.Context, s *session, g *generation, profile core.QualityProfile, tried []string) {
 	if g.res == nil {
 		return
 	}
@@ -595,7 +595,7 @@ func (m *Manager) recordSourceSelection(s *session, g *generation, profile core.
 		switch {
 		case !isAutoVersionSelector(s.prefer) && g.res.MatchesVersion(s.prefer):
 			reason = "the version you picked"
-		case m.hasAuthoritativeAutoChoice(s, g.releaseID()):
+		case m.hasAuthoritativeAutoChoice(ctx, s, g.releaseID()):
 			reason = "a saved viewer or owner choice"
 		case len(tried) > 0:
 			reason = "an earlier source failed to open or pass playback checks"

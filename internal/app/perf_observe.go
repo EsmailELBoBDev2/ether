@@ -22,6 +22,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/braedonsaunders/ether/internal/catalog"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/diagnostics"
 	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/perftrace"
@@ -82,6 +83,23 @@ type perfObserver struct {
 	// asyncTrace is gate-only: settlement must not hold the HTTP response.
 	asyncTrace bool
 	pending    sync.WaitGroup
+	// domain names p.db for request lineage, found on first use.
+	domainOnce sync.Once
+	domain     string
+}
+
+func (p *perfObserver) lineageDomain(ctx context.Context) string {
+	p.domainOnce.Do(func() {
+		if p.db == nil {
+			return
+		}
+		domain, err := store.LineageDomain(ctx, p.db)
+		if err != nil {
+			p.log.Warn("request lineage has no database domain", "err", err)
+		}
+		p.domain = domain
+	})
+	return p.domain
 }
 
 func newPerfObserver(log *slog.Logger, fixturePath ...string) *perfObserver {
@@ -97,6 +115,7 @@ func newPerfObserver(log *slog.Logger, fixturePath ...string) *perfObserver {
 		} else {
 			p.trace, p.encoder = f, json.NewEncoder(f)
 			store.CaptureCallSites(true)
+			store.TrackRequestLineage(true)
 			if depth, err := strconv.Atoi(os.Getenv(PerfTraceDepthEnv)); err == nil {
 				store.SetCallSiteDepth(depth)
 			}
@@ -157,6 +176,12 @@ type PerfTraceRecord struct {
 	AllocBytes        uint64                   `json:"allocBytes,omitempty"`
 	Allocs            uint64                   `json:"allocs,omitempty"`
 	Statements        []store.StatementStat    `json:"statements,omitempty"`
+	// Detached are the request's statements that ran on a context without
+	// its QueryStats, on its goroutine or one it started; they are also in
+	// Statements. Unattributed ran while it was in flight with no request
+	// lineage and no named origin. Both need lineage tracking.
+	Detached     []store.StatementStat `json:"detached,omitempty"`
+	Unattributed []store.StatementStat `json:"unattributed,omitempty"`
 }
 
 // perfTestRequest, set only by the performance gate's own test, runs inside
@@ -194,7 +219,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 			spanCtx, span = telemetry.Tracer("ether").Start(parent, "http "+method+" "+surface, trace.WithSpanKind(trace.SpanKindServer))
 			defer span.End()
 		}
-		ctx, stats := store.WithQueryStats(spanCtx)
+		ctx, stats := store.WithQueryStats(perftrace.WithOrigin(spanCtx, "http "+surface))
 		p.mu.Lock()
 		fileTrace := p.encoder != nil
 		tracing := fileTrace
@@ -224,7 +249,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 			perfTestRequest(ctx, r)
 		}
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
-			ctx = reqmemo.With(ctx)
+			ctx = core.WithReadRequest(reqmemo.With(ctx))
 		}
 		start := time.Now()
 		var outcome catalogueOutcome
@@ -262,7 +287,27 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		}
 		poolBefore := poolWaitTime(p.db)
 		readerBefore := poolWaitTime(p.catalogueReadDB)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		releaseLineage := func() store.RequestLineage { return store.RequestLineage{} }
+		if tracing && r.Header.Get(PerfTagHeader) != "" && store.RequestLineageTracked() {
+			// Serve on a goroutine of the request's own, so the work it starts
+			// on other contexts traces back to it and to nothing else: the
+			// connection's goroutine goes on to serve the next request.
+			served := make(chan any, 1)
+			bound := make(chan func() store.RequestLineage, 1)
+			domain := p.lineageDomain(ctx)
+			go func() {
+				bound <- store.BindRequestLineage(ctx, domain)
+				defer func() { served <- recover() }()
+				next.ServeHTTP(w, r.WithContext(ctx))
+			}()
+			releaseLineage = <-bound
+			if v := <-served; v != nil {
+				releaseLineage()
+				panic(v)
+			}
+		} else {
+			next.ServeHTTP(w, r.WithContext(ctx))
+		}
 		elapsed := time.Since(start)
 		workElapsed := max(0, elapsed-details.IntentionalWait)
 		waits := stats.WaitTimes()
@@ -312,6 +357,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 			if tracing && settleTrace != nil && r.Header.Get(PerfTagHeader) != "" {
 				settleTrace(context.WithoutCancel(ctx))
 			}
+			lineage := releaseLineage()
 			if guard {
 				p.warnClientDBBudget(surface, r, details.Route, stats, elapsed)
 			}
@@ -334,7 +380,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 					Tag: r.Header.Get(PerfTagHeader), Surface: surface, Method: r.Method, Path: path, Status: status, Reason: reason, Phase: phase, Phases: phases, Bytes: recorder.BytesWritten(),
 					Start: start, Duration: elapsed, Queries: stats.Queries(), Writes: stats.Writes(), Reads: stats.Reads(), WriteTransactions: stats.WriteTransactions(), Rows: stats.Rows(), MaxRows: stats.MaxRows(), DBTime: stats.DBTime(), LockWait: stats.LockWait(),
 					PoolAcquire: waits.PoolAcquire, WriterGate: waits.WriterGate, Admission: waits.BackgroundAdmission, Prepare: waits.StatementPrepare,
-					Statements: stats.Statements(),
+					Statements: stats.Statements(), Detached: lineage.Detached, Unattributed: lineage.Unattributed,
 					AllocBytes: after.TotalAlloc - before.TotalAlloc, Allocs: after.Mallocs - before.Mallocs,
 				})
 			}

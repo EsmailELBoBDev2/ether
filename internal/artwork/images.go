@@ -37,6 +37,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/hostbackoff"
 	"github.com/braedonsaunders/ether/internal/httpclient"
 	"github.com/braedonsaunders/ether/internal/lru"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 	"github.com/braedonsaunders/ether/internal/segcache"
 )
@@ -248,7 +249,7 @@ func NewImages(o ImagesOptions) *Images {
 	if guard == nil {
 		guard = &safefetch.Guard{}
 	}
-	bgCtx, bgCancel := context.WithCancel(context.Background())
+	bgCtx, bgCancel := context.WithCancel(perftrace.WithOrigin(context.Background(), "artwork"))
 	im := &Images{
 		immutableSlots:     make(chan struct{}, maxImmutableFetches),
 		pluginArtworkSlots: make(chan struct{}, maxPluginArtworkFetches),

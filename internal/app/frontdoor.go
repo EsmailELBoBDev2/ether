@@ -19,6 +19,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/identity"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/sockerr"
 	"github.com/braedonsaunders/ether/internal/startup"
 )
@@ -180,8 +181,11 @@ func (f *frontDoor) serve(ln net.Listener) {
 		return nil // no certificates until a server is ready
 	})
 	f.srv = &http.Server{
-		Handler:           readClosingPOSTBody(f.gate),
-		ConnContext:       sockerr.WithConn,
+		Handler:     readClosingPOSTBody(f.gate),
+		ConnContext: sockerr.WithConn,
+		// Work a request does is the request's: the database census
+		// names it so (perf.wrap names the surface when it knows it).
+		BaseContext:       func(net.Listener) context.Context { return perftrace.WithOrigin(context.Background(), "http") },
 		ReadHeaderTimeout: 30 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		ErrorLog:          slog.NewLogLogger(f.log.Handler(), slog.LevelDebug),

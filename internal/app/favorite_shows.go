@@ -4,24 +4,16 @@ import (
 	"context"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/favorites"
 )
 
-// favoriteShows reads the current viewer's authorized favorite show set.
-func (a *App) favoriteShows(ctx context.Context, viewer *core.User) (map[core.RatingKey]bool, error) {
-	out := map[core.RatingKey]bool{}
-	if a.favorites == nil || viewer == nil {
-		return out, nil
+// favoriteShowsFor reports which of the given series are the viewer's
+// favourites. Continue Watching asks about its own candidates' series only to
+// order them; every candidate still passes the row's visibility check after,
+// so membership alone is enough and no favourite is reread or reauthorized
+// here. One bounded statement, whatever the favourites list or library size.
+func (a *App) favoriteShowsFor(ctx context.Context, viewer *core.User, shows []core.RatingKey) (map[core.RatingKey]bool, error) {
+	if a.favorites == nil || viewer == nil || len(shows) == 0 {
+		return map[core.RatingKey]bool{}, nil
 	}
-	entries, err := a.favorites.List(ctx, viewer, favorites.KindTitle, 0)
-	if err != nil {
-		return nil, err
-	}
-	for _, entry := range entries {
-		key, err := core.ParseRatingKey(entry.Subject.ID)
-		if err == nil && key.Kind() == core.KindShow {
-			out[key] = true
-		}
-	}
-	return out, nil
+	return a.favorites.TitleMembership(ctx, viewer.ID, shows)
 }

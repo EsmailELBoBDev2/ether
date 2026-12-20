@@ -58,6 +58,7 @@ func (s *Service) ExportLibraryPage(ctx context.Context, viewer *core.Viewer, de
 	if len(page.Items) > 0 {
 		result.Next = page.Items[len(page.Items)-1].Key
 	}
+	ctx = s.d.Visibility.PrepareLocalMovies(ctx, v, page.Items)
 	candidates := s.d.Visibility.Available(ctx, v, page.Items)
 	for _, t := range candidates {
 		if s.d.Visibility.Playable(ctx, v, &t) {

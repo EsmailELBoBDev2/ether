@@ -370,7 +370,7 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 	if ownerReleaseSwitch(openCtx) {
 		pref = ""
 	}
-	req, _, _ := m.sourceSelectionExclusions(core.ResolveRequest{
+	req, _, _ := m.sourceSelectionExclusions(openCtx, core.ResolveRequest{
 		Prefer: s.prefer, PreferredOnly: s.exact, Exclude: tried, ExcludeReleases: audioRejected,
 	}, s.ident.key, pref)
 	exclusions := req.ReleaseExclusions()
@@ -386,7 +386,7 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 		if usenetFirst && alt.Protocol != core.ProtocolUsenet {
 			continue
 		}
-		if alt.ID == "" || !m.ownerPinAllows(s, alt.ID) || gate.blocks(alt.ID) || !m.channelSourceAllowed(s, alt) ||
+		if alt.ID == "" || !m.ownerPinAllows(s, alt.ID) || gate.blocks(alt.ID) || !m.channelSourceAllowed(openCtx, s, alt) ||
 			slices.Contains(s.caps.BroadcastExclude, alt.ID) || exclusions.Match(alt) != core.ReleaseNotExcluded ||
 			m.titleReleaseRejected(openCtx, s.ident.key, alt) || !m.releaseMatchesTitle(openCtx, alt, s.title) {
 			continue

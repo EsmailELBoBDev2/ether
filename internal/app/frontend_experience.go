@@ -848,7 +848,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	}
 	deps.VibeSearch = a.collections
 	deps.SearchSources = a.searchSourcesFor(stepAside)
-	deps.FavoriteShows = a.favoriteShows
+	deps.FavoriteShowsFor = a.favoriteShowsFor
 	deps.PrioritizeAvailable = func(ctx context.Context, items []core.Title) []core.Title {
 		if a.availability == nil {
 			return items
@@ -2011,7 +2011,7 @@ func (s *surfaceExperience) readRows(ctx context.Context, req frontend.RowReques
 		return rows, nil
 	}
 	s.rowMu.Unlock()
-	epoch := core.HomeWorkEpoch()
+	epoch := core.HomeWorkEpochFor(ctx)
 	var pending atomic.Bool
 	observed := frontend.WithFullHomeWorkPending(ctx, func() {
 		pending.Store(true)
@@ -2082,7 +2082,7 @@ func (s *surfaceExperience) refreshRows(parent context.Context, key string, gen 
 	if s.rowRecommendationRevision(req) != gen.recommendations {
 		return
 	}
-	epoch := core.HomeWorkEpoch()
+	epoch := core.HomeWorkEpochFor(ctx)
 	var pending atomic.Bool
 	rows, err := s.loadRows(frontend.WithFullHomeWorkPending(ctx, func() { pending.Store(true) }), req, issue)
 	if err != nil || s.checkRowCacheRevision(ctx, req, gen) != nil {

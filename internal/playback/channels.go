@@ -267,7 +267,7 @@ func (m *Manager) EndChannel(group string) {
 	m.reg.poke()
 }
 
-func (m *Manager) channelSourceAllowed(s *session, r core.Release) bool {
+func (m *Manager) channelSourceAllowed(ctx context.Context, s *session, r core.Release) bool {
 	if s.caps.BroadcastBitrateKbps <= 0 {
 		return true
 	}
@@ -278,9 +278,9 @@ func (m *Manager) channelSourceAllowed(s *session, r core.Release) bool {
 		return false
 	}
 	if policy, ok := m.deps.Resolver.(interface {
-		ChannelSourceAllowed(core.Release, core.ClientCaps, *core.Title) bool
+		ChannelSourceAllowed(context.Context, core.Release, core.ClientCaps, *core.Title) bool
 	}); ok {
-		return policy.ChannelSourceAllowed(r, s.caps, s.title)
+		return policy.ChannelSourceAllowed(ctx, r, s.caps, s.title)
 	}
 	return true
 }

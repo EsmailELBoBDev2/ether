@@ -117,7 +117,7 @@ func concreteStreamingVariant(v core.ReleaseVariant) bool {
 }
 
 func (s *Service) moreVersionVariant(ctx context.Context, req core.ResolveRequest, rel core.Release) core.ReleaseVariant {
-	info, ok := s.probedMediaFor(rel)
+	info, ok := s.probedMediaIn(ctx, rel)
 	if !ok {
 		info = estimateVariantInfo(req.Title, rel, nil)
 	}

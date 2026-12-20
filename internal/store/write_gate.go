@@ -36,6 +36,8 @@ import (
 // already run something on it: its connection-local state has to stay with
 // the write, so it waits with that one connection.
 type writeGate struct {
+	// path is the database file the gate belongs to.
+	path string
 	slot chan struct{}
 	// The slot stays reserved during handoff. Waiters of the same
 	// priority run in arrival order.
@@ -98,6 +100,9 @@ type writeGate struct {
 	reclaiming   bool
 	// indexBuilds counts the index builds of online work (buildIndexTurn).
 	indexBuilds indexBuildCounts
+	// holderIndexBuild says the holder's turn is an online index build's
+	// (withSQLiteIdleWriter).
+	holderIndexBuild bool
 }
 
 // queueWaitLocked is how long a new writer waits for the gate: the plain
@@ -236,12 +241,21 @@ func gateFor(dsn string) *writeGate {
 	defer gatesMu.Unlock()
 	g := gates[path]
 	if g == nil {
-		g = &writeGate{slot: make(chan struct{}, 1), bg: make(chan struct{}, backgroundWriters),
+		g = &writeGate{path: path, slot: make(chan struct{}, 1), bg: make(chan struct{}, backgroundWriters),
 			walKick: make(chan struct{}, 1)}
 		g.walBudget.Store(journalSizeLimit)
 		gates[path] = g
 	}
 	return g
+}
+
+// lineageDomain names the gate's database for request lineage
+// (lineage.go). Ungated in-memory databases share the empty name.
+func (g *writeGate) lineageDomain() string {
+	if g == nil {
+		return ""
+	}
+	return "sqlite:" + g.path
 }
 
 // backgroundWriters bounds how many of the batch writers that call
@@ -382,6 +396,9 @@ type writerWaiter struct {
 	// idle is a background writer that the handoff passes over while a
 	// foreground writer waits (withSQLiteIdleWriter).
 	idle bool
+	// origin is the census origin of a foreground writer, set only while a
+	// census runs (see census.go).
+	origin string
 }
 
 // takeSlotLocked reserves a free gate. release hands the existing slot
@@ -411,10 +428,16 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 	}
 	start := time.Now()
 	lowPriority := ctx.Value(sqliteBackgroundWriterKey{}) != nil
+	if lowPriority && QueryStatsFrom(ctx) != nil {
+		// A request waits on this write: it is a client's, whatever its
+		// context says. The census fails it (see RequestBackgroundTurns).
+		censusRequestBackgroundTurn(ctx)
+	}
 	// Only RunChunkTx marks a chunk. While the WAL is over its budget a
 	// chunk gets no turn and no place in the queue: its caller waits for
 	// the WAL holding nothing (see wal_hold.go).
 	chunk := lowPriority && ctx.Value(sqliteChunkWriterKey{}) != nil
+	idle := lowPriority && ctx.Value(sqliteIdleWriterKey{}) != nil
 	g.mu.Lock()
 	if chunk && g.walHold != nil {
 		g.mu.Unlock()
@@ -424,6 +447,7 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 		// A free slot means no writer waits, foreground or background.
 		g.mu.Unlock()
 		g.held(chunk)
+		g.holdIndexBuild(ctx, lowPriority, idle)
 		return nil
 	}
 	if ctx.Value(noSQLiteWriterWaitKey{}) != nil {
@@ -434,18 +458,29 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 	if lowPriority {
 		queue = &g.background
 	}
-	waiter := writerWaiter{ready: make(chan struct{}), idle: lowPriority && ctx.Value(sqliteIdleWriterKey{}) != nil}
+	waiter := writerWaiter{ready: make(chan struct{}), idle: idle}
 	if chunk {
 		waiter.held = make(chan struct{})
 	}
 	if !lowPriority {
 		g.foregroundSequence++
 		waiter.sequence = g.foregroundSequence
+		waiter.origin = censusOriginOf(ctx)
 	}
 	entry := queue.PushBack(waiter)
 	prior, priorStart := g.holder, g.started
 	wait := g.queueWaitLocked()
+	behindBuild := g.holderIndexBuild
 	g.mu.Unlock()
+	if behindBuild {
+		// A background writer waiting behind the build is the order the
+		// gate wants; it is counted apart from a client queued there.
+		if lowPriority {
+			censusBackgroundBehindBuild(ctx)
+		} else {
+			censusQueuedBehindBuild(ctx)
+		}
+	}
 	defer func() {
 		if err == nil {
 			return
@@ -477,6 +512,7 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 				return writerWaitError(err)
 			}
 			g.held(chunk)
+			g.holdIndexBuild(ctx, lowPriority, idle)
 			wait := time.Since(start)
 			args := []any{"wait", wait}
 			if prior != "" && !priorStart.IsZero() {
@@ -536,6 +572,10 @@ func (g *writeGate) handoffLocked() {
 					g.foregroundThrough = 0
 					break
 				}
+				// An index build gives way to the foreground writer
+				// that waits: count it, and who took the turn.
+				g.indexBuilds.passedOver.Add(1)
+				censusPassedOver(g.foreground.Front().Value.(writerWaiter).origin)
 			}
 		}
 	}
@@ -567,6 +607,17 @@ func (g *writeGate) pause(ctx context.Context, until time.Time) (release func(),
 		g.mu.Unlock()
 		g.release()
 	}, nil
+}
+
+// holdIndexBuild notes the class of the turn just taken: whether it is an
+// index build's, for the writers that queue behind it, and for a census.
+func (g *writeGate) holdIndexBuild(ctx context.Context, background, indexBuild bool) {
+	if indexBuild {
+		g.mu.Lock()
+		g.holderIndexBuild = true
+		g.mu.Unlock()
+	}
+	censusTurn(ctx, background, indexBuild)
 }
 
 func (g *writeGate) held(chunk bool) {
@@ -691,7 +742,7 @@ func (g *writeGate) releaseTurn(wake bool) {
 		g.watchdog.Stop()
 		g.watchdog = nil
 	}
-	g.holder, g.started, g.holderChunk = "", time.Time{}, false
+	g.holder, g.started, g.holderChunk, g.holderIndexBuild = "", time.Time{}, false, false
 	g.pausedUntil = time.Time{}
 	var report func()
 	if chunk || holding {

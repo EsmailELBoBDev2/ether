@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"context"
 	"slices"
 	"strings"
 
@@ -49,8 +50,8 @@ func languageCovered(languages []string, lang string) bool {
 
 // releaseAudioLanguages prefers known audio tracks. Without a probe, use
 // the same declaration and original-language rules as the version label.
-func (s *Service) releaseAudioLanguages(rel core.Release, original string) []string {
-	if langs := s.probedAudioLanguagesFor(rel); len(langs) > 0 {
+func (s *Service) releaseAudioLanguages(ctx context.Context, rel core.Release, original string) []string {
+	if langs := s.probedAudioLanguagesIn(ctx, rel); len(langs) > 0 {
 		return langs
 	}
 	return estimateAudioLanguages(rel.Info, original, rel.SourceLanguage)
@@ -67,9 +68,9 @@ func untaggedLanguageCandidate(rel core.Release, probed []string) bool {
 // per-language version needs: a copy in one of langs stays in the menu
 // pool even when ranking marked its audio unaccepted, so the language
 // entry can be the best such copy. Auto's own pool order is unchanged.
-func (s *Service) menuAudioCandidates(ranked []candidate, langs []string, t *core.Title) []candidate {
+func (s *Service) menuAudioCandidates(ctx context.Context, ranked []candidate, langs []string, t *core.Title) []candidate {
 	original := titleOriginalLanguage(t)
-	return s.menuAudioCandidatesWith(ranked, langs, t, func(r core.Release) []string { return s.releaseAudioLanguages(r, original) })
+	return s.menuAudioCandidatesWith(ranked, langs, t, func(r core.Release) []string { return s.releaseAudioLanguages(ctx, r, original) })
 }
 
 // menuAudioCandidatesWith is menuAudioCandidates with the audio languages
@@ -119,7 +120,7 @@ func wantedForLanguage(wanted []string, lang string) []string {
 // insertLanguageVersions adds the per-language picks right after Auto
 // in a menu pickVariants built, within the shared cap. Slots handle the
 // same entries in the per-source and per-resolution modes.
-func (s *Service) insertLanguageVersions(req core.ResolveRequest, vs []core.ReleaseVariant, pool []candidate, langs []string, profile core.QualityProfile, allowTaller bool, wanted []string, limit int, picks map[string]string) []core.ReleaseVariant {
+func (s *Service) insertLanguageVersions(ctx context.Context, req core.ResolveRequest, vs []core.ReleaseVariant, pool []candidate, langs []string, profile core.QualityProfile, allowTaller bool, wanted []string, limit int, picks map[string]string) []core.ReleaseVariant {
 	if len(langs) == 0 || len(vs) == 0 {
 		return vs
 	}
@@ -127,7 +128,7 @@ func (s *Service) insertLanguageVersions(req core.ResolveRequest, vs []core.Rele
 	original := titleOriginalLanguage(t)
 	covered := slices.Clone(req.PresentedAudioLanguages)
 	for _, v := range vs {
-		covered = append(covered, s.releaseAudioLanguages(v.Release, original)...)
+		covered = append(covered, s.releaseAudioLanguages(ctx, v.Release, original)...)
 	}
 	var extra []core.ReleaseVariant
 	for _, lang := range langs {
@@ -139,7 +140,7 @@ func (s *Service) insertLanguageVersions(req core.ResolveRequest, vs []core.Rele
 			if releaseAboveProfile(rel, t, profile, allowTaller) {
 				continue
 			}
-			audio := s.releaseAudioLanguages(rel, original)
+			audio := s.releaseAudioLanguages(ctx, rel, original)
 			if !languageCovered(audio, lang) {
 				continue
 			}

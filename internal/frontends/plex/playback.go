@@ -1881,6 +1881,7 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 		key = arm.key
 		owner := decisionOwner(pr)
 		owner.Generation = arm.sessionID
+		owner.Probe = r.Method == http.MethodHead
 		s.decisionArms.Arm(owner, arm.key)
 		s.clearAttemptTermination(owner.ID)
 		if isPlayableKey(arm.key) {

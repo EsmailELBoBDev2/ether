@@ -61,6 +61,7 @@ const (
 	ultraBlurWorkers     = 2
 	ultraBlurQueueLen    = 512
 	ultraBlurDBQueryTime = 2 * time.Second
+	ultraBlurColumns     = "key,backdrop,top_left,top_right,bottom_right,bottom_left"
 )
 
 type ultraBlurEntry struct {
@@ -172,11 +173,10 @@ func (c *PaletteCache) withStoredPalettePage(ctx context.Context, titles []core.
 	}
 	c.mu.Unlock()
 	if len(missing) > 0 && c.db != nil {
-		keys, arg := store.IntegerKeyRows(store.DialectOf(c.db), missing)
+		query, arg := store.IntegerKeyLookup(store.DialectOf(c.db), missing, "plex_ultrablur", "key", ultraBlurColumns)
 		qctx, cancel := context.WithTimeout(ctx, ultraBlurDBQueryTime)
 		defer cancel()
-		rows, err := c.db.QueryContext(qctx, `SELECT key,backdrop,top_left,top_right,bottom_right,bottom_left
-			FROM plex_ultrablur WHERE key IN (`+keys+`)`, arg)
+		rows, err := c.db.QueryContext(qctx, query, arg)
 		if err == nil {
 			defer rows.Close()
 			for rows.Next() {
@@ -309,8 +309,8 @@ func (c *PaletteCache) preloadPage(ctx context.Context, wants []PaletteWant) err
 	if len(ids) == 0 {
 		return nil
 	}
-	source, arg := store.IntegerKeyRows(store.DialectOf(c.db), ids)
-	rows, err := c.db.QueryContext(ctx, `SELECT key, backdrop, top_left, top_right, bottom_right, bottom_left FROM plex_ultrablur WHERE key IN (`+source+`)`, arg)
+	query, arg := store.IntegerKeyLookup(store.DialectOf(c.db), ids, "plex_ultrablur", "key", ultraBlurColumns)
+	rows, err := c.db.QueryContext(ctx, query, arg)
 	if err != nil {
 		return err
 	}

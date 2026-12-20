@@ -310,6 +310,49 @@ on a sequential scan of a catalogue or watch table or a bitmap heap scan
 without an index condition. Writes, and statements PostgreSQL cannot
 prepare without parameter types, are listed as not checked.
 
+### The idle database census
+
+Every gate above measures a request. The idle census measures what the
+server does to its database when nobody asks (`internal/app/db_census_test.go`).
+It boots the whole server as `ether serve` does, on the route sweep's two
+fixtures, inside a `testing/synctest` bubble: a fake clock, an in-memory
+network, no internet. After start-up settles it counts an hour of idle time
+by origin. Each background loop names its origin with
+`perftrace.WithOrigin`, and `store.StartCensus` counts every statement,
+transaction and SQLite writer turn under it.
+
+It fails when:
+
+- an idle origin begins a transaction, writes, or takes a writer turn
+  without a reviewed entry in `idleCensusAllowlist`. An entry needs a reason
+  and per-hour bounds that do not grow with the library;
+- work names no origin;
+- a background origin takes the writer as a client (a foreground turn);
+- an origin runs more statements, or reads many more rows, at 10x than at 1x.
+
+`TestUpgradeIndexBuildAtIdle` makes the fixture an upgrade that still has to
+build the client sort indexes and holds the first build open inside its
+writer turn (`store.HoldIndexBuilds`). It then fails on any background
+origin that takes or waits for the writer as a client, on a build that is
+interrupted or passed over, unless a viewer request is served while the
+build holds, and unless the upgrade finishes once the hold is released.
+`TestDatabaseCensusCatchesABackgroundWriter` brings back beta 8's
+one-second write ticker and requires both gates to name it.
+
+All three run in the route sweep workflow's `db-census` job on SQLite and
+PostgreSQL. Locally:
+
+```sh
+ETHER_ROUTE_SWEEP_SQLITE_FIXTURES=DIR go test ./internal/app \
+  -run '^(TestIdleDatabaseCensus|TestUpgradeIndexBuildAtIdle)$' -v
+```
+
+To run them on PostgreSQL, add `ETHER_PERF_GATE_PG=postgres://...`. The SQLite
+fixtures are then copied into a database of the test's own, which is
+dropped at the end. `ETHER_DB_CENSUS_SETTLE_MINUTES` and
+`ETHER_DB_CENSUS_WINDOW_MINUTES` change the fake time. `ETHER_DB_CENSUS_REPORT`
+writes the tables to a file.
+
 `go run ./cmd/etherperf fixture -scale large -out DIR` (also `quick`,
 `small`, `xsmall`, `xlarge`) writes a gate library as a data directory
 that `etherperf real -source DIR` replays.

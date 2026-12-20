@@ -54,7 +54,7 @@ func (s *Service) NewContinue(o frontend.ContinueOptions) frontend.Continue {
 		Filter: o.Filter, State: o.State, Now: o.Now, Grandchildren: o.Grandchildren,
 		NextEpisode: o.NextEpisode, NextEpisodes: o.NextEpisodes, Visible: o.Visible, Listed: o.Listed, PrepareVisibility: o.PrepareVisibility, PreloadRatings: o.PreloadRatings,
 		SameDayUnavailable: o.SameDayUnavailable, PrepareAvailability: o.PrepareAvailability, GetTitles: o.GetTitles, SectionAllowed: o.SectionAllowed,
-		OnError: o.OnError, FavoriteShows: o.FavoriteShows, Unrestricted: o.Unrestricted,
+		OnError: o.OnError, FavoriteShowsFor: o.FavoriteShowsFor, Unrestricted: o.Unrestricted,
 	}
 	if o.EpisodeOrder != nil {
 		c.EpisodeOrder = o.EpisodeOrder
@@ -154,8 +154,8 @@ func (s *Service) RecommenderSource() core.Recommender {
 }
 func (s *Service) VibeSearchSource() frontend.VibeSearcher { return s.d.VibeSearch }
 func (s *Service) SearchSources() frontend.SearchSources   { return s.d.SearchSources }
-func (s *Service) FavoriteShowsFunc() func(context.Context, *core.User) (map[core.RatingKey]bool, error) {
-	return s.d.FavoriteShows
+func (s *Service) FavoriteShowsForFunc() func(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]bool, error) {
+	return s.d.FavoriteShowsFor
 }
 func (s *Service) FilterAvailableFunc() func(context.Context, []core.Title) []core.Title {
 	if s.d.FilterAvailable != nil {

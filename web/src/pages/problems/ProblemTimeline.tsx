@@ -53,6 +53,8 @@ const DETAIL_LABELS = localized<Record<string, string>>(() => ({
   error: t("Error"),
   event: t("Event"),
   exitReason: t("Why Ether stopped"),
+  ffmpegArgs: t("Conversion command"),
+  ffmpegError: t("Conversion error"),
   freeBytes: t("Free space (bytes)"),
   fromHWAccel: t("Previous hardware acceleration"),
   fromIndexer: t("Previous indexer"),
@@ -92,6 +94,7 @@ const DETAIL_LABELS = localized<Record<string, string>>(() => ({
   runId: t("Run ID"),
   sourceId: t("Source ID"),
   sourceKind: t("Source type"),
+  sourceVideo: t("Source video"),
   stage: t("Stage"),
   staleHours: t("Hours since last update"),
   stallCount: t("Playback stalls"),
@@ -114,6 +117,9 @@ const DETAIL_LABELS = localized<Record<string, string>>(() => ({
   waitedSeconds: t("Wait time (seconds)"),
   waitingReaders: t("Readers waiting"),
 }));
+
+/** Raw FFmpeg text: kept verbatim and monospaced so it can be copied. */
+const TECHNICAL_DETAIL = new Set(["ffmpegArgs", "ffmpegError"]);
 
 function detailLabel(key: string): string {
   const play = /^Play (\d+)$/.exec(key)?.[1];
@@ -259,7 +265,12 @@ function TimelineStep({
                   <dt className="break-words text-fg-muted">
                     {earlierDuration ? t("Duration") : detailLabel(key)}
                   </dt>
-                  <dd className="min-w-0 break-words text-fg">
+                  <dd
+                    className={cn(
+                      "min-w-0 break-words text-fg",
+                      TECHNICAL_DETAIL.has(key) && "whitespace-pre-wrap font-mono text-[11px] leading-snug",
+                    )}
+                  >
                     {unknownDevice
                       ? t("Device not identified.")
                       : earlierDuration

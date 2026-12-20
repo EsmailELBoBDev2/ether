@@ -1849,6 +1849,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		runLog.Info("ffmpeg run", "event", "start", "reason", cause, "qualityReason", qualityReason, "measuredSpeed", spec.qualityRejectedSpeed, "segment", seg, "playhead", s.lastReq, "oldest", s.oldestFetchLocked())
 	}
 	startLog.Debug("ffmpeg args", "args", spec.redactedEncoderArgs(args))
+	r.args = args
 	s.noteEncoder(true, spec, args)
 	s.watchers.Add(1)
 	go s.watch(r, stderr)

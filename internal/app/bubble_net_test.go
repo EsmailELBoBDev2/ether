@@ -6,6 +6,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"time"
 )
 
 // bubbleNet is an in-memory network for a server run inside a
@@ -100,3 +101,25 @@ func (l *bubbleListener) Close() error {
 }
 
 func (l *bubbleListener) Addr() net.Addr { return l.addr }
+
+// ListenPacket stands in for a LAN discovery socket that never hears a
+// query.
+func (n *bubbleNet) ListenPacket() (net.PacketConn, error) {
+	return &bubblePacketConn{done: make(chan struct{})}, nil
+}
+
+type bubblePacketConn struct {
+	once sync.Once
+	done chan struct{}
+}
+
+func (c *bubblePacketConn) ReadFrom([]byte) (int, net.Addr, error) {
+	<-c.done
+	return 0, nil, net.ErrClosed
+}
+func (c *bubblePacketConn) WriteTo(p []byte, _ net.Addr) (int, error) { return len(p), nil }
+func (c *bubblePacketConn) Close() error                              { c.once.Do(func() { close(c.done) }); return nil }
+func (c *bubblePacketConn) LocalAddr() net.Addr                       { return &net.UDPAddr{IP: net.IPv4zero, Port: 7359} }
+func (c *bubblePacketConn) SetDeadline(time.Time) error               { return nil }
+func (c *bubblePacketConn) SetReadDeadline(time.Time) error           { return nil }
+func (c *bubblePacketConn) SetWriteDeadline(time.Time) error          { return nil }

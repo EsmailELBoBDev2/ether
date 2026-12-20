@@ -142,15 +142,16 @@ func runningCensus() *Census {
 }
 
 // entry returns the origin ctx names, or the unattributed origin of the
-// calling goroutine.
-func (c *Census) entry(ctx context.Context) *censusEntry {
+// calling goroutine, and where the caller is.
+func (c *Census) entry(ctx context.Context) (*censusEntry, string) {
 	origin := ""
 	if ctx != nil {
 		origin = perftrace.Origin(ctx)
 	}
+	loop, site := censusCaller()
 	unattributed := origin == ""
 	if unattributed {
-		origin = unattributedOrigin()
+		origin = "unattributed: " + loop
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -159,42 +160,51 @@ func (c *Census) entry(ctx context.Context) *censusEntry {
 		e = &censusEntry{origin: origin, unattributed: unattributed}
 		c.origins[origin] = e
 	}
-	return e
+	return e, site
 }
 
 func (c *Census) update(ctx context.Context, fn func(*censusEntry)) {
-	e := c.entry(ctx)
+	e, _ := c.entry(ctx)
 	c.mu.Lock()
 	fn(e)
 	c.mu.Unlock()
 }
 
+// censusSiteDepth is how many callers a statement's site names, innermost
+// first: enough to find where a loop's context was dropped.
+const censusSiteDepth = 8
+
 // censusSkip are goroutine entry wrappers that say nothing about the loop
 // they run: the census names the loop inside them.
 var censusSkip = []string{
-	"(*backgroundGroup).start.func", "lifecycle.(*Group).Start.func", "(*Solo).RunAsLeader",
-	"(*Postgres).RunAsLeader", "sync.(*WaitGroup).Go.func", "(*WaitGroup).Go.func",
+	"(*backgroundGroup).start.func", "(*backgroundGroup).run.func", "app.originated.func", "(*App).Run.func",
+	"lifecycle.(*Group).Start.func", "(*Solo).RunAsLeader", "(*Postgres).RunAsLeader",
 }
 
-// unattributedOrigin names work without an origin by the goroutine's
-// outermost frame of this module that is not a wrapper, and the first frame
-// outside database/sql and this package: where its statement was issued.
-func unattributedOrigin() string {
+// censusCaller is the calling goroutine's loop: its outermost frame of this
+// module that is not a wrapper, which names work without an origin; and the
+// first frame outside database/sql and this package: where its statement
+// was issued.
+func censusCaller() (loop, site string) {
 	pcs := make([]uintptr, 128)
 	n := runtime.Callers(3, pcs)
 	frames := runtime.CallersFrames(pcs[:n])
-	var site, loop string
+	sites := 0
 	for {
 		f, more := frames.Next()
 		fn := f.Function
 		if strings.Contains(fn, "/ether/internal/") || strings.Contains(fn, "/ether/cmd/") {
 			short := fn[strings.LastIndex(fn, "/")+1:]
-			if site == "" && !strings.HasPrefix(fn, storePackage) {
+			if sites < censusSiteDepth && !strings.HasPrefix(fn, storePackage) {
 				file := f.File
 				if i := strings.Index(file, "/internal/"); i >= 0 {
 					file = file[i+1:]
 				}
-				site = file + ":" + strconv.Itoa(f.Line)
+				if sites > 0 {
+					site += " < "
+				}
+				site += file + ":" + strconv.Itoa(f.Line)
+				sites++
 			}
 			wrapper := strings.HasPrefix(fn, storePackage)
 			for _, skip := range censusSkip {
@@ -211,10 +221,10 @@ func unattributedOrigin() string {
 	if loop == "" {
 		loop = "?"
 	}
-	return "unattributed: " + loop + " @ " + site
+	return loop, site
 }
 
-func (e *censusEntry) statement(query string, rows int64, d time.Duration) {
+func (e *censusEntry) statement(query, site string, rows int64, d time.Duration) {
 	e.Statements++
 	e.Rows += rows
 	e.DBTime += d
@@ -226,7 +236,7 @@ func (e *censusEntry) statement(query string, rows int64, d time.Duration) {
 		if e.sql == nil {
 			e.sql = map[string]*CensusStatement{}
 		}
-		st = &CensusStatement{SQL: strings.Join(strings.Fields(query), " ")}
+		st = &CensusStatement{SQL: strings.Join(strings.Fields(query), " "), Site: site}
 		e.sql[query] = st
 	}
 	st.Count++
@@ -238,6 +248,7 @@ func (e *censusEntry) statement(query string, rows int64, d time.Duration) {
 type censusRecorder struct {
 	census *Census
 	entry  *censusEntry
+	site   string
 	inner  recorder
 }
 
@@ -248,12 +259,13 @@ func withCensus(ctx context.Context, inner recorder) recorder {
 	if c == nil {
 		return inner
 	}
-	return &censusRecorder{census: c, entry: c.entry(ctx), inner: inner}
+	e, site := c.entry(ctx)
+	return &censusRecorder{census: c, entry: e, site: site, inner: inner}
 }
 
 func (r *censusRecorder) record(query string, rows int64, d time.Duration) {
 	r.census.mu.Lock()
-	r.entry.statement(query, rows, d)
+	r.entry.statement(query, r.site, rows, d)
 	r.census.mu.Unlock()
 	if r.inner != nil {
 		r.inner.record(query, rows, d)
@@ -295,7 +307,7 @@ func unwrapCensus(rec recorder, query string, rows int64, d time.Duration, recor
 	}
 	if record {
 		c.census.mu.Lock()
-		c.entry.statement(query, rows, d)
+		c.entry.statement(query, c.site, rows, d)
 		c.census.mu.Unlock()
 	}
 	return c.inner
@@ -360,7 +372,8 @@ func censusOriginOf(ctx context.Context) string {
 	if origin := perftrace.Origin(ctx); origin != "" {
 		return origin
 	}
-	return unattributedOrigin()
+	loop, _ := censusCaller()
+	return "unattributed: " + loop
 }
 
 var indexBuildHold atomic.Pointer[func(ctx context.Context, index string)]

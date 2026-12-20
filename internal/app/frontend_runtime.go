@@ -534,6 +534,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 	})
 	r.control = newFrontendControl(r.registry, a.cfg)
 	r.control.listeners.ephemeralPorts = a.opts.fixtureEphemeralFrontendPorts
+	r.control.listeners.listen = a.opts.fixtureListen
 	r.control.db = a.db
 	r.control.plexViewer = a.users.PolicyUser
 	r.control.portChanged = func() {
@@ -552,6 +553,9 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 	r.control.listeners.sqliteReadGate = a.sqliteReadGate
 	r.control.listeners.trustedProxies = a.trustedProxyPrefixes
 	r.control.listeners.discovery = newSharedDiscovery(r.ctx)
+	if a.opts.fixtureListenPacket != nil {
+		r.control.listeners.discovery.listen = a.opts.fixtureListenPacket
+	}
 	r.control.listeners.discoveryEndpoint = r.discoveryEndpoint
 	r.control.clientCount = a.frontendClients.count
 	r.control.streamCounts = func(context.Context) (map[frontend.Protocol]int, bool) {
@@ -839,6 +843,11 @@ func (r *frontendRuntime) syncDiscoveryLocked() {
 		return
 	}
 	_, enabled := r.registry.Instance("plex")
+	if r.app.opts.fixtureFakeClock {
+		// GDM answers on UDP sockets, which would stop a fake clock. It
+		// never touches the database.
+		enabled = false
+	}
 	if enabled && !r.gdmRunning {
 		if r.discovery == nil {
 			r.discovery = r.newDiscovery()

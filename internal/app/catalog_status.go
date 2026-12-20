@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"reflect"
 	"time"
 )
@@ -38,6 +39,7 @@ func (a *App) refreshCatalogStatus(ctx context.Context) bool {
 func (a *App) startCatalogStatus() {
 	a.startupWork.Add()
 	if !a.workers.Start(func(ctx context.Context) {
+		ctx = perftrace.WithOrigin(ctx, "catalogue status")
 		a.sampleCatalogStatus(ctx)
 		a.startupWork.Done()
 		timer := time.NewTimer(catalogStatusInterval)

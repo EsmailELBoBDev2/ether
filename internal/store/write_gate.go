@@ -86,9 +86,6 @@ type writeGate struct {
 	// walMeasure, when a test sets it, measures the WAL in place of
 	// measureWAL; it is nil otherwise.
 	holderChunk  bool
-	// holderIndexBuild says the holder's turn is an online index build's
-	// (withSQLiteIdleWriter).
-	holderIndexBuild bool
 	walFile      atomic.Pointer[string]
 	walMeasure   atomic.Pointer[func(path string) (int64, error)]
 	walTruncated bool
@@ -101,6 +98,9 @@ type writeGate struct {
 	reclaiming   bool
 	// indexBuilds counts the index builds of online work (buildIndexTurn).
 	indexBuilds indexBuildCounts
+	// holderIndexBuild says the holder's turn is an online index build's
+	// (withSQLiteIdleWriter).
+	holderIndexBuild bool
 }
 
 // queueWaitLocked is how long a new writer waits for the gate: the plain

@@ -71,6 +71,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/onair"
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/overlays"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/personalize"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/plexguid"
@@ -189,9 +190,13 @@ type Options struct {
 	fixtureDial func(ctx context.Context, network, address string) (net.Conn, error)
 	// fixtureFakeClock runs Run inside a synctest bubble: it leaves out the
 	// two process-wide shadow loggers (lane and debrid claims), whose
-	// channels exist before any bubble and would stop its clock. Neither
-	// touches the database.
+	// channels exist before any bubble, and the Plex GDM responder, whose
+	// UDP sockets cannot be faked: either would stop the bubble's clock.
+	// None of them touches the database.
 	fixtureFakeClock bool
+	// fixtureListenPacket, when set, opens the shared LAN discovery socket
+	// in place of a UDP socket.
+	fixtureListenPacket func() (net.PacketConn, error)
 	// FlowActions optionally injects a Flows action registry; nil creates an
 	// empty registry ready for dynamic built-in and plugin action registration.
 	FlowActions flows.ActionRegistry
@@ -1206,7 +1211,7 @@ func (a *App) Run(ctx context.Context) error {
 		workerDone := make(chan struct{})
 		go func() {
 			defer close(workerDone)
-			a.runBadReleaseCleanups(workerCtx)
+			a.runBadReleaseCleanups(perftrace.WithOrigin(workerCtx, "bad release cleanups"))
 		}()
 		defer func() {
 			a.stopStep("bad release cleanups", startup.StopWork{Kind: "jobs"}, func() {

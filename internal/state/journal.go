@@ -841,6 +841,10 @@ func (s *State) CompactSync(ctx context.Context, now time.Time) error {
 			return err
 		}
 	}
+	var idle bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM state_sync_lock WHERE holder='' OR (until_at>0 AND until_at<?))`, now.UnixNano()).Scan(&idle); err != nil || !idle {
+		return err
+	}
 	_, err = s.db.ExecContext(ctx, `DELETE FROM state_sync_lock WHERE holder='' OR (until_at>0 AND until_at<?)`, now.UnixNano())
 	return err
 }

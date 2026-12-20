@@ -376,11 +376,11 @@ type Catalog struct {
 	tail    tailState // the long-tail search index (tail_index.go)
 
 	// High-speed in-memory read caches, invalidated atomically on writes.
-	writeGen            catalogueWriteGeneration
+	writeGen catalogueWriteGeneration
 	// abortedWrites counts catalogue transactions PostgreSQL aborted and
 	// retryCatalogWrite ran again (a deadlock, a serialization failure or
 	// a raced insert).
-	abortedWrites atomic.Int64
+	abortedWrites       atomic.Int64
 	evidenceGen         atomic.Uint64
 	plannerStatsWake    chan struct{}
 	plannerStatsRows    atomic.Uint64

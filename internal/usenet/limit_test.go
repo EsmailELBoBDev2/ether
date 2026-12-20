@@ -354,43 +354,36 @@ func TestTeardownRefusalNeedsOurSocketsAtTheLimit(t *testing.T) {
 	})
 	t.Run("one round per dial wave", func(t *testing.T) {
 		p := newPool(t)
-		p.noteClose(3)
-		// 3 established, 3 closed, and three dials in flight together,
-		// all refused while the server still counts the closed sockets:
-		// one round, however many dials it refused.
+		p.noteClose(1)
+		// Three dials in flight together, all refused for the one socket
+		// still counted: one round, however many dials it refused, and
+		// the dials that raced it share its verdict even as they drop out.
 		wave := ticketNow(p)
 		for i := range 3 {
-			if !refuseDial(p, wave, 3, 2-i) {
+			if !refuseDial(p, wave, 5, 2-i) {
 				t.Fatalf("refusal %d of one wave not excused", i)
 			}
 		}
-		// The retry is the second round, which retires the oldest
-		// closed socket. 3 established + 2 closed can no longer explain
-		// a refusal at 6.
-		if !refuseDial(p, ticketNow(p), 3, 0) {
-			t.Fatal("retry round not excused")
-		}
-		if refuseDial(p, ticketNow(p), 3, 0) {
-			t.Fatal("refusal excused after its closed socket was retired")
-		}
-		if st := p.stats(); st.TeardownRefusals != 4 || st.LimitRefusals != 1 || st.MaxConnections != 3 {
-			t.Fatalf("rounds: %+v", st)
-		}
-	})
-	t.Run("two rounds per closed socket", func(t *testing.T) {
-		p := newPool(t)
-		p.noteClose(1)
-		for i := range 2 {
+		// Each later round ages the closed socket and doubles the pause
+		// before the next dial.
+		pause := p.o.limits.refusalPause
+		for round := 2; round <= ghostRounds; round++ {
 			if !refuseDial(p, ticketNow(p), 5, 0) {
-				t.Fatalf("round %d not excused", i+1)
+				t.Fatalf("round %d not excused", round)
+			}
+			p.mu.Lock()
+			got := p.teardownPauseLocked()
+			p.mu.Unlock()
+			if want := pause << (round - 1); got != want {
+				t.Fatalf("round %d: pause %v, want %v", round, got, want)
 			}
 		}
 		// A server that keeps counting a closed socket holds the pool
 		// below its size: a closed socket must not hide that forever.
 		if refuseDial(p, ticketNow(p), 5, 0) {
-			t.Fatal("third round excused")
+			t.Fatalf("round %d excused", ghostRounds+1)
 		}
-		if st := p.stats(); st.TeardownRefusals != 2 || st.LimitRefusals != 1 || st.MaxConnections != 5 {
+		if st := p.stats(); st.TeardownRefusals != int64(ghostRounds+2) || st.LimitRefusals != 1 || st.MaxConnections != 5 {
 			t.Fatalf("rounds: %+v", st)
 		}
 	})

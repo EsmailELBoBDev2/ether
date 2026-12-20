@@ -14,6 +14,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/lru"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
 	"github.com/braedonsaunders/ether/internal/vault"
@@ -1305,8 +1306,18 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 	u := *user
 	m.wg.Add(1)
 	m.mu.Unlock()
+	// A Home response can finish while its browse warm is still reading
+	// the catalogue. Let the measurement follow the admitted job through
+	// cleanup, without changing the worker lifetime or waiting on playback.
+	var browseDone func()
+	if reason == core.PrewarmBrowse {
+		browseDone = perftrace.BeginBackgroundWork(requestCtx)
+	}
 	go func() {
 		defer m.wg.Done()
+		if browseDone != nil {
+			defer browseDone()
+		}
 		defer close(e.finished)
 		var result core.PrefetchResult
 		defer func() {

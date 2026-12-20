@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/lifecycle"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 )
 
 func TestWarmProbeMissSkipsProfileSelection(t *testing.T) {
@@ -338,6 +340,36 @@ func TestWaitWarmProbeStopsAtTheCallerBudget(t *testing.T) {
 		t.Fatal("unfinished probe was treated as ready")
 	}
 	close(done)
+}
+
+func TestBrowsePrewarmSignalsCompletionAfterResponse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newBubbleHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"})
+		h.resolver.mu.Lock()
+		h.resolver.delay = time.Second
+		h.resolver.mu.Unlock()
+		var work lifecycle.Activity
+		ctx, cancel := context.WithCancel(perftrace.WithBackgroundWork(t.Context(), &work))
+		defer cancel()
+		caps := defaultCaps("browse")
+		if !h.m.Prewarm(ctx, owner, movieKey, caps, core.PrewarmOptions{Reason: core.PrewarmBrowse}) {
+			t.Fatal("browse warm skipped")
+		}
+		cancel()
+		synctest.Wait()
+		idle := work.Idle()
+		if idle == nil {
+			t.Fatal("browse warm missing from request work during resolution")
+		}
+		select {
+		case <-idle:
+		case <-time.After(5 * time.Second):
+			t.Fatal("browse warm did not drain")
+		}
+		if info, ok := h.m.WarmProbeInfo(owner, caps, movieKey); !ok || info.Estimated {
+			t.Fatal("browse completion signaled before probe publication")
+		}
+	})
 }
 
 func TestBrowsePrewarmOpensWithoutPrefetch(t *testing.T) {

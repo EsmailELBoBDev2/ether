@@ -2,8 +2,10 @@ package catalog
 
 import (
 	"context"
+	"database/sql"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -69,4 +71,86 @@ func SnapshotWhereKeys(predicate string) string {
 		cond = " AND (" + predicate + ")"
 	}
 	return `SELECT t.key FROM catalog_titles t WHERE ` + mirrorBrowsableWhere + cond
+}
+
+// KeysWhere reads the keys of the browsable titles that satisfy predicate
+// (see SnapshotWhere), most popular first then by key when byPopularity.
+func (m *Mirror) KeysWhere(ctx context.Context, predicate string, args []any, byPopularity bool) ([]core.RatingKey, error) {
+	query := SnapshotWhereKeys(predicate)
+	if byPopularity {
+		query += ` ORDER BY t.popularity DESC, t.key`
+	}
+	return m.snapshotCandidateKeys(ctx, query, args...)
+}
+
+// CountWhere counts the browsable titles that satisfy predicate.
+func (m *Mirror) CountWhere(ctx context.Context, predicate string, args []any) (int, error) {
+	var n int
+	err := m.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (`+SnapshotWhereKeys(predicate)+`) matches`, args...).Scan(&n)
+	return n, err
+}
+
+// PopularitySample reads up to n positive popularity scores spread across the
+// browsable titles: each type's keys are cut into equal ranges, as many as
+// the type's share of the key space, and each range gives its first
+// browsable title with a positive score. Two statements whatever the
+// catalogue's size, for hints that need only the scores' spread.
+func (m *Mirror) PopularitySample(ctx context.Context, n int) ([]float64, error) {
+	if n <= 0 {
+		return nil, nil
+	}
+	type span struct{ lo, hi int64 }
+	types := []span{
+		{int64(core.MovieKey(1)), int64(core.ShowKey(0))},
+		{int64(core.ShowKey(1)), 2*int64(core.ShowKey(0)) - int64(core.MovieKey(0))},
+	}
+	var last [2]sql.NullInt64
+	const lastKey = `(SELECT t.key FROM catalog_titles t WHERE t.key>=? AND t.key<? ORDER BY t.key DESC LIMIT 1)`
+	if err := m.db.QueryRowContext(ctx, `SELECT `+lastKey+`,`+lastKey,
+		types[0].lo, types[0].hi, types[1].lo, types[1].hi).Scan(&last[0], &last[1]); err != nil {
+		return nil, err
+	}
+	var width [2]int64
+	for i := range types {
+		if last[i].Valid {
+			types[i].hi = last[i].Int64 + 1
+			width[i] = types[i].hi - types[i].lo
+		}
+	}
+	total := width[0] + width[1]
+	if total == 0 {
+		return nil, nil
+	}
+	const probe = `SELECT (SELECT t.popularity FROM catalog_titles t WHERE t.key>=? AND t.key<? AND ` + mirrorBrowsableWhere + ` AND t.popularity>0 ORDER BY t.key LIMIT 1) AS p`
+	var parts []string
+	var args []any
+	for i, sp := range types {
+		if width[i] == 0 {
+			continue
+		}
+		cuts := max(1, int(int64(n)*width[i]/total))
+		for c := 0; c < cuts; c++ {
+			lo := sp.lo + width[i]*int64(c)/int64(cuts)
+			hi := sp.lo + width[i]*int64(c+1)/int64(cuts)
+			if hi <= lo {
+				continue
+			}
+			parts = append(parts, probe)
+			args = append(args, lo, hi)
+		}
+	}
+	rows, err := m.db.QueryContext(ctx, `SELECT p FROM (`+strings.Join(parts, ` UNION ALL `)+`) probes WHERE p IS NOT NULL`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []float64
+	for rows.Next() {
+		var p float64
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }

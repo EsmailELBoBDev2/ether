@@ -416,9 +416,25 @@ func (s *Service) FilterEtherRow(ctx context.Context, sp core.CollectionSpec, vi
 	}
 	in := newInterner()
 	cands := make([]*cand, 0, len(titles))
-	var snap *snapshot
-	if s.idx != nil {
-		snap = s.idx.current()
+	// Rules read the catalogue's facts for its own titles (credits,
+	// keywords, studios), which a row's source titles may not carry.
+	var catKeys []core.RatingKey
+	for _, t := range titles {
+		if !t.Key.IsPluginKey() && (t.Key.Kind() == core.KindMovie || t.Key.Kind() == core.KindShow) {
+			catKeys = append(catKeys, t.Key)
+		}
+	}
+	catalogued := map[core.RatingKey]*entry{}
+	if s.mirror != nil && len(rules)+len(excludes) > 0 && len(catKeys) > 0 {
+		items, err := s.namedCatalogue(ctx, catKeys, now)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range items {
+			e := entryFromTitle(item.title, in, now)
+			e.detail = e.detail || item.detailed
+			catalogued[e.key] = e
+		}
 	}
 	scopes := sp.ContentScope
 	if len(scopes) == 0 && !sp.HasUnrestrictedRowContent() {
@@ -448,8 +464,8 @@ func (s *Service) FilterEtherRow(ctx context.Context, sp core.CollectionSpec, vi
 	presentedMovies := core.CollectionRowPresentedMovies(ctx)
 	for i, t := range titles {
 		entry := entryFromTitle(t, in, now)
-		if snap != nil && snap.entries[t.Key] != nil {
-			entry = snap.entries[t.Key]
+		if e := catalogued[t.Key]; e != nil {
+			entry = e
 		}
 		typ := t.Type
 		if typ == core.TypeSeason || typ == core.TypeEpisode {

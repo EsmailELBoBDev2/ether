@@ -73,21 +73,12 @@ func (s *Service) LayoutRow(ctx context.Context, user *core.User, hc core.HubCon
 		return nil, core.ErrNotFound
 	}
 	rctx, rcancel := context.WithTimeout(ctx, homeRowWait)
-	// A live row is evaluated on request against the catalogue index. A
-	// page never waits for the index's first build (it reads the whole
-	// catalogue, and whether it finished in time would depend on the
-	// library's size): until the index is ready the row serves its last
-	// build, and the build runs in the background.
-	live := true
-	if row.spec.Refresh == RefreshLive && !core.PublishedCollectionReads(ctx) {
-		live = s.idx.ready() != nil
-	}
 	var keys []core.RatingKey
 	_, hasScopes := core.CollectionRowScopesFrom(ctx)
 	if core.PublishedCollectionReads(ctx) && !hasScopes && s.plainMemberViewer(user) && s.plainPersistedMembers(row) {
 		keys, err = s.mirror.CollectionMemberPrefix(rctx, row.id, rowItems+1)
 	} else {
-		keys, err = s.serve(rctx, row, user, live && !core.PublishedCollectionReads(ctx))
+		keys, err = s.serve(rctx, row, user, !core.PublishedCollectionReads(ctx))
 	}
 	rcancel()
 	if err != nil {

@@ -28,20 +28,6 @@ func (s *Service) promoteMembers(ctx context.Context, keys []core.RatingKey) {
 	if p != nil {
 		if err := p.PromoteTitles(ctx, catKeys); err != nil {
 			s.log.Debug("collections: promote members", "err", err)
-			return
-		}
-	}
-	if snap := s.idx.current(); snap != nil {
-		var missing []core.RatingKey
-		for _, k := range catKeys {
-			if snap.entries[k] == nil {
-				missing = append(missing, k)
-			}
-		}
-		if len(missing) > 0 {
-			if ts, err := s.mirror.Titles(ctx, missing); err == nil && len(ts) > 0 {
-				s.idx.add(ts, s.now())
-			}
 		}
 	}
 }
@@ -134,18 +120,6 @@ func (s *Service) repairMemberTiers(ctx context.Context) {
 				}
 			}
 			s.promoteMembers(ctx, fetchedKeys)
-			var released []core.Title
-			now := s.now()
-			for _, t := range fetched {
-				if t.IsReleased(now) {
-					released = append(released, t)
-				}
-			}
-			if len(released) > 0 {
-				if titles, err := s.mirror.Titles(ctx, fetchedKeys); err == nil {
-					s.idx.add(titles, now)
-				}
-			}
 		}
 	}
 	if complete && ctx.Err() == nil {
@@ -153,60 +127,24 @@ func (s *Service) repairMemberTiers(ctx context.Context) {
 	}
 }
 
-// snapshotForServe returns an index snapshot covering keys. Serving a built
-// collection never needs the catalogue index: it uses the index when one is
-// already built, and otherwise (or for non-browsable, upcoming and plugin
-// members) hydrates only the collection's own keys by primary key. It never
-// starts the index's first build, which reads the whole catalogue: that is
-// for the evaluations that need it (a live row, a build, the Studio).
+// snapshotForServe returns the entries serving a built collection reads:
+// its own keys, hydrated by primary key. It never reads the catalogue
+// beyond them.
 func (s *Service) snapshotForServe(ctx context.Context, keys []core.RatingKey, includeFuture bool) (*snapshot, error) {
-	snap := s.idx.current()
-	if snap != nil {
-		if s.idx.checkTTL <= 0 {
-			var err error
-			if snap, err = s.idx.get(ctx); err != nil {
-				return nil, err
-			}
-		} else {
-			s.idx.checkBehind()
-		}
-	}
-	if snap == nil {
-		snap = &snapshot{entries: map[core.RatingKey]*entry{}}
-	}
-	missing := keys
-	if !includeFuture {
-		missing = nil
-		for _, k := range keys {
-			if snap.entries[k] == nil {
-				missing = append(missing, k)
-			}
-		}
-	}
-	if len(missing) == 0 {
+	snap := &snapshot{entries: make(map[core.RatingKey]*entry, len(keys))}
+	if len(keys) == 0 {
 		return snap, nil
 	}
-	titles, err := s.serveMemberTitles(ctx, missing, includeFuture)
+	titles, err := s.serveMemberTitles(ctx, keys, includeFuture)
 	if err != nil {
 		return nil, err
 	}
-	if len(titles) == 0 {
-		return snap, nil
-	}
 	in := newInterner()
-	// Serving consults entries for the requested members only. Overlay the
-	// hydrated facts on that subset without copying the catalogue index.
-	out := &snapshot{entries: make(map[core.RatingKey]*entry, len(keys))}
-	for _, key := range keys {
-		if e := snap.entries[key]; e != nil {
-			out.entries[key] = e
-		}
-	}
 	now := s.now()
 	for _, t := range titles {
-		out.entries[t.Key] = entryFromTitle(t, in, now)
+		snap.entries[t.Key] = entryFromTitle(t, in, now)
 	}
-	return out, nil
+	return snap, nil
 }
 
 func init() {

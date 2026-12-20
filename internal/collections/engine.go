@@ -112,13 +112,17 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 
 	core.ReportDescribeStage(ctx, "find")
 	bounded := IsSearchPreview(ctx)
+	// snap is the catalogue the evaluation reads. A bounded preview reads a
+	// fixed window and a list of published picks reads its picks; any other
+	// evaluation reads the titles its rules could match once its sources
+	// are gathered (ruleSnapshot).
 	var snap *snapshot
 	if bounded {
 		snap = &snapshot{entries: map[core.RatingKey]*entry{}, builtAt: res.builtAt}
 	} else {
 		snap, err = s.evaluationSnapshot(ctx, sp, res.builtAt)
 		if err != nil {
-			return nil, fmt.Errorf("collections: catalogue index: %w", err)
+			return nil, fmt.Errorf("collections: published picks: %w", err)
 		}
 	}
 
@@ -196,31 +200,10 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 		}
 	}
 
-	catalogueOrder := snap.order
-
-	// Join external and plugin titles to the snapshot (and TMDB titles to the browsable catalogue).
-	var external []core.Title
-	for _, r := range results {
-		external = append(external, r.titles...)
-	}
-	external = append(external, pushed...)
-	var keyOnly []core.RatingKey
-	for _, r := range results {
-		for _, k := range r.keys {
-			if _, ok := snap.entries[k]; !ok {
-				keyOnly = append(keyOnly, k)
-			}
-		}
-	}
-	if len(keyOnly) > 0 {
-		external = append(external, s.titlesFor(ctx, keyOnly)...)
-	}
-	snap, err = s.join(ctx, snap, external, opt.persist, res.builtAt)
-	if err != nil {
-		return nil, err
-	}
-
+	// Title searches and watch providers are resolved before the catalogue
+	// is read, so the read can be bounded by them.
 	providerTitles := []core.Title{}
+	var providerJoins [][]core.Title
 	// Watch-provider rules need the provider's catalogue from TMDB.
 	ec := &evalCtx{now: res.builtAt, providers: map[*rule]map[core.RatingKey]bool{}}
 	includeProvider := map[*rule]bool{}
@@ -239,10 +222,54 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 			}
 			ec.providers[r] = set
 			providerTitles = append(providerTitles, titles...)
-			snap, err = s.join(ctx, snap, titles, opt.persist, res.builtAt)
-			if err != nil {
-				return nil, err
+			providerJoins = append(providerJoins, titles)
+		}
+	}
+
+	// Join external and plugin titles to the snapshot (and TMDB titles to the browsable catalogue).
+	var external []core.Title
+	for _, r := range results {
+		external = append(external, r.titles...)
+	}
+	external = append(external, pushed...)
+	if snap == nil {
+		// Every title a source names, pushdown found or a provider lists
+		// is read with the rule matches, so a title already in the
+		// catalogue is never joined again.
+		var named []core.RatingKey
+		for _, r := range results {
+			named = append(named, r.keys...)
+		}
+		for _, t := range append(slices.Clone(external), providerTitles...) {
+			named = append(named, t.Key)
+		}
+		named = append(named, opt.prior...)
+		anyPersonal := sp.Match == MatchAny && len(res.personal) > 0
+		snap, err = s.ruleSnapshot(ctx, sp, rules, excludes, ec, hasCatalog, anyPersonal, named, res.builtAt)
+		if err != nil {
+			return nil, fmt.Errorf("collections: catalogue read: %w", err)
+		}
+	}
+	catalogueOrder := snap.order
+	var keyOnly []core.RatingKey
+	for _, r := range results {
+		for _, k := range r.keys {
+			if _, ok := snap.entries[k]; !ok {
+				keyOnly = append(keyOnly, k)
 			}
+		}
+	}
+	if len(keyOnly) > 0 {
+		external = append(external, s.titlesFor(ctx, keyOnly)...)
+	}
+	snap, err = s.join(ctx, snap, external, opt.persist, res.builtAt)
+	if err != nil {
+		return nil, err
+	}
+	for _, titles := range providerJoins {
+		snap, err = s.join(ctx, snap, titles, opt.persist, res.builtAt)
+		if err != nil {
+			return nil, err
 		}
 	}
 
@@ -501,10 +528,13 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 // rules or ranking. Load just its explicit keys, including the card facets.
 // If a pick is still missing or unpublished, the normal evaluator resolves
 // it and handles promotion into the catalogue for persisted builds.
+//
+// It returns nil when the spec is not such a list or a pick cannot be read
+// that way; the evaluation then reads the catalogue with ruleSnapshot.
 func (s *Service) evaluationSnapshot(ctx context.Context, sp core.CollectionSpec, now time.Time) (*snapshot, error) {
 	if sp.Sort != "source" || len(sp.Rules) != 0 || len(sp.Exclude) != 0 || hasPluginHandPick(sp) ||
 		slices.ContainsFunc(sp.Sources, func(src core.CollectionSource) bool { return src.Kind != "titles" }) {
-		return s.idx.get(ctx)
+		return nil, nil
 	}
 	var keys []core.RatingKey
 	seen := map[core.RatingKey]bool{}
@@ -517,9 +547,9 @@ func (s *Service) evaluationSnapshot(ctx context.Context, sp core.CollectionSpec
 			}
 		}
 	}
-	titles, err := s.idx.mirror.PublishedTitleCards(ctx, keys)
+	titles, err := s.mirror.PublishedTitleCards(ctx, keys)
 	if err != nil || len(titles) != len(keys) {
-		return s.idx.get(ctx)
+		return nil, nil
 	}
 	snap := &snapshot{entries: make(map[core.RatingKey]*entry, len(titles)), builtAt: now}
 	in := newInterner()
@@ -783,16 +813,10 @@ func (s *Service) join(ctx context.Context, snap *snapshot, titles []core.Title,
 	if err != nil {
 		return nil, err
 	}
-	future := s.indexJoined(fresh, now)
-	if cur := s.idx.current(); cur != nil {
-		// Keep evaluation-only entries while preferring the latest index values.
-		// The index excludes future titles, which may have been overlaid by
-		// an earlier join in this same evaluation.
-		snap = mergeEntries(snap, cur.order)
-	}
+	// The stored titles join the evaluation as stored.
 	in := newInterner()
-	entries := make([]*entry, 0, len(future)+len(pluginFresh))
-	for _, t := range future {
+	entries := make([]*entry, 0, len(fresh)+len(pluginFresh))
+	for _, t := range fresh {
 		entries = append(entries, entryFromTitle(t, in, now))
 	}
 	for _, t := range pluginFresh {
@@ -1440,7 +1464,7 @@ func (s *Service) filterForUserWithStatuses(ctx context.Context, keys []core.Rat
 				continue
 			}
 		}
-		// A member the index no longer knows has no known rating, and an
+		// A member the catalogue no longer has has no known rating, and an
 		// unknown rating exceeds every limit.
 		if max != "" && (e == nil || contentrating.EnforceExceeds(e.enforcementRating(), max)) {
 			continue

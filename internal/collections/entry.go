@@ -1,24 +1,18 @@
 package collections
 
 import (
-	"context"
-	"database/sql"
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/lifecycle"
-	"github.com/braedonsaunders/ether/internal/perftrace"
 )
 
 // entry is the compact, in-memory form of one browsable movie, show, or plugin item:
-// everything rule evaluation, sorting and title cards need, so a preview
-// over the whole catalogue never touches SQLite.
+// everything rule evaluation, sorting and title cards need.
 type entry struct {
 	key          core.RatingKey
 	typ          core.MediaType
@@ -261,177 +255,20 @@ func (in *interner) str(s string) string {
 
 func (in *interner) lower(s string) string { return in.str(strings.ToLower(strings.TrimSpace(s))) }
 
-// index is a snapshot of the browsable catalogue, rebuilt in the background
-// when the mirror changes. Readers get the current snapshot without
-// blocking; the first load is synchronous.
-type index struct {
-	background *lifecycle.Group
-	mirror     *catalog.Mirror
-	now        func() time.Time
-	checkTTL   time.Duration
-
-	mu        sync.RWMutex
-	snap      *snapshot
-	checkedAt time.Time
-	building  bool
-	buildDone chan struct{}
-	extra     map[core.RatingKey]*entry // joined since the last rebuild
-	intern    *interner
-	// gen is the catalogue's write generation, when it has one.
-	gen        func() uint64
-	vouchedGen uint64    // gen at the last build or matching fingerprint
-	vouchedAt  time.Time // when vouchedGen was taken
-	nextBuild  time.Time // the earliest background rebuild
-	// beforeLoad, when set (tests), runs before a build reads the mirror.
-	beforeLoad func()
-}
-
+// snapshot is the titles one evaluation reads: the catalogue titles its
+// rules could match (see ruleSnapshot) plus the titles it joined, keyed and
+// in popularity order.
 type snapshot struct {
-	facetsOnce      sync.Once
-	facets          map[string][]core.RatingKey
-	entries         map[core.RatingKey]*entry
-	order           []*entry // popularity desc, stable
-	print           fingerprint
-	builtAt         time.Time
-	popularityRange *core.CollectionPopularityRange
+	entries map[core.RatingKey]*entry
+	order   []*entry // popularity desc, stable
+	builtAt time.Time
 }
 
-type fingerprint struct {
-	count            int
-	maxFetch, maxAdd int64
-}
-
-func newIndex(db *sql.DB, now func() time.Time, checkTTL time.Duration) *index {
-	return &index{mirror: catalog.NewMirror(db, now), now: now, checkTTL: checkTTL, extra: map[core.RatingKey]*entry{}, intern: newInterner()}
-}
-
-// get returns the current snapshot, building it on first use and
-// refreshing it in the background when the mirror has changed.
-func (ix *index) get(ctx context.Context) (*snapshot, error) {
-	ix.mu.RLock()
-	snap := ix.snap
-	ix.mu.RUnlock()
-	if snap == nil {
-		return ix.rebuild(ctx)
-	}
-	if ix.checkTTL <= 0 {
-		// Tests: always fresh.
-		if fp, err := ix.fingerprint(ctx); err == nil && fp != snap.print {
-			return ix.rebuild(ctx)
-		}
-		return ix.current(), nil
-	}
-	ix.checkBehind()
-	return ix.current(), nil
-}
-
-// ready returns the current snapshot without waiting. Before the first
-// build it starts one in the background and returns nil. The snapshot and
-// its fingerprint both read the whole catalogue, so neither runs on a
-// request that can do without it.
-func (ix *index) ready() *snapshot {
-	snap := ix.current()
-	if snap == nil {
-		ix.buildBehind()
-		return nil
-	}
-	if ix.checkTTL > 0 {
-		ix.checkBehind()
-	}
-	return snap
-}
-
-// fingerprintEvery bounds how long an unchanged write generation alone
-// vouches for the snapshot: writes from another cluster node do not move it.
-const fingerprintEvery = 10 * time.Minute
-
-// checkBehind looks for catalogue changes once per checkTTL, off the
-// request, and rebuilds when there are any. An unchanged write generation
-// skips the fingerprint, which counts the whole catalogue. A rebuild reads
-// the whole catalogue too, so rebuilds are spaced by ten times the last
-// one's duration.
-func (ix *index) checkBehind() {
-	ix.mu.Lock()
-	now := ix.now()
-	if ix.building || now.Sub(ix.checkedAt) < ix.checkTTL || now.Before(ix.nextBuild) {
-		ix.mu.Unlock()
-		return
-	}
-	ix.checkedAt = now
-	print := ix.snap.print
-	var gen uint64
-	if ix.gen != nil {
-		gen = ix.gen()
-		if gen == ix.vouchedGen && now.Sub(ix.vouchedAt) < fingerprintEvery {
-			ix.mu.Unlock()
-			return
-		}
-	}
-	ix.mu.Unlock()
-	ix.background.Start(func(parent context.Context) {
-		parent = perftrace.WithOrigin(parent, "collections index")
-		bctx, cancel := context.WithTimeout(parent, 2*time.Minute)
-		defer cancel()
-		fp, err := ix.fingerprint(bctx)
-		if err != nil {
-			return
-		}
-		if fp == print {
-			ix.mu.Lock()
-			ix.vouchedGen, ix.vouchedAt = gen, ix.now()
-			ix.mu.Unlock()
-			return
-		}
-		_, _ = ix.rebuild(bctx)
-	})
-}
-
-// buildBehind starts the first build in the background.
-func (ix *index) buildBehind() {
-	ix.mu.RLock()
-	building := ix.building
-	ix.mu.RUnlock()
-	if building {
-		return
-	}
-	ix.background.Start(func(parent context.Context) {
-		parent = perftrace.WithOrigin(parent, "collections index")
-		bctx, cancel := context.WithTimeout(parent, 2*time.Minute)
-		defer cancel()
-		_, _ = ix.rebuild(bctx)
-	})
-}
-
-// current returns the snapshot (which already includes joined entries).
-func (ix *index) current() *snapshot {
-	ix.mu.RLock()
-	defer ix.mu.RUnlock()
-	return ix.snap
-}
-
-// add records titles joined to the browsable set since the last rebuild.
-// The snapshot is copied on write so readers never see a partial update.
-func (ix *index) add(ts []core.Title, now time.Time) {
-	ix.mu.Lock()
-	defer ix.mu.Unlock()
-	var fresh []*entry
-	for _, t := range ts {
-		if t.Key.IsPluginKey() || (t.Type != core.TypeMovie && t.Type != core.TypeShow) {
-			continue
-		}
-		e := entryFromTitle(t, ix.intern, now)
-		ix.extra[t.Key] = e
-		fresh = append(fresh, e)
-	}
-	if len(fresh) == 0 || ix.snap == nil {
-		return
-	}
-	ix.snap = mergeEntries(ix.snap, fresh)
-}
-
+// mergeEntries returns base with add joined: an added entry replaces the
+// one with its key in place, and new keys follow base's order.
 func mergeEntries(base *snapshot, add []*entry) *snapshot {
 	out := &snapshot{entries: make(map[core.RatingKey]*entry, len(base.entries)+len(add)),
-		order: make([]*entry, 0, len(base.order)+len(add)), print: base.print, builtAt: base.builtAt, popularityRange: base.popularityRange}
+		order: make([]*entry, 0, len(base.order)+len(add)), builtAt: base.builtAt}
 	for k, e := range base.entries {
 		out.entries[k] = e
 	}
@@ -455,114 +292,4 @@ func mergeEntries(base *snapshot, add []*entry) *snapshot {
 		}
 	}
 	return out
-}
-
-// invalidate forces the next get to check the fingerprint.
-func (ix *index) invalidate() {
-	ix.mu.Lock()
-	ix.checkedAt = time.Time{}
-	ix.mu.Unlock()
-}
-
-func (ix *index) fingerprint(ctx context.Context) (fingerprint, error) {
-	fp, err := ix.mirror.Fingerprint(ctx)
-	return fingerprint{count: fp.Count, maxFetch: fp.MaxFetch, maxAdd: fp.MaxAdd}, err
-}
-
-func (ix *index) rebuild(ctx context.Context) (*snapshot, error) {
-	ix.mu.Lock()
-	if ix.building {
-		done := ix.buildDone
-		ix.mu.Unlock()
-		select {
-		case <-done:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-		if s := ix.current(); s != nil {
-			return s, nil
-		}
-		return ix.rebuild(ctx)
-	}
-	ix.building = true
-	ix.buildDone = make(chan struct{})
-	started := ix.now()
-	var gen uint64
-	if ix.gen != nil {
-		gen = ix.gen()
-	}
-	ix.mu.Unlock()
-
-	snap, err := ix.load(ctx)
-
-	ix.mu.Lock()
-	ix.building = false
-	close(ix.buildDone)
-	if err == nil {
-		ix.vouchedGen, ix.vouchedAt = gen, started
-		ix.nextBuild = ix.now().Add(10 * ix.now().Sub(started))
-		// Keep joined entries the new snapshot does not have yet.
-		var keep []*entry
-		for k, e := range ix.extra {
-			if _, ok := snap.entries[k]; ok {
-				delete(ix.extra, k)
-				continue
-			}
-			keep = append(keep, e)
-		}
-		if len(keep) > 0 {
-			snap = mergeEntries(snap, keep)
-		}
-		ix.snap = snap
-		ix.checkedAt = started
-	}
-	ix.mu.Unlock()
-	if err != nil {
-		if s := ix.current(); s != nil {
-			return s, nil
-		}
-		return nil, err
-	}
-	return ix.current(), nil
-}
-
-func (ix *index) load(ctx context.Context) (*snapshot, error) {
-	if ix.beforeLoad != nil {
-		ix.beforeLoad()
-	}
-	fp, err := ix.fingerprint(ctx)
-	if err != nil {
-		return nil, err
-	}
-	now := ix.now()
-	items, err := ix.mirror.SnapshotAt(ctx, now)
-	if err != nil {
-		return nil, err
-	}
-	in := newInterner()
-	snap := &snapshot{entries: make(map[core.RatingKey]*entry, len(items)), print: fp, builtAt: now}
-	for _, item := range items {
-		e := entryFromTitle(item.Title, in, now)
-		e.detail = e.detail || item.Detailed
-		snap.entries[e.key] = e
-		snap.order = append(snap.order, e)
-	}
-	snap.popularityRange = cataloguePopularityRange(snap)
-	return snap, nil
-}
-
-// The mirror's unmodified snapshot is already sorted by popularity. Zero
-// scores also represent missing metadata, so leave them out of the range.
-func cataloguePopularityRange(snap *snapshot) *core.CollectionPopularityRange {
-	if snap == nil {
-		return nil
-	}
-	n := sort.Search(len(snap.order), func(i int) bool { return snap.order[i].pop <= 0 })
-	if n == 0 {
-		return nil
-	}
-	return &core.CollectionPopularityRange{
-		Low:  snap.order[(n-1)*9/10].pop,
-		High: snap.order[(n-1)/10].pop,
-	}
 }

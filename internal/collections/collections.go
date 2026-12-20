@@ -69,7 +69,6 @@ type Service struct {
 	upserter TitleUpserter
 	api      *tmdbAPI
 	names    *nameResolver
-	idx      *index
 	web      *webClient
 	bases    ExternalBases
 	anime    animeIDCache
@@ -149,7 +148,6 @@ type options struct {
 	tmdb       TMDB
 	httpClient *http.Client
 	userAgent  string
-	indexTTL   time.Duration
 	bases      *ExternalBases
 }
 
@@ -224,8 +222,7 @@ func New(db *sql.DB, cat core.Catalog, log *slog.Logger, opts ...Option) (*Servi
 	}
 	s := &Service{db: db, cat: cat, log: log, now: time.Now, kinds: NewKindRegistry(),
 		liveTTL: 2 * time.Minute, tick: time.Minute, buildBudget: 20 * time.Second, maxPluginBuildsPerTick: defaultMaxPluginBuildsPerTick,
-		members: map[int64]*memberSet{}, failed: map[buildKey]time.Time{}, personal: map[string]personalEntry{}, airGate: make(chan struct{}, 1), remoteGate: make(chan struct{}, 2),
-		opts: options{indexTTL: 2 * time.Minute}}
+		members: map[int64]*memberSet{}, failed: map[buildKey]time.Time{}, personal: map[string]personalEntry{}, airGate: make(chan struct{}, 1), remoteGate: make(chan struct{}, 2)}
 	for _, fn := range opts {
 		fn(s)
 	}
@@ -235,11 +232,6 @@ func New(db *sql.DB, cat core.Catalog, log *slog.Logger, opts ...Option) (*Servi
 	s.api = newTMDBAPI(s.opts.tmdb, s.now)
 	s.names = newNameResolver(db, s.api, s.now)
 	s.mirror = catalog.NewMirror(db, s.now)
-	s.idx = newIndex(db, s.now, s.opts.indexTTL)
-	s.idx.background = s.background
-	if g, ok := cat.(interface{ WriteGeneration() uint64 }); ok {
-		s.idx.gen = g.WriteGeneration
-	}
 	ua := s.opts.userAgent
 	if ua == "" {
 		ua = httpclient.UserAgent()
@@ -413,24 +405,8 @@ func (s *Service) Contains(ctx context.Context, id string, key core.RatingKey) b
 		return false
 	}
 	if facet, ok := localFacetSpec(row.spec); ok {
-		snap := s.idx.ready()
-		if snap == nil {
-			return false
-		}
-		e := snap.entries[key]
-		if e == nil {
-			return false
-		}
-		typ, rest, _ := strings.Cut(facet, "|")
-		field, value, _ := strings.Cut(rest, "|")
-		if string(e.typ) != typ {
-			return false
-		}
-		values := e.genresLC
-		if field == "studio" {
-			values = e.studiosLC
-		}
-		return slices.Contains(values, value)
+		has, err := s.facetHas(ctx, facet, key)
+		return err == nil && has
 	}
 	ms, err := s.membersFor(ctx, row, false)
 	if err != nil || ms == nil {
@@ -512,18 +488,13 @@ func (s *Service) membersFor(ctx context.Context, row *specRow, wait bool) (*mem
 
 func (s *Service) membersForRaw(ctx context.Context, row *specRow, wait bool) (*memberSet, error) {
 	if key, ok := localFacetSpec(row.spec); ok {
-		snap := s.idx.ready()
-		if snap == nil {
-			if !wait {
-				return nil, errNotBuilt
-			}
-			var err error
-			if snap, err = s.idx.get(ctx); err != nil {
-				return nil, err
-			}
+		// A facet's members are read from the catalogue's facet index;
+		// there is nothing to build first.
+		keys, err := s.facetMembers(ctx, key)
+		if err != nil {
+			return nil, err
 		}
-		keys := append([]core.RatingKey(nil), snap.facetKeys(key)...)
-		return s.newMemberSet(row.spec, keys, nil, snap.builtAt, row.changedAt, "local-facet"), nil
+		return s.newMemberSet(row.spec, keys, nil, s.now(), row.changedAt, "local-facet"), nil
 	}
 	ms := s.cached(row.id)
 	published := core.PublishedCollectionReads(ctx)
@@ -1130,30 +1101,6 @@ func (s *Service) collectionWithArt(ctx context.Context, row *specRow, t core.Me
 	}
 	if row.spec.Artwork.Mode == "" || row.spec.Artwork.Mode == "auto" {
 		applyNetworkArtwork(&c, s.networkCollectionArtwork(ctx, row.spec))
-	}
-	if snap := s.idx.current(); snap != nil {
-		for _, k := range keys {
-			e := snap.entries[k]
-			if e == nil {
-				continue
-			}
-			if c.Type == "" {
-				if kind := e.effectiveKind(); kind != "" {
-					c.Type = kind
-				} else {
-					c.Type = e.typ
-				}
-			}
-			if c.PosterPath == "" && e.poster != "" {
-				c.PosterPath = e.poster
-			}
-			if c.BackdropPath == "" && e.backdrop != "" {
-				c.BackdropPath = e.backdrop
-			}
-			if c.PosterPath != "" && c.BackdropPath != "" {
-				break
-			}
-		}
 	}
 	if (c.PosterPath == "" || c.BackdropPath == "" || c.Type == "") && len(keys) > 0 {
 		head := keys[:min(len(keys), 4)]

@@ -172,7 +172,6 @@ func newImportTestHarness(t *testing.T, colOpts ...collections.Option) *importTe
 	background := &lifecycle.Group{}
 	t.Cleanup(background.Close)
 	opts := append([]collections.Option{
-		collections.WithIndexTTL(time.Hour),
 		collections.WithLiveTTL(time.Hour),
 		collections.WithBackground(background),
 	}, colOpts...)

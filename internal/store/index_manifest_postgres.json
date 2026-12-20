@@ -355,6 +355,8 @@
 {"name":"clusterplayback_routes_unreserved","table":"clusterplayback_routes","def":"ON clusterplayback_routes USING btree (touched_at) WHERE (generation = 0)"},
 {"name":"collections_addon_imports_created","table":"collections_addon_imports","def":"ON collections_addon_imports USING btree (created_at, addon_id)"},
 {"name":"collections_air_dates_attempted","table":"collections_air_dates","def":"ON collections_air_dates USING btree (attempted_at) WHERE (attempted_at \u003e 0)"},
+{"name":"collections_air_dates_episode","table":"collections_air_dates","def":"ON collections_air_dates USING btree (episode_ts) WHERE (fetched_at \u003c\u003e 0)"},
+{"name":"collections_air_dates_premiere","table":"collections_air_dates","def":"ON collections_air_dates USING btree (premiere_ts) WHERE (fetched_at \u003c\u003e 0)"},
 {"name":"collections_console_favorites_spec","table":"collections_console_favorites","def":"ON collections_console_favorites USING btree (spec_id)"},
 {"name":"collections_calendar_shared_members","table":"collections_members","def":"ON collections_members USING btree (spec_id, key) WHERE (shared = 1)"},
 {"name":"collections_members_profile_lookup","table":"collections_members","def":"ON collections_members USING btree (spec_id, key, shared)"},

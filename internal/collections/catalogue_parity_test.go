@@ -292,11 +292,30 @@ func TestCatalogueFilterParity(t *testing.T) {
 		if _, err := db.ExecContext(ctx, "ANALYZE"); err != nil {
 			t.Fatal(err)
 		}
-		ix := newIndex(db, func() time.Time { return now }, 0)
-		snap, err := ix.load(ctx)
+		mirror := catalog.NewMirror(db, func() time.Time { return now })
+		snap, err := wholeCatalogue(ctx, mirror, now)
 		if err != nil {
 			t.Fatal(err)
 		}
+		// The popularity hint is read from a fixed sample; it must sit
+		// inside the scores it estimates.
+		sample, err := mirror.PopularitySample(ctx, popularitySample)
+		if err != nil || len(sample) == 0 {
+			t.Fatalf("popularity sample: %d scores, %v", len(sample), err)
+		}
+		var lowest, highest float64
+		for _, e := range snap.order {
+			if e.pop > 0 {
+				lowest = e.pop
+				highest = max(highest, e.pop)
+			}
+		}
+		for _, p := range sample {
+			if p < lowest || p > highest {
+				t.Fatalf("popularity sample %v is outside the catalogue's %v..%v", p, lowest, highest)
+			}
+		}
+		t.Logf("scale %dx: popularity sample of %d scores", scale, len(sample))
 		d := store.DialectOf(db)
 		for _, tpl := range templates {
 			rules, err := compileRules(tpl.rules)
@@ -324,7 +343,7 @@ func TestCatalogueFilterParity(t *testing.T) {
 				}
 			}
 			f := catalogueRulesFilter(d, rules, excludes, tpl.match, ec)
-			items, err := ix.mirror.SnapshotWhere(ctx, now, f.where, f.args)
+			items, err := mirror.SnapshotWhere(ctx, now, f.where, f.args)
 			if err != nil {
 				t.Fatalf("%s: %v\n%s", tpl.name, err, f.where)
 			}
@@ -515,4 +534,22 @@ func entryKeys(es []*entry) []core.RatingKey {
 		out[i] = e.key
 	}
 	return out
+}
+
+// wholeCatalogue reads every browsable title the way an evaluation reads
+// its candidates: the reference the filtered reads must agree with.
+func wholeCatalogue(ctx context.Context, m *catalog.Mirror, now time.Time) (*snapshot, error) {
+	items, err := m.SnapshotAt(ctx, now)
+	if err != nil {
+		return nil, err
+	}
+	in := newInterner()
+	snap := &snapshot{entries: make(map[core.RatingKey]*entry, len(items)), builtAt: now}
+	for _, item := range items {
+		e := entryFromTitle(item.Title, in, now)
+		e.detail = e.detail || item.Detailed
+		snap.entries[e.key] = e
+		snap.order = append(snap.order, e)
+	}
+	return snap, nil
 }

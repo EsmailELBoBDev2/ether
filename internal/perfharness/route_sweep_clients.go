@@ -1,9 +1,11 @@
 package perfharness
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 )
 
@@ -17,10 +19,55 @@ func (request sweepRequest) priority() int {
 }
 
 func (request sweepRequest) variantName() string {
-	if request.variant {
+	switch {
+	case request.restricted:
+		return request.client.Name + " restricted"
+	case request.variant:
 		return request.client.Name
 	}
 	return ""
+}
+
+// sweepHomePaths are the Home requests of each surface, relative to the
+// client's mount and without the query: Plex hubs, promoted hubs and On
+// Deck; Vela bootstrap and rows; Jellyfin and Emby views, resume, next up
+// and latest.
+var sweepHomePaths = map[string]*regexp.Regexp{
+	"plex":     regexp.MustCompile(`^/(hubs|hubs/promoted|library/onDeck|hubs/home/[^/]+|hubs/continueWatching(/.*)?)$`),
+	"vela":     regexp.MustCompile(`^/(bootstrap|rows(/[^/]+)?)$`),
+	"jellyfin": regexp.MustCompile(`(?i)^/(UserViews|Users/[^/]+/Views|UserItems/Resume|Users/[^/]+/Items/Resume|Shows/NextUp|Items/Latest|Users/[^/]+/Items/Latest)$`),
+	"emby":     regexp.MustCompile(`(?i)^/(UserViews|Users/[^/]+/Views|UserItems/Resume|Users/[^/]+/Items/Resume|Shows/NextUp|Items/Latest|Users/[^/]+/Items/Latest)$`),
+}
+
+func sweepHomeRequest(request sweepRequest) bool {
+	home := sweepHomePaths[request.key.Surface]
+	if home == nil || request.key.Method != http.MethodGet && request.key.Method != http.MethodHead {
+		return false
+	}
+	path, _, _ := strings.Cut(request.key.Pattern, "?")
+	path = strings.TrimPrefix(path, request.client.SharedPrefix)
+	path = strings.TrimPrefix(path, request.client.Prefix)
+	return home.MatchString(path)
+}
+
+// sweepRestrictedSession signs the restricted viewer in to client and
+// gives it the owner's discovered fixture parameters, keeping its own
+// identity and sign-in.
+func (r *Runner) sweepRestrictedSession(ctx context.Context, viewer Viewer, client Client, owner *session) (*session, error) {
+	s := r.session(viewer, client)
+	for k, v := range owner.vars {
+		if _, own := s.vars[k]; !own {
+			s.vars[k] = v
+		}
+	}
+	if client.SignIn != nil {
+		delete(s.vars, "token")
+		res := r.do(ctx, "sweep-setup", client, s, *client.SignIn)
+		if res.Err != "" || s.vars["token"] == "" {
+			return nil, fmt.Errorf("%s %s %s: restricted fixture sign-in failed (HTTP %d)", client.Name, sweepMethod(*client.SignIn), client.SignIn.Path, res.Status)
+		}
+	}
+	return s, nil
 }
 
 func (request sweepRequest) variantID() string {

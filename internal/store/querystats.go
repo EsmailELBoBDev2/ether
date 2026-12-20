@@ -199,7 +199,7 @@ func (c *chainedStats) waited(d time.Duration) {
 
 func recorderFrom(ctx context.Context) recorder {
 	if ctx == nil {
-		return nil
+		return lineageRecorder()
 	}
 	switch v := ctx.Value(queryStatsKey{}).(type) {
 	case *QueryStats:
@@ -207,7 +207,9 @@ func recorderFrom(ctx context.Context) recorder {
 	case *chainedStats:
 		return v
 	}
-	return nil
+	// Work a request started on a context without its QueryStats is still
+	// its work while the harness tracks lineage.
+	return lineageRecorder()
 }
 
 var captureSites atomic.Bool
@@ -417,6 +419,12 @@ func trackStatement(rec recorder, query string, start time.Time) *openStatement 
 			s, rec = r.inner, r.outer
 		case *QueryStats:
 			s, rec = r, nil
+		case *detachedRecorder:
+			rec = r.binding.rec
+			continue
+		default:
+			rec = nil
+			continue
 		}
 		if !s.trackOpen.Load() {
 			continue
@@ -474,6 +482,11 @@ func finishStatement(rec recorder, open *openStatement, query string, rows int64
 	case *chainedStats:
 		r.inner.recordStatement(query, rows, d, open)
 		finishStatement(r.outer, open, query, rows, d)
+	case *detachedRecorder:
+		finishStatement(r.binding.rec, open, query, rows, d)
+		r.binding.note(r.binding.detached, query, rows, d)
+	default:
+		rec.record(query, rows, d)
 	}
 }
 

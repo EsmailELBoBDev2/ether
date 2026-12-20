@@ -79,6 +79,13 @@ func (a *App) nextBackgroundCompletion() <-chan struct{} {
 			return signal
 		}
 	}
+	if a.livetv != nil {
+		// A request that finds a viewer's Live TV availability due starts
+		// its check on the availability worker.
+		if signal := a.livetv.AppAvailabilityIdle(); signal != nil {
+			return signal
+		}
+	}
 	if a.availability != nil {
 		if signal := a.availability.GateSeedsIdle(); signal != nil {
 			return signal

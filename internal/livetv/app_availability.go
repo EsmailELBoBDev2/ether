@@ -15,6 +15,9 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
+	"github.com/braedonsaunders/ether/internal/lifecycle"
+	"github.com/braedonsaunders/ether/internal/perftrace"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 const (
@@ -69,6 +72,8 @@ type appAvailabilityCache struct {
 	mu      sync.Mutex
 	entries map[appAudience]*appAvailabilityEntry
 	work    chan func()
+	// active counts checks queued or running, for AppAvailabilityIdle.
+	active lifecycle.Activity
 	// guidesWarmed counts published guide snapshots: the event a selection
 	// waiting on a warming guide is checked again on.
 	guidesWarmed atomic.Uint64
@@ -220,19 +225,28 @@ func (s *Service) readAppAvailability(ctx context.Context, u *core.User, key app
 	if entry.check == nil && due {
 		viewer := *u
 		check := &appAvailabilityCheck{done: make(chan struct{})}
+		// The check runs on the availability worker, but the request that
+		// found it due started it: its statements are that request's.
+		requester := ctx
+		cache.active.Add()
 		select {
-		case cache.work <- func() { s.updateAppAvailability(key, entry, check, &viewer) }:
+		case cache.work <- func() {
+			defer cache.active.Done()
+			s.updateAppAvailability(requester, key, entry, check, &viewer)
+		}:
 			entry.check = check
 			cache.entries[key] = entry
 		default:
+			cache.active.Done()
 			return entry.availability, nil, core.ErrPreparing
 		}
 	}
 	return entry.availability, entry.check, nil
 }
 
-func (s *Service) updateAppAvailability(key appAudience, entry *appAvailabilityEntry, check *appAvailabilityCheck, u *core.User) {
-	ctx, cancel := context.WithTimeout(core.WithLiveApp(s.appAvailabilityContext, key.app), 10*time.Second)
+func (s *Service) updateAppAvailability(requester context.Context, key appAudience, entry *appAvailabilityEntry, check *appAvailabilityCheck, u *core.User) {
+	base := store.CarryQueryStats(perftrace.WithOrigin(s.appAvailabilityContext, "live tv app availability"), requester)
+	ctx, cancel := context.WithTimeout(core.WithLiveApp(base, key.app), 10*time.Second)
 	defer cancel()
 	// A guide published while this check runs may not be in its result.
 	warmed := s.appAvailability.guidesWarmed.Load()
@@ -314,6 +328,31 @@ func (s *Service) updateAppAvailability(key appAudience, entry *appAvailabilityE
 	if entry.guideWait || err == nil || homeReady {
 		entry.checked = time.Now()
 	}
+}
+
+// AppAvailabilityIdle returns nil when no availability check is queued or
+// running, or a signal closed when the last one finishes.
+func (s *Service) AppAvailabilityIdle() <-chan struct{} {
+	if s == nil {
+		return nil
+	}
+	return s.appAvailability.active.Idle()
+}
+
+// ExpireAppAvailability makes every viewer's availability due for a check
+// on its next read, as if appAvailabilityAge had passed. The performance
+// harness calls it so a measured request finds the same state at every
+// scale, however long its setup took.
+func (s *Service) ExpireAppAvailability() {
+	if s == nil {
+		return
+	}
+	cache := &s.appAvailability
+	cache.mu.Lock()
+	for _, entry := range cache.entries {
+		entry.checked = time.Time{}
+	}
+	cache.mu.Unlock()
 }
 
 func (s *Service) runAppAvailability() {

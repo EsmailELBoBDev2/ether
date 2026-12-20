@@ -481,7 +481,7 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 		}
 		return workers, nil
 	}
-	results, err := runner.SweepRoutes(ctx, viewers[0], viewers[1], inventory, filepath.Join("..", "conform", "profiles"), routeSweepSkips(), readTools, shard.includes, setup, progress)
+	results, err := runner.SweepRoutes(ctx, viewers[0], viewers[1], viewers[perfharness.RestrictedViewer], inventory, filepath.Join("..", "conform", "profiles"), routeSweepSkips(), readTools, shard.includes, setup, progress)
 	t.Logf("route sweep setup (%d workers): %s", workerCount, stats)
 	if err != nil {
 		t.Error(err)
@@ -600,8 +600,10 @@ func newRouteSweepWorker(ctx context.Context, opts Options, restore func() (rout
 			// Live TV keeps source settings for 30 wall-clock seconds.
 			// Startup and setup take longer at the larger scale, so whether
 			// a cold route read a source depended on how long they took.
-			// It reads every source it needs, at both scales.
+			// It reads every source it needs, at both scales. Viewer
+			// availability is checked every 30 seconds in the same way.
 			current.livetv.ExpireSourceCache()
+			current.livetv.ExpireAppAvailability()
 		},
 		IssueWebCode: func(ctx context.Context, viewerID int64) (string, error) {
 			grants, err := identity.NewGrants(current.db, current.users, time.Hour, nil, current.cfg)
@@ -627,12 +629,33 @@ func newRouteSweepWorker(ctx context.Context, opts Options, restore func() (rout
 				return trace, perfharness.SweepWork{}, nil
 			}
 			work, err := plans.measure(ctx, rec.Statements)
+			if err == nil && len(rec.Unattributed) != 0 {
+				err = routeSweepUnattributed(rec.Unattributed)
+			}
 			return trace, work, err
 		},
 	}, func() {
 		closeApp()
 		server.Close()
 	}
+}
+
+// routeSweepUnattributed fails a request during which the database ran
+// work that no request started and no origin names: it may be the
+// request's own work, lost from its count. The report names call sites,
+// never SQL text, which can carry literals.
+func routeSweepUnattributed(statements []store.StatementStat) error {
+	var total int64
+	sites := map[string]bool{}
+	for _, st := range statements {
+		total += st.Count
+		site, _, _ := strings.Cut(st.Site, " < ")
+		if site == "" {
+			site = "unknown site"
+		}
+		sites[site] = true
+	}
+	return fmt.Errorf("unattributed database work during the request: %d statements no request started and no origin names, at %s", total, strings.Join(slices.Sorted(maps.Keys(sites)), ", "))
 }
 
 func copyRouteSweepFiles(src, dst string) error {

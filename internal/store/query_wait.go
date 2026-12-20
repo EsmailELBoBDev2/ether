@@ -29,14 +29,22 @@ func trackQueryWait(ctx context.Context, kind queryWaitKind) func() {
 	if rec == nil {
 		return nil
 	}
-	for {
-		if chain, ok := rec.(*chainedStats); ok {
-			stats = append(stats, chain.inner)
-			rec = chain.outer
+	for rec != nil {
+		switch r := rec.(type) {
+		case *chainedStats:
+			stats = append(stats, r.inner)
+			rec = r.outer
 			continue
+		case *detachedRecorder:
+			rec = r.binding.rec
+			continue
+		case *QueryStats:
+			stats = append(stats, r)
 		}
-		stats = append(stats, rec.(*QueryStats))
 		break
+	}
+	if len(stats) == 0 {
+		return nil
 	}
 	wait := &queryWait{kind: kind, started: time.Now()}
 	for _, s := range stats {

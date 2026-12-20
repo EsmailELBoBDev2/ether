@@ -802,7 +802,7 @@ func (s stmtHold) execute(ctx context.Context, args []driver.NamedValue) (driver
 }
 
 func (s stmtHold) execRecorded(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
-	rec := withCensus(ctx, recorderFrom(ctx))
+	rec := withCensus(ctx, statementRecorder(ctx, s.conn.gate.lineageDomain()))
 	signal := slowSignalsEnabled(ctx)
 	if rec == nil && !signal {
 		return s.exec(ctx, args)
@@ -874,7 +874,7 @@ func (s stmtHold) rows(ctx context.Context, args []driver.NamedValue) (_ driver.
 }
 
 func (s stmtHold) queryRows(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
-	rec := withCensus(ctx, recorderFrom(ctx))
+	rec := withCensus(ctx, statementRecorder(ctx, s.conn.gate.lineageDomain()))
 	signal := slowSignalsEnabled(ctx)
 	if rec == nil && !signal {
 		return s.run(ctx, args)

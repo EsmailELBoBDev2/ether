@@ -112,6 +112,16 @@ func (g *Gather) Warn(format string, args ...any) {
 // to match the titles it read and save them.
 const AddonListReadTimeout = 2 * time.Minute
 
+// evaluationBudget bounds one evaluation of a collection or list row. An
+// add-on list gets its read limit plus time to match and keep what it read:
+// with equal limits the evaluation ends first and a partial read is lost.
+func evaluationBudget(sp core.CollectionSpec) time.Duration {
+	if pluginAddonID(sp) != "" {
+		return AddonListReadTimeout + 30*time.Second
+	}
+	return 2 * time.Minute
+}
+
 type previewContextKey struct{}
 
 // IsPreview reports whether a gather belongs to an owner-initiated preview.

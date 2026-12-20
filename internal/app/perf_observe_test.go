@@ -122,7 +122,8 @@ func TestPerfObserverTracesAndLogsChattyRequests(t *testing.T) {
 		t.Fatalf("statement breakdown = %+v", recs[0].Statements)
 	}
 	out := logs.String()
-	if !strings.Contains(out, "request over performance budget") || !strings.Contains(out, "route=/chatty") || strings.Contains(out, "route=/quiet") {
+	if !strings.Contains(out, "request over performance budget") || !strings.Contains(out, "route=/chatty") || strings.Contains(out, "route=/quiet") ||
+		!strings.Contains(out, "go_goroutines=") || !strings.Contains(out, "go_sched_latency_p99=") {
 		t.Fatalf("budget log = %s", out)
 	}
 	if strings.Contains(out, "secret") {
@@ -240,5 +241,46 @@ func TestStreamingResponseClassifiesLiveSoftSubtitles(t *testing.T) {
 		if got := streamingResponse(tc.ct, req); got != tc.want {
 			t.Errorf("streamingResponse(%q, %q) = %v, want %v", tc.ct, tc.path, got, tc.want)
 		}
+	}
+}
+
+// Opening a screen must never write. A fast GET that writes is below every
+// budget, so it is named on its own line with the statement that wrote.
+func TestPerfObserverNamesWritesOnReadRequests(t *testing.T) {
+	db, err := store.OpenPath(t.Context(), filepath.Join(t.TempDir(), "perf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(t.Context(), `CREATE TABLE probe_writes(id INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	p := newPerfObserver(slog.New(slog.NewTextHandler(&logs, nil)))
+	h := p.wrap("plex", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var one int
+		if err := db.QueryRowContext(r.Context(), `SELECT 1`).Scan(&one); err != nil {
+			t.Error(err)
+		}
+		if r.URL.Path != "/read" {
+			if _, err := db.ExecContext(r.Context(), `INSERT INTO probe_writes(id) VALUES(1)`); err != nil {
+				t.Error(err)
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	for _, req := range []*http.Request{
+		httptest.NewRequest(http.MethodGet, "/read", nil),
+		httptest.NewRequest(http.MethodPost, "/save", nil),
+		httptest.NewRequest(http.MethodGet, "/writes", nil),
+	} {
+		h.ServeHTTP(httptest.NewRecorder(), req)
+	}
+	p.close()
+	out := logs.String()
+	if strings.Count(out, "read request wrote to the database") != 1 || !strings.Contains(out, "route=/writes") ||
+		!strings.Contains(out, `write1="INSERT INTO probe_writes`) || strings.Contains(out, "route=/read") || strings.Contains(out, "route=/save") {
+		t.Fatalf("write log = %s", out)
 	}
 }

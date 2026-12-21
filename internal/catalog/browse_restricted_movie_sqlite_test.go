@@ -284,6 +284,7 @@ func TestSQLiteSparseMovieLabelReadsStayBounded(t *testing.T) {
 	small := measure(true, false)
 	seed(65, 4096)
 	large := measure(true, true)
+	t.Logf("sparse movie page/count/facet SQLite VM steps: %v -> %v", small, large)
 	for i, steps := range large {
 		if steps > small[i]+128 {
 			t.Errorf("read %d grew from %d to %d SQLite steps after adding unrelated movies", i, small[i], steps)

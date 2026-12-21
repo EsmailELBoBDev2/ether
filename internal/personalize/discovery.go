@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -181,16 +180,31 @@ func (d *Discovery) filterContinue(ctx context.Context, u *core.User, titles []c
 	if u == nil {
 		return out
 	}
-	// The viewer's hidden identities among the row's, in one read per 400
-	// titles instead of one per title.
+	// Episodes of the same show share a dismissal, even across batches.
 	hidden := map[core.RatingKey]bool{}
-	ids := make([]any, 0, len(titles))
+	ids := make([]core.RatingKey, 0, len(titles))
+	seen := make(map[core.RatingKey]bool, len(titles))
 	for i := range titles {
-		ids = append(ids, int64(discoveryIdentity(&titles[i])))
+		key := discoveryIdentity(&titles[i])
+		if !seen[key] {
+			ids = append(ids, key)
+			seen[key] = true
+		}
 	}
-	for start := 0; start < len(ids); start += 400 {
-		part := ids[start:min(start+400, len(ids))]
-		rows, e := d.db.QueryContext(ctx, `SELECT item_key FROM personalize_discovery_hidden WHERE user_id=? AND item_key IN (?`+strings.Repeat(",?", len(part)-1)+`)`, append([]any{u.ID}, part...)...)
+	dialect := store.DialectOf(d.db)
+	for part := range store.Chunks(ids, 400) {
+		source, arg := store.IntegerKeyRows(dialect, part)
+		query := `SELECT item_key FROM personalize_discovery_hidden WHERE user_id=? AND item_key IN (` + source + `)`
+		if dialect == store.SQLite {
+			// Start with one indexed viewer row. An empty dismissal list never
+			// expands the candidate keys, and a populated list probes only those keys.
+			query = store.SQLiteOnly + `SELECT hidden.item_key
+				FROM (SELECT user_id FROM personalize_discovery_hidden WHERE user_id=? LIMIT 1) AS viewer
+				CROSS JOIN json_each(?) AS wanted
+				CROSS JOIN personalize_discovery_hidden AS hidden
+				WHERE hidden.user_id=viewer.user_id AND hidden.item_key=wanted.value`
+		}
+		rows, e := d.db.QueryContext(ctx, query, u.ID, arg)
 		if e != nil {
 			return []core.Title{}
 		}
@@ -209,7 +223,7 @@ func (d *Discovery) filterContinue(ctx context.Context, u *core.User, titles []c
 	if !scoped && d.preparesPolicy(u) {
 		ctx = d.PreparePolicy(ctx, u, titles)
 	}
-	seen := map[core.RatingKey]bool{}
+	clear(seen)
 	for _, t := range titles {
 		k := discoveryIdentity(&t)
 		if seen[k] || hidden[k] || t.Adult || contentrating.Exceeds(t.ContentRating, u.MaxContentRating) || (!scoped && d.allowed != nil && !d.allowed(ctx, u, &t)) {

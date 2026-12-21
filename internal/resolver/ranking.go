@@ -33,24 +33,24 @@ import (
 
 // rankKeys are a candidate's standard comparer keys.
 type rankKeys struct {
-	sourceBand   int     // priority band when any Stremio add-on keeps its own order: lower first
-	addonOrder   int     // 1-based position in the add-on's response when UseAddonOrder is on; 0 otherwise
-	position     int     // place in the quality order: higher is better, 0 unlisted
-	height       int     // graded height (a starved or upscaled release one step down)
-	revision     int     // Proper/Repack, when the profile prefers revisions
-	protocol     bool    // the owner's preferred source protocol
-	pack         bool    // a season pack streamed for one episode
-	priority     int     // indexer priority: lower is better
-	torrent      bool    // a torrent (seeders and peers compare)
-	usenet       bool    // a Usenet post (age compares)
-	seeders      float64 // round(log10(seeders))
-	peers        float64 // round(log10(peers))
-	age          float64 // CompareAgeIfUsenet's bucket
-	hasAge       bool
-	size         float64 // size in 200 MB steps
-	reliability  float64 // learned indexer grab success
-	chapters     int
-	channelTrial bool
+	sourceBand  int     // priority band when any Stremio add-on keeps its own order: lower first
+	addonOrder  int     // 1-based position in the add-on's response when UseAddonOrder is on; 0 otherwise
+	position    int     // place in the quality order: higher is better, 0 unlisted
+	height      int     // graded height (a starved or upscaled release one step down)
+	revision    int     // Proper/Repack, when the profile prefers revisions
+	protocol    bool    // the owner's preferred source protocol
+	pack        bool    // a season pack streamed for one episode
+	priority    int     // indexer priority: lower is better
+	torrent     bool    // a torrent (seeders and peers compare)
+	usenet      bool    // a Usenet post (age compares)
+	seeders     float64 // round(log10(seeders))
+	peers       float64 // round(log10(peers))
+	age         float64 // CompareAgeIfUsenet's bucket
+	hasAge      bool
+	size        float64 // size in 200 MB steps
+	reliability float64 // learned indexer grab success
+	chapters    int
+	preload     bool
 }
 
 // Plex compares positive audio evidence only after picture quality.
@@ -157,7 +157,7 @@ func compareCandidateRanks(a, b candidate, chapterTiebreak bool) bool {
 	}
 	// A pack's size is the whole season's, so it compares with no
 	// single-episode release.
-	if !x.channelTrial && !y.channelTrial && x.pack == y.pack && x.size != y.size {
+	if !x.preload && !y.preload && x.pack == y.pack && x.size != y.size {
 		return x.size > y.size
 	}
 	// Tie-breaks.
@@ -178,7 +178,7 @@ func compareCandidateRanks(a, b candidate, chapterTiebreak bool) bool {
 	if chapterTiebreak && x.chapters != y.chapters {
 		return x.chapters > y.chapters
 	}
-	return x.channelTrial && y.channelTrial && a.rel.Size < b.rel.Size
+	return x.preload && y.preload && a.rel.Size > 0 && b.rel.Size > 0 && a.rel.Size < b.rel.Size
 }
 
 // compareFallbackRanks orders the profile gates shared by playback and plugin scoring.

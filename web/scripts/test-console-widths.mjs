@@ -44,6 +44,9 @@ try {
           if (!(size > 0 && size <= 3 && headline.getBoundingClientRect().width > size * rem)) {
             throw new Error("Unexpected severity column width: " + size + "rem");
           }
+          if (innerWidth < 1280 && headline.getBoundingClientRect().width < 16 * rem - 1) {
+            throw new Error("Problems headline was squeezed below 16rem");
+          }
           return innerWidth;
         }`,
       );

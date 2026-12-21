@@ -9,3 +9,4 @@
 - CI reports fixed query limits for Continue Watching and Home during upgrades.
 - CI reports database work for Live TV broadcasts and catch-up listings.
 - SQLite upgrades can reclaim a large database journal even when short writes keep arriving.
+- Connected accounts stops looking up Plex watch sync when Plex is disabled. Plex server mappings stay available.

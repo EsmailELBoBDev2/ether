@@ -24,6 +24,7 @@ function extraRoutes(route: Route) {
       const out = route(method, path, body);
       if (out !== undefined) {
         fake.state.calls.push({ method, path, body });
+        if (out instanceof Response) return out;
         return new Response(JSON.stringify(out), {
           status: 200,
           headers: { "Content-Type": "application/json" },
@@ -278,6 +279,9 @@ describe("Viewers", () => {
     expect(screen.queryByRole("button", { name: "Create invite link" })).toBeNull();
 
     fireEvent.click(within(signInTabs).getByRole("tab", { name: "Connected accounts" }));
+    expect(
+      await screen.findByRole("heading", { name: "Plex account sync" }, WAIT),
+    ).toBeInTheDocument();
     const simklSection = (await screen.findByText("Simkl", { selector: "h2" }, WAIT)).closest(
       "section",
     )!;
@@ -287,6 +291,39 @@ describe("Viewers", () => {
       "/services/simkl",
     );
   });
+
+  it.each([false, true])(
+    "skips Plex account sync when Plex is disabled (bootstrap enabled: %s)",
+    async (plexEnabled) => {
+      const watchPath = "/viewers/1/plex-watch";
+      const { fake } = renderApp(
+        "/viewers/1/sign-in?signin=sync",
+        { bootstrap: { plexEnabled } },
+        (server) => {
+          server.state.config.frontends = { plex: { enabled: false } };
+          extraRoutes((method, path) => {
+            if (method === "GET" && path === watchPath) {
+              return Response.json(
+                {
+                  error: {
+                    code: "not_found",
+                    message: "plex account watch state is not available",
+                  },
+                },
+                { status: 404 },
+              );
+            }
+          })(server);
+        },
+      );
+      expect(await screen.findByText("Living room PMS", {}, WAIT)).toBeInTheDocument();
+      expect(await screen.findByRole("heading", { name: "Simkl" }, WAIT)).toBeInTheDocument();
+      expect(calls(fake, "GET", "/viewers/1/plex-servers")).toHaveLength(1);
+      expect(calls(fake, "GET", watchPath)).toHaveLength(0);
+      expect(screen.queryByRole("heading", { name: "Plex account sync" })).toBeNull();
+      expect(screen.queryByText("plex account watch state is not available")).toBeNull();
+    },
+  );
 
   it("saves a viewer's parental controls from their Access tab", async () => {
     const { fake } = renderApp(

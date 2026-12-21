@@ -2575,7 +2575,7 @@ func (b *Broker) recordItemTimeline(ctx context.Context, a frontend.SessionAcces
 	} else if progress, ok := b.deps.Playback.(core.PlaybackTimeline); ok {
 		progress.PlaybackProgress(viewer.ID, clientKey(a.Protocol, a.Device), item, t.Position, t.State)
 	}
-	b.onTimeline(ctx, viewer, item, t)
+	b.onTimeline(ctx, viewer, item, *t)
 	return nil
 }
 

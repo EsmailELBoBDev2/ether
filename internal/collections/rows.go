@@ -103,6 +103,7 @@ func (s *Service) layoutStoredRow(ctx context.Context, user *core.User, row *spe
 	}
 	rctx, rcancel := context.WithTimeout(ctx, homeRowWait)
 	var keys []core.RatingKey
+	var err error
 	_, hasScopes := core.CollectionRowScopesFrom(ctx)
 	if core.PublishedCollectionReads(ctx) && !hasScopes && s.plainMemberViewer(user) && s.plainPersistedMembers(row) {
 		keys, err = s.mirror.CollectionMemberPrefix(rctx, row.id, rowItems+1)

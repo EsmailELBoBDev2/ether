@@ -114,4 +114,28 @@ func TestVersionCandidatePageMatchesSingleTitleReads(t *testing.T) {
 	if got := x.s.VersionCandidates(page, &movie); len(got) != 0 || stats.Queries() != 6 {
 		t.Fatalf("changed source generation should trigger a fresh title read: %v, %d statements", got, stats.Queries())
 	}
+
+	var pageKeys []core.RatingKey
+	pagePolicy := x.s.policy()
+	for i := range versionCandidatePageLimit {
+		key := core.MovieKey(int64(100 + i))
+		id := fmt.Sprintf("page-copy-%02d", i)
+		insert(key, id, "probe", "probe", "verified", pagePolicy, core.ProtocolUsenet, 1, now)
+		pageKeys = append(pageKeys, key)
+	}
+	for _, size := range []int{2, versionCandidatePageLimit} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			countedCtx, stats := store.WithQueryStats(t.Context())
+			page := x.s.WithVersionCandidatePage(countedCtx, pageKeys[:size])
+			for i, key := range pageKeys[:size] {
+				got := x.s.VersionCandidates(page, &core.Title{Key: key})
+				if len(got) != 1 || got[0].ID != fmt.Sprintf("page-copy-%02d", i) {
+					t.Fatalf("candidate at position %d = %v", i, got)
+				}
+			}
+			if stats.Queries() != 1 || stats.Rows() != int64(size) {
+				t.Fatalf("%d titles used %d statements and returned %d rows", size, stats.Queries(), stats.Rows())
+			}
+		})
+	}
 }

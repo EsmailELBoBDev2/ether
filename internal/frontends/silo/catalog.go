@@ -5,9 +5,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
@@ -488,10 +491,7 @@ func (i *instance) childItems(w http.ResponseWriter, r *http.Request) {
 		artworkBatch = frontend.MaxImagePageTitles
 	}
 	artwork := i.batchCardArtwork(r, v, token, page.Items, artworkBatch)
-	var seasonRollup map[int]map[string]any
-	if !episode {
-		seasonRollup = i.seasonWatchRollup(r, v, key)
-	}
+	seasonRollup := i.seasonWatchRollup(r, v, key, page.Items)
 	items := make([]any, 0, len(page.Items))
 	for _, t := range page.Items {
 		item := i.titleDTO(r, t, states[t.Key])
@@ -833,32 +833,81 @@ func (c *captureWriter) Header() http.Header         { return c.header }
 func (c *captureWriter) Write(b []byte) (int, error) { return c.body.Write(b) }
 func (c *captureWriter) WriteHeader(status int)      { c.status = status }
 
-// seasonWatchRollup reads the series' episodes and the viewer's watch state
-// once, so the season picker and its "mark season watched" action know which
-// seasons are already watched. A failure leaves seasons without user_data.
-func (i *instance) seasonWatchRollup(r *http.Request, v *frontend.Viewer, show frontend.RatingKey) map[int]map[string]any {
-	page, err := i.host.Experience.Children(r.Context(), v, device(r), show, frontend.ItemQuery{Recursive: true, Types: []frontend.MediaType{"episode"}})
-	if err != nil || len(page.Items) == 0 {
+const (
+	seasonRollupPage  = 200
+	seasonRollupPages = 50
+)
+
+// seasonWatchRollup reads the episodes of the rendered seasons and the viewer's
+// watch state, so the season picker and its "mark season watched" action know
+// which seasons are already watched. It pages to the end of the series: when
+// the full list cannot be read, seasons go out without user_data rather than
+// with a state judged on part of their episodes.
+func (i *instance) seasonWatchRollup(r *http.Request, v *frontend.Viewer, show frontend.RatingKey, items []frontend.Title) map[int]map[string]any {
+	rendered := map[int]bool{}
+	for _, t := range items {
+		if t.Type == "season" {
+			rendered[t.Season] = true
+		}
+	}
+	if len(rendered) == 0 {
 		return nil
 	}
-	keys := make([]frontend.RatingKey, 0, len(page.Items))
-	for _, t := range page.Items {
-		keys = append(keys, t.Key)
+	now := time.Now()
+	seen := map[frontend.RatingKey]bool{}
+	var episodes []frontend.Title
+	q := frontend.ItemQuery{Recursive: true, Types: []frontend.MediaType{"episode"}, Limit: seasonRollupPage}
+	for n := 0; ; n++ {
+		if n == seasonRollupPages {
+			return nil
+		}
+		page, err := i.host.Experience.Children(r.Context(), v, device(r), show, q)
+		if err != nil || page.ScanTruncated {
+			return nil
+		}
+		for _, t := range page.Items {
+			// An episode that has not aired yet does not keep a season unwatched.
+			if t.Type != "episode" || !rendered[t.Season] || seen[t.Key] || t.Released.After(now) {
+				continue
+			}
+			seen[t.Key] = true
+			episodes = append(episodes, t)
+		}
+		consumed := len(page.Items)
+		if !page.TotalExact && page.Total >= q.Offset+q.Limit {
+			// An indexed window can lose items to the final visibility check.
+			consumed = max(consumed, q.Limit)
+		}
+		q.Offset += consumed
+		if (page.TotalExact && q.Offset >= page.Total) || (!page.TotalExact && consumed < q.Limit) {
+			break
+		}
+		if consumed == 0 {
+			return nil
+		}
 	}
-	states, err := i.host.Experience.UserData(r.Context(), v, keys)
-	if err != nil {
+	if len(episodes) == 0 {
 		return nil
 	}
-	return rollupSeasons(page.Items, states)
+	states := make(map[frontend.RatingKey]frontend.WatchStatus, len(episodes))
+	for batch := range slices.Chunk(episodes, seasonRollupPage) {
+		keys := make([]frontend.RatingKey, 0, len(batch))
+		for _, t := range batch {
+			keys = append(keys, t.Key)
+		}
+		got, err := i.host.Experience.UserData(r.Context(), v, keys)
+		if err != nil {
+			return nil
+		}
+		maps.Copy(states, got)
+	}
+	return rollupSeasons(episodes, states)
 }
 
 func rollupSeasons(episodes []frontend.Title, states map[frontend.RatingKey]frontend.WatchStatus) map[int]map[string]any {
 	type counts struct{ total, watched, progressing int }
 	bySeason := map[int]*counts{}
 	for _, t := range episodes {
-		if t.Type != "episode" {
-			continue
-		}
 		c := bySeason[t.Season]
 		if c == nil {
 			c = &counts{}
@@ -876,7 +925,8 @@ func rollupSeasons(episodes []frontend.Title, states map[frontend.RatingKey]fron
 	out := make(map[int]map[string]any, len(bySeason))
 	for n, c := range bySeason {
 		out[n] = map[string]any{
-			"played":            c.total > 0 && c.watched == c.total,
+			"played":            c.watched == c.total,
+			"is_in_progress":    c.progressing > 0,
 			"watched_count":     c.watched,
 			"unplayed_count":    c.total - c.watched,
 			"in_progress_count": c.progressing,

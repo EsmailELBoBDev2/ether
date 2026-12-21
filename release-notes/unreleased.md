@@ -31,3 +31,5 @@
 - A planned shutdown that cuts no one’s playback short is logged without opening a problem.
 - Activity History shows whether the current source came from Usenet or a torrent, including after a source switch.
 - Plex’s Play Version menu uses source and media details to tell otherwise identical MKV choices apart.
+- France and Canadian French audio stay distinct in release labels and language preferences.
+- Before compacting a SQLite database, Ether checks space for both the working copy and the journal on the volumes SQLite uses.

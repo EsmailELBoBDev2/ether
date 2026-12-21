@@ -7,6 +7,7 @@ import (
 	"html"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -507,7 +508,7 @@ func TestLiveGuideDiscoveryBatchesChannelAndProgrammeReads(t *testing.T) {
 			tc.build(t, ctx)
 			var channels, programmes int64
 			for _, stmt := range stats.Statements() {
-				if strings.HasPrefix(stmt.SQL, `SELECT id, data FROM livetv_channels WHERE id IN (`) {
+				if isLiveGuideChannelBatch(stmt.SQL) {
 					channels += stmt.Count
 				}
 				if strings.Contains(stmt.SQL, `GROUP BY ch.source_id, ch.channel_id`) {
@@ -516,6 +517,46 @@ func TestLiveGuideDiscoveryBatchesChannelAndProgrammeReads(t *testing.T) {
 			}
 			if channels != 3 || programmes != 3 {
 				t.Fatalf("guide read batches: channels=%d programmes=%d, want 3 each", channels, programmes)
+			}
+		})
+	}
+}
+
+var liveGuideSQLiteChannelBatch = regexp.MustCompile(`^SELECT id, data FROM livetv_channels WHERE id IN \(\?(,\?)*\)$`)
+
+func isLiveGuideChannelBatch(query string) bool {
+	// QueryStats records PostgreSQL SQL before bind parameters are rewritten.
+	query = strings.Join(strings.Fields(query), " ")
+	return liveGuideSQLiteChannelBatch.MatchString(query) || query ==
+		`SELECT c.id, c.data FROM (SELECT DISTINCT value AS id FROM json_array_elements_text(CAST(? AS json))) wanted `+
+			`CROSS JOIN LATERAL ( SELECT id, data FROM livetv_channels WHERE id=wanted.id LIMIT 1 ) c`
+}
+
+func TestLiveGuideChannelBatchMatcher(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		query string
+		want  bool
+	}{
+		{"SQLite batch", `SELECT id, data FROM livetv_channels WHERE id IN (?,?,?)`, true},
+		{"SQLite tail batch", `SELECT id, data FROM livetv_channels WHERE id IN (?)`, true},
+		{"PostgreSQL batch", `SELECT c.id, c.data
+			FROM (SELECT DISTINCT value AS id FROM json_array_elements_text(CAST(? AS json))) wanted
+			CROSS JOIN LATERAL (
+				SELECT id, data FROM livetv_channels WHERE id=wanted.id LIMIT 1
+			) c`, true},
+		{"point read", `SELECT id, data FROM livetv_channels WHERE id=? LIMIT 1`, false},
+		{"channel projection", `SELECT c.id, c.data::jsonb ->> 'group' FROM livetv_channels c WHERE c.id IN (?)`, false},
+		{"channel subquery", `SELECT id, data FROM livetv_channels WHERE id IN (SELECT id FROM wanted)`, false},
+		{"unrelated lateral read", `SELECT c.id, c.data
+			FROM (SELECT DISTINCT value AS id FROM json_array_elements_text(CAST(? AS json))) wanted
+			CROSS JOIN LATERAL (
+				SELECT id, data FROM livetv_sources WHERE id=wanted.id LIMIT 1
+			) c`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isLiveGuideChannelBatch(tc.query); got != tc.want {
+				t.Fatalf("isLiveGuideChannelBatch(%q) = %t, want %t", tc.query, got, tc.want)
 			}
 		})
 	}

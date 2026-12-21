@@ -18,7 +18,7 @@ func TestProgressSeriesMembershipKeepsExactLibraryScope(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := c.db.ExecContext(ctx, `UPDATE catalog_titles SET manual_type='show', manual_library=CASE WHEN key=? THEN ? ELSE ? END WHERE key IN (?,?)`,
+	if _, err := c.db.ExecContext(ctx, `UPDATE catalog_titles SET manual_type='show', manual_library=CASE WHEN key=? THEN CAST(? AS BIGINT) ELSE CAST(? AS BIGINT) END WHERE key IN (?,?)`,
 		owned, libraryID, libraryID+1, owned, foreign); err != nil {
 		t.Fatal(err)
 	}

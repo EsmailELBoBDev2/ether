@@ -767,7 +767,7 @@ END`,
 // in the same transaction. A row the triggers already copied is the same
 // row: the table is what is true now, and the copy takes it again.
 func (w tableSwap) copyTurn(ctx context.Context, db *sql.DB, plan swapPlan, cursor string) error {
-	_, err := runOnlineStep(ctx, db, func(ctx context.Context, tx *sql.Tx) (bool, error) {
+	_, err := runOnlineStep(withSQLiteIndexBuild(ctx), db, func(ctx context.Context, tx *sql.Tx) (bool, error) {
 		defer swapTurnHeld(ctx, time.Now())
 		holdCensusIndexBuild(ctx, w.swap)
 		from := quoteIdent(w.table)

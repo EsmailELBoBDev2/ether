@@ -35,8 +35,7 @@ type CensusCounts struct {
 	ReadTxns, WriteTxns int64
 	// SQLite writer turns taken, by the class the gate gave them:
 	// Foreground (a client's), Background (WithSQLiteBackgroundWriter) and
-	// IndexBuild (a background turn admitted only while no foreground
-	// writer waits).
+	// IndexBuild (a background turn building an index or copying its table).
 	ForegroundTurns, BackgroundTurns, IndexBuildTurns int64
 	// QueuedBehindIndexBuild counts client (foreground) writers of this
 	// origin that found an online index build holding the writer and queued

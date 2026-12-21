@@ -1,11 +1,13 @@
 package app
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/perftrace"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // regressionTickerOrigin names the deliberate regression below.
@@ -61,5 +63,10 @@ func TestDatabaseCensusCatchesABackgroundWriter(t *testing.T) {
 	t.Run("upgrade", func(t *testing.T) {
 		c := runUpgradeCensus(t, backend, scale, settle, window, startWriteTicker)
 		named(t, "the upgrade gate", upgradeCensusFailures(c))
+		if backend == "sqlite" && !slices.ContainsFunc(c.origins, func(o store.CensusOrigin) bool {
+			return o.Origin == regressionTickerOrigin && o.QueuedBehindIndexBuild > 0
+		}) {
+			t.Errorf("the SQLite census did not record the one-second write ticker queueing behind %s", c.index)
+		}
 	})
 }

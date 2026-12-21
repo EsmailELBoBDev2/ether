@@ -319,7 +319,7 @@ func buildIndexTurnIf(ctx context.Context, db *sql.DB, index SQLiteIndex, wanted
 	if gate != nil {
 		promoted = gate.indexBuilds.promoted.Load()
 	}
-	_, err = runOnlineStep(turn, db, func(ctx context.Context, tx *sql.Tx) (bool, error) {
+	_, err = runOnlineStep(withSQLiteIndexBuild(turn), db, func(ctx context.Context, tx *sql.Tx) (bool, error) {
 		began := time.Now()
 		defer func() { held = time.Since(began) }()
 		// The schema may have changed while the turn waited.

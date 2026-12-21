@@ -120,8 +120,7 @@ type writeGate struct {
 	// swaps is what the online index swaps of this database share
 	// (sqlite_table_swap.go).
 	swaps swapRegistry
-	// holderIndexBuild says the holder's turn is an online index build's
-	// (withSQLiteIdleWriter).
+	// holderIndexBuild says the holder's turn serves an online index build.
 	holderIndexBuild bool
 	// bgHeld, while background writers are held (holdBackground), is
 	// closed when the last hold ends; bgHolds counts the holds and
@@ -521,6 +520,14 @@ func withSQLiteIdleWriter(ctx context.Context) context.Context {
 	return context.WithValue(ctx, sqliteIdleWriterKey{}, true)
 }
 
+type sqliteIndexBuildKey struct{}
+
+// withSQLiteIndexBuild identifies a build's writer turn for the census.
+// It keeps the usual queue policy for in-place builds and table copies.
+func withSQLiteIndexBuild(ctx context.Context) context.Context {
+	return context.WithValue(ctx, sqliteIndexBuildKey{}, true)
+}
+
 type writerWaiter struct {
 	ready    chan struct{}
 	sequence uint64
@@ -579,6 +586,7 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 	// the WAL holding nothing (see wal_hold.go).
 	chunk := lowPriority && ctx.Value(sqliteChunkWriterKey{}) != nil
 	idle := lowPriority && ctx.Value(sqliteIdleWriterKey{}) != nil
+	indexBuild := idle || (lowPriority && ctx.Value(sqliteIndexBuildKey{}) != nil)
 	g.mu.Lock()
 	if chunk && g.walHold != nil {
 		g.mu.Unlock()
@@ -588,7 +596,7 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 		// A free slot means no writer waits, foreground or background.
 		g.mu.Unlock()
 		g.held(chunk)
-		g.holdIndexBuild(ctx, lowPriority, idle)
+		g.holdIndexBuild(ctx, lowPriority, indexBuild)
 		return nil
 	}
 	if ctx.Value(noSQLiteWriterWaitKey{}) != nil {
@@ -654,7 +662,7 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 				return writerWaitError(err)
 			}
 			g.held(chunk)
-			g.holdIndexBuild(ctx, lowPriority, idle)
+			g.holdIndexBuild(ctx, lowPriority, indexBuild)
 			wait := time.Since(start)
 			args := []any{"wait", wait}
 			if prior != "" && !priorStart.IsZero() {

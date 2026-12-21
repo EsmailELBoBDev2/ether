@@ -210,10 +210,7 @@ func TestUpgradeBackfillWhileWriting(t *testing.T) {
 	if failed := store.UpgradeProgress(ctx, db).Failed; len(failed) != 0 {
 		failures = append(failures, fmt.Sprintf("the online upgrade failed: %v", failed))
 	}
-	for _, failure := range failures {
-		fmt.Fprintf(&report, "\n- %s", failure)
-	}
-	fmt.Fprintln(&report)
+	writeCensusFindings(&report, censusFindings{failures: failures})
 	t.Log("\n" + report.String())
 	if path := os.Getenv(dbCensusReportEnv); path != "" {
 		f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)

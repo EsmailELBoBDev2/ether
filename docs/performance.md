@@ -393,7 +393,11 @@ build holds, and unless the upgrade finishes once the hold is released.
 one-second write ticker and requires both gates to name it.
 
 All three run in the route sweep workflow's `db-census` job on SQLite and
-PostgreSQL. Locally:
+PostgreSQL. In ordinary CI, idle and upgrade census allowances, scale counts
+and missing origin instrumentation are reported in the job summary and
+census artifact. Fixtures, server boot, writer priority, request success
+and upgrade progress still gate CI. Manual census runs keep strict work
+budgets. Locally:
 
 ```sh
 ETHER_ROUTE_SWEEP_SQLITE_FIXTURES=DIR go test ./internal/app \

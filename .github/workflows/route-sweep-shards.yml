@@ -188,11 +188,8 @@ jobs:
         shell: bash
         run: docker exec "$PG_CONTAINER" sh -c 'df -hT "$PGDATA"; df -i "$PGDATA"' || true
 
-  # The idle database census (internal/app/db_census_test.go): the whole
-  # server on both fixtures, idle on a fake clock, must not write, begin
-  # transactions or read more at 10x, and must not let background work take
-  # the writer from an online index build. Its own job, beside the shards,
-  # so neither waits for the other.
+  # Measure idle database work on both fixtures. The census reports work
+  # budgets and gates writer priority, viewer service and upgrade progress.
   db-census:
     name: Idle database census (${{ inputs.backend }})
     timeout-minutes: 60
@@ -264,8 +261,10 @@ jobs:
           wait "$large" || status=1
           exit "$status"
       - name: Census idle and online upgrade database activity
+        id: census
         env:
           BACKEND: ${{ inputs.backend }}
+          ETHER_PERF_CI_RELEASE_GATE: "1"
           ETHER_PERF_GATE_PG: ${{ inputs.backend == 'postgres' && 'postgres://ether:ether@127.0.0.1:5432/ether?sslmode=disable' || '' }}
         shell: bash
         run: |
@@ -274,6 +273,29 @@ jobs:
           bash scripts/ci/checks.sh run go test ./internal/app \
             -run '^(TestIdleDatabaseCensus|TestUpgradeIndexBuildAtIdle|TestUpgradeBackfillWhileWriting|TestDatabaseCensusCatchesABackgroundWriter)$' \
             -count=1 -timeout 50m -v
+      - name: Publish database census summary
+        if: always()
+        env:
+          BACKEND: ${{ inputs.backend }}
+          CENSUS_OUTCOME: ${{ steps.census.outcome }}
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/db-census/db-census-$BACKEND.md"
+          sections=0
+          {
+            printf '### Database census (%s)\n\n' "$BACKEND"
+            if [ -s "$report" ]; then
+              sections=$(awk '/^Census verdicts: [0-9]+ blocking, [0-9]+ report-only\.$/ { n++ } END { print n+0 }' "$report")
+              awk '/^Census verdicts: [0-9]+ blocking, [0-9]+ report-only\.$/ { blocking += $3; diagnostics += $5 }
+                END { printf "Blocking findings: %d. Report-only database work findings: %d.\n", blocking, diagnostics }' "$report"
+            fi
+            printf 'Completed report sections: %s of 3. Census step outcome: %s.\n' "$sections" "$CENSUS_OUTCOME"
+            printf '\nThe db-census-%s artifact contains the census tables and finding details.\n' "$BACKEND"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$CENSUS_OUTCOME" = success ] && [ "$sections" -ne 3 ]; then
+            echo '::error::The successful census did not write all three report sections'
+            exit 1
+          fi
       - name: Retain the census
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

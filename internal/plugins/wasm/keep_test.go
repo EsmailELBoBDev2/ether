@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,13 +23,26 @@ func TestKeepHotFacts(t *testing.T) {
 			defer p.Close()
 			playAfterLoad := p.hot.snapshot()
 			keep, play := core.WithKeptBackground(t.Context()), core.WithExplicitPlay(t.Context())
+			// Prove Play has a real, idle hot instance before starting the cold
+			// Keep build. This fixture lease cannot queue or trigger a refill.
+			playInstance, playLease, err := p.hot.getForRouteNow(play, "test readiness")
+			if err != nil {
+				t.Fatalf("Play fixture has no ready hot instance after load: %v (pool %+v)", err, playAfterLoad)
+			}
+			p.hot.putLease(playInstance, playLease, true)
 			a := Candidate{ReleaseID: "same", Facts: json.RawMessage(`{"resolution":720,"group":"A"}`)}
 			b := Candidate{ReleaseID: "same", Facts: json.RawMessage(`{"resolution":2160,"group":"B"}`)}
 			build := p.keepHot.makeFn
 			built := make(chan bool, 1)
+			// Keep is still cold when Play runs. Leave the Keep build in flight
+			// without racing QuickJS initialization against Play's lease budget.
+			allowKeepBuild := make(chan struct{})
+			releaseKeepBuild := sync.OnceFunc(func() { close(allowKeepBuild) })
+			defer releaseKeepBuild()
 			p.keepHot.makeFn = func(ctx context.Context) (instance, error) {
 				_, limited := ctx.Deadline()
 				built <- limited
+				<-allowKeepBuild
 				return build(ctx)
 			}
 			call := func(ctx context.Context, c Candidate, want bool) Outcome {
@@ -70,6 +84,10 @@ func TestKeepHotFacts(t *testing.T) {
 			if out := call(play, b, true); out.Status != StatusOK || out.MemoHits != 0 {
 				t.Fatal("Play", out)
 			}
+			if state := p.keepHot.snapshot(); state.Building != 1 || state.Idle != 0 || state.InUse != 0 {
+				t.Fatalf("Play ran without an isolated cold Keep build: %+v", state)
+			}
+			releaseKeepBuild()
 			in, err := p.keepHot.get(t.Context())
 			if err != nil {
 				t.Fatal(err)

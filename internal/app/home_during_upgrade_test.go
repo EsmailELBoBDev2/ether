@@ -2,6 +2,10 @@ package app
 
 import (
 	"context"
+	"maps"
+	"path"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/store"
@@ -44,7 +48,13 @@ func TestHomeDuringUpgradeIsConstantAndCached(t *testing.T) {
 		}
 		byScale[scale] = map[string]measured{}
 		for _, route := range f.routes {
-			cold := f.read(t, route)
+			cold := func() homeUpgradeRead {
+				if route.name == "plex" && route.path == "/hubs" {
+					store.CaptureCallSites(true)
+					defer store.CaptureCallSites(false)
+				}
+				return f.read(t, route)
+			}()
 			// The first read can start a library pool or model build whose
 			// publication is an event a partial Home is rebuilt on. Allow
 			// for those; a Home rebuilt on every read never settles.
@@ -76,6 +86,9 @@ func TestHomeDuringUpgradeIsConstantAndCached(t *testing.T) {
 		// work per title or per hub moves by hundreds.
 		if l.cold.stmts > s.cold.stmts+3 {
 			t.Errorf("%s: cold Home grew with the library: %d statements at 1×, %d at 10×", path, s.cold.stmts, l.cold.stmts)
+			if path == "/hubs" {
+				logColdPlexHubsDifference(t, s.cold, l.cold)
+			}
 		}
 		if l.cold.rows > s.cold.rows+s.cold.rows/5+50 {
 			t.Errorf("%s: cold Home rows grew with the library: %d at 1×, %d at 10×", path, s.cold.rows, l.cold.rows)
@@ -85,6 +98,41 @@ func TestHomeDuringUpgradeIsConstantAndCached(t *testing.T) {
 		}
 		if l.admission > s.admission {
 			t.Errorf("%s: Local folders admission is read per card: %d statements at 1×, %d at 10×", path, s.admission, l.admission)
+		}
+	}
+}
+
+func logColdPlexHubsDifference(t *testing.T, small, large homeUpgradeRead) {
+	t.Helper()
+	t.Logf("/hubs cold responses: 1× partial=%t, 10× partial=%t", small.partial, large.partial)
+
+	type work struct{ calls, rows int64 }
+	bySource := map[string][2]work{}
+	for i, read := range [2]homeUpgradeRead{small, large} {
+		for _, statement := range read.statements {
+			// Keep the first source frame and strip any machine-specific path.
+			frame, _, _ := strings.Cut(statement.Site, " < ")
+			frame = strings.ReplaceAll(frame, `\`, "/")
+			source := "(unknown source)"
+			if frame != "" {
+				if relative, ok := strings.CutPrefix(frame, "internal/"); ok {
+					source = "internal/" + relative
+				} else if _, relative, ok := strings.Cut(frame, "/internal/"); ok {
+					source = "internal/" + relative
+				} else {
+					source = path.Base(frame)
+				}
+			}
+			pair := bySource[source]
+			pair[i].calls += statement.Count
+			pair[i].rows += statement.Rows
+			bySource[source] = pair
+		}
+	}
+	for _, source := range slices.Sorted(maps.Keys(bySource)) {
+		pair := bySource[source]
+		if pair[0] != pair[1] {
+			t.Logf("/hubs cold %s: 1× %d calls %d rows, 10× %d calls %d rows", source, pair[0].calls, pair[0].rows, pair[1].calls, pair[1].rows)
 		}
 	}
 }

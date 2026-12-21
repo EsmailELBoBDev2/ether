@@ -472,14 +472,23 @@ func (b *builder) candidates(files []*postedFile) []candidate {
 	}
 	b.rel.infoMu.RLock()
 	defer b.rel.infoMu.RUnlock()
-	var out []candidate
+	var out, possible []candidate
+	add := func(c candidate, info nzb.FileInfo) {
+		switch {
+		case info.Sample || info.Extra:
+		case info.PossibleExtra:
+			possible = append(possible, c)
+		default:
+			out = append(out, c)
+		}
+	}
 	for _, pf := range files {
 		if b.rel.targetFiles != nil && !b.rel.targetFiles[pf] {
 			continue
 		}
 		f := pf.file
-		if (f.Info.Kind == nzb.KindVideo || f.Info.Kind == nzb.KindISO) && !f.Info.Sample && !f.Info.Extra {
-			out = append(out, candidate{kind: f.Info.Kind, files: []*postedFile{pf}, bytes: f.Bytes()})
+		if f.Info.Kind == nzb.KindVideo || f.Info.Kind == nzb.KindISO {
+			add(candidate{kind: f.Info.Kind, files: []*postedFile{pf}, bytes: f.Bytes()}, f.Info)
 		}
 	}
 	archives := b.rel.playbackArchivePlanLocked()
@@ -491,11 +500,12 @@ func (b *builder) candidates(files []*postedFile) []candidate {
 				continue // e.g. a split .iso; "name.2024.001" stays (sniffed)
 			}
 		}
-		if len(s.Volumes) > 0 && s.Volumes[0].Info.Sample {
-			continue
+		if len(s.Volumes) > 0 {
+			add(candidate{kind: s.Kind, set: s.Set, bytes: s.Bytes(), files: s.files}, s.Volumes[0].Info)
 		}
-		c := candidate{kind: s.Kind, set: s.Set, bytes: s.Bytes(), files: s.files}
-		out = append(out, c)
+	}
+	if len(out) == 0 && len(possible) == 1 {
+		out = possible
 	}
 	for i := range out {
 		out[i].stereo = releaseparse.IsStereo(releaseparse.StereoName(out[i].files[0].Name()))

@@ -8,15 +8,15 @@ import (
 	"maps"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // interruptedRestoreDump is a small real dump, its import into a new
 // database, and a new target with a changed migration seed.
-func interruptedRestoreDump(t *testing.T) (dump []byte, clean, dst *sql.DB) {
+func interruptedRestoreDump(t *testing.T, ctx context.Context) (dump []byte, clean, dst *sql.DB) {
 	t.Helper()
-	ctx := context.Background()
 	src := store.OpenTest(t)
 	if store.DialectOf(src) != store.Postgres {
 		t.Skip("set ETHER_TEST_POSTGRES: only PostgreSQL restores commit in steps")
@@ -114,8 +114,11 @@ func compareShapes(t *testing.T, what string, got, want map[string]string) {
 // target as it was; a crash part way must keep the server off the database
 // until a retry, which must then end exactly where a clean restore does.
 func TestInterruptedPostgresRestoreRetry(t *testing.T) {
-	ctx := context.Background()
-	dump, clean, dst := interruptedRestoreDump(t)
+	// The restore rebuilds the tally horizon from its clock. Use the same
+	// instant for the clean restore and retry, however long recovery takes.
+	restoreNow := time.Date(2024, time.January, 1, 0, 0, 0, 0, time.UTC)
+	ctx := store.WithRestoreNow(t.Context(), restoreNow)
+	dump, clean, dst := interruptedRestoreDump(t, ctx)
 	truncated := dump[:len(dump)*2/3]
 	before := schemaShape(t, dst)
 
@@ -149,13 +152,20 @@ func TestInterruptedPostgresRestoreRetry(t *testing.T) {
 		t.Fatalf("after the retry: %v", err)
 	}
 	compareShapes(t, "retry against a clean restore", schemaShape(t, dst), schemaShape(t, clean))
+	var horizon int64
+	if err := dst.QueryRowContext(ctx, "SELECT ts FROM catalog_tally_horizon WHERE id=1").Scan(&horizon); err != nil {
+		t.Fatal(err)
+	}
+	if horizon != restoreNow.Unix() {
+		t.Fatalf("after the retry: tally horizon = %d, want %d", horizon, restoreNow.Unix())
+	}
 }
 
 // The record of an unfinished restore keeps the rows of the schema it
 // began under. After an update of Ether, the reset is refused, untouched.
 func TestInterruptedPostgresRestoreRefusedAfterUpdate(t *testing.T) {
 	ctx := context.Background()
-	dump, _, dst := interruptedRestoreDump(t)
+	dump, _, dst := interruptedRestoreDump(t, ctx)
 	stop := store.SimulateRestoreCrash(t)
 	if err := store.ImportLogical(ctx, dst, bytes.NewReader(dump[:len(dump)*2/3])); err == nil {
 		t.Fatal("a truncated dump imported")

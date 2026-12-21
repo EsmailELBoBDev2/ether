@@ -471,19 +471,21 @@ func (s *Server) serveExtraPlayback(w http.ResponseWriter, r *http.Request, pr *
 			p.opts.MaxBitrateKbps = limit
 		}
 	}
-	// The trailer masks the feature's startup cost: warm it now.
-	feature := s.featureForExtra(pr, e)
-	// iOS can transition directly from a pre-roll decision to the feature's
-	// start URL without requesting another decision.
-	if feature != 0 {
-		s.armDecision(pr, feature)
+	decision := strings.HasSuffix(r.URL.Path, "/decision")
+	if r.Method != http.MethodHead {
+		// iOS can start the feature after a pre-roll without asking for another
+		// decision. Arm it and warm it while the trailer plays.
+		feature := s.featureForExtra(pr, e)
+		if feature != 0 {
+			s.armDecision(pr, feature)
+		}
+		if !decision {
+			s.rememberPlayingExtra(pr, feature, key)
+		}
+		s.prewarmFeature(ctx, pr, feature, p.caps)
 	}
-	if !strings.HasSuffix(r.URL.Path, "/decision") {
-		s.rememberPlayingExtra(pr, feature, key)
-	}
-	s.prewarmFeature(ctx, pr, feature, p.caps)
 	switch {
-	case strings.HasSuffix(r.URL.Path, "/decision"):
+	case decision:
 		s.extraDecision(w, r, pr, p, e, parent)
 	case strings.HasSuffix(r.URL.Path, "/start.mpd"):
 		p.protocol = frontend.ProtocolDASH
@@ -497,17 +499,38 @@ func (s *Server) serveExtraPlayback(w http.ResponseWriter, r *http.Request, pr *
 	}
 }
 
-// prepareExtra records the decision for the start endpoints and transcode stop.
+// prepareExtra plans playback and records the decision for start and stop.
+// A HEAD probe checks ownership and plans without reserving or publishing a session.
 // Streamable extras can use their advertised tracks for a decision. A client
 // requesting conversion still gets a resolved, probed input at transcode start.
 func (s *Server) prepareExtra(ctx context.Context, pr *Request, p *playRequest, e frontend.ExtraClip, decisionOnly bool) (*extraSession, error) {
-	if !s.transcodes.claim(p.sessionID, pr.User.ID, pr.ClientID, s.now()) {
+	head := frontend.IsPlaybackProbe(ctx)
+	if head {
+		if s.transcodes.checkPlaybackOwner(p.sessionID, pr.User.ID, pr.ClientID) != nil {
+			return nil, frontend.ErrUnauthorized
+		}
+	} else if !s.transcodes.claim(p.sessionID, pr.User.ID, pr.ClientID, s.now()) {
 		return nil, frontend.ErrUnauthorized
 	}
 	info := extraEstimateInfo(e)
 	var resolved frontend.ResolvedExtra
 	progressive, ok := s.extrasSource().(frontend.ProgressiveExtraStreams)
-	if !decisionOnly || !ok || e.Source == prerollSource || !progressive.CanStreamExtra(e) {
+	advertised := decisionOnly && ok && e.Source != prerollSource && progressive.CanStreamExtra(e)
+	if head {
+		// Resolve can fill the trailer cache. Use the facts we already have.
+		if e.Source == prerollSource {
+			clip, ok := s.prerollsClip(ctx, e.Key)
+			if !ok {
+				return nil, frontend.ErrNotFound
+			}
+			info = frontend.PrerollMediaInfo(clip)
+		} else if !advertised && s.extraPlay != nil {
+			if prior, ok := s.extraPlay.get(p.sessionID); ok && prior.extra.Key == e.Key && prior.userID == pr.User.ID && prior.clientID == pr.ClientID && prior.resolved.Input() != "" &&
+				(prior.resolved.Expires.IsZero() || s.now().Before(prior.resolved.Expires)) {
+				info, resolved = prior.info, prior.resolved
+			}
+		}
+	} else if !advertised {
 		var err error
 		resolved, err = s.resolveExtra(ctx, e)
 		if err != nil {
@@ -549,6 +572,9 @@ func (s *Server) prepareExtra(ctx context.Context, pr *Request, p *playRequest, 
 	}
 	if extraCaps.NoVideoTranscode && info.Video() != nil && dec.Kind == frontend.DecisionTranscode && !dec.VideoCopy {
 		return nil, frontend.ErrVideoTranscodingDisabled
+	}
+	if head {
+		return &extraSession{info: info, decision: dec, resolved: resolved}, nil
 	}
 	sessionCaps := p.caps
 	if sessionCaps.Product == "" {
@@ -662,6 +688,19 @@ func (s *Server) extraDecision(w http.ResponseWriter, r *http.Request, pr *Reque
 		s.write(w, r, mc)
 		return
 	}
+	if r.Method == http.MethodHead {
+		if pr.versionErr != nil {
+			s.write(w, r, nil)
+			return
+		}
+		// Rendering the body binds stream IDs. Omit its length on a probe.
+		w.Header().Set("Content-Type", pr.Format.ContentType())
+		if w.Header().Get("Cache-Control") == "" {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	syn := &frontend.Title{Key: e.Key, Type: frontend.TypeMovie, Title: e.Title, Runtime: sess.info.Duration}
 	ps := &frontend.PlaySession{ID: "extra:" + p.sessionID, UserID: pr.User.ID, ClientID: pr.ClientID, Key: e.Key, Info: sess.info, StartedAt: s.now()}
 	md := s.extraMetadata(ctx, e, parent, false)
@@ -694,6 +733,10 @@ func (s *Server) extraStart(w http.ResponseWriter, r *http.Request, pr *Request,
 	ctx := r.Context()
 	if s.transcoder() == nil {
 		writeHTTPError(w, http.StatusServiceUnavailable)
+		return
+	}
+	if r.Method == http.MethodHead {
+		s.extraStartHead(w, r, pr, p, e, dash)
 		return
 	}
 	unlockOwner, locked := s.lockPlaybackRequest(w, r)
@@ -842,6 +885,42 @@ func (s *Server) extraStart(w http.ResponseWriter, r *http.Request, pr *Request,
 	unlockEncoder()
 	unlockOwner()
 	writeMasterPlaylist(w, r, body)
+}
+
+// extraStartHead describes the output without starting or replacing an encoder.
+func (s *Server) extraStartHead(w http.ResponseWriter, r *http.Request, pr *Request, p playRequest, e frontend.ExtraClip, dash bool) {
+	ctx := r.Context()
+	sess, err := s.prepareExtra(ctx, pr, &p, e, false)
+	if err != nil {
+		switch {
+		case errors.Is(err, frontend.ErrUnauthorized):
+			writeHTTPError(w, http.StatusForbidden)
+		case e.Source == prerollSource:
+			s.writeErr(w, r, err)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+		return
+	}
+	if sess.resolved.LocalPath == "" && sess.resolved.URL != "" {
+		if proxy, err := s.extraRemoteProxy(sess.resolved.URL); err != nil || proxy != nil {
+			writeHTTPError(w, http.StatusBadGateway)
+			return
+		}
+	}
+	h := w.Header()
+	h.Set("Cache-Control", "no-cache")
+	switch {
+	case dash:
+		h.Set("Content-Type", "application/dash+xml")
+	case p.protocol == frontend.ProtocolHTTP:
+		h.Set("Content-Type", "video/x-matroska")
+		h.Set("Accept-Ranges", "none")
+		h.Set("Cache-Control", "no-store")
+	default:
+		h.Set("Content-Type", "application/vnd.apple.mpegurl")
+	}
+	w.WriteHeader(http.StatusOK)
 }
 
 // handleExtraPart serves complete cached extras with byte-range support,

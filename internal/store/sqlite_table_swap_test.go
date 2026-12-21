@@ -45,6 +45,67 @@ func TestSwapRoomUsesDatabaseDirectory(t *testing.T) {
 	}
 }
 
+func TestSwapRoomCountsOnlyTableAndItsIndexes(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "ether.db")
+	defer AccountSQLiteWork(path)()
+	db, err := OpenPath(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, `
+		CREATE TABLE plain(id INTEGER PRIMARY KEY);
+		INSERT INTO plain VALUES(1);
+		CREATE TABLE items(id INTEGER PRIMARY KEY, tag TEXT UNIQUE, score INTEGER, payload BLOB);
+		CREATE INDEX items_score ON items(score);
+		CREATE INDEX items_payload ON items(payload) WHERE score>0;
+		INSERT INTO items VALUES (1,'one',1,zeroblob(24000)), (2,'two',2,zeroblob(48000));
+		CREATE VIRTUAL TABLE docs_fts USING fts5(body);
+		INSERT INTO docs_fts(body) VALUES (hex(zeroblob(16000)) || ' words');
+		CREATE TABLE unrelated(id INTEGER PRIMARY KEY, payload BLOB);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	var overflow int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM dbstat WHERE name IN ('items','items_payload','docs_fts_content') AND pagetype='overflow'`).Scan(&overflow); err != nil || overflow == 0 {
+		t.Fatalf("fixture does not exercise overflow pages: count=%d err=%v", overflow, err)
+	}
+	const pageBytes = `SELECT COALESCE(SUM(pgsize),0) FROM dbstat('main') WHERE name=? OR name IN (
+		SELECT name FROM main.sqlite_schema WHERE type='index' AND tbl_name=?)`
+	for _, table := range []string{"plain", "items", "docs_fts", "docs_fts_data", "docs_fts_content", "docs_fts_idx", "docs_fts_docsize", "docs_fts_config"} {
+		var want int64
+		if err := db.QueryRowContext(ctx, pageBytes, table, table).Scan(&want); err != nil {
+			t.Fatal(err)
+		}
+		if _, got, err := swapRoom(ctx, db, table); err != nil || got != swapDiskFactor*want {
+			t.Fatalf("swapRoom(%q) needs %d bytes, want %d: %v", table, got, swapDiskFactor*want, err)
+		}
+	}
+
+	measure := func() (int64, int64) {
+		t.Helper()
+		before := SQLiteWork(path)[swapRoomBytesSQL]
+		_, need, err := swapRoom(ctx, db, "items")
+		if err != nil {
+			t.Fatal(err)
+		}
+		after := SQLiteWork(path)[swapRoomBytesSQL]
+		if after.Runs-before.Runs != 1 || after.Pages <= before.Pages {
+			t.Fatalf("missing size-query accounting: before %+v, after %+v", before, after)
+		}
+		return need, after.Pages - before.Pages
+	}
+	need, reads := measure()
+	if _, err := db.ExecContext(ctx, `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<64)
+		INSERT INTO unrelated(payload) SELECT zeroblob(65536) FROM n`); err != nil {
+		t.Fatal(err)
+	}
+	if gotNeed, gotReads := measure(); gotNeed != need || gotReads > reads+8 {
+		t.Fatalf("unrelated B-tree changed preflight: bytes %d -> %d, pages read %d -> %d", need, gotNeed, reads, gotReads)
+	}
+}
+
 // swapRankRegistry registers a large derived WITHOUT ROWID table like
 // catalog_person_title_rank: kept by a trigger on another table, read by a
 // view, with one named index that the next migration replaces.

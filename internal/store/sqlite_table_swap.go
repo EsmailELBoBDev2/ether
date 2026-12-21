@@ -523,13 +523,22 @@ func uniqueKeys(ctx context.Context, q queryer, table string) (keys [][]string, 
 	return keys, "", nil
 }
 
+// Keep the names on the outside of the CROSS JOIN so SQLite can pass one
+// name equality at a time to dbstat. An OR with the index-name subquery
+// makes dbstat walk unrelated B-trees, including their overflow chains.
+const swapRoomBytesSQL = `WITH trees(name) AS (
+	SELECT ?
+	UNION ALL
+	SELECT name FROM main.sqlite_schema WHERE type='index' AND tbl_name=?
+)
+SELECT SUM(btree.pgsize) FROM trees CROSS JOIN dbstat('main',1) AS btree WHERE btree.name=trees.name`
+
 // swapRoom reports whether the disk holds swapDiskFactor times what table
 // and its indexes take now, and how much that is. Reading the sizes reads
 // the table's pages; it holds no writer.
 func swapRoom(ctx context.Context, q queryer, table string) (ok bool, need int64, err error) {
 	var size sql.NullInt64
-	if err := q.QueryRowContext(ctx, `SELECT SUM(pgsize) FROM dbstat('main',1) WHERE name=? OR name IN (SELECT name FROM main.sqlite_schema WHERE type='index' AND tbl_name=?)`,
-		table, table).Scan(&size); err != nil {
+	if err := q.QueryRowContext(ctx, swapRoomBytesSQL, table, table).Scan(&size); err != nil {
 		return false, 0, err
 	}
 	var path string

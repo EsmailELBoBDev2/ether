@@ -137,7 +137,7 @@ func TestProgressShelvesBatchInheritedShareLabels(t *testing.T) {
 	})
 	f := newFixture(func(d *testServerDeps) { setDepsPolicy(d, policy) })
 	defer f.srv.Close()
-	versions := &recordingOnDeckVersionPreloader{testEditions: testEditions{src: f.resolver}}
+	versions := &recordingOnDeckVersionPreloader{testEditions: testEditions{src: &fakeVariantResolver{}}}
 	f.srv.setVariants(versions)
 	var allowed []string
 	for i, label := range []string{"Revoked", "Visible", "Visible", "Visible", "Hidden"} {

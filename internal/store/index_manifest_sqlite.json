@@ -447,6 +447,7 @@
 {"name":"flows_definitions_enabled","table":"flows_definitions","def":"ON flows_definitions(enabled)"},
 {"name":"flows_definitions_webhook","table":"flows_definitions","def":"ON flows_definitions(webhook_token_hash) WHERE webhook_token_hash \u003c\u003e ''"},
 {"name":"flows_event_dispositions_flow","table":"flows_event_dispositions","def":"ON flows_event_dispositions(flow_id)"},
+{"name":"flows_event_dispositions_recorded","table":"flows_event_dispositions","def":"ON flows_event_dispositions(recorded_at_ms, id)"},
 {"name":"flows_run_steps_run","table":"flows_run_steps","def":"ON flows_run_steps(run_id, seq)"},
 {"name":"flows_runs_corr","table":"flows_runs","def":"ON flows_runs(flow_id, correlation_key, started_at_ms) WHERE status IN ('pending', 'running', 'waiting')"},
 {"name":"flows_runs_corr_enqueue","table":"flows_runs","def":"ON flows_runs(flow_id, correlation_key, enqueue_seq, started_at_ms, id) WHERE status IN ('pending', 'running', 'waiting')"},

@@ -63,6 +63,12 @@ UPDATE flows_runs AS r SET deadline_at_ms=r.started_at_ms+1000*(
 	// to the table kept both. PostgreSQL takes no index hints, so it goes,
 	// concurrently and after the server listens on a populated database.
 	store.RegisterPostgresIndexDrop("flows", 7, "flows_run_steps_run")
+	store.RegisterAfterVersion("flows", 8, "events", 1)
+	store.Register("flows", 8, `
+ALTER TABLE flows_event_dispositions ADD COLUMN recorded_at_ms BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE flows_event_dispositions ADD COLUMN event_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX flows_event_dispositions_recorded ON flows_event_dispositions(recorded_at_ms, id);
+`)
 }
 
 // Restore preserves each run's enqueue position. Resume issuing positions

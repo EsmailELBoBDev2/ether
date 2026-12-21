@@ -593,7 +593,7 @@ export const entries: Record<string, Explain> = {
     tier: "essential",
     get what() {
       return t(
-        "Limits how many video conversions run at the same time. When all places are in use, a stream that needs conversion waits for one to free up. 0 sets no limit.",
+        "Limits how many video conversions run at the same time. When all places are in use, a stream that needs conversion waits for one to free up.",
       );
     },
     get impact() {

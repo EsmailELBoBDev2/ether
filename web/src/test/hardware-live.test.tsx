@@ -106,30 +106,58 @@ describe("Live hardware acceleration detection (#1313, #1314)", () => {
       installLiveHardwareMock(server, new URLSearchParams("hwaccel=nvidia&encoderLimit=automatic")),
     );
 
-    expect(await screen.findByText("Automatic (4)", {}, WAIT)).toBeInTheDocument();
+    expect(await screen.findByText("RTX Video: Ready", {}, WAIT)).toBeInTheDocument();
+    expect(screen.getByText("RTX Video can be used for supported videos.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "More options: Converting for the app" }));
     const mode = screen.getByRole("button", { name: "Simultaneous transcodes mode" });
-    expect(mode).toHaveTextContent("Automatic");
+    expect(mode).toHaveTextContent("Automatic (4)");
     expect(screen.queryByRole("spinbutton", { name: "Simultaneous transcodes" })).toBeNull();
     fireEvent.click(mode);
-    fireEvent.click(await screen.findByRole("option", { name: "Manual" }));
-    const limit = screen.getByRole("spinbutton", { name: "Simultaneous transcodes" });
-    fireEvent.change(limit, { target: { value: "0" } });
-    fireEvent.blur(limit);
+    fireEvent.click(await screen.findByRole("option", { name: "No limit" }));
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
     await waitFor(() =>
       expect(calls(fake, "PUT", "/config/transcode")[0]?.body).toMatchObject({ maxTranscodes: 0 }),
     );
-    expect(await screen.findByText("No limit", {}, WAIT)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByText("No limit")).toHaveLength(2), WAIT);
   });
 
   it("shows the fallback while an automatic measurement is unavailable", async () => {
     renderApp("/playback/transcoding", {}, (server) =>
-      installLiveHardwareMock(server, new URLSearchParams("hwaccel=software&encoderLimit=automatic")),
+      installLiveHardwareMock(
+        server,
+        new URLSearchParams("hwaccel=software&encoderLimit=automatic"),
+      ),
     );
 
-    expect(await screen.findByText("Automatic (2, default limit)", {}, WAIT)).toBeInTheDocument();
+    await screen.findByText("Automatic (2, default limit)", {}, WAIT);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "More options: Converting for the app" }),
+    );
+    await waitFor(() =>
+      expect(screen.getAllByText("Automatic (2, default limit)")).toHaveLength(2),
+    );
+  });
+
+  it("retains the owner's manual limit when changing the editor's mode", async () => {
+    renderApp("/playback/transcoding", {}, (server) =>
+      installLiveHardwareMock(server, new URLSearchParams("hwaccel=nvidia&encoderLimit=2")),
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "More options: Converting for the app" }),
+    );
+    const mode = screen.getByRole("button", { name: "Simultaneous transcodes mode" });
+    expect(mode).toHaveTextContent("Manual (2)");
+    expect(screen.getByRole("spinbutton", { name: "Simultaneous transcodes" })).toHaveValue(2);
+    fireEvent.change(screen.getByRole("spinbutton", { name: "Simultaneous transcodes" }), {
+      target: { value: "7" },
+    });
+    fireEvent.click(mode);
+    fireEvent.click(await screen.findByRole("option", { name: "Automatic" }));
+    fireEvent.click(mode);
+    fireEvent.click(await screen.findByRole("option", { name: "Manual (7)" }));
+    expect(screen.getByRole("spinbutton", { name: "Simultaneous transcodes" })).toHaveValue(7);
   });
 
   it("backs off from 500ms polling on status error and stops fast polling once testing ends", async () => {

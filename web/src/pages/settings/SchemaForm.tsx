@@ -18,7 +18,7 @@ import {
   Textarea,
 } from "@braedonsaunders/appkit-ui";
 import { ChevronDown, Plus, Search, X } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ListInput, MapInput, NumberInput, SecretInput } from "../../components/fields";
 import { TitleSearch, viewerName } from "../../components/pickers";
 import { DragHandle, SortableList } from "../../components/Sortable";
@@ -57,6 +57,7 @@ export type FieldDef = { environmentLock?: string; visibleWhen?: FieldVisibility
       step?: number;
       unit?: string;
       automaticValue?: number;
+      automaticLabel?: string;
     }
   | {
       key: string;
@@ -505,6 +506,70 @@ function scopeOfPath(path: string): string | undefined {
   return path.split(".")[0] || undefined;
 }
 
+function NumberLimitControl({
+  id,
+  label,
+  value,
+  automaticValue,
+  automaticLabel,
+  disabled,
+  invalid,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: number;
+  automaticValue: number;
+  automaticLabel?: string;
+  disabled: boolean;
+  invalid: boolean;
+  onChange: (value: number) => void;
+}) {
+  const manual = useRef(2);
+  const mode = value === automaticValue ? "automatic" : value === 0 ? "unlimited" : "manual";
+  const manualValue = mode === "manual" ? value : manual.current;
+  return (
+    <span className="flex items-center gap-2">
+      <Select
+        id={id}
+        aria-label={t("{label} mode", { label })}
+        value={mode}
+        disabled={disabled}
+        onChange={(e) => {
+          if (mode === "manual") manual.current = value;
+          switch (e.currentTarget.value) {
+            case "automatic":
+              onChange(automaticValue);
+              break;
+            case "unlimited":
+              onChange(0);
+              break;
+            case "manual":
+              onChange(manual.current);
+              break;
+          }
+        }}
+      >
+        <option value="automatic">{automaticLabel ?? t("Automatic")}</option>
+        <option value="manual">{t("Manual ({count})", { count: manualValue })}</option>
+        <option value="unlimited">{t("No limit")}</option>
+      </Select>
+      {mode === "manual" ? (
+        <NumberInput
+          aria-label={label}
+          aria-invalid={invalid || undefined}
+          className="w-24"
+          value={value}
+          min={1}
+          step={1}
+          disabled={disabled}
+          onChange={onChange}
+        />
+      ) : null}
+    </span>
+  );
+}
+
 function SchemaFieldBody({
   def,
   value,
@@ -644,34 +709,26 @@ function SchemaFieldBody({
           }
         />
       );
-    case "number": {
-      const automatic = def.automaticValue !== undefined && value === def.automaticValue;
+    case "number":
       return (
         <SettingsRow
           className={rowClassName}
-          title={<label htmlFor={automatic ? `${id}-mode` : id}>{def.label}</label>}
+          title={<label htmlFor={id}>{def.label}</label>}
           description={description}
           control={
-            <span className="flex items-center gap-2">
-              {def.automaticValue !== undefined ? (
-                <Select
-                  id={`${id}-mode`}
-                  aria-label={t("{label} mode", { label: def.label })}
-                  value={automatic ? "automatic" : "manual"}
-                  disabled={isDisabled}
-                  onChange={(e) =>
-                    onChange(
-                      e.currentTarget.value === "automatic"
-                        ? def.automaticValue
-                        : Math.max(def.min ?? 0, 1),
-                    )
-                  }
-                >
-                  <option value="automatic">{t("Automatic")}</option>
-                  <option value="manual">{t("Manual")}</option>
-                </Select>
-              ) : null}
-              {!automatic ? (
+            def.automaticValue !== undefined ? (
+              <NumberLimitControl
+                id={id}
+                label={def.label}
+                value={Number(value ?? def.automaticValue)}
+                automaticValue={def.automaticValue}
+                automaticLabel={def.automaticLabel}
+                disabled={isDisabled}
+                invalid={Boolean(resolvedError)}
+                onChange={onChange}
+              />
+            ) : (
+              <span className="flex items-center gap-2">
                 <NumberInput
                   id={id}
                   aria-label={def.label}
@@ -684,13 +741,12 @@ function SchemaFieldBody({
                   disabled={isDisabled}
                   onChange={onChange}
                 />
-              ) : null}
-              {!automatic && def.unit ? <span className="text-sm text-fg-muted">{def.unit}</span> : null}
-            </span>
+                {def.unit ? <span className="text-sm text-fg-muted">{def.unit}</span> : null}
+              </span>
+            )
           }
         />
       );
-    }
     case "bytes": {
       const unit = UNIT_BYTES[def.unit];
       return (

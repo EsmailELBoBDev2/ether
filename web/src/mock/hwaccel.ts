@@ -61,13 +61,17 @@ export function installLiveHardwareMock(
   const preset = params.get("hwaccel");
   const gen9 = preset === "gen9";
   const preview = preset === "amd" ? amdPreview : preset === "nvidia" ? nvidiaPreview : undefined;
-  const automaticPreview = params.get("encoderLimit") === "automatic";
-  if (gen9 || preview || preset === "software" || automaticPreview) {
+  const encoderLimit = params.get("encoderLimit");
+  const manualLimit = encoderLimit === "2" ? 2 : undefined;
+  const pending = encoderLimit === "pending";
+  const automaticPreview = encoderLimit === "automatic" || pending;
+  if (gen9 || preview || preset === "software" || automaticPreview || manualLimit !== undefined) {
     fake.state.config.transcode = {
       ...fake.state.config.transcode,
       hwAccel: gen9 ? "qsv" : (preview?.hwaccel?.name ?? "none"),
       ...(preview ? { maxTranscodes: preview.videoEncoderLimit } : {}),
       ...(automaticPreview ? { maxTranscodes: -1 } : {}),
+      ...(manualLimit !== undefined ? { maxTranscodes: manualLimit } : {}),
       ...(gen9 || preset === "amd" ? { vaapiDevice: "/dev/dri/renderD128" } : {}),
     };
   }
@@ -80,7 +84,11 @@ export function installLiveHardwareMock(
     const automatic = configured === -1;
     const device = String(tc.vaapiDevice || "/dev/dri/renderD128");
     const testing = Date.now() < testingUntil;
-    const measured = automatic && Boolean(preview) && !testing;
+    const measured =
+      automatic &&
+      Boolean(preview && (mode === preview.hwaccel?.name || mode === "auto")) &&
+      !pending &&
+      !testing;
     const limit = automatic ? (measured ? (preview?.videoEncoderLimit ?? 2) : 2) : configured;
     const limitStatus = {
       videoEncoderLimit: limit,

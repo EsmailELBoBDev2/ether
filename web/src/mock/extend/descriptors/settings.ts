@@ -1002,7 +1002,7 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
                 },
                 help: {
                   source:
-                    "Automatic uses the hardware test to set the number of conversions. Set a manual limit, or enter 0 for no limit.",
+                    "Choose how many videos Ether can convert at once. Automatic uses the hardware test.",
                 },
                 kind: "number",
                 min: 0,

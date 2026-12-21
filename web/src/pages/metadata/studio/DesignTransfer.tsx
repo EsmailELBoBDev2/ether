@@ -37,6 +37,7 @@ type OverlayImport = {
     | "landscape"
     | "logo_geometry"
     | "no_art"
+    | "printed_title"
     | "unused";
 };
 
@@ -122,6 +123,8 @@ function overlayImportDetail(reason: OverlayImport["reason"]) {
       return t("Ether sizes and places the logo its own way.");
     case "no_art":
       return t("Titles with no artwork use Ether’s own background.");
+    case "printed_title":
+      return t("Shading is left out when the poster already has its title printed on it");
     case "unused":
       return t("Nothing in this design uses it.");
   }

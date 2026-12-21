@@ -186,6 +186,7 @@ export type DesignLayers = {
   titleText?: TitleText;
   topShade?: Shade;
   bottomShade?: Shade;
+  shadeOnOriginal?: boolean;
   info?: InfoLine;
   sash?: Sash;
   notch?: Record<string, unknown>;
@@ -386,6 +387,7 @@ export function normalizeDesignLayers(v: unknown): DesignLayers | undefined {
   if (top) out.topShade = top;
   const bottom = normalizeShade(o.bottomShade, BOTTOM_SHADE_DEFAULT);
   if (bottom) out.bottomShade = bottom;
+  if (typeof o.shadeOnOriginal === "boolean") out.shadeOnOriginal = o.shadeOnOriginal;
   const info = normalizeInfo(o.info);
   if (info) out.info = info;
   const sash = normalizeSash(o.sash);

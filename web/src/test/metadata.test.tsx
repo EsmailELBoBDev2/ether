@@ -385,6 +385,68 @@ describe("Metadata poster studio", () => {
     expect(screen.queryByRole("option", { name: /Anton/ })).toBeNull();
   });
 
+  it("explains imported shading and saves the Vignette opt-in for titled posters", async () => {
+    const topShade = { height: 0.18, opacity: 0.6, curve: 1, tint: "poster" };
+    const { fake } = renderAppWith("/metadata/artwork", (_method, path, body) => {
+      if (path === "/collections/preview") return { items: [ARTWORK_TITLES[0]!], total: 1 };
+      if (path === "/discovery/overlays/import/postersplus") {
+        const tinted = (body as { text: string }).text.includes("vpct=1");
+        return tinted
+          ? {
+              design: { artworkMode: "textless", layers: { topShade } },
+              report: [{ name: "Vignette", status: "adjusted", reason: "printed_title" }],
+            }
+          : {
+              design: {},
+              report: [{ name: "label_font", status: "ready" }],
+            };
+      }
+    });
+    fireEvent.click(await openStudioAction("Import from PostersPlus…"));
+    const drawer = await screen.findByRole("dialog", { name: "Import from PostersPlus" }, WAIT);
+    const input = within(drawer).getByLabelText("Paste a PostersPlus poster or share link");
+    const note = "Shading is left out when the poster already has its title printed on it";
+    fireEvent.change(input, { target: { value: "https://postersplus.example/poster?lf=anton" } });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Review import" }));
+    await within(drawer).findByText("label_font", {}, WAIT);
+    expect(within(drawer).queryByText(note)).toBeNull();
+    fireEvent.change(input, {
+      target: { value: "https://postersplus.example/poster?tg=75&vpct=1" },
+    });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Review import" }));
+    const explanation = await within(drawer).findByText(note, {}, WAIT);
+    expect(explanation).toBeVisible();
+    const row = within(explanation.closest("li")!);
+    expect(row.getByText("Vignette")).toBeVisible();
+    expect(row.getByText("Adjusted")).toBeVisible();
+    fireEvent.click(within(drawer).getByRole("button", { name: "Use design" }));
+
+    selectPaletteElement("Vignette");
+    const shadeOriginal = within(inspectorRegion()).getByRole("switch", {
+      name: "Shade posters that already include their title",
+    });
+    expect(shadeOriginal).not.toBeChecked();
+    fireEvent.click(shadeOriginal);
+    await waitFor(() => {
+      const query = new URL(lastCanvasCall(fake)!.path, "http://localhost").searchParams;
+      expect(JSON.parse(query.get("settings")!)).toMatchObject({
+        layers: { topShade, shadeOnOriginal: true },
+      });
+    }, WAIT);
+    const save = () => fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    const saved = () => calls(fake, "PUT", "/discovery/overlays/settings").at(-1)?.body;
+    save();
+    await waitFor(() =>
+      expect(saved()).toMatchObject({ layers: { topShade, shadeOnOriginal: true } }),
+    );
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeDisabled());
+    fireEvent.click(shadeOriginal);
+    save();
+    await waitFor(() =>
+      expect(saved()).toMatchObject({ layers: { topShade, shadeOnOriginal: false } }),
+    );
+  });
+
   it("previews a preset without saving, compares originals, discards and persists the complete design", async () => {
     const { fake } = renderAppWith("/metadata", (_method, path) =>
       path === "/collections/preview" ? { items: [ARTWORK_TITLES[0]!], total: 1 } : undefined,

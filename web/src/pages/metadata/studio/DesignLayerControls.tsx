@@ -455,7 +455,7 @@ function ShadeControls({
   );
 }
 
-/** Top and bottom bands on the vignette layer. */
+/** Shade options on the vignette layer. */
 export function ShadeBandControls({
   layers,
   disabled,
@@ -467,6 +467,12 @@ export function ShadeBandControls({
 }) {
   return (
     <div className="space-y-4">
+      <LayerSwitch
+        label={t("Shade posters that already include their title")}
+        checked={layers?.shadeOnOriginal === true}
+        disabled={disabled}
+        onChange={(on) => onChange(withLayerSection(layers, "shadeOnOriginal", on))}
+      />
       <ShadeControls
         label={t("Top shade")}
         shade={layers?.topShade}

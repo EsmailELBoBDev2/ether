@@ -131,10 +131,10 @@ func newHomeUpgradeFixture(t *testing.T, scale int, opts homeUpgradeFixtureOptio
 	for i := int64(1); i <= 40; i++ {
 		watched = append(watched, core.MovieKey(i), core.EpisodeKey(i, 1, 1))
 	}
-	for _, key := range watched {
-		if err := a.state.Scrobble(watchCtx, owner.ID, key); err != nil {
-			t.Fatal(err)
-		}
+	// Seed the watched items in one transaction. The fixture measures Home
+	// reads over committed watch history, not the cost of submitting it.
+	if err := a.state.ScrobbleMany(watchCtx, owner.ID, watched); err != nil {
+		t.Fatal(err)
 	}
 	const resume, duration = 10 * time.Minute, time.Hour
 	for i := int64(41); i <= 60; i++ {

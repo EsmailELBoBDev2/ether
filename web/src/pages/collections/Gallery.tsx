@@ -19,6 +19,7 @@ import {
   ListChecks,
   Folder,
   Heart,
+  ImageIcon,
   Layers,
   LayoutGrid,
   LayoutTemplate,
@@ -56,6 +57,7 @@ import { StremioImportDrawer } from "./StremioImportDrawer";
 import { isBlankCollectionSpec, newCollectionHref } from "./links";
 import { DragHandle, SortableList, type DragHandleProps } from "../../components/Sortable";
 import { librariesApi, type Library } from "../libraries/api";
+import { TitleArtworkDrawer, useCanChangeArtwork } from "../metadata/studio/TitleArtworkDrawer";
 
 // Use the declared scope, as the console's library tab preview does.
 function collectionMatchesLibrary(spec: CollectionSpec, library: Library) {
@@ -138,6 +140,9 @@ export default function CollectionsGallery({
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [libraryFilter, setLibraryFilter] = useState(0);
+  const canChangeArtwork = useCanChangeArtwork();
+  const [artworkKey, setArtworkKey] = useState<string | null>(null);
+  const collectionActions = useRef<HTMLButtonElement>(null);
   const libraries = useAsync((signal) => librariesApi.list(signal), []);
   const selectedLibrary = libraries.data?.find((library) => library.id === libraryFilter);
   const [describe, setDescribe] = useState(false);
@@ -840,6 +845,19 @@ export default function CollectionsGallery({
               actions={
                 selectMode ? undefined : (
                   <>
+                    {canChangeArtwork && selected.key ? (
+                      <TitleArtworkDrawer
+                        open={artworkKey === selected.key}
+                        fixedTarget={{
+                          key: selected.key,
+                          type: "collection",
+                          label: selected.name,
+                        }}
+                        restoreFocusTo={() => collectionActions.current}
+                        onClose={() => setArtworkKey(null)}
+                        onSaved={() => void collections.reload()}
+                      />
+                    ) : null}
                     <Button size="sm" onClick={() => edit(selected)}>
                       <Pencil size={14} /> {t("Edit collection")}
                     </Button>
@@ -854,10 +872,21 @@ export default function CollectionsGallery({
                     <AddToPageButton spec={selected} variant="button" />
                     <PluginActionMenu
                       slot="actionMenu.collection"
+                      triggerRef={collectionActions}
                       recordId={String(selected.id)}
                       onRefresh={() => void collections.reload()}
                       label={t("Collection actions")}
                       items={[
+                        ...(canChangeArtwork && selected.key
+                          ? [
+                              {
+                                key: "change-title-artwork",
+                                label: t("Change artwork…"),
+                                icon: ImageIcon,
+                                onSelect: () => setArtworkKey(selected.key ?? null),
+                              },
+                            ]
+                          : []),
                         ...(narrow
                           ? [
                               {

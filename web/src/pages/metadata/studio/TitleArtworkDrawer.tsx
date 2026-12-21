@@ -1,8 +1,17 @@
 import { Button, SearchSelect, Spinner, SubtabNav, cn, toast } from "@braedonsaunders/appkit-ui";
 import { ChevronDown, ImageIcon, Pin, Puzzle, RotateCcw, Trash2, Upload } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
+import { useAppOptional } from "../../../app-context";
 import { Artwork } from "../../../components/Artwork";
 import { Drawer } from "../../../components/Drawer";
 import { ErrorPanel, MutationError } from "../../../components/feedback";
@@ -30,7 +39,52 @@ type Art = {
 };
 
 /** The item a tab edits: the title itself, one of its seasons, or one episode. */
-type Part = { key: string; type: "title" | "season" | "episode" | "collection"; label: string };
+type Part = {
+  key: string;
+  type: "title" | "season" | "episode" | "collection";
+  label: string;
+};
+
+export function useCanChangeArtwork() {
+  const boot = useAppOptional()?.boot;
+  return Boolean(boot?.authenticated && !boot.admins);
+}
+
+export function titleArtworkTarget(title: TitleCard): Part {
+  const { type, key, title: label } = title;
+  return { key, type: type === "season" || type === "episode" ? type : "title", label };
+}
+
+export function appendArtworkRevision(url: string | undefined, revision: number) {
+  return url && revision ? url + (url.includes("?") ? "&" : "?") + "refresh=" + revision : url;
+}
+
+/** A Libraries action that opens the drawer on the item already in view. */
+export function ChangeArtworkButton({ target, onSaved }: { target: Part; onSaved: () => void }) {
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  return (
+    <>
+      <Button
+        ref={button}
+        size="sm"
+        variant="outline"
+        aria-haspopup="dialog"
+        onClick={() => setOpen(true)}
+      >
+        <ImageIcon size={14} aria-hidden />
+        {t("Change artwork…")}
+      </Button>
+      <TitleArtworkDrawer
+        open={open}
+        fixedTarget={target}
+        restoreFocusTo={() => button.current}
+        onClose={() => setOpen(false)}
+        onSaved={onSaved}
+      />
+    </>
+  );
+}
 
 /** A collection the server can address with a rating key (not every collection has one). */
 type CollectionTarget = { key: string; name: string };
@@ -68,20 +122,24 @@ function useShowParts(show: TitleCard | null, enabled: boolean, season: number |
 /** One title's artwork: MediUX sets, TMDB choices, plugin art and uploads, edited in a drawer. */
 export function TitleArtworkDrawer({
   open,
-  title,
-  lang,
+  title = null,
+  fixedTarget,
+  lang = "en",
   initialTab = "mediux",
   onPickTitle,
   onClose,
   onSaved,
+  restoreFocusTo,
 }: {
   open: boolean;
-  title: TitleCard | null;
-  lang: string;
+  title?: TitleCard | null;
+  fixedTarget?: Part;
+  lang?: string;
   initialTab?: TitleArtworkTab;
-  onPickTitle: (card: TitleCard) => void;
+  onPickTitle?: (card: TitleCard) => void;
   onClose: () => void;
   onSaved: () => void;
+  restoreFocusTo?: () => HTMLElement | null;
 }) {
   const { locale } = useLocale();
   const [tab, setTab] = useState<TitleArtworkTab>(initialTab);
@@ -94,8 +152,15 @@ export function TitleArtworkDrawer({
   const [collection, setCollection] = useState<CollectionTarget | null>(null);
 
   useEffect(() => {
-    if (open) setTab(initialTab);
-    if (!open) setImportOpen(false);
+    if (open) {
+      setTab(initialTab);
+    } else {
+      setImportOpen(false);
+      setPickerOpen(false);
+      setPart(null);
+      setSeason(null);
+      setCollection(null);
+    }
   }, [open, initialTab]);
   useEffect(() => {
     setPart(null);
@@ -105,7 +170,7 @@ export function TitleArtworkDrawer({
     async () =>
       pickerOpen
         ? (await api.collections())
-            .map((c) => ({ key: (c as { key?: string }).key ?? "", name: c.name }))
+            .map((c) => ({ key: c.key ?? "", name: c.name }))
             .filter((c) => c.key)
         : null,
     [pickerOpen],
@@ -121,12 +186,14 @@ export function TitleArtworkDrawer({
     [locale],
   );
 
-  const target: Part | null = collection
-    ? { key: collection.key, type: "collection", label: collection.name }
-    : title
-      ? (part ?? { key: title.key, type: "title", label: title.title })
-      : null;
-  const usesParts = !collection && (tab === "tmdb" || tab === "upload");
+  const target =
+    fixedTarget ??
+    (collection
+      ? { key: collection.key, type: "collection" as const, label: collection.name }
+      : title
+        ? (part ?? titleArtworkTarget(title))
+        : null);
+  const usesParts = !fixedTarget && !collection && (tab === "tmdb" || tab === "upload");
   const parts = useShowParts(title, open && usesParts, season);
 
   const subtitle = collection
@@ -165,7 +232,7 @@ export function TitleArtworkDrawer({
         onPick={(picked) => {
           setPickerOpen(false);
           setCollection(null);
-          onPickTitle(picked);
+          onPickTitle?.(picked);
         }}
       />
       {collections.data?.length ? (
@@ -198,12 +265,39 @@ export function TitleArtworkDrawer({
     </div>
   ) : null;
 
-  return (
+  function onDrawerKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (!open || event.defaultPrevented || !(event.target instanceof HTMLElement)) return;
+    const dialog = event.target.closest<HTMLElement>('[role="dialog"]');
+    if (!dialog || document.querySelector("[data-ui-overlay]")) return;
+    if (event.key === "Escape") {
+      event.stopPropagation();
+      onClose();
+    }
+    // Episode details can already be stacked over a title inspector. When the
+    // artwork drawer is third, its Tab handling must take precedence over both.
+    if (event.key === "Tab" && document.querySelectorAll("[data-drawer-layer]").length > 2) {
+      event.stopPropagation();
+      const focusable = Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex="0"]',
+        ),
+      ).filter((el) => el.offsetParent !== null && el.tabIndex >= 0);
+      const index = focusable.indexOf(event.target);
+      const next = event.shiftKey
+        ? (focusable[index - 1] ?? focusable.at(-1))
+        : (focusable[index + 1] ?? focusable[0]);
+      event.preventDefault();
+      next?.focus();
+    }
+  }
+
+  const drawer = (
     <Drawer
       open={open}
       onClose={onClose}
+      onExitComplete={() => restoreFocusTo?.()?.focus({ preventScroll: true })}
       title={t("Title artwork")}
-      description={titlePickerButton}
+      description={fixedTarget ? fixedTarget.label : titlePickerButton}
       documentTitle={target?.label}
       size="lg"
       headerActions={
@@ -236,7 +330,7 @@ export function TitleArtworkDrawer({
         <div className="space-y-4">
           <TitleSearch
             placeholder={t("Find a movie or show…")}
-            onPick={(picked) => onPickTitle(picked)}
+            onPick={(picked) => onPickTitle?.(picked)}
           />
           <p className="py-6 text-center text-sm text-fg-muted">
             {t("Search for a movie or show to choose its artwork.")}
@@ -255,8 +349,7 @@ export function TitleArtworkDrawer({
                   n == null
                     ? null
                     : (() => {
-                        const s = parts.schedule.data?.seasons?.find((x) => x.season === n) as
-                          { key?: string } | undefined;
+                        const s = parts.schedule.data?.seasons?.find((x) => x.season === n);
                         return s?.key
                           ? { key: s.key, type: "season" as const, label: seasonLabel(n) }
                           : null;
@@ -299,6 +392,12 @@ export function TitleArtworkDrawer({
         </div>
       )}
     </Drawer>
+  );
+
+  return (
+    <div className="contents" onKeyDown={onDrawerKeyDown}>
+      {drawer}
+    </div>
   );
 }
 

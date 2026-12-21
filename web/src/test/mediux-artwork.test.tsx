@@ -23,6 +23,17 @@ async function openTitleArtwork(extra: ExtraRoute = () => undefined) {
 }
 
 describe("MediUX sets in the Title artwork drawer", () => {
+  it("opens MediUX from the Studio toolbar and returns focus to Artwork", async () => {
+    renderAppWith("/metadata/artwork", () => undefined);
+    const artwork = await screen.findByRole("button", { name: "Artwork" }, WAIT);
+    artwork.focus();
+    fireEvent.click(artwork);
+    const drawer = await screen.findByRole("dialog", { name: "Title artwork" });
+    expect(within(drawer).getByRole("tab", { name: "MediUX Sets", selected: true })).toBeVisible();
+    fireEvent.keyDown(drawer, { key: "Escape" });
+    await waitFor(() => expect(artwork).toHaveFocus());
+  });
+
   it("previews a set, applies the chosen images and restores the set", async () => {
     const { fake, drawer } = await openTitleArtwork();
     expect(within(drawer).getByRole("tab", { name: "MediUX Sets" })).toHaveAttribute(

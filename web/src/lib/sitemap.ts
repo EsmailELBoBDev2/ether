@@ -536,7 +536,10 @@ export function pagesFrom(pages: Descriptor<PageMeta>[]): PageDef[] {
     sections: (p.meta?.sections ?? []).map((s) => ({
       key: s.key,
       title: textOf(s.label),
-      keywords: searchTextOf(s.keywords),
+      keywords:
+        pageRoute(p) === "/metadata" && s.key === "artwork"
+          ? `${searchTextOf(s.keywords) ?? ""} MediUX ${searchTerms(msg("Artwork"))} ${searchTerms(msg("Poster"))} ${searchTerms(msg("Episode title card"))}`
+          : searchTextOf(s.keywords),
       href: s.href,
     })),
     keywords: searchTextOf(p.meta?.keywords),

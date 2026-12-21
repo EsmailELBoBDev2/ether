@@ -18,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/testutil/perfbudget"
 )
 
 func TestOwnerGuideFilterDiscovery(t *testing.T) {
@@ -515,8 +516,11 @@ func TestLiveGuideDiscoveryBatchesChannelAndProgrammeReads(t *testing.T) {
 					programmes += stmt.Count
 				}
 			}
+			if channels == 0 || programmes == 0 {
+				t.Fatalf("guide did not use both batch loaders: channels=%d programmes=%d", channels, programmes)
+			}
 			if channels != 3 || programmes != 3 {
-				t.Fatalf("guide read batches: channels=%d programmes=%d, want 3 each", channels, programmes)
+				perfbudget.Exceeded(t, "guide read batches: channels=%d programmes=%d, want 3 each", channels, programmes)
 			}
 		})
 	}

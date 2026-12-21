@@ -21,6 +21,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/plextv"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/testutil/perfbudget"
 	"github.com/braedonsaunders/ether/internal/tmdb"
 )
 
@@ -263,7 +264,7 @@ func testVelaBootstrapBoundedQueries(t *testing.T, guideWarming bool) {
 				// Measured 50 statements through ranking and 28 through the fixed
 				// snapshot; the ceiling does not move with the catalogue.
 				if queries > 64 {
-					t.Fatalf("unbounded bootstrap at %d titles: queries=%d", count, queries)
+					perfbudget.Exceeded(t, "bootstrap at %d titles: queries=%d, limit=64", count, queries)
 				}
 				key := shape + "/" + headers.name
 				statements := map[string]int64{}
@@ -289,7 +290,7 @@ func testVelaBootstrapBoundedQueries(t *testing.T, guideWarming bool) {
 						}
 					}
 					slices.Sort(moved)
-					t.Fatalf("bootstrap statements grow with the catalogue: %d at %d titles, %d at %d; moved:\n%s", base, size.base, queries, count, strings.Join(moved, "\n"))
+					perfbudget.Exceeded(t, "bootstrap statements grow with the catalogue: %d at %d titles, %d at %d; moved:\n%s", base, size.base, queries, count, strings.Join(moved, "\n"))
 				}
 			})
 		}

@@ -261,6 +261,12 @@ database work. Request failures, missing required coverage and the elapsed
 response-time checks still block. Local and nightly scale runs keep the
 strict work-budget verdicts.
 
+In the ordinary Go and PostgreSQL matrices, the Vela bootstrap, guide export,
+and selected Plex request tests also report numeric work ceilings. Their
+job summaries point to the `work-budget-go-*` or `work-budget-postgres-*`
+artifact for the full findings. Running those tests locally keeps the
+ceilings strict.
+
 A listing step (browse class) whose response names its titles (Plex
 `Metadata`, Jellyfin and Emby `Items`, Silo `items`, Stremio `metas`) is
 held to what it renders rather than to the rows ratio: a page deep in a

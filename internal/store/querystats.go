@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/debuggate"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 )
 
 // QueryStats accumulates the database work done on behalf of one unit of
@@ -151,6 +152,24 @@ func CarryQueryStats(ctx, request context.Context) context.Context {
 	return ctx
 }
 
+// QueryAttribution holds the recorder and SQL origin of a queued action.
+type QueryAttribution struct {
+	rec    recorder
+	origin string
+}
+
+// CaptureQueryAttribution captures SQL accounting without retaining ctx.
+func CaptureQueryAttribution(ctx context.Context) QueryAttribution {
+	return QueryAttribution{rec: recorderFrom(ctx), origin: perftrace.Origin(ctx)}
+}
+
+// WithContext restores the action's attribution on the context doing the work.
+// An action queued without a recorder remains background work even when
+// another request replays it inline.
+func (a QueryAttribution) WithContext(ctx context.Context) context.Context {
+	return context.WithValue(perftrace.RestoreOrigin(ctx, a.origin), queryStatsKey{}, a)
+}
+
 // DetachQueryStats returns ctx without its QueryStats: work a request starts
 // but does not wait for (a refresh behind the read) is not the request's
 // work, and must not show as its statements, writes or lock waits.
@@ -163,7 +182,11 @@ func DetachQueryStats(ctx context.Context) context.Context {
 
 // QueryStatsFrom returns the QueryStats ctx carries, or nil.
 func QueryStatsFrom(ctx context.Context) *QueryStats {
-	switch v := ctx.Value(queryStatsKey{}).(type) {
+	value := ctx.Value(queryStatsKey{})
+	if attribution, ok := value.(QueryAttribution); ok {
+		value = attribution.rec
+	}
+	switch v := value.(type) {
 	case *QueryStats:
 		return v
 	case *chainedStats:
@@ -213,6 +236,8 @@ func recorderFrom(ctx context.Context) recorder {
 		return v
 	case *chainedStats:
 		return v
+	case QueryAttribution:
+		return v.rec
 	}
 	// Work a request started on a context without its QueryStats is still
 	// its work while the harness tracks lineage.

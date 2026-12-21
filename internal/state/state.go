@@ -1372,6 +1372,7 @@ func (s *State) submitProgress(ctx context.Context, userID int64, key core.Ratin
 	w := progressWrite{offset: max(0, offset), duration: duration, state: state, origin: originFrom(ctx), skipResume: s.shouldSkipResume(ctx, key), discAuthored: core.DiscNavigation(ctx)}
 	w.timelineState = frontend.TimelineStatus(ctx)
 	if s.pending != nil {
+		w.attribution = store.CaptureQueryAttribution(ctx)
 		return s.pending.put(progressKey{userID, key}, pendingWrite{kind: watchProgress, progress: w})
 	}
 	if s.progress == nil {
@@ -1513,12 +1514,12 @@ func (s *State) queueWatchMark(ctx context.Context, userID int64, key core.Ratin
 		kind = watchScrobble
 	}
 	write := progressWrite{at: s.now().UTC(), origin: originFrom(ctx), publishLocalMark: true,
-		queryStats: store.CarryQueryStats(context.Background(), ctx)}
+		attribution: store.CaptureQueryAttribution(ctx)}
 	accepted, err := s.pending.put(progressKey{userID, key}, pendingWrite{kind: kind, progress: write})
 	if err == nil && accepted {
 		ev := watchMarkEvent(userID, key, write.at, played)
 		ev.Origin = write.origin
-		ev.queryStats = write.queryStats
+		ev.queryStats = write.attribution.WithContext(context.Background())
 		s.dispatchWatchEvents(ctx, []Event{ev}, true)
 	}
 	return err

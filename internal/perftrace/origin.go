@@ -17,6 +17,14 @@ func WithOrigin(ctx context.Context, origin string) context.Context {
 	return context.WithValue(ctx, originKey{}, origin)
 }
 
+// RestoreOrigin applies a previously captured origin, including an unnamed one.
+func RestoreOrigin(ctx context.Context, origin string) context.Context {
+	if Origin(ctx) == origin {
+		return ctx
+	}
+	return context.WithValue(ctx, originKey{}, origin)
+}
+
 // Origin is the innermost name WithOrigin gave ctx, or "".
 func Origin(ctx context.Context) string {
 	if ctx == nil {

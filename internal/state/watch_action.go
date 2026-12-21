@@ -31,7 +31,7 @@ type progressWrite struct {
 	membershipSeq    uint64
 	before           *progressWrite
 	origin           Origin
-	queryStats       context.Context // queued manual marks keep their original accounting
+	attribution      store.QueryAttribution
 	skipResume       bool
 	discAuthored     bool
 	publishLocalMark bool
@@ -464,15 +464,15 @@ func (s *State) applyWatchChainLocked(ctx context.Context, k progressKey, w prog
 	for i := len(actions) - 1; i >= 0; i-- {
 		action := *actions[i]
 		actx := WithOrigin(ctx, action.origin)
+		if pending {
+			actx = action.attribution.WithContext(actx)
+		}
 		if pending || action.explicit() {
 			actx = context.WithValue(actx, watchReplayKey{}, true)
 		}
 		var change rowChange
 		switch action.kind {
 		case watchScrobble, watchUnscrobble:
-			if action.queryStats != nil {
-				actx = store.CarryQueryStats(store.DetachQueryStats(actx), action.queryStats)
-			}
 			actx = context.WithValue(actx, historyScrobbleKey{}, action.kind == watchScrobble)
 			change = s.markChange(actx, k.user, action)
 		default:

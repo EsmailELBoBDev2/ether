@@ -208,6 +208,8 @@ interface Service {
   }) => ReactNode;
   testLabel?: string;
   test?: (value: Obj) => ReturnType<TestFn>;
+  /** The overview switch is the only setup control; diagnostics live on the enabled tab. */
+  switchOnly?: boolean;
   /** Why enabling must wait. The switch stays off and the setup drawer opens. */
   blockEnable?: (value: Obj) => string | null;
   /** Field the server requires before this integration may be enabled. */
@@ -318,6 +320,7 @@ const SERVICES: Service[] = localized(() => [
     flag: "enabled",
     label: "Napisy24",
     groups: S.NAPISY24,
+    switchOnly: true,
     testLabel: t("Test Napisy24"),
     test: () => api.testNapisy24(),
   },
@@ -328,6 +331,7 @@ const SERVICES: Service[] = localized(() => [
     flag: "enabled",
     label: "NapiProjekt",
     groups: S.NAPIPROJEKT,
+    switchOnly: true,
     testLabel: t("Test NapiProjekt"),
     test: () => api.testNapiProjekt(),
   },
@@ -1011,7 +1015,7 @@ export function ConnectedServices({
         if (!next && model.current.tab === service.tab) navigate("/services/overview");
       } catch (e) {
         if (configured) throw e;
-        if (next) {
+        if (next && !service.switchOnly) {
           const fields =
             e instanceof ApiError && e.fields
               ? Object.fromEntries(e.fields.map((f) => [f.field, f.message]))
@@ -1673,6 +1677,7 @@ function subtitleBrand(name: string) {
 }
 
 function serviceConfigured(service: Service, saved: Obj) {
+  if (service.switchOnly) return true;
   switch (service.tab) {
     case "trakt":
     case "simkl":
@@ -1684,8 +1689,6 @@ function serviceConfigured(service: Service, saved: Obj) {
     case "subsource":
     case "introdb":
       return secretConfigured(saved.apiKey);
-    case "napisy24":
-    case "napiprojekt":
     case "remuxdb":
       return true;
     default:
@@ -1784,6 +1787,7 @@ function ServiceOverview({
   const service = (tab: Service["tab"]) => SERVICES.find((s) => s.tab === tab)!;
   const saved = (tab: Service["tab"]) => stored?.[service(tab).configKey] ?? {};
   const on = (tab: Service["tab"]) => flagOf(saved(tab), service(tab).flag);
+  const polishSubtitles = t("Polish subtitles. No account needed.");
   const switchesHeld = locked || busyId !== null;
   const envLocks = boot.environmentLocks;
   const lockNote = (path: string) =>
@@ -1793,7 +1797,7 @@ function ServiceOverview({
         ? t("Fixed by operator policy")
         : undefined;
   const controls = (id: Service["tab"]) => {
-    const { configKey, flag, label } = service(id);
+    const { configKey, flag, label, switchOnly } = service(id);
     const path = `${configKey}.${flag}`;
     const fixed = boot.locked?.includes(path) || !!envLocks?.[path];
     return {
@@ -1802,8 +1806,8 @@ function ServiceOverview({
       busy: busyId === id,
       disabled: switchesHeld || fixed,
       onToggle: (next: boolean) => onToggle(service(id), next),
-      configureHref: on(id) ? `/services/${id}` : undefined,
-      onConfigure: () => onToggle(service(id), true),
+      configureHref: !switchOnly && on(id) ? `/services/${id}` : undefined,
+      onConfigure: switchOnly ? undefined : () => onToggle(service(id), true),
       configureDisabled: switchesHeld || fixed,
       configureLabel: t(on(id) ? "Manage {app}" : "Set up {app}", { app: label }),
     };
@@ -2004,7 +2008,8 @@ function ServiceOverview({
         {builtinSubtitles.includes("napisy24") ? (
           <IntegrationAppCard
             identity={{ id: "napisy24", name: "Napisy24" }}
-            description={t("Find Polish subtitles on Napisy24 by title.")}
+            description={polishSubtitles}
+            details={<p>{polishSubtitles}</p>}
             status={switchStatus(on("napisy24"), true, "")}
             {...controls("napisy24")}
           />
@@ -2012,9 +2017,8 @@ function ServiceOverview({
         {builtinSubtitles.includes("napiprojekt") ? (
           <IntegrationAppCard
             identity={{ id: "napiprojekt", name: "NapiProjekt" }}
-            description={t(
-              "Find Polish subtitles on NapiProjekt that match the playing file exactly.",
-            )}
+            description={polishSubtitles}
+            details={<p>{polishSubtitles}</p>}
             status={switchStatus(on("napiprojekt"), true, "")}
             {...controls("napiprojekt")}
           />

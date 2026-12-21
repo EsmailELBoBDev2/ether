@@ -54,7 +54,7 @@ func TestPostgresRestrictedMovieBrowseLabelPaging(t *testing.T) {
 		{core.MovieKey(9), "Hidden", "PG", released, 40}, // Denied despite its owner tag.
 	} {
 		exec(`INSERT INTO catalog_titles(key,type,title,collection_name,content_rating,content_rating_rank,
-			browsable,release_known,released_ts,popularity) VALUES (?,'movie','Movie',?,?,?,1,1,?,?)`,
+			browsable,released_ts,popularity) VALUES (?,'movie','Movie',?,?,?,1,?,?)`,
 			movie.key, movie.collection, movie.rating, int(contentrating.EnforceLevelOf(movie.rating)), movie.release.Unix(), movie.popularity)
 	}
 	exec(`INSERT INTO collections_specs(id,spec_json,owner_user_id) VALUES

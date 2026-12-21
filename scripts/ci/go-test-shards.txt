@@ -65,7 +65,9 @@ linux    app-upgrade-swaps                  20m      ./internal/app             
 # v0.3.5 alone still hit the cap in runs 50812242850 and 50823326727.
 # Keep its complete parity check blocking without -race (Refs #1795).
 # Re-enable -race once the isolated case passes under 20m on hosted Linux twice.
-linux    app-upgrade-older-swaps-v0248      20m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$/^v0\.2\.48$  -
+# The isolated v0.2.48 test in run 50876529392 was still doing the offline
+# reference's Unicode fold at 20m. Keep the full race parity test together.
+linux    app-upgrade-older-swaps-v0248      30m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$/^v0\.2\.48$  -
 linux    app-upgrade-older-swaps-v0251      20m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$/^v0\.2\.51$  -
 linux    app-upgrade-older-swaps-v030       20m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$/^v0\.3\.0$   -
 linux    app-upgrade-older-swaps-v035       20m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$/^v0\.3\.5$   -  no-race
@@ -178,7 +180,10 @@ linux    livetv-m-z                         35m      ./internal/livetv/...      
 linux    pluginitems-a-l                    20m      ./internal/pluginitems         ^(Test[A-L]|Fuzz|Example)  -
 linux    pluginitems-m-p                    20m      ./internal/pluginitems         ^Test[M-P]  -
 linux    pluginitems-q-z                    20m      ./internal/pluginitems         ^Test[^A-P]  ^TestShelf|^TestTabSearchScale35k$
-linux    pluginitems-shelf                  20m      ./internal/pluginitems         ^TestShelf  ^TestShelfFacetWalkMatchesExactPredicate$|^TestShelfAdmission(MatchesExactPredicate|CollectionReadPlan|SelectiveFacetReadBound|CollectionFacetReadBound|DeclaredShelvesMatchExactPredicate|LabelBandsMatchExactPredicate|ViewerHistoryMatchesExactPredicate)$
+# Run 50876529392 reached the cap 24 seconds into the growth test. Run the
+# row, backfill and backlog bounds separately from growth and upgrade.
+linux    pluginitems-shelf                  20m      ./internal/pluginitems         ^TestShelf  ^TestShelfFacetWalkMatchesExactPredicate$|^TestShelfAdmission(MatchesExactPredicate|CollectionReadPlan|SelectiveFacetReadBound|CollectionFacetReadBound|DeclaredShelvesMatchExactPredicate|LabelBandsMatchExactPredicate|ViewerHistoryMatchesExactPredicate|RowsPerItemBound|BackfillChunkBound|MarkBacklogBound)$
+linux    pluginitems-shelf-maintenance      20m      ./internal/pluginitems         ^TestShelfAdmission(RowsPerItemBound|BackfillChunkBound|MarkBacklogBound)$  -
 linux    pluginitems-shelf-read             20m      ./internal/pluginitems         ^TestShelfAdmission(MatchesExactPredicate|CollectionReadPlan|SelectiveFacetReadBound)$  -
 linux    pluginitems-shelf-view             20m      ./internal/pluginitems         ^TestShelfAdmission(CollectionFacetReadBound|DeclaredShelvesMatchExactPredicate|LabelBandsMatchExactPredicate|ViewerHistoryMatchesExactPredicate)$  -
 # The two scale tests took 980 s together in run 50543042071 (M-Z 827 s):

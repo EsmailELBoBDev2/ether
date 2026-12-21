@@ -1078,6 +1078,18 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 	return runPerfScaleWithSeed(t, name, scale, quick, nil, routeReplay...)
 }
 
+func waitPerfPlexLiveHome(t *testing.T, a *App, scale string, fixture perfharness.Viewer) {
+	t.Helper()
+	ctx := core.WithLiveApp(t.Context(), "plex")
+	viewer, err := a.users.ActiveUser(ctx, fixture.ID)
+	if err != nil {
+		t.Fatalf("%s: load Plex Home fixture viewer %d: %v", scale, fixture.ID, err)
+	}
+	if err := a.livetv.WaitForAppAvailability(ctx, viewer); err != nil {
+		t.Fatalf("%s: prepare Plex Live TV for viewer %d: %v", scale, fixture.ID, err)
+	}
+}
+
 func runPerfScaleWithSeed(t *testing.T, name string, scale perfharness.Scale, quick bool, seed *perfScaleSeed, routeReplay ...perfRouteReplay) []*perfharness.Row {
 	start := time.Now()
 	sweep := len(routeReplay) != 0
@@ -1344,10 +1356,12 @@ func runPerfScaleWithSeed(t *testing.T, name string, scale perfharness.Scale, qu
 	}
 	var viewing []perfharness.Client
 	coldHome := map[[2]string]bool{}
+	var plexColdHome bool
 	for _, c := range cs {
 		for _, step := range c.Steps {
 			if step.ColdHome {
 				coldHome[[2]string{c.Name, step.Name}] = true
+				plexColdHome = plexColdHome || c.Surface == "plex"
 			}
 		}
 		if c.Surface != "console" && c.Surface != "mcp" {
@@ -1412,6 +1426,12 @@ func runPerfScaleWithSeed(t *testing.T, name string, scale perfharness.Scale, qu
 			}
 		}
 	}
+	// A cold Home measures an uncached page with the seeded guide ready.
+	// Start and join the live availability check for each Plex viewer without
+	// requesting a Home screen. General quiescence only drains work already queued.
+	if live && plexColdHome {
+		waitPerfPlexLiveHome(t, a, name, viewers[0])
+	}
 	r.Sequential(ctx, "cold", viewers[:1], cs)
 	for range 2 {
 		r.Sequential(ctx, "warm", viewers[:1], cs)
@@ -1419,6 +1439,9 @@ func runPerfScaleWithSeed(t *testing.T, name string, scale perfharness.Scale, qu
 	// A second viewer's first pass: the server is warm, that viewer's
 	// caches are cold. Reported and gated on its own, so a per-viewer cost
 	// that scales shows up beside the owner's.
+	if live && plexColdHome {
+		waitPerfPlexLiveHome(t, a, name, viewers[1])
+	}
 	r.Sequential(ctx, "first", viewers[1:2], viewing)
 	// A restricted viewer's whole-library episode and season listings page
 	// in SQL with their rating cap and plex.tv share filter, not by walking
@@ -1461,6 +1484,9 @@ WHERE v.viewer_id=? AND v.view_id=v.library_id`, user.ID).Scan(&admitted); err !
 				t.Fatalf("%s: restricted plugin shelf generation has %d admitted titles: %v", name, admitted, err)
 			}
 			t.Logf("%s: restricted viewer policy applied in %s", name, time.Since(policy).Round(time.Millisecond))
+		}
+		if live && plexColdHome {
+			waitPerfPlexLiveHome(t, a, name, viewers[perfharness.RestrictedViewer])
 		}
 		// A cold pass and a warm one, as the owner gets: the gate compares
 		// the large library's least work with the small one's most.

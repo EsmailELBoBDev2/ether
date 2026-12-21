@@ -13,6 +13,57 @@ import (
 
 const tallyOnlyBudget = 2048
 
+// Keep every bucket for each jump type, including empty ones. Reading the
+// SQLite summary costs the same whether one title or a batch changed. Keep
+// the raw delta count as well as the net change so the same backlog still
+// exhausts the jump budget, even when its changes cancel each other out.
+const seedJumpDeltaBuckets = `
+WITH RECURSIVE letters(code) AS (SELECT 65 UNION ALL SELECT code+1 FROM letters WHERE code<90),
+buckets(value) AS (SELECT '#' UNION ALL SELECT char(code) FROM letters UNION ALL SELECT '~'),
+types(type) AS (VALUES ('movie'),('show'),('` + tallyUnairedType + `'))
+INSERT INTO catalog_jump_delta(type,value,pending,d)
+ SELECT type,value,0,0 FROM types CROSS JOIN buckets;
+INSERT INTO catalog_jump_delta(type,value,pending,d)
+ SELECT type,value,COUNT(*),SUM(d) FROM catalog_facet_tally_delta WHERE facet='first'
+ AND type IN ('movie','show','` + tallyUnairedType + `') GROUP BY type,value
+ ON CONFLICT(type,value) DO UPDATE SET pending=excluded.pending,d=excluded.d;`
+
+func init() {
+	const component = "catalog_jump_delta"
+	store.RegisterAfterVersion(component, 1, "catalog", 50)
+	store.Register(component, 1, `
+CREATE TABLE catalog_jump_delta (
+ type TEXT NOT NULL, value TEXT NOT NULL, pending INTEGER NOT NULL, d INTEGER NOT NULL,
+ PRIMARY KEY(type,value)
+) WITHOUT ROWID;
+`+seedJumpDeltaBuckets+`
+CREATE TRIGGER catalog_jump_delta_insert AFTER INSERT ON catalog_facet_tally_delta
+ WHEN NEW.facet='first' BEGIN
+ UPDATE catalog_jump_delta SET pending=pending+1,d=d+NEW.d WHERE type=NEW.type AND value=NEW.value;
+END;
+CREATE TRIGGER catalog_jump_delta_delete AFTER DELETE ON catalog_facet_tally_delta
+ WHEN OLD.facet='first' BEGIN
+ UPDATE catalog_jump_delta SET pending=pending-1,d=d-OLD.d WHERE type=OLD.type AND value=OLD.value;
+END;`)
+	// Keep PostgreSQL's background fold and bounded delta read. The
+	// SQLite summary relies on serialized writers to update shared buckets.
+	store.RegisterDialect(component, 1, store.Postgres, "")
+	store.RegisterLocalTable(component)
+	store.RegisterRestore(component, func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		return func(ctx context.Context, tx *sql.Tx) error {
+			if store.RestoreDialect(ctx) != store.SQLite {
+				return nil
+			}
+			var exists bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)`, component).Scan(&exists); err != nil || !exists {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, `DELETE FROM catalog_jump_delta;`+seedJumpDeltaBuckets)
+			return err
+		}, nil
+	}, component)
+}
+
 func (c *Catalog) jumpShape(f core.Filter) (tallyShape, bool) {
 	shape, ok := c.tallyShape(f)
 	return shape, ok && shape.genre == "" && shape.country == "" && shape.studioNames == "" && !shape.years && shape.yearSet == nil && !shape.ranked &&
@@ -117,21 +168,31 @@ func (c *Catalog) jumpTallyCTEs(shape tallyShape, where string, whereArgs []any)
 	if shape.unaired {
 		types = append(slices.Clone(types), tallyUnairedType)
 	}
+	postgres := store.DialectOf(c.db) == store.Postgres
+	deltaCount := `COALESCE(SUM(pending),0)`
+	if postgres {
+		deltaCount = `COUNT(*)`
+	}
 	for _, typ := range types {
 		d := "d"
 		if typ == tallyUnairedType {
 			d = "-d"
 		}
-		deltas = append(deltas, `SELECT value,`+d+` AS d FROM (
+		if postgres {
+			deltas = append(deltas, `SELECT value,`+d+` AS d FROM (
  SELECT value,d FROM catalog_facet_tally_delta`+c.indexedBy("catalog_facet_tally_delta_dims")+`
  WHERE type=? AND facet='first' ORDER BY value,rating_rank LIMIT ?) jump_type_delta`)
-		args = append(args, typ, tallyOnlyBudget+1)
+			args = append(args, typ, tallyOnlyBudget+1)
+		} else {
+			deltas = append(deltas, `SELECT value,`+d+` AS d,pending FROM catalog_jump_delta WHERE type=?`)
+			args = append(args, typ)
+		}
 	}
 	bucket := jumpBucketSQL("t.")
 	query := `jump_delta AS MATERIALIZED (
  ` + strings.Join(deltas, ` UNION ALL `) + `
  ), jump_exact AS MATERIALIZED (
- SELECT ready AND (SELECT COUNT(*) FROM jump_delta)<=? AS exact FROM jump_ready
+ SELECT ready AND (SELECT ` + deltaCount + ` FROM jump_delta)<=? AS exact FROM jump_ready
  ), jump_counts AS (
  SELECT value,CAST(SUM(n) AS BIGINT) AS n FROM (
  SELECT value,n FROM catalog_facet_tally WHERE ` + dims + ` AND (SELECT exact FROM jump_exact)

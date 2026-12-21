@@ -63,7 +63,7 @@ func (s *Service) scheduleQuietUntil(ctx context.Context, now time.Time, mainten
 	}
 	query := `SELECT COALESCE((SELECT ` + bound + ` FROM ` + byBound + ` ORDER BY ` + bound + ` LIMIT 1), ?),
 		EXISTS(SELECT 1 FROM ` + byBuildTime + ` WHERE last_built_at>?),
-		CASE WHEN ? THEN EXISTS(SELECT 1 FROM collections_specs WHERE owner_user_id>0 AND builtin=0) ELSE FALSE END`
+		CASE WHEN CAST(? AS BIGINT)<>0 THEN EXISTS(SELECT 1 FROM collections_specs WHERE owner_user_id>0 AND builtin=0) ELSE FALSE END`
 	var earliest int64
 	var futureBuild, mayNeedCleanup bool
 	// During maintenance the normal scan also removes empty private lists.

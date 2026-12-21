@@ -1126,6 +1126,10 @@ type seriesIdentityMemo struct {
 }
 
 func (c *Catalog) loadSeriesIdentities(ctx context.Context, showArgs []any, seasonCountThrough map[core.RatingKey]int, shows map[core.RatingKey]*seriesIdentity) error {
+	showArgs = c.applyProgressSeriesIdentities(ctx, showArgs, seasonCountThrough, shows)
+	if len(showArgs) == 0 {
+		return ctx.Err()
+	}
 	if !reqmemo.Active(ctx) {
 		return c.querySeriesIdentities(ctx, showArgs, seasonCountThrough, shows)
 	}

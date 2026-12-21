@@ -139,10 +139,68 @@ func (c *Catalog) HomeEpisodeSourcePredicate(ctx context.Context) (string, []any
 	return "(" + unrestricted + " OR EXISTS " + arr + " OR " + local + ")", args
 }
 
-// storedSuccessorWindows reads the eight candidates the stored successor
-// walk can consider from each anchor. The canonical window applies air-date
-// admission after taking eight, while provider orders apply it before.
-func (c *Catalog) storedSuccessorWindows(ctx context.Context, windows [][]any, uid *int64, allowResume bool) (map[core.RatingKey][]core.RatingKey, error) {
+func (c *Catalog) selectStoredSuccessors(ctx context.Context, windows [][]any, uid *int64, allowResume bool, load func(context.Context, []core.RatingKey) ([]core.Title, error)) (map[core.RatingKey]*core.Title, error) {
+	now := c.now()
+	out := make(map[core.RatingKey]*core.Title, len(windows))
+	hydrate := func(candidates map[core.RatingKey][]core.RatingKey) error {
+		var wanted []core.RatingKey
+		for _, window := range candidates {
+			wanted = append(wanted, window...)
+		}
+		if len(wanted) == 0 {
+			return nil
+		}
+		rows, err := load(ctx, uniqueRatingKeys(wanted))
+		if err != nil {
+			return err
+		}
+		got := make(map[core.RatingKey]core.Title, len(rows))
+		for _, t := range rows {
+			got[t.Key] = t
+		}
+		for from, window := range candidates {
+			for _, key := range window {
+				if t, ok := got[key]; ok && c.visibleTitle(&t) {
+					out[from] = &t
+					break
+				}
+			}
+		}
+		return nil
+	}
+	first, err := c.storedSuccessorWindows(ctx, windows, uid, allowResume, now, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := hydrate(first); err != nil {
+		return nil, err
+	}
+	// Projection can change the date or visibility of an SQL candidate.
+	// Keep the original eight-position fallback for just those anchors.
+	var retry [][]any
+	for _, window := range windows {
+		anchor := window[0].(core.RatingKey)
+		if len(first[anchor]) != 0 && out[anchor] == nil {
+			retry = append(retry, window)
+		}
+	}
+	if len(retry) == 0 {
+		return out, nil
+	}
+	rest, err := c.storedSuccessorWindows(ctx, retry, uid, allowResume, now, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := hydrate(rest); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// The canonical window applies air-date admission after taking eight, while
+// provider orders apply it before. Stop at the first eligible row on the
+// initial read, while preserving that difference in window semantics.
+func (c *Catalog) storedSuccessorWindows(ctx context.Context, windows [][]any, uid *int64, allowResume bool, now time.Time, firstOnly bool) (map[core.RatingKey][]core.RatingKey, error) {
 	source := `SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]'),
 		json_extract(value,'$[3]'),json_extract(value,'$[4]'),json_extract(value,'$[5]'),json_extract(value,'$[6]') FROM json_each(?)`
 	array := "json_group_array"
@@ -154,7 +212,6 @@ func (c *Catalog) storedSuccessorWindows(ctx context.Context, windows [][]any, u
 		regularAirDate = "to_char(to_timestamp(t.released_ts) AT TIME ZONE 'UTC', 'YYYY-MM-DD')"
 	}
 	encoded, _ := json.Marshal(windows)
-	now := c.now()
 	args := []any{string(encoded), now.Unix(), now.UTC().Format(time.DateOnly)}
 	watched := ""
 	if uid != nil {
@@ -177,6 +234,11 @@ func (c *Catalog) storedSuccessorWindows(ctx context.Context, windows [][]any, u
 	if uid != nil {
 		user = "CAST(? AS BIGINT)"
 	}
+	canonicalLimit, providerLimit := "", " LIMIT 8"
+	if firstOnly {
+		canonicalLimit = " ORDER BY season,episode LIMIT 1"
+		providerLimit = " LIMIT 1"
+	}
 	query := `WITH requested(anchor_key,show_key,season,episode,provider,order_kind,air_date) AS (` + source + `),
 	clock(now_ts,today,uid) AS (SELECT CAST(? AS BIGINT),CAST(? AS TEXT),` + user + `),
 	resolved AS (
@@ -194,28 +256,33 @@ func (c *Catalog) storedSuccessorWindows(ctx context.Context, windows [][]any, u
 	)
 	SELECT a.anchor_key, COALESCE(CASE WHEN a.provider='' THEN (
 		SELECT CAST(` + array + `(key ORDER BY season,episode) AS TEXT) FROM (
+		  SELECT key,season,episode FROM (
 			SELECT t.key,t.season,t.episode,t.adult,t.release_known,t.released_ts
 			FROM catalog_titles t` + c.indexedBy("catalog_titles_show") + `
 			WHERE t.type='episode' AND t.show_key=a.show_key AND t.season>0 AND t.episode>0
 			  AND (t.season,t.episode)>(CASE WHEN a.season>0 THEN a.season ELSE 0 END, CASE WHEN a.season>0 THEN a.episode ELSE 0 END)
 			  ` + watched + `
 			ORDER BY t.season,t.episode LIMIT 8
-		) candidates WHERE adult=0 AND release_known=1 AND released_ts<=clock.now_ts
+		  ) candidates WHERE adult=0 AND release_known=1 AND released_ts<=clock.now_ts` + canonicalLimit + `
+		) admitted
 	) ELSE (
+		WITH previous AS MATERIALIZED (
+			SELECT p.season,p.episode FROM catalog_order_episodes p
+			WHERE p.show_key=a.show_key AND p.provider=a.provider AND p.order_kind=a.order_kind
+			  AND p.episode_key=a.effective_key
+		)
 		SELECT CAST(` + array + `(key ORDER BY season,episode) AS TEXT) FROM (
 			SELECT t.key,e.season,e.episode
 			FROM catalog_order_episodes e CROSS JOIN catalog_titles t
 			LEFT JOIN catalog_title_overrides d ON d.key=e.episode_key AND d.field='releaseDate'
-			LEFT JOIN catalog_order_episodes previous ON previous.show_key=e.show_key AND previous.provider=e.provider
-			  AND previous.order_kind=e.order_kind AND previous.episode_key=a.effective_key
 			WHERE t.key=e.episode_key AND e.show_key=a.show_key AND e.provider=a.provider AND e.order_kind=a.order_kind
 			  AND e.season>0 AND e.episode>0 AND t.season>0 AND t.episode>0 AND t.adult=0
 			  AND ((e.provider<>'manual' AND d.key IS NULL AND e.air_date<>'' AND e.air_date<=clock.today)
 			    OR ((e.provider='manual' OR d.key IS NOT NULL) AND t.release_known=1 AND t.released_ts<=clock.now_ts))
-			  AND ((previous.episode_key IS NOT NULL AND (e.season,e.episode)>(previous.season,previous.episode))
-			    OR (previous.episode_key IS NULL AND (a.season=0 OR e.air_date>a.air_date)))
+			  AND (e.season,e.episode)>(COALESCE((SELECT season FROM previous),0),COALESCE((SELECT episode FROM previous),0))
+			  AND (a.season=0 OR EXISTS (SELECT 1 FROM previous) OR e.air_date>a.air_date)
 			  ` + watched + `
-			ORDER BY e.season,e.episode LIMIT 8
+			ORDER BY e.season,e.episode` + providerLimit + `
 		) candidates
 	) END, '[]') FROM anchors a CROSS JOIN clock`
 	// Until the Continue projection is filled after an upgrade, read its

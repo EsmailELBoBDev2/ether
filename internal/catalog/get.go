@@ -1913,11 +1913,8 @@ func (c *Catalog) NextStoredEpisode(ctx context.Context, episode core.RatingKey)
 }
 
 // NextStoredEpisodes is NextStoredEpisode for several episodes; episodes with
-// no stored next episode are absent from the result. Each show's window is
-// read on its own; the episodes returned are hydrated together. Continue
-// Watching asks this for each of up to fifty shows, and hydrating per show
-// (or, before, every episode of each window) read titles' facts and their
-// shows' seasons fifty times per Home request.
+// no stored next episode are absent from the result. Successors are sought
+// and hydrated in batches across the requested shows.
 func (c *Catalog) NextStoredEpisodes(ctx context.Context, episodes []core.RatingKey) (map[core.RatingKey]*core.Title, error) {
 	return c.nextStoredEpisodes(ctx, episodes, nil, nil)
 }
@@ -1974,7 +1971,7 @@ func (c *Catalog) nextStoredEpisodes(ctx context.Context, episodes []core.Rating
 		}
 	}
 	var windows [][]any
-	for _, key := range keys {
+	for _, key := range uniqueRatingKeys(keys) {
 		anchor := anchors[key]
 		choice, known := choices[anchor.ShowKey]
 		provider, kind, airDate := "", "", ""
@@ -1992,40 +1989,7 @@ func (c *Catalog) nextStoredEpisodes(ctx context.Context, episodes []core.Rating
 	if len(windows) == 0 {
 		return out, nil
 	}
-	candidates, err := c.storedSuccessorWindows(ctx, windows, uid, len(allowResume) > 0 && allowResume[0])
-	if err != nil {
-		return nil, err
-	}
-	var wanted []core.RatingKey
-	seen := map[core.RatingKey]bool{}
-	for _, window := range candidates {
-		for _, key := range window {
-			if !seen[key] {
-				seen[key] = true
-				wanted = append(wanted, key)
-			}
-		}
-	}
-	if len(wanted) == 0 {
-		return out, nil
-	}
-	rows, err := load(ctx, wanted)
-	if err != nil {
-		return nil, err
-	}
-	got := make(map[core.RatingKey]core.Title, len(rows))
-	for _, t := range rows {
-		got[t.Key] = t
-	}
-	for from, window := range candidates {
-		for _, key := range window {
-			if t, ok := got[key]; ok && c.visibleTitle(&t) {
-				out[from] = &t
-				break
-			}
-		}
-	}
-	return out, nil
+	return c.selectStoredSuccessors(ctx, windows, uid, len(allowResume) > 0 && allowResume[0], load)
 }
 
 // ContinueEpisodes returns the next episode in the stored effective order.

@@ -15,6 +15,7 @@ type progressReleaseFacts struct {
 	at     int64
 	reader *sql.DB
 	rows   map[progressChild][]titleFactRow
+	shows  map[core.RatingKey]*seriesIdentity
 }
 
 type progressChild struct {
@@ -49,12 +50,13 @@ func (c *Catalog) WithProgressReleaseFacts(ctx context.Context, shows []core.Rat
 	// original per-show reads remain available if the batch cannot be built.
 	const maxChildren = 10000
 	const children = "t.type IN ('season','episode')"
-	q := "WITH requested(show_key) AS (" + jsonIntegerRows(c.db) + ")" +
-		" SELECT t.key,t.type FROM requested CROSS JOIN catalog_titles t" + c.indexedBy("catalog_titles_show") +
-		" ON t.show_key=requested.show_key WHERE " + children
+	const columns = "key,type,show_key,season,episode"
+	q := "WITH requested(parent_key) AS (" + jsonIntegerRows(c.db) + ")" +
+		" SELECT " + columns + " FROM requested CROSS JOIN catalog_titles t" + c.indexedBy("catalog_titles_show") +
+		" ON t.show_key=requested.parent_key WHERE " + children
 	if store.DialectOf(c.db) == store.Postgres {
-		q = "SELECT child.key,child.type FROM " + pgKeySource +
-			" CROSS JOIN LATERAL (SELECT t.key,t.type FROM catalog_titles t" +
+		q = "SELECT child.* FROM " + pgKeySource +
+			" CROSS JOIN LATERAL (SELECT " + columns + " FROM catalog_titles t" +
 			" WHERE t.show_key=keys.key AND " + children + " OFFSET 0) child"
 	}
 	now, _ := c.snapshotTimeAndGeneration(ctx)
@@ -70,9 +72,10 @@ func (c *Catalog) WithProgressReleaseFacts(ctx context.Context, shows []core.Rat
 	var items []core.Title
 	var keys []any
 	idx := make(map[core.RatingKey][]int)
+	through := make(map[core.RatingKey]int)
 	for rows.Next() {
 		var item core.Title
-		if err := rows.Scan(&item.Key, &item.Type); err != nil {
+		if err := rows.Scan(&item.Key, &item.Type, &item.ShowKey, &item.Season, &item.Episode); err != nil {
 			return ctx
 		}
 		if len(keys) == maxChildren {
@@ -82,6 +85,11 @@ func (c *Catalog) WithProgressReleaseFacts(ctx context.Context, shows []core.Rat
 		idx[item.Key] = []int{len(items)}
 		items = append(items, item)
 		keys = append(keys, int64(item.Key))
+		if item.Type == core.TypeEpisode && item.Season > 1 && item.Episode > 0 {
+			through[item.ShowKey] = max(through[item.ShowKey], item.Season)
+		} else if _, seen := through[item.ShowKey]; !seen {
+			through[item.ShowKey] = 0
+		}
 	}
 	if rows.Err() != nil || len(keys) == 0 {
 		return ctx
@@ -94,7 +102,36 @@ func (c *Catalog) WithProgressReleaseFacts(ctx context.Context, shows []core.Rat
 	}); err != nil || c.writeGen.Load() != gen {
 		return ctx
 	}
+	// The same children need their parent identities and canonical season
+	// counts during hydration. Load each prefix once for this batch.
+	showArgs := make([]any, 0, len(cold))
+	for _, show := range cold {
+		if _, hasChildren := through[show]; hasChildren {
+			showArgs = append(showArgs, int64(show))
+		}
+	}
+	identities := make(map[core.RatingKey]*seriesIdentity, len(cold))
+	if err := c.querySeriesIdentities(ctx, showArgs, through, identities); err == nil && c.writeGen.Load() == gen {
+		batch.shows = identities
+	}
 	return context.WithValue(ctx, progressReleaseFactsKey{c}, batch)
+}
+
+func (c *Catalog) applyProgressSeriesIdentities(ctx context.Context, args []any, through map[core.RatingKey]int, shows map[core.RatingKey]*seriesIdentity) []any {
+	batch, ok := ctx.Value(progressReleaseFactsKey{c}).(progressReleaseFacts)
+	if !ok || len(batch.shows) == 0 || batch.gen != c.writeGen.Load() || batch.reader != c.metadataReader(ctx) {
+		return args
+	}
+	missing := args[:0]
+	for _, arg := range args {
+		key := core.RatingKey(arg.(int64))
+		if identity := batch.shows[key]; identity != nil && identity.seasonCountThrough >= through[key] {
+			shows[key] = identity
+		} else {
+			missing = append(missing, arg)
+		}
+	}
+	return missing
 }
 
 func (c *Catalog) applyProgressReleaseFacts(ctx context.Context, items []core.Title, idx map[core.RatingKey][]int, keys []any, set factSet, visit func(titleFactRow) error) ([]any, error) {

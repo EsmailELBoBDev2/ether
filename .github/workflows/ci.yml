@@ -715,12 +715,20 @@ jobs:
           - package: app
             shard: app-migrations-2
             run: '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^[n-z]'
-          # The upgrade guardrails seed a library at two scales and replay the
-          # upgrade on each; with them app-3 hit its cap in runs 50495855140
-          # and 50509069510. They run on their own runner, and Q-S on another.
+          # Run 50724862272 reached the 20-minute app-upgrade cap just as the
+          # SQLite release guards started. Give older-release comparisons and
+          # the two-scale pre-listen guards their own package budgets. Select
+          # whole tests so both engines keep every release subtest.
           - package: app
             shard: app-upgrade
             run: '^Test(Upgrade|Online)'
+            skip: '^Test(OnlineUpgradeFromOlderReleases(MatchesOffline(Postgres)?|BySwapsMatchesOffline)|UpgradeFromReleaseWorkBeforeListeningIsConstant(Postgres)?)$'
+          - package: app
+            shard: app-upgrade-older
+            run: '^TestOnlineUpgradeFromOlderReleases(MatchesOffline(Postgres)?|BySwapsMatchesOffline)$'
+          - package: app
+            shard: app-upgrade-pre-listen
+            run: '^TestUpgradeFromReleaseWorkBeforeListeningIsConstant(Postgres)?$'
           - package: app
             shard: app-3-qs
             run: '^Test[Q-S]'

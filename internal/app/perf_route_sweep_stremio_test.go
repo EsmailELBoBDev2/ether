@@ -23,13 +23,18 @@ const routeSweepMovieShareLabel = "Featured Clips"
 
 // The restricted fixture shares this label and the built-in libraries.
 // The generated clips carrying the label are outside those libraries. Tag
-// one released, rating-eligible movie from the common sweep window.
+// one released, rating-eligible movie shared by the common sweep window
+// and the collection behind SweepVelaTitleRow. The restricted viewer must
+// discover a real row handle from its own Home response.
 func stockRouteSweepRestrictedMovie(ctx context.Context, a *App, now time.Time) error {
 	var key core.RatingKey
-	err := a.db.QueryRowContext(ctx, `SELECT key FROM catalog_titles
-		WHERE key BETWEEN ? AND ? AND type='movie' AND adult=0 AND browsable=1
-		AND content_rating IN ('G','PG') AND released_ts>0 AND released_ts<=?
-		ORDER BY key LIMIT 1`, core.MovieKey(perfharness.SweepAnchorMovie), core.MovieKey(perfharness.SweepAnchorMovie+95), now.Unix()).Scan(&key)
+	err := a.db.QueryRowContext(ctx, `SELECT t.key FROM collections_specs s
+		JOIN collections_members m ON m.spec_id=s.id
+		JOIN catalog_titles t ON t.key=m.key
+		WHERE s.build_hash='matrix-build-1' AND t.key BETWEEN ? AND ?
+		AND t.type='movie' AND t.adult=0 AND t.browsable=1
+		AND t.content_rating IN ('G','PG') AND t.released_ts>0 AND t.released_ts<=?
+		ORDER BY t.key LIMIT 1`, core.MovieKey(perfharness.SweepAnchorMovie), core.MovieKey(perfharness.SweepAnchorMovie+95), now.Unix()).Scan(&key)
 	if err != nil {
 		return fmt.Errorf("selecting the restricted route sweep movie: %w", err)
 	}
@@ -104,6 +109,17 @@ func TestRouteSweepStremioRestrictedFixtureAccess(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The first eligible movie is outside the pinned collection. Only
+	// the second can supply both the Stremio catalog and Vela Home.
+	var collectionID int64
+	if err := a.db.QueryRowContext(ctx, `INSERT INTO collections_specs(spec_json,build_hash,item_count)
+		VALUES('{}','matrix-build-1',2) RETURNING id`).Scan(&collectionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO collections_members(spec_id,pos,key) VALUES(?,0,?),(?,1,?)`,
+		collectionID, core.MovieKey(firstMovie+1), collectionID, core.MovieKey(firstMovie+2)); err != nil {
+		t.Fatal(err)
+	}
 	if err := stockRouteSweepRestrictedMovie(ctx, a, perfGateNow()); err != nil {
 		t.Fatal(err)
 	}
@@ -127,12 +143,12 @@ func TestRouteSweepStremioRestrictedFixtureAccess(t *testing.T) {
 	}
 	var catalog struct{ Metas []struct{ ID string } }
 	w := get("/catalog/movie/ether-movies.json")
-	wantID := fmt.Sprintf("tmdb:%d", firstMovie)
+	wantID := fmt.Sprintf("tmdb:%d", firstMovie+1)
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &catalog) != nil || len(catalog.Metas) != 1 || catalog.Metas[0].ID != wantID {
 		t.Fatalf("restricted catalog status %d, items %v, want only %s", w.Code, catalog.Metas, wantID)
 	}
 	for _, resource := range []string{"meta", "stream"} {
-		for n, want := range []int{http.StatusOK, http.StatusNotFound, http.StatusNotFound} {
+		for n, want := range []int{http.StatusNotFound, http.StatusOK, http.StatusNotFound} {
 			id := fmt.Sprintf("tmdb:%d", firstMovie+n)
 			if got := get("/" + resource + "/movie/" + id + ".json").Code; got != want {
 				t.Errorf("%s %s returned %d, want %d", resource, id, got, want)

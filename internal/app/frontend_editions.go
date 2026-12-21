@@ -265,6 +265,9 @@ func (s surfaceEditions) WithHubVersionPage(ctx context.Context, viewer *core.Vi
 		// Each card ranks its local files and cached streaming releases.
 		// Read their facts once for the page, after the local-file page.
 		ctx = s.app.resolver.WithVersionPage(ctx, viewer, titles)
+		ctx = s.app.resolver.WithVersionEpisodeIdentityPage(ctx, viewer, titles, s.surface == "plex", func(title *core.Title) bool {
+			return s.stepAsideHolds("", title)
+		}, s.app.catalog)
 	}
 	return ctx
 }

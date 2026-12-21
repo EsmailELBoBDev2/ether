@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -81,8 +82,9 @@ func (set *releaseSet) unwritten() bool {
 }
 
 type releaseSetState struct {
-	mu   sync.Mutex
-	sets map[core.RatingKey]*releaseSet
+	mu    sync.Mutex
+	sets  map[core.RatingKey]*releaseSet
+	epoch uint64 // invalidates request snapshots when published sets can change
 	// loading names the sets a background read is filling (fillReleaseSets).
 	loading map[core.RatingKey]bool
 	filling bool
@@ -126,6 +128,15 @@ func (s *Service) releaseSetFor(ctx context.Context, key core.RatingKey) ([]rele
 		members, rev := slices.Clone(set.members), set.revision
 		s.relSets.mu.Unlock()
 		return members, rev, len(members) > 0
+	}
+	if page := s.currentReleaseSetPage(ctx); page != nil {
+		if set := page.sets[key]; set != nil {
+			delete(page.sets, key)
+			s.keepReleaseSetLocked(key, set)
+			members, rev := slices.Clone(set.members), set.revision
+			s.relSets.mu.Unlock()
+			return members, rev, len(members) > 0
+		}
 	}
 	s.relSets.mu.Unlock()
 	set := s.loadReleaseSet(ctx, key)
@@ -180,14 +191,108 @@ func (set *releaseSet) addStored(member string, batch int, data string) {
 	set.batches = max(set.batches, batch)
 }
 
+const releaseSetRowsSQL = ` FROM resolver_release_set WHERE rating_key=? ORDER BY batch,seq,member LIMIT ?`
+
+type releaseSetPageKey struct{}
+
+type releaseSetPage struct {
+	service *Service
+	epoch   uint64
+	sets    map[core.RatingKey]*releaseSet // owned by relSets.mu until consumed
+}
+
+// withReleaseSetPage reads only the cold sets for cards known to need a
+// positional menu. The request holds each result until releaseSetFor takes
+// ownership. In particular, this does not make a set "published" on a card
+// that only lists versions when they are already in the service cache.
+func (s *Service) withReleaseSetPage(ctx context.Context, keys []core.RatingKey) context.Context {
+	if s.db == nil || len(keys) == 0 || ctx.Err() != nil {
+		return ctx
+	}
+	page := &releaseSetPage{service: s, sets: make(map[core.RatingKey]*releaseSet)}
+	s.relSets.mu.Lock()
+	page.epoch = s.relSets.epoch
+	missing := make([]core.RatingKey, 0, len(keys))
+	for _, key := range keys {
+		if _, seen := page.sets[key]; s.relSets.sets[key] == nil && !seen {
+			page.sets[key] = newReleaseSet()
+			missing = append(missing, key)
+		}
+	}
+	s.relSets.mu.Unlock()
+	for chunk := range store.Chunks(missing, 32) {
+		if err := s.readReleaseSetPage(ctx, chunk, page.sets); err != nil {
+			return ctx
+		}
+	}
+	if len(page.sets) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, releaseSetPageKey{}, page)
+}
+
+func (s *Service) readReleaseSetPage(ctx context.Context, keys []core.RatingKey, sets map[core.RatingKey]*releaseSet) error {
+	parts := make([]string, 0, len(keys))
+	args := make([]any, 0, len(keys)*2)
+	for i, key := range keys {
+		parts = append(parts, "SELECT "+strconv.Itoa(i)+" AS input_index, r.* FROM (SELECT member,batch,seq,release_json"+releaseSetRowsSQL+") AS r")
+		args = append(args, int64(key), maxReleaseSetMembers)
+	}
+	query := "SELECT input_index,member,batch,release_json FROM (" + strings.Join(parts, " UNION ALL ") +
+		") AS sets ORDER BY input_index,batch,seq,member"
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var i, batch int
+		var member, data string
+		if err := rows.Scan(&i, &member, &batch, &data); err != nil {
+			return err
+		}
+		sets[keys[i]].addStored(member, batch, data)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, key := range keys {
+		set := sets[key]
+		set.persisted = len(set.members)
+	}
+	return nil
+}
+
+// currentReleaseSetPage is called under relSets.mu.
+func (s *Service) currentReleaseSetPage(ctx context.Context) *releaseSetPage {
+	page, _ := ctx.Value(releaseSetPageKey{}).(*releaseSetPage)
+	if page == nil || page.service != s || page.epoch != s.relSets.epoch || ctx.Err() != nil {
+		return nil
+	}
+	return page
+}
+
+func (s *Service) releaseSetMembersForPage(ctx context.Context, key core.RatingKey) []releaseSetMember {
+	s.relSets.mu.Lock()
+	defer s.relSets.mu.Unlock()
+	if set := s.relSets.sets[key]; set != nil {
+		return slices.Clone(set.members)
+	}
+	if page := s.currentReleaseSetPage(ctx); page != nil {
+		if set := page.sets[key]; set != nil {
+			return slices.Clone(set.members)
+		}
+	}
+	return nil
+}
+
 // loadReleaseSet reads a title's stored set. nil means the read failed.
 func (s *Service) loadReleaseSet(ctx context.Context, key core.RatingKey) *releaseSet {
 	set := newReleaseSet()
 	if s.db == nil {
 		return set
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT member,batch,release_json FROM resolver_release_set
-		WHERE rating_key=? ORDER BY batch,seq,member LIMIT `+strconv.Itoa(maxReleaseSetMembers), int64(key))
+	rows, err := s.db.QueryContext(ctx, "SELECT member,batch,release_json"+releaseSetRowsSQL, int64(key), maxReleaseSetMembers)
 	if err != nil {
 		return nil
 	}
@@ -421,6 +526,7 @@ func (s *Service) addToReleaseSet(key core.RatingKey, results []core.Release, lo
 	}
 	set.batches = batch
 	set.revision = releaseSetRevisions.Add(1)
+	s.relSets.epoch++
 	return key
 }
 
@@ -511,6 +617,7 @@ func (s *Service) writeReleaseSetRows(ctx context.Context, key core.RatingKey, e
 func (s *Service) forgetReleaseSet(ctx context.Context, key core.RatingKey) error {
 	s.relSets.mu.Lock()
 	delete(s.relSets.sets, key)
+	s.relSets.epoch++
 	s.relSets.mu.Unlock()
 	if s.db == nil {
 		return nil
@@ -518,6 +625,9 @@ func (s *Service) forgetReleaseSet(ctx context.Context, key core.RatingKey) erro
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM resolver_release_set WHERE rating_key=?`, int64(key)); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	s.relSets.mu.Lock()
+	s.relSets.epoch++
+	s.relSets.mu.Unlock()
 	s.notify("relset:" + strconv.FormatInt(int64(key), 10))
 	return nil
 }
@@ -527,6 +637,7 @@ func (s *Service) forgetReleaseSet(ctx context.Context, key core.RatingKey) erro
 func (s *Service) dropReleaseSet(key core.RatingKey) {
 	s.relSets.mu.Lock()
 	defer s.relSets.mu.Unlock()
+	s.relSets.epoch++
 	if set := s.relSets.sets[key]; set != nil && !set.unwritten() {
 		delete(s.relSets.sets, key)
 	}

@@ -71,6 +71,7 @@ func (s *Service) applyRemote(ctx context.Context, hints []string, all bool) {
 		clear(s.seaDexKeyMiss)
 		s.mu.Unlock()
 		s.relSets.mu.Lock()
+		s.relSets.epoch++
 		for k, v := range s.relSets.sets {
 			if !v.unwritten() {
 				delete(s.relSets.sets, k)

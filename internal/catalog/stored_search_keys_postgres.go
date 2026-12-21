@@ -1,13 +1,14 @@
 package catalog
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 )
 
 // renderPostgresPostingRanks reads what renderRankedPostingRanks reads, row
 // for row, in a statement that does not grow with the query: its text
-// depends only on the media types, whether franchise names are searched and
+// depends on the media types, franchise search, active filter kinds and
 // the viewer's rules.
 //
 // PostgreSQL plans every execution of a statement with parameters again
@@ -66,7 +67,6 @@ type postgresPostingArms struct {
 	rangeLo, rangeHi                                  []string
 	probeFilter, probeTerm, needleFilter, needleTerm  []int64
 	needle                                            []string
-	filtered                                          bool
 }
 
 func newPostgresPostingArms(arms []storedPostingArm) *postgresPostingArms {
@@ -125,9 +125,6 @@ func newPostgresPostingArms(arms []storedPostingArm) *postgresPostingArms {
 				probe = 1
 			}
 		}
-		if f.terms != nil || f.infix != "" || f.words != "" || f.yearOp != 0 || f.notGram != "" {
-			a.filtered = true
-		}
 		a.lo, a.hi, a.strict, a.ranged = append(a.lo, lo), append(a.hi, hi), append(a.strict, strict), append(a.ranged, ranged)
 		a.name = append(a.name, int64(arm.nameRank))
 		a.base = append(a.base, int64(storedPostingBase[min(arm.tier, len(storedPostingBase)-1)]))
@@ -150,23 +147,42 @@ func (a *postgresPostingArms) from() (string, []any) {
 			a.words, a.yearOp, a.year, a.notGram, a.infix, a.terms, a.probe}
 }
 
-// filter is storedArmFilter.sql over the arm row a, for posting p.
-func (a *postgresPostingArms) filter() (string, []any) {
-	sql := `(a.infix='' OR EXISTS (SELECT 1 FROM catalog_search_lexemes n WHERE n.key=p.key AND n.field<4 AND strpos(replace(n.words,' ',''),a.infix)>0 LIMIT 1 OFFSET 0))` +
-		` AND (a.words='' OR EXISTS (SELECT 1 FROM catalog_search_lexemes n WHERE n.key=p.key AND n.field<4 AND n.words=a.words LIMIT 1 OFFSET 0))` +
-		` AND (a.year_op=0 OR (a.year_op=` + strconv.Itoa(storedYearEqual) + ` AND p.year=a.year) OR (a.year_op=` + strconv.Itoa(storedYearOther) + ` AND p.year<>a.year))` +
-		` AND (a.not_gram='' OR NOT EXISTS (SELECT 1 FROM catalog_search_postings x WHERE x.key=p.key AND x.gram=a.not_gram LIMIT 1 OFFSET 0))` +
-		// Every other term matches one of its gram ranges ...
-		` AND (a.terms=0 OR (NOT EXISTS (SELECT 1 FROM unnest(?::bigint[],?::bigint[]) AS rt(f,term) WHERE rt.f=a.terms AND NOT EXISTS (` +
+// filter is storedArmFilter.sql over the arm row a, for posting p. Omit
+// predicates that are disabled for every arm in the block so PostgreSQL
+// doesn't plan their subqueries in each posting branch.
+func (a *postgresPostingArms) filter() ([]string, []any) {
+	var conditions []string
+	hasValue := func(value string) bool { return value != "" }
+	nonzero := func(value int64) bool { return value != 0 }
+	if slices.ContainsFunc(a.infix, hasValue) {
+		conditions = append(conditions, `(a.infix='' OR EXISTS (SELECT 1 FROM catalog_search_lexemes n WHERE n.key=p.key AND n.field<4 AND strpos(replace(n.words,' ',''),a.infix)>0 LIMIT 1 OFFSET 0))`)
+	}
+	if slices.ContainsFunc(a.words, hasValue) {
+		conditions = append(conditions, `(a.words='' OR EXISTS (SELECT 1 FROM catalog_search_lexemes n WHERE n.key=p.key AND n.field<4 AND n.words=a.words LIMIT 1 OFFSET 0))`)
+	}
+	if slices.ContainsFunc(a.yearOp, nonzero) {
+		conditions = append(conditions, `(a.year_op=0 OR (a.year_op=`+strconv.Itoa(storedYearEqual)+` AND p.year=a.year) OR (a.year_op=`+strconv.Itoa(storedYearOther)+` AND p.year<>a.year))`)
+	}
+	if slices.ContainsFunc(a.notGram, hasValue) {
+		conditions = append(conditions, `(a.not_gram='' OR NOT EXISTS (SELECT 1 FROM catalog_search_postings x WHERE x.key=p.key AND x.gram=a.not_gram LIMIT 1 OFFSET 0))`)
+	}
+	if !slices.ContainsFunc(a.terms, nonzero) {
+		return conditions, nil
+	}
+	// Every other term matches one of its gram ranges ...
+	sql := `(a.terms=0 OR (NOT EXISTS (SELECT 1 FROM unnest(?::bigint[],?::bigint[]) AS rt(f,term) WHERE rt.f=a.terms AND NOT EXISTS (` +
 		`SELECT 1 FROM unnest(?::bigint[],?::bigint[],?::text[],?::text[]) AS rr(f,term,lo,hi) WHERE rr.f=a.terms AND rr.term=rt.term AND ` +
-		`EXISTS (SELECT 1 FROM catalog_search_postings x WHERE x.key=p.key AND x.gram>=rr.lo AND x.gram<rr.hi LIMIT 1 OFFSET 0)))` +
-		// ... and, with more than one term, one name holds them all.
-		` AND (a.probe=0 OR EXISTS (SELECT 1 FROM catalog_search_lexemes n WHERE n.key=p.key AND n.field<4 AND NOT EXISTS (` +
-		`SELECT 1 FROM unnest(?::bigint[],?::bigint[]) AS pt(f,term) WHERE pt.f=a.terms AND NOT EXISTS (` +
-		`SELECT 1 FROM unnest(?::bigint[],?::bigint[],?::text[]) AS pn(f,term,needle) WHERE pn.f=a.terms AND pn.term=pt.term AND ` +
-		`strpos(' '||n.words||' ',pn.needle)>0)) LIMIT 1 OFFSET 0))))`
-	return sql, []any{a.termFilter, a.termIndex, a.rangeFilter, a.rangeTerm, a.rangeLo, a.rangeHi,
-		a.probeFilter, a.probeTerm, a.needleFilter, a.needleTerm, a.needle}
+		`EXISTS (SELECT 1 FROM catalog_search_postings x WHERE x.key=p.key AND x.gram>=rr.lo AND x.gram<rr.hi LIMIT 1 OFFSET 0)))`
+	args := []any{a.termFilter, a.termIndex, a.rangeFilter, a.rangeTerm, a.rangeLo, a.rangeHi}
+	if slices.Contains(a.probe, 1) {
+		// ... and, for a name probe, one name holds them all.
+		sql += ` AND (a.probe=0 OR EXISTS (SELECT 1 FROM catalog_search_lexemes n WHERE n.key=p.key AND n.field<4 AND NOT EXISTS (` +
+			`SELECT 1 FROM unnest(?::bigint[],?::bigint[]) AS pt(f,term) WHERE pt.f=a.terms AND NOT EXISTS (` +
+			`SELECT 1 FROM unnest(?::bigint[],?::bigint[],?::text[]) AS pn(f,term,needle) WHERE pn.f=a.terms AND pn.term=pt.term AND ` +
+			`strpos(' '||n.words||' ',pn.needle)>0)) LIMIT 1 OFFSET 0))`
+		args = append(args, a.probeFilter, a.probeTerm, a.needleFilter, a.needleTerm, a.needle)
+	}
+	return append(conditions, sql+"))"), args
 }
 
 // postgresArmGram is the arm row's gram range on alias's gram.
@@ -177,6 +193,7 @@ func postgresArmGram(alias string) string {
 func (c *Catalog) renderPostgresPostingBlock(arms []storedPostingArm, kinds string, franchise bool, visible string, visibleArgs []any, prefix int, count, picker bool) (string, []any) {
 	rows := newPostgresPostingArms(arms)
 	from, args := rows.from()
+	filter, filterArgs := rows.filter()
 	boundedTitleRead := !franchise && !count && prefix > 0 && !picker
 	tail := func(kind string) (string, []any) {
 		where := []string{kind + " IN (" + kinds + ")"}
@@ -187,11 +204,8 @@ func (c *Catalog) renderPostgresPostingBlock(arms []storedPostingArm, kinds stri
 		if !count && visible == "" && !boundedTitleRead {
 			where = append(where, "t.adult=0", searchWithoutAlias("t.key"))
 		}
-		if !franchise || rows.filtered {
-			filter, filterArgs := rows.filter()
-			where = append(where, filter)
-			bind = append(bind, filterArgs...)
-		}
+		where = append(where, filter...)
+		bind = append(bind, filterArgs...)
 		if boundedTitleRead {
 			policy := visible
 			if policy == "" {

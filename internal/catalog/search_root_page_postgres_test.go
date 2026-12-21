@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -53,6 +54,8 @@ func TestPostgresRestrictedRootSearchKeepsExactTotalsAndRankedPages(t *testing.T
 	filters := []core.Filter{
 		{Type: core.TypeMovie, CatalogueSources: []string{a}, MaxContentRating: "PG-13"},
 		{Type: core.TypeMovie, CatalogueSources: []string{b}, MaxContentRating: "PG-13"},
+		{Type: core.TypeSeason, MaxContentRating: "PG-13"},
+		{Type: core.TypeEpisode, MaxContentRating: "PG-13", SearchRegularEpisodes: true},
 	}
 	policy, policyArgs, err := c.searchRootAdmission(ctx, filters, "t.key")
 	if err != nil {
@@ -62,12 +65,21 @@ func TestPostgresRestrictedRootSearchKeepsExactTotalsAndRankedPages(t *testing.T
 	source := c.renderStoredPostingRanks(ctx, []storedPostingArm{arm}, policy, policyArgs, 3, false)
 	if strings.Count(source.sql, "page_postings AS MATERIALIZED") != 1 ||
 		strings.Contains(source.sql, "posting_hits") ||
+		strings.Contains(source.sql, "catalog_search_lexemes") ||
+		strings.Contains(source.sql, "FROM catalog_titles e WHERE e.key=t.key") ||
+		strings.Contains(source.sql, "FROM catalog_titles s WHERE s.key=t.key") ||
 		!strings.Contains(source.sql, "EXISTS (SELECT 1 FROM catalog_titles t WHERE t.key=p.key AND (") ||
 		strings.Count(source.sql, "?") != len(source.args) {
 		t.Fatalf("expected a shared bounded posting probe and keyed admission: %s", source.sql)
 	}
 
-	types := []core.MediaType{core.TypeMovie}
+	types := []core.MediaType{core.TypeMovie, core.TypeSeason, core.TypeEpisode}
+	leading := func(_ context.Context, named bool, total int) ([]core.Title, error) {
+		if !named || total != 4 {
+			return nil, fmt.Errorf("leading results saw named=%v and total=%d, want true and 4", named, total)
+		}
+		return nil, nil
+	}
 	check := func(t *testing.T) {
 		t.Helper()
 		for _, tc := range []struct {
@@ -79,7 +91,7 @@ func TestPostgresRestrictedRootSearchKeepsExactTotalsAndRankedPages(t *testing.T
 			{offset: 3, limit: 2, keys: []core.RatingKey{second}},
 			{offset: 0, limit: 0},
 		} {
-			page, handled, err := c.StoredRootSearchPage(ctx, query, types, filters, core.SearchPageOrder{}, tc.offset, tc.limit, nil, nil, nil, nil)
+			page, handled, err := c.StoredRootSearchPage(ctx, query, types, filters, core.SearchPageOrder{}, tc.offset, tc.limit, nil, nil, leading, nil)
 			var keys []core.RatingKey
 			for _, item := range page.Items {
 				keys = append(keys, item.Key)
@@ -104,4 +116,34 @@ func TestPostgresRestrictedRootSearchKeepsExactTotalsAndRankedPages(t *testing.T
 		t.Fatal(err)
 	}
 	t.Run("ranked posting walk", check)
+
+	t.Run("children inherit the parent rating", func(t *testing.T) {
+		const visibleID, hiddenID = 4001, 4002
+		var children []core.Title
+		for _, id := range []int64{visibleID, hiddenID} {
+			show := core.ShowKey(id)
+			rating := "TV-PG"
+			if id == hiddenID {
+				rating = "TV-MA"
+			}
+			children = append(children,
+				core.Title{Key: show, Type: core.TypeShow, Title: "Far Away", ContentRating: rating, Released: released},
+				core.Title{Key: core.SeasonKey(id, 1), ShowKey: show, Type: core.TypeSeason, Season: 1, Title: "Star", ChildCount: 1, ContentRating: "TV-PG", Released: released},
+				core.Title{Key: core.EpisodeKey(id, 1, 1), ShowKey: show, Type: core.TypeEpisode, Season: 1, Episode: 1, Title: "Star", ContentRating: "TV-PG", Released: released},
+			)
+		}
+		if err := c.upsertMany(ctx, children, upsertOpts{browsable: true, detail: true}); err != nil {
+			t.Fatal(err)
+		}
+		page, handled, err := c.StoredRootSearchPage(ctx, query, types, filters, core.SearchPageOrder{Sort: core.SortKey}, 0, 10, nil, nil, nil, nil)
+		want := []core.RatingKey{exact, credit, first, second, core.SeasonKey(visibleID, 1), core.EpisodeKey(visibleID, 1, 1)}
+		slices.Sort(want)
+		var keys []core.RatingKey
+		for _, item := range page.Items {
+			keys = append(keys, item.Key)
+		}
+		if err != nil || !handled || page.Total != len(want) || !slices.Equal(keys, want) {
+			t.Fatalf("keys=%v total=%d handled=%v err=%v, want %v", keys, page.Total, handled, err, want)
+		}
+	})
 }

@@ -15,6 +15,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+const postgresSearchRootGuard = "t.adult=0 AND CAST(t.key AS NUMERIC)>0"
+
 // searchRootAdmission compiles the ordinary catalogue predicates against a
 // key-driven relation of search hits. A root can match any granted library.
 // Grouping clauses by t.type in a CASE expression ensures each candidate only
@@ -121,7 +123,7 @@ func (c *Catalog) searchRootAdmission(ctx context.Context, filters []core.Filter
 
 	prefix := "t.adult=0"
 	if store.DialectOf(c.db) == store.Postgres {
-		prefix += " AND CAST(t.key AS NUMERIC)>0"
+		prefix = postgresSearchRootGuard
 	}
 	prefix += " AND " + searchWithoutAlias("t.key")
 
@@ -159,8 +161,7 @@ func (c *Catalog) searchRootAdmission(ctx context.Context, filters []core.Filter
 
 // searchChildAdmission uses the same parent split, inherited visibility,
 // source membership and child watch-state compiler as episode/season browse,
-// compiled as correlated point probes (LIMIT 1 OFFSET 0) against the child key
-// and its parent show_key.
+// compiled as correlated predicates on the child and its parent show_key.
 func (c *Catalog) searchChildAdmission(ctx context.Context, f core.Filter, rankedKey string) (string, []any, error) {
 	if f.ChildVisibility == nil {
 		policy := f
@@ -179,10 +180,13 @@ func (c *Catalog) searchChildAdmission(ctx context.Context, f core.Filter, ranke
 	if err != nil {
 		return "", nil, err
 	}
-	head := alias + ".key=" + rankedKey
 	if store.DialectOf(c.db) == store.Postgres {
-		head += " AND " + alias + ".adult=0 AND CAST(" + alias + ".key AS NUMERIC)>0"
+		// The outer candidate already supplies the child row and passes the
+		// adult and key guards. Give the browse predicate its usual alias
+		// without fetching the same child again for each grant.
+		return "EXISTS (SELECT 1 FROM LATERAL (SELECT t.*) AS " + alias + " WHERE " + where + " LIMIT 1 OFFSET 0)", args, nil
 	}
+	head := alias + ".key=" + rankedKey
 	return "EXISTS (SELECT 1 FROM catalog_titles " + alias + " WHERE " + head + " AND " + where + " LIMIT 1 OFFSET 0)", args, nil
 }
 
@@ -209,6 +213,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 		return page, nil
 	}
 	perftrace.CatalogueBranchPhase(ctx, "admission")
+	postgres := store.DialectOf(c.db) == store.Postgres
 	where, policyArgs, err := c.searchRootAdmission(ctx, filters, "r.key")
 	if err != nil {
 		return page, err
@@ -243,9 +248,15 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 	var postingPolicy string
 	var postingPolicyArgs []any
 	if len(storedArms) > 0 {
-		postingPolicy, postingPolicyArgs, err = c.searchRootAdmission(ctx, filters, "t.key")
-		if err != nil {
-			return page, err
+		if postgres {
+			// PostgreSQL admission is correlated to the candidate title
+			// in both reads. Reuse the same policy and its bound values.
+			postingPolicy, postingPolicyArgs = where, policyArgs
+		} else {
+			postingPolicy, postingPolicyArgs, err = c.searchRootAdmission(ctx, filters, "t.key")
+			if err != nil {
+				return page, err
+			}
 		}
 	}
 	if !order.MatchEpisodeParents && leading == nil && storedSource.sql == "" && len(keys) == 0 && credits == "" && len(live) == 0 && len(pluginRanks) == 0 {
@@ -297,20 +308,26 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 			window = postingPagePrefix(offset, limit)
 		}
 		prefix, args = rankSQL(c.renderStoredPostingRanks(ctx, storedArms, postingPolicy, postingPolicyArgs, window, false))
-		nativeAdmitted = credits == "" && episodeParents.sql == "" && len(keys) == 0
+		nativeAdmitted = episodeParents.sql == "" && len(keys) == 0 && (credits == "" || postgres)
 	}
 	nativeJoin := " FROM ranks r JOIN catalog_titles t ON t.key=r.key"
 	now := c.now()
 	admitted := func(popularity, sortNumber, sortSecondary, sortTitle, sortTitleSecondary, affinity string, applyPolicy bool) string {
 		nativeFrom := nativeJoin
 		if applyPolicy {
-			if store.DialectOf(c.db) == store.Postgres {
+			if postgres {
 				// The exact total needs every matched key, but the broad
 				// admission rule only needs to run for those keys. Keep its
 				// predicates inside the point lookup so PostgreSQL can use
 				// the partial search admission index.
+				policy := where
+				if nativeAdmitted {
+					// A posting rank proves admission in this statement.
+					// Credit-only keys still need the full admission rule.
+					policy = postgresSearchRootGuard + " AND CASE WHEN r.native_score IS NOT NULL THEN TRUE ELSE (" + where + ") END"
+				}
 				nativeFrom = " FROM ranks r CROSS JOIN LATERAL (SELECT t.* FROM catalog_titles t" +
-					" WHERE t.key=r.key AND (" + where + ") OFFSET 0) AS t"
+					" WHERE t.key=r.key AND (" + policy + ") OFFSET 0) AS t"
 			} else {
 				nativeFrom += " WHERE " + where
 			}
@@ -559,6 +576,9 @@ func (c *Catalog) storedSearchScored(ctx context.Context, order core.SearchPageO
 		}
 	}
 	affinitySQL, affinityArgs := searchPageAffinitySQL(viewer)
+	if viewer > 0 && len(arms) > 0 && store.DialectOf(c.db) == store.Postgres {
+		affinitySQL = "CASE WHEN r.credit_score IS NULL THEN 0 ELSE " + affinitySQL + " END"
+	}
 	score := `CASE WHEN native_score IS NULL THEN credited WHEN eligible_credit_score IS NULL THEN native
 		WHEN native>credited THEN native ELSE credited END`
 	minimum := "MIN"
@@ -578,7 +598,8 @@ func (c *Catalog) storedSearchScored(ctx context.Context, order core.SearchPageO
 	if len(arms) > 0 && c.storedRankReady(ctx) {
 		popularity = "CASE WHEN r.native_score IS NULL THEN t.popularity ELSE 0 END"
 	}
-	scoredSQL := admitted(popularity, sortNumber, sortSecondary, sortTitle, sortTitleSecondary, affinitySQL, !nativeAdmitted) + `, scored AS (
+	applyPolicy := !nativeAdmitted || hasCredits
+	scoredSQL := admitted(popularity, sortNumber, sortSecondary, sortTitle, sortTitleSecondary, affinitySQL, applyPolicy) + `, scored AS (
 			SELECT key,name_rank,popularity,native_score,eligible_credit_score,sort_num,sort_secondary,sort_title,sort_title_secondary,collection_library,
 			native_score+` + nativeAffinity + ` AS native,
 			CASE WHEN eligible_credit_score IS NOT NULL THEN ` + minimum + `(credit_ceiling,
@@ -590,7 +611,7 @@ func (c *Catalog) storedSearchScored(ctx context.Context, order core.SearchPageO
 	bind := slices.Clone(args)
 	bind = append(bind, sortArgs...)
 	bind = append(bind, affinityArgs...)
-	if !nativeAdmitted {
+	if applyPolicy {
 		bind = append(bind, policyArgs...)
 	}
 	for _, source := range pluginRanks {

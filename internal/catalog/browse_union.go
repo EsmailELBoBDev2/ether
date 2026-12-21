@@ -117,6 +117,9 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 		if len(countScopes) == len(filters) {
 			plan.nativeCounts = countScopes
 		}
+		if boundedTotals && moviePopularityUnion(q, filters) {
+			plan.moviePopularityWhere = where
+		}
 		if q.Sort == core.SortAdded && catalogueRank.SQL != "" {
 			plan.nativeRanks = c.catalogueAddedRanks(q, where, args, filters, now)
 		}

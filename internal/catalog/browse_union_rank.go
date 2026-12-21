@@ -15,6 +15,7 @@ type titleUnionPlan struct {
 	sources                []titleUnionSource
 	nativeRanks            []titleUnionSource
 	nativeCounts           []titleUnionCountScope
+	moviePopularityWhere   string
 	boundedNativeCountSQL  string
 	boundedNativeCountArgs []any
 	hasPlugins             bool
@@ -208,6 +209,14 @@ func (c *Catalog) rankTitleUnion(ctx context.Context, plan titleUnionPlan, q cor
 	parts := make([]string, 0, len(plan.sources))
 	var args []any
 	for i, rank := range plan.sources {
+		if i == 0 && plan.moviePopularityWhere != "" && after == nil &&
+			prefix <= core.ItemTotalMatchLimit && !c.tier.hintsOff.Load() {
+			candidate, values := c.moviePopularityRankPage(plan.moviePopularityWhere, rank.Args, prefix)
+			parts = append(parts, "SELECT * FROM ("+candidate+order+" LIMIT ?) source_page")
+			args = append(args, values...)
+			args = append(args, prefix)
+			continue
+		}
 		candidate := rank.SQL
 		if rank.partsOnly {
 			candidate = rank.PartsSQL

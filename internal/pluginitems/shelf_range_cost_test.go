@@ -1,6 +1,7 @@
 package pluginitems
 
 import (
+	"database/sql/driver"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -69,6 +70,13 @@ func TestSQLiteShelfBatchStopsAtFilledReleaseRange(t *testing.T) {
 		query, args := sqliteBrowseBatchSQL([]browseBatchEntry{
 			{plan: plan, col: "released", desc: true, limit: short.Limit},
 		}, []int{0})
+		for i, arg := range args {
+			value, err := driver.DefaultParameterConverter.ConvertValue(arg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args[i] = value
+		}
 		n, err := store.SQLiteStatementSteps(ctx, reader, query, args)
 		if err != nil {
 			t.Fatal(err)

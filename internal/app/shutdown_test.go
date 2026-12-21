@@ -83,6 +83,63 @@ func TestShutdownWatchdogTermination(t *testing.T) {
 	}
 }
 
+type blockedRestartLog struct {
+	once    sync.Once
+	started chan struct{}
+	release chan struct{}
+}
+
+func (w *blockedRestartLog) Write(p []byte) (int, error) {
+	w.once.Do(func() {
+		close(w.started)
+		<-w.release
+	})
+	return len(p), nil
+}
+
+func TestShutdownWatchdogExitsWhileRestartLoggingHoldsMutex(t *testing.T) {
+	output := &blockedRestartLog{started: make(chan struct{}), release: make(chan struct{})}
+	a := &App{log: slog.New(slog.NewTextHandler(output, nil))}
+	ctx, cancel := context.WithCancel(t.Context())
+	a.bindRestart(ctx, cancel)
+	a.restart.active = func() int { return 1 }
+
+	scheduled := make(chan error, 1)
+	go func() { scheduled <- a.scheduleRestart("owner requested restart", true) }()
+	defer func() {
+		cancel()
+		close(output.release)
+		if err := <-scheduled; err != nil {
+			t.Errorf("schedule restart: %v", err)
+		}
+	}()
+	select {
+	case <-output.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("restart request did not reach its blocked log write")
+	}
+
+	exited := make(chan int, 1)
+	progress := &shutdownProgress{
+		log:              a.log,
+		tracker:          startup.NewTracker("test", time.Now),
+		startBackupDrain: func() <-chan struct{} { return nil },
+		restarting:       a.restartRequested,
+		terminate: func(restart bool) {
+			terminateShutdown(restart, true, nil, func() bool { return false }, func(code int) { exited <- code })
+		},
+	}
+	progress.limitServiceStop(time.Now().Add(-serviceStopLimit))
+	select {
+	case code := <-exited:
+		if code != 0 {
+			t.Fatalf("exit code = %d, want normal stop while restart is waiting for viewers", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("watchdog waited for the restart mutex held by the blocked logger")
+	}
+}
+
 func TestShutdownDrainsWatchWritesWhileUpgradeIsPending(t *testing.T) {
 	ctx := t.Context()
 	seedDir := t.TempDir()

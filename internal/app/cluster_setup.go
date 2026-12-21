@@ -154,9 +154,7 @@ func serveWithConstructor(ctx context.Context, opts Options, construct func(cont
 			log:              a.log,
 			startBackupDrain: a.backups.BeginShutdown,
 			reportProgress:   func() { service.ReportShutdownProgress(ctx) },
-			restarting: func() bool {
-				return errors.Is(a.runResult(), service.ErrRestartRequested)
-			},
+			restarting:       a.restartRequested,
 			terminate: func(restart bool) {
 				terminateShutdown(restart, service.WindowsService(), service.RestartProcess, cleanServiceStop, os.Exit)
 			},

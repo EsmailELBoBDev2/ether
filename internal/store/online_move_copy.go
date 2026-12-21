@@ -1088,11 +1088,31 @@ func (m *OnlineMove) trim(ctx context.Context) error {
 		return nil
 	}
 	// The move's own writes pass the hold it takes on background writers,
-	// and write only the journal, which records nothing.
-	ctx = withoutCapture(passBackgroundHold(ctx))
+	// and write only the journal, which records nothing. Mark each turn as
+	// a chunk and handle WAL waits here instead of inside RunChunkTx.
+	ctx = context.WithValue(withoutCapture(passBackgroundHold(ctx)), sqliteChunkWriterKey{}, true)
+	gate := gateOfDB(ctx, m.src)
+	var releaseBackground func()
+	defer func() {
+		if releaseBackground != nil {
+			releaseBackground()
+		}
+	}()
 	for {
+		if gate != nil && gate.walHolding.Load() {
+			// The backlog watch cannot run until trim returns. Ordinary
+			// background writers on any handle can still append frames
+			// while chunk writers wait, keeping the reclaimer from catching
+			// up. Hold them for the rest of this trim so it can finish.
+			if releaseBackground == nil {
+				releaseBackground = gate.holdBackground()
+			}
+			if err := gate.awaitWAL(ctx); err != nil {
+				return err
+			}
+		}
 		var n int64
-		err := RunChunkTx(ctx, m.src, func(tx *sql.Tx) error {
+		err := RunBackgroundTx(ctx, m.src, func(tx *sql.Tx) error {
 			res, err := tx.ExecContext(ctx, `DELETE FROM `+moveJournal+` WHERE seq IN (SELECT seq FROM `+moveJournal+` WHERE seq <= ? ORDER BY seq LIMIT 5000)`, m.applied)
 			if err != nil {
 				return err
@@ -1100,6 +1120,11 @@ func (m *OnlineMove) trim(ctx context.Context) error {
 			n, err = res.RowsAffected()
 			return err
 		})
+		if errors.Is(err, errWALHeld) {
+			// The WAL crossed its budget during admission. Wait again
+			// without an admission slot or connection.
+			continue
+		}
 		if err != nil || n < 5000 {
 			return err
 		}

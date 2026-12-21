@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math/big"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"sort"
@@ -504,6 +505,86 @@ func TestOnlineMoveRecordsASecondHandlesWrites(t *testing.T) {
 	}
 	cutover(t, f, m)
 	compareMoveContents(t, f.src, f.pg)
+}
+
+func TestOnlineMoveTrimReclaimsWALWithASecondHandle(t *testing.T) {
+	src, gate, path := openHoldDB(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	other, err := Open(ctx, filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { other.Close() })
+	if gateOfDB(ctx, other) != gate {
+		t.Fatal("the two handles do not share a writer gate")
+	}
+	insert := `INSERT INTO ` + moveJournal + `(tbl,k) VALUES('hold_rows',?)`
+	res, err := src.ExecContext(ctx, insert, "applied")
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied, err := res.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Keep the WAL hold active until both the trim and the other handle's
+	// next background section have reached their respective waits.
+	endRead := sync.OnceFunc(pinSnapshot(t, src))
+	defer endRead()
+	holdBehind(t, src, gate)
+	m := &OnlineMove{src: src, applied: applied}
+	trimmed := make(chan error, 1)
+	go func() { trimmed <- m.trim(ctx) }()
+	awaitHold(t, gate, 1)
+	gate.mu.Lock()
+	backgroundHeld := gate.bgHeld != nil
+	gate.mu.Unlock()
+	if !backgroundHeld {
+		t.Fatal("trim is waiting on the WAL while background writers can still append to it")
+	}
+
+	before := BackgroundHoldWaits(ctx, other)
+	written := make(chan error, 1)
+	go func() {
+		section, err := BackgroundSection(WithSQLiteBackgroundWriter(ctx), other)
+		if err == nil {
+			_, err = other.ExecContext(section, insert, "background")
+		}
+		written <- err
+	}()
+	for BackgroundHoldWaits(ctx, other) == before {
+		select {
+		case err := <-written:
+			t.Fatalf("second handle's background write finished during the hold: %v", err)
+		default:
+			runtime.Gosched()
+		}
+	}
+	if _, err := other.ExecContext(ctx, insert, "foreground"); err != nil {
+		t.Fatalf("foreground write during the hold: %v", err)
+	}
+	endRead()
+	if err := <-trimmed; err != nil {
+		t.Fatal(err)
+	}
+	gate.mu.Lock()
+	backgroundHeld = gate.bgHeld != nil
+	gate.mu.Unlock()
+	if backgroundHeld {
+		t.Fatal("trim left background writers held after reclaiming the WAL")
+	}
+	if err := <-written; err != nil {
+		t.Fatal(err)
+	}
+	var remaining, alreadyApplied int
+	if err := src.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(seq <= ?), 0) FROM `+moveJournal, applied).Scan(&remaining, &alreadyApplied); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 2 || alreadyApplied != 0 {
+		t.Fatalf("journal keeps %d entries, %d already applied, want 2 new entries", remaining, alreadyApplied)
+	}
 }
 
 func TestOnlineMoveResumesAfterCrash(t *testing.T) {

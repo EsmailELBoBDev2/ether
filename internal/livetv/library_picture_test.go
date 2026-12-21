@@ -9,48 +9,27 @@ import (
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
-// The baseline is the floor every upgrade is compared with: these values are
-// what library channels have always sent.
-func TestLibraryBaselineRendition(t *testing.T) {
+// Every limit gets the best shared picture under it, and no limit is exceeded.
+func TestLibraryLadderSharesPicturesUnderEveryLimit(t *testing.T) {
+	software := libraryPicture{height: 720, kbps: 3000}
+	hardware := libraryPicture{hardware: true, height: 1080, kbps: 6000}
+	better := libraryPicture{height: 1080, kbps: 8000, upgraded: true}
 	for _, tc := range []struct {
-		hardware             bool
-		maxHeight, maxKbps   int
-		wantHeight, wantKbps int
-	}{
-		{false, 0, 0, 720, 3000}, {false, 2160, 0, 720, 3000}, {false, 1080, 3000, 720, 3000},
-		{false, 0, 2500, 480, 2500}, {false, 0, 2000, 480, 2000}, {false, 480, 0, 480, 1500},
-		{false, 576, 0, 480, 1500}, {false, 480, 1000, 480, 1000},
-		{true, 0, 0, 1080, 6000}, {true, 0, 6000, 1080, 6000}, {true, 0, 4000, 720, 4000},
-		{true, 720, 0, 720, 3000}, {true, 720, 2000, 480, 2000}, {true, 480, 0, 480, 1500},
-	} {
-		caps := core.ClientCaps{MaxHeight: tc.maxHeight, MaxBitrateKbps: tc.maxKbps}
-		if h, kbps := baselineRendition(tc.hardware, caps); h != tc.wantHeight || kbps != tc.wantKbps {
-			t.Errorf("hardware=%v caps %d/%d: %dp %d kbps, want %dp %d kbps", tc.hardware, tc.maxHeight, tc.maxKbps, h, kbps, tc.wantHeight, tc.wantKbps)
-		}
-	}
-}
-
-func TestLibraryUpgradeKeepsLimitedViewersOnTheirBaseline(t *testing.T) {
-	p := libraryPicture{height: 1080, kbps: 8000, upgraded: true}
-	type rendition struct{ height, kbps int }
-	seen := map[rendition]bool{}
-	for _, tc := range []struct {
+		name               string
+		p                  libraryPicture
 		maxHeight, maxKbps int
-		want               rendition
+		height, kbps       int
 	}{
-		{0, 0, rendition{1080, 8000}}, {1080, 8000, rendition{1080, 8000}},
-		{0, 5000, rendition{720, 3000}}, {720, 0, rendition{720, 3000}}, {0, 3000, rendition{720, 3000}},
-		{0, 2500, rendition{480, 2500}}, {0, 2000, rendition{480, 2000}},
+		{"software", software, 0, 0, 720, 3000}, {"software", software, 0, 3000, 720, 3000}, {"software", software, 0, 2500, 720, 2000},
+		{"software", software, 0, 2000, 720, 2000}, {"software", software, 480, 0, 480, 1000},
+		{"hardware", hardware, 0, 0, 1080, 6000}, {"hardware", hardware, 0, 5000, 720, 5000}, {"hardware", hardware, 720, 0, 720, 5000},
+		{"hardware", hardware, 0, 3500, 720, 3000}, {"hardware", hardware, 0, 1500, 480, 1000}, {"hardware", hardware, 0, 700, 480, 500}, {"hardware", hardware, 0, 300, 480, 300},
+		{"better", better, 0, 0, 1080, 8000}, {"better", better, 0, 6000, 720, 5000}, {"better", better, 0, 3000, 720, 3000}, {"better", better, 0, 2500, 720, 2000},
 	} {
-		h, kbps := p.rendition(core.ClientCaps{MaxHeight: tc.maxHeight, MaxBitrateKbps: tc.maxKbps})
-		if (rendition{h, kbps}) != tc.want {
-			t.Errorf("caps %d/%d: %dp %d kbps, want %+v", tc.maxHeight, tc.maxKbps, h, kbps, tc.want)
+		got := tc.p.ladder().step(core.ClientCaps{MaxHeight: tc.maxHeight, MaxBitrateKbps: tc.maxKbps})
+		if got.height != tc.height || got.kbps != tc.kbps {
+			t.Errorf("%s limited to %d/%d: %dp %d kbps, want %dp %d", tc.name, tc.maxHeight, tc.maxKbps, got.height, got.kbps, tc.height, tc.kbps)
 		}
-		seen[rendition{h, kbps}] = true
-	}
-	// Three baseline encoders, plus the upgrade's own.
-	if len(seen) != 4 {
-		t.Fatalf("viewers need %d encoders, want 4: %v", len(seen), seen)
 	}
 }
 
@@ -205,8 +184,8 @@ func TestPictureKeepsTheHostItStartedOn(t *testing.T) {
 	if _, kbps := baselineFull(p.hardware); kbps != 3000 {
 		t.Fatalf("source limit after a new detection = %d, want 3000", kbps)
 	}
-	if h, kbps := p.rendition(core.ClientCaps{}); h != 720 || kbps != 3000 {
-		t.Fatalf("rendition after a new detection = %dp %d", h, kbps)
+	if got := p.ladder().step(core.ClientCaps{}); got.height != 720 || got.kbps != 3000 {
+		t.Fatalf("picture after a new detection = %+v", got)
 	}
 }
 

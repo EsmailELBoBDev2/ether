@@ -57,6 +57,9 @@ type ChannelGrant struct {
 // calls Replace with baseline work or stops its encoder and calls Release. Read
 // it again after every Replace.
 func (g *ChannelGrant) Yielded() <-chan struct{} {
+	if g.m == nil {
+		return nil
+	}
 	l := g.m.channels
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -74,6 +77,9 @@ func (g *ChannelGrant) yieldLocked() {
 // over. Only such an encoder gives its slot to playback; every other one stands
 // in for a baseline rendition that would hold a slot anyway.
 func (g *ChannelGrant) SetExtra(extra bool) {
+	if g.m == nil {
+		return
+	}
 	g.m.mu.Lock()
 	g.extra = extra
 	g.m.mu.Unlock()
@@ -108,6 +114,9 @@ func (g *ChannelGrant) Release() {
 // must have exited. Baseline work always succeeds. Optional work never waits
 // and never displaces anything; when refused, the previous reservation stands.
 func (g *ChannelGrant) Replace(work ChannelWork) error {
+	if g.m == nil {
+		return nil
+	}
 	l := g.m.channels
 	hardware := g.m.channelEncoderHardware(work.Codec)
 	l.mu.Lock()

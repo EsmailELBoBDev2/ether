@@ -511,9 +511,10 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 	} else {
 		started = sync.OnceFunc(s.lockLibraryStart(key))
 		picture, format = s.libraryPictureFor(key)
-		outputHeight, bitrate = picture.rendition(caps)
-		baseHeight, baseBitrate = baselineRendition(picture.hardware, caps)
-		baseHeight = min(baseHeight, picture.height)
+		step := picture.ladder().step(caps)
+		outputHeight, bitrate = step.height, step.kbps
+		base := picture.baseline().ladder().step(caps)
+		baseHeight, baseBitrate = base.height, base.kbps
 	}
 	var attrs []any
 	if admitted != nil {
@@ -548,7 +549,6 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 			// The first attempt returned its reservation with its output.
 			launch.picture = picture.baseline()
 			launch.format = s.libraryFormat(launch.picture)
-			launch.outputHeight, launch.bitrate = baselineRendition(picture.hardware, caps)
 		}
 		lease, info, err = s.launchBroadcast(startCtx, ss, launch)
 	}
@@ -791,11 +791,16 @@ func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastL
 		}
 		b.dvrCache = s.liveDVRCache()
 		b.providerBacked = c.Kind == "iptv"
-		if b.picture = l.picture; b.picture.grant != nil {
+		b.picture, b.pictureGrant = l.picture, l.picture.grant
+		b.picture.grant = nil
+		if c.Kind == "virtual" && b.picture.height > 0 {
+			b.ladder = b.picture.ladder()
+		}
+		if reservation := b.pictureGrant; reservation != nil {
 			granted = true
 			context.AfterFunc(b.ctx, func() {
 				b.wg.Wait() // its encoders have exited
-				b.picture.grant.Release()
+				reservation.Release()
 			})
 		}
 		if b.picture.height > 0 {

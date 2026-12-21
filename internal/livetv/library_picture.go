@@ -21,10 +21,9 @@ const (
 	baselineHardwareKbps = 6000 // 1080p, and the source limit of a host with hardware
 )
 
-// libraryUpgradesReady offers pictures better than the baseline. It stays off
-// until a better rendition gives its encoder back when another viewer needs it:
-// without that, viewers with different limits can need one encoder more.
-const libraryUpgradesReady = false
+// libraryUpgradesReady offers pictures better than the baseline. The picture is
+// chosen when a channel starts, and keeps its size while it runs.
+const libraryUpgradesReady = true
 
 // baselineFull is the baseline's working height and full bitrate.
 func baselineFull(hardware bool) (height, kbps int) {
@@ -32,34 +31,6 @@ func baselineFull(hardware bool) (height, kbps int) {
 		return 1080, baselineHardwareKbps
 	}
 	return 720, baselineSoftwareKbps
-}
-
-// baselineRendition is one viewer's baseline rendition.
-func baselineRendition(hardware bool, caps core.ClientCaps) (height, kbps int) {
-	full, _ := baselineFull(hardware)
-	height = full
-	if caps.MaxHeight > 0 && caps.MaxHeight < full {
-		height = 480
-		if full == 1080 && caps.MaxHeight >= 720 {
-			height = 720
-		}
-	}
-	kbps = 3000
-	if height == 1080 {
-		kbps = 6000
-	}
-	if height == 480 {
-		kbps = 1500
-	}
-	if caps.MaxBitrateKbps > 0 && caps.MaxBitrateKbps < kbps {
-		kbps = caps.MaxBitrateKbps
-		if height == 1080 {
-			height = 720
-		} else {
-			height = 480
-		}
-	}
-	return height, kbps
 }
 
 // libraryPicture is a library channel's working height, its full-quality
@@ -75,19 +46,6 @@ type libraryPicture struct {
 	reason string
 }
 
-// rendition is one viewer's rendition of a channel showing p: the upgrade when
-// their limits allow all of it, their baseline rendition otherwise.
-func (p libraryPicture) rendition(caps core.ClientCaps) (height, kbps int) {
-	height, kbps = baselineRendition(p.hardware, caps)
-	fullHeight, fullKbps := baselineFull(p.hardware)
-	if p.upgraded && height == fullHeight && kbps == fullKbps &&
-		(caps.MaxHeight <= 0 || caps.MaxHeight >= p.height) &&
-		(caps.MaxBitrateKbps <= 0 || caps.MaxBitrateKbps >= p.kbps) {
-		return p.height, p.kbps
-	}
-	return min(height, p.height), kbps
-}
-
 // Why a channel's picture is what it is, as the owner reads it beside the
 // height and bitrate. Nothing here claims a speed that was not measured.
 const (
@@ -95,6 +53,7 @@ const (
 	pictureNoGraphics     = "Playing on the processor. No graphics card was found."
 	pictureNoVideoEncoder = "The graphics card can't make this kind of video, so the processor does it."
 	pictureStartedBusy    = "The server was busy when this channel started."
+	pictureLowered        = "The server is busy, so the picture is softer for now."
 	pictureOtherChannels  = "Other channels are using the processor right now."
 )
 
@@ -146,6 +105,11 @@ func (s *Service) newLibraryPicture(upgrades bool) libraryPicture {
 	source, ok := s.transcoder().(interface {
 		ChannelCapability() (transcode.ChannelCapability, bool)
 	})
+	// With one encoder, everyone has to share one picture. Keep the one that
+	// fits an app limited to 720p.
+	if limited, ok := s.transcoder().(interface{ VideoEncoderLimit() int }); ok && limited.VideoEncoderLimit() == 1 {
+		upgrades = false
+	}
 	if !upgrades || !ok || p.reason == pictureNoVideoEncoder {
 		return p
 	}
@@ -317,7 +281,15 @@ func (b *broadcast) sentPicture() core.ChannelPicture {
 			sent.Height, sent.BitrateKbps = height, kbps
 		}
 	}
-	if sent.Height > 0 && sent.Height < b.picture.height {
+	b.mu.Lock()
+	busy := false
+	for _, r := range watched {
+		busy = busy || r.busy
+	}
+	b.mu.Unlock()
+	if sent.Height > 0 && busy {
+		sent.Limit, sent.Reason = core.ChannelPictureBusy, pictureLowered
+	} else if sent.Height > 0 && sent.Height < b.picture.height {
 		sent.Limit, sent.Reason = core.ChannelPictureViewer, pictureReason(core.ChannelPictureViewer, 0)
 	}
 	return sent

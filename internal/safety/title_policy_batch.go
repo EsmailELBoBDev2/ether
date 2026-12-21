@@ -2,6 +2,7 @@ package safety
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
+	"github.com/braedonsaunders/ether/internal/sharefilter"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -231,10 +233,13 @@ func (s *Service) queryLabelDecisions(ctx context.Context, f compiledFilter, fac
 	if store.DialectOf(s.db) == store.Postgres {
 		query += `SELECT value->>0,CAST(value->>1 AS BIGINT),CAST(value->>2 AS BIGINT) FROM json_array_elements(CAST(? AS JSON))`
 	} else {
-		query += `SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]') FROM json_each(?)`
+		query += `SELECT json_extract(value,'$[0]'),CAST(json_extract(value,'$[1]') AS BIGINT),CAST(json_extract(value,'$[2]') AS BIGINT) FROM json_each(?)`
 	}
 	args = append(args, predicateArgs...)
-	rows, err := s.db.QueryContext(ctx, query+") SELECT name,title_key,show_key,"+predicate+" FROM facts", args...)
+	query += ") SELECT name,title_key,show_key," + predicate + " FROM facts"
+	rows, err := sharefilter.RetryLabelProbe(query, func(query string) (*sql.Rows, error) {
+		return s.db.QueryContext(ctx, query, args...)
+	})
 	if err != nil {
 		return nil, err
 	}

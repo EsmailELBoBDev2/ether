@@ -2,6 +2,7 @@ package safety
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"strings"
 
@@ -249,8 +250,11 @@ func (s *Service) labelCompiledPasses(ctx context.Context, t *core.Title, f comp
 		args = append(args, key)
 		args = append(args, bind...)
 	}
-	var matches bool
-	err := s.db.QueryRowContext(ctx, "SELECT "+strings.Join(predicates, " AND "), args...).Scan(&matches)
+	matches, err := sharefilter.RetryLabelProbe("SELECT "+strings.Join(predicates, " AND "), func(query string) (bool, error) {
+		var matches bool
+		err := s.db.QueryRowContext(ctx, query, args...).Scan(&matches)
+		return matches, err
+	})
 	return err == nil && matches
 }
 
@@ -300,13 +304,16 @@ func (s *Service) CollectionsExcludedByShareLabels(ctx context.Context, viewer *
 		source = "SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))"
 	}
 	args = append([]any{string(encoded), string(typ)}, args...)
-	rows, err := s.db.QueryContext(ctx, `WITH requested(id) AS (`+source+`)
+	query := `WITH requested(id) AS (` + source + `)
 		SELECT cs.id FROM requested r CROSS JOIN collections_specs cs
 		WHERE cs.id=r.id AND cs.members_plain=1 AND NOT EXISTS (
 			SELECT 1 FROM collections_members m CROSS JOIN catalog_titles t
-			WHERE m.spec_id=cs.id AND m.shared=1 AND t.key=m.key AND t.type=? AND `+predicate+`
+			WHERE m.spec_id=cs.id AND m.shared=1 AND t.key=m.key AND t.type=? AND ` + predicate + `
 			LIMIT 1 OFFSET 0
-		)`, args...)
+		)`
+	rows, err := sharefilter.RetryLabelProbe(query, func(query string) (*sql.Rows, error) {
+		return s.db.QueryContext(ctx, query, args...)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -327,9 +334,13 @@ func (s *Service) CollectionsExcludedByShareLabels(ctx context.Context, viewer *
 func (s *Service) taggedLabelPasses(ctx context.Context, t *core.Title, f compiledFilter) bool {
 	predicate, args := s.taggedLabelPredicate(f)
 	args = append(args, t.CollectionName, int64(t.Key), int64(t.ShowKey))
-	var matches bool
-	err := s.db.QueryRowContext(ctx, "SELECT "+predicate+
-		" FROM (SELECT CAST(? AS TEXT) AS name, CAST(? AS BIGINT) AS title_key, CAST(? AS BIGINT) AS show_key) facts", args...).Scan(&matches)
+	query := "SELECT " + predicate +
+		" FROM (SELECT CAST(? AS TEXT) AS name, CAST(? AS BIGINT) AS title_key, CAST(? AS BIGINT) AS show_key) facts"
+	matches, err := sharefilter.RetryLabelProbe(query, func(query string) (bool, error) {
+		var matches bool
+		err := s.db.QueryRowContext(ctx, query, args...).Scan(&matches)
+		return matches, err
+	})
 	return err == nil && matches
 }
 

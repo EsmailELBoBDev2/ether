@@ -178,6 +178,11 @@ func TestPluginRecommendedWaitsForColdShelvesWithinResponseBudget(t *testing.T) 
 		const rowID = "plugin:9:added"
 		release := make(chan struct{})
 		items := kindClipItems()
+		// Both clips must pass the PG ceiling so the private clip's exclusion
+		// depends on reading the restricted viewer's rows.
+		for i := range items {
+			items[i].ContentRating = "PG"
+		}
 		restricted := &frontend.User{ID: ownerUser.ID + 1, MaxContentRating: "PG", AllowedLibraries: []frontend.LibraryID{9}}
 		slowViewer := *restricted
 		slowViewer.ID++

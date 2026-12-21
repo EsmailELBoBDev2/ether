@@ -9,6 +9,7 @@
 - CI reports fixed query limits for Continue Watching and Home during upgrades.
 - CI reports database work for Live TV broadcasts and catch-up listings.
 - SQLite upgrades can reclaim a large database journal even when short writes keep arriving.
+- The automatic SQLite integrity check waits until the online update finishes and releases its read snapshot if it holds up background writes.
 - Connected accounts stops looking up Plex watch sync when Plex is disabled. Plex server mappings stay available.
 - Home tests now check that Plex, Vela, and Jellyfin serve cached views during an upgrade.
 - The Jellyfin upgrade test also checks that legacy view lists keep their entries and order.
@@ -26,6 +27,7 @@
 - The plugin live-events drawer shows all games that are live or delayed, including those beyond the usual preview limit.
 - The empty Add Site picker explains where to get site definitions and opens the settings to add a source.
 - Vela’s live playlist keeps advancing if an encoder needs more time after taking over a stream.
+- Playback retries a read if it was waiting for encoder warmup that was cancelled.
 - Ether can open Zstandard-compressed files inside ZIP archives for playback and downloads.
 - Favorite collections can appear above the rest of the console list while keeping a custom order intact.
 - A planned shutdown that cuts no one’s playback short is logged without opening a problem.

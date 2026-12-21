@@ -548,10 +548,11 @@ type cachedBrowse struct {
 }
 
 type cachedFacet struct {
-	vals    []core.FacetValue
-	gen     uint64
-	minute  int64
-	counted time.Time
+	vals       []core.FacetValue
+	gen        uint64
+	minute     int64
+	counted    time.Time
+	labelEpoch int64
 }
 
 // cachedStats is the last Stats read, served only when the database cannot

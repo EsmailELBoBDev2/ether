@@ -695,7 +695,12 @@ func (a *App) handleDatabaseTransition(kind string) http.HandlerFunc {
 			fail(500, extend.T("Ether could not save the setup request. Check that its data folder is writable and has free space.").Source)
 			return
 		}
-		if err := a.createDatabaseChangeBackup(r.Context()); err != nil {
+		accept := func() {
+			s.mu.Lock()
+			s.request = &req
+			s.mu.Unlock()
+		}
+		if err := a.createDatabaseChangeBackup(r.Context(), accept); err != nil {
 			a.log.Warn("database move: automatic backup failed", "err", err)
 			message := databaseChangeBackupMessage(err)
 			if ferr := s.move.fail(message); ferr != nil {
@@ -704,9 +709,6 @@ func (a *App) handleDatabaseTransition(kind string) http.HandlerFunc {
 			fail(500, message)
 			return
 		}
-		s.mu.Lock()
-		s.request = &req
-		s.mu.Unlock()
 		queued = true
 		databaseReply(w, http.StatusAccepted, st)
 		if f, ok := w.(http.Flusher); ok {
@@ -717,8 +719,8 @@ func (a *App) handleDatabaseTransition(kind string) http.HandlerFunc {
 }
 
 // The backup is independent of the response once database setup accepts it.
-func (a *App) createDatabaseChangeBackup(ctx context.Context) error {
-	_, err := a.backups.CreateForDatabaseChange(context.WithoutCancel(ctx))
+func (a *App) createDatabaseChangeBackup(ctx context.Context, accept func()) error {
+	_, err := a.backups.CreateForDatabaseChange(ctx, accept)
 	return err
 }
 

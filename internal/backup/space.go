@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -45,11 +46,15 @@ func DisableStageFloorForTests() { stageFloor = func(int64) int64 { return 0 } }
 
 // stageSpace shares one disk budget across all files in a staging operation.
 type stageSpace struct {
+	ctx             context.Context
 	path, operation string
 	allowance       int64
 }
 
 func (s *stageSpace) check(need int64) error {
+	if s.ctx != nil && s.ctx.Err() != nil {
+		return s.ctx.Err()
+	}
 	total, free, err := datafs.Usage(s.path)
 	if err != nil {
 		return fmt.Errorf("could not check free disk space to %s: %w", s.operation, err)
@@ -75,6 +80,9 @@ type stageWriter struct {
 func (w stageWriter) Write(p []byte) (int, error) {
 	written := 0
 	for len(p) > 0 {
+		if w.space.ctx != nil && w.space.ctx.Err() != nil {
+			return written, w.space.ctx.Err()
+		}
 		if w.space.allowance == 0 {
 			if err := w.space.check(min(int64(len(p)), stageSpaceInterval)); err != nil {
 				return written, err

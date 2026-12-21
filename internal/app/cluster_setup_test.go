@@ -271,7 +271,7 @@ func TestSetupBackupFailureIsLoggedAndRetrySurvivesDisconnect(t *testing.T) {
 	}
 
 	disconnect()
-	if _, err := a.backups.CreateForDatabaseChange(t.Context()); !errors.Is(err, backup.ErrInProgress) {
+	if _, err := a.backups.CreateForDatabaseChange(t.Context(), nil); !errors.Is(err, backup.ErrInProgress) {
 		t.Fatalf("backup running should be reported immediately: %v", err)
 	}
 	status := httptest.NewRecorder()

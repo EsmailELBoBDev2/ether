@@ -26,18 +26,22 @@ type recentDatabaseBackup struct {
 }
 
 // TrackRecentDatabaseBackups lets a database change reuse a locally completed
-// snapshot. The returned closer releases the SQLite observation before the
-// application's database closes.
-func (s *Service) TrackRecentDatabaseBackups() func() {
+// snapshot. Close releases the observation before the application's database.
+func (s *Service) TrackRecentDatabaseBackups() {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.trackRecent = true
-	s.mu.Unlock()
-	return func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		s.trackRecent = false
-		s.forgetRecentBackup()
+}
+
+// Close finishes draining admitted requests and releases the observer.
+func (s *Service) Close() {
+	if done := s.BeginShutdown(); done != nil {
+		<-done
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.trackRecent = false
+	s.forgetRecentBackup()
 }
 
 func (s *Service) forgetRecentBackup() {
@@ -91,9 +95,9 @@ func (s *Service) rememberDatabaseBackup(r *recentDatabaseBackup, snap Snapshot,
 	s.recent = r
 }
 
-func (s *Service) reusableDatabaseBackup(ctx context.Context) (Snapshot, bool) {
+func (s *Service) reusableDatabaseBackup(ctx context.Context, accept func()) (Snapshot, bool) {
 	r := s.recent
-	if r == nil || !time.Now().Before(r.expires) {
+	if r == nil || ctx.Err() != nil || !time.Now().Before(r.expires) {
 		return Snapshot{}, false
 	}
 	path := filepath.Join(s.dir, r.snapshot.Name)
@@ -101,12 +105,15 @@ func (s *Service) reusableDatabaseBackup(ctx context.Context) (Snapshot, bool) {
 	if err != nil || !os.SameFile(r.archive, archive) || archive.Size() != r.archive.Size() || !archive.ModTime().Equal(r.archive.ModTime()) {
 		return Snapshot{}, false
 	}
-	if !matchesBackupHash(s.configPath, r.manifest.SHA256["config.json"]) ||
-		!matchesBackupHash(filepath.Join(filepath.Dir(s.configPath), config.CredentialKeyFile), r.manifest.SHA256[config.CredentialKeyFile]) {
+	if !matchesBackupHash(ctx, s.configPath, r.manifest.SHA256["config.json"]) ||
+		!matchesBackupHash(ctx, filepath.Join(filepath.Dir(s.configPath), config.CredentialKeyFile), r.manifest.SHA256[config.CredentialKeyFile]) {
 		return Snapshot{}, false
 	}
 	if r.manifest.VaultPackCount > 0 {
 		if err := priorPacks(path, func(ref packRef) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			file, err := os.Stat(filepath.Join(path+".packs", ref.Name))
 			if err != nil {
 				return err
@@ -119,15 +126,23 @@ func (s *Service) reusableDatabaseBackup(ctx context.Context) (Snapshot, bool) {
 			return Snapshot{}, false
 		}
 	}
+	// The file-backed pool uses BEGIN IMMEDIATE. Fence the final check
+	// and acceptance against writers in this process and other processes.
+	tx, err := r.conn.BeginTx(store.WithoutSQLiteWriterWait(ctx), nil)
+	if err != nil {
+		return Snapshot{}, false
+	}
+	defer tx.Rollback()
 	var version int64
-	if err := r.conn.QueryRowContext(ctx, "PRAGMA data_version").Scan(&version); err != nil || version != r.version {
+	if err := tx.QueryRowContext(ctx, "PRAGMA data_version").Scan(&version); err != nil ||
+		version != r.version || !s.acceptDatabaseChange(accept) {
 		return Snapshot{}, false
 	}
 	return r.snapshot, true
 }
 
-func matchesBackupHash(path, want string) bool {
-	have, err := hashFile(path)
+func matchesBackupHash(ctx context.Context, path, want string) bool {
+	have, err := hashFileContext(ctx, path)
 	if want == "" {
 		return errors.Is(err, fs.ErrNotExist)
 	}

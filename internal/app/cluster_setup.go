@@ -487,22 +487,29 @@ func (a *App) clusterSetupHandler() http.Handler {
 				s.mu.Unlock()
 				fail(w, 500, message)
 			}
-			if err := a.createDatabaseChangeBackup(r.Context()); err != nil {
+			var markerErr error
+			accept := func() {
+				// Record acceptance before acknowledging or restarting.
+				markerErr = atomicfile.Write(filepath.Join(a.opts.DataDir, clusterSetupFile), []byte(clusterSetupPending), 0600)
+				if markerErr != nil {
+					return
+				}
+				s.mu.Lock()
+				s.checking = false
+				s.request, s.state, s.message, s.params = &req, "restarting", "", nil
+				s.mu.Unlock()
+				queued = true
+			}
+			if err := a.createDatabaseChangeBackup(r.Context(), accept); err != nil {
 				a.log.Warn("cluster setup: automatic backup failed", "err", err)
 				failSetup(databaseChangeBackupMessage(err))
 				return
 			}
-			// A process restart cannot silently lose the accepted attempt.
-			if err := atomicfile.Write(filepath.Join(a.opts.DataDir, clusterSetupFile), []byte(clusterSetupPending), 0600); err != nil {
-				a.log.Warn("cluster setup: could not save the setup request", "err", err)
+			if markerErr != nil {
+				a.log.Warn("cluster setup: could not save the setup request", "err", markerErr)
 				failSetup(extend.T("Ether could not save the setup request. Check that its data folder is writable and has free space.").Source)
 				return
 			}
-			s.mu.Lock()
-			s.checking = false
-			s.request, s.state, s.message, s.params = &req, "restarting", "", nil
-			s.mu.Unlock()
-			queued = true
 			reply(w, http.StatusAccepted, map[string]any{"state": "restarting"})
 			if f, ok := w.(http.Flusher); ok {
 				f.Flush()

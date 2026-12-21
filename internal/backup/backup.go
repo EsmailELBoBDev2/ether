@@ -79,6 +79,8 @@ type Service struct {
 	requests        int
 	requestsDone    chan struct{}
 	stopping        bool
+	shutdownChanges context.Context
+	stopChanges     context.CancelFunc
 	// node is set on a clustered server (SetCluster).
 	node atomic.Pointer[Node]
 	// restoring serialises uploaded restores (Handler).
@@ -172,7 +174,11 @@ func New(db *sql.DB, configPath, dir string, retain int) *Service {
 	if retain < 1 {
 		retain = 7
 	}
-	return &Service{db: db, configPath: configPath, dir: dir, retain: retain, version: updater.Version}
+	shutdown, stop := context.WithCancel(context.Background())
+	return &Service{
+		db: db, configPath: configPath, dir: dir, retain: retain, version: updater.Version,
+		shutdownChanges: shutdown, stopChanges: stop,
+	}
 }
 
 // SetVersion sets the running Ether build version before the service is used.
@@ -422,12 +428,16 @@ func validateDebridPolicy(raw []byte) error {
 }
 
 func hashFile(path string) (string, error) {
+	return hashFileContext(context.Background(), path)
+}
+
+func hashFileContext(ctx context.Context, path string) (string, error) {
 	f, e := os.Open(path)
 	if e != nil {
 		return "", e
 	}
 	defer f.Close()
-	return hashReader(f)
+	return hashReader(snapshotReader{ctx: ctx, reader: f})
 }
 
 func hashReader(r io.Reader) (string, error) {
@@ -438,8 +448,22 @@ func hashReader(r io.Reader) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// BeginShutdown stops admitting requested snapshots and returns a signal
-// for the requests already admitted, or nil when there are none.
+// snapshotReader checks for shutdown between bounded reads. A system call
+// already in progress must return before the backup can release the file.
+type snapshotReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r snapshotReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(p)
+}
+
+// BeginShutdown stops admission, cancels database-change snapshots and
+// returns a signal for all admitted requests to finish cleaning up.
 func (s *Service) BeginShutdown() <-chan struct{} {
 	if s == nil {
 		return nil
@@ -447,32 +471,48 @@ func (s *Service) BeginShutdown() <-chan struct{} {
 	s.requestMu.Lock()
 	defer s.requestMu.Unlock()
 	s.stopping = true
+	s.stopChanges()
 	return s.requestsDone
 }
 
 // Create takes a snapshot with everything, On Air media included.
 func (s *Service) Create(ctx context.Context) (Snapshot, error) {
-	return s.create(ctx, false)
+	return s.create(ctx, false, nil)
 }
 
 // CreateForDatabaseChange takes a complete backup or reports that another
 // backup already owns the writer instead of waiting while playback is drained.
-func (s *Service) CreateForDatabaseChange(ctx context.Context) (Snapshot, error) {
-	return s.create(ctx, true)
+// accept records the database change before a reused backup releases its
+// SQLite writer fence. It must do no work on the database or HTTP response.
+func (s *Service) CreateForDatabaseChange(ctx context.Context, accept func()) (Snapshot, error) {
+	return s.create(ctx, true, accept)
 }
 
-func (s *Service) beginRequestedBackup() (func(), error) {
+func (s *Service) beginRequestedBackup(ctx context.Context, forChange bool) (context.Context, func(), error) {
 	s.requestMu.Lock()
 	if s.stopping {
 		s.requestMu.Unlock()
-		return nil, errBackupStopping
+		return nil, nil, errBackupStopping
 	}
 	if s.requests == 0 {
 		s.requestsDone = make(chan struct{})
 	}
 	s.requests++
 	s.requestMu.Unlock()
-	return func() {
+	var finishChange func()
+	if forChange {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(context.WithoutCancel(ctx))
+		stop := context.AfterFunc(s.shutdownChanges, cancel)
+		finishChange = func() {
+			stop()
+			cancel()
+		}
+	}
+	return ctx, func() {
+		if finishChange != nil {
+			finishChange()
+		}
 		s.requestMu.Lock()
 		defer s.requestMu.Unlock()
 		s.requests--
@@ -483,14 +523,28 @@ func (s *Service) beginRequestedBackup() (func(), error) {
 	}, nil
 }
 
-func (s *Service) create(ctx context.Context, forChange bool) (Snapshot, error) {
-	done, err := s.beginRequestedBackup()
+// Serialise the short acceptance step with shutdown. Once acceptance
+// starts, shutdown must not cancel its SQLite fence before it finishes.
+func (s *Service) acceptDatabaseChange(accept func()) bool {
+	s.requestMu.Lock()
+	defer s.requestMu.Unlock()
+	if s.stopping {
+		return false
+	}
+	if accept != nil {
+		accept()
+	}
+	return true
+}
+
+func (s *Service) create(ctx context.Context, forChange bool, accept func()) (Snapshot, error) {
+	ctx, done, err := s.beginRequestedBackup(ctx, forChange)
 	if err != nil {
 		return Snapshot{}, err
 	}
 	defer done()
 	started := time.Now()
-	snap, dest, encrypted, reused, err := s.createDetailed(ctx, forChange)
+	snap, dest, encrypted, reused, err := s.createDetailed(ctx, forChange, accept)
 	if reused || errors.Is(err, ErrInProgress) {
 		return snap, err
 	}
@@ -516,7 +570,7 @@ func (s *Service) create(ctx context.Context, forChange bool) (Snapshot, error) 
 	return snap, nil
 }
 
-func (s *Service) createDetailed(ctx context.Context, forChange bool) (Snapshot, string, bool, bool, error) {
+func (s *Service) createDetailed(ctx context.Context, forChange bool, accept func()) (Snapshot, string, bool, bool, error) {
 	if forChange {
 		if !s.mu.TryLock() {
 			return Snapshot{}, "", false, false, ErrInProgress
@@ -526,7 +580,7 @@ func (s *Service) createDetailed(ctx context.Context, forChange bool) (Snapshot,
 	}
 	defer s.mu.Unlock()
 	if forChange {
-		if snap, ok := s.reusableDatabaseBackup(ctx); ok {
+		if snap, ok := s.reusableDatabaseBackup(ctx, accept); ok {
 			return snap, "", false, true, nil
 		}
 	}
@@ -538,6 +592,9 @@ func (s *Service) createDetailed(ctx context.Context, forChange bool) (Snapshot,
 		settings.SkipVault = false
 	}
 	snap, dir, encrypted, err := s.createDetailedLocked(ctx, true, settings)
+	if err == nil && forChange && !s.acceptDatabaseChange(accept) {
+		err = context.Canceled
+	}
 	return snap, dir, encrypted, false, err
 }
 
@@ -572,7 +629,7 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return out, e
 	}
-	space := stageSpace{path: dir, operation: "create this backup"}
+	space := stageSpace{ctx: ctx, path: dir, operation: "create this backup"}
 	if e := space.check(0); e != nil {
 		return out, e
 	}
@@ -674,7 +731,7 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 	defer closeMedia(media)
 	for _, name := range names {
 		path := filepath.Join(stage, name)
-		h, e := hashFile(path)
+		h, e := hashFileContext(ctx, path)
 		if e != nil {
 			return out, e
 		}
@@ -752,7 +809,7 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 			e = se
 			break
 		}
-		_, e = io.CopyN(tw, src, st.Size())
+		_, e = io.CopyN(tw, snapshotReader{ctx: ctx, reader: src}, st.Size())
 		src.Close()
 		if e != nil {
 			e = fmt.Errorf("could not add %s to the backup (%d bytes): %w", name, st.Size(), e)
@@ -764,12 +821,22 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 		closeLogical()
 	}
 	if e == nil {
-		e = writeMedia(tw, media, manifest.Created)
+		e = writeMedia(ctx, tw, media, manifest.Created)
 	}
-	for _, ce := range []error{tw.Close(), gz.Close(), f.Sync(), f.Close()} {
+	for _, ce := range []error{tw.Close(), gz.Close()} {
 		if e == nil {
 			e = ce
 		}
+	}
+	if e == nil {
+		e = ctx.Err()
+	}
+	if e == nil {
+		e = f.Sync()
+	}
+	closeErr := f.Close()
+	if e == nil {
+		e = closeErr
 	}
 	if e != nil {
 		if info, statErr := os.Stat(temp); statErr == nil {
@@ -795,6 +862,11 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 		}
 		return out, e
 	}
+	// From this point the complete archive and companions are published.
+	// A shutdown during housekeeping leaves the archive available.
+	if e = ctx.Err(); e != nil {
+		return out, e
+	}
 	retain := settings.Retain
 	if retain < 1 {
 		retain = s.retain
@@ -808,6 +880,9 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 	}
 	remaining := max(retain-1, 0)
 	for _, snap := range snaps {
+		if e = ctx.Err(); e != nil {
+			return out, e
+		}
 		if snap.Name == name {
 			out = snap
 			out.EtherVersion = manifest.EtherVersion
@@ -888,6 +963,10 @@ func (s *Service) onairMedia(ctx context.Context, dbPath, dialect string, withMe
 	var out []mediaFile
 	seen := make(map[string]bool, len(digests))
 	for _, d := range digests {
+		if err := ctx.Err(); err != nil {
+			closeMedia(out)
+			return nil, err
+		}
 		if !validDigest(d) || seen[d] {
 			closeMedia(out)
 			return nil, errors.New("invalid On Air media list")
@@ -926,13 +1005,13 @@ func closeMedia(media []mediaFile) {
 	}
 }
 
-func writeMedia(tw *tar.Writer, media []mediaFile, created time.Time) error {
+func writeMedia(ctx context.Context, tw *tar.Writer, media []mediaFile, created time.Time) error {
 	for _, m := range media {
 		if e := tw.WriteHeader(&tar.Header{Name: onairEntryPrefix + m.digest, Mode: 0600, Size: m.size, ModTime: created}); e != nil {
 			return e
 		}
 		h := sha256.New()
-		if _, e := io.CopyN(io.MultiWriter(tw, h), m.f, m.size); e != nil {
+		if _, e := io.CopyN(io.MultiWriter(tw, h), snapshotReader{ctx: ctx, reader: m.f}, m.size); e != nil {
 			return fmt.Errorf("could not copy an On Air media file (%d bytes): %w", m.size, e)
 		}
 		if hex.EncodeToString(h.Sum(nil)) != m.digest {

@@ -1763,6 +1763,7 @@ func (a *App) housekeeping(ctx context.Context) {
 func (a *App) Close() {
 	a.closeOnce.Do(func() {
 		a.startWatchShutdown(a.front.Load() != nil)
+		a.backups.BeginShutdown()
 		a.stopStep("app background and request workers", startup.StopWork{Kind: "jobs"}, func() {
 			backgroundIdle := a.background.Stop()
 			workersIdle := a.workers.Stop()

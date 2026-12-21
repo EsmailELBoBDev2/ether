@@ -3579,7 +3579,35 @@ func searchLimit(w http.ResponseWriter, r *http.Request, fallback, ceiling int) 
 	return min(int(n), ceiling), true
 }
 
+// Trace only fixed stage and error labels. Dependency errors can contain
+// search terms, SQL, or other request data.
+func traceHubSearchFailure(ctx context.Context, stage string, err error) {
+	reason := "error"
+	var postgres interface{ SQLState() string }
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		reason = "deadline"
+	case errors.Is(err, context.Canceled):
+		reason = "canceled"
+	case errors.Is(err, frontend.ErrIncompleteSearchRead):
+		reason = "incomplete"
+	case errors.Is(err, frontend.ErrNotAvailable):
+		reason = "unavailable"
+	case errors.As(err, &postgres) && postgres.SQLState() == "57014":
+		reason = "postgres_query_canceled"
+	}
+	perftrace.CataloguePhase(ctx, stage+"_failed_"+reason)
+}
+
+func (s *Server) writeHubSearchErr(w http.ResponseWriter, r *http.Request, stage string, err error) {
+	if !frontend.SearchWasSuperseded(r.Context()) {
+		traceHubSearchFailure(r.Context(), stage, err)
+	}
+	s.writeSearchErr(w, r, err, emptyHubSearch())
+}
+
 func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
+	perftrace.CataloguePhase(r.Context(), "hub_search_scope")
 	r, leave := s.enterSearch(r, r.URL.Query().Get("query"))
 	defer leave()
 	ctx, pending := frontend.WithSearchPending(reqmemo.WithPageSnapshot(r.Context()))
@@ -3619,6 +3647,7 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx = frontend.WithSearchPeopleLimit(ctx, max(64, limit*4))
 	readCtx := ctx
+	perftrace.CataloguePhase(ctx, "hub_search_candidates")
 	// People are searched beside titles; neither waits for the other.
 	peopleDone := make(chan peopleSearchResult, 1)
 	peopleCtx := frontend.WithSearchPeopleLimit(readCtx, max(64, limit*4))
@@ -3683,9 +3712,10 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 		return s.searchPluginTitles(ctx, pr, query, sectionID, fetch)
 	}
 	result, pluginItems, err := s.resolveTitleSearch(searchCtx, pr.User, query, withEpisodeSearchType(s.searchTypes(ctx, pr.User, sectionID)), fetch, true, readPluginTitles)
+	perftrace.CataloguePhase(ctx, "hub_search_people_join")
 	people := frontend.ReadSearchResult(readCtx, peopleDone)
 	if err != nil {
-		s.writeSearchErr(w, r, err, emptyHubSearch())
+		s.writeHubSearchErr(w, r, "hub_search_candidates", err)
 		return
 	}
 	if !local && len(people.seriesRows) > 0 {
@@ -3706,9 +3736,10 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if localRead != nil {
+		perftrace.CataloguePhase(ctx, "hub_search_local_join")
 		localResult := frontend.ReadSearchResult(readCtx, localRead)
 		if localResult.err != nil && readCtx.Err() == nil {
-			s.writeSearchErr(w, r, localResult.err, emptyHubSearch())
+			s.writeHubSearchErr(w, r, "hub_search_local_join", localResult.err)
 			return
 		}
 		if len(localResult.items) > 0 {
@@ -3721,6 +3752,7 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
+	perftrace.CataloguePhase(ctx, "hub_search_supplements")
 	var collections []model.Directory
 	var collectionBest float64
 	var collectionsMore bool
@@ -3733,6 +3765,7 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 		result.Collection == nil && pending.WaitLive(readCtx, frontend.SearchReadBudget) && readCtx.Err() == nil {
 		pluginItems = readPluginTitles(searchCtx)
 	}
+	perftrace.CataloguePhase(ctx, "hub_search_selection")
 	vibe, isVibe := result.Collection, result.CollectionSearch
 	res, aiCount := s.mergePluginSearchResults(query, result.Items, pluginItems, result.AIItems, fetch)
 	aiRank := map[frontend.RatingKey]int{}
@@ -3963,19 +3996,22 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 		tops = append(tops, top)
 	}
 	if listDetails != nil {
+		perftrace.CataloguePhase(ctx, "hub_search_list_details")
 		if hubTitles, err = listDetails(detailCtx, hubTitles); err != nil {
-			s.writeSearchErr(w, r, err, emptyHubSearch())
+			s.writeHubSearchErr(w, r, "hub_search_list_details", err)
 			return
 		}
 	}
 	if completeShowCounts != nil {
+		perftrace.CataloguePhase(ctx, "hub_search_show_counts")
 		if err = completeShowCounts(hubTitles); err != nil {
-			s.writeSearchErr(w, r, err, emptyHubSearch())
+			s.writeHubSearchErr(w, r, "hub_search_show_counts", err)
 			return
 		}
 	}
 	// Prime stored row facts across the final title window. Each hub still
 	// applies its own policy and ordering from the same request snapshot.
+	perftrace.CataloguePhase(ctx, "hub_search_page_preparation")
 	if loader, ok := s.catalog().(frontend.RowFactsLoader); ok && len(hubTitles) > 0 {
 		loader.LoadRowFacts(ctx, hubTitles)
 	}
@@ -3990,15 +4026,22 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx = source.WithCachedEpisodeSidecars(ctx, titles)
 	}
+	perftrace.CataloguePhase(ctx, "hub_search_render")
 	for j, hub := range s.paintHubPages(ctx, pr, titlePages) {
 		mc.Hub[titleHubIndices[j]] = hub
 	}
 	orderSearchHubs(mc.Hub, tops)
 	if sectionID <= 0 {
+		perftrace.CataloguePhase(ctx, "hub_search_live_tv")
 		s.appendLiveSearchHubs(r, mc, query, limit)
 	}
 	uniqueHubSearchTitles(mc.Hub)
 	mc.Size = len(mc.Hub)
+	if pr.versionErr != nil {
+		traceHubSearchFailure(ctx, "hub_search_versions", pr.versionErr)
+	} else {
+		perftrace.CataloguePhase(ctx, "hub_search_response")
+	}
 	s.write(w, r, mc)
 }
 

@@ -6,10 +6,33 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
-func (s *Server) withOnDeckReleasePage(ctx context.Context, pr *Request, items []frontend.Title) context.Context {
+func (s *Server) withDetailedReleasePage(ctx context.Context, pr *Request, items []frontend.Title) context.Context {
 	pre, ok := s.svc().variants.(frontend.OnDeckReleasePageBatch)
-	if !ok || pr.User == nil || len(items) < 2 {
+	if !ok {
 		return ctx
+	}
+	playable := s.releasePageTitles(ctx, pr, items, true)
+	if len(playable) < 2 {
+		return ctx
+	}
+	return pre.WithOnDeckReleasePage(ctx, playable)
+}
+
+func (s *Server) withHubReleaseSetPage(ctx context.Context, pr *Request, items []frontend.Title) context.Context {
+	pre, ok := s.svc().variants.(frontend.HubReleaseSetPageBatch)
+	if !ok || publishedCardVersions(ctx) {
+		return ctx
+	}
+	playable := s.releasePageTitles(ctx, pr, items, false)
+	if len(playable) < 2 {
+		return ctx
+	}
+	return pre.WithHubReleaseSetPage(ctx, playable)
+}
+
+func (s *Server) releasePageTitles(ctx context.Context, pr *Request, items []frontend.Title, detailed bool) []frontend.Title {
+	if pr.User == nil || len(items) < 2 || ctx.Err() != nil {
+		return nil
 	}
 	now := s.now()
 	var playable []frontend.Title
@@ -19,9 +42,9 @@ func (s *Server) withOnDeckReleasePage(ctx context.Context, pr *Request, items [
 			continue
 		}
 		caps := s.clientCapsForKey(pr, title.Key)
-		if caps.Protocol == "plex" && !caps.Download {
+		if caps.Protocol == "plex" && (!detailed || !caps.Download) {
 			playable = append(playable, title)
 		}
 	}
-	return pre.WithOnDeckReleasePage(ctx, playable)
+	return playable
 }

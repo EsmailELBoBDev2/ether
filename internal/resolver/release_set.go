@@ -201,6 +201,15 @@ type releaseSetPage struct {
 	sets    map[core.RatingKey]*releaseSet // owned by relSets.mu until consumed
 }
 
+// WithHubReleaseSetPage prepares the positional menus' release sets without
+// reading vault copies, which only contribute to labelled menus.
+func (s *Service) WithHubReleaseSetPage(ctx context.Context, keys []core.RatingKey) context.Context {
+	if len(keys) < 2 {
+		return ctx
+	}
+	return s.withReleaseSetPage(ctx, keys)
+}
+
 // withReleaseSetPage reads only the cold sets for cards known to need a
 // positional menu. The request holds each result until releaseSetFor takes
 // ownership. In particular, this does not make a set "published" on a card
@@ -225,7 +234,7 @@ func (s *Service) withReleaseSetPage(ctx context.Context, keys []core.RatingKey)
 		}
 	}
 	s.relSets.mu.Unlock()
-	for chunk := range store.Chunks(missing, 32) {
+	for chunk := range store.Chunks(missing, 64) {
 		if err := s.readReleaseSetPage(ctx, chunk, page.sets); err != nil {
 			return ctx
 		}

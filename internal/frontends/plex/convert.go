@@ -2502,7 +2502,7 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 		}
 		if o.media {
 			if o.onDeck {
-				ctx = s.withOnDeckReleasePage(ctx, pr, ts)
+				ctx = s.withDetailedReleasePage(ctx, pr, ts)
 			}
 			ctx = s.withHubVersionPage(ctx, pr, ts)
 			if o.batchOnDeckVersions {

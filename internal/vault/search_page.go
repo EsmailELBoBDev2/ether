@@ -22,7 +22,7 @@ func (v *library) ReadVersionSourcePage(ctx context.Context, requests []core.Sea
 			scopes = append(scopes, scope)
 		}
 	}
-	for chunk := range store.Chunks(scopes, 32) {
+	for chunk := range store.Chunks(scopes, 64) {
 		if err := v.readVersionSourceChunk(ctx, chunk, entries); err != nil {
 			return nil, err
 		}

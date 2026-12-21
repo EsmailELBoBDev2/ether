@@ -1008,6 +1008,7 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 	state := s.stateFor(ctx, pr, page)
 	ctx = s.withCachedPlexMeta(ctx, page)
 	ctx = s.host.WithReleaseSummaryPage(ctx, page, now)
+	ctx = s.withDetailedReleasePage(ctx, pr, page)
 	ctx = s.withHubVersionPage(ctx, pr, page)
 	ctx = s.withOwnerArtworkPage(ctx, page)
 	s.sectionsForTitles(ctx, page)

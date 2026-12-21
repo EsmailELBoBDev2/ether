@@ -57,7 +57,7 @@ func TestVersionSourcePageMatchesScalarSearch(t *testing.T) {
 	}
 
 	requests := []core.SearchRequest{episode, movie, episode}
-	for i := range 32 {
+	for i := range 64 {
 		requests = append(requests, core.SearchRequest{ArrTitleKey: core.MovieKey(int64(1000 + i))})
 	}
 	want := [][]Key{{"alias", "exact", "member"}, {"movie"}, {"alias", "exact", "member"}}
@@ -87,7 +87,7 @@ func TestVersionSourcePageMatchesScalarSearch(t *testing.T) {
 		}
 	}
 	if stats.Queries() != 2 {
-		t.Fatalf("34 distinct scopes used %d statements, want 2", stats.Queries())
+		t.Fatalf("66 distinct scopes used %d statements, want 2", stats.Queries())
 	}
 	uncovered := episode
 	uncovered.Episode++

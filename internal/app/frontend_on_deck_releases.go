@@ -16,3 +16,16 @@ func (s surfaceEditions) WithOnDeckReleasePage(ctx context.Context, titles []cor
 	})
 	return s.app.resolver.WithOnDeckReleasePage(ctx, titles)
 }
+
+func (s surfaceEditions) WithHubReleaseSetPage(ctx context.Context, titles []core.Title) context.Context {
+	if s.app == nil || s.app.resolver == nil {
+		return ctx
+	}
+	keys := make([]core.RatingKey, 0, len(titles))
+	for _, title := range titles {
+		if !s.app.isKindPlaybackKey(title.Key) {
+			keys = append(keys, title.Key)
+		}
+	}
+	return s.app.resolver.WithHubReleaseSetPage(ctx, keys)
+}

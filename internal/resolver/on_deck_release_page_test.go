@@ -2,12 +2,71 @@ package resolver
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
+
+func TestPlexReleasePagesBatchColdMisses(t *testing.T) {
+	// A full PlayQueue can contain about 500 distinct catalogue titles.
+	const count = 500
+	titles := make([]core.Title, count)
+	keys := make([]core.RatingKey, count)
+	for i := range titles {
+		keys[i] = core.MovieKey(int64(5000 + i))
+		titles[i] = core.Title{Key: keys[i], Type: core.TypeMovie, Title: fmt.Sprintf("Film %d", i)}
+	}
+	for _, detailed := range []bool{false, true} {
+		name := "hub"
+		if detailed {
+			name = "queue"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			db := store.OpenTest(t)
+			lib, err := vault.Open(ctx, vault.Options{DB: db, Dir: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := New(nil, nil, db, testCfg(), Options{Vault: lib})
+			defer s.Close()
+
+			readCtx, stats := store.WithQueryStats(ctx)
+			want := 8
+			var page context.Context
+			if detailed {
+				page = s.WithOnDeckReleasePage(readCtx, titles)
+				want += 8
+			} else {
+				page = s.WithHubReleaseSetPage(readCtx, keys)
+			}
+			for i, key := range keys {
+				req := core.ResolveRequest{Title: &titles[i], Client: core.ClientCaps{Protocol: "plex"}}
+				stamp := s.detailSearchExpiry(page, req)
+				if members, _, known := s.releaseSetFor(page, key); known || len(members) != 0 {
+					t.Fatalf("unexpected release set for %s", key)
+				}
+				if !stamp.Equal(s.detailSearchExpiry(page, req)) {
+					t.Fatalf("stamp changed while rendering %s", key)
+				}
+				if detailed {
+					for range 2 {
+						entries, err := s.versionSourceEntries(page, s.cachedSearchRequest(req.Title))
+						if err != nil || len(entries) != 0 {
+							t.Fatalf("unexpected vault result for %s: %v, %v", key, entries, err)
+						}
+					}
+				}
+			}
+			if got := stats.Queries(); got != want {
+				t.Fatalf("read %d statements for %d cold titles, want %d", got, count, want)
+			}
+		})
+	}
+}
 
 func TestOnDeckReleasePageReusesColdSetsAndVaultMisses(t *testing.T) {
 	ctx := t.Context()

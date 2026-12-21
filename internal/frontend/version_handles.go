@@ -81,7 +81,13 @@ type HubVersionPageBatch interface {
 	WithHubVersionPage(context.Context, *Viewer, []Title) context.Context
 }
 
-// OnDeckReleasePageBatch prepares release facts for the admitted progress page.
+// HubReleaseSetPageBatch reads the stored sets used by lightweight hub menus.
+type HubReleaseSetPageBatch interface {
+	WithHubReleaseSetPage(context.Context, []Title) context.Context
+}
+
+// OnDeckReleasePageBatch prepares stored sets and vault copies for detailed
+// menus on progress and queue pages.
 type OnDeckReleasePageBatch interface {
 	WithOnDeckReleasePage(context.Context, []Title) context.Context
 }

@@ -253,6 +253,7 @@ type hubRender struct {
 	attributeSection bool
 	sharedOrder      bool
 	hasState         bool
+	admitted         bool
 }
 
 type hubAdmission struct {
@@ -619,7 +620,8 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		return mh
 	}
 	render := hubRender{titles: page, total: total, admit: admit, paint: paint,
-		attributeSection: renderSec == nil || renderSec.ID == 0, sharedOrder: opts.sharedOrder, hasState: opts.state != nil}
+		attributeSection: renderSec == nil || renderSec.ID == 0, sharedOrder: opts.sharedOrder, hasState: opts.state != nil,
+		admitted: opts.membershipChecked || frozen}
 	if local {
 		render.localScope = &localScope
 	}
@@ -750,9 +752,12 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 	// playback, artwork, or watch-state work.
 	s.admitHubPages(ctx, pr, pages)
 	ctx = s.prepareLocalHubScopes(ctx, pr, pages)
-	var all, attribution, ordered, watch []frontend.Title
+	var all, attribution, ordered, watch, releaseTitles []frontend.Title
 	for _, page := range pages {
 		all = append(all, page.titles...)
+		if page.admitted {
+			releaseTitles = append(releaseTitles, page.titles...)
+		}
 		if !page.hasState {
 			watch = append(watch, page.titles...)
 		}
@@ -779,9 +784,10 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 			batch.leaves = s.prefetchHubLeafCounts(ctx, pr, all)
 			batch.projectedLeaves = s.projectedLeafCounts(ctx, pr, all)
 		}
+		ctx = s.host.WithReleaseSummaryPage(ctx, all, s.now())
+		ctx = s.withHubReleaseSetPage(ctx, pr, releaseTitles)
 		ctx = s.withHubVersionPage(ctx, pr, all)
 		ctx = s.withStoredKindMedia(ctx, pr, all)
-		ctx = s.host.WithReleaseSummaryPage(ctx, all, s.now())
 		ctx = s.withOwnerArtworkPage(ctx, all)
 		s.preloadUltraBlur(ctx, all)
 		if buildingHomeScreen(ctx) {
@@ -864,6 +870,7 @@ func (s *Server) admitHubPages(ctx context.Context, pr *Request, pages []hubRend
 		}
 		if admission.available {
 			pages[i].titles = admission.apply(admission.titles)
+			pages[i].admitted = true
 			continue
 		}
 		admissions = append(admissions, struct {
@@ -888,6 +895,7 @@ func (s *Server) admitHubPages(ctx context.Context, pr *Request, pages []hubRend
 				available = admission.vis.Available(admission.ctx, pr.User, available)
 			}
 			pages[admission.index].titles = admission.apply(available)
+			pages[admission.index].admitted = true
 		}
 		return
 	}
@@ -907,6 +915,7 @@ func (s *Server) admitHubPages(ctx context.Context, pr *Request, pages []hubRend
 			}
 		}
 		pages[admission.index].titles = admission.apply(available)
+		pages[admission.index].admitted = true
 	}
 }
 

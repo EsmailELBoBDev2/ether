@@ -119,6 +119,7 @@ func (m *Manager) startContinuousCommand(ctx context.Context, cmd Command, drain
 			return rejected()
 		}
 	}
+	cmd.channelWork = true
 	p, e := startHardwareCommand(ctx, m.runner, cmd)
 	if e != nil {
 		cancel()

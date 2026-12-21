@@ -598,6 +598,7 @@ func (e *continuousEncoder) startOrdinaryChild(startSeq, startTick, tsOffsetTick
 	if !hardware && e.gpuFailover.from.Name != "" {
 		e.forceCPU = true
 	}
+	e.req.Grant.setRoute(hardware)
 	e.gpuFailover.emit(e.m, e.req.SessionID, hw.hw, accel, enc)
 	if e.m != nil && e.m.log != nil {
 		e.m.log.Debug("continuous encoder started",

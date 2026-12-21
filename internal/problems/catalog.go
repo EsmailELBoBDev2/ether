@@ -136,6 +136,8 @@ var (
 	failedSummary           = def("playback.failed.summary", "Playback on {name} stopped partway through. The last reason was: {reason}.")
 	failedSummaryBare       = def("playback.failed.summary_no_reason", "Playback on {name} stopped partway through.")
 	stallsSummary           = defN("playback.stalls.summary", "Playback on {name} stopped to load more video {count} time. This usually means the connection to that device is too slow for the picture quality.", "Playback on {name} stopped to load more video {count} times. This usually means the connection to that device is too slow for the picture quality.")
+	stallsLocalSummary      = defN("playback.stalls.summary_local", "Playback on {name} stopped to load more video {count} time. The device is on your home network, so the source Ether plays from may be too slow. A weak Wi-Fi signal can also cause this.", "Playback on {name} stopped to load more video {count} times. The device is on your home network, so the source Ether plays from may be too slow. A weak Wi-Fi signal can also cause this.")
+	stallsPlaysFix          = link(def("playback.stalls.fix.plays", "Look at this device's Plays"), "/activity/experience")
 	slowStartSummary        = def("playback.slow_start.summary", "Titles on {name} took about {seconds} seconds to show a picture, much longer than usual.")
 	slowStartSummaryBare    = def("playback.slow_start.summary_no_seconds", "Titles on {name} took much longer than usual to show a picture.")
 	slowStartGaveUp         = defN("playback.slow_start.summary_gave_up", "Titles on {name} were slow to show a picture. Once, the viewer gave up before it appeared.", "Titles on {name} were slow to show a picture. Viewers gave up before it appeared {count} times.")
@@ -246,6 +248,17 @@ func counted(tp template, n func(*record) int) func(*record) text {
 }
 
 func occurrences(r *record) int { return r.Occurrences }
+
+// stalledLocally reports whether the device that paused last was on the
+// owner's own network, where the connection to it is rarely the slow part.
+func stalledLocally(r *record) bool { return r.Facts["network"] == "lan" }
+
+func stallsSummaryFor(r *record) text {
+	if stalledLocally(r) {
+		return counted(stallsLocalSummary, occurrences)(r)
+	}
+	return counted(stallsSummary, occurrences)(r)
+}
 
 var (
 	groupedStartHeadline = def("playback.never_started.grouped_headline", "Couldn't start playing ({count} attempts): {reason}")
@@ -366,10 +379,10 @@ var catalog = map[string]spec{
 	},
 	TypePlaybackStalls: {severity: Warning, quiet: 6 * time.Hour,
 		headline:    fixed(def("playback.stalls.headline", "{name} keeps pausing to buffer")),
-		summary:     counted(stallsSummary, occurrences),
+		summary:     stallsSummaryFor,
 		alreadyDone: []template{def("playback.stalls.done.measured", "Kept the stream going and measured each pause")},
 		fixes: []fixSpec{
-			link(def("playback.stalls.fix.plays", "Look at this device's Plays"), "/activity/experience"),
+			stallsPlaysFix,
 			link(def("playback.stalls.fix.remote_quality", "Lower quality for remote viewers"), "/playback"),
 		},
 	},
@@ -827,6 +840,9 @@ func (s *Service) fixesFor(r *record) []Fix {
 	sp := displayedSpec(r)
 	if r.Type == TypeDiskLow && (r.Subject.ID != "data" || r.Facts["cacheBlocked"] == "true") {
 		sp.fixes = []fixSpec{link(diskCacheFix, "/cache")}
+	}
+	if r.Type == TypePlaybackStalls && stalledLocally(r) {
+		sp.fixes = []fixSpec{stallsPlaysFix, link(fixCheckSources, "/sources")}
 	}
 	if r.Subject.Kind == "cause" {
 		switch r.Facts["cause"] {

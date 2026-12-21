@@ -271,6 +271,48 @@ func TestRecoveryResolvesAndComebackReopens(t *testing.T) {
 	}
 }
 
+// The advice follows where the device is: a slow connection to it explains a
+// remote viewer's pauses, not those of a device beside the server.
+func TestStallAdviceFollowsTheDevicesNetwork(t *testing.T) {
+	ctx := context.Background()
+	s, c := newTestService(t, Options{})
+	stallFrom := func(location string) *Problem {
+		t.Helper()
+		stall := events.PlaybackStreamStalledPayload{SessionID: "s1", StallCount: 1}
+		stall.Client = events.PlaybackClientContext{ID: "tv", Name: "Living Room"}
+		stall.Network.Location = location
+		for range 3 {
+			c.t = c.t.Add(time.Minute)
+			s.HandleEvent(ctx, envelope(t, events.EventPlaybackStreamStalled, c.t, stall))
+		}
+		page, err := s.List(ctx, Query{})
+		if err != nil || len(page.Items) != 1 {
+			t.Fatalf("page %+v, %v", page, err)
+		}
+		p, err := s.Get(ctx, page.Items[0].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	local := stallFrom("lan")
+	if local.SummaryKey != "problems.playback.stalls.summary_local" || strings.Contains(local.SummaryText, "connection to that device") {
+		t.Fatalf("local summary %q %q", local.SummaryKey, local.SummaryText)
+	}
+	if last := local.Fixes[len(local.Fixes)-1]; last.Href != "/sources" {
+		t.Fatalf("local fixes %+v", local.Fixes)
+	}
+
+	remote := stallFrom("wan")
+	if remote.SummaryKey != "problems.playback.stalls.summary" {
+		t.Fatalf("remote summary %q", remote.SummaryKey)
+	}
+	if last := remote.Fixes[len(remote.Fixes)-1]; last.Href != "/playback" {
+		t.Fatalf("remote fixes %+v", remote.Fixes)
+	}
+}
+
 func TestThresholdMuteAndReopen(t *testing.T) {
 	ctx := context.Background()
 	s, c := newTestService(t, Options{})

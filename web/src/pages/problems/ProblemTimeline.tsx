@@ -16,6 +16,7 @@ import { formatNumber } from "../../lib/format";
 import {
   problemReason,
   problemText,
+  timelineText,
   type ProblemLogLine,
   type TimelineEntry,
 } from "../../lib/problems";
@@ -194,7 +195,7 @@ function TimelineStep({
   const reason = entry.detail?.reportReason;
   let message = entry.textKey
     ? t(entry.textKey)
-    : translateConfigMessage(supportEvidenceText(entry.text));
+    : timelineText(translateConfigMessage(supportEvidenceText(entry.text)));
   if (entry.kind === "recovery" && !entry.text) message = t("Resolved");
   else if (entry.kind === "occurrence" && entry.detail?.cacheBlocked === "true")
     message = problemText("problems.system.disk_low.cache.headline", {}, entry.text);

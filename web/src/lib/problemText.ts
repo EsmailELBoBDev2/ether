@@ -160,6 +160,8 @@ export const PROBLEM_TEXT: Record<string, (p: Params) => string> = {
   "problems.playback.stalls.headline": (p) => t("{name} keeps pausing to buffer", p),
   "problems.playback.stalls.summary": (p) =>
     tn(count(p), "Playback on {name} stopped to load more video {count} time. This usually means the connection to that device is too slow for the picture quality.", "Playback on {name} stopped to load more video {count} times. This usually means the connection to that device is too slow for the picture quality.", p),
+  "problems.playback.stalls.summary_local": (p) =>
+    tn(count(p), "Playback on {name} stopped to load more video {count} time. The device is on your home network, so the source Ether plays from may be too slow. A weak Wi-Fi signal can also cause this.", "Playback on {name} stopped to load more video {count} times. The device is on your home network, so the source Ether plays from may be too slow. A weak Wi-Fi signal can also cause this.", p),
   "problems.playback.stream_limit.done.kept": (p) => t("Kept the streams already running", p),
   "problems.playback.stream_limit.fix.limit": (p) => t("Change the stream limit", p),
   "problems.playback.stream_limit.headline": (p) => t("Viewers hit the stream limit", p),

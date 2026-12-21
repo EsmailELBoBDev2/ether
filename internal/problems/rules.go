@@ -196,6 +196,7 @@ var rules = map[string]rule{
 		dev := p.device()
 		o := Occurrence{Type: TypePlaybackStalls, Subject: deviceSubject(dev), Device: dev, Viewer: p.viewer(), Title: p.title(),
 			Detail:    p.detail("stallCount", "bufferMs", "positionMs", "stream.delivery", "stream.bitrateKbps", "network.location"),
+			Facts:     map[string]string{"network": p.str("network.location")},
 			Correlate: []string{p.str("sessionId"), p.str("playId")}}
 		o.Text = fmt.Sprintf("%s paused to buffer during %s", o.Subject.Name, titleName(o.Title))
 		return o, true

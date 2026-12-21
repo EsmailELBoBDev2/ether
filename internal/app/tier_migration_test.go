@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	artworkservice "github.com/braedonsaunders/ether/internal/artwork/service"
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -210,6 +211,39 @@ func TestTierMigrationKeepsEveryTouchedTitle(t *testing.T) {
 	}
 	seed.close()
 
+	// A preview can hold real title keys without applying any artwork.
+	artwork := artworkservice.Source{ManualArtworkDB: db, Now: func() time.Time { return now }}
+	if _, err := artwork.SaveMediUXPreview(ctx, 1, artworkservice.MediUXPreview{
+		Target: pickMovie(), Assets: []artworkservice.MediUXPreviewAsset{{Key: pickMovie()}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A selected S00E01 slot keeps its show even when the application was
+	// opened from a different movie in the set.
+	artworkMovie, specialShow := pickMovie(), pickShow()
+	specialSeason, specialEpisode := core.SeasonKey(specialShow.TMDB(), 0), core.EpisodeKey(specialShow.TMDB(), 0, 1)
+	allocatedShow, _ := core.AllocatedKey(core.KindShow, 90001)
+	allocatedSeason, _ := core.AllocatedKey(core.KindSeason, 90001)
+	allocatedEpisode, _ := core.AllocatedKey(core.KindEpisode, 90001)
+	seedTierTitlesOneAtATime(t, ctx, cat, []core.Title{
+		{Key: allocatedShow, Type: core.TypeShow, IDs: core.IDs{TVDB: 90001}, Title: "Allocated show", Released: released},
+	}, []core.Title{
+		{Key: specialSeason, Type: core.TypeSeason, ShowKey: specialShow, Season: 0, Title: "Specials", Released: released},
+		{Key: specialEpisode, Type: core.TypeEpisode, ShowKey: specialShow, Season: 0, Episode: 1, Title: "Special", Released: released},
+		{Key: allocatedSeason, Type: core.TypeSeason, ShowKey: allocatedShow, Season: 0, Title: "Allocated Specials", Released: released},
+		{Key: allocatedEpisode, Type: core.TypeEpisode, ShowKey: allocatedShow, Season: 0, Episode: 1, Title: "Allocated special", Released: released},
+	})
+	exec(`INSERT INTO catalog_allocated_child(key,show_key,parent_key,kind,season,episode) VALUES(?,?,?,?,0,1)`,
+		allocatedEpisode, allocatedShow, allocatedSeason, core.KindEpisode)
+	exec(`INSERT INTO artwork_mediux_application(id,owner,target,created,selection,payload) VALUES('tier-mx',1,?,?,'selected','{}')`, artworkMovie, now.Unix())
+	addArtwork := func(asset string, target core.RatingKey) {
+		exec(`INSERT INTO artwork_mediux_asset(application,asset,target,kind,payload,applied,prior_type,prior_stamp)
+			VALUES('tier-mx',?,?,'still','{}','mediux:tier-mx','','')`, asset, target)
+	}
+	addArtwork("special", specialEpisode)
+	fate[artworkMovie], fate[specialShow], fate[allocatedShow] = touch, touch, touch
+
 	// Removed titles a client still holds a compact id for. The catalogue
 	// assigned those IDs when the fixture inserted its titles.
 	type staleMapping struct {
@@ -234,6 +268,9 @@ func TestTierMigrationKeepsEveryTouchedTitle(t *testing.T) {
 	var backupSince time.Time
 	cat.SetTierBackup(func(_ context.Context, since time.Time) (string, error) {
 		backupSince = since
+		// This owner choice appears after planning. The batch recheck must
+		// follow the allocated episode's ancestry to rescue its show.
+		addArtwork("allocated-special", allocatedEpisode)
 		return "ether-test.tar.gz", nil
 	})
 	if err := cat.MigrateTiers(ctx); err != nil {
@@ -265,12 +302,17 @@ func TestTierMigrationKeepsEveryTouchedTitle(t *testing.T) {
 		if (f == gone) == stored[k] {
 			t.Errorf("%d (fate %d): stored=%v", k, f, stored[k])
 		}
-		if k.Kind() == core.KindShow && f != gone {
+		if k.Kind() == core.KindShow && !k.Allocated() && f != gone {
 			for season := 1; season <= 2; season++ {
 				if !stored[core.SeasonKey(k.TMDB(), season)] || !stored[core.EpisodeKey(k.TMDB(), season, 3)] {
 					t.Errorf("kept show %d lost season %d or its episodes", k, season)
 				}
 			}
+		}
+	}
+	for _, child := range []core.RatingKey{specialSeason, specialEpisode, allocatedSeason, allocatedEpisode} {
+		if !stored[child] {
+			t.Errorf("MediUX target show lost child %d", child)
 		}
 	}
 	touched, err := cat.TierTouchedKeys(ctx)

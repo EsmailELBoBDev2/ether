@@ -18,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/perfharness"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/plextv"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -41,6 +42,8 @@ type homeUpgradeRoute struct {
 type homeUpgradeRead struct {
 	code       int
 	partial    bool
+	cacheHit   bool
+	body       []byte
 	stmts      int64
 	rows       int64
 	pages      int64
@@ -212,6 +215,7 @@ func (f *homeUpgradeFixture) read(t *testing.T, route homeUpgradeRoute) homeUpgr
 	before := store.SQLiteWork(f.path)
 	ctx, qs := store.WithQueryStats(context.Background())
 	qs.TrackAllStatements()
+	ctx, cacheHit := perftrace.WithCacheHitTracking(ctx)
 	r := httptest.NewRequest(http.MethodGet, route.path, nil).WithContext(ctx)
 	for name, values := range route.header {
 		r.Header[name] = values
@@ -221,7 +225,7 @@ func (f *homeUpgradeFixture) read(t *testing.T, route homeUpgradeRoute) homeUpgr
 	route.h.ServeHTTP(w, r)
 	took := time.Since(started)
 	out := homeUpgradeRead{code: w.Code, partial: w.Header().Get("X-Ether-Home-Partial") != "", stmts: qs.Queries(), rows: qs.Rows(),
-		statements: qs.Statements(), pageCosts: map[string]int64{}, took: took}
+		cacheHit: cacheHit.Load(), body: w.Body.Bytes(), statements: qs.Statements(), pageCosts: map[string]int64{}, took: took}
 	for q, c := range store.SQLiteWork(f.path) {
 		if d := c.Pages - before[q].Pages; d > 0 {
 			out.pages += d
@@ -230,6 +234,9 @@ func (f *homeUpgradeFixture) read(t *testing.T, route homeUpgradeRoute) homeUpgr
 	}
 	if w.Code != http.StatusOK {
 		t.Fatalf("%s %s: %d %.300s", route.name, route.path, w.Code, w.Body.String())
+	}
+	if !json.Valid(out.body) {
+		t.Fatalf("%s %s returned invalid JSON", route.name, route.path)
 	}
 	return out
 }

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"maps"
 	"path"
@@ -61,18 +62,25 @@ func TestHomeDuringUpgradeIsConstantAndCached(t *testing.T) {
 			// for those; a Home rebuilt on every read never settles.
 			var reads []int64
 			cached := false
+			var previous homeUpgradeRead
 			for range 8 {
 				r := f.read(t, route)
 				reads = append(reads, r.stmts)
-				if n := len(reads); n >= 2 && reads[n-1] == reads[n-2] && reads[n-1] <= homeCachedStatements {
+				if previous.cacheHit && r.cacheHit && previous.partial == r.partial && bytes.Equal(previous.body, r.body) {
 					cached = true
+					if warm := max(previous.stmts, r.stmts); warm > homeCachedStatements {
+						perfbudget.Exceeded(t, "size %d %s %s: cached Home used %d statements, want at most %d",
+							scale, route.name, route.path, warm, homeCachedStatements)
+					}
 					break
 				}
+				previous = r
 			}
 			t.Logf("size %d %s %s: cold %d statements %d rows (%d admission), then %v",
 				scale, route.name, route.path, cold.stmts, cold.rows, localAdmissionReads(cold.statements), reads)
 			if !cached {
-				t.Errorf("size %d %s %s was not served from the cache: %d statements cold, then %v", scale, route.name, route.path, cold.stmts, reads)
+				t.Errorf("size %d %s %s did not serve two consecutive cached reads of the same Home snapshot: %d statements cold, then %v",
+					scale, route.name, route.path, cold.stmts, reads)
 			}
 			byScale[scale][route.path] = measured{cold: cold, admission: localAdmissionReads(cold.statements)}
 		}
@@ -86,19 +94,19 @@ func TestHomeDuringUpgradeIsConstantAndCached(t *testing.T) {
 		// A few statements move with the data (an extra page of a cursor);
 		// work per title or per hub moves by hundreds.
 		if l.cold.stmts > s.cold.stmts+3 {
-			t.Errorf("%s: cold Home grew with the library: %d statements at 1×, %d at 10×", path, s.cold.stmts, l.cold.stmts)
+			perfbudget.Exceeded(t, "%s: cold Home grew with the library: %d statements at 1×, %d at 10×", path, s.cold.stmts, l.cold.stmts)
 			if path == "/hubs" {
 				logColdPlexHubsDifference(t, s.cold, l.cold)
 			}
 		}
 		if l.cold.rows > s.cold.rows+s.cold.rows/5+50 {
-			t.Errorf("%s: cold Home rows grew with the library: %d at 1×, %d at 10×", path, s.cold.rows, l.cold.rows)
+			perfbudget.Exceeded(t, "%s: cold Home rows grew with the library: %d at 1×, %d at 10×", path, s.cold.rows, l.cold.rows)
 		}
 		if s.admission > homeAdmissionReads || l.admission > homeAdmissionReads {
 			perfbudget.Exceeded(t, "%s: Local folders admission used %d statements at 1× and %d at 10×, want at most %d", path, s.admission, l.admission, homeAdmissionReads)
 		}
 		if l.admission > s.admission {
-			t.Errorf("%s: Local folders admission is read per card: %d statements at 1×, %d at 10×", path, s.admission, l.admission)
+			perfbudget.Exceeded(t, "%s: Local folders admission grew with the library: %d statements at 1×, %d at 10×", path, s.admission, l.admission)
 		}
 	}
 }

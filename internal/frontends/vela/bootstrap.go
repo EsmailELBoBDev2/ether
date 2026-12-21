@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 )
 
 // Keep wire grants comfortably inside the row cursor (10m), row visit (15m)
@@ -235,6 +236,7 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 				live := i.bootstrapEntryLive(entry)
 				fresh := entry.freshness == i.bootstrapFreshness() && screensGeneration == i.screensGeneration()
 				if evidence && live && fresh {
+					perftrace.CacheHit(hitCtx)
 					varyLanguage(w)
 					cacheWithRevision(w, r, entry.payload, before.Viewer)
 					return

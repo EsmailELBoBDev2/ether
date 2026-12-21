@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 )
 
 const browseCacheLimit = 128
@@ -144,6 +145,7 @@ func (c *browseCache) wrap(next http.Handler, host frontend.Host, warm func(*htt
 		key := browseCacheKey(fresh, r) + "|" + listing
 		if body, ok := c.get(key, host.BrowseClock()); ok && !partial.Load() && !expiry.Partial() &&
 			(body.availability == availability || body.availabilityScoped) && body.checks.Valid(r.Context()) {
+			perftrace.CacheHit(r.Context())
 			if body.warm.item != 0 && warm != nil {
 				warm(r, body.warm)
 			}

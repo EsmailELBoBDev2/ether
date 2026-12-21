@@ -2480,7 +2480,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
   let databaseCheckEnds: number | undefined;
   let databaseCheckFailed = opts.databaseCheck === "failed";
   let databaseCheckedAt: number | undefined;
-  function databaseCheck(): { check?: { state: string; error?: string } } {
+  function databaseCheck(): { check?: { state?: string; error?: string; deferred?: boolean } } {
+    if (opts.upgradingDatabase) return { check: { deferred: true } };
     if (opts.databaseCheck === "running") return { check: { state: "running" } };
     if (databaseCheckEnds !== undefined && Date.now() < databaseCheckEnds)
       return { check: { state: "running" } };
@@ -11215,7 +11216,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
     }
     if (method === "POST" && seg.join("/") === "status/database/check") {
       // The check runs in the background; a click while it runs joins it.
-      if (databaseCheckEnds === undefined || Date.now() >= databaseCheckEnds) {
+      if (
+        !opts.upgradingDatabase &&
+        (databaseCheckEnds === undefined || Date.now() >= databaseCheckEnds)
+      ) {
         databaseCheckEnds = Date.now() + 4_000;
         databaseCheckFailed = false;
       }

@@ -109,11 +109,7 @@ func TestWatchTimeIndexQueryPlanUsesIndex(t *testing.T) {
 
 func TestWatchCandidatesWindowVisibilityAndStremioEventChannel(t *testing.T) {
 	ctx := context.Background()
-	db, err := store.Open(context.Background(), t.TempDir())
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	defer db.Close()
+	db := store.OpenTest(t)
 
 	now := time.Date(2026, 11, 22, 18, 0, 0, 0, time.UTC)
 	svc, err := New(Options{DB: db, Now: func() time.Time { return now }})
@@ -291,11 +287,7 @@ func TestWatchCandidatesWindowVisibilityAndStremioEventChannel(t *testing.T) {
 
 func TestWatchCandidatesHealthSignalsAndRevisionInvalidation(t *testing.T) {
 	ctx := context.Background()
-	db, err := store.Open(ctx, t.TempDir())
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	defer db.Close()
+	db := store.OpenTest(t)
 
 	baseNow := time.Date(2026, 11, 22, 18, 0, 0, 0, time.UTC)
 	var clockNano atomic.Int64

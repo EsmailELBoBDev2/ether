@@ -1,10 +1,14 @@
 package overlays
 
 import (
+	"bytes"
 	"context"
 	"image"
+	"image/draw"
 	"math"
 	"testing"
+
+	xdraw "golang.org/x/image/draw"
 )
 
 func TestStudioInfoStripKeepsAutomaticBottomAcrossRowCounts(t *testing.T) {
@@ -73,24 +77,35 @@ func TestStudioInfoStripHonorsExplicitTopPositionAndScale(t *testing.T) {
 	const scale = 0.75
 	elements := PosterElements{RatingLabels: []string{"Trakt 79%"}, DetailParts: []string{"2026", "126m"}}
 	cfg := Settings{Ratings: true, Details: true, RatingLayout: RatingLayoutInfoStrip}
-	render := func(cfg Settings) image.Rectangle {
+	render := func(cfg Settings) *image.RGBA {
 		layer := image.NewRGBA(image.Rect(0, 0, width, height))
 		if err := s.paintStudio(context.Background(), layer, elements, nil, nil, cfg); err != nil {
 			t.Fatal(err)
 		}
-		return alphaBounds(layer)
+		return layer
 	}
-	auto := render(cfg)
+	automatic := render(cfg)
+	auto := alphaBounds(automatic)
 	if auto.Empty() || auto.Max.Y != height {
 		t.Fatalf("automatic strip bounds = %v, want visible strip at poster edge", auto)
 	}
 	x, y := 0.1, 0.6
 	cfg.Canvas = &CanvasDesign{Objects: map[string]ObjectPlacement{
-		"ratings": {X: &x, Y: &y, Scale: scale},
+		"ratings": {X: &x, Y: &y},
 	}}
 	left, top := int(x*width), int(y*height)
-	want := image.Rect(left, top, left+int(math.Round(float64(auto.Dx())*scale)), top+int(math.Round(float64(auto.Dy())*scale)))
-	if got := render(cfg); got != want {
-		t.Fatalf("positioned and scaled strip bounds = %v, want %v", got, want)
+	if got, want := alphaBounds(render(cfg)), image.Rect(left, top, left+auto.Dx(), top+auto.Dy()); got != want {
+		t.Fatalf("positioned strip bounds = %v, want %v", got, want)
+	}
+	// Resampling can make the first visible row transparent, so compare the
+	// scaled pixels at the configured origin as well as the unscaled bounds.
+	widthScaled := int(math.Round(float64(auto.Dx()) * scale))
+	heightScaled := int(math.Round(float64(auto.Dy()) * scale))
+	target := image.Rect(left, top, left+widthScaled, top+heightScaled)
+	expected := image.NewRGBA(automatic.Bounds())
+	xdraw.CatmullRom.Scale(expected, target, automatic, auto, draw.Over, nil)
+	cfg.Canvas.Objects["ratings"] = ObjectPlacement{X: &x, Y: &y, Scale: scale}
+	if got := render(cfg); !bytes.Equal(got.Pix, expected.Pix) {
+		t.Fatalf("scaled strip raster differs at %v (ink bounds %v, want %v)", target, alphaBounds(got), alphaBounds(expected))
 	}
 }

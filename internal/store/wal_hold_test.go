@@ -696,8 +696,7 @@ func TestWALHoldKeepsNoAdmissionSlot(t *testing.T) {
 
 // A reader on a read-only pool of the file ends with an event. A reader
 // outside every pool of this process ends without one: the runtime
-// checkpointer's next pass (checkpointPass, once a second in a server) is
-// what ends that hold.
+// checkpointer's next pass is what ends that hold.
 func TestWALHoldEndsAfterReadersOutsidePool(t *testing.T) {
 	ctx := context.Background()
 	t.Run("read-only pool", func(t *testing.T) {
@@ -725,23 +724,49 @@ func TestWALHoldEndsAfterReadersOutsidePool(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	t.Run("another connection", func(t *testing.T) {
+	t.Run("runtime checkpointer", func(t *testing.T) {
 		db, gate, path := openHoldDB(t)
-		end := pinOutside(t, path)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		end := sync.OnceFunc(pinOutside(t, path))
+		defer end()
 		holdBehind(t, db, gate)
 		queued := make(chan error, 1)
-		go func() { queued <- holdChunk(ctx, db) }()
+		go func() {
+			queued <- RunChunkTx(ctx, db, func(tx *sql.Tx) error {
+				_, err := tx.ExecContext(ctx, `INSERT INTO hold_rows(id,v) VALUES (10001,x'abcd')`)
+				return err
+			})
+		}()
+		awaitHold(t, gate, 1)
+		// Foreground writes still commit while the chunk waits for the
+		// WAL. Let the reclaimer settle after that writer's event.
+		if _, err := db.ExecContext(ctx, `INSERT INTO hold_rows(id,v) VALUES (10000,x'cafe')`); err != nil {
+			t.Fatal(err)
+		}
 		awaitHold(t, gate, 1)
 		end()
 		// Nothing has happened that the reclaimer hears of.
 		if held, n, settled := holdState(gate); !held || n != 1 || !settled {
 			t.Fatalf("after the reader ended: held=%v waiting=%d settled=%v", held, n, settled)
 		}
-		if err := checkpointPass(ctx, db); err != nil {
-			t.Fatal(err)
-		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			RunCheckpointer(ctx, db, nil, func(err error) { t.Errorf("runtime checkpoint: %v", err) })
+		}()
+		defer func() { cancel(); <-done }()
 		if err := <-queued; err != nil {
 			t.Fatal(err)
+		}
+		if held, _, _ := holdState(gate); held {
+			t.Fatal("the chunk finished with the WAL hold still in place")
+		}
+		if size := measuredWAL(t, gate); size > holdBudget {
+			t.Fatalf("WAL after the queued chunk committed: %d bytes, budget %d", size, holdBudget)
+		}
+		if got := onlineCount(t, db, `SELECT COUNT(*) FROM hold_rows WHERE (id=10000 AND v=x'cafe') OR (id=10001 AND v=x'abcd')`); got != 2 {
+			t.Fatalf("read back %d of the 2 writes across the WAL hold", got)
 		}
 	})
 }

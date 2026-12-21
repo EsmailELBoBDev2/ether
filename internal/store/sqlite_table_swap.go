@@ -862,7 +862,7 @@ func (w tableSwap) analyzeSwapTable(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	if path != "" {
-		err := analyzeCopy(ctx, conn, path, w.swap)
+		_, err := analyzeCopy(ctx, conn, path, w.swap)
 		if err == nil {
 			return nil
 		}

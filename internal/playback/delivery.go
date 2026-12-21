@@ -326,7 +326,7 @@ func (m *Manager) ConfirmMediaRedirect(id string, position time.Duration, state 
 	delivered := !s.closed && s.exp.failure == "" && s.mediaDeliveredLocked()
 	s.mu.Unlock()
 	if g != nil {
-		m.recordDeliveredRelease(s, g)
+		m.recordDeliveredRelease(context.Background(), s, g)
 	}
 	return delivered
 }

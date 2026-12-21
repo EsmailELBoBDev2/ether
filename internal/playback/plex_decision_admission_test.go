@@ -271,6 +271,41 @@ func TestPlexNegotiationDefersPlaybackRecording(t *testing.T) {
 	}
 }
 
+func TestPlexDecisionTerminalFailurePublishesTimeline(t *testing.T) {
+	for _, method := range []string{"GET", "HEAD"} {
+		t.Run(method, func(t *testing.T) {
+			ctx := core.WithPlexDecision(t.Context(), method == "HEAD")
+			var kinds []string
+			m := &Manager{now: time.Now, deps: Deps{Timeline: func(ev TimelineEvent) {
+				kinds = append(kinds, ev.Kind)
+			}}}
+			s := newSession("source", identity{decisionHead: method == "HEAD"}, owner,
+				defaultCaps("plex-tv"), &core.Title{Key: movieKey, Type: core.TypeMovie}, "", m.now())
+			defer s.stopCancel()
+			s.timelineEnabled = true
+			s.decisionPending.Store(true)
+			m.recordTimelineContext(ctx, s, TimelineEvent{Kind: "started", Message: "Playback requested"})
+			s.decisionLogs.Add(func(got context.Context, playID string) {
+				if got != ctx || playID != s.id {
+					t.Errorf("diagnostic used a different context or source %q", playID)
+				}
+				kinds = append(kinds, "log")
+			})
+			if len(kinds) != 0 {
+				t.Fatalf("decision persisted milestones %v before failure", kinds)
+			}
+			m.emitEventContext(ctx, "error", s, core.ErrNotAvailable)
+			if method == "HEAD" {
+				if len(kinds) != 0 {
+					t.Fatalf("HEAD persisted diagnostics %v", kinds)
+				}
+			} else if strings.Join(kinds, ",") != "started,log,error" {
+				t.Fatalf("GET failure diagnostics = %v, want opening, log and terminal error", kinds)
+			}
+		})
+	}
+}
+
 type heldDecisionSourceEngine struct {
 	core.Engine
 	open    <-chan struct{}

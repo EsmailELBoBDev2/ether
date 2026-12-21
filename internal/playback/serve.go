@@ -491,7 +491,7 @@ func (m *Manager) streamClientRange(ctx context.Context, w io.Writer, s *session
 			if !core.IsPlaybackProbe(ctx) {
 				m.activateDecisionSource(ctx, s)
 			}
-			m.recordDeliveredRelease(s, g)
+			m.recordDeliveredRelease(ctx, s, g)
 		}
 	}
 	end := start + length

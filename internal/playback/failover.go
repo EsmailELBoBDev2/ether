@@ -690,7 +690,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			}
 			rt.rejected(r)
 		}
-		m.log.Info("probed runtime consensus overrides catalogue runtime",
+		m.log.InfoContext(ctx, "probed runtime consensus overrides catalogue runtime",
 			"session", s.id, "release", fRes.Release.Name, "consensus", med, "catalogue", s.title.Runtime, "fallback", true)
 		return adoptInitial(g, extraTried...)
 	}
@@ -2647,7 +2647,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 					}
 					rt.rejected(r)
 				}
-				m.log.Info("probed runtime consensus overrides catalogue runtime",
+				m.log.InfoContext(ctx, "probed runtime consensus overrides catalogue runtime",
 					"session", s.id, "release", res.Release.Name, "consensus", consensusDur, "catalogue", effTitle.Runtime)
 			case runtimeHoldFallback:
 				holdRuntimeFallback = true

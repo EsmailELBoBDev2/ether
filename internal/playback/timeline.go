@@ -226,7 +226,7 @@ func (m *Manager) recordTimeline(s *session, ev TimelineEvent) {
 }
 
 func (m *Manager) recordTimelineContext(ctx context.Context, s *session, ev TimelineEvent) {
-	if m == nil || m.deps.Timeline == nil || s == nil || !s.timelineEnabled || s.id == "" {
+	if m == nil || m.deps.Timeline == nil || s == nil || !s.timelineEnabled || s.id == "" || s.ident.decisionHead || core.PlexDecisionHEAD(ctx) {
 		return
 	}
 	if s.decisionPending.Load() {
@@ -249,7 +249,34 @@ func (m *Manager) recordTimelineContext(ctx context.Context, s *session, ev Time
 		}
 		s.decisionMu.Unlock()
 	}
+	if core.PlexDecision(ctx) && ev.Kind != "error" && ev.Kind != "stop" {
+		if ev.At.IsZero() {
+			ev.At = m.now()
+		}
+		ev.Context = nil
+		s.decisionLogs.Add(func(deliveryCtx context.Context, playID string) {
+			m.recordTimelineByID(deliveryCtx, playID, ev)
+		})
+		return
+	}
 	m.recordTimelineByID(ctx, s.id, ev)
+}
+
+// RetainDecisionLogs associates a successful decision response with the source
+// generation it negotiated. The client-supplied encoder ID is only a log field.
+func (m *Manager) RetainDecisionLogs(decided *core.PlaySession, logs *core.PlexDecisionLogs) {
+	if decided == nil || logs == nil {
+		return
+	}
+	s := m.lookup(decided.ID)
+	if s == nil || s.ident.decisionHead {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.closed && s.cur != nil && s.cur.n == decided.SourceGeneration {
+		s.decisionLogs.Add(logs.Take()...)
+	}
 }
 
 func (s *session) retainDecisionHistory(publish func()) {

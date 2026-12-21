@@ -443,7 +443,7 @@ func (h *sessionLogHandler) Handle(ctx context.Context, r slog.Record) error {
 			return session == ""
 		})
 	}
-	if session != "" {
+	if session != "" && !core.PlexDecisionHEAD(ctx) {
 		if len(h.attrs) > 0 {
 			parts = append(parts, h.attrs...)
 		}
@@ -451,7 +451,17 @@ func (h *sessionLogHandler) Handle(ctx context.Context, r slog.Record) error {
 			parts = appendFormattedAttr(parts, h.group, a)
 			return true
 		})
-		h.sink.ingestLog(ctx, r.Time, session, r.Level, r.Message, strings.Join(parts, " · "))
+		detail := strings.Join(parts, " · ")
+		if logs := core.PlexDecisionLogsFrom(ctx); logs != nil {
+			sink := h.sink
+			at, level, msg := r.Time, r.Level, clampTimelineText(r.Message)
+			detail = clampTimelineText(detail)
+			logs.Add(func(deliveryCtx context.Context, playID string) {
+				sink.ingestLog(deliveryCtx, at, playID, level, msg, detail)
+			})
+		} else {
+			h.sink.ingestLog(ctx, r.Time, session, r.Level, r.Message, detail)
+		}
 	}
 	if h.next != nil && h.next.Enabled(ctx, r.Level) {
 		return h.next.Handle(ctx, r)

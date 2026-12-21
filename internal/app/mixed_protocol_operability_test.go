@@ -560,10 +560,46 @@ func TestMixedProtocolOperability(t *testing.T) {
 		if code != http.StatusOK {
 			t.Fatalf("plex decision %d %s\n%s", code, body, logs.String())
 		}
+		const encoderID = "plex-direct"
+		playID, ok := a.frontends.broker.PlexSessionSource(encoderID)
+		if !ok {
+			t.Fatal("Plex decision did not bind a playback source")
+		}
+		checkDecisionTimeline := func(want int, beforeStart bool) {
+			t.Helper()
+			if err := a.stats.FlushTimeline(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var total, timings, orphaned int
+			err := a.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(CASE WHEN play_id = ? AND message = 'plex decision timing' THEN 1 END),
+				COUNT(CASE WHEN play_id = ? AND message = 'plex decision timing' THEN 1 END)
+				FROM stats_play_timeline WHERE play_id IN (?, ?)`, playID, encoderID, playID, encoderID).Scan(&total, &timings, &orphaned)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if timings != want || orphaned != 0 {
+				t.Fatalf("Plex decision timings = %d for the source and %d for the encoder, want %d and 0", timings, orphaned, want)
+			}
+			if beforeStart && total != 0 {
+				t.Fatalf("Plex decision created %d timeline rows before start", total)
+			}
+		}
+		checkDecisionTimeline(0, true)
+		code, body = call(http.MethodGet, "/video/:/transcode/universal/decision"+plexQuery, "", plexHeader)
+		if code != http.StatusOK {
+			t.Fatalf("repeat Plex decision %d %s", code, body)
+		}
+		checkDecisionTimeline(0, true)
 		code, body = call(http.MethodGet, "/video/:/transcode/universal/start.m3u8"+plexQuery, "", plexHeader)
 		if code != http.StatusOK {
 			t.Fatalf("plex play %d %s\n%s", code, body, logs.String())
 		}
+		checkDecisionTimeline(0, false)
+		code, body = call(http.MethodGet, "/video/:/transcode/universal/session/"+encoderID+"/base/00000.ts", "", plexHeader)
+		if code != http.StatusOK || string(body) != "segment" {
+			t.Fatalf("Plex segment %d %s", code, body)
+		}
+		checkDecisionTimeline(2, false)
 		code, body = call(http.MethodPost, "/jellyfin/Items/"+guid+"/PlaybackInfo", `{"IsPlayback":true,"EnableDirectPlay":false,"EnableDirectStream":false,"EnableTranscoding":true}`, jf)
 		if code != 200 {
 			t.Fatalf("jellyfin transcode %d %s\n%s\ntraces %d search %d opens %v", code, body, logs.String(), len(a.resolver.Traces()), media.search, media.opens)

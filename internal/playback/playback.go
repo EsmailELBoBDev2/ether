@@ -1994,6 +1994,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	if core.PlexDecision(ctx) {
 		s.decisionPending.Store(true)
 		ctx = core.WithPlexDecisionHistory(ctx, s.retainDecisionHistory)
+		ctx = core.WithPlexDecisionLogs(ctx, &s.decisionLogs)
 		if m.resume != nil && !id.decisionHead {
 			s.decisionSelectionVersion = m.resume.nextSelectionVersion(s.startedAt)
 		}
@@ -2087,7 +2088,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 			relID = g.releaseID()
 			dur = g.infoSnapshot().Duration
 		}
-		log.Info("playback trace: prepare.openInitial",
+		log.InfoContext(ctx, "playback trace: prepare.openInitial",
 			"prefer", prefer,
 			"exact", exact,
 			"release", relID,
@@ -2119,7 +2120,11 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	}
 	if f.reused != nil {
 		if s.offer.SameTier {
-			m.recordTimelineByID(ctx, f.reused.ID, versionCopyTimelineEvent())
+			if core.PlexDecision(ctx) {
+				m.recordTimelineContext(ctx, m.lookup(f.reused.ID), versionCopyTimelineEvent())
+			} else {
+				m.recordTimelineByID(ctx, f.reused.ID, versionCopyTimelineEvent())
+			}
 		}
 		m.dropGeneration(g)
 		return nil, nil
@@ -2206,7 +2211,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 		} else {
 			m.recordPreparedSource(ctx, s, g)
 		}
-		log.Debug("playback session started", "release", g.res.Release.Name,
+		log.DebugContext(ctx, "playback session started", "release", g.res.Release.Name,
 			"container", ginfo.Container, "size", g.src.Size(), "duration", ginfo.Duration, "estimated", ginfo.Estimated)
 		m.emitEventContext(ctx, "start", s, nil)
 	}
@@ -2402,6 +2407,12 @@ func (m *Manager) BeginMediaRead(id string) func() {
 // source session. Only successful client writes count as media, and the
 // response keeps the session active until the writer is finished.
 func (m *Manager) TrackEncodedDelivery(id string) (record func(int), finish func()) {
+	return m.TrackEncodedDeliveryContext(context.Background(), id)
+}
+
+// TrackEncodedDeliveryContext attributes deferred playback diagnostics to the
+// media response that delivers the encoder output.
+func (m *Manager) TrackEncodedDeliveryContext(ctx context.Context, id string) (record func(int), finish func()) {
 	s := m.lookup(id)
 	if s == nil {
 		return func(int) {}, func() {}
@@ -2417,7 +2428,7 @@ func (m *Manager) TrackEncodedDelivery(id string) (record func(int), finish func
 			}
 			s.recordMediaBytes(n, m.now())
 			if n > 0 {
-				m.recordDeliveredRelease(s, s.current())
+				m.recordDeliveredRelease(ctx, s, s.current())
 			}
 		}, func() {
 			if active {

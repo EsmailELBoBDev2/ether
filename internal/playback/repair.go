@@ -163,7 +163,7 @@ func (m *Manager) applyPlaybackProgressWithAction(sessions []*session, watching 
 		}
 		s.mu.Unlock()
 		if redirectGen != nil {
-			m.recordDeliveredRelease(s, redirectGen)
+			m.recordDeliveredRelease(context.Background(), s, redirectGen)
 		}
 		if s == watching && prevState == "playing" && newPos > prevPos && (state == "playing" || state == "stopped") {
 			m.queueVideoLoudness(s, prevPos, newPos)

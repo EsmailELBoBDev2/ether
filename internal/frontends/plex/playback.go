@@ -1696,7 +1696,7 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 		}
 		if !addon {
 			before := p.subSel
-			s.burnOnlyShownSubtitle(pr, p, ps.Info)
+			s.burnOnlyShownSubtitle(ctx, pr, p, ps.Info)
 			if before >= 0 && p.subSel < 0 {
 				subtitleReason = "client had not been shown this track selected"
 			}
@@ -1812,7 +1812,7 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 	if p.subSet && p.subSel >= 0 && p.subSel < len(ps.Info.Streams) && ps.Info.Streams[p.subSel].Type == "subtitle" {
 		subtitle = p.subSel
 	}
-	s.logSubtitlePlan(pr, p, ps, dec, subtitle, subtitleReason)
+	s.logSubtitlePlan(ctx, pr, p, ps, dec, subtitle, subtitleReason)
 	s.observePlaybackDecision(ctx, pr, p, ps)
 	s.playbackOwners.Bind(pr.User.ID, pr.ClientID, p.key, pr.SessionID, ps.ID, true, s.now())
 	requested.sourceRevision = ps.OriginalRevision
@@ -1844,7 +1844,7 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 		}
 	}
 	s.transcodes.put(next)
-	s.log.Info("plex prepare timing",
+	s.log.InfoContext(ctx, "plex prepare timing",
 		"session", p.sessionID,
 		"resolve_open_ms", resolveOpenDur.Milliseconds(),
 		"decide_ms", decideDur.Milliseconds(),
@@ -1888,6 +1888,11 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 			s.observeAuthenticatedDevice(pr)
 		}
 		return
+	}
+	var decisionLogs frontend.PlaybackNegotiationLogs
+	if r.Method == http.MethodGet {
+		ctx = frontend.WithPlaybackNegotiationLogs(ctx, &decisionLogs)
+		r = r.WithContext(ctx)
 	}
 	pr := FromContext(ctx)
 	arm, parseErr := s.parsePlayRequest(r)
@@ -2028,7 +2033,7 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	s.log.Debug("playback decision tracks", "key", p.key, "client", pr.ClientID,
+	s.log.DebugContext(ctx, "playback decision tracks", "key", p.key, "client", pr.ClientID,
 		"session", p.sessionID, "mediaIndex", p.mediaIndex, "mediaID", p.mediaID,
 		"directPlay", p.opts.DirectPlay, "directStream", p.opts.DirectStream,
 		"maxBitrate", p.opts.MaxBitrateKbps, "maxHeight", p.opts.MaxHeight,
@@ -2036,7 +2041,7 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 		"audioTracks", audio, "subtitleTracks", subtitles, "selectedSubtitle", selectedSubtitle,
 		"renderTime", renderTime)
 	total := time.Since(decisionStarted)
-	s.log.Info("plex decision timing",
+	s.log.InfoContext(ctx, "plex decision timing",
 		"session", p.sessionID,
 		"resolve_open_ms", sourceWaitDur.Milliseconds(),
 		"owner_gate_ms", ownerGateDur.Milliseconds(),
@@ -2047,6 +2052,11 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 		"total_ms", total.Milliseconds(),
 	)
 	responseWritten = s.writeStatus(w, r, http.StatusOK, mc)
+	if responseWritten && ctx.Err() == nil && r.Method == http.MethodGet {
+		if recorder, ok := s.playback().(frontend.PlaybackNegotiationLogRecorder); ok {
+			recorder.RetainDecisionLogs(ps, &decisionLogs)
+		}
+	}
 }
 
 // playbackAdmissionTimeout leaves a margin before the proxy's 60-second read timeout.

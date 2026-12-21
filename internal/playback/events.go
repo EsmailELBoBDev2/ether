@@ -64,6 +64,9 @@ func (m *Manager) emitEventContext(ctx context.Context, kind string, s *session,
 		}
 		m.publishDecisionPreparation(ctx, s)
 	}
+	if kind == "error" && s != nil && !s.ident.decisionHead {
+		s.decisionLogs.Publish(ctx, s.id)
+	}
 	ev := Event{Kind: kind, At: m.now(), queryStats: playbackEventAttribution(ctx)}
 	if s != nil {
 		ev.Session = s.snapshot(ev.At)

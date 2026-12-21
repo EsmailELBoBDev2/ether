@@ -34,3 +34,19 @@ func TestFacetListingNarrowsToTitles(t *testing.T) {
 		}
 	}
 }
+
+func TestFacetFilterDropped(t *testing.T) {
+	asked := core.Filter{Studios: []string{"netflix"}}
+	if !facetFilterDropped(asked, core.Filter{}) {
+		t.Fatal("an undeclared studio must not list the whole plugin library")
+	}
+	if facetFilterDropped(asked, asked) {
+		t.Fatal("a declared studio is applied by the plugin")
+	}
+	if !facetFilterDropped(core.Filter{Genres: []string{"35"}}, core.Filter{}) {
+		t.Fatal("an undeclared genre must not list the whole plugin library")
+	}
+	if facetFilterDropped(core.Filter{}, core.Filter{}) {
+		t.Fatal("no facet asked")
+	}
+}

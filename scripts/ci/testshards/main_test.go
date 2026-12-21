@@ -40,6 +40,57 @@ func TestLinuxUpgradeSwapShards(t *testing.T) {
 	}
 }
 
+func TestLinuxAppGIShards(t *testing.T) {
+	const (
+		appPackage   = "./internal/app"
+		giShard      = "app-2-gi"
+		homeShard    = "app-2-gi-home-upgrade"
+		homeTestName = "TestHomeDuringUpgradeIsConstantAndCached"
+	)
+	lines, err := readTable(filepath.Join("..", "..", "..", tablePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := listTests("linux", "github.com/braedonsaunders/ether/internal/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(names, homeTestName) {
+		t.Fatalf("%s is missing from the Linux app tests", homeTestName)
+	}
+	var appLines []*line
+	for _, l := range lines {
+		if l.os == "linux" && (slices.Contains(l.packages, appPackage) || slices.Contains(l.packages, appPackage+"/...")) {
+			appLines = append(appLines, l)
+		}
+	}
+	gi := regexp.MustCompile(`^Test[G-I]`)
+	for _, name := range names {
+		inGI := gi.MatchString(name)
+		wantShard := giShard
+		if name == homeTestName {
+			wantShard = homeShard
+		}
+		var selected []string
+		for _, l := range appLines {
+			if !l.whole(name) && !l.some(name) {
+				continue
+			}
+			if inGI {
+				selected = append(selected, l.shard)
+				if l.some(name) || l.partial(name) {
+					t.Errorf("%s must run with all its subtests, found a partial selection in %s", name, l)
+				}
+			} else if l.shard == giShard || l.shard == homeShard {
+				t.Errorf("%s selects %s outside G-I", l, name)
+			}
+		}
+		if inGI && !slices.Equal(selected, []string{wantShard}) {
+			t.Errorf("%s must run exactly once in %s, found %v", name, wantShard, selected)
+		}
+	}
+}
+
 func TestLinuxAppJLShards(t *testing.T) {
 	const appPackage = "./internal/app"
 	lines, err := readTable(filepath.Join("..", "..", "..", tablePath))

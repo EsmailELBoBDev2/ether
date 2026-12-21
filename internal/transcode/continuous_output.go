@@ -307,6 +307,20 @@ func (s *continuousSegmentIndex) liveCount() int {
 // player still fetching from the last playlist that listed it.
 const fetchGrace = 30 * time.Second
 
+// memoryCount is how many segments stay in memory. An output without rewind has
+// no other copy, so it covers the live window and the grace after it.
+func (s *continuousSegmentIndex) memoryCount() int {
+	cut := s.enc.req.SegmentDuration
+	if cut <= 0 {
+		cut = s.duration
+	}
+	grace := continuousWindow(fetchGrace, cut)
+	if s.enc.req.DVRWindow > 0 {
+		return max(grace, s.liveCount())
+	}
+	return grace + s.liveCount()
+}
+
 func (s *continuousSegmentIndex) evictLocked() {
 	if len(s.segments) == 0 {
 		return
@@ -316,8 +330,7 @@ func (s *continuousSegmentIndex) evictLocked() {
 	if window > 0 {
 		window += fetchGrace
 	} else {
-		// The store holds this much in memory anyway.
-		liveCount = max(liveCount, continuousWindow(fetchGrace, max(latest.Duration, s.enc.req.SegmentDuration, time.Second)))
+		liveCount = s.memoryCount()
 	}
 	for len(s.segments) > 1 {
 		first := s.segments[0]

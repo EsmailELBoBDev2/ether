@@ -255,3 +255,37 @@ func TestContinuousRestartTagsThePicturesItEncodes(t *testing.T) {
 		t.Fatal("the restart did not shift the media; the test proves nothing")
 	}
 }
+
+// Without rewind there is only memory: the live window and the 30 s a player may
+// still take to fetch from it must all be there, and nothing more.
+func TestContinuousOutputWithoutRewindKeepsItsFetchGrace(t *testing.T) {
+	e := &continuousEncoder{continuousProcess: &continuousProcess{ctx: t.Context()}, dir: t.TempDir(), req: EncoderRequest{Source: RawFormat{Width: 320, Height: 180, FPSNum: 30, FPSDen: 1}, SegmentDuration: 2 * time.Second, DVRLiveWindow: 20 * time.Second}}
+	index := newContinuousSegmentIndex(e)
+	e.index = index
+	store, err := newBudgetedContinuousStore(e.dir, index.memoryCount(), index.kick, NewLiveDVRCache(t.TempDir(), func() int64 { return 1 << 20 }), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	e.store = store
+	index.setStart(time.Unix(1000, 0))
+	for n := int64(0); n < 60; n++ {
+		store.put(index.ts(n), []byte("media"))
+		store.put(index.mp4(n), []byte("media"))
+		index.refresh()
+	}
+	kept := index.Since(-1, 100)
+	first, last := kept[0], kept[len(kept)-1]
+	if span := last.Start.Add(last.Duration).Sub(first.Start); span != 50*time.Second {
+		t.Fatalf("kept %s, want the 20 s window and 30 s of grace", span)
+	}
+	for _, segment := range kept {
+		for _, serve := range []func(http.ResponseWriter, *http.Request, int64){index.ServeTS, index.ServeFMP4} {
+			w := httptest.NewRecorder()
+			serve(w, httptest.NewRequest(http.MethodGet, "/", nil), segment.Seq)
+			if w.Body.String() != "media" {
+				t.Fatalf("segment %d is listed without its media", segment.Seq)
+			}
+		}
+	}
+}

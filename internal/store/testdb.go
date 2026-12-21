@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -157,6 +158,51 @@ func OpenTest(t TB) *sql.DB {
 		}
 	})
 	return db
+}
+
+// SQLiteStatementRetentionCheck captures the sole cached statement for query
+// in a single-connection SQLite test store. Call the returned check after
+// each workload to verify that the same statement is still in the cache.
+func SQLiteStatementRetentionCheck(ctx context.Context, t TB, db *sql.DB, query string) func() {
+	t.Helper()
+	cached := func() driver.Stmt {
+		t.Helper()
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatalf("checkout for statement cache check: %v", err)
+		}
+		defer conn.Close()
+		var stmt driver.Stmt
+		err = conn.Raw(func(raw any) error {
+			checkout, ok := raw.(*stmtConn)
+			if !ok {
+				return fmt.Errorf("expected a cached SQLite connection, got %T", raw)
+			}
+			c, err := checkout.native(ctx)
+			if err != nil {
+				return err
+			}
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			list := c.free[query]
+			if len(list) != 1 {
+				return fmt.Errorf("expected one cached statement, found %d", len(list))
+			}
+			stmt = list[0]
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("inspect statement cache: %v", err)
+		}
+		return stmt
+	}
+	initial := cached()
+	return func() {
+		t.Helper()
+		if cached() != initial {
+			t.Fatalf("cached statement was replaced during the workload")
+		}
+	}
 }
 
 var sweepOnce sync.Once

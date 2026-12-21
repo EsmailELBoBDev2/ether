@@ -2,19 +2,14 @@ package catalog
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"os"
-	"reflect"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
-	"modernc.org/libc"
-	sqlite3 "modernc.org/sqlite/lib"
 
 	// Their triggers on catalog_titles compile into the title upsert too.
 	// A package that adds one belongs here.
@@ -134,7 +129,23 @@ func TestSQLiteTitleRefreshReusesFullUpsert(t *testing.T) {
 	if err := c.upsertMany(ctx, seed, opts); err != nil {
 		t.Fatal(err)
 	}
-	wantRuns := sqliteTitleUpsertRuns(t, db)
+	query := titleUpsertSQL(false)
+	checkRetained := store.SQLiteStatementRetentionCheck(ctx, t, db, query)
+	ctx, stats := store.WithQueryStats(ctx)
+	checkRuns := func(phase string, want int) {
+		t.Helper()
+		checkRetained()
+		var got int64
+		for _, stmt := range stats.Statements() {
+			if stmt.SQL == query {
+				got += stmt.Count
+			}
+		}
+		if got != int64(want) {
+			t.Fatalf("after %s, full upsert executed %d times, want %d", phase, got, want)
+		}
+		t.Logf("after %s, %d cumulative full upserts on the retained statement", phase, got)
+	}
 
 	// The same summary write handles the stored series and alternating
 	// stored and new episodes, across multiple background summary chunks.
@@ -147,10 +158,7 @@ func TestSQLiteTitleRefreshReusesFullUpsert(t *testing.T) {
 	if err := c.upsertSummaryChunks(ctx, items); err != nil {
 		t.Fatal(err)
 	}
-	wantRuns += len(items)
-	if got := sqliteTitleUpsertRuns(t, db); got != wantRuns {
-		t.Fatalf("after mixed series and episode summaries, retained full upsert ran %d times, want %d", got, wantRuns)
-	}
+	checkRuns("mixed series and episode summaries", len(items))
 
 	// The season refresh updates every stored episode's date and publishes
 	// the header in the last chunk. Its writes share the same upsert.
@@ -162,51 +170,5 @@ func TestSQLiteTitleRefreshReusesFullUpsert(t *testing.T) {
 	if err := c.upsertSeasonChunks(ctx, episodes, upsertOpts{airDates: true}, &publish, nil); err != nil {
 		t.Fatal(err)
 	}
-	wantRuns += len(episodes) + 1
-	if got := sqliteTitleUpsertRuns(t, db); got != wantRuns {
-		t.Fatalf("after stored season refresh, retained full upsert ran %d times, want %d", got, wantRuns)
-	}
-}
-
-// Read the VM's run count on the one physical connection in store.OpenTest's
-// SQLite fixture. Eviction destroys the counter with the statement, so the
-// retained VM's count covers only executions that shared that statement.
-func sqliteTitleUpsertRuns(t *testing.T, db *sql.DB) int {
-	t.Helper()
-	conn, err := db.Conn(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	var runs int
-	err = conn.Raw(func(raw any) error {
-		// As in store.sqliteNativeHandle, the pinned driver keeps sqlite3*
-		// private. Inspect it only while this test owns the SQL connection.
-		inner := reflect.ValueOf(raw).Elem().FieldByName("inner")
-		if !inner.IsValid() || inner.Kind() != reflect.Interface || inner.IsNil() {
-			return fmt.Errorf("unexpected cached SQLite connection %T", raw)
-		}
-		native := inner.Elem()
-		if native.Kind() != reflect.Pointer || native.Elem().Kind() != reflect.Struct {
-			return fmt.Errorf("unexpected SQLite driver connection %s", native.Type())
-		}
-		handle := native.Elem().FieldByName("db")
-		if !handle.IsValid() || handle.Kind() != reflect.Uintptr || handle.Uint() == 0 {
-			return fmt.Errorf("SQLite driver connection %s has no native database handle", native.Type())
-		}
-		tls := libc.NewTLS()
-		defer tls.Close()
-		query := strings.TrimSpace(titleUpsertSQL(false))
-		for stmt := sqlite3.Xsqlite3_next_stmt(tls, uintptr(handle.Uint()), 0); stmt != 0; stmt = sqlite3.Xsqlite3_next_stmt(tls, uintptr(handle.Uint()), stmt) {
-			if strings.TrimSpace(libc.GoString(sqlite3.Xsqlite3_sql(tls, stmt))) == query {
-				runs = int(sqlite3.Xsqlite3_stmt_status(tls, stmt, sqlite3.SQLITE_STMTSTATUS_RUN, 0))
-				break
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return runs
+	checkRuns("stored season refresh", len(items)+len(episodes)+1)
 }

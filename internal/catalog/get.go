@@ -129,6 +129,14 @@ func (c *Catalog) Get(ctx context.Context, key core.RatingKey) (*core.Title, err
 	if season, ok := c.preparedExportSeason(ctx, key); ok {
 		return season, nil
 	}
+	t, err := c.getVisibleTitle(ctx, key)
+	if t != nil {
+		c.kickMovieYears([]core.Title{*t})
+	}
+	return t, err
+}
+
+func (c *Catalog) getVisibleTitle(ctx context.Context, key core.RatingKey) (*core.Title, error) {
 	key, err := c.ResolveTitleAlias(ctx, key)
 	if err != nil {
 		return nil, err
@@ -137,13 +145,10 @@ func (c *Catalog) Get(ctx context.Context, key core.RatingKey) (*core.Title, err
 	if err == nil {
 		err = c.projectSingle(ctx, t)
 	}
-	if err == nil && !c.getVisible(ctx, t) {
-		return nil, core.ErrNotFound
-	}
 	// A season none of whose episodes has aired is not listed (seasonsOfShow)
 	// and must not open directly either.
-	if t != nil {
-		c.kickMovieYears([]core.Title{*t})
+	if err == nil && !c.getVisible(ctx, t) {
+		return nil, core.ErrNotFound
 	}
 	return t, err
 }

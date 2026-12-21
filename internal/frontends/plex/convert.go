@@ -275,6 +275,11 @@ func (s *Server) stampedThumbURL(t *frontend.Title, stamp string) string {
 func (s *Server) stampedThumbURLCtx(ctx context.Context, t *frontend.Title, stamp string) string {
 	poster := t.Type == frontend.TypeMovie || t.Type == frontend.TypeShow ||
 		(t.Type == "" && (t.Key.Kind() == frontend.KindMovie || t.Key.Kind() == frontend.KindShow))
+	if t.Type == frontend.TypeEpisode && !t.Key.IsPluginKey() {
+		if version := s.ownerArtworkVersionContext(ctx, t, frontend.ImageStill); version != "" {
+			return "/library/metadata/" + t.Key.String() + "/thumb/" + version
+		}
+	}
 	if version := s.ownerArtworkVersionContext(ctx, t, frontend.ImagePoster); version != "" {
 		if poster {
 			version = s.posterStamp(version)
@@ -867,8 +872,14 @@ func (s *Server) imageTags(ctx context.Context, t *frontend.Title, show *fronten
 		} else {
 			out = append(out, img("background", showPath+"/art/"+artStamp))
 		}
-		if show != nil && show.LogoPath != "" {
-			out = append(out, img("clearLogo", showPath+"/clearLogo/"+imageStamp(t)))
+		if version := s.ownerArtworkVersionContext(ctx, t, frontend.ImageLogo); version != "" {
+			out = append(out, img("clearLogo", "/library/metadata/"+t.Key.String()+"/clearLogo/"+version))
+		} else if show != nil {
+			if version := s.ownerArtworkVersionContext(ctx, show, frontend.ImageLogo); version != "" {
+				out = append(out, img("clearLogo", showPath+"/clearLogo/"+version))
+			} else if show.LogoPath != "" {
+				out = append(out, img("clearLogo", showPath+"/clearLogo/"+imageStamp(t)))
+			}
 		}
 	default:
 		if th := s.stampedThumbURLCtx(ctx, t, thumbStamp); th != "" {
@@ -877,7 +888,9 @@ func (s *Server) imageTags(ctx context.Context, t *frontend.Title, show *fronten
 		if a := s.stampedArtURLCtx(ctx, t, artStamp); a != "" {
 			out = append(out, img("background", a))
 		}
-		if t.LogoPath != "" {
+		if version := s.ownerArtworkVersionContext(ctx, t, frontend.ImageLogo); version != "" {
+			out = append(out, img("clearLogo", "/library/metadata/"+t.Key.String()+"/clearLogo/"+version))
+		} else if t.LogoPath != "" {
 			out = append(out, img("clearLogo", "/library/metadata/"+t.Key.String()+"/clearLogo/"+imageStamp(t)))
 		}
 	}

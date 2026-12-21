@@ -2095,6 +2095,11 @@ func (s *Server) collectionMetadata(c *frontend.Collection, contexts ...context.
 
 func (s *Server) collectionMetadataInSection(c *frontend.Collection, section *Section, contexts ...context.Context) model.Metadata {
 	rk := c.Key.String()
+	ctx := context.Background()
+	if len(contexts) > 0 {
+		ctx = contexts[0]
+	}
+	poster, art, logo := s.collectionArtworkStamps(ctx, c)
 	m := model.Metadata{
 		RatingKey: rk,
 		Key:       "/library/collections/" + rk + "/children",
@@ -2105,7 +2110,7 @@ func (s *Server) collectionMetadataInSection(c *frontend.Collection, section *Se
 		Subtype:   string(c.Type),
 		Summary:   c.Summary,
 		Index:     model.Ptr(0),
-		Thumb:     "/library/metadata/" + rk + "/thumb/" + collectionStamp(c),
+		Thumb:     "/library/metadata/" + rk + "/thumb/" + poster,
 		AddedAt:   s.now().Unix(),
 		UpdatedAt: s.now().Unix(),
 	}
@@ -2116,8 +2121,8 @@ func (s *Server) collectionMetadataInSection(c *frontend.Collection, section *Se
 	if c.ChildCount > 0 {
 		m.ChildCount = model.Ptr(c.ChildCount)
 	}
-	if c.BackdropPath != "" {
-		m.Art = "/library/metadata/" + rk + "/art/" + collectionStamp(c)
+	if art != "" {
+		m.Art = "/library/metadata/" + rk + "/art/" + art
 	}
 	// PMS reports a collection's smart flag as the string "1"/"0".
 	smart := "0"
@@ -2129,10 +2134,6 @@ func (s *Server) collectionMetadataInSection(c *frontend.Collection, section *Se
 		// Ether evaluates these rules itself, so the content URI opens the
 		// evaluated membership through the same authorized children route.
 		m.Extra = append(m.Extra, model.A("content", "server://"+s.identity().MachineIdentifier+"/com.plexapp.plugins.library"+m.Key))
-	}
-	ctx := context.Background()
-	if len(contexts) > 0 {
-		ctx = contexts[0]
 	}
 	var sec Section
 	var ok bool
@@ -2154,6 +2155,9 @@ func (s *Server) collectionMetadataInSection(c *frontend.Collection, section *Se
 	}
 	if m.Art != "" {
 		m.Image = append(m.Image, model.Image{Alt: c.Title, Type: "background", URL: m.Art})
+	}
+	if logo != "" {
+		m.Image = append(m.Image, model.Image{Alt: c.Title, Type: "clearLogo", URL: "/library/metadata/" + rk + "/clearLogo/" + logo})
 	}
 	m.UltraBlurColors = s.ultraBlurFor(c.Key, c.BackdropPath, "", false)
 	if len(contexts) > 0 {
@@ -2212,6 +2216,7 @@ func (s *Server) collectionRows(ctx context.Context, cs []frontend.Collection, s
 		network bool
 	}
 	sections := make(map[sectionLookup]*Section)
+	artCtx := s.withCollectionArtworkPage(context.Background(), cs)
 	out := make([]model.Metadata, 0, len(cs))
 	for i := range cs {
 		itemSection := sec
@@ -2225,7 +2230,7 @@ func (s *Server) collectionRows(ctx context.Context, cs []frontend.Collection, s
 			}
 			itemSection = resolved
 		}
-		m := s.collectionMetadataInSection(&cs[i], itemSection)
+		m := s.collectionMetadataInSection(&cs[i], itemSection, artCtx)
 		if state != nil {
 			st := state[cs[i].Key]
 			m.UserRating = st.UserRating

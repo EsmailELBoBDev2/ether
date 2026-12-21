@@ -70,3 +70,40 @@ func collectionStamp(c *frontend.Collection) string {
 	}
 	return strconv.FormatInt(c.UpdatedAt.Unix(), 10)
 }
+
+type collectionOwnerArtwork interface {
+	WithOwnerCollectionArtworkPage(context.Context, []frontend.RatingKey) context.Context
+	OwnerCollectionArtworkVersion(context.Context, frontend.RatingKey, string) string
+}
+
+func (s *Server) withCollectionArtworkPage(ctx context.Context, collections []frontend.Collection) context.Context {
+	art, ok := s.getHost().Artwork.(collectionOwnerArtwork)
+	if !ok || len(collections) == 0 {
+		return ctx
+	}
+	keys := make([]frontend.RatingKey, 0, len(collections))
+	for _, collection := range collections {
+		if !collection.Key.IsHomeNetwork() && !collection.Key.IsEphemeral() {
+			keys = append(keys, collection.Key)
+		}
+	}
+	return art.WithOwnerCollectionArtworkPage(ctx, keys)
+}
+
+func (s *Server) collectionArtworkStamps(ctx context.Context, c *frontend.Collection) (poster, backdrop, logo string) {
+	stamp := collectionStamp(c)
+	poster = stamp
+	if c.BackdropPath != "" {
+		backdrop = stamp
+	}
+	if art, ok := s.getHost().Artwork.(collectionOwnerArtwork); ok && !c.Key.IsHomeNetwork() && !c.Key.IsEphemeral() {
+		if selected := art.OwnerCollectionArtworkVersion(ctx, c.Key, frontend.ImagePoster); selected != "" {
+			poster = selected
+		}
+		if selected := art.OwnerCollectionArtworkVersion(ctx, c.Key, frontend.ImageBackdrop); selected != "" {
+			backdrop = selected
+		}
+		logo = art.OwnerCollectionArtworkVersion(ctx, c.Key, frontend.ImageLogo)
+	}
+	return poster, backdrop, logo
+}

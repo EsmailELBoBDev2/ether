@@ -39,7 +39,7 @@ func (a *App) posterSources(ctx context.Context) overlays.PosterSources {
 	}
 	ownerConfigured := p.AssetFolder != ""
 	if !ownerConfigured && a.artwork != nil {
-		count, _, _, _ := a.artwork.OwnerStatus()
+		count, _, _, _ := a.artwork.OwnerLocalStatus()
 		ownerConfigured = count > 0
 	}
 	if !ownerConfigured && a.catalog != nil {
@@ -125,4 +125,40 @@ func (a *App) explicitPosterRatings(ctx context.Context) []string {
 		}
 	}
 	return nil
+}
+
+func (a *App) studioOwnerArtwork(ctx context.Context, t *core.Title, kind string) ([]byte, string, error) {
+	if a.artwork == nil {
+		return nil, "", core.ErrNotFound
+	}
+	return a.artwork.ReadTitleOwnerArtwork(ctx, t, kind)
+}
+
+func (a *App) studioSkipTitleLayers(ctx context.Context, t *core.Title, kind string) bool {
+	if a.artwork == nil || t.ManualArtwork == 0 && t.Key.Kind() != core.KindCollection && t.Key.Kind() != core.KindSmart {
+		return false
+	}
+	if kind == frontend.ImagePoster && (t.Type == core.TypeMovie || t.Type == core.TypeShow) {
+		for _, source := range a.posterSources(ctx).Order {
+			if source == "owner" {
+				break
+			}
+			if source == "tmdb" && t.PosterPath != "" {
+				return false
+			}
+		}
+	}
+	titled, skip := a.artwork.MediUXOverlayPolicy(ctx, t.Key, kind)
+	return titled && skip
+}
+
+func (a *App) studioCollectionSubject(ctx context.Context, u *core.User, key core.RatingKey) (*core.Title, error) {
+	if a.collections == nil || u == nil {
+		return nil, core.ErrNotFound
+	}
+	c, err := a.collections.Get(ctx, u, key)
+	if err != nil {
+		return nil, err
+	}
+	return &core.Title{Key: key, Type: c.Type, Title: c.Title, PosterPath: c.PosterPath, BackdropPath: c.BackdropPath, LogoPath: c.LogoPath}, nil
 }

@@ -3495,13 +3495,13 @@ func (s *Server) collectionDirectory(ctx context.Context, c *frontend.Collection
 		Extra: []model.Attr{model.A("ratingKey", rk), model.A("subtype", string(c.Type))},
 	}
 	image := "/library/metadata/" + rk
-	stamp := collectionStamp(c)
+	poster, art, _ := s.collectionArtworkStamps(ctx, c)
 	if !c.Key.IsHomeNetwork() || c.GeneratedPoster || c.PosterPath != "" {
-		dir.Thumb = image + "/thumb/" + stamp
+		dir.Thumb = image + "/thumb/" + poster
 	}
 	if !c.Key.IsHomeNetwork() {
-		if c.BackdropPath != "" {
-			dir.Art = image + "/art/" + stamp
+		if art != "" {
+			dir.Art = image + "/art/" + art
 		}
 		dir.LeafCount = model.Ptr(c.ChildCount)
 		dir.Extra = append(dir.Extra, model.A("childCount", c.ChildCount))

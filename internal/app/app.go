@@ -485,6 +485,8 @@ type App struct {
 	velaSkinHTTP       *http.Client
 	frontendClients    *frontendClients
 	artwork            *artworkservice.Source
+	mediuxOnce         sync.Once
+	mediuxService      *ownerMediUX
 	downloadRemuxer    core.DownloadRemuxer
 	plexMetaMu         sync.Mutex
 	plexMetaClose      func()
@@ -1504,6 +1506,9 @@ func (a *App) Run(ctx context.Context) error {
 		background.run(ctx, "sample health", func(ctx context.Context) { a.sampleHealth(ctx) })
 	}
 	if parityRunCatalogueWorkers() {
+		if m, ok := a.mediuxArtwork().(*ownerMediUX); ok {
+			background.run(ctx, "MediUX artwork sync", func(ctx context.Context) { a.cluster.RunAsLeader(ctx, "MediUX artwork sync", m.runSync) })
+		}
 		background.run(ctx, "watchlist sync", func(ctx context.Context) { a.cluster.RunAsLeader(ctx, "watchlist sync", a.watchlist.Run) })
 		background.run(ctx, "watchlist added checks", func(ctx context.Context) { a.watchlist.RunAddedChecks(ctx) })
 		background.run(ctx, "release calendar", func(ctx context.Context) { a.cluster.RunAsLeader(ctx, "release calendar", a.calendar.Run) })

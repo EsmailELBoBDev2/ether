@@ -3455,6 +3455,7 @@ func buildSyntheticPartTitle(parent core.Title, part core.KindItemPart) (core.Ti
 		MediaRole:         core.MediaRolePart,
 		MediaParents:      parents,
 		MediaCredits:      append([]core.MediaCredit(nil), parent.MediaCredits...),
+		KindAllowStereo:   parent.KindAllowStereo,
 	}, true
 }
 

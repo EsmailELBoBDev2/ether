@@ -428,8 +428,8 @@ func TestPageRowsBatchRecentlyAddedAcrossRules(t *testing.T) {
 			{RowID: merged.ID, Status: "eligible", row: &merged},
 		},
 		libraries: map[core.LibraryID]core.PageLibrary{
-			1: {ID: 1, Name: "First", MediaType: core.TypeMovie, Caps: []string{core.CapMovies, core.CapEpisodes, core.CapShelves}},
-			2: {ID: 2, Name: "Second", MediaType: core.TypeMovie, Caps: []string{core.CapMovies, core.CapEpisodes, core.CapShelves}},
+			1: {ID: 1, Name: "First", MediaType: core.TypeMovie, Caps: []string{core.CapMovies, core.CapAdded}},
+			2: {ID: 2, Name: "Second", MediaType: core.TypeMovie, Caps: []string{core.CapMovies, core.CapAdded}},
 		},
 	}
 	for _, tc := range []struct {

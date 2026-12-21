@@ -35,7 +35,7 @@ func TestPlexReleasePagesBatchColdMisses(t *testing.T) {
 			defer s.Close()
 
 			readCtx, stats := store.WithQueryStats(ctx)
-			want := 8
+			want := int64(8)
 			var page context.Context
 			if detailed {
 				page = s.WithOnDeckReleasePage(readCtx, titles)

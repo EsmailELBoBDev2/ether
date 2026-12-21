@@ -581,7 +581,26 @@ func TestMixedProtocolOperability(t *testing.T) {
 				t.Fatalf("Plex decision timings = %d for the source and %d for the encoder, want %d and 0", timings, orphaned, want)
 			}
 			if beforeStart && total != 0 {
-				t.Fatalf("Plex decision created %d timeline rows before start", total)
+				rows, err := a.db.QueryContext(ctx, `SELECT entry_type, kind, message, COUNT(*)
+					FROM stats_play_timeline WHERE play_id IN (?, ?)
+					GROUP BY entry_type, kind, message ORDER BY entry_type, kind, message`, playID, encoderID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rows.Close()
+				var entries []string
+				for rows.Next() {
+					var entryType, kind, message string
+					var count int
+					if err := rows.Scan(&entryType, &kind, &message, &count); err != nil {
+						t.Fatal(err)
+					}
+					entries = append(entries, fmt.Sprintf("%s/%s %s ×%d", entryType, kind, message, count))
+				}
+				if err := rows.Err(); err != nil {
+					t.Fatal(err)
+				}
+				t.Fatalf("Plex decision created %d timeline rows before start: %v", total, entries)
 			}
 		}
 		checkDecisionTimeline(0, true)

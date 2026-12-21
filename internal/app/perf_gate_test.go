@@ -1174,6 +1174,29 @@ func runPerfScaleWithSeed(t *testing.T, name string, scale perfharness.Scale, qu
 		t.Fatal(err)
 	}
 	t.Logf("%s: hidden churn republish wrote %d rows, writer held %s", name, hiddenChurn.RowsMax, hiddenChurn.DBTime)
+	clients := gateClients
+	if only := os.Getenv("ETHER_PERF_GATE_CLIENTS"); only != "" {
+		clients = strings.Split(only, ",")
+	}
+	cs := gateSequence(perfharness.Only(perfharness.Clients(), clients), quick)
+	if steps := os.Getenv("ETHER_PERF_GATE_STEPS"); steps != "" {
+		cs = perfharness.OnlySteps(cs, strings.Split(steps, ","))
+	}
+	if len(perfharness.OnlySteps(cs, []string{"live guide grid 3h", "live hubs"})) > 0 {
+		// The next App open detects the same lineup and programme window at
+		// both scales before serving the authenticated client replay.
+		guideTx, err := a.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := seedPerfMatrixLive(ctx, guideTx, perfGateNow()); err != nil {
+			guideTx.Rollback()
+			t.Fatalf("%s: seed Live TV guide: %v", name, err)
+		}
+		if err := guideTx.Commit(); err != nil {
+			t.Fatalf("%s: commit Live TV guide: %v", name, err)
+		}
+	}
 	a.Close()
 	a, err = New(ctx, options)
 	if err != nil {
@@ -1198,16 +1221,13 @@ func runPerfScaleWithSeed(t *testing.T, name string, scale perfharness.Scale, qu
 	defer stopCheckpoints()
 	go a.checkpointWAL(cpCtx)
 	port := server.Listener.Addr().(*net.TCPAddr).Port
-	clients := gateClients
-	if only := os.Getenv("ETHER_PERF_GATE_CLIENTS"); only != "" {
-		clients = strings.Split(only, ",")
-	}
-	cs := gateSequence(perfharness.Only(perfharness.Clients(), clients), quick)
 	if scale.HasSharedCatalogue() {
 		for _, client := range cs {
 			if client.Surface == "plex" {
 				for n, step := range client.Steps {
 					switch step.Name {
+					case "live guide grid 3h":
+						client.Steps[n].Path = "/tv.plex.providers.epg.xmltv:1/grid?type=1&beginsAt%3E={now}&endsAt%3C={now3h}"
 					case "/hubs/sections/movies":
 						client.Steps[n].Discover = perfharness.DiscoverStockedPlexHub
 					case "hub more p2":
@@ -1250,9 +1270,6 @@ func runPerfScaleWithSeed(t *testing.T, name string, scale perfharness.Scale, qu
 				}
 			}
 		}
-	}
-	if steps := os.Getenv("ETHER_PERF_GATE_STEPS"); steps != "" {
-		cs = perfharness.OnlySteps(cs, strings.Split(steps, ","))
 	}
 	var viewing []perfharness.Client
 	coldHome := map[[2]string]bool{}

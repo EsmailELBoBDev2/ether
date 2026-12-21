@@ -511,16 +511,20 @@ func specJSON(sp core.CollectionSpec) (string, error) {
 }
 
 func (s *Service) insertRow(ctx context.Context, sp core.CollectionSpec, owner int64) (*specRow, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	var id int64
+	err := store.RetryPostgresDeadlock(ctx, func(ctx context.Context) error {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		id, err = s.insertSpecTx(ctx, tx, sp, owner)
+		if err != nil {
+			return err
+		}
+		return tx.Commit()
+	})
 	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	id, err := s.insertSpecTx(ctx, tx, sp, owner)
-	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	s.forgetRowMemo(ctx)
@@ -559,15 +563,17 @@ func (s *Service) updateRowWarnings(ctx context.Context, id int64, sp core.Colle
 }
 
 func (s *Service) writeSpecUpdate(ctx context.Context, id int64, sp core.CollectionSpec, keepBuild bool, warnings []string, setWarnings bool, expected *specRow) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := s.writeSpecUpdateOn(ctx, tx, id, sp, keepBuild, warnings, setWarnings, expected); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return store.RetryPostgresDeadlock(ctx, func(ctx context.Context) error {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err := s.writeSpecUpdateOn(ctx, tx, id, sp, keepBuild, warnings, setWarnings, expected); err != nil {
+			return err
+		}
+		return tx.Commit()
+	})
 }
 
 func (s *Service) writeSpecUpdateOn(ctx context.Context, tx *sql.Tx, id int64, sp core.CollectionSpec, keepBuild bool, warnings []string, setWarnings bool, expected *specRow) error {

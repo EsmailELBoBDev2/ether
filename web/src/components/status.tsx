@@ -75,6 +75,7 @@ export function LevelBadge({ level, label }: { level: HealthLevel; label?: strin
  * plain words, then the technical name small and muted.
  */
 export function UpgradeStepLine({ step, className }: { step: HealthStep; className?: string }) {
+  const timing = [step.percent, step.timing].filter(Boolean).join(" · ");
   return (
     <span
       className={cn("block text-pretty text-xs text-fg-muted [overflow-wrap:anywhere]", className)}
@@ -83,8 +84,8 @@ export function UpgradeStepLine({ step, className }: { step: HealthStep; classNa
       {step.name ? (
         <span className="ml-1 font-mono text-[11px] text-fg-subtle">({step.name})</span>
       ) : null}
+      {timing ? <span className="block tabular-nums">{timing}</span> : null}
       {step.progress ? <span className="block tabular-nums">{step.progress}</span> : null}
-      {step.timing ? <span className="block">{step.timing}</span> : null}
     </span>
   );
 }

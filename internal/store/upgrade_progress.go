@@ -89,7 +89,13 @@ func UpgradeProgress(ctx context.Context, db *sql.DB) OnlineUpgradeStatus {
 		return OnlineUpgradeStatus{}
 	}
 	if DialectOf(db) != Postgres {
-		return OnlineUpgrade(ctx, db)
+		status := OnlineUpgrade(ctx, db)
+		if status.Pending() && !status.Snapshot {
+			if p := onlineUpgradeOf(ctx, db); p != nil {
+				status.LongestEstimate = p.longestEstimate(db, time.Now())
+			}
+		}
+		return status
 	}
 	v, ok := upgradeTallies.Load(weak.Make(db))
 	if !ok {

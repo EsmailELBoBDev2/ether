@@ -28,6 +28,7 @@ export function databaseStatusHealth(value: unknown): {
   health: HealthItem | null;
   updateStuck: boolean;
   updateFinishing: boolean;
+  checkDeferred: boolean;
 } {
   const health = databaseHealth(value);
   const db = isPlainObject(value) ? value : {};
@@ -38,7 +39,8 @@ export function databaseStatusHealth(value: unknown): {
     failed.some((line) => typeof line === "string" && health.details.includes(line));
   // With an update running, an "ok" line is always the health drawer's "Finishing update".
   const updateFinishing = upgrade !== null && health?.level === "ok";
-  return { health, updateStuck, updateFinishing };
+  const checkDeferred = isPlainObject(db.check) && db.check.deferred === true;
+  return { health, updateStuck, updateFinishing, checkDeferred };
 }
 
 export function DatabaseRecovery() {
@@ -64,7 +66,6 @@ export function DatabaseCheck({ status }: { status: DatabaseStatus }) {
   const integrity = isPlainObject(db.integrity) ? db.integrity : {};
   const serverCheck = isPlainObject(db.check) ? db.check : {};
   const running = serverCheck.state === "running";
-  const deferred = serverCheck.deferred === true;
   const checkFailed =
     serverCheck.state === "failed"
       ? typeof serverCheck.error === "string"
@@ -72,8 +73,13 @@ export function DatabaseCheck({ status }: { status: DatabaseStatus }) {
         : ""
       : null;
   const checking = starting || running;
+  const {
+    health,
+    updateStuck,
+    updateFinishing,
+    checkDeferred: deferred,
+  } = databaseStatusHealth(value);
   const canCheck = !checking && !deferred;
-  const { health, updateStuck, updateFinishing } = databaseStatusHealth(value);
   useInterval(
     () => {
       void apiFetch<Status>("/status/database").then(

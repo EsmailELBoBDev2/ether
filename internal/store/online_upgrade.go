@@ -830,28 +830,12 @@ func (p *onlineUpgrade) current() UpgradeStep {
 		return UpgradeStep{}
 	}
 	step := UpgradeStep{Migration: p.working, Started: p.workingSince}
-	now := time.Now()
 	for _, s := range p.steps {
 		if s.finished || migrationName(s.m) != p.working {
 			continue
 		}
-		switch {
-		case s.want != nil:
-			step.Activity, step.Index = UpgradeIndex, s.want.Name
-		case s.swap != "":
-			step.Activity, step.Table = UpgradeTableRebuild, s.swap
-		case s.op != nil && s.op.drop:
-			step.Activity, step.Index = UpgradeIndexDrop, s.op.name
-		case s.op != nil:
-			step.Activity, step.Index = UpgradeIndex, s.op.name
-		case s.kind == onlineIndexes:
-			step.Activity = UpgradeIndex
-		case s.kind == onlineHeld:
-			step.Activity = UpgradeMigration
-		default:
-			step.Activity = UpgradeBackfill
-			step.Progress = s.backfill.view(now)
-		}
+		step = s.status(time.Now())
+		step.Started = p.workingSince
 		return step
 	}
 	for _, r := range p.repairs {
@@ -861,6 +845,30 @@ func (p *onlineUpgrade) current() UpgradeStep {
 		}
 	}
 	return UpgradeStep{}
+}
+
+// status is the phase this migration last reached. The caller holds the
+// online upgrade's lock while reading the step.
+func (s *onlineStep) status(now time.Time) UpgradeStep {
+	step := UpgradeStep{Migration: migrationName(s.m)}
+	switch {
+	case s.want != nil:
+		step.Activity, step.Index = UpgradeIndex, s.want.Name
+	case s.swap != "":
+		step.Activity, step.Table = UpgradeTableRebuild, s.swap
+	case s.op != nil && s.op.drop:
+		step.Activity, step.Index = UpgradeIndexDrop, s.op.name
+	case s.op != nil:
+		step.Activity, step.Index = UpgradeIndex, s.op.name
+	case s.kind == onlineIndexes:
+		step.Activity = UpgradeIndex
+	case s.kind == onlineHeld:
+		step.Activity = UpgradeMigration
+	default:
+		step.Activity = UpgradeBackfill
+		step.Progress = s.backfill.view(now)
+	}
+	return step
 }
 
 // resume queues every step that can run now, or the repairs when none can.
@@ -1251,6 +1259,9 @@ type OnlineUpgradeStatus struct {
 	// Step is what Working does now: what kind of work, and the index it
 	// builds, removes or waits for. It is zero between steps.
 	Step UpgradeStep
+	// LongestEstimate is the pending job with the highest credible ETA.
+	// It can be a different job from the one taking a turn at the moment.
+	LongestEstimate UpgradeStep
 	// Snapshot is set while the copy of the database from before the upgrade
 	// is still being written. Backfills wait for it.
 	Snapshot bool

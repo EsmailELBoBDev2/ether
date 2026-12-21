@@ -7,6 +7,7 @@ import {
   formatDate,
   formatDateTime,
   formatNumber,
+  formatPercent,
   isPlainObject,
   parseTime,
   relativeTime,
@@ -60,6 +61,7 @@ export interface HealthItem {
 export interface HealthStep {
   label: string;
   name?: string;
+  percent?: string;
   progress?: string;
   timing?: string;
 }
@@ -986,7 +988,10 @@ export function databaseHealth(v: unknown, now = new Date()): HealthItem | null 
   const steps = num(upgrade.steps);
   const done = Math.min(num(upgrade.done), steps);
   const counts = { done: formatNumber(done, 0), steps: formatNumber(steps, 0) };
-  const step = upgradeStep(upgrade.step);
+  const longest = upgradeStep(upgrade.longestEstimate);
+  const step = longest
+    ? { ...longest, label: t("Longest estimated step") }
+    : upgradeStep(upgrade.step);
   const base = {
     id: "database" as const,
     label: t("Database"),
@@ -1046,12 +1051,14 @@ export function upgradeStep(v: unknown): HealthStep | null {
     const done = formatNumber(rows, 0);
     if (progress.sinceOpen === true)
       step.progress = t("{done} rows processed since startup", { done });
-    else if (total > rows)
+    else if (total > rows) {
+      const fraction = Math.floor((rows / total) * 100) / 100;
+      step.percent = t("About {percent} complete", { percent: formatPercent(fraction) });
       step.progress = t("{done} of about {total} rows processed", {
         done,
         total: formatNumber(total, 0),
       });
-    else step.progress = t("{done} rows processed", { done });
+    } else step.progress = t("{done} rows processed", { done });
   } else if (chunks > 0) {
     step.progress = tn(chunks, "{count} batch committed", "{count} batches committed");
   }

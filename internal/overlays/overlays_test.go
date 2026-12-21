@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"github.com/braedonsaunders/ether/internal/artwork/selection"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -50,6 +51,36 @@ func TestArtworkPageKeepsSettingsAndPinnedVariant(t *testing.T) {
 	art, err := s.Artwork(page, key)
 	if err != nil || art.PinnedPoster != "/pinned.jpg" {
 		t.Fatalf("page artwork = %+v, %v", art, err)
+	}
+}
+
+func TestArtworkManyReadsEachDistinctKeyOnce(t *testing.T) {
+	ctx := t.Context()
+	s := New(store.OpenTest(t), Options{})
+	saved, absent := core.MovieKey(1), core.MovieKey(2)
+	want := Artwork{PinnedPoster: "/pinned.jpg", PinnedBackdrop: "/backdrop.jpg"}
+	if err := s.SaveArtwork(ctx, saved, want); err != nil {
+		t.Fatal(err)
+	}
+
+	request, stats := store.WithQueryStats(ctx)
+	store.CaptureStatementArgs(true)
+	defer store.CaptureStatementArgs(false)
+	got, err := s.ArtworkMany(request, []core.RatingKey{saved, absent, saved, absent, saved})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := map[core.RatingKey]Artwork{saved: want, absent: {}}
+	if !reflect.DeepEqual(got, expected) {
+		t.Fatalf("artwork = %+v, want %+v", got, expected)
+	}
+	statements := stats.Statements()
+	if len(statements) != 1 || statements[0].Count != 1 || len(statements[0].Args) != 1 {
+		t.Fatalf("expected one batch read, got %+v", statements)
+	}
+	wantArgs := []any{fmt.Sprintf("[%d,%d]", saved, absent)}
+	if args := statements[0].Args[0]; !reflect.DeepEqual(args, wantArgs) {
+		t.Fatalf("batch arguments = %v, want %v", args, wantArgs)
 	}
 }
 

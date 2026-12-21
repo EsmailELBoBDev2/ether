@@ -361,51 +361,47 @@ func (s *Service) WithTitlePage(ctx context.Context, viewer *core.User, titles [
 }
 
 func (s *Service) ArtworkMany(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]Artwork, error) {
-
 	out := make(map[core.RatingKey]Artwork, len(keys))
+	// A title can appear on several shelves. Send each key to SQL once.
+	numeric := make([]int64, 0, len(keys))
 	for _, key := range keys {
+		if _, seen := out[key]; seen {
+			continue
+		}
 		out[key] = Artwork{}
+		numeric = append(numeric, int64(key))
 	}
 	if s == nil || s.db == nil || len(keys) == 0 {
 		return out, nil
 	}
-	{
-		numeric := make([]int64, len(keys))
-		for n, k := range keys {
-			numeric[n] = int64(k)
-		}
-		data, err := json.Marshal(numeric)
-		if err != nil {
+	data, err := json.Marshal(numeric)
+	if err != nil {
+		return nil, err
+	}
+	source := "SELECT value FROM json_each(?)"
+	if store.DialectOf(s.db) == store.Postgres {
+		source = "SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))"
+	}
+	query := `SELECT item_key, value FROM overlays_artwork WHERE item_key IN (` + source + `)`
+	rows, err := s.db.QueryContext(ctx, query, string(data))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key int64
+		var raw string
+		if err := rows.Scan(&key, &raw); err != nil {
 			return nil, err
 		}
-		source := "SELECT value FROM json_each(?)"
-		if store.DialectOf(s.db) == store.Postgres {
-			source = "SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))"
-		}
-		query := `SELECT item_key, value FROM overlays_artwork WHERE item_key IN (` + source + `)`
-		rows, err := s.db.QueryContext(ctx, query, string(data))
-		if err != nil {
+		var art Artwork
+		if err := json.Unmarshal([]byte(raw), &art); err != nil {
 			return nil, err
 		}
-		for rows.Next() {
-			var key int64
-			var raw string
-			if err = rows.Scan(&key, &raw); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			var art Artwork
-			if err = json.Unmarshal([]byte(raw), &art); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			out[core.RatingKey(key)] = art
-		}
-		if err = rows.Err(); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		rows.Close()
+		out[core.RatingKey(key)] = art
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

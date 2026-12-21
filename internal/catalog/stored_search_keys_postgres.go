@@ -177,13 +177,14 @@ func postgresArmGram(alias string) string {
 func (c *Catalog) renderPostgresPostingBlock(arms []storedPostingArm, kinds string, franchise bool, visible string, visibleArgs []any, prefix int, count, picker bool) (string, []any) {
 	rows := newPostgresPostingArms(arms)
 	from, args := rows.from()
+	boundedTitleRead := !franchise && !count && prefix > 0 && !picker
 	tail := func(kind string) (string, []any) {
 		where := []string{kind + " IN (" + kinds + ")"}
 		var bind []any
 		if franchise && !count {
 			where = append(where, franchiseListed)
 		}
-		if !count && visible == "" {
+		if !count && visible == "" && !boundedTitleRead {
 			where = append(where, "t.adult=0", searchWithoutAlias("t.key"))
 		}
 		if !franchise || rows.filtered {
@@ -191,7 +192,17 @@ func (c *Catalog) renderPostgresPostingBlock(arms []storedPostingArm, kinds stri
 			where = append(where, filter)
 			bind = append(bind, filterArgs...)
 		}
-		if visible != "" {
+		if boundedTitleRead {
+			policy := visible
+			if policy == "" {
+				policy = "t.adult=0 AND " + searchWithoutAlias("t.key")
+			}
+			// Each posting has at most one title. Keep the policy in a
+			// key probe so the rank walk can use the posting index order
+			// and rejected titles do not consume the page prefix.
+			where = append(where, "EXISTS (SELECT 1 FROM catalog_titles t WHERE t.key=p.key AND ("+policy+") LIMIT 1 OFFSET 0)")
+			bind = append(bind, visibleArgs...)
+		} else if visible != "" {
 			where = append(where, visible)
 			bind = append(bind, visibleArgs...)
 		}
@@ -212,7 +223,7 @@ func (c *Catalog) renderPostgresPostingBlock(arms []storedPostingArm, kinds stri
 	// probe): the arm's gram is a parameter of the row, so the planner cannot
 	// see how short its range is, and would otherwise join whole tables.
 	join, key, kind := " CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=p.key OFFSET 0) AS t", "t.key", "p.kind"
-	if count {
+	if count || boundedTitleRead {
 		join, key = "", "p.key"
 	}
 	if franchise {
@@ -239,40 +250,28 @@ func (c *Catalog) renderPostgresPostingBlock(arms []storedPostingArm, kinds stri
 			" FROM catalog_search_postings p" + join + " WHERE " + postgresArmGram("p") + " AND " + where +
 			" GROUP BY 1,2,3 ORDER BY score DESC,key LIMIT ?) AS r", args
 	}
-	// A list of at most read postings is read whole and ranked; a longer
-	// one is walked tier by tier in stored rank order (the probe decides).
+	// Retain the bounded probe's posting facts for the complete branch.
+	// A longer list still walks the same tiers in stored rank order.
 	read := max(storedPostingCompleteRead, prefix)
-	completeWhere, completeArgs := tail(kind)
-	walkWhere, walkArgs := tail(kind)
-	start := " CROSS JOIN LATERAL (SELECT COUNT(*) AS n FROM (SELECT 1 FROM catalog_search_postings c WHERE " +
-		postgresArmGram("c") + " LIMIT ?) AS posting_probe) AS probe CROSS JOIN LATERAL ("
-	complete := "(SELECT c.gram,c.key FROM catalog_search_postings c WHERE probe.n<=? AND " + postgresArmGram("c") +
-		" LIMIT ?) AS posting_hits CROSS JOIN LATERAL (SELECT * FROM catalog_search_postings WHERE gram=posting_hits.gram AND key=posting_hits.key OFFSET 0) AS p"
-	end := ") AS r"
-	args = append(args, read+1, read)
+	where, bind := tail(kind)
+	probeRows := "page_postings"
 	if picker {
-		// The bounded probe already visits every posting in a short range.
-		// Keep its rank columns for the complete branch and reuse its count
-		// to select the same tier walk for longer ranges.
-		start = " CROSS JOIN LATERAL (WITH picker_postings AS MATERIALIZED (" +
-			"SELECT c.key,c.tier,c.impact,c.kind,c.year FROM catalog_search_postings c WHERE " + postgresArmGram("c") +
-			" LIMIT ?) SELECT matches.* FROM (SELECT COUNT(*) AS n FROM picker_postings) AS probe CROSS JOIN LATERAL ("
-		complete = "(SELECT * FROM picker_postings WHERE probe.n<=? OFFSET 0) AS p"
-		end = ") AS matches) AS r"
-	} else {
-		args = append(args, read)
+		probeRows = "picker_postings"
 	}
-	args = append(args, completeArgs...)
+	args = append(args, read+1, read)
+	args = append(args, bind...)
 	args = append(args, prefix, read)
-	args = append(args, walkArgs...)
+	args = append(args, bind...)
 	args = append(args, prefix, prefix)
-	return "SELECT r.key,r.name_rank,r.score FROM " + from + start +
-		"SELECT * FROM (" + columns + " FROM " + complete +
-		join + " WHERE " + completeWhere + " GROUP BY 1,2,3 ORDER BY score DESC,key LIMIT ?) AS posting_complete" +
+	return "SELECT r.key,r.name_rank,r.score FROM " + from + " CROSS JOIN LATERAL (WITH " + probeRows + " AS MATERIALIZED (" +
+		"SELECT c.key,c.tier,c.impact,c.kind,c.year FROM catalog_search_postings c WHERE " + postgresArmGram("c") +
+		" LIMIT ?) SELECT matches.* FROM (SELECT COUNT(*) AS n FROM " + probeRows + ") AS probe CROSS JOIN LATERAL (" +
+		"SELECT * FROM (" + columns + " FROM (SELECT * FROM " + probeRows + " WHERE probe.n<=? OFFSET 0) AS p" +
+		join + " WHERE " + where + " GROUP BY 1,2,3 ORDER BY score DESC,key LIMIT ?) AS posting_complete" +
 		" UNION ALL SELECT * FROM (SELECT w.key,w.name_rank,w.score FROM (SELECT tier FROM generate_series(0," +
 		strconv.Itoa(len(storedPostingBase)-1) + ") AS tier WHERE probe.n>? AND a.driver<>'' AND (a.tiers>>tier)&1=1) AS tiers" +
 		" CROSS JOIN LATERAL (" + columns + " FROM catalog_search_postings p" + join +
 		" WHERE p.gram=a.driver AND p.tier=tiers.tier AND (a.ranged=0 OR EXISTS (SELECT 1 FROM catalog_search_postings x WHERE x.key=p.key AND " +
-		postgresArmGram("x") + " LIMIT 1 OFFSET 0)) AND " + walkWhere +
-		" ORDER BY p.impact DESC,p.key LIMIT ?) AS w ORDER BY w.score DESC,w.key LIMIT ?) AS posting_walk" + end, args
+		postgresArmGram("x") + " LIMIT 1 OFFSET 0)) AND " + where +
+		" ORDER BY p.impact DESC,p.key LIMIT ?) AS w ORDER BY w.score DESC,w.key LIMIT ?) AS posting_walk) AS matches) AS r", args
 }

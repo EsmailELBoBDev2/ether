@@ -304,7 +304,16 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 	admitted := func(popularity, sortNumber, sortSecondary, sortTitle, sortTitleSecondary, affinity string, applyPolicy bool) string {
 		nativeFrom := nativeJoin
 		if applyPolicy {
-			nativeFrom += " WHERE " + where
+			if store.DialectOf(c.db) == store.Postgres {
+				// The exact total needs every matched key, but the broad
+				// admission rule only needs to run for those keys. Keep its
+				// predicates inside the point lookup so PostgreSQL can use
+				// the partial search admission index.
+				nativeFrom = " FROM ranks r CROSS JOIN LATERAL (SELECT t.* FROM catalog_titles t" +
+					" WHERE t.key=r.key AND (" + where + ") OFFSET 0) AS t"
+			} else {
+				nativeFrom += " WHERE " + where
+			}
 		}
 		union := "SELECT t.key,r.name_rank,r.native_score,r.credit_score," + popularity + " AS popularity," + sortNumber +
 			" AS sort_num," + sortSecondary + " AS sort_secondary," + sortTitle + " AS sort_title," + sortTitleSecondary + " AS sort_title_secondary," + affinity + " AS affinity,r.credit_ceiling,t.year AS year,CAST(0 AS BIGINT) AS collection_library" + nativeFrom

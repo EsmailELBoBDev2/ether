@@ -1147,7 +1147,9 @@ func pluginQuerySQLReady(q frontend.ItemQuery) bool {
 		len(f.Credits) == 0 && len(f.StudioFilters) == 0 && len(f.TitleFilters) == 0 &&
 		f.FirstCharacter == "" &&
 		f.NameStartsWith == "" && f.NameStartsWithOrGreater == "" && f.NameLessThan == "" &&
-		f.Query == ""
+		f.Query == "" &&
+		// The plugin SQL path cannot read keywords: the walk applies tag names.
+		len(f.TagNames) == 0
 }
 
 // pluginPolicyPassive reports whether the access policy provably admits

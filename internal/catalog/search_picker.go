@@ -7,19 +7,11 @@ import (
 )
 
 type titlePickerKey struct{}
-type coldTitlePickerKey struct{}
 
 // WithTitlePicker requests movie and show matches for the console. A picker
 // needs the usual local and provider scores, but no child-name snapshot.
 func WithTitlePicker(ctx context.Context) context.Context {
 	return context.WithValue(ctx, titlePickerKey{}, true)
-}
-
-// WithColdTitlePicker allows a root search to use the ready stored lexicon
-// while the shared title snapshot is absent. Keep the cold literal matches
-// as well, since postings need a match on a word or name boundary.
-func WithColdTitlePicker(ctx context.Context) context.Context {
-	return context.WithValue(ctx, coldTitlePickerKey{}, true)
 }
 
 // Read a bounded set of stored matches and score their names with the same

@@ -4290,6 +4290,7 @@
   "m_08c9037fc91418": "Seerne ramte streamgrænsen",
   "m_08c948d9088f1e": "Samme som hjemme",
   "m_08c94e327c9fa5": "Skyggehøjde",
+  "m_08ca4a0adbbb5f": "Afspiller kun torrents fra cachen. Torrents uden for cachen kan ikke downloades.",
   "m_08cadcb30a0aa0": {
     "one": "{count} API-forespørgsel",
     "other": "{count} API-forespørgsler"

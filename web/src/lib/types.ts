@@ -272,7 +272,12 @@ export interface DebridKindInfo {
   label: string;
   tokenUrl?: string;
   blurb?: string;
-  capabilities?: { bulkCacheCheck?: boolean; torrentList?: boolean; cacheVerdicts?: boolean };
+  capabilities?: {
+    bulkCacheCheck?: boolean;
+    torrentList?: boolean;
+    cacheVerdicts?: boolean;
+    cachedPlaybackOnly?: boolean;
+  };
   /** The service runs against an owner-chosen endpoint (see baseUrl). */
   needsBaseUrl?: boolean;
   /** False when operator policy disallows new accounts of this kind. */

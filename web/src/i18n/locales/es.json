@@ -4373,6 +4373,7 @@
   "m_08c9037fc91418": "Los espectadores alcanzaron el límite de transmisiones",
   "m_08c948d9088f1e": "Igual que en casa",
   "m_08c94e327c9fa5": "Altura del sombreado",
+  "m_08ca4a0adbbb5f": "Solo reproduce torrents almacenados en caché. No permite descargar torrents que no estén en caché.",
   "m_08cadcb30a0aa0": {
     "many": "{count} solicitudes de API",
     "one": "{count} solicitud de API",

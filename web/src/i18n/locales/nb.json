@@ -4290,6 +4290,7 @@
   "m_08c9037fc91418": "Seerne nådde strømgrensen",
   "m_08c948d9088f1e": "Samme som hjemme",
   "m_08c94e327c9fa5": "Skyggehøyde",
+  "m_08ca4a0adbbb5f": "Spiller bare av torrenter fra hurtiglageret. Torrenter som ikke ligger der, kan ikke lastes ned.",
   "m_08cadcb30a0aa0": {
     "one": "{count} API-forespørsel",
     "other": "{count} API-forespørsler"

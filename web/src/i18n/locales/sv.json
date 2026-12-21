@@ -4290,6 +4290,7 @@
   "m_08c9037fc91418": "Tittare nådde strömgränsen",
   "m_08c948d9088f1e": "Samma som hemma",
   "m_08c94e327c9fa5": "Skuggans höjd",
+  "m_08ca4a0adbbb5f": "Spelar bara upp torrenter från cachen. Torrenter utanför cachen går inte att ladda ned.",
   "m_08cadcb30a0aa0": {
     "one": "{count} API-förfrågan",
     "other": "{count} API-förfrågningar"

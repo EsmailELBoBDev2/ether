@@ -4290,6 +4290,7 @@
   "m_08c9037fc91418": "İzleyiciler akış sınırına ulaştı",
   "m_08c948d9088f1e": "Evdekiyle aynı",
   "m_08c94e327c9fa5": "Gölge yüksekliği",
+  "m_08ca4a0adbbb5f": "Yalnızca önbellekteki torrentleri oynatır. Önbellekte olmayan torrentler indirilemez.",
   "m_08cadcb30a0aa0": {
     "one": "{count} API isteği",
     "other": "{count} API isteği"

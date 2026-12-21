@@ -224,6 +224,12 @@ func sharedTitleUnionBounds(where string, args []any, filters []core.Filter) (st
 
 // catalogueTitleRank projects the same sort values as the standalone page.
 // Only the selected keys are hydrated after the combined OFFSET/LIMIT.
+// Popularity needs the live value: an update can move a title from outside
+// any catalog_rank prefix into the page before the next rebuild. After the
+// title index swap, PostgreSQL has no general movie/show index ordered by
+// NULLIF(popularity,0) NULLS LAST, key ASC. Its key-ordered covering index
+// only includes popularity as payload. A bounded ordered read needs a live
+// access path with the same order, including the zero tail and both directions.
 func (c *Catalog) catalogueTitleRank(q core.BrowseQuery, scope string, args []any) core.TitleBrowseRank {
 	value := browseSortColumn("t", "", q.Sort)
 	membershipArgs := args

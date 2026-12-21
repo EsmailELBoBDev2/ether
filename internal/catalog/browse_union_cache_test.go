@@ -33,6 +33,7 @@ func TestTitleUnionPopularityUsesCurrentValuesAfterIndexSwap(t *testing.T) {
 		{5, "Zero Two", 0, 0},
 		{6, "Other Library", 99, 30},
 		{7, "Second Library", 20, 20},
+		{8, "Old Leader", 60, 0},
 	} {
 		manualType := ""
 		if row.manualLibrary != 0 {
@@ -51,46 +52,63 @@ func TestTitleUnionPopularityUsesCurrentValuesAfterIndexSwap(t *testing.T) {
 	if err := c.ReplacePopularityIndexes(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// A popularity-only write can move a movie across a page boundary before
-	// the periodic rank rebuild. It also creates a tie across both sources.
-	if _, err := c.db.ExecContext(ctx, `UPDATE catalog_titles SET popularity=10 WHERE key=?`, movie(1)); err != nil {
-		t.Fatal(err)
+	// Before the next rank rebuild, one movie ties the plugin and another
+	// moves from the zero tail to the top, displacing the old leader to the tail.
+	for _, write := range []struct{ id, popularity int64 }{{1, 10}, {5, 30}, {8, 0}} {
+		if _, err := c.db.ExecContext(ctx, `UPDATE catalog_titles SET popularity=? WHERE key=?`, write.popularity, movie(write.id)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	filters := []core.Filter{
 		{Type: core.TypeMovie, ManualLibraryID: 10},
 		{Type: core.TypeMovie, ManualLibraryID: 20, IncludeKeys: []core.RatingKey{movie(2), movie(7)}},
 	}
-	plugin := core.PluginKey(1)
+	plugin, pluginWithoutPopularity := core.PluginKey(1), core.PluginKey(2)
 	pluginRank := core.TitleBrowseRank{
-		SQL:            "SELECT CAST(? AS BIGINT) AS rating_key, CAST(10 AS DOUBLE PRECISION) AS sort_value, 'aardvark' AS sort_title",
-		Args:           []any{plugin},
-		MembershipSQL:  "SELECT CAST(? AS BIGINT) AS rating_key",
-		MembershipArgs: []any{plugin},
+		SQL: `SELECT CAST(? AS BIGINT) AS rating_key, CAST(10 AS DOUBLE PRECISION) AS sort_value, 'aardvark' AS sort_title
+			UNION ALL SELECT CAST(? AS BIGINT), CAST(NULL AS DOUBLE PRECISION), 'beta'`,
+		Args:           []any{plugin, pluginWithoutPopularity},
+		MembershipSQL:  "SELECT CAST(? AS BIGINT) AS rating_key UNION ALL SELECT CAST(? AS BIGINT)",
+		MembershipArgs: []any{plugin, pluginWithoutPopularity},
 		PluginLibrary:  40,
 	}
-	for _, order := range []struct {
-		desc bool
-		keys []core.RatingKey
+	for _, source := range []struct {
+		name  string
+		ranks []core.TitleBrowseRank
 	}{
-		{true, []core.RatingKey{movie(7), movie(1), movie(2), plugin, movie(4), movie(3), movie(5)}},
-		{false, []core.RatingKey{movie(4), movie(1), movie(2), plugin, movie(7), movie(3), movie(5)}},
+		{name: "native"},
+		{name: "mixed", ranks: []core.TitleBrowseRank{pluginRank}},
 	} {
-		const limit = 2
-		for offset := 0; offset <= len(order.keys)+1; offset += limit {
-			page, err := c.BrowseTitleUnion(ctx, core.BrowseQuery{Sort: core.SortPopularity, Desc: order.desc, Offset: offset, Limit: limit}, filters, pluginRank)
-			if err != nil {
-				t.Fatal(err)
+		t.Run(source.name, func(t *testing.T) {
+			for _, order := range []struct {
+				desc bool
+				keys []core.RatingKey
+			}{
+				{true, []core.RatingKey{movie(5), movie(7), movie(1), movie(2), plugin, movie(4), movie(3), movie(8), pluginWithoutPopularity}},
+				{false, []core.RatingKey{movie(4), movie(1), movie(2), plugin, movie(7), movie(5), movie(3), movie(8), pluginWithoutPopularity}},
+			} {
+				keys := order.keys
+				if len(source.ranks) == 0 {
+					keys = slices.DeleteFunc(keys, core.RatingKey.IsPluginKey)
+				}
+				const limit = 2
+				total := len(keys)
+				for offset := 0; offset <= total+1; offset += limit {
+					page, err := c.BrowseTitleUnion(ctx, core.BrowseQuery{Sort: core.SortPopularity, Desc: order.desc, Offset: offset, Limit: limit}, filters, source.ranks...)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var got []core.RatingKey
+					for _, title := range page.Items {
+						got = append(got, title.Key)
+					}
+					want := keys[min(offset, total):min(offset+limit, total)]
+					if !page.TotalExact || page.Total != total || !slices.Equal(got, want) {
+						t.Fatalf("desc=%t offset=%d: got keys %v, total %d (exact %t); want keys %v, exact total %d", order.desc, offset, got, page.Total, page.TotalExact, want, total)
+					}
+				}
 			}
-			var got []core.RatingKey
-			for _, title := range page.Items {
-				got = append(got, title.Key)
-			}
-			total := len(order.keys)
-			want := order.keys[min(offset, total):min(offset+limit, total)]
-			if !page.TotalExact || page.Total != total || !slices.Equal(got, want) {
-				t.Fatalf("desc=%t offset=%d: got keys %v, total %d (exact %t); want keys %v, exact total %d", order.desc, offset, got, page.Total, page.TotalExact, want, total)
-			}
-		}
+		})
 	}
 }
 

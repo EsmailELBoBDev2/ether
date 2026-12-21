@@ -203,6 +203,18 @@ describe("Sources › Indexers sites", () => {
     expect(await within(picker).findByText("Not configured")).toBeVisible();
   });
 
+  it("points an empty site list at the definitions source setting", async () => {
+    renderApp("/sources/indexers", {}, (f) => {
+      f.sites.state.definitions = [];
+    });
+    const picker = await openAddSite();
+    const installed = within(picker).getByRole("region", { name: "Installed sites" });
+    expect(await within(installed).findByText(/No site list yet/)).toBeVisible();
+    fireEvent.click(within(installed).getByRole("button", { name: "Open site definitions" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add a site" })).toBeNull());
+    expect(await screen.findByText(/Prowlarr's public list works/, {}, WAIT)).toBeInTheDocument();
+  });
+
   it("marks sites that are already indexers in the picker", async () => {
     renderApp("/sources/indexers", {}, (f) => {
       f.state.config.indexers = [...(f.state.config.indexers ?? []), builtinIndexer];

@@ -1,21 +1,11 @@
 import { Drawer } from "../../../components/Drawer";
 import { ArrMonitorButtons, type ArrTitle } from "./arrTitle";
-import { Badge, Button, Popover, Spinner, cn } from "@braedonsaunders/appkit-ui";
-import {
-  CalendarClock,
-  ChevronRight,
-  Clock,
-  Ellipsis,
-  Pin,
-  Search,
-  Star,
-  Tv,
-  Upload,
-} from "lucide-react";
+import { Badge, Button, Spinner, cn } from "@braedonsaunders/appkit-ui";
+import { CalendarClock, ChevronRight, Clock, Pin, Search, Star, Tv, Upload } from "lucide-react";
 import { SeasonPinDrawer } from "../../releases/SeasonPinDrawer";
 import {
   appendArtworkRevision,
-  ChangeArtworkButton,
+  ArtworkActionsMenu,
 } from "../../metadata/studio/TitleArtworkDrawer";
 import { useEffect, useRef, useState } from "react";
 import { Artwork } from "../../../components/Artwork";
@@ -212,7 +202,6 @@ export function TitleEpisodes({
         : titleScheduleApi.season(title.key, season, signal),
     [title.key, season],
   );
-  const [menuEpisode, setMenuEpisode] = useState<string | null>(null);
   const [pinningSeason, setPinningSeason] = useState(false);
   const [savedEpisodePins, setSavedEpisodePins] = useState<Set<string>>(() => new Set());
   const focused = useRef<HTMLLIElement>(null);
@@ -294,7 +283,7 @@ export function TitleEpisodes({
             </p>
           </div>
           {canChangeArtwork && current.key ? (
-            <ChangeArtworkButton
+            <ArtworkActionsMenu
               key={current.key}
               target={{
                 key: current.key,
@@ -346,11 +335,11 @@ export function TitleEpisodes({
                 ? "aired"
                 : episodeState(e, today);
             const selected = focus?.showDetails && focus.key === e.key;
-            const closeDetails = () => {
-              setMenuEpisode(null);
-              onFocusChange({ season: e.season, key: e.key });
-            };
-            const epMenuOpen = menuEpisode === e.key;
+            const closeDetails = () => onFocusChange({ season: e.season, key: e.key });
+            const episodeArtwork =
+              canChangeArtwork && e.key
+                ? { key: e.key, type: "episode" as const, label: `${shortCode(e)} · ${e.title}` }
+                : undefined;
             return (
               <li
                 key={e.key}
@@ -428,19 +417,6 @@ export function TitleEpisodes({
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
                         <ArrMonitorButtons arr={arr} season={e.season} episode={e.episode} />
-                        {canChangeArtwork && e.key ? (
-                          <ChangeArtworkButton
-                            target={{
-                              key: e.key,
-                              type: "episode",
-                              label: `${shortCode(e)} · ${e.title}`,
-                            }}
-                            onSaved={() => {
-                              void episodes.reload();
-                              onArtworkSaved();
-                            }}
-                          />
-                        ) : null}
                         <Button
                           size="sm"
                           variant="outline"
@@ -468,38 +444,29 @@ export function TitleEpisodes({
                             {t("Ether can play this episode once it airs.")}
                           </p>
                         )}
-                        {onAddNzb ? (
-                          <Popover
-                            open={epMenuOpen}
-                            onOpenChange={(next) => setMenuEpisode(next ? e.key : null)}
-                            align="end"
-                            trigger={
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                aria-expanded={epMenuOpen}
-                                aria-label={t("More actions")}
-                                onClick={() => setMenuEpisode(epMenuOpen ? null : e.key)}
-                              >
-                                <Ellipsis size={15} />
-                              </Button>
+                        {episodeArtwork || onAddNzb ? (
+                          <ArtworkActionsMenu
+                            target={episodeArtwork}
+                            items={
+                              onAddNzb
+                                ? [
+                                    {
+                                      key: "add-nzb",
+                                      label: t("Add NZB"),
+                                      icon: Upload,
+                                      onSelect: () => {
+                                        closeDetails();
+                                        onAddNzb(e);
+                                      },
+                                    },
+                                  ]
+                                : []
                             }
-                          >
-                            <div className="grid min-w-36 gap-0.5 p-1">
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                className="justify-start"
-                                onClick={() => {
-                                  closeDetails();
-                                  onAddNzb(e);
-                                }}
-                              >
-                                <Upload size={15} />
-                                {t("Add NZB")}
-                              </Button>
-                            </div>
-                          </Popover>
+                            onSaved={() => {
+                              void episodes.reload();
+                              onArtworkSaved();
+                            }}
+                          />
                         ) : null}
                       </div>
                     </div>

@@ -71,13 +71,24 @@ describe("Catalog library explanations, overrides, and search affordances", () =
     await expectArtwork(show.key, show.title);
 
     fireEvent.click(within(inspector).getByRole("tab", { name: "Episodes" }));
-    fireEvent.click(await within(inspector).findByRole("button", { name: "Change artwork…" }));
+    const seasonActions = await within(inspector).findByRole("button", { name: "More actions" });
+    expect(within(inspector).queryByRole("button", { name: "Change artwork…" })).toBeNull();
+    fireEvent.click(seasonActions);
+    const seasonMenu = await screen.findByRole("menu");
+    fireEvent.click(within(seasonMenu).getByRole("menuitem", { name: "Change artwork…" }));
     await expectArtwork(season.key, `${show.title} · ${season.title}`);
+    await waitFor(() => expect(seasonActions).toHaveFocus());
 
     fireEvent.click(await within(inspector).findByRole("button", { name: /The First Clue/ }));
     const episodeInspector = await screen.findByRole("dialog", { name: episode.title });
-    fireEvent.click(within(episodeInspector).getByRole("button", { name: "Change artwork…" }));
+    const episodeActions = within(episodeInspector).getByRole("button", { name: "More actions" });
+    expect(within(episodeInspector).queryByRole("button", { name: "Change artwork…" })).toBeNull();
+    fireEvent.click(episodeActions);
+    const episodeMenu = await screen.findByRole("menu");
+    expect(within(episodeMenu).getByRole("menuitem", { name: "Add NZB" })).toBeVisible();
+    fireEvent.click(within(episodeMenu).getByRole("menuitem", { name: "Change artwork…" }));
     await expectArtwork(episode.key, `S1 · E1 · ${episode.title}`);
+    await waitFor(() => expect(episodeActions).toHaveFocus());
     expect(episodeInspector).toBeVisible();
   });
 
@@ -86,12 +97,18 @@ describe("Catalog library explanations, overrides, and search affordances", () =
       if (path === "/collections/31") return { id: "31", name: "Friday Picks", key: "60031" };
       if (path === "/artwork/mediux/sets") return { sets: [] };
     });
-    fireEvent.click(await screen.findByRole("button", { name: "Change artwork…" }));
+    const collectionActions = await screen.findByRole("button", { name: "Collection actions" });
+    expect(screen.queryByRole("button", { name: "Change artwork…" })).toBeNull();
+    fireEvent.click(collectionActions);
+    const menu = await screen.findByRole("menu");
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Change artwork…" }));
     const artwork = await screen.findByRole("dialog", { name: "Title artwork" });
     expect(within(artwork).getByText("Friday Picks")).toBeVisible();
     await waitFor(() =>
       expect(calls(fake, "GET", "/artwork/mediux/sets?targetKey=60031&")).toHaveLength(1),
     );
+    fireEvent.keyDown(artwork, { key: "Escape" });
+    await waitFor(() => expect(collectionActions).toHaveFocus());
   });
 
   it("keeps Change artwork out of a delegated administrator's Libraries actions", async () => {

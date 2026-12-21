@@ -71,9 +71,10 @@ func TestClaimsNeverDelayOrRefuseAdds(t *testing.T) {
 						defer parked()
 					}
 					log, _, acq, err := runBaseLog(t, tc, ctx, func(r *AcquireRequest) { r.claims = scope })
-					// A delete decided while the claim is queued leaves only
-					// once it is known: compare it once the writer ran.
-					got := ruleTrace(log.snapshot(), true, false)
+					// In this direct adapter fixture a committed claim may
+					// already have completed its cleanup when Acquire returns.
+					got := log.snapshot()
+					deleted := dbState == "ok" && len(got) > 0 && isRemoveRequest(got[len(got)-1])
 					if parked != nil {
 						if where := parked(); where != "" {
 							t.Fatalf("an add waited in a claim hook with the writer stuck:\n%s", where)
@@ -87,7 +88,7 @@ func TestClaimsNeverDelayOrRefuseAdds(t *testing.T) {
 					if acq != nil {
 						torrent = acq.TorrentID
 					}
-					if before := ruleTrace(want.Requests, true, false); !slices.Equal(got, before) || errText(err) != want.Err || torrent != want.Torrent {
+					if before := ruleTrace(want.Requests, tc.ruleKeeps, deleted); !slices.Equal(got, before) || errText(err) != want.Err || torrent != want.Torrent {
 						t.Fatalf("requests %q (%v, torrent %q)\nbefore claims %q (%s, torrent %q)", got, err, torrent, before, want.Err, want.Torrent)
 					}
 					if claimsUntracked.Load() != untracked {

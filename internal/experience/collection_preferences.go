@@ -109,7 +109,15 @@ func (s *Service) Collections(ctx context.Context, viewer *core.Viewer, _ core.D
 	}
 	ctx = core.WithCollectionOrder(ctx, order)
 	if q.MatchTitle != nil || q.CountOnly || q.ExistsOnly || q.NamesOnly || q.ServerOnly {
-		ctx = core.WithCollectionListOptions(ctx, core.CollectionListOptions{MatchTitle: q.MatchTitle, CountOnly: q.CountOnly || q.ExistsOnly || q.NamesOnly, ExistsOnly: q.ExistsOnly, ServerOnly: q.ServerOnly})
+		ctx = core.WithCollectionListOptions(ctx, core.CollectionListOptions{
+			MatchTitle: q.MatchTitle,
+			CountOnly:  q.CountOnly || q.ExistsOnly || q.NamesOnly,
+			ExistsOnly: q.ExistsOnly,
+			// A names-only listing needs the visible count for a client-requested
+			// size sort. Server-wide order uses the stored spec values instead.
+			MemberPresenceOnly: q.NamesOnly && q.Order.Mode != core.CollectionOrderSize,
+			ServerOnly:         q.ServerOnly,
+		})
 	}
 	pageRevision := collectionPageRevision(order, revision)
 	if q.Revision != "" && q.Revision != pageRevision {
@@ -1001,6 +1009,9 @@ func (s *Service) ownedMemberBatchCounter(ctx context.Context, v *core.User, sto
 			if id := ownedCountID(c); id != 0 {
 				ids = append(ids, id)
 			}
+		}
+		if core.RequestedCollectionListOptions(ctx).MemberPresenceOnly && s.d.CollectionMemberPresence != nil {
+			return s.d.CollectionMemberPresence(ctx, f, ids)
 		}
 		return s.d.CollectionMemberCounts(ctx, f, ids)
 	}, nil

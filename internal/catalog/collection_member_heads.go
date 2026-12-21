@@ -21,6 +21,19 @@ type CollectionMemberHead struct {
 	Count int
 }
 
+// CollectionReleasedMemberPresence returns 1 for collections with a released
+// member and 0 otherwise, using the same release predicate as the head count.
+func (m *Mirror) CollectionReleasedMemberPresence(ctx context.Context, ids []int64) (map[int64]int, error) {
+	if len(ids) == 0 {
+		return map[int64]int{}, nil
+	}
+	now := m.now().Unix()
+	encoded, _ := json.Marshal(ids)
+	rows, err := m.db.QueryContext(ctx, collectionMemberPresenceSQL(m.db, false, "t.adult=0 AND "+collectionMemberReleasedSQL),
+		string(encoded), now, now)
+	return scanCollectionMemberValues(rows, err, len(ids))
+}
+
 // CollectionMemberHeads returns a released prefix and an exact count per collection.
 // In postersOnly mode it seeks the same prefix and returns only poster candidates.
 func (m *Mirror) CollectionMemberHeads(ctx context.Context, ids []int64, limit int, postersOnly bool) (map[int64]CollectionMemberHead, error) {

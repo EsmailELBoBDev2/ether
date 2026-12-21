@@ -234,11 +234,12 @@ type ServiceDeps struct {
 	// visibility counts, metadata and fallback artwork from the indexed
 	// catalog_franchises summary table. Optional; tests with fake
 	// core.Collections leave it nil.
-	Franchises             FranchiseStore
-	CollectionMemberCounts func(context.Context, core.Filter, []int64) (map[int64]int, error)
-	Playlists              core.Playlists
-	StoredPlaylistPage     func(context.Context, int64, core.RatingKey, []core.Filter, int, int) (core.Page, bool, error)
-	GatedEpisodes          func(context.Context, []core.Title) []core.Title
+	Franchises               FranchiseStore
+	CollectionMemberCounts   func(context.Context, core.Filter, []int64) (map[int64]int, error)
+	CollectionMemberPresence func(context.Context, core.Filter, []int64) (map[int64]int, error)
+	Playlists                core.Playlists
+	StoredPlaylistPage       func(context.Context, int64, core.RatingKey, []core.Filter, int, int) (core.Page, bool, error)
+	GatedEpisodes            func(context.Context, []core.Title) []core.Title
 	// Scheduled lists metadata-only future episodes for one season. Nil means
 	// the host has not opted in. Callers must not resolve a release from it.
 	Scheduled               func(context.Context, core.RatingKey) ([]core.Title, error)

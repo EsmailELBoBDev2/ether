@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
 )
@@ -156,7 +157,8 @@ func (s *Service) completeCollectionHeaders(ctx context.Context, rows []*specRow
 	var coldIDs []int64
 	var remaining []*specRow
 	var remainingIndexes []int
-	countOnly := core.RequestedCollectionListOptions(ctx).CountOnly
+	options := core.RequestedCollectionListOptions(ctx)
+	countOnly := options.CountOnly
 	published := core.PublishedCollectionReads(ctx)
 	useHeads := allowHeads && s.plainMemberViewer(user)
 	for i, row := range rows {
@@ -171,7 +173,14 @@ func (s *Service) completeCollectionHeaders(ctx context.Context, rows []*specRow
 	if countOnly {
 		headLimit = 0
 	}
-	heads, err := s.mirror.CollectionMemberHeads(ctx, coldIDs, headLimit, false)
+	var heads map[int64]catalog.CollectionMemberHead
+	var released map[int64]int
+	var err error
+	if countOnly && options.MemberPresenceOnly {
+		released, err = s.mirror.CollectionReleasedMemberPresence(ctx, coldIDs)
+	} else {
+		heads, err = s.mirror.CollectionMemberHeads(ctx, coldIDs, headLimit, false)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -225,6 +234,9 @@ func (s *Service) completeCollectionHeaders(ctx context.Context, rows []*specRow
 		col := s.collectionWithArt(ctx, row.withMembership(builds[i]), typ, keys, art)
 		if head, ok := heads[row.id]; ok {
 			col.ChildCount = min(head.Count, collectionReadLimit(row.spec))
+		}
+		if present, ok := released[row.id]; ok {
+			col.ChildCount = present
 		}
 		out = append(out, col)
 	}

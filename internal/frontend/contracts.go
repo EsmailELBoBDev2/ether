@@ -1131,7 +1131,8 @@ type CollectionQuery struct {
 	// for the whole set, so the statements do not grow with the number of
 	// collections. For listings a client reads in full (a Stremio manifest).
 	All bool
-	// NamesOnly omits artwork hydration when clients only need collection identities and names.
+	// NamesOnly requests collection identities and names without artwork or
+	// display counts. A positive ChildCount may represent member presence.
 	NamesOnly bool
 	// NoTotal skips computing an exact total when the caller pages by cursor
 	// or limit+1 (e.g. Vela's continuation token).

@@ -102,9 +102,12 @@ type EncoderRequest struct {
 	Decision        core.Decision   // output codec, size, bitrate, audio; fixed for life; HW from HWAccel
 	ClientCaps      core.ClientCaps // viewer limits used for optional RTX VSR upscale headroom
 	SegmentDuration time.Duration   // 4 s; keyframe exactly at every segment start
-	DVRCache        *LiveDVRCache   // node-local budget shared by Live TV outputs
-	DVRLiveWindow   time.Duration   // minimum live suffix for a budgeted output
-	DVRWindow       time.Duration   // segments kept on node-local disk for timeshift (30 min default; 0 = live window only)
+	// Grant is the reservation this encoder runs under, or nil to take an
+	// ordinary viewer slot. The caller releases it after Close.
+	Grant         *ChannelGrant
+	DVRCache      *LiveDVRCache // node-local budget shared by Live TV outputs
+	DVRLiveWindow time.Duration // minimum live suffix for a budgeted output
+	DVRWindow     time.Duration // segments kept on node-local disk for timeshift (30 min default; 0 = live window only)
 	// LiveSource marks a provider (IPTV) channel: rate control may use one
 	// segment of VBV buffer under the ceiling, so keyframes of moving
 	// pictures are not starved. Scheduled channels keep a one-second bound.

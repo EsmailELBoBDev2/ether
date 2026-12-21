@@ -247,7 +247,7 @@ describe("Metadata poster studio", () => {
     }, WAIT);
   });
 
-  it("loads real catalogue posters, refreshes to a different title and supports Shelf, Compare and 16:9 views", async () => {
+  it("loads real catalogue posters, refreshes to a different title and supports Shelf, Compare and the Backdrop format", async () => {
     const { fake } = renderAppWith("/metadata/posters", (_method, path) =>
       path === "/collections/preview"
         ? {
@@ -282,7 +282,9 @@ describe("Metadata poster studio", () => {
     fireEvent.click(screen.getByRole("button", { name: "Compare" }));
     expect(within(canvas).getAllByRole("img")).toHaveLength(2);
 
-    fireEvent.click(await openStudioAction("16:9"));
+    fireEvent.click(screen.getByRole("button", { name: "Single" }));
+    const formats = screen.getByRole("group", { name: "Artwork format" });
+    fireEvent.click(within(formats).getByRole("button", { name: "Backdrop" }));
     const landscapeImg = within(canvas).getByRole("img", { name: /16:9 landscape card/ });
     expect(
       new URL(landscapeImg.getAttribute("src")!, "http://localhost").searchParams.get("aspect"),

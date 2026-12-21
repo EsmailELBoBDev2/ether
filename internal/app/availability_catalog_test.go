@@ -38,6 +38,116 @@ func (f premiereNoNetwork) Recent(context.Context, string, int, int) ([]core.Rel
 	return nil, nil
 }
 
+func TestDigitalListLibraryPagesMatchViewerDiscovery(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	cfg := config.Defaults(t.TempDir())
+	cfg.Availability.MovieMode = config.ModeDigital
+	cfg.Availability.HomeReleaseOffsetDays = 7
+	cfg.Availability.ApplyMode()
+	c, err := catalog.New(db, nil, cfg.Catalog, nil, catalog.WithNow(clock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	validator := resolver.New(nil, nil, db, cfg, resolver.Options{})
+	t.Cleanup(func() { _ = validator.Close() })
+	service, err := availability.New(availability.Deps{
+		DB: db, Config: func() config.Config { return cfg }, Now: clock, Catalog: c, Validator: validator,
+		Feeds: premiereNoNetwork{t: t, noFeed: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(service.Close)
+
+	const collectionID = 71
+	if _, err := db.ExecContext(ctx, `INSERT INTO collections_specs(id,spec_json) VALUES(?,'{}')`, collectionID); err != nil {
+		t.Fatal(err)
+	}
+	var members []core.Title
+	for i, movie := range []struct {
+		name       string
+		cinemaDays int
+		checked    bool
+		homeDays   int
+		shared     bool
+	}{
+		{"Alpha older with no date", -121, false, 0, true},
+		{"Bravo older with a scheduled date", -200, true, 30, true},
+		{"Charlie digital offset reached", -12, true, -7, true},
+		{"Delta exactly 120 days old", -120, true, 0, true},
+		{"Echo older with a checked missing date", -125, true, 0, true},
+		{"Foxtrot digital offset still pending", -14, true, -6, true},
+		{"Golf outside the shared list", -200, false, 0, false},
+	} {
+		title := core.Title{Key: core.MovieKey(int64(i + 1)), Type: core.TypeMovie, Title: movie.name,
+			Released: now.AddDate(0, 0, movie.cinemaDays), Popularity: 100, VoteCount: 500}
+		if err := c.UpsertTitle(ctx, title, true); err != nil {
+			t.Fatal(err)
+		}
+		if movie.checked {
+			var date int64
+			if movie.homeDays != 0 {
+				date = now.AddDate(0, 0, movie.homeDays).Unix()
+			}
+			if _, err := db.ExecContext(ctx, `INSERT INTO catalog_home_release(key,checked,earliest_ts) VALUES(?,1,?)`, title.Key, date); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if movie.shared {
+			if _, err := db.ExecContext(ctx, `INSERT INTO collections_members(spec_id,pos,key,shared) VALUES(?,?,?,1)`, collectionID, i, title.Key); err != nil {
+				t.Fatal(err)
+			}
+			members = append(members, title)
+		}
+	}
+
+	wrapped := &availabilityCatalog{Catalog: c, availability: service}
+	filter := core.Filter{Type: core.TypeMovie, CollectionMembers: collectionID}
+	keys := func(items []core.Title) []core.RatingKey {
+		out := make([]core.RatingKey, 0, len(items))
+		for _, item := range items {
+			out = append(out, item.Key)
+		}
+		return out
+	}
+	assertPages := func(want []core.RatingKey) {
+		t.Helper()
+		const limit = 2
+		var got []core.RatingKey
+		for offset := 0; offset <= len(want); offset += limit {
+			page, err := wrapped.Browse(ctx, core.BrowseQuery{Filter: filter, Sort: core.SortTitle, Offset: offset, Limit: limit})
+			if err != nil || !page.TotalExact || page.Total != len(want) || len(page.Items) != min(limit, len(want)-offset) {
+				t.Fatalf("offset %d: got %d items, total %d (exact=%v), err=%v", offset, len(page.Items), page.Total, page.TotalExact, err)
+			}
+			got = append(got, keys(page.Items)...)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("paged keys = %v, want %v", got, want)
+		}
+	}
+	wantDigital := []core.RatingKey{core.MovieKey(1), core.MovieKey(3), core.MovieKey(5)}
+	assertPages(wantDigital)
+	for _, mode := range []context.Context{ctx, core.WithPublishedAvailability(ctx)} {
+		if got := keys(service.FilterDiscovery(mode, members)); !slices.Equal(got, wantDigital) {
+			t.Fatalf("viewer discovery keys = %v, want %v", got, wantDigital)
+		}
+	}
+	cfg.Catalog.ReleaseMode = config.ModeDigital
+	cfg.Catalog.HomeReleaseOffsetDays = cfg.Availability.HomeReleaseOffsetDays
+	c.UpdateConfig(cfg.Catalog)
+	assertPages(wantDigital)
+
+	cfg.Availability.MovieMode = config.ModeImmediate
+	cfg.Availability.ApplyMode()
+	cfg.Catalog.ReleaseMode = config.ModeImmediate
+	c.UpdateConfig(cfg.Catalog)
+	assertPages(keys(members))
+}
+
 func TestPremiereVisibilityBeforePaginationAndSearch(t *testing.T) {
 	db := store.OpenTest(t)
 	now := time.Date(2026, 10, 23, 12, 0, 0, 0, time.UTC)

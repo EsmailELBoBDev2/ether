@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
@@ -467,7 +468,7 @@ func (s *Service) needsPlayableGate(t core.Title, now time.Time, cfg config.Avai
 		if cfg.ModeFor(hiddenMovies) != config.ModePlayable || cfg.DisableMovieEvidenceGate {
 			return false
 		}
-		if cfg.DigitalDateEvidence && !t.HomeReleased.IsZero() && !catalogHomeReleaseAdmission(t.HomeReleased, cfg.HomeReleaseOffsetDays).After(now) {
+		if cfg.DigitalDateEvidence && !t.HomeReleased.IsZero() && !catalog.HomeReleaseAdmission(t.HomeReleased, cfg.HomeReleaseOffsetDays).After(now) {
 			return false
 		}
 		return evidenceWindow(t, now, cfg)

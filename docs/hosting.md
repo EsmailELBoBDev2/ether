@@ -87,6 +87,12 @@ strip any client-supplied console header.
 
 The media ticket in the path is its own credential.
 
+For remote MCP clients that require HTTPS, use the public HTTPS address
+followed by `/ether/mcp`. Keep the public Host and any non-standard port on
+requests to Ether, and have the trusted proxy send `X-Forwarded-Proto: https`.
+When the address matches `ETHER_PUBLIC_URL`, Ether advertises HTTPS for MCP
+and OAuth even though the proxy connects to Ether over HTTP.
+
 MCP requires its own bearer grant. Discovery is public, client registration
 validates client metadata, and token exchange requires the authorization code
 and its PKCE verifier. These routes ignore the console header. Keep the

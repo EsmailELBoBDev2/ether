@@ -70,6 +70,8 @@ type Options struct {
 	// AllowedHosts and AllowedOrigins extend the boundary allowlists.
 	AllowedHosts   []string
 	AllowedOrigins []string
+	// ExternalOrigin supplies a trusted proxy origin, or "" for a direct request.
+	ExternalOrigin func(*http.Request) string
 	Audit          func(ctx context.Context, e AuditEvent)
 	ToolTimeout    time.Duration // default 30s
 	Now            func() time.Time
@@ -136,19 +138,21 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Request-ID", requestID)
 	w.Header().Set("Cache-Control", "no-store")
 
+	base := requestOrigin(r, s.opts.ExternalOrigin)
+	boundary := checkBoundary(r, base, s.opts.AllowedHosts, s.opts.AllowedOrigins)
 	if r.Method == http.MethodOptions {
-		s.preflight(w, r)
+		s.preflight(w, r, boundary == nil)
 		return
 	}
-	if v := checkBoundary(r, s.opts.AllowedHosts, s.opts.AllowedOrigins); v != nil {
-		s.writeRPC(w, r, v.status, rpcResponse{
-			JSONRPC: "2.0", ID: nullID, Error: &rpcError{Code: v.code, Message: v.message},
+	if boundary != nil {
+		s.writeRPC(w, r, boundary.status, rpcResponse{
+			JSONRPC: "2.0", ID: nullID, Error: &rpcError{Code: boundary.code, Message: boundary.message},
 		})
 		return
 	}
 	principal, err := s.authenticate(r)
 	if err != nil {
-		w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+absoluteURL(r, "/.well-known/oauth-protected-resource/ether/mcp")+`"`)
+		w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+base+"/.well-known/oauth-protected-resource/ether/mcp\"")
 		s.writeRPC(w, r, http.StatusUnauthorized, rpcResponse{
 			JSONRPC: "2.0", ID: nullID, Error: &rpcError{Code: -32001, Message: "Unauthorized"},
 		})
@@ -487,8 +491,8 @@ func (s *Server) writeRPC(w http.ResponseWriter, r *http.Request, status int, re
 	_, _ = w.Write(body)
 }
 
-func (s *Server) preflight(w http.ResponseWriter, r *http.Request) {
-	if origin := r.Header.Get("Origin"); origin != "" && originAllowed(r, origin, s.opts.AllowedOrigins) {
+func (s *Server) preflight(w http.ResponseWriter, r *http.Request, allowed bool) {
+	if origin := r.Header.Get("Origin"); origin != "" && allowed {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
 		w.Header().Set("Vary", "Origin")
 	}

@@ -157,6 +157,10 @@ func (c *Catalog) EffectiveEpisodeOrder(ctx context.Context, show core.RatingKey
 	return c.effectiveEpisodeOrder(ctx, t)
 }
 
+func (c *Catalog) episodeOrderOverrideKey(gen uint64, show core.RatingKey) string {
+	return fmt.Sprintf("catalog:order-override:%p:%d:%d", c, gen, show)
+}
+
 func (c *Catalog) effectiveEpisodeOrder(ctx context.Context, show *core.Title) (EffectiveEpisodeOrder, error) {
 	if show.ManualType == "show" {
 		return EffectiveEpisodeOrder{Order: manualAired, LibraryDefault: manualAired}, nil
@@ -166,9 +170,9 @@ func (c *Catalog) effectiveEpisodeOrder(ctx context.Context, show *core.Title) (
 		return out, err
 	}
 	out.Order = out.LibraryDefault
-	// A season page resolves the same show for its parent, children and
-	// On Deck. Share the stored override, including when there is none.
-	key := fmt.Sprintf("catalog:order-override:%p:%d:%d", c, c.writeGen.Load(), show.Key)
+	// Share the override with the keyed projection batch and with other
+	// single-show readers, including when there is no override.
+	key := c.episodeOrderOverrideKey(c.writeGen.Load(), show.Key)
 	override, err := reqmemo.Do(ctx, key, func() (*core.EpisodeOrder, error) {
 		var order core.EpisodeOrder
 		err := c.db.QueryRowContext(ctx, `SELECT provider,order_kind FROM catalog_episode_order WHERE show_key=?`, show.Key).Scan(&order.Source, &order.Kind)

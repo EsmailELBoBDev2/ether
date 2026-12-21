@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -114,6 +116,72 @@ func TestSourceOrderPreservesEpisodeIdentityAcrossOrders(t *testing.T) {
 	if ep, found := restored.EpisodeAt(2025, 2); !found || ep.Key != legacy {
 		t.Fatalf("original coordinate changed: %+v", ep)
 	}
+}
+
+func TestEpisodeOrderBatchFeedsPointReadersAndInvalidates(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	defer c.Close()
+	c.MetadataSources().Register(layoutSource{})
+	ctx := t.Context()
+	official := core.EpisodeOrder{Source: core.MetadataTVDB, Kind: core.OrderAired}
+	dvd := core.EpisodeOrder{Source: core.MetadataTVDB, Kind: core.OrderDVD}
+	library := EffectiveEpisodeOrder{LibraryDefault: official, LibraryID: 2, LibraryName: "Series"}
+	c.SetEpisodeOrderDefault(func(context.Context, *core.Title) (EffectiveEpisodeOrder, error) {
+		return library, nil
+	})
+	first, second := core.ShowKey(70), core.ShowKey(71)
+	if err := c.UpsertDetailedTitles(ctx, []core.Title{
+		{Key: first, Type: core.TypeShow, IDs: core.IDs{TMDB: 70, TVDB: 300}, Title: "With override"},
+		{Key: second, Type: core.TypeShow, IDs: core.IDs{TMDB: 71, TVDB: 310}, Title: "With default"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	manual, err := c.CreateManualTitle(ctx, ManualTitleInput{Type: "show", Title: "Manual show"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetEpisodeOrder(ctx, first, dvd); err != nil {
+		t.Fatal(err)
+	}
+
+	measured, stats := store.WithQueryStats(reqmemo.WithPageSnapshot(ctx))
+	stats.TrackAllStatements()
+	c.PreloadStored(measured, []core.RatingKey{first, second, manual.Key, first})
+	check := func(key core.RatingKey, want EffectiveEpisodeOrder) {
+		t.Helper()
+		got, err := c.EffectiveEpisodeOrder(measured, key)
+		if err != nil || got != want {
+			t.Fatalf("effective order for %s = %+v, %v, want %+v", key, got, err, want)
+		}
+	}
+	withOverride, withDefault := library, library
+	withOverride.Order, withOverride.Override = dvd, dvd
+	withDefault.Order = official
+	check(first, withOverride)
+	check(second, withDefault)
+	check(manual.Key, EffectiveEpisodeOrder{Order: manualAired, LibraryDefault: manualAired})
+	var batchReads, pointReads int64
+	for _, stmt := range stats.Statements() {
+		switch {
+		case strings.Contains(stmt.SQL, "LEFT JOIN catalog_episode_order o ON o.show_key=t.key"):
+			batchReads += stmt.Count
+		case strings.Contains(stmt.SQL, "FROM catalog_episode_order WHERE show_key="):
+			pointReads += stmt.Count
+		}
+	}
+	if batchReads != 1 || pointReads != 0 {
+		t.Fatalf("episode order reads = %d batched and %d point, want 1 and 0", batchReads, pointReads)
+	}
+
+	// Reuse the same request after edits to exercise both memoized outcomes.
+	if err := c.SetEpisodeOrder(ctx, first, core.EpisodeOrder{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetEpisodeOrder(ctx, second, dvd); err != nil {
+		t.Fatal(err)
+	}
+	check(first, withDefault)
+	check(second, withOverride)
 }
 
 type linkedLayoutSource struct{ layoutSource }

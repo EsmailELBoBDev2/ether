@@ -8,6 +8,55 @@ import (
 	"testing"
 )
 
+func TestCompactSpaceBudgetForLargeDatabase(t *testing.T) {
+	const size = 26 << 30
+	const oneCopy = size + 256<<20
+	for _, tc := range []struct {
+		name                string
+		shared, incremental bool
+		diskFree, tempFree  int64
+		wantDisk, wantTemp  int64
+		wantBlocked         string
+	}{
+		{
+			name: "shared volume cannot fund both copies", shared: true,
+			diskFree: 40 << 30, tempFree: 40 << 30, wantDisk: 2 * oneCopy, wantBlocked: "disk",
+		},
+		{
+			name: "shared volume can fund both copies", shared: true,
+			diskFree: 2 * oneCopy, tempFree: 2 * oneCopy, wantDisk: 2 * oneCopy,
+		},
+		{
+			name:     "separate volumes fund one copy each",
+			diskFree: oneCopy, tempFree: oneCopy, wantDisk: oneCopy, wantTemp: oneCopy,
+		},
+		{
+			name:     "separate temp volume is short",
+			diskFree: 2 * oneCopy, tempFree: oneCopy - 1, wantDisk: oneCopy, wantTemp: oneCopy, wantBlocked: "temp",
+		},
+		{
+			name:     "database volume is short",
+			diskFree: oneCopy - 1, tempFree: 2 * oneCopy, wantDisk: oneCopy, wantTemp: oneCopy, wantBlocked: "disk",
+		},
+		{
+			name: "once converted compaction stays unnecessary", shared: true, incremental: true,
+			diskFree: 2 * oneCopy, tempFree: 2 * oneCopy, wantDisk: 2 * oneCopy, wantBlocked: "incremental",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := CompactPlan{
+				DatabaseBytes: size, ReclaimableBytes: 1 << 30, Incremental: tc.incremental,
+				DiskFreeBytes: tc.diskFree, TempFreeBytes: tc.tempFree,
+			}
+			plan.checkSpace(tc.shared)
+			if plan.NeedBytes != tc.wantDisk || plan.TempNeedBytes != tc.wantTemp ||
+				plan.Blocked != tc.wantBlocked || plan.Ready != (tc.wantBlocked == "") {
+				t.Fatalf("plan %+v, want disk=%d temp=%d blocked=%q", plan, tc.wantDisk, tc.wantTemp, tc.wantBlocked)
+			}
+		})
+	}
+}
+
 // A database created before incremental vacuum converts once, when asked, and then
 // hands freed pages back to the filesystem, keeping its rows.
 func TestConvertAutoVacuumThenReleaseFreePages(t *testing.T) {

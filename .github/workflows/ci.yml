@@ -1191,7 +1191,7 @@ jobs:
             else
               printf 'The performance gate did not write a comparison report.\n'
             fi
-            printf '\nDownload `perf-gate-%d-%d` from this run for the full report and sanitized evidence.\n' \
+            printf '\nDownload the perf-gate-%d-%d artifact from this run for the full report and sanitized evidence.\n' \
               "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Prepare sanitized performance evidence

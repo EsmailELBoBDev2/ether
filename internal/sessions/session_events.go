@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"cmp"
 	"slices"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -25,6 +26,11 @@ func activePlaybackEvent(kind string, s *brokerSession, timeline *frontend.Timel
 	event := sessionEvent(kind, s.public, timeline)
 	if s.public.Protocol == "vela" {
 		event.PlaybackID = s.playID
+		if s.directLive != nil && event.Session.Channel == "" {
+			// Library Live has no guide channel. Carry its public item
+			// identity so notification adapters can recognize a live tune.
+			event.Session.Channel = cmp.Or(s.directLive.ItemID, s.playID)
+		}
 	}
 	return event
 }

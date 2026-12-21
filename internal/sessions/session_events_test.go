@@ -25,6 +25,19 @@ func TestSessionEventOmitsGrantAndCredentials(t *testing.T) {
 	}
 }
 
+func TestVelaPlaybackEventIdentifiesLibraryLiveTune(t *testing.T) {
+	s := &brokerSession{
+		public:     frontend.Session{ID: "public-session", Protocol: "vela"},
+		playID:     "direct-tune-id",
+		live:       true,
+		directLive: &frontend.DirectLiveTarget{ItemID: "library-item"},
+	}
+	event := activePlaybackEvent("SessionUpdated", s, &frontend.Timeline{State: "playing"})
+	if event.Session.Channel != "library-item" || event.PlaybackID != "direct-tune-id" || s.public.Channel != "" {
+		t.Fatalf("Library Live event did not identify its tune independently: %+v", event)
+	}
+}
+
 func TestSessionLifecycleEventsFitClusterEnvelope(t *testing.T) {
 	metadata := frontend.Session{
 		ID:              "session",

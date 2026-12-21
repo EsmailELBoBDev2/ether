@@ -144,7 +144,7 @@ func DecodePayload(b []byte) (Payload, error) {
 			if z.CompSize != p.Size {
 				return Payload{}, errors.New("debrid: stored zip member size mismatch")
 			}
-		case archive.ZIPMethodDeflate:
+		case archive.ZIPMethodDeflate, archive.ZIPMethodZstd:
 		default:
 			return Payload{}, fmt.Errorf("debrid: unsupported zip member method %d", z.Method)
 		}
@@ -163,7 +163,7 @@ func (p Payload) isCompressedZip() bool {
 }
 
 // streamSize is the byte length exposed by remoteFile (the member size for
-// loose files and stored zip members; the compressed byte extent for deflate
+// loose files and stored zip members; the compressed byte extent for compressed
 // zip members).
 func (p Payload) streamSize() int64 {
 	if p.isCompressedZip() {

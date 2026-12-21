@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/archive"
 	"github.com/braedonsaunders/ether/internal/blobcache"
 	"github.com/braedonsaunders/ether/internal/plugins/wasm"
 )
@@ -141,8 +142,8 @@ func (h *host) fetchCacheZIPMember(ctx context.Context, req FetchCacheRequest, l
 		return FetchCacheResult{}, fmt.Errorf("plugins: ZIP member not found")
 	}
 	if !member.Mode().IsRegular() || strings.HasSuffix(member.Name, "/") || member.Flags&1 != 0 ||
-		(member.Method != zip.Store && member.Method != zip.Deflate) {
-		return FetchCacheResult{}, fmt.Errorf("plugins: ZIP member must be an unencrypted stored or deflated file")
+		!archive.ZIPMethodSupported(member.Method) {
+		return FetchCacheResult{}, fmt.Errorf("plugins: ZIP member must be an unencrypted file with a supported compression method")
 	}
 	packed, expanded := member.CompressedSize64, member.UncompressedSize64
 	if packed > uint64(min(limits.FetchBytes, cacheQuota)) || expanded > uint64(min(limits.FetchBytes, cacheQuota)) {
@@ -166,7 +167,7 @@ func (h *host) fetchCacheZIPMember(ctx context.Context, req FetchCacheRequest, l
 		return FetchCacheResult{}, errDataExceedsSizeLimit
 	}
 	if packed == 0 {
-		if member.Method == zip.Deflate {
+		if member.Method != zip.Store {
 			return FetchCacheResult{}, io.ErrUnexpectedEOF
 		}
 		return h.storeZIPMember(ctx, req, member, strings.NewReader(""))
@@ -196,6 +197,15 @@ func (h *host) fetchCacheZIPMember(ctx context.Context, req FetchCacheRequest, l
 				Blob: committed.Ref.String(), Size: committed.Size, CRC32: committed.CRC32,
 				MD5: committed.MD5, SHA1: committed.SHA1, Status: http.StatusPartialContent,
 			}, nil
+		}
+
+		if member.Method == archive.ZIPMethodZstd {
+			decoded, err := archive.NewZIPZstdReader(src, uint64(archiveMemory(limits)/4))
+			if err != nil {
+				return FetchCacheResult{}, err
+			}
+			defer decoded.Close()
+			return h.storeZIPMember(ctx, req, member, decoded)
 		}
 
 		raw := bufio.NewReader(src)

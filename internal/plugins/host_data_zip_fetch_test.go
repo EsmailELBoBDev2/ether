@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/braedonsaunders/ether/internal/archive"
 	"github.com/braedonsaunders/ether/internal/blobcache"
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -141,11 +142,14 @@ func TestFetchToCacheRemoteZIPMember(t *testing.T) {
 	const member = "member.bin"
 	payload := []byte("member content from a ranged ZIP")
 	for _, tc := range []struct {
-		name   string
-		method uint16
+		name    string
+		method  uint16
+		corrupt bool
 	}{
 		{name: "stored_with_comment", method: zip.Store},
 		{name: "deflated_zip64", method: zip.Deflate},
+		{name: "zstd", method: archive.ZIPMethodZstd},
+		{name: "zstd_bad_zip_crc", method: archive.ZIPMethodZstd, corrupt: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := dataZIP(t, member, tc.method, payload)
@@ -155,7 +159,7 @@ func TestFetchToCacheRemoteZIPMember(t *testing.T) {
 				comment := bytes.Repeat([]byte("archive comment "), 100)
 				binary.LittleEndian.PutUint16(eocd[20:], uint16(len(comment)))
 				data = append(data, comment...)
-			} else {
+			} else if tc.method == zip.Deflate {
 				// Add a ZIP64 end record and locator to a small single-member ZIP.
 				var extra [56 + 20]byte
 				record, locator := extra[:56], extra[56:]
@@ -172,6 +176,10 @@ func TestFetchToCacheRemoteZIPMember(t *testing.T) {
 				binary.LittleEndian.PutUint16(eocd[10:], 0xffff)
 				binary.LittleEndian.PutUint32(eocd[16:], 0xffffffff)
 				data = append(append(bytes.Clone(data[:end]), extra[:]...), eocd...)
+			}
+			if tc.corrupt {
+				dirOffset := binary.LittleEndian.Uint32(eocd[16:])
+				data[dirOffset+16] ^= 1 // CRC-32 in the central directory.
 			}
 			env, rec, h := setupFetchManyTestHost(t, []string{testRemoteZIPHost}, dataRoundTripper(func(req *http.Request) (*http.Response, error) {
 				span, ok := requestedCacheSpan(req.Header.Get("Range"), int64(len(data)))
@@ -194,6 +202,12 @@ func TestFetchToCacheRemoteZIPMember(t *testing.T) {
 				FetchRequest: FetchRequest{URL: testRemoteZIPURL},
 				LibraryKey:   core.PluginLibraryKey(rec.ID, "recording"), Name: member, Member: member,
 			})
+			if tc.corrupt {
+				if !errors.Is(err, zip.ErrChecksum) || result.Blob != "" {
+					t.Fatalf("corrupt ZIP fetch published %+v with error %v", result, err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}

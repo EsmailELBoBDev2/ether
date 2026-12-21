@@ -68,7 +68,7 @@ var containers = map[string]bool{
 // (multiAudioAfter) and subtitle-only tags such as VOSTFR live in
 // subtitleTags. Regional variants are named by language.go's constants.
 var languages = []struct{ token, name string }{
-	{"FRENCH", "french"}, {"TRUEFRENCH", "french"}, {"VFF", "french"}, {"VFQ", "french"}, {"VF2", "french"},
+	{"FRENCH", "french"}, {"TRUEFRENCH", "french"}, {"VFF", LanguageFrenchFrance}, {"VFQ", LanguageFrenchCanada}, {"VF2", "french"},
 	{"GERMAN", "german"}, {"SPANISH", "spanish"}, {"ESPANOL", "spanish"}, {"ESPAÑOL", "spanish"}, {"CASTELLANO", LanguageSpanishSpain}, {"CASTILIAN", LanguageSpanishSpain}, {"LATINO", LanguageSpanishLatino}, {"LATAM", LanguageSpanishLatino}, {"ITALIAN", "italian"},
 	{"DUTCH", "dutch"}, {"PORTUGUESE", "portuguese"}, {"RUSSIAN", "russian"}, {"RUS", "russian"}, {"UKRAINIAN", "ukrainian"}, {"UKR", "ukrainian"}, {"POLISH", "polish"},
 	{"KOREAN", "korean"}, {"JAPANESE", "japanese"}, {"CHINESE", "chinese"}, {"MANDARIN", "chinese"},
@@ -96,6 +96,7 @@ var languages = []struct{ token, name string }{
 	{"PT-PT", LanguagePortuguesePortugal}, {"PT PT", LanguagePortuguesePortugal}, {"PTPT", LanguagePortuguesePortugal},
 	{"DUAL ÁUDIO", "portuguese"}, {"DUAL-ÁUDIO", "portuguese"},
 	{"ES-ES", LanguageSpanishSpain}, {"ES-MX", LanguageSpanishLatino}, {"ES-419", LanguageSpanishLatino},
+	{"FR-FR", LanguageFrenchFrance}, {"FR-CA", LanguageFrenchCanada},
 	{"EN-US", "english"}, {"EN-GB", "english"},
 	// Regional releases spell out languages as English names or endonyms.
 	// These use the same metadata floor and subtitle-position rules as scene tags.

@@ -351,6 +351,39 @@ func TestNativeLanguageSpecifications(t *testing.T) {
 	}
 }
 
+func TestFrenchRegionsMatchImportedFrenchFormat(t *testing.T) {
+	defs, err := ImportCustomFormats([]byte(`[
+		{"trash_id":"french","name":"French","trash_scores":{"default":10},"specifications":[{"name":"French","implementation":"LanguageSpecification","fields":{"value":2}}]}
+	]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scorer, err := NewFormatScorer(defs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		tag, language string
+	}{
+		{"VFF", "french-france"},
+		{"VFQ", "french-canada"},
+	} {
+		release := withParsed(rel("audio", "The.Signal.1999.1080p.WEB-DL."+tc.tag+".x264-GRP", 4000))
+		score, matches, err := scorer.ScoreForProfile(release, map[string]int{"french": 10}, matrixTitle())
+		if err != nil || score != 10 {
+			t.Errorf("%s scored %d, matches %v, err %v; want 10", tc.tag, score, matches, err)
+		}
+		if id, ok := dictionarryLanguageEnum(tc.language); !ok || id != 2 {
+			t.Errorf("Dictionarry %s = %d, %v; want French enum 2", tc.language, id, ok)
+		}
+		var profile QualityImport
+		applyDictionarryLanguages(&profile, []dictionarryLangRule{{name: tc.language, kind: "must"}})
+		if profile.Profile.Language != "french" || len(profile.Warnings) != 0 {
+			t.Errorf("Dictionarry profile imported %q and warnings %v, want French", profile.Profile.Language, profile.Warnings)
+		}
+	}
+}
+
 // Sparse profile maps retain the existing global fallback; imports explicitly
 // backfill zeroes for unrelated formats.
 func TestScoreForTitleSparseProfileMapInheritsGlobalScores(t *testing.T) {

@@ -16,6 +16,8 @@ import (
 const (
 	LanguageMulti              = "multi"
 	LanguageDual               = "dual"
+	LanguageFrenchFrance       = "french-france"
+	LanguageFrenchCanada       = "french-canada"
 	LanguageSpanishLatino      = "spanish-latino"
 	LanguageSpanishSpain       = "spanish-spain"
 	LanguagePortugueseBrazil   = "portuguese-brazil"
@@ -159,6 +161,10 @@ func LanguageName(v string) string {
 	switch s {
 	case "":
 		return ""
+	case "french (france)":
+		return LanguageFrenchFrance
+	case "french (canada)", "canadian french":
+		return LanguageFrenchCanada
 	case "latino", "latam", "spanish (latino)", "spanish latino", "spanish (latin america)":
 		return LanguageSpanishLatino
 	case "castellano", "castilian", "spanish (spain)":
@@ -190,6 +196,10 @@ func LanguageName(v string) string {
 		return tag.Primary
 	}
 	switch {
+	case name == "french" && tag.Region == "fr":
+		return LanguageFrenchFrance
+	case name == "french" && tag.Region == "ca":
+		return LanguageFrenchCanada
 	case name == "spanish" && latinAmerica[tag.Region]:
 		return LanguageSpanishLatino
 	case name == "spanish" && tag.Region == "es":
@@ -209,6 +219,10 @@ func LanguageDisplayName(v string) string {
 	switch name {
 	case "":
 		return ""
+	case LanguageFrenchFrance:
+		return "French (France)"
+	case LanguageFrenchCanada:
+		return "French (Canada)"
 	case LanguageSpanishLatino:
 		return "Spanish (Latino)"
 	case LanguageSpanishSpain:

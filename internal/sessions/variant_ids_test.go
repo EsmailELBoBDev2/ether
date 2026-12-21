@@ -132,6 +132,35 @@ func TestReadVariantIDsDoesNotPublishMissesOrTouchHits(t *testing.T) {
 	}
 }
 
+func TestConfiguredFrenchLanguageSlotIDsRemainStable(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	key := core.MovieKey(603)
+	const anchor = 71
+	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS catalog_plex_part_anchors (id BIGINT PRIMARY KEY, rating_key BIGINT NOT NULL UNIQUE)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO catalog_plex_part_anchors(id,rating_key) VALUES (?,?)`, anchor, key); err != nil {
+		t.Fatal(err)
+	}
+	// Existing IDs are deliberately hard-coded. A fresh registry must decode
+	// an ID issued before the two regional languages were added.
+	for lang, ordinal := range map[string]int64{
+		"french": 8207, "portuguese-portugal": 8233, "vietnamese": 8251,
+		"french-france": 8252, "french-canada": 8253,
+	} {
+		ref := VariantRef{Key: key, ReleaseID: (core.VersionSlotSelector{Kind: "language", Language: lang}).ID()}
+		id := anchor*core.ConfiguredVersionPartStride + ordinal
+		issued, err := NewVariantIDs(db, nil).ReadIDs(ctx, []VariantRef{ref})
+		if err != nil || issued[ref] != id {
+			t.Errorf("%s issued %v, %v; want %d", lang, issued, err, id)
+		}
+		if got, ok := NewVariantIDs(db, nil).Lookup(id); !ok || got != ref {
+			t.Errorf("lookup %d = %+v, %v; want %+v", id, got, ok, ref)
+		}
+	}
+}
+
 func TestVariantBatchReadsOnlyRequestedBindings(t *testing.T) {
 	ctx := t.Context()
 	db := store.OpenTest(t)

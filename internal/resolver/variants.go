@@ -1004,19 +1004,30 @@ func estimateAudioLanguages(info core.ReleaseInfo, original, sourceLang string) 
 
 // estimatedDefaultAudio is the position in langs that playback would pick:
 // the first wanted language that matches a stream, otherwise the original
-// language, otherwise the first. -1 when langs is empty.
+// language, otherwise the first. An exact region beats a regional fallback
+// for the same preference. Returns -1 when langs is empty.
 func estimatedDefaultAudio(langs, wanted []string, original string) int {
-	for _, w := range wanted {
+	pick := func(want string) int {
+		fallback := -1
 		for i, l := range langs {
-			if releaseparse.LanguageMatch(l, w) != releaseparse.LanguageNoMatch {
+			switch releaseparse.LanguageMatch(l, want) {
+			case releaseparse.LanguageExactMatch:
 				return i
+			case releaseparse.LanguageBaseMatch:
+				if fallback < 0 {
+					fallback = i
+				}
 			}
 		}
+		return fallback
 	}
-	for i, l := range langs {
-		if releaseparse.LanguageMatch(l, original) != releaseparse.LanguageNoMatch {
+	for _, w := range wanted {
+		if i := pick(w); i >= 0 {
 			return i
 		}
+	}
+	if i := pick(original); i >= 0 {
+		return i
 	}
 	if len(langs) > 0 {
 		return 0

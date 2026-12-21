@@ -47,8 +47,8 @@ func (m *Manager) automaticEncoderLimit(cpu hoststat.CPULimit, memory int64) (li
 	return min(max(limit, leastAutomaticEncodes), mostAutomaticEncodes), true
 }
 
-// measureEncoderSessions finds how many encodes an NVIDIA driver runs at once;
-// consumer drivers refuse more. Other backends have no such limit: 0.
+// measureEncoderSessions finds a supported number of simultaneous NVENC outputs.
+// A zero means the probe did not establish a count.
 func (m *Manager) measureEncoderSessions(ctx context.Context, backend string) int {
 	if backend != AccelNVENC {
 		return 0
@@ -57,7 +57,7 @@ func (m *Manager) measureEncoderSessions(ctx context.Context, backend string) in
 	if st.hw.Name != AccelNVENC {
 		return 0
 	}
-	for _, sessions := range []int{mostAutomaticEncodes, 12, 8, 5, 3} {
+	for _, sessions := range []int{mostAutomaticEncodes, 12, 8, 5, 3, leastAutomaticEncodes} {
 		args := []string{"-v", "error", "-nostdin", "-f", "lavfi", "-i", "color=size=640x360:rate=30,format=yuv420p"}
 		for range sessions {
 			args = append(args, "-map", "0:v", "-frames:v", "15", "-c:v", "h264_nvenc")
@@ -76,7 +76,7 @@ func (m *Manager) measureEncoderSessions(ctx context.Context, backend string) in
 			return 0
 		}
 	}
-	return leastAutomaticEncodes
+	return 0
 }
 
 // EncoderLimitStatus reports the enforced limit and whether an automatic

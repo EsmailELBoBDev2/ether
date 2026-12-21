@@ -1,11 +1,14 @@
 package transcode
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/hoststat"
 )
 
@@ -57,6 +60,30 @@ func TestAutomaticEncoderLimit(t *testing.T) {
 	m.cfg.MaxTranscodes = config.AutomaticTranscodes
 	if got := m.EncoderLimitStatus(); got != (EncoderLimitStatus{Effective: 2, Automatic: true}) {
 		t.Errorf("automatic fallback status = %+v", got)
+	}
+}
+
+func TestEncoderLimitNVENCSessionsNeedASuccessfulProbe(t *testing.T) {
+	for _, driverLimit := range []int{0, 2, 5} {
+		t.Run(fmt.Sprint(driverLimit), func(t *testing.T) {
+			m, _, _ := ledgerManager(8)
+			m.editTestState(func(st *hardwareState) { st.hw = core.HWAccel{Name: AccelNVENC} })
+			m.runner = &fakeRunner{runFunc: func(_ context.Context, cmd Command) error {
+				var sessions int
+				for _, arg := range cmd.Args {
+					if arg == "h264_nvenc" {
+						sessions++
+					}
+				}
+				if sessions > driverLimit {
+					return errors.New("the driver refused another encoder")
+				}
+				return nil
+			}}
+			if got := m.measureEncoderSessions(t.Context(), AccelNVENC); got != driverLimit {
+				t.Fatalf("measured %d sessions, want %d", got, driverLimit)
+			}
+		})
 	}
 }
 

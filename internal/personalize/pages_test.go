@@ -395,6 +395,85 @@ func TestPageRowsBuiltForThePageAndScope(t *testing.T) {
 
 }
 
+type recentBatchContextKey struct{}
+
+type recentBatchCatalog struct {
+	core.Catalog
+	completed []int
+	fail      bool
+}
+
+func (c *recentBatchCatalog) DeferLibraryRowFacts(ctx context.Context) (context.Context, func([][]core.Title) error) {
+	return context.WithValue(ctx, recentBatchContextKey{}, true), func(pages [][]core.Title) error {
+		c.completed = append(c.completed, len(pages))
+		if c.fail {
+			return core.ErrNotAvailable
+		}
+		for _, page := range pages {
+			page[0].AddedAt = testNow.Add(time.Duration(page[0].Key.TMDB()) * time.Hour)
+		}
+		return nil
+	}
+}
+
+func TestPageRowsBatchRecentlyAddedAcrossRules(t *testing.T) {
+	perLibrary := prow(KindRecentlyAdded, core.PlacementAuto, 0)
+	perLibrary.Scope = core.RowScope{Libraries: []core.LibraryID{1}, PerLibrary: true}
+	merged := prow(KindRecentlyAdded, core.PlacementAuto, 0)
+	merged.Scope = core.RowScope{Libraries: []core.LibraryID{1, 2}}
+	pl := &pagePlan{
+		key: core.PageHome,
+		derived: []*rule{
+			{RowID: perLibrary.ID, Status: "eligible", row: &perLibrary},
+			{RowID: merged.ID, Status: "eligible", row: &merged},
+		},
+		libraries: map[core.LibraryID]core.PageLibrary{
+			1: {ID: 1, Name: "First", MediaType: core.TypeMovie, Caps: []string{core.CapMovies, core.CapEpisodes, core.CapShelves}},
+			2: {ID: 2, Name: "Second", MediaType: core.TypeMovie, Caps: []string{core.CapMovies, core.CapEpisodes, core.CapShelves}},
+		},
+	}
+	for _, tc := range []struct {
+		name string
+		app  string
+		fail bool
+	}{
+		{name: "Vela", app: "vela"},
+		{name: "Plex", app: "plex"},
+		{name: "retry", app: "vela", fail: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			catalog := &recentBatchCatalog{fail: tc.fail}
+			var regularReads int
+			engine := &Engine{catalog: catalog, opts: Options{BrowsePageLibrary: func(ctx context.Context, id core.LibraryID, q core.BrowseQuery) (core.Page, error) {
+				if q.Sort != core.SortAdded || q.Limit != pageRowListLen || !q.NoTotal || !q.Filter.KnownAddedDate || core.CatalogViewerID(ctx) != 1 {
+					t.Fatalf("window query changed: %+v", q)
+				}
+				title := core.Title{Key: core.MovieKey(int64(id)), Type: core.TypeMovie}
+				if ctx.Value(recentBatchContextKey{}) == nil {
+					regularReads++
+					title.AddedAt = testNow.Add(time.Duration(id) * time.Hour)
+				}
+				return core.Page{Items: []core.Title{title}}, nil
+			}}}
+			rows := engine.pageRows(core.WithLiveApp(t.Context(), tc.app), pl, emptyModel(), nil, &core.User{ID: 1}, "")
+			if !slices.Equal(catalog.completed, []int{3}) {
+				t.Fatalf("completion windows = %v, want one batch of three windows", catalog.completed)
+			}
+			wantRegularReads := 0
+			if tc.fail {
+				wantRegularReads = 3
+			}
+			if regularReads != wantRegularReads {
+				t.Fatalf("independent reads = %d, want %d", regularReads, wantRegularReads)
+			}
+			if len(rows) != 2 || rows[0].id != perLibrary.ID+"@1" || rows[1].id != merged.ID || len(rows[0].items) != 1 || len(rows[1].items) != 2 ||
+				rows[0].items[0].t.Key != core.MovieKey(1) || rows[1].items[0].t.Key != core.MovieKey(2) || rows[1].items[1].t.Key != core.MovieKey(1) {
+				t.Fatalf("row membership, identity or order changed: %+v", rows)
+			}
+		})
+	}
+}
+
 func TestSuppressedEngineRowWhenThePageBuildsItsOwn(t *testing.T) {
 	day := prow(KindTrending, core.PlacementAuto, 0)
 	day.Source.Params = map[string]string{"window": "day"}

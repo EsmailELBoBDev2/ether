@@ -174,6 +174,10 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		ctx = context.WithValue(ctx, listDisplayFactsKey{}, factsVisibility)
 		bkey += "|list-display"
 	}
+	voteCountSample := q.VoteCountSample && q.Sort == core.SortPopularity && (q.Filter.Type == core.TypeMovie || q.Filter.Type == core.TypeShow)
+	if voteCountSample {
+		ctx = context.WithValue(ctx, voteCountSampleKey{}, true)
+	}
 	liveLabels := c.hasLiveCollectionLabels(q.Filter)
 	cacheable := !filterHasViewerState(q.Filter) && q.Filter.CollectionMembers == 0 && (!liveLabels || labelEpoch != 0)
 	// An export page holds partial titles (ListRows) and is read once per
@@ -182,7 +186,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	// A page read while series counts are deferred (DeferSearchShowCounts)
 	// lacks them until the caller completes the page; it never fills the cache.
 	deferredCounts := ctx.Value(searchShowCountsKey{}) != nil
-	pageCacheable := cacheable && !liveLabels && !listRows && len(q.SortTerms) == 0 && !deferredCounts
+	pageCacheable := cacheable && !liveLabels && !listRows && len(q.SortTerms) == 0 && !deferredCounts && !voteCountSample
 	// A ranking window (core.WithRankingCandidates) reads its titles
 	// partial and caches that page apart, under rkey; a full page serves it.
 	var rank *rankProjection

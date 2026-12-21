@@ -391,6 +391,9 @@ type BrowseQuery struct {
 	// ListPolicyFacts reads title rows and only the extra facts the active
 	// catalogue and viewer policies need. Use it for cards with no fact filters.
 	ListPolicyFacts bool
+	// VoteCountSample reads the ordered popularity window for a rating
+	// threshold. Its rows are for sampling vote counts, not for display.
+	VoteCountSample bool
 }
 
 // ListRows asks a key-ordered Browse page for a whole-library export's rows:

@@ -26,6 +26,8 @@ const SweepStudio = "Sweep Studio"
 // SweepVelaTitleRow is the stocked Home title row visited by the sweep.
 const SweepVelaTitleRow = "rmatmovi0"
 
+const plexMovieSectionHubs = "/hubs/sections/{movieSection}?count=12&includeMeta=1&excludeFields=summary&includeLibraryPlaylists=1"
+
 func sweepFixtureSteps(client Client) []Step {
 	switch client.Surface {
 	case "console":
@@ -220,8 +222,21 @@ func DiscoverStockedPlexHub(vars map[string]string, body []byte) {
 
 // Fixture-backed reads must exercise the populated route, including the
 // second hub page. Leave ordinary sweep status and body checks in place.
-func sweepFixtureContract(step Step) Step {
+func sweepFixtureContract(request sweepRequest) Step {
+	step := request.step
 	switch {
+	case request.restricted && request.key.Surface == "plex" && request.key.Method == http.MethodGet &&
+		step.Path == plexMovieSectionHubs && (request.client.Name == "plex-web" || request.client.Name == "plex-android"):
+		step.ExpectedStatus = http.StatusOK
+		step.requireCompleteHome = true
+		step.Accept = func(body []byte) bool {
+			var page struct {
+				MediaContainer struct {
+					Hub []json.RawMessage
+				}
+			}
+			return json.Unmarshal(body, &page) == nil && len(page.MediaContainer.Hub) == 3
+		}
 	case step.Path == "{hubMore}" || step.Path == "{hubMoreP2}" ||
 		strings.Contains(step.Path, "{studio}"):
 		step.ExpectedStatus = http.StatusOK

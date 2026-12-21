@@ -3,10 +3,44 @@ package perfharness
 import (
 	"fmt"
 	"io"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
 )
+
+func TestRestrictedPlexMovieSectionSweepRequiresThreeHubs(t *testing.T) {
+	const full = `{"MediaContainer":{"size":3,"Hub":[{},{},{}]}}`
+	const nested = `{"MediaContainer":{"size":1,"Hub":[{"Metadata":[{},{},{}]}]}}`
+	var covered int
+	for _, client := range MatrixClients(false, false) {
+		if client.Name != "plex-web" && client.Name != "plex-android" {
+			continue
+		}
+		for _, step := range client.Steps {
+			if step.Name != "/hubs/sections/movies" {
+				continue
+			}
+			covered++
+			request := sweepRequest{key: MatrixRouteKey{Surface: "plex", Method: http.MethodGet}, client: client, step: step, restricted: true}
+			checked := sweepFixtureContract(request)
+			if checked.Path != plexMovieSectionHubs || checked.ExpectedStatus != http.StatusOK ||
+				checked.ColdHome || !checked.requireCompleteHome || checked.Accept == nil {
+				t.Fatalf("%s lost the exact regular-cache fixture contract", client.Name)
+			}
+			if !checked.Accept([]byte(full)) || checked.Accept([]byte(nested)) {
+				t.Errorf("%s did not check the top-level Hub array", client.Name)
+			}
+			request.restricted = false
+			if sweepFixtureContract(request).requireCompleteHome {
+				t.Errorf("%s changed the owner request", client.Name)
+			}
+		}
+	}
+	if covered != 2 {
+		t.Fatalf("expected Web and Android requests, got %d", covered)
+	}
+}
 
 func TestRouteSweepFingerprintEvidence(t *testing.T) {
 	small := SweepSample{Work: SweepWork{Statements: map[string]SweepStatementWork{

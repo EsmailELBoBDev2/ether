@@ -53,8 +53,9 @@ type Step struct {
 	// fills. The gate checks the bound instead of comparing scales.
 	RowsBound int
 	// WritesBound overrides protocol allowances, including an explicit zero.
-	WritesBound *int64
-	ColdHome    bool
+	WritesBound         *int64
+	ColdHome            bool
+	requireCompleteHome bool // require a complete response without changing its cache key
 	// Export marks a step whose response is the whole library by design
 	// (an IPTV app's VOD list): its work grows with what it renders, so
 	// the gate compares work per response byte instead of per request.
@@ -262,7 +263,7 @@ func plexClient(name, product, platform, device string) Client {
 		{Name: "plugin Home", Class: classHome, Path: "/hubs/promoted?contentDirectoryID={pluginSection}&pinnedContentDirectoryID={pluginSection}&count=12"},
 		{Name: "plugin Recommended", Class: classHome, Path: "/hubs/sections/{pluginSection}?count=12"},
 		{Name: "plugin collection Recommended", Class: classHome, Path: "/hubs/sections/{pluginCollectionSection}?count=12"},
-		{Name: "/hubs/sections/movies", Class: classHome, Path: "/hubs/sections/{movieSection}?count=12&includeMeta=1&excludeFields=summary&includeLibraryPlaylists=1", Discover: discoverPlexHubMore},
+		{Name: "/hubs/sections/movies", Class: classHome, Path: plexMovieSectionHubs, Discover: discoverPlexHubMore},
 		{Name: "/hubs/sections/shows", Class: classHome, Path: "/hubs/sections/{showSection}?count=12&includeMeta=1&excludeFields=summary"},
 		{Name: "movies all titleSort p1", Class: classBrowse, Path: "/library/sections/{movieSection}/all?type=1&sort=titleSort&X-Plex-Container-Start=0" + page, Discover: combineDiscover(discoverPlexItem("movieKey", "movie"), discoverPlexItemBatch("movieBatch100", "movie", 100))},
 		{Name: "movies all titleSort deep", Class: classBrowse, Path: "/library/sections/{movieSection}/all?type=1&sort=titleSort&X-Plex-Container-Start=6000" + page},

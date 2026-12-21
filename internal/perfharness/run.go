@@ -81,6 +81,7 @@ type requestOutcome struct {
 // Fixed verdicts for a 2xx response the step did not accept.
 const (
 	sweepColdHomeIncomplete = "cold Home did not complete"
+	sweepSectionIncomplete  = "restricted movie section did not complete"
 	sweepProtocolRejected   = "protocol rejected the request"
 )
 
@@ -419,6 +420,8 @@ func (r *Runner) doAt(ctx context.Context, phase string, c Client, s *session, s
 	}
 	if st.ColdHome && resp.Header.Get("X-Ether-Home-Partial") == "1" {
 		res.Err = sweepColdHomeIncomplete
+	} else if st.requireCompleteHome && resp.Header.Get("X-Ether-Home-Partial") == "1" {
+		res.Err = sweepSectionIncomplete
 	} else if st.Accept != nil && !st.Accept(buf) {
 		res.Err = sweepProtocolRejected
 	}

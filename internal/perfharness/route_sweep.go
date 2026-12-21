@@ -435,7 +435,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal, restricted View
 					} else if predecessorUnsettled {
 						sample.Issue = "cold request did not settle"
 					} else if request.skip == "" && pathOK {
-						step := sweepFixtureContract(request.step)
+						step := sweepFixtureContract(request)
 						step.Name = request.key.Method + " " + request.key.Pattern
 						if phase == "cold" && worker.BeforeCold != nil {
 							worker.BeforeCold()
@@ -452,7 +452,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal, restricted View
 							// the shared report limited to status and error category.
 							sample.Issue = fmt.Sprintf("request failed (HTTP %d)", res.Status)
 							switch res.Err {
-							case sweepColdHomeIncomplete, sweepProtocolRejected:
+							case sweepColdHomeIncomplete, sweepSectionIncomplete, sweepProtocolRejected:
 								// The harness's own fixed verdicts carry no response data.
 								sample.Issue += ": " + res.Err
 							}

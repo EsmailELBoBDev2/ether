@@ -42,7 +42,7 @@ func TestAdoptionMigration(t *testing.T) {
 	}
 }
 
-func noRemoval(context.Context, string, string) (bool, error) { return false, nil }
+func noRemoval(context.Context, string, string, string) (bool, error) { return false, nil }
 
 func TestAdoptionSettlement(t *testing.T) {
 	for _, tc := range []struct {
@@ -97,6 +97,36 @@ func TestAdoptionSettlement(t *testing.T) {
 				t.Error("dispatch still open")
 			}
 		})
+	}
+}
+
+func TestAdoptionRejectsPublicDescriptorForPersistedPrivateDispatch(t *testing.T) {
+	s, db, clock := newTestStore(t)
+	ctx := t.Context()
+	j := runningJob(t, s, clock, 915)
+	req := dispatchFor(j, "acct", hashA)
+	req.Private = true
+	d := must(s.BeginDispatch(ctx, req))
+	asJob(t, s, j, JobQueued, time.Time{})
+	clock.db = d.ReadAt
+	out := must(s.SettleDispatch(ctx, leader, Settlement{DispatchID: d.ID, Reading: complete(clock.db, ItemUsable, "T1")}, park))
+	if !out.Adopt {
+		t.Fatalf("expected adoption handoff: %+v", out)
+	}
+	j = rerun(t, s, clock, j.ID)
+	ref := ItemRef{ProviderID: d.ProviderID, CredentialFP: d.CredentialFP, InfoHash: d.ContentKey, ItemID: "T1"}
+	check(t, s.ProtectAdoption(ctx, j, ref, noRemoval))
+	pub := pubFor(d, "T1")
+	pub.Hold.VaultKey = "public-twin"
+	vaultRow(t, db, pub.Hold.VaultKey)
+	in := Settlement{DispatchID: d.ID, Publication: pub, Reading: Reading{State: ReadAdoption, At: clock.db, Item: ItemUsable, ItemID: "T1"}}
+	before := snapshot(t, db)
+	if _, err := s.SettleDispatch(ctx, inline(j), in, park); !errors.Is(err, ErrStale) || snapshot(t, db) != before {
+		t.Fatalf("public descriptor changed the binding or dispatch: %v", err)
+	}
+	must(db.ExecContext(ctx, `UPDATE vault_releases SET private=1 WHERE key=?`, pub.Hold.VaultKey))
+	if got := must(s.SettleDispatch(ctx, inline(j), in, park)); !got.Bound {
+		t.Fatalf("private descriptor could not bind: %+v", got)
 	}
 }
 
@@ -191,8 +221,8 @@ func TestAdoptionOrder(t *testing.T) {
 					t.Fatal("protected before adoption")
 				}
 			}
-			read := func(ctx context.Context, account, item string) (bool, error) {
-				if account != ref.CredentialFP || item != ref.ItemID || !must(remover.ItemProtected(ctx, ref)) {
+			read := func(ctx context.Context, account, item, hash string) (bool, error) {
+				if account != ref.CredentialFP || item != ref.ItemID || hash != ref.InfoHash || !must(remover.ItemProtected(ctx, ref)) {
 					t.Fatal("reference not visible before read")
 				}
 				if tc.failed {

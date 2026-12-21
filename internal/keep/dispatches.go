@@ -372,7 +372,7 @@ type ItemRef struct {
 // debrid.Service.RemovalStarted read. Call once per intended item of the
 // same hash, outside the publication transaction. On any error retry
 // without publishing. Leaving running ends protection, even on recovery.
-func (s *Store) ProtectAdoption(ctx context.Context, j Job, ref ItemRef, removalStarted func(context.Context, string, string) (bool, error)) error {
+func (s *Store) ProtectAdoption(ctx context.Context, j Job, ref ItemRef, removalStarted func(context.Context, string, string, string) (bool, error)) error {
 	hash := strings.ToLower(ref.InfoHash)
 	if s.db != s.pool || !validHash(hash) || ref.CredentialFP == "" || ref.ItemID == "" || removalStarted == nil {
 		return fmt.Errorf("keep: invalid adoption")
@@ -388,7 +388,7 @@ func (s *Store) ProtectAdoption(ctx context.Context, j Job, ref ItemRef, removal
 		append([]any{hash, j.ID, j.OwnerNode, hash}, args...)...)); err != nil {
 		return err
 	}
-	started, err := removalStarted(ctx, ref.CredentialFP, ref.ItemID)
+	started, err := removalStarted(ctx, ref.CredentialFP, ref.ItemID, hash)
 	if err != nil {
 		return err
 	}

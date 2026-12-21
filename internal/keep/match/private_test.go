@@ -125,7 +125,7 @@ func TestPrivateSearchAndPass(t *testing.T) {
 			}
 			res := resolver.New(debrid.NewIndexer(index, svc), nil, db, cfg, resolver.Options{Vault: v})
 			defer res.Close()
-			s := Sources{RemovalStarted: svc.RemovalStarted, Store: st, Vault: v, Title: func(context.Context, core.RatingKey) (*core.Title, error) { return title, nil }, Search: res.SearchForKeep, Inventories: svc.KeepInventories}
+			s := Sources{RemovalStarted: svc.KeepAdoptionRemovalStarted, Store: st, Vault: v, Title: func(context.Context, core.RatingKey) (*core.Title, error) { return title, nil }, Search: res.SearchForKeep, Inventories: svc.KeepInventories}
 			j = leaseJob(t, s, j)
 			rows, err := s.Search(ctx, title, k.Profile)
 			check(t, err)

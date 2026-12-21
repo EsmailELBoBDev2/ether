@@ -5,6 +5,8 @@ import (
 	"errors"
 	"slices"
 	"strings"
+
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // Keep's protection of provider items it holds or may hold. The removal
@@ -188,7 +190,7 @@ func (s *Service) keepRemovalEntries() []*entry {
 // KeepAdoptionRemovalStarted checks all credentials of the same provider
 // kind that could name the item. Keep's account reads lack a current
 // credential binding, so they cannot prove two configured keys independent.
-func (s *Service) KeepAdoptionRemovalStarted(ctx context.Context, credentialFP, itemID string) (bool, error) {
+func (s *Service) KeepAdoptionRemovalStarted(ctx context.Context, credentialFP, itemID, hash string) (bool, error) {
 	var kind string
 	entries := s.keepRemovalEntries()
 	for _, e := range entries {
@@ -214,7 +216,20 @@ func (s *Service) KeepAdoptionRemovalStarted(ctx context.Context, credentialFP, 
 			return started, err
 		}
 	}
-	return false, nil
+	// A prior credential can be gone from configuration while its intent
+	// still authorizes a delete. Walk only the indexed outstanding states.
+	ready, err := store.Applied(ctx, s.db, "debrid", 12)
+	if err != nil || !ready {
+		return true, err
+	}
+	const bound = 64
+	var count, matches int
+	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(CASE WHEN provider_kind=? AND
+ (item_id=? OR (`+removalQueuedRows+` AND alt_id=?) OR info_hash=?) THEN 1 END)
+FROM (SELECT provider_kind, item_id, item_kind, alt_id, info_hash FROM debrid_claims
+ WHERE `+keepRemovingRows+` AND claim_id>'' ORDER BY claim_id LIMIT ?) AS pending`,
+		kind, itemID, itemID, strings.ToLower(hash), bound+1).Scan(&count, &matches)
+	return err != nil || matches != 0 || count > bound, err
 }
 
 // removalQueuedRows is a TorBox queued entry's claim, which names no item

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -202,6 +203,12 @@ func (s *Service) RecoverKeepRemovals(ctx context.Context, clock func(context.Co
 			settleErr = err
 		}
 		next := now.Add(keepRemovingBackoff)
+		if retry := core.SourceRetryAt(res.Err); retry.After(next) {
+			next = retry
+		}
+		if stored := next.Truncate(time.Millisecond); stored.Before(next) {
+			next = stored.Add(time.Millisecond)
+		}
 		if err := s.writeRemovingLookup(ctx, r.claim, r.started, next, exec); err != nil {
 			return page, errors.Join(settleErr, err)
 		}

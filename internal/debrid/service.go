@@ -127,7 +127,8 @@ type Service struct {
 	// claims writes the add claims (claims.go); nil without a database.
 	claims *claimWriter
 	// claimsStart is when this run started, for the stale-row sweep.
-	claimsStart time.Time
+	claimsStart       time.Time
+	claimCleanupReady atomic.Bool
 	// keepAdds switches Keep adds per provider class (keep_admission.go).
 	keepAdds keepSwitch
 	// keepBeforeSend, when set by a test, runs at the last check before a
@@ -414,7 +415,9 @@ func NewService(cfg config.Debrid, opts Options) *Service {
 	s.claims.markStale(opts.InstallID, "", s.claimsStart)
 	s.UpdateConfig(cfg)
 	s.preloadPayloadMeta()
-	s.startClaimCleanup("")
+	if opts.KeepRemovalNotifyTx == nil {
+		s.startClaimCleanup("")
+	}
 	return s
 }
 

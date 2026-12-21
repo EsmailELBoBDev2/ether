@@ -269,6 +269,41 @@ func TestKeepRemovalRecoveryBackoffOnRow(t *testing.T) {
 	}
 }
 
+func TestKeepRemovalRecoveryPersistsProviderRetryAfter(t *testing.T) {
+	db := store.OpenTest(t)
+	now := time.Date(2026, 12, 19, 16, 0, 0, 0, time.UTC)
+	ctx := t.Context()
+	requests := 0
+	cfg := config.Debrid{Providers: []config.DebridProvider{{ID: "tb", Kind: config.DebridTorBox, APIKey: testKey, Enabled: true}}}
+	newService := func() *Service {
+		s := NewService(cfg, Options{DB: db, InstallID: claimTestInstall, Now: func() time.Time { return now },
+			ProviderOptions: ProviderOptions{BaseURL: "https://provider.invalid", HTTPClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				requests++
+				return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"1800"}},
+					Body: io.NopCloser(strings.NewReader(`{"success":false,"error":"RATE_LIMITED"}`)), Request: r}, nil
+			})}}})
+		s.cleanups.Wait()
+		t.Cleanup(func() { s.Close() })
+		return s
+	}
+	first := newService()
+	insertClaim(t, db, removingClaim{id: "throttled", provider: "tb", kind: config.DebridTorBox, account: first.entryByID("tb").accountFP(),
+		hash: testHash, install: "another", itemKind: itemTorrent, item: "5", state: removeStarting, started: now.Add(-time.Hour).UnixMilli()})
+	until := now.Add(30 * time.Minute)
+	page, err := first.RecoverKeepRemovals(ctx, func(context.Context) (time.Time, error) { return now, nil }, "", 10, nil)
+	if err != nil || !page.NextAt.Equal(until) || requests != 1 {
+		t.Fatalf("Retry-After deadline: %+v, %v, %d requests", page, err, requests)
+	}
+	first.Close()
+	afterRestart := newService()
+	page, err = afterRestart.RecoverKeepRemovals(ctx, func(context.Context) (time.Time, error) {
+		return until.Add(-time.Millisecond), nil
+	}, "", 10, nil)
+	if err != nil || !page.NextAt.Equal(until) || requests != 1 {
+		t.Fatalf("retry after restart: %+v, %v, %d requests", page, err, requests)
+	}
+}
+
 // A next lookup time that cannot be written is an error, not a backoff
 // that only this pass knows. (SQLite: a trigger refuses the write.)
 func TestKeepRemovalRecoveryBackoffWriteFails(t *testing.T) {
@@ -384,6 +419,13 @@ func TestKeepRemovalIntentWakesAfterCommit(t *testing.T) {
 			}
 			wakes := make(chan struct{}, 1)
 			defer s.SubscribeKeepRemovals(func() { wakes <- struct{}{} })()
+			if tc.publish {
+				beforeReady := &claimAttempt{id: tc.id, scope: &claimScope{svc: s, w: s.claims, now: func() time.Time { return now }}}
+				if beforeReady.markRemoving(ctx) || len(wakes) != 0 {
+					t.Fatal("committed a removal before the notification bus was ready")
+				}
+				s.StartDeferredClaimCleanup()
+			}
 			attempt := &claimAttempt{id: tc.id, scope: &claimScope{svc: s, w: s.claims, now: func() time.Time { return now }}}
 			if got := attempt.markRemoving(ctx); got != tc.publish {
 				t.Fatalf("intent committed %t, want %t", got, tc.publish)
@@ -403,7 +445,7 @@ func TestKeepRemovalIntentWakesAfterCommit(t *testing.T) {
 }
 
 func TestKeepRemovalAndAdoptionAcrossUnmappedCredentials(t *testing.T) {
-	for _, order := range []string{"binding first", "removal intent first"} {
+	for _, order := range []string{"binding first", "removal intent first", "prior key removal intent first"} {
 		t.Run(order, func(t *testing.T) {
 			db := store.OpenTest(t)
 			ctx := t.Context()
@@ -427,9 +469,32 @@ func TestKeepRemovalAndAdoptionAcrossUnmappedCredentials(t *testing.T) {
 				insertClaim(t, db, removingClaim{id: "removal", provider: "a", kind: kind, account: a, hash: testHash,
 					install: claimTestInstall, itemKind: itemTorrent, item: "7", state: removeStarting, started: now.UnixMilli()})
 			}
-			if order == "removal intent first" {
+			if order != "binding first" {
 				mark()
-				if started, err := s.KeepAdoptionRemovalStarted(ctx, b, "7"); !started || err != nil {
+				if order == "prior key removal intent first" {
+					s.UpdateConfig(config.Debrid{Providers: []config.DebridProvider{
+						{ID: "a", Kind: kind, APIKey: testKey + "-rotated", Enabled: true},
+						{ID: "b", Kind: kind, APIKey: testKey + "-alias", Enabled: true},
+					}})
+					for _, identity := range [][2]string{{"7", strings.Repeat("cd", 20)}, {"8", testHash}} {
+						if started, err := s.KeepAdoptionRemovalStarted(ctx, b, identity[0], identity[1]); !started || err != nil {
+							t.Fatalf("rotated key intent missed by item/hash %v: %t, %v", identity, started, err)
+						}
+					}
+					// Recovery may settle the old key kept after the no-send
+					// interval. A completed keep no longer blocks adoption.
+					page, err := s.RecoverKeepRemovals(ctx, func(context.Context) (time.Time, error) {
+						return now.Add(keepRemovingAge), nil
+					}, "", 10, nil)
+					if err != nil || len(page.Leftovers) != 1 || page.Leftovers[0].Reason != KeepLeftoverNoAccount {
+						t.Fatalf("rotated key recovery = %+v, %v", page, err)
+					}
+					if started, err := s.KeepAdoptionRemovalStarted(ctx, b, "7", testHash); started || err != nil {
+						t.Fatalf("settled kept intent still blocks adoption: %t, %v", started, err)
+					}
+					return
+				}
+				if started, err := s.KeepAdoptionRemovalStarted(ctx, b, "7", testHash); !started || err != nil {
 					t.Fatalf("alias missed committed removal: %t, %v", started, err)
 				}
 				return

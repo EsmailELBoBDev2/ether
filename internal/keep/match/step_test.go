@@ -88,7 +88,7 @@ func TestMultiSeasonPack(t *testing.T) {
 	}
 }
 
-func noRemoval(context.Context, string, string) (bool, error) { return false, nil }
+func noRemoval(context.Context, string, string, string) (bool, error) { return false, nil }
 
 func fixture(t *testing.T) (Sources, keep.Job) {
 	ctx := t.Context()

@@ -28,7 +28,7 @@ type Sources struct {
 	ResumeSelection   func(context.Context, string, debrid.KeepResume) error
 	Add               func(context.Context, string, debrid.KeepAdd) (debrid.KeepReceipt, error)
 	Claim             func(context.Context, string, string, string, string, string) (debrid.KeepClaim, bool, error)
-	RemovalStarted    func(context.Context, string, string) (bool, error)
+	RemovalStarted    func(context.Context, string, string, string) (bool, error)
 	InstallID         string
 	Download          func() bool
 	Store             *keep.Store
@@ -173,13 +173,19 @@ func (p *pass) Run(ctx context.Context, j keep.Job) (out runner.Result) {
 	// The ordinary matcher treats a torrent waiting for selection as
 	// downloading. Finish our own selection before that exit, using the
 	// original target even if the release has left the search results.
-	if p.ResumeSelection != nil && j.Adds > 0 && j.Kind != keep.JobPutBack {
+	if p.Add != nil || p.ResumeSelection != nil {
 		open, err := p.Store.TitleDispatches(ctx, j.KeepID, j.TitleKey)
 		if err != nil {
 			return runner.Result{Err: err}
 		}
 		for _, d := range open {
-			if !d.Unreadable && d.JobID == j.ID && d.State == keep.DispatchResumeReady && d.Charged {
+			if d.Unreadable {
+				continue
+			}
+			if d.Private {
+				core.NotePrivateHashes(ctx, []string{d.ContentKey})
+			}
+			if p.ResumeSelection != nil && j.Kind != keep.JobPutBack && j.Adds > 0 && d.JobID == j.ID && d.State == keep.DispatchResumeReady && d.Charged {
 				return p.resume(stepCtx, j, d)
 			}
 		}

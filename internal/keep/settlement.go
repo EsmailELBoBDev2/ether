@@ -195,7 +195,7 @@ func (s *Store) SettleDispatch(ctx context.Context, by Settler, in Settlement, n
 			}
 		}
 		var r Route
-		described := false
+		described, descriptorPrivate := false, false
 		if p := in.Publication; p != nil {
 			if p.Hold.Protocol != core.ProtocolTorrent || strings.ToLower(strings.TrimSpace(p.Hold.ContentKey)) != d.ContentKey {
 				return fmt.Errorf("keep: publication of other content")
@@ -205,7 +205,7 @@ func (s *Store) SettleDispatch(ctx context.Context, by Settler, in Settlement, n
 			// Whatever origin the decision gives the route later, its live
 			// descriptor is locked now, in order.
 			if p.Hold.VaultKey != "" {
-				if described, err = st.lockLive(ctx, p.Hold.VaultKey); err != nil {
+				if described, descriptorPrivate, err = st.lockLive(ctx, p.Hold.VaultKey); err != nil {
 					return err
 				}
 			}
@@ -280,6 +280,9 @@ func (s *Store) SettleDispatch(ctx context.Context, by Settler, in Settlement, n
 			j = addAttempt(j, id, outcome)
 		}
 		if dec.Action == DispatchBind && j.active() && out.Current {
+			if d.Private && !descriptorPrivate {
+				return ErrStale
+			}
 			if r.ItemID != dec.ItemID {
 				return ErrStale // the publication verified another item
 			}

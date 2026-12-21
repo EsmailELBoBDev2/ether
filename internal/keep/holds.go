@@ -200,7 +200,7 @@ func (s *Store) Publish(ctx context.Context, j Job, h Hold, r Route, b Binding) 
 		}
 		// Hold the live descriptor until retention can see the new binding.
 		if h.VaultKey != "" && (r.Origin == OriginServed || r.Origin == OriginMatched && h.Protocol == core.ProtocolTorrent) {
-			if live, err := st.lockLive(ctx, h.VaultKey); err != nil {
+			if live, _, err := st.lockLive(ctx, h.VaultKey); err != nil {
 				return err
 			} else if !live {
 				return ErrStale
@@ -253,16 +253,16 @@ func (s *Store) publishLocked(ctx context.Context, former int64, h Hold, r Route
 }
 
 // lockLive locks the live descriptor with key, if there is one, and
-// reports whether there is.
-func (s *Store) lockLive(ctx context.Context, key string) (bool, error) {
-	var live int
-	q := "SELECT 1 FROM vault_releases WHERE key=? AND dead=0 AND health<>?" + store.ForUpdate(store.DialectOf(s.pool))
-	if err := s.db.QueryRowContext(ctx, q, key, vault.HealthDead).Scan(&live); errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+// reports whether it exists and is private.
+func (s *Store) lockLive(ctx context.Context, key string) (live, private bool, err error) {
+	var privacy int
+	q := "SELECT private FROM vault_releases WHERE key=? AND dead=0 AND health<>?" + store.ForUpdate(store.DialectOf(s.pool))
+	if err := s.db.QueryRowContext(ctx, q, key, vault.HealthDead).Scan(&privacy); errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
 	} else if err != nil {
-		return false, err
+		return false, false, err
 	}
-	return true, nil
+	return true, privacy == 1, nil
 }
 
 // Bind changes only the choice. Revision one is the initial empty row.

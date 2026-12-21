@@ -12,6 +12,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/keep"
 	"github.com/braedonsaunders/ether/internal/keep/runner"
+	"github.com/braedonsaunders/ether/internal/vault"
 )
 
 var executionTime = time.Unix(1900000000, 0).UTC()
@@ -38,7 +39,7 @@ func execution(t *testing.T) (Sources, keep.Job) {
 	s.Claim = func(context.Context, string, string, string, string, string) (debrid.KeepClaim, bool, error) {
 		return debrid.KeepClaim{}, false, nil
 	}
-	s.RemovalStarted = func(context.Context, string, string) (bool, error) { return false, nil }
+	s.RemovalStarted = func(context.Context, string, string, string) (bool, error) { return false, nil }
 	return s, leaseJob(t, s, j)
 }
 
@@ -95,8 +96,8 @@ func TestExecuteReceipt(t *testing.T) {
 			a.Refresh = func(context.Context) debrid.KeepInventory { return a }
 			s.Inventories = func(context.Context) []debrid.KeepInventory { return []debrid.KeepInventory{a} }
 			protected := false
-			s.RemovalStarted = func(ctx context.Context, fp, id string) (bool, error) {
-				protected = fp == "cred" && id == "item" && must(s.Store.ItemProtected(ctx, keep.ItemRef{ProviderID: "one", InfoHash: rankedHash(0), ClaimID: "claim"}))
+			s.RemovalStarted = func(ctx context.Context, fp, id, hash string) (bool, error) {
+				protected = fp == "cred" && id == "item" && hash == rankedHash(0) && must(s.Store.ItemProtected(ctx, keep.ItemRef{ProviderID: "one", InfoHash: rankedHash(0), ClaimID: "claim"}))
 				return tc.name == "removing", nil
 			}
 			calls := 0
@@ -451,7 +452,7 @@ func TestExecuteSiblings(t *testing.T) {
 				return debrid.KeepReceipt{Sent: true, Outcome: debrid.KeepReady, ItemID: "item", Origin: "created", Proof: "strong", ClaimID: "claim"}, nil
 			}
 			checks := 0
-			s.RemovalStarted = func(context.Context, string, string) (bool, error) {
+			s.RemovalStarted = func(context.Context, string, string, string) (bool, error) {
 				checks++
 				if checks > 1 && mode == "read error" {
 					return false, debrid.ErrListIncomplete
@@ -555,7 +556,7 @@ func TestExecuteAdoption(t *testing.T) {
 			case "credentials":
 				a.CredentialFP = "changed"
 			case "removal":
-				s.RemovalStarted = func(context.Context, string, string) (bool, error) { return true, nil }
+				s.RemovalStarted = func(context.Context, string, string, string) (bool, error) { return true, nil }
 			}
 			a.Items = map[string][]debrid.KeepItem{rankedHash(0): items}
 			s.Inventories = func(context.Context) []debrid.KeepInventory { return []debrid.KeepInventory{a} }
@@ -595,6 +596,41 @@ func TestExecuteAdoption(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestExecuteAdoptionRestoresPersistedPrivacy(t *testing.T) {
+	ctx := t.Context()
+	t.Cleanup(core.ForgetPrivateHashes)
+	core.ForgetPrivateHashes()
+	s, j := execution(t)
+	s.Search = func(context.Context, *core.Title, string) ([]core.Release, error) {
+		rows := rankedRows(1)
+		rows[0].Private = true
+		return rows, nil
+	}
+	s.Add = func(ctx context.Context, id string, q debrid.KeepAdd) (debrid.KeepReceipt, error) {
+		check(t, authorize(ctx, id, q))
+		return debrid.KeepReceipt{Sent: true, Outcome: debrid.KeepPending, ItemID: "item"}, nil
+	}
+	j = leaseJob(t, s, settle(t, s, j, s.NewPass().Run(ctx, j)))
+	row := must(s.Store.TitleDispatches(ctx, j.KeepID, j.TitleKey))[0]
+	if !row.Private {
+		t.Fatal("private dispatch was not persisted")
+	}
+	core.ForgetPrivateHashes()
+	s.Search = func(context.Context, *core.Title, string) ([]core.Release, error) { return rankedRows(1), nil }
+	a := s.Inventories(ctx)[0]
+	a.Items = map[string][]debrid.KeepItem{row.ContentKey: {{ID: "item"}}}
+	s.Inventories = func(context.Context) []debrid.KeepInventory { return []debrid.KeepInventory{a} }
+	r := s.NewPass().Run(ctx, j)
+	if r.Settle == nil || r.Settle.Publication == nil {
+		t.Fatalf("no private adoption prepared: %+v", r)
+	}
+	entry := must(s.Vault.Entry(ctx, vault.Key(r.Settle.Publication.Hold.VaultKey)))
+	if !entry.Private {
+		t.Fatalf("public twin replaced the durable private classification: %+v", entry)
+	}
+	settle(t, s, j, r)
 }
 
 func TestExecuteDownloadRevoked(t *testing.T) {
@@ -683,7 +719,7 @@ func TestExecuteAdmission(t *testing.T) {
 			case "read only":
 				s.Add = nil
 				a.Items = map[string][]debrid.KeepItem{rankedHash(0): {{ID: "item"}}}
-				s.RemovalStarted = func(context.Context, string, string) (bool, error) { return true, nil }
+				s.RemovalStarted = func(context.Context, string, string, string) (bool, error) { return true, nil }
 			case "expiry unsent", "expiry rejected", "expiry failed":
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithCancel(ctx)

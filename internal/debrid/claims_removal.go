@@ -425,6 +425,9 @@ func (a *claimAttempt) markRemoving(ctx context.Context) bool {
 }
 
 func (s *Service) writeRemovalIntent(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	if !s.claimCleanupReady.Load() {
+		return nil, errKeepRemovalBusPending
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -445,6 +448,8 @@ func (s *Service) writeRemovalIntent(ctx context.Context, query string, args ...
 	}
 	return res, tx.Commit()
 }
+
+var errKeepRemovalBusPending = errors.New("debrid: removal notification bus is not ready")
 
 // mustRecord reports an inline decision in a cluster, or with Keep's
 // protection installed: another node's claims are not in memory and
@@ -696,6 +701,18 @@ func (s *Service) startClaimCleanup(nodeID string) {
 		defer end()
 		s.finishClaimCleanup(ctx, c)
 	}()
+}
+
+// StartDeferredClaimCleanup starts the fenced startup cleanup once the
+// cluster can deliver removal notifications to an already-running leader.
+func (s *Service) StartDeferredClaimCleanup() {
+	if s.opts.KeepRemovalNotifyTx == nil || !s.claimCleanupReady.CompareAndSwap(false, true) {
+		return
+	}
+	s.startClaimCleanup("")
+	if node := s.clusterNode(); node != nil {
+		s.startClaimCleanup(node.NodeID())
+	}
 }
 
 // startWork registers removal or selection work with parent's

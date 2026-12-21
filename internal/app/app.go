@@ -1284,6 +1284,7 @@ func (a *App) Run(ctx context.Context) error {
 		}
 		return err
 	}
+	a.debrid.StartDeferredClaimCleanup()
 	stopPlacement := a.startLiveTVPlacement(ctx)
 	defer a.stopStep("live TV placement", startup.StopWork{Kind: "live_tv"}, stopPlacement)
 	a.claimFromEnvironment(ctx)

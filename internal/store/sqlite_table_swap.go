@@ -37,7 +37,7 @@ import (
 //     of them, and none is ever passed over or thrown away. The cursor
 //     commits with each turn, so a restart continues where it stopped.
 //  3. The copy's statistics are taken from every row, outside the writer
-//     (analyzeTable). One short transaction then swaps the two tables: the
+//     (analyzeSwapTable). One short transaction then swaps the two tables: the
 //     table becomes <table>_swap_retired and the copy takes its name, the
 //     indexes swap names (writable_schema, so the copy's indexes keep the
 //     names and the text an offline upgrade gives them), the table's own
@@ -847,19 +847,45 @@ func repeatArg(v any, n int) []any {
 	return out
 }
 
-// exchange gives the copy statistics from every row, read outside the
-// writer, and swaps the tables in one short transaction.
-func (w tableSwap) exchange(ctx context.Context, db *sql.DB, plan swapPlan) error {
+// analyzeSwapTable analyses the copy in a private database even when it is
+// small. ANALYZE of each index in the live database reloads statistics for
+// the whole schema each time, so a small swap can still spend most of its
+// time analysing when the schema has many indexes.
+func (w tableSwap) analyzeSwapTable(ctx context.Context, db *sql.DB) error {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
 	}
-	_, _, err = analyzeTable(ctx, conn, w.swap)
-	conn.Close()
+	defer conn.Close()
+	path, large, err := copyCandidate(ctx, conn, w.swap)
 	if err != nil {
+		return err
+	}
+	if path != "" {
+		err := analyzeCopy(ctx, conn, path, w.swap)
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// Preserve in-place analysis for small swaps if scratch analysis
+		// cannot complete. Large swaps keep their existing error handling.
+		if large && !errors.Is(err, errNotCopyable) {
+			return fmt.Errorf("copy planner statistics for %s: %w", w.swap, err)
+		}
+	}
+	_, _, err = analyzeFull(ctx, conn, w.swap)
+	return err
+}
+
+// exchange gives the copy statistics from every row and swaps the tables
+// in one short transaction.
+func (w tableSwap) exchange(ctx context.Context, db *sql.DB, plan swapPlan) error {
+	if err := w.analyzeSwapTable(ctx, db); err != nil {
 		return fmt.Errorf("statistics of %s: %w", w.swap, err)
 	}
-	_, err = runOnlineStep(ctx, db, func(ctx context.Context, tx *sql.Tx) (bool, error) {
+	_, err := runOnlineStep(ctx, db, func(ctx context.Context, tx *sql.Tx) (bool, error) {
 		// The schema may have changed while the statistics were read.
 		if why, err := w.changed(ctx, tx, plan); err != nil || why != "" {
 			if err == nil {

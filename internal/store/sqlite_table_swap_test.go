@@ -302,6 +302,58 @@ INSERT INTO plugin_items VALUES ('before', 'Épopée');`)
 	}
 }
 
+func TestSmallIndexSwapAnalysesOutsideLiveDatabase(t *testing.T) {
+	ctx := t.Context()
+	path := releasedDatabase(t, `
+		CREATE TABLE swap_stats(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, score INTEGER NOT NULL);
+		CREATE INDEX swap_stats_kind ON swap_stats(kind);
+		INSERT INTO swap_stats VALUES(1,'movie',4),(7,'movie',5),(20,'show',6),(30,'show',7);`)
+	db := mustOpenOnline(t, path)
+	w := newTableSwap("swap_stats")
+	if err := w.begin(ctx, db, []SQLiteIndex{{
+		Name: "swap_stats_score",
+		DDL:  `CREATE INDEX swap_stats_score ON swap_stats(score)`,
+	}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.continueSwap(ctx, db); err != nil {
+		t.Fatalf("copy rows: %v", err)
+	}
+	exchangeCtx, queries := WithQueryStats(ctx)
+	queries.TrackAllStatements()
+	if err := w.continueSwap(exchangeCtx, db); err != nil {
+		t.Fatalf("exchange tables: %v", err)
+	}
+	reloaded := false
+	for _, statement := range queries.Statements() {
+		switch {
+		case statement.SQL == "ANALYZE sqlite_schema":
+			reloaded = true
+		case strings.HasPrefix(statement.SQL, "ANALYZE "):
+			t.Errorf("exchange analysed a live index: %s", statement.SQL)
+		}
+	}
+	if !reloaded {
+		t.Error("exchange did not reload live statistics")
+	}
+	if err := DrainOnlineWork(ctx, db); err != nil {
+		t.Fatalf("retire the old table: %v", err)
+	}
+	for _, index := range []struct{ name, want string }{
+		{"swap_stats_kind", "4 2"}, {"swap_stats_score", "4 1"},
+	} {
+		var stat string
+		err := db.QueryRowContext(ctx, `SELECT stat FROM sqlite_stat1 WHERE tbl='swap_stats' AND idx=?`, index.name).Scan(&stat)
+		if err != nil || stat != index.want {
+			t.Errorf("%s statistics = %q, %v, want %q", index.name, stat, err, index.want)
+		}
+		if n := onlineCount(t, db, `SELECT COUNT(*) FROM sqlite_stat4 WHERE tbl='swap_stats' AND idx=?`, index.name); n == 0 {
+			t.Errorf("%s has no sqlite_stat4 samples", index.name)
+		}
+	}
+	wantNoSwapLeft(t, db, w.table)
+}
+
 // The table is rebuilt beside itself in bounded turns while clients write,
 // across a restart, and ends with the migration's index, its statistics, its
 // trigger and view still pointing at it, and nothing of the swap left.

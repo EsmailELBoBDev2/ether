@@ -427,10 +427,14 @@ func (c *librariesConsole) decorateLocalized(ctx context.Context, lib core.Libra
 					dto.StoredItems = &stored
 					n, containers := kindLibraryCounts(decl, tally, stored)
 					dto.ItemCount, dto.ContainerCount = &n, containers
+					unlisted, _ := items.HasUnlisted(ctx, lib.ID)
+					if unlisted {
+						dto.ItemCount, dto.ContainerCount = nil, nil
+					}
 					switch {
 					case n == 0 || emptyByPolicy:
 						dto.NoVisibleTitles = true
-					case len(lib.Rules) > 0 || lib.VisibilityDefault == "hide":
+					case unlisted || len(lib.Rules) > 0 || lib.VisibilityDefault == "hide":
 						if len(decl.Levels) > 0 {
 							visible, pending, err := items.ConsoleHasVisible(ctx, lib, decl.Levels[0].Key)
 							dto.VisibilityPending = pending
@@ -1454,6 +1458,13 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 			}
 			hidden = mode == "hidden"
 		}
+		if p.Get("includeUnlisted") != "1" && p.Get("ruleVisibility") == "" {
+			policy, err = items.ApplyDiscoveryScope(ctx, source.ID, policy)
+			if err != nil {
+				libError(w, http.StatusInternalServerError, "Could not read catalogue visibility")
+				return
+			}
+		}
 		catalogueLoading, catalogueFailed := false, false
 		if lib.Source == core.LibraryPlugin && p.Get("ruleVisibility") == "" && p.Get("cursor") == "" && c.app.pluginsRT != nil && c.app.pluginsRT.mgr != nil && lib.PluginID != "" {
 			catalogueLoading, catalogueFailed = c.app.pluginsRT.mgr.PrepareLibraryCatalogues(r.Context(), lib)
@@ -1669,6 +1680,27 @@ func (c *librariesConsole) handleFacets(w http.ResponseWriter, r *http.Request) 
 		offset, _ := strconv.Atoi(p.Get("offset"))
 		order := p.Get("order")
 		includeDeclared := p.Get("declared") == "1" || strings.EqualFold(p.Get("declared"), "true")
+		discovery, err := items.ApplyDiscoveryScope(r.Context(), lib.ID, nil)
+		if err != nil {
+			libError(w, http.StatusInternalServerError, "Could not read catalogue visibility")
+			return
+		}
+		if discovery.HasPluginDiscoveryScope() && !includeDeclared && p.Get("includeUnlisted") != "1" {
+			page, err := items.FacetCollections(r.Context(), pluginitems.FacetCollectionsQuery{
+				LibraryID: lib.ID, Level: p.Get("level"), Policy: discovery,
+				FieldKey: field, Query: q, Offset: offset, Limit: limit, Order: order,
+			})
+			if err != nil {
+				libError(w, http.StatusInternalServerError, "Could not list filter values")
+				return
+			}
+			values := make([]pluginitems.FacetCount, 0, len(page.Items))
+			for _, b := range page.Items {
+				values = append(values, pluginitems.FacetCount{Value: b.ID, Count: b.Count})
+			}
+			libJSON(w, http.StatusOK, map[string]any{"field": field, "values": values, "truncated": page.More, "more": page.More})
+			return
+		}
 		if q != "" || offset > 0 || order != "" || includeDeclared {
 			if limit <= 0 {
 				limit = 40

@@ -67,6 +67,9 @@ func prepareUpsertItem(pluginID, kindKey, declHash string, v ValidatedItem) (pre
 	if it.AllowStereo {
 		p.flags |= itemFlagAllowStereo
 	}
+	if it.Hidden {
+		p.flags |= itemFlagHidden
+	}
 	if len(it.Members) > 0 {
 		refs := make([]core.ItemRef, len(it.Members))
 		for i, member := range it.Members {

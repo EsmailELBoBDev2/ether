@@ -356,7 +356,7 @@ func (s *Service) hydrateStoredPluginSearchPage(ctx context.Context, page *core.
 		}); ok {
 			views, err = source.StoredSearchTitles(hydrate, q, pluginKeys)
 		} else {
-			views, err = s.d.PluginLibraries.ItemsMany(hydrate, pluginKeys)
+			views, err = s.d.PluginLibraries.ItemsMany(core.WithPluginDiscovery(hydrate), pluginKeys)
 		}
 		if err != nil {
 			return err

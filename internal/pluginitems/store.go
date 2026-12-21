@@ -67,7 +67,10 @@ type SyncState struct {
 const itemColsBeforeFlags = `item_ref, seq, plugin_id, kind_key, library_id, external_id, parent_ref, level, idx, title, sort_title, summary, year, released, rating, playable, child_count, leaf_count, hints, fields, etag, unavailable, added_at, recording, updated_at, track_order`
 const itemCols = itemColsBeforeFlags + ", item_flags"
 
-const itemFlagAllowStereo = 1
+const (
+	itemFlagAllowStereo = 1
+	itemFlagHidden      = 2
+)
 
 func prefixedItemCols(prefix string) string {
 	parts := strings.Split(itemCols, ", ")
@@ -134,6 +137,7 @@ func scanItemRowExtra(sc rowScanner, extra ...any) (core.KindItem, core.LibraryI
 	}
 	it.Playable = playable != 0 && it.Unavailable == nil
 	it.AllowStereo = flags&itemFlagAllowStereo != 0
+	it.Hidden = flags&itemFlagHidden != 0
 	it.ChildCount = int(childCount)
 	it.LeafCount = int(leafCount)
 	if hintsRaw != "" && hintsRaw != "{}" {

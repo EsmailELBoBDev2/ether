@@ -44,6 +44,29 @@ func (f *Filter) WithPluginCatalogues(field string, sources []string) *Filter {
 	return out
 }
 
+// WithPluginDiscoveryScope adds a host-owned indexed catalogue predicate.
+// It is independent of viewer Rules and also applies to explicit searches.
+func (f *Filter) WithPluginDiscoveryScope(predicate string) *Filter {
+	if f != nil && f.pluginDiscoveryScope {
+		return f
+	}
+	out := &Filter{}
+	if f != nil {
+		*out = *f
+	}
+	base := out.pluginCatalogueSQL
+	if base == "" {
+		base = "(%s)"
+	}
+	out.pluginCatalogueSQL = "(" + base + ") AND (" + predicate + ")"
+	out.pluginDiscoveryScope = true
+	return out
+}
+
+func (f *Filter) HasPluginDiscoveryScope() bool {
+	return f != nil && f.pluginDiscoveryScope
+}
+
 // ForPluginCataloguePreview counts only items in the library's source pool.
 func (f *Filter) ForPluginCataloguePreview() *Filter {
 	if f == nil || f.pluginCatalogueSQL == "" {

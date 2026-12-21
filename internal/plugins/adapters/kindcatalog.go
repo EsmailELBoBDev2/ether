@@ -1,6 +1,7 @@
 package adapters
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -682,7 +683,7 @@ func (c *KindCatalog) HasRatedItems(ctx context.Context, lib core.Library, ratin
 		q.MaxContentRating = rating
 		return c.items.HasRatedItems(ctx, q)
 	}
-	policy, err := c.items.LibraryPolicy(ctx, lib)
+	policy, err := c.items.DiscoveryPolicy(ctx, lib)
 	if err != nil {
 		return false, err
 	}
@@ -704,7 +705,7 @@ func (c *KindCatalog) Count(ctx context.Context, lib core.Library) (int, error) 
 		page, err := c.items.Browse(ctx, q)
 		return page.Total, err
 	}
-	policy, err := c.items.LibraryPolicy(ctx, lib)
+	policy, err := c.items.DiscoveryPolicy(ctx, lib)
 	if err != nil {
 		return 0, err
 	}
@@ -807,7 +808,7 @@ func (c *KindCatalog) BrowseBatch(ctx context.Context, lib core.Library, queries
 	if err != nil {
 		return nil, err
 	}
-	policy, err := c.items.LibraryPolicy(ctx, lib)
+	policy, err := c.items.DiscoveryPolicy(ctx, lib)
 	if err != nil {
 		return nil, err
 	}
@@ -1073,7 +1074,7 @@ func (c *KindCatalog) browseQuery(ctx context.Context, lib core.Library, q front
 	if err != nil {
 		return rec, bq, false, err
 	}
-	policy, err := c.items.LibraryPolicy(ctx, source)
+	policy, err := c.items.DiscoveryPolicy(ctx, source)
 	if err != nil {
 		return rec, bq, false, err
 	}
@@ -1352,6 +1353,32 @@ func (c *KindCatalog) syntheticPartItemView(ctx context.Context, parentKey core.
 // ItemsMany implements experience.PluginLibraries using batched item, artwork,
 // and visibility queries per library rather than one query per key.
 func (c *KindCatalog) ItemsMany(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]experience.PluginItemView, error) {
+	out, err := c.itemsMany(ctx, keys)
+	if err != nil || !core.PluginDiscovery(ctx) || len(out) == 0 {
+		return out, err
+	}
+	byLibrary := make(map[core.LibraryID][]core.ItemRef)
+	libs := make(map[core.LibraryID]core.Library)
+	for _, item := range out {
+		byLibrary[item.Library.ID] = append(byLibrary[item.Library.ID], item.Title.ItemRef)
+		libs[item.Library.ID] = item.Library
+	}
+	allowed := make(map[core.LibraryID]map[core.ItemRef]bool, len(libs))
+	for id, refs := range byLibrary {
+		allowed[id], err = c.items.FilterDiscoveredRefs(core.WithExplicitSearch(ctx), libs[id], refs)
+		if err != nil {
+			return nil, err
+		}
+	}
+	for key, item := range out {
+		if !allowed[item.Library.ID][item.Title.ItemRef] {
+			delete(out, key)
+		}
+	}
+	return out, nil
+}
+
+func (c *KindCatalog) itemsMany(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]experience.PluginItemView, error) {
 	if experience.PluginShelfCandidates(ctx) {
 		ctx = pluginitems.WithDeferredArtwork(ctx)
 	}
@@ -1841,7 +1868,7 @@ func (c *KindCatalog) SkipChildren(ctx context.Context, parent core.RatingKey, q
 	if filtering && len(levels) == 0 {
 		return "", 0, true, nil
 	}
-	policy, err := c.items.LibraryPolicy(ctx, lib)
+	policy, err := c.items.DiscoveryPolicy(ctx, lib)
 	if err != nil {
 		return "", 0, false, err
 	}
@@ -1887,7 +1914,7 @@ func (c *KindCatalog) GrantedPlaylistChildren(ctx context.Context, parent core.R
 	if err != nil {
 		return experience.PluginBrowsePage{}, true, err
 	}
-	policy, err := c.items.LibraryPolicy(ctx, lib)
+	policy, err := c.items.DiscoveryPolicy(ctx, lib)
 	if err != nil {
 		return experience.PluginBrowsePage{}, true, err
 	}
@@ -1967,7 +1994,7 @@ func (c *KindCatalog) ChildrenQuery(ctx context.Context, parent core.RatingKey, 
 			ListRef: parentItem.Ref, Levels: levels, Cursor: cursor, Limit: limit,
 		}
 		if exact {
-			listing.Policy, err = c.items.LibraryPolicy(ctx, lib)
+			listing.Policy, err = c.items.DiscoveryPolicy(ctx, lib)
 			if err != nil {
 				return experience.PluginBrowsePage{}, err
 			}
@@ -2006,7 +2033,7 @@ func (c *KindCatalog) ChildrenQuery(ctx context.Context, parent core.RatingKey, 
 	}
 
 	if !recursive && !filtering && parentRole == core.MediaRoleArtist && q.Sort == "" {
-		policy, err := c.items.LibraryPolicy(ctx, lib)
+		policy, err := c.items.DiscoveryPolicy(ctx, lib)
 		if err != nil {
 			return experience.PluginBrowsePage{}, err
 		}
@@ -2027,7 +2054,7 @@ func (c *KindCatalog) ChildrenQuery(ctx context.Context, parent core.RatingKey, 
 	if !filtering && (strings.HasPrefix(cursor, "part:") || strings.HasPrefix(cursor, "stored-part:") || strings.HasPrefix(cursor, "chapter:")) {
 		return c.readChildParts(ctx, rec, lib, parentItem, q, cursor, limit)
 	}
-	policy, err := c.items.LibraryPolicy(ctx, lib)
+	policy, err := c.items.DiscoveryPolicy(ctx, lib)
 	if err != nil {
 		return experience.PluginBrowsePage{}, err
 	}
@@ -2190,7 +2217,7 @@ func (c *KindCatalog) FacetsAtLevel(ctx context.Context, lib core.Library, level
 		return []core.FacetValue{}, nil
 	}
 	if facet == "person" {
-		policy, err := c.items.LibraryPolicy(ctx, lib)
+		policy, err := c.items.DiscoveryPolicy(ctx, lib)
 		if err != nil {
 			return nil, err
 		}
@@ -2273,7 +2300,21 @@ func (c *KindCatalog) FacetsAtLevel(ctx context.Context, lib core.Library, level
 		return []core.FacetValue{}, nil
 	}
 	merged := make(map[string]int)
+	discovery, err := c.items.ApplyDiscoveryScope(ctx, lib.ID, nil)
+	if err != nil {
+		return nil, err
+	}
 	for _, fieldKey := range fields {
+		if discovery.HasPluginDiscoveryScope() {
+			buckets, err := c.items.FacetBuckets(ctx, lib.ID, targetLevel, discovery, fieldKey)
+			if err != nil {
+				return nil, err
+			}
+			for _, b := range buckets {
+				merged[b.ID] += b.Count
+			}
+			continue
+		}
 		page, err := c.items.Facets(ctx, lib.ID, targetLevel, fieldKey, 500)
 		if err != nil {
 			return nil, err
@@ -2368,7 +2409,7 @@ func (c *KindCatalog) Search(ctx context.Context, lib core.Library, query string
 		limit = 50
 	}
 	visCtx := core.WithExplicitSearch(ctx)
-	policy, err := c.items.LibraryPolicy(visCtx, lib)
+	policy, err := c.items.DiscoveryPolicy(visCtx, lib)
 	if err != nil {
 		return nil, err
 	}
@@ -2431,10 +2472,14 @@ func (c *KindCatalog) mergeLiveSearch(ctx context.Context, rec pluginitems.KindR
 	if len(refs) == 0 {
 		return local
 	}
+	policy, err := c.items.ApplyDiscoveryScope(ctx, sq.LibraryID, sq.Policy)
+	if err != nil {
+		return local
+	}
 	page, err := c.items.Browse(core.WithExplicitSearch(ctx), pluginitems.BrowseQuery{
 		NoTotal: true, AnyLevel: true, LibraryID: sq.LibraryID, ViewerID: sq.ViewerID,
 		MemberRefs: refs, Levels: sq.Levels, PersonID: sq.PersonID, Facets: sq.Facets,
-		Policy: sq.Policy, TabPolicy: sq.TabPolicy, Limit: len(refs),
+		Policy: policy, TabPolicy: sq.TabPolicy, Limit: len(refs),
 	})
 	if err != nil {
 		return local
@@ -2478,7 +2523,7 @@ func (c *KindCatalog) projectSearchHits(ctx context.Context, rec pluginitems.Kin
 	var visible map[core.ItemRef]bool
 	if len(expanded) > 0 {
 		var err error
-		visible, err = c.items.FilterVisibleRefs(core.WithExplicitSearch(ctx), lib, expanded)
+		visible, err = c.items.FilterDiscoveredRefs(core.WithExplicitSearch(ctx), lib, expanded)
 		if err != nil {
 			return nil, err
 		}
@@ -2538,7 +2583,7 @@ func (c *KindCatalog) SearchPeople(ctx context.Context, lib core.Library, query 
 	if !ok {
 		return nil, nil
 	}
-	policy, err := c.items.LibraryPolicy(core.WithExplicitSearch(ctx), lib)
+	policy, err := c.items.DiscoveryPolicy(core.WithExplicitSearch(ctx), lib)
 	if err != nil {
 		return nil, err
 	}
@@ -2586,7 +2631,7 @@ func (c *KindCatalog) PersonByID(ctx context.Context, lib core.Library, personID
 	if err != nil {
 		return experience.PluginPersonMatch{}, false, nil
 	}
-	policy, err := c.items.LibraryPolicy(core.WithExplicitSearch(ctx), lib)
+	policy, err := c.items.DiscoveryPolicy(core.WithExplicitSearch(ctx), lib)
 	if err != nil {
 		return experience.PluginPersonMatch{}, false, err
 	}
@@ -2614,7 +2659,7 @@ func (c *KindCatalog) FindPersonID(ctx context.Context, lib core.Library, match 
 	if c == nil || c.items == nil || match == nil {
 		return 0, false, nil
 	}
-	policy, err := c.items.LibraryPolicy(core.WithExplicitSearch(ctx), lib)
+	policy, err := c.items.DiscoveryPolicy(core.WithExplicitSearch(ctx), lib)
 	if err != nil {
 		return 0, false, err
 	}
@@ -4354,6 +4399,20 @@ func (c *KindCatalog) ShelfFacetBuckets(ctx context.Context, lib core.Library, f
 	if err != nil {
 		return nil, err
 	}
+	discovery, err := c.items.HasUnlisted(ctx, rec.LibraryID)
+	if err != nil {
+		return nil, err
+	}
+	if discovery {
+		// Existing app facet reads apply the same discovery predicate to
+		// counts. The raw shelf tally includes unlisted catalogue items.
+		buckets, err := c.FacetBucketsAtLevel(ctx, lib, "", field)
+		if err != nil {
+			return nil, err
+		}
+		slices.SortStableFunc(buckets, func(a, b frontend.FacetBucket) int { return cmp.Compare(b.Count, a.Count) })
+		return buckets[:min(len(buckets), max(0, limit))], nil
+	}
 	buckets, err := c.items.ShelfFacetBuckets(ctx, lib, rec, field, limit)
 	if err != nil {
 		return nil, err
@@ -4378,7 +4437,7 @@ func (c *KindCatalog) FacetBucketsAtLevel(ctx context.Context, lib core.Library,
 	if !ok {
 		return []frontend.FacetBucket{}, nil
 	}
-	policy, err := c.items.LibraryPolicy(ctx, lib)
+	policy, err := c.items.DiscoveryPolicy(ctx, lib)
 	if err != nil {
 		return nil, err
 	}
@@ -4416,7 +4475,7 @@ func (c *KindCatalog) FacetCollectionsAtLevel(ctx context.Context, lib core.Libr
 	if !ok {
 		return frontend.FacetCollectionPage{Items: []frontend.FacetCollection{}}, nil
 	}
-	policy, err := c.items.LibraryPolicy(ctx, lib)
+	policy, err := c.items.DiscoveryPolicy(ctx, lib)
 	if err != nil {
 		return frontend.FacetCollectionPage{}, err
 	}
@@ -4481,7 +4540,7 @@ func (c *KindCatalog) FacetPeopleAtLevel(ctx context.Context, lib core.Library, 
 	if !ok {
 		return experience.PluginFacetPeoplePage{Items: []experience.PluginFacetPerson{}}, nil
 	}
-	policy, err := c.items.LibraryPolicy(ctx, lib)
+	policy, err := c.items.DiscoveryPolicy(ctx, lib)
 	if err != nil {
 		return experience.PluginFacetPeoplePage{}, err
 	}

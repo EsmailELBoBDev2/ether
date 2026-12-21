@@ -1222,6 +1222,8 @@ export interface SetupMeta {
 
 /** The standardised plugin item envelope. */
 export interface KindItem {
+  /** Unlist from built-in catalogue discovery while keeping the same item identity. */
+  hidden?: boolean;
   /** Allow compatible stereo sources in automatic Play. */
   allowStereo?: boolean;
   unavailable?: { code: string; detail?: string };

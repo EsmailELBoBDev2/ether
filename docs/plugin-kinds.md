@@ -2047,6 +2047,14 @@ Fields with unsupported kinds are skipped when rendering the form.
 
 ### Item availability
 
+Set `"hidden": true` on an item to omit it and its descendants from built-in
+browse, search, and shelves. Ether retains the stored item, its sequence and
+the viewer state attached to it. Upsert the same ID with false or with the
+flag omitted to list it again. Raw `kinds.items`, viewer-scoped adapter
+queries and authorized direct access still see the item. An adapter can apply
+its own listing policy. Owner catalogue requests can include such records
+with `includeUnlisted=1`.
+
 An upsert can carry
 `"unavailable":{"code":"no_verified_source","detail":"No source matched the DAT record"}`.
 The code must be nonempty and at most 128 bytes; detail is optional and at most

@@ -338,6 +338,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		!s.isPluginMusicTitle(ctx, t.Key, t) && t.MediaClass != frontend.MediaClassMusic &&
 		compactPlexVersionMenu(pr) &&
 		(webCopyOnly || configuredAuto || slices.ContainsFunc(versions, hasVersionAvailability))
+	labelPicker := !compactMenu && len(versions) > 1 && streams && !batchDetail && !searchSummary && pr.versionItemKey == t.Key
 	var compactEntries []compactPlexMenuEntry
 	var bareMKVRows []bareMKVVersion
 	if compactMenu {
@@ -620,10 +621,11 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		if v.Auto {
 			autoRate = m.Bitrate
 		}
-		if !compactMenu && len(versions) > 1 {
-			bareMKVRows = collectBareMKVVersion(bareMKVRows, len(out), &m, labelVariant)
+		if labelPicker && isBareMKVVersion(&m, labelVariant) {
+			bareMKVRows = append(bareMKVRows, bareMKVVersion{len(out), labelVariant})
+		} else {
+			reserveMediaTitle(&m, usedLabels)
 		}
-		reserveMediaTitle(&m, usedLabels)
 		applyMediaEdition(&m, label, labelVariant.MenuEdition)
 		if compactMenu {
 			if probedVideo && !labelVariant.FixedLabel && !listedChoice {
@@ -641,7 +643,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	}
 	if compactMenu {
 		applyCompactPlexVersionMenu(pr, t.Key, out, compactEntries)
-	} else {
+	} else if labelPicker {
 		distinguishBareMKVVersions(out, bareMKVRows)
 	}
 	// A settings list is issued only by detail/queue. Hubs and batch lookups

@@ -3,7 +3,6 @@ package plex
 import (
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
@@ -17,41 +16,34 @@ type bareMKVVersion struct {
 	variant frontend.ReleaseVariant
 }
 
-// Collect before the ordinary label reservation adds an ordinal to a title.
-// Clients can also fall back to the container when a Media has no title.
-func collectBareMKVVersion(rows []bareMKVVersion, index int, media *model.Media, variant frontend.ReleaseVariant) []bareMKVVersion {
-	if variant.MenuEdition != "" {
-		return rows
+// An unnamed Media can fall back to its advertised container. A default MKV
+// container on a row with no container facts is insufficient evidence.
+func isBareMKVVersion(media *model.Media, variant frontend.ReleaseVariant) bool {
+	if variant.Auto || variant.MenuEdition != "" || variant.Release.ID == "" ||
+		strings.HasPrefix(variant.Release.ID, frontend.VersionSelectorPrefix) {
+		return false
 	}
 	explicit := false
 	for _, attr := range media.Extra {
 		label, _ := attr.Value.(string)
+		label = strings.TrimSpace(label)
 		if label == "" || (attr.Name != "title" && attr.Name != "displayTitle") {
 			continue
 		}
-		if !strings.EqualFold(strings.TrimSpace(label), "MKV") {
-			return rows
+		if !strings.EqualFold(label, "MKV") {
+			return false
 		}
 		explicit = true
 	}
-	if explicit || media.Container == "mkv" {
-		return append(rows, bareMKVVersion{index, variant})
-	}
-	return rows
+	return explicit || (media.Container == "mkv" && variant.Info.Container != "")
 }
 
 func distinguishBareMKVVersions(media []model.Media, rows []bareMKVVersion) {
-	if len(rows) < 2 {
+	if len(rows) == 0 {
 		return
 	}
-	facts := make([][5]string, len(rows))
-	var differs [5]bool
-	for i, row := range rows {
-		facts[i] = mkvVersionFacts(row.variant)
-		for j, detail := range facts[i] {
-			differs[j] = differs[j] || !strings.EqualFold(detail, facts[0][j])
-		}
-	}
+	// Reserve every existing name, including a name after the colliding rows,
+	// before the first replacement can take a generated suffix.
 	used := make(map[string]bool, len(media))
 	next := 0
 	for i, m := range media {
@@ -63,6 +55,18 @@ func distinguishBareMKVVersions(media []model.Media, rows []bareMKVVersion) {
 			if label, ok := attr.Value.(string); ok && (attr.Name == "title" || attr.Name == "displayTitle") {
 				used[label] = true
 			}
+		}
+	}
+	if len(rows) == 1 {
+		reserveMediaTitle(&media[rows[0].index], used)
+		return
+	}
+	facts := make([][5]string, len(rows))
+	var differs [5]bool
+	for i, row := range rows {
+		facts[i] = mkvVersionFacts(row.variant)
+		for j, detail := range facts[i] {
+			differs[j] = differs[j] || !strings.EqualFold(detail, facts[0][j])
 		}
 	}
 	for i, row := range rows {
@@ -95,8 +99,8 @@ func mkvVersionFacts(v frontend.ReleaseVariant) [5]string {
 		if len(info.Languages) == 0 {
 			info.Languages = parsed.Languages
 		}
-		if info.Group == "" {
-			info.Group = parsed.Group
+		if info.AudioCodec == "" {
+			info.AudioCodec, info.Atmos, info.Channels = parsed.AudioCodec, parsed.Atmos, parsed.Channels
 		}
 	}
 	var dynamicRange string
@@ -121,6 +125,9 @@ func mkvVersionFacts(v frontend.ReleaseVariant) [5]string {
 		if probed := releasepolicy.ProbedAudioLanguages(v.Info.Streams); len(probed) > 0 {
 			languages = probed
 		}
+		if codec := audioCodecFamily(primaryAudioCodec(v.Info)); codec != "" && codec != audioCodecFamily(info.AudioCodec) {
+			info.AudioCodec, info.Atmos, info.Channels = codec, false, ""
+		}
 	}
 	var languageNames []string
 	for _, lang := range languages {
@@ -132,21 +139,6 @@ func mkvVersionFacts(v frontend.ReleaseVariant) [5]string {
 	hdr := map[string]string{"dv": "Dolby Vision", "hdr10": "HDR10", "hdr10+": "HDR10+", "hlg": "HLG"}[dynamicRange]
 	return [5]string{
 		frontend.SourceLabel(info.Source), hdr, strings.Join(slices.Compact(languageNames), "/"),
-		quality.VersionSizeLabel(quality.VersionPayloadSize(v.Release.Size, v.Info)), versionReleaseGroup(v.Release, info.Group),
+		quality.VersionAudioLabel(info), quality.VersionSizeLabel(quality.VersionPayloadSize(v.Release.Size, v.Info)),
 	}
-}
-
-func versionReleaseGroup(release frontend.Release, group string) string {
-	group = strings.TrimSpace(group)
-	if len(group) > 24 || strings.IndexFunc(group, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '.' && r != '-' && r != '_'
-	}) >= 0 {
-		return ""
-	}
-	for _, origin := range []string{release.Indexer, release.IndexerID, release.PlaybackPluginName} {
-		if origin = strings.TrimSpace(origin); origin != "" && strings.Contains(strings.ToLower(group), strings.ToLower(origin)) {
-			return ""
-		}
-	}
-	return group
 }

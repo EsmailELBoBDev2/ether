@@ -406,6 +406,7 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 	usedLabels := make(map[string]bool, len(vs))
 	compactMenu := !s.isPluginMusicTitle(ctx, t.Key, t) && t.MediaClass != frontend.MediaClassMusic &&
 		compactPlexVersionMenu(pr) && slices.ContainsFunc(vs, hasVersionAvailability)
+	labelPicker := !compactMenu && pr.versionItemKey == t.Key
 	var compactEntries []compactPlexMenuEntry
 	var bareMKVRows []bareMKVVersion
 	if compactMenu {
@@ -497,10 +498,11 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 		if v.Auto && (played || warmAuto) && probeDisagrees(v.Info, probed) {
 			m.Extra = []model.Attr{model.A("title", probedAutoTitle(v.Release, v.Info, probed))}
 		}
-		if !compactMenu {
-			bareMKVRows = collectBareMKVVersion(bareMKVRows, len(out), &m, labelFacts)
+		if labelPicker && isBareMKVVersion(&m, labelFacts) {
+			bareMKVRows = append(bareMKVRows, bareMKVVersion{len(out), labelFacts})
+		} else {
+			reserveMediaTitle(&m, usedLabels)
 		}
-		reserveMediaTitle(&m, usedLabels)
 		applyMediaEdition(&m, quality.VariantLabel(v), v.MenuEdition)
 		if compactMenu {
 			labelVariant := v
@@ -519,7 +521,7 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 	}
 	if compactMenu {
 		applyCompactPlexVersionMenu(pr, t.Key, out, compactEntries)
-	} else {
+	} else if labelPicker {
 		distinguishBareMKVVersions(out, bareMKVRows)
 	}
 	// A recorded PMS movie has one Media and does not set Media@selected

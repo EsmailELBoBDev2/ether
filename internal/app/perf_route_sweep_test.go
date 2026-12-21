@@ -714,6 +714,9 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 		}
 		closeWorkers = append(closeWorkers, func() { planDB.Close() })
 		plans := newRouteSweepPlans(planDB)
+		if plan.url != "" && os.Getenv("ETHER_ROUTE_SWEEP_PLAN_EVIDENCE") == "1" {
+			plans.planEvidence = reportSelectedSweepPlans(scale.SweepFactor)
+		}
 		workers := make([]perfharness.SweepWorker, 0, workerCount)
 		for n := range workerCount {
 			workerDir := t.TempDir()

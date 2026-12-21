@@ -28,6 +28,8 @@ type routeSweepPlans struct {
 	predicates map[string]string
 	// steps caches a read's measured steps by its SQL and arguments.
 	steps map[string]routeSweepSteps
+	// planEvidence observes selected PostgreSQL replays without executing a second query.
+	planEvidence func(string, sweepPostgresAnalyzed)
 }
 
 type routeSweepPlanResult struct {
@@ -190,7 +192,7 @@ func (p *routeSweepPlans) readSteps(ctx context.Context, db *sql.DB, statement s
 		result, ok := p.steps[key]
 		if !ok {
 			if store.DialectOf(db) == store.Postgres {
-				result.steps, result.err = sweepPostgresReadRows(ctx, db, statement.SQL, args, lockingRead)
+				result.steps, result.err = sweepPostgresReadRows(ctx, db, statement.SQL, args, lockingRead, p.planEvidence)
 			} else {
 				result.steps, result.err = store.SQLiteStatementSteps(ctx, db, statement.SQL, args)
 			}
@@ -215,7 +217,7 @@ func (p *routeSweepPlans) readSteps(ctx context.Context, db *sql.DB, statement s
 // It is PostgreSQL's measure of the work the request's own arguments asked
 // for, which a generic plan's estimate cannot give for a range or a list
 // whose bounds are parameters.
-func sweepPostgresReadRows(ctx context.Context, db *sql.DB, query string, args []any, lockingRead bool) (int64, error) {
+func sweepPostgresReadRows(ctx context.Context, db *sql.DB, query string, args []any, lockingRead bool, evidence func(string, sweepPostgresAnalyzed)) (int64, error) {
 	// PostgreSQL rejects row locks in read-only transactions. Keep the
 	// original query and its locking plan on the isolated clone. Rollback
 	// releases those locks before the next measurement.
@@ -235,16 +237,49 @@ func sweepPostgresReadRows(ctx context.Context, db *sql.DB, query string, args [
 	if len(plans) != 1 {
 		return 0, fmt.Errorf("unexpected PostgreSQL plan")
 	}
+	if evidence != nil {
+		evidence(query, plans[0].Plan)
+	}
 	return plans[0].Plan.readRows(), nil
 }
 
 type sweepPostgresAnalyzed struct {
 	Type          string                  `json:"Node Type"`
+	Relation      string                  `json:"Relation Name,omitempty"`
+	Index         string                  `json:"Index Name,omitempty"`
 	Rows          float64                 `json:"Actual Rows"`
 	Loops         float64                 `json:"Actual Loops"`
 	FilterRemoved float64                 `json:"Rows Removed by Filter"`
 	RecheckRemove float64                 `json:"Rows Removed by Index Recheck"`
 	Children      []sweepPostgresAnalyzed `json:"Plans"`
+}
+
+func reportSelectedSweepPlans(scale int) func(string, sweepPostgresAnalyzed) {
+	reported := make(map[[2]string]bool)
+	return func(query string, plan sweepPostgresAnalyzed) {
+		var family string
+		switch {
+		case strings.Contains(query, "stats_live_home") && strings.Contains(query, "UNION ALL") && strings.Contains(query, "SUM(watched_ms)"):
+			family = "live-trending"
+		case strings.Contains(query, "WITH wanted(rating_key)") && strings.Contains(query, "availability_releases") && strings.Contains(query, "catalog_release_evidence"):
+			family = "version-candidates"
+		case strings.Contains(query, "WITH wanted(rating_key)") && strings.Contains(query, "state_history_") && strings.Contains(query, "LIMIT 500"):
+			family = "history-viewers"
+		default:
+			return
+		}
+		// The plans can vary with the fixture inputs. Keep both empty and
+		// populated replays, but suppress exact duplicate evidence.
+		raw, err := json.Marshal(plan)
+		if err != nil {
+			return
+		}
+		shape := [2]string{family, string(raw)}
+		if !reported[shape] {
+			reported[shape] = true
+			fmt.Printf("route sweep plan x%d %s %s\n", scale, family, raw)
+		}
+	}
 }
 
 func (n sweepPostgresAnalyzed) readRows() int64 {

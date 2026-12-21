@@ -101,10 +101,11 @@ type onlineStep struct {
 	// op is the statement of an index-only migration being run now, and
 	// swap the table it rebuilds beside itself instead, for the console
 	// (UpgradeStep).
-	op      *onlineIndexOp
-	swap    string
-	chunks  int
-	maxRows int64
+	op       *onlineIndexOp
+	swap     string
+	chunks   int
+	maxRows  int64
+	backfill upgradeRowProgress
 	// pace sets how many rows each chunk or swap turn takes (ChunkRows).
 	pace chunkPace
 	// ran is the statement of an index-only migration that the last turn
@@ -123,10 +124,11 @@ type onlineUpgrade struct {
 	gate *writeGate
 	log  *slog.Logger
 
-	mu      sync.Mutex
-	steps   []*onlineStep
-	repairs []*onlineRepair
-	working string
+	mu           sync.Mutex
+	steps        []*onlineStep
+	repairs      []*onlineRepair
+	working      string
+	workingSince time.Time
 }
 
 type onlineIndexKey struct{}
@@ -817,6 +819,7 @@ func (p *onlineUpgrade) finish(s *onlineStep) {
 func (p *onlineUpgrade) setWorking(name string) {
 	p.mu.Lock()
 	p.working = name
+	p.workingSince = time.Now()
 	p.mu.Unlock()
 }
 
@@ -826,7 +829,8 @@ func (p *onlineUpgrade) current() UpgradeStep {
 	if p.working == "" {
 		return UpgradeStep{}
 	}
-	step := UpgradeStep{Migration: p.working}
+	step := UpgradeStep{Migration: p.working, Started: p.workingSince}
+	now := time.Now()
 	for _, s := range p.steps {
 		if s.finished || migrationName(s.m) != p.working {
 			continue
@@ -846,6 +850,7 @@ func (p *onlineUpgrade) current() UpgradeStep {
 			step.Activity = UpgradeMigration
 		default:
 			step.Activity = UpgradeBackfill
+			step.Progress = s.backfill.view(now)
 		}
 		return step
 	}
@@ -901,6 +906,8 @@ func (p *onlineUpgrade) work(s *onlineStep) onlineUnit {
 			return true, nil
 		}
 		p.setWorking(name)
+		var turn upgradeTurn
+		ctx = context.WithValue(ctx, upgradeTurnKey{}, &turn)
 		var done bool
 		var err error
 		switch {
@@ -914,6 +921,14 @@ func (p *onlineUpgrade) work(s *onlineStep) onlineUnit {
 		if err != nil {
 			return false, fmt.Errorf("migration %s: %w", name, err)
 		}
+		p.mu.Lock()
+		now := time.Now()
+		if turn.backfill {
+			s.chunks++
+			s.maxRows = max(s.maxRows, turn.changed)
+			s.backfill.commit(turn.rank, now)
+		}
+		p.mu.Unlock()
 		return done, nil
 	}
 }
@@ -987,10 +1002,9 @@ func (p *onlineUpgrade) chunk(ctx context.Context, tx *sql.Tx, s *onlineStep) (p
 	if err := tx.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&after); err != nil {
 		return false, err
 	}
-	p.mu.Lock()
-	s.chunks++
-	s.maxRows = max(s.maxRows, after-before)
-	p.mu.Unlock()
+	if turn, _ := ctx.Value(upgradeTurnKey{}).(*upgradeTurn); turn != nil {
+		turn.backfill, turn.changed = true, after-before
+	}
 	return false, nil
 }
 
@@ -1125,7 +1139,10 @@ func (p *onlineUpgrade) indexTurn(ctx context.Context, db *sql.DB, s *onlineStep
 	op := s.ops[next]
 	p.mu.Lock()
 	repeated := s.ran == op.name
-	s.ran, s.op, s.swap = "", &op, ""
+	if s.op == nil || s.op.name != op.name {
+		s.swap = ""
+	}
+	s.ran, s.op = "", &op
 	p.mu.Unlock()
 	if repeated {
 		// The statement ran and the schema does not show it. Running it
@@ -1295,9 +1312,21 @@ func OnlineUpgrade(ctx context.Context, db *sql.DB) OnlineUpgradeStatus {
 		}
 	}
 	p.mu.Unlock()
+	if status.Step.Activity == UpgradeTableRebuild {
+		status.Step.Progress = gate.swapCopyProgress(status.Step.Table)
+	}
+	if status.Step.Activity != "" && gate.walHolding.Load() {
+		status.Step.WaitingWAL = true
+		if status.Step.Progress != nil {
+			status.Step.Progress.ETASeconds = 0
+		}
+	}
 	for _, step := range steps {
 		if err := onlineFailure(db, step.work); err != nil && !writeInterrupted(err) {
 			status.Failed = append(status.Failed, step.name+": "+strings.TrimPrefix(err.Error(), "migration "+step.name+": "))
+			if step.name == status.Step.Migration && status.Step.Progress != nil {
+				status.Step.Progress.ETASeconds = 0
+			}
 		}
 	}
 	if repairing {

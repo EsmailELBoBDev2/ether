@@ -198,10 +198,13 @@ type databaseUpgrade struct {
 // "backfill" (rewriting stored rows in chunks), "migration" or "repair".
 // Migration is the step, "component/version".
 type databaseUpgradeStep struct {
-	Activity  string `json:"activity"`
-	Migration string `json:"migration,omitempty"`
-	Index     string `json:"index,omitempty"`
-	Table     string `json:"table,omitempty"`
+	Activity       string                     `json:"activity"`
+	Migration      string                     `json:"migration,omitempty"`
+	Index          string                     `json:"index,omitempty"`
+	Table          string                     `json:"table,omitempty"`
+	ElapsedSeconds int64                      `json:"elapsedSeconds,omitempty"`
+	WaitingWAL     bool                       `json:"waitingWAL,omitempty"`
+	Progress       *store.UpgradeStepProgress `json:"progress,omitempty"`
 }
 
 // databaseCheck describes a deferred or running check, or the last check
@@ -230,8 +233,13 @@ func (a *App) databaseUpgrade() *databaseUpgrade {
 	upgrade := &databaseUpgrade{Steps: status.Steps, Done: status.Done, Failed: status.Failed}
 	switch {
 	case status.Step.Activity != "":
+		var elapsed int64
+		if !status.Step.Started.IsZero() {
+			elapsed = int64(time.Since(status.Step.Started) / time.Second)
+		}
 		upgrade.Step = &databaseUpgradeStep{Activity: status.Step.Activity, Migration: status.Step.Migration,
-			Index: status.Step.Index, Table: status.Step.Table}
+			Index: status.Step.Index, Table: status.Step.Table, ElapsedSeconds: elapsed,
+			WaitingWAL: status.Step.WaitingWAL, Progress: status.Step.Progress}
 	case status.Snapshot:
 		upgrade.Step = &databaseUpgradeStep{Activity: "snapshot"}
 	}

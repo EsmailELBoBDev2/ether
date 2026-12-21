@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
+	"time"
 	"weak"
 )
 
@@ -57,7 +58,10 @@ type UpgradeStep struct {
 	// Index is the index the step builds, removes or waits for, if any.
 	Index string
 	// Table is the table an UpgradeTableRebuild rebuilds.
-	Table string
+	Table      string
+	Started    time.Time
+	Progress   *UpgradeStepProgress
+	WaitingWAL bool
 }
 
 var upgradeTallies sync.Map // weak.Pointer[sql.DB] -> *upgradeTally

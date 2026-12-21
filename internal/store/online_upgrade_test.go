@@ -887,15 +887,18 @@ func copyInChunks(from, to string, fails *atomic.Bool) func(context.Context, *sq
 			if _, err := tx.ExecContext(ctx, `INSERT INTO `+to+`(id,label) VALUES(-1,'half a chunk')`); err != nil {
 				return "", false, err
 			}
+			ReportUpgradeRows(ctx, tx, from, 1, after == 0)
 			return "", false, errors.New("the disk said no")
 		}
 		result, err := tx.ExecContext(ctx, `INSERT INTO `+to+`(id,label) SELECT id,label FROM `+from+` WHERE id>? ORDER BY id LIMIT 2`, after)
 		if err != nil {
 			return "", false, err
 		}
-		if copied, err := result.RowsAffected(); err != nil || copied == 0 {
+		copied, err := result.RowsAffected()
+		if err != nil || copied == 0 {
 			return cursor, err == nil, err
 		}
+		ReportUpgradeRows(ctx, tx, from, copied, after == 0)
 		var last int
 		if err := tx.QueryRowContext(ctx, `SELECT MAX(id) FROM `+to).Scan(&last); err != nil {
 			return "", false, err
@@ -968,6 +971,9 @@ func TestOnlineBackfillThatFailsAfterListening(t *testing.T) {
 	if key != fillKey || err == nil || !strings.Contains(err.Error(), "onlinefill/2") || !strings.Contains(err.Error(), "the disk said no") {
 		t.Fatalf("the first turn ran %q and reported %v", key, err)
 	}
+	if got := OnlineUpgrade(ctx, db).Step.Progress; got != nil {
+		t.Fatalf("reported progress for a rolled-back chunk: %+v", got)
+	}
 	failures, at, _ := queued()
 	if wait := onlineRetryDelay(1); failures != 1 || at.Sub(start) < wait || at.Sub(end) > wait {
 		t.Fatalf("after one failure the backfill has %d failures and is due %s later, want %s", failures, at.Sub(end), wait)
@@ -985,6 +991,12 @@ func TestOnlineBackfillThatFailsAfterListening(t *testing.T) {
 		}
 		if key == fillKey {
 			t.Fatal("the failed backfill ran before its wait was over")
+		}
+		if turns == 0 {
+			got := OnlineUpgrade(ctx, db).Step.Progress
+			if got == nil || got.Chunks != 1 || got.RowsDone != 2 || got.SinceOpen {
+				t.Fatalf("first committed backfill chunk reported %+v, want two rows in one chunk", got)
+			}
 		}
 		turns++
 	}

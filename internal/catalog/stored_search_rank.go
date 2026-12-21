@@ -134,8 +134,9 @@ func rankStoredPostingsChunk(ctx context.Context, tx *sql.Tx, dialect store.Dial
 		}
 	}
 	var last sql.NullInt64
-	if err := tx.QueryRowContext(ctx, `SELECT MAX(key) FROM (SELECT key FROM catalog_titles WHERE key>? ORDER BY key LIMIT ?) AS batch`,
-		after, storedSearchRankBatch).Scan(&last); err != nil {
+	var rows int64
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(key),COUNT(*) FROM (SELECT key FROM catalog_titles WHERE key>? ORDER BY key LIMIT ?) AS batch`,
+		after, storedSearchRankBatch).Scan(&last, &rows); err != nil {
 		return "", false, err
 	}
 	if !last.Valid {
@@ -146,6 +147,7 @@ func rankStoredPostingsChunk(ctx context.Context, tx *sql.Tx, dialect store.Dial
 		WHERE key>? AND key<=? AND substr(gram,1,2)<>'f:' AND impact<>`+rank, after, last.Int64); err != nil {
 		return "", false, err
 	}
+	store.ReportUpgradeRows(ctx, tx, "catalog_titles", rows, cursor == "start")
 	return strconv.FormatInt(last.Int64, 10), false, nil
 }
 

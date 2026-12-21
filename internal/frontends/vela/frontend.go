@@ -920,9 +920,12 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		(r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/vela/v0/multiview/"))
 	var raw json.RawMessage
 	maxBody := int64(1 << 20)
-	if r.Pattern == "POST /vela/v0/interactions" {
+	switch r.Pattern {
+	case "POST /vela/v0/interactions":
 		// This route accepts up to 100 self-contained impression receipts.
 		maxBody = 100*(128<<10) + (1 << 20)
+	case "POST /vela/v0/playlists/import":
+		maxBody = maxPlaylistImportBody
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
 	if err := dec.Decode(&raw); err != nil {

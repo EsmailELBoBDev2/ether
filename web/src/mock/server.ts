@@ -92,6 +92,7 @@ import {
   collectionPosterFor,
   type FakeTitle,
 } from "./data";
+import { createMediuxMock } from "./mediux";
 import { createMetadataMock } from "./metadata";
 import { createExperienceMock, mockViewerConnectionFallback } from "./experience";
 import { createMaintenance } from "./maintenance";
@@ -3270,6 +3271,12 @@ export function createFakeServer(opts: FakeOptions = {}) {
   }
 
   const metadata = createMetadataMock(() => state.config.posters);
+  const mediux = createMediuxMock((key) => {
+    const title = byKey.get(key);
+    if (!title) return null;
+    const seasons = manualSeasons.get(title.key)?.map((row) => row.number);
+    return { key: title.key, title: title.title, type: title.type, seasons };
+  });
   const plexWatch = new Map<
     number,
     {
@@ -6538,7 +6545,29 @@ export function createFakeServer(opts: FakeOptions = {}) {
     if (rc)
       return rc.status === 204 ? new Response(null, { status: 204 }) : json(rc.body, rc.status);
 
+    const mx = mediux.handle(method, p, q, body);
+    if (mx) return json(mx.body, mx.status);
+
     const md = metadata(method, p, body, q);
+    if (md && p.startsWith("/discovery/overlays/explain/")) {
+      const skipped = mediux.skippedLayers(decodeURIComponent(p.split("/").pop() ?? ""));
+      if (skipped.length) {
+        const report = (await md.json()) as { labels: string[]; layers: unknown[] };
+        return json({
+          ...report,
+          labels: ["MediUX", ...report.labels],
+          layers: [
+            ...report.layers,
+            ...skipped.map((key) => ({
+              key,
+              state: "skipped",
+              labels: [],
+              reason: "custom_artwork",
+            })),
+          ],
+        });
+      }
+    }
     if (md) return md;
 
     const mr = maintenance.handle(method, seg, body);
@@ -10277,6 +10306,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       if (t.type === "show" && seg[3] === "schedule" && method === "POST") {
         return json({
           seasons: (children ?? []).map((row) => ({
+            key: row.key,
             season: row.number,
             title: row.title,
             episodes: row.episodes.length,

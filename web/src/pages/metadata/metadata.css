@@ -712,3 +712,7 @@
   line-height: 1.3;
   color: rgb(var(--ch-fg-muted));
 }
+.metadata-view-switch button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}

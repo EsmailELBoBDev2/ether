@@ -240,7 +240,7 @@ func (s *Server) routesWithWildcardObserver(observe func(string)) chi.Router {
 			if leaf == "posters" {
 				r.Post("/library/metadata/{key}/"+leaf, s.handlePosterArtwork)
 				r.Put("/library/metadata/{key}/"+leaf, s.handlePosterArtwork)
-			} else if leaf == "arts" {
+			} else if leaf == "arts" || leaf == "clearLogos" {
 				r.Post("/library/metadata/{key}/"+leaf, s.ownerOnly(s.handleOwnerArtwork))
 				r.Put("/library/metadata/{key}/"+leaf, s.ownerOnly(s.handleOwnerArtwork))
 			} else {
@@ -261,6 +261,10 @@ func (s *Server) routesWithWildcardObserver(observe func(string)) chi.Router {
 		get("/library/collections/{key}", s.handleCollection)
 		get("/library/collections/{key}/children", s.handleCollectionItems)
 		get("/library/collections/{key}/items", s.handleCollectionItems)
+		for _, leaf := range []string{"posters", "arts", "clearLogos"} {
+			r.Post("/library/collections/{key}/"+leaf, s.ownerOnly(s.handleOwnerArtwork))
+			r.Put("/library/collections/{key}/"+leaf, s.ownerOnly(s.handleOwnerArtwork))
+		}
 		get("/library/collections/{key}/{element}/{ts}", s.handleImage)
 		get("/photo/:/transcode", s.handlePhotoTranscode)
 

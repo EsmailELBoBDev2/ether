@@ -91,6 +91,10 @@ func (a Source) now() time.Time {
 	}
 	return time.Now()
 }
+func (a Source) UsesOrderedPosters() bool {
+	return a.OrderedPosters != nil && a.OrderedPosters()
+}
+
 func (a Source) PosterGeneration() uint64 {
 	if a.PosterGen != nil {
 		if gen := a.PosterGen(); gen > 0 {
@@ -384,7 +388,8 @@ func (a Source) entriesForPageViewer(ctx context.Context, req frontend.ArtworkRe
 			}
 		}
 		if err != nil || title == nil || title.Key != req.Item || (virtualSeason == nil && !frontend.CalendarArtwork(ctx) && !title.IsReleased(s.now()) &&
-			!frontend.LocalMovieArtworkAllowed(ctx, req.Viewer, req.Item) && !s.undatedSearchHit(ctx, title.Key)) || !s.visible(ctx, req.Viewer, title) {
+			!frontend.LocalMovieArtworkAllowed(ctx, req.Viewer, req.Item) && !s.undatedSearchHit(ctx, title.Key) &&
+			!s.undatedOwnerSeason(ctx, title)) || !s.visible(ctx, req.Viewer, title) {
 			return nil, false, core.ErrNotFound
 		}
 	}
@@ -444,6 +449,25 @@ func (a Source) entriesForPageViewer(ctx context.Context, req frontend.ArtworkRe
 			selected = s.Discovery.SelectArtwork(ctx, req.Viewer, title, req.Device.Language)
 		}
 	}
+	addOwner := func(kind, slot string) bool {
+		stamp := ""
+		if title != nil && title.ManualArtwork&artworkBit(slot) != 0 || artworkCollectionKey(req.Item) {
+			stamp = a.manualArtworkRevision(ctx, req.Item, slot).renderVersion()
+		}
+		if stamp == "" {
+			_, stamp = a.ownerImage(ctx, req.Item, slot)
+		}
+		if stamp == "" {
+			return false
+		}
+		styled := selected.Enabled && selected.PosterVersion != "" &&
+			(slot == frontend.ImagePoster || slot == frontend.ImageStill)
+		if styled {
+			stamp += "\x00" + selected.PosterVersion
+		}
+		add(kind, stamp, frontendArtworkEntry{ownerKind: slot, discovery: styled})
+		return true
+	}
 	for _, item := range []struct{ kind, element string }{{frontend.ImagePoster, "poster"}, {frontend.ImageThumb, "thumb"}, {frontend.ImageBackdrop, "art"}, {frontend.ImageLogo, "logo"}, {frontend.ImageBanner, "banner"}} {
 		if !frontend.ArtworkKindWanted(ctx, item.kind) {
 			// A page signer seals only its wanted kinds.
@@ -451,15 +475,15 @@ func (a Source) entriesForPageViewer(ctx context.Context, req frontend.ArtworkRe
 		}
 		if a.LandscapeThumb && item.kind == frontend.ImageThumb {
 			if title != nil {
-				if title.ManualArtwork&core.ManualStill != 0 {
-					if stamp := a.manualArtworkStamp(ctx, req.Item, frontend.ImageStill); stamp != "" {
-						add(item.kind, stamp, frontendArtworkEntry{ownerKind: frontend.ImageStill})
+				if title.Type == core.TypeEpisode && addOwner(item.kind, frontend.ImageStill) {
+					continue
+				}
+				if title.Type == core.TypeEpisode {
+					path := firstNonEmptyPath(selected.PinnedChildPath, title.StillPath)
+					if validRemoteArtwork(path) {
+						add(item.kind, "landscape\x00"+path, frontendArtworkEntry{remotePath: path})
 						continue
 					}
-				}
-				if title.Type == core.TypeEpisode && validRemoteArtwork(title.StillPath) {
-					add(item.kind, "landscape\x00"+title.StillPath, frontendArtworkEntry{remotePath: title.StillPath})
-					continue
 				}
 				if title.LandscapeCard && validRemoteArtwork(title.ThumbPath) {
 					add(item.kind, "landscape\x00"+title.ThumbPath, frontendArtworkEntry{remotePath: title.ThumbPath})
@@ -519,27 +543,24 @@ func (a Source) entriesForPageViewer(ctx context.Context, req frontend.ArtworkRe
 		ownerKind := item.kind
 		if ownerKind == frontend.ImageThumb {
 			ownerKind = frontend.ImagePoster
-			if title != nil && title.ManualArtwork&core.ManualStill != 0 {
-				ownerKind = frontend.ImageStill
-			}
+		}
+		if ownerKind == frontend.ImagePoster && title != nil && title.Type == core.TypeEpisode &&
+			addOwner(item.kind, frontend.ImageStill) {
+			continue
 		}
 		orderedPoster := ownerKind == frontend.ImagePoster && selected.PosterVersion != "" &&
 			title != nil && (title.Type == core.TypeMovie || title.Type == core.TypeShow) &&
-			a.OrderedPosters != nil && a.OrderedPosters()
-		if !orderedPoster {
-			if title != nil && title.ManualArtwork != 0 {
-				if stamp := a.manualArtworkStamp(ctx, req.Item, ownerKind); stamp != "" {
-					add(item.kind, stamp, frontendArtworkEntry{ownerKind: ownerKind})
-					continue
-				}
-			}
-			if _, stamp := a.ownerImage(ctx, req.Item, ownerKind); stamp != "" {
-				add(item.kind, stamp, frontendArtworkEntry{ownerKind: ownerKind})
-				continue
-			}
+			a.UsesOrderedPosters()
+		if !orderedPoster && addOwner(item.kind, ownerKind) {
+			continue
 		}
 
 		path, _, err := s.ArtPath(ctx, req, item.element)
+		if title != nil && (ownerKind == frontend.ImagePoster || ownerKind == frontend.ImageStill) && validRemoteArtwork(selected.PinnedChildPath) {
+			path = selected.PinnedChildPath
+			add(item.kind, item.element+"\x00"+path, frontendArtworkEntry{remotePath: path})
+			continue
+		}
 		generated := req.Item.Kind() == core.KindSmart && (item.element == "thumb" || item.element == "poster")
 		version, kind := "", ""
 		switch item.kind {
@@ -574,14 +595,11 @@ func (a Source) entriesForPageViewer(ctx context.Context, req frontend.ArtworkRe
 				add(frontend.ImageBackdrop, "ultrablur\x00"+title.BackdropPath+"\x00"+stamp, frontendArtworkEntry{ultra: colors})
 			}
 		}
-		stillStamp := ""
-		if title.ManualArtwork&core.ManualStill != 0 && frontend.ArtworkKindWanted(ctx, frontend.ImageStill) {
-			stillStamp = a.manualArtworkStamp(ctx, req.Item, frontend.ImageStill)
-		}
-		if stillStamp != "" {
-			add(frontend.ImageStill, stillStamp, frontendArtworkEntry{ownerKind: frontend.ImageStill})
-		} else if validRemoteArtwork(title.StillPath) {
-			add(frontend.ImageStill, "still\x00"+title.StillPath, frontendArtworkEntry{remotePath: title.StillPath})
+		if frontend.ArtworkKindWanted(ctx, frontend.ImageStill) &&
+			!addOwner(frontend.ImageStill, frontend.ImageStill) {
+			if path := firstNonEmptyPath(selected.PinnedChildPath, title.StillPath); validRemoteArtwork(path) {
+				add(frontend.ImageStill, "still\x00"+path, frontendArtworkEntry{remotePath: path})
+			}
 		}
 		if virtualSeason == nil && variantsFor != nil {
 			needVariants := !primaryOnly
@@ -1108,6 +1126,13 @@ func (a Source) ListPage(ctx context.Context, viewer *core.Viewer, device core.D
 // ListCollectionPage builds images from policy-checked collection headers and
 // preloads metadata for every image on the page together.
 func (a Source) ListCollectionPage(ctx context.Context, viewer *core.Viewer, device core.Device, cols []core.Collection) (map[core.RatingKey][]frontend.Image, error) {
+	keys := make([]core.RatingKey, 0, len(cols))
+	for _, collection := range cols {
+		if artworkCollectionKey(collection.Key) {
+			keys = append(keys, collection.Key)
+		}
+	}
+	ctx = a.withOwnerArtworkKeys(ctx, keys)
 	posters, err := a.collectionPagePosters(ctx, viewer, cols)
 	if err != nil {
 		return nil, err
@@ -1310,6 +1335,11 @@ func (a Source) generatedPoster(ctx context.Context, t, virtualSeason *core.Titl
 // undatedSearchHit reports a long-tail search hit whose release date is not
 // known yet (catalog.UndatedSearchHit): search shows it, so its artwork is
 // served although it is not known to be released.
+func (a Source) undatedOwnerSeason(ctx context.Context, title *core.Title) bool {
+	return title.Type == core.TypeSeason && title.Released.IsZero() &&
+		a.OwnerArtworkVersionContext(ctx, title, frontend.ImagePoster) != ""
+}
+
 func (a Source) undatedSearchHit(ctx context.Context, key core.RatingKey) bool {
 	u, ok := a.Catalog.(interface {
 		UndatedSearchHit(context.Context, core.RatingKey) bool

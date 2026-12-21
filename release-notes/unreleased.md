@@ -40,3 +40,4 @@
 - Before compacting a SQLite database, Ether checks space for both the working copy and the journal on the volumes SQLite uses.
 - Keep records removal intent on its background writer and checks that an ambiguous Offcloud response leaves the item’s status unknown.
 - PostgreSQL debrid tests run in three groups so each has time to finish within the existing limit.
+- Browse MediUX sets in Posters Studio and choose posters, season artwork, and episode title cards. Ether keeps the previous artwork so you can restore it later. Thanks to Kakasanti (@drondeseries) for proposing and shaping the integration.

@@ -131,6 +131,8 @@ type KindItem struct {
 	Released    int64                      `json:"released,omitempty"` // unix seconds
 	Rating      float64                    `json:"rating,omitempty"`
 	Playable    bool                       `json:"playable,omitempty"`
+	AllowStereo bool                       `json:"allowStereo,omitempty"` // allow compatible stereo sources in automatic Play
+	Hidden      bool                       `json:"hidden,omitempty"`      // unlisted in built-in catalogue discovery
 	ChildCount  int                        `json:"childCount,omitempty"`
 	LeafCount   int                        `json:"leafCount,omitempty"`
 	Art         []KindArtRef               `json:"art,omitempty"`
@@ -369,10 +371,31 @@ func ExtractKindItemChapters(hints json.RawMessage) []Chapter {
 
 // KindArtRef is one artwork reference on a KindItem.
 type KindArtRef struct {
-	Role   string `json:"role"`
-	URL    string `json:"url"`
-	Width  int    `json:"width,omitempty"`
-	Height int    `json:"height,omitempty"`
+	Role     string `json:"role"`
+	URL      string `json:"url,omitempty"`
+	BlobRef  string `json:"blobRef,omitempty"`
+	Width    int    `json:"width,omitempty"`
+	Height   int    `json:"height,omitempty"`
+	Revision string `json:"-"` // identifies this stored artwork entry for scoped grants
+}
+
+// Source is the stored image locator used by the artwork pipeline.
+func (a KindArtRef) Source() string {
+	if a.BlobRef != "" {
+		return a.BlobRef
+	}
+	return a.URL
+}
+
+const KindArtworkBlobPrefix = "ether-kind-art:"
+
+// ProjectedPath carries the blob locator through existing item artwork
+// projection. Its bytes are only available via authorized artwork readers.
+func (a KindArtRef) ProjectedPath() string {
+	if a.BlobRef != "" {
+		return KindArtworkBlobPrefix + a.BlobRef
+	}
+	return a.URL
 }
 
 // KindPage is one page of kind items.

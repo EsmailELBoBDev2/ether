@@ -1987,7 +1987,7 @@ func (s *Service) allowTitlesWithParents(ctx context.Context, v *core.User, titl
 	}
 	var pluginAllowed map[core.RatingKey]core.Title
 	if len(pluginKeys) > 0 {
-		views, err := s.d.PluginLibraries.ItemsMany(ctx, pluginKeys)
+		views, err := s.d.PluginLibraries.ItemsMany(core.WithPluginDiscovery(ctx), pluginKeys)
 		if err != nil {
 			return nil, err
 		}

@@ -132,7 +132,7 @@ func (r *KindResolver) openWithSourcePriority(ctx context.Context, rec pluginite
 		if err != nil {
 			return priorityOpen{err: err}
 		}
-		candidates := r.filterAndOrderCandidates(rec.PluginID, answer.sources, item.Title, exclude)
+		candidates := r.filterAndOrderCandidates(resolveCtx, rec.PluginID, item, answer.sources, exclude)
 		candidates = slices.DeleteFunc(candidates, func(candidate core.PlayableSource) bool {
 			return r.isSourceBackingOff(candidate) || !preferredToSaved(order, candidate, saved)
 		})

@@ -17,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/events"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/plugins/adapters"
 	"github.com/braedonsaunders/ether/internal/resolver"
@@ -37,6 +38,137 @@ type savedWinnerPriorityFixture struct {
 	order      []string
 	onSavedGET func()
 	resolve    func(context.Context) (plugins.Response, error)
+}
+
+func TestKindStereoOptInAcrossVersionsAndSavedWinner(t *testing.T) {
+	env := newSavedWinnerEnv(t, nil, savedWinnerPriorityFixture{
+		resolve: func(context.Context) (plugins.Response, error) {
+			return plugins.Response{Status: 200, Body: json.RawMessage(
+				`{"sources":[{"id":"stereo","label":"Concert.3D.HSBS.1080p","pattern":"range","mime":"video/mp4","url":"https://media.example/stereo.mp4"}]}`)}, nil
+		},
+	})
+	ctx := t.Context()
+	accept := []string{"range"}
+	item := env.item
+	item.AllowStereo = true
+	if _, err := env.h.items.UpsertItems(ctx, item.Ref.Plugin(), item.Ref.Kind(), []core.KindItem{item}); err != nil {
+		t.Fatal(err)
+	}
+	checkVersions := func(ctx context.Context, playable bool) string {
+		t.Helper()
+		got, err := env.kr.KindVersions(ctx, env.viewer, item.Key, accept, true)
+		if err != nil || len(got) != 2 || !got[0].Auto ||
+			(got[0].Availability != core.VersionUnavailable) != playable || got[1].Release.Info.Stereo3D != "HSBS" {
+			t.Fatalf("versions = %+v, %v", got, err)
+		}
+		return got[1].Release.ID
+	}
+	checkVersions(ctx, true)
+	for range 2 {
+		media, err := env.kr.OpenKind(ctx, env.viewer, item.Key, accept)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = media.Closer.Close()
+		if media.Release.Info.Stereo3D != "HSBS" {
+			t.Fatalf("opened release = %+v", media.Release)
+		}
+	}
+	if calls := env.resolve.Load(); calls != 1 {
+		t.Fatalf("resolve calls = %d, want the cached winner", calls)
+	}
+	flat := core.WithKindStereoPolicy(ctx, core.KindStereoPolicy{Mode: core.ThreeDOff, ProfileSelected: true})
+	checkVersions(flat, false)
+	if media, err := env.kr.OpenKind(flat, env.viewer, item.Key, accept); err == nil {
+		_ = media.Closer.Close()
+		t.Fatal("profile with 3D off opened a stereo source automatically")
+	}
+	item.AllowStereo = false
+	if _, err := env.h.items.UpsertItems(ctx, item.Ref.Plugin(), item.Ref.Kind(), []core.KindItem{item}); err != nil {
+		t.Fatal(err)
+	}
+	sourceID := checkVersions(ctx, false)
+	media, err := env.kr.OpenKindSource(flat, env.viewer, item.Key, sourceID, accept)
+	if err != nil {
+		t.Fatalf("manual stereo selection: %v", err)
+	}
+	_ = media.Closer.Close()
+}
+
+func TestUnlistedKindPreservesStateAndFiltersDiscovery(t *testing.T) {
+	env := newSavedWinnerEnv(t, nil)
+	ctx := t.Context()
+	h := env.h
+	track := env.item
+	plugin, kind := track.Ref.Plugin(), track.Ref.Kind()
+	lib, err := h.libs.ByPluginKind(ctx, plugin, kind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.state.Rate(ctx, env.viewer.ID, track.Key, 8); err != nil {
+		t.Fatal(err)
+	}
+	album, _, err := h.items.GetByExternal(ctx, plugin, kind, "alb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	album.Fields = map[string]json.RawMessage{"genre": json.RawMessage(`"Hidden"`)}
+	album.ETag = "same-etag"
+	track.Fields = map[string]json.RawMessage{"genre": json.RawMessage(`"Hidden"`)}
+	if _, err := h.items.UpsertItems(ctx, plugin, kind, []core.KindItem{
+		album, track,
+		{ID: "visible", Level: "album", Title: "Visible album", Fields: map[string]json.RawMessage{"genre": json.RawMessage(`"Visible"`)}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	album.Hidden = true
+	undo, err := h.items.KindUpsertWithUndo(ctx, plugin, kind, []core.KindItem{album}, true)
+	if err != nil || len(undo.Previous) != 1 || undo.Previous[0].Hidden {
+		t.Fatalf("same-ETag hide did not capture the listed item: %+v, %v", undo, err)
+	}
+	page, err := h.catalog.Browse(ctx, lib, frontend.ItemQuery{}, "", 10)
+	if err != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].Title != "Visible album" {
+		t.Fatalf("built-in browse = %+v, %v", page, err)
+	}
+	children, err := h.catalog.Children(ctx, album.Key, false, "", 10)
+	if err != nil || children.Total != 0 || len(children.Items) != 0 {
+		t.Fatalf("unlisted descendants = %+v, %v", children, err)
+	}
+	hits, err := h.catalog.Search(ctx, lib, "Track", frontend.ItemQuery{}, 10)
+	if err != nil || len(hits) != 0 {
+		t.Fatalf("built-in search = %+v, %v", hits, err)
+	}
+	buckets, err := h.catalog.FacetBuckets(ctx, lib, "genre")
+	if err != nil || len(buckets) != 1 || buckets[0].ID != "Visible" || buckets[0].Count != 1 {
+		t.Fatalf("visible facet counts = %+v, %v", buckets, err)
+	}
+	raw, err := h.items.KindItems(ctx, plugin, kind, "", 10)
+	if err != nil || len(raw.Items) != 3 || !raw.Items[0].Hidden || raw.Items[0].Key != album.Key {
+		t.Fatalf("raw items = %+v, %v", raw, err)
+	}
+	if _, err := h.catalog.Item(ctx, track.Key); err != nil {
+		t.Fatalf("direct lookup: %v", err)
+	}
+	views, err := h.catalog.ItemsMany(core.WithPluginDiscovery(ctx), []core.RatingKey{track.Key})
+	if err != nil || len(views) > 0 {
+		t.Fatalf("discovery view lookup = %+v, %v", views, err)
+	}
+	media, err := env.kr.OpenKind(ctx, env.viewer, track.Key, nil)
+	if err != nil {
+		t.Fatalf("direct playback: %v", err)
+	}
+	_ = media.Closer.Close()
+	if _, err := h.items.UpsertItems(ctx, plugin, kind, undo.Previous); err != nil {
+		t.Fatal(err)
+	}
+	children, err = h.catalog.Children(ctx, album.Key, false, "", 10)
+	if err != nil || children.Total != 1 || len(children.Items) != 1 || children.Items[0].Key != track.Key {
+		t.Fatalf("relisted descendants = %+v, %v", children, err)
+	}
+	watch, err := h.state.Get(ctx, env.viewer.ID, track.Key)
+	if err != nil || watch.UserRating != 8 {
+		t.Fatalf("viewer state = %+v, %v", watch, err)
+	}
 }
 
 func newSavedWinnerEnv(t *testing.T, deps func(*adapters.KindResolverDeps), fixtures ...savedWinnerPriorityFixture) *savedWinnerEnv {

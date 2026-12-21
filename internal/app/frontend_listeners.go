@@ -27,6 +27,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/requestlog"
+	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/sockerr"
 )
 
@@ -753,7 +754,7 @@ func (m *frontendListeners) observeTraffic(id frontend.Protocol, mountPrefix str
 				// Errors only: 304 revalidations and redirects are normal. Path only:
 				// query strings carry tokens. Infuse 503s were silent
 				// because this wrapper used to count 401s and ignore the rest.
-				m.log.Warn("frontend response", "frontend", id, "method", r.Method, "route", r.URL.Path, "status", status, "reason", recorder.reason())
+				m.log.Warn("frontend response", "frontend", id, "method", r.Method, "route", logredact.String(r.URL.Path), "status", status, "reason", recorder.reason())
 			}
 		} else {
 			ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)

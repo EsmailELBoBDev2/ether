@@ -50,7 +50,7 @@ func (c *KindCatalog) StoredPluginSearchRanks(ctx context.Context, lib core.Libr
 	}
 
 	ctx = core.WithExplicitSearch(ctx)
-	policy, err := c.items.LibraryPolicy(ctx, lib)
+	policy, err := c.items.DiscoveryPolicy(ctx, lib)
 	if err != nil {
 		return core.StoredPluginSearchRank{}, nil, false, err
 	}

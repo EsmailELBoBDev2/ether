@@ -254,6 +254,7 @@ app/libraries_console.go handler GET /{id}/cache | read
 app/libraries_console.go handler GET /{id}/chapter/{key} | read
 app/libraries_console.go handler GET /{id}/facets/{field...} | derived
 app/libraries_console.go handler GET /{id}/item/{ref} | read
+app/libraries_console.go handler GET /{id}/item/{ref}/art/{role} | read
 app/libraries_console.go handler GET /{id}/item/{ref}/match | read
 app/libraries_console.go handler GET /{id}/live/sessions/{session}/index.m3u8 | media
 app/libraries_console.go handler GET /{id}/live/sessions/{session}/relay/{segment} | media

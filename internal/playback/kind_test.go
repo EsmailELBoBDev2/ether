@@ -2,6 +2,7 @@ package playback
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -44,6 +45,28 @@ func (k *kindSource) ReleaseID() string { return k.rel.ID }
 func (k *kindSource) Close() error      { k.closed = true; return nil }
 
 var pluginKindKey = core.PluginKey(1)
+
+func TestPrepareKindStereoOptInUsesProbedLayout(t *testing.T) {
+	rel := mkv("probed-stereo", 200000, 100*time.Second)
+	rel.Stereo3D = "HSBS"
+	h := newHarness(t, []*fakeRelease{rel}, nil)
+	in := kindInput(rel)
+	caps := defaultCaps("stereo-kind")
+	if _, err := h.m.PrepareKind(t.Context(), owner, in, caps); !errors.Is(err, core.ErrNotAvailable) {
+		t.Fatalf("legacy auto with probed stereo: %v", err)
+	}
+	in.Title.KindAllowStereo = true
+	ps, err := h.m.PrepareKind(t.Context(), owner, in, caps)
+	if err != nil || ps.Info.Video() == nil || ps.Info.Video().Stereo3D != "HSBS" {
+		t.Fatalf("opted-in auto = %+v, %v", ps, err)
+	}
+	profile := h.m.selectProfile(caps, owner, in.Title.Key)
+	profile.ThreeDMode = core.ThreeDOff
+	h.m.deps.SelectProfile = func(core.ClientCaps, *core.User, string) core.QualityProfile { return profile }
+	if _, err := h.m.PrepareKind(t.Context(), owner, in, caps); !errors.Is(err, core.ErrNotAvailable) {
+		t.Fatalf("explicit profile Off with a warm stereo session: %v", err)
+	}
+}
 
 // kindInput builds a KindInput whose projected title is a plugin leaf and
 // whose bytes come from a fakeRelease registered with the harness engine so

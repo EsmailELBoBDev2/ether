@@ -358,6 +358,91 @@ func recordingsKindDecl(withLibrary bool) map[string]any {
 	return decl
 }
 
+func TestMetadataOnlyKindUpgradePreservesIdentityAndRetiresPlayback(t *testing.T) {
+	h := newKindTestHarness(t, 0, nil)
+	ctx := t.Context()
+	const pluginID = "community.example.directory"
+	level := map[string]any{"key": "person", "label": "Person", "playable": true}
+	kind := map[string]any{
+		"key": "directory", "label": "Directory",
+		"library": map[string]any{"name": "Directory"},
+		"levels":  []map[string]any{level},
+		"fields":  []map[string]any{{"key": "group", "label": "Group", "type": "string", "indexed": true}},
+		"browse":  map[string]any{"facets": []string{"group"}, "search": true},
+		"sync":    map[string]any{"mode": "push"},
+	}
+	manifest := map[string]any{
+		"id": pluginID, "version": "1.0.0", "name": "Directory",
+		"ether": map[string]any{
+			"protocol": 1, "kind": "content", "summary": "A directory of people",
+			"runtime":      map[string]any{"kind": "hosted", "entry": "dist/plugin.js"},
+			"capabilities": []string{"catalog_provider"},
+			"contributes":  map[string]any{"mediaKinds": []map[string]any{kind}},
+		},
+	}
+	installStudioManifest(t, h.mgr, manifest, nil)
+	lib, err := h.libs.ByPluginKind(ctx, pluginID, "directory")
+	if err != nil || lib.Present.Plex == nil {
+		t.Fatalf("legacy published library = %+v, %v", lib, err)
+	}
+	on, off := true, false
+	overrides := core.PresentationOverrides{Plex: &on, AdapterOnly: &off}
+	if err := h.libs.SetPresentAndOverrides(ctx, lib.ID, lib.Present, overrides); err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.items.UpsertItems(ctx, pluginID, "directory", []core.KindItem{{
+		ID: "p1", Level: "person", Title: "Alex Morgan", Playable: true,
+		Fields: map[string]json.RawMessage{"group": json.RawMessage(`"Writers"`)},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := core.NewItemRef(pluginID, "directory", "p1")
+	item, _, err := h.items.GetByRef(ctx, ref)
+	if err != nil || !item.Playable {
+		t.Fatalf("legacy row = %+v, %v", item, err)
+	}
+	if err := h.state.Rate(ctx, 1, item.Key, 8); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.items.SaveResolution(ctx, ref, core.PlayableSource{ID: "old", Pattern: "range", URL: "https://example.invalid/old.mp4"}); err != nil {
+		t.Fatal(err)
+	}
+	manifest["version"] = "1.1.0"
+	kind["metadataOnly"] = true
+	level["playable"] = false
+	saved := installStudioManifest(t, h.mgr, manifest, nil)
+	if saved.ReplaceLibraries {
+		t.Fatal("metadata-only update requested replacement")
+	}
+	next, err := h.libs.ByPluginKind(ctx, pluginID, "directory")
+	if err != nil || next.ID != lib.ID || !next.Present.AdapterOnly || next.Present.Plex != nil || next.PresentOverrides.Plex == nil || !*next.PresentOverrides.Plex {
+		t.Fatalf("updated library = %+v, %v", next, err)
+	}
+	views, err := h.experienceFor(t, "plex").Views(ctx, h.users[1])
+	if err != nil || len(views) != 2 {
+		t.Fatalf("Plex views = %+v, %v", views, err)
+	}
+	page, err := h.items.KindItems(ctx, pluginID, "directory", "", 10)
+	if err != nil || len(page.Items) != 1 || page.Items[0].Key != item.Key || page.Items[0].Playable {
+		t.Fatalf("updated item page = %+v, %v", page, err)
+	}
+	watch, err := h.state.Get(ctx, 1, item.Key)
+	if err != nil || watch.UserRating != 8 {
+		t.Fatalf("preserved watch state = %+v, %v", watch, err)
+	}
+	browse, err := h.items.Browse(ctx, pluginitems.BrowseQuery{LibraryID: lib.ID, Level: "person", Facets: map[string][]string{"group": {"Writers"}}})
+	if err != nil || len(browse.Items) != 1 || browse.Items[0].Key != item.Key || browse.Total != 1 {
+		t.Fatalf("metadata browse = %+v, %v", browse, err)
+	}
+	if _, found, err := h.items.GetResolution(ctx, ref); err != nil || !found {
+		t.Fatalf("old resolution missing from storage: found=%v err=%v", found, err)
+	}
+	if _, err := h.resolver.OpenKind(ctx, h.users[1], item.Key, nil); !errors.Is(err, core.ErrNotAvailable) {
+		t.Fatalf("opening a retired cached source: %v", err)
+	}
+}
+
 func TestNonKindAndLibrarylessKindCreateNoLibrary(t *testing.T) {
 	h := newKindTestHarness(t, 0, nil)
 	ctx := context.Background()

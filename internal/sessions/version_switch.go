@@ -108,7 +108,8 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 	var chosen *core.ReleaseVariant
 	if isPlugin {
 		if b.deps.KindVersions != nil {
-			if variants, verr := b.deps.KindVersions(core.WithLiveApp(ctx, string(s.public.Protocol)), viewer, s.public.Item); verr == nil {
+			vctx := core.WithKindStereoPolicy(core.WithLiveApp(ctx, string(s.public.Protocol)), core.KindStereoPolicy{Client: caps})
+			if variants, verr := b.deps.KindVersions(vctx, viewer, s.public.Item); verr == nil {
 				for j := range variants {
 					if variants[j].ID == targetSelector || variants[j].Release.ID == targetSelector {
 						chosen = &variants[j]

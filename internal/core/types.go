@@ -150,6 +150,7 @@ type Title struct {
 	CatalogAddedAt         int64                  `json:"-"` // catalogue insertion in Unix seconds
 	PluginAddedAt          int64                  `json:"-"`
 	KindLaunchable         bool                   `json:"-"` // a client runtime opens this item instead of a media stream
+	KindAllowStereo        bool                   `json:"-"`
 	KindPresentation       *KindTitlePresentation `json:"-"`
 	LandscapeCard          bool                   `json:"-"`
 	DateDisplay            string                 `json:"-"`

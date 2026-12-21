@@ -325,6 +325,7 @@ globalThis.ether = (() => {
     frontend: {
         reportPlayback: (report) => call("frontend.reportPlayback", [report]),
         streamURL: (itemRef, opts) => call("frontend.streamURL", opts == null ? [itemRef] : [itemRef, opts]),
+        artURL: (itemRef, opts) => call("frontend.artURL", opts == null ? [itemRef] : [itemRef, opts]),
         quickConnect: {
             initiate: (device) => call("frontend.quickConnect.initiate", [device]),
             poll: (secret) => call("frontend.quickConnect.poll", [secret]),

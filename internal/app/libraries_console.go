@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -169,7 +171,7 @@ type kindItemArtDTO struct {
 	ProxyURL string `json:"proxyUrl,omitempty"`
 }
 
-func consoleKindItem(item core.KindItem, key []byte) kindItemDTO {
+func consoleKindItem(item core.KindItem, key []byte, libraryID core.LibraryID) kindItemDTO {
 	id := item.Identity()
 	out := kindItemDTO{KindItem: item, Ref: string(id.SourceRef), Key: int64(id.MemberKey), PartKey: id.PartKey}
 	pluginID := id.SourceRef.Plugin()
@@ -177,17 +179,19 @@ func consoleKindItem(item core.KindItem, key []byte) kindItemDTO {
 		art := kindItemArtDTO{KindArtRef: image}
 		if path := pluginHTTPURL(image.URL); path != "" && pluginID != "" {
 			art.ProxyURL = admin.PluginArtworkProxyURL(key, pluginID, path)
+		} else if image.BlobRef != "" && libraryID > 0 {
+			art.ProxyURL = fmt.Sprintf("/ether/api/libraries/%d/item/%s/art/%s", libraryID, url.PathEscape(item.Ref.String()), url.PathEscape(image.Role))
 		}
 		out.Art = append(out.Art, art)
 	}
 	return out
 }
 
-func (c *librariesConsole) kindDTOs(items []core.KindItem) []kindItemDTO {
+func (c *librariesConsole) kindDTOs(items []core.KindItem, libraryID core.LibraryID) []kindItemDTO {
 	key := c.app.cfg.DerivedKey(admin.PluginArtworkProxyKey)
 	out := make([]kindItemDTO, len(items))
 	for i, it := range items {
-		out[i] = consoleKindItem(it, key)
+		out[i] = consoleKindItem(it, key, libraryID)
 	}
 	return out
 }
@@ -246,9 +250,10 @@ func consoleKindPresentationInput(decl plugins.MediaKindMeta) libraries.KindPres
 		}
 	}
 	return libraries.KindPresentationInput{
-		Media:   decl.Media,
-		Levels:  levels,
-		Present: decl.Present,
+		Media:        decl.Media,
+		Levels:       levels,
+		Present:      decl.Present,
+		MetadataOnly: decl.MetadataOnly,
 	}
 }
 
@@ -426,10 +431,14 @@ func (c *librariesConsole) decorateLocalized(ctx context.Context, lib core.Libra
 					dto.StoredItems = &stored
 					n, containers := kindLibraryCounts(decl, tally, stored)
 					dto.ItemCount, dto.ContainerCount = &n, containers
+					unlisted, _ := items.HasUnlisted(ctx, lib.ID)
+					if unlisted {
+						dto.ItemCount, dto.ContainerCount = nil, nil
+					}
 					switch {
 					case n == 0 || emptyByPolicy:
 						dto.NoVisibleTitles = true
-					case len(lib.Rules) > 0 || lib.VisibilityDefault == "hide":
+					case unlisted || len(lib.Rules) > 0 || lib.VisibilityDefault == "hide":
 						if len(decl.Levels) > 0 {
 							visible, pending, err := items.ConsoleHasVisible(ctx, lib, decl.Levels[0].Key)
 							dto.VisibilityPending = pending
@@ -500,7 +509,7 @@ func (c *librariesConsole) decorateLocalized(ctx context.Context, lib core.Libra
 	}
 	resolved := c.resolveLibraryPresentations(ctx, lib, dto.Kind)
 	dto.Presentations = &resolved
-	dto.HasVideo = !lib.IsPluginBacked() || resolved.MediaClass == core.MediaClassVideo
+	dto.HasVideo = !lib.IsPluginBacked() || (resolved.MediaClass == core.MediaClassVideo && !resolved.MetadataOnly)
 	if kind := dto.Kind; kind != nil {
 		for _, level := range kind.Levels {
 			if kind.IsVideoTitleLevel(level.Key) ||
@@ -1349,6 +1358,7 @@ func (c *librariesConsole) handler() http.Handler {
 	mux.HandleFunc("DELETE /{id}/item/{ref}/match", c.handleMatchClear)
 	mux.HandleFunc("POST /{id}/item/{ref}/match", c.handleMatchRun)
 	mux.HandleFunc("GET /{id}/item/{ref}", c.handleItem)
+	mux.HandleFunc("GET /{id}/item/{ref}/art/{role}", c.handleItemArtwork)
 	mux.HandleFunc("GET /{id}/chapter/{key}", c.handleChapter)
 	mux.HandleFunc("POST /{id}/sync", c.handleSync)
 	mux.HandleFunc("GET /{id}/cache", c.handleCacheGet)
@@ -1417,6 +1427,15 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 				collectionID = 0
 			}
 		}
+		rec, _ := items.GetKindByLibrary(ctx, source.ID)
+		kindDTOs := func(page []core.KindItem) []kindItemDTO {
+			if rec.Decl.MetadataOnly {
+				for i := range page {
+					page[i].Playable = false
+				}
+			}
+			return c.kindDTOs(page, lib.ID)
+		}
 		policy, err := items.LibraryPolicy(r.Context(), source)
 		if err != nil {
 			libError(w, 400, "Invalid filter")
@@ -1444,6 +1463,13 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 			}
 			hidden = mode == "hidden"
 		}
+		if p.Get("includeUnlisted") != "1" && p.Get("ruleVisibility") == "" {
+			policy, err = items.ApplyDiscoveryScope(ctx, source.ID, policy)
+			if err != nil {
+				libError(w, http.StatusInternalServerError, "Could not read catalogue visibility")
+				return
+			}
+		}
 		catalogueLoading, catalogueFailed := false, false
 		if lib.Source == core.LibraryPlugin && p.Get("ruleVisibility") == "" && p.Get("cursor") == "" && c.app.pluginsRT != nil && c.app.pluginsRT.mgr != nil && lib.PluginID != "" {
 			catalogueLoading, catalogueFailed = c.app.pluginsRT.mgr.PrepareLibraryCatalogues(r.Context(), lib)
@@ -1462,7 +1488,7 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			libJSON(w, http.StatusOK, map[string]any{
-				"items": c.kindDTOs(page.Items), "total": page.Total, "nextCursor": page.NextCursor,
+				"items": kindDTOs(page.Items), "total": page.Total, "nextCursor": page.NextCursor,
 				"catalogueLoading": catalogueLoading, "catalogueFailed": catalogueFailed,
 			})
 			return
@@ -1485,7 +1511,7 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out := map[string]any{
-			"items": c.kindDTOs(page.Items), "total": page.Total, "nextCursor": page.NextCursor,
+			"items": kindDTOs(page.Items), "total": page.Total, "nextCursor": page.NextCursor,
 			"catalogueLoading": catalogueLoading, "catalogueFailed": catalogueFailed,
 		}
 		if lib.Source == core.LibraryPlugin && p.Get("ruleVisibility") == "" && p.Get("parent") == "" && len(facets) > 0 && c.app.pluginsRT != nil && c.app.pluginsRT.kindCatalog != nil {
@@ -1659,6 +1685,27 @@ func (c *librariesConsole) handleFacets(w http.ResponseWriter, r *http.Request) 
 		offset, _ := strconv.Atoi(p.Get("offset"))
 		order := p.Get("order")
 		includeDeclared := p.Get("declared") == "1" || strings.EqualFold(p.Get("declared"), "true")
+		discovery, err := items.ApplyDiscoveryScope(r.Context(), lib.ID, nil)
+		if err != nil {
+			libError(w, http.StatusInternalServerError, "Could not read catalogue visibility")
+			return
+		}
+		if discovery.HasPluginDiscoveryScope() && !includeDeclared && p.Get("includeUnlisted") != "1" {
+			page, err := items.FacetCollections(r.Context(), pluginitems.FacetCollectionsQuery{
+				LibraryID: lib.ID, Level: p.Get("level"), Policy: discovery,
+				FieldKey: field, Query: q, Offset: offset, Limit: limit, Order: order,
+			})
+			if err != nil {
+				libError(w, http.StatusInternalServerError, "Could not list filter values")
+				return
+			}
+			values := make([]pluginitems.FacetCount, 0, len(page.Items))
+			for _, b := range page.Items {
+				values = append(values, pluginitems.FacetCount{Value: b.ID, Count: b.Count})
+			}
+			libJSON(w, http.StatusOK, map[string]any{"field": field, "values": values, "truncated": page.More, "more": page.More})
+			return
+		}
 		if q != "" || offset > 0 || order != "" || includeDeclared {
 			if limit <= 0 {
 				limit = 40
@@ -1765,22 +1812,61 @@ func (c *librariesConsole) handleItem(w http.ResponseWriter, r *http.Request) {
 		Cursor:    r.URL.Query().Get("cursor"),
 		Limit:     48,
 	})
-	matches, _ := items.ListMatches(ctx, ref)
-	if matches == nil {
-		matches = []pluginitems.MatchRecord{}
+	rec, err := items.GetKind(ctx, lib.PluginID, lib.KindKey)
+	metadataOnly := err == nil && rec.Decl.MetadataOnly
+	matches := []pluginitems.MatchRecord{}
+	if metadataOnly {
+		item.Playable = false
+		for i := range children.Items {
+			children.Items[i].Playable = false
+		}
+	} else if stored, err := items.ListMatches(ctx, ref); err == nil && stored != nil {
+		matches = stored
 	}
 	out := map[string]any{
-		"item":     consoleKindItem(item, c.app.cfg.DerivedKey(admin.PluginArtworkProxyKey)),
-		"children": c.kindDTOs(children.Items),
+		"item":     consoleKindItem(item, c.app.cfg.DerivedKey(admin.PluginArtworkProxyKey), lib.ID),
+		"children": c.kindDTOs(children.Items, lib.ID),
 		"matches":  matches,
 	}
-	if rec, err := items.GetKind(ctx, lib.PluginID, lib.KindKey); err == nil {
+	if err == nil {
 		out["kind"] = rec.Decl
 	}
-	if src, found, err := items.GetResolution(ctx, ref); item.Unavailable == nil && err == nil && found {
-		out["resolution"] = src
+	if !metadataOnly && item.Unavailable == nil {
+		if src, found, err := items.GetResolution(ctx, ref); err == nil && found {
+			out["resolution"] = src
+		}
 	}
 	libJSON(w, http.StatusOK, out)
+}
+
+func (c *librariesConsole) handleItemArtwork(w http.ResponseWriter, r *http.Request) {
+	lib, ok := c.library(w, r)
+	if !ok {
+		return
+	}
+	_, _, item, origin, ok := c.itemRef(w, r, lib)
+	if !ok {
+		return
+	}
+	for _, art := range item.Art {
+		if art.Role != r.PathValue("role") || art.BlobRef == "" {
+			continue
+		}
+		data, ct, err := c.app.readPluginArtworkURL(r.Context(), origin, art.ProjectedPath())
+		if err == nil {
+			frontendadapter.SetSandboxHeaders(w.Header())
+			w.Header().Set("Cache-Control", "private, no-store")
+			w.Header().Set("Content-Type", ct)
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			w.WriteHeader(http.StatusOK)
+			if r.Method == http.MethodGet {
+				_, _ = w.Write(data)
+			}
+			return
+		}
+		break
+	}
+	http.NotFound(w, r)
 }
 
 func (c *librariesConsole) handleChapter(w http.ResponseWriter, r *http.Request) {
@@ -1833,7 +1919,7 @@ func (c *librariesConsole) handleChapter(w http.ResponseWriter, r *http.Request)
 		libError(w, http.StatusInternalServerError, "Plugin items are unavailable")
 		return
 	}
-	libJSON(w, http.StatusOK, map[string]any{"item": consoleKindItem(item, c.app.cfg.DerivedKey(admin.PluginArtworkProxyKey)), "kind": rec.Decl})
+	libJSON(w, http.StatusOK, map[string]any{"item": consoleKindItem(item, c.app.cfg.DerivedKey(admin.PluginArtworkProxyKey), lib.ID), "kind": rec.Decl})
 }
 
 func (c *librariesConsole) handleMatchGet(w http.ResponseWriter, r *http.Request) {
@@ -1940,6 +2026,10 @@ func (c *librariesConsole) handleMatchRun(w http.ResponseWriter, r *http.Request
 		return
 	}
 	rec, recErr := items.GetKindByLibrary(ctx, lib.ID)
+	if recErr == nil && rec.Decl.MetadataOnly {
+		libError(w, http.StatusConflict, "This library contains metadata only.")
+		return
+	}
 	threshold := pluginitems.DefaultMatchThreshold
 	if recErr == nil && rec.Decl.Match.ThresholdDefault > 0 {
 		threshold = rec.Decl.Match.ThresholdDefault

@@ -2004,13 +2004,23 @@ func (s *Service) Facets(ctx context.Context, libraryID core.LibraryID, level, f
 			numericTallyScope + " ORDER BY cnt DESC, bucket ASC LIMIT ?"
 		args = []any{int64(libraryID), level, kind, "", fetch}
 	} else {
+		args = []any{int64(libraryID), strings.TrimSpace(level), fieldKey}
+		var pickerValues []string
+		if rec, err := s.GetKindByLibrary(ctx, libraryID); err == nil {
+			for _, f := range rec.Decl.Fields {
+				if f.Key == fieldKey {
+					pickerValues = f.FacetValues
+					break
+				}
+			}
+		}
 		query = `
 			SELECT v_text, cnt
 			FROM plugin_item_field_tally
-			WHERE library_id = ? AND level = ? AND field = ? AND cnt > 0
+			WHERE library_id = ? AND level = ? AND field = ? AND cnt > 0` + facetPickerPredicate("v_text", pickerValues, &args) + `
 			ORDER BY cnt DESC, v_text ASC
 			LIMIT ?`
-		args = []any{int64(libraryID), strings.TrimSpace(level), fieldKey, fetch}
+		args = append(args, fetch)
 	}
 
 	rows, err := s.catalogueReader(ctx).QueryContext(ctx, query, args...)
@@ -2098,19 +2108,13 @@ func (s *Service) FacetBuckets(ctx context.Context, libraryID core.LibraryID, le
 
 	targetLevel := effectiveRootLevel(rec, level)
 
-	fieldsByKey := make(map[string]struct {
-		typ  string
-		enum []string
-	}, len(rec.Decl.Fields))
+	fieldsByKey := make(map[string]plugins.KindField, len(rec.Decl.Fields))
 	for _, fd := range rec.Decl.Fields {
-		fieldsByKey[fd.Key] = struct {
-			typ  string
-			enum []string
-		}{typ: fd.Type, enum: fd.Enum}
+		fieldsByKey[fd.Key] = fd
 	}
 
 	base, _ := libraryfilter.SplitDateDecadeFacet(fieldKey)
-	tally := numericTally(libraryID, targetLevel, fieldKey, fieldsByKey[fieldKey].typ, fieldsByKey[base].typ)
+	tally := numericTally(libraryID, targetLevel, fieldKey, fieldsByKey[fieldKey].Type, fieldsByKey[base].Type)
 	if tally.kind != "" {
 		if targetLevel == "" {
 			return []FacetBucket{}, nil
@@ -2143,8 +2147,8 @@ func (s *Service) FacetBuckets(ctx context.Context, libraryID core.LibraryID, le
 	if !found {
 		return []FacetBucket{}, nil
 	}
-	fieldType := fd.typ
-	enumVals := fd.enum
+	fieldType := fd.Type
+	enumVals := fd.Enum
 
 	args := append(append([]any(nil), itemArgs...), fieldKey)
 	switch fieldType {
@@ -2228,8 +2232,9 @@ func (s *Service) FacetBuckets(ctx context.Context, libraryID core.LibraryID, le
 			if store.DialectOf(s.db) == store.Postgres {
 				orderBy = `cnt DESC, left(v_lower, 256) ASC, v_lower ASC, v_text ASC`
 			}
-			qSQL := `SELECT v_text, cnt FROM plugin_item_field_tally WHERE library_id = ? AND level = ? AND field = ? ORDER BY ` + orderBy
 			qArgs := []any{int64(libraryID), targetLevel, fieldKey}
+			qSQL := `SELECT v_text, cnt FROM plugin_item_field_tally WHERE library_id = ? AND level = ? AND field = ?` +
+				facetPickerPredicate("v_text", fd.FacetValues, &qArgs) + " ORDER BY " + orderBy
 			if !smallLib {
 				qSQL += ` LIMIT 400`
 			}
@@ -2260,7 +2265,7 @@ func (s *Service) FacetBuckets(ctx context.Context, libraryID core.LibraryID, le
 			return out, nil
 		}
 		if !smallLib {
-			raw, err := s.scanFieldTextCountsLarge(ctx, fieldKey, fieldDrivenWhere, itemArgs, 2001)
+			raw, err := s.scanFieldTextCountsLarge(ctx, fieldKey, fieldDrivenWhere, itemArgs, 2001, fd.FacetValues...)
 			if err != nil {
 				return nil, err
 			}
@@ -2271,7 +2276,8 @@ func (s *Service) FacetBuckets(ctx context.Context, libraryID core.LibraryID, le
 			}
 			return out, nil
 		}
-		rows, err := s.catalogueReader(ctx).QueryContext(ctx, `SELECT f.v_text, COUNT(*) FROM plugin_item_fields f JOIN plugin_items i ON i.item_ref = f.item_ref WHERE `+itemWhere+` AND f.field = ? AND f.v_text <> '' GROUP BY f.v_text`, args...)
+		pickerSQL := facetPickerPredicate("f.v_text", fd.FacetValues, &args)
+		rows, err := s.catalogueReader(ctx).QueryContext(ctx, `SELECT f.v_text, COUNT(*) FROM plugin_item_fields f JOIN plugin_items i ON i.item_ref = f.item_ref WHERE `+itemWhere+` AND f.field = ? AND f.v_text <> ''`+pickerSQL+` GROUP BY f.v_text`, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -2298,57 +2304,49 @@ func (s *Service) FacetBuckets(ctx context.Context, libraryID core.LibraryID, le
 	}
 }
 
-func (s *Service) scanFieldTextCountsLarge(ctx context.Context, fieldKey, fieldDrivenWhere string, itemArgs []any, countCap int) ([]FacetCount, error) {
-	qArgs := make([]any, 0, 4+len(itemArgs))
-	qArgs = append(qArgs, fieldKey, fieldKey, fieldKey)
+func (s *Service) scanFieldTextCountsLarge(ctx context.Context, fieldKey, fieldDrivenWhere string, itemArgs []any, countCap int, pickerValues ...string) ([]FacetCount, error) {
+	pg := store.DialectOf(s.db) == store.Postgres
+	first, next := "f.v_text > ''", "f.v_text > distinct_vals.val"
+	order, match := "f.v_text", "f.v_text = distinct_vals.val"
+	if pg {
+		first = "left(f.v_text, 256) > ''"
+		next = "left(f.v_text, 256) >= left(distinct_vals.val, 256) AND (left(f.v_text, 256) > left(distinct_vals.val, 256) OR f.v_text > distinct_vals.val)"
+		order = "left(f.v_text, 256), f.v_text"
+		match = "left(f.v_text, 256) = left(distinct_vals.val, 256) AND " + match
+	}
+	qArgs := make([]any, 0, 4+len(itemArgs)+len(pickerValues))
+	var distinctSQL string
+	if len(pickerValues) == 0 {
+		distinctSQL = `
+WITH RECURSIVE distinct_vals(val, n) AS (
+	SELECT (SELECT f.v_text FROM plugin_item_fields f WHERE f.field = ? AND ` + first + ` ORDER BY ` + order + ` LIMIT 1), 1
+	UNION ALL
+	SELECT (SELECT f.v_text FROM plugin_item_fields f WHERE f.field = ? AND ` + next + ` ORDER BY ` + order + ` LIMIT 1), distinct_vals.n + 1
+	FROM distinct_vals WHERE distinct_vals.val IS NOT NULL AND distinct_vals.n < 400
+)`
+		qArgs = append(qArgs, fieldKey, fieldKey)
+	} else {
+		values := make([]string, len(pickerValues))
+		for i, value := range pickerValues {
+			values[i] = "(CAST(? AS TEXT))"
+			qArgs = append(qArgs, value)
+		}
+		distinctSQL = "WITH distinct_vals(val) AS (VALUES " + strings.Join(values, ",") + ")"
+	}
+	qArgs = append(qArgs, fieldKey)
 	qArgs = append(qArgs, itemArgs...)
 	qArgs = append(qArgs, countCap)
-	querySQL := `
-WITH RECURSIVE distinct_vals(val, n) AS (
-	SELECT (SELECT f.v_text FROM plugin_item_fields f WHERE f.field = ? AND f.v_text > '' ORDER BY f.v_text ASC LIMIT 1), 1
-	UNION ALL
-	SELECT (SELECT f.v_text FROM plugin_item_fields f WHERE f.field = ? AND f.v_text > distinct_vals.val ORDER BY f.v_text ASC LIMIT 1), distinct_vals.n + 1
-	FROM distinct_vals
-	WHERE distinct_vals.val IS NOT NULL AND distinct_vals.n < 400
-)
+	querySQL := distinctSQL + `
 SELECT val, (
 	SELECT COUNT(*) FROM (
 		SELECT 1 FROM plugin_item_fields f
 		JOIN plugin_items i ON i.item_ref = f.item_ref
-		WHERE f.field = ? AND f.v_text = distinct_vals.val AND ` + fieldDrivenWhere + `
+		WHERE f.field = ? AND ` + match + ` AND ` + fieldDrivenWhere + `
 		LIMIT ?
 	) s
 )
 FROM distinct_vals
 WHERE val IS NOT NULL`
-	if store.DialectOf(s.db) == store.Postgres {
-		querySQL = `
-WITH RECURSIVE distinct_vals(val, n) AS (
-	SELECT (SELECT f.v_text FROM plugin_item_fields f WHERE f.field = ? AND left(f.v_text, 256) > '' ORDER BY left(f.v_text, 256) ASC, f.v_text ASC LIMIT 1), 1
-	UNION ALL
-	SELECT (
-		SELECT f.v_text
-		FROM plugin_item_fields f
-		WHERE f.field = ?
-		  AND left(f.v_text, 256) >= left(distinct_vals.val, 256)
-		  AND (left(f.v_text, 256) > left(distinct_vals.val, 256) OR (left(f.v_text, 256) = left(distinct_vals.val, 256) AND f.v_text > distinct_vals.val))
-		ORDER BY left(f.v_text, 256) ASC, f.v_text ASC
-		LIMIT 1
-	), distinct_vals.n + 1
-	FROM distinct_vals
-	WHERE distinct_vals.val IS NOT NULL AND distinct_vals.n < 400
-)
-SELECT val, (
-	SELECT COUNT(*) FROM (
-		SELECT 1 FROM plugin_item_fields f
-		JOIN plugin_items i ON i.item_ref = f.item_ref
-		WHERE f.field = ? AND left(f.v_text, 256) = left(distinct_vals.val, 256) AND f.v_text = distinct_vals.val AND ` + fieldDrivenWhere + `
-		LIMIT ?
-	) s
-)
-FROM distinct_vals
-WHERE val IS NOT NULL`
-	}
 	rows, err := s.catalogueReader(ctx).QueryContext(ctx, querySQL, qArgs...)
 	if err != nil {
 		return nil, err
@@ -3513,10 +3511,12 @@ func (s *Service) FacetCollections(ctx context.Context, q FacetCollectionsQuery)
 
 	fieldTypes := make(map[string]string, len(rec.Decl.Fields))
 	var fieldType string
+	var pickerValues []string
 	for _, fd := range rec.Decl.Fields {
 		fieldTypes[fd.Key] = fd.Type
 		if fd.Key == fieldKey {
 			fieldType = fd.Type
+			pickerValues = fd.FacetValues
 		}
 	}
 	base, _ := libraryfilter.SplitDateDecadeFacet(fieldKey)
@@ -3728,6 +3728,7 @@ func (s *Service) FacetCollections(ctx context.Context, q FacetCollectionsQuery)
 			var tallyWhere strings.Builder
 			tallyWhere.WriteString(`library_id = ? AND level = ? AND field = ?`)
 			tallyArgs := []any{int64(q.LibraryID), targetLevel, fieldKey}
+			tallyWhere.WriteString(facetPickerPredicate("v_text", pickerValues, &tallyArgs))
 			appendFoldedWordPrefixCol(&tallyWhere, &tallyArgs, "v_fold", terms)
 			orderClause := `cnt DESC, v_lower ASC, v_text ASC`
 			if isPG {
@@ -3774,7 +3775,7 @@ func (s *Service) FacetCollections(ctx context.Context, q FacetCollectionsQuery)
 			break
 		}
 		if !smallLib && len(terms) == 0 {
-			raw, err := s.scanFieldTextCountsLarge(ctx, fieldKey, fieldDrivenWhere, itemArgs, 2001)
+			raw, err := s.scanFieldTextCountsLarge(ctx, fieldKey, fieldDrivenWhere, itemArgs, 2001, pickerValues...)
 			if err != nil {
 				return FacetCollectionsPage{}, err
 			}
@@ -3852,6 +3853,7 @@ SELECT idx, (
 			var subArgs []any
 			subWhere.WriteString(`f.field = ? AND f.v_text <> ''`)
 			subArgs = append(subArgs, fieldKey)
+			subWhere.WriteString(facetPickerPredicate("f.v_text", pickerValues, &subArgs))
 			appendFoldedWordPrefixDialect(&subWhere, &subArgs, isPG, terms)
 			subArgs = append(subArgs, 50000)
 			qArgs := append(subArgs, itemArgs...)
@@ -3865,12 +3867,14 @@ SELECT idx, (
 				 ORDER BY `+orderClause+`
 				 LIMIT ? OFFSET ?`, qArgs...)
 		} else {
-			qArgs := append(append([]any(nil), itemArgs...), fieldKey, limit+1, offset)
+			qArgs := append(append([]any(nil), itemArgs...), fieldKey)
+			pickerSQL := facetPickerPredicate("f.v_text", pickerValues, &qArgs)
+			qArgs = append(qArgs, limit+1, offset)
 			rows, err = s.catalogueReader(ctx).QueryContext(ctx,
 				`SELECT f.v_text, COUNT(*) AS cnt
 				 FROM plugin_item_fields f
 				 JOIN plugin_items i ON i.item_ref = f.item_ref
-				 WHERE `+itemWhere+` AND f.field = ? AND f.v_text <> ''
+				 WHERE `+itemWhere+` AND f.field = ? AND f.v_text <> ''`+pickerSQL+`
 				 GROUP BY f.v_text
 				 ORDER BY `+orderClause+`
 				 LIMIT ? OFFSET ?`, qArgs...)

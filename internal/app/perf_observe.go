@@ -26,6 +26,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/diagnostics"
 	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/perftrace"
+	"github.com/braedonsaunders/ether/internal/plugins/frontendadapter"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/telemetry"
@@ -742,6 +743,9 @@ var routeShapeMounts = map[string]bool{
 // and file names. Other paths keep at most routeShapeMaxSegments segments,
 // with identifiers and opaque tokens replaced by :id.
 func routeShape(path string) string {
+	if strings.Contains(path, frontendadapter.AdapterArtworkPath) {
+		return "/:adapter/.ether-art/:ticket"
+	}
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	if len(parts) == 1 && parts[0] == "" {
 		return "/"

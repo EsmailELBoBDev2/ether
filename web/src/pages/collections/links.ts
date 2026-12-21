@@ -1,6 +1,8 @@
 import type { CollectionSpec } from "../../lib/contract";
 import { blankSpec, normalizeSpec } from "../../lib/rules";
 
+export const homeQualityTemplatesHref = "/collections/templates?bundle=home-quality";
+
 /** Each new collection gets its own local-draft id, carried in the URL so reloads restore it. */
 export function newCollectionHref(params: Record<string, string> = {}): string {
   const q = new URLSearchParams({

@@ -2,6 +2,7 @@ package collections_test
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -128,14 +129,16 @@ func TestHomeQualityTemplatesAreSingleKindFlooredAndDeep(t *testing.T) {
 	}
 }
 
-// Bundles skip a template whose name matches an existing collection, so a
-// Home list named like a stock template would be skipped on a server that
-// already applied Core Defaults.
-func TestHomeQualityBundleCreatesEveryListAfterCoreDefaults(t *testing.T) {
+func TestHomeQualityTemplatesReplaceStockCoreDefaults(t *testing.T) {
 	templates := collections.Templates()
 	defaults, ok := collections.LookupTemplateBundle("core-defaults")
 	if !ok {
 		t.Fatal("no core-defaults bundle")
+	}
+	for _, id := range homeQualityIDs {
+		if !slices.Contains(defaults.TemplateIDs, id) {
+			t.Errorf("Core Defaults is missing %s", id)
+		}
 	}
 	var existing []core.CollectionSpec
 	for _, tpl := range templates {
@@ -150,9 +153,64 @@ func TestHomeQualityBundleCreatesEveryListAfterCoreDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, it := range preview.Items {
-		if it.Action != "create" {
-			t.Errorf("%s (%q) skipped as existing %q", it.TemplateID, it.Name, it.ExistingName)
+		if it.Action != "skip_existing" || it.ExistingID != "c-"+it.TemplateID {
+			t.Errorf("new Home list was not recognized after Core Defaults: %+v", it)
 		}
+	}
+}
+
+func TestHomeQualityLeavesAppliedStockCollectionsIntact(t *testing.T) {
+	e := newEnv(t)
+	legacy, err := e.svc.CreateSpec(e.ctx, core.CollectionSpec{
+		TemplateID: "top-trending",
+		Name:       "My edited Trending This Week",
+		MediaType:  collections.MediaMixed,
+		Sources:    []core.CollectionSource{{Kind: "catalog"}},
+		Sort:       "title",
+		Limit:      7,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tpl := range collections.Templates() {
+		if tpl.ID == legacy.TemplateID {
+			t.Fatalf("retired template is still offered: %s", tpl.ID)
+		}
+	}
+	before, err := e.svc.GetSpec(e.ctx, legacy.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := collections.ApplyTemplateBundle(e.ctx, e.svc, "core-defaults", []string{"home-trending-films", "home-trending-series"})
+	if err != nil || result.CreatedCount != 2 {
+		t.Fatalf("apply new templates: %+v, %v", result, err)
+	}
+	after, err := e.svc.GetSpec(e.ctx, legacy.ID)
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatalf("old collection changed: before=%+v after=%+v err=%v", before, after, err)
+	}
+}
+
+func TestHomeQualityDescribeUsesCuratedSources(t *testing.T) {
+	e := newEnv(t)
+	for _, id := range homeQualityIDs {
+		t.Run(id, func(t *testing.T) {
+			want := homeTemplate(t, id).Spec
+			input, err := json.Marshal(map[string]any{
+				"templateId": id,
+				"sources":    []core.CollectionSource{{Kind: "mdblist", URL: "https://example.com/unsolicited"}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, _, err := e.svc.Draft(e.ctx, string(input), want.MediaType)
+			if err != nil || !reflect.DeepEqual(*got, want) {
+				t.Fatalf("curated draft for %s: %+v, %v", id, got, err)
+			}
+		})
+	}
+	if _, _, err := e.svc.Draft(e.ctx, `{"templateId":"not-a-home-template"}`, "mixed"); err == nil {
+		t.Fatal("Describe accepted an unknown Home template")
 	}
 }
 

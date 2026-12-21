@@ -1,6 +1,8 @@
 package collections
 
 import (
+	"strings"
+
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/extend"
 )
@@ -160,4 +162,27 @@ func homeQualityTemplateIDs() []string {
 		out[i] = d.id
 	}
 	return out
+}
+
+// HomeQualityDraftGuide lets Describe it reuse the curated source without
+// granting model-generated drafts permission to supply arbitrary list URLs.
+func HomeQualityDraftGuide() string {
+	var guide strings.Builder
+	guide.WriteString("\nWhen the owner asks for one of these ready-made Home lists without changes, use only its templateId. For a custom request, write a full spec.\n")
+	for _, d := range homeTemplateDefs {
+		guide.WriteString(d.id + ": " + d.name + "\n")
+	}
+	return guide.String()
+}
+
+func homeQualityDraft(id string) *core.CollectionSpec {
+	for _, d := range homeTemplateDefs {
+		if d.id == id {
+			sp := cloneSpec(d.spec)
+			sp.TemplateID = d.id
+			sp.Description = d.desc
+			return &sp
+		}
+	}
+	return nil
 }

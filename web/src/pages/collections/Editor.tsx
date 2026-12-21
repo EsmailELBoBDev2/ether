@@ -1364,6 +1364,12 @@ export default function CollectionEditor() {
         }
         initialScope={spec.contentScope}
         initialPrompt={describePrompt ?? undefined}
+        templateContext={{
+          ...(search.get("returnTo") ? { returnTo: search.get("returnTo")! } : {}),
+          ...(originPage ? { page: originPage } : {}),
+          ...(originEditing ? { editing: originEditing } : {}),
+          ...(originLibrary ? { fromLibrary: originLibrary } : {}),
+        }}
         onClose={() => {
           setDescribeOpen(false);
           if (describePrompt) {

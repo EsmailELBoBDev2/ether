@@ -526,7 +526,7 @@ func readTools(d Deps) []tools.Tool {
 		}),
 		tool(tools.Tool{
 			Name: "collection_draft", Title: "Draft the collection", ReadOnly: true, OpenWorld: true,
-			Description: "Try a smart collection against the catalogue without saving anything. Returns the cleaned spec, how many titles match, the first titles in order and notes on anything changed or dropped. Call it again with a changed spec until the titles fit the request. Spec fields:\n" + collections.SpecGuide,
+			Description: "Try a smart collection against the catalogue without saving anything. Returns the cleaned spec, how many titles match, the first titles in order and notes on anything changed or dropped. Call it again with a changed spec until the titles fit the request. Spec fields:\n" + collections.SpecGuide + collections.HomeQualityDraftGuide(),
 			InputSchema: schema(map[string]any{
 				"spec": map[string]any{
 					"type": "object", "additionalProperties": true,

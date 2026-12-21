@@ -77,7 +77,11 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
   const originPage = origin.get("page") ?? start?.page ?? null;
   const viewer = origin.get("editing") ?? start?.editing ?? null;
   const viewerContext = Boolean(viewer && viewer !== "everyone");
-  const placement = viewer ? { viewer } : undefined;
+  const position = origin.get("position") ?? undefined;
+  const placement =
+    viewer || originPage
+      ? { viewer: viewer ?? "", page: originPage ?? undefined, position }
+      : undefined;
   const pages = useAsync(
     () => (originPage || start?.fromLibrary ? api.pages() : Promise.resolve([])),
     [originPage, start?.fromLibrary],
@@ -138,6 +142,8 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
   const [bundlePreview, setBundlePreview] = useState<CollectionTemplateBundlePreview | null>(null);
   const [selectedTemplates, setSelectedTemplates] = useState<string[]>([]);
   const [templates, rawBundles] = catalogue.data ?? [[], []];
+  const bundleId = new URLSearchParams(location.search).get("bundle");
+  const focusedBundle = rawBundles.find((bundle) => bundle.id === bundleId);
   const bundles = [...rawBundles].sort(
     (a, b) => Number(a.category === "Library") - Number(b.category === "Library"),
   );
@@ -159,8 +165,10 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
       ...templates.map((template) => template.category),
     ]),
   ];
-  const mediaTemplates = templates.filter((template) =>
-    matchesTemplateMedia(template.spec.mediaType, mediaFilter),
+  const mediaTemplates = templates.filter(
+    (template) =>
+      (!focusedBundle || focusedBundle.templateIds.includes(template.id)) &&
+      matchesTemplateMedia(template.spec.mediaType, mediaFilter),
   );
   const categoryCounts = new Map<string, number>();
   for (const template of mediaTemplates) {
@@ -186,7 +194,7 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
     more.set(template.category, group);
   }
   const selected = selectedId ? byId.get(selectedId) : undefined;
-  const visibleBundles = bundles.flatMap((bundle) => {
+  const visibleBundles = (focusedBundle ? [focusedBundle] : bundles).flatMap((bundle) => {
     const cards = bundle.templateIds.flatMap((id) => byId.get(id) ?? []);
     return cards.length ? [{ bundle, cards }] : [];
   });
@@ -373,7 +381,7 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
 
   return (
     <Workspace
-      title={t("Templates")}
+      title={focusedBundle ? t(focusedBundle.name) : t("Templates")}
       leading={
         <Link
           to={galleryParams.size ? `/collections?${galleryParams}` : "/collections"}
@@ -386,6 +394,15 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
       <div ref={scroller} className="app-scroll min-h-0 flex-1 lg:overflow-y-auto">
         <div className="z-20 border-b border-border bg-surface px-4 py-3 sm:px-6 lg:sticky lg:top-0">
           <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-2">
+            {focusedBundle ? (
+              <Link
+                to="/collections/templates"
+                state={start}
+                className="text-sm font-medium text-primary hover:underline"
+              >
+                {t("Browse templates")}
+              </Link>
+            ) : null}
             <div className="relative min-w-0 flex-1 basis-full sm:basis-40 sm:max-w-sm">
               <Search
                 className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-fg-subtle"
@@ -502,7 +519,7 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
             />
           ) : (
             <>
-              {visibleBundles.length > 0 && (
+              {!focusedBundle && visibleBundles.length > 0 && (
                 <section aria-labelledby="template-bundles" className="space-y-3">
                   <h2 id="template-bundles" className="text-lg font-semibold text-fg">
                     {t("Bundles")}

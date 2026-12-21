@@ -74,6 +74,33 @@ it("renders setup bundles and their real template previews in the selected langu
   fireEvent.click(screen.getAllByRole("button", { name: t("Preview bundle") })[0]!);
   const first = TEMPLATES.find((item) => item.id === TEMPLATE_BUNDLES[0]!.templateIds[0])!;
   expect(await screen.findByText(t(first.name))).toBeInTheDocument();
+  const quality = TEMPLATE_BUNDLES.find((bundle) => bundle.id === "home-quality")!;
+  for (const id of quality.templateIds) {
+    const template = TEMPLATES.find((item) => item.id === id)!;
+    expect(screen.getByText(t(template.name))).toBeInTheDocument();
+  }
+});
+
+it("opens the Home quality templates directly with localized titles", async () => {
+  await loadLocale("fr");
+  const fake = createFakeServer();
+  vi.stubGlobal("fetch", vi.fn(fake.fetch));
+  render(
+    <MemoryRouter initialEntries={["/collections/templates?bundle=home-quality"]}>
+      <I18nProvider>{() => <CollectionTemplates />}</I18nProvider>
+    </MemoryRouter>,
+  );
+  const quality = await screen.findByRole("region", { name: t("Home: quality lists") });
+  const templates = TEMPLATE_BUNDLES.find((bundle) => bundle.id === "home-quality")!.templateIds;
+  for (const id of templates) {
+    const template = TEMPLATES.find((item) => item.id === id)!;
+    expect(
+      within(quality).getByRole("button", {
+        name: t("Preview template {name}", { name: t(template.name) }),
+      }),
+    ).toBeInTheDocument();
+  }
+  expect(screen.queryByRole("region", { name: t("Core Defaults") })).not.toBeInTheDocument();
 });
 
 it("uses one bundle selection and creates only the checked templates", async () => {

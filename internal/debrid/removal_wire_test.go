@@ -31,12 +31,14 @@ func TestAutomaticRemovalAuditRequiresConfirmation(t *testing.T) {
 		{config.DebridRealDebrid, "already gone", http.StatusNotFound, `{"error":"unknown_ressource","error_code":7}`, false},
 		{config.DebridTorrin, "confirmed", http.StatusOK, `{"status":"deleted"}`, true},
 		{config.DebridTorrin, "ambiguous", http.StatusOK, `{"status":"pending"}`, false},
+		{config.DebridAllDebrid, "confirmed", http.StatusOK, `{"status":"success","data":{"message":"Magnet was successfully deleted"}}`, true},
+		{config.DebridAllDebrid, "ambiguous", http.StatusOK, `{"status":"success","data":{}}`, false},
 	} {
 		t.Run(tc.kind+"/"+tc.label, func(t *testing.T) {
 			const id = "555"
 			var calls atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodDelete {
+				if r.Method != http.MethodDelete && !(tc.kind == config.DebridAllDebrid && r.Method == http.MethodPost && r.URL.Path == "/v4/magnet/delete") {
 					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 				}
 				calls.Add(1)
@@ -56,7 +58,11 @@ func TestAutomaticRemovalAuditRequiresConfirmation(t *testing.T) {
 			a := scope.begin()
 			ctx := core.WithExplicitPlay(t.Context())
 			a.send(ctx)
-			a.ack(claimAnswer{itemID: id, itemKind: itemTorrent, origin: originCreated, proof: proofStrong})
+			proof := proofStrong
+			if tc.kind == config.DebridAllDebrid {
+				proof = proofADFresh
+			}
+			a.ack(claimAnswer{itemID: id, itemKind: itemTorrent, origin: originCreated, proof: proof})
 			flushClaims(t, scope.w)
 			_, err = removeProviderItem(ctx, a, reasonUncachedTrial, id, true, nil, provider.Remove)
 			if calls.Load() != 1 || (err == nil) != tc.confirmed {
@@ -92,7 +98,7 @@ func TestRemovalLastCheckAtTheWire(t *testing.T) {
 		mk           func(url string) (Provider, *accountPacer)
 	}{
 		{config.DebridRealDebrid, ``, true, func(u string) (Provider, *accountPacer) { p := newRealDebrid(testKey, fastOpts(u)); return p, p.pace }},
-		{config.DebridAllDebrid, `{"status":"success","data":{"message":"ok"}}`, true, func(u string) (Provider, *accountPacer) {
+		{config.DebridAllDebrid, `{"status":"success","data":{"message":"Magnet was successfully deleted"}}`, true, func(u string) (Provider, *accountPacer) {
 			p := newAllDebrid(testKey, fastOpts(u))
 			return p, p.pace
 		}},
@@ -165,7 +171,11 @@ func TestRemovalLastCheckAtTheWire(t *testing.T) {
 				ctx := core.WithExplicitPlay(t.Context())
 				a := e.scope.begin()
 				a.send(ctx)
-				a.ack(claimAnswer{itemID: "555", itemKind: itemTorrent, origin: originCreated, proof: proofStrong})
+				proof := proofStrong
+				if k.kind == config.DebridAllDebrid {
+					proof = proofADFresh
+				}
+				a.ack(claimAnswer{itemID: "555", itemKind: itemTorrent, origin: originCreated, proof: proof})
 				a.noteTrial(reasonUncachedTrial)
 				flushClaims(t, e.scope.w)
 				// The pacer's clock is fake and its wait for a slot is the

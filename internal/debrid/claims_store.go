@@ -130,6 +130,7 @@ const (
 	originUnknown    = "unknown"
 
 	proofStrong  = "strong"
+	proofADFresh = "ad-fresh-absence"
 	proofPartial = "partial"
 	proofWeak    = "weak"
 	proofNone    = "none"

@@ -566,7 +566,7 @@ func (f *fakeAD) handler(t *testing.T) http.Handler {
 		f.mu.Lock()
 		f.deleted = append(f.deleted, r.PostForm.Get("id"))
 		f.mu.Unlock()
-		ok(w, `{"message":"deleted"}`)
+		ok(w, `{"message":"Magnet was successfully deleted"}`)
 	}))
 	mux.HandleFunc("GET /v4/user", auth(func(w http.ResponseWriter, r *http.Request) {
 		ok(w, `{"user":{"username":"o","isPremium":true,"premiumUntil":1900000000}}`)
@@ -599,30 +599,6 @@ func TestAllDebridFlow(t *testing.T) {
 	}
 	if _, err := newAllDebrid("x", fastOpts(srv.URL)).Account(ctx); !errors.Is(err, ErrAuth) {
 		t.Fatalf("auth: %v", err)
-	}
-}
-
-func TestAllDebridUnprovenUncachedMagnetStays(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		appear []fakeADMagnet
-		itemID string
-	}{
-		{name: "upload returns new ID", itemID: "555"},
-		{name: "another app adds between list and upload", appear: []fakeADMagnet{{777, 1}}, itemID: "777"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := &fakeAD{appear: tc.appear}
-			req, settle := withClaims(t, acquireReq(true), config.DebridAllDebrid)
-			acq, err := adServer(t, f).Acquire(t.Context(), req)
-			settle(acq, err)
-			if !errors.Is(err, core.ErrNotCached) || pendingTorrent(err) != tc.itemID {
-				t.Fatalf("got %v, want not cached with retained item %s", err, tc.itemID)
-			}
-			if f.lists != 1 || f.uploads != 1 || len(f.deleted) != 0 {
-				t.Fatalf("lists %d, uploads %d, deletes %v", f.lists, f.uploads, f.deleted)
-			}
-		})
 	}
 }
 

@@ -768,7 +768,7 @@ func (s *Service) closing() bool {
 func (s *Service) finishClaimCleanup(ctx context.Context, c claimCleanup) {
 	now := c.now()
 	// Oldest first, so the order rows are worked in is fixed.
-	rows, err := c.db.QueryContext(ctx, `SELECT claim_id, provider_id, provider_kind, account_fp, info_hash, item_id, item_kind, origin, proof, acked_at FROM debrid_claims
+	rows, err := c.db.QueryContext(ctx, `SELECT claim_id, provider_id, provider_kind, account_fp, info_hash, item_id, item_kind, origin, proof, acked_at, baseline_at, baseline_complete FROM debrid_claims
 WHERE remove_state=? AND removed_at=0 AND state=? AND outcome='not-cached' AND purpose=? AND cached_only=1 AND install_id=? AND node_id=? AND sent_at<? AND cleanup_due>=?
 ORDER BY sent_at, claim_id`,
 		removeDue, claimAcked, purposeTrial, c.install, c.nodeID, c.start.UnixMilli(), now.UnixMilli())
@@ -778,12 +778,13 @@ ORDER BY sent_at, claim_id`,
 	}
 	type due struct {
 		claimID, provider, kind, account, hash, item, itemKind, origin, proof string
-		ackedAt                                                               int64
+		ackedAt, baselineAt                                                   int64
+		baselineComplete                                                      int
 	}
 	var all []due
 	for rows.Next() {
 		var d due
-		if err := rows.Scan(&d.claimID, &d.provider, &d.kind, &d.account, &d.hash, &d.item, &d.itemKind, &d.origin, &d.proof, &d.ackedAt); err != nil {
+		if err := rows.Scan(&d.claimID, &d.provider, &d.kind, &d.account, &d.hash, &d.item, &d.itemKind, &d.origin, &d.proof, &d.ackedAt, &d.baselineAt, &d.baselineComplete); err != nil {
 			break
 		}
 		all = append(all, d)
@@ -802,6 +803,9 @@ ORDER BY sent_at, claim_id`,
 		e := s.entryByID(d.provider)
 		if e == nil || e.config().Kind != d.kind || e.accountFP() != d.account {
 			continue // another account now: nothing proves the item is ours there
+		}
+		if d.proof == proofADFresh && (d.baselineComplete != 1 || d.baselineAt <= 0) {
+			d.proof = proofNone
 		}
 		scope := &claimScope{svc: s, w: c.w, now: c.now, providerID: d.provider, kind: d.kind, entry: e, accountFP: d.account, hash: d.hash,
 			installID: c.install, purpose: purposeTrial, cachedOnly: true, pacer: e.api}

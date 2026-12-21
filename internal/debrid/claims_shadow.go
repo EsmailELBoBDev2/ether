@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/config"
 )
 
 // The removal counts. Every automatic delete goes through the gate keyed on
@@ -18,6 +20,7 @@ import (
 
 // claimFacts is the part of a claim the gate looks at.
 type claimFacts struct {
+	kind         string
 	mismatch     bool
 	shared       bool
 	proofPending bool
@@ -49,7 +52,8 @@ func gateWouldRemove(reason claimReason, f claimFacts) (bool, string) {
 		return false, "sharing possible"
 	case f.proofPending:
 		return false, "creation not committed"
-	case f.proof != proofStrong:
+	case f.kind == config.DebridAllDebrid && f.proof != proofADFresh,
+		f.kind != config.DebridAllDebrid && f.proof != proofStrong:
 		return false, "proof not strong"
 	case !f.withinWindow:
 		return false, "window passed"
@@ -66,6 +70,7 @@ func (a *claimAttempt) snapshotFacts(id string) (f claimFacts, known, committed,
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	f = claimFacts{
+		kind:         a.scope.kind,
 		mismatch:     id == "" || a.itemID != id,
 		proofPending: a.proofGen > 0 && !a.proofCommitted,
 		claimed:      a.sent && a.state == claimAcked,

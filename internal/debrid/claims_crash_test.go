@@ -246,14 +246,17 @@ SELECT 'again', provider_id, provider_kind, account_fp, info_hash, install_id, p
 
 func TestRemovalCrashRestartRequiresStrongCreationProof(t *testing.T) {
 	for _, tc := range []struct {
-		kind, proof string
-		wantDeletes int32
+		name, kind, proof string
+		baseline          bool
+		wantDeletes       int32
 	}{
-		{config.DebridRealDebrid, proofStrong, 1},
-		{config.DebridAllDebrid, proofPartial, 0},
-		{config.DebridTorBox, proofPartial, 0},
+		{"realdebrid-strong", config.DebridRealDebrid, proofStrong, false, 1},
+		{"alldebrid-old-partial", config.DebridAllDebrid, proofPartial, true, 0},
+		{"alldebrid-fresh", config.DebridAllDebrid, proofADFresh, true, 1},
+		{"alldebrid-missing-baseline", config.DebridAllDebrid, proofADFresh, false, 0},
+		{"torbox-partial", config.DebridTorBox, proofPartial, false, 0},
 	} {
-		t.Run(tc.kind, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			var deletes atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
@@ -262,6 +265,14 @@ func TestRemovalCrashRestartRequiresStrongCreationProof(t *testing.T) {
 				case r.Method == http.MethodDelete && r.URL.Path == "/torrents/delete/77":
 					deletes.Add(1)
 					w.WriteHeader(http.StatusNoContent)
+				case r.Method == http.MethodGet && r.URL.Path == "/v4.1/magnet/status" && r.URL.Query().Get("id") == "77":
+					fmt.Fprintf(w, `{"status":"success","data":{"magnets":{"id":77,"hash":%q,"statusCode":1}}}`, testHash)
+				case r.Method == http.MethodPost && r.URL.Path == "/v4/magnet/delete":
+					if err := r.ParseForm(); err != nil || r.PostForm.Get("id") != "77" {
+						t.Errorf("delete did not name the saved item: %v", err)
+					}
+					deletes.Add(1)
+					fmt.Fprint(w, `{"status":"success","data":{"message":"Magnet was successfully deleted"}}`)
 				default:
 					t.Errorf("unexpected provider request %s %s", r.Method, r.URL.Path)
 					http.NotFound(w, r)
@@ -271,11 +282,15 @@ func TestRemovalCrashRestartRequiresStrongCreationProof(t *testing.T) {
 			db := store.OpenTest(t)
 			provider := config.DebridProvider{ID: "test", Kind: tc.kind, APIKey: testKey, Enabled: true}
 			stamp := claimTestNow.UnixMilli()
+			baseline := int64(0)
+			if tc.baseline {
+				baseline = stamp - 5
+			}
 			if _, err := db.Exec(`INSERT INTO debrid_claims
-(claim_id, provider_id, provider_kind, account_fp, info_hash, install_id, purpose, state, sent_at, acked_at, item_id, item_kind, origin, proof, outcome, cached_only, cleanup_due, remove_state)
-VALUES ('earlier', ?, ?, ?, ?, ?, 'trial', 'acked', ?, ?, '77', 'torrent', 'created', ?, 'not-cached', 1, ?, 'due')`,
+(claim_id, provider_id, provider_kind, account_fp, info_hash, install_id, purpose, state, sent_at, acked_at, item_id, item_kind, origin, proof, baseline_at, baseline_complete, outcome, cached_only, cleanup_due, remove_state)
+VALUES ('earlier', ?, ?, ?, ?, ?, 'trial', 'acked', ?, ?, '77', 'torrent', 'created', ?, ?, ?, 'not-cached', 1, ?, 'due')`,
 				provider.ID, provider.Kind, newEntry(provider, 1).accountFP(), testHash, claimTestInstall,
-				stamp-1, stamp, tc.proof, claimTestNow.Add(claimCleanupWindow).UnixMilli()); err != nil {
+				stamp-1, stamp, tc.proof, baseline, boolInt(tc.baseline), claimTestNow.Add(claimCleanupWindow).UnixMilli()); err != nil {
 				t.Fatal(err)
 			}
 			svc := NewService(config.Debrid{CachedOnly: true, RemoveUncached: true, Providers: []config.DebridProvider{provider}}, Options{
@@ -290,8 +305,8 @@ VALUES ('earlier', ?, ?, ?, ?, ?, 'trial', 'acked', ?, ?, '77', 'torrent', 'crea
 			if got := deletes.Load(); got != tc.wantDeletes {
 				t.Fatalf("provider deletes %d, want %d", got, tc.wantDeletes)
 			}
-			if row := readCrashRow(t, db); tc.proof == proofPartial && (row.due != 0 || row.removeState != removeKept || row.removedBy != "") {
-				t.Fatalf("persisted partial claim was not kept: %+v", row)
+			if row := readCrashRow(t, db); tc.wantDeletes == 0 && (row.due != 0 || row.removeState != removeKept || row.removedBy != "") {
+				t.Fatalf("persisted unproven claim was not kept: %+v", row)
 			}
 		})
 	}

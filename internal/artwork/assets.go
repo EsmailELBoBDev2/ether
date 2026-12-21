@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,17 +46,9 @@ func assetFolderInfo(path string) (string, os.FileInfo, error) {
 	return path, folder, nil
 }
 
-// LocalAssets finds owner posters in the chosen asset folder by two exact
-// names: "<tmdb id>.jpg" in the folder, or "Title (Year)/poster.jpg".
-//
-// The owner adds files there outside Ether, so the folder's listing is kept
-// with the folder's own modification time and read again only when that
-// changes. Each request checks the folder once (its ancestors for symbolic
-// links, and its modification time); each title is then a lookup in the
-// listing. Adding or removing a file or title folder changes the folder's
-// time. A poster inside a title folder does not, so for the titles that
-// have a folder that one file is still checked on disk. Titles without any
-// asset never touch the disk (#1566).
+// LocalAssets keeps a request-memoized index of the owner asset folder.
+// For a known title folder, the few candidate files are checked directly so
+// changes inside that folder do not require a root rescan.
 type LocalAssets struct {
 	scan    sync.Mutex // serializes listing reads, never held by a lookup
 	listing atomic.Pointer[assetListing]
@@ -69,9 +63,17 @@ type assetListing struct {
 
 const maxAssetBytes = 20 << 20
 
+var assetExtensions = []string{".jpg", ".png", ".webp"}
+
 // Path returns the asset poster for t, or "" when the folder has none.
 func (a *LocalAssets) Path(ctx context.Context, folder string, t *core.Title) string {
-	if folder == "" || t == nil || (t.Type != core.TypeMovie && t.Type != core.TypeShow) {
+	return a.PathFor(ctx, folder, t, nil, "poster")
+}
+
+// PathFor finds Kometa-style assets under the owner asset folder. Episodes
+// and seasons use their show's folder and their canonical aired numbering.
+func (a *LocalAssets) PathFor(ctx context.Context, folder string, t, show *core.Title, kind string) string {
+	if folder == "" || t == nil {
 		return ""
 	}
 	l, err := reqmemo.Do(ctx, "artwork:assets:"+folder, func() (*assetListing, error) {
@@ -80,26 +82,82 @@ func (a *LocalAssets) Path(ctx context.Context, folder string, t *core.Title) st
 	if err != nil || l == nil {
 		return ""
 	}
-	id := t.IDs.TMDB
-	if id == 0 && (t.Key.Kind() == core.KindMovie || t.Key.Kind() == core.KindShow) {
-		id = t.Key.TMDB()
-	}
-	if id > 0 {
-		name := fmt.Sprintf("%d.jpg", id)
-		if _, ok := l.files[name]; ok {
-			return filepath.Join(l.root, name)
+	parent := t
+	var names []string
+	switch t.Type {
+	case core.TypeMovie, core.TypeShow:
+		switch kind {
+		case "poster":
+			id := t.IDs.TMDB
+			if id == 0 && !t.Key.Allocated() && (t.Key.Kind() == core.KindMovie || t.Key.Kind() == core.KindShow) {
+				id = t.Key.TMDB()
+			}
+			if id > 0 {
+				for _, extension := range assetExtensions {
+					name := strconv.FormatInt(id, 10) + extension
+					if _, ok := l.files[name]; ok {
+						return filepath.Join(l.root, name)
+					}
+				}
+			}
+			names = []string{"poster"}
+		case "backdrop":
+			names = []string{"background", "backdrop"}
+		case "logo":
+			names = []string{"logo"}
+		}
+	case core.TypeSeason:
+		if show == nil || t.Season < 0 {
+			return ""
+		}
+		parent = show
+		prefix := fmt.Sprintf("Season%02d", t.Season)
+		if kind == "poster" {
+			names = []string{prefix}
+		} else if kind == "backdrop" {
+			names = []string{prefix + "_background", prefix + "_backdrop"}
+		}
+	case core.TypeEpisode:
+		if show == nil || t.Season < 0 || t.Episode < 1 || kind != "still" {
+			return ""
+		}
+		parent = show
+		names = []string{fmt.Sprintf("S%02dE%02d", t.Season, t.Episode)}
+	default:
+		if t.Key.Kind() != core.KindCollection && t.Key.Kind() != core.KindSmart {
+			return ""
+		}
+		switch kind {
+		case "poster":
+			names = []string{"poster"}
+		case "backdrop":
+			names = []string{"background", "backdrop"}
+		case "logo":
+			names = []string{"logo"}
 		}
 	}
-	title := fmt.Sprintf("%s (%d)", t.Title, t.Year)
-	if strings.ContainsAny(title, `/\`) || title == ".." || title == "." {
-		return ""
-	}
-	if _, ok := l.folders[title]; !ok {
-		return ""
-	}
-	p := filepath.Join(l.root, title, "poster.jpg")
-	if st, err := os.Lstat(p); err == nil && usableAsset(st) {
-		return p
+	var folders []string
+	folders = append(folders, fmt.Sprintf("%s (%d)", parent.Title, parent.Year))
+	folders = append(folders, parent.Title)
+	for _, title := range folders {
+		if title == "" || strings.ContainsAny(title, `/\`) || title == ".." || title == "." {
+			continue
+		}
+		if _, ok := l.folders[title]; !ok {
+			continue
+		}
+		dir := filepath.Join(l.root, title)
+		if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+			continue
+		}
+		for _, name := range names {
+			for _, extension := range assetExtensions {
+				p := filepath.Join(dir, name+extension)
+				if st, err := os.Lstat(p); err == nil && usableAsset(st) {
+					return p
+				}
+			}
+		}
 	}
 	return ""
 }
@@ -133,7 +191,7 @@ func (a *LocalAssets) current(folder string) (*assetListing, error) {
 		switch {
 		case entry.IsDir() && entry.Type()&os.ModeSymlink == 0:
 			l.folders[name] = struct{}{}
-		case entry.Type().IsRegular() && strings.HasSuffix(name, ".jpg"):
+		case entry.Type().IsRegular() && slices.Contains(assetExtensions, filepath.Ext(name)):
 			if st, err := entry.Info(); err == nil && usableAsset(st) {
 				l.files[name] = struct{}{}
 			}

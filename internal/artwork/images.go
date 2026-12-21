@@ -9,6 +9,7 @@ import (
 	"container/list"
 	"context"
 	"crypto/sha1"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -411,6 +412,22 @@ func (im *Images) GetURL(ctx context.Context, rawURL string) ([]byte, string, er
 // as PNG after validation and rendering, including on cache hits.
 func (im *Images) GetUntrustedURL(ctx context.Context, rawURL string) ([]byte, string, error) {
 	data, ct, err := im.getUntrustedURL(ctx, rawURL)
+	return im.rasterizeURLImage(ctx, data, ct, err)
+}
+
+// GetMediUXImage uses the artwork cache and guarded transport for public
+// MediUX assets. An upstream redirect cannot leave the designated CDN.
+func (im *Images) GetMediUXImage(ctx context.Context, rawURL string) ([]byte, string, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme != "https" || u.Host != "img.mediux.io" || u.User != nil ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" ||
+		!strings.HasPrefix(u.Path, "/assets/") {
+		return nil, "", ErrInvalidPath
+	}
+	client := *im.guardedClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	sum := sha256.Sum256([]byte(rawURL))
+	data, ct, err := im.getImmutableURL(ctx, "mediux/"+hex.EncodeToString(sum[:]), &client, rawURL)
 	return im.rasterizeURLImage(ctx, data, ct, err)
 }
 

@@ -457,9 +457,18 @@ func (a Source) entriesForPageViewer(ctx context.Context, req frontend.ArtworkRe
 						continue
 					}
 				}
-				if title.Type == core.TypeEpisode && validRemoteArtwork(title.StillPath) {
-					add(item.kind, "landscape\x00"+title.StillPath, frontendArtworkEntry{remotePath: title.StillPath})
-					continue
+				if title.Type == core.TypeEpisode {
+					if _, stamp := a.ownerImage(ctx, req.Item, frontend.ImageStill); stamp != "" {
+						add(item.kind, stamp, frontendArtworkEntry{ownerKind: frontend.ImageStill})
+						continue
+					}
+				}
+				if title.Type == core.TypeEpisode {
+					path := firstNonEmptyPath(selected.PinnedChildPath, title.StillPath)
+					if validRemoteArtwork(path) {
+						add(item.kind, "landscape\x00"+path, frontendArtworkEntry{remotePath: path})
+						continue
+					}
 				}
 				if title.LandscapeCard && validRemoteArtwork(title.ThumbPath) {
 					add(item.kind, "landscape\x00"+title.ThumbPath, frontendArtworkEntry{remotePath: title.ThumbPath})
@@ -527,9 +536,14 @@ func (a Source) entriesForPageViewer(ctx context.Context, req frontend.ArtworkRe
 			title != nil && (title.Type == core.TypeMovie || title.Type == core.TypeShow) &&
 			a.OrderedPosters != nil && a.OrderedPosters()
 		if !orderedPoster {
-			if title != nil && title.ManualArtwork != 0 {
+			if title != nil && title.ManualArtwork != 0 || artworkCollectionKey(req.Item) {
 				if stamp := a.manualArtworkStamp(ctx, req.Item, ownerKind); stamp != "" {
-					add(item.kind, stamp, frontendArtworkEntry{ownerKind: ownerKind})
+					entry := frontendArtworkEntry{ownerKind: ownerKind}
+					if selected.Enabled && strings.HasPrefix(stamp, "mediux:") && (ownerKind == frontend.ImagePoster || ownerKind == frontend.ImageStill) {
+						entry.discovery = true
+						stamp += "\x00" + selected.PosterVersion
+					}
+					add(item.kind, stamp, entry)
 					continue
 				}
 			}
@@ -540,6 +554,11 @@ func (a Source) entriesForPageViewer(ctx context.Context, req frontend.ArtworkRe
 		}
 
 		path, _, err := s.ArtPath(ctx, req, item.element)
+		if title != nil && (ownerKind == frontend.ImagePoster || ownerKind == frontend.ImageStill) && validRemoteArtwork(selected.PinnedChildPath) {
+			path = selected.PinnedChildPath
+			add(item.kind, item.element+"\x00"+path, frontendArtworkEntry{remotePath: path})
+			continue
+		}
 		generated := req.Item.Kind() == core.KindSmart && (item.element == "thumb" || item.element == "poster")
 		version, kind := "", ""
 		switch item.kind {
@@ -579,9 +598,16 @@ func (a Source) entriesForPageViewer(ctx context.Context, req frontend.ArtworkRe
 			stillStamp = a.manualArtworkStamp(ctx, req.Item, frontend.ImageStill)
 		}
 		if stillStamp != "" {
-			add(frontend.ImageStill, stillStamp, frontendArtworkEntry{ownerKind: frontend.ImageStill})
-		} else if validRemoteArtwork(title.StillPath) {
-			add(frontend.ImageStill, "still\x00"+title.StillPath, frontendArtworkEntry{remotePath: title.StillPath})
+			entry := frontendArtworkEntry{ownerKind: frontend.ImageStill}
+			if selected.Enabled && strings.HasPrefix(stillStamp, "mediux:") {
+				entry.discovery = true
+				stillStamp += "\x00" + selected.PosterVersion
+			}
+			add(frontend.ImageStill, stillStamp, entry)
+		} else if _, stamp := a.ownerImage(ctx, title.Key, frontend.ImageStill); stamp != "" && title.Type == core.TypeEpisode {
+			add(frontend.ImageStill, stamp, frontendArtworkEntry{ownerKind: frontend.ImageStill})
+		} else if path := firstNonEmptyPath(selected.PinnedChildPath, title.StillPath); validRemoteArtwork(path) {
+			add(frontend.ImageStill, "still\x00"+path, frontendArtworkEntry{remotePath: path})
 		}
 		if virtualSeason == nil && variantsFor != nil {
 			needVariants := !primaryOnly
@@ -1108,6 +1134,13 @@ func (a Source) ListPage(ctx context.Context, viewer *core.Viewer, device core.D
 // ListCollectionPage builds images from policy-checked collection headers and
 // preloads metadata for every image on the page together.
 func (a Source) ListCollectionPage(ctx context.Context, viewer *core.Viewer, device core.Device, cols []core.Collection) (map[core.RatingKey][]frontend.Image, error) {
+	keys := make([]core.RatingKey, 0, len(cols))
+	for _, collection := range cols {
+		if artworkCollectionKey(collection.Key) {
+			keys = append(keys, collection.Key)
+		}
+	}
+	ctx = a.withOwnerArtworkKeys(ctx, keys)
 	posters, err := a.collectionPagePosters(ctx, viewer, cols)
 	if err != nil {
 		return nil, err

@@ -121,6 +121,7 @@ func normalizeSpanishCapRange(s string) string {
 // parseName is Parse without the memo.
 func parseName(name string) core.ReleaseInfo {
 	var info core.ReleaseInfo
+	name = SourceFilename(name)
 	raw := strings.TrimSpace(name)
 	if raw == "" {
 		return info

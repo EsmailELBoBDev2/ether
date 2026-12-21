@@ -4423,6 +4423,9 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	corroborated := false
 	publication := releasepolicy.MoviePublicationFor(t, now)
 	for i, rel := range results {
+		if sreq.Type == core.TypeMovie {
+			rel = withMovieSourceIdentity(rel)
+		}
 		if reason := publication.Reject(rel); reason != "" {
 			inputs[i] = rankInput{identityReason: reason}
 			continue

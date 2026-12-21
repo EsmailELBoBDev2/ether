@@ -131,6 +131,72 @@ func TestTwoTowersResolverAndFailoverRejectRing(t *testing.T) {
 	}
 }
 
+func TestDunePartTwoResolverAndFailoverRejectRebelMoonSubject(t *testing.T) {
+	ctx := t.Context()
+	title := &core.Title{
+		Key: core.MovieKey(693134), Type: core.TypeMovie, Title: "Dune: Part Two",
+		IDs: core.IDs{TMDB: 693134}, Year: 2024, Runtime: 166 * time.Minute,
+		AlternativeTitles: []string{"Dune deuxième partie"},
+	}
+	primary := rel("dune", `[1/3] - "Dune – Part 2 (2024) 1080p WEB-DL x264 AAC-GRP.mkv"`, 5000)
+	backup := rel("dune-alias", `[2/3] - "Dune deuxième partie (2024) 1080p WEB-DL x264 AAC-ALT.mkv"`, 4500)
+	const wrongSubject = `[1/3] - "Rebel Moon – Part Two Directors Cut (2024) 1080p 10bit WEBRip HEVC x265 [Hindi NF DDP ATMOS 5.1 448kbps + English AAC 5.1] ESub ~ ... ~ PSA.mkv"`
+	cleanWrong := rel("rebel-clean", wrongSubject, 3600)
+	cleanWrong.TitleIDs = title.IDs
+	brokenWrong := rel("rebel-broken", strings.Replace(wrongSubject, "–", "Ã\u0083Â¢Ã\u0082Â\u0080Ã\u0082Â\u0094", 1), 3600)
+	brokenWrong.TitleIDs = title.IDs
+	// Model a retained descriptor whose parsed title appears to match the
+	// request even though the advertised filename says otherwise.
+	brokenWrong.Info = withParsed(primary).Info
+
+	idx := &fakeIndexer{releases: []core.Release{cleanWrong, brokenWrong, primary, backup}}
+	svc := New(idx, fakeHealth{}, nil, testCfg(), Options{})
+	defer svc.Close()
+	req := core.ResolveRequest{Title: title, Client: webCaps()}
+	isWrong := func(r core.Release) bool { return strings.HasPrefix(r.ID, "rebel-") }
+	assertPick := func(req core.ResolveRequest, failover bool) *core.Resolution {
+		t.Helper()
+		got, err := svc.Resolve(ctx, req)
+		if err != nil || got == nil || (got.Release.ID != primary.ID && got.Release.ID != backup.ID) {
+			t.Fatalf("failover=%v: got %+v, err %v, want a Dune release", failover, got, err)
+		}
+		if slices.ContainsFunc(got.Alternates, isWrong) {
+			t.Fatalf("failover=%v: admitted Rebel Moon as an alternate: %+v", failover, got.Alternates)
+		}
+		traces := svc.Traces()
+		if len(traces) == 0 || traces[0].Failover != failover {
+			t.Fatalf("missing resolution trace for failover=%v", failover)
+		}
+		for _, id := range []string{cleanWrong.ID, brokenWrong.ID} {
+			if !slices.ContainsFunc(traces[0].Candidates, func(c CandidateTrace) bool {
+				return c.ReleaseID == id && c.Rejected && strings.HasPrefix(c.Reason, `title mismatch (parsed "Rebel Moon`)
+			}) {
+				t.Errorf("failover=%v: no identity rejection for %s: %+v", failover, id, traces[0].Candidates)
+			}
+		}
+		return got
+	}
+	first := assertPick(req, false)
+	req.Exclude = []string{first.Release.ID}
+	if second := assertPick(req, true); second.Release.ID == first.Release.ID {
+		t.Fatal("failover reused the excluded Dune release")
+	}
+	for _, wrong := range []core.Release{cleanWrong, brokenWrong} {
+		if !svc.MovieReleaseTitleConflicts(ctx, title, wrong) || svc.RememberedReleaseAllowed(ctx, title, wrong) {
+			t.Errorf("accepted retained alternate %q", wrong.ID)
+		}
+	}
+
+	verified := withParsed(rel("verified-alias", `[1/3] - "Arrakis Rising (2024) 1080p WEB-DL x264 AAC.mkv"`, 4000))
+	now := svc.now()
+	svc.storeReleaseTitleMem(svc.releaseTitleKey(verified, searchRequestFor(title)), title.IDs, now.Add(time.Hour), true, now)
+	for _, good := range []core.Release{primary, backup, verified} {
+		if svc.MovieReleaseTitleConflicts(ctx, title, good) || !svc.RememberedReleaseAllowed(ctx, title, good) {
+			t.Errorf("rejected retained Dune source %q", good.ID)
+		}
+	}
+}
+
 func TestMovieTitleVerdictMigrationIgnoresLegacyMovieAliases(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now()

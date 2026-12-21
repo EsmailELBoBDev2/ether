@@ -12,6 +12,22 @@ import (
 
 const movieTitleLookupBudget = 75 * time.Millisecond
 
+// withMovieSourceIdentity refreshes stored title evidence when the raw name
+// contains an indexed subject or damaged dash that older parsers did not read.
+func withMovieSourceIdentity(rel core.Release) core.Release {
+	name := releaseparse.SourceFilename(rel.Name)
+	if name == rel.Name {
+		return rel
+	}
+	info := releaseparse.Parse(name)
+	if rel.Info.Title == "" {
+		rel.Info = info
+	} else {
+		rel.Info.Title, rel.Info.Year = info.Title, info.Year
+	}
+	return rel
+}
+
 // MovieReleaseTitleConflicts guards playback that can reuse a previously
 // chosen release without ranking it again.
 func (s *Service) MovieReleaseTitleConflicts(ctx context.Context, t *core.Title, rel core.Release) bool {
@@ -19,6 +35,7 @@ func (s *Service) MovieReleaseTitleConflicts(ctx context.Context, t *core.Title,
 		return false
 	}
 	req := searchRequestFor(t)
+	rel = withMovieSourceIdentity(rel)
 	if rel.Info.Title == "" {
 		rel.Info = releaseparse.Parse(rel.Name)
 	}

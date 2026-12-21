@@ -7,3 +7,4 @@
 - CI reports database work limits for Roku search and episode preparation.
 - CI reports the Jellyfin guide’s database work while still checking what viewers see.
 - CI reports fixed query limits for Continue Watching and Home during upgrades.
+- CI reports database work for Live TV broadcasts and catch-up listings.

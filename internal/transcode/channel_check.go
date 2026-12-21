@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -40,6 +39,9 @@ type ChannelTier struct {
 type ChannelCapability struct {
 	Tiers []ChannelTier `json:"tiers"`
 	Cores float64       `json:"cores"` // processor allowance it was measured with
+	// Checked is the full identity of the check, which includes the Ether
+	// release. Another one asks for a new check; the result stays usable.
+	Checked string `json:"checked"`
 }
 
 // Tier returns the result for one picture height.
@@ -89,40 +91,61 @@ func (c ChannelCapability) Judge(codec string, height int) (verdict ChannelVerdi
 }
 
 type channelCheck struct {
-	result atomic.Pointer[ChannelCapability]
+	result atomic.Pointer[verifiedCapability]
 	start  sync.Once
-	wake   chan struct{}
-	runs   atomic.Int64 // completed or attempted checks
+	runs   atomic.Int64 // attempted checks
+	// identity replaces the verified hardware identity in tests.
+	identity func() channelIdentity
 }
 
-// ChannelCapability returns the stored check. It only reads: nothing that plays
-// or opens a channel can start, queue or wait for a check. ok is false when
-// there is no result yet, or the server now has less processor time than the
-// check had.
+// channelIdentity says what a check is valid for. All of it is read from
+// memory. Both keys are empty while the hardware is being verified, after it
+// failed, and when it changed.
+type channelIdentity struct {
+	hardware string // verified hardware, driver, FFmpeg build and settings
+	check    string // the same with the Ether release and probe version
+	epoch    uint64 // counts the owner's Re-tests
+}
+
+type verifiedCapability struct {
+	hardware string
+	ChannelCapability
+}
+
+func (m *Manager) channelIdentity() channelIdentity {
+	if m.channelCheck.identity != nil {
+		return m.channelCheck.identity()
+	}
+	return channelIdentity{hardware: m.HardwareCompatibilityKey(), check: m.HardwareCapabilityKey(), epoch: m.HardwareRetestEpoch()}
+}
+
+// ChannelCapability returns the stored check for the hardware in use now. It
+// only reads memory: nothing that plays or opens a channel can start, queue or
+// wait for a check. ok is false when there is no result for this verified
+// hardware, or the server now has less processor time than the check had.
 func (m *Manager) ChannelCapability() (ChannelCapability, bool) {
 	r := m.channelCheck.result.Load()
-	if r == nil || hoststat.CPUAllowance().Cores < r.Cores*0.95 {
+	if r == nil || r.hardware == "" || r.hardware != m.channelIdentity().hardware || hoststat.CPUAllowance().Cores < r.Cores*0.95 {
 		return ChannelCapability{}, false
 	}
-	return *r, true
+	return r.ChannelCapability, true
 }
 
-// StartChannelCheck measures, once per hardware and FFmpeg build, how fast this
-// server runs the real channel pipeline, and keeps the answer in path. The
-// server calls it at startup; RetestHardware repeats it. It works in the
-// background, only while nothing is being encoded, and gives way at once.
+// StartChannelCheck measures how fast this server runs the real channel
+// pipeline, once per verified hardware, driver, FFmpeg build and Ether release,
+// and keeps the answer in path. The server calls it at startup. It works in the
+// background, only while no one is playing, and gives way at once.
 func (m *Manager) StartChannelCheck(ctx context.Context, path string) {
 	m.channelCheck.start.Do(func() {
 		m.wg.Go(func() { m.channelCheckLoop(ctx, path) })
 	})
 }
 
-func (m *Manager) retestChannels() {
-	select {
-	case m.channelCheck.wake <- struct{}{}:
-	default:
-	}
-}
+const (
+	channelIdentityPoll = 2 * time.Second
+	// channelRecheckAfter spaces repeated checks after an implausible result.
+	channelRecheckAfter = 10 * time.Minute
+)
 
 func (m *Manager) channelCheckLoop(ctx context.Context, path string) {
 	ctx, cancel := context.WithCancel(ctx)
@@ -134,95 +157,81 @@ func (m *Manager) channelCheckLoop(ctx context.Context, path string) {
 		case <-ctx.Done():
 		}
 	}()
-	retest, repeats := false, 0
+	poll := time.NewTicker(channelIdentityPoll)
+	defer poll.Stop()
+	epoch, retest, repeats := m.channelIdentity().epoch, false, 0
+	var again time.Time
+	var settled channelIdentity
 	for {
-		select {
-		case <-m.hwReady:
-		case <-ctx.Done():
-			return
+		id := m.channelIdentity()
+		if id.epoch != epoch {
+			epoch, retest, repeats = id.epoch, true, 0
 		}
-		key := m.channelCheckKey(ctx)
-		if ctx.Err() != nil {
-			return
+		if !again.IsZero() && time.Now().After(again) {
+			again, retest = time.Time{}, true
 		}
-		storedKey, stored, err := ReadCapabilityCache[ChannelCapability](path, channelCheckFormat)
-		current := err == nil && storedKey == key && len(stored.Tiers) > 0 && stored.Cores <= hoststat.CPUAllowance().Cores*1.05
-		if current && !retest {
-			m.useChannelCapability(stored)
-		} else {
-			// Unverified or other hardware: the ordinary picture until measured.
-			m.channelCheck.result.Store(nil)
-			result, err := m.measureChannels(ctx)
-			if ctx.Err() != nil {
-				return
-			}
-			if err != nil {
-				m.log.Info("channel check could not finish; channels keep their ordinary picture", "err", err)
+		if id.hardware != "" && (id != settled || retest) {
+			settled = id
+			if m.settleChannelCheck(ctx, path, id, retest) {
+				retest = false
+				if verdict := m.channelVerdict(); verdict == ChannelInDoubt && repeats < 5 {
+					// Something disturbed the check. Try later rather than keep an
+					// answer that cannot be right.
+					repeats++
+					again = time.Now().Add(time.Duration(repeats) * channelRecheckAfter)
+				}
 			} else {
-				m.useChannelCapability(result)
-				if err := WriteCapabilityCache(path, channelCheckFormat, key, result); err != nil {
-					m.log.Warn("channel check could not be stored", "err", err)
-				}
-				for _, t := range result.Tiers {
-					m.log.Info("channel check", "height", t.Height, "codec", t.Codec, "backend", t.Backend, "speed", fmt.Sprintf("%.2fx", t.Speed), "cores", fmt.Sprintf("%.2f", t.Cores), "allowance", result.Cores)
-				}
+				settled = channelIdentity{} // changed or busy; look again
 			}
 		}
-		var again <-chan time.Time
-		if repeats < 5 && m.channelCheckInDoubt() {
-			// Something disturbed the check. Try later rather than keep an answer
-			// that cannot be right.
-			repeats++
-			again = time.After(time.Duration(repeats) * channelRecheckAfter)
-		}
-		retest = false
 		select {
 		case <-ctx.Done():
 			return
-		case <-again:
-			retest = true
-		case <-m.channelCheck.wake:
-			retest, repeats = true, 0
+		case <-poll.C:
 		}
 	}
 }
 
-// channelRecheckAfter spaces repeated checks after an implausible result.
-const channelRecheckAfter = 10 * time.Minute
-
-func (m *Manager) channelCheckInDoubt() bool {
-	r := m.channelCheck.result.Load()
-	if r == nil {
+// settleChannelCheck uses the stored result for id, and measures when there is
+// none or another release made it. It reports whether id now has its result.
+func (m *Manager) settleChannelCheck(ctx context.Context, path string, id channelIdentity, retest bool) bool {
+	key := fmt.Sprintf("%s/channel-%d", id.hardware, channelCheckVersion)
+	storedKey, stored, err := ReadCapabilityCache[ChannelCapability](path, channelCheckFormat)
+	usable := err == nil && !retest && storedKey == key && len(stored.Tiers) > 0 && stored.Cores <= hoststat.CPUAllowance().Cores*1.05
+	if usable && m.channelIdentity().hardware == id.hardware {
+		m.channelCheck.result.Store(&verifiedCapability{id.hardware, stored})
+		if stored.Checked == id.check {
+			return true
+		}
+	}
+	if id.check == "" {
+		return false // the hardware itself is still being checked
+	}
+	result, err := m.measureChannels(ctx, func() bool { return m.channelIdentity() == id })
+	if ctx.Err() != nil || errors.Is(err, errChannelHardwareChanged) {
+		return false
+	}
+	if err != nil {
+		m.log.Info("channel check could not finish; channels keep their ordinary picture", "err", err)
 		return true
 	}
-	verdict, _ := r.Judge("h264", 1080)
-	return verdict == ChannelInDoubt
-}
-
-func (m *Manager) useChannelCapability(c ChannelCapability) {
-	m.channelCheck.result.Store(&c)
-	m.channels.setMeasured(c)
-}
-
-// channelCheckKey identifies the hardware, driver and FFmpeg build together
-// with this version of the measurement. It waits in the background while the
-// hardware is being verified, and falls back to the FFmpeg build alone on
-// systems where it cannot be.
-func (m *Manager) channelCheckKey(ctx context.Context) string {
-	for range 60 {
-		if !m.opts.detectHW {
-			break
-		}
-		if key := m.HardwareCapabilityKey(); key != "" {
-			return fmt.Sprintf("%s/channel-%d", key, channelCheckVersion)
-		}
-		select {
-		case <-ctx.Done():
-			return ""
-		case <-time.After(time.Second):
-		}
+	result.Checked = id.check
+	m.channelCheck.result.Store(&verifiedCapability{id.hardware, result})
+	if err := WriteCapabilityCache(path, channelCheckFormat, key, result); err != nil {
+		m.log.Warn("channel check could not be stored", "err", err)
 	}
-	return fmt.Sprintf("build:%s/channel-%d", capabilityBinaryHash(m.hardware().ffmpeg), channelCheckVersion)
+	for _, t := range result.Tiers {
+		m.log.Info("channel check", "height", t.Height, "codec", t.Codec, "backend", t.Backend, "speed", fmt.Sprintf("%.2fx", t.Speed), "cores", fmt.Sprintf("%.2f", t.Cores), "allowance", result.Cores)
+	}
+	return true
+}
+
+var errChannelHardwareChanged = errors.New("the graphics hardware or its settings changed")
+
+func (m *Manager) channelVerdict() ChannelVerdict {
+	c, _ := m.ChannelCapability()
+	verdict, _ := c.Judge("h264", 1080)
+	return verdict
 }
 
 // quietForCheck reports that no picture is being decoded or encoded, and that
@@ -234,8 +243,11 @@ func (m *Manager) quietForCheck() bool {
 	return idle && (m.opts.cpuLoad == nil || m.opts.cpuLoad() < 40)
 }
 
-func (m *Manager) measureChannels(ctx context.Context) (ChannelCapability, error) {
+func (m *Manager) measureChannels(ctx context.Context, unchanged func() bool) (ChannelCapability, error) {
 	for attempt := 0; ; attempt++ {
+		if !unchanged() {
+			return ChannelCapability{}, errChannelHardwareChanged
+		}
 		run, finish := vaapiCalibration.waitIdleFor(ctx, false)
 		if run == nil {
 			return ChannelCapability{}, ctx.Err()
@@ -246,7 +258,11 @@ func (m *Manager) measureChannels(ctx context.Context) (ChannelCapability, error
 			m.channelCheck.runs.Add(1)
 			result, err = m.measureChannelsOnce(run)
 		}
-		if undisturbed := finish(); err == nil && undisturbed {
+		undisturbed := finish()
+		if !unchanged() {
+			return ChannelCapability{}, errChannelHardwareChanged
+		}
+		if err == nil && undisturbed {
 			return result, nil
 		} else if undisturbed && attempt >= 3 && m.quietForCheck() {
 			return ChannelCapability{}, err
@@ -367,26 +383,31 @@ func (m *Manager) measureChannelTier(ctx context.Context, clip, codec string, he
 // leastChannelCores is the least a 1080p channel can plausibly use.
 const leastChannelCores = 0.08
 
-// setMeasured scales the ledger's model to this server: what one 1080p (or
-// 720p) channel really used against what the model expected.
-func (l *channelLedger) setMeasured(c ChannelCapability) {
-	tiers := slices.Clone(c.Tiers)
-	slices.SortFunc(tiers, func(a, b ChannelTier) int { return b.Height - a.Height })
-	for _, t := range tiers {
-		if verdict, _ := c.Judge(t.Codec, t.Height); t.Codec != "h264" || t.Cores <= 0 || verdict == ChannelInDoubt {
+// channelCost scales the ledger's model to this server: what one 1080p (or
+// 720p) channel really used against what the model expected. It follows the
+// stored check, so it returns to the model when the hardware changes.
+func (m *Manager) channelCost() float64 {
+	c, ok := m.ChannelCapability()
+	if !ok {
+		return unmeasuredCost
+	}
+	return c.cost()
+}
+
+func (c ChannelCapability) cost() float64 {
+	for _, height := range []int{1080, 720} {
+		t, ok := c.Tier("h264", height)
+		if verdict, _ := c.Judge("h264", height); !ok || verdict == ChannelInDoubt {
 			continue
+		}
+		// A channel that decodes and copies raw pictures cannot be nearly free:
+		// some systems lose part of a child process's time.
+		if t.Cores < leastChannelCores*channelScale(t.Height, 30, 1) {
+			return unmeasuredCost
 		}
 		work := ChannelWork{Codec: t.Codec, Height: t.Height, WorkingHeight: t.Height}
 		model := channelInputCores*channelScale(t.Height, 30, 1) + work.cores(t.Backend != AccelNone && t.Backend != "")
-		l.mu.Lock()
-		// The model is already pessimistic; a wrong result must not make it more
-		// so. Nor can a channel that decodes and copies raw pictures be nearly
-		// free: some systems lose part of a child process's time.
-		l.factor = min(1, t.Cores/model)
-		if t.Cores < leastChannelCores*channelScale(t.Height, 30, 1) {
-			l.factor = unmeasuredCost
-		}
-		l.mu.Unlock()
-		return
+		return min(1, t.Cores/model) // the model is already pessimistic
 	}
+	return unmeasuredCost
 }

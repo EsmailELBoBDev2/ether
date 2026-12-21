@@ -465,7 +465,7 @@ func New(cfg config.Transcode, logger *slog.Logger, opts ...Option) (*Manager, e
 	}
 	m.hwGate = gate
 	m.channels = newChannelLedger()
-	m.channelCheck.wake = make(chan struct{}, 1)
+	m.channels.cost = m.channelCost
 	m.runner = hardwareRunner{Runner: o.runner, gate: gate, log: m.log, channels: m.channels}
 	m.throttleSeconds.Store(int64(cfg.ThrottleSeconds))
 	m.pauseRetention.Store(int64(o.pauseRetention))

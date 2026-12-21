@@ -14,7 +14,7 @@ import (
 func ledgerManager(cores float64) (*Manager, *channelLedger, *time.Time) {
 	now := time.Unix(1000, 0)
 	l := newChannelLedger()
-	l.factor = 1
+	l.cost = func() float64 { return 1 }
 	l.now = func() time.Time { return now }
 	l.limit = func() hoststat.CPULimit { return hoststat.CPULimit{Cores: cores, Complete: true} }
 	m := &Manager{channels: l, stop: make(chan struct{})}

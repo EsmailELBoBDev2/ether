@@ -115,7 +115,7 @@ func (g *ChannelGrant) Replace(work ChannelWork) error {
 	if g.released {
 		return errors.New("transcode: the channel reservation was released")
 	}
-	cores := l.factor * work.cores(hardware)
+	cores := l.cost() * work.cores(hardware)
 	if work.Kind == ChannelWorkOptional {
 		if !l.optionalFitsLocked(work, cores-g.cores, hardware) {
 			return ErrNoChannelCapacity
@@ -140,7 +140,7 @@ func (g *ChannelGrant) setRoute(hardware bool) {
 	if g.released || g.hardware == hardware {
 		return
 	}
-	g.hardware, g.cores = hardware, l.factor*g.work.cores(hardware)
+	g.hardware, g.cores = hardware, l.cost()*g.work.cores(hardware)
 	l.relieveLocked()
 }
 
@@ -156,7 +156,7 @@ func (m *Manager) ReserveChannelWork(work ChannelWork) (*ChannelGrant, error) {
 	l := m.channels
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	g := &ChannelGrant{m: m, work: work, hardware: hardware, cores: l.factor * work.cores(hardware), yield: make(chan struct{})}
+	g := &ChannelGrant{m: m, work: work, hardware: hardware, cores: l.cost() * work.cores(hardware), yield: make(chan struct{})}
 	if work.Kind == ChannelWorkOptional && !l.optionalFitsLocked(work, g.cores, hardware) {
 		return nil, ErrNoChannelCapacity
 	}

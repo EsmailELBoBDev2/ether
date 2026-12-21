@@ -80,7 +80,6 @@ func (m *Manager) RetestHardware() {
 		m.hwRetestEpoch.Add(1)
 	}
 	m.mu.Unlock()
-	m.retestChannels()
 	if scheduled {
 		m.notifyChange()
 	}

@@ -2062,10 +2062,10 @@ type EventScope struct {
 	VelaPlaybackOnly bool
 	// CommandsOnly keeps unrelated events out of a playback control socket.
 	CommandsOnly bool
-	// EchoDeviceID opts a Silo event listener into device-level echo
-	// suppression. It does not subscribe the device to playback commands.
+	// EchoDeviceID suppresses user-data echoes from this device for this viewer.
+	// It does not subscribe the device to playback commands.
 	EchoDeviceID string
-	// Protocol suppresses this surface's own user-data invalidations.
+	// Protocol identifies the surface for echo suppression and command delivery.
 	Protocol Protocol
 	// SessionID selects the authenticated client session for targeted commands.
 	SessionID string

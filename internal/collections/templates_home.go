@@ -1,6 +1,8 @@
 package collections
 
 import (
+	"context"
+	"strconv"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -99,56 +101,56 @@ func trendingChart(media string) []core.CollectionSource {
 }
 
 var homeTemplateDefs = []templateDef{
-	{"home-trending-films", extend.T("Trending Films").Source, extend.T("This week's trending films on TMDB, without little-known titles.").Source, catTop,
-		homeTpl(extend.T("Trending Films").Source, MediaMovie, trendingChart(MediaMovie), homeFloor(homeTrendFilmRating, homeTrendFilmVotes),
+	{"home-trending-films", extend.T("Trending Movies").Source, extend.T("This week's trending movies on TMDB, without little-known titles.").Source, catTop,
+		homeTpl(extend.T("Trending Movies").Source, MediaMovie, trendingChart(MediaMovie), homeFloor(homeTrendFilmRating, homeTrendFilmVotes),
 			sortBy("source", false), limit(homeTrendPool))},
-	{"home-trending-series", extend.T("Trending Series").Source, extend.T("This week's trending series on TMDB, without little-known titles.").Source, catTop,
-		homeTpl(extend.T("Trending Series").Source, MediaShow, trendingChart(MediaShow), homeFloor(homeTrendSeriesRating, homeTrendSeriesVotes),
+	{"home-trending-series", extend.T("Trending Shows").Source, extend.T("This week's trending shows on TMDB, without little-known titles.").Source, catTop,
+		homeTpl(extend.T("Trending Shows").Source, MediaShow, trendingChart(MediaShow), homeFloor(homeTrendSeriesRating, homeTrendSeriesVotes),
 			sortBy("source", false), limit(homeTrendPool))},
-	{"home-popular-films", extend.T("Popular Films").Source, extend.T("The most popular well-rated films on TMDB right now.").Source, catTop,
-		homeTpl(extend.T("Popular Films").Source, MediaMovie, homeDiscover(MediaMovie, "popularity.desc"), homeFloor(homePopularRating, homePopularFilmVotes),
+	{"home-popular-films", extend.T("Popular Movies").Source, extend.T("The most popular well-rated movies on TMDB right now.").Source, catTop,
+		homeTpl(extend.T("Popular Movies").Source, MediaMovie, homeDiscover(MediaMovie, "popularity.desc"), homeFloor(homePopularRating, homePopularFilmVotes),
 			limit(homePopularPool))},
-	{"home-popular-series", extend.T("Popular Series").Source, extend.T("The most popular well-rated series on TMDB right now.").Source, catTop,
-		homeTpl(extend.T("Popular Series").Source, MediaShow, homeDiscover(MediaShow, "popularity.desc"), homeFloor(homePopularRating, homePopularSeriesVotes),
+	{"home-popular-series", extend.T("Popular Shows").Source, extend.T("The most popular well-rated shows on TMDB right now.").Source, catTop,
+		homeTpl(extend.T("Popular Shows").Source, MediaShow, homeDiscover(MediaShow, "popularity.desc"), homeFloor(homePopularRating, homePopularSeriesVotes),
 			limit(homePopularPool))},
-	{"home-new-films", extend.T("New Films").Source, extend.T("Well-rated films released in the last three months, most popular first.").Source, catNew,
-		homeTpl(extend.T("New Films").Source, MediaMovie, homeDiscover(MediaMovie, "popularity.desc"),
+	{"home-new-films", extend.T("New Movies").Source, extend.T("Well-rated movies released in the last three months, most popular first.").Source, catNew,
+		homeTpl(extend.T("New Movies").Source, MediaMovie, homeDiscover(MediaMovie, "popularity.desc"),
 			append(homeFloor(homeNewFilmRating, homeNewFilmVotes), mkRule("released", "within", homeNewFilmWindow)), limit(homeNewPool))},
-	{"home-new-series", extend.T("Series Premieres").Source, extend.T("Well-rated series that premiered in the last six months, most popular first.").Source, catNew,
-		homeTpl(extend.T("Series Premieres").Source, MediaShow, homeDiscover(MediaShow, "popularity.desc"),
+	{"home-new-series", extend.T("New Shows").Source, extend.T("Well-rated shows that premiered in the last six months, most popular first.").Source, catNew,
+		homeTpl(extend.T("New Shows").Source, MediaShow, homeDiscover(MediaShow, "popularity.desc"),
 			append(homeFloor(homeNewSeriesRating, homeNewSeriesVotes), mkRule("released", "within", homeNewSeriesWindow)), limit(homeNewPool))},
-	{"home-best-films-12m", extend.T("Best Films of the Last 12 Months").Source, extend.T("The best-rated films released in the past year; the window moves with the calendar.").Source, catAcclaimed,
-		homeTpl(extend.T("Best Films of the Last 12 Months").Source, MediaMovie, homeDiscover(MediaMovie, "vote_average.desc"),
+	{"home-best-films-12m", extend.T("Best Movies of the Last 12 Months").Source, extend.T("The best-rated movies released in the past year; the window moves with the calendar.").Source, catAcclaimed,
+		homeTpl(extend.T("Best Movies of the Last 12 Months").Source, MediaMovie, homeDiscover(MediaMovie, "vote_average.desc"),
 			append(homeFloor(homeBestFilmRating, homeBestFilmVotes), mkRule("released", "within", homeBestWindow)), sortBy("rating", true), limit(homeBestPool), refresh(RefreshWeekly))},
-	{"home-best-series-12m", extend.T("Best Series of the Last 12 Months").Source, extend.T("The best-rated series that premiered in the past year; the window moves with the calendar.").Source, catAcclaimed,
-		homeTpl(extend.T("Best Series of the Last 12 Months").Source, MediaShow, homeDiscover(MediaShow, "vote_average.desc"),
+	{"home-best-series-12m", extend.T("Best Shows of the Last 12 Months").Source, extend.T("The best-rated shows that premiered in the past year; the window moves with the calendar.").Source, catAcclaimed,
+		homeTpl(extend.T("Best Shows of the Last 12 Months").Source, MediaShow, homeDiscover(MediaShow, "vote_average.desc"),
 			append(homeFloor(homeBestSeriesRating, homeBestSeriesVotes), mkRule("released", "within", homeBestWindow)), sortBy("rating", true), limit(homeBestPool), refresh(RefreshWeekly))},
-	{"home-acclaimed-films", extend.T("Acclaimed Films").Source, extend.T("Films rated highly by thousands of viewers, most popular first.").Source, catAcclaimed,
-		homeTpl(extend.T("Acclaimed Films").Source, MediaMovie, homeDiscover(MediaMovie, "popularity.desc"), homeFloor(homeAcclaimedRating, homeAcclaimedFilmVotes),
+	{"home-acclaimed-films", extend.T("Acclaimed Movies").Source, extend.T("Movies rated highly by thousands of viewers, most popular first.").Source, catAcclaimed,
+		homeTpl(extend.T("Acclaimed Movies").Source, MediaMovie, homeDiscover(MediaMovie, "popularity.desc"), homeFloor(homeAcclaimedRating, homeAcclaimedFilmVotes),
 			limit(homeAcclaimedPool), refresh(RefreshWeekly))},
-	{"home-acclaimed-series", extend.T("Highly Rated Series").Source, extend.T("Series rated highly by a large audience, most popular first.").Source, catAcclaimed,
-		homeTpl(extend.T("Highly Rated Series").Source, MediaShow, homeDiscover(MediaShow, "popularity.desc"), homeFloor(homeAcclaimedRating, homeAcclaimedSeriesVotes),
+	{"home-acclaimed-series", extend.T("Highly Rated Shows").Source, extend.T("Shows rated highly by a large audience, most popular first.").Source, catAcclaimed,
+		homeTpl(extend.T("Highly Rated Shows").Source, MediaShow, homeDiscover(MediaShow, "popularity.desc"), homeFloor(homeAcclaimedRating, homeAcclaimedSeriesVotes),
 			limit(homeAcclaimedPool), refresh(RefreshWeekly))},
-	{"home-netflix-films", extend.T("Netflix Films").Source, extend.T("Popular, well-rated films streaming on Netflix in your region.").Source, catStreaming,
-		homeTpl(extend.T("Netflix Films").Source, MediaMovie, srcs(provider(8, "Netflix")), homeFloor(homeStreamingRating, homeStreamingVotes),
+	{"home-netflix-films", extend.T("Netflix Movies").Source, extend.T("Popular, well-rated movies streaming on Netflix in your region.").Source, catStreaming,
+		homeTpl(extend.T("Netflix Movies").Source, MediaMovie, srcs(provider(8, "Netflix")), homeFloor(homeStreamingRating, homeStreamingVotes),
 			limit(homeStreamingPool), accent("#e50914"))},
-	{"home-netflix-series", extend.T("Netflix Series").Source, extend.T("Popular, well-rated series streaming on Netflix in your region.").Source, catStreaming,
-		homeTpl(extend.T("Netflix Series").Source, MediaShow, srcs(provider(8, "Netflix")), homeFloor(homeStreamingRating, homeStreamingVotes),
+	{"home-netflix-series", extend.T("Netflix Shows").Source, extend.T("Popular, well-rated shows streaming on Netflix in your region.").Source, catStreaming,
+		homeTpl(extend.T("Netflix Shows").Source, MediaShow, srcs(provider(8, "Netflix")), homeFloor(homeStreamingRating, homeStreamingVotes),
 			limit(homeStreamingPool), accent("#e50914"))},
-	{"home-hbo-max-films", extend.T("HBO Max Films").Source, extend.T("Popular, well-rated films streaming on HBO Max in your region.").Source, catStreaming,
-		homeTpl(extend.T("HBO Max Films").Source, MediaMovie, srcs(provider(1899, "HBO Max")), homeFloor(homeStreamingRating, homeStreamingVotes),
+	{"home-hbo-max-films", extend.T("HBO Max Movies").Source, extend.T("Popular, well-rated movies streaming on HBO Max in your region.").Source, catStreaming,
+		homeTpl(extend.T("HBO Max Movies").Source, MediaMovie, srcs(provider(1899, "HBO Max")), homeFloor(homeStreamingRating, homeStreamingVotes),
 			limit(homeStreamingPool), accent("#002be7"))},
-	{"home-hbo-max-series", extend.T("HBO Max Series").Source, extend.T("Popular, well-rated series streaming on HBO Max in your region.").Source, catStreaming,
-		homeTpl(extend.T("HBO Max Series").Source, MediaShow, srcs(provider(1899, "HBO Max")), homeFloor(homeStreamingRating, homeStreamingVotes),
+	{"home-hbo-max-series", extend.T("HBO Max Shows").Source, extend.T("Popular, well-rated shows streaming on HBO Max in your region.").Source, catStreaming,
+		homeTpl(extend.T("HBO Max Shows").Source, MediaShow, srcs(provider(1899, "HBO Max")), homeFloor(homeStreamingRating, homeStreamingVotes),
 			limit(homeStreamingPool), accent("#002be7"))},
-	{"home-most-popular-films", extend.T("Most Popular Films").Source, extend.T("A deep pool of popular, well-rated films from any year.").Source, catTop,
-		homeTpl(extend.T("Most Popular Films").Source, MediaMovie, homeDiscover(MediaMovie, "popularity.desc"), homeFloor(homeDeepRating, homeDeepVotes),
+	{"home-most-popular-films", extend.T("Most Popular Movies").Source, extend.T("A deep pool of popular, well-rated movies from any year.").Source, catTop,
+		homeTpl(extend.T("Most Popular Movies").Source, MediaMovie, homeDiscover(MediaMovie, "popularity.desc"), homeFloor(homeDeepRating, homeDeepVotes),
 			limit(homeDeepPool))},
-	{"home-trakt-trending-films", extend.T("Trakt Trending Films").Source, extend.T("Trakt's trending films, from a public MDBList mirror, without little-known titles.").Source, catTop,
-		homeTpl(extend.T("Trakt Trending Films").Source, MediaMovie, mdblistSrc(homeTraktFilmsListURL), homeFloor(homeTrendFilmRating, homeTrendFilmVotes),
+	{"home-trakt-trending-films", extend.T("Trakt Trending Movies").Source, extend.T("Trakt's trending movies, from a public MDBList mirror, without little-known titles.").Source, catTop,
+		homeTpl(extend.T("Trakt Trending Movies").Source, MediaMovie, mdblistSrc(homeTraktFilmsListURL), homeFloor(homeTrendFilmRating, homeTrendFilmVotes),
 			sortBy("source", false), limit(homeTraktPool))},
-	{"home-trakt-trending-series", extend.T("Trakt Trending Series").Source, extend.T("Trakt's trending series, from a public MDBList mirror, without little-known titles.").Source, catTop,
-		homeTpl(extend.T("Trakt Trending Series").Source, MediaShow, mdblistSrc(homeTraktSeriesListURL), homeFloor(homeTrendSeriesRating, homeTrendSeriesVotes),
+	{"home-trakt-trending-series", extend.T("Trakt Trending Shows").Source, extend.T("Trakt's trending shows, from a public MDBList mirror, without little-known titles.").Source, catTop,
+		homeTpl(extend.T("Trakt Trending Shows").Source, MediaShow, mdblistSrc(homeTraktSeriesListURL), homeFloor(homeTrendSeriesRating, homeTrendSeriesVotes),
 			sortBy("source", false), limit(homeTraktPool))},
 }
 
@@ -162,6 +164,54 @@ func homeQualityTemplateIDs() []string {
 		out[i] = d.id
 	}
 	return out
+}
+
+// EnsureInitialHomeCollections creates only the collections placed by first
+// setup. Reuse public copies already applied from a bundle and leave builds
+// to maintenance, so provider requests cannot delay setup.
+func (s *Service) EnsureInitialHomeCollections(ctx context.Context) ([]string, error) {
+	firstHome := []string{
+		"home-trending-films", "home-trending-series",
+		"home-popular-films", "home-popular-series",
+		"home-new-films", "home-new-series",
+	}
+	rows, err := s.loadRows(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	ids := make([]string, 0, len(firstHome))
+	for _, templateID := range firstHome {
+		spec := homeQualityDraft(templateID)
+		var existing *specRow
+		for _, row := range rows {
+			if !row.builtin && row.owner == 0 && row.spec.TemplateID == templateID && row.spec.MediaType == spec.MediaType {
+				existing = row
+				break
+			}
+		}
+		if existing != nil {
+			ids = append(ids, existing.publicID())
+			continue
+		}
+		if err := s.validate(spec); err != nil {
+			return nil, err
+		}
+		id, err := s.insertSpecTx(ctx, tx, *spec, 0)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, strconv.FormatInt(id, 10))
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	s.forgetRowMemo(ctx)
+	return ids, nil
 }
 
 // HomeQualityDraftGuide lets Describe it reuse the curated source without

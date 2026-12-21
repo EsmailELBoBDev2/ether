@@ -197,6 +197,14 @@ func (h *Handler) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "setup_incomplete", plainSetupGap(s.ID))
 		return
 	}
+	cfg := h.deps.Config.Read()
+	if !cfg.SetupComplete && !cfg.Plex.SetupOwnerRetained && h.deps.SeedInitialHome != nil {
+		if err := h.deps.SeedInitialHome(r.Context()); err != nil {
+			h.log.Warn("admin: seed initial Home", "err", err)
+			writeError(w, http.StatusInternalServerError, "save_failed", "could not save the initial Home layout")
+			return
+		}
+	}
 	if err := h.deps.Config.Update(func(c *config.Config) error { c.SetupComplete = true; c.Plex.SetupOwnerRetained = false; return nil }); err != nil {
 		writeError(w, http.StatusInternalServerError, "save_failed", "could not save configuration")
 		return

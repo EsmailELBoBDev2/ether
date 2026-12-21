@@ -243,6 +243,7 @@ type setupCodeCarry struct{ code *admin.SetupCode }
 
 // App is a running Ether server.
 type App struct {
+	setupHomeMu          sync.Mutex
 	streamScopes         streamScopes // provider scope per open vault stream
 	scopeMu              sync.Mutex   // orders provider scope updates
 	rechecker            *vault.Rechecker

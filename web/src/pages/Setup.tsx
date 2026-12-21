@@ -2381,7 +2381,7 @@ export default function Setup() {
                 );
               })}
             </div>
-            <StarterBundlesCard />
+            <StarterBundlesCard initialHome={!alreadySetUp && !startingFresh} />
             <Alert variant="info">
               <AlertDescription>
                 {t(

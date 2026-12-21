@@ -57,6 +57,7 @@ func (a *App) buildAdmin() http.Handler {
 		frontends = a.frontends.control
 	}
 	deps := admin.Deps{
+		SeedInitialHome: a.seedInitialHome,
 		DiskUsage: func(path string) (int64, int64, error) {
 			if a.cache != nil && path == a.cache.Directory() {
 				if usage := a.cache.NASDiskUsage(); usage != nil {

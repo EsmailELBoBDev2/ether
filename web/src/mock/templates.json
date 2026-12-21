@@ -5116,12 +5116,12 @@
     },
     {
       "id": "home-trending-films",
-      "name": "Trending Films",
-      "description": "This week's trending films on TMDB, without little-known titles.",
+      "name": "Trending Movies",
+      "description": "This week's trending movies on TMDB, without little-known titles.",
       "category": "Top lists",
       "spec": {
-        "name": "Trending Films",
-        "description": "This week's trending films on TMDB, without little-known titles.",
+        "name": "Trending Movies",
+        "description": "This week's trending movies on TMDB, without little-known titles.",
         "mediaType": "movie",
         "sources": [
           {
@@ -5158,12 +5158,12 @@
     },
     {
       "id": "home-trending-series",
-      "name": "Trending Series",
-      "description": "This week's trending series on TMDB, without little-known titles.",
+      "name": "Trending Shows",
+      "description": "This week's trending shows on TMDB, without little-known titles.",
       "category": "Top lists",
       "spec": {
-        "name": "Trending Series",
-        "description": "This week's trending series on TMDB, without little-known titles.",
+        "name": "Trending Shows",
+        "description": "This week's trending shows on TMDB, without little-known titles.",
         "mediaType": "show",
         "sources": [
           {
@@ -5211,12 +5211,12 @@
     },
     {
       "id": "home-popular-films",
-      "name": "Popular Films",
-      "description": "The most popular well-rated films on TMDB right now.",
+      "name": "Popular Movies",
+      "description": "The most popular well-rated movies on TMDB right now.",
       "category": "Top lists",
       "spec": {
-        "name": "Popular Films",
-        "description": "The most popular well-rated films on TMDB right now.",
+        "name": "Popular Movies",
+        "description": "The most popular well-rated movies on TMDB right now.",
         "mediaType": "movie",
         "sources": [
           {
@@ -5254,12 +5254,12 @@
     },
     {
       "id": "home-popular-series",
-      "name": "Popular Series",
-      "description": "The most popular well-rated series on TMDB right now.",
+      "name": "Popular Shows",
+      "description": "The most popular well-rated shows on TMDB right now.",
       "category": "Top lists",
       "spec": {
-        "name": "Popular Series",
-        "description": "The most popular well-rated series on TMDB right now.",
+        "name": "Popular Shows",
+        "description": "The most popular well-rated shows on TMDB right now.",
         "mediaType": "show",
         "sources": [
           {
@@ -5309,12 +5309,12 @@
     },
     {
       "id": "home-new-films",
-      "name": "New Films",
-      "description": "Well-rated films released in the last three months, most popular first.",
+      "name": "New Movies",
+      "description": "Well-rated movies released in the last three months, most popular first.",
       "category": "New releases",
       "spec": {
-        "name": "New Films",
-        "description": "Well-rated films released in the last three months, most popular first.",
+        "name": "New Movies",
+        "description": "Well-rated movies released in the last three months, most popular first.",
         "mediaType": "movie",
         "sources": [
           {
@@ -5357,12 +5357,12 @@
     },
     {
       "id": "home-new-series",
-      "name": "Series Premieres",
-      "description": "Well-rated series that premiered in the last six months, most popular first.",
+      "name": "New Shows",
+      "description": "Well-rated shows that premiered in the last six months, most popular first.",
       "category": "New releases",
       "spec": {
-        "name": "Series Premieres",
-        "description": "Well-rated series that premiered in the last six months, most popular first.",
+        "name": "New Shows",
+        "description": "Well-rated shows that premiered in the last six months, most popular first.",
         "mediaType": "show",
         "sources": [
           {
@@ -5417,12 +5417,12 @@
     },
     {
       "id": "home-best-films-12m",
-      "name": "Best Films of the Last 12 Months",
-      "description": "The best-rated films released in the past year; the window moves with the calendar.",
+      "name": "Best Movies of the Last 12 Months",
+      "description": "The best-rated movies released in the past year; the window moves with the calendar.",
       "category": "Critically acclaimed",
       "spec": {
-        "name": "Best Films of the Last 12 Months",
-        "description": "The best-rated films released in the past year; the window moves with the calendar.",
+        "name": "Best Movies of the Last 12 Months",
+        "description": "The best-rated movies released in the past year; the window moves with the calendar.",
         "mediaType": "movie",
         "sources": [
           {
@@ -5465,12 +5465,12 @@
     },
     {
       "id": "home-best-series-12m",
-      "name": "Best Series of the Last 12 Months",
-      "description": "The best-rated series that premiered in the past year; the window moves with the calendar.",
+      "name": "Best Shows of the Last 12 Months",
+      "description": "The best-rated shows that premiered in the past year; the window moves with the calendar.",
       "category": "Critically acclaimed",
       "spec": {
-        "name": "Best Series of the Last 12 Months",
-        "description": "The best-rated series that premiered in the past year; the window moves with the calendar.",
+        "name": "Best Shows of the Last 12 Months",
+        "description": "The best-rated shows that premiered in the past year; the window moves with the calendar.",
         "mediaType": "show",
         "sources": [
           {
@@ -5525,12 +5525,12 @@
     },
     {
       "id": "home-acclaimed-films",
-      "name": "Acclaimed Films",
-      "description": "Films rated highly by thousands of viewers, most popular first.",
+      "name": "Acclaimed Movies",
+      "description": "Movies rated highly by thousands of viewers, most popular first.",
       "category": "Critically acclaimed",
       "spec": {
-        "name": "Acclaimed Films",
-        "description": "Films rated highly by thousands of viewers, most popular first.",
+        "name": "Acclaimed Movies",
+        "description": "Movies rated highly by thousands of viewers, most popular first.",
         "mediaType": "movie",
         "sources": [
           {
@@ -5568,12 +5568,12 @@
     },
     {
       "id": "home-acclaimed-series",
-      "name": "Highly Rated Series",
-      "description": "Series rated highly by a large audience, most popular first.",
+      "name": "Highly Rated Shows",
+      "description": "Shows rated highly by a large audience, most popular first.",
       "category": "Critically acclaimed",
       "spec": {
-        "name": "Highly Rated Series",
-        "description": "Series rated highly by a large audience, most popular first.",
+        "name": "Highly Rated Shows",
+        "description": "Shows rated highly by a large audience, most popular first.",
         "mediaType": "show",
         "sources": [
           {
@@ -5623,12 +5623,12 @@
     },
     {
       "id": "home-netflix-films",
-      "name": "Netflix Films",
-      "description": "Popular, well-rated films streaming on Netflix in your region.",
+      "name": "Netflix Movies",
+      "description": "Popular, well-rated movies streaming on Netflix in your region.",
       "category": "Streaming services",
       "spec": {
-        "name": "Netflix Films",
-        "description": "Popular, well-rated films streaming on Netflix in your region.",
+        "name": "Netflix Movies",
+        "description": "Popular, well-rated movies streaming on Netflix in your region.",
         "mediaType": "movie",
         "sources": [
           {
@@ -5666,12 +5666,12 @@
     },
     {
       "id": "home-netflix-series",
-      "name": "Netflix Series",
-      "description": "Popular, well-rated series streaming on Netflix in your region.",
+      "name": "Netflix Shows",
+      "description": "Popular, well-rated shows streaming on Netflix in your region.",
       "category": "Streaming services",
       "spec": {
-        "name": "Netflix Series",
-        "description": "Popular, well-rated series streaming on Netflix in your region.",
+        "name": "Netflix Shows",
+        "description": "Popular, well-rated shows streaming on Netflix in your region.",
         "mediaType": "show",
         "sources": [
           {
@@ -5720,12 +5720,12 @@
     },
     {
       "id": "home-hbo-max-films",
-      "name": "HBO Max Films",
-      "description": "Popular, well-rated films streaming on HBO Max in your region.",
+      "name": "HBO Max Movies",
+      "description": "Popular, well-rated movies streaming on HBO Max in your region.",
       "category": "Streaming services",
       "spec": {
-        "name": "HBO Max Films",
-        "description": "Popular, well-rated films streaming on HBO Max in your region.",
+        "name": "HBO Max Movies",
+        "description": "Popular, well-rated movies streaming on HBO Max in your region.",
         "mediaType": "movie",
         "sources": [
           {
@@ -5763,12 +5763,12 @@
     },
     {
       "id": "home-hbo-max-series",
-      "name": "HBO Max Series",
-      "description": "Popular, well-rated series streaming on HBO Max in your region.",
+      "name": "HBO Max Shows",
+      "description": "Popular, well-rated shows streaming on HBO Max in your region.",
       "category": "Streaming services",
       "spec": {
-        "name": "HBO Max Series",
-        "description": "Popular, well-rated series streaming on HBO Max in your region.",
+        "name": "HBO Max Shows",
+        "description": "Popular, well-rated shows streaming on HBO Max in your region.",
         "mediaType": "show",
         "sources": [
           {
@@ -5817,12 +5817,12 @@
     },
     {
       "id": "home-most-popular-films",
-      "name": "Most Popular Films",
-      "description": "A deep pool of popular, well-rated films from any year.",
+      "name": "Most Popular Movies",
+      "description": "A deep pool of popular, well-rated movies from any year.",
       "category": "Top lists",
       "spec": {
-        "name": "Most Popular Films",
-        "description": "A deep pool of popular, well-rated films from any year.",
+        "name": "Most Popular Movies",
+        "description": "A deep pool of popular, well-rated movies from any year.",
         "mediaType": "movie",
         "sources": [
           {
@@ -5860,12 +5860,12 @@
     },
     {
       "id": "home-trakt-trending-films",
-      "name": "Trakt Trending Films",
-      "description": "Trakt's trending films, from a public MDBList mirror, without little-known titles.",
+      "name": "Trakt Trending Movies",
+      "description": "Trakt's trending movies, from a public MDBList mirror, without little-known titles.",
       "category": "Top lists",
       "spec": {
-        "name": "Trakt Trending Films",
-        "description": "Trakt's trending films, from a public MDBList mirror, without little-known titles.",
+        "name": "Trakt Trending Movies",
+        "description": "Trakt's trending movies, from a public MDBList mirror, without little-known titles.",
         "mediaType": "movie",
         "sources": [
           {
@@ -5901,12 +5901,12 @@
     },
     {
       "id": "home-trakt-trending-series",
-      "name": "Trakt Trending Series",
-      "description": "Trakt's trending series, from a public MDBList mirror, without little-known titles.",
+      "name": "Trakt Trending Shows",
+      "description": "Trakt's trending shows, from a public MDBList mirror, without little-known titles.",
       "category": "Top lists",
       "spec": {
-        "name": "Trakt Trending Series",
-        "description": "Trakt's trending series, from a public MDBList mirror, without little-known titles.",
+        "name": "Trakt Trending Shows",
+        "description": "Trakt's trending shows, from a public MDBList mirror, without little-known titles.",
         "mediaType": "show",
         "sources": [
           {
@@ -9112,7 +9112,7 @@
     {
       "id": "core-defaults",
       "name": "Core Defaults",
-      "description": "Quality Home lists for films and series, plus IMDb Top 250 and Recently Added.",
+      "description": "Quality Home lists for movies and shows, plus IMDb Top 250.",
       "category": "Starter",
       "templateIds": [
         "home-trending-films",
@@ -9133,8 +9133,7 @@
         "home-trakt-trending-films",
         "home-trakt-trending-series",
         "imdb-top-250-movies",
-        "imdb-top-250-shows",
-        "recently-added"
+        "imdb-top-250-shows"
       ]
     },
     {
@@ -9262,7 +9261,7 @@
     {
       "id": "home-quality",
       "name": "Home: quality lists",
-      "description": "Films and series as separate Home rows, each with a rating and vote floor and a deep pool: trending, popular, new, best of the last 12 months, acclaimed, Netflix, HBO Max and Trakt trending.",
+      "description": "Movies and shows as separate Home rows, each with a rating and vote floor and a deep pool: trending, popular, new, best of the last 12 months, acclaimed, Netflix, HBO Max and Trakt trending.",
       "category": "Starter",
       "templateIds": [
         "home-trending-films",

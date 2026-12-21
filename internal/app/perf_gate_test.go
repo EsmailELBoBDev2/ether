@@ -1254,9 +1254,28 @@ func runPerfScaleWithSeed(t *testing.T, name string, scale perfharness.Scale, qu
 					switch step.Name {
 					case "live guide grid 3h":
 						client.Steps[n].Path = "/tv.plex.providers.epg.xmltv:1/grid?type=1&beginsAt%3E={now}&endsAt%3C={now3h}"
+					case "live hubs":
+						client.Steps[n].Accept = func(body []byte) bool {
+							var page struct {
+								MediaContainer struct {
+									Hub []struct {
+										Metadata []json.RawMessage
+									}
+								}
+							}
+							if json.Unmarshal(body, &page) != nil {
+								return false
+							}
+							for _, hub := range page.MediaContainer.Hub {
+								if len(hub.Metadata) > 0 {
+									return true
+								}
+							}
+							return false
+						}
 					case "/hubs/sections/movies":
-						client.Steps[n].Discover = perfharness.DiscoverStockedPlexHub
-					case "hub more p2":
+						client.Steps[n].Discover = perfharness.DiscoverFullPlexHubPages
+					case "hub more", "hub more p2":
 						client.Steps[n].Accept = func(body []byte) bool {
 							var page struct {
 								MediaContainer struct {

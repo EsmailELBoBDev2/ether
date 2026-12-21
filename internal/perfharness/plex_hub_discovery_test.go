@@ -34,3 +34,22 @@ func TestDiscoverStockedPlexHubReplacesGlobalHomeLinks(t *testing.T) {
 		t.Errorf("movieGenreHub = %q, want the advertised genre shelf", got)
 	}
 }
+
+func TestDiscoverFullPlexHubPages(t *testing.T) {
+	body := []byte(`{"MediaContainer":{"Hub":[
+		{"hubIdentifier":"movie.newreleases","key":"/hubs/items/movie.newreleases","more":true,"totalSize":40},
+		{"hubIdentifier":"movie.acclaimed@7","key":"/hubs/items/movie.acclaimed?revision=abc","more":true,"totalSize":48}
+	]}}`)
+	vars := map[string]string{"movieSection": "7"}
+	DiscoverStockedPlexHub(vars, body)
+	if u, err := url.Parse(vars["hubMoreP2"]); err != nil || u.Path != "/hubs/items/movie.newreleases" {
+		t.Fatalf("ordinary sweep changed shelf: %v", vars)
+	}
+	DiscoverFullPlexHubPages(vars, body)
+	for variable, start := range map[string]string{"hubMore": "0", "hubMoreP2": "24"} {
+		u, err := url.Parse(vars[variable])
+		if err != nil || u.Path != "/hubs/items/movie.acclaimed" || u.Query().Get("revision") != "abc" || u.Query().Get("X-Plex-Container-Start") != start || u.Query().Get("X-Plex-Container-Size") != "24" {
+			t.Errorf("expected advertised full-page shelf at %s, got %s", start, vars[variable])
+		}
+	}
+}

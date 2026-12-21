@@ -173,12 +173,23 @@ func sweepPlexHubDiscovery() Step {
 // are fixed shelves, stocked at both sizes, whose pages grow with the
 // library; a data-named shelf (a genre, a person) can differ between sizes.
 func DiscoverStockedPlexHub(vars map[string]string, body []byte) {
+	discoverMovieHubPages(vars, body, false)
+}
+
+// DiscoverFullPlexHubPages selects a section shelf for Mode 1's two full
+// pages. The ordinary sweep also accepts a nonempty partial second page.
+func DiscoverFullPlexHubPages(vars map[string]string, body []byte) {
+	discoverMovieHubPages(vars, body, true)
+}
+
+func discoverMovieHubPages(vars map[string]string, body []byte, full bool) {
 	var response struct {
 		MediaContainer struct {
 			Hub []struct {
-				Key  string `json:"key"`
-				ID   string `json:"hubIdentifier"`
-				More bool   `json:"more"`
+				Key   string `json:"key"`
+				ID    string `json:"hubIdentifier"`
+				More  bool   `json:"more"`
+				Total int    `json:"totalSize"`
 			}
 		}
 	}
@@ -193,10 +204,14 @@ func DiscoverStockedPlexHub(vars map[string]string, body []byte) {
 		}
 		id, _, _ := strings.Cut(hub.ID, "@")
 		shelf := 0
-		switch id {
-		case "movie.recentlyadded." + vars["movieSection"]:
+		switch {
+		case full && id == "movie.acclaimed" && hub.Total >= 48:
+			// New Releases is capped at 40. Follow the actual advertised
+			// link for a stable movie shelf that can fill both pages.
+			shelf = 3
+		case id == "movie.recentlyadded."+vars["movieSection"]:
 			shelf = 2
-		case "movie.newreleases":
+		case id == "movie.newreleases":
 			shelf = 1
 		}
 		if shelf <= rank || !hub.More || !strings.HasPrefix(hub.Key, "/") {

@@ -444,13 +444,14 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal, restricted View
 						sample.Issue = "cold request did not settle"
 					} else if request.skip == "" && pathOK {
 						step := sweepFixtureContract(request)
-						sample.ExpectedStatus = &step.ExpectedStatus
 						step.Name = request.key.Method + " " + request.key.Pattern
 						if phase == "cold" && worker.BeforeCold != nil {
 							worker.BeforeCold()
 						}
 						res := r.doAt(ctx, "sweep-"+phase, request.client, s, step, worker.Port)
 						sample.Status, sample.OutputRows = res.Status, res.OutputRows
+						expectedStatus := res.ExpectedStatus
+						sample.ExpectedStatus = &expectedStatus
 						if step.Stream == 0 {
 							sample.ResponseTime = res.Dur
 						}

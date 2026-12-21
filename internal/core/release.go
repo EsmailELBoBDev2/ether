@@ -308,6 +308,23 @@ func (r Release) DeliveryOrigin() string {
 	return ""
 }
 
+const (
+	PlaybackSourceUsenet  = "usenet"
+	PlaybackSourceTorrent = "torrent"
+)
+
+// PlaybackSourceKind identifies the release transport for play history.
+// A debrid service can deliver either kind, so a service name is insufficient.
+func (r Release) PlaybackSourceKind() string {
+	switch {
+	case r.Protocol == ProtocolTorrent || r.TorrentInfoHash() != "":
+		return PlaybackSourceTorrent
+	case (r.Protocol == ProtocolUsenet && r.DeliveryOrigin() == "Usenet") || strings.HasPrefix(r.GUID, "nzb:"):
+		return PlaybackSourceUsenet
+	}
+	return ""
+}
+
 // IsAddonHTTPStream reports whether an add-on supplies the opened HTTP file.
 func (r Release) IsAddonHTTPStream() bool {
 	return r.Protocol == ProtocolHTTP && r.StreamOrigin != "" && r.StreamProvider == ""

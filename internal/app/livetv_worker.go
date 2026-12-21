@@ -45,6 +45,7 @@ type liveTVWorkRequest struct {
 	PINDevice       string
 	Handover        bool
 	AudioShaping    *core.LiveAudioShapingReport
+	VelaPlayback    *core.VelaLivePlayback `json:",omitempty"`
 	DeferPlaylist   bool
 	Local           bool
 	CatchUp         frontend.CatchUpRequest
@@ -60,6 +61,9 @@ func liveTVWorkFor(ctx context.Context, viewer *core.User) liveTVWorkRequest {
 	req := liveTVWorkRequest{
 		viewer: viewer, Surface: core.LiveApp(ctx), PIN: pin, PINDevice: pin.Device,
 		Handover: core.LiveHandover(ctx), Local: frontend.LocalPlayback(ctx), AudioShaping: core.LiveAudioShaping(ctx),
+	}
+	if playback, ok := core.ObservedVelaLivePlayback(ctx); ok {
+		req.VelaPlayback = &playback
 	}
 	if viewer != nil {
 		req.ViewerID, req.Delegated = viewer.ID, viewer.Delegated
@@ -407,6 +411,9 @@ func (a *App) liveTVControl(ctx context.Context, method string, in liveTVWorkReq
 	ctx = core.WithLiveApp(ctx, in.Surface)
 	if in.AudioShaping != nil {
 		ctx = core.WithLiveAudioShaping(ctx, in.AudioShaping)
+	}
+	if in.VelaPlayback != nil {
+		ctx = core.WithVelaLivePlayback(ctx, *in.VelaPlayback)
 	}
 	in.PIN.Device = in.PINDevice
 	ctx = core.WithLivePIN(ctx, in.PIN)

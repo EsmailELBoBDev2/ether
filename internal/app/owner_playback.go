@@ -8,6 +8,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/playback"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 )
 
 // Owner status presents one row per viewer, including passthrough IPTV.
@@ -20,6 +21,15 @@ type ownerPlayback struct {
 // Sessions lists every node's visible sessions for a request.
 func (p ownerPlayback) Sessions(ctx context.Context) []*core.PlaySession {
 	return p.sessionsWhere(ctx, core.SessionVisible)
+}
+
+// frontendActivitySessions shares one source snapshot across the native and
+// projected protocol views of the same request.
+func (a *App) frontendActivitySessions(ctx context.Context) []*core.PlaySession {
+	rows, _ := reqmemo.Do(ctx, "frontend:activity-sessions", func() ([]*core.PlaySession, error) {
+		return (ownerPlayback{Playback: a.playback, app: a}).Sessions(ctx), nil
+	})
+	return rows
 }
 
 func (p ownerPlayback) consoleSessions(ctx context.Context) []*core.PlaySession {

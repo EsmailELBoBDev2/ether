@@ -1945,6 +1945,7 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 			if shaping != nil {
 				ctx = frontend.WithLiveAudioShaping(ctx, &frontend.LiveAudioShapingReport{State: *shaping, Sequence: b.Sequence})
 			}
+			ctx = frontend.WithVelaLivePlayback(ctx, frontend.VelaLivePlayback{State: b.State, Position: pos, Sequence: b.Sequence})
 			err := i.playbackKeepAlive(ctx, i.access(r, v), r.PathValue("id"), s)
 			if err == nil && save {
 				i.saveCatchUp(r.Context(), v, saveInfo, pos, b.State)

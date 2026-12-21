@@ -348,13 +348,14 @@ func (b *Broker) openLive(ctx context.Context, req frontend.OpenRequest, p broke
 	superseded := b.collectSupersededLocked(s)
 	s.uploadReservation = p.uploadReservation
 	s.uploadReservation.Update(liveMedia.BitrateKbps, liveID, planLifetime)
+	startedEvent := activePlaybackEvent("SessionStarted", s, nil)
 	b.sessions[id] = s
 	b.mu.Unlock()
 	b.finishSuperseded(ctx, superseded, liveID)
 	if b.cluster != nil {
 		b.cluster.ownershipChanged(ctx)
 	}
-	b.publish(ctx, sessionEvent("SessionStarted", session, nil))
+	b.publish(ctx, startedEvent)
 	return copySession(session), nil
 }
 

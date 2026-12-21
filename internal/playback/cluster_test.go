@@ -445,3 +445,27 @@ func TestClusterRegistryEmptySnapshotCleanup(t *testing.T) {
 		})
 	}
 }
+
+func TestVelaPlaybackClusterShowsPausedWithoutHoldingCapacity(t *testing.T) {
+	a, b, _ := twoNodes(t, func(h *harness, o *Options) { h.cfg.Server.MaxStreams = 1 })
+	ctx := t.Context()
+	caps := defaultCaps("vela-tv")
+	caps.Protocol = "vela"
+	ps, err := a.m.PrepareSurface(ctx, friend, movieKey, caps, "", false)
+	if err != nil || !a.m.MarkSurfaceOpened(ps.ID) {
+		t.Fatalf("open Vela playback: %v", err)
+	}
+	a.m.PlaybackSessionProgress(ps.ID, 10*time.Second, "playing")
+	a.m.PlaybackSessionProgress(ps.ID, 15*time.Second, "paused")
+	eventually(t, "peer lists the paused Vela source and playhead", func() bool {
+		remote := b.m.RemoteSessions(ctx)
+		return len(remote) == 1 && remote[0].ID == ps.ID && remote[0].Liveness == core.SessionLivenessPaused &&
+			remote[0].ViewOffset != nil && *remote[0].ViewOffset == 15_000
+	})
+	if admitted, err := b.m.Admitted(ctx); admitted || err != nil {
+		t.Fatalf("pause reported as a stream reservation: %t, %v", admitted, err)
+	}
+	if _, err := b.m.Prepare(ctx, owner, movie2, defaultCaps("other")); err != nil {
+		t.Fatalf("pause occupied the cluster stream slot: %v", err)
+	}
+}

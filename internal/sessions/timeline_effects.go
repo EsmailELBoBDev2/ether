@@ -53,11 +53,7 @@ func (b *Broker) runTimelineEffects(ctx context.Context, done chan struct{}) {
 		if effect.notify != nil {
 			effect.notify()
 		}
-		b.mu.Lock()
-		current := b.sessions[effect.session.public.ID]
-		valid := current != nil && current.playID == effect.session.playID && current.streamPosition == effect.session.streamPosition && (effect.timeline.Sequence == 0 || current.sequence <= effect.timeline.Sequence)
-		b.mu.Unlock()
-		if !valid {
+		if !b.currentTimelineEffect(effect) {
 			b.mu.Lock()
 			b.timelineReserved--
 			b.mu.Unlock()
@@ -65,6 +61,9 @@ func (b *Broker) runTimelineEffects(ctx context.Context, done chan struct{}) {
 		}
 		workCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		b.applyTimelineEffects(workCtx, &effect.session, &effect.viewer, effect.timeline)
+		notifyCtx, cancelNotify := context.WithTimeout(ctx, time.Second)
+		b.publishTimelineEffect(notifyCtx, effect)
+		cancelNotify()
 		if effect.timeline.State == "playing" {
 			b.enqueueSubtitleWork(&effect.session)
 		}
@@ -74,6 +73,29 @@ func (b *Broker) runTimelineEffects(ctx context.Context, done chan struct{}) {
 		b.mu.Unlock()
 	}
 }
+func (b *Broker) currentTimelineEffect(effect timelineEffect) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	current := b.sessions[effect.session.public.ID]
+	return current != nil && !current.queued && !current.outgoing &&
+		current.playID == effect.session.playID && current.streamPosition == effect.session.streamPosition &&
+		(effect.timeline.Sequence == 0 || current.sequence <= effect.timeline.Sequence)
+}
+
+// Hooks run outside the owner gate. Recheck the binding under that gate
+// before publishing so a delayed callback cannot follow its terminal event.
+func (b *Broker) publishTimelineEffect(ctx context.Context, effect timelineEffect) {
+	s := &effect.session
+	unlock, err := b.gates.Acquire(ctx, ownerGateKey(s.public.ViewerID, s.clientID))
+	if err != nil {
+		return
+	}
+	defer unlock()
+	if b.currentTimelineEffect(effect) {
+		b.publish(ctx, activePlaybackEvent("SessionUpdated", s, &effect.timeline))
+	}
+}
+
 func (b *Broker) applyTimelineEffects(ctx context.Context, s *brokerSession, v *core.Viewer, t frontend.Timeline) {
 	NotifyTranscodeActivity(b.deps.Transcoder, s.public.ID, t.State)
 	if hs, ok := b.transcodeSession(s.public.ID); ok {
@@ -118,7 +140,6 @@ func (b *Broker) applyTimelineEffects(ctx context.Context, s *brokerSession, v *
 		b.noteStartupVideoSuccess(ctx, s)
 	}
 	b.onTimeline(ctx, v, s.public.Item, t)
-	b.publish(ctx, sessionEvent("SessionUpdated", s.public, &t))
 }
 
 func (b *Broker) applyJellyfinTimeline(s *brokerSession, t frontend.Timeline) bool {

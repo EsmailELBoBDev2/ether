@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -125,6 +126,8 @@ var keepPolicies = map[string]keepPolicy{
 	// No listing by hash.
 	config.DebridPremiumize: {},
 	config.DebridDebridge:   {},
+	config.DebridEasyDebrid: {},
+	config.DebridDebrider:   {},
 }
 
 // keepLists reports whether p is an adapter Observation.list can walk.
@@ -183,7 +186,7 @@ func (s *Service) observeKeepAccount(ctx context.Context, e *entry, cfg config.D
 	}
 	if o.Err == nil {
 		o.Err = read(ctx, func(ctx context.Context) error {
-			account, err := e.p.Account(ctx)
+			account, err := readProviderAccount(ctx, e.p, cfg.APIKey)
 			if err != nil {
 				return err
 			}
@@ -192,7 +195,15 @@ func (s *Service) observeKeepAccount(ctx context.Context, e *entry, cfg config.D
 				return ErrListIncomplete
 			}
 			started = true
-			return o.list(ctx, e.p)
+			err = o.list(ctx, e.p)
+			scrubProviderError(ctx, &err, cfg.APIKey)
+			if slices.ContainsFunc(o.Rows, func(row ObservedItem) bool {
+				return providerCredentialEcho(cfg.APIKey, row.ID) || providerCredentialEcho(cfg.APIKey, row.Hash)
+			}) {
+				o.Rows = nil
+				return errProviderCredentialEcho
+			}
+			return err
 		})
 	}
 	switch {
@@ -208,6 +219,13 @@ func (s *Service) observeKeepAccount(ctx context.Context, e *entry, cfg config.D
 		err = read(ctx, func(ctx context.Context) error {
 			var err error
 			files, err = keepFiles(ctx, e.p, hash, id)
+			scrubProviderError(ctx, &err, cfg.APIKey)
+			if slices.ContainsFunc(files, func(f KeepFile) bool {
+				return providerCredentialEcho(cfg.APIKey, f.Path)
+			}) {
+				files = nil
+				return errProviderCredentialEcho
+			}
 			return err
 		})
 		return

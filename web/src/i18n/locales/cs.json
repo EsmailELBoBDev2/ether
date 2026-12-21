@@ -4470,6 +4470,7 @@
   "m_08c9037fc91418": "Diváci narazili na limit streamů",
   "m_08c948d9088f1e": "Stejně jako doma",
   "m_08c94e327c9fa5": "Výška stínování",
+  "m_08ca4a0adbbb5f": "Přehrává pouze torrenty uložené v mezipaměti. Torrenty mimo mezipaměť nelze stahovat.",
   "m_08cadcb30a0aa0": {
     "few": "{count} požadavky API",
     "many": "{count} požadavku API",

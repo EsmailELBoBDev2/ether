@@ -4470,6 +4470,7 @@
   "m_08c9037fc91418": "Widzowie osiągnęli limit strumieni",
   "m_08c948d9088f1e": "Tak samo jak w domu",
   "m_08c94e327c9fa5": "Wysokość cieniowania",
+  "m_08ca4a0adbbb5f": "Odtwarza tylko torrenty z pamięci podręcznej. Torrentów spoza pamięci podręcznej nie można pobrać.",
   "m_08cadcb30a0aa0": {
     "few": "{count} żądania API",
     "many": "{count} żądań API",

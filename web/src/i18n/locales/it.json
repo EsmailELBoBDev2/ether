@@ -4386,6 +4386,7 @@
   "m_08c9037fc91418": "Gli spettatori hanno raggiunto il limite di stream",
   "m_08c948d9088f1e": "Come a casa",
   "m_08c94e327c9fa5": "Altezza dell’ombreggiatura",
+  "m_08ca4a0adbbb5f": "Riproduce solo i torrent già in cache. I torrent che non sono in cache non possono essere scaricati.",
   "m_08cadcb30a0aa0": {
     "many": "{count} richieste API",
     "one": "{count} richiesta API",

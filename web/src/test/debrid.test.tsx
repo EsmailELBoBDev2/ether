@@ -173,6 +173,20 @@ describe("Sources › Debrid", () => {
     expect(await screen.findByRole("button", { name: "Edit Debridge" }, WAIT)).toBeInTheDocument();
   });
 
+  it("explains which providers can only play cached torrents", async () => {
+    renderApp("/sources/debrid");
+    fireEvent.click(await screen.findByRole("button", { name: "Add a debrid service" }, WAIT));
+    const drawer = within(await screen.findByRole("dialog", { name: "New debrid provider" }));
+    const note = "Plays cached torrents only. Uncached downloads are unavailable.";
+    for (const provider of ["EasyDebrid", "Debrider"]) {
+      await choose("Service", provider);
+      expect(drawer.getByText(note)).toBeVisible();
+      expect(drawer.queryByText("New", { exact: true })).toBeNull();
+    }
+    await choose("Service", "TorBox");
+    expect(drawer.queryByText(note)).toBeNull();
+  });
+
   it("tests a saved provider with its redacted key and shows its KPI strip", async () => {
     const { fake } = renderApp("/sources/debrid");
     fireEvent.click(await screen.findByRole("button", { name: "Edit Real-Debrid" }, WAIT));

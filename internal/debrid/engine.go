@@ -1514,6 +1514,10 @@ func (f *remoteFile) moveFromHost(ctx context.Context, gen int) bool {
 		return false
 	}
 	f.mu.Lock()
+	if f.gen != gen {
+		f.mu.Unlock()
+		return true
+	}
 	f.pl = out
 	f.routeDegraded = false // another provider's route answers for itself
 	f.gen++
@@ -3252,6 +3256,28 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			continue
 		}
 		switch {
+		case payload.Kind == config.DebridDebrider && debriderMediaRefused(resp.StatusCode):
+			resp.Body.Close()
+			if core.IsSubtitleRead(ctx) {
+				return nil, tm, servedBy{}, core.ErrNotAvailable
+			}
+			after, _ := retryafter.Parse(resp.Header.Get("Retry-After"), f.e.now(), maxAccountPause)
+			lastErr = fmt.Errorf("debrider: media HTTP %d: %w", resp.StatusCode, core.ErrSourceUnavailable)
+			if after > 0 || resp.StatusCode == http.StatusTooManyRequests {
+				if background {
+					return nil, tm, servedBy{}, f.e.pauseBackgroundMedia(payload.Provider, u, resp.StatusCode, after)
+				}
+				lastErr = f.pauseMedia(payload.Provider, u, resp.StatusCode, after)
+			} else if attempt == 0 {
+				// Retry the range once. A successful lookup returns the
+				// same authenticated route and cannot repair a media failure.
+				continue
+			}
+			if !background && f.moveFromHost(ctx, gen) {
+				rerouted = true
+				continue
+			}
+			return nil, tm, servedBy{}, lastErr
 		case (f.hasMedia.Load() || resp.StatusCode/100 == 4 && payload.redirectedFromAddon()) &&
 			expiredRangeResponse(resp, wireStart, wireSize):
 			resp.Body.Close()
@@ -4160,13 +4186,16 @@ func (e *Engine) reduceHostCap(raw string) {
 // returned media URL can use this grant only at that exact origin.
 func (e *Engine) providerMediaContext(ctx context.Context, provider, target string) context.Context {
 	route := mediaRoute{provider, provider}
+	var key string
 	if e.svc != nil {
 		if entry := e.svc.entryByID(provider); entry != nil {
 			cfg := entry.config()
 			route = configuredMediaRoute(cfg)
 			ctx = withMediaOrigin(ctx, cfg.BaseURL, target)
+			key = cfg.APIKey
 		}
 	}
+	ctx = context.WithValue(ctx, providerMediaCredentialKey{}, key)
 	return context.WithValue(ctx, providerMediaKey{}, route)
 }
 

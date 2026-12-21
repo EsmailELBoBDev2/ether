@@ -4302,6 +4302,7 @@
   "m_08c9037fc91418": "Kijkers bereikten de streamlimiet",
   "m_08c948d9088f1e": "Zelfde als thuis",
   "m_08c94e327c9fa5": "Hoogte van de schaduw",
+  "m_08ca4a0adbbb5f": "Speelt alleen torrents uit de cache af. Torrents buiten de cache kunnen niet worden gedownload.",
   "m_08cadcb30a0aa0": {
     "one": "{count} API-verzoek",
     "other": "{count} API-verzoeken"

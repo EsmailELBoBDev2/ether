@@ -4302,6 +4302,7 @@
   "m_08c9037fc91418": "Katselijat saavuttivat suoratoistorajan",
   "m_08c948d9088f1e": "Sama kuin kotona",
   "m_08c94e327c9fa5": "Varjostuksen korkeus",
+  "m_08ca4a0adbbb5f": "Toistaa vain välimuistissa olevia torrentteja. Välimuistin ulkopuolisia torrentteja ei voi ladata.",
   "m_08cadcb30a0aa0": {
     "one": "{count} API-pyyntö",
     "other": "{count} API-pyyntöä"

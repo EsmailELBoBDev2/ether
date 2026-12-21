@@ -2407,6 +2407,20 @@ export function createFakeServer(opts: FakeOptions = {}) {
           needsBaseUrl: true,
           allowed: true,
         },
+        {
+          kind: "easydebrid",
+          label: "EasyDebrid",
+          tokenUrl: "https://easydebrid.com/dashboard",
+          capabilities: { bulkCacheCheck: true, cacheVerdicts: true, cachedPlaybackOnly: true },
+          allowed: true,
+        },
+        {
+          kind: "debrider",
+          label: "Debrider",
+          tokenUrl: "https://debrider.app/auth/login",
+          capabilities: { bulkCacheCheck: true, cacheVerdicts: true, cachedPlaybackOnly: true },
+          allowed: true,
+        },
       ],
       engine: {
         openFiles: 1,

@@ -4305,6 +4305,7 @@
   "m_08c9037fc91418": "Viewers hit the stream limit",
   "m_08c948d9088f1e": "Same as at home",
   "m_08c94e327c9fa5": "Shade height",
+  "m_08ca4a0adbbb5f": "Plays cached torrents only. Uncached downloads are unavailable.",
   "m_08cadcb30a0aa0": {
     "one": "{count} API request",
     "other": "{count} API requests"

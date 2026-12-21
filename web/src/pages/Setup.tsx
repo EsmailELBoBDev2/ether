@@ -60,7 +60,13 @@ import { appInstalled, appLabel, appPurpose, appRank } from "./apps/catalog";
 import { claimFailureMessage } from "./apps/plex-account";
 import { CachePresetCards, cachePresetKey, presetForFreeBytes } from "./cache/presets";
 import { ProwlarrImport } from "../components/ProwlarrImport";
-import { kindInfo, kindLabel, kindOptions, useDebridKinds } from "./sources/debrid-kinds";
+import {
+  debridPlaybackNote,
+  kindInfo,
+  kindLabel,
+  kindOptions,
+  useDebridKinds,
+} from "./sources/debrid-kinds";
 import { ProviderImportDrawer } from "./sources/ProviderImport";
 import { addonUrlHasDebridKey, isStremio, normalizeAddonUrl } from "./sources/Indexers";
 import { LanguageStep } from "./setup/LanguageStep";
@@ -1827,7 +1833,10 @@ export default function Setup() {
                         />
                       ) : null}
                       {d.kind ? (
-                        <Field label={t("API token")}>
+                        <Field
+                          label={t("API token")}
+                          hint={debridPlaybackNote(kindInfo(debridKindList, d.kind))}
+                        >
                           <SecretInput
                             ariaLabel={t("API token")}
                             value={d.apiKey}

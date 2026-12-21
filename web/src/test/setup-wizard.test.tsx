@@ -484,6 +484,17 @@ describe("setup wizard", () => {
       "href",
       "https://real-debrid.com/apitoken",
     );
+    const service = screen.getByRole("button", { name: "Debrid service" });
+    const cachedPlaybackOnly = "Plays cached torrents only. Uncached downloads are unavailable.";
+    for (const provider of ["EasyDebrid", "Debrider", "Real-Debrid"]) {
+      fireEvent.click(service);
+      fireEvent.click(await screen.findByRole("option", { name: provider }));
+      if (provider === "Real-Debrid") {
+        expect(screen.queryByText(cachedPlaybackOnly)).toBeNull();
+      } else {
+        expect(screen.getByText(cachedPlaybackOnly)).toBeVisible();
+      }
+    }
     fireEvent.change(screen.getByLabelText("API token"), { target: { value: "rd-token" } });
     fireEvent.click(screen.getByRole("button", { name: /^Test$/ }));
     await waitFor(() =>

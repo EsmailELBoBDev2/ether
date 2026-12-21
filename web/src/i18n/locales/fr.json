@@ -4386,6 +4386,7 @@
   "m_08c9037fc91418": "Les spectateurs ont atteint la limite de flux",
   "m_08c948d9088f1e": "Comme à la maison",
   "m_08c94e327c9fa5": "Hauteur du dégradé",
+  "m_08ca4a0adbbb5f": "Lit uniquement les torrents en cache. Le téléchargement de torrents hors cache est indisponible.",
   "m_08cadcb30a0aa0": {
     "many": "{count} de requêtes API",
     "one": "{count} requête API",

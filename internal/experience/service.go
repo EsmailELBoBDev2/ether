@@ -665,6 +665,9 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 	if q.StartAt != 0 && q.AdjacentTo != 0 {
 		return core.Page{}, errors.New("experience: incompatible item anchors")
 	}
+	// Judged on the request alone: a library's own scope (an anime genre
+	// rule) must not narrow its plain recursive listings.
+	facetListing := facetListingRequest(q)
 	v, err := s.viewer(ctx, viewer)
 	if err != nil {
 		return core.Page{}, err
@@ -799,6 +802,9 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 		if page, handled, err := s.localPersonalLibraryItems(ctx, v, device, viewID, *stored, q); handled || err != nil {
 			return page, err
 		}
+	}
+	if typ, ok := facetListingTypes(library.Type, facetListing); ok {
+		q.Types = typ
 	}
 	// The viewer may have a plugin that serves this kind, but the
 	// catalogue libraries cannot match a plugin-only IncludeItemTypes.
@@ -4428,4 +4434,32 @@ func wantsCataloguePerson(f core.Filter) bool {
 		}
 	}
 	return false
+}
+
+// facetListingRequest reports an untyped recursive MediaBrowser listing by
+// a studio, genre or tag. Jellyfin Web's studio, genre and tag pages send no
+// IncludeItemTypes, and in Jellyfin a show's seasons and episodes carry none
+// of those facets.
+func facetListingRequest(q frontend.ItemQuery) bool {
+	if !q.MediaBrowserTypes || !q.Recursive || len(q.Types) != 0 || len(q.UnservedTypes) != 0 {
+		return false
+	}
+	f := q.Filter
+	return len(f.Genres) > 0 || f.Studio != "" || len(f.TagNames) > 0 || len(f.Tags) > 0
+}
+
+// facetListingTypes narrows a facet listing to the library's titles.
+// Expanding every matching series into its seasons and episodes ran the
+// Netflix studio page past the catalogue deadline.
+func facetListingTypes(libraryType core.MediaType, facetListing bool) ([]core.MediaType, bool) {
+	if !facetListing {
+		return nil, false
+	}
+	switch libraryType {
+	case core.TypeShow:
+		return []core.MediaType{core.TypeShow}, true
+	case "":
+		return []core.MediaType{core.TypeMovie, core.TypeShow}, true
+	}
+	return nil, false
 }

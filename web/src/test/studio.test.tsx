@@ -436,6 +436,23 @@ describe("Collection Studio gallery", () => {
     ).toBeVisible();
   });
 
+  it("selects a range across the favorites and library lists", async () => {
+    renderApp("/collections");
+    const button = await screen.findByRole("button", { name: "Preview Weeknight wind-down" }, WAIT);
+    const row = within(button.closest("li")!);
+    await userEvent.click(row.getByRole("button", { name: "Add to favorites" }));
+    const pinned = await screen.findByRole("region", { name: "Favourites" }, WAIT);
+
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
+    fireEvent.click(within(pinned).getByRole("checkbox", { name: "Select Weeknight wind-down" }));
+    const library = screen.getByRole("region", { name: "Your library" });
+    const checkboxes = within(library).getAllByRole("checkbox");
+    expect(checkboxes.length).toBeGreaterThan(1);
+    fireEvent.click(checkboxes[1]!, { shiftKey: true });
+    expect(checkboxes[0]).toBeChecked();
+    expect(checkboxes[1]).toBeChecked();
+  });
+
   it("leaves favorites in place when the owner set a custom order", async () => {
     renderAppWith("/collections", (method, path) =>
       method === "GET" && path === "/collections/order"

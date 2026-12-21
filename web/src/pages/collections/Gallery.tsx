@@ -331,6 +331,20 @@ export default function CollectionsGallery({
         toggle: (id, range) => toggleChecked(id, matchedIds, range),
       }
     : undefined;
+  const listSelection: CardSelection | undefined = selection && {
+    ...selection,
+    toggle: (id, range) => {
+      const visible = [
+        ...collectionGroups(pinned, t("Favourites")).filter((g) => !collapsedPinned.has(g.folder)),
+        ...collectionGroups(unpinned).filter((g) => !collapsedFolders.has(g.folder)),
+      ];
+      toggleChecked(
+        id,
+        visible.flatMap((group) => group.items.map((c) => c.id!)),
+        range,
+      );
+    },
+  };
   const bulkAct = async (action: CollectionBulkAction) => {
     const targets = action === "delete" ? deletableItems : selectedItems;
     if (busy || !targets.length) return;
@@ -759,8 +773,7 @@ export default function CollectionsGallery({
                       favorites={favorites}
                       viewerName={viewerName}
                       selectedId={compact && !showDetail ? undefined : selected?.id}
-                      selection={selection}
-                      onToggleChecked={toggleChecked}
+                      selection={listSelection}
                       collapsedFolders={collapsedPinned}
                       onToggleFolder={(folder) =>
                         setCollapsedPinned((prev) => toggled(prev, folder))
@@ -777,8 +790,7 @@ export default function CollectionsGallery({
                     favorites={favorites}
                     viewerName={viewerName}
                     selectedId={compact && !showDetail ? undefined : selected?.id}
-                    selection={selection}
-                    onToggleChecked={toggleChecked}
+                    selection={listSelection}
                     collapsedFolders={collapsedFolders}
                     onToggleFolder={(folder) =>
                       setCollapsedFolders((prev) => toggled(prev, folder))
@@ -936,37 +948,7 @@ const ROW =
 const ACTIVE = "bg-primary-subtle text-fg ring-1 ring-inset ring-primary/30";
 const INACTIVE = "text-fg hover:bg-surface-hover";
 
-function CollectionList({
-  label: pinnedLabel,
-  items,
-  favorites,
-  viewerName,
-  selectedId,
-  selection,
-  onToggleChecked,
-  collapsedFolders,
-  onToggleFolder,
-  onSelect,
-  onManageAddon,
-  custom,
-  canReorder,
-  onReorder,
-}: {
-  label?: string;
-  items: CollectionSpec[];
-  favorites: FavoriteControls;
-  viewerName: (id: number) => string;
-  selectedId?: string;
-  selection?: CardSelection;
-  onToggleChecked: (id: string, order: string[], range?: boolean) => void;
-  collapsedFolders: Set<string>;
-  onToggleFolder: (folder: string) => void;
-  onSelect: (id: string) => void;
-  onManageAddon: (addonId: string) => void;
-  custom: boolean;
-  canReorder: boolean;
-  onReorder: (items: CollectionSpec[]) => void;
-}) {
+function collectionGroups(items: CollectionSpec[], pinnedLabel?: string) {
   const category = (c: CollectionSpec) =>
     pinnedLabel ??
     (c.rowPluginId
@@ -987,15 +969,39 @@ function CollectionList({
       groups.push({ category: label, folder, start: index, items: [c] });
     }
   }
-  const rowSelection = selection && {
-    ...selection,
-    toggle: (id: string, range?: boolean) =>
-      onToggleChecked(
-        id,
-        groups.flatMap((g) => (collapsedFolders.has(g.folder) ? [] : g.items.map((c) => c.id!))),
-        range,
-      ),
-  };
+  return groups;
+}
+
+function CollectionList({
+  label: pinnedLabel,
+  items,
+  favorites,
+  viewerName,
+  selectedId,
+  selection,
+  collapsedFolders,
+  onToggleFolder,
+  onSelect,
+  onManageAddon,
+  custom,
+  canReorder,
+  onReorder,
+}: {
+  label?: string;
+  items: CollectionSpec[];
+  favorites: FavoriteControls;
+  viewerName: (id: number) => string;
+  selectedId?: string;
+  selection?: CardSelection;
+  collapsedFolders: Set<string>;
+  onToggleFolder: (folder: string) => void;
+  onSelect: (id: string) => void;
+  onManageAddon: (addonId: string) => void;
+  custom: boolean;
+  canReorder: boolean;
+  onReorder: (items: CollectionSpec[]) => void;
+}) {
+  const groups = collectionGroups(items, pinnedLabel);
 
   return (
     <SortableList
@@ -1011,7 +1017,7 @@ function CollectionList({
             favorites={favorites}
             owner={c.ownerUserId ? viewerName(c.ownerUserId) : undefined}
             selected={selectedId === c.id}
-            selection={rowSelection}
+            selection={selection}
             onSelect={onSelect}
             handle={canReorder || custom ? handle : undefined}
             custom={custom}

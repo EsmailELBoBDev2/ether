@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -218,25 +220,68 @@ func (s *Service) readLabelDecisions(ctx context.Context, f compiledFilter, titl
 	return result
 }
 
-// queryLabelDecisions evaluates the share filter's label predicate for each
-// distinct fact in one statement. One JSON array binds every page size to
-// the same statement text, so the plan does not vary with the page.
-func (s *Service) queryLabelDecisions(ctx context.Context, f compiledFilter, facts []labelFacts) (map[labelFacts]bool, error) {
-	predicate, predicateArgs := s.taggedLabelPredicate(f)
-	query := "WITH facts(name,title_key,show_key) AS ("
+// labelBatchQuery keeps the JSON decoding and the live probes in one statement.
+// Sibling episodes may have different names or direct tags but use the same
+// show tag and collection key. Probe those keys once per label clause.
+func (s *Service) labelBatchQuery(f compiledFilter, facts []labelFacts) (string, []any) {
 	input := make([][3]any, 0, len(facts))
+	tagKeys := make(map[core.RatingKey]struct{}, len(facts))
+	memberKeys := make(map[core.RatingKey]struct{})
 	for _, fact := range facts {
 		input = append(input, [3]any{fact.name, int64(fact.key), int64(fact.parent)})
+		tagKeys[fact.key] = struct{}{}
+		tagKeys[fact.parent] = struct{}{}
+		if s.ownerCollectionLabels {
+			key := fact.parent
+			if key == 0 {
+				key = fact.key
+			}
+			memberKeys[key] = struct{}{}
+		}
 	}
-	encoded, _ := json.Marshal(input)
-	args := []any{string(encoded)}
-	if store.DialectOf(s.db) == store.Postgres {
+	encodedFacts, _ := json.Marshal(input)
+	encodedTags, _ := json.Marshal(slices.Sorted(maps.Keys(tagKeys)))
+	args := []any{string(encodedFacts), string(encodedTags)}
+
+	dialect := store.DialectOf(s.db)
+	query := "WITH facts(name,title_key,show_key) AS ("
+	keySource := `SELECT CAST(value AS BIGINT) FROM json_each(?)`
+	if dialect == store.Postgres {
 		query += `SELECT value->>0,CAST(value->>1 AS BIGINT),CAST(value->>2 AS BIGINT) FROM json_array_elements(CAST(? AS JSON))`
+		keySource = `SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))`
 	} else {
 		query += `SELECT json_extract(value,'$[0]'),CAST(json_extract(value,'$[1]') AS BIGINT),CAST(json_extract(value,'$[2]') AS BIGINT) FROM json_each(?)`
 	}
+	query += `), requested AS MATERIALIZED (
+		SELECT name, title_key, show_key, COALESCE(NULLIF(show_key,0),title_key) AS member_key FROM facts
+	), tag_keys(key) AS (` + keySource + ")"
+	if s.ownerCollectionLabels {
+		query += ", member_keys(key) AS (" + keySource + ")"
+		encodedMembers, _ := json.Marshal(slices.Sorted(maps.Keys(memberKeys)))
+		args = append(args, string(encodedMembers))
+	}
+	var predicates []string
+	var predicateArgs []any
+	for _, part := range []struct {
+		labels []string
+		deny   bool
+	}{{f.allowLabels, false}, {f.denyLabels, true}} {
+		if len(part.labels) == 0 {
+			continue
+		}
+		ctes, binds, predicate, predicateBinds := sharefilter.CollectionLabelBatchSQL(dialect, part.labels, part.deny, s.ownerCollectionLabels)
+		query += ", " + ctes
+		args = append(args, binds...)
+		predicates = append(predicates, predicate)
+		predicateArgs = append(predicateArgs, predicateBinds...)
+	}
 	args = append(args, predicateArgs...)
-	query += ") SELECT name,title_key,show_key," + predicate + " FROM facts"
+	query += " SELECT name,title_key,show_key," + strings.Join(predicates, " AND ") + " FROM requested facts"
+	return query, args
+}
+
+func (s *Service) queryLabelDecisions(ctx context.Context, f compiledFilter, facts []labelFacts) (map[labelFacts]bool, error) {
+	query, args := s.labelBatchQuery(f, facts)
 	rows, err := sharefilter.RetryLabelProbe(query, func(query string) (*sql.Rows, error) {
 		return s.db.QueryContext(ctx, query, args...)
 	})

@@ -203,6 +203,48 @@ func TestSQLiteShareLabelProbesIgnoreUnrelatedCollections(t *testing.T) {
 	cases[0].pass = false
 	check(memberIndex)
 	checkEmptyName()
+
+	// A page of episodes can refer to one show with many shared memberships.
+	// Reading those memberships for each episode scales as page size times
+	// membership count, even with correctly indexed individual probes.
+	siblings := make([]labelFacts, 128)
+	for i := range siblings {
+		siblings[i] = labelFacts{key: core.RatingKey(70000 + i), parent: 22}
+	}
+	measureSiblings := func() int64 {
+		t.Helper()
+		reader, err := store.OpenSQLitePlanReader(path, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reader.Close()
+		s := Service{db: reader, ownerCollectionLabels: true}
+		filter := compiledFilter{denyLabels: []string{"hidden"}}
+		verdicts, err := s.queryLabelDecisions(ctx, filter, siblings)
+		if err != nil || len(verdicts) != len(siblings) {
+			t.Fatalf("sibling label batch returned %d decisions: %v", len(verdicts), err)
+		}
+		for _, fact := range siblings {
+			if !verdicts[fact] {
+				t.Fatalf("unrelated membership denied episode %d", fact.key)
+			}
+		}
+		query, args := s.labelBatchQuery(filter, siblings)
+		steps, err := store.SQLiteStatementSteps(ctx, reader, query, args)
+		if err != nil || steps <= 0 {
+			t.Fatalf("measure sibling label batch: %d steps, %v", steps, err)
+		}
+		return steps
+	}
+	before := measureSiblings()
+	const added = 512
+	exec(`INSERT INTO collections_members
+		SELECT id,1,22,1 FROM collections_specs WHERE id>=1064 AND id<1064+?`, added)
+	after := measureSiblings()
+	if after-before > added*64 {
+		t.Errorf("shared show membership growth raised batch work from %d to %d steps for %d new memberships", before, after, added)
+	}
+
 	exec(`DROP INDEX collections_members_title`)
 	check("collections_members_title_match")
 	exec(`DROP INDEX collections_members_title_match; DROP INDEX catalog_owner_tags_value`)

@@ -316,6 +316,11 @@ func censusCatalogNow() time.Time {
 // in memory (bubbleNet); nothing reaches the internet.
 func startIdleServer(t *testing.T, dir string, owner perfharness.Viewer) *idleServer {
 	t.Helper()
+	return startIdleServerPrepared(t, dir, owner, nil)
+}
+
+func startIdleServerPrepared(t *testing.T, dir string, owner perfharness.Viewer, prepare func(*App)) *idleServer {
+	t.Helper()
 	s := &idleServer{t: t, net: newBubbleNet(), owner: owner, log: &lockedBuffer{}, done: make(chan error, 1)}
 	logger := slog.New(slog.NewTextHandler(s.log, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	s.front = newFrontDoor(startup.NewTracker("census", nil), logger)
@@ -337,6 +342,9 @@ func startIdleServer(t *testing.T, dir string, owner perfharness.Viewer) *idleSe
 	if err != nil {
 		s.front.close()
 		t.Fatal(err)
+	}
+	if prepare != nil {
+		prepare(a)
 	}
 	s.a = a
 	s.ctx, s.cancel = context.WithCancel(t.Context())

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -23,6 +24,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontends/mediabrowser"
+	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/langfeat"
 	"github.com/braedonsaunders/ether/internal/plextv"
 	"github.com/braedonsaunders/ether/internal/sessions"
@@ -59,10 +61,26 @@ func TestAutomaticSubtitleFirstPlaybackInfo(t *testing.T) {
 	})
 }
 
+func TestVelaOffersProviderSubtitleAfterPlaybackStarts(t *testing.T) {
+	for _, transport := range []string{"file", "hls"} {
+		t.Run(transport, func(t *testing.T) {
+			automaticSubtitleBrokerFlow(t, "vela", automaticSubtitleFixture{lateSidecar: true, velaTransport: transport})
+		})
+	}
+}
+
 type automaticSubtitleFixture struct {
 	firstPlaybackInfo bool
 	translate         bool
 	lateSidecar       bool
+	velaTransport     string
+}
+
+type subtitleHLSTranscoder struct{ *operabilityTranscoder }
+
+func (t subtitleHLSTranscoder) Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions) core.Decision {
+	opts.DirectPlay, opts.DirectStream = false, false
+	return t.operabilityTranscoder.Decide(info, caps, opts)
 }
 
 type subtitlePublicationLog chan struct{}
@@ -75,6 +93,112 @@ func (l subtitlePublicationLog) Write(p []byte) (int, error) {
 		}
 	}
 	return len(p), nil
+}
+
+// Exercise the mounted Vela watcher, real broker and source, and the provider
+// publication path. The fixture encoder counts HLS starts without spawning a process.
+func assertVelaLateProviderSubtitle(t *testing.T, ctx context.Context, a *App, encoder *operabilityTranscoder, viewer *core.Viewer, item core.RatingKey, transport string, unblock func(), published <-chan struct{}) {
+	t.Helper()
+	inst, err := a.frontends.registry.Mount(ctx, "vela")
+	if err != nil {
+		t.Fatal(err)
+	}
+	device := core.Device{ID: "automatic-vela"}
+	grants, err := identity.NewGrants(a.db, a.users, time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := grants.Issue(ctx, viewer.ID, nil, "vela", device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := grants.IssueRefresh(ctx, "vela", token, device); err != nil {
+		t.Fatal(err)
+	}
+	call := func(method, path, body string, dst any) {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body)).WithContext(ctx)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Vela-Device-Id", device.ID)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		w := httptest.NewRecorder()
+		inst.Handler().ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("Vela %s returned HTTP %d", method, w.Code)
+		}
+		if dst != nil {
+			if err := json.Unmarshal(w.Body.Bytes(), dst); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	type path struct{ ID, URL, SourceID, Transport string }
+	type plan struct {
+		SessionID, SelectedPathID                  string
+		SourceGeneration, SeekGeneration, Revision uint64
+		SelectedSubtitleTrackID                    *string
+		Paths                                      []path
+		SubtitleTracks                             []struct{ ID, URL string }
+	}
+	var before plan
+	call(http.MethodPost, "/vela/v0/playback", fmt.Sprintf(`{"idempotencyKey":"late-subtitle","titleId":%q,"positionSeconds":0,"client":{"device":{"id":%q},"videoCodecs":["h264"],"audioCodecs":["aac"],"hls":true}}`, ids.RatingKeyGUID(item), device.ID), &before)
+	if before.SessionID == "" || len(before.Paths) == 0 || before.Paths[0].ID != before.SelectedPathID || before.Paths[0].Transport != transport ||
+		before.Paths[0].URL == "" || before.Paths[0].SourceID == "" || before.SelectedSubtitleTrackID != nil {
+		t.Fatalf("expected a ready %s plan with a source and no selected subtitle", transport)
+	}
+	b := a.frontends.broker
+	playID := b.PlayIDFor(before.SessionID)
+	initialSource, ok := a.playback.Session(playID)
+	if !ok || initialSource == nil {
+		t.Fatal("no current playback source after start")
+	}
+	starts := encoder.starts()
+	if (transport == "hls" && starts != 1) || (transport == "file" && starts != 0) {
+		t.Fatalf("%s startup created %d HLS outputs", transport, starts)
+	}
+	base := "/vela/v0/sessions/" + before.SessionID
+	call(http.MethodPost, base+"/observations", fmt.Sprintf(`{"sequence":1,"state":"playing","positionSeconds":1,"selectedPathId":%q,"sourceGeneration":%d,"seekGeneration":%d}`, before.SelectedPathID, before.SourceGeneration, before.SeekGeneration), nil)
+	unblock()
+	select {
+	case <-published:
+	case <-ctx.Done():
+		t.Fatal("provider result never attached to the started source", ctx.Err())
+	}
+	var after struct{ Plan plan }
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		call(http.MethodGet, base, "", &after)
+		if len(after.Plan.SubtitleTracks) > len(before.SubtitleTracks) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("mounted Vela watcher never offered the attached subtitle", ctx.Err())
+		case <-ticker.C:
+		}
+	}
+	live := after.Plan
+	if len(live.SubtitleTracks) != len(before.SubtitleTracks)+1 || live.Revision <= before.Revision || live.SelectedSubtitleTrackID != nil ||
+		live.SourceGeneration != before.SourceGeneration || live.SeekGeneration != before.SeekGeneration || live.SelectedPathID != before.SelectedPathID ||
+		len(live.Paths) == 0 || live.Paths[0] != before.Paths[0] || b.PlayIDFor(before.SessionID) != playID || encoder.starts() != starts {
+		t.Fatalf("late subtitle changed %s selection, source, or output", transport)
+	}
+	current, ok := a.playback.Session(playID)
+	if !ok || frontend.PlaybackSourceRevision(current) != frontend.PlaybackSourceRevision(initialSource) {
+		t.Fatal("late subtitle replaced the live source revision")
+	}
+	track := live.SubtitleTracks[len(before.SubtitleTracks)]
+	if track.ID == "" || !strings.HasPrefix(track.URL, "/sessions/media/") {
+		t.Fatal("late subtitle did not receive a scoped media URL")
+	}
+	response := httptest.NewRecorder()
+	b.ServeMediaFor("vela", response, httptest.NewRequest(http.MethodGet, track.URL, nil).WithContext(ctx))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Automatische ondertiteling") {
+		t.Fatalf("expected provider cues at the offered URL, got HTTP %d", response.Code)
+	}
 }
 
 func automaticSubtitleBrokerFlow(t *testing.T, protocol core.Protocol, fixture automaticSubtitleFixture) {
@@ -105,6 +229,10 @@ func automaticSubtitleBrokerFlow(t *testing.T, protocol core.Protocol, fixture a
 	}
 	media := &operabilityMedia{tmdb: 999, relID: "automatic-fixture", body: body}
 	encoder := &operabilityTranscoder{max: 1}
+	var transcoder core.Transcoder = encoder
+	if fixture.velaTransport == "hls" {
+		transcoder = subtitleHLSTranscoder{encoder}
+	}
 	// The first New in a test process migrates the shared SQLite image.
 	startupCtx, cancelStartup := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancelStartup()
@@ -120,7 +248,7 @@ func automaticSubtitleBrokerFlow(t *testing.T, protocol core.Protocol, fixture a
 		startupWait = 30 * time.Second
 		unblockFile()
 	}
-	a, err := New(startupCtx, Options{DataDir: dir, Logger: slog.New(slog.NewTextHandler(logOutput, nil)), FixtureMedia: media, FixtureTranscoder: encoder, fixtureStartupSubtitleWait: startupWait, plextvHTTP: &http.Client{Transport: fakePlexTVTransport{}}, diskUsage: func() (int64, int64, error) { return 1 << 40, 1 << 39, nil }})
+	a, err := New(startupCtx, Options{DataDir: dir, Logger: slog.New(slog.NewTextHandler(logOutput, nil)), FixtureMedia: media, FixtureTranscoder: transcoder, fixtureStartupSubtitleWait: startupWait, plextvHTTP: &http.Client{Transport: fakePlexTVTransport{}}, diskUsage: func() (int64, int64, error) { return 1 << 40, 1 << 39, nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +327,9 @@ func automaticSubtitleBrokerFlow(t *testing.T, protocol core.Protocol, fixture a
 	rules.SubtitleLanguages = []string{"nl", "de"}
 	rules.AudioLanguages = []string{"en"}
 	wantSecondary := protocol != "plex" && !translate
-	if !wantSecondary {
+	if fixture.velaTransport != "" {
+		rules.SubtitleLanguages = []string{"nl"}
+	} else if !wantSecondary {
 		rules.SubtitleLanguages = []string{"de", "nl"}
 		remembered := core.StreamInfo{Type: "subtitle", Language: "nl", Codec: "srt"}
 		if err = a.trackprefs.Remember(ctx, viewer.ID, title.Key, "subtitle", &remembered); err != nil {
@@ -208,6 +338,10 @@ func automaticSubtitleBrokerFlow(t *testing.T, protocol core.Protocol, fixture a
 	}
 	if err = a.trackprefs.PutRules(ctx, viewer.ID, rules); err != nil {
 		t.Fatal(err)
+	}
+	if fixture.velaTransport != "" {
+		assertVelaLateProviderSubtitle(t, ctx, a, encoder, viewer, title.Key, fixture.velaTransport, unblockFile, published)
+		return
 	}
 	b := a.frontends.broker
 	device := core.Device{ID: "automatic-device"}

@@ -349,8 +349,8 @@ func newVAAPIToneMapper(cache *decodeProbeCache, d hwDetector, f features, hw co
 			key.probeHeight = capabilitySampleHeight(shape)
 			capKey.variant += fmt.Sprintf(":%dp", key.probeHeight)
 		}
-		ok, reason := cache.requestWithLegacy(capKey, legacy, func() (bool, string) {
-			method := probeVAAPIToneMap(cache.ctx, d, hw, ffprobe, dir, key, candidates)
+		ok, reason := cache.requestWithLegacy(capKey, legacy, func(ctx context.Context) (bool, string) {
+			method := probeVAAPIToneMap(ctx, d, hw, ffprobe, dir, key, candidates)
 			if method == "" {
 				return false, "synthetic HDR to SDR encode or BT.709 output validation failed"
 			}

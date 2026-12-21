@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -134,6 +135,54 @@ func TestHardwareCacheOffDiscardsSavedGPU(t *testing.T) {
 	busy.UpdateConfig(config.Transcode{HWAccel: AccelNone, TempDir: filepath.Join(dir, "tmp")})
 	if hw := busy.HWAccel().Name; hw != AccelNone || busy.HardwareCompatibilityKey() != "" {
 		t.Fatalf("switching off the current device still selects %s", hw)
+	}
+}
+
+func TestHardwareCacheOffFreshAndRestoredExcludeOpenCL(t *testing.T) {
+	dir := t.TempDir()
+	path := CapabilityCachePath(dir, "hardware.json")
+	newOff := func(fr *fakeRunner) *Manager {
+		return newDeferredManagerConfigured(t, fr, dir, config.Transcode{HWAccel: AccelNone}, WithHardwareCapabilityCache(path),
+			func(o *options) {
+				o.hardwareIdentity = func() ([]string, error) {
+					t.Error("graphics Off queried the device identity")
+					return nil, nil
+				}
+			})
+	}
+	fr := newFakeRunner()
+	fr.hwaccels = "Hardware acceleration methods:\nopencl\n"
+	fr.filters = "Filters:\n .. tonemap_opencl VV->V     GPU tone mapping\n"
+	m := newOff(fr)
+	m.StartHardwareDetection()
+	awaitHardwareDetection(t, m)
+	if _, enabled := cpuToneMap(m.hardware().feat); enabled {
+		t.Fatal("graphics Off selected the OpenCL mapper")
+	}
+	for _, args := range fr.runCalls {
+		if hasArg(args, "-hwaccels") || hasArg(args, "-init_hw_device") {
+			t.Fatalf("graphics Off ran a hardware command: %v", args)
+		}
+	}
+	if err := m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	key, saved, err := ReadCapabilityCache[hardwareCacheResult](path, hardwareCacheVersion)
+	if err != nil || len(saved.Devices) != 1 {
+		t.Fatalf("cannot reopen CPU snapshot: %v", err)
+	}
+	saved.Devices[0].Features.HWAccels = map[string]bool{"opencl": true}
+	yes := true
+	saved.Devices[0].Features.OpenCL = &yes
+	if err := WriteCapabilityCache(path, hardwareCacheVersion, key, saved); err != nil {
+		t.Fatal(err)
+	}
+	fr = newFakeRunner()
+	reopened := newOff(fr)
+	reopened.StartHardwareDetection()
+	awaitHardwareDetection(t, reopened)
+	if _, enabled := cpuToneMap(reopened.hardware().feat); enabled || fr.commands() != 0 {
+		t.Fatal("graphics Off reused an older OpenCL verdict or started a probe")
 	}
 }
 
@@ -280,7 +329,6 @@ func TestHardwareCacheCodecObservationDoesNotQueuePlaybackProbes(t *testing.T) {
 	if len(c.observed) != 1 || c.pending[key] != nil || c.running || fr.commands() != 0 {
 		t.Fatal("playback started or queued a graphics check")
 	}
-	c.waitIdle = func(context.Context) bool { return true }
 	c.checkObserved()
 	waitForHardwareCache(t, func() bool { return hardwareBaselineComplete(st) })
 	count := fr.commands()
@@ -368,5 +416,77 @@ func TestHardwareCachePlaybackDoesNotWaitForProbeDrain(t *testing.T) {
 	finish = nil
 	if completed {
 		t.Fatal("a preempted probe could publish its measurement")
+	}
+}
+
+func TestHardwareCachePreemptedToneProbeRetriesWithoutFailure(t *testing.T) {
+	var gate calibrationGate
+	c := newDecodeProbeCache(nil, "", "", t.TempDir(), nil)
+	defer c.close()
+	c.nonblocking = true
+	c.analysis = func(ctx context.Context) (context.Context, func() bool) { return gate.waitIdleFor(ctx, false) }
+	key := decodeKey{operation: "hdr-to-sdr", accel: AccelQSV}
+	started, preempted := make(chan struct{}), make(chan struct{})
+	attempts := 0
+	c.mu.Lock()
+	c.observeLocked(key, func(ctx context.Context) (bool, string) {
+		attempts++
+		if attempts == 1 {
+			close(started)
+			<-ctx.Done()
+			close(preempted)
+			return false, "canceled"
+		}
+		return true, "vpp: sample passed"
+	}, false)
+	c.mu.Unlock()
+	c.checkObserved()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("tone check did not start")
+	}
+	resume := sync.OnceFunc(gate.beginEncode())
+	defer resume()
+	select {
+	case <-preempted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("playback failed to cancel the sample")
+	}
+	c.mu.Lock()
+	_, published := c.results[key]
+	c.mu.Unlock()
+	if published {
+		t.Fatal("an interrupted sample changed the device verdict")
+	}
+	resume()
+	waitForHardwareCache(t, func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.results[key] && c.pending[key] == nil
+	})
+}
+
+func TestHardwareCacheSharedWorkerRelaysMeasurements(t *testing.T) {
+	parent := &Manager{}
+	parent.opts.hardwareCachePath = "managed"
+	private := &Manager{}
+	private.opts.hardwareSource = parent
+	hw := core.HWAccel{Name: AccelVAAPI, Device: "same-device"}
+	makeState := func(m *Manager) *hardwareState {
+		st := &hardwareState{hw: hw}
+		st.vaapiSpeed = newVAAPISpeedCacheFor(m, st)
+		t.Cleanup(st.vaapiSpeed.close)
+		m.state.Store(st)
+		return st
+	}
+	from, to := makeState(private), makeState(parent)
+	key := vaapiSpeedKey{vaapiToneKey: vaapiToneKey{source: rangeHDR10, encoder: "h264_vaapi"}, input: 2160, output: 1080}
+	if _, done := from.vaapiSpeed.demand(key); done != nil || len(to.vaapiSpeed.observed) != 0 {
+		t.Fatal("a private playback measurement started work on demand")
+	}
+	relaySharedObservations(from, to)
+	if !to.vaapiSpeed.observed[key] || from.vaapiSpeed.observed[key] || to.vaapiSpeed.runs[key] != nil {
+		t.Fatal("the private worker did not pass the format to the parent's quiet scheduler")
 	}
 }

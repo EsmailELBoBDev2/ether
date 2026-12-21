@@ -76,6 +76,7 @@ type cachedHardwareDevice struct {
 }
 
 type cachedHardwareFeatures struct {
+	SoftwareToneMapOnly                                             bool
 	DRM                                                             *drmGraphicsFacts
 	GOOS                                                            string
 	Encoders, HWAccels, Filters, OverlayEOF                         map[string]bool
@@ -92,7 +93,7 @@ func saveHardwareFeatures(f features) cachedHardwareFeatures {
 		Muxers: f.muxers, Demuxers: f.demuxers, Decoders: f.decoders, BSFs: f.bsfs, InputProtocols: f.inputProtocols,
 		FiltersProbed: f.filtersProbed, CUDAP010: f.cudaP010ToneMap, ScaleVTFormat: f.scaleVTFormat, VPPQSVToneMap: f.vppQSVTonemap,
 		X265DolbyVision: f.x265DolbyVisionOption, JellyfinClock: f.jellyfinSegmentClock, InputThreadQueue: f.inputThreadQueue,
-		VAAPIMeasured: f.vaapiMeasured, ProbeDetail: f.probeDetail, DRM: f.drm,
+		VAAPIMeasured: f.vaapiMeasured, ProbeDetail: f.probeDetail, DRM: f.drm, SoftwareToneMapOnly: f.softwareToneMapOnly,
 	}
 	if f.openCL != nil && f.openCL.ready.Load() {
 		ok := !f.openCL.unavailable.Load()
@@ -107,7 +108,7 @@ func (s cachedHardwareFeatures) restore() features {
 		muxers: s.Muxers, demuxers: s.Demuxers, decoders: s.Decoders, bsfs: s.BSFs, inputProtocols: s.InputProtocols,
 		filtersProbed: s.FiltersProbed, cudaP010ToneMap: s.CUDAP010, scaleVTFormat: s.ScaleVTFormat, vppQSVTonemap: s.VPPQSVToneMap,
 		x265DolbyVisionOption: s.X265DolbyVision, jellyfinSegmentClock: s.JellyfinClock, inputThreadQueue: s.InputThreadQueue,
-		vaapiMeasured: s.VAAPIMeasured, probeDetail: s.ProbeDetail, drm: s.DRM,
+		vaapiMeasured: s.VAAPIMeasured, probeDetail: s.ProbeDetail, drm: s.DRM, softwareToneMapOnly: s.SoftwareToneMapOnly,
 	}
 	if s.OpenCL != nil {
 		f.openCL = &openCLProbe{}
@@ -170,10 +171,11 @@ func (m *Manager) restoreHardware(path *hardwareState, cfg config.Transcode, f f
 		return nil, hardwareInputKeys{}
 	}
 	var states []*hardwareState
+	graphics := m.graphicsEnabled(cfg)
 	for _, device := range record.Devices {
 		hw := device.Hardware
 		if hw.Name == "" || device.Features.GOOS != f.goos || len(device.Features.Encoders) == 0 || len(device.Decode) > maxDecodeVerdicts ||
-			hw.Name != AccelNone && (normalizeHWAccelMode(cfg.HWAccel) == AccelNone || cfg.VideoEncodeBlocked() || !m.opts.detectHW) ||
+			hw.Name != AccelNone && !graphics ||
 			hw.Name == AccelVAAPI && device.Features.DRM == nil {
 			for _, st := range states {
 				st.close()
@@ -182,7 +184,11 @@ func (m *Manager) restoreHardware(path *hardwareState, cfg config.Transcode, f f
 		}
 		hw.VAAPIDeinterlace, hw.VAAPIMain10Scale = device.VAAPIDeinterlace, device.VAAPIMain10Scale
 		detector := hwDetector{runner: m.runner, ffmpeg: path.ffmpeg, goos: f.goos, log: m.log}
-		state := m.makeHardwareState(context.Background(), detector, path.ffprobe, record.Version, device.Features.restore(), hw, nil, false, false, &device)
+		feat := device.Features.restore()
+		if !graphics {
+			feat = feat.withoutHardwareFilters()
+		}
+		state := m.makeHardwareState(context.Background(), detector, path.ffprobe, record.Version, feat, hw, nil, false, false, &device)
 		state.doviTool = path.doviTool
 		if decode, ok := state.feat.decode.(*decodeProbeCache); ok {
 			decode.doviTool = path.doviTool
@@ -237,13 +243,17 @@ func (m *Manager) hardwareInputIdentity(ctx context.Context, cfg config.Transcod
 	if m.opts.hardwareCachePath == "" {
 		return keys, nil
 	}
-	identity := hardwareHostIdentity
-	if m.opts.hardwareIdentity != nil {
-		identity = m.opts.hardwareIdentity
-	}
-	host, err := identity()
-	if err != nil {
-		return keys, err
+	var host []string
+	if m.graphicsEnabled(cfg) {
+		identity := hardwareHostIdentity
+		if m.opts.hardwareIdentity != nil {
+			identity = m.opts.hardwareIdentity
+		}
+		var err error
+		host, err = identity()
+		if err != nil {
+			return keys, err
+		}
 	}
 	facts := append([]any{m.opts.capabilityNode, runtime.GOOS, runtime.GOARCH,
 		normalizeHWAccelMode(cfg.HWAccel), strings.TrimSpace(cfg.VAAPIDevice), cfg.VideoEncodeBlocked(), m.opts.detectHW,

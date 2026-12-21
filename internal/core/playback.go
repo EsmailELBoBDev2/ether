@@ -402,6 +402,8 @@ type PlaybackSourceDisplay struct {
 	ReleaseID    string `json:"releaseId,omitempty"`
 	ReleaseName  string `json:"releaseName,omitempty"`
 	SourceOrigin string `json:"sourceOrigin,omitempty"`
+	// SourceKind is nil when unobserved and points to "" for other transports.
+	SourceKind *string `json:"sourceKind,omitempty"`
 }
 
 type PlaybackArchive struct {

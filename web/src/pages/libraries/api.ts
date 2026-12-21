@@ -514,6 +514,7 @@ export interface PluginSetup extends SetupCopy {
   settings: Record<string, unknown>;
   schema: Record<string, unknown> | null;
   settingLocks?: Record<string, string>;
+  integrationSettingPresence?: Record<string, boolean>;
   kinds: MediaKind[];
   libraries: Library[];
 }

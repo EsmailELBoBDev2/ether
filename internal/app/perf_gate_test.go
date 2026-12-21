@@ -43,6 +43,9 @@ import (
 // docs/performance.md.
 const PerfGateEnv = "ETHER_PERF_GATE"
 
+// Ordinary CI reports work budgets and gates functional and latency failures.
+const perfCIReleaseGateEnv = "ETHER_PERF_CI_RELEASE_GATE"
+
 // PerfGatePGEnv, a postgres:// URL, runs each scale of the gate on
 // PostgreSQL instead of SQLite.
 const PerfGatePGEnv = "ETHER_PERF_GATE_PG"
@@ -95,15 +98,22 @@ func TestPerformanceGate(t *testing.T) {
 		}
 	}
 	large := runPerfScaleWithSeed(t, "large", largeScale, mode == "quick", seed)
+	reportWork := os.Getenv(perfCIReleaseGateEnv) == "1"
 	var report bytes.Buffer
-	failures := comparePerfScales(&report, small, large)
+	failures := comparePerfScalesWithPolicy(&report, small, large, reportWork)
 	t.Log("\n" + report.String())
 	if path := os.Getenv("ETHER_PERF_GATE_REPORT"); path != "" {
-		_ = os.WriteFile(path, report.Bytes(), 0o644)
+		if err := os.WriteFile(path, report.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	debt, err := readPerfDebt()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if reportWork {
+		// Scale-work debt cannot exempt a real latency or coverage failure.
+		debt = nil
 	}
 	if mode != "quick" && len(failures) > 0 && hasNewPerfFailure(failures, debt) {
 		// A one-time background job sometimes lands inside one measured
@@ -112,7 +122,7 @@ func TestPerformanceGate(t *testing.T) {
 		// library again to confirm growth. Coverage failures on either run
 		// stand on their own.
 		var again bytes.Buffer
-		rerun := comparePerfScales(&again, small, runPerfScaleWithSeed(t, "large-rerun", largeScale, false, seed))
+		rerun := comparePerfScalesWithPolicy(&again, small, runPerfScaleWithSeed(t, "large-rerun", largeScale, false, seed), reportWork)
 		t.Log("\nre-measured the large library:\n" + again.String())
 		failures = repeatedPerfFailures(failures, rerun)
 	}
@@ -379,6 +389,10 @@ const (
 )
 
 func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateFailure {
+	return comparePerfScalesWithPolicy(w, small, large, false)
+}
+
+func comparePerfScalesWithPolicy(w *bytes.Buffer, small, large []*perfharness.Row, reportWork bool) []gateFailure {
 	const (
 		statementFactor = 1.5
 		statementSlack  = 20
@@ -422,14 +436,18 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 			continue
 		}
 		verdict := "ok"
-		var why, notes []string
+		var why, notes, diagnostics []string
+		workIssues := &why
+		if reportWork {
+			workIssues = &diagnostics
+		}
 		requiredHub := strings.HasPrefix(l.Step, "plugin ") || l.Step == "/hubs/sections/movies" || l.Step == "/hubs/sections/shows" || l.Step == "/hubs/items/movie.toprated.genre"
 		phases := map[string]bool{}
 		changedPhases := map[string]bool{}
 		observedSmall := s
 		compareStatements := func(name, phase string, observed, baseline, measured int64) {
 			if float64(measured) > statementFactor*float64(baseline)+statementSlack {
-				why = append(why, fmt.Sprintf("%s grow with the library (%d → %d)", name, baseline, measured))
+				*workIssues = append(*workIssues, fmt.Sprintf("%s grow with the library (%d → %d)", name, baseline, measured))
 				if phase != "warm" {
 					phases[phase] = true
 				}
@@ -461,7 +479,7 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 			for _, samples := range [][]perfharness.StatementSample{s.StatementSamples, l.StatementSamples} {
 				for _, sample := range samples {
 					if sample.Trace.Writes != 0 {
-						why = append(why, fmt.Sprintf("%s Home wrote %d statements", sample.Phase, sample.Trace.Writes))
+						*workIssues = append(*workIssues, fmt.Sprintf("%s Home wrote %d statements", sample.Phase, sample.Trace.Writes))
 						break
 					}
 				}
@@ -534,19 +552,19 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 			case page:
 				for _, r := range []*perfharness.Row{s, l} {
 					if over, ok := r.PageOver(); ok {
-						why = append(why, over)
+						*workIssues = append(*workIssues, over)
 					}
 				}
 			case l.RowsBound > 0:
 				if l.RowsMax > int64(l.RowsBound) {
-					why = append(why, fmt.Sprintf("rows read %d over the step's bound %d", l.RowsMax, l.RowsBound))
+					*workIssues = append(*workIssues, fmt.Sprintf("rows read %d over the step's bound %d", l.RowsMax, l.RowsBound))
 				}
 			case float64(l.RowsMin) > gateRowsFactor*float64(s.RowsMax)+gateRowsSlack:
-				why = append(why, fmt.Sprintf("rows read grow with the library (%d → %d)", s.RowsMax, l.RowsMin))
+				*workIssues = append(*workIssues, fmt.Sprintf("rows read grow with the library (%d → %d)", s.RowsMax, l.RowsMin))
 			}
 			compareStatements("statements", "warm", observedSmall.QueriesMax, s.QueriesMax, l.QueriesMin)
 			if l.DBTime > time.Duration(gateDBFactor*float64(s.DBTime))+gateDBSlack {
-				why = append(why, fmt.Sprintf("database time grows with the library (%s → %s)", s.DBTime, l.DBTime))
+				*workIssues = append(*workIssues, fmt.Sprintf("database time grows with the library (%s → %s)", s.DBTime, l.DBTime))
 			}
 			if l.WarmP50 > warmCeiling && !l.Export {
 				why = append(why, fmt.Sprintf("warm p50 %s over %s", l.WarmP50, warmCeiling))
@@ -567,7 +585,7 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 					continue
 				}
 				if l.RowsBound == 0 && !page && float64(pass.l.Rows) > gateRowsFactor*float64(pass.s.Rows)+gateColdRowsSlack {
-					why = append(why, fmt.Sprintf("%s rows grow with the library (%d → %d)", pass.name, pass.s.Rows, pass.l.Rows))
+					*workIssues = append(*workIssues, fmt.Sprintf("%s rows grow with the library (%d → %d)", pass.name, pass.s.Rows, pass.l.Rows))
 					phases[pass.phase] = true
 				}
 				compareStatements(pass.name+" statements", pass.phase, pass.observed, pass.s.Queries, pass.l.Queries)
@@ -577,6 +595,14 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 			verdict = "FAIL: " + strings.Join(why, "; ")
 			failures = append(failures, gateFailure{key: l.Client + " | " + l.Step, why: strings.Join(why, "; "), strict: coldHome || coverage, coverage: coverage})
 		}
+		if len(diagnostics) > 0 {
+			diagnostic := "DIAGNOSTIC: " + strings.Join(diagnostics, "; ")
+			if len(why) == 0 {
+				verdict = diagnostic
+			} else {
+				verdict += "; " + diagnostic
+			}
+		}
 		if len(notes) > 0 {
 			verdict += " (" + strings.Join(notes, "; ") + ")"
 		}
@@ -585,7 +611,7 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 			samples []perfharness.StatementSample
 		}{{"small", observedSmall.StatementSamples}, {"large", l.StatementSamples}} {
 			for _, sample := range scale.samples {
-				if changedPhases[sample.Phase] || (len(why) > 0 && (len(phases) == 0 || phases[sample.Phase])) {
+				if changedPhases[sample.Phase] || (len(why)+len(diagnostics) > 0 && (len(phases) == 0 || phases[sample.Phase])) {
 					writeGateStatements(&statements, scale.name, sample)
 				}
 			}

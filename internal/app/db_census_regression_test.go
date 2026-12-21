@@ -1,7 +1,9 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"math"
 	"slices"
 	"strings"
@@ -64,17 +66,106 @@ func TestDatabaseCensusCatchesABackgroundWriter(t *testing.T) {
 	}
 	t.Run("idle", func(t *testing.T) {
 		c := runIdleCensus(t, backend, scale, settle, window, startWriteTicker)
-		named(t, "the idle census", idleCensusFailures(c))
+		named(t, "the idle census", idleCensusFindings(false, []idleCensus{c}).failures)
 	})
 	t.Run("upgrade", func(t *testing.T) {
 		c := runUpgradeCensus(t, backend, scale, settle, window, startWriteTicker)
-		named(t, "the upgrade gate", upgradeCensusFailures(c))
+		var findings censusFindings
+		checkUpgradeCensus(&findings, c)
+		named(t, "the upgrade gate", findings.failures)
 		if backend == "sqlite" && !slices.ContainsFunc(c.origins, func(o store.CensusOrigin) bool {
 			return o.Origin == regressionTickerOrigin && o.QueuedBehindIndexBuild > 0
 		}) {
 			t.Errorf("the SQLite census did not record the one-second write ticker queueing behind %s", c.index)
 		}
 	})
+}
+
+func TestCensusCISeparatesCountsFromPriorityAndUpgradeFailures(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			work := store.CensusOrigin{Origin: "polling worker", CensusCounts: store.CensusCounts{
+				Statements: 20, Rows: 200, Writes: 1, WriteTxns: 1, BackgroundTurns: 1,
+			}}
+			unattributed := store.CensusOrigin{Origin: "unattributed worker", Unattributed: true, CensusCounts: store.CensusCounts{Statements: 1}}
+			small := idleCensus{backend: backend, scale: "1x", window: time.Hour}
+			large := idleCensus{backend: backend, scale: "10x", window: time.Hour, origins: []store.CensusOrigin{work, unattributed}}
+			pair := []idleCensus{small, large}
+			strict, ci := idleCensusFindings(false, pair), idleCensusFindings(true, pair)
+			if len(ci.failures) != 0 || len(strict.diagnostics) != 0 || !slices.Equal(ci.diagnostics, strict.failures) {
+				t.Fatalf("manual checks must remain strict and CI must report the same work: %+v / %+v", strict, ci)
+			}
+			for _, want := range []string{"transactions begun", "write statements", "SQLite writer turns", "names no origin", "idle work grows", "idle reads grow"} {
+				if !strings.Contains(strings.Join(ci.diagnostics, "\n"), want) {
+					t.Errorf("missing %q: %v", want, ci.diagnostics)
+				}
+			}
+
+			pair[1].origins[1].PassedOverIndexBuild = 1
+			ci = idleCensusFindings(true, pair)
+			if len(ci.failures) != 1 || !strings.Contains(ci.failures[0], "took the turn ahead") {
+				t.Fatalf("the priority violation must block even without attribution: %+v", ci)
+			}
+			upgrade := upgradeCensus{
+				backend: backend, scale: "1x", index: "test index", window: time.Hour,
+				origins: []store.CensusOrigin{work, unattributed}, stillHeld: true,
+				viewerErr: errors.New("viewer was not served"),
+			}
+			ci = censusFindings{reportWork: true}
+			checkUpgradeCensus(&ci, upgrade)
+			if len(ci.failures) != 2 || len(ci.diagnostics) != 4 {
+				t.Fatalf("upgrade completion and viewer errors must block independently of work: %+v", ci)
+			}
+			var report bytes.Buffer
+			writeCensusFindings(&report, ci)
+			for _, want := range []string{"Census verdicts: 2 blocking, 4 report-only.", "Report-only census diagnostics:", "viewer was not served", "names no origin"} {
+				if !strings.Contains(report.String(), want) {
+					t.Errorf("missing %q in census report:\n%s", want, &report)
+				}
+			}
+		})
+	}
+}
+
+func TestCensusForegroundWriterPriorityWithoutOrigin(t *testing.T) {
+	worker := store.CensusOrigin{
+		Origin:       "unattributed worker",
+		Unattributed: true,
+		CensusCounts: store.CensusCounts{Statements: 1, ForegroundTurns: 1},
+	}
+	for _, mode := range []struct {
+		name       string
+		reportWork bool
+	}{{name: "strict"}, {name: "report-only", reportWork: true}} {
+		t.Run(mode.name, func(t *testing.T) {
+			idle := idleCensus{backend: "sqlite", scale: "1x", window: time.Hour, origins: []store.CensusOrigin{worker}}
+			upgrade := upgradeCensus{
+				backend: "sqlite", scale: "1x", index: "test index", window: time.Hour,
+				origins: []store.CensusOrigin{worker}, stillHeld: true, finished: true,
+			}
+			idleFindings := idleCensusFindings(mode.reportWork, []idleCensus{idle})
+			upgradeFindings := censusFindings{reportWork: mode.reportWork}
+			checkUpgradeCensus(&upgradeFindings, upgrade)
+			for _, check := range []struct {
+				name, priority string
+				findings       censusFindings
+			}{
+				{"idle", "took 1 foreground writer turns", idleFindings},
+				{"online build", "took 1 writer turns as a client", upgradeFindings},
+			} {
+				failures, diagnostics := check.findings.failures, check.findings.diagnostics
+				if !slices.ContainsFunc(failures, func(f string) bool { return strings.Contains(f, check.priority) }) {
+					t.Errorf("%s writer priority was not a blocking failure: %+v", check.name, check.findings)
+				}
+				if mode.reportWork && (len(failures) != 1 || len(diagnostics) != 1 || !strings.Contains(diagnostics[0], "names no origin")) {
+					t.Errorf("%s should report only the missing origin as a diagnostic: %+v", check.name, check.findings)
+				}
+				if !mode.reportWork && (len(failures) != 2 || len(diagnostics) != 0) {
+					t.Errorf("%s should block on both findings in strict mode: %+v", check.name, check.findings)
+				}
+			}
+		})
+	}
 }
 
 func TestCensusCatalogueClockTracksAirings(t *testing.T) {

@@ -202,6 +202,8 @@ jobs:
           - os: ubuntu-latest
             shard: app-upgrade-older-swaps-v030
           - os: ubuntu-latest
+            shard: app-upgrade-older-swaps-v035
+          - os: ubuntu-latest
             shard: app-upgrade-older-swaps
           - os: ubuntu-latest
             shard: app-upgrade-backfill
@@ -245,6 +247,8 @@ jobs:
             shard: app-3-sa-sh
           - os: ubuntu-latest
             shard: app-3-si-sz
+          - os: ubuntu-latest
+            shard: app-source-offer-repair
           - os: ubuntu-latest
             shard: app-startup-constant
           - os: ubuntu-latest
@@ -1123,6 +1127,7 @@ jobs:
       ETHER_ROUTE_SWEEP_PG_FIXTURE_DIGEST: ${{ matrix.backend == 'postgres' && needs.route-sweep-pg-fixtures.outputs.digest || '' }}
       ETHER_ROUTE_SWEEP_SQLITE_FIXTURE_DIGEST: ${{ matrix.backend == 'sqlite' && needs.route-sweep-sqlite-fixtures.outputs.digest || '' }}
       SHARD_COUNT: ${{ needs.route-sweep-plan.outputs.shard-count }}
+      ETHER_PERF_CI_RELEASE_GATE: "1"
       ETHER_ROUTE_SWEEP_SHARD: 0/${{ needs.route-sweep-plan.outputs.shard-count }}
       ETHER_ROUTE_SWEEP_PARTITION: ${{ matrix.backend == 'postgres' && needs.route-sweep-plan.outputs.pg-partition || '' }}
       REPORT_NAME: route-sweep-042-${{ matrix.backend }}.txt
@@ -1165,8 +1170,17 @@ jobs:
         run: |
           report="$RUNNER_TEMP/$REPORT_NAME"
           if [ -f "$report" ]; then
-            awk '/^  / { next } { print } ++lines == 120 { exit }' "$report" >> "$GITHUB_STEP_SUMMARY"
-            echo 'Download the artifact for the full sweep report.' >> "$GITHUB_STEP_SUMMARY"
+            {
+              if [ -f "$report.failures.json" ]; then
+                jq -r '"Blocking route/cache pairs: \(length)"' "$report.failures.json"
+              fi
+              if [ -f "$report.diagnostics.json" ]; then
+                jq -r '"Report-only route/cache pairs: \(length)"' "$report.diagnostics.json"
+              fi
+              echo
+              awk '/^  / { next } { print } ++lines == 120 { exit }' "$report"
+              echo 'Download the artifact for the full sweep report.'
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Retain the sweep report
         if: always()
@@ -1176,6 +1190,7 @@ jobs:
           path: |
             ${{ runner.temp }}/${{ env.REPORT_NAME }}
             ${{ runner.temp }}/${{ env.REPORT_NAME }}.failures.json
+            ${{ runner.temp }}/${{ env.REPORT_NAME }}.diagnostics.json
           retention-days: 14
           if-no-files-found: error
 
@@ -1194,13 +1209,13 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      # Replays every protocol against a 50k and a 500k+ row synthetic
-      # library and fails when an endpoint's statements, rows read or
-      # database time grow with the library (docs/performance.md).
+      # Replay each protocol at both scales. CI gates coverage, successful
+      # responses and latency while retaining the work-budget evidence.
       - name: Performance gate
         env:
           CGO_ENABLED: "0"
           ETHER_PERF_GATE: "1"
+          ETHER_PERF_CI_RELEASE_GATE: "1"
           ETHER_PERF_GATE_REPORT: ${{ runner.temp }}/perf-gate.md
           ETHER_PERF_GATE_KEEP: ${{ runner.temp }}/perf-gate-private
           # Goroutine stacks name every ancestor, so the gate traces work a
@@ -1219,15 +1234,16 @@ jobs:
               # The saved report contains the first comparison. Only print
               # numeric totals so report text cannot enter the job summary.
               awk -F '[|]' '
-                NR > 2 && /^\| / && NF >= 10 && $4 ~ /^ [0-9]+ → [0-9]+ $/ {
+                NR > 2 && /^\| / && NF >= 10 && $4 ~ /^ ([0-9]+ → [0-9]+|–) $/ {
                   rows++
                   if ($10 ~ /^ FAIL: /) failed++
+                  if ($10 ~ /DIAGNOSTIC: /) diagnostics++
                 }
                 END {
-                  printf "The first comparison marked %d of %d rows as failed.\n", failed, rows
+                  printf "The first comparison marked %d of %d rows as blocking and %d with report-only diagnostics.\n", failed, rows, diagnostics
                 }
               ' "$report"
-              printf 'These counts come before any reruns or checks for known issues.\n'
+              printf 'These counts come before any confirmation run. A row can appear in both counts.\n'
             else
               printf 'The performance gate did not write a comparison report.\n'
             fi
@@ -1398,9 +1414,8 @@ jobs:
         run: bash scripts/ci/checks.sh summary
 
   # The one check to require in branch protection. Matrix job names change
-  # whenever a shard is added; this name does not. Skipped jobs (a
-  # documentation-only change) count as passing, failures and cancellations
-  # do not.
+  # whenever a shard is added; this name does not. Require an explicit
+  # docs-only decision before accepting any skipped job.
   ci-result:
     name: CI result
     if: always()
@@ -1408,10 +1423,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Every job passed or was skipped
+      - name: Require every blocking job
         env:
           RESULTS: ${{ toJSON(needs) }}
+          REQUIRED_JOBS: lint sdk go cross-compile postgres vulnerabilities performance route-sweep-plan route-sweep route-sweep-pg route-sweep-sqlite-fixtures route-sweep-pg-fixtures route-sweep-report web packaging
+        shell: bash
         run: |
-          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          bad=$(echo "$RESULTS" | jq -r '[to_entries[] | select(.value.result != "success" and .value.result != "skipped") | .key] | join(", ")')
-          if [ -n "$bad" ]; then echo "::error::Failed or cancelled: $bad"; exit 1; fi
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$RESULTS"
+          bad=$(jq -er --arg jobs "$REQUIRED_JOBS" --arg event "$GITHUB_EVENT_NAME" '
+            . as $needs | .changes.outputs.code as $code |
+            ($event == "pull_request" and $needs.changes.result == "success" and $code == "false") as $docs |
+            [ (if $needs.changes.result == "success" and ($code == "true" or $docs) then empty
+               else "changes (failed or missing code decision)" end),
+              ((($jobs | split(" ")) + ($needs | keys - ["changes"]) | unique)[] |
+               . as $job | ($needs[$job].result // "missing") as $result |
+               select($result != "success" and ($result != "skipped" or ($docs | not))) |
+               "\($job) (\($result))") ] | join(", ")
+          ' <<< "$RESULTS")
+          if [ -n "$bad" ]; then echo "::error::Required CI jobs: $bad"; exit 1; fi

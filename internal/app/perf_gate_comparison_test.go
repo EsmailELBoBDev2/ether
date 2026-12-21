@@ -152,6 +152,34 @@ func TestComparePerfScalesKeepsOtherRegressions(t *testing.T) {
 	}
 }
 
+func TestComparePerfScalesCIReportsWorkAndBlocksLatencyAndCoverage(t *testing.T) {
+	s, l := perfComparisonRow("cold Home", 10), perfComparisonRow("cold Home", 100)
+	l.StatementSamples[0].Trace.Writes = 1
+	l.ColdWork.Rows = 3000
+	l.DBTime = 200 * time.Millisecond
+	var report bytes.Buffer
+	compare := func() []gateFailure {
+		report.Reset()
+		return comparePerfScalesWithPolicy(&report, []*perfharness.Row{s}, []*perfharness.Row{l}, true)
+	}
+	if failures := compare(); len(failures) != 0 {
+		t.Fatalf("work grew without a response regression: %+v", failures)
+	}
+	for _, want := range []string{"DIAGNOSTIC: ", "Home wrote 1 statements", "statements grow", "cold-pass rows grow", "database time grows"} {
+		if !strings.Contains(report.String(), want) {
+			t.Errorf("report is missing %q:\n%s", want, report.String())
+		}
+	}
+	l.WarmP50 = 2*time.Second + time.Nanosecond
+	if failures := compare(); len(failures) != 1 || failures[0].why != "warm p50 2.000000001s over 2s" || !strings.Contains(report.String(), "DIAGNOSTIC: ") {
+		t.Fatalf("latency must fail alongside work evidence: %+v\n%s", failures, report.String())
+	}
+	l.Status, l.Errors = "ERROR", []string{"cold 503 HTTP 503"}
+	if failures := compare(); len(failures) != 1 || !failures[0].coverage || !strings.Contains(failures[0].why, "503") {
+		t.Fatalf("an HTTP failure must block CI: %+v", failures)
+	}
+}
+
 func TestComparePerfScalesRequiresCoverageOnBothScales(t *testing.T) {
 	for _, tc := range []struct {
 		name, step               string

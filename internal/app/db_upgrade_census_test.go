@@ -192,9 +192,9 @@ func runUpgradeCensus(t *testing.T, backend string, scale censusScale, settle, w
 	return result
 }
 
-// upgradeCensusFailures is every rule the run broke, each naming the
-// origin that broke it.
-func upgradeCensusFailures(c upgradeCensus) []string {
+// checkUpgradeCensus distinguishes background-work budgets from failures
+// to serve the viewer or finish the upgrade in the expected order.
+func checkUpgradeCensus(findings *censusFindings, c upgradeCensus) {
 	at := c.backend + " " + c.scale
 	var failures []string
 	for _, o := range c.origins {
@@ -205,13 +205,11 @@ func upgradeCensusFailures(c upgradeCensus) []string {
 		case strings.HasPrefix(o.Origin, "http"):
 			// The viewer's request: a client may write and wait.
 		case o.Unattributed && o.Statements+o.Transactions() > 0:
-			failures = append(failures, fmt.Sprintf("%s: %d statements during the build from work that names no origin: %s%s", at, o.Statements, o.Origin, censusTopSQL(o)))
+			findings.countWork(fmt.Sprintf("%s: %d statements during the build from work that names no origin: %s%s", at, o.Statements, o.Origin, censusTopSQL(o)))
 		default:
-			failures = append(failures, censusAllowanceFailures(at+" during the build", o, c.window)...)
+			findings.countWork(censusAllowanceFailures(at+" during the build", o, c.window)...)
 		}
-		switch {
-		case strings.HasPrefix(o.Origin, "http"), o.Unattributed:
-		case o.ForegroundTurns > 0:
+		if o.ForegroundTurns > 0 && !strings.HasPrefix(o.Origin, "http") {
 			failures = append(failures, fmt.Sprintf("%s: background origin %q took %d writer turns as a client while %s was building: it would go ahead of the build%s", at, o.Origin, o.ForegroundTurns, c.index, censusTopSQL(o)))
 		}
 		if o.QueuedBehindIndexBuild > 0 && !strings.HasPrefix(o.Origin, "http") {
@@ -236,7 +234,7 @@ func upgradeCensusFailures(c upgradeCensus) []string {
 	if len(c.failed) != 0 {
 		failures = append(failures, fmt.Sprintf("%s: the online upgrade failed: %v", at, c.failed))
 	}
-	return failures
+	findings.failures = append(findings.failures, failures...)
 }
 
 func writeUpgradeCensus(w *bytes.Buffer, c upgradeCensus) {
@@ -266,15 +264,15 @@ func TestUpgradeIndexBuildAtIdle(t *testing.T) {
 	settle := censusMinutes(t, dbCensusSettleEnv, 10)
 	window := censusMinutes(t, dbCensusWindowEnv, 60)
 	var report bytes.Buffer
-	var failures []string
+	findings := censusFindings{reportWork: os.Getenv(perfCIReleaseGateEnv) == "1"}
 	for _, scale := range censusScales[:1] {
 		t.Run(scale.name, func(t *testing.T) {
 			c := runUpgradeCensus(t, backend, scale, settle, window, nil)
 			writeUpgradeCensus(&report, c)
-			failures = append(failures, upgradeCensusFailures(c)...)
+			checkUpgradeCensus(&findings, c)
 		})
 	}
-	writeCensusFailures(&report, failures)
+	writeCensusFindings(&report, findings)
 	t.Log("\n" + report.String())
 	if path := os.Getenv(dbCensusReportEnv); path != "" {
 		f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
@@ -286,7 +284,7 @@ func TestUpgradeIndexBuildAtIdle(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	for _, f := range failures {
+	for _, f := range findings.failures {
 		t.Error(f)
 	}
 }

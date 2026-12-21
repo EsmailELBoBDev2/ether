@@ -1,8 +1,8 @@
 # The go test invocations of the Go job's split test shards (ci.yml).
 #
-# One invocation per line, six whitespace-separated fields:
+# One invocation per line, six fields and an optional Linux race override:
 #
-#   os  shard  timeout  packages  run  skip
+#   os  shard  timeout  packages  run  skip  [no-race]
 #
 # os is linux (go test -race), windows or darwin (no race detector; darwin
 # runs with CGO_ENABLED=0, the headless tray). packages is a
@@ -60,13 +60,16 @@ linux    app-upgrade                        20m      ./internal/app             
 linux    app-upgrade-parity                 20m      ./internal/app                 ^TestOnlineUpgradeMatchesOfflineUpgrade$  -
 linux    app-upgrade-seed-batch             20m      ./internal/app                 ^TestUpgradeBeta7SeedBatchMatchesSingleRowInserts$  -
 linux    app-upgrade-swaps                  20m      ./internal/app                 ^TestOnlineUpgradeBySwapsMatchesOfflineUpgrade$  -
-# In run 50724862272 all four older swap upgrades hit the 20m cap while
-# still doing SQLite swap work. Give each a runner. The last row takes
-# v0.3.5 and any future SQLite release origins.
+# In run 50724862272 the older swap upgrades hit the 20m cap while doing
+# SQLite swap work. Keep separate race runners for the other release origins.
+# v0.3.5 alone still hit the cap in runs 50812242850 and 50823326727.
+# Keep its complete parity check blocking without -race (Refs #1795).
+# Re-enable -race once the isolated case passes under 20m on hosted Linux twice.
 linux    app-upgrade-older-swaps-v0248      20m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$/^v0\.2\.48$  -
 linux    app-upgrade-older-swaps-v0251      20m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$/^v0\.2\.51$  -
 linux    app-upgrade-older-swaps-v030       20m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$/^v0\.3\.0$   -
-linux    app-upgrade-older-swaps            20m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$  ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$/^v0\.(2\.48|2\.51|3\.0)$
+linux    app-upgrade-older-swaps-v035       20m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$/^v0\.3\.5$   -  no-race
+linux    app-upgrade-older-swaps            20m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$  ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$/^v0\.(2\.48|2\.51|3\.0|3\.5)$
 linux    app-upgrade-backfill               20m      ./internal/app                 ^TestOnlineBackfillChunksAreBounded$  -
 # One test that seeds and upgrades a library at 1x and 10x: 760-1010 s
 # under -race, and 20m in run 50524023763. It cannot be split further.
@@ -106,7 +109,11 @@ linux    app-migrations-personalize-viewer  20m      ./internal/app             
 linux    app-3-qr                           20m      ./internal/app                 ^Test[QR]   ^TestRestore
 linux    app-3-restore                      20m      ./internal/app                 ^TestRestore  -
 linux    app-3-sa-sh                        20m      ./internal/app                 ^TestS[A-Ha-h]  -
-linux    app-3-si-sz                        20m      ./internal/app                 ^TestS([^A-Ha-h]|$)  ^TestStartupBeforeListeningIsConstant$
+# In runs 50812242850 and 50823326727 the earlier S cases used about 912s
+# before source-offer repair started. Keep its SQLite and PostgreSQL cases
+# together under their own 20m race budget (233.40s measured in isolation).
+linux    app-3-si-sz                        20m      ./internal/app                 ^TestS([^A-Ha-h]|$)  ^Test(StartupBeforeListeningIsConstant|SourceOfferMigrationFailureRepair)$
+linux    app-source-offer-repair            20m      ./internal/app                 ^TestSourceOfferMigrationFailureRepair$  -
 # The startup guardrail seeds a library at 1x and 10x on the current schema
 # and starts a server on each. It was still running after 7m34s when S(i-z)
 # hit the 20m cap in run 50616736097; seeding is most of it. The beta 7

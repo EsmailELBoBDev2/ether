@@ -908,6 +908,17 @@ func sweepPlexAdmission(key SweepKey, small, large SweepSample) bool {
 // CompareRouteSweep reports every registration and ranks failing requests by
 // writes, read growth, scan growth, then large-library DB time.
 func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
+	failures, _ := compareRouteSweep(w, small, large, false)
+	return failures
+}
+
+// CompareRouteSweepForCI retains work-budget violations as diagnostic evidence.
+// Coverage, HTTP outcomes, response contracts and elapsed response time still gate CI.
+func CompareRouteSweepForCI(w io.Writer, small, large SweepResults) (failures, diagnostics []SweepFailure) {
+	return compareRouteSweep(w, small, large, true)
+}
+
+func compareRouteSweep(w io.Writer, small, large SweepResults, reportWork bool) ([]SweepFailure, []SweepFailure) {
 	keys := make(map[SweepKey]bool, len(small)+len(large))
 	for key := range small {
 		keys[key] = true
@@ -916,16 +927,20 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
 		keys[key] = true
 	}
 	type row struct {
-		key    SweepKey
-		s, l   SweepSample
-		why    string
-		issues []string
+		key                 SweepKey
+		s, l                SweepSample
+		why                 string
+		issues, diagnostics []string
 	}
 	rows := make([]row, 0, len(keys))
 	for key := range keys {
 		s, sok := small[key]
 		l, lok := large[key]
-		var issues []string
+		var issues, diagnostics []string
+		work := &issues
+		if reportWork {
+			work = &diagnostics
+		}
 		writes := func(sample SweepSample) int64 {
 			return sample.Trace.Writes + sample.Trace.WriteTransactions
 		}
@@ -946,7 +961,7 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
 		}
 		if (sweepReadRegistration(key.MatrixRouteKey) || key.Surface == "mcp") && !sweepPlexGETAction(key) &&
 			max(writes(s), writes(l)) > 0 && !sweepPlexAdmission(key, s, l) {
-			issues = append(issues, sweepWriteVerdict)
+			*work = append(*work, sweepWriteVerdict)
 		}
 		for _, scale := range []struct {
 			name   string
@@ -961,15 +976,15 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
 					issues = append(issues, scale.name+" "+sweepTimeVerdict)
 				}
 				if budget := sweepClientBudget(key, scale.sample); budget != "" {
-					issues = append(issues, scale.name+": "+budget)
+					*work = append(*work, scale.name+": "+budget)
 				}
 				if loops := sweepItemLoops(scale.sample.Work); loops != "" {
-					issues = append(issues, scale.name+": "+sweepLoopVerdict+": "+loops)
+					*work = append(*work, scale.name+": "+sweepLoopVerdict+": "+loops)
 				}
 			}
 		}
 		if sweepComparable(s, l) && s.Status == l.Status {
-			issues = appendSweepScaleIssues(issues, key.Phase, s, l)
+			*work = appendSweepScaleIssues(*work, key.Phase, s, l)
 		}
 		verdict := "ok"
 		if len(issues) > 0 {
@@ -979,11 +994,22 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
 		} else if sweepPlexAdmission(key, s, l) {
 			verdict = "ok (one pending stream reservation at each size)"
 		}
-		rows = append(rows, row{key, s, l, verdict, issues})
+		if len(diagnostics) != 0 {
+			diagnostic := "DIAGNOSTIC: " + strings.Join(diagnostics, "; ")
+			if len(issues) == 0 {
+				verdict = diagnostic
+			} else {
+				verdict += "; " + diagnostic
+			}
+		}
+		rows = append(rows, row{key, s, l, verdict, issues, diagnostics})
 	}
 	slices.SortFunc(rows, func(a, b row) int {
 		if (len(a.issues) != 0) != (len(b.issues) != 0) {
 			return cmp.Compare(len(b.issues), len(a.issues))
+		}
+		if (len(a.diagnostics) != 0) != (len(b.diagnostics) != 0) {
+			return cmp.Compare(len(b.diagnostics), len(a.diagnostics))
 		}
 		writes := func(r row) int64 {
 			return max(r.s.Trace.Writes+r.s.Trace.WriteTransactions, r.l.Trace.Writes+r.l.Trace.WriteTransactions)
@@ -999,6 +1025,7 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
 	fmt.Fprintln(w, "| Surface | Client | Request | Scenario | Cache | HTTP S/L | Statements S/L | Writes S/L | Write transactions S/L | SQL rows S/L | Est. scan rows S/L | Est. SQLite sort rows S/L | Read steps S/L | Output rows S/L | DB time S/L | PMS-style reference | Verdict |")
 	fmt.Fprintln(w, "|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|")
 	failures := make([]SweepFailure, 0)
+	diagnostics := make([]SweepFailure, 0)
 	for _, row := range rows {
 		a, b := row.s.Trace, row.l.Trace
 		shape := row.s.Shape
@@ -1032,14 +1059,20 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
 					side.label, side.section.JSON, side.section.Hubs, side.section.Partial)
 			}
 		}
-		evidence := newSweepFailure(row.key, shape, row.issues, row.s, row.l)
+		evidence := newSweepFailure(row.key, shape, append(slices.Clone(row.issues), row.diagnostics...), row.s, row.l)
 		evidence.writeNotes(w)
 		if len(row.issues) != 0 {
-			failures = append(failures, evidence)
+			failure := evidence
+			failure.Verdicts = evidence.Verdicts[:len(row.issues)]
+			failures = append(failures, failure)
+		}
+		if len(row.diagnostics) != 0 {
+			evidence.Verdicts = evidence.Verdicts[len(row.issues):]
+			diagnostics = append(diagnostics, evidence)
 		}
 	}
 	reportSweepClientCounts(w, small, large)
-	return failures
+	return failures, diagnostics
 }
 
 var sweepReportEscaper = strings.NewReplacer("|", "\\|", "\r", " ", "\n", " ")

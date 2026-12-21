@@ -2,3 +2,4 @@
 
 - A new beta push no longer cancels the CI run for a release commit.
 - The two-node Torrin adoption test now waits for the second node to record its claim.
+- CI reports database work counts while keeping request failures, latency limits, and upgrade correctness blocking.

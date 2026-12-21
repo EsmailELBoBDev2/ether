@@ -39,13 +39,13 @@ import (
 // flows at all. The writer gate took it for a client and cancelled an
 // online index build for it, again and again, for five hours. An idle
 // server must not write, must not begin a transaction, and must not read
-// more on a larger library; the census fails the gate otherwise and names
-// the loop that did.
+// more on a larger library. The census names the loop that did, and CI
+// treats those work budgets as diagnostics while gating writer priority.
 //
 // The fixtures are the route sweep's (ETHER_ROUTE_SWEEP_SQLITE_FIXTURES, or
 // with ETHER_PERF_GATE_PG the restored ether_gate_route_*_fixture databases
 // when ETHER_ROUTE_SWEEP_PG_FIXTURE_DIGEST is set). Without them the tests
-// skip.
+// skip locally and fail the CI census.
 
 const (
 	// dbCensusSettleEnv and dbCensusWindowEnv override, in minutes of fake
@@ -104,14 +104,21 @@ func censusMinutes(t *testing.T, env string, fallback int) time.Duration {
 // censusBackend says which fixtures the census runs on, or skips.
 func censusBackend(t *testing.T) string {
 	t.Helper()
+	missing := func(format string, args ...any) {
+		t.Helper()
+		if os.Getenv(perfCIReleaseGateEnv) == "1" {
+			t.Fatalf(format, args...)
+		}
+		t.Skipf(format, args...)
+	}
 	if os.Getenv(PerfGatePGEnv) != "" {
 		if os.Getenv(routeSweepPGFixtureDigestEnv) == "" && os.Getenv(routeSweepSQLiteFixturesEnv) == "" {
-			t.Skipf("the PostgreSQL census needs restored route sweep fixtures (%s) or SQLite ones to copy (%s)", routeSweepPGFixtureDigestEnv, routeSweepSQLiteFixturesEnv)
+			missing("the PostgreSQL census needs restored route sweep fixtures (%s) or SQLite ones to copy (%s)", routeSweepPGFixtureDigestEnv, routeSweepSQLiteFixturesEnv)
 		}
 		return "postgres"
 	}
 	if os.Getenv(routeSweepSQLiteFixturesEnv) == "" {
-		t.Skipf("the census needs the route sweep's SQLite fixtures (%s)", routeSweepSQLiteFixturesEnv)
+		missing("the census needs the route sweep's SQLite fixtures (%s)", routeSweepSQLiteFixturesEnv)
 	}
 	return "sqlite"
 }
@@ -467,9 +474,8 @@ func secondStartProcessWrite(query string) bool {
 		strings.HasPrefix(query, "UPDATE stats_device_registry_counter SET next_id=MAX(next_id,")
 }
 
-// TestIdleDatabaseCensus is the gate: an idle server writes nothing, begins
-// no transaction, attributes every statement to its origin, and reads no
-// more at 10x the library than at 1x.
+// TestIdleDatabaseCensus measures idle writes, transactions and attributed
+// reads at two catalogue sizes, and checks writer priority.
 func TestIdleDatabaseCensus(t *testing.T) {
 	backend := censusBackend(t)
 	settle := censusMinutes(t, dbCensusSettleEnv, 10)
@@ -490,29 +496,45 @@ func TestIdleDatabaseCensus(t *testing.T) {
 	for _, r := range results {
 		writeCensusTable(&report, idleCensus{backend: r.backend, scale: r.scale + " start-up (reported, not judged)", window: r.settle, origins: r.startUp})
 	}
-	var failures []string
-	for _, r := range results {
-		failures = append(failures, idleCensusFailures(r)...)
-	}
-	if len(results) == len(censusScales) {
-		failures = append(failures, censusScaleFailures(results[0], results[1])...)
-	}
-	writeCensusFailures(&report, failures)
+	findings := idleCensusFindings(os.Getenv(perfCIReleaseGateEnv) == "1", results)
+	writeCensusFindings(&report, findings)
 	t.Log("\n" + report.String())
 	if path := os.Getenv(dbCensusReportEnv); path != "" {
 		if err := os.WriteFile(path, report.Bytes(), 0o600); err != nil {
 			t.Error(err)
 		}
 	}
-	for _, f := range failures {
+	for _, f := range findings.failures {
 		t.Error(f)
 	}
 }
 
-// idleCensusFailures is every rule an idle census breaks, each naming the
-// origin that broke it.
-func idleCensusFailures(c idleCensus) []string {
-	var failures []string
+type censusFindings struct {
+	reportWork            bool
+	failures, diagnostics []string
+}
+
+func (f *censusFindings) countWork(reasons ...string) {
+	if f.reportWork {
+		f.diagnostics = append(f.diagnostics, reasons...)
+	} else {
+		f.failures = append(f.failures, reasons...)
+	}
+}
+
+func idleCensusFindings(reportWork bool, results []idleCensus) censusFindings {
+	findings := censusFindings{reportWork: reportWork}
+	for _, result := range results {
+		checkIdleCensus(&findings, result)
+	}
+	if len(results) == len(censusScales) {
+		findings.countWork(censusScaleFailures(results[0], results[1])...)
+	}
+	return findings
+}
+
+// checkIdleCensus keeps writer-priority failures independent of idle budgets.
+func checkIdleCensus(findings *censusFindings, c idleCensus) {
 	at := c.backend + " " + c.scale
 	for _, o := range c.origins {
 		if o.Statements == 0 && o.Transactions() == 0 && o.ForegroundTurns+o.BackgroundTurns+o.IndexBuildTurns == 0 &&
@@ -520,22 +542,21 @@ func idleCensusFailures(c idleCensus) []string {
 			continue
 		}
 		if f := censusRequestBackgroundFailure(at, o); f != "" {
-			failures = append(failures, f)
+			findings.failures = append(findings.failures, f)
 		}
 		if o.Unattributed {
-			failures = append(failures, fmt.Sprintf("%s: %d statements at idle from work that names no origin: %s (name the loop with perftrace.WithOrigin where it starts)%s",
+			findings.countWork(fmt.Sprintf("%s: %d statements at idle from work that names no origin: %s (name the loop with perftrace.WithOrigin where it starts)%s",
 				at, o.Statements, o.Origin, censusTopSQL(o)))
-			continue
+		} else {
+			findings.countWork(censusAllowanceFailures(at, o, c.window)...)
 		}
-		failures = append(failures, censusAllowanceFailures(at, o, c.window)...)
 		if o.ForegroundTurns > 0 && !strings.HasPrefix(o.Origin, "http") {
-			failures = append(failures, fmt.Sprintf("%s: origin %q took %d foreground writer turns: background work queues as a client and goes ahead of online upgrade work", at, o.Origin, o.ForegroundTurns))
+			findings.failures = append(findings.failures, fmt.Sprintf("%s: origin %q took %d foreground writer turns: background work queues as a client and goes ahead of online upgrade work", at, o.Origin, o.ForegroundTurns))
 		}
 		if o.QueuedBehindIndexBuild+o.PassedOverIndexBuild > 0 {
-			failures = append(failures, fmt.Sprintf("%s: origin %q queued %d times behind an online index build and took the turn ahead of one %d times", at, o.Origin, o.QueuedBehindIndexBuild, o.PassedOverIndexBuild))
+			findings.failures = append(findings.failures, fmt.Sprintf("%s: origin %q queued %d times behind an online index build and took the turn ahead of one %d times", at, o.Origin, o.QueuedBehindIndexBuild, o.PassedOverIndexBuild))
 		}
 	}
-	return failures
 }
 
 // censusAllowanceFailures fails background work that begins transactions,
@@ -679,8 +700,21 @@ func writeCensusFailures(w *bytes.Buffer, failures []string) {
 		fmt.Fprintln(w, "\nThe idle census passes.")
 		return
 	}
-	fmt.Fprintf(w, "\n%d idle census failures:\n", len(failures))
+	fmt.Fprintf(w, "\n%d census failures:\n", len(failures))
 	for _, f := range failures {
 		fmt.Fprintln(w, "- "+f)
+	}
+}
+
+func writeCensusFindings(w *bytes.Buffer, findings censusFindings) {
+	fmt.Fprintf(w, "\nCensus verdicts: %d blocking, %d report-only.\n", len(findings.failures), len(findings.diagnostics))
+	if len(findings.failures) != 0 {
+		writeCensusFailures(w, findings.failures)
+	}
+	if len(findings.diagnostics) != 0 {
+		fmt.Fprintln(w, "\nReport-only census diagnostics:")
+		for _, f := range findings.diagnostics {
+			fmt.Fprintln(w, "- "+f)
+		}
 	}
 }

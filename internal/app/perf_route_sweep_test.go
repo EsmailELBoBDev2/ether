@@ -198,18 +198,31 @@ func routeSweepScales(mode string) (perfharness.Scale, perfharness.Scale) {
 func reportRouteSweep(t *testing.T, path string, small, large perfharness.SweepResults) {
 	t.Helper()
 	var report bytes.Buffer
-	failures := perfharness.CompareRouteSweep(&report, small, large)
+	var failures, diagnostics []perfharness.SweepFailure
+	if os.Getenv(perfCIReleaseGateEnv) == "1" {
+		failures, diagnostics = perfharness.CompareRouteSweepForCI(&report, small, large)
+	} else {
+		failures = perfharness.CompareRouteSweep(&report, small, large)
+	}
 	t.Log("\n" + report.String())
 	if path != "" {
 		if err := finishRouteSweepReport(path, report.Bytes()); err != nil {
 			t.Error(err)
 		}
-		data, err := json.MarshalIndent(failures, "", "  ")
-		if err == nil {
-			err = finishRouteSweepReport(path+".failures.json", append(data, '\n'))
-		}
-		if err != nil {
-			t.Errorf("writing route sweep failures: %v", err)
+		for _, evidence := range []struct {
+			suffix string
+			rows   []perfharness.SweepFailure
+		}{{".failures.json", failures}, {".diagnostics.json", diagnostics}} {
+			if evidence.rows == nil {
+				continue
+			}
+			data, err := json.MarshalIndent(evidence.rows, "", "  ")
+			if err == nil {
+				err = finishRouteSweepReport(path+evidence.suffix, append(data, '\n'))
+			}
+			if err != nil {
+				t.Errorf("writing route sweep %s: %v", evidence.suffix, err)
+			}
 		}
 	}
 	if len(failures) != 0 {

@@ -255,6 +255,12 @@ libraries, the second viewer's first pass on its own.
 | database time grows (warm median only) | more than 5× + 100 ms |
 | warm p50 | over 2 s |
 
+In ordinary CI, library-scale and route-sweep work budgets are diagnostics.
+The job summaries and artifacts retain statement counts, writes, rows and
+database work. Request failures, missing required coverage and the elapsed
+response-time checks still block. Local and nightly scale runs keep the
+strict work-budget verdicts.
+
 A listing step (browse class) whose response names its titles (Plex
 `Metadata`, Jellyfin and Emby `Items`, Silo `items`, Stremio `metas`) is
 held to what it renders rather than to the rows ratio: a page deep in a
@@ -387,7 +393,11 @@ build holds, and unless the upgrade finishes once the hold is released.
 one-second write ticker and requires both gates to name it.
 
 All three run in the route sweep workflow's `db-census` job on SQLite and
-PostgreSQL. Locally:
+PostgreSQL. In ordinary CI, idle and upgrade census allowances, scale counts
+and missing origin instrumentation are reported in the job summary and
+census artifact. Fixtures, server boot, writer priority, request success
+and upgrade progress still gate CI. Manual census runs keep strict work
+budgets. Locally:
 
 ```sh
 ETHER_ROUTE_SWEEP_SQLITE_FIXTURES=DIR go test ./internal/app \

@@ -20,7 +20,12 @@ import { useAsync, useDebouncedValue } from "../../../lib/hooks";
 import {
   MEDIUX_GROUPS,
   ambiguousSetTypes,
+  applicationSetKey,
+  assetSlot,
+  currentApplications,
+  isPastedSet,
   mediuxApi,
+  onePerSlot,
   parseSetFilter,
   type MediuxApplication,
   type MediuxAsset,
@@ -31,8 +36,14 @@ import {
   type MediuxSetType,
 } from "../../../lib/mediux";
 
+/**
+ * A card in the list. `viewKey` separates cards that share no MediUX set:
+ * each pasted YAML preview and each pasted YAML application stands alone.
+ */
+type SetCard = MediuxSetCard & { viewKey?: string };
+
 /** A set card's identity in the list: imported and browsed cards share it. */
-const cardKey = (card: Pick<MediuxSetCard, "setType" | "setId">) => `${card.setType}:${card.setId}`;
+const cardKey = (card: SetCard) => card.viewKey ?? `${card.setType}:${card.setId}`;
 
 function groupLabel(kind: MediuxAssetKind, count?: number): string {
   switch (kind) {
@@ -74,6 +85,8 @@ function reasonLabel(reason: string | undefined): string {
       return t("Matches more than one item");
     case "edited_after":
       return t("Changed since this set was applied");
+    case "pasted":
+      return t("From pasted YAML");
     default:
       return t("Can't be applied here");
   }
@@ -93,17 +106,40 @@ function countChips(card: MediuxSetCard): string[] {
   return chips;
 }
 
-/** Default picks for a fresh preview: every eligible image except the ClearLogo. */
+/**
+ * Default picks for a fresh preview: every eligible image except the
+ * ClearLogo, one per slot, so two images never race for the same place.
+ */
 function defaultSelection(preview: MediuxPreview, app?: MediuxApplication): Set<string> {
   if (app) {
     const applied = new Set(app.assets.filter((a) => a.status === "applied").map((a) => a.assetId));
-    return new Set(preview.assets.filter((a) => a.allowed && applied.has(a.id)).map((a) => a.id));
+    const ids = preview.assets.filter((a) => a.allowed && applied.has(a.id)).map((a) => a.id);
+    if (ids.length) return onePerSlot(preview.assets, ids);
   }
-  return new Set(preview.assets.filter((a) => a.allowed && a.kind !== "logo").map((a) => a.id));
+  return onePerSlot(
+    preview.assets,
+    preview.assets.filter((a) => a.allowed && a.kind !== "logo").map((a) => a.id),
+  );
 }
 
-function cardFromApplication(app: MediuxApplication): MediuxSetCard {
+/** A pasted-YAML application can't be previewed again; show what it applied. */
+function assetsFromApplication(app: MediuxApplication): MediuxAsset[] {
+  return app.assets.map((a) => ({
+    id: a.assetId,
+    setId: app.setId,
+    kind: a.kind,
+    targetKey: a.targetKey,
+    targetLabel: a.targetLabel,
+    imageUrl: a.imageUrl,
+    allowed: false,
+    reason: "pasted",
+    applied: a.status === "applied",
+  }));
+}
+
+function cardFromApplication(app: MediuxApplication): SetCard {
   return {
+    viewKey: isPastedSet(app.setId) ? applicationSetKey(app) : undefined,
     setId: app.setId,
     setType: app.setType,
     title: app.title,
@@ -116,7 +152,7 @@ function cardFromApplication(app: MediuxApplication): MediuxSetCard {
 
 type Expanded = {
   key: string;
-  card: MediuxSetCard;
+  card: SetCard;
   preview: MediuxPreview | null;
   error: unknown;
   loading: boolean;
@@ -154,7 +190,7 @@ export function MediuxSets({
   const [busy, setBusy] = useState<null | "apply" | "revert" | "sync">(null);
   const [actionError, setActionError] = useState<unknown>(null);
   const [conflicts, setConflicts] = useState<MediuxConflict[]>([]);
-  const [imported, setImported] = useState<MediuxSetCard[]>([]);
+  const [imported, setImported] = useState<SetCard[]>([]);
 
   const sets = useAsync(
     async (signal) => {
@@ -182,37 +218,30 @@ export function MediuxSets({
     setConflicts([]);
   }, [targetKey]);
 
-  const appBySet = useMemo(() => {
-    const map = new Map<string, MediuxApplication>();
-    for (const app of apps.data ?? []) map.set(cardKey(app), app);
-    return map;
-  }, [apps.data]);
+  // One current record per set: reapplying creates newer records, and fully
+  // restored ones must not read as Applied.
+  const appBySet = useMemo(() => currentApplications(apps.data ?? []), [apps.data]);
 
   // Applied sets first (they are this title's state), then imports, then browse results.
   const cards = useMemo(() => {
     const seen = new Set<string>();
     const out: MediuxSetCard[] = [];
-    const push = (card: MediuxSetCard) => {
+    const push = (card: SetCard) => {
       const key = cardKey(card);
       if (seen.has(key)) return;
       seen.add(key);
       const app = appBySet.get(key);
-      out.push(
-        app
-          ? {
-              ...card,
-              application: {
-                id: app.id,
-                autoSync: app.autoSync,
-                skipTitleOverlays: app.skipTitleOverlays,
-              },
-            }
-          : card,
-      );
+      // The current record decides; a browse result's own flag may be stale.
+      out.push({
+        ...card,
+        application: app
+          ? { id: app.id, autoSync: app.autoSync, skipTitleOverlays: app.skipTitleOverlays }
+          : undefined,
+      });
     };
-    for (const app of apps.data ?? []) {
+    for (const app of appBySet.values()) {
       const browsed = [...imported, ...(sets.data?.sets ?? []), ...extra].find(
-        (c) => cardKey(c) === cardKey(app),
+        (c) => cardKey(c) === applicationSetKey(app),
       );
       push(browsed ?? cardFromApplication(app));
     }
@@ -224,7 +253,7 @@ export function MediuxSets({
 
   const previewCtl = useRef<AbortController | null>(null);
   const openCard = (
-    card: MediuxSetCard,
+    card: SetCard,
     input?: { input: string; setType?: MediuxSetType },
     known?: MediuxPreview,
   ) => {
@@ -244,12 +273,18 @@ export function MediuxSets({
       error: null,
       loading: !known,
       selected: known ? defaultSelection(known, app) : new Set(),
-      autoSync: app ? app.autoSync : true,
+      autoSync: app ? app.autoSync && app.syncAvailable : true,
       skipTitleOverlays: app ? app.skipTitleOverlays : true,
     };
     if (known && !known.syncAvailable) base.autoSync = false;
+    // Pasted YAML isn't stored: there is no set to preview again ("0" is not a set).
+    const pasted = isPastedSet(card.setId) && !input;
+    if (pasted) {
+      base.loading = false;
+      base.autoSync = false;
+    }
     setExpanded(base);
-    if (known) return;
+    if (known || pasted) return;
     const ctl = new AbortController();
     previewCtl.current = ctl;
     mediuxApi
@@ -295,6 +330,12 @@ export function MediuxSets({
   const expandedApp = expanded ? appBySet.get(expanded.key) : undefined;
 
   const refreshAfter = (app: MediuxApplication) => {
+    // A pasted preview becomes its application's own card once applied.
+    if (expanded && isPastedSet(expanded.card.setId) && !expanded.card.application) {
+      const viewKey = applicationSetKey(app);
+      setImported((cur) => cur.filter((c) => cardKey(c) !== expanded.key));
+      setExpanded((cur) => (cur ? { ...cur, key: viewKey, card: { ...cur.card, viewKey } } : cur));
+    }
     apps.setData([...(apps.data ?? []).filter((a) => a.id !== app.id), app]);
     void apps.reload();
     onApplied();
@@ -404,7 +445,11 @@ export function MediuxSets({
       </Button>
       <div className="flex flex-wrap gap-2">
         {expandedApp ? (
-          <Button variant="outline" disabled={busy != null} onClick={() => void syncNow()}>
+          <Button
+            variant="outline"
+            disabled={!expandedApp.syncAvailable || busy != null}
+            onClick={() => void syncNow()}
+          >
             {busy === "sync" ? t("Checking…") : t("Sync now")}
           </Button>
         ) : null}
@@ -426,11 +471,11 @@ export function MediuxSets({
           onCancel={() => onImportOpenChange(false)}
           onPreview={(preview, input) => {
             onImportOpenChange(false);
-            setImported((cur) => [
-              preview.set,
-              ...cur.filter((c) => cardKey(c) !== cardKey(preview.set)),
-            ]);
-            openCard(preview.set, input, preview);
+            const card: SetCard = isPastedSet(preview.set.setId)
+              ? { ...preview.set, viewKey: `yaml:preview:${preview.previewId}` }
+              : preview.set;
+            setImported((cur) => [card, ...cur.filter((c) => cardKey(c) !== cardKey(card))]);
+            openCard(card, input, preview);
           }}
         />
       ) : null}
@@ -552,7 +597,7 @@ function AppliedBadge({ application }: { application: MediuxSetCard["application
   );
 }
 
-function CollapsedSet({ card, onOpen }: { card: MediuxSetCard; onOpen: () => void }) {
+function CollapsedSet({ card, onOpen }: { card: SetCard; onOpen: () => void }) {
   return (
     <button
       type="button"
@@ -591,7 +636,7 @@ function ExpandedSet({
   onSkipTitles,
   onRevertAsset,
 }: {
-  card: MediuxSetCard;
+  card: SetCard;
   state: Expanded;
   app: MediuxApplication | undefined;
   conflicts: MediuxConflict[];
@@ -605,7 +650,8 @@ function ExpandedSet({
 }) {
   const { preview } = state;
   const headingId = useId();
-  const assets = preview?.assets ?? [];
+  const pasted = isPastedSet(card.setId);
+  const assets = preview?.assets ?? (pasted && app ? assetsFromApplication(app) : []);
   const groups = MEDIUX_GROUPS.map((kind) => ({
     kind,
     all: assets.filter((a) => a.kind === kind),
@@ -623,7 +669,9 @@ function ExpandedSet({
           .map((a) => ({ kind: a.kind, label: a.targetLabel, imageUrl: a.imageUrl }));
   const statusById = new Map(app?.assets.map((a) => [a.assetId, a.status]) ?? []);
   const conflictIds = new Set(conflicts.map((c) => c.assetId));
-  const syncAvailable = preview ? preview.syncAvailable : (app?.syncAvailable ?? false);
+  const syncAvailable = preview
+    ? preview.syncAvailable && (!app || app.syncAvailable)
+    : (app?.syncAvailable ?? false);
 
   const toggleGroup = (ids: string[], on: boolean) => {
     const next = new Set(state.selected);
@@ -631,7 +679,7 @@ function ExpandedSet({
       if (on) next.add(id);
       else next.delete(id);
     }
-    onSelect(next);
+    onSelect(on ? onePerSlot(assets, next, state.selected) : next);
   };
 
   return (
@@ -654,7 +702,9 @@ function ExpandedSet({
         {card.setType !== "show" && card.setType !== "movie" ? (
           <Badge variant="info">{setTypeLabel(card.setType)}</Badge>
         ) : null}
-        <span className="ml-auto font-mono text-xs text-fg-subtle">#{card.setId}</span>
+        <span className="ml-auto font-mono text-xs text-fg-subtle">
+          {pasted ? t("Pasted YAML") : `#${card.setId}`}
+        </span>
       </header>
 
       {thumbs.length ? (
@@ -694,11 +744,13 @@ function ExpandedSet({
         <ErrorPanel error={state.error} onRetry={onRetry} />
       ) : (
         <>
+{pasted && !preview ? null : (
           <fieldset className="grid grid-cols-1 gap-x-4 gap-y-2.5 sm:grid-cols-2">
             <legend className="sr-only">{t("Images to apply")}</legend>
             {groups.map((g) => {
               const ids = g.allowed.map((a) => a.id);
               const picked = ids.filter((id) => state.selected.has(id)).length;
+              const slots = new Set(g.allowed.map(assetSlot)).size;
               const plural =
                 g.kind === "season_poster" ||
                 g.kind === "title_card" ||
@@ -707,14 +759,21 @@ function ExpandedSet({
                 <GroupCheckbox
                   key={g.kind}
                   label={groupLabel(g.kind, plural ? g.allowed.length : undefined)}
-                  checked={picked > 0 && picked === ids.length}
-                  indeterminate={picked > 0 && picked < ids.length}
+                  checked={picked > 0 && picked === slots}
+                  indeterminate={picked > 0 && picked < slots}
                   disabled={ids.length === 0 || busy}
                   onChange={(on) => toggleGroup(ids, on)}
                 />
               );
             })}
           </fieldset>
+          )}
+
+          {pasted && !preview ? (
+            <p className="text-xs text-fg-muted">
+              {t("Pasted YAML isn't kept. Paste it again to change which images are applied.")}
+            </p>
+          ) : null}
 
           <AssetChooser
             assets={assets}
@@ -728,31 +787,37 @@ function ExpandedSet({
           />
 
           <div className="space-y-2.5 border-t border-border pt-3">
-            <label className="flex items-center justify-between gap-3 text-sm text-fg">
-              <span>
+            <div className="flex items-center justify-between gap-3 text-sm text-fg">
+              <label htmlFor={`${headingId}-sync`} className="cursor-pointer">
                 {card.setType === "show" || card.setType === "boxset"
                   ? t("Auto-sync new seasons & episode cards")
                   : t("Auto-sync updates to this set")}
                 {!syncAvailable ? (
                   <span className="block text-xs text-fg-muted">
-                    {t("Pasted YAML can't be checked for new images.")}
+                    {pasted
+                      ? t("Pasted YAML can't be checked for new images.")
+                      : t("This set can't be checked for new images.")}
                   </span>
                 ) : null}
-              </span>
+              </label>
               <Switch
+                id={`${headingId}-sync`}
                 checked={syncAvailable && state.autoSync}
                 disabled={!syncAvailable || busy}
                 onChange={(e) => onAutoSync(e.currentTarget.checked)}
               />
-            </label>
-            <label className="flex items-center justify-between gap-3 text-sm text-fg">
-              <span>{t("Skip title/logo overlays on MediUX art")}</span>
+            </div>
+            <div className="flex items-center justify-between gap-3 text-sm text-fg">
+              <label htmlFor={`${headingId}-skip`} className="cursor-pointer">
+                {t("Skip title/logo overlays on MediUX art")}
+              </label>
               <Switch
+                id={`${headingId}-skip`}
                 checked={state.skipTitleOverlays}
                 disabled={busy}
                 onChange={(e) => onSkipTitles(e.currentTarget.checked)}
               />
-            </label>
+            </div>
           </div>
         </>
       )}
@@ -836,10 +901,18 @@ function AssetChooser({
     return out;
   }, [assets, locale]);
   if (assets.length <= 1) return null;
+  // Choosing an image replaces any other choice for the same slot.
   const toggle = (id: string) => {
     const next = new Set(selected);
     if (next.has(id)) next.delete(id);
-    else next.add(id);
+    else {
+      const asset = assets.find((a) => a.id === id);
+      if (asset) {
+        const slot = assetSlot(asset);
+        for (const other of assets) if (assetSlot(other) === slot) next.delete(other.id);
+      }
+      next.add(id);
+    }
     onSelect(next);
   };
   return (
@@ -856,10 +929,12 @@ function AssetChooser({
           aria-hidden="true"
           className={cn("transition-transform", open && "rotate-90")}
         />
-        {t("Choose images ({selected} of {total})", {
-          selected: String(selected.size),
-          total: String(assets.filter((a) => a.allowed).length),
-        })}
+        {assets.every((a) => a.reason === "pasted")
+          ? t("Applied images ({count})", { count: String(assets.length) })
+          : t("Choose images ({selected} of {total})", {
+              selected: String(selected.size),
+              total: String(assets.filter((a) => a.allowed).length),
+            })}
       </button>
       {open ? (
         <div id={panelId} className="mt-3 space-y-4">
@@ -913,21 +988,27 @@ function AssetTile({
   const landscape =
     asset.kind === "title_card" || asset.kind === "backdrop" || asset.kind === "logo";
   const edited = conflict || status === "edited_after";
+  // Images of a pasted-YAML record: shown for restoring, not for choosing.
+  const record = asset.reason === "pasted";
   return (
     <li className={cn("min-w-0 space-y-1", landscape && "col-span-2")}>
       <label
         className={cn(
           "relative block overflow-hidden rounded-lg border-2",
-          !asset.allowed
-            ? "cursor-not-allowed border-transparent opacity-50"
+          record
+            ? "border-transparent"
+            : !asset.allowed
+              ? "cursor-not-allowed border-transparent opacity-50"
             : selected
               ? "cursor-pointer border-primary"
               : "cursor-pointer border-transparent",
           edited && "border-amber-500",
         )}
         title={
-          !asset.allowed
-            ? reasonLabel(asset.reason)
+          record
+            ? undefined
+            : !asset.allowed
+              ? reasonLabel(asset.reason)
             : edited
               ? reasonLabel("edited_after")
               : undefined
@@ -939,13 +1020,15 @@ function AssetTile({
           className={landscape ? "aspect-video" : "aspect-[2/3]"}
           imgClassName={asset.kind === "logo" ? "object-contain" : "object-cover"}
         />
-        <Checkbox
-          className="absolute left-1.5 top-1.5"
-          checked={selected}
-          disabled={!asset.allowed || busy}
-          aria-label={t("Apply {image}", { image: asset.targetLabel })}
-          onChange={onToggle}
-        />
+        {record ? null : (
+          <Checkbox
+            className="absolute left-1.5 top-1.5"
+            checked={selected}
+            disabled={!asset.allowed || busy}
+            aria-label={t("Apply {image}", { image: asset.targetLabel })}
+            onChange={onToggle}
+          />
+        )}
         {asset.current?.imageUrl ? (
           <span
             className={cn(
@@ -966,7 +1049,11 @@ function AssetTile({
       <p className="truncate text-[11px] text-fg-muted" title={asset.targetLabel}>
         {asset.targetLabel}
       </p>
-      {!asset.allowed ? (
+      {record ? (
+        status === "reverted" ? (
+          <p className="text-[11px] text-fg-subtle">{t("Restored")}</p>
+        ) : null
+      ) : !asset.allowed ? (
         <p className="text-[11px] text-fg-subtle">{reasonLabel(asset.reason)}</p>
       ) : edited ? (
         <p className="text-[11px] text-amber-600 dark:text-amber-400">

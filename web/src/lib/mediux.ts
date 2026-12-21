@@ -233,3 +233,56 @@ function isLanguageCode(word: string): boolean {
     return false;
   }
 }
+
+/** Pasted YAML has no MediUX set to go back to; the backend reports setId "0". */
+export function isPastedSet(setId: string | number | null | undefined): boolean {
+  return setId == null || String(setId) === "" || String(setId) === "0";
+}
+
+/** An application still holds images when any of them was not restored. */
+export function applicationActive(app: MediuxApplication): boolean {
+  return app.assets.some((a) => a.status !== "reverted");
+}
+
+/** List identity for an application's set: pasted YAML records stand alone. */
+export function applicationSetKey(app: MediuxApplication): string {
+  return isPastedSet(app.setId) ? `yaml:${app.id}` : `${app.setType}:${app.setId}`;
+}
+
+/**
+ * One current application per set: the newest record that still holds
+ * images. Fully restored records drop out, so they never read as Applied
+ * and never offer restore or sync.
+ */
+export function currentApplications(apps: MediuxApplication[]): Map<string, MediuxApplication> {
+  const out = new Map<string, MediuxApplication>();
+  const time = (a: MediuxApplication) => Date.parse(a.appliedAt) || 0;
+  apps.forEach((app) => {
+    if (!applicationActive(app)) return;
+    const key = applicationSetKey(app);
+    const cur = out.get(key);
+    // Later records win ties: the list is in the order the server returned it.
+    if (!cur || time(app) >= time(cur)) out.set(key, app);
+  });
+  return out;
+}
+
+/** The image slot an asset fills; two assets in one slot would overwrite each other. */
+export function assetSlot(a: MediuxAsset): string {
+  return [a.kind, a.targetKey ?? a.targetLabel, a.seasonNumber ?? "", a.episodeNumber ?? ""].join(
+    "|",
+  );
+}
+
+/** Keep at most one chosen asset per slot, preferring ones already chosen. */
+export function onePerSlot(assets: MediuxAsset[], wanted: Iterable<string>, keep?: Set<string>) {
+  const want = new Set(wanted);
+  const bySlot = new Map<string, string>();
+  for (const a of assets) {
+    if (!want.has(a.id)) continue;
+    const slot = assetSlot(a);
+    const cur = bySlot.get(slot);
+    if (!cur || (keep?.has(a.id) && !keep.has(cur))) bySlot.set(slot, a.id);
+  }
+  return new Set(bySlot.values());
+}

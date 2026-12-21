@@ -3148,6 +3148,11 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	if restartAt := directRestartOffset(ps, p, entry, priorEntry); restartAt > 0 {
 		startAt, resumeHint = restartAt, 0
 	}
+	startupOffset := startAt - ps.SegmentStart
+	if resumeHint > 0 {
+		// Speculative warming leaves the player's actual starting point unknown.
+		startupOffset = -1
+	}
 	var firstSegmentAt, segmentDuration time.Duration
 	roku := isRokuClient(startPR.Platform, startPR.Product)
 	indexedCopyOpening := 0
@@ -3211,6 +3216,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 			"decoderCodecs", entry.caps.AudioCodecs, "audioLimits", entry.caps.AudioLimits,
 			"surroundStallHint", entry.caps.SegmentedSurroundOff, "reason", dec.Reason)
 	}
+	s.notePlexStartOffset(ps.ID, startupOffset)
 	s.bindTranscodeStarted(entry, dec, p.offset)
 	s.saveRestartHLS(ctx, entry, hs, hlsRequest)
 	s.notePlexEncoder(p.sessionID, frontend.StreamHLS, dec, p.offset)

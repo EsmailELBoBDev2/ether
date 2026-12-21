@@ -192,6 +192,81 @@ func TestPlexStartTimeExcludesPrePicturePauses(t *testing.T) {
 	}
 }
 
+func TestPlexStartTimeDatesFirstPictureFromPlaybackAdvance(t *testing.T) {
+	request := time.Unix(100, 0)
+	const sec = time.Second
+	const resume = 44 * time.Minute
+	type report struct {
+		at, pos time.Duration
+		state   string
+	}
+	for _, tc := range []struct {
+		name          string
+		offset        time.Duration
+		before        []report
+		elapsed, pos  time.Duration
+		picture, wait time.Duration
+		paused        time.Duration
+	}{
+		{name: "Plex Web report after nine seconds of playback", elapsed: 15240 * time.Millisecond, pos: 9 * sec, picture: 6240 * time.Millisecond, wait: 6240 * time.Millisecond},
+		{name: "resume", offset: resume, elapsed: 15 * sec, pos: resume + 9*sec, picture: 6 * sec, wait: 6 * sec},
+		{name: "first picture at the resume position", offset: resume, elapsed: 15 * sec, pos: resume, picture: 15 * sec, wait: 15 * sec},
+		{name: "reset below the resume position", offset: resume, elapsed: 15 * sec, pos: 9 * sec, picture: 15 * sec, wait: 15 * sec},
+		{name: "seek exceeds wall time and slack", elapsed: 15 * sec, pos: 17*sec + time.Millisecond, picture: 15 * sec, wait: 15 * sec},
+		{name: "position within slack cannot predate the request", elapsed: 15 * sec, pos: 17 * sec},
+		{name: "silence exceeds the evidence window", elapsed: stallMaxInterval + sec, pos: 9 * sec, picture: stallMaxInterval + sec, wait: stallMaxInterval + sec},
+		{name: "advance after buffering", before: []report{{4 * sec, 0, "buffering"}}, elapsed: 15 * sec, pos: 9 * sec, picture: 6 * sec, wait: 6 * sec},
+		{name: "advance cannot cross a buffering report", before: []report{{10 * sec, 0, "buffering"}}, elapsed: 15 * sec, pos: 9 * sec, picture: 15 * sec, wait: 15 * sec},
+		{name: "seek before playing", before: []report{{5 * sec, 4 * sec, "buffering"}}, elapsed: 15 * sec, pos: 9 * sec, picture: 15 * sec, wait: 15 * sec},
+		{name: "seek then reset before playing", before: []report{{4 * sec, 3 * sec, "buffering"}, {5 * sec, 0, "buffering"}}, elapsed: 15 * sec, pos: 9 * sec, picture: 15 * sec, wait: 15 * sec},
+		{name: "open pause ends at inferred picture", before: []report{{2 * sec, 0, "paused"}}, elapsed: 15 * sec, pos: 9 * sec, picture: 6 * sec, wait: 2 * sec, paused: 4 * sec},
+		{name: "closed pause stays excluded once", before: []report{{2 * sec, 0, "paused"}, {5 * sec, 0, "buffering"}}, elapsed: 15 * sec, pos: 9 * sec, picture: 6 * sec, wait: 3 * sec, paused: 3 * sec},
+		{name: "report before recorded request", before: []report{{-sec, 0, "playing"}}, elapsed: 15 * sec, pos: 9 * sec, picture: 6 * sec, wait: 6 * sec},
+		{name: "unknown origin", offset: -1, elapsed: 15 * sec, pos: 9 * sec, picture: 15 * sec, wait: 15 * sec},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var e experienceState
+			e.noteRequest(request)
+			e.notePlexStartOffset(tc.offset)
+			for _, r := range tc.before {
+				e.observe(request.Add(r.at), true, r.pos, r.state)
+			}
+			now := request.Add(tc.elapsed)
+			e.observe(now, true, tc.pos, "playing")
+			got := e.snapshot(now)
+			if !got.Pictured || !got.PicturedAt.Equal(request.Add(tc.picture)) ||
+				got.StartTime != tc.wait || got.StartPaused != tc.paused || got.BufferEvents != 0 || got.Buffering != 0 || got.PausedOpen {
+				t.Fatalf("experience = %+v, want picture at %v with startup %v and pause %v", got, request.Add(tc.picture), tc.wait, tc.paused)
+			}
+		})
+	}
+}
+
+func TestPlexPlayingWithoutRequestKeepsReportTime(t *testing.T) {
+	now := time.Unix(100, 0)
+	var e experienceState
+	e.notePlexStartOffset(0)
+	e.observe(now, true, 9*time.Second, "playing")
+	got := e.snapshot(now)
+	if !got.Pictured || !got.PicturedAt.Equal(now) || got.StartTime != -1 {
+		t.Fatalf("experience = %+v, want picture at the report with no start duration", got)
+	}
+}
+
+func TestPlexEncoderOffsetChangeBeforePlayingDisablesBackdating(t *testing.T) {
+	request := time.Unix(100, 0)
+	var e experienceState
+	e.noteRequest(request)
+	e.notePlexStartOffset(0)
+	e.notePlexStartOffset(4 * time.Second)
+	now := request.Add(15 * time.Second)
+	e.observe(now, true, 9*time.Second, "playing")
+	got := e.snapshot(now)
+	if !got.Pictured || !got.PicturedAt.Equal(now) || got.StartTime != 15*time.Second {
+		t.Fatalf("experience = %+v, want picture at the report after a change of offset", got)
+	}
+}
+
 func TestStartupStallRequiresPlayingReportsAtTheStartingPosition(t *testing.T) {
 	at := time.Unix(1000, 0)
 	var e experienceState

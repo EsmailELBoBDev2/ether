@@ -215,6 +215,11 @@ func (s *Server) handleStartDASH(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dec = liveSessionDecision(hs, dec)
+	startupOffset := p.offset
+	if startupOffset == 0 {
+		startupOffset = firstSegmentAt
+	}
+	s.notePlexStartOffset(ps.ID, startupOffset)
 	s.bindTranscodeStarted(entry, dec, p.offset)
 	s.notePlexEncoder(p.sessionID, frontend.StreamDASH, dec, p.offset)
 	s.noteManifestServed(p.sessionID, pr)

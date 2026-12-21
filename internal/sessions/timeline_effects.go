@@ -87,25 +87,32 @@ func (b *Broker) applyTimelineEffects(ctx context.Context, s *brokerSession, v *
 		}
 	}
 	userAction := t.UserAction || t.Started
-	switch progress := b.deps.Playback.(type) {
-	case interface {
-		PlaybackSessionProgressAction(string, time.Duration, string, bool)
-	}:
-		if !b.applyJellyfinTimeline(s, t) {
-			progress.PlaybackSessionProgressAction(s.playID, t.Position, t.State, userAction)
+	plex, hasPlexProgress := b.deps.Playback.(interface {
+		PlexSessionProgress(string, time.Duration, string, bool, bool)
+	})
+	if s.public.Protocol == "plex" && hasPlexProgress {
+		plex.PlexSessionProgress(s.playID, t.Position, t.State, userAction, t.SuppressWatch || t.SourceError || t.DecoderError || t.UserAction)
+	} else {
+		switch progress := b.deps.Playback.(type) {
+		case interface {
+			PlaybackSessionProgressAction(string, time.Duration, string, bool)
+		}:
+			if !b.applyJellyfinTimeline(s, t) {
+				progress.PlaybackSessionProgressAction(s.playID, t.Position, t.State, userAction)
+			}
+		case interface {
+			PlaybackSessionProgress(string, time.Duration, string)
+		}:
+			if !b.applyJellyfinTimeline(s, t) {
+				progress.PlaybackSessionProgress(s.playID, t.Position, t.State)
+			}
+		case interface {
+			PlaybackProgressAction(int64, string, core.RatingKey, time.Duration, string, bool)
+		}:
+			progress.PlaybackProgressAction(s.public.ViewerID, s.clientID, s.public.Item, t.Position, t.State, userAction)
+		case core.PlaybackTimeline:
+			progress.PlaybackProgress(s.public.ViewerID, s.clientID, s.public.Item, t.Position, t.State)
 		}
-	case interface {
-		PlaybackSessionProgress(string, time.Duration, string)
-	}:
-		if !b.applyJellyfinTimeline(s, t) {
-			progress.PlaybackSessionProgress(s.playID, t.Position, t.State)
-		}
-	case interface {
-		PlaybackProgressAction(int64, string, core.RatingKey, time.Duration, string, bool)
-	}:
-		progress.PlaybackProgressAction(s.public.ViewerID, s.clientID, s.public.Item, t.Position, t.State, userAction)
-	case core.PlaybackTimeline:
-		progress.PlaybackProgress(s.public.ViewerID, s.clientID, s.public.Item, t.Position, t.State)
 	}
 	if t.State == "playing" && t.Position >= core.StartupSuccessProgress && !t.DecoderError && !t.SourceError {
 		b.noteStartupVideoSuccess(ctx, s)

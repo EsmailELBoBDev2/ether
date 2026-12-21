@@ -316,6 +316,8 @@ func (s *Server) restartPlexHLS(ctx context.Context, pr *Request, b restartHLSBi
 		s.transcodes.remove(b.ID)
 		return
 	}
+	// Restoring an encoder can jump to the latest playhead.
+	s.notePlexStartOffset(ps.ID, -1)
 	s.playbackOwners.Bind(user.ID, b.ClientID, b.Item, b.PlaybackID, ps.ID, true, s.now())
 	s.readCaps.restore(b.ReadToken, b.ID, b.ClientID, b.ViewerID, b.Item)
 	s.bindTranscodeStarted(entry, liveSessionDecision(hs, req.Decision), b.Offset)

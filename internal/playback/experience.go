@@ -41,6 +41,12 @@ type experienceState struct {
 	startPaused time.Duration
 	failure     string
 
+	plexStartOffset    time.Duration
+	plexStartOffsetSet bool
+	plexStartUncertain bool
+	plexWaitingAt      time.Time
+	plexWaitingPos     time.Duration
+
 	startupStillSince time.Time
 	startupLastReport time.Time
 	startupPosition   time.Duration
@@ -191,11 +197,21 @@ func (e *experienceState) observeJellyfinStart(now time.Time, pos time.Duration,
 	}
 }
 
-// observeStart waits for the first picture. Plex reports "playing" once it
-// shows one; other clients report positions, so the first report whose
-// position advanced proves a picture and dates it back by the advance.
+// observeStart waits for the first picture. A Plex "playing" report can
+// confirm it even at the starting position. Position-only clients need
+// evidence that their playhead advanced.
 func (e *experienceState) observeStart(now time.Time, explicit bool, pos time.Duration, state string) {
 	if explicit {
+		if e.plexStartOffsetSet && now.Before(e.requestedAt) {
+			return
+		}
+		if state == "buffering" || state == "paused" {
+			// A moved playhead before "playing" may be a seek or a reset.
+			if (!e.plexWaitingAt.IsZero() && pos != e.plexWaitingPos) || now.Before(e.plexWaitingAt) {
+				e.plexStartUncertain = true
+			}
+			e.plexWaitingAt, e.plexWaitingPos = now, pos
+		}
 		if state == "paused" {
 			e.pausedOpen = true
 			if e.pausedAt.IsZero() {
@@ -203,14 +219,18 @@ func (e *experienceState) observeStart(now time.Time, explicit bool, pos time.Du
 			}
 			return
 		}
+		at := now
+		if state == "playing" {
+			at = e.plexPictureTime(now, pos)
+			e.pictureAt = at
+			e.lastAt, e.lastPos = now, pos
+		} else if state == "stopped" {
+			e.plexStartUncertain = true
+		}
 		if state == "playing" || state == "buffering" {
 			e.pausedOpen = false
 		}
-		e.closeStartPause(now)
-		if state == "playing" {
-			e.pictureAt = now
-			e.lastAt, e.lastPos = now, pos
-		}
+		e.closeStartPause(at)
 		return
 	}
 	if state == "paused" {
@@ -253,6 +273,24 @@ func (e *experienceState) observeStart(now time.Time, explicit bool, pos time.Du
 	if state == "playing" {
 		e.lastAt, e.lastPos = now, pos
 	}
+}
+
+func (e *experienceState) plexPictureTime(now time.Time, pos time.Duration) time.Time {
+	if !e.plexStartOffsetSet || e.plexStartUncertain || e.requestedAt.IsZero() ||
+		(!e.plexWaitingAt.IsZero() && e.plexWaitingPos != e.plexStartOffset) {
+		return now
+	}
+	// No playback can be credited before the request or across a known
+	// buffering report. An open pause ends when the inferred playback starts.
+	from := e.requestedAt
+	if e.plexWaitingAt.After(from) {
+		from = e.plexWaitingAt
+	}
+	elapsed, advance := now.Sub(from), pos-e.plexStartOffset
+	if elapsed <= 0 || elapsed > stallMaxInterval || advance <= 0 || advance > elapsed+stallSeekSlack {
+		return now
+	}
+	return now.Add(-min(elapsed, advance))
 }
 
 // snapshot reports the accounting; nil until a play request or timeline.
@@ -311,6 +349,28 @@ func (m *Manager) NotePlayRequest(id string, at time.Time) {
 		s.exp.noteRequest(at)
 		s.mu.Unlock()
 	}
+}
+
+// NotePlexStartOffset records the encoder's starting position in the client's
+// timeline. A negative offset or a replacement that changes the origin makes
+// advance ambiguous.
+func (m *Manager) NotePlexStartOffset(id string, offset time.Duration) {
+	if s := m.lookup(id); s != nil {
+		s.mu.Lock()
+		s.exp.notePlexStartOffset(offset)
+		s.mu.Unlock()
+	}
+}
+
+func (e *experienceState) notePlexStartOffset(offset time.Duration) {
+	if !e.pictureAt.IsZero() {
+		return
+	}
+	if offset < 0 || (e.plexStartOffsetSet && offset != e.plexStartOffset) {
+		e.plexStartUncertain = true
+		return
+	}
+	e.plexStartOffset, e.plexStartOffsetSet = offset, true
 }
 
 // NotePrerollHandoff keeps the elapsed feature setup before and after the

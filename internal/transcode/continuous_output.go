@@ -303,15 +303,25 @@ func (s *continuousSegmentIndex) liveCount() int {
 	return max(6, continuousWindow(s.enc.req.DVRLiveWindow, cut))
 }
 
+// fetchGrace keeps a segment readable after it leaves the offered window, for a
+// player still fetching from the last playlist that listed it.
+const fetchGrace = 30 * time.Second
+
 func (s *continuousSegmentIndex) evictLocked() {
 	if len(s.segments) == 0 {
 		return
 	}
 	latest := s.segments[len(s.segments)-1]
-	liveCount := s.liveCount()
+	liveCount, window := s.liveCount(), s.enc.req.DVRWindow
+	if window > 0 {
+		window += fetchGrace
+	} else {
+		// The store holds this much in memory anyway.
+		liveCount = max(liveCount, continuousWindow(fetchGrace, max(latest.Duration, s.enc.req.SegmentDuration, time.Second)))
+	}
 	for len(s.segments) > 1 {
 		first := s.segments[0]
-		evict := LiveDVREvict(len(s.segments), liveCount, first.Start.Add(first.Duration).Sub(s.start), latest.Start.Add(latest.Duration).Sub(s.start), s.enc.req.DVRWindow)
+		evict := LiveDVREvict(len(s.segments), liveCount, first.Start.Add(first.Duration).Sub(s.start), latest.Start.Add(latest.Duration).Sub(s.start), window)
 		if !evict && s.enc.store.dvr != nil && len(s.segments) > liveCount {
 			evict = first.Seq < s.enc.store.dvr.Floor() || !s.enc.store.retained(s.ts(first.Seq)) || !s.enc.store.retained(s.mp4(first.Seq))
 		}

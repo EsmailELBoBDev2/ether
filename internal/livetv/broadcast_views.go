@@ -315,10 +315,12 @@ func (s *Service) broadcastWindow(ctx context.Context, ss *session, r *http.Requ
 		}
 		return nil, nil, core.ErrNotAvailable
 	}
-	from := s.deliveryStart(lease, end)
+	from, floor := s.deliveryStart(lease, end), s.deliveryFloor(lease, end)
 	if rawOffset != "" {
 		end = end.Add(-offset)
-		from = end.Add(-s.latencyPolicy().PlaylistWindow())
+		if from = end.Add(-s.latencyPolicy().PlaylistWindow()); from.Before(floor) {
+			from = floor
+		}
 	}
 	segments, err := s.deliveryWindow(ctx, ss, from, end)
 	if err != nil {

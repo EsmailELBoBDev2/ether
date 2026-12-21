@@ -193,18 +193,27 @@ type steadyFeed struct {
 	media broadcastTimeline
 }
 
-func (f *steadyFeed) Playlist(ctx context.Context) ([]byte, error) {
+func (f *steadyFeed) follow() error {
 	index, err := f.lease.output()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	f.media.follow(index)
+	if end, _, ok := f.media.end(); ok {
+		f.media.keepFrom(f.s.deliveryFloor(f.lease, end))
+	}
+	return nil
+}
+
+func (f *steadyFeed) Playlist(ctx context.Context) ([]byte, error) {
+	if err := f.follow(); err != nil {
+		return nil, err
+	}
 	end, _, ok := f.media.end()
 	if !ok {
 		return nil, core.ErrNotAvailable
 	}
 	from := end.Add(-f.s.latencyPolicy().PlaylistWindow())
-	f.media.keepFrom(from)
 	segments := f.media.window(from, end)
 	if len(segments) == 0 {
 		return nil, core.ErrNotAvailable
@@ -231,16 +240,14 @@ func (f *steadyFeed) Playlist(ctx context.Context) ([]byte, error) {
 }
 
 func (f *steadyFeed) Segment(ctx context.Context, seq int64) ([]byte, error) {
+	// A fetch alone moves the window on. Media already listed outlives an
+	// output that just ended.
+	if err := f.follow(); err != nil && !f.media.started() {
+		return nil, err
+	}
 	span, seg, ok := f.media.find(seq)
 	if !ok {
-		index, err := f.lease.output()
-		if err != nil {
-			return nil, err
-		}
-		f.media.follow(index)
-		if span, seg, ok = f.media.find(seq); !ok {
-			return nil, core.ErrNotFound
-		}
+		return nil, core.ErrNotFound
 	}
 	if !f.s.broadcastSegmentAllowed(ctx, f.ss, seg) {
 		return nil, core.ErrUnauthorized

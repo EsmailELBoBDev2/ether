@@ -382,8 +382,15 @@ func (s *Service) followOutput(ss *session, index transcode.SegmentIndex) {
 	}
 	ss.delivery.follow(index)
 	if end, _, ok := ss.delivery.end(); ok && lease != nil {
-		ss.delivery.keepFrom(s.deliveryStart(lease, end))
+		ss.delivery.keepFrom(s.deliveryFloor(lease, end))
 	}
+}
+
+// deliveryFloor is the earliest media a viewer may ask for: as far back as the
+// output keeps. An explicit rewind reaches it even where the ordinary playlist
+// lists only the live window. Lists and addresses share it.
+func (s *Service) deliveryFloor(lease *broadcastLease, end time.Time) time.Time {
+	return end.Add(-max(lease.broadcast.dvr, s.latencyPolicy().PlaylistWindow()))
 }
 
 // deliveryStart is where a viewer's window opens when it ends at end: the

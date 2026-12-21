@@ -414,3 +414,87 @@ func TestBroadcastRestartBehindNeverGoesBack(t *testing.T) {
 		}
 	}
 }
+
+// An explicit rewind reaches as far as the output keeps. Everything it lists
+// can be fetched, the oldest stays fetchable while a player still may want it,
+// and policy applies to it like any other media.
+func TestBroadcastExplicitRewindListsWhatItServes(t *testing.T) {
+	h := newStagedChannel(t)
+	h.b.dvr = 10 * time.Minute // kept, though the ordinary playlist is live only
+	index := &stagedIndex{name: "main"}
+	id := index.run(h.tag, 0, h.now, 450, 1080) // 15 minutes
+	ss := h.viewer("x", h.rendition("main", 1080, index), fmp4Caps)
+	fetch := func(number int) int {
+		code, _ := get(func(w http.ResponseWriter, r *http.Request) { h.s.serveBroadcastFMP4(w, r, ss, int64(number)) })
+		return code
+	}
+	list := func(offset int) (numbers []int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.s.serveBroadcastPlaylist(w, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/index.m3u8?offset=%d", offset), nil), ss)
+		if w.Code != http.StatusOK {
+			t.Fatalf("offset %d: %d", offset, w.Code)
+		}
+		for _, part := range strings.Split(w.Body.String(), "relay/")[1:] {
+			var n int
+			fmt.Sscanf(part, "%d", &n)
+			numbers = append(numbers, n)
+		}
+		return numbers
+	}
+	for _, offset := range []int{0, 120, 590, 600} {
+		numbers := list(offset)
+		if len(numbers) == 0 && offset < 600 {
+			t.Fatalf("offset %d lists nothing", offset)
+		}
+		for _, n := range numbers {
+			if fetch(n) != http.StatusOK {
+				t.Fatalf("offset %d lists segment %d, which is not served", offset, n)
+			}
+			if n < 150 {
+				t.Fatalf("offset %d lists segment %d, older than the ten minutes kept", offset, n)
+			}
+		}
+	}
+	oldest := list(590)[0]
+	index.publish(h.tag, id, 450, h.now.Add(15*time.Minute), 10)
+	if fetch(oldest) != http.StatusOK {
+		t.Fatal("a listed segment ended before a player could fetch it")
+	}
+	index.publish(h.tag, id, 460, h.now.Add(15*time.Minute+20*time.Second), 10)
+	if fetch(oldest) != http.StatusNotFound {
+		t.Fatal("fetches alone did not move the window on")
+	}
+	late := list(580)[0]
+	if fetch(late) != http.StatusOK {
+		t.Fatal("rewound media was not served")
+	}
+	ss.mu.Lock()
+	ss.broadcastPolicy.decisions[h.tag] = false
+	ss.mu.Unlock()
+	if fetch(late) == http.StatusOK {
+		t.Fatal("rewound media skipped the programme's policy")
+	}
+}
+
+// A direct session's feed moves its window by fetching alone.
+func TestSteadyFeedFetchMovesItsWindow(t *testing.T) {
+	h := newStagedChannel(t)
+	index := &stagedIndex{name: "main"}
+	id := index.run(h.tag, 0, h.now, 10, 1080)
+	ss := h.viewer("x", h.rendition("main", 1080, index), core.ClientCaps{})
+	feed := &steadyFeed{s: h.s, ss: ss, lease: ss.broadcast}
+	if _, err := feed.Playlist(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if body, err := feed.Segment(t.Context(), 9); err != nil || string(body) != "main ts 9" {
+		t.Fatalf("listed segment: %q %v", body, err)
+	}
+	index.publish(h.tag, id, 10, h.now.Add(20*time.Second), 60)
+	if _, err := feed.Segment(t.Context(), 9); err == nil {
+		t.Fatal("a feed that stopped reading playlists kept old media")
+	}
+	if _, err := feed.Segment(t.Context(), 69); err != nil {
+		t.Fatal(err)
+	}
+}

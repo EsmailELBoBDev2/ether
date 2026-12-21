@@ -873,44 +873,85 @@ func (c *Catalog) WarmDetails(ctx context.Context, limit int) (int, error) {
 	return warmed, err
 }
 
+// collectionDetailBatch bounds one pass of warmCollectionDetailsLoop. While
+// passes come back full, the next one follows after collectionDetailBacklog
+// instead of the hourly wait, so a backlog of collection members drains in
+// minutes at a few titles a second rather than 25 titles an hour.
+const (
+	collectionDetailBatch   = 25
+	collectionDetailBacklog = 2 * time.Minute
+)
+
 // The app runs feature workers independently of the full catalogue scheduler.
 func (c *Catalog) warmCollectionDetailsLoop(ctx context.Context) {
-	const batch = 25
 	var after core.RatingKey
 	for ctx.Err() == nil {
+		wait := time.Hour
 		if c.TMDBConfigured() && !c.syncing.Load() {
-			keys, err := c.collectionDetailKeys(ctx, c.now().Unix(), after, batch)
-			if err == nil {
-				// Move past titles whose details could not be fetched, and
-				// retry them on the next pass through the collection.
-				after = 0
-				if len(keys) == batch {
-					after = keys[len(keys)-1]
-				}
-				_, err = c.warmKeys(ctx, keys)
-			}
-			if err != nil && ctx.Err() == nil {
-				c.log.Warn("catalog: warm collection library details", "err", err)
+			var err error
+			after, err = c.warmCollectionDetails(ctx, after)
+			if err == nil && after != 0 {
+				wait = collectionDetailBacklog
+			} else if err != nil && ctx.Err() == nil {
+				c.log.Warn("catalog: warm collection details", "err", err)
 			}
 		}
-		if !sleepCtx(ctx, time.Hour) {
+		if !sleepCtx(ctx, wait) {
 			return
 		}
 	}
 }
 
+// warmCollectionDetails fetches details for one batch of collection members
+// after the given key. It returns the key to resume from, or 0 when the
+// batch reached the end of the list.
+func (c *Catalog) warmCollectionDetails(ctx context.Context, after core.RatingKey) (core.RatingKey, error) {
+	keys, err := c.collectionDetailKeys(ctx, c.now().Unix(), after, collectionDetailBatch)
+	if err != nil {
+		return after, err
+	}
+	if len(keys) == 0 {
+		return 0, nil
+	}
+	// Move past titles whose details could not be fetched, and retry them
+	// on the next pass through the collections.
+	var next core.RatingKey
+	if len(keys) == collectionDetailBatch {
+		next = keys[len(keys)-1]
+	}
+	warmed, err := c.warmKeys(ctx, keys)
+	c.log.Info("catalog: warm collection details", "candidates", len(keys), "warmed", warmed, "more", next != 0)
+	return next, err
+}
+
 // Collection libraries can publish released summaries from hand-picked lists
 // even when no full TMDB library is enabled. Fetch the facts that restricted
 // viewers need for catalogue and rating checks through the same detail writer.
+//
+// Series in any built collection are included too. List sources store bare
+// summaries, and the aired-series gate lists a series only once its details
+// (last air date, seasons) show it has aired, so without them a collection
+// row hides series that aired long ago.
 func (c *Catalog) collectionDetailKeys(ctx context.Context, now int64, after core.RatingKey, limit int) ([]core.RatingKey, error) {
 	tables, err := existingTables(ctx, c.db, store.DialectOf(c.db))
-	if err != nil || !tables["libraries"] || !tables["collections_members"] {
+	if err != nil || !tables["collections_members"] {
 		return nil, err
 	}
+	var sources []string
+	if tables["libraries"] {
+		sources = append(sources, `EXISTS (SELECT 1 FROM libraries l WHERE l.collection_id=cm.spec_id
+			AND l.source='collection' AND l.hidden=0 AND l.deleted=0 AND l.media_type=t.type)`)
+	}
+	if tables["collections_specs"] {
+		sources = append(sources, `(t.type='show' AND EXISTS (SELECT 1 FROM collections_specs s
+			WHERE s.id=cm.spec_id AND s.enabled=1 AND s.last_built_at>0))`)
+	}
+	if len(sources) == 0 {
+		return nil, nil
+	}
 	rows, err := store.WorkDB(ctx, c.db).QueryContext(ctx, `SELECT DISTINCT t.key
-		FROM libraries l JOIN collections_members cm ON cm.spec_id=l.collection_id
-		JOIN catalog_titles t ON t.key=cm.key AND t.type=l.media_type
-		WHERE l.source='collection' AND l.hidden=0 AND l.deleted=0 AND cm.shared=1
+		FROM collections_members cm JOIN catalog_titles t ON t.key=cm.key
+		WHERE cm.shared=1 AND (`+strings.Join(sources, " OR ")+`)
 		AND t.browsable=1 AND t.detail=0 AND t.adult=0 AND t.tmdb_id>0 AND t.manual_type=''
 		AND t.release_known=1 AND t.released_ts<=? AND t.key>?
 		ORDER BY t.key LIMIT ?`, now, after, limit)

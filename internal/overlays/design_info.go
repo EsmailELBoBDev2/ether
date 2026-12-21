@@ -21,7 +21,8 @@ import (
 // prints a centred "Drama · 2025" over a bar filled to the score; "bar"
 // prints a centred "2025 · Drama · ★ 86" on a plate across the poster.
 type InfoLine struct {
-	Kind string `json:"kind"`
+	compactOriginal bool
+	Kind            string `json:"kind"`
 	// Fields lists what the line prints, in order: "genre", "year", "rating".
 	Fields []string `json:"fields"`
 	// ScoreAs "color" prints no score: the separator between genre and year
@@ -442,6 +443,17 @@ func (s *Service) paintInfoLabel(dst *image.RGBA, l *DesignLayers, genre string,
 		tx := W/2 - (x1-x0)/2 - x0
 		ty := H*v.Y - (asc+desc)/2 - desc + math.Floor(asc*.22) - math.Floor(size*.10)
 		ink := parseHexAccent(v.Color)
+		if v.compactOriginal {
+			padding := math.Max(3, size*.6)
+			centre := H * v.Y
+			halfHeight := math.Max(4, size*.73)
+			rect := image.Rect(
+				int(math.Floor(tx+x0-padding)), int(math.Floor(centre-halfHeight)),
+				int(math.Ceil(tx+x1+padding)), int(math.Ceil(centre+halfHeight)),
+			).Add(b.Min).Intersect(b)
+			rounded(dst, rect, rect.Dy()/2, color.NRGBA{R: 16, G: 19, B: 25, A: 232})
+			ink = color.NRGBA{R: 247, G: 248, B: 250, A: 255}
+		}
 		lt.draw(dst, tx, ty, text, ink)
 	}
 	if v.Kind == "ratingBar" && v.Bar != nil && score > 0 && slices.Contains(v.Fields, "rating") {

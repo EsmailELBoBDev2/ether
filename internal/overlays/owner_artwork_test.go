@@ -92,3 +92,26 @@ func TestStudioTitleTextLaysOutShortLongAndJapaneseTitles(t *testing.T) {
 		})
 	}
 }
+
+func TestStudioOriginalDetailsStayAboveCredits(t *testing.T) {
+	title := &core.Title{Type: core.TypeMovie, Title: "Tears of Steel"}
+	cfg := Settings{
+		ArtworkMode: ArtworkModeTextless,
+		Layers: &DesignLayers{
+			Font: "inter",
+			Logo: &LogoBox{},
+			Info: &InfoLine{Kind: "bar", Fields: []string{"genre", "rating"}, Size: .066, Plate: &BarPlate{Height: .08}},
+		},
+	}
+	cfg, _ = studioTitleTreatment(cfg, title, false, false)
+	s := New(nil, Options{})
+	defer s.Close()
+	layer := image.NewRGBA(image.Rect(0, 0, 500, 750))
+	if err := s.paintInfoLine(layer, cfg.Layers, "Science Fiction", 2012, 86); err != nil {
+		t.Fatal(err)
+	}
+	ink := alphaBounds(layer)
+	if ink.Empty() || !ink.In(image.Rect(75, 594, 425, 635)) {
+		t.Fatalf("compact details crossed the frame or its credit area: %v", ink)
+	}
+}

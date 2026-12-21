@@ -30,8 +30,8 @@ type TitleTextStyle struct {
 
 func defaultTitleTextStyle() TitleTextStyle {
 	return TitleTextStyle{
-		Font: "anton", Uppercase: true, MaxLines: 2, Size: .118,
-		LineHeight: 1, Bottom: .286, Shadow: .006,
+		Font: "bebasneue", Uppercase: true, MaxLines: 2, Size: .1427,
+		LineHeight: .832, Bottom: .286, Shadow: .0053,
 	}
 }
 
@@ -53,20 +53,27 @@ func (v *TitleTextStyle) normalize() {
 }
 
 func (v TitleTextStyle) valid() bool {
-	return (v.Font == "anton" || labelFontKnown(v.Font)) &&
+	return (v.Font == "anton" || v.Font == "bebasneue" || labelFontKnown(v.Font)) &&
 		v.MaxLines >= 1 && v.MaxLines <= 4 && inRange(v.Size, .02, .2) &&
 		inRange(v.LineHeight, .7, 1.5) && inRange(v.Bottom, 0, .85) && inRange(v.Shadow, 0, .03)
 }
 
 var antonTitleFont = sync.OnceValues(func() (*opentype.Font, error) { return opentype.Parse(rankDisplayFont) })
+var bebasTitleFont = sync.OnceValues(func() (*opentype.Font, error) {
+	return readTitleFont("labelfonts/bebasneue-regular.ttf")
+})
 var unicodeTitleFont = sync.OnceValues(func() (*opentype.Font, error) { return fonts.Parse("notosans") })
 var japaneseTitleFont = sync.OnceValues(func() (*opentype.Font, error) {
-	data, err := labelFontFS.ReadFile("labelfonts/notojapanese.ttf")
+	return readTitleFont("labelfonts/notojapanese.ttf")
+})
+
+func readTitleFont(path string) (*opentype.Font, error) {
+	data, err := labelFontFS.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
 	return opentype.Parse(data)
-})
+}
 
 func supportsTitle(face font.Face, title string) bool {
 	for _, r := range title {
@@ -78,8 +85,14 @@ func supportsTitle(face font.Face, title string) bool {
 }
 
 func titleFont(key, title string) (*opentype.Font, error) {
-	primary, err := antonTitleFont()
-	if key != "anton" {
+	var primary *opentype.Font
+	var err error
+	switch key {
+	case "bebasneue":
+		primary, err = bebasTitleFont()
+	case "anton":
+		primary, err = antonTitleFont()
+	default:
 		primary, err = parsedLabelFont(key)
 	}
 	if err != nil {
@@ -168,7 +181,8 @@ func renderTitleText(title string, style TitleTextStyle, bounds image.Rectangle)
 		if size < maxSize {
 			// A long title shrinks around the original title area's centre.
 			// Its last line should not stay pinned to the bottom of that area.
-			nominalHeight := maxSize * (.87 + float64(style.MaxLines-1)*style.LineHeight)
+			capHeight := float64(face.Metrics().CapHeight.Ceil()) * maxSize / size
+			nominalHeight := capHeight + maxSize*float64(style.MaxLines-1)*style.LineHeight
 			actualHeight := float64((len(lines)-1)*step + last.Max.Y.Ceil() - first.Min.Y.Floor())
 			baseline -= max(0, int(math.Round((nominalHeight-actualHeight)/2)))
 		}
@@ -179,6 +193,9 @@ func renderTitleText(title string, style TitleTextStyle, bounds image.Rectangle)
 		}
 		if fits && size < maxSize && !addedFitMargin && len(lines) > 1 {
 			addedFitMargin = true
+			face.Close()
+			size = max(1, size*.98)
+			continue
 		} else if fits || size <= 1 {
 			shadow := int(math.Round(height * style.Shadow * size / maxSize))
 			out := paintTitleLines(bounds, face, lines, baseline, step, shadow, style.Font == "anton", size)

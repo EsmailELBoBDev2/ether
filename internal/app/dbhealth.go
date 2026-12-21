@@ -189,6 +189,8 @@ type databaseUpgrade struct {
 	Failed []string `json:"failed,omitempty"`
 	// Step is what the upgrade is doing now, when it is doing something.
 	Step *databaseUpgradeStep `json:"step,omitempty"`
+	// LongestEstimate is the pending step with the longest usable estimate.
+	LongestEstimate *databaseUpgradeStep `json:"longestEstimate,omitempty"`
 }
 
 // databaseUpgradeStep is what the upgrade is doing now. Activity is
@@ -231,19 +233,25 @@ func (a *App) databaseUpgrade() *databaseUpgrade {
 		return nil
 	}
 	upgrade := &databaseUpgrade{Steps: status.Steps, Done: status.Done, Failed: status.Failed}
-	switch {
-	case status.Step.Activity != "":
-		var elapsed int64
-		if !status.Step.Started.IsZero() {
-			elapsed = int64(time.Since(status.Step.Started) / time.Second)
-		}
-		upgrade.Step = &databaseUpgradeStep{Activity: status.Step.Activity, Migration: status.Step.Migration,
-			Index: status.Step.Index, Table: status.Step.Table, ElapsedSeconds: elapsed,
-			WaitingWAL: status.Step.WaitingWAL, Progress: status.Step.Progress}
-	case status.Snapshot:
+	upgrade.Step = describeDatabaseUpgradeStep(status.Step)
+	upgrade.LongestEstimate = describeDatabaseUpgradeStep(status.LongestEstimate)
+	if upgrade.Step == nil && status.Snapshot {
 		upgrade.Step = &databaseUpgradeStep{Activity: "snapshot"}
 	}
 	return upgrade
+}
+
+func describeDatabaseUpgradeStep(step store.UpgradeStep) *databaseUpgradeStep {
+	if step.Activity == "" {
+		return nil
+	}
+	var elapsed int64
+	if !step.Started.IsZero() {
+		elapsed = int64(time.Since(step.Started) / time.Second)
+	}
+	return &databaseUpgradeStep{Activity: step.Activity, Migration: step.Migration,
+		Index: step.Index, Table: step.Table, ElapsedSeconds: elapsed,
+		WaitingWAL: step.WaitingWAL, Progress: step.Progress}
 }
 
 func (a *App) databaseHealth() databaseHealth {

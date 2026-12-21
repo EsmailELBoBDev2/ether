@@ -781,6 +781,11 @@ function databaseUpgrade(opts: FakeOptions) {
       steps: 57,
       done: 36,
       step: {
+        activity: "index",
+        migration: "catalog_search_identity/1",
+        index: "catalog_search_imdb_identity",
+      },
+      longestEstimate: {
         activity: "backfill",
         migration: "catalog_search_rank/2",
         progress: { rowsDone: 182400, estimatedRows: 405000, etaSeconds: 1380 },

@@ -26,9 +26,9 @@ export function MaintenanceSchedule() {
   );
 }
 
-export function DatabaseMaintenanceTask() {
+export function DatabaseMaintenanceTask({ deferred }: { deferred: boolean }) {
   const status = useAsync(api.maintenanceStatus, []);
-  return <MaintenanceTasks status={status} databaseOnly />;
+  return <MaintenanceTasks status={status} databaseOnly databaseDeferred={deferred} />;
 }
 
 function taskFailure(task: MaintenanceTask) {
@@ -60,9 +60,11 @@ function taskFailure(task: MaintenanceTask) {
 function MaintenanceTasks({
   status,
   databaseOnly = false,
+  databaseDeferred = false,
 }: {
   status: ReturnType<typeof useAsync<Awaited<ReturnType<typeof api.maintenanceStatus>>>>;
   databaseOnly?: boolean;
+  databaseDeferred?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   useInterval(() => void status.reload(), 5000);
@@ -133,7 +135,10 @@ function MaintenanceTasks({
               size="sm"
               variant="outline"
               disabled={
-                busy || !status.data?.canRun || status.data.tasks.some((row) => row.running)
+                databaseDeferred ||
+                busy ||
+                !status.data?.canRun ||
+                status.data.tasks.some((row) => row.running)
               }
               onClick={() => void run(task.id)}
             >

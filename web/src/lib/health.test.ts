@@ -23,6 +23,7 @@ describe("databaseHealth while an update finishes in the background", () => {
     const backfill = { activity: "backfill", migration: "catalog_search_rank/2" };
     const progress = { rowsDone: 16384, estimatedRows: 80000, etaSeconds: 240 };
     expect(upgradeStep({ ...backfill, progress })).toMatchObject({
+      percent: "About 20% complete",
       progress: "16,384 of about 80,000 rows processed",
       timing: "About 4 min left for this step",
     });
@@ -36,6 +37,26 @@ describe("databaseHealth while an update finishes in the background", () => {
       label: "Building a lookup index",
       timing: "Current work started 5 min ago",
     });
+  });
+
+  it("keeps the longest measured step visible when the writer takes another turn", () => {
+    const longestEstimate = {
+      activity: "backfill",
+      migration: "catalog_search_rank/2",
+      progress: { rowsDone: 182400, estimatedRows: 405000, etaSeconds: 1380 },
+    };
+    for (const activity of ["table_rebuild", "index", "backfill"]) {
+      expect(
+        databaseHealth({
+          engine: "sqlite",
+          upgrade: { steps: 57, done: 36, step: { activity }, longestEstimate },
+        })?.step,
+      ).toMatchObject({
+        label: "Longest estimated step",
+        name: "catalog_search_rank/2",
+        percent: "About 45% complete",
+      });
+    }
   });
 
   it("says how far the update is on a database with nothing else to report", () => {

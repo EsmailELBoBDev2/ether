@@ -53,3 +53,31 @@ func TestUpgradeStepProgressEstimatesOnlyMeasuredWork(t *testing.T) {
 		t.Fatalf("partial work was presented as a whole-copy count: %+v", got)
 	}
 }
+
+func TestUpgradeProgressChoosesLongestRecentEstimate(t *testing.T) {
+	db := OpenTest(t)
+	now := time.Now()
+	migrationStep := func(name string, rows int64, age time.Duration) *onlineStep {
+		step := &onlineStep{m: migration{component: name, version: 1}, kind: onlineBackfill}
+		step.backfill.commit(upgradeRowSample{rows: 10, estimated: 1000, fromStart: true}, now.Add(-age-30*time.Second))
+		step.backfill.commit(upgradeRowSample{rows: 10}, now.Add(-age-15*time.Second))
+		step.backfill.commit(upgradeRowSample{rows: rows}, now.Add(-age))
+		return step
+	}
+	slow := migrationStep("slow", 10, time.Second)
+	fast := migrationStep("fast", 400, time.Second)
+	stale := migrationStep("stale", 1, 2*time.Minute)
+	p := &onlineUpgrade{gate: &writeGate{}, steps: []*onlineStep{fast, stale, slow}}
+	p.setWorking("fast/1")
+	if got := p.longestEstimate(db, now); got.Migration != "slow/1" || got.Progress.ETASeconds == 0 {
+		t.Fatalf("longest estimate: %+v", got)
+	}
+	slow.finished = true
+	if got := p.longestEstimate(db, now); got.Migration != "fast/1" {
+		t.Fatalf("after the longest step finished, estimate: %+v", got)
+	}
+	p.gate.walHolding.Store(true)
+	if got := p.longestEstimate(db, now); got.Activity != "" {
+		t.Fatalf("estimate during a WAL wait: %+v", got)
+	}
+}

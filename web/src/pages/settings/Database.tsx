@@ -220,7 +220,7 @@ export function DatabaseSettings() {
         )}
       </SettingsSection>
       <DatabaseCheck status={databaseStatus} />
-      <DatabaseMaintenanceTask />
+      <DatabaseMaintenanceTask deferred={checked.checkDeferred} />
       <Drawer
         open={open ?? Boolean(move)}
         onClose={() => setOpen(false)}

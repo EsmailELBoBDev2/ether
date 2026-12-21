@@ -99,3 +99,32 @@ func (p *upgradeRowProgress) view(now time.Time) *UpgradeStepProgress {
 	}
 	return progress
 }
+
+func (p *onlineUpgrade) longestEstimate(db *sql.DB, now time.Time) UpgradeStep {
+	if p.gate.walHolding.Load() {
+		return UpgradeStep{}
+	}
+	p.mu.Lock()
+	var candidates []UpgradeStep
+	for _, s := range p.steps {
+		if s.runnable() && (s.swap != "" || s.kind == onlineBackfill && s.want == nil) {
+			candidates = append(candidates, s.status(now))
+		}
+	}
+	p.mu.Unlock()
+	var longest UpgradeStep
+	var eta int64
+	for _, step := range candidates {
+		if step.Activity == UpgradeTableRebuild {
+			step.Progress = p.gate.swapCopyProgress(step.Table)
+		}
+		if step.Progress != nil && step.Progress.ETASeconds > eta &&
+			onlineFailure(db, onlineUpgradeWork+" "+step.Migration) == nil {
+			longest, eta = step, step.Progress.ETASeconds
+		}
+	}
+	if p.gate.walHolding.Load() {
+		return UpgradeStep{}
+	}
+	return longest
+}

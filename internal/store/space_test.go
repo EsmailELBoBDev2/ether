@@ -201,6 +201,13 @@ func TestConvertAutoVacuumThenReleaseFreePages(t *testing.T) {
 	if pragma("auto_vacuum") != 0 {
 		t.Fatal("an existing database must not convert on an ordinary open")
 	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM space_test_t WHERE id>3500`); err != nil {
+		t.Fatal(err)
+	}
+	legacyPages := pragma("page_count")
+	if freed, err := ReleaseFreePages(ctx, db); err != nil || freed != 0 || pragma("page_count") != legacyPages {
+		t.Fatalf("legacy release returned %d pages, err %v", freed, err)
+	}
 	plan, err := Compact(ctx, db)
 	if err != nil || !plan.Incremental || plan.Ready {
 		t.Fatalf("compact: %+v %v", plan, err)
@@ -210,6 +217,9 @@ func TestConvertAutoVacuumThenReleaseFreePages(t *testing.T) {
 	}
 	if pragma("auto_vacuum") != autoVacuumIncremental {
 		t.Fatalf("auto_vacuum = %d after conversion", pragma("auto_vacuum"))
+	}
+	if after := pragma("page_count"); after >= legacyPages {
+		t.Fatalf("legacy conversion did not shrink the database: %d to %d pages", legacyPages, after)
 	}
 	if _, err := db.ExecContext(ctx, `DELETE FROM space_test_t WHERE id>1000`); err != nil {
 		t.Fatal(err)

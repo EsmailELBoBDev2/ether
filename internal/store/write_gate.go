@@ -49,7 +49,8 @@ type writeGate struct {
 	bg chan struct{}
 	// pausedUntil, while a maintenance rewrite holds the gate (pause),
 	// is how long a writer waits for it instead of writeGateWait.
-	pausedUntil time.Time
+	pausedUntil     time.Time
+	pauseForeground func()
 	// maintRefs counts maintenance holds (MaintenanceHold, migration):
 	// startup work that writes through the gate itself in many steps.
 	// While any hold is active, other writers queue until maintUntil
@@ -627,7 +628,11 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 	prior, priorStart := g.holder, g.started
 	wait := g.queueWaitLocked()
 	behindBuild := g.holderIndexBuild
+	interrupt := g.pauseForeground
 	g.mu.Unlock()
+	if interrupt != nil && !lowPriority {
+		interrupt()
+	}
 	if behindBuild {
 		// A background writer waiting behind the build is the order the
 		// gate wants; it is counted apart from a client queued there.
@@ -760,16 +765,22 @@ func (g *writeGate) handoffLocked() {
 // runs under its own write lock: this process's writers then queue on the
 // gate, in order, for up to until, instead of failing on busy_timeout
 // after 10 s. release ends the pause.
-func (g *writeGate) pause(ctx context.Context, until time.Time) (release func(), err error) {
+func (g *writeGate) pause(ctx context.Context, until time.Time, foreground func()) (release func(), err error) {
 	if err := g.acquire(WithSQLiteWriterTurn(ctx)); err != nil {
 		return nil, err
 	}
 	g.mu.Lock()
 	g.pausedUntil = until
+	g.pauseForeground = foreground
+	waiting := g.foreground.Len() != 0
 	g.mu.Unlock()
+	if waiting && foreground != nil {
+		foreground()
+	}
 	return func() {
 		g.mu.Lock()
 		g.pausedUntil = time.Time{}
+		g.pauseForeground = nil
 		g.mu.Unlock()
 		g.release()
 	}, nil

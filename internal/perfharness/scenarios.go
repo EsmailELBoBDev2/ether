@@ -790,7 +790,7 @@ func siloAppleTV() Client {
 			{Name: "home/sections", Class: classHome, Path: "/api/v2/home/sections?" + img + "&item_limit=20", Discover: discoverSiloContent("movieId", "movie")},
 			{Name: "library movies sections", Class: classHome, Path: "/api/v2/library/{movieLibrary}/sections?" + img + "&item_limit=20"},
 			{Name: "library series sections", Class: classHome, Path: "/api/v2/library/{seriesLibrary}/sections?" + img + "&item_limit=20"},
-			{Name: "catalog movies title", Class: classBrowse, Path: "/api/v2/catalog?backdrop_width=2688&library_id={movieLibrary}&limit=100&match=all&poster_width=520&sort=title&source=query&type=movie", Discover: discoverSiloContent("movieId", "movie")},
+			{Name: "catalog movies title", Class: classBrowse, Path: siloMovieTitleCatalog, Discover: combineDiscover(discoverSiloContent("movieId", "movie"), discoverSiloWatchlistMovie)},
 			{Name: "catalog series title", Class: classBrowse, Path: "/api/v2/catalog?backdrop_width=2688&library_id={seriesLibrary}&limit=100&match=all&poster_width=520&sort=title&source=query&type=series", Discover: discoverSiloContent("seriesId", "series")},
 			{Name: "catalog item movie", Class: classDetail, Path: "/api/v2/catalog/items/{movieId}?backdrop_width=2688&logo_width=1760&photo_width=400&poster_width=920"},
 			{Name: "watch movie", Class: classDetail, Path: "/api/v2/watch/{movieId}"},

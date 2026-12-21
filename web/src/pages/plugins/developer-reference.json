@@ -2497,11 +2497,15 @@
   },
   {
     "path": "internal/plugins/host.go#*host.KVPut",
-    "code": "func (h *host) KVPut(ctx context.Context, key string, value []byte) error {\n\tif err := h.requireWritableToolContext(ctx); err != nil {\n\t\treturn err\n\t}\n\tr, _, err := h.record(ctx)\n\tif err != nil {\n\t\treturn err\n\t}\n\terr = h.m.store.kvPut(ctx, h.plugin, key, value)\n\tif errors.Is(err, ErrQuotaExceeded) {\n\t\tusage, _ := h.m.store.kvUsage(ctx, h.plugin)\n\t\th.m.emitBusEvent(events.EventPluginQuotaExceeded, h.plugin, events.PluginQuotaExceededPayload{\n\t\t\tPluginID:  h.plugin,\n\t\t\tName:      r.Name,\n\t\t\tQuotaKind: \"kv\",\n\t\t\tUsed:      usage.Bytes,\n\t\t\tLimit:     KVQuotaBytes,\n\t\t}, false)\n\t}\n\treturn err\n}"
+    "code": "func (h *host) KVPut(ctx context.Context, key string, value []byte) error {\n\tif err := h.requireWritableToolContext(ctx); err != nil {\n\t\treturn err\n\t}\n\tr, _, err := h.record(ctx)\n\tif err != nil {\n\t\treturn err\n\t}\n\twriteCtx, reportWait := h.observeStreamKVWrite(ctx, \"put\")\n\terr = h.m.store.kvPut(writeCtx, h.plugin, key, value)\n\treportWait(err)\n\tif errors.Is(err, ErrQuotaExceeded) {\n\t\tusage, _ := h.m.store.kvUsage(ctx, h.plugin)\n\t\th.m.emitBusEvent(events.EventPluginQuotaExceeded, h.plugin, events.PluginQuotaExceededPayload{\n\t\t\tPluginID:  h.plugin,\n\t\t\tName:      r.Name,\n\t\t\tQuotaKind: \"kv\",\n\t\t\tUsed:      usage.Bytes,\n\t\t\tLimit:     KVQuotaBytes,\n\t\t}, false)\n\t}\n\treturn err\n}"
   },
   {
     "path": "internal/plugins/host.go#*host.KVDelete",
-    "code": "func (h *host) KVDelete(ctx context.Context, key string) error {\n\tif err := h.requireWritableToolContext(ctx); err != nil {\n\t\treturn err\n\t}\n\tif _, _, err := h.record(ctx); err != nil {\n\t\treturn err\n\t}\n\treturn h.m.store.kvDelete(ctx, h.plugin, key)\n}"
+    "code": "func (h *host) KVDelete(ctx context.Context, key string) error {\n\tif err := h.requireWritableToolContext(ctx); err != nil {\n\t\treturn err\n\t}\n\tif _, _, err := h.record(ctx); err != nil {\n\t\treturn err\n\t}\n\twriteCtx, reportWait := h.observeStreamKVWrite(ctx, \"delete\")\n\terr := h.m.store.kvDelete(writeCtx, h.plugin, key)\n\treportWait(err)\n\treturn err\n}"
+  },
+  {
+    "path": "internal/plugins/host.go#*host.observeStreamKVWrite",
+    "code": "func (h *host) observeStreamKVWrite(ctx context.Context, operation string) (context.Context, func(error)) {\n\t// Query stats affect how the SQLite gate accounts for background writes.\n\t// Observe only stream writes already using the foreground queue.\n\tif !strings.HasPrefix(callPathFromContext(ctx), \"/stream/\") || store.SQLiteBackgroundWriter(ctx) ||\n\t\tstore.DialectOf(h.m.store.db) != store.SQLite || !h.m.log.Enabled(ctx, slog.LevelWarn) {\n\t\treturn ctx, func(error) {}\n\t}\n\twriteCtx, stats := store.WithQueryStats(ctx)\n\treturn writeCtx, func(err error) {\n\t\twait := stats.WaitTimes().WriterGate\n\t\tif wait == 0 || (wait \u003c time.Second \u0026\u0026 !store.IsWriteContention(err)) {\n\t\t\treturn\n\t\t}\n\t\t// The guest can hit its deadline before receiving the host error.\n\t\t// Log the measured wait here, after the transaction releases the writer.\n\t\th.m.log.WarnContext(ctx, \"plugins: stream lookup KV write waited for the database writer\",\n\t\t\t\"plugin\", h.plugin, \"operation\", operation, \"writer_wait\", wait,\n\t\t\t\"failed\", err != nil, \"deadline_exceeded\", errors.Is(err, context.DeadlineExceeded))\n\t}\n}"
   },
   {
     "path": "internal/plugins/host.go#*host.KVList",

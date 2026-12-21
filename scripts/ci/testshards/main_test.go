@@ -15,7 +15,10 @@ func TestLinuxUpgradeSwapShards(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	type selectors struct{ runSuffix, skipSuffix string }
+	type selectors struct {
+		runSuffix, skipSuffix string
+		noRace                bool
+	}
 	for _, tc := range []struct {
 		name   string
 		shards map[string]selectors
@@ -32,7 +35,8 @@ func TestLinuxUpgradeSwapShards(t *testing.T) {
 				"app-upgrade-older-swaps-v0248": {runSuffix: `/^v0\.2\.48$`},
 				"app-upgrade-older-swaps-v0251": {runSuffix: `/^v0\.2\.51$`},
 				"app-upgrade-older-swaps-v030":  {runSuffix: `/^v0\.3\.0$`},
-				"app-upgrade-older-swaps":       {skipSuffix: `/^v0\.(2\.48|2\.51|3\.0)$`},
+				"app-upgrade-older-swaps-v035":  {runSuffix: `/^v0\.3\.5$`, noRace: true},
+				"app-upgrade-older-swaps":       {skipSuffix: `/^v0\.(2\.48|2\.51|3\.0|3\.5)$`},
 			},
 		},
 	} {
@@ -44,6 +48,9 @@ func TestLinuxUpgradeSwapShards(t *testing.T) {
 					continue
 				}
 				if want, ok := tc.shards[l.shard]; ok {
+					if l.noRace != want.noRace {
+						t.Errorf("%s no-race = %t, want %t", l, l.noRace, want.noRace)
+					}
 					wantRun := base + want.runSuffix
 					wantSkip := ""
 					if want.skipSuffix != "" {
@@ -123,6 +130,31 @@ func TestLinuxUpgradeCumulativeShards(t *testing.T) {
 		if !slices.Equal(selected[name], []string{shard}) {
 			t.Errorf("%s must run exactly once in %s, found %v", name, shard, selected[name])
 		}
+	}
+}
+
+func TestLinuxSourceOfferRepairShard(t *testing.T) {
+	const appPackage = "./internal/app"
+	const testName = "TestSourceOfferMigrationFailureRepair"
+	const shard = "app-source-offer-repair"
+	lines, err := readTable(filepath.Join("..", "..", "..", tablePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var selected []string
+	for _, l := range lines {
+		if l.os != "linux" || !(slices.Contains(l.packages, appPackage) || slices.Contains(l.packages, appPackage+"/...")) {
+			continue
+		}
+		if l.whole(testName) || l.some(testName) {
+			selected = append(selected, l.shard)
+			if l.noRace || l.custom || l.some(testName) || l.partial(testName) {
+				t.Errorf("%s must run the whole repair test with -race", l)
+			}
+		}
+	}
+	if !slices.Equal(selected, []string{shard}) {
+		t.Errorf("%s is selected by %v, want [%s]", testName, selected, shard)
 	}
 }
 

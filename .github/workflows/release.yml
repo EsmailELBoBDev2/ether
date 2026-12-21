@@ -79,17 +79,23 @@ jobs:
           run=""
           # A rerun or another branch can be newer than an existing green push.
           run=$(gh run list --repo "$REPO" --workflow ci.yml --commit "$SHA" --event push --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
-          if [ -n "$run" ]; then exit 0; fi
-          for _attempt in $(seq 1 12); do
-            run=$(gh run list --repo "$REPO" --workflow ci.yml --commit "$SHA" --event push --limit 1 --json databaseId --jq '.[0].databaseId // empty')
-            if [ -n "$run" ]; then break; fi
-            sleep 5
-          done
           if [ -z "$run" ]; then
-            echo "::error::No push CI run found for release commit $SHA; push it to main (stable) or beta (vX.Y.Z-beta.N) first"
+            for _attempt in $(seq 1 12); do
+              run=$(gh run list --repo "$REPO" --workflow ci.yml --commit "$SHA" --event push --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+              if [ -n "$run" ]; then break; fi
+              sleep 5
+            done
+            if [ -z "$run" ]; then
+              echo "::error::No push CI run found for release commit $SHA; push it to main (stable) or beta (vX.Y.Z-beta.N) first"
+              exit 1
+            fi
+            gh run watch "$run" --repo "$REPO" --interval 30 --exit-status
+          fi
+          result=$(gh api --paginate "repos/$REPO/actions/runs/$run/jobs" --jq '.jobs[] | select(.name == "CI result") | .conclusion')
+          if [ "$result" != success ]; then
+            echo "::error::CI run $run must have one successful CI result job for release commit $SHA"
             exit 1
           fi
-          gh run watch "$run" --repo "$REPO" --interval 30 --exit-status
 
   certification:
     name: Recertify the client matrix for this minor

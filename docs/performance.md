@@ -255,6 +255,12 @@ libraries, the second viewer's first pass on its own.
 | database time grows (warm median only) | more than 5× + 100 ms |
 | warm p50 | over 2 s |
 
+In ordinary CI, library-scale and route-sweep work budgets are diagnostics.
+The job summaries and artifacts retain statement counts, writes, rows and
+database work. Request failures, missing required coverage and the elapsed
+response-time checks still block. Local and nightly scale runs keep the
+strict work-budget verdicts.
+
 A listing step (browse class) whose response names its titles (Plex
 `Metadata`, Jellyfin and Emby `Items`, Silo `items`, Stremio `metas`) is
 held to what it renders rather than to the rows ratio: a page deep in a

@@ -55,6 +55,46 @@ func TestRouteSweepExactNotesKeepRawSQLDifferences(t *testing.T) {
 	}
 }
 
+func TestRouteSweepCIReportsWorkAndBlocksRequests(t *testing.T) {
+	key := SweepKey{MatrixRouteKey: MatrixRouteKey{Surface: "vela", Method: http.MethodHead, Pattern: "/vela/v0/bootstrap"}, Client: "vela restricted", Phase: "warm"}
+	ok := SweepSample{Status: http.StatusOK, ExpectedStatus: new(int), ResponseTime: time.Second}
+	expensive := ok
+	expensive.Trace = TraceRecord{Queries: 50, Writes: 1, WriteTransactions: 1, Rows: 1000, DBTime: 500 * time.Millisecond}
+	expensive.Work = SweepWork{ScanRows: 1000, SortRows: 1000, ReadSteps: 1000, Statements: map[string]SweepStatementWork{
+		"update items": {Count: 9, Arguments: 9, Write: true},
+	}}
+	var report strings.Builder
+	first := SweepResults{key: ok}
+	failures, diagnostics := CompareRouteSweepForCI(&report, first, SweepResults{key: expensive})
+	if len(failures) != 0 || len(diagnostics) != 1 || diagnostics[0].WriteTransactions == nil || !strings.Contains(report.String(), "DIAGNOSTIC: ") {
+		t.Fatalf("work must produce evidence without blocking: failures=%+v diagnostics=%+v", failures, diagnostics)
+	}
+	for _, want := range []string{sweepWriteVerdict, "client statement budget exceeded", sweepLoopVerdict, sweepCountVerdict,
+		sweepRowsVerdict, sweepScanVerdict, sweepSortVerdict, sweepStepsVerdict, sweepDBVerdict} {
+		if !strings.Contains(strings.Join(diagnostics[0].Verdicts, "; "), want) {
+			t.Errorf("work report lost %q: %+v", want, diagnostics)
+		}
+	}
+	expensive.ResponseTime = 2*time.Second + time.Nanosecond
+	failures, diagnostics = CompareRouteSweepForCI(io.Discard, first, SweepResults{key: expensive})
+	if len(failures) != 1 || !slices.Equal(failures[0].Verdicts, []string{"large " + sweepTimeVerdict}) || len(diagnostics) != 1 {
+		t.Fatalf("latency must block alongside work evidence: failures=%+v diagnostics=%+v", failures, diagnostics)
+	}
+	for _, status := range []int{http.StatusForbidden, http.StatusServiceUnavailable} {
+		failed := expensive
+		failed.Status, failed.ResponseTime = status, 0
+		for _, pair := range [][2]SweepSample{{ok, failed}, {failed, ok}} {
+			failures, diagnostics := CompareRouteSweepForCI(io.Discard, SweepResults{key: pair[0]}, SweepResults{key: pair[1]})
+			if len(failures) != 1 || len(diagnostics) != 1 || !strings.Contains(strings.Join(failures[0].Verdicts, "; "), "request failed (HTTP ") {
+				t.Fatalf("HTTP %d must block at either scale: failures=%+v diagnostics=%+v", status, failures, diagnostics)
+			}
+		}
+	}
+	if failures, _ := CompareRouteSweepForCI(io.Discard, first, nil); len(failures) != 1 {
+		t.Fatalf("missing coverage must block CI: %+v", failures)
+	}
+}
+
 func TestRouteSweepMaterialScaleBudgets(t *testing.T) {
 	small := SweepSample{Status: 200, Trace: TraceRecord{Queries: 10, Rows: 100, DBTime: 20 * time.Millisecond},
 		Work: SweepWork{ScanRows: 100, SortRows: 100, ReadSteps: 100}}

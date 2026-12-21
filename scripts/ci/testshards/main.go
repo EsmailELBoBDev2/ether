@@ -61,6 +61,7 @@ type line struct {
 	number      int
 	os, shard   string
 	custom      bool
+	noRace      bool
 	packages    []string
 	run, skip   *pattern
 	importPaths []string
@@ -206,10 +207,11 @@ func readTable(path string) ([]*line, error) {
 		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") {
 			continue
 		}
-		if len(fields) != 6 {
-			return nil, fmt.Errorf("%s:%d: want 6 fields (os shard timeout packages run skip), got %d", path, number, len(fields))
+		noRace := len(fields) == 7 && fields[0] == "linux" && fields[2] != "custom" && fields[6] == "no-race"
+		if len(fields) != 6 && !noRace {
+			return nil, fmt.Errorf("%s:%d: expected six fields (os shard timeout packages run skip) and an optional Linux no-race flag", path, number)
 		}
-		l := &line{number: number, os: fields[0], shard: fields[1], custom: fields[2] == "custom", packages: strings.Split(fields[3], ",")}
+		l := &line{number: number, os: fields[0], shard: fields[1], custom: fields[2] == "custom", noRace: noRace, packages: strings.Split(fields[3], ",")}
 		if _, ok := runners[l.os]; !ok {
 			return nil, fmt.Errorf("%s:%d: unknown os %q", path, number, l.os)
 		}

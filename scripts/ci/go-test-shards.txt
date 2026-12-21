@@ -53,10 +53,16 @@ linux    app-2-mi-mz                        20m      ./internal/app             
 # The bounded-backfill guard is over half of this shard (910 s in run
 # 50543042071); it runs on a runner of its own.
 # Run 50713188381 hit the 20m package cap while swap parity was still
-# active at 7m4s. The two swap parity tests each get their own runner.
+# active at 7m4s. The swap parity tests run apart from the other guards.
 linux    app-upgrade                        20m      ./internal/app                 ^Test(Upgrade|Online)  ^TestUpgradeWorkBeforeListeningIsConstant$|^TestOnlineUpgradeFromOlderReleasesMatchesOffline$|^TestOnlineBackfillChunksAreBounded$|^TestOnlineUpgradeBySwapsMatchesOfflineUpgrade$|^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$|^TestUpgradeFromReleaseWorkBeforeListeningIsConstant$
 linux    app-upgrade-swaps                  20m      ./internal/app                 ^TestOnlineUpgradeBySwapsMatchesOfflineUpgrade$  -
-linux    app-upgrade-older-swaps            20m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$  -
+# In run 50724862272 all four older swap upgrades hit the 20m cap while
+# still doing SQLite swap work. Give each a runner. The last row takes
+# v0.3.5 and any future SQLite release origins.
+linux    app-upgrade-older-swaps-v0248      20m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$/^v0\.2\.48$  -
+linux    app-upgrade-older-swaps-v0251      20m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$/^v0\.2\.51$  -
+linux    app-upgrade-older-swaps-v030       20m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$/^v0\.3\.0$   -
+linux    app-upgrade-older-swaps            20m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$  ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$/^v0\.(2\.48|2\.51|3\.0)$
 linux    app-upgrade-backfill               20m      ./internal/app                 ^TestOnlineBackfillChunksAreBounded$  -
 # One test that seeds and upgrades a library at 1x and 10x: 760-1010 s
 # under -race, and 20m in run 50524023763. It cannot be split further.

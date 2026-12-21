@@ -9,33 +9,57 @@ import (
 )
 
 func TestLinuxUpgradeSwapShards(t *testing.T) {
+	const appPackage = "./internal/app"
 	lines, err := readTable(filepath.Join("..", "..", "..", tablePath))
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	type selectors struct{ runSuffix, skipSuffix string }
 	for _, tc := range []struct {
-		shard string
-		name  string
+		name   string
+		shards map[string]selectors
 	}{
-		{"app-upgrade-swaps", "TestOnlineUpgradeBySwapsMatchesOfflineUpgrade"},
-		{"app-upgrade-older-swaps", "TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline"},
+		{
+			name:   "TestOnlineUpgradeBySwapsMatchesOfflineUpgrade",
+			shards: map[string]selectors{"app-upgrade-swaps": {}},
+		},
+		{
+			name: "TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline",
+			// Exact version components keep all descendants together. The
+			// catch-all excludes precisely those version subtrees.
+			shards: map[string]selectors{
+				"app-upgrade-older-swaps-v0248": {runSuffix: `/^v0\.2\.48$`},
+				"app-upgrade-older-swaps-v0251": {runSuffix: `/^v0\.2\.51$`},
+				"app-upgrade-older-swaps-v030":  {runSuffix: `/^v0\.3\.0$`},
+				"app-upgrade-older-swaps":       {skipSuffix: `/^v0\.(2\.48|2\.51|3\.0)$`},
+			},
+		},
 	} {
-		t.Run(tc.shard, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
+			base := "^" + tc.name + "$"
 			var selected []string
 			for _, l := range lines {
 				if l.os != "linux" {
 					continue
 				}
-				if l.shard == tc.shard && (l.custom || !slices.Equal(l.packages, []string{"./internal/app"}) || patternText(l.run) != "^"+tc.name+"$" || l.skip.set()) {
-					t.Errorf("%s must select exactly %s and all its subtests in ./internal/app", l, tc.name)
+				if want, ok := tc.shards[l.shard]; ok {
+					wantRun := base + want.runSuffix
+					wantSkip := ""
+					if want.skipSuffix != "" {
+						wantSkip = base + want.skipSuffix
+					}
+					if l.custom || !slices.Equal(l.packages, []string{appPackage}) || patternText(l.run) != wantRun || patternText(l.skip) != wantSkip {
+						t.Errorf("%s must run %s with -run %q and -skip %q, got packages %v, -run %q and -skip %q", l, appPackage, wantRun, wantSkip, l.packages, patternText(l.run), patternText(l.skip))
+					}
 				}
-				if (slices.Contains(l.packages, "./internal/app") || slices.Contains(l.packages, "./internal/app/...")) && (l.whole(tc.name) || l.some(tc.name)) {
+				if (slices.Contains(l.packages, appPackage) || slices.Contains(l.packages, appPackage+"/...")) && (l.whole(tc.name) || l.some(tc.name)) {
 					selected = append(selected, l.shard)
 				}
 			}
-			if !slices.Equal(selected, []string{tc.shard}) {
-				t.Errorf("%s selects %v, want only %s", tc.name, selected, tc.shard)
+			slices.Sort(selected)
+			if want := sortedKeys(tc.shards); !slices.Equal(selected, want) {
+				t.Errorf("%s is selected by %v, want one row for each of %v", tc.name, selected, want)
 			}
 		})
 	}

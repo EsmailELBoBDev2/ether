@@ -1060,7 +1060,8 @@ type remoteFile struct {
 	expiredGen      int          // guarded by mu, like gen
 	expiredAt       time.Time    // first rejection of expiredGen, guarded by mu
 	expiryAttempts  [2]time.Time // guarded by linkGate, oldest first
-	expiryRetryAt   time.Time    // guarded by linkGate
+	expiryRetryAt   time.Time    // suppresses renewal after failure, guarded by linkGate
+	torBoxHoldUntil time.Time    // retryable renewal failure only, guarded by linkGate
 	torBoxRenewals  int          // since the last working media response, guarded by mu
 	torBoxEdgeTried bool         // one alternate-edge probe per recovery, guarded by mu
 	hasMedia        atomic.Bool
@@ -1369,7 +1370,7 @@ func (f *remoteFile) renewExpiredLink(ctx context.Context, p Payload) (Payload, 
 	now := f.e.now()
 	torBox := f.torBoxMidPlay(p)
 	if torBox {
-		if err := f.waitTorBoxRenewal(ctx, now); err != nil {
+		if err := f.waitTorBoxRenewal(ctx, p, now); err != nil {
 			return p, err
 		}
 		now = f.e.now()
@@ -1404,11 +1405,11 @@ func (f *remoteFile) renewExpiredLink(ctx context.Context, p Payload) (Payload, 
 		// Concurrent reads must not each submit an add-on open or provider
 		// request after a renewal has already failed.
 		if torBox && !errors.Is(err, core.ErrOriginalLost) && !errors.Is(err, core.ErrArticleMissing) {
-			f.expiryRetryAt = f.e.now().Add(torBoxRenewalHold)
-			if retry := core.SourceRetryAt(err); retry.After(f.expiryRetryAt) {
-				f.expiryRetryAt = retry
+			f.torBoxHoldUntil = f.e.now().Add(torBoxRenewalHold)
+			if retry := core.SourceRetryAt(err); retry.After(f.torBoxHoldUntil) {
+				f.torBoxHoldUntil = retry
 			}
-			return p, torBoxLinkHold(f.expiryRetryAt, err)
+			return p, torBoxLinkHold(f.torBoxHoldUntil, err)
 		}
 		f.expiryRetryAt = now.Add(expiryRelinkWindow)
 		err = fmt.Errorf("debrid: could not renew the expired link for %s: %w: %w", p.Name(), core.ErrSourceUnavailable, sanitize(err))
@@ -1425,9 +1426,12 @@ func torBoxLinkHold(until time.Time, cause error) error {
 }
 
 // Only the shared renewal owner sleeps and spends an attempt.
-func (f *remoteFile) waitTorBoxRenewal(ctx context.Context, now time.Time) error {
+func (f *remoteFile) waitTorBoxRenewal(ctx context.Context, p Payload, now time.Time) error {
 	if now.Before(f.expiryRetryAt) {
-		return torBoxLinkHold(f.expiryRetryAt, core.ErrSourceUnavailable)
+		return fmt.Errorf("debrid: could not renew the expired link for %s: %w", p.Name(), core.ErrSourceUnavailable)
+	}
+	if now.Before(f.torBoxHoldUntil) {
+		return torBoxLinkHold(f.torBoxHoldUntil, core.ErrSourceUnavailable)
 	}
 	f.mu.Lock()
 	if f.torBoxRenewals >= 2 {

@@ -120,6 +120,90 @@ func TestTorBoxMidPlayLinkRejectionRecovery(t *testing.T) {
 	}
 }
 
+type failedRenewalProvider struct {
+	Provider
+	err   error
+	calls int
+}
+
+func (p *failedRenewalProvider) Link(context.Context, Handle) (DirectLink, error) {
+	p.calls++
+	return DirectLink{}, p.err
+}
+
+func TestTorBoxPermanentRenewalFailureDoesNotHoldFollowup(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		provider error
+		want     error
+	}{
+		{"original lost", core.ErrNotCached, core.ErrOriginalLost},
+		{"article missing", errFileMissing, core.ErrArticleMissing},
+		{"replacement size mismatch", nil, core.ErrSourceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const size = 4 << 20
+			ctx := t.Context()
+			clock := newClock()
+			h := newHarnessWithClock(t, size, clock.now, "torbox")
+			h.cacheEverywhere(testHash)
+			cfg := h.svc.Config()
+			cfg.ReadAheadChunks = -1
+			h.svc.UpdateConfig(cfg)
+			raw, err := h.svc.Acquire(ctx, torrentRelease("renewal"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			e := newFixtureEngine(h.svc, EngineOptions{Now: clock.now, BlockSize: testBlock, HedgeDelay: -1, Logger: h.svc.log})
+			defer e.Close()
+			source, err := e.Open(ctx, "renewal", raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer source.Close()
+			src := source.(*httpSource)
+			if _, err := src.ReadAtContext(ctx, make([]byte, 4096), 0); err != nil || !src.f.hasMedia.Load() {
+				t.Fatalf("initial read: %v", err)
+			}
+			entry := h.svc.entryByID("torbox-0")
+			failed := &failedRenewalProvider{Provider: entry.p, err: tc.provider}
+			if tc.provider != nil {
+				entry.p = failed
+			} else {
+				// Model a renewed payload whose file size disagrees with the
+				// size the reader committed to when playback began.
+				src.f.mu.Lock()
+				src.f.pl.Size--
+				src.f.mu.Unlock()
+			}
+			_, gen := src.f.payload()
+			src.f.markLinkExpired(gen)
+			clock.add(torBoxRenewalDelay)
+			_, _, err = src.f.link(ctx, false)
+			if !errors.Is(err, tc.want) || !core.SourceRetryAt(err).IsZero() {
+				t.Fatalf("first reader = %v, retry at %v, want %v with no retry time", err, core.SourceRetryAt(err), tc.want)
+			}
+			if tc.provider == nil && !strings.Contains(err.Error(), "different file size") {
+				t.Fatalf("did not exercise size mismatch: %v", err)
+			}
+			fake := h.provs["torbox-0"]
+			fake.mu.Lock()
+			calls := fake.calls["link"] + failed.calls
+			fake.mu.Unlock()
+			_, _, err = src.f.link(ctx, false)
+			if !errors.Is(err, core.ErrSourceUnavailable) || !core.SourceRetryAt(err).IsZero() {
+				t.Fatalf("follow-up reader = %v, retry at %v, want permanent suppression", err, core.SourceRetryAt(err))
+			}
+			fake.mu.Lock()
+			callsAfter := fake.calls["link"] + failed.calls
+			fake.mu.Unlock()
+			if callsAfter != calls {
+				t.Fatalf("follow-up reader issued another link request (%d -> %d)", calls, callsAfter)
+			}
+		})
+	}
+}
+
 // debridgeRig serves /v1/streams with the given ttl_seconds field and links
 // into a media server (or from link), on a settable clock.
 type debridgeRig struct {

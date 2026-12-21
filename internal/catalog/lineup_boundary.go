@@ -9,6 +9,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/flight"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 type browseBoundaryKey struct {
@@ -36,6 +37,7 @@ func (c *Catalog) NextLineupBoundary(ctx context.Context, now time.Time, availab
 
 func (c *Catalog) lineupBoundaries(ctx context.Context, now time.Time, availability config.Availability) titleUnionBoundaries {
 	b := c.homeBoundarySeeks(ctx)
+	b.seekNativeRelease = store.DialectOf(c.db) == store.Postgres
 	seek := func(query string, offset time.Duration, args ...any) {
 		bind := append(append([]any(nil), args...), now.Add(-offset).Unix(), int64(offset/time.Second))
 		b.add("SELECT ("+query+") + ? AS boundary", bind...)

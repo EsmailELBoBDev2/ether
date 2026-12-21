@@ -21,10 +21,11 @@ type titleUnionClock struct {
 }
 
 type titleUnionBoundaries struct {
-	releaseIndex string
-	parts        []string
-	args         []any
-	binds        [][]any
+	releaseIndex      string
+	seekNativeRelease bool
+	parts             []string
+	args              []any
+	binds             [][]any
 }
 
 func (b *titleUnionBoundaries) add(query string, args ...any) {
@@ -206,6 +207,18 @@ func (b *titleUnionBoundaries) releases(typ string, now, lag int64) {
 				typ, browsable, now-lag, lag)
 		}
 		return
+	}
+	if b.seekNativeRelease {
+		switch typ {
+		case "movie", "show", "season", "episode":
+			// Constant types let PostgreSQL use the release indexes for
+			// individual media types even with a generic plan. Each range
+			// only needs its first qualifying date.
+			b.add("SELECT (SELECT released_ts FROM catalog_titles WHERE type='"+typ+
+				"' AND release_known=1 AND adult=0 AND released_ts>? ORDER BY released_ts LIMIT 1)+? AS boundary",
+				now-lag, lag)
+			return
+		}
 	}
 	b.add("SELECT MIN(released_ts)+? AS boundary FROM catalog_titles WHERE type=? AND release_known=1 AND adult=0 AND released_ts>?", lag, typ, now-lag)
 }

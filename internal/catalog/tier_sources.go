@@ -37,13 +37,16 @@ const (
 	// touchScan is JSON or free text, scanned for rating-key-shaped
 	// integers and for TMDB ids written next to "tmdb".
 	touchScan
+	// touchArtworkTarget is a stored owner artwork target. Allocated child
+	// keys use the catalogue ancestry index to keep their actual show.
+	touchArtworkTarget
 )
 
 type touchSource struct {
 	table, column string
 	form          touchForm
 	// tierA sources are re-read for each removal batch, inside its
-	// transaction (touchKey and touchKeyText only: they are range-read).
+	// transaction (typed key sources only: they are range-read).
 	tierA bool
 	where string
 }
@@ -53,6 +56,8 @@ var tierTouchSources = []touchSource{
 	{table: "catalog_identity", column: "key", tierA: true, where: "provider='manual'"},
 	{table: "catalog_title_overrides", column: "key", tierA: true},
 	{table: "catalog_manual_artwork", column: "key", tierA: true},
+	{table: "artwork_mediux_application", column: "target", form: touchArtworkTarget, tierA: true},
+	{table: "artwork_mediux_asset", column: "target", form: touchArtworkTarget, tierA: true},
 	{table: "catalog_manual_sources", column: "key", tierA: true},
 	{table: "state_watch", column: "rating_key", tierA: true},
 	{table: "vela_download_jobs", column: "title", tierA: true},
@@ -249,6 +254,8 @@ var tierUntouchedTables = []string{
 	"vault_",
 	// Artwork data and its retention markers do not pin catalogue metadata.
 	"artwork_budget", "artwork_entries", "artwork_home_titles", "artwork_packs",
+	"artwork_mediux_preview",   // Temporary candidates before the owner applies artwork.
+	"artwork_owner_write_gate", // Singleton write sequence with no title reference.
 	// Connected media servers: settings, a revision counter, and the hide set
 	// rebuilt from each server's snapshot on sync. A hidden key only filters
 	// a title that is present, so none of them pins one.
@@ -459,6 +466,12 @@ func (t *tierTouched) addValue(form touchForm, v any) {
 		if n, ok := intValue(v); ok && ratingKeyShaped(n) {
 			t.add(core.RatingKey(n))
 		}
+	case touchArtworkTarget:
+		n, ok := intValue(v)
+		k := core.RatingKey(n)
+		if ok && (ratingKeyShaped(n) || k.Allocated() && (k.Kind() == core.KindMovie || k.Kind() == core.KindShow)) {
+			t.add(k)
+		}
 	case touchIDOrKey:
 		n, ok := intValue(v)
 		switch {
@@ -579,8 +592,12 @@ func (c *Catalog) collectTouched(ctx context.Context) (*tierTouched, map[string]
 
 func readTouchSource(ctx context.Context, db *sql.DB, src touchSource, into *tierTouched) error {
 	query := `SELECT DISTINCT ` + src.column + ` FROM ` + src.table
-	if src.form == touchScan {
+	switch src.form {
+	case touchScan:
 		query = `SELECT ` + src.column + ` FROM ` + src.table
+	case touchArtworkTarget:
+		query = `SELECT DISTINCT COALESCE(child.show_key, artwork.` + src.column + `) FROM ` + src.table + ` artwork
+			LEFT JOIN catalog_allocated_child child ON child.key=artwork.` + src.column
 	}
 	if src.where != "" {
 		query += ` WHERE ` + src.where
@@ -619,10 +636,19 @@ func recheckTierA(ctx context.Context, tx *sql.Tx, tables map[string]bool, range
 				lo, hi = strconv.FormatInt(int64(r.lo), 10), strconv.FormatInt(int64(r.hi), 10)
 			}
 			query := `SELECT ` + src.column + ` FROM ` + src.table + ` WHERE ` + src.column + ` BETWEEN ? AND ?`
+			args := []any{lo, hi}
 			if src.where != "" {
 				query += ` AND ` + src.where
 			}
-			rows, err := tx.QueryContext(ctx, query, lo, hi)
+			if src.form == touchArtworkTarget && r.hi >= core.ShowKey(0) && r.lo < core.SeasonKey(0, 0) {
+				// The allocated child's key is unrelated to the parent's
+				// range. Use the ancestry index to find artwork on these shows.
+				query += ` UNION SELECT child.show_key FROM ` + src.table + ` artwork
+					JOIN catalog_allocated_child child ON child.key=artwork.` + src.column + `
+					WHERE child.show_key BETWEEN ? AND ?`
+				args = append(args, lo, hi)
+			}
+			rows, err := tx.QueryContext(ctx, query, args...)
 			if err != nil {
 				return fmt.Errorf("catalog: tier migration: recheck %s.%s: %w", src.table, src.column, err)
 			}

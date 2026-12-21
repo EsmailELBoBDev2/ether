@@ -687,12 +687,16 @@ func (c *Catalog) removeTierBatch(ctx context.Context, tables map[string]bool, b
 // movies, its shows, and those shows' seasons and episodes.
 func tierBatchRanges(batch []tierGroup) []keyRange {
 	var movies, shows []core.RatingKey
+	var firstTMDB, lastTMDB int64 = math.MaxInt64, 0
 	for _, g := range batch {
 		switch g.head.Kind() {
 		case core.KindMovie:
 			movies = append(movies, g.head)
 		case core.KindShow:
 			shows = append(shows, g.head)
+			if id := g.head.TMDB(); id > 0 {
+				firstTMDB, lastTMDB = min(firstTMDB, id), max(lastTMDB, id)
+			}
 		}
 	}
 	var out []keyRange
@@ -700,11 +704,12 @@ func tierBatchRanges(batch []tierGroup) []keyRange {
 		out = append(out, keyRange{slices.Min(movies), slices.Max(movies)})
 	}
 	if len(shows) > 0 {
-		lo, hi := slices.Min(shows).TMDB(), slices.Max(shows).TMDB()
+		out = append(out, keyRange{slices.Min(shows), slices.Max(shows)})
+	}
+	if lastTMDB > 0 {
 		out = append(out,
-			keyRange{core.ShowKey(lo), core.ShowKey(hi)},
-			keyRange{core.SeasonKey(lo, 0), core.SeasonKey(hi, 9999)},
-			keyRange{core.EpisodeKey(lo, 0, 0), core.EpisodeKey(hi, 999, 9999)})
+			keyRange{core.SeasonKey(firstTMDB, 0), core.SeasonKey(lastTMDB, 9999)},
+			keyRange{core.EpisodeKey(firstTMDB, 0, 0), core.EpisodeKey(lastTMDB, 999, 9999)})
 	}
 	return out
 }

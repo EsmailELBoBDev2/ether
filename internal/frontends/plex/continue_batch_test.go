@@ -172,14 +172,20 @@ func TestProgressShelvesBatchManualLibraryMembership(t *testing.T) {
 						t.Fatalf("episode order = %v, want %v", got, want)
 					}
 				}
-				var reads int64
+				var reads, factBatches int64
 				for _, stmt := range stats.Statements() {
 					if strings.Contains(stmt.SQL, "(t.manual_type='' OR t.manual_library=?) AND t.type=?") {
 						reads += stmt.Count
 					}
+					if strings.Contains(stmt.SQL, "SELECT t.key,t.type FROM") && strings.Contains(stmt.SQL, "t.type IN ('season','episode')") {
+						factBatches += stmt.Count
+					}
 				}
 				if reads != 1 {
 					t.Fatalf("manual library membership reads = %d, want one for %d shows", reads, len(want))
+				}
+				if path == "/library/sections/2/onDeck" && method == http.MethodGet && factBatches != 1 {
+					t.Fatalf("cold On Deck fact batches = %d, want one for %d shows", factBatches, len(want))
 				}
 			})
 		}

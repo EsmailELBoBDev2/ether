@@ -23,7 +23,7 @@ type Continue struct {
 	WithOnDeckContext func(context.Context, []core.RatingKey) context.Context
 	// PrepareShowOnDeck batches the history candidates before selection. It
 	// runs after prefetching the parent titles.
-	PrepareShowOnDeck func(context.Context, []core.RatingKey)
+	PrepareShowOnDeck func(context.Context, []core.RatingKey) context.Context
 	// PrefetchTitles, when set, loads titles Visible will look up (the
 	// walk's shows) in one batch for the rest of the request.
 	PrefetchTitles func(context.Context, []core.RatingKey)
@@ -174,8 +174,9 @@ func (c Continue) advanceSeries(ctx context.Context, viewer *core.User, titles [
 		c.PrefetchTitles(ctx, shows)
 	}
 	if onDeck {
+		deckCtx := ctx
 		if c.PrepareShowOnDeck != nil {
-			c.PrepareShowOnDeck(ctx, shows)
+			deckCtx = c.PrepareShowOnDeck(ctx, shows)
 		}
 		type deckCandidate struct {
 			episode core.Title
@@ -185,7 +186,7 @@ func (c Continue) advanceSeries(ctx context.Context, viewer *core.User, titles [
 		var deck []deckCandidate
 		var episodes []core.Title
 		for _, h := range recent {
-			if ep, states := c.ShowOnDeck(ctx, showByEpisode[h.Key]); ep != nil {
+			if ep, states := c.ShowOnDeck(deckCtx, showByEpisode[h.Key]); ep != nil {
 				deck = append(deck, deckCandidate{*ep, states, h.ViewedAt})
 				episodes = append(episodes, *ep)
 			}

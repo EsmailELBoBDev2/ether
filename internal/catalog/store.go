@@ -598,7 +598,7 @@ const listCast = 3
 
 const episodeAirStampSQL = "COALESCE(p.air_ts,CASE WHEN e.earliest_ts=t.released_ts THEN 0 ELSE t.released_ts END)"
 
-func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx map[core.RatingKey][]int, args []any, set factSet) error {
+func (c *Catalog) readTitleFactRows(ctx context.Context, items []core.Title, idx map[core.RatingKey][]int, args []any, set factSet, visit func(titleFactRow) error) error {
 	keys := args
 	pg := store.DialectOf(c.db) == store.Postgres
 	var ph string
@@ -832,6 +832,24 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 		return err
 	}
 	defer rows.Close()
+	for rows.Next() {
+		var fact titleFactRow
+		if err := rows.Scan(&fact.key, &fact.tag, &fact.a, &fact.b, &fact.c, &fact.d, &fact.e, &fact.f, &fact.g, &fact.extra, &fact.cinema); err != nil {
+			return err
+		}
+		if err := visit(fact); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+type titleFactRow struct {
+	key                                     core.RatingKey
+	tag, a, b, c, d, e, f, g, extra, cinema string
+}
+
+func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx map[core.RatingKey][]int, args []any, set factSet) error {
 	credits := map[core.RatingKey][]creditFact{}
 	touched := map[core.RatingKey]bool{}
 	// Share immutable strings within this batch. The map dies with the
@@ -844,13 +862,9 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 		stringsByValue[value] = value
 		return value
 	}
-	for rows.Next() {
-		var key int64
-		var tag, a, b, ccol, d, e, f, g, extra, cinema string
-		if err := rows.Scan(&key, &tag, &a, &b, &ccol, &d, &e, &f, &g, &extra, &cinema); err != nil {
-			return err
-		}
-		k := core.RatingKey(key)
+	visit := func(fact titleFactRow) error {
+		k, tag := fact.key, fact.tag
+		a, b, ccol, d, e, f, g, extra, cinema := fact.a, fact.b, fact.c, fact.d, fact.e, fact.f, fact.g, fact.extra, fact.cinema
 		touched[k] = true
 		switch tag {
 		case "air_added":
@@ -945,11 +959,17 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 				}
 			}
 		}
+		return nil
 	}
-	if err := rows.Err(); err != nil {
+	args, err := c.applyProgressReleaseFacts(ctx, items, idx, args, set, visit)
+	if err != nil {
 		return err
 	}
-	_ = rows.Close()
+	if len(args) > 0 {
+		if err := c.readTitleFactRows(ctx, items, idx, args, set, visit); err != nil {
+			return err
+		}
+	}
 	for key := range touched {
 		for _, i := range idx[key] {
 			items[i].Genres = uniqueStrings(items[i].Genres)

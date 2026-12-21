@@ -73,6 +73,11 @@ func (s *Server) continueExperienceForSection(pr *Request, scope Section) fronte
 			return s.showOnDeck(ctx, pr, show, memo)
 		},
 	}
+	if facts, ok := s.catalog().(interface {
+		WithProgressReleaseFacts(context.Context, []frontend.RatingKey) context.Context
+	}); ok {
+		deckOpts.PrepareFallback = facts.WithProgressReleaseFacts
+	}
 	if order := s.episodeOrder(); order != nil {
 		deckOpts.PrepareOrder = func(ctx context.Context, shows []frontend.RatingKey) context.Context {
 			if !reqmemo.Active(ctx) {

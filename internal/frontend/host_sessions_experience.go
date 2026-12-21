@@ -2079,7 +2079,7 @@ type EpisodeBatchOptions struct {
 
 // ContinueDeck selects on-deck episodes per show.
 type ContinueDeck interface {
-	Prepare(ctx context.Context, shows []core.RatingKey)
+	Prepare(ctx context.Context, shows []core.RatingKey) context.Context
 	Select(ctx context.Context, show core.RatingKey) (*core.Title, map[core.RatingKey]core.WatchStatus)
 }
 
@@ -2092,6 +2092,7 @@ type ContinueDeckOptions struct {
 	Hydrate             func(context.Context, []core.RatingKey) []core.Title
 	Unavailable         func(context.Context, *core.Title) bool
 	PrepareAvailability func(context.Context, []core.Title) func(*core.Title) bool
+	PrepareFallback     func(context.Context, []core.RatingKey) context.Context
 	Fallback            func(context.Context, core.RatingKey, []core.Title, bool) (*core.Title, map[core.RatingKey]core.WatchStatus)
 }
 
@@ -2109,7 +2110,7 @@ type ContinueOptions struct {
 	PreloadRatings      func(context.Context, *core.User, []core.Title) context.Context
 	ShowOnDeck          func(context.Context, core.RatingKey) (*core.Title, map[core.RatingKey]core.WatchStatus)
 	WithOnDeckContext   func(context.Context, []core.RatingKey) context.Context
-	PrepareShowOnDeck   func(context.Context, []core.RatingKey)
+	PrepareShowOnDeck   func(context.Context, []core.RatingKey) context.Context
 	PrefetchTitles      func(context.Context, []core.RatingKey)
 	Filter              func(context.Context, *core.User, []core.Title) []core.Title
 	State               core.State

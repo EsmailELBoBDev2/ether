@@ -8,12 +8,15 @@ import { useAsync } from "../../../lib/hooks";
 import {
   BOTTOM_SHADE_DEFAULT,
   LOGO_BOX_DEFAULT,
+  TITLE_TEXT_DEFAULT,
+  TITLE_TEXT_LIMITS,
   TOP_SHADE_DEFAULT,
   withLayerSection,
   type DesignFont,
   type DesignLayers,
   type LogoBox,
   type Shade,
+  type TitleText,
 } from "../designLayers";
 
 /**
@@ -107,6 +110,32 @@ export function LayerFontControl({
   disabled?: boolean;
   onChange: (layers: DesignLayers | undefined) => void;
 }) {
+  return (
+    <DesignFontPicker
+      label={t("Label font")}
+      value={layers?.font ?? ""}
+      automatic
+      disabled={disabled}
+      onChange={(font) => onChange(withLayerSection(layers, "font", font || undefined))}
+    />
+  );
+}
+
+function DesignFontPicker({
+  label,
+  value,
+  automatic,
+  allowAnton,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  automatic?: boolean;
+  allowAnton?: boolean;
+  disabled?: boolean;
+  onChange: (font: string) => void;
+}) {
   const id = useId();
   const fonts = useAsync(
     async (signal) =>
@@ -114,32 +143,109 @@ export function LayerFontControl({
         .fonts ?? [],
     [],
   );
-  const current = layers?.font ?? "";
+  const choices = (fonts.data ?? []).filter((font) => allowAnton || font.id !== "anton");
+  if (allowAnton && !choices.some((font) => font.id === "anton")) {
+    choices.push({ id: "anton", label: "Anton", licence: "OFL-1.1" });
+  }
   const options = [
-    { value: "", label: t("Automatic") },
-    ...(fonts.data ?? []).map((f) => ({
+    ...(automatic ? [{ value: "", label: t("Automatic") }] : []),
+    ...choices.map((f) => ({
       value: f.id,
       label: f.label,
       hint: f.licence || undefined,
     })),
   ];
-  if (current && !options.some((o) => o.value === current))
-    options.push({ value: current, label: current, hint: t("Not installed") });
+  if (value && !options.some((o) => o.value === value))
+    options.push({ value, label: value, hint: fonts.loading ? undefined : t("Not installed") });
   return (
     <div className="space-y-1">
       <label htmlFor={id} className="block text-[11px] text-fg-muted">
-        {t("Label font")}
+        {label}
       </label>
       <SearchSelect
         id={id}
-        ariaLabel={t("Label font")}
-        value={current}
+        ariaLabel={label}
+        value={value}
         disabled={disabled}
         options={options}
-        onChange={(font) => onChange(withLayerSection(layers, "font", font || undefined))}
+        onChange={onChange}
         {...searchSelectLabels()}
       />
     </div>
+  );
+}
+
+export function TitleTextControls({
+  layers,
+  disabled,
+  onChange,
+}: {
+  layers: DesignLayers | undefined;
+  disabled?: boolean;
+  onChange: (layers: DesignLayers | undefined) => void;
+}) {
+  const enabled = layers?.titleText !== undefined;
+  const title = { ...TITLE_TEXT_DEFAULT, ...layers?.titleText };
+  const sectionLabel = t("Title when a logo is unavailable");
+  const set = (patch: TitleText) =>
+    onChange(withLayerSection(layers, "titleText", { ...title, ...patch }));
+  const fractions = [
+    { key: "size", label: t("Size") },
+    { key: "lineHeight", label: t("Line height") },
+    { key: "bottom", label: t("Bottom") },
+    { key: "shadow", label: t("Shadow offset") },
+  ] as const;
+  return (
+    <fieldset aria-label={sectionLabel} className="min-w-0 space-y-2.5">
+      <ToggleHeader
+        label={sectionLabel}
+        checked={enabled}
+        disabled={disabled}
+        onChange={(on) =>
+          onChange(withLayerSection(layers, "titleText", on ? TITLE_TEXT_DEFAULT : undefined))
+        }
+      />
+      {enabled ? (
+        <>
+          <DesignFontPicker
+            label={t("Font")}
+            value={title.font}
+            allowAnton
+            disabled={disabled}
+            onChange={(font) => set({ font })}
+          />
+          <LayerSwitch
+            label={t("Uppercase")}
+            checked={title.uppercase}
+            disabled={disabled}
+            onChange={(uppercase) => set({ uppercase })}
+          />
+          <div className="grid grid-cols-2 gap-2">
+            <ScrubNumber
+              label={t("Max lines")}
+              value={title.maxLines}
+              min={TITLE_TEXT_LIMITS.maxLines[0]}
+              max={TITLE_TEXT_LIMITS.maxLines[1]}
+              disabled={disabled}
+              onChange={(maxLines) => set({ maxLines: Math.round(maxLines) })}
+            />
+            {fractions.map(({ key, label }) => (
+              <ScrubNumber
+                key={key}
+                label={label}
+                value={pct(title[key])}
+                min={pct(TITLE_TEXT_LIMITS[key][0])}
+                max={pct(TITLE_TEXT_LIMITS[key][1])}
+                step={0.1}
+                unit="%"
+                disabled={disabled}
+                onChange={(v) => set({ [key]: frac(v) })}
+              />
+            ))}
+          </div>
+        </>
+      ) : null}
+    </fieldset>
   );
 }
 

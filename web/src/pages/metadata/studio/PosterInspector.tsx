@@ -65,7 +65,12 @@ import {
   updateCustomElement,
   updateObjectPlacement,
 } from "./elements";
-import { LayerFontControl, LogoBoxControls, ShadeBandControls } from "./DesignLayerControls";
+import {
+  LayerFontControl,
+  LogoBoxControls,
+  ShadeBandControls,
+  TitleTextControls,
+} from "./DesignLayerControls";
 import {
   DesignSectionControls,
   RatingsLayerControls,
@@ -1918,6 +1923,12 @@ export function PosterInspector({
             onChange={(logoSize) => commitPatch({ logoSize })}
           />
         ) : null}
+
+        <TitleTextControls
+          layers={settings.layers}
+          disabled={disabled}
+          onChange={(layers) => commitPatch({ layers })}
+        />
 
         <VisualCardGrid<"tinted" | "dark" | "none">
           label={t("Backdrop vignette")}

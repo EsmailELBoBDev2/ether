@@ -216,6 +216,7 @@ describe("Metadata poster studio", () => {
 
   it("keeps imported portrait layers editable and saves a one-layer change", async () => {
     const layers = {
+      titleText: { uppercase: false, shadow: 0 },
       topShade: {
         height: 0.25,
         opacity: 0.75,
@@ -255,6 +256,9 @@ describe("Metadata poster studio", () => {
     fireEvent.click(screen.getByRole("button", { name: "Review import" }));
     fireEvent.click(await screen.findByRole("button", { name: "Use design" }, WAIT));
 
+    expect(
+      within(inspectorRegion()).getByRole("switch", { name: "Title when a logo is unavailable" }),
+    ).toBeChecked();
     selectPaletteElement("Vignette");
     const toggle = () =>
       within(inspectorRegion()).getAllByRole("switch", { name: "Black shade with ribbon" })[0]!;
@@ -262,6 +266,15 @@ describe("Metadata poster studio", () => {
     fireEvent.click(toggle());
     const edited = {
       ...layers,
+      titleText: {
+        font: "anton",
+        uppercase: false,
+        maxLines: 2,
+        size: 0.14,
+        lineHeight: 0.85,
+        bottom: 0.285,
+        shadow: 0,
+      },
       info: { ...layers.info, color: "" },
       topShade: {
         height: 0.25,
@@ -286,6 +299,90 @@ describe("Metadata poster studio", () => {
       expect(saved).toMatchObject({ layers: edited });
       expect(saved).not.toHaveProperty("layers.topShade.plainWithRibbon");
     }, WAIT);
+  });
+
+  it("edits and clears title fallback settings independently of the clearlogo", async () => {
+    const logo = {
+      maxWidth: 0.7,
+      maxHeight: 0.24,
+      bottom: 0.28,
+      anchor: "bottom",
+      capHeight: 0.23,
+    };
+    const { fake } = renderAppWith("/metadata/artwork", (method, path) => {
+      if (path === "/collections/preview") return { items: [ARTWORK_TITLES[0]!], total: 1 };
+      if (method === "GET" && path === "/discovery/overlays/settings")
+        return { enabled: true, artworkMode: "textless", layers: { logo } };
+      if (path === "/discovery/overlays/fonts")
+        return {
+          fonts: [
+            { id: "oswald", label: "Oswald" },
+            { id: "anton", label: "Anton" },
+          ],
+        };
+    });
+    const group = await screen.findByRole(
+      "group",
+      { name: "Title when a logo is unavailable" },
+      WAIT,
+    );
+    const toggle = within(group).getByRole("switch");
+    expect(toggle).not.toBeChecked();
+    fireEvent.click(toggle);
+    const controls = within(group);
+    const number = (name: string) => controls.getByRole("spinbutton", { name });
+    expect(controls.getByRole("button", { name: "Font" })).toHaveTextContent("Anton");
+    expect(controls.getByRole("switch", { name: "Uppercase" })).toBeChecked();
+    for (const [name, value] of [
+      ["Max lines", 2],
+      ["Size", 14],
+      ["Line height", 85],
+      ["Bottom", 28.5],
+      ["Shadow offset", 0.6],
+    ] as const)
+      expect(number(name)).toHaveValue(value);
+    fireEvent.click(controls.getByRole("button", { name: "Font" }));
+    expect(await screen.findByRole("option", { name: /Anton/ }, WAIT)).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("option", { name: "Oswald" }, WAIT));
+    fireEvent.click(controls.getByRole("switch", { name: "Uppercase" }));
+    for (const [name, value] of [
+      ["Max lines", 3],
+      ["Size", 10.5],
+      ["Line height", 115],
+      ["Bottom", 9.5],
+      ["Shadow offset", 0],
+    ] as const)
+      fireEvent.change(number(name), { target: { value: String(value) } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    const saved = () => calls(fake, "PUT", "/discovery/overlays/settings").at(-1)?.body;
+    await waitFor(() =>
+      expect(saved()).toMatchObject({
+        artworkMode: "textless",
+        layers: {
+          logo,
+          titleText: {
+            font: "oswald",
+            uppercase: false,
+            maxLines: 3,
+            size: 0.105,
+            lineHeight: 1.15,
+            bottom: 0.095,
+            shadow: 0,
+          },
+        },
+      }),
+    );
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeDisabled());
+    fireEvent.click(controls.getByRole("switch", { name: "Title when a logo is unavailable" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(saved()).toMatchObject({ layers: { logo } });
+      expect(saved()).not.toHaveProperty("layers.titleText");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Label font" }));
+    expect(await screen.findByRole("option", { name: "Oswald" }, WAIT)).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /Anton/ })).toBeNull();
   });
 
   it("previews a preset without saving, compares originals, discards and persists the complete design", async () => {

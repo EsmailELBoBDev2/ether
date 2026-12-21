@@ -17,6 +17,36 @@ export type LogoBox = {
   shadow?: "soft" | "strong" | "wide";
 };
 
+/** Title styling for artwork without a clearlogo. Lengths are fractions of the
+ * poster height, except lineHeight, which is a multiplier of the text size. */
+export type TitleText = {
+  font?: string;
+  uppercase?: boolean;
+  maxLines?: number;
+  size?: number;
+  lineHeight?: number;
+  bottom?: number;
+  shadow?: number;
+};
+
+export const TITLE_TEXT_DEFAULT: Required<TitleText> = {
+  font: "anton",
+  uppercase: true,
+  maxLines: 2,
+  size: 0.14,
+  lineHeight: 0.85,
+  bottom: 0.285,
+  shadow: 0.006,
+};
+
+export const TITLE_TEXT_LIMITS = {
+  maxLines: [1, 4],
+  size: [0.02, 0.2],
+  lineHeight: [0.7, 1.5],
+  bottom: [0, 0.85],
+  shadow: [0, 0.03],
+} as const;
+
 export type Shade = {
   height: number;
   opacity: number;
@@ -153,6 +183,7 @@ export type DesignLayers = {
   /** Font id from GET /discovery/overlays/fonts; absent keeps today's font. */
   font?: string;
   logo?: LogoBox;
+  titleText?: TitleText;
   topShade?: Shade;
   bottomShade?: Shade;
   info?: InfoLine;
@@ -192,6 +223,21 @@ function normalizeLogo(v: unknown): LogoBox | undefined {
     anchor: o.anchor === "bottom" ? "bottom" : "center",
     capHeight: num(o.capHeight, 0.02, 1, d.capHeight),
     shadow: pick(o.shadow, [undefined, "soft", "strong", "wide"], undefined),
+  };
+}
+
+function normalizeTitleText(v: unknown): Required<TitleText> | undefined {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+  const o = v as TitleText;
+  const d = TITLE_TEXT_DEFAULT;
+  return {
+    font: (typeof o.font === "string" && o.font.trim()) || d.font,
+    uppercase: typeof o.uppercase === "boolean" ? o.uppercase : d.uppercase,
+    maxLines: Math.round(num(o.maxLines, ...TITLE_TEXT_LIMITS.maxLines, d.maxLines)),
+    size: num(o.size, ...TITLE_TEXT_LIMITS.size, d.size),
+    lineHeight: num(o.lineHeight, ...TITLE_TEXT_LIMITS.lineHeight, d.lineHeight),
+    bottom: num(o.bottom, ...TITLE_TEXT_LIMITS.bottom, d.bottom),
+    shadow: num(o.shadow, ...TITLE_TEXT_LIMITS.shadow, d.shadow),
   };
 }
 
@@ -334,6 +380,8 @@ export function normalizeDesignLayers(v: unknown): DesignLayers | undefined {
   if (typeof o.font === "string" && o.font) out.font = o.font;
   const logo = normalizeLogo(o.logo);
   if (logo) out.logo = logo;
+  const titleText = normalizeTitleText(o.titleText);
+  if (titleText) out.titleText = titleText;
   const top = normalizeShade(o.topShade, TOP_SHADE_DEFAULT);
   if (top) out.topShade = top;
   const bottom = normalizeShade(o.bottomShade, BOTTOM_SHADE_DEFAULT);

@@ -88,10 +88,12 @@ type BrowseQuery struct {
 
 // BrowsePage is a keyset page of plugin items.
 type BrowsePage struct {
-	Items      []core.KindItem `json:"items"`
-	Total      int             `json:"total"`
-	TotalExact bool            `json:"-"`
-	NextCursor string          `json:"nextCursor,omitempty"`
+	Items            []core.KindItem `json:"items"`
+	Total            int             `json:"total"`
+	TotalExact       bool            `json:"-"`
+	NextCursor       string          `json:"nextCursor,omitempty"`
+	Retained         bool            `json:"-"`
+	admissionPending bool
 }
 
 // FacetCount is a single facet value and item count.
@@ -221,6 +223,7 @@ type browseDriver struct {
 type browseQueryPlan struct {
 	driver           *browseDriver
 	collectionDriver *browseDriver
+	admissionPending bool
 	shelfAdmission   shelfAdmissionRead
 	shelfDigital     *shelfDigitalRelease
 	collectionID     int64
@@ -628,7 +631,7 @@ func (s *Service) buildBrowsePlan(
 				}
 				if admission.building {
 					core.ReportHomeWorkPending(ctx)
-					return browseQueryPlan{empty: true, viewerID: viewerID}, nil
+					return browseQueryPlan{empty: true, admissionPending: true, viewerID: viewerID}, nil
 				}
 				if admission.served && len(admission.cells) == 0 {
 					return browseQueryPlan{empty: true, viewerID: viewerID}, nil
@@ -807,7 +810,7 @@ func (s *Service) buildBrowsePlan(
 		}
 		if admission.building {
 			core.ReportHomeWorkPending(ctx)
-			return browseQueryPlan{empty: true, viewerID: viewerID}, nil
+			return browseQueryPlan{empty: true, admissionPending: true, viewerID: viewerID}, nil
 		}
 		if admission.served && len(admission.cells) == 0 {
 			return browseQueryPlan{empty: true, viewerID: viewerID}, nil
@@ -1008,7 +1011,7 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 	}
 	if plan.empty {
 		if q.NoTotal && !q.CheapTotal {
-			return BrowsePage{Items: []core.KindItem{}, Total: 0, TotalExact: false}, nil
+			return BrowsePage{Items: []core.KindItem{}, admissionPending: plan.admissionPending}, nil
 		}
 		return BrowsePage{Items: []core.KindItem{}, Total: 0, TotalExact: true}, nil
 	}

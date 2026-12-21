@@ -118,7 +118,7 @@ func (s *Service) BrowseBatch(ctx context.Context, queries []BrowseQuery) ([]Bro
 			}
 			if plan.empty {
 				e.empty = true
-				out[e.idx] = BrowsePage{Items: []core.KindItem{}}
+				out[e.idx] = BrowsePage{Items: []core.KindItem{}, admissionPending: plan.admissionPending}
 				continue
 			}
 			e.plan = plan

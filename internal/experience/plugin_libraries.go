@@ -34,6 +34,7 @@ type PluginBrowsePage struct {
 	Total      int
 	TotalExact bool
 	NextCursor string
+	Retained   bool
 }
 
 // PluginItemView is a projected plugin item with its owning library, raw art
@@ -3195,7 +3196,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 		}
 	}
 	readCtx = context.WithValue(readCtx, pluginShelfPolicyKey{}, policy)
-	pending := false
+	pending, retained := false, false
 	if v.ID > 0 {
 		_, preview := ctx.Value(pluginRowsTimeKey{}).(time.Time)
 		raw, _ := json.Marshal([]any{"plugin-shelf-v1", v.ID, v.UUID, v.CreatedAt, v.IsOwner,
@@ -3308,7 +3309,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 		if rows == nil {
 			rows = []frontend.Row{}
 		}
-		return frontend.PluginShelfRows{Rows: rows, Pending: pending}, declaredShelves, isDefaultTab, nil
+		return frontend.PluginShelfRows{Rows: rows, Pending: pending, Retained: retained}, declaredShelves, isDefaultTab, nil
 	}
 
 	// The library's own rows every page can place (Recently added, New,
@@ -3379,6 +3380,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 		results := make([]core.Page, len(pages))
 		for i, page := range pages {
 			results[i] = core.Page{Items: page.Items, Total: page.Total, TotalExact: page.TotalExact}
+			retained = retained || page.Retained
 		}
 		return results, nil
 	}

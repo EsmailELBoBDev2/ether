@@ -1,8 +1,12 @@
 package pluginitems
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
@@ -68,6 +72,12 @@ func TestShelfPublicationRestartsAndRechecksCandidates(t *testing.T) {
 				pages, err := g.s.BrowseShelfPages(readCtx, scope, persist, []BrowseQuery{q})
 				if err != nil || len(pages) != 1 {
 					t.Fatalf("browse %s: %v %v", scope, pages, err)
+				}
+				if pending && (pages[0].NextCursor != "" || pages[0].TotalExact || pages[0].Retained != (len(pages[0].Items) > 0)) {
+					t.Fatalf("pending %s carried an exact page or wrong retention state: %+v", scope, pages[0])
+				}
+				if !pending && len(pages[0].Items) == q.Limit && pages[0].NextCursor == "" {
+					t.Fatalf("ready %s lost the catalogue cursor", scope)
 				}
 				return pages[0].Items, pending
 			}
@@ -145,4 +155,54 @@ func TestShelfPublicationRestartsAndRechecksCandidates(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestShelfPublicationCoalescesAndRetriesOpaqueRevisions(t *testing.T) {
+	g := newShelfGuard(t)
+	viewer := g.viewer()
+	policy := g.count(`SELECT generation FROM viewer_policy_generation WHERE id=1`)
+	observed := time.Now().UnixMilli()
+	queue := func(revision uint64, at int64, durableDigest string, n int) {
+		t.Helper()
+		g.s.queueShelfPublication("same-tab", viewer, policy, revision, at, durableDigest,
+			[]BrowsePage{{Items: []core.KindItem{{Ref: shelfGuardRef(n), Key: core.PluginKey(int64(n))}}}})
+	}
+	read := func(want int) string {
+		t.Helper()
+		var digest, raw string
+		if err := g.db.QueryRowContext(g.ctx, `SELECT digest,refs FROM plugin_shelf_publications WHERE scope='same-tab'`).Scan(&digest, &raw); err != nil {
+			t.Fatal(err)
+		}
+		var refs [][]shelfPublishedItem
+		if err := json.Unmarshal([]byte(raw), &refs); err != nil || len(refs) != 1 || len(refs[0]) != 1 || refs[0][0].Ref != shelfGuardRef(want) {
+			t.Fatalf("publication = %s, want candidate %d (decode: %v)", raw, want, err)
+		}
+		return digest
+	}
+	g.exec(`UPDATE plugin_catalogue_revision SET revision=100 WHERE id=1`)
+	queue(100, observed, "", 1)
+	g.drain()
+	firstDigest := read(1)
+
+	// A newer catalogue state may have a numerically smaller revision.
+	// A replacement queued before the writer runs must be the one committed.
+	g.exec(`UPDATE plugin_catalogue_revision SET revision=10 WHERE id=1`)
+	queue(10, observed+1, firstDigest, 2)
+	g.exec(`UPDATE plugin_catalogue_revision SET revision=1 WHERE id=1`)
+	queue(1, observed+2, firstDigest, 3)
+	g.drain()
+	latestDigest := read(3)
+
+	// Work cancelled before its writer turn leaves no durable receipt for
+	// the new result. A later complete read is eligible to publish it again.
+	queue(1, observed+3, latestDigest, 4)
+	cancelled, cancel := context.WithCancel(g.ctx)
+	cancel()
+	if err := store.DrainOnlineWork(cancelled, g.db); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled publication = %v", err)
+	}
+	read(3)
+	queue(1, observed+4, latestDigest, 4)
+	g.drain()
+	read(4)
 }

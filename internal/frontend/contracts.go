@@ -323,6 +323,8 @@ type PluginShelfRows struct {
 	ScanTruncated bool
 	// Pending means deferred catalogue work can change these rows.
 	Pending bool
+	// Retained means the current policy admitted saved candidates while pending.
+	Retained bool
 }
 
 // RowEntryKind identifies a neutral entry independently of wire formats.

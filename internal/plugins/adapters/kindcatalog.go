@@ -912,6 +912,7 @@ func (c *KindCatalog) BrowseBatch(ctx context.Context, lib core.Library, queries
 			Total:      p.Total,
 			TotalExact: p.TotalExact,
 			NextCursor: p.NextCursor,
+			Retained:   p.Retained,
 		}
 	}
 	return out, nil
@@ -987,6 +988,7 @@ func (c *KindCatalog) Browse(ctx context.Context, lib core.Library, q frontend.I
 		Total:      page.Total,
 		TotalExact: page.TotalExact,
 		NextCursor: page.NextCursor,
+		Retained:   page.Retained,
 	}, nil
 }
 

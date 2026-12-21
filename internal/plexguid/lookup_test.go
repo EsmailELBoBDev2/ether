@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +16,108 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
+
+func TestCachedManySQLiteUsesOneCurrentProofPerKey(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "plexguid.db")
+	db, err := store.OpenPath(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	s := New(db, Options{})
+	t.Cleanup(s.Close)
+
+	const movie = "plex://movie/5d7768265af944001f1f6976"
+	const other = "plex://movie/5d7768265af944001f1f6977"
+	const child = "plex://episode/5d7768265af944001f1f6978"
+	const current = 2
+	allocated, ok := core.AllocatedKey(core.KindEpisode, 1)
+	if !ok {
+		t.Fatal("could not make an allocated episode key")
+	}
+	now := time.Now()
+	cases := []struct {
+		key      core.RatingKey
+		guid     string
+		proof    string
+		verified string
+		rule     int
+		checked  int64
+		want     string
+	}{
+		{core.MovieKey(550), movie, movie, movie, current, now.Unix(), movie},
+		{core.MovieKey(551), movie, movie, "", current, now.Unix(), movie},
+		{core.MovieKey(552), movie, "", "", 0, now.Unix(), ""},
+		{core.MovieKey(553), movie, movie, movie, 0, now.Unix(), ""},
+		{core.MovieKey(554), movie, other, movie, current, now.Unix(), ""},
+		{core.MovieKey(555), movie, movie, other, current, now.Unix(), ""},
+		{core.MovieKey(556), movie, movie, movie, current, now.Add(-cacheTTL).Unix(), ""},
+		{core.MovieKey(557), "", "", "", 0, now.Unix(), ""},
+		{allocated, child, child, child, current, now.Unix(), ""},
+	}
+	// A peer outside this page still makes the allocated child's GUID ambiguous.
+	if _, err := db.ExecContext(ctx, `INSERT INTO plexguid_mappings(rating_key,guid,checked_at) VALUES(?,?,?)`,
+		core.EpisodeKey(550, 1, 1), child, now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	var keys []core.RatingKey
+	want := make(map[core.RatingKey]string)
+	for _, tc := range cases {
+		keys = append(keys, tc.key)
+		if _, err := db.ExecContext(ctx, `INSERT INTO plexguid_mappings(rating_key,guid,checked_at) VALUES(?,?,?)`,
+			tc.key, tc.guid, tc.checked); err != nil {
+			t.Fatal(err)
+		}
+		if tc.proof != "" {
+			if _, err := db.ExecContext(ctx, `INSERT INTO plexguid_identity(rating_key,guid,credits_rule) VALUES(?,?,?)`,
+				tc.key, tc.proof, tc.rule); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if tc.verified != "" {
+			if _, err := db.ExecContext(ctx, `INSERT INTO plexguid_verified(rating_key,guid) VALUES(?,?)`,
+				tc.key, tc.verified); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if tc.want != "" {
+			want[tc.key] = tc.want
+		}
+	}
+	for id := int64(1); id <= 256; id++ {
+		keys = append(keys, core.MovieKey(id))
+	}
+	measured, stats := store.WithQueryStats(ctx)
+	if got := s.CachedMany(measured, append(keys, 0, keys[0])); !maps.Equal(got, want) {
+		t.Fatalf("batch proofs = %v, want %v", got, want)
+	}
+	statements := stats.Statements()
+	if stats.Reads() != 1 || stats.Writes() != 0 || len(statements) != 1 {
+		t.Fatalf("batch issued %d reads and %d writes", stats.Reads(), stats.Writes())
+	}
+
+	reader, err := store.OpenSQLitePlanReader(path, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	source, arg := store.IntegerKeyRows(store.SQLite, keys)
+	args := []any{arg, now.Add(-cacheTTL).Unix()}
+	previous := `SELECT m.rating_key,m.guid, ` + identityExists + `, ` + staleCreditsRule + `, ` + childGUIDCollision +
+		` FROM plexguid_mappings m WHERE m.rating_key IN (` + source + `) AND m.checked_at>? AND ` + identityVerified
+	oldSteps, err := store.SQLiteStatementSteps(ctx, reader, previous, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps, err := store.SQLiteStatementSteps(ctx, reader, statements[0].SQL, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if steps >= oldSteps {
+		t.Fatalf("GUID batch used %d VM steps, previous query used %d", steps, oldSteps)
+	}
+}
 
 func TestLookupVerifiedIdentity(t *testing.T) {
 	const movie = "plex://movie/5d7768265af944001f1f6976"

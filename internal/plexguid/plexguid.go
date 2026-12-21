@@ -429,38 +429,41 @@ func (s *Service) CachedMany(ctx context.Context, keys []core.RatingKey) map[cor
 	}
 	cutoff := time.Now().Add(-cacheTTL).Unix()
 	out := make(map[core.RatingKey]string, len(uniq))
-	source, arg := store.IntegerKeyRows(store.DialectOf(s.db), uniq)
-	rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT m.rating_key,m.guid, `+identityExists+`, `+staleCreditsRule+`, `+childGUIDCollision+` FROM plexguid_mappings m WHERE m.rating_key IN (`+source+`) AND m.checked_at>? AND `+identityVerified, arg, cutoff)
+	dialect := store.DialectOf(s.db)
+	source, arg := store.IntegerKeyRows(dialect, uniq)
+	from := `plexguid_mappings m JOIN plexguid_identity i ON i.rating_key=m.rating_key`
+	keyFilter := `m.rating_key IN (` + source + `) AND `
+	if dialect == store.SQLite {
+		// Walk the distinct input keys and probe both primary keys in order.
+		from = `(` + source + `) keys
+			CROSS JOIN plexguid_mappings m ON m.rating_key=keys.value
+			CROSS JOIN plexguid_identity i ON i.rating_key=m.rating_key`
+		keyFilter = ""
+	}
+	// A current matching proof is required either way, so use its one row
+	// for both identity and credit checks. An older verification row may
+	// be absent, but when present it must still agree with the proof.
+	query := `SELECT m.rating_key,m.guid FROM ` + from + `
+		LEFT JOIN plexguid_verified v ON v.rating_key=m.rating_key
+		WHERE ` + keyFilter + `m.checked_at>? AND m.guid<>''
+			AND i.guid=m.guid AND i.credits_rule=2
+			AND (v.rating_key IS NULL OR v.guid=m.guid)
+			AND NOT ` + childGUIDCollision
+	rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), query, arg, cutoff)
 	if err != nil {
 		return out
 	}
-	type candidate struct {
-		key          core.RatingKey
-		guid         string
-		hasIdentity  bool
-		staleCredits bool
-		collision    bool
-	}
-	var cands []candidate
 	for rows.Next() {
-		var rk int64
+		var key core.RatingKey
 		var guid string
-		var hasIdentity, staleCredits, collision bool
-		if err := rows.Scan(&rk, &guid, &hasIdentity, &staleCredits, &collision); err == nil && guid != "" {
-			cands = append(cands, candidate{key: core.RatingKey(rk), guid: guid, hasIdentity: hasIdentity, staleCredits: staleCredits, collision: collision})
+		if err := rows.Scan(&key, &guid); err == nil {
+			out[key] = guid
 		}
 	}
 	if err := rows.Err(); err != nil {
 		slog.Default().Warn("plexguid: cached mappings not fully loaded", "err", err)
 	}
 	_ = rows.Close()
-	for _, c := range cands {
-		// Old proofs must be re-verified (on use) before being exposed.
-		if !c.hasIdentity || c.staleCredits || c.collision {
-			continue
-		}
-		out[c.key] = c.guid
-	}
 	return out
 }
 

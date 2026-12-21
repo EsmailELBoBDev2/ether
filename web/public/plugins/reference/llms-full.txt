@@ -1116,8 +1116,8 @@ the `catalog_provider` / `kind_resolver` capabilities (plus optional
 }
 ```
 
-Rules that will bite if ignored: at least one level must be
-`playable` or `launchable`. Facet fields must be `indexed` (except `people`, which is
+At least one level must be `playable` or `launchable` unless the kind
+declares `"metadataOnly": true`. Facet fields must be `indexed` (except `people`, which is
 always indexed); `enum` fields declare a closed `enum` list, while
 `strings` fields may declare an optional `values` vocabulary shown in the
 rules editor even before any item carries them; field keys may not reuse
@@ -1130,6 +1130,20 @@ library facet pickers. Existing rules, stored values, and indexed lookups
 through `kinds.browse` still work. Add this flag on an update to keep a
 retired field declared while the plugin stops writing it, or set it on an
 internal lookup field the plugin continues to populate.
+
+### Metadata-only kinds
+
+Set `"metadataOnly": true` on a kind that provides records such as a people
+directory. Leave playback and launch disabled on every level and omit built-in
+app mappings and live playback tabs. The library supports catalogue sync,
+indexed fields, owner browse, and any declared frontend adapter. Ether keeps it
+out of built-in apps even when an earlier owner setting enabled publication.
+
+A legacy kind can become metadata-only and clear its playback and launch flags
+in place. Keep the same kind key, level structure, and field declarations.
+Existing IDs, sequences, and viewer state survive. Ether stops opening stored
+playback sources from that library. Continue to declare protocol 1 and set the
+package's `minEther` to the first Ether version that supports `metadataOnly`.
 
 ### Sort by an indexed field
 
@@ -9956,6 +9970,7 @@ type CommandMeta struct {
 | `searchCategories` | `[]int` | may be omitted (see validation for conditions) |  |
 | `label` | `string` | emitted (validation may require a value) |  |
 | `media` | `string` | may be omitted (see validation for conditions) | video\|music\|audiobook\|book\|podcast\|photo |
+| `metadataOnly` | `bool` | may be omitted (see validation for conditions) | catalogue and adapters only; all levels lack playback and launch |
 | `library` | `KindLibraryDecl` | may be omitted (see validation for conditions) |  |
 | `levels` | `[]KindLevel` | emitted (validation may require a value) | 1..5, first is the root |
 | `fields` | `[]KindField` | may be omitted (see validation for conditions) |  |
@@ -9978,7 +9993,8 @@ type MediaKindMeta struct {
 	Key              string             `json:"key"` // ^[a-z][a-z0-9-]{0,31}$, unique in the plugin
 	SearchCategories []int              `json:"searchCategories,omitempty"`
 	Label            string             `json:"label"`
-	Media            string             `json:"media,omitempty"` // video|music|audiobook|book|podcast|photo
+	Media            string             `json:"media,omitempty"`        // video|music|audiobook|book|podcast|photo
+	MetadataOnly     bool               `json:"metadataOnly,omitempty"` // catalogue and adapters only; all levels lack playback and launch
 	Library          KindLibraryDecl    `json:"library,omitzero"`
 	Levels           []KindLevel        `json:"levels"`           // 1..5, first is the root
 	Fields           []KindField        `json:"fields,omitempty"` //
@@ -18282,8 +18298,8 @@ func parseDataArchive(ctx context.Context, rc io.ReadSeeker, ra *archiveIOBudget
 			files[i] = dataZIPMember{offset: offset, packed: int64(f.CompressedSize64), size: f.UncompressedSize64, crc: f.CRC32, method: f.Method, dir: f.FileInfo().IsDir(), verifyCRC: f.Flags&8 != 0 || f.CRC32 != 0}
 			a.members = append(a.members, ArchiveMember{Index: i, Name: f.Name, Size: f.UncompressedSize64})
 		}
-		a.bind = func(_ context.Context, ra *archiveIOBudget, _ RuntimeLimits) func(int) (io.ReadCloser, error) {
-			return func(i int) (io.ReadCloser, error) { return files[i].open(ra) }
+		a.bind = func(_ context.Context, ra *archiveIOBudget, limits RuntimeLimits) func(int) (io.ReadCloser, error) {
+			return func(i int) (io.ReadCloser, error) { return files[i].open(ra, limits) }
 		}
 	}
 	var total uint64
@@ -18400,18 +18416,27 @@ type dataZIPMember struct {
 ## Source: internal/plugins/host_archive.go#dataZIPMember.open
 
 ``````
-func (f dataZIPMember) open(ra io.ReaderAt) (io.ReadCloser, error) {
+func (f dataZIPMember) open(ra io.ReaderAt, limits RuntimeLimits) (io.ReadCloser, error) {
 	if f.dir {
 		return nil, fmt.Errorf("plugins: cannot open an archive directory")
 	}
 	section := io.NewSectionReader(ra, f.offset, f.packed)
 	var r io.ReadCloser
-	if f.method == zip.Deflate {
+	switch f.method {
+	case zip.Deflate:
 		r = newPooledFlateReader(section)
-	} else {
+	case container.ZIPMethodZstd:
+		var err error
+		r, err = container.NewZIPZstdReader(section, uint64(archiveMemory(limits)/4))
+		if err != nil {
+			return nil, err
+		}
+	case zip.Store:
 		r = io.NopCloser(section)
+	default:
+		return nil, zip.ErrAlgorithm
 	}
-	return &dataZIPChecksum{ReadCloser: r, hash: crc32.NewIEEE(), size: f.size, crc: f.crc, verifyCRC: f.verifyCRC}, nil
+	return &dataZIPChecksum{ReadCloser: r, hash: crc32.NewIEEE(), size: f.size, crc: f.crc, verifyCRC: f.verifyCRC || f.method == container.ZIPMethodZstd}, nil
 }
 ``````
 
@@ -20570,7 +20595,7 @@ func validateDataZIPMembers(z *zip.Reader, size int64, limits RuntimeLimits) err
 		if !f.FileInfo().IsDir() && !f.Mode().IsRegular() {
 			return fmt.Errorf("plugins: unsupported ZIP member type")
 		}
-		if f.Flags&1 != 0 || (f.Method != zip.Store && f.Method != zip.Deflate) {
+		if f.Flags&1 != 0 || !archive.ZIPMethodSupported(f.Method) {
 			return fmt.Errorf("plugins: encrypted or unsupported ZIP member")
 		}
 		if f.CompressedSize64 > uint64(size) || f.UncompressedSize64 > uint64(limits.ArchiveMemberBytes) || (f.UncompressedSize64 > 0 && (f.CompressedSize64 == 0 || (f.CompressedSize64 <= ^uint64(0)/maxArchiveRatio && f.UncompressedSize64 > f.CompressedSize64*maxArchiveRatio))) {
@@ -29643,7 +29668,7 @@ func CheckKindProvider(ctx context.Context, decl plugins.MediaKindMeta, hasResol
 	if childCoverageIncomplete {
 		out = append(out, Issue{Rule: "kinds-coverage", Field: browsePath, Message: "Some items' children did not fit in this check"})
 	}
-	if hasResolver {
+	if hasResolver && !decl.MetadataOnly {
 		if playable == nil {
 			out = append(out, Issue{Rule: "kinds-sample", Field: browsePath, Message: "The browse sample had no playable item, so playback could not be checked"})
 		} else {
@@ -33604,9 +33629,12 @@ func validateMediaKind(m Manifest, k MediaKindMeta, base string, hasProvider boo
 		}
 		if lv.Playable || lv.Launchable {
 			playable = true
+			if k.MetadataOnly {
+				add(lbase, "metadata-only levels cannot be playable or launchable")
+			}
 		}
 	}
-	if len(k.Levels) > 0 && !playable {
+	if len(k.Levels) > 0 && !playable && !k.MetadataOnly {
 		add(base+".levels", "at least one level must be playable or launchable")
 	}
 	for j, lv := range k.Levels {
@@ -33893,6 +33921,9 @@ func validateMediaKind(m Manifest, k MediaKindMeta, base string, hasProvider boo
 					add(tbase+".shelves", "only recommended tabs may set shelves")
 				}
 			case "live":
+				if k.MetadataOnly {
+					add(tbase+".kind", "metadata-only kinds cannot declare live playback tabs")
+				}
 				if tab.Facet != "" {
 					add(tbase+".facet", "only collections or people tabs may set facet")
 				}
@@ -34074,6 +34105,10 @@ func validatePresentations(m Manifest, k MediaKindMeta, base string, levelKeys m
 	}
 	if p.Silo != nil {
 		protocols++
+	}
+	if k.MetadataOnly && protocols > 0 {
+		add(base, "metadata-only kinds cannot declare a built-in app presentation")
+		return
 	}
 	if p.AdapterOnly {
 		if protocols > 0 {
@@ -34575,8 +34610,9 @@ func (k MediaKindMeta) DeclHash() string {
 // and art roles, and may change labels, presentations, browse, cache
 // and match defaults, but it may not drop or rename a kind, drop or
 // retype a field, shrink an enum, drop a field's index, or remove,
-// reorder or re-flag a level. A caller that gets an error refuses the
-// upgrade unless the owner chose to replace the library contents.
+// reorder or re-flag a level. A kind can retire playback and launch in place
+// by becoming metadata-only. Other incompatible upgrades need the owner's
+// consent to replace the library contents.
 func ValidateMediaKindsUpgrade(prev, next []MediaKindMeta) error {
 	var f []FieldError
 	add := func(field, msg string) { f = append(f, FieldError{field, msg}) }
@@ -34601,7 +34637,8 @@ func ValidateMediaKindsUpgrade(prev, next []MediaKindMeta) error {
 			if nl.Key != lv.Key {
 				add(lbase+".key", "levels cannot be removed or reordered; add new levels at the end")
 			}
-			if nl.Playable != lv.Playable || nl.Launchable != lv.Launchable || nl.Container != lv.Container {
+			retiringPlayback := !old.MetadataOnly && nk.MetadataOnly && !nl.Playable && !nl.Launchable
+			if nl.Container != lv.Container || (!retiringPlayback && (nl.Playable != lv.Playable || nl.Launchable != lv.Launchable)) {
 				add(lbase, "level "+lv.Key+" changed its playable, launchable or container flag")
 			}
 			if old.LevelParent(lv.Key) != nk.LevelParent(nl.Key) {
@@ -45538,6 +45575,7 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 | `ether.contributes.mediaKinds[].match` | `object` | false | {} |
 | `ether.contributes.mediaKinds[].match.thresholdDefault` | `number` | false | {} |
 | `ether.contributes.mediaKinds[].media` | `any` | false | {"enum":["video","music","audiobook","book","podcast","photo"]} |
+| `ether.contributes.mediaKinds[].metadataOnly` | `boolean` | false | {} |
 | `ether.contributes.mediaKinds[].present` | `object` | false | {} |
 | `ether.contributes.mediaKinds[].present.adapterOnly` | `boolean` | false | {} |
 | `ether.contributes.mediaKinds[].present.mediaBrowser` | `object` | false | {} |
@@ -47421,6 +47459,9 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
                       "podcast",
                       "photo"
                     ]
+                  },
+                  "metadataOnly": {
+                    "type": "boolean"
                   },
                   "present": {
                     "properties": {
@@ -78512,6 +78553,7 @@ const (
 | `adult` | `bool` | may be omitted (see validation for conditions) |  |
 | `id` | `string` | emitted (validation may require a value) |  |
 | `version` | `string` | emitted (validation may require a value) |  |
+| `minEther` | `string` | may be omitted (see validation for conditions) |  |
 | `name` | `string` | emitted (validation may require a value) |  |
 | `description` | `string` | may be omitted (see validation for conditions) |  |
 | `logo` | `string` | may be omitted (see validation for conditions) |  |
@@ -78532,6 +78574,7 @@ type Manifest struct {
 	Adult         bool                 `json:"adult,omitempty"`
 	ID            string               `json:"id"`
 	Version       string               `json:"version"`
+	MinEther      string               `json:"minEther,omitempty"`
 	Name          string               `json:"name"`
 	Description   string               `json:"description,omitempty"`
 	Logo          string               `json:"logo,omitempty"`
@@ -79479,6 +79522,7 @@ type Presentations struct {
 | `key` | `string` | emitted (validation may require a value) |  |
 | `label` | `string` | emitted (validation may require a value) |  |
 | `media` | `string` | may be omitted (see validation for conditions) | video\|music\|audiobook\|book\|podcast\|photo |
+| `metadataOnly` | `bool` | may be omitted (see validation for conditions) |  |
 | `library` | `KindLibraryDecl` | emitted (validation may require a value) |  |
 | `levels` | `[]KindLevel` | emitted (validation may require a value) |  |
 | `fields` | `[]KindField` | may be omitted (see validation for conditions) |  |
@@ -79502,6 +79546,7 @@ type MediaKindMeta struct {
 	Key              string          `json:"key"`
 	Label            string          `json:"label"`
 	Media            string          `json:"media,omitempty"` // video|music|audiobook|book|podcast|photo
+	MetadataOnly     bool            `json:"metadataOnly,omitempty"`
 	Library          KindLibraryDecl `json:"library"`
 	Levels           []KindLevel     `json:"levels"`
 	Fields           []KindField     `json:"fields,omitempty"`
@@ -95711,6 +95756,8 @@ export interface MediaKindMeta {
   key: string;
   label: string;
   media?: MediaClass;
+  /** Expose metadata to the console and adapters. All levels must lack playback and launch. */
+  metadataOnly?: boolean;
   library: KindLibraryDecl;
   levels: KindLevel[];
   fields?: KindField[];

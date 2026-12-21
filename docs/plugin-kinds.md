@@ -57,8 +57,8 @@ the `catalog_provider` / `kind_resolver` capabilities (plus optional
 }
 ```
 
-Rules that will bite if ignored: at least one level must be
-`playable` or `launchable`. Facet fields must be `indexed` (except `people`, which is
+At least one level must be `playable` or `launchable` unless the kind
+declares `"metadataOnly": true`. Facet fields must be `indexed` (except `people`, which is
 always indexed); `enum` fields declare a closed `enum` list, while
 `strings` fields may declare an optional `values` vocabulary shown in the
 rules editor even before any item carries them; field keys may not reuse
@@ -71,6 +71,20 @@ library facet pickers. Existing rules, stored values, and indexed lookups
 through `kinds.browse` still work. Add this flag on an update to keep a
 retired field declared while the plugin stops writing it, or set it on an
 internal lookup field the plugin continues to populate.
+
+### Metadata-only kinds
+
+Set `"metadataOnly": true` on a kind that provides records such as a people
+directory. Leave playback and launch disabled on every level and omit built-in
+app mappings and live playback tabs. The library supports catalogue sync,
+indexed fields, owner browse, and any declared frontend adapter. Ether keeps it
+out of built-in apps even when an earlier owner setting enabled publication.
+
+A legacy kind can become metadata-only and clear its playback and launch flags
+in place. Keep the same kind key, level structure, and field declarations.
+Existing IDs, sequences, and viewer state survive. Ether stops opening stored
+playback sources from that library. Continue to declare protocol 1 and set the
+package's `minEther` to the first Ether version that supports `metadataOnly`.
 
 ### Sort by an indexed field
 

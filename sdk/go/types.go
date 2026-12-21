@@ -54,6 +54,7 @@ type Manifest struct {
 	Adult         bool                 `json:"adult,omitempty"`
 	ID            string               `json:"id"`
 	Version       string               `json:"version"`
+	MinEther      string               `json:"minEther,omitempty"`
 	Name          string               `json:"name"`
 	Description   string               `json:"description,omitempty"`
 	Logo          string               `json:"logo,omitempty"`
@@ -459,6 +460,7 @@ type MediaKindMeta struct {
 	Key              string          `json:"key"`
 	Label            string          `json:"label"`
 	Media            string          `json:"media,omitempty"` // video|music|audiobook|book|podcast|photo
+	MetadataOnly     bool            `json:"metadataOnly,omitempty"`
 	Library          KindLibraryDecl `json:"library"`
 	Levels           []KindLevel     `json:"levels"`
 	Fields           []KindField     `json:"fields,omitempty"`

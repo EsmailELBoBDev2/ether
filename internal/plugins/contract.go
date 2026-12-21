@@ -688,7 +688,8 @@ type MediaKindMeta struct {
 	Key              string             `json:"key"` // ^[a-z][a-z0-9-]{0,31}$, unique in the plugin
 	SearchCategories []int              `json:"searchCategories,omitempty"`
 	Label            string             `json:"label"`
-	Media            string             `json:"media,omitempty"` // video|music|audiobook|book|podcast|photo
+	Media            string             `json:"media,omitempty"`        // video|music|audiobook|book|podcast|photo
+	MetadataOnly     bool               `json:"metadataOnly,omitempty"` // catalogue and adapters only; all levels lack playback and launch
 	Library          KindLibraryDecl    `json:"library,omitzero"`
 	Levels           []KindLevel        `json:"levels"`           // 1..5, first is the root
 	Fields           []KindField        `json:"fields,omitempty"` //

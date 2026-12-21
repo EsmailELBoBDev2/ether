@@ -191,9 +191,13 @@ func (a *App) adapterStreamURLOptions(issuer *frontendadapter.TicketIssuer) func
 		if issuer == nil {
 			return "", plugins.ErrUnavailable
 		}
-		ref, _, _, err := a.adapterItemAccess(ctx, pluginID, viewerID, itemRef, opts.PartIndex)
+		ref, _, libID, err := a.adapterItemAccess(ctx, pluginID, viewerID, itemRef, opts.PartIndex)
 		if err != nil {
 			return "", err
+		}
+		kind, err := a.pluginsRT.pluginitems.GetKindByLibrary(ctx, libID)
+		if err != nil || kind.Decl.MetadataOnly {
+			return "", core.ErrNotFound
 		}
 		adapterKey, _ := plugins.AdapterKeyFromContext(ctx)
 		grant := frontendadapter.StreamGrant{
@@ -477,12 +481,17 @@ func (a *App) adapterKindBrowse() func(ctx context.Context, pluginID string, vie
 			return core.KindPage{}, err
 		}
 		filterSafety := a.viewerHasPluginContentFilter(viewer)
-		var kindRec pluginitems.KindRecord
-		if filterSafety {
-			kindRec, err = items.GetKindByLibrary(ctx, lib.ID)
-			if err != nil {
-				return core.KindPage{}, err
+		kindRec, err := items.GetKindByLibrary(ctx, lib.ID)
+		if err != nil {
+			return core.KindPage{}, err
+		}
+		applyKindPlayback := func(page []core.KindItem) []core.KindItem {
+			if kindRec.Decl.MetadataOnly {
+				for i := range page {
+					page[i].Playable = false
+				}
 			}
+			return page
 		}
 		limit := q.Limit
 		if limit <= 0 {
@@ -546,7 +555,7 @@ func (a *App) adapterKindBrowse() func(ctx context.Context, pluginID string, vie
 			if outItems == nil {
 				outItems = []core.KindItem{}
 			}
-			return core.KindPage{Items: outItems, NextCursor: page.NextCursor, Total: totalPtr}, nil
+			return core.KindPage{Items: applyKindPlayback(outItems), NextCursor: page.NextCursor, Total: totalPtr}, nil
 		}
 		var parentRef core.ItemRef
 		if q.ParentID != "" {
@@ -583,7 +592,7 @@ func (a *App) adapterKindBrowse() func(ctx context.Context, pluginID string, vie
 				total := page.Total
 				totalPtr = &total
 			}
-			return core.KindPage{Items: outItems, NextCursor: page.NextCursor, Total: totalPtr}, nil
+			return core.KindPage{Items: applyKindPlayback(outItems), NextCursor: page.NextCursor, Total: totalPtr}, nil
 		}
 		const maxSafetyWalkPages = 20
 		kept := make([]core.KindItem, 0, limit)
@@ -623,7 +632,7 @@ func (a *App) adapterKindBrowse() func(ctx context.Context, pluginID string, vie
 			}
 			cursor = nextCursor
 		}
-		return core.KindPage{Items: kept, NextCursor: nextCursor}, nil
+		return core.KindPage{Items: applyKindPlayback(kept), NextCursor: nextCursor}, nil
 	}
 }
 

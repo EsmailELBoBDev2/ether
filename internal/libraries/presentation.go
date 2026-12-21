@@ -25,9 +25,10 @@ type KindPresentationLevel struct {
 // KindPresentationInput supplies the kind-level facts (class, levels, optional
 // manifest presentation overrides/defaults) used by ResolveKindPresentations.
 type KindPresentationInput struct {
-	Media   string // optional core.MediaClass
-	Levels  []KindPresentationLevel
-	Present core.Presentations
+	Media        string // optional core.MediaClass
+	Levels       []KindPresentationLevel
+	Present      core.Presentations
+	MetadataOnly bool
 }
 
 // AppSwitchPatch carries per-app owner publish switch updates from the console.
@@ -365,6 +366,17 @@ func ResolveKindPresentations(in KindPresentationInput, overrides core.Presentat
 		apps = append(apps, app)
 	}
 
+	if in.MetadataOnly {
+		adapterOnly = true
+		avail = core.Presentations{}
+		for i := range apps {
+			apps[i] = core.ResolvedAppPresentation{
+				App:    apps[i].App,
+				Source: core.PresentationSourceUnavailable,
+				Reason: "This library contains metadata only.",
+			}
+		}
+	}
 	var eff core.Presentations
 	if adapterOnly {
 		eff.AdapterOnly = true
@@ -404,12 +416,13 @@ func ResolveKindPresentations(in KindPresentationInput, overrides core.Presentat
 	}
 
 	return core.ResolvedPresentations{
-		MediaClass:  class,
-		LevelRoles:  levelRoles,
-		AdapterOnly: adapterOnly,
-		Effective:   eff,
-		Available:   avail,
-		Apps:        apps,
+		MediaClass:   class,
+		LevelRoles:   levelRoles,
+		MetadataOnly: in.MetadataOnly,
+		AdapterOnly:  adapterOnly,
+		Effective:    eff,
+		Available:    avail,
+		Apps:         apps,
 	}
 }
 
@@ -509,6 +522,9 @@ func ApplyAppSwitches(resolved core.ResolvedPresentations, overrides core.Presen
 	adapterOnly := resolved.AdapterOnly
 	if nextOv.AdapterOnly != nil {
 		adapterOnly = *nextOv.AdapterOnly
+	}
+	if resolved.MetadataOnly {
+		adapterOnly = true
 	}
 
 	patches := []struct {

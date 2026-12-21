@@ -2981,7 +2981,8 @@ func deleteTargetsTx(ctx context.Context, tx *sql.Tx, kind KindRecord, isSQLite 
 // (spec §3.6): reads the plugin's own library back, keyset-paged across all
 // levels by external_id.
 func (s *Service) KindItems(ctx context.Context, pluginID, kindKey, cursor string, limit int) (core.KindPage, error) {
-	if _, err := s.GetKind(ctx, pluginID, kindKey); err != nil {
+	kind, err := s.GetKind(ctx, pluginID, kindKey)
+	if err != nil {
 		return core.KindPage{}, err
 	}
 	if limit <= 0 {
@@ -3009,6 +3010,7 @@ LIMIT ?`,
 	if err != nil {
 		return core.KindPage{}, err
 	}
+	applyKindPlayback(kind.Decl, items)
 	return core.KindPage{
 		Items:      items,
 		NextCursor: nextCursor,
@@ -3020,7 +3022,8 @@ LIMIT ?`,
 // fetches only the matching stored items for (pluginID, kindKey) by external_id
 // via primary-key lookups on item_ref, hydrating art only for matching rows.
 func (s *Service) KindItemsByID(ctx context.Context, pluginID, kindKey string, externalIDs []string) ([]core.KindItem, error) {
-	if _, err := s.GetKind(ctx, pluginID, kindKey); err != nil {
+	kind, err := s.GetKind(ctx, pluginID, kindKey)
+	if err != nil {
 		return nil, err
 	}
 	if len(externalIDs) == 0 {
@@ -3063,7 +3066,18 @@ func (s *Service) KindItemsByID(ctx context.Context, pluginID, kindKey string, e
 	slices.SortFunc(out, func(a, b core.KindItem) int {
 		return strings.Compare(a.ID, b.ID)
 	})
+	applyKindPlayback(kind.Decl, out)
 	return out, nil
+}
+
+// Existing rows can retain their stored playable bit after an in-place
+// declaration upgrade. Item envelopes expose the effective kind policy.
+func applyKindPlayback(decl plugins.MediaKindMeta, items []core.KindItem) {
+	if decl.MetadataOnly {
+		for i := range items {
+			items[i].Playable = false
+		}
+	}
 }
 
 // GetByRef returns one stored KindItem and its LibraryID by ItemRef.

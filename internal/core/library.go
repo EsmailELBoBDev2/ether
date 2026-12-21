@@ -924,12 +924,13 @@ type ResolvedAppPresentation struct {
 // library, separating HOW each app sees the library (Available) from WHETHER
 // each app currently publishes it (Effective / Apps).
 type ResolvedPresentations struct {
-	MediaClass  MediaClass                `json:"mediaClass"`
-	LevelRoles  map[string]MediaRole      `json:"levelRoles,omitempty"`
-	AdapterOnly bool                      `json:"adapterOnly,omitempty"`
-	Effective   Presentations             `json:"effective"`
-	Available   Presentations             `json:"available"`
-	Apps        []ResolvedAppPresentation `json:"apps"`
+	MediaClass   MediaClass                `json:"mediaClass"`
+	LevelRoles   map[string]MediaRole      `json:"levelRoles,omitempty"`
+	MetadataOnly bool                      `json:"metadataOnly,omitempty"`
+	AdapterOnly  bool                      `json:"adapterOnly,omitempty"`
+	Effective    Presentations             `json:"effective"`
+	Available    Presentations             `json:"available"`
+	Apps         []ResolvedAppPresentation `json:"apps"`
 }
 
 // CanonicalLibraryForTitle returns the one canonical library of a TMDB

@@ -431,7 +431,7 @@ func (r *KindResolver) ResolveForMatch(ctx context.Context, lib core.Library, re
 	if r == nil || r.mgr == nil {
 		return nil, core.ErrSourceUnavailable
 	}
-	if item.Unavailable != nil {
+	if rec.Decl.MetadataOnly || item.Unavailable != nil {
 		return nil, core.ErrNotAvailable
 	}
 	lv, _, ok := rec.Decl.Level(item.Level)
@@ -2978,6 +2978,9 @@ func (r *KindResolver) loadAuthorized(ctx context.Context, viewer *core.Viewer, 
 	rec, err := r.items.GetKindByLibrary(ctx, libID)
 	if err != nil {
 		return core.KindItem{}, core.Library{}, pluginitems.KindRecord{}, core.ErrNotFound
+	}
+	if rec.Decl.MetadataOnly {
+		return core.KindItem{}, core.Library{}, pluginitems.KindRecord{}, core.ErrNotAvailable
 	}
 	if r.catalog != nil && !r.catalog.IsPluginLibraryActive(ctx, lib) {
 		return core.KindItem{}, core.Library{}, pluginitems.KindRecord{}, core.ErrNotFound

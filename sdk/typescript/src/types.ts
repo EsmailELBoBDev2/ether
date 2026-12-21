@@ -1012,6 +1012,8 @@ export interface MediaKindMeta {
   key: string;
   label: string;
   media?: MediaClass;
+  /** Expose metadata to the console and adapters. All levels must lack playback and launch. */
+  metadataOnly?: boolean;
   library: KindLibraryDecl;
   levels: KindLevel[];
   fields?: KindField[];

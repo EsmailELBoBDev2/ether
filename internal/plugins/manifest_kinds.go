@@ -280,9 +280,12 @@ func validateMediaKind(m Manifest, k MediaKindMeta, base string, hasProvider boo
 		}
 		if lv.Playable || lv.Launchable {
 			playable = true
+			if k.MetadataOnly {
+				add(lbase, "metadata-only levels cannot be playable or launchable")
+			}
 		}
 	}
-	if len(k.Levels) > 0 && !playable {
+	if len(k.Levels) > 0 && !playable && !k.MetadataOnly {
 		add(base+".levels", "at least one level must be playable or launchable")
 	}
 	for j, lv := range k.Levels {
@@ -569,6 +572,9 @@ func validateMediaKind(m Manifest, k MediaKindMeta, base string, hasProvider boo
 					add(tbase+".shelves", "only recommended tabs may set shelves")
 				}
 			case "live":
+				if k.MetadataOnly {
+					add(tbase+".kind", "metadata-only kinds cannot declare live playback tabs")
+				}
 				if tab.Facet != "" {
 					add(tbase+".facet", "only collections or people tabs may set facet")
 				}
@@ -746,6 +752,10 @@ func validatePresentations(m Manifest, k MediaKindMeta, base string, levelKeys m
 	}
 	if p.Silo != nil {
 		protocols++
+	}
+	if k.MetadataOnly && protocols > 0 {
+		add(base, "metadata-only kinds cannot declare a built-in app presentation")
+		return
 	}
 	if p.AdapterOnly {
 		if protocols > 0 {
@@ -1171,8 +1181,9 @@ func (k MediaKindMeta) DeclHash() string {
 // and art roles, and may change labels, presentations, browse, cache
 // and match defaults, but it may not drop or rename a kind, drop or
 // retype a field, shrink an enum, drop a field's index, or remove,
-// reorder or re-flag a level. A caller that gets an error refuses the
-// upgrade unless the owner chose to replace the library contents.
+// reorder or re-flag a level. A kind can retire playback and launch in place
+// by becoming metadata-only. Other incompatible upgrades need the owner's
+// consent to replace the library contents.
 func ValidateMediaKindsUpgrade(prev, next []MediaKindMeta) error {
 	var f []FieldError
 	add := func(field, msg string) { f = append(f, FieldError{field, msg}) }
@@ -1197,7 +1208,8 @@ func ValidateMediaKindsUpgrade(prev, next []MediaKindMeta) error {
 			if nl.Key != lv.Key {
 				add(lbase+".key", "levels cannot be removed or reordered; add new levels at the end")
 			}
-			if nl.Playable != lv.Playable || nl.Launchable != lv.Launchable || nl.Container != lv.Container {
+			retiringPlayback := !old.MetadataOnly && nk.MetadataOnly && !nl.Playable && !nl.Launchable
+			if nl.Container != lv.Container || (!retiringPlayback && (nl.Playable != lv.Playable || nl.Launchable != lv.Launchable)) {
 				add(lbase, "level "+lv.Key+" changed its playable, launchable or container flag")
 			}
 			if old.LevelParent(lv.Key) != nk.LevelParent(nl.Key) {

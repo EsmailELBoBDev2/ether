@@ -388,9 +388,10 @@ func kindPresentationInput(k plugins.MediaKindMeta) libraries.KindPresentationIn
 		}
 	}
 	return libraries.KindPresentationInput{
-		Media:   k.Media,
-		Levels:  levels,
-		Present: k.Present,
+		Media:        k.Media,
+		Levels:       levels,
+		Present:      k.Present,
+		MetadataOnly: k.MetadataOnly,
 	}
 }
 
@@ -532,8 +533,10 @@ func (c *KindCatalog) PluginLibraryScheduleOpen(ctx context.Context, lib core.Li
 // intentionally does NOT hide the library so synced items remain browsable
 // offline when a plugin fails at runtime.
 func (c *KindCatalog) IsPluginLibraryActive(ctx context.Context, lib core.Library) bool {
-	if c != nil && lib.IsPluginBacked() && c.lookupHostKind(lib.PluginID, lib.KindKey) != nil {
-		return true
+	if c != nil && lib.IsPluginBacked() {
+		if host := c.lookupHostKind(lib.PluginID, lib.KindKey); host != nil {
+			return lib.Source != core.LibraryCollection || !host.Kind.MetadataOnly
+		}
 	}
 	if c == nil || c.mgr == nil || !lib.IsPluginBacked() || lib.PluginID == "" || lib.KindKey == "" {
 		return false
@@ -557,6 +560,9 @@ func (c *KindCatalog) IsPluginLibraryActive(ctx context.Context, lib core.Librar
 		if e != nil {
 			for _, k := range e.Contributes.MediaKinds {
 				if k.Key == lib.KindKey && k.HasLibrary() {
+					if k.MetadataOnly && lib.Source == core.LibraryCollection {
+						return nil, nil
+					}
 					return &k.Library, nil
 				}
 			}

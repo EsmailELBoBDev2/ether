@@ -246,9 +246,10 @@ func consoleKindPresentationInput(decl plugins.MediaKindMeta) libraries.KindPres
 		}
 	}
 	return libraries.KindPresentationInput{
-		Media:   decl.Media,
-		Levels:  levels,
-		Present: decl.Present,
+		Media:        decl.Media,
+		Levels:       levels,
+		Present:      decl.Present,
+		MetadataOnly: decl.MetadataOnly,
 	}
 }
 
@@ -500,7 +501,7 @@ func (c *librariesConsole) decorateLocalized(ctx context.Context, lib core.Libra
 	}
 	resolved := c.resolveLibraryPresentations(ctx, lib, dto.Kind)
 	dto.Presentations = &resolved
-	dto.HasVideo = !lib.IsPluginBacked() || resolved.MediaClass == core.MediaClassVideo
+	dto.HasVideo = !lib.IsPluginBacked() || (resolved.MediaClass == core.MediaClassVideo && !resolved.MetadataOnly)
 	if kind := dto.Kind; kind != nil {
 		for _, level := range kind.Levels {
 			if kind.IsVideoTitleLevel(level.Key) ||
@@ -1417,6 +1418,15 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 				collectionID = 0
 			}
 		}
+		rec, _ := items.GetKindByLibrary(ctx, source.ID)
+		kindDTOs := func(page []core.KindItem) []kindItemDTO {
+			if rec.Decl.MetadataOnly {
+				for i := range page {
+					page[i].Playable = false
+				}
+			}
+			return c.kindDTOs(page)
+		}
 		policy, err := items.LibraryPolicy(r.Context(), source)
 		if err != nil {
 			libError(w, 400, "Invalid filter")
@@ -1462,7 +1472,7 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			libJSON(w, http.StatusOK, map[string]any{
-				"items": c.kindDTOs(page.Items), "total": page.Total, "nextCursor": page.NextCursor,
+				"items": kindDTOs(page.Items), "total": page.Total, "nextCursor": page.NextCursor,
 				"catalogueLoading": catalogueLoading, "catalogueFailed": catalogueFailed,
 			})
 			return
@@ -1485,7 +1495,7 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out := map[string]any{
-			"items": c.kindDTOs(page.Items), "total": page.Total, "nextCursor": page.NextCursor,
+			"items": kindDTOs(page.Items), "total": page.Total, "nextCursor": page.NextCursor,
 			"catalogueLoading": catalogueLoading, "catalogueFailed": catalogueFailed,
 		}
 		if lib.Source == core.LibraryPlugin && p.Get("ruleVisibility") == "" && p.Get("parent") == "" && len(facets) > 0 && c.app.pluginsRT != nil && c.app.pluginsRT.kindCatalog != nil {
@@ -1765,20 +1775,29 @@ func (c *librariesConsole) handleItem(w http.ResponseWriter, r *http.Request) {
 		Cursor:    r.URL.Query().Get("cursor"),
 		Limit:     48,
 	})
-	matches, _ := items.ListMatches(ctx, ref)
-	if matches == nil {
-		matches = []pluginitems.MatchRecord{}
+	rec, err := items.GetKind(ctx, lib.PluginID, lib.KindKey)
+	metadataOnly := err == nil && rec.Decl.MetadataOnly
+	matches := []pluginitems.MatchRecord{}
+	if metadataOnly {
+		item.Playable = false
+		for i := range children.Items {
+			children.Items[i].Playable = false
+		}
+	} else if stored, err := items.ListMatches(ctx, ref); err == nil && stored != nil {
+		matches = stored
 	}
 	out := map[string]any{
 		"item":     consoleKindItem(item, c.app.cfg.DerivedKey(admin.PluginArtworkProxyKey)),
 		"children": c.kindDTOs(children.Items),
 		"matches":  matches,
 	}
-	if rec, err := items.GetKind(ctx, lib.PluginID, lib.KindKey); err == nil {
+	if err == nil {
 		out["kind"] = rec.Decl
 	}
-	if src, found, err := items.GetResolution(ctx, ref); item.Unavailable == nil && err == nil && found {
-		out["resolution"] = src
+	if !metadataOnly && item.Unavailable == nil {
+		if src, found, err := items.GetResolution(ctx, ref); err == nil && found {
+			out["resolution"] = src
+		}
 	}
 	libJSON(w, http.StatusOK, out)
 }
@@ -1940,6 +1959,10 @@ func (c *librariesConsole) handleMatchRun(w http.ResponseWriter, r *http.Request
 		return
 	}
 	rec, recErr := items.GetKindByLibrary(ctx, lib.ID)
+	if recErr == nil && rec.Decl.MetadataOnly {
+		libError(w, http.StatusConflict, "This library contains metadata only.")
+		return
+	}
 	threshold := pluginitems.DefaultMatchThreshold
 	if recErr == nil && rec.Decl.Match.ThresholdDefault > 0 {
 		threshold = rec.Decl.Match.ThresholdDefault

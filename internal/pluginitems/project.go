@@ -76,9 +76,10 @@ func resolveLevelPresentation(level string, decl plugins.MediaKindMeta, present 
 		}
 	}
 	res := libraries.ResolveKindPresentations(libraries.KindPresentationInput{
-		Media:   decl.Media,
-		Levels:  levels,
-		Present: present,
+		Media:        decl.Media,
+		Levels:       levels,
+		Present:      present,
+		MetadataOnly: decl.MetadataOnly,
 	}, core.PresentationOverrides{})
 	class := decl.EffectiveLevelMedia(level, res.MediaClass)
 	role := res.LevelRoles[level]

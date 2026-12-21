@@ -55,6 +55,7 @@ export interface ResolvedAppPresentation {
 
 export interface ResolvedPresentations {
   mediaClass: MediaClass;
+  metadataOnly?: boolean;
   adapterOnly?: boolean;
   effective: Presentations;
   available: Presentations;
@@ -228,6 +229,7 @@ export interface MediaKind {
   key: string;
   label: string;
   media?: MediaClass;
+  metadataOnly?: boolean;
   library: {
     catalogueField?: string;
     name: string;

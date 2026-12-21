@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -24,12 +25,19 @@ import (
 func TestHomeRowsBoundedAcrossRowGrowth(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
+	database := store.Options{DataDir: dir}
+	if os.Getenv(store.TestPostgresEnv) != "" {
+		database.URL = clusterSchemaURL(t)
+	}
 	cfg, err := config.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := cfg.Update(func(c *config.Config) error {
+	err = cfg.Update(func(c *config.Config) error {
 		c.SetupComplete = true
+		if database.URL != "" {
+			c.Database = config.Database{Driver: config.DatabasePostgres, URL: database.URL, Mode: config.DatabaseModeCluster}
+		}
 		c.Frontends = map[string]config.Frontend{
 			"plex":     {Enabled: true},
 			"jellyfin": {Enabled: true},
@@ -38,10 +46,12 @@ func TestHomeRowsBoundedAcrossRowGrowth(t *testing.T) {
 		c.Transcode.FFmpegPath = "/not-installed/ffmpeg"
 		c.Server.BindAddress = "127.0.0.1"
 		return nil
-	}); err != nil {
+	})
+	cfg.Close()
+	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := store.Open(ctx, dir)
+	db, dialect, err := store.OpenWith(ctx, database)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,6 +79,10 @@ func TestHomeRowsBoundedAcrossRowGrowth(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close()
+	if got := store.DialectOf(a.db); got != dialect {
+		t.Fatalf("Home growth backend = %s, want %s", got, dialect)
+	}
+	t.Logf("Home growth fixture backend: %s", dialect)
 	if _, err := a.catalog.RebuildRank(ctx); err != nil {
 		t.Fatal(err)
 	}

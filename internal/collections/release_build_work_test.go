@@ -1,6 +1,7 @@
 package collections
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"log/slog"
@@ -31,17 +32,29 @@ func TestCollectionRebuildReleaseWorkGrowsWithMembers(t *testing.T) {
 		// One session, so its own counters hold the whole rebuild and the
 		// fold after it.
 		db.SetMaxOpenConns(1)
-		if _, err := db.ExecContext(ctx, `SET stats_fetch_consistency = none`); err != nil {
+		db.SetConnMaxIdleTime(0)
+		var version int
+		if err := db.QueryRowContext(ctx, `SHOW server_version_num`).Scan(&version); err != nil {
 			t.Fatal(err)
 		}
-		work = func() int64 {
-			var rows int64
+		flush := func() {
+			t.Helper()
 			if _, err := db.ExecContext(ctx, `SELECT pg_stat_force_next_flush()`); err != nil {
 				t.Fatal(err)
 			}
+		}
+		if version < 150000 {
+			flush = postgres14ReleaseWorkFlush(t, db)
+		} else if _, err := db.ExecContext(ctx, `SET stats_fetch_consistency = none`); err != nil {
+			t.Fatal(err)
+		}
+		work = func() int64 {
+			t.Helper()
+			flush()
 			// Rows scanned and index entries read. Not heap fetches: an
 			// index-only scan fetches none once vacuum has marked the
 			// pages all-visible, so they follow autovacuum's timing.
+			var rows int64
 			if err := db.QueryRowContext(ctx, `SELECT
 				(SELECT COALESCE(SUM(seq_tup_read),0) FROM pg_stat_user_tables WHERE schemaname=current_schema())+
 				(SELECT COALESCE(SUM(idx_tup_read),0) FROM pg_stat_user_indexes WHERE schemaname=current_schema())`).Scan(&rows); err != nil {
@@ -167,6 +180,47 @@ func TestCollectionRebuildReleaseWorkGrowsWithMembers(t *testing.T) {
 	if largeWork > 4*int64(large/small)*smallWork || 10*largeWork > 22*middleWork {
 		t.Fatalf("rebuild work grows faster than its members: %d members %d, %d members %d, %d members %d",
 			small, smallWork, middle, middleWork, large, largeWork)
+	}
+}
+
+func postgres14ReleaseWorkFlush(t *testing.T, db *sql.DB) func() {
+	t.Helper()
+	// Read the marker through its statistics so sampling adds no table scans.
+	if _, err := db.ExecContext(t.Context(), `CREATE TABLE release_work_stats_marker (marker integer)`); err != nil {
+		t.Fatal(err)
+	}
+	var inserted int64
+	return func() {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+
+		// PostgreSQL 14 sends counters to an asynchronous collector at idle
+		// boundaries. Seeing the second insert confirms a later report has
+		// arrived even if the first insert shared a report with the rebuild
+		// and that report spanned several collector messages.
+		for range 2 {
+			if _, err := db.ExecContext(ctx, `INSERT INTO release_work_stats_marker DEFAULT VALUES`); err != nil {
+				t.Fatal(err)
+			}
+			inserted++
+			for {
+				var reported int64
+				if err := db.QueryRowContext(ctx, `SELECT pg_stat_get_tuples_inserted('release_work_stats_marker'::regclass)`).Scan(&reported); err != nil {
+					t.Fatal(err)
+				}
+				if reported >= inserted {
+					break
+				}
+				select {
+				case <-ticker.C:
+				case <-ctx.Done():
+					t.Fatalf("waiting for PostgreSQL 14 statistics: marker %d, reported %d: %v", inserted, reported, ctx.Err())
+				}
+			}
+		}
 	}
 }
 

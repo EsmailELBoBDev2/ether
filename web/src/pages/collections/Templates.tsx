@@ -381,7 +381,7 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
 
   return (
     <Workspace
-      title={focusedBundle ? t(focusedBundle.name) : t("Templates")}
+      title={t("Templates")}
       leading={
         <Link
           to={galleryParams.size ? `/collections?${galleryParams}` : "/collections"}

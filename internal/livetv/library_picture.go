@@ -223,19 +223,19 @@ func (s *Service) libraryPictureFor(key broadcastKey) (libraryPicture, transcode
 
 // ChannelPicture reports the best picture a running library channel sends and
 // what limits it, across its shared, personal and recovery outputs. ok is false
-// when none is running.
+// when no rendition is being watched.
 func (s *Service) ChannelPicture(channelID string) (core.ChannelPicture, bool) {
 	var best core.ChannelPicture
-	found := false
 	for _, b := range s.broadcasts.channelOutputs(channelID) {
 		if b.providerBacked || b.picture.height <= 0 {
 			continue
 		}
-		if p := b.sentPicture(); !found || p.Height > best.Height || p.Height == best.Height && p.BitrateKbps > best.BitrateKbps {
-			best, found = p, true
+		p := b.sentPicture()
+		if p.Height > 0 && (p.Height > best.Height || p.Height == best.Height && p.BitrateKbps > best.BitrateKbps) {
+			best = p
 		}
 	}
-	return best, found
+	return best, best.Height > 0
 }
 
 // channelOutputs lists a channel's running outputs under every key.
@@ -267,11 +267,7 @@ func (b *broadcast) sentPicture() core.ChannelPicture {
 		}
 	}
 	b.mu.Unlock()
-	sent := core.ChannelPicture{Height: b.picture.height, Limit: b.picture.limit, Reason: b.picture.reason}
-	if len(watched) == 0 {
-		return sent
-	}
-	sent.Height = 0
+	sent := core.ChannelPicture{Limit: b.picture.limit, Reason: b.picture.reason}
 	for _, r := range watched {
 		index := r.encoder.Segments()
 		if index == nil {

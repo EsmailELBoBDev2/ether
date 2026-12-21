@@ -200,6 +200,35 @@ func TestChannelPictureCoversEveryOutput(t *testing.T) {
 	}
 }
 
+func TestChannelPictureSkipsDepartedPersonalOutput(t *testing.T) {
+	s := testService(t, Options{})
+	departed := &broadcast{
+		picture: libraryPicture{height: 1080, limit: core.ChannelPictureUntested, reason: "full"},
+		renditions: map[string]*broadcastRendition{
+			"full": {height: 1080, encoder: publishedEncoder{height: 1080, kbps: 5800}},
+		},
+	}
+	small := &broadcastRendition{height: 480, viewers: 1, encoder: publishedEncoder{height: 480, kbps: 1400}}
+	active := &broadcast{
+		picture:    libraryPicture{height: 1080},
+		renditions: map[string]*broadcastRendition{"small": small},
+	}
+	s.broadcasts.outputs = map[broadcastKey]*broadcast{
+		{channelID: "personal", viewerID: 7}: departed,
+		{channelID: "personal", viewerID: 8}: active,
+	}
+	defer func() { s.broadcasts.outputs = nil }()
+	if got, ok := s.ChannelPicture("personal"); !ok || got.Height != 480 || got.BitrateKbps != 1400 || got.Limit != core.ChannelPictureViewer {
+		t.Fatalf("active picture: %+v %v", got, ok)
+	}
+	active.mu.Lock()
+	small.viewers = 0
+	active.mu.Unlock()
+	if got, ok := s.ChannelPicture("personal"); ok || got.Height != 0 {
+		t.Fatalf("idle picture: %+v %v", got, ok)
+	}
+}
+
 type noGraphicsTranscoder struct{ pictureTranscoder }
 
 func (*noGraphicsTranscoder) NoGraphicsFound() bool { return true }

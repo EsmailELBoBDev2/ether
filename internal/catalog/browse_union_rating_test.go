@@ -166,3 +166,84 @@ func TestTitleUnionRatingBoundedCountPreservesStepAside(t *testing.T) {
 		t.Fatalf("second title across different native scopes: %+v, %v", page, err)
 	}
 }
+
+func TestTitleUnionRatingWalksMixedCatalogueSources(t *testing.T) {
+	ctx := core.WithBoundedItemTotals(t.Context())
+	c := newChunkTestCatalog(t)
+	t.Cleanup(c.Close)
+	broad, owned, outside, excluded := core.MovieKey(1), core.MovieKey(2), core.MovieKey(3), core.MovieKey(4)
+	show := core.ShowKey(1)
+	released := time.Unix(1577836800, 0)
+	future := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, row := range []struct {
+		title     core.Title
+		browsable bool
+	}{
+		{core.Title{Key: broad, Type: core.TypeMovie, Title: "Released movie", Released: released, Rating: 5}, true},
+		{core.Title{Key: owned, Type: core.TypeMovie, Title: "Owned movie", Released: future, Rating: 8}, false},
+		{core.Title{Key: outside, Type: core.TypeMovie, Title: "Outside source", Released: future, Rating: 10}, false},
+		{core.Title{Key: excluded, Type: core.TypeMovie, Title: "Excluded movie", Released: future, Rating: 9}, false},
+		{core.Title{Key: show, Type: core.TypeShow, Title: "Unrated series", Released: released}, true},
+	} {
+		if err := c.UpsertTitle(ctx, row.title, row.browsable); err != nil {
+			t.Fatal(err)
+		}
+	}
+	source := core.LocalCatalogueSource(10)
+	for _, key := range []core.RatingKey{broad, owned, excluded} {
+		if _, err := c.db.ExecContext(ctx, "INSERT INTO libraries_catalogue_members(source_id,key) VALUES (?,?)", source, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	filters := []core.Filter{
+		{Type: core.TypeMovie},
+		{Type: core.TypeMovie, CatalogueSources: []string{source}, ExtraFallback: "show", ExcludeKeys: []core.RatingKey{excluded}},
+		{Type: core.TypeShow},
+	}
+	keys := func(page core.Page) []core.RatingKey {
+		var keys []core.RatingKey
+		for _, item := range page.Items {
+			keys = append(keys, item.Key)
+		}
+		return keys
+	}
+	for i, want := range [][]core.RatingKey{{broad}, {owned, broad}, {show}} {
+		page, err := c.Browse(ctx, core.BrowseQuery{Filter: filters[i], Sort: core.SortRating, Desc: true, Limit: 10})
+		if err != nil || !page.TotalExact || page.Total != len(want) || !slices.Equal(keys(page), want) {
+			t.Fatalf("browse scope %d: keys %v, total %d (exact %t), err %v; want %v", i, keys(page), page.Total, page.TotalExact, err, want)
+		}
+	}
+
+	// The owned title bypasses ordinary release admission, and the shared
+	// title appears once. The page split must leave the unrated item last.
+	req, stats := store.WithQueryStats(ctx)
+	for _, order := range []struct {
+		desc  bool
+		first []core.RatingKey
+	}{
+		{false, []core.RatingKey{broad, owned}},
+		{true, []core.RatingKey{owned, broad}},
+	} {
+		for i, want := range [][]core.RatingKey{order.first, {show}} {
+			page, err := c.BrowseTitleUnion(req, core.BrowseQuery{Sort: core.SortRating, Desc: order.desc, Offset: i * 2, Limit: 2}, filters)
+			if err != nil || !page.TotalExact || page.Total != 3 || !slices.Equal(keys(page), want) {
+				t.Fatalf("union desc=%t page %d: keys %v, total %d (exact %t), err %v; want %v", order.desc, i, keys(page), page.Total, page.TotalExact, err, want)
+			}
+		}
+	}
+	var rankedAsc, rankedDesc, counted bool
+	for _, stmt := range stats.Statements() {
+		if strings.Contains(stmt.SQL, "FROM catalog_browse_tally WHERE") {
+			t.Fatal("overlapping source scopes must use the count fallback")
+		}
+		if !strings.Contains(stmt.SQL, "AND CASE WHEN ") || !strings.Contains(stmt.SQL, "libraries_catalogue_members") {
+			continue
+		}
+		rankedAsc = rankedAsc || strings.Count(stmt.SQL, "ORDER BY t.rating ASC, t.key ASC LIMIT") == 4
+		rankedDesc = rankedDesc || strings.Count(stmt.SQL, "ORDER BY t.rating DESC, t.key ASC LIMIT") == 4
+		counted = counted || (strings.Contains(stmt.SQL, " AS title_union_total") && strings.Count(stmt.SQL, ") type_matches") == 2)
+	}
+	if !rankedAsc || !rankedDesc || !counted {
+		t.Fatalf("expected live rating ranges and per-type capped counts with source membership; asc=%t desc=%t counted=%t", rankedAsc, rankedDesc, counted)
+	}
+}

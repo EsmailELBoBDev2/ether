@@ -27,11 +27,15 @@ func (c *Catalog) planTitleUnionRating(ctx context.Context, q core.BrowseQuery, 
 		f.ManualLibraryID = 0 // Manual assignment is a predicate on the row itself.
 		// Step Aside checks the current title by key, like the release gate.
 		f.StepAsideProtocol, f.StepAsideRevision, f.StepAsideSessionKeys = "", 0, nil
+		// Check source selectivity per type below. The compiled predicate
+		// retains every source arm, including its visibility rules.
+		f.CatalogueSources = nil
 		if !walkableFilter(f) || f.IncludeKeys != nil {
 			walk = false
 			break
 		}
 	}
+	var ranks []titleUnionSource
 	var tallies []titleUnionCountScope
 	allTallies := true
 	var countParts []string
@@ -41,11 +45,14 @@ func (c *Catalog) planTitleUnionRating(ctx context.Context, q core.BrowseQuery, 
 		var typeScopes []titleUnionCountScope
 		var predicates []string
 		var args []any
+		var hasSources, hasBroadSource bool
 		for _, scope := range scopes {
 			if scope.filter.Type == "" || scope.filter.Type == typ {
 				typeScopes = append(typeScopes, scope)
 				predicates = append(predicates, "("+scope.where+")")
 				args = append(args, scope.args...)
+				hasSources = hasSources || len(scope.filter.CatalogueSources) > 0
+				hasBroadSource = hasBroadSource || !hasRestrictedCatalogueSources(scope.filter.CatalogueSources)
 			}
 		}
 		if len(typeScopes) == 0 {
@@ -54,17 +61,31 @@ func (c *Catalog) planTitleUnionRating(ctx context.Context, q core.BrowseQuery, 
 		// Every native browse arm excludes adults. Keep both index prefix
 		// columns outside the OR. Multiple libraries of the same type still
 		// share one predicate and cannot yield a key twice.
-		where := "t.type='" + string(typ) + "' AND t.adult=0 AND (" + strings.Join(predicates, " OR ") + ")"
-		where, args, _ = sharedTitleUnionBounds(where, args, filters)
+		prefix := "t.type='" + string(typ) + "' AND t.adult=0 AND "
+		predicate := strings.Join(predicates, " OR ")
+		bounds, args, _ := sharedTitleUnionBounds("", args, filters)
+		where := prefix + "(" + predicate + ")" + bounds
 		if tally, ok := ratingUnionTallyScope(typ, typeScopes, where, args); ok {
 			tallies = append(tallies, tally)
 		} else {
 			allTallies = false
 		}
-		if walk && !c.ClientSortPending() {
-			plan.nativeRanks = append(plan.nativeRanks, c.catalogueRatingRanks(q, typ, from, where, args)...)
+		// A type admitted only by restricted sources can still be cheaper
+		// to drive from its membership index, even if another type is broad.
+		walk = walk && hasBroadSource
+		if !walk {
+			continue
 		}
-		if walk && countIndex == "" {
+		if hasSources {
+			// Evaluate the whole source union on each candidate. An exposed OR
+			// lets PostgreSQL build bitmaps of the broad release and rule arms
+			// before it can return any rows to the rank or count limit.
+			where = prefix + "CASE WHEN " + predicate + " THEN TRUE ELSE FALSE END" + bounds
+		}
+		if !c.ClientSortPending() {
+			ranks = append(ranks, c.catalogueRatingRanks(q, typ, from, where, args)...)
+		}
+		if countIndex == "" {
 			// Apply the existing cap to each planner input, then to the union.
 			// A mixed-type OR can choose a plan that scans before the cap.
 			countParts = append(countParts, "SELECT 1 FROM (SELECT 1"+from+" WHERE "+where+" LIMIT ?) type_matches")
@@ -78,6 +99,10 @@ func (c *Catalog) planTitleUnionRating(ctx context.Context, q core.BrowseQuery, 
 		(c.playbackPins.Load() == nil || len(c.pinSnapshot(ctx).keys) == 0) {
 		plan.nativeCounts = tallies
 	}
+	if !walk {
+		return
+	}
+	plan.nativeRanks = ranks
 	if len(countParts) > 1 {
 		plan.boundedNativeCountSQL = "SELECT COUNT(*) FROM (" + strings.Join(countParts, " UNION ALL ") + " LIMIT ?) matches"
 		plan.boundedNativeCountArgs = append(countArgs, itemTotalCap+1)

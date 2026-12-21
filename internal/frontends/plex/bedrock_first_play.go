@@ -179,7 +179,7 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 		// Plex can freeze the track menu before it asks for a decision.
 		// Keep the selected queue and metadata on the same file lookup
 		// through validation. An earlier caller deadline still wins.
-		wait = frontend.PlexTapPreparationTimeout
+		wait = frontend.SelectedSourcePreparationTimeout
 	} else if !sharedTracks && plexMobileOrTVBedrockClient(pr) {
 		wait = playIntentProbeWait
 	}
@@ -311,7 +311,7 @@ func (s *Server) playIntentFirstPlay(ctx, reqCtx context.Context, pr *Request, t
 				// Join its preparation or the decision within the same window.
 				key := queueProbeKey{pr.User.ID, pr.ClientID, itemID}
 				done := s.queueProbeWaits.creationDone(key)
-				deadline := s.queueProbeWaits.deadline(key, time.Now(), frontend.PlexTapPreparationTimeout)
+				deadline := s.queueProbeWaits.deadline(key, time.Now(), frontend.SelectedSourcePreparationTimeout)
 				probeCtx, cancel := context.WithDeadline(reqCtx, deadline)
 				defer cancel()
 				probeCtx = frontend.WithQueuePlayProbe(probeCtx)

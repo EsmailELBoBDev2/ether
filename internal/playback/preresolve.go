@@ -1035,7 +1035,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 	timeout := 45 * time.Second
 	tap := playProbe && opts.MetadataOnly && caps.Protocol == "plex"
 	if tap {
-		timeout = core.PlexTapPreparationTimeout
+		timeout = core.SelectedSourcePreparationTimeout
 	}
 	id := identity{userID: user.ID, clientID: caps.ClientID, key: key, surface: m.playbackSurface(string(caps.Protocol))}
 	if tap {

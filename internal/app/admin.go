@@ -82,7 +82,7 @@ func (a *App) buildAdmin() http.Handler {
 		NotInterested:    notInterestedPortal{a},
 		ViewerContacts:   contactinfo.Store{DB: a.db},
 		ViewerAlerts:     &notify.ViewerAlerts{DB: a.db, Active: a.users.ActiveUser},
-		ActiveViewer:     a.users.ActiveUser,
+		ActiveViewer:     a.users.PolicyUser,
 		AppAddress:       a.frontends.appAddress,
 		ConsoleListener:  a.consoleListenerStatus,
 		ViewerPortalURL:  a.frontends.viewerPortalURL,

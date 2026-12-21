@@ -132,6 +132,7 @@ type Service struct {
 	// catalogBrowseAllowed check, for a batch of titles at once.
 	catalogEvidence func(context.Context, *core.User, []core.Title) context.Context
 	db              *sql.DB
+	policyWriteMu   sync.Mutex
 	mu              sync.RWMutex
 	policies        map[int64]Policy
 
@@ -388,6 +389,47 @@ func (s *Service) OwnerTags() OwnerTagSource {
 }
 
 func (s *Service) Put(ctx context.Context, id int64, p Policy) error {
+	return s.writePolicy(ctx, id, p, nil)
+}
+
+// Patch applies an authorized field edit to the current durable policy. It
+// serializes with full policy replacements, including writes on other nodes.
+func (s *Service) Patch(ctx context.Context, id int64, edit func(*Policy) error) error {
+	return s.writePolicy(ctx, id, Policy{}, edit)
+}
+
+func (s *Service) writePolicy(ctx context.Context, id int64, p Policy, edit func(*Policy) error) error {
+	if id <= 0 {
+		return fmt.Errorf("invalid viewer or bitrate")
+	}
+	s.policyWriteMu.Lock()
+	defer s.policyWriteMu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if edit != nil {
+		// Reserve the writer before a SQLite read. PostgreSQL additionally
+		// locks an existing row while the edit reads and changes it.
+		if _, err := tx.ExecContext(ctx, `INSERT INTO safety_policies(user_id,policy) VALUES(?,'{}') ON CONFLICT(user_id) DO NOTHING`, id); err != nil {
+			return err
+		}
+		query := `SELECT policy FROM safety_policies WHERE user_id=?`
+		if store.DialectOf(s.db) == store.Postgres {
+			query += ` FOR UPDATE`
+		}
+		var raw string
+		if err := tx.QueryRowContext(ctx, query, id).Scan(&raw); err != nil {
+			return err
+		}
+		if err := json.Unmarshal([]byte(raw), &p); err != nil {
+			return err
+		}
+		if err := edit(&p); err != nil {
+			return err
+		}
+	}
 	// Cache an independent snapshot, just as Get returns one to callers.
 	p.AllowDownloads = cloneBoolPtr(p.AllowDownloads)
 	p.AllowReleaseChoice = cloneBoolPtr(p.AllowReleaseChoice)
@@ -401,9 +443,6 @@ func (s *Service) Put(ctx context.Context, id int64, p Policy) error {
 	p.ContentGuideMax = cloneGuideLimits(p.ContentGuideMax)
 	p.LimitStopMessage = strings.TrimSpace(p.LimitStopMessage)
 	p.BedtimeStopMessage = strings.TrimSpace(p.BedtimeStopMessage)
-	if id == 0 {
-		return fmt.Errorf("invalid viewer or bitrate")
-	}
 	if p.Bedtime != nil {
 		// The weekend lives on the policy, not on the bedtime.
 		p.Bedtime.Weekend = ""
@@ -424,11 +463,6 @@ func (s *Service) Put(ctx context.Context, id int64, p Policy) error {
 	if err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, `INSERT INTO safety_policies(user_id,policy) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET policy=excluded.policy`, id, string(raw)); err != nil {
 		return err
 	}

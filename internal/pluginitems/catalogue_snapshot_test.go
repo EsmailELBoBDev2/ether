@@ -100,8 +100,9 @@ func TestShelfBrowseReadsGenreReceiptWithRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := s.UpsertItems(ctx, pluginID, decl.Key, []core.KindItem{
-		{ID: "allowed", Level: "book", Title: "Allowed", Playable: true},
-		{ID: "blocked", Level: "book", Title: "Blocked", Playable: true,
+		{ID: "series", Level: "series", Title: "Series"},
+		{ID: "allowed", Level: "book", ParentID: "series", Title: "Allowed", Playable: true},
+		{ID: "blocked", Level: "book", ParentID: "series", Title: "Blocked", Playable: true,
 			Fields: map[string]json.RawMessage{"tags": rawJSON(t, []string{"Horror"})}},
 	}); err != nil {
 		t.Fatal(err)

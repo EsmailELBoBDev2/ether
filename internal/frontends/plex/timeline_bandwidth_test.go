@@ -168,14 +168,16 @@ func TestDecisionPeerStopBeforeStart(t *testing.T) {
 		{protocol: "http", start: "start", body: "mkv-", stoppedStatus: http.StatusBadRequest},
 	} {
 		t.Run(tc.protocol, func(t *testing.T) {
-			a, b, _ := twoServers(t)
+			decision := core.Decision{Kind: core.DecisionRemux, VideoCopy: true, AudioCopy: true, Container: "mkv"}
+			a, b, _ := twoServers(t, func(d *testServerDeps) {
+				if tc.protocol == "dash" {
+					d.Transcoder = &dashTranscoder{fakeTranscoder: newFakeTranscoder(decision), dash: map[string]*fakeDASH{}}
+				}
+			})
 			a.playback.sessionIDPrefix = "decision-node-"
 			b.playback.sessionIDPrefix = "start-node-"
 			for _, f := range []*fixture{a, b} {
-				f.trans.decision = core.Decision{Kind: core.DecisionRemux, VideoCopy: true, AudioCopy: true, Container: "mkv"}
-				if tc.protocol == "dash" {
-					f.srv.setTranscoder(&dashTranscoder{fakeTranscoder: f.trans, dash: map[string]*fakeDASH{}})
-				}
+				f.trans.decision = decision
 			}
 			const root = "/video/:/transcode/universal/"
 			query := "?path=/library/metadata/" + fightClub.Key.String() + "&hasMDE=1&directPlay=0&directStream=1&protocol=" + tc.protocol + "&session="

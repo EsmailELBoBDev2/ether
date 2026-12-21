@@ -154,7 +154,7 @@ func TestVariantBatchReadsOnlyRequestedBindings(t *testing.T) {
 	missing := VariantRef{Key: other, ReleaseID: concrete.ReleaseID}
 	missingSlot := VariantRef{Key: missingKey, ReleaseID: slot}
 	refs := []VariantRef{missing, configured, issued, concrete, choice, issuedSlot, missingSlot, concrete}
-	issuedID, issuedSlotID := variantIDBase+1, variantIDBase+2
+	const issuedID, issuedSlotID int64 = variantIDBase + 1, variantIDBase + 2
 	exec(`INSERT INTO variants_ids(media_id,rating_key,release_id) VALUES (?,?,?),(?,?,?)`,
 		issuedID, issued.Key, issued.ReleaseID, issuedSlotID, issuedSlot.Key, issuedSlot.ReleaseID)
 	exec(`INSERT INTO plex_release_parts(id,rating_key,release_id) VALUES (41,?,?),(42,?,?),(43,?,?)`,

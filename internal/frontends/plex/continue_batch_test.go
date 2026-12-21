@@ -177,7 +177,8 @@ func TestProgressShelvesBatchManualLibraryMembership(t *testing.T) {
 					if strings.Contains(stmt.SQL, "(t.manual_type='' OR t.manual_library=?) AND t.type=?") {
 						reads += stmt.Count
 					}
-					if strings.Contains(stmt.SQL, "SELECT t.key,t.type FROM") && strings.Contains(stmt.SQL, "t.type IN ('season','episode')") {
+					if strings.Contains(stmt.SQL, "SELECT key,type,show_key,season,episode FROM") &&
+						strings.Contains(stmt.SQL, "t.type IN ('season','episode')") {
 						factBatches += stmt.Count
 					}
 				}

@@ -3,6 +3,7 @@ package catalog_test
 import (
 	"context"
 	"database/sql"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -246,7 +247,7 @@ func TestSQLiteSparseMovieLabelReadsStayBounded(t *testing.T) {
 		}
 		facetCtx, facetStats := store.WithQueryStats(ctx)
 		ratings, err := c.MediaBrowserFacetFilter(facetCtx, f, "contentRating")
-		if err != nil || !slices.Equal(ratings, []core.FacetValue{{Key: "PG", Title: "PG", Count: 1}}) {
+		if err != nil || !reflect.DeepEqual(ratings, []core.FacetValue{{Key: "PG", Title: "PG", Count: 1}}) {
 			t.Fatalf("ratings = %v, %v, want one PG movie", ratings, err)
 		}
 

@@ -155,7 +155,7 @@ func (s *Service) HomeSuccessors(ctx context.Context, viewer *core.User, anchors
 		}
 		positions = `saved_groups AS MATERIALIZED (
  SELECT g.id,g.body FROM (SELECT DISTINCT group_id FROM prefs) chosen
- CROSS JOIN episodeorder_groups g ON g.id=chosen.group_id
+ JOIN episodeorder_groups g ON g.id=chosen.group_id
 ),
 episodeorder_positions(` + fields + `) AS (
 SELECT ` + fields + ` FROM (SELECT ` + fields + `,

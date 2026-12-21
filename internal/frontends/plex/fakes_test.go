@@ -1422,6 +1422,10 @@ func (t fixtureTranscoder) current() core.Transcoder {
 			if tc := rt.currentTranscoder(); tc != nil {
 				return tc
 			}
+		} else if rt, ok := t.f.srv.getHost().Sessions.(*sessions.LocalRuntime); ok {
+			if tc := rt.Transcoder(); tc != nil {
+				return tc
+			}
 		}
 	}
 	return t.f.trans

@@ -83,6 +83,8 @@ export function UpgradeStepLine({ step, className }: { step: HealthStep; classNa
       {step.name ? (
         <span className="ml-1 font-mono text-[11px] text-fg-subtle">({step.name})</span>
       ) : null}
+      {step.progress ? <span className="block tabular-nums">{step.progress}</span> : null}
+      {step.timing ? <span className="block">{step.timing}</span> : null}
     </span>
   );
 }

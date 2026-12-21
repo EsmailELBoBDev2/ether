@@ -64,9 +64,15 @@ func (a *App) runUpgradeWork(ctx context.Context) {
 	defer ticker.Stop()
 	idle := 0
 	problem := ""
+	lastProgress := time.Now()
 	for {
 		if upgrading {
-			problem = a.reportUpgradeProblem(problem, upgradeProblem(store.OnlineUpgrade(ctx, a.db), store.OnlineTableSwaps(ctx, a.db)))
+			status := store.OnlineUpgrade(ctx, a.db)
+			problem = a.reportUpgradeProblem(problem, upgradeProblem(status, store.OnlineTableSwaps(ctx, a.db)))
+			if status.Pending() && time.Since(lastProgress) >= 30*time.Second {
+				lastProgress = time.Now()
+				a.publishDashboard()
+			}
 		}
 		if upgrading && !store.OnlineUpgrade(ctx, a.db).Pending() {
 			upgrading = false

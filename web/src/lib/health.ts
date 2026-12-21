@@ -1,7 +1,7 @@
 import { configFieldMessage, configFieldTarget } from "./config-fields";
 import { settingsIndex } from "./settings-index";
 import type { FieldError } from "./types";
-import { t, tn } from "../i18n";
+import { getLocale, t, tn } from "../i18n";
 import {
   formatBytes,
   formatDate,
@@ -60,6 +60,8 @@ export interface HealthItem {
 export interface HealthStep {
   label: string;
   name?: string;
+  progress?: string;
+  timing?: string;
 }
 
 const RANK: Record<HealthLevel, number> = { error: 4, warn: 3, unknown: 2, ok: 1, off: 0 };
@@ -1035,7 +1037,43 @@ export function upgradeStep(v: unknown): HealthStep | null {
   const label = upgradeActivityLabel(str(v.activity));
   if (!label) return null;
   const name = str(v.index) || str(v.table) || str(v.migration);
-  return name ? { label, name } : { label };
+  const step: HealthStep = name ? { label, name } : { label };
+  const progress = isPlainObject(v.progress) ? v.progress : {};
+  const rows = num(progress.rowsDone);
+  const total = num(progress.estimatedRows);
+  const chunks = num(progress.chunks);
+  if (rows > 0) {
+    const done = formatNumber(rows, 0);
+    if (progress.sinceOpen === true)
+      step.progress = t("{done} rows processed since startup", { done });
+    else if (total > rows)
+      step.progress = t("{done} of about {total} rows processed", {
+        done,
+        total: formatNumber(total, 0),
+      });
+    else step.progress = t("{done} rows processed", { done });
+  } else if (chunks > 0) {
+    step.progress = tn(chunks, "{count} batch committed", "{count} batches committed");
+  }
+  const eta = num(progress.etaSeconds);
+  const last = parseTime(progress.lastCommit);
+  const elapsed = num(v.elapsedSeconds);
+  if (v.waitingWAL === true) step.timing = t("Waiting for database writes to settle");
+  else if (eta > 0)
+    step.timing = t("About {time} left for this step", { time: upgradeDuration(eta) });
+  else if (last) step.timing = t("Last advanced {time}", { time: relativeTime(last) });
+  else if (elapsed >= 60)
+    step.timing = t("Current work started {time} ago", { time: upgradeDuration(elapsed) });
+  return step;
+}
+
+function upgradeDuration(seconds: number): string {
+  const value = (unit: Intl.NumberFormatOptions["unit"], count: number) =>
+    new Intl.NumberFormat(getLocale(), { style: "unit", unit, unitDisplay: "short" }).format(count);
+  if (seconds >= 86400) return value("day", Math.round(seconds / 86400));
+  if (seconds >= 3600) return value("hour", Math.round(seconds / 3600));
+  if (seconds >= 60) return value("minute", Math.round(seconds / 60));
+  return value("second", Math.round(seconds));
 }
 
 function upgradeActivityLabel(activity: string): string {

@@ -850,6 +850,10 @@ func TestIndexSwapResumesAfterKillMidCopy(t *testing.T) {
 		}
 	}
 	copiedRows := onlineCount(t, killed, `SELECT COUNT(*) FROM swapsteady_swap`)
+	progress := OnlineUpgrade(ctx, killed).Step.Progress
+	if progress == nil || progress.RowsDone <= 0 || progress.SinceOpen {
+		t.Fatalf("the first committed copy turn did not report its progress: %+v", progress)
+	}
 
 	db := mustOpenOnline(t, path)
 	if got := onlineCount(t, db, `SELECT COUNT(*) FROM swapsteady_swap`); got != copiedRows {

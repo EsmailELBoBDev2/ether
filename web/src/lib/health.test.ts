@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { databaseHealth, usenetProblem } from "./health";
+import { databaseHealth, upgradeStep, usenetProblem } from "./health";
 
 describe("usenetProblem timeout classification", () => {
   it("reports TCP dial timeouts as connection timeouts even when wrapped in nntp:", () => {
@@ -19,6 +19,25 @@ describe("usenetProblem timeout classification", () => {
 });
 
 describe("databaseHealth while an update finishes in the background", () => {
+  it("shows measured rows, qualified totals and a per-step ETA", () => {
+    const backfill = { activity: "backfill", migration: "catalog_search_rank/2" };
+    const progress = { rowsDone: 16384, estimatedRows: 80000, etaSeconds: 240 };
+    expect(upgradeStep({ ...backfill, progress })).toMatchObject({
+      progress: "16,384 of about 80,000 rows processed",
+      timing: "About 4 min left for this step",
+    });
+    expect(upgradeStep({ ...backfill, waitingWAL: true, progress })?.timing).toBe(
+      "Waiting for database writes to settle",
+    );
+    expect(
+      upgradeStep({ ...backfill, progress: { rowsDone: 16384, sinceOpen: true } })?.progress,
+    ).toBe("16,384 rows processed since startup");
+    expect(upgradeStep({ activity: "index", elapsedSeconds: 300 })).toEqual({
+      label: "Building a lookup index",
+      timing: "Current work started 5 min ago",
+    });
+  });
+
   it("says how far the update is on a database with nothing else to report", () => {
     expect(databaseHealth({ engine: "sqlite", upgrade: { steps: 12, done: 3 } })).toMatchObject({
       id: "database",

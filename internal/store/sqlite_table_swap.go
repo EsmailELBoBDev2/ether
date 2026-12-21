@@ -673,6 +673,7 @@ func (w tableSwap) begin(ctx context.Context, db *sql.DB, creates []SQLiteIndex,
 		return true, err
 	})
 	if err == nil {
+		resetSwapCopyProgress(ctx)
 		names := make([]string, 0, len(creates))
 		for _, c := range creates {
 			names = append(names, c.Name)
@@ -779,6 +780,8 @@ END`,
 // in the same transaction. A row the triggers already copied is the same
 // row: the table is what is true now, and the copy takes it again.
 func (w tableSwap) copyTurn(ctx context.Context, db *sql.DB, plan swapPlan, cursor string) error {
+	var sample upgradeRowSample
+	stats, _ := ctx.Value(swapStatsKey{}).(*TableSwapStats)
 	_, err := runOnlineStep(withSQLiteIndexBuild(ctx), db, func(ctx context.Context, tx *sql.Tx) (bool, error) {
 		defer swapTurnHeld(ctx, time.Now())
 		holdCensusIndexBuild(ctx, w.swap)
@@ -829,6 +832,10 @@ func (w tableSwap) copyTurn(ctx context.Context, db *sql.DB, plan swapPlan, curs
 		}
 		if n, err := res.RowsAffected(); err == nil {
 			swapTurnRows(ctx, n, ChunkRows(ctx, swapBatch))
+			if stats != nil {
+				sample.measure(ctx, tx, w.table, n, cursor == "")
+				sample.complete = !last.Valid
+			}
 		}
 		if !last.Valid {
 			_, err = tx.ExecContext(ctx, `UPDATE `+quoteIdent(w.state)+` SET copied=1 WHERE id=1`)
@@ -837,6 +844,11 @@ func (w tableSwap) copyTurn(ctx context.Context, db *sql.DB, plan swapPlan, curs
 		_, err = tx.ExecContext(ctx, `UPDATE `+quoteIdent(w.state)+` SET cursor=? WHERE id=1`, last.String)
 		return true, err
 	})
+	if err == nil && sample.measured {
+		swapStatsMu.Lock()
+		stats.copyProgress.commit(sample, time.Now())
+		swapStatsMu.Unlock()
+	}
 	return err
 }
 
@@ -1169,6 +1181,7 @@ func (w tableSwap) abandon(ctx context.Context, db *sql.DB, why string) error {
 		return true, w.dropCopy(ctx, tx, true)
 	})
 	if err == nil {
+		resetSwapCopyProgress(ctx)
 		submitOnlineTurn(db, swapLeftovers+" "+w.table, w.retireUnit)
 	}
 	return err
@@ -1557,7 +1570,8 @@ type TableSwapStats struct {
 	Over int
 	// Restarts counts the copies given up because the table changed under
 	// them (SwapRestartsProblem).
-	Restarts int
+	Restarts     int
+	copyProgress upgradeRowProgress
 }
 
 // SwapRestartsProblem is how many times a table's swap may start over before
@@ -1596,6 +1610,26 @@ func (g *writeGate) swapStats(table string) *TableSwapStats {
 }
 
 var swapStatsMu sync.Mutex
+
+func resetSwapCopyProgress(ctx context.Context) {
+	if stats, _ := ctx.Value(swapStatsKey{}).(*TableSwapStats); stats != nil {
+		swapStatsMu.Lock()
+		stats.copyProgress = upgradeRowProgress{}
+		swapStatsMu.Unlock()
+	}
+}
+
+func (g *writeGate) swapCopyProgress(table string) *UpgradeStepProgress {
+	g.swaps.mu.Lock()
+	stats := g.swaps.stats[table]
+	g.swaps.mu.Unlock()
+	if stats == nil {
+		return nil
+	}
+	swapStatsMu.Lock()
+	defer swapStatsMu.Unlock()
+	return stats.copyProgress.view(time.Now())
+}
 
 // swapTurnHeld paces the next copy or retire turn by how long this one held
 // on, and counts it.

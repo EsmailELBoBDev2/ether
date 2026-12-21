@@ -174,6 +174,7 @@ export interface FakeOptions {
   upgradingDatabase?: boolean;
   /** With upgradingDatabase: a step of that update did not work and is being tried again. */
   upgradeStepFailed?: boolean;
+  upgradeProgress?: boolean;
   /** `?dbcheck=running` keeps a database check running; "failed" previews one that could not run. */
   databaseCheck?: string;
   /** Start with a restore report ("restored", "failed") or a scheduled restore ("pending"). */
@@ -775,6 +776,17 @@ function durationMs(w: string): number {
 /** The "upgrade" of the database status section: an update finishing in the background. */
 function databaseUpgrade(opts: FakeOptions) {
   if (!opts.upgradingDatabase) return undefined;
+  if (opts.upgradeProgress) {
+    return {
+      steps: 57,
+      done: 36,
+      step: {
+        activity: "backfill",
+        migration: "catalog_search_rank/2",
+        progress: { rowsDone: 182400, estimatedRows: 405000, etaSeconds: 1380 },
+      },
+    };
+  }
   const step = {
     activity: "index",
     migration: "catalog_stored_search_lexicon/1",

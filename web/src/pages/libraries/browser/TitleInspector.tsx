@@ -7,6 +7,7 @@ import {
   ArrowUpRight,
   Bookmark,
   Film,
+  ImageIcon,
   Pencil,
   Puzzle,
   Star,
@@ -25,6 +26,12 @@ import { fixed } from "../../../lib/format";
 import { useAsync } from "../../../lib/hooks";
 import { releaseConsole } from "../../../lib/releases";
 import { localToday } from "../../calendar/model";
+import {
+  appendArtworkRevision,
+  TitleArtworkDrawer,
+  titleArtworkTarget,
+  useCanChangeArtwork,
+} from "../../metadata/studio/TitleArtworkDrawer";
 import { AddNzbDrawer, type AddNzbTarget } from "./AddNzbDrawer";
 import { CatalogTags, EditCatalogTags, useCatalogTags } from "./CatalogTags";
 import { loadTitleSpending, TitleSpending } from "./TitleSpending";
@@ -142,6 +149,9 @@ export function TitleInspector({
   const [episodeMenuOpen, setEpisodeMenuOpen] = useState(false);
   const [episodeRevision, setEpisodeRevision] = useState(0);
   const [artworkRevision, setArtworkRevision] = useState(0);
+  const canChangeArtwork = useCanChangeArtwork() && title?.key === titleKey && !title.itemRef;
+  const [artworkOpen, setArtworkOpen] = useState(false);
+  const metadataTrigger = useRef<HTMLButtonElement>(null);
   const [availabilityRevision, setAvailabilityRevision] = useState(0);
   const [orderOpen, setOrderOpen] = useState(openEpisodeOrder);
   const [spendingFooter, setSpendingFooter] = useState<HTMLDivElement | null>(null);
@@ -177,6 +187,22 @@ export function TitleInspector({
 
   const extraActions = (close: () => void) => (
     <>
+      {canChangeArtwork ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="justify-start"
+          aria-haspopup="dialog"
+          onClick={() => {
+            close();
+            metadataTrigger.current?.focus({ preventScroll: true });
+            setArtworkOpen(true);
+          }}
+        >
+          <ImageIcon size={15} aria-hidden />
+          {t("Change artwork…")}
+        </Button>
+      ) : null}
       <Button
         variant="ghost"
         size="sm"
@@ -287,6 +313,7 @@ export function TitleInspector({
               key={title.key}
               title={title}
               extraActions={extraActions}
+              triggerRef={metadataTrigger}
               arr={arr}
               manualSeed={manualSeed}
               onEdit={() => setEditing({ key: title.key, title: title.title })}
@@ -329,7 +356,11 @@ export function TitleInspector({
         ) : title && !editing ? (
           <>
             {pluginActions}
-            <TitleActionsPopover open={episodeMenuOpen} onOpenChange={setEpisodeMenuOpen}>
+            <TitleActionsPopover
+              open={episodeMenuOpen}
+              onOpenChange={setEpisodeMenuOpen}
+              triggerRef={metadataTrigger}
+            >
               {title.type === "episode" ? (
                 <>
                   <Button
@@ -482,6 +513,12 @@ export function TitleInspector({
           focus={focus}
           onFocusChange={setFocus}
           onCheck={checkEpisode}
+          canChangeArtwork={canChangeArtwork}
+          artworkRevision={artworkRevision}
+          onArtworkSaved={() => {
+            setArtworkRevision((revision) => revision + 1);
+            onLibraryChange?.();
+          }}
           onAddNzb={(e) =>
             setAddingNzb({
               target: { key: e.key, label: `${title.title} ${shortCode(e)} · ${e.title}` },
@@ -529,9 +566,8 @@ export function TitleInspector({
             artworkRevision
               ? {
                   ...title,
-                  poster: title.poster && appendArtworkRevision(title.poster, artworkRevision),
-                  backdrop:
-                    title.backdrop && appendArtworkRevision(title.backdrop, artworkRevision),
+                  poster: appendArtworkRevision(title.poster, artworkRevision),
+                  backdrop: appendArtworkRevision(title.backdrop, artworkRevision),
                 }
               : title
           }
@@ -549,12 +585,21 @@ export function TitleInspector({
           onClose={onClose}
         />
       )}
+      {canChangeArtwork && title ? (
+        <TitleArtworkDrawer
+          open={artworkOpen}
+          fixedTarget={titleArtworkTarget(title)}
+          restoreFocusTo={() => metadataTrigger.current}
+          onClose={() => setArtworkOpen(false)}
+          onSaved={() => {
+            setArtworkRevision((revision) => revision + 1);
+            void state.reload();
+            onLibraryChange?.();
+          }}
+        />
+      ) : null}
     </Drawer>
   );
-}
-
-function appendArtworkRevision(url: string, revision: number) {
-  return url + (url.includes("?") ? "&" : "?") + "refresh=" + revision;
 }
 
 export function libraryReasonLine(item: TitleLibraryReason): string {

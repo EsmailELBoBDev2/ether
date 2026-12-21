@@ -108,7 +108,7 @@ import {
 } from "./studio/DesignTransfer";
 import { titleScheduleApi } from "../libraries/browser/titleSchedule";
 import { PosterSubjectPicker } from "./studio/PosterSubjectPicker";
-import { TitleArtworkDrawer } from "./studio/TitleArtworkDrawer";
+import { TitleArtworkDrawer, useCanChangeArtwork } from "./studio/TitleArtworkDrawer";
 import type { AddElementOptions, LiveLayerTransform, PluginBadgeSetItem } from "./studio/types";
 
 type MobilePanel = "elements" | "canvas" | "inspector";
@@ -280,6 +280,7 @@ const TOOLBAR_SLOT_GAP = 6;
 const TOOLBAR_SAFETY_PAD = 12;
 
 export function ArtworkSettings() {
+  const canChangeArtwork = useCanChangeArtwork();
   const { locale } = useLocale();
   const doc = useAsync(
     async () => normalizeOverlays(await apiFetch<Overlays>("/discovery/overlays/settings")),
@@ -417,6 +418,7 @@ export function ArtworkSettings() {
 
   // Drawers (records & rare actions)
   const [pinDrawerOpen, setPinDrawerOpen] = useState(false);
+  const artworkOpener = useRef<HTMLElement | null>(null);
   const [importFormat, setImportFormat] = useState<DesignImportFormat | null>(null);
   const [pinning, setPinning] = useState<TitleCard | null>(null);
   const [folderDrawerOpen, setFolderDrawerOpen] = useState(false);
@@ -544,7 +546,7 @@ export function ArtworkSettings() {
   const subject: TitleCard | null = useMemo(() => {
     if (!title) return null;
     if (format === "season") {
-      const key = (formatSeason as { key?: string } | null)?.key;
+      const key = formatSeason?.key;
       return key && formatSeason
         ? {
             ...title,
@@ -1195,15 +1197,21 @@ export function ArtworkSettings() {
       onSelect: () => downloadStudioDesign(draft, draftLookName || t("Poster design")),
     },
     { key: "sep-actions", separator: true as const },
-    {
-      key: "pin-artwork",
-      label: t("Title artwork…"),
-      icon: ImageIcon,
-      onSelect: () => {
-        setPinning(title);
-        setPinDrawerOpen(true);
-      },
-    },
+    ...(canChangeArtwork
+      ? [
+          {
+            key: "pin-artwork",
+            label: t("Title artwork…"),
+            icon: ImageIcon,
+            onSelect: () => {
+              artworkOpener.current =
+                document.activeElement instanceof HTMLElement ? document.activeElement : null;
+              setPinning(title);
+              setPinDrawerOpen(true);
+            },
+          },
+        ]
+      : []),
     {
       key: "poster-folder",
       label: t("Poster folder…"),
@@ -1368,7 +1376,7 @@ export function ArtworkSettings() {
       className="flex min-w-0 flex-1 flex-nowrap items-center justify-between gap-2"
     >
       <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-hidden">
-        <div ref={titlePickerRef} className="shrink-0">
+        <div ref={titlePickerRef} className="flex min-w-0 max-w-full shrink-0 items-center gap-1.5">
           <PosterSubjectPicker
             value={title}
             quickPicks={samples.data ?? []}
@@ -1380,6 +1388,23 @@ export function ArtworkSettings() {
             open={openMenu === "title"}
             onOpenChange={(next) => setOpenMenu(next ? "title" : null)}
           />
+          {canChangeArtwork ? (
+            <Button
+              size="sm"
+              variant="outline"
+              aria-haspopup="dialog"
+              className="shrink-0 max-sm:gap-1 max-sm:px-2 max-sm:text-xs"
+              onClick={(event) => {
+                artworkOpener.current = event.currentTarget;
+                setOpenMenu(null);
+                setPinning(subject ?? title);
+                setPinDrawerOpen(true);
+              }}
+            >
+              <ImageIcon size={14} aria-hidden />
+              {t("Artwork")}
+            </Button>
+          ) : null}
         </div>
 
         {showScope ? (
@@ -1500,11 +1525,13 @@ export function ArtworkSettings() {
           <Button
             size="sm"
             variant="ghost"
-            className="h-8 shrink-0 px-2 text-xs"
+            className="h-8 shrink-0 px-2 text-xs max-sm:size-10 max-sm:px-0"
             disabled={!dirty || saving}
+            aria-label={t("Discard")}
             onClick={discard}
           >
-            {t("Discard")}
+            <RotateCcw size={14} className="sm:hidden" aria-hidden />
+            <span className="hidden sm:inline">{t("Discard")}</span>
           </Button>
           <span
             aria-hidden="true"
@@ -1516,13 +1543,13 @@ export function ArtworkSettings() {
           />
           <Button
             size="sm"
-            className="h-8 shrink-0 px-2.5 text-xs"
+            className="h-8 shrink-0 px-2.5 text-xs max-sm:size-10 max-sm:px-0"
             disabled={!dirty || saving}
             aria-label={saving ? t("Saving…") : t("Save")}
             onClick={() => void save()}
           >
             <Save size={14} className="shrink-0" aria-hidden="true" />
-            <span className="inline-grid">
+            <span className="hidden sm:inline-grid">
               <span className={cn("col-start-1 row-start-1", saving && "invisible")}>
                 {t("Save")}
               </span>
@@ -1943,6 +1970,7 @@ export function ArtworkSettings() {
         title={pinning}
         lang={lang}
         onPickTitle={setPinning}
+        restoreFocusTo={() => artworkOpener.current}
         onClose={() => setPinDrawerOpen(false)}
         onSaved={() => setNonce((n) => n + 1)}
       />

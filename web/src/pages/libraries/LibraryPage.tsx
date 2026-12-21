@@ -15,6 +15,7 @@ import { usePageTitle } from "../../lib/document-title";
 import { useAsync, useInterval } from "../../lib/hooks";
 import { isRuleComplete } from "../../lib/rules";
 import { editCollectionHref, newCollectionHref } from "../collections/links";
+import { ChangeArtworkButton, useCanChangeArtwork } from "../metadata/studio/TitleArtworkDrawer";
 import { asObj } from "../settings/SchemaForm";
 import { librariesApi, type Library, type LibrarySyncRequest } from "./api";
 import { LibrarySourceIcon } from "./CatalogueSources";
@@ -173,12 +174,23 @@ export function LibraryPage() {
   const { id: rawId, tab: rawTab } = useParams();
   const navigate = useNavigate();
   const { health, refreshDashboard } = useApp();
+  const canChangeArtwork = useCanChangeArtwork();
   const [params, setParams] = useSearchParams();
   const [syncBusy, setSyncBusy] = useState<"keep" | "force" | "sync" | "full" | null>(null);
   const id = Number(rawId);
   const { locale } = useLocale();
   const library = useAsync((signal) => librariesApi.get(id, signal, locale), [id, locale]);
   const lib = library.data?.id === id ? library.data : null;
+  const collectionId =
+    canChangeArtwork && lib?.source === "collection" && lib.collectionId
+      ? String(lib.collectionId)
+      : undefined;
+  const collection = useAsync(
+    () => (collectionId ? api.collection(collectionId) : Promise.resolve(null)),
+    [collectionId],
+  );
+  const collectionArtwork =
+    collectionId && collection.data?.id === collectionId ? collection.data : null;
   const homeVideos = lib?.mediaType === "home-video";
   const hasFolderSources = Boolean(lib?.sources?.some((source) => source.startsWith("folder:")));
   const folderOnly = Boolean(
@@ -334,6 +346,17 @@ export function LibraryPage() {
         titleIcon={lib.logo ? <LibrarySourceIcon library={lib} size={24} /> : undefined}
         actions={
           <>
+            {collectionArtwork?.key ? (
+              <ChangeArtworkButton
+                key={collectionArtwork.key}
+                target={{
+                  key: collectionArtwork.key,
+                  type: "collection",
+                  label: collectionArtwork.name,
+                }}
+                onSaved={() => void library.reload()}
+              />
+            ) : null}
             {folderOnly && localFolderStatus ? (
               <LevelBadge {...localFolderStatus} />
             ) : lib.source === "builtin" && catalogHealth ? (

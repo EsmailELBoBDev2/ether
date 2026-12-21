@@ -13,6 +13,10 @@ import {
   Upload,
 } from "lucide-react";
 import { SeasonPinDrawer } from "../../releases/SeasonPinDrawer";
+import {
+  appendArtworkRevision,
+  ChangeArtworkButton,
+} from "../../metadata/studio/TitleArtworkDrawer";
 import { useEffect, useRef, useState } from "react";
 import { Artwork } from "../../../components/Artwork";
 import { ErrorPanel } from "../../../components/feedback";
@@ -174,6 +178,9 @@ export function TitleEpisodes({
   onCheck,
   onEdit,
   onAddNzb,
+  canChangeArtwork,
+  artworkRevision,
+  onArtworkSaved,
 }: {
   arr?: ArrTitle;
   title: TitleDetail;
@@ -183,6 +190,9 @@ export function TitleEpisodes({
   onCheck: (e: ScheduleEpisode) => void;
   onEdit: (e: ScheduleEpisode) => void;
   onAddNzb?: (e: ScheduleEpisode) => void;
+  canChangeArtwork: boolean;
+  artworkRevision: number;
+  onArtworkSaved: () => void;
 }) {
   const season = focus?.season ?? defaultSeason(schedule.data);
   // Newest first, the way people browse a long-running show; specials last.
@@ -265,7 +275,7 @@ export function TitleEpisodes({
       {current ? (
         <div className="catalog-season-head flex-wrap">
           <Artwork
-            src={current.poster}
+            src={appendArtworkRevision(current.poster, artworkRevision)}
             alt=""
             className="aspect-[2/3] w-14 shrink-0 rounded-md"
             icon={<Tv size={16} />}
@@ -283,6 +293,20 @@ export function TitleEpisodes({
                 .join(" · ")}
             </p>
           </div>
+          {canChangeArtwork && current.key ? (
+            <ChangeArtworkButton
+              key={current.key}
+              target={{
+                key: current.key,
+                type: "season",
+                label: `${title.title} · ${current.title}`,
+              }}
+              onSaved={() => {
+                void schedule.reload();
+                onArtworkSaved();
+              }}
+            />
+          ) : null}
           {season != null ? <ArrMonitorButtons arr={arr} season={season} /> : null}
           {season != null &&
           (current.aired > 0 ||
@@ -367,7 +391,7 @@ export function TitleEpisodes({
                     <div className="catalog-episode-detail">
                       {e.still ? (
                         <Artwork
-                          src={e.still}
+                          src={appendArtworkRevision(e.still, artworkRevision)}
                           alt=""
                           className="catalog-episode-still aspect-video w-full rounded-md"
                         />
@@ -404,6 +428,19 @@ export function TitleEpisodes({
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
                         <ArrMonitorButtons arr={arr} season={e.season} episode={e.episode} />
+                        {canChangeArtwork && e.key ? (
+                          <ChangeArtworkButton
+                            target={{
+                              key: e.key,
+                              type: "episode",
+                              label: `${shortCode(e)} · ${e.title}`,
+                            }}
+                            onSaved={() => {
+                              void episodes.reload();
+                              onArtworkSaved();
+                            }}
+                          />
+                        ) : null}
                         <Button
                           size="sm"
                           variant="outline"

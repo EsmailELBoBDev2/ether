@@ -1,0 +1,181 @@
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { normalizeDesignLayers, type DesignLayers } from "../pages/metadata/designLayers";
+import {
+  applyPresetById,
+  applyStyleOverride,
+  detectPresetId,
+  normalizeOverlays,
+  snapshotAsStyleOverride,
+} from "../pages/metadata/model";
+import {
+  LayerFontControl,
+  LogoBoxControls,
+  ShadeBandControls,
+} from "../pages/metadata/studio/DesignLayerControls";
+
+describe("exact Studio layers", () => {
+  it("clamps to the documented ranges and drops empty sections", () => {
+    expect(normalizeDesignLayers({})).toBeUndefined();
+    expect(
+      normalizeDesignLayers({
+        logo: { maxWidth: 9, maxHeight: 0, bottom: 0.3, anchor: "bottom", capHeight: 0.2 },
+        topShade: { height: 0.2, opacity: 2, curve: 0, tint: "poster" },
+      }),
+    ).toEqual({
+      logo: { maxWidth: 1.5, maxHeight: 0.02, bottom: 0.3, anchor: "bottom", capHeight: 0.2 },
+      topShade: { height: 0.2, opacity: 1, curve: 0.2, tint: "poster" },
+    });
+  });
+
+  it("travels with saves, rules and custom presets, and a preset clears it", () => {
+    const layers: DesignLayers = {
+      font: "inter",
+      bottomShade: { height: 0.4, opacity: 0.8, curve: 1.6, tint: "" },
+    };
+    const design = normalizeOverlays({ layers });
+    expect(design.layers).toEqual(layers);
+    const snapshot = snapshotAsStyleOverride(design);
+    expect(snapshot.layers).toEqual(layers);
+    expect(applyStyleOverride(normalizeOverlays({}), snapshot).layers).toEqual(layers);
+
+    const custom = [
+      { id: "mine", name: "Mine", description: "", override: { status: true, layers } },
+    ];
+    const applied = applyPresetById(normalizeOverlays({}), "mine", custom);
+    expect(applied.layers).toEqual(layers);
+    expect(detectPresetId(applied, custom)).toBe("mine");
+    expect(detectPresetId(normalizeOverlays({ ...applied, layers: undefined }), custom)).toBe("");
+    expect(applyPresetById(design, "clean_posters").layers).toBeUndefined();
+  });
+
+  it("starts the logo box on Automatic and edits the opted-in box", () => {
+    const onChange = vi.fn();
+    const { rerender } = render(<LogoBoxControls layers={undefined} onChange={onChange} />);
+    fireEvent.click(screen.getByRole("switch", { name: "Exact logo box" }));
+    const box = onChange.mock.calls[0]![0] as DesignLayers;
+    expect(box.logo).toMatchObject({ maxWidth: 0.75, anchor: "center" });
+    rerender(<LogoBoxControls layers={box} onChange={onChange} />);
+    fireEvent.click(
+      within(screen.getByRole("group", { name: "Logo sits" })).getByRole("button", {
+        name: "On the line",
+      }),
+    );
+    expect((onChange.mock.calls[1]![0] as DesignLayers).logo?.anchor).toBe("bottom");
+  });
+
+  it("turns each shade band on separately", () => {
+    const onChange = vi.fn();
+    render(<ShadeBandControls layers={undefined} onChange={onChange} />);
+    fireEvent.click(screen.getByRole("switch", { name: "Bottom shade" }));
+    const next = onChange.mock.calls[0]![0] as DesignLayers;
+    expect(next.bottomShade).toBeDefined();
+    expect(next.topShade).toBeUndefined();
+  });
+
+  it("lists server fonts and keeps an unknown imported font visible", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({ fonts: [{ id: "inter", label: "Inter", licence: "OFL-1.1" }] }),
+      ),
+    );
+    render(<LayerFontControl layers={{ font: "oswald" }} onChange={() => {}} />);
+    const select = screen.getByRole("button", { name: "Label font" });
+    expect(select).toHaveTextContent("oswald");
+    vi.unstubAllGlobals();
+  });
+});
+
+describe("exact ratings and ribbon sections", () => {
+  it("opts the info line in, reorders and drops fields, and keeps one", async () => {
+    const { RatingsLayerControls } = await import("../pages/metadata/studio/DesignSectionControls");
+    const onChange = vi.fn();
+    const { rerender } = render(<RatingsLayerControls layers={undefined} onChange={onChange} />);
+    expect(screen.queryByRole("switch", { name: "Rating Bar" })).toBeNull();
+    fireEvent.click(screen.getByRole("switch", { name: "Exact info line" }));
+    const on = onChange.mock.calls[0]![0] as DesignLayers;
+    expect(on.info).toMatchObject({ kind: "minimalist", fields: ["genre", "year", "rating"] });
+    rerender(<RatingsLayerControls layers={on} onChange={onChange} />);
+    fireEvent.click(screen.getByRole("button", { name: "Move Year earlier" }));
+    expect((onChange.mock.calls[1]![0] as DesignLayers).info?.fields).toEqual([
+      "year",
+      "genre",
+      "rating",
+    ]);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Show Genre" }));
+    expect((onChange.mock.calls[2]![0] as DesignLayers).info?.fields).toEqual(["year", "rating"]);
+    const single = normalizeDesignLayers({ info: { ...on.info, fields: ["rating"] } });
+    rerender(<RatingsLayerControls layers={single} onChange={onChange} />);
+    expect(screen.getByRole("checkbox", { name: "Show Rating" })).toBeDisabled();
+    fireEvent.click(
+      within(screen.getByRole("group", { name: "Score colours" })).getByRole("button", {
+        name: /Light/,
+      }),
+    );
+    expect((onChange.mock.calls[3]![0] as DesignLayers).info?.palette[0]).toEqual({
+      from: 0,
+      color: "#ff5050",
+    });
+  });
+
+  it("normalises an imported info line to the renderer's ranges", () => {
+    const info = normalizeDesignLayers({
+      info: {
+        kind: "minimalist",
+        fields: ["rating", "rating", "plot"],
+        size: 2,
+        color: "#ABCDEF",
+        palette: [
+          { from: 70, color: "#00ff00" },
+          { from: 0, color: "#ff0000" },
+        ],
+      },
+    })?.info;
+    expect(info).toMatchObject({
+      fields: ["rating"],
+      size: 0.5,
+      color: "#abcdef",
+      palette: [
+        { from: 0, color: "#ff0000" },
+        { from: 70, color: "#00ff00" },
+      ],
+    });
+  });
+
+  it("switches the info line to a Rating Bar with an optional score bar and glow", async () => {
+    const { RatingsLayerControls } = await import("../pages/metadata/studio/DesignSectionControls");
+    const onChange = vi.fn();
+    const layers = normalizeDesignLayers({ info: { kind: "ratingBar", fields: ["genre", "year"] } });
+    render(<RatingsLayerControls layers={layers} onChange={onChange} />);
+    expect(screen.queryByRole("button", { name: "Separator" })).toBeNull();
+    fireEvent.click(screen.getByRole("switch", { name: "Use Score bar" }));
+    expect((onChange.mock.calls[0]![0] as DesignLayers).info?.bar).toEqual({ bottom: 0.04 });
+    expect(screen.getAllByLabelText(/Bar end colour from score/)).toHaveLength(4);
+    expect(
+      normalizeDesignLayers({ info: { ...layers!.info!, kind: "clean", bar: { bottom: 0.1 } } })
+        ?.info?.bar,
+    ).toBeUndefined();
+  });
+
+  it("edits the diagonal sash and fills custom colours from the info tone", async () => {
+    const { RibbonLayerControls } = await import("../pages/metadata/studio/DesignSectionControls");
+    const onChange = vi.fn();
+    const { rerender } = render(<RibbonLayerControls layers={undefined} onChange={onChange} />);
+    expect(screen.getByRole("switch", { name: "Exact notch" })).not.toBeChecked();
+    fireEvent.click(screen.getByRole("switch", { name: "Diagonal sash" }));
+    const on = onChange.mock.calls[0]![0] as DesignLayers;
+    expect(on.sash).toEqual({
+      side: "right",
+      length: 1.15,
+      thickness: 0.12,
+      fill: "tone",
+      textColor: "#e1e1e1",
+    });
+    expect(
+      normalizeDesignLayers({ sash: { ...on.sash!, fill: "custom" } })?.sash?.colors,
+    ).toEqual({ hi: "#3cbeb4", lo: "#1e8278", border: "#64dcd2" });
+    rerender(<RibbonLayerControls layers={on} onChange={onChange} />);
+    expect(screen.getByRole("button", { name: "Corner" })).toHaveTextContent("Right");
+  });
+});

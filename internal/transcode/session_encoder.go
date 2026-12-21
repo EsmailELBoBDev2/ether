@@ -1072,7 +1072,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			// This short encode only primes a copy session. Keep its UHD Main10
 			// input off Radeon VCN even if it arrives before any competing run.
 			if rp.mode == ModeFastStart && s.decision.VideoCopy && !spec.Decision.VideoCopy &&
-				amdVAAPIUHDHEVC(spec.Accel, spec.Info.Video()) {
+				spec.Features.amdVAAPIUHDHEVC(spec.Accel, spec.Info.Video()) {
 				spec.SoftwareDecode = true
 			}
 			s.m.guardDecode(spec, s.releaseID)

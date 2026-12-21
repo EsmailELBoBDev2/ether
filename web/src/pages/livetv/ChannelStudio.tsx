@@ -449,7 +449,7 @@ export function ChannelStudio({
               <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm text-fg-muted">
                 <span className="font-medium tabular-nums text-fg">
                   {picture.pictureHeight >= 2160
-                    ? t("4K ({height}p)", { height: picture.pictureHeight })
+                    ? `4K (${t("{height}p", { height: picture.pictureHeight })})`
                     : t("{height}p", { height: picture.pictureHeight })}
                   {picture.pictureBitrateKbps && picture.pictureBitrateKbps > 0 ? (
                     <>

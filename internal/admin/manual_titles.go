@@ -42,6 +42,7 @@ func (h *Handler) manualTitleRoutes(api func(string, http.HandlerFunc)) {
 	api("PATCH /api/catalog/title/{key}/edits", h.handleTitleEdits)
 	api("GET /api/catalog/title/{key}/manual-artwork/{kind}", h.handleManualArtwork)
 	api("POST /api/catalog/title/{key}/manual-artwork/{kind}", h.handleManualArtwork)
+	api("DELETE /api/catalog/title/{key}/manual-artwork/{kind}", h.handleManualArtwork)
 }
 
 func (h *Handler) ownerTitles(w http.ResponseWriter, r *http.Request) (ownerTitles, bool) {
@@ -214,15 +215,32 @@ func (h *Handler) handleManualArtwork(w http.ResponseWriter, r *http.Request) {
 		writeTitleManagementError(w, core.ErrNotFound)
 		return
 	}
-	title, err := svc.EditableTitle(r.Context(), key)
-	if err != nil || title.Key != key || (kind == frontend.ImageStill && title.Type != core.TypeEpisode) || (kind != frontend.ImageStill && title.ManualType == "" && (r.Method == http.MethodPost || title.ManualArtwork == 0)) {
-		writeTitleManagementError(w, core.ErrNotFound)
-		return
+	if key.Kind() != core.KindCollection && key.Kind() != core.KindSmart {
+		title, err := svc.EditableTitle(r.Context(), key)
+		if err != nil || title == nil || title.Key != key || kind == frontend.ImageStill && title.Type != core.TypeEpisode {
+			writeTitleManagementError(w, core.ErrNotFound)
+			return
+		}
 	}
 	access, _ := RequestAccess(r.Context())
 	viewer := &core.Viewer{ID: access.OwnerID, IsOwner: true}
 	if r.Method == http.MethodPost {
 		if err := a.UploadManualArtwork(w, r, viewer, key, kind); err != nil {
+			writeTitleManagementError(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if r.Method == http.MethodDelete {
+		clearer, ok := a.(interface {
+			ClearManualArtwork(context.Context, *core.Viewer, core.RatingKey, string) error
+		})
+		if !ok {
+			writeTitleManagementError(w, core.ErrNotAvailable)
+			return
+		}
+		if err := clearer.ClearManualArtwork(r.Context(), viewer, key, kind); err != nil {
 			writeTitleManagementError(w, err)
 			return
 		}

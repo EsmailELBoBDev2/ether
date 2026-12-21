@@ -22,8 +22,19 @@ func (i *instance) uploadImage(w http.ResponseWriter, r *http.Request) {
 	kind := frontend.ImagePoster
 	switch strings.ToLower(r.PathValue("imageType")) {
 	case "primary":
+		if key.Kind() == frontend.KindEpisode {
+			kind = frontend.ImageStill
+		}
 	case "backdrop":
 		kind = frontend.ImageBackdrop
+	case "logo":
+		kind = frontend.ImageLogo
+	case "thumb":
+		if key.Kind() != frontend.KindEpisode {
+			http.Error(w, "Unsupported image type", 400)
+			return
+		}
+		kind = frontend.ImageStill
 	default:
 		http.Error(w, "Unsupported image type", 400)
 		return

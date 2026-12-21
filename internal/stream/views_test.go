@@ -86,7 +86,7 @@ func allZero(p []byte) bool { return bytes.Count(p, []byte{0}) == len(p) }
 func TestViewsMatchCopiedReads(t *testing.T) {
 	e, src, data := viewTestSource(t)
 	r := rand.New(rand.NewPCG(5, 9))
-	var fetched, memory, disk int64
+	var fetched, memory int64
 	for range 300 {
 		off := r.Int64N(int64(len(data)))
 		n := 1 + r.IntN(1<<20)
@@ -95,14 +95,23 @@ func TestViewsMatchCopiedReads(t *testing.T) {
 		after := e.Stats()
 		fetched += after.Fetches - before.Fetches
 		memory += after.HotHits - before.HotHits
-		disk += after.CacheHits - before.CacheHits
 		want := make([]byte, n)
 		got, err := src.ReadAtContext(context.Background(), want, off)
 		if (err != nil && !errors.Is(err, io.EOF)) || !bytes.Equal(want[:got], data[off:off+int64(got)]) {
 			t.Fatalf("copying read at %d: %v", off, err)
 		}
 	}
-	readViews(t, src, data, int64(len(data))-5, 1<<20)
+	// An article can still serve readers from memory while its disk write
+	// runs, even after both caches have dropped it. Join the writes and
+	// clear those caches before checking that the short tail read uses disk.
+	tail := int64(len(data)) - 5
+	readViews(t, src, data, tail, 1<<20)
+	waitPersisted(e)
+	e.hot.evict(nil, nil)
+	e.hot.extended.Clear()
+	before := e.Stats()
+	readViews(t, src, data, tail, 1<<20)
+	disk := e.Stats().CacheHits - before.CacheHits
 	if fetched == 0 || memory == 0 || disk == 0 {
 		t.Fatalf("lent reads did not reach every tier: fetched %d, from memory %d, from disk %d", fetched, memory, disk)
 	}

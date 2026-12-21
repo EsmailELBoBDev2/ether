@@ -55,9 +55,7 @@ func TestChannelCheckIsStoredAndReused(t *testing.T) {
 		return got
 	}
 	stored := ChannelCapability{Cores: hoststat.CPUAllowance().Cores, Tiers: []ChannelTier{{Codec: "h264", Height: 1080, Backend: AccelNone, Speed: 2.5, Cores: 0.5}}}
-	file := e.m.channelCheckIdentity()
-	file.Result = stored
-	if err := writeChannelCheck(path, file); err != nil {
+	if err := WriteCapabilityCache(path, channelCheckFormat, e.m.channelCheckKey(t.Context()), stored); err != nil {
 		t.Fatal(err)
 	}
 	e.m.StartChannelCheck(t.Context(), path)
@@ -76,18 +74,6 @@ func TestChannelCheckIsStoredAndReused(t *testing.T) {
 	e.m.channelCheck.result.Store(&stored)
 	if _, ok := e.m.ChannelCapability(); ok {
 		t.Fatal("used a check made with twice the processor time")
-	}
-}
-
-func TestDamagedChannelCheckIsIgnored(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "check.json")
-	for _, body := range []string{"", "{", `{"result":{"tiers":[]}}`} {
-		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if f, ok := readChannelCheck(path); ok {
-			t.Fatalf("accepted %q as %+v", body, f)
-		}
 	}
 }
 
@@ -113,8 +99,8 @@ func TestMeasureChannelsHere(t *testing.T) {
 }
 
 func TestChannelVerdictDoubtsImplausibleResults(t *testing.T) {
-	at := func(backend string, cores, speed float64, trouble int) ChannelCapability {
-		return ChannelCapability{Cores: cores, Tiers: []ChannelTier{{Codec: "h264", Height: 1080, Backend: backend, Speed: speed, Cores: 1, Trouble: trouble}}}
+	at := func(backend string, cores, speed float64) ChannelCapability {
+		return ChannelCapability{Cores: cores, Tiers: []ChannelTier{{Codec: "h264", Height: 1080, Backend: backend, Speed: speed, Cores: 1}}}
 	}
 	for _, tc := range []struct {
 		name string
@@ -122,42 +108,15 @@ func TestChannelVerdictDoubtsImplausibleResults(t *testing.T) {
 		want ChannelVerdict
 	}{
 		{"nothing measured", ChannelCapability{Cores: 8}, ChannelInDoubt},
-		{"fast processor", at(AccelNone, 6, 9.1, 0), ChannelFast},
-		{"fast processor, 40 times too low", at(AccelNone, 6, 9.1/40, 0), ChannelInDoubt},
-		{"old two-core processor", at(AccelNone, 2, 0.6, 0), ChannelSlow},
-		{"graphics card below real time", at(AccelNVENC, 6, 0.4, 0), ChannelInDoubt},
-		{"graphics card with little margin", at(AccelQSV, 4, 1.2, 0), ChannelSlow},
-		{"slow processor, 40 times too high, then real use", at(AccelNone, 2, 24.0/40*2, 1), ChannelSlow},
-		{"fast enough despite one bad evening", at(AccelNone, 6, 9.1, 1), ChannelFast},
+		{"fast processor", at(AccelNone, 6, 9.1), ChannelFast},
+		{"fast processor, 40 times too low", at(AccelNone, 6, 9.1/40), ChannelInDoubt},
+		{"old two-core processor", at(AccelNone, 2, 0.6), ChannelSlow},
+		{"graphics card below real time", at(AccelNVENC, 6, 0.4), ChannelInDoubt},
+		{"graphics card with little margin", at(AccelQSV, 4, 1.2), ChannelSlow},
 	} {
 		if got, _ := tc.c.Judge("h264", 1080); got != tc.want {
 			t.Errorf("%s: verdict %d, want %d", tc.name, got, tc.want)
 		}
-	}
-}
-
-func TestRealUseCorrectsTheStoredCheck(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "check.json")
-	m, _, _ := ledgerManager(4)
-	m.channelCheck.keep(path, channelCheckFile{Result: ChannelCapability{Cores: hoststat.CPUAllowance().Cores, Tiers: []ChannelTier{{Codec: "h264", Height: 1080, Speed: 2, Cores: 1}}}})
-	verdict := func() ChannelVerdict {
-		f, ok := readChannelCheck(path)
-		if !ok {
-			t.Fatal("correction was not stored")
-		}
-		v, _ := f.Result.Judge("h264", 1080)
-		return v
-	}
-	m.NoteChannel("h264", 1080, false)
-	if verdict() != ChannelSlow {
-		t.Fatal("a channel that could not keep up changed nothing")
-	}
-	m.NoteChannel("h264", 1080, true)
-	if verdict() != ChannelFast {
-		t.Fatal("a channel that kept up did not restore the picture")
-	}
-	if m.channelCheck.runs.Load() != 0 {
-		t.Fatal("real use started a check")
 	}
 }
 
@@ -169,4 +128,31 @@ func TestBusyServerIsNotMeasured(t *testing.T) {
 	if _, err := m.measureChannels(ctx); err == nil || m.channelCheck.runs.Load() != 0 {
 		t.Fatalf("measured a busy server: %d runs, err %v", m.channelCheck.runs.Load(), err)
 	}
+}
+
+func TestImplausiblyCheapChannelKeepsTheModel(t *testing.T) {
+	l := newChannelLedger()
+	// What a Windows server reported while decoding on its processor.
+	l.setMeasured(ChannelCapability{Cores: 4, Tiers: []ChannelTier{{Codec: "h264", Height: 1080, Backend: AccelQSV, Speed: 1.71, Cores: 0.03}}})
+	if l.factor != unmeasuredCost {
+		t.Fatalf("cost factor = %v, want the unmeasured %v", l.factor, unmeasuredCost)
+	}
+	l.setMeasured(ChannelCapability{Cores: 18, Tiers: []ChannelTier{{Codec: "h264", Height: 1080, Backend: AccelVideoToolbox, Speed: 9.2, Cores: 0.13}}})
+	if l.factor >= unmeasuredCost {
+		t.Fatalf("a believable measurement was ignored: %v", l.factor)
+	}
+}
+
+// A result measured on other hardware, or before an update, is not used.
+func TestChannelCheckForOtherHardwareIsNotUsed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "channel-capability.json")
+	e := newRealEnv(t, WithoutHWDetection())
+	e.m.opts.cpuLoad = func() float64 { return 100 } // never quiet enough to measure
+	old := ChannelCapability{Cores: hoststat.CPUAllowance().Cores, Tiers: []ChannelTier{{Codec: "h264", Height: 1080, Speed: 9, Cores: 1}}}
+	if err := WriteCapabilityCache(path, channelCheckFormat, "another card/channel-1", old); err != nil {
+		t.Fatal(err)
+	}
+	e.m.channelCheck.result.Store(&old)
+	e.m.StartChannelCheck(t.Context(), path)
+	waitFor(t, "the other result to be dropped", func() bool { _, ok := e.m.ChannelCapability(); return !ok })
 }

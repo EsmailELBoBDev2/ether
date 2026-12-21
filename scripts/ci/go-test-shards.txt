@@ -68,7 +68,10 @@ linux    app-upgrade-swaps                  20m      ./internal/app             
 # The isolated v0.2.48 test in run 50876529392 was still doing the offline
 # reference's Unicode fold at 20m. Keep the full race parity test together.
 linux    app-upgrade-older-swaps-v0248      30m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$/^v0\.2\.48$  -
-linux    app-upgrade-older-swaps-v0251      20m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$/^v0\.2\.51$  -
+# Runs 50823326727 and 50902875922 exhausted the v0.2.51 budget. The
+# latest run was still repairing indexes at the cutoff. Retain race
+# coverage and the full online/offline comparison.
+linux    app-upgrade-older-swaps-v0251      35m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$/^v0\.2\.51$  -
 linux    app-upgrade-older-swaps-v030       20m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$/^v0\.3\.0$   -
 linux    app-upgrade-older-swaps-v035       20m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$/^v0\.3\.5$   -  no-race
 linux    app-upgrade-older-swaps            20m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$  ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$/^v0\.(2\.48|2\.51|3\.0|3\.5)$

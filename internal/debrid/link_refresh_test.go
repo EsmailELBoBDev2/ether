@@ -2,6 +2,7 @@ package debrid
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +18,107 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
+
+func TestTorBoxMidPlayLinkRejectionRecovery(t *testing.T) {
+	for _, alternate := range []bool{false, true} {
+		name := "temporary hold after two rejected renewals"
+		if alternate {
+			name = "fresh link recovers on one approved edge"
+		}
+		t.Run(name, func(t *testing.T) {
+			const size = 4 << 20
+			var advance atomic.Int64
+			now := func() time.Time { return time.Now().Add(time.Duration(advance.Load())) }
+			h := newHarnessWithClock(t, size, now, "torbox")
+			h.cacheEverywhere(testHash)
+			cfg := h.svc.Config()
+			cfg.ReadAheadChunks = -1
+			h.svc.UpdateConfig(cfg)
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			raw, err := h.svc.Acquire(ctx, torrentRelease("renewal"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			e := newFixtureEngine(h.svc, EngineOptions{Now: now, BlockSize: testBlock, HedgeDelay: -1, Logger: h.svc.log})
+			defer e.Close()
+			source, err := e.Open(ctx, "renewal", raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer source.Close()
+			src := source.(*httpSource)
+			if _, err := src.ReadAtContext(ctx, make([]byte, 4096), 0); err != nil || !src.f.hasMedia.Load() {
+				t.Fatalf("initial media read did not start playback: %v", err)
+			}
+			h.media.revokeAll()
+			edge := newMediaServer(t, size)
+			if alternate {
+				e.recent.recordDelivery("torbox-0", urlHost(edge.URL), now(), true)
+			}
+			var calls atomic.Int32
+			var times [3]atomic.Int64
+			begin := time.Now()
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/torrents/requestdl" {
+					t.Errorf("unexpected API path: %s", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				call := calls.Add(1)
+				if call <= int32(len(times)) {
+					times[call-1].Store(int64(time.Since(begin)))
+				}
+				token := fmt.Sprintf("renewed-%d", call)
+				link := h.media.URL + "/m/" + token
+				if alternate {
+					edge.issue(token)
+				} else if call > 2 {
+					h.media.issue(token)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "data": link})
+			}))
+			defer api.Close()
+			h.svc.entryByID("torbox-0").p = fixtureTorBox(api.URL)
+			read := func() (servedBy, error) {
+				body, _, served, err := src.f.rangeGet(ctx, 1<<20, 1<<20+testBlock-1, true)
+				if err != nil {
+					return served, err
+				}
+				n, err := io.Copy(io.Discard, body)
+				body.Close()
+				if err == nil && n != testBlock {
+					t.Errorf("read %d bytes, want %d", n, testBlock)
+				}
+				return served, err
+			}
+			served, err := read()
+			if first := time.Duration(times[0].Load()); first < torBoxRenewalDelay {
+				t.Errorf("first link renewal after %v, expected at least %v", first, torBoxRenewalDelay)
+			}
+			if alternate {
+				if err != nil || served.host != urlHost(edge.URL) || calls.Load() != 1 || edge.requests.Load() != 2 {
+					t.Fatalf("alternate edge = %+v, %v; API calls %d, edge probe plus read %d", served, err, calls.Load(), edge.requests.Load())
+				}
+				return
+			}
+			retry := core.SourceRetryAt(err)
+			if retry.IsZero() || errors.Is(err, core.ErrArticleMissing) || calls.Load() != 2 {
+				t.Fatalf("expected a temporary hold after two renewals: %v, deadline %v, calls %d", err, retry, calls.Load())
+			}
+			if gap := time.Duration(times[1].Load() - times[0].Load()); gap < 2*torBoxRenewalDelay {
+				t.Errorf("second renewal followed after %v, expected at least %v", gap, 2*torBoxRenewalDelay)
+			}
+			if _, err := read(); !core.SourceRetryAt(err).Equal(retry) || calls.Load() != 2 {
+				t.Fatalf("another read spent a renewal during the hold: %v, calls %d", err, calls.Load())
+			}
+			advance.Store(int64(retry.Sub(now()) + time.Millisecond))
+			if _, err := read(); err != nil || calls.Load() != 3 {
+				t.Fatalf("source did not recover after the hold: %v, calls %d", err, calls.Load())
+			}
+		})
+	}
+}
 
 // debridgeRig serves /v1/streams with the given ttl_seconds field and links
 // into a media server (or from link), on a settable clock.

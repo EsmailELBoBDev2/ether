@@ -53,6 +53,8 @@ const (
 	maxRangeAttempts    = 4
 	maxLinkFailures     = 3
 	expiryRelinkWindow  = 5 * time.Minute
+	torBoxRenewalDelay  = 2 * time.Second
+	torBoxRenewalHold   = 15 * time.Second
 	readAtDefaultBudget = 2 * time.Minute
 	// bodyStallTimeout bounds a media read that receives no bytes at all.
 	// The transport only times out headers; a CDN connection that stays
@@ -1047,22 +1049,25 @@ type remoteFile struct {
 	refs     int
 	lastUsed time.Time
 
-	linkOnce       sync.Once
-	linkGate       chan struct{} // serializes refreshes
-	mu             sync.Mutex
-	pl             Payload
-	addonChanged   chan struct{} // closed when the verified add-on target changes
-	gen            int
-	spanHost       string // last edge serving ranges for spanGen
-	spanGen        int
-	expiredGen     int          // guarded by mu, like gen
-	expiryAttempts [2]time.Time // guarded by linkGate, oldest first
-	expiryRetryAt  time.Time    // guarded by linkGate
-	hasMedia       atomic.Bool
-	linkFails      int                  // link generations that failed in a row
-	failedGen      int                  // last generation counted in linkFails (-1 = none)
-	replayAt       time.Time            // replay probes have their own pacing, independent of API backoff
-	edgeProbeAfter map[string]time.Time // failed probes are specific to this file and signed URL
+	linkOnce        sync.Once
+	linkGate        chan struct{} // serializes refreshes
+	mu              sync.Mutex
+	pl              Payload
+	addonChanged    chan struct{} // closed when the verified add-on target changes
+	gen             int
+	spanHost        string // last edge serving ranges for spanGen
+	spanGen         int
+	expiredGen      int          // guarded by mu, like gen
+	expiredAt       time.Time    // first rejection of expiredGen, guarded by mu
+	expiryAttempts  [2]time.Time // guarded by linkGate, oldest first
+	expiryRetryAt   time.Time    // guarded by linkGate
+	torBoxRenewals  int          // since the last working media response, guarded by mu
+	torBoxEdgeTried bool         // one alternate-edge probe per recovery, guarded by mu
+	hasMedia        atomic.Bool
+	linkFails       int                  // link generations that failed in a row
+	failedGen       int                  // last generation counted in linkFails (-1 = none)
+	replayAt        time.Time            // replay probes have their own pacing, independent of API backoff
+	edgeProbeAfter  map[string]time.Time // failed probes are specific to this file and signed URL
 	// Degraded-route state: a replay adopted on degraded evidence rides
 	// a route whose flow is unproven, and discovery is the bounded hunt
 	// for a route that proves it, under these guards by f.mu.
@@ -1297,7 +1302,7 @@ func (f *remoteFile) linkWithRecovery(ctx context.Context, force bool, recovery 
 	}
 	var out Payload
 	var err error
-	if recovery != nil {
+	if recovery != nil && !(expired && f.torBoxMidPlay(p)) {
 		out, err = f.refreshDeadHostLink(ctx, p, *recovery)
 	} else if expired {
 		out, err = f.renewExpiredLink(ctx, p)
@@ -1362,7 +1367,13 @@ func (f *remoteFile) renewExpiredLink(ctx context.Context, p Payload) (Payload, 
 		return p, core.ErrForegroundOnly
 	}
 	now := f.e.now()
-	if now.Before(f.expiryRetryAt) || now.Before(f.expiryAttempts[0].Add(expiryRelinkWindow)) {
+	torBox := f.torBoxMidPlay(p)
+	if torBox {
+		if err := f.waitTorBoxRenewal(ctx, now); err != nil {
+			return p, err
+		}
+		now = f.e.now()
+	} else if now.Before(f.expiryRetryAt) || now.Before(f.expiryAttempts[0].Add(expiryRelinkWindow)) {
 		return p, fmt.Errorf("debrid: could not renew the expired link for %s: %w", p.Name(), core.ErrSourceUnavailable)
 	}
 	previousAttempts := f.expiryAttempts
@@ -1382,15 +1393,88 @@ func (f *remoteFile) renewExpiredLink(ctx context.Context, p Payload) (Payload, 
 	// Leave the shared retry allowance available for that viewer.
 	if errors.Is(err, core.ErrForegroundOnly) {
 		f.expiryAttempts = previousAttempts
+		if torBox {
+			f.mu.Lock()
+			f.torBoxRenewals = max(0, f.torBoxRenewals-1)
+			f.mu.Unlock()
+		}
 		return p, err
 	}
 	if err != nil && ctx.Err() == nil {
 		// Concurrent reads must not each submit an add-on open or provider
 		// request after a renewal has already failed.
+		if torBox && !errors.Is(err, core.ErrOriginalLost) && !errors.Is(err, core.ErrArticleMissing) {
+			f.expiryRetryAt = f.e.now().Add(torBoxRenewalHold)
+			if retry := core.SourceRetryAt(err); retry.After(f.expiryRetryAt) {
+				f.expiryRetryAt = retry
+			}
+			return p, torBoxLinkHold(f.expiryRetryAt, err)
+		}
 		f.expiryRetryAt = now.Add(expiryRelinkWindow)
 		err = fmt.Errorf("debrid: could not renew the expired link for %s: %w: %w", p.Name(), core.ErrSourceUnavailable, sanitize(err))
 	}
 	return out, err
+}
+
+func (f *remoteFile) torBoxMidPlay(p Payload) bool {
+	return p.Kind == config.DebridTorBox && !p.IsDirect() && !p.IsPluginProvider() && f.hasMedia.Load()
+}
+
+func torBoxLinkHold(until time.Time, cause error) error {
+	return &core.SourceCooldownError{Account: "TorBox media", Until: until, Cause: cause}
+}
+
+// Only the shared renewal owner sleeps and spends an attempt.
+func (f *remoteFile) waitTorBoxRenewal(ctx context.Context, now time.Time) error {
+	if now.Before(f.expiryRetryAt) {
+		return torBoxLinkHold(f.expiryRetryAt, core.ErrSourceUnavailable)
+	}
+	f.mu.Lock()
+	if f.torBoxRenewals >= 2 {
+		if until := f.expiredAt.Add(torBoxRenewalHold); now.Before(until) {
+			f.mu.Unlock()
+			return torBoxLinkHold(until, core.ErrSourceUnavailable)
+		}
+		f.torBoxRenewals, f.torBoxEdgeTried = 0, false
+	}
+	due := f.expiredAt.Add(time.Duration(f.torBoxRenewals+1) * torBoxRenewalDelay)
+	f.mu.Unlock()
+	if wait := due.Sub(now); wait > 0 {
+		if err := sleep(ctx, wait); err != nil {
+			return err
+		}
+	}
+	f.mu.Lock()
+	f.torBoxRenewals++
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *remoteFile) rejectMediaLink(ctx context.Context, p Payload, gen int, start int64) {
+	if f.torBoxMidPlay(p) {
+		if f.lockLink(ctx) != nil {
+			return
+		}
+		defer func() { <-f.linkGate }()
+		f.mu.Lock()
+		probe := f.gen == gen && f.expiredGen != gen && f.torBoxRenewals > 0 && !f.torBoxEdgeTried
+		if probe {
+			f.torBoxEdgeTried = true
+		}
+		f.mu.Unlock()
+		if probe && f.e.backoff != nil {
+			probeCtx, cancel := context.WithTimeout(ctx, edgeProbeBudget)
+			usable := func(url string) bool {
+				return url != "" && dialAddr(url) != dialAddr(p.URL) && !f.e.backoff.down(urlHost(url))
+			}
+			moved, _ := f.rerouteWave(probeCtx, p.URL, usable, start, make(map[string]bool), false, 1)
+			cancel()
+			if moved {
+				return
+			}
+		}
+	}
+	f.markLinkExpired(gen)
 }
 
 func (f *remoteFile) linkSnapshot() (Payload, int, bool) {
@@ -1401,8 +1485,9 @@ func (f *remoteFile) linkSnapshot() (Payload, int, bool) {
 
 func (f *remoteFile) markLinkExpired(gen int) {
 	f.mu.Lock()
-	if f.gen == gen {
+	if f.gen == gen && f.expiredGen != gen {
 		f.expiredGen = gen
+		f.expiredAt = f.e.now()
 	}
 	f.mu.Unlock()
 }
@@ -1497,7 +1582,7 @@ func (f *remoteFile) rerouteHost(ctx context.Context, failed string, gen int, st
 			return false
 		}
 		rctx, cancel := context.WithTimeout(ctx, rerouteBudget)
-		moved, replayed := f.rerouteWave(rctx, failed, usable, start, nil, dead)
+		moved, replayed := f.rerouteWave(rctx, failed, usable, start, nil, dead, recentEdgeTries)
 		cancel()
 		if replayed {
 			f.mu.Lock()
@@ -1655,7 +1740,7 @@ func (f *remoteFile) discoverStrictRoute(hctx context.Context, cancel context.Ca
 	usable := func(u string) bool {
 		return u != "" && dialAddr(u) != failedAddr && !f.e.backoff.down(urlHost(u))
 	}
-	moved, replayed := f.rerouteWave(wctx, failed, usable, 0, visit, false)
+	moved, replayed := f.rerouteWave(wctx, failed, usable, 0, visit, false, recentEdgeTries)
 	if replayed {
 		return // promoted on flow proof; the degraded state ended in the wave
 	}
@@ -3162,7 +3247,7 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			if core.IsSubtitleRead(ctx) {
 				return nil, tm, servedBy{}, core.ErrNotAvailable
 			}
-			f.markLinkExpired(gen)
+			f.rejectMediaLink(ctx, payload, gen, start)
 			lastErr = core.ErrSourceUnavailable
 			rerouted = true // refresh and retry the same range without the retry delay
 		case resp.StatusCode == http.StatusPartialContent:
@@ -3206,6 +3291,9 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 				f.spanHost, f.spanGen = served.host, gen
 			}
 			f.linkFails = 0
+			if f.gen == gen {
+				f.torBoxRenewals, f.torBoxEdgeTried = 0, false
+			}
 			f.mediaHealthyKey = mediaPauseKey(payload.Provider, u)
 			f.mu.Unlock()
 			f.e.mediaThrottleRecovered(payload.Provider, began)
@@ -3214,6 +3302,9 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			// A server that ignores Range but serves exactly this file.
 			f.mu.Lock()
 			f.mediaHealthyKey = mediaPauseKey(payload.Provider, u)
+			if f.gen == gen {
+				f.torBoxRenewals, f.torBoxEdgeTried = 0, false
+			}
 			f.mu.Unlock()
 			if !payload.IsDirect() {
 				served.provider = payload.Provider

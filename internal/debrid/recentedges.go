@@ -369,7 +369,7 @@ func (f *remoteFile) refreshDeadHostLink(ctx context.Context, p Payload, recover
 // remembered edge (Payload.OnReplayEdge): the media read that follows will
 // refuse redirects, keeping the token inside the approved CDN.
 func (f *remoteFile) resumeOnAnotherEdge(ctx context.Context, failed string, usable func(string) bool, start int64) (moved, replayed bool) {
-	return f.rerouteWave(ctx, failed, usable, start, nil, false)
+	return f.rerouteWave(ctx, failed, usable, start, nil, false, recentEdgeTries)
 }
 
 // rerouteWave is the replay wave; a non-nil visit map selects DISCOVERY
@@ -377,7 +377,7 @@ func (f *remoteFile) resumeOnAnotherEdge(ctx context.Context, failed string, usa
 // without spending attempts, every probe records its candidate, and only
 // a flowing (approved) route is adopted — a discovery wave that merely
 // dribbles ends empty-handed, leaving the degraded route in place.
-func (f *remoteFile) rerouteWave(ctx context.Context, failed string, usable func(string) bool, start int64, visit map[string]bool, dead bool) (moved, replayed bool) {
+func (f *remoteFile) rerouteWave(ctx context.Context, failed string, usable func(string) bool, start int64, visit map[string]bool, dead bool, probeLimit int) (moved, replayed bool) {
 	p, gen := f.payload()
 	off := min(max(start, 0), f.size-1)
 	changed := true // the first pass always runs; later ones only once the link moved under us
@@ -453,7 +453,7 @@ func (f *remoteFile) rerouteWave(ctx context.Context, failed string, usable func
 			if visit != nil && visit[key] {
 				continue // already probed in this exploration: discovery must progress, not re-kiss
 			}
-			if tries >= recentEdgeTries {
+			if tries >= probeLimit {
 				break
 			}
 			tries++

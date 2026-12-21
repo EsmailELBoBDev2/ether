@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -527,13 +528,26 @@ func (s *Service) readChannelsByIDs(ctx context.Context, ids []string, out map[s
 				) c`
 			args = []any{string(payload)}
 		} else {
+			vela := core.LiveApp(ctx) == "vela"
+			mark := "?"
+			if vela {
+				mark = "(?)"
+			}
 			marks := make([]string, 0, len(batch))
 			args = make([]any, 0, len(batch))
 			for _, id := range batch {
-				marks = append(marks, "?")
+				marks = append(marks, mark)
 				args = append(args, id)
 			}
-			query = `SELECT id, data FROM livetv_channels WHERE id IN (` + strings.Join(marks, ",") + `)`
+			if vela {
+				// Vela bootstrap can scan the lineup with a large IN list on SQLite.
+				// Drive the join from the page keys and look up each primary key.
+				query = `WITH wanted(id) AS (VALUES ` + strings.Join(marks, ",") + `)
+					SELECT c.id, c.data FROM (SELECT DISTINCT id FROM wanted) AS w
+					CROSS JOIN livetv_channels AS c ON c.id = w.id`
+			} else {
+				query = `SELECT id, data FROM livetv_channels WHERE id IN (` + strings.Join(marks, ",") + `)`
+			}
 		}
 		rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.o.DB), query, args...)
 		if err != nil {

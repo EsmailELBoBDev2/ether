@@ -1962,7 +1962,7 @@ func (s *Service) PermittedChannels(ctx context.Context, u *core.User, ids []str
 	if err != nil {
 		return nil, err
 	}
-	selected, err := s.readChannelsByIDs(ctx, ids, make(map[string]Channel, len(ids)))
+	selected, err := s.rowChannelsByIDs(ctx, u.ID, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -2715,7 +2715,7 @@ func (s *Service) onNow(ctx context.Context, u *core.User, now, until time.Time,
 		cs, err = s.Channels(ctx)
 	} else {
 		var selected map[string]Channel
-		selected, _, err = s.guideWindowChannels(ctx, ids)
+		selected, err = s.rowChannelsByIDs(ctx, u.ID, ids)
 		for _, id := range ids {
 			if c, ok := selected[id]; ok {
 				cs = append(cs, c)

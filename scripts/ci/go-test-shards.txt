@@ -72,7 +72,9 @@ linux    app-upgrade-older-swaps-v0248      30m      ./internal/app             
 # latest run was still repairing indexes at the cutoff. Retain race
 # coverage and the full online/offline comparison.
 linux    app-upgrade-older-swaps-v0251      35m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$/^v0\.2\.51$  -
-linux    app-upgrade-older-swaps-v030       20m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$/^v0\.3\.0$   -
+# Run 50902875922 reached SQLite statistics reload in the offline reference
+# at the v0.3.0 cap. Keep the isolated race parity check intact.
+linux    app-upgrade-older-swaps-v030       35m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$/^v0\.3\.0$   -
 linux    app-upgrade-older-swaps-v035       20m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$/^v0\.3\.5$   -  no-race
 linux    app-upgrade-older-swaps            20m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$  ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$/^v0\.(2\.48|2\.51|3\.0|3\.5)$
 linux    app-upgrade-backfill               20m      ./internal/app                 ^TestOnlineBackfillChunksAreBounded$  -

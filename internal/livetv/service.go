@@ -1522,6 +1522,18 @@ func (s *Service) withPolicy(ctx context.Context, u *core.User) (context.Context
 	if loaded, ok := ctx.Value(loadedPolicyKey{}).(loadedPolicy); ok && loaded.id == u.ID {
 		return ctx, loaded.pol, nil
 	}
+	if batch, _ := ctx.Value(appAvailabilityBatchKey{}).(*appAvailabilityBatch); batch != nil {
+		if raw, ok := batch.policies[u.ID]; ok {
+			pol := Policy{UserID: u.ID}
+			if raw != "" {
+				if err := json.Unmarshal([]byte(raw), &pol); err != nil {
+					return ctx, Policy{}, err
+				}
+				pol.UserID = u.ID
+			}
+			return withLoadedPolicy(ctx, u, pol, batch.groups)
+		}
+	}
 	s.policyReads.Add(1)
 	prevGroupRev, prevGroupIdx := s.getOwnerGroupCacheState()
 	prevHasGroups := 0
@@ -1559,6 +1571,10 @@ func (s *Service) withPolicy(ctx context.Context, u *core.User) (context.Context
 			s.setOwnerGroupCacheState(rev, groupIdx)
 		}
 	}
+	return withLoadedPolicy(ctx, u, pol, groupIdx)
+}
+
+func withLoadedPolicy(ctx context.Context, u *core.User, pol Policy, groupIdx *ownerGroupIndex) (context.Context, Policy, error) {
 	pol.indexChannels()
 	ctx = contextWithOwnerGroupIndex(ctx, groupIdx)
 	return context.WithValue(ctx, loadedPolicyKey{}, loadedPolicy{id: u.ID, user: u, pol: pol}), pol, nil
@@ -1721,7 +1737,7 @@ func (s *Service) allowedChannels(ctx context.Context, u *core.User, ids []strin
 	var cs []Channel
 	if ids == nil {
 		cs, err = s.Channels(ctx)
-		if err == nil {
+		if err == nil && ctx.Value(appAvailabilityBatchKey{}) == nil {
 			if _, idx := s.getOwnerGroupCacheState(); idx != nil {
 				ctx = contextWithOwnerGroupIndex(ctx, idx)
 			}
@@ -1749,7 +1765,7 @@ func (s *Service) filterAllowedChannels(ctx context.Context, u *core.User, pol P
 // image grants even when the viewer has no channel rating limit.
 func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs []Channel, logos map[string]bool, guide bool) ([]Channel, error) {
 	rated := u != nil && (strings.TrimSpace(u.MaxContentRating) != "" || strings.TrimSpace(pol.MaxRating) != "")
-	now := s.o.Now()
+	now := s.availabilityNow(ctx)
 	var guided []Channel
 	var positions []int
 	audience := make([]bool, len(cs))
@@ -2150,6 +2166,7 @@ func (s *Service) unknownProgrammeHides(u *core.User, c Channel, cold map[string
 // ready set limits virtual reads to snapshots validated by the caller.
 func (s *Service) readProgrammesAt(ctx context.Context, cs []Channel, at time.Time, ready map[string]bool) (map[int]Programme, error) {
 	out := make(map[int]Programme, len(cs))
+	batch, _ := ctx.Value(appAvailabilityBatchKey{}).(*appAvailabilityBatch)
 	type pair struct{ source, channel string }
 	want := map[pair][]int{}
 	var order []pair
@@ -2169,6 +2186,20 @@ func (s *Service) readProgrammesAt(ctx context.Context, cs []Channel, at time.Ti
 			continue
 		}
 		k := pair{guideSource(c), c.GuideID}
+		if batch != nil && at.Equal(batch.at) {
+			if row, ok := batch.guide[guideKey{k.source, k.channel}]; ok {
+				if row.current != nil {
+					var p Programme
+					if err := json.Unmarshal(row.current, &p); err != nil {
+						return nil, err
+					}
+					if p.End.After(at) {
+						out[i] = programmeForGuideKey(p, c, k.source)
+					}
+				}
+				continue
+			}
+		}
 		if _, ok := want[k]; !ok {
 			order = append(order, k)
 		}
@@ -2211,11 +2242,7 @@ SELECT ch.source_id, ch.channel_id, (SELECT p.data FROM livetv_programmes p WHER
 			continue
 		}
 		for _, i := range want[k] {
-			q := p
-			q.ChannelID = cs[i].ID
-			q.guideArtworkSource = k.source
-			q.ID = fmt.Sprintf("%s-%d", cs[i].ID, q.Start.UnixMilli())
-			out[i] = q
+			out[i] = programmeForGuideKey(p, cs[i], k.source)
 		}
 	}
 	return out, rows.Err()
@@ -2698,7 +2725,7 @@ func (s *Service) onNow(ctx context.Context, u *core.User, now, until time.Time,
 	if err != nil {
 		return nil, nil, err
 	}
-	if _, idx := s.getOwnerGroupCacheState(); ids == nil && idx != nil {
+	if _, idx := s.getOwnerGroupCacheState(); ids == nil && idx != nil && ctx.Value(appAvailabilityBatchKey{}) == nil {
 		ctx = contextWithOwnerGroupIndex(ctx, idx)
 	}
 	channels := make([]Channel, 0, min(len(cs), max(limit, 1)))
@@ -2801,6 +2828,10 @@ func (s *Service) onNow(ctx context.Context, u *core.User, now, until time.Time,
 func (s *Service) guideNowNext(ctx context.Context, cs []Channel, now, until time.Time) (map[int][]Programme, error) {
 	out := make(map[int][]Programme, len(cs))
 	want := map[guideKey][]int{}
+	var prepared map[guideKey]guideNowNextRows
+	if batch, _ := ctx.Value(appAvailabilityBatchKey{}).(*appAvailabilityBatch); batch != nil && now.Equal(batch.at) && until.Equal(batch.at.Add(24*time.Hour)) {
+		prepared = batch.guide
+	}
 	var keys [][2]string
 	for i, c := range cs {
 		if c.Personal != nil || c.Kind == "virtual" {
@@ -2812,13 +2843,58 @@ func (s *Service) guideNowNext(ctx context.Context, cs []Channel, now, until tim
 			continue
 		}
 		if _, ok := want[k]; !ok {
-			keys = append(keys, [2]string{k.source, k.guide})
+			if _, covered := prepared[k]; !covered {
+				keys = append(keys, [2]string{k.source, k.guide})
+			}
 		}
 		want[k] = append(want[k], i)
 	}
-	if len(keys) == 0 {
-		return out, nil
+	var airings map[guideKey]guideNowNextRows
+	if len(keys) > 0 {
+		var err error
+		airings, err = s.readGuideNowNext(ctx, keys, now, until)
+		if err != nil {
+			return nil, err
+		}
 	}
+	for k, positions := range want {
+		row, ok := prepared[k]
+		if !ok {
+			row = airings[k]
+		}
+		for _, data := range [2][]byte{row.current, row.next} {
+			if data == nil {
+				continue
+			}
+			var p Programme
+			if err := json.Unmarshal(data, &p); err != nil {
+				return nil, err
+			}
+			// The SQL bound rounds up to whole milliseconds; keep the
+			// upper bound exclusive at full precision.
+			if !p.Start.Before(until) {
+				continue
+			}
+			for _, i := range positions {
+				out[i] = append(out[i], programmeForGuideKey(p, cs[i], k.source))
+			}
+		}
+	}
+	return out, nil
+}
+
+func programmeForGuideKey(p Programme, channel Channel, source string) Programme {
+	p.guideArtworkSource = source
+	p.ChannelID = channel.ID
+	p.ID = fmt.Sprintf("%s-%d", p.ChannelID, p.Start.UnixMilli())
+	return p
+}
+
+type guideNowNextRows struct {
+	current, next []byte
+}
+
+func (s *Service) readGuideNowNext(ctx context.Context, keys [][2]string, now, until time.Time) (map[guideKey]guideNowNextRows, error) {
 	payload, err := json.Marshal(keys)
 	if err != nil {
 		return nil, err
@@ -2837,33 +2913,14 @@ FROM ch`, string(payload), now.UnixMilli(), now.UnixMilli(), now.UnixMilli(), no
 		return nil, err
 	}
 	defer rows.Close()
+	out := make(map[guideKey]guideNowNextRows, len(keys))
 	for rows.Next() {
 		var k guideKey
-		var current, next []byte
-		if err := rows.Scan(&k.source, &k.guide, &current, &next); err != nil {
+		var row guideNowNextRows
+		if err := rows.Scan(&k.source, &k.guide, &row.current, &row.next); err != nil {
 			return nil, err
 		}
-		for _, data := range [2][]byte{current, next} {
-			if data == nil {
-				continue
-			}
-			var p Programme
-			if err := json.Unmarshal(data, &p); err != nil {
-				return nil, err
-			}
-			// The SQL bound rounds up to whole milliseconds; keep the
-			// upper bound exclusive at full precision.
-			if !p.Start.Before(until) {
-				continue
-			}
-			p.guideArtworkSource = k.source
-			for _, i := range want[k] {
-				q := p
-				q.ChannelID = cs[i].ID
-				q.ID = fmt.Sprintf("%s-%d", q.ChannelID, q.Start.UnixMilli())
-				out[i] = append(out[i], q)
-			}
-		}
+		out[k] = row
 	}
 	return out, rows.Err()
 }

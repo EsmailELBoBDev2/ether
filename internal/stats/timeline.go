@@ -965,6 +965,53 @@ func (s *Service) rekeyTimelineRows(ctx context.Context, from, into string, seqB
 	delete(seqByPlay, from)
 
 	var cur int64
+	if len(moved) > 1 {
+		cur, err = s.nextTimelineSeq(ctx, tx, seqByPlay, into)
+		if err != nil {
+			return err
+		}
+		// A peer may have claimed a sequence in the proposed range. Undo any
+		// partial inserts before replaying in order with the usual conflict retries.
+		if _, err := tx.ExecContext(ctx, `SAVEPOINT timeline_rekey`); err != nil {
+			return err
+		}
+		inserted := 0
+		for chunk := range slices.Chunk(moved, timelineBatchMax) {
+			// Eight parameters per row fit below SQLite's bind limit at this batch size.
+			args := make([]any, 0, 8*len(chunk))
+			for i, r := range chunk {
+				seq := cur + int64(inserted+i+1)
+				args = append(args, into, seq, r.atMS, r.entryType, r.kind, r.level, r.msg, r.detail)
+			}
+			res, err := tx.ExecContext(ctx,
+				`INSERT INTO stats_play_timeline(play_id,seq,at_ms,entry_type,kind,level,message,detail) VALUES`+
+					strings.Repeat(`(?,?,?,?,?,?,?,?),`, len(chunk)-1)+`(?,?,?,?,?,?,?,?) ON CONFLICT(play_id,seq) DO NOTHING`,
+				args...,
+			)
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n != int64(len(chunk)) {
+				if _, err := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT timeline_rekey`); err != nil {
+					return err
+				}
+				break
+			}
+			inserted += len(chunk)
+		}
+		if _, err := tx.ExecContext(ctx, `RELEASE SAVEPOINT timeline_rekey`); err != nil {
+			return err
+		}
+		if inserted == len(moved) {
+			cur += int64(inserted)
+			seqByPlay[into] = cur
+			moved = nil
+		}
+	}
 	for _, r := range moved {
 		cur, err = s.insertTimelineRow(ctx, tx, seqByPlay, into, r.atMS, r.entryType, r.kind, r.level, r.msg, r.detail)
 		if err != nil {

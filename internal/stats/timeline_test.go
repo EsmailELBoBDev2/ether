@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -191,6 +193,169 @@ func TestTimelineKeepsCallerAccountingThroughCoalescing(t *testing.T) {
 	if canonical != 3 || orphaned != 0 {
 		t.Fatalf("timeline rows after coalescing = %d canonical, %d orphaned, want 3 and 0", canonical, orphaned)
 	}
+}
+
+func TestTimelineRekeyBatchesWithAliasAttribution(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	svc := New(db, Options{})
+	t.Cleanup(func() { _ = svc.Close(context.Background()) })
+	seedTimelineRekeyRows(t, db, "from", 2, 10, 2000)
+	seedTimelineRekeyRows(t, db, "into", 1, 2, 1000)
+	svc.ObserveTimeline(playback.TimelineEvent{Context: ctx, SessionID: "into", Message: "Destination ready"})
+	if err := svc.FlushTimeline(ctx); err != nil {
+		t.Fatal(err)
+	}
+	want := readTimelineRekeyRows(t, db, "into")
+	moved := readTimelineRekeyRows(t, db, "from")
+	if len(moved) != 9 || len(want) != 3 {
+		t.Fatalf("seeded rows = %d source, %d destination, want 9 and 3", len(moved), len(want))
+	}
+	for i := range moved {
+		moved[i].Seq = int64(4 + i)
+	}
+	want = append(want, moved...)
+
+	aliasCtx, cancel := context.WithCancel(perftrace.WithOrigin(ctx, "http plex"))
+	aliasCtx, aliasStats := store.WithQueryStats(aliasCtx)
+	cancel()
+	svc.aliasTimelineSession(aliasCtx, "from", "into")
+	flushCtx, flushStats := store.WithQueryStats(ctx)
+	if err := svc.FlushTimeline(flushCtx); err != nil {
+		t.Fatal(err)
+	}
+	var inserts int64
+	for _, stmt := range aliasStats.Statements() {
+		if strings.HasPrefix(stmt.SQL, "INSERT INTO stats_play_timeline") {
+			inserts += stmt.Count
+		}
+		if strings.HasPrefix(stmt.SQL, "SELECT CAST(COALESCE(MAX(seq)") {
+			t.Errorf("warm destination read its sequence from the database: %s", stmt.SQL)
+		}
+	}
+	if inserts != 1 || aliasStats.Writes() != 2 || aliasStats.WriteTransactions() != 1 || flushStats.Queries() != 0 {
+		t.Fatalf("alias inserts=%d writes=%d transactions=%d flush queries=%d, want 1, 2, 1, 0",
+			inserts, aliasStats.Writes(), aliasStats.WriteTransactions(), flushStats.Queries())
+	}
+	if got := readTimelineRekeyRows(t, db, "into"); !slices.Equal(got, want) {
+		t.Fatalf("destination rows = %+v, want %+v", got, want)
+	}
+	if got := readTimelineRekeyRows(t, db, "from"); len(got) != 0 {
+		t.Fatalf("source still has %d rows", len(got))
+	}
+}
+
+func TestTimelineRekeyReplaysSequenceConflictsInOrder(t *testing.T) {
+	db := store.OpenTest(t)
+	svc := &Service{db: db}
+	seedTimelineRekeyRows(t, db, "from", 1, 3, 2000)
+	for _, seq := range []int64{1, 3, 5} {
+		seedTimelineRekeyRows(t, db, "into", seq, seq, 1000)
+	}
+	destination := readTimelineRekeyRows(t, db, "into")
+	moved := readTimelineRekeyRows(t, db, "from")
+	// A cached head of 1 allows the first insert at 2. The collision at 3
+	// makes the next insert advance past 5, even though 4 was free.
+	seqByPlay := map[string]int64{"from": 3, "into": 1}
+	if err := svc.rekeyTimelineRows(t.Context(), "from", "into", seqByPlay); err != nil {
+		t.Fatal(err)
+	}
+	moved[0].Seq, moved[1].Seq, moved[2].Seq = 2, 6, 7
+	want := []TimelineEntry{destination[0], moved[0], destination[1], destination[2], moved[1], moved[2]}
+	if got := readTimelineRekeyRows(t, db, "into"); !slices.Equal(got, want) {
+		t.Fatalf("destination rows = %+v, want %+v", got, want)
+	}
+	if _, cached := seqByPlay["from"]; cached || seqByPlay["into"] != 7 {
+		t.Fatalf("sequence cache after rekey = %v", seqByPlay)
+	}
+	if got := readTimelineRekeyRows(t, db, "from"); len(got) != 0 {
+		t.Fatalf("source still has %d rows", len(got))
+	}
+}
+
+func TestTimelineRekeyRollsBackChunksAndKeepsRetentionOnRetry(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	svc := &Service{db: db}
+	const movedCount = timelineBatchMax + 1
+	seedTimelineRekeyRows(t, db, "from", 1, movedCount, 2000)
+	seedTimelineRekeyRows(t, db, "into", 1, TimelineCap, 1000)
+	moved := readTimelineRekeyRows(t, db, "from")
+	destination := readTimelineRekeyRows(t, db, "into")
+
+	// A test-only constraint rejects the last moved row in the second chunk.
+	seedTimelineRekeyRows(t, db, "blocker", TimelineCap+movedCount, TimelineCap+movedCount, 2000+TimelineCap)
+	if _, err := db.ExecContext(ctx, `CREATE UNIQUE INDEX timeline_rekey_test_reject ON stats_play_timeline(seq,at_ms)`); err != nil {
+		t.Fatal(err)
+	}
+	seqByPlay := map[string]int64{"from": movedCount, "into": TimelineCap}
+	if err := svc.rekeyTimelineRows(ctx, "from", "into", seqByPlay); err == nil {
+		t.Fatal("rekey succeeded despite the second chunk's constraint failure")
+	}
+	if got := readTimelineRekeyRows(t, db, "from"); !slices.Equal(got, moved) {
+		t.Fatalf("source changed after rollback, got %d rows, want %d unchanged", len(got), len(moved))
+	}
+	if got := readTimelineRekeyRows(t, db, "into"); !slices.Equal(got, destination) {
+		t.Fatalf("destination changed after rollback, got %d rows, want %d unchanged", len(got), len(destination))
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM stats_play_timeline WHERE play_id='blocker'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.rekeyTimelineRows(ctx, "from", "into", seqByPlay); err != nil {
+		t.Fatal(err)
+	}
+	for i := range moved {
+		moved[i].Seq += TimelineCap
+	}
+	want := append(slices.Clone(destination[:timelineKeepHead]), destination[timelineKeepHead+movedCount:]...)
+	want = append(want, moved...)
+	if got := readTimelineRekeyRows(t, db, "into"); !slices.Equal(got, want) {
+		t.Fatalf("retention after retry differs, got %d rows, want %d with the original head and newest tail", len(got), len(want))
+	}
+	if got := readTimelineRekeyRows(t, db, "from"); len(got) != 0 {
+		t.Fatalf("source still has %d rows", len(got))
+	}
+	if got := seqByPlay["into"]; got != TimelineCap+movedCount {
+		t.Fatalf("destination sequence after retry = %d, want %d", got, TimelineCap+movedCount)
+	}
+}
+
+func seedTimelineRekeyRows(t *testing.T, db *sql.DB, play string, first, last, baseMS int64) {
+	t.Helper()
+	_, err := db.ExecContext(t.Context(), `
+		WITH RECURSIVE entries(seq) AS (
+			SELECT CAST(? AS BIGINT)
+			UNION ALL SELECT seq+1 FROM entries WHERE seq<?
+		)
+		INSERT INTO stats_play_timeline(play_id,seq,at_ms,entry_type,kind,level,message,detail)
+		SELECT CAST(? AS TEXT),seq,CAST(? AS BIGINT)-seq,'log','decision','warn','entry ' || CAST(seq AS TEXT),'details' FROM entries`,
+		first, last, play, baseMS,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readTimelineRekeyRows(t *testing.T, db *sql.DB, play string) []TimelineEntry {
+	t.Helper()
+	rows, err := db.QueryContext(t.Context(), `
+		SELECT seq,at_ms,entry_type,kind,level,message,detail FROM stats_play_timeline WHERE play_id=? ORDER BY seq`, play)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var entries []TimelineEntry
+	for rows.Next() {
+		var row TimelineEntry
+		if err := rows.Scan(&row.Seq, &row.AtMS, &row.Type, &row.Kind, &row.Level, &row.Message, &row.Detail); err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return entries
 }
 
 func TestPlayTimelineCaptureCapRetentionAndEmptyState(t *testing.T) {

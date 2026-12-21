@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -321,6 +322,127 @@ func TestWatchMatcherIntegrationWithLiveTVService(t *testing.T) {
 	progKey, ref, err := matcher.LiveEventForChannel(ctx, viewer, "ch-sports-1")
 	if err != nil || progKey == "" || ref == nil || ref.ID != ev.ID || ref.Feed != ev.Feed {
 		t.Fatalf("LiveEventForChannel integration = (%q, %+v, %v), want %s", progKey, ref, err, ev.ID)
+	}
+}
+
+type countingWatchGuide struct {
+	GuideSource
+	queries int
+}
+
+func (g *countingWatchGuide) WatchCandidates(ctx context.Context, viewer *core.User, q GuideWatchQuery) ([]GuideCandidate, string, error) {
+	g.queries++
+	return g.GuideSource.WatchCandidates(ctx, viewer, q)
+}
+
+func TestWatchTargetsBatchSharedBroadcasterFallback(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	now := time.Date(2026, 11, 22, 19, 0, 0, 0, time.UTC)
+	ch := livetv.Channel{
+		ID: "ch-espn", Name: "ESPN", Kind: "iptv", Enabled: true,
+		SourceID: "s1", GuideID: "espn", StreamURL: "https://example.invalid/espn.m3u8",
+	}
+	cb, _ := json.Marshal(ch)
+	if _, err := db.ExecContext(ctx, `INSERT INTO livetv_channels(id, data) VALUES(?, ?)`, ch.ID, string(cb)); err != nil {
+		t.Fatal(err)
+	}
+	prog := livetv.Programme{
+		ID: "late-game", ChannelID: ch.GuideID,
+		// The airing starts exactly at the early game's exclusive window end.
+		Start: now.Add(time.Duration(WatchWindowAfter) * time.Second), End: now.Add(5 * time.Hour),
+		Item: livetv.Item{Title: "City Owls vs Valley Foxes", Genres: []string{"Sports"}, Rating: "TV-MA"},
+	}
+	pb, _ := json.Marshal(prog)
+	if _, err := db.ExecContext(ctx, `INSERT INTO livetv_programmes(source_id, channel_id, start_ms, end_ms, data) VALUES(?,?,?,?,?)`,
+		ch.SourceID, ch.GuideID, prog.Start.UnixMilli(), prog.End.UnixMilli(), string(pb)); err != nil {
+		t.Fatal(err)
+	}
+	ltv, err := livetv.New(livetv.Options{
+		DB: db, Now: func() time.Time { return now }, WorkAllowed: func() bool { return false },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ltv.Close()
+	if err := ltv.SavePolicy(ctx, livetv.Policy{UserID: 6, Restricted: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	earlier := core.LiveEvent{
+		ID: "demo:sports:early", Start: now.Format(time.RFC3339),
+		Status:     core.LiveEventStatus{State: core.LiveEventStateIn},
+		Broadcasts: []core.LiveEventBroadcast{{Name: "ESPN", Kind: "tv"}},
+	}
+	later := core.LiveEvent{
+		ID: "demo:sports:late", Start: now.Add(90 * time.Minute).Format(time.RFC3339),
+		Status:     core.LiveEventStatus{State: core.LiveEventStatePre},
+		Broadcasts: earlier.Broadcasts,
+		Competitors: []core.LiveEventCompetitor{
+			{ID: "owls", Name: "City Owls"},
+			{ID: "foxes", Name: "Valley Foxes"},
+		},
+	}
+	// Input order differs from the order of the event windows in the bucket.
+	events := []core.LiveEvent{later, earlier}
+	guide := &countingWatchGuide{GuideSource: NewLiveTVGuideSource(ltv)}
+	batchMatcher := NewWatchMatcher(WatchMatcherOptions{Guide: guide, Now: func() time.Time { return now }})
+	singleMatcher := NewWatchMatcher(WatchMatcherOptions{Guide: guide.GuideSource, Now: func() time.Time { return now }})
+	for _, tc := range []struct {
+		name      string
+		viewer    core.User
+		wantEarly bool
+		wantLate  bool
+	}{
+		{name: "permitted airing", viewer: core.User{ID: 5}, wantEarly: true, wantLate: true},
+		{name: "blocked airing", viewer: core.User{ID: 5, MaxContentRating: "TV-PG"}, wantEarly: true},
+		{name: "blocked channel", viewer: core.User{ID: 6}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := make(map[string][]core.WatchTarget, len(events))
+			for _, ev := range events {
+				targets, err := singleMatcher.WatchTargets(ctx, ev, &tc.viewer)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want[ev.ID] = targets
+			}
+			for _, check := range []struct {
+				id        string
+				wantMatch bool
+				live      bool
+			}{
+				{earlier.ID, tc.wantEarly, true},
+				{later.ID, tc.wantLate, false},
+			} {
+				targets := want[check.id]
+				if !check.wantMatch {
+					if len(targets) != 0 {
+						t.Fatalf("single event %s: got %+v, want no targets", check.id, targets)
+					}
+					continue
+				}
+				if len(targets) != 1 || targets[0].ChannelID != ch.ID || targets[0].Live != check.live || !targets[0].IsAvailable() {
+					t.Fatalf("single event %s: got %+v, want available %s with live=%t", check.id, targets, ch.ID, check.live)
+				}
+			}
+
+			startQueries := guide.queries
+			for _, phase := range []string{"cold", "cache hit"} {
+				got, err := batchMatcher.WatchTargetsBatch(ctx, events, &tc.viewer)
+				if err != nil || !reflect.DeepEqual(got, want) {
+					t.Fatalf("%s batch = (%+v, %v), want %+v", phase, got, err, want)
+				}
+				if calls := guide.queries - startQueries; calls != 1 {
+					t.Fatalf("%s batch: got %d guide queries since cold start, want 1", phase, calls)
+				}
+			}
+		})
 	}
 }
 

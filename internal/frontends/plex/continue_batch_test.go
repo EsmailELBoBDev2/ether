@@ -3,6 +3,10 @@ package plex
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
+	"github.com/braedonsaunders/ether/internal/safety"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -94,5 +99,96 @@ func TestContinueColdSeriesQueries(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestProgressShelvesBatchInheritedShareLabels(t *testing.T) {
+	db := store.OpenTest(t)
+	cat, err := catalog.New(db, nil, config.Catalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cat.Close)
+	policy, err := safety.New(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy.SetOwnerTags(cat)
+	filter := "label!=Hidden"
+	policy.SetPlexShare(func(u *core.User) safety.PlexShare {
+		if u.ID == friendUser.ID {
+			return safety.PlexShare{FilterTelevision: filter}
+		}
+		return safety.PlexShare{}
+	})
+	f := newFixture(func(d *testServerDeps) { setDepsPolicy(d, policy) })
+	defer f.srv.Close()
+	var allowed []string
+	for i, label := range []string{"Revoked", "Visible", "Visible", "Visible", "Hidden"} {
+		id := int64(i + 200)
+		show := core.Title{Key: core.ShowKey(id), Type: core.TypeShow, Title: "Series", CollectionName: label}
+		episode := core.Title{
+			Key: core.EpisodeKey(id, 1, 1), Type: core.TypeEpisode, ShowKey: show.Key,
+			Title: "Episode", Season: 1, Episode: 1, Released: fixedNow.Add(-24 * time.Hour), Runtime: time.Hour,
+		}
+		f.catalog.titles[show.Key] = show
+		f.catalog.titles[episode.Key] = episode
+		state := ws(episode.Key, 60_000, 0)
+		state.LastViewedAt = fixedNow.Add(-time.Duration(i) * time.Minute)
+		f.state.set(friendUser.ID, state)
+		if label != "Hidden" {
+			allowed = append(allowed, episode.Key.String())
+		}
+	}
+	for _, phase := range []struct {
+		filter string
+		keys   []string
+	}{{filter, allowed}, {"label!=Hidden,Revoked", allowed[1:]}} {
+		filter = phase.filter
+		for _, path := range []string{"/hubs/continueWatching", "/hubs/continueWatching/items", "/library/onDeck", "/hubs/home/onDeck"} {
+			t.Run(filter+"/"+path, func(t *testing.T) {
+				ctx, stats := store.WithQueryStats(t.Context())
+				stats.TrackAllStatements()
+				req := httptest.NewRequest(http.MethodGet, path, nil).WithContext(ctx)
+				req.Header.Set("X-Plex-Token", friendToken)
+				req.Header.Set("Accept", "application/json")
+				out := httptest.NewRecorder()
+				f.srv.ServeHTTP(out, req)
+				if out.Code != http.StatusOK {
+					t.Fatalf("status %d, body %s", out.Code, out.Body)
+				}
+				page := decodeJSON(t, out)
+				if path == "/hubs/continueWatching" {
+					page = page["Hub"].([]any)[0].(map[string]any)
+				}
+				rows, _ := page["Metadata"].([]any)
+				var keys []string
+				for _, row := range rows {
+					item := row.(map[string]any)
+					keys = append(keys, item["ratingKey"].(string))
+					if item["viewOffset"] != float64(60_000) {
+						t.Fatalf("resume position changed: %v", item)
+					}
+				}
+				if !slices.Equal(keys, phase.keys) {
+					t.Fatalf("got %v, want %v", keys, phase.keys)
+				}
+				var batches int64
+				for _, stmt := range stats.Statements() {
+					if !strings.Contains(stmt.SQL, "catalog_owner_tags") {
+						continue
+					}
+					if strings.Contains(stmt.SQL, "AS show_key) facts") {
+						t.Errorf("read share labels one title at a time (%d statements): %s", stmt.Count, stmt.SQL)
+					}
+					if strings.HasPrefix(stmt.SQL, "WITH facts(name,title_key,show_key) AS (") {
+						batches += stmt.Count
+					}
+				}
+				if batches < 1 || batches > 2 {
+					t.Fatalf("share label batch reads = %d, want 1 or 2", batches)
+				}
+			})
+		}
 	}
 }

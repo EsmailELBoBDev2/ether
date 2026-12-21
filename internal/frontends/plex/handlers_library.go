@@ -2543,7 +2543,9 @@ func (s *Server) handleOnDeck(w http.ResponseWriter, r *http.Request) {
 	// whole row and slicing it produced.
 	items = s.onDeckWindowed(items, state)
 	items = s.takeVisible(ctx, pr.User, items, len(items))
-	items = s.openableTitles(withStoredPolicy(ctx), pr.User, items, shelfContainsAll(ctx, items))
+	admitCtx := s.withSeriesRows(withStoredPolicy(ctx), pr.User, items)
+	admitCtx = prepareProgressVisibility(admitCtx, frontend.Visibility{Policy: s.policy()}, pr.User, items)
+	items = s.openableTitles(admitCtx, pr.User, items, shelfContainsAll(ctx, items))
 	items = items[:min(len(items), plexOnDeckLimit)]
 	total := len(items)
 	start := min(max(pr.Start, 0), total)
@@ -2570,7 +2572,7 @@ func (s *Server) handleOnDeck(w http.ResponseWriter, r *http.Request) {
 func (s *Server) onDeckItems(ctx context.Context, pr *Request, items []frontend.Title, state map[frontend.RatingKey]frontend.WatchStatus, home bool) []model.Metadata {
 	ctx = reqmemo.WithPageSnapshot(ctx)
 	items = s.takeVisible(ctx, pr.User, items, len(items))
-	md := s.renderTitles(ctx, pr, items, renderOpts{detail: true, media: true, detailEpisodes: true, state: state})
+	md := s.renderTitles(ctx, pr, items, renderOpts{detail: true, media: true, detailEpisodes: true, state: state, progress: true})
 	for i := range md {
 		md[i].Guid = nil
 		md[i].GuidLead = nil

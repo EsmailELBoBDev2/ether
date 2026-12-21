@@ -292,7 +292,8 @@ func (p *allDebrid) loadList(ctx context.Context) (map[string]string, error) {
 // them was added by this upload, so none is Ether's to remove. A listing
 // it cannot fully read is an error, never a miss.
 func (p *allDebrid) findHeld(ctx context.Context, hash string) (live string, ready bool, failed []string, err error) {
-	data, err := p.do(ctx, apiRequest{method: http.MethodGet, path: "/v4.1/magnet/status"})
+	var reply apiReply
+	data, err := p.do(ctx, apiRequest{method: http.MethodGet, path: "/v4.1/magnet/status", reply: &reply})
 	if err != nil {
 		return "", false, nil, err
 	}
@@ -325,6 +326,9 @@ func (p *allDebrid) findHeld(ctx context.Context, hash string) (live string, rea
 		case live == "":
 			live = id
 		}
+	}
+	if live == "" && reply.status != http.StatusOK {
+		return "", false, nil, ErrListIncomplete
 	}
 	return live, ready, failed, nil
 }

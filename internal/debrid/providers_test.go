@@ -626,6 +626,36 @@ func TestAllDebridUnprovenUncachedMagnetStays(t *testing.T) {
 	}
 }
 
+func TestAllDebridPartialBaselineCannotAuthorizeUpload(t *testing.T) {
+	for _, tc := range []struct {
+		name, magnets, pendingID string
+	}{
+		{"missing hash", "[]", ""},
+		{"exact live match", fmt.Sprintf(`[{"id":777,"hash":%q,"statusCode":1}]`, testHash), "777"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/v4.1/magnet/status" && r.URL.Query().Get("id") == "":
+					w.WriteHeader(http.StatusPartialContent)
+					fmt.Fprintf(w, `{"status":"success","data":{"magnets":%s}}`, tc.magnets)
+				case r.Method == http.MethodGet && r.URL.Path == "/v4.1/magnet/status" && r.URL.Query().Get("id") == tc.pendingID:
+					fmt.Fprintf(w, `{"status":"success","data":{"magnets":{"id":777,"hash":%q,"statusCode":1}}}`, testHash)
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			_, err := newAllDebrid(testKey, fastOpts(srv.URL)).Acquire(t.Context(), acquireReq(true))
+			if tc.pendingID == "" && !errors.Is(err, ErrListIncomplete) ||
+				tc.pendingID != "" && (!errors.Is(err, core.ErrNotCached) || pendingTorrent(err) != tc.pendingID) {
+				t.Fatalf("got %v, want an incomplete read or the exact pending item %q", err, tc.pendingID)
+			}
+		})
+	}
+}
+
 func adServer(t *testing.T, f *fakeAD) *allDebrid {
 	srv := httptest.NewServer(f.handler(t))
 	t.Cleanup(srv.Close)

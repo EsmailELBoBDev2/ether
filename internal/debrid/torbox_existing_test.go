@@ -161,6 +161,60 @@ func TestTorBoxQueuedCleanupAsksTheLeaseCheck(t *testing.T) {
 	}
 }
 
+func TestTorBoxCreateGuardAndAmbiguousAnswers(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		file, cachedOnly bool
+		status           int
+		body             string
+		want             error
+		wantQueued       bool
+	}{
+		{"cached-only magnet miss", false, true, 404, `{"success":false,"error":"DOWNLOAD_NOT_CACHED","data":null}`, core.ErrNotCached, false},
+		{"cached-only file miss", true, true, 404, `{"success":false,"error":"DOWNLOAD_NOT_CACHED","data":null}`, core.ErrNotCached, false},
+		{"unexpected cached-only queue", false, true, 200, `{"success":true,"data":{"queued_id":456}}`, core.ErrNotCached, false},
+		{"explicit download queue", false, false, 200, `{"success":true,"data":{"queued_id":456}}`, core.ErrNotCached, true},
+		{"both IDs", false, true, 200, `{"success":true,"data":{"torrent_id":77,"queued_id":456}}`, ErrTransport, false},
+		{"neither ID", false, true, 200, `{"success":true,"data":{}}`, ErrTransport, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/torrents/createtorrent" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				if err := r.ParseMultipartForm(1 << 20); err != nil {
+					t.Errorf("multipart create: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				wantCached := ""
+				if tc.cachedOnly {
+					wantCached = "true"
+				}
+				_, asQueued := r.MultipartForm.Value["as_queued"]
+				if r.FormValue("add_only_if_cached") != wantCached || asQueued ||
+					(len(r.MultipartForm.File["file"]) == 1) != tc.file || (r.FormValue("magnet") != "") == tc.file {
+					t.Errorf("wrong create flags or input: cached-only=%t, file=%t", tc.cachedOnly, tc.file)
+				}
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer srv.Close()
+			req := acquireReq(tc.cachedOnly)
+			if tc.file {
+				req.torrentData = []byte("offline torrent fixture")
+			}
+			_, err := newTorBox(testKey, fastOpts(srv.URL)).Acquire(t.Context(), req)
+			q, queued := pendingQueue(err)
+			if !errors.Is(err, tc.want) || queued != tc.wantQueued || queued && q.queuedID != "456" {
+				t.Fatalf("create returned %v, queue %+v, want %v, queued=%t", err, q, tc.want, tc.wantQueued)
+			}
+		})
+	}
+}
+
 // TorBox's timestamps distinguish old from recently created items, but
 // cannot identify the creator of a recent item.
 func TestTorBoxCreatedAtDoesNotProveOwnership(t *testing.T) {

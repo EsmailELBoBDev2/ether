@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/agent/builtin"
 	"github.com/braedonsaunders/ether/internal/agent/tools"
@@ -21,7 +22,10 @@ func (c catalogSearchFunc) Search(ctx context.Context, query string, types []cor
 }
 
 func TestMCPCatalogSearchKeepsCatalogueContextAndOrder(t *testing.T) {
-	ctx := core.WithExplicitSearch(core.WithLocalResponse(t.Context()))
+	base, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	ctx := core.WithExplicitSearch(core.WithLocalResponse(base))
+	wantDeadline, _ := ctx.Deadline()
 	titles := []core.Title{
 		{Key: core.MovieKey(23), Type: core.TypeMovie, Title: "Star"},
 		{Key: core.ShowKey(21), Type: core.TypeShow, Title: "Star Watch"},
@@ -29,8 +33,12 @@ func TestMCPCatalogSearchKeepsCatalogueContextAndOrder(t *testing.T) {
 	}
 	_, deps := buildDeps()
 	deps.Catalog = catalogSearchFunc{search: func(got context.Context, query string, types []core.MediaType, limit int) ([]core.Title, error) {
-		if got != ctx || query != "star" || len(types) != 0 || limit != 25 {
-			t.Fatalf("catalogue received a different context or search arguments: query=%q types=%v limit=%d", query, types, limit)
+		if deadline, ok := got.Deadline(); !ok || deadline != wantDeadline || got.Done() != ctx.Done() ||
+			!core.ExplicitSearch(got) || !core.LocalResponse(got) {
+			t.Fatal("catalogue lost the caller's search context, deadline or cancellation")
+		}
+		if query != "star" || len(types) != 0 || limit != 25 {
+			t.Fatalf("catalogue received different search arguments: query=%q types=%v limit=%d", query, types, limit)
 		}
 		return titles, nil
 	}}

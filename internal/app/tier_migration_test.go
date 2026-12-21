@@ -517,7 +517,7 @@ func TestTierMigrationSQLiteSeedMatchesSingleTitleWrites(t *testing.T) {
 		`SELECT * FROM catalog_genres ORDER BY key,genre`,
 		`SELECT * FROM catalog_release_names ORDER BY key,name`,
 		`SELECT * FROM frontend_compact_ids ORDER BY surface,kind,ref`,
-		`SELECT rowid FROM catalog_titles_fts WHERE catalog_titles_fts MATCH 'Film OR Series OR Season OR Episode' ORDER BY rowid`,
+		`SELECT rowid FROM catalog_titles_fts WHERE catalog_titles_fts MATCH 'fil OR ser OR sea OR epi' ORDER BY rowid`,
 		`SELECT rowid,title,original_title FROM catalog_title_short_fts ORDER BY rowid`,
 		`SELECT * FROM catalog_title_short_pending ORDER BY id`,
 		`SELECT * FROM catalog_stats_tally ORDER BY kind,browsable,home,year_pending`,

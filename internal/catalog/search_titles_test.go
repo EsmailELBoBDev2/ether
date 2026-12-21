@@ -551,6 +551,47 @@ func TestColdTitlePickerMatchesTitleIndex(t *testing.T) {
 	}
 }
 
+func TestColdTitlePickerKeepsLiteralMatchesWithoutBuildingSnapshot(t *testing.T) {
+	c, ctx := coldSpellTestCatalog(t)
+	released := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := c.upsertMany(ctx, []core.Title{
+		{Key: core.MovieKey(20), Type: core.TypeMovie, Title: "Star", Released: released},
+		{Key: core.ShowKey(21), Type: core.TypeShow, Title: "Star Watch", Released: released},
+		{Key: core.MovieKey(22), Type: core.TypeMovie, Title: "Northstar", Released: released},
+	}, upsertOpts{browsable: true}); err != nil {
+		t.Fatal(err)
+	}
+	c.RunPostgresStoredLexicon(t.Context())
+	if !c.StoredSearchReady(ctx) {
+		t.Fatal("stored search is still pending")
+	}
+	ctx = WithColdTitlePicker(ctx)
+	for _, tt := range []struct {
+		query string
+		types []core.MediaType
+		want  []core.RatingKey
+	}{
+		{"star", nil, []core.RatingKey{core.MovieKey(20), core.MovieKey(5), core.ShowKey(21), core.MovieKey(22)}},
+		{"star", []core.MediaType{core.TypeShow}, []core.RatingKey{core.ShowKey(21)}},
+		{"freiren", nil, []core.RatingKey{core.MovieKey(12)}},
+	} {
+		hits, err := c.Search(ctx, tt.query, tt.types, 25)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keys []core.RatingKey
+		for _, hit := range hits {
+			keys = append(keys, hit.Key)
+		}
+		if !slices.Equal(keys, tt.want) {
+			t.Errorf("search %q for %v = %v, want %v", tt.query, tt.types, keys, tt.want)
+		}
+		if c.searchIndexBuilding() || c.searchIx.ix.Load() != nil {
+			t.Fatalf("search %q started a catalogue-wide snapshot", tt.query)
+		}
+	}
+}
+
 func TestSQLiteTitlePickerSeeksRankedPostings(t *testing.T) {
 	c := newChunkTestCatalog(t)
 	if store.DialectOf(c.db) != store.SQLite {

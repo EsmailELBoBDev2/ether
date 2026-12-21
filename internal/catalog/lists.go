@@ -538,8 +538,10 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	searchScope, scoped := searchLibraryScope(ctx)
 	leadingOnly := scoped && scopedLeadingOnly(query)
 	var ix *titleIndex
-	picker := ctx.Value(titlePickerKey{}) != nil && !scoped && !localLibrary && !core.ScopedSearch(ctx) &&
+	coldPicker := ctx.Value(coldTitlePickerKey{}) != nil && c.searchIx.ix.Load() == nil
+	picker := (coldPicker || ctx.Value(titlePickerKey{}) != nil) && !scoped && !localLibrary && !core.ScopedSearch(ctx) &&
 		!wantSeason && !wantEpisode && (wantMovie || wantTV) && !joinedTitleSeparator.MatchString(query) && c.StoredSearchReady(ctx)
+	keepColdLiteral := picker && coldPicker
 	if picker {
 		waitSearchLoads(ctx, nil, c.startTailLoad())
 	} else if !leadingOnly {
@@ -774,7 +776,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 				local, err = c.searchCandidateRows(ctx, keys, skipRelease, cand != nil)
 			}
 		}
-		if (ix == nil && !picker) || (err == nil && len(local) == 0 && year > 0) {
+		if (ix == nil && !picker) || (err == nil && len(local) == 0 && year > 0 && !keepColdLiteral) {
 			// A year retry must still find an admitted title when the
 			// popularity-ranked lexicon cut held only future titles.
 			var roots []string
@@ -808,7 +810,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			return finish(out)
 		}
 	}
-	if !scoped && !picker && (ix == nil || wantSeason || wantEpisode) {
+	if !scoped && (!picker || keepColdLiteral) && (ix == nil || wantSeason || wantEpisode) {
 		var children []string
 		if wantSeason {
 			children = append(children, "'season'")
@@ -887,7 +889,9 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 					}
 				}
 			}
-			if err != nil && localErr == nil {
+			if keepColdLiteral && err == nil {
+				localErr = nil // The literal search can still answer if the picker read failed.
+			} else if err != nil && localErr == nil {
 				localErr = err
 			}
 			add(wanted(local))

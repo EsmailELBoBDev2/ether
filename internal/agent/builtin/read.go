@@ -11,6 +11,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/agent/tools"
 	"github.com/braedonsaunders/ether/internal/auditlog"
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/collections"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/logredact"
@@ -398,7 +399,7 @@ func readTools(d Deps) []tools.Tool {
 				"type":  pEnum("Only this kind", "movie", "show", "episode"),
 				"limit": pInt("Results, at most 25", 1, 25),
 			}, "query"),
-			Execute: func(ctx context.Context, _ tools.Principal, in map[string]any) (tools.Result, error) {
+			Execute: func(ctx context.Context, p tools.Principal, in map[string]any) (tools.Result, error) {
 				q, err := reqStr(in, "query", 200)
 				if err != nil {
 					return tools.Result{}, err
@@ -410,6 +411,9 @@ func readTools(d Deps) []tools.Tool {
 				var types []core.MediaType
 				if t, _ := optStr(in, "type", 16); t != "" {
 					types = []core.MediaType{core.MediaType(t)}
+				}
+				if p.Surface == "mcp" {
+					ctx = catalog.WithColdTitlePicker(ctx)
 				}
 				found, err := d.Catalog.Search(ctx, q, types, limit)
 				if err != nil {

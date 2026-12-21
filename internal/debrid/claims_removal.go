@@ -399,12 +399,17 @@ func (p *torrin) itemHash(ctx context.Context, id string) (string, error) {
 // that record to change the row; false means the delete must not leave.
 // It also disarms a settlement's cleanup_due written before it.
 func (a *claimAttempt) markRemoving(ctx context.Context) bool {
+	s := a.scope.svc
+	// An intent must be able to wake an idle leader when it commits.
+	if s != nil && s.opts.KeepRemovalNotifyTx != nil && !s.claimCleanupReady.Load() {
+		return false
+	}
 	done := make(chan bool, 1)
 	var rows int64
 	op := claimOp{kind: "removing", query: `UPDATE debrid_claims SET cleanup_due=0, remove_state=?, remove_started_at=?, revision=revision+1 WHERE claim_id=? AND removed_at=0 AND remove_state IN ('', ?)`,
 		args: []any{removeStarting, a.scope.now().UnixMilli(), a.id, removeDue}, rows: func(n int64) { rows = n },
 		after: func(err error) {
-			if s := a.scope.svc; err == nil && rows == 1 && s != nil {
+			if err == nil && rows == 1 && s != nil {
 				if wake := s.keepRemovalWake.Load(); wake != nil {
 					(*wake)()
 				}
@@ -412,8 +417,8 @@ func (a *claimAttempt) markRemoving(ctx context.Context) bool {
 			done <- err == nil && rows == 1 && !a.lost.Load()
 		},
 	}
-	if s := a.scope.svc; s != nil && s.opts.KeepRemovalNotifyTx != nil {
-		op.exec = s.writeRemovalIntent
+	if s != nil {
+		op.notifyTx = s.opts.KeepRemovalNotifyTx
 	}
 	a.writeOp(op)
 	select {
@@ -423,33 +428,6 @@ func (a *claimAttempt) markRemoving(ctx context.Context) bool {
 		return false
 	}
 }
-
-func (s *Service) writeRemovalIntent(ctx context.Context, query string, args ...any) (sql.Result, error) {
-	if !s.claimCleanupReady.Load() {
-		return nil, errKeepRemovalBusPending
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return nil, err
-	}
-	if n != 0 {
-		if err := s.opts.KeepRemovalNotifyTx(ctx, tx); err != nil {
-			return nil, err
-		}
-	}
-	return res, tx.Commit()
-}
-
-var errKeepRemovalBusPending = errors.New("debrid: removal notification bus is not ready")
 
 // mustRecord reports an inline decision in a cluster, or with Keep's
 // protection installed: another node's claims are not in memory and

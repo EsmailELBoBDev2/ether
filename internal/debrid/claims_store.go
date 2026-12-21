@@ -265,8 +265,11 @@ type claimOp struct {
 	kind  string // what the statement does, for the drop counters
 	query string
 	args  []any
-	// exec optionally runs the statement with a fence or a commit notification.
+	// exec optionally runs the statement with a fence.
 	exec func(context.Context, string, ...any) (sql.Result, error)
+	// notifyTx optionally publishes when the statement changes rows, in the
+	// same transaction on the writer's goroutine.
+	notifyTx func(context.Context, *sql.Tx) error
 	// withTimeout lets tests expire the statement context on demand.
 	withTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 	// after hears the statement's result, on the writer's goroutine (or
@@ -402,7 +405,7 @@ func (w *claimWriter) run() {
 	}
 }
 
-// exec runs one statement without ever queueing at the store's write
+// exec runs a claim operation without ever queueing at the store's write
 // gate: when another writer holds it, the statement stays at the head of
 // this queue and is tried again after a pause, so the claims record never
 // waits ahead of anyone. Once it holds the gate the statement has the
@@ -415,7 +418,30 @@ func (w *claimWriter) exec(op claimOp) (sql.Result, error) {
 		withTimeout = context.WithTimeout
 	}
 	exec := op.exec
-	if exec == nil {
+	switch {
+	case op.notifyTx != nil:
+		exec = func(ctx context.Context, query string, args ...any) (sql.Result, error) {
+			tx, err := w.db.BeginTx(ctx, nil)
+			if err != nil {
+				return nil, err
+			}
+			defer tx.Rollback()
+			res, err := tx.ExecContext(ctx, query, args...)
+			if err != nil {
+				return nil, err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return nil, err
+			}
+			if n != 0 {
+				if err := op.notifyTx(ctx, tx); err != nil {
+					return nil, err
+				}
+			}
+			return res, tx.Commit()
+		}
+	case exec == nil:
 		exec = w.db.ExecContext
 	}
 	for {

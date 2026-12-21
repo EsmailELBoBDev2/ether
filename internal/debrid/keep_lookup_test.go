@@ -434,6 +434,8 @@ func TestKeepLookupLeavesPlayAlone(t *testing.T) {
 				switch {
 				case kind == config.DebridDebridLink:
 					want = KeepUnsupported // no by-id lookup
+				case gone && kind == config.DebridOffcloud:
+					want = KeepUnknown // a generic 404 does not identify the missing item
 				case gone:
 					want = KeepGone
 				}

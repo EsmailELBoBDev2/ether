@@ -12,12 +12,77 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/service"
 	"github.com/braedonsaunders/ether/internal/startup"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 const (
 	shutdownDeadline  = 60 * time.Second
 	shutdownStepLimit = 30 * time.Second
+	// Share one budget from stop initiation and leave time for final cleanup
+	// within the default ten-second container stop window.
+	watchShutdownBudget = 8 * time.Second
 )
+
+type watchShutdown struct {
+	once     sync.Once
+	deadline time.Time
+	cancel   context.CancelFunc
+	done     chan struct{}
+}
+
+// Keep the watch worker running while the rest of shutdown starts. New
+// background writers yield until this batch drains, and final close can
+// still flush reports accepted by HTTP requests already in flight.
+func (a *App) startWatchShutdown() {
+	if a.state == nil || a.db == nil || store.DialectOf(a.db) != store.SQLite {
+		return
+	}
+	s := &a.watchStop
+	s.once.Do(func() {
+		s.deadline = time.Now().Add(watchShutdownBudget)
+		idle := a.state.WatchWritesIdle()
+		if idle == nil {
+			return
+		}
+		ctx, cancel := context.WithDeadline(context.Background(), s.deadline)
+		release := store.HoldBackgroundWriters(ctx, a.db)
+		s.cancel, s.done = cancel, make(chan struct{})
+		go func() {
+			defer close(s.done)
+			defer cancel()
+			defer release()
+			for idle != nil {
+				select {
+				case <-ctx.Done():
+					return
+				case <-idle:
+					idle = a.state.WatchWritesIdle()
+				}
+			}
+		}()
+	})
+}
+
+func (a *App) closeWatchState() {
+	a.startWatchShutdown()
+	s := &a.watchStop
+	deadline := s.deadline
+	if deadline.IsZero() {
+		deadline = time.Now().Add(5 * time.Second)
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	if !s.deadline.IsZero() {
+		defer store.HoldBackgroundWriters(ctx, a.db)()
+		if s.cancel != nil {
+			s.cancel()
+			<-s.done
+		}
+	}
+	if err := a.state.Close(ctx); err != nil {
+		a.log.Warn("state: watch progress lost at shutdown", "err", err, "pending", a.state.PendingWatchWrites())
+	}
+}
 
 // shutdownProgress is owned by Serve. Cleanup stays sequential: if a join
 // expires, the process must exit instead of closing resources still in use.

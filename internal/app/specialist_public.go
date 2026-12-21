@@ -89,8 +89,8 @@ func (a *App) runPublicRole(ctx context.Context) error {
 	front.open(a.publicRoleHandler(), a.consoleHandler)
 	a.markPublicReady()
 	background.start(func() { a.runUpdates(ctx) })
-	background.start(func() { a.runUpgradeWork(ctx) })
-	background.start(func() { a.serveOnlineWork(ctx) })
+	stopUpgrade := a.startUpgradeWorkers(ctx, &background)
+	defer stopUpgrade()
 	background.start(func() { a.runDeferredPostgresIndexes(ctx) })
 	listenersOpened()
 	if a.cfg.Get().Server.NodeRoles.Has(config.RoleServer) {
@@ -115,6 +115,8 @@ func (a *App) runPublicRole(ctx context.Context) error {
 	case result = <-a.clusterFatal:
 	case result = <-front.errc:
 	}
+	stopUpgrade()
+	a.startWatchShutdown()
 	a.stopStep("shutdown marker and companion", startup.StopWork{Kind: "services"}, func() {
 		if ctx.Err() != nil {
 			a.problemsService().StopRequested()

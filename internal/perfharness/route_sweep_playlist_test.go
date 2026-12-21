@@ -23,7 +23,10 @@ func TestSweepPlaylistMutationsDiscoverFreshEntries(t *testing.T) {
 			}
 			cases++
 			t.Run(client.Name+"/"+step.Name, func(t *testing.T) {
-				vars := map[string]string{playlist: "old-list", entry: "old-entry"}
+				vars := map[string]string{
+					playlist: "old-list", entry: "old-entry",
+					"movieId": "movie", "episodeId": "episode", "velaMovie": "movie",
+				}
 				request := sweepRequest{key: MatrixRouteKey{Surface: client.Surface, Method: sweepMethod(step)}, client: client, step: step}
 				setup := sweepClientFixtureSteps(request, vars)
 				if len(setup) != 3 || sweepMethod(setup[0]) != http.MethodPost || sweepMethod(setup[1]) != http.MethodPost || sweepMethod(setup[2]) != http.MethodGet {

@@ -226,17 +226,21 @@ func (c *vaapiSpeedCache) demand(key vaapiSpeedKey) (vaapiSpeedResult, <-chan st
 		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if c.observed == nil {
-			c.observed = make(map[vaapiSpeedKey]bool)
-		}
-		if len(c.observed) < 128 {
-			c.observed[key] = true
-		}
+		c.observeLocked(key)
 		return vaapiSpeedResult{}, nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.demandLocked(key, true)
+}
+
+func (c *vaapiSpeedCache) observeLocked(key vaapiSpeedKey) {
+	if c.observed == nil {
+		c.observed = make(map[vaapiSpeedKey]bool)
+	}
+	if len(c.observed) < 128 {
+		c.observed[key] = true
+	}
 }
 
 func (c *vaapiSpeedCache) checkObserved() {
@@ -245,6 +249,10 @@ func (c *vaapiSpeedCache) checkObserved() {
 	// Serial calibration already owns an idle gate. Start at most one new
 	// demand per scheduler pass so this queue remains bounded under churn.
 	for key := range c.observed {
+		if entry := c.runs[key]; entry != nil && entry.result.incomplete &&
+			entry.result.revision == c.state().toneCapabilityRevision() && c.m.now().Before(entry.retryAt) {
+			continue
+		}
 		c.demandLocked(key, true)
 		delete(c.observed, key)
 		break
@@ -302,8 +310,12 @@ func (c *vaapiSpeedCache) demandLocked(key vaapiSpeedKey, sessionDemand bool) (v
 		for {
 			method := c.toneMethod(key)
 			revision := st.toneCapabilityRevision()
-			ctx, finish := vaapiCalibration.waitIdleFor(c.ctx, c.m.opts.hardwareCachePath == "")
+			ctx, finish := c.m.waitForHardwareAnalysis(c.ctx)
 			if finish == nil {
+				return
+			}
+			if c.m.opts.hardwareCachePath != "" && !c.m.currentHardwareContains(st) {
+				finish()
 				return
 			}
 			result, failure := c.benchmark(ctx, key, method, revision)
@@ -321,6 +333,9 @@ func (c *vaapiSpeedCache) demandLocked(key vaapiSpeedKey, sessionDemand bool) (v
 			if result.incomplete {
 				entry.retryDelay = min(vaapiRetryMax, max(vaapiRetryMin, 2*retryDelay))
 				entry.retryAt = c.m.now().Add(entry.retryDelay)
+				if c.m.opts.hardwareCachePath != "" {
+					c.observeLocked(key)
+				}
 			}
 			c.mu.Unlock()
 			if failure != nil {

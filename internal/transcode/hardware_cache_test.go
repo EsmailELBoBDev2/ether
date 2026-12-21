@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
@@ -80,13 +81,59 @@ func TestHardwareCacheDriverChangeWaitsUntilQuiet(t *testing.T) {
 	m.StartHardwareDetection()
 	info := mustParse(t, "mkv_hevc_hdr10.json")
 	m.Decide(info, plexWeb, allow())
-	if hw := m.HWAccel(); hw.Name != AccelVideoToolbox || fr.commands() != 0 || m.HardwareCapabilityKey() != "" {
-		t.Fatalf("busy restart did not use the last saved GPU: %s, %d commands", hw.Name, fr.commands())
+	if hw := m.HWAccel(); hw.Name != AccelNone || fr.commands() != 0 || m.HardwareCompatibilityKey() != "" || m.HardwareCapabilityKey() != "" {
+		t.Fatalf("busy restart used the incompatible GPU: %s, %d commands", hw.Name, fr.commands())
 	}
 	idle.Store(true)
 	awaitHardwareDetection(t, m)
 	if fr.commands() == 0 || m.HardwareCapabilityKey() == "" {
 		t.Fatal("driver change did not trigger a background refresh")
+	}
+}
+
+func TestHardwareCacheUpgradeKeepsVerifiedGraphicsUntilQuiet(t *testing.T) {
+	dir := t.TempDir()
+	path := makeSavedHardware(t, dir)
+	old, saved, err := ReadCapabilityCache[hardwareCacheResult](path, hardwareCacheVersion)
+	if err != nil || old == "" || saved.Compatibility == "" {
+		t.Fatalf("saved identity is incomplete: %v", err)
+	}
+	var idle atomic.Bool
+	fr := newFakeRunner()
+	m := newDeferredManagerIn(t, fr, dir, WithHardwareCapabilityCache(path),
+		WithCapabilityIdentity("", "updated-release"), testHardwareIdentity("GPU:driver1"), WithHardwareProbeIdle(idle.Load))
+	m.StartHardwareDetection()
+	if hw := m.HWAccel().Name; hw != AccelVideoToolbox || m.HardwareCompatibilityKey() != saved.Compatibility ||
+		m.HardwareCapabilityKey() != "" || fr.commands() != 0 {
+		t.Fatalf("busy upgrade did not retain the verified graphics: %s, %d commands", hw, fr.commands())
+	}
+	idle.Store(true)
+	awaitHardwareDetection(t, m)
+	if got := m.HardwareCapabilityKey(); got == "" || got == old || m.HardwareCompatibilityKey() != saved.Compatibility || fr.commands() == 0 {
+		t.Fatal("idle update did not replace only the versioned identity")
+	}
+}
+
+func TestHardwareCacheOffDiscardsSavedGPU(t *testing.T) {
+	dir := t.TempDir()
+	path := makeSavedHardware(t, dir)
+	fr := newFakeRunner()
+	m := newDeferredManagerConfigured(t, fr, dir, config.Transcode{HWAccel: AccelNone},
+		WithHardwareCapabilityCache(path), testHardwareIdentity("GPU:driver1"))
+	if hw := m.HWAccel().Name; hw != AccelNone || m.HardwareCompatibilityKey() != "" || fr.commands() != 0 {
+		t.Fatalf("switching graphics off reused hardware %s or started a probe", hw)
+	}
+	m.StartHardwareDetection()
+	awaitHardwareDetection(t, m)
+	if hw := m.HWAccel().Name; hw != AccelNone {
+		t.Fatalf("hardware detection with graphics switched off selected %s", hw)
+	}
+	dir = t.TempDir()
+	busy := newDeferredManagerIn(t, newFakeRunner(), dir, WithHardwareCapabilityCache(makeSavedHardware(t, dir)),
+		testHardwareIdentity("GPU:driver1"), WithHardwareProbeIdle(func() bool { return false }))
+	busy.UpdateConfig(config.Transcode{HWAccel: AccelNone, TempDir: filepath.Join(dir, "tmp")})
+	if hw := busy.HWAccel().Name; hw != AccelNone || busy.HardwareCompatibilityKey() != "" {
+		t.Fatalf("switching off the current device still selects %s", hw)
 	}
 }
 
@@ -115,10 +162,11 @@ func TestHardwareCacheOwnerRetestWaitsUntilQuiet(t *testing.T) {
 	}
 }
 
-func TestHardwareCacheRemovedGPUFallsBackDuringSamePlay(t *testing.T) {
+func TestHardwareCacheRuntimeDeviceFailureFallsBackDuringSamePlay(t *testing.T) {
 	dir := t.TempDir()
 	path := makeSavedHardware(t, dir)
 	var idle atomic.Bool
+	var fingerprints atomic.Int64
 	fr := newFakeRunner()
 	fr.failEncode = map[string]bool{"h264_videotoolbox": true, "hevc_videotoolbox": true}
 	fr.hwaccels = ""
@@ -128,9 +176,18 @@ func TestHardwareCacheRemovedGPUFallsBackDuringSamePlay(t *testing.T) {
 		}
 		return "", false
 	}
-	m := newDeferredManagerIn(t, fr, dir, WithHardwareCapabilityCache(path),
-		testHardwareIdentity("no GPU"), WithHardwareProbeIdle(idle.Load))
+	identity := func(o *options) {
+		o.hardwareIdentity = func() ([]string, error) {
+			fingerprints.Add(1)
+			return []string{"GPU:driver1"}, nil
+		}
+	}
+	m := newDeferredManagerIn(t, fr, dir, WithHardwareCapabilityCache(path), identity, WithHardwareProbeIdle(idle.Load))
 	m.StartHardwareDetection()
+	awaitHardwareDetection(t, m)
+	m.mu.Lock()
+	startupEpoch := m.hwDetect.epoch
+	m.mu.Unlock()
 	req := transcodeRequest(t, "stale-gpu")
 	session := startSession(t, m, req)
 	if res := get(t, session, 0); res.Code != 200 {
@@ -152,9 +209,22 @@ func TestHardwareCacheRemovedGPUFallsBackDuringSamePlay(t *testing.T) {
 	if !sawGPU || !sawCPU || probesDuringPlay != 0 {
 		t.Fatalf("same play: GPU tried = %t, CPU tried = %t, probe commands = %d", sawGPU, sawCPU, probesDuringPlay)
 	}
-	m.Stop(req.SessionID)
+	waitForHardwareCache(t, func() bool {
+		_, record, err := ReadCapabilityCache[hardwareCacheResult](path, hardwareCacheVersion)
+		return err == nil && record.Invalidated
+	})
+	m.mu.Lock()
+	epoch := m.hwDetect.epoch
+	m.mu.Unlock()
+	if m.HardwareCapabilityKey() != "" || m.HardwareCompatibilityKey() != "" || m.HWAccel().Name != AccelNone ||
+		epoch != startupEpoch || fingerprints.Load() != 1 {
+		t.Fatal("playback queued detection or kept using disproven graphics facts")
+	}
+	if err := session.Close(); err != nil {
+		t.Fatal(err)
+	}
 	idle.Store(true)
-	awaitHardwareDetection(t, m)
+	waitForHardwareCache(t, func() bool { return m.HardwareCapabilityKey() != "" })
 	if hw := m.HWAccel(); hw.Name != AccelNone {
 		t.Fatalf("after refresh hardware = %s, want CPU", hw.Name)
 	}

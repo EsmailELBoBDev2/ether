@@ -148,10 +148,33 @@ jobs:
         shell: bash
         run: bash scripts/ci/checks.sh summary
 
+  beta-preflight:
+    name: Beta build and functional smoke
+    needs: changes
+    if: github.event_name == 'push' && github.ref == 'refs/heads/beta' && needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CGO_ENABLED: "0"
+      GOEXPERIMENT: simd
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build Ether
+        run: go build -o "$RUNNER_TEMP/ether-ci" ./cmd/ether
+      - name: Test configuration and protocol IDs
+        run: go test -count=1 -timeout 3m ./internal/config ./internal/frontend/kit/ids -run '^(TestDatabaseEffective|TestIdentityRulePrecedence|TestGUIDNamespacesAndFormats|TestDecimal)$'
+
   go:
     name: Go (${{ matrix.os }} / ${{ matrix.shard }})
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+    needs: [changes, beta-preflight]
+    # Keep the full matrix scheduled after preflight even if preflight failed.
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
     # macOS shards keep the longer job budget the single macOS job needed
     # (run 49731431347 was cancelled at 45 minutes).
     timeout-minutes: ${{ matrix.os == 'macos-latest' && 70 || 45 }}
@@ -721,8 +744,8 @@ jobs:
 
   postgres:
     name: PostgreSQL 14 (${{ matrix.shard || matrix.package }})
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+    needs: [changes, beta-preflight]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
     timeout-minutes: 30
     runs-on: ubuntu-latest
     strategy:
@@ -1454,25 +1477,27 @@ jobs:
   ci-result:
     name: CI result
     if: always()
-    needs: [changes, lint, sdk, go, cross-compile, postgres, vulnerabilities, performance, route-sweep-plan, route-sweep, route-sweep-pg, route-sweep-sqlite-fixtures, route-sweep-pg-fixtures, route-sweep-report, web, packaging]
+    needs: [changes, lint, sdk, beta-preflight, go, cross-compile, postgres, vulnerabilities, performance, route-sweep-plan, route-sweep, route-sweep-pg, route-sweep-sqlite-fixtures, route-sweep-pg-fixtures, route-sweep-report, web, packaging]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Require every blocking job
         env:
           RESULTS: ${{ toJSON(needs) }}
-          REQUIRED_JOBS: lint sdk go cross-compile postgres vulnerabilities performance route-sweep-plan route-sweep route-sweep-pg route-sweep-sqlite-fixtures route-sweep-pg-fixtures route-sweep-report web packaging
+          REQUIRED_JOBS: lint sdk beta-preflight go cross-compile postgres vulnerabilities performance route-sweep-plan route-sweep route-sweep-pg route-sweep-sqlite-fixtures route-sweep-pg-fixtures route-sweep-report web packaging
         shell: bash
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$RESULTS"
-          bad=$(jq -er --arg jobs "$REQUIRED_JOBS" --arg event "$GITHUB_EVENT_NAME" '
+          bad=$(jq -er --arg jobs "$REQUIRED_JOBS" --arg event "$GITHUB_EVENT_NAME" --arg ref "$GITHUB_REF" '
             . as $needs | .changes.outputs.code as $code |
             ($event == "pull_request" and $needs.changes.result == "success" and $code == "false") as $docs |
+            ($event == "push" and $ref == "refs/heads/beta") as $beta |
             [ (if $needs.changes.result == "success" and ($code == "true" or $docs) then empty
                else "changes (failed or missing code decision)" end),
               ((($jobs | split(" ")) + ($needs | keys - ["changes"]) | unique)[] |
                . as $job | ($needs[$job].result // "missing") as $result |
-               select($result != "success" and ($result != "skipped" or ($docs | not))) |
+               select($result != "success" and
+                 ($result != "skipped" or (($docs or ($job == "beta-preflight" and ($beta | not))) | not))) |
                "\($job) (\($result))") ] | join(", ")
           ' <<< "$RESULTS")
           if [ -n "$bad" ]; then echo "::error::Required CI jobs: $bad"; exit 1; fi

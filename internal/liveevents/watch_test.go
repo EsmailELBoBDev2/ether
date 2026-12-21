@@ -261,12 +261,6 @@ func TestWatchMatcherIntegrationWithLiveTVService(t *testing.T) {
 	defer db.Close()
 
 	now := time.Date(2026, 11, 22, 19, 0, 0, 0, time.UTC)
-	ltv, err := livetv.New(livetv.Options{DB: db, Now: func() time.Time { return now }})
-	if err != nil {
-		t.Fatalf("livetv.New: %v", err)
-	}
-	defer ltv.Close()
-
 	ch := livetv.Channel{
 		ID: "ch-sports-1", Number: "40", Name: "Metro Sports 1 HD",
 		Kind: "iptv", Enabled: true, SourceID: "s1", GuideID: "metro.1",
@@ -288,6 +282,18 @@ func TestWatchMatcherIntegrationWithLiveTVService(t *testing.T) {
 		"s1", "metro.1", prog.Start.UnixMilli(), prog.End.UnixMilli(), string(pb)); err != nil {
 		t.Fatalf("insert programme: %v", err)
 	}
+
+	// Live TV reads whether the lineup has channels at startup. Seed the guide
+	// first and keep the background workers off for this read-only test.
+	ltv, err := livetv.New(livetv.Options{
+		DB:          db,
+		Now:         func() time.Time { return now },
+		WorkAllowed: func() bool { return false },
+	})
+	if err != nil {
+		t.Fatalf("livetv.New: %v", err)
+	}
+	defer ltv.Close()
 
 	ev := core.LiveEvent{
 		ID:     "demo:feed:m1",

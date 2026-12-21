@@ -61,14 +61,40 @@ func (s *Service) scheduleQuietUntil(ctx context.Context, now time.Time, mainten
 		bound = postgresScheduleBound
 		byBound, byBuildTime = `collections_specs`, `collections_specs`
 	}
-	query := `SELECT COALESCE((SELECT ` + bound + ` FROM ` + byBound + ` ORDER BY ` + bound + ` LIMIT 1), ?),
+	// Built-in Ether rows never publish a scheduled build. Check the
+	// built-ins with no stored bound using the Go scheduler's rules so one
+	// request-time row does not make every collection look due.
+	query := `SELECT COALESCE((SELECT ` + bound + ` FROM ` + byBound + ` WHERE (` + bound + `)>0 OR builtin=0 ORDER BY ` + bound + ` LIMIT 1), ?),
 		EXISTS(SELECT 1 FROM ` + byBuildTime + ` WHERE last_built_at>?),
-		CASE WHEN CAST(? AS BIGINT)<>0 THEN EXISTS(SELECT 1 FROM collections_specs WHERE owner_user_id>0 AND builtin=0) ELSE FALSE END`
+		CASE WHEN CAST(? AS BIGINT)<>0 THEN EXISTS(SELECT 1 FROM collections_specs WHERE owner_user_id>0 AND builtin=0) ELSE FALSE END,
+		EXISTS(SELECT 1 FROM ` + byBound + ` WHERE (` + bound + `)=0 AND builtin<>0)`
 	var earliest int64
-	var futureBuild, mayNeedCleanup bool
+	var futureBuild, mayNeedCleanup, hasUnknownBuiltin bool
 	// During maintenance the normal scan also removes empty private lists.
-	if err := s.db.QueryRowContext(ctx, query, maxUnixStamp, now.Unix(), maintenance).Scan(&earliest, &futureBuild, &mayNeedCleanup); err != nil || futureBuild || mayNeedCleanup {
+	if err := s.db.QueryRowContext(ctx, query, maxUnixStamp, now.Unix(), maintenance).Scan(&earliest, &futureBuild, &mayNeedCleanup, &hasUnknownBuiltin); err != nil || futureBuild || mayNeedCleanup {
 		return time.Time{}
 	}
-	return unixStamp(earliest)
+	until := unixStamp(earliest)
+	if !hasUnknownBuiltin || !now.Before(until) {
+		return until
+	}
+	// A concurrent first build may give a built-in a positive bound after
+	// the query above. Include it here to pick up its new deadline.
+	rows, err := s.readSpecRows(ctx, ` WHERE builtin<>0`)
+	if err != nil {
+		return time.Time{}
+	}
+	for _, row := range rows {
+		at, scheduled := s.dueAt(row)
+		if !scheduled || row.seasonal() {
+			continue
+		}
+		if now.Before(row.lastBuilt) || !now.Before(at) {
+			return time.Time{}
+		}
+		if at.Before(until) {
+			until = at
+		}
+	}
+	return until
 }

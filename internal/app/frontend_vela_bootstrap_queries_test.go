@@ -218,6 +218,13 @@ func testVelaBootstrapBoundedQueries(t *testing.T, guideWarming bool) {
 				// Each size's first request reads a cold title cache and its
 				// second a warm one, whatever earlier sizes left cached.
 				settleBootstrapFixture(t, a, headers.set == nil)
+				// A slow setup can cross the 30-second viewer availability
+				// refresh on just one catalogue. Charge the cold snapshot
+				// at both sizes for that work, leaving the second read warm.
+				if guideWarming && size.snapshot && headers.set == nil {
+					waitForBootstrapAvailability(t, a)
+					a.livetv.ExpireAppAvailability()
+				}
 				measuredCtx, stats := store.WithQueryStats(ctx)
 				req := httptest.NewRequest("GET", "/vela/v0/bootstrap?limit=100", nil).WithContext(measuredCtx)
 				req.Header.Set("Authorization", "Bearer "+credential)
@@ -246,6 +253,10 @@ func testVelaBootstrapBoundedQueries(t *testing.T, guideWarming bool) {
 				}
 				if size.snapshot && (len(body.Rows) != count/20 || cards != count) {
 					t.Fatalf("bootstrap shape: rows=%d cards=%d", len(body.Rows), cards)
+				}
+				if guideWarming && size.snapshot {
+					// Include the check launched by this request in its totals.
+					waitForBootstrapAvailability(t, a)
 				}
 				queries := stats.Queries()
 				t.Logf("bootstrap at %d titles: queries=%d rows=%d", count, queries, stats.Rows())
@@ -315,5 +326,16 @@ func settleBootstrapFixture(t *testing.T, a *App, coldTitles bool) {
 	}
 	if coldTitles {
 		a.catalog.ClearTitleSnapshots()
+	}
+}
+
+func waitForBootstrapAvailability(t *testing.T, a *App) {
+	t.Helper()
+	if idle := a.livetv.AppAvailabilityIdle(); idle != nil {
+		select {
+		case <-idle:
+		case <-t.Context().Done():
+			t.Fatal(t.Context().Err())
+		}
 	}
 }

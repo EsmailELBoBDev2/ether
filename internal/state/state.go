@@ -675,23 +675,27 @@ func (sub *subscription) next() (subItem, bool) {
 // for each subscriber. Under backpressure, disposable mid-playback progress
 // updates are shed before durable and lifecycle events.
 func (s *State) Subscribe(fn func(Event)) func() {
-	return s.subscribe(nil, func(_ context.Context, ev Event) { fn(ev) }, false)
+	return s.subscribe(newSubscription(), func(_ context.Context, ev Event) { fn(ev) })
 }
 
 // SubscribeWithReadContext gives a committed event consumer a fresh read memo
 // per write batch, based on the consumer's own lifetime.
 func (s *State) SubscribeWithReadContext(ctx context.Context, fn func(context.Context, Event)) func() {
-	return s.subscribe(ctx, fn, false)
+	sub := newSubscription()
+	sub.readContext = ctx
+	return s.subscribe(sub, fn)
 }
 
 // SubscribeWatchInvalidations delivers accepted local watch marks immediately
 // and committed events for other updates. The other subscribers retain their
 // commit-only contract for journaling, webhooks and integrations.
 func (s *State) SubscribeWatchInvalidations(fn func(Event)) func() {
-	return s.subscribe(nil, func(_ context.Context, ev Event) { fn(ev) }, true)
+	sub := newSubscription()
+	sub.watchInvalidations = true
+	return s.subscribe(sub, func(_ context.Context, ev Event) { fn(ev) })
 }
 
-func (s *State) subscribe(ctx context.Context, fn func(context.Context, Event), watchInvalidations bool) func() {
+func (s *State) subscribe(sub *subscription, fn func(context.Context, Event)) func() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -699,9 +703,6 @@ func (s *State) subscribe(ctx context.Context, fn func(context.Context, Event), 
 	}
 	id := s.next
 	s.next++
-	sub := newSubscription()
-	sub.watchInvalidations = watchInvalidations
-	sub.readContext = ctx
 	s.subs[id] = sub
 	go func() {
 		defer func() {
@@ -744,7 +745,7 @@ func (s *State) subscribe(ctx context.Context, fn func(context.Context, Event), 
 }
 
 func (s *State) emit(ev Event) {
-	s.dispatchWatchEvents(nil, []Event{ev}, false)
+	s.dispatchWatchEvents(context.Background(), []Event{ev}, false)
 }
 
 func (s *State) dispatchWatchEvents(request context.Context, events []Event, accepted bool) {
@@ -771,9 +772,7 @@ func (s *State) dispatchWatchEvents(request context.Context, events []Event, acc
 				item.readCtx = readCtx
 				// Manual marks are durable queue entries, so they can only
 				// be rejected at admission or released by subscriber abort.
-				if request != nil {
-					item.done = perftrace.BeginBackgroundWork(request)
-				}
+				item.done = perftrace.BeginBackgroundWork(request)
 			}
 			dropped, pressured, queued := sub.enqueue(item)
 			if !queued && item.done != nil {

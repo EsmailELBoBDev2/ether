@@ -13,17 +13,24 @@ var mountPathUnescaper = strings.NewReplacer(
 	`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`,
 )
 
-// memoryGroups walks the process's memory hierarchy up to each visible mount
-// root. The mount root can itself be a delegated cgroup under Docker or systemd.
+// memoryGroups walks the process's memory hierarchy up to each visible mount root.
 func memoryGroups(root string) []cacheMemoryGroup {
+	return controllerGroups(root, "memory",
+		cacheMemoryGroup{limit: "memory.max", current: "memory.current"},
+		cacheMemoryGroup{limit: "memory.limit_in_bytes", current: "memory.usage_in_bytes"})
+}
+
+// controllerGroups lists the process's cgroups for one controller, from its
+// own group up to each visible mount root, on v2, v1 and hybrid hosts. The
+// mount root can itself be a delegated cgroup under Docker or systemd. Only
+// directories holding the template's limit file are returned.
+func controllerGroups(root, controller string, v2, v1 cacheMemoryGroup) []cacheMemoryGroup {
 	if root == "" {
 		if runtime.GOOS != "linux" {
 			return nil
 		}
 		root = "/"
 	}
-	v2 := cacheMemoryGroup{limit: "memory.max", current: "memory.current"}
-	v1 := cacheMemoryGroup{limit: "memory.limit_in_bytes", current: "memory.usage_in_bytes"}
 	var v2Path, v1Path string
 	b, _ := os.ReadFile(filepath.Join(root, "proc/self/cgroup"))
 	for line := range strings.SplitSeq(string(b), "\n") {
@@ -34,7 +41,7 @@ func memoryGroups(root string) []cacheMemoryGroup {
 		switch {
 		case fields[0] == "0" && fields[1] == "":
 			v2Path = fields[2]
-		case slices.Contains(strings.Split(fields[1], ","), "memory"):
+		case slices.Contains(strings.Split(fields[1], ","), controller):
 			v1Path = fields[2]
 		}
 	}
@@ -86,7 +93,7 @@ func memoryGroups(root string) []cacheMemoryGroup {
 		case fs[0] == "cgroup2" && v2Path != "":
 			add(v2, mount, mountRoot, v2Path)
 			v2Mounted = true
-		case fs[0] == "cgroup" && v1Path != "" && slices.Contains(strings.Split(fs[2], ","), "memory"):
+		case fs[0] == "cgroup" && v1Path != "" && slices.Contains(strings.Split(fs[2], ","), controller):
 			add(v1, mount, mountRoot, v1Path)
 			v1Mounted = true
 		}
@@ -96,7 +103,7 @@ func memoryGroups(root string) []cacheMemoryGroup {
 		add(v2, "/sys/fs/cgroup", "/", v2Path)
 	}
 	if !v1Mounted && (len(b) == 0 || v1Path != "") {
-		add(v1, "/sys/fs/cgroup/memory", "/", v1Path)
+		add(v1, "/sys/fs/cgroup/"+controller, "/", v1Path)
 	}
 	return groups
 }

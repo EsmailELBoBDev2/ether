@@ -92,6 +92,89 @@ func TestCollectionMemberPresenceMatchesCounts(t *testing.T) {
 	}
 }
 
+func TestCollectionMemberCountsCapDistinctAdmittedKeys(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	t.Cleanup(c.Close)
+	ctx := t.Context()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := c.db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`CREATE TABLE collections_members (
+		spec_id BIGINT NOT NULL, pos INTEGER NOT NULL, key BIGINT NOT NULL, shared INTEGER NOT NULL,
+		PRIMARY KEY (spec_id,pos))`)
+	exec(`CREATE INDEX collections_members_profile_lookup ON collections_members(spec_id,key,shared)`)
+	upsertGenreMovies(t, ctx, c, 1028)
+	// The first two keys fail different parts of admission. Duplicate rows
+	// cannot consume slots, and an unshared row cannot hide a shared copy.
+	exec(`UPDATE catalog_titles SET adult=1 WHERE key=?`, core.MovieKey(1))
+	exec(`INSERT INTO collections_members(spec_id,pos,key,shared)
+		SELECT 1, CAST(row_number() OVER (ORDER BY key) AS INTEGER), key, CASE WHEN key=? THEN 0 ELSE 1 END
+		FROM catalog_titles`, core.MovieKey(2))
+	exec(`WITH RECURSIVE positions(n) AS (SELECT 2000 UNION ALL SELECT n+1 FROM positions WHERE n<3099)
+		INSERT INTO collections_members(spec_id,pos,key,shared) SELECT 1,n,?,1 FROM positions`, core.MovieKey(3))
+	exec(`INSERT INTO collections_members(spec_id,pos,key,shared) VALUES (1,3100,?,0),(2,0,?,1),(2,1,?,0)`,
+		core.MovieKey(3), core.MovieKey(3), core.MovieKey(2))
+	check := func(wantFirst int) {
+		t.Helper()
+		counts, err := c.CollectionMemberCounts(ctx, core.Filter{Type: core.TypeMovie, LocalOnly: true}, []int64{1, 2, 3, 1})
+		want := map[int64]int{1: wantFirst, 2: 1, 3: 0}
+		if err != nil || !maps.Equal(counts, want) {
+			t.Fatalf("visible counts = %v, want %v: %v", counts, want, err)
+		}
+	}
+	check(1025)
+	exec(`UPDATE collections_members SET shared=0 WHERE spec_id=1 AND key=?`, core.MovieKey(3))
+	exec(`DELETE FROM collections_members WHERE spec_id=1 AND key=?`, core.MovieKey(4))
+	check(1024)
+}
+
+func TestCollectionMemberLabelPresenceTracksLiveGrants(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	t.Cleanup(c.Close)
+	ctx := t.Context()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := c.db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`CREATE TABLE collections_members (
+		spec_id BIGINT NOT NULL, pos INTEGER NOT NULL, key BIGINT NOT NULL, shared INTEGER NOT NULL,
+		PRIMARY KEY (spec_id,pos))`)
+	exec(`CREATE INDEX collections_members_profile_lookup ON collections_members(spec_id,key,shared)`)
+	upsertGenreMovies(t, ctx, c, 4)
+	named, tagged, shared, denied := core.MovieKey(1), core.MovieKey(2), core.MovieKey(3), core.MovieKey(4)
+	exec(`UPDATE catalog_titles SET collection_name=' Family ' WHERE key=? OR key=?`, named, denied)
+	exec(`INSERT INTO catalog_owner_tags(key,tag) VALUES (?,'family'),(?,'hidden')`, tagged, denied)
+	exec(`INSERT INTO collections_members(spec_id,pos,key,shared) VALUES
+		(1,0,?,1),(1,1,?,1),(2,0,?,1),(2,1,?,1),(3,0,?,0),(4,0,?,1),(5,0,?,1)`,
+		tagged, denied, denied, tagged, named, named, shared)
+	ids := []int64{1, 2, 3, 4, 5, 1}
+	filter := core.Filter{Type: core.TypeMovie, LocalOnly: true, IncludeCollectionNames: []string{"FAMILY"}, ExcludeCollectionNames: []string{"hidden"}}
+	check := func(want map[int64]int) {
+		t.Helper()
+		presence, err := c.CollectionMemberPresence(ctx, filter, ids)
+		if err != nil || !maps.Equal(presence, want) {
+			t.Fatalf("visible presence = %v, want %v: %v", presence, want, err)
+		}
+		for id, expected := range want {
+			single, err := c.CollectionMemberPresence(ctx, filter, []int64{id})
+			if err != nil || single[id] != expected {
+				t.Fatalf("collection %d single presence = %v, want %d: %v", id, single, expected, err)
+			}
+		}
+	}
+	check(map[int64]int{1: 1, 2: 1, 3: 0, 4: 1, 5: 0})
+	exec(`DELETE FROM catalog_owner_tags WHERE key=? AND tag='family'`, tagged)
+	// With the allow label no longer in use as a tag, unnamed titles pass.
+	check(map[int64]int{1: 1, 2: 1, 3: 0, 4: 1, 5: 1})
+	exec(`UPDATE catalog_titles SET collection_name='Another name' WHERE key=?`, tagged)
+	check(map[int64]int{1: 0, 2: 0, 3: 0, 4: 1, 5: 1})
+}
+
 func TestPostgresCollectionPresenceStopsAtFirstMember(t *testing.T) {
 	c := newChunkTestCatalog(t)
 	t.Cleanup(c.Close)

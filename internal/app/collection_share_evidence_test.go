@@ -70,3 +70,71 @@ func TestCollectionShareEvidenceIncludesNonBrowsableMembers(t *testing.T) {
 		}
 	}
 }
+
+func TestCollectionShareEvidenceTracksLiveOwnerMembership(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	cat, err := catalog.New(db, nil, config.Catalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cat.Close)
+	policy, err := safety.New(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy.SetOwnerTags(cat)
+	policy.SetPlexShare(func(*core.User) safety.PlexShare {
+		return safety.PlexShare{FilterMovies: "label=Family|label!=Hidden"}
+	})
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, name := range []string{"Other", "", "Family"} {
+		id := int64(i + 1)
+		if err := cat.UpsertDetailedTitle(ctx, core.Title{
+			Key: core.MovieKey(id), IDs: core.IDs{TMDB: id}, Type: core.TypeMovie, Title: "Member", CollectionName: name,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO collections_specs(id,owner_user_id,builtin,spec_json,members_plain) VALUES
+		(1,0,0,'{}',1),(2,0,0,'{}',1),(3,0,0,'{}',-1),(4,0,0,'{}',1),
+		(5,0,0,'{"name":" Family "}',1),(6,0,0,'{"name":"Hidden"}',1),
+		(7,9,0,'{"name":"Family"}',1),(8,0,1,'{"name":"Family"}',1)`)
+	exec(`INSERT INTO collections_members(spec_id,pos,key,shared) VALUES
+		(1,0,?,1),(2,0,?,1),(3,0,?,1),(4,0,?,1),(5,0,?,1),(6,0,?,1),(7,0,?,1),(8,0,?,1)`,
+		core.MovieKey(1), core.MovieKey(2), core.MovieKey(1), core.MovieKey(3),
+		core.MovieKey(1), core.MovieKey(3), core.MovieKey(1), core.MovieKey(1))
+	// A tag anywhere disables the unnamed-title fallback even if its title
+	// is outside these collections.
+	exec(`INSERT INTO catalog_owner_tags(key,tag) VALUES (?,'family')`, core.MovieKey(99))
+	viewer := &core.User{ID: 2}
+	check := func(want ...int64) {
+		t.Helper()
+		ids := []int64{1, 2, 3, 4, 1}
+		excluded, err := policy.CollectionsExcludedByShareLabels(ctx, viewer, core.TypeMovie, ids)
+		if err != nil || len(excluded) != len(want) {
+			t.Fatalf("excluded = %v, want %v: %v", excluded, want, err)
+		}
+		for _, id := range want {
+			if !excluded[id] {
+				t.Errorf("collection %d was not excluded", id)
+			}
+		}
+		for _, id := range ids[:4] {
+			single, err := policy.CollectionsExcludedByShareLabels(ctx, viewer, core.TypeMovie, []int64{id})
+			if err != nil || single[id] != excluded[id] {
+				t.Fatalf("collection %d single exclusion = %v, batch = %v: %v", id, single, excluded, err)
+			}
+		}
+	}
+	check(2, 4)
+	exec(`UPDATE collections_members SET shared=0 WHERE spec_id IN (5,6)`)
+	check(1, 2)
+	exec(`DELETE FROM catalog_owner_tags WHERE tag='family'`)
+	check(1)
+}

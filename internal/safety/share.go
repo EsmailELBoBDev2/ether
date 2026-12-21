@@ -303,7 +303,7 @@ func (s *Service) CollectionsExcludedByShareLabels(ctx context.Context, viewer *
 	if store.DialectOf(s.db) == store.Postgres {
 		source = "SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))"
 	}
-	args = append([]any{string(encoded), string(typ)}, args...)
+	args = append([]any{string(typ)}, args...)
 	query := `WITH requested(id) AS (` + source + `)
 		SELECT cs.id FROM requested r CROSS JOIN collections_specs cs
 		WHERE cs.id=r.id AND cs.members_plain=1 AND NOT EXISTS (
@@ -311,6 +311,17 @@ func (s *Service) CollectionsExcludedByShareLabels(ctx context.Context, viewer *
 			WHERE m.spec_id=cs.id AND m.shared=1 AND t.key=m.key AND t.type=? AND ` + predicate + `
 			LIMIT 1 OFFSET 0
 		)`
+	if store.DialectOf(s.db) == store.SQLite && len(ids) > 1 && len(filter.allowLabels) > 0 &&
+		len(args) <= sharefilter.SQLiteCollectionMemberVisibilityMaxArgs {
+		// A sparse allow list can reject every member of many collections.
+		// Reuse the full label verdict for titles those collections share.
+		requested := `SELECT cs.id FROM json_each(?) r CROSS JOIN collections_specs cs
+			WHERE cs.id=r.value AND cs.members_plain=1`
+		query, args = sharefilter.SQLiteCollectionMemberVisibilityCTEs(requested, "t.type=? AND "+predicate, []any{string(encoded)}, args)
+		query += ` SELECT spec_id FROM collection_visibility WHERE NOT present`
+	} else {
+		args = append([]any{string(encoded)}, args...)
+	}
 	rows, err := sharefilter.RetryLabelProbe(query, func(query string) (*sql.Rows, error) {
 		return s.db.QueryContext(ctx, query, args...)
 	})

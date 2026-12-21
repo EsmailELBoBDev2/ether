@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/sharefilter"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // CollectionMemberCounts counts shared members under the same filter as
@@ -22,13 +24,21 @@ func (c *Catalog) CollectionMemberCounts(ctx context.Context, f core.Filter, ids
 	const collectionCountLimit = 1025
 	args := append([]any{string(encoded)}, baseArgs...)
 	args = append(args, collectionCountLimit)
-	// Keep the member-first scan using each requested spec's index range.
+	titles := "catalog_titles t"
+	if store.DialectOf(c.db) == store.SQLite {
+		titles += " NOT INDEXED"
+	}
+	// Stream distinct keys from the spec's member index before looking up
+	// titles. The limit counts only admitted keys, including on large builds.
 	rows, err := c.db.QueryContext(ctx, `WITH requested(spec_id) AS (`+jsonIntegerRows(c.db)+`)
 		SELECT r.spec_id, (SELECT COUNT(*) FROM (
-			SELECT cm.key FROM collections_members cm
-			CROSS JOIN catalog_titles t
-			WHERE t.key=cm.key AND cm.spec_id=r.spec_id AND cm.shared=1 AND `+where+`
-			GROUP BY cm.key LIMIT ?
+			SELECT 1 FROM (
+				SELECT DISTINCT cm.key FROM collections_members cm
+				WHERE cm.spec_id=r.spec_id AND cm.shared=1
+			) members
+			WHERE EXISTS (SELECT 1 FROM `+titles+`
+				WHERE t.key=members.key AND (`+where+`) LIMIT 1 OFFSET 0)
+			LIMIT ?
 		) matches) FROM requested r`, args...)
 	return scanCollectionMemberValues(rows, err, len(ids))
 }
@@ -44,7 +54,16 @@ func (c *Catalog) CollectionMemberPresence(ctx context.Context, f core.Filter, i
 		return nil, err
 	}
 	encoded, _ := json.Marshal(ids)
-	rows, err := c.db.QueryContext(ctx, collectionMemberPresenceSQL(c.db, true, where), append([]any{string(encoded)}, args...)...)
+	query := collectionMemberPresenceSQL(c.db, true, where)
+	requestedArgs := []any{string(encoded)}
+	if store.DialectOf(c.db) == store.SQLite && len(ids) > 1 && len(f.IncludeCollectionNames) > 0 &&
+		len(args) <= sharefilter.SQLiteCollectionMemberVisibilityMaxArgs {
+		query, args = sharefilter.SQLiteCollectionMemberVisibilityCTEs(jsonIntegerRows(c.db), where, requestedArgs, args)
+		query += ` SELECT spec_id, present FROM collection_visibility`
+	} else {
+		args = append(requestedArgs, args...)
+	}
+	rows, err := c.db.QueryContext(ctx, query, args...)
 	return scanCollectionMemberValues(rows, err, len(ids))
 }
 

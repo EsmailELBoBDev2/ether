@@ -509,7 +509,12 @@ func (i *instance) collectionItems(w http.ResponseWriter, r *http.Request) {
 	sorted := catalog && (q.Get("sort") != "" || q.Get("type") != "")
 	sortedTotal := 0
 	if sorted {
-		all, c, revision, err := i.allCollectionTitles(r, v, reader, key, viewID)
+		want, err := collectionTypeFilter(q.Get("type"))
+		if err != nil {
+			invalidQuery(w, "type", err.Error())
+			return
+		}
+		all, c, revision, err := i.allCollectionTitles(r, v, reader, key, personal, viewID, want)
 		if err != nil {
 			i.collectionUnavailable(w, r, err)
 			return
@@ -518,7 +523,7 @@ func (i *instance) collectionItems(w http.ResponseWriter, r *http.Request) {
 			invalidQuery(w, "cursor", "collection changed; restart paging")
 			return
 		}
-		all, err = arrangeCollectionTitles(all, q.Get("type"), q.Get("sort"), q.Get("order"))
+		all, err = sortCollectionTitles(all, q.Get("sort"), q.Get("order"))
 		if err != nil {
 			invalidQuery(w, "sort", err.Error())
 			return
@@ -615,15 +620,15 @@ func (i *instance) collectionItems(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, out)
 }
 
-// allCollectionTitles reads a whole collection (capped) so it can be filtered
-// and sorted, which the paged member order cannot do.
-func (i *instance) allCollectionTitles(r *http.Request, v *frontend.Viewer, reader frontend.CollectionReads, key frontend.RatingKey, viewID string) ([]frontend.Title, frontend.Collection, string, error) {
-	const maxTitles = 6000
+// allCollectionTitles reads a collection to its end, keeping the titles of the
+// wanted type, so it can be filtered and sorted, which the paged member order
+// cannot do. A partial read is an error: its total and first page would be wrong.
+func (i *instance) allCollectionTitles(r *http.Request, v *frontend.Viewer, reader frontend.CollectionReads, key frontend.RatingKey, personal bool, viewID string, want frontend.MediaType) ([]frontend.Title, frontend.Collection, string, error) {
 	var out []frontend.Title
 	var col frontend.Collection
 	after, offset, revision := int64(-1), 0, ""
-	for len(out) < maxTitles {
-		page, err := reader.CollectionReadItems(r.Context(), v, key, false, after, offset, 100)
+	for {
+		page, err := reader.CollectionReadItems(r.Context(), v, key, personal, after, offset, 100)
 		if err != nil {
 			return nil, col, "", err
 		}
@@ -632,7 +637,10 @@ func (i *instance) allCollectionTitles(r *http.Request, v *frontend.Viewer, read
 		}
 		col, revision = page.Collection, page.Revision
 		window := page.Titles
-		if viewID != "" {
+		if want != "" {
+			window = slices.DeleteFunc(slices.Clone(window), func(t frontend.Title) bool { return t.Type != want })
+		}
+		if viewID != "" && len(window) > 0 {
 			visibility, ok := i.host.Experience.(interface {
 				ScheduledVisibility(context.Context, *frontend.Viewer, string, []frontend.Title) (map[frontend.RatingKey]bool, error)
 			})
@@ -653,34 +661,32 @@ func (i *instance) allCollectionTitles(r *http.Request, v *frontend.Viewer, read
 		}
 		offset += page.Consumed
 		after = page.Next
-		if !page.More || page.Consumed == 0 {
-			break
+		if !page.More {
+			return out, col, revision, nil
+		}
+		if page.Consumed == 0 {
+			return nil, col, "", frontend.ErrNotAvailable
 		}
 	}
-	return out, col, revision, nil
 }
 
-// arrangeCollectionTitles applies a catalog type filter and sort to a
-// collection's members. An empty sort keeps the collection's own order.
-func arrangeCollectionTitles(titles []frontend.Title, kind, sortKey, order string) ([]frontend.Title, error) {
-	if kind != "" {
-		var want frontend.MediaType
-		switch kind {
-		case "movie":
-			want = frontend.TypeMovie
-		case "series", "show":
-			want = frontend.TypeShow
-		default:
-			return nil, errors.New("unknown catalog media type")
-		}
-		kept := titles[:0:0]
-		for _, t := range titles {
-			if t.Type == want {
-				kept = append(kept, t)
-			}
-		}
-		titles = kept
+// collectionTypeFilter maps a catalog type filter to a media type; empty keeps
+// every type.
+func collectionTypeFilter(kind string) (frontend.MediaType, error) {
+	switch kind {
+	case "":
+		return "", nil
+	case "movie":
+		return frontend.TypeMovie, nil
+	case "series", "show":
+		return frontend.TypeShow, nil
 	}
+	return "", errors.New("unknown catalog media type")
+}
+
+// sortCollectionTitles applies a catalog sort to a collection's members. An
+// empty sort keeps the collection's own order.
+func sortCollectionTitles(titles []frontend.Title, sortKey, order string) ([]frontend.Title, error) {
 	desc := strings.HasPrefix(sortKey, "-")
 	sortKey = strings.TrimPrefix(sortKey, "-")
 	switch order {

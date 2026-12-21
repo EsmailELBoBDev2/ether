@@ -406,8 +406,8 @@ func (e *Engine) modelForPage(ctx context.Context, user *core.User, hc core.HubC
 		generic := e.readyGenericModel()
 		return generic, generic
 	}
-	e.loadPageModels(ctx, user.ID)
-	model, shared := e.selectPageModel(user, hc.Now, exclusions, needShared)
+	libraryRevision := e.loadPageModels(ctx, user.ID)
+	model, shared := e.selectPageModel(user, hc.Now, exclusions, needShared, libraryRevision)
 	if pending, ok := ctx.Value(pageFallbackObserverKey{}).(*atomic.Bool); ok && pending != nil && (model == nil || model.generic) {
 		pending.Store(true)
 	}
@@ -461,16 +461,19 @@ func (e *Engine) pageTasteModel(ctx context.Context, user *core.User, hc core.Hu
 // use their first personal model as soon as it is ready. During a policy
 // rebuild, keep the generic selection until the next minute.
 func (e *Engine) pageModelFor(user *core.User, at time.Time, exclusions string) (*userModel, *userModel) {
-	return e.selectPageModel(user, at, exclusions, true)
+	return e.selectPageModel(user, at, exclusions, true, 0)
 }
 
-func (e *Engine) selectPageModel(user *core.User, at time.Time, exclusions string, needShared bool) (*userModel, *userModel) {
+func (e *Engine) selectPageModel(user *core.User, at time.Time, exclusions string, needShared bool, libraryRevision uint64) (*userModel, *userModel) {
 	var rules int64
 	if e.opts.CatalogRulesRevision != nil {
 		rules = e.opts.CatalogRulesRevision(user)
 	}
 	minute := at.Unix() / 60
 	now := e.now()
+	sharedStale := func(shared *userModel) bool {
+		return shared == nil || shared.libraryRevision < libraryRevision || e.modelStale(shared, now)
+	}
 	libraryCatalogue := e.libraryCandidateSource().catalogue
 	e.mu.Lock()
 	e.users[user.ID] = *user
@@ -478,7 +481,7 @@ func (e *Engine) selectPageModel(user *core.User, at time.Time, exclusions strin
 		selected.minute == minute && selected.rules == rules && selected.exclusions == exclusions {
 		shared := e.models[genericID]
 		e.mu.Unlock()
-		if needShared && (shared == nil || e.modelStale(shared, now)) {
+		if (needShared || selected.model == nil || selected.model.generic) && sharedStale(shared) {
 			e.ensureModel(genericID)
 		}
 		return selected.model, selected.shared
@@ -500,7 +503,7 @@ func (e *Engine) selectPageModel(user *core.User, at time.Time, exclusions strin
 	if pending == nil && (m == nil || m.generic || e.modelStale(m, now)) {
 		e.ensureModel(user.ID)
 	}
-	if (needShared || m == nil || m.generic) && (shared == nil || e.modelStale(shared, now)) {
+	if (needShared || m == nil || m.generic) && sharedStale(shared) {
 		e.ensureModel(genericID)
 	}
 	return m, shared
@@ -513,9 +516,9 @@ func (e *Engine) PreparePageListing(ctx context.Context, viewer *core.User, at t
 	if err != nil {
 		return "", err
 	}
-	e.loadPageModels(ctx, viewer.ID)
+	libraryRevision := e.loadPageModels(ctx, viewer.ID)
 	needShared := e.planFor(ctx, viewer.ID, surfHome).usesSharedChart(viewer.ID, core.HubContext{Now: at}, "")
-	model, shared := e.selectPageModel(viewer, at, exclusions, needShared)
+	model, shared := e.selectPageModel(viewer, at, exclusions, needShared, libraryRevision)
 	_, intent := e.intentFor(viewer.ID, at)
 	revision := e.pageListingRevision(at, model, shared)
 	return revision + "." + strconv.FormatUint(intent, 36), nil
@@ -568,7 +571,13 @@ func (e *Engine) ModelReady(userID int64) bool {
 // waits for the viewer's own build instead.
 func (e *Engine) modelFor(ctx context.Context, user *core.User, wait bool) *userModel {
 	ctx = core.WithCatalogViewer(ctx, user)
-	e.loadPageModels(ctx, userID(user))
+	libraryRevision := e.loadPageModels(ctx, userID(user))
+	e.mu.Lock()
+	shared := e.models[genericID]
+	e.mu.Unlock()
+	if shared != nil && shared.libraryRevision < libraryRevision {
+		e.ensureModel(genericID)
+	}
 	if user == nil || user.ID <= 0 {
 		// Unidentified callers and the Home Designer's "Typical viewer"
 		// preview (user.ID == 0) have no personal history: serve the

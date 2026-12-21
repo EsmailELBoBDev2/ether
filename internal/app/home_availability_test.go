@@ -418,6 +418,8 @@ func TestPlexMovieSectionRefreshesAfterRelevantWrites(t *testing.T) {
 	if !a.quiesce(ctx, 5*time.Second) {
 		t.Fatal("initial background work did not finish")
 	}
+	var lastStatements []store.StatementStat
+	var lastPartial string
 	read := func(extra string) ([]string, int64) {
 		t.Helper()
 		requestCtx, stats := store.WithQueryStats(ctx)
@@ -426,11 +428,13 @@ func TestPlexMovieSectionRefreshesAfterRelevantWrites(t *testing.T) {
 		req.Header.Set("X-Plex-Token", "test-owner")
 		w := httptest.NewRecorder()
 		a.Handler().ServeHTTP(w, req)
+		lastStatements = stats.Statements()
+		lastPartial = w.Header().Get("X-Ether-Home-Partial")
 		// Initial token acceptance and the receipt recheck before serving
 		// both consult the shared authentication epoch. Keep a fixed one-row budget for
 		// each lookup and preserve the original budget for section work.
 		var epochReads, epochRows int64
-		for _, statement := range stats.Statements() {
+		for _, statement := range lastStatements {
 			if statement.SQL == "SELECT epoch FROM auth_plex_epoch WHERE id=1" {
 				epochReads += statement.Count
 				epochRows += statement.Rows
@@ -471,7 +475,10 @@ func TestPlexMovieSectionRefreshesAfterRelevantWrites(t *testing.T) {
 	}
 	warm, warmQueries := read("")
 	if !slices.Equal(initial, warm) || warmQueries > 2 {
-		t.Fatalf("warm section = %v, queries = %d", warm, warmQueries)
+		for _, statement := range lastStatements {
+			t.Logf("warm section query (%d calls, %d rows): %s", statement.Count, statement.Rows, statement.SQL)
+		}
+		t.Fatalf("warm section = %v, queries = %d, partial = %q", warm, warmQueries, lastPartial)
 	}
 	if !a.quiesce(ctx, 5*time.Second) {
 		t.Fatal("initial section work did not finish")

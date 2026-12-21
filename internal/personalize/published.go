@@ -131,24 +131,24 @@ func (e *Engine) readPublishedModel(ctx context.Context, id int64) {
 	}
 }
 
-func (e *Engine) loadPageModels(ctx context.Context, id int64) {
+// loadPageModels returns the committed library revision. The caller decides
+// whether it needs to refresh the shared model after choosing its inputs.
+func (e *Engine) loadPageModels(ctx context.Context, id int64) uint64 {
 	if id > 0 {
 		e.readPublishedModel(ctx, id)
 	}
 	e.readPublishedModel(ctx, genericID)
 	revision, err := e.libraryInput(ctx)
 	if err != nil {
-		return
+		return 0
 	}
 	e.mu.Lock()
-	viewer, shared := e.models[id], e.models[genericID]
+	viewer := e.models[id]
 	e.mu.Unlock()
 	if viewer != nil && (viewer.libraryRevision < revision || e.watchMembershipChanged(ctx, id, viewer.watchMembership)) {
 		e.ensureModel(id)
 	}
-	if shared != nil && shared.libraryRevision < revision {
-		e.ensureModel(genericID)
-	}
+	return revision
 }
 
 // Detect a committed watch change whose notification was missed, including

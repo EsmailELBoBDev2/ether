@@ -623,6 +623,14 @@ type searchQuery struct {
 	relaxed        bool
 	correctShort   bool
 	literalSequels bool
+	// uncorrected: no word may be corrected (asTyped).
+	uncorrected bool
+}
+
+// asTyped is q without spelling corrections.
+func (q searchQuery) asTyped() searchQuery {
+	q.uncorrected = true
+	return q
 }
 
 // searchRelaxedNear is the corrections a relaxed query reads per word.
@@ -646,6 +654,9 @@ const searchRelaxedMax = searchConfident - 0.02
 
 // spell is how many edits q's word w may be corrected by.
 func (q *searchQuery) spell(w string) int {
+	if q.uncorrected {
+		return 0
+	}
 	d := spellDistance(w)
 	if d == 0 && q.correctShort && utf8.RuneCountInString(w) == 3 && strings.IndexFunc(w, func(r rune) bool { return !unicode.IsDigit(r) }) >= 0 {
 		return 1
@@ -722,8 +733,15 @@ type indexHit struct {
 	title     uint32
 	score     float64
 	exactName string
-	// corrected: only a spelling correction of the query found the title.
+	// corrected: only a spelling correction found the title, not the query
+	// as typed, with or without its year.
 	corrected bool
+}
+
+// prior is the title's popularity prior, the part of score that is not
+// relevance.
+func (h indexHit) prior() float64 {
+	return popularityPrior(float64(h.ix.pops[h.title]), int(h.ix.votes[h.title]))
 }
 
 // search returns up to n titles of the wanted kinds, best match first.
@@ -737,10 +755,11 @@ func (ix *titleIndex) titleHits(q searchQuery, wantMovie, wantShow bool, visible
 	if len(q.words) == 0 || (!wantMovie && !wantShow) {
 		return nil
 	}
-	corrected := map[uint32]struct{}{}
-	cands := ix.candidates(q, nil, corrected)
+	cands := ix.candidates(q, nil)
+	typed := ix.candidates(q.asTyped(), nil)
 	if q.yearless != nil {
-		cands = ix.candidates(*q.yearless, cands, corrected)
+		cands = ix.candidates(*q.yearless, cands)
+		typed = ix.candidates(q.yearless.asTyped(), typed)
 	}
 	var scratch []int
 	hits := make([]indexHit, 0, len(cands))
@@ -769,8 +788,8 @@ func (ix *titleIndex) titleHits(q searchQuery, wantMovie, wantShow bool, visible
 			}
 		}
 		if s > 0 {
-			_, fixed := corrected[t]
-			hits = append(hits, indexHit{ix: ix, title: t, score: s + popularityPrior(float64(ix.pops[t]), int(ix.votes[t])), exactName: exact, corrected: fixed})
+			_, literal := typed[t]
+			hits = append(hits, indexHit{ix: ix, title: t, score: s + popularityPrior(float64(ix.pops[t]), int(ix.votes[t])), exactName: exact, corrected: !literal})
 		}
 	}
 	return hits
@@ -808,22 +827,22 @@ func rankAllTitleHits(q searchQuery, gather func(searchQuery) []indexHit) []inde
 }
 
 // dropMinorCorrections leaves out the titles only a spelling correction
-// found when the query as typed already found a confident match with more
-// votes: "matrix" finds The Matrix (26,000 votes) and never reads Matria
-// (40), one letter away, next to it. A better known correction stays
-// ("seven" still finds Se7en above Seven, "the dark night" The Dark Knight).
+// found when the query as typed already found a better known confident match:
+// "matrix" finds The Matrix and never reads Matria, one letter away, next to
+// it. A better known correction stays ("seven" still finds Se7en above Seven,
+// "the dark night" The Dark Knight). How well known is the popularity prior,
+// which also tells long-tail titles apart: they have no vote counts.
 func dropMinorCorrections(hits []indexHit) []indexHit {
-	votes, confident := uint32(0), false
+	known, confident := 0.0, false
 	for _, h := range hits {
-		v := h.ix.votes[h.title]
-		if !h.corrected && h.score-popularityPrior(float64(h.ix.pops[h.title]), int(v)) >= searchConfident {
-			votes, confident = max(votes, v), true
+		if prior := h.prior(); !h.corrected && h.score-prior >= searchConfident {
+			known, confident = max(known, prior), true
 		}
 	}
 	if !confident {
 		return hits
 	}
-	return slices.DeleteFunc(hits, func(h indexHit) bool { return h.corrected && h.ix.votes[h.title] < votes })
+	return slices.DeleteFunc(hits, func(h indexHit) bool { return h.corrected && h.prior() < known })
 }
 
 // searchFranchiseVotes is how many times the exact title's votes a title
@@ -926,9 +945,7 @@ func popularityPrior(pop float64, votes int) float64 {
 // when nil): titles whose whole name the query is or begins, then titles
 // holding every word (the last as a prefix), then the same with spelling
 // corrections, most popular first, up to searchMaxCandidates.
-// candidates adds the titles q may match to into, and those only a spelling
-// correction finds to corrected when it is not nil.
-func (ix *titleIndex) candidates(q searchQuery, into, corrected map[uint32]struct{}) map[uint32]struct{} {
+func (ix *titleIndex) candidates(q searchQuery, into map[uint32]struct{}) map[uint32]struct{} {
 	if into == nil {
 		into = make(map[uint32]struct{}, 64)
 	}
@@ -976,18 +993,7 @@ func (ix *titleIndex) candidates(q searchQuery, into, corrected map[uint32]struc
 	}
 	collectSearchPostings(literal, into)
 	if anyFuzzy {
-		var typed map[uint32]struct{}
-		if corrected != nil {
-			typed = maps.Clone(into)
-		}
 		collectSearchPostings(fuzzy, into)
-		if corrected != nil {
-			for t := range into {
-				if _, ok := typed[t]; !ok {
-					corrected[t] = struct{}{}
-				}
-			}
-		}
 	}
 	return into
 }
@@ -1006,7 +1012,7 @@ func (ix *titleIndex) buildShortHeads() {
 			if j >= 0 {
 				prefix += keys[j : j+1]
 			}
-			candidates := ix.candidates(parseSearchQuery(prefix), nil, nil)
+			candidates := ix.candidates(parseSearchQuery(prefix), nil)
 			if used+len(candidates) <= maxOrdinals {
 				heads[prefix] = slices.Sorted(maps.Keys(candidates))
 				used += len(candidates)

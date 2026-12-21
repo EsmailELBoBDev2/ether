@@ -54,13 +54,16 @@ linux    app-2-mi-mz                        20m      ./internal/app             
 # 50543042071); it runs on a runner of its own.
 # Run 50713188381 hit the 20m package cap while swap parity was still
 # active at 7m4s. The two swap parity tests each get their own runner.
-linux    app-upgrade                        20m      ./internal/app                 ^Test(Upgrade|Online)  ^TestUpgradeWorkBeforeListeningIsConstant$|^TestOnlineUpgradeFromOlderReleasesMatchesOffline$|^TestOnlineBackfillChunksAreBounded$|^TestOnlineUpgradeBySwapsMatchesOfflineUpgrade$|^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$
+linux    app-upgrade                        20m      ./internal/app                 ^Test(Upgrade|Online)  ^TestUpgradeWorkBeforeListeningIsConstant$|^TestOnlineUpgradeFromOlderReleasesMatchesOffline$|^TestOnlineBackfillChunksAreBounded$|^TestOnlineUpgradeBySwapsMatchesOfflineUpgrade$|^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$|^TestUpgradeFromReleaseWorkBeforeListeningIsConstant$
 linux    app-upgrade-swaps                  20m      ./internal/app                 ^TestOnlineUpgradeBySwapsMatchesOfflineUpgrade$  -
 linux    app-upgrade-older-swaps            20m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$  -
 linux    app-upgrade-backfill               20m      ./internal/app                 ^TestOnlineBackfillChunksAreBounded$  -
 # One test that seeds and upgrades a library at 1x and 10x: 760-1010 s
 # under -race, and 20m in run 50524023763. It cannot be split further.
 linux    app-upgrade-constant               30m      ./internal/app                 ^TestUpgradeWorkBeforeListeningIsConstant$  -
+# Run 50724862272 hit the shared 20m cap with both release cases still
+# migrating at 7m12s. Give the whole release test its own 20m cap.
+linux    app-upgrade-pre-listen             20m      ./internal/app                 ^TestUpgradeFromReleaseWorkBeforeListeningIsConstant$  -
 # Each older release is upgraded online and offline; v0.2.48 alone was
 # still running after 8m51s in run 50531520518. One runner per release; the
 # last line runs v0.3.5 and any release added later.

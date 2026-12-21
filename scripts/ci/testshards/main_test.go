@@ -41,6 +41,61 @@ func TestLinuxUpgradeSwapShards(t *testing.T) {
 	}
 }
 
+func TestLinuxUpgradePreListenShard(t *testing.T) {
+	const (
+		appPackage      = "./internal/app"
+		upgrade         = "app-upgrade"
+		preListen       = "app-upgrade-pre-listen"
+		releaseTest     = "TestUpgradeFromReleaseWorkBeforeListeningIsConstant"
+		releaseSelector = "^" + releaseTest + "$"
+		constantTest    = "TestUpgradeWorkBeforeListeningIsConstant"
+	)
+	lines, err := readTable(filepath.Join("..", "..", "..", tablePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var exclusions int
+	selected := map[string][]string{}
+	for _, l := range lines {
+		if l.os != "linux" {
+			continue
+		}
+		switch l.shard {
+		case upgrade:
+			for _, selector := range strings.Split(patternText(l.skip), "|") {
+				if selector == releaseSelector {
+					exclusions++
+				}
+			}
+		case preListen:
+			if l.custom || !slices.Equal(l.packages, []string{appPackage}) || patternText(l.run) != releaseSelector || l.skip.set() {
+				t.Errorf("%s must select exactly %s and all its subtests in %s", l, releaseTest, appPackage)
+			}
+		}
+		if !slices.Contains(l.packages, appPackage) && !slices.Contains(l.packages, appPackage+"/...") {
+			continue
+		}
+		for _, name := range []string{releaseTest, constantTest} {
+			if l.some(name) || l.partial(name) {
+				t.Errorf("%s partially selects %s", l, name)
+			}
+			if l.whole(name) || l.some(name) {
+				selected[name] = append(selected[name], l.shard)
+			}
+		}
+	}
+	if exclusions != 1 {
+		t.Errorf("%s must exclude %s exactly once, found %d exclusions", upgrade, releaseTest, exclusions)
+	}
+	if !slices.Equal(selected[releaseTest], []string{preListen}) {
+		t.Errorf("%s must run exactly once in %s, found %v", releaseTest, preListen, selected[releaseTest])
+	}
+	if !slices.Equal(selected[constantTest], []string{"app-upgrade-constant"}) {
+		t.Errorf("%s must run exactly once in app-upgrade-constant, found %v", constantTest, selected[constantTest])
+	}
+}
+
 func TestWindowsUpgradeSwapShards(t *testing.T) {
 	const (
 		appPackage  = "./internal/app"

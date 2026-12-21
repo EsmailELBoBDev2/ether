@@ -198,6 +198,8 @@ jobs:
           - os: ubuntu-latest
             shard: app-upgrade-constant
           - os: ubuntu-latest
+            shard: app-upgrade-pre-listen
+          - os: ubuntu-latest
             shard: app-upgrade-older-v0248
           - os: ubuntu-latest
             shard: app-upgrade-older-v0251

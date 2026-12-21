@@ -74,26 +74,47 @@ func (c *Catalog) queryShowOrders(ctx context.Context, keys []core.RatingKey) (m
 	if len(keys) == 0 {
 		return out, nil
 	}
+	gen := c.writeGen.Load()
 	filter, args := c.keyMembership("t.key", false, keys)
-	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), `SELECT `+prefixedCols("t")+`,COALESCE(o.provider,''),COALESCE(o.order_kind,'')
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), `SELECT `+prefixedCols("t")+`,COALESCE(o.provider,''),COALESCE(o.order_kind,''),o.show_key IS NOT NULL
  FROM catalog_titles t LEFT JOIN catalog_episode_order o ON o.show_key=t.key WHERE t.type='show' AND `+filter, args...)
 	if err != nil {
 		return nil, err
 	}
-	var items []showOrder
+	type orderRow struct {
+		showOrder
+		hasOverride bool
+	}
+	var items []orderRow
 	for rows.Next() {
-		var override core.EpisodeOrder
-		st, err := scanTitle(extraScan{rows, []any{&override.Source, &override.Kind}})
+		var item orderRow
+		st, err := scanTitle(extraScan{rows, []any{&item.order.Source, &item.order.Kind, &item.hasOverride}})
 		if err != nil {
 			rows.Close()
 			return nil, err
 		}
-		items = append(items, showOrder{title: st.t, order: override})
+		item.title = st.t
+		items = append(items, item)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
 		return nil, err
+	}
+	if reqmemo.Active(ctx) && c.writeGen.Load() == gen {
+		// Point readers still resolve their own library default and provenance.
+		// Share only the stored row, including a confirmed absence for a show
+		// in the batch. Unreturned shows may exist only as summaries.
+		for _, item := range items {
+			var override *core.EpisodeOrder
+			if item.hasOverride {
+				order := item.order
+				override = &order
+			}
+			_, _ = reqmemo.Do(ctx, c.episodeOrderOverrideKey(gen, item.title.Key), func() (*core.EpisodeOrder, error) {
+				return override, nil
+			})
+		}
 	}
 	var defaults map[core.RatingKey]EffectiveEpisodeOrder
 	batch := c.episodeOrderBatchDefault.Load()
@@ -126,7 +147,7 @@ func (c *Catalog) queryShowOrders(ctx context.Context, keys []core.RatingKey) (m
 				item.order = cfg.LibraryDefault
 			}
 		}
-		out[item.title.Key] = item
+		out[item.title.Key] = item.showOrder
 	}
 	return out, nil
 }

@@ -24,3 +24,4 @@
 - Digital-release lists show eligible older films without a known digital release date and keep page totals consistent with discovery.
 - Jellyfin and Emby can open item details from older version links and report when the selected release is unavailable.
 - The plugin live-events drawer shows all games that are live or delayed, including those beyond the usual preview limit.
+- The empty Add Site picker explains where to get site definitions and opens the settings to add a source.

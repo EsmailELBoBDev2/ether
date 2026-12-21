@@ -377,6 +377,8 @@ jobs:
           - os: windows-latest
             shard: rest
           - os: windows-latest
+            shard: rest-catalog
+          - os: windows-latest
             shard: rest-frontends
           - os: windows-latest
             shard: rest-livetv
@@ -655,7 +657,8 @@ jobs:
 
               exclude='^$'
               case "$SHARD" in
-                rest)           pattern='.'; exclude='/ether/internal/[f-z]' ;;
+                rest)           pattern='.'; exclude='/ether/internal/([f-z]|catalog($|/))' ;;
+                rest-catalog)   pattern='/ether/internal/catalog($|/)' ;;
                 rest-frontends) pattern='/ether/internal/[f-o]'; exclude='/ether/internal/livetv($|/)' ;;
                 rest-livetv)    pattern='/ether/internal/livetv($|/)' ;;
                 rest-p-r)       pattern='/ether/internal/[p-r]' ;;

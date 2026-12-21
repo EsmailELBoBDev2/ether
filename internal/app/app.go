@@ -797,9 +797,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 					"reason", err)
 				return
 			}
-			a.tracker.Waiting(startup.PhaseWaitingDatabase, attempt, wait, err)
-			a.log.Error("database: PostgreSQL is unreachable; waiting for it before starting",
-				"url", dbCfg.Redacted().URL, "attempt", attempt, "retry", wait, "err", err)
+			a.reportDatabaseOpenRetry(dbCfg, attempt, wait, err)
 		},
 	})
 	dbCancel()

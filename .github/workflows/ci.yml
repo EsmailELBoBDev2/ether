@@ -902,6 +902,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
+      pg-matrix: ${{ steps.plan.outputs.pg-matrix }}
+      pg-partition: ${{ steps.plan.outputs.pg-partition }}
       shard-count: ${{ steps.plan.outputs.shard-count }}
     steps:
       - id: plan
@@ -909,7 +911,10 @@ jobs:
         run: |
           shard_count=12
           matrix=$(jq -cn --argjson count "$shard_count" '{shard: [range($count)], total: [$count]}')
+          pg_partition=pg-balanced-v1
+          pg_matrix=$(jq -c --arg partition "$pg_partition" '. + {partition: [$partition]}' <<< "$matrix")
           printf 'matrix=%s\nshard-count=%s\n' "$matrix" "$shard_count" >> "$GITHUB_OUTPUT"
+          printf 'pg-matrix=%s\npg-partition=%s\n' "$pg_matrix" "$pg_partition" >> "$GITHUB_OUTPUT"
 
   route-sweep-sqlite-fixtures:
     name: Build SQLite route sweep fixtures
@@ -1090,7 +1095,7 @@ jobs:
     with:
       backend: postgres
       fixture-digest: ${{ needs.route-sweep-pg-fixtures.outputs.digest }}
-      shard-matrix: ${{ needs.route-sweep-plan.outputs.matrix }}
+      shard-matrix: ${{ needs.route-sweep-plan.outputs.pg-matrix }}
 
   route-sweep-report:
     name: Client route scaling report (${{ matrix.backend }})
@@ -1109,6 +1114,7 @@ jobs:
       ETHER_ROUTE_SWEEP_SQLITE_FIXTURE_DIGEST: ${{ matrix.backend == 'sqlite' && needs.route-sweep-sqlite-fixtures.outputs.digest || '' }}
       SHARD_COUNT: ${{ needs.route-sweep-plan.outputs.shard-count }}
       ETHER_ROUTE_SWEEP_SHARD: 0/${{ needs.route-sweep-plan.outputs.shard-count }}
+      ETHER_ROUTE_SWEEP_PARTITION: ${{ matrix.backend == 'postgres' && needs.route-sweep-plan.outputs.pg-partition || '' }}
       REPORT_NAME: route-sweep-042-${{ matrix.backend }}.txt
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

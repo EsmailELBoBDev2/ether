@@ -41,6 +41,7 @@ jobs:
     env:
       CGO_ENABLED: "0"
       ETHER_ROUTE_SWEEP_SHARD: ${{ matrix.shard }}/${{ matrix.total }}
+      ETHER_ROUTE_SWEEP_PARTITION: ${{ matrix.partition }}
       REPORT_NAME: route-sweep-042-${{ inputs.backend }}.txt
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

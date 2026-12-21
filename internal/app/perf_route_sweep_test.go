@@ -48,7 +48,7 @@ func TestRouteScalingSweep(t *testing.T) {
 	path := os.Getenv("ETHER_ROUTE_SWEEP_REPORT")
 	shard := readRouteSweepShard(t)
 	if mergeDir := os.Getenv("ETHER_ROUTE_SWEEP_MERGE"); mergeDir != "" {
-		small, large := mergeRouteSweepShards(t, mergeDir, shard.total)
+		small, large := mergeRouteSweepShards(t, mergeDir, shard)
 		reportRouteSweep(t, path, small, large)
 		return
 	}

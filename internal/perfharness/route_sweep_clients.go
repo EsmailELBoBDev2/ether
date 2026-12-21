@@ -29,11 +29,11 @@ func (request sweepRequest) variantName() string {
 }
 
 // sweepHomePaths are the Home requests of each surface, relative to the
-// client's mount and without the query: Plex hubs, promoted hubs and On
-// Deck; Vela bootstrap and rows; Jellyfin and Emby views, resume, next up
+// client's mount and without the query: Plex Home, section hubs and progress
+// shelves; Vela bootstrap and rows; Jellyfin and Emby views, resume, next up
 // and latest.
 var sweepHomePaths = map[string]*regexp.Regexp{
-	"plex":     regexp.MustCompile(`^/(hubs|hubs/promoted|library/onDeck|hubs/home/[^/]+|hubs/continueWatching(/.*)?)$`),
+	"plex":     regexp.MustCompile(`^/(hubs|hubs/promoted|hubs/home/[^/]+|hubs/continueWatching(/.*)?|hubs/items/home\.ether\.started|hubs/sections/[^/]+(/continueWatching/items|/popular)?|library/(sections/[^/]+/)?onDeck)$`),
 	"vela":     regexp.MustCompile(`^/(bootstrap|rows(/[^/]+)?)$`),
 	"jellyfin": regexp.MustCompile(`(?i)^/(UserViews|Users/[^/]+/Views|UserItems/Resume|Users/[^/]+/Items/Resume|Shows/NextUp|Items/Latest|Users/[^/]+/Items/Latest)$`),
 	"emby":     regexp.MustCompile(`(?i)^/(UserViews|Users/[^/]+/Views|UserItems/Resume|Users/[^/]+/Items/Resume|Shows/NextUp|Items/Latest|Users/[^/]+/Items/Latest)$`),

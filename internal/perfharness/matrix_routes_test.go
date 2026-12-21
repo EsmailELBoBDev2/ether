@@ -7,10 +7,45 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/conform"
 )
+
+func TestSweepPlexShowSectionRequestsIncludeRestrictedViewer(t *testing.T) {
+	client := Client{Name: "plex-appletv", Surface: "plex"}
+	want := []string{
+		"/hubs/sections/{showSection}",
+		"/hubs/sections/{showSection}/continueWatching/items",
+		"/hubs/sections/{showSection}/popular",
+		"/library/sections/{showSection}/onDeck",
+	}
+	seen := make(map[MatrixRouteKey]bool)
+	for _, step := range sweepContractSteps(client) {
+		path, _, _ := strings.Cut(step.Path, "?")
+		if !slices.Contains(want, path) {
+			continue
+		}
+		key := MatrixRouteKey{Surface: client.Surface, Method: sweepMethod(step), Pattern: path}
+		request := sweepRequest{key: key, client: client, step: step, variant: true}
+		if seen[key] || !sweepRestrictedRequest(request) || !slices.Equal(request.phases(), []string{"cold", "warm"}) {
+			t.Fatalf("unexpected coverage for %s %s", key.Method, key.Pattern)
+		}
+		seen[key] = true
+	}
+	for _, path := range want {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			if !seen[MatrixRouteKey{Surface: client.Surface, Method: method, Pattern: path}] {
+				t.Errorf("missing %s %s", method, path)
+			}
+		}
+	}
+	manage := sweepRequest{key: MatrixRouteKey{Surface: client.Surface, Method: http.MethodGet, Pattern: "/hubs/sections/{showSection}/manage"}, client: client}
+	if sweepRestrictedRequest(manage) {
+		t.Error("section management must not be replayed as a restricted viewer")
+	}
+}
 
 func TestRouteSweepRegisteredConsoleCatalogSearchColdAndWarm(t *testing.T) {
 	const path = "/ether/api/catalog/search"

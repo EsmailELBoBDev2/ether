@@ -295,6 +295,7 @@
 {"name":"catalog_titles_episode_updated","table":"catalog_titles","def":"ON catalog_titles(fetched_at DESC, key ASC) WHERE type='episode' AND release_known=1 AND adult=0"},
 {"name":"catalog_titles_imdb","table":"catalog_titles","def":"ON catalog_titles(imdb)"},
 {"name":"catalog_titles_latest_movie","table":"catalog_titles","def":"ON catalog_titles(released_ts DESC,key ASC) WHERE type='movie' AND browsable=1 AND adult=0 AND release_known=1"},
+{"name":"catalog_titles_movie_label_name","table":"catalog_titles","def":"ON catalog_titles(CASE WHEN TRIM(collection_name) GLOB '*[-􏿿]*' THEN NULL ELSE LOWER(TRIM(collection_name)) END) WHERE type='movie' AND adult=0"},
 {"name":"catalog_titles_movie_year_pending","table":"catalog_titles","def":"ON catalog_titles(browsable DESC, popularity DESC, key) WHERE type='movie' AND year_source=''"},
 {"name":"catalog_titles_original_title_fold","table":"catalog_titles","def":"ON catalog_titles(type, original_title_fold, year) WHERE original_title_fold IS NOT NULL"},
 {"name":"catalog_titles_original_title_unfolded","table":"catalog_titles","def":"ON catalog_titles(original_title_fold, type, key) WHERE original_title_fold IS NULL AND original_title GLOB '*[-􏿿]*'"},

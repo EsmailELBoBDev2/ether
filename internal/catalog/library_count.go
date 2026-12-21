@@ -21,9 +21,10 @@ func (c *Catalog) CountLibraryBrowse(ctx context.Context, f core.Filter) (int, e
 	}
 	cfg, now := c.config(), c.now().Unix()
 	c.trackBrowseGate(ctx, f, now)
-	if (f.Type == core.TypeMovie || f.Type == core.TypeShow) &&
-		f.MaxContentRating != "" &&
-		(len(f.IncludeCollectionNames) > 0 || len(f.ExcludeCollectionNames) > 0) &&
+	sqliteMovieAllow := store.DialectOf(c.db) == store.SQLite && f.Type == core.TypeMovie && len(f.IncludeCollectionNames) > 0
+	ratedLabels := (f.Type == core.TypeMovie || f.Type == core.TypeShow) && f.MaxContentRating != "" &&
+		(len(f.IncludeCollectionNames) > 0 || len(f.ExcludeCollectionNames) > 0)
+	if (sqliteMovieAllow || ratedLabels) &&
 		f.CollectionMembers == 0 && f.IncludeKeys == nil && c.browseIndexHint(f) == "" {
 		return c.countLabelledLibrary(ctx, f, cfg, now)
 	}
@@ -56,11 +57,18 @@ func (c *Catalog) CountLibraryBrowse(ctx context.Context, f core.Filter) (int, e
 // allow fallback and matching keys always see the same tag snapshot.
 func (c *Catalog) countLabelledLibrary(ctx context.Context, f core.Filter, cfg config.Catalog, now int64) (int, error) {
 	dialect := store.DialectOf(c.db)
+	labelFilter := f
 	allowLabels, denyLabels := f.IncludeCollectionNames, f.ExcludeCollectionNames
 	f.IncludeCollectionNames, f.ExcludeCollectionNames = nil, nil
 	conditions, args, err := c.browseConditions(ctx, f, false, browseAllTiers, cfg, now, false, false, nil)
 	if err != nil {
 		return 0, err
+	}
+	if dialect == store.SQLite && f.Type == core.TypeMovie && len(allowLabels) > 0 {
+		scope := c.sqliteMovieLabelScope(labelFilter, strings.Join(conditions, " AND "), args, now)
+		var count int
+		err = store.ScanRead(ctx, c.metadataReader(ctx), scope.countSQL(), scope.args, &count)
+		return count, err
 	}
 
 	var ctes []string
@@ -82,13 +90,8 @@ func (c *Catalog) countLabelledLibrary(ctx context.Context, f core.Filter, cfg c
 			names, nameArgs := movieLibraryCountNames(dialect, f, conditions, part.labels, label.TagKeys)
 			ctes = append(ctes, movieLibraryCountCandidates(dialect, label, names))
 			bind = append(bind, nameArgs...)
-			if dialect == store.Postgres {
-				from = `library_count_candidates candidate
-					CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=candidate.key OFFSET 0) t`
-			} else {
-				from = `library_count_candidates candidate
-					CROSS JOIN catalog_titles t NOT INDEXED ON t.key=candidate.key`
-			}
+			from = `library_count_candidates candidate
+				CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=candidate.key OFFSET 0) t`
 			continue
 		}
 		from += label.Joins
@@ -114,7 +117,7 @@ func (c *Catalog) libraryCountLabels(dialect store.Dialect, labels []string, den
 		CTEs:    tags + " AS MATERIALIZED (SELECT DISTINCT key FROM catalog_owner_tags WHERE tag IN (" + placeholders(len(labels)) + "))",
 		TagKeys: tags,
 	}
-	folded := foldedLibraryCountLabels(labels)
+	folded := foldedMovieLabels(labels)
 	for _, name := range folded {
 		label.CTEArgs = append(label.CTEArgs, name)
 	}
@@ -147,16 +150,8 @@ func (c *Catalog) libraryCountLabels(dialect store.Dialect, labels []string, den
 	return label
 }
 
-func foldedLibraryCountLabels(labels []string) []string {
-	folded := make([]string, len(labels))
-	for i, label := range labels {
-		folded[i] = strings.ToLower(strings.TrimSpace(label))
-	}
-	return folded
-}
-
 func movieLibraryCountNames(dialect store.Dialect, f core.Filter, conditions, labels []string, tags string) (string, []any) {
-	folded := foldedLibraryCountLabels(labels)
+	folded := foldedMovieLabels(labels)
 	// The existing PostgreSQL name index covers adult=0 and known releases.
 	// Only use those bounds when the compiled browse policy already requires
 	// them. Pins, search and owned sources may admit other releases.
@@ -175,9 +170,8 @@ func movieLibraryCountNames(dialect store.Dialect, f core.Filter, conditions, la
 				AND LOWER(BTRIM(t.collection_name))=names.name OFFSET 0
 			) named`, args
 	}
-	// SQLite has no stored-name lookup. Bound that walk by the same rating
-	// cap as the browse predicate before folding names. PostgreSQL uses
-	// this shape for policies that can admit rows outside its name index.
+	// Use the same rating cap as the browse predicate for policies that can
+	// admit rows outside the PostgreSQL name index.
 	match, args := store.FoldInSQL(dialect, "TRIM(t.collection_name)", folded)
 	bounds := "t.type='movie' AND t.content_rating_rank>0 AND t.content_rating_rank<=?"
 	if slices.Contains(conditions, browsableTitlePredicate) {

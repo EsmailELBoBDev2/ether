@@ -74,9 +74,9 @@ func TestMediaBrowserRatingFacetsMatchLiveLabelGrants(t *testing.T) {
 			var reads int64
 			for _, stmt := range stats.Statements() {
 				if strings.Contains(stmt.SQL, "SELECT t.content_rating, COUNT(*)") {
-					if !strings.HasPrefix(stmt.SQL, "WITH rating_label_tags AS MATERIALIZED") ||
-						!strings.Contains(stmt.SQL, "INDEXED BY catalog_titles_type_browse_content_rating") {
-						t.Fatalf("expected one rating-index read using live tag keys, got %s", stmt.SQL)
+					if !strings.HasPrefix(stmt.SQL, "WITH movie_allow_tags AS MATERIALIZED") ||
+						!strings.Contains(stmt.SQL, "FROM labelled_movies candidate CROSS JOIN catalog_titles t NOT INDEXED ON t.key=candidate.key") {
+						t.Fatalf("expected one rating read driven by live label grants, got %s", stmt.SQL)
 					}
 					reads += stmt.Count
 				}

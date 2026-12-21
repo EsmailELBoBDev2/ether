@@ -195,3 +195,97 @@ func checkSQLiteLabelledMovieRankPlan(t *testing.T, db *sql.DB, stats *store.Que
 	}
 	t.Fatal("missing SQLite labelled rank page statement")
 }
+
+func TestSQLiteSparseMovieLabelReadsStayBounded(t *testing.T) {
+	db := openCollectionLibraryCatalogDB(t)
+	if store.DialectOf(db) != store.SQLite {
+		t.Skip("SQLite movie label name index")
+	}
+	ctx := store.WithCatalogueRead(core.WithExactListingTotal(t.Context()))
+	c, err := catalog.New(db, nil, config.Catalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pg := int(contentrating.EnforceLevelOf("PG"))
+	named := core.MovieKey(1)
+	exec(`INSERT INTO catalog_titles(key,type,title,collection_name,content_rating,content_rating_rank,browsable,released_ts)
+		VALUES (?,'movie','Named','  KIDS  ','PG',?,1,100),
+		       (?,'movie','Different fold','Kids','PG',?,1,100)`, named, pg, core.MovieKey(2), pg)
+	exec(`INSERT INTO catalog_owner_tags(key,tag) VALUES (?,'kids')`, core.PluginKeyOffset+1)
+
+	seed := func(first, last int) {
+		t.Helper()
+		exec(`WITH RECURSIVE n(i) AS (VALUES(?) UNION ALL SELECT i+1 FROM n WHERE i<?)
+			INSERT INTO catalog_titles(key,type,title,collection_name,content_rating,content_rating_rank,browsable,released_ts)
+			SELECT ?+i,'movie','Unrelated',CASE WHEN i%2=0 THEN '' ELSE 'Other '||i END,'PG',?,1,100 FROM n`,
+			first, last, core.MovieKey(100), pg)
+		exec(`ANALYZE catalog_titles`)
+	}
+	f := core.Filter{Type: core.TypeMovie, ManualLibraryID: 17, MaxContentRating: "PG",
+		KnownAddedDate: true, IncludeCollectionNames: []string{" Kids "}}
+	store.CaptureStatementArgs(true)
+	t.Cleanup(func() { store.CaptureStatementArgs(false) })
+	measure := func(measureSteps bool) [3]int64 {
+		t.Helper()
+		pageCtx, pageStats := store.WithQueryStats(ctx)
+		page, err := c.Browse(pageCtx, core.BrowseQuery{Filter: f, Sort: core.SortAdded, Desc: true, Limit: 10})
+		if err != nil || len(page.Items) != 1 || page.Items[0].Key != named || page.Total != 1 || !page.TotalExact {
+			t.Fatalf("page = %+v, %v, want one named movie and exact total", page, err)
+		}
+		countCtx, countStats := store.WithQueryStats(ctx)
+		count, err := c.CountLibraryBrowse(countCtx, f)
+		if err != nil || count != 1 {
+			t.Fatalf("count = %d, %v, want 1", count, err)
+		}
+		facetCtx, facetStats := store.WithQueryStats(ctx)
+		ratings, err := c.MediaBrowserFacetFilter(facetCtx, f, "contentRating")
+		if err != nil || !slices.Equal(ratings, []core.FacetValue{{Key: "PG", Title: "PG", Count: 1}}) {
+			t.Fatalf("ratings = %v, %v, want one PG movie", ratings, err)
+		}
+
+		var work [3]int64
+		if !measureSteps {
+			return work
+		}
+		for i, stats := range []*store.QueryStats{pageStats, countStats, facetStats} {
+			var statements int
+			for _, stmt := range stats.Statements() {
+				if !strings.Contains(stmt.SQL, " FROM labelled_movies candidate ") {
+					continue
+				}
+				if stmt.Count != 1 || len(stmt.Args) != 1 {
+					t.Fatalf("expected one execution per labelled read, got %+v", stmt)
+				}
+				steps, err := store.SQLiteStatementSteps(ctx, db, stmt.SQL, stmt.Args[0])
+				if err != nil {
+					t.Fatal(err)
+				}
+				statements++
+				work[i] += steps
+			}
+			if want := [...]int{2, 1, 1}[i]; statements != want {
+				t.Fatalf("read %d captured %d labelled statements, want %d", i, statements, want)
+			}
+		}
+		return work
+	}
+	seed(1, 64)
+	small := measure(true)
+	seed(65, 4096)
+	large := measure(true)
+	for i, steps := range large {
+		if steps > small[i]+128 {
+			t.Errorf("read %d grew from %d to %d SQLite steps after adding unrelated movies", i, small[i], steps)
+		}
+	}
+	// The same queries must serve exact results before the index is built.
+	exec(`DROP INDEX catalog_titles_movie_label_name`)
+	measure(false)
+}

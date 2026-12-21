@@ -68,12 +68,16 @@ func TestRestrictedMovieLibraryCountUsesLiveLabelSet(t *testing.T) {
 			t.Fatalf("library count = %d, %v, want %d for movies %v", got, err, len(want), want)
 		}
 		var counts int64
+		candidateSet := "library_count_candidates"
+		if dialect == store.SQLite {
+			candidateSet = "labelled_movies"
+		}
 		for _, stmt := range stats.Statements() {
-			if !strings.Contains(stmt.SQL, "SELECT COUNT(*) FROM library_count_candidates") {
+			if !strings.Contains(stmt.SQL, "SELECT COUNT(*) FROM "+candidateSet) {
 				continue
 			}
 			counts += stmt.Count
-			if !strings.Contains(stmt.SQL, "library_count_candidates AS MATERIALIZED") ||
+			if !strings.Contains(stmt.SQL, candidateSet+" AS MATERIALIZED") ||
 				strings.Contains(stmt.SQL, "catalog_owner_tags ot") {
 				t.Fatalf("expected a statement-local union of name and grant keys: %s", stmt.SQL)
 			}

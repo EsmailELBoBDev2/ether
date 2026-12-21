@@ -1177,6 +1177,9 @@ type KindLevel struct {
 	Members bool `json:"members,omitempty"`
 }
 
+// MaxKindFacetValues bounds the selectable values of an enum facet.
+const MaxKindFacetValues = 64
+
 // KindField is one declared item field.
 type KindField struct {
 	Key     string   `json:"key"`  // ^[a-z][a-zA-Z0-9_]{0,39}$
@@ -1184,6 +1187,10 @@ type KindField struct {
 	Label   string   `json:"label"`
 	Indexed bool     `json:"indexed,omitempty"` // gets a typed column in the item store
 	Enum    []string `json:"enum,omitempty"`
+	// Presence stores only true for an indexed bool. An absent value is false.
+	Presence bool `json:"presence,omitempty"`
+	// FacetValues restricts enum picker buckets to this subset of Enum.
+	FacetValues []string `json:"facetValues,omitempty"`
 	// Values optionally declares a known vocabulary for a "strings" field so
 	// the rules editor can offer those values before any item uses them.
 	Values []string `json:"values,omitempty"`

@@ -1145,6 +1145,20 @@ Existing IDs, sequences, and viewer state survive. Ether stops opening stored
 playback sources from that library. Continue to declare protocol 1 and set the
 package's `minEther` to the first Ether version that supports `metadataOnly`.
 
+### Sparse presence facets
+
+Declare an indexed bool with `"presence": true` and list its key in
+`browse.facets`. Upserts store only `true`. An omitted field and explicit
+`false` both write zero index rows and are omitted from item reads. The picker
+offers the positive bucket. In adapter queries, use
+`facets: {hasLocalFile: ["true"]}` for matching items and
+`empty: {hasLocalFile: true}` for items where the field is false or absent.
+Use a new key when adding presence semantics to an existing kind.
+
+For an ordinary enum, `"facetValues": ["yes"]` restricts the picker to that
+subset of the enum. All enum values remain valid for writes, Rules, and
+explicit queries. An omitted field remains distinct from an explicit value.
+
 ### Sort by an indexed field
 
 Starting in Ether v0.3.28, declare a numeric ordering in `browse.sorts` with
@@ -10762,6 +10776,13 @@ type KindLevel struct {
 }
 ``````
 
+## Source: internal/plugins/contract.go#MaxKindFacetValues
+
+``````
+// MaxKindFacetValues bounds the selectable values of an enum facet.
+const MaxKindFacetValues = 64
+``````
+
 ## Source: internal/plugins/contract.go#KindField.fields.md
 
 | Field | Go type | Wire presence | Description |
@@ -10771,6 +10792,8 @@ type KindLevel struct {
 | `label` | `string` | emitted (validation may require a value) |  |
 | `indexed` | `bool` | may be omitted (see validation for conditions) | gets a typed column in the item store |
 | `enum` | `[]string` | may be omitted (see validation for conditions) |  |
+| `presence` | `bool` | may be omitted (see validation for conditions) | Presence stores only true for an indexed bool. An absent value is false. |
+| `facetValues` | `[]string` | may be omitted (see validation for conditions) | FacetValues restricts enum picker buckets to this subset of Enum. |
 | `values` | `[]string` | may be omitted (see validation for conditions) | Values optionally declares a known vocabulary for a "strings" field so the rules editor can offer those values before any item uses them. |
 | `fact` | `*bool` | may be omitted (see validation for conditions) | Fact controls whether this field is surfaced in TitleMedia.facts. Nil follows the default rule (non-structural fields appear as facts); explicit true/false overrides it. |
 | `rules` | `*bool` | may be omitted (see validation for conditions) | Rules opts a field out of rule and facet pickers when false. Omitted or true keeps the default visibility for the field type. |
@@ -10786,6 +10809,10 @@ type KindField struct {
 	Label   string   `json:"label"`
 	Indexed bool     `json:"indexed,omitempty"` // gets a typed column in the item store
 	Enum    []string `json:"enum,omitempty"`
+	// Presence stores only true for an indexed bool. An absent value is false.
+	Presence bool `json:"presence,omitempty"`
+	// FacetValues restricts enum picker buckets to this subset of Enum.
+	FacetValues []string `json:"facetValues,omitempty"`
 	// Values optionally declares a known vocabulary for a "strings" field so
 	// the rules editor can offer those values before any item uses them.
 	Values []string `json:"values,omitempty"`
@@ -33669,6 +33696,22 @@ func validateMediaKind(m Manifest, k MediaKindMeta, base string, hasProvider boo
 		if !kindFieldTypes[f.Type] {
 			add(fbase+".type", "must be string, int, float, bool, date, duration, enum, strings or people")
 		}
+		if f.Presence && (f.Type != "bool" || !f.Indexed) {
+			add(fbase+".presence", "requires an indexed bool field")
+		}
+		if f.FacetValues != nil {
+			if f.Type != "enum" || !f.Indexed || len(f.FacetValues) == 0 || len(f.FacetValues) > MaxKindFacetValues {
+				add(fbase+".facetValues", fmt.Sprintf("requires one to %d values from an indexed enum", MaxKindFacetValues))
+			}
+			seen := make(map[string]bool, len(f.FacetValues))
+			for _, value := range f.FacetValues {
+				if seen[value] || !slices.Contains(f.Enum, value) {
+					add(fbase+".facetValues", "values must be declared in enum and listed once")
+					break
+				}
+				seen[value] = true
+			}
+		}
 		label(fbase+".label", f.Label, 40)
 		if f.Type == "enum" {
 			if len(f.Enum) == 0 {
@@ -34667,6 +34710,9 @@ func ValidateMediaKindsUpgrade(prev, next []MediaKindMeta) error {
 			}
 			if nf.Type != of.Type {
 				add(fbase+".type", "field changed type from "+of.Type+" to "+nf.Type)
+			}
+			if nf.Presence != of.Presence {
+				add(fbase+".presence", "use a new field key to change presence semantics")
 			}
 			if of.Indexed && !nf.Indexed {
 				add(fbase+".indexed", "field lost its index")
@@ -45468,10 +45514,12 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 | `ether.contributes.mediaKinds[].cache.ttl` | `string` | false | {} |
 | `ether.contributes.mediaKinds[].fields` | `array` | false | {} |
 | `ether.contributes.mediaKinds[].fields[].enum` | `array` | false | {} |
+| `ether.contributes.mediaKinds[].fields[].facetValues` | `array` | false | {"maxItems":64,"minItems":1,"uniqueItems":true} |
 | `ether.contributes.mediaKinds[].fields[].fact` | `boolean` | false | {} |
 | `ether.contributes.mediaKinds[].fields[].indexed` | `boolean` | false | {} |
 | `ether.contributes.mediaKinds[].fields[].key` | `string` | false | {} |
 | `ether.contributes.mediaKinds[].fields[].label` | `string` | false | {} |
+| `ether.contributes.mediaKinds[].fields[].presence` | `boolean` | false | {} |
 | `ether.contributes.mediaKinds[].fields[].rules` | `boolean` | false | {} |
 | `ether.contributes.mediaKinds[].fields[].type` | `any` | false | {"enum":["string","int","float","bool","date","duration","enum","strings","people"]} |
 | `ether.contributes.mediaKinds[].fields[].values` | `array` | false | {} |
@@ -46595,6 +46643,15 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
                         "fact": {
                           "type": "boolean"
                         },
+                        "facetValues": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "minItems": 1,
+                          "maxItems": 64,
+                          "uniqueItems": true,
+                          "type": "array"
+                        },
                         "indexed": {
                           "type": "boolean"
                         },
@@ -46605,6 +46662,9 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
                           "type": "string"
                         },
                         "rules": {
+                          "type": "boolean"
+                        },
+                        "presence": {
                           "type": "boolean"
                         },
                         "type": {
@@ -79896,6 +79956,8 @@ type KindLevel struct {
 | `label` | `string` | emitted (validation may require a value) |  |
 | `indexed` | `bool` | may be omitted (see validation for conditions) |  |
 | `enum` | `[]string` | may be omitted (see validation for conditions) |  |
+| `presence` | `bool` | may be omitted (see validation for conditions) |  |
+| `facetValues` | `[]string` | may be omitted (see validation for conditions) |  |
 | `values` | `[]string` | may be omitted (see validation for conditions) |  |
 | `rules` | `*bool` | may be omitted (see validation for conditions) | Rules opts a field out of rule and facet pickers when false. |
 
@@ -79905,12 +79967,14 @@ type KindLevel struct {
 ``````
 // KindField is one declared item field.
 type KindField struct {
-	Key     string   `json:"key"`
-	Type    string   `json:"type"` // string|int|float|bool|date|duration|enum|strings|people
-	Label   string   `json:"label"`
-	Indexed bool     `json:"indexed,omitempty"`
-	Enum    []string `json:"enum,omitempty"`
-	Values  []string `json:"values,omitempty"`
+	Key         string   `json:"key"`
+	Type        string   `json:"type"` // string|int|float|bool|date|duration|enum|strings|people
+	Label       string   `json:"label"`
+	Indexed     bool     `json:"indexed,omitempty"`
+	Enum        []string `json:"enum,omitempty"`
+	Presence    bool     `json:"presence,omitempty"`
+	FacetValues []string `json:"facetValues,omitempty"`
+	Values      []string `json:"values,omitempty"`
 	// Rules opts a field out of rule and facet pickers when false.
 	Rules *bool `json:"rules,omitempty"`
 }
@@ -95637,6 +95701,10 @@ export interface KindField {
   label: string;
   indexed?: boolean;
   enum?: string[];
+  /** An indexed bool storing only true. An absent value is false. */
+  presence?: boolean;
+  /** Subset of enum values shown in facet pickers. */
+  facetValues?: string[];
   values?: string[];
   /** Set false to hide this field from rule and facet pickers. */
   rules?: boolean;

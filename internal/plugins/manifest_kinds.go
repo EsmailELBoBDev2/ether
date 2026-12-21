@@ -311,6 +311,22 @@ func validateMediaKind(m Manifest, k MediaKindMeta, base string, hasProvider boo
 		if !kindFieldTypes[f.Type] {
 			add(fbase+".type", "must be string, int, float, bool, date, duration, enum, strings or people")
 		}
+		if f.Presence && (f.Type != "bool" || !f.Indexed) {
+			add(fbase+".presence", "requires an indexed bool field")
+		}
+		if f.FacetValues != nil {
+			if f.Type != "enum" || !f.Indexed || len(f.FacetValues) == 0 || len(f.FacetValues) > MaxKindFacetValues {
+				add(fbase+".facetValues", fmt.Sprintf("requires one to %d values from an indexed enum", MaxKindFacetValues))
+			}
+			seen := make(map[string]bool, len(f.FacetValues))
+			for _, value := range f.FacetValues {
+				if seen[value] || !slices.Contains(f.Enum, value) {
+					add(fbase+".facetValues", "values must be declared in enum and listed once")
+					break
+				}
+				seen[value] = true
+			}
+		}
 		label(fbase+".label", f.Label, 40)
 		if f.Type == "enum" {
 			if len(f.Enum) == 0 {
@@ -1229,6 +1245,9 @@ func ValidateMediaKindsUpgrade(prev, next []MediaKindMeta) error {
 			}
 			if nf.Type != of.Type {
 				add(fbase+".type", "field changed type from "+of.Type+" to "+nf.Type)
+			}
+			if nf.Presence != of.Presence {
+				add(fbase+".presence", "use a new field key to change presence semantics")
 			}
 			if of.Indexed && !nf.Indexed {
 				add(fbase+".indexed", "field lost its index")

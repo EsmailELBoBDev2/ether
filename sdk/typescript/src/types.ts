@@ -882,6 +882,10 @@ export interface KindField {
   label: string;
   indexed?: boolean;
   enum?: string[];
+  /** An indexed bool storing only true. An absent value is false. */
+  presence?: boolean;
+  /** Subset of enum values shown in facet pickers. */
+  facetValues?: string[];
   values?: string[];
   /** Set false to hide this field from rule and facet pickers. */
   rules?: boolean;

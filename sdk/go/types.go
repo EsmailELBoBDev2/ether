@@ -607,12 +607,14 @@ type KindLevel struct {
 
 // KindField is one declared item field.
 type KindField struct {
-	Key     string   `json:"key"`
-	Type    string   `json:"type"` // string|int|float|bool|date|duration|enum|strings|people
-	Label   string   `json:"label"`
-	Indexed bool     `json:"indexed,omitempty"`
-	Enum    []string `json:"enum,omitempty"`
-	Values  []string `json:"values,omitempty"`
+	Key         string   `json:"key"`
+	Type        string   `json:"type"` // string|int|float|bool|date|duration|enum|strings|people
+	Label       string   `json:"label"`
+	Indexed     bool     `json:"indexed,omitempty"`
+	Enum        []string `json:"enum,omitempty"`
+	Presence    bool     `json:"presence,omitempty"`
+	FacetValues []string `json:"facetValues,omitempty"`
+	Values      []string `json:"values,omitempty"`
 	// Rules opts a field out of rule and facet pickers when false.
 	Rules *bool `json:"rules,omitempty"`
 }

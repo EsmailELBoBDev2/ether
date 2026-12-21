@@ -86,6 +86,20 @@ Existing IDs, sequences, and viewer state survive. Ether stops opening stored
 playback sources from that library. Continue to declare protocol 1 and set the
 package's `minEther` to the first Ether version that supports `metadataOnly`.
 
+### Sparse presence facets
+
+Declare an indexed bool with `"presence": true` and list its key in
+`browse.facets`. Upserts store only `true`. An omitted field and explicit
+`false` both write zero index rows and are omitted from item reads. The picker
+offers the positive bucket. In adapter queries, use
+`facets: {hasLocalFile: ["true"]}` for matching items and
+`empty: {hasLocalFile: true}` for items where the field is false or absent.
+Use a new key when adding presence semantics to an existing kind.
+
+For an ordinary enum, `"facetValues": ["yes"]` restricts the picker to that
+subset of the enum. All enum values remain valid for writes, Rules, and
+explicit queries. An omitted field remains distinct from an explicit value.
+
 ### Sort by an indexed field
 
 Starting in Ether v0.3.28, declare a numeric ordering in `browse.sorts` with

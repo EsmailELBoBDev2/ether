@@ -504,6 +504,7 @@ func indexShapeChanged(oldDecl, newDecl plugins.MediaKindMeta) bool {
 		fields := slices.Clone(decl.Fields)
 		for i := range fields {
 			fields[i].Rules = nil
+			fields[i].FacetValues = nil
 		}
 		return json.Marshal(struct {
 			Fields       []plugins.KindField

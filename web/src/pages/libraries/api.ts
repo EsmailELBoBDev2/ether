@@ -222,6 +222,8 @@ export interface KindField {
   label: string;
   indexed?: boolean;
   enum?: string[];
+  presence?: boolean;
+  facetValues?: string[];
   values?: string[];
   rules?: boolean;
 }

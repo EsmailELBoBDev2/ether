@@ -469,6 +469,8 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 	var format transcode.RawFormat
 	var outputHeight, bitrate int
 	var admitted *steadyAdmission
+	var picture libraryPicture
+	var baseHeight, baseBitrate int
 	if c.Kind == "iptv" {
 		if refused != "" {
 			// A direct tune that Steady already refused never escalates back.
@@ -505,33 +507,11 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 		}
 		outputHeight, bitrate = steadyRendition(format, full, caps)
 	} else {
-		height := 720
-		if s.steadyHardware() {
-			height = 1080
-		}
-		format = transcode.RawFormat{Width: height * 16 / 9, Height: height, FPSNum: 30, FPSDen: 1, SampleRate: 48000, Channels: 2, PixelFormat: s.broadcastPixelFormat()}
-		outputHeight = height
-		if caps.MaxHeight > 0 && caps.MaxHeight < height {
-			outputHeight = 480
-			if height == 1080 && caps.MaxHeight >= 720 {
-				outputHeight = 720
-			}
-		}
-		bitrate = 3000
-		if outputHeight == 1080 {
-			bitrate = 6000
-		}
-		if outputHeight == 480 {
-			bitrate = 1500
-		}
-		if caps.MaxBitrateKbps > 0 && caps.MaxBitrateKbps < bitrate {
-			bitrate = caps.MaxBitrateKbps
-			if outputHeight == 1080 {
-				outputHeight = 720
-			} else {
-				outputHeight = 480
-			}
-		}
+		hardware := s.steadyHardware()
+		picture, format = s.libraryPictureFor(key)
+		outputHeight, bitrate = picture.rendition(hardware, caps)
+		baseHeight, baseBitrate = baselineRendition(hardware, caps)
+		baseHeight = min(baseHeight, picture.height)
 	}
 	var attrs []any
 	if admitted != nil {
@@ -556,7 +536,14 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 		startCtx, cancel = context.WithTimeout(ctx, budget)
 		defer cancel()
 	}
-	lease, info, err := s.launchBroadcast(startCtx, ss, broadcastLaunch{channel: c, user: user, caps: caps, key: key, runner: runner, format: format, outputHeight: outputHeight, bitrate: bitrate, admitted: admitted, logAttrs: attrs})
+	launch := broadcastLaunch{channel: c, user: user, caps: caps, key: key, runner: runner, format: format, outputHeight: outputHeight, bitrate: bitrate, admitted: admitted, picture: picture, logAttrs: attrs}
+	lease, info, err := s.launchBroadcast(startCtx, ss, launch)
+	if errors.Is(err, transcode.ErrTooManyTranscodes) && baseBitrate > 0 && (outputHeight != baseHeight || bitrate != baseBitrate) {
+		// The better rendition needs an encoder of its own. Without one, share
+		// the baseline rendition instead of refusing the viewer.
+		launch.outputHeight, launch.bitrate = baseHeight, baseBitrate
+		lease, info, err = s.launchBroadcast(startCtx, ss, launch)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -704,6 +691,7 @@ type broadcastLaunch struct {
 	outputHeight int
 	bitrate      int
 	admitted     *steadyAdmission
+	picture      libraryPicture // library channels only
 	logAttrs     []any
 }
 
@@ -754,7 +742,9 @@ func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastL
 	create := func() (*broadcast, error) {
 		var planner broadcastPlanner
 		if c.Kind == "virtual" {
-			planner = &scheduleBroadcastPlanner{s: s, channel: c, user: inputUser, caps: core.ClientCaps{MaxHeight: format.Height, VideoCodecs: []string{"h264"}, AudioCodecs: []string{"aac"}}, format: format, runner: runner}
+			// The source limit follows the baseline, never an upgraded picture.
+			_, sourceKbps := baselineFull(s.steadyHardware())
+			planner = &scheduleBroadcastPlanner{s: s, channel: c, user: inputUser, caps: core.ClientCaps{MaxHeight: format.Height, VideoCodecs: []string{"h264"}, AudioCodecs: []string{"aac"}}, format: format, runner: runner, sourceKbps: sourceKbps}
 		} else {
 			ss.mu.Lock()
 			direct := ss.direct
@@ -789,6 +779,10 @@ func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastL
 		}
 		b.dvrCache = s.liveDVRCache()
 		b.providerBacked = c.Kind == "iptv"
+		if b.picture = l.picture; b.picture.height > 0 {
+			budget, _ := s.continuousBudget()
+			s.sessionLog(ss).Info("library channel picture selected", "height", b.picture.height, "bitrate_kbps", b.picture.kbps, "upgraded", b.picture.upgraded, "limit", b.picture.limit, "cpu_budget", formatCores(budget))
+		}
 		s.setBroadcastTimeshift(b, c)
 		return b, nil
 	}

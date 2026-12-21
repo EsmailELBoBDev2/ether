@@ -1,0 +1,136 @@
+package livetv
+
+import (
+	"context"
+	"testing"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/transcode"
+)
+
+// The baseline is the floor every upgrade is compared with: these values are
+// what library channels have always sent.
+func TestLibraryBaselineRendition(t *testing.T) {
+	for _, tc := range []struct {
+		hardware             bool
+		maxHeight, maxKbps   int
+		wantHeight, wantKbps int
+	}{
+		{false, 0, 0, 720, 3000}, {false, 2160, 0, 720, 3000}, {false, 1080, 3000, 720, 3000},
+		{false, 0, 2500, 480, 2500}, {false, 0, 2000, 480, 2000}, {false, 480, 0, 480, 1500},
+		{false, 576, 0, 480, 1500}, {false, 480, 1000, 480, 1000},
+		{true, 0, 0, 1080, 6000}, {true, 0, 6000, 1080, 6000}, {true, 0, 4000, 720, 4000},
+		{true, 720, 0, 720, 3000}, {true, 720, 2000, 480, 2000}, {true, 480, 0, 480, 1500},
+	} {
+		caps := core.ClientCaps{MaxHeight: tc.maxHeight, MaxBitrateKbps: tc.maxKbps}
+		if h, kbps := baselineRendition(tc.hardware, caps); h != tc.wantHeight || kbps != tc.wantKbps {
+			t.Errorf("hardware=%v caps %d/%d: %dp %d kbps, want %dp %d kbps", tc.hardware, tc.maxHeight, tc.maxKbps, h, kbps, tc.wantHeight, tc.wantKbps)
+		}
+	}
+}
+
+func TestLibraryUpgradeKeepsLimitedViewersOnTheirBaseline(t *testing.T) {
+	p := libraryPicture{height: 1080, kbps: 8000, upgraded: true}
+	type rendition struct{ height, kbps int }
+	seen := map[rendition]bool{}
+	for _, tc := range []struct {
+		maxHeight, maxKbps int
+		want               rendition
+	}{
+		{0, 0, rendition{1080, 8000}}, {1080, 8000, rendition{1080, 8000}},
+		{0, 5000, rendition{720, 3000}}, {720, 0, rendition{720, 3000}}, {0, 3000, rendition{720, 3000}},
+		{0, 2500, rendition{480, 2500}}, {0, 2000, rendition{480, 2000}},
+	} {
+		h, kbps := p.rendition(false, core.ClientCaps{MaxHeight: tc.maxHeight, MaxBitrateKbps: tc.maxKbps})
+		if (rendition{h, kbps}) != tc.want {
+			t.Errorf("caps %d/%d: %dp %d kbps, want %+v", tc.maxHeight, tc.maxKbps, h, kbps, tc.want)
+		}
+		seen[rendition{h, kbps}] = true
+	}
+	// Three baseline encoders, plus the upgrade's own.
+	if len(seen) != 4 {
+		t.Fatalf("viewers need %d encoders, want 4: %v", len(seen), seen)
+	}
+}
+
+type pictureTranscoder struct {
+	fakeContinuousTranscoder
+	hw    core.HWAccel
+	cores float64 // CPU allowance
+	known bool
+}
+
+func (p *pictureTranscoder) HWAccel() core.HWAccel { return p.hw }
+func (p *pictureTranscoder) ContinuousBudget() (float64, bool) {
+	return p.cores * .6, p.hw.Name != "none"
+}
+func (p *pictureTranscoder) ContinuousBudgetKnown() bool { return p.known }
+
+func TestNewLibraryPicture(t *testing.T) {
+	software := core.HWAccel{Name: "none"}
+	nvenc := core.HWAccel{Name: transcode.AccelNVENC, Encoders: []string{"h264_nvenc"}}
+	decodeOnly := core.HWAccel{Name: transcode.AccelVAAPI, Encoders: []string{"hevc_vaapi"}}
+	for _, tc := range []struct {
+		name         string
+		hw           core.HWAccel
+		cores        float64
+		known        bool
+		upgrades     bool
+		channels     int // software 1080p library channels already running
+		height, kbps int
+		limit        core.ChannelPictureLimit
+	}{
+		{"upgrades off, processor", software, 64, true, false, 0, 720, 3000, core.ChannelPictureEncoder},
+		{"upgrades off, hardware", nvenc, 64, true, false, 0, 1080, 6000, core.ChannelPictureUntested},
+		{"2 processors", software, 2, true, true, 0, 720, 3000, core.ChannelPictureEncoder},
+		{"4 processors", software, 4, true, true, 0, 720, 5000, core.ChannelPictureEncoder},
+		{"8 processors", software, 8, true, true, 0, 1080, 8000, core.ChannelPictureUntested},
+		{"8 processors, second channel", software, 8, true, true, 1, 720, 5000, core.ChannelPictureBusy},
+		{"16 processors, second channel", software, 16, true, true, 1, 1080, 8000, core.ChannelPictureUntested},
+		{"incomplete processor limit", software, 64, false, true, 0, 720, 3000, core.ChannelPictureEncoder},
+		{"hardware", nvenc, 4, true, true, 0, 1080, 8000, core.ChannelPictureUntested},
+		{"hardware without an H.264 encoder", decodeOnly, 64, true, true, 0, 1080, 6000, core.ChannelPictureEncoder},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testService(t, Options{Transcoder: &pictureTranscoder{hw: tc.hw, cores: tc.cores, known: tc.known}})
+			s.broadcasts.outputs = map[broadcastKey]*broadcast{}
+			for n := range tc.channels {
+				s.broadcasts.outputs[broadcastKey{channelID: string(rune('a' + n))}] = &broadcast{
+					format: transcode.RawFormat{Width: 1920, Height: 1080, FPSNum: 30, FPSDen: 1}}
+			}
+			p := s.newLibraryPicture(tc.upgrades)
+			s.broadcasts.outputs = nil
+			baseHeight, baseKbps := baselineFull(tc.hw.Name != "none")
+			if p.height != tc.height || p.kbps != tc.kbps || p.limit != tc.limit || p.reason == "" || p.upgraded != (p.height != baseHeight || p.kbps != baseKbps) {
+				t.Fatalf("picture = %+v, want %dp %d kbps, limit %q", p, tc.height, tc.kbps, tc.limit)
+			}
+		})
+	}
+}
+
+// The source limit is the baseline's even when the working picture is larger.
+func TestUpgradedPictureKeepsTheBaselineSourceLimit(t *testing.T) {
+	p := &scheduleBroadcastPlanner{sourceKbps: 3000, format: transcode.RawFormat{Width: 1920, Height: 1080}}
+	if caps := p.programmeCaps(); caps.BroadcastBitrateKbps != 3000 || caps.MaxBitrateKbps != 3000 {
+		t.Fatalf("source limit = %d/%d kbps, want 3000", caps.BroadcastBitrateKbps, caps.MaxBitrateKbps)
+	}
+}
+
+func TestChannelPictureReportsWhatIsSent(t *testing.T) {
+	s := testService(t, Options{})
+	b := &broadcast{ctx: context.Background(), format: transcode.RawFormat{Width: 1920, Height: 1080},
+		picture:    libraryPicture{height: 1080, kbps: 6000, limit: core.ChannelPictureUntested, reason: "full"},
+		renditions: map[string]*broadcastRendition{"full": {height: 1080}, "small": {height: 480, viewers: 1}}}
+	s.broadcasts.outputs = map[broadcastKey]*broadcast{{channelID: "c"}: b}
+	defer func() { s.broadcasts.outputs = nil }()
+	if got, ok := s.ChannelPicture("c"); !ok || got.Height != 480 || got.Limit != core.ChannelPictureViewer {
+		t.Fatalf("limited viewer: %+v %v", got, ok)
+	}
+	b.renditions["full"].viewers = 1
+	if got, ok := s.ChannelPicture("c"); !ok || got.Height != 1080 || got.Reason != "full" {
+		t.Fatalf("full viewer: %+v %v", got, ok)
+	}
+	if _, ok := s.ChannelPicture("other"); ok {
+		t.Fatal("reported a channel that is not running")
+	}
+}

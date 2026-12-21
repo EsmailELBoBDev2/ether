@@ -44,6 +44,9 @@ func (p *scheduleBroadcastPlanner) programmeCaps() core.ClientCaps {
 	if p.format.Height <= 480 {
 		caps.BroadcastBitrateKbps = 1500
 	}
+	if p.sourceKbps > 0 {
+		caps.BroadcastBitrateKbps = p.sourceKbps
+	}
 	caps.MaxHeight, caps.MaxBitrateKbps = p.format.Height, caps.BroadcastBitrateKbps
 	return caps
 }

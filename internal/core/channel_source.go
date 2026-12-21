@@ -69,6 +69,7 @@ const (
 	ChannelPictureEncoder   ChannelPictureLimit = "encoder"  // measured, or modelled, as too slow
 	ChannelPictureUntested  ChannelPictureLimit = "untested" // 4K has not been measured here yet
 	ChannelPictureBusy      ChannelPictureLimit = "busy"     // lowered to keep playing smoothly
+	ChannelPictureViewer    ChannelPictureLimit = "viewer"   // every viewer asked for a smaller picture
 	ChannelPictureMemory    ChannelPictureLimit = "memory"   // no room for 4K pictures
 )
 

@@ -339,6 +339,8 @@ type broadcast struct {
 	// steadyBitrate is a provider output's full-quality bitrate ceiling,
 	// shared by every viewer that joins it.
 	steadyBitrate int
+	// picture is a library output's picture, chosen when it starts.
+	picture libraryPicture
 	// airedProgramme latches at the first programme picture. Before it, a
 	// cold programme holds the opening look until coldHoldUntil rather
 	// than falling to the screen (whose styled card is the off-air scene).
@@ -574,7 +576,12 @@ func (b *broadcast) attachRendition(ctx context.Context, id string, decision cor
 		b.mu.Unlock()
 		return nil, false, core.ErrNotFound
 	}
-	if len(b.renditions) >= 3 {
+	limit := 3
+	if b.picture.upgraded {
+		// The upgrade never takes a limited viewer's place.
+		limit++
+	}
+	if len(b.renditions) >= limit {
 		b.mu.Unlock()
 		return nil, false, fmt.Errorf("channel rendition limit reached: %w", transcode.ErrTooManyTranscodes)
 	}

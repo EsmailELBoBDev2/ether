@@ -2053,17 +2053,22 @@ func stockRouteSweepMoviePlaylist(ctx context.Context, db *sql.DB, viewer int64,
 }
 
 func stockRouteSweepMovieAddition(ctx context.Context, a *App, viewer int64) error {
-	// Home already leads with the shared collection movie. Share a separate
-	// catalogue title for the section feed, outside the Home collection and
-	// the common Top Rated and recent-release windows.
+	// Movies sorts Recently Added by release date, not added_at. The Home
+	// lead already includes the shared collection movie. Pick another title
+	// past Home's 120 candidates but inside the section's 1,000-title walk
+	// at both scales. Allow six weeks for the fixture's digital release.
+	now := perfGateNow()
 	var key core.RatingKey
 	if err := a.db.QueryRowContext(ctx, `SELECT t.key FROM catalog_titles t
+		JOIN catalog_home_release h ON h.key=t.key
 		WHERE t.key BETWEEN ? AND ? AND t.type='movie' AND t.browsable=1 AND t.adult=0
-		AND t.content_rating IN ('G','PG') AND t.released_ts BETWEEN 1 AND ? AND t.rating<7 AND t.added_at>0
+		AND t.content_rating IN ('G','PG') AND t.released_ts BETWEEN ? AND ? AND t.rating<7
+		AND h.checked=1 AND h.earliest_ts BETWEEN 1 AND ?
 		AND NOT EXISTS (SELECT 1 FROM state_watch w WHERE w.user_id=? AND w.rating_key=t.key)
 		AND NOT EXISTS (SELECT 1 FROM collections_specs s JOIN collections_members m ON m.spec_id=s.id
 			WHERE s.build_hash='matrix-build-1' AND m.key=t.key)
-		ORDER BY t.popularity,t.key LIMIT 1`, core.MovieKey(1000), core.MovieKey(1500), perfGateNow().AddDate(-5, 0, 0).Unix(), viewer).Scan(&key); err != nil {
+		ORDER BY t.popularity,t.key LIMIT 1`, core.MovieKey(1000), core.MovieKey(10000),
+		now.AddDate(0, 0, -90).Unix(), now.AddDate(0, 0, -60).Unix(), now.Unix(), viewer).Scan(&key); err != nil {
 		return fmt.Errorf("selecting a restricted Movies addition: %w", err)
 	}
 	result, err := a.catalog.BulkTags(ctx, []core.RatingKey{key}, []string{routeSweepMovieShareLabel}, nil)

@@ -28,10 +28,9 @@ func (c *Catalog) usePostgresEmbyMovieLatest(ctx context.Context, q core.BrowseQ
 		q.AfterKey == 0 && !q.SortLastViewed && len(q.SecondarySorts) == 0 && len(q.SortTerms) == 0
 }
 
-// Start the restricted page at the allowed names and live grant keys. Joining
-// grants onto an ordered walk over all movies can exhaust the whole library
-// looking for a short page.
-func (c *Catalog) postgresEmbyMovieLatest(labels []string, where string, args []any, offset, limit int) (string, []any) {
+// Resolve the permitted movie sources from live labels. A name and a grant
+// can describe the same title, so callers must union their keys before paging.
+func (c *Catalog) postgresMovieLabelSources(labels []string) (string, []any) {
 	allow := sharefilter.PostgresBrowseLabelSQL(labels, false, c.ownerCollectionLabels)
 	inherited := "SELECT key FROM " + allow.TagKeys
 	grants := inherited
@@ -44,22 +43,54 @@ func (c *Catalog) postgresEmbyMovieLatest(labels []string, where string, args []
 			CROSS JOIN LATERAL (SELECT key FROM catalog_titles
 				WHERE key=g.key AND show_key=0 AND type='movie' OFFSET 0) movie`
 	}
+	// Zero means no parent. State the positive parent range explicitly so
+	// PostgreSQL can exclude that dominant value when costing a grant whose
+	// key is supplied by the outer query.
 	grants += ` UNION
 		SELECT movie.key FROM (` + inherited + `) g
 		CROSS JOIN LATERAL (SELECT key FROM catalog_titles
-			WHERE show_key=g.key AND type='movie' OFFSET 0) movie`
+			WHERE show_key>0 AND show_key=g.key AND type='movie' OFFSET 0) movie`
 
 	// A blank name is a fallback only while none of the labels is in use
 	// as a tag. An explicitly allowed blank name remains a name match.
 	nameValues := strings.Repeat("(CAST(? AS TEXT)),", len(labels)-1) + "(CAST(? AS TEXT))"
-	// A name can contribute at most offset+limit rows to the global page:
-	// all better rows in its own window are already distinct by title key.
 	query := `WITH ` + allow.CTEs + `, latest_names AS (
 		SELECT name FROM (VALUES ` + nameValues + `) labels(name)
 		UNION SELECT ''::text WHERE NOT EXISTS (SELECT 1 FROM ` + allow.TagKeys + `)
 	), latest_grants AS (
 		` + grants + `
-	), page AS (
+	)`
+	bind := allow.CTEArgs
+	for _, label := range labels {
+		bind = append(bind, strings.ToLower(strings.TrimSpace(label)))
+	}
+	return query, bind
+}
+
+// Resolve matching names through the same partial index as Latest, including
+// dates before 1970. Only use this for listings that require a known release.
+// All remaining browse and viewer restrictions apply to the resulting keys.
+func (c *Catalog) postgresReleasedMovieKeys(labels []string) (string, []any) {
+	sources, bind := c.postgresMovieLabelSources(labels)
+	return sources + `, recent_labelled AS MATERIALIZED (
+		SELECT hit.key FROM latest_names n
+		CROSS JOIN LATERAL (
+			SELECT t.key FROM catalog_titles t
+			WHERE t.type='movie' AND t.adult=0 AND t.release_known=1
+			AND LOWER(BTRIM(t.collection_name))=n.name OFFSET 0
+		) hit
+		UNION SELECT key FROM latest_grants
+	)`, bind
+}
+
+// Start the restricted page at the allowed names and live grant keys. Joining
+// grants onto an ordered walk over all movies can exhaust the whole library
+// looking for a short page.
+func (c *Catalog) postgresEmbyMovieLatest(labels []string, where string, args []any, offset, limit int) (string, []any) {
+	sources, bind := c.postgresMovieLabelSources(labels)
+	// A name can contribute at most offset+limit rows to the global page:
+	// all better rows in its own window are already distinct by title key.
+	query := sources + `, page AS (
 		SELECT key, released_ts FROM (
 			SELECT hit.key, hit.released_ts FROM latest_names n
 			CROSS JOIN LATERAL (
@@ -80,10 +111,6 @@ func (c *Catalog) postgresEmbyMovieLatest(labels []string, where string, args []
 	SELECT ` + prefixedCols("t") + ` FROM page p
 	CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=p.key OFFSET 0) t
 	ORDER BY p.released_ts DESC, p.key ASC`
-	bind := allow.CTEArgs
-	for _, label := range labels {
-		bind = append(bind, strings.ToLower(strings.TrimSpace(label)))
-	}
 	bind = append(bind, args...)
 	bind = append(bind, offset+limit)
 	bind = append(bind, args...)

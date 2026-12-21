@@ -20,6 +20,7 @@ func TestKeepHotFacts(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer p.Close()
+			playAfterLoad := p.hot.snapshot()
 			keep, play := core.WithKeptBackground(t.Context()), core.WithExplicitPlay(t.Context())
 			a := Candidate{ReleaseID: "same", Facts: json.RawMessage(`{"resolution":720,"group":"A"}`)}
 			b := Candidate{ReleaseID: "same", Facts: json.RawMessage(`{"resolution":2160,"group":"B"}`)}
@@ -40,9 +41,23 @@ func TestKeepHotFacts(t *testing.T) {
 					}
 					return out
 				}
+				// CondMatch reports a lease failure as a neutral result. Record
+				// whether the load-time fill left Play an idle instance and
+				// whether Keep's independent build was still running.
+				isPlay := core.ExplicitPlay(ctx)
+				var playBefore, keepBefore PoolStats
+				if isPlay {
+					playBefore = p.hot.snapshot()
+					keepBefore = p.keepHot.snapshot()
+				}
 				ok, out, err := p.CondMatch(ctx, c, "is", json.RawMessage(`"B"`))
 				if err != nil || ok != want {
-					t.Fatal(ok, out, err)
+					if isPlay {
+						t.Logf("Play condition lease budget=%s, caller context error=%v", p.lim.RankPerCandidate, ctx.Err())
+						t.Logf("Play pool after load: %+v, before call: %+v, after call: %+v", playAfterLoad, playBefore, p.hot.snapshot())
+						t.Logf("Keep pool before Play: %+v, after Play: %+v", keepBefore, p.keepHot.snapshot())
+					}
+					t.Fatalf("condition match=%t, want %t, outcome=%+v, error=%v", ok, want, out, err)
 				}
 				return out
 			}

@@ -347,14 +347,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 			if sweepSettle != nil && (isMeasuredSweepTag(tag) || strings.HasPrefix(tag, "sweep-setup|")) {
 				wait, cancel := context.WithTimeout(context.WithoutCancel(ctx), perfSweepSettleTimeout)
 				defer cancel()
-				if idle := sweepWork.Idle(); idle != nil {
-					select {
-					case <-idle:
-					case <-wait.Done():
-						unsettled = true
-					}
-				}
-				unsettled = unsettled || !sweepSettle(wait)
+				unsettled = !settleSweepWork(wait, &sweepWork, sweepSettle)
 			}
 			if tracing && settleTrace != nil && r.Header.Get(PerfTagHeader) != "" {
 				settleTrace(context.WithoutCancel(ctx))
@@ -402,6 +395,26 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 }
 
 const perfSweepSettleTimeout = 5 * time.Minute
+
+func settleSweepWork(ctx context.Context, work *lifecycle.Activity, settleApp func(context.Context) bool) bool {
+	for ctx.Err() == nil {
+		if idle := work.Idle(); idle != nil {
+			select {
+			case <-idle:
+			case <-ctx.Done():
+				return false
+			}
+		}
+		// An App worker can hand off more attributed work while it drains.
+		if !settleApp(ctx) {
+			return false
+		}
+		if work.Idle() == nil {
+			return ctx.Err() == nil
+		}
+	}
+	return false
+}
 
 func clientDBGuardSurface(surface, path string) bool {
 	switch surface {

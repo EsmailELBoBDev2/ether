@@ -13,8 +13,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -182,6 +184,51 @@ func TestPerfObserverRetainsLateRequestWork(t *testing.T) {
 	if rec.Queries != 1 || rec.Rows != 1 {
 		t.Fatalf("late request work lost: queries=%d rows=%d", rec.Queries, rec.Rows)
 	}
+}
+
+func TestSweepSettlementJoinsWorkHandedOffByAppWorker(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var work lifecycle.Activity
+		passes := 0
+		completed := make(chan struct{})
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		if !settleSweepWork(ctx, &work, func(context.Context) bool {
+			passes++
+			if passes == 1 {
+				work.Add()
+				go func() {
+					time.Sleep(time.Second)
+					close(completed)
+					work.Done()
+				}()
+			}
+			return true
+		}) {
+			t.Fatal("sweep did not settle")
+		}
+		if passes != 2 {
+			t.Fatalf("settled after %d App checks, want 2", passes)
+		}
+		select {
+		case <-completed:
+		default:
+			t.Fatal("sweep settled before the follow-up completed")
+		}
+	})
+}
+
+func TestSweepSettlementKeepsDeadlineForOpenWork(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var work lifecycle.Activity
+		work.Add()
+		defer work.Done()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if settleSweepWork(ctx, &work, func(context.Context) bool { return true }) || ctx.Err() != context.DeadlineExceeded {
+			t.Fatal("sweep settled with a job still running")
+		}
+	})
 }
 
 func TestStreamingResponseClassifiesPlexCompanionLongPolls(t *testing.T) {

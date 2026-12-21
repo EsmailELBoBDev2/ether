@@ -25,7 +25,13 @@ type Event struct {
 
 // WithQueryStats carries the event producer's database accounting and origin into an observer.
 func (ev Event) WithQueryStats(ctx context.Context) context.Context {
-	return store.CarryQueryStats(perftrace.WithOrigin(ctx, perftrace.Origin(ev.queryStats)), ev.queryStats)
+	ctx = store.CarryQueryStats(perftrace.WithOrigin(ctx, perftrace.Origin(ev.queryStats)), ev.queryStats)
+	return perftrace.CarryBackgroundWork(ctx, ev.queryStats)
+}
+
+func playbackEventAttribution(ctx context.Context) context.Context {
+	base := perftrace.WithOrigin(context.Background(), perftrace.Origin(ctx))
+	return perftrace.CarryBackgroundWork(store.CarryQueryStats(base, ctx), ctx)
 }
 
 type eventBus struct {
@@ -52,7 +58,7 @@ func (m *Manager) emitEvent(kind string, s *session, err error) {
 }
 
 func (m *Manager) emitEventContext(ctx context.Context, kind string, s *session, err error) {
-	ev := Event{Kind: kind, At: m.now(), queryStats: store.CarryQueryStats(perftrace.WithOrigin(context.Background(), perftrace.Origin(ctx)), ctx)}
+	ev := Event{Kind: kind, At: m.now(), queryStats: playbackEventAttribution(ctx)}
 	if s != nil {
 		ev.Session = s.snapshot(ev.At)
 		ev.Session.PlaybackSource = frontend.PlayingSourceDisplay(ev.Session)
@@ -180,7 +186,7 @@ func (m *Manager) publishPlaybackAttempt(ctx context.Context, user *core.User, k
 			At: started, Kind: "started", Level: "info", Message: "Playback requested", Detail: trace,
 		})
 	}
-	m.publishEvent(Event{Kind: kind, At: ended, Session: p, Error: reason, ConsoleReason: events.PlaybackConsoleReason(err), queryStats: store.CarryQueryStats(perftrace.WithOrigin(context.Background(), perftrace.Origin(ctx)), ctx)})
+	m.publishEvent(Event{Kind: kind, At: ended, Session: p, Error: reason, ConsoleReason: events.PlaybackConsoleReason(err), queryStats: playbackEventAttribution(ctx)})
 }
 
 func (f *flight) noteAttempt(ctx context.Context, caps core.ClientCaps, play bool, at time.Time) {

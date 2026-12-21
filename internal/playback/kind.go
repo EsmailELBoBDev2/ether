@@ -120,7 +120,7 @@ func (m *Manager) prepareKind(ctx context.Context, user *core.User, in core.Kind
 		f = &flight{sources: newSourceLifetime(user.ID, string(caps.Protocol), caps.ClientID), done: make(chan struct{}), cancel: cancel, kind: &kindCopy, play: markPlay}
 		m.flights[fk] = f
 		u := *user
-		go m.runFlight(wctx, f, fk, &u, caps)
+		m.startFlight(wctx, f, fk, &u, caps)
 	}
 	if f.play != nil && core.ExplicitPlay(ctx) {
 		f.play()

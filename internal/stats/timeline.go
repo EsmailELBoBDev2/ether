@@ -91,6 +91,7 @@ type TimelineWrite struct {
 	Detail  string
 
 	attribution context.Context
+	finish      func()
 }
 
 type timelineCmd struct {
@@ -98,14 +99,21 @@ type timelineCmd struct {
 	aliasFrom        string
 	aliasInto        string
 	aliasAttribution context.Context
+	finish           func()
 	flush            chan struct{}
+}
+
+func (cmd timelineCmd) settle() {
+	if cmd.finish != nil {
+		cmd.finish()
+	}
 }
 
 // Capture on the producer, before a long-lived writer or another request
 // flushes this entry. Keep accounting values without holding the request.
 func captureTimelineAttribution(ctx context.Context) context.Context {
 	base := perftrace.WithOrigin(context.Background(), perftrace.Origin(ctx))
-	return store.CarryQueryStats(base, ctx)
+	return perftrace.CarryBackgroundWork(store.CarryQueryStats(base, ctx), ctx)
 }
 
 func timelineStatementContext(ctx, attribution context.Context) context.Context {
@@ -608,7 +616,8 @@ func (s *Service) aliasTimelineSession(ctx context.Context, from, into string) {
 	if sink != nil {
 		sink.AliasSession(from, into)
 	}
-	s.enqueueTimeline(timelineCmd{aliasFrom: from, aliasInto: into, aliasAttribution: captureTimelineAttribution(ctx)})
+	attribution := captureTimelineAttribution(ctx)
+	s.enqueueTimeline(timelineCmd{aliasFrom: from, aliasInto: into, aliasAttribution: attribution, finish: perftrace.BeginBackgroundWork(attribution)})
 }
 
 func (s *Service) enqueueTimelineWrite(w TimelineWrite) {
@@ -618,7 +627,10 @@ func (s *Service) enqueueTimelineWrite(w TimelineWrite) {
 	if w.At.IsZero() {
 		w.At = s.opts.Now()
 	}
-	s.enqueueTimeline(timelineCmd{write: &w})
+	if w.attribution != nil {
+		w.finish = perftrace.BeginBackgroundWork(w.attribution)
+	}
+	s.enqueueTimeline(timelineCmd{write: &w, finish: w.finish})
 }
 
 func (s *Service) startTimelineWriter() {
@@ -634,6 +646,7 @@ func (s *Service) enqueueTimeline(cmd timelineCmd) {
 	s.timelineMu.Lock()
 	defer s.timelineMu.Unlock()
 	if s.timelineClosed {
+		cmd.settle()
 		return
 	}
 	s.timelineActive = true
@@ -644,6 +657,7 @@ func (s *Service) enqueueTimeline(cmd timelineCmd) {
 		case oldest := <-s.timelineCh:
 			// Delay an outstanding flush until this newer entry lands, too.
 			cmd.flush = oldest.flush
+			oldest.settle()
 			s.timelineDropped++
 			if s.timelineDropped == 1 || s.timelineDropped%1024 == 0 {
 				s.opts.Logger.Warn("playback timeline queue full; replaced an older entry", "dropped", s.timelineDropped)
@@ -741,6 +755,15 @@ func (s *Service) runTimelineWriter(ctx context.Context) {
 		return id
 	}
 	batch := make([]TimelineWrite, 0, timelineBatchMax)
+	settleBatch := func() {
+		for _, w := range batch {
+			if w.finish != nil {
+				w.finish()
+			}
+		}
+		clear(batch)
+		batch = batch[:0]
+	}
 	timer := time.NewTimer(timelineBatchWindow)
 	timer.Stop()
 	defer timer.Stop()
@@ -755,8 +778,7 @@ func (s *Service) runTimelineWriter(ctx context.Context) {
 		if err != nil {
 			s.opts.Logger.Warn("playback timeline batch unfinished", "entries", len(batch), "err", err)
 		}
-		clear(batch)
-		batch = batch[:0]
+		settleBatch()
 		return moved
 	}
 	for ctx.Err() == nil {
@@ -794,6 +816,8 @@ func (s *Service) runTimelineWriter(ctx context.Context) {
 			}
 			if cmd.write != nil {
 				batch = append(batch, *cmd.write)
+			} else {
+				cmd.settle()
 			}
 			if len(batch) >= timelineBatchMax || cmd.flush != nil {
 				flushNow(timelineCmd{})
@@ -809,6 +833,12 @@ func (s *Service) runTimelineWriter(ctx context.Context) {
 		case <-ctx.Done():
 			s.opts.Logger.Warn("playback timeline closed with pending writes", "entries", len(batch)+len(s.timelineCh))
 		}
+	}
+	// closeTimeline closes admission before it can cancel the writer.
+	// Release abandoned measurements without replaying discarded work.
+	settleBatch()
+	for cmd := range s.timelineCh {
+		cmd.settle()
 	}
 }
 

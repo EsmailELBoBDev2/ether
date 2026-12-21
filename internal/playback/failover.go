@@ -23,6 +23,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/iso"
 	"github.com/braedonsaunders/ether/internal/langtag"
 	"github.com/braedonsaunders/ether/internal/logredact"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/releasehealth"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
@@ -4929,7 +4930,7 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 	steppedDownSlot := core.IsExplicitVersionSlotSelector(s.prefer) && g.res != nil && !g.res.MatchesVersion(s.prefer)
 	if m.resume == nil || g.res == nil || len(g.res.NZB) == 0 || steppedDownSlot {
 		if m.resume != nil && g.res != nil && len(g.res.NZB) == 0 && !steppedDownSlot {
-			m.forgetOtherResume(s.ident.userID, s.ident.key, g.res.Release.ID)
+			m.forgetOtherResume(ctx, s.ident.userID, s.ident.key, g.res.Release.ID)
 		}
 		if g.res != nil || s.ident.key.IsPluginKey() {
 			var rel core.Release
@@ -5122,12 +5123,14 @@ func (m *Manager) storePlayingResume(ctx context.Context, rec resumeRecord, nzb 
 // still name the release that served before: a re-request, such as Vela
 // restarting a stalled session, reopened that release instead of this one.
 // The next prepare resolves afresh. A record of the same release is kept.
-func (m *Manager) forgetOtherResume(userID int64, key core.RatingKey, serving string) {
+func (m *Manager) forgetOtherResume(request context.Context, userID int64, key core.RatingKey, serving string) {
 	if live := m.resume.livePoint(userID, key); live != nil && live.Release.ID != serving {
 		m.resume.forgetFresh(userID, key)
 	}
 	m.beginResumeSave()
+	finish := perftrace.BeginBackgroundWork(request)
 	go func() {
+		defer finish()
 		defer m.endResumeSave()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

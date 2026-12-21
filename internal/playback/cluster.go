@@ -94,9 +94,10 @@ type registry struct {
 	self     string
 	log      *slog.Logger
 
-	kick chan context.Context
-	stop chan struct{}
-	done chan struct{}
+	kickMu sync.Mutex
+	kick   chan registryWake
+	stop   chan struct{}
+	done   chan struct{}
 
 	liveMu sync.Mutex
 	liveAt time.Time
@@ -109,6 +110,11 @@ type registry struct {
 	syncFail *faillog.Tracker
 }
 
+type registryWake struct {
+	request context.Context
+	finish  func()
+}
+
 type unitRow struct {
 	id, node, client, grp, kind string
 	user                        int64
@@ -118,7 +124,7 @@ type unitRow struct {
 
 func newRegistry(m *Manager, db *sql.DB, node clusterbus.Node) *registry {
 	return &registry{m: m, db: db, d: store.DialectOf(db), node: node, self: node.NodeID(), log: m.log,
-		kick: make(chan context.Context, 1), stop: make(chan struct{}), done: make(chan struct{}),
+		kick: make(chan registryWake, 1), stop: make(chan struct{}), done: make(chan struct{}),
 		syncFail: faillog.New(m.log, "playback: cluster session registry: heartbeat sessions")}
 }
 
@@ -135,7 +141,9 @@ func (r *registry) start() {
 
 // close stops heartbeating and removes this node's rows.
 func (r *registry) close() {
+	r.kickMu.Lock()
 	close(r.stop)
+	r.kickMu.Unlock()
 	<-r.done
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -154,25 +162,47 @@ func (r *registry) pokeContext(ctx context.Context) {
 	if r == nil {
 		return
 	}
+	r.kickMu.Lock()
+	defer r.kickMu.Unlock()
 	select {
-	case r.kick <- store.CarryQueryStats(context.Background(), ctx):
+	case <-r.stop:
+		return
 	default:
+	}
+	wake := registryWake{
+		request: store.CarryQueryStats(context.Background(), ctx),
+		finish:  perftrace.BeginBackgroundWork(ctx),
+	}
+	select {
+	case r.kick <- wake:
+	default:
+		wake.finish()
 	}
 }
 
 func (r *registry) loop() {
 	defer close(r.done)
+	defer func() {
+		// A shutdown may leave the accepted wake in the queue.
+		select {
+		case wake := <-r.kick:
+			wake.finish()
+		default:
+		}
+	}()
 	t := time.NewTicker(r.m.opts.SessionHeartbeat)
 	defer t.Stop()
 	maintenance := perftrace.WithOrigin(context.Background(), "playback registry reconciliation")
 	for {
 		base := maintenance
+		var finish func()
 		select {
 		case <-r.stop:
 			return
 		case <-t.C:
-		case request := <-r.kick:
-			base = store.CarryQueryStats(base, request)
+		case wake := <-r.kick:
+			base = store.CarryQueryStats(base, wake.request)
+			finish = wake.finish
 		}
 		ctx, cancel := context.WithTimeout(base, 15*time.Second)
 		// Shutdown must not wait out this sync. stop cancels it; the loop
@@ -186,6 +216,9 @@ func (r *registry) loop() {
 		}()
 		err := r.sync(ctx)
 		cancel()
+		if finish != nil {
+			finish()
+		}
 		if err != nil && !errors.Is(err, context.Canceled) {
 			r.syncFail.Fail(err)
 		} else if err == nil {

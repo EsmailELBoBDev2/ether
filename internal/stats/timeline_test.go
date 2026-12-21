@@ -18,6 +18,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/events"
+	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/playback"
@@ -309,10 +310,27 @@ func TestTimelineRekeyBatchesWithAliasAttribution(t *testing.T) {
 	}
 	want = append(want, moved...)
 
-	aliasCtx, cancel := context.WithCancel(perftrace.WithOrigin(ctx, "http plex"))
+	var work lifecycle.Activity
+	aliasCtx, cancel := context.WithCancel(perftrace.WithBackgroundWork(perftrace.WithOrigin(ctx, "http plex"), &work))
 	aliasCtx, aliasStats := store.WithQueryStats(aliasCtx)
+	aliasStats.TrackOpenStatements()
 	cancel()
 	svc.aliasTimelineSession(aliasCtx, "from", "into")
+	if idle := work.Idle(); idle != nil {
+		select {
+		case <-idle:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timeline rekey did not settle")
+		}
+	}
+	for _, stmt := range aliasStats.Statements() {
+		if stmt.Open != 0 {
+			t.Fatalf("settled rekey has an open statement: %s", stmt.SQL)
+		}
+	}
+	if aliasStats.Writes() != 2 {
+		t.Fatalf("settled rekey writes = %d, want 2", aliasStats.Writes())
+	}
 	flushCtx, flushStats := store.WithQueryStats(ctx)
 	if err := svc.FlushTimeline(flushCtx); err != nil {
 		t.Fatal(err)
@@ -335,6 +353,32 @@ func TestTimelineRekeyBatchesWithAliasAttribution(t *testing.T) {
 	}
 	if got := readTimelineRekeyRows(t, db, "from"); len(got) != 0 {
 		t.Fatalf("source still has %d rows", len(got))
+	}
+}
+
+func TestTimelineSettlementReleasesDroppedAndRejectedCommands(t *testing.T) {
+	var aliasWork, writeWork, rejectedWork lifecycle.Activity
+	svc := &Service{
+		opts:       Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))},
+		timelineCh: make(chan timelineCmd, 1),
+	}
+	svc.aliasTimelineSession(perftrace.WithBackgroundWork(t.Context(), &aliasWork), "from", "into")
+	if aliasWork.Idle() == nil {
+		t.Fatal("queued alias did not register with its request")
+	}
+	writeCtx := perftrace.WithBackgroundWork(t.Context(), &writeWork)
+	svc.enqueueTimelineWrite(TimelineWrite{PlayID: "into", Message: "Source ready", At: time.Now(), attribution: captureTimelineAttribution(writeCtx)})
+	if aliasWork.Idle() != nil || writeWork.Idle() == nil {
+		t.Fatal("queue replacement did not transfer pending work to the surviving request")
+	}
+	svc.timelineClosed = true
+	svc.aliasTimelineSession(perftrace.WithBackgroundWork(t.Context(), &rejectedWork), "old", "new")
+	if rejectedWork.Idle() != nil {
+		t.Fatal("rejected alias left its request waiting")
+	}
+	(<-svc.timelineCh).settle()
+	if writeWork.Idle() != nil {
+		t.Fatal("completed timeline write left its request waiting")
 	}
 }
 

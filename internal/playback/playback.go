@@ -1567,7 +1567,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		f = &flight{addonPlay: &core.OnDemandPlay{}, sources: newSourceLifetime(user.ID, string(caps.Protocol), caps.ClientID), done: make(chan struct{}), sourced: make(chan struct{}), cancel: cancel, play: play, preroll: preroll}
 		m.flights[fk] = f
 		u := *user
-		go m.runFlight(wctx, f, fk, &u, caps)
+		m.startFlight(wctx, f, fk, &u, caps)
 	}
 	if f.play != nil && core.ExplicitPlay(ctx) {
 		f.play()
@@ -1749,6 +1749,14 @@ func cooldownFlightKey(fk flightKey) flightKey {
 	fk.id.exact = false // fk.exact preserves explicit version selection.
 	fk.id.variant = ""  // fk.prefer preserves the picked release.
 	return fk
+}
+
+func (m *Manager) startFlight(ctx context.Context, f *flight, fk flightKey, user *core.User, caps core.ClientCaps) {
+	done := perftrace.BeginBackgroundWork(ctx)
+	go func() {
+		defer done()
+		m.runFlight(ctx, f, fk, user, caps)
+	}()
 }
 
 func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *core.User, caps core.ClientCaps) {

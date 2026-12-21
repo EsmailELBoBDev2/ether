@@ -11,6 +11,8 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/lifecycle"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -360,12 +362,32 @@ func TestClusterRegistryWakeKeepsCallerQueryStats(t *testing.T) {
 		VALUES (?,?,?,?,?)`, "pending-test", r.self, 1, unitPending, h.m.now().UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
-	request, queries := store.WithQueryStats(ctx)
-	r.pokeContext(request)
-	eventually(t, "registry wake credited to the caller", func() bool {
-		return queries.Queries() == 2 && queries.Reads() == 1 &&
-			queries.Writes() == 1 && queries.WriteTransactions() == 1
-	})
+	var work lifecycle.Activity
+	request, queries := store.WithQueryStats(perftrace.WithBackgroundWork(ctx, &work))
+	queries.TrackOpenStatements()
+	idle := func() <-chan struct{} {
+		r.usenetMu.Lock()
+		defer r.usenetMu.Unlock()
+		r.pokeContext(request)
+		return work.Idle()
+	}()
+	if idle == nil {
+		t.Fatal("registry wake did not register with its request")
+	}
+	select {
+	case <-idle:
+	case <-time.After(5 * time.Second):
+		t.Fatal("registry wake did not settle")
+	}
+	if queries.Queries() != 2 || queries.Reads() != 1 || queries.Writes() != 1 || queries.WriteTransactions() != 1 {
+		t.Fatalf("settled registry wake queries=%d reads=%d writes=%d transactions=%d",
+			queries.Queries(), queries.Reads(), queries.Writes(), queries.WriteTransactions())
+	}
+	for _, st := range queries.Statements() {
+		if st.Open != 0 {
+			t.Fatalf("settled registry wake has an open statement: %s", st.SQL)
+		}
+	}
 }
 
 func TestClusterRegistryEmptySnapshotCleanup(t *testing.T) {

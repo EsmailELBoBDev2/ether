@@ -8,6 +8,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/hoststat"
 	"github.com/braedonsaunders/ether/internal/notify"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/problems"
 	"github.com/braedonsaunders/ether/internal/stats"
@@ -128,7 +129,13 @@ func (a *App) buildInsights() {
 		notifyPlayback = func(ev playback.Event) {
 			// Accepted notifications keep their existing enqueue deadline and
 			// finish before the store closes.
-			a.background.Start(func(context.Context) { observe(ev) })
+			finish := perftrace.BeginBackgroundWork(ev.WithQueryStats(context.Background()))
+			if !a.background.Start(func(context.Context) {
+				defer finish()
+				observe(ev)
+			}) {
+				finish()
+			}
 		}
 	}
 	a.closers = append(a.closers, a.playback.Subscribe(a.stats.ObservePlayback), a.playback.Subscribe(notifyPlayback), a.state.Subscribe(a.stats.ObserveState), a.indexers.Subscribe(a.stats.ObserveIndexer), a.indexers.Subscribe(a.notifications.ObserveIndexer))

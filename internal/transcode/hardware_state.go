@@ -198,6 +198,18 @@ func normalizeHWAccelMode(mode string) string {
 	}
 }
 
+func (m *Manager) graphicsEnabled(cfg config.Transcode) bool {
+	return m.opts.detectHW && !cfg.VideoEncodeBlocked() && normalizeHWAccelMode(cfg.HWAccel) != AccelNone
+}
+
+func (f features) withoutHardwareFilters() features {
+	f.softwareToneMapOnly = true
+	f.decode, f.openCL, f.qsvToneMap, f.vaapiToneMap, f.vaapiVulkan = nil, nil, nil, nil, nil
+	f.hwaccels, f.drm = nil, nil
+	f.cudaP010ToneMap, f.scaleVTFormat, f.vppQSVTonemap, f.vaapiMeasured = false, false, false, false
+	return f
+}
+
 func hwConfigChanged(prev, next config.Transcode) bool {
 	return normalizeHWAccelMode(prev.HWAccel) != normalizeHWAccelMode(next.HWAccel) ||
 		strings.TrimSpace(prev.VAAPIDevice) != strings.TrimSpace(next.VAAPIDevice) ||
@@ -276,11 +288,8 @@ func (m *Manager) invalidateHardwareFactsLocked() {
 	if st.hw.Name == "" || st.hw.Name == AccelNone {
 		return
 	}
-	software := st.feat
-	software.softwareToneMapOnly = true
-	software.decode, software.openCL, software.qsvToneMap, software.vaapiToneMap, software.vaapiVulkan = nil, nil, nil, nil, nil
 	next := &hardwareState{ffmpeg: st.ffmpeg, ffprobe: st.ffprobe, doviTool: st.doviTool, version: st.version,
-		hw: core.HWAccel{Name: AccelNone}, feat: software, pending: true}
+		hw: core.HWAccel{Name: AccelNone}, feat: st.feat.withoutHardwareFilters(), pending: true}
 	m.state.Store(next)
 	m.retired = append(m.retired, st)
 }
@@ -757,7 +766,8 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 		}
 		return m.failedLiveDetectionState(failed, err), nil
 	}
-	feat, err := probeFeatures(ctx, m.runner, ffmpeg, !cfg.VideoEncodeBlocked())
+	graphics := m.graphicsEnabled(cfg)
+	feat, err := probeFeatures(ctx, m.runner, ffmpeg, !cfg.VideoEncodeBlocked(), graphics)
 	if err != nil {
 		if initial || ctx.Err() != nil {
 			return nil, err
@@ -787,7 +797,9 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 		renderDevices: m.opts.renderDevices,
 		vendor:        m.opts.gpuVendor,
 	}
-	if feat.hwaccels["opencl"] && feat.hasFilter("tonemap_opencl") {
+	if !graphics {
+		feat = feat.withoutHardwareFilters()
+	} else if feat.hwaccels["opencl"] && feat.hasFilter("tonemap_opencl") {
 		if m.opts.hardwareCachePath != "" {
 			// A full background refresh also validates the OpenCL path before
 			// exposing it, so the first playback never runs that check.
@@ -918,7 +930,7 @@ func (m *Manager) makeHardwareState(ctx context.Context, detector hwDetector, ff
 			}
 		}
 		hwSnap := hw
-		if m.opts.capabilityVersion != "" {
+		if m.opts.capabilityVersion != "" && hw.Name != AccelNone && hw.Name != "" {
 			decode.identity = func(ctx context.Context) string { return capabilityDeviceIdentity(ctx, m.runner, ffmpeg, hwSnap) }
 		}
 		if forceDecode {
@@ -956,8 +968,13 @@ func (m *Manager) makeHardwareState(ctx context.Context, detector hwDetector, ff
 	}
 	st.liveSpeedIdentity = st
 	if decode != nil && decode.nonblocking {
-		decode.waitIdle = func(ctx context.Context) bool {
-			return m.waitHardwareChecksIdle(ctx) && m.currentHardwareContains(st)
+		decode.analysis = func(ctx context.Context) (context.Context, func() bool) {
+			quiet, finish := m.waitForHardwareAnalysis(ctx)
+			if finish != nil && !m.currentHardwareContains(st) {
+				finish()
+				return nil, nil
+			}
+			return quiet, finish
 		}
 	}
 	if (hw.Name == AccelQSV && feat.hasEncoder("libx265")) || feat.vaapiToneMap != nil {
@@ -980,8 +997,12 @@ func (m *Manager) makeHardwareState(ctx context.Context, detector hwDetector, ff
 }
 
 func (m *Manager) loadHardwareMeasurements(ctx context.Context, st *hardwareState, decode *decodeProbeCache) {
-	if decode != nil && decode.nonblocking && decode.db != nil && !decode.retestAll {
-		decode.loadStoredHardwareVerdicts(ctx, st.hw)
+	if decode != nil && decode.nonblocking && decode.db != nil {
+		if decode.retestAll {
+			decode.buildOnce.Do(func() { decode.identifyBuildFor(ctx) })
+		} else {
+			decode.loadStoredHardwareVerdicts(ctx, st.hw)
+		}
 	}
 	if err := m.liveDecodeSpeeds.load(ctx, st, decode); err != nil && ctx.Err() == nil {
 		m.log.Warn("Live video decoder speeds could not be loaded", "err", err)

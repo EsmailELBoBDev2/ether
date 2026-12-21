@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -299,6 +300,39 @@ func TestVAAPICalibrationManagedRestoresInterruptedHigherRung(t *testing.T) {
 	if !ok || result.cpu != 1.6 || done != nil || !st.vaapiSpeed.observed[higher] || st.vaapiSpeed.runs[higher] != nil {
 		t.Fatal("loading the lower rung did not stage the interrupted higher rung for the idle worker")
 	}
+}
+
+func TestLiveSDRCalibrationManagedRetriesTimeout(t *testing.T) {
+	db := store.OpenTest(t)
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		m := &Manager{tempDir: dir, log: slog.New(slog.DiscardHandler)}
+		m.opts.hardwareCachePath, m.opts.decodeDB = "managed", db
+		samples := 0
+		m.runner = sourceProbeTestRunner{run: func(_ context.Context, cmd Command) error {
+			if argValue(cmd.Args, "-c:v") == "libx265" {
+				samples++
+				if samples == 1 {
+					return context.DeadlineExceeded
+				}
+			}
+			if cmd.Stdout != nil {
+				_, err := io.WriteString(cmd.Stdout, "frame=150\nfps=75\nprogress=end\n")
+				return err
+			}
+			return nil
+		}}
+		st := &hardwareState{hw: core.HWAccel{Name: AccelVAAPI, Encoders: []string{"h264_vaapi"}},
+			feat: features{filters: map[string]bool{"tonemapx": true, "scale_vaapi": true}}}
+		st.vaapiSpeed = newVAAPISpeedCacheFor(m, st)
+		defer st.vaapiSpeed.close()
+		m.state.Store(st)
+		identity := liveSDRStoreIdentity{build: "ffmpeg", key: "gpu"}
+		got, ok := st.vaapiSpeed.prepareLiveSDRForIdentity(t.Context(), identity)
+		if !ok || samples != 2 || got.incomplete || got.cpu <= 0 {
+			t.Fatalf("incomplete 1080p measurement was not retried: samples=%d result=%+v", samples, got)
+		}
+	})
 }
 
 func TestVAAPICalibrationYieldsToPlaybackEncode(t *testing.T) {

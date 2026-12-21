@@ -45,6 +45,7 @@ func (m *Manager) watchHardwareSource(parent *Manager, current *hardwareState) {
 			source := parent.currentHardware()
 			nextVerdicts, nextSpeeds := parent.hardwareVerdictRevision.Load(), parent.hardwareSpeedRevision.Load()
 			if source == current {
+				relaySharedObservations(m.currentHardware(), source)
 				if verdicts != nextVerdicts || speeds != nextSpeeds {
 					copySharedMeasurements(m.currentHardware(), source)
 					verdicts, speeds = nextVerdicts, nextSpeeds
@@ -66,6 +67,51 @@ func (m *Manager) watchHardwareSource(parent *Manager, current *hardwareState) {
 			m.closeRetiredHardwareIfIdle()
 		}
 	}()
+}
+
+// Pass measurements as format keys. The parent supplies its own runners,
+// paths and quiet gate; the private executor never starts a probe.
+func relaySharedObservations(private, parent *hardwareState) {
+	dst, src := parent.devices(), private.devices()
+	if len(dst) != len(src) {
+		return
+	}
+	for i, device := range src {
+		owner := dst[i]
+		if routeFor(device.hw) != routeFor(owner.hw) {
+			continue
+		}
+		fromDecode, fromOK := device.feat.decode.(*decodeProbeCache)
+		toDecode, toOK := owner.feat.decode.(*decodeProbeCache)
+		if fromOK && toOK {
+			fromDecode.mu.Lock()
+			observed := fromDecode.observed
+			fromDecode.observed = nil
+			fromDecode.mu.Unlock()
+			if len(observed) != 0 {
+				toDecode.mu.Lock()
+				for key, sample := range observed {
+					if key.operation == "" && (toDecode.pending[key] == nil || sample.force) {
+						toDecode.observeLocked(key, nil, sample.force)
+					}
+				}
+				toDecode.mu.Unlock()
+			}
+		}
+		if fromSpeed, toSpeed := device.vaapiSpeed, owner.vaapiSpeed; fromSpeed != nil && toSpeed != nil {
+			fromSpeed.mu.Lock()
+			observed := fromSpeed.observed
+			fromSpeed.observed = nil
+			fromSpeed.mu.Unlock()
+			if len(observed) != 0 {
+				toSpeed.mu.Lock()
+				for key := range observed {
+					toSpeed.observeLocked(key)
+				}
+				toSpeed.mu.Unlock()
+			}
+		}
+	}
 }
 
 func copySharedMeasurements(target, source *hardwareState) {

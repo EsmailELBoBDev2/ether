@@ -224,7 +224,7 @@ func (c *Catalog) rankTitleUnion(ctx context.Context, plan titleUnionPlan, q cor
 				source = "SELECT * FROM (" + source + ") seek_source WHERE " + seek.where
 				args = append(args, seek.args...)
 			}
-			if len(plan.sources) > 1 || len(seeks) > 1 {
+			if len(plan.sources) > 1 || len(seeks) > 1 || rank.order != "" {
 				// The per-source indexes bound the inputs to the final merge.
 				sourceOrder := order
 				if rank.order != "" {

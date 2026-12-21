@@ -41,7 +41,12 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 	var args []any
 	var countScopes []titleUnionCountScope
 	var ratingScopes []titleUnionCountScope
+	var releaseScopes []titleUnionCountScope
 	ratingOrder := q.Sort == core.SortRating && !q.SortLastViewed && len(q.SecondarySorts) == 0 && len(q.SortTerms) == 0
+	boundedTotals := core.BoundedItemTotals(ctx) || q.NoTotal
+	releaseOrder := boundedTotals && person == 0 && q.Sort == core.SortReleased &&
+		!q.SortLastViewed && q.AfterKey == 0 && len(q.SecondarySorts) == 0 && len(q.SortTerms) == 0 &&
+		store.DialectOf(c.db) == store.Postgres
 	types := make(map[core.MediaType]bool)
 	filterKeys := make([]string, 0, len(filters))
 	for _, f := range filters {
@@ -74,6 +79,9 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 		if ratingOrder {
 			ratingScopes = append(ratingScopes, titleUnionCountScope{f, where, values})
 		}
+		if releaseOrder {
+			releaseScopes = append(releaseScopes, titleUnionCountScope{f, where, values})
+		}
 		if f.Type != "" && !types[f.Type] {
 			if person != 0 {
 				// A tally scope has its own predicate outside the union.
@@ -95,7 +103,6 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 	if len(filters) > 0 {
 		where, args, countIndex = sharedTitleUnionBounds(where, args, filters)
 	}
-	boundedTotals := core.BoundedItemTotals(ctx) || q.NoTotal
 	if boundedTotals || cache || q.DirectTitleUnion || len(pluginRanks) > 0 || q.Sort == core.SortAdded {
 		var catalogueRank core.TitleBrowseRank
 		if len(predicates) > 0 {
@@ -115,6 +122,9 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 		}
 		if len(ratingScopes) > 0 {
 			c.planTitleUnionRating(ctx, q, &plan, ratingScopes, filters, person, countIndex)
+		}
+		if len(releaseScopes) > 0 {
+			planTitleUnionRelease(q, &plan, releaseScopes, filters, countIndex)
 		}
 		if q.NoTotal {
 			// These pages carry no exact total. Keep them out of the shared

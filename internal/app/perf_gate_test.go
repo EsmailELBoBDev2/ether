@@ -109,7 +109,8 @@ func TestPerformanceGate(t *testing.T) {
 		// A one-time background job sometimes lands inside one measured
 		// cold or first pass and roughly doubles it, on a different row each
 		// run. Growth with library size repeats, so measure the large
-		// library again and keep only the rows that fail both times.
+		// library again to confirm growth. Coverage failures on either run
+		// stand on their own.
 		var again bytes.Buffer
 		rerun := comparePerfScales(&again, small, runPerfScaleWithSeed(t, "large-rerun", largeScale, false, seed))
 		t.Log("\nre-measured the large library:\n" + again.String())
@@ -125,7 +126,7 @@ func TestPerformanceGate(t *testing.T) {
 	failed := map[string]bool{}
 	for _, f := range failures {
 		failed[f.key] = true
-		if debt[f.key] {
+		if f.isKnownDebt(debt) {
 			t.Logf("known debt: %s: %s", f.key, f.why)
 			continue
 		}
@@ -144,7 +145,7 @@ func TestPerformanceGate(t *testing.T) {
 
 func hasNewPerfFailure(failures []gateFailure, debt map[string]bool) bool {
 	for _, f := range failures {
-		if !debt[f.key] {
+		if !f.isKnownDebt(debt) {
 			return true
 		}
 	}
@@ -156,11 +157,20 @@ func hasNewPerfFailure(failures []gateFailure, debt map[string]bool) bool {
 func repeatedPerfFailures(first, rerun []gateFailure) []gateFailure {
 	again := map[string]bool{}
 	for _, f := range rerun {
-		again[f.key] = true
+		if !f.coverage {
+			again[f.key] = true
+		}
 	}
 	var kept []gateFailure
+	seen := map[gateFailure]bool{}
 	for _, f := range first {
 		if f.strict || again[f.key] {
+			kept = append(kept, f)
+			seen[f] = true
+		}
+	}
+	for _, f := range rerun {
+		if f.coverage && !seen[f] {
 			kept = append(kept, f)
 		}
 	}
@@ -344,6 +354,11 @@ func readPerfDebt() (map[string]bool, error) {
 type gateFailure struct {
 	key, why string
 	strict   bool
+	coverage bool
+}
+
+func (f gateFailure) isKnownDebt(debt map[string]bool) bool {
+	return !f.coverage && debt[f.key]
 }
 
 // Gate thresholds between scales 10× apart. Each allows for noise and for
@@ -374,13 +389,32 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 	var statements bytes.Buffer
 	fmt.Fprintln(w, "| client | step | queries S max→L min | rows S max→L min | db S→L | warm p50 S→L | L owner cold q/rows/db | L viewer first q/rows/db | verdict |")
 	fmt.Fprintln(w, "|---|---|---:|---:|---:|---:|---:|---:|---|")
+	missingCounterpart := func(row *perfharness.Row, missingScale string) {
+		if row.Class == "playback" && !row.ColdHome {
+			return
+		}
+		sample := "request sample"
+		if row.ColdHome {
+			sample = "Home sample"
+		}
+		why := "missing " + missingScale + "-catalogue " + sample
+		if len(row.Errors) > 0 {
+			why += "; available request failed: " + strings.Join(row.Errors, "; ")
+		}
+		failures = append(failures, gateFailure{key: row.Client + " | " + row.Step, why: why, strict: true, coverage: true})
+		fmt.Fprintf(w, "| %s | %s | – | – | – | – | – | – | FAIL: %s |\n", row.Client, row.Step, why)
+	}
 	for _, l := range large {
 		key := [2]string{l.Client, l.Step}
 		s := bySmall[key]
 		delete(bySmall, key)
-		if s == nil || l.Class == "playback" {
+		if s == nil {
+			missingCounterpart(l, "small")
+			continue
+		}
+		if l.Class == "playback" {
 			if l.ColdHome {
-				failures = append(failures, gateFailure{key: l.Client + " | " + l.Step, why: "missing small-catalogue Home sample", strict: true})
+				missingCounterpart(l, "small")
 			}
 			continue
 		}
@@ -408,11 +442,11 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 			}
 		}
 		coldHome := l.ColdHome || s.ColdHome
-		missingColdHome := false
+		coverage := false
 		if coldHome {
-			missingColdHome = len(l.Errors)+len(s.Errors) > 0 || l.ColdWork.Samples != 1 || s.ColdWork.Samples != 1 ||
+			coverage = len(l.Errors)+len(s.Errors) > 0 || l.ColdWork.Samples != 1 || s.ColdWork.Samples != 1 ||
 				!hasGatePhase(s, "cold") || !hasGatePhase(l, "cold")
-			if missingColdHome {
+			if coverage {
 				why = append(why, "missing successful cold Home sample on one or both scales")
 				if len(s.Errors) > 0 {
 					why = append(why, "small "+s.Errors[0])
@@ -430,21 +464,42 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 				}
 			}
 		}
+		for _, scale := range []struct {
+			name string
+			row  *perfharness.Row
+		}{{"small", s}, {"large", l}} {
+			row := scale.row
+			switch {
+			case row.Status == "ERROR" || len(row.Errors) > 0:
+				if !coldHome || len(row.Errors) == 0 {
+					detail := scale.name + " library request failed"
+					if len(row.Errors) > 0 {
+						detail += ": " + strings.Join(row.Errors, "; ")
+					}
+					why = append(why, detail)
+				}
+				coverage = true
+			case row.Status == "INCOMPLETE":
+				why = append(why, scale.name+" library request incomplete")
+				coverage = true
+			}
+		}
 		switch {
-		case missingColdHome:
-			// The coverage failure above already accounts for the missing work.
-		case requiredHub && l.Step == "/hubs/items/movie.toprated.genre" && s.Status == "SKIP" && l.Status != "SKIP" && l.Status != "ERROR" && l.Status != "INCOMPLETE":
+		case coverage:
+			// The coverage failure already accounts for the unavailable work.
+		case l.Step == "/hubs/items/movie.toprated.genre" && s.Status == "SKIP" && s.Skipped == "missing {movieGenreHub}" && l.Status != "SKIP":
 			// The small library's Movies hubs need not rank a Top-Rated genre
 			// row into their first page; the large library must.
 			verdict = "ok (large only: the small library offered no genre hub)"
 		case requiredHub && (l.Status == "SKIP" || s.Status == "SKIP"):
-			why = append(why, "required hub fixture did not supply a request: "+l.Skipped+s.Skipped)
+			why = append(why, fmt.Sprintf("required hub fixture did not supply a request (small %q, large %q)", s.Skipped, l.Skipped))
+			coverage = true
+		case s.Status == "SKIP" && l.Status == "SKIP" && s.Skipped != "" && s.Skipped == l.Skipped:
+			// The same explicit prerequisite was unavailable at both scales.
+			verdict = "skipped " + s.Skipped
 		case l.Status == "SKIP" || s.Status == "SKIP":
-			verdict = "skipped " + l.Skipped + s.Skipped
-		case l.Status == "ERROR" && (requiredHub || s.Status != "ERROR"):
-			why = append(why, "large library request failed: "+strings.Join(l.Errors, "; "))
-		case l.Status == "ERROR":
-			verdict = "error on both: " + strings.Join(l.Errors, "; ")
+			why = append(why, fmt.Sprintf("unmatched request skip (small %q, large %q)", s.Skipped, l.Skipped))
+			coverage = true
 		default:
 			if l.Export && s.Bytes > 0 && l.Bytes > 0 {
 				// An export renders the whole library: compare its work per
@@ -517,7 +572,7 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 		}
 		if len(why) > 0 {
 			verdict = "FAIL: " + strings.Join(why, "; ")
-			failures = append(failures, gateFailure{key: l.Client + " | " + l.Step, why: strings.Join(why, "; "), strict: coldHome})
+			failures = append(failures, gateFailure{key: l.Client + " | " + l.Step, why: strings.Join(why, "; "), strict: coldHome || coverage, coverage: coverage})
 		}
 		if len(notes) > 0 {
 			verdict += " (" + strings.Join(notes, "; ") + ")"
@@ -542,8 +597,8 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 			observedSmall.DBTime.Round(time.Microsecond*100), l.DBTime.Round(time.Microsecond*100), observedSmall.WarmP50.Round(time.Microsecond*100), l.WarmP50.Round(time.Microsecond*100), work(l.ColdWork), work(l.FirstWork), verdict)
 	}
 	for _, s := range small {
-		if s.ColdHome && bySmall[[2]string{s.Client, s.Step}] != nil {
-			failures = append(failures, gateFailure{key: s.Client + " | " + s.Step, why: "missing large-catalogue Home sample", strict: true})
+		if bySmall[[2]string{s.Client, s.Step}] != nil {
+			missingCounterpart(s, "large")
 		}
 	}
 	w.Write(statements.Bytes())

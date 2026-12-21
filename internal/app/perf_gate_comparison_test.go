@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -104,7 +105,7 @@ func TestComparePerfScalesMissingRequiredColdHome(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s, l := tc.change(perfComparisonRow("cold Home", 10), perfComparisonRow("cold Home", 10))
 			failures := comparePerfScales(&bytes.Buffer{}, s, l)
-			if len(failures) != 1 || !failures[0].strict || !strings.Contains(failures[0].why, tc.want) {
+			if len(failures) != 1 || !failures[0].strict || !failures[0].coverage || !strings.Contains(failures[0].why, tc.want) {
 				t.Fatalf("want strict failure %q, got %+v", tc.want, failures)
 			}
 		})
@@ -146,6 +147,126 @@ func TestComparePerfScalesKeepsOtherRegressions(t *testing.T) {
 			failures := comparePerfScales(&bytes.Buffer{}, []*perfharness.Row{s}, []*perfharness.Row{l})
 			if len(failures) != 1 || !strings.Contains(failures[0].why, tc.want) {
 				t.Fatalf("want failure %q, got %+v", tc.want, failures)
+			}
+		})
+	}
+}
+
+func TestComparePerfScalesRequiresCoverageOnBothScales(t *testing.T) {
+	for _, tc := range []struct {
+		name, step               string
+		smallStatus, largeStatus string
+		smallSkip, largeSkip     string
+		want                     []string
+	}{
+		{name: "matching errors", smallStatus: "ERROR", largeStatus: "ERROR", want: []string{"small library request failed: warm 503", "large library request failed: warm 503"}},
+		{name: "small-only error", smallStatus: "ERROR", largeStatus: "ok", want: []string{"small library request failed: warm 503"}},
+		{name: "large error behind small skip", smallStatus: "SKIP", smallSkip: "missing {id}", largeStatus: "ERROR", want: []string{"large library request failed: warm 503"}},
+		{name: "small error behind large skip", smallStatus: "ERROR", largeStatus: "SKIP", largeSkip: "missing {id}", want: []string{"small library request failed: warm 503"}},
+		{name: "both incomplete", smallStatus: "INCOMPLETE", largeStatus: "INCOMPLETE", want: []string{"small library request incomplete", "large library request incomplete"}},
+		{name: "small incomplete", smallStatus: "INCOMPLETE", largeStatus: "ok", want: []string{"small library request incomplete"}},
+		{name: "large incomplete behind skip", smallStatus: "SKIP", smallSkip: "missing {id}", largeStatus: "INCOMPLETE", want: []string{"large library request incomplete"}},
+		{name: "absent small", largeStatus: "ok", want: []string{"missing small-catalogue request sample"}},
+		{name: "absent large after error", smallStatus: "ERROR", want: []string{"missing large-catalogue request sample", "available request failed: warm 503"}},
+		{name: "absent large after skip", smallStatus: "SKIP", smallSkip: "missing {id}", want: []string{"missing large-catalogue request sample"}},
+		{name: "one-sided skip", smallStatus: "ok", largeStatus: "SKIP", largeSkip: "missing {id}", want: []string{"unmatched request skip"}},
+		{name: "optional skip", smallStatus: "SKIP", largeStatus: "SKIP", smallSkip: "missing {personId}", largeSkip: "missing {personId}"},
+		{name: "skip reasons differ", smallStatus: "SKIP", largeStatus: "SKIP", smallSkip: "missing {personId}", largeSkip: "missing {id}", want: []string{"unmatched request skip"}},
+		{name: "required hub", step: "/hubs/sections/movies", smallStatus: "SKIP", largeStatus: "SKIP", smallSkip: "missing {movieSection}", largeSkip: "missing {movieSection}", want: []string{"required hub fixture did not supply a request"}},
+		{name: "optional small genre hub", step: "/hubs/items/movie.toprated.genre", smallStatus: "SKIP", smallSkip: "missing {movieGenreHub}", largeStatus: "ok"},
+		{name: "genre hub still required on large", step: "/hubs/items/movie.toprated.genre", smallStatus: "SKIP", smallSkip: "missing {movieGenreHub}", largeStatus: "SKIP", largeSkip: "missing {movieGenreHub}", want: []string{"required hub fixture did not supply a request"}},
+		{name: "genre hub exception requires its own discovery skip", step: "/hubs/items/movie.toprated.genre", smallStatus: "SKIP", smallSkip: "missing {movieSection}", largeStatus: "ok", want: []string{"required hub fixture did not supply a request"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := func(status, skipped string) []*perfharness.Row {
+				if status == "" {
+					return nil
+				}
+				row := perfComparisonRow("warm", 10)
+				if tc.step != "" {
+					row.Step = tc.step
+				}
+				row.Status, row.Skipped = status, skipped
+				if status == "ERROR" {
+					row.Errors = []string{"warm 503 HTTP 503"}
+				}
+				return []*perfharness.Row{row}
+			}
+			var report bytes.Buffer
+			failures := comparePerfScales(&report, rows(tc.smallStatus, tc.smallSkip), rows(tc.largeStatus, tc.largeSkip))
+			if len(tc.want) == 0 {
+				if len(failures) != 0 || strings.Contains(report.String(), "FAIL:") {
+					t.Fatalf("expected a valid skip, got %+v\n%s", failures, &report)
+				}
+				return
+			}
+			if len(failures) != 1 || !failures[0].coverage || !failures[0].strict {
+				t.Fatalf("want one strict coverage failure, got %+v", failures)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(failures[0].why, want) || !strings.Contains(report.String(), want) {
+					t.Errorf("want %q in the failure and report, got %+v\n%s", want, failures, &report)
+				}
+			}
+		})
+	}
+}
+
+func TestComparePerfScalesLeavesPlaybackSetupToPlaybackChecks(t *testing.T) {
+	row := perfComparisonRow("warm", 10)
+	row.Class, row.Status = "playback", "info"
+	row.Errors = []string{"warm 404 HTTP 404"}
+	playback := []*perfharness.Row{row}
+	for _, sides := range [][2][]*perfharness.Row{{playback, playback}, {playback, nil}, {nil, playback}} {
+		if failures := comparePerfScales(&bytes.Buffer{}, sides[0], sides[1]); len(failures) != 0 {
+			t.Fatalf("provider-dependent playback setup should stay outside scale comparison: %+v", failures)
+		}
+	}
+	small, large := perfComparisonRow("warm", 10), perfComparisonRow("warm", 10)
+	for _, state := range []*perfharness.Row{small, large} {
+		state.Client, state.Step, state.Class = "plex-appletv playback", "timeline progress", "state"
+	}
+	small.Status, small.Errors = "ERROR", []string{"warm 503 HTTP 503"}
+	failures := comparePerfScales(&bytes.Buffer{}, []*perfharness.Row{small}, []*perfharness.Row{large})
+	if len(failures) != 1 || !failures[0].coverage {
+		t.Fatalf("playback state writes require coverage at both scales: %+v", failures)
+	}
+}
+
+func TestRepeatedPerfFailuresKeepsCoverageFailures(t *testing.T) {
+	small := perfComparisonRow("warm", 10)
+	large := perfComparisonRow("warm", 10)
+	key := small.Client + " | " + small.Step
+	debt := map[string]bool{key: true}
+	compare := func(counterpart *perfharness.Row) []gateFailure {
+		return comparePerfScales(&bytes.Buffer{}, []*perfharness.Row{small}, []*perfharness.Row{counterpart})
+	}
+	good := compare(large)
+	large.QueriesMin = 100
+	growth := compare(large)
+	large.Status = "INCOMPLETE"
+	coverage := compare(large)
+	if len(good) != 0 || len(growth) != 1 || len(coverage) != 1 {
+		t.Fatalf("unexpected comparison results: good=%+v growth=%+v coverage=%+v", good, growth, coverage)
+	}
+	if !growth[0].isKnownDebt(debt) || coverage[0].isKnownDebt(debt) || !hasNewPerfFailure(coverage, debt) {
+		t.Fatalf("debt should cover growth only: growth=%+v coverage=%+v", growth, coverage)
+	}
+	for _, tc := range []struct {
+		name               string
+		first, rerun, want []gateFailure
+	}{
+		{"first coverage failure survives recovery", coverage, good, coverage},
+		{"rerun coverage failure survives a clean first comparison", good, coverage, coverage},
+		{"rerun coverage failure does not confirm growth", growth, coverage, coverage},
+		{"matching coverage failures are reported once", coverage, coverage, coverage},
+		{"first-only growth remains advisory", growth, good, nil},
+		{"rerun-only growth remains advisory", good, growth, nil},
+		{"repeated growth still fails", growth, growth, growth},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := repeatedPerfFailures(tc.first, tc.rerun); !slices.Equal(got, tc.want) {
+				t.Fatalf("want %+v, got %+v", tc.want, got)
 			}
 		})
 	}

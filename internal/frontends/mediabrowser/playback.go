@@ -449,6 +449,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	timings := newPlaybackInfoTimings(r)
 	defer i.logPlaybackInfoTimings(r, timings)
 	versionFromItem := ""
+	staleVersionFromItem := false
 	// itemSource is the version an item id that is itself a version handle
 	// resolved to; the version check below reuses it rather than resolving
 	// the same handle for the same item again.
@@ -464,6 +465,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			key = staleItem
 			if staleVersion {
 				versionFromItem = wireID
+				staleVersionFromItem = true
 			}
 		}
 		if key == 0 && versionFromItem == "" {
@@ -662,6 +664,9 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		)
 		prefixResolver, canResolvePrefix := i.host.VersionHandles.(frontend.ListedVersionPrefixResolver)
 		switch {
+		case staleVersionFromItem:
+			i.playbackInfoFailure(w, r, v, "plan", frontend.ErrVersionUnavailable)
+			return
 		case canResolvePrefix && len(version) == 8 && versionFromItem == "" &&
 			i.protocol == "jellyfin" && key.IsLocalFileKey() && frontend.InfuseJellyfin(product):
 			var full string
@@ -672,7 +677,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			}
 		case storedLookup != nil && version == storedHandle:
 			target, kind, tag, e = i.finishPlaybackSource(r, scope, key, version, <-storedLookup)
-		case itemSource != nil && version == versionFromItem && itemSource.target == key:
+		case itemSource != nil && sameVersionHandle(version, versionFromItem) && itemSource.target == key:
 			target, kind, tag = itemSource.target, itemSource.kind, itemSource.tag
 		default:
 			target, kind, tag, e = i.resolvePlaybackSource(r, scope, key, version)

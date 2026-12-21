@@ -38,23 +38,35 @@ type checkpointFenceKey struct{}
 // checkpoint plus subsequent writer reuse; it is not a peak-size/I/O bound.
 // PostgreSQL owns its own checkpoints; no server CHECKPOINT is issued here.
 func Checkpoint(ctx context.Context, db *sql.DB, _ bool) error {
+	_, err := passiveCheckpoint(ctx, db)
+	return err
+}
+
+// CheckpointUpgradeSpace reports whether SQLite copied all frames it saw.
+// A reader can delay the main file truncation even after incremental vacuum
+// committed. A short PASSIVE result leaves the upgrade cleanup due.
+func CheckpointUpgradeSpace(ctx context.Context, db *sql.DB) (bool, error) {
+	return passiveCheckpoint(ctx, db)
+}
+
+func passiveCheckpoint(ctx context.Context, db *sql.DB) (bool, error) {
 	if db == nil || DialectOf(db) == Postgres {
-		return nil
+		return true, nil
 	}
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer conn.Close()
 	var mode string
 	if err := conn.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&mode); err != nil {
-		return err
+		return false, err
 	}
 	if !strings.EqualFold(mode, "wal") {
-		return nil
+		return true, nil
 	}
-	_, _, _, err = walCheckpoint(ctx, conn, "PASSIVE")
-	return err
+	busy, logFrames, checkpointed, err := walCheckpoint(ctx, conn, "PASSIVE")
+	return err == nil && busy == 0 && checkpointed >= logFrames, err
 }
 
 func walCheckpoint(ctx context.Context, conn *sql.Conn, mode string) (busy, logFrames, checkpointed int, err error) {

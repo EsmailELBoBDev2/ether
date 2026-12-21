@@ -223,13 +223,13 @@ var errIntegrityDeferred = errors.New("database check deferred until the SQLite 
 // their WAL hold before the scan reaches its own WAL-growth cutoff.
 func (a *App) databaseIntegrityDeferred(ctx context.Context) bool {
 	return a.db != nil && store.DialectOf(a.db) == store.SQLite &&
-		(store.OnlineUpgrade(ctx, a.db).Pending() || a.catalog.ClientSortPending())
+		(a.upgradeSpacePending.Load() || store.OnlineUpgrade(ctx, a.db).Pending() || a.catalog.ClientSortPending())
 }
 
 func (a *App) databaseUpgrade() *databaseUpgrade {
 	// The progress is counted in memory; this reads no rows.
 	status := store.UpgradeProgress(context.Background(), a.db)
-	if !status.Pending() {
+	if !status.Pending() && !a.upgradeSpacePending.Load() {
 		return nil
 	}
 	upgrade := &databaseUpgrade{Steps: status.Steps, Done: status.Done, Failed: status.Failed}
@@ -237,6 +237,8 @@ func (a *App) databaseUpgrade() *databaseUpgrade {
 	upgrade.LongestEstimate = describeDatabaseUpgradeStep(status.LongestEstimate)
 	if upgrade.Step == nil && status.Snapshot {
 		upgrade.Step = &databaseUpgradeStep{Activity: "snapshot"}
+	} else if upgrade.Step == nil && a.upgradeSpacePending.Load() {
+		upgrade.Step = &databaseUpgradeStep{Activity: "release_space"}
 	}
 	return upgrade
 }

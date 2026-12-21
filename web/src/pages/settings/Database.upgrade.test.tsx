@@ -1,5 +1,6 @@
 import { screen } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { databaseApi } from "../../lib/database";
 import { renderApp } from "../../test/harness";
 
 it("disables the database maintenance task alongside Check again during an upgrade", async () => {
@@ -14,4 +15,25 @@ it("disables the database maintenance task alongside Check again during an upgra
 it("offers database maintenance when there is no upgrade", async () => {
   renderApp("/maintenance/database");
   expect(await screen.findByRole("button", { name: "Run now" })).toBeEnabled();
+});
+
+it("refreshes the measured file size while upgrade work still defers the check", async () => {
+  const load = databaseApi.status;
+  const status = vi.spyOn(databaseApi, "status");
+  status.mockImplementationOnce(async (signal) => ({
+    ...(await load(signal)),
+    sizeBytes: 12 * 2 ** 30,
+  }));
+  status.mockImplementation(async (signal) => ({
+    ...(await load(signal)),
+    sizeBytes: 9 * 2 ** 30,
+  }));
+  try {
+    renderApp("/maintenance/database", { upgradingDatabase: true, upgradeProgress: true });
+    expect(await screen.findByText("12.0 GiB")).toBeVisible();
+    expect(await screen.findByText("9.0 GiB", {}, { timeout: 5000 })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Check again" })).toBeDisabled();
+  } finally {
+    status.mockRestore();
+  }
 });

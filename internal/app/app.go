@@ -519,8 +519,9 @@ type App struct {
 	// readPending reads the restore record (backup.ReadPending when nil).
 	readPending func(dataDir string) (*backup.Pending, error)
 	// integrity is the database's last integrity check (SQLite).
-	integrity         atomic.Pointer[store.Integrity]
-	integrityChecking atomic.Bool
+	integrity           atomic.Pointer[store.Integrity]
+	integrityChecking   atomic.Bool
+	upgradeSpacePending atomic.Bool
 	// integrityCheckFailed is why the console's last database check could
 	// not run, nil after one that ran.
 	integrityCheckFailed atomic.Pointer[string]
@@ -833,7 +834,9 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	}
 	a.initPersonalHomeWriter()
 	if dialect == store.SQLite {
-		monitor, stop := store.MonitorSQLite(filepath.Join(opts.DataDir, "ether.db"))
+		path := filepath.Join(opts.DataDir, "ether.db")
+		a.prepareUpgradeSpace(ctx, path)
+		monitor, stop := store.MonitorSQLite(path)
 		a.sqliteMonitor = monitor
 		a.closers = append(a.closers, stop)
 	}

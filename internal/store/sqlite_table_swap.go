@@ -1339,6 +1339,13 @@ func swapTables(ctx context.Context, q queryer) ([]string, error) {
 
 const swapLeftovers = "table swap"
 
+// UpgradeCopiesPending reports copies and retired tables that still own
+// pages. It reads the schema only, including copies left by an earlier run.
+func UpgradeCopiesPending(ctx context.Context, db *sql.DB) (bool, error) {
+	tables, err := swapTables(ctx, db)
+	return len(tables) != 0, err
+}
+
 func init() {
 	RegisterOnlineSource(swapLeftovers, resumeSwaps)
 }

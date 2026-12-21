@@ -65,6 +65,7 @@ func (a *App) runUpgradeWork(ctx context.Context) {
 	idle := 0
 	problem := ""
 	lastProgress := time.Now()
+	var lastSpaceError string
 	for {
 		if upgrading {
 			status := store.OnlineUpgrade(ctx, a.db)
@@ -92,14 +93,14 @@ func (a *App) runUpgradeWork(ctx context.Context) {
 			a.catalog.QueueClientSortIndexes()
 			sortQueued = true
 		}
-		if !repaired && !upgrading && !sortPending {
+		if !repaired && !upgrading && !sortPending && !a.upgradeSpacePending.Load() {
 			// The schema is the one this release describes: the indexes
 			// the database should have and lacks are rebuilt, on every
 			// start, as on PostgreSQL (runDeferredPostgresIndexes).
 			repaired = true
 			a.repairMissingIndexes()
 		}
-		if !upgrading && !sortPending && !scan {
+		if !upgrading && !sortPending && !scan && !a.upgradeSpacePending.Load() {
 			return
 		}
 		select {
@@ -107,8 +108,23 @@ func (a *App) runUpgradeWork(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		if !scan || store.OnlineUpgrade(ctx, a.db).Pending() || a.catalog.ClientSortPending() {
+		if store.OnlineUpgrade(ctx, a.db).Pending() || a.catalog.ClientSortPending() {
 			idle = 0
+			continue
+		}
+		if a.upgradeSpacePending.Load() {
+			idle = 0
+			if err := a.releaseUpgradeSpace(ctx, path); err != nil && ctx.Err() == nil {
+				if detail := err.Error(); detail != lastSpaceError {
+					a.log.Warn("database: will retry returning space after the upgrade", "err", err)
+					lastSpaceError = detail
+				}
+			} else {
+				lastSpaceError = ""
+			}
+			continue
+		}
+		if !scan {
 			continue
 		}
 		// Once the upgrade is complete, wait for thirty quiet seconds before

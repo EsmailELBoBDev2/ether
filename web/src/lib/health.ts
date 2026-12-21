@@ -1093,6 +1093,8 @@ function upgradeActivityLabel(activity: string): string {
       return t("Removing a lookup index that is no longer used");
     case "table_rebuild":
       return t("Rebuilding a large table");
+    case "release_space":
+      return t("Reclaiming database space");
     case "backfill":
       return t("Updating stored data");
     case "migration":

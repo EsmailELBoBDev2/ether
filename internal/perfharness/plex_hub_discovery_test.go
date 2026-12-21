@@ -54,13 +54,29 @@ func TestDiscoverFullPlexHubPages(t *testing.T) {
 	}
 }
 
+func TestDiscoverFullPlexHubPagesUsesNativeCollection(t *testing.T) {
+	vars := map[string]string{"movieSection": "7", "hubMore": "/hubs/items/plugin:8:latest"}
+	DiscoverFullPlexHubPages(vars, []byte(`{"MediaContainer":{"Hub":[
+		{"hubIdentifier":"plugin:8:latest","key":"/hubs/items/plugin:8:latest","more":true,"totalSize":200},
+		{"hubIdentifier":"movie.recentlyadded.7","key":"/library/sections/7/all?sort=addedAt:desc","more":true},
+		{"hubIdentifier":"collection.42","key":"/library/collections/42/children?etherShelf=frozen","more":true,"totalSize":72}
+	]}}`))
+	for name, start := range map[string]string{"hubMore": "0", "hubMoreP2": "24"} {
+		u, err := url.Parse(vars[name])
+		if err != nil || u.Path != "/library/collections/42/children" || u.Query().Get("etherShelf") != "frozen" || u.Query().Get("X-Plex-Container-Start") != start || u.Query().Get("X-Plex-Container-Size") != "24" {
+			t.Errorf("%s = %q, want native collection page at offset %s", name, vars[name], start)
+		}
+	}
+}
+
 func TestDiscoverFullPlexHubPagesClearsStaleLinks(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		body string
 	}{
 		{"short shelf", `{"MediaContainer":{"Hub":[
-			{"hubIdentifier":"movie.acclaimed@7","key":"/hubs/items/movie.acclaimed","more":true,"totalSize":47}
+			{"hubIdentifier":"movie.acclaimed@7","key":"/hubs/items/movie.acclaimed","more":true,"totalSize":47},
+			{"hubIdentifier":"movie.newreleases@7","key":"/hubs/items/movie.newreleases","more":true,"totalSize":40}
 		]}}`},
 		{"invalid response", `{"MediaContainer":`},
 	} {

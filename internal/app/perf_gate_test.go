@@ -1178,6 +1178,11 @@ func runPerfScaleWithSeed(t *testing.T, name string, scale perfharness.Scale, qu
 			t.Logf("%s: published the plugin shelf fixture for %d viewers in %s", name, len(viewers), time.Since(shelves).Round(time.Millisecond))
 		}
 	}
+	if !sweep && scale.HasSharedCatalogue() {
+		if err := pinPerfMoviesContinuation(ctx, a); err != nil {
+			t.Fatalf("%s: prepare native Movies continuation: %v", name, err)
+		}
+	}
 	// Cache keys without the wall-clock minute, so a replay that crosses a
 	// minute hits and misses as one that does not: the comparison is of
 	// work, not of when the replay ran.
@@ -1581,6 +1586,40 @@ WHERE v.viewer_id=? AND v.view_id=v.library_id`, user.ID).Scan(&admitted); err !
 // The collection is one viewer's import, which is personal content, so it
 // holds the items of a library factor times smaller: a scaling sweep grows
 // the library and keeps each viewer's own data the same size.
+func pinPerfMoviesContinuation(ctx context.Context, a *App) error {
+	tab := a.libraryRowsTab(ctx, core.LibraryMovies)
+	if tab == "" {
+		return fmt.Errorf("movie library has no recommendations tab")
+	}
+	page, err := a.personalize.TemplatePage(ctx, core.LibraryPage(core.LibraryMovies, tab))
+	if err != nil {
+		return err
+	}
+	// A native collection gives the two modes the same bounded membership.
+	// Recently Added and recommendation shelves vary with the viewer's Home.
+	keys := make([]string, 72)
+	for i := range keys {
+		keys[i] = core.MovieKey(int64(perfharness.SweepAnchorMovie + i)).String()
+	}
+	collection, err := a.collections.CreateSpecDeferred(ctx, core.CollectionSpec{
+		Name: "Movies continuation fixture", MediaType: string(core.TypeMovie), BrowseInApps: true,
+		Sources: []core.CollectionSource{{Kind: "titles", Keys: keys}},
+	})
+	if err != nil {
+		return err
+	}
+	if _, err := a.collections.Rebuild(ctx, collection.ID); err != nil {
+		return err
+	}
+	row := core.Row{
+		Source:    core.RowSource{Kind: personalize.SourceCollection, Params: map[string]string{"collection": collection.ID}},
+		Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 2, Audience: core.Audience{Mode: core.AudienceEveryone}},
+	}
+	page.Rows = slices.Insert(page.Rows, min(1, len(page.Rows)), row)
+	_, err = a.personalize.SavePage(ctx, page)
+	return err
+}
+
 func publishPerfPluginShelfFixture(ctx context.Context, a *App, dir string, viewers []perfharness.Viewer, factor int) error {
 	lib, err := publishPerfPluginShelfAdmission(ctx, a, dir, viewers, factor)
 	if err != nil {

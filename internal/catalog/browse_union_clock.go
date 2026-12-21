@@ -192,14 +192,6 @@ func (c *Catalog) addBrowseEvidenceBoundaries(ctx context.Context, b *titleUnion
 	return nil
 }
 
-func (c *Catalog) homeBoundarySeeks(ctx context.Context) titleUnionBoundaries {
-	var b titleUnionBoundaries
-	if core.SmallHostHomeRead(ctx) {
-		b.releaseIndex = c.indexedBy(boundaryReleaseIndex)
-	}
-	return b
-}
-
 func (b *titleUnionBoundaries) releases(typ string, now, lag int64) {
 	if b.releaseIndex != "" {
 		// The index needs the entire equality prefix to seek to the first

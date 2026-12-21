@@ -1,6 +1,8 @@
 package catalog
 
 import (
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -105,6 +107,115 @@ func TestNextBrowseBoundaryKeepsNativeReleaseAndGateInstants(t *testing.T) {
 		got, err := c.NextBrowseBoundary(ctx, at, availability, false)
 		if err != nil || !got.Equal(want) {
 			t.Fatalf("at %s: boundary %s, err %v, want %s", at, got, err, want)
+		}
+	}
+}
+
+func TestNextLineupBoundarySQLiteReleaseSeeks(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "ether.db")
+	db, err := store.OpenPath(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	c, err := New(db, nil, config.Catalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	planDB, err := store.OpenSQLitePlanReader(path, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer planDB.Close()
+
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	first := now.Add(time.Minute)
+	if _, err := db.ExecContext(ctx, `INSERT INTO catalog_titles(key,type,released_ts,browsable)
+		VALUES(?,'movie',?,0),(?,'movie',?,1)`, core.MovieKey(1), first.Unix(), core.MovieKey(2), first.Add(time.Minute).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	store.CaptureStatementArgs(true)
+	defer store.CaptureStatementArgs(false)
+	measure := func() int64 {
+		t.Helper()
+		request, stats := store.WithQueryStats(ctx)
+		got, err := c.NextLineupBoundary(request, now, config.Availability{Mode: config.ModePlayable})
+		if err != nil || !got.Equal(first) {
+			t.Fatalf("lineup boundary = %v, err %v, want %v", got, err, first)
+		}
+		statements := stats.Statements()
+		if len(statements) != 1 || len(statements[0].Args) != 1 {
+			t.Fatalf("expected one lineup boundary statement with captured arguments, got %+v", statements)
+		}
+		stmt := statements[0]
+		plan := explainQueryPlan(t, planDB, stmt.SQL, stmt.Args[0]...)
+		const releaseSeek = "(type=? AND browsable=? AND adult=? AND release_known=? AND released_ts>?)"
+		// Four release kinds and three playable deadlines, each with two browsability states.
+		if strings.Count(plan, releaseSeek) != 14 || strings.Contains(plan, "USE TEMP B-TREE") {
+			t.Fatalf("expected fourteen release range seeks without a sort:\n%s", plan)
+		}
+		steps, err := store.SQLiteStatementSteps(ctx, planDB, stmt.SQL, stmt.Args[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return steps
+	}
+	small := measure()
+	if _, err := db.ExecContext(ctx, `WITH RECURSIVE ids(i) AS (SELECT 3 UNION ALL SELECT i+1 FROM ids WHERE i<502)
+		INSERT INTO catalog_titles(key,type,released_ts,browsable)
+		SELECT ?+i,'movie',?,i%2 FROM ids`, core.MovieKey(0), first.Add(time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if large := measure(); large > small {
+		t.Fatalf("SQLite lineup boundary steps grew from %d to %d with 500 later movies", small, large)
+	}
+}
+
+func TestNextBrowseBoundaryKeepsDigitalFallbackPolicy(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	t.Cleanup(c.Close)
+	ctx := t.Context()
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	cutoff := homeReleaseCutoff(now)
+	withHome, undated, unchecked, missing := core.MovieKey(1), core.MovieKey(2), core.MovieKey(3), core.MovieKey(4)
+	if _, err := c.db.ExecContext(ctx, `INSERT INTO catalog_titles(key,type,released_ts,browsable)
+		VALUES(?,'movie',?,0),(?,'movie',?,1),(?,'movie',?,0),(?,'movie',?,1)`,
+		withHome, cutoff, undated, cutoff+5, unchecked, cutoff+8, missing, cutoff+11); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.db.ExecContext(ctx, `INSERT INTO catalog_home_release(key,checked,earliest_ts)
+		VALUES(?,1,?),(?,1,0),(?,0,?)`, withHome, now.Unix()+60, undated, unchecked, now.Unix()+30); err != nil {
+		t.Fatal(err)
+	}
+	availability := config.Availability{Mode: config.ModeDigital}
+	for _, step := range []struct{ at, want time.Duration }{
+		{0, 6 * time.Second},
+		{6 * time.Second, 9 * time.Second},
+		{9 * time.Second, 12 * time.Second},
+		{12 * time.Second, time.Minute},
+	} {
+		got, err := c.NextBrowseBoundary(ctx, now.Add(step.at), availability, false)
+		if want := now.Add(step.want); err != nil || !got.Equal(want) {
+			t.Fatalf("digital boundary at +%s = %v, err %v, want %v", step.at, got, err, want)
+		}
+	}
+	if store.DialectOf(c.db) == store.SQLite {
+		// A small-host request in the same second retains its conservative deadline.
+		smallHost := core.WithSmallHostHomeRead(ctx)
+		got, err := c.NextBrowseBoundary(smallHost, now, availability, false)
+		if want := now.Add(time.Second); err != nil || !got.Equal(want) {
+			t.Fatalf("small-host digital boundary = %v, err %v, want %v", got, err, want)
+		}
+		got, err = c.NextBrowseBoundary(ctx, now, availability, false)
+		if want := now.Add(6 * time.Second); err != nil || !got.Equal(want) {
+			t.Fatalf("regular digital boundary after small-host read = %v, err %v, want %v", got, err, want)
+		}
+		c.tier.hintsOff.Store(true)
+		got, err = c.NextLineupBoundary(smallHost, now, availability)
+		if want := now.Add(6 * time.Second); err != nil || !got.Equal(want) {
+			t.Fatalf("digital boundary with index hints disabled = %v, err %v, want %v", got, err, want)
 		}
 	}
 }

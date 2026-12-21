@@ -36,8 +36,10 @@ func (c *Catalog) NextLineupBoundary(ctx context.Context, now time.Time, availab
 }
 
 func (c *Catalog) lineupBoundaries(ctx context.Context, now time.Time, availability config.Availability) titleUnionBoundaries {
-	b := c.homeBoundarySeeks(ctx)
-	b.seekNativeRelease = store.DialectOf(c.db) == store.Postgres
+	b := titleUnionBoundaries{
+		releaseIndex:      c.indexedBy(boundaryReleaseIndex),
+		seekNativeRelease: store.DialectOf(c.db) == store.Postgres,
+	}
 	seek := func(query string, offset time.Duration, args ...any) {
 		bind := append(append([]any(nil), args...), now.Add(-offset).Unix(), int64(offset/time.Second))
 		b.add("SELECT ("+query+") + ? AS boundary", bind...)
@@ -56,16 +58,22 @@ func (c *Catalog) lineupBoundaries(ctx context.Context, now time.Time, availabil
 		// Seek upcoming fallback candidates in release order. Keep the
 		// home check correlated so PostgreSQL probes the key for each
 		// candidate instead of hashing the full home-release mirror.
-		fallback := `SELECT t.released_ts FROM catalog_titles t
-			WHERE t.type='movie' AND t.adult=0 AND t.release_known=1 AND t.released_ts>?
+		const fallbackFrom = `SELECT t.released_ts FROM catalog_titles t`
+		const fallbackRange = `t.type='movie' AND t.adult=0 AND t.release_known=1 AND t.released_ts>?
 			AND NOT EXISTS (SELECT 1 FROM catalog_home_release h WHERE h.key=t.key AND h.checked=1 AND h.earliest_ts<>0 LIMIT 1 OFFSET 0)
 			ORDER BY t.released_ts LIMIT 1`
-		if b.releaseIndex != "" {
+		switch {
+		case b.releaseIndex == "":
+			seek(fallbackFrom+" WHERE "+fallbackRange, homeReleaseAge+time.Second)
+		case core.SmallHostHomeRead(ctx):
 			// Any release in the range is a conservative expiry. Avoid
 			// walking all candidates with a home-release record.
 			b.releases(string(core.TypeMovie), now.Unix(), int64(homeReleaseAge/time.Second)+1)
-		} else {
-			seek(fallback, homeReleaseAge+time.Second)
+		default:
+			// Seek each browsability range before probing for a home date.
+			for _, browsable := range []int{0, 1} {
+				seek(fallbackFrom+b.releaseIndex+"WHERE t.browsable=? AND "+fallbackRange, homeReleaseAge+time.Second, browsable)
+			}
 		}
 	}
 	if c.config().ReleaseMode == config.ModeDigital && c.config().HomeReleaseOffsetDays != availability.HomeReleaseOffsetDays {

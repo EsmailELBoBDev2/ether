@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +11,54 @@ import (
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
+
+func TestPreloadResumeTitlesBatchesParentFacts(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	c.FreezeCacheMinute()
+	c.hasEpisodeLayouts.Store(true)
+	ctx := WithReadWaitBudget(t.Context(), 0)
+	released := c.now().AddDate(-1, 0, 0)
+	var episodes []core.RatingKey
+	for id := int64(1); id <= 5; id++ {
+		show := core.Title{Key: core.ShowKey(id), Type: core.TypeShow, Title: "Series", Released: released,
+			Genres: []string{"Drama"}, ContentRating: "TV-14"}
+		ep := core.Title{Key: core.EpisodeKey(id, 1, 1), Type: core.TypeEpisode, Title: "Pilot", Released: released,
+			ShowKey: show.Key, Season: 1, Episode: 1}
+		for _, item := range []core.Title{show, ep} {
+			if err := c.upsert(ctx, item, upsertOpts{browsable: true, detail: true}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		episodes = append(episodes, ep.Key)
+	}
+
+	c.ClearTitleSnapshots()
+	ctx, stats := store.WithQueryStats(WithFreshPageTitleSnapshots(ctx))
+	stats.TrackAllStatements()
+	c.PreloadResumeTitles(ctx, episodes)
+	for _, key := range episodes {
+		got, err := c.Get(ctx, key)
+		if err != nil || got == nil || got.Key != key || got.ContentRating != "TV-14" {
+			t.Fatalf("Get(%v) = %+v, %v", key, got, err)
+		}
+		parent, err := c.loadByKey(ctx, got.ShowKey)
+		if err != nil || !reflect.DeepEqual(parent.t.Genres, []string{"Drama"}) {
+			t.Fatalf("stored parent of %v = %+v, %v", key, parent, err)
+		}
+	}
+	var factReads int64
+	for _, stmt := range stats.Statements() {
+		if strings.Contains(stmt.SQL, "detail_at FROM catalog_titles WHERE key=") {
+			t.Fatalf("single title read after resume preload: %s (%d calls)", stmt.SQL, stmt.Count)
+		}
+		if strings.Contains(stmt.SQL, "SELECT key, tag, a, b, c, d, e, f, g, extra, cinema") {
+			factReads += stmt.Count
+		}
+	}
+	if factReads != 2 {
+		t.Fatalf("got %d fact reads, want one batch for the episodes and one for their shows", factReads)
+	}
+}
 
 // PreloadStored caches what loadByKey would read, detail time included, so a
 // list's series checks are cache hits that Get still judges fresh or stale

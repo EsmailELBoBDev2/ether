@@ -171,6 +171,51 @@ func (c *Catalog) readStoredTitle(ctx context.Context, key core.RatingKey, requi
 // memo instead of reading its own series order (readShowOrders).
 func (c *Catalog) PreloadStored(ctx context.Context, keys []core.RatingKey) {
 	stored, _ := c.readStoredBatch(ctx, keys)
+	c.preloadStoredOrders(ctx, stored)
+}
+
+// PreloadResumeTitles prepares the stored titles Get reads when assembling a
+// viewer's bounded Continue Watching window. Get still applies its normal
+// refresh, episode order and admission rules to each title.
+func (c *Catalog) PreloadResumeTitles(ctx context.Context, keys []core.RatingKey) {
+	stored, err := c.readStoredBatch(ctx, keys)
+	if err != nil {
+		return
+	}
+	alternate := c.canProjectAlternateOrders()
+	var parents []core.RatingKey
+	for _, key := range keys {
+		if (key.Kind() != core.KindEpisode && key.Kind() != core.KindSeason) || (!key.Allocated() && !alternate) {
+			continue
+		}
+		var show core.RatingKey
+		if st, ok := stored[key]; ok {
+			show = st.t.ShowKey
+		} else if !key.Allocated() {
+			// Match orderForParent's fallback for a missing packed child.
+			show = core.ShowKey(key.TMDB())
+		}
+		if show != 0 {
+			parents = append(parents, show)
+		}
+	}
+	// orderForParent loads the stored show with its full facts. Use the same
+	// cache entries as that point read, including any canonical show aliases.
+	if len(parents) > 0 {
+		parents = uniqueRatingKeys(parents)
+		if aliases, err := c.ResolveTitleAliases(ctx, parents); err == nil {
+			for i, key := range parents {
+				if canonical := aliases[key]; canonical != 0 {
+					parents[i] = canonical
+				}
+			}
+			_, _ = c.readStoredBatch(ctx, parents)
+		}
+	}
+	c.preloadStoredOrders(ctx, stored)
+}
+
+func (c *Catalog) preloadStoredOrders(ctx context.Context, stored map[core.RatingKey]storedTitle) {
 	if len(stored) == 0 || !reqmemo.Active(ctx) || ctx.Value(resolvingEpisodeDefault{}) != nil || !c.canProjectAlternateOrders() {
 		return
 	}

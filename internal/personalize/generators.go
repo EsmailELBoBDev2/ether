@@ -152,7 +152,15 @@ func (e *Engine) continueFrom(ctx context.Context, sts []core.WatchStatus) []can
 			keys = append(keys, ws.Key)
 		}
 	}
-	preloadTitles(ctx, e.catalog, keys)
+	if len(keys) > 1 {
+		if batch, ok := e.catalog.(interface {
+			PreloadResumeTitles(context.Context, []core.RatingKey)
+		}); ok {
+			batch.PreloadResumeTitles(ctx, keys)
+		} else {
+			preloadTitles(ctx, e.catalog, keys)
+		}
+	}
 	var out []candItem
 	for i, ws := range sts {
 		if core.ReachedWatchedThreshold(ws.ViewOffset, ws.Duration) {

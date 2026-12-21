@@ -271,6 +271,9 @@ jobs:
   macos:
     name: macOS Ether.app + DMG
     runs-on: macos-latest
+    # Signing secrets live in this environment, so only v* tags can read them.
+    # Without them the app is ad-hoc signed, as before.
+    environment: release-signing
     timeout-minutes: 60
     permissions:
       contents: write # attach the DMG

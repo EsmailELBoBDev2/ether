@@ -336,8 +336,6 @@ type playRequest struct {
 	// A fresh HLS decision can stage changed settings while the old output
 	// continues to serve URLs already issued to the player.
 	restartEncoder bool
-	// A shared HLS decision observed its stop before publishing the binding.
-	completedAfterStop bool
 }
 
 // androidFamilyClient reports whether the decision lists every probed track.
@@ -454,7 +452,6 @@ func browserClient(pr *Request) bool {
 
 func (p playRequest) normalizedSettings() playRequest {
 	p.dv81Opening = nil
-	p.completedAfterStop = false
 	p.client = requestClient{}
 	p.profileResult = nil
 	p.offset = 0
@@ -1820,11 +1817,6 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 	if ps.Resolution != nil {
 		requested.sourceRelease = ps.Resolution.Release.ID
 	}
-	if s.cl != nil && frontend.PlexDecision(ctx) && p.protocol == frontend.ProtocolHLS {
-		owner := decisionOwner(pr)
-		owner.Generation = p.sessionID
-		requested.completedAfterStop = s.decisionArms.Stopped(ctx, owner, p.key)
-	}
 	next := &transcodeEntry{
 		localOnly: frontend.LocalPlayback(ctx),
 		id:        p.sessionID, playID: ps.ID, playbackID: pr.SessionID, userID: pr.User.ID, clientID: pr.ClientID, key: p.key,
@@ -2958,7 +2950,10 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	owner := decisionOwner(pr)
 	owner.Generation = p.sessionID
 	if s.decisionArms.Stopped(ctx, owner, p.key) {
-		if !s.rearmCompletedHLSDecision(ctx, pr, &p, owner) {
+		// A peer can stop the shared generation while this node prepares
+		// the source. Publishing that source locally cannot undo the stop.
+		// The player's next explicit decision can arm the generation again.
+		if s.cl != nil || !s.rearmCompletedHLSDecision(ctx, pr, &p, owner) {
 			s.finishLateHLSStart(w, r, pr, &p, "delivery_stopped")
 			return
 		}
@@ -3435,15 +3430,14 @@ func preferMeasuredCopyOpening(rungs []frontend.HLSRung, budgetKbps int) []front
 	return rungs
 }
 
-// rearmCompletedHLSDecision handles a stop received during the source wait.
+// rearmCompletedHLSDecision handles a standalone stop during the source wait.
 // Only a decision that subsequently published a live, unused delivery for
 // this exact player and title can be re-armed. The caller holds the owner gate.
 func (s *Server) rearmCompletedHLSDecision(ctx context.Context, pr *Request, p *playRequest, owner frontend.DecisionOwner) bool {
 	entry, ok := s.transcodes.get(p.sessionID)
 	if !ok || entry.started || entry.playID == "" || entry.key != p.key ||
 		entry.userID != pr.User.ID || entry.clientID != pr.ClientID || entry.playbackID != pr.SessionID ||
-		s.playbackOwners.Stale(pr.User.ID, pr.ClientID, p.key, pr.SessionID) ||
-		(s.cl != nil && !entry.requested.completedAfterStop) {
+		s.playbackOwners.Stale(pr.User.ID, pr.ClientID, p.key, pr.SessionID) {
 		return false
 	}
 	ps, ok := s.playback().Session(entry.playID)

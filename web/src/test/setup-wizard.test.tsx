@@ -555,7 +555,7 @@ describe("setup wizard", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save and continue" }));
     await screen.findByRole("heading", { name: "Where should Ether get movie and TV details?" });
     fireEvent.click(screen.getByRole("button", { name: "Skip for now" }));
-    await screen.findByRole("heading", { name: "Everything is set up" });
+    await screen.findByRole("heading", { name: "Ready to finish setup" });
     expect(calls(fake, "POST", "/setup/complete")).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "Finish setup" }));
     await waitFor(() => expect(fake.state.config.setupComplete).toBe(true));
@@ -851,18 +851,26 @@ describe("setup wizard", () => {
 
   it("an unfinished fresh install enters the wizard and has no Finish setup nav", async () => {
     sessionStorage.removeItem(SETUP_STEP_KEY);
-    renderApp("/", { bootstrap: { setupComplete: false, ownerConfigured: false } });
+    const { fake } = renderApp("/", {
+      bootstrap: { setupComplete: false, ownerConfigured: false, authenticated: true },
+    });
     expect(await screen.findByRole("heading", { name: "Set up Ether" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Choose a language" })).toBeInTheDocument();
     expect(screen.queryAllByRole("link", { name: "Finish setup" })).toHaveLength(0);
     expect(screen.queryAllByRole("link", { name: "Overview" })).toHaveLength(0);
+    expect(calls(fake, "GET", "/web-player")).toHaveLength(0);
   });
 
   it("sends an existing owner to Overview while setup is still incomplete", async () => {
     const { fake } = renderApp(
       "/",
       {
-        bootstrap: { setupComplete: false, ownerConfigured: true, authenticated: true },
+        bootstrap: {
+          setupComplete: false,
+          ownerConfigured: true,
+          authenticated: true,
+          authRequired: true,
+        },
       },
       (f) => {
         f.state.config.setupComplete = false;
@@ -872,10 +880,31 @@ describe("setup wizard", () => {
     expect(calls(fake, "POST", "/setup/complete")).toHaveLength(0);
     expect(fake.state.config.setupComplete).toBe(false);
     expect(await screen.findByRole("heading", { name: "Overview" })).toBeInTheDocument();
+    expect(calls(fake, "GET", "/web-player")).toHaveLength(1);
     expect(
       screen.queryByRole("heading", { name: "Where will your household watch?" }),
     ).not.toBeInTheDocument();
     expect(screen.queryAllByRole("link", { name: "Finish setup" })).toHaveLength(0);
+  });
+
+  it("warns when every app is off and lets setup continue", async () => {
+    const fake = renderWizard((f) => {
+      f.state.config.frontends = { plex: { enabled: true }, jellyfin: { enabled: false } };
+    });
+    await continueLanguage();
+    const plex = await screen.findByRole("switch", { name: "Plex enabled" });
+    const warning = "No apps are enabled. You can turn them on later from Apps.";
+    expect(screen.queryByText(warning)).not.toBeInTheDocument();
+    fireEvent.click(plex);
+    expect(screen.getByRole("status")).toHaveTextContent(warning);
+
+    const next = screen.getByRole("button", { name: "Save and continue" });
+    expect(next).toBeEnabled();
+    fireEvent.click(next);
+    await screen.findByRole("heading", { name: "Create your owner account" });
+    expect(Object.values(fake.state.config.frontends ?? {}).every((app) => !app.enabled)).toBe(
+      true,
+    );
   });
 
   it("keeps app settings when the choice is saved, and keeps the choice when saving fails", async () => {
